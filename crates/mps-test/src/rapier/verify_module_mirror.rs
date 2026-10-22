@@ -138,6 +138,8 @@ mod tests {
         //                            production side
         //   force_queue_integration— end-to-end arena/force-queue wiring test
         //   performance_matrix     — `#[ignore]`d step benchmark (docs/world-step-benchmarks.md)
+        //   sleep_wake             — sleep/wake energy 断言的端到端测试（无可镜像的
+        //                            `core::rapier::sleep_wake` 模块，上游新增）
         let test_only_extras: std::collections::BTreeSet<String> = [
             "ffi",
             "arena_compat",
@@ -148,6 +150,7 @@ mod tests {
             "force_queue",
             "force_queue_integration",
             "performance_matrix",
+            "sleep_wake",
         ]
         .into_iter()
         .map(String::from)
@@ -252,9 +255,13 @@ mod tests {
             .filter(|n| *n != "ffi" && !test_cosmos.contains_key(*n))
             .cloned()
             .collect();
+        // Test-only cosmos 文件（没有对应的 cosmos 源子模块）：
+        //   drift_matrix — A1 数值漂移证据的测试矩阵（上游新增，纯测试证据）
+        let test_only_extras: std::collections::BTreeSet<&str> =
+            ["drift_matrix"].into_iter().collect();
         let orphans_in_test: std::collections::BTreeSet<String> = test_cosmos
             .keys()
-            .filter(|n| !cosmos_src.contains_key(*n))
+            .filter(|n| !cosmos_src.contains_key(*n) && !test_only_extras.contains(n.as_str()))
             .cloned()
             .collect();
 

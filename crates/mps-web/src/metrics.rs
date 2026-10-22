@@ -14,11 +14,11 @@
 /// Workspace version (from root Cargo.toml), for the footer / brand.
 pub const VERSION: &str = "0.1.4";
 /// Total number of `#[test]` items in `mps-test`.
-pub const TEST_COUNT: &str = "1211";
+pub const TEST_COUNT: &str = "1239";
 /// Total number of `jni!(`/`jni_e_c!(` method entries in `mps-jni`.
-pub const JNI_METHOD_COUNT: &str = "621";
+pub const JNI_METHOD_COUNT: &str = "623";
 /// Total number of `pub extern "C" fn` declarations in `mps-core/rapier`.
-pub const CORE_FFI_COUNT: &str = "913";
+pub const CORE_FFI_COUNT: &str = "929";
 /// Number of `pub mod` formula submodules under mps-formula scientists+disciplines.
 pub const FORMULA_MODULE_COUNT: &str = "147";
 /// Number of `CelestialBodyId` variants (built-in celestial bodies).
@@ -30,7 +30,7 @@ pub const GRAVITY_MODEL_COUNT: &str = "4";
 /// Number of `OrbitIntegration` variants (integrator selection).
 pub const INTEGRATOR_COUNT: &str = "6";
 /// `pub extern "C" fn world_*` declarations in mps-core/rapier.
-pub const FFI_WORLD: &str = "130";
+pub const FFI_WORLD: &str = "137";
 /// `pub extern "C" fn rigid_body_*` declarations in mps-core/rapier.
 pub const FFI_RIGID_BODY: &str = "64";
 /// `pub extern "C" fn collider_*` declarations in mps-core/rapier.
