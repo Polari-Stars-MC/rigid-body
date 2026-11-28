@@ -95,7 +95,7 @@ writeToFile(blob, slots);                 // 离线轨迹查看器直接吃这�
 debugRecordingDrop(world);
 ```
 
-### blob 格式（解码见 `RecordingNative.java` + web 页 Rust 参考实现）
+### blob 格式（解码见 `debug-recording` fixture 的 `MPSNative` + web 页 Rust 参考实现）
 
 - 头部 `[frame_count, dropped]`，之后逐帧：
   `magic(MPSDR01/02) | body_count | dt | 逐体 (packed_handle + 13 lanes)`
@@ -135,7 +135,7 @@ long builder = colliderBuilderCreateCompoundBoxes(pointerTo(cached), cached.leng
 
 ### 生产建议
 
-- 缓存上限 + LRU（参考 `BakerNative.VoxelBakeCache`，加容量上限即可）。
+- 缓存上限 + LRU（参考 `baker-cache` fixture 的 `MPSNative`，加容量上限即可）。
 - 失效键：chunk 坐标 + 修改计数（防同 key 旧缓存）。
 - 烘焙是纯函数且确定性（fixture 有逐位断言），缓存命中零风险。
 

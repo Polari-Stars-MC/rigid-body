@@ -26,10 +26,15 @@
 - 重复停用（已 active → inactive → inactive）返回 0（no-op）。
 - `world_remove_rigid_body` 清理成员表：移除后 `world_domain_body_count` → 0。
 
-## 3. B1：JNI 冒烟（RapierNative.java collision-mode 场景）
+## 3. B1：JNI 冒烟（collision-mode 的 `MPSNative` 场景）
 
-划入域 1 → 成员数 1 → 停用（翻转数 1）→ 恢复（翻转数 1）→
-重复停用（0）→ 划回域 0 → 成员数 0。全部通过。
+划入域 1 → 成员数 1 → 停用（翻转数 1）→ 再次停用（0，幂等）→
+恢复（翻转数 1）→ 再次恢复（0，幂等）→ 划回域 0 → 成员数 0。全部通过。
+
+> 2026-11-16 修正：这里原先写的是「停用 → 恢复 → 重复停用（0）」。那是**错的**——
+> `worldSetDomainActive` 返回实际翻转的体数，`停用→恢复→停用` 的第三次是真实翻转，
+> 必须返回 1。旧断言从未被执行过（fixture 当时因类名不匹配根本跑不起来），
+> 所以一直没被发现。
 
 ## 4. B2：接触力→自动碎裂闭环（contact_force_event_auto_fracture_loop，非 ignore）
 

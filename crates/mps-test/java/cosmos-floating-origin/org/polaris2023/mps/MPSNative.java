@@ -1,4 +1,4 @@
-package org.polaris2023.mps.cosmos;
+package org.polaris2023.mps;
 
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.Arena;
@@ -8,10 +8,10 @@ import java.lang.foreign.Arena;
  *
  * 与 {@code org.polaris2023.mps.rapier.RapierNative} 同款独立冒烟：
  * {@code System.load} 加载 mps_rigid_body 后依次断言 cosmos 面 API。
- * 编译：javac（独立于应用类路径）；运行：java CosmosNative /path/to/lib。
+ * 编译：javac（独立于应用类路径）；运行：java MPSNative /path/to/lib。
  */
-public final class CosmosNative {
-    private CosmosNative() {}
+public final class MPSNative {
+    private MPSNative() {}
 
     // ── Cosmos world lifecycle ──────────────────────────────────────────
     public static native long cosmosWorldCreate(double dt, int solverIterations, int ccdSubsteps,

@@ -1,4 +1,4 @@
-package org.polaris2023.mps.rapier;
+package org.polaris2023.mps;
 
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
@@ -9,8 +9,8 @@ import java.lang.foreign.MemorySegment;
  * 录制环形缓冲全链路：start → 逐帧 capture → stop → export → Java 侧按
  * blob 布局解码（v1 magic + body 表）。这是录制格式契约的 Java 侧校验。
  */
-public final class RecordingNative {
-    private RecordingNative() {}
+public final class MPSNative {
+    private MPSNative() {}
 
     public static native long worldCreate(double x, double y, double z);
     public static native void worldDestroy(long world);

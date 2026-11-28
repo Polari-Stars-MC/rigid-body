@@ -58,5 +58,5 @@ MC 宿主把模拟边界外的对象（飞出边界的炮弹、远处未加载�
   成员表清理）
 - `crates/mps-test/src/rapier/world.rs`（`simulation_domain_freeze_and_thaw`、
   `domain_freeze_step_cost_ratio`）
-- `crates/mps-test/java/collision-mode/org/polaris2023/mps/rapier/RapierNative.java`
+- `crates/mps-test/java/collision-mode/org/polaris2023/mps/MPSNative.java`
 - `crates/mps-jni/src/lib.rs`（三 JNI 方法）

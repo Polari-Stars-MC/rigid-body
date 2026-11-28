@@ -1,4 +1,4 @@
-package org.polaris2023.mps.rapier;
+package org.polaris2023.mps;
 
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
@@ -13,8 +13,8 @@ import java.util.concurrent.ConcurrentHashMap;
  * voxelBakeBoxes + colliderBuilderCreateCompoundBoxes 的预期接法。
  * MC 集成时把 {@code VoxelBakeCache} 挂在 chunk 存储上，键 = chunk 坐标。
  */
-public final class BakerNative {
-    private BakerNative() {}
+public final class MPSNative {
+    private MPSNative() {}
 
     public static native int voxelBakeBoxes(long voxels, int sizeX, int sizeY, int sizeZ,
             double voxelSizeX, double voxelSizeY, double voxelSizeZ,

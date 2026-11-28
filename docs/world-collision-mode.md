@@ -62,6 +62,9 @@ Standalone JNI smoke test (PowerShell, GNU build):
 ```powershell
 $env:Path = "C:\msys64\mingw64\bin;$env:Path"
 cargo +stable-x86_64-pc-windows-gnu build -p mps-jni
-javac -d target/jni-collision-mode crates/mps-test/java/collision-mode/org/polaris2023/mps/rapier/RapierNative.java
-java -cp target/jni-collision-mode org.polaris2023.mps.rapier.RapierNative "$((Resolve-Path target/debug/mps_rigid_body.dll).Path)"
+javac -encoding UTF-8 -d target/jni-collision-mode crates/mps-test/java/collision-mode/org/polaris2023/mps/MPSNative.java
+java -cp target/jni-collision-mode org.polaris2023.mps.MPSNative "$((Resolve-Path target/debug/mps.dll).Path)"
 ```
+
+`-encoding UTF-8` 是必需的（fixture 里有中文注释，平台默认编码不是 UTF-8）；
+cdylib 产物名是 `mps.dll` / `libmps.so`（`[lib] name = "mps"`）。

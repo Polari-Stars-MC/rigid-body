@@ -1,4 +1,4 @@
-package org.polaris2023.mps.rapier;
+package org.polaris2023.mps;
 
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
@@ -12,8 +12,8 @@ import java.util.List;
  * 和碰撞伤害计算的输入源。与 {@link RecordingNative} 互补：那里验证 blob
  * 头部与 v1 兼容，这里验证事件段语义。
  */
-public final class EventsNative {
-    private EventsNative() {}
+public final class MPSNative {
+    private MPSNative() {}
 
     public static native long worldCreate(double x, double y, double z);
     public static native void worldDestroy(long world);

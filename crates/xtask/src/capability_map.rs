@@ -746,8 +746,9 @@ const RECIPE: &str = concat!(
     "### 改 JNI 方法签名\n",
     "\n",
     "1. 改 `crates/mps-jni/src/lib.rs` 的 `jni!` / `jni_e_c!` 条目。\n",
-    "2. 改 `crates/mps-test/java/` 里对应的 fixture（`RapierNative` / `CosmosNative` / \
-       `RecordingNative` / `BakerNative` / `EventsNative`）。\n",
+    "2. 改 `crates/mps-test/java/` 里对应的 fixture。每个 fixture 目录下的类都是 \
+       `org.polaris2023.mps.MPSNative`（与 `mps-jni` 的导出前缀 \
+       `Java_org_polaris2023_mps_MPSNative_*` 对齐），所以它们必须分开编译到各自目录。\n",
     "3. **`xtask verify` 不跑 JVM**——这一层只有 CI 的 `jni-smoke` job 会验。本地绿 ≠ CI 绿。\n",
     "\n",
     "### 改公式（`mps-formula`）\n",

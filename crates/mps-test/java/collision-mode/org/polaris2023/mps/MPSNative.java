@@ -1,11 +1,11 @@
-package org.polaris2023.mps.rapier;
+package org.polaris2023.mps;
 
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /** Standalone JNI smoke fixture; compile separately from the application class. */
-public final class RapierNative {
-    private RapierNative() {}
+public final class MPSNative {
+    private MPSNative() {}
     public static native long worldCreateWithCollisionMode(double x, double y, double z, int mode);
     public static native boolean worldSetDefaultCollisionMode(long world, int mode);
     public static native int worldGetDefaultCollisionMode(long world);
@@ -96,9 +96,14 @@ public final class RapierNative {
             // B1 体级模拟域：划入域 1 → 停用（冻结）→ 成员数不变 → 恢复。
             check(rigidBodySetSimulationDomain(world, body, 1), "domain assignment failed");
             check(worldDomainBodyCount(world, 1) == 1, "domain count mismatch");
+            // `worldSetDomainActive` returns the number of bodies whose enabled
+            // state actually changed, so idempotency is freeze->freeze and
+            // thaw->thaw — a freeze->thaw->freeze sequence really does change
+            // state again and must return 1.
             check(worldSetDomainActive(world, 1, false) == 1, "domain freeze failed");
+            check(worldSetDomainActive(world, 1, false) == 0, "double freeze must be no-op");
             check(worldSetDomainActive(world, 1, true) == 1, "domain thaw failed");
-            check(worldSetDomainActive(world, 1, false) == 0, "already-active double freeze must be no-op");
+            check(worldSetDomainActive(world, 1, true) == 0, "double thaw must be no-op");
             check(rigidBodySetSimulationDomain(world, body, 0), "domain removal failed");
             check(worldDomainBodyCount(world, 1) == 0, "domain count after removal");
             // B2：接触力→自动碎裂闭环入口（空世界应返回 0 且不报错）。

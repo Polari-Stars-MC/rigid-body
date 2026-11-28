@@ -108,7 +108,7 @@ rapier3d-f64 ← 只有 mps-core 与 mps-cosmos
 | `docs/CAPABILITY_MAP.md` | `cargo run -p xtask -- capability-map` | 否。`xtask verify` 的 `capability-map` 步用 `--check` 比对 |
 | xtask `gen-java` 输出 | `cargo run -p xtask -- gen-java [dir]` | 否 |
 
-**Java 业务源码在仓库外，但 Java 契约测试在本仓库内。** `crates/mps-test/java/` 有 6 个 fixture（`RapierNative` / `CosmosNative` / `RecordingNative` / `BakerNative` / `EventsNative` / `ReplayViewer`），CI 的 `jni-smoke` job 用真实 JVM 编译并运行前五个。改了 JNI 方法名、参数或返回语义，必须同步 fixture——`xtask verify` **不覆盖**这一层，Rust 测试全绿也不代表 CI 会绿。JNI 符号是契约，Java 声明要跟 C 头文件走，而不是反过来改 Rust 去凑一份未提交的 Java。
+**Java 业务源码在仓库外，但 Java 契约测试在本仓库内。** `crates/mps-test/java/` 有 6 个 fixture 目录（`collision-mode` / `cosmos-floating-origin` / `debug-recording` / `baker-cache` / `recording-events` / `replay-viewer`），CI 的 `jni-smoke` job 用真实 JVM 编译并运行前五个。前五个 fixture 的类都叫 `org.polaris2023.mps.MPSNative`——这正是 `mps-jni` 导出前缀 `Java_org_polaris2023_mps_MPSNative_*` 要求的类名，所以它们必须**各编到独立目录**，否则同名类会互相覆盖。改了 JNI 方法名、参数或返回语义，必须同步 fixture——`xtask verify` **不覆盖**这一层，Rust 测试全绿也不代表 CI 会绿。JNI 符号是契约，Java 声明要跟 C 头文件走，而不是反过来改 Rust 去凑一份未提交的 Java。
 
 ## 数值
 

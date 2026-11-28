@@ -163,29 +163,23 @@ jobs:
 
       - name: Compile smoke fixtures
         run: |
-          mkdir -p target/jni-smoke-classes
-          javac -d target/jni-smoke-classes \
-            crates/mps-test/java/collision-mode/org/polaris2023/mps/rapier/RapierNative.java \
-            crates/mps-test/java/cosmos-floating-origin/org/polaris2023/mps/cosmos/CosmosNative.java \
-            crates/mps-test/java/debug-recording/org/polaris2023/mps/rapier/RecordingNative.java \
-            crates/mps-test/java/baker-cache/org/polaris2023/mps/rapier/BakerNative.java \
-            crates/mps-test/java/recording-events/org/polaris2023/mps/rapier/EventsNative.java
+          # Every fixture declares `org.polaris2023.mps.MPSNative`, which is the
+          # class name mps-jni actually exports (`Java_org_polaris2023_mps_MPSNative_*`).
+          # They must therefore be compiled into separate output directories:
+          # five classes with the same FQN in one directory would overwrite each
+          # other. `-encoding UTF-8` is required because the fixtures carry
+          # Chinese comments and the default platform encoding is not UTF-8.
+          for f in collision-mode cosmos-floating-origin debug-recording baker-cache recording-events; do
+            javac -encoding UTF-8 -d "target/jni-smoke-classes/$f" \
+              "crates/mps-test/java/$f/org/polaris2023/mps/MPSNative.java"
+          done
 
       - name: Run smoke fixtures
         run: |
-          LIB=$(ls target/release/libmps_rigid_body.so)
-          java -cp target/jni-smoke-classes \
-            -Djava.library.path=$(dirname "$LIB") \
-            org.polaris2023.mps.rapier.RapierNative "$LIB"
-          java -cp target/jni-smoke-classes \
-            -Djava.library.path=$(dirname "$LIB") \
-            org.polaris2023.mps.cosmos.CosmosNative "$LIB"
-          java -cp target/jni-smoke-classes \
-            -Djava.library.path=$(dirname "$LIB") \
-            org.polaris2023.mps.rapier.RecordingNative "$LIB"
-          java -cp target/jni-smoke-classes \
-            -Djava.library.path=$(dirname "$LIB") \
-            org.polaris2023.mps.rapier.BakerNative "$LIB"
-          java -cp target/jni-smoke-classes \
-            -Djava.library.path=$(dirname "$LIB") \
-            org.polaris2023.mps.rapier.EventsNative "$LIB"
+          # The cdylib is `libmps.so` ([lib] name = "mps"), not `libmps_rigid_body.so`.
+          LIB=$(ls target/release/libmps.so)
+          for f in collision-mode cosmos-floating-origin debug-recording baker-cache recording-events; do
+            java -cp "target/jni-smoke-classes/$f" \
+              -Djava.library.path="$(dirname "$LIB")" \
+              org.polaris2023.mps.MPSNative "$LIB"
+          done
