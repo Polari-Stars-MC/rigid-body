@@ -75,9 +75,18 @@ pub fn run_cbindgen(crate_dir: &Path, header_name: &str) {
     // never builds (e.g. `alsa` on Windows). On a machine whose cargo
     // registry cache is read-only, or with no network, header generation then
     // fails with a message that points at cbindgen instead of at the real
-    // cause. Force the nested call offline: cargo has already resolved and
-    // fetched everything this crate needs before running this script, so
-    // offline metadata is sufficient and cannot reach the network.
+    // cause. Force the nested call offline: it then cannot reach the network
+    // and fails fast if something is genuinely missing.
+    //
+    // Precondition for that to work: the registry cache must already hold
+    // every package in `Cargo.lock` *for all targets*, not just the ones this
+    // build compiles. `cargo metadata` resolves the whole workspace graph and
+    // reads the manifest of each package in it, so a package gated to a
+    // target this job never builds (e.g. `ab_glyph`) must still be on disk —
+    // and a narrow `cargo build -p <one crate>` does not fetch it. CI
+    // therefore runs `cargo fetch --locked` before building, which is the
+    // command that fills the all-target cache; without it this script dies
+    // with `failed to download ... --offline was specified`.
     //
     // SAFETY: build scripts are single-threaded at this point and this runs
     // before any thread is spawned.

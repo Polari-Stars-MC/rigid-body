@@ -9,8 +9,6 @@
 //! All functions are FFI-exported with C-compatible types, following the
 //! error-handling conventions of the mps_rigid_body physics engine.
 
-use core::f64;
-
 use crate::error::{
     ERR_CAPACITY, ERR_INVALID_ARGUMENT, ERR_NULL_POINTER, clear_error, ffi_guard, set_error,
 };

@@ -47,6 +47,17 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
 
+      # `crates/mps-build-common` forces the nested `cargo metadata` call behind
+      # cbindgen into offline mode (see the comment there). `cargo metadata`
+      # resolves the *whole workspace* graph, so it needs every locked package
+      # present in the local registry cache — including deps gated to targets
+      # this job never builds (`ab_glyph` is one: in Cargo.lock, absent from the
+      # host tree). A narrower build fetches only what it compiles and the build
+      # script then dies with `failed to download … --offline was specified`.
+      # `cargo fetch` is the step that populates the all-target cache.
+      - name: Pre-fetch all locked dependencies
+        run: cargo fetch --locked
+
       # 只检查主 workspace 的 10 个 crate。vendored rapier/ 虽被根 Cargo.toml
       # exclude，但新版 rustfmt 会顺着 path 依赖把 rapier/parry 也卷进 --all，
       # 而 fork 的格式基线由其自身 rustfmt.toml 锚定（ADR-0008 补丁纪律：
@@ -198,6 +209,12 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
+
+      # Same reason as the `rust` job: `-p mps-jni` alone does not populate the
+      # all-target registry cache that mps-build-common's offline `cargo
+      # metadata` requires, so header generation for mps-core would fail here.
+      - name: Pre-fetch all locked dependencies
+        run: cargo fetch --locked
 
       - name: Build cdylib
         run: cargo build --release -p mps-jni
