@@ -11,6 +11,16 @@
 //! soft-body constraint corrections, SPH density estimates).  Use them
 //! wherever a plain `x += y` loop accumulates hundreds or more terms whose
 //! magnitudes may differ substantially.
+//!
+//! ## Double-double
+//!
+//! [`Dd`] and [`DdVec3`] carry ~106 significant bits as a pair of `f64`, and
+//! compensate **products** as well as sums. Kahan fixes accumulation; this
+//! fixes product chains (`|v|²`, dot products, inertia tensors, energy). Both
+//! are `Copy + Send + Sync` plain values with no allocation, so they can sit in
+//! the hot path. Neither can recover precision already lost when a value was
+//! **stored** as `f64` — for that use a floating origin.
+//! See `docs/adr/0046-lossless-precision-stages.md`.
 
 #![allow(dead_code)]
 
@@ -538,6 +548,383 @@ impl KahanVec3 {
     pub fn set_value(&mut self, value: Vec3) {
         self.sum = value;
         self.compensation = Vec3::default();
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Double-double arithmetic (~106 significant bits)
+// ---------------------------------------------------------------------------
+
+/// Error-free transformation: `a + b == s + e` **exactly**, with `s` the
+/// rounded sum and `e` the rounding error.
+#[inline]
+fn two_sum(a: f64, b: f64) -> (f64, f64) {
+    let s = a + b;
+    let bb = s - a;
+    (s, (a - (s - bb)) + (b - bb))
+}
+
+/// Error-free transformation for `|a| >= |b|`: `a + b == s + e` exactly.
+#[inline]
+fn quick_two_sum(a: f64, b: f64) -> (f64, f64) {
+    let s = a + b;
+    (s, b - (s - a))
+}
+
+/// Error-free transformation: `a * b == p + e` **exactly**. Requires a fused
+/// multiply-add, which `f64::mul_add` provides on every target this crate ships.
+#[inline]
+fn two_prod(a: f64, b: f64) -> (f64, f64) {
+    let p = a * b;
+    (p, a.mul_add(b, -p))
+}
+
+/// Double-double: a pair of `f64` representing ~106 significant bits.
+///
+/// The value is `hi + lo` where `hi` is the leading part and `lo` the exact
+/// residual of the last rounding. Every operation rounds once into `hi` and
+/// keeps the residual in `lo`, so arithmetic stays near-lossless **without
+/// leaving the hardware `f64` pipeline**.
+///
+/// This is the type [ADR-0046] recommends for product-heavy chains (dot
+/// products, inertia tensors, energy sums) where [`KahanSum`] cannot help:
+/// Kahan compensates **sums**, double-double also compensates **products**.
+///
+/// Properties that matter for this crate:
+///
+/// - `Copy + Send + Sync`, 16 bytes, no heap allocation — it can live in the
+///   hot path and in a shared arena slot, unlike exact rationals.
+/// - Each op costs roughly 6–15× an `f64` op (measured in
+///   `crates/mps-test/src/precision_ladder.rs`), about 1/200th of exact rationals.
+///
+/// # What it does *not* fix
+///
+/// Precision already lost **at storage time** cannot be recovered by
+/// upgrading an operation: `Dd::from_f64(a).sub(Dd::from_f64(b))` is exactly as
+/// wrong as `a - b` when `a` and `b` already collapsed to the same `f64`. Carry
+/// the value in `Dd` from where it is produced, or use a floating origin.
+/// See [ADR-0046] and `docs/evidence/lossless-precision-methods.md`.
+///
+/// [ADR-0046]: ../../../../docs/adr/0046-lossless-precision-stages.md
+///
+/// # Example
+///
+/// ```ignore
+/// let a = Dd::from_f64(1.0e16);
+/// let b = Dd::from_f64(1.0);
+/// let sum = a + b;
+/// // `sum.to_f64()` still reads back as 1.0e16 (the +1 does not fit), but
+/// // `sum.lo()` carries it so later arithmetic is not silently wrong.
+/// assert_eq!(sum.lo(), 1.0);
+/// ```
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Dd {
+    hi: f64,
+    lo: f64,
+}
+
+impl Dd {
+    /// Additive identity.
+    pub const ZERO: Self = Self { hi: 0.0, lo: 0.0 };
+    /// Multiplicative identity.
+    pub const ONE: Self = Self { hi: 1.0, lo: 0.0 };
+
+    /// Widen an `f64`. Exact — no information is lost, `lo` is simply zero.
+    #[inline]
+    pub fn from_f64(value: f64) -> Self {
+        Self { hi: value, lo: 0.0 }
+    }
+
+    /// Build from an exact `(hi, lo)` pair, normalising so `|lo| <= ulp(hi)/2`.
+    #[inline]
+    pub fn from_parts(hi: f64, lo: f64) -> Self {
+        let (h, l) = quick_two_sum(hi, lo);
+        Self { hi: h, lo: l }
+    }
+
+    /// Leading component.
+    #[inline]
+    pub fn hi(self) -> f64 {
+        self.hi
+    }
+
+    /// Residual component — the part a plain `f64` result would have dropped.
+    #[inline]
+    pub fn lo(self) -> f64 {
+        self.lo
+    }
+
+    /// Round to the nearest `f64`. The only lossy step, and it is correctly
+    /// rounded because `lo` is the exact residual.
+    ///
+    /// The `lo == 0.0` fast path is not just an optimisation: it preserves the
+    /// sign of zero. `(-0.0) + 0.0` is `+0.0` in IEEE 754, so an unconditional
+    /// `hi + lo` would silently turn a widened `-0.0` into `+0.0`.
+    #[inline]
+    pub fn to_f64(self) -> f64 {
+        if self.lo == 0.0 {
+            self.hi
+        } else {
+            self.hi + self.lo
+        }
+    }
+
+    /// Exactly zero?
+    #[inline]
+    pub fn is_zero(self) -> bool {
+        self.hi == 0.0 && self.lo == 0.0
+    }
+
+    /// Finite in both components?
+    #[inline]
+    pub fn is_finite(self) -> bool {
+        self.hi.is_finite() && self.lo.is_finite()
+    }
+
+    /// Absolute value.
+    #[inline]
+    pub fn abs(self) -> Self {
+        if self.hi < 0.0 || (self.hi == 0.0 && self.lo < 0.0) {
+            -self
+        } else {
+            self
+        }
+    }
+
+    /// Square root, refined to roughly full double-double precision.
+    ///
+    /// `f64::sqrt` is correctly rounded (~53 bits); one Newton step carried out
+    /// in `Dd` squares that to ~106 bits. Negative input yields NaN and zero
+    /// yields zero, matching `f64::sqrt`.
+    #[inline]
+    pub fn sqrt(self) -> Self {
+        if self.is_zero() {
+            return Self::ZERO;
+        }
+        if self.hi < 0.0 {
+            return Self::from_f64(f64::NAN);
+        }
+        let x = Self::from_f64(self.hi.sqrt());
+        // Newton: x + (self - x^2) / (2x)
+        let two_x = x + x;
+        x + (self - x * x) / two_x
+    }
+}
+
+// Arithmetic kernels live as private free functions so the public surface is
+// the operator traits (`+ - * / -x`), which is what `clippy::should_implement_trait`
+// expects when the trait is implemented anyway.
+#[inline]
+fn dd_add(a: Dd, b: Dd) -> Dd {
+    let (s1, s2) = two_sum(a.hi, b.hi);
+    let (t1, t2) = two_sum(a.lo, b.lo);
+    let (s1, s2) = quick_two_sum(s1, s2 + t1);
+    Dd::from_parts(s1, s2 + t2)
+}
+
+#[inline]
+fn dd_sub(a: Dd, b: Dd) -> Dd {
+    let (s1, s2) = two_sum(a.hi, -b.hi);
+    let (t1, t2) = two_sum(a.lo, -b.lo);
+    let (s1, s2) = quick_two_sum(s1, s2 + t1);
+    Dd::from_parts(s1, s2 + t2)
+}
+
+#[inline]
+fn dd_mul(a: Dd, b: Dd) -> Dd {
+    let (p1, p2) = two_prod(a.hi, b.hi);
+    let e = p2 + (a.hi * b.lo + a.lo * b.hi);
+    Dd::from_parts(p1, e)
+}
+
+/// Division by zero yields non-finite values, matching `f64` semantics; the
+/// `_checked` formula APIs reject that upstream.
+#[inline]
+fn dd_div(a: Dd, b: Dd) -> Dd {
+    let q1 = a.hi / b.hi;
+    let r = dd_sub(a, dd_mul(b, Dd::from_f64(q1)));
+    let q2 = r.hi / b.hi;
+    let r = dd_sub(r, dd_mul(b, Dd::from_f64(q2)));
+    let q3 = r.hi / b.hi;
+    let (h, l) = quick_two_sum(q1, q2);
+    Dd::from_parts(h, l + q3)
+}
+
+impl From<f64> for Dd {
+    #[inline]
+    fn from(value: f64) -> Self {
+        Self::from_f64(value)
+    }
+}
+
+impl From<Dd> for f64 {
+    #[inline]
+    fn from(value: Dd) -> Self {
+        value.to_f64()
+    }
+}
+
+impl core::ops::Add for Dd {
+    type Output = Dd;
+    #[inline]
+    fn add(self, rhs: Self) -> Self {
+        dd_add(self, rhs)
+    }
+}
+
+impl core::ops::Sub for Dd {
+    type Output = Dd;
+    #[inline]
+    fn sub(self, rhs: Self) -> Self {
+        dd_sub(self, rhs)
+    }
+}
+
+impl core::ops::Mul for Dd {
+    type Output = Dd;
+    #[inline]
+    fn mul(self, rhs: Self) -> Self {
+        dd_mul(self, rhs)
+    }
+}
+
+impl core::ops::Div for Dd {
+    type Output = Dd;
+    #[inline]
+    fn div(self, rhs: Self) -> Self {
+        dd_div(self, rhs)
+    }
+}
+
+impl core::ops::Neg for Dd {
+    type Output = Dd;
+    #[inline]
+    fn neg(self) -> Self {
+        Dd {
+            hi: -self.hi,
+            lo: -self.lo,
+        }
+    }
+}
+
+impl core::ops::AddAssign for Dd {
+    #[inline]
+    fn add_assign(&mut self, rhs: Self) {
+        *self = dd_add(*self, rhs);
+    }
+}
+
+impl core::ops::SubAssign for Dd {
+    #[inline]
+    fn sub_assign(&mut self, rhs: Self) {
+        *self = dd_sub(*self, rhs);
+    }
+}
+
+impl core::ops::MulAssign for Dd {
+    #[inline]
+    fn mul_assign(&mut self, rhs: Self) {
+        *self = dd_mul(*self, rhs);
+    }
+}
+
+impl core::ops::DivAssign for Dd {
+    #[inline]
+    fn div_assign(&mut self, rhs: Self) {
+        *self = dd_div(*self, rhs);
+    }
+}
+
+/// Three-component vector of [`Dd`], for product-heavy geometry.
+///
+/// Why this exists: [`KahanVec3`] compensates **sums** of forces, but the
+/// operations that actually lose precision in geometry are **products** —
+/// `|v|²`, dot products, inertia tensors. A compensated sum over uncompensated
+/// products still loses the product rounding.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct DdVec3 {
+    /// X component.
+    pub x: Dd,
+    /// Y component.
+    pub y: Dd,
+    /// Z component.
+    pub z: Dd,
+}
+
+impl DdVec3 {
+    /// Build from three `f64` components (exact widening).
+    #[inline]
+    pub fn new(x: f64, y: f64, z: f64) -> Self {
+        Self {
+            x: Dd::from_f64(x),
+            y: Dd::from_f64(y),
+            z: Dd::from_f64(z),
+        }
+    }
+
+    /// Widen a [`Vec3`].
+    #[inline]
+    pub fn from_vec3(v: Vec3) -> Self {
+        Self::new(v.x, v.y, v.z)
+    }
+
+    /// Narrow back to [`Vec3`], rounding once per component.
+    #[inline]
+    pub fn to_vec3(self) -> Vec3 {
+        Vec3 {
+            x: self.x.to_f64(),
+            y: self.y.to_f64(),
+            z: self.z.to_f64(),
+        }
+    }
+
+    /// Scale by a scalar.
+    #[inline]
+    pub fn scale(self, s: Dd) -> Self {
+        Self {
+            x: self.x * s,
+            y: self.y * s,
+            z: self.z * s,
+        }
+    }
+
+    /// Dot product. Each product keeps its residual and the three terms are
+    /// summed in `Dd`, so the result carries ~106 bits.
+    #[inline]
+    pub fn dot(self, other: Self) -> Dd {
+        self.x * other.x + self.y * other.y + self.z * other.z
+    }
+
+    /// Squared length, i.e. `self · self`.
+    #[inline]
+    pub fn length_sq(self) -> Dd {
+        self.dot(self)
+    }
+}
+
+impl core::ops::Add for DdVec3 {
+    type Output = DdVec3;
+    /// Component-wise sum.
+    #[inline]
+    fn add(self, rhs: Self) -> Self {
+        Self {
+            x: self.x + rhs.x,
+            y: self.y + rhs.y,
+            z: self.z + rhs.z,
+        }
+    }
+}
+
+impl core::ops::Sub for DdVec3 {
+    type Output = DdVec3;
+    /// Component-wise difference.
+    #[inline]
+    fn sub(self, rhs: Self) -> Self {
+        Self {
+            x: self.x - rhs.x,
+            y: self.y - rhs.y,
+            z: self.z - rhs.z,
+        }
     }
 }
 

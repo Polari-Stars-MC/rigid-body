@@ -22,6 +22,11 @@ rapier3d-f64 ← 只有 mps-core 与 mps-cosmos
 - `mps-web` 依赖 `mps-core` 或 `mps-cosmos`。文档站不链接模拟器。
 - 把 `rapier/` 加进根 workspace members。
 - 为了通过编译而给公式 crate 加物理世界类型。
+- 把 `hyperreal` 或任何大整数/精确算术标量放进 `mps-formula`、`mps-core`、
+  `mps-cosmos`、`mps-jni`。它们只允许是 `mps-test` 的 dev-dependency。
+  四条判据（`Real` 非 `Sync`、ABI 是 `double` 位模式、精确表示随步数增长、LGPL 分发义务）
+  见 [ADR-0042](adr/0042-hyperreal-availability-boundary.md) 与
+  [ADR-0043](adr/0043-exact-arithmetic-alternatives.md)。
 
 `mps-test` 可以同时依赖公式、core、cosmos、ffm 和 rapier，因为它是检测层，不是库。
 

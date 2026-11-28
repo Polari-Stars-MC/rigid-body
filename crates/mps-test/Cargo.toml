@@ -12,6 +12,17 @@ rapier3d = { workspace = true }
 smallvec = { workspace = true }
 hashbrown = { workspace = true }
 
+# 精度阶梯对比（src/precision_ladder.rs）的对照实现。
+# BOUNDARY.md 规定：精确算术标量**只允许**出现在 mps-test，且只在这里。
+# 这些都是 dev-dependency，不进 mps-core/mps-cosmos 的 cdylib。
+# 选型依据见 docs/adr/0042、0043、0044。
+[dev-dependencies]
+hyperreal = "0.13.0"
+num-bigint = "0.4"
+num-traits = "0.2"
+num-rational = { version = "0.4", features = ["num-bigint"] }
+robust = "1.2"
+
 [features]
 anvilkit-bridge = ["mps-core/anvilkit-bridge"]
 relative-force = ["mps-core/relative-force"]

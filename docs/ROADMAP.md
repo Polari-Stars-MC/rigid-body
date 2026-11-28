@@ -31,6 +31,11 @@
 5. **文档守门只查图结构，不查内容。** `docs_index_consistency` 证明索引连通、链接可解析、ADR 编号连续、代码注释指针不悬空；它**不**证明页面里写的数字或结论仍然成立（`soft_body.md` 曾经写「87 个入口」而实际是 88）。数字以生成物 `metrics.rs` 为准，不要手抄进文档。
 6. **正确性没有下界。** 1233 个测试全绿只证明「没崩、没变」，不证明「算对了」——上一轮审查发现的 SPH 自贡献重复计算、轮胎力量纲错误、光子动量必得 NaN，全部在测试全绿的状态下存在过。缺的是解析解对照、守恒律断言，以及 114 个既无 JNI 绑定也无测试引用的入口（见 [CAPABILITY_MAP.md](CAPABILITY_MAP.md)）的基本有限性检查。
 7. **没有内存安全机械化。** `crates/mps-core` 有 799 个 `unsafe` 块，CI 里没有 Miri / ASAN / fuzz，也没有 `cargo audit`。`ffi_guard` 这条硬规则现在由 `verify_ffi_guard` 静态扫描（三个 crate 全覆盖），但扫描是文本级的，只能证明标识符出现在函数体里，不能证明它接得对。
+8. ~~**`mps-core` 没有浮动原点。**~~ **已落地（2026-11-16）**：`world_auto_recenter`
+   + `PhysicsWorld::recenter` / `recenter_blockers`，守门 4 条在
+   `crates/mps-test/src/rapier/world.rs`（含一条量化收益：`1e15` 处 60 步走不动的
+   物体，recenter 后 60 步正确前进约 1 m）。世界含软体/流体/颗粒或录制中时
+   显式返回 `ERR_UNSUPPORTED`，不做半平移。见 [ADR-0046](adr/0046-lossless-precision-stages.md) §2。
 
 ## 明确不做
 
@@ -41,6 +46,20 @@
 - 不把 `anvilkit` 或 `bevy_ecs` 变成默认依赖。
 - 不改 `DESIGN.md` / `OPTIMIZATION.md` 已有章节号来「整理文档」。新决定进 `docs/adr/`。
 - 不把 `rapier/` fork 的上游同步做成无记录的大合并。要同步就单独做，并写清行为差异。
+- 不把 `hyperreal`（或任何大整数/精确算术标量）放进模拟热路径、公式层或 C ABI。
+  它们只允许作为 `mps-test` 的 dev-dependency 做参考解。理由与实测见
+  [ADR-0042](adr/0042-hyperreal-availability-boundary.md) 与
+  [evidence/hyperreal-feasibility.md](evidence/hyperreal-feasibility.md)。
+- 不引入通用 CAS（`symbolica` 许可证 non-standard、`evalexpr` 是 AGPL），
+  也不自建多重根式类型——除到几何谓词真的出现 f64 判错为止。
+  见 [ADR-0043](adr/0043-exact-arithmetic-alternatives.md)。
+- 不用「双表示」（精确存储 + f64 热路径）或「分片标量」去绕精度问题：
+  实测同步成本 693×，分片只修好编译错误不修好设计。
+  见 [ADR-0044](adr/0044-precision-composition-strategy.md)。
+- 不把活的精确对象（`hyperreal::Real`）放进读密集的共享值里：`OnceLock<Real>`
+  与 `RwLock<Real>` 直接编译不过，`Mutex<Real>` 能过但 8 线程慢 35 倍。
+  惰性共享要**先降级成不可变值**（符号 / 位模式 / `BigInt`）再发布。
+  见 [ADR-0045](adr/0045-lazy-shared-exact-values.md)。
 
 ## 改路线时
 

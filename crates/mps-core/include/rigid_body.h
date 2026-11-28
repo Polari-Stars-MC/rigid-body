@@ -2322,6 +2322,10 @@ typedef struct TopologyOptimizationReport {
 
 
 
+
+
+
+
 #ifdef __cplusplus
 extern "C" {
 #endif // __cplusplus
@@ -12668,6 +12672,30 @@ uint32_t world_get_pipeline_timings(const struct WorldHandle *world,
  * or local-pose change. The next region query rebuilds bounds lazily.
  */
 struct Bool world_invalidate_region_index(struct WorldHandle *world);
+
+/**
+ * Automatic floating-origin recentering.
+ *
+ * Re-anchors the world around `pivot`'s current position once it has drifted
+ * more than `threshold` metres from the world origin. This is the fix for the
+ * precision loss described in ADR-0046 §2: at large coordinates a 1 cm detail
+ * falls below the `f64` ulp, and no amount of compensated arithmetic can
+ * recover it — the pose has to be stored relative to a nearby origin.
+ *
+ * Returns 1 when a recenter happened, writing the applied offset to
+ * `out_offset` (3 adjacent `f64`); 0 when it did not. A 0 return with the
+ * error slot populated (see `last_error_code`) means the request was rejected:
+ * invalid threshold, dead pivot handle, or a world containing soft bodies /
+ * fluids / granular bodies / an active recording.
+ *
+ * # Safety
+ * `world` must be null or a pointer from `world_create`; `out_offset` must be
+ * null or point to 3 writable `f64`.
+ */
+uint8_t world_auto_recenter(struct WorldHandle *world,
+                            uint64_t pivot,
+                            double threshold,
+                            struct Vec3 *out_offset);
 
 /**
  * Enables or suspends dynamic bodies inside a spherical spatial region.

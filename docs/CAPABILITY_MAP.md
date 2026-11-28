@@ -11,10 +11,10 @@
 | 项 | 数量 |
 | --- | --- |
 | `mps-core` 里有 `extern "C"` 入口的源模块 | 64 |
-| `mps-core` C ABI 入口总数 | 1003 |
-| 其中出现在生成头文件 `rigid_body.h` 里 | 1003 |
-| 其中被 `mps-jni` 的 `jni!` 体引用 | 614 |
-| 其中被 `mps-test` 引用 | 840 |
+| `mps-core` C ABI 入口总数 | 1004 |
+| 其中出现在生成头文件 `rigid_body.h` 里 | 1004 |
+| 其中被 `mps-jni` 的 `jni!` 体引用 | 615 |
+| 其中被 `mps-test` 引用 | 841 |
 | 既无 JNI 绑定也无测试引用 | 57 |
 
 ## 模块表
@@ -88,7 +88,7 @@
 | `vehicle` | `vehicle_controller_*` | 12 | — | set_param 4 / read_param 2 / topology 1 / dedicated 5 | [vehicle.md](mps-core/vehicle.md) | [vehicle.rs](../crates/mps-test/src/rapier/vehicle.rs) | 12 | 10 |
 | `volcano` | `volcano_*` | 9 | — | set_param 1 / clear_param 1 / topology 2 / dedicated 5 | [volcano.md](mps-core/volcano.md) | [volcano.rs](../crates/mps-test/src/rapier/volcano.rs) | 9 | 9 |
 | `voxel` | — | 23 | — | set_param 1 / read_param 3 / topology 2 / dedicated 17 | [voxel.md](mps-core/voxel.md) | [voxel.rs](../crates/mps-test/src/rapier/voxel.rs) | 21 | 8 |
-| `world` | — | 42 | 5 | set_param 12 / read_param 16 / topology 1 / dedicated 13 | [world.md](mps-core/world.md) | [world.rs](../crates/mps-test/src/rapier/world.rs) | 36 | 25 |
+| `world` | — | 43 | 5 | set_param 12 / read_param 16 / topology 1 / dedicated 14 | [world.md](mps-core/world.md) | [world.rs](../crates/mps-test/src/rapier/world.rs) | 37 | 26 |
 
 ### 可合并组汇总
 
@@ -98,9 +98,9 @@
 | `clear_param` | `*_clear_<prop>` → `*_set_param(e, PROP, none)` | 32 |
 | `read_param` | `*_get_<prop>` / `*_read_<prop>` → `*_get_param(e, PROP, out)` | 118 |
 | `topology` | `*_add/insert/remove/detach/attach_*`（第二批） | 57 |
-| `dedicated` | 带真实逻辑，必须保留专用入口 | 593 |
+| `dedicated` | 带真实逻辑，必须保留专用入口 | 594 |
 
-**属性通道可直接吸收 353 个入口（占 1003 的 35%）。**
+**属性通道可直接吸收 353 个入口（占 1004 的 35%）。**
 
 ## 头文件声明了、默认构建里没有
 

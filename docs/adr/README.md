@@ -47,5 +47,11 @@
 | [0039](0039-particle-cie-rgb.md) | 粒子云 + CIE 积分（补上链条最后一个能力缺口） | 接受 |
 | [0040](0040-cosmos-abi-contract.md) | mps-cosmos ABI 契约（含三个对轨道体无效的 setter，纠正上一轮的统计错误） | 接受 |
 | [0041](0041-host-integration-guide.md) | 宿主集成指南（1045 个 ABI 的入口地图）+ 三处事实修正 | 接受 |
+| [0042](0042-hyperreal-availability-boundary.md) | hyperreal 的适用边界：参考解层可用，模拟热路径不可用（`Real` 非 `Sync` + ABI 是 `double` + 精确表示会增长） | 接受 |
+| [0043](0043-exact-arithmetic-alternatives.md) | 精确算术替代品选型：分数存储可用（`Rational`/`BigRational` 均 `Send+Sync`），延迟运算与符号化开方无现成许可干净的 crate，自建不会更快 | 接受 |
+| [0044](0044-precision-composition-strategy.md) | 精度组合策略：判定路径可组合（`i128` 0.95× / `robust` 1.57×），累积路径不可组合（双表示同步成本 693×） | 接受 |
+| [0045](0045-lazy-shared-exact-values.md) | 惰性精确值：算一次、发布成不可变、之后只读共享（`OnceLock<Real>`/`RwLock<Real>` 编译不过，`Mutex<Real>` 8 线程慢 35 倍） | 接受 |
+| [0046](0046-lossless-precision-stages.md) | 无损精度按阶段分：累加用 Kahan（已有）、存储用浮动原点（`mps-core` 缺）、乘加用 DD（暂不需要）、判定用精确谓词；DD 救不了存储期丢失 | 接受 |
+| [0047](0047-rapier-f128-feasibility.md) | rapier 兼容 f128：门槛未过（`f128` unstable + 5 个上游 crate 要 fork + ABI 是 `double`），且软浮点 36–68× 慢于 DD 的 5.7–14.8×，排为条件触发备选 | 接受 |
 
 仓库根的 [DESIGN.md](../../DESIGN.md) 和 [OPTIMIZATION.md](../../OPTIMIZATION.md) 是被源码注释引用的章节索引，不是 ADR 的前身。它们的 `§` 编号继续留在原地。

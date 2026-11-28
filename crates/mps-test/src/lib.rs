@@ -170,3 +170,7 @@ pub mod no_inline_cfg_test;
 // 每个 extern "C" 必须套 ffi_guard/ffi_scalar（AGENTS.md 硬性规定）——
 // 跨整个 rapier 树 + cosmos ffi 的横向审计，不属于镜像树。
 pub mod verify_ffi_guard;
+
+// 精度阶梯对比：f64 / i128 / robust / 精确有理数 的精度·速度·内存，
+// 是 ADR-0042/0043/0044 的落地守门。跨精度层，不属于镜像树。
+pub mod precision_ladder;

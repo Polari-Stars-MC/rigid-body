@@ -1200,6 +1200,136 @@ pub(crate) fn refresh_region_body(world: &mut PhysicsWorld, handle: ColliderHand
     }
 }
 
+impl PhysicsWorld {
+    /// Why floating-origin recentering must be refused for this world, or
+    /// `None` when it is safe.
+    ///
+    /// Only pure rigid-body worlds are supported. Soft bodies, SPH fluids and
+    /// DEM granular bodies each own **independent absolute particle
+    /// coordinates**; translating only the rigid bodies would leave them
+    /// misaligned with the world, and would do so *silently*. A live debug
+    /// recording stores absolute poses, so recentering mid-recording would make
+    /// the replay disagree with the capture.
+    ///
+    /// Refusing is deliberate: a half-correct recenter is worse than none.
+    pub fn recenter_blockers(&self) -> Option<&'static str> {
+        if !self.soft_bodies.is_empty() {
+            return Some("world contains soft bodies; floating origin is rigid-body only");
+        }
+        if !self.fluids.is_empty() {
+            return Some("world contains SPH fluid bodies; floating origin is rigid-body only");
+        }
+        if !self.granular_bodies.is_empty() {
+            return Some("world contains granular bodies; floating origin is rigid-body only");
+        }
+        if self.debug_recording.is_some() {
+            return Some("debug recording is active; recentering would corrupt the replay");
+        }
+        None
+    }
+
+    /// Floating-origin recentering: translate every rigid pose by `-pivot`, so
+    /// the world is re-anchored around `pivot`.
+    ///
+    /// Velocities, gravity and integration parameters are translation
+    /// invariants and are left untouched. Colliders parented to a body derive
+    /// their world pose from it, so only unattached colliders are translated
+    /// separately. The body-centre BVH caches absolute centres and is
+    /// invalidated so the next region query rebuilds it lazily.
+    ///
+    /// Returns the applied offset (`-pivot`). A non-finite or zero `pivot`
+    /// returns `Vector::ZERO` and changes nothing.
+    ///
+    /// Callers must consult [`Self::recenter_blockers`] first.
+    pub fn recenter(&mut self, pivot: Vector) -> Vector {
+        if !pivot.x.is_finite() || !pivot.y.is_finite() || !pivot.z.is_finite() {
+            return Vector::ZERO;
+        }
+        if pivot == Vector::ZERO {
+            return Vector::ZERO;
+        }
+        let offset = -pivot;
+
+        for (_, body) in self.bodies.iter_mut() {
+            body.set_translation(body.translation() + offset, true);
+        }
+        // Only unattached colliders carry their own absolute pose; parented ones
+        // follow the body they were just translated with.
+        for (_, collider) in self.colliders.iter_mut() {
+            if collider.parent().is_none() {
+                collider.set_translation(collider.translation() + offset);
+            }
+        }
+
+        *self.body_spatial_index.lock() = None;
+        offset
+    }
+}
+
+/// Automatic floating-origin recentering.
+///
+/// Re-anchors the world around `pivot`'s current position once it has drifted
+/// more than `threshold` metres from the world origin. This is the fix for the
+/// precision loss described in ADR-0046 §2: at large coordinates a 1 cm detail
+/// falls below the `f64` ulp, and no amount of compensated arithmetic can
+/// recover it — the pose has to be stored relative to a nearby origin.
+///
+/// Returns 1 when a recenter happened, writing the applied offset to
+/// `out_offset` (3 adjacent `f64`); 0 when it did not. A 0 return with the
+/// error slot populated (see `last_error_code`) means the request was rejected:
+/// invalid threshold, dead pivot handle, or a world containing soft bodies /
+/// fluids / granular bodies / an active recording.
+///
+/// # Safety
+/// `world` must be null or a pointer from `world_create`; `out_offset` must be
+/// null or point to 3 writable `f64`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn world_auto_recenter(
+    world: *mut WorldHandle,
+    pivot: u64,
+    threshold: f64,
+    out_offset: *mut Vec3,
+) -> u8 {
+    ffi_guard(0u8, || {
+        let Some(world) = (unsafe { world.as_mut() }) else {
+            set_error(ERR_NULL_POINTER, "world is null");
+            return 0;
+        };
+        if !threshold.is_finite() || threshold <= 0.0 {
+            set_error(
+                ERR_INVALID_ARGUMENT,
+                "threshold must be finite and positive",
+            );
+            return 0;
+        }
+        let Some(body) = world.inner.bodies.get(unpack_rigid_body_handle(pivot)) else {
+            set_error(ERR_NOT_FOUND, "pivot body handle is not live");
+            return 0;
+        };
+        let position = body.translation();
+        let distance_sq =
+            position.x * position.x + position.y * position.y + position.z * position.z;
+        if distance_sq <= threshold * threshold {
+            clear_error();
+            return 0;
+        }
+        if let Some(reason) = world.inner.recenter_blockers() {
+            set_error(ERR_UNSUPPORTED, reason);
+            return 0;
+        }
+        let offset = world.inner.recenter(position);
+        if let Some(out) = unsafe { out_offset.as_mut() } {
+            *out = Vec3 {
+                x: offset.x,
+                y: offset.y,
+                z: offset.z,
+            };
+        }
+        clear_error();
+        1
+    })
+}
+
 /// Enables or suspends dynamic bodies inside a spherical spatial region.
 /// Suspended bodies are put to sleep and excluded from active islands until
 /// they are re-enabled. Returns the number of affected bodies.

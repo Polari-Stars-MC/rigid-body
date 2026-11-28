@@ -283,4 +283,201 @@ mod tests {
             "frozen-domain step ratio {ratio:.3} exceeds 0.4"
         );
     }
+
+    // ------------------------------------------------------------------
+    // 浮动原点重定位（ADR-0046 §2）
+    // ------------------------------------------------------------------
+
+    /// 建一个零重力、只含一个动态刚体的最小世界，返回 `(world, handle)`。
+    fn world_with_one_body(
+        gravity: Vec3,
+        at: Vec3,
+    ) -> (*mut mps_core::rapier::ffi::WorldHandle, u64) {
+        let world = world_create(gravity);
+        assert!(!world.is_null());
+        let builder =
+            mps_core::rapier::rigid_body::rigid_body_builder_create(BodyStatus::Dynamic as u32);
+        let body = mps_core::rapier::rigid_body::rigid_body_builder_build(builder);
+        let handle = mps_core::rapier::rigid_body::world_insert_rigid_body(world, body);
+        assert_ne!(handle, 0);
+        let handles = [handle];
+        let poses = [at.x, at.y, at.z, 0.0, 0.0, 0.0, 1.0];
+        assert_eq!(
+            world_update_body_poses(world, handles.as_ptr(), poses.as_ptr(), 1, Bool::TRUE),
+            1
+        );
+        (world, handle)
+    }
+
+    #[test]
+    fn auto_recenter_moves_the_world_to_the_pivot_and_reports_the_offset() {
+        let (world, handle) = world_with_one_body(
+            Vec3 {
+                x: 0.0,
+                y: -9.81,
+                z: 0.0,
+            },
+            Vec3 {
+                x: 1000.0,
+                y: 2000.0,
+                z: 3000.0,
+            },
+        );
+
+        let mut offset = Vec3::default();
+        let executed = unsafe { world_auto_recenter(world, handle, 1.0, &mut offset) };
+        assert_eq!(
+            executed, 1,
+            "a pivot far past the threshold must trigger a recenter"
+        );
+        assert_eq!(offset.x, -1000.0);
+        assert_eq!(offset.y, -2000.0);
+        assert_eq!(offset.z, -3000.0);
+
+        let after = mps_core::rapier::rigid_body::rigid_body_get_translation(world, handle);
+        assert_eq!(after.x, 0.0, "body must land exactly on the new origin");
+        assert_eq!(after.y, 0.0);
+        assert_eq!(after.z, 0.0);
+        world_destroy(world);
+    }
+
+    #[test]
+    fn auto_recenter_is_a_noop_when_the_pivot_is_within_the_threshold() {
+        let (world, handle) = world_with_one_body(
+            Vec3 {
+                x: 0.0,
+                y: -9.81,
+                z: 0.0,
+            },
+            Vec3 {
+                x: 0.5,
+                y: 0.0,
+                z: 0.0,
+            },
+        );
+        let mut offset = Vec3 {
+            x: 7.0,
+            y: 7.0,
+            z: 7.0,
+        };
+        let executed = unsafe { world_auto_recenter(world, handle, 1.0, &mut offset) };
+        assert_eq!(executed, 0, "within the threshold the world must not move");
+        assert_eq!(
+            offset.x, 7.0,
+            "out_offset must be left untouched on a no-op"
+        );
+        let after = mps_core::rapier::rigid_body::rigid_body_get_translation(world, handle);
+        assert_eq!(after.x, 0.5, "position must be unchanged");
+        world_destroy(world);
+    }
+
+    #[test]
+    fn auto_recenter_rejects_bad_thresholds_and_dead_handles() {
+        use mps_core::rapier::error::{ERR_INVALID_ARGUMENT, ERR_NOT_FOUND, last_error_code};
+
+        let (world, handle) = world_with_one_body(
+            Vec3 {
+                x: 0.0,
+                y: -9.81,
+                z: 0.0,
+            },
+            Vec3 {
+                x: 1000.0,
+                y: 0.0,
+                z: 0.0,
+            },
+        );
+        let mut offset = Vec3::default();
+
+        for bad in [0.0_f64, -1.0, f64::NAN, f64::INFINITY] {
+            let executed = unsafe { world_auto_recenter(world, handle, bad, &mut offset) };
+            assert_eq!(executed, 0, "threshold {bad} must be rejected");
+            assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+        }
+
+        let executed = unsafe { world_auto_recenter(world, u64::MAX, 1.0, &mut offset) };
+        assert_eq!(executed, 0, "a dead pivot handle must be rejected");
+        assert_eq!(last_error_code(), ERR_NOT_FOUND);
+
+        // The world must still be usable after all the rejections.
+        let after = mps_core::rapier::rigid_body::rigid_body_get_translation(world, handle);
+        assert_eq!(after.x, 1000.0);
+        world_destroy(world);
+    }
+
+    /// 浮动原点真正的收益：在 `1e15` 处，一个 `1/60 s`、`1 m/s` 的步进
+    /// （位移 0.0167 m）**小于该量级的 ulp（0.125 m）**，物体根本不会移动。
+    /// recenter 之后同样的步进能正常累积。
+    ///
+    /// 这也划清了边界：recenter 让**之后**的运动可表示；它不能恢复
+    /// 已经在存储阶段坍缩掉的位（ADR-0046 §2C）。
+    #[test]
+    fn auto_recenter_makes_sub_ulp_motion_representable_again() {
+        let (world, handle) = world_with_one_body(
+            Vec3 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            },
+            Vec3 {
+                x: 1.0e15,
+                y: 0.0,
+                z: 0.0,
+            },
+        );
+        let handles = [handle];
+        let velocities = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        assert_eq!(
+            world_update_body_velocities(
+                world,
+                handles.as_ptr(),
+                velocities.as_ptr(),
+                1,
+                Bool::TRUE
+            ),
+            1
+        );
+
+        let far = 1.0e15_f64;
+        let dt = 1.0 / 60.0;
+        // Sleeping would zero the velocity once the body stops displacing — and
+        // at 1e15 it stops displacing precisely because the step is sub-ulp.
+        // That would confound the thing under test (representability), so turn
+        // sleeping off for this case.
+        assert_eq!(
+            world_apply_runtime_settings(world, 4, 1, 0, 0, 0, 0),
+            Bool::TRUE
+        );
+        let v_set = mps_core::rapier::rigid_body::rigid_body_get_linvel(world, handle);
+        assert_eq!(v_set.x, 1.0, "velocity write must take effect");
+        for _ in 0..60 {
+            world_step(world, dt);
+        }
+        let stuck = mps_core::rapier::rigid_body::rigid_body_get_translation(world, handle);
+        assert_eq!(
+            stuck.x, far,
+            "at 1e15 a 0.0167 m step is below the ulp, so the body cannot move at all"
+        );
+
+        // Re-anchor onto the body, then the same steps accumulate correctly.
+        let mut offset = Vec3::default();
+        let executed = unsafe { world_auto_recenter(world, handle, 1.0, &mut offset) };
+        assert_eq!(executed, 1);
+        let anchored = mps_core::rapier::rigid_body::rigid_body_get_translation(world, handle);
+        assert_eq!(
+            anchored.x, 0.0,
+            "recenter must put the body at the new origin"
+        );
+
+        for _ in 0..60 {
+            world_step(world, dt);
+        }
+        let moved = mps_core::rapier::rigid_body::rigid_body_get_translation(world, handle);
+        assert!(
+            (moved.x - 1.0).abs() < 1.0e-6,
+            "after recentering the same 60 steps must advance by ~1 m, got {}",
+            moved.x
+        );
+        world_destroy(world);
+    }
 }

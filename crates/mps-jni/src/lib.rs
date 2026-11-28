@@ -398,6 +398,18 @@ jni!(long worldInsertDefaultCollider(long world, long body, long simple_builder,
 jni!(void worldDestroy(long world) { wo::world_destroy(wm(world)); });
 jni!(void worldStep(long world, double delta_seconds) { wo::world_step(wm(world), delta_seconds); });
 jni!(boolean worldApplyRuntimeSettings(long world, int solver_iterations, int ccd_substeps, int collision_events, int contact_force_events, int enable_ccd, int enable_sleeping) { wo::world_apply_runtime_settings(wm(world), solver_iterations as u32, ccd_substeps as u32, collision_events as u32, contact_force_events as u32, enable_ccd as u32, enable_sleeping as u32).0 as jbyte });
+
+// 浮动原点自动重定位（ADR-0046 §2）：pivot 刚体离世界原点超过 `threshold`
+// 米时，把全体刚体位姿平移 `-pivot`（速度/重力不动）。
+// 返回 1 = 已执行，`out_offset`（3×f64 native 缓冲，24 字节）收到实际平移量；
+// 0 = 未执行。返回 0 时错误细节在 `abiLastErrorCode`：阈值非法
+// （ERR_INVALID_ARGUMENT）、pivot 句柄已死（ERR_NOT_FOUND）、或世界含
+// 软体/流体/颗粒/录制中（ERR_UNSUPPORTED，不做半平移）。
+jni!(int worldAutoRecenter(long world, long pivot, double threshold, long out_offset) {
+    unsafe {
+        wo::world_auto_recenter(wm(world), pivot as u64, threshold, pm::<Vec3>(out_offset)) as jint
+    }
+});
 jni!(int worldGetPipelineTimings(long world, long out_values, int capacity) { wo::world_get_pipeline_timings(wcp(world), pm::<f64>(out_values), checked_u32_from_jint(capacity)) as jint });
 jni!(int worldSetRegionActive(long world, double x, double y, double z, double radius, boolean active) { wo::world_set_region_active(wm(world), v3(x,y,z), radius, if active != 0 { mps_core::rapier::ffi::Bool::TRUE } else { mps_core::rapier::ffi::Bool::FALSE }) as jint });
 jni!(boolean worldSetRegionStepInterval(long world, double x, double y, double z, double radius, int interval) { wo::world_set_region_step_interval(wm(world), v3(x,y,z), radius, interval as u32).0 as jbyte });
@@ -2163,6 +2175,35 @@ jni_space!(int cosmosBodyLinvelOut(long world, long body, long out_linvel) {
     let Some(v) = w.body_linvel(unpack_handle(body)) else { return -1; };
     if let Some(out) = unsafe { pm::<Vec3>(out_linvel).as_mut() } {
         out.x = v.x; out.y = v.y; out.z = v.z;
+    }
+    1
+});
+
+// cosmos 浮动原点：手动重定位。以 (px,py,pz) 为新原点，全体刚体与引力源
+// 同平移；`out_offset` 收到 `-(px,py,pz)`。返回 1 = 已执行。
+// 与 core 的 `worldAutoRecenter` 不同，cosmos 的世界只有刚体 + 天体源，
+// 所以这里可以无条件平移（没有软体/流体/颗粒要一起搬）。
+jni_space!(int cosmosWorldRecenter(long world, double px, double py, double pz, long out_offset) {
+    let w = unsafe { (world as *mut CosmosWorld).as_mut() };
+    let Some(w) = w else { return 0; };
+    let offset = w.recenter(Vector::new(px, py, pz));
+    if let Some(out) = unsafe { pm::<Vec3>(out_offset).as_mut() } {
+        out.x = offset.x; out.y = offset.y; out.z = offset.z;
+    }
+    1
+});
+
+// cosmos 浮动原点：自动重定位。仅当 pivot 刚体离原点超过 `threshold` 米才执行。
+// 返回 1 = 已执行（`out_offset` 有效）；0 = 未执行（`out_offset` 不动）。
+jni_space!(int cosmosWorldAutoRecenter(long world, long pivot, double threshold, long out_offset) {
+    let w = unsafe { (world as *mut CosmosWorld).as_mut() };
+    let Some(w) = w else { return 0; };
+    let (executed, offset) = w.auto_recenter(unpack_handle(pivot), threshold);
+    if !executed {
+        return 0;
+    }
+    if let Some(out) = unsafe { pm::<Vec3>(out_offset).as_mut() } {
+        out.x = offset.x; out.y = offset.y; out.z = offset.z;
     }
     1
 });

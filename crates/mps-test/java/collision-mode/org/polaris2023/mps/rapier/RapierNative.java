@@ -13,6 +13,16 @@ public final class RapierNative {
     public static native void worldDestroy(long world);
     public static native void worldStep(long world, double dt);
     public static native boolean worldApplyRuntimeSettings(long world, int iterations, int substeps, int collision, int contact, int ccd, int sleeping);
+    /**
+     * 浮动原点自动重定位（ADR-0046 §2）。pivot 刚体离原点超过 {@code threshold}
+     * 米时把全体刚体位姿平移 {@code -pivot}；{@code outOffset} 指向 24 字节
+     * native 缓冲（3×f64），收到实际平移量。
+     *
+     * 返回 1 = 已执行；0 = 未执行。返回 0 时错误细节在 {@code abiLastErrorCode()}：
+     * 阈值非法(2) / pivot 句柄已死(3) / 世界含软体-流体-颗粒或录制中(5，
+     * 不做半平移)。
+     */
+    public static native int worldAutoRecenter(long world, long pivot, double threshold, long outOffset);
     public static native int worldSetRegionActive(long world, double x, double y, double z, double radius, boolean active);
     public static native boolean worldSetRegionStepInterval(long world, double x, double y, double z, double radius, int interval);
     public static native int worldWakeRegion(long world, double x, double y, double z, double radius);
