@@ -18,6 +18,7 @@
 //! 当前位置/速度来评估足够），保持单条积分路径，避免半步力再喂回 rapier。
 
 use crate::gravity::{CelestialSource, NBodySource, celestial_acceleration};
+use crate::offset::{Offset, Position};
 use rapier3d::prelude::{RigidBody, RigidBodyHandle, RigidBodySet, Rotation, Vector};
 use rayon::prelude::*;
 
@@ -132,12 +133,18 @@ pub const DEFAULT_ROT: Rotation = Rotation::IDENTITY;
 
 /// 对单体的总加速度评估（天体引力 + n-body + 环境扰动），返回加速度 (m/s²)。
 ///
+/// `probe` 是 [`Position`]：加速度入口接收坐标，但**每一段**都用
+/// `Offset::between` 形成相对位移后再算力（[ADR-0048 P0]）。这是加速段的
+/// 唯一坐标入口，函数体内不存在「以坐标为力律输入」的路径。
+///
 /// 一处统一把"力"换算成"加速度"：阻力/光压的 `*_force` 返回 N，除以 `mass`。
 /// 共享环境数据走 [`AccelContext`]；per-body 的 `handle`/`mass`/`perturbation`
 /// 仍按值/引用传入。
+///
+/// [ADR-0048 P0]: ../../../docs/adr/0048-relative-quantities-in-force-laws.md
 #[inline]
 pub fn total_acceleration(
-    position: Vector,
+    probe: Position,
     velocity: Vector,
     mass: f64,
     handle: RigidBodyHandle,
@@ -155,7 +162,7 @@ pub fn total_acceleration(
     } = *ctx;
     // 天体引力段（含相对论后牛顿修正）——从 ZERO 起的逐项累加序列与历史串行
     // 版本完全一致（段函数只是把同一段封出来供 `accel_routable` 的并行组合复用）。
-    let mut acc = celestial_segment(position, velocity, ctx);
+    let mut acc = celestial_segment(probe, velocity, ctx);
 
     // n-body 互引力（位置函数，跳过自身）
     // 抽成 `contrib(src_seq, src)` 闭包：单个源对 `acc_nb` 的增量贡献，与
@@ -170,12 +177,12 @@ pub fn total_acceleration(
         //     P1 2026-08-20），与串行主路径逐位一致（lock-down 已证）。
         // 二者独立可叠加（同时设则外层并行、内层 SIMD）；单设其一便于 A/B 对比。
         let acc_nb = if ctx.nb_parallel {
-            n_body_acceleration_reduce(position, handle, ctx)
+            n_body_acceleration_reduce(probe, handle, ctx)
         } else if ctx.ff_simd {
             // F（C2 复活，bit-identical 版 SIMD）：4 路打包每源项（标量 sqrt +
             // lane-wise mul/div，按源序提取逐 lane 左折叠），与下方逐源标量循环
             // 逐位一致。
-            far_field_monopole_simd(position, handle, ctx)
+            far_field_monopole_simd(probe, handle, ctx)
         } else {
             // 串行主路径：与历史版本逐位一致（bit-identical）。
             let mut acc_nb = Vector::ZERO;
@@ -214,7 +221,7 @@ pub fn total_acceleration(
                     seq += 1;
                     continue;
                 }
-                let d = r_j - position;
+                let d = Offset::between(Position::from_vector(r_j), probe);
                 let dist_sq = d.length_squared() + softening_sq;
                 if dist_sq < 1.0 {
                     seq += 1;
@@ -240,17 +247,18 @@ pub fn total_acceleration(
                         if mp.gm <= 0.0 {
                             continue;
                         }
-                        let world = r_j + rot * mp.local_offset;
-                        let d_i = world - position;
+                        let world =
+                            Position::from_vector(r_j) + Offset::rotated(mp.local_offset, rot);
+                        let d_i = Offset::between(world, probe);
                         let dist_sq_i = d_i.length_squared() + softening_sq;
                         if dist_sq_i < 1.0 {
                             continue;
                         }
                         let dist_i = dist_sq_i.sqrt();
-                        acc_nb += d_i * (mp.gm / (dist_sq_i * dist_i));
+                        acc_nb += d_i.to_vector() * (mp.gm / (dist_sq_i * dist_i));
                     }
                 } else {
-                    acc_nb += d * (gm / (dist_sq * dist));
+                    acc_nb += d.to_vector() * (gm / (dist_sq * dist));
                 }
                 seq += 1;
             }
@@ -261,7 +269,7 @@ pub fn total_acceleration(
 
     // 环境扰动（阻力依赖速度，光压依赖位置）；力 → 加速度。逐项加进 `acc`
     // （不做块内预求和），保持与串行主路径完全相同的累加序列。
-    add_perturbation_segment(&mut acc, position, velocity, mass, ctx, perturbation);
+    add_perturbation_segment(&mut acc, probe, velocity, mass, ctx, perturbation);
 
     acc
 }
@@ -272,7 +280,7 @@ pub fn total_acceleration(
 /// 天体段加法序列逐字一致。抽出为独立段函数，供 `accel_routable` 的并行组合
 /// 按「天体段 → 一次 n-body 和 → 扰动段」的顺序重组（与串行逐位一致）。
 #[inline]
-fn celestial_segment(position: Vector, velocity: Vector, ctx: &AccelContext<'_>) -> Vector {
+fn celestial_segment(probe: Position, velocity: Vector, ctx: &AccelContext<'_>) -> Vector {
     let AccelContext {
         celestials,
         central_body,
@@ -287,12 +295,21 @@ fn celestial_segment(position: Vector, velocity: Vector, ctx: &AccelContext<'_>)
     } else {
         let has_relativistic = !matches!(relativistic, crate::world::RelativisticCorrection::None);
         for src in celestials {
-            acc += celestial_acceleration(position, src);
+            // 相对位移在这里显式形成：力律只接收 `Offset`（ADR-0048 P0），
+            // 浮动原点重定心的不变性因此不依赖力律函数体里的隐式减法。
+            acc += celestial_acceleration(src.offset_to(probe), src);
             if has_relativistic
                 && let Some(central) = central_body
                 && std::ptr::eq(src.body as *const _, central as *const _)
             {
-                acc += relativistic_acceleration(position, velocity, central.gm, relativistic);
+                // 后牛顿修正取「相对中心天体」的位矢；当前实现假定中心天体
+                // 位于世界原点（与 recenter 前一致），故直接取坐标本身。
+                acc += relativistic_acceleration(
+                    probe.to_vector(),
+                    velocity,
+                    central.gm,
+                    relativistic,
+                );
             }
         }
     }
@@ -311,7 +328,7 @@ fn celestial_segment(position: Vector, velocity: Vector, ctx: &AccelContext<'_>)
 #[inline]
 fn add_perturbation_segment(
     acc: &mut Vector,
-    position: Vector,
+    probe: Position,
     velocity: Vector,
     mass: f64,
     ctx: &AccelContext<'_>,
@@ -322,6 +339,10 @@ fn add_perturbation_segment(
         sun_position,
         ..
     } = *ctx;
+    // 扰动是位置相关的标量力（大气标高、光压方向）。位矢在本段显式降级：
+    // `position` 只用于「到中心天体」的模长与旋转，太阳方向用 `Offset` 形成。
+    // 当前实现假定中心天体位于世界原点（既有行为，未随 P0 改变）。
+    let position = probe.to_vector();
     if let Some(cfg) = perturbation
         && mass > 0.0
     {
@@ -345,15 +366,16 @@ fn add_perturbation_segment(
             }
         }
         if cfg.enable_solar && cfg.optical_area > 0.0 {
-            let sun_to_body = position - sun_position;
+            // 从太阳指向探针的位移：源与探针同平移时逐位不变（ADR-0048 P0）。
+            let sun_to_body = Offset::between(probe, Position::from_vector(sun_position));
             let r = sun_to_body.length();
             let sun_dir = if r > 1e-9 {
-                -sun_to_body / r
+                -sun_to_body.to_vector() / r
             } else {
                 Vector::ZERO
             };
             let f = crate::perturbation::solar_pressure_force(
-                sun_to_body,
+                sun_to_body.to_vector(),
                 sun_dir,
                 cfg.optical_area,
                 cfg.reflectivity,
@@ -381,7 +403,7 @@ fn add_perturbation_segment(
 /// 阈值：源数 < `M_PARALLEL_MIN`（`8`）时退化成普通串行（rayon 启动开销不划算）。
 /// slice 为空时返回 `Vector::ZERO`(与 `total_acceleration` 空源路径一致)。
 pub fn n_body_acceleration_reduce(
-    position: Vector,
+    probe: Position,
     handle: RigidBodyHandle,
     ctx: &AccelContext,
 ) -> Vector {
@@ -416,7 +438,7 @@ pub fn n_body_acceleration_reduce(
         if src.handle.into_raw_parts().0 as usize == exclude || gm <= 0.0 {
             return None;
         }
-        let d = r_j - position;
+        let d = Offset::between(Position::from_vector(r_j), probe);
         let dist_sq = d.length_squared() + softening_sq;
         if dist_sq < 1.0 {
             return None;
@@ -435,18 +457,18 @@ pub fn n_body_acceleration_reduce(
                 if mp.gm <= 0.0 {
                     continue;
                 }
-                let world = r_j + rot * mp.local_offset;
-                let d_i = world - position;
+                let world = Position::from_vector(r_j) + Offset::rotated(mp.local_offset, rot);
+                let d_i = Offset::between(world, probe);
                 let dist_sq_i = d_i.length_squared() + softening_sq;
                 if dist_sq_i < 1.0 {
                     continue;
                 }
                 let dist_i = dist_sq_i.sqrt();
-                acc += d_i * (mp.gm / (dist_sq_i * dist_i));
+                acc += d_i.to_vector() * (mp.gm / (dist_sq_i * dist_i));
             }
             Some(acc)
         } else {
-            Some(d * (gm / (dist_sq * dist)))
+            Some(d.to_vector() * (gm / (dist_sq * dist)))
         }
     };
 
@@ -490,7 +512,7 @@ pub fn n_body_acceleration_reduce(
 /// 物理/ABI/输出与串行主路径逐位一致（由 lock-down 测试严格验证）。
 #[allow(clippy::too_many_lines)]
 pub fn far_field_monopole_simd(
-    position: Vector,
+    probe: Position,
     handle: RigidBodyHandle,
     ctx: &AccelContext,
 ) -> Vector {
@@ -498,6 +520,9 @@ pub fn far_field_monopole_simd(
     let sources = ctx.n_body_sources;
     let n = sources.len();
     let softening_sq = ctx.softening_sq;
+    // SIMD 通道要逐 lane 做 `p_i - probe` 的分量减法，故这里取一次坐标分量；
+    // 标量回退分支仍走 `Offset::between`（ADR-0048 P0 的落点在那一侧）。
+    let probe_v = probe.to_vector();
     let exclude = handle.into_raw_parts().0 as usize;
     let simd_eligible = |s: &crate::gravity::NBodySource| {
         // 近场不规则源（带 points）必须标量走 O(P) 循环；其余可用 SIMD 打包。
@@ -520,22 +545,22 @@ pub fn far_field_monopole_simd(
             let (p3, g3) = unsafe { *ctx.source_pos_gm.get_unchecked(i + 3) };
             // dx/dy/dz 打包（lane-wise，bit-identical）
             let dx = f64x4::new([
-                p0.x - position.x,
-                p1.x - position.x,
-                p2.x - position.x,
-                p3.x - position.x,
+                p0.x - probe_v.x,
+                p1.x - probe_v.x,
+                p2.x - probe_v.x,
+                p3.x - probe_v.x,
             ]);
             let dy = f64x4::new([
-                p0.y - position.y,
-                p1.y - position.y,
-                p2.y - position.y,
-                p3.y - position.y,
+                p0.y - probe_v.y,
+                p1.y - probe_v.y,
+                p2.y - probe_v.y,
+                p3.y - probe_v.y,
             ]);
             let dz = f64x4::new([
-                p0.z - position.z,
-                p1.z - position.z,
-                p2.z - position.z,
-                p3.z - position.z,
+                p0.z - probe_v.z,
+                p1.z - probe_v.z,
+                p2.z - probe_v.z,
+                p3.z - probe_v.z,
             ]);
             let dist_sq = dx * dx + dy * dy + dz * dz + f64x4::splat(softening_sq);
             let gm = f64x4::new([g0, g1, g2, g3]);
@@ -605,7 +630,7 @@ pub fn far_field_monopole_simd(
                 i += 1;
                 continue;
             }
-            let d = r_j - position;
+            let d = Offset::between(Position::from_vector(r_j), probe);
             let dsq = d.length_squared() + softening_sq;
             if dsq < 1.0 {
                 i += 1;
@@ -626,17 +651,17 @@ pub fn far_field_monopole_simd(
                     if mp.gm <= 0.0 {
                         continue;
                     }
-                    let world = r_j + rot * mp.local_offset;
-                    let di = world - position;
+                    let world = Position::from_vector(r_j) + Offset::rotated(mp.local_offset, rot);
+                    let di = Offset::between(world, probe);
                     let dsq_i = di.length_squared() + softening_sq;
                     if dsq_i < 1.0 {
                         continue;
                     }
                     let dist_i = dsq_i.sqrt();
-                    acc += di * (mp.gm / (dsq_i * dist_i));
+                    acc += di.to_vector() * (mp.gm / (dsq_i * dist_i));
                 }
             } else {
-                acc += d * (gm / (dsq * dist));
+                acc += d.to_vector() * (gm / (dsq * dist));
             }
             i += 1;
         }
@@ -692,7 +717,7 @@ fn rapier_vec(v: mps_formula::ffi::Vec3) -> Vector {
 /// 两条路径数值等价，env 控制便于 A/B 性能对比；物理/ABI/输出均不变。
 #[inline]
 pub(crate) fn accel_routable(
-    position: Vector,
+    probe: Position,
     velocity: Vector,
     mass: f64,
     handle: RigidBodyHandle,
@@ -705,12 +730,12 @@ pub(crate) fn accel_routable(
         // ——与 `total_acceleration` **逐位一致**（`n_body_acceleration_reduce`
         // 与串行 n-body 局部和逐位一致；`add_perturbation_segment` 逐项加进
         // `acc`，不做块内预求和）。
-        let mut acc = celestial_segment(position, velocity, ctx);
-        acc += n_body_acceleration_reduce(position, handle, ctx);
-        add_perturbation_segment(&mut acc, position, velocity, mass, ctx, perturbation);
+        let mut acc = celestial_segment(probe, velocity, ctx);
+        acc += n_body_acceleration_reduce(probe, handle, ctx);
+        add_perturbation_segment(&mut acc, probe, velocity, mass, ctx, perturbation);
         acc
     } else {
-        total_acceleration(position, velocity, mass, handle, ctx, perturbation)
+        total_acceleration(probe, velocity, mass, handle, ctx, perturbation)
     }
 }
 
@@ -732,19 +757,19 @@ pub fn verlet_step(
     perturbation: Option<crate::world::PerturbationConfig>,
     dt: f64,
 ) {
-    let r0 = body.translation();
+    let r0 = Position::from_vector(body.translation());
     let v0 = body.linvel();
 
     // half kick
     let v_half = v0 + a0 * (0.5 * dt);
-    // full drift
-    let r1 = r0 + v_half * dt;
+    // full drift（积分增量本来就是位移，走 `Offset::from_vector`）
+    let r1 = r0 + Offset::from_vector(v_half * dt);
     // new acceleration at r1（速度用 v_half 近似新位置处的速度）
     let a1 = accel_routable(r1, v_half, mass, handle, ctx, perturbation.as_ref());
     // half kick
     let v1 = v_half + a1 * (0.5 * dt);
 
-    body.set_translation(r1, false);
+    body.set_translation(r1.to_vector(), false);
     body.set_linvel(v1, false);
 }
 
@@ -816,7 +841,7 @@ fn accel_fn_positional<'a>(
     perturbation: Option<crate::world::PerturbationConfig>,
 ) -> impl Fn(mps_formula::ffi::Vec3) -> mps_formula::ffi::Vec3 + 'a {
     move |p: mps_formula::ffi::Vec3| {
-        let pos = rapier_vec(p);
+        let pos = Position::from_vector(rapier_vec(p));
         let a = accel_routable(pos, v0, mass, handle, ctx, perturbation.as_ref());
         ffi_vec3(a)
     }
@@ -839,7 +864,7 @@ fn accel_fn_positional_dyn<'a>(
     perturbation: Option<crate::world::PerturbationConfig>,
 ) -> impl Fn(mps_formula::ffi::Vec3) -> mps_formula::ffi::Vec3 + 'a {
     move |p: mps_formula::ffi::Vec3| {
-        let pos = rapier_vec(p);
+        let pos = Position::from_vector(rapier_vec(p));
         let v_now = rapier_vec(*vel_ref);
         let a = accel_routable(pos, v_now, mass, handle, ctx, perturbation.as_ref());
         ffi_vec3(a)

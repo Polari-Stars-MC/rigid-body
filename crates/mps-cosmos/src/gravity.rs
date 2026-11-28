@@ -8,7 +8,21 @@
 //! 承担。
 //!
 //! `n_body_acceleration` 实现经典 n-body 互引力，可加 softening 防奇点。
+//!
+//! # 只接收相对量（[ADR-0048] P0）
+//!
+//! 本模块的所有加速度入口都**不接受绝对坐标**：点质量与天体两条力律取
+//! [`Offset`]（两个坐标之差），n-body 逐源求和取探针 [`Position`] 并在内部
+//! 用 `Offset::between` 形成每个源的相对位移。改动前「相对位矢」藏在函数体
+//! 第一行，调用方传什么都不会被问；现在类型会问。
+//!
+//! 这不改变任何数值：`Offset::between(a, b)` 逐位等于 `a - b`，位移类型是
+//! `#[repr(transparent)]` 的 `Vector`。守门测试
+//! `no_absolute_position_in_force_laws`（`mps-test/src/cosmos/offset.rs`）。
+//!
+//! [ADR-0048]: ../../../docs/adr/0048-relative-quantities-in-force-laws.md
 
+use crate::offset::{Offset, Position};
 use mps_formula::celestial_data::{CelestialBody, G};
 use mps_formula::ffi::Vec3;
 use mps_formula::gravitational_models::{
@@ -27,8 +41,9 @@ const MAX_ZONAL: usize = 5;
 pub struct CelestialSource {
     pub body: &'static CelestialBody,
     /// 天体质心的世界坐标（米）。历史行为：锚定世界原点（`ZERO`）。浮动原点
-    /// 重定心（`CosmosWorld::recenter`）会随刚体一起平移此位置——引力只依赖
-    /// 相对位矢 `position - self.position`，整体平移下物理不变。
+    /// 重定心（`CosmosWorld::recenter`）会随刚体一起平移此位置——力律只接收
+    /// [`CelestialSource::offset_to`] 形成的相对位移，整体平移下物理不变
+    /// （[ADR-0048](../../../docs/adr/0048-relative-quantities-in-force-laws.md) P0）。
     pub position: Vector,
     /// 球谐模型最高阶（受 `body.max_degree` 上限约束）。
     pub max_sh_degree: u32,
@@ -64,6 +79,16 @@ impl CelestialSource {
             j_zonal_zonals: zonal,
             j_zonal_n: n,
         }
+    }
+
+    /// 探针相对本天体质心的位移（从源质心指向探针）。
+    ///
+    /// 力律只接受这个 [`Offset`]，不接收探针坐标——浮动原点重定心（源与
+    /// 探针同平移）的不变性因此是**结构上**成立的：两者都在，减完就只剩
+    /// 相对量，见 [ADR-0048 P0](../../../docs/adr/0048-relative-quantities-in-force-laws.md)。
+    #[inline]
+    pub fn offset_to(&self, probe: Position) -> Offset {
+        Offset::between(probe, Position::from_vector(self.position))
     }
 }
 
@@ -167,7 +192,11 @@ impl NBodySource {
     }
 }
 
-/// 自适应选择最匹配的引力模型并返回在该 `position` 处的引力加速度。
+/// 自适应选择最匹配的引力模型并返回在给定相对位移处的引力加速度。
+///
+/// `delta` 是**探针相对天体质心的位移**（从源质心指向探针），由调用方用
+/// [`CelestialSource::offset_to`] 形成。本函数不再接收探针的绝对坐标——
+/// 那是 [ADR-0048 P0] 的类型约束，也是浮动原点不变性的落点。
 ///
 /// 选择规则（沿用旧 `mps-core` 的自适应天体重力分支）：
 ///
@@ -177,35 +206,36 @@ impl NBodySource {
 /// | 2–10 | max_sh≥2 且有 SH 系数 | 球谐 `spherical_harmonics_acceleration` |
 /// | 10–100 | 任意       | J2–J6 带谐 `zonal_harmonics_acceleration` |
 /// | >100 | 任意         | 点质量 + J2 |
+///
+/// [ADR-0048 P0]: ../../../docs/adr/0048-relative-quantities-in-force-laws.md
 #[inline]
-pub fn celestial_acceleration(position: Vector, source: &CelestialSource) -> Vector {
+pub fn celestial_acceleration(delta: Offset, source: &CelestialSource) -> Vector {
     if !source.enabled {
         return Vector::ZERO;
     }
 
-    // 相对位矢：天体质心不再硬编码世界原点（浮动原点重定心会平移源位置）。
-    let position = position - source.position;
+    let d = delta.to_vector();
     let gm = source.body.gm;
     let r_eq = source.body.equatorial_radius;
     if r_eq <= 0.0 {
         // 退化天体：点质量
-        return point_mass_acceleration(position, gm);
+        return point_mass_acceleration(delta, gm);
     }
 
-    let r = position.length();
+    let r = d.length();
     if r < 1.0 {
         // 位于天体内部母点：改用 Plummer 软化而非静默归零。旧实现在此直接返回
         // ZERO（1 m 硬截止），行星表面 <1 m 的玩法会在边界上看到 1 m 处
         // ≈g、0.99 m 处 =0 的不连续跳变。软化后加速度连续衰减，且量级仍
         // 被 (r²+ε²)^{3/2} 压住不会发散。
-        return point_mass_acceleration_softened(position, gm);
+        return point_mass_acceleration_softened(delta, gm);
     }
 
     let normalized_altitude = r / r_eq;
     let pos = Vec3 {
-        x: position.x,
-        y: position.y,
-        z: position.z,
+        x: d.x,
+        y: d.y,
+        z: d.z,
     };
 
     let accel = if normalized_altitude < 2.0 && source.body.flattening > 0.0 {
@@ -246,13 +276,13 @@ pub fn celestial_acceleration(position: Vector, source: &CelestialSource) -> Vec
 /// 分支数值与旧实现逐位一致（守「原方法不变」）。需要自定义 ε 走
 /// [`point_mass_acceleration_with_softening`]。
 #[inline]
-pub fn point_mass_acceleration(position: Vector, gm: f64) -> Vector {
-    let r2 = position.length_squared();
+pub fn point_mass_acceleration(delta: Offset, gm: f64) -> Vector {
+    let r2 = delta.length_squared();
     if r2 < 1.0 {
-        return point_mass_acceleration_softened(position, gm);
+        return point_mass_acceleration_softened(delta, gm);
     }
     let r = r2.sqrt();
-    -position * (gm / (r2 * r))
+    -delta.to_vector() * (gm / (r2 * r))
 }
 
 /// 近场 Plummer 软化 ε²（单位 m²）。默认 1 m 与旧硬截止半径一致——
@@ -271,8 +301,8 @@ pub const NEAR_FIELD_SOFTENING_SQ: f64 = 1.0; // ε² = (1 m)²
 /// full gravity，软化值略低但连续）。ε = 1 m 与旧截止半径一致，保证
 /// r ≥ 1 m 的原始公式分支不变（守「原方法不变」）。
 #[inline]
-pub fn point_mass_acceleration_softened(position: Vector, gm: f64) -> Vector {
-    point_mass_acceleration_with_softening(position, gm, NEAR_FIELD_SOFTENING_SQ)
+pub fn point_mass_acceleration_softened(delta: Offset, gm: f64) -> Vector {
+    point_mass_acceleration_with_softening(delta, gm, NEAR_FIELD_SOFTENING_SQ)
 }
 
 /// 显式 ε² 版本：`ε² <= 0` 时退化为原始反平方公式（调用方自担奇点风险）。
@@ -280,17 +310,17 @@ pub fn point_mass_acceleration_softened(position: Vector, gm: f64) -> Vector {
 /// 供需要非默认软化尺度的宿主使用（大行星表面玩法想压低软化影响、
 /// 小卫星近场想加大 ε）。公式层纯输入→输出，不读世界状态。
 #[inline]
-pub fn point_mass_acceleration_with_softening(
-    position: Vector,
-    gm: f64,
-    softening_sq: f64,
-) -> Vector {
-    let r2 = position.length_squared() + softening_sq;
+pub fn point_mass_acceleration_with_softening(delta: Offset, gm: f64, softening_sq: f64) -> Vector {
+    let r2 = delta.length_squared() + softening_sq;
     let r = r2.sqrt();
-    -position * (gm / (r2 * r))
+    -delta.to_vector() * (gm / (r2 * r))
 }
 
-/// 对位于 `position`（世界坐标）的质点，求所有 n-body 源贡献的互引力加速度。
+/// 对坐标 `probe` 处的质点，求所有 n-body 源贡献的互引力加速度。
+///
+/// `probe` 是 [`Position`]：本函数需要**逐源**形成相对位移，所以它是唯一
+/// 接收坐标的加速度入口；内部每个源都用 `Offset::between(r_j, probe)` 形成
+/// 位移后再算 `1/r²`——力律本身仍然只看相对量（[ADR-0048 P0]）。
 ///
 /// 跳过 `exclude_handle`（通常是质点自身对应的刚体），以避免自吸引奇点。
 /// `softening` 平方项加在分母上防止两体无限接近时发散（典型取几公里量级
@@ -298,19 +328,21 @@ pub fn point_mass_acceleration_with_softening(
 ///
 /// `source_positions` / `source_rotations` 是两张以 arena index 为下标的快照表
 /// （由 `integrator::snapshot_source_positions` + `refresh_n_body_sources` 共同
-/// 构造），分别给出源刚体质心位置与姿态；按 `RigidBodyHandle` 取对应源快照。
-/// 保留 `Fn` 闭包形态以便内部 `O(1)` 索引并避免重复传参。
+/// 构造），分别给出源刚体质心坐标（`Position`）与姿态；按 `RigidBodyHandle`
+/// 取对应源快照。保留 `Fn` 闭包形态以便内部 `O(1)` 索引并避免重复传参。
 ///
 /// **就地支持不规则质量分布**：对携带 `points: Vec<MassPoint>` 的源，近距离（距质心
-/// ≤ `src.near_field_threshold()`）时按 `a = Σ G·mᵢ·dᵢ/|dᵢ|³` 求和（每个点的世界位置
-/// = 源姿态旋转其 `local_offset` 后加源质心）；远距离或无 `points` 的源退化为单点
+/// ≤ `src.near_field_threshold()`）时按 `a = Σ G·mᵢ·dᵢ/|dᵢ|³` 求和（每个点的世界坐标
+/// = 源质心 + 姿态旋转其 `local_offset`）；远距离或无 `points` 的源退化为单点
 /// monopole（与历史行为一致）。
+///
+/// [ADR-0048 P0]: ../../../docs/adr/0048-relative-quantities-in-force-laws.md
 #[inline]
 pub fn n_body_acceleration(
-    position: Vector,
+    probe: Position,
     sources: &[NBodySource],
     exclude_handle: RigidBodyHandle,
-    source_positions: impl Fn(RigidBodyHandle) -> Vector,
+    source_positions: impl Fn(RigidBodyHandle) -> Position,
     source_rotations: impl Fn(RigidBodyHandle) -> Rotation,
     softening_sq: f64,
 ) -> Vector {
@@ -320,7 +352,7 @@ pub fn n_body_acceleration(
             continue;
         }
         let r_j = source_positions(src.handle);
-        let d = r_j - position;
+        let d = Offset::between(r_j, probe);
         // Plummer 软化取代旧 1 m 硬截止（旧：dist_sq < 1.0 → skip，表面
         // 附近出现加速度归零跳变）。ε² = 1 m² 常数项并入分母，dist_sq < 1
         // 区间加速度连续衰减；dist_sq ≥ 1 时与旧公式差一个 +1 项——为守
@@ -329,7 +361,7 @@ pub fn n_body_acceleration(
         if dist_sq_raw < 1.0 {
             let denom = (dist_sq_raw + NEAR_FIELD_SOFTENING_SQ).sqrt();
             let denom = denom * denom * denom; // (r² + ε²)^{3/2}
-            acc += d * (src.gm / denom);
+            acc += d.to_vector() * (src.gm / denom);
             continue;
         }
         let dist_sq = dist_sq_raw + softening_sq;
@@ -345,24 +377,24 @@ pub fn n_body_acceleration(
                     continue;
                 }
                 // 本体质点的世界坐标 = 源质心 + 姿态旋转 × 局部偏移
-                let world = r_j + rot * mp.local_offset;
-                let d_i = world - position;
+                let world = r_j + Offset::rotated(mp.local_offset, rot);
+                let d_i = Offset::between(world, probe);
                 let dist_sq_i_raw = d_i.length_squared();
                 if dist_sq_i_raw < 1.0 {
                     // 近场软化（同主分支：取代旧 1 m 硬截止）
                     let denom = (dist_sq_i_raw + NEAR_FIELD_SOFTENING_SQ).sqrt();
                     let denom = denom * denom * denom;
-                    acc_local += d_i * (mp.gm / denom);
+                    acc_local += d_i.to_vector() * (mp.gm / denom);
                     continue;
                 }
                 let dist_sq_i = dist_sq_i_raw + softening_sq;
                 let dist_i = dist_sq_i.sqrt();
-                acc_local += d_i * (mp.gm / (dist_sq_i * dist_i));
+                acc_local += d_i.to_vector() * (mp.gm / (dist_sq_i * dist_i));
             }
             acc += acc_local;
         } else {
             // 远场或无 points：单 monopole `a = gm · d / dist³`（牛测定理远场等价）
-            acc += d * (src.gm / (dist_sq * dist));
+            acc += d.to_vector() * (src.gm / (dist_sq * dist));
         }
     }
     acc

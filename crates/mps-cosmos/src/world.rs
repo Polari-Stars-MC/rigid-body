@@ -12,6 +12,7 @@
 //! 然后交给 `PhysicsPipeline::step` 完成 Rapier 的常规积分/约束求解。
 
 use crate::gravity::{CelestialSource, NBodySource, celestial_acceleration, gm_from_mass};
+use crate::offset::{Offset, Position};
 use crate::orbit::BodyState;
 use crate::perturbation::{
     atmospheric_drag_force, dynamical_friction_force, solar_pressure_force,
@@ -1360,12 +1361,14 @@ impl CosmosWorld {
     ///
     /// # 为什么是安全的（物理不变性）
     ///
-    /// 本世界的所有力律都只依赖**相对**位置：
-    /// - 天体引力源有世界位置 `CelestialSource::position`（默认锚定原点），
-    ///   `celestial_acceleration` 以 `pos - source.position` 求引力——源与刚体
-    ///   **同时**平移后相对矢量逐位不变；
-    /// - n-body 互引力取 `r_j - pos` 差值——两边同减 offset 后逐位不变；
-    /// - 环境扰动（大气/光压/太阳风）只依赖 `pos - sun_position` 等相对量，
+    /// 本世界的所有力律都只依赖**相对**位置，且这一点由类型钉住
+    /// （[ADR-0048](../../../docs/adr/0048-relative-quantities-in-force-laws.md) P0）：
+    /// - 天体引力源有世界坐标 `CelestialSource::position`（默认锚定原点），
+    ///   [`CelestialSource::offset_to`] 形成 `probe - source.position` 的
+    ///   [`Offset`]；源与刚体**同时**平移后相对位移逐位不变；
+    /// - n-body 互引力逐源 `Offset::between(r_j, probe)`——两边同减 offset 后
+    ///   逐位不变；
+    /// - 环境扰动（大气/光压/太阳风）只依赖 `probe - sun_position` 等相对量，
     ///   `sun_position` 一并平移后不变；
     /// - 速度、姿态、质量不受平移影响。
     ///
@@ -1816,7 +1819,7 @@ impl CosmosWorld {
                     .enumerate()
                     .map(|(i, &(h, pos, vel, mass, perturb))| {
                         let a0 = crate::integrator::total_acceleration(
-                            pos,
+                            Position::from_vector(pos),
                             vel,
                             mass,
                             h,
@@ -2213,12 +2216,16 @@ impl CosmosWorld {
                 .with_min_len(16)
                 .for_each(|(i, &(handle, pos, vel, mass, perturbation))| {
                     let mut total_force = Vector::ZERO;
+                    // 本体的坐标只在这里降级一次；下面所有力律接收的是位移
+                    // （ADR-0048 P0）。
+                    let probe = Position::from_vector(pos);
                     // 潮汐自旋力矩累加（Hut 1981），在扰动块内计算、于下方与力一并施加。
                     let mut tidal_torque_vec = Vector::ZERO;
 
-                    // 天体引力：加速度 × 质量
+                    // 天体引力：加速度 × 质量。相对位移在这里形成（ADR-0048 P0），
+                    // 力律本身只接收 `Offset`。
                     for src in celestials {
-                        let accel = celestial_acceleration(pos, src);
+                        let accel = celestial_acceleration(src.offset_to(probe), src);
                         total_force += accel * mass;
                     }
 
@@ -2240,7 +2247,7 @@ impl CosmosWorld {
                                 continue;
                             }
                             let r_j = unsafe { *scratch_source_positions.get_unchecked(src_idx) };
-                            let d = r_j - pos;
+                            let d = Offset::between(Position::from_vector(r_j), probe);
                             let dist_sq = d.length_squared() + softening_sq;
                             if dist_sq < 1.0 {
                                 continue;
@@ -2257,17 +2264,18 @@ impl CosmosWorld {
                                     if mp.gm <= 0.0 {
                                         continue;
                                     }
-                                    let world = r_j + rot * mp.local_offset;
-                                    let d_i = world - pos;
+                                    let world = Position::from_vector(r_j)
+                                        + Offset::rotated(mp.local_offset, rot);
+                                    let d_i = Offset::between(world, probe);
                                     let dist_sq_i = d_i.length_squared() + softening_sq;
                                     if dist_sq_i < 1.0 {
                                         continue;
                                     }
                                     let dist_i = dist_sq_i.sqrt();
-                                    acc_nb += d_i * (mp.gm / (dist_sq_i * dist_i));
+                                    acc_nb += d_i.to_vector() * (mp.gm / (dist_sq_i * dist_i));
                                 }
                             } else {
-                                acc_nb += d * (src.gm / (dist_sq * dist));
+                                acc_nb += d.to_vector() * (src.gm / (dist_sq * dist));
                             }
                         }
                         total_force += acc_nb * mass;

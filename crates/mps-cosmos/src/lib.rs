@@ -87,6 +87,7 @@ pub mod ffi;
 pub mod flight;
 pub mod gravity;
 pub mod integrator;
+pub mod offset;
 pub mod orbit;
 pub mod orbit_diagnostics;
 pub mod perturbation;

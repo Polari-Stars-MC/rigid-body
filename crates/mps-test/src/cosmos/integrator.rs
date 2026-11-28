@@ -13,6 +13,8 @@ use mps_cosmos::integrator::{
     AccelContext, snapshot_source_positions, total_acceleration, verlet_step,
 };
 #[cfg(test)]
+use mps_cosmos::offset::Position;
+#[cfg(test)]
 use mps_formula::celestial_data::{CelestialBodyId, get_celestial_body};
 #[cfg(test)]
 use mps_formula::spaceflight::kepler_period;
@@ -67,7 +69,7 @@ fn verlet_circle_orbit_closes_tight() {
     };
 
     let mut a = total_acceleration(
-        bodies.get(sat_hdl).unwrap().translation(),
+        Position::from_vector(bodies.get(sat_hdl).unwrap().translation()),
         bodies.get(sat_hdl).unwrap().linvel(),
         1000.0,
         sat_hdl,
@@ -79,7 +81,7 @@ fn verlet_circle_orbit_closes_tight() {
         verlet_step(body, a, &ctx, 1000.0, sat_hdl, None, dt);
         // 子步内源位置快照不变（地球锁定），所以 ctx 可直接复用。
         a = total_acceleration(
-            bodies.get(sat_hdl).unwrap().translation(),
+            Position::from_vector(bodies.get(sat_hdl).unwrap().translation()),
             bodies.get(sat_hdl).unwrap().linvel(),
             1000.0,
             sat_hdl,
@@ -190,8 +192,16 @@ fn inner_m_loop_ordered_parallel_bit_identical() {
             ff_simd: mps_cosmos::integrator::ff_simd_enabled(),
         };
         for &pos in &probe_positions {
-            let serial = total_acceleration(pos, Vector::ZERO, 1000.0, sat_hdl, &ctx_mono, None);
-            let parallel = n_body_acceleration_reduce(pos, sat_hdl, &ctx_mono);
+            let serial = total_acceleration(
+                Position::from_vector(pos),
+                Vector::ZERO,
+                1000.0,
+                sat_hdl,
+                &ctx_mono,
+                None,
+            );
+            let parallel =
+                n_body_acceleration_reduce(Position::from_vector(pos), sat_hdl, &ctx_mono);
             assert_eq!(
                 serial, parallel,
                 "monopole: real_m={real_m} 并行归约与串行不逐位一致 serial={serial:?} parallel={parallel:?}"
@@ -239,9 +249,16 @@ fn inner_m_loop_ordered_parallel_bit_identical() {
             };
             // 卫星放在 near_src 近场阈值内（dist < 8e4），触发 points 求和分支。
             let probe_irr = near_pos + Vector::new(1.0e3, 0.0, 0.0);
-            let serial =
-                total_acceleration(probe_irr, Vector::ZERO, 1000.0, sat_hdl, &ctx_irr, None);
-            let parallel = n_body_acceleration_reduce(probe_irr, sat_hdl, &ctx_irr);
+            let serial = total_acceleration(
+                Position::from_vector(probe_irr),
+                Vector::ZERO,
+                1000.0,
+                sat_hdl,
+                &ctx_irr,
+                None,
+            );
+            let parallel =
+                n_body_acceleration_reduce(Position::from_vector(probe_irr), sat_hdl, &ctx_irr);
             assert_eq!(
                 serial, parallel,
                 "irregular: real_m={real_m} 近场并行归约与串行不逐位一致 serial={serial:?} parallel={parallel:?}"
@@ -321,8 +338,15 @@ fn far_field_simd_bit_identical_with_serial_scalar_loop() {
             ff_simd: mps_cosmos::integrator::ff_simd_enabled(),
         };
         for &pos in &probe_positions {
-            let serial = total_acceleration(pos, Vector::ZERO, 1000.0, sat_hdl, &ctx_mono, None);
-            let simd = far_field_monopole_simd(pos, sat_hdl, &ctx_mono);
+            let serial = total_acceleration(
+                Position::from_vector(pos),
+                Vector::ZERO,
+                1000.0,
+                sat_hdl,
+                &ctx_mono,
+                None,
+            );
+            let simd = far_field_monopole_simd(Position::from_vector(pos), sat_hdl, &ctx_mono);
             assert_eq!(
                 serial, simd,
                 "F monopole: real_m={real_m} SIMD 与标量不逐位一致 serial={serial:?} simd={simd:?}"
@@ -367,9 +391,15 @@ fn far_field_simd_bit_identical_with_serial_scalar_loop() {
                 ff_simd: mps_cosmos::integrator::ff_simd_enabled(),
             };
             let probe_irr = near_pos + Vector::new(1.0e3, 0.0, 0.0);
-            let serial =
-                total_acceleration(probe_irr, Vector::ZERO, 1000.0, sat_hdl, &ctx_irr, None);
-            let simd = far_field_monopole_simd(probe_irr, sat_hdl, &ctx_irr);
+            let serial = total_acceleration(
+                Position::from_vector(probe_irr),
+                Vector::ZERO,
+                1000.0,
+                sat_hdl,
+                &ctx_irr,
+                None,
+            );
+            let simd = far_field_monopole_simd(Position::from_vector(probe_irr), sat_hdl, &ctx_irr);
             assert_eq!(
                 serial, simd,
                 "F irregular: real_m={real_m} SIMD 与标量不逐位一致 serial={serial:?} simd={simd:?}"
@@ -454,8 +484,22 @@ fn far_field_simd_env_gate_routes_bit_identical() {
     };
     let probe = Vector::new(7.0e6, -2.0e6, 3.5e6);
 
-    let serial = total_acceleration(probe, Vector::ZERO, 1000.0, sat_hdl, &ctx_serial, None);
-    let simd = total_acceleration(probe, Vector::ZERO, 1000.0, sat_hdl, &ctx_simd, None);
+    let serial = total_acceleration(
+        Position::from_vector(probe),
+        Vector::ZERO,
+        1000.0,
+        sat_hdl,
+        &ctx_serial,
+        None,
+    );
+    let simd = total_acceleration(
+        Position::from_vector(probe),
+        Vector::ZERO,
+        1000.0,
+        sat_hdl,
+        &ctx_simd,
+        None,
+    );
     assert_eq!(
         serial, simd,
         "F 路由：COSMOS_FARFIELD_SIMD=1 与串行不逐位一致 serial={serial:?} simd={simd:?}"
@@ -506,8 +550,15 @@ fn far_field_simd_close_body_no_nan_bit_identical() {
         ff_simd: true,
     };
     let probe = Vector::new(10.0, 0.0, 0.0); // 与 idx1/idx2 重合、距 idx3 0.3
-    let serial = total_acceleration(probe, Vector::ZERO, 5.972e24, sat_hdl, &ctx, None);
-    let simd = far_field_monopole_simd(probe, sat_hdl, &ctx);
+    let serial = total_acceleration(
+        Position::from_vector(probe),
+        Vector::ZERO,
+        5.972e24,
+        sat_hdl,
+        &ctx,
+        None,
+    );
+    let simd = far_field_monopole_simd(Position::from_vector(probe), sat_hdl, &ctx);
     assert!(
         serial.x.is_finite() && serial.y.is_finite() && serial.z.is_finite(),
         "串行近距体出现 NaN {serial:?}"
@@ -583,7 +634,7 @@ fn bench_far_field_simd_speedup_ignore() {
             let t0 = Instant::now();
             for _ in 0..iters {
                 black_box(total_acceleration(
-                    probe,
+                    Position::from_vector(probe),
                     Vector::ZERO,
                     5.972e24,
                     sat_hdl,
@@ -597,7 +648,7 @@ fn bench_far_field_simd_speedup_ignore() {
             let t0 = Instant::now();
             for _ in 0..iters {
                 black_box(total_acceleration(
-                    probe,
+                    Position::from_vector(probe),
                     Vector::ZERO,
                     5.972e24,
                     sat_hdl,
@@ -704,7 +755,14 @@ fn nb_parallel_routing_bit_identical() {
     for (pos0, vel0) in probes {
         let mut body_serial = satellite_builder(mass, pos0, vel0, 1.0).build();
         let mut body_parallel = satellite_builder(mass, pos0, vel0, 1.0).build();
-        let a0 = total_acceleration(pos0, vel0, mass, probe_hdl, &ctx_serial, Some(&cfg));
+        let a0 = total_acceleration(
+            Position::from_vector(pos0),
+            vel0,
+            mass,
+            probe_hdl,
+            &ctx_serial,
+            Some(&cfg),
+        );
         verlet_step(
             &mut body_serial,
             a0,

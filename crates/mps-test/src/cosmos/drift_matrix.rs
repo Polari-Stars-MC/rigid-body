@@ -12,6 +12,7 @@
 mod tests {
     use mps_cosmos::bodies::satellite_builder;
     use mps_cosmos::gravity::{CelestialSource, point_mass_acceleration};
+    use mps_cosmos::offset::Offset;
     use mps_cosmos::orbit::elements_of;
     use mps_cosmos::world::{
         CosmosWorld, CosmosWorldConfig, OrbitIntegration, RelativisticCorrection, StepResult,
@@ -219,7 +220,7 @@ mod tests {
         // 1000 步 Verlet 短程：1e-8 内（100k 步的长程断言在 ignored 测试里）。
         assert!(rel < 1e-8, "short-run drift {rel:.3e} exceeds 1e-8");
         // 点质量回归：解析对照一次性验证。
-        let a = point_mass_acceleration(Vector::new(2.0, 0.0, 0.0), gm);
+        let a = point_mass_acceleration(Offset::new(2.0, 0.0, 0.0), gm);
         let expect = gm / 4.0; // GM/r², r=2
         assert!((a.x + expect).abs() < 1e-6 * expect);
     }

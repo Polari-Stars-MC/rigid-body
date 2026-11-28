@@ -15,6 +15,7 @@
 mod tests {
     use mps_cosmos::bodies::satellite_builder;
     use mps_cosmos::gravity::CelestialSource;
+    use mps_cosmos::offset::Offset;
     use mps_cosmos::world::{CosmosWorld, CosmosWorldConfig, OrbitIntegration, StepResult};
     use mps_formula::celestial_data::{EARTH, MOON, SUN};
     use rapier3d::prelude::Vector;
@@ -156,7 +157,7 @@ mod tests {
             for frac in [0.1, 1.0, 100.0] {
                 let r = eps * frac;
                 let a_soft =
-                    point_mass_acceleration_with_softening(Vector::new(r, 0.0, 0.0), gm, eps * eps)
+                    point_mass_acceleration_with_softening(Offset::new(r, 0.0, 0.0), gm, eps * eps)
                         .length();
                 let a_point = gm / (r * r);
                 let ratio = a_soft / a_point;

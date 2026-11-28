@@ -53,5 +53,6 @@
 | [0045](0045-lazy-shared-exact-values.md) | 惰性精确值：算一次、发布成不可变、之后只读共享（`OnceLock<Real>`/`RwLock<Real>` 编译不过，`Mutex<Real>` 8 线程慢 35 倍） | 接受 |
 | [0046](0046-lossless-precision-stages.md) | 无损精度按阶段分：累加用 Kahan（已有）、存储用浮动原点（`mps-core` 缺）、乘加用 DD（暂不需要）、判定用精确谓词；DD 救不了存储期丢失 | 接受 |
 | [0047](0047-rapier-f128-feasibility.md) | rapier 兼容 f128：门槛未过（`f128` unstable + 5 个上游 crate 要 fork + ABI 是 `double`），且软浮点 36–68× 慢于 DD 的 5.7–14.8×，排为条件触发备选 | 接受 |
+| [0048](0048-relative-quantities-in-force-laws.md) | 相对量才是物理量（P0）：`Position`/`Offset` 分型，力律只接收位移，静态守门扫描 `gravity.rs`；零 ABI、零数值变化 | 接受 |
 
 仓库根的 [DESIGN.md](../../DESIGN.md) 和 [OPTIMIZATION.md](../../OPTIMIZATION.md) 是被源码注释引用的章节索引，不是 ADR 的前身。它们的 `§` 编号继续留在原地。

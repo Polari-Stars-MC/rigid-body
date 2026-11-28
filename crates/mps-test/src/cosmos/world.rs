@@ -12,6 +12,8 @@ use mps_cosmos::integrator::{
     total_acceleration,
 };
 #[cfg(test)]
+use mps_cosmos::offset::Position;
+#[cfg(test)]
 use mps_cosmos::world::{
     CosmosWorld, CosmosWorldConfig, OrbitIntegration, StepResult, StepSkipReason,
 };
@@ -508,7 +510,7 @@ fn default_softening_bounds_close_encounter() {
         ff_simd: mps_cosmos::integrator::ff_simd_enabled(),
     };
     let acc = total_acceleration(
-        Vector::new(1.0, 0.0, 0.0),
+        Position::new(1.0, 0.0, 0.0),
         Vector::ZERO,
         1000.0,
         b,
@@ -1078,10 +1080,10 @@ fn n_body_optimized_matches_serial_reference_bit_identical() {
     // 独立串行 reference：每体 velocity-Verlet（与生产 `verlet_step` 同公式）。
     let mut reference = Vec::new();
     for &(h, r0, v0, mass) in &init {
-        let a0 = total_acceleration(r0, v0, mass, h, &ctx, None);
+        let a0 = total_acceleration(Position::from_vector(r0), v0, mass, h, &ctx, None);
         let v_half = v0 + a0 * (0.5 * dt);
         let r1 = r0 + v_half * dt;
-        let a1 = total_acceleration(r1, v_half, mass, h, &ctx, None);
+        let a1 = total_acceleration(Position::from_vector(r1), v_half, mass, h, &ctx, None);
         let v1 = v_half + a1 * (0.5 * dt);
         reference.push((h, r1, v1));
     }
@@ -1353,10 +1355,10 @@ fn irregular_source_flag_shortcut_matches_full_near_field() {
     };
     let mut reference = Vec::new();
     for &(h, r0, v0, mass) in &init {
-        let a0 = total_acceleration(r0, v0, mass, h, &ctx, None);
+        let a0 = total_acceleration(Position::from_vector(r0), v0, mass, h, &ctx, None);
         let v_half = v0 + a0 * (0.5 * dt);
         let r1 = r0 + v_half * dt;
-        let a1 = total_acceleration(r1, v_half, mass, h, &ctx, None);
+        let a1 = total_acceleration(Position::from_vector(r1), v_half, mass, h, &ctx, None);
         let v1 = v_half + a1 * (0.5 * dt);
         reference.push((h, r1, v1));
     }
@@ -1454,10 +1456,10 @@ fn parallel_writeback_matches_serial_reference_bit_identical() {
     };
     let mut reference = Vec::new();
     for &(h, r0, v0, mass) in &init {
-        let a0 = total_acceleration(r0, v0, mass, h, &ctx, None);
+        let a0 = total_acceleration(Position::from_vector(r0), v0, mass, h, &ctx, None);
         let v_half = v0 + a0 * (0.5 * dt);
         let r1 = r0 + v_half * dt;
-        let a1 = total_acceleration(r1, v_half, mass, h, &ctx, None);
+        let a1 = total_acceleration(Position::from_vector(r1), v_half, mass, h, &ctx, None);
         let v1 = v_half + a1 * (0.5 * dt);
         reference.push((h, r1, v1));
     }
@@ -1807,7 +1809,14 @@ fn rapier_force_parallel_inject_matches_analytic_reference() {
 
     for (h, pos0, vel0) in &sat_states {
         let mass = world.bodies().get(*h).expect("sat").mass();
-        let a_ref = total_acceleration(*pos0, *vel0, mass, *h, &ctx, Some(&cfg_pert));
+        let a_ref = total_acceleration(
+            Position::from_vector(*pos0),
+            *vel0,
+            mass,
+            *h,
+            &ctx,
+            Some(&cfg_pert),
+        );
         let expected = *vel0 + a_ref * dt;
         let actual = world.body_linvel(*h).expect("linvel");
         let diff = (actual - expected).length();

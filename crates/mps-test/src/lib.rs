@@ -34,6 +34,7 @@ pub mod cosmos {
     pub mod hohmann_transfer_validation;
     pub mod integrator;
     pub mod long_orbit;
+    pub mod offset;
     pub mod orbit;
     pub mod orbit_diagnostics;
     pub mod perturbation;
