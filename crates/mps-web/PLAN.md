@@ -11,6 +11,12 @@
 - SSR（服务端渲染），导航全部用 `<a href>` / `Link`（纯 SSR、无需客户端 hydration JS）
 - 本站**不依赖 `dx` CLI** 即可运行：`build.rs` 把 `public/` 拷到二进制旁，`cargo run -p mps-web`
   起 SSR 服务（默认 8080）。
+  - 但这份拷贝**只是本地便利**，不能当 CI 的依赖：它是 cargo fingerprint 之外的副作用，
+    而 `rust-cache` 会恢复 build-script fingerprint、同时丢掉 profile 根下的非产物条目
+    （`target/<profile>/public`），于是 cargo 跳过脚本、目录消失 → SSR 运行时 panic
+    （`Couldn't read public directory …`，2026-11-16 ~ 2026-11-28 的 Pages 部署就连续红在这里）。
+  - 部署/CI 必须显式给 `DIOXUS_PUBLIC_PATH=<repo>/crates/mps-web/public`（`ci.yml` 的
+    `SSR server smoke test` 与 `pages.yml` 的导出步骤都这么做）。
 
 ## 为什么之前"用不了"
 
@@ -28,7 +34,7 @@
 ```
 crates/mps-web/
 ├── Cargo.toml
-├── build.rs                 # 把 public/ 拷到二进制旁（SSR 资源定位）
+├── build.rs                 # 把 public/ 拷到二进制旁（仅本地便利；CI 用 DIOXUS_PUBLIC_PATH）
 ├── src/
 │   ├── lib.rs               # 入口：dioxus::launch(Home)，**无 Route 枚举 / 无 Router**
 │   ├── main.rs              # 转发 mps_web::main()

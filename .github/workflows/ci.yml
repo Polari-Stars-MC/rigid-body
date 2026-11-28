@@ -67,6 +67,47 @@ jobs:
       - name: Build release
         run: cargo build --release
 
+      # Dioxus 0.7's SSR runtime *panics* when it cannot resolve a static-asset
+      # directory (it tries `$DIOXUS_PUBLIC_PATH`, then `<dir-of-exe>/public`).
+      # `cargo build` never stages `public/` next to the binary, so this breaks
+      # silently and is only otherwise exercised by the Pages deploy job, which
+      # runs on `crates/mps-web/**` pushes alone. That combination let a broken
+      # export sit red for days, so boot the server on every push/PR instead.
+      - name: SSR server smoke test
+        if: matrix.os == 'ubuntu-latest'
+        env:
+          DIOXUS_PUBLIC_PATH: ${{ github.workspace }}/crates/mps-web/public
+          PORT: "8123"
+        run: |
+          ./target/release/mps-web &
+          SERVER_PID=$!
+          ready=1
+          for i in $(seq 1 20); do
+            if curl -sf -o /dev/null "http://127.0.0.1:8123/"; then
+              echo "SSR server answered on attempt ${i}"
+              ready=0
+              break
+            fi
+            sleep 1
+          done
+          if [ "$ready" != "0" ]; then
+            echo "::error::SSR server did not answer on http://127.0.0.1:8123/ within 20s"
+            kill $SERVER_PID 2>/dev/null || true
+            exit 1
+          fi
+          for page in /quickstart /api /404; do
+            code=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:8123${page}" || echo 000)
+            echo "GET ${page} -> ${code}"
+            if [ "$code" != "200" ]; then
+              echo "::error::GET ${page} returned ${code}, expected 200"
+              kill $SERVER_PID 2>/dev/null || true
+              exit 1
+            fi
+          done
+          kill $SERVER_PID 2>/dev/null || true
+          wait $SERVER_PID 2>/dev/null || true
+          echo "SSR smoke OK"
+
       # cbindgen is pinned in Cargo.lock, so both generated headers must be reproducible.
       # Skip on Windows: git autocrlf could report spurious line-ending diffs.
       - name: Check generated C headers are up to date

@@ -64,6 +64,18 @@ jobs:
         env:
           # Passed again at run time for clarity / future debug-build support.
           DIOXUS_ASSET_ROOT: ${{ steps.configure-pages.outputs.base_path }}
+          # Dioxus 0.7's SSR runtime resolves static assets from
+          # `$DIOXUS_PUBLIC_PATH`, falling back to `<dir-of-exe>/public`, and it
+          # *panics* (`Couldn't read public directory …`) when that directory is
+          # missing. `cargo build` never stages `public/` next to the binary —
+          # that is the `dx` CLI's job — so the path must be supplied here.
+          # `crates/mps-web/build.rs` cannot cover this case: its copy is a side
+          # effect outside cargo's fingerprint tracking, and rust-cache restores
+          # the build-script fingerprint while pruning non-artifact entries at
+          # the profile root (such as `target/release/public`), so cargo rightly
+          # skips the script and the directory stays absent. Point the runtime at
+          # the copy that ships in the crate instead of depending on build order.
+          DIOXUS_PUBLIC_PATH: ${{ github.workspace }}/crates/mps-web/public
         run: |
           # Start the server in background on port 8080
           PORT=8080 ./target/release/mps-web &
