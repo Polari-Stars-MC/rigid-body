@@ -11,6 +11,19 @@
 - `ForceLawHandleRaw`(type alias)。
 - `PhysicsWorld::newprintln` (crate 内)构造函数。
 
+## `query_lock` 的持有规则
+
+`PhysicsWorld::query_lock` 是「一步/一次世界变更」与「并发只读查询」之间的读写锁。`world_step` 全程持写锁；所有查询类入口（`world_get_*_set_size`、`world_*_snapshot`、`bounds`、`query`、`voxel` 的只读面、`world_get_region_body_count`、`world_domain_body_count` 等）持读锁。
+
+**所有会改动世界状态的入口都必须持写锁**，包括 region / domain 一族：`world_set_region_active`、`world_set_region_priority`、`world_set_region_step_interval`、`world_wake_region`（转发到前者）、`rigid_body_set_simulation_domain`、`world_set_domain_active`。这条曾经漏过：`world_set_region_active` 原先没有取锁，而它经 `apply_region_state` 会写 body 的休眠状态、读 `narrow_phase` 与 `body_spatial_index`，于是能和 `world_step` 及其他 region 查询并发跑。症状是间歇性的 `STATUS_HEAP_CORRUPTION`（Windows `0xC0000374`）——JNI `collision-mode` fixture 用 4 个线程并发调 `worldSetRegionActive` + `worldStep`，5 次里崩 1 次；补锁后连跑 20 次全绿。
+
+需要 `&mut world.inner` 的入口要用裸指针取锁（`world_step`、`joints.rs` 里已有同样写法），否则 `RwLockWriteGuard` 会把 `world.inner` 借到作用域末尾：
+
+```rust
+let query_lock = &world.inner.query_lock as *const parking_lot::RwLock<()>;
+let _query_lock = unsafe { (&*query_lock).write() };
+```
+
 ## 依赖
 - 外部 crate:`rapier3d`(prelude 物理类型)、`std::sync::Arc`、`dashmap::DashMap`(feature `relative-force`)、`smallvec`。
 - 本 crate 子模块:`crate::rapier::error`(ffi_guard/set_error/常量)、`crate::rapier::ffi`(WorldHandle、Vec3、Quat、句柄打包辅助等)、`crate::rapier::forces`(BodyForceLog/ForceFacade/ForceRegistry)、`crate::rapier::events`(CallbackPhysicsHooks/PendingForce)、`crate::rapier::shared_arena`(SharedPhysicsArena)。

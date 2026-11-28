@@ -129,6 +129,12 @@ jobs:
       # The generated headers must be self-contained C: they are the contract for
       # any C/FFM consumer, so a header that references undefined types is broken
       # even if byte-reproducible. Syntax-check both with a real C compiler.
+      #
+      # The probe file lives in /tmp while the `#include` path is repo-relative,
+      # and `#include "…"` is resolved relative to the *including file's*
+      # directory — so `-I.` is required to point gcc at the workspace root.
+      # Without it this step fails with "No such file or directory" on a header
+      # that is perfectly fine.
       - name: Syntax-check generated C headers (self-contained)
         if: matrix.os == 'ubuntu-latest'
         run: |
@@ -136,8 +142,8 @@ jobs:
           echo 'int main(void) { return 0; }' >> /tmp/hdr_core.c
           echo '#include "crates/mps-cosmos/include/cosmos.h"' > /tmp/hdr_cosmos.c
           echo 'int main(void) { return 0; }' >> /tmp/hdr_cosmos.c
-          gcc -fsyntax-only -std=c11 -Wall /tmp/hdr_core.c
-          gcc -fsyntax-only -std=c11 -Wall /tmp/hdr_cosmos.c
+          gcc -I. -fsyntax-only -std=c11 -Wall -Werror /tmp/hdr_core.c
+          gcc -I. -fsyntax-only -std=c11 -Wall -Werror /tmp/hdr_cosmos.c
 
       # `crates/mps-web/src/metrics.rs` carries 18 constants consumed by the docs
       # site. The in-repo guard (`verify_metrics_sync`) only recomputes 3 of them,
@@ -242,7 +248,12 @@ jobs:
       - name: Run smoke fixtures
         run: |
           # The cdylib is `libmps.so` ([lib] name = "mps"), not `libmps_rigid_body.so`.
-          LIB=$(ls target/release/libmps.so)
+          # It must be an **absolute** path: `System.load` rejects relative ones
+          # with `UnsatisfiedLinkError: Expecting an absolute path of the library`.
+          # `$PWD` is the workspace root on the runner, so this needs no extra
+          # resolution tooling.
+          LIB="$PWD/target/release/libmps.so"
+          test -f "$LIB"
           for f in collision-mode cosmos-floating-origin debug-recording baker-cache recording-events; do
             java -cp "target/jni-smoke-classes/$f" \
               -Djava.library.path="$(dirname "$LIB")" \

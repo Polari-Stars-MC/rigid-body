@@ -420,31 +420,43 @@ fn engine_benchmark_vs_jolt_protocol() {
 ///
 /// 校准锚：小场景 32 体 × 20 步对 128 体 × 20 步的工作量比应为 ~4×；
 /// 若真实倍数 > 8×，说明出现了超线性（通常是 per-step 全量重建）。
+///
+/// **每次至少取 3 轮、每轮取两者各自的最小值（best-of-N）再比。** 单次采样在
+/// CI 共享 runner 上会被调度抖动主导：实测同一提交在 Windows runner 上得到
+/// 8.9×（阈值 8×）而本机稳定 ~4×。最小值是这一类比值守门的标准估计量——噪声
+/// 只会把某次采样拖慢，不会把它变快，所以 min 逼近真实成本，而单次采样逼近
+/// 的是「这一轮有多不走运」。结构性回归会同时抬高两个场景的**全部**采样，
+/// 因此 min 比值仍然抓得住；阈值本身不放宽。
 #[test]
 fn performance_smoke_guard_step_cost_scales_linearly() {
     let steps = 20;
-    let (t_small, _) = {
+    const ROUNDS: usize = 3;
+    let mut best_small = f64::INFINITY;
+    let mut best_large = f64::INFINITY;
+    for _ in 0..ROUNDS {
         let world = scene(32, Config::default());
         let start = Instant::now();
         for _ in 0..steps {
             world_step(world.0, 1.0 / 60.0);
         }
-        (start.elapsed().as_secs_f64(), world)
-    };
-    let (t_large, _world) = {
+        best_small = best_small.min(start.elapsed().as_secs_f64());
+        drop(world);
+
         let world = scene(128, Config::default());
         let start = Instant::now();
         for _ in 0..steps {
             world_step(world.0, 1.0 / 60.0);
         }
-        (start.elapsed().as_secs_f64(), world)
-    };
+        best_large = best_large.min(start.elapsed().as_secs_f64());
+    }
+    let (t_small, t_large) = (best_small, best_large);
     // 体数 4×：工作量 ≈ 4×（碰撞对还更少，立方堆叠只有邻接接触）。
     // 允许到 8× —— 超过说明出现超线性回归。
     let ratio = t_large / t_small.max(1e-9);
     assert!(
         ratio < 8.0,
         "step cost scaled super-linearly: 32→128 bodies gave {ratio:.1}x (expected < 8x); \
+         best of {ROUNDS} rounds was {t_small:.4}s → {t_large:.4}s; \
          suspect a per-step O(n²) rebuild or per-body allocation in the hot path"
     );
     // 绝对下限守门：128 体 20 步在 debug 下通常 ~0.2s；> 8s 说明有病态

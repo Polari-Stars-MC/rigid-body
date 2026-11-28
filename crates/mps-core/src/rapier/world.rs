@@ -1345,6 +1345,21 @@ pub extern "C" fn world_set_region_active(
             set_error(ERR_NULL_POINTER, "world is null");
             return 0;
         };
+        // Every other region mutator takes this lock (`world_set_region_priority`,
+        // `world_set_region_step_interval`, `world_set_domain_active`,
+        // `rigid_body_set_simulation_domain`) and the readers take it shared
+        // (`world_get_region_body_count`). This entry mutates `regions`,
+        // `region_version` and the per-body enabled/sleeping state, so skipping
+        // the lock let it race `world_step` and concurrent region queries —
+        // reproducing in the JNI fixture as an intermittent
+        // STATUS_HEAP_CORRUPTION (0xC0000374) while four worker threads called
+        // it alongside `worldStep`.
+        //
+        // Taken through a raw pointer (same trick as `world_step`) so the guard
+        // does not hold a borrow of `world.inner`; `apply_region_state` needs
+        // `&mut world.inner`.
+        let query_lock = &world.inner.query_lock as *const parking_lot::RwLock<()>;
+        let _query_lock = unsafe { (&*query_lock).write() };
         if !vec3_finite(center) || !radius.is_finite() || radius < 0.0 {
             set_error(ERR_INVALID_ARGUMENT, "invalid region");
             return 0;
