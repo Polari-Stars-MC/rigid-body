@@ -4,7 +4,8 @@
 
 ## 问题
 
-`mps-core` 导出 **949 个 C ABI 入口**，`mps-jni` 有 **619 个 JNI 方法**。这不是"库"，
+`mps-core` 导出 **上千个 C ABI 入口**，`mps-jni` 有 **数百个 JNI 方法**（精确值见
+[`crates/mps-web/src/metrics.rs`](../crates/mps-web/src/metrics.rs)，不要在文档里手抄——这份文稿写于 949 / 619 的时候）。这不是"库"，
 是一套把物理引擎逐功能暴露成平面的 API 面。
 
 每个新能力要动 **6 处**：core FFI → 头文件 → JNI → Java 结构 → mirror test →

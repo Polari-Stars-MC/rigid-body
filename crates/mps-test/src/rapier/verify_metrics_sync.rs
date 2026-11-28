@@ -73,6 +73,11 @@ mod tests {
         count
     }
 
+    /// Must mirror `xtask::count_jni_methods` exactly.
+    ///
+    /// Counts `jni!`, `jni_e_c!` and `jni_space!` invocations, excluding
+    /// comment lines and macro-definition helper arms (`jni!(@ty ..)`), which
+    /// look like invocations but generate no method.
     fn count_jni_methods() -> usize {
         let lib = sibling_crate_dir("mps-jni/src/lib.rs");
         let Ok(content) = fs::read_to_string(&lib) else {
@@ -82,7 +87,13 @@ mod tests {
             .lines()
             .filter(|line| {
                 let t = line.trim();
-                !t.starts_with("//") && (t.contains("jni!(") || t.contains("jni_e_c!("))
+                if t.starts_with("//") {
+                    return false;
+                }
+                if t.contains("jni!(@") || t.contains("jni_e_c!(@") {
+                    return false;
+                }
+                t.contains("jni!(") || t.contains("jni_e_c!(") || t.starts_with("jni_space!(")
             })
             .count()
     }

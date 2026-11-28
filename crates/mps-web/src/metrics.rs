@@ -4,7 +4,12 @@
 //
 // Source of truth:
 //   TEST_COUNT       = `grep -rh '#[test]' crates/mps-test/src/ | wc -l`
-//   JNI_METHOD_COUNT= `grep -cE 'jni!\\(|jni_e_c!\\(' crates/mps-jni/src/lib.rs`
+//   JNI_METHOD_COUNT= one line each for `jni!(`, `jni_e_c!(` or a line-leading
+//                      `jni_space!(` in crates/mps-jni/src/lib.rs, EXCLUDING comment
+//                      lines and macro-helper arms (`jni!(@ty ..)`, `jni_e_c!(@..)`)
+//                      which look like calls but generate no method. A plain
+//                      `grep -cE 'jni!\(|jni_e_c!\('` is therefore NOT equivalent:
+//                      it misses jni_space! (-43) and counts 8 helper lines (+8).
 //   CORE_FFI_COUNT  = `grep -rhE '^pub extern "C"' crates/mps-core/src/rapier/ | wc -l`
 //   VERSION         = workspace `version` in root Cargo.toml
 //   FORMULA_MODULE_COUNT / CELESTIAL_COUNT / GRAVITY_MODEL_COUNT / INTEGRATOR_COUNT
@@ -16,7 +21,7 @@ pub const VERSION: &str = "0.1.4";
 /// Total number of `#[test]` items in `mps-test`.
 pub const TEST_COUNT: &str = "1689";
 /// Total number of `jni!(`/`jni_e_c!(` method entries in `mps-jni`.
-pub const JNI_METHOD_COUNT: &str = "638";
+pub const JNI_METHOD_COUNT: &str = "673";
 /// Total number of `pub extern "C" fn` declarations in `mps-core/rapier`.
 pub const CORE_FFI_COUNT: &str = "1004";
 /// Number of `pub mod` formula submodules under mps-formula scientists+disciplines.

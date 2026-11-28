@@ -20,6 +20,22 @@
 
 `verify_metrics_sync` 的扫描逻辑与 xtask 是同一套口径的复制（都只认 `line.trim() == "#[test]"`、都只数行首的 `pub extern "C"`），所以它能发现「忘了重新生成」，但发现不了「生成器本身口径错了」。新增常量时必须同步更新 `metrics.rs` 的文件头注释。
 
+### `JNI_METHOD_COUNT` 的口径（2026-11-16 修正）
+
+一个 JNI 方法 = `crates/mps-jni/src/lib.rs` 里一行 `jni!(…)` / `jni_e_c!(…)` / `jni_space!(…)` 调用。必须排除两类行：
+
+- **注释行**；
+- **宏定义里的 helper 臂**（`jni!(@ty …)`、`jni_e_c!(@default …)`）以及宏体内的 `pub extern "system" fn …` 签名行——它们看起来像调用，但不生成任何方法。
+
+修正前有两个方向相反的偏差，正好掩盖了彼此：
+
+| 偏差 | 幅度 | 后果 |
+| --- | --- | --- |
+| `jni_space!` 完全没被计入（太空/轨道那一族） | −43 | 指标低估 |
+| 8 行宏定义 helper 被计入 | +8 | 指标高估 |
+
+净结果 **638 → 673**。所以旧口径错了两处而不是一处：只把 `jni_space!` 补进去会得到 681，仍然带着 8 个幽灵。改这个口径时必须同时改 `xtask::count_jni_methods` 与 `verify_metrics_sync` 里的那份复制，再跑 `dump-metrics`。
+
 ## 怎么复现
 
 ```powershell

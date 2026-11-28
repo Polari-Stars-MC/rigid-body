@@ -776,7 +776,7 @@ mod tests {
         let mut dd_dot = Dd::ZERO;
         for &x in &vals {
             // Products keep their residual, and the accumulation stays in Dd.
-            dd_dot = dd_dot + Dd::from_f64(x) * Dd::from_f64(x);
+            dd_dot += Dd::from_f64(x) * Dd::from_f64(x);
         }
         let naive_dot_err = rel_err(naive_dot, exact_sq);
         let dd_dot_err = rel_err(dd_dot.to_f64(), exact_sq);
@@ -885,7 +885,7 @@ mod tests {
         let dd_add = bench("Dd add", 20_000_000, |i| {
             let mut s = Dd::ZERO;
             for k in 0..8 {
-                s = s + Dd::from_f64(black_box(((i + k) & 0xff) as f64));
+                s += Dd::from_f64(black_box(((i + k) & 0xff) as f64));
             }
             s.to_f64().to_bits()
         });

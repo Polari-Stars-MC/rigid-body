@@ -184,7 +184,23 @@ fn count_tests(workspace_root: &Path) -> usize {
     count
 }
 
-/// Count `jni!(` and `jni_e_c!(` token-starts in `crates/mps-jni/src/lib.rs`.
+/// Count JNI entry points in `crates/mps-jni/src/lib.rs`.
+///
+/// An entry is a line that starts a `jni!(`, `jni_e_c!(` or `jni_space!(`
+/// invocation. Three classes of line must not be counted:
+///
+/// - comment lines;
+/// - macro-definition helper arms (`jni!(@ty ...)`, `jni_e_c!(@default ...)`),
+///   which look like invocations but generate no method; and
+/// - the `pub extern "system" fn ..` lines inside the macro bodies, which
+///   mention `jni!(@ty ..)` too.
+///
+/// Two historical under/over-counts were fixed on 2026-11-16:
+///
+/// - `jni_space!` is the spaceflight/cosmos binding family and was **not**
+///   counted at all, so the metric under-reported by 43 methods.
+/// - the 8 macro-helper lines above *were* counted, so it simultaneously
+///   over-reported by 8. Net effect: 638 reported → 673 real.
 fn count_jni_methods(workspace_root: &Path) -> usize {
     let lib = workspace_root.join("crates/mps-jni/src/lib.rs");
     let Ok(content) = std::fs::read_to_string(&lib) else {
@@ -192,13 +208,18 @@ fn count_jni_methods(workspace_root: &Path) -> usize {
     };
     let mut count = 0;
     for line in content.lines() {
-        // simple contains-check. We accept false positives only if a
-        // comment mentions `jni!(:` literally — unlikely.
         let trimmed = line.trim();
         if trimmed.starts_with("//") {
             continue;
         }
-        if trimmed.contains("jni!(") || trimmed.contains("jni_e_c!(") {
+        // Macro helper arms and macro body signatures are not entries.
+        if trimmed.contains("jni!(@") || trimmed.contains("jni_e_c!(@") {
+            continue;
+        }
+        if trimmed.contains("jni!(")
+            || trimmed.contains("jni_e_c!(")
+            || trimmed.starts_with("jni_space!(")
+        {
             count += 1;
         }
     }
@@ -403,8 +424,9 @@ fn count_core_ffi_prefix(workspace_root: &Path, prefix: &str) -> usize {
 }
 
 /// Generate `crates/mps-web/src/metrics.rs` from the latest counts.
-/// Count `jni!`/`jni_e_c!` entries whose method name starts with `softBody` in
-/// `crates/mps-jni/src/lib.rs`. Mirrors `count_jni_methods` but scoped to soft body.
+/// Count `jni!`/`jni_e_c!`/`jni_space!` entries whose method name starts with
+/// `softBody` in `crates/mps-jni/src/lib.rs`. Mirrors `count_jni_methods` but
+/// scoped to soft body.
 fn count_soft_body_jni(workspace_root: &Path) -> usize {
     let lib = workspace_root.join("crates/mps-jni/src/lib.rs");
     let Ok(content) = std::fs::read_to_string(&lib) else {
@@ -414,9 +436,11 @@ fn count_soft_body_jni(workspace_root: &Path) -> usize {
         .lines()
         .filter(|line| {
             let t = line.trim();
-            !t.starts_with("//")
-                && (t.contains("jni!(") || t.contains("jni_e_c!("))
-                && t.contains("softBody")
+            if t.starts_with("//") || t.contains("jni!(@") || t.contains("jni_e_c!(@") {
+                return false;
+            }
+            t.contains("softBody")
+                && (t.contains("jni!(") || t.contains("jni_e_c!(") || t.starts_with("jni_space!("))
         })
         .count()
 }
@@ -504,7 +528,12 @@ fn dump_metrics(workspace_root: &Path) -> Result<String, String> {
          //\n\
          // Source of truth:\n\
          //   TEST_COUNT       = `grep -rh '#[test]' crates/mps-test/src/ | wc -l`\n\
-         //   JNI_METHOD_COUNT= `grep -cE 'jni!\\\\(|jni_e_c!\\\\(' crates/mps-jni/src/lib.rs`\n\
+         //   JNI_METHOD_COUNT= one line each for `jni!(`, `jni_e_c!(` or a line-leading\n\
+         //                      `jni_space!(` in crates/mps-jni/src/lib.rs, EXCLUDING comment\n\
+         //                      lines and macro-helper arms (`jni!(@ty ..)`, `jni_e_c!(@..)`)\n\
+         //                      which look like calls but generate no method. A plain\n\
+         //                      `grep -cE 'jni!\\(|jni_e_c!\\('` is therefore NOT equivalent:\n\
+         //                      it misses jni_space! (-43) and counts 8 helper lines (+8).\n\
          //   CORE_FFI_COUNT  = `grep -rhE '^pub extern \"C\"' crates/mps-core/src/rapier/ | wc -l`\n\
          //   VERSION         = workspace `version` in root Cargo.toml\n\
          //   FORMULA_MODULE_COUNT / CELESTIAL_COUNT / GRAVITY_MODEL_COUNT / INTEGRATOR_COUNT\n\
