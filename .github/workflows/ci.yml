@@ -204,11 +204,18 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
 
-      - name: Set up JDK 21 (FFM-ready)
+      # The four FFM fixtures (`cosmos-floating-origin`, `debug-recording`,
+      # `baker-cache`, `recording-events`) use `java.lang.foreign`, which is a
+      # *preview* API in JDK 21 — `javac` rejects it there with
+      # "MemorySegment is a preview API and is disabled by default" unless
+      # `--enable-preview` is passed, and preview class files then require the
+      # same flag at run time. It became final in JDK 22 (JEP 454), so pin a
+      # JDK where the fixtures compile and run as plain code.
+      - name: Set up JDK 22 (FFM final)
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "21"
+          java-version: "22"
 
       # Same reason as the `rust` job: `-p mps-jni` alone does not populate the
       # all-target registry cache that mps-build-common's offline `cargo

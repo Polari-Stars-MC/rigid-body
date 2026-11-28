@@ -5,12 +5,17 @@ import java.lang.foreign.MemorySegment;
 import java.util.ArrayList;
 import java.util.List;
 
+import static java.lang.foreign.ValueLayout.JAVA_DOUBLE;
+
 /**
  * JNI smoke fixture — recording v2 event sections: Java-side consumption.
  *
  * 录制开启事件段后逐帧解码碰撞/接触力事件——MC 集成时这是音效/粒子触发
- * 和碰撞伤害计算的输入源。与 {@link RecordingNative} 互补：那里验证 blob
+ * 和碰撞伤害计算的输入源。与 {@code debug-recording} 互补：那里验证 blob
  * 头部与 v1 兼容，这里验证事件段语义。
+ *
+ * blob 读回一律走 {@code segment.get(JAVA_DOUBLE, byteOffset)}：{@code MemorySegment}
+ * 没有 {@code getDouble(long)} 这类按索引的便捷方法。
  */
 public final class MPSNative {
     private MPSNative() {}
@@ -22,7 +27,11 @@ public final class MPSNative {
     public static native long rigidBodyBuilderBuild(long builder);
     public static native void rigidBodyBuilderSetTranslation(long builder, double x, double y, double z);
     public static native long worldInsertRigidBody(long world, long body);
-    public static native int worldApplyRuntimeSettings(long world, int iterations, int substeps,
+    public static native long worldInsertCollider(long world, long memoryHandle);
+    public static native long worldInsertColliderWithParent(long world, long memoryHandle, long parent);
+    public static native long colliderBuilderCreate(int shapeType, double a, double b, double c);
+    public static native long colliderBuilderBuild(long builder);
+    public static native boolean worldApplyRuntimeSettings(long world, int iterations, int substeps,
             int collision, int contact, int ccd, int sleeping);
     public static native int abiLastErrorCode();
 
@@ -45,26 +54,31 @@ public final class MPSNative {
         if (!condition) throw new AssertionError(message);
     }
 
+    /** 读第 {@code index} 个 f64 槽。 */
+    private static double slot(MemorySegment segment, long index) {
+        return segment.get(JAVA_DOUBLE, 8L * index);
+    }
+
     /** 整段 blob 解码：逐帧收集事件（v1 帧无事件段则跳过）。 */
     static List<PhysicsEvent> decodeEvents(MemorySegment blob, long slots) {
         List<PhysicsEvent> events = new ArrayList<>();
-        int frameCount = (int) blob.getDouble(0);
+        int frameCount = (int) slot(blob, 0);
         int cursor = 2;
         final long MAGIC_V1 = 0x4D50534452303131L;
         final long MAGIC_V2 = 0x4D50534452303231L;
         for (int f = 0; f < frameCount; f++) {
-            long magic = Double.doubleToRawLongBits(blob.getDouble(cursor));
-            int bodies = (int) blob.getDouble(cursor + 1);
+            long magic = Double.doubleToRawLongBits(slot(blob, cursor));
+            int bodies = (int) slot(blob, cursor + 1);
             cursor += 3;
             for (int b = 0; b < bodies; b++) cursor += 1 + 13; // handle + 13 lanes
             if (magic == MAGIC_V2) {
-                int eventCount = (int) blob.getDouble(cursor++);
+                int eventCount = (int) slot(blob, cursor++);
                 for (int e = 0; e < eventCount; e++) {
-                    int kind = (int) blob.getDouble(cursor);
-                    long a = Double.doubleToRawLongBits(blob.getDouble(cursor + 1));
-                    long bH = Double.doubleToRawLongBits(blob.getDouble(cursor + 2));
-                    double force = blob.getDouble(cursor + 3);
-                    double maxForce = blob.getDouble(cursor + 4);
+                    int kind = (int) slot(blob, cursor);
+                    long a = Double.doubleToRawLongBits(slot(blob, cursor + 1));
+                    long bH = Double.doubleToRawLongBits(slot(blob, cursor + 2));
+                    double force = slot(blob, cursor + 3);
+                    double maxForce = slot(blob, cursor + 4);
                     events.add(new PhysicsEvent(kind, a, bH, force, maxForce));
                     cursor += 5;
                 }
@@ -80,13 +94,25 @@ public final class MPSNative {
         long world = worldCreate(0, -9.81, 0);
         check(world != 0, "world creation failed");
         try (Arena arena = Arena.ofConfined()) {
+            // 静态地面：没有它，下落体永远碰不到任何东西，事件段恒为空。
+            // 两段式：`colliderBuilderCreate` 造 builder，`colliderBuilderBuild`
+            // 交出 `ColliderMemHandle`；插入函数消费的是后者（消费指针，插入成功后
+            // 不能再 destroy，否则是二次释放）。
+            long groundMem = colliderBuilderBuild(colliderBuilderCreate(1, 50.0, 0.5, 50.0));
+            check(groundMem != 0, "ground builder");
+            check(worldInsertCollider(world, groundMem) != 0, "ground insert");
+
             // 开碰撞 + 接触力事件（否则 world 不产事件）。
             check(worldApplyRuntimeSettings(world, 4, 1, 1, 1, 0, 1), "runtime settings");
-            // 落体 + 地面：数步内必碰撞。
+
+            // 落体（带碰撞体）+ 地面：数步内必碰撞。
             long builder = rigidBodyBuilderCreate(0);
             rigidBodyBuilderSetTranslation(builder, 0, 1.5, 0);
             long body = worldInsertRigidBody(world, rigidBodyBuilderBuild(builder));
             check(body != 0, "body insert");
+            long boxMem = colliderBuilderBuild(colliderBuilderCreate(1, 0.5, 0.5, 0.5));
+            check(boxMem != 0, "body collider builder");
+            check(worldInsertColliderWithParent(world, boxMem, body) != 0, "body collider insert");
 
             check(debugRecordingStart(world, 128) == 0, "start");
             check(debugRecordingEnableEvents(world, 1) == 0, "enable events");

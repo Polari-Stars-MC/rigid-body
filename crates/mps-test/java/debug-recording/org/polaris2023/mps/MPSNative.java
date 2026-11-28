@@ -3,11 +3,16 @@ package org.polaris2023.mps;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 
+import static java.lang.foreign.ValueLayout.JAVA_DOUBLE;
+
 /**
  * JNI smoke fixture — debug recording: start/capture/stop/export round trip.
  *
  * 录制环形缓冲全链路：start → 逐帧 capture → stop → export → Java 侧按
  * blob 布局解码（v1 magic + body 表）。这是录制格式契约的 Java 侧校验。
+ *
+ * blob 读回一律走 {@code segment.get(JAVA_DOUBLE, byteOffset)}：{@code MemorySegment}
+ * 没有 {@code getDouble(long)} 这类按索引的便捷方法。
  */
 public final class MPSNative {
     private MPSNative() {}
@@ -31,6 +36,11 @@ public final class MPSNative {
 
     private static void check(boolean condition, String message) {
         if (!condition) throw new AssertionError(message);
+    }
+
+    /** 读第 {@code index} 个 f64 槽。 */
+    private static double slot(MemorySegment segment, long index) {
+        return segment.get(JAVA_DOUBLE, 8L * index);
     }
 
     public static void main(String[] args) {
@@ -60,22 +70,22 @@ public final class MPSNative {
             check(written == slots, "export fills exactly");
 
             // 头部解码：frame_count=3、dropped=2、首帧 magic = MPSDR01。
-            int frameCount = (int) blob.getDouble(0);
-            int dropped = (int) blob.getDouble(1);
+            int frameCount = (int) slot(blob, 0);
+            int dropped = (int) slot(blob, 1);
             check(frameCount == 3, "frame count");
             check(dropped == 2, "dropped count");
-            long magic = Double.doubleToRawLongBits(blob.getDouble(2));
+            long magic = Double.doubleToRawLongBits(slot(blob, 2));
             check(magic == 0x4D50534452303131L, "v1 magic MPSDR01, got " + Long.toHexString(magic));
-            int bodyCount = (int) blob.getDouble(3);
+            int bodyCount = (int) slot(blob, 3);
             check(bodyCount == 1, "one dynamic body");
-            double dt = blob.getDouble(4);
+            double dt = slot(blob, 4);
             check(Math.abs(dt - 1.0 / 60.0) < 1e-12, "frame dt");
 
             // 逐帧读接口也能取到。
             MemorySegment frame = arena.allocate(8 * 32, 8);
             int frameSlots = debugRecordingFrame(world, 0, frame.address(), 32);
             check(frameSlots > 0, "frame read");
-            check((int) frame.getDouble(0) == 1, "frame body count");
+            check((int) slot(frame, 0) == 1, "frame body count");
 
             check(debugRecordingDrop(world) == 0, "drop ok");
             check(abiLastErrorCode() == 0, "no error leaked");

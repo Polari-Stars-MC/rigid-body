@@ -353,8 +353,7 @@ pub(crate) fn prepare(
         sim.reset_forces(false);
         let n = sim.num_particles().min(body.particles.len());
         if rebuild {
-            for i in 0..n {
-                let p = &body.particles[i];
+            for (i, p) in body.particles.iter().take(n).enumerate() {
                 sim.set_particle_position(i, p.pos);
                 sim.set_particle_velocity(i, p.vel);
             }
@@ -362,8 +361,8 @@ pub(crate) fn prepare(
             // 重建时注册一次即可。
             // Bound particles are driven via kinematic target below, not the official
             // two-way attachment constraint (which would drag the rigid body back).
-            for i in 0..n {
-                if body.particles[i].bound_body.is_some() {
+            for (i, p) in body.particles.iter().take(n).enumerate() {
+                if p.bound_body.is_some() {
                     sim.detach_particle(i);
                 }
             }
@@ -402,11 +401,11 @@ pub(crate) fn prepare(
         // 的质点，这里每步把它们设为运动学目标，实现 fork 的刚性跟随语义。
         // 绑定到刚体的质点：fork 语义是刚性跟随，官方 attach_particle 是点对点约束且对
         // pinned 质点失效；这里每步直接写位姿/速度实现刚性跟随。
-        for i in 0..n {
-            if let Some(anchor) = body.particles[i].bound_body
+        for (i, p) in body.particles.iter().take(n).enumerate() {
+            if let Some(anchor) = p.bound_body
                 && let Some(rb) = bodies.get(anchor)
             {
-                let target = rb.position() * body.particles[i].bound_local;
+                let target = rb.position() * p.bound_local;
                 sim.set_particle_pinned(i, true);
                 sim.set_particle_position(i, target);
                 sim.set_particle_velocity(i, rb.linvel());
@@ -416,17 +415,17 @@ pub(crate) fn prepare(
         // Cross-collision bodies: push the (possibly friction-damped) authorized
         // velocities back into the solver so the damping persists across steps.
         if body.cross_collision.is_some() {
-            for i in 0..n {
-                if body.particles[i].inv_mass > 0.0 {
-                    sim.set_particle_velocity(i, body.particles[i].vel);
+            for (i, p) in body.particles.iter().take(n).enumerate() {
+                if p.inv_mass > 0.0 {
+                    sim.set_particle_velocity(i, p.vel);
                 }
             }
         }
 
         // 每体重力：官方 g 已关，这里按 fork 的 `gravity` 逐粒子施加。
         let gravity = body.gravity;
-        for i in 0..n {
-            let inv_mass = body.particles[i].inv_mass;
+        for (i, p) in body.particles.iter().take(n).enumerate() {
+            let inv_mass = p.inv_mass;
             if inv_mass <= 0.0 {
                 continue;
             }
@@ -497,9 +496,9 @@ pub(crate) fn collect(
             continue;
         };
         let n = sim.num_particles().min(body.particles.len());
-        for i in 0..n {
-            body.particles[i].pos = sim.particle_position(i);
-            body.particles[i].vel = sim.particle_velocity(i);
+        for (i, p) in body.particles.iter_mut().take(n).enumerate() {
+            p.pos = sim.particle_position(i);
+            p.vel = sim.particle_velocity(i);
         }
         // Apply LBS in authorized layer: override skinned particles' positions.
         if body.skin.is_some() {

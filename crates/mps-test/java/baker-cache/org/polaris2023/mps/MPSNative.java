@@ -6,12 +6,18 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
+import static java.lang.foreign.ValueLayout.JAVA_BYTE;
+import static java.lang.foreign.ValueLayout.JAVA_DOUBLE;
+
 /**
  * JNI smoke fixture — compound baker + Java-side chunk cache integration.
  *
  * 烘一次 → 缓存 → 从缓存重建 collider（chunk 重载路径）：这是
  * voxelBakeBoxes + colliderBuilderCreateCompoundBoxes 的预期接法。
  * MC 集成时把 {@code VoxelBakeCache} 挂在 chunk 存储上，键 = chunk 坐标。
+ *
+ * 内存读写一律走 {@code segment.get/set(ValueLayout, long, …)}：{@code MemorySegment}
+ * 没有 {@code getDouble(long)} / {@code setDouble(long,double)} 这类按索引的便捷方法。
  */
 public final class MPSNative {
     private MPSNative() {}
@@ -40,7 +46,7 @@ public final class MPSNative {
         /** 从缓存框列表重建 compound collider builder（0 = 失败，查 abiLastErrorCode）。 */
         long rebuildBuilder(double[] baked, Arena arena) {
             MemorySegment seg = arena.allocate(8L * baked.length, 8);
-            for (int i = 0; i < baked.length; i++) seg.setDouble(8L * i, baked[i]);
+            for (int i = 0; i < baked.length; i++) seg.set(JAVA_DOUBLE, 8L * i, baked[i]);
             return colliderBuilderCreateCompoundBoxes(seg.address(), baked.length / 6);
         }
     }
@@ -103,22 +109,27 @@ public final class MPSNative {
 
             // 第一次烘焙（chunk 加载路径）。
             MemorySegment voxels = arena.allocate(grid.length, 1);
-            for (int i = 0; i < grid.length; i++) voxels.set(i, grid[i]);
+            for (int i = 0; i < grid.length; i++) voxels.set(JAVA_BYTE, i, grid[i]);
             int count = voxelBakeBoxes(voxels.address(), sx, sy, sz, 1, 1, 1, 0, 0, 0, 0, 0);
             check(count > 0 && count < sx * sy * sz, "baked into fewer boxes than cells: " + count);
 
+            // out_count 是"容量"单位 = f64 个数 = 框数 × 6（min/max 各三分量），
+            // 不是框数；传小了会以 ERR_CAPACITY 失败并返回 0。
             MemorySegment baked = arena.allocate(8L * count * 6, 8);
-            int written = voxelBakeBoxes(voxels.address(), sx, sy, sz, 1, 1, 1, 0, 0, 0, baked.address(), count);
-            check(written == count, "bake fill");
+            int written = voxelBakeBoxes(voxels.address(), sx, sy, sz, 1, 1, 1, 0, 0, 0,
+                    baked.address(), count * 6);
+            check(written == count, "bake fill (got " + written + ", want " + count + ")");
 
             double[] boxes = new double[count * 6];
-            for (int i = 0; i < boxes.length; i++) boxes[i] = baked.getDouble(8L * i);
+            for (int i = 0; i < boxes.length; i++) boxes[i] = baked.get(JAVA_DOUBLE, 8L * i);
 
             // 确定性：重烘逐位一致（缓存正确性前提）。
             MemorySegment baked2 = arena.allocate(8L * count * 6, 8);
-            check(voxelBakeBoxes(voxels.address(), sx, sy, sz, 1, 1, 1, 0, 0, 0, baked2.address(), count) == count, "rebake");
+            check(voxelBakeBoxes(voxels.address(), sx, sy, sz, 1, 1, 1, 0, 0, 0,
+                    baked2.address(), count * 6) == count, "rebake");
             for (int i = 0; i < boxes.length; i++)
-                check(Double.doubleToRawLongBits(boxes[i]) == Double.doubleToRawLongBits(baked2.getDouble(8L * i)),
+                check(Double.doubleToRawLongBits(boxes[i])
+                                == Double.doubleToRawLongBits(baked2.get(JAVA_DOUBLE, 8L * i)),
                         "bake is deterministic");
 
             cache.put(chunkKey, boxes);

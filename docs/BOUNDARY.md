@@ -110,6 +110,8 @@ rapier3d-f64 ← 只有 mps-core 与 mps-cosmos
 
 **Java 业务源码在仓库外，但 Java 契约测试在本仓库内。** `crates/mps-test/java/` 有 6 个 fixture 目录（`collision-mode` / `cosmos-floating-origin` / `debug-recording` / `baker-cache` / `recording-events` / `replay-viewer`），CI 的 `jni-smoke` job 用真实 JVM 编译并运行前五个。前五个 fixture 的类都叫 `org.polaris2023.mps.MPSNative`——这正是 `mps-jni` 导出前缀 `Java_org_polaris2023_mps_MPSNative_*` 要求的类名，所以它们必须**各编到独立目录**，否则同名类会互相覆盖。改了 JNI 方法名、参数或返回语义，必须同步 fixture——`xtask verify` **不覆盖**这一层，Rust 测试全绿也不代表 CI 会绿。JNI 符号是契约，Java 声明要跟 C 头文件走，而不是反过来改 Rust 去凑一份未提交的 Java。
 
+其中四个 fixture（`cosmos-floating-origin` / `debug-recording` / `baker-cache` / `recording-events`）用 `java.lang.foreign` 做 out 缓冲。该 API 在 JDK 21 是 **preview**，`javac` 不加 `--enable-preview` 直接报 `MemorySegment is a preview API and is disabled by default`，且 preview 类文件运行时也要同一开关；JDK 22（JEP 454）起定稿。CI 因此 pin **JDK 22**。写这两个 fixture 时注意：`MemorySegment` 只有 `get/set(ValueLayout, long, …)`，**没有** `getDouble(long)` / `setDouble(long,double)` 这类按索引的便捷方法（JDK 21–25 都没有，别照别的语言直觉写）。
+
 ## 数值
 
 - 模拟与公式的浮点是 f64。不要在 ABI 上另开一套 f32 世界。
