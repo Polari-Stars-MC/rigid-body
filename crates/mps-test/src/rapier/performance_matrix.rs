@@ -412,29 +412,57 @@ fn engine_benchmark_vs_jolt_protocol() {
 
 /// 轻量性能回归守门（CI 默认跑，非 `#[ignore]`）。
 ///
-/// 与 `world_step_performance_matrix`（release 手动跑）互补：这个小场景在
-/// debug profile 下也能跑，不追求绝对数字，只守**结构性回归**——
-/// 某次改动若让步进变慢超过阈值倍数，或让 step 变成 O(n²)（随体数超线性
-/// 爆炸），这里直接红。倍数阈值放宽到 8×：debug 噪声大、CI 机器负载不均，
-/// 只抓数量级回归（例如某人往 per-body 热路径里塞了每步分配）。
+/// 与 `world_step_performance_matrix`（release 手动跑）互补：这个场景在
+/// debug profile 下也能跑，不追求绝对数字，只抓**数量级**回归——某次改动
+/// 若让步进成本随体数超线性爆炸（典型的 per-step 全量重建），这里直接红。
 ///
-/// 校准锚：小场景 32 体 × 20 步对 128 体 × 20 步的工作量比应为 ~4×；
-/// 若真实倍数 > 8×，说明出现了超线性（通常是 per-step 全量重建）。
+/// ## 为什么必须是 128→512，而不是 32→128
 ///
-/// **每次至少取 3 轮、每轮取两者各自的最小值（best-of-N）再比。** 单次采样在
-/// CI 共享 runner 上会被调度抖动主导：实测同一提交在 Windows runner 上得到
-/// 8.9×（阈值 8×）而本机稳定 ~4×。最小值是这一类比值守门的标准估计量——噪声
-/// 只会把某次采样拖慢，不会把它变快，所以 min 逼近真实成本，而单次采样逼近
-/// 的是「这一轮有多不走运」。结构性回归会同时抬高两个场景的**全部**采样，
-/// 因此 min 比值仍然抓得住；阈值本身不放宽。
+/// `parallel::PAR_MIN_ITEMS` 恰好是 128。原先的锚点「32 体 对 128 体」因此
+/// 横跨了并行阈值——**32 体走串行、128 体走并行**，比值里混进了并行加速比，
+/// 而加速比等于机器核数。实测同一提交：本机 12 线程 4.69×（best-of-3）稳过，
+/// macOS runner（3–4 核）8.3× 直接越过 8× 阈值。这不是回归，是锚点选错。
+///
+/// 同机实测（12 线程，20 步，体数一律 4× 增长，best-of-3）：
+///
+/// | 场景对 | 两侧路径 | 12 线程 | 3 线程 |
+/// | --- | --- | --- | --- |
+/// | 32→96   | 都串行 | 3.00 | 2.83 |
+/// | 32→128  | 串行 / 并行 | 4.69 | — |
+/// | 128→512 | 都并行 | 2.59 | 3.23 |
+///
+/// 取 **128→512**：两端同在并行侧，比值不再随核数漂移（12 核 2.59、3 核
+/// 3.23，相对 8× 阈值余量都很大）。理想线性比值 4×，阈值 8× 即「超过线性
+/// 2× 就算回归」。
+///
+/// ## 这个守卫的已知局限（别指望它更多）
+///
+/// 它对**注入式**的 per-step O(n²) 检测力很弱：实测人为让每步为每个体重算
+/// 全体派生量，32→96 的比值只从 2.40 抬到 3.11——一步物理本身的成本远大于
+/// 那点注入。根因是「每步分配 / 全量重建」这类回归在计时代价上被真正的物理
+/// 工作量稀释。要精确抓它们得数分配次数，但 `mps-test` 是单个测试二进制，
+/// 装 `#[global_allocator]` 会污染同文件里其余 1600+ 个测试（`precision_ladder.rs`
+/// 顶部已就此定过调子：用 `dhat` / `heaptrack` 这类外部工具，不要装钩子）。
+///
+/// 也试过「读 `FrameWorkBuffers` 各 scratch 的容量，断言稳态不增长」这条
+/// 结构路线：容量是分配的间接代理，而 `world_step` 用 `mem::take` 拿走缓冲、
+/// 用完放回，注入 `shrink_to_fit()` 后 `facade` 会重新 reserve 回同样容量，
+/// 断言照样绿。**间接代理在这里失效，所以没有采用。**
+///
+/// 绝对性能与 S 曲线留给 `world_step_performance_matrix` / `engine_benchmark_*`
+/// ——都是 `#[ignore]`，release 手动跑，本来就不该进 CI 默认集。
 #[test]
 fn performance_smoke_guard_step_cost_scales_linearly() {
     let steps = 20;
+    // 两端都在 `parallel::PAR_MIN_ITEMS`(128) 之上：比值只反映算法扩展性，
+    // 不混入并行加速比（=机器核数）。见函数文档的实测表。
+    const SMALL: usize = 128;
+    const LARGE: usize = 512;
     const ROUNDS: usize = 3;
     let mut best_small = f64::INFINITY;
     let mut best_large = f64::INFINITY;
     for _ in 0..ROUNDS {
-        let world = scene(32, Config::default());
+        let world = scene(SMALL, Config::default());
         let start = Instant::now();
         for _ in 0..steps {
             world_step(world.0, 1.0 / 60.0);
@@ -442,7 +470,7 @@ fn performance_smoke_guard_step_cost_scales_linearly() {
         best_small = best_small.min(start.elapsed().as_secs_f64());
         drop(world);
 
-        let world = scene(128, Config::default());
+        let world = scene(LARGE, Config::default());
         let start = Instant::now();
         for _ in 0..steps {
             world_step(world.0, 1.0 / 60.0);
@@ -450,21 +478,20 @@ fn performance_smoke_guard_step_cost_scales_linearly() {
         best_large = best_large.min(start.elapsed().as_secs_f64());
     }
     let (t_small, t_large) = (best_small, best_large);
-    // 体数 4×：工作量 ≈ 4×（碰撞对还更少，立方堆叠只有邻接接触）。
-    // 允许到 8× —— 超过说明出现超线性回归。
+    // 体数 4×：工作量 ≈ 4×。允许到 8× —— 超过说明出现超线性回归。
     let ratio = t_large / t_small.max(1e-9);
     assert!(
         ratio < 8.0,
-        "step cost scaled super-linearly: 32→128 bodies gave {ratio:.1}x (expected < 8x); \
-         best of {ROUNDS} rounds was {t_small:.4}s → {t_large:.4}s; \
-         suspect a per-step O(n²) rebuild or per-body allocation in the hot path"
+        "step cost scaled super-linearly: {SMALL}→{LARGE} bodies gave {ratio:.1}x \
+         (ideal 4x, allowed < 8x); best of {ROUNDS} rounds was {t_small:.4}s → {t_large:.4}s; \
+         suspect a per-step O(n²) rebuild in the hot path"
     );
-    // 绝对下限守门：128 体 20 步在 debug 下通常 ~0.2s；> 8s 说明有病态
+    // 绝对下限守门：512 体 20 步在 debug 下通常 ~1s；> 20s 说明有病态
     // 回归（debug 波动大，阈值极宽——只抓数量级劣化）。
     assert!(
-        t_large < 8.0,
-        "128 bodies × 20 steps took {t_large:.2}s in debug; a pathological regression \
-         (per-step allocation or accidental O(n²)) is likely"
+        t_large < 20.0,
+        "{LARGE} bodies × 20 steps took {t_large:.2}s in debug; a pathological regression \
+         (accidental O(n²) or per-body allocation per step) is likely"
     );
 }
 
