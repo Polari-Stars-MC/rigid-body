@@ -85,6 +85,7 @@ pub mod bodies;
 pub mod error;
 pub mod ffi;
 pub mod flight;
+pub mod frames;
 pub mod gravity;
 pub mod integrator;
 pub mod offset;

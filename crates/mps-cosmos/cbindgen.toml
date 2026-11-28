@@ -23,7 +23,9 @@ include = ["mps-formula"]
 # - `Complex` / `SpectralLuminance`：`mps-formula` 里的物理量类型，与 cosmos
 #   ABI 无关。已提交的 `cosmos.h` 从未引用过它们；不挡的话每次构建都会产生
 #   一份纯噪音 diff，`xtask verify` 的 `headers` 步会一直红。
-exclude = ["Dd", "DdVec3", "Complex", "SpectralLuminance"]
+# - `MAX_FRAME_DEPTH`：ADR-0049 的参考系图是 Rust-only 的库（P1 明确不进
+#   C ABI），这个深度上限是纯 Rust 侧的实现常量，不该出现在宿主头文件里。
+exclude = ["Dd", "DdVec3", "Complex", "SpectralLuminance", "MAX_FRAME_DEPTH"]
 include = [
   "Vec3",
 ]

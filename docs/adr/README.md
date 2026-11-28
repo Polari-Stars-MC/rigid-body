@@ -54,5 +54,6 @@
 | [0046](0046-lossless-precision-stages.md) | 无损精度按阶段分：累加用 Kahan（已有）、存储用浮动原点（`mps-core` 缺）、乘加用 DD（暂不需要）、判定用精确谓词；DD 救不了存储期丢失 | 接受 |
 | [0047](0047-rapier-f128-feasibility.md) | rapier 兼容 f128：门槛未过（`f128` unstable + 5 个上游 crate 要 fork + ABI 是 `double`），且软浮点 36–68× 慢于 DD 的 5.7–14.8×，排为条件触发备选 | 接受 |
 | [0048](0048-relative-quantities-in-force-laws.md) | 相对量才是物理量（P0）：`Position`/`Offset` 分型，力律只接收位移，静态守门扫描 `gravity.rs`；零 ABI、零数值变化 | 接受 |
+| [0049](0049-reference-frame-graph.md) | 参考系图（P1）：`FrameGraph` 树 + 最近公共祖先换算（误差 2 m vs 绕根 2.2e10 m），深度 ≤ 3，祖先关系才允许直接相互作用；纯数学，不进 `CosmosWorld`/ABI | 接受 |
 
 仓库根的 [DESIGN.md](../../DESIGN.md) 和 [OPTIMIZATION.md](../../OPTIMIZATION.md) 是被源码注释引用的章节索引，不是 ADR 的前身。它们的 `§` 编号继续留在原地。
