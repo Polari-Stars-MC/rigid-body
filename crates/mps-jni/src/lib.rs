@@ -2416,6 +2416,67 @@ jni_space!(boolean cosmosWorldRadioStep(long world) {
 });
 
 // =========================================================================
+// Cosmos 参考系图 / 帧作用域（ADR-0049 / ADR-0050）
+//
+// 多尺度共存：每个体住在一个参考系里，权威坐标是**帧内小坐标**；
+// `translation` 只是根帧缓存视图。帧 id 是 `u32`（1 起，0 = 失败）。
+// 状态码见 `mps_cosmos::ffi` 的 `COSMOS_FRAME_*`（0 = 成功）。
+// =========================================================================
+
+// 新建根帧，返回帧 id（>= 1；0 = 失败）。
+jni_space!(int cosmosFrameAddRoot(long world) {
+    mps_cosmos::ffi::cosmos_frame_add_root(world as isize as *mut CosmosWorld) as jint
+});
+
+// 在 parent 下建子帧，原点相对父帧偏移 (dx,dy,dz) 米；返回子帧 id。
+jni_space!(int cosmosFrameAddChild(long world, int parent, double dx, double dy, double dz) {
+    mps_cosmos::ffi::cosmos_frame_add_child(
+        world as isize as *mut CosmosWorld, parent as u32, dx, dy, dz,
+    ) as jint
+});
+
+// 把刚体登记到 frame 下，帧内坐标由调用方直接给（多尺度场景的正确入口）。
+jni_space!(int cosmosBodyAssignFrameLocal(long world, long body, int frame, double lx, double ly, double lz) {
+    mps_cosmos::ffi::cosmos_body_assign_frame_local(
+        world as isize as *mut CosmosWorld, body as u64, frame as u32, lx, ly, lz,
+    ) as jint
+});
+
+// 取消刚体的帧作用域。返回 1 = 取消了，0 = 本来就没有。
+jni_space!(int cosmosBodyDetachFrame(long world, long body) {
+    mps_cosmos::ffi::cosmos_body_detach_frame(world as isize as *mut CosmosWorld, body as u64) as jint
+});
+
+// 取刚体的帧内位置（3×f64）。返回 1 = 帧内坐标，0 = 根帧坐标（体不带帧）。
+jni_space!(int cosmosBodyFrameLocalOut(long world, long body, long out_xyz) {
+    mps_cosmos::ffi::cosmos_body_frame_local_out(
+        world as isize as *const CosmosWorld, body as u64, pm::<f64>(out_xyz),
+    ) as jint
+});
+
+// 刚体所属帧 id（1 起）；不带帧返回 0。
+jni_space!(int cosmosBodyFrameId(long world, long body) {
+    mps_cosmos::ffi::cosmos_body_frame_id(world as isize as *const CosmosWorld, body as u64) as jint
+});
+
+// 带帧刚体数。
+jni_space!(int cosmosWorldFramedBodyCount(long world) {
+    mps_cosmos::ffi::cosmos_world_framed_body_count(world as isize as *const CosmosWorld) as jint
+});
+
+// 帧数（含根帧）。
+jni_space!(int cosmosWorldFrameCount(long world) {
+    mps_cosmos::ffi::cosmos_world_frame_count(world as isize as *const CosmosWorld) as jint
+});
+
+// 两体位移（在最近公共祖先里算）。返回 0 = 成功，其余为 COSMOS_FRAME_* 码。
+jni_space!(int cosmosSeparationBetweenBodies(long world, long a, long b, long out_xyz) {
+    mps_cosmos::ffi::cosmos_separation_between_bodies(
+        world as isize as *const CosmosWorld, a as u64, b as u64, pm::<f64>(out_xyz),
+    ) as jint
+});
+
+// =========================================================================
 // Cosmos Shared Arena — zero-JNI physics state read/write
 //
 // 与 mps-core 的 `world*SharedArena` 平行：把 cosmos world 的共享内存 arena

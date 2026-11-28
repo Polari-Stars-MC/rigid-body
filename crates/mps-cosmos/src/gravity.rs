@@ -90,6 +90,25 @@ impl CelestialSource {
     pub fn offset_to(&self, probe: Position) -> Offset {
         Offset::between(probe, Position::from_vector(self.position))
     }
+
+    /// 探针在本帧坐标里时，求「源质心 → 探针」的位移。
+    ///
+    /// `frame_origin` 是探针所在帧的原点（在根帧里的位移），本方法的源位置是
+    /// 根帧坐标，所以要把**源**降到帧内再减：全程小量。
+    ///
+    /// `frame_origin` 为零时退化成 [`Self::offset_to`]，与改动前逐位一致。
+    ///
+    /// 反方向（把探针抬到根帧再减）在大尺度上是错的：`1e26 + 7e6 == 1e26`，
+    /// 位移会被抹成 0。见 [`crate::frame_scope`] 与
+    /// [ADR-0050](../../../docs/adr/0050-frame-scoped-bodies.md)。
+    #[inline]
+    pub fn offset_to_localized(&self, probe: Position, frame_origin: Offset) -> Offset {
+        if frame_origin.is_zero() {
+            return self.offset_to(probe);
+        }
+        let source_local = Position::from_vector(self.position) - frame_origin;
+        Offset::between(probe, source_local)
+    }
 }
 
 /// 一个参与 n-body 互引力的质点源。

@@ -52,6 +52,16 @@ impl FrameId {
     pub fn index(self) -> u32 {
         self.0
     }
+
+    /// 由下标复原句柄。
+    ///
+    /// 只给 **C ABI / JNI 边界**用：宿主手里是 `u32`（`0` 当失败哨兵，所以线上
+    /// 传的是 `index + 1`）。正常 Rust 代码应当传递 [`FrameId`] 本身——本函数
+    /// 不做存在性检查，伪造的下标会得到 `UnknownFrame`（查询时才会暴露）。
+    #[inline]
+    pub fn from_index(index: u32) -> Self {
+        Self(index)
+    }
 }
 
 /// 参考系：一个原点 + 一个可选姿态，都相对父帧。
@@ -110,6 +120,17 @@ pub enum FrameError {
     DifferentRoot,
     /// 帧偏移含 `NaN`/`Inf`。
     NonFiniteOrigin,
+    /// 该帧带非恒等姿态，不能用于承载动力学（缺科氏/离心项）。
+    ///
+    /// 见 [`crate::frame_scope`] 文档第 1 条：旋转帧可以用于坐标换算，但把体
+    /// 住进去会让积分器少算两个惯性力，等于静默算错。
+    RotatingFrameNotSupported,
+    /// 当前积分模式不支持帧作用域。
+    ///
+    /// `RapierForce` 路径把力交给 rapier 的 semi-implicit Euler，积分发生在
+    /// `translation`（根帧）里，帧内精度无处安放。见 [`crate::frame_scope`]
+    /// 文档第 2 条。
+    UnsupportedIntegrationMode,
 }
 
 /// 一棵参考系树（森林：允许多个根）。
@@ -285,6 +306,28 @@ impl FrameGraph {
                     cur = parent;
                 }
             }
+        }
+    }
+
+    /// 本帧原点在**根帧**坐标里的位置（即 `position_in_root(id, ORIGIN)`）。
+    ///
+    /// 无旋转链上它就是各级 `origin` 之和。带帧体的积分用它把根帧里的天体/n-body
+    /// 源搬进本帧坐标：`p_frame = p_root - origin_in_root`（无旋转时不必转）。
+    ///
+    /// 见 [`crate::frame_scope`]：只有无旋转帧能承载动力学，所以这里对承载方
+    /// 永远是纯平移，误差就是一次减法。
+    pub fn origin_in_root(&self, id: FrameId) -> Result<Position, FrameError> {
+        self.position_in_root(id, Position::ORIGIN)
+    }
+
+    /// 把每个帧的原点整体平移 `offset`（父帧坐标里）。
+    ///
+    /// `CosmosWorld::recenter` 用它保持「浮动原点平移」与帧作用域自洽：帧内
+    /// 坐标是权威值、不随世界平移变动，所以平移必须落在**帧原点**上。
+    /// 帧内坐标保持不变正是本设计的要点——一次减法挪坐标系，不动动力学状态。
+    pub fn translate_all(&mut self, offset: Offset) {
+        for slot in self.frames.iter_mut().flatten() {
+            slot.origin += offset;
         }
     }
 

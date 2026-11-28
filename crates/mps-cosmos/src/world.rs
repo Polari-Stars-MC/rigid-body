@@ -11,6 +11,8 @@
 //! 累加「天体引力 + n-body 互引力 + 环境扰动力」的合**力**（加速度 × 质量），
 //! 然后交给 `PhysicsPipeline::step` 完成 Rapier 的常规积分/约束求解。
 
+use crate::frame_scope::FrameScope;
+use crate::frames::{FrameError, FrameId};
 use crate::gravity::{CelestialSource, NBodySource, celestial_acceleration, gm_from_mass};
 use crate::offset::{Offset, Position};
 use crate::orbit::BodyState;
@@ -439,6 +441,11 @@ pub struct CosmosWorld {
 
     /// 可选的星际无线电传播子世界。step 尾部自动推进（直接读本世界刚体位置）。
     radio: Option<crate::radio::RadioWorld>,
+
+    /// 帧作用域（[ADR-0050](../../../docs/adr/0050-frame-scoped-bodies.md)）：
+    /// 参考系图 + 每体的权威帧内状态。**空时零开销**——`is_active() == false`
+    /// 时下面所有热路径走与改动前逐位相同的分支。
+    frames: FrameScope,
 }
 
 /// 一次 `step` 的诊断结果。调用方原本只能靠 `step` 的静默 return 猜
@@ -544,6 +551,7 @@ impl CosmosWorld {
             arena_cmd_forces: Vec::new(),
             arena_cmd_torques: Vec::new(),
             radio: None,
+            frames: FrameScope::new(),
         }
     }
 
@@ -615,6 +623,9 @@ impl CosmosWorld {
             arena_cmd_forces: Vec::new(),
             arena_cmd_torques: Vec::new(),
             radio: None,
+            // 帧作用域绑在刚体句柄上，而 clone_shallow 明确丢弃全部刚体状态——
+            // 留一份指向不存在体的帧内坐标只会让下一帧读到幽灵状态。
+            frames: FrameScope::new(),
         }
     }
 
@@ -1316,6 +1327,138 @@ impl CosmosWorld {
         &self.n_body_sources
     }
 
+    // ==================== 帧作用域（ADR-0050） ====================
+
+    /// 帧作用域（只读）：参考系图 + 每体的权威帧内状态。
+    pub fn frames(&self) -> &FrameScope {
+        &self.frames
+    }
+
+    /// 帧作用域（可变）：加帧、划转体、改帧原点。
+    ///
+    /// 直接改帧内状态会绕过积分器的缓存视图同步——**改完必须调
+    /// [`Self::sync_framed_root_views`]**，否则 `translation`（arena/查询/宿主
+    /// 读的那个）会停在旧值。本方法留给测试与宿主建场景用；稳态演进走 `step`。
+    pub fn frames_mut(&mut self) -> &mut FrameScope {
+        &mut self.frames
+    }
+
+    /// 把刚体登记到 `frame` 下，用它的**当前根帧坐标**作起点（体不跳位）。
+    ///
+    /// 根帧坐标存不下帧内坐标时（`1e26 m` 处离帧原点 `7e6 m`——该量级 ulp 是
+    /// `2.2e10 m`）必须改用 [`Self::assign_frame_local`]：本入口从根帧反推，
+    /// 那种情形下会得到 0。见 [`FrameScope::assign`]。
+    ///
+    /// 拒绝情形（都会静默算错，所以显式失败）：
+    /// - 非 `Verlet`/`Yoshida4`/`ForestRuth8` 模式：`RapierForce` 的积分发生在
+    ///   `translation`（根帧），`*Kahan` 的累加态按根帧槽号存，两者都没有帧内
+    ///   精度的位置；
+    /// - 帧带非恒等姿态：缺科氏/离心项；
+    /// - 帧不存在 / 根帧坐标非有限 / 句柄不存在。
+    pub fn assign_frame(
+        &mut self,
+        handle: RigidBodyHandle,
+        frame: FrameId,
+    ) -> Result<(), FrameError> {
+        self.check_frame_integration_mode()?;
+        let Some(b) = self.bodies.get(handle) else {
+            return Err(FrameError::UnknownFrame);
+        };
+        let (pos, vel) = (b.translation(), b.linvel());
+        self.frames.assign(handle, frame, pos, vel)?;
+        // 碰撞分组：跨帧不做接触（见 `FrameScope::collision_groups_for`）。
+        // cosmos 当前不创建 collider，这里遍历的是空集——钩子先就位。
+        self.apply_frame_collision_groups();
+        Ok(())
+    }
+
+    /// 把刚体登记到 `frame` 下，**直接给帧内坐标**（多尺度场景的正确入口）。
+    ///
+    /// 与 [`Self::assign_frame`] 的差别只有坐标来源：这里不从根帧反推，因此
+    /// 不怕根帧坐标已经丢掉有效位。拒绝情形相同。
+    pub fn assign_frame_local(
+        &mut self,
+        handle: RigidBodyHandle,
+        frame: FrameId,
+        local: Position,
+    ) -> Result<(), FrameError> {
+        self.check_frame_integration_mode()?;
+        let Some(b) = self.bodies.get(handle) else {
+            return Err(FrameError::UnknownFrame);
+        };
+        let vel = b.linvel();
+        self.frames.assign_local(handle, frame, local, vel)?;
+        self.apply_frame_collision_groups();
+        // 立刻同步缓存视图，让 arena / 查询读到正确的根帧坐标。
+        self.sync_framed_root_views();
+        Ok(())
+    }
+
+    /// 帧作用域只在「位置/速度由显式积子直接推进」的三种模式下成立。
+    fn check_frame_integration_mode(&self) -> Result<(), FrameError> {
+        if matches!(
+            self.orbit_integration,
+            OrbitIntegration::Verlet | OrbitIntegration::Yoshida4 | OrbitIntegration::ForestRuth8
+        ) {
+            Ok(())
+        } else {
+            Err(FrameError::UnsupportedIntegrationMode)
+        }
+    }
+
+    /// 取消刚体的帧作用域（回到根帧老路径）。
+    pub fn detach_frame(&mut self, handle: RigidBodyHandle) -> bool {
+        let detached = self.frames.detach(handle).is_some();
+        if detached {
+            self.apply_frame_collision_groups();
+        }
+        detached
+    }
+
+    /// 把每个带帧体的帧内坐标换算回根帧，写进 `translation`（缓存视图同步）。
+    ///
+    /// 由 `step` 尾部与 [`Self::recenter`] 之后调用。帧内坐标是权威值，这里是
+    /// **单向**同步：帧内 → 根帧。反方向（宿主改 `translation`）不支持——那会让
+    /// 帧内坐标变成二等人。
+    pub fn sync_framed_root_views(&mut self) {
+        if !self.frames.is_active() {
+            return;
+        }
+        for handle in self.frames.framed_handles().to_vec() {
+            let Some(state) = self.frames.state(handle) else {
+                continue;
+            };
+            if let Ok(root) = self.frames.root_position(handle, state)
+                && let Some(b) = self.bodies.get_mut(handle)
+            {
+                b.set_translation(root.to_vector(), false);
+            }
+        }
+    }
+
+    /// 把边界闸门的结论落到 collider 的碰撞分组上（每帧一组，只与同帧作用）。
+    ///
+    /// `None`（不带帧）的体保持原有分组不动——这样「不用帧作用域」的世界
+    /// 分组逐位不变。
+    fn apply_frame_collision_groups(&mut self) {
+        let updates: Vec<(
+            rapier3d::prelude::ColliderHandle,
+            rapier3d::prelude::InteractionGroups,
+        )> = self
+            .colliders
+            .iter()
+            .filter_map(|(ch, co)| {
+                let parent = co.parent()?;
+                self.frames.collision_groups_for(parent).map(|g| (ch, g))
+            })
+            .collect();
+        for (ch, groups) in updates {
+            if let Some(co) = self.colliders.get_mut(ch) {
+                co.set_collision_groups(groups);
+            }
+        }
+    }
+
     /// 测试/诊断用：本世界是否含有「不规则质量分布」n-body 源。由
     /// `refresh_n_body_sources` 每次重算，用于短路 `total_acceleration` 的近场
     /// 分支整体判定。生产路径不依赖；仅供集成测试验证该标志的正确性。
@@ -1426,6 +1569,17 @@ impl CosmosWorld {
             });
             let v = kv.value();
             kv.set_value(v);
+        }
+
+        // 4. 帧作用域（ADR-0050）：帧内坐标是权威值、是**小量**，平移世界不该
+        //    动它；平移必须落在帧原点上。这样 recenter 与帧作用域互不干扰：
+        //    第 1 步把 `translation`（根帧缓存视图）平移了，第 4 步把坐标系
+        //    也平移同样的量，于是下一子步从帧内坐标投影出来的根帧坐标仍然
+        //    正确。顺序无所谓——两步都只是加减 `offset`。
+        if self.frames.is_active() {
+            self.frames
+                .graph_mut()
+                .translate_all(Offset::from_vector(offset));
         }
 
         offset
@@ -1752,6 +1906,9 @@ impl CosmosWorld {
                 self.n_body_sources.len(),
             ),
             ff_simd: crate::integrator::ff_simd_enabled(),
+            // 根帧探针（非带帧体）：不带帧，`frame_origin` 为零 → `lift` 恒等，
+            // 与改动前逐位一致。带帧体走 `advance_framed_bodies` 的独立分支。
+            frame_origin: Offset::ZERO,
         };
 
         // 3.5 并行预计算每体的初始加速度 `a0 = total_acceleration(pos, vel, ...)`。
@@ -1959,6 +2116,138 @@ impl CosmosWorld {
                     });
             }
         });
+
+        // 4. 帧作用域体：用**帧内权威坐标**推进（ADR-0050）。
+        //    这一步必须在上面的整段之后：上面用的是根帧缓存视图，两批体互不重叠
+        //    （`collect_dynamic_tasks` 已排除带帧体）。
+        self.advance_framed_bodies(dt);
+    }
+
+    /// 推进所有带帧体一步（[ADR-0050](../../../docs/adr/0050-frame-scoped-bodies.md)）。
+    ///
+    /// 与根帧路径的差别只在**坐标从哪儿来**：这里用 `FrameScope` 里的帧内权威
+    /// 坐标，力律入口把探针抬回根帧（`AccelContext::frame_origin`），算出的加速度
+    /// 再用回帧内——平移不改变位移向量，所以这一步是精确的，不是近似。
+    ///
+    /// 结果写两个地方：
+    /// 1. 帧内坐标/速度（权威值，`FrameScope`）；
+    /// 2. `translation`/`linvel`（根帧缓存视图，arena / 查询 / 宿主读的）。
+    ///
+    /// `frames.is_active() == false` 时整段短路，不改任何数值。
+    fn advance_framed_bodies(&mut self, dt: f64) {
+        if !self.frames.is_active() {
+            return;
+        }
+        let mode = self.orbit_integration;
+        // 只支持「不用 Kahan 累加态」的三种模式（`assign_frame` 在登记时就已拒绝
+        // 其余模式，这里再兜一次：模式不支持就静默不动，而不是拿根帧坐标凑数）。
+        let supported = matches!(
+            mode,
+            OrbitIntegration::Verlet | OrbitIntegration::Yoshida4 | OrbitIntegration::ForestRuth8
+        );
+        if !supported {
+            return;
+        }
+
+        let handles: Vec<_> = self.frames.framed_handles().to_vec();
+        if handles.is_empty() {
+            return;
+        }
+
+        // 第一段：只读快照 → 算出每体的新帧内坐标/速度。不写任何东西。
+        let mut updates: Vec<(RigidBodyHandle, FrameId, Position, Vector)> =
+            Vec::with_capacity(handles.len());
+        for h in handles {
+            let Some(state) = self.frames.state(h) else {
+                continue;
+            };
+            let Some(body) = self.bodies.get(h) else {
+                continue;
+            };
+            if !body.is_dynamic() {
+                continue;
+            }
+            // 本帧原点在根帧里的位置。力律把源从根帧降到本帧
+            // （`AccelContext::localize`）——方向不能反，抬探针到根帧会在
+            // 大尺度上把位移抹成 0（见 `AccelContext::frame_origin` 文档）。
+            let Ok(origin_pos) = self.frames.graph().origin_in_root(state.frame) else {
+                continue; // 帧被丢弃/非有限：跳过而不是用错坐标算
+            };
+            let ctx = crate::integrator::AccelContext {
+                celestials: &self.celestials,
+                n_body_sources: &self.n_body_sources,
+                source_positions: &self.scratch_source_positions,
+                source_rotations: &self.scratch_source_rotations,
+                source_pos_gm: self.scratch_source_pos_gm.as_slice(),
+                softening_sq: self.n_body_softening_sq,
+                central_body: self.central_body,
+                sun_position: self.sun_position,
+                relativistic: self.relativistic_correction,
+                has_irregular_sources: self.has_irregular_sources,
+                nb_parallel: crate::integrator::nb_parallel_for_workload(
+                    1,
+                    self.n_body_sources.len(),
+                ),
+                ff_simd: crate::integrator::ff_simd_enabled(),
+                frame_origin: Offset::between(origin_pos, Position::ORIGIN),
+            };
+            let mass = body.mass();
+            let perturbation = self.perturbation_for(h).copied();
+            let a0 = crate::integrator::total_acceleration(
+                state.position,
+                state.velocity,
+                mass,
+                h,
+                &ctx,
+                perturbation.as_ref(),
+            );
+            let (r1, v1) = match mode {
+                OrbitIntegration::Verlet => crate::integrator::verlet_advance(
+                    state.position,
+                    state.velocity,
+                    a0,
+                    mass,
+                    h,
+                    &ctx,
+                    perturbation.as_ref(),
+                    dt,
+                ),
+                OrbitIntegration::Yoshida4 | OrbitIntegration::ForestRuth8 => {
+                    let (r, v) = crate::integrator::advance_highorder(
+                        mode,
+                        state.position.to_vector(),
+                        state.velocity,
+                        mass,
+                        h,
+                        perturbation,
+                        &ctx,
+                        dt,
+                    );
+                    (Position::from_vector(r), v)
+                }
+                OrbitIntegration::Yoshida4Kahan | OrbitIntegration::ForestRuth8Kahan => {
+                    unreachable!("assign_frame 已拒绝 *Kahan 模式")
+                }
+                OrbitIntegration::RapierForce => unreachable!("assign_frame 已拒绝 RapierForce"),
+            };
+            updates.push((h, state.frame, r1, v1));
+        }
+
+        // 第二段：写回。帧内坐标是权威值；`translation` 是它的根帧投影。
+        for (h, _frame, r1, v1) in updates {
+            self.frames.set_local_position(h, r1);
+            self.frames.set_velocity(h, v1);
+            let Some(state) = self.frames.state(h) else {
+                continue;
+            };
+            let Ok(root) = self.frames.root_position(h, state) else {
+                continue;
+            };
+            if let Some(b) = self.bodies.get_mut(h) {
+                b.set_translation(root.to_vector(), false);
+                b.set_linvel(v1, false);
+            }
+        }
     }
 
     /// 收集动态刚体快照 `(handle, pos, vel, mass, perturbation)` 到
@@ -1994,6 +2283,11 @@ impl CosmosWorld {
             self.bodies
                 .iter()
                 .filter(|(_, b)| b.is_dynamic())
+                // 帧作用域（ADR-0050）：带帧体的权威坐标在 `self.frames` 里，
+                // 由 `advance_framed_bodies` 单独推进；这里必须排除，否则同一个
+                // 体会被积两遍（一遍用根帧缓存视图、一遍用帧内坐标）。
+                // 不带帧时 `is_framed` 恒 false，与改动前逐位一致。
+                .filter(|(h, _)| !self.frames.is_framed(*h))
                 .map(|(h, _)| h),
         );
         // 复用 `scratch_tasks`：原地 `par_extend`（rayon 并行迭代器），不新建临时
@@ -2466,6 +2760,9 @@ impl Clone for CosmosWorld {
             arena_cmd_forces: Vec::new(),
             arena_cmd_torques: Vec::new(),
             radio: None,
+            // 深拷贝保留帧图与帧内状态：克隆体有一致的刚体集合，帧内坐标因此
+            // 仍然有效（与 `clone_shallow` 相反——那里刚体被丢弃）。
+            frames: self.frames.clone(),
         }
     }
 }

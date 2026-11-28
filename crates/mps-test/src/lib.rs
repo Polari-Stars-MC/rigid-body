@@ -30,6 +30,7 @@ pub mod cosmos {
     pub mod error;
     pub mod ffi;
     pub mod flight;
+    pub mod frame_scope;
     pub mod frames;
     pub mod gravity;
     pub mod hohmann_transfer_validation;

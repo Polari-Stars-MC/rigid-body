@@ -1,4 +1,4 @@
-//! mps-cosmos 的 C ABI 出口（FFI 层）。
+﻿//! mps-cosmos 的 C ABI 出口（FFI 层）。
 //!
 //! 由 `mps-jni`（JNI 路径）与 `mps-ffm`（FFM 路径）共同消费，
 //! 作为 mps-cosmos 的唯一 C ABI 来源。本模块的符号由 cbindgen 生成
@@ -29,10 +29,14 @@ use rapier3d::prelude::{RigidBodyHandle, Vector};
 
 // ERR_* come from the crate-local literal declarations (see `crate::error`)
 // so cbindgen can emit them as `#define`s into `cosmos.h`.
-use crate::error::{ERR_CAPACITY, ERR_INTERNAL, ERR_INVALID_ARGUMENT, ERR_NULL_POINTER};
+use crate::error::{
+    ERR_CAPACITY, ERR_INTERNAL, ERR_INVALID_ARGUMENT, ERR_NOT_FOUND, ERR_NULL_POINTER,
+};
 
 use crate::bodies::{CosmosRigidBodyBuilder, fixed_body_builder, satellite_builder};
+use crate::frames::{FrameError, FrameId};
 use crate::gravity::CelestialSource;
+use crate::offset::{Offset, Position};
 use crate::world::{CosmosWorld, CosmosWorldConfig, OrbitIntegration, StepResult, StepSkipReason};
 
 /// 由 `CelestialBodyId`（整数 0..=9）拿 `&'static CelestialBody`；非法则 `None`。
@@ -1173,6 +1177,265 @@ pub unsafe extern "C" fn cosmos_world_auto_recenter(
             1
         } else {
             0
+        }
+    })
+}
+
+// ---------------------------------------------------------------------------
+// 参考系图（ADR-0049 / ADR-0050）
+// ---------------------------------------------------------------------------
+
+/// 帧作用域登记结果的码（[ADR-0050](../../../docs/adr/0050-frame-scoped-bodies.md)）。
+///
+/// 与 `ERR_*`（`0..6`，通用 ABI 错误）分开编号：这组回答的是「**帧内动力学
+/// 能不能用**」，宿主需要区分「参数不合法」与「这个模式/帧根本不支持」。
+///
+/// 全部带 `COSMOS_FRAME_` 前缀再进 `cosmos.h`——`OK` / `UNKNOWN_FRAME` 这种
+/// 通用名会污染宿主预处理器的命名空间（与 `ERR_*` 是 C 生态既有约定不同，
+/// 这组是本仓库新加的）。
+pub const COSMOS_FRAME_OK: u32 = 0;
+/// 帧不存在（跨图句柄 / 下标越界）。
+pub const COSMOS_FRAME_UNKNOWN_FRAME: u32 = 1001;
+/// 该帧带非恒等姿态，缺科氏/离心项，不能承载动力学。
+pub const COSMOS_FRAME_ROTATING: u32 = 1002;
+/// 当前积分模式不支持帧作用域（`RapierForce` / `*Kahan`）。
+pub const COSMOS_FRAME_UNSUPPORTED_MODE: u32 = 1003;
+/// 坐标含 `NaN`/`Inf`。
+pub const COSMOS_FRAME_NON_FINITE: u32 = 1004;
+/// 刚体句柄不存在，或该体不在帧作用域里。
+pub const COSMOS_FRAME_UNKNOWN_BODY: u32 = 1005;
+/// 两帧不同根（没有公共坐标）。
+pub const COSMOS_FRAME_DIFFERENT_ROOT: u32 = 1006;
+/// 帧链深度超过 `MAX_FRAME_DEPTH`。
+pub const COSMOS_FRAME_DEPTH_EXCEEDED: u32 = 1007;
+
+/// `FrameError` → 上面那组码。
+fn frame_error_code(e: FrameError) -> u32 {
+    match e {
+        FrameError::UnknownFrame | FrameError::UnknownParent => COSMOS_FRAME_UNKNOWN_FRAME,
+        FrameError::RotatingFrameNotSupported => COSMOS_FRAME_ROTATING,
+        FrameError::UnsupportedIntegrationMode => COSMOS_FRAME_UNSUPPORTED_MODE,
+        FrameError::NonFiniteOrigin => COSMOS_FRAME_NON_FINITE,
+        FrameError::DifferentRoot => COSMOS_FRAME_DIFFERENT_ROOT,
+        FrameError::DepthExceeded => COSMOS_FRAME_DEPTH_EXCEEDED,
+    }
+}
+
+/// 新建一个根帧，返回帧 id（`>= 1`；`0` = 失败）。
+///
+/// 帧 id 是**本世界内**的单调句柄，不复用、不可跨世界使用（跨世界传入会得到
+/// [`COSMOS_FRAME_UNKNOWN_FRAME`]）。见
+/// [ADR-0049](../../../docs/adr/0049-reference-frame-graph.md)。
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_frame_add_root(world: *mut CosmosWorld) -> u32 {
+    ffi_guard(0, || {
+        let Some(w) = (unsafe { world.as_mut() }) else {
+            set_error(ERR_NULL_POINTER, "cosmos world is null");
+            return 0;
+        };
+        w.frames_mut().graph_mut().add_root().index() + 1
+    })
+}
+
+/// 在 `parent` 下建子帧，原点相对父帧偏移 `(dx, dy, dz)` 米；返回子帧 id。
+///
+/// `rotating != 0` 时该帧带**与父帧不同**的姿态（当前用单位旋转占位语义上
+/// 等于「不旋转」；非恒等旋转需要宿主另行提供轴角，故 P2 只暴露平移帧）。
+/// 旋转帧不能承载动力学（[`COSMOS_FRAME_ROTATING`]），这是刻意留的
+/// 口子而不是遗漏。
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_frame_add_child(
+    world: *mut CosmosWorld,
+    parent: u32,
+    dx: f64,
+    dy: f64,
+    dz: f64,
+) -> u32 {
+    ffi_guard(0, || {
+        let Some(w) = (unsafe { world.as_mut() }) else {
+            set_error(ERR_NULL_POINTER, "cosmos world is null");
+            return 0;
+        };
+        if !finite(&[dx, dy, dz]) {
+            set_error(ERR_INVALID_ARGUMENT, "frame origin must be finite");
+            return 0;
+        }
+        let parent = FrameId::from_index(parent.saturating_sub(1));
+        match w
+            .frames_mut()
+            .graph_mut()
+            .add_child(parent, Offset::new(dx, dy, dz), None)
+        {
+            Ok(id) => id.index() + 1,
+            Err(e) => {
+                set_error(ERR_INVALID_ARGUMENT, "frame add_child rejected");
+                frame_error_code(e)
+            }
+        }
+    })
+}
+
+/// 把刚体登记到 `frame` 下，**帧内坐标由调用方直接给**（`lx, ly, lz` 米）。
+///
+/// 这是多尺度场景的正确入口：从根帧坐标反推会丢位（`1e26 + 7e6 == 1e26`）。
+/// 返回 `0` = 成功，其余为 [`COSMOS_FRAME_OK`] 的码。
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_body_assign_frame_local(
+    world: *mut CosmosWorld,
+    body: u64,
+    frame: u32,
+    lx: f64,
+    ly: f64,
+    lz: f64,
+) -> u32 {
+    ffi_guard(COSMOS_FRAME_NON_FINITE, || {
+        let Some(w) = (unsafe { world.as_mut() }) else {
+            set_error(ERR_NULL_POINTER, "cosmos world is null");
+            return COSMOS_FRAME_NON_FINITE;
+        };
+        if !finite(&[lx, ly, lz]) {
+            set_error(ERR_INVALID_ARGUMENT, "frame-local position must be finite");
+            return COSMOS_FRAME_NON_FINITE;
+        }
+        let frame = FrameId::from_index(frame.saturating_sub(1));
+        match w.assign_frame_local(unpack_handle(body), frame, Position::new(lx, ly, lz)) {
+            Ok(()) => COSMOS_FRAME_OK,
+            Err(e) => frame_error_code(e),
+        }
+    })
+}
+
+/// 取消刚体的帧作用域（回到根帧路径）。返回 `1` = 取消了，`0` = 本来就没有。
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_body_detach_frame(world: *mut CosmosWorld, body: u64) -> u32 {
+    ffi_guard(0, || {
+        let Some(w) = (unsafe { world.as_mut() }) else {
+            set_error(ERR_NULL_POINTER, "cosmos world is null");
+            return 0;
+        };
+        u32::from(w.detach_frame(unpack_handle(body)))
+    })
+}
+
+/// 取刚体的**帧内**位置（3×f64, 24 字节）；不带帧时写根帧位置并把返回置 0。
+///
+/// 返回 `1` = 写的是帧内坐标，`0` = 写的是根帧坐标（体不带帧）。
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_body_frame_local_out(
+    world: *const CosmosWorld,
+    body: u64,
+    out_xyz: *mut f64,
+) -> u32 {
+    ffi_guard(0, || {
+        let Some(w) = (unsafe { world.as_ref() }) else {
+            set_error(ERR_NULL_POINTER, "cosmos world is null");
+            return 0;
+        };
+        let handle = unpack_handle(body);
+        let Some(out) =
+            (unsafe { out_xyz.as_mut() }).map(|s| unsafe { std::slice::from_raw_parts_mut(s, 3) })
+        else {
+            set_error(ERR_NULL_POINTER, "out_xyz is null");
+            return 0;
+        };
+        if let Some(state) = w.frames().state(handle) {
+            let (x, y, z) = state.position.xyz();
+            out[0] = x;
+            out[1] = y;
+            out[2] = z;
+            return 1;
+        }
+        match w.body_translation(handle) {
+            Some(p) => {
+                out[0] = p.x;
+                out[1] = p.y;
+                out[2] = p.z;
+                0
+            }
+            None => {
+                set_error(ERR_NOT_FOUND, "body not found");
+                0
+            }
+        }
+    })
+}
+
+/// 取刚体所属帧 id（1 起）；不带帧返回 0。
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_body_frame_id(world: *const CosmosWorld, body: u64) -> u32 {
+    ffi_guard(0, || {
+        let Some(w) = (unsafe { world.as_ref() }) else {
+            set_error(ERR_NULL_POINTER, "cosmos world is null");
+            return 0;
+        };
+        w.frames()
+            .state(unpack_handle(body))
+            .map_or(0, |s| s.frame.index() + 1)
+    })
+}
+
+/// 当前带帧刚体数（`frames.is_active()` 的量化形式）。
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_world_framed_body_count(world: *const CosmosWorld) -> u32 {
+    ffi_guard(0, || {
+        let Some(w) = (unsafe { world.as_ref() }) else {
+            set_error(ERR_NULL_POINTER, "cosmos world is null");
+            return 0;
+        };
+        w.frames().len() as u32
+    })
+}
+
+/// 帧数（含根帧；不含「已丢弃的槽」——本模块不提供删除）。
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_world_frame_count(world: *const CosmosWorld) -> u32 {
+    ffi_guard(0, || {
+        let Some(w) = (unsafe { world.as_ref() }) else {
+            set_error(ERR_NULL_POINTER, "cosmos world is null");
+            return 0;
+        };
+        w.frames().graph().len() as u32
+    })
+}
+
+/// 两体之间的位移，**在最近公共祖先的坐标里**算（跨尺度引力的正确入口）。
+///
+/// 写 3×f64 到 `out_xyz`；返回 `0` = 成功，其余为 [`COSMOS_FRAME_OK`] 的码
+/// （典型：两体分属不同根 → `DIFFERENT_ROOT`；任一不带帧 → `UNKNOWN_FRAME`）。
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_separation_between_bodies(
+    world: *const CosmosWorld,
+    body_a: u64,
+    body_b: u64,
+    out_xyz: *mut f64,
+) -> u32 {
+    ffi_guard(COSMOS_FRAME_UNKNOWN_FRAME, || {
+        let Some(w) = (unsafe { world.as_ref() }) else {
+            set_error(ERR_NULL_POINTER, "cosmos world is null");
+            return COSMOS_FRAME_UNKNOWN_FRAME;
+        };
+        let Some(out) =
+            (unsafe { out_xyz.as_mut() }).map(|s| unsafe { std::slice::from_raw_parts_mut(s, 3) })
+        else {
+            set_error(ERR_NULL_POINTER, "out_xyz is null");
+            return COSMOS_FRAME_UNKNOWN_FRAME;
+        };
+        let Some(result) = w
+            .frames()
+            .separation(unpack_handle(body_a), unpack_handle(body_b))
+        else {
+            set_error(ERR_NOT_FOUND, "both bodies must be frame-scoped");
+            return COSMOS_FRAME_UNKNOWN_FRAME;
+        };
+        match result {
+            Ok(offset) => {
+                let (x, y, z) = offset.xyz();
+                out[0] = x;
+                out[1] = y;
+                out[2] = z;
+                COSMOS_FRAME_OK
+            }
+            Err(e) => frame_error_code(e),
         }
     })
 }

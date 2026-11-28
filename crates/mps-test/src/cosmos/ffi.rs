@@ -643,3 +643,171 @@ fn arena_add_force_survives_rapier_force_substeps() {
 
     world.destroy_shared_arena();
 }
+
+// ---------------------------------------------------------------------------
+// 参考系图 / 帧作用域的 C ABI（ADR-0049 / ADR-0050）
+//
+// 这一组钉的是**线上契约**，不是内部实现：帧 id 是 1 起（0 = 失败哨兵）、
+// 状态码是 `COSMOS_FRAME_*`、坐标通道是 3×f64。任何一条变了都是 ABI 破坏。
+// ---------------------------------------------------------------------------
+
+/// 帧 id 从 1 起：`0` 被整套 ABI 当失败哨兵（与 packed body handle 同一处理），
+/// 所以第一个根帧必须返回 1。
+#[test]
+fn frame_ids_are_one_based_and_zero_is_the_failure_sentinel() {
+    use mps_cosmos::ffi::{
+        cosmos_frame_add_child, cosmos_frame_add_root, cosmos_world_frame_count,
+    };
+
+    let mut world = empty_world();
+    assert_eq!(cosmos_world_frame_count(&world), 0);
+
+    let root = cosmos_frame_add_root(&mut world);
+    assert_eq!(root, 1, "第一个根帧必须是 1，0 留给失败哨兵");
+
+    let child = cosmos_frame_add_child(&mut world, root, 1.5e11, 0.0, 0.0);
+    assert_eq!(child, 2);
+    assert_eq!(cosmos_world_frame_count(&world), 2);
+
+    // 父子关系：在子帧下再建一个，深度 2。
+    let grand = cosmos_frame_add_child(&mut world, child, 1e9, 0.0, 0.0);
+    assert_eq!(grand, 3);
+    // 第 4 层（深度 3）仍可；第 5 层超限 → 返回 DEPTH_EXCEEDED。
+    let great = cosmos_frame_add_child(&mut world, grand, 1e6, 0.0, 0.0);
+    assert_eq!(great, 4);
+    assert_eq!(
+        cosmos_frame_add_child(&mut world, great, 1.0, 0.0, 0.0),
+        mps_cosmos::ffi::COSMOS_FRAME_DEPTH_EXCEEDED,
+        "超过 MAX_FRAME_DEPTH 必须返回深度错误码"
+    );
+}
+
+/// 非法输入走**状态码**而不是 panic：null world、NaN 偏移、跨图帧句柄。
+#[test]
+fn frame_abi_rejects_bad_input_with_status_codes() {
+    use mps_cosmos::ffi::{
+        cosmos_body_assign_frame_local, cosmos_frame_add_child, cosmos_frame_add_root,
+    };
+    use std::ptr;
+
+    // null world：add_root 返回 0（失败哨兵）。
+    assert_eq!(cosmos_frame_add_root(ptr::null_mut()), 0);
+
+    let mut world = empty_world();
+    let root = cosmos_frame_add_root(&mut world);
+    // NaN 偏移 → 拒绝（0）。
+    assert_eq!(
+        cosmos_frame_add_child(&mut world, root, f64::NAN, 0.0, 0.0),
+        0,
+        "NaN 帧原点必须拒绝"
+    );
+    // 伪造的父帧 id → 非 0 的失败码。
+    let bogus = cosmos_frame_add_child(&mut world, 9999, 1.0, 0.0, 0.0);
+    assert_eq!(bogus, mps_cosmos::ffi::COSMOS_FRAME_UNKNOWN_FRAME);
+
+    // 帧内坐标 NaN → NON_FINITE。
+    let sat = world.insert_body(satellite_builder(1000.0, Vector::ZERO, Vector::ZERO, 0.1));
+    let handle = ((sat.into_raw_parts().0 as u64) << 32 | sat.into_raw_parts().1 as u64) + 1;
+    assert_eq!(
+        cosmos_body_assign_frame_local(&mut world, handle, root, f64::INFINITY, 0.0, 0.0),
+        mps_cosmos::ffi::COSMOS_FRAME_NON_FINITE
+    );
+}
+
+/// 帧内位置通道：写 3×f64，返回值区分「帧内」与「根帧」。
+#[test]
+fn frame_local_out_distinguishes_frame_from_root_view() {
+    use mps_cosmos::ffi::{
+        COSMOS_FRAME_OK, cosmos_body_assign_frame_local, cosmos_body_detach_frame,
+        cosmos_body_frame_id, cosmos_body_frame_local_out, cosmos_frame_add_child,
+        cosmos_frame_add_root, cosmos_separation_between_bodies, cosmos_world_framed_body_count,
+    };
+    use mps_cosmos::world::OrbitIntegration;
+
+    let mut world = CosmosWorld::new(CosmosWorldConfig {
+        gravity: Vector::ZERO,
+        dt: 1.0,
+        solver_iterations: 4,
+        ccd_substeps: 0,
+        n_body_softening_sq: 0.0,
+        central_body: None,
+        orbit_integration: OrbitIntegration::Verlet,
+        verlet_substeps: 1,
+        ..CosmosWorldConfig::default()
+    });
+    let root = cosmos_frame_add_root(&mut world);
+    let planet = cosmos_frame_add_child(&mut world, root, 1e26, 0.0, 0.0);
+
+    let sat = world.insert_body(satellite_builder(1000.0, Vector::ZERO, Vector::ZERO, 0.1));
+    let (idx, generation) = sat.into_raw_parts();
+    let packed = ((idx as u64) << 32 | generation as u64) + 1;
+
+    // 刚插进来不带帧：`frame_local_out` 写根帧坐标、返回 0。
+    let mut out = [0.0f64; 3];
+    assert_eq!(
+        cosmos_body_frame_local_out(&world, packed, out.as_mut_ptr()),
+        0,
+        "不带帧返回 0（写的是根帧坐标）"
+    );
+    assert_eq!(cosmos_body_frame_id(&world, packed), 0);
+
+    // 划到 1e26 处的行星帧，帧内坐标 7e6。
+    assert_eq!(
+        cosmos_body_assign_frame_local(&mut world, packed, planet, 7.0e6, 0.0, 0.0),
+        COSMOS_FRAME_OK
+    );
+    assert_eq!(cosmos_world_framed_body_count(&world), 1);
+    assert_eq!(cosmos_body_frame_id(&world, packed), planet);
+    assert_eq!(
+        cosmos_body_frame_local_out(&world, packed, out.as_mut_ptr()),
+        1,
+        "带帧返回 1（写的是帧内坐标）"
+    );
+    assert_eq!(out[0], 7.0e6, "帧内坐标必须逐位保持");
+
+    // 根帧视图已被吸收：1e26 处的 +7e6 在 f64 里表示不出来。
+    assert_eq!(
+        world.body_translation(sat).unwrap().x,
+        1e26,
+        "根帧缓存视图吞掉了 7e6（该量级 ulp = 2.2e10 m）"
+    );
+
+    // 两个带帧体之间的位移：同帧时就是帧内差值。
+    let sat2 = world.insert_body(satellite_builder(1000.0, Vector::ZERO, Vector::ZERO, 0.1));
+    let (i2, g2) = sat2.into_raw_parts();
+    let packed2 = ((i2 as u64) << 32 | g2 as u64) + 1;
+    assert_eq!(
+        cosmos_body_assign_frame_local(&mut world, packed2, planet, 7.0e6 + 100.0, 0.0, 0.0),
+        COSMOS_FRAME_OK
+    );
+    let mut sep = [0.0f64; 3];
+    assert_eq!(
+        cosmos_separation_between_bodies(&world, packed2, packed, sep.as_mut_ptr()),
+        COSMOS_FRAME_OK
+    );
+    assert_eq!(sep[0], 100.0, "同帧位移就是帧内差值");
+
+    // 跨根：另一棵树上的体没有公共坐标。
+    let other_root = cosmos_frame_add_root(&mut world);
+    let sat3 = world.insert_body(satellite_builder(1000.0, Vector::ZERO, Vector::ZERO, 0.1));
+    let (i3, g3) = sat3.into_raw_parts();
+    let packed3 = ((i3 as u64) << 32 | g3 as u64) + 1;
+    assert_eq!(
+        cosmos_body_assign_frame_local(&mut world, packed3, other_root, 0.0, 0.0, 0.0),
+        COSMOS_FRAME_OK
+    );
+    assert_eq!(
+        cosmos_separation_between_bodies(&world, packed3, packed, sep.as_mut_ptr()),
+        mps_cosmos::ffi::COSMOS_FRAME_DIFFERENT_ROOT,
+        "跨树没有公共坐标"
+    );
+
+    // 取消帧作用域后回到根帧路径。
+    assert_eq!(cosmos_body_detach_frame(&mut world, packed), 1);
+    assert_eq!(
+        cosmos_body_detach_frame(&mut world, packed),
+        0,
+        "重复取消返回 0"
+    );
+    assert_eq!(cosmos_body_frame_id(&world, packed), 0);
+}

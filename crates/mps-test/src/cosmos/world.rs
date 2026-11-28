@@ -12,7 +12,7 @@ use mps_cosmos::integrator::{
     total_acceleration,
 };
 #[cfg(test)]
-use mps_cosmos::offset::Position;
+use mps_cosmos::offset::{Offset, Position};
 #[cfg(test)]
 use mps_cosmos::world::{
     CosmosWorld, CosmosWorldConfig, OrbitIntegration, StepResult, StepSkipReason,
@@ -508,6 +508,7 @@ fn default_softening_bounds_close_encounter() {
         has_irregular_sources: true,
         nb_parallel: false, // 串行主路径对照(路由等价由 nb_parallel_routing_bit_identical 覆盖)
         ff_simd: mps_cosmos::integrator::ff_simd_enabled(),
+        frame_origin: Offset::ZERO,
     };
     let acc = total_acceleration(
         Position::new(1.0, 0.0, 0.0),
@@ -1075,6 +1076,7 @@ fn n_body_optimized_matches_serial_reference_bit_identical() {
         has_irregular_sources: true,
         nb_parallel: false, // 串行主路径对照(路由等价由 nb_parallel_routing_bit_identical 覆盖)
         ff_simd: mps_cosmos::integrator::ff_simd_enabled(),
+        frame_origin: Offset::ZERO,
     };
 
     // 独立串行 reference：每体 velocity-Verlet（与生产 `verlet_step` 同公式）。
@@ -1176,6 +1178,7 @@ fn highorder_bit_identical_helper(mode: OrbitIntegration) {
         has_irregular_sources: true,
         nb_parallel: false, // 串行主路径对照(路由等价由 nb_parallel_routing_bit_identical 覆盖)
         ff_simd: mps_cosmos::integrator::ff_simd_enabled(),
+        frame_origin: Offset::ZERO,
     };
 
     // 串行 reference：每个体用对应纯函数推进。
@@ -1352,6 +1355,7 @@ fn irregular_source_flag_shortcut_matches_full_near_field() {
         has_irregular_sources: true,
         nb_parallel: false, // 串行主路径对照(路由等价由 nb_parallel_routing_bit_identical 覆盖)
         ff_simd: mps_cosmos::integrator::ff_simd_enabled(),
+        frame_origin: Offset::ZERO,
     };
     let mut reference = Vec::new();
     for &(h, r0, v0, mass) in &init {
@@ -1453,6 +1457,7 @@ fn parallel_writeback_matches_serial_reference_bit_identical() {
         has_irregular_sources: true,
         nb_parallel: false, // 串行主路径对照(路由等价由 nb_parallel_routing_bit_identical 覆盖)
         ff_simd: mps_cosmos::integrator::ff_simd_enabled(),
+        frame_origin: Offset::ZERO,
     };
     let mut reference = Vec::new();
     for &(h, r0, v0, mass) in &init {
@@ -1802,6 +1807,7 @@ fn rapier_force_parallel_inject_matches_analytic_reference() {
         has_irregular_sources: false,
         nb_parallel: false,
         ff_simd: mps_cosmos::integrator::ff_simd_enabled(),
+        frame_origin: Offset::ZERO,
     };
 
     let dt = 1.0;

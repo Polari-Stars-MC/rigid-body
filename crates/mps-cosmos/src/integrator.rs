@@ -80,6 +80,43 @@ pub struct AccelContext<'a> {
     /// 证明），对所有模式提速；设 `COSMOS_FARFIELD_SIMD=0` 回退串行主路径（调试）。
     /// 在 `AccelContext` 构造期求值（见 `ff_simd_enabled`）。
     pub ff_simd: bool,
+    /// 探针所在帧的原点在**根帧**里的位移（[ADR-0050]）。
+    ///
+    /// 默认 `Offset::ZERO`：探针坐标就是根帧坐标，与改动前逐位一致
+    /// （`is_zero` 短路，不做减法）。
+    ///
+    /// 非零时探针是**帧内坐标**，而 `celestial` / `n_body` 源与 `sun_position`
+    /// 存的是根帧坐标。两者必须落在同一个坐标系里才能相减，方向只能有一个：
+    /// **把源降到帧内**（`localize`），不能把探针抬到根帧。
+    ///
+    /// 为什么方向不能反——`1e26 m` 处的行星帧里，探针是 `7e6 m` 的小量；抬到根帧
+    /// 得到 `1e26 + 7e6 == 1e26`（该量级 ulp 是 `2.2e10 m`），再减源位置就是 0，
+    /// 引力直接消失。降源则是 `1e26 - 1e26 = 0`（源就在帧原点）与 `7e6` 相减，
+    /// 全程小量。这与 [ADR-0049](../../../docs/adr/0049-reference-frame-graph.md)
+    /// 里「走最近公共祖先、不绕根」是同一条算术理由。
+    ///
+    /// [ADR-0050]: ../../../docs/adr/0050-frame-scoped-bodies.md
+    pub frame_origin: Offset,
+}
+
+impl AccelContext<'_> {
+    /// 把**根帧**坐标降到本帧（源的坐标用它降到探针所在的坐标系）。
+    ///
+    /// `frame_origin` 为零时原样返回，与改动前逐位一致。
+    #[inline]
+    pub fn localize(&self, root_point: Position) -> Position {
+        if self.frame_origin.is_zero() {
+            root_point
+        } else {
+            root_point - self.frame_origin
+        }
+    }
+
+    /// [`Self::localize`] 的 `Vector` 版。
+    #[inline]
+    pub fn localize_vector(&self, root_point: Vector) -> Vector {
+        self.localize(Position::from_vector(root_point)).to_vector()
+    }
 }
 
 /// 互引力内层 M 并行归约开关（`COSMOS_NB_PARALLEL`，D 路由）的 env 覆盖求值。
@@ -160,8 +197,10 @@ pub fn total_acceleration(
         has_irregular_sources,
         ..
     } = *ctx;
-    // 天体引力段（含相对论后牛顿修正）——从 ZERO 起的逐项累加序列与历史串行
-    // 版本完全一致（段函数只是把同一段封出来供 `accel_routable` 的并行组合复用）。
+    // 帧作用域（ADR-0050）：`probe` 是**探针自己的坐标系**里的坐标；天体/n-body
+    // 源与太阳位置存的是根帧坐标，由 `celestial_segment` / `n_body_*` /
+    // `add_perturbation_segment` 各自用 `ctx.localize` 降到同一坐标系。
+    // 方向不能反：抬探针到根帧会在大尺度上把位移抹成 0（见 `frame_origin` 文档）。
     let mut acc = celestial_segment(probe, velocity, ctx);
 
     // n-body 互引力（位置函数，跳过自身）
@@ -221,6 +260,9 @@ pub fn total_acceleration(
                     seq += 1;
                     continue;
                 }
+                // 帧作用域（ADR-0050）：源是根帧坐标，探针可能在自己的帧里。
+                // 降源不抬探针。`frame_origin` 为零时短路，逐位一致。
+                let r_j = ctx.localize_vector(r_j);
                 let d = Offset::between(Position::from_vector(r_j), probe);
                 let dist_sq = d.length_squared() + softening_sq;
                 if dist_sq < 1.0 {
@@ -297,13 +339,17 @@ fn celestial_segment(probe: Position, velocity: Vector, ctx: &AccelContext<'_>) 
         for src in celestials {
             // 相对位移在这里显式形成：力律只接收 `Offset`（ADR-0048 P0），
             // 浮动原点重定心的不变性因此不依赖力律函数体里的隐式减法。
-            acc += celestial_acceleration(src.offset_to(probe), src);
+            //
+            // 帧作用域（ADR-0050）：源的坐标是根帧的，探针可能在自己的帧里——
+            // 用 `offset_to_localized` 把源降到探针的坐标系（全程小量）。
+            // `frame_origin` 为零时它与 `src.offset_to(probe)` 逐位一致。
+            acc += celestial_acceleration(src.offset_to_localized(probe, ctx.frame_origin), src);
             if has_relativistic
                 && let Some(central) = central_body
                 && std::ptr::eq(src.body as *const _, central as *const _)
             {
-                // 后牛顿修正取「相对中心天体」的位矢；当前实现假定中心天体
-                // 位于世界原点（与 recenter 前一致），故直接取坐标本身。
+                // 后牛顿修正取「相对中心天体」的位矢；中心天体在世界原点，
+                // 故本地化后探针坐标本身就是相对位矢（帧内小量，不必再用大数）。
                 acc += relativistic_acceleration(
                     probe.to_vector(),
                     velocity,
@@ -366,8 +412,10 @@ fn add_perturbation_segment(
             }
         }
         if cfg.enable_solar && cfg.optical_area > 0.0 {
-            // 从太阳指向探针的位移：源与探针同平移时逐位不变（ADR-0048 P0）。
-            let sun_to_body = Offset::between(probe, Position::from_vector(sun_position));
+            // 从太阳指向探针的位移。太阳位置是根帧坐标，探针可能在自己的帧里
+            // → 降太阳（ADR-0050）。`frame_origin` 为零时与原来逐位一致。
+            let sun_local = ctx.localize_vector(sun_position);
+            let sun_to_body = Offset::between(probe, Position::from_vector(sun_local));
             let r = sun_to_body.length();
             let sun_dir = if r > 1e-9 {
                 -sun_to_body.to_vector() / r
@@ -438,6 +486,9 @@ pub fn n_body_acceleration_reduce(
         if src.handle.into_raw_parts().0 as usize == exclude || gm <= 0.0 {
             return None;
         }
+        // 帧作用域（ADR-0050）：源是根帧坐标 → 降到探针的帧（`frame_origin`
+        // 为零时短路，逐位一致）。
+        let r_j = ctx.localize_vector(r_j);
         let d = Offset::between(Position::from_vector(r_j), probe);
         let dist_sq = d.length_squared() + softening_sq;
         if dist_sq < 1.0 {
@@ -539,10 +590,16 @@ pub fn far_field_monopole_simd(
             && simd_eligible(&sources[i + 3])
         {
             // 4 路打包：位置来自 SOA 表（全 monopole 快路径），gm 来自源。
+            // 帧作用域（ADR-0050）：先把 4 个源都降到探针的帧（`frame_origin`
+            // 为零时 `localize_vector` 原样返回，逐位一致）。
             let (p0, g0) = unsafe { *ctx.source_pos_gm.get_unchecked(i) };
             let (p1, g1) = unsafe { *ctx.source_pos_gm.get_unchecked(i + 1) };
             let (p2, g2) = unsafe { *ctx.source_pos_gm.get_unchecked(i + 2) };
             let (p3, g3) = unsafe { *ctx.source_pos_gm.get_unchecked(i + 3) };
+            let p0 = ctx.localize_vector(p0);
+            let p1 = ctx.localize_vector(p1);
+            let p2 = ctx.localize_vector(p2);
+            let p3 = ctx.localize_vector(p3);
             // dx/dy/dz 打包（lane-wise，bit-identical）
             let dx = f64x4::new([
                 p0.x - probe_v.x,
@@ -630,6 +687,8 @@ pub fn far_field_monopole_simd(
                 i += 1;
                 continue;
             }
+            // 帧作用域（ADR-0050）：降源到探针的帧。零位移时短路，逐位一致。
+            let r_j = ctx.localize_vector(r_j);
             let d = Offset::between(Position::from_vector(r_j), probe);
             let dsq = d.length_squared() + softening_sq;
             if dsq < 1.0 {
@@ -730,6 +789,7 @@ pub(crate) fn accel_routable(
         // ——与 `total_acceleration` **逐位一致**（`n_body_acceleration_reduce`
         // 与串行 n-body 局部和逐位一致；`add_perturbation_segment` 逐项加进
         // `acc`，不做块内预求和）。
+        // 三段各自把源降到探针的坐标系（ADR-0050），探针本身不动。
         let mut acc = celestial_segment(probe, velocity, ctx);
         acc += n_body_acceleration_reduce(probe, handle, ctx);
         add_perturbation_segment(&mut acc, probe, velocity, mass, ctx, perturbation);
@@ -737,6 +797,36 @@ pub(crate) fn accel_routable(
     } else {
         total_acceleration(probe, velocity, mass, handle, ctx, perturbation)
     }
+}
+
+/// 纯函数一步 velocity-Verlet：给定 `(r0, v0, a0)` 返回 `(r1, v1)`，不碰任何
+/// `RigidBody`。
+///
+/// [`verlet_step`] 与帧作用域路径（[ADR-0050] 的帧内积分）共用这一份公式，
+/// 保证两条路逐位一致——差别只在「`r0` 从哪儿来」（`body.translation()` 或
+/// 帧内权威坐标）。
+///
+/// [ADR-0050]: ../../../docs/adr/0050-frame-scoped-bodies.md
+#[inline]
+pub fn verlet_advance(
+    r0: Position,
+    v0: Vector,
+    a0: Vector,
+    mass: f64,
+    handle: RigidBodyHandle,
+    ctx: &AccelContext,
+    perturbation: Option<&crate::world::PerturbationConfig>,
+    dt: f64,
+) -> (Position, Vector) {
+    // half kick
+    let v_half = v0 + a0 * (0.5 * dt);
+    // full drift（积分增量本来就是位移，走 `Offset::from_vector`）
+    let r1 = r0 + Offset::from_vector(v_half * dt);
+    // new acceleration at r1（速度用 v_half 近似新位置处的速度）
+    let a1 = accel_routable(r1, v_half, mass, handle, ctx, perturbation);
+    // half kick
+    let v1 = v_half + a1 * (0.5 * dt);
+    (r1, v1)
 }
 
 /// 对单个动态刚体执行一步 velocity-Verlet。
@@ -760,14 +850,7 @@ pub fn verlet_step(
     let r0 = Position::from_vector(body.translation());
     let v0 = body.linvel();
 
-    // half kick
-    let v_half = v0 + a0 * (0.5 * dt);
-    // full drift（积分增量本来就是位移，走 `Offset::from_vector`）
-    let r1 = r0 + Offset::from_vector(v_half * dt);
-    // new acceleration at r1（速度用 v_half 近似新位置处的速度）
-    let a1 = accel_routable(r1, v_half, mass, handle, ctx, perturbation.as_ref());
-    // half kick
-    let v1 = v_half + a1 * (0.5 * dt);
+    let (r1, v1) = verlet_advance(r0, v0, a0, mass, handle, ctx, perturbation.as_ref(), dt);
 
     body.set_translation(r1.to_vector(), false);
     body.set_linvel(v1, false);

@@ -1,4 +1,4 @@
-# ci.yml — mps_rigid_body 主 CI 流水线
+﻿# ci.yml — mps_rigid_body 主 CI 流水线
 #
 # 触发条件:
 #   - push 到 main 分支
@@ -237,10 +237,10 @@ jobs:
           # Every fixture declares `org.polaris2023.mps.MPSNative`, which is the
           # class name mps-jni actually exports (`Java_org_polaris2023_mps_MPSNative_*`).
           # They must therefore be compiled into separate output directories:
-          # five classes with the same FQN in one directory would overwrite each
+          # six classes with the same FQN in one directory would overwrite each
           # other. `-encoding UTF-8` is required because the fixtures carry
           # Chinese comments and the default platform encoding is not UTF-8.
-          for f in collision-mode cosmos-floating-origin debug-recording baker-cache recording-events; do
+          for f in collision-mode cosmos-floating-origin cosmos-reference-frame debug-recording baker-cache recording-events; do
             javac -encoding UTF-8 -d "target/jni-smoke-classes/$f" \
               "crates/mps-test/java/$f/org/polaris2023/mps/MPSNative.java"
           done
@@ -254,7 +254,7 @@ jobs:
           # resolution tooling.
           LIB="$PWD/target/release/libmps.so"
           test -f "$LIB"
-          for f in collision-mode cosmos-floating-origin debug-recording baker-cache recording-events; do
+          for f in collision-mode cosmos-floating-origin cosmos-reference-frame debug-recording baker-cache recording-events; do
             java -cp "target/jni-smoke-classes/$f" \
               -Djava.library.path="$(dirname "$LIB")" \
               org.polaris2023.mps.MPSNative "$LIB"

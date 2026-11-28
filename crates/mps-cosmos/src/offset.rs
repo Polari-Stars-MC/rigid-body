@@ -190,6 +190,19 @@ impl Offset {
     pub fn is_finite(self) -> bool {
         self.0.x.is_finite() && self.0.y.is_finite() && self.0.z.is_finite()
     }
+
+    /// 是否精确为零位移（三分量都是 `+0.0`）。
+    ///
+    /// **不是**风格判断：`Position + Offset::ZERO` 会把坐标里的 `-0.0` 归一成
+    /// `+0.0`（IEEE-754 的 `-0.0 + 0.0 = +0.0`）。不在乎的地方无所谓，但在
+    /// 「加了帧作用域之后，未分帧的体必须逐位不变」这条不变式上，热路径要
+    /// 用本方法短路掉这次加法。见 [ADR-0050]。
+    ///
+    /// [ADR-0050]: ../../../docs/adr/0050-frame-scoped-bodies.md
+    #[inline]
+    pub fn is_zero(self) -> bool {
+        self.0.x == 0.0 && self.0.y == 0.0 && self.0.z == 0.0
+    }
 }
 
 impl core::ops::Sub for Position {

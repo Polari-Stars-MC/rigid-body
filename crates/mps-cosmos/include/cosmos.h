@@ -80,6 +80,53 @@
 #define ERR_INTERNAL 6
 
 /**
+ * 帧作用域登记结果的码（[ADR-0050](../../../docs/adr/0050-frame-scoped-bodies.md)）。
+ *
+ * 与 `ERR_*`（`0..6`，通用 ABI 错误）分开编号：这组回答的是「**帧内动力学
+ * 能不能用**」，宿主需要区分「参数不合法」与「这个模式/帧根本不支持」。
+ *
+ * 全部带 `COSMOS_FRAME_` 前缀再进 `cosmos.h`——`OK` / `UNKNOWN_FRAME` 这种
+ * 通用名会污染宿主预处理器的命名空间（与 `ERR_*` 是 C 生态既有约定不同，
+ * 这组是本仓库新加的）。
+ */
+#define COSMOS_FRAME_OK 0
+
+/**
+ * 帧不存在（跨图句柄 / 下标越界）。
+ */
+#define COSMOS_FRAME_UNKNOWN_FRAME 1001
+
+/**
+ * 该帧带非恒等姿态，缺科氏/离心项，不能承载动力学。
+ */
+#define COSMOS_FRAME_ROTATING 1002
+
+/**
+ * 当前积分模式不支持帧作用域（`RapierForce` / `*Kahan`）。
+ */
+#define COSMOS_FRAME_UNSUPPORTED_MODE 1003
+
+/**
+ * 坐标含 `NaN`/`Inf`。
+ */
+#define COSMOS_FRAME_NON_FINITE 1004
+
+/**
+ * 刚体句柄不存在，或该体不在帧作用域里。
+ */
+#define COSMOS_FRAME_UNKNOWN_BODY 1005
+
+/**
+ * 两帧不同根（没有公共坐标）。
+ */
+#define COSMOS_FRAME_DIFFERENT_ROOT 1006
+
+/**
+ * 帧链深度超过 `MAX_FRAME_DEPTH`。
+ */
+#define COSMOS_FRAME_DEPTH_EXCEEDED 1007
+
+/**
  * 默认近场阈值倍率：|d| ≤ 8·bounding_radius 时走质点求和。8 给到 r² 误差 ~1.5%
  * 的 monopole，足够典型的薄壳/扁平分布过渡到 monopole。
  */
@@ -578,6 +625,83 @@ uint8_t cosmos_world_auto_recenter(struct CosmosWorld *world,
                                    uint64_t pivot,
                                    double threshold,
                                    double *out_offset);
+
+/**
+ * 新建一个根帧，返回帧 id（`>= 1`；`0` = 失败）。
+ *
+ * 帧 id 是**本世界内**的单调句柄，不复用、不可跨世界使用（跨世界传入会得到
+ * [`COSMOS_FRAME_UNKNOWN_FRAME`]）。见
+ * [ADR-0049](../../../docs/adr/0049-reference-frame-graph.md)。
+ */
+uint32_t cosmos_frame_add_root(struct CosmosWorld *world);
+
+/**
+ * 在 `parent` 下建子帧，原点相对父帧偏移 `(dx, dy, dz)` 米；返回子帧 id。
+ *
+ * `rotating != 0` 时该帧带**与父帧不同**的姿态（当前用单位旋转占位语义上
+ * 等于「不旋转」；非恒等旋转需要宿主另行提供轴角，故 P2 只暴露平移帧）。
+ * 旋转帧不能承载动力学（[`COSMOS_FRAME_ROTATING`]），这是刻意留的
+ * 口子而不是遗漏。
+ */
+uint32_t cosmos_frame_add_child(struct CosmosWorld *world,
+                                uint32_t parent,
+                                double dx,
+                                double dy,
+                                double dz);
+
+/**
+ * 把刚体登记到 `frame` 下，**帧内坐标由调用方直接给**（`lx, ly, lz` 米）。
+ *
+ * 这是多尺度场景的正确入口：从根帧坐标反推会丢位（`1e26 + 7e6 == 1e26`）。
+ * 返回 `0` = 成功，其余为 [`COSMOS_FRAME_OK`] 的码。
+ */
+uint32_t cosmos_body_assign_frame_local(struct CosmosWorld *world,
+                                        uint64_t body,
+                                        uint32_t frame,
+                                        double lx,
+                                        double ly,
+                                        double lz);
+
+/**
+ * 取消刚体的帧作用域（回到根帧路径）。返回 `1` = 取消了，`0` = 本来就没有。
+ */
+uint32_t cosmos_body_detach_frame(struct CosmosWorld *world,
+                                  uint64_t body);
+
+/**
+ * 取刚体的**帧内**位置（3×f64, 24 字节）；不带帧时写根帧位置并把返回置 0。
+ *
+ * 返回 `1` = 写的是帧内坐标，`0` = 写的是根帧坐标（体不带帧）。
+ */
+uint32_t cosmos_body_frame_local_out(const struct CosmosWorld *world,
+                                     uint64_t body,
+                                     double *out_xyz);
+
+/**
+ * 取刚体所属帧 id（1 起）；不带帧返回 0。
+ */
+uint32_t cosmos_body_frame_id(const struct CosmosWorld *world, uint64_t body);
+
+/**
+ * 当前带帧刚体数（`frames.is_active()` 的量化形式）。
+ */
+uint32_t cosmos_world_framed_body_count(const struct CosmosWorld *world);
+
+/**
+ * 帧数（含根帧；不含「已丢弃的槽」——本模块不提供删除）。
+ */
+uint32_t cosmos_world_frame_count(const struct CosmosWorld *world);
+
+/**
+ * 两体之间的位移，**在最近公共祖先的坐标里**算（跨尺度引力的正确入口）。
+ *
+ * 写 3×f64 到 `out_xyz`；返回 `0` = 成功，其余为 [`COSMOS_FRAME_OK`] 的码
+ * （典型：两体分属不同根 → `DIFFERENT_ROOT`；任一不带帧 → `UNKNOWN_FRAME`）。
+ */
+uint32_t cosmos_separation_between_bodies(const struct CosmosWorld *world,
+                                          uint64_t body_a,
+                                          uint64_t body_b,
+                                          double *out_xyz);
 
 #ifdef __cplusplus
 }  // extern "C"
