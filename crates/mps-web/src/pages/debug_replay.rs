@@ -93,8 +93,8 @@ fn trajectory_svg(tracks: &[(u64, Vec<[f64; 3]>)], events: &[[f64; 5]]) -> Strin
             PAD + (z - min_z) * scale + (SIZE - 2.0 * PAD - span_z * scale) / 2.0,
         )
     };
-    let mut svg = format!(
-        r#"<svg viewBox="0 0 520 520" xmlns="http://www.w3.org/2000/svg" style="max-width:520px;width:100%;background:#0d1117;border-radius:8px">"#
+    let mut svg = String::from(
+        r#"<svg viewBox="0 0 520 520" xmlns="http://www.w3.org/2000/svg" style="max-width:520px;width:100%;background:#0d1117;border-radius:8px">"#,
     );
     for (idx, (_, pts)) in tracks.iter().enumerate() {
         // 每体一个稳定色相（golden-angle 步进，相邻轨迹区分度好）。

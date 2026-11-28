@@ -14,6 +14,16 @@ parse_deps = true
 include = ["mps-formula"]
 
 [export]
+# 只导出 `Vec3`。`parse_deps = true` 会顺着 `mps-formula` 把「从 `Vec3`
+# 可达」的类型一并吐出来，哪怕它们从未出现在任何 cosmos FFI 签名里，所以
+# 这里必须显式挡掉：
+#
+# - `Dd` / `DdVec3`：ADR-0046 的 Rust-only 算术原语，经 `DdVec3::to_vec3`
+#   可达。它们不该出现在任何 C 头文件里（`mps-core` 的 `rigid_body.h` 同款排除）。
+# - `Complex` / `SpectralLuminance`：`mps-formula` 里的物理量类型，与 cosmos
+#   ABI 无关。已提交的 `cosmos.h` 从未引用过它们；不挡的话每次构建都会产生
+#   一份纯噪音 diff，`xtask verify` 的 `headers` 步会一直红。
+exclude = ["Dd", "DdVec3", "Complex", "SpectralLuminance"]
 include = [
   "Vec3",
 ]

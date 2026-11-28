@@ -1439,10 +1439,13 @@ mod tests {
     fn quat_rotation_agrees_with_the_dedicated_entry() {
         let world = make_world();
         // (x, y, z, w) = (i, j, k, w) in ABI order.
+        // 90° about Y is (0, 1/√2, 0, 1/√2); use the std constant so clippy's
+        // `approx_constant` lint isn't tripped by the decimal expansion.
+        const R2: f64 = std::f64::consts::FRAC_1_SQRT_2;
         for (x, y, z, w) in [
-            (0.0, 0.0, 0.0, 1.0),                               // identity
-            (0.0, 0.7071067811865476, 0.0, 0.7071067811865476), // 90° about Y
-            (0.5, 0.5, 0.5, 0.5),                               // unit-ish
+            (0.0, 0.0, 0.0, 1.0), // identity
+            (0.0, R2, 0.0, R2),   // 90° about Y
+            (0.5, 0.5, 0.5, 0.5), // unit-ish
         ] {
             let a = insert_ball(world);
             let b = insert_ball(world);
@@ -1621,9 +1624,9 @@ mod tests {
         };
         let q = Quat {
             i: 0.0,
-            j: 0.7071067811865476,
+            j: std::f64::consts::FRAC_1_SQRT_2,
             k: 0.0,
-            w: 0.7071067811865476,
+            w: std::f64::consts::FRAC_1_SQRT_2,
         };
         assert_eq!(collider_set_pose(world, handle, t, q), Bool::TRUE);
 

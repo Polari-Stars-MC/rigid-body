@@ -1,6 +1,22 @@
 // mps-test - extracted integration tests for mps-core physics engine
 // Each module mirrors a rapier submodule from mps-core
 
+// 这个 crate 只是在 `cfg(test)` 下才有内容：它的全部产出都是 `#[test]`
+// 函数，而 `#[test]` 函数**只在测试构建里存在**。于是非测试构建（`cargo build
+// -p mps-test`，以及 `clippy --all-targets` 顺带编出的那个 lib 目标）里模块
+// 检索不到任何使用者，会报 unused_imports / dead_code。
+//
+// 这两条 lint 在这个构建模式下没有意义——不是「有死代码要清」，而是「整个
+// crate 在这个模式下本来就该是空的」。所以按 not(test) 精确豁免，**不用**
+// 无条件 allow：测试构建（也就是唯一有意义的构建）里这两条 lint 照常生效，
+// 真出现了未使用的 import 一样会红。
+//
+// 另一条路是把各文件的顶层 `#[test]` 收进 `#[cfg(test)] mod tests { … }`
+// （库里 130/155 个文件是这么写的，这是约定）。但剩下 21 个偏离文件里有
+// 跨文件引用的顶层 helper，整体搬迁会同时改掉测试全名，收益只到 lint 这一层，
+// 不值得。真要在结构上统一，应当单开一轮做全量迁移。
+#![cfg_attr(not(test), allow(unused_imports, dead_code))]
+
 pub mod cosmos {
     pub mod abi_contract;
     pub mod arena;

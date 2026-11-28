@@ -503,7 +503,7 @@ mod tests {
     #[test]
     fn bodies_at_rest_stay_at_rest_in_zero_gravity() {
         let world = make_zero_g_world();
-        let bodies = vec![
+        let bodies = [
             spawn(
                 world,
                 v(0.0, 0.0, 0.0),

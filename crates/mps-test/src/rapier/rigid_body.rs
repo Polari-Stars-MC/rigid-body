@@ -1768,7 +1768,11 @@ mod tests {
         // The accumulate/set split must stay contiguous: 0..=3 accumulate,
         // 4..=6 set. A future addition that blurs the boundary would make
         // "add" and "overwrite" indistinguishable to callers.
-        assert!(RIGID_BODY_VEC3_SET_LINVEL > RIGID_BODY_VEC3_APPLY_TORQUE_IMPULSE);
+        //
+        // Compile-time assertion: this is a property of two constants, so it
+        // belongs to compilation rather than to a test run (and `assert!` on
+        // constants trips clippy's `assertions_on_constants`).
+        const _: () = assert!(RIGID_BODY_VEC3_SET_LINVEL > RIGID_BODY_VEC3_APPLY_TORQUE_IMPULSE);
     }
 
     /// Each channel param must equal its dedicated entry.
