@@ -303,26 +303,104 @@ mod tests {
 
     // ---------------------------------------------------- 4. 显式拒绝静默算错
 
+    /// [ADR-0051] 起转动帧**可以**承载动力学（科氏/离心已实现）。
+    ///
+    /// 这条替代了 ADR-0050 时代的 `rotating_frame_cannot_host_dynamics`：那时
+    /// 拒绝是对的（会静默少算两个惯性力），现在实现落地了，拒绝反而是错的
+    /// （宿主会以为转不了）。行为变了就必须改测试，而不是让测试继续绿。
     #[test]
-    fn rotating_frame_cannot_host_dynamics() {
+    fn spinning_frame_hosts_dynamics_and_gets_inertial_forces() {
         let mut w = frame_world(OrbitIntegration::Verlet);
         let root = w.frames_mut().graph_mut().add_root();
+        // 行星固连系：原点 6400 km 处，绕 +z 以 1 rad/s 转。
         let spin = w
             .frames_mut()
             .graph_mut()
-            .add_child(
+            .add_child_spinning(
                 root,
                 Offset::new(6.4e6, 0.0, 0.0),
-                Some(rapier3d::prelude::Rotation::from_rotation_z(0.5)),
+                None,
+                Vector::new(0.0, 0.0, 1.0),
             )
             .unwrap();
         let mut b = satellite_builder(1000.0, Vector::new(6.4e6, 0.0, 0.0), Vector::ZERO, 0.1);
         b = b.gravity_scale(0.0);
         let h = w.insert_body(b);
+        assert!(
+            w.assign_frame(h, spin).is_ok(),
+            "转动帧现在可以承载动力学（ADR-0051）"
+        );
+
+        // 静止在 +x、ω 沿 +z：离心力把它沿 +x 推出去（−ω×(ω×r) = +ω²r·x̂）。
+        w.assign_frame_local(h, spin, Position::new(1.0, 0.0, 0.0))
+            .unwrap();
+        w.step(0.01);
+        let state = w.frames().state(h).unwrap();
+        assert!(
+            state.velocity.x > 0.0,
+            "离心力应沿 +x 推出，实际 vx = {}",
+            state.velocity.x
+        );
+        assert!(
+            state.velocity.x.abs() < 0.02,
+            "0.01 s 内离心加速度 ω²r = 1 m/s² 只该给 ~0.01 m/s，实际 {}",
+            state.velocity.x
+        );
+    }
+
+    /// 科氏力：沿径向朝外运动时，ω 沿 +z → 偏向 −y（右手系 `−2ω×v`）。
+    #[test]
+    fn coriolis_deflects_radial_motion() {
+        let mut w = frame_world(OrbitIntegration::Verlet);
+        let root = w.frames_mut().graph_mut().add_root();
+        let spin = w
+            .frames_mut()
+            .graph_mut()
+            .add_child_spinning(root, Offset::ZERO, None, Vector::new(0.0, 0.0, 1.0))
+            .unwrap();
+        let mut b = satellite_builder(1000.0, Vector::ZERO, Vector::new(1.0, 0.0, 0.0), 0.1);
+        b = b.gravity_scale(0.0);
+        let h = w.insert_body(b);
+        w.assign_frame_local(h, spin, Position::new(1.0, 0.0, 0.0))
+            .unwrap();
+        w.step(0.01);
+        let state = w.frames().state(h).unwrap();
+        // −2·ω×v = −2·(0,0,1)×(1,0,0) = −2·(0,1,0) = (0,−2,0)
+        assert!(
+            state.velocity.y < 0.0,
+            "科氏力应把径向运动偏向 −y，实际 vy = {}",
+            state.velocity.y
+        );
+    }
+
+    /// 嵌套转动（祖先也在转）必须拒绝：伪力公式要逐跳坐标变换，本 crate 没有。
+    #[test]
+    fn nested_rotation_is_rejected() {
+        let mut w = frame_world(OrbitIntegration::Verlet);
+        let root = w.frames_mut().graph_mut().add_root();
+        let outer = w
+            .frames_mut()
+            .graph_mut()
+            .add_child_spinning(
+                root,
+                Offset::new(1.5e11, 0.0, 0.0),
+                None,
+                Vector::new(0.0, 0.0, 1.0),
+            )
+            .unwrap();
+        // 子帧：不自己转，但祖先在转。
+        let inner = w
+            .frames_mut()
+            .graph_mut()
+            .add_child(outer, Offset::new(1e7, 0.0, 0.0), None)
+            .unwrap();
+        let mut b = satellite_builder(1000.0, Vector::new(1.5e11, 0.0, 0.0), Vector::ZERO, 0.1);
+        b = b.gravity_scale(0.0);
+        let h = w.insert_body(b);
         assert_eq!(
-            w.assign_frame(h, spin),
-            Err(FrameError::RotatingFrameNotSupported),
-            "旋转帧缺科氏/离心项，必须拒绝而不是静默少算"
+            w.assign_frame(h, inner),
+            Err(FrameError::NestedRotationNotSupported),
+            "祖先在转时伪力公式不成立（近似在共轴时恰好对、非共轴时静默错）"
         );
     }
 

@@ -13,7 +13,7 @@
 | 偏移 | 字段 | 类型 | 谁写 |
 | --- | --- | --- | --- |
 | 0 | magic（`"COSMAREN"` = `0x434F534D_4152454E`） | `u64` | Rust（创建时） |
-| 8 | arena version（= 1） | `u32` | Rust |
+| 8 | arena version（= 2） | `u32` | Rust |
 | 12 | flags | `u32` | Rust |
 | 16 | `max_bodies` | `u32` | Rust（创建时定死） |
 | 20 / 24 | `max_colliders` / `max_events` | `u32` | 占位，恒 0（cosmos 无碰撞体、无事件环） |
@@ -33,11 +33,41 @@
 
 | 常量 | 值 | 含义 |
 | --- | --- | --- |
-| `BODY_SLOT_STRIDE` | 96 | 一个刚体槽的字节数；与 Java 侧逐字段镜像 |
+| `BODY_SLOT_STRIDE` | 160 | 一个刚体槽的字节数；与 Java 侧逐字段镜像 |
 | `CMD_SLOT_STRIDE` | 40 | 一条命令槽 = 5 × `u64`（`cmd_type, body_index, a0, a1, a2`） |
 | `OFF_BODY_SLOT_BASE` | `HEADER_SIZE` | 刚体槽区起点 |
+| `OFF_BODY_SECTOR_INDEX` | 96 | 星域区块索引（3 × 16 字节大端补码 = 48） |
+| `OFF_BODY_SECTOR_EDGE_EXP` | 144 | 边长指数 `u32`；`u32::MAX` = 不在任何区块内 |
 
-`BODY_SLOT_STRIDE` 两个头文件都叫这个名字、都等于 96，但**槽内字段布局不同**。不要写一份解析代码同时喂两个世界。
+### 刚体槽（v2，160 字节）
+
+| 槽内偏移 | 字段 | 类型 |
+| --- | --- | --- |
+| 0 | seqlock generation | `u64` |
+| 8 / 16 / 24 | `pos_x/y/z` | `f64` |
+| 32 / 40 / 48 | `vel_x/y/z` | `f64` |
+| 56 / 64 / 72 | `angvel_x/y/z` | `f64` |
+| 80 | `body_type` | `u32` |
+| 84 | `sleeping` | `u32` |
+| 88 | `user_data` | `u64` |
+| 96–144 | **星域区块索引**（x / y / z，各 16 字节） | `i128` 大端补码 |
+| 144 | `edge_exp` | `u32`（`u32::MAX` = 无区块） |
+| 148–160 | 保留（对齐） | — |
+
+星域区块索引走 **16 字节大端二进制补码**，所以 Java 侧不需要任何自定义解码：
+
+```java
+int off = base + slot * 160 + 96;
+BigInteger x = new BigInteger(Arrays.copyOfRange(buf, off,      off + 16));
+BigInteger y = new BigInteger(Arrays.copyOfRange(buf, off + 16, off + 32));
+BigInteger z = new BigInteger(Arrays.copyOfRange(buf, off + 32, off + 48));
+```
+
+记的是**最近的星域祖先**而不是体自己的帧：一个体可能住在行星帧里，而宿主按区块
+加载/卸载要的是「这块空间」。见 [adr/0055-sector-lattice.md](adr/0055-sector-lattice.md)。
+
+`BODY_SLOT_STRIDE` 两个头文件都叫这个名字，但**值不同**（cosmos 160 / core 96）
+且槽内字段布局也不同。不要写一份解析代码同时喂两个世界。
 
 刚体槽用 seqlock 风格的一致性协议：Rust 写前把 generation 加一成奇数，写回偶数；Java 读 `gen_before → data → gen_after`，两者相等且为偶数才算读到一致快照。载荷字以原子位模式存放，Java 侧必须用 Acquire/volatile 读，否则 `f64` 会被撕成两半。
 

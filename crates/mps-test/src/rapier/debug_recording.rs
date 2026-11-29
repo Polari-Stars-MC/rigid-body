@@ -12,7 +12,9 @@ mod tests {
         debug_recording_capture, debug_recording_drop, debug_recording_export,
         debug_recording_frame, debug_recording_start, debug_recording_stop,
     };
-    use mps_core::rapier::error::{ERR_OK, ERR_UNSUPPORTED, clear_error, last_error_code};
+    use mps_core::rapier::error::{
+        ERR_INVALID_ARGUMENT, ERR_NOT_FOUND, ERR_OK, ERR_UNSUPPORTED, clear_error, last_error_code,
+    };
     use mps_core::rapier::ffi::{RigidBodyHandleRaw, Vec3, WorldHandle};
     use mps_core::rapier::world::{world_body_snapshot, world_create, world_destroy, world_step};
     use rapier3d::prelude::{ColliderBuilder, RigidBodyBuilder, Vector};
@@ -288,6 +290,289 @@ mod tests {
             "no recording yet"
         );
         assert_eq!(last_error_code(), ERR_UNSUPPORTED);
+        world_destroy(world);
+    }
+
+    // v3 frame-scope 段（ADR-0050 / ADR-0051）：帧内权威坐标与帧转动姿态不在
+    // 刚体的 13 lane 里，重演必须复现它们。本段是**通用容器**（mps-core 不依赖
+    // mps-cosmos），所以测试只钉编解码与版本互斥，不钉 cosmos 语义。
+    #[test]
+    fn recording_v3_frame_scope_section_decode() {
+        use mps_core::rapier::debug_recording::{
+            debug_recording_attach_slots, debug_recording_clear_frame_scopes,
+            debug_recording_frame_attach_count, debug_recording_frame_scope_count,
+            debug_recording_push_frame_attach, debug_recording_push_frame_scope,
+            debug_recording_scope_slots,
+        };
+
+        assert_eq!(
+            debug_recording_scope_slots(),
+            16,
+            "scope 槽数必须与文档一致（id + parent + origin3 + quat4 + omega3 + 区块 4）"
+        );
+        assert_eq!(
+            debug_recording_attach_slots(),
+            8,
+            "attach 槽数必须与文档一致（handle + frame + local3 + vel3）"
+        );
+
+        let (world, _final) = falling_world(0);
+        assert_eq!(debug_recording_start(world, 8), ERR_OK);
+
+        // 第 1 帧：喂两帧（根 + 转动帧）与一个带帧体。
+        debug_recording_clear_frame_scopes(world);
+        assert_eq!(
+            debug_recording_push_frame_scope(
+                world, 1, 0, 1.0e26, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0
+            ),
+            ERR_OK
+        );
+        assert_eq!(
+            debug_recording_push_frame_scope(
+                world, 2, 1, 1.5e11, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 7.292e-5
+            ),
+            ERR_OK
+        );
+        assert_eq!(debug_recording_frame_scope_count(world), 2);
+        // 一个带帧体：句柄 + 帧 2 + 帧内 7e6（根帧视图存不下它）。
+        assert_eq!(
+            debug_recording_push_frame_attach(
+                world,
+                0x1234_5678_9abc,
+                2,
+                7.0e6,
+                0.0,
+                0.0,
+                0.0,
+                7.5e3,
+                0.0
+            ),
+            ERR_OK
+        );
+        assert_eq!(debug_recording_frame_attach_count(world), 1);
+        world_step(world, 1.0 / 60.0);
+        debug_recording_capture(world);
+
+        // 第 2 帧：不喂 → 无 scope 段，应回到 v1 magic（版本互斥的关键）。
+        debug_recording_clear_frame_scopes(world);
+        assert_eq!(debug_recording_frame_scope_count(world), 0);
+        world_step(world, 1.0 / 60.0);
+        debug_recording_capture(world);
+
+        assert_eq!(debug_recording_stop(world), 2);
+        let needed = debug_recording_export(world, std::ptr::null_mut(), 0);
+        let mut blob = vec![0f64; needed as usize];
+        let written = debug_recording_export(world, blob.as_mut_ptr(), blob.len() as u32);
+        assert_eq!(written, needed);
+
+        // 逐帧解码：frame 0 = MPSDR03（带 2 个 scope），frame 1 = MPSDR01。
+        let mut i = 2usize; // 跳过 [frame_count, dropped]
+        let mut decoded: Vec<(u64, usize)> = Vec::new();
+        while i < written as usize {
+            let magic = blob[i].to_bits();
+            let body_count = blob[i + 1] as usize;
+            i += 3 + body_count * 14;
+            if magic == 0x4d50_5344_5230_3331 {
+                // v3+ 帧**总是**有事件计数字段（本测试没开事件 → 0）。这是
+                // v3+ 的格式澄清：空段不再整体省略，否则解码器无法区分
+                // 「事件计数」与「scope 计数」。
+                let event_count = blob[i] as usize;
+                assert_eq!(event_count, 0, "no events captured here");
+                i += 1;
+                let scope_count = blob[i] as usize;
+                assert_eq!(scope_count, 2, "v3 frame carries both scopes");
+                i += 1;
+                // 第一个 scope：根帧（parent 槽为 0），omega 全零。
+                assert_eq!(blob[i], 1.0, "scope_id+1 of the root frame");
+                assert_eq!(blob[i + 1], 0.0, "root has parent slot 0");
+                assert_eq!(blob[i + 2], 1.0e26, "frame origin is authoritative");
+                assert_eq!(blob[i + 3], 0.0);
+                assert_eq!(blob[i + 4], 0.0);
+                // 姿态 (i,j,k,w) 恒等。
+                assert_eq!(&blob[i + 5..i + 9], &[0.0, 0.0, 0.0, 1.0]);
+                assert_eq!(
+                    &blob[i + 9..i + 12],
+                    &[0.0, 0.0, 0.0],
+                    "static frame has zero omega"
+                );
+                // v4：槽 12 是区块标记。这两帧都不是区块 → 0。
+                assert_eq!(blob[i + 12], 0.0, "non-sector frame has no chunk flag");
+                i += 16;
+                // 第二个 scope：转动帧，parent = 1（+1 编码），omega_z = 地球自转率。
+                assert_eq!(blob[i], 2.0);
+                assert_eq!(blob[i + 1], 1.0, "child points at its parent (id+1)");
+                assert_eq!(blob[i + 2], 1.5e11);
+                assert!(
+                    (blob[i + 11] - 7.292e-5).abs() < 1e-18,
+                    "rotating frame carries its angular velocity"
+                );
+                i += 16;
+                // attach 段：句柄 + 帧 + 帧内权威坐标 + 帧内速度。
+                let attach_count = blob[i] as usize;
+                assert_eq!(attach_count, 1, "v3 frame carries the framed body");
+                i += 1;
+                assert_eq!(
+                    blob[i].to_bits(),
+                    0x1234_5678_9abc,
+                    "packed handle round-trips through f64 bits"
+                );
+                assert_eq!(blob[i + 1], 2.0, "attach frame id (id+1)");
+                assert_eq!(blob[i + 2], 7.0e6, "frame-local x is authoritative");
+                assert_eq!(blob[i + 6], 7.5e3, "frame-local velocity");
+                i += 8;
+                decoded.push((magic, scope_count));
+            } else if magic == 0x4d50_5344_5230_3131 {
+                decoded.push((magic, 0));
+            } else {
+                panic!("unexpected magic {magic:#x}: frames must be v1 or v3 here");
+            }
+        }
+        assert_eq!(decoded.len(), 2, "both frames decoded");
+        assert_eq!(decoded[0].0, 0x4d50_5344_5230_3331, "frame 0 is v3");
+        assert_eq!(
+            decoded[1].0, 0x4d50_5344_5230_3131,
+            "frame 1 falls back to v1"
+        );
+
+        assert_eq!(debug_recording_drop(world), ERR_OK);
+        world_destroy(world);
+    }
+
+    /// 星域区块元数据把帧升到 **v4**（[ADR-0055]）：v3 解码器按 12 槽步进，
+    /// 会把区块槽误读成下一个 scope 的 id，所以必须靠版本号让它停手。
+    #[test]
+    fn recording_v4_sector_section_raises_the_magic() {
+        use mps_core::rapier::debug_recording::{
+            debug_recording_clear_frame_scopes, debug_recording_push_frame_scope,
+            debug_recording_push_frame_sector,
+        };
+
+        let (world, _final) = falling_world(0);
+        assert_eq!(debug_recording_start(world, 4), ERR_OK);
+        debug_recording_clear_frame_scopes(world);
+        // 一个普通帧 + 一个区块帧（负索引，考验补码在 f64 槽里的符号）。
+        assert_eq!(
+            debug_recording_push_frame_scope(
+                world, 1, 0, 1.0e26, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0
+            ),
+            ERR_OK
+        );
+        assert_eq!(
+            debug_recording_push_frame_scope(
+                world, 2, 1, 1.0e15, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0
+            ),
+            ERR_OK
+        );
+        // 补区块元数据：frame 2 是 53 号边长、索引 (-17, 42, -3)。
+        assert_eq!(
+            debug_recording_push_frame_sector(world, 2, 53, -17.0, 42.0, -3.0),
+            ERR_OK
+        );
+        world_step(world, 1.0 / 60.0);
+        debug_recording_capture(world);
+        assert_eq!(debug_recording_stop(world), 1);
+
+        let needed = debug_recording_export(world, std::ptr::null_mut(), 0);
+        let mut blob = vec![0f64; needed as usize];
+        assert_eq!(
+            debug_recording_export(world, blob.as_mut_ptr(), blob.len() as u32),
+            needed
+        );
+        // magic 必须是 MPSDR04（v4），不是 v3。
+        assert_eq!(
+            blob[2].to_bits(),
+            0x4d50_5344_5230_3431,
+            "sector metadata must bump the frame to v4"
+        );
+        // 逐段定位（blob 布局：count | dropped | magic | body_count | dt | bodies..
+        //            | event_count | events.. | scope_count | scopes.. | ..）
+        let body_count = blob[3] as usize;
+        let after_bodies = 5 + body_count * 14;
+        let event_count = blob[after_bodies] as usize;
+        assert_eq!(event_count, 0, "events were never enabled here");
+        let scope_count_at = after_bodies + 1;
+        assert_eq!(blob[scope_count_at], 2.0, "two scopes");
+        let base = scope_count_at + 1;
+        assert_eq!(blob[base + 12], 0.0, "frame 1 is not a chunk");
+        assert_eq!(blob[base + 16 + 12], 54.0, "edge_exp 53 encodes as 54");
+        assert_eq!(blob[base + 16 + 13], -17.0, "i128 fits f64 within 2^52");
+        assert_eq!(blob[base + 16 + 14], 42.0);
+        assert_eq!(blob[base + 16 + 15], -3.0);
+
+        assert_eq!(debug_recording_drop(world), ERR_OK);
+        world_destroy(world);
+    }
+
+    /// 对不存在的帧补区块元数据必须报错，而不是静默丢弃。
+    #[test]
+    fn recording_frame_sector_requires_a_pending_scope() {
+        use mps_core::rapier::debug_recording::{
+            debug_recording_clear_frame_scopes, debug_recording_push_frame_sector,
+        };
+
+        let world = world_create(Vec3::default());
+        assert_eq!(debug_recording_start(world, 4), ERR_OK);
+        debug_recording_clear_frame_scopes(world);
+        clear_error();
+        assert_eq!(
+            debug_recording_push_frame_sector(world, 99, 53, 0.0, 0.0, 0.0),
+            ERR_NOT_FOUND,
+            "missing scope must be reported, not silently dropped"
+        );
+        assert_eq!(last_error_code(), ERR_NOT_FOUND);
+        // 非有限索引同样被拒。
+        clear_error();
+        assert_eq!(
+            debug_recording_push_frame_sector(world, 1, 53, f64::NAN, 0.0, 0.0),
+            ERR_INVALID_ARGUMENT
+        );
+        world_destroy(world);
+    }
+
+    /// scope 段非有限值直接被拒（NaN 帧原点会污染整条回放链）。
+    #[test]
+    fn recording_frame_scope_rejects_non_finite() {
+        use mps_core::rapier::debug_recording::{
+            debug_recording_push_frame_attach, debug_recording_push_frame_scope,
+        };
+
+        let world = world_create(Vec3::default());
+        assert_eq!(debug_recording_start(world, 4), ERR_OK);
+        clear_error();
+        assert_eq!(
+            debug_recording_push_frame_scope(
+                world,
+                1,
+                0,
+                f64::NAN,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                1.0,
+                0.0,
+                0.0,
+                0.0
+            ),
+            ERR_INVALID_ARGUMENT
+        );
+        assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+        // 拒绝的条目不得进缓冲。
+        assert_eq!(
+            mps_core::rapier::debug_recording::debug_recording_frame_scope_count(world),
+            0
+        );
+        // attach 同理：NaN 帧内坐标会污染回放。
+        clear_error();
+        assert_eq!(
+            debug_recording_push_frame_attach(world, 1, 1, f64::INFINITY, 0.0, 0.0, 0.0, 0.0, 0.0),
+            ERR_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            mps_core::rapier::debug_recording::debug_recording_frame_attach_count(world),
+            0
+        );
         world_destroy(world);
     }
 }

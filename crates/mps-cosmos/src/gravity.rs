@@ -45,6 +45,19 @@ pub struct CelestialSource {
     /// [`CelestialSource::offset_to`] 形成的相对位移，整体平移下物理不变
     /// （[ADR-0048](../../../docs/adr/0048-relative-quantities-in-force-laws.md) P0）。
     pub position: Vector,
+    /// 本天体**所在的参考系**（[ADR-0054]）；`None` = 根帧。
+    ///
+    /// 有它和 [`Self::position`] 一起，才构成「天体在哪个坐标系里、坐标是多少」
+    /// 的完整权威状态。跨尺度换算因此走**最近公共祖先**而不是绕根：
+    /// `1e26` 处两个坐标相减会抵掉全部有效位（ulp 是 `1.6e10 m`），而星与行星
+    /// 之间 `1.5e11 m` 的距离在那个量级上只剩几位有效数字。
+    ///
+    /// 力评估本身仍然只吃 [`Offset`]（[ADR-0048] 的分层不变）：本字段只在
+    /// 「把源降到探针的坐标系」这一步被读取，见
+    /// [`crate::frame_replay`] 与 `CosmosWorld::advance_framed_bodies`。
+    ///
+    /// [ADR-0054]: ../../../docs/adr/0054-cosmos-frame-hierarchy.md
+    pub frame: Option<crate::frames::FrameId>,
     /// 球谐模型最高阶（受 `body.max_degree` 上限约束）。
     pub max_sh_degree: u32,
     /// 是否启用本天体的引力（关闭则贡献为 0）。
@@ -74,6 +87,7 @@ impl CelestialSource {
         Self {
             body,
             position: Vector::ZERO, // 历史行为：天体锚定世界原点
+            frame: None,            // 默认根帧，与改动前逐位一致
             max_sh_degree,
             enabled: true,
             j_zonal_zonals: zonal,
@@ -108,6 +122,22 @@ impl CelestialSource {
         }
         let source_local = Position::from_vector(self.position) - frame_origin;
         Offset::between(probe, source_local)
+    }
+
+    /// 探针坐标系里的**已定位源坐标** → 位移（[ADR-0054] 的 NCA 口径）。
+    ///
+    /// 与 [`Self::offset_to_localized`] 的区别只在**谁做了定位**：这里假定调用方
+    /// 已经用最近公共祖先把 `source_in_probe_frame` 算好（必要时连姿态一起转），
+    /// 本方法只做一次减法。
+    ///
+    /// 为什么不让 [`Self::offset_to_localized`] 自己走 NCA：它拿不到帧图——力律
+    /// 只接收 [`Offset`]（[ADR-0048]）。定位是**调用方**（世界侧）的职责，力律
+    /// 保持纯函数。
+    ///
+    /// [ADR-0054]: ../../../docs/adr/0054-cosmos-frame-hierarchy.md
+    #[inline]
+    pub fn offset_to_prelocalized(&self, probe: Position, source_in_probe_frame: Vector) -> Offset {
+        Offset::between(probe, Position::from_vector(source_in_probe_frame))
     }
 }
 

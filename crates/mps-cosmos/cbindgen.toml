@@ -25,7 +25,7 @@ include = ["mps-formula"]
 #   一份纯噪音 diff，`xtask verify` 的 `headers` 步会一直红。
 # - `MAX_FRAME_DEPTH`：ADR-0049 的参考系图是 Rust-only 的库（P1 明确不进
 #   C ABI），这个深度上限是纯 Rust 侧的实现常量，不该出现在宿主头文件里。
-exclude = ["Dd", "DdVec3", "Complex", "SpectralLuminance", "MAX_FRAME_DEPTH"]
+exclude = ["Dd", "DdVec3", "Complex", "SpectralLuminance", "MAX_FRAME_DEPTH", "RECORDING_MAGIC_V1", "RECORDING_MAGIC_V2", "RECORDING_MAGIC_V3", "LANES_PER_BODY", "SCOPE_SLOTS", "ATTACH_SLOTS", "EVENT_SLOTS", "MAX_SECTOR_INDEX", "DEFAULT_SECTOR_EDGE_EXP"]
 include = [
   "Vec3",
 ]

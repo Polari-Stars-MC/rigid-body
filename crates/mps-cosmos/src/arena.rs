@@ -45,10 +45,38 @@ pub const ARENA_MAGIC: u64 = 0x434F534D_4152454E;
 /// 与 mps-core `rigid_body.h` 的同名宏（对端已改名 `MPS_ARENA_VERSION`）不再
 /// 冲突，宿主可同时 include 两份头而不触发宏重定义。Rust 侧常量名保持
 /// `ARENA_VERSION` 不变（mps-test 等既有引用方不受影响）。
-pub const ARENA_VERSION: u32 = 1;
+pub const ARENA_VERSION: u32 = 2;
 
 /// Body slot stride (must match Java side exactly).
-pub const BODY_SLOT_STRIDE: u32 = 96;
+///
+/// v2（[ADR-0055]）在尾部加了 **星域区块索引**：48 字节（3 × 16 字节大端补码）+
+/// `edge_exp`（`u32`）+ 对齐填充。96 → 160。
+///
+/// ```text
+///   0..8     handle (u64)
+///   8..80    pos3 / vel3 / angvel3（9 × f64）
+///  80..84    body_type (u32)
+///  84..88    sleeping (u32)
+///  88..96    user_data (u64)
+///  96..112   星域索引 x（i128，16 字节大端补码）
+/// 112..128   星域索引 y
+/// 128..144   星域索引 z
+/// 144..148   edge_exp (u32)；u32::MAX = 该体不在任何星域区块内
+/// 148..160   保留（对齐到 160）
+/// ```
+///
+/// 为什么索引要占 48 字节：`i128` 无法用 `i64` 无损表达，而且这里选的是
+/// **大端补码**——Java 侧 `new BigInteger(bytes)` 直接就能读，不需要任何
+/// 自定义解码。
+///
+/// # 为什么记「所属区块」而不只是「所在帧」
+///
+/// 星域是**区块**：一块空间的所有实体共用同一个格点索引。宿主按区块加载/卸载、
+/// 按区块做 LOD 时，需要的正是「这个体属于哪一块」。一个体可能住在行星帧里
+/// （比星域深得多），所以这里记的是**最近的星域祖先**，不是它自己的帧。
+///
+/// [ADR-0055]: ../../../docs/adr/0055-sector-lattice.md
+pub const BODY_SLOT_STRIDE: u32 = 160;
 /// Command slot stride — 5 × u64 (cmd_type, body_index, a0, a1, a2).
 pub const CMD_SLOT_STRIDE: u32 = 40;
 
@@ -75,6 +103,13 @@ pub const OFF_CMD_RING: usize = 96;
 
 // Internal offsets (private to the module).
 pub(super) const OFF_BODY_HANDLE_MAP: usize = 64;
+
+/// Body-slot offset of the sector-chunk index (48 bytes: 3 × 16 BE two's complement).
+pub const OFF_BODY_SECTOR_INDEX: usize = 96;
+/// Body-slot offset of `edge_exp` (`u32`); `u32::MAX` = not inside any sector chunk.
+pub const OFF_BODY_SECTOR_EDGE_EXP: usize = 144;
+/// Sentinel for [`OFF_BODY_SECTOR_EDGE_EXP`]: the body is not inside any sector chunk.
+pub const SECTOR_EDGE_EXP_NONE: u32 = u32::MAX;
 
 // ---------------------------------------------------------------------------
 // Arena struct
@@ -232,6 +267,7 @@ impl SharedArena {
         body_type: u32,
         sleeping: u32,
         user_data: u64,
+        sector: Option<(crate::sector::SectorIndex, u32)>,
     ) {
         if index >= self.max_bodies {
             return;
@@ -256,6 +292,22 @@ impl SharedArena {
             (&*(slot.add(80) as *const AtomicU32)).store(body_type, Ordering::Relaxed);
             (&*(slot.add(84) as *const AtomicU32)).store(sleeping, Ordering::Relaxed);
             (&*(slot.add(88) as *const AtomicU64)).store(user_data, Ordering::Relaxed);
+            // 星域区块（ADR-0055）：48 字节大端补码 + edge_exp。整块 48 字节不是
+            // 原子宽度，所以用两次 16 字节写 + 一次 16 字节写；seqlock 的偶数代
+            // Release 才是可见性边界，分几次写不影响读者视角。
+            let (bytes, edge_exp) = match sector {
+                Some((idx, e)) => (idx.to_bytes(), e),
+                None => (
+                    [0u8; crate::sector::SECTOR_INDEX_BYTES],
+                    SECTOR_EDGE_EXP_NONE,
+                ),
+            };
+            let dst = slot.add(OFF_BODY_SECTOR_INDEX);
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), dst, 16);
+            std::ptr::copy_nonoverlapping(bytes.as_ptr().add(16), dst.add(16), 16);
+            std::ptr::copy_nonoverlapping(bytes.as_ptr().add(32), dst.add(32), 16);
+            (&*(slot.add(OFF_BODY_SECTOR_EDGE_EXP) as *const AtomicU32))
+                .store(edge_exp, Ordering::Relaxed);
             gen_ptr.store(current_gen.wrapping_add(2), Ordering::Release);
         }
     }
@@ -293,6 +345,27 @@ impl SharedArena {
     /// 清零仍在所有槽写入完成后**串行**执行（顺序依赖：header 是「已写槽数」
     /// 的发布点）。低于阈值走原串行循环（零分配、行为逐位不变）。
     pub fn flush_all_bodies(&self, bodies: &rapier3d::prelude::RigidBodySet) {
+        self.flush_all_bodies_with_sectors(bodies, &|_| None);
+    }
+
+    /// [`Self::flush_all_bodies`] 的变体：额外写每个体**所属的星域区块**
+    /// （[ADR-0055]）。
+    ///
+    /// `sector_of` 把句柄映射到「最近的星域祖先 + 边长指数」；返回 `None` 表示该体
+    /// 不在任何星域区块内（槽里写 `edge_exp = u32::MAX` 的哨兵）。
+    ///
+    /// 为什么是**祖先**而不是它自己的帧：一个体可能住在行星帧里（比星域深得多），
+    /// 而宿主按区块加载/卸载要的是「这块空间」，不是「这个体的坐标系」。
+    ///
+    /// [ADR-0055]: ../../../docs/adr/0055-sector-lattice.md
+    pub fn flush_all_bodies_with_sectors<F>(
+        &self,
+        bodies: &rapier3d::prelude::RigidBodySet,
+        sector_of: &F,
+    ) where
+        F: Fn(rapier3d::prelude::RigidBodyHandle) -> Option<(crate::sector::SectorIndex, u32)>
+            + Sync,
+    {
         use rayon::prelude::*;
 
         // 并行 flush 的体数下限：低于它 seqlock 槽写本身足够便宜，rayon 分片
@@ -309,11 +382,11 @@ impl SharedArena {
                 .map(|(i, hb)| (i as u32, hb.0))
                 .collect();
             pairs.par_iter().for_each(|&(index, handle)| {
-                self.flush_one_body(bodies, index, handle);
+                self.flush_one_body(bodies, index, handle, sector_of);
             });
         } else {
             for (index, (handle, _)) in bodies.iter().take(total).enumerate() {
-                self.flush_one_body(bodies, index as u32, handle);
+                self.flush_one_body(bodies, index as u32, handle, sector_of);
             }
         }
 
@@ -333,12 +406,15 @@ impl SharedArena {
 
     /// 把单个 body 的状态写进它的 arena 槽（`flush_all_bodies` 的每体主体，
     /// 串行/并行共用同一段写序列）。
-    fn flush_one_body(
+    fn flush_one_body<F>(
         &self,
         bodies: &rapier3d::prelude::RigidBodySet,
         index: u32,
         handle: rapier3d::prelude::RigidBodyHandle,
-    ) {
+        sector_of: &F,
+    ) where
+        F: Fn(rapier3d::prelude::RigidBodyHandle) -> Option<(crate::sector::SectorIndex, u32)>,
+    {
         self.write_body_handle(index, handle.into_raw_parts().0 as u64);
         let Some(body) = bodies.get(handle) else {
             return;
@@ -358,8 +434,20 @@ impl SharedArena {
         let sleeping = if body.is_sleeping() { 1u32 } else { 0u32 };
         let user_data = (body.user_data & 0xFFFF_FFFF_FFFF_FFFF) as u64;
         self.flush_body(
-            index, pos.x, pos.y, pos.z, vel.x, vel.y, vel.z, angvel.x, angvel.y, angvel.z,
-            body_type, sleeping, user_data,
+            index,
+            pos.x,
+            pos.y,
+            pos.z,
+            vel.x,
+            vel.y,
+            vel.z,
+            angvel.x,
+            angvel.y,
+            angvel.z,
+            body_type,
+            sleeping,
+            user_data,
+            sector_of(handle),
         );
     }
 

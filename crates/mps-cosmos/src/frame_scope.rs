@@ -18,10 +18,9 @@
 //!
 //! # 边界（这三条是刻意的）
 //!
-//! 1. **带帧体只支持无旋转帧。** 旋转帧里的动力学需要科氏力与离心力，本模块
-//!    没有实现它们；用旋转帧做动力学等于静默算错。`assign` 会拒绝
-//!    （[`FrameError::RotatingFrameNotSupported`]）。旋转帧仍可用于**换算**
-//!    （[`FrameGraph::position_in`]），只是不能住体。
+//! 1. **转动帧只支持一级。** 祖先帧也在转的情形需要逐跳坐标变换，本 crate 没有
+//!    实现，`assign` 直接拒绝（[`FrameError::NestedRotationNotSupported`]）。
+//!    近似在共轴时恰好正确、非共轴时静默算错——那是最难发现的 bug，所以拒绝。
 //! 2. **带帧体不进 `RapierForce` 路径。** 那条路径把力交给 rapier 的
 //!    semi-implicit Euler，积分发生在 `translation`（根帧）里，帧内精度无处安放。
 //!    `CosmosWorld::assign_frame` 在该模式下直接拒绝。
@@ -30,7 +29,22 @@
 //!    互不作用（[`FrameScope::collision_groups_for`]）。当前 cosmos 不创建 collider，
 //!    所以这一步今天是空实现——钩子先就位，等 collider API 落地即可生效。
 //!
+//! # 转动帧的动力学（[ADR-0051]）
+//!
+//! 角速度为 `ω`（帧内度量，rad/s）的转动帧里，惯性系加速度 `a` 换成帧内加速度：
+//!
+//! ```text
+//! a_frame = a_inertial − 2·ω×v_frame − ω×(ω×r_frame)
+//!            └─── 科氏 ───┘   └──── 离心 ────┘
+//! ```
+//!
+//! 两项都只用**帧内**量（`r_frame`、`v_frame`）——这正是帧内坐标作为权威状态的
+//! 直接好处：不必先把它们抬到根帧（那会在大尺度上丢位）。
+//!
+//! 欧拉力不需要：`ω` 在一步内视为常量（`dω/dt = 0`）。
+//!
 //! [ADR-0050]: ../../../docs/adr/0050-frame-scoped-bodies.md
+//! [ADR-0051]: ../../../docs/adr/0051-rotating-frame-dynamics.md
 
 use crate::frames::{FrameError, FrameGraph, FrameId};
 use crate::offset::{Offset, Position};
@@ -38,16 +52,41 @@ use rapier3d::prelude::{Group, InteractionGroups, InteractionTestMode, RigidBody
 
 /// 一个带帧体的权威状态：本帧坐标 + 速度。
 ///
-/// 速度是平移不变量，所以在**无旋转帧**下它可以直接存根帧速度。这条约束与
-/// [`FrameScope`] 文档的第 1 条是同一条（旋转帧被拒绝）。
+/// 速度是**本帧**度量（不是根帧）：转动帧里两者不同，`v_frame` 才是积分器推进的
+/// 量，根帧速度要经 `v_root = v_frame + ω×r_frame + v_origin` 换算。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FrameLocalState {
     /// 所属参考系。
     pub frame: FrameId,
     /// 本帧里的坐标（米）。这是权威值。
     pub position: Position,
-    /// 速度（m/s）。无旋转帧下与根帧速度逐位相同。
+    /// 速度（m/s），**本帧**度量。无旋转帧下与根帧速度逐位相同。
     pub velocity: Vector,
+}
+
+/// 转动帧对单位质量的作用（科氏 + 离心），帧内度量。
+///
+/// `ω` 是帧的角速度（帧内度量，rad/s），`r` 是帧内坐标，`v` 是帧内速度：
+///
+/// ```text
+/// 科氏：−2·ω × v
+/// 离心：−ω × (ω × r)
+/// ```
+///
+/// 两者都是**伪力**：它们不出现在惯性系的力律里，而是「在非惯性系里写运动方程」
+/// 的修正项。所以它们在积分器的加速度评估**之后**叠加，而不是混进
+/// [`crate::integrator::total_acceleration`] 的力律序列——混进去会让
+/// 「力律只接收相对位移」（ADR-0048）这条分层失效，因为离心项依赖绝对 `r`。
+///
+/// 见 [ADR-0051](../../../docs/adr/0051-rotating-frame-dynamics.md)。
+#[inline]
+pub fn rotational_inertial_acceleration(omega: Vector, r: Vector, v: Vector) -> Vector {
+    if omega == Vector::ZERO {
+        return Vector::ZERO;
+    }
+    let coriolis = -2.0 * omega.cross(v);
+    let centrifugal = -omega.cross(omega.cross(r));
+    coriolis + centrifugal
 }
 
 /// 帧作用域：参考系图 + 每体的权威帧内状态。
@@ -119,8 +158,8 @@ impl FrameScope {
     ///
     /// 拒绝情形（都是「会静默算错」而不是风格问题）：
     /// - `frame` 不存在 → [`FrameError::UnknownFrame`]；
-    /// - 帧带非恒等姿态 → [`FrameError::RotatingFrameNotSupported`]（缺科氏/离心项）；
-    /// - 根帧坐标非有限 → [`FrameError::NonFiniteOrigin`]。
+    /// - 根帧坐标非有限 → [`FrameError::NonFiniteOrigin`]；
+    /// - 祖先帧也在转 → [`FrameError::NestedRotationNotSupported`]。
     ///
     /// # 什么时候**不能**用这个入口
     ///
@@ -143,15 +182,13 @@ impl FrameScope {
         {
             return Err(FrameError::NonFiniteOrigin);
         }
-        let f = *self.graph.frame(frame).ok_or(FrameError::UnknownFrame)?;
-        if f.is_rotating() {
-            return Err(FrameError::RotatingFrameNotSupported);
-        }
+        // 一级转动检查（ADR-0051）：祖先也在转就没有可用的伪力公式。
+        let omega = self.graph.check_single_level_rotation(frame)?;
         let root = self.graph.root_of(frame)?;
         let local = self
             .graph
             .position_in(frame, Position::from_vector(root_position), root)?;
-        self.assign_local(handle, frame, local, velocity)
+        self.register(handle, frame, local, velocity, omega)
     }
 
     /// 把刚体登记到 `frame` 下，**直接给帧内坐标**（不代表从根帧坐标反推）。
@@ -159,7 +196,8 @@ impl FrameScope {
     /// 这是多尺度场景的正确入口：帧内坐标是小量、总是存得下；根帧坐标只是缓存
     /// 视图，从它反推会丢位（见 [`Self::assign`] 的说明）。
     ///
-    /// 拒绝情形与 [`Self::assign`] 相同（帧不存在 / 旋转帧 / 非有限坐标）。
+    /// `velocity` 是**帧内**速度（转动帧下与根帧速度不同）。拒绝情形与
+    /// [`Self::assign`] 相同。
     pub fn assign_local(
         &mut self,
         handle: RigidBodyHandle,
@@ -167,12 +205,20 @@ impl FrameScope {
         local: Position,
         velocity: Vector,
     ) -> Result<FrameLocalState, FrameError> {
+        let omega = self.graph.check_single_level_rotation(frame)?;
+        self.register(handle, frame, local, velocity, omega)
+    }
+
+    fn register(
+        &mut self,
+        handle: RigidBodyHandle,
+        frame: FrameId,
+        local: Position,
+        velocity: Vector,
+        _omega: Vector,
+    ) -> Result<FrameLocalState, FrameError> {
         if !local.is_finite() {
             return Err(FrameError::NonFiniteOrigin);
-        }
-        let f = *self.graph.frame(frame).ok_or(FrameError::UnknownFrame)?;
-        if f.is_rotating() {
-            return Err(FrameError::RotatingFrameNotSupported);
         }
         let state = FrameLocalState {
             frame,
@@ -190,6 +236,43 @@ impl FrameScope {
         Ok(state)
     }
 
+    /// 某体所在帧的角速度（帧内度量）；不带帧或帧不转时为零。
+    pub fn angular_velocity_of(&self, handle: RigidBodyHandle) -> Vector {
+        let Some(state) = self.state(handle) else {
+            return Vector::ZERO;
+        };
+        self.graph
+            .frame(state.frame)
+            .map(|f| f.angular_velocity())
+            .unwrap_or(Vector::ZERO)
+    }
+
+    /// 带帧体的**伪力加速度**（科氏 + 离心），由积分器在力律之后叠加。
+    ///
+    /// 静止帧返回 [`Vector::ZERO`]，调用方无需分支。
+    pub fn inertial_acceleration(&self, state: FrameLocalState) -> Vector {
+        let omega = self
+            .graph
+            .frame(state.frame)
+            .map(|f| f.angular_velocity())
+            .unwrap_or(Vector::ZERO);
+        rotational_inertial_acceleration(omega, state.position.to_vector(), state.velocity)
+    }
+
+    /// 带帧体在**根帧**里的速度：`v_root = v_frame + ω×r_frame`（+ 帧原点速度，本
+    /// crate 的帧原点静止，故为零）。
+    ///
+    /// 写回 `translation` 时用不到它（位姿只要位置），但 arena 回读与宿主查询要
+    /// 看到根帧速度，否则「帧内动、世界不动」的错觉会扩散到诊断里。
+    pub fn root_velocity(&self, state: FrameLocalState) -> Vector {
+        let omega = self
+            .graph
+            .frame(state.frame)
+            .map(|f| f.angular_velocity())
+            .unwrap_or(Vector::ZERO);
+        state.velocity + omega.cross(state.position.to_vector())
+    }
+
     /// 更新带帧体的帧内位置（积分器写回用）。
     pub fn set_local_position(&mut self, handle: RigidBodyHandle, position: Position) {
         let idx = handle.into_raw_parts().0 as usize;
@@ -204,6 +287,69 @@ impl FrameScope {
         if let Some(Some(state)) = self.states.get_mut(idx) {
             state.velocity = velocity;
         }
+    }
+
+    /// **跨帧重挂**（彗星捕获 / 逃逸，[ADR-0054]）。
+    ///
+    /// 把一个带帧体的权威状态从 `old_frame` 换到 `new_frame`，坐标经**最近公共
+    /// 祖先**换算，速度按伪力关系换基：
+    ///
+    /// ```text
+    /// v_new = v_old + (ω_old × r_old) − (ω_new × r_new)
+    /// ```
+    ///
+    /// 右边两项是各自帧相对惯性系的牵连速度。这样换基是**物理等价**的：
+    /// 同一个惯性速度，只是换了个坐标系去描述它。静止帧下两项都为零，退化成一
+    /// 次纯位置换算（逐位一致）。
+    ///
+    /// # 为什么必须走 NCA
+    ///
+    /// 彗星从恒星系（`1e16 m` 尺度）被行星捕获时，旧坐标在恒星系是小量、新坐标
+    /// 在行星系也是小量，但**中间那段 `1.5e11 m` 的差**只能在行星-恒星的公共
+    /// 祖先里算。绕根会让两边都变成 `1e26` 量级，`1.6e10 m` 的 ulp 直接把捕获
+    /// 后的轨道打成噪声。
+    ///
+    /// # 拒绝情形
+    ///
+    /// 体不带帧（`handle` 没有权威状态）、旧帧与新帧不同根、新帧存在嵌套转动。
+    /// 任一失败都**不改任何状态**——捕获失败比捕获到错的位置好。
+    ///
+    /// [ADR-0054]: ../../../docs/adr/0054-cosmos-frame-hierarchy.md
+    pub fn reparent(
+        &mut self,
+        handle: RigidBodyHandle,
+        new_frame: FrameId,
+    ) -> Result<FrameLocalState, FrameError> {
+        let old = self.state(handle).ok_or(FrameError::UnknownFrame)?;
+        if old.frame == new_frame {
+            return Ok(old);
+        }
+        // 嵌套转动检查放在最前：它失败时不产生任何部分写入。
+        self.graph.check_single_level_rotation(new_frame)?;
+
+        // 位置：NCA 换算（路径最短、舍入最少）。
+        let new_position = self.graph.position_in(new_frame, old.position, old.frame)?;
+
+        // 速度：减去旧帧牵连速度、加上新帧牵连速度。
+        let omega_of = |f: FrameId| {
+            self.graph
+                .frame(f)
+                .map(|x| x.angular_velocity())
+                .unwrap_or(Vector::ZERO)
+        };
+        let v_inertial = old.velocity + omega_of(old.frame).cross(old.position.to_vector());
+        let new_velocity = v_inertial - omega_of(new_frame).cross(new_position.to_vector());
+
+        let state = FrameLocalState {
+            frame: new_frame,
+            position: new_position,
+            velocity: new_velocity,
+        };
+        let idx = handle.into_raw_parts().0 as usize;
+        if idx < self.states.len() {
+            self.states[idx] = Some(state);
+        }
+        Ok(state)
     }
 
     /// 取消某体的帧作用域（回到根帧老路径）。返回被取消的状态。

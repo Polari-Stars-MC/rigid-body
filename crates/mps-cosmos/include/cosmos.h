@@ -23,12 +23,40 @@
  * 冲突，宿主可同时 include 两份头而不触发宏重定义。Rust 侧常量名保持
  * `ARENA_VERSION` 不变（mps-test 等既有引用方不受影响）。
  */
-#define COSMOS_ARENA_VERSION 1
+#define COSMOS_ARENA_VERSION 2
 
 /**
  * Body slot stride (must match Java side exactly).
+ *
+ * v2（[ADR-0055]）在尾部加了 **星域区块索引**：48 字节（3 × 16 字节大端补码）+
+ * `edge_exp`（`u32`）+ 对齐填充。96 → 160。
+ *
+ * ```text
+ *   0..8     handle (u64)
+ *   8..80    pos3 / vel3 / angvel3（9 × f64）
+ *  80..84    body_type (u32)
+ *  84..88    sleeping (u32)
+ *  88..96    user_data (u64)
+ *  96..112   星域索引 x（i128，16 字节大端补码）
+ * 112..128   星域索引 y
+ * 128..144   星域索引 z
+ * 144..148   edge_exp (u32)；u32::MAX = 该体不在任何星域区块内
+ * 148..160   保留（对齐到 160）
+ * ```
+ *
+ * 为什么索引要占 48 字节：`i128` 无法用 `i64` 无损表达，而且这里选的是
+ * **大端补码**——Java 侧 `new BigInteger(bytes)` 直接就能读，不需要任何
+ * 自定义解码。
+ *
+ * # 为什么记「所属区块」而不只是「所在帧」
+ *
+ * 星域是**区块**：一块空间的所有实体共用同一个格点索引。宿主按区块加载/卸载、
+ * 按区块做 LOD 时，需要的正是「这个体属于哪一块」。一个体可能住在行星帧里
+ * （比星域深得多），所以这里记的是**最近的星域祖先**，不是它自己的帧。
+ *
+ * [ADR-0055]: ../../../docs/adr/0055-sector-lattice.md
  */
-#define BODY_SLOT_STRIDE 96
+#define BODY_SLOT_STRIDE 160
 
 /**
  * Command slot stride — 5 × u64 (cmd_type, body_index, a0, a1, a2).
@@ -65,6 +93,21 @@
  */
 #define OFF_CMD_RING 96
 
+/**
+ * Body-slot offset of the sector-chunk index (48 bytes: 3 × 16 BE two's complement).
+ */
+#define OFF_BODY_SECTOR_INDEX 96
+
+/**
+ * Body-slot offset of `edge_exp` (`u32`); `u32::MAX` = not inside any sector chunk.
+ */
+#define OFF_BODY_SECTOR_EDGE_EXP 144
+
+/**
+ * Sentinel for [`OFF_BODY_SECTOR_EDGE_EXP`]: the body is not inside any sector chunk.
+ */
+#define SECTOR_EDGE_EXP_NONE UINT32_MAX
+
 #define ERR_OK 0
 
 #define ERR_NULL_POINTER 1
@@ -97,7 +140,10 @@
 #define COSMOS_FRAME_UNKNOWN_FRAME 1001
 
 /**
- * 该帧带非恒等姿态，缺科氏/离心项，不能承载动力学。
+ * 该帧带姿态但本 crate 无法承载其动力学（当前只在帧图不自洽时出现）。
+ *
+ * [ADR-0051](../../../docs/adr/0051-rotating-frame-dynamics.md) 起转动帧**可以**
+ * 承载动力学（科氏/离心已实现）；`1008` 才是新的「做不到」。
  */
 #define COSMOS_FRAME_ROTATING 1002
 
@@ -107,7 +153,7 @@
 #define COSMOS_FRAME_UNSUPPORTED_MODE 1003
 
 /**
- * 坐标含 `NaN`/`Inf`。
+ * 坐标含 `NaN`/`Inf`（含帧角速度非有限）。
  */
 #define COSMOS_FRAME_NON_FINITE 1004
 
@@ -125,6 +171,64 @@
  * 帧链深度超过 `MAX_FRAME_DEPTH`。
  */
 #define COSMOS_FRAME_DEPTH_EXCEEDED 1007
+
+/**
+ * 祖先帧也在转动：两级嵌套转动的伪力需要逐跳坐标变换，尚未实现。
+ *
+ * 近似（把各级角速度直接相加）在共轴时恰好正确、非共轴时静默算错，所以拒绝。
+ */
+#define COSMOS_FRAME_NESTED_ROTATION 1008
+
+/**
+ * 层级反序：子帧的 `FrameLevel` 没有严格深于父帧（ADR-0054）。
+ *
+ * 这种图数值上能换算，但会绕开应有的公共祖先，把跨尺度换算推回「两个 `1e26`
+ * 相减」。拒在建图时，而不是等轨迹悄悄偏了才发现。
+ */
+#define COSMOS_FRAME_LEVEL_OUT_OF_ORDER 1009
+
+/**
+ * 星域格点索引超出 2^52：原点不再精确（ADR-0055）。
+ *
+ * 星域之外的空间该由星系帧直接承载，而不是硬塞进星域。
+ */
+#define COSMOS_FRAME_SECTOR_OUT_OF_RANGE 1010
+
+/**
+ * 标准层级序号（ADR-0054）：宇宙 0 → 星系 1 → 星域 2 → 多星标定点 3 →
+ * 恒星 4 → 行星 5 → 卫星 6。`add_child` 只校验「子严格更深」。
+ */
+#define COSMOS_LEVEL_UNIVERSE 0
+
+/**
+ * 见 [`COSMOS_LEVEL_UNIVERSE`]。
+ */
+#define COSMOS_LEVEL_GALAXY 1
+
+/**
+ * 见 [`COSMOS_LEVEL_UNIVERSE`]。
+ */
+#define COSMOS_LEVEL_SECTOR 2
+
+/**
+ * 多恒星标定点：若干恒星的公共质心（ADR-0054）。
+ */
+#define COSMOS_LEVEL_BARYCENTER 3
+
+/**
+ * 见 [`COSMOS_LEVEL_UNIVERSE`]。
+ */
+#define COSMOS_LEVEL_STAR 4
+
+/**
+ * 见 [`COSMOS_LEVEL_UNIVERSE`]。
+ */
+#define COSMOS_LEVEL_PLANET 5
+
+/**
+ * 见 [`COSMOS_LEVEL_UNIVERSE`]。
+ */
+#define COSMOS_LEVEL_SATELLITE 6
 
 /**
  * 默认近场阈值倍率：|d| ≤ 8·bounding_radius 时走质点求和。8 给到 r² 误差 ~1.5%
@@ -181,6 +285,16 @@
  * 灵敏度兜底下限（W）
  */
 #define MIN_SENSITIVITY 1.0e-15
+
+/**
+ * 每个索引分量在 FFI / JNI / arena 里占的字节数（16 字节大端补码）。
+ */
+#define SECTOR_COMPONENT_BYTES 16
+
+/**
+ * 一个完整索引（3 个分量）的字节数。
+ */
+#define SECTOR_INDEX_BYTES (3 * SECTOR_COMPONENT_BYTES)
 
 /**
  * Copper's temperature coefficient of resistance, per kelvin.
@@ -638,16 +752,182 @@ uint32_t cosmos_frame_add_root(struct CosmosWorld *world);
 /**
  * 在 `parent` 下建子帧，原点相对父帧偏移 `(dx, dy, dz)` 米；返回子帧 id。
  *
- * `rotating != 0` 时该帧带**与父帧不同**的姿态（当前用单位旋转占位语义上
- * 等于「不旋转」；非恒等旋转需要宿主另行提供轴角，故 P2 只暴露平移帧）。
- * 旋转帧不能承载动力学（[`COSMOS_FRAME_ROTATING`]），这是刻意留的
- * 口子而不是遗漏。
+ * 静态帧（姿态恒等、不转）。要行星固连系这类**转动帧**用
+ * [`cosmos_frame_add_child_spinning`]。
  */
 uint32_t cosmos_frame_add_child(struct CosmosWorld *world,
                                 uint32_t parent,
                                 double dx,
                                 double dy,
                                 double dz);
+
+/**
+ * 在 `parent` 下建一个**带标准层级**的子帧（[ADR-0054]，静态帧）。
+ *
+ * `level` 是 `COSMOS_LEVEL_*`（0..=6）。父帧已声明层级且子层级没有严格更深时
+ * 返回 `COSMOS_FRAME_LEVEL_OUT_OF_ORDER`——这条校验存在是因为「卫星挂在宇宙
+ * 根下」数值上能算，但会绕开应有的公共祖先，让跨尺度换算回到「两个 `1e26`
+ * 相减」。
+ *
+ * 返回帧 id（`>= 1`；`0` = 失败）。
+ *
+ * [ADR-0054]: ../../../docs/adr/0054-cosmos-frame-hierarchy.md
+ */
+uint32_t cosmos_frame_add_child_leveled(struct CosmosWorld *world,
+                                        uint32_t parent,
+                                        double dx,
+                                        double dy,
+                                        double dz,
+                                        uint32_t level);
+
+/**
+ * 把某帧的原点设成若干质量点的**质量加权质心**（多恒星标定点，[ADR-0054]）。
+ *
+ * `members` 是扁平的 `[x, y, z, mass, x, y, z, mass, ...]`（4 个 f64 一组），
+ * 坐标在 `frame` 的**父帧**里表达。原点取 `Σmᵢrᵢ / Σmᵢ`，于是「谁绕谁」不必
+ * 回答：各恒星都相对同一个点标定。
+ *
+ * 用父帧坐标而不是根帧坐标是必须的：`1e26` 处算质心会把 `1e16` 的间距整个抹掉。
+ *
+ * 返回 `0` = 成功，其余为 `COSMOS_FRAME_*` 码。
+ */
+uint32_t cosmos_frame_set_barycenter(struct CosmosWorld *world,
+                                     uint32_t frame,
+                                     const double *members,
+                                     uint32_t member_count);
+
+/**
+ * 把一个带帧体**跨帧重挂**（彗星捕获 / 逃逸，[ADR-0054]）。
+ *
+ * 坐标经**最近公共祖先**换算、速度换基，然后重建根帧缓存视图。逃逸是反向调用
+ * （行星帧 → 恒星帧），同一个入口。
+ *
+ * 返回 `0` = 成功，其余为 `COSMOS_FRAME_*` 码（`DIFFERENT_ROOT` 表示两帧不在
+ * 同一棵树；失败时**不改任何状态**）。
+ *
+ * [ADR-0054]: ../../../docs/adr/0054-cosmos-frame-hierarchy.md
+ */
+uint32_t cosmos_body_reparent_frame(struct CosmosWorld *world,
+                                    uint64_t body,
+                                    uint32_t new_frame);
+
+/**
+ * 在 `galaxy` 下建一个**星域**帧，原点由 i64 均匀格点算出（[ADR-0055]）。
+ *
+ * 星域是**均匀 i64 格点**：索引精确、原点精确、相邻星域间距恒等于 `2^edge_exp`。
+ * 原点**不能**由调用方随便给——允许自由偏移就等于丢掉那三条精确性，所以这里只
+ * 收索引与边长指数。
+ *
+ * 返回帧 id（`>= 1`；`0` = 失败）。
+ *
+ * `index_bytes` 指向 **48 字节**：三个分量各 16 字节**大端二进制补码**
+ * （[`crate::sector::SECTOR_INDEX_BYTES`]）。这个形状是给 Java 的
+ * `new BigInteger(byte[])` 用的——两端不需要任何字节序/符号位约定。
+ *
+ * [ADR-0055]: ../../../docs/adr/0055-sector-lattice.md
+ */
+uint32_t cosmos_frame_add_sector(struct CosmosWorld *world,
+                                 uint32_t galaxy,
+                                 uint32_t edge_exp,
+                                 const uint8_t *index_bytes);
+
+/**
+ * 读某帧的星域索引（写 48 字节大端补码）与边长指数。返回 `1` = 是星域帧，`0` = 不是。
+ */
+uint32_t cosmos_frame_sector_out(const struct CosmosWorld *world,
+                                 uint32_t frame,
+                                 uint8_t *out_index_bytes,
+                                 uint32_t *out_edge_exp);
+
+/**
+ * 把一个**星系坐标**点查成星域索引（写 48 字节大端补码）。
+ *
+ * 返回 `1` = 查到，`0` = 图里还没有星域划分、坐标非有限、或索引超出 `2^52`。
+ */
+uint32_t cosmos_world_sector_of(const struct CosmosWorld *world,
+                                double x,
+                                double y,
+                                double z,
+                                uint8_t *out_index_bytes);
+
+/**
+ * 星域索引的**精确半径**（`2^52`），写 16 字节大端补码。
+ *
+ * `MAX_SECTOR_INDEX` 的 ABI 形态。**必须走函数**：`#define` 会让 C 侧拿到
+ * `1 << 52`——在 C 里那是 `int` 左移 52 位（未定义行为）。而且它是 `i128`，
+ * 只能按 16 字节传。
+ *
+ * 见 [ADR-0055](../../../docs/adr/0055-sector-lattice.md)。
+ */
+uint32_t cosmos_sector_max_index_out(uint8_t *out_index_bytes);
+
+/**
+ * 每个索引分量在 FFI / JNI / arena 里占的字节数（16）。
+ */
+uint32_t cosmos_sector_component_bytes(void);
+
+/**
+ * 一个完整星域索引的字节数（48 = 3 × 16）。
+ */
+uint32_t cosmos_sector_index_bytes(void);
+
+/**
+ * 默认星域边长指数（`edge = 2^53 m ≈ 0.95 ly`）。
+ */
+uint32_t cosmos_sector_default_edge_exp(void);
+
+/**
+ * 读某帧声明的层级序号（`0..=6`）；未声明返回 `-1`、帧不存在返回 `-2`。
+ */
+int32_t cosmos_frame_level(const struct CosmosWorld *world, uint32_t frame);
+
+/**
+ * 在 `parent` 下建一个**转动**帧（行星固连系），原点偏移 `(dx, dy, dz)` 米、
+ *
+ * 住进这种帧的体会拿到科氏力 `−2ω×v` 与离心力 `−ω×(ω×r)`（
+ * [ADR-0051](../../../docs/adr/0051-rotating-frame-dynamics.md)）。帧姿态每 `step`
+ * 按 `ω·dt` 前进，所以重演复现同样的 `dt` 序列就能逐位对齐。
+ *
+ * 祖先帧也在转时返回 `COSMOS_FRAME_NESTED_ROTATION`（拒绝而非近似）。
+ */
+uint32_t cosmos_frame_add_child_spinning(struct CosmosWorld *world,
+                                         uint32_t parent,
+                                         double dx,
+                                         double dy,
+                                         double dz,
+                                         double wx,
+                                         double wy,
+                                         double wz);
+
+/**
+ * 设置某帧的角速度（`0` = 停转）。返回 `0` = 成功，否则为 `COSMOS_FRAME_*` 码。
+ */
+uint32_t cosmos_frame_set_angular_velocity(struct CosmosWorld *world,
+                                           uint32_t frame,
+                                           double wx,
+                                           double wy,
+                                           double wz);
+
+/**
+ * 设置某帧相对父帧的姿态（四元数 `(qi, qj, qk, qw)`）。
+ *
+ * 与角速度独立：姿态是**当前角度**，角速度是它的变化率。`step` 只按角速度前进
+ * 姿态，本入口用于把帧初始化到某个历元角度。
+ * 返回 `0` = 成功，否则为 `COSMOS_FRAME_*` 码。
+ */
+uint32_t cosmos_frame_set_rotation(struct CosmosWorld *world,
+                                   uint32_t frame,
+                                   double qi,
+                                   double qj,
+                                   double qk,
+                                   double qw);
+
+/**
+ * 读某帧相对父帧的角速度（3×f64）。返回 `1` = 写出，`0` = 帧不存在。
+ */
+uint32_t cosmos_frame_angular_velocity_out(const struct CosmosWorld *world,
+                                           uint32_t frame,
+                                           double *out_xyz);
 
 /**
  * 把刚体登记到 `frame` 下，**帧内坐标由调用方直接给**（`lx, ly, lz` 米）。
@@ -702,6 +982,53 @@ uint32_t cosmos_separation_between_bodies(const struct CosmosWorld *world,
                                           uint64_t body_a,
                                           uint64_t body_b,
                                           double *out_xyz);
+
+/**
+ * 一个 scope 条目占几槽（12）。宿主算缓冲大小用。
+ */
+uint32_t cosmos_frame_scope_slots(void);
+
+/**
+ * 一个 attach 条目占几槽（8）。
+ */
+uint32_t cosmos_frame_attach_slots(void);
+
+/**
+ * 把当前帧作用域状态导出成 **v3 录制的两段槽**，写进调用方缓冲。
+ *
+ * 先传 `(null, 0, null, 0)` 查容量：返回值高 16 位是 scope **条目数**、
+ * 低 16 位是 attach **条目数**（宇宙场景两者都是个位数到几十，16 位够）。再按
+ * `条目数 × cosmos_frame_scope_slots()` / `× cosmos_frame_attach_slots()` 分配。
+ *
+ * 也可以只导出其中一段（另一段指针传 `null` 表示「不要」）。
+ *
+ * 这两段就是 `debug_recording_push_frame_scope` /
+ * `debug_recording_push_frame_attach` 的入参形状，调用方不需要自己换算。
+ * 布局见 [ADR-0053](../../../docs/adr/0053-frame-replay-driver.md)。
+ */
+uint32_t cosmos_world_export_frame_slots(const struct CosmosWorld *world,
+                                         double *out_scopes,
+                                         uint32_t out_scope_items,
+                                         double *out_attaches,
+                                         uint32_t out_attach_items);
+
+/**
+ * 从 v3 录制的两段槽**恢复**帧作用域（读档继续跑）。
+ *
+ * `scopes` / `attaches` 的形状与 [`cosmos_world_export_frame_slots`] 的输出、
+ * `debug_recording_push_frame_*` 的入参完全一致——录下来喂回去不需要任何换算。
+ *
+ * 语义是「把状态设成录制值」：已存在的帧被覆盖（含姿态与角速度），缺失的帧按
+ * 拓扑补建，带帧体按 `packed_handle` 找回。所以调用方要先跑同样的场景构建拿到
+ * 同样的句柄，再调本入口。
+ *
+ * 返回 `0` = 成功，其余为 `COSMOS_FRAME_*` 码。
+ */
+uint32_t cosmos_world_restore_frame_slots(struct CosmosWorld *world,
+                                          const double *scopes,
+                                          uint32_t scope_items,
+                                          const double *attaches,
+                                          uint32_t attach_items);
 
 #ifdef __cplusplus
 }  // extern "C"

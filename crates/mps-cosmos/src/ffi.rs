@@ -1,4 +1,4 @@
-﻿//! mps-cosmos 的 C ABI 出口（FFI 层）。
+//! mps-cosmos 的 C ABI 出口（FFI 层）。
 //!
 //! 由 `mps-jni`（JNI 路径）与 `mps-ffm`（FFM 路径）共同消费，
 //! 作为 mps-cosmos 的唯一 C ABI 来源。本模块的符号由 cbindgen 生成
@@ -25,7 +25,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use mps_formula::celestial_data::{MOONS, celestial_body_id_from_u32, get_celestial_body};
 use mps_formula::error::set_error;
 use mps_formula::ffi::Vec3;
-use rapier3d::prelude::{RigidBodyHandle, Vector};
+use rapier3d::prelude::{RigidBodyHandle, Rotation, Vector};
 
 // ERR_* come from the crate-local literal declarations (see `crate::error`)
 // so cbindgen can emit them as `#define`s into `cosmos.h`.
@@ -1196,11 +1196,14 @@ pub unsafe extern "C" fn cosmos_world_auto_recenter(
 pub const COSMOS_FRAME_OK: u32 = 0;
 /// 帧不存在（跨图句柄 / 下标越界）。
 pub const COSMOS_FRAME_UNKNOWN_FRAME: u32 = 1001;
-/// 该帧带非恒等姿态，缺科氏/离心项，不能承载动力学。
+/// 该帧带姿态但本 crate 无法承载其动力学（当前只在帧图不自洽时出现）。
+///
+/// [ADR-0051](../../../docs/adr/0051-rotating-frame-dynamics.md) 起转动帧**可以**
+/// 承载动力学（科氏/离心已实现）；`1008` 才是新的「做不到」。
 pub const COSMOS_FRAME_ROTATING: u32 = 1002;
 /// 当前积分模式不支持帧作用域（`RapierForce` / `*Kahan`）。
 pub const COSMOS_FRAME_UNSUPPORTED_MODE: u32 = 1003;
-/// 坐标含 `NaN`/`Inf`。
+/// 坐标含 `NaN`/`Inf`（含帧角速度非有限）。
 pub const COSMOS_FRAME_NON_FINITE: u32 = 1004;
 /// 刚体句柄不存在，或该体不在帧作用域里。
 pub const COSMOS_FRAME_UNKNOWN_BODY: u32 = 1005;
@@ -1208,6 +1211,35 @@ pub const COSMOS_FRAME_UNKNOWN_BODY: u32 = 1005;
 pub const COSMOS_FRAME_DIFFERENT_ROOT: u32 = 1006;
 /// 帧链深度超过 `MAX_FRAME_DEPTH`。
 pub const COSMOS_FRAME_DEPTH_EXCEEDED: u32 = 1007;
+/// 祖先帧也在转动：两级嵌套转动的伪力需要逐跳坐标变换，尚未实现。
+///
+/// 近似（把各级角速度直接相加）在共轴时恰好正确、非共轴时静默算错，所以拒绝。
+pub const COSMOS_FRAME_NESTED_ROTATION: u32 = 1008;
+/// 层级反序：子帧的 `FrameLevel` 没有严格深于父帧（ADR-0054）。
+///
+/// 这种图数值上能换算，但会绕开应有的公共祖先，把跨尺度换算推回「两个 `1e26`
+/// 相减」。拒在建图时，而不是等轨迹悄悄偏了才发现。
+pub const COSMOS_FRAME_LEVEL_OUT_OF_ORDER: u32 = 1009;
+/// 星域格点索引超出 2^52：原点不再精确（ADR-0055）。
+///
+/// 星域之外的空间该由星系帧直接承载，而不是硬塞进星域。
+pub const COSMOS_FRAME_SECTOR_OUT_OF_RANGE: u32 = 1010;
+
+/// 标准层级序号（ADR-0054）：宇宙 0 → 星系 1 → 星域 2 → 多星标定点 3 →
+/// 恒星 4 → 行星 5 → 卫星 6。`add_child` 只校验「子严格更深」。
+pub const COSMOS_LEVEL_UNIVERSE: u32 = 0;
+/// 见 [`COSMOS_LEVEL_UNIVERSE`]。
+pub const COSMOS_LEVEL_GALAXY: u32 = 1;
+/// 见 [`COSMOS_LEVEL_UNIVERSE`]。
+pub const COSMOS_LEVEL_SECTOR: u32 = 2;
+/// 多恒星标定点：若干恒星的公共质心（ADR-0054）。
+pub const COSMOS_LEVEL_BARYCENTER: u32 = 3;
+/// 见 [`COSMOS_LEVEL_UNIVERSE`]。
+pub const COSMOS_LEVEL_STAR: u32 = 4;
+/// 见 [`COSMOS_LEVEL_UNIVERSE`]。
+pub const COSMOS_LEVEL_PLANET: u32 = 5;
+/// 见 [`COSMOS_LEVEL_UNIVERSE`]。
+pub const COSMOS_LEVEL_SATELLITE: u32 = 6;
 
 /// `FrameError` → 上面那组码。
 fn frame_error_code(e: FrameError) -> u32 {
@@ -1218,6 +1250,9 @@ fn frame_error_code(e: FrameError) -> u32 {
         FrameError::NonFiniteOrigin => COSMOS_FRAME_NON_FINITE,
         FrameError::DifferentRoot => COSMOS_FRAME_DIFFERENT_ROOT,
         FrameError::DepthExceeded => COSMOS_FRAME_DEPTH_EXCEEDED,
+        FrameError::NestedRotationNotSupported => COSMOS_FRAME_NESTED_ROTATION,
+        FrameError::LevelOutOfOrder { .. } => COSMOS_FRAME_LEVEL_OUT_OF_ORDER,
+        FrameError::SectorIndexOutOfRange => COSMOS_FRAME_SECTOR_OUT_OF_RANGE,
     }
 }
 
@@ -1239,10 +1274,8 @@ pub extern "C" fn cosmos_frame_add_root(world: *mut CosmosWorld) -> u32 {
 
 /// 在 `parent` 下建子帧，原点相对父帧偏移 `(dx, dy, dz)` 米；返回子帧 id。
 ///
-/// `rotating != 0` 时该帧带**与父帧不同**的姿态（当前用单位旋转占位语义上
-/// 等于「不旋转」；非恒等旋转需要宿主另行提供轴角，故 P2 只暴露平移帧）。
-/// 旋转帧不能承载动力学（[`COSMOS_FRAME_ROTATING`]），这是刻意留的
-/// 口子而不是遗漏。
+/// 静态帧（姿态恒等、不转）。要行星固连系这类**转动帧**用
+/// [`cosmos_frame_add_child_spinning`]。
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_frame_add_child(
     world: *mut CosmosWorld,
@@ -1271,6 +1304,476 @@ pub extern "C" fn cosmos_frame_add_child(
                 set_error(ERR_INVALID_ARGUMENT, "frame add_child rejected");
                 frame_error_code(e)
             }
+        }
+    })
+}
+
+/// 在 `parent` 下建一个**带标准层级**的子帧（[ADR-0054]，静态帧）。
+///
+/// `level` 是 `COSMOS_LEVEL_*`（0..=6）。父帧已声明层级且子层级没有严格更深时
+/// 返回 `COSMOS_FRAME_LEVEL_OUT_OF_ORDER`——这条校验存在是因为「卫星挂在宇宙
+/// 根下」数值上能算，但会绕开应有的公共祖先，让跨尺度换算回到「两个 `1e26`
+/// 相减」。
+///
+/// 返回帧 id（`>= 1`；`0` = 失败）。
+///
+/// [ADR-0054]: ../../../docs/adr/0054-cosmos-frame-hierarchy.md
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_frame_add_child_leveled(
+    world: *mut CosmosWorld,
+    parent: u32,
+    dx: f64,
+    dy: f64,
+    dz: f64,
+    level: u32,
+) -> u32 {
+    ffi_guard(0, || {
+        use crate::frames::FrameLevel;
+        let Some(w) = (unsafe { world.as_mut() }) else {
+            set_error(ERR_NULL_POINTER, "cosmos world is null");
+            return 0;
+        };
+        if !finite(&[dx, dy, dz]) {
+            set_error(ERR_INVALID_ARGUMENT, "frame origin must be finite");
+            return 0;
+        }
+        let Some(level) = u8::try_from(level).ok().and_then(FrameLevel::from_rank) else {
+            set_error(ERR_INVALID_ARGUMENT, "level must be 0..=6");
+            return COSMOS_FRAME_LEVEL_OUT_OF_ORDER;
+        };
+        let parent = FrameId::from_index(parent.saturating_sub(1));
+        match w.frames_mut().graph_mut().add_child_leveled(
+            parent,
+            Offset::new(dx, dy, dz),
+            None,
+            Vector::ZERO,
+            level,
+        ) {
+            Ok(id) => id.index() + 1,
+            Err(e) => {
+                set_error(ERR_INVALID_ARGUMENT, "frame add_child_leveled rejected");
+                frame_error_code(e)
+            }
+        }
+    })
+}
+
+/// 把某帧的原点设成若干质量点的**质量加权质心**（多恒星标定点，[ADR-0054]）。
+///
+/// `members` 是扁平的 `[x, y, z, mass, x, y, z, mass, ...]`（4 个 f64 一组），
+/// 坐标在 `frame` 的**父帧**里表达。原点取 `Σmᵢrᵢ / Σmᵢ`，于是「谁绕谁」不必
+/// 回答：各恒星都相对同一个点标定。
+///
+/// 用父帧坐标而不是根帧坐标是必须的：`1e26` 处算质心会把 `1e16` 的间距整个抹掉。
+///
+/// 返回 `0` = 成功，其余为 `COSMOS_FRAME_*` 码。
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_frame_set_barycenter(
+    world: *mut CosmosWorld,
+    frame: u32,
+    members: *const f64,
+    member_count: u32,
+) -> u32 {
+    ffi_guard(COSMOS_FRAME_UNKNOWN_FRAME, || {
+        let Some(w) = (unsafe { world.as_mut() }) else {
+            set_error(ERR_NULL_POINTER, "cosmos world is null");
+            return COSMOS_FRAME_UNKNOWN_FRAME;
+        };
+        if member_count == 0 {
+            set_error(ERR_INVALID_ARGUMENT, "member_count must be positive");
+            return COSMOS_FRAME_NON_FINITE;
+        }
+        if members.is_null() {
+            set_error(ERR_NULL_POINTER, "members is null");
+            return COSMOS_FRAME_UNKNOWN_FRAME;
+        }
+        let flats = unsafe { std::slice::from_raw_parts(members, member_count as usize * 4) };
+        if !flats.iter().all(|v| v.is_finite()) {
+            set_error(ERR_INVALID_ARGUMENT, "barycenter members must be finite");
+            return COSMOS_FRAME_NON_FINITE;
+        }
+        // 每 4 个 f64 一组 `[x, y, z, mass]`；`as_chunks` 让「一组 4 个」在类型里
+        // 就有保证（长度不整由上面的 `member_count * 4` 保证）。
+        let (grouped, _) = flats.as_chunks::<4>();
+        let points: Vec<(Vector, f64)> = grouped
+            .iter()
+            .map(|c| (Vector::new(c[0], c[1], c[2]), c[3]))
+            .collect();
+        let id = FrameId::from_index(frame.saturating_sub(1));
+        if w.frames_mut().graph_mut().set_barycenter(id, &points) {
+            COSMOS_FRAME_OK
+        } else {
+            set_error(ERR_INVALID_ARGUMENT, "barycenter rejected");
+            COSMOS_FRAME_UNKNOWN_FRAME
+        }
+    })
+}
+
+/// 把一个带帧体**跨帧重挂**（彗星捕获 / 逃逸，[ADR-0054]）。
+///
+/// 坐标经**最近公共祖先**换算、速度换基，然后重建根帧缓存视图。逃逸是反向调用
+/// （行星帧 → 恒星帧），同一个入口。
+///
+/// 返回 `0` = 成功，其余为 `COSMOS_FRAME_*` 码（`DIFFERENT_ROOT` 表示两帧不在
+/// 同一棵树；失败时**不改任何状态**）。
+///
+/// [ADR-0054]: ../../../docs/adr/0054-cosmos-frame-hierarchy.md
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_body_reparent_frame(
+    world: *mut CosmosWorld,
+    body: u64,
+    new_frame: u32,
+) -> u32 {
+    ffi_guard(COSMOS_FRAME_UNKNOWN_FRAME, || {
+        let Some(w) = (unsafe { world.as_mut() }) else {
+            set_error(ERR_NULL_POINTER, "cosmos world is null");
+            return COSMOS_FRAME_UNKNOWN_FRAME;
+        };
+        let handle = unpack_handle(body);
+        if w.frames().state(handle).is_none() {
+            set_error(ERR_NOT_FOUND, "body is not frame-scoped");
+            return COSMOS_FRAME_UNKNOWN_BODY;
+        }
+        let frame = FrameId::from_index(new_frame.saturating_sub(1));
+        // 走世界侧入口（它自己会重建碰撞分组与根帧缓存视图），并保留具体错误码：
+        // 宿主需要区分「不同根」与「嵌套转动」。
+        match w.reparent_frame(handle, frame) {
+            Ok(()) => COSMOS_FRAME_OK,
+            Err(e) => {
+                set_error(ERR_INVALID_ARGUMENT, "reparent rejected");
+                frame_error_code(e)
+            }
+        }
+    })
+}
+
+/// 在 `galaxy` 下建一个**星域**帧，原点由 i64 均匀格点算出（[ADR-0055]）。
+///
+/// 星域是**均匀 i64 格点**：索引精确、原点精确、相邻星域间距恒等于 `2^edge_exp`。
+/// 原点**不能**由调用方随便给——允许自由偏移就等于丢掉那三条精确性，所以这里只
+/// 收索引与边长指数。
+///
+/// 返回帧 id（`>= 1`；`0` = 失败）。
+///
+/// `index_bytes` 指向 **48 字节**：三个分量各 16 字节**大端二进制补码**
+/// （[`crate::sector::SECTOR_INDEX_BYTES`]）。这个形状是给 Java 的
+/// `new BigInteger(byte[])` 用的——两端不需要任何字节序/符号位约定。
+///
+/// [ADR-0055]: ../../../docs/adr/0055-sector-lattice.md
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_frame_add_sector(
+    world: *mut CosmosWorld,
+    galaxy: u32,
+    edge_exp: u32,
+    index_bytes: *const u8,
+) -> u32 {
+    ffi_guard(0, || {
+        use crate::sector::{SECTOR_INDEX_BYTES, SectorIndex, SectorLattice};
+        let Some(w) = (unsafe { world.as_mut() }) else {
+            set_error(ERR_NULL_POINTER, "cosmos world is null");
+            return 0;
+        };
+        let Some(lattice) = SectorLattice::new(edge_exp) else {
+            set_error(ERR_INVALID_ARGUMENT, "edge_exp must be <= 1023");
+            return COSMOS_FRAME_SECTOR_OUT_OF_RANGE;
+        };
+        let Some(raw) = (unsafe { index_bytes.as_ref() }) else {
+            set_error(ERR_NULL_POINTER, "index_bytes is null");
+            return 0;
+        };
+        let mut buf = [0u8; SECTOR_INDEX_BYTES];
+        // SAFETY: 调用方保证 `index_bytes` 指向 48 字节。
+        buf.copy_from_slice(unsafe { std::slice::from_raw_parts(raw, SECTOR_INDEX_BYTES) });
+        let index = SectorIndex::from_bytes(&buf);
+        let galaxy = FrameId::from_index(galaxy.saturating_sub(1));
+        match w
+            .frames_mut()
+            .graph_mut()
+            .add_sector(galaxy, lattice, index)
+        {
+            Ok(id) => id.index() + 1,
+            Err(e) => {
+                set_error(ERR_INVALID_ARGUMENT, "frame add_sector rejected");
+                frame_error_code(e)
+            }
+        }
+    })
+}
+
+/// 读某帧的星域索引（写 48 字节大端补码）与边长指数。返回 `1` = 是星域帧，`0` = 不是。
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_frame_sector_out(
+    world: *const CosmosWorld,
+    frame: u32,
+    out_index_bytes: *mut u8,
+    out_edge_exp: *mut u32,
+) -> u32 {
+    ffi_guard(0, || {
+        use crate::sector::SECTOR_INDEX_BYTES;
+        let Some(w) = (unsafe { world.as_ref() }) else {
+            set_error(ERR_NULL_POINTER, "cosmos world is null");
+            return 0;
+        };
+        let id = FrameId::from_index(frame.saturating_sub(1));
+        let Some(f) = w.frames().graph().frame(id) else {
+            return 0;
+        };
+        let Some((index, edge_exp)) = f.sector() else {
+            return 0;
+        };
+        if out_index_bytes.is_null() {
+            set_error(ERR_NULL_POINTER, "out_index_bytes is null");
+            return 0;
+        }
+        let bytes = index.to_bytes();
+        // SAFETY: 调用方保证 `out_index_bytes` 可写 48 字节。
+        unsafe {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), out_index_bytes, SECTOR_INDEX_BYTES);
+        }
+        if let Some(out) = unsafe { out_edge_exp.as_mut() } {
+            *out = edge_exp;
+        }
+        1
+    })
+}
+
+/// 把一个**星系坐标**点查成星域索引（写 48 字节大端补码）。
+///
+/// 返回 `1` = 查到，`0` = 图里还没有星域划分、坐标非有限、或索引超出 `2^52`。
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_world_sector_of(
+    world: *const CosmosWorld,
+    x: f64,
+    y: f64,
+    z: f64,
+    out_index_bytes: *mut u8,
+) -> u32 {
+    ffi_guard(0, || {
+        use crate::sector::SECTOR_INDEX_BYTES;
+        let Some(w) = (unsafe { world.as_ref() }) else {
+            set_error(ERR_NULL_POINTER, "cosmos world is null");
+            return 0;
+        };
+        let Some(index) = w.frames().graph().sector_of(Position::new(x, y, z)) else {
+            return 0;
+        };
+        if out_index_bytes.is_null() {
+            set_error(ERR_NULL_POINTER, "out_index_bytes is null");
+            return 0;
+        }
+        let bytes = index.to_bytes();
+        // SAFETY: 调用方保证 `out_index_bytes` 可写 48 字节。
+        unsafe {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), out_index_bytes, SECTOR_INDEX_BYTES);
+        }
+        1
+    })
+}
+
+/// 星域索引的**精确半径**（`2^52`），写 16 字节大端补码。
+///
+/// `MAX_SECTOR_INDEX` 的 ABI 形态。**必须走函数**：`#define` 会让 C 侧拿到
+/// `1 << 52`——在 C 里那是 `int` 左移 52 位（未定义行为）。而且它是 `i128`，
+/// 只能按 16 字节传。
+///
+/// 见 [ADR-0055](../../../docs/adr/0055-sector-lattice.md)。
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_sector_max_index_out(out_index_bytes: *mut u8) -> u32 {
+    ffi_guard(0, || {
+        use crate::sector::{SECTOR_COMPONENT_BYTES, SectorIndex};
+        if out_index_bytes.is_null() {
+            set_error(ERR_NULL_POINTER, "out_index_bytes is null");
+            return 0;
+        }
+        let bytes = SectorIndex::new(crate::sector::MAX_SECTOR_INDEX, 0, 0).to_bytes();
+        // 只写第一个分量（16 字节）——上限是一个数，不是三元组。
+        unsafe {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), out_index_bytes, SECTOR_COMPONENT_BYTES);
+        }
+        1
+    })
+}
+
+/// 每个索引分量在 FFI / JNI / arena 里占的字节数（16）。
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_sector_component_bytes() -> u32 {
+    ffi_guard(0, || crate::sector::SECTOR_COMPONENT_BYTES as u32)
+}
+
+/// 一个完整星域索引的字节数（48 = 3 × 16）。
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_sector_index_bytes() -> u32 {
+    ffi_guard(0, || crate::sector::SECTOR_INDEX_BYTES as u32)
+}
+
+/// 默认星域边长指数（`edge = 2^53 m ≈ 0.95 ly`）。
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_sector_default_edge_exp() -> u32 {
+    ffi_guard(0, || crate::sector::DEFAULT_SECTOR_EDGE_EXP)
+}
+
+/// 读某帧声明的层级序号（`0..=6`）；未声明返回 `-1`、帧不存在返回 `-2`。
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_frame_level(world: *const CosmosWorld, frame: u32) -> i32 {
+    ffi_guard(-2, || {
+        let Some(w) = (unsafe { world.as_ref() }) else {
+            set_error(ERR_NULL_POINTER, "cosmos world is null");
+            return -2;
+        };
+        let id = FrameId::from_index(frame.saturating_sub(1));
+        match w.frames().graph().frame(id) {
+            Some(f) => f.level().map_or(-1, |l| l.rank() as i32),
+            None => -2,
+        }
+    })
+}
+
+/// 在 `parent` 下建一个**转动**帧（行星固连系），原点偏移 `(dx, dy, dz)` 米、
+///
+/// 住进这种帧的体会拿到科氏力 `−2ω×v` 与离心力 `−ω×(ω×r)`（
+/// [ADR-0051](../../../docs/adr/0051-rotating-frame-dynamics.md)）。帧姿态每 `step`
+/// 按 `ω·dt` 前进，所以重演复现同样的 `dt` 序列就能逐位对齐。
+///
+/// 祖先帧也在转时返回 `COSMOS_FRAME_NESTED_ROTATION`（拒绝而非近似）。
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_frame_add_child_spinning(
+    world: *mut CosmosWorld,
+    parent: u32,
+    dx: f64,
+    dy: f64,
+    dz: f64,
+    wx: f64,
+    wy: f64,
+    wz: f64,
+) -> u32 {
+    ffi_guard(0, || {
+        let Some(w) = (unsafe { world.as_mut() }) else {
+            set_error(ERR_NULL_POINTER, "cosmos world is null");
+            return 0;
+        };
+        if !finite(&[dx, dy, dz, wx, wy, wz]) {
+            set_error(ERR_INVALID_ARGUMENT, "frame origin/spin must be finite");
+            return 0;
+        }
+        let parent = FrameId::from_index(parent.saturating_sub(1));
+        // 初始姿态恒等：调用方若要「已转到某角度」，随后用
+        // `cosmos_frame_set_rotation` 设。
+        match w.frames_mut().graph_mut().add_child_spinning(
+            parent,
+            Offset::new(dx, dy, dz),
+            None,
+            Vector::new(wx, wy, wz),
+        ) {
+            Ok(id) => id.index() + 1,
+            Err(e) => {
+                set_error(ERR_INVALID_ARGUMENT, "frame add_child_spinning rejected");
+                frame_error_code(e)
+            }
+        }
+    })
+}
+
+/// 设置某帧的角速度（`0` = 停转）。返回 `0` = 成功，否则为 `COSMOS_FRAME_*` 码。
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_frame_set_angular_velocity(
+    world: *mut CosmosWorld,
+    frame: u32,
+    wx: f64,
+    wy: f64,
+    wz: f64,
+) -> u32 {
+    ffi_guard(COSMOS_FRAME_UNKNOWN_FRAME, || {
+        let Some(w) = (unsafe { world.as_mut() }) else {
+            set_error(ERR_NULL_POINTER, "cosmos world is null");
+            return COSMOS_FRAME_NON_FINITE;
+        };
+        if !finite(&[wx, wy, wz]) {
+            set_error(ERR_INVALID_ARGUMENT, "angular velocity must be finite");
+            return COSMOS_FRAME_NON_FINITE;
+        }
+        let id = FrameId::from_index(frame.saturating_sub(1));
+        if w.frames_mut()
+            .graph_mut()
+            .set_angular_velocity(id, Vector::new(wx, wy, wz))
+        {
+            COSMOS_FRAME_OK
+        } else {
+            COSMOS_FRAME_UNKNOWN_FRAME
+        }
+    })
+}
+
+/// 设置某帧相对父帧的姿态（四元数 `(qi, qj, qk, qw)`）。
+///
+/// 与角速度独立：姿态是**当前角度**，角速度是它的变化率。`step` 只按角速度前进
+/// 姿态，本入口用于把帧初始化到某个历元角度。
+/// 返回 `0` = 成功，否则为 `COSMOS_FRAME_*` 码。
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_frame_set_rotation(
+    world: *mut CosmosWorld,
+    frame: u32,
+    qi: f64,
+    qj: f64,
+    qk: f64,
+    qw: f64,
+) -> u32 {
+    ffi_guard(COSMOS_FRAME_UNKNOWN_FRAME, || {
+        let Some(w) = (unsafe { world.as_mut() }) else {
+            set_error(ERR_NULL_POINTER, "cosmos world is null");
+            return COSMOS_FRAME_NON_FINITE;
+        };
+        if !finite(&[qi, qj, qk, qw]) {
+            set_error(ERR_INVALID_ARGUMENT, "rotation must be finite");
+            return COSMOS_FRAME_NON_FINITE;
+        }
+        // 本 fork 的 `Rotation` 就是裸四元数（`DVec4` 形态，xyzw 分量访问，
+        // 不是 `UnitQuaternion` 包装）：没有 `try_normalize`，退化四元数要自己挡。
+        // ABI 顺序是 `(qi,qj,qk,qw)`，`from_xyzw` 也是 `(x,y,z,w)`。
+        let raw = Rotation::from_xyzw(qi, qj, qk, qw);
+        let (qx, qy, qz, qw_c) = (raw.x, raw.y, raw.z, raw.w);
+        let norm_sq = qx * qx + qy * qy + qz * qz + qw_c * qw_c;
+        if !norm_sq.is_finite() || norm_sq <= f64::MIN_POSITIVE {
+            set_error(ERR_INVALID_ARGUMENT, "quaternion is degenerate");
+            return COSMOS_FRAME_NON_FINITE;
+        }
+        let rot = raw.normalize();
+        let id = FrameId::from_index(frame.saturating_sub(1));
+        if w.frames_mut().graph_mut().set_rotation(id, rot) {
+            COSMOS_FRAME_OK
+        } else {
+            COSMOS_FRAME_UNKNOWN_FRAME
+        }
+    })
+}
+
+/// 读某帧相对父帧的角速度（3×f64）。返回 `1` = 写出，`0` = 帧不存在。
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_frame_angular_velocity_out(
+    world: *const CosmosWorld,
+    frame: u32,
+    out_xyz: *mut f64,
+) -> u32 {
+    ffi_guard(0, || {
+        let Some(w) = (unsafe { world.as_ref() }) else {
+            set_error(ERR_NULL_POINTER, "cosmos world is null");
+            return 0;
+        };
+        let Some(out) =
+            (unsafe { out_xyz.as_mut() }).map(|s| unsafe { std::slice::from_raw_parts_mut(s, 3) })
+        else {
+            set_error(ERR_NULL_POINTER, "out_xyz is null");
+            return 0;
+        };
+        let id = FrameId::from_index(frame.saturating_sub(1));
+        match w.frames().graph().frame(id) {
+            Some(f) => {
+                let omega = f.angular_velocity();
+                out[0] = omega.x;
+                out[1] = omega.y;
+                out[2] = omega.z;
+                1
+            }
+            None => 0,
         }
     })
 }
@@ -1436,6 +1939,133 @@ pub extern "C" fn cosmos_separation_between_bodies(
                 COSMOS_FRAME_OK
             }
             Err(e) => frame_error_code(e),
+        }
+    })
+}
+
+// ---------------------------------------------------------------------------
+// 帧状态导出 / 回放（ADR-0052 v3 录制、ADR-0053 回放器）
+// ---------------------------------------------------------------------------
+
+/// 一个 scope 条目占几槽（12）。宿主算缓冲大小用。
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_frame_scope_slots() -> u32 {
+    ffi_guard(0, || crate::frame_replay::SCOPE_SLOTS as u32)
+}
+
+/// 一个 attach 条目占几槽（8）。
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_frame_attach_slots() -> u32 {
+    ffi_guard(0, || crate::frame_replay::ATTACH_SLOTS as u32)
+}
+
+/// 把当前帧作用域状态导出成 **v3 录制的两段槽**，写进调用方缓冲。
+///
+/// 先传 `(null, 0, null, 0)` 查容量：返回值高 16 位是 scope **条目数**、
+/// 低 16 位是 attach **条目数**（宇宙场景两者都是个位数到几十，16 位够）。再按
+/// `条目数 × cosmos_frame_scope_slots()` / `× cosmos_frame_attach_slots()` 分配。
+///
+/// 也可以只导出其中一段（另一段指针传 `null` 表示「不要」）。
+///
+/// 这两段就是 `debug_recording_push_frame_scope` /
+/// `debug_recording_push_frame_attach` 的入参形状，调用方不需要自己换算。
+/// 布局见 [ADR-0053](../../../docs/adr/0053-frame-replay-driver.md)。
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_world_export_frame_slots(
+    world: *const CosmosWorld,
+    out_scopes: *mut f64,
+    out_scope_items: u32,
+    out_attaches: *mut f64,
+    out_attach_items: u32,
+) -> u32 {
+    ffi_guard(COSMOS_FRAME_UNKNOWN_FRAME, || {
+        use crate::frame_replay::{ATTACH_SLOTS, SCOPE_SLOTS};
+        let Some(w) = (unsafe { world.as_ref() }) else {
+            set_error(ERR_NULL_POINTER, "cosmos world is null");
+            return COSMOS_FRAME_UNKNOWN_FRAME;
+        };
+        let (scopes, attaches) = w.encode_frame_recording();
+        let want_scopes = out_scopes.is_null();
+        let want_attaches = out_attaches.is_null();
+        if want_scopes && want_attaches {
+            let s = (scopes.len() as u32) & 0xFFFF;
+            let a = (attaches.len() as u32) & 0xFFFF;
+            return (s << 16) | a;
+        }
+        if !want_scopes {
+            if (out_scope_items as usize) < scopes.len() {
+                set_error(ERR_CAPACITY, "scope buffer too small");
+                return COSMOS_FRAME_UNKNOWN_FRAME;
+            }
+            let n = scopes.len() * SCOPE_SLOTS;
+            let out = unsafe { std::slice::from_raw_parts_mut(out_scopes, n) };
+            for (i, s) in scopes.iter().enumerate() {
+                out[i * SCOPE_SLOTS..(i + 1) * SCOPE_SLOTS].copy_from_slice(s);
+            }
+        }
+        if !want_attaches {
+            if (out_attach_items as usize) < attaches.len() {
+                set_error(ERR_CAPACITY, "attach buffer too small");
+                return COSMOS_FRAME_UNKNOWN_FRAME;
+            }
+            let n = attaches.len() * ATTACH_SLOTS;
+            let out = unsafe { std::slice::from_raw_parts_mut(out_attaches, n) };
+            for (i, a) in attaches.iter().enumerate() {
+                out[i * ATTACH_SLOTS..(i + 1) * ATTACH_SLOTS].copy_from_slice(a);
+            }
+        }
+        COSMOS_FRAME_OK
+    })
+}
+
+/// 从 v3 录制的两段槽**恢复**帧作用域（读档继续跑）。
+///
+/// `scopes` / `attaches` 的形状与 [`cosmos_world_export_frame_slots`] 的输出、
+/// `debug_recording_push_frame_*` 的入参完全一致——录下来喂回去不需要任何换算。
+///
+/// 语义是「把状态设成录制值」：已存在的帧被覆盖（含姿态与角速度），缺失的帧按
+/// 拓扑补建，带帧体按 `packed_handle` 找回。所以调用方要先跑同样的场景构建拿到
+/// 同样的句柄，再调本入口。
+///
+/// 返回 `0` = 成功，其余为 `COSMOS_FRAME_*` 码。
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_world_restore_frame_slots(
+    world: *mut CosmosWorld,
+    scopes: *const f64,
+    scope_items: u32,
+    attaches: *const f64,
+    attach_items: u32,
+) -> u32 {
+    ffi_guard(COSMOS_FRAME_UNKNOWN_FRAME, || {
+        use crate::frame_replay::{ATTACH_SLOTS, ReplayError, SCOPE_SLOTS};
+        let Some(w) = (unsafe { world.as_mut() }) else {
+            set_error(ERR_NULL_POINTER, "cosmos world is null");
+            return COSMOS_FRAME_UNKNOWN_FRAME;
+        };
+        let scope_slots: &[f64] = if scope_items == 0 {
+            &[]
+        } else if scopes.is_null() {
+            set_error(ERR_NULL_POINTER, "scopes is null");
+            return COSMOS_FRAME_UNKNOWN_FRAME;
+        } else {
+            unsafe { std::slice::from_raw_parts(scopes, scope_items as usize * SCOPE_SLOTS) }
+        };
+        let attach_slots: &[f64] = if attach_items == 0 {
+            &[]
+        } else if attaches.is_null() {
+            set_error(ERR_NULL_POINTER, "attaches is null");
+            return COSMOS_FRAME_UNKNOWN_FRAME;
+        } else {
+            unsafe { std::slice::from_raw_parts(attaches, attach_items as usize * ATTACH_SLOTS) }
+        };
+
+        match crate::frame_replay::restore_from_slots(w, scope_slots, attach_slots) {
+            Ok(()) => COSMOS_FRAME_OK,
+            Err(ReplayError::FrameGraph(e)) => frame_error_code(e),
+            Err(_) => {
+                set_error(ERR_INVALID_ARGUMENT, "frame slots are corrupt");
+                COSMOS_FRAME_NON_FINITE
+            }
         }
     })
 }

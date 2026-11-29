@@ -388,9 +388,26 @@ pub struct CosmosWorld {
     /// 含不规则源时该表不被使用，热循环走 `n_body_sources` 原路径。
     scratch_source_pos_gm: AlignedPosGm,
     /// n-body 源姿态快照复用缓冲（与 `scratch_source_positions` 同步写）：每子步
+    /// 只刷一遍，供不规则质量分布的近场 `points` 变换用。
     /// `clear()` + 按 arena index 写入 `body.rotation()`，供不规则质量分布近场
     /// 分支把质点 `local_offset` 变到世界坐标。
     scratch_source_rotations: Vec<Rotation>,
+    /// 带帧探针专用的**已定位** n-body 源位置表（与 `scratch_source_positions` 同长、
+    /// 同索引），按探针帧用最近公共祖先降到该帧（[ADR-0054]）。
+    ///
+    /// 只在 `advance_framed_bodies` 里逐探针刷新；根帧路径永远读
+    /// `scratch_source_positions`。两者分开存是必须的：根帧口径的表在 5 级链上
+    /// 会把 `1e11 m` 的间距打成个位数有效数字（见 `prepare_frame_view`）。
+    ///
+    /// [ADR-0054]: ../../../docs/adr/0054-cosmos-frame-hierarchy.md
+    scratch_source_positions_local: Vec<Vector>,
+    /// [`Self::scratch_source_positions_local`] 对应的 SOA 紧凑表（`n_body_sources`
+    /// 同序），供全 monopole 热路径使用。
+    scratch_source_pos_gm_local: AlignedPosGm,
+    /// 带帧探针专用的**已定位**天体源坐标表（与 `celestials` 同序）。
+    scratch_celestial_local: Vec<Vector>,
+    /// 带帧探针专用的**已定位**太阳位置（太阳光压扰动用）。
+    scratch_sun_local: Vector,
     /// 显式积分路径下，需把「挂在刚体上的 collider」位姿同步写回。P1.7 之前每步
     /// `collect()` 全部有 parent 的 collider 到 `Vec::new()` 抛弃——这里改为跨步
     /// 复用：`clear()` + push，消除每步堆分配。元素是 `(collider_handle, world_pose)`。
@@ -541,6 +558,10 @@ impl CosmosWorld {
             scratch_source_positions: Vec::new(),
             scratch_source_pos_gm: AlignedPosGm::new(),
             scratch_source_rotations: Vec::new(),
+            scratch_source_positions_local: Vec::new(),
+            scratch_source_pos_gm_local: AlignedPosGm::new(),
+            scratch_celestial_local: Vec::new(),
+            scratch_sun_local: Vector::ZERO,
             scratch_collider_updates: Vec::new(),
             kahan_src_buf: Vec::new(),
             advance_buf: Vec::new(),
@@ -613,6 +634,10 @@ impl CosmosWorld {
             scratch_source_positions: Vec::new(),
             scratch_source_pos_gm: AlignedPosGm::new(),
             scratch_source_rotations: Vec::new(),
+            scratch_source_positions_local: Vec::new(),
+            scratch_source_pos_gm_local: AlignedPosGm::new(),
+            scratch_celestial_local: Vec::new(),
+            scratch_sun_local: Vector::ZERO,
             scratch_collider_updates: Vec::new(),
             kahan_src_buf: Vec::new(),
             advance_buf: Vec::new(),
@@ -1158,7 +1183,12 @@ impl CosmosWorld {
 
         // --- Arena: flush body slots (Rust→Java zero-copy readback) ---
         if let Some(ref arena) = self.shared_arena {
-            arena.flush_all_bodies(&self.bodies);
+            // 每个体附带**所属星域区块**（ADR-0055）：宿主按区块加载/卸载要的是
+            // 「这块空间」，所以取的是最近的星域**祖先**，不是体自己的帧。
+            let frames = &self.frames;
+            arena.flush_all_bodies_with_sectors(&self.bodies, &|handle| {
+                Self::enclosing_sector(frames, handle)
+            });
         }
 
         // 每条 step 尾部清空本步攒下的命令合力/合力矩（命令环 SPSC，单次 drain
@@ -1392,6 +1422,292 @@ impl CosmosWorld {
         // 立刻同步缓存视图，让 arena / 查询读到正确的根帧坐标。
         self.sync_framed_root_views();
         Ok(())
+    }
+
+    /// 回放专用：登记带帧体并**直接用录制的帧内速度**（不读 `b.linvel()`）。
+    ///
+    /// [`Self::assign_frame_local`] 从刚体读速度——那是根帧缓存视图，在转动帧里
+    /// 与帧内速度差 `ω×r`。回放必须用录制值，否则每恢复一次就注入一次错误。
+    pub fn replay_attach(
+        &mut self,
+        handle: RigidBodyHandle,
+        frame: FrameId,
+        local: Position,
+        velocity: Vector,
+    ) -> Result<(), FrameError> {
+        self.check_frame_integration_mode()?;
+        if self.bodies.get(handle).is_none() {
+            return Err(FrameError::UnknownFrame);
+        }
+        self.frames.assign_local(handle, frame, local, velocity)?;
+        self.apply_frame_collision_groups();
+        self.sync_framed_root_views();
+        Ok(())
+    }
+
+    /// **跨帧重挂**一个带帧体（彗星捕获 / 逃逸，[ADR-0054]）。
+    ///
+    /// 语料：彗星在恒星系里走周期轨道，进入行星希尔球后被**捕获**——它从此属于
+    /// 行星系，权威坐标变成「相对行星的坐标」。这不是把位置搬一下那么简单：
+    ///
+    /// 1. 坐标要经**最近公共祖先**换算（恒星系与行星系的公共祖先是恒星，不是
+    ///    根——绕根会在 `1e26` 上丢掉整个 `1.5e11 m` 的间距）；
+    /// 2. 速度要换基（转动帧的牵连速度 `ω×r` 两边不同）；
+    /// 3. `translation` 缓存视图要立刻重建，否则宿主读到的还是旧帧的投影。
+    ///
+    /// 逃逸是反向调用（行星帧 → 恒星帧），同一个入口。
+    ///
+    /// 返回 `Err` 且**不改任何状态**：体不存在、帧不存在、不同根、嵌套转动。
+    /// 捕获失败比捕获到错的位置好——错的位置会让整条后续轨迹静默偏掉。
+    ///
+    /// [ADR-0054]: ../../../docs/adr/0054-cosmos-frame-hierarchy.md
+    pub fn reparent_frame(
+        &mut self,
+        handle: RigidBodyHandle,
+        new_frame: FrameId,
+    ) -> Result<(), FrameError> {
+        self.check_frame_integration_mode()?;
+        // 先在 `FrameScope` 里做完整换算（失败时它自己不改状态）。
+        self.frames.reparent(handle, new_frame)?;
+        // 换基后帧变了，碰撞分组要跟着走（每帧一组）。
+        self.apply_frame_collision_groups();
+        // 立刻重建根帧缓存视图：宿主/arena 读的是它。
+        self.sync_framed_root_views();
+        Ok(())
+    }
+
+    /// 把天体源降到 `probe_frame` 的坐标系（**最近公共祖先**口径，[ADR-0054]）。
+    ///
+    /// 每一项是「该源在探针帧里的坐标」：
+    ///
+    /// - 源声明了 `frame` 时走 [`FrameGraph::position_in`]（NCA，路径最短）；
+    /// - 源未声明帧时按根帧处理：`src.position − 帧原点`（老路径）。
+    ///
+    /// 绕根是错的：`1e26` 处 ulp 是 `1.6e10 m`，星-行星 `1.5e11 m` 的间距在那个
+    /// 量级上只剩一位有效数字，引力方向会算歪。NCA 让每一步减法都在**本级尺度**
+    /// 上发生。
+    ///
+    /// 返回长度与 `self.celestials` 相同；某源算不出来（不同根）时**保留根帧
+    /// 口径的退路**而不是丢弃该项——丢弃会让它静默不产生引力，比算偏更难查。
+    ///
+    /// [ADR-0054]: ../../../docs/adr/0054-cosmos-frame-hierarchy.md
+    fn localize_celestials_for(&self, probe_frame: FrameId) -> Vec<Vector> {
+        let graph = self.frames.graph();
+        let frame_origin = graph
+            .origin_in_root(probe_frame)
+            .map(|o| Offset::between(o, Position::ORIGIN))
+            .unwrap_or(Offset::ZERO);
+        self.celestials
+            .iter()
+            .map(|src| match src.frame {
+                Some(sf) if sf != probe_frame => graph
+                    .position_in(probe_frame, Position::from_vector(src.position), sf)
+                    .map(|p| p.to_vector())
+                    .unwrap_or_else(|_| {
+                        (Position::from_vector(src.position) - frame_origin).to_vector()
+                    }),
+                Some(_) => src.position, // 同帧：坐标本来就是这一系的
+                None => (Position::from_vector(src.position) - frame_origin).to_vector(),
+            })
+            .collect()
+    }
+
+    /// 为带帧探针准备一份**已定位**的源视图（[ADR-0054]）：
+    /// 天体源 / n-body 源（位置表 + SOA 表）/ 太阳位置，全部降到 `probe_frame`。
+    ///
+    /// # 为什么 n-body 也要走这一步
+    ///
+    /// n-body 源的位置原先取自 `body.translation()`——那是**根帧缓存视图**。对
+    /// 一级链没问题（[ADR-0050] §2 的结论），但五级链上它是沿链累加出来的，
+    /// 自带 `1e11 m` 量级舍入：星-行星 `1.5e11 m` 的间距只剩一位有效数字，
+    /// 互引力方向会算歪。
+    ///
+    /// 本方法按源**自己声明的帧**降到探针帧：
+    ///
+    /// | 源的情形 | 口径 |
+    /// | --- | --- |
+    /// | 源刚体带帧 | `position_in`（最近公共祖先，精确） |
+    /// | 源刚体不带帧 | `position_from_root`（只能走根，源没有别的坐标可言） |
+    ///
+    /// 第二行是**已知的次优路径**，但它不是回归：不带帧的源本来就只有根帧坐标。
+    /// 与之对应的规则写在 ADR-0054：要跨尺度 n-body，源就必须带帧。
+    ///
+    /// 姿态表（`scratch_source_rotations`）不参与定位——姿态是纯方向量，换基只
+    /// 影响方向而不影响「哪个源」，且不规则质量分布近场用的是同一帧内的相对量。
+    ///
+    /// 一次性填四张表而不是分四次查图：查图是 `O(depth)` 的链式运算，逐表重算会
+    /// 让每探针的成本翻几倍，而带帧体通常只有个位数。
+    ///
+    /// [ADR-0050]: ../../../docs/adr/0050-frame-scoped-bodies.md
+    fn prepare_frame_view(&mut self, probe_frame: FrameId) {
+        // 先算天体源与太阳（只读 `frames` + `celestials`）。
+        self.scratch_celestial_local = self.localize_celestials_for(probe_frame);
+
+        let graph = self.frames.graph();
+        let frame_origin = graph
+            .origin_in_root(probe_frame)
+            .map(|o| Offset::between(o, Position::ORIGIN))
+            .unwrap_or(Offset::ZERO);
+
+        // 太阳（光压扰动）：同样降到探针帧。未设太阳时保持原值（零），
+        // `add_perturbation_segment` 在没有 `enable_solar` 时不读它。
+        self.scratch_sun_local = if self.sun_position == Vector::ZERO {
+            Vector::ZERO
+        } else {
+            graph
+                .position_from_root(probe_frame, Position::from_vector(self.sun_position))
+                .map(|p| p.to_vector())
+                .unwrap_or_else(|_| {
+                    (Position::from_vector(self.sun_position) - frame_origin).to_vector()
+                })
+        };
+
+        // n-body 源：按 arena slot 铺开的表 + `n_body_sources` 同序的 SOA 表。
+        let buf_len = self.scratch_source_positions.len();
+        self.scratch_source_positions_local.truncate(buf_len);
+        if self.scratch_source_positions_local.len() < buf_len {
+            self.scratch_source_positions_local
+                .resize_with(buf_len, || Vector::ZERO);
+        }
+        self.scratch_source_pos_gm_local.clear();
+        self.scratch_source_pos_gm_local
+            .reserve(self.n_body_sources.len());
+
+        for s in &self.n_body_sources {
+            let idx = s.handle.into_raw_parts().0 as usize;
+            // 源的权威位置：带帧时用帧内坐标，否则用根帧缓存视图。
+            let localized = match self.frames.state(s.handle) {
+                Some(st) if st.frame != probe_frame => graph
+                    .position_in(probe_frame, st.position, st.frame)
+                    .map(|p| p.to_vector())
+                    .unwrap_or_else(|_| (st.position - frame_origin).to_vector()),
+                Some(st) => st.position.to_vector(),
+                None => graph
+                    .position_from_root(
+                        probe_frame,
+                        Position::from_vector(self.scratch_source_positions[idx]),
+                    )
+                    .map(|p| p.to_vector())
+                    .unwrap_or_else(|_| {
+                        (Position::from_vector(self.scratch_source_positions[idx]) - frame_origin)
+                            .to_vector()
+                    }),
+            };
+            if idx < self.scratch_source_positions_local.len() {
+                self.scratch_source_positions_local[idx] = localized;
+            }
+            self.scratch_source_pos_gm_local.push((localized, s.gm));
+        }
+    }
+
+    /// 一个带帧刚体**所属的星域区块**（最近的星域祖先 + 边长指数）。
+    ///
+    /// 星域是区块（[ADR-0055]）：一块空间的所有实体共用同一个格点索引。一个体可能住在
+    /// 行星帧里（比星域深得多），所以这里沿父链向上找**最近的**星域帧——那才是它所在的
+    /// 那块空间。不在任何星域链上（或体不带帧）返回 `None`。
+    ///
+    /// 之所以不是「体自己的帧」：宿主按区块加载/卸载、按区块做 LOD 时，需要的是「这个
+    /// 体属于哪一块」，而它的坐标系可能远比区块深。两者混用会让「区块」这个概念失去
+    /// 意义。
+    ///
+    /// [ADR-0055]: ../../../docs/adr/0055-sector-lattice.md
+    pub fn enclosing_sector(
+        frames: &crate::frame_scope::FrameScope,
+        handle: RigidBodyHandle,
+    ) -> Option<(crate::sector::SectorIndex, u32)> {
+        let state = frames.state(handle)?;
+        let graph = frames.graph();
+        let mut cur = Some(state.frame);
+        // 深度有硬上限（MAX_FRAME_DEPTH），循环必然终止。
+        while let Some(id) = cur {
+            let f = graph.frame(id)?;
+            if let Some(s) = f.sector() {
+                return Some(s);
+            }
+            cur = f.parent();
+        }
+        None
+    }
+
+    /// 把当前帧作用域状态**导出成 v3 录制的两段槽**：
+    /// `(scopes, attaches)`（布局见 `crate::frame_replay` 与 ADR-0052）。
+    ///
+    /// 帧表按 id 升序；`scope[0] = id + 1`（`0` 保留给「无」），
+    /// `scope[1] = parent_id + 1`（`0` = 根）。attach 用 `f64::from_bits` 打
+    /// packed 句柄，后跟 `frame_id + 1` 与**帧内**坐标/速度。
+    ///
+    /// 这两个 `Vec` 直接喂 `debug_recording_push_frame_scope` /
+    /// `debug_recording_push_frame_attach`，回放侧用
+    /// [`crate::frame_replay::decode_recording`] 读回来——两端共用同一份布局。
+    pub fn encode_frame_recording(
+        &self,
+    ) -> (
+        Vec<[f64; crate::frame_replay::SCOPE_SLOTS]>,
+        Vec<[f64; crate::frame_replay::ATTACH_SLOTS]>,
+    ) {
+        use crate::frame_replay::{ATTACH_SLOTS, SCOPE_SLOTS};
+        let graph = self.frames.graph();
+        let mut scopes = Vec::new();
+        // 帧表按 id 升序（FrameId 就是下标，天然有序；这里显式排序以防将来变）。
+        let mut ids: Vec<FrameId> = (0..graph.len() as u32)
+            .map(FrameId::from_index)
+            .filter(|id| graph.frame(*id).is_some())
+            .collect();
+        ids.sort_by_key(|id| id.index());
+        for id in ids {
+            let Some(f) = graph.frame(id) else { continue };
+            // **父相对量**（`Frame` 自己的表示），不是 `origin_in_root`。
+            // 根相对量靠沿链乘/加重算，重算不是逐位可逆的（会掉 ulp）；父相对量
+            // 是直接拷贝，回放才能逐位一致（ADR-0053）。
+            let origin = f.origin();
+            let rotation = f.rotation();
+            let omega = f.angular_velocity();
+            let mut slot = [0.0f64; SCOPE_SLOTS];
+            slot[0] = id.index() as f64 + 1.0;
+            slot[1] = f.parent().map_or(0.0, |p| p.index() as f64 + 1.0);
+            slot[2] = origin.xyz().0;
+            slot[3] = origin.xyz().1;
+            slot[4] = origin.xyz().2;
+            slot[5] = rotation.x;
+            slot[6] = rotation.y;
+            slot[7] = rotation.z;
+            slot[8] = rotation.w;
+            slot[9] = omega.x;
+            slot[10] = omega.y;
+            slot[11] = omega.z;
+            // 星域区块元数据（v4，ADR-0055）：槽 12 是 `edge_exp + 1`，`0` = 不是
+            // 区块。索引是 i128，但精确半径 2^52 以内 f64 逐位精确，所以无损。
+            if let Some((index, edge_exp)) = f.sector() {
+                slot[12] = edge_exp as f64 + 1.0;
+                slot[13] = index.x as f64;
+                slot[14] = index.y as f64;
+                slot[15] = index.z as f64;
+            }
+            scopes.push(slot);
+        }
+
+        let mut attaches = Vec::new();
+        for h in self.frames.framed_handles() {
+            let Some(state) = self.frames.state(*h) else {
+                continue;
+            };
+            // 句柄走 C ABI 的 packed 编码（含 `+1` 偏移），与
+            // `frame_replay::decode_attach` 的解读一致。
+            let (idx, generation) = h.into_raw_parts();
+            let packed = (((idx as u64) << 32) | generation as u64).wrapping_add(1);
+            let (lx, ly, lz) = state.position.xyz();
+            let mut slot = [0.0f64; ATTACH_SLOTS];
+            slot[0] = f64::from_bits(packed);
+            slot[1] = state.frame.index() as f64 + 1.0;
+            slot[2] = lx;
+            slot[3] = ly;
+            slot[4] = lz;
+            slot[5] = state.velocity.x;
+            slot[6] = state.velocity.y;
+            slot[7] = state.velocity.z;
+            attaches.push(slot);
+        }
+        (scopes, attaches)
     }
 
     /// 帧作用域只在「位置/速度由显式积子直接推进」的三种模式下成立。
@@ -1909,6 +2225,9 @@ impl CosmosWorld {
             // 根帧探针（非带帧体）：不带帧，`frame_origin` 为零 → `lift` 恒等，
             // 与改动前逐位一致。带帧体走 `advance_framed_bodies` 的独立分支。
             frame_origin: Offset::ZERO,
+            frame_angular_velocity: Vector::ZERO,
+            // 根帧探针不需要预定位表：源本来就是根帧坐标，减法直接成立。
+            celestial_positions: None,
         };
 
         // 3.5 并行预计算每体的初始加速度 `a0 = total_acceleration(pos, vel, ...)`。
@@ -2121,6 +2440,9 @@ impl CosmosWorld {
         //    这一步必须在上面的整段之后：上面用的是根帧缓存视图，两批体互不重叠
         //    （`collect_dynamic_tasks` 已排除带帧体）。
         self.advance_framed_bodies(dt);
+        // 5. 转动帧的姿态前进（ADR-0051）：与刚体走同一条时间线，重演复现 dt
+        //    序列即可逐位对齐。静止帧无操作。
+        self.frames.graph_mut().advance_rotations(dt);
     }
 
     /// 推进所有带帧体一步（[ADR-0050](../../../docs/adr/0050-frame-scoped-bodies.md)）。
@@ -2161,27 +2483,37 @@ impl CosmosWorld {
             let Some(state) = self.frames.state(h) else {
                 continue;
             };
-            let Some(body) = self.bodies.get(h) else {
-                continue;
-            };
-            if !body.is_dynamic() {
+            if !self.bodies.get(h).is_some_and(|b| b.is_dynamic()) {
                 continue;
             }
-            // 本帧原点在根帧里的位置。力律把源从根帧降到本帧
-            // （`AccelContext::localize`）——方向不能反，抬探针到根帧会在
-            // 大尺度上把位移抹成 0（见 `AccelContext::frame_origin` 文档）。
-            let Ok(origin_pos) = self.frames.graph().origin_in_root(state.frame) else {
-                continue; // 帧被丢弃/非有限：跳过而不是用错坐标算
-            };
+            // 帧不存在/非有限时跳过，而不是用错坐标算。
+            if self.frames.graph().origin_in_root(state.frame).is_err() {
+                continue;
+            }
+            // 转动帧的角速度（ADR-0051）：伪力在积分器里叠加。
+            let omega = self
+                .frames
+                .graph()
+                .frame(state.frame)
+                .map(|f| f.angular_velocity())
+                .unwrap_or(Vector::ZERO);
+            let mass = self.bodies.get(h).map_or(0.0, |b| b.mass());
+            let perturbation = self.perturbation_for(h).copied();
+            // 到这里所有对 `self` 的只读借用都结束了，可以按探针帧重建视图。
+            //
+            // **一次把四张表都定位好**（天体源 / n-body 位置 / n-body SOA / 太阳），
+            // 于是 `frame_origin` 可以是零：源已经在本帧坐标里，再减一次就成了
+            // 双重定位（`1e26` 量级上直接错两个量级）。
+            self.prepare_frame_view(state.frame);
             let ctx = crate::integrator::AccelContext {
                 celestials: &self.celestials,
                 n_body_sources: &self.n_body_sources,
-                source_positions: &self.scratch_source_positions,
+                source_positions: &self.scratch_source_positions_local,
                 source_rotations: &self.scratch_source_rotations,
-                source_pos_gm: self.scratch_source_pos_gm.as_slice(),
+                source_pos_gm: self.scratch_source_pos_gm_local.as_slice(),
                 softening_sq: self.n_body_softening_sq,
                 central_body: self.central_body,
-                sun_position: self.sun_position,
+                sun_position: self.scratch_sun_local,
                 relativistic: self.relativistic_correction,
                 has_irregular_sources: self.has_irregular_sources,
                 nb_parallel: crate::integrator::nb_parallel_for_workload(
@@ -2189,10 +2521,11 @@ impl CosmosWorld {
                     self.n_body_sources.len(),
                 ),
                 ff_simd: crate::integrator::ff_simd_enabled(),
-                frame_origin: Offset::between(origin_pos, Position::ORIGIN),
+                // 源已在本帧坐标里（见上），这里必须是零。
+                frame_origin: Offset::ZERO,
+                frame_angular_velocity: omega,
+                celestial_positions: Some(&self.scratch_celestial_local),
             };
-            let mass = body.mass();
-            let perturbation = self.perturbation_for(h).copied();
             let a0 = crate::integrator::total_acceleration(
                 state.position,
                 state.velocity,
@@ -2233,7 +2566,11 @@ impl CosmosWorld {
             updates.push((h, state.frame, r1, v1));
         }
 
-        // 第二段：写回。帧内坐标是权威值；`translation` 是它的根帧投影。
+        // 第二段：写回。帧内坐标是权威值；`translation`/`linvel` 是它的根帧投影。
+        //
+        // 转动帧（ADR-0051）下速度必须换成根帧速度 `v_root = v_frame + ω×r_frame`：
+        // 否则 arena 回读与宿主查询会看到「帧内动、世界不动」，诊断全错。位姿只要
+        // 位置，所以 `translation` 不受这一项影响。
         for (h, _frame, r1, v1) in updates {
             self.frames.set_local_position(h, r1);
             self.frames.set_velocity(h, v1);
@@ -2243,9 +2580,10 @@ impl CosmosWorld {
             let Ok(root) = self.frames.root_position(h, state) else {
                 continue;
             };
+            let v_root = self.frames.root_velocity(state);
             if let Some(b) = self.bodies.get_mut(h) {
                 b.set_translation(root.to_vector(), false);
-                b.set_linvel(v1, false);
+                b.set_linvel(v_root, false);
             }
         }
     }
@@ -2750,6 +3088,10 @@ impl Clone for CosmosWorld {
             scratch_source_positions: Vec::new(),
             scratch_source_pos_gm: AlignedPosGm::new(),
             scratch_source_rotations: Vec::new(),
+            scratch_source_positions_local: Vec::new(),
+            scratch_source_pos_gm_local: AlignedPosGm::new(),
+            scratch_celestial_local: Vec::new(),
+            scratch_sun_local: Vector::ZERO,
             scratch_collider_updates: Vec::new(),
             kahan_src_buf: Vec::new(),
             advance_buf: Vec::new(),

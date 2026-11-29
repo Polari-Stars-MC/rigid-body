@@ -67,6 +67,8 @@ fn verlet_circle_orbit_closes_tight() {
         nb_parallel: false, // 串行主路径对照(路由等价由 nb_parallel_routing_bit_identical 单测覆盖)
         ff_simd: mps_cosmos::integrator::ff_simd_enabled(),
         frame_origin: Offset::ZERO,
+        frame_angular_velocity: Vector::ZERO,
+        celestial_positions: None,
     };
 
     let mut a = total_acceleration(
@@ -192,6 +194,8 @@ fn inner_m_loop_ordered_parallel_bit_identical() {
             nb_parallel: false, // 串行主路径对照(路由等价由 nb_parallel_routing_bit_identical 单测覆盖)
             ff_simd: mps_cosmos::integrator::ff_simd_enabled(),
             frame_origin: Offset::ZERO,
+            frame_angular_velocity: Vector::ZERO,
+            celestial_positions: None,
         };
         for &pos in &probe_positions {
             let serial = total_acceleration(
@@ -249,6 +253,8 @@ fn inner_m_loop_ordered_parallel_bit_identical() {
                 nb_parallel: false, // 串行主路径对照(路由等价由 nb_parallel_routing_bit_identical 单测覆盖)
                 ff_simd: mps_cosmos::integrator::ff_simd_enabled(),
                 frame_origin: Offset::ZERO,
+                frame_angular_velocity: Vector::ZERO,
+                celestial_positions: None,
             };
             // 卫星放在 near_src 近场阈值内（dist < 8e4），触发 points 求和分支。
             let probe_irr = near_pos + Vector::new(1.0e3, 0.0, 0.0);
@@ -340,6 +346,8 @@ fn far_field_simd_bit_identical_with_serial_scalar_loop() {
             nb_parallel: false, // 串行主路径对照(路由等价由 nb_parallel_routing_bit_identical 单测覆盖)
             ff_simd: mps_cosmos::integrator::ff_simd_enabled(),
             frame_origin: Offset::ZERO,
+            frame_angular_velocity: Vector::ZERO,
+            celestial_positions: None,
         };
         for &pos in &probe_positions {
             let serial = total_acceleration(
@@ -394,6 +402,8 @@ fn far_field_simd_bit_identical_with_serial_scalar_loop() {
                 nb_parallel: false, // 串行主路径对照(路由等价由 nb_parallel_routing_bit_identical 单测覆盖)
                 ff_simd: mps_cosmos::integrator::ff_simd_enabled(),
                 frame_origin: Offset::ZERO,
+                frame_angular_velocity: Vector::ZERO,
+                celestial_positions: None,
             };
             let probe_irr = near_pos + Vector::new(1.0e3, 0.0, 0.0);
             let serial = total_acceleration(
@@ -473,6 +483,8 @@ fn far_field_simd_env_gate_routes_bit_identical() {
         nb_parallel: false,
         ff_simd: false,
         frame_origin: Offset::ZERO,
+        frame_angular_velocity: Vector::ZERO,
+        celestial_positions: None,
     };
     let ctx_simd = AccelContext {
         celestials: &[],
@@ -488,6 +500,8 @@ fn far_field_simd_env_gate_routes_bit_identical() {
         nb_parallel: false,
         ff_simd: true,
         frame_origin: Offset::ZERO,
+        frame_angular_velocity: Vector::ZERO,
+        celestial_positions: None,
     };
     let probe = Vector::new(7.0e6, -2.0e6, 3.5e6);
 
@@ -556,6 +570,8 @@ fn far_field_simd_close_body_no_nan_bit_identical() {
         nb_parallel: false,
         ff_simd: true,
         frame_origin: Offset::ZERO,
+        frame_angular_velocity: Vector::ZERO,
+        celestial_positions: None,
     };
     let probe = Vector::new(10.0, 0.0, 0.0); // 与 idx1/idx2 重合、距 idx3 0.3
     let serial = total_acceleration(
@@ -634,6 +650,8 @@ fn bench_far_field_simd_speedup_ignore() {
             nb_parallel: false,
             ff_simd: ff,
             frame_origin: Offset::ZERO,
+            frame_angular_velocity: Vector::ZERO,
+            celestial_positions: None,
         };
         let ctx_simd = mk(true);
         let ctx_serial = mk(false);
@@ -747,6 +765,8 @@ fn nb_parallel_routing_bit_identical() {
         nb_parallel,
         ff_simd: mps_cosmos::integrator::ff_simd_enabled(),
         frame_origin: Offset::ZERO,
+        frame_angular_velocity: Vector::ZERO,
+        celestial_positions: None,
     };
     let ctx_serial = make_ctx(false);
     let ctx_parallel = make_ctx(true);

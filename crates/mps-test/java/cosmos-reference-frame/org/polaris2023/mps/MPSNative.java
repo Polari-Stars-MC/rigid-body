@@ -1,9 +1,12 @@
 package org.polaris2023.mps;
 
 import java.lang.foreign.Arena;
+import java.math.BigInteger;
 import java.lang.foreign.MemorySegment;
 
 import static java.lang.foreign.ValueLayout.JAVA_DOUBLE;
+import static java.lang.foreign.ValueLayout.JAVA_INT;
+import static java.lang.foreign.ValueLayout.JAVA_LONG;
 
 /**
  * JNI smoke fixture — 参考系图与帧作用域（ADR-0049 / ADR-0050）。
@@ -41,6 +44,14 @@ public final class MPSNative {
     /** 在 parent 下建子帧，原点相对父帧偏移 (dx,dy,dz) 米。 */
     public static native int cosmosFrameAddChild(long world, int parent,
             double dx, double dy, double dz);
+    /** 在 parent 下建**转动**帧（行星固连系）：角速度 (wx,wy,wz) rad/s。 */
+    public static native int cosmosFrameAddChildSpinning(long world, int parent,
+            double dx, double dy, double dz, double wx, double wy, double wz);
+    /** 设置帧角速度（0 = 停转）。返回 0 = 成功。 */
+    public static native int cosmosFrameSetAngularVelocity(long world, int frame,
+            double wx, double wy, double wz);
+    /** 读帧角速度（3×f64）。返回 1 = 写出，0 = 帧不存在。 */
+    public static native int cosmosFrameAngularVelocityOut(long world, int frame, long outXyz);
     /** 把刚体登记到 frame 下，帧内坐标由调用方给（多尺度场景的正确入口）。 */
     public static native int cosmosBodyAssignFrameLocal(long world, long body, int frame,
             double lx, double ly, double lz);
@@ -57,14 +68,90 @@ public final class MPSNative {
     /** 两体位移（在最近公共祖先里算）。返回 0 = 成功，其余为 COSMOS_FRAME_* 码。 */
     public static native int cosmosSeparationBetweenBodies(long world, long a, long b, long outXyz);
 
+    // ── 帧状态导出 / 回放（ADR-0052 / ADR-0053）────────────────────────
+    /** 一个 scope 条目占几槽（12）。 */
+    public static native int cosmosFrameScopeSlots();
+    /** 一个 attach 条目占几槽（8）。 */
+    public static native int cosmosFrameAttachSlots();
+    /** 导出帧状态成 v3 两段槽；out 传 0 查容量（高 16 位 scope、低 16 位 attach）。 */
+    public static native int cosmosWorldExportFrameSlots(long world,
+            long outScopes, int outScopeItems, long outAttaches, int outAttachItems);
+    /** 从两段槽恢复帧作用域（读档继续跑）。返回 0 = 成功。 */
+    public static native int cosmosWorldRestoreFrameSlots(long world,
+            long scopes, int scopeItems, long attaches, int attachItems);
+
+    // ── 标准层级（ADR-0054）──────────────────────────────────────────
+    /** 按层级建子帧（宇宙 0 → 星系 1 → 星域 2 → 标定点 3 → 恒星 4 → 行星 5 → 卫星 6）。 */
+    public static native int cosmosFrameAddChildLeveled(long world, int parent,
+            double dx, double dy, double dz, int level);
+    /** 多恒星标定点：原点 = 质量加权质心。members = [x,y,z,mass, ...]。 */
+    public static native int cosmosFrameSetBarycenter(long world, int frame,
+            long members, int memberCount);
+    /** 读帧声明的层级序号；未声明 -1、帧不存在 -2。 */
+    public static native int cosmosFrameLevel(long world, int frame);
+    /** 彗星捕获 / 逃逸：把带帧体跨帧重挂。返回 0 = 成功。 */
+    public static native int cosmosBodyReparentFrame(long world, long body, int newFrame);
+
+    // ── 星域 i128 均匀格点（ADR-0055）────────────────────────────────
+    // 索引是 i128，ABI/JNI 一律 **48 字节**（3 分量 × 16 字节大端补码）：
+    // Java 侧 `new BigInteger(byte[16])` 直接读，不需要自定义解码。
+    /** 按 i128 索引建星域帧；原点 = index × 2^edge_exp（由格点算）。 */
+    public static native int cosmosFrameAddSector(long world, int galaxy, int edgeExp,
+            byte[] indexBytes);
+    /** 读星域索引（写 48 字节）+ 边长指数。返回 1 = 是星域帧。 */
+    public static native int cosmosFrameSectorOut(long world, int frame,
+            byte[] outIndexBytes, long outEdgeExp);
+    /** 星系坐标 → 星域索引（写 48 字节）。返回 1 = 查到。 */
+    public static native int cosmosWorldSectorOf(long world, double x, double y, double z,
+            byte[] outIndexBytes);
+    /** 星域索引的精确半径 2^52（写 16 字节大端补码）。 */
+    public static native int cosmosSectorMaxIndexOut(byte[] outBytes);
+    /** 每个分量的字节数（16）与完整索引的字节数（48）。 */
+    public static native int cosmosSectorComponentBytes();
+    public static native int cosmosSectorIndexBytes();
+
+    // ── 录制 v4：区块元数据进录制（ADR-0055）─────────────────────────
+    /** 给已推入的 scope 补区块元数据；scopeId 与 pushFrameScope 完全相同。 */
+    public static native int debugRecordingPushFrameSector(long world, int scopeId, int edgeExp,
+            double x, double y, double z);
+
     // 状态码（与 cosmos.h 的 COSMOS_FRAME_* 逐值一致）。
     private static final int FRAME_OK = 0;
     private static final int FRAME_UNKNOWN_FRAME = 1001;
     private static final int FRAME_NON_FINITE = 1004;
     private static final int FRAME_DIFFERENT_ROOT = 1006;
+    private static final int FRAME_NESTED_ROTATION = 1008;
+    private static final int FRAME_LEVEL_OUT_OF_ORDER = 1009;
+    private static final int FRAME_SECTOR_OUT_OF_RANGE = 1010;
 
     private static void check(boolean condition, String message) {
         if (!condition) throw new AssertionError(message);
+    }
+
+    /**
+     * 把一个 {@link BigInteger} 写成**定长 16 字节大端二进制补码**。
+     *
+     * <p>为什么需要这一步：{@code BigInteger.toByteArray()} 返回的是**最小长度**
+     * 大端补码——可能是 17 字节（最高位为 1 时要补一个 0x00 符号字节），也可能是
+     * 1 字节。而 ABI 约定是固定的 16 字节，所以这里按符号做补位/截断。
+     *
+     * <p>反方向（读）不需要任何处理：{@code new BigInteger(byte[16])} 直接就是对
+     * 应的整数，因为 Rust 侧的 {@code i128::to_be_bytes()} 恰好就是大端补码。
+     */
+    private static byte[] toFixed16(BigInteger value) {
+        byte[] raw = value.toByteArray();
+        byte[] out = new byte[16];
+        java.util.Arrays.fill(out, (byte) (value.signum() < 0 ? 0xFF : 0x00));
+        int n = Math.min(raw.length, 16);
+        System.arraycopy(raw, raw.length - n, out, 16 - n, n);
+        return out;
+    }
+
+    /** 从 48 字节缓冲里读第 {@code component} 个分量（0=x, 1=y, 2=z）。 */
+    private static BigInteger from16(byte[] bytes, int component) {
+        byte[] slice = new byte[16];
+        System.arraycopy(bytes, component * 16, slice, 0, 16);
+        return new BigInteger(slice);
     }
 
     /** 读第 {@code index} 个 f64 槽（blob 按 8 字节一个 double 布局）。 */
@@ -171,7 +258,208 @@ public final class MPSNative {
                             == FRAME_NON_FINITE,
                     "infinite frame-local position must be rejected");
 
+            // ── 转动帧（ADR-0051）：科氏 + 离心 ─────────────────────────
+            // 行星固连系：绕 +z 以 1 rad/s 转。
+            int spin = cosmosFrameAddChildSpinning(world, root, 6.4e6, 0, 0, 0, 0, 1.0);
+            check(spin > 0, "spinning frame creation");
+            check(cosmosFrameAngularVelocityOut(world, spin, xyz.address()) == 1,
+                    "read spinning frame omega");
+            check(slot(xyz, 2) == 1.0, "omega_z = 1 rad/s");
+
+            long spun = cosmosWorldInsertBody(world,
+                    cosmosSatelliteBuilder(1000.0, 0, 0, 0, 0, 0, 0, 0.1));
+            check(cosmosBodyAssignFrameLocal(world, spun, spin, 1.0, 0, 0) == FRAME_OK,
+                    "assign into spinning frame");
+            // 静止在 +x、ω 沿 +z：离心力沿 +x 推出。
+            check(cosmosWorldStep(world, 0.01) > 0, "step spinning frame");
+            check(cosmosBodyFrameLocalOut(world, spun, xyz.address()) == 1, "read spun local");
+            check(slot(xyz, 0) > 1.0,
+                    "centrifugal force pushes +x, got x = " + slot(xyz, 0));
+
+            // 停转后离心力消失：位置不再加速外扩。
+            check(cosmosFrameSetAngularVelocity(world, spin, 0, 0, 0) == FRAME_OK, "stop spin");
+            check(cosmosFrameAngularVelocityOut(world, spin, xyz.address()) == 1, "read after stop");
+            check(slot(xyz, 2) == 0.0, "omega cleared");
+
+            // 嵌套转动必须被拒（祖先在转）。
+            int nested = cosmosFrameAddChild(world, spin, 1e5, 0, 0);
+            check(nested > 0, "nested frame creation");
+            long inner = cosmosWorldInsertBody(world,
+                    cosmosSatelliteBuilder(1000.0, 0, 0, 0, 0, 0, 0, 0.1));
+            // 先把 spin 转回去，让嵌套检查真的被触发。
+            check(cosmosFrameSetAngularVelocity(world, spin, 0, 0, 1.0) == FRAME_OK, "restore spin");
+            check(cosmosBodyAssignFrameLocal(world, inner, nested, 0, 0, 0)
+                            == FRAME_NESTED_ROTATION,
+                    "nested rotation must be rejected");
+
             System.out.println("JNI cosmos reference-frame smoke test passed");
+
+            // ── 标准层级 + 多星标定点 + 彗星捕获（ADR-0054）──────────────
+            // 用一棵独立的第二根树，避免与上面的测试互相污染。
+            int uni = cosmosFrameAddRoot(world);
+            check(cosmosFrameLevel(world, uni) == -1, "root created via plain add_root has no level");
+
+            // 层级链：星系 → 星域 → 标定点 → 恒星（level 1..4）。
+            int gal = cosmosFrameAddChildLeveled(world, uni, 1.0e26, 0, 0, 1);
+            check(gal > 0 && cosmosFrameLevel(world, gal) == 1, "galaxy level");
+            int sec = cosmosFrameAddChildLeveled(world, gal, 1.0e22, 0, 0, 2);
+            check(cosmosFrameLevel(world, sec) == 2, "sector level");
+            int bary = cosmosFrameAddChildLeveled(world, sec, 1.0e19, 0, 0, 3);
+            check(cosmosFrameLevel(world, bary) == 3, "barycenter level");
+
+            // 反序被拒：在标定点（3）下建星系（1）。
+            check(cosmosFrameAddChildLeveled(world, bary, 1.0, 0, 0, 1)
+                            == FRAME_LEVEL_OUT_OF_ORDER,
+                    "level must increase strictly");
+
+            // 多恒星标定点：等质量双星 → 质心在中点 1e11。
+            MemorySegment members = arena.allocate(8 * 8, 8);
+            members.set(JAVA_DOUBLE, 0, 0.0);
+            members.set(JAVA_DOUBLE, 8, 0.0);
+            members.set(JAVA_DOUBLE, 16, 0.0);
+            members.set(JAVA_DOUBLE, 24, 1.0e30);
+            members.set(JAVA_DOUBLE, 32, 2.0e11);
+            members.set(JAVA_DOUBLE, 40, 0.0);
+            members.set(JAVA_DOUBLE, 48, 0.0);
+            members.set(JAVA_DOUBLE, 56, 1.0e30);
+            check(cosmosFrameSetBarycenter(world, bary, members.address(), 2) == FRAME_OK,
+                    "barycenter from two equal masses");
+
+            int starA = cosmosFrameAddChildLeveled(world, bary, 0, 0, 0, 4);
+            int starB = cosmosFrameAddChildLeveled(world, bary, 2.0e11, 0, 0, 4);
+            check(starA > 0 && starB > 0, "two stars under the barycenter");
+
+            // 恒星-行星：把一颗彗星从恒星系「捕获」到行星系。
+            int planet = cosmosFrameAddChildLeveled(world, starA, 1.5e11, 0, 0, 5);
+            check(cosmosFrameLevel(world, planet) == 5, "planet level");
+
+            long comet = cosmosWorldInsertBody(world,
+                    cosmosSatelliteBuilder(1000.0, 0, 0, 0, 0, 0, 0, 0.1));
+            check(cosmosBodyAssignFrameLocal(world, comet, starA, 1.5e11 + 1.0e7, 0, 0) == FRAME_OK,
+                    "comet starts heliocentric");
+            check(cosmosBodyFrameId(world, comet) == starA, "comet in star frame");
+
+            check(cosmosBodyReparentFrame(world, comet, planet) == FRAME_OK, "capture the comet");
+            check(cosmosBodyFrameId(world, comet) == planet, "comet now planetocentric");
+            check(cosmosBodyFrameLocalOut(world, comet, xyz.address()) == 1, "read captured local");
+            check(slot(xyz, 0) == 1.0e7,
+                    "captured coordinate is planet-relative, got " + slot(xyz, 0));
+
+            // 逃逸回恒星系，坐标还原。
+            check(cosmosBodyReparentFrame(world, comet, starA) == FRAME_OK, "comet escapes");
+            check(cosmosBodyFrameLocalOut(world, comet, xyz.address()) == 1, "read escaped local");
+            check(slot(xyz, 0) == 1.5e11 + 1.0e7, "escape restores heliocentric coordinate");
+
+            // 跨根重挂必须拒绝（另一棵树没有公共坐标）。
+            int alien = cosmosFrameAddRoot(world);
+            check(cosmosBodyReparentFrame(world, comet, alien) == FRAME_DIFFERENT_ROOT,
+                    "cross-root reparent must be rejected");
+
+            // ── 星域 i128 均匀格点（ADR-0055）───────────────────────────
+            // 索引是 i128；跨语言走 16 字节大端补码 → Java 的 BigInteger。
+            check(cosmosSectorComponentBytes() == 16, "component is 16 bytes");
+            check(cosmosSectorIndexBytes() == 48, "index is 3 × 16 = 48 bytes");
+
+            // 边长 2^53 m ≈ 0.95 ly。负索引考验补码。
+            byte[] idxBytes = new byte[48];
+            System.arraycopy(toFixed16(BigInteger.valueOf(3)), 0, idxBytes, 0, 16);
+            System.arraycopy(toFixed16(BigInteger.valueOf(-2)), 0, idxBytes, 16, 16);
+            System.arraycopy(toFixed16(BigInteger.valueOf(7)), 0, idxBytes, 32, 16);
+            int sectorIdx = cosmosFrameAddSector(world, gal, 53, idxBytes);
+            check(sectorIdx > 0, "sector frame creation");
+            check(cosmosFrameLevel(world, sectorIdx) == 2, "sector level is 2");
+
+            byte[] idxOut = new byte[48];
+            MemorySegment edgeOut = arena.allocate(8, 8);
+            check(cosmosFrameSectorOut(world, sectorIdx, idxOut, edgeOut.address()) == 1,
+                    "read sector index");
+            check(from16(idxOut, 0).equals(BigInteger.valueOf(3)), "sector x index");
+            check(from16(idxOut, 1).equals(BigInteger.valueOf(-2)), "sector y index");
+            check(from16(idxOut, 2).equals(BigInteger.valueOf(7)), "sector z index");
+            check(edgeOut.get(JAVA_INT, 0) == 53, "sector edge exponent");
+
+            // 非星域帧返回 0。
+            check(cosmosFrameSectorOut(world, gal, idxOut, edgeOut.address()) == 0,
+                    "a galaxy frame is not a sector");
+
+            // 归属精确：星系原点在 0 号星域。
+            check(cosmosWorldSectorOf(world, 0.0, 0.0, 0.0, idxOut) == 1,
+                    "sector_of at the origin");
+            check(from16(idxOut, 0).signum() == 0 && from16(idxOut, 1).signum() == 0
+                            && from16(idxOut, 2).signum() == 0,
+                    "origin belongs to sector (0,0,0)");
+            // 负坐标走 floor：-1 米属于 -1 号星域。
+            check(cosmosWorldSectorOf(world, -1.0, -1.0, -1.0, idxOut) == 1,
+                    "sector_of in the negative octant");
+            check(from16(idxOut, 0).equals(BigInteger.valueOf(-1)),
+                    "floor semantics on the negative side");
+
+            // 精确半径 2^52 走 16 字节，Java 侧读成 BigInteger。
+            byte[] maxBytes = new byte[16];
+            check(cosmosSectorMaxIndexOut(maxBytes) == 1, "max index export");
+            check(new BigInteger(maxBytes).equals(BigInteger.ONE.shiftLeft(52)),
+                    "exact radius is 2^52, got " + new BigInteger(maxBytes));
+
+            // 越界索引被拒（原点不再精确）：2^52 + 1。
+            System.arraycopy(toFixed16(BigInteger.ONE.shiftLeft(52).add(BigInteger.ONE)),
+                    0, idxBytes, 0, 16);
+            System.arraycopy(toFixed16(BigInteger.ZERO), 0, idxBytes, 16, 16);
+            System.arraycopy(toFixed16(BigInteger.ZERO), 0, idxBytes, 32, 16);
+            check(cosmosFrameAddSector(world, gal, 53, idxBytes) == FRAME_SECTOR_OUT_OF_RANGE,
+                    "sector index past 2^52 must be rejected");
+
+            // ── 录制 v3 往返 + 读档续跑（ADR-0052 / ADR-0053）─────────────
+            // 放在最后：前面已经改过帧图，这里验证「导出 → 恢复 → 再导出」
+            // 逐字节相同，那是回放器最基本的性质（幂等且无损）。
+            check(cosmosFrameScopeSlots() == 16, "scope slot count (v4 adds chunk metadata)");
+            check(cosmosFrameAttachSlots() == 8, "attach slot count");
+
+            int packedSizes = cosmosWorldExportFrameSlots(world, 0, 0, 0, 0);
+            int scopeItems = (packedSizes >>> 16) & 0xFFFF;
+            int attachItems = packedSizes & 0xFFFF;
+            check(scopeItems > 0, "world has frames to export");
+            check(attachItems > 0, "world has framed bodies to export");
+
+            MemorySegment scopes = arena.allocate(8L * scopeItems * 16, 8);
+            MemorySegment attaches = arena.allocate(8L * attachItems * 8, 8);
+            check(cosmosWorldExportFrameSlots(world, scopes.address(), scopeItems,
+                    attaches.address(), attachItems) == FRAME_OK, "export frame slots");
+
+            // 恢复到自己身上（幂等）：状态不该变，再导出必须逐字节相同。
+            check(cosmosWorldRestoreFrameSlots(world, scopes.address(), scopeItems,
+                    attaches.address(), attachItems) == FRAME_OK, "restore frame slots");
+
+            MemorySegment scopes2 = arena.allocate(8L * scopeItems * 16, 8);
+            MemorySegment attaches2 = arena.allocate(8L * attachItems * 8, 8);
+            check(cosmosWorldExportFrameSlots(world, scopes2.address(), scopeItems,
+                    attaches2.address(), attachItems) == FRAME_OK, "re-export frame slots");
+            // 逐字节比较用 `MemorySegment.mismatch`（返回 -1 = 完全相同）。
+            // 注意 `MemorySegment.equals` 是**引用**相等，不是内容比较——用它做这类
+            // 断言永远为 false，是个假失败陷阱。
+            long scopeBytes = 8L * scopeItems * 16;
+            long attachBytes = 8L * attachItems * 8;
+            check(MemorySegment.mismatch(scopes, 0, scopeBytes, scopes2, 0, scopeBytes) == -1,
+                    "scope slots must round-trip byte-identically");
+            check(MemorySegment.mismatch(attaches, 0, attachBytes, attaches2, 0, attachBytes) == -1,
+                    "attach slots must round-trip byte-identically");
+
+            // v4（ADR-0055）：区块元数据在 scope 槽 12..16 里，必须一起往返。
+            // 找到一个带区块标记的 scope，记下它的索引；恢复后用该帧 id 直接查。
+            boolean sawChunkInSlots = false;
+            for (int s = 0; s < scopeItems; s++) {
+                long base = (long) s * 16;
+                if (slot(scopes, base + 12) != 0.0) {
+                    sawChunkInSlots = true;
+                    // 本 fixture 只建过一个区块 (3, -2, 7)，边长指数 53 → 槽 12 是 54。
+                    // -2 是负数：补码语义在「i128 → f64 → i128」这条路上也必须成立。
+                    check(slot(scopes, base + 12) == 54.0, "edge_exp 53 encodes as 54");
+                    check(slot(scopes, base + 13) == 3.0, "chunk x survives as i128→f64");
+                    check(slot(scopes, base + 14) == -2.0, "chunk y is negative");
+                    check(slot(scopes, base + 15) == 7.0, "chunk z");
+                    break;
+                }
+            }
+            check(sawChunkInSlots, "the sector frame must carry chunk metadata in its scope slots");
         } finally {
             cosmosWorldDestroy(world);
         }

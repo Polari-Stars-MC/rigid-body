@@ -97,6 +97,25 @@ pub struct AccelContext<'a> {
     ///
     /// [ADR-0050]: ../../../docs/adr/0050-frame-scoped-bodies.md
     pub frame_origin: Offset,
+    /// 探针所在帧的角速度（帧内度量，rad/s）。零 = 不转动。
+    ///
+    /// 非零时 [`Self::rotational_inertial`] 给出科氏 + 离心两项——它们是**伪力**，
+    /// 在力律的加速度评估**之后**叠加，不混进 `celestial_*` / `n_body_*` 的序列。
+    /// 混进去会让 ADR-0048 的分层失效（离心项依赖绝对 `r`，而力律只接收位移）。
+    ///
+    /// 见 [ADR-0051](../../../docs/adr/0051-rotating-frame-dynamics.md)。
+    pub frame_angular_velocity: Vector,
+    /// 天体源的**已定位坐标表**（与 `celestials` 同序，单位矢量，探针坐标系）。
+    ///
+    /// `Some` 时 [`celestial_segment`] 用它代替 `src.position` 做减法——这就是
+    /// [ADR-0054] 的 NCA 口径：世界侧用最近公共祖先把源降到探针的帧，力律只做
+    /// 一次减法。`None` 时退回根帧口径（`frame_origin` 路径），与改动前逐位一致。
+    ///
+    /// 为什么必须走 NCA：`1e26` 处 ulp 是 `1.6e10 m`，而星-行星距离 `1.5e11 m`
+    /// 在那个量级上只剩一位数字。绕根定位会把引力方向算歪。
+    ///
+    /// [ADR-0054]: ../../../docs/adr/0054-cosmos-frame-hierarchy.md
+    pub celestial_positions: Option<&'a [Vector]>,
 }
 
 impl AccelContext<'_> {
@@ -116,6 +135,18 @@ impl AccelContext<'_> {
     #[inline]
     pub fn localize_vector(&self, root_point: Vector) -> Vector {
         self.localize(Position::from_vector(root_point)).to_vector()
+    }
+
+    /// 转动帧的伪力（科氏 + 离心）。静止帧返回 `Vector::ZERO`。
+    ///
+    /// 由调用方在 [`total_acceleration`] 的结果上**叠加**——不进力律序列。
+    #[inline]
+    pub fn rotational_inertial(&self, r_frame: Vector, v_frame: Vector) -> Vector {
+        crate::frame_scope::rotational_inertial_acceleration(
+            self.frame_angular_velocity,
+            r_frame,
+            v_frame,
+        )
     }
 }
 
@@ -336,14 +367,17 @@ fn celestial_segment(probe: Position, velocity: Vector, ctx: &AccelContext<'_>) 
         // 无天体源：跳过整个循环，含相对论修正也无处叠加。
     } else {
         let has_relativistic = !matches!(relativistic, crate::world::RelativisticCorrection::None);
-        for src in celestials {
+        for (i, src) in celestials.iter().enumerate() {
             // 相对位移在这里显式形成：力律只接收 `Offset`（ADR-0048 P0），
             // 浮动原点重定心的不变性因此不依赖力律函数体里的隐式减法。
             //
-            // 帧作用域（ADR-0050）：源的坐标是根帧的，探针可能在自己的帧里——
-            // 用 `offset_to_localized` 把源降到探针的坐标系（全程小量）。
-            // `frame_origin` 为零时它与 `src.offset_to(probe)` 逐位一致。
-            acc += celestial_acceleration(src.offset_to_localized(probe, ctx.frame_origin), src);
+            // 帧作用域（ADR-0050/0054）：优先用**已定位**的源坐标（世界侧用最近
+            // 公共祖先降到探针的帧，全程小量）；没有该表时退回根帧口径。
+            let d = match ctx.celestial_positions.and_then(|t| t.get(i)) {
+                Some(local) => src.offset_to_prelocalized(probe, *local),
+                None => src.offset_to_localized(probe, ctx.frame_origin),
+            };
+            acc += celestial_acceleration(d, src);
             if has_relativistic
                 && let Some(central) = central_body
                 && std::ptr::eq(src.body as *const _, central as *const _)
@@ -818,12 +852,21 @@ pub fn verlet_advance(
     perturbation: Option<&crate::world::PerturbationConfig>,
     dt: f64,
 ) -> (Position, Vector) {
+    // 伪力（科氏 + 离心）用**步首**的帧内位置/速度评估，整步视为常量——与
+    // 「阻力用 v0 冻结评估」同阶精度（都是把一步内缓变项当常数），且保持确定性。
+    //
+    // 静止帧必须**整段短路**（`inertial` 为零就直接用原 `a0`）：`x + 0.0` 会把
+    // `-0.0` 归一成 `+0.0`，加一次就破位一致——与 `frame_origin` 的零短同一理由。
+    let inertial = ctx.rotational_inertial(r0.to_vector(), v0);
+    let spinning = inertial != Vector::ZERO;
+    let a0 = if spinning { a0 + inertial } else { a0 };
     // half kick
     let v_half = v0 + a0 * (0.5 * dt);
     // full drift（积分增量本来就是位移，走 `Offset::from_vector`）
     let r1 = r0 + Offset::from_vector(v_half * dt);
     // new acceleration at r1（速度用 v_half 近似新位置处的速度）
     let a1 = accel_routable(r1, v_half, mass, handle, ctx, perturbation);
+    let a1 = if spinning { a1 + inertial } else { a1 };
     // half kick
     let v1 = v_half + a1 * (0.5 * dt);
     (r1, v1)

@@ -56,5 +56,10 @@
 | [0048](0048-relative-quantities-in-force-laws.md) | 相对量才是物理量（P0）：`Position`/`Offset` 分型，力律只接收位移，静态守门扫描 `gravity.rs`；零 ABI、零数值变化 | 接受 |
 | [0049](0049-reference-frame-graph.md) | 参考系图（P1）：`FrameGraph` 树 + 最近公共祖先换算（误差 2 m vs 绕根 2.2e10 m），深度 ≤ 3，祖先关系才允许直接相互作用；纯数学，不进 `CosmosWorld`/ABI | 接受 |
 | [0050](0050-frame-scoped-bodies.md) | 帧作用域（P2）：帧内坐标是权威值、`translation` 只是根帧缓存视图；力律**降源不抬探针**（抬探针在 1e26 处把 7e6 抹成 0）；旋转帧/`RapierForce`/`*Kahan` 显式拒绝；跨帧不做接触；9 个新 C ABI + 1 个 JNI fixture | 接受 |
+| [0051](0051-rotating-frame-dynamics.md) | 转动帧动力学：科氏 `−2ω×v` + 离心 `−ω×(ω×r)` 用帧内量算、在力律之后叠加；静止帧整段短路保逐位一致；嵌套转动显式拒绝（共轴近似会静默错）；帧姿态随 `step` 前进 | 接受 |
+| [0052](0052-recording-v3-frame-scope.md) | 录制 v3：`MPSDR03` 帧尾加 frame-scope 段 + 带帧体绑定段，录**权威状态**而非缓存视图；scope 段存**父相对量**（根相对量重算不逐位可逆）；`mps-core` 只提供通用容器不依赖 cosmos；不用帧作用域的世界格式一位不变 | 接受 |
+| [0053](0053-frame-replay-driver.md) | 回放器：把 v3 段读回并重建帧图 + 帧内权威坐标，恢复语义是「**设状态**」不是「建帧」（漏设会让转动帧停在旧姿态静默分叉）；600 步 checkpoint/resume 逐位一致 + 转动帧同样逐位一致 | 接受 |
+| [0054](0054-cosmos-frame-hierarchy.md) | cosmos 标准层级：宇宙→星系→星域→多星标定点→恒星→行星→卫星，层级严格单调（反序建图即拒）、深度预算 3→6、多恒星用质量加权质心做标定点、**力评估改走 NCA**（绕根在 5 级链上把 `7e6` 间距整个塌成 0）、天体源与 n-body 源都自带帧、彗星捕获 = 跨帧重挂（位置走 NCA、速度换基） | 接受 |
+| [0055](0055-sector-lattice.md) | 星域是 **i128 均匀区块格点**而非浮点偏移：边长 `2^edge_exp`（默认 `2^53 m ≈ 0.95 ly`）、归属/原点/相邻换算三条**精确**（`to_bits` 级）、类型范围（i128）与精确半径（`2^52`）是两回事、跨语言走 **16 字节大端补码**（Java 直接 `new BigInteger`）、**按区块记录**（arena body 槽 96→160，v2） | 接受 |
 
 仓库根的 [DESIGN.md](../../DESIGN.md) 和 [OPTIMIZATION.md](../../OPTIMIZATION.md) 是被源码注释引用的章节索引，不是 ADR 的前身。它们的 `§` 编号继续留在原地。

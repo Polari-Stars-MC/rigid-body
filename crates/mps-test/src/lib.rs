@@ -30,6 +30,7 @@ pub mod cosmos {
     pub mod error;
     pub mod ffi;
     pub mod flight;
+    pub mod frame_replay;
     pub mod frame_scope;
     pub mod frames;
     pub mod gravity;
@@ -41,6 +42,7 @@ pub mod cosmos {
     pub mod orbit_diagnostics;
     pub mod perturbation;
     pub mod radio;
+    pub mod sector;
     pub mod world;
 }
 

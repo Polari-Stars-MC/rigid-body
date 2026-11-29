@@ -14,17 +14,20 @@
 
 use mps_cosmos::arena::{
     ARENA_MAGIC, ARENA_VERSION, BODY_SLOT_STRIDE, CMD_SLOT_STRIDE, HEADER_SIZE, MAX_ARENA_BODIES,
-    MAX_ARENA_COMMANDS, MAX_ARENA_TOTAL_BYTES, OFF_BODY_COUNT, OFF_BODY_SLOT_BASE, OFF_CMD_RING,
-    OFF_CMD_WRITE,
+    MAX_ARENA_COMMANDS, MAX_ARENA_TOTAL_BYTES, OFF_BODY_COUNT, OFF_BODY_SECTOR_EDGE_EXP,
+    OFF_BODY_SECTOR_INDEX, OFF_BODY_SLOT_BASE, OFF_CMD_RING, OFF_CMD_WRITE,
 };
+use mps_cosmos::sector::{SECTOR_INDEX_BYTES, SectorIndex};
 
 #[test]
 #[allow(clippy::assertions_on_constants)]
 fn arena_layout_constants_are_self_consistent() {
     // 128B header 之后紧跟 body 槽；body 槽步长必须容纳槽内容：
     // gen(u64=8) + pos(3×f64=24) + vel(3×f64=24) + angvel(3×f64=24)
-    // + body_type(u32) + sleeping(u32) + user_data(u64) = 8+24+24+24+4+4+8 = 96。
-    assert_eq!(BODY_SLOT_STRIDE, 96, "body slot stride");
+    // + body_type(u32) + sleeping(u32) + user_data(u64) = 8+24+24+24+4+4+8 = 96；
+    // v2（ADR-0055）再加 48 字节星域索引（3 × i128 大端补码）+ edge_exp(u32)
+    // + 对齐填充 → 160。
+    assert_eq!(BODY_SLOT_STRIDE, 160, "body slot stride");
     // 命令槽 = 5 × u64（cmd_type, body_index, a0, a1, a2）= 40。
     assert_eq!(CMD_SLOT_STRIDE, 40, "cmd slot stride");
 
@@ -39,7 +42,12 @@ fn arena_layout_constants_are_self_consistent() {
 
     // magic / version 非零且为稳定标识。
     assert_ne!(ARENA_MAGIC, 0);
-    assert_eq!(ARENA_VERSION, 1);
+    // v2：body 槽加了星域区块索引（48B + edge_exp），布局变了就升版本。
+    assert_eq!(ARENA_VERSION, 2);
+    // 星域区块字段必须落在槽内，且不与他人重叠。
+    assert!(OFF_BODY_SECTOR_INDEX + SECTOR_INDEX_BYTES <= OFF_BODY_SECTOR_EDGE_EXP);
+    assert!(OFF_BODY_SECTOR_EDGE_EXP + 4 <= BODY_SLOT_STRIDE as usize);
+    assert_eq!(SECTOR_INDEX_BYTES, 48, "3 × 16 字节大端补码");
 }
 
 #[test]
@@ -111,6 +119,75 @@ fn flush_all_bodies_parallel_matches_body_state() {
             let raw = handle_map.add(i * 8).cast::<u64>().read_unaligned();
             assert_eq!(raw, h.into_raw_parts().0 as u64, "handle map slot {i}");
         }
+    }
+}
+
+/// **星域区块**按体记录在 arena 槽里（[ADR-0055]）：48 字节大端补码 + `edge_exp`。
+///
+/// 这条钉的是「按区块记录」的落地：宿主映射 `ByteBuffer` 后用
+/// `new BigInteger(byte[16])` 直接读出区块索引，不需要任何自定义解码。
+///
+/// [ADR-0055]: ../../../../docs/adr/0055-sector-lattice.md
+#[test]
+fn arena_body_slot_records_the_sector_chunk() {
+    use mps_cosmos::arena::{SECTOR_EDGE_EXP_NONE, SharedArena};
+    use rapier3d::prelude::{RigidBodyBuilder, RigidBodySet, Vector};
+
+    let arena = SharedArena::new(4, 4).expect("arena alloc");
+    let mut bodies = RigidBodySet::new();
+    let h0 = bodies.insert(
+        RigidBodyBuilder::dynamic()
+            .translation(Vector::ZERO)
+            .build(),
+    );
+    let _h1 = bodies.insert(
+        RigidBodyBuilder::dynamic()
+            .translation(Vector::ZERO)
+            .build(),
+    );
+
+    // h0 在区块内（负索引，考验补码），h1 不在任何区块。
+    let chunk = SectorIndex::new(-3, 7, -1);
+    let edge_exp = 53u32;
+    arena.flush_all_bodies_with_sectors(&bodies, &|handle| {
+        if handle == h0 {
+            Some((chunk, edge_exp))
+        } else {
+            None
+        }
+    });
+
+    let base = arena.address() as *const u8;
+    unsafe {
+        let slot0 = base.add(HEADER_SIZE);
+        let mut bytes = [0u8; SECTOR_INDEX_BYTES];
+        for (i, b) in bytes.iter_mut().enumerate() {
+            *b = slot0.add(OFF_BODY_SECTOR_INDEX + i).read_unaligned();
+        }
+        assert_eq!(
+            SectorIndex::from_bytes(&bytes),
+            chunk,
+            "the arena slot must carry the chunk index byte-exactly"
+        );
+        let e = slot0
+            .add(OFF_BODY_SECTOR_EDGE_EXP)
+            .cast::<u32>()
+            .read_unaligned();
+        assert_eq!(e, edge_exp, "edge exponent travels with the index");
+
+        // 负索引必须是补码（首字节 0xFF），而不是「取绝对值 + 符号位」。
+        assert_eq!(bytes[0], 0xFF, "big-endian two's complement for -3");
+
+        // 不在区块内 → 哨兵。
+        let slot1 = base.add(HEADER_SIZE + BODY_SLOT_STRIDE as usize);
+        let e1 = slot1
+            .add(OFF_BODY_SECTOR_EDGE_EXP)
+            .cast::<u32>()
+            .read_unaligned();
+        assert_eq!(
+            e1, SECTOR_EDGE_EXP_NONE,
+            "a body outside any chunk gets the sentinel"
+        );
     }
 }
 

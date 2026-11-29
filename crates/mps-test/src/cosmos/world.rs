@@ -509,6 +509,8 @@ fn default_softening_bounds_close_encounter() {
         nb_parallel: false, // 串行主路径对照(路由等价由 nb_parallel_routing_bit_identical 覆盖)
         ff_simd: mps_cosmos::integrator::ff_simd_enabled(),
         frame_origin: Offset::ZERO,
+        frame_angular_velocity: Vector::ZERO,
+        celestial_positions: None,
     };
     let acc = total_acceleration(
         Position::new(1.0, 0.0, 0.0),
@@ -1077,6 +1079,8 @@ fn n_body_optimized_matches_serial_reference_bit_identical() {
         nb_parallel: false, // 串行主路径对照(路由等价由 nb_parallel_routing_bit_identical 覆盖)
         ff_simd: mps_cosmos::integrator::ff_simd_enabled(),
         frame_origin: Offset::ZERO,
+        frame_angular_velocity: Vector::ZERO,
+        celestial_positions: None,
     };
 
     // 独立串行 reference：每体 velocity-Verlet（与生产 `verlet_step` 同公式）。
@@ -1179,6 +1183,8 @@ fn highorder_bit_identical_helper(mode: OrbitIntegration) {
         nb_parallel: false, // 串行主路径对照(路由等价由 nb_parallel_routing_bit_identical 覆盖)
         ff_simd: mps_cosmos::integrator::ff_simd_enabled(),
         frame_origin: Offset::ZERO,
+        frame_angular_velocity: Vector::ZERO,
+        celestial_positions: None,
     };
 
     // 串行 reference：每个体用对应纯函数推进。
@@ -1356,6 +1362,8 @@ fn irregular_source_flag_shortcut_matches_full_near_field() {
         nb_parallel: false, // 串行主路径对照(路由等价由 nb_parallel_routing_bit_identical 覆盖)
         ff_simd: mps_cosmos::integrator::ff_simd_enabled(),
         frame_origin: Offset::ZERO,
+        frame_angular_velocity: Vector::ZERO,
+        celestial_positions: None,
     };
     let mut reference = Vec::new();
     for &(h, r0, v0, mass) in &init {
@@ -1458,6 +1466,8 @@ fn parallel_writeback_matches_serial_reference_bit_identical() {
         nb_parallel: false, // 串行主路径对照(路由等价由 nb_parallel_routing_bit_identical 覆盖)
         ff_simd: mps_cosmos::integrator::ff_simd_enabled(),
         frame_origin: Offset::ZERO,
+        frame_angular_velocity: Vector::ZERO,
+        celestial_positions: None,
     };
     let mut reference = Vec::new();
     for &(h, r0, v0, mass) in &init {
@@ -1808,6 +1818,8 @@ fn rapier_force_parallel_inject_matches_analytic_reference() {
         nb_parallel: false,
         ff_simd: mps_cosmos::integrator::ff_simd_enabled(),
         frame_origin: Offset::ZERO,
+        frame_angular_velocity: Vector::ZERO,
+        celestial_positions: None,
     };
 
     let dt = 1.0;

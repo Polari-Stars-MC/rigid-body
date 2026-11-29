@@ -669,16 +669,20 @@ fn frame_ids_are_one_based_and_zero_is_the_failure_sentinel() {
     assert_eq!(child, 2);
     assert_eq!(cosmos_world_frame_count(&world), 2);
 
-    // 父子关系：在子帧下再建一个，深度 2。
+    // 父子关系：在子帧下再建，逐级加深。
     let grand = cosmos_frame_add_child(&mut world, child, 1e9, 0.0, 0.0);
     assert_eq!(grand, 3);
-    // 第 4 层（深度 3）仍可；第 5 层超限 → 返回 DEPTH_EXCEEDED。
-    let great = cosmos_frame_add_child(&mut world, grand, 1e6, 0.0, 0.0);
-    assert_eq!(great, 4);
+    // 深度预算 6（ADR-0054 的完整链：宇宙→星系→星域→标定点→恒星→行星→卫星）。
+    // `grand` 已经是深度 2，再建 4 级到深度 6（id 4..=7），往下一级才超限。
+    let mut deepest = grand;
+    for expect in 4u32..=7 {
+        deepest = cosmos_frame_add_child(&mut world, deepest, 1e6, 0.0, 0.0);
+        assert_eq!(deepest, expect, "深度 {expect} 必须仍可建");
+    }
     assert_eq!(
-        cosmos_frame_add_child(&mut world, great, 1.0, 0.0, 0.0),
+        cosmos_frame_add_child(&mut world, deepest, 1.0, 0.0, 0.0),
         mps_cosmos::ffi::COSMOS_FRAME_DEPTH_EXCEEDED,
-        "超过 MAX_FRAME_DEPTH 必须返回深度错误码"
+        "超过 MAX_FRAME_DEPTH（6）必须返回深度错误码"
     );
 }
 

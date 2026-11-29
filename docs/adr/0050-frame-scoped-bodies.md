@@ -49,6 +49,15 @@
 
 ### 3. 只有无旋转帧能承载动力学
 
+> **2026-11-29 更新：本条已被 [ADR-0051](0051-rotating-frame-dynamics.md) 取代。**
+> 旋转帧现在**可以**承载动力学：科氏力 `−2ω×v` 与离心力 `−ω×(ω×r)` 已经实现
+> （`frame_scope::rotational_inertial_acceleration`），在力律的加速度评估之后叠加。
+> `assign` 不再因「帧带姿态」而拒绝；改为拒绝**嵌套转动**（祖先也在转），因为那
+> 需要逐跳坐标变换。`COSMOS_FRAME_ROTATING`（`1002`）保留但语义收窄，新码是
+> `COSMOS_FRAME_NESTED_ROTATION`（`1008`）。
+>
+> 下面这段保留为历史记录——它准确描述了 ADR-0050 落地时的取舍。
+
 旋转帧里的动力学需要科氏力 `-2ω × v` 与离心力 `-ω × (ω × r)`。本阶段都没实现，
 所以「把体放进旋转帧」= 静默少算两个惯性力。`assign` 直接拒绝
 （`COSMOS_FRAME_ROTATING`）。
@@ -113,7 +122,8 @@ recenter(offset) = 全体 translation += offset  ∧  所有帧的 origin += off
   `cosmos_body_assign_frame_local`。这个分叉写进了两个入口的文档——不写清就会
   出现「划了帧但坐标是 0」的静默错误。
 - 已知未覆盖：
-  - 旋转帧动力学（科氏/离心）——需要另开 ADR，且会改变 `assign` 的拒绝条件；
+  - ~~旋转帧动力学（科氏/离心）~~ —— **已由 [ADR-0051](0051-rotating-frame-dynamics.md)
+    实现**（一级转动；嵌套转动仍拒绝）；
   - `*Kahan` 模式下的帧内累加态——需要给累加态加帧 ID，与
     `kahan_state` 的槽号索引方案冲突；
   - collider 的帧分组只有钩子没有消费者（cosmos 不建 collider）；

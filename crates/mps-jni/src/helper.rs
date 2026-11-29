@@ -125,6 +125,32 @@ pub fn jbytearray_to_array_exact(
     Some(values)
 }
 
+/// 把 `bytes` 写进调用方提供的 Java `byte[]`（`jbytearray_to_array` 的反向）。
+///
+/// 用于「**输出参数**是 byte[]」的入口（例如星域索引的 48 字节大端补码，
+/// 见 ADR-0055）。返回 `false` = 数组为 null 或长度不足，**不写任何字节**
+/// （部分写会让调用方拿到一半新一半旧的数据，比不写更糟）。
+pub fn jbytearray_set(env: &JNIEnv, data: jbyteArray, bytes: &[u8]) -> bool {
+    if data.is_null() {
+        return false;
+    }
+    // SAFETY: 同上——只为 `data` 提供本地引用包装，局部 ref 由 Java frame 管理。
+    let data = unsafe { JByteArray::from_raw(data) };
+    let data = ManuallyDrop::new(data);
+
+    let Ok(len) = env.get_array_length(&*data) else {
+        return false;
+    };
+    if (len as usize) < bytes.len() {
+        return false;
+    }
+    // JNI 的 byte 是有符号 i8；`u8` 与 `i8` 单字节、同布局，按位 reinterpret 即可
+    // （不涉及数值转换，补码字节原样过去）。
+    let signed: &[i8] =
+        unsafe { std::slice::from_raw_parts(bytes.as_ptr() as *const i8, bytes.len()) };
+    env.set_byte_array_region(&*data, 0, signed).is_ok()
+}
+
 /// Reject a copy that is shorter than the size the callee will traverse.
 ///
 /// Rounded up to whole pages in the message so a 128³ voxel volume reports

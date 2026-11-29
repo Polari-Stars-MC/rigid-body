@@ -4521,6 +4521,168 @@ uint32_t debug_recording_frame(struct WorldHandle *world,
 uint32_t debug_recording_enable_events(struct WorldHandle *world, struct Bool enable);
 
 /**
+ * 追加一个 frame-scope 条目到**下一帧**的捕获。
+ *
+ * 布局（每项 16 个 f64 槽，前 12 槽由本入口填，后 4 槽留给
+ * [`debug_recording_push_frame_sector`]）：
+ *
+ * ```text
+ *  0      scope_id + 1
+ *  1      parent_id + 1（0 = 根）
+ *  2..5   origin_xyz（父相对）
+ *  5..9   quat_ijKw（父相对）
+ *  9..12  omega_xyz
+ * 12      sector_edge_exp + 1（0 = 不是星域区块）
+ * 13..16 sector_x/y/z（i128 格点，f64 无损）
+ * ```
+ *
+ * `parent_id` 是给回放器重建**拓扑**用的：只靠 `origin_in_root` 可以还原动力学，
+ * 但还原不了父子关系，那样 `can_interact` / 嵌套转动检查就与原始世界不一致了。
+ *
+ * 典型用法（每步、capture 之前）：
+ *
+ * ```text
+ * debug_recording_clear_frame_scopes(world);
+ * for each frame: debug_recording_push_frame_scope(world, id, parent, ox,oy,oz, qi,qj,qk,qw, wx,wy,wz);
+ * for each sector frame: debug_recording_push_frame_sector(world, id, edge_exp, x, y, z);
+ * for each framed body: debug_recording_push_frame_attach(world, handle, frame, lx,ly,lz, vx,vy,vz);
+ * debug_recording_capture(world);
+ * ```
+ *
+ * 没有区块元数据的帧打 `MPSDR03`；有的话打 `MPSDR04`（v3 解码器按 12 槽步进，
+ * 会把区块槽误读成下一个 scope 的 id，所以必须靠版本号让它停手）。
+ * 不碰帧作用域的世界仍然是 v1/v2——**格式一位不变**。
+ *
+ * # Safety
+ * `world` must be a valid world pointer (or null).
+ */
+uint32_t debug_recording_push_frame_scope(struct WorldHandle *world,
+                                          uint32_t scope_id,
+                                          uint32_t parent_id,
+                                          double origin_x,
+                                          double origin_y,
+                                          double origin_z,
+                                          double quat_i,
+                                          double quat_j,
+                                          double quat_k,
+                                          double quat_w,
+                                          double omega_x,
+                                          double omega_y,
+                                          double omega_z);
+
+/**
+ * 清空本帧待写入的 frame-scope 条目（每步第一步调用）。
+ *
+ * 不清的话条目会跨步累积——帧状态每步都变，累积等于把历史串成一帧。
+ *
+ * # Safety
+ * `world` must be a valid world pointer (or null).
+ */
+uint32_t debug_recording_clear_frame_scopes(struct WorldHandle *world);
+
+/**
+ * 追加一个**带帧体绑定**到下一帧的捕获（v3）。
+ *
+ * 布局（每项 8 个 f64 槽）：`handle`（packed u64 走 `f64::from_bits`）+
+ * `frame_id+1` + 帧内坐标(3) + 帧内速度(3)。
+ *
+ * 这是 v3 里**最容易被略过、又最不能略过**的一段：13 lane 里的 `pos` 是根帧
+ * 缓存视图，`1e26 m` 处连 `7e6` 的偏移都存不下（ulp `2.2e10 m`）。回放器只有
+ * 拿到帧内坐标才能无损重建。
+ *
+ * # Safety
+ * `world` must be a valid world pointer (or null).
+ */
+uint32_t debug_recording_push_frame_attach(struct WorldHandle *world,
+                                           uint64_t handle,
+                                           uint32_t frame_id,
+                                           double local_x,
+                                           double local_y,
+                                           double local_z,
+                                           double vel_x,
+                                           double vel_y,
+                                           double vel_z);
+
+/**
+ * 本帧待写入的带帧体绑定数（诊断用）。
+ *
+ * # Safety
+ * `world` must be a valid world pointer (or null).
+ */
+uint32_t debug_recording_frame_attach_count(struct WorldHandle *world);
+
+/**
+ * 本帧待写入的 frame-scope 条目数（诊断用：确认宿主确实喂了）。
+ *
+ * # Safety
+ * `world` must be a valid world pointer (or null).
+ */
+uint32_t debug_recording_frame_scope_count(struct WorldHandle *world);
+
+/**
+ * 给**已推入**的某个 frame-scope 补上**星域区块**元数据（v4，[ADR-0055]）。
+ *
+ * `scope_id` 必须与刚才 `debug_recording_push_frame_scope` 收到的那个**完全相同**
+ * （含它的 `+1` 编码）——本入口按该槽精确查找。刻意不提供「按裸帧 id 查」的变体：
+ * 两套编码并存时，`frame_id = 2` 究竟指 2 号帧还是「编码 2」会在每次调用点重新
+ * 判断一次，而错一个就是**另一帧拿到区块身份**，静默且难查。
+ *
+ * 找不到对应帧 → 返回 `ERR_NOT_FOUND` 且不改任何槽（不静默丢弃：那会让「明明是
+ * 区块却没记下来」变成静默丢数据）。
+ *
+ * `x/y/z` 是 `i128` 格点索引。**这里用 f64 传是安全的**：索引的精确半径是
+ * `2^52`（[ADR-0055]），越界索引在 `add_sector` 就被拒了，所以合法索引 ↔ f64
+ * 逐位无损。ABI/arena 那边才需要 16 字节编码（那边没有 f64 的概念）。
+ *
+ * # Safety
+ * `world` must be a valid world pointer (or null).
+ *
+ * [ADR-0055]: ../../../../docs/adr/0055-sector-lattice.md
+ */
+uint32_t debug_recording_push_frame_sector(struct WorldHandle *world,
+                                           uint32_t scope_id,
+                                           uint32_t edge_exp,
+                                           double x,
+                                           double y,
+                                           double z);
+
+/**
+ * 一个 frame-scope 条目占多少 f64 槽（宿主用来算导出缓冲大小）。
+ *
+ * 编译期常量 `SCOPE_SLOTS` 的 ABI 形态：头文件里 cbindgen 不会导出 Rust
+ * 常量，所以宿主靠本入口问。走 `ffi_guard` 虽然它不可能 panic，但
+ * `verify_ffi_guard` 是**静态**扫描（AGENTS.md 的硬规则），白名单只留给
+ * 有三段 tail-call 理由的入口——不为一个纯常量破例。
+ */
+uint32_t debug_recording_scope_slots(void);
+
+/**
+ * 一个带帧体绑定条目占多少 f64 槽（`ATTACH_SLOTS` 的 ABI 形态）。
+ */
+uint32_t debug_recording_attach_slots(void);
+
+/**
+ * 推入一条**跨帧重挂**事件（彗星捕获 / 逃逸，[ADR-0054] §5）。
+ *
+ * 它出现在**下一帧**的事件段里：`kind = 4`、`handleA` = 刚体 packed 句柄、
+ * `handleB` = 重挂后的帧 id（`+1` 编码，与 scope 段一致）。语义是「这一帧这个
+ * 体换了参考系」——逐帧位姿能让查看器看到轨迹形状突变，但只有事件能说明
+ * **为什么**变。
+ *
+ * 需要先调 `debug_recording_enable_events`：没开事件段时本调用被**静默丢弃**
+ * 且返回成功，以免一次捕获就把宿主推到 v2/v3 格式（格式应由宿主显式选择）。
+ * 宿主在 `cosmos` 侧 `reparent_frame` 成功后调用它即可。
+ *
+ * # Safety
+ * `world` must be a valid world pointer (or null).
+ *
+ * [ADR-0054]: ../../../../docs/adr/0054-cosmos-frame-hierarchy.md
+ */
+uint32_t debug_recording_push_frame_change(struct WorldHandle *world,
+                                           uint64_t body,
+                                           uint32_t new_frame);
+
+/**
  * Register a tropical cyclone (typhoon / hurricane — the same model covers
  * both regional names; use `spin = -1` for the southern hemisphere).
  *
