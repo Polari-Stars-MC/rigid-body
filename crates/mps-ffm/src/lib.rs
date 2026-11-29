@@ -20,7 +20,20 @@
 use mps_core::rapier::error as er;
 use mps_core::rapier::ffi::Bool;
 
-pub const ABI_VERSION: u32 = 2;
+/// 顶层符号面的版本。宿主加载后先比这个值，不一致就拒绝工作。
+///
+/// # 版本史
+///
+/// - **v1** 初始探针面；
+/// - **v2** 纯增量（只加符号，改旧符号语义不动）；
+/// - **v3**（[ADR-0056]）**破坏性**：cosmos 层级插入「宇宙域」一级，
+///   `COSMOS_LEVEL_*` 从 `0..=6` 变成 `0..=7`（星系 1→2、星域 2→3、
+///   标定点 3→4、恒星 4→5、行星 5→6、卫星 6→7），深度预算 6→7，
+///   cosmos arena 的 `BODY_SLOT_STRIDE` 160→256。按旧值硬编码层级号或槽偏移的
+///   宿主必须重编——这正是升版本号要拦的事。
+///
+/// [ADR-0056]: ../../docs/adr/0056-universe-domain-lattice.md
+pub const ABI_VERSION: u32 = 3;
 
 #[unsafe(no_mangle)]
 pub extern "C" fn abi_version() -> u32 {

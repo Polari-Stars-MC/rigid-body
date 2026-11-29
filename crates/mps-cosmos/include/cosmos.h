@@ -23,13 +23,16 @@
  * 冲突，宿主可同时 include 两份头而不触发宏重定义。Rust 侧常量名保持
  * `ARENA_VERSION` 不变（mps-test 等既有引用方不受影响）。
  */
-#define COSMOS_ARENA_VERSION 2
+#define COSMOS_ARENA_VERSION 3
 
 /**
  * Body slot stride (must match Java side exactly).
  *
  * v2（[ADR-0055]）在尾部加了 **星域区块索引**：48 字节（3 × 16 字节大端补码）+
  * `edge_exp`（`u32`）+ 对齐填充。96 → 160。
+ *
+ * v3（[ADR-0056]）再加 **宇宙域索引**：96 字节（3 × 32 字节大端补码）+ `edge_exp`。
+ * 160 → 256。
  *
  * ```text
  *   0..8     handle (u64)
@@ -40,23 +43,34 @@
  *  96..112   星域索引 x（i128，16 字节大端补码）
  * 112..128   星域索引 y
  * 128..144   星域索引 z
- * 144..148   edge_exp (u32)；u32::MAX = 该体不在任何星域区块内
- * 148..160   保留（对齐到 160）
+ * 144..148   sector edge_exp (u32)；u32::MAX = 该体不在任何星域区块内
+ * 148..152   domain edge_exp (u32)；u32::MAX = 该体不在任何宇宙域内
+ * 152..160   保留（对齐）
+ * 160..192   宇宙域索引 x（BigInt 256 位，32 字节大端补码）
+ * 192..224   宇宙域索引 y
+ * 224..256   宇宙域索引 z
  * ```
  *
- * 为什么索引要占 48 字节：`i128` 无法用 `i64` 无损表达，而且这里选的是
- * **大端补码**——Java 侧 `new BigInteger(bytes)` 直接就能读，不需要任何
- * 自定义解码。
+ * 两级索引都选**大端补码**：Java 侧 `new BigInteger(bytes)` 直接就能读，宿主不需要
+ * 任何自定义解码。
+ *
+ * # 为什么域索引是 96 字节而不是可变长
+ *
+ * 域索引是 `BigInt`（无界），但 arena 槽必须定长。取舍与论证见
+ * [`crate::domain`]：256 位覆盖 `±2^335 m`，比可观测宇宙大 74 个数量级；
+ * 更宽的索引在建帧时就被拒了（[`crate::frames::FrameError::DomainIndexOutOfRange`]），
+ * 所以到这一步一定能编码。
  *
  * # 为什么记「所属区块」而不只是「所在帧」
  *
- * 星域是**区块**：一块空间的所有实体共用同一个格点索引。宿主按区块加载/卸载、
- * 按区块做 LOD 时，需要的正是「这个体属于哪一块」。一个体可能住在行星帧里
- * （比星域深得多），所以这里记的是**最近的星域祖先**，不是它自己的帧。
+ * 星域与域都是**区块**：一块空间的所有实体共用同一个格点索引。宿主按区块
+ * 加载/卸载、按区块做 LOD 时，需要的正是「这个体属于哪一块」。一个体可能住在
+ * 行星帧里（比星域深得多），所以这里记的是**最近的**同级祖先，不是它自己的帧。
  *
  * [ADR-0055]: ../../../docs/adr/0055-sector-lattice.md
+ * [ADR-0056]: ../../../docs/adr/0056-universe-domain-lattice.md
  */
-#define BODY_SLOT_STRIDE 160
+#define BODY_SLOT_STRIDE 256
 
 /**
  * Command slot stride — 5 × u64 (cmd_type, body_index, a0, a1, a2).
@@ -107,6 +121,21 @@
  * Sentinel for [`OFF_BODY_SECTOR_EDGE_EXP`]: the body is not inside any sector chunk.
  */
 #define SECTOR_EDGE_EXP_NONE UINT32_MAX
+
+/**
+ * Body-slot offset of the universe-domain index (96 bytes: 3 × 32 BE two's complement).
+ */
+#define OFF_BODY_DOMAIN_INDEX 160
+
+/**
+ * Body-slot offset of the domain `edge_exp` (`u32`); `u32::MAX` = no enclosing domain.
+ */
+#define OFF_BODY_DOMAIN_EDGE_EXP 148
+
+/**
+ * Sentinel for [`OFF_BODY_DOMAIN_EDGE_EXP`]: the body is not inside any universe domain.
+ */
+#define DOMAIN_EDGE_EXP_NONE UINT32_MAX
 
 #define ERR_OK 0
 
@@ -195,40 +224,60 @@
 #define COSMOS_FRAME_SECTOR_OUT_OF_RANGE 1010
 
 /**
- * 标准层级序号（ADR-0054）：宇宙 0 → 星系 1 → 星域 2 → 多星标定点 3 →
- * 恒星 4 → 行星 5 → 卫星 6。`add_child` 只校验「子严格更深」。
+ * 宇宙域索引超出 256 位编码范围（ADR-0056）。
+ *
+ * `BigInt` 类型无界，但 arena 槽 / JNI `byte[]` / C 缓冲是定长 96 字节。超宽时
+ * **拒绝**而不是截断——截断会静默把两个相距极远的域叠成一个。
+ */
+#define COSMOS_FRAME_DOMAIN_OUT_OF_RANGE 1011
+
+/**
+ * 标准层级序号（ADR-0054 / ADR-0056）：宇宙 0 → **宇宙域 1** → 星系 2 →
+ * 星域 3 → 多星标定点 4 → 恒星 5 → 行星 6 → 卫星 7。
+ *
+ * `add_child` 只校验「子严格更深」。
+ *
+ * # v3 的破坏性变化
+ *
+ * 插入「宇宙域」一级后，原来的 1..6 全部 +1（星系 1→2 … 卫星 6→7）。所以
+ * `mps-ffm::ABI_VERSION` 同步从 2 升到 3：宿主若按旧值硬编码层级号，必须重编。
  */
 #define COSMOS_LEVEL_UNIVERSE 0
 
 /**
- * 见 [`COSMOS_LEVEL_UNIVERSE`]。
+ * 宇宙域（BigInt 格点，ADR-0056）。见 [`COSMOS_LEVEL_UNIVERSE`]。
  */
-#define COSMOS_LEVEL_GALAXY 1
+#define COSMOS_LEVEL_DOMAIN 1
 
 /**
  * 见 [`COSMOS_LEVEL_UNIVERSE`]。
  */
-#define COSMOS_LEVEL_SECTOR 2
+#define COSMOS_LEVEL_GALAXY 2
+
+/**
+ * 见 [`COSMOS_LEVEL_UNIVERSE`]。
+ */
+#define COSMOS_LEVEL_SECTOR 3
 
 /**
  * 多恒星标定点：若干恒星的公共质心（ADR-0054）。
  */
-#define COSMOS_LEVEL_BARYCENTER 3
+#define COSMOS_LEVEL_BARYCENTER 4
 
 /**
  * 见 [`COSMOS_LEVEL_UNIVERSE`]。
  */
-#define COSMOS_LEVEL_STAR 4
+#define COSMOS_LEVEL_STAR 5
 
 /**
  * 见 [`COSMOS_LEVEL_UNIVERSE`]。
  */
-#define COSMOS_LEVEL_PLANET 5
+#define COSMOS_LEVEL_PLANET 6
 
 /**
  * 见 [`COSMOS_LEVEL_UNIVERSE`]。
  */
-#define COSMOS_LEVEL_SATELLITE 6
+#define COSMOS_LEVEL_SATELLITE 7
 
 /**
  * 默认近场阈值倍率：|d| ≤ 8·bounding_radius 时走质点求和。8 给到 r² 误差 ~1.5%
@@ -302,6 +351,16 @@
 #define RareEarthMotor_COPPER_TEMP_COEFF 3.93e-3
 
 /**
+ * 一个刚体**所属的两级区块**（星域 + 宇宙域），供 [`SharedArena::flush_all_bodies_with_chunks`]
+ * 一次写进 body 槽。
+ *
+ * `sector` 是值（`i128` 便宜、`Copy`）；`domain` 是引用（`DomainEntry` 里是
+ * `BigInt`，不能每体每步复制）。两者都是「最近的同级祖先」，`None` = 不在任何
+ * 该级区块内。
+ */
+typedef struct ChunkRef ChunkRef;
+
+/**
  * C ABI 不透明 builder 句柄（对应 `cosmos.h` 里的 `CosmosRigidBodyBuilder *`）。
  *
  * cbindgen 以 `parse_deps = true`（include `mps-formula`）运行，只为**本 crate
@@ -336,6 +395,8 @@ typedef struct Vec3 {
   double y;
   double z;
 } Vec3;
+
+
 
 
 
@@ -764,7 +825,7 @@ uint32_t cosmos_frame_add_child(struct CosmosWorld *world,
 /**
  * 在 `parent` 下建一个**带标准层级**的子帧（[ADR-0054]，静态帧）。
  *
- * `level` 是 `COSMOS_LEVEL_*`（0..=6）。父帧已声明层级且子层级没有严格更深时
+ * `level` 是 `COSMOS_LEVEL_*`（0..=7）。父帧已声明层级且子层级没有严格更深时
  * 返回 `COSMOS_FRAME_LEVEL_OUT_OF_ORDER`——这条校验存在是因为「卫星挂在宇宙
  * 根下」数值上能算，但会绕开应有的公共祖先，让跨尺度换算回到「两个 `1e26`
  * 相减」。
@@ -875,6 +936,93 @@ uint32_t cosmos_sector_index_bytes(void);
  * 默认星域边长指数（`edge = 2^53 m ≈ 0.95 ly`）。
  */
 uint32_t cosmos_sector_default_edge_exp(void);
+
+/**
+ * 在 `universe` 下建一个**宇宙域**帧，原点由格点算出（[ADR-0056]）。
+ *
+ * `index_bytes` 指向 **96 字节**（[`crate::domain::DOMAIN_INDEX_BYTES`]）。
+ * 返回帧 id（`>= 1`；`0` = 失败）。
+ *
+ * [ADR-0056]: ../../../docs/adr/0056-universe-domain-lattice.md
+ */
+uint32_t cosmos_frame_add_domain(struct CosmosWorld *world,
+                                 uint32_t universe,
+                                 uint32_t edge_exp,
+                                 const uint8_t *index_bytes);
+
+/**
+ * 读某帧的宇宙域索引（写 96 字节）与边长指数。返回 `1` = 是域帧，`0` = 不是。
+ */
+uint32_t cosmos_frame_domain_out(const struct CosmosWorld *world,
+                                 uint32_t frame,
+                                 uint8_t *out_index_bytes,
+                                 uint32_t *out_edge_exp);
+
+/**
+ * 把一个**世界坐标**点查成宇宙域索引（写 96 字节）。
+ *
+ * 返回 `1` = 查到，`0` = 图里还没有域划分、坐标非有限、或查出的索引超 256 位。
+ */
+uint32_t cosmos_world_domain_of(const struct CosmosWorld *world,
+                                double x,
+                                double y,
+                                double z,
+                                uint8_t *out_index_bytes);
+
+/**
+ * 每个域索引分量的字节数（32）与完整索引的字节数（96）。
+ */
+uint32_t cosmos_domain_component_bytes(void);
+
+/**
+ * 一个完整域索引的字节数（96 = 3 × 32）。
+ */
+uint32_t cosmos_domain_index_bytes(void);
+
+/**
+ * 默认宇宙域边长指数（`2^80 m ≈ 1.21e24 m`）。
+ */
+uint32_t cosmos_domain_default_edge_exp(void);
+
+/**
+ * 把某个域帧纳入加载/卸载管理。返回 `0` = 成功。
+ *
+ * 建完域帧（`cosmos_frame_add_domain`）后调一次。不登记也能用，只是无法卸载。
+ */
+uint32_t cosmos_domain_register(struct CosmosWorld *world,
+                                uint32_t frame);
+
+/**
+ * **卸载**一个域：快照权威状态进缓存，并冻结域内动态体。
+ *
+ * 卸载后该域内的体在 arena 里表现为**空槽**（`gen = 0`），宿主因此不再为它占
+ * 镜像内存。已是卸载态返回 `0`（幂等）。
+ */
+uint32_t cosmos_domain_unload(struct CosmosWorld *world,
+                              uint32_t frame);
+
+/**
+ * **加载**一个域：从缓存恢复帧状态与体内权威状态，并还原体型。
+ *
+ * 已是加载态返回 `0`（幂等）。
+ */
+uint32_t cosmos_domain_load(struct CosmosWorld *world, uint32_t frame);
+
+/**
+ * 该域是否已加载。返回 `1` = 已加载，`0` = 已卸载，`-1` = 该帧不是已登记的域。
+ */
+int32_t cosmos_domain_is_loaded(const struct CosmosWorld *world,
+                                uint32_t frame);
+
+/**
+ * 已加载的域数。
+ */
+uint32_t cosmos_domain_loaded_count(const struct CosmosWorld *world);
+
+/**
+ * 已卸载的域数。
+ */
+uint32_t cosmos_domain_unloaded_count(const struct CosmosWorld *world);
 
 /**
  * 读某帧声明的层级序号（`0..=6`）；未声明返回 `-1`、帧不存在返回 `-2`。

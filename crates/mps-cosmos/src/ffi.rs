@@ -1224,22 +1224,36 @@ pub const COSMOS_FRAME_LEVEL_OUT_OF_ORDER: u32 = 1009;
 ///
 /// 星域之外的空间该由星系帧直接承载，而不是硬塞进星域。
 pub const COSMOS_FRAME_SECTOR_OUT_OF_RANGE: u32 = 1010;
+/// 宇宙域索引超出 256 位编码范围（ADR-0056）。
+///
+/// `BigInt` 类型无界，但 arena 槽 / JNI `byte[]` / C 缓冲是定长 96 字节。超宽时
+/// **拒绝**而不是截断——截断会静默把两个相距极远的域叠成一个。
+pub const COSMOS_FRAME_DOMAIN_OUT_OF_RANGE: u32 = 1011;
 
-/// 标准层级序号（ADR-0054）：宇宙 0 → 星系 1 → 星域 2 → 多星标定点 3 →
-/// 恒星 4 → 行星 5 → 卫星 6。`add_child` 只校验「子严格更深」。
+/// 标准层级序号（ADR-0054 / ADR-0056）：宇宙 0 → **宇宙域 1** → 星系 2 →
+/// 星域 3 → 多星标定点 4 → 恒星 5 → 行星 6 → 卫星 7。
+///
+/// `add_child` 只校验「子严格更深」。
+///
+/// # v3 的破坏性变化
+///
+/// 插入「宇宙域」一级后，原来的 1..6 全部 +1（星系 1→2 … 卫星 6→7）。所以
+/// `mps-ffm::ABI_VERSION` 同步从 2 升到 3：宿主若按旧值硬编码层级号，必须重编。
 pub const COSMOS_LEVEL_UNIVERSE: u32 = 0;
+/// 宇宙域（BigInt 格点，ADR-0056）。见 [`COSMOS_LEVEL_UNIVERSE`]。
+pub const COSMOS_LEVEL_DOMAIN: u32 = 1;
 /// 见 [`COSMOS_LEVEL_UNIVERSE`]。
-pub const COSMOS_LEVEL_GALAXY: u32 = 1;
+pub const COSMOS_LEVEL_GALAXY: u32 = 2;
 /// 见 [`COSMOS_LEVEL_UNIVERSE`]。
-pub const COSMOS_LEVEL_SECTOR: u32 = 2;
+pub const COSMOS_LEVEL_SECTOR: u32 = 3;
 /// 多恒星标定点：若干恒星的公共质心（ADR-0054）。
-pub const COSMOS_LEVEL_BARYCENTER: u32 = 3;
+pub const COSMOS_LEVEL_BARYCENTER: u32 = 4;
 /// 见 [`COSMOS_LEVEL_UNIVERSE`]。
-pub const COSMOS_LEVEL_STAR: u32 = 4;
+pub const COSMOS_LEVEL_STAR: u32 = 5;
 /// 见 [`COSMOS_LEVEL_UNIVERSE`]。
-pub const COSMOS_LEVEL_PLANET: u32 = 5;
+pub const COSMOS_LEVEL_PLANET: u32 = 6;
 /// 见 [`COSMOS_LEVEL_UNIVERSE`]。
-pub const COSMOS_LEVEL_SATELLITE: u32 = 6;
+pub const COSMOS_LEVEL_SATELLITE: u32 = 7;
 
 /// `FrameError` → 上面那组码。
 fn frame_error_code(e: FrameError) -> u32 {
@@ -1253,6 +1267,7 @@ fn frame_error_code(e: FrameError) -> u32 {
         FrameError::NestedRotationNotSupported => COSMOS_FRAME_NESTED_ROTATION,
         FrameError::LevelOutOfOrder { .. } => COSMOS_FRAME_LEVEL_OUT_OF_ORDER,
         FrameError::SectorIndexOutOfRange => COSMOS_FRAME_SECTOR_OUT_OF_RANGE,
+        FrameError::DomainIndexOutOfRange => COSMOS_FRAME_DOMAIN_OUT_OF_RANGE,
     }
 }
 
@@ -1310,7 +1325,7 @@ pub extern "C" fn cosmos_frame_add_child(
 
 /// 在 `parent` 下建一个**带标准层级**的子帧（[ADR-0054]，静态帧）。
 ///
-/// `level` 是 `COSMOS_LEVEL_*`（0..=6）。父帧已声明层级且子层级没有严格更深时
+/// `level` 是 `COSMOS_LEVEL_*`（0..=7）。父帧已声明层级且子层级没有严格更深时
 /// 返回 `COSMOS_FRAME_LEVEL_OUT_OF_ORDER`——这条校验存在是因为「卫星挂在宇宙
 /// 根下」数值上能算，但会绕开应有的公共祖先，让跨尺度换算回到「两个 `1e26`
 /// 相减」。
@@ -1610,6 +1625,253 @@ pub extern "C" fn cosmos_sector_index_bytes() -> u32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_sector_default_edge_exp() -> u32 {
     ffi_guard(0, || crate::sector::DEFAULT_SECTOR_EDGE_EXP)
+}
+
+// ── 宇宙域：BigInt 格点（ADR-0056）──────────────────────────────────
+// 索引是 `num_bigint::BigInt`（无界），跨语言走 **96 字节**（3 分量 × 32 字节
+// 大端补码）。Java 侧 `new BigInteger(byte[32])` 直接读。超过 256 位的索引被拒
+// （`COSMOS_FRAME_DOMAIN_OUT_OF_RANGE`），不截断。
+
+/// 在 `universe` 下建一个**宇宙域**帧，原点由格点算出（[ADR-0056]）。
+///
+/// `index_bytes` 指向 **96 字节**（[`crate::domain::DOMAIN_INDEX_BYTES`]）。
+/// 返回帧 id（`>= 1`；`0` = 失败）。
+///
+/// [ADR-0056]: ../../../docs/adr/0056-universe-domain-lattice.md
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_frame_add_domain(
+    world: *mut CosmosWorld,
+    universe: u32,
+    edge_exp: u32,
+    index_bytes: *const u8,
+) -> u32 {
+    ffi_guard(0, || {
+        use crate::domain::{DOMAIN_INDEX_BYTES, DomainIndex, DomainLattice};
+        let Some(w) = (unsafe { world.as_mut() }) else {
+            set_error(ERR_NULL_POINTER, "cosmos world is null");
+            return 0;
+        };
+        let Some(lattice) = DomainLattice::new(edge_exp) else {
+            set_error(ERR_INVALID_ARGUMENT, "edge_exp must be <= 1023");
+            return COSMOS_FRAME_DOMAIN_OUT_OF_RANGE;
+        };
+        if index_bytes.is_null() {
+            set_error(ERR_NULL_POINTER, "index_bytes is null");
+            return 0;
+        }
+        let mut buf = [0u8; DOMAIN_INDEX_BYTES];
+        // SAFETY: 调用方保证 `index_bytes` 指向 96 字节。
+        buf.copy_from_slice(unsafe { std::slice::from_raw_parts(index_bytes, DOMAIN_INDEX_BYTES) });
+        let index = DomainIndex::from_bytes(&buf);
+        let universe = FrameId::from_index(universe.saturating_sub(1));
+        match w
+            .frames_mut()
+            .graph_mut()
+            .add_domain(universe, lattice, index)
+        {
+            Ok(id) => id.index() + 1,
+            Err(e) => {
+                set_error(ERR_INVALID_ARGUMENT, "frame add_domain rejected");
+                frame_error_code(e)
+            }
+        }
+    })
+}
+
+/// 读某帧的宇宙域索引（写 96 字节）与边长指数。返回 `1` = 是域帧，`0` = 不是。
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_frame_domain_out(
+    world: *const CosmosWorld,
+    frame: u32,
+    out_index_bytes: *mut u8,
+    out_edge_exp: *mut u32,
+) -> u32 {
+    ffi_guard(0, || {
+        use crate::domain::DOMAIN_INDEX_BYTES;
+        let Some(w) = (unsafe { world.as_ref() }) else {
+            set_error(ERR_NULL_POINTER, "cosmos world is null");
+            return 0;
+        };
+        let id = FrameId::from_index(frame.saturating_sub(1));
+        let Some(f) = w.frames().graph().frame(id) else {
+            return 0;
+        };
+        let Some((index, edge_exp)) = f.domain() else {
+            return 0;
+        };
+        if out_index_bytes.is_null() {
+            set_error(ERR_NULL_POINTER, "out_index_bytes is null");
+            return 0;
+        }
+        // 帧里的索引建图时已通过 256 位检查，这里必能编码。
+        let Some(bytes) = index.to_bytes() else {
+            set_error(ERR_INTERNAL, "stored domain index does not fit 256 bits");
+            return 0;
+        };
+        // SAFETY: 调用方保证 `out_index_bytes` 可写 96 字节。
+        unsafe {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), out_index_bytes, DOMAIN_INDEX_BYTES);
+        }
+        if let Some(out) = unsafe { out_edge_exp.as_mut() } {
+            *out = edge_exp;
+        }
+        1
+    })
+}
+
+/// 把一个**世界坐标**点查成宇宙域索引（写 96 字节）。
+///
+/// 返回 `1` = 查到，`0` = 图里还没有域划分、坐标非有限、或查出的索引超 256 位。
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_world_domain_of(
+    world: *const CosmosWorld,
+    x: f64,
+    y: f64,
+    z: f64,
+    out_index_bytes: *mut u8,
+) -> u32 {
+    ffi_guard(0, || {
+        use crate::domain::DOMAIN_INDEX_BYTES;
+        let Some(w) = (unsafe { world.as_ref() }) else {
+            set_error(ERR_NULL_POINTER, "cosmos world is null");
+            return 0;
+        };
+        let Some(index) = w.frames().graph().domain_of(Position::new(x, y, z)) else {
+            return 0;
+        };
+        let Some(bytes) = index.to_bytes() else {
+            // 查出来的域号超宽：说明坐标远到 256 位都装不下，编码不了。
+            set_error(ERR_INVALID_ARGUMENT, "domain index does not fit 256 bits");
+            return COSMOS_FRAME_DOMAIN_OUT_OF_RANGE;
+        };
+        if out_index_bytes.is_null() {
+            set_error(ERR_NULL_POINTER, "out_index_bytes is null");
+            return 0;
+        }
+        // SAFETY: 调用方保证 `out_index_bytes` 可写 96 字节。
+        unsafe {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), out_index_bytes, DOMAIN_INDEX_BYTES);
+        }
+        1
+    })
+}
+
+/// 每个域索引分量的字节数（32）与完整索引的字节数（96）。
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_domain_component_bytes() -> u32 {
+    ffi_guard(0, || crate::domain::DOMAIN_COMPONENT_BYTES as u32)
+}
+
+/// 一个完整域索引的字节数（96 = 3 × 32）。
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_domain_index_bytes() -> u32 {
+    ffi_guard(0, || crate::domain::DOMAIN_INDEX_BYTES as u32)
+}
+
+/// 默认宇宙域边长指数（`2^80 m ≈ 1.21e24 m`）。
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_domain_default_edge_exp() -> u32 {
+    ffi_guard(0, || crate::domain::DEFAULT_DOMAIN_EDGE_EXP)
+}
+
+// ── 宇宙域的生命周期：登记 / 卸载 / 加载（ADR-0056 §5）──────────────
+// 域是**帧级静态**数据，所以这几个入口都是「按帧操作一次」，不在每体每步的热
+// 路径上。返回值统一用 `COSMOS_FRAME_*` 码。
+
+/// 把某个域帧纳入加载/卸载管理。返回 `0` = 成功。
+///
+/// 建完域帧（`cosmos_frame_add_domain`）后调一次。不登记也能用，只是无法卸载。
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_domain_register(world: *mut CosmosWorld, frame: u32) -> u32 {
+    ffi_guard(COSMOS_FRAME_UNKNOWN_FRAME, || {
+        let Some(w) = (unsafe { world.as_mut() }) else {
+            set_error(ERR_NULL_POINTER, "cosmos world is null");
+            return COSMOS_FRAME_UNKNOWN_FRAME;
+        };
+        let id = FrameId::from_index(frame.saturating_sub(1));
+        match w.domain_register(id) {
+            Ok(()) => COSMOS_FRAME_OK,
+            Err(e) => frame_error_code(e),
+        }
+    })
+}
+
+/// **卸载**一个域：快照权威状态进缓存，并冻结域内动态体。
+///
+/// 卸载后该域内的体在 arena 里表现为**空槽**（`gen = 0`），宿主因此不再为它占
+/// 镜像内存。已是卸载态返回 `0`（幂等）。
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_domain_unload(world: *mut CosmosWorld, frame: u32) -> u32 {
+    ffi_guard(COSMOS_FRAME_UNKNOWN_FRAME, || {
+        let Some(w) = (unsafe { world.as_mut() }) else {
+            set_error(ERR_NULL_POINTER, "cosmos world is null");
+            return COSMOS_FRAME_UNKNOWN_FRAME;
+        };
+        let id = FrameId::from_index(frame.saturating_sub(1));
+        match w.domain_unload(id) {
+            Ok(()) => COSMOS_FRAME_OK,
+            Err(e) => frame_error_code(e),
+        }
+    })
+}
+
+/// **加载**一个域：从缓存恢复帧状态与体内权威状态，并还原体型。
+///
+/// 已是加载态返回 `0`（幂等）。
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_domain_load(world: *mut CosmosWorld, frame: u32) -> u32 {
+    ffi_guard(COSMOS_FRAME_UNKNOWN_FRAME, || {
+        let Some(w) = (unsafe { world.as_mut() }) else {
+            set_error(ERR_NULL_POINTER, "cosmos world is null");
+            return COSMOS_FRAME_UNKNOWN_FRAME;
+        };
+        let id = FrameId::from_index(frame.saturating_sub(1));
+        match w.domain_load(id) {
+            Ok(()) => COSMOS_FRAME_OK,
+            Err(e) => frame_error_code(e),
+        }
+    })
+}
+
+/// 该域是否已加载。返回 `1` = 已加载，`0` = 已卸载，`-1` = 该帧不是已登记的域。
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_domain_is_loaded(world: *const CosmosWorld, frame: u32) -> i32 {
+    ffi_guard(-1, || {
+        let Some(w) = (unsafe { world.as_ref() }) else {
+            set_error(ERR_NULL_POINTER, "cosmos world is null");
+            return -1;
+        };
+        let id = FrameId::from_index(frame.saturating_sub(1));
+        match w.domain_is_loaded(id) {
+            Some(true) => 1,
+            Some(false) => 0,
+            None => -1,
+        }
+    })
+}
+
+/// 已加载的域数。
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_domain_loaded_count(world: *const CosmosWorld) -> u32 {
+    ffi_guard(0, || {
+        let Some(w) = (unsafe { world.as_ref() }) else {
+            set_error(ERR_NULL_POINTER, "cosmos world is null");
+            return 0;
+        };
+        w.domain_loaded_count() as u32
+    })
+}
+
+/// 已卸载的域数。
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_domain_unloaded_count(world: *const CosmosWorld) -> u32 {
+    ffi_guard(0, || {
+        let Some(w) = (unsafe { world.as_ref() }) else {
+            set_error(ERR_NULL_POINTER, "cosmos world is null");
+            return 0;
+        };
+        w.domain_unloaded_count() as u32
+    })
 }
 
 /// 读某帧声明的层级序号（`0..=6`）；未声明返回 `-1`、帧不存在返回 `-2`。

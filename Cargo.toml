@@ -33,6 +33,11 @@ anvilkit = { version = "0.1", features = ["rapier"] }
 bevy_ecs = { version = "0.14" }
 dashmap = "7.0.0-rc2"
 wide = "1.6"
+# 宇宙域索引（见 crates/mps-cosmos/src/domain.rs）：宇宙无限，只有任意精度整数
+# 才能表达「第 10^40 号宇宙域」。0.4.6 已经在依赖图里（经 nalgebra），加为直接
+# 依赖不引入新编译单元。
+num-bigint = "0.4.6"
+num-traits = "0.2.19"
 
 # Profile settings only take effect at the workspace root.
 [profile.dev]

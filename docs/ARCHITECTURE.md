@@ -67,6 +67,12 @@ mps-test ──依赖──▶ formula + core + cosmos + ffm + rapier3d
 
 飞行子模块在 `flight/`（动力学、配平、稳定性），轨道诊断在 `orbit_diagnostics`，无线电在 `radio`。
 
+参考系图在 `frames/`，按概念拆开：`frames/hierarchy/` 是标准层级（宇宙→**宇宙域**→
+星系→星域→多星标定点→恒星→行星→卫星，每级一个文件；宇宙域索引是 `BigInt`，因为
+宇宙理论上无限），`frames/graph/` 按动词分（`create` 建图 / `edit` 改状态 / `query`
+查拓扑 / `transform` 换坐标）。跨尺度换算的唯一入口是 `FrameGraph::separation`，它走
+最近公共祖先而不是绕根。域的加载/卸载与状态缓存在 `domain_registry`。
+
 ## 过 ABI 的东西
 
 | 种类 | 表示 | 谁持有 |

@@ -3760,6 +3760,8 @@ dependencies = [
  "cbindgen",
  "mps-build-common",
  "mps-formula",
+ "num-bigint",
+ "num-traits",
  "rapier3d-f64",
  "rayon",
  "wide 1.6.1",

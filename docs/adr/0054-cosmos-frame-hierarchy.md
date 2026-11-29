@@ -1,5 +1,35 @@
 # 0054 — cosmos 的标准参考系层级：星系 → 星域 → 标定点 → 恒星 → 行星 → 卫星
 
+> **2026-11-29 变更（[ADR-0056](0056-universe-domain-lattice.md)）：链上多了一级。**
+> 「宇宙」理论无限、建不成帧，所以在它下面插入 **宇宙域（`Domain`，序号 1）**，
+> 索引是 `num_bigint::BigInt`。现在的链是 **8 级**：
+>
+> ```text
+> 宇宙(0) → 宇宙域(1) → 星系(2) → 星域(3) → 多星标定点(4) → 恒星(5) → 行星(6) → 卫星(7)
+> ```
+>
+> 于是本条的旧编号全部 **+1**（星系 1→2、星域 2→3、标定点 3→4、恒星 4→5、
+> 行星 5→6、卫星 6→7），深度预算 6→7。这是**破坏性**改动，`mps-ffm::ABI_VERSION`
+> 同步 2→3。下文提到的序号是写这一条时的样子。
+
+> **2026-11-29 补记：`crates/mps-cosmos/src/frames.rs` 已拆成 `frames/` 目录。**
+> 本条定下的七级层级原先挤在一个 900 行文件里，读起来找不到「卫星是怎么定义的」。
+> 现在按「一个概念一个文件」拆开，**行为与 ABI 一位未变**（1742 条测试在拆分前后
+> 全绿）：
+>
+> ```text
+> frames/level.rs            FrameLevel 枚举 + MAX_FRAME_DEPTH（= LEVELS.len() - 1）
+> frames/hierarchy/          每级一个文件，各自声明名/尺度/是否格点区块
+>   mod.rs  universe.rs  galaxy.rs  sector.rs
+>   barycenter.rs  star.rs  planet.rs  satellite.rs
+> frames/id.rs  frame.rs  error.rs
+> frames/graph/              mod.rs（本体+槽分配）/ create / edit / query / transform
+> ```
+>
+> `MAX_FRAME_DEPTH` 不再是手写的 `6`，而是由 `hierarchy::LEVELS` 的长度算出——
+> 手写的数字迟早和层级表脱节，而「深度够不够放下标准链」正是那张表存在的理由。
+> 文末「相关代码」里的 `frames.rs` 路径是当时的样子，现行布局见上表。
+
 ## 背景
 
 [ADR-0049](0049-reference-frame-graph.md) 给了帧图，[ADR-0050](0050-frame-scoped-bodies.md)

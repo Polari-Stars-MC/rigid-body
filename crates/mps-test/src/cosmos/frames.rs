@@ -379,9 +379,19 @@ mod tests {
     fn standard_chain() -> (FrameGraph, Vec<FrameId>) {
         let mut g = FrameGraph::new();
         let universe = g.add_root_leveled(FrameLevel::Universe);
-        let galaxy = g
+        // ADR-0056 插入的「宇宙域」一级：超星系团尺度（1e24 m）。
+        let domain = g
             .add_child_leveled(
                 universe,
+                Offset::new(1e24, 0.0, 0.0),
+                None,
+                Vector::ZERO,
+                FrameLevel::Domain,
+            )
+            .unwrap();
+        let galaxy = g
+            .add_child_leveled(
+                domain,
                 Offset::new(1e26, 0.0, 0.0),
                 None,
                 Vector::ZERO,
@@ -435,7 +445,9 @@ mod tests {
             .unwrap();
         (
             g,
-            vec![universe, galaxy, sector, bary, star, planet, satellite],
+            vec![
+                universe, domain, galaxy, sector, bary, star, planet, satellite,
+            ],
         )
     }
 
@@ -524,15 +536,16 @@ mod tests {
     #[test]
     fn full_chain_fits_the_depth_budget() {
         let (g, ids) = standard_chain();
-        assert_eq!(ids.len(), 7, "universe..satellite is 7 frames");
+        assert_eq!(ids.len(), 8, "universe..satellite is 8 frames");
         assert_eq!(
-            g.depth(ids[6]).unwrap(),
-            6,
-            "satellite sits at depth 6 — the budget is exactly this chain"
+            g.depth(ids[7]).unwrap(),
+            7,
+            "satellite sits at depth 7 — the budget is exactly this chain"
         );
-        assert_eq!(MAX_FRAME_DEPTH, 6, "budget must match the documented chain");
+        assert_eq!(MAX_FRAME_DEPTH, 7, "budget must match the documented chain");
         let expect = [
             FrameLevel::Universe,
+            FrameLevel::Domain,
             FrameLevel::Galaxy,
             FrameLevel::Sector,
             FrameLevel::Barycenter,
@@ -549,7 +562,7 @@ mod tests {
     fn exceeding_the_budget_is_rejected() {
         let (mut g, ids) = standard_chain();
         assert_eq!(
-            g.add_child(ids[6], Offset::new(1.0, 0.0, 0.0), None),
+            g.add_child(ids[7], Offset::new(1.0, 0.0, 0.0), None),
             Err(FrameError::DepthExceeded),
             "one level past the satellite is already out of budget"
         );
@@ -649,7 +662,7 @@ mod tests {
     #[test]
     fn nca_beats_root_by_orders_of_magnitude_on_a_five_level_chain() {
         let (g, ids) = standard_chain();
-        let (satellite, star) = (ids[6], ids[4]);
+        let (satellite, star) = (ids[7], ids[5]);
 
         let probe = Position::ORIGIN;
         let star_pos = Position::ORIGIN;

@@ -45,12 +45,40 @@ pub const ARENA_MAGIC: u64 = 0x434F534D_4152454E;
 /// 与 mps-core `rigid_body.h` 的同名宏（对端已改名 `MPS_ARENA_VERSION`）不再
 /// 冲突，宿主可同时 include 两份头而不触发宏重定义。Rust 侧常量名保持
 /// `ARENA_VERSION` 不变（mps-test 等既有引用方不受影响）。
-pub const ARENA_VERSION: u32 = 2;
+pub const ARENA_VERSION: u32 = 3;
+
+/// 一个刚体**所属的两级区块**（星域 + 宇宙域），供 [`SharedArena::flush_all_bodies_with_chunks`]
+/// 一次写进 body 槽。
+///
+/// `sector` 是值（`i128` 便宜、`Copy`）；`domain` 是引用（`DomainEntry` 里是
+/// `BigInt`，不能每体每步复制）。两者都是「最近的同级祖先」，`None` = 不在任何
+/// 该级区块内。
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ChunkRef<'a> {
+    /// 最近的星域祖先 + 边长指数。
+    pub sector: Option<(crate::sector::SectorIndex, u32)>,
+    /// 最近的宇宙域祖先（含预编码字节）。
+    pub domain: Option<&'a crate::domain::DomainEntry>,
+    /// 所属域**已卸载**（[ADR-0056]）：槽位应被清空，宿主因此不为它占内存。
+    pub hidden: bool,
+}
+
+impl ChunkRef<'_> {
+    /// 不在任何区块内（默认路径）。
+    pub const EMPTY: Self = Self {
+        sector: None,
+        domain: None,
+        hidden: false,
+    };
+}
 
 /// Body slot stride (must match Java side exactly).
 ///
 /// v2（[ADR-0055]）在尾部加了 **星域区块索引**：48 字节（3 × 16 字节大端补码）+
 /// `edge_exp`（`u32`）+ 对齐填充。96 → 160。
+///
+/// v3（[ADR-0056]）再加 **宇宙域索引**：96 字节（3 × 32 字节大端补码）+ `edge_exp`。
+/// 160 → 256。
 ///
 /// ```text
 ///   0..8     handle (u64)
@@ -61,22 +89,33 @@ pub const ARENA_VERSION: u32 = 2;
 ///  96..112   星域索引 x（i128，16 字节大端补码）
 /// 112..128   星域索引 y
 /// 128..144   星域索引 z
-/// 144..148   edge_exp (u32)；u32::MAX = 该体不在任何星域区块内
-/// 148..160   保留（对齐到 160）
+/// 144..148   sector edge_exp (u32)；u32::MAX = 该体不在任何星域区块内
+/// 148..152   domain edge_exp (u32)；u32::MAX = 该体不在任何宇宙域内
+/// 152..160   保留（对齐）
+/// 160..192   宇宙域索引 x（BigInt 256 位，32 字节大端补码）
+/// 192..224   宇宙域索引 y
+/// 224..256   宇宙域索引 z
 /// ```
 ///
-/// 为什么索引要占 48 字节：`i128` 无法用 `i64` 无损表达，而且这里选的是
-/// **大端补码**——Java 侧 `new BigInteger(bytes)` 直接就能读，不需要任何
-/// 自定义解码。
+/// 两级索引都选**大端补码**：Java 侧 `new BigInteger(bytes)` 直接就能读，宿主不需要
+/// 任何自定义解码。
+///
+/// # 为什么域索引是 96 字节而不是可变长
+///
+/// 域索引是 `BigInt`（无界），但 arena 槽必须定长。取舍与论证见
+/// [`crate::domain`]：256 位覆盖 `±2^335 m`，比可观测宇宙大 74 个数量级；
+/// 更宽的索引在建帧时就被拒了（[`crate::frames::FrameError::DomainIndexOutOfRange`]），
+/// 所以到这一步一定能编码。
 ///
 /// # 为什么记「所属区块」而不只是「所在帧」
 ///
-/// 星域是**区块**：一块空间的所有实体共用同一个格点索引。宿主按区块加载/卸载、
-/// 按区块做 LOD 时，需要的正是「这个体属于哪一块」。一个体可能住在行星帧里
-/// （比星域深得多），所以这里记的是**最近的星域祖先**，不是它自己的帧。
+/// 星域与域都是**区块**：一块空间的所有实体共用同一个格点索引。宿主按区块
+/// 加载/卸载、按区块做 LOD 时，需要的正是「这个体属于哪一块」。一个体可能住在
+/// 行星帧里（比星域深得多），所以这里记的是**最近的**同级祖先，不是它自己的帧。
 ///
 /// [ADR-0055]: ../../../docs/adr/0055-sector-lattice.md
-pub const BODY_SLOT_STRIDE: u32 = 160;
+/// [ADR-0056]: ../../../docs/adr/0056-universe-domain-lattice.md
+pub const BODY_SLOT_STRIDE: u32 = 256;
 /// Command slot stride — 5 × u64 (cmd_type, body_index, a0, a1, a2).
 pub const CMD_SLOT_STRIDE: u32 = 40;
 
@@ -110,6 +149,12 @@ pub const OFF_BODY_SECTOR_INDEX: usize = 96;
 pub const OFF_BODY_SECTOR_EDGE_EXP: usize = 144;
 /// Sentinel for [`OFF_BODY_SECTOR_EDGE_EXP`]: the body is not inside any sector chunk.
 pub const SECTOR_EDGE_EXP_NONE: u32 = u32::MAX;
+/// Body-slot offset of the universe-domain index (96 bytes: 3 × 32 BE two's complement).
+pub const OFF_BODY_DOMAIN_INDEX: usize = 160;
+/// Body-slot offset of the domain `edge_exp` (`u32`); `u32::MAX` = no enclosing domain.
+pub const OFF_BODY_DOMAIN_EDGE_EXP: usize = 148;
+/// Sentinel for [`OFF_BODY_DOMAIN_EDGE_EXP`]: the body is not inside any universe domain.
+pub const DOMAIN_EDGE_EXP_NONE: u32 = u32::MAX;
 
 // ---------------------------------------------------------------------------
 // Arena struct
@@ -268,6 +313,7 @@ impl SharedArena {
         sleeping: u32,
         user_data: u64,
         sector: Option<(crate::sector::SectorIndex, u32)>,
+        domain: Option<&crate::domain::DomainEntry>,
     ) {
         if index >= self.max_bodies {
             return;
@@ -308,6 +354,21 @@ impl SharedArena {
             std::ptr::copy_nonoverlapping(bytes.as_ptr().add(32), dst.add(32), 16);
             (&*(slot.add(OFF_BODY_SECTOR_EDGE_EXP) as *const AtomicU32))
                 .store(edge_exp, Ordering::Relaxed);
+            // 宇宙域（ADR-0056）：96 字节大端补码 + edge_exp。**编码在建帧时算好**
+            // （`DomainEntry`），这里只拷字节——热路径不做 `BigInt` 分配。
+            let (domain_bytes, domain_edge_exp) = match domain {
+                Some(entry) => (entry.encoded(), entry.edge_exp()),
+                None => (
+                    &[0u8; crate::domain::DOMAIN_INDEX_BYTES],
+                    DOMAIN_EDGE_EXP_NONE,
+                ),
+            };
+            let dst = slot.add(OFF_BODY_DOMAIN_INDEX);
+            std::ptr::copy_nonoverlapping(domain_bytes.as_ptr(), dst, 32);
+            std::ptr::copy_nonoverlapping(domain_bytes.as_ptr().add(32), dst.add(32), 32);
+            std::ptr::copy_nonoverlapping(domain_bytes.as_ptr().add(64), dst.add(64), 32);
+            (&*(slot.add(OFF_BODY_DOMAIN_EDGE_EXP) as *const AtomicU32))
+                .store(domain_edge_exp, Ordering::Relaxed);
             gen_ptr.store(current_gen.wrapping_add(2), Ordering::Release);
         }
     }
@@ -345,26 +406,26 @@ impl SharedArena {
     /// 清零仍在所有槽写入完成后**串行**执行（顺序依赖：header 是「已写槽数」
     /// 的发布点）。低于阈值走原串行循环（零分配、行为逐位不变）。
     pub fn flush_all_bodies(&self, bodies: &rapier3d::prelude::RigidBodySet) {
-        self.flush_all_bodies_with_sectors(bodies, &|_| None);
+        self.flush_all_bodies_with_chunks(bodies, &|_| ChunkRef::EMPTY);
     }
 
-    /// [`Self::flush_all_bodies`] 的变体：额外写每个体**所属的星域区块**
-    /// （[ADR-0055]）。
+    /// [`Self::flush_all_bodies`] 的变体：额外写每个体**所属的区块**
+    /// （星域 [ADR-0055] + 宇宙域 [ADR-0056]）。
     ///
-    /// `sector_of` 把句柄映射到「最近的星域祖先 + 边长指数」；返回 `None` 表示该体
-    /// 不在任何星域区块内（槽里写 `edge_exp = u32::MAX` 的哨兵）。
+    /// 一次闭包调用同时给出两级区块，而不是两个闭包各走一遍父链：一个体每步要写
+    /// 一次槽，走两遍祖先链就是两倍的指针追逐。合并成一次查询，开销不增。
     ///
-    /// 为什么是**祖先**而不是它自己的帧：一个体可能住在行星帧里（比星域深得多），
-    /// 而宿主按区块加载/卸载要的是「这块空间」，不是「这个体的坐标系」。
+    /// 为什么是**最近的祖先**而不是它自己的帧：一个体可能住在行星帧里（比星域深
+    /// 得多），而宿主按区块加载/卸载要的是「这块空间」，不是「这个体的坐标系」。
     ///
     /// [ADR-0055]: ../../../docs/adr/0055-sector-lattice.md
-    pub fn flush_all_bodies_with_sectors<F>(
+    /// [ADR-0056]: ../../../docs/adr/0056-universe-domain-lattice.md
+    pub fn flush_all_bodies_with_chunks<'a, F>(
         &self,
         bodies: &rapier3d::prelude::RigidBodySet,
-        sector_of: &F,
+        chunk_of: &F,
     ) where
-        F: Fn(rapier3d::prelude::RigidBodyHandle) -> Option<(crate::sector::SectorIndex, u32)>
-            + Sync,
+        F: Fn(rapier3d::prelude::RigidBodyHandle) -> ChunkRef<'a> + Sync,
     {
         use rayon::prelude::*;
 
@@ -382,11 +443,11 @@ impl SharedArena {
                 .map(|(i, hb)| (i as u32, hb.0))
                 .collect();
             pairs.par_iter().for_each(|&(index, handle)| {
-                self.flush_one_body(bodies, index, handle, sector_of);
+                self.flush_one_body(bodies, index, handle, chunk_of);
             });
         } else {
             for (index, (handle, _)) in bodies.iter().take(total).enumerate() {
-                self.flush_one_body(bodies, index as u32, handle, sector_of);
+                self.flush_one_body(bodies, index as u32, handle, chunk_of);
             }
         }
 
@@ -406,15 +467,27 @@ impl SharedArena {
 
     /// 把单个 body 的状态写进它的 arena 槽（`flush_all_bodies` 的每体主体，
     /// 串行/并行共用同一段写序列）。
-    fn flush_one_body<F>(
+    fn flush_one_body<'a, F>(
         &self,
         bodies: &rapier3d::prelude::RigidBodySet,
         index: u32,
         handle: rapier3d::prelude::RigidBodyHandle,
-        sector_of: &F,
+        chunk_of: &F,
     ) where
-        F: Fn(rapier3d::prelude::RigidBodyHandle) -> Option<(crate::sector::SectorIndex, u32)>,
+        F: Fn(rapier3d::prelude::RigidBodyHandle) -> ChunkRef<'a>,
     {
+        // 一次查询拿到两级区块（走一遍父链）：隐藏判定与槽内容共用这一份结果，
+        // 不重复遍历。
+        let chunk = chunk_of(handle);
+        // 所属域已卸载 → 清空槽位（gen = 0）。宿主读侧看到「空槽」，于是这块空间
+        // 在 arena 里不占带宽、不占它的镜像内存——这正是「卸载能省空间」的落点。
+        // 注意 `body_count` 仍是插入序总数：空洞用 gen=0 表示，不是把后面的槽前移
+        // （前移会让句柄↔槽的映射漂移，而那个映射是宿主缓存住的）。
+        if chunk.hidden {
+            self.clear_body_slot(index);
+            self.write_body_handle(index, 0);
+            return;
+        }
         self.write_body_handle(index, handle.into_raw_parts().0 as u64);
         let Some(body) = bodies.get(handle) else {
             return;
@@ -447,7 +520,8 @@ impl SharedArena {
             body_type,
             sleeping,
             user_data,
-            sector_of(handle),
+            chunk.sector,
+            chunk.domain,
         );
     }
 

@@ -2556,6 +2556,76 @@ jni_space!(int cosmosSectorIndexBytes() {
     mps_cosmos::ffi::cosmos_sector_index_bytes() as jint
 });
 
+// ── 宇宙域：BigInt 格点 + 生命周期（ADR-0056）──────────────────────
+// 索引是 `num_bigint::BigInt`（无界），跨语言走 **96 字节**（3 × 32 字节大端
+// 补码）。Java 侧 `new BigInteger(byte[32])` 直接读。
+jni_e_c!(int cosmosFrameAddDomain(env _env, class _class, long world, int universe,
+        int edge_exp, byte_array index_bytes) {
+    let Some(bytes) = jbytearray_to_array(&_env, index_bytes) else {
+        return -1;
+    };
+    mps_cosmos::ffi::cosmos_frame_add_domain(
+        world as isize as *mut CosmosWorld, universe as u32, edge_exp as u32, bytes.as_ptr(),
+    ) as jint
+});
+
+// 读宇宙域索引（写 96 字节）+ 边长指数。返回 1 = 是域帧。
+jni_e_c!(int cosmosFrameDomainOut(env _env, class _class, long world, int frame,
+        byte_array out_index_bytes, long out_edge_exp) {
+    let mut buf = vec![0u8; mps_cosmos::domain::DOMAIN_INDEX_BYTES];
+    let rc = mps_cosmos::ffi::cosmos_frame_domain_out(
+        world as isize as *const CosmosWorld, frame as u32,
+        buf.as_mut_ptr(), pm::<u32>(out_edge_exp),
+    );
+    if rc == 1 {
+        let _ = jbytearray_set(&_env, out_index_bytes, &buf);
+    }
+    rc as jint
+});
+
+// 世界坐标 → 宇宙域索引（写 96 字节）。返回 1 = 查到。
+jni_e_c!(int cosmosWorldDomainOf(env _env, class _class, long world,
+        double x, double y, double z, byte_array out_index_bytes) {
+    let mut buf = vec![0u8; mps_cosmos::domain::DOMAIN_INDEX_BYTES];
+    let rc = mps_cosmos::ffi::cosmos_world_domain_of(
+        world as isize as *const CosmosWorld, x, y, z, buf.as_mut_ptr(),
+    );
+    if rc == 1 {
+        let _ = jbytearray_set(&_env, out_index_bytes, &buf);
+    }
+    rc as jint
+});
+
+jni_space!(int cosmosDomainComponentBytes() {
+    mps_cosmos::ffi::cosmos_domain_component_bytes() as jint
+});
+jni_space!(int cosmosDomainIndexBytes() {
+    mps_cosmos::ffi::cosmos_domain_index_bytes() as jint
+});
+jni_space!(int cosmosDomainDefaultEdgeExp() {
+    mps_cosmos::ffi::cosmos_domain_default_edge_exp() as jint
+});
+
+// 生命周期：登记 / 卸载 / 加载 / 查询。
+jni_space!(int cosmosDomainRegister(long world, int frame) {
+    mps_cosmos::ffi::cosmos_domain_register(world as isize as *mut CosmosWorld, frame as u32) as jint
+});
+jni_space!(int cosmosDomainUnload(long world, int frame) {
+    mps_cosmos::ffi::cosmos_domain_unload(world as isize as *mut CosmosWorld, frame as u32) as jint
+});
+jni_space!(int cosmosDomainLoad(long world, int frame) {
+    mps_cosmos::ffi::cosmos_domain_load(world as isize as *mut CosmosWorld, frame as u32) as jint
+});
+jni_space!(int cosmosDomainIsLoaded(long world, int frame) {
+    mps_cosmos::ffi::cosmos_domain_is_loaded(world as isize as *const CosmosWorld, frame as u32) as jint
+});
+jni_space!(int cosmosDomainLoadedCount(long world) {
+    mps_cosmos::ffi::cosmos_domain_loaded_count(world as isize as *const CosmosWorld) as jint
+});
+jni_space!(int cosmosDomainUnloadedCount(long world) {
+    mps_cosmos::ffi::cosmos_domain_unloaded_count(world as isize as *const CosmosWorld) as jint
+});
+
 // 把刚体登记到 frame 下，帧内坐标由调用方直接给（多尺度场景的正确入口）。
 jni_space!(int cosmosBodyAssignFrameLocal(long world, long body, int frame, double lx, double ly, double lz) {
     mps_cosmos::ffi::cosmos_body_assign_frame_local(

@@ -25,7 +25,11 @@ include = ["mps-formula"]
 #   一份纯噪音 diff，`xtask verify` 的 `headers` 步会一直红。
 # - `MAX_FRAME_DEPTH`：ADR-0049 的参考系图是 Rust-only 的库（P1 明确不进
 #   C ABI），这个深度上限是纯 Rust 侧的实现常量，不该出现在宿主头文件里。
-exclude = ["Dd", "DdVec3", "Complex", "SpectralLuminance", "MAX_FRAME_DEPTH", "RECORDING_MAGIC_V1", "RECORDING_MAGIC_V2", "RECORDING_MAGIC_V3", "LANES_PER_BODY", "SCOPE_SLOTS", "ATTACH_SLOTS", "EVENT_SLOTS", "MAX_SECTOR_INDEX", "DEFAULT_SECTOR_EDGE_EXP"]
+# - `LevelInfo` / `LEVELS`：标准层级的 Rust 侧元数据表（名字/尺度/是否格点区块）。
+#   里面是 `&'static str` 与 `f64`，对 C 宿主没有任何意义；宿主拿层级走
+#   `cosmos_frame_level()` 的整数序号就够了。不挡的话 cbindgen 会往头文件里塞一个
+#   空的 `typedef struct LevelInfo LevelInfo;`。见 ADR-0054。
+exclude = ["Dd", "DdVec3", "Complex", "SpectralLuminance", "MAX_FRAME_DEPTH", "RECORDING_MAGIC_V1", "RECORDING_MAGIC_V2", "RECORDING_MAGIC_V3", "LANES_PER_BODY", "SCOPE_SLOTS", "ATTACH_SLOTS", "EVENT_SLOTS", "MAX_SECTOR_INDEX", "DEFAULT_SECTOR_EDGE_EXP", "LevelInfo", "LEVELS", "DOMAIN_COMPONENT_BYTES", "DOMAIN_INDEX_BYTES", "DOMAIN_INDEX_BITS", "DEFAULT_DOMAIN_EDGE_EXP"]
 include = [
   "Vec3",
 ]

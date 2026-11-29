@@ -14,9 +14,11 @@
 
 use mps_cosmos::arena::{
     ARENA_MAGIC, ARENA_VERSION, BODY_SLOT_STRIDE, CMD_SLOT_STRIDE, HEADER_SIZE, MAX_ARENA_BODIES,
-    MAX_ARENA_COMMANDS, MAX_ARENA_TOTAL_BYTES, OFF_BODY_COUNT, OFF_BODY_SECTOR_EDGE_EXP,
-    OFF_BODY_SECTOR_INDEX, OFF_BODY_SLOT_BASE, OFF_CMD_RING, OFF_CMD_WRITE,
+    MAX_ARENA_COMMANDS, MAX_ARENA_TOTAL_BYTES, OFF_BODY_COUNT, OFF_BODY_DOMAIN_EDGE_EXP,
+    OFF_BODY_DOMAIN_INDEX, OFF_BODY_SECTOR_EDGE_EXP, OFF_BODY_SECTOR_INDEX, OFF_BODY_SLOT_BASE,
+    OFF_CMD_RING, OFF_CMD_WRITE,
 };
+use mps_cosmos::domain::DOMAIN_INDEX_BYTES;
 use mps_cosmos::sector::{SECTOR_INDEX_BYTES, SectorIndex};
 
 #[test]
@@ -27,7 +29,7 @@ fn arena_layout_constants_are_self_consistent() {
     // + body_type(u32) + sleeping(u32) + user_data(u64) = 8+24+24+24+4+4+8 = 96；
     // v2（ADR-0055）再加 48 字节星域索引（3 × i128 大端补码）+ edge_exp(u32)
     // + 对齐填充 → 160。
-    assert_eq!(BODY_SLOT_STRIDE, 160, "body slot stride");
+    assert_eq!(BODY_SLOT_STRIDE, 256, "body slot stride");
     // 命令槽 = 5 × u64（cmd_type, body_index, a0, a1, a2）= 40。
     assert_eq!(CMD_SLOT_STRIDE, 40, "cmd slot stride");
 
@@ -42,12 +44,16 @@ fn arena_layout_constants_are_self_consistent() {
 
     // magic / version 非零且为稳定标识。
     assert_ne!(ARENA_MAGIC, 0);
-    // v2：body 槽加了星域区块索引（48B + edge_exp），布局变了就升版本。
-    assert_eq!(ARENA_VERSION, 2);
+    // v3（ADR-0056）：body 槽再加宇宙域索引（96B + edge_exp），布局变了就升版本。
+    assert_eq!(ARENA_VERSION, 3);
     // 星域区块字段必须落在槽内，且不与他人重叠。
     assert!(OFF_BODY_SECTOR_INDEX + SECTOR_INDEX_BYTES <= OFF_BODY_SECTOR_EDGE_EXP);
     assert!(OFF_BODY_SECTOR_EDGE_EXP + 4 <= BODY_SLOT_STRIDE as usize);
     assert_eq!(SECTOR_INDEX_BYTES, 48, "3 × 16 字节大端补码");
+    // 宇宙域字段：96 字节，紧跟保留区之后，末尾不越界。
+    assert_eq!(DOMAIN_INDEX_BYTES, 96, "3 × 32 字节大端补码");
+    assert!(OFF_BODY_DOMAIN_EDGE_EXP + 4 <= OFF_BODY_DOMAIN_INDEX);
+    assert!(OFF_BODY_DOMAIN_INDEX + DOMAIN_INDEX_BYTES <= BODY_SLOT_STRIDE as usize);
 }
 
 #[test]
@@ -149,11 +155,15 @@ fn arena_body_slot_records_the_sector_chunk() {
     // h0 在区块内（负索引，考验补码），h1 不在任何区块。
     let chunk = SectorIndex::new(-3, 7, -1);
     let edge_exp = 53u32;
-    arena.flush_all_bodies_with_sectors(&bodies, &|handle| {
+    arena.flush_all_bodies_with_chunks(&bodies, &|handle| {
         if handle == h0 {
-            Some((chunk, edge_exp))
+            mps_cosmos::arena::ChunkRef {
+                sector: Some((chunk, edge_exp)),
+                domain: None,
+                hidden: false,
+            }
         } else {
-            None
+            mps_cosmos::arena::ChunkRef::EMPTY
         }
     });
 

@@ -110,6 +110,28 @@ public final class MPSNative {
     public static native int cosmosSectorComponentBytes();
     public static native int cosmosSectorIndexBytes();
 
+    // ── 宇宙域：BigInt 格点 + 生命周期（ADR-0056）────────────────────
+    /** 在 universe 下建宇宙域帧；indexBytes 是 96 字节（3 × 32 字节大端补码）。 */
+    public static native int cosmosFrameAddDomain(long world, int universe, int edgeExp,
+            byte[] indexBytes);
+    /** 读宇宙域索引（写 96 字节）+ 边长指数。返回 1 = 是域帧。 */
+    public static native int cosmosFrameDomainOut(long world, int frame,
+            byte[] outIndexBytes, long outEdgeExp);
+    /** 世界坐标 → 宇宙域索引（写 96 字节）。返回 1 = 查到。 */
+    public static native int cosmosWorldDomainOf(long world, double x, double y, double z,
+            byte[] outIndexBytes);
+    /** 每个分量 32 字节 / 完整索引 96 字节 / 默认边长指数。 */
+    public static native int cosmosDomainComponentBytes();
+    public static native int cosmosDomainIndexBytes();
+    public static native int cosmosDomainDefaultEdgeExp();
+    /** 生命周期：登记 / 卸载（冻结+存档）/ 加载（恢复）/ 查询。 */
+    public static native int cosmosDomainRegister(long world, int frame);
+    public static native int cosmosDomainUnload(long world, int frame);
+    public static native int cosmosDomainLoad(long world, int frame);
+    public static native int cosmosDomainIsLoaded(long world, int frame);
+    public static native int cosmosDomainLoadedCount(long world);
+    public static native int cosmosDomainUnloadedCount(long world);
+
     // ── 录制 v4：区块元数据进录制（ADR-0055）─────────────────────────
     /** 给已推入的 scope 补区块元数据；scopeId 与 pushFrameScope 完全相同。 */
     public static native int debugRecordingPushFrameSector(long world, int scopeId, int edgeExp,
@@ -139,18 +161,44 @@ public final class MPSNative {
      * 应的整数，因为 Rust 侧的 {@code i128::to_be_bytes()} 恰好就是大端补码。
      */
     private static byte[] toFixed16(BigInteger value) {
-        byte[] raw = value.toByteArray();
-        byte[] out = new byte[16];
-        java.util.Arrays.fill(out, (byte) (value.signum() < 0 ? 0xFF : 0x00));
-        int n = Math.min(raw.length, 16);
-        System.arraycopy(raw, raw.length - n, out, 16 - n, n);
-        return out;
+        return toFixedN(value, 16);
     }
 
     /** 从 48 字节缓冲里读第 {@code component} 个分量（0=x, 1=y, 2=z）。 */
     private static BigInteger from16(byte[] bytes, int component) {
-        byte[] slice = new byte[16];
-        System.arraycopy(bytes, component * 16, slice, 0, 16);
+        return fromN(bytes, component, 16);
+    }
+
+    /** 宇宙域用 32 字节分量（256 位）：同一套补位/截断规则。 */
+    private static byte[] toFixed32(BigInteger value) {
+        return toFixedN(value, 32);
+    }
+
+    /** 从 96 字节缓冲里读第 {@code component} 个分量（每分量 32 字节）。 */
+    private static BigInteger from32(byte[] bytes, int component) {
+        return fromN(bytes, component, 32);
+    }
+
+    /**
+     * 把 {@link BigInteger} 写成**定长 {@code width} 字节大端二进制补码**。
+     *
+     * <p>宽度是调用方给的不是常量：星域用 16（i128），宇宙域用 32（BigInt 的
+     * 256 位编码）。两种宽度共用同一套「按符号补位 + 右对齐截断」规则，所以只
+     * 需要这一个实现——两份几乎相同的代码迟早会漂移。
+     */
+    private static byte[] toFixedN(BigInteger value, int width) {
+        byte[] raw = value.toByteArray();
+        byte[] out = new byte[width];
+        java.util.Arrays.fill(out, (byte) (value.signum() < 0 ? 0xFF : 0x00));
+        int n = Math.min(raw.length, width);
+        System.arraycopy(raw, raw.length - n, out, width - n, n);
+        return out;
+    }
+
+    /** 从 {@code bytes} 里读第 {@code component} 个 {@code width} 字节分量。 */
+    private static BigInteger fromN(byte[] bytes, int component, int width) {
+        byte[] slice = new byte[width];
+        System.arraycopy(bytes, component * width, slice, 0, width);
         return new BigInteger(slice);
     }
 
@@ -299,16 +347,16 @@ public final class MPSNative {
             int uni = cosmosFrameAddRoot(world);
             check(cosmosFrameLevel(world, uni) == -1, "root created via plain add_root has no level");
 
-            // 层级链：星系 → 星域 → 标定点 → 恒星（level 1..4）。
-            int gal = cosmosFrameAddChildLeveled(world, uni, 1.0e26, 0, 0, 1);
-            check(gal > 0 && cosmosFrameLevel(world, gal) == 1, "galaxy level");
-            int sec = cosmosFrameAddChildLeveled(world, gal, 1.0e22, 0, 0, 2);
-            check(cosmosFrameLevel(world, sec) == 2, "sector level");
-            int bary = cosmosFrameAddChildLeveled(world, sec, 1.0e19, 0, 0, 3);
-            check(cosmosFrameLevel(world, bary) == 3, "barycenter level");
+            // 层级链：星系 → 星域 → 标定点 → 恒星（level 2..5，宇宙域占 1）。
+            int gal = cosmosFrameAddChildLeveled(world, uni, 1.0e26, 0, 0, 2);
+            check(gal > 0 && cosmosFrameLevel(world, gal) == 2, "galaxy level");
+            int sec = cosmosFrameAddChildLeveled(world, gal, 1.0e22, 0, 0, 3);
+            check(cosmosFrameLevel(world, sec) == 3, "sector level");
+            int bary = cosmosFrameAddChildLeveled(world, sec, 1.0e19, 0, 0, 4);
+            check(cosmosFrameLevel(world, bary) == 4, "barycenter level");
 
-            // 反序被拒：在标定点（3）下建星系（1）。
-            check(cosmosFrameAddChildLeveled(world, bary, 1.0, 0, 0, 1)
+            // 反序被拒：在标定点（4）下建星系（2）。
+            check(cosmosFrameAddChildLeveled(world, bary, 1.0, 0, 0, 2)
                             == FRAME_LEVEL_OUT_OF_ORDER,
                     "level must increase strictly");
 
@@ -325,13 +373,13 @@ public final class MPSNative {
             check(cosmosFrameSetBarycenter(world, bary, members.address(), 2) == FRAME_OK,
                     "barycenter from two equal masses");
 
-            int starA = cosmosFrameAddChildLeveled(world, bary, 0, 0, 0, 4);
-            int starB = cosmosFrameAddChildLeveled(world, bary, 2.0e11, 0, 0, 4);
+            int starA = cosmosFrameAddChildLeveled(world, bary, 0, 0, 0, 5);
+            int starB = cosmosFrameAddChildLeveled(world, bary, 2.0e11, 0, 0, 5);
             check(starA > 0 && starB > 0, "two stars under the barycenter");
 
             // 恒星-行星：把一颗彗星从恒星系「捕获」到行星系。
-            int planet = cosmosFrameAddChildLeveled(world, starA, 1.5e11, 0, 0, 5);
-            check(cosmosFrameLevel(world, planet) == 5, "planet level");
+            int planet = cosmosFrameAddChildLeveled(world, starA, 1.5e11, 0, 0, 6);
+            check(cosmosFrameLevel(world, planet) == 6, "planet level");
 
             long comet = cosmosWorldInsertBody(world,
                     cosmosSatelliteBuilder(1000.0, 0, 0, 0, 0, 0, 0, 0.1));
@@ -355,6 +403,57 @@ public final class MPSNative {
             check(cosmosBodyReparentFrame(world, comet, alien) == FRAME_DIFFERENT_ROOT,
                     "cross-root reparent must be rejected");
 
+            // ── 宇宙域：BigInt 格点 + 加载/卸载（ADR-0056）───────────────
+            // 索引是 num_bigint::BigInt（无界），跨语言走 96 字节
+            // （3 × 32 字节大端补码）→ Java 的 BigInteger。
+            check(cosmosDomainComponentBytes() == 32, "domain component is 32 bytes");
+            check(cosmosDomainIndexBytes() == 96, "domain index is 3 × 32 = 96 bytes");
+            check(cosmosDomainDefaultEdgeExp() == 80, "default domain edge is 2^80 m");
+
+            int uniDom = cosmosFrameAddRoot(world);
+            byte[] domIdx = new byte[96];
+            // 一个「大」索引：2^200，用来证明 BigInt 而非 i128/i64。
+            System.arraycopy(toFixed32(BigInteger.ONE.shiftLeft(200)), 0, domIdx, 0, 32);
+            System.arraycopy(toFixed32(BigInteger.valueOf(-2)), 0, domIdx, 32, 32);
+            System.arraycopy(toFixed32(BigInteger.valueOf(7)), 0, domIdx, 64, 32);
+            int domFrame = cosmosFrameAddDomain(world, uniDom, 80, domIdx);
+            check(domFrame > 0, "domain frame creation");
+            check(cosmosFrameLevel(world, domFrame) == 1, "domain level is 1");
+
+            byte[] domOut = new byte[96];
+            MemorySegment domEdge = arena.allocate(8, 8);
+            check(cosmosFrameDomainOut(world, domFrame, domOut, domEdge.address()) == 1,
+                    "read domain index");
+            check(from32(domOut, 0).equals(BigInteger.ONE.shiftLeft(200)),
+                    "domain x survives as BigInt (2^200)");
+            check(from32(domOut, 1).equals(BigInteger.valueOf(-2)), "domain y is negative");
+            check(from32(domOut, 2).equals(BigInteger.valueOf(7)), "domain z");
+            check(domEdge.get(JAVA_INT, 0) == 80, "domain edge exponent");
+
+            // 非域帧返回 0。
+            check(cosmosFrameDomainOut(world, uniDom, domOut, domEdge.address()) == 0,
+                    "a plain root is not a domain");
+
+            // 世界坐标 → 域归属：原点在 0 号域。
+            check(cosmosWorldDomainOf(world, 0.0, 0.0, 0.0, domOut) == 1, "domain_of at origin");
+            check(from32(domOut, 0).signum() == 0 && from32(domOut, 1).signum() == 0
+                            && from32(domOut, 2).signum() == 0,
+                    "origin belongs to domain (0,0,0)");
+
+            // 生命周期：登记 → 卸载 → 加载。
+            check(cosmosDomainRegister(world, domFrame) == FRAME_OK, "register domain");
+            check(cosmosDomainIsLoaded(world, domFrame) == 1, "registered domain is loaded");
+            check(cosmosDomainLoadedCount(world) == 1, "one loaded domain");
+            check(cosmosDomainUnload(world, domFrame) == FRAME_OK, "unload domain");
+            check(cosmosDomainIsLoaded(world, domFrame) == 0, "domain is now unloaded");
+            check(cosmosDomainUnloadedCount(world) == 1, "one unloaded domain");
+            check(cosmosDomainLoad(world, domFrame) == FRAME_OK, "reload domain");
+            check(cosmosDomainIsLoaded(world, domFrame) == 1, "domain is loaded again");
+
+            // 未登记的帧：is_loaded 返回 -1（不是域）。
+            check(cosmosDomainIsLoaded(world, uniDom) == -1, "plain root is not a registered domain");
+
+
             // ── 星域 i128 均匀格点（ADR-0055）───────────────────────────
             // 索引是 i128；跨语言走 16 字节大端补码 → Java 的 BigInteger。
             check(cosmosSectorComponentBytes() == 16, "component is 16 bytes");
@@ -367,7 +466,7 @@ public final class MPSNative {
             System.arraycopy(toFixed16(BigInteger.valueOf(7)), 0, idxBytes, 32, 16);
             int sectorIdx = cosmosFrameAddSector(world, gal, 53, idxBytes);
             check(sectorIdx > 0, "sector frame creation");
-            check(cosmosFrameLevel(world, sectorIdx) == 2, "sector level is 2");
+            check(cosmosFrameLevel(world, sectorIdx) == 3, "sector level is 3");
 
             byte[] idxOut = new byte[48];
             MemorySegment edgeOut = arena.allocate(8, 8);

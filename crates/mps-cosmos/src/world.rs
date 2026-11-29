@@ -24,6 +24,7 @@ use mps_formula::astrophysics::{hill_sphere_radius, roche_limit_report};
 use mps_formula::celestial_data::{AU, CelestialBody, G, MOONS, Moon};
 use mps_formula::ffi::RocheLimitReport;
 use rapier3d::math::Pose;
+use rapier3d::prelude::RigidBodyType;
 use rapier3d::prelude::{
     BroadPhaseBvh, CCDSolver, ColliderHandle, ColliderSet, ImpulseJointSet, IntegrationParameters,
     IslandManager, MultibodyJointSet, NarrowPhase, PhysicsPipeline, RigidBodyBuilder,
@@ -463,6 +464,12 @@ pub struct CosmosWorld {
     /// 参考系图 + 每体的权威帧内状态。**空时零开销**——`is_active() == false`
     /// 时下面所有热路径走与改动前逐位相同的分支。
     frames: FrameScope,
+    /// 宇宙域的加载/卸载与状态缓存（[ADR-0056]）。域很少改变，所以它是**帧级**
+    /// 静态数据，不进每体每步的热路径；只有 arena flush 会查一次「这体所在域是否
+    /// 已卸载」。
+    ///
+    /// [ADR-0056]: ../../../docs/adr/0056-universe-domain-lattice.md
+    domains: crate::domain_registry::DomainRegistry,
 }
 
 /// 一次 `step` 的诊断结果。调用方原本只能靠 `step` 的静默 return 猜
@@ -573,6 +580,7 @@ impl CosmosWorld {
             arena_cmd_torques: Vec::new(),
             radio: None,
             frames: FrameScope::new(),
+            domains: crate::domain_registry::DomainRegistry::new(),
         }
     }
 
@@ -651,6 +659,7 @@ impl CosmosWorld {
             // 帧作用域绑在刚体句柄上，而 clone_shallow 明确丢弃全部刚体状态——
             // 留一份指向不存在体的帧内坐标只会让下一帧读到幽灵状态。
             frames: FrameScope::new(),
+            domains: crate::domain_registry::DomainRegistry::new(),
         }
     }
 
@@ -1183,11 +1192,13 @@ impl CosmosWorld {
 
         // --- Arena: flush body slots (Rust→Java zero-copy readback) ---
         if let Some(ref arena) = self.shared_arena {
-            // 每个体附带**所属星域区块**（ADR-0055）：宿主按区块加载/卸载要的是
-            // 「这块空间」，所以取的是最近的星域**祖先**，不是体自己的帧。
+            // 每个体附带**所属区块**（星域 ADR-0055 + 宇宙域 ADR-0056）：宿主按
+            // 区块加载/卸载要的是「这块空间」，所以取的是最近的**祖先**，不是体
+            // 自己的帧。两级一次走完父链。
             let frames = &self.frames;
-            arena.flush_all_bodies_with_sectors(&self.bodies, &|handle| {
-                Self::enclosing_sector(frames, handle)
+            let domains = &self.domains;
+            arena.flush_all_bodies_with_chunks(&self.bodies, &|handle| {
+                Self::enclosing_chunk(frames, domains, handle)
             });
         }
 
@@ -1627,6 +1638,197 @@ impl CosmosWorld {
             cur = f.parent();
         }
         None
+    }
+
+    /// 登记一个**宇宙域**帧，让它进入加载/卸载管理（[ADR-0056]）。
+    ///
+    /// 建帧（`add_domain`）与登记分开是因为两者职责不同：帧图只管拓扑与坐标，
+    /// 加载状态是**宿主侧的生命周期**，属于世界而不是帧图。分开也让「不关心域
+    /// 生命周期的测试」不必碰注册表。
+    ///
+    /// [ADR-0056]: ../../../docs/adr/0056-universe-domain-lattice.md
+    pub fn domain_register(&mut self, frame: FrameId) -> Result<(), FrameError> {
+        let Some(f) = self.frames.graph().frame(frame) else {
+            return Err(FrameError::UnknownFrame);
+        };
+        let Some((index, edge_exp)) = f.domain() else {
+            return Err(FrameError::UnknownFrame);
+        };
+        let (index, edge_exp) = (index.clone(), edge_exp);
+        self.domains.register(frame, index, edge_exp);
+        Ok(())
+    }
+
+    /// 该域是否已加载；`None` = 没登记过。
+    pub fn domain_is_loaded(&self, frame: FrameId) -> Option<bool> {
+        self.domains.is_loaded(frame)
+    }
+
+    /// 已加载 / 已卸载的域数。
+    pub fn domain_loaded_count(&self) -> usize {
+        self.domains.loaded_count()
+    }
+    /// 见 [`Self::domain_loaded_count`]。
+    pub fn domain_unloaded_count(&self) -> usize {
+        self.domains.unloaded_count()
+    }
+
+    /// 域注册表（只读）。
+    pub fn domains(&self) -> &crate::domain_registry::DomainRegistry {
+        &self.domains
+    }
+
+    /// 域子树里的所有帧（含域帧自己）。
+    fn subtree_frames(&self, root: FrameId) -> Result<Vec<FrameId>, FrameError> {
+        let graph = self.frames.graph();
+        if graph.frame(root).is_none() {
+            return Err(FrameError::UnknownFrame);
+        }
+        Ok(graph
+            .ids()
+            .filter(|id| graph.is_ancestor(root, *id))
+            .collect())
+    }
+
+    /// **卸载**一个宇宙域：把权威状态存进缓存，并冻结域内的动态体（[ADR-0056]）。
+    ///
+    /// 为什么必须冻结：只拷状态不冻结的话，体在卸载期间继续积分，缓存立刻过期；
+    /// 下次 `load` 会把它们拉回旧时刻——一次静默的「时间倒流」，比不缓存危险。
+    ///
+    /// 已是卸载态时返回 `Ok(())`（幂等）。
+    ///
+    /// [ADR-0056]: ../../../docs/adr/0056-universe-domain-lattice.md
+    pub fn domain_unload(&mut self, frame: FrameId) -> Result<(), FrameError> {
+        match self.domains.is_loaded(frame) {
+            None => return Err(FrameError::UnknownFrame),
+            Some(false) => return Ok(()),
+            Some(true) => {}
+        }
+        let ids = self.subtree_frames(frame)?;
+
+        // 1. 帧状态快照。
+        let mut frames_snap = Vec::with_capacity(ids.len());
+        for id in &ids {
+            let Some(f) = self.frames.graph().frame(*id) else {
+                return Err(FrameError::UnknownFrame);
+            };
+            frames_snap.push((*id, f.origin(), f.rotation(), f.angular_velocity()));
+        }
+
+        // 2. 域内带帧体的权威状态快照 + 体型。
+        let mut bodies_snap = Vec::new();
+        for h in self.frames.framed_handles().to_vec() {
+            let Some(st) = self.frames.state(h) else {
+                continue;
+            };
+            if !ids.contains(&st.frame) {
+                continue;
+            }
+            let Some(body) = self.bodies.get(h) else {
+                continue;
+            };
+            bodies_snap.push((h, st.position, st.velocity, body.body_type()));
+        }
+
+        // 3. 冻结（改 Fixed）。必须在快照之后：快照要记的是**冻结前**的体型。
+        for (h, .., ty) in &bodies_snap {
+            if matches!(
+                ty,
+                RigidBodyType::Dynamic | RigidBodyType::KinematicVelocityBased
+            ) && let Some(b) = self.bodies.get_mut(*h)
+            {
+                b.set_body_type(RigidBodyType::Fixed, true);
+            }
+        }
+
+        let Some(slot) = self.domains.slot_mut(frame) else {
+            return Err(FrameError::UnknownFrame);
+        };
+        slot.cache = Some(crate::domain_registry::DomainCache {
+            frames: frames_snap,
+            bodies: bodies_snap,
+        });
+        Ok(())
+    }
+
+    /// **加载**一个宇宙域：从缓存恢复帧状态与体内的权威状态，并还原体型（[ADR-0056]）。
+    ///
+    /// 已是加载态时返回 `Ok(())`（幂等）。
+    ///
+    /// 恢复写的是**帧内**坐标/速度（[ADR-0050] 的权威值），不是根帧视图——后者
+    /// 只是缓存，深度一深就丢位。
+    ///
+    /// [ADR-0050]: ../../../docs/adr/0050-frame-scoped-bodies.md
+    /// [ADR-0056]: ../../../docs/adr/0056-universe-domain-lattice.md
+    pub fn domain_load(&mut self, frame: FrameId) -> Result<(), FrameError> {
+        let Some(slot) = self.domains.slot_mut(frame) else {
+            return Err(FrameError::UnknownFrame);
+        };
+        let Some(cache) = slot.cache.take() else {
+            return Ok(());
+        };
+        for (id, origin, rot, omega) in &cache.frames {
+            let g = self.frames.graph_mut();
+            g.set_origin(*id, *origin);
+            g.set_rotation(*id, *rot);
+            g.set_angular_velocity(*id, *omega);
+        }
+        for (h, pos, vel, ty) in &cache.bodies {
+            self.frames.set_local_position(*h, *pos);
+            self.frames.set_velocity(*h, *vel);
+            if let Some(b) = self.bodies.get_mut(*h) {
+                b.set_body_type(*ty, true);
+            }
+        }
+        Ok(())
+    }
+
+    /// 一个带帧刚体**所属的两级区块**（星域 + 宇宙域），一次父链走完（[ADR-0056]）。
+    ///
+    /// 两级**各自取最近的祖先**：一个体可能挂在行星帧下，它的最近星域祖先和最近
+    /// 宇宙域祖先是同一串父链上**不同深度**的两个帧（域在星系之上、星域在星系
+    /// 之下）。所以不能「找到第一个就收工」，要分别记录、都找到才停。
+    ///
+    /// 一次遍历同时给出两者，是为了让 `flush_all_bodies` 的每体开销保持一次指针
+    /// 追逐（≤ `MAX_FRAME_DEPTH` 跳），而不是两级各走一遍。
+    ///
+    /// [ADR-0056]: ../../../docs/adr/0056-universe-domain-lattice.md
+    pub fn enclosing_chunk<'a>(
+        frames: &'a crate::frame_scope::FrameScope,
+        domains: &crate::domain_registry::DomainRegistry,
+        handle: RigidBodyHandle,
+    ) -> crate::arena::ChunkRef<'a> {
+        let mut out = crate::arena::ChunkRef::EMPTY;
+        let Some(state) = frames.state(handle) else {
+            return out;
+        };
+        let graph = frames.graph();
+        let mut cur = Some(state.frame);
+        let mut domain_frame = None;
+        while let Some(id) = cur {
+            let Some(f) = graph.frame(id) else {
+                break;
+            };
+            if out.sector.is_none()
+                && let Some(s) = f.sector()
+            {
+                out.sector = Some(s);
+            }
+            if out.domain.is_none()
+                && let Some(d) = f.domain_entry()
+            {
+                out.domain = Some(d);
+                domain_frame = Some(id);
+            }
+            if out.sector.is_some() && out.domain.is_some() {
+                break;
+            }
+            cur = f.parent();
+        }
+        // 已卸载的域不上传：宿主因此不为它占 arena 镜像内存。没登记的域按「加载」
+        // 处理——注册表缺项不该让体从宿主眼里消失。
+        out.hidden = domain_frame.is_some_and(|id| domains.is_unloaded(id));
+        out
     }
 
     /// 把当前帧作用域状态**导出成 v3 录制的两段槽**：
@@ -3105,6 +3307,9 @@ impl Clone for CosmosWorld {
             // 深拷贝保留帧图与帧内状态：克隆体有一致的刚体集合，帧内坐标因此
             // 仍然有效（与 `clone_shallow` 相反——那里刚体被丢弃）。
             frames: self.frames.clone(),
+            // 域注册表与缓存一起深拷贝：卸载中的域在克隆体里也必须还是卸载的，
+            // 否则克隆体会悄悄把冻结的体重新算起来。
+            domains: self.domains.clone(),
         }
     }
 }

@@ -25,6 +25,8 @@ pub mod cosmos {
     pub mod central_body_switch;
     pub mod convergence;
     pub mod cross_world;
+    pub mod domain;
+    pub mod domain_registry;
     pub mod drag_terminal_velocity;
     pub mod drift_matrix;
     pub mod error;
@@ -81,7 +83,6 @@ pub mod rapier {
     pub mod debug_recording;
     pub mod disasters;
     pub mod disciplines;
-    pub mod domain;
     pub mod dop;
     pub mod electromagnetism;
     pub mod emag;

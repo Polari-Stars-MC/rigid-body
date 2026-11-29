@@ -47,7 +47,7 @@
 #[cfg(test)]
 pub const CURRENT_ARENA_VERSION: u32 = 2;
 #[cfg(test)]
-pub const CURRENT_ABI_VERSION: u32 = 2;
+pub const CURRENT_ABI_VERSION: u32 = 3;
 
 #[cfg(test)]
 mod tests {
