@@ -389,16 +389,16 @@ fn write_atomically(path: &Path, bytes: &[u8]) -> Result<()> {
 // ---------------------------------------------------------------------------
 
 /// zigzag：把有符号 `i64` 映射成无符号，负值与小正整数都只占 1 字节。
-fn zigzag_i64(v: i64) -> u64 {
+pub(crate) fn zigzag_i64(v: i64) -> u64 {
     ((v << 1) ^ (v >> 63)) as u64
 }
 
-fn unzigzag_i64(v: u64) -> i64 {
+pub(crate) fn unzigzag_i64(v: u64) -> i64 {
     ((v >> 1) as i64) ^ -((v & 1) as i64)
 }
 
 /// LEB128 无符号变长整数。
-fn put_varint(out: &mut Vec<u8>, mut v: u64) {
+pub(crate) fn put_varint(out: &mut Vec<u8>, mut v: u64) {
     loop {
         let mut byte = (v & 0x7F) as u8;
         v >>= 7;
@@ -413,7 +413,7 @@ fn put_varint(out: &mut Vec<u8>, mut v: u64) {
 }
 
 /// LEB128 解码；越界/超 64 位/截断返回 `None`。
-fn get_varint(input: &[u8], pos: &mut usize) -> Option<u64> {
+pub(crate) fn get_varint(input: &[u8], pos: &mut usize) -> Option<u64> {
     let mut result = 0u64;
     let mut shift = 0u32;
     loop {
@@ -430,11 +430,11 @@ fn get_varint(input: &[u8], pos: &mut usize) -> Option<u64> {
     }
 }
 
-fn put_f64(out: &mut Vec<u8>, v: f64) {
+pub(crate) fn put_f64(out: &mut Vec<u8>, v: f64) {
     out.extend_from_slice(&v.to_le_bytes());
 }
 
-fn get_f64(input: &[u8], pos: &mut usize) -> Option<f64> {
+pub(crate) fn get_f64(input: &[u8], pos: &mut usize) -> Option<f64> {
     let end = pos.checked_add(8)?;
     let mut buf = [0u8; 8];
     buf.copy_from_slice(input.get(*pos..end)?);
@@ -457,13 +457,13 @@ fn get_vec3(input: &[u8], pos: &mut usize) -> Option<Vector> {
 }
 
 /// 有符号幅值：`1 字节符号 + varint 长度 + 幅值字节（大端）`。
-fn put_mag(out: &mut Vec<u8>, negative: bool, mag: &[u8]) {
+pub(crate) fn put_mag(out: &mut Vec<u8>, negative: bool, mag: &[u8]) {
     out.push(u8::from(negative));
     put_varint(out, mag.len() as u64);
     out.extend_from_slice(mag);
 }
 
-fn get_mag(input: &[u8], pos: &mut usize) -> Option<(bool, Vec<u8>)> {
+pub(crate) fn get_mag(input: &[u8], pos: &mut usize) -> Option<(bool, Vec<u8>)> {
     let negative = *input.get(*pos)? != 0;
     *pos += 1;
     let len = usize::try_from(get_varint(input, pos)?).ok()?;
@@ -473,12 +473,12 @@ fn get_mag(input: &[u8], pos: &mut usize) -> Option<(bool, Vec<u8>)> {
     Some((negative, mag))
 }
 
-fn put_bigint(out: &mut Vec<u8>, v: &BigInt) {
+pub(crate) fn put_bigint(out: &mut Vec<u8>, v: &BigInt) {
     let (sign, mag) = v.to_bytes_be();
     put_mag(out, sign == num_bigint::Sign::Minus, &mag);
 }
 
-fn get_bigint(input: &[u8], pos: &mut usize) -> Option<BigInt> {
+pub(crate) fn get_bigint(input: &[u8], pos: &mut usize) -> Option<BigInt> {
     let (negative, mag) = get_mag(input, pos)?;
     let sign = if negative {
         num_bigint::Sign::Minus
@@ -491,7 +491,7 @@ fn get_bigint(input: &[u8], pos: &mut usize) -> Option<BigInt> {
 }
 
 /// 星域索引是 `i128`：用变长（小索引只占 2 字节，定长 16 字节太浪费）。
-fn put_i128(out: &mut Vec<u8>, v: i128) {
+pub(crate) fn put_i128(out: &mut Vec<u8>, v: i128) {
     let bytes = v.to_be_bytes();
     let negative = v < 0;
     // 去掉前导的符号扩展字节，只留有效幅值。
@@ -512,7 +512,7 @@ fn put_i128(out: &mut Vec<u8>, v: i128) {
     put_mag(out, negative, &bytes[start..]);
 }
 
-fn get_i128(input: &[u8], pos: &mut usize) -> Option<i128> {
+pub(crate) fn get_i128(input: &[u8], pos: &mut usize) -> Option<i128> {
     let (negative, mag) = get_mag(input, pos)?;
     if mag.len() > 16 {
         return None;
@@ -522,12 +522,12 @@ fn get_i128(input: &[u8], pos: &mut usize) -> Option<i128> {
     Some(i128::from_be_bytes(buf))
 }
 
-fn put_str(out: &mut Vec<u8>, s: &str) {
+pub(crate) fn put_str(out: &mut Vec<u8>, s: &str) {
     put_varint(out, s.len() as u64);
     out.extend_from_slice(s.as_bytes());
 }
 
-fn get_str(input: &[u8], pos: &mut usize) -> Option<String> {
+pub(crate) fn get_str(input: &[u8], pos: &mut usize) -> Option<String> {
     let len = usize::try_from(get_varint(input, pos)?).ok()?;
     let end = pos.checked_add(len)?;
     let s = std::str::from_utf8(input.get(*pos..end)?).ok()?.to_owned();

@@ -121,6 +121,23 @@ pub struct DomainLattice { edge_exp: u32 }        // 边长 = 2^edge_exp，默�
 连名字一起重建出来。进程内的 `DomainCache` 仍是「帧必须已存在」的轻量路径，两者
 职责不同，不要混。
 
+名字有 **C ABI**（`cosmos_frame_set_name` / `cosmos_frame_name_len` /
+`cosmos_frame_name_out`）与 **JNI**（`cosmosFrameSetName` / `cosmosFrameName`）。
+这不是多余的一层：归档里存名字，而名字若只能从 Rust 设，宿主建出来的域归档里就永远
+是 `None`——「存档包括星系名」会在实际用法里变成一次空头承诺。
+
+三处刻意的选择：
+
+- **两段式读取**（先 `name_len` 再 `name_out`）：ABI 不猜缓冲大小，也不会把半个
+  UTF-8 码点写进调用方内存——`name_out` 在容量不足时**一个字节都不写**，只返回完整
+  长度供扩容。
+- **`null` 与空串同义**：都表示「清除」。存档里「没有名字」只有一个表示，否则往返
+  之后「空名字」会冒充「无名字」。
+- **非 UTF-8 拒绝**，不塞坏字符串。
+
+Java 侧用原生 `String`（`jstring` ↔ UTF-8 的转换在 JNI 里做）；热路径不走这条路，
+名字本来就不参与计算。
+
 路径有两种用法，都存在：
 
 | 用法 | 谁定文件名 | 适合 |
@@ -169,11 +186,17 @@ pub struct DomainLattice { edge_exp: u32 }        // 边长 = 2^edge_exp，默�
 - **宇宙可无限延展**：新域就是新根 + 新 BigInt 索引，不需要改任何既有域。
 - **不活跃的域不占 arena 带宽**，且在重载时状态逐位回来（卸载前的帧内坐标/速度）。
 - **破坏性**：层级号与 arena 槽布局都变了，`ABI_VERSION` 2→3、`ARENA_VERSION` 2→3。
+- 名字是**语义层**：宿主终于能把帧号认成现实天体，且它随档往返。
 - 已知限制：
   - 域注册表不释放内存（见 §5）；
-  - 录制（v4）**尚未记录域元数据**：回放后域帧的 `sector()`/`domain()` 会消失
-    （动力学仍逐位一致，因为原点被精确拷贝）。补它需要一个新录制版本，且域索引
-    不能塞 f64 槽（256 位）——要用 8 × 32 位分肢或独立字节段。
+  - **存档只存体的状态，不存体的定义**（几何/质量/碰撞体）。恢复要求这些句柄已经
+    存在，所以「进程重启后冷启动」现在做不到——那需要世界级快照（另一层）；
+  - ~~录制（v4）尚未记录域元数据~~ **已落地（v5）**：新增独立的域段，每项 27 个
+    f64 槽（帧 id / `edge_exp` / 有无索引 / 24 个 32 位半肢）。域索引**不能**用
+    `f64::from_bits` 打包：负索引补码以 `0xFF` 开头，位模式正是 **NaN**，Java 的
+    `double` 往返会把它 quiet 掉。C ABI 是 `cosmos_world_export_frame_domains` /
+    `debug_recording_push_frame_domain`，JNI 同名 camelCase。见
+    [ADR-0058](0058-world-snapshot.md)（世界快照同时补上了「体定义」那一层）。
 
 ## 相关代码
 
@@ -190,7 +213,7 @@ pub struct DomainLattice { edge_exp: u32 }        // 边长 = 2^edge_exp，默�
 - `crates/mps-cosmos/src/ffi.rs`（`cosmos_frame_add_domain` / `domain_out` /
   `world_domain_of` / 6 个生命周期入口）
 - `crates/mps-test/src/cosmos/domain.rs`（20 条）、`domain_registry.rs`（8 条）、
-  `domain_store.rs`（13 条，含空世界重建）
+  `domain_store.rs`（16 条，含空世界重建）、`world_store.rs`（11 条，含冷启动与卸载态）、`ffi.rs`（+3 条帧名 ABI）
 - [ADR-0054](0054-cosmos-frame-hierarchy.md)（层级与 NCA）、
   [ADR-0055](0055-sector-lattice.md)（星域格点）、
   [ADR-0050](0050-frame-scoped-bodies.md)（帧内坐标是权威值）、

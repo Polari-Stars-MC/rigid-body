@@ -71,6 +71,48 @@ const RECORDING_MAGIC_V3: u64 = 0x4d50534452303331;
 ///
 /// [ADR-0055]: ../../../../docs/adr/0055-sector-lattice.md
 const RECORDING_MAGIC_V4: u64 = 0x4d50534452303431;
+/// v5 frame magic: `MPSDR05`（帧尾追加**宇宙域**段）。
+///
+/// 为什么必须换版本号：v5 帧比 v4 多一整段，v4 解码器读完 attach 段就以为帧结束，
+/// 多出来的槽会被当成**下一帧的 magic**。版本号是唯一能让旧解码器明确停手的东西。
+///
+/// 为什么域索引**不能**塞进 f64 槽（v4 的星域走的是槽 13..16 的 `as f64`）：星域是
+/// `i128` 且限定在 `2^52` 内，`as f64` 逐位精确；而宇宙域索引是 **256 位**
+/// （96 字节补码），`as f64` 会直接丢高位。用 `f64::from_bits` 打包原始字节更糟：
+/// 负索引的补码以 `0xFF` 开头，位模式 `0xFFF8...` 正是 **NaN**，而 Java 的
+/// `double` 往返可能把它 quiet 成另一个 NaN——索引就悄悄变了。
+///
+/// 所以 v5 用 8 个槽装一个域项，索引按 **4 个 uint64 分肢**存（转成精确可表示的
+/// 小整数，绝不产生 NaN/Inf），拼回去再解释成 96 字节大端补码。
+const RECORDING_MAGIC_V5: u64 = 0x4d50534452303531;
+
+/// v5 宇宙域段每项槽数。
+///
+/// 布局：`[0] frame_id+1, [1] edge_exp+1, [2] 是否有索引, [3..27] 24×32 位半肢`。
+///
+/// 24 个半肢 = 96 字节（3 个分量 × 32 字节大端补码，见 `mps-cosmos::domain`）。
+/// 槽 2 单独标「有没有索引」：`DomainIndex(0,0,0)` 是**合法**的域（原点所在域），
+/// 不能和「非域帧」混成一个全零项。
+const DOMAIN_SLOTS: usize = 27;
+
+/// 96 字节索引 → 24 个 32 位半肢（大端，按分量顺序）。
+///
+/// 为什么不用 `f64::from_bits` 直接打包字节：负索引的 32 字节补码以 `0xFF` 开头，
+/// 位模式 `0xFFF8...` 正是 **NaN**，Java 的 `double` 往返可能把它 quiet 成另一个
+/// NaN——索引会悄悄改变。
+///
+/// 为什么是 32 位而不是 64 位半肢：`f64` 只能精确表示 ≤ `2^53` 的整数，64 位分肢
+/// 会丢位。4 字节一组后每个值 < `2^32`，`f64` 精确，往返无损。
+fn index_halves(bytes: &[u8; 96]) -> [f64; 24] {
+    let mut out = [0.0f64; 24];
+    for (i, half) in out.iter_mut().enumerate() {
+        let start = i * 4;
+        let mut buf = [0u8; 4];
+        buf.copy_from_slice(&bytes[start..start + 4]);
+        *half = u32::from_be_bytes(buf) as f64;
+    }
+    out
+}
 
 /// Per-frame per-body payload: handle + 13 f64 lanes.
 const LANES_PER_BODY: usize = 13;
@@ -137,6 +179,11 @@ struct CapturedFrame {
     scopes: Vec<[f64; SCOPE_SLOTS]>,
     /// v3 带帧体绑定段；空 = 无。
     attaches: Vec<[f64; ATTACH_SLOTS]>,
+    /// v5 宇宙域段；空 = 无。
+    ///
+    /// 与 scope 段分开：域索引是 96 字节，塞进 16 槽的 scope 会把 `SCOPE_SLOTS`
+    /// 从 ABI 上改掉（那是已经发布给宿主的常量）。独立段只让**含域帧**的录制变长。
+    domains: Vec<[f64; DOMAIN_SLOTS]>,
 }
 
 impl CapturedFrame {
@@ -168,20 +215,25 @@ impl CapturedFrame {
             + self.event_section_slots()
             + scope_section_len(self.scopes.len())
             + attach_section_len(self.attaches.len())
+            + domain_section_len(self.domains.len())
     }
 
     /// 本帧的 magic。
     ///
     /// 判据不是「有没有区段」，而是**哪一版解码器能读懂这段槽**：
     ///
+    /// - 有宇宙域段 → v5（v4 解码器读完 attach 就以为帧结束，会把域槽当下一帧 magic）；
     /// - 只要有一个 scope 带区块元数据（槽 12 非零）→ v4（v3 解码器会错位）；
     /// - 否则有 scope/attach 段 → v3；
     /// - 否则有事件段 → v2；
     /// - 否则 v1。
     ///
-    /// 用「槽 12 非零」而不是另存一个 bool：元数据就在槽里，判据和内容同源，
-    /// 不会出现「标记说 v4 但槽是空的」这种自相矛盾。
+    /// 用内容而不是另存一个 bool 作判据：标记和内容同源，不会出现「标记说 v5 但段是
+    /// 空的」这种自相矛盾。
     fn magic(&self) -> u64 {
+        if !self.domains.is_empty() {
+            return RECORDING_MAGIC_V5;
+        }
         let has_sector = self.scopes.iter().any(|s| s[12] != 0.0);
         if has_sector {
             RECORDING_MAGIC_V4
@@ -216,6 +268,9 @@ pub(crate) struct RecordingBuffer {
     /// 下一次 `capture` 要挂到帧尾的带帧体绑定（由
     /// `debug_recording_push_frame_attach` 填）。
     pending_attaches: Vec<[f64; ATTACH_SLOTS]>,
+    /// 下一次 `capture` 要挂到帧尾的宇宙域条目（v5，由
+    /// `debug_recording_push_frame_domain` 填）。
+    pending_domains: Vec<[f64; DOMAIN_SLOTS]>,
     /// 宿主主动推入的**离散事件**（当前只有跨帧重挂），捕获时并进事件段。
     ///
     /// 与 `pending_scopes` 分开是因为语义不同：scope/attach 是**状态快照**，
@@ -232,6 +287,7 @@ impl RecordingBuffer {
         self.max_frames = (max_frames as usize).max(1);
         self.pending_scopes.clear();
         self.pending_attaches.clear();
+        self.pending_domains.clear();
         self.pending_events.clear();
         self.active = true;
     }
@@ -243,6 +299,7 @@ impl RecordingBuffer {
         events: Vec<[f64; SLOTS_PER_EVENT]>,
         scopes: Vec<[f64; SCOPE_SLOTS]>,
         attaches: Vec<[f64; ATTACH_SLOTS]>,
+        domains: Vec<[f64; DOMAIN_SLOTS]>,
     ) {
         if !self.active {
             return;
@@ -270,6 +327,7 @@ impl RecordingBuffer {
             events,
             scopes,
             attaches,
+            domains,
         });
     }
 
@@ -333,7 +391,7 @@ pub extern "C" fn debug_recording_capture(world: *mut WorldHandle) -> u32 {
         };
         // v3 段：由**世界侧**在捕获前喂入（帧状态每步变），
         // 这里只取缓冲里暂存的那一份并消费掉（不跨帧泄漏）。
-        let (scopes, attaches) = world
+        let (scopes, attaches, domains) = world
             .inner
             .debug_recording
             .as_mut()
@@ -341,6 +399,7 @@ pub extern "C" fn debug_recording_capture(world: *mut WorldHandle) -> u32 {
                 (
                     std::mem::take(&mut b.pending_scopes),
                     std::mem::take(&mut b.pending_attaches),
+                    std::mem::take(&mut b.pending_domains),
                 )
             })
             .unwrap_or_default();
@@ -361,7 +420,7 @@ pub extern "C" fn debug_recording_capture(world: *mut WorldHandle) -> u32 {
         }
         match world.inner.debug_recording.as_mut() {
             Some(buf) if buf.active => {
-                buf.capture(&world.inner.bodies, dt, events, scopes, attaches);
+                buf.capture(&world.inner.bodies, dt, events, scopes, attaches, domains);
                 ERR_OK
             }
             _ => ERR_OK, // inactive: silent no-op by contract
@@ -529,6 +588,14 @@ pub extern "C" fn debug_recording_export(
                     i += ATTACH_SLOTS;
                 }
             }
+            if !frame.domains.is_empty() {
+                out[i] = frame.domains.len() as f64;
+                i += 1;
+                for d in &frame.domains {
+                    out[i..i + DOMAIN_SLOTS].copy_from_slice(d);
+                    i += DOMAIN_SLOTS;
+                }
+            }
         }
         (i) as u32
     })
@@ -565,7 +632,8 @@ pub extern "C" fn debug_recording_frame(
         let need = frame_f64_len(frame.bodies.len()) - 1
             + event_section_len(frame.events.len())
             + scope_section_len(frame.scopes.len())
-            + attach_section_len(frame.attaches.len()); // without the magic slot
+            + attach_section_len(frame.attaches.len())
+            + domain_section_len(frame.domains.len()); // without the magic slot
         if out.is_null() || (out_len as usize) < need {
             set_error(ERR_CAPACITY, "frame buffer too small");
             return 0;
@@ -604,6 +672,14 @@ pub extern "C" fn debug_recording_frame(
                 i += ATTACH_SLOTS;
             }
         }
+        if !frame.domains.is_empty() {
+            out[i] = frame.domains.len() as f64;
+            i += 1;
+            for d in &frame.domains {
+                out[i..i + DOMAIN_SLOTS].copy_from_slice(d);
+                i += DOMAIN_SLOTS;
+            }
+        }
         i as u32
     })
 }
@@ -635,6 +711,16 @@ fn attach_section_len(attach_count: usize) -> usize {
         0
     } else {
         1 + attach_count * ATTACH_SLOTS
+    }
+}
+
+/// v5 universe-domain section length in f64 slots (0 when empty; else 1 count
+/// slot + `DOMAIN_SLOTS` per domain)。
+fn domain_section_len(domain_count: usize) -> usize {
+    if domain_count == 0 {
+        0
+    } else {
+        1 + domain_count * DOMAIN_SLOTS
     }
 }
 
@@ -841,6 +927,77 @@ pub extern "C" fn debug_recording_push_frame_attach(
             }
         }
     })
+}
+
+/// 追加一个**宇宙域条目**到下一帧的捕获（v5）。
+///
+/// 布局（每项 `DOMAIN_SLOTS` = 27 个 f64 槽）：`frame_id+1` + `edge_exp+1` +
+/// 「是否有索引」+ 24×32 位半肢（96 字节索引，每 4 字节一组，大端）。
+///
+/// # 为什么索引走 32 位半肢而不是 `f64::from_bits`
+///
+/// 负索引的 96 字节补码以 `0xFF` 开头，按 8 字节切成 `f64` 位模式时，
+/// `0xFFF8...` 正是 **NaN**。Java 的 `double` 往返可能把 signaling NaN quiet 成
+/// 另一个 NaN，索引就悄悄变了——而且不会报错。24 个 32 位整数各自 < `2^32`，
+/// `f64` 精确表示，往返无损。
+///
+/// `index_bytes` 为 null 或长度不为 96 → 该帧记为「无域索引」（非域帧）。
+///
+/// # Safety
+/// `index_bytes` must point to 96 readable bytes, or be null.
+#[unsafe(no_mangle)]
+pub extern "C" fn debug_recording_push_frame_domain(
+    world: *mut WorldHandle,
+    frame_id: u32,
+    edge_exp: u32,
+    index_bytes: *const u8,
+) -> u32 {
+    ffi_guard(ERR_INTERNAL, || {
+        let Some(world) = (unsafe { world.as_mut() }) else {
+            set_error(ERR_NULL_POINTER, "world is null");
+            return ERR_NULL_POINTER;
+        };
+        if frame_id == 0 {
+            // 0 是失败哨兵；域项必须指向真实帧。
+            set_error(ERR_INVALID_ARGUMENT, "frame id 0 is the failure sentinel");
+            return ERR_INVALID_ARGUMENT;
+        }
+        let mut slot = [0.0f64; DOMAIN_SLOTS];
+        slot[0] = frame_id as f64;
+        slot[1] = edge_exp as f64 + 1.0;
+        if index_bytes.is_null() {
+            slot[2] = 0.0;
+        } else {
+            // SAFETY: 调用方保证 96 字节可读。
+            let mut bytes = [0u8; 96];
+            bytes.copy_from_slice(unsafe { std::slice::from_raw_parts(index_bytes, 96) });
+            let halves = index_halves(&bytes);
+            slot[2] = 1.0;
+            slot[3..3 + 24].copy_from_slice(&halves);
+        }
+        match world.inner.debug_recording.as_mut() {
+            Some(buf) if buf.active => {
+                buf.pending_domains.push(slot);
+                // 域段是 v5 的判据，打开它让 capture 知道要写这段。
+                buf.scopes_enabled = true;
+                ERR_OK
+            }
+            Some(_) => {
+                set_error(ERR_UNSUPPORTED, "recording not active");
+                ERR_UNSUPPORTED
+            }
+            None => {
+                set_error(ERR_UNSUPPORTED, "no recording; call start first");
+                ERR_UNSUPPORTED
+            }
+        }
+    })
+}
+
+/// 一个宇宙域条目占多少 f64 槽（`DOMAIN_SLOTS` 的 ABI 形态）。
+#[unsafe(no_mangle)]
+pub extern "C" fn debug_recording_domain_slots() -> u32 {
+    ffi_guard(0, || DOMAIN_SLOTS as u32)
 }
 
 /// 本帧待写入的带帧体绑定数（诊断用）。

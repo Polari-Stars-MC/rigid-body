@@ -34,6 +34,27 @@ use rapier3d::prelude::{RigidBodyHandle, Rotation, Vector};
 
 /// v3 帧 magic（`MPSDR03`）。与 `mps-core` 的 `RECORDING_MAGIC_V3` 逐位相同。
 pub const RECORDING_MAGIC_V3: u64 = 0x4d50534452303331;
+/// v4 帧 magic（`MPSDR04`）：scope 段尾部 4 槽带**星域区块**元数据（ADR-0055）。
+///
+/// 不认 v4 会让「场景里只要有区块帧」的真实录制**整段回放失败**——录制端按内容
+/// 选版本，不是按调用方意愿。
+pub const RECORDING_MAGIC_V4: u64 = 0x4d50534452303431;
+/// v5 帧 magic（`MPSDR05`）：帧尾追加**宇宙域**段。
+///
+/// 为什么域索引单独一段而不是挤进 scope 槽：索引是 96 字节（3 × 32 字节补码），
+/// 而 `SCOPE_SLOTS = 16` 是**已发布给宿主的 ABI 常量**，改它等于让所有宿主重编。
+/// 独立段只让含域帧的录制变长。
+///
+/// 为什么不用 `f64::from_bits` 打包：负索引补码以 `0xFF` 开头，位模式 `0xFFF8...`
+/// 是 **NaN**，Java 的 `double` 往返可能把它 quiet 掉——索引会悄悄改变且不报错。
+/// 所以索引按 32 位半肢存（每个 < `2^32`，`f64` 精确）。
+pub const RECORDING_MAGIC_V5: u64 = 0x4d50534452303531;
+/// v5 宇宙域段每项槽数（与 `mps-core` 的 `DOMAIN_SLOTS` 一致）。
+///
+/// `[0] frame+1, [1] edge_exp+1, [2] 有索引?, [3..27] 24×32 位半肢`。
+pub const DOMAIN_SLOTS: usize = 27;
+/// 索引半肢数（96 字节 ÷ 4）。
+const DOMAIN_HALVES: usize = 24;
 /// v1 帧 magic（`MPSDR01`）：没有帧段，不能用于回放帧作用域。
 pub const RECORDING_MAGIC_V1: u64 = 0x4d50534452303131;
 /// v2 帧 magic（`MPSDR02`）：有事件段，仍没有帧段。
@@ -132,6 +153,12 @@ pub struct FrameRecording {
     pub frames: Vec<RecordedFrame>,
     /// 带帧体表。
     pub attaches: Vec<RecordedAttach>,
+    /// v5 宇宙域表：帧 id → (96 字节索引, edge_exp)。
+    ///
+    /// 单独一张表而不是挂在 `RecordedFrame` 上：域段是按**帧 id** 索引的，而 scope
+    /// 段按出现顺序；两者用 id 关联，避免要求「域项与 scope 项一一对应」（同一帧
+    /// 可能只出现在其中一段里）。
+    pub domains: Vec<([u8; 96], u32, FrameId)>,
     /// 本帧发生的**跨帧重挂**事件（顺序 = 录制顺序）。
     ///
     /// 注意它不是恢复所必需的：`attaches` 里每个体已经带着「当前在哪一帧」。
@@ -230,7 +257,7 @@ fn decode_sector_fields(slots: &[f64]) -> Result<Option<(SectorIndex, u32)>, Rep
     // 编码是 `edge_exp + 1`，所以 `1..=1024` 对应合法指数 `0..=1023`。
     let edge_exp =
         u32::try_from(raw_exp - 1).map_err(|_| ReplayError::CorruptSlot { section: "scope" })?;
-    if edge_exp > 1023 {
+    if edge_exp > crate::sector::MAX_EDGE_EXP {
         return Err(ReplayError::CorruptSlot { section: "scope" });
     }
     // 索引槽必须是**精确整数**：非整数或越界都说明录制坏了（`add_sector` 拦得住，
@@ -267,6 +294,59 @@ fn decode_attach(slots: &[f64]) -> Result<RecordedAttach, ReplayError> {
         position: Position::new(nums[0], nums[1], nums[2]),
         velocity: Vector::new(nums[3], nums[4], nums[5]),
     })
+}
+
+/// 解一个 v5 宇宙域条目（`DOMAIN_SLOTS` 槽）。
+///
+/// 校验点：帧 id 非零、`edge_exp` 是合法整数、24 个半肢都在 `0..=u32::MAX` 且无
+/// 小数部分。任何一条不过都是 `CorruptSlot`——损坏的录制不能悄悄变成一个「看起来
+/// 合法」的域索引（那种错误只会在几小时后表现为「域归属莫名变了」）。
+fn decode_domain(slots: &[f64]) -> Result<([u8; 96], u32, FrameId), ReplayError> {
+    debug_assert_eq!(slots.len(), DOMAIN_SLOTS);
+    let frame_id = id_slot(slots[0], "domain")?;
+    if frame_id == 0 {
+        return Err(ReplayError::CorruptSlot { section: "domain" });
+    }
+    let edge_raw = slots[1];
+    if !edge_raw.is_finite() || edge_raw < 1.0 || edge_raw > (u32::MAX as f64) {
+        return Err(ReplayError::CorruptSlot { section: "domain" });
+    }
+    let edge_exp = (edge_raw as u32) - 1;
+    let frame = FrameId::from_index(frame_id - 1);
+
+    let has_index = slots[2];
+    if has_index == 0.0 {
+        // 「域帧但没有索引」写入端不会产生，但读端允许：全零索引 = 原点所在的域，
+        // 与非域帧的区别由 `has_index` 承载。
+        return Ok(([0u8; 96], edge_exp, frame));
+    }
+    if has_index != 1.0 {
+        return Err(ReplayError::CorruptSlot { section: "domain" });
+    }
+    let halves = &slots[3..3 + DOMAIN_HALVES];
+    let mut bytes = [0u8; 96];
+    for (i, half) in halves.iter().enumerate() {
+        if !half.is_finite() || *half < 0.0 || *half > u32::MAX as f64 || half.fract() != 0.0 {
+            return Err(ReplayError::CorruptSlot { section: "domain" });
+        }
+        bytes[i * 4..i * 4 + 4].copy_from_slice(&(*half as u32).to_be_bytes());
+    }
+    Ok((bytes, edge_exp, frame))
+}
+
+/// 把 96 字节索引切成 24 个 32 位半肢（`decode_domain` 的逆）。
+///
+/// 与 `mps-core::rapier::debug_recording::index_halves` 同源：两端必须逐位一致，
+/// 否则录与放之间会悄悄错位。
+pub fn domain_halves(bytes: &[u8; 96]) -> [f64; DOMAIN_HALVES] {
+    let mut out = [0.0f64; DOMAIN_HALVES];
+    for (i, half) in out.iter_mut().enumerate() {
+        let start = i * 4;
+        let mut buf = [0u8; 4];
+        buf.copy_from_slice(&bytes[start..start + 4]);
+        *half = u32::from_be_bytes(buf) as f64;
+    }
+    out
 }
 
 /// `CosmosWorld` 作为回放目标：把 v3 录制还原成可继续步进的世界。
@@ -326,6 +406,26 @@ impl crate::frame_replay::ReplayTarget for crate::world::CosmosWorld {
         }
     }
 
+    fn set_domain(
+        &mut self,
+        frame: FrameId,
+        index_bytes: [u8; 96],
+        edge_exp: u32,
+    ) -> Result<(), FrameError> {
+        // 96 字节 → `DomainIndex`。`set_domain` 自己做宽度检查与编码，超出 256 位
+        // 就返回 false——回放不猜，也不截断。
+        let index = crate::domain::DomainIndex::from_bytes(&index_bytes);
+        if self
+            .frames_mut()
+            .graph_mut()
+            .set_domain(frame, index, edge_exp)
+        {
+            Ok(())
+        } else {
+            Err(FrameError::DomainIndexOutOfRange)
+        }
+    }
+
     fn attach(
         &mut self,
         packed_handle: u64,
@@ -352,13 +452,21 @@ impl FrameRecording {
     /// ```text
     /// body_count | dt | bodies.. | event_count | events..
     ///            | scope_count | scopes.. | attach_count | attaches..
+    ///            | [domain_count | domains..]        ← 仅 v5
     /// ```
     ///
     /// 事件段**总是**有计数槽（`0` = 无），这是 v3 相对 v2 的形状变化：v2 靠
     /// magic 判断「有没有事件段」，v3 靠计数槽。这样同一个解码器能吃
     /// `debug_recording_export` 的帧切片和 `debug_recording_frame` 的读回，
     /// 不必为两种来源写两套游标逻辑（写两套就是两处会漂的地方）。
-    pub fn decode_frame_slots(slots: &[f64]) -> Result<(Self, usize), ReplayError> {
+    ///
+    /// **域段只在 v5 出现**，所以调用方必须告诉本函数帧是不是 v5：v4 及更早的帧
+    /// 在 attach 段之后就结束了，若在这里无条件再读一个计数槽，会把**下一帧的
+    /// magic** 当成域计数。
+    pub fn decode_frame_slots(
+        slots: &[f64],
+        has_domain_section: bool,
+    ) -> Result<(Self, usize), ReplayError> {
         let mut cursor = 0usize;
         let take = |cursor: &mut usize, section: &'static str| -> Result<usize, ReplayError> {
             let raw = *slots.get(*cursor).ok_or(ReplayError::Truncated {
@@ -475,11 +583,36 @@ impl FrameRecording {
         }
         cursor = attach_end;
 
+        // v5 域段。只有 v5 帧才有；其余版本到此结束。
+        let mut domains = Vec::new();
+        if has_domain_section {
+            let domain_count = take(&mut cursor, "domain")?;
+            let domain_end =
+                cursor
+                    .checked_add(domain_count * DOMAIN_SLOTS)
+                    .ok_or(ReplayError::Truncated {
+                        need: usize::MAX,
+                        have: slots.len(),
+                    })?;
+            if slots.len() < domain_end {
+                return Err(ReplayError::Truncated {
+                    need: domain_end,
+                    have: slots.len(),
+                });
+            }
+            for i in 0..domain_count {
+                let base = cursor + i * DOMAIN_SLOTS;
+                domains.push(decode_domain(&slots[base..base + DOMAIN_SLOTS])?);
+            }
+            cursor = domain_end;
+        }
+
         Ok((
             Self {
                 dt,
                 frames,
                 attaches,
+                domains,
                 frame_changes,
             },
             cursor,
@@ -511,7 +644,10 @@ pub fn decode_recording(blob: &[f64]) -> Result<Vec<FrameRecording>, ReplayError
             have: blob.len(),
         })?;
         let magic = magic.to_bits();
-        if magic != RECORDING_MAGIC_V3 {
+        // 接受 v3/v4：两者段布局相同，v4 只是 scope 槽 12..16 带星域区块元数据。
+        // 拒绝 v1/v2：它们没有帧段，凭空恢复等于造数据。
+        if magic != RECORDING_MAGIC_V3 && magic != RECORDING_MAGIC_V4 && magic != RECORDING_MAGIC_V5
+        {
             return Err(ReplayError::NotFrameScopeV3 { magic });
         }
         // magic 之后就是 `decode_frame_slots` 认识的形状。
@@ -520,7 +656,8 @@ pub fn decode_recording(blob: &[f64]) -> Result<Vec<FrameRecording>, ReplayError
             need: body_start + 1,
             have: blob.len(),
         })?;
-        let (frame, consumed) = FrameRecording::decode_frame_slots(tail)?;
+        let is_v5 = magic == RECORDING_MAGIC_V5;
+        let (frame, consumed) = FrameRecording::decode_frame_slots(tail, is_v5)?;
         out.push(frame);
         cursor = body_start + consumed;
     }
@@ -574,6 +711,22 @@ pub trait ReplayTarget {
         &mut self,
         _frame: FrameId,
         _index: SectorIndex,
+        _edge_exp: u32,
+    ) -> Result<(), FrameError> {
+        Ok(())
+    }
+
+    /// 默认实现是 **no-op**：只关心帧状态的测试替身不该被迫实现域语义。
+    ///
+    /// 但真实实现（`CosmosWorld`）必须覆盖它——否则回放出来的世界会丢掉域归属，
+    /// 而那是静默的（动力学仍然逐位一致）。同一类陷阱在 `set_sector` 上已经踩过
+    /// 一次，这条注释是为了不踩第二次。
+    ///
+    /// [ADR-0056]: ../../../docs/adr/0056-universe-domain-lattice.md
+    fn set_domain(
+        &mut self,
+        _frame: FrameId,
+        _index_bytes: [u8; 96],
         _edge_exp: u32,
     ) -> Result<(), FrameError> {
         Ok(())
@@ -643,6 +796,12 @@ pub fn restore_frame<T: ReplayTarget>(
         }
     }
 
+    // 域归属（v5）：与星域同理，它是**身份**而不是坐标。不还原的话回放出来的
+    // 世界动力学依然逐位一致，但 `Frame::domain()` 消失，宿主按域加载/卸载就失灵。
+    for (bytes, edge_exp, frame) in &recording.domains {
+        target.set_domain(*frame, *bytes, *edge_exp)?;
+    }
+
     for a in &recording.attaches {
         target.attach(a.packed_handle, a.frame, a.position, a.velocity)?;
     }
@@ -684,6 +843,9 @@ pub fn restore_from_slots<T: ReplayTarget>(
         dt: 0.0,
         frames,
         attaches,
+        // 裸槽入口不带域段：域表只存在于整段 blob 里（它按帧 id 关联，
+        // 而裸槽入口的调用方通常只关心状态）。
+        domains: Vec::new(),
         // 裸槽入口不带事件段：重挂记录只存在于整段 blob 里。
         frame_changes: Vec::new(),
     };
@@ -696,4 +858,31 @@ const _: () = {
     assert!(SCOPE_SLOTS == 16);
     assert!(ATTACH_SLOTS == 8);
     assert!(EVENT_SLOTS == 5);
+    assert!(DOMAIN_SLOTS == 27);
 };
+
+/// 从**裸域段**恢复帧的宇宙域归属（v5 快捷路径的补丁）。
+///
+/// 为什么需要这条：`restore_from_slots` 只吃 scope/attach 两段，而域归属在**第三段**
+/// 里。它的 C ABI 签名是**已发布**的，加参数即破坏；所以域段走这条独立入口。
+///
+/// **不调它不会报错**——只是回放出来的世界丢掉 `Frame::domain()`，动力学仍逐位一致。
+/// 这正是「快捷路径绕过完整解码」最容易漏的一环：真实录制走 [`decode_recording`]
+/// 会带上域表，而「录下来直接喂回去」的宿主必须显式补这一次。
+///
+/// `domain_slots` 的形状就是 [`crate::world::CosmosWorld::encode_frame_recording`] 的
+/// 第三段（每项 [`DOMAIN_SLOTS`] 槽）。
+pub fn restore_domains_from_slots<T: ReplayTarget>(
+    target: &mut T,
+    domain_slots: &[f64],
+) -> Result<(), ReplayError> {
+    if !domain_slots.len().is_multiple_of(DOMAIN_SLOTS) {
+        return Err(ReplayError::CorruptSlot { section: "domain" });
+    }
+    let (chunks, _) = domain_slots.as_chunks::<DOMAIN_SLOTS>();
+    for chunk in chunks {
+        let (bytes, edge_exp, frame) = decode_domain(chunk)?;
+        target.set_domain(frame, bytes, edge_exp)?;
+    }
+    Ok(())
+}

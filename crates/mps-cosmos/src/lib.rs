@@ -100,5 +100,6 @@ pub mod perturbation;
 pub mod radio;
 pub mod sector;
 pub mod world;
+pub mod world_store;
 
 pub use world::{CosmosWorld, CosmosWorldConfig};

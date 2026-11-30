@@ -816,3 +816,166 @@ fn frame_local_out_distinguishes_frame_from_root_view() {
     );
     assert_eq!(cosmos_body_frame_id(&world, packed), 0);
 }
+
+// ---------------------------------------------------------------------------
+// 帧名 C ABI（ADR-0056 §7）
+//
+// 名字是**语义**而不是数值：它让宿主把一串帧号认成现实天体，也是域存档里
+// 「星系名/星域名」的唯一来源。这一组钉四件事：
+//
+// 1. 两段式读取（先问长度、再取字节），且**缓冲不足时一个字节都不写**；
+// 2. `null` / 空串都表示「清除」，两者在往返后不可区分；
+// 3. 非 UTF-8 被拒绝，而不是塞进一个坏字符串；
+// 4. 改名**不影响任何计算**（改名前后 step 出的状态逐位相同）。
+// ---------------------------------------------------------------------------
+
+/// 写 → 读回 → 清除；并钉住两段式读取的「不半写」契约。
+#[test]
+fn frame_name_roundtrips_and_clears() {
+    use mps_cosmos::ffi::{
+        COSMOS_FRAME_OK, COSMOS_FRAME_UNKNOWN_FRAME, cosmos_frame_add_root, cosmos_frame_name_len,
+        cosmos_frame_name_out, cosmos_frame_set_name,
+    };
+
+    let mut world = empty_world();
+    let root = cosmos_frame_add_root(&mut world);
+
+    // 没设过名字：长度 0，读取写 0 字节。
+    assert_eq!(cosmos_frame_name_len(&world, root), 0);
+    let mut buf = [0u8; 64];
+    assert_eq!(
+        cosmos_frame_name_out(&world, root, buf.as_mut_ptr(), buf.len() as u32),
+        0
+    );
+
+    // 设一个中文名（多字节 UTF-8）：长度按**字节**算，不是字数。
+    let name = "猎户臂 0 号星域";
+    assert_eq!(
+        cosmos_frame_set_name(&mut world, root, name.as_ptr(), name.len() as u32),
+        COSMOS_FRAME_OK
+    );
+    let byte_len = name.len() as i64;
+    assert!(byte_len > 0);
+    assert_eq!(cosmos_frame_name_len(&world, root), byte_len);
+    assert_eq!(
+        cosmos_frame_name_out(&world, root, buf.as_mut_ptr(), buf.len() as u32),
+        byte_len
+    );
+    assert_eq!(&buf[..byte_len as usize], name.as_bytes());
+
+    // **缓冲不足时一个字节都不写**：半截 UTF-8 比空缓冲更难查。
+    let mut tiny = [0xAAu8; 4];
+    assert_eq!(
+        cosmos_frame_name_out(&world, root, tiny.as_mut_ptr(), 4),
+        byte_len,
+        "返回的仍是完整长度，供调用方扩容"
+    );
+    assert_eq!(tiny, [0xAA; 4], "不够就完全不写，不能留半截");
+
+    // 空串与 null 都表示清除，且之后无法区分。
+    assert_eq!(
+        cosmos_frame_set_name(&mut world, root, name.as_ptr(), 0),
+        COSMOS_FRAME_OK,
+        "长度 0 = 清除"
+    );
+    assert_eq!(cosmos_frame_name_len(&world, root), 0);
+    assert_eq!(
+        cosmos_frame_set_name(&mut world, root, std::ptr::null(), 0),
+        COSMOS_FRAME_OK,
+        "null = 清除（幂等）"
+    );
+
+    // 帧不存在：长度函数返回 -1，设定函数返回 UNKNOWN_FRAME。
+    assert_eq!(cosmos_frame_name_len(&world, 9999), -1);
+    assert_eq!(
+        cosmos_frame_set_name(&mut world, 9999, b"x".as_ptr(), 1),
+        COSMOS_FRAME_UNKNOWN_FRAME
+    );
+}
+
+/// 非 UTF-8 的名字被**拒绝**（而不是塞进一个坏字符串）。
+#[test]
+fn frame_name_rejects_invalid_utf8() {
+    use mps_cosmos::ffi::{
+        COSMOS_FRAME_OK, cosmos_frame_add_root, cosmos_frame_name_len, cosmos_frame_set_name,
+    };
+
+    let mut world = empty_world();
+    let root = cosmos_frame_add_root(&mut world);
+
+    // 0xFF 在 UTF-8 里是非法起始字节。
+    let bad = [0xFFu8, 0xFE];
+    assert_ne!(
+        cosmos_frame_set_name(&mut world, root, bad.as_ptr(), bad.len() as u32),
+        COSMOS_FRAME_OK
+    );
+    assert_eq!(cosmos_frame_name_len(&world, root), 0, "拒绝后不留半成品");
+
+    // 合法的两字节序列（`é` = C3 A9）能过。
+    let good = "é";
+    assert_eq!(
+        cosmos_frame_set_name(&mut world, root, good.as_ptr(), good.len() as u32),
+        COSMOS_FRAME_OK
+    );
+    assert_eq!(cosmos_frame_name_len(&world, root), 2);
+}
+
+/// 改名**不参与任何计算**：名字变了，`step` 出的状态必须逐位相同。
+#[test]
+fn frame_name_does_not_affect_dynamics() {
+    use mps_cosmos::ffi::{
+        COSMOS_FRAME_OK, cosmos_body_assign_frame_local, cosmos_frame_add_child,
+        cosmos_frame_add_root, cosmos_frame_set_name,
+    };
+    use mps_cosmos::world::OrbitIntegration;
+
+    let build = |with_name: bool| {
+        let mut world = CosmosWorld::new(CosmosWorldConfig {
+            gravity: Vector::ZERO,
+            dt: 1.0,
+            solver_iterations: 4,
+            ccd_substeps: 0,
+            n_body_softening_sq: 0.0,
+            central_body: None,
+            orbit_integration: OrbitIntegration::Verlet,
+            verlet_substeps: 1,
+            ..CosmosWorldConfig::default()
+        });
+        let root = cosmos_frame_add_root(&mut world);
+        let planet = cosmos_frame_add_child(&mut world, root, 1e26, 0.0, 0.0);
+        if with_name {
+            let name = "地球";
+            assert_eq!(
+                cosmos_frame_set_name(&mut world, planet, name.as_ptr(), name.len() as u32),
+                COSMOS_FRAME_OK
+            );
+        }
+        let sat = world.insert_body(satellite_builder(1000.0, Vector::ZERO, Vector::ZERO, 0.1));
+        let (idx, generation) = sat.into_raw_parts();
+        let packed = ((idx as u64) << 32 | generation as u64) + 1;
+        assert_eq!(
+            cosmos_body_assign_frame_local(&mut world, packed, planet, 7.0e6, 0.0, 0.0),
+            COSMOS_FRAME_OK
+        );
+        (world, sat)
+    };
+
+    let (mut named, sat_named) = build(true);
+    let (mut anon, sat_anon) = build(false);
+    for _ in 0..10 {
+        named.step(1.0);
+        anon.step(1.0);
+    }
+    let a = named.frames().state(sat_named).unwrap();
+    let b = anon.frames().state(sat_anon).unwrap();
+    assert_eq!(
+        a.position.xyz().0.to_bits(),
+        b.position.xyz().0.to_bits(),
+        "改名不能改变动力学（x）"
+    );
+    assert_eq!(
+        a.velocity.y.to_bits(),
+        b.velocity.y.to_bits(),
+        "改名不能改变动力学（v_y）"
+    );
+}

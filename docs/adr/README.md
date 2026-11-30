@@ -16,7 +16,7 @@
 | [0008](0008-rapier-fork-sync-policy.md) | rapier fork 固定 python-v tag 基线，同步走独立变基分支 | 接受 |
 | [0009](0009-per-body-simulation-domains.md) | 体级模拟域：边界外用 `set_enabled` 冻结，region 语义是 sleep | 接受 |
 | [0010](0010-rolling-resistance-and-contact-mechanics.md) | 滚动阻力进 fork 求解器；Hertz/Mindlin 与凸分解进公式层 | 接受 |
-| [0011](0011-multibody-joint-damping-and-brake.md) | multibody 关节的逐 DoF 阻尼与 rake()：让电机真的能停 | 接受 |
+| [0011](0011-multibody-joint-damping-and-brake.md) | multibody 关节的逐 DoF 阻尼与 brake()：让电机真的能停 | 接受 |
 | [0012](0012-motor-families-in-formula-layer.md) | 电机家族进公式层：从「一个伺服」到「一族机器」 | 接受 |
 | [0013](0013-multibody-joint-force-cap.md) | multibody 关节的力矩上限：让九种电机模型在两条路径上通用 | 接受 |
 | [0014](0014-fork-force-containers.md) | fork 的力容器模型：持久力不必每帧重加（事后补记） | 接受 |
@@ -62,6 +62,7 @@
 | [0054](0054-cosmos-frame-hierarchy.md) | cosmos 标准层级：宇宙→星系→星域→多星标定点→恒星→行星→卫星，层级严格单调（反序建图即拒）、深度预算 3→6、多恒星用质量加权质心做标定点、**力评估改走 NCA**（绕根在 5 级链上把 `7e6` 间距整个塌成 0）、天体源与 n-body 源都自带帧、彗星捕获 = 跨帧重挂（位置走 NCA、速度换基） | 接受 |
 | [0055](0055-sector-lattice.md) | 星域是 **i128 均匀区块格点**而非浮点偏移：边长 `2^edge_exp`（默认 `2^53 m ≈ 0.95 ly`）、归属/原点/相邻换算三条**精确**（`to_bits` 级）、类型范围（i128）与精确半径（`2^52`）是两回事、跨语言走 **16 字节大端补码**（Java 直接 `new BigInteger`）、**按区块记录**（arena body 槽 96→160，v2） | 接受 |
 | [0056](0056-universe-domain-lattice.md) | 宇宙域 = **BigInt 格点**（宇宙无限，i128 不够）+ 加载/卸载：插入 Domain 层级（层级号全 +1、MAX_FRAME_DEPTH 6→7、ABI_VERSION 2→3 破坏性）、编码 96 字节大端补码（256 位，超宽拒绝）、**故意不逐位精确**（2^80 处 ulp 1.3e8 m）、卸载冻结+缓存权威状态、卸载域在 arena 里是空槽 | 接受 |
-| [0057](0057-universe-timestamp.md) | 宇宙**时间戳**用 **i64 微秒**（64 秒在大时刻上丢位数；i64 微秒覆盖 ±292 000 年）；由 step 推进（Skipped 不消耗），随域档案一起存（v4、zigzag）；读档只**报告**缺口（整数减法），补算（domain_restore_and_catch_up）是显式的下一步——冻结域外体、按 dt 分步、**不推进世界时钟**（消耗积压）；与「一直在线」逐位一致（限域内体不感受域外力），步数上限 4096 | 接受 |
+| [0057](0057-universe-timestamp.md) | 宇宙**时间戳**用 **i64 微秒**（f64 秒在大时刻上丢位数；i64 微秒覆盖 ±292 000 年）；由 step 推进（Skipped 不消耗），随域档案一起存（v4、zigzag）；读档只**报告**缺口（整数减法），补算（domain_restore_and_catch_up）是显式的下一步——冻结域外体、按 dt 分步、**不推进世界时钟**（消耗积压）；与「一直在线」逐位一致（限域内体不感受域外力），步数上限 4096 | 接受 |
+| [0058](0058-world-snapshot.md) | **世界级快照**：连**体的定义**（质量/主惯量/体型/阻尼/gravity_scale）与引力源（n-body 质点、天体 J 带谐）一起存，于是「存盘 → 进程重启 → 读回 → 继续跑」成立；积分器走**显式序号**（as u8 会让插入新积分器后所有旧档读错）；冷启动语义是「变成那个世界」不合并；ID 不符即拒绝（COSMOS_FRAME_WORLD_INCOMPATIBLE=1014）；不存碰撞体与半径（半径由惯量派生、读不回） | 接受 |
 
 仓库根的 [DESIGN.md](../../DESIGN.md) 和 [OPTIMIZATION.md](../../OPTIMIZATION.md) 是被源码注释引用的章节索引，不是 ADR 的前身。它们的 `§` 编号继续留在原地。

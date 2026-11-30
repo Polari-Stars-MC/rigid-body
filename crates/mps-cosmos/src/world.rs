@@ -510,7 +510,7 @@ pub struct CosmosWorld {
     /// 宇宙时间戳（秒，自某个历元起的**仿真时间**；[ADR-0057]）。step(dt) 推进，
     /// 存档随域一起落盘，重载时据此判断「需要补多少」。
     ///
-    /// 用 64 而不是整数计数：dt 本来就是 f64，累积 64 与「步数 × dt」在
+    /// 用 f64 而不是整数计数：dt 本来就是 f64，累积 f64 与「步数 × dt」在
     /// 长弧上会分叉，而档案里要的是**与世界同一个时间轴**。
     timestamp_micros: i64,
     /// 宇宙域的加载/卸载与状态缓存（[ADR-0056]）。域很少改变，所以它是**帧级**
@@ -2198,6 +2198,350 @@ impl CosmosWorld {
         Ok(steps)
     }
 
+    /// 把整个世界抓成一份**自包含**快照（配置 + 帧图 + 体定义 + 引力源）。
+    ///
+    /// 与 [`Self::build_domain_archive`] 的区别：那条只管一个域，且**不存体定义**，
+    /// 所以只能同进程读回。这条连体的定义（质量、主惯量、体型、阻尼、`gravity_scale`）
+    /// 一起存，于是「存盘 → 进程退出 → 新进程读回 → 继续跑」成立。
+    ///
+    /// 不存碰撞体（`mps-cosmos` 从不创建 collider）与半径（刚体上只留派生惯量，
+    /// 半径读不回来；硬存就得反解 `I = 2/5·m·r²`，在 `r` 很小时数值不稳）。
+    pub fn build_world_archive(&self) -> crate::world_store::WorldArchive {
+        use crate::world_store::{
+            ArchivedBody, ArchivedCelestial, ArchivedFrame, ArchivedNBody, WorldArchive,
+        };
+        let graph = self.frames.graph();
+
+        let mut ids: Vec<FrameId> = (0..graph.len() as u32)
+            .map(FrameId::from_index)
+            .filter(|id| graph.frame(*id).is_some())
+            .collect();
+        ids.sort_by_key(|id| id.index());
+        let mut frames = Vec::with_capacity(ids.len());
+        for id in ids {
+            let Some(f) = graph.frame(id) else { continue };
+            frames.push(ArchivedFrame {
+                id,
+                parent: f.parent(),
+                level: f.level(),
+                name: f.name().map(str::to_owned),
+                origin: f.origin(),
+                rotation: f.rotation(),
+                omega: f.angular_velocity(),
+                sector: f.sector(),
+                domain: f.domain_entry().map(|e| (*e.encoded(), e.edge_exp())),
+            });
+        }
+
+        let mut bodies = Vec::with_capacity(self.bodies.len());
+        for (handle, b) in self.bodies.iter() {
+            let mprops = b.mass_properties();
+            let local = &mprops.local_mprops;
+            // **卸载态的域要先查缓存**：`domain_unload` 把域内的动态体冻成了
+            // `Fixed`。直接读活体的 `body_type` 会把「冻结」当成定义存进快照，冷启动
+            // 之后那些体就永久静止——而且没有任何错误。缓存里存的是卸载**前**的
+            // 体型与权威状态，那才是真定义（见 `DomainCache` 的文档）。
+            let cached = self
+                .domains
+                .frames()
+                .filter(|f| self.domains.is_unloaded(*f))
+                .filter_map(|f| self.domains.slot(f))
+                .filter_map(|s| s.cache.as_ref())
+                .find_map(|c| {
+                    c.bodies
+                        .iter()
+                        .find(|(h, ..)| *h == handle)
+                        .map(|(_, pos, vel, ty)| (*pos, *vel, *ty))
+                });
+            let (frame, position, velocity) = match self.frames.state(handle) {
+                Some(st) => (Some(st.frame), st.position, st.velocity),
+                None => (None, Position::from_vector(b.translation()), b.linvel()),
+            };
+            let (position, velocity) = match cached {
+                Some((pos, vel, _)) => (pos, vel),
+                None => (position, velocity),
+            };
+            bodies.push(ArchivedBody {
+                handle,
+                body_type: cached.map_or_else(|| b.body_type(), |(.., ty)| ty),
+                mass: local.mass(),
+                principal_inertia: local.principal_inertia(),
+                gravity_scale: b.gravity_scale(),
+                linear_damping: b.linear_damping(),
+                angular_damping: b.angular_damping(),
+                local_com: local.local_com,
+                frame,
+                position,
+                velocity,
+                angular_velocity: b.angvel(),
+            });
+        }
+        bodies.sort_by_key(|b| b.handle.into_raw_parts());
+
+        let n_body = self
+            .n_body_sources
+            .iter()
+            .map(|n| ArchivedNBody {
+                handle: n.handle,
+                gm: n.gm,
+                points: n.points.iter().map(|p| (p.local_offset, p.gm)).collect(),
+                bounding_radius: n.bounding_radius,
+                near_field_factor: n.near_field_factor,
+            })
+            .collect();
+
+        let celestials = self
+            .celestials
+            .iter()
+            .map(|c| ArchivedCelestial {
+                // 反查稳定 id：`CelestialBody` 是可枚举的公开数据，用名字找不到就退回 0。
+                body_id: crate::world_store::celestial_id_of(c.body),
+                position: c.position,
+                frame: c.frame,
+                max_sh_degree: c.max_sh_degree,
+                enabled: c.enabled,
+                j_zonal: c.j_zonal_zonals,
+                j_zonal_n: c.j_zonal_n,
+            })
+            .collect();
+
+        WorldArchive {
+            timestamp: self.timestamp_micros,
+            dt: self.integration_parameters.dt,
+            gravity: self.gravity,
+            solver_iterations: self.integration_parameters.num_solver_iterations as u32,
+            ccd_substeps: self.integration_parameters.max_ccd_substeps as u32,
+            n_body_softening_sq: self.n_body_softening_sq,
+            integrator: crate::world_store::integrator_code(self.orbit_integration),
+            verlet_substeps: self.verlet_substeps,
+            frames,
+            bodies,
+            n_body,
+            celestials,
+            // 注册表本身是世界状态：丢了它，卸载态的域在冷启动后「消失」，
+            // 而它们在快照里存的是冻结体型（上面对 `cached` 的处理已把体型修回真值，
+            // 但「哪些域是卸载态」这条信息只能从这里来）。
+            domains: self
+                .domains
+                .frames()
+                .map(|frame| crate::world_store::ArchivedDomainSlot {
+                    frame,
+                    loaded: self.domains.is_loaded(frame).unwrap_or(true),
+                })
+                .collect(),
+            // arena 是宿主映射的输出通道，不是世界状态：只记容量，恢复时按同样
+            // 规格重建一块空的。把旧内容拷过去会让宿主看到上个进程的陈旧读数。
+            arena: self
+                .shared_arena
+                .as_ref()
+                .map(|a| (a.max_bodies(), a.max_commands())),
+        }
+    }
+
+    /// 按快照**冷启动**：把这台世界重置成快照里的样子。
+    ///
+    /// 与 [`Self::apply_domain_archive`] 的区别：这条会**先清空**现有帧图/体/引力源。
+    /// 「读档」的语义是「变成那个世界」，不是「把那个世界合并进来」——后者在句柄
+    /// 冲突时只会产生一个谁都解释不清的混合体。
+    ///
+    /// 暂不恢复的部分写在 `WorldArchive` 的文档里；体上是按 `mass + principal_inertia`
+    /// 重建的，所以质量属性逐位一致，不需要半径。
+    pub fn restore_world(
+        &mut self,
+        archive: &crate::world_store::WorldArchive,
+    ) -> Result<(), crate::world_store::WorldStoreError> {
+        use crate::world_store::WorldStoreError;
+
+        // --- 配置 ---
+        let Some(integrator) = crate::world_store::integrator_from_code(archive.integrator) else {
+            return Err(WorldStoreError::UnknownIntegrator(archive.integrator));
+        };
+        self.orbit_integration = integrator;
+        self.verlet_substeps = archive.verlet_substeps;
+        self.n_body_softening_sq = archive.n_body_softening_sq;
+        self.integration_parameters.dt = archive.dt;
+        self.gravity = archive.gravity;
+        self.integration_parameters.num_solver_iterations = archive.solver_iterations as usize;
+        self.timestamp_micros = archive.timestamp;
+
+        // --- 清空 ---
+        self.frames = crate::frame_scope::FrameScope::new();
+        self.bodies = rapier3d::prelude::RigidBodySet::new();
+        self.n_body_sources.clear();
+        self.celestials.clear();
+
+        // --- 帧图：按 id 升序（父先于子）---
+        for af in &archive.frames {
+            let level = af.level;
+            let id = match (af.parent, level) {
+                (None, Some(lv)) => self.frames.graph_mut().add_root_leveled(lv),
+                (None, None) => self.frames.graph_mut().add_root(),
+                (Some(parent), Some(lv)) => self
+                    .frames
+                    .graph_mut()
+                    .add_child_leveled(parent, af.origin, None, af.omega, lv)
+                    .map_err(WorldStoreError::Frame)?,
+                (Some(parent), None) => self
+                    .frames
+                    .graph_mut()
+                    .add_child_spinning(parent, af.origin, None, af.omega)
+                    .map_err(WorldStoreError::Frame)?,
+            };
+            if id != af.id {
+                return Err(WorldStoreError::FrameIdMismatch {
+                    expected: af.id.index(),
+                    got: id.index(),
+                });
+            }
+            let g = self.frames.graph_mut();
+            g.set_origin(af.id, af.origin);
+            g.set_rotation(af.id, af.rotation);
+            g.set_angular_velocity(af.id, af.omega);
+            // 这两个 setter 会**拒绝**非法值（`edge_exp > 1023`、索引不可表示）并返回
+            // false。丢掉返回值就是静默丢身份：世界照样建起来、动力学照样对，但
+            // `Frame::sector()` / `Frame::domain()` 变 `None`，宿主按区块/域加载卸载
+            // 就失灵——而且没有任何数值会报错。所以这里必须把拒绝当失败处理。
+            //
+            // （这条是本模块第一版真犯过的错：篡改 `edge_exp = 5000` 的快照，
+            // `restore_world` 返回 `Ok` 而星域归属消失了。）
+            if let Some((idx, edge_exp)) = af.sector
+                && !g.set_sector(af.id, idx, edge_exp)
+            {
+                return Err(WorldStoreError::Frame(
+                    crate::frames::FrameError::SectorIndexOutOfRange,
+                ));
+            }
+            if let Some((bytes, edge_exp)) = &af.domain {
+                let index = crate::domain::DomainIndex::from_bytes(bytes);
+                if !g.set_domain(af.id, index, *edge_exp) {
+                    return Err(WorldStoreError::Frame(
+                        crate::frames::FrameError::DomainIndexOutOfRange,
+                    ));
+                }
+            }
+            g.set_name(af.id, af.name.as_deref());
+        }
+
+        // --- 体：按 mass + principal_inertia 重建 ---
+        for ab in &archive.bodies {
+            let mut builder = match ab.body_type {
+                RigidBodyType::Dynamic => rapier3d::prelude::RigidBodyBuilder::dynamic(),
+                RigidBodyType::Fixed => rapier3d::prelude::RigidBodyBuilder::fixed(),
+                RigidBodyType::KinematicVelocityBased => {
+                    rapier3d::prelude::RigidBodyBuilder::kinematic_velocity_based()
+                }
+                RigidBodyType::KinematicPositionBased => {
+                    rapier3d::prelude::RigidBodyBuilder::kinematic_position_based()
+                }
+                // `SoftFrame` 不是宇宙世界会产生的体型；拒绝而不是猜一个近似的。
+                RigidBodyType::SoftFrame => {
+                    return Err(WorldStoreError::UnsupportedBodyType);
+                }
+            };
+            builder = builder
+                .translation(Vector::ZERO)
+                .additional_mass_properties(rapier3d::prelude::MassProperties::new(
+                    ab.local_com,
+                    ab.mass,
+                    ab.principal_inertia,
+                ))
+                .gravity_scale(ab.gravity_scale)
+                .linear_damping(ab.linear_damping)
+                .angular_damping(ab.angular_damping)
+                .linvel(ab.velocity)
+                .angvel(ab.angular_velocity);
+            let handle = self.insert_body(builder);
+            if handle != ab.handle {
+                return Err(WorldStoreError::HandleMismatch {
+                    expected: ab.handle.into_raw_parts(),
+                    got: handle.into_raw_parts(),
+                });
+            }
+            match ab.frame {
+                Some(frame) => {
+                    self.frames
+                        .assign_local(ab.handle, frame, ab.position, ab.velocity)
+                        .map_err(WorldStoreError::Frame)?;
+                }
+                None => {
+                    self.frames.detach(ab.handle);
+                    if let Some(b) = self.bodies.get_mut(ab.handle) {
+                        b.set_translation(ab.position.to_vector(), true);
+                    }
+                }
+            }
+        }
+
+        // --- 引力源 ---
+        for n in &archive.n_body {
+            self.n_body_sources.push(crate::gravity::NBodySource {
+                handle: n.handle,
+                gm: n.gm,
+                points: n
+                    .points
+                    .iter()
+                    .map(|(offset, gm)| crate::gravity::MassPoint {
+                        local_offset: *offset,
+                        gm: *gm,
+                    })
+                    .collect(),
+                bounding_radius: n.bounding_radius,
+                near_field_factor: n.near_field_factor,
+            });
+        }
+
+        // --- 天体源 ---
+        for c in &archive.celestials {
+            let Some(id) =
+                mps_formula::celestial_data::celestial_body_id_from_u32(c.body_id as u32)
+            else {
+                return Err(WorldStoreError::UnknownCelestial(c.body_id));
+            };
+            let body = mps_formula::celestial_data::get_celestial_body(id);
+            let mut src = crate::gravity::CelestialSource::new(body, c.max_sh_degree);
+            src.position = c.position;
+            src.frame = c.frame;
+            src.enabled = c.enabled;
+            src.j_zonal_zonals = c.j_zonal;
+            src.j_zonal_n = c.j_zonal_n;
+            self.add_celestial(src);
+        }
+
+        // --- 域注册表 ---
+        //
+        // 必须先登记再定加载态：`domain_unload` 要求帧已登记。对 `loaded == false`
+        // 的域重新冻结一次，让「卸载态」这个状态本身也活过来——否则那些域里的体在
+        // 恢复后是动态的（上面已把体型修回真值），但注册表说「没这个域」，
+        // 宿主按域加载/卸载会拿到 `None`，而且 `domain_unloaded_count` 会归零。
+        for d in &archive.domains {
+            self.domain_register(d.frame)
+                .map_err(WorldStoreError::Frame)?;
+        }
+        for d in &archive.domains {
+            if !d.loaded {
+                self.domain_unload(d.frame)
+                    .map_err(WorldStoreError::Frame)?;
+            }
+        }
+
+        // --- 共享 arena（只按容量重建空块）---
+        //
+        // 顺序放在最后：create_shared_arena 会清 arena_idx_map，而上面恢复体时
+        // 可能已经填过它。先建 arena 再恢复体会让映射在 flush 之前就失效。
+        self.destroy_shared_arena();
+        if let Some((max_bodies, max_commands)) = archive.arena
+            && !self.create_shared_arena(max_bodies, max_commands)
+        {
+            return Err(WorldStoreError::ArenaRejected {
+                max_bodies,
+                max_commands,
+            });
+        }
+
+        self.sync_framed_root_views();
+        Ok(())
+    }
+
     /// 把一份归档装回世界（`domain_restore` / `domain_restore_from` 共用）。
     ///
     /// 与[进程内 `domain_load`](Self::domain_load) 的区别：那条要求帧已经存在
@@ -2315,25 +2659,29 @@ impl CosmosWorld {
         out
     }
 
-    /// 把当前帧作用域状态**导出成 v3 录制的两段槽**：
-    /// `(scopes, attaches)`（布局见 `crate::frame_replay` 与 ADR-0052）。
+    /// 把当前帧作用域状态**导出成录制段**：`(scopes, attaches, domains)`。
     ///
     /// 帧表按 id 升序；`scope[0] = id + 1`（`0` 保留给「无」），
     /// `scope[1] = parent_id + 1`（`0` = 根）。attach 用 `f64::from_bits` 打
     /// packed 句柄，后跟 `frame_id + 1` 与**帧内**坐标/速度。
     ///
-    /// 这两个 `Vec` 直接喂 `debug_recording_push_frame_scope` /
-    /// `debug_recording_push_frame_attach`，回放侧用
-    /// [`crate::frame_replay::decode_recording`] 读回来——两端共用同一份布局。
+    /// **三段的长度与形状都必须一起喂**给录制端（`debug_recording_push_frame_*`）。
+    /// 域段（v5）不能省：只喂 scope/attach 的话，录出来的帧会丢掉域归属，而动力学
+    /// 依然逐位一致——这种缺失不会让任何数值测试变红，只会让宿主按域加载/卸载失灵。
+    ///
+    /// 返回 3 元组而不是 2 元组，是刻意的：加域段时改签名能让每一处调用点都编译
+    /// 失败一次，而不是静默继续用旧形状。
     pub fn encode_frame_recording(
         &self,
     ) -> (
         Vec<[f64; crate::frame_replay::SCOPE_SLOTS]>,
         Vec<[f64; crate::frame_replay::ATTACH_SLOTS]>,
+        Vec<[f64; crate::frame_replay::DOMAIN_SLOTS]>,
     ) {
-        use crate::frame_replay::{ATTACH_SLOTS, SCOPE_SLOTS};
+        use crate::frame_replay::{ATTACH_SLOTS, DOMAIN_SLOTS, SCOPE_SLOTS};
         let graph = self.frames.graph();
         let mut scopes = Vec::new();
+        let mut domains = Vec::new();
         // 帧表按 id 升序（FrameId 就是下标，天然有序；这里显式排序以防将来变）。
         let mut ids: Vec<FrameId> = (0..graph.len() as u32)
             .map(FrameId::from_index)
@@ -2370,6 +2718,20 @@ impl CosmosWorld {
                 slot[15] = index.z as f64;
             }
             scopes.push(slot);
+
+            // 宇宙域（v5，ADR-0056）走**独立段**：索引 96 字节，塞不进 16 槽的
+            // scope，而且 256 位索引不能用 `as f64`（会丢高位）也不能用
+            // `f64::from_bits`（负值补码以 `0xFF` 开头 → NaN）。见
+            // `frame_replay::domain_halves`。
+            if let Some(entry) = f.domain_entry() {
+                let mut dslot = [0.0f64; DOMAIN_SLOTS];
+                dslot[0] = id.index() as f64 + 1.0;
+                dslot[1] = entry.edge_exp() as f64 + 1.0;
+                dslot[2] = 1.0;
+                let halves = crate::frame_replay::domain_halves(entry.encoded());
+                dslot[3..3 + halves.len()].copy_from_slice(&halves);
+                domains.push(dslot);
+            }
         }
 
         let mut attaches = Vec::new();
@@ -2393,7 +2755,7 @@ impl CosmosWorld {
             slot[7] = state.velocity.z;
             attaches.push(slot);
         }
-        (scopes, attaches)
+        (scopes, attaches, domains)
     }
 
     /// 帧作用域只在「位置/速度由显式积子直接推进」的三种模式下成立。

@@ -4604,6 +4604,34 @@ uint32_t debug_recording_push_frame_attach(struct WorldHandle *world,
                                            double vel_z);
 
 /**
+ * 追加一个**宇宙域条目**到下一帧的捕获（v5）。
+ *
+ * 布局（每项 `DOMAIN_SLOTS` = 27 个 f64 槽）：`frame_id+1` + `edge_exp+1` +
+ * 「是否有索引」+ 24×32 位半肢（96 字节索引，每 4 字节一组，大端）。
+ *
+ * # 为什么索引走 32 位半肢而不是 `f64::from_bits`
+ *
+ * 负索引的 96 字节补码以 `0xFF` 开头，按 8 字节切成 `f64` 位模式时，
+ * `0xFFF8...` 正是 **NaN**。Java 的 `double` 往返可能把 signaling NaN quiet 成
+ * 另一个 NaN，索引就悄悄变了——而且不会报错。24 个 32 位整数各自 < `2^32`，
+ * `f64` 精确表示，往返无损。
+ *
+ * `index_bytes` 为 null 或长度不为 96 → 该帧记为「无域索引」（非域帧）。
+ *
+ * # Safety
+ * `index_bytes` must point to 96 readable bytes, or be null.
+ */
+uint32_t debug_recording_push_frame_domain(struct WorldHandle *world,
+                                           uint32_t frame_id,
+                                           uint32_t edge_exp,
+                                           const uint8_t *index_bytes);
+
+/**
+ * 一个宇宙域条目占多少 f64 槽（`DOMAIN_SLOTS` 的 ABI 形态）。
+ */
+uint32_t debug_recording_domain_slots(void);
+
+/**
  * 本帧待写入的带帧体绑定数（诊断用）。
  *
  * # Safety

@@ -103,12 +103,45 @@ mod tests {
     ///
     /// 手搓而不是调 `mps-core`：`mps-cosmos` 不能依赖它（BOUNDARY.md），而回放器
     /// 要能吃**任何**符合 v3 布局的 blob。这也顺带证明两端布局真的一致。
+    ///
+    /// **注意：这里手写 `RECORDING_MAGIC_V3` 会掩盖一类真实缺陷。** `mps-core` 的
+    /// `RecordedFrame::magic()` 是按**内容**选版本的：只要有一个 scope 带星域
+    /// 元数据（槽 12 非零）就写 `MPSDR04`。所以真实录制在含区块帧时是 v4，而这里
+    /// 硬塞 v3 会让「v4 解码路径」根本不被测到。`real_magic_for` 按同样规则算出
+    /// 应写的 magic，用到它的测试才真正覆盖录制端。
+    fn real_magic_for(scopes: &[[f64; mps_cosmos::frame_replay::SCOPE_SLOTS]]) -> u64 {
+        // 与 `mps-core::rapier::debug_recording::RecordedFrame::magic()` 同源规则：
+        // 任一 scope 的槽 12（`edge_exp + 1`）非零 → v4。
+        if scopes.iter().any(|s| s[12] != 0.0) {
+            mps_cosmos::frame_replay::RECORDING_MAGIC_V4
+        } else {
+            RECORDING_MAGIC_V3
+        }
+    }
+
     fn encode_as_blob(w: &CosmosWorld, dt: f64, bodies: usize) -> Vec<f64> {
-        let (scopes, attaches) = w.encode_frame_recording();
+        let (scopes, attaches, _domains) = w.encode_frame_recording();
+        encode_slots_as_blob(&scopes, &attaches, dt, bodies, RECORDING_MAGIC_V3)
+    }
+
+    /// 按**内容**选 magic 拼 blob（真实录制端的行为）。
+    fn encode_as_real_blob(w: &CosmosWorld, dt: f64, bodies: usize) -> Vec<f64> {
+        let (scopes, attaches, _domains) = w.encode_frame_recording();
+        let magic = real_magic_for(&scopes);
+        encode_slots_as_blob(&scopes, &attaches, dt, bodies, magic)
+    }
+
+    fn encode_slots_as_blob(
+        scopes: &[[f64; mps_cosmos::frame_replay::SCOPE_SLOTS]],
+        attaches: &[[f64; mps_cosmos::frame_replay::ATTACH_SLOTS]],
+        dt: f64,
+        bodies: usize,
+        magic: u64,
+    ) -> Vec<f64> {
         let mut blob = vec![
             1.0, // frame_count
             0.0, // dropped
-            f64::from_bits(RECORDING_MAGIC_V3),
+            f64::from_bits(magic),
             bodies as f64,
             dt,
         ];
@@ -117,11 +150,11 @@ mod tests {
         blob.extend(std::iter::repeat_n(0.0, bodies * (1 + LANES_PER_BODY)));
         blob.push(0.0); // event_count = 0
         blob.push(scopes.len() as f64);
-        for s in &scopes {
+        for s in scopes {
             blob.extend_from_slice(s);
         }
         blob.push(attaches.len() as f64);
-        for a in &attaches {
+        for a in attaches {
             blob.extend_from_slice(a);
         }
         blob
@@ -379,6 +412,210 @@ mod tests {
         }
     }
 
+    /// **真实录制端在含区块帧时写 v4**，解码器必须接受它。
+    ///
+    /// 这条是回归守门：此前的测试辅助函数手写 `RECORDING_MAGIC_V3`，于是「录制端
+    /// 按内容升到 v4」这条路完全没被测到——只要场景里有星域帧，`mps-core` 就会写
+    /// `MPSDR04`，而 `decode_recording` 只认 v3，真实录制**根本回放不了**。测试
+    /// 因为手搓 magic 而全绿，缺陷藏在测试的假设里。
+    ///
+    /// 现在按 `mps-core` 同源规则算 magic，两种情形都必须能解。
+    #[test]
+    fn v4_frames_from_a_sector_scene_decode() {
+        let (mut w, _) = build_scene();
+        let galaxy = mps_cosmos::frames::FrameId::from_index(0);
+        w.frames_mut()
+            .graph_mut()
+            .add_sector(
+                galaxy,
+                mps_cosmos::sector::SectorLattice::new(53).unwrap(),
+                SectorIndex::new(-17, 42, -3),
+            )
+            .expect("add sector");
+
+        let (scopes, _, _) = w.encode_frame_recording();
+        let magic = real_magic_for(&scopes);
+        assert_eq!(
+            magic,
+            mps_cosmos::frame_replay::RECORDING_MAGIC_V4,
+            "a sector frame forces v4 (mps-core picks the magic by content)"
+        );
+
+        let blob = encode_as_real_blob(&w, 1.0, 1);
+        let decoded = decode_recording(&blob).expect("v4 frames must decode");
+        assert_eq!(decoded.len(), 1);
+        // 解码把 scope 段解成 `RecordedFrame`（帧身份 + 状态）；区块元数据已回到
+        // `Frame::sector()` 的结构体字段里，所以断言它，而不是断言槽下标。
+        let sector_frame = decoded[0]
+            .frames
+            .iter()
+            .find(|f| f.sector.is_some())
+            .expect("the sector frame must survive decoding");
+        assert_eq!(
+            sector_frame.sector,
+            Some((SectorIndex::new(-17, 42, -3), 53)),
+            "chunk identity must survive decoding, not just the coordinates"
+        );
+
+        // 编码端：槽 12..16 的形状是 ABI 契约。
+        let (scopes, _, _) = w.encode_frame_recording();
+        let scope = scopes
+            .iter()
+            .find(|s| s[12] != 0.0)
+            .expect("the sector scope in the original encode");
+        assert_eq!(scope[12], 54.0, "edge_exp 53 encoded as 54");
+        assert_eq!(scope[13], -17.0);
+        assert_eq!(scope[14], 42.0);
+        assert_eq!(scope[15], -3.0);
+    }
+
+    /// 无区块帧时录制端仍写 v3（不无谓升级版本）。
+    #[test]
+    fn plain_scenes_still_record_as_v3() {
+        let (w, _) = build_scene();
+        let (scopes, _, _) = w.encode_frame_recording();
+        assert_eq!(
+            real_magic_for(&scopes),
+            RECORDING_MAGIC_V3,
+            "no sector metadata → v3, so old decoders keep working"
+        );
+        assert!(decode_recording(&encode_as_real_blob(&w, 1.0, 1)).is_ok());
+    }
+
+    // ------------------------------------------------ v5：宇宙域段
+
+    /// **域归属必须存在独立段里，而且要能原样回来。**
+    ///
+    /// 这条是 v5 的端到端守门：256 位索引（`2^200` 与负值）经过
+    /// `encode → blob → decode → restore` 之后必须逐字节相同。
+    ///
+    /// 为什么单独一段：索引 96 字节塞不进 16 槽 scope，且 256 位既不能用 `as f64`
+    /// （丢高位）也不能用 `f64::from_bits`（负值补码以 `0xFF` 开头 → NaN）。
+    #[test]
+    fn domain_metadata_survives_the_v5_recording_roundtrip() {
+        use mps_cosmos::domain::{DomainIndex, DomainLattice};
+        use mps_cosmos::frame_replay::{DOMAIN_SLOTS, RECORDING_MAGIC_V5};
+
+        let (mut w, _) = build_scene();
+        let root = mps_cosmos::frames::FrameId::from_index(0);
+        // 一个刻意「难」的索引：正值跨 256 位高位 + 全 1 的负值（补码以 0xFF 开头，
+        // 正是 f64::from_bits 会变成 NaN 的那种）。
+        let index = DomainIndex::new(
+            num_bigint::BigInt::from(1) << 200u32,
+            -num_bigint::BigInt::from(1),
+            num_bigint::BigInt::from(-3),
+        );
+        let id = w
+            .frames_mut()
+            .graph_mut()
+            .add_domain(root, DomainLattice::default_domain(), index.clone())
+            .expect("add domain");
+        let encoded = *w
+            .frames()
+            .graph()
+            .frame(id)
+            .unwrap()
+            .domain_entry()
+            .unwrap()
+            .encoded();
+
+        let (scopes, attaches, domains) = w.encode_frame_recording();
+        assert_eq!(domains.len(), 1, "one domain frame → one domain entry");
+        assert_eq!(domains[0][0], id.index() as f64 + 1.0, "domain frame id");
+        assert_eq!(domains[0][2], 1.0, "has index");
+        // 半肢都必须是「小整数」：不能出现 NaN/Inf 的可能。
+        for half in &domains[0][3..3 + 24] {
+            assert!(
+                half.is_finite() && *half >= 0.0 && *half <= u32::MAX as f64,
+                "each half must be an exact small integer, got {half}"
+            );
+        }
+
+        // 拼成 v5 blob（域段非空 ⇒ 录制端会写 v5）。
+        let mut blob = vec![1.0, 0.0, f64::from_bits(RECORDING_MAGIC_V5), 1.0, 1.0];
+        blob.extend(std::iter::repeat_n(0.0, 1 + LANES_PER_BODY));
+        blob.push(0.0); // event_count
+        blob.push(scopes.len() as f64);
+        for s in &scopes {
+            blob.extend_from_slice(s);
+        }
+        blob.push(attaches.len() as f64);
+        for a in &attaches {
+            blob.extend_from_slice(a);
+        }
+        blob.push(domains.len() as f64);
+        for d in &domains {
+            blob.extend_from_slice(d);
+        }
+
+        let decoded = decode_recording(&blob).expect("v5 must decode");
+        assert_eq!(decoded.len(), 1);
+        assert_eq!(
+            decoded[0].domains.len(),
+            1,
+            "domain entry survives decoding"
+        );
+        let (bytes, edge_exp, frame) = decoded[0].domains[0];
+        assert_eq!(frame, id, "domain frame id survives");
+        assert_eq!(edge_exp, 80, "edge exponent survives");
+        assert_eq!(
+            bytes, encoded,
+            "the 96-byte index must survive byte-for-byte (this is why it is not packed as f64)"
+        );
+
+        // 恢复到一个新世界：`Frame::domain()` 必须回来（而不只是坐标对）。
+        let (mut fresh, _) = build_scene();
+        mps_cosmos::frame_replay::restore_frame(&mut fresh, &decoded[0]).expect("restore");
+        let restored = fresh
+            .frames()
+            .graph()
+            .frame(id)
+            .expect("domain frame must be re-created")
+            .domain_entry()
+            .expect("domain identity must survive the round-trip, not just the coordinates");
+        assert_eq!(restored.encoded(), &encoded, "restored index bytes");
+        assert_eq!(restored.edge_exp(), 80);
+
+        assert_eq!(DOMAIN_SLOTS, 27, "1 id + 1 edge + 1 flag + 24 halves");
+    }
+
+    /// 域段里的**非整数/超范围半肢**必须被拒绝，而不是解出一个「看起来合法」的索引。
+    #[test]
+    fn corrupt_domain_halves_are_rejected() {
+        use mps_cosmos::frame_replay::{DOMAIN_SLOTS, RECORDING_MAGIC_V5};
+
+        let bad_cases: [fn(&mut [f64; DOMAIN_SLOTS]); 3] = [
+            // 半肢有小数部分
+            |d| d[3] = 1.5,
+            // 半肢超出 u32
+            |d| d[3] = 4294967296.0,
+            // 半肢是 NaN
+            |d| d[3] = f64::NAN,
+        ];
+        for mutate in bad_cases {
+            let mut domain = [0.0f64; DOMAIN_SLOTS];
+            domain[0] = 2.0; // 帧 id 1
+            domain[1] = 81.0; // edge_exp 80
+            domain[2] = 1.0;
+            mutate(&mut domain);
+
+            let mut blob = vec![1.0, 0.0, f64::from_bits(RECORDING_MAGIC_V5), 0.0, 1.0];
+            blob.push(0.0); // event_count
+            blob.push(0.0); // scope_count
+            blob.push(0.0); // attach_count
+            blob.push(1.0); // domain_count
+            blob.extend_from_slice(&domain);
+
+            assert!(
+                matches!(
+                    decode_recording(&blob),
+                    Err(ReplayError::CorruptSlot { section: "domain" })
+                ),
+                "a corrupt half must be rejected, not silently reinterpreted"
+            );
+        }
+    }
+
     #[test]
     fn truncated_and_corrupt_blobs_are_rejected() {
         // 空 blob。
@@ -454,7 +691,7 @@ mod tests {
             Some((chunk, 53))
         );
 
-        let (scopes, attaches) = w.encode_frame_recording();
+        let (scopes, attaches, _domains) = w.encode_frame_recording();
         // v4：区块帧的槽 12 必须非零（`edge_exp + 1`），13..16 是索引。
         let sector_scope = scopes
             .iter()
@@ -510,14 +747,14 @@ mod tests {
             (rot.w - 1.0).abs() > 1e-9 || rot.z.abs() > 1e-12,
             "spinning frame must have turned before the round-trip"
         );
-        let (scopes_a, attaches_a) = w.encode_frame_recording();
+        let (scopes_a, attaches_a, _) = w.encode_frame_recording();
         let flat_scopes: Vec<f64> = scopes_a.iter().flatten().copied().collect();
         let flat_attaches: Vec<f64> = attaches_a.iter().flatten().copied().collect();
 
         mps_cosmos::frame_replay::restore_from_slots(&mut w, &flat_scopes, &flat_attaches)
             .expect("restore into itself");
 
-        let (scopes_b, attaches_b) = w.encode_frame_recording();
+        let (scopes_b, attaches_b, _) = w.encode_frame_recording();
         assert_eq!(scopes_a.len(), scopes_b.len(), "frame count unchanged");
         for (i, (a, b)) in scopes_a.iter().zip(scopes_b.iter()).enumerate() {
             for lane in 0..SCOPE_SLOTS {
@@ -608,5 +845,85 @@ mod tests {
         // 换成合法的 id 就能解。
         blob[8] = 2.0;
         assert!(decode_recording(&blob).is_ok());
+    }
+
+    // ------------------------------------------------ v5 快捷路径
+
+    /// **快捷路径必须显式补域段**，否则域归属静默丢失。
+    ///
+    /// `restore_from_slots` 只吃 scope/attach 两段——这是已发布的 ABI 形状。域段在
+    /// 第三段里，宿主若只调它，回放出来的世界动力学逐位一致，但
+    /// `Frame::domain()` 变 `None`（宿主按域加载/卸载就失灵），**且不报错**。
+    ///
+    /// 这条测试先证明「丢了」，再证明「补上 `restore_domains_from_slots` 就回来了」。
+    #[test]
+    fn quick_path_drops_domains_unless_restored_explicitly() {
+        use mps_cosmos::domain::{DomainIndex, DomainLattice};
+        use mps_cosmos::frame_replay::restore_domains_from_slots;
+
+        let (mut w, _) = build_scene();
+        let root = mps_cosmos::frames::FrameId::from_index(0);
+        let index = DomainIndex::new(1, -2, 3);
+        let dom = w
+            .frames_mut()
+            .graph_mut()
+            .add_domain(root, DomainLattice::default_domain(), index.clone())
+            .expect("add domain");
+        let encoded = *w
+            .frames()
+            .graph()
+            .frame(dom)
+            .unwrap()
+            .domain_entry()
+            .unwrap()
+            .encoded();
+
+        let (scopes, attaches, domains) = w.encode_frame_recording();
+        assert_eq!(domains.len(), 1, "one domain entry to carry");
+        let flat_scopes: Vec<f64> = scopes.iter().flatten().copied().collect();
+        let flat_attaches: Vec<f64> = attaches.iter().flatten().copied().collect();
+        let flat_domains: Vec<f64> = domains.iter().flatten().copied().collect();
+
+        // 1) 只走 scope/attach：域归属**丢失**（而且不报错）。
+        let (mut quick, _) = build_scene();
+        mps_cosmos::frame_replay::restore_from_slots(&mut quick, &flat_scopes, &flat_attaches)
+            .expect("restore scopes");
+        let dom_frame = quick
+            .frames()
+            .graph()
+            .ids()
+            .find(|id| id.index() > 2)
+            .expect("the domain frame was created as a plain child");
+        assert!(
+            quick
+                .frames()
+                .graph()
+                .frame(dom_frame)
+                .unwrap()
+                .domain_entry()
+                .is_none(),
+            "the quick path alone silently drops the domain identity"
+        );
+
+        // 2) 补上域段：身份回来。
+        restore_domains_from_slots(&mut quick, &flat_domains).expect("restore domains");
+        let restored = quick
+            .frames()
+            .graph()
+            .frame(dom)
+            .expect("domain frame")
+            .domain_entry()
+            .expect("domain identity must come back after the explicit call");
+        assert_eq!(restored.encoded(), &encoded, "index bytes");
+        assert_eq!(
+            mps_cosmos::domain::DomainIndex::from_bytes(restored.encoded()),
+            index
+        );
+
+        // 3) 槽数不是 27 的整数倍 → 报错，不猜。
+        assert!(matches!(
+            restore_domains_from_slots(&mut quick, &[0.0; 26]),
+            Err(ReplayError::CorruptSlot { section: "domain" })
+        ));
     }
 }

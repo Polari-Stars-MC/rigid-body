@@ -34,7 +34,7 @@ use rapier3d::prelude::{RigidBodyHandle, Rotation, Vector};
 ///
 /// 硬上限：带谐展开最多 J2..J6 五项，存栈上即可，避免每子步每体每源 `vec!`。
 /// P1.11 起在 `CelestialSource::new` 用作预过滤缓冲长度。
-const MAX_ZONAL: usize = 5;
+pub const MAX_ZONAL: usize = 5;
 
 /// `max_sh_degree` 限制球谐展开的最高阶；实际还会被 `body.max_degree` 约束。
 #[derive(Clone, Copy)]

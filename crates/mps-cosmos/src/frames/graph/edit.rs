@@ -38,12 +38,12 @@ impl FrameGraph {
     /// 反推出来的派生量。虽然 `origin = index × 2^k` 可逆，但「这帧是不是区块」
     /// 这个判断在反推时没有依据——所以录制把它记下来，这里写回去。
     ///
-    /// 返回 `false`：帧不存在、`edge_exp > 1023`、或索引超出精确半径
+    /// 返回 `false`：帧不存在、`edge_exp > crate::sector::MAX_EDGE_EXP`、或索引超出精确半径
     /// （`SectorIndexOutOfRange` 的同一判据，不在这里放宽）。
     ///
     /// [ADR-0055]: ../../../../../docs/adr/0055-sector-lattice.md
     pub fn set_sector(&mut self, id: FrameId, index: SectorIndex, edge_exp: u32) -> bool {
-        if edge_exp > 1023 || !index.is_representable() {
+        if edge_exp > crate::sector::MAX_EDGE_EXP || !index.is_representable() {
             return false;
         }
         let Some(slot) = self
@@ -59,7 +59,7 @@ impl FrameGraph {
 
     /// 设置某帧的宇宙域格点元数据（回放用，[ADR-0056]）。
     ///
-    /// 返回 `false`：帧不存在、`edge_exp > 1023`、或索引超 256 位编码范围。
+    /// 返回 `false`：帧不存在、`edge_exp > crate::sector::MAX_EDGE_EXP`、或索引超 256 位编码范围。
     ///
     /// [ADR-0056]: ../../../../../docs/adr/0056-universe-domain-lattice.md
     pub fn set_domain(

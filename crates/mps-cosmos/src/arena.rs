@@ -181,6 +181,22 @@ pub struct SharedArena {
     pub(super) prev_body_active_count: AtomicU32,
 }
 
+impl SharedArena {
+    /// 该 arena 的 `max_bodies` 容量。
+    ///
+    /// 世界快照只记**容量**，不记内容：arena 是宿主映射的共享内存（输出通道），
+    /// 不是世界状态。冷启动后按同样规格重建一块空 arena 即可，把旧内容拷过去反而
+    /// 会让宿主看到属于上个进程的陈旧读数。见 ADR-0058 §8。
+    pub fn max_bodies(&self) -> u32 {
+        self.max_bodies
+    }
+
+    /// 该 arena 的 `max_commands` 容量。
+    pub fn max_commands(&self) -> u32 {
+        self.max_commands
+    }
+}
+
 // SAFETY: the arena owns its allocation.  Java accesses it via memory-mapped IO,
 // which is safe as long as the Java side follows the protocol (native-order
 // `ByteBuffer`, seqlock on body-slot generation).

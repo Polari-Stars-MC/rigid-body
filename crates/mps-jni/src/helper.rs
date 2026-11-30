@@ -17,8 +17,24 @@
 use std::mem::{ManuallyDrop, MaybeUninit};
 
 use ljni::JNIEnv;
-use ljni::objects::{JByteArray, JDoubleArray};
-use ljni::sys::{jbyteArray, jdoubleArray};
+use ljni::objects::{JByteArray, JDoubleArray, JString};
+use ljni::sys::{jbyteArray, jdoubleArray, jstring};
+
+/// 把一个 Java `String` 读成 Rust `String`（UTF-16 → UTF-8，经 JNI）。
+///
+/// 返回 `None` = 传了 null 或 JVM 拒绝转换。只有**不参与计算**的元数据（帧名）走这条
+/// 路径：热路径上的字符串转换不值得，而宿主编排「银河系」「太阳」这种字面量时，要求
+/// 它自己手写 UTF-8 字节数组纯属自找麻烦。
+pub fn jstring_to_string(mut env: JNIEnv, data: jstring) -> Option<String> {
+    if data.is_null() {
+        return None;
+    }
+    // SAFETY: 与 `jbytearray_to_array` 同理——`JString::from_raw` 只包装本地引用，
+    // 用 `ManuallyDrop` 保证不在这里释放（本地 ref 由上层 Java frame 拥有）。
+    let data = unsafe { JString::from_raw(data) };
+    let data = ManuallyDrop::new(data);
+    env.get_string(&data).ok().map(Into::<String>::into)
+}
 
 /// 把一个 Java `byte[]` 拷贝到 `Vec<u8>`，零填充 + 单次分配。
 ///

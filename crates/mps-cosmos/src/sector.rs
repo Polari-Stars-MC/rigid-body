@@ -65,6 +65,15 @@ use crate::offset::{Offset, Position};
 /// **这是精确半径，不是类型上界**（类型是 `i128`）。见模块文档。
 pub const MAX_SECTOR_INDEX: i128 = 1 << 52;
 
+/// **边长指数的上界**（edge = 2^exp，exp <= 1023）。
+///
+/// 1023 是 f64 指数的最大值：再多一位 2^k 就变 inf，格点运算全成 NaN。
+///
+/// 此前这个数字在 8 处硬编码（sector.rs / domain.rs / edit.rs / ffi.rs /
+/// frame_replay.rs），任何一处改动都会让「哪些指数合法」出现两个答案。现在
+/// 它们是同一个常量。
+pub const MAX_EDGE_EXP: u32 = 1023;
+
 /// 默认星域边长指数：`edge = 2^53 m ≈ 0.95 ly`。
 ///
 /// 取 1 光年量级是因为星域是**星系内**的划分：再细就该用恒星帧（`1e17 m` 尺度），
@@ -159,9 +168,9 @@ impl SectorLattice {
         }
     }
 
-    /// 用指定指数建格。`edge_exp > 1023` 会让 `2^k` 溢出 f64（`inf`），返回 `None`。
+    /// 用指定指数建格。`edge_exp > crate::sector::MAX_EDGE_EXP` 会让 `2^k` 溢出 f64（`inf`），返回 `None`。
     pub fn new(edge_exp: u32) -> Option<Self> {
-        if edge_exp > 1023 {
+        if edge_exp > crate::sector::MAX_EDGE_EXP {
             return None;
         }
         Some(Self { edge_exp })

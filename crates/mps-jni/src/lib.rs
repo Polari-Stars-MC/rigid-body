@@ -298,6 +298,7 @@ macro_rules! jni {
     (@default double_array) => { std::ptr::null_mut() };
     (@default long_array) => { std::ptr::null_mut() };
     (@default bool_array) => { std::ptr::null_mut() };
+    (@default String) => { std::ptr::null_mut() };
     ($ret:ident $method:ident ( $($kind:ident $arg:ident),* ) $body:block) => {
         #[unsafe(export_name = concat!(
             "Java_org_polaris2023_mps_MPSNative_",
@@ -2489,6 +2490,48 @@ jni_space!(int cosmosFrameLevel(long world, int frame) {
     mps_cosmos::ffi::cosmos_frame_level(world as isize as *const CosmosWorld, frame as u32) as jint
 });
 
+// 帧的**可读名字**（星系名/星域名/…）。它不进任何计算，只服务诊断与存档
+// （ADR-0056 §7）；Java 侧直接用 `String`，不用手搓 UTF-8 字节数组。
+jni_e_c!(int cosmosFrameSetName(env _env, class _class, long world, int frame, String name) {
+    // Java `null` = 清除名字，与 C 侧的 `NULL` / 长度 0 同义。**不能**把「null」与
+    // 「转换失败」混成一条：前者是合法意图，后者要报错，否则畸形输入会静默清名。
+    if name.is_null() {
+        return mps_cosmos::ffi::cosmos_frame_set_name(
+            world as isize as *mut CosmosWorld, frame as u32, std::ptr::null(), 0,
+        ) as jint;
+    }
+    let Some(text) = crate::helper::jstring_to_string(_env, name) else {
+        er::set_error(er::ERR_INVALID_ARGUMENT, "frame name is not a valid Java string");
+        return er::ERR_INVALID_ARGUMENT as jint;
+    };
+    mps_cosmos::ffi::cosmos_frame_set_name(
+        world as isize as *mut CosmosWorld, frame as u32, text.as_ptr(), text.len() as u32,
+    ) as jint
+});
+
+// 读帧名：两段式（先问长度再取）在 Java 侧被藏起来，直接给 `String`。
+// 没有名字或帧不存在 → `null`（Java 的 null 能自然表达「没有」）。
+jni_e_c!(String cosmosFrameName(env _env, class _class, long world, int frame) {
+    let world = world as isize as *const CosmosWorld;
+    let len = mps_cosmos::ffi::cosmos_frame_name_len(world, frame as u32);
+    if len <= 0 {
+        return std::ptr::null_mut();
+    }
+    let mut buf = vec![0u8; len as usize];
+    let written = mps_cosmos::ffi::cosmos_frame_name_out(
+        world, frame as u32, buf.as_mut_ptr(), len as u32,
+    );
+    if written != len {
+        return std::ptr::null_mut();
+    }
+    match std::str::from_utf8(&buf) {
+        Ok(text) => _env.new_string(text)
+            .map(|value| value.as_raw())
+            .unwrap_or(std::ptr::null_mut()),
+        Err(_) => std::ptr::null_mut(),
+    }
+});
+
 // 彗星捕获 / 逃逸：把带帧体跨帧重挂（位置走 NCA、速度换基）。
 // 返回 0 = 成功，其余为 COSMOS_FRAME_* 码（失败不改任何状态）。
 jni_space!(int cosmosBodyReparentFrame(long world, long body, int new_frame) {
@@ -2637,6 +2680,23 @@ jni_e_c!(int cosmosDomainArchive(env _env, class _class, long world, int frame, 
         world as isize as *mut CosmosWorld, frame as u32, bytes.as_ptr(), bytes.len() as u32,
     ) as jint
 });
+// 世界级快照（ADR-0058）：存盘/冷启动。path 是**绝对路径**（UTF-8 字节串）。
+jni_e_c!(int cosmosWorldSave(env _env, class _class, long world, byte_array path) {
+    let Some(bytes) = jbytearray_to_array(&_env, path) else {
+        return -1;
+    };
+    mps_cosmos::ffi::cosmos_world_save(
+        world as isize as *const CosmosWorld, bytes.as_ptr(), bytes.len() as u32,
+    ) as jint
+});
+jni_e_c!(int cosmosWorldLoad(env _env, class _class, long world, byte_array path) {
+    let Some(bytes) = jbytearray_to_array(&_env, path) else {
+        return -1;
+    };
+    mps_cosmos::ffi::cosmos_world_load(
+        world as isize as *mut CosmosWorld, bytes.as_ptr(), bytes.len() as u32,
+    ) as jint
+});
 jni_e_c!(int cosmosDomainRestore(env _env, class _class, long world, int frame, byte_array path) {
     let Some(bytes) = jbytearray_to_array(&_env, path) else {
         return -1;
@@ -2727,8 +2787,30 @@ jni_space!(int cosmosWorldExportFrameSlots(long world, long out_scopes, int out_
     ) as jint
 });
 
+// 一个宇宙域条目占多少 f64 槽（ADR-0056 §7 的 v5 段）。
+jni_space!(int cosmosFrameDomainSlots() {
+    mps_cosmos::ffi::cosmos_frame_domain_slots() as jint
+});
+
+// 导出帧作用域的**宇宙域段**（v5）。out 传 0 → 只查询，返回条目数。
+// 不导出这一段就等于录出来的帧丢掉域归属——动力学仍逐位一致，所以不会变红。
+jni_space!(int cosmosWorldExportFrameDomains(long world, long out_domains, int out_items) {
+    mps_cosmos::ffi::cosmos_world_export_frame_domains(
+        world as isize as *const CosmosWorld,
+        pm::<f64>(out_domains), out_items as u32,
+    ) as jint
+});
+
 // 从两段槽恢复帧作用域（读档继续跑）。返回 0 = 成功。
 // 语义是「设成录制值」：已存在帧被覆盖（含姿态/角速度），缺失的按拓扑补建。
+// 从裸域段恢复帧的宇宙域归属（v5 快捷路径的补丁，ADR-0056 §7）。
+// 不调它不会报错——回放出来的世界只是丢掉域归属，动力学仍逐位一致。
+jni_space!(int cosmosWorldRestoreFrameDomains(long world, long domains, int items) {
+    mps_cosmos::ffi::cosmos_world_restore_frame_domains(
+        world as isize as *mut CosmosWorld,
+        pm::<f64>(domains), items as u32,
+    ) as jint
+});
 jni_space!(int cosmosWorldRestoreFrameSlots(long world, long scopes, int scope_items,
         long attaches, int attach_items) {
     mps_cosmos::ffi::cosmos_world_restore_frame_slots(
@@ -3145,6 +3227,33 @@ jni!(int debugRecordingPushFrameSector(long world, int scope_id, int edge_exp,
     mps_core::rapier::debug_recording::debug_recording_push_frame_sector(
         wm(world), scope_id as u32, edge_exp as u32, x, y, z,
     ) as jint
+});
+
+// 给已推入的某个 scope 补**宇宙域**元数据（v5，ADR-0056 §7）。
+// index 是 96 字节大端补码（3 × 32），与 cosmosFrameDomainOut 的输出同形状。
+// 不推这一段 → 录出来的帧丢掉域归属（动力学逐位一致，所以不会变红）。
+jni_e_c!(int debugRecordingPushFrameDomain(env _env, class _class, long world, int frame_id,
+        int edge_exp, byte_array index) {
+    match jbytearray_to_array(&_env, index) {
+        // null = 该帧是域但没索引（原点所在域）：C 侧接受 null。
+        None => mps_core::rapier::debug_recording::debug_recording_push_frame_domain(
+            wm(world), frame_id as u32, edge_exp as u32, std::ptr::null(),
+        ) as jint,
+        Some(bytes) => {
+            if bytes.len() != 96 {
+                er::set_error(er::ERR_INVALID_ARGUMENT, "domain index must be 96 bytes");
+                return er::ERR_INVALID_ARGUMENT as jint;
+            }
+            mps_core::rapier::debug_recording::debug_recording_push_frame_domain(
+                wm(world), frame_id as u32, edge_exp as u32, bytes.as_ptr(),
+            ) as jint
+        }
+    }
+});
+
+// 一个宇宙域条目占几槽（27）。
+jni!(int debugRecordingDomainSlots() {
+    mps_core::rapier::debug_recording::debug_recording_domain_slots() as jint
 });
 
 // 一个带帧体绑定条目占几槽（8）。

@@ -180,7 +180,7 @@ pub struct DomainEntry {
 impl DomainEntry {
     /// 编码一次。`None` = 索引超 256 位（原点/编码都无法表示）。
     pub fn new(index: DomainIndex, edge_exp: u32) -> Option<Self> {
-        if edge_exp > 1023 {
+        if edge_exp > crate::sector::MAX_EDGE_EXP {
             return None;
         }
         let encoded = index.to_bytes()?;
@@ -224,9 +224,9 @@ impl DomainLattice {
         }
     }
 
-    /// 用指定指数建格。`edge_exp > 1023` 会让 `2^k` 溢出 f64（`inf`），返回 `None`。
+    /// 用指定指数建格。`edge_exp > crate::sector::MAX_EDGE_EXP` 会让 `2^k` 溢出 f64（`inf`），返回 `None`。
     pub fn new(edge_exp: u32) -> Option<Self> {
-        if edge_exp > 1023 {
+        if edge_exp > crate::sector::MAX_EDGE_EXP {
             return None;
         }
         Some(Self { edge_exp })

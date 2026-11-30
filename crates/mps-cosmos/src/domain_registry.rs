@@ -136,6 +136,15 @@ impl DomainRegistry {
         self.slots.iter().filter(|s| !s.is_loaded()).count()
     }
 
+    /// 已登记的域帧列表（按登记顺序）。
+    ///
+    /// 世界快照要用它：注册表状态本身是**世界状态**的一部分——冷启动后若不重建，
+    /// 卸载态的域内体会永久停在 Fixed（快照存的是冻结后的体型），而且没有任何
+    /// 错误。见 ADR-0058 §7。
+    pub fn frames(&self) -> impl Iterator<Item = FrameId> + '_ {
+        self.slots.iter().map(|s| s.frame)
+    }
+
     /// 该域帧是否是**已卸载**的域（供 arena 热路径判断「这体要不要上传」）。
     ///
     /// `None`（没登记）按「加载」处理：不登记的帧不该因为注册表缺项就从宿主眼里

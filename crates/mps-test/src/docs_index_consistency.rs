@@ -469,6 +469,160 @@ mod tests {
         );
     }
 
+    /// Prose in the roadmap must not contradict the generated artefacts.
+    ///
+    /// `docs/ROADMAP.md` §5 warns that this module "deliberately does *not* check
+    /// stale numbers inside a page", and then that very page carried
+    /// `1233 个测试` / `114 个入口` / `799 个 unsafe` long after the real values
+    /// were 1806 / 58 / ~819. The warning documented the failure mode and then
+    /// suffered from it — a hand-copied number rots silently because nothing
+    /// compares it to its source of truth.
+    ///
+    /// So this check covers exactly the numbers that **have** a source of truth,
+    /// and nothing else:
+    ///
+    /// - any `<N> 个测试` in a docs page must equal `metrics.rs::TEST_COUNT`;
+    /// - any `<N> 个既无 JNI 绑定也无测试引用` must equal the row in
+    ///   `CAPABILITY_MAP.md`.
+    ///
+    /// Numbers with no generator (historical ADR records, benchmark ratios such
+    /// as `693×`) are explicitly out of scope: an ADR saying "5 tests failed on
+    /// 2026-11-16" is a record of a past event, not a claim about today.
+    ///
+    /// The scoping is an explicit page allow-list rather than a heuristic on the
+    /// line text. A first attempt tried to infer "is this a repo-wide claim?"
+    /// from punctuation, and it misfired both ways: it flagged
+    /// `0030-spectral-from-mie.md`'s "**5 个测试随机失败**" (a record of one bad
+    /// run) and it would have skipped a genuine repo-wide total on a line that
+    /// happened to contain `（`. Guessing is not worth it; naming the pages is
+    /// honest and fails loudly when a new page starts carrying a total.
+    #[test]
+    fn doc_test_counts_match_the_generated_metrics() {
+        let root = project_root();
+
+        // Pages that make a claim about the **current** repository. Historical
+        // records (ADRs, evidence) legitimately cite the numbers of their own
+        // moment and must never be "fixed" to today's value.
+        const PAGES_THAT_DESCRIBE_THE_PRESENT: &[&str] = &[
+            "docs/ROADMAP.md",
+            "docs/ARCHITECTURE.md",
+            "README.md",
+            "AGENTS.md",
+        ];
+
+        let metrics = fs::read_to_string(root.join("crates/mps-web/src/metrics.rs"))
+            .expect("metrics.rs must exist (run `cargo run -p xtask -- dump-metrics`)");
+        let test_count = generated_const(&metrics, "TEST_COUNT")
+            .expect("TEST_COUNT must be a string const in metrics.rs");
+
+        // The orphan count lives in a markdown table row, not in metrics.rs.
+        let capability = fs::read_to_string(root.join("docs/CAPABILITY_MAP.md"))
+            .expect("CAPABILITY_MAP.md must exist (run `cargo run -p xtask -- capability-map`)");
+        let orphan_count = capability
+            .lines()
+            .find(|line| line.starts_with("| 既无 JNI 绑定也无测试引用"))
+            .and_then(|line| {
+                line.split('|')
+                    .filter_map(|cell| cell.trim().parse::<u64>().ok())
+                    .next()
+            });
+
+        let mut drift: Vec<String> = Vec::new();
+        let mut md_files: Vec<PathBuf> = Vec::new();
+        collect_md(&root.join("docs"), &mut md_files);
+        md_files.push(root.join("README.md"));
+        md_files.push(root.join("AGENTS.md"));
+
+        for file in &md_files {
+            let Ok(text) = fs::read_to_string(file) else {
+                continue;
+            };
+            let rel = file
+                .strip_prefix(&root)
+                .unwrap_or(file)
+                .display()
+                .to_string()
+                .replace('\\', "/");
+            if !PAGES_THAT_DESCRIBE_THE_PRESENT.contains(&rel.as_str()) {
+                continue;
+            }
+            for (idx, line) in text.lines().enumerate() {
+                // Skip fenced blocks: a command or a quoted historical value is
+                // not an assertion about the present.
+                let trimmed = line.trim_start();
+                if trimmed.starts_with("```") || trimmed.starts_with('>') {
+                    continue;
+                }
+                for (label, expected) in [
+                    ("个测试", Some(test_count)),
+                    ("个既无 JNI 绑定也无测试引用", orphan_count),
+                ] {
+                    let Some(want) = expected else {
+                        continue;
+                    };
+                    let Some(found) = number_before_label(line, label) else {
+                        continue;
+                    };
+                    if found != want {
+                        drift.push(format!(
+                            "{rel}:{} says {found} {label}, generated value is {want}",
+                            idx + 1
+                        ));
+                    }
+                }
+            }
+        }
+        drift.sort();
+        drift.dedup();
+
+        assert!(
+            drift.is_empty(),
+            "docs state counts that contradict the generated artefacts: {drift:#?}\n  \
+             Either delete the number (preferred — see ROADMAP §5) or make it \
+             match `metrics.rs` / `CAPABILITY_MAP.md`."
+        );
+    }
+
+    /// Read a `pub const NAME: &str = "1234";` from `metrics.rs`.
+    fn generated_const(src: &str, name: &str) -> Option<u64> {
+        let needle = format!("pub const {name}: &str = \"");
+        let start = src.find(&needle)? + needle.len();
+        let rest = &src[start..];
+        let end = rest.find('"')?;
+        rest[..end].parse().ok()
+    }
+
+    /// The integer immediately preceding `label` on this line, if any.
+    ///
+    /// `"1233 个测试全绿…"` → `Some(1233)`; `"三个 crate"` → `None` (not digits).
+    fn number_before_label(line: &str, label: &str) -> Option<u64> {
+        let at = line.find(label)?;
+        // Chinese prose puts a space between the number and the counter
+        // (`1233 个测试`), so trim before collecting digits — otherwise the scan
+        // stops on the space and silently misses every real occurrence. This
+        // exact bug shipped in the first version of this check and made the
+        // sabotage test pass while a stale number sat in the file.
+        let before = line[..at].trim_end();
+        let digits: String = before
+            .chars()
+            .rev()
+            .take_while(char::is_ascii_digit)
+            .collect::<String>()
+            .chars()
+            .rev()
+            .collect();
+        if digits.is_empty() {
+            return None;
+        }
+        // Only accept a standalone number (`1806 个测试`), not the tail of a
+        // longer token such as `v3 个测试`.
+        let before_digits = &before[..before.len() - digits.len()];
+        if before_digits.ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_') {
+            return None;
+        }
+        digits.parse().ok()
+    }
+
     /// Every path-shaped markdown token on a line, in source order.
     ///
     /// Hand-rolled instead of pulling in `regex`: this crate deliberately has a

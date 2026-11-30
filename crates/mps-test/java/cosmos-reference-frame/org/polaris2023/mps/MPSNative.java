@@ -89,6 +89,15 @@ public final class MPSNative {
             long members, int memberCount);
     /** 读帧声明的层级序号；未声明 -1、帧不存在 -2。 */
     public static native int cosmosFrameLevel(long world, int frame);
+    /**
+     * 设置帧名（星系名/星域名…）。
+ull = 清除。
+     * 名字不参与任何计算，只服务诊断与域存档（ADR-0056 §7）。
+     */
+    public static native int cosmosFrameSetName(long world, int frame, String name);
+    /** 读帧名；没有名字或帧不存在 → 
+ull。 */
+    public static native String cosmosFrameName(long world, int frame);
     /** 彗星捕获 / 逃逸：把带帧体跨帧重挂。返回 0 = 成功。 */
     public static native int cosmosBodyReparentFrame(long world, long body, int newFrame);
 
@@ -135,6 +144,22 @@ public final class MPSNative {
     public static native int cosmosDomainArchive(long world, int frame, byte[] dir);
     /** 从 dir 目录的归档读回并恢复。 */
     public static native int cosmosDomainRestore(long world, int frame, byte[] dir);
+    /** 世界级快照：存盘（含体定义与引力源）。路径必须是绝对路径。 */
+    public static native int cosmosWorldSave(long world, byte[] path);
+    /** 读一个宇宙域条目占多少 f64 槽（v5 录制段）。 */
+    public static native int cosmosFrameDomainSlots();
+    /** 导出帧作用域的宇宙域段（v5）。out 传 0 → 只查询，返回条目数。 */
+    public static native int cosmosWorldExportFrameDomains(long world, long outDomains,
+            int outItems);
+    /** 给已推入的 scope 补宇宙域元数据（v5）。index 是 96 字节大端补码。 */
+    public static native int debugRecordingPushFrameDomain(long world, int frameId, int edgeExp,
+            byte[] index);
+    /** 一个宇宙域条目占多少 f64 槽（录制段，27）。 */
+    public static native int debugRecordingDomainSlots();
+    /** 从裸域段恢复帧的宇宙域归属（v5 快捷路径的补丁）。 */
+    public static native int cosmosWorldRestoreFrameDomains(long world, long domains, int items);
+    /** 世界级快照：冷启动重建整个世界。 */
+    public static native int cosmosWorldLoad(long world, byte[] path);
     /** 宇宙时间戳（ADR-0057）：整个世界共同的仿真时间轴。 */
     public static native long cosmosWorldTime(long world);
     /** 把时间轴设到某个时刻（只改标签）。 */
@@ -352,8 +377,6 @@ public final class MPSNative {
                             == FRAME_NESTED_ROTATION,
                     "nested rotation must be rejected");
 
-            System.out.println("JNI cosmos reference-frame smoke test passed");
-
             // ── 标准层级 + 多星标定点 + 彗星捕获（ADR-0054）──────────────
             // 用一棵独立的第二根树，避免与上面的测试互相污染。
             int uni = cosmosFrameAddRoot(world);
@@ -366,6 +389,25 @@ public final class MPSNative {
             check(cosmosFrameLevel(world, sec) == 3, "sector level");
             int bary = cosmosFrameAddChildLeveled(world, sec, 1.0e19, 0, 0, 4);
             check(cosmosFrameLevel(world, bary) == 4, "barycenter level");
+
+            // ── 帧名（ADR-0056 §7）────────────────────────────────────
+            // 名字让宿主把帧号认成现实天体，也是域存档里「星系名/星域名」的唯一来源。
+            // 没设过 → null。
+            check(cosmosFrameName(world, gal) == null, "unnamed frame reads null");
+            check(cosmosFrameSetName(world, gal, "银河系") == FRAME_OK, "set galaxy name");
+            check("银河系".equals(cosmosFrameName(world, gal)),
+                    "galaxy name roundtrip, got " + cosmosFrameName(world, gal));
+            check(cosmosFrameSetName(world, sec, "猎户臂 0 号星域") == FRAME_OK, "set sector name");
+            check("猎户臂 0 号星域".equals(cosmosFrameName(world, sec)),
+                    "multi-byte sector name roundtrip");
+            // null 与空串都是「清除」，清除后读回 null。
+            check(cosmosFrameSetName(world, bary, "临时") == FRAME_OK, "set temp name");
+            check(cosmosFrameSetName(world, bary, (String) null) == FRAME_OK, "clear via null");
+            check(cosmosFrameName(world, bary) == null, "cleared name reads null");
+            check(cosmosFrameSetName(world, bary, "") == FRAME_OK, "clear via empty string");
+            check(cosmosFrameName(world, bary) == null, "empty string is also cleared");
+            check(cosmosFrameSetName(world, 9999, "x") == FRAME_UNKNOWN_FRAME,
+                    "naming a missing frame must fail");
 
             // 反序被拒：在标定点（4）下建星系（2）。
             check(cosmosFrameAddChildLeveled(world, bary, 1.0, 0, 0, 2)
@@ -465,6 +507,16 @@ public final class MPSNative {
             // 未登记的帧：is_loaded 返回 -1（不是域）。
             check(cosmosDomainIsLoaded(world, uniDom) == -1, "plain root is not a registered domain");
 
+            // 给域子树起名：这些名字必须**随档往返**（ADR-0056 §7）。
+            // 这是「存档包括星系名/星域名」这条要求的端到端守门。
+            int domGal = cosmosFrameAddChildLeveled(world, domFrame, 1.0e22, 0, 0, 2);
+            check(domGal > 0, "galaxy inside domain");
+            check(cosmosFrameSetName(world, domFrame, "本星系群") == FRAME_OK, "name the domain");
+            check(cosmosFrameSetName(world, domGal, "银河系") == FRAME_OK, "name the galaxy");
+            int domSec = cosmosFrameAddChildLeveled(world, domGal, 1.0e19, 0, 0, 3);
+            check(cosmosFrameSetName(world, domSec, "猎户臂 0 号星域") == FRAME_OK,
+                    "name the sector");
+
             // ── 文件存档（ADR-0056 §7）─────────────────────────────────
             // 目录由调用方给；文件名由域索引确定性推出。写到 CWD 下的 target/，
             // 因为系统临时目录在受限环境里可能不可写。
@@ -501,6 +553,61 @@ public final class MPSNative {
 
             check(cosmosDomainRestore(world, domFrame, pathBytes) == FRAME_OK, "restore domain");
             check(cosmosDomainIsLoaded(world, domFrame) == 1, "restore loads the domain");
+
+            // ── v5 录制的宇宙域段（ADR-0056 §7）──────────────────────
+            // 不导出这一段就等于录出来的帧丢掉域归属——动力学仍逐位一致，
+            // 所以不会让任何数值断言变红，只能靠显式身份检查。
+            check(cosmosFrameDomainSlots() == 27, "domain entry is 27 f64 slots");
+            check(debugRecordingDomainSlots() == 27, "recording domain entry is 27 slots");
+            int domainItems = cosmosWorldExportFrameDomains(world, 0L, 0);
+            check(domainItems >= 1, "the world has at least one domain entry to export");
+            MemorySegment domBuf = arena.allocate((long) domainItems * 27 * 8, 16);
+            check(cosmosWorldExportFrameDomains(world, domBuf.address(), domainItems) == FRAME_OK,
+                    "export the domain section");
+            // 快捷路径补丁：从同一段槽恢复域归属，必须成功。
+            // 不调这条不会报错——回放出来的世界只是丢掉域归属，动力学仍逐位一致。
+            check(cosmosWorldRestoreFrameDomains(world, domBuf.address(), domainItems)
+                            == FRAME_OK,
+                    "restore domain identity from the bare section");
+            // 第 0 项：[帧 id, edge_exp+1, 有索引, 24 个 32 位半肢]。
+            check(domBuf.get(JAVA_LONG, 0) > 0, "domain frame id is 1-based");
+            check(domBuf.get(JAVA_DOUBLE, 8) == 81.0, "edge_exp 80 is encoded as 81");
+            check(domBuf.get(JAVA_DOUBLE, 16) == 1.0, "the entry carries an index");
+            // 半肢都必须是非负小整数（不能是 NaN/Inf——那正是不能用 from_bits 的理由）。
+            for (int i = 0; i < 24; i++) {
+                double half = domBuf.get(JAVA_DOUBLE, 24 + (long) i * 8);
+                check(half >= 0.0 && half <= 4294967295.0 && half == Math.floor(half),
+                        "domain half " + i + " must be an exact u32, got " + half);
+            }
+            // 负索引的补码以 0xFF 开头；若用 f64::from_bits 打包会变成 NaN。
+            check(!Double.isNaN(domBuf.get(JAVA_DOUBLE, 24)),
+                    "packing the index must never produce NaN");
+
+            // ── 世界级快照（ADR-0058）────────────────────────────────
+            // 这条与会话级的 cosmosDomainArchive 的区别：它连**体的定义**一起存，
+            // 所以「存盘 → 进程退出 → 新进程读回 → 继续跑」成立。
+            java.nio.file.Path worldPath = dir.resolve("world.mpsworld");
+            byte[] worldBytes = worldPath.toString()
+                    .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            check(cosmosWorldSave(world, worldBytes) == FRAME_OK, "save world snapshot");
+            check(java.nio.file.Files.isRegularFile(worldPath),
+                    "the world snapshot file exists at " + worldPath);
+            check(cosmosWorldLoad(world, worldBytes) == FRAME_OK, "cold-start the world");
+            check(cosmosWorldFrameCount(world) > 0, "frames were rebuilt");
+            check(cosmosDomainIsLoaded(world, domFrame) == 1,
+                    "a registered domain still resolves after a cold start");
+            check(cosmosWorldFramedBodyCount(world) > 0, "framed bodies were rebuilt");
+
+            // 名字随档往返：整棵子树的拓扑/层级/名字都从文件里重建出来了
+            // （恢复不要求帧事先存在——归档是自包含的）。
+            check("本星系群".equals(cosmosFrameName(world, domFrame)),
+                    "domain name survives the archive, got " + cosmosFrameName(world, domFrame));
+            check("银河系".equals(cosmosFrameName(world, domGal)),
+                    "galaxy name survives the archive, got " + cosmosFrameName(world, domGal));
+            check("猎户臂 0 号星域".equals(cosmosFrameName(world, domSec)),
+                    "sector name survives the archive, got " + cosmosFrameName(world, domSec));
+            check(cosmosFrameLevel(world, domGal) == 2, "galaxy level survives the archive");
+            check(cosmosFrameLevel(world, domSec) == 3, "sector level survives the archive");
 
             // 再读一次同一个档：幂等。
             check(cosmosDomainArchive(world, domFrame, pathBytes) == FRAME_OK, "re-archive");
@@ -636,6 +743,11 @@ public final class MPSNative {
                 }
             }
             check(sawChunkInSlots, "the sector frame must carry chunk metadata in its scope slots");
+
+            // 成功横幅放在**最后**：它必须由「全部断言都过了」来证明，而不是由
+            // 「跑到一半没炸」来证明。此前它印在中间，后面 300 多行（域/存档/
+            // 时间戳/录制）的失败会变成「先报 passed 再抛异常」。
+            System.out.println("JNI cosmos reference-frame smoke test passed");
         } finally {
             cosmosWorldDestroy(world);
         }

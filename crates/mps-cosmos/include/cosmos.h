@@ -192,7 +192,7 @@
 #define COSMOS_FRAME_UNSUPPORTED_MODE 1003
 
 /**
- * 坐标含 `NaN`/`Inf`（含帧角速度非有限）。
+ * 坐标含 `N/`Inf`（含帧角速度非有限）。
  */
 #define COSMOS_FRAME_NON_FINITE 1004
 
@@ -258,6 +258,17 @@
 #define COSMOS_FRAME_ARCHIVE_PATH 1013
 
 /**
+ * **世界级快照**的失败码：档案里的积分器序号/天体 id/体型不认识，或帧号与句柄
+ * 对不上（[ADR-0058]）。
+ *
+ * 单独一个码：这些不是「磁盘坏了」，而是「档案与本程序的世界模型不同源」。
+ * 宿主该提示用户升级而不是重试。
+ *
+ * [ADR-0058]: ../../../docs/adr/0058-world-snapshot.md
+ */
+#define COSMOS_FRAME_WORLD_INCOMPATIBLE 1014
+
+/**
  * 标准层级序号（ADR-0054 / ADR-0056）：宇宙 0 → **宇宙域 1** → 星系 2 →
  * 星域 3 → 多星标定点 4 → 恒星 5 → 行星 6 → 卫星 7。
  *
@@ -304,6 +315,42 @@
  * 见 [`COSMOS_LEVEL_UNIVERSE`]。
  */
 #define COSMOS_LEVEL_SATELLITE 7
+
+/**
+ * v4 帧 magic（`MPSDR04`）：scope 段尾部 4 槽带**星域区块**元数据（ADR-0055）。
+ *
+ * 不认 v4 会让「场景里只要有区块帧」的真实录制**整段回放失败**——录制端按内容
+ * 选版本，不是按调用方意愿。
+ */
+#define RECORDING_MAGIC_V4 5571044291959075889
+
+/**
+ * v5 帧 magic（`MPSDR05`）：帧尾追加**宇宙域**段。
+ *
+ * 为什么域索引单独一段而不是挤进 scope 槽：索引是 96 字节（3 × 32 字节补码），
+ * 而 `SCOPE_SLOTS = 16` 是**已发布给宿主的 ABI 常量**，改它等于让所有宿主重编。
+ * 独立段只让含域帧的录制变长。
+ *
+ * 为什么不用 `f64::from_bits` 打包：负索引补码以 `0xFF` 开头，位模式 `0xFFF8...`
+ * 是 **NaN**，Java 的 `double` 往返可能把它 quiet 掉——索引会悄悄改变且不报错。
+ * 所以索引按 32 位半肢存（每个 < `2^32`，`f64` 精确）。
+ */
+#define RECORDING_MAGIC_V5 5571044291959076145
+
+/**
+ * v5 宇宙域段每项槽数（与 `mps-core` 的 `DOMAIN_SLOTS` 一致）。
+ *
+ * `[0] frame+1, [1] edge_exp+1, [2] 有索引?, [3..27] 24×32 位半肢`。
+ */
+#define DOMAIN_SLOTS 27
+
+/**
+ * 一个注册到世界中的天体引力源。
+ *
+ * 硬上限：带谐展开最多 J2..J6 五项，存栈上即可，避免每子步每体每源 `vec!`。
+ * P1.11 起在 `CelestialSource::new` 用作预过滤缓冲长度。
+ */
+#define MAX_ZONAL 5
 
 /**
  * 默认近场阈值倍率：|d| ≤ 8·bounding_radius 时走质点求和。8 给到 r² 误差 ~1.5%
@@ -362,6 +409,17 @@
 #define MIN_SENSITIVITY 1.0e-15
 
 /**
+ * **边长指数的上界**（edge = 2^exp，exp <= 1023）。
+ *
+ * 1023 是 f64 指数的最大值：再多一位 2^k 就变 inf，格点运算全成 NaN。
+ *
+ * 此前这个数字在 8 处硬编码（sector.rs / domain.rs / edit.rs / ffi.rs /
+ * frame_replay.rs），任何一处改动都会让「哪些指数合法」出现两个答案。现在
+ * 它们是同一个常量。
+ */
+#define MAX_EDGE_EXP 1023
+
+/**
  * 每个索引分量在 FFI / JNI / arena 里占的字节数（16 字节大端补码）。
  */
 #define SECTOR_COMPONENT_BYTES 16
@@ -394,6 +452,24 @@
  * [ADR-0057]: ../../../docs/adr/0057-universe-timestamp.md
  */
 #define TIME_MICROS_PER_SEC 1000000
+
+/**
+ * 世界快照魔数（小端写为 `MPSW`）。
+ */
+#define WORLD_ARCHIVE_MAGIC 1465077837
+
+/**
+ * 世界快照格式版本。
+ */
+#define WORLD_ARCHIVE_VERSION 2
+
+/**
+ * 能读的最旧版本。
+ *
+ * 迁移策略：**新字段一律可缺省**，所以旧档能被新程序读（from_v1 只补默认值）。
+ * 反过来不成立——旧程序读新档必须拒绝，因为缺字段无法补。
+ */
+#define WORLD_ARCHIVE_MIN_VERSION 1
 
 /**
  * Copper's temperature coefficient of resistance, per kelvin.
@@ -516,7 +592,7 @@ void cosmos_builder_destroy(struct CosmosRigidBodyBuilder *builder);
  *   `6..=u32::MAX` 非法：返回 null（`ERR_INVALID_ARGUMENT`）——此前未识别的值
  *   会静默落到 1 阶 `RapierForce`，调用方以为选了高阶积子实际在走半隐式欧拉；
  * - `verlet_substeps`：Verlet 路径的内部子步数（≥1，仅 `Verlet` 模式生效）；
- * - `n_body_softening_sq`：n-body 互引力软化平方项（m²），0 表示无软化。
+ * - `n：n-body 互引力软化平方项（m²），0 表示无软化。
  *
  * 失败（panic）返回 null。
  */
@@ -587,7 +663,7 @@ uint64_t cosmos_world_insert_body(struct CosmosWorld *world,
  * 设置某刚体的环境扰动配置（大气阻力 + 太阳光压 + 太阳风动压 +
  * Chandrasekhar 动力学摩擦）。返回 1 / 0。
  *
- * 全部数值参数须为有限值（0 = 未配置的合法值）：`NaN`/`±Inf` 会经
+ * 全部数值参数须为有限值（0 = 未配置的合法值）：`N/`±Inf` 会经
  * atmospheric_drag / solar_pressure / solar_wind / dynamical_friction 直接把
  * 非有限值注进合力、污染积分态。非法 → 返回 0（`ERR_INVALID_ARGUMENT`），
  * 不触碰扰动表。`enable_*` 是 int 开关，不参与校验。
@@ -625,7 +701,7 @@ uint8_t cosmos_world_set_perturbation(struct CosmosWorld *world,
 int32_t cosmos_world_step(struct CosmosWorld *world, double dt);
 
 /**
- * 循环 `n` 次推进 `dt`，任一步非法整批拒。
+ * 循环 ` 次推进 `dt`，任一步非法整批拒。
  * 返回 0 = 成功；1 = NonFinite；2 = NonPositive；3 = TooLarge。
  */
 int32_t cosmos_world_step_n(struct CosmosWorld *world, double dt, uint32_t n);
@@ -633,7 +709,7 @@ int32_t cosmos_world_step_n(struct CosmosWorld *world, double dt, uint32_t n);
 /**
  * 创建共享内存 arena（Java 零拷贝命令通道 + 状态回读）。
  *
- * 写入 `out_address` / `out_size`（传 `null` 可跳过对应输出）；返回的 `*mut CosmosWorld`
+ * 写入 `out_address` / `out_size`（传 `n 可跳过对应输出）；返回的 `*mut CosmosWorld`
  * 不变。一个世界最多一个 arena，已存在则原样保留并返回 `false`。容量必须 >0 且
  * 不超过上限，总分配 ≤ 256 MiB。Java 侧用 `out_address`/`out_size` 把这块内存
  * 映射成 native-order 的 `ByteBuffer`，命令环写入 + body 槽零拷贝读取都走它。
@@ -649,7 +725,7 @@ int32_t cosmos_world_create_shared_arena(struct CosmosWorld *world,
                                          uint64_t *out_size);
 
 /**
- * 销毁共享 arena（若有的话）。`null` world 是 no-op。销毁前 Java 必须已释放映射
+ * 销毁共享 arena（若有的话）。`n world 是 no-op。销毁前 Java 必须已释放映射
  * 该 arena 的 `ByteBuffer`，否则会 use-after-free。
  *
  * # Safety
@@ -696,7 +772,7 @@ double cosmos_body_mass(const struct CosmosWorld *world, uint64_t body);
  *
  * 主星质量由 `cosmos_world_set_central_body` 注册的天体 GM/G 反算；卫星质量
  * 取自刚体本身；`semi_major_axis`（m）与 `eccentricity`（0..=1）由调用方提
- * 供。`NaN` 表示无 `central_body` / 句柄无效 / 参数非法。
+ * 供。`N 表示无 `central_body` / 句柄无效 / 参数非法。
  */
 double cosmos_hill_radius_for(const struct CosmosWorld *world,
                               uint64_t body,
@@ -933,7 +1009,7 @@ uint32_t cosmos_body_reparent_frame(struct CosmosWorld *world,
  *
  * `index_bytes` 指向 **48 字节**：三个分量各 16 字节**大端二进制补码**
  * （[`crate::sector::SECTOR_INDEX_BYTES`]）。这个形状是给 Java 的
- * `new BigInteger(byte[])` 用的——两端不需要任何字节序/符号位约定。
+ * ew BigInteger(byte[])` 用的——两端不需要任何字节序/符号位约定。
  *
  * [ADR-0055]: ../../../docs/adr/0055-sector-lattice.md
  */
@@ -1145,9 +1221,93 @@ uint32_t cosmos_domain_restore(struct CosmosWorld *world,
                                uint32_t path_len);
 
 /**
- * 读某帧声明的层级序号（`0..=6`）；未声明返回 `-1`、帧不存在返回 `-2`。
+ * **把整个世界存成快照**写到绝对路径（[ADR-0058]）。
+ *
+ * 与会话级的 `cosmos_domain_archive` 不同：这条连**体的定义**（质量、主惯量、体型、
+ * 阻尼、`gravity_scale`）与**引力源**（n-body 质点、天体 J 带谐）一起存，所以
+ * 「存盘 → 进程退出 → 新进程读回 → 继续跑」成立。
+ *
+ * 路径必须是**绝对**的（同 `cosmos_domain_archive`：相对路径随工作目录漂移）。
+ * 目录不存在会自动创建；写入是原子的。
+ *
+ * 返回 `0` = 成功；`1013` = 路径不是绝对；`1012` = 写失败。
+ *
+ * [ADR-0058]: ../../../docs/adr/0058-world-snapshot.md
+ */
+uint32_t cosmos_world_save(const struct CosmosWorld *world,
+                           const uint8_t *path,
+                           uint32_t path_len);
+
+/**
+ * **冷启动**：从绝对路径读回世界快照并重建**整个**世界（[ADR-0058]）。
+ *
+ * 语义是「变成那个世界」而不是「合并」：现有帧图/体/引力源会被清空。合并会在句柄
+ * 冲突时产生一个谁都解释不清的混合体。
+ *
+ * 返回 `0` = 成功；`1013` = 路径不是绝对；`1012` = 文件缺失/损坏；
+ * `1014` = 档案与本程序的世界模型不同源（积分器序号/天体 id/体型不认识，或帧号与
+ * 句柄对不上）。
+ *
+ * [ADR-0058]: ../../../docs/adr/0058-world-snapshot.md
+ */
+uint32_t cosmos_world_load(struct CosmosWorld *world,
+                           const uint8_t *path,
+                           uint32_t path_len);
+
+/**
+ * 读某帧声明的层级序号（`0..=7`）；未声明返回 `-1`、帧不存在返回 `-2`。
  */
 int32_t cosmos_frame_level(const struct CosmosWorld *world, uint32_t frame);
+
+/**
+ * 设置某帧的**可读名字**（UTF-8，如 `"银河系"` / `"猎户臂 0 号星域"`）。
+ *
+ * `n 为 null 或 ame_len == 0` = **清除**名字（「空名字」与「无名字」是同一件
+ * 事，见 `FrameGraph::set_name`）。写入后它会随域存档一起落盘并在恢复时带回来
+ * （[ADR-0056] §7）。
+ *
+ * 名字**不参与任何计算**：改名前后 `step` 出的状态逐位相同。
+ *
+ * 返回 `0` = 成功；`ERR_NULL_POINTER` = world 为 null；`ERR_INVALID_ARGUMENT` =
+ * 不是合法 UTF-8；`ERR_CAPACITY` = 超长；`COSMOS_FRAME_UNKNOWN_FRAME` = 帧不存在。
+ *
+ * [ADR-0056]: ../../../docs/adr/0056-universe-domain-lattice.md
+ */
+uint32_t cosmos_frame_set_name(struct CosmosWorld *world,
+                               uint32_t frame,
+                               const uint8_t *name,
+                               uint32_t name_len);
+
+/**
+ * 读某帧名字的 **UTF-8 字节长度**（不含 NUL）。
+ *
+ * 返回 `>= 0` = 字节数（`0` = 没有名字）；`-1` = 帧不存在。
+ *
+ * 两段式读取的第一段：先问长度，再分配缓冲调 [`cosmos_frame_name_out`]。这样
+ * ABI 既不用「猜一个够大的缓冲」，也不会把半个 UTF-8 码点写进调用方的内存。
+ *
+ * **JNI 侧没有单独暴露这一条**：`cosmosFrameName` 内部就是这两段的合成，直接返回
+ * `jstring`。这不是遗漏——两段式解决的是 C 调用方的**内存管理**问题（谁分配、
+ * 多大），而 Java 的 `String` 由 JVM 管，暴露出来只会让宿主多做一次无意义的往返。
+ * 所以这两个入口「无 JNI」是设计决定，不是覆盖缺口。
+ */
+int64_t cosmos_frame_name_len(const struct CosmosWorld *world,
+                              uint32_t frame);
+
+/**
+ * 把某帧名字的 UTF-8 字节写进 `out_name`（**不写 NUL**）。
+ *
+ * 返回名字的**完整字节数**，与是否真的写入无关：
+ *
+ * - `out_name` 非 null 且 `capacity >= 返回长度` → 已写入；
+ * - 否则**一个字节都不写**，调用方按返回值扩容后重调（不会出现半截 UTF-8）。
+ *
+ * `0` = 没有名字；`-1` = world 为 null 或帧不存在。
+ */
+int64_t cosmos_frame_name_out(const struct CosmosWorld *world,
+                              uint32_t frame,
+                              uint8_t *out_name,
+                              uint32_t capacity);
 
 /**
  * 在 `parent` 下建一个**转动**帧（行星固连系），原点偏移 `(dx, dy, dz)` 米、
@@ -1268,7 +1428,7 @@ uint32_t cosmos_frame_attach_slots(void);
  * 低 16 位是 attach **条目数**（宇宙场景两者都是个位数到几十，16 位够）。再按
  * `条目数 × cosmos_frame_scope_slots()` / `× cosmos_frame_attach_slots()` 分配。
  *
- * 也可以只导出其中一段（另一段指针传 `null` 表示「不要」）。
+ * 也可以只导出其中一段（另一段指针传 `n 表示「不要」）。
  *
  * 这两段就是 `debug_recording_push_frame_scope` /
  * `debug_recording_push_frame_attach` 的入参形状，调用方不需要自己换算。
@@ -1279,6 +1439,30 @@ uint32_t cosmos_world_export_frame_slots(const struct CosmosWorld *world,
                                          uint32_t out_scope_items,
                                          double *out_attaches,
                                          uint32_t out_attach_items);
+
+/**
+ * 把当前帧作用域的**宇宙域段**导出（v5，[ADR-0056]）。
+ *
+ * 与 [`cosmos_world_export_frame_slots`] 分开一个入口而不是给它加参数：那个入口
+ * 是**已发布**的 ABI（参数表与返回值编码都被宿主编译进二进制），加参数即破坏。
+ *
+ * - `out_domains == null` → 只查询，返回**域条目数**；
+ * - 否则返回 `0` = 成功，`COSMOS_FRAME_UNKNOWN_FRAME` = 缓冲不足。
+ *
+ * 每项 `cosmos_frame_domain_slots()` 个 f64 槽，形状与
+ * `debug_recording_push_frame_domain` 的入参一致。**不导出域段就等于录出来的帧
+ * 丢掉域归属**，而动力学仍然逐位一致——这种缺失不会让任何数值测试变红。
+ *
+ * [ADR-0056]: ../../../docs/adr/0056-universe-domain-lattice.md
+ */
+uint32_t cosmos_world_export_frame_domains(const struct CosmosWorld *world,
+                                           double *out_domains,
+                                           uint32_t out_domain_items);
+
+/**
+ * 一个宇宙域条目占多少 f64 槽（`DOMAIN_SLOTS` 的 ABI 形态）。
+ */
+uint32_t cosmos_frame_domain_slots(void);
 
 /**
  * 从 v3 录制的两段槽**恢复**帧作用域（读档继续跑）。
@@ -1297,6 +1481,25 @@ uint32_t cosmos_world_restore_frame_slots(struct CosmosWorld *world,
                                           uint32_t scope_items,
                                           const double *attaches,
                                           uint32_t attach_items);
+
+/**
+ * 从**裸域段**恢复帧的宇宙域归属（v5，[ADR-0056] §7）。
+ *
+ * 为什么不给 `cosmos_world_restore_frame_slots` 加参数：那个入口是**已发布**的
+ * ABI，加参数即破坏。域段走这条独立入口。
+ *
+ * **不调它不会报错**——只是回放出来的世界丢掉 `Frame::domain()`，动力学仍逐位一致。
+ * 真实录制走 `decode_recording` 会带上域表；而「录下来直接喂回去」的宿主必须显式
+ * 补这一次。
+ *
+ * `domain_items` 是**条目数**（不是槽数），每项 `cosmos_frame_domain_slots()` 槽。
+ * 返回 `0` = 成功；`COSMOS_FRAME_NON_FINITE` = 槽损坏（非整数半肢等）。
+ *
+ * [ADR-0056]: ../../../docs/adr/0056-universe-domain-lattice.md
+ */
+uint32_t cosmos_world_restore_frame_domains(struct CosmosWorld *world,
+                                            const double *domains,
+                                            uint32_t domain_items);
 
 #ifdef __cplusplus
 }  // extern "C"

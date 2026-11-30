@@ -47,6 +47,7 @@ pub mod cosmos {
     pub mod radio;
     pub mod sector;
     pub mod world;
+    pub mod world_store;
 }
 
 pub mod rapier {

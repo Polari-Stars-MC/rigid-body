@@ -11,9 +11,9 @@
 | 项 | 数量 |
 | --- | --- |
 | `mps-core` 里有 `extern "C"` 入口的源模块 | 64 |
-| `mps-core` C ABI 入口总数 | 1013 |
-| 其中出现在生成头文件 `rigid_body.h` 里 | 1013 |
-| 其中被 `mps-jni` 的 `jni!` 体引用 | 623 |
+| `mps-core` C ABI 入口总数 | 1015 |
+| 其中出现在生成头文件 `rigid_body.h` 里 | 1015 |
+| 其中被 `mps-jni` 的 `jni!` 体引用 | 625 |
 | 其中被 `mps-test` 引用 | 849 |
 | 既无 JNI 绑定也无测试引用 | 58 |
 
@@ -41,7 +41,7 @@
 | `controller` | `character_controller_*` | 14 | — | set_param 7 / read_param 2 / dedicated 5 | [controller.md](mps-core/controller.md) | [controller.rs](../crates/mps-test/src/rapier/controller.rs) | 14 | 13 |
 | `crbtree` | `crb_tree_*` | 10 | — | clear_param 1 / read_param 1 / topology 3 / dedicated 5 | [crbtree.md](mps-core/crbtree.md) | [crbtree.rs](../crates/mps-test/src/rapier/crbtree.rs) | 9 | 10 |
 | `cross_validate` | `world_*` | 5 | — | set_param 2 / clear_param 1 / read_param 1 / dedicated 1 | [cross_validate.md](mps-core/cross_validate.md) | [cross_validate.rs](../crates/mps-test/src/rapier/cross_validate.rs) | 0 | 5 |
-| `debug_recording` | `debug_recording_*` | 16 | — | clear_param 1 / read_param 1 / topology 3 / dedicated 11 | [debug_recording.md](mps-core/debug_recording.md) | [debug_recording.rs](../crates/mps-test/src/rapier/debug_recording.rs) | 15 | 15 |
+| `debug_recording` | `debug_recording_*` | 18 | — | clear_param 1 / read_param 1 / topology 3 / dedicated 13 | [debug_recording.md](mps-core/debug_recording.md) | [debug_recording.rs](../crates/mps-test/src/rapier/debug_recording.rs) | 17 | 15 |
 | `disasters` | `disaster_*` | 9 | — | clear_param 1 / topology 4 / dedicated 4 | [disasters.md](mps-core/disasters.md) | [disasters.rs](../crates/mps-test/src/rapier/disasters.rs) | 9 | 9 |
 | `dop` | `collider_builder_create_*` | 2 | — | dedicated 2 | [dop.md](mps-core/dop.md) | [dop.rs](../crates/mps-test/src/rapier/dop.rs) | 2 | 0 |
 | `emag` | — | 44 | — | dedicated 44 | [emag.md](mps-core/emag.md) | [emag.rs](../crates/mps-test/src/rapier/emag.rs) | 0 | 36 |
@@ -98,9 +98,9 @@
 | `clear_param` | `*_clear_<prop>` → `*_set_param(e, PROP, none)` | 33 |
 | `read_param` | `*_get_<prop>` / `*_read_<prop>` → `*_get_param(e, PROP, out)` | 119 |
 | `topology` | `*_add/insert/remove/detach/attach_*`（第二批） | 60 |
-| `dedicated` | 带真实逻辑，必须保留专用入口 | 598 |
+| `dedicated` | 带真实逻辑，必须保留专用入口 | 600 |
 
-**属性通道可直接吸收 355 个入口（占 1013 的 35%）。**
+**属性通道可直接吸收 355 个入口（占 1015 的 34%）。**
 
 ## 头文件声明了、默认构建里没有
 
