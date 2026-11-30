@@ -171,6 +171,15 @@ mod tests {
             expected.remove(extra);
         }
 
+        // `include!` 进来的**数据文件**不是模块，不该要求镜像。
+        //   solar_system_data — `ephemeris.rs` 用 `include!` 引入的 JPL/NASA 数值表。
+        //                       它没有 `mod` 声明，也不需要单独的测试文件（数值由
+        //                       `test/rapier/ephemeris.rs` 的 10 条断言覆盖）。
+        const INCLUDED_DATA_FILES: &[&str] = &["solar_system_data"];
+        for name in INCLUDED_DATA_FILES {
+            expected.remove(*name);
+        }
+
         // Names that are only on test side but not in allow-list → orphan
         let orphans: std::collections::BTreeSet<String> = test_rapier
             .keys()

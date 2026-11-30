@@ -2188,6 +2188,7 @@ pub extern "C" fn cosmos_world_load(
                         WorldStoreError::HandleMismatch { .. } => "body handle mismatch",
                         WorldStoreError::Frame(_) => "frame graph rejected the rebuild",
                         WorldStoreError::ArenaRejected { .. } => "arena capacity rejected",
+                        WorldStoreError::UnknownRelativistic(_) => "unknown relativity mode",
                     },
                 );
                 COSMOS_FRAME_WORLD_INCOMPATIBLE

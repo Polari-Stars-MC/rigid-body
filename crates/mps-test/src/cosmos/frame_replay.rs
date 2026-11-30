@@ -559,7 +559,8 @@ mod tests {
         assert_eq!(frame, id, "domain frame id survives");
         assert_eq!(edge_exp, 80, "edge exponent survives");
         assert_eq!(
-            bytes, encoded,
+            bytes,
+            Some(encoded),
             "the 96-byte index must survive byte-for-byte (this is why it is not packed as f64)"
         );
 
@@ -925,5 +926,48 @@ mod tests {
             restore_domains_from_slots(&mut quick, &[0.0; 26]),
             Err(ReplayError::CorruptSlot { section: "domain" })
         ));
+    }
+
+    /// **「域帧但没有索引」不得变成原点域**（`has_index == 0` 的语义）。
+    ///
+    /// 写入端对「没有索引」写 `slot[2] = 0.0`，对「有索引」写 `1.0`。早期解码把
+    /// `0` 解成 `[0u8; 96]`，而全零索引是一个**合法的域号**——于是「没有索引」在
+    /// 回放后凭空变成「在 (0,0,0) 域」。动力学逐位一致，所以永远不会报错，只会让
+    /// 按域加载/卸载莫名多出一个域。
+    ///
+    /// 这条同时钉住「从空世界恢复」与「从已有域的世界恢复」结果一致：`None` 必须
+    /// **清除**目标原有的域归属，而不是留着。
+    #[test]
+    fn domain_entry_without_index_clears_instead_of_inventing_origin() {
+        use mps_cosmos::domain::DomainIndex;
+        use mps_cosmos::frame_replay::{DOMAIN_SLOTS, restore_domains_from_slots};
+
+        let (mut w, _) = build_scene();
+        let target_frame = mps_cosmos::frames::FrameId::from_index(2);
+
+        // 目标世界先给该帧一个**真实**域，稍后要验证 `None` 会把它清掉。
+        w.frames_mut()
+            .graph_mut()
+            .set_domain(target_frame, DomainIndex::new(9, 8, 7), 80);
+
+        // 手工构造一个「域帧但无索引」的槽：帧 id、edge_exp+1、has_index=0。
+        let mut slots = [0.0f64; DOMAIN_SLOTS];
+        slots[0] = target_frame.index() as f64 + 1.0; // id_slot 是 +1 编码
+        slots[1] = 81.0; // edge_exp 80
+        slots[2] = 0.0; // 无索引
+
+        restore_domains_from_slots(&mut w, &slots).expect("a null-index entry is legal");
+
+        let after = w
+            .frames()
+            .graph()
+            .frame(target_frame)
+            .expect("frame exists");
+        assert!(
+            after.domain().is_none(),
+            "a null-index entry must CLEAR the domain, not invent origin (0,0,0); \
+             got {:?}",
+            after.domain()
+        );
     }
 }

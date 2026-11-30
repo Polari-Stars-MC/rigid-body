@@ -801,4 +801,261 @@ mod tests {
         assert_eq!(got.xyz().2.to_bits(), want.xyz().2.to_bits(), "z");
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    /// **补算不得把域外的体永久停住**。
+    ///
+    /// `domain_catch_up` 为了「别顺手推别的域」会把域外动态体临时冻成 `Fixed`。
+    /// 而 Rapier 在 `set_body_type(Fixed)` 里直接 `self.vels = zero()`——只还原体型
+    /// 的话，域外那些**不带帧**的体会永久失速：它们没有 `FrameScope` 条目，没有
+    /// 任何后续路径会重建速度，于是从 0 被引力重新加速，轨道形状全错。
+    ///
+    /// 这条测试的判据是「速度逐位不变」，而不是「速度不为零」——后者太弱，一个
+    /// 被重新加速过的体也非零。
+    #[test]
+    fn catch_up_does_not_stop_bodies_outside_the_domain() {
+        use mps_cosmos::bodies::satellite_builder;
+        use mps_cosmos::gravity::CelestialSource;
+        use mps_formula::celestial_data::{CelestialBodyId, get_celestial_body};
+
+        let root = temp_root("catchup_vel");
+        let path = root.join("dom.mpsdom");
+        let gm = get_celestial_body(CelestialBodyId::Earth).gm;
+
+        let mut w = CosmosWorld::new(CosmosWorldConfig {
+            gravity: Vector::ZERO,
+            dt: 1.0,
+            solver_iterations: 4,
+            ccd_substeps: 0,
+            n_body_softening_sq: 0.0,
+            orbit_integration: OrbitIntegration::Verlet,
+            verlet_substeps: 1,
+            ..CosmosWorldConfig::default()
+        });
+        let universe = w
+            .frames_mut()
+            .graph_mut()
+            .add_root_leveled(FrameLevel::Universe);
+        let domain = w
+            .frames_mut()
+            .graph_mut()
+            .add_domain(
+                universe,
+                DomainLattice::default_domain(),
+                DomainIndex::new(7, 8, 9),
+            )
+            .unwrap();
+        let star = w
+            .frames_mut()
+            .graph_mut()
+            .add_child_leveled(
+                domain,
+                Offset::new(1.0e19, 0.0, 0.0),
+                None,
+                Vector::ZERO,
+                FrameLevel::Star,
+            )
+            .unwrap();
+        let mut earth = CelestialSource::new(get_celestial_body(CelestialBodyId::Earth), 0);
+        earth.frame = Some(star);
+        w.add_celestial(earth);
+        // 域内一个体（补算的 movers）。
+        let inside = w.insert_body(satellite_builder(
+            1000.0,
+            Vector::ZERO,
+            Vector::new(0.0, gm.sqrt() / 7.0e6f64.sqrt(), 0.0),
+            1.0,
+        ));
+        w.assign_frame_local(inside, star, Position::new(7.0e6, 0.0, 0.0))
+            .unwrap();
+        // 域外一个**不带帧**的动态体（关键：它没有 FrameScope 条目）。
+        let outside = w.insert_body(satellite_builder(
+            500.0,
+            Vector::new(5.0e11, 0.0, 0.0),
+            Vector::new(123.0, -456.0, 789.0),
+            0.5,
+        ));
+        w.domain_register(domain).unwrap();
+        w.domain_unload(domain).unwrap();
+
+        let before = w.bodies().get(outside).unwrap();
+        let (vx, vy, vz) = (before.linvel().x, before.linvel().y, before.linvel().z);
+        let (wx, wy, wz) = (before.angvel().x, before.angvel().y, before.angvel().z);
+        assert_ne!(vx, 0.0, "precondition: the outside body is moving");
+
+        // 读档并补算一大段缺口。
+        w.domain_restore_and_catch_up_from(domain, &path).ok();
+        if w.domain_is_loaded(domain) == Some(false) {
+            w.domain_load(domain).unwrap();
+        }
+        let steps = w.domain_catch_up(domain, 60_000_000).expect("catch up");
+        assert!(steps > 0, "precondition: catch-up actually stepped");
+
+        let after = w.bodies().get(outside).unwrap();
+        assert_eq!(
+            after.linvel().x.to_bits(),
+            vx.to_bits(),
+            "linear velocity x must survive catch-up bit-for-bit"
+        );
+        assert_eq!(
+            after.linvel().y.to_bits(),
+            vy.to_bits(),
+            "linear velocity y"
+        );
+        assert_eq!(
+            after.linvel().z.to_bits(),
+            vz.to_bits(),
+            "linear velocity z"
+        );
+        assert_eq!(
+            after.angvel().x.to_bits(),
+            wx.to_bits(),
+            "angular velocity x must survive catch-up"
+        );
+        assert_eq!(
+            after.angvel().y.to_bits(),
+            wy.to_bits(),
+            "angular velocity y"
+        );
+        assert_eq!(
+            after.angvel().z.to_bits(),
+            wz.to_bits(),
+            "angular velocity z"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// **对已卸载的域再次归档，存的必须是原体型而不是 `Fixed`**。
+    ///
+    /// `domain_unload` 会把域内动态体冻成 `Fixed`。而「卸载 → 归档」可以重复调
+    /// （`DomainStore` 的用法就是这样：先卸载释放内存，再落盘）。第二次起活体的
+    /// 体型都是 `Fixed`，直接读它写档 = 把冻结当成定义 → 恢复后整个域的天体永久
+    /// 静止，而且没有任何错误。
+    ///
+    /// 真值在 `DomainCache`（存的正是卸载**前**的体型）。
+    #[test]
+    fn re_archiving_an_unloaded_domain_keeps_the_original_body_type() {
+        use mps_cosmos::bodies::satellite_builder;
+        use rapier3d::prelude::RigidBodyType;
+
+        let root = temp_root("rearchive");
+        let mut w = CosmosWorld::new(CosmosWorldConfig {
+            gravity: Vector::ZERO,
+            dt: 1.0,
+            solver_iterations: 4,
+            ccd_substeps: 0,
+            n_body_softening_sq: 0.0,
+            orbit_integration: OrbitIntegration::Verlet,
+            verlet_substeps: 1,
+            ..CosmosWorldConfig::default()
+        });
+        let universe = w
+            .frames_mut()
+            .graph_mut()
+            .add_root_leveled(FrameLevel::Universe);
+        let domain = w
+            .frames_mut()
+            .graph_mut()
+            .add_domain(
+                universe,
+                DomainLattice::default_domain(),
+                DomainIndex::new(3, 3, 3),
+            )
+            .unwrap();
+        let h = w.insert_body(satellite_builder(
+            800.0,
+            Vector::ZERO,
+            Vector::new(0.0, 7500.0, 0.0),
+            1.2,
+        ));
+        w.assign_frame_local(h, domain, Position::new(7.0e6, 0.0, 0.0))
+            .unwrap();
+        w.domain_register(domain).unwrap();
+
+        // 第一次：卸载前归档（体型正确）。
+        w.domain_unload(domain).unwrap();
+        let first = w.build_domain_archive(domain).expect("archive #1");
+        assert_eq!(
+            first.bodies[0].body_type,
+            RigidBodyType::Dynamic,
+            "the first archive must record the real type"
+        );
+
+        // 第二次：域**已经**是卸载态（活体 `Fixed`），再归档一次。
+        assert_eq!(
+            w.bodies().get(h).unwrap().body_type(),
+            RigidBodyType::Fixed,
+            "precondition: the live body is frozen"
+        );
+        let second = w.build_domain_archive(domain).expect("archive #2");
+        assert_eq!(
+            second.bodies[0].body_type,
+            RigidBodyType::Dynamic,
+            "re-archiving a frozen domain must still record the ORIGINAL type, not `Fixed`"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// **卸载 → 加载之后自转不能停**。
+    ///
+    /// `domain_unload` 把域内动态体冻成 `Fixed`，而 Rapier 的 `set_body_type` 会把
+    /// `vels` **整体**清零——线速度与角速度一起。`DomainCache` 早期只存了
+    /// `(位置, 线速度, 体型)`，于是角速度永远补不回来：一次 unload→load 之后
+    /// 所有卫星永久停止自转，而没有任何数值会报错（轨道还对着，只是不再转）。
+    #[test]
+    fn unload_load_preserves_angular_velocity() {
+        use mps_cosmos::bodies::satellite_builder;
+
+        let root = temp_root("unload_angvel");
+        let mut w = CosmosWorld::new(CosmosWorldConfig {
+            gravity: Vector::ZERO,
+            dt: 1.0,
+            solver_iterations: 4,
+            ccd_substeps: 0,
+            n_body_softening_sq: 0.0,
+            orbit_integration: OrbitIntegration::Verlet,
+            verlet_substeps: 1,
+            ..CosmosWorldConfig::default()
+        });
+        let universe = w
+            .frames_mut()
+            .graph_mut()
+            .add_root_leveled(FrameLevel::Universe);
+        let domain = w
+            .frames_mut()
+            .graph_mut()
+            .add_domain(
+                universe,
+                DomainLattice::default_domain(),
+                DomainIndex::new(4, 4, 4),
+            )
+            .unwrap();
+        // 一个既公转又自转的卫星：角速度取一个不像 0、也不像轴角小量的值。
+        let mut b = satellite_builder(900.0, Vector::ZERO, Vector::new(0.0, 7450.0, 0.0), 1.5);
+        b = b.angvel(Vector::new(0.11, -0.23, 0.37));
+        let h = w.insert_body(b);
+        w.assign_frame_local(h, domain, Position::new(7.0e6, 0.0, 0.0))
+            .unwrap();
+        w.domain_register(domain).unwrap();
+
+        let want = w.bodies().get(h).unwrap().angvel();
+        assert_ne!(want.x, 0.0, "precondition: the body is spinning");
+
+        w.domain_unload(domain).unwrap();
+        w.domain_load(domain).unwrap();
+
+        let got = w.bodies().get(h).unwrap().angvel();
+        for (name, a, e) in [
+            ("x", got.x, want.x),
+            ("y", got.y, want.y),
+            ("z", got.z, want.z),
+        ] {
+            assert_eq!(
+                a.to_bits(),
+                e.to_bits(),
+                "angular velocity {name} must survive unload→load bit-for-bit \
+                 (freezing to Fixed zeroes it; the cache must restore it)"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

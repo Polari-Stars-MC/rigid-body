@@ -62,6 +62,36 @@ impl FrameGraph {
     /// 返回 `false`：帧不存在、`edge_exp > crate::sector::MAX_EDGE_EXP`、或索引超 256 位编码范围。
     ///
     /// [ADR-0056]: ../../../../../docs/adr/0056-universe-domain-lattice.md
+    /// 清除一个帧的**宇宙域**元数据（帧保留，只是不再是域）。
+    ///
+    /// 回放需要它：v5 录制里「这一帧不是域」是一个**确定的事实**，不是「没有信息」。
+    /// 只写不清的话，目标世界原有的域归属会留下来——回放结果取决于目标是空世界
+    /// 还是已经跑过的世界，同一份录制给出两种身份。
+    pub fn clear_domain(&mut self, id: FrameId) -> bool {
+        let Some(slot) = self
+            .frames
+            .get_mut(id.index() as usize)
+            .and_then(|f| f.as_mut())
+        else {
+            return false;
+        };
+        slot.domain = None;
+        true
+    }
+
+    /// 清除一个帧的**星域**元数据。理由同 [Self::clear_domain]。
+    pub fn clear_sector(&mut self, id: FrameId) -> bool {
+        let Some(slot) = self
+            .frames
+            .get_mut(id.index() as usize)
+            .and_then(|f| f.as_mut())
+        else {
+            return false;
+        };
+        slot.sector = None;
+        true
+    }
+
     pub fn set_domain(
         &mut self,
         id: FrameId,

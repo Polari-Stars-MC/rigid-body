@@ -153,12 +153,17 @@ pub struct FrameRecording {
     pub frames: Vec<RecordedFrame>,
     /// 带帧体表。
     pub attaches: Vec<RecordedAttach>,
-    /// v5 宇宙域表：帧 id → (96 字节索引, edge_exp)。
+    /// v5 宇宙域表：帧 id → (索引, edge_exp)。
+    ///
+    /// **索引是 Option**：录制里「这一帧是域但没有索引」（写入端传 null）与
+    /// 「这一帧不是域」（不出现在本表里）是两件不同的事。早期版本把前者也解成
+    /// [0u8; 96]，于是「非域帧」在回放后变成真实的原点域 (0,0,0)——动力学
+    /// 逐位一致，所以永远不会报错，只会让按域加载/卸载莫名多出一个域。
     ///
     /// 单独一张表而不是挂在 `RecordedFrame` 上：域段是按**帧 id** 索引的，而 scope
     /// 段按出现顺序；两者用 id 关联，避免要求「域项与 scope 项一一对应」（同一帧
     /// 可能只出现在其中一段里）。
-    pub domains: Vec<([u8; 96], u32, FrameId)>,
+    pub domains: Vec<(Option<[u8; 96]>, u32, FrameId)>,
     /// 本帧发生的**跨帧重挂**事件（顺序 = 录制顺序）。
     ///
     /// 注意它不是恢复所必需的：`attaches` 里每个体已经带着「当前在哪一帧」。
@@ -301,7 +306,7 @@ fn decode_attach(slots: &[f64]) -> Result<RecordedAttach, ReplayError> {
 /// 校验点：帧 id 非零、`edge_exp` 是合法整数、24 个半肢都在 `0..=u32::MAX` 且无
 /// 小数部分。任何一条不过都是 `CorruptSlot`——损坏的录制不能悄悄变成一个「看起来
 /// 合法」的域索引（那种错误只会在几小时后表现为「域归属莫名变了」）。
-fn decode_domain(slots: &[f64]) -> Result<([u8; 96], u32, FrameId), ReplayError> {
+fn decode_domain(slots: &[f64]) -> Result<(Option<[u8; 96]>, u32, FrameId), ReplayError> {
     debug_assert_eq!(slots.len(), DOMAIN_SLOTS);
     let frame_id = id_slot(slots[0], "domain")?;
     if frame_id == 0 {
@@ -316,9 +321,9 @@ fn decode_domain(slots: &[f64]) -> Result<([u8; 96], u32, FrameId), ReplayError>
 
     let has_index = slots[2];
     if has_index == 0.0 {
-        // 「域帧但没有索引」写入端不会产生，但读端允许：全零索引 = 原点所在的域，
-        // 与非域帧的区别由 `has_index` 承载。
-        return Ok(([0u8; 96], edge_exp, frame));
+        // 「域帧但没有索引」（写入端传 null index）。**不是**原点域：全零索引是一个
+        // 合法的域号，把它当默认值会让「没有索引」凭空变成「在 (0,0,0) 域」。
+        return Ok((None, edge_exp, frame));
     }
     if has_index != 1.0 {
         return Err(ReplayError::CorruptSlot { section: "domain" });
@@ -331,7 +336,7 @@ fn decode_domain(slots: &[f64]) -> Result<([u8; 96], u32, FrameId), ReplayError>
         }
         bytes[i * 4..i * 4 + 4].copy_from_slice(&(*half as u32).to_be_bytes());
     }
-    Ok((bytes, edge_exp, frame))
+    Ok((Some(bytes), edge_exp, frame))
 }
 
 /// 把 96 字节索引切成 24 个 32 位半肢（`decode_domain` 的逆）。
@@ -423,6 +428,22 @@ impl crate::frame_replay::ReplayTarget for crate::world::CosmosWorld {
             Ok(())
         } else {
             Err(FrameError::DomainIndexOutOfRange)
+        }
+    }
+
+    fn clear_sector(&mut self, frame: FrameId) -> Result<(), FrameError> {
+        if self.frames_mut().graph_mut().clear_sector(frame) {
+            Ok(())
+        } else {
+            Err(FrameError::UnknownFrame)
+        }
+    }
+
+    fn clear_domain(&mut self, frame: FrameId) -> Result<(), FrameError> {
+        if self.frames_mut().graph_mut().clear_domain(frame) {
+            Ok(())
+        } else {
+            Err(FrameError::UnknownFrame)
         }
     }
 
@@ -716,6 +737,20 @@ pub trait ReplayTarget {
         Ok(())
     }
 
+    /// 清除帧的**星域区块**元数据。
+    ///
+    /// 与 [`Self::set_sector`] 成对：录制里「这一帧不是区块」是一个**确定的事实**
+    /// （v4/v5 的对应槽写 0.0），不是「没有信息」。只写不清的话，回放结果取决于
+    /// 目标世界原有状态——同一份录制喂给空世界和喂给跑过的世界会得到两种身份。
+    fn clear_sector(&mut self, _frame: FrameId) -> Result<(), FrameError> {
+        Ok(())
+    }
+
+    /// 清除帧的**宇宙域**元数据。理由同 [`Self::clear_sector`]。
+    fn clear_domain(&mut self, _frame: FrameId) -> Result<(), FrameError> {
+        Ok(())
+    }
+
     /// 默认实现是 **no-op**：只关心帧状态的测试替身不该被迫实现域语义。
     ///
     /// 但真实实现（`CosmosWorld`）必须覆盖它——否则回放出来的世界会丢掉域归属，
@@ -791,15 +826,26 @@ pub fn restore_frame<T: ReplayTarget>(
         target.set_frame_state(f.frame, f.origin, f.rotation, f.angular_velocity)?;
         // 区块元数据单独设：它不是「帧的坐标」，而是「帧的身份」。分开设让
         // 「忘了还原身份」这类错误在阅读时显眼，而不是混在一串参数里。
-        if let Some((index, edge_exp)) = f.sector {
-            target.set_sector(f.frame, index, edge_exp)?;
+        //
+        // **写与清成对**：录制里「这一帧不是区块」是一个确定的事实（对应槽写
+        // 0.0），不是「没有信息」。只写不清的话，同一份录制喂给「跑过的世界」
+        // 会保留目标原有的区块归属，喂给空世界则没有——回放结果取决于目标状态。
+        match f.sector {
+            Some((index, edge_exp)) => target.set_sector(f.frame, index, edge_exp)?,
+            None => target.clear_sector(f.frame)?,
         }
     }
 
     // 域归属（v5）：与星域同理，它是**身份**而不是坐标。不还原的话回放出来的
     // 世界动力学依然逐位一致，但 `Frame::domain()` 消失，宿主按域加载/卸载就失灵。
+    //
+    // `None` 态（域帧但无索引）走 `clear_domain`，**不是**写入全零索引——全零是
+    // 一个合法的域号，把它当默认值会让「没有索引」凭空变成「在 (0,0,0) 域」。
     for (bytes, edge_exp, frame) in &recording.domains {
-        target.set_domain(*frame, *bytes, *edge_exp)?;
+        match bytes {
+            Some(b) => target.set_domain(*frame, *b, *edge_exp)?,
+            None => target.clear_domain(*frame)?,
+        }
     }
 
     for a in &recording.attaches {
@@ -882,7 +928,10 @@ pub fn restore_domains_from_slots<T: ReplayTarget>(
     let (chunks, _) = domain_slots.as_chunks::<DOMAIN_SLOTS>();
     for chunk in chunks {
         let (bytes, edge_exp, frame) = decode_domain(chunk)?;
-        target.set_domain(frame, bytes, edge_exp)?;
+        match bytes {
+            Some(b) => target.set_domain(frame, b, edge_exp)?,
+            None => target.clear_domain(frame)?,
+        }
     }
     Ok(())
 }

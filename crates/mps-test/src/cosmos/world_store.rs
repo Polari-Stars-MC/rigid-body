@@ -312,7 +312,12 @@ mod tests {
         cfg.orbit_integration = OrbitIntegration::Yoshida4;
         cfg.n_body_softening_sq = 1.0e12;
         cfg.verlet_substeps = 3;
+        cfg.central_body = Some(mps_formula::celestial_data::get_celestial_body(
+            CelestialBodyId::Sun,
+        ));
         let mut w = CosmosWorld::new(cfg);
+        // `sun_position` 没有 config 入口（它随场景变），走 setter。
+        w.set_sun_position(Vector::new(1.5e11, 0.0, 0.0));
         w.set_timestamp(1_234_567);
         let archive = w.build_world_archive();
         store.save("w", &archive).expect("save");
@@ -333,6 +338,19 @@ mod tests {
         assert_eq!(restored.orbit_integration(), OrbitIntegration::Yoshida4);
         assert_eq!(restored.timestamp(), 1_234_567);
         assert_eq!(restored.n_body_softening_sq(), 1.0e12);
+        // 物理环境（v4）：这几项都会改变力律，缺一个就从第一步开始偏。
+        assert_eq!(loaded.sun_position.x, 1.5e11, "sun position archived");
+        assert_eq!(loaded.central_body, Some(0), "central body = Sun (id 0)");
+        assert_eq!(
+            restored.sun_position().x,
+            1.5e11,
+            "sun position must be restored, not left at the old world's value"
+        );
+        assert_eq!(
+            restored.central_body().map(|b| b.name),
+            Some("Sun"),
+            "central body must be restored (it drives atmospheric/solar perturbations)"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -386,7 +404,10 @@ mod tests {
         assert!(decode_world(&extra).is_err(), "trailing bytes");
 
         assert_eq!(WORLD_ARCHIVE_MAGIC, 0x5753_504D);
-        assert_eq!(WORLD_ARCHIVE_VERSION, 2, "v2 added the arena section");
+        assert_eq!(
+            WORLD_ARCHIVE_VERSION, 4,
+            "v2 arena, v3 orientation, v4 physics environment"
+        );
         assert_eq!(
             WORLD_ARCHIVE_MIN_VERSION, 1,
             "v1 archives must stay readable"
@@ -397,8 +418,9 @@ mod tests {
     /// **v1 档必须仍能读**（前向兼容：新字段可缺省）。
     ///
     /// 迁移策略是「新字段一律可缺省」，所以 `decode_world` 接受
-    /// `MIN_VERSION..=VERSION` 而不是只认最新值。这条测试手工拼一个 v1 档
-    /// （没有 arena 段），断言它解码成功且 `arena == None`。
+    /// `MIN_VERSION..=VERSION` 而不是只认最新值。这条测试把当前档**逐段削回 v1**
+    /// （去掉 arena 段与物理环境段），断言它解码成功、`arena == None`、物理配置
+    /// 全部取默认值。
     ///
     /// 反方向不成立也不该成立：旧程序读新档必须拒绝，因为缺字段补不出来。
     #[test]
@@ -408,21 +430,26 @@ mod tests {
         let w = rich_world();
         let archive = w.build_world_archive();
         store.save("w", &archive).expect("save");
-        let v2 = std::fs::read(root.join("w.mpsworld")).unwrap();
+        let current = std::fs::read(root.join("w.mpsworld")).unwrap();
 
-        // 手工构造 v1：版本号改回 1，去掉尾部的 arena 段，重算校验和。
+        // 按「尾部段」逐段削回 v1，削的顺序与写入顺序相反。
         // 布局：magic(4) version(2) reserved(1) checksum(8) body...
-        let mut body = v2[15..].to_vec();
-        // arena 段是 body 的最后两/三个字节（v2 里 `arena` 为 None 时只有 1 字节 0）。
+        let mut body = current[15..].to_vec();
+
+        // 1) arena 段（v2）：rich_world 没开 arena → 一个 0 字节。
         assert_eq!(
             *body.last().unwrap(),
             0,
-            "rich_world has no arena, so the trailing flag is a single 0"
+            "rich_world has no arena, so the trailing arena flag is a single 0"
         );
         body.pop();
 
+        // 2) 物理环境段（v4）：3×f64 太阳位置 + varint 中心天体 + u8 自适应标志
+        //    + f64 容差 + u8 相对论序号。
+        body.truncate(body.len() - (3 * 8 + 1 + 1 + 8 + 1));
+
         let mut v1 = Vec::with_capacity(body.len() + 15);
-        v1.extend_from_slice(&v2[0..4]); // magic
+        v1.extend_from_slice(&current[0..4]); // magic
         v1.extend_from_slice(&1u16.to_le_bytes()); // version = 1
         v1.push(0); // reserved
         let mut sum = 0xcbf2_9ce4_8422_2325u64;
@@ -435,10 +462,18 @@ mod tests {
 
         let decoded = decode_world(&v1).expect("a v1 archive must still decode");
         assert_eq!(decoded.arena, None, "v1 has no arena section");
+        assert_eq!(
+            decoded.sun_position,
+            Vector::ZERO,
+            "v1 has no sun position → default"
+        );
+        assert_eq!(decoded.central_body, None, "v1 has no central body");
+        assert!(!decoded.adaptive_substeps, "v1 defaults to fixed substeps");
+        assert_eq!(decoded.relativistic_correction, 0, "v1 defaults to no PN");
         assert_eq!(decoded.frames.len(), archive.frames.len(), "frames survive");
 
         // 反过来：比当前版本更新的档必须拒绝（缺字段补不出来）。
-        let mut future = v2.clone();
+        let mut future = current.clone();
         future[4] = 0xFF;
         future[5] = 0x00;
         assert!(
@@ -748,6 +783,7 @@ mod tests {
             position: Position::from_vector(Vector::ZERO),
             velocity: Vector::ZERO,
             angular_velocity: Vector::ZERO,
+            rotation: rapier3d::prelude::Rotation::IDENTITY,
         });
         let err = w.restore_world(&archive).unwrap_err();
         assert!(
@@ -761,5 +797,64 @@ mod tests {
         let err = w.restore_world(&archive).unwrap_err();
         assert!(matches!(err, WorldStoreError::UnknownIntegrator(200)));
         let _ = &mut w;
+    }
+
+    /// **姿态必须逐位往返**，而且必须是**四元数**姿态而不是轴角。
+    ///
+    /// 这条守两个坑：
+    /// 1. 第一版 `ArchivedBody` **根本没有 rotation 字段**，恢复出来的体一律「正立」。
+    ///    惯量是各向异性的，J2 力矩 / 光压面积 / 指向都从错误姿态起算，静默偏。
+    /// 2. `RigidBodyBuilder::rotation()` 收的是**轴角向量**（`AngVector`），不是
+    ///    四元数。把四元数喂给它**不会报错**，只会得到一个完全不同的朝向。
+    ///    必须用 `pose(Pose::from_parts(_, quat))`。
+    ///
+    /// 判据用「打乱后的四元数」而不是小角度：小角度下 `rotation(q)` 和 `pose(q)`
+    /// 的结果碰巧接近，测不出混淆。
+    #[test]
+    fn body_orientation_survives_and_is_not_axis_angle_confused() {
+        use rapier3d::prelude::Rotation;
+
+        let root = temp_root("rotation");
+        let store = WorldStore::new(&root);
+
+        // 一个「明显不是恒等、也不是小轴角」的姿态：绕任意轴转 137°。
+        let axis = Vector::new(0.3, -0.5, 0.81).normalize();
+        let q = Rotation::from_axis_angle(axis, 137.0_f64.to_radians());
+
+        let mut w = CosmosWorld::new(config());
+        let mut b = satellite_builder(1000.0, Vector::ZERO, Vector::ZERO, 2.0);
+        b = b.pose(rapier3d::prelude::Pose::from_parts(Vector::ZERO, q));
+        let h = w.insert_body(b);
+
+        let archive = w.build_world_archive();
+        let archived = archive.bodies.iter().find(|x| x.handle == h).unwrap();
+        assert_eq!(
+            archived.rotation.x.to_bits(),
+            q.x.to_bits(),
+            "x must be archived"
+        );
+
+        store.save("w", &archive).expect("save");
+        let mut restored = CosmosWorld::new(config());
+        restored
+            .restore_world(&store.load("w").expect("load"))
+            .expect("restore");
+
+        let got = *restored.bodies().get(h).unwrap().rotation();
+        for (name, a, e) in [
+            ("x", got.x, q.x),
+            ("y", got.y, q.y),
+            ("z", got.z, q.z),
+            ("w", got.w, q.w),
+        ] {
+            assert_eq!(
+                a.to_bits(),
+                e.to_bits(),
+                "quaternion {name} must survive bit-for-bit \
+                 (a mismatch here usually means the quaternion was fed to \
+                  `builder.rotation()` which expects an axis-angle vector)"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -46,6 +46,7 @@ pub mod cosmos {
     pub mod perturbation;
     pub mod radio;
     pub mod sector;
+    pub mod solar_system;
     pub mod world;
     pub mod world_store;
 }
@@ -88,6 +89,7 @@ pub mod rapier {
     pub mod dop;
     pub mod electromagnetism;
     pub mod emag;
+    pub mod ephemeris;
     pub mod error;
     pub mod events;
     pub mod ffi;

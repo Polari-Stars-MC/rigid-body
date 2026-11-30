@@ -56,14 +56,14 @@ use std::io::{Error, ErrorKind, Result};
 use std::path::{Path, PathBuf};
 
 use crate::domain_store::{
-    get_f64, get_i128, get_str, get_varint, put_f64, put_i128, put_str, put_varint, unzigzag_i64,
-    zigzag_i64,
+    get_f64, get_i128, get_quat, get_str, get_varint, put_f64, put_i128, put_quat, put_str,
+    put_varint, unzigzag_i64, zigzag_i64,
 };
 
 /// 世界快照魔数（小端写为 `MPSW`）。
 pub const WORLD_ARCHIVE_MAGIC: u32 = 0x5753_504D;
 /// 世界快照格式版本。
-pub const WORLD_ARCHIVE_VERSION: u16 = 2;
+pub const WORLD_ARCHIVE_VERSION: u16 = 4;
 /// 能读的最旧版本。
 ///
 /// 迁移策略：**新字段一律可缺省**，所以旧档能被新程序读（from_v1 只补默认值）。
@@ -83,7 +83,10 @@ const F_KNOWN: u8 = F_ORIGIN | F_ROTATION | F_OMEGA | F_NAME | F_SECTOR | F_DOMA
 
 /// 体记录里的字段存在位。
 const B_ANGVEL: u8 = 1 << 0;
-const B_KNOWN: u8 = B_ANGVEL;
+
+/// 体带姿态四元数（v3 新增）。
+const B_ROTATION: u8 = 1 << 1;
+const B_KNOWN: u8 = B_ANGVEL | B_ROTATION;
 
 /// 快照里的一帧。
 #[derive(Clone, Debug, PartialEq)]
@@ -135,6 +138,8 @@ pub struct ArchivedBody {
     pub velocity: Vector,
     /// 角速度。
     pub angular_velocity: Vector,
+    /// 姿态（四元数）。单位四元数表示「正立」，此时不占文件字节。
+    pub rotation: Rotation,
 }
 
 /// 一个 n-body 引力源。
@@ -225,6 +230,19 @@ pub struct WorldArchive {
     ///
     /// 只存容量不存内容：arena 是宿主映射的输出通道，不是世界状态。
     pub arena: Option<(u32, u32)>,
+    /// 太阳位置（光压/太阳风的方向基准，v4）。
+    ///
+    /// 不存的话冷启动后它回到「当前世界」的值——光压方向静默变了，而轨迹只是
+    /// 慢慢偏，不会报错。
+    pub sun_position: Vector,
+    /// 中心天体的稳定 id（CelestialBodyId 序号；None = 没有）。
+    pub central_body: Option<u8>,
+    /// 自适应子步开关（v4）。
+    pub adaptive_substeps: bool,
+    /// 自适应子步容差。
+    pub adaptive_tolerance: f64,
+    /// 相对论修正模式的稳定序号。
+    pub relativistic_correction: u8,
 }
 
 /// 写入统计。
@@ -260,6 +278,8 @@ pub enum WorldStoreError {
     UnsupportedBodyType,
     /// 档案里的天体 id 不认识。
     UnknownCelestial(u8),
+    /// 档案里的相对论修正序号不认识。
+    UnknownRelativistic(u8),
     /// 帧图拒绝了重建。
     Frame(crate::frames::FrameError),
     /// arena 容量被拒（超上限或参数非法）。
@@ -532,6 +552,13 @@ fn encode_world(a: &WorldArchive) -> Vec<u8> {
         if b.angular_velocity != Vector::ZERO {
             flags |= B_ANGVEL;
         }
+        // 姿态（v3）。单位四元数的 `w == 1`、`x == y == z == 0`，所以绝大多数体
+        // 不付这 32 字节。**必须存**：不存的话恢复出来的体一律「正立」，而刚体上
+        // 的惯量是各向异性的，J2 力矩、光压面积、指向全都从错误姿态起算——
+        // 这类错误不会让任何数值断言变红，只会让轨迹慢慢分叉。
+        if b.rotation != Rotation::IDENTITY {
+            flags |= B_ROTATION;
+        }
         body.push(body_type_code(b.body_type));
         body.push(flags);
         // 定义
@@ -547,6 +574,9 @@ fn encode_world(a: &WorldArchive) -> Vec<u8> {
         put_vec3(&mut body, b.velocity);
         if flags & B_ANGVEL != 0 {
             put_vec3(&mut body, b.angular_velocity);
+        }
+        if flags & B_ROTATION != 0 {
+            put_quat(&mut body, b.rotation);
         }
     }
 
@@ -586,6 +616,13 @@ fn encode_world(a: &WorldArchive) -> Vec<u8> {
         put_varint(&mut body, d.frame.index() as u64);
         body.push(u8::from(d.loaded));
     }
+
+    // --- 物理环境配置（v4 新增段）---
+    put_vec3(&mut body, a.sun_position);
+    put_varint(&mut body, a.central_body.map_or(0, |c| c as u64 + 1));
+    body.push(u8::from(a.adaptive_substeps));
+    put_f64(&mut body, a.adaptive_tolerance);
+    body.push(a.relativistic_correction);
 
     // --- 共享 arena 容量（v2 新增段）---
     match a.arena {
@@ -802,6 +839,13 @@ pub fn decode_world(bytes: &[u8]) -> Result<WorldArchive> {
         } else {
             Vector::ZERO
         };
+        // v3：姿态。旧档（v1/v2）没有这一位 → 单位四元数（正立），与当时的实际
+        // 行为一致（那时确实没存，恢复出来就是正立）。
+        let rotation = if flags & B_ROTATION != 0 {
+            get_quat(body, &mut pos).ok_or_else(|| corrupt("rotation"))?
+        } else {
+            Rotation::IDENTITY
+        };
         bodies.push(ArchivedBody {
             handle: RigidBodyHandle::from_raw_parts(
                 u32::try_from(idx).map_err(|_| corrupt("body_idx_delta"))?,
@@ -818,6 +862,7 @@ pub fn decode_world(bytes: &[u8]) -> Result<WorldArchive> {
             position,
             velocity,
             angular_velocity,
+            rotation,
         });
     }
 
@@ -911,6 +956,29 @@ pub fn decode_world(bytes: &[u8]) -> Result<WorldArchive> {
         });
     }
 
+    // --- 物理环境配置（v4+）---
+    // 只按**版本号**读，不靠「还有没有字节」：v5 会在这前后再加段，靠长度猜会猜错。
+    let (sun_position, central_body, adaptive_substeps, adaptive_tolerance, relativistic) =
+        if version >= 4 {
+            let sun = takev3!("sun_position");
+            let cb = match take!("central_body") {
+                0 => None,
+                n => Some(u8::try_from(n - 1).map_err(|_| corrupt("central_body"))?),
+            };
+            let adaptive = match body.get(pos) {
+                Some(0) => false,
+                Some(1) => true,
+                _ => return Err(corrupt("adaptive_substeps")),
+            };
+            pos += 1;
+            let tol = takef!("adaptive_tolerance");
+            let rel = *body.get(pos).ok_or_else(|| corrupt("relativistic"))?;
+            pos += 1;
+            (sun, cb, adaptive, tol, rel)
+        } else {
+            (Vector::ZERO, None, false, 1e-9, 0u8)
+        };
+
     // --- 共享 arena 容量（v2+）---
     // v1 档没有这一段，所以 pos 到这里正好等于 body.len()；用版本判断而不是
     // 「还有没有字节」，是因为将来 v3 会在这后面再加一段——靠长度猜会猜错。
@@ -953,5 +1021,33 @@ pub fn decode_world(bytes: &[u8]) -> Result<WorldArchive> {
         celestials,
         domains,
         arena,
+        sun_position,
+        central_body,
+        adaptive_substeps,
+        adaptive_tolerance,
+        relativistic_correction: relativistic,
+    })
+}
+/// RelativisticCorrection 的**稳定序号**（同积分器的理由：不用 s u8，
+/// 因为 enum 判别值是声明顺序，中间插一个变体就会让旧档读成错的修正阶数）。
+pub fn relativistic_code(r: crate::world::RelativisticCorrection) -> u8 {
+    use crate::world::RelativisticCorrection as R;
+    match r {
+        R::None => 0,
+        R::OnePN => 1,
+        R::TwoPN => 2,
+        R::Full => 3,
+    }
+}
+
+/// 稳定序号 → RelativisticCorrection。未知返回 None（不猜默认值）。
+pub fn relativistic_from_code(code: u8) -> Option<crate::world::RelativisticCorrection> {
+    use crate::world::RelativisticCorrection as R;
+    Some(match code {
+        0 => R::None,
+        1 => R::OnePN,
+        2 => R::TwoPN,
+        3 => R::Full,
+        _ => return None,
     })
 }

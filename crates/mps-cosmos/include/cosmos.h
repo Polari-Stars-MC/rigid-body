@@ -461,7 +461,7 @@
 /**
  * 世界快照格式版本。
  */
-#define WORLD_ARCHIVE_VERSION 2
+#define WORLD_ARCHIVE_VERSION 4
 
 /**
  * 能读的最旧版本。

@@ -48,7 +48,14 @@ pub struct DomainCache {
     ///
     /// 体型要存：卸载时改成 `Fixed` 冻结，加载时必须恢复**原来**的体型，否则一个
     /// 本来就静止的物体会在重载后从 `Fixed` 变 `Dynamic`（凭空开始下落）。
-    pub bodies: Vec<(RigidBodyHandle, Position, Vector, RigidBodyType)>,
+    /// 元组是 (句柄, 帧内坐标, 线速度, 角速度, 体型)。
+    ///
+    /// **角速度必须在**：卸载时 set_body_type(Fixed) 会让 Rapier 把
+    /// els 整体清零（线速度与角速度一起）。只存线速度的话，一次
+    /// unload→load 之后自转永久归零——而自转角速度是轨道之外最容易被忽略、
+    /// 又最容易被力矩放大的量。线速度也别指望后面有人重建：不带帧的体没有任何
+    /// 路径会重新算它。
+    pub bodies: Vec<(RigidBodyHandle, Position, Vector, Vector, RigidBodyType)>,
 }
 
 /// 一个已登记的域。

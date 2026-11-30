@@ -21,6 +21,7 @@ pub mod disasters;
 pub mod disciplines;
 pub mod domain;
 pub mod electromagnetism;
+pub mod ephemeris;
 pub mod error;
 pub use domain::FormulaError;
 pub mod ffi;

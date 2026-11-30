@@ -455,6 +455,30 @@ fn get_vec3(input: &[u8], pos: &mut usize) -> Option<Vector> {
         get_f64(input, pos)?,
     ))
 }
+/// 四元数按 ijKw 存（与 JNI/arena 的槽布局同序，避免两套顺序各自漂）。
+pub(crate) fn put_quat(out: &mut Vec<u8>, q: Rotation) {
+    put_f64(out, q.x);
+    put_f64(out, q.y);
+    put_f64(out, q.z);
+    put_f64(out, q.w);
+}
+
+pub(crate) fn get_quat(input: &[u8], pos: &mut usize) -> Option<Rotation> {
+    let x = get_f64(input, pos)?;
+    let y = get_f64(input, pos)?;
+    let z = get_f64(input, pos)?;
+    let w = get_f64(input, pos)?;
+    // 非有限或零模长的四元数不能代表姿态。拒绝而不是归一化——归一化会把一个
+    // 损坏的值变成一个「看起来合法」的姿态，错误就被藏起来了。
+    let q = Rotation::from_xyzw(x as _, y as _, z as _, w as _);
+    if !x.is_finite() || !y.is_finite() || !z.is_finite() || !w.is_finite() {
+        return None;
+    }
+    if (x * x + y * y + z * z + w * w).sqrt() < 1e-6 {
+        return None;
+    }
+    Some(q)
+}
 
 /// 有符号幅值：`1 字节符号 + varint 长度 + 幅值字节（大端）`。
 pub(crate) fn put_mag(out: &mut Vec<u8>, negative: bool, mag: &[u8]) {
@@ -792,7 +816,16 @@ pub fn decode_archive(bytes: &[u8]) -> Result<DomainArchive> {
             let z = get_i128(body, &mut pos).ok_or_else(|| corrupt("sector.z"))?;
             let e =
                 u32::try_from(take!("sector_edge_exp")).map_err(|_| corrupt("sector_edge_exp"))?;
-            Some((SectorIndex::new(x, y, z), e))
+            // 与世界快照同一条规矩：语义上界在**解码期**就查。留给 set_sector
+            // 的话，它只返回 alse，调用方丢掉返回值就变成「静默丢身份」。
+            if e > crate::sector::MAX_EDGE_EXP {
+                return Err(corrupt("sector_edge_exp out of range"));
+            }
+            let index = SectorIndex::new(x, y, z);
+            if !index.is_representable() {
+                return Err(corrupt("sector index is not representable"));
+            }
+            Some((index, e))
         } else {
             None
         };

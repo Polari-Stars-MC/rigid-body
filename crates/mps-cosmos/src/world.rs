@@ -1819,7 +1819,7 @@ impl CosmosWorld {
             let Some(body) = self.bodies.get(h) else {
                 continue;
             };
-            bodies_snap.push((h, st.position, st.velocity, body.body_type()));
+            bodies_snap.push((h, st.position, st.velocity, body.angvel(), body.body_type()));
         }
 
         // 3. 冻结（改 Fixed）。必须在快照之后：快照要记的是**冻结前**的体型。
@@ -1865,11 +1865,15 @@ impl CosmosWorld {
             g.set_rotation(*id, *rot);
             g.set_angular_velocity(*id, *omega);
         }
-        for (h, pos, vel, ty) in &cache.bodies {
+        for (h, pos, vel, angvel, ty) in &cache.bodies {
             self.frames.set_local_position(*h, *pos);
             self.frames.set_velocity(*h, *vel);
             if let Some(b) = self.bodies.get_mut(*h) {
                 b.set_body_type(*ty, true);
+                // 冻结清掉了速度（Rapier 的 `set_body_type(Fixed)` 把 `vels` 整体
+                // 归零），这里必须补回角速度——不补的话一次 unload→load 之后自转
+                // 永久为 0，而没有任何数值会报错。
+                b.set_angvel(*angvel, true);
             }
         }
         Ok(())
@@ -1976,12 +1980,28 @@ impl CosmosWorld {
             let Some(b) = self.bodies.get(h) else {
                 continue;
             };
+            // **对已卸载的域再归档时，活体体型是 `Fixed`**（上一次卸载冻的它），
+            // 那是一次冻结，不是定义。直接写进档会让「卸载 → 归档」第二次起把整个
+            // 域的天体存成静止，恢复后永久不动，且不报错。
+            //
+            // 定义的真值在 `DomainCache`（它存的正是卸载**前**的体型）——
+            // `build_world_archive` 已经按这条走了，这条路径以前没走。
+            let cached_type = self
+                .domains
+                .slot(frame)
+                .and_then(|s| s.cache.as_ref())
+                .and_then(|c| {
+                    c.bodies
+                        .iter()
+                        .find(|(cached, ..)| *cached == h)
+                        .map(|(.., ty)| *ty)
+                });
             bodies.push(ArchivedBody {
                 handle: h,
                 frame: st.frame,
                 position: st.position,
                 velocity: st.velocity,
-                body_type: b.body_type(),
+                body_type: cached_type.unwrap_or_else(|| b.body_type()),
             });
         }
 
@@ -2142,8 +2162,14 @@ impl CosmosWorld {
         }
 
         // 其余全部冻住：不然「补一个域」会顺手把别的域推一遍。
+        //
+        // **必须同时存下速度**：Rapier 在 `set_body_type(Fixed)` 里会直接
+        // `self.vels = RigidBodyVelocity::zero()`。只还原体型的话，域外的
+        // 飞船/卫星（根帧动态体）会在每次补算后**永久失速**——它们没有带帧，
+        // 没有任何后续路径会重建速度——然后从 0 被引力重新加速，轨道形状全错，
+        // 而 `caught_up` 照样报 `true`。
         let all: Vec<RigidBodyHandle> = self.bodies.iter().map(|(h, _)| h).collect();
-        let mut frozen: Vec<(RigidBodyHandle, RigidBodyType)> = Vec::new();
+        let mut frozen: Vec<(RigidBodyHandle, RigidBodyType, Vector, Vector)> = Vec::new();
         for h in all {
             if movers.contains(&h) {
                 continue;
@@ -2156,10 +2182,10 @@ impl CosmosWorld {
                 ty,
                 RigidBodyType::Dynamic | RigidBodyType::KinematicVelocityBased
             ) {
-                frozen.push((h, ty));
+                frozen.push((h, ty, b.linvel(), b.angvel()));
             }
         }
-        for (h, _) in &frozen {
+        for (h, ..) in &frozen {
             if let Some(b) = self.bodies.get_mut(*h) {
                 b.set_body_type(RigidBodyType::Fixed, true);
             }
@@ -2188,10 +2214,13 @@ impl CosmosWorld {
         // 浮点误差，把补算的总账算偏。
         self.timestamp_micros = clock;
 
-        // 解冻。
-        for (h, ty) in frozen {
+        // 解冻：体型 + **速度**一起还原（见上面的注释：`set_body_type(Fixed)`
+        // 会清零速度，不还原就等于把这些体永久停了）。
+        for (h, ty, linvel, angvel) in frozen {
             if let Some(b) = self.bodies.get_mut(h) {
                 b.set_body_type(ty, true);
+                b.set_linvel(linvel, true);
+                b.set_angvel(angvel, true);
             }
         }
         let _ = StoreError::Frame; // 保持 `StoreError` 在作用域内的显式引用
@@ -2251,7 +2280,7 @@ impl CosmosWorld {
                     c.bodies
                         .iter()
                         .find(|(h, ..)| *h == handle)
-                        .map(|(_, pos, vel, ty)| (*pos, *vel, *ty))
+                        .map(|(_, pos, vel, _angvel, ty)| (*pos, *vel, *ty))
                 });
             let (frame, position, velocity) = match self.frames.state(handle) {
                 Some(st) => (Some(st.frame), st.position, st.velocity),
@@ -2274,6 +2303,10 @@ impl CosmosWorld {
                 position,
                 velocity,
                 angular_velocity: b.angvel(),
+                // 姿态是**状态**，不是定义：它随积分变化，但必须存——不存的话
+                // 恢复出来的体一律「正立」，而惯量是各向异性的，J2 力矩 / 光压
+                // 面积 / 指向都从错误姿态起算，轨迹慢慢分叉且不报错。
+                rotation: *b.rotation(),
             });
         }
         bodies.sort_by_key(|b| b.handle.into_raw_parts());
@@ -2335,6 +2368,14 @@ impl CosmosWorld {
                 .shared_arena
                 .as_ref()
                 .map(|a| (a.max_bodies(), a.max_commands())),
+            // 物理环境配置（v4）：这几项都会改变力律，缺一个就从第一步开始偏。
+            sun_position: self.sun_position,
+            central_body: self.central_body.map(crate::world_store::celestial_id_of),
+            adaptive_substeps: self.adaptive_substeps,
+            adaptive_tolerance: self.adaptive_tolerance,
+            relativistic_correction: crate::world_store::relativistic_code(
+                self.relativistic_correction,
+            ),
         }
     }
 
@@ -2362,6 +2403,32 @@ impl CosmosWorld {
         self.integration_parameters.dt = archive.dt;
         self.gravity = archive.gravity;
         self.integration_parameters.num_solver_iterations = archive.solver_iterations as usize;
+        // `ccd_substeps` 进了档、过了校验、被解出来——然后就丢掉了。不还原的话
+        // 冷启动后 CCD 子步数回到「当前世界」的值（通常是默认），高速再入/近距
+        // 交会的穿透判定会静默变松。
+        self.integration_parameters.max_ccd_substeps = archive.ccd_substeps as usize;
+        // 物理环境（v4）：太阳方向、中心天体、自适应子步、相对论阶数——每一项都会
+        // 改变力律，不还原就等于用「当前世界」的旧值跑新世界。
+        self.sun_position = archive.sun_position;
+        let Some(rel) = crate::world_store::relativistic_from_code(archive.relativistic_correction)
+        else {
+            return Err(WorldStoreError::UnknownRelativistic(
+                archive.relativistic_correction,
+            ));
+        };
+        self.relativistic_correction = rel;
+        self.adaptive_substeps = archive.adaptive_substeps;
+        self.adaptive_tolerance = archive.adaptive_tolerance;
+        self.central_body = match archive.central_body {
+            Some(id) => {
+                let Some(cid) = mps_formula::celestial_data::celestial_body_id_from_u32(id as u32)
+                else {
+                    return Err(WorldStoreError::UnknownCelestial(id));
+                };
+                Some(mps_formula::celestial_data::get_celestial_body(cid))
+            }
+            None => None,
+        };
         self.timestamp_micros = archive.timestamp;
 
         // --- 清空 ---
@@ -2369,6 +2436,15 @@ impl CosmosWorld {
         self.bodies = rapier3d::prelude::RigidBodySet::new();
         self.n_body_sources.clear();
         self.celestials.clear();
+        // 域注册表也必须清：`DomainRegistry::register` 对已存在的帧直接返回
+        // `false` 并**保留旧 cache**，随后对 `loaded == false` 的域调
+        // `domain_unload` 会撞上 `Some(false) => return Ok(())` 早退——不冻结、
+        // 不刷新。结果是「注册表说该域已卸载，但域内体是动态的、还在积分」，
+        // 而且旧 cache 里是**上个世界**的句柄，会让新世界的同下标体继承陈旧状态。
+        self.domains = crate::domain_registry::DomainRegistry::new();
+        // 按 arena 下标存的扰动配置同样不属于新世界：不清的话，第 3 号体会继承
+        // 上个世界第 3 号体的阻力/光压/潮汐配置，而它根本不是同一颗卫星。
+        self.perturbations.clear();
 
         // --- 帧图：按 id 升序（父先于子）---
         for af in &archive.frames {
@@ -2449,7 +2525,17 @@ impl CosmosWorld {
                 .linear_damping(ab.linear_damping)
                 .angular_damping(ab.angular_damping)
                 .linvel(ab.velocity)
-                .angvel(ab.angular_velocity);
+                .angvel(ab.angular_velocity)
+                // 姿态必须一起重建：builder 默认是单位四元数，「正立」不等于存档时的
+                // 姿态。各向异性惯量 + 自转的体从错误姿态起算会静默偏。
+                //
+                // **用 pose 而不是 otation**：RigidBodyBuilder::rotation 收的是
+                // 轴角向量（AngVector），不是四元数——把四元数喂进去不会报错，
+                // 只会得到一个完全不同的朝向。pose 才接受 Pose（含四元数）。
+                .pose(rapier3d::prelude::Pose::from_parts(
+                    Vector::ZERO,
+                    ab.rotation,
+                ));
             let handle = self.insert_body(builder);
             if handle != ab.handle {
                 return Err(WorldStoreError::HandleMismatch {
@@ -2583,8 +2669,13 @@ impl CosmosWorld {
             g.set_origin(af.id, af.origin);
             g.set_rotation(af.id, af.rotation);
             g.set_angular_velocity(af.id, af.omega);
-            if let Some((idx, edge_exp)) = af.sector {
-                g.set_sector(af.id, idx, edge_exp);
+            // 与 `restore_world` 同一条：`set_sector` 会拒绝非法值并返回 `false`，
+            // 丢掉返回值就是静默丢身份（世界建起来、动力学对，但 `sector()` 变
+            // `None`，按区块加载/卸载失灵）。域档这条路径以前没修。
+            if let Some((idx, edge_exp)) = af.sector
+                && !g.set_sector(af.id, idx, edge_exp)
+            {
+                return Err(StoreError::Frame(FrameError::SectorIndexOutOfRange));
             }
             g.set_name(af.id, af.name.as_deref());
         }
