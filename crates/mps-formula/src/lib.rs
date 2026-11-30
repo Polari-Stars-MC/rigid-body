@@ -25,6 +25,7 @@ pub mod ephemeris;
 pub mod ephemeris_bodies;
 pub mod error;
 pub mod galaxy_data;
+pub mod stellar_bodies;
 pub use domain::FormulaError;
 pub mod ffi;
 pub mod fluid;

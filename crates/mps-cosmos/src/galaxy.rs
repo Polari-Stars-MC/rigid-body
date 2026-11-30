@@ -176,3 +176,74 @@ pub fn stellar_position(s: &StarSystem) -> Option<(f64, f64, f64)> {
 const _: () = {
     assert!(!NEARBY_STARS.is_empty());
 };
+/// 把星表里的恒星**注册成引力源**（需要先调用 [`build_nearby_stars`]）。
+///
+/// 返回注册了几颗。每颗恒星的引力源：
+///
+/// - `body` 来自 [`mps_formula::stellar_bodies::stellar_body`]（GM 由质量倍数 ×
+///   `SUN_GM` 换算，J2..J6 全 0 = 未测量）；
+/// - `frame` 是它的 `Star` 帧，`position` 是帧内**零**（恒星就在自己帧的原点）；
+/// - `max_sh_degree = 0`（点质量；恒星的球谐需要专门测光数据）。
+///
+/// # 为什么不自动调用
+///
+/// 引力源的**数量直接决定每步的力评估成本**。29 颗恒星 + 它们的行星会让一个
+/// 只有一艘飞船的场景每步算 30 次引力——而大多数场景只关心**最近的那一颗**。
+/// 所以「建帧」（便宜、必要的拓扑）与「注册引力源」（贵、可选）分开，由调用方
+/// 决定。要全注册就调这个；只要几颗就 `add_celestial` 自己挑。
+pub fn register_stellar_gravity(world: &mut CosmosWorld, frames: &StellarFrames) -> usize {
+    use crate::gravity::CelestialSource;
+    let mut registered = 0;
+    for (name, star_frame) in &frames.stars {
+        let Some(body) = mps_formula::stellar_bodies::stellar_body(name) else {
+            // 星表里有、引力源表里没有 —— 不该发生（两张表同源），跳过而非 panic。
+            continue;
+        };
+        let mut source = CelestialSource::new(body, 0);
+        // **position 是根帧坐标，不是帧内坐标**（见 CelestialSource::offset_to_localized
+        // 的文档）。恒星在自己帧的原点，但那个原点在根帧里是 1e16 m 量级的偏移——
+        // 传 ZERO 会让引力源跑到世界原点去，加速度差好几个数量级，而且**不报错**。
+        source.position = world
+            .frames()
+            .graph()
+            .origin_in_root(*star_frame)
+            .map(|p| p.to_vector())
+            .unwrap_or(Vector::ZERO);
+        source.frame = Some(*star_frame);
+        world.add_celestial(source);
+        registered += 1;
+    }
+    registered
+}
+
+/// 只注册**离太阳最近**的 `n` 颗恒星（按星表顺序，星表已按距离排序）。
+///
+/// 这是「性能敏感场景」的入口：29 颗全注册通常没必要，最近的几颗才是真正影响
+/// 轨道的。返回注册了几颗。
+pub fn register_nearest_stellar_gravity(
+    world: &mut CosmosWorld,
+    frames: &StellarFrames,
+    n: usize,
+) -> usize {
+    use crate::gravity::CelestialSource;
+    let mut registered = 0;
+    for (name, star_frame) in frames.stars.iter().take(n) {
+        let Some(body) = mps_formula::stellar_bodies::stellar_body(name) else {
+            continue;
+        };
+        let mut source = CelestialSource::new(body, 0);
+        // **position 是根帧坐标，不是帧内坐标**（见 CelestialSource::offset_to_localized
+        // 的文档）。恒星在自己帧的原点，但那个原点在根帧里是 1e16 m 量级的偏移——
+        // 传 ZERO 会让引力源跑到世界原点去，加速度差好几个数量级，而且**不报错**。
+        source.position = world
+            .frames()
+            .graph()
+            .origin_in_root(*star_frame)
+            .map(|p| p.to_vector())
+            .unwrap_or(Vector::ZERO);
+        source.frame = Some(*star_frame);
+        world.add_celestial(source);
+        registered += 1;
+    }
+    registered
+}

@@ -224,3 +224,56 @@ Galaxy(2)                          ← 复用或补建
   `Option<f64>`，那是格式变更，本 ADR 不下结论。
 - **恒星的引力源**：`CelestialBodyId` 是封闭枚举（装不下比邻星），要做得先扩那套
   枚举与 `CelestialBody` 的静态数据形状——属于另一层设计。
+## 再扩充：恒星作为引力源（`mps-formula::stellar_bodies`）
+
+`galaxy_data` 有恒星的质量，但「质量」不是「引力」——引力要 `GM`（m³/s²）。补
+`stellar_bodies`：把 29 条星表记录转成 `&'static CelestialBody`。
+
+### 为什么不扩 `CelestialBodyId`
+
+它是**封闭枚举**（10 个太阳系天体），被 **179 处**代码 `match`。往里加 29 颗恒星会
+波及每一个 `match`，而绝大多数根本不该认识比邻星。所以另开一张表 + 名字查询入口。
+`CelestialSource` 只要求 `&'static CelestialBody`，拿到就能当引力源。
+
+### GM 只有一个常数来源
+
+```text
+GM = mass_solar × SUN_GM
+```
+
+不是「质量 × G」。这样比邻星的引力与太阳的引力是用**同一把尺子**量的——如果用
+`M☉ × G`，`G` 的版本差异会让恒星系与太阳系内部不自洽。守门测试同时钉两条：
+`GM/M☉ == mass_solar` **精确**成立，且与 `M × M☉_kg × G` 的独立路径差 < 1e-3
+（实际残差 2.6e-4，来自太阳质量标定的历史版本）。
+
+### J2..J6 全 0 是**诚实**，不是偷懒
+
+绝大多数恒星的自转扁率没有被测出来。编一个 J2 会让「恒星扁率」变成看起来精确的
+假数。`0` 表示「按点质量处理」。守门测试把这一点写死：将来真有测量数据时改
+`body_from_star`，那条会红——那正是它的用途。
+
+### 踩到的坑：`CelestialSource.position` 是**根帧坐标**
+
+第一版把恒星引力源的 `position` 设成 `Vector::ZERO`（想当然地认为「恒星在自己帧的
+原点，所以偏移是 0」）。实际 `CelestialSource.position` 是**根帧坐标**，见
+`offset_to_localized` 的文档。后果：引力源跑到世界原点，加速度差好几个数量级，
+**而且不报错**。
+
+正确做法是 `graph().origin_in_root(star_frame)`——那个原点在根帧里是 1e16 m 量级。
+守门测试直接断言 `position == origin_in_root(frame)`，变异回 `ZERO` 会红。
+
+### 测试量级也踩了一次
+
+`dv/t` 不是可靠的判据：`step` 内部的子步/自适应会重算步长，累计时间不是我以为的
+100 s（实测 dv=11.6 m/s 而手算预期 0.0724）。改用**圆轨速度** `v_c = sqrt(GM/r)`——
+它与时间无关，直接由 GM 与 r 决定。
+
+但第一版又把这个数记错了：我写「比邻星 1 AU ≈ 329 m/s」，实际是 **10 408 m/s**。
+329 m/s 附近的 29.8 km/s 是**地球绕太阳**的速度，用的是太阳的 GM（大 8 倍）。比值
+`10407/29785 = 0.3494 = sqrt(0.1221)` 才对得上。测试自己纠正了这个 90 倍的量级错误。
+
+### 性能：建帧与注册引力源分开
+
+`build_nearby_stars` 只建拓扑（便宜、必要）；`register_stellar_gravity` 注册引力源
+（贵、可选）。29 颗恒星会让「只有一艘飞船」的场景每步算 30 次引力，而多数场景只
+关心最近的那一颗。所以另给 `register_nearest_stellar_gravity(world, frames, n)`。

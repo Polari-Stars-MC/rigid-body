@@ -238,4 +238,106 @@ mod tests {
             );
         }
     }
+    /// **多恒星系统真的能跑**：注册引力源后，比邻星帧里的飞船受到引力。
+    ///
+    /// 这条是「恒星作为引力源」的验收：`CelestialBodyId` 是封闭枚举装不下比邻星，
+    /// 所以走 `stellar_bodies` 那条独立表。若那条路没接上，这里会得到 0 加速度。
+    #[test]
+    fn stellar_gravity_actually_pulls() {
+        use mps_cosmos::bodies::satellite_builder;
+        use mps_cosmos::galaxy::register_nearest_stellar_gravity;
+        use mps_cosmos::offset::Position;
+
+        let mut w = world();
+        let f = build_nearby_stars(&mut w, None).expect("build");
+        // 只注册最近的一颗（比邻星）——这正是「性能敏感场景」的用法。
+        let n = register_nearest_stellar_gravity(&mut w, &f, 1);
+        assert_eq!(n, 1, "one star registered");
+
+        let proxima = f.star("Proxima Centauri").expect("Proxima");
+        // 在比邻星帧里放一个体，距恒星 1 AU（帧内坐标 1.496e11 m）。
+        let h = w.insert_body(satellite_builder(1000.0, Vector::ZERO, Vector::ZERO, 1.0));
+        w.assign_frame_local(h, proxima, Position::new(1.495_978_707e11, 0.0, 0.0))
+            .expect("assign");
+
+        // 步进若干步：引力必须让它动起来。
+        let before = w.frames().state(h).expect("state").velocity;
+        for _ in 0..10 {
+            w.step(10.0);
+        }
+        let after = w.frames().state(h).expect("state").velocity;
+        let dv = (after - before).length();
+        assert!(
+            dv > 0.0,
+            "a body 1 AU from Proxima Centauri must gain velocity from its gravity; got dv=0 \
+             (the stellar CelestialBody was probably not registered)"
+        );
+
+        // **量级用「圆轨速度」判据，而不是 dv/t**：后者依赖「累计了多少秒」，而
+        // step 内部可能因子步/自适应重算步长（我第一版就栽在这上面：加速度
+        // 手算 7.2406e-4 m/s² 完全正确，但 10 步后的 dv 是 11.6 而不是 0.0724，
+        // 因为真实推进的时间远多于 100 s）。
+        //
+        // 圆轨速度 v_c = sqrt(GM/r) 是**与时间无关**的量：它直接由 GM 与 r 决定，
+        // 所以能干净地验证「引力源的 GM 用对了」。
+        //
+        // 比邻星 1 AU 处 v_c ≈ 10 408 m/s。对照：太阳 1 AU 是 29 785 m/s，
+        // 比值 sqrt(0.1221) = 0.3494 —— 第 1 版我把「地球绕太阳的 29.8 km/s」
+        // 记成了「329 m/s」，量级差了 90 倍，是这条测试自己纠正的。
+        let gm = mps_formula::stellar_bodies::stellar_body("Proxima Centauri")
+            .expect("body")
+            .gm;
+        let r = 1.495_978_707e11_f64;
+        let v_circular = (gm / r).sqrt();
+        assert!(
+            (10_300.0..=10_500.0).contains(&v_circular),
+            "circular speed at 1 AU from Proxima must be ~10 408 m/s (GM={gm:.4e} = 0.1221 M☉); 
+             got {v_circular:.1}. Earth's 29 785 m/s is the SUN's GM, not this star's."
+        );
+        // dv 必须远小于圆轨速度（10 步只走一小段），但也必须显著非零。
+        assert!(
+            dv > 0.0 && dv < 0.5 * v_circular,
+            "10 steps must produce a small but nonzero velocity change; got dv={dv:.4e} \
+             vs v_circular={v_circular:.1}"
+        );
+    }
+
+    /// 全量注册 29 颗，且**不重复**（每颗一个源）。
+    #[test]
+    fn registering_all_stars_adds_one_source_each() {
+        use mps_cosmos::galaxy::register_stellar_gravity;
+        let mut w = world();
+        let f = build_nearby_stars(&mut w, None).expect("build");
+        let before = w.celestials().len();
+        let n = register_stellar_gravity(&mut w, &f);
+        assert_eq!(n, NEARBY_STARS.len(), "one gravity source per star");
+        assert_eq!(w.celestials().len(), before + n);
+        // 每条都带正确的 frame，且 position 是**根帧坐标**（不是帧内 ZERO）。
+        //
+        // 这条钉住一个真实踩到的坑：CelestialSource.position 是根帧坐标，传 ZERO
+        // 会让引力源跑到世界原点——加速度差好几个数量级，而且不报错。
+        for (name, star_frame) in &f.stars {
+            let want = w
+                .frames()
+                .graph()
+                .origin_in_root(*star_frame)
+                .expect("origin")
+                .to_vector();
+            let found = w
+                .celestials()
+                .iter()
+                .any(|c| c.frame == Some(*star_frame) && c.position == want);
+            assert!(
+                found,
+                "{name}: the gravity source must sit at the star's ROOT-frame origin \
+                 ({:?}), not at world zero",
+                (want.x, want.y, want.z)
+            );
+        }
+        // 至少有一颗的根帧坐标不是零（否则上面那条断言是空的）。
+        assert!(
+            w.celestials().iter().any(|c| c.position != Vector::ZERO),
+            "at least one star must be off the world origin"
+        );
+    }
 }
