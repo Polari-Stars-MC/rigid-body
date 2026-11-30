@@ -970,4 +970,39 @@ mod tests {
             after.domain()
         );
     }
+
+    /// **attach 段里的 `frame_id = 0` 是损坏，不是「根帧」**。
+    ///
+    /// `frame_id+1` 编码里 `0` 表示「不带帧」，而本表每一项都是一个**带帧体**的
+    /// 绑定——那种体不该出现在这里。早期解码用 `saturating_sub(1)`，于是损坏的
+    /// blob 会让刚体静默挂到帧 0（根帧）：一个本该在 1e26 m 处的体被当成根帧坐标
+    /// 解释，帧内精度全丢，而动力学照跑、不报错。
+    #[test]
+    fn attach_with_zero_frame_id_is_corrupt_not_root() {
+        use mps_cosmos::frame_replay::{ATTACH_SLOTS, ReplayError, restore_from_slots};
+
+        let (mut w, _) = build_scene();
+        let (scopes, attaches, _domains) = w.encode_frame_recording();
+        assert!(!attaches.is_empty(), "the scene has framed bodies");
+        let flat_scopes: Vec<f64> = scopes.iter().flatten().copied().collect();
+        let mut flat_attaches: Vec<f64> = attaches.iter().flatten().copied().collect();
+
+        // 正常情况：解码成功。
+        restore_from_slots(&mut w, &flat_scopes, &flat_attaches).expect("baseline restores");
+
+        // 把第一个 attach 的帧槽改成 0（=「不带帧」）。
+        flat_attaches[1] = 0.0;
+        assert_eq!(
+            flat_attaches.len() % ATTACH_SLOTS,
+            0,
+            "sanity: the flat buffer is a whole number of entries"
+        );
+        let err = restore_from_slots(&mut w, &flat_scopes, &flat_attaches)
+            .expect_err("frame_id 0 in the attach section must be rejected");
+        assert!(
+            matches!(err, ReplayError::CorruptSlot { section: "attach" }),
+            "expected a corrupt-attach error, got {err:?} \
+             (a `saturating_sub(1)` would silently attach the body to the root frame)"
+        );
+    }
 }

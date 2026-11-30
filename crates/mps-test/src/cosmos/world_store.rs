@@ -857,4 +857,44 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(&root);
     }
+    /// **档案里的 NaN / Inf 必须在解码期拒绝**。
+    ///
+    /// 早期解码直接 `f64::from_le_bytes` 照抄。NaN 质量会让 `MassProperties` 变成
+    /// NaN、NaN 位置直接进物理。带帧体的 NaN 会被 `FrameScope` 拦下，但**不带帧**
+    /// 的体走 `set_translation`，一路无阻——世界从此全是 NaN，而没有任何错误。
+    #[test]
+    fn non_finite_values_are_rejected_while_decoding() {
+        let root = temp_root("nonfinite");
+        let store = WorldStore::new(&root);
+        let w = rich_world();
+        store.save("w", &w.build_world_archive()).expect("save");
+        let good = std::fs::read(root.join("w.mpsworld")).unwrap();
+        assert!(
+            decode_world(&good).is_ok(),
+            "the untampered archive decodes"
+        );
+
+        // 用「改字段 → 重编码 → 解码」的路子，走真实编码而不是手改字节。
+        for (name, mutate) in [("mass", 0usize), ("dt", 1), ("gravity", 2)] {
+            let mut bad = w.build_world_archive();
+            match mutate {
+                0 => bad.bodies[0].mass = f64::NAN,
+                1 => bad.dt = f64::INFINITY,
+                _ => bad.gravity = Vector::new(f64::NAN, 0.0, 0.0),
+            }
+            store
+                .save("bad", &bad)
+                .expect("the writer is a faithful dump");
+            let err = match store.load("bad") {
+                Ok(_) => panic!("{name}: NaN/Inf must be rejected while decoding"),
+                Err(e) => e,
+            };
+            assert_eq!(
+                err.kind(),
+                std::io::ErrorKind::InvalidData,
+                "{name}: expected InvalidData, got {err:?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

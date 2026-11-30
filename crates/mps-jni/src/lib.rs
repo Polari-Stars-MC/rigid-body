@@ -2158,7 +2158,7 @@ jni_space!(int cosmosWorldStepN(long world, double dt, int n) {
 });
 
 // 取刚体当前位置（3×f64）。`out_translation` 指向 24 字节 native 缓冲。
-// 返回 1 成功 / -1 句柄无效或 world 为 null。
+// 返回 1 = 写出；0 = 句柄无效或 world 为 null。
 jni_space!(int cosmosBodyTranslationOut(long world, long body, long out_translation) {
     let w = unsafe { (world as *const CosmosWorld).as_ref() };
     let Some(w) = w else { return 0; };
@@ -2169,7 +2169,7 @@ jni_space!(int cosmosBodyTranslationOut(long world, long body, long out_translat
     1
 });
 
-// 取刚体当前线速度（3×f64）。返回 1 成功 / -1 失败。
+// 取刚体当前线速度（3×f64）。返回 1 = 写出；0 = 失败。
 jni_space!(int cosmosBodyLinvelOut(long world, long body, long out_linvel) {
     let w = unsafe { (world as *const CosmosWorld).as_ref() };
     let Some(w) = w else { return 0; };
@@ -2836,7 +2836,7 @@ jni_space!(int cosmosWorldRestoreFrameSlots(long world, long scopes, int scope_i
 // =========================================================================
 
 // 创建共享 arena。`out_address` / `out_size` 传 0（null）可跳过对应输出。
-// 返回 1 = 成功；0 = 已存在 / 容量非法 / world 为 null（原因见
+// 返回 1 = 建成了；0 = 已存在 / 容量非法 / world 为 null（原因见
 // `abiLastErrorCode`）。
 jni_space!(boolean cosmosWorldCreateSharedArena(long world, int max_bodies, int max_commands, long out_address, long out_size) {
     mps_cosmos::ffi::cosmos_world_create_shared_arena(
@@ -3177,7 +3177,7 @@ jni!(int debugRecordingDrop(long world) {
 // 开启（或关闭）v2 事件段：后续 capture 在帧尾追加本步碰撞开始/结束与
 // 接触力事件（每事件 5 个 f64 槽），帧 magic 变为 MPSDR02。必须在 start
 // 之后、capture 之前调用；旧版查看器按 magic 识别 v1 帧，互不误读。
-// 返回 1 成功 / 0 无录制或 world null。
+// 返回 `ERR_OK`(0) 成功；非 0 为错误码（见 `abiLastErrorCode`）。
 jni!(int debugRecordingEnableEvents(long world, int enable) {
     mps_core::rapier::debug_recording::debug_recording_enable_events(
         wm(world),
@@ -3294,7 +3294,7 @@ jni!(int debugRecordingFrame(long world, int frame_index, long out, int out_len)
 });
 
 // 开始录制。max_frames = 环容量（1..=MAX_OUTPUT_CAPACITY），溢出覆盖最旧帧。
-// 返回 1 成功 / 0 参数非法或 world null（错误码见 abiLastErrorCode）。
+// 返回 `ERR_OK`(0) 成功；非 0 为错误码（见 `abiLastErrorCode`）。
 jni!(int debugRecordingStart(long world, int max_frames) {
     mps_core::rapier::debug_recording::debug_recording_start(wm(world), checked_u32_from_jint(max_frames)) as jint
 });

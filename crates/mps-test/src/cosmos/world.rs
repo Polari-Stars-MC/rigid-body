@@ -2140,3 +2140,55 @@ fn auto_recenter_report_carries_diagnostics() {
     );
     assert_eq!(r.pivot_position, Vector::new(5.0e6, 0.0, 0.0));
 }
+
+/// **`Substepped` 必须推进时间戳**。
+///
+/// `RapierForce` 路径下 `dt > 10 s` 会被拆成若干子步并返回
+/// `StepResult::Substepped`——它走了整整 `dt` 秒。早期版本只对 `Stepped` 推进时钟，
+/// 于是「每步 > 10 s」的世界里时钟永远不动 → 存档记旧时刻 → 域缺口算小 → 补算
+/// 不足，且没有任何错误。
+#[test]
+fn substepped_steps_advance_the_timestamp() {
+    let mut w = CosmosWorld::new(CosmosWorldConfig {
+        gravity: Vector::ZERO,
+        dt: 30.0,
+        solver_iterations: 4,
+        ccd_substeps: 0,
+        n_body_softening_sq: 0.0,
+        orbit_integration: OrbitIntegration::RapierForce,
+        verlet_substeps: 1,
+        ..CosmosWorldConfig::default()
+    });
+    w.set_timestamp(0);
+
+    // 30 s > MAX_STEP_DT(10 s) → 必然走 Substepped。
+    let r = w.step(30.0);
+    assert!(
+        matches!(r, StepResult::Substepped { .. }),
+        "30 s must be substepped, got {r:?}"
+    );
+    assert_eq!(
+        w.timestamp(),
+        30_000_000,
+        "a substepped step still advances the clock by dt"
+    );
+
+    // 再来一步，确认是累加而不是覆盖。
+    let r = w.step(30.0);
+    assert!(matches!(r, StepResult::Substepped { .. }));
+    assert_eq!(w.timestamp(), 60_000_000);
+
+    // 小步走 Stepped，同样推进。
+    let r = w.step(1.0);
+    assert!(matches!(r, StepResult::Stepped(_)));
+    assert_eq!(w.timestamp(), 61_000_000);
+
+    // 非法 dt 被跳过，时钟不动。
+    let r = w.step(f64::NAN);
+    assert!(matches!(r, StepResult::Skipped(_)));
+    assert_eq!(
+        w.timestamp(),
+        61_000_000,
+        "a skipped step must not move time"
+    );
+}

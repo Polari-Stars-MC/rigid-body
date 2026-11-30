@@ -1243,7 +1243,15 @@ impl CosmosWorld {
 
         // 宇宙时间戳只**在真的推进时**前进：`Skipped` 分支（非有限/非正 dt）
         // 没有让任何体动，时间也不该走——否则「跳过一步」会凭空消耗时间。
-        if matches!(result, StepResult::Stepped(_)) {
+        //
+        // **但 `Substepped` 必须推进**：它走了整整 `dt` 秒（只是内部分成若干子步），
+        // 时间轴得跟着走。早期版本只认 `Stepped`，于是「每步 > MAX_STEP_DT」的
+        // RapierForce 世界里时钟永远不动 → 存档记旧时刻 → 域缺口算小 → 补算不足，
+        // 而且没有任何错误。
+        if matches!(
+            result,
+            StepResult::Stepped(_) | StepResult::Substepped { .. }
+        ) {
             self.timestamp_micros = self
                 .timestamp_micros
                 .saturating_add(micros_from_seconds(dt));
@@ -1823,10 +1831,17 @@ impl CosmosWorld {
         }
 
         // 3. 冻结（改 Fixed）。必须在快照之后：快照要记的是**冻结前**的体型。
+        //
+        // **`KinematicPositionBased` 也必须冻**：它的位置由调用方的
+        // `next_kinematic_position` 驱动，不冻的话「卸载」期间它照样被推进，而
+        // `domain_load` 又把位置拉回卸载时刻——那就是静默的时间倒流（宿主的脚本
+        // 说「它到这了」，世界说「不，它还在三小时前」，而且没有任何错误）。
         for (h, .., ty) in &bodies_snap {
             if matches!(
                 ty,
-                RigidBodyType::Dynamic | RigidBodyType::KinematicVelocityBased
+                RigidBodyType::Dynamic
+                    | RigidBodyType::KinematicVelocityBased
+                    | RigidBodyType::KinematicPositionBased
             ) && let Some(b) = self.bodies.get_mut(*h)
             {
                 b.set_body_type(RigidBodyType::Fixed, true);
@@ -2111,16 +2126,18 @@ impl CosmosWorld {
         // 用**整数**算缺口：两个时刻都是 i64，减法没有舍入，也不会因为
         // 「大时刻相减」丢精度。
         let gap_micros = world_micros.saturating_sub(archive_micros);
-        let mut steps = 0u32;
+        let mut outcome = crate::domain_store::CatchUpOutcome::none();
         if catch_up.is_some() && gap_micros > 0 {
-            steps = self.domain_catch_up(frame, gap_micros)?;
+            outcome = self.domain_catch_up(frame, gap_micros)?;
         }
         Ok(crate::domain_store::DomainRestoreReport {
             archive_micros,
             world_micros,
             gap_micros,
-            caught_up: steps > 0,
-            catch_up_steps: steps,
+            caught_up: outcome.moved(),
+            catch_up_steps: outcome.steps,
+            truncated: outcome.truncated,
+            sub_dt: outcome.sub_dt,
         })
     }
 
@@ -2137,10 +2154,10 @@ impl CosmosWorld {
         &mut self,
         frame: FrameId,
         gap_micros: i64,
-    ) -> Result<u32, crate::domain_store::StoreError> {
+    ) -> Result<crate::domain_store::CatchUpOutcome, crate::domain_store::StoreError> {
         use crate::domain_store::StoreError;
         if gap_micros <= 0 {
-            return Ok(0);
+            return Ok(crate::domain_store::CatchUpOutcome::none());
         }
         // 缺口只在**这一步**换算成秒：i64 → f64 是精确的（≤ 2^53 µs 全部可表示），
         // 而且除法只做一次，不会累积。
@@ -2158,7 +2175,7 @@ impl CosmosWorld {
             }
         }
         if movers.is_empty() {
-            return Ok(0);
+            return Ok(crate::domain_store::CatchUpOutcome::none());
         }
 
         // 其余全部冻住：不然「补一个域」会顺手把别的域推一遍。
@@ -2178,9 +2195,14 @@ impl CosmosWorld {
                 continue;
             };
             let ty = b.body_type();
+            // 同 `domain_unload`：KPB 也要冻。补算只该推进域内的体——让域外的
+            // KPB 在补算期间被 `next_kinematic_position` 推着走，等于把「别的域
+            // 的时间」也推了一遍。
             if matches!(
                 ty,
-                RigidBodyType::Dynamic | RigidBodyType::KinematicVelocityBased
+                RigidBodyType::Dynamic
+                    | RigidBodyType::KinematicVelocityBased
+                    | RigidBodyType::KinematicPositionBased
             ) {
                 frozen.push((h, ty, b.linvel(), b.angvel()));
             }
@@ -2199,6 +2221,10 @@ impl CosmosWorld {
             gap
         };
         let wanted = (gap / base_dt).ceil();
+        // 截断**必须上报**：caught_up == true 只说「跑了步」，不说「追平了」。
+        // 落后 33 天在 1 s 步长下要 280 万步，被截到 4096 步后 sub_dt 是几百秒，
+        // 那是一次大步长的粗算。宿主据此决定继续补还是接受近似。
+        let truncated = wanted.is_finite() && wanted > MAX_CATCH_UP_STEPS as f64;
         let steps = if wanted.is_finite() && wanted >= 1.0 {
             (wanted as u64).min(MAX_CATCH_UP_STEPS as u64) as u32
         } else {
@@ -2224,7 +2250,11 @@ impl CosmosWorld {
             }
         }
         let _ = StoreError::Frame; // 保持 `StoreError` 在作用域内的显式引用
-        Ok(steps)
+        Ok(crate::domain_store::CatchUpOutcome {
+            steps,
+            truncated,
+            sub_dt,
+        })
     }
 
     /// 把整个世界抓成一份**自包含**快照（配置 + 帧图 + 体定义 + 引力源）。

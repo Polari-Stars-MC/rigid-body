@@ -630,7 +630,12 @@ pub extern "C" fn debug_recording_frame(
             return 0;
         };
         let need = frame_f64_len(frame.bodies.len()) - 1
-            + event_section_len(frame.events.len())
+            // **必须用 `event_section_slots()` 而不是 `event_section_len()`**：
+            // 后者对 0 个事件返回 0，而 v3+ 帧**总是**写一个事件计数槽（`0` 也写，
+            // 否则解码器分不清「空事件段」和「scope 计数」）。用 `_len` 会让 `need`
+            // 少 1 槽 → v3+ 且零事件的帧（最常见）在下一次写入时越界 1 槽，panic
+            // 被 `ffi_guard(0, …)` 吞成「返回 0」，而前半帧数据已经写进宿主缓冲。
+            + frame.event_section_slots()
             + scope_section_len(frame.scopes.len())
             + attach_section_len(frame.attaches.len())
             + domain_section_len(frame.domains.len()); // without the magic slot

@@ -292,6 +292,9 @@ pub enum WorldStoreError {
 }
 
 /// 反查天体数据的稳定 id（按 CelestialBody 的静态引用比对，找不到返回 0 = 太阳）。
+/// celestial_id_of 的「不认识」哨兵（`0`..=9 都是合法 id）。
+pub const CELESTIAL_ID_UNKNOWN: u8 = u8::MAX;
+
 pub(crate) fn celestial_id_of(body: &'static mps_formula::celestial_data::CelestialBody) -> u8 {
     use mps_formula::celestial_data::{CelestialBodyId, get_celestial_body};
     // get_celestial_body 返回的都是 &'static，所以按地址比较即可。
@@ -312,7 +315,10 @@ pub(crate) fn celestial_id_of(body: &'static mps_formula::celestial_data::Celest
             return i as u8;
         }
     }
-    0
+    // **不退回 0**：0 是太阳的合法 id。落空时返回一个显式的「不认识」哨兵，让
+    // 调用方决定是拒绝还是跳过——静默记成太阳会让 GM / 半径 / J2 全部换成一个
+    // 完全不同的天体，而轨迹只是慢慢偏，不会报错。
+    CELESTIAL_ID_UNKNOWN
 }
 
 /// 世界快照的读存器。
@@ -677,14 +683,20 @@ pub fn decode_world(bytes: &[u8]) -> Result<WorldArchive> {
         };
     }
     macro_rules! takef {
-        ($what:literal) => {
-            get_f64(body, &mut pos).ok_or_else(|| corrupt($what))?
-        };
+        ($what:literal) => {{
+            let v = get_f64(body, &mut pos).ok_or_else(|| corrupt($what))?;
+            // **每个 f64 都必须有限**：NaN 质量会让 `MassProperties` 变成
+            // NaN，NaN 位置直接进物理。带帧体的 NaN 会被 `FrameScope` 拦
+            // 下，但**不带帧**的体走 `set_translation`，一路无阻。
+            if !v.is_finite() {
+                return Err(corrupt($what));
+            }
+            v
+        }};
     }
     macro_rules! takev3 {
         ($what:literal) => {{ Vector::new(takef!($what), takef!($what), takef!($what)) }};
     }
-
     let timestamp = unzigzag_i64(take!("timestamp"));
     let dt = takef!("dt");
     let gravity = takev3!("gravity");
@@ -1028,7 +1040,7 @@ pub fn decode_world(bytes: &[u8]) -> Result<WorldArchive> {
         relativistic_correction: relativistic,
     })
 }
-/// RelativisticCorrection 的**稳定序号**（同积分器的理由：不用 s u8，
+/// RelativisticCorrection 的**稳定序号**（同积分器的理由：不用 `as u8，
 /// 因为 enum 判别值是声明顺序，中间插一个变体就会让旧档读成错的修正阶数）。
 pub fn relativistic_code(r: crate::world::RelativisticCorrection) -> u8 {
     use crate::world::RelativisticCorrection as R;

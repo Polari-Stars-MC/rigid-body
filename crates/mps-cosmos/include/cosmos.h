@@ -472,6 +472,12 @@
 #define WORLD_ARCHIVE_MIN_VERSION 1
 
 /**
+ * 反查天体数据的稳定 id（按 CelestialBody 的静态引用比对，找不到返回 0 = 太阳）。
+ * celestial_id_of 的「不认识」哨兵（`0`..=9 都是合法 id）。
+ */
+#define CELESTIAL_ID_UNKNOWN UINT8_MAX
+
+/**
  * Copper's temperature coefficient of resistance, per kelvin.
  */
 #define RareEarthMotor_COPPER_TEMP_COEFF 3.93e-3

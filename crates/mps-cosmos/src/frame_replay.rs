@@ -294,8 +294,19 @@ fn decode_attach(slots: &[f64]) -> Result<RecordedAttach, ReplayError> {
     }
     Ok(RecordedAttach {
         packed_handle: packed,
-        // `frame_id+1`（0 保留给「无」），与 scope 段同一编码。
-        frame: FrameId::from_index(frame_id.saturating_sub(1)),
+        // `frame_id+1` 编码，解回来减 1。
+        //
+        // **`0` 是硬错误，不是「根帧」**：本表每一项都是一个**带帧体**的绑定，
+        // 编码里的 `0` 表示「不带帧」——那种体不该出现在这里。早期版本用
+        // `saturating_sub(1)`，于是损坏的 blob 会让刚体静默挂到帧 0（根帧）：
+        // 一个本该在 1e26 m 处的体被当成根帧坐标解释，帧内精度全丢，而动力学
+        // 照跑、不报错。`decode_scope` 对同款编码早就是硬错误，这里对齐它。
+        frame: {
+            if frame_id == 0 {
+                return Err(ReplayError::CorruptSlot { section: "attach" });
+            }
+            FrameId::from_index(frame_id - 1)
+        },
         position: Position::new(nums[0], nums[1], nums[2]),
         velocity: Vector::new(nums[3], nums[4], nums[5]),
     })

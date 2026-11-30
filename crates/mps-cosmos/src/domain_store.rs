@@ -206,7 +206,7 @@ pub struct DomainArchive {
 /// 多久、这次读档补了多少，都是宿主需要知道的量。
 ///
 /// [ADR-0057]: ../../../docs/adr/0057-universe-timestamp.md
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DomainRestoreReport {
     /// 归档里的时刻（`i64` 微秒）。
     pub archive_micros: i64,
@@ -221,6 +221,15 @@ pub struct DomainRestoreReport {
     pub caught_up: bool,
     /// 补算用了多少步（`0` = 没补）。
     pub catch_up_steps: u32,
+    /// **步数是否被 MAX_CATCH_UP_STEPS 截断**（没真正追平）。
+    ///
+    /// caught_up == true 只说「跑了步」，不说「追平了」。一个落后 33 天的域
+    /// 在 1 秒步长下需要 280 万步，被截到 4096 步后 sub_dt 会变成几百秒——
+    /// 那是一次**大步长的粗算**，不是「追上了」。宿主据此决定是继续补算
+    /// （再调一次）还是接受这个近似。早期版本没有这个字段，两种情形无法区分。
+    pub truncated: bool,
+    /// 实际用的子步长（秒）。`0` = 没补。
+    pub sub_dt: f64,
 }
 
 impl DomainRestoreReport {
@@ -817,7 +826,7 @@ pub fn decode_archive(bytes: &[u8]) -> Result<DomainArchive> {
             let e =
                 u32::try_from(take!("sector_edge_exp")).map_err(|_| corrupt("sector_edge_exp"))?;
             // 与世界快照同一条规矩：语义上界在**解码期**就查。留给 set_sector
-            // 的话，它只返回 alse，调用方丢掉返回值就变成「静默丢身份」。
+            // 的话，它只返回 false，调用方丢掉返回值就变成「静默丢身份」。
             if e > crate::sector::MAX_EDGE_EXP {
                 return Err(corrupt("sector_edge_exp out of range"));
             }
@@ -893,4 +902,34 @@ pub fn decode_archive(bytes: &[u8]) -> Result<DomainArchive> {
         frames,
         bodies,
     })
+}
+/// 一次**域补算**的结果。
+///
+/// 与 [DomainRestoreReport] 的分工：那个是「读档 + 可选补算」的整份报告，
+/// 这个是补算本身的结果。分开是因为 domain_catch_up 也能被单独调用（不读档，
+/// 只是把一个落后域追上来）。
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CatchUpOutcome {
+    /// 实际推进了多少步（`0` = 没补）。
+    pub steps: u32,
+    /// 步数是否被 [crate::world::MAX_CATCH_UP_STEPS] 截断（**没追平**）。
+    pub truncated: bool,
+    /// 实际子步长（秒）。`0` = 没补。
+    pub sub_dt: f64,
+}
+
+impl CatchUpOutcome {
+    /// 没做任何补算。
+    pub fn none() -> Self {
+        Self {
+            steps: 0,
+            truncated: false,
+            sub_dt: 0.0,
+        }
+    }
+
+    /// 是否真的推进过。
+    pub fn moved(&self) -> bool {
+        self.steps > 0
+    }
 }

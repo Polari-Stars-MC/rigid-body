@@ -887,8 +887,8 @@ mod tests {
         if w.domain_is_loaded(domain) == Some(false) {
             w.domain_load(domain).unwrap();
         }
-        let steps = w.domain_catch_up(domain, 60_000_000).expect("catch up");
-        assert!(steps > 0, "precondition: catch-up actually stepped");
+        let outcome = w.domain_catch_up(domain, 60_000_000).expect("catch up");
+        assert!(outcome.moved(), "precondition: catch-up actually stepped");
 
         let after = w.bodies().get(outside).unwrap();
         assert_eq!(
@@ -1057,5 +1057,109 @@ mod tests {
             );
         }
         let _ = std::fs::remove_dir_all(&root);
+    }
+    /// **补算被截断时必须上报**（`truncated` / `sub_dt`）。
+    ///
+    /// `caught_up == true` 只说「跑了步」，不说「追平了」。落后 33 天在 1 s 步长下要
+    /// 280 万步，被截到 `MAX_CATCH_UP_STEPS`(4096) 后 `sub_dt` 会变成几百秒——那是一次
+    /// 大步长的**粗算**，不是「追上了」。宿主据此决定继续补还是接受近似。
+    #[test]
+    fn catch_up_reports_truncation_and_sub_dt() {
+        use mps_cosmos::bodies::satellite_builder;
+        use mps_cosmos::domain::{DomainIndex, DomainLattice};
+        use mps_cosmos::gravity::CelestialSource;
+        use mps_cosmos::offset::{Offset, Position};
+        use mps_formula::celestial_data::{CelestialBodyId, get_celestial_body};
+
+        let mut w = CosmosWorld::new(CosmosWorldConfig {
+            gravity: Vector::ZERO,
+            dt: 1.0,
+            solver_iterations: 4,
+            ccd_substeps: 0,
+            n_body_softening_sq: 0.0,
+            orbit_integration: OrbitIntegration::Verlet,
+            verlet_substeps: 1,
+            ..CosmosWorldConfig::default()
+        });
+        let uni = w
+            .frames_mut()
+            .graph_mut()
+            .add_root_leveled(FrameLevel::Universe);
+        let dom = w
+            .frames_mut()
+            .graph_mut()
+            .add_domain(
+                uni,
+                DomainLattice::default_domain(),
+                DomainIndex::new(1, 1, 1),
+            )
+            .unwrap();
+        let star = w
+            .frames_mut()
+            .graph_mut()
+            .add_child_leveled(
+                dom,
+                Offset::new(1.0e19, 0.0, 0.0),
+                None,
+                Vector::ZERO,
+                FrameLevel::Star,
+            )
+            .unwrap();
+        let mut earth = CelestialSource::new(get_celestial_body(CelestialBodyId::Earth), 0);
+        earth.frame = Some(star);
+        w.add_celestial(earth);
+        let h = w.insert_body(satellite_builder(
+            1000.0,
+            Vector::ZERO,
+            Vector::new(
+                0.0,
+                get_celestial_body(CelestialBodyId::Earth).gm.sqrt() / 7.0e6f64.sqrt(),
+                0.0,
+            ),
+            1.0,
+        ));
+        w.assign_frame_local(h, star, Position::new(7.0e6, 0.0, 0.0))
+            .unwrap();
+
+        // 短缺口：按 dt 走完，不截断。
+        let short = w.domain_catch_up(dom, 10_000_000).expect("short catch-up");
+        assert_eq!(short.steps, 10, "10 s at dt=1 s is 10 steps");
+        assert!(!short.truncated, "10 steps is far below the cap");
+        assert!(
+            (short.sub_dt - 1.0).abs() < 1e-12,
+            "sub_dt equals the world dt"
+        );
+        assert!(short.moved());
+
+        // 长缺口（33 天）：步数被截到 MAX_CATCH_UP_STEPS，必须报 truncated。
+        let gap_micros = 33 * 24 * 3600 * 1_000_000i64;
+        let long = w.domain_catch_up(dom, gap_micros).expect("long catch-up");
+        assert_eq!(
+            long.steps,
+            mps_cosmos::world::MAX_CATCH_UP_STEPS,
+            "the step count is capped"
+        );
+        assert!(
+            long.truncated,
+            "a gap of 33 days at 1 s steps needs ~2.8M steps; hitting the cap MUST be reported"
+        );
+        assert!(
+            long.sub_dt > 1.0,
+            "when truncated the sub_dt grows beyond dt; got {}",
+            long.sub_dt
+        );
+        // 33e6 s / 4096 ≈ 8058 s，量级对得上。
+        assert!(
+            (long.sub_dt - 33.0 * 86400.0 / 4096.0).abs() < 1.0,
+            "sub_dt must be gap/steps; got {}",
+            long.sub_dt
+        );
+
+        // 零/负缺口：什么都不做，也不报截断。
+        let none = w.domain_catch_up(dom, 0).expect("zero gap");
+        assert_eq!(none.steps, 0);
+        assert!(!none.truncated);
+        assert_eq!(none.sub_dt, 0.0);
+        assert!(!none.moved());
     }
 }
