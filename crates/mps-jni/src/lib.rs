@@ -2805,6 +2805,21 @@ jni_space!(int cosmosWorldExportFrameDomains(long world, long out_domains, int o
 // 语义是「设成录制值」：已存在帧被覆盖（含姿态/角速度），缺失的按拓扑补建。
 // 从裸域段恢复帧的宇宙域归属（v5 快捷路径的补丁，ADR-0056 §7）。
 // 不调它不会报错——回放出来的世界只是丢掉域归属，动力学仍逐位一致。
+// **完整路径**：把一整段录制 blob 解码并应用（含域段与跨帧重挂）。
+// 这是唯一一次拿到全部信息的入口——裸槽路径要拼三次调用才能等价。
+jni_space!(int cosmosWorldRestoreRecording(long world, long blob, int items) {
+    mps_cosmos::ffi::cosmos_world_restore_recording(
+        world as isize as *mut CosmosWorld,
+        pm::<f64>(blob), items as u32,
+    ) as jint
+});
+
+// 一段录制 blob 里的帧数（0 = 太短/损坏）。配合 cosmosWorldRestoreRecording。
+jni_space!(int cosmosRecordingFrameCount(long blob, int items) {
+    mps_cosmos::ffi::cosmos_recording_frame_count(
+        pm::<f64>(blob), items as u32,
+    ) as jint
+});
 jni_space!(int cosmosWorldRestoreFrameDomains(long world, long domains, int items) {
     mps_cosmos::ffi::cosmos_world_restore_frame_domains(
         world as isize as *mut CosmosWorld,

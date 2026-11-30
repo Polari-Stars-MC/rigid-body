@@ -2300,18 +2300,35 @@ impl CosmosWorld {
             // `Fixed`。直接读活体的 `body_type` 会把「冻结」当成定义存进快照，冷启动
             // 之后那些体就永久静止——而且没有任何错误。缓存里存的是卸载**前**的
             // 体型与权威状态，那才是真定义（见 `DomainCache` 的文档）。
-            let cached = self
-                .domains
-                .frames()
-                .filter(|f| self.domains.is_unloaded(*f))
-                .filter_map(|f| self.domains.slot(f))
-                .filter_map(|s| s.cache.as_ref())
-                .find_map(|c| {
-                    c.bodies
-                        .iter()
-                        .find(|(h, ..)| *h == handle)
-                        .map(|(_, pos, vel, _angvel, ty)| (*pos, *vel, *ty))
-                });
+            // 同一个体可能同时出现在**祖先域**与**子域**的缓存里（嵌套域是可达的：
+            // `set_domain` 不检查层级，用 `add_child_spinning` 建子帧再设域就行）。
+            // `find_map` 取第一个匹配 = 由**注册顺序**决定胜者，而祖先域那份
+            // `body_type` 可能是「子域冻结之后」读到的 `Fixed` → 该体永久静止。
+            //
+            // 所以取**最具体**的域（含该体的帧路径最深的那份 cache）；同深度时
+            // 保持注册顺序，行为确定。
+            let cached = {
+                let graph = self.frames.graph();
+                let mut best: Option<(u32, (Position, Vector, RigidBodyType))> = None;
+                for f in self.domains.frames() {
+                    if !self.domains.is_unloaded(f) {
+                        continue;
+                    }
+                    let Some(cache) = self.domains.slot(f).and_then(|s| s.cache.as_ref()) else {
+                        continue;
+                    };
+                    let Some((_, pos, vel, _angvel, ty)) =
+                        cache.bodies.iter().find(|(h, ..)| *h == handle)
+                    else {
+                        continue;
+                    };
+                    let depth = graph.depth(f).unwrap_or(0);
+                    if best.is_none_or(|(d, _)| depth > d) {
+                        best = Some((depth, (*pos, *vel, *ty)));
+                    }
+                }
+                best.map(|(_, v)| v)
+            };
             let (frame, position, velocity) = match self.frames.state(handle) {
                 Some(st) => (Some(st.frame), st.position, st.velocity),
                 None => (None, Position::from_vector(b.translation()), b.linvel()),
@@ -2418,6 +2435,25 @@ impl CosmosWorld {
     /// 暂不恢复的部分写在 `WorldArchive` 的文档里；体上是按 `mass + principal_inertia`
     /// 重建的，所以质量属性逐位一致，不需要半径。
     pub fn restore_world(
+        &mut self,
+        archive: &crate::world_store::WorldArchive,
+    ) -> Result<(), crate::world_store::WorldStoreError> {
+        // **原子性**：先在克隆体上做完全部重建，成功了才换回 `self`。
+        //
+        // 原地重建的问题：中途任何一处 `?` 都会把世界留在半成品状态，而 FFI 只回
+        // 一个错误码。调用方按契约以为「拒绝 = 没动」，实际拿到的是一个看起来
+        // 合法、内容半旧的另一种世界——那比直接失败难查得多。
+        //
+        // 代价是一次深拷贝（`CosmosWorld` 本来就为快照/回滚实现了 `Clone`）。
+        let mut staged = self.clone();
+        staged.restore_world_in_place(archive)?;
+        *self = staged;
+        Ok(())
+    }
+
+    /// 读档的**实际实现**（原地）。只应由 [`Self::restore_world`] 调用——它负责
+    /// 事务语义。
+    fn restore_world_in_place(
         &mut self,
         archive: &crate::world_store::WorldArchive,
     ) -> Result<(), crate::world_store::WorldStoreError> {
@@ -2559,9 +2595,9 @@ impl CosmosWorld {
                 // 姿态必须一起重建：builder 默认是单位四元数，「正立」不等于存档时的
                 // 姿态。各向异性惯量 + 自转的体从错误姿态起算会静默偏。
                 //
-                // **用 pose 而不是 otation**：RigidBodyBuilder::rotation 收的是
-                // 轴角向量（AngVector），不是四元数——把四元数喂进去不会报错，
-                // 只会得到一个完全不同的朝向。pose 才接受 Pose（含四元数）。
+                // **用 `pose` 而不是 `rotation`**：`RigidBodyBuilder::rotation` 收的是
+                // 轴角向量（`AngVector`），不是四元数——把四元数喂进去不会报错，
+                // 只会得到一个完全不同的朝向。`pose` 才接受 `Pose`（含四元数）。
                 .pose(rapier3d::prelude::Pose::from_parts(
                     Vector::ZERO,
                     ab.rotation,
@@ -2691,6 +2727,18 @@ impl CosmosWorld {
             if new_id != af.id {
                 return Err(StoreError::Frame(FrameError::UnknownFrame));
             }
+        }
+
+        // 1.5) **格点身份必须与注册表一致**。
+        //
+        // 归档里的 index/edge_exp 进了校验和（文件没坏），但以前**从不与
+        // 注册表比对**——于是「来自另一个格点单元、恰巧用同一个帧号」的档案会被
+        // 照样装进去：域归属静默不一致，而动力学完全正常。存档的语义是「恢复
+        // 那个域」，不是「恢复那个帧号」。
+        if let Some(slot) = self.domains.slot(archive.frame)
+            && (slot.index != archive.index || slot.edge_exp != archive.edge_exp)
+        {
+            return Err(StoreError::Frame(FrameError::DomainIndexOutOfRange));
         }
 
         // 2) 状态与语义（**含已存在的帧**：恢复是「设置成录制值」，不是「缺了才建」）。

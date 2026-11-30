@@ -90,6 +90,7 @@ pub mod rapier {
     pub mod electromagnetism;
     pub mod emag;
     pub mod ephemeris;
+    pub mod ephemeris_bodies;
     pub mod error;
     pub mod events;
     pub mod ffi;
@@ -101,6 +102,7 @@ pub mod rapier {
     pub mod forces;
     pub mod fracture;
     pub mod fracture_mesh;
+    pub mod galaxy_data;
     // 真实物理验证系列：摩擦/恢复系数能量学（库仑锥 + 反弹速度比 + 静摩擦保持）
     pub mod friction_restitution_energy;
     pub mod galactic_dynamics;

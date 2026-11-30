@@ -1489,6 +1489,38 @@ uint32_t cosmos_world_restore_frame_slots(struct CosmosWorld *world,
                                           uint32_t attach_items);
 
 /**
+ * **完整路径**：把一整段录制 blob 解码并应用到这个世界（含域段与跨帧重挂）。
+ *
+ * 为什么需要这条：cosmos_world_restore_frame_slots 只吃 scope/attach 两段（那是
+ * 已发布的 ABI 形状），域段要走 cosmos_world_restore_frame_domains 补一次。
+ * 而**唯一能一次拿全部信息的路径**是 `frame_replay::decode_recording——它解析
+ * 帧头、magic、每帧的事件/scope/attach/domain 四段。它以前**没有任何 C ABI 出口**，
+ * 于是外部宿主只能走捷径，"录下来直接喂回去"这条最自然的用法反而要自己拼三次调用。
+ *
+ * `blob` 是录制导出的 f64 槽（debug_recording_export 的输出）。`blob_items 是
+ * **槽数**，不是字节数。
+ *
+ * 返回 `0` = 成功；COSMOS_FRAME_NON_FINITE = blob 损坏；
+ * COSMOS_FRAME_UNKNOWN_FRAME = 拓扑接不上（父帧不存在等）。
+ *
+ * 语义是「按录制顺序逐帧应用」：同一帧号在后面的录制里出现时，后面的胜出——
+ * 与 `restore_frame` 的「设成录制值」一致。
+ *
+ * [ADR-0053]: ../../../docs/adr/0053-frame-replay-bit-exact.md
+ */
+uint32_t cosmos_world_restore_recording(struct CosmosWorld *world,
+                                        const double *blob,
+                                        uint32_t blob_items);
+
+/**
+ * 一段录制 blob 里有多少帧（用于分配与校验；`0` = blob 太短/损坏）。
+ *
+ * 配合 [cosmos_world_restore_recording] 使用：宿主先问帧数，再决定是否值得
+ * 走完整路径（帧数很多时它比裸槽路径慢，因为它逐帧解析四段）。
+ */
+uint32_t cosmos_recording_frame_count(const double *blob, uint32_t blob_items);
+
+/**
  * 从**裸域段**恢复帧的宇宙域归属（v5，[ADR-0056] §7）。
  *
  * 为什么不给 `cosmos_world_restore_frame_slots` 加参数：那个入口是**已发布**的
