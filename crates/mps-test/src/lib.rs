@@ -36,6 +36,7 @@ pub mod cosmos {
     pub mod frame_replay;
     pub mod frame_scope;
     pub mod frames;
+    pub mod galaxy;
     pub mod gravity;
     pub mod hohmann_transfer_validation;
     pub mod integrator;

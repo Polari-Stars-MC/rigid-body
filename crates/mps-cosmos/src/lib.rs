@@ -91,6 +91,7 @@ pub mod flight;
 pub mod frame_replay;
 pub mod frame_scope;
 pub mod frames;
+pub mod galaxy;
 pub mod gravity;
 pub mod integrator;
 pub mod offset;

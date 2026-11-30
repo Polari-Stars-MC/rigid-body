@@ -136,6 +136,12 @@ impl StarSystem {
         Some((f(x)?, f(y)?, f(z)?))
     }
 
+    /// 星域边长指数（整个星表共用 [SECTOR_EDGE_EXP]；做成方法是为了让调用方
+    /// 不必再 import 那个常量，也避免「某颗恒星用另一个边长」这种不可能的状态）。
+    pub fn sector_edge_exp(&self) -> u32 {
+        SECTOR_EDGE_EXP
+    }
+
     /// 自转角速度（rad/s）。
     pub fn rotation_rate(&self) -> f64 {
         if self.rotation_period_days <= 0.0 || !self.rotation_period_days.is_finite() {
