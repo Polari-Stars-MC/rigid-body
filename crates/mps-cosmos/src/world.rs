@@ -198,6 +198,49 @@ impl Default for PerturbationConfig {
     }
 }
 
+/// 补算（catch-up）的步数上限（[ADR-0057]）。
+///
+/// 超长缺口会退化成大步长、精度下降：这条路径服务的是「离线补齐几小时/几天」，
+/// 真正跨月跨年的传播应当走解析模型，而不是逐 dt 硬跑。
+///
+/// [ADR-0057]: ../../../docs/adr/0057-universe-timestamp.md
+pub const MAX_CATCH_UP_STEPS: u32 = 4096;
+
+/// 时间戳的分辨率：每秒多少**微秒**（[ADR-0057]）。
+///
+/// 时间戳用 `i64` 而不是 `f64`：`f64` 在 `t ≈ 1e12 s`（约 3 万年）处的 ulp 已经有
+/// `1.2e-4 s`，再往后连毫秒都表示不准——而时间戳是**档案的一部分**，它一旦丢精度，
+/// 「这个域落后了多少」就永远算不清。整数刻度没有这个问题。
+///
+/// 单位取微秒是两个约束的交点：`i64` 微秒覆盖约 ±292 000 年（宇宙尺度够用），
+/// 而纳秒只有 ±292 年（一次银河系模拟的时长就能溢出）。
+///
+/// [ADR-0057]: ../../../docs/adr/0057-universe-timestamp.md
+pub const TIME_MICROS_PER_SEC: i64 = 1_000_000;
+
+/// 秒（`f64`）→ 时间戳刻度（`i64` 微秒），四舍五入并饱和。
+///
+/// `dt` 本来就是浮点，所以**这一步**必然有一次舍入；但时间戳本身是整数累加，
+/// 误差不会随时间放大（每步 ≤ 0.5 µs 且相互独立，不像浮点累加那样单向漂移）。
+pub fn micros_from_seconds(seconds: f64) -> i64 {
+    if !seconds.is_finite() {
+        return 0;
+    }
+    let scaled = seconds * TIME_MICROS_PER_SEC as f64;
+    if scaled >= i64::MAX as f64 {
+        i64::MAX
+    } else if scaled <= i64::MIN as f64 {
+        i64::MIN
+    } else {
+        scaled.round() as i64
+    }
+}
+
+/// 时间戳刻度（`i64` 微秒）→ 秒（`f64`）。只用于物理量计算，**不要**再存回去。
+pub fn seconds_from_micros(micros: i64) -> f64 {
+    micros as f64 / TIME_MICROS_PER_SEC as f64
+}
+
 /// 太空世界的配置。
 #[derive(Clone, Debug)]
 pub struct CosmosWorldConfig {
@@ -464,6 +507,12 @@ pub struct CosmosWorld {
     /// 参考系图 + 每体的权威帧内状态。**空时零开销**——`is_active() == false`
     /// 时下面所有热路径走与改动前逐位相同的分支。
     frames: FrameScope,
+    /// 宇宙时间戳（秒，自某个历元起的**仿真时间**；[ADR-0057]）。step(dt) 推进，
+    /// 存档随域一起落盘，重载时据此判断「需要补多少」。
+    ///
+    /// 用 64 而不是整数计数：dt 本来就是 f64，累积 64 与「步数 × dt」在
+    /// 长弧上会分叉，而档案里要的是**与世界同一个时间轴**。
+    timestamp_micros: i64,
     /// 宇宙域的加载/卸载与状态缓存（[ADR-0056]）。域很少改变，所以它是**帧级**
     /// 静态数据，不进每体每步的热路径；只有 arena flush 会查一次「这体所在域是否
     /// 已卸载」。
@@ -580,6 +629,7 @@ impl CosmosWorld {
             arena_cmd_torques: Vec::new(),
             radio: None,
             frames: FrameScope::new(),
+            timestamp_micros: 0,
             domains: crate::domain_registry::DomainRegistry::new(),
         }
     }
@@ -659,6 +709,7 @@ impl CosmosWorld {
             // 帧作用域绑在刚体句柄上，而 clone_shallow 明确丢弃全部刚体状态——
             // 留一份指向不存在体的帧内坐标只会让下一帧读到幽灵状态。
             frames: FrameScope::new(),
+            timestamp_micros: 0,
             domains: crate::domain_registry::DomainRegistry::new(),
         }
     }
@@ -1190,6 +1241,14 @@ impl CosmosWorld {
             }
         };
 
+        // 宇宙时间戳只**在真的推进时**前进：`Skipped` 分支（非有限/非正 dt）
+        // 没有让任何体动，时间也不该走——否则「跳过一步」会凭空消耗时间。
+        if matches!(result, StepResult::Stepped(_)) {
+            self.timestamp_micros = self
+                .timestamp_micros
+                .saturating_add(micros_from_seconds(dt));
+        }
+
         // --- Arena: flush body slots (Rust→Java zero-copy readback) ---
         if let Some(ref arena) = self.shared_arena {
             // 每个体附带**所属区块**（星域 ADR-0055 + 宇宙域 ADR-0056）：宿主按
@@ -1678,6 +1737,39 @@ impl CosmosWorld {
         &self.domains
     }
 
+    /// 宇宙**时间戳**：仿真时间，单位**微秒**，由 [`Self::step`] 推进（[ADR-0057]）。
+    ///
+    /// 为什么是 `i64` 而不是 `f64`：`f64` 在 `t ≈ 1e12 s`（约 3 万年）处的 ulp 已经
+    /// 有 `1.2e-4 s`，再往后连毫秒都不准。时间戳是**档案的一部分**，它丢掉精度，
+    /// 「这个域落后了多少」就永远算不清。整数刻度不随绝对时刻损失分辨率。
+    ///
+    /// 它是整个世界**共同的时间轴**：所有已加载的域都在这个时刻上。域被归档时
+    /// 记下当时的刻度，重载时据此算出缺口，见 [`Self::domain_restore_and_catch_up_from`]。
+    ///
+    /// [ADR-0057]: ../../../docs/adr/0057-universe-timestamp.md
+    pub fn timestamp(&self) -> i64 {
+        self.timestamp_micros
+    }
+
+    /// 时间戳换算成秒（`f64`），**只**给物理计算用。
+    ///
+    /// 不要把结果存回时间戳：`f64` 秒在大时刻上会丢位数，而整数刻度不会。
+    pub fn time_seconds(&self) -> f64 {
+        seconds_from_micros(self.timestamp_micros)
+    }
+
+    /// 把时间轴设到某个刻度（离线续跑 / 读档后对齐历元）。
+    ///
+    /// 只改**时间标签**，不动任何体或帧的状态——「把时钟拨到 T」与「让世界演化到
+    /// T」是两件事，后者见 [`Self::domain_restore_and_catch_up_from`]。
+    ///
+    /// 任何 `i64` 都是合法时刻（含负值：历元之前），所以没有拒绝分支。
+    ///
+    /// [ADR-0057]: ../../../docs/adr/0057-universe-timestamp.md
+    pub fn set_timestamp(&mut self, micros: i64) {
+        self.timestamp_micros = micros;
+    }
+
     /// 域子树里的所有帧（含域帧自己）。
     fn subtree_frames(&self, root: FrameId) -> Result<Vec<FrameId>, FrameError> {
         let graph = self.frames.graph();
@@ -1780,6 +1872,398 @@ impl CosmosWorld {
                 b.set_body_type(*ty, true);
             }
         }
+        Ok(())
+    }
+
+    /// **卸载并归档**一个宇宙域：先按 [`Self::domain_unload`] 冻结+缓存，再把缓存
+    /// 写进 `store` 指定的目录（[ADR-0056] §7）。
+    ///
+    /// 已卸载的域也能归档（`domain_unload` 幂等），所以「卸载 → 归档」可以重复调，
+    /// 不会因为「已经卸载了」而丢档。
+    ///
+    /// [ADR-0056]: ../../../docs/adr/0056-universe-domain-lattice.md
+    pub fn domain_archive(
+        &mut self,
+        frame: FrameId,
+        store: &crate::domain_store::DomainStore,
+    ) -> Result<crate::domain_store::ArchiveStats, crate::domain_store::StoreError> {
+        let archive = self.prepare_archive(frame)?;
+        Ok(store.save(&archive)?)
+    }
+
+    /// **卸载并归档到指定的绝对文件路径**（[ADR-0056] §7）。
+    ///
+    /// 与 [`Self::domain_archive`] 相同，只是文件名由调用方定而不是由索引推出。
+    /// 路径必须是**绝对**的：相对路径会随宿主的工作目录漂移，见
+    /// [`crate::domain_store::DomainStore::ensure_absolute`]。
+    ///
+    /// [ADR-0056]: ../../../docs/adr/0056-universe-domain-lattice.md
+    pub fn domain_archive_to(
+        &mut self,
+        frame: FrameId,
+        path: &std::path::Path,
+    ) -> Result<crate::domain_store::ArchiveStats, crate::domain_store::StoreError> {
+        use crate::domain_store::StoreError;
+        // 先校验路径再卸载：路径非法时不该把域弄成卸载态（那是「写失败但状态已变」
+        // 的半途状态，比整体失败难恢复）。
+        crate::domain_store::DomainStore::ensure_absolute(path).map_err(StoreError::Io)?;
+        let archive = self.prepare_archive(frame)?;
+        let store = crate::domain_store::DomainStore::new(path.parent().unwrap_or(path));
+        Ok(store.save_archive_to(path, &archive)?)
+    }
+
+    /// 取一份归档并**就地卸载**该域（`domain_archive` / `domain_archive_to` 共用）。
+    ///
+    /// 顺序是「先取档、后卸载」：卸载会把域内动态体冻成 `Fixed`，而归档要记的是
+    /// **冻结前**的体型——否则恢复出来的物体全是 `Fixed`，永远不动。
+    fn prepare_archive(
+        &mut self,
+        frame: FrameId,
+    ) -> Result<crate::domain_store::DomainArchive, crate::domain_store::StoreError> {
+        let archive = self.build_domain_archive(frame)?;
+        self.domain_unload(frame)?;
+        Ok(archive)
+    }
+
+    /// 把域子树抓成一份**自包含**归档（拓扑 + 层级 + 名字 + 状态 + 体）。
+    ///
+    /// 「自包含」的意思是：拿到这个结构，一个**空世界**也能把这棵子树重建出来
+    /// （见 [`Self::apply_domain_archive`]）。所以它必须带父帧、层级与名字——这些
+    /// 都不是坐标能推出来的。
+    ///
+    /// 帧按 id 升序（父帧一定先于子帧出现），这既让字节确定，也让重建只需一趟。
+    pub fn build_domain_archive(
+        &self,
+        frame: FrameId,
+    ) -> Result<crate::domain_store::DomainArchive, crate::domain_store::StoreError> {
+        use crate::domain_store::{ArchivedBody, ArchivedFrame, DomainArchive, StoreError};
+        let slot = self
+            .domains
+            .slot(frame)
+            .ok_or(StoreError::Frame(FrameError::UnknownFrame))?;
+        let (index, edge_exp) = (slot.index.clone(), slot.edge_exp);
+        let ids = self.subtree_frames(frame)?;
+        let in_subtree: std::collections::BTreeSet<FrameId> = ids.iter().copied().collect();
+
+        let mut frames = Vec::with_capacity(ids.len());
+        for id in &ids {
+            let f = self
+                .frames
+                .graph()
+                .frame(*id)
+                .ok_or(StoreError::Frame(FrameError::UnknownFrame))?;
+            frames.push(ArchivedFrame {
+                id: *id,
+                // 父帧不在子树里（域帧自己，或挂到别的树上的孤儿）就记 `None`。
+                parent: f.parent().filter(|p| in_subtree.contains(p)),
+                level: f.level(),
+                name: f.name().map(str::to_owned),
+                origin: f.origin(),
+                rotation: f.rotation(),
+                omega: f.angular_velocity(),
+                sector: f.sector(),
+            });
+        }
+
+        let mut bodies = Vec::new();
+        for h in self.frames.framed_handles().to_vec() {
+            let Some(st) = self.frames.state(h) else {
+                continue;
+            };
+            if !in_subtree.contains(&st.frame) {
+                continue;
+            }
+            let Some(b) = self.bodies.get(h) else {
+                continue;
+            };
+            bodies.push(ArchivedBody {
+                handle: h,
+                frame: st.frame,
+                position: st.position,
+                velocity: st.velocity,
+                body_type: b.body_type(),
+            });
+        }
+
+        let name = self
+            .frames
+            .graph()
+            .frame(frame)
+            .and_then(|f| f.name().map(str::to_owned));
+        Ok(DomainArchive {
+            frame,
+            timestamp: self.timestamp_micros,
+            index,
+            edge_exp,
+            name,
+            frames,
+            bodies,
+        })
+    }
+
+    /// **从归档读回**一个宇宙域并恢复：读文件、校验、写回缓存，然后
+    /// [`Self::domain_load`] 把状态装回仿真（[ADR-0056] §7）。
+    ///
+    /// 三道校验，缺一不可：
+    ///
+    /// 1. 归档里的帧号必须与请求的帧一致（防止把 A 域的档装到 B 域上）；
+    /// 2. 归档引用的每个帧必须**还在帧图里**——归档只存状态不存拓扑；
+    /// 3. 校验和由 [`crate::domain_store`] 负责（截断/位翻转直接报错）。
+    ///
+    /// [ADR-0056]: ../../../docs/adr/0056-universe-domain-lattice.md
+    pub fn domain_restore(
+        &mut self,
+        frame: FrameId,
+        store: &crate::domain_store::DomainStore,
+    ) -> Result<(), crate::domain_store::StoreError> {
+        use crate::domain_store::StoreError;
+        let (index, edge_exp) = {
+            let slot = self
+                .domains
+                .slot(frame)
+                .ok_or(StoreError::Frame(FrameError::UnknownFrame))?;
+            (slot.index.clone(), slot.edge_exp)
+        };
+        let archive = store.load(&index, edge_exp)?;
+        if archive.frame != frame {
+            return Err(StoreError::Frame(FrameError::UnknownFrame));
+        }
+        self.apply_domain_archive(archive)
+    }
+
+    /// **从绝对文件路径读回归档并恢复**，同时**报告时间缺口**（[ADR-0057]）。
+    ///
+    /// 不做补算：只把状态装回归档时刻，并告诉调用方「这个域落后了多少」。补算是
+    /// 显式的下一步（[`Self::domain_restore_and_catch_up_from`]），因为它是
+    /// **有代价的**（要跑物理），不该被藏在一次「读档」里。
+    ///
+    /// [ADR-0057]: ../../../docs/adr/0057-universe-timestamp.md
+    pub fn domain_restore_from(
+        &mut self,
+        frame: FrameId,
+        path: &std::path::Path,
+    ) -> Result<crate::domain_store::DomainRestoreReport, crate::domain_store::StoreError> {
+        use crate::domain_store::StoreError;
+        crate::domain_store::DomainStore::ensure_absolute(path).map_err(StoreError::Io)?;
+        let store = crate::domain_store::DomainStore::new(path.parent().unwrap_or(path));
+        let archive = store.load_archive_from(path)?;
+        if archive.frame != frame {
+            return Err(StoreError::Frame(FrameError::UnknownFrame));
+        }
+        self.restore_and_report(archive, None)
+    }
+
+    /// **读档 + 补算到世界现在**（[ADR-0057]）。
+    ///
+    /// 域被卸载了 Δt 秒，重载时它的天体还停在卸载那一刻。这条入口把 Δt 补上，
+    /// 让域内的系统回到「和世界其余部分同一时刻」。
+    ///
+    /// 补算方式是**受控地跑物理**：只让这个域里的体参与积分，其余体暂时冻成
+    /// `Fixed`，然后按世界的 `dt` 分步推进 Δt。补算消耗的是**积压**，不推进世界
+    /// 时钟（推进完把时钟写回读档时的值）——「补历史」与「走现在」是两件事。
+    ///
+    /// [ADR-0057]: ../../../docs/adr/0057-universe-timestamp.md
+    pub fn domain_restore_and_catch_up_from(
+        &mut self,
+        frame: FrameId,
+        path: &std::path::Path,
+    ) -> Result<crate::domain_store::DomainRestoreReport, crate::domain_store::StoreError> {
+        use crate::domain_store::StoreError;
+        crate::domain_store::DomainStore::ensure_absolute(path).map_err(StoreError::Io)?;
+        let store = crate::domain_store::DomainStore::new(path.parent().unwrap_or(path));
+        let archive = store.load_archive_from(path)?;
+        if archive.frame != frame {
+            return Err(StoreError::Frame(FrameError::UnknownFrame));
+        }
+        self.restore_and_report(archive, Some(()))
+    }
+
+    /// 读档并（可选）补算。`catch_up` 是 `Some(())` 时执行补算。
+    fn restore_and_report(
+        &mut self,
+        archive: crate::domain_store::DomainArchive,
+        catch_up: Option<()>,
+    ) -> Result<crate::domain_store::DomainRestoreReport, crate::domain_store::StoreError> {
+        let archive_micros = archive.timestamp;
+        let frame = archive.frame;
+        self.apply_domain_archive(archive)?;
+        let world_micros = self.timestamp_micros;
+        // 用**整数**算缺口：两个时刻都是 i64，减法没有舍入，也不会因为
+        // 「大时刻相减」丢精度。
+        let gap_micros = world_micros.saturating_sub(archive_micros);
+        let mut steps = 0u32;
+        if catch_up.is_some() && gap_micros > 0 {
+            steps = self.domain_catch_up(frame, gap_micros)?;
+        }
+        Ok(crate::domain_store::DomainRestoreReport {
+            archive_micros,
+            world_micros,
+            gap_micros,
+            caught_up: steps > 0,
+            catch_up_steps: steps,
+        })
+    }
+
+    /// 把一个**已加载**的域从当前状态往前推进 `gap_micros`（微秒），只动它自己的体。
+    ///
+    /// 实现：把域外的体临时冻成 `Fixed`，按世界 `dt` 分步 `step`，再把体型还回去，
+    /// 最后**把世界时钟写回**（补算消耗积压，不推进时间轴）。
+    ///
+    /// 步数上限 [`MAX_CATCH_UP_STEPS`]：超长缺口会退化成大步长，精度下降——这条路
+    /// 径是「离线补齐」的量级，真正跨月/跨年的传播该用解析模型，不是逐 dt 硬跑。
+    ///
+    /// [ADR-0057]: ../../../docs/adr/0057-universe-timestamp.md
+    pub fn domain_catch_up(
+        &mut self,
+        frame: FrameId,
+        gap_micros: i64,
+    ) -> Result<u32, crate::domain_store::StoreError> {
+        use crate::domain_store::StoreError;
+        if gap_micros <= 0 {
+            return Ok(0);
+        }
+        // 缺口只在**这一步**换算成秒：i64 → f64 是精确的（≤ 2^53 µs 全部可表示），
+        // 而且除法只做一次，不会累积。
+        let gap = seconds_from_micros(gap_micros);
+        let ids = self.subtree_frames(frame)?;
+        let in_subtree: std::collections::BTreeSet<FrameId> = ids.into_iter().collect();
+        // 域内要推进的体。
+        let mut movers: std::collections::HashSet<RigidBodyHandle> =
+            std::collections::HashSet::new();
+        for h in self.frames.framed_handles().to_vec() {
+            if let Some(st) = self.frames.state(h)
+                && in_subtree.contains(&st.frame)
+            {
+                movers.insert(h);
+            }
+        }
+        if movers.is_empty() {
+            return Ok(0);
+        }
+
+        // 其余全部冻住：不然「补一个域」会顺手把别的域推一遍。
+        let all: Vec<RigidBodyHandle> = self.bodies.iter().map(|(h, _)| h).collect();
+        let mut frozen: Vec<(RigidBodyHandle, RigidBodyType)> = Vec::new();
+        for h in all {
+            if movers.contains(&h) {
+                continue;
+            }
+            let Some(b) = self.bodies.get(h) else {
+                continue;
+            };
+            let ty = b.body_type();
+            if matches!(
+                ty,
+                RigidBodyType::Dynamic | RigidBodyType::KinematicVelocityBased
+            ) {
+                frozen.push((h, ty));
+            }
+        }
+        for (h, _) in &frozen {
+            if let Some(b) = self.bodies.get_mut(*h) {
+                b.set_body_type(RigidBodyType::Fixed, true);
+            }
+        }
+
+        // 分步推进。步数取「按世界 dt 走完」与上限的较小者。
+        let base_dt = self.integration_parameters.dt;
+        let base_dt = if base_dt.is_finite() && base_dt > 0.0 {
+            base_dt
+        } else {
+            gap
+        };
+        let wanted = (gap / base_dt).ceil();
+        let steps = if wanted.is_finite() && wanted >= 1.0 {
+            (wanted as u64).min(MAX_CATCH_UP_STEPS as u64) as u32
+        } else {
+            1
+        };
+        let sub_dt = gap / steps as f64;
+        let clock = self.timestamp_micros;
+        for _ in 0..steps {
+            self.step(sub_dt);
+        }
+        // 补算消耗的是积压：时钟回到读档时刻（域现在正好在这个时刻上）。
+        // 直接赋回**读档时的整数刻度**，而不是「减去走过的秒数」——后者会重新引入
+        // 浮点误差，把补算的总账算偏。
+        self.timestamp_micros = clock;
+
+        // 解冻。
+        for (h, ty) in frozen {
+            if let Some(b) = self.bodies.get_mut(h) {
+                b.set_body_type(ty, true);
+            }
+        }
+        let _ = StoreError::Frame; // 保持 `StoreError` 在作用域内的显式引用
+        Ok(steps)
+    }
+
+    /// 把一份归档装回世界（`domain_restore` / `domain_restore_from` 共用）。
+    ///
+    /// 与[进程内 `domain_load`](Self::domain_load) 的区别：那条要求帧已经存在
+    /// （只恢复状态），这条**会补建缺失的帧**——归档是自包含的。
+    fn apply_domain_archive(
+        &mut self,
+        archive: crate::domain_store::DomainArchive,
+    ) -> Result<(), crate::domain_store::StoreError> {
+        use crate::domain_store::StoreError;
+
+        // 1) 补建缺失的帧。归档按 id 升序，父帧一定先出现，所以一趟就够。
+        for af in &archive.frames {
+            if self.frames.graph().frame(af.id).is_some() {
+                continue;
+            }
+            let parent = af
+                .parent
+                .ok_or(StoreError::Frame(FrameError::UnknownFrame))?;
+            let rot = (af.rotation != Rotation::IDENTITY).then_some(af.rotation);
+            let new_id = match af.level {
+                Some(lv) => self
+                    .frames
+                    .graph_mut()
+                    .add_child_leveled(parent, af.origin, rot, af.omega, lv)?,
+                None => self
+                    .frames
+                    .graph_mut()
+                    .add_child_spinning(parent, af.origin, rot, af.omega)?,
+            };
+            // 帧号必须对得上：对不上说明归档与本世界的帧表已经不同源。
+            if new_id != af.id {
+                return Err(StoreError::Frame(FrameError::UnknownFrame));
+            }
+        }
+
+        // 2) 状态与语义（**含已存在的帧**：恢复是「设置成录制值」，不是「缺了才建」）。
+        for af in &archive.frames {
+            let g = self.frames.graph_mut();
+            g.set_origin(af.id, af.origin);
+            g.set_rotation(af.id, af.rotation);
+            g.set_angular_velocity(af.id, af.omega);
+            if let Some((idx, edge_exp)) = af.sector {
+                g.set_sector(af.id, idx, edge_exp);
+            }
+            g.set_name(af.id, af.name.as_deref());
+        }
+
+        // 3) 体：登记到帧 + 帧内权威状态 + 体型。
+        for ab in &archive.bodies {
+            if self.bodies.get(ab.handle).is_none() {
+                return Err(StoreError::Frame(FrameError::UnknownFrame));
+            }
+            self.frames
+                .assign_local(ab.handle, ab.frame, ab.position, ab.velocity)?;
+            if let Some(b) = self.bodies.get_mut(ab.handle) {
+                b.set_body_type(ab.body_type, true);
+            }
+        }
+
+        // 4) 该域现在是加载态（状态在仿真里，进程内缓存为空）。
+        let Some(slot) = self.domains.slot_mut(archive.frame) else {
+            return Err(StoreError::Frame(FrameError::UnknownFrame));
+        };
+        slot.cache = None;
+        // 帧内状态变了，根帧缓存视图要跟着刷新，否则宿主读到的 translation 是旧的。
+        self.sync_framed_root_views();
         Ok(())
     }
 
@@ -3307,6 +3791,7 @@ impl Clone for CosmosWorld {
             // 深拷贝保留帧图与帧内状态：克隆体有一致的刚体集合，帧内坐标因此
             // 仍然有效（与 `clone_shallow` 相反——那里刚体被丢弃）。
             frames: self.frames.clone(),
+            timestamp_micros: self.timestamp_micros,
             // 域注册表与缓存一起深拷贝：卸载中的域在克隆体里也必须还是卸载的，
             // 否则克隆体会悄悄把冻结的体重新算起来。
             domains: self.domains.clone(),

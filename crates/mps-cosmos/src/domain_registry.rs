@@ -37,7 +37,10 @@ use crate::offset::{Offset, Position};
 use rapier3d::prelude::{RigidBodyHandle, RigidBodyType, Rotation, Vector};
 
 /// 一个域被卸载时存下来的**权威状态**。
-#[derive(Clone, Debug, Default)]
+///
+/// `PartialEq` 是给存档层用的：读回来的归档要与内存里的缓存逐字段相等，才谈得上
+/// 「存进去再读出来是同一个状态」。
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct DomainCache {
     /// 域内每帧：`(帧, 原点, 姿态, 角速度)`。
     pub frames: Vec<(FrameId, Offset, Rotation, Vector)>,

@@ -83,6 +83,24 @@ impl FrameGraph {
         true
     }
 
+    /// 设置某帧的**可读名字**（`None` = 清空）。
+    ///
+    /// 名字只服务诊断/录制/存档，不进任何计算。返回 `false` = 帧不存在。
+    ///
+    /// 空串按 `None` 处理：存档里「没有名字」只有一个表示，否则「空名字」与
+    /// 「无名字」会在往返后互相冒充。
+    pub fn set_name(&mut self, id: FrameId, name: Option<&str>) -> bool {
+        let Some(slot) = self
+            .frames
+            .get_mut(id.index() as usize)
+            .and_then(|f| f.as_mut())
+        else {
+            return false;
+        };
+        slot.name = name.filter(|s| !s.is_empty()).map(str::to_owned);
+        true
+    }
+
     /// 设置某帧相对父帧的姿态。
     ///
     /// 恒等姿态存成 `None`（而不是 `Some(IDENTITY)`）：`is_rotating()` 才能继续

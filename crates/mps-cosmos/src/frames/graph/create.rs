@@ -25,6 +25,7 @@ impl FrameGraph {
             level: None,
             sector: None,
             domain: None,
+            name: None,
         }));
         id
     }

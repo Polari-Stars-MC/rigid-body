@@ -84,6 +84,7 @@ pub mod arena;
 pub mod bodies;
 pub mod domain;
 pub mod domain_registry;
+pub mod domain_store;
 pub mod error;
 pub mod ffi;
 pub mod flight;

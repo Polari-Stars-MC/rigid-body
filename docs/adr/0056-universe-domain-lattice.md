@@ -99,6 +99,71 @@ pub struct DomainLattice { edge_exp: u32 }        // 边长 = 2^edge_exp，默�
 分开两个字段（`Frame::domain` / `Frame::sector`）而不是合并成一个 `enum`：类型不同、
 宽度不同、精确性不同，硬塞只会让每处使用都多一次分派，还把「谁更粗」这件事藏起来。
 
+### 7. 文件存档（宇宙读存器）
+
+进程内缓存不够用：宿主重启、崩溃、或者同时存在几千个域时，缓存得换出去。所以卸载
+可以直接**落盘**——一个域名下的**整棵子树**存成**一个文件**（`crates/mps-cosmos/src/domain_store.rs`）。
+
+# 存档是自包含的
+
+「域里的一切」不只是坐标。归档带的是宿主眼里的整个世界切片：
+
+| 内容 | 为什么必须存 |
+| --- | --- |
+| 帧拓扑（父帧） | 不存就只剩一堆孤立坐标，不知道谁挂在谁下面 |
+| 层级（`FrameLevel`） | 「这是星系、那是恒星」是语义，从坐标推不出来 |
+| **名字**（星系名/星域名/恒星名…） | 宿主靠它把帧号认成现实天体；帧图里没有别的来源 |
+| 星域的格点元数据 | 重建时不能重新算（格参数可能已变） |
+| 每帧 origin/rotation/omega + 每体帧内状态/所属帧/体型 | 权威状态（[ADR-0050]），逐位恢复 |
+
+于是 `Frame` 多了一个 `name: Option<String>`（`FrameGraph::set_name`），恢复**不要求
+帧已经存在**：一个只有同号域帧（外加体）的世界，能凭归档把星系→星域→恒星整棵子树
+连名字一起重建出来。进程内的 `DomainCache` 仍是「帧必须已存在」的轻量路径，两者
+职责不同，不要混。
+
+路径有两种用法，都存在：
+
+| 用法 | 谁定文件名 | 适合 |
+| --- | --- | --- |
+| `save` / `load` | 库：`{edge_exp}_{x}_{y}_{z}.mpsdom` 由索引确定性推出 | 库自己管目录（测试、单机存档） |
+| `save_archive_to` / `load_archive_from` | **调用方**：给一个绝对文件路径 | 宿主/FFI/JNI 需要自己决定存哪儿 |
+
+**C ABI / JNI 一律走第二种，且路径必须是绝对的**（`cosmos_domain_archive` /
+`cosmos_domain_restore` 的 `path` 参数）。传相对路径返回
+`COSMOS_FRAME_ARCHIVE_PATH`(1013) 且**不改动任何状态**——先校验路径再卸载，避免
+「写失败但域已经变成卸载态」这种半途状态。
+
+为什么硬性要求绝对路径：相对路径的解析基准是**进程的工作目录**，而工作目录是宿主
+随时会变的外部状态。同一个域两次卸载落到不同文件、或者写到宿主意想不到的目录，都是
+这种「隐式基准」造成的。显式拒绝比替调用方猜安全。
+
+目录不存在会自动创建；写入是原子的（同目录 `.tmp` + `rename`）。
+
+格式是紧凑的自定义二进制（**v4**：帧段带拓扑/层级/名字/星域元数据 + i64 微秒时间戳，见 [ADR-0057]；不用 serde——
+结构只有一份 schema，JSON/MessagePack 只会换来体积与依赖）。**省空间的四处全部无损**：
+
+| 手段 | 省什么 |
+| --- | --- |
+| 字段省略位 | `origin == ZERO` / 恒等姿态 / `omega == ZERO` 各占 1 位，不写字节。恒等姿态一项就是 **32 字节** |
+| LEB128 变长整数 | 计数、帧 id 增量、体句柄增量；帧 id 连续时每个 1 字节而不是 4 |
+| 无对齐填充 | 没有 8 字节对齐空洞 |
+
+**为什么不做有损压缩**：坐标是 f64，且必须**逐位恢复**（[ADR-0050] 的权威状态）。
+量化会让「卸载再加载」不再是恒等变换，而那是存档唯一的正确性标准。剩下的字节几乎
+全是 f64 本身（8 字节/个），这是无损的下界。测试用「把省略的默认值填成真值，体积
+必须恰好增加 80+56 字节」把这条钉死。
+
+三条健壮性：
+
+- **原子写**：先写同目录 `.tmp` 再 `rename`，中途失败不会留下半个归档（半个归档比
+  没有更糟——它看起来是合法的旧状态）；
+- **校验和**（FNV-1a 64，覆盖头之后全部字节）：截断/位翻转直接报错，**不**解码出
+  半个世界；尾部多余字节也报错；
+- **三道恢复校验**：归档里的帧号必须与请求的帧一致、归档引用的每个帧必须仍在帧图里
+  （归档只存状态不存拓扑）、校验和必须对。任何一条不过都**不**改动世界状态。
+
+[ADR-0050]: 0050-frame-scoped-bodies.md
+
 ## 后果
 
 - **宇宙可无限延展**：新域就是新根 + 新 BigInt 索引，不需要改任何既有域。
@@ -115,6 +180,7 @@ pub struct DomainLattice { edge_exp: u32 }        // 边长 = 2^edge_exp，默�
 - `crates/mps-cosmos/src/domain.rs`（`DomainIndex` / `DomainLattice` / `DomainEntry` /
   `DOMAIN_INDEX_BYTES`）
 - `crates/mps-cosmos/src/domain_registry.rs`（`DomainRegistry` / `DomainCache`）
+- `crates/mps-cosmos/src/domain_store.rs`（`DomainStore` / `save_to` / `load_from` / 归档编解码）
 - `crates/mps-cosmos/src/frames/hierarchy/domain.rs`（层级表项）
 - `crates/mps-cosmos/src/frames/graph/create.rs`（`add_domain`）、`edit.rs`（`set_domain`）、
   `query.rs`（`domain_of`）
@@ -123,7 +189,8 @@ pub struct DomainLattice { edge_exp: u32 }        // 边长 = 2^edge_exp，默�
 - `crates/mps-cosmos/src/world.rs`（`enclosing_chunk`、`domain_register/unload/load`）
 - `crates/mps-cosmos/src/ffi.rs`（`cosmos_frame_add_domain` / `domain_out` /
   `world_domain_of` / 6 个生命周期入口）
-- `crates/mps-test/src/cosmos/domain.rs`（20 条）、`domain_registry.rs`（8 条）
+- `crates/mps-test/src/cosmos/domain.rs`（20 条）、`domain_registry.rs`（8 条）、
+  `domain_store.rs`（13 条，含空世界重建）
 - [ADR-0054](0054-cosmos-frame-hierarchy.md)（层级与 NCA）、
   [ADR-0055](0055-sector-lattice.md)（星域格点）、
   [ADR-0050](0050-frame-scoped-bodies.md)（帧内坐标是权威值）、

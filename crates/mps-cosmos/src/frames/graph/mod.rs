@@ -85,6 +85,7 @@ impl FrameGraph {
             level,
             sector,
             domain,
+            name: None,
         }));
         Ok(id)
     }

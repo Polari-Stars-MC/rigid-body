@@ -2626,6 +2626,46 @@ jni_space!(int cosmosDomainUnloadedCount(long world) {
     mps_cosmos::ffi::cosmos_domain_unloaded_count(world as isize as *const CosmosWorld) as jint
 });
 
+// 文件存档（ADR-0056 §7）：path 是**绝对文件路径**（UTF-8 字节串）。
+// 相对路径会被拒（1013）：相对路径随宿主工作目录漂移，同一个域两次卸载可能
+// 落到不同文件。目录不存在会自动创建，写入是原子的。
+jni_e_c!(int cosmosDomainArchive(env _env, class _class, long world, int frame, byte_array path) {
+    let Some(bytes) = jbytearray_to_array(&_env, path) else {
+        return -1;
+    };
+    mps_cosmos::ffi::cosmos_domain_archive(
+        world as isize as *mut CosmosWorld, frame as u32, bytes.as_ptr(), bytes.len() as u32,
+    ) as jint
+});
+jni_e_c!(int cosmosDomainRestore(env _env, class _class, long world, int frame, byte_array path) {
+    let Some(bytes) = jbytearray_to_array(&_env, path) else {
+        return -1;
+    };
+    mps_cosmos::ffi::cosmos_domain_restore(
+        world as isize as *mut CosmosWorld, frame as u32, bytes.as_ptr(), bytes.len() as u32,
+    ) as jint
+});
+
+// 宇宙时间戳（ADR-0057）：整个世界共同的仿真时间轴。
+jni_space!(long cosmosWorldTime(long world) {
+    mps_cosmos::ffi::cosmos_world_time(world as isize as *const CosmosWorld)
+});
+jni_space!(int cosmosWorldSetTime(long world, long micros) {
+    mps_cosmos::ffi::cosmos_world_set_time(world as isize as *mut CosmosWorld, micros) as jint
+});
+
+// 读档 + 补算到世界现在。out_steps / out_gap 是可选的输出缓冲（传 0 即不写）。
+jni_e_c!(int cosmosDomainRestoreCatchUp(env _env, class _class, long world, int frame,
+        byte_array path, long out_steps, long out_gap) {
+    let Some(bytes) = jbytearray_to_array(&_env, path) else {
+        return -1;
+    };
+    mps_cosmos::ffi::cosmos_domain_restore_catch_up(
+        world as isize as *mut CosmosWorld, frame as u32, bytes.as_ptr(), bytes.len() as u32,
+        pm::<u32>(out_steps), pm::<i64>(out_gap),
+    ) as jint
+});
+
 // 把刚体登记到 frame 下，帧内坐标由调用方直接给（多尺度场景的正确入口）。
 jni_space!(int cosmosBodyAssignFrameLocal(long world, long body, int frame, double lx, double ly, double lz) {
     mps_cosmos::ffi::cosmos_body_assign_frame_local(

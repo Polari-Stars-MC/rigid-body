@@ -137,6 +137,16 @@
  */
 #define DOMAIN_EDGE_EXP_NONE UINT32_MAX
 
+/**
+ * 归档文件魔数（小端写为 `MPSD`）。
+ */
+#define DOMAIN_ARCHIVE_MAGIC 1146310733
+
+/**
+ * 归档格式版本。v2 起帧段带拓扑/层级/名字/星域元数据；v4 起时间戳改为 `i64` 微秒。
+ */
+#define DOMAIN_ARCHIVE_VERSION 4
+
 #define ERR_OK 0
 
 #define ERR_NULL_POINTER 1
@@ -230,6 +240,22 @@
  * **拒绝**而不是截断——截断会静默把两个相距极远的域叠成一个。
  */
 #define COSMOS_FRAME_DOMAIN_OUT_OF_RANGE 1011
+
+/**
+ * 宇宙域**文件存档**的 IO 错误（路径非法、目录不可写、归档缺失/损坏）。
+ *
+ * 与帧图错误分开：文件系统不是帧图的事，混进上面那组码会让宿主以为「坐标系
+ * 不自洽」，而实际只是磁盘满了或路径写错。
+ */
+#define COSMOS_FRAME_ARCHIVE_IO 1012
+
+/**
+ * 存档路径被拒：不是**绝对**路径，或不是合法 UTF-8。
+ *
+ * 单独一个码是因为它属于**调用方写错**（与磁盘满/文件缺失这类环境问题不同），
+ * 宿主应当把自己的 bug 和环境的偶发失败分开处理。
+ */
+#define COSMOS_FRAME_ARCHIVE_PATH 1013
 
 /**
  * 标准层级序号（ADR-0054 / ADR-0056）：宇宙 0 → **宇宙域 1** → 星系 2 →
@@ -344,6 +370,30 @@
  * 一个完整索引（3 个分量）的字节数。
  */
 #define SECTOR_INDEX_BYTES (3 * SECTOR_COMPONENT_BYTES)
+
+/**
+ * 补算（catch-up）的步数上限（[ADR-0057]）。
+ *
+ * 超长缺口会退化成大步长、精度下降：这条路径服务的是「离线补齐几小时/几天」，
+ * 真正跨月跨年的传播应当走解析模型，而不是逐 dt 硬跑。
+ *
+ * [ADR-0057]: ../../../docs/adr/0057-universe-timestamp.md
+ */
+#define MAX_CATCH_UP_STEPS 4096
+
+/**
+ * 时间戳的分辨率：每秒多少**微秒**（[ADR-0057]）。
+ *
+ * 时间戳用 `i64` 而不是 `f64`：`f64` 在 `t ≈ 1e12 s`（约 3 万年）处的 ulp 已经有
+ * `1.2e-4 s`，再往后连毫秒都表示不准——而时间戳是**档案的一部分**，它一旦丢精度，
+ * 「这个域落后了多少」就永远算不清。整数刻度没有这个问题。
+ *
+ * 单位取微秒是两个约束的交点：`i64` 微秒覆盖约 ±292 000 年（宇宙尺度够用），
+ * 而纳秒只有 ±292 年（一次银河系模拟的时长就能溢出）。
+ *
+ * [ADR-0057]: ../../../docs/adr/0057-universe-timestamp.md
+ */
+#define TIME_MICROS_PER_SEC 1000000
 
 /**
  * Copper's temperature coefficient of resistance, per kelvin.
@@ -1020,9 +1070,79 @@ int32_t cosmos_domain_is_loaded(const struct CosmosWorld *world,
 uint32_t cosmos_domain_loaded_count(const struct CosmosWorld *world);
 
 /**
+ * 宇宙**时间戳**（秒）：整个世界共同的仿真时间轴（[ADR-0057]）。
+ *
+ * 域归档时记下它，重载时据此算缺口。
+ *
+ * [ADR-0057]: ../../../docs/adr/0057-universe-timestamp.md
+ */
+int64_t cosmos_world_time(const struct CosmosWorld *world);
+
+/**
+ * 把时间轴设到某个时刻（离线续跑对齐历元）。返回 `0` = 成功。
+ *
+ * 只改时间标签，不动任何体/帧状态；要「让世界演化到某时刻」用
+ * [`cosmos_domain_restore_catch_up`]。
+ */
+uint32_t cosmos_world_set_time(struct CosmosWorld *world, int64_t micros);
+
+/**
+ * **读档 + 补算到世界现在**（[ADR-0057]）。
+ *
+ * 域被卸载了 Δt，重载时把 Δt 补上：只让该域的体参与积分，其余体临时冻结，然后
+ * 按世界 `dt` 分步推进。补算**不推进世界时钟**（消耗的是积压）。
+ *
+ * `out_steps`（可为 null）写入实际补了多少步；`out_gap`（可为 null）写入缺口秒数。
+ *
+ * 返回 `0` = 成功；`1013` = 路径不是绝对；`1012` = 文件缺失/损坏/其它 IO。
+ *
+ * [ADR-0057]: ../../../docs/adr/0057-universe-timestamp.md
+ */
+uint32_t cosmos_domain_restore_catch_up(struct CosmosWorld *world,
+                                        uint32_t frame,
+                                        const uint8_t *path,
+                                        uint32_t path_len,
+                                        uint32_t *out_steps,
+                                        int64_t *out_gap);
+
+/**
  * 已卸载的域数。
  */
 uint32_t cosmos_domain_unloaded_count(const struct CosmosWorld *world);
+
+/**
+ * **卸载并归档**一个宇宙域到**绝对文件路径** `path`（[ADR-0056] §7）。
+ *
+ * 路径必须是**绝对**的（`C:\saves\dom1.mpsdom`、`/saves/dom1.mpsdom`）：相对路径
+ * 会随宿主的工作目录漂移，同一个域两次卸载可能落到不同文件。传相对路径返回
+ * `COSMOS_FRAME_ARCHIVE_PATH`(1013) 且**不改动任何状态**。
+ *
+ * 目标目录不存在会自动创建；写入是原子的（`.tmp` + `rename`）。
+ *
+ * 返回 `0` = 成功；`1013` = 路径不是绝对/不是合法 UTF-8；`1012` = 其它 IO 失败；
+ * 其余为 `COSMOS_FRAME_*` 帧图码。
+ *
+ * [ADR-0056]: ../../../docs/adr/0056-universe-domain-lattice.md
+ */
+uint32_t cosmos_domain_archive(struct CosmosWorld *world,
+                               uint32_t frame,
+                               const uint8_t *path,
+                               uint32_t path_len);
+
+/**
+ * **从绝对文件路径**读回归档并恢复一个宇宙域（[ADR-0056] §7）。
+ *
+ * 三道校验见 [`CosmosWorld::domain_restore`]：帧号必须匹配、归档引用的帧必须仍在
+ * 帧图里、校验和必须对。任何一条不过都**不**改动世界状态。
+ *
+ * 返回 `0` = 成功；`1013` = 路径不是绝对；`1012` = 文件缺失/损坏/其它 IO。
+ *
+ * [ADR-0056]: ../../../docs/adr/0056-universe-domain-lattice.md
+ */
+uint32_t cosmos_domain_restore(struct CosmosWorld *world,
+                               uint32_t frame,
+                               const uint8_t *path,
+                               uint32_t path_len);
 
 /**
  * 读某帧声明的层级序号（`0..=6`）；未声明返回 `-1`、帧不存在返回 `-2`。

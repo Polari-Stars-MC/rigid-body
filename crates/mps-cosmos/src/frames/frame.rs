@@ -53,6 +53,12 @@ pub struct Frame {
     ///
     /// [ADR-0056]: ../../../../docs/adr/0056-universe-domain-lattice.md
     pub(crate) domain: Option<DomainEntry>,
+    /// 可读名字（`"银河系"` / `"太阳系"` / `"0 号星域"`…）；`None` = 未命名。
+    ///
+    /// 名字**不参与任何计算**，只服务诊断、录制与文件存档——宿主靠它把一串帧号认成
+    /// 现实里的天体。用 `Option<String>` 而不是必填：程序化搭出来的合成链（测试、
+    /// 生成器）不该被迫编一个名字，而「没有名字」与「名字是空串」在这里是同义的。
+    pub(crate) name: Option<String>,
 }
 
 impl Frame {
@@ -142,5 +148,14 @@ impl Frame {
     #[inline]
     pub fn domain_entry(&self) -> Option<&crate::domain::DomainEntry> {
         self.domain.as_ref()
+    }
+
+    /// 可读名字；`None` = 未命名。
+    ///
+    /// 只用于诊断/录制/存档，**不参与任何坐标或力的计算**——名字改了不会让任何
+    /// 数值结果变化（有测试钉住这一点：改名前后 step 出的状态逐位相同）。
+    #[inline]
+    pub fn name(&self) -> Option<&str> {
+        self.name.as_deref()
     }
 }

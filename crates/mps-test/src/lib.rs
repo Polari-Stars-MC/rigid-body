@@ -27,6 +27,7 @@ pub mod cosmos {
     pub mod cross_world;
     pub mod domain;
     pub mod domain_registry;
+    pub mod domain_store;
     pub mod drag_terminal_velocity;
     pub mod drift_matrix;
     pub mod error;

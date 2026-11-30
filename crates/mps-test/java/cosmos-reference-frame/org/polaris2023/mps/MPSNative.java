@@ -131,6 +131,17 @@ public final class MPSNative {
     public static native int cosmosDomainIsLoaded(long world, int frame);
     public static native int cosmosDomainLoadedCount(long world);
     public static native int cosmosDomainUnloadedCount(long world);
+    /** 卸载 + 归档到 dir 目录（ADR-0056 §7）。 */
+    public static native int cosmosDomainArchive(long world, int frame, byte[] dir);
+    /** 从 dir 目录的归档读回并恢复。 */
+    public static native int cosmosDomainRestore(long world, int frame, byte[] dir);
+    /** 宇宙时间戳（ADR-0057）：整个世界共同的仿真时间轴。 */
+    public static native long cosmosWorldTime(long world);
+    /** 把时间轴设到某个时刻（只改标签）。 */
+    public static native int cosmosWorldSetTime(long world, long micros);
+    /** 读档 + 补算到世界现在；outSteps/outGap 是可选输出缓冲（0 = 不写）。 */
+    public static native int cosmosDomainRestoreCatchUp(long world, int frame, byte[] path,
+            long outSteps, long outGap);
 
     // ── 录制 v4：区块元数据进录制（ADR-0055）─────────────────────────
     /** 给已推入的 scope 补区块元数据；scopeId 与 pushFrameScope 完全相同。 */
@@ -145,6 +156,7 @@ public final class MPSNative {
     private static final int FRAME_NESTED_ROTATION = 1008;
     private static final int FRAME_LEVEL_OUT_OF_ORDER = 1009;
     private static final int FRAME_SECTOR_OUT_OF_RANGE = 1010;
+    private static final int FRAME_ARCHIVE_PATH = 1013;
 
     private static void check(boolean condition, String message) {
         if (!condition) throw new AssertionError(message);
@@ -452,6 +464,71 @@ public final class MPSNative {
 
             // 未登记的帧：is_loaded 返回 -1（不是域）。
             check(cosmosDomainIsLoaded(world, uniDom) == -1, "plain root is not a registered domain");
+
+            // ── 文件存档（ADR-0056 §7）─────────────────────────────────
+            // 目录由调用方给；文件名由域索引确定性推出。写到 CWD 下的 target/，
+            // 因为系统临时目录在受限环境里可能不可写。
+            // **绝对文件路径**：宿主自己定文件名，相对路径会被拒（1013）。
+            java.nio.file.Path dir = java.nio.file.Paths
+                    .get("target", "java_domain_archive")
+                    .toAbsolutePath();
+            java.nio.file.Path archive = dir.resolve("domain-80.mpsdom");
+            byte[] pathBytes = archive.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+
+            // 相对路径必须被拒，且不改变状态。
+            byte[] relative = java.nio.file.Paths.get("target", "rel.mpsdom").toString()
+                    .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            check(cosmosDomainArchive(world, domFrame, relative) == FRAME_ARCHIVE_PATH,
+                    "relative storage path must be rejected");
+            check(cosmosDomainIsLoaded(world, domFrame) == 1,
+                    "a rejected path must not unload the domain");
+
+            check(cosmosDomainArchive(world, domFrame, pathBytes) == FRAME_OK, "archive domain");
+            check(cosmosDomainIsLoaded(world, domFrame) == 0, "archive unloads the domain");
+            // 文件名由索引推出（这里 x = 2^200，很长的十进制串），所以只断言
+            // 「目录下有一个 .mpsdom」而不硬编码名字——硬编码会把索引格式锁死。
+            boolean anyArchive = false;
+            java.io.File[] listed = dir.toFile().listFiles();
+            if (listed != null) {
+                for (java.io.File f : listed) {
+                    if (f.getName().endsWith(".mpsdom")) {
+                        anyArchive = true;
+                        break;
+                    }
+                }
+            }
+            check(anyArchive, "the archive file exists under " + dir);
+
+            check(cosmosDomainRestore(world, domFrame, pathBytes) == FRAME_OK, "restore domain");
+            check(cosmosDomainIsLoaded(world, domFrame) == 1, "restore loads the domain");
+
+            // 再读一次同一个档：幂等。
+            check(cosmosDomainArchive(world, domFrame, pathBytes) == FRAME_OK, "re-archive");
+            check(cosmosDomainRestore(world, domFrame, pathBytes) == FRAME_OK, "re-restore");
+
+            // ── 宇宙时间戳 + 读档补算（ADR-0057）────────────────────────
+            check(cosmosWorldSetTime(world, 0L) == FRAME_OK, "set time to 0");
+            check(cosmosWorldTime(world) == 0L, "time getter");
+            // 时间戳是 i64 微秒：**任何**整数都是合法时刻（含负值 = 历元之前），
+            // 所以这里没有「非法输入」分支——这正是换掉 f64 的收益之一。
+            check(cosmosWorldSetTime(world, -1_000_000L) == FRAME_OK,
+                    "negative epoch is legal");
+            check(cosmosWorldTime(world) == -1_000_000L, "clock reads back exactly");
+            check(cosmosWorldSetTime(world, 0L) == FRAME_OK, "back to 0");
+
+            // 在 t=0 归档，把时钟拨到 3 s，再读档：缺口必须是 3e6 µs。
+            check(cosmosDomainArchive(world, domFrame, pathBytes) == FRAME_OK, "archive at t=0");
+            check(cosmosWorldSetTime(world, 3_000_000L) == FRAME_OK, "advance clock to 3 s");
+            check(cosmosWorldTime(world) == 3_000_000L, "clock advanced");
+            MemorySegment stepsOut = arena.allocate(8, 8);
+            MemorySegment gapOut = arena.allocate(8, 8);
+            check(cosmosDomainRestoreCatchUp(world, domFrame, pathBytes,
+                            stepsOut.address(), gapOut.address()) == FRAME_OK,
+                    "restore with catch-up");
+            check(gapOut.get(JAVA_LONG, 0) == 3_000_000L,
+                    "gap must be 3e6 µs, got " + gapOut.get(JAVA_LONG, 0));
+            check(cosmosWorldTime(world) == 3_000_000L,
+                    "catch-up consumes backlog; it must not advance the clock");
 
 
             // ── 星域 i128 均匀格点（ADR-0055）───────────────────────────
