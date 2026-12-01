@@ -2373,15 +2373,32 @@ impl CosmosWorld {
         let celestials = self
             .celestials
             .iter()
-            .map(|c| ArchivedCelestial {
-                // 反查稳定 id：`CelestialBody` 是可枚举的公开数据，用名字找不到就退回 0。
-                body_id: crate::world_store::celestial_id_of(c.body),
-                position: c.position,
-                frame: c.frame,
-                max_sh_degree: c.max_sh_degree,
-                enabled: c.enabled,
-                j_zonal: c.j_zonal_zonals,
-                j_zonal_n: c.j_zonal_n,
+            .map(|c| {
+                // 身份解析：太阳系天体走 `body_id`，恒星/系外行星走类别 + 名字。
+                // 两张静态表里都没有的体（宿主自己构造的）没有可表达的归档形式，
+                // 用 `CELESTIAL_ID_UNKNOWN` 且不带名字——还原时会明确报错，而不是
+                // 静默换成另一个天体。
+                let (body_id, body_kind, body_name) =
+                    match crate::world_store::celestial_identity(c.body) {
+                        Some(crate::world_store::CelestialIdentity::Solar(id)) => (id, None, None),
+                        Some(crate::world_store::CelestialIdentity::Named(kind, name)) => (
+                            crate::world_store::CELESTIAL_ID_UNKNOWN,
+                            Some(kind),
+                            Some(name),
+                        ),
+                        None => (crate::world_store::celestial_id_of(c.body), None, None),
+                    };
+                ArchivedCelestial {
+                    body_id,
+                    body_kind,
+                    body_name,
+                    position: c.position,
+                    frame: c.frame,
+                    max_sh_degree: c.max_sh_degree,
+                    enabled: c.enabled,
+                    j_zonal: c.j_zonal_zonals,
+                    j_zonal_n: c.j_zonal_n,
+                }
             })
             .collect();
 
@@ -2644,12 +2661,26 @@ impl CosmosWorld {
 
         // --- 天体源 ---
         for c in &archive.celestials {
-            let Some(id) =
-                mps_formula::celestial_data::celestial_body_id_from_u32(c.body_id as u32)
-            else {
-                return Err(WorldStoreError::UnknownCelestial(c.body_id));
+            // 身份解析：太阳系天体走 `body_id`，恒星/系外行星走类别 + 名字。
+            //
+            // 名字在当前表里找不到时报错而不是猜：静默换成另一个天体会让一个
+            // 存档在升级后悄悄改变动力学，那比读档失败糟糕得多。
+            let identity = match (&c.body_kind, &c.body_name) {
+                (Some(kind), Some(name)) => {
+                    crate::world_store::CelestialIdentity::Named(*kind, name.clone())
+                }
+                _ => crate::world_store::CelestialIdentity::Solar(c.body_id),
             };
-            let body = mps_formula::celestial_data::get_celestial_body(id);
+            let Some(body) = crate::world_store::celestial_by_identity(&identity) else {
+                return Err(match &identity {
+                    crate::world_store::CelestialIdentity::Solar(id) => {
+                        WorldStoreError::UnknownCelestial(*id)
+                    }
+                    crate::world_store::CelestialIdentity::Named(_, name) => {
+                        WorldStoreError::UnknownCelestialName(name.clone())
+                    }
+                });
+            };
             let mut src = crate::gravity::CelestialSource::new(body, c.max_sh_degree);
             src.position = c.position;
             src.frame = c.frame;

@@ -476,3 +476,62 @@ Teegarden's Star 立刻红了。**测试是对的、数据也是对的**——�
 
 比邻星与半人马座 α 同在星域 `(3,-4,-1)`，最近公共祖先是那个 `Sector` 帧。两者相距
 约 `0.12 ly`，用 NCA 算出的位移与各自到根再相减的结果一致到 `1e-9`。
+## 世界快照 v5：让恒星与系外行星**能存能读**
+
+### 修之前的洞
+
+`WorldArchive` 的天体源用 `u8 body_id` 表达身份，而 `CelestialBodyId` 是只有 10 个
+太阳系天体的封闭枚举。比邻星、TRAPPIST-1 e 这些源在归档里写成
+`CELESTIAL_ID_UNKNOWN(255)`，还原时 `celestial_body_id_from_u32(255)` 拿到 `None`，
+于是：
+
+```text
+RESTORE FAILED: UnknownCelestial(255)
+```
+
+**也就是说，带恒星引力源的世界根本存不下来。**「把银河系存档」在做出恒星源的那两轮
+之后一直是**不可用**的，直到这次才真正打通。
+
+### v5 的编码
+
+判据**只有一个** `body_id`，所以编解码严格对称：
+
+```text
+u8 body_id
+  == 255 → u8 kind, str name      (非太阳系天体)
+  != 255 → 无附加字段              (太阳系天体，与 v4 逐字节相同)
+3×f64 position, varint frame, varint max_degree, ...
+```
+
+`kind`：`0` = 恒星（`mps_formula::stellar_bodies`），`1` = 系外行星
+（`crate::exoplanets`）。`0xFF` 是**非法类别**，用于「有 id 哨兵但没有名字」的无名
+天体——解码端于是明确报 `celestial_body_kind` 损坏，而不是把后续字节当名字读成垃圾。
+
+`WORLD_ARCHIVE_VERSION` 4 → 5。读取区间是 `MIN..=VERSION`，所以 v1–v4 档照旧可读
+（`v1_archives_stay_readable` 仍绿）。
+
+### 为什么存**名字**而不是表下标
+
+`NEARBY_STARS` 与 `EXOPLANETS` 都会因为补数据而重排。下标会**静默**指到另一个天体上
+——一份存档在升级后动力学悄悄变了，而且没有任何报错。名字不会。代价是每个非太阳系
+源多几十字节，而天体源通常只有个位数到几十个。
+
+### 名字找不到时报错，不猜
+
+`WorldStoreError::UnknownCelestialName(String)`（新增）。变异验证：把查找改成
+「找不到就取第 0 个」，`unknown_stellar_name_is_rejected_not_silently_substituted`
+立刻给出 `expected UnknownCelestialName, got Ok(())`。
+
+静默替换比读档失败糟糕得多——这与本 ADR 反复出现的主题是同一条：**宁可拒绝也不猜**。
+
+### `WorldStoreError` 失去 `Copy`
+
+`UnknownCelestialName(String)` 带 `String`，所以整个枚举从 `Copy` 降为 `Clone`。
+所有 `match`（FFI 错误映射、还原路径）都改成按引用匹配——编译器逐个指出，没有遗漏。
+
+### 验收
+
+- 30 个恒星源 + 11 个系外行星源 → 存盘 → 读盘 → **全部还原**，`GM` 逐位相同、`frame`
+  与 `position` 相同、顺序保持；
+- 伪造名字 → `UnknownCelestialName("Nibiru")`；
+- 无名天体 → 解码期 `InvalidData`（不是还原期）。

@@ -2183,6 +2183,7 @@ pub extern "C" fn cosmos_world_load(
                     match &e {
                         WorldStoreError::UnknownIntegrator(_) => "unknown integrator code",
                         WorldStoreError::UnknownCelestial(_) => "unknown celestial id",
+                        WorldStoreError::UnknownCelestialName(_) => "unknown celestial name",
                         WorldStoreError::UnsupportedBodyType => "unsupported body type",
                         WorldStoreError::FrameIdMismatch { .. } => "frame id mismatch",
                         WorldStoreError::HandleMismatch { .. } => "body handle mismatch",

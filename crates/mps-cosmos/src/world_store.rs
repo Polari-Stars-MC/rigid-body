@@ -63,7 +63,7 @@ use crate::domain_store::{
 /// 世界快照魔数（小端写为 `MPSW`）。
 pub const WORLD_ARCHIVE_MAGIC: u32 = 0x5753_504D;
 /// 世界快照格式版本。
-pub const WORLD_ARCHIVE_VERSION: u16 = 4;
+pub const WORLD_ARCHIVE_VERSION: u16 = 5;
 /// 能读的最旧版本。
 ///
 /// 迁移策略：**新字段一律可缺省**，所以旧档能被新程序读（from_v1 只补默认值）。
@@ -169,7 +169,19 @@ pub struct ArchivedNBody {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ArchivedCelestial {
     /// 天体数据 id（`CelestialBodyId` 的稳定序号）。
+    ///
+    /// 非太阳系天体（恒星 / 系外行星）写 `CELESTIAL_ID_UNKNOWN`，真身份在
+    /// `body_kind` + `body_name` 里。
     pub body_id: u8,
+    /// 非太阳系天体的类别；`None` = 太阳系天体（用 `body_id`）。
+    ///
+    /// 为 `Some` 时 `body_id` 必须是 `CELESTIAL_ID_UNKNOWN`。
+    pub body_kind: Option<CelestialBodyKind>,
+    /// 非太阳系天体的**名字**。
+    ///
+    /// 存名字而不是表下标：`NEARBY_STARS` / `EXOPLANETS` 重排时下标会静默指到
+    /// 另一个天体上，而名字不会。代价是每个源多几十字节——天体源通常只有个位数。
+    pub body_name: Option<String>,
     /// 位置（所在帧坐标）。
     pub position: Vector,
     /// 所在帧；`None` = 根帧。
@@ -256,8 +268,10 @@ pub struct WorldArchiveStats {
 ///
 /// 每一项都是「宁可拒绝也不猜」的分支：猜错的后果是引力或体型悄悄变了，而轨迹
 /// 只是慢慢分叉，不会报错。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WorldStoreError {
+    /// 归档里的非太阳系天体名字在当前表里不存在（构建版本不同）。
+    UnknownCelestialName(String),
     /// 档案里的积分器序号不认识（档案比本程序新）。
     UnknownIntegrator(u8),
     /// 重建出的帧号与档案不符（拓扑不自洽）。
@@ -294,6 +308,119 @@ pub enum WorldStoreError {
 /// 反查天体数据的稳定 id（按 CelestialBody 的静态引用比对，找不到返回 0 = 太阳）。
 /// celestial_id_of 的「不认识」哨兵（`0`..=9 都是合法 id）。
 pub const CELESTIAL_ID_UNKNOWN: u8 = u8::MAX;
+
+/// 非太阳系天体的类别。
+///
+/// `CelestialBodyId` 是只有 10 个太阳系天体的**封闭枚举**，装不下比邻星或
+/// TRAPPIST-1 e。恒星与系外行星各有自己的 `&'static CelestialBody` 表
+/// （`mps_formula::stellar_bodies` / `crate::exoplanets`），归档用这个枚举标明
+/// 「该去哪一个表里找」。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum CelestialBodyKind {
+    /// 邻近恒星（`mps_formula::stellar_bodies`）。
+    Stellar,
+    /// 系外行星（`crate::exoplanets`）。
+    Exoplanet,
+}
+
+impl CelestialBodyKind {
+    /// 归档用的稳定编码（**不要改这些数字**：改了旧档就读不出）。
+    pub const fn code(self) -> u8 {
+        match self {
+            Self::Stellar => 0,
+            Self::Exoplanet => 1,
+        }
+    }
+
+    /// 从归档字节还原；未知编码返回 `None`。
+    pub const fn from_code(code: u8) -> Option<Self> {
+        match code {
+            0 => Some(Self::Stellar),
+            1 => Some(Self::Exoplanet),
+            _ => None,
+        }
+    }
+}
+
+/// 一个天体源的**身份**：太阳系 id，或（类别 + 名字）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CelestialIdentity {
+    /// 太阳系天体（`CelestialBodyId` 的稳定序号 `0..=9`）。
+    Solar(u8),
+    /// 非太阳系天体。
+    Named(CelestialBodyKind, String),
+}
+
+/// 解析一个 `&'static CelestialBody` 的身份。
+///
+/// 先按**地址**比对太阳系表（`get_celestial_body` 返回的都是 `&'static`），
+/// 再在恒星表与行星表里按地址找。都找不到返回 `None`——那意味着这是一个
+/// **宿主自己构造**、两张静态表里都没有的体，归档无法表达它（见
+/// [`WorldStoreError::UnnamedCelestial`]）。
+pub fn celestial_identity(
+    body: &'static mps_formula::celestial_data::CelestialBody,
+) -> Option<CelestialIdentity> {
+    use mps_formula::celestial_data::{CelestialBodyId, get_celestial_body};
+
+    let ids = [
+        CelestialBodyId::Sun,
+        CelestialBodyId::Mercury,
+        CelestialBodyId::Venus,
+        CelestialBodyId::Earth,
+        CelestialBodyId::Moon,
+        CelestialBodyId::Mars,
+        CelestialBodyId::Jupiter,
+        CelestialBodyId::Saturn,
+        CelestialBodyId::Uranus,
+        CelestialBodyId::Neptune,
+    ];
+    for id in ids {
+        if std::ptr::eq(get_celestial_body(id), body) {
+            return Some(CelestialIdentity::Solar(id as u8));
+        }
+    }
+    // 恒星表：按地址找（名字作为身份）。
+    if let Some(b) = mps_formula::stellar_bodies::stellar_bodies()
+        .iter()
+        .find(|b| std::ptr::eq(*b, body))
+    {
+        return Some(CelestialIdentity::Named(
+            CelestialBodyKind::Stellar,
+            b.name.to_owned(),
+        ));
+    }
+    // 系外行星表。
+    if let Some(b) = crate::exoplanets::planet_bodies()
+        .iter()
+        .find(|b| std::ptr::eq(*b, body))
+    {
+        return Some(CelestialIdentity::Named(
+            CelestialBodyKind::Exoplanet,
+            b.name.to_owned(),
+        ));
+    }
+    None
+}
+
+/// 按身份取回 `&'static CelestialBody`。
+///
+/// 找不到返回 `None`（归档里的名字在当前表里不存在——通常是构建版本不同）。
+pub fn celestial_by_identity(
+    identity: &CelestialIdentity,
+) -> Option<&'static mps_formula::celestial_data::CelestialBody> {
+    match identity {
+        CelestialIdentity::Solar(id) => {
+            mps_formula::celestial_data::celestial_body_id_from_u32(u32::from(*id))
+                .map(mps_formula::celestial_data::get_celestial_body)
+        }
+        CelestialIdentity::Named(CelestialBodyKind::Stellar, name) => {
+            mps_formula::stellar_bodies::stellar_body(name)
+        }
+        CelestialIdentity::Named(CelestialBodyKind::Exoplanet, name) => {
+            crate::exoplanets::planet_body(name)
+        }
+    }
+}
 
 pub(crate) fn celestial_id_of(body: &'static mps_formula::celestial_data::CelestialBody) -> u8 {
     use mps_formula::celestial_data::{CelestialBodyId, get_celestial_body};
@@ -606,6 +733,24 @@ fn encode_world(a: &WorldArchive) -> Vec<u8> {
     put_varint(&mut body, a.celestials.len() as u64);
     for c in &a.celestials {
         body.push(c.body_id);
+        // 非太阳系天体：`body_id == CELESTIAL_ID_UNKNOWN`，紧随类别 + 名字。
+        //
+        // **判据只有 `body_id` 一个**，编解码因此严格对称：解码端看到
+        // `CELESTIAL_ID_UNKNOWN` 就必须读类别 + 名字，否则一个字节都不多读。
+        // 太阳系天体的写出格式与 v4 完全一致，所以 v4 档照旧可读。
+        //
+        // 缺名字的「无名天体」（宿主自己构造、两张静态表里都没有的体）写一个
+        // 非法类别 `0xFF`：解码端会明确报 `celestial_body_kind` 损坏，而不是把
+        // 后面的字节当成名字读出一堆垃圾。
+        if c.body_id == CELESTIAL_ID_UNKNOWN {
+            match (&c.body_kind, &c.body_name) {
+                (Some(kind), Some(name)) => {
+                    body.push(kind.code());
+                    put_str(&mut body, name);
+                }
+                _ => body.push(0xFF),
+            }
+        }
         put_vec3(&mut body, c.position);
         put_varint(&mut body, c.frame.map_or(0, |f| f.index() as u64 + 1));
         put_varint(&mut body, c.max_sh_degree as u64);
@@ -910,6 +1055,22 @@ pub fn decode_world(bytes: &[u8]) -> Result<WorldArchive> {
     for _ in 0..celestial_count {
         let body_id = *body.get(pos).ok_or_else(|| corrupt("celestial_body_id"))?;
         pos += 1;
+        // 非太阳系天体：`CELESTIAL_ID_UNKNOWN` 后面跟类别 + 名字（见编码侧）。
+        // 太阳系天体一个字节都不多读——这正是 v4 档仍可读的原因。
+        let (body_kind, body_name) = if body_id == CELESTIAL_ID_UNKNOWN {
+            let kind_code = *body
+                .get(pos)
+                .ok_or_else(|| corrupt("celestial_body_kind"))?;
+            pos += 1;
+            let kind = CelestialBodyKind::from_code(kind_code)
+                .ok_or_else(|| corrupt("celestial_body_kind"))?;
+            (
+                Some(kind),
+                Some(get_str(body, &mut pos).ok_or_else(|| corrupt("celestial_body_name"))?),
+            )
+        } else {
+            (None, None)
+        };
         let position = takev3!("celestial_position");
         let frame_raw = take!("celestial_frame");
         let frame = if frame_raw == 0 {
@@ -940,6 +1101,8 @@ pub fn decode_world(bytes: &[u8]) -> Result<WorldArchive> {
         }
         celestials.push(ArchivedCelestial {
             body_id,
+            body_kind,
+            body_name,
             position,
             frame,
             max_sh_degree,

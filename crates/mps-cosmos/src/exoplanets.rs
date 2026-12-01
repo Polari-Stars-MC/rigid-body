@@ -202,7 +202,7 @@ pub fn register_exoplanet_gravity(world: &mut CosmosWorld, frames: &ExoplanetFra
 }
 
 /// 行星的 `CelestialBody` 表（`mass_earth` 未知的不在里面）。
-fn planet_bodies() -> &'static Vec<mps_formula::celestial_data::CelestialBody> {
+pub fn planet_bodies() -> &'static Vec<mps_formula::celestial_data::CelestialBody> {
     use std::sync::OnceLock;
     static BODIES: OnceLock<Vec<mps_formula::celestial_data::CelestialBody>> = OnceLock::new();
     BODIES.get_or_init(|| {
@@ -255,4 +255,13 @@ pub fn planets_of<'a>(
         .iter()
         .filter(move |(n, _)| names.contains(n))
         .map(|(n, f)| (*n, *f))
+}
+/// 按名字取行星的 `CelestialBody`（大小写不敏感）。`None` = 不在表里。
+///
+/// 世界快照需要它：归档存的是**名字**而不是表下标，这样 `EXOPLANETS` 重排时
+/// 旧档不会静默指到另一颗行星上。
+pub fn planet_body(name: &str) -> Option<&'static mps_formula::celestial_data::CelestialBody> {
+    planet_bodies()
+        .iter()
+        .find(|b| b.name.eq_ignore_ascii_case(name))
 }

@@ -405,8 +405,8 @@ mod tests {
 
         assert_eq!(WORLD_ARCHIVE_MAGIC, 0x5753_504D);
         assert_eq!(
-            WORLD_ARCHIVE_VERSION, 4,
-            "v2 arena, v3 orientation, v4 physics environment"
+            WORLD_ARCHIVE_VERSION, 5,
+            "v2 arena, v3 orientation, v4 physics environment, v5 named non-solar celestials"
         );
         assert_eq!(
             WORLD_ARCHIVE_MIN_VERSION, 1,
@@ -895,6 +895,158 @@ mod tests {
                 "{name}: expected InvalidData, got {err:?}"
             );
         }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// **带恒星 / 系外行星引力源的世界必须能存能读**（v5）。
+    ///
+    /// 这是「把银河系存档」的实质验收。修之前：`CelestialBodyId` 只有 10 个太阳系
+    /// 天体，别的源在归档里写成 `CELESTIAL_ID_UNKNOWN(255)`，还原时直接
+    /// `UnknownCelestial(255)` 失败——也就是说**带恒星的世界根本存不下来**。
+    ///
+    /// v5 的做法是给非太阳系天体写「类别 + 名字」，还原时按名字回表。
+    #[test]
+    fn stellar_and_exoplanet_sources_survive_a_round_trip() {
+        use mps_cosmos::exoplanets::{build_exoplanet_systems, register_exoplanet_gravity};
+        use mps_cosmos::galaxy::{build_nearby_stars, register_stellar_gravity};
+        use mps_cosmos::world_store::CelestialBodyKind;
+
+        let root = temp_root("named_celestials");
+        let store = WorldStore::new(&root);
+
+        let mut w = CosmosWorld::new(CosmosWorldConfig::default());
+        let stars = build_nearby_stars(&mut w, None).expect("stars");
+        let n_stars = register_stellar_gravity(&mut w, &stars);
+        assert_eq!(n_stars, 30, "the whole stellar catalogue is registered");
+        let exo = build_exoplanet_systems(&mut w, &stars);
+        let n_planets = register_exoplanet_gravity(&mut w, &exo);
+        assert_eq!(n_planets, 11, "every exoplanet with a measured mass");
+        assert_eq!(w.celestials().len(), n_stars + n_planets);
+
+        let archive = w.build_world_archive();
+        // 身份表达正确：30 颗恒星 + 11 颗行星都带类别与名字。
+        let named = archive
+            .celestials
+            .iter()
+            .filter(|c| c.body_kind.is_some() && c.body_name.is_some())
+            .count();
+        assert_eq!(
+            named,
+            n_stars + n_planets,
+            "all non-solar sources are named"
+        );
+        let kinds: std::collections::BTreeSet<_> = archive
+            .celestials
+            .iter()
+            .filter_map(|c| c.body_kind)
+            .collect();
+        assert!(kinds.contains(&CelestialBodyKind::Stellar));
+        assert!(kinds.contains(&CelestialBodyKind::Exoplanet));
+
+        store.save("galaxy", &archive).expect("save");
+        let loaded = store.load("galaxy").expect("load");
+        let mut w2 = CosmosWorld::new(CosmosWorldConfig::default());
+        w2.restore_world(&loaded)
+            .expect("a world with stellar + exoplanet sources must restore");
+
+        // 每个源都回来了，且 GM 与名字完全一致。
+        assert_eq!(w2.celestials().len(), n_stars + n_planets);
+        for (a, b) in w.celestials().iter().zip(w2.celestials().iter()) {
+            assert_eq!(
+                a.body.name, b.body.name,
+                "source order and identity preserved"
+            );
+            assert_eq!(
+                a.body.gm.to_bits(),
+                b.body.gm.to_bits(),
+                "{}: GM must survive the round trip",
+                a.body.name
+            );
+            assert_eq!(a.frame, b.frame, "{}: frame must survive", a.body.name);
+            assert_eq!(a.position, b.position, "{}: position", a.body.name);
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 归档里的**名字**在当前表里找不到时必须报错，不能静默换成别的天体。
+    ///
+    /// 静默替换的后果是「升级后同一份存档的动力学悄悄变了」——比读档失败难查得多。
+    #[test]
+    fn unknown_stellar_name_is_rejected_not_silently_substituted() {
+        use mps_cosmos::galaxy::{build_nearby_stars, register_stellar_gravity};
+        use mps_cosmos::world_store::{CelestialBodyKind, WorldStoreError};
+
+        let mut w = CosmosWorld::new(CosmosWorldConfig::default());
+        let stars = build_nearby_stars(&mut w, None).expect("stars");
+        register_stellar_gravity(&mut w, &stars);
+        let mut archive = w.build_world_archive();
+
+        // 把第一个恒星源改名成一个不存在的天体。
+        let first = archive
+            .celestials
+            .iter_mut()
+            .find(|c| c.body_kind == Some(CelestialBodyKind::Stellar))
+            .expect("a stellar source");
+        first.body_name = Some("Nibiru".to_owned());
+
+        let mut w2 = CosmosWorld::new(CosmosWorldConfig::default());
+        match w2.restore_world(&archive) {
+            Err(WorldStoreError::UnknownCelestialName(name)) => {
+                assert_eq!(name, "Nibiru", "the error must name the missing body");
+            }
+            other => panic!("expected UnknownCelestialName, got {other:?}"),
+        }
+    }
+
+    /// **无名天体**（宿主自己构造、两张静态表里都没有的体）必须在解码期被拒绝。
+    ///
+    /// 编码侧对 `body_id == CELESTIAL_ID_UNKNOWN` 且没有名字的情形写一个非法类别
+    /// `0xFF`。走真实的 encode → decode 路径（不手改字节，那会先撞上校验和，
+    /// 测出来的就不是这件事了）。
+    #[test]
+    fn unnamed_celestial_is_rejected_at_decode_time() {
+        use mps_cosmos::world_store::{ArchivedCelestial, CELESTIAL_ID_UNKNOWN, CelestialBodyKind};
+
+        // 类别编码的边界：合法只有 0 与 1。
+        assert_eq!(
+            CelestialBodyKind::from_code(0),
+            Some(CelestialBodyKind::Stellar)
+        );
+        assert_eq!(
+            CelestialBodyKind::from_code(1),
+            Some(CelestialBodyKind::Exoplanet)
+        );
+        assert!(CelestialBodyKind::from_code(2).is_none());
+        assert!(CelestialBodyKind::from_code(0xFE).is_none());
+        assert!(CelestialBodyKind::from_code(0xFF).is_none());
+
+        let root = temp_root("unnamed_celestial");
+        let store = WorldStore::new(&root);
+        let w = rich_world();
+        let mut archive = w.build_world_archive();
+        // 手动塞一个「有 id 哨兵但没有名字」的源。
+        archive.celestials.push(ArchivedCelestial {
+            body_id: CELESTIAL_ID_UNKNOWN,
+            body_kind: None,
+            body_name: None,
+            position: Vector::ZERO,
+            frame: None,
+            max_sh_degree: 0,
+            enabled: true,
+            j_zonal: [0.0; 5],
+            j_zonal_n: 0,
+        });
+        // 写出来是「忠实的 dump」（格式合法），但内容表达不了身份。
+        store.save("unnamed", &archive).expect("save");
+        let err = match store.load("unnamed") {
+            Ok(_) => panic!("an unnamed non-solar celestial must not decode"),
+            Err(e) => e,
+        };
+        assert_eq!(
+            err.kind(),
+            std::io::ErrorKind::InvalidData,
+            "expected InvalidData, got {err:?}"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 }
