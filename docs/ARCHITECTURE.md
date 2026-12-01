@@ -2,6 +2,10 @@
 
 本文描述仓库里**已经存在**的结构。决定的理由在 [adr/](adr/README.md)；不许跨越的线在 [BOUNDARY.md](BOUNDARY.md)。
 
+> **分区读取**（`AGENTS.md` §2 会指向这里）：改动只读相关段，不必全文。
+> 两个 workspace L5-24 · 三层职责 L25-75 · 过 ABI 的东西 L76-93 · 并行与 profile L94-99 · 测试与文档站 L100-105 · 源文件导览 L106+
+
+
 ## 仓库里有两个 workspace
 
 根 `Cargo.toml` 的 members 是 `crates/` 下 10 个包：9 个 `mps-*` 加上不发布的 `xtask`。`exclude = ["rapier", "docs"]`：`rapier/` 是上游 `rapier3d-f64` 的 vendored fork，自带 workspace；`docs/` 不是 crate。`rapier3d` 这个依赖名指向 `rapier/crates/rapier3d-f64`，并打开 `parallel`。
