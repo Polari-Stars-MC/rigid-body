@@ -167,6 +167,26 @@ pub fn jbytearray_set(env: &JNIEnv, data: jbyteArray, bytes: &[u8]) -> bool {
     env.set_byte_array_region(&*data, 0, signed).is_ok()
 }
 
+/// Write `values` into a Java `double[]`（长度不足时返回 `false`，不部分写入）。
+///
+/// 与 [`jbytearray_set`] 同构：只在 Java 数组够长时写，避免截断一个「成功」的外观。
+pub fn jdoublearray_set(env: &JNIEnv, data: jdoubleArray, values: &[f64]) -> bool {
+    if data.is_null() {
+        return false;
+    }
+    // SAFETY: 同 `jbytearray_set`——只为 `data` 提供本地引用包装。
+    let data = unsafe { JDoubleArray::from_raw(data) };
+    let data = ManuallyDrop::new(data);
+
+    let Ok(len) = env.get_array_length(&*data) else {
+        return false;
+    };
+    if (len as usize) < values.len() {
+        return false;
+    }
+    env.set_double_array_region(&*data, 0, values).is_ok()
+}
+
 /// Reject a copy that is shorter than the size the callee will traverse.
 ///
 /// Rounded up to whole pages in the message so a 128³ voxel volume reports

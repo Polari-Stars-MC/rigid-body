@@ -2714,6 +2714,61 @@ jni_space!(int cosmosWorldSetTime(long world, long micros) {
     mps_cosmos::ffi::cosmos_world_set_time(world as isize as *mut CosmosWorld, micros) as jint
 });
 
+// 预置天体目录（ADR-0059）：邻近恒星与系外行星。
+//
+// 四个入口返回**建/注册了几个**；失败返回 `ERR_*`（>= 100 的错误码不会与计数混淆，
+// 计数最多是星表长度 30 / 行星数 11）。`cosmosWorldBuildNearbyStars` 的 `galaxy`
+// 传 0 表示「没有，自己建一条银河系骨架」。
+jni_space!(int cosmosWorldBuildNearbyStars(long world, long galaxy) {
+    mps_cosmos::ffi::cosmos_world_build_nearby_stars(
+        world as isize as *mut CosmosWorld,
+        galaxy as u64,
+    ) as jint
+});
+jni_space!(int cosmosWorldRegisterStellarGravity(long world, int n) {
+    mps_cosmos::ffi::cosmos_world_register_stellar_gravity(
+        world as isize as *mut CosmosWorld,
+        n as u32,
+    ) as jint
+});
+// 按名字查帧（返回帧号，0 = 没找到）。名字用 byte[] 传，与既有字符串入口一致。
+jni_e_c!(int cosmosFrameByName(env _env, class _class, long world, byte_array name) {
+    let Some(bytes) = jbytearray_to_array(&_env, name) else {
+        return 0;
+    };
+    mps_cosmos::ffi::cosmos_frame_by_name(
+        world as isize as *const CosmosWorld,
+        bytes.as_ptr(),
+        bytes.len() as u32,
+    ) as jint
+});
+jni_space!(int cosmosWorldCelestialCount(long world) {
+    mps_cosmos::ffi::cosmos_world_celestial_count(world as isize as *const CosmosWorld) as jint
+});
+jni_space!(int cosmosWorldBuildExoplanets(long world) {
+    mps_cosmos::ffi::cosmos_world_build_exoplanets(world as isize as *mut CosmosWorld) as jint
+});
+jni_space!(int cosmosWorldRegisterExoplanetGravity(long world) {
+    mps_cosmos::ffi::cosmos_world_register_exoplanet_gravity(
+        world as isize as *mut CosmosWorld,
+    ) as jint
+});
+// 天体引力源在**根帧**里的位置写进 `out`（3 个 double，xyz）。返回 0 = 成功。
+jni_e_c!(int cosmosWorldCelestialRootPosition(env _env, class _class, long world, int index,
+        double_array out) {
+    // 栈上 3 个 f64，避免依赖 Java 数组的直接地址。
+    let mut buf = [0.0f64; 3];
+    let rc = mps_cosmos::ffi::cosmos_world_celestial_root_position(
+        world as isize as *const CosmosWorld,
+        index as u32,
+        buf.as_mut_ptr(),
+    );
+    if rc == 0 {
+        crate::helper::jdoublearray_set(&_env, out, &buf);
+    }
+    rc as jint
+});
+
 // 读档 + 补算到世界现在。out_steps / out_gap 是可选的输出缓冲（传 0 即不写）。
 jni_e_c!(int cosmosDomainRestoreCatchUp(env _env, class _class, long world, int frame,
         byte_array path, long out_steps, long out_gap) {

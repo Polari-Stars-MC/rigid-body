@@ -979,3 +979,161 @@ fn frame_name_does_not_affect_dynamics() {
         "改名不能改变动力学（v_y）"
     );
 }
+
+/// 预置天体目录的 C ABI 面（ADR-0059）。
+///
+/// 覆盖五个新入口，重点是两条**容易静默错**的约定：
+///
+/// 1. **帧句柄是 1-based**（`0` = 没有），与 `cosmos_frame_set_name` 一致；
+/// 2. **带帧引力源的 `position` 是帧内坐标**，根帧位置必须走
+///    `cosmos_world_celestial_root_position`。
+mod astronomy_catalogue {
+    use mps_cosmos::ffi::{
+        cosmos_frame_by_name, cosmos_world_build_exoplanets, cosmos_world_build_nearby_stars,
+        cosmos_world_celestial_count, cosmos_world_celestial_root_position,
+        cosmos_world_register_exoplanet_gravity, cosmos_world_register_stellar_gravity,
+    };
+    use mps_cosmos::world::{CosmosWorld, CosmosWorldConfig, OrbitIntegration};
+    use rapier3d::prelude::Vector;
+
+    fn world() -> CosmosWorld {
+        CosmosWorld::new(CosmosWorldConfig {
+            gravity: Vector::ZERO,
+            dt: 1.0,
+            solver_iterations: 4,
+            ccd_substeps: 0,
+            n_body_softening_sq: 0.0,
+            orbit_integration: OrbitIntegration::Verlet,
+            verlet_substeps: 1,
+            ..CosmosWorldConfig::default()
+        })
+    }
+
+    /// 取一个指针的 `*mut` 视图（测试里就地借用，不跨语句保存）。
+    fn ptr(w: &mut CosmosWorld) -> *mut CosmosWorld {
+        w as *mut _
+    }
+
+    #[test]
+    fn catalogue_entries_build_and_register() {
+        let mut w = world();
+        let p = ptr(&mut w);
+
+        // galaxy = 0 → 自建一条 Universe → Domain → Galaxy 骨架。
+        let stars = cosmos_world_build_nearby_stars(p, 0);
+        assert_eq!(stars, 30, "the whole catalogue becomes Star frames");
+
+        // 名字查帧：FFI 句柄 1-based。
+        let name = "Proxima Centauri";
+        let frame = cosmos_frame_by_name(p, name.as_ptr(), name.len() as u32);
+        assert!(frame > 0, "Proxima must be found by name");
+        // 帧图内部是 0-based，名字查帧返回 (index + 1)。
+        assert_eq!(
+            w.frames()
+                .graph()
+                .frame_by_name(name)
+                .map(|f| f.index() + 1),
+            Some(frame),
+            "the FFI handle is 1-based, matching cosmos_frame_set_name"
+        );
+        // 空名字/未知名都不算命中。
+        assert_eq!(cosmos_frame_by_name(p, name.as_ptr(), 0), 0);
+        let missing = "Nibiru";
+        assert_eq!(
+            cosmos_frame_by_name(p, missing.as_ptr(), missing.len() as u32),
+            0
+        );
+
+        // 全部注册 / 只注册最近 1 颗。
+        assert_eq!(cosmos_world_register_stellar_gravity(p, 0), 30);
+        assert_eq!(cosmos_world_register_stellar_gravity(p, 1), 1);
+
+        // 系外行星帧 + 引力源。
+        assert_eq!(cosmos_world_build_exoplanets(p), 11);
+        assert_eq!(cosmos_world_register_exoplanet_gravity(p), 11);
+
+        let count = cosmos_world_celestial_count(p);
+        assert_eq!(
+            count,
+            30 + 1 + 11,
+            "30 stars + 1 nearest again + 11 planets"
+        );
+    }
+
+    /// `cosmos_world_celestial_root_position` 给出**根帧**坐标。
+    ///
+    /// 带帧源的 `position` 是帧内坐标（这里是 0），所以直接读它只能得到 0——那是错的
+    /// 口径。这条断言钉住「必须走这个入口换算」。
+    #[test]
+    fn celestial_root_position_converts_frame_local_to_root() {
+        let mut w = world();
+        let p = ptr(&mut w);
+        cosmos_world_build_nearby_stars(p, 0);
+        cosmos_world_register_stellar_gravity(p, 0);
+        let count = cosmos_world_celestial_count(p);
+        assert_eq!(count, 30);
+
+        // 帧内 position 全是 0（恒星就在自己帧的原点）。
+        assert!(
+            w.celestials().iter().all(|c| c.position == Vector::ZERO),
+            "framed sources store frame-local coordinates; a star sits at its own origin"
+        );
+
+        let mut saw_far = false;
+        for i in 0..count {
+            let mut out = [0.0f64; 3];
+            assert_eq!(
+                cosmos_world_celestial_root_position(p, i, out.as_mut_ptr()),
+                0,
+                "index {i} must convert"
+            );
+            let len = (out[0] * out[0] + out[1] * out[1] + out[2] * out[2]).sqrt();
+            assert!(len.is_finite(), "index {i}: root position must be finite");
+            if len > 1.0e15 {
+                saw_far = true;
+            }
+        }
+        assert!(
+            saw_far,
+            "catalogued stars are light-years from the origin in root coordinates"
+        );
+
+        // 越界必须失败（返回非 0），而不是写垃圾。
+        let mut out = [0.0f64; 3];
+        assert_ne!(
+            cosmos_world_celestial_root_position(p, count, out.as_mut_ptr()),
+            0,
+            "out-of-range index must be rejected"
+        );
+    }
+
+    /// `galaxy` 参数是 1-based：传一个真实帧号时复用该帧，不新建第二个银河系。
+    #[test]
+    fn galaxy_argument_is_one_based_and_reused() {
+        let mut w = world();
+        let p = ptr(&mut w);
+        // 先建一次（自建骨架），拿到一个 galaxy 帧。
+        assert_eq!(cosmos_world_build_nearby_stars(p, 0), 30);
+        let galaxy_frame = w
+            .frames()
+            .graph()
+            .frame_by_name("银河系")
+            .expect("the skeleton names its galaxy");
+        let handle = u64::from(galaxy_frame.index()) + 1;
+        let before = w.frames().graph().len();
+
+        // 复用：帧数只在已有的 Galaxy 下新增星域，不会多出一条 Universe/Domain/Galaxy。
+        assert_eq!(cosmos_world_build_nearby_stars(p, handle), 30);
+        let galax = w
+            .frames()
+            .graph()
+            .ids()
+            .filter(|id| w.frames().graph().frame(*id).and_then(|f| f.name()) == Some("银河系"))
+            .count();
+        assert_eq!(
+            galax, 1,
+            "galaxy=handle must reuse, not create a second one"
+        );
+        assert!(w.frames().graph().len() > before, "frames were appended");
+    }
+}

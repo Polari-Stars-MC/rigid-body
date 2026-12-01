@@ -114,3 +114,173 @@ fn near_field_uses_plummer_softening_instead_of_hard_cutoff() {
         "n_body near field softened (was skipped entirely)"
     );
 }
+
+/// `CelestialSource::position` 的**口径**：`frame` 为 `None` 时是根帧坐标，
+/// 为 `Some` 时是**帧内**坐标。
+///
+/// 这条守两件事：
+///
+/// 1. `celestial_root_position` 按帧图正确换算（唯一正确的根帧坐标入口）；
+/// 2. `recenter` **不**动带帧源的 `position`——它只挪根帧视图，帧内状态逐位不变。
+///    修之前 `recenter` 无差别地给所有源加偏移，30 个恒星源的 `position` 全部从
+///    `ZERO` 变成 `-1e9`，引力直接算错且不报错。
+mod source_position_semantics {
+    use mps_cosmos::galaxy::{build_nearby_stars, register_stellar_gravity};
+    use mps_cosmos::world::{CosmosWorld, CosmosWorldConfig, OrbitIntegration};
+    use rapier3d::prelude::Vector;
+
+    fn world() -> CosmosWorld {
+        CosmosWorld::new(CosmosWorldConfig {
+            gravity: Vector::ZERO,
+            dt: 1.0,
+            solver_iterations: 4,
+            ccd_substeps: 0,
+            n_body_softening_sq: 0.0,
+            orbit_integration: OrbitIntegration::Verlet,
+            verlet_substeps: 1,
+            ..CosmosWorldConfig::default()
+        })
+    }
+
+    /// 带帧源的 `position` 是帧内坐标，`celestial_root_position` 才给出根帧位置。
+    #[test]
+    fn framed_source_position_is_frame_local_and_root_position_converts() {
+        let mut w = world();
+        let stars = build_nearby_stars(&mut w, None).expect("stars");
+        register_stellar_gravity(&mut w, &stars);
+
+        let mut off_origin = 0;
+        for (i, src) in w.celestials().iter().enumerate() {
+            // 带帧源：position 必须是帧内 ZERO（恒星在自己帧的原点）。
+            assert!(src.frame.is_some(), "stellar sources declare their frame");
+            assert_eq!(
+                src.position,
+                Vector::ZERO,
+                "{}: a framed source's position is FRAME-LOCAL; a star sits at its own origin",
+                src.body.name
+            );
+            // 换算出的根帧位置必须真的是光年级（不是原点）。
+            let root = w
+                .celestial_root_position(i)
+                .expect("root position must be computable");
+            assert_eq!(
+                root,
+                w.frames()
+                    .graph()
+                    .origin_in_root(src.frame.unwrap())
+                    .unwrap()
+                    .to_vector(),
+                "{}: root position must be the frame origin plus the local offset",
+                src.body.name
+            );
+            if root != Vector::ZERO {
+                off_origin += 1;
+            }
+        }
+        assert!(
+            off_origin > 0,
+            "sanity: the catalogued stars are light-years from the world origin"
+        );
+        // 越界返回 None。
+        assert!(w.celestial_root_position(w.celestials().len()).is_none());
+    }
+
+    /// `recenter` 只挪根帧视图：带帧源的 `position` **逐位不变**，无帧源跟着平移。
+    #[test]
+    fn recenter_leaves_framed_sources_alone_but_moves_root_sources() {
+        use mps_cosmos::gravity::CelestialSource;
+        use mps_formula::celestial_data::{CelestialBodyId, get_celestial_body};
+
+        let mut w = world();
+        let stars = build_nearby_stars(&mut w, None).expect("stars");
+        register_stellar_gravity(&mut w, &stars);
+        // 再挂一个**无帧**源（根帧坐标）。
+        let mut root_src = CelestialSource::new(get_celestial_body(CelestialBodyId::Earth), 0);
+        root_src.position = Vector::new(1.0e10, 0.0, 0.0);
+        root_src.frame = None;
+        let root_index = w.add_celestial(root_src);
+
+        let framed_before: Vec<Vector> = w
+            .celestials()
+            .iter()
+            .filter(|c| c.frame.is_some())
+            .map(|c| c.position)
+            .collect();
+        let root_before = w.celestials()[root_index].position;
+        let pivot = Vector::new(1.0e9, 0.0, 0.0);
+
+        let applied = w.recenter(pivot);
+        assert_eq!(applied, -pivot, "the applied offset is -pivot");
+
+        let framed_after: Vec<Vector> = w
+            .celestials()
+            .iter()
+            .filter(|c| c.frame.is_some())
+            .map(|c| c.position)
+            .collect();
+        assert_eq!(
+            framed_before.len(),
+            framed_after.len(),
+            "no framed source may appear or disappear"
+        );
+        for (before, after) in framed_before.iter().zip(framed_after.iter()) {
+            assert_eq!(
+                (before.x.to_bits(), before.y.to_bits(), before.z.to_bits()),
+                (after.x.to_bits(), after.y.to_bits(), after.z.to_bits()),
+                "recenter must NOT touch a framed source's frame-local position \
+                 ({before:?} became {after:?}); doing so moves the star off its own \
+                 frame origin and silently zeroes its gravity"
+            );
+        }
+        // 无帧源必须跟着平移。
+        assert_eq!(
+            w.celestials()[root_index].position,
+            root_before + applied,
+            "a root-coordinate source must move with the origin shift"
+        );
+    }
+
+    /// 平移不变量：`recenter` 之后，帧内物理**逐位不变**。
+    #[test]
+    fn recenter_does_not_change_frame_local_physics() {
+        use mps_cosmos::bodies::satellite_builder;
+        use mps_cosmos::offset::Position;
+
+        let build = || {
+            let mut w = world();
+            let stars = build_nearby_stars(&mut w, None).expect("stars");
+            register_stellar_gravity(&mut w, &stars);
+            let proxima = stars.star("Proxima Centauri").expect("Proxima");
+            let h = w.insert_body(satellite_builder(1.0e3, Vector::ZERO, Vector::ZERO, 1.0));
+            w.assign_frame_local(h, proxima, Position::new(1.495_978_707e11, 0.0, 0.0))
+                .expect("assign");
+            let v0 = (mps_formula::stellar_bodies::stellar_body("Proxima Centauri")
+                .unwrap()
+                .gm
+                / 1.495_978_707e11_f64)
+                .sqrt();
+            w.frames_mut().set_velocity(h, Vector::new(0.0, v0, 0.0));
+            (w, h)
+        };
+
+        let (mut plain, h_plain) = build();
+        let (mut moved, h_moved) = build();
+        moved.recenter(Vector::new(1.0e12, -2.0e12, 3.0e11));
+
+        for _ in 0..100 {
+            plain.step(1.0);
+            moved.step(1.0);
+        }
+        let a = plain.frames().state(h_plain).expect("a").position.xyz();
+        let b = moved.frames().state(h_moved).expect("b").position.xyz();
+        assert_eq!(
+            a.0.to_bits(),
+            b.0.to_bits(),
+            "recenter must not change frame-local physics: {:.17e} vs {:.17e}",
+            a.0,
+            b.0
+        );
+        assert_eq!(a.1.to_bits(), b.1.to_bits());
+        assert_eq!(a.2.to_bits(), b.2.to_bits());
+    }
+}

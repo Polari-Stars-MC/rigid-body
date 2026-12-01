@@ -148,4 +148,28 @@ impl FrameGraph {
             .find_map(|f| f.domain.as_ref().map(|d| d.edge_exp()))?;
         crate::domain::DomainLattice::new(edge_exp)?.index_of(world)
     }
+    /// 按**名字**查帧（第一个匹配；名字不必唯一）。
+    ///
+    /// 名字是宿主与数据层之间的天然键：预置星表用恒星名、系外行星用行星名。有了
+    /// 这个入口，C ABI 就不必要求宿主保存帧号，也不必给 `build_*` 入口加输出数组。
+    ///
+    /// 复杂度是 `O(n)` 线性扫描——帧数量是场景级的（几十到几百），不值得为它维护
+    /// 一张反向索引并在 `set_name` 时保持同步（那会引入「索引与真值不一致」这一整类
+    /// bug）。真的需要频繁按名字查时再优化。
+    pub fn frame_by_name(&self, name: &str) -> Option<FrameId> {
+        self.frames
+            .iter()
+            .flatten()
+            .find(|f| f.name() == Some(name))
+            .map(|f| f.id())
+    }
+
+    /// 所有名字等于 `name` 的帧（同名帧在手工场景里是可能的）。
+    pub fn frames_named<'a>(&'a self, name: &'a str) -> impl Iterator<Item = FrameId> + 'a {
+        self.frames
+            .iter()
+            .flatten()
+            .filter(move |f| f.name() == Some(name))
+            .map(|f| f.id())
+    }
 }

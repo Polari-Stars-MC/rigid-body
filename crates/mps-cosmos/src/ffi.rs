@@ -2945,3 +2945,228 @@ pub extern "C" fn cosmos_world_restore_frame_domains(
         }
     })
 }
+// ---------------------------------------------------------------------------
+// 预置天体目录：邻近恒星与系外行星（ADR-0059）
+// ---------------------------------------------------------------------------
+
+/// 用预置星表在银河系里建出其他恒星系（`Star` 帧 + 各自的 `Sector` 帧）。
+///
+/// `galaxy`：银河系帧。传 `0` 表示**没有**，本入口自己建一条
+/// `Universe → Domain → Galaxy` 骨架；传非零则复用（通常是太阳系那条，避免出现
+/// 两个银河系）。
+///
+/// 返回成功创建的 `Star` 帧数（失败返回 `ERR_*`）。`0` 也可能是「星表为空」——
+/// 那是编译期常量，实际不会发生。
+///
+/// # 为什么用计数而不是输出数组
+///
+/// 帧号可以事后用 [`cosmos_frame_child_count`] / [`cosmos_frame_child_at`] 遍历，
+/// 也可以按名字查（[`cosmos_frame_by_name`]）。给每个入口加输出指针会让 ABI 面
+/// 膨胀，而真正需要的「建了多少」用一个计数就够。
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_world_build_nearby_stars(world: *mut CosmosWorld, galaxy: u64) -> u32 {
+    ffi_guard(ERR_NULL_POINTER, || {
+        let Some(w) = (unsafe { world.as_mut() }) else {
+            set_error(ERR_NULL_POINTER, "cosmos world is null");
+            return ERR_NULL_POINTER;
+        };
+        // FFI 的帧句柄是 **1-based**（  = 没有），帧图内部是 0-based：
+        // 与 `cosmos_frame_set_name` 的 `frame.saturating_sub(1)` 同一约定。
+        let galaxy = if galaxy == 0 {
+            None
+        } else {
+            Some(crate::frames::FrameId::from_index(
+                u32::try_from(galaxy - 1).unwrap_or(u32::MAX),
+            ))
+        };
+        match crate::galaxy::build_nearby_stars(w, galaxy) {
+            Ok(frames) => u32::try_from(frames.stars.len()).unwrap_or(u32::MAX),
+            Err(e) => {
+                set_error(COSMOS_FRAME_WORLD_INCOMPATIBLE, &format!("{e:?}"));
+                COSMOS_FRAME_WORLD_INCOMPATIBLE
+            }
+        }
+    })
+}
+
+/// 把星表里的恒星注册成引力源。`n` = 只注册最近的 `n` 颗，传 `0` 表示**全部**。
+///
+/// 返回注册了几个。注意这需要先调用 [`cosmos_world_build_nearby_stars`]
+/// ——没有帧的源会被跳过。
+///
+/// `n` 的存在是因为**引力源数量直接决定每步成本**：29 颗恒星会让「只有一艘飞船」
+/// 的场景每步算几十次引力，而多数场景只关心最近的那一颗。
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_world_register_stellar_gravity(world: *mut CosmosWorld, n: u32) -> u32 {
+    ffi_guard(ERR_NULL_POINTER, || {
+        let Some(w) = (unsafe { world.as_mut() }) else {
+            set_error(ERR_NULL_POINTER, "cosmos world is null");
+            return ERR_NULL_POINTER;
+        };
+        // 帧树里的恒星帧 = 已建好的那批。用名字回查，避免要求宿主保存句柄。
+        let names: Vec<&'static str> = mps_formula::galaxy_data::NEARBY_STARS
+            .iter()
+            .map(|s| s.name)
+            .collect();
+        let mut frames = crate::galaxy::StellarFrames {
+            galaxy: crate::frames::FrameId::from_index(0),
+            sectors: std::collections::BTreeMap::new(),
+            stars: Vec::new(),
+        };
+        for name in names {
+            if let Some(f) = w.frames().graph().frame_by_name(name) {
+                frames.stars.push((name, f));
+            }
+        }
+        let take = if n == 0 {
+            frames.stars.len()
+        } else {
+            n as usize
+        };
+        let count = if take >= frames.stars.len() {
+            crate::galaxy::register_stellar_gravity(w, &frames)
+        } else {
+            crate::galaxy::register_nearest_stellar_gravity(w, &frames, take)
+        };
+        u32::try_from(count).unwrap_or(u32::MAX)
+    })
+}
+
+/// 用预置系外行星数据建出 `Planet` 帧（挂在各自的母恒星帧下）。
+///
+/// 返回成功创建的 `Planet` 帧数。母恒星帧不存在时该行星被跳过——所以应当先调用
+/// [`cosmos_world_build_nearby_stars`]。
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_world_build_exoplanets(world: *mut CosmosWorld) -> u32 {
+    ffi_guard(ERR_NULL_POINTER, || {
+        let Some(w) = (unsafe { world.as_mut() }) else {
+            set_error(ERR_NULL_POINTER, "cosmos world is null");
+            return ERR_NULL_POINTER;
+        };
+        // 重建恒星帧表（同上的名字回查）。
+        let mut frames = crate::galaxy::StellarFrames {
+            galaxy: crate::frames::FrameId::from_index(0),
+            sectors: std::collections::BTreeMap::new(),
+            stars: Vec::new(),
+        };
+        for s in mps_formula::galaxy_data::NEARBY_STARS {
+            if let Some(f) = w.frames().graph().frame_by_name(s.name) {
+                frames.stars.push((s.name, f));
+            }
+        }
+        let exo = crate::exoplanets::build_exoplanet_systems(w, &frames);
+        u32::try_from(exo.planets.len()).unwrap_or(u32::MAX)
+    })
+}
+
+/// 把系外行星注册成引力源（`mass_earth` 未知的跳过）。返回注册了几个。
+///
+/// 需要先调用 [`cosmos_world_build_exoplanets`]。
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_world_register_exoplanet_gravity(world: *mut CosmosWorld) -> u32 {
+    ffi_guard(ERR_NULL_POINTER, || {
+        let Some(w) = (unsafe { world.as_mut() }) else {
+            set_error(ERR_NULL_POINTER, "cosmos world is null");
+            return ERR_NULL_POINTER;
+        };
+        let mut frames = crate::exoplanets::ExoplanetFrames {
+            planets: Vec::new(),
+            per_host: std::collections::BTreeMap::new(),
+        };
+        for p in mps_formula::exoplanets::EXOPLANETS {
+            if let Some(f) = w.frames().graph().frame_by_name(p.name) {
+                frames.planets.push((p.name, f));
+            }
+        }
+        let count = crate::exoplanets::register_exoplanet_gravity(w, &frames);
+        u32::try_from(count).unwrap_or(u32::MAX)
+    })
+}
+
+/// 某个天体引力源在**根帧**里的质心位置。返回 `1` = 成功、`0` = 失败。
+///
+/// 需要它的理由：[`CelestialSource::position`] 的口径随 `frame` 变化——声明了帧
+/// 就是**帧内**坐标。想拿「这根恒星在根帧里到底在哪」必须按帧图换算，也就是走这个
+/// 入口。`index` 是 `0..cosmos_world_celestial_count()`。
+///
+/// 位置写进 `out`（3 个 `f64`，`x y z`）。
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_world_celestial_root_position(
+    world: *const CosmosWorld,
+    index: u32,
+    out: *mut f64,
+) -> u32 {
+    ffi_guard(ERR_NULL_POINTER, || {
+        let Some(w) = (unsafe { world.as_ref() }) else {
+            set_error(ERR_NULL_POINTER, "cosmos world is null");
+            return ERR_NULL_POINTER;
+        };
+        if out.is_null() {
+            set_error(ERR_NULL_POINTER, "out is null");
+            return ERR_NULL_POINTER;
+        }
+        let Some(p) = w.celestial_root_position(index as usize) else {
+            set_error(
+                COSMOS_FRAME_WORLD_INCOMPATIBLE,
+                "celestial index or frame invalid",
+            );
+            return COSMOS_FRAME_WORLD_INCOMPATIBLE;
+        };
+        unsafe {
+            *out = p.x;
+            *out.add(1) = p.y;
+            *out.add(2) = p.z;
+        }
+        0
+    })
+}
+/// 按**名字**查帧，返回帧号（`>= 1`）；`0` = 没找到。
+///
+/// 名字是宿主与数据层之间的天然键：预置星表用恒星名、系外行星用行星名、恒星系用
+/// 星域索引描述。有了它，`build_*` 入口不必输出句柄数组，宿主也不必自己遍历帧树。
+///
+/// 同名帧返回**第一个**；要全部用遍历。`name` 为 null 或 `name_len == 0` 时返回 `0`
+/// （空名字不是一个键——空串与 null 在 `cosmos_frame_set_name` 里同义）。
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_frame_by_name(
+    world: *const CosmosWorld,
+    name: *const u8,
+    name_len: u32,
+) -> u32 {
+    ffi_guard(0, || {
+        let Some(w) = (unsafe { world.as_ref() }) else {
+            set_error(ERR_NULL_POINTER, "cosmos world is null");
+            return 0;
+        };
+        if name.is_null() || name_len == 0 {
+            return 0;
+        }
+        if name_len > MAX_OUTPUT_CAPACITY {
+            set_error(ERR_CAPACITY, "name is too long");
+            return 0;
+        }
+        // SAFETY: 调用方保证 `name` 可读 `name_len` 字节。
+        let bytes = unsafe { std::slice::from_raw_parts(name, name_len as usize) };
+        let Ok(text) = std::str::from_utf8(bytes) else {
+            set_error(ERR_INVALID_ARGUMENT, "name must be valid UTF-8");
+            return 0;
+        };
+        match w.frames().graph().frame_by_name(text) {
+            Some(id) => id.index().saturating_add(1),
+            None => 0,
+        }
+    })
+}
+
+/// 天体引力源的数量（`0..count` 是最近一次 `cosmos_world_celestial_root_position`
+/// 的合法 `index` 范围）。
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_world_celestial_count(world: *const CosmosWorld) -> u32 {
+    ffi_guard(0, || {
+        let Some(w) = (unsafe { world.as_ref() }) else {
+            set_error(ERR_NULL_POINTER, "cosmos world is null");
+            return 0;
+        };
+        u32::try_from(w.celestials().len()).unwrap_or(u32::MAX)
+    })
+}

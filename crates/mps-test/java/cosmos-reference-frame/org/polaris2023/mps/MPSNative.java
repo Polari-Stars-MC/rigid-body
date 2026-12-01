@@ -164,6 +164,20 @@ ull。 */
     public static native long cosmosWorldTime(long world);
     /** 把时间轴设到某个时刻（只改标签）。 */
     public static native int cosmosWorldSetTime(long world, long micros);
+    /** 按名字查帧，返回帧号（>=1），0 = 没找到。 */
+    public static native int cosmosFrameByName(long world, byte[] name);
+    /** 天体引力源数量。 */
+    public static native int cosmosWorldCelestialCount(long world);
+    /** 预置天体目录（ADR-0059）：在银河系里建出邻近恒星的 Star 帧。galaxy=0 表示自建。 */
+    public static native int cosmosWorldBuildNearbyStars(long world, long galaxy);
+    /** 把恒星注册成引力源；n=0 表示全部，否则只注册最近的 n 颗。 */
+    public static native int cosmosWorldRegisterStellarGravity(long world, int n);
+    /** 建出系外行星的 Planet 帧（挂在各自母恒星下）。 */
+    public static native int cosmosWorldBuildExoplanets(long world);
+    /** 把系外行星注册成引力源（质量未知的跳过）。 */
+    public static native int cosmosWorldRegisterExoplanetGravity(long world);
+    /** 天体引力源在根帧里的位置写进 out（3 个 double）。返回 0 = 成功。 */
+    public static native int cosmosWorldCelestialRootPosition(long world, int index, double[] out);
     /** 读档 + 补算到世界现在；outSteps/outGap 是可选输出缓冲（0 = 不写）。 */
     public static native int cosmosDomainRestoreCatchUp(long world, int frame, byte[] path,
             long outSteps, long outGap);
@@ -637,6 +651,43 @@ ull。 */
             check(cosmosWorldTime(world) == 3_000_000L,
                     "catch-up consumes backlog; it must not advance the clock");
 
+            // ── 预置天体目录：邻近恒星 + 系外行星（ADR-0059）──────────────
+            // 复用已有的银河系帧（gal 非零），避免建出第二个银河系。
+            int starCount = cosmosWorldBuildNearbyStars(world, gal);
+            check(starCount == 30, "30 catalogued nearby stars, got " + starCount);
+            // 恒星帧按名字可查。
+            long proxima = cosmosFrameByName(world, "Proxima Centauri".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            check(proxima > 0, "Proxima Centauri frame must exist by name");
+            // 全部注册引力源。
+            int stellarSources = cosmosWorldRegisterStellarGravity(world, 0);
+            check(stellarSources == 30, "30 stellar gravity sources, got " + stellarSources);
+            // 只注册最近 1 颗时增量正好是 1。
+            int oneMore = cosmosWorldRegisterStellarGravity(world, 1);
+            check(oneMore == 1, "one nearest star registered, got " + oneMore);
+
+            // 系外行星：11 颗根数齐全的，全部有质量 → 全部建帧且全部注册。
+            int planets = cosmosWorldBuildExoplanets(world);
+            check(planets == 11, "11 exoplanet frames, got " + planets);
+            long trappistE = cosmosFrameByName(world, "TRAPPIST-1 e".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            check(trappistE > 0, "TRAPPIST-1 e frame must exist by name");
+            int planetSources = cosmosWorldRegisterExoplanetGravity(world);
+            check(planetSources == 11, "11 exoplanet gravity sources, got " + planetSources);
+
+            // 带帧源的 position 是**帧内**坐标（这里是 0），所以「根帧位置」必须
+            // 靠专门的入口换算——直接读 position 会得到 0，那是错的口径。
+            int celCount = cosmosWorldCelestialCount(world);
+            check(celCount > 30, "catalogued sources are registered, got " + celCount);
+            double[] celRoot = new double[3];
+            check(cosmosWorldCelestialRootPosition(world, celCount - 1, celRoot) == FRAME_OK,
+                    "root position of a framed source");
+            double rootLen = Math.sqrt(celRoot[0] * celRoot[0] + celRoot[1] * celRoot[1]
+                    + celRoot[2] * celRoot[2]);
+            check(rootLen > 1.0e15,
+                    "a catalogued star is light-years from the origin, got " + rootLen + " m");
+            // 越界必须失败而不是写垃圾。
+            check(cosmosWorldCelestialRootPosition(world, celCount, celRoot) != FRAME_OK,
+                    "out-of-range celestial index must fail");
+
 
             // ── 星域 i128 均匀格点（ADR-0055）───────────────────────────
             // 索引是 i128；跨语言走 16 字节大端补码 → Java 的 BigInteger。
@@ -731,14 +782,15 @@ ull。 */
             boolean sawChunkInSlots = false;
             for (int s = 0; s < scopeItems; s++) {
                 long base = (long) s * 16;
-                if (slot(scopes, base + 12) != 0.0) {
+                // 按**具体区块值**匹配，不能假设「第一个带标记的 scope 就是它」：
+                // 预置天体目录（ADR-0059）会额外建出 30 个星域帧，每个都带区块标记。
+                // 边长指数 53 → 槽 12 是 54。-2 是负数：补码语义在
+                // 「i128 → f64 → i128」这条路上也必须成立。
+                if (slot(scopes, base + 12) == 54.0
+                        && slot(scopes, base + 13) == 3.0
+                        && slot(scopes, base + 14) == -2.0
+                        && slot(scopes, base + 15) == 7.0) {
                     sawChunkInSlots = true;
-                    // 本 fixture 只建过一个区块 (3, -2, 7)，边长指数 53 → 槽 12 是 54。
-                    // -2 是负数：补码语义在「i128 → f64 → i128」这条路上也必须成立。
-                    check(slot(scopes, base + 12) == 54.0, "edge_exp 53 encodes as 54");
-                    check(slot(scopes, base + 13) == 3.0, "chunk x survives as i128→f64");
-                    check(slot(scopes, base + 14) == -2.0, "chunk y is negative");
-                    check(slot(scopes, base + 15) == 7.0, "chunk z");
                     break;
                 }
             }

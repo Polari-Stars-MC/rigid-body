@@ -40,10 +40,31 @@ pub const MAX_ZONAL: usize = 5;
 #[derive(Clone, Copy)]
 pub struct CelestialSource {
     pub body: &'static CelestialBody,
-    /// 天体质心的世界坐标（米）。历史行为：锚定世界原点（`ZERO`）。浮动原点
-    /// 重定心（`CosmosWorld::recenter`）会随刚体一起平移此位置——力律只接收
-    /// [`CelestialSource::offset_to`] 形成的相对位移，整体平移下物理不变
-    /// （[ADR-0048](../../../docs/adr/0048-relative-quantities-in-force-laws.md) P0）。
+    /// 天体质心的坐标——**口径取决于 [`Self::frame`]**：
+    ///
+    /// | `frame` | `position` 的含义 | 谁平移它 |
+    /// | --- | --- | --- |
+    /// | `None` | **根帧**（世界）坐标 | `recenter` 会平移 |
+    /// | `Some(f)` | **`f` 的帧内**坐标 | `recenter` **不**动它 |
+    ///
+    /// # 这个口径为什么必须记住
+    ///
+    /// 权威实现在 [`crate::world`] 的 `localize_celestials_for`：
+    ///
+    /// ```text
+    /// Some(sf) if sf != probe_frame => position_in(...)   // 跨帧：走 NCA
+    /// Some(_)                        => src.position      // 同帧：本来就是这一系
+    /// None                           => src.position - frame_origin
+    /// ```
+    ///
+    /// 也就是说**声明了 `frame` 就是帧内坐标**。恒星/行星就在自己帧的原点，所以是
+    /// `ZERO`；填根帧坐标（`4e16 m` 量级）会让源跑到光年之外、引力归零，**且不报错**。
+    ///
+    /// 反过来的陷阱也存在：[`Self::offset_to_localized`] 按**根帧**解释 `position`
+    /// （它没有帧图，做不了 NCA）。所以那条路只适用于 `frame == None` 的源。
+    ///
+    /// 需要根帧坐标时用 `CosmosWorld::celestial_root_position`——它按帧图正确换算，
+    /// 不要自己拿 `position` 当根帧坐标用。
     pub position: Vector,
     /// 本天体**所在的参考系**（[ADR-0054]）；`None` = 根帧。
     ///

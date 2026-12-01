@@ -923,6 +923,23 @@ impl CosmosWorld {
     }
 
     /// 注册一个天体引力源。返回其索引便于后续移除/启用切换。
+    /// 某个天体引力源在**根帧**里的质心位置。
+    ///
+    /// [`crate::gravity::CelestialSource::position`] 的口径随 `frame` 变化（见该字段
+    /// 文档），所以「根帧坐标」必须按帧图换算，不能直接读字段。这里给出唯一正确的
+    /// 入口。
+    ///
+    /// `None` = 下标越界，或源的帧在帧图里不存在/不可达（那时没有正确的根帧坐标）。
+    pub fn celestial_root_position(&self, index: usize) -> Option<Vector> {
+        let src = self.celestials.get(index)?;
+        match src.frame {
+            None => Some(src.position),
+            Some(f) => {
+                let origin = self.frames.graph().origin_in_root(f).ok()?;
+                Some(origin.to_vector() + src.position)
+            }
+        }
+    }
     pub fn add_celestial(&mut self, source: CelestialSource) -> usize {
         self.celestials.push(source);
         self.celestials.len() - 1
@@ -3113,11 +3130,22 @@ impl CosmosWorld {
             b.set_translation(b.translation() + offset, false);
         }
 
-        // 2. 太阳位置（光压/太阳风方向参考）与天体引力源质心一并平移——引力
-        //    只依赖相对位矢 `pos - source.position`，两边同平移物理不变。
+        // 2. 太阳位置（光压/太阳风方向参考）与**无帧**天体引力源一并平移——
+        //    引力只依赖相对位矢 `pos - source.position`，两边同平移物理不变。
+        //
+        //    **带帧源不平移**：`CelestialSource::position` 在声明了 `frame` 时是
+        //    **帧内**坐标（见 `localize_celestials_for`），帧原点由帧图定义、
+        //    不随 `recenter` 移动。给它加根帧偏移会把它从「恒星中心」挪到
+        //    `|pivot|` 之外——实测 30 个恒星源的 `position` 全部从 `ZERO` 变成
+        //    `-1e9`，引力直接算错，而且没有任何报错。
+        //
+        //    这与刚体的处理是同一条规则：`recenter` 只挪**根帧视图**，帧内状态
+        //    逐位不变（见 `recenter_moves_frames_not_frame_local_state`）。
         self.sun_position += offset;
         for src in &mut self.celestials {
-            src.position += offset;
+            if src.frame.is_none() {
+                src.position += offset;
+            }
         }
 
         // 3. Kahan 位置累加基线：重锚到新原点（补偿项清零，见方法文档）。
