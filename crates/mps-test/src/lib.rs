@@ -31,6 +31,7 @@ pub mod cosmos {
     pub mod drag_terminal_velocity;
     pub mod drift_matrix;
     pub mod error;
+    pub mod exoplanets;
     pub mod ffi;
     pub mod flight;
     pub mod frame_replay;

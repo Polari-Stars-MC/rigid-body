@@ -86,6 +86,7 @@ pub mod domain;
 pub mod domain_registry;
 pub mod domain_store;
 pub mod error;
+pub mod exoplanets;
 pub mod ffi;
 pub mod flight;
 pub mod frame_replay;
