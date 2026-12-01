@@ -94,6 +94,7 @@ pub mod rapier {
     pub mod ephemeris_bodies;
     pub mod error;
     pub mod events;
+    pub mod exoplanets;
     pub mod ffi;
     pub mod ffi_finiteness;
     pub mod fluid;

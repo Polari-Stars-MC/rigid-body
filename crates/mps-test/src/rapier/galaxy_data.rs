@@ -249,7 +249,7 @@ mod tests {
 
     /// 编译期钉住表形状与常量。
     const _: () = {
-        assert!(NEARBY_STARS.len() == 29);
+        assert!(NEARBY_STARS.len() == 30);
         assert!(SECTOR_EDGE_EXP == 53);
         assert!(LIGHT_YEAR_METERS == 9_460_730_472_580_800.0);
         const fn assert_copy<T: Copy>() {}

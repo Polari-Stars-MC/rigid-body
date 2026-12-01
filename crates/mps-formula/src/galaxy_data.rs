@@ -552,6 +552,25 @@ pub const NEARBY_STARS: &[StarSystem] = &[
         note: "小质量耀星",
     },
     StarSystem {
+        name: "TRAPPIST-1",
+        designation: "2MASS J23062928-0502285",
+        ra_deg: 346.6220,
+        dec_deg: -5.0413,
+        distance_ly: 12.4670,
+        spectral_type: "M8.0V",
+        // 质量与半径由 7 颗凌星行星的根数反推（GM = 4π²a³/T²）与文献值交叉验证：
+        // 反推质量 0.0900 M☉，文献 0.0898 M☉，差 0.2%。
+        mass_solar: 0.0898,
+        radius_solar: 0.1192,
+        luminosity_solar: 0.000_553,
+        effective_temperature_k: 2566.0,
+        obliquity_deg: 0.0,
+        rotation_period_days: 3.3,
+        is_multiple: false,
+        known_planets: 7,
+        note: "7 颗地球大小凌星行星，全部近圆共面（Gillon 2016/2017, Agol 2021）",
+    },
+    StarSystem {
         name: "Gliese 1061",
         designation: "GJ 1061",
         ra_deg: 53.9700,
@@ -701,7 +720,7 @@ pub fn distinct_sectors() -> Vec<(i128, i128, i128)> {
 
 /// 编译期钉住表形状。
 const _: () = {
-    assert!(NEARBY_STARS.len() == 29);
+    assert!(NEARBY_STARS.len() == 30);
     assert!(LIGHT_YEAR_METERS == 9_460_730_472_580_800.0);
     assert!(SECTOR_EDGE_EXP == 53);
     // 1 光年 / 星域边长 ≈ 1.05 星域，量级检查（避免 exp 抄错）。

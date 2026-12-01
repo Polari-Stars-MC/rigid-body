@@ -24,6 +24,7 @@ pub mod electromagnetism;
 pub mod ephemeris;
 pub mod ephemeris_bodies;
 pub mod error;
+pub mod exoplanets;
 pub mod galaxy_data;
 pub mod stellar_bodies;
 pub use domain::FormulaError;
