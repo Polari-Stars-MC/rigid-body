@@ -196,14 +196,40 @@ impl FrameGraph {
         }
     }
 
-    /// 把每个帧的原点整体平移 `offset`（父帧坐标里）。
+    /// 把世界原点平移 `offset`：只动**根帧**的原点。
     ///
     /// `CosmosWorld::recenter` 用它保持「浮动原点平移」与帧作用域自洽：帧内
-    /// 坐标是权威值、不随世界平移变动，所以平移必须落在**帧原点**上。
+    /// 坐标是权威值、不随世界平移变动，所以平移必须落在**坐标系**上。
     /// 帧内坐标保持不变正是本设计的要点——一次减法挪坐标系，不动动力学状态。
+    ///
+    /// # 为什么只动根帧（这里曾经是个真 bug）
+    ///
+    /// `origin` 是**相对父帧**的位移，所以 `position_in_root` 是把整条链加起来。
+    /// 如果给**每一层**都加 `offset`，深度 `d` 的帧在根坐标里的位移就成了
+    /// `d × offset`——实测一个深度 4 的帧，`recenter(1e9)` 之后 `origin_in_root`
+    /// 变了 `-4e9` 而期望 `-1e9`。
+    ///
+    /// 只给根帧加，整条链的**和**才恰好变化 `offset`，与「刚体 translation 也加
+    /// 了 offset」对得上。
     pub fn translate_all(&mut self, offset: Offset) {
+        // 收集根帧集合（先读后写，避免边改边查）。
+        let roots: Vec<FrameId> = self
+            .frames
+            .iter()
+            .flatten()
+            .filter(|f| f.parent.is_none())
+            .map(|f| f.id)
+            .collect();
         for slot in self.frames.iter_mut().flatten() {
-            slot.origin += offset;
+            // 只动**根的直接子帧**：`origin` 是相对父帧的位移，而
+            // `position_in_root` 沿链求和且**不含根帧**。给每层都加会得到
+            // `d × offset`；给根帧加则完全无效（根的 origin 从不被应用）。
+            // 只有「每条链恰好加一次、且加在最浅的可移位帧上」才正确。
+            if let Some(parent) = slot.parent
+                && roots.contains(&parent)
+            {
+                slot.origin += offset;
+            }
         }
     }
 

@@ -1191,4 +1191,50 @@ mod tests {
         assert_eq!(back.xyz().1.to_bits(), near_edge.xyz().1.to_bits());
         assert_eq!(back.xyz().2.to_bits(), near_edge.xyz().2.to_bits());
     }
+    /// `translate_all` 对**每条链只生效一次**：深度 `d` 的帧根位置不该偏移 `d × offset`。
+    ///
+    /// `origin` 是**相对父帧**的位移，`origin_in_root` 把整条链加起来（**不含根帧**）。
+    /// 所以「给每层都加 offset」会让深度 `d` 的帧偏移 `d × offset`——这是曾经的真 bug，
+    /// 实测深度 4 的帧偏移 `-4e9` 而期望 `-1e9`。
+    ///
+    /// 修法：只给**根帧的直接子帧**加，整条链的和才恰好变化一次 `offset`。
+    #[test]
+    fn translate_all_shifts_each_chain_by_exactly_once() {
+        let mut g = FrameGraph::new();
+        let root = g.add_root();
+        // 建一条深度 4 的链：root → a → b → c → d
+        let a = g.add_child(root, Offset::new(1.0, 0.0, 0.0), None).unwrap();
+        let b = g.add_child(a, Offset::new(2.0, 0.0, 0.0), None).unwrap();
+        let c = g.add_child(b, Offset::new(4.0, 0.0, 0.0), None).unwrap();
+        let d = g.add_child(c, Offset::new(8.0, 0.0, 0.0), None).unwrap();
+
+        let depth = g.depth(d).expect("depth");
+        assert_eq!(depth, 4, "root → a → b → c → d");
+
+        let before: Vec<f64> = [a, b, c, d]
+            .iter()
+            .map(|id| g.origin_in_root(*id).unwrap().xyz().0)
+            .collect();
+        let offset = Offset::new(100.0, 0.0, 0.0);
+        g.translate_all(offset);
+        let after: Vec<f64> = [a, b, c, d]
+            .iter()
+            .map(|id| g.origin_in_root(*id).unwrap().xyz().0)
+            .collect();
+
+        for (i, (b0, a0)) in before.iter().zip(after.iter()).enumerate() {
+            let moved = a0 - b0;
+            assert!(
+                (moved - 100.0).abs() < 1e-9,
+                "frame {i}: root origin must shift by exactly one offset (100), got {moved}. \
+                 Shifting every frame's origin makes it depth × offset."
+            );
+        }
+        // 根帧自己的 origin 没有意义（`origin_in_root` 不含根帧），也不该被当锚点。
+        assert_eq!(
+            g.origin_in_root(root).unwrap().xyz().0,
+            0.0,
+            "the root frame IS the origin; its own offset field is never applied"
+        );
+    }
 }

@@ -3111,9 +3111,38 @@ impl CosmosWorld {
     /// 包围盒抖动、相对矢量相消）时调用。建议以主飞船为 pivot，一次 `step`
     /// 边界之外调用（不要在 step 中途）。
     ///
+    /// 本世界是否支持 recenter（即是否**没有**帧图）。
+    ///
+    /// 带帧世界里 [`Self::recenter`] 返回 `ZERO` 且不做任何改动。`ZERO` 本身与
+    /// 「pivot 为零所以无操作」无法区分，所以需要这个查询来判定：宿主应当在
+    /// 调 recenter 之前查它，而不是靠返回值猜。
+    pub fn recenter_supported(&self) -> bool {
+        self.frames.graph().is_empty()
+    }
+    /// # 带帧世界里**拒绝执行**（[ADR-0060]）
+    ///
+    /// 帧图非空时本方法**什么都不做**并返回 ZERO。三条理由：
+    ///
+    /// 1. **不需要**：带帧世界的精度由「帧内小坐标」保证（帧内永远是 1 AU /
+    ///    1e3 km 量级），浮动原点存在的意义就是绕开大坐标，而分层已经做到了。
+    /// 2. **不安全**：Sector / Domain 帧的原点由绝对格点索引算出
+    ///    （FrameGraph::add_sector 用 SectorLattice::origin_of）。挪它会静默破坏
+    ///    「帧原点 == 格点原点」这条不变量，而 sector_of / domain_of 的归属判断
+    ///    依赖那条不变量。
+    /// 3. **做不到**：origin_in_root 沿父链求和且**不含根帧**，所以「让所有帧的根
+    ///    位置都偏移 offset」没有一致解——给每层都加就是 d × offset（实测深度 4
+    ///    的帧偏移 -4e9 而期望 -1e9），只给根帧加则完全无效。
+    ///
+    /// 返回值 ZERO 是**可检测的**：调用方据此知道「没有平移发生」，而不是以为
+    /// 已经重定心。（这正是「宁可拒绝也不猜」。）
+    ///
+    /// 平世界（无帧图）行为不变。
+    ///
     /// # 返回
     ///
-    /// 实际应用的平移量 `offset = -pivot`（所有位置 += offset）。
+    /// 实际应用的平移量 offset = -pivot（所有位置 += offset）；ZERO = 没有平移。
+    ///
+    /// [ADR-0060]: ../../../docs/adr/0060-recenter-in-framed-worlds.md
     pub fn recenter(&mut self, pivot: Vector) -> Vector {
         // pivot 非有限时拒绝：平移 NaN/Inf 会把整个世界污染成 NaN。
         if !pivot.x.is_finite() || !pivot.y.is_finite() || !pivot.z.is_finite() {
@@ -3121,6 +3150,11 @@ impl CosmosWorld {
         }
         if pivot == Vector::ZERO {
             return Vector::ZERO; // 无操作：不碰 Kahan 态
+        }
+        // 带帧世界拒绝：见方法文档的「三条理由」。**必须在任何修改之前返回**，
+        // 否则刚体 translation 与 Kahan 基线会被改到一半。
+        if !self.recenter_supported() {
+            return Vector::ZERO;
         }
         let offset = -pivot;
 
@@ -3168,11 +3202,17 @@ impl CosmosWorld {
         //    第 1 步把 `translation`（根帧缓存视图）平移了，第 4 步把坐标系
         //    也平移同样的量，于是下一子步从帧内坐标投影出来的根帧坐标仍然
         //    正确。顺序无所谓——两步都只是加减 `offset`。
-        if self.frames.is_active() {
-            self.frames
-                .graph_mut()
-                .translate_all(Offset::from_vector(offset));
-        }
+        // 第 4 步本来在这里平移帧原点。现在**整条 recenter 在带帧世界里拒绝**
+        // （见函数开头），所以这一段不存在了——原因写在 [ADR-0060]：
+        //
+        // 帧原点锚定在**绝对格点索引**上（SectorLattice::origin_of /
+        // DomainLattice::origin_of），挪它会让「帧原点 == 格点原点」这条不变量
+        // 静默失效；而 origin_in_root 沿链求和，给每层都加 offset 会让深度 d
+        // 的帧偏移 d × offset（实测深度 4 的帧偏移 -4e9 而期望 -1e9）。
+        //
+        // 带帧世界的精度由「帧内小坐标」保证，本来就不需要浮动原点。
+        //
+        // [ADR-0060]: ../../../docs/adr/0060-recenter-in-framed-worlds.md
 
         offset
     }

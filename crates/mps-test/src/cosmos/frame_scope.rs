@@ -254,10 +254,16 @@ mod tests {
 
     // -------------------------------------------------- 3. recenter 不动动力学
 
-    /// `recenter` 只挪坐标系：帧内坐标逐位不变，根帧视图跟着平移。
+    /// `recenter` 在**带帧世界**里拒绝执行：返回 `ZERO` 且什么都不动（[ADR-0060]）。
+    ///
+    /// 旧行为是「平移帧原点」。那是错的：`origin_in_root` 沿父链求和且**不含根帧**，
+    /// 给每层都加 `offset` 会让深度 `d` 的帧偏移 `d × offset`（实测深度 4 的帧偏移
+    /// `-4e9` 而期望 `-1e9`），只给根帧加则完全无效。而且 `Sector`/`Domain` 帧的原点
+    /// 由绝对格点索引算出，挪它会静默破坏 `origin_of` 不变量。
+    ///
+    /// 带帧世界的精度由「帧内小坐标」保证，本来就不需要浮动原点。
     #[test]
-    fn recenter_moves_frames_not_frame_local_state() {
-        let gm = get_celestial_body(CelestialBodyId::Earth).gm;
+    fn recenter_is_refused_in_a_framed_world() {
         let mut w = frame_world(OrbitIntegration::Verlet);
         let root = w.frames_mut().graph_mut().add_root();
         let planet = w
@@ -265,40 +271,55 @@ mod tests {
             .graph_mut()
             .add_child(root, Offset::new(1e7, 0.0, 0.0), None)
             .unwrap();
-        let mut b = satellite_builder(
+        let b = satellite_builder(
             1000.0,
             Vector::new(1e7, 0.0, 0.0),
             Vector::new(0.0, 100.0, 0.0),
             0.1,
-        );
-        b = b.gravity_scale(0.0);
+        )
+        .gravity_scale(0.0);
         let h = w.insert_body(b);
         w.assign_frame(h, planet).unwrap();
-        let _ = gm;
+
+        // 前置：带帧世界不支持 recenter。
+        assert!(
+            !w.recenter_supported(),
+            "a framed world does not support recenter"
+        );
 
         let before = w.frames().state(h).unwrap();
         let root_before = w.body_translation(h).unwrap();
-        let offset = w.recenter(Vector::new(1e7, 0.0, 0.0));
-        assert_eq!(offset.x, -1e7);
+        let origin_before = w.frames().graph().origin_in_root(planet).unwrap().xyz();
 
+        let applied = w.recenter(Vector::new(1e7, 0.0, 0.0));
+        assert_eq!(
+            applied,
+            Vector::ZERO,
+            "recenter must report that nothing was applied"
+        );
+
+        // **一切都没动**：帧内状态、根帧视图、帧原点。
         let after = w.frames().state(h).unwrap();
         let (bx, by, bz) = before.position.xyz();
         let (ax, ay, az) = after.position.xyz();
-        assert_eq!(bx.to_bits(), ax.to_bits(), "帧内 x 不该被 recenter 动");
+        assert_eq!(bx.to_bits(), ax.to_bits(), "帧内坐标必须逐位不变");
         assert_eq!(by.to_bits(), ay.to_bits());
         assert_eq!(bz.to_bits(), az.to_bits());
-
-        // 根帧视图跟着走：帧原点也被平移了同样的量，所以体在根帧里到位。
-        let root_after = w.body_translation(h).unwrap();
-        assert!(
-            (root_after.x - (root_before.x - 1e7)).abs() < 1e-6,
-            "根帧视图应随 recenter 平移：{} → {}",
-            root_before.x,
-            root_after.x
+        assert_eq!(
+            w.body_translation(h).unwrap(),
+            root_before,
+            "拒绝之后根帧视图也不能动（必须在任何修改之前返回）"
         );
-        // 帧原点本身也平移了。
-        let origin = w.frames().graph().origin_in_root(planet).unwrap();
-        assert!((origin.xyz().0).abs() < 1e-6, "帧原点应被平移到根原点附近");
+        assert_eq!(
+            w.frames().graph().origin_in_root(planet).unwrap().xyz(),
+            origin_before,
+            "帧原点不能动"
+        );
+        // 后续步进仍然正常。
+        for _ in 0..10 {
+            w.step(1.0);
+        }
+        assert!(w.frames().state(h).unwrap().position.xyz().1.is_finite());
     }
 
     // ---------------------------------------------------- 4. 显式拒绝静默算错

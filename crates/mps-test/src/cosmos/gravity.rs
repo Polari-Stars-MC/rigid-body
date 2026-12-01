@@ -185,102 +185,120 @@ mod source_position_semantics {
         assert!(w.celestial_root_position(w.celestials().len()).is_none());
     }
 
-    /// `recenter` 只挪根帧视图：带帧源的 `position` **逐位不变**，无帧源跟着平移。
+    /// 带帧世界里 `recenter` **整体拒绝**：一切逐位不变（[ADR-0060]）。
+    ///
+    /// 这条替换了旧版 `recenter_leaves_framed_sources_alone_but_moves_root_sources`。
+    /// 旧版断言「带帧源不动、无帧源平移」，那是「recenter 在带帧世界执行」前提下的
+    /// 局部正确性；而现在整个调用被拒绝，前提没了。
+    ///
+    /// 为什么整体拒绝而不是「只平移无帧源」：那样刚体 `translation` 被改了、无帧源
+    /// 被改了，而帧原点与带帧源没改——世界被切成两半，比拒绝糟糕得多。
     #[test]
-    fn recenter_leaves_framed_sources_alone_but_moves_root_sources() {
+    fn recenter_is_refused_when_frames_exist() {
         use mps_cosmos::gravity::CelestialSource;
         use mps_formula::celestial_data::{CelestialBodyId, get_celestial_body};
 
         let mut w = world();
         let stars = build_nearby_stars(&mut w, None).expect("stars");
         register_stellar_gravity(&mut w, &stars);
-        // 再挂一个**无帧**源（根帧坐标）。
         let mut root_src = CelestialSource::new(get_celestial_body(CelestialBodyId::Earth), 0);
         root_src.position = Vector::new(1.0e10, 0.0, 0.0);
         root_src.frame = None;
-        let root_index = w.add_celestial(root_src);
+        let _ = w.add_celestial(root_src);
 
-        let framed_before: Vec<Vector> = w
-            .celestials()
-            .iter()
-            .filter(|c| c.frame.is_some())
-            .map(|c| c.position)
-            .collect();
-        let root_before = w.celestials()[root_index].position;
-        let pivot = Vector::new(1.0e9, 0.0, 0.0);
-
-        let applied = w.recenter(pivot);
-        assert_eq!(applied, -pivot, "the applied offset is -pivot");
-
-        let framed_after: Vec<Vector> = w
-            .celestials()
-            .iter()
-            .filter(|c| c.frame.is_some())
-            .map(|c| c.position)
-            .collect();
-        assert_eq!(
-            framed_before.len(),
-            framed_after.len(),
-            "no framed source may appear or disappear"
+        assert!(
+            !w.recenter_supported(),
+            "a framed world does not support recenter"
         );
-        for (before, after) in framed_before.iter().zip(framed_after.iter()) {
+        let before: Vec<Vector> = w.celestials().iter().map(|c| c.position).collect();
+        let applied = w.recenter(Vector::new(1.0e9, 0.0, 0.0));
+        assert_eq!(
+            applied,
+            Vector::ZERO,
+            "recenter must report that nothing was applied"
+        );
+        let after: Vec<Vector> = w.celestials().iter().map(|c| c.position).collect();
+        assert_eq!(before.len(), after.len());
+        for (i, (a, b)) in before.iter().zip(after.iter()).enumerate() {
             assert_eq!(
-                (before.x.to_bits(), before.y.to_bits(), before.z.to_bits()),
-                (after.x.to_bits(), after.y.to_bits(), after.z.to_bits()),
-                "recenter must NOT touch a framed source's frame-local position \
-                 ({before:?} became {after:?}); doing so moves the star off its own \
-                 frame origin and silently zeroes its gravity"
+                (a.x.to_bits(), a.y.to_bits(), a.z.to_bits()),
+                (b.x.to_bits(), b.y.to_bits(), b.z.to_bits()),
+                "source {i}: a refused recenter must not touch ANY source \
+                 ({a:?} became {b:?})"
             );
         }
-        // 无帧源必须跟着平移。
-        assert_eq!(
-            w.celestials()[root_index].position,
-            root_before + applied,
-            "a root-coordinate source must move with the origin shift"
-        );
     }
 
-    /// 平移不变量：`recenter` 之后，帧内物理**逐位不变**。
+    /// **平世界**（无帧图）的 `recenter` 行为不变：所有源跟着平移。
     #[test]
-    fn recenter_does_not_change_frame_local_physics() {
-        use mps_cosmos::bodies::satellite_builder;
-        use mps_cosmos::offset::Position;
+    fn recenter_still_works_in_a_flat_world() {
+        use mps_cosmos::gravity::CelestialSource;
+        use mps_formula::celestial_data::{CelestialBodyId, get_celestial_body};
 
-        let build = || {
-            let mut w = world();
-            let stars = build_nearby_stars(&mut w, None).expect("stars");
-            register_stellar_gravity(&mut w, &stars);
-            let proxima = stars.star("Proxima Centauri").expect("Proxima");
-            let h = w.insert_body(satellite_builder(1.0e3, Vector::ZERO, Vector::ZERO, 1.0));
-            w.assign_frame_local(h, proxima, Position::new(1.495_978_707e11, 0.0, 0.0))
-                .expect("assign");
-            let v0 = (mps_formula::stellar_bodies::stellar_body("Proxima Centauri")
-                .unwrap()
-                .gm
-                / 1.495_978_707e11_f64)
-                .sqrt();
-            w.frames_mut().set_velocity(h, Vector::new(0.0, v0, 0.0));
-            (w, h)
-        };
+        let mut w = world(); // 不建任何帧
+        assert!(w.recenter_supported(), "a flat world supports recenter");
 
-        let (mut plain, h_plain) = build();
-        let (mut moved, h_moved) = build();
-        moved.recenter(Vector::new(1.0e12, -2.0e12, 3.0e11));
+        let mut src = CelestialSource::new(get_celestial_body(CelestialBodyId::Earth), 0);
+        src.position = Vector::new(1.0e10, 0.0, 0.0);
+        src.frame = None;
+        let index = w.add_celestial(src);
 
-        for _ in 0..100 {
-            plain.step(1.0);
-            moved.step(1.0);
-        }
-        let a = plain.frames().state(h_plain).expect("a").position.xyz();
-        let b = moved.frames().state(h_moved).expect("b").position.xyz();
+        let before = w.celestials()[index].position;
+        let pivot = Vector::new(1.0e9, 0.0, 0.0);
+        let applied = w.recenter(pivot);
+        assert_eq!(applied, -pivot, "the applied offset is -pivot");
         assert_eq!(
-            a.0.to_bits(),
-            b.0.to_bits(),
-            "recenter must not change frame-local physics: {:.17e} vs {:.17e}",
-            a.0,
-            b.0
+            w.celestials()[index].position,
+            before + applied,
+            "a flat world's root-coordinate source must move with the origin shift"
         );
-        assert_eq!(a.1.to_bits(), b.1.to_bits());
-        assert_eq!(a.2.to_bits(), b.2.to_bits());
+    }
+    /// 拒绝必须是**原子的**：深度 4 的帧原点也逐位不变。
+    ///
+    /// 这条同时钉住两件事：
+    ///
+    /// 1. `recenter` 在**任何修改之前**就返回（不是改了一半才发现该拒绝）；
+    /// 2. 顺带记下 `translate_all` 曾经的真 bug：它给**每层**帧原点都加 `offset`，
+    ///    而 `origin_in_root` 沿链求和且不含根帧，所以深度 `d` 的帧偏移
+    ///    `d × offset`。实测深度 4 的帧 `recenter(1e9)` 之后偏移 `-4e9` 而期望
+    ///    `-1e9`。现在 `recenter` 拒绝执行，这条性质改由
+    ///    `frame_hierarchy::translate_all_shifts_each_chain_by_exactly_once` 直接守。
+    #[test]
+    fn refused_recenter_does_not_partially_mutate_frames() {
+        let mut w = world();
+        let stars = build_nearby_stars(&mut w, None).expect("stars");
+        register_stellar_gravity(&mut w, &stars);
+        let proxima = stars.star("Proxima Centauri").expect("Proxima");
+        assert_eq!(
+            w.frames().graph().depth(proxima).expect("depth"),
+            4,
+            "Proxima sits Universe → Domain → Galaxy → Sector → Star (depth 4)"
+        );
+
+        let before = w.frames().graph().origin_in_root(proxima).unwrap().xyz();
+        assert_eq!(w.recenter(Vector::new(1.0e9, 0.0, 0.0)), Vector::ZERO);
+        let after = w.frames().graph().origin_in_root(proxima).unwrap().xyz();
+        assert_eq!(
+            (before.0.to_bits(), before.1.to_bits(), before.2.to_bits()),
+            (after.0.to_bits(), after.1.to_bits(), after.2.to_bits()),
+            "a depth-4 frame's root origin must be bit-identical after a refused recenter"
+        );
+        // 星域帧与格点索引仍然一致（原点没被挪）。
+        let (idx, sid) = stars
+            .sectors
+            .iter()
+            .next()
+            .map(|(i, f)| (*i, *f))
+            .expect("a sector");
+        let lattice = mps_cosmos::sector::SectorLattice::new(53).expect("lattice");
+        let expected = lattice
+            .origin_of(mps_cosmos::sector::SectorIndex::new(idx.0, idx.1, idx.2))
+            .expect("origin");
+        let got = w.frames().graph().origin_in_root(sid).unwrap();
+        assert_eq!(
+            got.xyz().0.to_bits(),
+            expected.xyz().0.to_bits(),
+            "a Sector frame's origin must stay equal to the lattice origin"
+        );
     }
 }
