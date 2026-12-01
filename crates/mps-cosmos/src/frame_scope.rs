@@ -1,6 +1,6 @@
 //! 帧作用域：把「体属于哪个参考系」从约定变成显式状态（P2，[ADR-0050]）。
 //!
-//! [ADR-0049](../../../docs/adr/0049-reference-frame-graph.md) 给了参考系图，
+//! [ADR-0049](../../../devlog/CHANGE_LOG.md) 给了参考系图，
 //! 但帧图本身只是数学——没有任何体住在里面。本模块补上那一半：
 //!
 //! ```text
@@ -43,8 +43,8 @@
 //!
 //! 欧拉力不需要：`ω` 在一步内视为常量（`dω/dt = 0`）。
 //!
-//! [ADR-0050]: ../../../docs/adr/0050-frame-scoped-bodies.md
-//! [ADR-0051]: ../../../docs/adr/0051-rotating-frame-dynamics.md
+//! [ADR-0050]: ../../../devlog/CHANGE_LOG.md
+//! [ADR-0051]: ../../../devlog/CHANGE_LOG.md
 
 use crate::frames::{FrameError, FrameGraph, FrameId};
 use crate::offset::{Offset, Position};
@@ -78,7 +78,7 @@ pub struct FrameLocalState {
 /// [`crate::integrator::total_acceleration`] 的力律序列——混进去会让
 /// 「力律只接收相对位移」（ADR-0048）这条分层失效，因为离心项依赖绝对 `r`。
 ///
-/// 见 [ADR-0051](../../../docs/adr/0051-rotating-frame-dynamics.md)。
+/// 见 [ADR-0051](../../../devlog/CHANGE_LOG.md)。
 #[inline]
 pub fn rotational_inertial_acceleration(omega: Vector, r: Vector, v: Vector) -> Vector {
     if omega == Vector::ZERO {
@@ -314,7 +314,7 @@ impl FrameScope {
     /// 体不带帧（`handle` 没有权威状态）、旧帧与新帧不同根、新帧存在嵌套转动。
     /// 任一失败都**不改任何状态**——捕获失败比捕获到错的位置好。
     ///
-    /// [ADR-0054]: ../../../docs/adr/0054-cosmos-frame-hierarchy.md
+    /// [ADR-0054]: ../../../devlog/CHANGE_LOG.md
     pub fn reparent(
         &mut self,
         handle: RigidBodyHandle,

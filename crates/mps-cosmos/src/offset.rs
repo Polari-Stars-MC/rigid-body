@@ -30,7 +30,7 @@
 //!   `no_absolute_position_in_force_laws` 钉住力律那一侧，这一侧靠审查——
 //!   因为唯一能自动判定的信息（类型）已经用掉了。
 //!
-//! [ADR-0048]: ../../../docs/adr/0048-relative-quantities-in-force-laws.md
+//! [ADR-0048]: ../../../devlog/CHANGE_LOG.md
 
 use rapier3d::prelude::{Rotation, Vector};
 
@@ -44,7 +44,7 @@ use rapier3d::prelude::{Rotation, Vector};
 /// 重定心；多参考系是 [ADR-0048] 后续阶段的事）。本类型不携带参考系标签：
 /// P0 只要求「力律不接收坐标」，不要求类型系统证明「两个坐标同系」。
 ///
-/// [ADR-0048]: ../../../docs/adr/0048-relative-quantities-in-force-laws.md
+/// [ADR-0048]: ../../../devlog/CHANGE_LOG.md
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Position(Vector);
@@ -198,7 +198,7 @@ impl Offset {
     /// 「加了帧作用域之后，未分帧的体必须逐位不变」这条不变式上，热路径要
     /// 用本方法短路掉这次加法。见 [ADR-0050]。
     ///
-    /// [ADR-0050]: ../../../docs/adr/0050-frame-scoped-bodies.md
+    /// [ADR-0050]: ../../../devlog/CHANGE_LOG.md
     #[inline]
     pub fn is_zero(self) -> bool {
         self.0.x == 0.0 && self.0.y == 0.0 && self.0.z == 0.0

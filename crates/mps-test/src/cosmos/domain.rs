@@ -9,7 +9,7 @@
 //! 5. **局部坐标是小量**：`local = world − origin` 落在 `[-edge, edge]`；
 //! 6. **边界拒绝**：`edge_exp > 1023` 直接拒。
 //!
-//! [ADR-0056]: ../../../../docs/adr/0056-universe-domain-lattice.md
+//! [ADR-0056]: ../../../../devlog/CHANGE_LOG.md
 
 #![cfg(test)]
 
@@ -218,7 +218,7 @@ mod tests {
     /// 所以这里断言的是**相对误差在 f64 精度内**（≤ 4 ulp），而不是 `to_bits` 相等。
     /// 这条断言本身就是「域是粗锚点、精度靠内层」的可执行说明。
     ///
-    /// [ADR-0055]: ../../../../docs/adr/0055-sector-lattice.md
+    /// [ADR-0055]: ../../../../devlog/CHANGE_LOG.md
     #[test]
     fn local_and_world_roundtrip_holds_domain_precision_only() {
         let l = DomainLattice::default_domain();

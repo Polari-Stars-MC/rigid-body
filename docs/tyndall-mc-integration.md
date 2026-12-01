@@ -2,7 +2,7 @@
 
 **给 Minecraft 渲染层的使用说明。** 物理计算全部在 Rust 侧完成，本文只讲怎么调用。
 
-设计依据：[ADR-0018](adr/0018-tyndall-effect-data-layer.md) … [ADR-0024](adr/0024-full-tyndall-composition.md)。
+设计依据：[ADR-0018](../devlog/CHANGE_LOG.md) … [ADR-0024](../devlog/CHANGE_LOG.md)。
 
 ## 一句话上手
 
@@ -289,10 +289,10 @@ p(θ) = (1 - g²) / (1 + g² - 2g·cosθ)^(3/2)
 
 ## 相关文档
 
-- [ADR-0018](adr/0018-tyndall-effect-data-layer.md) — 物理基础（米氏散射 / 相函数 / Beer-Lambert）
-- [ADR-0019](adr/0019-particle-driven-volumetric-scattering.md) — 粒子云驱动
-- [ADR-0020](adr/0020-spectral-tyndall.md) — RGB 分通道
-- [ADR-0021](adr/0021-particle-driven-spectral.md) — 粒子 + 分通道
-- [ADR-0022](adr/0022-multiple-scattering.md) — 多次散射
-- [ADR-0023](adr/0023-uniform-grid-acceleration.md) — 空间加速
-- [ADR-0024](adr/0024-full-tyndall-composition.md) — 完整合成
+- [ADR-0018](../devlog/CHANGE_LOG.md) — 物理基础（米氏散射 / 相函数 / Beer-Lambert）
+- [ADR-0019](../devlog/CHANGE_LOG.md) — 粒子云驱动
+- [ADR-0020](../devlog/CHANGE_LOG.md) — RGB 分通道
+- [ADR-0021](../devlog/CHANGE_LOG.md) — 粒子 + 分通道
+- [ADR-0022](../devlog/CHANGE_LOG.md) — 多次散射
+- [ADR-0023](../devlog/CHANGE_LOG.md) — 空间加速
+- [ADR-0024](../devlog/CHANGE_LOG.md) — 完整合成

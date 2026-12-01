@@ -10,7 +10,7 @@
 //!    一个位都没变（`1e26` 的 ulp 是 `2.2e10 m`）。这正是「必须按参考系存/算」
 //!    的量化理由，也是 ADR-0042 判据 2/3 之外那条「尺度轴」的入口。
 //!
-//! [ADR-0049]: ../../../../docs/adr/0049-reference-frame-graph.md
+//! [ADR-0049]: ../../../../devlog/CHANGE_LOG.md
 
 #[cfg(test)]
 mod tests {

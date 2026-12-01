@@ -1,5 +1,5 @@
 //! 录制 v3 的**回放器**：把 blob 里的帧作用域状态还原成可继续步进的世界状态
-//! （[ADR-0053](../../../docs/adr/0053-frame-replay-driver.md)）。
+//! （[ADR-0053](../../../devlog/CHANGE_LOG.md)）。
 //!
 //! # 它解决什么问题
 //!
@@ -23,9 +23,9 @@
 //!    但 `can_interact` / 嵌套转动检查会与原始世界不一致——「重演结果对，但行为
 //!    变了」是最难查的一类 bug，所以拒绝拍平。
 //!
-//! [ADR-0050]: ../../../docs/adr/0050-frame-scoped-bodies.md
-//! [ADR-0052]: ../../../docs/adr/0052-recording-v3-frame-scope.md
-//! [ADR-0053]: ../../../docs/adr/0053-frame-replay-driver.md
+//! [ADR-0050]: ../../../devlog/CHANGE_LOG.md
+//! [ADR-0052]: ../../../devlog/CHANGE_LOG.md
+//! [ADR-0053]: ../../../devlog/CHANGE_LOG.md
 
 use crate::frames::{FrameError, FrameId};
 use crate::offset::{Offset, Position};
@@ -113,7 +113,7 @@ pub struct RecordedFrame {
     /// 区块」这个判断没有别的依据。丢了它，回放后的世界在动力学上仍然逐位一致
     /// （原点被精确拷贝），但 `Frame::sector()` 会消失，宿主按区块加载/卸载就失灵。
     ///
-    /// [ADR-0055]: ../../../docs/adr/0055-sector-lattice.md
+    /// [ADR-0055]: ../../../devlog/CHANGE_LOG.md
     pub sector: Option<(SectorIndex, u32)>,
 }
 
@@ -250,7 +250,7 @@ fn decode_scope(slots: &[f64]) -> Result<RecordedFrame, ReplayError> {
 /// 长度不足 16 槽（v3 帧）直接当「不是区块」——v3 没有那 4 个槽是格式事实，
 /// 不是损坏。
 ///
-/// [ADR-0055]: ../../../docs/adr/0055-sector-lattice.md
+/// [ADR-0055]: ../../../devlog/CHANGE_LOG.md
 fn decode_sector_fields(slots: &[f64]) -> Result<Option<(SectorIndex, u32)>, ReplayError> {
     let Some(flag) = slots.get(12).copied() else {
         return Ok(None);
@@ -659,7 +659,7 @@ impl FrameRecording {
 ///  scope_count | scopes.. | attach_count | attaches..`。
 ///
 /// 只接受 `MPSDR03`：v1/v2 帧里没有帧段，从它们「恢复」帧作用域等于凭空造数据。
-/// 见 [ADR-0052](../../../docs/adr/0052-recording-v3-frame-scope.md)。
+/// 见 [ADR-0052](../../../devlog/CHANGE_LOG.md)。
 pub fn decode_recording(blob: &[f64]) -> Result<Vec<FrameRecording>, ReplayError> {
     if blob.len() < 2 {
         return Err(ReplayError::Truncated {
@@ -738,7 +738,7 @@ pub trait ReplayTarget {
     /// `Frame::sector()` 消失，宿主按区块加载/卸载就失灵了——而动力学依然逐位
     /// 一致，所以这种缺失**不会让任何数值测试变红**。
     ///
-    /// [ADR-0055]: ../../../docs/adr/0055-sector-lattice.md
+    /// [ADR-0055]: ../../../devlog/CHANGE_LOG.md
     fn set_sector(
         &mut self,
         _frame: FrameId,
@@ -768,7 +768,7 @@ pub trait ReplayTarget {
     /// 而那是静默的（动力学仍然逐位一致）。同一类陷阱在 `set_sector` 上已经踩过
     /// 一次，这条注释是为了不踩第二次。
     ///
-    /// [ADR-0056]: ../../../docs/adr/0056-universe-domain-lattice.md
+    /// [ADR-0056]: ../../../devlog/CHANGE_LOG.md
     fn set_domain(
         &mut self,
         _frame: FrameId,

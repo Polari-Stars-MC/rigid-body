@@ -701,7 +701,7 @@ pub extern "C" fn tyndall_mie_efficiencies_complex(
 
 /// 复折射率下的单散射反照率 `ω = Q_sca / Q_ext`（ADR-0027）。
 ///
-/// 直接对应 [ADR-0020](../adr/0020-spectral-tyndall.md) 里 `ω` 的精确版：
+/// 直接对应 [ADR-0020](../devlog/CHANGE_LOG.md) 里 `ω` 的精确版：
 /// `1` = 纯散射，`→ 0` = 强吸收。
 #[unsafe(no_mangle)]
 pub extern "C" fn tyndall_single_scattering_albedo_complex(

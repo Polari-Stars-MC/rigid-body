@@ -16,8 +16,8 @@
 //! 无事件段。两类旧/新查看器互不误读。
 
 //! **v3 frame-scope section（可选，向后兼容）**：cosmos 侧从
-//! [ADR-0050](../../../../docs/adr/0050-frame-scoped-bodies.md) /
-//! [ADR-0051](../../../../docs/adr/0051-rotating-frame-dynamics.md) 起有了
+//! [ADR-0050](../../../../devlog/CHANGE_LOG.md) /
+//! [ADR-0051](../../../../devlog/CHANGE_LOG.md) 起有了
 //! 「参考系 + 帧内权威坐标 + 帧转动姿态」，这些状态不在刚体的 13 lane 里，
 //! 而重演必须复现它们（否则「同一帧内坐标 + 不同帧姿态」会给出不同轨迹）。
 //!
@@ -48,7 +48,7 @@
 //! 旧解码器按 magic 版本号停在 body 表尾（v1/v2 的解读路径不变），新解码器在
 //! 读到 `MPSDR03` 时才去找 scope / attach 段——三种版本两两互不误读。
 //!
-//! [ADR-0053]: ../../../../docs/adr/0053-frame-replay-driver.md
+//! [ADR-0053]: ../../../../devlog/CHANGE_LOG.md
 
 use crate::rapier::error::{
     ERR_CAPACITY, ERR_INTERNAL, ERR_INVALID_ARGUMENT, ERR_NOT_FOUND, ERR_NULL_POINTER, ERR_OK,
@@ -69,7 +69,7 @@ const RECORDING_MAGIC_V3: u64 = 0x4d50534452303331;
 /// 步进，然后从第 13 个槽开始把区块数据误读成下一个 scope 的 id。版本号是唯一能
 /// 让旧解码器「明确停手」的东西。
 ///
-/// [ADR-0055]: ../../../../docs/adr/0055-sector-lattice.md
+/// [ADR-0055]: ../../../../devlog/CHANGE_LOG.md
 const RECORDING_MAGIC_V4: u64 = 0x4d50534452303431;
 /// v5 frame magic: `MPSDR05`（帧尾追加**宇宙域**段）。
 ///
@@ -142,7 +142,7 @@ const SLOTS_PER_EVENT: usize = 5;
 /// 因此这里不需要 16 字节编码——那是 ABI/arena 的事（[`SECTOR_INDEX_BYTES`]），
 /// 录制是**槽格式**，用 f64 更紧凑。
 ///
-/// [ADR-0055]: ../../../../docs/adr/0055-sector-lattice.md
+/// [ADR-0055]: ../../../../devlog/CHANGE_LOG.md
 const SCOPE_SLOTS: usize = 16;
 
 /// 每个「带帧体绑定」条目的 f64 槽数：
@@ -162,7 +162,7 @@ pub(crate) const EVENT_CONTACT_FORCE: u32 = 3;
 /// 只靠逐帧位姿，查看器能看出「轨迹形状变了」，但看不出「这一刻它换了参考系」。
 /// 而回放需要后者才能解释前者。
 ///
-/// [ADR-0054]: ../../../../docs/adr/0054-cosmos-frame-hierarchy.md
+/// [ADR-0054]: ../../../../devlog/CHANGE_LOG.md
 pub(crate) const EVENT_FRAME_CHANGE: u32 = 4;
 
 /// 一帧的捕获内容。
@@ -1060,7 +1060,7 @@ pub extern "C" fn debug_recording_frame_scope_count(world: *mut WorldHandle) -> 
 /// # Safety
 /// `world` must be a valid world pointer (or null).
 ///
-/// [ADR-0055]: ../../../../docs/adr/0055-sector-lattice.md
+/// [ADR-0055]: ../../../../devlog/CHANGE_LOG.md
 #[unsafe(no_mangle)]
 pub extern "C" fn debug_recording_push_frame_sector(
     world: *mut WorldHandle,
@@ -1144,7 +1144,7 @@ pub extern "C" fn debug_recording_attach_slots() -> u32 {
 /// # Safety
 /// `world` must be a valid world pointer (or null).
 ///
-/// [ADR-0054]: ../../../../docs/adr/0054-cosmos-frame-hierarchy.md
+/// [ADR-0054]: ../../../../devlog/CHANGE_LOG.md
 #[unsafe(no_mangle)]
 pub extern "C" fn debug_recording_push_frame_change(
     world: *mut WorldHandle,

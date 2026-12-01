@@ -11,7 +11,7 @@
 //!    `Vector`；`celestial_acceleration` 的函数体里不得再出现
 //!    `source.position`（隐式减法）。
 //!
-//! 对应 [ADR-0048](../../../../docs/adr/0048-relative-quantities-in-force-laws.md) P0。
+//! 对应 [ADR-0048](../../../../devlog/CHANGE_LOG.md) P0。
 
 #[cfg(test)]
 mod tests {

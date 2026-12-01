@@ -20,7 +20,7 @@
 //! are `Copy + Send + Sync` plain values with no allocation, so they can sit in
 //! the hot path. Neither can recover precision already lost when a value was
 //! **stored** as `f64` — for that use a floating origin.
-//! See `docs/adr/0046-lossless-precision-stages.md`.
+//! See `devlog/CHANGE_LOG.md`.
 
 #![allow(dead_code)]
 
@@ -605,7 +605,7 @@ fn two_prod(a: f64, b: f64) -> (f64, f64) {
 /// the value in `Dd` from where it is produced, or use a floating origin.
 /// See [ADR-0046] and `docs/evidence/lossless-precision-methods.md`.
 ///
-/// [ADR-0046]: ../../../../docs/adr/0046-lossless-precision-stages.md
+/// [ADR-0046]: ../../../../devlog/CHANGE_LOG.md
 ///
 /// # Example
 ///

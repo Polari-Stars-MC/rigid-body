@@ -7,7 +7,7 @@
 //! 3. **重载恢复权威状态**：帧原点/姿态/角速度与体内帧内坐标/速度逐位回来；
 //! 4. **卸载省 arena**：已卸载域的体在 arena 里是空槽（`gen = 0`）。
 //!
-//! [ADR-0056]: ../../../../docs/adr/0056-universe-domain-lattice.md
+//! [ADR-0056]: ../../../../devlog/CHANGE_LOG.md
 
 #![cfg(test)]
 

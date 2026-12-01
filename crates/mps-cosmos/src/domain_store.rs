@@ -72,9 +72,9 @@
 //! `load_archive_from` 用调用方给的**绝对**路径（C ABI / JNI 走这条）。相对路径
 //! 一律拒绝——它的解析基准是进程工作目录，那是宿主随时会变的外部状态。
 //!
-//! [ADR-0050]: ../../../docs/adr/0050-frame-scoped-bodies.md
-//! [ADR-0056]: ../../../docs/adr/0056-universe-domain-lattice.md
-//! [ADR-0057]: ../../../docs/adr/0057-universe-timestamp.md
+//! [ADR-0050]: ../../../devlog/CHANGE_LOG.md
+//! [ADR-0056]: ../../../devlog/CHANGE_LOG.md
+//! [ADR-0057]: ../../../devlog/CHANGE_LOG.md
 
 use crate::domain::DomainIndex;
 use crate::frames::{FrameId, FrameLevel};
@@ -186,7 +186,7 @@ pub struct DomainArchive {
     /// 「这个域落后了多少」就永远算不清。重载时据此算缺口，见
     /// [`CosmosWorld::domain_restore_and_catch_up_from`](crate::world::CosmosWorld::domain_restore_and_catch_up_from)。
     ///
-    /// [ADR-0057]: ../../../docs/adr/0057-universe-timestamp.md
+    /// [ADR-0057]: ../../../devlog/CHANGE_LOG.md
     pub timestamp: i64,
     /// 格点索引。
     pub index: DomainIndex,
@@ -205,7 +205,7 @@ pub struct DomainArchive {
 /// 它把「归档时刻」与「世界现在」显式摆出来，而不是让调用方去猜：一个域被卸载了
 /// 多久、这次读档补了多少，都是宿主需要知道的量。
 ///
-/// [ADR-0057]: ../../../docs/adr/0057-universe-timestamp.md
+/// [ADR-0057]: ../../../devlog/CHANGE_LOG.md
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DomainRestoreReport {
     /// 归档里的时刻（`i64` 微秒）。

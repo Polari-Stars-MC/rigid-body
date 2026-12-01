@@ -2,7 +2,7 @@
 
 > **来源说明**：本文件的原始版本不在本仓库（也不在 git 历史）中，但仓库内多处代码注释、守门测试与构建脚本按章节号引用它（`OPTIMIZATION.md §N`）。本文件是对这些引用的**还原**：逐条列出每个章节号在代码里被引用时所"治理"的规则、以及对应的守门测试/构建文件。原始正文的完整叙述（背景推导、备选方案讨论）已不可考；本文件以可验证的代码事实为准。新增引用时请同步维护本表。
 >
-> 这些章节的现行约束写在 [docs/BOUNDARY.md](docs/BOUNDARY.md)，决定写在 [docs/adr/](docs/adr/README.md)，复现步骤写在 [docs/evidence/](docs/evidence/README.md)。本文件只保留 `§` 锚，编号不要改。
+> 这些章节的现行约束写在 [docs/BOUNDARY.md](docs/BOUNDARY.md)，决定写在 [docs/adr/](devlog/CHANGE_LOG.md)，复现步骤写在 [docs/evidence/](devlog/summary.md)。本文件只保留 `§` 锚，编号不要改。
 
 ## 正文章节
 

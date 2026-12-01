@@ -46,8 +46,8 @@
 //! `ulp(域原点)`，而两个相距 `1e24 m` 的域之间引力是 `1e-40` 量级，本来就没有
 //! 可算的东西。
 //!
-//! [ADR-0055]: ../../../docs/adr/0055-sector-lattice.md
-//! [ADR-0056]: ../../../docs/adr/0056-universe-domain-lattice.md
+//! [ADR-0055]: ../../../devlog/CHANGE_LOG.md
+//! [ADR-0056]: ../../../devlog/CHANGE_LOG.md
 
 use crate::offset::{Offset, Position};
 use num_bigint::BigInt;
@@ -67,7 +67,7 @@ pub const DOMAIN_INDEX_BITS: u32 = 255;
 /// 取「超星系团」量级：域是比星系（`1e21 m`）粗三级的锚点，域内再按星系 →
 /// 星域 → …逐级细分。必须是 2 的幂，理由与星域相同（见 [ADR-0055]）。
 ///
-/// [ADR-0055]: ../../../docs/adr/0055-sector-lattice.md
+/// [ADR-0055]: ../../../devlog/CHANGE_LOG.md
 pub const DEFAULT_DOMAIN_EDGE_EXP: u32 = 80;
 
 /// 一个宇宙域的**整数格点坐标**（任意精度）。
@@ -169,7 +169,7 @@ impl DomainIndex {
 /// 所以编码在**建帧时**做一次，之后热路径只是 96 字节 `memcpy`。索引与编码存在
 /// 同一个结构里，也让「编码和索引不同步」这种错误无法表达。
 ///
-/// [ADR-0056]: ../../../docs/adr/0056-universe-domain-lattice.md
+/// [ADR-0056]: ../../../devlog/CHANGE_LOG.md
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DomainEntry {
     index: DomainIndex,

@@ -4665,7 +4665,7 @@ uint32_t debug_recording_frame_scope_count(struct WorldHandle *world);
  * # Safety
  * `world` must be a valid world pointer (or null).
  *
- * [ADR-0055]: ../../../../docs/adr/0055-sector-lattice.md
+ * [ADR-0055]: ../../../../devlog/CHANGE_LOG.md
  */
 uint32_t debug_recording_push_frame_sector(struct WorldHandle *world,
                                            uint32_t scope_id,
@@ -4704,7 +4704,7 @@ uint32_t debug_recording_attach_slots(void);
  * # Safety
  * `world` must be a valid world pointer (or null).
  *
- * [ADR-0054]: ../../../../docs/adr/0054-cosmos-frame-hierarchy.md
+ * [ADR-0054]: ../../../../devlog/CHANGE_LOG.md
  */
 uint32_t debug_recording_push_frame_change(struct WorldHandle *world,
                                            uint64_t body,
@@ -11626,7 +11626,7 @@ struct Bool tyndall_mie_efficiencies_complex(double size_param,
 /**
  * 复折射率下的单散射反照率 `ω = Q_sca / Q_ext`（ADR-0027）。
  *
- * 直接对应 [ADR-0020](../adr/0020-spectral-tyndall.md) 里 `ω` 的精确版：
+ * 直接对应 [ADR-0020](../devlog/CHANGE_LOG.md) 里 `ω` 的精确版：
  * `1` = 纯散射，`→ 0` = 强吸收。
  */
 struct Bool tyndall_single_scattering_albedo_complex(double size_param,

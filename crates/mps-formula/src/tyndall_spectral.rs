@@ -595,10 +595,10 @@ pub fn inscatter_spectral_through_particles(
 ///
 /// | 能力 | 来源 |
 /// | --- | --- |
-/// | 粒子云驱动 | [ADR-0019](../../adr/0019-particle-driven-volumetric-scattering.md) |
-/// | RGB 分通道 | [ADR-0020](../../adr/0020-spectral-tyndall.md) |
-/// | 多次散射 | [ADR-0022](../../adr/0022-multiple-scattering.md) |
-/// | 均匀网格加速 | [ADR-0023](../../adr/0023-uniform-grid-acceleration.md) |
+/// | 粒子云驱动 | [ADR-0019](../../devlog/CHANGE_LOG.md) |
+/// | RGB 分通道 | [ADR-0020](../../devlog/CHANGE_LOG.md) |
+/// | 多次散射 | [ADR-0022](../../devlog/CHANGE_LOG.md) |
+/// | 均匀网格加速 | [ADR-0023](../../devlog/CHANGE_LOG.md) |
 ///
 /// ## 多次散射在分通道下的处理
 ///

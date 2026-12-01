@@ -14,7 +14,7 @@
 //! 4. **拒绝不合法的输入**：v1/v2 帧没有帧段（不能凭空恢复）、截断的 blob、
 //!    非整数计数、伪造的父帧。
 //!
-//! [ADR-0053]: ../../../../docs/adr/0053-frame-replay-driver.md
+//! [ADR-0053]: ../../../../devlog/CHANGE_LOG.md
 
 #[cfg(test)]
 mod tests {
@@ -674,7 +674,7 @@ mod tests {
     /// 动力学仍然逐位一致（原点被精确拷贝），但 `Frame::sector()` 消失，宿主按区块
     /// 加载/卸载就失灵了。所以必须显式断言身份，而不是只比数值。
     ///
-    /// [ADR-0055]: ../../../../docs/adr/0055-sector-lattice.md
+    /// [ADR-0055]: ../../../../devlog/CHANGE_LOG.md
     #[test]
     fn sector_chunk_metadata_survives_the_recording_roundtrip() {
         let (mut w, _) = build_scene();

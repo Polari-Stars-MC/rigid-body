@@ -33,7 +33,7 @@
 //! - 恒星物理参数：[NASA Exoplanet Archive](https://exoplanetarchive.ipac.caltech.edu/)
 //! - 系外行星：同上（`ps` 表），只列已确认的。
 //!
-//! [a59]: ../../../docs/adr/0059-solar-system-ephemeris.md
+//! [a59]: ../../../devlog/CHANGE_LOG.md
 
 /// 光年（m），IAU 定义 `c × 儒略年`，**精确**。
 pub const LIGHT_YEAR_METERS: f64 = 9_460_730_472_580_800.0;

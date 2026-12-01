@@ -101,7 +101,7 @@ impl FrameGraph {
     /// 那才是最难发现的 bug）。行星固连系（行星绕自身轴转、恒星系不转）是
     /// 单级，正是本阶段要覆盖的情形。
     ///
-    /// 见 [ADR-0051](../../../../../docs/adr/0051-rotating-frame-dynamics.md)。
+    /// 见 [ADR-0051](../../../../../devlog/CHANGE_LOG.md)。
     pub fn check_single_level_rotation(&self, id: FrameId) -> Result<Vector, FrameError> {
         // 借用而不是复制：`Frame` 现在含 `BigInt`（域索引），不再是 `Copy`。
         let f = self.frame(id).ok_or(FrameError::UnknownFrame)?;

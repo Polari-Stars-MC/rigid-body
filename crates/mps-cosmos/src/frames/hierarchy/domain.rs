@@ -26,7 +26,7 @@
 //! 并把「加载/卸载 + 状态缓存」做在域粒度上的原因——见
 //! [`crate::world::DomainRegistry`]。
 //!
-//! [ADR-0056]: ../../../../../docs/adr/0056-universe-domain-lattice.md
+//! [ADR-0056]: ../../../../../devlog/CHANGE_LOG.md
 
 use super::LevelInfo;
 

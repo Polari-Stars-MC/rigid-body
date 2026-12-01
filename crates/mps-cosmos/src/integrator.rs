@@ -92,10 +92,10 @@ pub struct AccelContext<'a> {
     /// 为什么方向不能反——`1e26 m` 处的行星帧里，探针是 `7e6 m` 的小量；抬到根帧
     /// 得到 `1e26 + 7e6 == 1e26`（该量级 ulp 是 `2.2e10 m`），再减源位置就是 0，
     /// 引力直接消失。降源则是 `1e26 - 1e26 = 0`（源就在帧原点）与 `7e6` 相减，
-    /// 全程小量。这与 [ADR-0049](../../../docs/adr/0049-reference-frame-graph.md)
+    /// 全程小量。这与 [ADR-0049](../../../devlog/CHANGE_LOG.md)
     /// 里「走最近公共祖先、不绕根」是同一条算术理由。
     ///
-    /// [ADR-0050]: ../../../docs/adr/0050-frame-scoped-bodies.md
+    /// [ADR-0050]: ../../../devlog/CHANGE_LOG.md
     pub frame_origin: Offset,
     /// 探针所在帧的角速度（帧内度量，rad/s）。零 = 不转动。
     ///
@@ -103,7 +103,7 @@ pub struct AccelContext<'a> {
     /// 在力律的加速度评估**之后**叠加，不混进 `celestial_*` / `n_body_*` 的序列。
     /// 混进去会让 ADR-0048 的分层失效（离心项依赖绝对 `r`，而力律只接收位移）。
     ///
-    /// 见 [ADR-0051](../../../docs/adr/0051-rotating-frame-dynamics.md)。
+    /// 见 [ADR-0051](../../../devlog/CHANGE_LOG.md)。
     pub frame_angular_velocity: Vector,
     /// 天体源的**已定位坐标表**（与 `celestials` 同序，单位矢量，探针坐标系）。
     ///
@@ -114,7 +114,7 @@ pub struct AccelContext<'a> {
     /// 为什么必须走 NCA：`1e26` 处 ulp 是 `1.6e10 m`，而星-行星距离 `1.5e11 m`
     /// 在那个量级上只剩一位数字。绕根定位会把引力方向算歪。
     ///
-    /// [ADR-0054]: ../../../docs/adr/0054-cosmos-frame-hierarchy.md
+    /// [ADR-0054]: ../../../devlog/CHANGE_LOG.md
     pub celestial_positions: Option<&'a [Vector]>,
 }
 
@@ -209,7 +209,7 @@ pub const DEFAULT_ROT: Rotation = Rotation::IDENTITY;
 /// 共享环境数据走 [`AccelContext`]；per-body 的 `handle`/`mass`/`perturbation`
 /// 仍按值/引用传入。
 ///
-/// [ADR-0048 P0]: ../../../docs/adr/0048-relative-quantities-in-force-laws.md
+/// [ADR-0048 P0]: ../../../devlog/CHANGE_LOG.md
 #[inline]
 pub fn total_acceleration(
     probe: Position,
@@ -840,7 +840,7 @@ pub(crate) fn accel_routable(
 /// 保证两条路逐位一致——差别只在「`r0` 从哪儿来」（`body.translation()` 或
 /// 帧内权威坐标）。
 ///
-/// [ADR-0050]: ../../../docs/adr/0050-frame-scoped-bodies.md
+/// [ADR-0050]: ../../../devlog/CHANGE_LOG.md
 #[inline]
 pub fn verlet_advance(
     r0: Position,

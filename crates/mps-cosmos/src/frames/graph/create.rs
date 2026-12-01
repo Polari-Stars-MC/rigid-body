@@ -32,7 +32,7 @@ impl FrameGraph {
 
     /// 新建一个**带层级**的根帧（标准链的顶层，通常是宇宙或星系）。
     ///
-    /// 见 [ADR-0054](../../../../../docs/adr/0054-cosmos-frame-hierarchy.md)。
+    /// 见 [ADR-0054](../../../../../devlog/CHANGE_LOG.md)。
     pub fn add_root_leveled(&mut self, level: FrameLevel) -> FrameId {
         let id = self.add_root();
         if let Some(slot) = self
@@ -70,7 +70,7 @@ impl FrameGraph {
     /// `angular_velocity = (0, 0, rotation_rate)`，`step` 每步推进姿态。
     /// 住进这种帧的体会拿到科氏力与离心力（[ADR-0051]）。
     ///
-    /// [ADR-0051]: ../../../../../docs/adr/0051-rotating-frame-dynamics.md
+    /// [ADR-0051]: ../../../../../devlog/CHANGE_LOG.md
     pub fn add_child_spinning(
         &mut self,
         parent: FrameId,
@@ -96,7 +96,7 @@ impl FrameGraph {
     /// `None`）。真正的格点区块走 [`Self::add_sector`]——它的原点由格点算，不接受
     /// 自由偏移。见 [`super::super::hierarchy::sector`]。
     ///
-    /// [ADR-0054]: ../../../../../docs/adr/0054-cosmos-frame-hierarchy.md
+    /// [ADR-0054]: ../../../../../devlog/CHANGE_LOG.md
     pub fn add_child_leveled(
         &mut self,
         parent: FrameId,
@@ -135,7 +135,7 @@ impl FrameGraph {
     /// 拒绝：`galaxy` 不存在或层级不允许（星域必须在 `FrameLevel::Sector` 之上）、
     /// 索引超出 `2^52`（原点不再精确）、索引/原点的换算失败。
     ///
-    /// [ADR-0055]: ../../../../../docs/adr/0055-sector-lattice.md
+    /// [ADR-0055]: ../../../../../devlog/CHANGE_LOG.md
     pub fn add_sector(
         &mut self,
         galaxy: FrameId,
@@ -173,7 +173,7 @@ impl FrameGraph {
     /// 拒绝：`universe` 不存在或层级不允许（域必须在 `FrameLevel::Domain` 之上）、
     /// 索引超 256 位（[`FrameError::DomainIndexOutOfRange`]）、原点换算溢出。
     ///
-    /// [ADR-0056]: ../../../../../docs/adr/0056-universe-domain-lattice.md
+    /// [ADR-0056]: ../../../../../devlog/CHANGE_LOG.md
     pub fn add_domain(
         &mut self,
         universe: FrameId,

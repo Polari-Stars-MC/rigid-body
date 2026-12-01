@@ -5,7 +5,7 @@
 //! 两处分开是因为职责不同：本文件决定**编号**（ABI 依赖它，不能动），
 //! `hierarchy/` 描述**含义**（会随认识变化）。
 //!
-//! [ADR-0054]: ../../../../docs/adr/0054-cosmos-frame-hierarchy.md
+//! [ADR-0054]: ../../../../devlog/CHANGE_LOG.md
 
 use super::hierarchy;
 
@@ -32,8 +32,8 @@ use super::hierarchy;
 ///
 /// 每级的具体含义见 [`hierarchy`] 下各自的文件。
 ///
-/// [ADR-0054]: ../../../../docs/adr/0054-cosmos-frame-hierarchy.md
-/// [ADR-0056]: ../../../../docs/adr/0056-universe-domain-lattice.md
+/// [ADR-0054]: ../../../../devlog/CHANGE_LOG.md
+/// [ADR-0056]: ../../../../devlog/CHANGE_LOG.md
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(u8)]
 pub enum FrameLevel {
@@ -123,7 +123,7 @@ impl FrameLevel {
 /// `translation` 去算引力，深度就是错的；这也是 [ADR-0050] 把帧内坐标定为权威值
 /// 的原因。
 ///
-/// [ADR-0050]: ../../../../docs/adr/0050-frame-scoped-bodies.md
+/// [ADR-0050]: ../../../../devlog/CHANGE_LOG.md
 pub const MAX_FRAME_DEPTH: u32 = (hierarchy::LEVELS.len() - 1) as u32;
 
 /// 深度预算是 ABI 可见的数（`add_child` 的拒绝阈值），改动即破坏兼容。
@@ -131,5 +131,5 @@ pub const MAX_FRAME_DEPTH: u32 = (hierarchy::LEVELS.len() - 1) as u32;
 /// v3（[ADR-0056]）插入了「宇宙域」一级，预算从 `6` 升到 `7`——这是**破坏性**
 /// 改动，所以同时升了 `mps-ffm::ABI_VERSION`。
 ///
-/// [ADR-0056]: ../../../../docs/adr/0056-universe-domain-lattice.md
+/// [ADR-0056]: ../../../../devlog/CHANGE_LOG.md
 const _: () = assert!(MAX_FRAME_DEPTH == 7);

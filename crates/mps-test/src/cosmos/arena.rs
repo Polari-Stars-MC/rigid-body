@@ -133,7 +133,7 @@ fn flush_all_bodies_parallel_matches_body_state() {
 /// 这条钉的是「按区块记录」的落地：宿主映射 `ByteBuffer` 后用
 /// `new BigInteger(byte[16])` 直接读出区块索引，不需要任何自定义解码。
 ///
-/// [ADR-0055]: ../../../../docs/adr/0055-sector-lattice.md
+/// [ADR-0055]: ../../../../devlog/CHANGE_LOG.md
 #[test]
 fn arena_body_slot_records_the_sector_chunk() {
     use mps_cosmos::arena::{SECTOR_EDGE_EXP_NONE, SharedArena};

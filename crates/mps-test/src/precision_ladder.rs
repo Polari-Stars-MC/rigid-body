@@ -1,8 +1,8 @@
 //! 精度阶梯对比测试：现在的方法 vs 后续要走的路。
 //!
-//! 这个文件是 [ADR-0042](../../../docs/adr/0042-hyperreal-availability-boundary.md)、
-//! [ADR-0043](../../../docs/adr/0043-exact-arithmetic-alternatives.md)、
-//! [ADR-0044](../../../docs/adr/0044-precision-composition-strategy.md) 的落地守门。
+//! 这个文件是 [ADR-0042](../../../devlog/CHANGE_LOG.md)、
+//! [ADR-0043](../../../devlog/CHANGE_LOG.md)、
+//! [ADR-0044](../../../devlog/CHANGE_LOG.md) 的落地守门。
 //! 那三条 ADR 的原始实测数据在
 //! [docs/evidence/composition-strategy.md](../../../docs/evidence/composition-strategy.md)，
 //! 本文件不复刻那些数字表——它钉**行为**，数字由 `--nocapture` 现场打印。

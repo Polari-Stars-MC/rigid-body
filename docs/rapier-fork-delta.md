@@ -303,7 +303,7 @@ narrow-phase 的 per-pair filter。文档写明了对称性和「设置跨 `step
 1. ~~**删 `linalg.rs`**（2631 行，零引用，零风险）~~ ✅ **已完成** `1957c0da`
 2. ~~**补齐 5 个无信息量提交的说明**~~ ✅ **已完成**（见 G' 节；结论是全部有真实意图，没有垃圾）
 3. ~~**给 `894d34e3`（力模型重构）和 `33292dc3`（禁用碰撞对）补 ADR**~~ ✅ **已完成**
-   → [ADR-0014](adr/0014-fork-force-containers.md) / [ADR-0015](adr/0015-explicit-collision-pair-disable.md)
+   → [ADR-0014](../devlog/CHANGE_LOG.md) / [ADR-0015](../devlog/CHANGE_LOG.md)
 4. **把 C 类（官方 issue 修复）和 E 类（我们的能力）提 PR 给上游**
 5. ~~**逐 Phase 核对软体 fork 与官方的行为差异**~~ ✅ **已完成**——结论不是「核对差异」，
    而是发现第 1 套是孤儿并已删除（`4d4e941a`）

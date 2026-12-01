@@ -55,7 +55,7 @@
 //! 索引远在 `2^52` 之内，原点精确。若需要更细的划分，换更小的 `edge_exp`；
 //! 但**不要**用非 2 的幂——那会立刻失去上面三条精确性。
 //!
-//! [ADR-0055]: ../../../docs/adr/0055-sector-lattice.md
+//! [ADR-0055]: ../../../devlog/CHANGE_LOG.md
 
 use crate::offset::{Offset, Position};
 

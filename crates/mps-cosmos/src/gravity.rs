@@ -20,7 +20,7 @@
 //! `#[repr(transparent)]` 的 `Vector`。守门测试
 //! `no_absolute_position_in_force_laws`（`mps-test/src/cosmos/offset.rs`）。
 //!
-//! [ADR-0048]: ../../../docs/adr/0048-relative-quantities-in-force-laws.md
+//! [ADR-0048]: ../../../devlog/CHANGE_LOG.md
 
 use crate::offset::{Offset, Position};
 use mps_formula::celestial_data::{CelestialBody, G};
@@ -77,7 +77,7 @@ pub struct CelestialSource {
     /// 「把源降到探针的坐标系」这一步被读取，见
     /// [`crate::frame_replay`] 与 `CosmosWorld::advance_framed_bodies`。
     ///
-    /// [ADR-0054]: ../../../docs/adr/0054-cosmos-frame-hierarchy.md
+    /// [ADR-0054]: ../../../devlog/CHANGE_LOG.md
     pub frame: Option<crate::frames::FrameId>,
     /// 球谐模型最高阶（受 `body.max_degree` 上限约束）。
     pub max_sh_degree: u32,
@@ -120,7 +120,7 @@ impl CelestialSource {
     ///
     /// 力律只接受这个 [`Offset`]，不接收探针坐标——浮动原点重定心（源与
     /// 探针同平移）的不变性因此是**结构上**成立的：两者都在，减完就只剩
-    /// 相对量，见 [ADR-0048 P0](../../../docs/adr/0048-relative-quantities-in-force-laws.md)。
+    /// 相对量，见 [ADR-0048 P0](../../../devlog/CHANGE_LOG.md)。
     #[inline]
     pub fn offset_to(&self, probe: Position) -> Offset {
         Offset::between(probe, Position::from_vector(self.position))
@@ -135,7 +135,7 @@ impl CelestialSource {
     ///
     /// 反方向（把探针抬到根帧再减）在大尺度上是错的：`1e26 + 7e6 == 1e26`，
     /// 位移会被抹成 0。见 [`crate::frame_scope`] 与
-    /// [ADR-0050](../../../docs/adr/0050-frame-scoped-bodies.md)。
+    /// [ADR-0050](../../../devlog/CHANGE_LOG.md)。
     #[inline]
     pub fn offset_to_localized(&self, probe: Position, frame_origin: Offset) -> Offset {
         if frame_origin.is_zero() {
@@ -155,7 +155,7 @@ impl CelestialSource {
     /// 只接收 [`Offset`]（[ADR-0048]）。定位是**调用方**（世界侧）的职责，力律
     /// 保持纯函数。
     ///
-    /// [ADR-0054]: ../../../docs/adr/0054-cosmos-frame-hierarchy.md
+    /// [ADR-0054]: ../../../devlog/CHANGE_LOG.md
     #[inline]
     pub fn offset_to_prelocalized(&self, probe: Position, source_in_probe_frame: Vector) -> Offset {
         Offset::between(probe, Position::from_vector(source_in_probe_frame))
@@ -277,7 +277,7 @@ impl NBodySource {
 /// | 10–100 | 任意       | J2–J6 带谐 `zonal_harmonics_acceleration` |
 /// | >100 | 任意         | 点质量 + J2 |
 ///
-/// [ADR-0048 P0]: ../../../docs/adr/0048-relative-quantities-in-force-laws.md
+/// [ADR-0048 P0]: ../../../devlog/CHANGE_LOG.md
 #[inline]
 pub fn celestial_acceleration(delta: Offset, source: &CelestialSource) -> Vector {
     if !source.enabled {
@@ -406,7 +406,7 @@ pub fn point_mass_acceleration_with_softening(delta: Offset, gm: f64, softening_
 /// = 源质心 + 姿态旋转其 `local_offset`）；远距离或无 `points` 的源退化为单点
 /// monopole（与历史行为一致）。
 ///
-/// [ADR-0048 P0]: ../../../docs/adr/0048-relative-quantities-in-force-laws.md
+/// [ADR-0048 P0]: ../../../devlog/CHANGE_LOG.md
 #[inline]
 pub fn n_body_acceleration(
     probe: Position,

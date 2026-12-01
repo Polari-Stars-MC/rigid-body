@@ -20,7 +20,7 @@
 //! `1e24 m` 的宇宙域）；给诊断/录制一个「这个坐标该落在哪一级」的合理性检查。
 //! 写成数据而不是注释，是因为注释不会进日志。
 //!
-//! [ADR-0054]: ../../../../../docs/adr/0054-cosmos-frame-hierarchy.md
+//! [ADR-0054]: ../../../../../devlog/CHANGE_LOG.md
 
 pub mod barycenter;
 pub mod domain;

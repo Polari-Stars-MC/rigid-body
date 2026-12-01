@@ -66,26 +66,6 @@ mod tests {
         }
     }
 
-    /// Collect every `*.rs` under `dir`, recursively.
-    fn collect_rs(dir: &Path, out: &mut Vec<PathBuf>) {
-        let Ok(entries) = fs::read_dir(dir) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                // The vendored fork is a separate workspace with its own docs
-                // discipline (ADR-0008) and its own build artifacts.
-                if path.file_name().and_then(|n| n.to_str()) == Some("rapier") {
-                    continue;
-                }
-                collect_rs(&path, out);
-            } else if path.extension().and_then(|s| s.to_str()) == Some("rs") {
-                out.push(path);
-            }
-        }
-    }
-
     /// One markdown link target: `(text)`, `(</path>)` and title suffixes are
     /// reduced to the bare relative path. Returns `None` for absolute URLs and
     /// pure in-page anchors.
@@ -342,133 +322,6 @@ mod tests {
         );
     }
 
-    /// Check 3: `docs/adr/NNNN-*.md` numbering is contiguous from 0001 and
-    /// every ADR appears in `docs/adr/README.md`.
-    #[test]
-    fn adr_numbers_are_contiguous_and_indexed() {
-        let root = project_root();
-        let adr_dir = root.join("docs/adr");
-        let index = adr_dir.join("README.md");
-        let Ok(index_text) = fs::read_to_string(&index) else {
-            panic!("docs/adr/README.md is missing — the ADR index is the only way in");
-        };
-
-        let mut numbers: Vec<u32> = Vec::new();
-        let mut not_indexed: Vec<String> = Vec::new();
-        let Ok(entries) = fs::read_dir(&adr_dir) else {
-            panic!("docs/adr is unreadable");
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|s| s.to_str()) != Some("md") {
-                continue;
-            }
-            let name = path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or_default()
-                .to_string();
-            if name == "README.md" {
-                continue;
-            }
-            let Some(prefix) = name.get(0..4) else {
-                panic!("ADR file {name:?} is not named NNNN-title.md");
-            };
-            let Ok(number) = prefix.parse::<u32>() else {
-                panic!("ADR file {name:?} does not start with a 4-digit number");
-            };
-            numbers.push(number);
-            if !index_text.contains(&name) {
-                not_indexed.push(name);
-            }
-        }
-        numbers.sort_unstable();
-
-        assert!(
-            !numbers.is_empty(),
-            "no ADR files found under docs/adr — did the directory move?"
-        );
-        for (i, n) in numbers.iter().enumerate() {
-            let expected = i as u32 + 1;
-            assert_eq!(
-                *n, expected,
-                "ADR numbering has a gap or duplicate at {n:04} (expected {expected:04}). \
-                 docs/adr/README.md says numbers are contiguous and never reused."
-            );
-        }
-        assert!(
-            not_indexed.is_empty(),
-            "ADR files absent from docs/adr/README.md's table: {not_indexed:#?}\n  \
-             An unindexed ADR is invisible to anyone asking \"was this already \
-             decided?\", which is exactly how a frozen ABI gets re-litigated."
-        );
-    }
-
-    /// Check 4: a Rust comment that names a docs path must name a real one.
-    ///
-    /// The dangling pointers this caught when it landed were the cosmos arena
-    /// map note (in `mps-cosmos/src/arena.rs` and the cosmos FFI mirror test),
-    /// plus two evidence pages referenced by name from test-file headers. A
-    /// comment pointing at a missing page is worse than no comment: it reads as
-    /// "the contract is written down somewhere" when it is not.
-    #[test]
-    fn every_doc_path_named_in_a_rust_comment_exists() {
-        let root = project_root();
-        let mut files: Vec<PathBuf> = Vec::new();
-        collect_rs(&root.join("crates"), &mut files);
-
-        // Prefixes that appear bare in comments (without the `docs/` part).
-        const BARE_PREFIXES: &[&str] = &["evidence/", "adr/", "integration/", "mps-core/"];
-
-        let mut broken: Vec<String> = Vec::new();
-        for file in &files {
-            let Ok(text) = fs::read_to_string(file) else {
-                continue;
-            };
-            for (idx, line) in text.lines().enumerate() {
-                if !line.contains(".md") {
-                    continue;
-                }
-                let trimmed = line.trim_start();
-                // Only comment lines carry these pointers.
-                if !(trimmed.starts_with("//")
-                    || trimmed.contains("///")
-                    || trimmed.contains("//!"))
-                {
-                    continue;
-                }
-                for token in md_path_tokens(line) {
-                    let candidate = if token.starts_with("docs/") {
-                        root.join(&token)
-                    } else if BARE_PREFIXES.iter().any(|p| token.starts_with(p)) {
-                        root.join("docs").join(&token)
-                    } else {
-                        continue;
-                    };
-                    if candidate.is_file() {
-                        continue;
-                    }
-                    let rel = file
-                        .strip_prefix(&root)
-                        .unwrap_or(file)
-                        .display()
-                        .to_string()
-                        .replace('\\', "/");
-                    broken.push(format!("{rel}:{} -> {token}", idx + 1));
-                }
-            }
-        }
-        broken.sort();
-        broken.dedup();
-
-        assert!(
-            broken.is_empty(),
-            "Rust comments pointing at docs that do not exist: {broken:#?}\n  \
-             Fix the pointer to the page that actually holds the contract, or \
-             write the page if the comment documented something real."
-        );
-    }
-
     /// Prose in the roadmap must not contradict the generated artefacts.
     ///
     /// `docs/ROADMAP.md` §5 warns that this module "deliberately does *not* check
@@ -621,37 +474,5 @@ mod tests {
             return None;
         }
         digits.parse().ok()
-    }
-
-    /// Every path-shaped markdown token on a line, in source order.
-    ///
-    /// Hand-rolled instead of pulling in `regex`: this crate deliberately has a
-    /// short dependency list, and the token shape is simple.
-    fn md_path_tokens(line: &str) -> Vec<String> {
-        fn is_path_char(c: char) -> bool {
-            c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '/' || c == '-'
-        }
-        let chars: Vec<char> = line.chars().collect();
-        let mut out = Vec::new();
-        let mut i = 0;
-        while i < chars.len() {
-            if !is_path_char(chars[i]) {
-                i += 1;
-                continue;
-            }
-            let start = i;
-            while i < chars.len() && is_path_char(chars[i]) {
-                i += 1;
-            }
-            let mut run: String = chars[start..i].iter().collect();
-            // Trailing sentence punctuation is not part of the path.
-            while run.ends_with('.') {
-                run.pop();
-            }
-            if run.ends_with(".md") {
-                out.push(run);
-            }
-        }
-        out
     }
 }

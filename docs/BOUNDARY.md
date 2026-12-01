@@ -28,8 +28,8 @@ rapier3d-f64 ← 只有 mps-core 与 mps-cosmos
 - 把 `hyperreal` 或任何大整数/精确算术标量放进 `mps-formula`、`mps-core`、
   `mps-cosmos`、`mps-jni`。它们只允许是 `mps-test` 的 dev-dependency。
   四条判据（`Real` 非 `Sync`、ABI 是 `double` 位模式、精确表示随步数增长、LGPL 分发义务）
-  见 [ADR-0042](adr/0042-hyperreal-availability-boundary.md) 与
-  [ADR-0043](adr/0043-exact-arithmetic-alternatives.md)。
+  见 [ADR-0042](../devlog/CHANGE_LOG.md) 与
+  [ADR-0043](../devlog/CHANGE_LOG.md)。
 
 `mps-test` 可以同时依赖公式、core、cosmos、ffm 和 rapier，因为它是检测层，不是库。
 
@@ -127,5 +127,5 @@ rapier3d-f64 ← 只有 mps-core 与 mps-cosmos
 - 根 `README.md` 只保留人能在一屏内看完的介绍。
 - `AGENTS.md` 只保留代理操作约定，不复制源文件导览。
 - `DESIGN.md` / `OPTIMIZATION.md` 只保留被代码引用的章节。不要给它们编新的叙事章节号。
-- 新的不可逆决定写 [adr/](adr/README.md)，新的「已被钉住」的行为写 [evidence/](evidence/README.md)，并指向真实测试或命令。
-- 新文档必须进索引：`docs/README.md`（专题/集成）、[adr/README.md](adr/README.md)、[evidence/README.md](evidence/README.md) 或 [mps-core.md](mps-core.md) 之一。守门：`docs_index_consistency`。
+- 新的不可逆决定追加到 [CHANGE_LOG.md](../devlog/CHANGE_LOG.md)，新的「已被钉住」的行为写进 [summary.md](../devlog/summary.md)，并给出可重跑的命令。
+- 新文档必须进索引：`docs/README.md`（专题/集成）或 [mps-core.md](mps-core.md) 之一；决定进 [CHANGE_LOG.md](../devlog/CHANGE_LOG.md)，证据进 [summary.md](../devlog/summary.md)。守门：`docs_index_consistency`。

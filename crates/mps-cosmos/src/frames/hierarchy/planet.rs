@@ -19,7 +19,7 @@
 //!
 //! `1e6`–`1e9 m`（行星半径到行星间距）。
 //!
-//! [ADR-0051]: ../../../../../docs/adr/0051-rotating-frame-dynamics.md
+//! [ADR-0051]: ../../../../../devlog/CHANGE_LOG.md
 
 use super::LevelInfo;
 

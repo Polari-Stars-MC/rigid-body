@@ -31,7 +31,7 @@
 //! 星域内部的局部坐标落在 `[0, edge)`，所以相对精度是 `1e-16 × edge`，而不是
 //! `1e-16 × 星系尺度`——这就是「均匀分域保住精度」的量化含义。
 //!
-//! [ADR-0055]: ../../../../../docs/adr/0055-sector-lattice.md
+//! [ADR-0055]: ../../../../../devlog/CHANGE_LOG.md
 
 use super::LevelInfo;
 

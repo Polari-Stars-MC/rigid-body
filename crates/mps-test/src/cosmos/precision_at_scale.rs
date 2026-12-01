@@ -15,9 +15,9 @@
 //!
 //! 第 3 条是最强的：如果哪天有人「优化」成先把源抬到根帧再算，第 3 条会立刻红。
 //!
-//! [ADR-0048]: ../../../docs/adr/0048-relative-quantities-in-force-laws.md
-//! [ADR-0050]: ../../../docs/adr/0050-frame-scoped-bodies.md
-//! [ADR-0054]: ../../../docs/adr/0054-cosmos-frame-hierarchy.md
+//! [ADR-0048]: ../../../devlog/CHANGE_LOG.md
+//! [ADR-0050]: ../../../devlog/CHANGE_LOG.md
+//! [ADR-0054]: ../../../devlog/CHANGE_LOG.md
 
 mod tests {
     use mps_cosmos::bodies::satellite_builder;

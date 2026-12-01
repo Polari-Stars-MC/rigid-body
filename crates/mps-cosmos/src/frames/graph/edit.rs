@@ -41,7 +41,7 @@ impl FrameGraph {
     /// 返回 `false`：帧不存在、`edge_exp > crate::sector::MAX_EDGE_EXP`、或索引超出精确半径
     /// （`SectorIndexOutOfRange` 的同一判据，不在这里放宽）。
     ///
-    /// [ADR-0055]: ../../../../../docs/adr/0055-sector-lattice.md
+    /// [ADR-0055]: ../../../../../devlog/CHANGE_LOG.md
     pub fn set_sector(&mut self, id: FrameId, index: SectorIndex, edge_exp: u32) -> bool {
         if edge_exp > crate::sector::MAX_EDGE_EXP || !index.is_representable() {
             return false;
@@ -61,7 +61,7 @@ impl FrameGraph {
     ///
     /// 返回 `false`：帧不存在、`edge_exp > crate::sector::MAX_EDGE_EXP`、或索引超 256 位编码范围。
     ///
-    /// [ADR-0056]: ../../../../../docs/adr/0056-universe-domain-lattice.md
+    /// [ADR-0056]: ../../../../../devlog/CHANGE_LOG.md
     /// 清除一个帧的**宇宙域**元数据（帧保留，只是不再是域）。
     ///
     /// 回放需要它：v5 录制里「这一帧不是域」是一个**确定的事实**，不是「没有信息」。
@@ -156,7 +156,7 @@ impl FrameGraph {
     /// 回放（[ADR-0053]）需要它：恢复必须是「把状态设成录制值」，不能只在帧缺失时
     /// 新建——已存在的帧停在旧姿态上，续跑就会从错误角度出发。
     ///
-    /// [ADR-0053]: ../../../../../docs/adr/0053-frame-replay-driver.md
+    /// [ADR-0053]: ../../../../../devlog/CHANGE_LOG.md
     pub fn set_origin(&mut self, id: FrameId, origin: Offset) -> bool {
         if !origin.is_finite() {
             return false;
@@ -182,7 +182,7 @@ impl FrameGraph {
     /// 确定性：`Rotation::from_scaled_axis(ω·dt) * r` 是纯函数，同样的 `dt` 序列
     /// 给出逐位相同的姿态序列——重演只要复现 `dt` 就能对齐（[ADR-0051]）。
     ///
-    /// [ADR-0051]: ../../../../../docs/adr/0051-rotating-frame-dynamics.md
+    /// [ADR-0051]: ../../../../../devlog/CHANGE_LOG.md
     pub fn advance_rotations(&mut self, dt: f64) {
         if !dt.is_finite() || dt == 0.0 {
             return;
@@ -248,8 +248,8 @@ impl FrameGraph {
     /// 返回 `false`（且不动原点）：帧不存在、`members` 为空、任一坐标/质量非有限、
     /// 总质量非正。
     ///
-    /// [ADR-0054]: ../../../../../docs/adr/0054-cosmos-frame-hierarchy.md
-    /// [ADR-0049]: ../../../../../docs/adr/0049-reference-frame-graph.md
+    /// [ADR-0054]: ../../../../../devlog/CHANGE_LOG.md
+    /// [ADR-0049]: ../../../../../devlog/CHANGE_LOG.md
     pub fn set_barycenter(&mut self, id: FrameId, members: &[(Vector, f64)]) -> bool {
         if members.is_empty() {
             return false;

@@ -24,7 +24,7 @@
 //!
 //! [jpl1]: https://ssd.jpl.nasa.gov/planets/approx_pos.html
 //! [nasa]: https://nssdc.gsfc.nasa.gov/planetary/factsheet/
-//! [ADR-0056]: ../../../docs/adr/0056-universe-domain-lattice.md
+//! [ADR-0056]: ../../../devlog/CHANGE_LOG.md
 //!
 //! # 精度与**有效期**（不要假装它更准）
 //!
@@ -144,7 +144,7 @@ pub struct SolarSystemBody {
     /// 太阳系直径（到日球层顶 ~120 au ≈ 1.8e13 m）远小于一个星域，所以也全是 0。
     /// 取 `i128` 是因为 `SectorIndex` 用 `i128`（[ADR-0055]）。
     ///
-    /// [ADR-0055]: ../../../docs/adr/0055-sector-lattice.md
+    /// [ADR-0055]: ../../../devlog/CHANGE_LOG.md
     pub sector_index: (i128, i128, i128),
     /// 宇宙域边长指数（`edge = 2^80 m`，与 `cosmos` 的默认值一致）。
     pub domain_edge_exp: u32,

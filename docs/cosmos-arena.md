@@ -6,7 +6,7 @@
 
 ## 为什么和 `mps-core` 不共用一套
 
-`rigid_body.h` 和 `cosmos.h` 都导出 `ARENA_MAGIC` / `BODY_SLOT_STRIDE` / `CMD_SLOT_STRIDE`，但值不同（版本分别是 2 / 1，命令槽 32 / 40 字节）。这是刻意的：两个世界各自持有后端，arena 只描述各自世界的槽位。两个头文件同时 `#include` 时，版本宏靠改名避开重定义——`MPS_ARENA_VERSION` 与 `COSMOS_ARENA_VERSION`，见 [adr/0002-two-worlds.md](adr/0002-two-worlds.md) 与 [BOUNDARY.md](BOUNDARY.md) 的「句柄与内存」一节。
+`rigid_body.h` 和 `cosmos.h` 都导出 `ARENA_MAGIC` / `BODY_SLOT_STRIDE` / `CMD_SLOT_STRIDE`，但值不同（版本分别是 2 / 1，命令槽 32 / 40 字节）。这是刻意的：两个世界各自持有后端，arena 只描述各自世界的槽位。两个头文件同时 `#include` 时，版本宏靠改名避开重定义——`MPS_ARENA_VERSION` 与 `COSMOS_ARENA_VERSION`，见 [adr/0002-two-worlds.md](../devlog/CHANGE_LOG.md) 与 [BOUNDARY.md](BOUNDARY.md) 的「句柄与内存」一节。
 
 ## 头（`HEADER_SIZE = 128` 字节）
 
@@ -72,7 +72,7 @@ BigInteger dz = new BigInteger(Arrays.copyOfRange(buf, domOff + 64, domOff + 96)
 ```
 
 记的是**最近的星域祖先**而不是体自己的帧：一个体可能住在行星帧里，而宿主按区块
-加载/卸载要的是「这块空间」。见 [adr/0055-sector-lattice.md](adr/0055-sector-lattice.md)。
+加载/卸载要的是「这块空间」。见 [adr/0055-sector-lattice.md](../devlog/CHANGE_LOG.md)。
 
 `BODY_SLOT_STRIDE` 两个头文件都叫这个名字，但**值不同**（cosmos 256 / core 96）
 且槽内字段布局也不同。不要写一份解析代码同时喂两个世界。

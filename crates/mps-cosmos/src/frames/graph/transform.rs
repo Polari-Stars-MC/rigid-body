@@ -178,7 +178,7 @@ impl FrameGraph {
     /// 位移在星系帧里算，误差是 `1e16` 的 ulp（~2 m），在根帧里算是 `1e26`
     /// 的 ulp（~`2.2e10 m`）。
     ///
-    /// [ADR-0048]: ../../../../../docs/adr/0048-relative-quantities-in-force-laws.md
+    /// [ADR-0048]: ../../../../../devlog/CHANGE_LOG.md
     pub fn separation(
         &self,
         a_frame: FrameId,

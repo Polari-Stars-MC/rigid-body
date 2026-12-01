@@ -11,7 +11,7 @@
 //! 4. **拒绝静默算错**：旋转帧、`RapierForce`、`*Kahan` 模式、非有限坐标一律显式失败。
 //! 5. **跨帧不做接触**：每帧一组碰撞分组，不同帧的组测试不通过。
 //!
-//! [ADR-0050]: ../../../../docs/adr/0050-frame-scoped-bodies.md
+//! [ADR-0050]: ../../../../devlog/CHANGE_LOG.md
 
 #[cfg(test)]
 mod tests {

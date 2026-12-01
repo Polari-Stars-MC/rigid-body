@@ -18,7 +18,7 @@ use rapier3d::prelude::{Rotation, Vector};
 ///
 /// 句柄按下标分配，`Vec` 保证 `O(1)` 取帧；不提供删除，所以句柄不会失效
 /// ——这是刻意的：句柄复用会让缓存/录制里的旧帧冒充新帧
-/// （[ADR-0045](../../../../../docs/adr/0045-lazy-shared-exact-values.md) 的同一条
+/// （[ADR-0045](../../../../../devlog/CHANGE_LOG.md) 的同一条
 /// 教训）。
 #[derive(Clone, Debug, Default)]
 pub struct FrameGraph {

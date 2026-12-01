@@ -113,8 +113,8 @@ impl ChunkRef<'_> {
 /// 加载/卸载、按区块做 LOD 时，需要的正是「这个体属于哪一块」。一个体可能住在
 /// 行星帧里（比星域深得多），所以这里记的是**最近的**同级祖先，不是它自己的帧。
 ///
-/// [ADR-0055]: ../../../docs/adr/0055-sector-lattice.md
-/// [ADR-0056]: ../../../docs/adr/0056-universe-domain-lattice.md
+/// [ADR-0055]: ../../../devlog/CHANGE_LOG.md
+/// [ADR-0056]: ../../../devlog/CHANGE_LOG.md
 pub const BODY_SLOT_STRIDE: u32 = 256;
 /// Command slot stride — 5 × u64 (cmd_type, body_index, a0, a1, a2).
 pub const CMD_SLOT_STRIDE: u32 = 40;
@@ -434,8 +434,8 @@ impl SharedArena {
     /// 为什么是**最近的祖先**而不是它自己的帧：一个体可能住在行星帧里（比星域深
     /// 得多），而宿主按区块加载/卸载要的是「这块空间」，不是「这个体的坐标系」。
     ///
-    /// [ADR-0055]: ../../../docs/adr/0055-sector-lattice.md
-    /// [ADR-0056]: ../../../docs/adr/0056-universe-domain-lattice.md
+    /// [ADR-0055]: ../../../devlog/CHANGE_LOG.md
+    /// [ADR-0056]: ../../../devlog/CHANGE_LOG.md
     pub fn flush_all_bodies_with_chunks<'a, F>(
         &self,
         bodies: &rapier3d::prelude::RigidBodySet,

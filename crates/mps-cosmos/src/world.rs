@@ -203,7 +203,7 @@ impl Default for PerturbationConfig {
 /// 超长缺口会退化成大步长、精度下降：这条路径服务的是「离线补齐几小时/几天」，
 /// 真正跨月跨年的传播应当走解析模型，而不是逐 dt 硬跑。
 ///
-/// [ADR-0057]: ../../../docs/adr/0057-universe-timestamp.md
+/// [ADR-0057]: ../../../devlog/CHANGE_LOG.md
 pub const MAX_CATCH_UP_STEPS: u32 = 4096;
 
 /// 时间戳的分辨率：每秒多少**微秒**（[ADR-0057]）。
@@ -215,7 +215,7 @@ pub const MAX_CATCH_UP_STEPS: u32 = 4096;
 /// 单位取微秒是两个约束的交点：`i64` 微秒覆盖约 ±292 000 年（宇宙尺度够用），
 /// 而纳秒只有 ±292 年（一次银河系模拟的时长就能溢出）。
 ///
-/// [ADR-0057]: ../../../docs/adr/0057-universe-timestamp.md
+/// [ADR-0057]: ../../../devlog/CHANGE_LOG.md
 pub const TIME_MICROS_PER_SEC: i64 = 1_000_000;
 
 /// 秒（`f64`）→ 时间戳刻度（`i64` 微秒），四舍五入并饱和。
@@ -443,7 +443,7 @@ pub struct CosmosWorld {
     /// `scratch_source_positions`。两者分开存是必须的：根帧口径的表在 5 级链上
     /// 会把 `1e11 m` 的间距打成个位数有效数字（见 `prepare_frame_view`）。
     ///
-    /// [ADR-0054]: ../../../docs/adr/0054-cosmos-frame-hierarchy.md
+    /// [ADR-0054]: ../../../devlog/CHANGE_LOG.md
     scratch_source_positions_local: Vec<Vector>,
     /// [`Self::scratch_source_positions_local`] 对应的 SOA 紧凑表（`n_body_sources`
     /// 同序），供全 monopole 热路径使用。
@@ -503,7 +503,7 @@ pub struct CosmosWorld {
     /// 可选的星际无线电传播子世界。step 尾部自动推进（直接读本世界刚体位置）。
     radio: Option<crate::radio::RadioWorld>,
 
-    /// 帧作用域（[ADR-0050](../../../docs/adr/0050-frame-scoped-bodies.md)）：
+    /// 帧作用域（[ADR-0050](../../../devlog/CHANGE_LOG.md)）：
     /// 参考系图 + 每体的权威帧内状态。**空时零开销**——`is_active() == false`
     /// 时下面所有热路径走与改动前逐位相同的分支。
     frames: FrameScope,
@@ -517,7 +517,7 @@ pub struct CosmosWorld {
     /// 静态数据，不进每体每步的热路径；只有 arena flush 会查一次「这体所在域是否
     /// 已卸载」。
     ///
-    /// [ADR-0056]: ../../../docs/adr/0056-universe-domain-lattice.md
+    /// [ADR-0056]: ../../../devlog/CHANGE_LOG.md
     domains: crate::domain_registry::DomainRegistry,
 }
 
@@ -1555,7 +1555,7 @@ impl CosmosWorld {
     /// 返回 `Err` 且**不改任何状态**：体不存在、帧不存在、不同根、嵌套转动。
     /// 捕获失败比捕获到错的位置好——错的位置会让整条后续轨迹静默偏掉。
     ///
-    /// [ADR-0054]: ../../../docs/adr/0054-cosmos-frame-hierarchy.md
+    /// [ADR-0054]: ../../../devlog/CHANGE_LOG.md
     pub fn reparent_frame(
         &mut self,
         handle: RigidBodyHandle,
@@ -1585,7 +1585,7 @@ impl CosmosWorld {
     /// 返回长度与 `self.celestials` 相同；某源算不出来（不同根）时**保留根帧
     /// 口径的退路**而不是丢弃该项——丢弃会让它静默不产生引力，比算偏更难查。
     ///
-    /// [ADR-0054]: ../../../docs/adr/0054-cosmos-frame-hierarchy.md
+    /// [ADR-0054]: ../../../devlog/CHANGE_LOG.md
     fn localize_celestials_for(&self, probe_frame: FrameId) -> Vec<Vector> {
         let graph = self.frames.graph();
         let frame_origin = graph
@@ -1633,7 +1633,7 @@ impl CosmosWorld {
     /// 一次性填四张表而不是分四次查图：查图是 `O(depth)` 的链式运算，逐表重算会
     /// 让每探针的成本翻几倍，而带帧体通常只有个位数。
     ///
-    /// [ADR-0050]: ../../../docs/adr/0050-frame-scoped-bodies.md
+    /// [ADR-0050]: ../../../devlog/CHANGE_LOG.md
     fn prepare_frame_view(&mut self, probe_frame: FrameId) {
         // 先算天体源与太阳（只读 `frames` + `celestials`）。
         self.scratch_celestial_local = self.localize_celestials_for(probe_frame);
@@ -1705,7 +1705,7 @@ impl CosmosWorld {
     /// 体属于哪一块」，而它的坐标系可能远比区块深。两者混用会让「区块」这个概念失去
     /// 意义。
     ///
-    /// [ADR-0055]: ../../../docs/adr/0055-sector-lattice.md
+    /// [ADR-0055]: ../../../devlog/CHANGE_LOG.md
     pub fn enclosing_sector(
         frames: &crate::frame_scope::FrameScope,
         handle: RigidBodyHandle,
@@ -1730,7 +1730,7 @@ impl CosmosWorld {
     /// 加载状态是**宿主侧的生命周期**，属于世界而不是帧图。分开也让「不关心域
     /// 生命周期的测试」不必碰注册表。
     ///
-    /// [ADR-0056]: ../../../docs/adr/0056-universe-domain-lattice.md
+    /// [ADR-0056]: ../../../devlog/CHANGE_LOG.md
     pub fn domain_register(&mut self, frame: FrameId) -> Result<(), FrameError> {
         let Some(f) = self.frames.graph().frame(frame) else {
             return Err(FrameError::UnknownFrame);
@@ -1771,7 +1771,7 @@ impl CosmosWorld {
     /// 它是整个世界**共同的时间轴**：所有已加载的域都在这个时刻上。域被归档时
     /// 记下当时的刻度，重载时据此算出缺口，见 [`Self::domain_restore_and_catch_up_from`]。
     ///
-    /// [ADR-0057]: ../../../docs/adr/0057-universe-timestamp.md
+    /// [ADR-0057]: ../../../devlog/CHANGE_LOG.md
     pub fn timestamp(&self) -> i64 {
         self.timestamp_micros
     }
@@ -1790,7 +1790,7 @@ impl CosmosWorld {
     ///
     /// 任何 `i64` 都是合法时刻（含负值：历元之前），所以没有拒绝分支。
     ///
-    /// [ADR-0057]: ../../../docs/adr/0057-universe-timestamp.md
+    /// [ADR-0057]: ../../../devlog/CHANGE_LOG.md
     pub fn set_timestamp(&mut self, micros: i64) {
         self.timestamp_micros = micros;
     }
@@ -1814,7 +1814,7 @@ impl CosmosWorld {
     ///
     /// 已是卸载态时返回 `Ok(())`（幂等）。
     ///
-    /// [ADR-0056]: ../../../docs/adr/0056-universe-domain-lattice.md
+    /// [ADR-0056]: ../../../devlog/CHANGE_LOG.md
     pub fn domain_unload(&mut self, frame: FrameId) -> Result<(), FrameError> {
         match self.domains.is_loaded(frame) {
             None => return Err(FrameError::UnknownFrame),
@@ -1882,8 +1882,8 @@ impl CosmosWorld {
     /// 恢复写的是**帧内**坐标/速度（[ADR-0050] 的权威值），不是根帧视图——后者
     /// 只是缓存，深度一深就丢位。
     ///
-    /// [ADR-0050]: ../../../docs/adr/0050-frame-scoped-bodies.md
-    /// [ADR-0056]: ../../../docs/adr/0056-universe-domain-lattice.md
+    /// [ADR-0050]: ../../../devlog/CHANGE_LOG.md
+    /// [ADR-0056]: ../../../devlog/CHANGE_LOG.md
     pub fn domain_load(&mut self, frame: FrameId) -> Result<(), FrameError> {
         let Some(slot) = self.domains.slot_mut(frame) else {
             return Err(FrameError::UnknownFrame);
@@ -1917,7 +1917,7 @@ impl CosmosWorld {
     /// 已卸载的域也能归档（`domain_unload` 幂等），所以「卸载 → 归档」可以重复调，
     /// 不会因为「已经卸载了」而丢档。
     ///
-    /// [ADR-0056]: ../../../docs/adr/0056-universe-domain-lattice.md
+    /// [ADR-0056]: ../../../devlog/CHANGE_LOG.md
     pub fn domain_archive(
         &mut self,
         frame: FrameId,
@@ -1933,7 +1933,7 @@ impl CosmosWorld {
     /// 路径必须是**绝对**的：相对路径会随宿主的工作目录漂移，见
     /// [`crate::domain_store::DomainStore::ensure_absolute`]。
     ///
-    /// [ADR-0056]: ../../../docs/adr/0056-universe-domain-lattice.md
+    /// [ADR-0056]: ../../../devlog/CHANGE_LOG.md
     pub fn domain_archive_to(
         &mut self,
         frame: FrameId,
@@ -2062,7 +2062,7 @@ impl CosmosWorld {
     /// 2. 归档引用的每个帧必须**还在帧图里**——归档只存状态不存拓扑；
     /// 3. 校验和由 [`crate::domain_store`] 负责（截断/位翻转直接报错）。
     ///
-    /// [ADR-0056]: ../../../docs/adr/0056-universe-domain-lattice.md
+    /// [ADR-0056]: ../../../devlog/CHANGE_LOG.md
     pub fn domain_restore(
         &mut self,
         frame: FrameId,
@@ -2089,7 +2089,7 @@ impl CosmosWorld {
     /// 显式的下一步（[`Self::domain_restore_and_catch_up_from`]），因为它是
     /// **有代价的**（要跑物理），不该被藏在一次「读档」里。
     ///
-    /// [ADR-0057]: ../../../docs/adr/0057-universe-timestamp.md
+    /// [ADR-0057]: ../../../devlog/CHANGE_LOG.md
     pub fn domain_restore_from(
         &mut self,
         frame: FrameId,
@@ -2114,7 +2114,7 @@ impl CosmosWorld {
     /// `Fixed`，然后按世界的 `dt` 分步推进 Δt。补算消耗的是**积压**，不推进世界
     /// 时钟（推进完把时钟写回读档时的值）——「补历史」与「走现在」是两件事。
     ///
-    /// [ADR-0057]: ../../../docs/adr/0057-universe-timestamp.md
+    /// [ADR-0057]: ../../../devlog/CHANGE_LOG.md
     pub fn domain_restore_and_catch_up_from(
         &mut self,
         frame: FrameId,
@@ -2166,7 +2166,7 @@ impl CosmosWorld {
     /// 步数上限 [`MAX_CATCH_UP_STEPS`]：超长缺口会退化成大步长，精度下降——这条路
     /// 径是「离线补齐」的量级，真正跨月/跨年的传播该用解析模型，不是逐 dt 硬跑。
     ///
-    /// [ADR-0057]: ../../../docs/adr/0057-universe-timestamp.md
+    /// [ADR-0057]: ../../../devlog/CHANGE_LOG.md
     pub fn domain_catch_up(
         &mut self,
         frame: FrameId,
@@ -2837,7 +2837,7 @@ impl CosmosWorld {
     /// 一次遍历同时给出两者，是为了让 `flush_all_bodies` 的每体开销保持一次指针
     /// 追逐（≤ `MAX_FRAME_DEPTH` 跳），而不是两级各走一遍。
     ///
-    /// [ADR-0056]: ../../../docs/adr/0056-universe-domain-lattice.md
+    /// [ADR-0056]: ../../../devlog/CHANGE_LOG.md
     pub fn enclosing_chunk<'a>(
         frames: &'a crate::frame_scope::FrameScope,
         domains: &crate::domain_registry::DomainRegistry,
@@ -3086,7 +3086,7 @@ impl CosmosWorld {
     /// # 为什么是安全的（物理不变性）
     ///
     /// 本世界的所有力律都只依赖**相对**位置，且这一点由类型钉住
-    /// （[ADR-0048](../../../docs/adr/0048-relative-quantities-in-force-laws.md) P0）：
+    /// （[ADR-0048](../../../devlog/CHANGE_LOG.md) P0）：
     /// - 天体引力源有世界坐标 `CelestialSource::position`（默认锚定原点），
     ///   [`CelestialSource::offset_to`] 形成 `probe - source.position` 的
     ///   [`Offset`]；源与刚体**同时**平移后相对位移逐位不变；
@@ -3142,7 +3142,7 @@ impl CosmosWorld {
     ///
     /// 实际应用的平移量 offset = -pivot（所有位置 += offset）；ZERO = 没有平移。
     ///
-    /// [ADR-0060]: ../../../docs/adr/0060-recenter-in-framed-worlds.md
+    /// [ADR-0060]: ../../../devlog/CHANGE_LOG.md
     pub fn recenter(&mut self, pivot: Vector) -> Vector {
         // pivot 非有限时拒绝：平移 NaN/Inf 会把整个世界污染成 NaN。
         if !pivot.x.is_finite() || !pivot.y.is_finite() || !pivot.z.is_finite() {
@@ -3212,7 +3212,7 @@ impl CosmosWorld {
         //
         // 带帧世界的精度由「帧内小坐标」保证，本来就不需要浮动原点。
         //
-        // [ADR-0060]: ../../../docs/adr/0060-recenter-in-framed-worlds.md
+        // [ADR-0060]: ../../../devlog/CHANGE_LOG.md
 
         offset
     }
@@ -3761,7 +3761,7 @@ impl CosmosWorld {
         self.frames.graph_mut().advance_rotations(dt);
     }
 
-    /// 推进所有带帧体一步（[ADR-0050](../../../docs/adr/0050-frame-scoped-bodies.md)）。
+    /// 推进所有带帧体一步（[ADR-0050](../../../devlog/CHANGE_LOG.md)）。
     ///
     /// 与根帧路径的差别只在**坐标从哪儿来**：这里用 `FrameScope` 里的帧内权威
     /// 坐标，力律入口把探针抬回根帧（`AccelContext::frame_origin`），算出的加速度

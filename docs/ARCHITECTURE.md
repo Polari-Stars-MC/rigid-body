@@ -1,6 +1,6 @@
 # 架构
 
-本文描述仓库里**已经存在**的结构。决定的理由在 [adr/](adr/README.md)；不许跨越的线在 [BOUNDARY.md](BOUNDARY.md)。
+本文描述仓库里**已经存在**的结构。决定的理由在 [adr/](../devlog/CHANGE_LOG.md)；不许跨越的线在 [BOUNDARY.md](BOUNDARY.md)。
 
 > **分区读取**（`AGENTS.md` §2 会指向这里）：改动只读相关段，不必全文。
 > 两个 workspace L5-24 · 三层职责 L25-75 · 过 ABI 的东西 L76-93 · 并行与 profile L94-99 · 测试与文档站 L100-105 · 源文件导览 L106+
@@ -105,7 +105,7 @@ cbindgen 只解析当前 crate，所以要出现在头文件里的常量必须�
 
 `mps-test` 的目录镜像源码：`crates/mps-test/src/rapier/` 对 `mps-core/src/rapier/` 与 `mps-formula/src/` 的并集，`src/cosmos/` 对 `mps-cosmos/src/`。守门测试也住在这里，不是单独的 CI 脚本。
 
-`mps-web` 是 Dioxus 0.7 全栈 SSR，单页锚点，不走客户端路由。页面上的计数来自 xtask 生成的 `metrics.rs`，生成规则在 [evidence/metrics.md](evidence/metrics.md)。
+`mps-web` 是 Dioxus 0.7 全栈 SSR，单页锚点，不走客户端路由。页面上的计数来自 xtask 生成的 `metrics.rs`，生成规则在 [evidence/metrics.md](../devlog/summary.md)。
 
 ## 源文件导览
 

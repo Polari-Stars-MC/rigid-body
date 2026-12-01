@@ -306,7 +306,7 @@ pub fn single_scattering_albedo_complex(
 /// 分区仍然保留，但理由从"规避错误"变成"**省算力**"：`x < 0.3` 时渐近式
 /// 是闭式的，没必要跑 10 阶级数求和。
 ///
-/// [ADR-0028]: ../../adr/0028-mie-normalisation-fix.md
+/// [ADR-0028]: ../../devlog/CHANGE_LOG.md
 pub fn mie_scattering_efficiency_best(size_param: f64, refractive_index: f64) -> Option<f64> {
     if !size_param.is_finite() || !refractive_index.is_finite() {
         return None;

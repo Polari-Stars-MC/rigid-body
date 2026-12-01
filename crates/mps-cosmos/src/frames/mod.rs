@@ -55,7 +55,7 @@
 //! - 不判断「两个体是否真的接触」：只提供 [`FrameGraph::can_interact`] 的
 //!   **层级**闸门（同系祖先关系才允许），空间近场判据仍由调用方算。
 //!
-//! [ADR-0049]: ../../../../docs/adr/0049-reference-frame-graph.md
+//! [ADR-0049]: ../../../../devlog/CHANGE_LOG.md
 
 mod error;
 mod frame;
@@ -70,7 +70,7 @@ mod level;
 /// `LevelInfo` / `LEVELS`——里面是 `&'static str` 与 `f64`，对 C 没有意义），
 /// C 侧拿层级走 `cosmos_frame_level()` 的整数序号即可。
 ///
-/// [ADR-0054]: ../../../../docs/adr/0054-cosmos-frame-hierarchy.md
+/// [ADR-0054]: ../../../../devlog/CHANGE_LOG.md
 pub mod hierarchy;
 
 pub use error::FrameError;

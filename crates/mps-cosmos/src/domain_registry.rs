@@ -28,8 +28,8 @@
 //! 不释放内存（帧与体的槽位保留，只是内容被冻结/缓存）。真正的释放要靠宿主丢弃
 //! 整个世界；域粒度只保证「不活跃的域不占 arena 带宽」，不保证「不占进程内存」。
 //!
-//! [ADR-0050]: ../../../docs/adr/0050-frame-scoped-bodies.md
-//! [ADR-0056]: ../../../docs/adr/0056-universe-domain-lattice.md
+//! [ADR-0050]: ../../../devlog/CHANGE_LOG.md
+//! [ADR-0056]: ../../../devlog/CHANGE_LOG.md
 
 use crate::domain::DomainIndex;
 use crate::frames::FrameId;

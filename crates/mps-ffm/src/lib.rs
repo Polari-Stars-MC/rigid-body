@@ -32,7 +32,7 @@ use mps_core::rapier::ffi::Bool;
 ///   cosmos arena 的 `BODY_SLOT_STRIDE` 160→256。按旧值硬编码层级号或槽偏移的
 ///   宿主必须重编——这正是升版本号要拦的事。
 ///
-/// [ADR-0056]: ../../docs/adr/0056-universe-domain-lattice.md
+/// [ADR-0056]: ../../devlog/CHANGE_LOG.md
 pub const ABI_VERSION: u32 = 3;
 
 #[unsafe(no_mangle)]
