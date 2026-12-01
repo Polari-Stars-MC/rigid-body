@@ -188,14 +188,12 @@ pub fn register_exoplanet_gravity(world: &mut CosmosWorld, frames: &ExoplanetFra
             continue;
         };
         let mut source = CelestialSource::new(body, 0);
-        // `position` 是**根帧坐标**（`CelestialSource::offset_to_localized` 的约定），
-        // 不是帧内偏移。行星在自己帧的原点，而那个原点在根帧里是 1e17 m 量级。
-        source.position = world
-            .frames()
-            .graph()
-            .origin_in_root(*frame)
-            .map(|p| p.to_vector())
-            .unwrap_or(Vector::ZERO);
+        // `position` 是**帧内坐标**（源声明了 `frame` 时）。行星就在自己帧的原点。
+        //
+        // 填根帧坐标是错的：`localize_celestials_for` 对同帧源直接采用
+        // `src.position`，会把它当帧内坐标——引力源于是跑到 1e17 m 外，引力归零
+        // 而不报错。详见 `galaxy::register_stellar_gravity` 的注释。
+        source.position = Vector::ZERO;
         source.frame = Some(*frame);
         world.add_celestial(source);
         registered += 1;

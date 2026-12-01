@@ -200,15 +200,14 @@ pub fn register_stellar_gravity(world: &mut CosmosWorld, frames: &StellarFrames)
             continue;
         };
         let mut source = CelestialSource::new(body, 0);
-        // **position 是根帧坐标，不是帧内坐标**（见 CelestialSource::offset_to_localized
-        // 的文档）。恒星在自己帧的原点，但那个原点在根帧里是 1e16 m 量级的偏移——
-        // 传 ZERO 会让引力源跑到世界原点去，加速度差好几个数量级，而且**不报错**。
-        source.position = world
-            .frames()
-            .graph()
-            .origin_in_root(*star_frame)
-            .map(|p| p.to_vector())
-            .unwrap_or(Vector::ZERO);
+        // **position 是帧内坐标**（源声明了 rame 时）。
+        //
+        // 恒星就在自己帧的原点，所以是 ZERO。这里**不要**填根帧坐标：
+        // CosmosWorld::localize_celestials_for 对「源帧 == 探针帧」的情形直接
+        // 返回 src.position（world.rs），也就是把它当帧内坐标。填根帧坐标会
+        // 让引力源跑到 4e16 m 外，引力变成 0——**而且不报错**（实测：200 步的
+        // 位移与「完全没有引力源」逐位相同）。
+        source.position = Vector::ZERO;
         source.frame = Some(*star_frame);
         world.add_celestial(source);
         registered += 1;
@@ -232,15 +231,14 @@ pub fn register_nearest_stellar_gravity(
             continue;
         };
         let mut source = CelestialSource::new(body, 0);
-        // **position 是根帧坐标，不是帧内坐标**（见 CelestialSource::offset_to_localized
-        // 的文档）。恒星在自己帧的原点，但那个原点在根帧里是 1e16 m 量级的偏移——
-        // 传 ZERO 会让引力源跑到世界原点去，加速度差好几个数量级，而且**不报错**。
-        source.position = world
-            .frames()
-            .graph()
-            .origin_in_root(*star_frame)
-            .map(|p| p.to_vector())
-            .unwrap_or(Vector::ZERO);
+        // **position 是帧内坐标**（源声明了 rame 时）。
+        //
+        // 恒星就在自己帧的原点，所以是 ZERO。这里**不要**填根帧坐标：
+        // CosmosWorld::localize_celestials_for 对「源帧 == 探针帧」的情形直接
+        // 返回 src.position（world.rs），也就是把它当帧内坐标。填根帧坐标会
+        // 让引力源跑到 4e16 m 外，引力变成 0——**而且不报错**（实测：200 步的
+        // 位移与「完全没有引力源」逐位相同）。
+        source.position = Vector::ZERO;
         source.frame = Some(*star_frame);
         world.add_celestial(source);
         registered += 1;

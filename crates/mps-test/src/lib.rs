@@ -46,6 +46,7 @@ pub mod cosmos {
     pub mod orbit;
     pub mod orbit_diagnostics;
     pub mod perturbation;
+    pub mod precision_at_scale;
     pub mod radio;
     pub mod sector;
     pub mod solar_system;

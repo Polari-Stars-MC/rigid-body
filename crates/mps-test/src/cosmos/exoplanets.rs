@@ -238,25 +238,31 @@ mod tests {
         );
         assert_eq!(w.celestials().len(), before + n);
 
-        // 每条的位置必须是**根帧坐标**（不是帧内 0）。
+        // 每条的位置必须是**帧内坐标**——行星就在自己帧的原点，所以是 `ZERO`。
+        // （`frame` 被设置时 `position` 按帧内解释，见 `galaxy` 里同名断言的注释。）
         for (name, frame) in &exo.planets {
-            let want = w
-                .frames()
-                .graph()
-                .origin_in_root(*frame)
-                .expect("root")
-                .to_vector();
             let found = w
                 .celestials()
                 .iter()
-                .any(|c| c.frame == Some(*frame) && c.position == want);
+                .any(|c| c.frame == Some(*frame) && c.position == Vector::ZERO);
             assert!(
                 found,
-                "{name}: gravity source must sit at the ROOT-frame origin \
-                 ({}e m), not at frame-local zero",
-                want.length() / AU_METERS
+                "{name}: the gravity source must sit at its frame's ORIGIN \
+                 (position == Vector::ZERO); root-frame coordinates would silently \
+                 place it light-years away and zero out its gravity"
             );
         }
+        // 行星的帧在根帧里确实离原点很远（证明上面那条不是「都在原点」）。
+        let far = exo
+            .planets
+            .iter()
+            .filter_map(|(_, fr)| w.frames().graph().origin_in_root(*fr).ok())
+            .filter(|o| o.to_vector() != Vector::ZERO)
+            .count();
+        assert!(
+            far > 0,
+            "exoplanet frames must really be away from the world origin in root coordinates"
+        );
     }
 
     /// **GM 必须用 `M·G`，不是 `M·SUN_GM`**。
