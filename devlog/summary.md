@@ -18,15 +18,15 @@ is the durable part. Per-change narrative belongs in [CHANGE_LOG.md](CHANGE_LOG.
 | What is proven | Re-run with |
 | --- | --- |
 | ABI versions stay compatible | `cargo test -p mps-test arena_compat` |
-| Library composition trade-offs (ADR-0044 data source) | `cargo test -p mps-test --release --lib -- precision_ladder --ignored --nocapture` |
+| Library composition trade-offs ( data source) | `cargo test -p mps-test --release --lib -- precision_ladder --ignored --nocapture` |
 | Adaptive-substep convergence (A2) | `cargo test -p mps-test --release --lib -- tolerance_scan --ignored --nocapture` |
 | Cross-engine performance vs Jolt | `cargo test -p mps-test --release -- --ignored engine_benchmark_vs_jolt_protocol --nocapture` |
 | Error codes agree on both sides | `cargo test -p mps-test error_consistency` |
 | Exact-arithmetic option survey (fractions / lazy / symbolic) | `cargo test -p mps-test --release --lib -- precision_ladder --ignored` |
-| f128 compatibility gate (ADR-0047 data source) | `cargo build --manifest-path target/tmp/f128check/Cargo.toml` |
-| hyperreal feasibility (ADR-0042 data source) | `see CHANGE_LOG 0042 - not re-runnable, crate removed from deps` |
-| Lazy shared exact values (ADR-0045 data source) | `cargo test -p mps-test --release --lib -- precision_ladder --ignored` |
-| Lossless precision methods (ADR-0046 data source) | `cargo test -p mps-test --lib precision_ladder::tests::lossless -- --nocapture` |
+| f128 compatibility gate ( data source) | `cargo build --manifest-path target/tmp/f128check/Cargo.toml` |
+| hyperreal feasibility ( data source) | `see CHANGE_LOG 0042 - not re-runnable, crate removed from deps` |
+| Lazy shared exact values ( data source) | `cargo test -p mps-test --release --lib -- precision_ladder --ignored` |
+| Lossless precision methods ( data source) | `cargo test -p mps-test --lib precision_ladder::tests::lossless -- --nocapture` |
 | Documentation site counts | `cargo run -p xtask -- dump-metrics` |
 | Module mirroring holds | `cargo test -p mps-test verify_module_mirror` |
 | Numeric domains are enforced | `cargo test -p mps-test ballistic_coefficient_checked` |

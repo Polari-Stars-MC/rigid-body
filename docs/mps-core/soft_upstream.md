@@ -20,7 +20,7 @@ collect():  官方体的解写回授权数据   → C ABI 的读接口拿到的�
 
 ## 为什么这层存在
 
-直接让上层调 fork 的 `SoftBodyBuilder` 会把 89 个已发布签名的语义绑死在 fork 的内部结构上——fork 一同步（ADR-0008）就会漏改。镜像层让签名留在 mps 侧，fork 只负责求解。
+直接让上层调 fork 的 `SoftBodyBuilder` 会把 89 个已发布签名的语义绑死在 fork 的内部结构上——fork 一同步（）就会漏改。镜像层让签名留在 mps 侧，fork 只负责求解。
 
 ## 测试
 

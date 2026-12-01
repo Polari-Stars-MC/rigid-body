@@ -166,7 +166,7 @@ pub fn mie_scattering_efficiency(size_param: f64, refractive_index: f64) -> Opti
 ///
 /// * `x > 1`：`Q_ext(m=1.33, x=10)` 与文献值差 1.5%
 /// * **`x → 0`：与 Clausius–Mossotti 的 `(8/3)x⁴|K|²` 一致到 1e-6**
-///   （ADR-0028 修复了此前的 1.52 倍偏差）
+///   （ 修复了此前的 1.52 倍偏差）
 ///
 /// 两个区间都已对照独立判据验证。
 ///
@@ -196,7 +196,7 @@ pub fn mie_scattering_efficiency_exact(size_param: f64, refractive_index: f64) -
 /// Q_ext == Q_sca     （无吸收时）
 /// ```
 ///
-/// 这个等式是 ADR-0025 里验证实现正确性的核心判据。
+/// 这个等式是  里验证实现正确性的核心判据。
 pub fn mie_extinction_efficiency_exact(size_param: f64, refractive_index: f64) -> Option<f64> {
     if !size_param.is_finite() || !refractive_index.is_finite() {
         return None;
@@ -231,7 +231,7 @@ pub fn mie_extinction_efficiency_exact(size_param: f64, refractive_index: f64) -
 /// ```
 ///
 /// `Q_sca` 会随 `κ` 增大而**下降**——吸收抢走了本该散射的能量。这与
-/// [ADR-0020](0020-spectral-tyndall.md) 里"偏红必须有吸收"是同一件事：
+///  里"偏红必须有吸收"是同一件事：
 /// 吸收让某些通道的散射光变少。
 ///
 /// ## 与 `mie_scattering_efficiency_exact` 的关系
@@ -268,7 +268,7 @@ pub fn mie_efficiencies_complex(
 
 /// 复折射率下的**单散射反照率** `ω = Q_sca / Q_ext`。
 ///
-/// 这是 [ADR-0020](0020-spectral-tyndall.md) 里 `ω` 的精确版：
+/// 这是  里 `ω` 的精确版：
 ///
 /// | `ω` | 含义 |
 /// | --- | --- |
@@ -299,14 +299,13 @@ pub fn single_scattering_albedo_complex(
 ///
 /// ## 历史：分区曾用于规避精确解的 bug
 ///
-/// ADR-0026 引入这个分区时，理由是「精确解在 `x → 0` 有 1.52 倍偏差」。
-/// 那个偏差已在 [ADR-0028] 查清并修复（`a_n` 误用 `m²` 而非 `m`），现在
+///  引入这个分区时，理由是「精确解在 `x → 0` 有 1.52 倍偏差」。
+/// 那个偏差已在  查清并修复（`a_n` 误用 `m²` 而非 `m`），现在
 /// **两个方法在瑞利区一致到 1e-6**。
 ///
 /// 分区仍然保留，但理由从"规避错误"变成"**省算力**"：`x < 0.3` 时渐近式
 /// 是闭式的，没必要跑 10 阶级数求和。
 ///
-/// [ADR-0028]: ../../devlog/CHANGE_LOG.md
 pub fn mie_scattering_efficiency_best(size_param: f64, refractive_index: f64) -> Option<f64> {
     if !size_param.is_finite() || !refractive_index.is_finite() {
         return None;
@@ -525,7 +524,7 @@ pub fn tyndall_visibility(
     Some((albedo * (1.0 - trans_in) * trans_out * front_bias).clamp(0.0, 1.0))
 }
 
-// ── 多次散射近似（ADR-0022）─────────────────────────────────────────────────
+// ── 多次散射近似─────────────────────────────────────────────────
 
 /// 多次散射的阶数上限（避免病态参数下无限循环）。
 pub const MAX_SCATTER_ORDERS: u32 = 16;

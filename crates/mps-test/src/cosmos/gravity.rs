@@ -185,7 +185,7 @@ mod source_position_semantics {
         assert!(w.celestial_root_position(w.celestials().len()).is_none());
     }
 
-    /// 带帧世界里 `recenter` **整体拒绝**：一切逐位不变（[ADR-0060]）。
+    /// 带帧世界里 `recenter` **整体拒绝**：一切逐位不变。
     ///
     /// 这条替换了旧版 `recenter_leaves_framed_sources_alone_but_moves_root_sources`。
     /// 旧版断言「带帧源不动、无帧源平移」，那是「recenter 在带帧世界执行」前提下的

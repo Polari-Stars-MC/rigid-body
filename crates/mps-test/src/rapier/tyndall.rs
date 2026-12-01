@@ -446,7 +446,7 @@ fn abi_end_to_end_visibility_pipeline() {
     assert!((0.0..=1.0).contains(&vis), "visibility = {vis}");
     assert!(vis > 0.0, "a light beam should be visible here, got {vis}");
 }
-// ── 多次散射（ADR-0022）─────────────────────────────────────────────────────
+// ── 多次散射─────────────────────────────────────────────────────
 
 /// `orders = 1` 必须与单次散射**逐位相同** —— 这是递推的基础项。
 #[test]
@@ -555,7 +555,7 @@ fn pure_scattering_with_unit_geometric_factor_stays_finite() {
     assert!(v.is_finite(), "degenerate r=1 case must stay finite: {v}");
     assert!(v > 0.0);
 }
-// ── 米氏精确解接入（ADR-0026）──────────────────────────────────────────────
+// ── 米氏精确解接入──────────────────────────────────────────────
 
 /// 精确解必须满足光学定理：无吸收时 `Q_ext == Q_sca`。
 #[test]
@@ -625,7 +625,7 @@ fn best_dispatches_at_the_threshold() {
     );
 }
 
-/// 瑞利区两者都必须是 `∝ x⁴` 标度（绝对值可能差常数倍，见 ADR-0025）。
+/// 瑞利区两者都必须是 `∝ x⁴` 标度（绝对值可能差常数倍，见 ）。
 #[test]
 fn rayleigh_regime_scales_as_x_fourth() {
     let x1 = 0.01;
@@ -672,7 +672,7 @@ fn exact_mie_feeds_the_scattering_pipeline() {
     let lum = inscatter_along_ray(sigma, sigma, 12.7, 1.0, 1.0, 60.0, 128).unwrap();
     assert!(lum > 0.0, "the beam must scatter, got {lum}");
 }
-// ── 复折射率与吸收（ADR-0027）──────────────────────────────────────────────
+// ── 复折射率与吸收──────────────────────────────────────────────
 
 /// `κ = 0`（透明颗粒）时 `Q_abs` 必须为 0，且满足光学定理。
 #[test]
@@ -680,7 +680,7 @@ fn zero_imaginary_part_means_no_absorption() {
     for x in [1.0, 5.0, 10.0] {
         let (q_ext, q_sca, q_abs) = mie_efficiencies_complex(x, 1.33, 0.0).unwrap();
         // 容差而非精确相等：`Q_abs = max(Q_ext - Q_sca, 0)`，两个几乎相等的
-        // 数相减会留下 1e-17 量级的浮点残差。ADR-0027 已说明这是浮点误差。
+        // 数相减会留下 1e-17 量级的浮点残差。 已说明这是浮点误差。
         assert!(
             q_abs <= 1e-12,
             "x={x}: transparent particles absorb nothing, got {q_abs}"
@@ -852,7 +852,7 @@ fn absorption_scales_linearly_while_scattering_is_quartic() {
 }
 /// **大尺寸参数**：`x` 到 1000 时消光效率仍收敛到 2（消光佯谬）。
 ///
-/// 这条测试钉住 ADR-0031 的两件事：
+/// 这条测试钉住  的两件事：
 ///
 /// 1. `MAX_MIE_ORDER` 从 200 放到 2000，`x ≤ ~1900` 可用
 /// 2. 批量求解把复杂度从 `O(nmax²)` 降到 `O(nmax)` —— 否则 `x = 1000` 要几秒
@@ -916,7 +916,7 @@ fn series_solver_is_fast_at_large_size_parameter() {
         "x=1000 took {dt:?}, batch solver should be sub-50ms"
     );
 }
-// ── 每步解析积分（ADR-0033）────────────────────────────────────────────────
+// ── 每步解析积分────────────────────────────────────────────────
 
 /// 光学薄介质：`L → σ_sca·n·p·I·length`（解析式）。
 #[test]

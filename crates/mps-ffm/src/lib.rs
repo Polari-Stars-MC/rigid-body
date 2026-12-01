@@ -26,13 +26,12 @@ use mps_core::rapier::ffi::Bool;
 ///
 /// - **v1** 初始探针面；
 /// - **v2** 纯增量（只加符号，改旧符号语义不动）；
-/// - **v3**（[ADR-0056]）**破坏性**：cosmos 层级插入「宇宙域」一级，
+/// - **v3****破坏性**：cosmos 层级插入「宇宙域」一级，
 ///   `COSMOS_LEVEL_*` 从 `0..=6` 变成 `0..=7`（星系 1→2、星域 2→3、
 ///   标定点 3→4、恒星 4→5、行星 5→6、卫星 6→7），深度预算 6→7，
 ///   cosmos arena 的 `BODY_SLOT_STRIDE` 160→256。按旧值硬编码层级号或槽偏移的
 ///   宿主必须重编——这正是升版本号要拦的事。
 ///
-/// [ADR-0056]: ../../devlog/CHANGE_LOG.md
 pub const ABI_VERSION: u32 = 3;
 
 #[unsafe(no_mangle)]

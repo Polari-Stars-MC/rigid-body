@@ -293,7 +293,7 @@ mod tests {
         world_destroy(world);
     }
 
-    // v3 frame-scope 段（ADR-0050 / ADR-0051）：帧内权威坐标与帧转动姿态不在
+    // v3 frame-scope 段（ / ）：帧内权威坐标与帧转动姿态不在
     // 刚体的 13 lane 里，重演必须复现它们。本段是**通用容器**（mps-core 不依赖
     // mps-cosmos），所以测试只钉编解码与版本互斥，不钉 cosmos 语义。
     #[test]
@@ -438,7 +438,7 @@ mod tests {
         world_destroy(world);
     }
 
-    /// 星域区块元数据把帧升到 **v4**（[ADR-0055]）：v3 解码器按 12 槽步进，
+    /// 星域区块元数据把帧升到 **v4**：v3 解码器按 12 槽步进，
     /// 会把区块槽误读成下一个 scope 的 id，所以必须靠版本号让它停手。
     #[test]
     fn recording_v4_sector_section_raises_the_magic() {

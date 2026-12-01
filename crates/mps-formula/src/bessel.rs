@@ -312,7 +312,7 @@ pub fn logarithmic_derivative_series(z: Complex, nmax: u32) -> Option<Vec<Comple
 /// `m²·j_n(mx) = m·psi_n(mx)/x` —— 与分母共有的 `1/x` 约掉后只剩 `m`，
 /// 而对数导数形式里是 `D_n/m`。
 ///
-/// **写成 `m²` 会让瑞利极限偏大 1.52 倍**（`m = 1.33` 时）。见 ADR-0028。
+/// **写成 `m²` 会让瑞利极限偏大 1.52 倍**（`m = 1.33` 时）。见 。
 ///
 /// # Parameters
 /// * `m` 相对复折射率（颗粒/介质）
@@ -351,7 +351,7 @@ pub fn mie_coefficient_a(m: Complex, x: f64, n: u32) -> Option<Complex> {
 /// 与 [`mie_coefficient_a`] 的唯一区别：`D_n/m` 换成 `m·D_n`。
 ///
 /// **不是完全去掉 `m`** —— 去掉会让 `b_1` 从 `O(x⁵)` 错误地泄漏到 `O(x³)`，
-/// 表现为 `|b_1|/|a_1| ≈ 0.32` 而非应有的 `~x²`（见 ADR-0028）。
+/// 表现为 `|b_1|/|a_1| ≈ 0.32` 而非应有的 `~x²`（见 ）。
 pub fn mie_coefficient_b(m: Complex, x: f64, n: u32) -> Option<Complex> {
     if !m.is_finite() || !x.is_finite() || x <= 0.0 || n == 0 || n > MAX_MIE_ORDER {
         return None;

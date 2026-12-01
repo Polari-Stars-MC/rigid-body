@@ -1,4 +1,4 @@
-//! `mps_cosmos::domain` 测试 —— 宇宙域 BigInt 格点的守门（ADR-0056）。
+//! `mps_cosmos::domain` 测试 —— 宇宙域 BigInt 格点的守门。
 //!
 //! 六组断言：
 //!
@@ -9,7 +9,6 @@
 //! 5. **局部坐标是小量**：`local = world − origin` 落在 `[-edge, edge]`；
 //! 6. **边界拒绝**：`edge_exp > 1023` 直接拒。
 //!
-//! [ADR-0056]: ../../../../devlog/CHANGE_LOG.md
 
 #![cfg(test)]
 
@@ -165,7 +164,7 @@ mod tests {
 
     /// 小索引的原点**精确**；超大索引的 `BigInt → f64` 会丢位（近似）。
     ///
-    /// 后者不是缺陷：域是粗锚点，精度由下面的层级提供（ADR-0056 §4）。这条断言
+    /// 后者不是缺陷：域是粗锚点，精度由下面的层级提供（ §4）。这条断言
     /// 把「近似」这件事写在测试里，免得有人以为域原点该逐位精确。
     #[test]
     fn origin_is_exact_for_small_indexes_and_approximate_for_huge_ones() {
@@ -211,14 +210,13 @@ mod tests {
     ///
     /// # 为什么这里不断言逐位（与星域相反）
     ///
-    /// 星域级（[ADR-0055]）能断言逐位精确，因为它的原点被限制在 `2^52` 内、
+    /// 星域级能断言逐位精确，因为它的原点被限制在 `2^52` 内、
     /// 逐位可表示。域级做不到：原点在 `1e24 m` 量级，`local`（同量级）与
     /// `origin`（同量级）相加时必然舍入——量级相同就没有可用的精确位。
     ///
     /// 所以这里断言的是**相对误差在 f64 精度内**（≤ 4 ulp），而不是 `to_bits` 相等。
     /// 这条断言本身就是「域是粗锚点、精度靠内层」的可执行说明。
     ///
-    /// [ADR-0055]: ../../../../devlog/CHANGE_LOG.md
     #[test]
     fn local_and_world_roundtrip_holds_domain_precision_only() {
         let l = DomainLattice::default_domain();

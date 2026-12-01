@@ -20,12 +20,11 @@ pub enum FrameError {
     NonFiniteOrigin,
     /// 该帧带姿态但**角速度为零**以外的情形：本 crate 尚未实现科氏/离心项。
     ///
-    /// [ADR-0051] 起这条**不再由 `assign` 触发**——转动帧已经能承载动力学，
+    ///  起这条**不再由 `assign` 触发**——转动帧已经能承载动力学，
     /// 惯性力在 `FrameScope::inertial_acceleration` 里算。保留变体是因为 C ABI
     /// 的 `COSMOS_FRAME_ROTATING` 码要向后兼容（旧宿主可能按它做分支），
     /// 只在帧图本身不自洽（角速度非有限）时返回。
     ///
-    /// [ADR-0051]: ../../../../devlog/CHANGE_LOG.md
     RotatingFrameNotSupported,
     /// 当前积分模式不支持帧作用域。
     ///
@@ -37,34 +36,31 @@ pub enum FrameError {
     ///
     /// 近似（把各级角速度直接相加）在**共轴**时恰好正确、非共轴时静默算错，
     /// 所以显式拒绝。见 [`super::FrameGraph::check_single_level_rotation`] 与
-    /// [ADR-0051](../../../../devlog/CHANGE_LOG.md)。
+    /// 。
     NestedRotationNotSupported,
-    /// 层级反序：子帧的 [`FrameLevel`] 没有严格深于父帧（[ADR-0054]）。
+    /// 层级反序：子帧的 [`FrameLevel`] 没有严格深于父帧。
     ///
     /// 这种图数值上能换算，但会绕开应有的公共祖先，把跨尺度换算推回
     /// 「两个 `1e26` 相减」——所以拒在建图时，而不是等某条轨迹悄悄偏了才发现。
     ///
-    /// [ADR-0054]: ../../../../devlog/CHANGE_LOG.md
     LevelOutOfOrder {
         /// 父帧声明的层级。
         parent: FrameLevel,
         /// 申请的（并不更深的）子帧层级。
         child: FrameLevel,
     },
-    /// 星域格点索引超出 `2^52`（[ADR-0055]）：原点不再精确可表示。
+    /// 星域格点索引超出 `2^52`：原点不再精确可表示。
     ///
     /// 星域之外的空间该由星系帧直接承载，而不是硬塞进星域——一旦索引越过
     /// `2^52`，`index as f64` 开始丢位，「相邻星域间距恒等于边长」这条精确性
     /// 随之失效。拒绝比返回一个近似原点好。
     ///
-    /// [ADR-0055]: ../../../../devlog/CHANGE_LOG.md
     SectorIndexOutOfRange,
-    /// 宇宙域索引超出 256 位编码范围（[ADR-0056]）。
+    /// 宇宙域索引超出 256 位编码范围。
     ///
     /// `BigInt` 类型本身无界，但 arena 槽 / JNI `byte[]` / C 缓冲都是**定长**
     /// 96 字节。超宽时**拒绝**而不是截断：截断会把「第 `2^300` 号域」静默变成
     /// 「第 `0` 号域」，两个相距 `1e100 m` 的空间叠在一起，而数值上看不出异常。
     ///
-    /// [ADR-0056]: ../../../../devlog/CHANGE_LOG.md
     DomainIndexOutOfRange,
 }

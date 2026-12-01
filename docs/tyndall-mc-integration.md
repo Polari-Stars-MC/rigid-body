@@ -2,7 +2,7 @@
 
 **给 Minecraft 渲染层的使用说明。** 物理计算全部在 Rust 侧完成，本文只讲怎么调用。
 
-设计依据：[ADR-0018](../devlog/CHANGE_LOG.md) … [ADR-0024](../devlog/CHANGE_LOG.md)。
+设计依据： … 。
 
 ## 一句话上手
 
@@ -203,7 +203,7 @@ struct Bool tyndall_inscatter_rgb_uniform(
 | 米氏区振荡 | 可能被跳过 | 正确积分 |
 | 需要宿主调参 | 6 个 `sigma` | **0 个**（只有材料参数） |
 
-**粒子云 + CIE 积分**用 `tyndall_rgb_from_world`（ADR-0039）—— 两者兼有：
+**粒子云 + CIE 积分**用 `tyndall_rgb_from_world`（）—— 两者兼有：
 
 ```c
 struct Bool tyndall_rgb_from_world(
@@ -289,10 +289,10 @@ p(θ) = (1 - g²) / (1 + g² - 2g·cosθ)^(3/2)
 
 ## 相关文档
 
-- [ADR-0018](../devlog/CHANGE_LOG.md) — 物理基础（米氏散射 / 相函数 / Beer-Lambert）
-- [ADR-0019](../devlog/CHANGE_LOG.md) — 粒子云驱动
-- [ADR-0020](../devlog/CHANGE_LOG.md) — RGB 分通道
-- [ADR-0021](../devlog/CHANGE_LOG.md) — 粒子 + 分通道
-- [ADR-0022](../devlog/CHANGE_LOG.md) — 多次散射
-- [ADR-0023](../devlog/CHANGE_LOG.md) — 空间加速
-- [ADR-0024](../devlog/CHANGE_LOG.md) — 完整合成
+-  — 物理基础（米氏散射 / 相函数 / Beer-Lambert）
+-  — 粒子云驱动
+-  — RGB 分通道
+-  — 粒子 + 分通道
+-  — 多次散射
+-  — 空间加速
+-  — 完整合成

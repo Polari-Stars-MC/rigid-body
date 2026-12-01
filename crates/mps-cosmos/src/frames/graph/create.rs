@@ -32,7 +32,7 @@ impl FrameGraph {
 
     /// 新建一个**带层级**的根帧（标准链的顶层，通常是宇宙或星系）。
     ///
-    /// 见 [ADR-0054](../../../../../devlog/CHANGE_LOG.md)。
+    /// 见 。
     pub fn add_root_leveled(&mut self, level: FrameLevel) -> FrameId {
         let id = self.add_root();
         if let Some(slot) = self
@@ -68,9 +68,8 @@ impl FrameGraph {
     ///
     /// 行星固连系就是这一种：`rotation` 是当前历元的姿态，
     /// `angular_velocity = (0, 0, rotation_rate)`，`step` 每步推进姿态。
-    /// 住进这种帧的体会拿到科氏力与离心力（[ADR-0051]）。
+    /// 住进这种帧的体会拿到科氏力与离心力。
     ///
-    /// [ADR-0051]: ../../../../../devlog/CHANGE_LOG.md
     pub fn add_child_spinning(
         &mut self,
         parent: FrameId,
@@ -81,7 +80,7 @@ impl FrameGraph {
         self.push_child(parent, origin, rotation, angular_velocity, None, None, None)
     }
 
-    /// 按**标准层级**在 `parent` 下建帧，并校验层级单调（[ADR-0054]）。
+    /// 按**标准层级**在 `parent` 下建帧，并校验层级单调。
     ///
     /// 父帧已声明层级且 `parent.level.can_parent(child)` 为假时返回
     /// [`FrameError::LevelOutOfOrder`]。父帧未声明层级时无法校验，按允许处理
@@ -96,7 +95,6 @@ impl FrameGraph {
     /// `None`）。真正的格点区块走 [`Self::add_sector`]——它的原点由格点算，不接受
     /// 自由偏移。见 [`super::super::hierarchy::sector`]。
     ///
-    /// [ADR-0054]: ../../../../../devlog/CHANGE_LOG.md
     pub fn add_child_leveled(
         &mut self,
         parent: FrameId,
@@ -125,7 +123,7 @@ impl FrameGraph {
         )
     }
 
-    /// 在星系帧 `galaxy` 下建一个**星域**帧，原点由 i128 格点算出（[ADR-0055]）。
+    /// 在星系帧 `galaxy` 下建一个**星域**帧，原点由 i128 格点算出。
     ///
     /// 这是星域区块的唯一合法建法：原点**不能**由调用方随便给。星域是均匀格点，
     /// `origin = index × 2^edge_exp` 精确可表示、相邻星域间距恒等于边长——这两条
@@ -135,7 +133,6 @@ impl FrameGraph {
     /// 拒绝：`galaxy` 不存在或层级不允许（星域必须在 `FrameLevel::Sector` 之上）、
     /// 索引超出 `2^52`（原点不再精确）、索引/原点的换算失败。
     ///
-    /// [ADR-0055]: ../../../../../devlog/CHANGE_LOG.md
     pub fn add_sector(
         &mut self,
         galaxy: FrameId,
@@ -165,7 +162,7 @@ impl FrameGraph {
         )
     }
 
-    /// 在宇宙帧 `universe` 下建一个**宇宙域**帧，原点由 BigInt 格点算出（[ADR-0056]）。
+    /// 在宇宙帧 `universe` 下建一个**宇宙域**帧，原点由 BigInt 格点算出。
     ///
     /// 与 [`Self::add_sector`] 同构，只是索引是任意精度、原点**不是**逐位精确的
     /// （域是粗锚点，见 [`crate::domain`] 模块文档）。
@@ -173,7 +170,6 @@ impl FrameGraph {
     /// 拒绝：`universe` 不存在或层级不允许（域必须在 `FrameLevel::Domain` 之上）、
     /// 索引超 256 位（[`FrameError::DomainIndexOutOfRange`]）、原点换算溢出。
     ///
-    /// [ADR-0056]: ../../../../../devlog/CHANGE_LOG.md
     pub fn add_domain(
         &mut self,
         universe: FrameId,

@@ -28,10 +28,10 @@
 /**
  * Body slot stride (must match Java side exactly).
  *
- * v2（[ADR-0055]）在尾部加了 **星域区块索引**：48 字节（3 × 16 字节大端补码）+
+ * v2在尾部加了 **星域区块索引**：48 字节（3 × 16 字节大端补码）+
  * `edge_exp`（`u32`）+ 对齐填充。96 → 160。
  *
- * v3（[ADR-0056]）再加 **宇宙域索引**：96 字节（3 × 32 字节大端补码）+ `edge_exp`。
+ * v3再加 **宇宙域索引**：96 字节（3 × 32 字节大端补码）+ `edge_exp`。
  * 160 → 256。
  *
  * ```text
@@ -67,8 +67,6 @@
  * 加载/卸载、按区块做 LOD 时，需要的正是「这个体属于哪一块」。一个体可能住在
  * 行星帧里（比星域深得多），所以这里记的是**最近的**同级祖先，不是它自己的帧。
  *
- * [ADR-0055]: ../../../devlog/CHANGE_LOG.md
- * [ADR-0056]: ../../../devlog/CHANGE_LOG.md
  */
 #define BODY_SLOT_STRIDE 256
 
@@ -162,7 +160,7 @@
 #define ERR_INTERNAL 6
 
 /**
- * 帧作用域登记结果的码（[ADR-0050](../../../devlog/CHANGE_LOG.md)）。
+ * 帧作用域登记结果的码。
  *
  * 与 `ERR_*`（`0..6`，通用 ABI 错误）分开编号：这组回答的是「**帧内动力学
  * 能不能用**」，宿主需要区分「参数不合法」与「这个模式/帧根本不支持」。
@@ -181,7 +179,7 @@
 /**
  * 该帧带姿态但本 crate 无法承载其动力学（当前只在帧图不自洽时出现）。
  *
- * [ADR-0051](../../../devlog/CHANGE_LOG.md) 起转动帧**可以**
+ *  起转动帧**可以**
  * 承载动力学（科氏/离心已实现）；`1008` 才是新的「做不到」。
  */
 #define COSMOS_FRAME_ROTATING 1002
@@ -219,7 +217,7 @@
 #define COSMOS_FRAME_NESTED_ROTATION 1008
 
 /**
- * 层级反序：子帧的 `FrameLevel` 没有严格深于父帧（ADR-0054）。
+ * 层级反序：子帧的 `FrameLevel` 没有严格深于父帧。
  *
  * 这种图数值上能换算，但会绕开应有的公共祖先，把跨尺度换算推回「两个 `1e26`
  * 相减」。拒在建图时，而不是等轨迹悄悄偏了才发现。
@@ -227,14 +225,14 @@
 #define COSMOS_FRAME_LEVEL_OUT_OF_ORDER 1009
 
 /**
- * 星域格点索引超出 2^52：原点不再精确（ADR-0055）。
+ * 星域格点索引超出 2^52：原点不再精确。
  *
  * 星域之外的空间该由星系帧直接承载，而不是硬塞进星域。
  */
 #define COSMOS_FRAME_SECTOR_OUT_OF_RANGE 1010
 
 /**
- * 宇宙域索引超出 256 位编码范围（ADR-0056）。
+ * 宇宙域索引超出 256 位编码范围。
  *
  * `BigInt` 类型无界，但 arena 槽 / JNI `byte[]` / C 缓冲是定长 96 字节。超宽时
  * **拒绝**而不是截断——截断会静默把两个相距极远的域叠成一个。
@@ -259,17 +257,16 @@
 
 /**
  * **世界级快照**的失败码：档案里的积分器序号/天体 id/体型不认识，或帧号与句柄
- * 对不上（[ADR-0058]）。
+ * 对不上。
  *
  * 单独一个码：这些不是「磁盘坏了」，而是「档案与本程序的世界模型不同源」。
  * 宿主该提示用户升级而不是重试。
  *
- * [ADR-0058]: ../../../devlog/CHANGE_LOG.md
  */
 #define COSMOS_FRAME_WORLD_INCOMPATIBLE 1014
 
 /**
- * 标准层级序号（ADR-0054 / ADR-0056）：宇宙 0 → **宇宙域 1** → 星系 2 →
+ * 标准层级序号（ / ）：宇宙 0 → **宇宙域 1** → 星系 2 →
  * 星域 3 → 多星标定点 4 → 恒星 5 → 行星 6 → 卫星 7。
  *
  * `add_child` 只校验「子严格更深」。
@@ -282,7 +279,7 @@
 #define COSMOS_LEVEL_UNIVERSE 0
 
 /**
- * 宇宙域（BigInt 格点，ADR-0056）。见 [`COSMOS_LEVEL_UNIVERSE`]。
+ * 宇宙域（BigInt 格点，）。见 [`COSMOS_LEVEL_UNIVERSE`]。
  */
 #define COSMOS_LEVEL_DOMAIN 1
 
@@ -297,7 +294,7 @@
 #define COSMOS_LEVEL_SECTOR 3
 
 /**
- * 多恒星标定点：若干恒星的公共质心（ADR-0054）。
+ * 多恒星标定点：若干恒星的公共质心。
  */
 #define COSMOS_LEVEL_BARYCENTER 4
 
@@ -317,7 +314,7 @@
 #define COSMOS_LEVEL_SATELLITE 7
 
 /**
- * v4 帧 magic（`MPSDR04`）：scope 段尾部 4 槽带**星域区块**元数据（ADR-0055）。
+ * v4 帧 magic（`MPSDR04`）：scope 段尾部 4 槽带**星域区块**元数据。
  *
  * 不认 v4 会让「场景里只要有区块帧」的真实录制**整段回放失败**——录制端按内容
  * 选版本，不是按调用方意愿。
@@ -430,17 +427,16 @@
 #define SECTOR_INDEX_BYTES (3 * SECTOR_COMPONENT_BYTES)
 
 /**
- * 补算（catch-up）的步数上限（[ADR-0057]）。
+ * 补算（catch-up）的步数上限。
  *
  * 超长缺口会退化成大步长、精度下降：这条路径服务的是「离线补齐几小时/几天」，
  * 真正跨月跨年的传播应当走解析模型，而不是逐 dt 硬跑。
  *
- * [ADR-0057]: ../../../devlog/CHANGE_LOG.md
  */
 #define MAX_CATCH_UP_STEPS 4096
 
 /**
- * 时间戳的分辨率：每秒多少**微秒**（[ADR-0057]）。
+ * 时间戳的分辨率：每秒多少**微秒**。
  *
  * 时间戳用 `i64` 而不是 `f64`：`f64` 在 `t ≈ 1e12 s`（约 3 万年）处的 ulp 已经有
  * `1.2e-4 s`，再往后连毫秒都表示不准——而时间戳是**档案的一部分**，它一旦丢精度，
@@ -449,7 +445,6 @@
  * 单位取微秒是两个约束的交点：`i64` 微秒覆盖约 ±292 000 年（宇宙尺度够用），
  * 而纳秒只有 ±292 年（一次银河系模拟的时长就能溢出）。
  *
- * [ADR-0057]: ../../../devlog/CHANGE_LOG.md
  */
 #define TIME_MICROS_PER_SEC 1000000
 
@@ -938,7 +933,7 @@ uint8_t cosmos_world_auto_recenter(struct CosmosWorld *world,
  *
  * 帧 id 是**本世界内**的单调句柄，不复用、不可跨世界使用（跨世界传入会得到
  * [`COSMOS_FRAME_UNKNOWN_FRAME`]）。见
- * [ADR-0049](../../../devlog/CHANGE_LOG.md)。
+ * 。
  */
 uint32_t cosmos_frame_add_root(struct CosmosWorld *world);
 
@@ -955,7 +950,7 @@ uint32_t cosmos_frame_add_child(struct CosmosWorld *world,
                                 double dz);
 
 /**
- * 在 `parent` 下建一个**带标准层级**的子帧（[ADR-0054]，静态帧）。
+ * 在 `parent` 下建一个**带标准层级**的子帧（，静态帧）。
  *
  * `level` 是 `COSMOS_LEVEL_*`（0..=7）。父帧已声明层级且子层级没有严格更深时
  * 返回 `COSMOS_FRAME_LEVEL_OUT_OF_ORDER`——这条校验存在是因为「卫星挂在宇宙
@@ -964,7 +959,6 @@ uint32_t cosmos_frame_add_child(struct CosmosWorld *world,
  *
  * 返回帧 id（`>= 1`；`0` = 失败）。
  *
- * [ADR-0054]: ../../../devlog/CHANGE_LOG.md
  */
 uint32_t cosmos_frame_add_child_leveled(struct CosmosWorld *world,
                                         uint32_t parent,
@@ -974,7 +968,7 @@ uint32_t cosmos_frame_add_child_leveled(struct CosmosWorld *world,
                                         uint32_t level);
 
 /**
- * 把某帧的原点设成若干质量点的**质量加权质心**（多恒星标定点，[ADR-0054]）。
+ * 把某帧的原点设成若干质量点的**质量加权质心**（多恒星标定点，）。
  *
  * `members` 是扁平的 `[x, y, z, mass, x, y, z, mass, ...]`（4 个 f64 一组），
  * 坐标在 `frame` 的**父帧**里表达。原点取 `Σmᵢrᵢ / Σmᵢ`，于是「谁绕谁」不必
@@ -990,7 +984,7 @@ uint32_t cosmos_frame_set_barycenter(struct CosmosWorld *world,
                                      uint32_t member_count);
 
 /**
- * 把一个带帧体**跨帧重挂**（彗星捕获 / 逃逸，[ADR-0054]）。
+ * 把一个带帧体**跨帧重挂**（彗星捕获 / 逃逸，）。
  *
  * 坐标经**最近公共祖先**换算、速度换基，然后重建根帧缓存视图。逃逸是反向调用
  * （行星帧 → 恒星帧），同一个入口。
@@ -998,14 +992,13 @@ uint32_t cosmos_frame_set_barycenter(struct CosmosWorld *world,
  * 返回 `0` = 成功，其余为 `COSMOS_FRAME_*` 码（`DIFFERENT_ROOT` 表示两帧不在
  * 同一棵树；失败时**不改任何状态**）。
  *
- * [ADR-0054]: ../../../devlog/CHANGE_LOG.md
  */
 uint32_t cosmos_body_reparent_frame(struct CosmosWorld *world,
                                     uint64_t body,
                                     uint32_t new_frame);
 
 /**
- * 在 `galaxy` 下建一个**星域**帧，原点由 i64 均匀格点算出（[ADR-0055]）。
+ * 在 `galaxy` 下建一个**星域**帧，原点由 i64 均匀格点算出。
  *
  * 星域是**均匀 i64 格点**：索引精确、原点精确、相邻星域间距恒等于 `2^edge_exp`。
  * 原点**不能**由调用方随便给——允许自由偏移就等于丢掉那三条精确性，所以这里只
@@ -1017,7 +1010,6 @@ uint32_t cosmos_body_reparent_frame(struct CosmosWorld *world,
  * （[`crate::sector::SECTOR_INDEX_BYTES`]）。这个形状是给 Java 的
  * ew BigInteger(byte[])` 用的——两端不需要任何字节序/符号位约定。
  *
- * [ADR-0055]: ../../../devlog/CHANGE_LOG.md
  */
 uint32_t cosmos_frame_add_sector(struct CosmosWorld *world,
                                  uint32_t galaxy,
@@ -1050,7 +1042,7 @@ uint32_t cosmos_world_sector_of(const struct CosmosWorld *world,
  * `1 << 52`——在 C 里那是 `int` 左移 52 位（未定义行为）。而且它是 `i128`，
  * 只能按 16 字节传。
  *
- * 见 [ADR-0055](../../../devlog/CHANGE_LOG.md)。
+ * 见 。
  */
 uint32_t cosmos_sector_max_index_out(uint8_t *out_index_bytes);
 
@@ -1070,12 +1062,11 @@ uint32_t cosmos_sector_index_bytes(void);
 uint32_t cosmos_sector_default_edge_exp(void);
 
 /**
- * 在 `universe` 下建一个**宇宙域**帧，原点由格点算出（[ADR-0056]）。
+ * 在 `universe` 下建一个**宇宙域**帧，原点由格点算出。
  *
  * `index_bytes` 指向 **96 字节**（[`crate::domain::DOMAIN_INDEX_BYTES`]）。
  * 返回帧 id（`>= 1`；`0` = 失败）。
  *
- * [ADR-0056]: ../../../devlog/CHANGE_LOG.md
  */
 uint32_t cosmos_frame_add_domain(struct CosmosWorld *world,
                                  uint32_t universe,
@@ -1152,11 +1143,10 @@ int32_t cosmos_domain_is_loaded(const struct CosmosWorld *world,
 uint32_t cosmos_domain_loaded_count(const struct CosmosWorld *world);
 
 /**
- * 宇宙**时间戳**（秒）：整个世界共同的仿真时间轴（[ADR-0057]）。
+ * 宇宙**时间戳**（秒）：整个世界共同的仿真时间轴。
  *
  * 域归档时记下它，重载时据此算缺口。
  *
- * [ADR-0057]: ../../../devlog/CHANGE_LOG.md
  */
 int64_t cosmos_world_time(const struct CosmosWorld *world);
 
@@ -1169,7 +1159,7 @@ int64_t cosmos_world_time(const struct CosmosWorld *world);
 uint32_t cosmos_world_set_time(struct CosmosWorld *world, int64_t micros);
 
 /**
- * **读档 + 补算到世界现在**（[ADR-0057]）。
+ * **读档 + 补算到世界现在**。
  *
  * 域被卸载了 Δt，重载时把 Δt 补上：只让该域的体参与积分，其余体临时冻结，然后
  * 按世界 `dt` 分步推进。补算**不推进世界时钟**（消耗的是积压）。
@@ -1178,7 +1168,6 @@ uint32_t cosmos_world_set_time(struct CosmosWorld *world, int64_t micros);
  *
  * 返回 `0` = 成功；`1013` = 路径不是绝对；`1012` = 文件缺失/损坏/其它 IO。
  *
- * [ADR-0057]: ../../../devlog/CHANGE_LOG.md
  */
 uint32_t cosmos_domain_restore_catch_up(struct CosmosWorld *world,
                                         uint32_t frame,
@@ -1193,7 +1182,7 @@ uint32_t cosmos_domain_restore_catch_up(struct CosmosWorld *world,
 uint32_t cosmos_domain_unloaded_count(const struct CosmosWorld *world);
 
 /**
- * **卸载并归档**一个宇宙域到**绝对文件路径** `path`（[ADR-0056] §7）。
+ * **卸载并归档**一个宇宙域到**绝对文件路径** `path`（ §7）。
  *
  * 路径必须是**绝对**的（`C:\saves\dom1.mpsdom`、`/saves/dom1.mpsdom`）：相对路径
  * 会随宿主的工作目录漂移，同一个域两次卸载可能落到不同文件。传相对路径返回
@@ -1204,7 +1193,6 @@ uint32_t cosmos_domain_unloaded_count(const struct CosmosWorld *world);
  * 返回 `0` = 成功；`1013` = 路径不是绝对/不是合法 UTF-8；`1012` = 其它 IO 失败；
  * 其余为 `COSMOS_FRAME_*` 帧图码。
  *
- * [ADR-0056]: ../../../devlog/CHANGE_LOG.md
  */
 uint32_t cosmos_domain_archive(struct CosmosWorld *world,
                                uint32_t frame,
@@ -1212,14 +1200,13 @@ uint32_t cosmos_domain_archive(struct CosmosWorld *world,
                                uint32_t path_len);
 
 /**
- * **从绝对文件路径**读回归档并恢复一个宇宙域（[ADR-0056] §7）。
+ * **从绝对文件路径**读回归档并恢复一个宇宙域（ §7）。
  *
  * 三道校验见 [`CosmosWorld::domain_restore`]：帧号必须匹配、归档引用的帧必须仍在
  * 帧图里、校验和必须对。任何一条不过都**不**改动世界状态。
  *
  * 返回 `0` = 成功；`1013` = 路径不是绝对；`1012` = 文件缺失/损坏/其它 IO。
  *
- * [ADR-0056]: ../../../devlog/CHANGE_LOG.md
  */
 uint32_t cosmos_domain_restore(struct CosmosWorld *world,
                                uint32_t frame,
@@ -1227,7 +1214,7 @@ uint32_t cosmos_domain_restore(struct CosmosWorld *world,
                                uint32_t path_len);
 
 /**
- * **把整个世界存成快照**写到绝对路径（[ADR-0058]）。
+ * **把整个世界存成快照**写到绝对路径。
  *
  * 与会话级的 `cosmos_domain_archive` 不同：这条连**体的定义**（质量、主惯量、体型、
  * 阻尼、`gravity_scale`）与**引力源**（n-body 质点、天体 J 带谐）一起存，所以
@@ -1238,14 +1225,13 @@ uint32_t cosmos_domain_restore(struct CosmosWorld *world,
  *
  * 返回 `0` = 成功；`1013` = 路径不是绝对；`1012` = 写失败。
  *
- * [ADR-0058]: ../../../devlog/CHANGE_LOG.md
  */
 uint32_t cosmos_world_save(const struct CosmosWorld *world,
                            const uint8_t *path,
                            uint32_t path_len);
 
 /**
- * **冷启动**：从绝对路径读回世界快照并重建**整个**世界（[ADR-0058]）。
+ * **冷启动**：从绝对路径读回世界快照并重建**整个**世界。
  *
  * 语义是「变成那个世界」而不是「合并」：现有帧图/体/引力源会被清空。合并会在句柄
  * 冲突时产生一个谁都解释不清的混合体。
@@ -1254,7 +1240,6 @@ uint32_t cosmos_world_save(const struct CosmosWorld *world,
  * `1014` = 档案与本程序的世界模型不同源（积分器序号/天体 id/体型不认识，或帧号与
  * 句柄对不上）。
  *
- * [ADR-0058]: ../../../devlog/CHANGE_LOG.md
  */
 uint32_t cosmos_world_load(struct CosmosWorld *world,
                            const uint8_t *path,
@@ -1270,14 +1255,13 @@ int32_t cosmos_frame_level(const struct CosmosWorld *world, uint32_t frame);
  *
  * `n 为 null 或 ame_len == 0` = **清除**名字（「空名字」与「无名字」是同一件
  * 事，见 `FrameGraph::set_name`）。写入后它会随域存档一起落盘并在恢复时带回来
- * （[ADR-0056] §7）。
+ * （ §7）。
  *
  * 名字**不参与任何计算**：改名前后 `step` 出的状态逐位相同。
  *
  * 返回 `0` = 成功；`ERR_NULL_POINTER` = world 为 null；`ERR_INVALID_ARGUMENT` =
  * 不是合法 UTF-8；`ERR_CAPACITY` = 超长；`COSMOS_FRAME_UNKNOWN_FRAME` = 帧不存在。
  *
- * [ADR-0056]: ../../../devlog/CHANGE_LOG.md
  */
 uint32_t cosmos_frame_set_name(struct CosmosWorld *world,
                                uint32_t frame,
@@ -1319,7 +1303,7 @@ int64_t cosmos_frame_name_out(const struct CosmosWorld *world,
  * 在 `parent` 下建一个**转动**帧（行星固连系），原点偏移 `(dx, dy, dz)` 米、
  *
  * 住进这种帧的体会拿到科氏力 `−2ω×v` 与离心力 `−ω×(ω×r)`（
- * [ADR-0051](../../../devlog/CHANGE_LOG.md)）。帧姿态每 `step`
+ * ）。帧姿态每 `step`
  * 按 `ω·dt` 前进，所以重演复现同样的 `dt` 序列就能逐位对齐。
  *
  * 祖先帧也在转时返回 `COSMOS_FRAME_NESTED_ROTATION`（拒绝而非近似）。
@@ -1438,7 +1422,7 @@ uint32_t cosmos_frame_attach_slots(void);
  *
  * 这两段就是 `debug_recording_push_frame_scope` /
  * `debug_recording_push_frame_attach` 的入参形状，调用方不需要自己换算。
- * 布局见 [ADR-0053](../../../devlog/CHANGE_LOG.md)。
+ * 布局见 。
  */
 uint32_t cosmos_world_export_frame_slots(const struct CosmosWorld *world,
                                          double *out_scopes,
@@ -1447,7 +1431,7 @@ uint32_t cosmos_world_export_frame_slots(const struct CosmosWorld *world,
                                          uint32_t out_attach_items);
 
 /**
- * 把当前帧作用域的**宇宙域段**导出（v5，[ADR-0056]）。
+ * 把当前帧作用域的**宇宙域段**导出（v5，）。
  *
  * 与 [`cosmos_world_export_frame_slots`] 分开一个入口而不是给它加参数：那个入口
  * 是**已发布**的 ABI（参数表与返回值编码都被宿主编译进二进制），加参数即破坏。
@@ -1459,7 +1443,6 @@ uint32_t cosmos_world_export_frame_slots(const struct CosmosWorld *world,
  * `debug_recording_push_frame_domain` 的入参一致。**不导出域段就等于录出来的帧
  * 丢掉域归属**，而动力学仍然逐位一致——这种缺失不会让任何数值测试变红。
  *
- * [ADR-0056]: ../../../devlog/CHANGE_LOG.md
  */
 uint32_t cosmos_world_export_frame_domains(const struct CosmosWorld *world,
                                            double *out_domains,
@@ -1506,7 +1489,6 @@ uint32_t cosmos_world_restore_frame_slots(struct CosmosWorld *world,
  * 语义是「按录制顺序逐帧应用」：同一帧号在后面的录制里出现时，后面的胜出——
  * 与 `restore_frame` 的「设成录制值」一致。
  *
- * [ADR-0053]: ../../../devlog/CHANGE_LOG.md
  */
 uint32_t cosmos_world_restore_recording(struct CosmosWorld *world,
                                         const double *blob,
@@ -1521,7 +1503,7 @@ uint32_t cosmos_world_restore_recording(struct CosmosWorld *world,
 uint32_t cosmos_recording_frame_count(const double *blob, uint32_t blob_items);
 
 /**
- * 从**裸域段**恢复帧的宇宙域归属（v5，[ADR-0056] §7）。
+ * 从**裸域段**恢复帧的宇宙域归属（v5， §7）。
  *
  * 为什么不给 `cosmos_world_restore_frame_slots` 加参数：那个入口是**已发布**的
  * ABI，加参数即破坏。域段走这条独立入口。
@@ -1533,7 +1515,6 @@ uint32_t cosmos_recording_frame_count(const double *blob, uint32_t blob_items);
  * `domain_items` 是**条目数**（不是槽数），每项 `cosmos_frame_domain_slots()` 槽。
  * 返回 `0` = 成功；`COSMOS_FRAME_NON_FINITE` = 槽损坏（非整数半肢等）。
  *
- * [ADR-0056]: ../../../devlog/CHANGE_LOG.md
  */
 uint32_t cosmos_world_restore_frame_domains(struct CosmosWorld *world,
                                             const double *domains,

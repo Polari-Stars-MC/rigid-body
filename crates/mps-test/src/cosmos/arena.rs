@@ -27,7 +27,7 @@ fn arena_layout_constants_are_self_consistent() {
     // 128B header 之后紧跟 body 槽；body 槽步长必须容纳槽内容：
     // gen(u64=8) + pos(3×f64=24) + vel(3×f64=24) + angvel(3×f64=24)
     // + body_type(u32) + sleeping(u32) + user_data(u64) = 8+24+24+24+4+4+8 = 96；
-    // v2（ADR-0055）再加 48 字节星域索引（3 × i128 大端补码）+ edge_exp(u32)
+    // v2再加 48 字节星域索引（3 × i128 大端补码）+ edge_exp(u32)
     // + 对齐填充 → 160。
     assert_eq!(BODY_SLOT_STRIDE, 256, "body slot stride");
     // 命令槽 = 5 × u64（cmd_type, body_index, a0, a1, a2）= 40。
@@ -44,7 +44,7 @@ fn arena_layout_constants_are_self_consistent() {
 
     // magic / version 非零且为稳定标识。
     assert_ne!(ARENA_MAGIC, 0);
-    // v3（ADR-0056）：body 槽再加宇宙域索引（96B + edge_exp），布局变了就升版本。
+    // v3：body 槽再加宇宙域索引（96B + edge_exp），布局变了就升版本。
     assert_eq!(ARENA_VERSION, 3);
     // 星域区块字段必须落在槽内，且不与他人重叠。
     assert!(OFF_BODY_SECTOR_INDEX + SECTOR_INDEX_BYTES <= OFF_BODY_SECTOR_EDGE_EXP);
@@ -128,12 +128,11 @@ fn flush_all_bodies_parallel_matches_body_state() {
     }
 }
 
-/// **星域区块**按体记录在 arena 槽里（[ADR-0055]）：48 字节大端补码 + `edge_exp`。
+/// **星域区块**按体记录在 arena 槽里：48 字节大端补码 + `edge_exp`。
 ///
 /// 这条钉的是「按区块记录」的落地：宿主映射 `ByteBuffer` 后用
 /// `new BigInteger(byte[16])` 直接读出区块索引，不需要任何自定义解码。
 ///
-/// [ADR-0055]: ../../../../devlog/CHANGE_LOG.md
 #[test]
 fn arena_body_slot_records_the_sector_chunk() {
     use mps_cosmos::arena::{SECTOR_EDGE_EXP_NONE, SharedArena};

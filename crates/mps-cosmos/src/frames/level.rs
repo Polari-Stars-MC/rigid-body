@@ -1,11 +1,10 @@
-//! 层级枚举与深度预算（[ADR-0054]）。
+//! 层级枚举与深度预算。
 //!
 //! 这里的枚举是**数字**（`0..=7`，C ABI 的 `COSMOS_LEVEL_*` 逐值对应），
 //! 每一级「是什么、多大量级、有什么约束」写在 [`super::hierarchy`] 的同名文件里。
 //! 两处分开是因为职责不同：本文件决定**编号**（ABI 依赖它，不能动），
 //! `hierarchy/` 描述**含义**（会随认识变化）。
 //!
-//! [ADR-0054]: ../../../../devlog/CHANGE_LOG.md
 
 use super::hierarchy;
 
@@ -32,14 +31,12 @@ use super::hierarchy;
 ///
 /// 每级的具体含义见 [`hierarchy`] 下各自的文件。
 ///
-/// [ADR-0054]: ../../../../devlog/CHANGE_LOG.md
-/// [ADR-0056]: ../../../../devlog/CHANGE_LOG.md
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(u8)]
 pub enum FrameLevel {
     /// 宇宙（惯性参考的顶层）。
     Universe = 0,
-    /// **宇宙域**：宇宙里的一块，用 BigInt 格点索引标识（[ADR-0056]）。
+    /// **宇宙域**：宇宙里的一块，用 BigInt 格点索引标识。
     Domain = 1,
     /// 星系。
     Galaxy = 2,
@@ -104,7 +101,7 @@ impl FrameLevel {
     }
 }
 
-/// 参考系链的**深度预算**（[ADR-0054]）。
+/// 参考系链的**深度预算**。
 ///
 /// 直接由层级表的长度算出（`LEVELS.len() - 1`），不再手写 `6`——手写的数字迟早
 /// 会和下表脱节，而「深度够不够放下标准链」正是这张表存在的理由。
@@ -120,16 +117,14 @@ impl FrameLevel {
 /// 可达几倍 ulp（`1e26` 处约 `1e11 m`）。
 ///
 /// 所以规则是硬的：**根帧视图只给宿主看，绝不进力评估**。哪一天有人拿
-/// `translation` 去算引力，深度就是错的；这也是 [ADR-0050] 把帧内坐标定为权威值
+/// `translation` 去算引力，深度就是错的；这也是  把帧内坐标定为权威值
 /// 的原因。
 ///
-/// [ADR-0050]: ../../../../devlog/CHANGE_LOG.md
 pub const MAX_FRAME_DEPTH: u32 = (hierarchy::LEVELS.len() - 1) as u32;
 
 /// 深度预算是 ABI 可见的数（`add_child` 的拒绝阈值），改动即破坏兼容。
 ///
-/// v3（[ADR-0056]）插入了「宇宙域」一级，预算从 `6` 升到 `7`——这是**破坏性**
+/// v3插入了「宇宙域」一级，预算从 `6` 升到 `7`——这是**破坏性**
 /// 改动，所以同时升了 `mps-ffm::ABI_VERSION`。
 ///
-/// [ADR-0056]: ../../../../devlog/CHANGE_LOG.md
 const _: () = assert!(MAX_FRAME_DEPTH == 7);

@@ -1,6 +1,6 @@
 # 边界
 
-越过这些线的改动要先有 ADR，或者先改对应的守门测试并在同一变更里说明。章节号的权威索引仍是仓库根 [DESIGN.md](../DESIGN.md) 与 [OPTIMIZATION.md](../OPTIMIZATION.md)。
+越过这些线的改动要先有 CHANGE_LOG 记录，或者先改对应的守门测试并在同一变更里说明。章节号的权威索引仍是仓库根 [DESIGN.md](../DESIGN.md) 与 [OPTIMIZATION.md](../OPTIMIZATION.md)。
 
 > **分区读取**：依赖 L5-32 · 错误两条通道 L33-57 · ABI 兼容 L58-71 · 句柄与内存 L72-79 · Feature L80-91 · 测试边界 L92-100 · 生成物 L101-114 · 数值 L115-121 · 文档边界 L122+
 
@@ -28,8 +28,8 @@ rapier3d-f64 ← 只有 mps-core 与 mps-cosmos
 - 把 `hyperreal` 或任何大整数/精确算术标量放进 `mps-formula`、`mps-core`、
   `mps-cosmos`、`mps-jni`。它们只允许是 `mps-test` 的 dev-dependency。
   四条判据（`Real` 非 `Sync`、ABI 是 `double` 位模式、精确表示随步数增长、LGPL 分发义务）
-  见 [ADR-0042](../devlog/CHANGE_LOG.md) 与
-  [ADR-0043](../devlog/CHANGE_LOG.md)。
+  见  与
+  。
 
 `mps-test` 可以同时依赖公式、core、cosmos、ffm 和 rapier，因为它是检测层，不是库。
 

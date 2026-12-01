@@ -293,7 +293,7 @@ const LINE_NAMES: [&str; NUM_LINES] = ["Newton", "J2", "Quadrupole", "MOND", "Re
 /// inside `Box<dyn ForceLaw>` in the registry; `clone_box()` produces a fresh
 /// copy with identical config.
 /// `pub` rather than `pub(crate)` only so `mps-test` can assert the
-/// `law_type()` mapping that ADR-0005 would otherwise force to live beside the
+/// `law_type()` mapping that  would otherwise force to live beside the
 /// implementation (same rationale as `registry.rs`). It never reaches the
 /// generated C header, so the ABI surface is unchanged.
 pub struct CrossValidationGravityLaw {

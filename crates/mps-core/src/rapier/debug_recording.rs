@@ -16,19 +16,19 @@
 //! 无事件段。两类旧/新查看器互不误读。
 
 //! **v3 frame-scope section（可选，向后兼容）**：cosmos 侧从
-//! [ADR-0050](../../../../devlog/CHANGE_LOG.md) /
-//! [ADR-0051](../../../../devlog/CHANGE_LOG.md) 起有了
+//!  /
+//!  起有了
 //! 「参考系 + 帧内权威坐标 + 帧转动姿态」，这些状态不在刚体的 13 lane 里，
 //! 而重演必须复现它们（否则「同一帧内坐标 + 不同帧姿态」会给出不同轨迹）。
 //!
 //! 本文件属于 `mps-core`，按 [BOUNDARY.md](../../../BOUNDARY.md) 的依赖方向
 //! **不能**依赖 `mps-cosmos`。所以这里只提供**通用附加段**的容器与编解码
-//! （不 import 任何 cosmos 类型），由宇宙侧按 [ADR-0053] 的布局把帧状态序列化
+//! （不 import 任何 cosmos 类型），由宇宙侧按  的布局把帧状态序列化
 //! 成 `f64` 槽喂进来。
 //!
 //! ```text
 //! scope_count  1 槽
-//! 每 scope（12 槽，[ADR-0053] 起加了 parent）：
+//! 每 scope（12 槽， 起加了 parent）：
 //!   scope_id+1   帧 id（0 保留给「无」）
 //!   parent_id+1  父帧 id（0 = 根）
 //!   origin_x/y/z 帧原点在根帧里的位置
@@ -48,7 +48,6 @@
 //! 旧解码器按 magic 版本号停在 body 表尾（v1/v2 的解读路径不变），新解码器在
 //! 读到 `MPSDR03` 时才去找 scope / attach 段——三种版本两两互不误读。
 //!
-//! [ADR-0053]: ../../../../devlog/CHANGE_LOG.md
 
 use crate::rapier::error::{
     ERR_CAPACITY, ERR_INTERNAL, ERR_INVALID_ARGUMENT, ERR_NOT_FOUND, ERR_NULL_POINTER, ERR_OK,
@@ -64,12 +63,11 @@ const RECORDING_MAGIC_V2: u64 = 0x4d50534452303231;
 const RECORDING_MAGIC_V3: u64 = 0x4d50534452303331;
 /// v4 frame magic: `MPSDR04`（scope 段扩到 16 槽，尾部 4 槽是**星域区块**元数据）。
 ///
-/// 单独一个版本号而不是复用 v3：[ADR-0055] 的区块索引是**权威元数据**（回放后
+/// 单独一个版本号而不是复用 v3： 的区块索引是**权威元数据**（回放后
 /// `Frame::sector()` 必须还在），而 v3 的解码器不认识那 4 个槽——它会按 12 槽
 /// 步进，然后从第 13 个槽开始把区块数据误读成下一个 scope 的 id。版本号是唯一能
 /// 让旧解码器「明确停手」的东西。
 ///
-/// [ADR-0055]: ../../../../devlog/CHANGE_LOG.md
 const RECORDING_MAGIC_V4: u64 = 0x4d50534452303431;
 /// v5 frame magic: `MPSDR05`（帧尾追加**宇宙域**段）。
 ///
@@ -134,7 +132,7 @@ const SLOTS_PER_EVENT: usize = 5;
 ///
 /// # 为什么 i128 能安全地放进 f64 槽
 ///
-/// 录制的槽是 f64。看起来 `i128` 塞不进去，但 [ADR-0055] 已经规定：索引的**精确
+/// 录制的槽是 f64。看起来 `i128` 塞不进去，但  已经规定：索引的**精确
 /// 半径**是 `2^52`（不是 `i128` 的类型范围）。`2^52` 以内的整数在 f64 里**逐位
 /// 精确**，所以合法索引 ↔ f64 是无损的。
 ///
@@ -142,7 +140,6 @@ const SLOTS_PER_EVENT: usize = 5;
 /// 因此这里不需要 16 字节编码——那是 ABI/arena 的事（[`SECTOR_INDEX_BYTES`]），
 /// 录制是**槽格式**，用 f64 更紧凑。
 ///
-/// [ADR-0055]: ../../../../devlog/CHANGE_LOG.md
 const SCOPE_SLOTS: usize = 16;
 
 /// 每个「带帧体绑定」条目的 f64 槽数：
@@ -153,7 +150,7 @@ const ATTACH_SLOTS: usize = 8;
 pub(crate) const EVENT_COLLISION_STARTED: u32 = 1;
 pub(crate) const EVENT_COLLISION_STOPPED: u32 = 2;
 pub(crate) const EVENT_CONTACT_FORCE: u32 = 3;
-/// **跨帧重挂**（彗星捕获 / 逃逸，[ADR-0054] §5）。
+/// **跨帧重挂**（彗星捕获 / 逃逸， §5）。
 ///
 /// 槽布局复用事件段的三个语义位：`kind = 4`、`handleA` = 刚体 packed 句柄、
 /// `handleB` = **重挂后的帧 id**（`+1` 编码，与 scope 段一致）。
@@ -162,7 +159,6 @@ pub(crate) const EVENT_CONTACT_FORCE: u32 = 3;
 /// 只靠逐帧位姿，查看器能看出「轨迹形状变了」，但看不出「这一刻它换了参考系」。
 /// 而回放需要后者才能解释前者。
 ///
-/// [ADR-0054]: ../../../../devlog/CHANGE_LOG.md
 pub(crate) const EVENT_FRAME_CHANGE: u32 = 4;
 
 /// 一帧的捕获内容。
@@ -1043,7 +1039,7 @@ pub extern "C" fn debug_recording_frame_scope_count(world: *mut WorldHandle) -> 
     })
 }
 
-/// 给**已推入**的某个 frame-scope 补上**星域区块**元数据（v4，[ADR-0055]）。
+/// 给**已推入**的某个 frame-scope 补上**星域区块**元数据（v4，）。
 ///
 /// `scope_id` 必须与刚才 `debug_recording_push_frame_scope` 收到的那个**完全相同**
 /// （含它的 `+1` 编码）——本入口按该槽精确查找。刻意不提供「按裸帧 id 查」的变体：
@@ -1054,13 +1050,12 @@ pub extern "C" fn debug_recording_frame_scope_count(world: *mut WorldHandle) -> 
 /// 区块却没记下来」变成静默丢数据）。
 ///
 /// `x/y/z` 是 `i128` 格点索引。**这里用 f64 传是安全的**：索引的精确半径是
-/// `2^52`（[ADR-0055]），越界索引在 `add_sector` 就被拒了，所以合法索引 ↔ f64
+/// `2^52`，越界索引在 `add_sector` 就被拒了，所以合法索引 ↔ f64
 /// 逐位无损。ABI/arena 那边才需要 16 字节编码（那边没有 f64 的概念）。
 ///
 /// # Safety
 /// `world` must be a valid world pointer (or null).
 ///
-/// [ADR-0055]: ../../../../devlog/CHANGE_LOG.md
 #[unsafe(no_mangle)]
 pub extern "C" fn debug_recording_push_frame_sector(
     world: *mut WorldHandle,
@@ -1130,7 +1125,7 @@ pub extern "C" fn debug_recording_attach_slots() -> u32 {
     ffi_guard(0, || ATTACH_SLOTS as u32)
 }
 
-/// 推入一条**跨帧重挂**事件（彗星捕获 / 逃逸，[ADR-0054] §5）。
+/// 推入一条**跨帧重挂**事件（彗星捕获 / 逃逸， §5）。
 ///
 /// 它出现在**下一帧**的事件段里：`kind = 4`、`handleA` = 刚体 packed 句柄、
 /// `handleB` = 重挂后的帧 id（`+1` 编码，与 scope 段一致）。语义是「这一帧这个
@@ -1144,7 +1139,6 @@ pub extern "C" fn debug_recording_attach_slots() -> u32 {
 /// # Safety
 /// `world` must be a valid world pointer (or null).
 ///
-/// [ADR-0054]: ../../../../devlog/CHANGE_LOG.md
 #[unsafe(no_mangle)]
 pub extern "C" fn debug_recording_push_frame_change(
     world: *mut WorldHandle,

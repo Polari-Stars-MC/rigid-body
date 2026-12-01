@@ -785,7 +785,7 @@ pub extern "C" fn soft_body_set_corotated(
     id: u32,
     stiffness: f64,
 ) -> Bool {
-    // Shim (ADR-0016 迁移第 2 步): 转发到通用属性通道。
+    // Shim ( 迁移第 2 步): 转发到通用属性通道。
     //
     // 这个入口的**签名、失败哨兵、错误码语义都不变**，只是实现改成一行转发。
     // 它和 `soft_body_set_param(world, id, SOFT_PARAM_COROTATED, stiffness)`
@@ -846,7 +846,7 @@ pub extern "C" fn soft_body_set_neo_hookean(
     id: u32,
     stiffness: f64,
 ) -> Bool {
-    // Shim (ADR-0016 迁移第 2 步): 转发到通用属性通道。签名、失败哨兵、
+    // Shim ( 迁移第 2 步): 转发到通用属性通道。签名、失败哨兵、
     // 错误码都不变；值域校验仍由 `soft_data` 的 setter 自己完成。
     //
     // 外层保留 `ffi_guard`：`verify_ffi_guard` 要求每个 `extern "C"` 入口
@@ -895,7 +895,7 @@ pub extern "C" fn soft_body_clear_neo_hookean(world: *mut WorldHandle, id: u32) 
 /// `world` 必须有效。
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_set_activation(world: *mut WorldHandle, id: u32, gamma: f64) -> Bool {
-    // Shim (ADR-0016 迁移第 2 步): 转发到通用属性通道。签名、失败哨兵、
+    // Shim ( 迁移第 2 步): 转发到通用属性通道。签名、失败哨兵、
     // 错误码都不变；值域校验仍由 `soft_data` 的 setter 自己完成。
     //
     // 外层保留 `ffi_guard`：`verify_ffi_guard` 要求每个 `extern "C"` 入口
@@ -1824,7 +1824,7 @@ pub extern "C" fn soft_body_read_spring_forces(
 /// `world` 必须有效；`pressure` 需为有限值。
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_set_pressure(world: *mut WorldHandle, id: u32, pressure: f64) -> Bool {
-    // Shim (ADR-0016 迁移第 2 步): 转发到通用属性通道。签名、失败哨兵、
+    // Shim ( 迁移第 2 步): 转发到通用属性通道。签名、失败哨兵、
     // 错误码都不变；值域校验仍由 `soft_data` 的 setter 自己完成。
     //
     // 外层保留 `ffi_guard`：`verify_ffi_guard` 要求每个 `extern "C"` 入口
@@ -2080,7 +2080,7 @@ pub extern "C" fn soft_body_set_self_collision_friction(
     id: u32,
     mu: f64,
 ) -> Bool {
-    // Shim (ADR-0016 迁移第 2 步): 转发到通用属性通道。签名、失败哨兵、
+    // Shim ( 迁移第 2 步): 转发到通用属性通道。签名、失败哨兵、
     // 错误码都不变；值域校验仍由 `soft_data` 的 setter 自己完成。
     //
     // 外层保留 `ffi_guard`：`verify_ffi_guard` 要求每个 `extern "C"` 入口
@@ -2101,7 +2101,7 @@ pub extern "C" fn soft_body_set_cross_collision_friction(
     id: u32,
     mu: f64,
 ) -> Bool {
-    // Shim (ADR-0016 迁移第 2 步): 转发到通用属性通道。签名、失败哨兵、
+    // Shim ( 迁移第 2 步): 转发到通用属性通道。签名、失败哨兵、
     // 错误码都不变；值域校验仍由 `soft_data` 的 setter 自己完成。
     //
     // 外层保留 `ffi_guard`：`verify_ffi_guard` 要求每个 `extern "C"` 入口
@@ -2130,7 +2130,7 @@ pub extern "C" fn soft_body_set_volume_conservation(
     id: u32,
     compliance: f64,
 ) -> Bool {
-    // Shim (ADR-0016 迁移第 2 步): 转发到通用属性通道。签名、失败哨兵、
+    // Shim ( 迁移第 2 步): 转发到通用属性通道。签名、失败哨兵、
     // 错误码都不变；值域校验仍由 `soft_data` 的 setter 自己完成。
     //
     // 外层保留 `ffi_guard`：`verify_ffi_guard` 要求每个 `extern "C"` 入口
@@ -2153,7 +2153,7 @@ pub extern "C" fn soft_body_set_volume_conservation(
 /// `world` 必须有效;`d` 需为有限且 `0 <= d < 1`。
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_set_damping(world: *mut WorldHandle, id: u32, d: f64) -> Bool {
-    // Shim (ADR-0016 迁移第 2 步): 转发到通用属性通道。签名、失败哨兵、
+    // Shim ( 迁移第 2 步): 转发到通用属性通道。签名、失败哨兵、
     // 错误码都不变；值域校验仍由 `soft_data` 的 setter 自己完成。
     //
     // 外层保留 `ffi_guard`：`verify_ffi_guard` 要求每个 `extern "C"` 入口
@@ -5221,7 +5221,7 @@ pub extern "C" fn soft_body_set_vertex_weights(
     })
 }
 
-// ── 通用属性通道（ADR-0016，见 docs/abi-convergence.md） ──────────────────────
+// ── 通用属性通道（，见 docs/abi-convergence.md） ──────────────────────
 //
 // 这一组入口是 ABI 收敛的第一批切片。目标：把 `soft_body_set_<prop>` 这类
 // 纯标量 setter 收进一个 `soft_body_set_param`，让新增能力只加枚举值而不动
@@ -5445,7 +5445,7 @@ pub extern "C" fn soft_body_get_param(
     })
 }
 
-// ── clear 通道（ADR-0016 第二批） ────────────────────────────────────────────
+// ── clear 通道（ 第二批） ────────────────────────────────────────────
 //
 // 8 个 `soft_body_clear_<prop>` 全部是 `(world, id) -> Bool`，清掉一个
 // `Option<…>` 载荷。合并成一个 `soft_body_clear_param(world, id, param)`。
@@ -5517,7 +5517,7 @@ pub extern "C" fn soft_body_clear_param(world: *mut WorldHandle, id: u32, param:
     })
 }
 
-// ── indexed 通道（ADR-0016 第三批） ──────────────────────────────────────────
+// ── indexed 通道（ 第三批） ──────────────────────────────────────────
 //
 // 5 个逐元素 setter 形如 `(world, id, index, value) -> Bool`：弹簧刚度、
 // 弹簧激活、距离约束柔度、距离约束激活、距离约束压缩比。它们比体级属性多一个

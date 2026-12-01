@@ -9,7 +9,7 @@
 //!
 //! `n_body_acceleration` 实现经典 n-body 互引力，可加 softening 防奇点。
 //!
-//! # 只接收相对量（[ADR-0048] P0）
+//! # 只接收相对量（ P0）
 //!
 //! 本模块的所有加速度入口都**不接受绝对坐标**：点质量与天体两条力律取
 //! [`Offset`]（两个坐标之差），n-body 逐源求和取探针 [`Position`] 并在内部
@@ -20,7 +20,6 @@
 //! `#[repr(transparent)]` 的 `Vector`。守门测试
 //! `no_absolute_position_in_force_laws`（`mps-test/src/cosmos/offset.rs`）。
 //!
-//! [ADR-0048]: ../../../devlog/CHANGE_LOG.md
 
 use crate::offset::{Offset, Position};
 use mps_formula::celestial_data::{CelestialBody, G};
@@ -66,18 +65,17 @@ pub struct CelestialSource {
     /// 需要根帧坐标时用 `CosmosWorld::celestial_root_position`——它按帧图正确换算，
     /// 不要自己拿 `position` 当根帧坐标用。
     pub position: Vector,
-    /// 本天体**所在的参考系**（[ADR-0054]）；`None` = 根帧。
+    /// 本天体**所在的参考系**；`None` = 根帧。
     ///
     /// 有它和 [`Self::position`] 一起，才构成「天体在哪个坐标系里、坐标是多少」
     /// 的完整权威状态。跨尺度换算因此走**最近公共祖先**而不是绕根：
     /// `1e26` 处两个坐标相减会抵掉全部有效位（ulp 是 `1.6e10 m`），而星与行星
     /// 之间 `1.5e11 m` 的距离在那个量级上只剩几位有效数字。
     ///
-    /// 力评估本身仍然只吃 [`Offset`]（[ADR-0048] 的分层不变）：本字段只在
+    /// 力评估本身仍然只吃 [`Offset`]（ 的分层不变）：本字段只在
     /// 「把源降到探针的坐标系」这一步被读取，见
     /// [`crate::frame_replay`] 与 `CosmosWorld::advance_framed_bodies`。
     ///
-    /// [ADR-0054]: ../../../devlog/CHANGE_LOG.md
     pub frame: Option<crate::frames::FrameId>,
     /// 球谐模型最高阶（受 `body.max_degree` 上限约束）。
     pub max_sh_degree: u32,
@@ -120,7 +118,7 @@ impl CelestialSource {
     ///
     /// 力律只接受这个 [`Offset`]，不接收探针坐标——浮动原点重定心（源与
     /// 探针同平移）的不变性因此是**结构上**成立的：两者都在，减完就只剩
-    /// 相对量，见 [ADR-0048 P0](../../../devlog/CHANGE_LOG.md)。
+    /// 相对量，见 [ P0](../../../devlog/CHANGE_LOG.md)。
     #[inline]
     pub fn offset_to(&self, probe: Position) -> Offset {
         Offset::between(probe, Position::from_vector(self.position))
@@ -135,7 +133,7 @@ impl CelestialSource {
     ///
     /// 反方向（把探针抬到根帧再减）在大尺度上是错的：`1e26 + 7e6 == 1e26`，
     /// 位移会被抹成 0。见 [`crate::frame_scope`] 与
-    /// [ADR-0050](../../../devlog/CHANGE_LOG.md)。
+    /// 。
     #[inline]
     pub fn offset_to_localized(&self, probe: Position, frame_origin: Offset) -> Offset {
         if frame_origin.is_zero() {
@@ -145,17 +143,16 @@ impl CelestialSource {
         Offset::between(probe, source_local)
     }
 
-    /// 探针坐标系里的**已定位源坐标** → 位移（[ADR-0054] 的 NCA 口径）。
+    /// 探针坐标系里的**已定位源坐标** → 位移（ 的 NCA 口径）。
     ///
     /// 与 [`Self::offset_to_localized`] 的区别只在**谁做了定位**：这里假定调用方
     /// 已经用最近公共祖先把 `source_in_probe_frame` 算好（必要时连姿态一起转），
     /// 本方法只做一次减法。
     ///
     /// 为什么不让 [`Self::offset_to_localized`] 自己走 NCA：它拿不到帧图——力律
-    /// 只接收 [`Offset`]（[ADR-0048]）。定位是**调用方**（世界侧）的职责，力律
+    /// 只接收 [`Offset`]。定位是**调用方**（世界侧）的职责，力律
     /// 保持纯函数。
     ///
-    /// [ADR-0054]: ../../../devlog/CHANGE_LOG.md
     #[inline]
     pub fn offset_to_prelocalized(&self, probe: Position, source_in_probe_frame: Vector) -> Offset {
         Offset::between(probe, Position::from_vector(source_in_probe_frame))
@@ -266,7 +263,7 @@ impl NBodySource {
 ///
 /// `delta` 是**探针相对天体质心的位移**（从源质心指向探针），由调用方用
 /// [`CelestialSource::offset_to`] 形成。本函数不再接收探针的绝对坐标——
-/// 那是 [ADR-0048 P0] 的类型约束，也是浮动原点不变性的落点。
+/// 那是 [ P0] 的类型约束，也是浮动原点不变性的落点。
 ///
 /// 选择规则（沿用旧 `mps-core` 的自适应天体重力分支）：
 ///
@@ -277,7 +274,7 @@ impl NBodySource {
 /// | 10–100 | 任意       | J2–J6 带谐 `zonal_harmonics_acceleration` |
 /// | >100 | 任意         | 点质量 + J2 |
 ///
-/// [ADR-0048 P0]: ../../../devlog/CHANGE_LOG.md
+/// [ P0]: ../../../devlog/CHANGE_LOG.md
 #[inline]
 pub fn celestial_acceleration(delta: Offset, source: &CelestialSource) -> Vector {
     if !source.enabled {
@@ -390,7 +387,7 @@ pub fn point_mass_acceleration_with_softening(delta: Offset, gm: f64, softening_
 ///
 /// `probe` 是 [`Position`]：本函数需要**逐源**形成相对位移，所以它是唯一
 /// 接收坐标的加速度入口；内部每个源都用 `Offset::between(r_j, probe)` 形成
-/// 位移后再算 `1/r²`——力律本身仍然只看相对量（[ADR-0048 P0]）。
+/// 位移后再算 `1/r²`——力律本身仍然只看相对量（[ P0]）。
 ///
 /// 跳过 `exclude_handle`（通常是质点自身对应的刚体），以避免自吸引奇点。
 /// `softening` 平方项加在分母上防止两体无限接近时发散（典型取几公里量级
@@ -406,7 +403,7 @@ pub fn point_mass_acceleration_with_softening(delta: Offset, gm: f64, softening_
 /// = 源质心 + 姿态旋转其 `local_offset`）；远距离或无 `points` 的源退化为单点
 /// monopole（与历史行为一致）。
 ///
-/// [ADR-0048 P0]: ../../../devlog/CHANGE_LOG.md
+/// [ P0]: ../../../devlog/CHANGE_LOG.md
 #[inline]
 pub fn n_body_acceleration(
     probe: Position,

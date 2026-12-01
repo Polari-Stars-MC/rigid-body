@@ -886,7 +886,7 @@ mod tests {
     /// It looks like it should: `MultibodyJoint::integrate` writes
     /// `coords[DIM + dof_id] += vels[curr_free_dof] * dt`, so the readout and
     /// `Δcoord/Δt` ought to be the same number. They are not, and that is
-    /// correct behaviour, not a bug (see ADR-0013 for the full trace):
+    /// correct behaviour, not a bug (see  for the full trace):
     ///
     /// - `world_step(1/60)` is split into **4 substeps**, so `integrate` runs at
     ///   `dt = 1/240` and the coordinate accumulates four increments.

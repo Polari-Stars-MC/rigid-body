@@ -1270,7 +1270,7 @@ impl PhysicsWorld {
 ///
 /// Re-anchors the world around `pivot`'s current position once it has drifted
 /// more than `threshold` metres from the world origin. This is the fix for the
-/// precision loss described in ADR-0046 §2: at large coordinates a 1 cm detail
+/// precision loss described in  §2: at large coordinates a 1 cm detail
 /// falls below the `f64` ulp, and no amount of compensated arithmetic can
 /// recover it — the pose has to be stored relative to a nearby origin.
 ///

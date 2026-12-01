@@ -285,7 +285,7 @@ mod tests {
         //   cross_world             — E2 双世界一致性抽查
         //   drag_terminal_velocity  — 真实物理验证：大气终端速度
         //   hohmann_transfer_validation — 真实物理验证：Hohmann 转移闭环
-        //   precision_at_scale      — 分层坐标系的**跨模块**精度验收（ADR-0048/0050/0054）：
+        //   precision_at_scale      — 分层坐标系的**跨模块**精度验收：
         //                             同时涉及帧图（`frames`）、源的帧内定位（`world`）与
         //                             积分器，没有单一的 cosmos 源模块可镜像。它是
         //                             「4.2 光年处轨迹逐位相同」这条整体性质，不是某个
@@ -300,7 +300,7 @@ mod tests {
             "drag_terminal_velocity",
             "hohmann_transfer_validation",
             "precision_at_scale",
-            // C ABI 参数落地契约（ADR-0040）：gravity_scale / lock / 阻尼 / step_n。
+            // C ABI 参数落地契约：gravity_scale / lock / 阻尼 / step_n。
             "abi_contract",
         ]
         .into_iter()

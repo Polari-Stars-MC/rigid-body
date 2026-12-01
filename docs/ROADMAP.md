@@ -17,7 +17,7 @@
 - 引力近场用 Plummer 软化（`NEAR_FIELD_SOFTENING_SQ`）取代旧 1 m 硬截止；`ffi_guard`/`ffi_scalar` 覆盖有守门测试扫描：`verify_ffi_guard` 扫**三个** crate（`mps-core/src/rapier`、`mps-cosmos/src`、`mps-formula/src`），三份都是 0 违规。
   判据：`cargo test -p mps-test --lib verify_ffi_guard` → 3 passed。**不要**在这里写入口数量：那是生成物的事（见下一条）。
 - 验收入口收敛成一条命令：`cargo run -p xtask -- verify`（fmt / clippy / test / release / 两份头文件 diff / metrics diff / web audit），与 CI 步骤一一对应。
-- 文档索引自身有守门：`docs_index_consistency` 钉住索引可达性、相对链接、ADR 编号连续性和代码注释里的 docs 指针。
+- 文档索引自身有守门：`docs_index_consistency` 钉住索引可达性、相对链接可解析、以及文档数字与生成物一致。
 
 ## 还开着
 
@@ -29,7 +29,7 @@
 2. ~~**`anvilkit-bridge` 的测试编译是坏的。**~~ **已不成立（2026-11-13 实测）**：`cargo test -p mps-test --features anvilkit-bridge --lib anvilkit` → 2 passed；`--all-features --no-run` 也通过。这条从 2026-11-12 起就过期了，没人清。教训写进下一条。
 3. **Java 声明在仓库外。** `world-collision-mode.md` 仍要求宿主手工补 JNI 声明。`xtask gen-java` 只覆盖带 `#[java_struct]` / `#[java_enum]` 的值类型。JNI 方法清单没有生成进本仓库。在边界稳定之前，不把宿主工程并进来。（2026-11-12 起有所缓解：`crates/mps-test/java/` 的冒烟 fixture + CI `jni-smoke` job 把高价值 JNI 面锁进了契约；宿主仓库仍需自行声明。）
 4. **`xtask verify` 不覆盖两层 CI。** 它跑的是 Rust 侧的七项加 web audit；`jni-smoke`（真实 JVM）和跨 OS 矩阵（Ubuntu / Windows / macOS）只能由 CI 跑。改 JNI 签名或平台相关代码时，本地绿 ≠ CI 绿。
-5. **文档守门只查图结构，不查内容。** `docs_index_consistency` 证明索引连通、链接可解析、ADR 编号连续、代码注释指针不悬空；它**不**证明页面里写的数字或结论仍然成立（`soft_body.md` 曾经写「87 个入口」而实际是 88）。数字以生成物 `metrics.rs` 为准，不要手抄进文档。
+5. **文档守门只查图结构，不查内容。** `docs_index_consistency` 证明索引连通、链接可解析、文档数字与生成物一致；它**不**证明页面里写的数字或结论仍然成立（`soft_body.md` 曾经写「87 个入口」而实际是 88）。数字以生成物 `metrics.rs` 为准，不要手抄进文档。
 6. **正确性没有下界。** 测试全绿只证明「没崩、没变」，不证明「算对了」——上一轮审查发现的 SPH 自贡献重复计算、轮胎力量纲错误、光子动量必得 NaN，全部在测试全绿的状态下存在过。缺的是解析解对照、守恒律断言，以及既无 JNI 绑定也无测试引用的入口的基本有限性检查。
 
    当前规模**不写在这里**。本条曾手抄过两个具体数字（全仓测试总数、无 JNI 也无测试
@@ -49,7 +49,7 @@
    + `PhysicsWorld::recenter` / `recenter_blockers`，守门 4 条在
    `crates/mps-test/src/rapier/world.rs`（含一条量化收益：`1e15` 处 60 步走不动的
    物体，recenter 后 60 步正确前进约 1 m）。世界含软体/流体/颗粒或录制中时
-   显式返回 `ERR_UNSUPPORTED`，不做半平移。见 [ADR-0046](../devlog/CHANGE_LOG.md) §2。
+   显式返回 `ERR_UNSUPPORTED`，不做半平移。见  §2。
 
 ## 明确不做
 
@@ -58,22 +58,22 @@
 - 不把 Rapier 类型、Rust `Vec`/`String` 放进 C ABI。
 - 不把测试搬回源 crate 的 `#[cfg(test)]`。
 - 不把 `anvilkit` 或 `bevy_ecs` 变成默认依赖。
-- 不改 `DESIGN.md` / `OPTIMIZATION.md` 已有章节号来「整理文档」。新决定进 `docs/adr/`。
+- 不改 `DESIGN.md` / `OPTIMIZATION.md` 已有章节号来「整理文档」。新决定追加到 `devlog/CHANGE_LOG.md`。
 - 不把 `rapier/` fork 的上游同步做成无记录的大合并。要同步就单独做，并写清行为差异。
 - 不把 `hyperreal`（或任何大整数/精确算术标量）放进模拟热路径、公式层或 C ABI。
   它们只允许作为 `mps-test` 的 dev-dependency 做参考解。理由与实测见
-  [ADR-0042](../devlog/CHANGE_LOG.md) 与
+   与
   [evidence/hyperreal-feasibility.md](../devlog/summary.md)。
 - 不引入通用 CAS（`symbolica` 许可证 non-standard、`evalexpr` 是 AGPL），
   也不自建多重根式类型——除到几何谓词真的出现 f64 判错为止。
-  见 [ADR-0043](../devlog/CHANGE_LOG.md)。
+  见 。
 - 不用「双表示」（精确存储 + f64 热路径）或「分片标量」去绕精度问题：
   实测同步成本 693×，分片只修好编译错误不修好设计。
-  见 [ADR-0044](../devlog/CHANGE_LOG.md)。
+  见 。
 - 不把活的精确对象（`hyperreal::Real`）放进读密集的共享值里：`OnceLock<Real>`
   与 `RwLock<Real>` 直接编译不过，`Mutex<Real>` 能过但 8 线程慢 35 倍。
   惰性共享要**先降级成不可变值**（符号 / 位模式 / `BigInt`）再发布。
-  见 [ADR-0045](../devlog/CHANGE_LOG.md)。
+  见 。
 
 ## 改路线时
 

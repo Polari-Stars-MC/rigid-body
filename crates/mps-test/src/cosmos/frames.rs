@@ -1,4 +1,4 @@
-//! `mps_cosmos::frames` 测试 —— 多尺度参考系图（P1，[ADR-0049]）。
+//! `mps_cosmos::frames` 测试 —— 多尺度参考系图（P1，）。
 //!
 //! 三组断言：
 //!
@@ -8,9 +8,8 @@
 //! 3. **多尺度共存**（本阶段的验收命题）：`1e6 m` 的飞船与 `1e26 m` 的星系同处
 //!    一张帧图——飞船在行星帧里 60 步走出 ~450 km，而它在根帧里的 `1e26` 分量
 //!    一个位都没变（`1e26` 的 ulp 是 `2.2e10 m`）。这正是「必须按参考系存/算」
-//!    的量化理由，也是 ADR-0042 判据 2/3 之外那条「尺度轴」的入口。
+//!    的量化理由，也是  判据 2/3 之外那条「尺度轴」的入口。
 //!
-//! [ADR-0049]: ../../../../devlog/CHANGE_LOG.md
 
 #[cfg(test)]
 mod tests {
@@ -317,7 +316,7 @@ mod tests {
         assert!(
             naive_err > 1e6,
             "绕根相减本应损失到 km 以上（实际误差 {naive_err:.3e} m），\
-             ADR-0049 的「走最近公共祖先」结论需要重测"
+              的「走最近公共祖先」结论需要重测"
         );
 
         // 4）层级闸门：本地行星与本地星系是祖先关系（远场可算）；
@@ -368,7 +367,7 @@ mod tests {
     }
 
     // ======================================================================
-    // 标准层级原则（ADR-0054）
+    // 标准层级原则
     //
     // 「星系 → 星域 → 多星标定点 → 恒星 → 行星 → 卫星」是 cosmos 的坐标系骨架。
     // 这一组钉的是**原则本身**，不是某个函数：层级单调、深度预算、多恒星标定、
@@ -379,7 +378,7 @@ mod tests {
     fn standard_chain() -> (FrameGraph, Vec<FrameId>) {
         let mut g = FrameGraph::new();
         let universe = g.add_root_leveled(FrameLevel::Universe);
-        // ADR-0056 插入的「宇宙域」一级：超星系团尺度（1e24 m）。
+        //  插入的「宇宙域」一级：超星系团尺度（1e24 m）。
         let domain = g
             .add_child_leveled(
                 universe,
@@ -751,7 +750,7 @@ mod tests {
         b = b.gravity_scale(0.0);
         let ship = w.insert_body(b);
 
-        // 行星源**声明自己住在行星帧**（ADR-0054）：力评估因此走 NCA，
+        // 行星源**声明自己住在行星帧**：力评估因此走 NCA，
         // 位移在行星这一级算，全程小量。
         let mut src = CelestialSource::new(
             get_celestial_body(CelestialBodyId::Earth),

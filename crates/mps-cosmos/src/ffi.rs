@@ -1182,10 +1182,10 @@ pub unsafe extern "C" fn cosmos_world_auto_recenter(
 }
 
 // ---------------------------------------------------------------------------
-// 参考系图（ADR-0049 / ADR-0050）
+// 参考系图（ / ）
 // ---------------------------------------------------------------------------
 
-/// 帧作用域登记结果的码（[ADR-0050](../../../devlog/CHANGE_LOG.md)）。
+/// 帧作用域登记结果的码。
 ///
 /// 与 `ERR_*`（`0..6`，通用 ABI 错误）分开编号：这组回答的是「**帧内动力学
 /// 能不能用**」，宿主需要区分「参数不合法」与「这个模式/帧根本不支持」。
@@ -1198,7 +1198,7 @@ pub const COSMOS_FRAME_OK: u32 = 0;
 pub const COSMOS_FRAME_UNKNOWN_FRAME: u32 = 1001;
 /// 该帧带姿态但本 crate 无法承载其动力学（当前只在帧图不自洽时出现）。
 ///
-/// [ADR-0051](../../../devlog/CHANGE_LOG.md) 起转动帧**可以**
+///  起转动帧**可以**
 /// 承载动力学（科氏/离心已实现）；`1008` 才是新的「做不到」。
 pub const COSMOS_FRAME_ROTATING: u32 = 1002;
 /// 当前积分模式不支持帧作用域（`RapierForce` / `*Kahan`）。
@@ -1215,16 +1215,16 @@ pub const COSMOS_FRAME_DEPTH_EXCEEDED: u32 = 1007;
 ///
 /// 近似（把各级角速度直接相加）在共轴时恰好正确、非共轴时静默算错，所以拒绝。
 pub const COSMOS_FRAME_NESTED_ROTATION: u32 = 1008;
-/// 层级反序：子帧的 `FrameLevel` 没有严格深于父帧（ADR-0054）。
+/// 层级反序：子帧的 `FrameLevel` 没有严格深于父帧。
 ///
 /// 这种图数值上能换算，但会绕开应有的公共祖先，把跨尺度换算推回「两个 `1e26`
 /// 相减」。拒在建图时，而不是等轨迹悄悄偏了才发现。
 pub const COSMOS_FRAME_LEVEL_OUT_OF_ORDER: u32 = 1009;
-/// 星域格点索引超出 2^52：原点不再精确（ADR-0055）。
+/// 星域格点索引超出 2^52：原点不再精确。
 ///
 /// 星域之外的空间该由星系帧直接承载，而不是硬塞进星域。
 pub const COSMOS_FRAME_SECTOR_OUT_OF_RANGE: u32 = 1010;
-/// 宇宙域索引超出 256 位编码范围（ADR-0056）。
+/// 宇宙域索引超出 256 位编码范围。
 ///
 /// `BigInt` 类型无界，但 arena 槽 / JNI `byte[]` / C 缓冲是定长 96 字节。超宽时
 /// **拒绝**而不是截断——截断会静默把两个相距极远的域叠成一个。
@@ -1240,15 +1240,14 @@ pub const COSMOS_FRAME_ARCHIVE_IO: u32 = 1012;
 /// 宿主应当把自己的 bug 和环境的偶发失败分开处理。
 pub const COSMOS_FRAME_ARCHIVE_PATH: u32 = 1013;
 /// **世界级快照**的失败码：档案里的积分器序号/天体 id/体型不认识，或帧号与句柄
-/// 对不上（[ADR-0058]）。
+/// 对不上。
 ///
 /// 单独一个码：这些不是「磁盘坏了」，而是「档案与本程序的世界模型不同源」。
 /// 宿主该提示用户升级而不是重试。
 ///
-/// [ADR-0058]: ../../../devlog/CHANGE_LOG.md
 pub const COSMOS_FRAME_WORLD_INCOMPATIBLE: u32 = 1014;
 
-/// 标准层级序号（ADR-0054 / ADR-0056）：宇宙 0 → **宇宙域 1** → 星系 2 →
+/// 标准层级序号（ / ）：宇宙 0 → **宇宙域 1** → 星系 2 →
 /// 星域 3 → 多星标定点 4 → 恒星 5 → 行星 6 → 卫星 7。
 ///
 /// `add_child` 只校验「子严格更深」。
@@ -1258,13 +1257,13 @@ pub const COSMOS_FRAME_WORLD_INCOMPATIBLE: u32 = 1014;
 /// 插入「宇宙域」一级后，原来的 1..6 全部 +1（星系 1→2 … 卫星 6→7）。所以
 /// `mps-ffm::ABI_VERSION` 同步从 2 升到 3：宿主若按旧值硬编码层级号，必须重编。
 pub const COSMOS_LEVEL_UNIVERSE: u32 = 0;
-/// 宇宙域（BigInt 格点，ADR-0056）。见 [`COSMOS_LEVEL_UNIVERSE`]。
+/// 宇宙域（BigInt 格点，）。见 [`COSMOS_LEVEL_UNIVERSE`]。
 pub const COSMOS_LEVEL_DOMAIN: u32 = 1;
 /// 见 [`COSMOS_LEVEL_UNIVERSE`]。
 pub const COSMOS_LEVEL_GALAXY: u32 = 2;
 /// 见 [`COSMOS_LEVEL_UNIVERSE`]。
 pub const COSMOS_LEVEL_SECTOR: u32 = 3;
-/// 多恒星标定点：若干恒星的公共质心（ADR-0054）。
+/// 多恒星标定点：若干恒星的公共质心。
 pub const COSMOS_LEVEL_BARYCENTER: u32 = 4;
 /// 见 [`COSMOS_LEVEL_UNIVERSE`]。
 pub const COSMOS_LEVEL_STAR: u32 = 5;
@@ -1293,7 +1292,7 @@ fn frame_error_code(e: FrameError) -> u32 {
 ///
 /// 帧 id 是**本世界内**的单调句柄，不复用、不可跨世界使用（跨世界传入会得到
 /// [`COSMOS_FRAME_UNKNOWN_FRAME`]）。见
-/// [ADR-0049](../../../devlog/CHANGE_LOG.md)。
+/// 。
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_frame_add_root(world: *mut CosmosWorld) -> u32 {
     ffi_guard(0, || {
@@ -1341,7 +1340,7 @@ pub extern "C" fn cosmos_frame_add_child(
     })
 }
 
-/// 在 `parent` 下建一个**带标准层级**的子帧（[ADR-0054]，静态帧）。
+/// 在 `parent` 下建一个**带标准层级**的子帧（，静态帧）。
 ///
 /// `level` 是 `COSMOS_LEVEL_*`（0..=7）。父帧已声明层级且子层级没有严格更深时
 /// 返回 `COSMOS_FRAME_LEVEL_OUT_OF_ORDER`——这条校验存在是因为「卫星挂在宇宙
@@ -1350,7 +1349,6 @@ pub extern "C" fn cosmos_frame_add_child(
 ///
 /// 返回帧 id（`>= 1`；`0` = 失败）。
 ///
-/// [ADR-0054]: ../../../devlog/CHANGE_LOG.md
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_frame_add_child_leveled(
     world: *mut CosmosWorld,
@@ -1391,7 +1389,7 @@ pub extern "C" fn cosmos_frame_add_child_leveled(
     })
 }
 
-/// 把某帧的原点设成若干质量点的**质量加权质心**（多恒星标定点，[ADR-0054]）。
+/// 把某帧的原点设成若干质量点的**质量加权质心**（多恒星标定点，）。
 ///
 /// `members` 是扁平的 `[x, y, z, mass, x, y, z, mass, ...]`（4 个 f64 一组），
 /// 坐标在 `frame` 的**父帧**里表达。原点取 `Σmᵢrᵢ / Σmᵢ`，于是「谁绕谁」不必
@@ -1442,7 +1440,7 @@ pub extern "C" fn cosmos_frame_set_barycenter(
     })
 }
 
-/// 把一个带帧体**跨帧重挂**（彗星捕获 / 逃逸，[ADR-0054]）。
+/// 把一个带帧体**跨帧重挂**（彗星捕获 / 逃逸，）。
 ///
 /// 坐标经**最近公共祖先**换算、速度换基，然后重建根帧缓存视图。逃逸是反向调用
 /// （行星帧 → 恒星帧），同一个入口。
@@ -1450,7 +1448,6 @@ pub extern "C" fn cosmos_frame_set_barycenter(
 /// 返回 `0` = 成功，其余为 `COSMOS_FRAME_*` 码（`DIFFERENT_ROOT` 表示两帧不在
 /// 同一棵树；失败时**不改任何状态**）。
 ///
-/// [ADR-0054]: ../../../devlog/CHANGE_LOG.md
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_body_reparent_frame(
     world: *mut CosmosWorld,
@@ -1480,7 +1477,7 @@ pub extern "C" fn cosmos_body_reparent_frame(
     })
 }
 
-/// 在 `galaxy` 下建一个**星域**帧，原点由 i64 均匀格点算出（[ADR-0055]）。
+/// 在 `galaxy` 下建一个**星域**帧，原点由 i64 均匀格点算出。
 ///
 /// 星域是**均匀 i64 格点**：索引精确、原点精确、相邻星域间距恒等于 `2^edge_exp`。
 /// 原点**不能**由调用方随便给——允许自由偏移就等于丢掉那三条精确性，所以这里只
@@ -1492,7 +1489,6 @@ pub extern "C" fn cosmos_body_reparent_frame(
 /// （[`crate::sector::SECTOR_INDEX_BYTES`]）。这个形状是给 Java 的
 /// ew BigInteger(byte[])` 用的——两端不需要任何字节序/符号位约定。
 ///
-/// [ADR-0055]: ../../../devlog/CHANGE_LOG.md
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_frame_add_sector(
     world: *mut CosmosWorld,
@@ -1609,7 +1605,7 @@ pub extern "C" fn cosmos_world_sector_of(
 /// `1 << 52`——在 C 里那是 `int` 左移 52 位（未定义行为）。而且它是 `i128`，
 /// 只能按 16 字节传。
 ///
-/// 见 [ADR-0055](../../../devlog/CHANGE_LOG.md)。
+/// 见 。
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_sector_max_index_out(out_index_bytes: *mut u8) -> u32 {
     ffi_guard(0, || {
@@ -1645,19 +1641,18 @@ pub extern "C" fn cosmos_sector_default_edge_exp() -> u32 {
     ffi_guard(0, || crate::sector::DEFAULT_SECTOR_EDGE_EXP)
 }
 
-// ── 宇宙域：BigInt 格点（ADR-0056）──────────────────────────────────
+// ── 宇宙域：BigInt 格点──────────────────────────────────
 // 索引是 `num_bigint::BigInt`（无界），跨语言走 **96 字节**（3 分量 × 32 字节
 // 大端补码）。Java 侧 `new BigInteger(byte[32])` 直接读。超过 256 位的索引被拒
 // （`COSMOS_FRAME_DOMAIN_OUT_OF_RANGE`），不截断。
 
 // （`COSMOS_FRAME_DOMAIN_OUT_OF_RANGE`），不截断。
 
-/// 在 `universe` 下建一个**宇宙域**帧，原点由格点算出（[ADR-0056]）。
+/// 在 `universe` 下建一个**宇宙域**帧，原点由格点算出。
 ///
 /// `index_bytes` 指向 **96 字节**（[`crate::domain::DOMAIN_INDEX_BYTES`]）。
 /// 返回帧 id（`>= 1`；`0` = 失败）。
 ///
-/// [ADR-0056]: ../../../devlog/CHANGE_LOG.md
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_frame_add_domain(
     world: *mut CosmosWorld,
@@ -1794,7 +1789,7 @@ pub extern "C" fn cosmos_domain_default_edge_exp() -> u32 {
     ffi_guard(0, || crate::domain::DEFAULT_DOMAIN_EDGE_EXP)
 }
 
-// ── 宇宙域的生命周期：登记 / 卸载 / 加载（ADR-0056 §5）──────────────
+// ── 宇宙域的生命周期：登记 / 卸载 / 加载（ §5）──────────────
 // 域是**帧级静态**数据，所以这几个入口都是「按帧操作一次」，不在每体每步的热
 // 路径上。返回值统一用 `COSMOS_FRAME_*` 码。
 
@@ -1882,11 +1877,10 @@ pub extern "C" fn cosmos_domain_loaded_count(world: *const CosmosWorld) -> u32 {
     })
 }
 
-/// 宇宙**时间戳**（秒）：整个世界共同的仿真时间轴（[ADR-0057]）。
+/// 宇宙**时间戳**（秒）：整个世界共同的仿真时间轴。
 ///
 /// 域归档时记下它，重载时据此算缺口。
 ///
-/// [ADR-0057]: ../../../devlog/CHANGE_LOG.md
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_time(world: *const CosmosWorld) -> i64 {
     ffi_guard(0, || {
@@ -1915,7 +1909,7 @@ pub extern "C" fn cosmos_world_set_time(world: *mut CosmosWorld, micros: i64) ->
     })
 }
 
-/// **读档 + 补算到世界现在**（[ADR-0057]）。
+/// **读档 + 补算到世界现在**。
 ///
 /// 域被卸载了 Δt，重载时把 Δt 补上：只让该域的体参与积分，其余体临时冻结，然后
 /// 按世界 `dt` 分步推进。补算**不推进世界时钟**（消耗的是积压）。
@@ -1924,7 +1918,6 @@ pub extern "C" fn cosmos_world_set_time(world: *mut CosmosWorld, micros: i64) ->
 ///
 /// 返回 `0` = 成功；`1013` = 路径不是绝对；`1012` = 文件缺失/损坏/其它 IO。
 ///
-/// [ADR-0057]: ../../../devlog/CHANGE_LOG.md
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_domain_restore_catch_up(
     world: *mut CosmosWorld,
@@ -2007,7 +2000,7 @@ fn store_error_code(e: crate::domain_store::StoreError) -> u32 {
     }
 }
 
-/// **卸载并归档**一个宇宙域到**绝对文件路径** `path`（[ADR-0056] §7）。
+/// **卸载并归档**一个宇宙域到**绝对文件路径** `path`（ §7）。
 ///
 /// 路径必须是**绝对**的（`C:\saves\dom1.mpsdom`、`/saves/dom1.mpsdom`）：相对路径
 /// 会随宿主的工作目录漂移，同一个域两次卸载可能落到不同文件。传相对路径返回
@@ -2018,7 +2011,6 @@ fn store_error_code(e: crate::domain_store::StoreError) -> u32 {
 /// 返回 `0` = 成功；`1013` = 路径不是绝对/不是合法 UTF-8；`1012` = 其它 IO 失败；
 /// 其余为 `COSMOS_FRAME_*` 帧图码。
 ///
-/// [ADR-0056]: ../../../devlog/CHANGE_LOG.md
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_domain_archive(
     world: *mut CosmosWorld,
@@ -2046,14 +2038,13 @@ pub extern "C" fn cosmos_domain_archive(
     })
 }
 
-/// **从绝对文件路径**读回归档并恢复一个宇宙域（[ADR-0056] §7）。
+/// **从绝对文件路径**读回归档并恢复一个宇宙域（ §7）。
 ///
 /// 三道校验见 [`CosmosWorld::domain_restore`]：帧号必须匹配、归档引用的帧必须仍在
 /// 帧图里、校验和必须对。任何一条不过都**不**改动世界状态。
 ///
 /// 返回 `0` = 成功；`1013` = 路径不是绝对；`1012` = 文件缺失/损坏/其它 IO。
 ///
-/// [ADR-0056]: ../../../devlog/CHANGE_LOG.md
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_domain_restore(
     world: *mut CosmosWorld,
@@ -2081,7 +2072,7 @@ pub extern "C" fn cosmos_domain_restore(
     })
 }
 
-/// **把整个世界存成快照**写到绝对路径（[ADR-0058]）。
+/// **把整个世界存成快照**写到绝对路径。
 ///
 /// 与会话级的 `cosmos_domain_archive` 不同：这条连**体的定义**（质量、主惯量、体型、
 /// 阻尼、`gravity_scale`）与**引力源**（n-body 质点、天体 J 带谐）一起存，所以
@@ -2092,7 +2083,6 @@ pub extern "C" fn cosmos_domain_restore(
 ///
 /// 返回 `0` = 成功；`1013` = 路径不是绝对；`1012` = 写失败。
 ///
-/// [ADR-0058]: ../../../devlog/CHANGE_LOG.md
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_save(
     world: *const CosmosWorld,
@@ -2130,7 +2120,7 @@ pub extern "C" fn cosmos_world_save(
     })
 }
 
-/// **冷启动**：从绝对路径读回世界快照并重建**整个**世界（[ADR-0058]）。
+/// **冷启动**：从绝对路径读回世界快照并重建**整个**世界。
 ///
 /// 语义是「变成那个世界」而不是「合并」：现有帧图/体/引力源会被清空。合并会在句柄
 /// 冲突时产生一个谁都解释不清的混合体。
@@ -2139,7 +2129,6 @@ pub extern "C" fn cosmos_world_save(
 /// `1014` = 档案与本程序的世界模型不同源（积分器序号/天体 id/体型不认识，或帧号与
 /// 句柄对不上）。
 ///
-/// [ADR-0058]: ../../../devlog/CHANGE_LOG.md
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_load(
     world: *mut CosmosWorld,
@@ -2218,14 +2207,13 @@ pub extern "C" fn cosmos_frame_level(world: *const CosmosWorld, frame: u32) -> i
 ///
 /// `n 为 null 或 ame_len == 0` = **清除**名字（「空名字」与「无名字」是同一件
 /// 事，见 `FrameGraph::set_name`）。写入后它会随域存档一起落盘并在恢复时带回来
-/// （[ADR-0056] §7）。
+/// （ §7）。
 ///
 /// 名字**不参与任何计算**：改名前后 `step` 出的状态逐位相同。
 ///
 /// 返回 `0` = 成功；`ERR_NULL_POINTER` = world 为 null；`ERR_INVALID_ARGUMENT` =
 /// 不是合法 UTF-8；`ERR_CAPACITY` = 超长；`COSMOS_FRAME_UNKNOWN_FRAME` = 帧不存在。
 ///
-/// [ADR-0056]: ../../../devlog/CHANGE_LOG.md
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_frame_set_name(
     world: *mut CosmosWorld,
@@ -2334,7 +2322,7 @@ pub extern "C" fn cosmos_frame_name_out(
 /// 在 `parent` 下建一个**转动**帧（行星固连系），原点偏移 `(dx, dy, dz)` 米、
 ///
 /// 住进这种帧的体会拿到科氏力 `−2ω×v` 与离心力 `−ω×(ω×r)`（
-/// [ADR-0051](../../../devlog/CHANGE_LOG.md)）。帧姿态每 `step`
+/// ）。帧姿态每 `step`
 /// 按 `ω·dt` 前进，所以重演复现同样的 `dt` 序列就能逐位对齐。
 ///
 /// 祖先帧也在转时返回 `COSMOS_FRAME_NESTED_ROTATION`（拒绝而非近似）。
@@ -2647,7 +2635,7 @@ pub extern "C" fn cosmos_separation_between_bodies(
 }
 
 // ---------------------------------------------------------------------------
-// 帧状态导出 / 回放（ADR-0052 v3 录制、ADR-0053 回放器）
+// 帧状态导出 / 回放（ v3 录制、 回放器）
 // ---------------------------------------------------------------------------
 
 /// 一个 scope 条目占几槽（12）。宿主算缓冲大小用。
@@ -2672,7 +2660,7 @@ pub extern "C" fn cosmos_frame_attach_slots() -> u32 {
 ///
 /// 这两段就是 `debug_recording_push_frame_scope` /
 /// `debug_recording_push_frame_attach` 的入参形状，调用方不需要自己换算。
-/// 布局见 [ADR-0053](../../../devlog/CHANGE_LOG.md)。
+/// 布局见 。
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_export_frame_slots(
     world: *const CosmosWorld,
@@ -2724,7 +2712,7 @@ pub extern "C" fn cosmos_world_export_frame_slots(
     })
 }
 
-/// 把当前帧作用域的**宇宙域段**导出（v5，[ADR-0056]）。
+/// 把当前帧作用域的**宇宙域段**导出（v5，）。
 ///
 /// 与 [`cosmos_world_export_frame_slots`] 分开一个入口而不是给它加参数：那个入口
 /// 是**已发布**的 ABI（参数表与返回值编码都被宿主编译进二进制），加参数即破坏。
@@ -2736,7 +2724,6 @@ pub extern "C" fn cosmos_world_export_frame_slots(
 /// `debug_recording_push_frame_domain` 的入参一致。**不导出域段就等于录出来的帧
 /// 丢掉域归属**，而动力学仍然逐位一致——这种缺失不会让任何数值测试变红。
 ///
-/// [ADR-0056]: ../../../devlog/CHANGE_LOG.md
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_export_frame_domains(
     world: *const CosmosWorld,
@@ -2841,7 +2828,6 @@ pub extern "C" fn cosmos_world_restore_frame_slots(
 /// 语义是「按录制顺序逐帧应用」：同一帧号在后面的录制里出现时，后面的胜出——
 /// 与 `restore_frame` 的「设成录制值」一致。
 ///
-/// [ADR-0053]: ../../../devlog/CHANGE_LOG.md
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_restore_recording(
     world: *mut CosmosWorld,
@@ -2902,7 +2888,7 @@ pub extern "C" fn cosmos_recording_frame_count(blob: *const f64, blob_items: u32
     })
 }
 
-/// 从**裸域段**恢复帧的宇宙域归属（v5，[ADR-0056] §7）。
+/// 从**裸域段**恢复帧的宇宙域归属（v5， §7）。
 ///
 /// 为什么不给 `cosmos_world_restore_frame_slots` 加参数：那个入口是**已发布**的
 /// ABI，加参数即破坏。域段走这条独立入口。
@@ -2914,7 +2900,6 @@ pub extern "C" fn cosmos_recording_frame_count(blob: *const f64, blob_items: u32
 /// `domain_items` 是**条目数**（不是槽数），每项 `cosmos_frame_domain_slots()` 槽。
 /// 返回 `0` = 成功；`COSMOS_FRAME_NON_FINITE` = 槽损坏（非整数半肢等）。
 ///
-/// [ADR-0056]: ../../../devlog/CHANGE_LOG.md
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_restore_frame_domains(
     world: *mut CosmosWorld,
@@ -2946,7 +2931,7 @@ pub extern "C" fn cosmos_world_restore_frame_domains(
     })
 }
 // ---------------------------------------------------------------------------
-// 预置天体目录：邻近恒星与系外行星（ADR-0059）
+// 预置天体目录：邻近恒星与系外行星
 // ---------------------------------------------------------------------------
 
 /// 用预置星表在银河系里建出其他恒星系（`Star` 帧 + 各自的 `Sector` 帧）。

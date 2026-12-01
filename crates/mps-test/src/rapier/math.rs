@@ -128,7 +128,7 @@ mod tests {
     }
 
     // ------------------------------------------------------------------
-    // Double-double (ADR-0046 §3)
+    // Double-double ( §3)
     // ------------------------------------------------------------------
 
     #[test]
@@ -251,7 +251,7 @@ mod tests {
 
     #[test]
     fn dd_cannot_rescue_precision_lost_at_storage_time() {
-        // ADR-0046 §2C: upgrading the *operation* to double-double does not
+        //  §2C: upgrading the *operation* to double-double does not
         // recover bits that were already gone when the value was *stored*.
         let mag = 1.0e12_f64;
         let depth = 1.0e-6_f64;

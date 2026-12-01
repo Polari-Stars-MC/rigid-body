@@ -80,7 +80,7 @@ pub struct AccelContext<'a> {
     /// 证明），对所有模式提速；设 `COSMOS_FARFIELD_SIMD=0` 回退串行主路径（调试）。
     /// 在 `AccelContext` 构造期求值（见 `ff_simd_enabled`）。
     pub ff_simd: bool,
-    /// 探针所在帧的原点在**根帧**里的位移（[ADR-0050]）。
+    /// 探针所在帧的原点在**根帧**里的位移。
     ///
     /// 默认 `Offset::ZERO`：探针坐标就是根帧坐标，与改动前逐位一致
     /// （`is_zero` 短路，不做减法）。
@@ -92,29 +92,27 @@ pub struct AccelContext<'a> {
     /// 为什么方向不能反——`1e26 m` 处的行星帧里，探针是 `7e6 m` 的小量；抬到根帧
     /// 得到 `1e26 + 7e6 == 1e26`（该量级 ulp 是 `2.2e10 m`），再减源位置就是 0，
     /// 引力直接消失。降源则是 `1e26 - 1e26 = 0`（源就在帧原点）与 `7e6` 相减，
-    /// 全程小量。这与 [ADR-0049](../../../devlog/CHANGE_LOG.md)
+    /// 全程小量。这与
     /// 里「走最近公共祖先、不绕根」是同一条算术理由。
     ///
-    /// [ADR-0050]: ../../../devlog/CHANGE_LOG.md
     pub frame_origin: Offset,
     /// 探针所在帧的角速度（帧内度量，rad/s）。零 = 不转动。
     ///
     /// 非零时 [`Self::rotational_inertial`] 给出科氏 + 离心两项——它们是**伪力**，
     /// 在力律的加速度评估**之后**叠加，不混进 `celestial_*` / `n_body_*` 的序列。
-    /// 混进去会让 ADR-0048 的分层失效（离心项依赖绝对 `r`，而力律只接收位移）。
+    /// 混进去会让  的分层失效（离心项依赖绝对 `r`，而力律只接收位移）。
     ///
-    /// 见 [ADR-0051](../../../devlog/CHANGE_LOG.md)。
+    /// 见 。
     pub frame_angular_velocity: Vector,
     /// 天体源的**已定位坐标表**（与 `celestials` 同序，单位矢量，探针坐标系）。
     ///
     /// `Some` 时 [`celestial_segment`] 用它代替 `src.position` 做减法——这就是
-    /// [ADR-0054] 的 NCA 口径：世界侧用最近公共祖先把源降到探针的帧，力律只做
+    ///  的 NCA 口径：世界侧用最近公共祖先把源降到探针的帧，力律只做
     /// 一次减法。`None` 时退回根帧口径（`frame_origin` 路径），与改动前逐位一致。
     ///
     /// 为什么必须走 NCA：`1e26` 处 ulp 是 `1.6e10 m`，而星-行星距离 `1.5e11 m`
     /// 在那个量级上只剩一位数字。绕根定位会把引力方向算歪。
     ///
-    /// [ADR-0054]: ../../../devlog/CHANGE_LOG.md
     pub celestial_positions: Option<&'a [Vector]>,
 }
 
@@ -202,14 +200,14 @@ pub const DEFAULT_ROT: Rotation = Rotation::IDENTITY;
 /// 对单体的总加速度评估（天体引力 + n-body + 环境扰动），返回加速度 (m/s²)。
 ///
 /// `probe` 是 [`Position`]：加速度入口接收坐标，但**每一段**都用
-/// `Offset::between` 形成相对位移后再算力（[ADR-0048 P0]）。这是加速段的
+/// `Offset::between` 形成相对位移后再算力（[ P0]）。这是加速段的
 /// 唯一坐标入口，函数体内不存在「以坐标为力律输入」的路径。
 ///
 /// 一处统一把"力"换算成"加速度"：阻力/光压的 `*_force` 返回 N，除以 `mass`。
 /// 共享环境数据走 [`AccelContext`]；per-body 的 `handle`/`mass`/`perturbation`
 /// 仍按值/引用传入。
 ///
-/// [ADR-0048 P0]: ../../../devlog/CHANGE_LOG.md
+/// [ P0]: ../../../devlog/CHANGE_LOG.md
 #[inline]
 pub fn total_acceleration(
     probe: Position,
@@ -228,7 +226,7 @@ pub fn total_acceleration(
         has_irregular_sources,
         ..
     } = *ctx;
-    // 帧作用域（ADR-0050）：`probe` 是**探针自己的坐标系**里的坐标；天体/n-body
+    // 帧作用域：`probe` 是**探针自己的坐标系**里的坐标；天体/n-body
     // 源与太阳位置存的是根帧坐标，由 `celestial_segment` / `n_body_*` /
     // `add_perturbation_segment` 各自用 `ctx.localize` 降到同一坐标系。
     // 方向不能反：抬探针到根帧会在大尺度上把位移抹成 0（见 `frame_origin` 文档）。
@@ -291,7 +289,7 @@ pub fn total_acceleration(
                     seq += 1;
                     continue;
                 }
-                // 帧作用域（ADR-0050）：源是根帧坐标，探针可能在自己的帧里。
+                // 帧作用域：源是根帧坐标，探针可能在自己的帧里。
                 // 降源不抬探针。`frame_origin` 为零时短路，逐位一致。
                 let r_j = ctx.localize_vector(r_j);
                 let d = Offset::between(Position::from_vector(r_j), probe);
@@ -368,10 +366,10 @@ fn celestial_segment(probe: Position, velocity: Vector, ctx: &AccelContext<'_>) 
     } else {
         let has_relativistic = !matches!(relativistic, crate::world::RelativisticCorrection::None);
         for (i, src) in celestials.iter().enumerate() {
-            // 相对位移在这里显式形成：力律只接收 `Offset`（ADR-0048 P0），
+            // 相对位移在这里显式形成：力律只接收 `Offset`（ P0），
             // 浮动原点重定心的不变性因此不依赖力律函数体里的隐式减法。
             //
-            // 帧作用域（ADR-0050/0054）：优先用**已定位**的源坐标（世界侧用最近
+            // 帧作用域：优先用**已定位**的源坐标（世界侧用最近
             // 公共祖先降到探针的帧，全程小量）；没有该表时退回根帧口径。
             let d = match ctx.celestial_positions.and_then(|t| t.get(i)) {
                 Some(local) => src.offset_to_prelocalized(probe, *local),
@@ -447,7 +445,7 @@ fn add_perturbation_segment(
         }
         if cfg.enable_solar && cfg.optical_area > 0.0 {
             // 从太阳指向探针的位移。太阳位置是根帧坐标，探针可能在自己的帧里
-            // → 降太阳（ADR-0050）。`frame_origin` 为零时与原来逐位一致。
+            // → 降太阳。`frame_origin` 为零时与原来逐位一致。
             let sun_local = ctx.localize_vector(sun_position);
             let sun_to_body = Offset::between(probe, Position::from_vector(sun_local));
             let r = sun_to_body.length();
@@ -520,7 +518,7 @@ pub fn n_body_acceleration_reduce(
         if src.handle.into_raw_parts().0 as usize == exclude || gm <= 0.0 {
             return None;
         }
-        // 帧作用域（ADR-0050）：源是根帧坐标 → 降到探针的帧（`frame_origin`
+        // 帧作用域：源是根帧坐标 → 降到探针的帧（`frame_origin`
         // 为零时短路，逐位一致）。
         let r_j = ctx.localize_vector(r_j);
         let d = Offset::between(Position::from_vector(r_j), probe);
@@ -606,7 +604,7 @@ pub fn far_field_monopole_simd(
     let n = sources.len();
     let softening_sq = ctx.softening_sq;
     // SIMD 通道要逐 lane 做 `p_i - probe` 的分量减法，故这里取一次坐标分量；
-    // 标量回退分支仍走 `Offset::between`（ADR-0048 P0 的落点在那一侧）。
+    // 标量回退分支仍走 `Offset::between`（ P0 的落点在那一侧）。
     let probe_v = probe.to_vector();
     let exclude = handle.into_raw_parts().0 as usize;
     let simd_eligible = |s: &crate::gravity::NBodySource| {
@@ -624,7 +622,7 @@ pub fn far_field_monopole_simd(
             && simd_eligible(&sources[i + 3])
         {
             // 4 路打包：位置来自 SOA 表（全 monopole 快路径），gm 来自源。
-            // 帧作用域（ADR-0050）：先把 4 个源都降到探针的帧（`frame_origin`
+            // 帧作用域：先把 4 个源都降到探针的帧（`frame_origin`
             // 为零时 `localize_vector` 原样返回，逐位一致）。
             let (p0, g0) = unsafe { *ctx.source_pos_gm.get_unchecked(i) };
             let (p1, g1) = unsafe { *ctx.source_pos_gm.get_unchecked(i + 1) };
@@ -721,7 +719,7 @@ pub fn far_field_monopole_simd(
                 i += 1;
                 continue;
             }
-            // 帧作用域（ADR-0050）：降源到探针的帧。零位移时短路，逐位一致。
+            // 帧作用域：降源到探针的帧。零位移时短路，逐位一致。
             let r_j = ctx.localize_vector(r_j);
             let d = Offset::between(Position::from_vector(r_j), probe);
             let dsq = d.length_squared() + softening_sq;
@@ -823,7 +821,7 @@ pub(crate) fn accel_routable(
         // ——与 `total_acceleration` **逐位一致**（`n_body_acceleration_reduce`
         // 与串行 n-body 局部和逐位一致；`add_perturbation_segment` 逐项加进
         // `acc`，不做块内预求和）。
-        // 三段各自把源降到探针的坐标系（ADR-0050），探针本身不动。
+        // 三段各自把源降到探针的坐标系，探针本身不动。
         let mut acc = celestial_segment(probe, velocity, ctx);
         acc += n_body_acceleration_reduce(probe, handle, ctx);
         add_perturbation_segment(&mut acc, probe, velocity, mass, ctx, perturbation);
@@ -836,11 +834,10 @@ pub(crate) fn accel_routable(
 /// 纯函数一步 velocity-Verlet：给定 `(r0, v0, a0)` 返回 `(r1, v1)`，不碰任何
 /// `RigidBody`。
 ///
-/// [`verlet_step`] 与帧作用域路径（[ADR-0050] 的帧内积分）共用这一份公式，
+/// [`verlet_step`] 与帧作用域路径（ 的帧内积分）共用这一份公式，
 /// 保证两条路逐位一致——差别只在「`r0` 从哪儿来」（`body.translation()` 或
 /// 帧内权威坐标）。
 ///
-/// [ADR-0050]: ../../../devlog/CHANGE_LOG.md
 #[inline]
 pub fn verlet_advance(
     r0: Position,

@@ -3750,7 +3750,7 @@ uint32_t collider_param_abi_version(void);
 /**
  * 通用 collider 标量属性写入通道。
  *
- * 语义与 `soft_body_set_param` 一致（ADR-0016 三条规则）：
+ * 语义与 `soft_body_set_param` 一致（ 三条规则）：
  *
  * 1. **失败是"不改"** —— 任何一步校验失败，collider 状态完全不变。
  * 2. **未知 `param` 返回 `ERR_INVALID_ARGUMENT`**，不静默当作 0。
@@ -4648,7 +4648,7 @@ uint32_t debug_recording_frame_attach_count(struct WorldHandle *world);
 uint32_t debug_recording_frame_scope_count(struct WorldHandle *world);
 
 /**
- * 给**已推入**的某个 frame-scope 补上**星域区块**元数据（v4，[ADR-0055]）。
+ * 给**已推入**的某个 frame-scope 补上**星域区块**元数据（v4，）。
  *
  * `scope_id` 必须与刚才 `debug_recording_push_frame_scope` 收到的那个**完全相同**
  * （含它的 `+1` 编码）——本入口按该槽精确查找。刻意不提供「按裸帧 id 查」的变体：
@@ -4659,13 +4659,12 @@ uint32_t debug_recording_frame_scope_count(struct WorldHandle *world);
  * 区块却没记下来」变成静默丢数据）。
  *
  * `x/y/z` 是 `i128` 格点索引。**这里用 f64 传是安全的**：索引的精确半径是
- * `2^52`（[ADR-0055]），越界索引在 `add_sector` 就被拒了，所以合法索引 ↔ f64
+ * `2^52`，越界索引在 `add_sector` 就被拒了，所以合法索引 ↔ f64
  * 逐位无损。ABI/arena 那边才需要 16 字节编码（那边没有 f64 的概念）。
  *
  * # Safety
  * `world` must be a valid world pointer (or null).
  *
- * [ADR-0055]: ../../../../devlog/CHANGE_LOG.md
  */
 uint32_t debug_recording_push_frame_sector(struct WorldHandle *world,
                                            uint32_t scope_id,
@@ -4690,7 +4689,7 @@ uint32_t debug_recording_scope_slots(void);
 uint32_t debug_recording_attach_slots(void);
 
 /**
- * 推入一条**跨帧重挂**事件（彗星捕获 / 逃逸，[ADR-0054] §5）。
+ * 推入一条**跨帧重挂**事件（彗星捕获 / 逃逸， §5）。
  *
  * 它出现在**下一帧**的事件段里：`kind = 4`、`handleA` = 刚体 packed 句柄、
  * `handleB` = 重挂后的帧 id（`+1` 编码，与 scope 段一致）。语义是「这一帧这个
@@ -4704,7 +4703,6 @@ uint32_t debug_recording_attach_slots(void);
  * # Safety
  * `world` must be a valid world pointer (or null).
  *
- * [ADR-0054]: ../../../../devlog/CHANGE_LOG.md
  */
 uint32_t debug_recording_push_frame_change(struct WorldHandle *world,
                                            uint64_t body,
@@ -8288,7 +8286,7 @@ uint32_t rigid_body_param_abi_version(void);
 /**
  * 通用 rigid-body 属性写入通道。
  *
- * 语义同 `soft_body_set_param` / `collider_set_param`（ADR-0016 三条规则）。
+ * 语义同 `soft_body_set_param` / `collider_set_param`（ 三条规则）。
  *
  * # Returns
  * `Bool::TRUE` 成功；world 为 null → `ERR_NULL_POINTER`；句柄无效 →
@@ -11560,7 +11558,7 @@ struct Bool tyndall_spectral_transmittance(double sigma_ext_r,
                                            double *out_b);
 
 /**
- * 多次散射的沿视线累积亮度（ADR-0022）。
+ * 多次散射的沿视线累积亮度。
  *
  * `orders = 1` 时与 `tyndall_inscatter_along_ray` 逐位相同；`orders > 1` 时
  * 按等比级数叠加高阶散射，修正厚介质的低估。
@@ -11582,11 +11580,11 @@ struct Bool tyndall_inscatter_multiple(double sigma_sca,
 uint32_t tyndall_max_scatter_orders(void);
 
 /**
- * 米氏散射效率的**精确解**（Riccati–Bessel 级数，ADR-0025/0026）。
+ * 米氏散射效率的**精确解**（Riccati–Bessel 级数，）。
  *
  * 比 `tyndall_mie_scattering_efficiency`（三段渐近式）准确，代价是
  * `O(n_max)` 次复数运算。`x > 1` 时已验证；`x < 0.3` 的瑞利极限有约
- * 1.52 倍偏差（见 ADR-0025），需要定量精度时请用
+ * 1.52 倍偏差（见 ），需要定量精度时请用
  * `tyndall_mie_scattering_efficiency_best`。
  */
 struct Bool tyndall_mie_scattering_efficiency_exact(double size_param,
@@ -11611,7 +11609,7 @@ struct Bool tyndall_mie_scattering_efficiency_best(double size_param,
                                                    double *out);
 
 /**
- * 复折射率下的米氏效率三元组 `(Q_ext, Q_sca, Q_abs)`（ADR-0027）。
+ * 复折射率下的米氏效率三元组 `(Q_ext, Q_sca, Q_abs)`。
  *
  * `refractive_index_imag` 是吸收系数 `κ`：0 = 透明颗粒，>0 = 吸光颗粒。
  * 三个输出**全部成功才写**。
@@ -11624,9 +11622,9 @@ struct Bool tyndall_mie_efficiencies_complex(double size_param,
                                              double *out_abs);
 
 /**
- * 复折射率下的单散射反照率 `ω = Q_sca / Q_ext`（ADR-0027）。
+ * 复折射率下的单散射反照率 `ω = Q_sca / Q_ext`。
  *
- * 直接对应 [ADR-0020](../devlog/CHANGE_LOG.md) 里 `ω` 的精确版：
+ * 直接对应  里 `ω` 的精确版：
  * `1` = 纯散射，`→ 0` = 强吸收。
  */
 struct Bool tyndall_single_scattering_albedo_complex(double size_param,
@@ -11635,7 +11633,7 @@ struct Bool tyndall_single_scattering_albedo_complex(double size_param,
                                                      double *out);
 
 /**
- * 由精确米氏散射算出三通道光谱光学参数（ADR-0030）。
+ * 由精确米氏散射算出三通道光谱光学参数。
  *
  * 输入是**材料参数**（直径、复折射率、密度），输出六通道截面。
  * 与 `tyndall_spectral_optics_from_monochrome` 的区别：那里需要手调波长指数，
@@ -11658,7 +11656,7 @@ struct Bool tyndall_spectral_optics_from_mie(double diameter,
                                              double *out_ext_b);
 
 /**
- * CIE 1931 色匹配函数 `(x̄, ȳ, z̄)`（ADR-0032）。
+ * CIE 1931 色匹配函数 `(x̄, ȳ, z̄)`。
  *
  * 用 Wyman–Sloan–Shirley 解析拟合，误差约峰值 1%。`ȳ` 同时是光度函数 `V(λ)`。
  * 三个输出**全部成功才写**。
@@ -11672,7 +11670,7 @@ struct Bool tyndall_cie_color_matching(double wavelength_nm,
                                        double *out_z);
 
 /**
- * **连续光谱的均匀介质散射 → 线性 sRGB**（ADR-0032）。
+ * **连续光谱的均匀介质散射 → 线性 sRGB**。
  *
  * 这是三离散波长版本的物理升级版：逐波长解米氏方程，再用 CIE 1931 匹配函数
  * 梯形积分。米氏区的振荡结构会被正确积分进去。
@@ -12325,7 +12323,7 @@ struct Bool tyndall_spectral_from_world(const struct WorldHandle *world,
                                         double *out_b);
 
 /**
- * 加速版标量散射（ADR-0023）：用均匀网格把密度查询从 `O(N)` 降到 `O(k)`。
+ * 加速版标量散射：用均匀网格把密度查询从 `O(N)` 降到 `O(k)`。
  *
  * 粒子数少于阈值时自动退化为朴素路径，结果**逐位相同**。
  *
@@ -12347,9 +12345,9 @@ struct Bool tyndall_inscatter_from_world_accelerated(const struct WorldHandle *w
                                                      double *out);
 
 /**
- * **完整版**：粒子驱动 + 分通道 + 多次散射 + 空间加速（ADR-0024）。
+ * **完整版**：粒子驱动 + 分通道 + 多次散射 + 空间加速。
  *
- * 把四条 ADR 的能力合成一个入口。`orders = 1` 时与
+ * 把四条早先决定的能力合成一个入口。`orders = 1` 时与
  * `tyndall_spectral_from_world` 等价（只多了一次级数求和的短路）。
  *
  * # Safety
@@ -12380,7 +12378,7 @@ struct Bool tyndall_spectral_full_from_world(const struct WorldHandle *world,
                                              double *out_b);
 
 /**
- * **粒子云 + 连续光谱 + CIE 积分 → 线性 sRGB**（ADR-0039）。
+ * **粒子云 + 连续光谱 + CIE 积分 → 线性 sRGB**。
  *
  * 这是丁达尔链条上最后一个组合入口。此前宿主只能二选一：
  *
@@ -12868,7 +12866,7 @@ struct Bool world_invalidate_region_index(struct WorldHandle *world);
  *
  * Re-anchors the world around `pivot`'s current position once it has drifted
  * more than `threshold` metres from the world origin. This is the fix for the
- * precision loss described in ADR-0046 §2: at large coordinates a 1 cm detail
+ * precision loss described in  §2: at large coordinates a 1 cm detail
  * falls below the `f64` ulp, and no amount of compensated arithmetic can
  * recover it — the pose has to be stored relative to a nearby origin.
  *

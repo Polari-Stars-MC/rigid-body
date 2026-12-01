@@ -72,7 +72,7 @@ BigInteger dz = new BigInteger(Arrays.copyOfRange(buf, domOff + 64, domOff + 96)
 ```
 
 记的是**最近的星域祖先**而不是体自己的帧：一个体可能住在行星帧里，而宿主按区块
-加载/卸载要的是「这块空间」。见 [adr/0055-sector-lattice.md](../devlog/CHANGE_LOG.md)。
+加载/卸载要的是「这块空间」。见 [CHANGE_LOG.md](../devlog/CHANGE_LOG.md)。
 
 `BODY_SLOT_STRIDE` 两个头文件都叫这个名字，但**值不同**（cosmos 256 / core 96）
 且槽内字段布局也不同。不要写一份解析代码同时喂两个世界。

@@ -1,6 +1,6 @@
 # 架构
 
-本文描述仓库里**已经存在**的结构。决定的理由在 [adr/](../devlog/CHANGE_LOG.md)；不许跨越的线在 [BOUNDARY.md](BOUNDARY.md)。
+本文描述仓库里**已经存在**的结构。决定的理由在 [CHANGE_LOG.md](../devlog/CHANGE_LOG.md)；不许跨越的线在 [BOUNDARY.md](BOUNDARY.md)。
 
 > **分区读取**（`AGENTS.md` §2 会指向这里）：改动只读相关段，不必全文。
 > 两个 workspace L5-24 · 三层职责 L25-75 · 过 ABI 的东西 L76-93 · 并行与 profile L94-99 · 测试与文档站 L100-105 · 源文件导览 L106+

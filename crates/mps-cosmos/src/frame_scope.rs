@@ -1,6 +1,6 @@
-//! 帧作用域：把「体属于哪个参考系」从约定变成显式状态（P2，[ADR-0050]）。
+//! 帧作用域：把「体属于哪个参考系」从约定变成显式状态（P2，）。
 //!
-//! [ADR-0049](../../../devlog/CHANGE_LOG.md) 给了参考系图，
+//!  给了参考系图，
 //! 但帧图本身只是数学——没有任何体住在里面。本模块补上那一半：
 //!
 //! ```text
@@ -11,7 +11,7 @@
 //! # 为什么权威状态必须是帧内坐标
 //!
 //! `1e26 m` 处的 f64 ulp 是 `2.2e10 m`，60 秒的轨道运动（~450 km）在那个量级上
-//! **一个位都不动**（ADR-0049 实测）。所以根帧坐标不能承载多尺度动力学，它只能是
+//! **一个位都不动**（ 实测）。所以根帧坐标不能承载多尺度动力学，它只能是
 //! 一个给人看/给宿主读的缓存视图。`translation` 保留根帧坐标是有意的：arena、
 //! 无线电、洛希/希尔半径、`recenter` 全部按根帧读它，改成帧内坐标会让这些
 //! 地方**静默**算错。
@@ -29,7 +29,7 @@
 //!    互不作用（[`FrameScope::collision_groups_for`]）。当前 cosmos 不创建 collider，
 //!    所以这一步今天是空实现——钩子先就位，等 collider API 落地即可生效。
 //!
-//! # 转动帧的动力学（[ADR-0051]）
+//! # 转动帧的动力学
 //!
 //! 角速度为 `ω`（帧内度量，rad/s）的转动帧里，惯性系加速度 `a` 换成帧内加速度：
 //!
@@ -43,8 +43,6 @@
 //!
 //! 欧拉力不需要：`ω` 在一步内视为常量（`dω/dt = 0`）。
 //!
-//! [ADR-0050]: ../../../devlog/CHANGE_LOG.md
-//! [ADR-0051]: ../../../devlog/CHANGE_LOG.md
 
 use crate::frames::{FrameError, FrameGraph, FrameId};
 use crate::offset::{Offset, Position};
@@ -76,9 +74,9 @@ pub struct FrameLocalState {
 /// 两者都是**伪力**：它们不出现在惯性系的力律里，而是「在非惯性系里写运动方程」
 /// 的修正项。所以它们在积分器的加速度评估**之后**叠加，而不是混进
 /// [`crate::integrator::total_acceleration`] 的力律序列——混进去会让
-/// 「力律只接收相对位移」（ADR-0048）这条分层失效，因为离心项依赖绝对 `r`。
+/// 「力律只接收相对位移」这条分层失效，因为离心项依赖绝对 `r`。
 ///
-/// 见 [ADR-0051](../../../devlog/CHANGE_LOG.md)。
+/// 见 。
 #[inline]
 pub fn rotational_inertial_acceleration(omega: Vector, r: Vector, v: Vector) -> Vector {
     if omega == Vector::ZERO {
@@ -182,7 +180,7 @@ impl FrameScope {
         {
             return Err(FrameError::NonFiniteOrigin);
         }
-        // 一级转动检查（ADR-0051）：祖先也在转就没有可用的伪力公式。
+        // 一级转动检查：祖先也在转就没有可用的伪力公式。
         let omega = self.graph.check_single_level_rotation(frame)?;
         let root = self.graph.root_of(frame)?;
         let local = self
@@ -289,7 +287,7 @@ impl FrameScope {
         }
     }
 
-    /// **跨帧重挂**（彗星捕获 / 逃逸，[ADR-0054]）。
+    /// **跨帧重挂**（彗星捕获 / 逃逸，）。
     ///
     /// 把一个带帧体的权威状态从 `old_frame` 换到 `new_frame`，坐标经**最近公共
     /// 祖先**换算，速度按伪力关系换基：
@@ -314,7 +312,6 @@ impl FrameScope {
     /// 体不带帧（`handle` 没有权威状态）、旧帧与新帧不同根、新帧存在嵌套转动。
     /// 任一失败都**不改任何状态**——捕获失败比捕获到错的位置好。
     ///
-    /// [ADR-0054]: ../../../devlog/CHANGE_LOG.md
     pub fn reparent(
         &mut self,
         handle: RigidBodyHandle,
@@ -362,7 +359,7 @@ impl FrameScope {
 
     /// 遗忘某体（刚体被移除时调用，防槽号复用后旧帧冒充新帧）。
     ///
-    /// 与 `packed u64` 句柄的代数问题同源（ADR-0045 的教训）：rapier 的
+    /// 与 `packed u64` 句柄的代数问题同源（ 的教训）：rapier 的
     /// `Arena::remove` 会留下墓碑并复用槽号，不清就会读到一个属于**旧体**的
     /// 帧内状态。
     pub fn forget(&mut self, handle: RigidBodyHandle) {

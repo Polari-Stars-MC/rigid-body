@@ -1,4 +1,4 @@
-//! Riccati–Bessel 与米氏系数的测试（ADR-0025）。
+//! Riccati–Bessel 与米氏系数的测试。
 //!
 //! 数学实现的正确性只能靠**已知解析值**验证。本文件：
 //!
@@ -217,7 +217,7 @@ fn mie_max_order_follows_wiscombe() {
 /// 交叉验证（那里与文献值差 1.5%，在合理范围内）。
 /// 瑞利极限下 `a_1` 必须精确等于 `-i(2/3)·[(m²-1)/(m²+2)]·x³`。
 ///
-/// **ADR-0028 的核心回归测试**：这条断言曾经失败（实测偏大 1.52 倍），
+/// ** 的核心回归测试**：这条断言曾经失败（实测偏大 1.52 倍），
 /// 根因是 `a_n` 误用 `m²` 而非 `m`。现在钉死具体系数，防止回退。
 #[test]
 fn mie_a1_matches_the_rayleigh_limit_exactly() {
@@ -402,7 +402,7 @@ fn extinction_grows_monotonically_with_refractive_index() {
     let a = mie_coefficient_a(m, 1.0, 1).unwrap();
     assert!(a.abs() < 0.01, "near m=1 the coefficient must be tiny");
 }
-// ── 对数导数递推（ADR-0029）────────────────────────────────────────────────
+// ── 对数导数递推────────────────────────────────────────────────
 
 /// 对数导数必须满足它的定义 `D_n = psi_n'/psi_n`。
 ///

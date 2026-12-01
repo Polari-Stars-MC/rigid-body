@@ -1157,7 +1157,7 @@ mod tests {
         );
     }
 
-    // ── 通用属性通道：collider 批（ADR-0016 跨模块验证） ──────────────────────
+    // ── 通用属性通道：collider 批（ 跨模块验证） ──────────────────────
 
     use mps_core::rapier::collider::{
         COLLIDER_PARAM_ACTIVE_EVENTS, COLLIDER_PARAM_ACTIVE_HOOKS,
@@ -1381,7 +1381,7 @@ mod tests {
         world_destroy(world);
     }
 
-    // ── 向量与复合载荷通道（ADR-0016 第四批，设计上限验证） ──────────────────
+    // ── 向量与复合载荷通道（ 第四批，设计上限验证） ──────────────────
 
     use mps_core::rapier::collider::{
         COLLIDER_QUAT_ROTATION, COLLIDER_U32X2_COLLISION_GROUPS, COLLIDER_U32X2_SOLVER_GROUPS,

@@ -8,8 +8,8 @@
 //! checking them — by the time this test was written the indexes had already
 //! drifted in three independent ways:
 //!
-//! - `docs/adr/0009-per-body-simulation-domains.md` existed and three C ABI
-//!   entry points were frozen by it, but `docs/adr/README.md` stopped at 0008;
+//! - a per-decision page existed and three C ABI
+//!   entry points were frozen by it, but the index stopped at 0008;
 //! - five of eleven `docs/evidence/` files were missing from that index, so an
 //!   agent following AGENTS.md would conclude those behaviours were unproven
 //!   and re-derive them;
@@ -24,8 +24,8 @@
 //!    a file nobody reads.
 //! 2. **Relative links resolve** — every relative markdown link in the docs
 //!    and in the four root documents points at a path that exists.
-//! 3. **ADR numbering** — `docs/adr/NNNN-*.md` numbers are contiguous from
-//!    0001 and every one of them is listed in `docs/adr/README.md`.
+//! 3. **Test counts match** — an `<N> 个测试` claim must equal `metrics.rs`.
+
 //! 4. **Code → docs references resolve** — a Rust comment that names a docs
 //!    markdown path must name one that exists. Four such references were
 //!    dangling when this landed: the cosmos arena layout map (cited from two
@@ -267,7 +267,7 @@ mod tests {
             "docs pages that no index links to — a reader following \
              docs/README.md never finds them: {unreachable:#?}\n  \
              Fix by adding a row/link to the index that owns them \
-             (docs/README.md for a new section, docs/adr/README.md for an ADR, \
+             (docs/README.md for a new section, devlog/CHANGE_LOG.md for a decision, \
              docs/evidence/README.md for an evidence record, docs/mps-core.md \
              for a per-source-file tour). Do not delete the page to make this \
              pass unless it is genuinely obsolete."
@@ -338,8 +338,8 @@ mod tests {
     /// - any `<N> 个既无 JNI 绑定也无测试引用` must equal the row in
     ///   `CAPABILITY_MAP.md`.
     ///
-    /// Numbers with no generator (historical ADR records, benchmark ratios such
-    /// as `693×`) are explicitly out of scope: an ADR saying "5 tests failed on
+    /// Numbers with no generator (historical CHANGE_LOG records, benchmark ratios such
+    /// as `693×`) are explicitly out of scope: a CHANGE_LOG entry saying "5 tests failed on
     /// 2026-11-16" is a record of a past event, not a claim about today.
     ///
     /// The scoping is an explicit page allow-list rather than a heuristic on the

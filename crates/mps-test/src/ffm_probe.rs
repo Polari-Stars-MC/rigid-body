@@ -23,7 +23,7 @@ mod tests {
     #[test]
     fn probe_abi_version_is_at_least_2() {
         // ABI v2 = 引入 formula_ffi 探针与健康检查的版本。降版本 = 破坏
-        // 宿主探测逻辑，必须走 ADR。const 断言在编译期拦截。
+        // 宿主探测逻辑，必须走 CHANGE_LOG。const 断言在编译期拦截。
         const _: () = assert!(mps_ffm::ABI_VERSION >= 2, "ABI_VERSION regressed below v2");
     }
 

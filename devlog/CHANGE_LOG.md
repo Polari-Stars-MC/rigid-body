@@ -99,7 +99,7 @@ Decision history. **This replaces `docs/adr/` as the place new decisions go.**
 ## G. Space catalogue
 
 - **0059 太阳系预置星历：轨道根数、自转轴倾角、宇宙域坐标** - `ephemeris::SolarSystemBody` 有 17 个字段，但没有 `gm` / 半径 / J 带谐。要拿完整
-- **0060 ADR-0060：带帧世界里 `recenter` 拒绝执行** - **`recenter` 在帧图非空的世界里拒绝执行**：不做任何修改，返回 `Vector::ZERO`。
+- **0060 ：带帧世界里 `recenter` 拒绝执行** - **`recenter` 在帧图非空的世界里拒绝执行**：不做任何修改，返回 `Vector::ZERO`。
 - **0061 银河系扩展天体数据与恒星引力源** - (no decision paragraph extracted; see group notes)
 - **0062 系外行星与分层坐标精度验收** - (no decision paragraph extracted; see group notes)
 - **0063 世界快照 v5 与天体目录 ABI** - (no decision paragraph extracted; see group notes)

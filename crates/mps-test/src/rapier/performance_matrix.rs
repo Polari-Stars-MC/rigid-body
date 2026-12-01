@@ -312,7 +312,7 @@ fn world_step_performance_matrix() {
 /// Jolt/Rapier 跨引擎对比基准（`#[ignore]`，与 `world_step_performance_matrix`
 /// 同协议：release、--test-threads=1、10 轮轮换取 p50/p95）。
 ///
-/// **对比方法**（ADR-0008 之后的定论：Jolt 是 C++，不编进本仓库）：
+/// **对比方法**（ 之后的定论：Jolt 是 C++，不编进本仓库）：
 /// 1. 本测试用**与 Jolt 官方 Testbed 基准同构的场景**（10k 刚体球堆 +
 ///    solver 迭代扫描）跑 mps 的 `world_step`，输出标准化 CSV
 ///    `target/engine-compare-mps.csv`：每步墙钟毫秒（p50/p95/mean）、

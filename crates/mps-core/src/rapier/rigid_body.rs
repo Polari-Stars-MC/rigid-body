@@ -1442,7 +1442,7 @@ pub extern "C" fn rigid_body_enable_ccd(
     handle: RigidBodyHandleRaw,
     enabled: Bool,
 ) -> Bool {
-    // Shim (ADR-0016 迁移第 2 步): 转发到通用属性通道。`Bool` 按 0/1 映射成`f64`。
+    // Shim ( 迁移第 2 步): 转发到通用属性通道。`Bool` 按 0/1 映射成`f64`。
     // 外层保留 `ffi_guard`：`verify_ffi_guard` 要求每个 `extern "C"` 入口
     // 直接包含它，而不是依赖被调用者内部的守卫。
     ffi_guard(Bool::FALSE, || {
@@ -1500,7 +1500,7 @@ pub extern "C" fn rigid_body_wake_up(
     handle: RigidBodyHandleRaw,
     strong: Bool,
 ) -> Bool {
-    // Shim (ADR-0016 迁移第 2 步): 转发到通用属性通道。`Bool` 按 0/1 映射成`f64`。
+    // Shim ( 迁移第 2 步): 转发到通用属性通道。`Bool` 按 0/1 映射成`f64`。
     // 外层保留 `ffi_guard`：`verify_ffi_guard` 要求每个 `extern "C"` 入口
     // 直接包含它，而不是依赖被调用者内部的守卫。
     ffi_guard(Bool::FALSE, || {
@@ -1554,7 +1554,7 @@ pub extern "C" fn rigid_body_is_sleeping_flag(
     ffi_guard(0, || rigid_body_is_sleeping(world, handle).0)
 }
 
-// ── 通用属性通道（ADR-0016，rigid_body 批） ──────────────────────────────────
+// ── 通用属性通道（，rigid_body 批） ──────────────────────────────────
 //
 // 第三个模块。这里能吸收的入口很少——扫描（docs/abi-merge-scan.md）显示
 // rigid 的 34 个未覆盖 setter 里绝大多数是 `Vec3 + Bool` 形态（施加力/冲量）
@@ -1585,7 +1585,7 @@ pub extern "C" fn rigid_body_param_abi_version() -> u32 {
 
 /// 通用 rigid-body 属性写入通道。
 ///
-/// 语义同 `soft_body_set_param` / `collider_set_param`（ADR-0016 三条规则）。
+/// 语义同 `soft_body_set_param` / `collider_set_param`（ 三条规则）。
 ///
 /// # Returns
 /// `Bool::TRUE` 成功；world 为 null → `ERR_NULL_POINTER`；句柄无效 →
@@ -1649,7 +1649,7 @@ pub extern "C" fn rigid_body_set_param_flag(
     ffi_guard(0, || rigid_body_set_param(world, handle, param, value).0)
 }
 
-// ── 向量 + 可选开关通道（ADR-0017） ───────────────────────────────────────────
+// ── 向量 + 可选开关通道 ───────────────────────────────────────────
 //
 // 一批入口的形状是 `(world, handle, Vec3, Bool)`：一个向量载荷加一个 wake_up
 // 开关。`collider_set_vec3_param` 装不下最后的 `Bool`，所以需要独立通道。

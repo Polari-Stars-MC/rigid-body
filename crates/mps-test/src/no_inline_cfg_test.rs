@@ -1,4 +1,4 @@
-//! 源 crate 不得内联 `#[cfg(test)]` 模块（ADR-0005 / BOUNDARY.md「测试边界」）。
+//! 源 crate 不得内联 `#[cfg(test)]` 模块（ / BOUNDARY.md「测试边界」）。
 //!
 //! 规则原文：**全部集成测试放在 `mps-test`**，源 crate 不另放一套内联测试来
 //! 代替镜像。`verify_module_mirror` 只比对目录清单，看不见「源文件里自己长出
@@ -7,17 +7,17 @@
 //! - 它的 `#[test]` 不进文档站的计数口径，但会真的跑（= 计数与实际不一致）；
 //! - 它绕过了镜像规则：新增模块时没人被迫补 `mps-test` 侧文件；
 //! - 它在 `mps-core` 这样的 `cdylib` 里被一起编进去，测试配置和宿主配置纠缠
-//!   在一起（ADR-0005 的背景原话）。
+//!   在一起（ 的背景原话）。
 //!
 //! 守卫落地时仓库里有 3 处违规，全部是「顺手在源文件里补了个断言」：
 //! `cross_validate.rs`（4 个）、`forces.rs`（1 个）、`mps-web/src/lib.rs`（1 个）。
 //!
-//! `mps-web` 是文档站，不是 ADR-0005 点名的那三个源 crate；它的 i18n 守卫测试
+//! `mps-web` 是文档站，不是  点名的那三个源 crate；它的 i18n 守卫测试
 //! 需要在自身 crate 内取 `CARGO_MANIFEST_DIR` 下的 locale 文件，且 `mps-web`
 //! 不依赖 `mps-test`（BOUNDARY.md 禁止文档站链接模拟器）。所以它在下面的白名单
 //! 里，并且只豁免 `mps-*` 里它一个。
 //!
-//! 白名单**不是**给「先放着」留的口子：往里加条目等于改 ADR-0005，要写明理由。
+//! 白名单**不是**给「先放着」留的口子：往里加条目等于改 ，要写明理由。
 
 #[cfg(test)]
 mod tests {
@@ -31,7 +31,7 @@ mod tests {
         "mps-web",
         "文档站的 i18n 覆盖测试必须在自身 crate 内读 src/i18n/locales；\
          mps-web 不依赖 mps-test（BOUNDARY.md：文档站不链接模拟器），\
-         而 ADR-0005 点名的是 mps-core / mps-formula / mps-cosmos 三个源 crate",
+         而  点名的是 mps-core / mps-formula / mps-cosmos 三个源 crate",
     )];
 
     fn project_root() -> PathBuf {
@@ -51,7 +51,7 @@ mod tests {
             let path = entry.path();
             if path.is_dir() {
                 let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-                // vendored fork 是自己 workspace、自己测试基线（ADR-0007/0008）。
+                // vendored fork 是自己 workspace、自己测试基线。
                 if name == "rapier" || name == "target" {
                     continue;
                 }
@@ -127,7 +127,7 @@ mod tests {
 
         assert!(
             offenders.is_empty(),
-            "源 crate 里出现了内联 `#[cfg(test)]` 模块——ADR-0005 规定全部集成测试放 \
+            "源 crate 里出现了内联 `#[cfg(test)]` 模块—— 规定全部集成测试放 \
              mps-test 并按源模块镜像：{offenders:#?}\n  \
              修法：把断言搬到 `crates/mps-test/src/<层>/<同名模块>.rs`，并在对应 \
              `mod` 树里挂上；源文件只保留实现。\n  \

@@ -195,7 +195,7 @@ mod tests {
 
     /// B1 性能证据：2000 体世界，90% 冻结在 inactive 域，步进耗时对比
     /// 全活动基线。docs/evidence/performance-domains-fracture.md §1 的数据源
-    /// （ADR-0009 承诺冻结开销 < 全活动基线的 40%）。
+    /// （ 承诺冻结开销 < 全活动基线的 40%）。
     #[test]
     #[ignore = "performance evidence; run with --ignored --release"]
     fn domain_freeze_step_cost_ratio() {
@@ -275,7 +275,7 @@ mod tests {
         println!(
             "base(2000 active) = {base:.4}s, frozen(200 active + 1800 frozen) = {frozen:.4}s, ratio = {ratio:.3}"
         );
-        // ADR 承诺：冻结域自身的存在不得让步进比全活动基线慢 40% 以上
+        // 早先决定承诺：冻结域自身的存在不得让步进比全活动基线慢 40% 以上
         // （真实收益来自 broad phase/island 的工作量缩减，这里冻结体贡献
         // 近零工作，比值主要由 200 个活动体的占比决定，预期显著 < 0.4）。
         assert!(
@@ -285,7 +285,7 @@ mod tests {
     }
 
     // ------------------------------------------------------------------
-    // 浮动原点重定位（ADR-0046 §2）
+    // 浮动原点重定位（ §2）
     // ------------------------------------------------------------------
 
     /// 建一个零重力、只含一个动态刚体的最小世界，返回 `(world, handle)`。
@@ -410,7 +410,7 @@ mod tests {
     /// recenter 之后同样的步进能正常累积。
     ///
     /// 这也划清了边界：recenter 让**之后**的运动可表示；它不能恢复
-    /// 已经在存储阶段坍缩掉的位（ADR-0046 §2C）。
+    /// 已经在存储阶段坍缩掉的位（ §2C）。
     #[test]
     fn auto_recenter_makes_sub_ulp_motion_representable_again() {
         let (world, handle) = world_with_one_body(

@@ -261,7 +261,7 @@ mod tests {
         );
         assert_eq!(last_error_code(), ERR_NULL_POINTER);
     }
-    // ── 量纲/物理不变量（ADR-0038，ROADMAP 历史缺陷 #2）─────────────────────
+    // ── 量纲/物理不变量（，ROADMAP 历史缺陷 #2）─────────────────────
 
     /// 跑 `steps` 步稳定驱动，返回指定轮最后的 `(fx, fy)`。
     ///

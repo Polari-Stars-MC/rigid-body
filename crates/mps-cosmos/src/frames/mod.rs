@@ -1,4 +1,4 @@
-//! 参考系图（P1）：多尺度世界的第一块（[ADR-0049]）。
+//! 参考系图（P1）：多尺度世界的第一块。
 //!
 //! 现状是**单世界系 + 浮动原点**：`CosmosWorld::recenter` 把全世界平移，
 //! 让所有对象都待在一个 f64 能表示好的区间里。它治的是「整个场景离原点太远」，
@@ -30,7 +30,7 @@
 //! ```text
 //! frames/mod.rs            模块文档 + 再导出（外部路径 mps_cosmos::frames::* 不变）
 //! frames/level.rs          FrameLevel 枚举 + MAX_FRAME_DEPTH
-//! frames/hierarchy/        标准层级：每级一个文件，各自声明自己（ADR-0054）
+//! frames/hierarchy/        标准层级：每级一个文件，各自声明自己
 //!     mod.rs               LevelInfo 表 + LEVELS + 深度预算
 //!     universe.rs  galaxy.rs  sector.rs  barycenter.rs
 //!     star.rs  planet.rs  satellite.rs
@@ -55,7 +55,6 @@
 //! - 不判断「两个体是否真的接触」：只提供 [`FrameGraph::can_interact`] 的
 //!   **层级**闸门（同系祖先关系才允许），空间近场判据仍由调用方算。
 //!
-//! [ADR-0049]: ../../../../devlog/CHANGE_LOG.md
 
 mod error;
 mod frame;
@@ -63,14 +62,13 @@ mod graph;
 mod id;
 mod level;
 
-/// 标准层级（宇宙 → 星系 → 星域 → 多星标定点 → 恒星 → 行星 → 卫星，[ADR-0054]）。
+/// 标准层级（宇宙 → 星系 → 星域 → 多星标定点 → 恒星 → 行星 → 卫星，）。
 ///
 /// 公开是为了让 **Rust / JNI 侧**能枚举「有几个层级、各叫什么、典型尺度多大」，
 /// 而不必在宿主代码里再抄一份常量表。C 宿主看不到这张表（`cbindgen.toml` 挡掉了
 /// `LevelInfo` / `LEVELS`——里面是 `&'static str` 与 `f64`，对 C 没有意义），
 /// C 侧拿层级走 `cosmos_frame_level()` 的整数序号即可。
 ///
-/// [ADR-0054]: ../../../../devlog/CHANGE_LOG.md
 pub mod hierarchy;
 
 pub use error::FrameError;

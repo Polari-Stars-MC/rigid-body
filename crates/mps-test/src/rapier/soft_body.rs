@@ -6111,7 +6111,7 @@ mod tests {
         world_destroy(world);
     }
 
-    // ── 通用属性通道（ADR-0016 / docs/abi-convergence.md） ────────────────────
+    // ── 通用属性通道（ / docs/abi-convergence.md） ────────────────────
     //
     // 这组测试钉住三件事：
     //   1. 枚举编号与 `soft_body_param_abi_version()` 一致（头文件是生成物，
@@ -6382,7 +6382,7 @@ mod tests {
         world_destroy(world);
     }
 
-    // ── 通用属性通道第二批：clear / indexed（ADR-0016） ───────────────────────
+    // ── 通用属性通道第二批：clear / indexed ───────────────────────
 
     use mps_core::rapier::soft_body::{
         SOFT_CLEAR_COHESION, SOFT_CLEAR_COROTATED, SOFT_CLEAR_CROSS_COLLISION,

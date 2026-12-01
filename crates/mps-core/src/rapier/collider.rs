@@ -1530,7 +1530,7 @@ pub extern "C" fn collider_set_friction(
     handle: ColliderHandleRaw,
     friction: f64,
 ) -> Bool {
-    // Shim (ADR-0016 迁移第 2 步): 转发到通用属性通道。
+    // Shim ( 迁移第 2 步): 转发到通用属性通道。
     //
     // 外层保留 `ffi_guard`：`verify_ffi_guard` 要求每个 `extern "C"` 入口直接
     // 包含它，而不是依赖被调用者内部的守卫。多一层 catch_unwind 也确实是必要
@@ -1573,7 +1573,7 @@ pub extern "C" fn collider_set_rolling_resistance(
     handle: ColliderHandleRaw,
     coefficient: f64,
 ) -> Bool {
-    // Shim (ADR-0016 迁移第 2 步): 转发到通用属性通道。
+    // Shim ( 迁移第 2 步): 转发到通用属性通道。
     //
     // 外层保留 `ffi_guard`：`verify_ffi_guard` 要求每个 `extern "C"` 入口直接
     // 包含它，而不是依赖被调用者内部的守卫。
@@ -1638,7 +1638,7 @@ pub extern "C" fn collider_set_restitution(
     handle: ColliderHandleRaw,
     restitution: f64,
 ) -> Bool {
-    // Shim (ADR-0016 迁移第 2 步): 转发到通用属性通道。
+    // Shim ( 迁移第 2 步): 转发到通用属性通道。
     // 外层保留 `ffi_guard`：`verify_ffi_guard` 要求每个 `extern "C"` 入口
     // 直接包含它，而不是依赖被调用者内部的守卫。
     ffi_guard(Bool::FALSE, || {
@@ -1907,7 +1907,7 @@ pub extern "C" fn collider_set_contact_force_event_threshold(
     handle: ColliderHandleRaw,
     threshold: f64,
 ) -> Bool {
-    // Shim (ADR-0016 迁移第 2 步): 转发到通用属性通道。
+    // Shim ( 迁移第 2 步): 转发到通用属性通道。
     //
     // 外层保留 `ffi_guard`：`verify_ffi_guard` 要求每个 `extern "C"` 入口直接
     // 包含它，而不是依赖被调用者内部的守卫。
@@ -1957,7 +1957,7 @@ pub extern "C" fn collider_get_density(
     })
 }
 
-// ── 通用属性通道（ADR-0016，collider 批） ────────────────────────────────────
+// ── 通用属性通道（，collider 批） ────────────────────────────────────
 //
 // 这是 ABI 收敛跨模块复用的验证：`soft_body` 证明了这套模式在**一个模块内**可行，
 // 但没证明它能**跨模块**。collider 与 soft_body 有三处实质差异，这一批就是为了
@@ -2008,7 +2008,7 @@ pub extern "C" fn collider_param_abi_version() -> u32 {
 
 /// 通用 collider 标量属性写入通道。
 ///
-/// 语义与 `soft_body_set_param` 一致（ADR-0016 三条规则）：
+/// 语义与 `soft_body_set_param` 一致（ 三条规则）：
 ///
 /// 1. **失败是"不改"** —— 任何一步校验失败，collider 状态完全不变。
 /// 2. **未知 `param` 返回 `ERR_INVALID_ARGUMENT`**，不静默当作 0。
@@ -2175,7 +2175,7 @@ pub extern "C" fn collider_set_param_flag(
 ///
 /// **与 `collider_set_friction_combine_rule` 的内联 `match` 逐条一致**：越界值
 /// 落到 `Average`。之所以不在这里改成拒绝，是因为那会改变既有语义；通道的职责
-/// 是等价迁移，不是顺手修 bug。真要改，应该两个入口一起改并单独记 ADR。
+/// 是等价迁移，不是顺手修 bug。真要改，应该两个入口一起改并单独记一条 CHANGE_LOG。
 fn combine_rule(rule: u32) -> CoefficientCombineRule {
     match rule {
         1 => CoefficientCombineRule::Min,
@@ -2186,7 +2186,7 @@ fn combine_rule(rule: u32) -> CoefficientCombineRule {
     }
 }
 
-// ── 向量与复合载荷通道（ADR-0016 第四批，验证设计上限） ──────────────────────
+// ── 向量与复合载荷通道（ 第四批，验证设计上限） ──────────────────────
 //
 // 前三批都是纯标量。这一批处理两类**不同形状**的载荷，目的是测出这套设计的真实
 // 上限：

@@ -193,11 +193,11 @@ pub mod rapier {
 // mps-ffm 探针库契约守门（公式层 JNI/FFM 兼容性）——不属于 rapier 镜像树。
 pub mod ffm_probe;
 
-// 文档索引一致性守门（docs/ 可达性、相对链接、ADR 编号、代码注释里的
+// 文档索引一致性守门（docs/ 可达性、相对链接、文档数字一致性
 // docs 指针）——不属于 rapier 镜像树。
 pub mod docs_index_consistency;
 
-// ADR-0005 守门：源 crate 不得内联 #[cfg(test)] 模块（测试一律住 mps-test）。
+//  守门：源 crate 不得内联 #[cfg(test)] 模块（测试一律住 mps-test）。
 pub mod no_inline_cfg_test;
 
 // 每个 extern "C" 必须套 ffi_guard/ffi_scalar（AGENTS.md 硬性规定）——
@@ -205,5 +205,5 @@ pub mod no_inline_cfg_test;
 pub mod verify_ffi_guard;
 
 // 精度阶梯对比：f64 / i128 / robust / 精确有理数 的精度·速度·内存，
-// 是 ADR-0042/0043/0044 的落地守门。跨精度层，不属于镜像树。
+// 是  的落地守门。跨精度层，不属于镜像树。
 pub mod precision_ladder;

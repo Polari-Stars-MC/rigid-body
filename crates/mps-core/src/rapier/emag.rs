@@ -229,7 +229,7 @@ pub extern "C" fn electromagnetism_transmission_line_input_impedance(
     }
 }
 
-// ── 丁达尔效应 / 体积散射（ADR-0018）────────────────────────────────────────
+// ── 丁达尔效应 / 体积散射────────────────────────────────────────
 //
 // 纯计算器，不碰 WorldHandle。公式在 `mps_formula::tyndall`，这里只做 C ABI
 // 包装（与上文 em_* 同风格）。
@@ -348,7 +348,7 @@ pub extern "C" fn tyndall_visibility_score(
     })
 }
 
-// ── 丁达尔光谱版（ADR-0020）─────────────────────────────────────────────────
+// ── 丁达尔光谱版─────────────────────────────────────────────────
 //
 // 标量版本只能让光柱"变暗"，分通道版本能让它"变暖"—— 穿过厚烟雾后蓝光先被
 // 散射掉，光柱偏红，与日落同源。
@@ -571,7 +571,7 @@ pub extern "C" fn tyndall_spectral_transmittance(
         }
     })
 }
-/// 多次散射的沿视线累积亮度（ADR-0022）。
+/// 多次散射的沿视线累积亮度。
 ///
 /// `orders = 1` 时与 `tyndall_inscatter_along_ray` 逐位相同；`orders > 1` 时
 /// 按等比级数叠加高阶散射，修正厚介质的低估。
@@ -609,11 +609,11 @@ pub extern "C" fn tyndall_inscatter_multiple(
 pub extern "C" fn tyndall_max_scatter_orders() -> u32 {
     ffi_guard(0, || mps_formula::tyndall::MAX_SCATTER_ORDERS)
 }
-/// 米氏散射效率的**精确解**（Riccati–Bessel 级数，ADR-0025/0026）。
+/// 米氏散射效率的**精确解**（Riccati–Bessel 级数，）。
 ///
 /// 比 `tyndall_mie_scattering_efficiency`（三段渐近式）准确，代价是
 /// `O(n_max)` 次复数运算。`x > 1` 时已验证；`x < 0.3` 的瑞利极限有约
-/// 1.52 倍偏差（见 ADR-0025），需要定量精度时请用
+/// 1.52 倍偏差（见 ），需要定量精度时请用
 /// `tyndall_mie_scattering_efficiency_best`。
 #[unsafe(no_mangle)]
 pub extern "C" fn tyndall_mie_scattering_efficiency_exact(
@@ -652,7 +652,7 @@ pub extern "C" fn tyndall_mie_scattering_efficiency_best(
         mps_formula::tyndall::mie_scattering_efficiency_best(size_param, refractive_index)
     })
 }
-/// 复折射率下的米氏效率三元组 `(Q_ext, Q_sca, Q_abs)`（ADR-0027）。
+/// 复折射率下的米氏效率三元组 `(Q_ext, Q_sca, Q_abs)`。
 ///
 /// `refractive_index_imag` 是吸收系数 `κ`：0 = 透明颗粒，>0 = 吸光颗粒。
 /// 三个输出**全部成功才写**。
@@ -699,9 +699,9 @@ pub extern "C" fn tyndall_mie_efficiencies_complex(
     )
 }
 
-/// 复折射率下的单散射反照率 `ω = Q_sca / Q_ext`（ADR-0027）。
+/// 复折射率下的单散射反照率 `ω = Q_sca / Q_ext`。
 ///
-/// 直接对应 [ADR-0020](../devlog/CHANGE_LOG.md) 里 `ω` 的精确版：
+/// 直接对应  里 `ω` 的精确版：
 /// `1` = 纯散射，`→ 0` = 强吸收。
 #[unsafe(no_mangle)]
 pub extern "C" fn tyndall_single_scattering_albedo_complex(
@@ -718,7 +718,7 @@ pub extern "C" fn tyndall_single_scattering_albedo_complex(
         )
     })
 }
-/// 由精确米氏散射算出三通道光谱光学参数（ADR-0030）。
+/// 由精确米氏散射算出三通道光谱光学参数。
 ///
 /// 输入是**材料参数**（直径、复折射率、密度），输出六通道截面。
 /// 与 `tyndall_spectral_optics_from_monochrome` 的区别：那里需要手调波长指数，
@@ -786,7 +786,7 @@ pub extern "C" fn tyndall_spectral_optics_from_mie(
         },
     )
 }
-/// CIE 1931 色匹配函数 `(x̄, ȳ, z̄)`（ADR-0032）。
+/// CIE 1931 色匹配函数 `(x̄, ȳ, z̄)`。
 ///
 /// 用 Wyman–Sloan–Shirley 解析拟合，误差约峰值 1%。`ȳ` 同时是光度函数 `V(λ)`。
 /// 三个输出**全部成功才写**。
@@ -827,7 +827,7 @@ pub extern "C" fn tyndall_cie_color_matching(
     )
 }
 
-/// **连续光谱的均匀介质散射 → 线性 sRGB**（ADR-0032）。
+/// **连续光谱的均匀介质散射 → 线性 sRGB**。
 ///
 /// 这是三离散波长版本的物理升级版：逐波长解米氏方程，再用 CIE 1931 匹配函数
 /// 梯形积分。米氏区的振荡结构会被正确积分进去。

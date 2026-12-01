@@ -1,4 +1,4 @@
-//! `mps-cosmos` C ABI 的**参数落地**契约（ADR-0040）。
+//! `mps-cosmos` C ABI 的**参数落地**契约。
 //!
 //! ## 为什么需要这份文件
 //!
@@ -34,7 +34,7 @@
 //!
 //! 三条签名合法、返回成功、值也进了 builder —— **但对轨道体毫无效果**。
 //! 下面的测试**钉住这个现状**，不是认同它。若将来这层分工被修改，测试会响，
-//! 提醒同步更新 ADR-0040。
+//! 提醒同步更新 。
 //!
 //! ## 不测什么
 //!
@@ -191,7 +191,7 @@ fn gravity_scale_does_not_stop_orbital_gravity() {
 
     assert!(
         moved > 1.0e4,
-        "轨道体的引力不应被 gravity_scale 关掉（integrator.rs 的设计），实测只移动 {moved:.1} m；若这层分工被改，请同步更新本条与 ADR-0040"
+        "轨道体的引力不应被 gravity_scale 关掉（integrator.rs 的设计），实测只移动 {moved:.1} m；若这层分工被改，请同步更新本条与 "
     );
 
     cosmos_world_destroy(world);
@@ -218,7 +218,7 @@ fn lock_translations_does_not_freeze_an_orbital_body() {
 
     assert!(
         moved > 1.0e4,
-        "轨道体不应被 lock_translations 冻结（积分器直接写 translation），实测只移动 {moved:.1} m；若分工改了，请同步更新本条与 ADR-0040"
+        "轨道体不应被 lock_translations 冻结（积分器直接写 translation），实测只移动 {moved:.1} m；若分工改了，请同步更新本条与 "
     );
 
     cosmos_world_destroy(world);
@@ -247,7 +247,7 @@ fn linear_damping_does_not_slow_an_orbital_body() {
 
     assert!(
         travelled > undamped * 0.9,
-        "轨道体的 linear_damping 被绕过了（预期走满 {undamped} m），实测 {travelled:.3} m；若分工改了，请同步更新本条与 ADR-0040"
+        "轨道体的 linear_damping 被绕过了（预期走满 {undamped} m），实测 {travelled:.3} m；若分工改了，请同步更新本条与 "
     );
 
     cosmos_world_destroy(world);

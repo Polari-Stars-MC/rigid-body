@@ -59,7 +59,7 @@ pub struct ChunkRef<'a> {
     pub sector: Option<(crate::sector::SectorIndex, u32)>,
     /// 最近的宇宙域祖先（含预编码字节）。
     pub domain: Option<&'a crate::domain::DomainEntry>,
-    /// 所属域**已卸载**（[ADR-0056]）：槽位应被清空，宿主因此不为它占内存。
+    /// 所属域**已卸载**：槽位应被清空，宿主因此不为它占内存。
     pub hidden: bool,
 }
 
@@ -74,10 +74,10 @@ impl ChunkRef<'_> {
 
 /// Body slot stride (must match Java side exactly).
 ///
-/// v2（[ADR-0055]）在尾部加了 **星域区块索引**：48 字节（3 × 16 字节大端补码）+
+/// v2在尾部加了 **星域区块索引**：48 字节（3 × 16 字节大端补码）+
 /// `edge_exp`（`u32`）+ 对齐填充。96 → 160。
 ///
-/// v3（[ADR-0056]）再加 **宇宙域索引**：96 字节（3 × 32 字节大端补码）+ `edge_exp`。
+/// v3再加 **宇宙域索引**：96 字节（3 × 32 字节大端补码）+ `edge_exp`。
 /// 160 → 256。
 ///
 /// ```text
@@ -113,8 +113,6 @@ impl ChunkRef<'_> {
 /// 加载/卸载、按区块做 LOD 时，需要的正是「这个体属于哪一块」。一个体可能住在
 /// 行星帧里（比星域深得多），所以这里记的是**最近的**同级祖先，不是它自己的帧。
 ///
-/// [ADR-0055]: ../../../devlog/CHANGE_LOG.md
-/// [ADR-0056]: ../../../devlog/CHANGE_LOG.md
 pub const BODY_SLOT_STRIDE: u32 = 256;
 /// Command slot stride — 5 × u64 (cmd_type, body_index, a0, a1, a2).
 pub const CMD_SLOT_STRIDE: u32 = 40;
@@ -186,7 +184,7 @@ impl SharedArena {
     ///
     /// 世界快照只记**容量**，不记内容：arena 是宿主映射的共享内存（输出通道），
     /// 不是世界状态。冷启动后按同样规格重建一块空 arena 即可，把旧内容拷过去反而
-    /// 会让宿主看到属于上个进程的陈旧读数。见 ADR-0058 §8。
+    /// 会让宿主看到属于上个进程的陈旧读数。见  §8。
     pub fn max_bodies(&self) -> u32 {
         self.max_bodies
     }
@@ -354,7 +352,7 @@ impl SharedArena {
             (&*(slot.add(80) as *const AtomicU32)).store(body_type, Ordering::Relaxed);
             (&*(slot.add(84) as *const AtomicU32)).store(sleeping, Ordering::Relaxed);
             (&*(slot.add(88) as *const AtomicU64)).store(user_data, Ordering::Relaxed);
-            // 星域区块（ADR-0055）：48 字节大端补码 + edge_exp。整块 48 字节不是
+            // 星域区块：48 字节大端补码 + edge_exp。整块 48 字节不是
             // 原子宽度，所以用两次 16 字节写 + 一次 16 字节写；seqlock 的偶数代
             // Release 才是可见性边界，分几次写不影响读者视角。
             let (bytes, edge_exp) = match sector {
@@ -370,7 +368,7 @@ impl SharedArena {
             std::ptr::copy_nonoverlapping(bytes.as_ptr().add(32), dst.add(32), 16);
             (&*(slot.add(OFF_BODY_SECTOR_EDGE_EXP) as *const AtomicU32))
                 .store(edge_exp, Ordering::Relaxed);
-            // 宇宙域（ADR-0056）：96 字节大端补码 + edge_exp。**编码在建帧时算好**
+            // 宇宙域：96 字节大端补码 + edge_exp。**编码在建帧时算好**
             // （`DomainEntry`），这里只拷字节——热路径不做 `BigInt` 分配。
             let (domain_bytes, domain_edge_exp) = match domain {
                 Some(entry) => (entry.encoded(), entry.edge_exp()),
@@ -426,7 +424,7 @@ impl SharedArena {
     }
 
     /// [`Self::flush_all_bodies`] 的变体：额外写每个体**所属的区块**
-    /// （星域 [ADR-0055] + 宇宙域 [ADR-0056]）。
+    /// （星域  + 宇宙域 ）。
     ///
     /// 一次闭包调用同时给出两级区块，而不是两个闭包各走一遍父链：一个体每步要写
     /// 一次槽，走两遍祖先链就是两倍的指针追逐。合并成一次查询，开销不增。
@@ -434,8 +432,6 @@ impl SharedArena {
     /// 为什么是**最近的祖先**而不是它自己的帧：一个体可能住在行星帧里（比星域深
     /// 得多），而宿主按区块加载/卸载要的是「这块空间」，不是「这个体的坐标系」。
     ///
-    /// [ADR-0055]: ../../../devlog/CHANGE_LOG.md
-    /// [ADR-0056]: ../../../devlog/CHANGE_LOG.md
     pub fn flush_all_bodies_with_chunks<'a, F>(
         &self,
         bodies: &rapier3d::prelude::RigidBodySet,

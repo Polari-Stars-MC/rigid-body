@@ -586,7 +586,7 @@ fn two_prod(a: f64, b: f64) -> (f64, f64) {
 /// keeps the residual in `lo`, so arithmetic stays near-lossless **without
 /// leaving the hardware `f64` pipeline**.
 ///
-/// This is the type [ADR-0046] recommends for product-heavy chains (dot
+/// This is the type  recommends for product-heavy chains (dot
 /// products, inertia tensors, energy sums) where [`KahanSum`] cannot help:
 /// Kahan compensates **sums**, double-double also compensates **products**.
 ///
@@ -603,9 +603,8 @@ fn two_prod(a: f64, b: f64) -> (f64, f64) {
 /// upgrading an operation: `Dd::from_f64(a).sub(Dd::from_f64(b))` is exactly as
 /// wrong as `a - b` when `a` and `b` already collapsed to the same `f64`. Carry
 /// the value in `Dd` from where it is produced, or use a floating origin.
-/// See [ADR-0046] and `docs/evidence/lossless-precision-methods.md`.
+/// See  and `docs/evidence/lossless-precision-methods.md`.
 ///
-/// [ADR-0046]: ../../../../devlog/CHANGE_LOG.md
 ///
 /// # Example
 ///

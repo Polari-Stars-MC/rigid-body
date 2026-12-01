@@ -144,7 +144,7 @@ pub fn jbytearray_to_array_exact(
 /// 把 `bytes` 写进调用方提供的 Java `byte[]`（`jbytearray_to_array` 的反向）。
 ///
 /// 用于「**输出参数**是 byte[]」的入口（例如星域索引的 48 字节大端补码，
-/// 见 ADR-0055）。返回 `false` = 数组为 null 或长度不足，**不写任何字节**
+/// 见 ）。返回 `false` = 数组为 null 或长度不足，**不写任何字节**
 /// （部分写会让调用方拿到一半新一半旧的数据，比不写更糟）。
 pub fn jbytearray_set(env: &JNIEnv, data: jbyteArray, bytes: &[u8]) -> bool {
     if data.is_null() {

@@ -209,7 +209,7 @@ k_e(T) = k_e₀ · (1 + α_Br·(T − T₀))
 world_multibody_joint_set_max_force(world, hinge, axis, |τ|) // 限幅
 ```
 
-第三步用 ADR-0013 加的力矩上限。它和 impulse joint 那边的
+第三步用  加的力矩上限。它和 impulse joint 那边的
 `world_joint_set_motor` 的 `max_force` 参数是同一个概念，所以同一套
 电机模型两条关节路径都能用。
 

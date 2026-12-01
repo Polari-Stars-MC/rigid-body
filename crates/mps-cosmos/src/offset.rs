@@ -1,4 +1,4 @@
-//! 坐标与位移的类型层：**相对量才是物理量**（[ADR-0048] P0）。
+//! 坐标与位移的类型层：**相对量才是物理量**（ P0）。
 //!
 //! 本模块只做一件事：让「绝对坐标」与「两状态之差」在类型上分开，使力律
 //! 无法接收绝对坐标。它不改任何数值、不改任何 ABI、不改任何存储布局——
@@ -30,7 +30,6 @@
 //!   `no_absolute_position_in_force_laws` 钉住力律那一侧，这一侧靠审查——
 //!   因为唯一能自动判定的信息（类型）已经用掉了。
 //!
-//! [ADR-0048]: ../../../devlog/CHANGE_LOG.md
 
 use rapier3d::prelude::{Rotation, Vector};
 
@@ -41,10 +40,9 @@ use rapier3d::prelude::{Rotation, Vector};
 /// 实现 `Add` / `Mul<f64>` 的原因。
 ///
 /// 坐标属于哪个参考系由**调用方**约定（当前 cosmos 是单一世界系 + 浮动原点
-/// 重定心；多参考系是 [ADR-0048] 后续阶段的事）。本类型不携带参考系标签：
+/// 重定心；多参考系是  后续阶段的事）。本类型不携带参考系标签：
 /// P0 只要求「力律不接收坐标」，不要求类型系统证明「两个坐标同系」。
 ///
-/// [ADR-0048]: ../../../devlog/CHANGE_LOG.md
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Position(Vector);
@@ -196,9 +194,8 @@ impl Offset {
     /// **不是**风格判断：`Position + Offset::ZERO` 会把坐标里的 `-0.0` 归一成
     /// `+0.0`（IEEE-754 的 `-0.0 + 0.0 = +0.0`）。不在乎的地方无所谓，但在
     /// 「加了帧作用域之后，未分帧的体必须逐位不变」这条不变式上，热路径要
-    /// 用本方法短路掉这次加法。见 [ADR-0050]。
+    /// 用本方法短路掉这次加法。见 。
     ///
-    /// [ADR-0050]: ../../../devlog/CHANGE_LOG.md
     #[inline]
     pub fn is_zero(self) -> bool {
         self.0.x == 0.0 && self.0.y == 0.0 && self.0.z == 0.0

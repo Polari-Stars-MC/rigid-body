@@ -170,7 +170,7 @@ impl FrameGraph {
 
     /// 两个（帧, 坐标）之间的位移，**在最近公共祖先的坐标里**；从 `b` 指向 `a`。
     ///
-    /// 这是跨尺度引力唯一的合法输入（力律只接收 [`Offset`]，见 [ADR-0048]）：
+    /// 这是跨尺度引力唯一的合法输入（力律只接收 [`Offset`]，见 ）：
     /// 两帧同根时差值有定义；不同根时返回 [`FrameError::DifferentRoot`]，
     /// 而不是悄悄给出一个「宇宙绝对坐标」。
     ///
@@ -178,7 +178,6 @@ impl FrameGraph {
     /// 位移在星系帧里算，误差是 `1e16` 的 ulp（~2 m），在根帧里算是 `1e26`
     /// 的 ulp（~`2.2e10 m`）。
     ///
-    /// [ADR-0048]: ../../../../../devlog/CHANGE_LOG.md
     pub fn separation(
         &self,
         a_frame: FrameId,

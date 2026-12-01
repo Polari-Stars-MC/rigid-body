@@ -65,6 +65,6 @@ git diff --stat
 
 - 根 `README.md` 保持短。细节补进 `docs/`，不要补回 README。
 - 不要改 `DESIGN.md` / `OPTIMIZATION.md` 的既有 `§` 编号。
-- 新决定写 `docs/adr/NNNN-标题.md` 并在 `docs/adr/README.md` 加一行。
+- 新决定追加到 `devlog/CHANGE_LOG.md`（按领域分组，追加式，不新建文件）。
 - `docs/mps-core/*.md` 是源文件导览。只在对应 `.rs` 的职责变了才改那一篇，不要顺手重写整个目录。
-- 新增/移动/删除任何 `.md` 之后跑 `cargo test -p mps-test docs_index_consistency`：它检查索引可达性、相对链接、ADR 编号和代码注释里的 docs 指针。四项里前三项正是「文件放进目录但没进索引」这类漂移的唯一防线。
+- 新增/移动/删除任何 `.md` 之后跑 `cargo test -p mps-test docs_index_consistency`：它检查索引可达性、相对链接和文档数字一致性。三项里前三项正是「文件放进目录但没进索引」这类漂移的唯一防线。

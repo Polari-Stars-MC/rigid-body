@@ -400,7 +400,7 @@ jni!(void worldDestroy(long world) { wo::world_destroy(wm(world)); });
 jni!(void worldStep(long world, double delta_seconds) { wo::world_step(wm(world), delta_seconds); });
 jni!(boolean worldApplyRuntimeSettings(long world, int solver_iterations, int ccd_substeps, int collision_events, int contact_force_events, int enable_ccd, int enable_sleeping) { wo::world_apply_runtime_settings(wm(world), solver_iterations as u32, ccd_substeps as u32, collision_events as u32, contact_force_events as u32, enable_ccd as u32, enable_sleeping as u32).0 as jbyte });
 
-// 浮动原点自动重定位（ADR-0046 §2）：pivot 刚体离世界原点超过 `threshold`
+// 浮动原点自动重定位（ §2）：pivot 刚体离世界原点超过 `threshold`
 // 米时，把全体刚体位姿平移 `-pivot`（速度/重力不动）。
 // 返回 1 = 已执行，`out_offset`（3×f64 native 缓冲，24 字节）收到实际平移量；
 // 0 = 未执行。返回 0 时错误细节在 `abiLastErrorCode`：阈值非法
@@ -2417,7 +2417,7 @@ jni_space!(boolean cosmosWorldRadioStep(long world) {
 });
 
 // =========================================================================
-// Cosmos 参考系图 / 帧作用域（ADR-0049 / ADR-0050）
+// Cosmos 参考系图 / 帧作用域（ / ）
 //
 // 多尺度共存：每个体住在一个参考系里，权威坐标是**帧内小坐标**；
 // `translation` 只是根帧缓存视图。帧 id 是 `u32`（1 起，0 = 失败）。
@@ -2437,7 +2437,7 @@ jni_space!(int cosmosFrameAddChild(long world, int parent, double dx, double dy,
 });
 
 // 在 parent 下建**转动**帧（行星固连系）：角速度 (wx,wy,wz) rad/s。
-// 住进这种帧的体拿到科氏 + 离心（ADR-0051）。
+// 住进这种帧的体拿到科氏 + 离心。
 jni_space!(int cosmosFrameAddChildSpinning(long world, int parent, double dx, double dy, double dz,
         double wx, double wy, double wz) {
     mps_cosmos::ffi::cosmos_frame_add_child_spinning(
@@ -2466,7 +2466,7 @@ jni_space!(int cosmosFrameAngularVelocityOut(long world, int frame, long out_xyz
     ) as jint
 });
 
-// ── 标准层级（ADR-0054）──────────────────────────────────────────────
+// ── 标准层级──────────────────────────────────────────────
 // 宇宙 0 → 星系 1 → 星域 2 → 多星标定点 3 → 恒星 4 → 行星 5 → 卫星 6。
 // 按层级建子帧；子层级没有严格更深时返回 COSMOS_FRAME_LEVEL_OUT_OF_ORDER。
 jni_space!(int cosmosFrameAddChildLeveled(long world, int parent,
@@ -2491,7 +2491,7 @@ jni_space!(int cosmosFrameLevel(long world, int frame) {
 });
 
 // 帧的**可读名字**（星系名/星域名/…）。它不进任何计算，只服务诊断与存档
-// （ADR-0056 §7）；Java 侧直接用 `String`，不用手搓 UTF-8 字节数组。
+// （ §7）；Java 侧直接用 `String`，不用手搓 UTF-8 字节数组。
 jni_e_c!(int cosmosFrameSetName(env _env, class _class, long world, int frame, String name) {
     // Java `null` = 清除名字，与 C 侧的 `NULL` / 长度 0 同义。**不能**把「null」与
     // 「转换失败」混成一条：前者是合法意图，后者要报错，否则畸形输入会静默清名。
@@ -2540,7 +2540,7 @@ jni_space!(int cosmosBodyReparentFrame(long world, long body, int new_frame) {
     ) as jint
 });
 
-// ── 星域 i64/i128 均匀格点（ADR-0055）────────────────────────────────
+// ── 星域 i64/i128 均匀格点────────────────────────────────
 // 索引是 `i128`，ABI/JNI 一律走 **48 字节**（3 分量 × 16 字节大端补码）：
 // Java 侧 `new BigInteger(byte[16])` 直接就能读，不需要任何自定义解码。
 jni_e_c!(int cosmosFrameAddSector(env _env, class _class, long world, int galaxy, int edge_exp,
@@ -2599,7 +2599,7 @@ jni_space!(int cosmosSectorIndexBytes() {
     mps_cosmos::ffi::cosmos_sector_index_bytes() as jint
 });
 
-// ── 宇宙域：BigInt 格点 + 生命周期（ADR-0056）──────────────────────
+// ── 宇宙域：BigInt 格点 + 生命周期──────────────────────
 // 索引是 `num_bigint::BigInt`（无界），跨语言走 **96 字节**（3 × 32 字节大端
 // 补码）。Java 侧 `new BigInteger(byte[32])` 直接读。
 jni_e_c!(int cosmosFrameAddDomain(env _env, class _class, long world, int universe,
@@ -2669,7 +2669,7 @@ jni_space!(int cosmosDomainUnloadedCount(long world) {
     mps_cosmos::ffi::cosmos_domain_unloaded_count(world as isize as *const CosmosWorld) as jint
 });
 
-// 文件存档（ADR-0056 §7）：path 是**绝对文件路径**（UTF-8 字节串）。
+// 文件存档（ §7）：path 是**绝对文件路径**（UTF-8 字节串）。
 // 相对路径会被拒（1013）：相对路径随宿主工作目录漂移，同一个域两次卸载可能
 // 落到不同文件。目录不存在会自动创建，写入是原子的。
 jni_e_c!(int cosmosDomainArchive(env _env, class _class, long world, int frame, byte_array path) {
@@ -2680,7 +2680,7 @@ jni_e_c!(int cosmosDomainArchive(env _env, class _class, long world, int frame, 
         world as isize as *mut CosmosWorld, frame as u32, bytes.as_ptr(), bytes.len() as u32,
     ) as jint
 });
-// 世界级快照（ADR-0058）：存盘/冷启动。path 是**绝对路径**（UTF-8 字节串）。
+// 世界级快照：存盘/冷启动。path 是**绝对路径**（UTF-8 字节串）。
 jni_e_c!(int cosmosWorldSave(env _env, class _class, long world, byte_array path) {
     let Some(bytes) = jbytearray_to_array(&_env, path) else {
         return -1;
@@ -2706,7 +2706,7 @@ jni_e_c!(int cosmosDomainRestore(env _env, class _class, long world, int frame, 
     ) as jint
 });
 
-// 宇宙时间戳（ADR-0057）：整个世界共同的仿真时间轴。
+// 宇宙时间戳：整个世界共同的仿真时间轴。
 jni_space!(long cosmosWorldTime(long world) {
     mps_cosmos::ffi::cosmos_world_time(world as isize as *const CosmosWorld)
 });
@@ -2714,7 +2714,7 @@ jni_space!(int cosmosWorldSetTime(long world, long micros) {
     mps_cosmos::ffi::cosmos_world_set_time(world as isize as *mut CosmosWorld, micros) as jint
 });
 
-// 预置天体目录（ADR-0059）：邻近恒星与系外行星。
+// 预置天体目录：邻近恒星与系外行星。
 //
 // 四个入口返回**建/注册了几个**；失败返回 `ERR_*`（>= 100 的错误码不会与计数混淆，
 // 计数最多是星表长度 30 / 行星数 11）。`cosmosWorldBuildNearbyStars` 的 `galaxy`
@@ -2822,7 +2822,7 @@ jni_space!(int cosmosSeparationBetweenBodies(long world, long a, long b, long ou
     ) as jint
 });
 
-// ── 帧状态导出 / 回放（ADR-0052 / ADR-0053）───────────────────────────
+// ── 帧状态导出 / 回放（ / ）───────────────────────────
 // 一个 scope 条目占几槽（12）、一个 attach 条目占几槽（8）。
 jni_space!(int cosmosFrameScopeSlots() {
     mps_cosmos::ffi::cosmos_frame_scope_slots() as jint
@@ -2842,7 +2842,7 @@ jni_space!(int cosmosWorldExportFrameSlots(long world, long out_scopes, int out_
     ) as jint
 });
 
-// 一个宇宙域条目占多少 f64 槽（ADR-0056 §7 的 v5 段）。
+// 一个宇宙域条目占多少 f64 槽（ §7 的 v5 段）。
 jni_space!(int cosmosFrameDomainSlots() {
     mps_cosmos::ffi::cosmos_frame_domain_slots() as jint
 });
@@ -2858,7 +2858,7 @@ jni_space!(int cosmosWorldExportFrameDomains(long world, long out_domains, int o
 
 // 从两段槽恢复帧作用域（读档继续跑）。返回 0 = 成功。
 // 语义是「设成录制值」：已存在帧被覆盖（含姿态/角速度），缺失的按拓扑补建。
-// 从裸域段恢复帧的宇宙域归属（v5 快捷路径的补丁，ADR-0056 §7）。
+// 从裸域段恢复帧的宇宙域归属（v5 快捷路径的补丁， §7）。
 // 不调它不会报错——回放出来的世界只是丢掉域归属，动力学仍逐位一致。
 // **完整路径**：把一整段录制 blob 解码并应用（含域段与跨帧重挂）。
 // 这是唯一一次拿到全部信息的入口——裸槽路径要拼三次调用才能等价。
@@ -3261,7 +3261,7 @@ jni!(int debugRecordingClearFrameScopes(long world) {
     mps_core::rapier::debug_recording::debug_recording_clear_frame_scopes(wm(world)) as jint
 });
 
-// 追加一个 frame-scope 条目到下一帧（v3，ADR-0050/0051/0053）。
+// 追加一个 frame-scope 条目到下一帧（v3，）。
 // 布局：scope_id+1, parent_id+1, origin(3), quat ijKw(4), omega(3) = 12 个 f64 槽。
 // 调用过的帧打 MPSDR03 magic 并带 scope 段；不调则保持 v1/v2（格式零变化）。
 jni!(int debugRecordingPushFrameScope(long world, int scope_id, int parent_id,
@@ -3290,7 +3290,7 @@ jni!(int debugRecordingFrameAttachCount(long world) {
     mps_core::rapier::debug_recording::debug_recording_frame_attach_count(wm(world)) as jint
 });
 
-// 给已推入的某个 scope 补**星域区块**元数据（v4，ADR-0055）。
+// 给已推入的某个 scope 补**星域区块**元数据（v4，）。
 // scope_id 必须与 pushFrameScope 收到的完全相同（含它的 +1 编码）。
 jni!(int debugRecordingPushFrameSector(long world, int scope_id, int edge_exp,
         double x, double y, double z) {
@@ -3299,7 +3299,7 @@ jni!(int debugRecordingPushFrameSector(long world, int scope_id, int edge_exp,
     ) as jint
 });
 
-// 给已推入的某个 scope 补**宇宙域**元数据（v5，ADR-0056 §7）。
+// 给已推入的某个 scope 补**宇宙域**元数据（v5， §7）。
 // index 是 96 字节大端补码（3 × 32），与 cosmosFrameDomainOut 的输出同形状。
 // 不推这一段 → 录出来的帧丢掉域归属（动力学逐位一致，所以不会变红）。
 jni_e_c!(int debugRecordingPushFrameDomain(env _env, class _class, long world, int frame_id,

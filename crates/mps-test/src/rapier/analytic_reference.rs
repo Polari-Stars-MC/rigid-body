@@ -1,15 +1,15 @@
-//! 解析解对照（ROADMAP「还开着」第 6 条 / ADR-0036）。
+//! 解析解对照（ROADMAP「还开着」第 6 条 / ）。
 //!
 //! ## 为什么这一层是必要的
 //!
-//! [ADR-0034](0034-ffi-finiteness-sweep.md) 的有限性扫描只能证明「输出是有限数」。
-//! [ADR-0035](0035-conservation-laws.md) 的守恒律只能证明「总量不漂移」。
+//!  的有限性扫描只能证明「输出是有限数」。
+//!  的守恒律只能证明「总量不漂移」。
 //!
 //! 两者都抓不到**公式写错**：一个把 `1 − Tc/Th` 写成 `Tc/Th` 的函数输出完全有限，
 //! 也不违反任何守恒律，但它就是错的。
 //!
 //! 唯一能抓这类缺陷的是**解析解对照** —— 从物理第一原理写出期望值，与实现比对。
-//! [ADR-0025](0025-riccati-bessel-mie.md)~[0033](0033-per-step-exact-integration.md)
+//! ~[0033](0033-per-step-exact-integration.md)
 //! 那一批正是靠这个方法找出 5 个真 bug。
 //!
 //! ## 两条原则
@@ -636,7 +636,7 @@ mod tests {
     /// 顺带记录一个**设计张力**：物理上光子的动量是有限的（`p = E/c`），
     /// 这里的 `INFINITY` 是 `γmv` 在 `γ→∞, m→0` 下的不定型产物。函数选择用
     /// `INFINITY` 表示「没有静止系」，方向另用单位向量给出。这是可辩护的取舍，
-    /// 但与 ADR-0034「返回 TRUE 就要给有限值」的约定不一致 —— 记在这里。
+    /// 但与 「返回 TRUE 就要给有限值」的约定不一致 —— 记在这里。
     #[test]
     fn photon_momentum_magnitude_is_documented_as_infinite() {
         let velocity = mps_formula::ffi::Vec3 {

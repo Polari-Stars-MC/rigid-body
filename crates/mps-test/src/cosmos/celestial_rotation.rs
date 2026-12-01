@@ -52,7 +52,7 @@ mod tests {
     /// 钉子 2：离心量级 ω²R 与表面引力 GM/R² 的比值 ~3.4e-3（地球）。
     /// 这是「celestial_acceleration 不含离心项」取舍的显式契约：
     /// 游戏尺度下 0.35% 的 g 偏差可接受；若未来要接更真实的表面平衡，
-    /// 应新开 ADR 而不是静默改纯引力语义。
+    /// 应新开 CHANGE_LOG 条目而不是静默改纯引力语义。
     #[test]
     fn centrifugal_term_is_documented_negligible_fraction() {
         let omega = EARTH.rotation_rate;

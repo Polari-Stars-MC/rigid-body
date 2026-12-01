@@ -11,7 +11,7 @@
 //!    `Vector`；`celestial_acceleration` 的函数体里不得再出现
 //!    `source.position`（隐式减法）。
 //!
-//! 对应 [ADR-0048](../../../../devlog/CHANGE_LOG.md) P0。
+//! 对应  P0。
 
 #[cfg(test)]
 mod tests {
@@ -282,7 +282,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{name} 不存在——入口被改名了？"));
             assert!(
                 sig.contains("Offset"),
-                "{name} 的第一位矢参数必须是 Offset（ADR-0048 P0），实际签名：{sig}"
+                "{name} 的第一位矢参数必须是 Offset（ P0），实际签名：{sig}"
             );
             assert!(
                 !params_of(&sig).contains("Vector"),
@@ -310,7 +310,7 @@ mod tests {
         assert!(
             !body.contains("source.position"),
             "celestial_acceleration 函数体内不得再出现 source.position——\
-             相对位移必须由调用方的 offset_to 形成（ADR-0048 P0）"
+             相对位移必须由调用方的 offset_to 形成（ P0）"
         );
 
         // 兜底：新增的 *acceleration* 入口也不能接收裸 Vector。
@@ -321,7 +321,7 @@ mod tests {
             assert!(
                 !params_of(&sig).contains("Vector"),
                 "加速度入口 {name} 接收了裸 Vector：{sig}\n\
-                 坐标请用 Position，位移请用 Offset（ADR-0048 P0）"
+                 坐标请用 Position，位移请用 Offset（ P0）"
             );
         }
     }
@@ -342,7 +342,7 @@ mod tests {
         ] {
             assert!(
                 !src.contains(forbidden),
-                "offset.rs 出现了隐式转换 `{forbidden}`——这会绕过 ADR-0048 P0 的类型约束"
+                "offset.rs 出现了隐式转换 `{forbidden}`——这会绕过  P0 的类型约束"
             );
         }
     }

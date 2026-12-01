@@ -34,7 +34,7 @@ Eight-level frame hierarchy: `Universe(0) → Domain(1) → Galaxy(2) → Sector
 - Precision invariant: **frame-local coordinates are authoritative**; `RigidBody::translation()` is only a root-frame cache view. Force laws take `Offset` (relative quantities) only, never absolute coordinates.
 - Acceptance bar: the same orbit at the origin and at 4.2 ly must be **bit-identical** (`precision_at_scale`).
 
-## 1.3 Preset data (ADR-0059 and its extensions)
+## 1.3 Preset data
 
 | Module | Contents |
 | --- | --- |
@@ -73,9 +73,9 @@ cargo run -p xtask -- capability-map   → docs/CAPABILITY_MAP.md (per-module en
 | Read a tour of one `mps-core` source file | [mps-core.md](docs/mps-core.md) → then `docs/mps-core/<file>.md` |
 | Follow a `§N` from a source comment | [DESIGN.md](DESIGN.md) (`§3.2` error channels, L5-7), [OPTIMIZATION.md](OPTIMIZATION.md) (`§1`–`§13`, `§N1`–`§N8`). **Section numbers are gate anchors — never renumber** |
 
-## 2.1 Space-related ADR quick reference
+## 2.1 Space-related decisions quick reference
 
-| ADR | In one line |
+| Id | In one line |
 | --- | --- |
 | [0048](devlog/CHANGE_LOG.md) | Force laws take relative quantities, never absolute coordinates |
 | [0050](devlog/CHANGE_LOG.md) | Frame-local is authoritative; `translation` is a cache |
@@ -88,7 +88,7 @@ cargo run -p xtask -- capability-map   → docs/CAPABILITY_MAP.md (per-module en
 | [0059](devlog/CHANGE_LOG.md) | **Solar-system proper** preset ephemeris (split; see below) |
 | [0060](devlog/CHANGE_LOG.md) | `recenter` refuses to run in a framed world |
 
-The `docs/adr/` tree (63 files, 372 KB) and `docs/evidence/` tree (17 files, 80 KB) were **retired on 2026.8.28**. Decisions now live in [CHANGE_LOG.md](devlog/CHANGE_LOG.md) (grouped by area, one entry per decision, append-only), and evidence claims in [summary.md](devlog/summary.md) (one row per claim + the command to re-run it). Old `NNNN` ids are preserved inside CHANGE_LOG so existing code comments still resolve.
+The former per-decision page tree (63 files, 372 KB) and per-evidence page tree (17 files, 80 KB) were **retired on 2026.8.28**. Decisions now live in [CHANGE_LOG.md](devlog/CHANGE_LOG.md) (grouped by area, one entry each, append-only); evidence claims in [summary.md](devlog/summary.md) (one row per claim + the command to re-run it). The legacy `NNNN` labels survive inside CHANGE_LOG, so an old reference still maps to a meaning even though the pages are gone.
 
 ---
 

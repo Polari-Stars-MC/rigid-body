@@ -1,4 +1,4 @@
-// ── 粒子云 → 体积散射的 C ABI（ADR-0019）─────────────────────────────────────
+// ── 粒子云 → 体积散射的 C ABI─────────────────────────────────────
 //
 // 公式在 `mps_formula::tyndall_particles`，这里负责**从 WorldHandle 读粒子**再
 // 调公式。这是与 `emag.rs` 的 tyndall 包装最大的不同：那些是纯计算器，这些要碰
@@ -599,7 +599,7 @@ fn particle_mass(world: &WorldHandle, source: u32, id: u32) -> f64 {
     };
     m.unwrap_or(1.0)
 }
-/// 加速版标量散射（ADR-0023）：用均匀网格把密度查询从 `O(N)` 降到 `O(k)`。
+/// 加速版标量散射：用均匀网格把密度查询从 `O(N)` 降到 `O(k)`。
 ///
 /// 粒子数少于阈值时自动退化为朴素路径，结果**逐位相同**。
 ///
@@ -679,9 +679,9 @@ pub extern "C" fn tyndall_inscatter_from_world_accelerated(
         }
     })
 }
-/// **完整版**：粒子驱动 + 分通道 + 多次散射 + 空间加速（ADR-0024）。
+/// **完整版**：粒子驱动 + 分通道 + 多次散射 + 空间加速。
 ///
-/// 把四条 ADR 的能力合成一个入口。`orders = 1` 时与
+/// 把四条早先决定的能力合成一个入口。`orders = 1` 时与
 /// `tyndall_spectral_from_world` 等价（只多了一次级数求和的短路）。
 ///
 /// # Safety
@@ -782,7 +782,7 @@ pub extern "C" fn tyndall_spectral_full_from_world(
         }
     })
 }
-/// **粒子云 + 连续光谱 + CIE 积分 → 线性 sRGB**（ADR-0039）。
+/// **粒子云 + 连续光谱 + CIE 积分 → 线性 sRGB**。
 ///
 /// 这是丁达尔链条上最后一个组合入口。此前宿主只能二选一：
 ///

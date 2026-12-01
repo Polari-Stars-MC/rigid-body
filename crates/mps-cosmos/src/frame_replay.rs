@@ -1,9 +1,9 @@
 //! 录制 v3 的**回放器**：把 blob 里的帧作用域状态还原成可继续步进的世界状态
-//! （[ADR-0053](../../../devlog/CHANGE_LOG.md)）。
+//! 。
 //!
 //! # 它解决什么问题
 //!
-//! ADR-0052 只把帧状态**写进**了录制。写进去不等于能用：[ADR-0050] 的权威状态是
+//!  只把帧状态**写进**了录制。写进去不等于能用： 的权威状态是
 //! `(frame_id, 帧内坐标)`，而 blob 还是扁平的 `f64` 槽。本模块做三件事：
 //!
 //! ```text
@@ -23,9 +23,6 @@
 //!    但 `can_interact` / 嵌套转动检查会与原始世界不一致——「重演结果对，但行为
 //!    变了」是最难查的一类 bug，所以拒绝拍平。
 //!
-//! [ADR-0050]: ../../../devlog/CHANGE_LOG.md
-//! [ADR-0052]: ../../../devlog/CHANGE_LOG.md
-//! [ADR-0053]: ../../../devlog/CHANGE_LOG.md
 
 use crate::frames::{FrameError, FrameId};
 use crate::offset::{Offset, Position};
@@ -34,7 +31,7 @@ use rapier3d::prelude::{RigidBodyHandle, Rotation, Vector};
 
 /// v3 帧 magic（`MPSDR03`）。与 `mps-core` 的 `RECORDING_MAGIC_V3` 逐位相同。
 pub const RECORDING_MAGIC_V3: u64 = 0x4d50534452303331;
-/// v4 帧 magic（`MPSDR04`）：scope 段尾部 4 槽带**星域区块**元数据（ADR-0055）。
+/// v4 帧 magic（`MPSDR04`）：scope 段尾部 4 槽带**星域区块**元数据。
 ///
 /// 不认 v4 会让「场景里只要有区块帧」的真实录制**整段回放失败**——录制端按内容
 /// 选版本，不是按调用方意愿。
@@ -64,7 +61,7 @@ pub const RECORDING_MAGIC_V2: u64 = 0x4d50534452303231;
 pub const LANES_PER_BODY: usize = 13;
 /// v3 scope 段每项槽数（与 `mps-core` 的 `SCOPE_SLOTS` 一致）。
 ///
-/// v4 起是 **16**：尾部 4 槽是星域区块元数据（[ADR-0055]）。
+/// v4 起是 **16**：尾部 4 槽是星域区块元数据。
 pub const SCOPE_SLOTS: usize = 16;
 /// v3 attach 段每项槽数（与 `mps-core` 的 `ATTACH_SLOTS` 一致）。
 pub const ATTACH_SLOTS: usize = 8;
@@ -101,19 +98,18 @@ pub struct RecordedFrame {
     ///
     /// 存父相对量是刻意的：根相对量要靠「沿链乘/加」重算，而重算不是逐位可逆的
     /// （`inverse() * x` 再 `* inverse()` 会掉 ulp）。父相对量是直接拷贝，
-    /// 回放天然逐位精确——这是 ADR-0053 的核心取舍。
+    /// 回放天然逐位精确——这是  的核心取舍。
     pub origin: Offset,
     /// 帧**相对父帧**的姿态（同上，直接拷贝）。
     pub rotation: Rotation,
     /// 帧角速度（本帧度量，rad/s）。
     pub angular_velocity: Vector,
-    /// 该帧是否是**星域区块**（[ADR-0055]）；`None` = 不是。
+    /// 该帧是否是**星域区块**；`None` = 不是。
     ///
     /// 这是 v4 新增的权威元数据：区块索引**不能**从原点反推——「这一帧是不是一个
     /// 区块」这个判断没有别的依据。丢了它，回放后的世界在动力学上仍然逐位一致
     /// （原点被精确拷贝），但 `Frame::sector()` 会消失，宿主按区块加载/卸载就失灵。
     ///
-    /// [ADR-0055]: ../../../devlog/CHANGE_LOG.md
     pub sector: Option<(SectorIndex, u32)>,
 }
 
@@ -133,7 +129,7 @@ pub struct RecordedAttach {
     pub velocity: Vector,
 }
 
-/// 一次**跨帧重挂**（彗星捕获 / 逃逸，[ADR-0054] §5）。
+/// 一次**跨帧重挂**（彗星捕获 / 逃逸， §5）。
 ///
 /// 录制里的事件段把它记成 `kind = 4`；回放侧解出来供宿主/查看器使用。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -241,7 +237,7 @@ fn decode_scope(slots: &[f64]) -> Result<RecordedFrame, ReplayError> {
     })
 }
 
-/// 解 scope 槽 12..16 的**星域区块**元数据（v4，[ADR-0055]）。
+/// 解 scope 槽 12..16 的**星域区块**元数据（v4，）。
 ///
 /// 槽 12 存 `edge_exp + 1`，`0` = 不是区块（v3 帧恒为此值，于是 v3 解出来是
 /// `None`——向后兼容不需要额外分支）。槽 13..16 是 `i128` 格点索引，以 f64 存：
@@ -250,7 +246,6 @@ fn decode_scope(slots: &[f64]) -> Result<RecordedFrame, ReplayError> {
 /// 长度不足 16 槽（v3 帧）直接当「不是区块」——v3 没有那 4 个槽是格式事实，
 /// 不是损坏。
 ///
-/// [ADR-0055]: ../../../devlog/CHANGE_LOG.md
 fn decode_sector_fields(slots: &[f64]) -> Result<Option<(SectorIndex, u32)>, ReplayError> {
     let Some(flag) = slots.get(12).copied() else {
         return Ok(None);
@@ -659,7 +654,7 @@ impl FrameRecording {
 ///  scope_count | scopes.. | attach_count | attaches..`。
 ///
 /// 只接受 `MPSDR03`：v1/v2 帧里没有帧段，从它们「恢复」帧作用域等于凭空造数据。
-/// 见 [ADR-0052](../../../devlog/CHANGE_LOG.md)。
+/// 见 。
 pub fn decode_recording(blob: &[f64]) -> Result<Vec<FrameRecording>, ReplayError> {
     if blob.len() < 2 {
         return Err(ReplayError::Truncated {
@@ -731,14 +726,13 @@ pub trait ReplayTarget {
         velocity: Vector,
     ) -> Result<(), FrameError>;
 
-    /// 把帧的**星域区块**元数据设成录制值（[ADR-0055]）。
+    /// 把帧的**星域区块**元数据设成录制值。
     ///
     /// 默认实现是 no-op，供不关心区块的回放目标使用；`CosmosWorld` 会覆盖它。
     /// 注意它是**必需**的一步而不是可选优化：不设的话回放后
     /// `Frame::sector()` 消失，宿主按区块加载/卸载就失灵了——而动力学依然逐位
     /// 一致，所以这种缺失**不会让任何数值测试变红**。
     ///
-    /// [ADR-0055]: ../../../devlog/CHANGE_LOG.md
     fn set_sector(
         &mut self,
         _frame: FrameId,
@@ -768,7 +762,6 @@ pub trait ReplayTarget {
     /// 而那是静默的（动力学仍然逐位一致）。同一类陷阱在 `set_sector` 上已经踩过
     /// 一次，这条注释是为了不踩第二次。
     ///
-    /// [ADR-0056]: ../../../devlog/CHANGE_LOG.md
     fn set_domain(
         &mut self,
         _frame: FrameId,

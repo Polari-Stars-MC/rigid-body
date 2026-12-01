@@ -123,7 +123,7 @@ struct Bool rigid_body_add_force_flag( struct WorldHandle *, RigidBodyHandleRaw,
 ```
 
 `_flag` 版本把「可选参数」编码成 `uint8_t` 位掩码，避免 ABI 上出现可选语义。
-**已发布的名字、参数、失败哨兵和 `_flag` 变体保持不变** —— 要破坏就新开 ADR。
+**已发布的名字、参数、失败哨兵和 `_flag` 变体保持不变** —— 要破坏就新开 CHANGE_LOG 条目。
 
 ### 5.2 缓冲区输出：**两个不同的返回约定**
 
@@ -200,9 +200,9 @@ struct Bool rigid_body_add_force_flag( struct WorldHandle *, RigidBodyHandleRaw,
 | **buffers 返回值当写入数** | 结果静默截断 | 返回值是**总数**，可能 > capacity |
 | **方向未归一化** | 返回 `FALSE`（至少不静默） | 调 `normalize()` |
 | **`cosmos` 的三个 builder setter 对轨道体无效** | 参数被接受但无效果 | 见下一条 |
-| **`cosmos_builder_set_gravity_scale` / `set_linear_damping` / `lock_translations`** | 轨道体照样被引力驱动、照样满行程 | **这三个入口对轨道积分体是 no-op**（ADR-0040）：引力走独立的 Verlet n-body 路径、阻尼被积分器写回的 `linvel` 覆盖、锁定被直接改 `translation` 绕过 |
-| **光子 `momentum_magnitude = INFINITY`** | 返回 `TRUE` 却拿到 `inf` | 无质量粒子按文档约定用 `INFINITY` 表示「没有静止系」；方向另由单位向量给出（ADR-0037） |
-| **SPH/丁达尔的 `σ` 量级** | 光柱几乎不出现 | `σ ≈ 1/(n·L)`，宏观数密度下是 `1e-3` 量级，不是 `1e-12`（ADR-0021） |
+| **`cosmos_builder_set_gravity_scale` / `set_linear_damping` / `lock_translations`** | 轨道体照样被引力驱动、照样满行程 | **这三个入口对轨道积分体是 no-op**（）：引力走独立的 Verlet n-body 路径、阻尼被积分器写回的 `linvel` 覆盖、锁定被直接改 `translation` 绕过 |
+| **光子 `momentum_magnitude = INFINITY`** | 返回 `TRUE` 却拿到 `inf` | 无质量粒子按文档约定用 `INFINITY` 表示「没有静止系」；方向另由单位向量给出（） |
+| **SPH/丁达尔的 `σ` 量级** | 光柱几乎不出现 | `σ ≈ 1/(n·L)`，宏观数密度下是 `1e-3` 量级，不是 `1e-12`（） |
 
 ---
 
@@ -212,12 +212,12 @@ struct Bool rigid_body_add_force_flag( struct WorldHandle *, RigidBodyHandleRaw,
 
 | 层 | 查什么 |
 | --- | --- |
-| 有限性（ADR-0034） | 86 个零引用入口在 `NaN`/`inf` 输入下不得静默产出非有限值 |
-| 守恒律（ADR-0035） | 动量/角动量/机械能；SPH 密度解析对照 |
-| 解析对照（ADR-0036） | 热力学/相对论/等离子体的教科书闭式解与恒等式 |
-| 历史缺陷（ADR-0037） | 光子动量、SPH 自贡献 |
-| 量纲不变量（ADR-0038） | 轮胎 `μ` 线性、库仑上限 |
-| cosmos ABI（ADR-0040） | `step_n` 等价、三个无效 setter |
+| 有限性（） | 86 个零引用入口在 `NaN`/`inf` 输入下不得静默产出非有限值 |
+| 守恒律（） | 动量/角动量/机械能；SPH 密度解析对照 |
+| 解析对照（） | 热力学/相对论/等离子体的教科书闭式解与恒等式 |
+| 历史缺陷（） | 光子动量、SPH 自贡献 |
+| 量纲不变量（） | 轮胎 `μ` 线性、库仑上限 |
+| cosmos ABI（） | `step_n` 等价、三个无效 setter |
 
 宿主侧若发现与这些不一致，**优先怀疑自己的调用**（单位、归一化、句柄生命周期），
 再看对应专题页的「没做的事」一节 —— 未覆盖的边界都记在那里。

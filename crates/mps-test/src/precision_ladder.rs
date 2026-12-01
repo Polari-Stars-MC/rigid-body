@@ -1,9 +1,9 @@
 //! 精度阶梯对比测试：现在的方法 vs 后续要走的路。
 //!
-//! 这个文件是 [ADR-0042](../../../devlog/CHANGE_LOG.md)、
-//! [ADR-0043](../../../devlog/CHANGE_LOG.md)、
-//! [ADR-0044](../../../devlog/CHANGE_LOG.md) 的落地守门。
-//! 那三条 ADR 的原始实测数据在
+//! 这个文件是 、
+//! 、
+//!  的落地守门。
+//! 那三条早先决定的原始实测数据在
 //! [docs/evidence/composition-strategy.md](../../../docs/evidence/composition-strategy.md)，
 //! 本文件不复刻那些数字表——它钉**行为**，数字由 `--nocapture` 现场打印。
 //!
@@ -11,7 +11,7 @@
 //!
 //! | 档位 | 是什么 | 代表「现在」还是「以后」 |
 //! | --- | --- | --- |
-//! | f64 | 仓库当前唯一标量（ADR-0001） | **现在** |
+//! | f64 | 仓库当前唯一标量 | **现在** |
 //! | `i128` | 整数坐标的精确判定 | 以后（零依赖） |
 //! | `robust` | 自适应展开精确谓词 | 以后 |
 //! | `hyperreal::Rational` | 精确有理数 | 以后（仅参考解层） |
@@ -177,7 +177,7 @@ mod tests {
 
         // The failure is not a rare corner: it is a large share of the
         // near-degenerate population. If this ever drops near zero, the reason
-        // to pay for exact predicates disappears and ADR-0044 todo 3 closes.
+        // to pay for exact predicates disappears and  todo 3 closes.
         assert!(
             rate > 0.10,
             "expected f64 to be wrong on >10% of near-collinear triples, got {:.3}% — \
@@ -328,7 +328,7 @@ mod tests {
         assert!(
             large_rate > 0.05,
             "expected f64 to misjudge >5% of det=±1 triples at 2^32 differences, \
-             got {:.1}% — if f64 became exact here, re-derive ADR-0044",
+             got {:.1}% — if f64 became exact here, re-derive ",
             large_rate * 100.0
         );
 
@@ -437,18 +437,18 @@ mod tests {
 
         // f64 is the ABI scalar; i128 must stay a plain Copy value type, which
         // is exactly what lets it sit in an arena slot without a heap pointer.
-        assert_eq!(f64_sz, 8, "f64 is the ABI scalar (ADR-0001)");
+        assert_eq!(f64_sz, 8, "f64 is the ABI scalar ()");
         assert_eq!(i128_sz, 16, "i128 must stay a plain 16-byte value");
         fn assert_copy<T: Copy>() {}
         assert_copy::<i128>();
         assert_copy::<f64>();
 
         // The exact tiers are heap-backed and much larger. Record the fact so a
-        // future shrink (ADR-0042 §6 trigger 2) becomes visible here.
+        // future shrink ( §6 trigger 2) becomes visible here.
         assert!(
             hyper_real_sz > 8 * f64_sz,
             "hyperreal::Real should stay much larger than f64; \
-             if it shrank below eight f64s, re-check ADR-0042 trigger 2"
+             if it shrank below eight f64s, re-check  trigger 2"
         );
     }
 
@@ -523,7 +523,7 @@ mod tests {
             assert!(
                 widths[i] > 2 * widths[i - 1],
                 "bit width grew only {}x from step {} ({}) to step {} ({}); a bounded \
-                 exact accumulator would invalidate ADR-0043 §5 and re-open \
+                 exact accumulator would invalidate  §5 and re-open \
                  whether exact arithmetic can enter the hot path",
                 widths[i] / widths[i - 1].max(1),
                 i,
@@ -933,7 +933,7 @@ mod tests {
         assert!(
             dd_add < 40.0 * f64_add8,
             "Dd add should stay within ~40x of f64 (got {:.1}x); a regression here \
-             would invalidate ADR-0046 §3",
+             would invalidate  §3",
             dd_add / f64_add8
         );
         assert!(
@@ -1035,18 +1035,18 @@ mod tests {
         println!("  仓库的 shared_arena 已经是这个形状（f64 位模式进 AtomicU64 + seqlock）。");
 
         // Guard the shape of the result, not the absolute numbers. If the exact
-        // tiers ever became competitive on the predicate path, ADR-0044 would
+        // tiers ever became competitive on the predicate path,  would
         // need re-deriving.
         assert!(
             i128_cost < 20.0 * f64_cost,
             "i128 orientation should stay within ~20x of f64 (got {:.1}x); \
-             if it ballooned, re-check ADR-0044",
+             if it ballooned, re-check ",
             i128_cost / f64_cost
         );
         assert!(
             bigrat_cost > 100.0 * i128_cost,
             "BigRational should stay far more expensive than i128 \
-             (got {:.1}x); if that gap closed, re-open ADR-0043 §1",
+             (got {:.1}x); if that gap closed, re-open  §1",
             bigrat_cost / i128_cost
         );
         // Lazy publication must be orders of magnitude cheaper than recomputing,

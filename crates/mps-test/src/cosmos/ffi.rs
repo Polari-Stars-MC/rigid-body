@@ -645,7 +645,7 @@ fn arena_add_force_survives_rapier_force_substeps() {
 }
 
 // ---------------------------------------------------------------------------
-// 参考系图 / 帧作用域的 C ABI（ADR-0049 / ADR-0050）
+// 参考系图 / 帧作用域的 C ABI（ / ）
 //
 // 这一组钉的是**线上契约**，不是内部实现：帧 id 是 1 起（0 = 失败哨兵）、
 // 状态码是 `COSMOS_FRAME_*`、坐标通道是 3×f64。任何一条变了都是 ABI 破坏。
@@ -672,7 +672,7 @@ fn frame_ids_are_one_based_and_zero_is_the_failure_sentinel() {
     // 父子关系：在子帧下再建，逐级加深。
     let grand = cosmos_frame_add_child(&mut world, child, 1e9, 0.0, 0.0);
     assert_eq!(grand, 3);
-    // 深度预算 7（ADR-0054 + ADR-0056 的完整链：宇宙→**宇宙域**→星系→星域→
+    // 深度预算 7（ +  的完整链：宇宙→**宇宙域**→星系→星域→
     // 标定点→恒星→行星→卫星）。
     // `grand` 已经是深度 2，再建 5 级到深度 7（id 4..=8），往下一级才超限。
     let mut deepest = grand;
@@ -818,7 +818,7 @@ fn frame_local_out_distinguishes_frame_from_root_view() {
 }
 
 // ---------------------------------------------------------------------------
-// 帧名 C ABI（ADR-0056 §7）
+// 帧名 C ABI（ §7）
 //
 // 名字是**语义**而不是数值：它让宿主把一串帧号认成现实天体，也是域存档里
 // 「星系名/星域名」的唯一来源。这一组钉四件事：
@@ -980,7 +980,7 @@ fn frame_name_does_not_affect_dynamics() {
     );
 }
 
-/// 预置天体目录的 C ABI 面（ADR-0059）。
+/// 预置天体目录的 C ABI 面。
 ///
 /// 覆盖五个新入口，重点是两条**容易静默错**的约定：
 ///
