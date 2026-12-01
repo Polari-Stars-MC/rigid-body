@@ -22,7 +22,7 @@
 //! build-release  cargo build --release        (also regenerates both headers)
 //! headers        git diff --exit-code -- crates/{mps-core,mps-cosmos}/include/*
 //! metrics        in-process `dump-metrics`, then git diff on metrics.rs
-//! web-audit      <python> crates/mps-web/scripts/web_audit.py
+//! web-audit      i18n parity / anchors / stat-num, in process (web_audit.rs)
 //! ```
 //!
 //! The generated-artifact steps run *after* the builds because cbindgen writes
@@ -41,7 +41,10 @@
 //!   active Rust target, those steps fail on `ring` and the gate reports it.
 //!   That is a real "CI would fail here" signal for a dev box, not a false
 //!   positive — the fix is the toolchain, not skipping the step.
-//! - `web-audit` needs a Python 3 interpreter (`python3` or `python` on PATH).
+//!
+//! `web-audit` used to shell out to a Python script, which made the gate depend
+//! on an interpreter the Rust toolchain does not ship. It now runs in process
+//! (see `web_audit.rs`), so every step is Rust.
 
 use std::path::Path;
 use std::process::Command;
@@ -55,7 +58,6 @@ pub(crate) const ALL_STEPS: &[&str] = &[
     "build-release",
     "headers",
     "metrics",
-    "capability-map",
     "web-audit",
 ];
 
@@ -70,9 +72,8 @@ fn describe(step: &str) -> &'static str {
         "build-release" => "release build; also regenerates rigid_body.h / cosmos.h via cbindgen",
         "headers" => "generated C headers are byte-identical to a fresh build",
         "metrics" => "crates/mps-web/src/metrics.rs matches the generator",
-        "capability-map" => "docs/CAPABILITY_MAP.md matches the sources it is derived from",
         "web-audit" => {
-            "i18n parity, in-page anchors, stat-num hygiene (crates/mps-web/scripts/web_audit.py)"
+            "i18n parity, in-page anchors, stat-num hygiene (in process, crates/xtask/src/web_audit.rs)"
         }
         _ => "unknown step",
     }
@@ -120,8 +121,7 @@ fn command_preview(step: &str) -> &'static str {
         "metrics" => {
             "dump-metrics (in process) + git diff --exit-code -- crates/mps-web/src/metrics.rs"
         }
-        "capability-map" => "capability-map --check (in process)",
-        "web-audit" => "<python> crates/mps-web/scripts/web_audit.py",
+        "web-audit" => "web-audit (in process)",
         _ => "?",
     }
 }
@@ -173,8 +173,7 @@ pub(crate) fn run(root: &Path, opts: &Options) -> Result<String, String> {
             "build-release" => step_cargo(root, opts, "build-release", &["build", "--release"]),
             "headers" => step_headers(root),
             "metrics" => step_metrics(root),
-            "capability-map" => step_capability_map(root),
-            "web-audit" => step_web_audit(root, opts),
+            "web-audit" => step_web_audit(root),
             other => Err(format!("internal: no implementation for step {other:?}")),
         };
         let elapsed = begun.elapsed();
@@ -330,32 +329,8 @@ fn step_metrics(root: &Path) -> Result<String, String> {
     Ok("metrics.rs up to date (18 constants)".to_string())
 }
 
-/// The capability map is derived entirely from source, so "up to date" is
-/// simply "regenerate and compare". Regenerating it here (rather than only
-/// checking) means a stale map is fixed by the same run that reports it — the
-/// diff then shows exactly what moved.
-fn step_capability_map(root: &Path) -> Result<String, String> {
-    crate::capability_map::run(root, true)
-}
-
-fn step_web_audit(root: &Path, opts: &Options) -> Result<String, String> {
-    let python = find_python().ok_or_else(|| {
-        "no python interpreter found (tried python3, python). The web audit is the only \
-         non-Rust gate; install python 3 or pass --skip web-audit."
-            .to_string()
-    })?;
-    let script = root.join("crates/mps-web/scripts/web_audit.py");
-    if !script.is_file() {
-        return Err(format!("missing {}", script.display()));
-    }
-    run_tool(
-        root,
-        opts,
-        &python,
-        &["crates/mps-web/scripts/web_audit.py"],
-        &format!("{python} crates/mps-web/scripts/web_audit.py"),
-    )?;
-    Ok("i18n / anchors / stat-num clean".to_string())
+fn step_web_audit(root: &Path) -> Result<String, String> {
+    crate::web_audit::run(root)
 }
 
 // ---------------------------------------------------------------------------
@@ -424,20 +399,6 @@ fn git_diff(root: &Path, paths: &[&str]) -> Result<String, String> {
         ));
     }
     Ok(String::from_utf8_lossy(&output.stdout).to_string())
-}
-
-fn find_python() -> Option<String> {
-    for candidate in ["python3", "python"] {
-        let ok = Command::new(candidate)
-            .arg("--version")
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false);
-        if ok {
-            return Some(candidate.to_string());
-        }
-    }
-    None
 }
 
 /// Package names of every root-`Cargo.toml` workspace member.

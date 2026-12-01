@@ -32,11 +32,11 @@ mps-web       Dioxus 文档站
 
 ```text
 crates/     10 个 crate（公式、核心、太空、JNI、FFM、测试、文档站、构建辅助、宏、xtask）
-docs/       架构、边界、路线、ADR、证据、mps-core 源码导览
+devlog/     计划（POA）、生成的能力地图、变更日志
 rapier/     vendored rapier3d-f64（独立 workspace）
 ```
 
-源码导览和设计约束从 [docs/README.md](docs/README.md) 进。给代理的操作约定在 [AGENTS.md](AGENTS.md)。
+计划与决策记录从 [devlog/main.md](devlog/main.md) 进；模块文档由文档站承载。给代理的操作约定在 [AGENTS.md](AGENTS.md)。
 
 ## 构建
 
@@ -44,9 +44,9 @@ rapier/     vendored rapier3d-f64（独立 workspace）
 cargo run -p xtask -- verify     # 唯一的验收入口：fmt / clippy / test / release / 生成物 / web audit
 ```
 
-`xtask verify` 跑的八步与 CI 一一对应，退出码就是结论；`cargo run -p xtask -- verify --list` 会打印每一步及其命令。单跑某一条时用 `cargo test -p mps-test <名称>` 或 `cargo build --release -p mps-jni`。
+`xtask verify` 跑的七步与 CI 一一对应，退出码就是结论；`cargo run -p xtask -- verify --list` 会打印每一步及其命令。单跑某一条时用 `cargo test -p mps-test <名称>` 或 `cargo build --release -p mps-jni`。
 
-改 C ABI 之前先查 [docs/CAPABILITY_MAP.md](docs/CAPABILITY_MAP.md)：它由 `cargo run -p xtask -- capability-map` 生成，逐模块列出 C ABI 前缀、导览页、镜像测试、JNI 与测试覆盖。
+改 C ABI 之前看两份生成头文件（`crates/mps-core/include/rigid_body.h`、`crates/mps-cosmos/include/cosmos.h`）：它们是唯一权威的对外入口清单，由 cbindgen 从源码生成，不要手改。
 
 CI 在 Ubuntu、Windows、macOS 上跑同一套默认 features，另加一个 `jni-smoke` job：用真实 JVM 加载 cdylib，跑 `crates/mps-test/java/` 下的 Java fixture。可选的 `anvilkit-bridge`、`relative-force`、`profiler` 默认关闭。
 

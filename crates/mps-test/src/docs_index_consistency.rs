@@ -34,12 +34,25 @@
 //! Deliberately *not* checked: prose accuracy, stale numbers inside a page,
 //! and whether a document is up to date. Those need a human. This module only
 //! proves the graph is connected and the pointers are not broken.
+//!
+//! The `docs/…` paths in the history above are historical: `docs/` was deleted
+//! by the 2026-12-01 structural overhaul. The surviving home for plans,
+//! decisions and the generated capability map is `devlog/`, so the guards read
+//! [`DOC_ROOT`] / [`DOC_ENTRY`]. A guard that pins a deleted directory can only
+//! ever be red — that is exactly how this module failed for a day.
 
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeMap, BTreeSet, VecDeque};
     use std::fs;
     use std::path::{Path, PathBuf};
+
+    /// Documentation root. `docs/` was retired in the 2026-12-01 structural
+    /// overhaul; `devlog/` is where plans, decisions and the generated
+    /// capability map live now.
+    const DOC_ROOT: &str = "devlog";
+    /// The index every other page must be reachable from.
+    const DOC_ENTRY: &str = "devlog/main.md";
 
     /// Project root, resolved from `crates/mps-test`.
     fn project_root() -> PathBuf {
@@ -202,15 +215,16 @@ mod tests {
         path
     }
 
-    /// Check 1: every `.md` under `docs/` is reachable from `docs/README.md`.
+    /// Check 1: every `.md` under the documentation root is reachable from the
+    /// index.
     ///
     /// Unreachable pages are the failure this test exists for: the reader who
     /// follows the documented entry point never learns they exist.
     #[test]
     fn every_doc_page_is_reachable_from_the_docs_index() {
         let root = project_root();
-        let docs = root.join("docs");
-        let entry = docs.join("README.md");
+        let docs = root.join(DOC_ROOT);
+        let entry = root.join(DOC_ENTRY);
 
         let mut files: Vec<PathBuf> = Vec::new();
         collect_md(&docs, &mut files);
@@ -218,7 +232,7 @@ mod tests {
         let mut reachable: BTreeSet<PathBuf> = BTreeSet::new();
         let mut queue: VecDeque<PathBuf> = VecDeque::new();
         let Ok(entry_text) = fs::read_to_string(&entry) else {
-            panic!("docs/README.md is the documented entry point but is unreadable");
+            panic!("{DOC_ENTRY} is the documented entry point but is unreadable");
         };
         reachable.insert(entry.clone());
         queue.push_back(entry);
@@ -236,7 +250,7 @@ mod tests {
             };
             for target in markdown_links(&text) {
                 let resolved = resolve(&current, &target);
-                // Only follow links that stay inside `docs/`.
+                // Only follow links that stay inside the documentation root.
                 if !resolved.starts_with(&docs) || !resolved.is_file() {
                     continue;
                 }
@@ -264,12 +278,11 @@ mod tests {
 
         assert!(
             unreachable.is_empty(),
-            "docs pages that no index links to — a reader following \
-             docs/README.md never finds them: {unreachable:#?}\n  \
+            "pages that no index links to — a reader following \
+             `devlog/main.md` never finds them: {unreachable:#?}\n  \
              Fix by adding a row/link to the index that owns them \
-             (docs/README.md for a new section, devlog/CHANGE_LOG.md for a decision, \
-             docs/evidence/README.md for an evidence record, docs/mps-core.md \
-             for a per-source-file tour). Do not delete the page to make this \
+             (`devlog/main.md` for a new section, `devlog/logs/` for a change record, \
+             `devlog/POA.md` for a plan). Do not delete the page to make this \
              pass unless it is genuinely obsolete."
         );
     }
@@ -280,8 +293,8 @@ mod tests {
     fn every_relative_doc_link_resolves() {
         let root = project_root();
         let mut files: Vec<PathBuf> = Vec::new();
-        collect_md(&root.join("docs"), &mut files);
-        for name in ["AGENTS.md", "README.md", "DESIGN.md", "OPTIMIZATION.md"] {
+        collect_md(&root.join(DOC_ROOT), &mut files);
+        for name in ["AGENTS.md", "README.md"] {
             let p = root.join(name);
             if p.is_file() {
                 files.push(p);
@@ -332,11 +345,8 @@ mod tests {
     /// compares it to its source of truth.
     ///
     /// So this check covers exactly the numbers that **have** a source of truth,
-    /// and nothing else:
-    ///
-    /// - any `<N> 个测试` in a docs page must equal `metrics.rs::TEST_COUNT`;
-    /// - any `<N> 个既无 JNI 绑定也无测试引用` must equal the row in
-    ///   `CAPABILITY_MAP.md`.
+    /// and nothing else: any `<N> 个测试` in a page that describes the present
+    /// must equal `metrics.rs::TEST_COUNT`.
     ///
     /// Numbers with no generator (historical CHANGE_LOG records, benchmark ratios such
     /// as `693×`) are explicitly out of scope: a CHANGE_LOG entry saying "5 tests failed on
@@ -354,35 +364,18 @@ mod tests {
         let root = project_root();
 
         // Pages that make a claim about the **current** repository. Historical
-        // records (ADRs, evidence) legitimately cite the numbers of their own
-        // moment and must never be "fixed" to today's value.
-        const PAGES_THAT_DESCRIBE_THE_PRESENT: &[&str] = &[
-            "docs/ROADMAP.md",
-            "docs/ARCHITECTURE.md",
-            "README.md",
-            "AGENTS.md",
-        ];
+        // records legitimately cite the numbers of their own moment and must
+        // never be "fixed" to today's value.
+        const PAGES_THAT_DESCRIBE_THE_PRESENT: &[&str] = &["README.md", "AGENTS.md"];
 
         let metrics = fs::read_to_string(root.join("crates/mps-web/src/metrics.rs"))
             .expect("metrics.rs must exist (run `cargo run -p xtask -- dump-metrics`)");
         let test_count = generated_const(&metrics, "TEST_COUNT")
             .expect("TEST_COUNT must be a string const in metrics.rs");
 
-        // The orphan count lives in a markdown table row, not in metrics.rs.
-        let capability = fs::read_to_string(root.join("docs/CAPABILITY_MAP.md"))
-            .expect("CAPABILITY_MAP.md must exist (run `cargo run -p xtask -- capability-map`)");
-        let orphan_count = capability
-            .lines()
-            .find(|line| line.starts_with("| 既无 JNI 绑定也无测试引用"))
-            .and_then(|line| {
-                line.split('|')
-                    .filter_map(|cell| cell.trim().parse::<u64>().ok())
-                    .next()
-            });
-
         let mut drift: Vec<String> = Vec::new();
         let mut md_files: Vec<PathBuf> = Vec::new();
-        collect_md(&root.join("docs"), &mut md_files);
+        collect_md(&root.join(DOC_ROOT), &mut md_files);
         md_files.push(root.join("README.md"));
         md_files.push(root.join("AGENTS.md"));
 
@@ -406,22 +399,13 @@ mod tests {
                 if trimmed.starts_with("```") || trimmed.starts_with('>') {
                     continue;
                 }
-                for (label, expected) in [
-                    ("个测试", Some(test_count)),
-                    ("个既无 JNI 绑定也无测试引用", orphan_count),
-                ] {
-                    let Some(want) = expected else {
-                        continue;
-                    };
-                    let Some(found) = number_before_label(line, label) else {
-                        continue;
-                    };
-                    if found != want {
-                        drift.push(format!(
-                            "{rel}:{} says {found} {label}, generated value is {want}",
-                            idx + 1
-                        ));
-                    }
+                if let Some(found) = number_before_label(line, "个测试")
+                    && found != test_count
+                {
+                    drift.push(format!(
+                        "{rel}:{} says {found} 个测试, generated value is {test_count}",
+                        idx + 1
+                    ));
                 }
             }
         }
@@ -431,8 +415,7 @@ mod tests {
         assert!(
             drift.is_empty(),
             "docs state counts that contradict the generated artefacts: {drift:#?}\n  \
-             Either delete the number (preferred — see ROADMAP §5) or make it \
-             match `metrics.rs` / `CAPABILITY_MAP.md`."
+             Either delete the number (preferred) or make it match `metrics.rs`."
         );
     }
 

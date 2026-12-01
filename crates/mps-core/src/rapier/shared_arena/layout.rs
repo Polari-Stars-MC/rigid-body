@@ -19,5 +19,10 @@ pub enum CommandType {
     SetGravityScale = 9,
     SetLinearDamping = 10,
     SetAngularDamping = 11,
+    /// Rejected on the command ring: the 32-byte slot carries no application
+    /// point, so the drain loop answers `ERR_UNSUPPORTED` instead of applying
+    /// the force at the centre of mass (which silently dropped the torque the
+    /// host asked for). Use `rigid_body_add_force_at_point`. Bringing the point
+    /// into shared memory is a command-protocol v3 change (wider slot).
     AddForceAtPoint = 12,
 }

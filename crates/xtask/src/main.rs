@@ -8,10 +8,11 @@
 //!   `dump-metrics`  →  regenerates `crates/mps-web/src/metrics.rs`
 //!   `gen-java`       →  scans `#[java_struct]`/`#[java_enum]` annotations and
 //!                        generates Java value classes under the configured output dir.
+//!   `web-audit`      →  i18n parity, in-page anchors and stat-num hygiene for `mps-web`.
 
-mod capability_map;
 mod gen_java;
 mod verify;
+mod web_audit;
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -24,9 +25,9 @@ fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
     let Some(sub) = args.next() else {
         eprintln!(
-            "xtask: missing subcommand. Expected one of: verify, dump-metrics, gen-java, capability-map\n\
+            "xtask: missing subcommand. Expected one of: verify, dump-metrics, gen-java, web-audit\n\
              Usage: cargo run -p xtask -- verify [--list | --keep-going | --verbose | --skip <step>]\n\
-             Usage: cargo run -p xtask -- capability-map [--check]\n\
+             Usage: cargo run -p xtask -- web-audit\n\
              Usage: cargo run -p xtask -- dump-metrics\n\
              Usage: cargo run -p xtask -- gen-java [output_dir]"
         );
@@ -37,18 +38,16 @@ fn main() -> ExitCode {
 
     match sub.as_str() {
         "verify" => cmd_verify(&workspace_root, args),
-        "capability-map" => {
-            match capability_map::run(&workspace_root, args.any(|a| a == "--check")) {
-                Ok(report) => {
-                    println!("{report}");
-                    ExitCode::from(0)
-                }
-                Err(err) => {
-                    eprintln!("xtask capability-map: {err}");
-                    ExitCode::from(1)
-                }
+        "web-audit" => match web_audit::run(&workspace_root) {
+            Ok(report) => {
+                println!("{report}");
+                ExitCode::from(0)
             }
-        }
+            Err(err) => {
+                eprintln!("xtask web-audit failed: {err}");
+                ExitCode::from(1)
+            }
+        },
         "dump-metrics" => match dump_metrics(&workspace_root) {
             Ok(report) => {
                 println!("{report}");
@@ -74,7 +73,7 @@ fn main() -> ExitCode {
         }
         other => {
             eprintln!(
-                "xtask: unknown subcommand {other:?}. Expected one of: verify, dump-metrics, gen-java, capability-map."
+                "xtask: unknown subcommand {other:?}. Expected one of: verify, dump-metrics, gen-java, web-audit."
             );
             ExitCode::from(2)
         }

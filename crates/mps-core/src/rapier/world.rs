@@ -23,6 +23,7 @@ use crate::rapier::ffi::{
 };
 use crate::rapier::forces::{BodyForceLog, ForceFacade, ForceRegistry};
 use crate::rapier::registry::IdRegistry;
+use crate::rapier::shared_arena::CommandType;
 use crate::rapier::terrain_gravity::TerrainGravitySource;
 
 const MAX_STEP_SECONDS: f64 = 1.0;
@@ -704,6 +705,22 @@ pub extern "C" fn world_step(world: *mut WorldHandle, delta_seconds: f64) {
                 world.inner.buffers.arena_idx_map_body_count = n_bodies;
                 let idx = &world.inner.buffers.arena_idx_map;
                 for (cmd_type, body_idx, a0, a1, a2) in commands {
+                    // Command 12 (`AddForceAtPoint`) has no room for the point
+                    // it is named after: the 32-byte slot carries the force
+                    // only. It used to be applied at the centre of mass, which
+                    // silently dropped the torque the host asked for, so it is
+                    // now rejected rather than approximated. Hosts that need a
+                    // point force call `rigid_body_add_force_at_point`, which
+                    // does carry one; putting the point into shared memory is a
+                    // command-protocol v3 change (wider slot), not a patch.
+                    if cmd_type == CommandType::AddForceAtPoint as u32 {
+                        set_error(
+                            ERR_UNSUPPORTED,
+                            "command 12 (AddForceAtPoint) has no application point in the \
+                             32-byte command slot; call rigid_body_add_force_at_point instead",
+                        );
+                        continue;
+                    }
                     if let Some(Some(h)) = idx.get(body_idx as usize)
                         && let Some(body) = world.inner.bodies.get_mut(*h)
                     {
@@ -777,14 +794,8 @@ pub extern "C" fn world_step(world: *mut WorldHandle, delta_seconds: f64) {
                                 // SetAngularDamping — a0 = damping
                                 body.set_angular_damping(a0);
                             }
-                            12 => {
-                                // AddForceAtPoint — a0..a2 = force. NOTE: currently applies at the
-                                // COM; the point argument is ignored. The 32-byte CommandSlot has
-                                // no room for an application point — a protocol v3 would add it
-                                // (Java side would need updating too). Behavior is intentionally
-                                // unchanged until then.
-                                body.add_force(rapier3d::prelude::Vector::new(a0, a1, a2), true);
-                            }
+                            // 12 (`AddForceAtPoint`) is rejected before this
+                            // match; it never reaches here.
                             _ => {}
                         }
                     }

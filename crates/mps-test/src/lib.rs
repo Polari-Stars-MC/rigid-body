@@ -197,6 +197,11 @@ pub mod ffm_probe;
 // docs 指针）——不属于 rapier 镜像树。
 pub mod docs_index_consistency;
 
+// ABI symbol guard: every name declared in `rigid_body.h` / `cosmos.h` must be
+// linkable in the default build, so the header cannot promise a symbol that a
+// `#[cfg(feature = ...)]` block compiles out.
+pub mod abi_symbols;
+
 //  守门：源 crate 不得内联 #[cfg(test)] 模块（测试一律住 mps-test）。
 pub mod no_inline_cfg_test;
 

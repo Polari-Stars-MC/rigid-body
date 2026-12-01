@@ -1,5 +1,8 @@
 #[cfg(test)]
 mod tests {
+    use mps_core::rapier::error::{
+        ERR_UNSUPPORTED, last_error_clear, last_error_code, last_error_message,
+    };
     use mps_core::rapier::ffi::*;
     use mps_core::rapier::shared_arena::*;
 
@@ -393,6 +396,77 @@ mod tests {
         assert!(
             (arena.f64_at(slot + 48) - 7.0).abs() < 1e-9,
             "vel_z not applied"
+        );
+
+        world_destroy_shared_arena(world);
+        world_destroy(world);
+    }
+
+    /// Command 12 (`AddForceAtPoint`) cannot carry its application point in a
+    /// 32-byte slot. It used to be applied at the centre of mass, which is a
+    /// silently wrong result: the host asked for a force *and* a torque and got
+    /// a pure force. The drain loop must reject it with `ERR_UNSUPPORTED` and
+    /// apply nothing, so the host can see the failure instead of trusting it.
+    #[test]
+    fn world_step_rejects_add_force_at_point_command() {
+        let world = world_create(Vec3 {
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+        });
+        assert!(!world.is_null());
+
+        let mut addr = 0u64;
+        let mut size = 0u64;
+        assert_eq!(
+            world_create_shared_arena(world, 8, 8, 64, 64, &mut addr, &mut size),
+            Bool::TRUE
+        );
+        let arena = ArenaView {
+            ptr: addr as *mut u8,
+        };
+
+        let builder = rigid_body_builder_create(BodyStatus::Dynamic as u32);
+        rigid_body_builder_set_additional_mass(builder, 1.0);
+        let body = rigid_body_builder_build(builder);
+        assert_ne!(world_insert_rigid_body(world, body), 0);
+
+        // Java side: write an AddForceAtPoint(100, 0, 0) command for body 0.
+        let cmd_ring = arena.u64_at(OFF_CMD_RING) as usize;
+        arena.write_u32(cmd_ring, 12); // AddForceAtPoint
+        arena.write_u32(cmd_ring + 4, 0); // body_index
+        arena.write_f64(cmd_ring + 8, 100.0);
+        arena.write_f64(cmd_ring + 16, 0.0);
+        arena.write_f64(cmd_ring + 24, 0.0);
+        arena.write_u32(OFF_CMD_WRITE, 1);
+
+        last_error_clear();
+        world_step(world, 1.0 / 60.0);
+
+        // Consumed like any other command ...
+        assert_eq!(arena.u32_at(OFF_CMD_WRITE), 0, "command not consumed");
+        // ... but reported as unsupported ...
+        assert_eq!(
+            last_error_code(),
+            ERR_UNSUPPORTED,
+            "command 12 must report ERR_UNSUPPORTED"
+        );
+        let raw = last_error_message();
+        assert!(!raw.is_null(), "ERR_UNSUPPORTED must carry a message");
+        let message = unsafe { std::ffi::CStr::from_ptr(raw) }
+            .to_string_lossy()
+            .into_owned();
+        assert!(
+            message.contains("AddForceAtPoint"),
+            "error message must name the rejected command, got {message:?}"
+        );
+        // ... and nothing may have been applied: a silent centre-of-mass force
+        // would have moved the body at 100 m/s^2 for one step.
+        let slot = arena.body_slot(0);
+        assert!(
+            arena.f64_at(slot + 32).abs() < 1e-12,
+            "velocity x = {} — the rejected force was applied anyway",
+            arena.f64_at(slot + 32)
         );
 
         world_destroy_shared_arena(world);
