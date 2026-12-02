@@ -22,12 +22,12 @@ struct Bounds {
 }
 
 #[derive(Clone)]
-struct QuadNode {
+struct OctNode {
     bounds: Bounds,
     mass: f64,
     center_of_mass: Vector3f64,
-    particle: Option<usize>,
-    children: [Option<usize>; 4],
+    particles: Vec<usize>,
+    children: [Option<usize>; 8],
 }
 
 fn params_valid(params: NBodySolverParams) -> bool {
@@ -43,7 +43,9 @@ fn particle_valid(particle: NBodyParticle) -> bool {
 }
 
 fn child_index(bounds: Bounds, position: Vector3f64) -> usize {
-    usize::from(position.x >= bounds.center.x) + 2 * usize::from(position.y >= bounds.center.y)
+    usize::from(position.x >= bounds.center.x)
+        | (usize::from(position.y >= bounds.center.y) << 1)
+        | (usize::from(position.z >= bounds.center.z) << 2)
 }
 
 fn child_bounds(bounds: Bounds, index: usize) -> Bounds {
@@ -52,13 +54,13 @@ fn child_bounds(bounds: Bounds, index: usize) -> Bounds {
         center: Vector3f64::new(
             bounds.center.x + if index & 1 == 0 { -quarter } else { quarter },
             bounds.center.y + if index & 2 == 0 { -quarter } else { quarter },
-            0.0,
+            bounds.center.z + if index & 4 == 0 { -quarter } else { quarter },
         ),
         half_size: quarter,
     }
 }
 
-fn update_mass(node: &mut QuadNode, particle: NBodyParticle) {
+fn update_mass(node: &mut OctNode, particle: NBodyParticle) {
     if particle.mass <= 0.0 {
         return;
     }
@@ -69,39 +71,56 @@ fn update_mass(node: &mut QuadNode, particle: NBodyParticle) {
         / node.mass;
 }
 
+const MAX_OCTREE_DEPTH: u32 = 64;
+const MIN_OCTREE_HALF_SIZE: f64 = 1.0e-9;
+
 fn insert_particle(
-    nodes: &mut Vec<QuadNode>,
+    nodes: &mut Vec<OctNode>,
     node_index: usize,
     particle_index: usize,
     particles: &[NBodyParticle],
+    depth: u32,
 ) {
     update_mass(&mut nodes[node_index], particles[particle_index]);
-    if nodes[node_index].bounds.half_size <= 1.0e-9 {
-        nodes[node_index].particle = Some(particle_index);
-        return;
-    }
-    if nodes[node_index].particle.is_none()
-        && nodes[node_index].children.iter().all(Option::is_none)
+
+    let leaf = nodes[node_index].children.iter().all(Option::is_none);
+    if leaf
+        && (nodes[node_index].particles.is_empty()
+            || nodes[node_index].bounds.half_size <= MIN_OCTREE_HALF_SIZE
+            || depth >= MAX_OCTREE_DEPTH)
     {
-        nodes[node_index].particle = Some(particle_index);
+        // Keep a bucket at the resolution/depth limit: coincident particles
+        // must not overwrite one another or disappear from direct leaf sums.
+        nodes[node_index].particles.push(particle_index);
         return;
     }
-    if let Some(existing) = nodes[node_index].particle.take() {
-        let child = child_index(
-            nodes[node_index].bounds,
-            vec3_to_rapier(particles[existing].position),
-        );
-        let child_node = nodes.len();
-        nodes.push(QuadNode {
-            bounds: child_bounds(nodes[node_index].bounds, child),
-            mass: 0.0,
-            center_of_mass: Vector3f64::zeros(),
-            particle: None,
-            children: [None; 4],
-        });
-        nodes[node_index].children[child] = Some(child_node);
-        insert_particle(nodes, child_node, existing, particles);
+
+    if leaf {
+        let existing = std::mem::take(&mut nodes[node_index].particles);
+        for existing_index in existing {
+            let child = child_index(
+                nodes[node_index].bounds,
+                vec3_to_rapier(particles[existing_index].position),
+            );
+            let child_node = if let Some(child_node) = nodes[node_index].children[child] {
+                child_node
+            } else {
+                let child_node = nodes.len();
+                let child_box = child_bounds(nodes[node_index].bounds, child);
+                nodes.push(OctNode {
+                    bounds: child_box,
+                    mass: 0.0,
+                    center_of_mass: Vector3f64::zeros(),
+                    particles: Vec::new(),
+                    children: [None; 8],
+                });
+                nodes[node_index].children[child] = Some(child_node);
+                child_node
+            };
+            insert_particle(nodes, child_node, existing_index, particles, depth + 1);
+        }
     }
+
     let child = child_index(
         nodes[node_index].bounds,
         vec3_to_rapier(particles[particle_index].position),
@@ -110,17 +129,18 @@ fn insert_particle(
         child_node
     } else {
         let child_node = nodes.len();
-        nodes.push(QuadNode {
-            bounds: child_bounds(nodes[node_index].bounds, child),
+        let child_box = child_bounds(nodes[node_index].bounds, child);
+        nodes.push(OctNode {
+            bounds: child_box,
             mass: 0.0,
             center_of_mass: Vector3f64::zeros(),
-            particle: None,
-            children: [None; 4],
+            particles: Vec::new(),
+            children: [None; 8],
         });
         nodes[node_index].children[child] = Some(child_node);
         child_node
     };
-    insert_particle(nodes, child_node, particle_index, particles);
+    insert_particle(nodes, child_node, particle_index, particles, depth + 1);
 }
 
 fn acceleration_from_mass(
@@ -144,7 +164,7 @@ fn acceleration_from_mass(
 }
 
 fn bh_acceleration(
-    nodes: &[QuadNode],
+    nodes: &[OctNode],
     node_index: usize,
     particle_index: usize,
     particles: &[NBodyParticle],
@@ -156,15 +176,33 @@ fn bh_acceleration(
     if node.mass <= 0.0 {
         return Vector3f64::zeros();
     }
-    if node.particle == Some(particle_index) && node.children.iter().all(Option::is_none) {
-        return Vector3f64::zeros();
-    }
     let position = vec3_to_rapier(particles[particle_index].position);
+    let leaf = node.children.iter().all(Option::is_none);
+    if leaf {
+        let mut acceleration = Vector3f64::zeros();
+        for &other_index in &node.particles {
+            if other_index == particle_index || particles[other_index].mass <= 0.0 {
+                continue;
+            }
+            *direct_count += 1;
+            acceleration += acceleration_from_mass(
+                position,
+                vec3_to_rapier(particles[other_index].position),
+                params.gravitational_constant * particles[other_index].mass,
+                params.softening,
+            );
+        }
+        return acceleration;
+    }
+
+    // Never approximate a cell containing the target particle; doing so would
+    // include part or all of its self-gravity in the monopole.
+    let contains_target = (position.x - node.bounds.center.x).abs() <= node.bounds.half_size
+        && (position.y - node.bounds.center.y).abs() <= node.bounds.half_size
+        && (position.z - node.bounds.center.z).abs() <= node.bounds.half_size;
     let distance = (node.center_of_mass - position).length();
     let width = node.bounds.half_size * 2.0;
-    if node.children.iter().all(Option::is_none)
-        || width / distance.max(EPSILON) < params.opening_angle
-    {
+    if !contains_target && width / distance.max(EPSILON) < params.opening_angle {
         *approximate_count += 1;
         return acceleration_from_mass(
             position,
@@ -173,11 +211,9 @@ fn bh_acceleration(
             params.softening,
         );
     }
+
     let mut acceleration = Vector3f64::zeros();
     for child in node.children.into_iter().flatten() {
-        if nodes[child].children.iter().all(Option::is_none) {
-            *direct_count += 1;
-        }
         acceleration += bh_acceleration(
             nodes,
             child,
@@ -196,14 +232,23 @@ fn root_bounds(particles: &[NBodyParticle]) -> Bounds {
     let mut max_x = f64::NEG_INFINITY;
     let mut min_y = f64::INFINITY;
     let mut max_y = f64::NEG_INFINITY;
+    let mut min_z = f64::INFINITY;
+    let mut max_z = f64::NEG_INFINITY;
     for particle in particles {
         min_x = f64::min(min_x, particle.position.x);
         max_x = f64::max(max_x, particle.position.x);
         min_y = f64::min(min_y, particle.position.y);
         max_y = f64::max(max_y, particle.position.y);
+        min_z = f64::min(min_z, particle.position.z);
+        max_z = f64::max(max_z, particle.position.z);
     }
-    let center = Vector3f64::new(0.5 * (min_x + max_x), 0.5 * (min_y + max_y), 0.0);
-    let half_size = (0.5 * f64::max(max_x - min_x, max_y - min_y)).max(1.0);
+    let center = Vector3f64::new(
+        min_x + (max_x - min_x) * 0.5,
+        min_y + (max_y - min_y) * 0.5,
+        min_z + (max_z - min_z) * 0.5,
+    );
+    let half_size =
+        (0.5 * f64::max(max_x - min_x, f64::max(max_y - min_y, max_z - min_z))).max(1.0);
     Bounds { center, half_size }
 }
 
@@ -416,15 +461,15 @@ pub extern "C" fn astro_nbody_barnes_hut_accelerations(
             set_error(ERR_INVALID_ARGUMENT, "invalid Barnes-Hut particle");
             return Bool::FALSE;
         }
-        let mut nodes = vec![QuadNode {
+        let mut nodes = vec![OctNode {
             bounds: root_bounds(particles),
             mass: 0.0,
             center_of_mass: Vector3f64::zeros(),
-            particle: None,
-            children: [None; 4],
+            particles: Vec::new(),
+            children: [None; 8],
         }];
         for index in 0..particles.len() {
-            insert_particle(&mut nodes, 0, index, particles);
+            insert_particle(&mut nodes, 0, index, particles, 0);
         }
         let Some(out) = crate::ffi::formula_result(unsafe {
             crate::ffi::checked_output_slice(

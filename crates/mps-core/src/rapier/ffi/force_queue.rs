@@ -289,6 +289,13 @@ pub extern "C" fn rigid_body_consume_force_queue(
                     set_error(ERR_INVALID_ARGUMENT, "force queue payload is truncated");
                     return ERR_INVALID_ARGUMENT;
                 };
+                if slot.iter().any(|value| !value.is_finite()) {
+                    set_error(
+                        ERR_INVALID_ARGUMENT,
+                        "force queue payload contains a non-finite body id, force, or torque",
+                    );
+                    return ERR_INVALID_ARGUMENT;
+                }
                 let body_id = slot[0] as u64;
                 let force = Vector::new(slot[1], slot[2], slot[3]);
 

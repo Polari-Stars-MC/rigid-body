@@ -5,6 +5,7 @@
 
 #[cfg(test)]
 mod tests {
+    use mps_core::rapier::error::{ERR_UNSUPPORTED, last_error_code};
     use mps_core::rapier::ffi::{Bool, Vec3, WorldHandle};
     use mps_core::rapier::soft_body::{
         soft_body_build_rope, soft_body_kinetic_energy, soft_body_particle_count,
@@ -109,13 +110,19 @@ mod tests {
     }
 
     #[test]
-    fn unknown_backend_mode_is_rejected() {
+    fn unsupported_or_unknown_backend_mode_is_rejected() {
         let world = make_world();
         assert!(!world.is_null());
         assert_eq!(
+            soft_body_set_backend(world, 0),
+            Bool::FALSE,
+            "the fork backend must not claim to be active until world_step integrates it"
+        );
+        assert_eq!(last_error_code(), ERR_UNSUPPORTED);
+        assert_eq!(
             soft_body_set_backend(world, 7),
             Bool::FALSE,
-            "only 0 (fork) and 1 (upstream) are valid"
+            "unknown backend modes are invalid"
         );
         world_destroy(world);
     }

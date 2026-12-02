@@ -172,6 +172,10 @@ pub fn spherical_harmonics_acceleration(
     let _cos_phi = (r_vec.x * r_vec.x + r_vec.y * r_vec.y).sqrt() / radius;
     let lambda = r_vec.y.atan2(r_vec.x); // longitude
 
+    // The harmonic expansion stores only degree 2 and above; the monopole is
+    // not part of the coefficient arrays and must be added separately.
+    let monopole = -r_vec * (mu / radius.powi(3));
+
     // Precompute P̄ₙₘ
     let pnm = normalized_legendre(sin_phi, n_max as u32);
 
@@ -248,9 +252,9 @@ pub fn spherical_harmonics_acceleration(
     let cf = body.centrifugal_acceleration(position);
 
     Vec3 {
-        x: -(ax + cf.x),
-        y: -(ay + cf.y),
-        z: -(az + cf.z),
+        x: monopole.x - (ax + cf.x),
+        y: monopole.y - (ay + cf.y),
+        z: monopole.z - (az + cf.z),
     }
 }
 

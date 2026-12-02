@@ -965,7 +965,11 @@ fn accel_fn_positional<'a>(
 ) -> impl Fn(mps_formula::ffi::Vec3) -> mps_formula::ffi::Vec3 + 'a {
     move |p: mps_formula::ffi::Vec3| {
         let pos = Position::from_vector(rapier_vec(p));
-        let a = accel_routable(pos, v0, mass, handle, ctx, perturbation.as_ref());
+        let mut a = accel_routable(pos, v0, mass, handle, ctx, perturbation.as_ref());
+        // The positional high-order kernel freezes velocity at v0 for the whole
+        // step, so the Coriolis term uses that same velocity while the centrifugal
+        // term is reevaluated at each composition stage's position.
+        a += ctx.rotational_inertial(pos.to_vector(), v0);
         ffi_vec3(a)
     }
 }

@@ -1,7 +1,9 @@
 #[cfg(test)]
 mod tests {
     use mps_core::rapier::astrophysics::*;
+    use mps_core::rapier::celestial_data::CelestialBody;
     use mps_core::rapier::ffi::*;
+    use mps_core::rapier::gravitational_models::spherical_harmonics_acceleration;
 
     fn params() -> NBodySolverParams {
         NBodySolverParams {
@@ -62,6 +64,80 @@ mod tests {
         }
         assert_eq!(error_code(), ERR_CAPACITY);
         assert_eq!((out[0].x, out[0].y, out[0].z), (12.0, 13.0, 14.0));
+    }
+
+    #[test]
+    fn barnes_hut_preserves_three_dimensional_separation() {
+        use mps_formula::astrophysics::astro_nbody_barnes_hut_accelerations;
+        let particles = [
+            NBodyParticle {
+                position: Vec3 {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.0,
+                },
+                velocity: Vec3::default(),
+                mass: 1.0,
+            },
+            NBodyParticle {
+                position: Vec3 {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 10.0,
+                },
+                velocity: Vec3::default(),
+                mass: 2.0,
+            },
+        ];
+        let mut out = [Vec3::default(); 2];
+        assert_eq!(
+            astro_nbody_barnes_hut_accelerations(
+                particles.as_ptr(),
+                particles.len() as u32,
+                params(),
+                out.as_mut_ptr(),
+                out.len() as u32,
+                std::ptr::null_mut(),
+            ),
+            Bool::TRUE
+        );
+        assert!(out[0].z > 0.0, "lower particle must accelerate toward +z");
+        assert!(out[1].z < 0.0, "upper particle must accelerate toward -z");
+    }
+
+    #[test]
+    fn spherical_harmonics_keeps_monopole_with_zero_coefficients() {
+        let body = CelestialBody {
+            name: "harmonic test",
+            gm: 8.0,
+            equatorial_radius: 1.0,
+            flattening: 0.0,
+            rotation_rate: 0.0,
+            j2: 0.0,
+            j3: 0.0,
+            j4: 0.0,
+            j5: 0.0,
+            j6: 0.0,
+            max_degree: 2,
+            c_coeffs: &[0.0],
+            s_coeffs: &[0.0],
+            ref_radius: 1.0,
+            surface_density: 0.0,
+            scale_height: 0.0,
+            solar_pressure_constant: 0.0,
+        };
+        let acceleration = spherical_harmonics_acceleration(
+            Vec3 {
+                x: 4.0,
+                y: 0.0,
+                z: 0.0,
+            },
+            &body,
+            2,
+        );
+        assert!((acceleration.x + 0.5).abs() < 1.0e-12);
+        assert!(acceleration.y.abs() < 1.0e-12);
+        assert!(acceleration.z.abs() < 1.0e-12);
     }
 
     #[test]

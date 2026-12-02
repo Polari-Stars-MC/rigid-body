@@ -201,7 +201,32 @@ fn force_queue_integration_full_cycle() {
     let ret = rigid_body_consume_force_queue(world, hdr);
     assert_eq!(ret, ERR_INVALID_ARGUMENT);
 
-    // 17. Cleanup
+    // 17. Non-finite payloads must be rejected before entering Rapier.
+    unsafe {
+        (*hdr).capacity = capacity;
+        (*hdr).stride = stride;
+        let payload = (*hdr).payload_mut();
+        let base = 3 * stride as usize;
+        payload[base] = body1_handle as f64;
+        payload[base + 1] = f64::NAN;
+        payload[base + 2] = 0.0;
+        payload[base + 3] = 0.0;
+        payload[base + 4] = 0.0;
+        payload[base + 5] = 0.0;
+        payload[base + 6] = 0.0;
+        let bitmap = (*hdr).bitmap();
+        bitmap[0].store(1u64 << 3, Ordering::Release);
+        let head_ptr = core::ptr::addr_of_mut!((*hdr).head) as *mut std::sync::atomic::AtomicU64;
+        (*head_ptr).store(4, Ordering::Release);
+    }
+    let ret = rigid_body_consume_force_queue(world, hdr);
+    assert_eq!(ret, ERR_INVALID_ARGUMENT);
+    unsafe {
+        let tail_ptr = core::ptr::addr_of!((*hdr).tail) as *const std::sync::atomic::AtomicU64;
+        assert_eq!((*tail_ptr).load(Ordering::Acquire), 3);
+    }
+
+    // 18. Cleanup
     unsafe {
         world_destroy(world);
         std::alloc::dealloc(ptr, layout);

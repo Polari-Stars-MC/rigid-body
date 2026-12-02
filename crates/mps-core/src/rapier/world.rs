@@ -2266,6 +2266,7 @@ pub extern "C" fn world_create_shared_arena(
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
+        let _arena_lock = world.inner.query_lock.write();
         if world.inner.shared_arena.is_some() {
             set_error(
                 ERR_INVALID_ARGUMENT,
@@ -2312,6 +2313,7 @@ pub extern "C" fn world_create_shared_arena(
 pub extern "C" fn world_destroy_shared_arena(world: *mut WorldHandle) {
     ffi_guard((), || {
         if let Some(world) = unsafe { world.as_mut() } {
+            let _arena_lock = world.inner.query_lock.write();
             world.inner.shared_arena = None;
         }
     })
@@ -2327,6 +2329,7 @@ pub extern "C" fn world_get_shared_arena_address(world: *const WorldHandle) -> u
         let Some(world) = (unsafe { world.as_ref() }) else {
             return 0;
         };
+        let _arena_lock = world.inner.query_lock.read();
         world.inner.shared_arena.as_ref().map_or(0, |a| a.address())
     })
 }
@@ -2341,6 +2344,7 @@ pub extern "C" fn world_get_shared_arena_size(world: *const WorldHandle) -> u64 
         let Some(world) = (unsafe { world.as_ref() }) else {
             return 0;
         };
+        let _arena_lock = world.inner.query_lock.read();
         world
             .inner
             .shared_arena
@@ -2360,6 +2364,7 @@ pub extern "C" fn world_reset_shared_arena_events(world: *mut WorldHandle) {
         let Some(world) = (unsafe { world.as_mut() }) else {
             return;
         };
+        let _arena_lock = world.inner.query_lock.write();
         if let Some(ref arena) = world.inner.shared_arena {
             arena.reset_event_ring();
         }

@@ -13,6 +13,7 @@
 use std::sync::atomic::Ordering;
 
 use super::{CMD_SLOT_STRIDE, EVENT_SLOT_STRIDE, OFF_CMD_WRITE};
+use crate::rapier::error::{ERR_CAPACITY, set_error};
 
 impl super::SharedPhysicsArena {
     // -----------------------------------------------------------------------
@@ -38,8 +39,16 @@ impl super::SharedPhysicsArena {
     pub fn drain_commands(&self) -> Vec<(u32, u32, f64, f64, f64)> {
         let mut commands = Vec::new();
         // Clamp to ring capacity: a buggy/overflowing producer must not make
-        // us read past the command ring into the event ring.
-        let write = self.header_u32(OFF_CMD_WRITE).min(self.max_commands);
+        // us read past the command ring into the event ring. The overflow is
+        // still reported so commands cannot disappear silently.
+        let requested = self.header_u32(OFF_CMD_WRITE);
+        if requested > self.max_commands {
+            set_error(
+                ERR_CAPACITY,
+                "shared arena command ring overflow; excess commands were discarded",
+            );
+        }
+        let write = requested.min(self.max_commands);
 
         for read in 0..write {
             let slot = self.cmd_slot_ptr(read);

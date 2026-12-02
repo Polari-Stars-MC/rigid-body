@@ -27,7 +27,7 @@
 
 use crate::rapier::error::{
     ERR_CAPACITY, ERR_INTERNAL, ERR_INVALID_ARGUMENT, ERR_NOT_FOUND, ERR_NULL_POINTER, ERR_OK,
-    clear_error, ffi_guard, set_error,
+    ERR_UNSUPPORTED, clear_error, ffi_guard, set_error,
 };
 use crate::rapier::ffi::{
     Bool, RigidBodyHandleRaw, Sphere, Vec3, WorldHandle, pack_rigid_body_handle,
@@ -1097,11 +1097,10 @@ pub extern "C" fn soft_body_clear_cohesion(world: *mut WorldHandle, id: u32) -> 
 
 /// Selects the soft-body solver backend for this world.
 ///
-/// `mode` is `0` for the fork's own integrator (the historical default) and `1`
-/// for rapier v0.36's official `SoftBody`, which integrates soft bodies inside the
-/// physics pipeline together with their deformable colliders. The C ABI is
-/// identical either way: creation, authoring, queries and destruction all still go
-/// through the same `soft_body_*` entry points.
+/// `mode` is `0` for the fork's historical integrator and `1` for rapier v0.36's
+/// official `SoftBody`. Only the official backend is currently integrated into
+/// `world_step`; mode 0 returns `ERR_UNSUPPORTED` rather than claiming to switch
+/// to a solver that is not run by the world pipeline.
 ///
 /// # Returns
 /// `Bool::TRUE` on success, `Bool::FALSE` on `ERR_*` (null world, unknown mode).
@@ -1122,6 +1121,13 @@ pub extern "C" fn soft_body_set_backend(world: *mut WorldHandle, mode: u32) -> B
             );
             return Bool::FALSE;
         };
+        if backend == crate::rapier::soft_upstream::SoftBodyBackend::Fork {
+            set_error(
+                ERR_UNSUPPORTED,
+                "soft_body_set_backend: fork backend is not integrated into world_step",
+            );
+            return Bool::FALSE;
+        }
         world.inner.soft_backend = backend;
         clear_error();
         Bool::TRUE

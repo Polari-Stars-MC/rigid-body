@@ -368,6 +368,33 @@ mod tests {
         );
     }
 
+    /// High-order framed integrators must include Coriolis and centrifugal terms too.
+    #[test]
+    fn high_order_rotating_frame_adds_inertial_acceleration() {
+        for mode in [OrbitIntegration::Yoshida4, OrbitIntegration::ForestRuth8] {
+            let mut w = frame_world(mode);
+            let root = w.frames_mut().graph_mut().add_root();
+            let spin = w
+                .frames_mut()
+                .graph_mut()
+                .add_child_spinning(root, Offset::ZERO, None, Vector::new(0.0, 0.0, 1.0))
+                .unwrap();
+            let mut builder =
+                satellite_builder(1000.0, Vector::new(1.0, 0.0, 0.0), Vector::ZERO, 0.1);
+            builder = builder.gravity_scale(0.0);
+            let handle = w.insert_body(builder);
+            w.assign_frame(handle, spin).unwrap();
+
+            assert!(matches!(w.step(0.01), StepResult::Stepped(_)));
+            let state = w.frames().state(handle).unwrap();
+            assert!(
+                state.velocity.x > 0.0 && state.velocity.x < 0.02,
+                "{mode:?}: centrifugal acceleration should increase radial velocity, got {}",
+                state.velocity.x
+            );
+        }
+    }
+
     /// 科氏力：沿径向朝外运动时，ω 沿 +z → 偏向 −y（右手系 `−2ω×v`）。
     #[test]
     fn coriolis_deflects_radial_motion() {

@@ -292,6 +292,18 @@ Steps:
 Acceptance: `relativistic_total_energy` resolves to one definition; the guard test lists the
 remaining deliberate mirrors with reasons.
 
+## First repair batch: physics and shared-memory safety
+
+- [x] Restore the monopole term in the spherical-harmonic acceleration path and add a regression check.
+- [x] Replace the Barnes–Hut quadtree with an octree that retains the z dimension and aggregates coincident particles.
+- [x] Add rotational inertial acceleration to the Yoshida4 and ForestRuth8 framed-body path.
+- [x] Reject unsupported fork execution explicitly because the backend is not integrated into world_step.
+- [x] Serialize shared-arena lifecycle changes with the world write lock.
+- [x] Make command-ring overflow observable through the existing error slot without changing the ABI.
+- [x] Reject non-finite force-queue payloads before they enter Rapier.
+
+Acceptance: targeted formula/core/cosmos tests pass where the local build has enough disk space; no published C ABI name or parameter changes; all unsupported paths report an explicit error.
+
 ## Suggested order
 
 1. **P3-2 A** — the only item producing confidently wrong physics today.
