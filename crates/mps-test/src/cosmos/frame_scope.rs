@@ -251,6 +251,105 @@ mod tests {
         assert_eq!(vp.z.to_bits(), vf.z.to_bits());
     }
 
+    /// A celestial source anchored in a **different root** cannot be localized for a
+    /// framed probe, so `localize_celestials_for` records `None` for that one entry.
+    ///
+    /// The contract stated in `CosmosWorld::localize_celestials_for` is "keep a
+    /// root-frame fallback instead of dropping the source": a wrong-but-finite pull is
+    /// easier to diagnose than a force that silently vanishes. This test pins that
+    /// per-entry degradation — it is the reason `AccelContext::celestial_positions` is
+    /// `Option<&[Option<Vector>]>` rather than a flat `&[Vector]`, and the flat form is
+    /// exactly what kept `mps-cosmos` uncompilable from `e13d768` to `7f6776b`.
+    ///
+    /// What this does NOT assert: the numeric value of the fallback. That path reads a
+    /// frame-local coordinate as a root coordinate, which `CelestialSource::position`
+    /// documents as legal only for `frame == None` sources; the physics of that
+    /// fallback is tracked separately. Here we only pin liveness plus "not dropped".
+    #[test]
+    fn cross_root_celestial_source_degrades_per_entry_instead_of_being_dropped() {
+        let gm = get_celestial_body(CelestialBodyId::Earth).gm;
+        let r0 = 7.0e6;
+        let v0 = circular_velocity(gm, r0);
+
+        // Two worlds identical except for `enabled` on the cross-root source: skipping
+        // that source and keeping it must NOT yield the same trajectory.
+        let build = |cross_root_enabled: bool| {
+            let mut w = frame_world(OrbitIntegration::Verlet);
+            let root = w.frames_mut().graph_mut().add_root();
+            let planet = w
+                .frames_mut()
+                .graph_mut()
+                .add_child(root, Offset::new(1.0e7, 0.0, 0.0), None)
+                .unwrap();
+            // An unrelated root: `position_in` across roots fails with `DifferentRoot`,
+            // which is what turns a single table entry into `None`.
+            let other_root = w.frames_mut().graph_mut().add_root();
+            let far_frame = w
+                .frames_mut()
+                .graph_mut()
+                .add_child(other_root, Offset::new(1.0e5, 0.0, 0.0), None)
+                .unwrap();
+
+            let b = satellite_builder(
+                1000.0,
+                Vector::new(1.0e7 + r0, 0.0, 0.0),
+                Vector::new(0.0, v0, 0.0),
+                0.1,
+            )
+            .gravity_scale(0.0);
+            let h = w.insert_body(b);
+            w.assign_frame(h, planet).unwrap();
+
+            // Localizable source: same frame as the probe, sitting at the frame origin.
+            let mut local = mps_cosmos::gravity::CelestialSource::new(
+                get_celestial_body(CelestialBodyId::Earth),
+                get_celestial_body(CelestialBodyId::Earth).max_degree,
+            );
+            local.position = Vector::ZERO;
+            local.frame = Some(planet);
+            w.add_celestial(local);
+
+            // Cross-root source: the exact shape `galaxy` / `exoplanets` register
+            // (`position = ZERO`, `frame = Some(..)`), but living in another root.
+            let mut remote = mps_cosmos::gravity::CelestialSource::new(
+                get_celestial_body(CelestialBodyId::Earth),
+                get_celestial_body(CelestialBodyId::Earth).max_degree,
+            );
+            remote.position = Vector::ZERO;
+            remote.frame = Some(far_frame);
+            remote.enabled = cross_root_enabled;
+            w.add_celestial(remote);
+
+            for _ in 0..60 {
+                assert!(matches!(w.step(1.0), StepResult::Stepped(_)));
+            }
+            w.frames().state(h).unwrap()
+        };
+
+        let kept = build(true);
+        let skipped = build(false);
+
+        let (px, py, pz) = kept.position.xyz();
+        let (vx, vy, vz) = (kept.velocity.x, kept.velocity.y, kept.velocity.z);
+        assert!(
+            px.is_finite() && py.is_finite() && pz.is_finite(),
+            "a cross-root source must not poison the framed state: {px:e} {py:e} {pz:e}"
+        );
+        assert!(
+            vx.is_finite() && vy.is_finite() && vz.is_finite(),
+            "the framed velocity must stay finite: {vx:e} {vy:e} {vz:e}"
+        );
+
+        let (sx, sy, sz) = skipped.position.xyz();
+        assert!(
+            px.to_bits() != sx.to_bits()
+                || py.to_bits() != sy.to_bits()
+                || pz.to_bits() != sz.to_bits(),
+            "the unlocalizable source must still contribute (root-frame fallback), \
+             not be silently dropped"
+        );
+    }
+
     // -------------------------------------------------- 3. recenter 不动动力学
 
     /// `recenter` 在**带帧世界**里拒绝执行：返回 `ZERO` 且什么都不动。

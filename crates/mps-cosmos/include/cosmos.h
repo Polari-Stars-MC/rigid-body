@@ -586,7 +586,7 @@ void cosmos_builder_destroy(struct CosmosRigidBodyBuilder *builder);
  * 创建一个 `CosmosWorld`。
  *
  * 参数：
- * - `dt`：积分步长（秒），合法范围 `0 < dt ≤ 30`；
+ * - `dt`：积分步长（秒），合法范围 `0 < dt ≤ 10`；
  * - `solver_iterations`、`ccd_substeps`：rapier 求解器参数；
  * - `orbit_integration`：0 = `RapierForce`（默认），1 = `Verlet`，
  *   2 = `Yoshida4`，3 = `Yoshida4Kahan`，4 = `ForestRuth8`，5 = `ForestRuth8Kahan`；
@@ -694,7 +694,7 @@ uint8_t cosmos_world_set_perturbation(struct CosmosWorld *world,
  * - `-1`：`Substepped`（拆子步完成）；
  * - `-2`：`Skipped(NonFinite)`（dt 为 NaN/Inf）；
  * - `-3`：`Skipped(NonPositive)`（dt ≤ 0）；
- * - `-4`：`Skipped(TooLarge)`（dt 超过 30s 硬上限）；
+ * - `-4`：`Skipped(TooLarge)`（dt 超过 10s 硬上限）；
  * - [`i32::MIN`]：**panic 兜底哨兵**（[`STEP_PANIC_SENTINEL`]）——不可能与
  *   任何合法返回混淆；此时已 `set_error(ERR_INTERNAL, "internal panic")`，
  *   宿主可用 `abiLastErrorCode` 区分。

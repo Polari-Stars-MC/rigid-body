@@ -104,16 +104,25 @@ pub struct AccelContext<'a> {
     ///
     /// 见 。
     pub frame_angular_velocity: Vector,
-    /// 天体源的**已定位坐标表**（与 `celestials` 同序，单位矢量，探针坐标系）。
+    /// Celestial sources' **localized coordinate table** (same order as `celestials`,
+    /// expressed in the probe's frame).
     ///
-    /// `Some` 时 [`celestial_segment`] 用它代替 `src.position` 做减法——这就是
-    ///  的 NCA 口径：世界侧用最近公共祖先把源降到探针的帧，力律只做
-    /// 一次减法。`None` 时退回根帧口径（`frame_origin` 路径），与改动前逐位一致。
+    /// Outer `Option`: `Some` means the table exists, so [`celestial_segment`] uses it
+    /// instead of `src.position` for the subtraction — the NCA convention, where the
+    /// world side lowers every source into the probe's frame and the force law only
+    /// performs one subtraction. `None` means "no table at all": the root-frame path
+    /// through `frame_origin`, bit-identical to the pre-NCA behaviour.
     ///
-    /// 为什么必须走 NCA：`1e26` 处 ulp 是 `1.6e10 m`，而星-行星距离 `1.5e11 m`
-    /// 在那个量级上只剩一位数字。绕根定位会把引力方向算歪。
+    /// Inner `Option` (one entry per source): `None` marks a source that cannot be
+    /// localized for this probe (typically a different root, where `position_in`
+    /// returns `DifferentRoot`). Only that entry falls back to the root-frame path;
+    /// the rest of the table stays usable. The table length always equals
+    /// `celestials.len()`, and a short table degrades the same way.
     ///
-    pub celestial_positions: Option<&'a [Vector]>,
+    /// Why NCA is mandatory: at `1e26` the ulp is `1.6e10 m`, so a star-to-planet
+    /// distance of `1.5e11 m` keeps only one significant digit when the subtraction is
+    /// done around the root, and the gravitational direction comes out wrong.
+    pub celestial_positions: Option<&'a [Option<Vector>]>,
 }
 
 impl AccelContext<'_> {
@@ -365,13 +374,22 @@ fn celestial_segment(probe: Position, velocity: Vector, ctx: &AccelContext<'_>) 
     } else {
         let has_relativistic = !matches!(relativistic, crate::world::RelativisticCorrection::None);
         for (i, src) in celestials.iter().enumerate() {
-            // 相对位移在这里显式形成：力律只接收 `Offset`（ P0），
-            // 浮动原点重定心的不变性因此不依赖力律函数体里的隐式减法。
+            // Relative displacement is formed explicitly here: the force law only
+            // receives an `Offset`, so the invariance under floating-origin recentering
+            // does not rely on an implicit subtraction inside the force law.
             //
-            // 帧作用域：优先用**已定位**的源坐标（世界侧用最近
-            // 公共祖先降到探针的帧，全程小量）；没有该表时退回根帧口径。
-            let d = match ctx.celestial_positions.and_then(|t| t.get(i)) {
-                Some(local) => src.offset_to_prelocalized(probe, *local),
+            // Frame scope: prefer the **localized** source coordinate (the world side
+            // lowers it into the probe's frame through the nearest common ancestor, so
+            // every subtraction happens at the local scale). A `None` entry means that
+            // single source could not be localized and falls back to the root-frame
+            // convention; a missing table does the same for every source.
+            let d = match ctx
+                .celestial_positions
+                .and_then(|t| t.get(i))
+                .copied()
+                .flatten()
+            {
+                Some(local) => src.offset_to_prelocalized(probe, local),
                 None => src.offset_to_localized(probe, ctx.frame_origin),
             };
             acc += celestial_acceleration(d, src);

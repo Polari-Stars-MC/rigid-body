@@ -80,7 +80,7 @@ unsafe fn direct_double_buffer_as_slice_len(
     address: i64,
     len: usize,
 ) -> Option<&'static mut [f64]> {
-    if address == 0 || len == 0 || (address as usize) % std::mem::align_of::<f64>() != 0 {
+    if address == 0 || len == 0 || !(address as usize).is_multiple_of(std::mem::align_of::<f64>()) {
         return None;
     }
     // SAFETY: upheld by the caller (see the # Safety contract above).
@@ -165,7 +165,7 @@ pub(crate) fn write_vec3_to_slot_checked(
 ) -> bool {
     if slot == 0
         || capacity_bytes < std::mem::size_of::<crate::rapier::ffi::Vec3>()
-        || (slot as usize) % std::mem::align_of::<f64>() != 0
+        || !(slot as usize).is_multiple_of(std::mem::align_of::<f64>())
     {
         return false;
     }
@@ -192,7 +192,7 @@ pub(crate) fn write_quat_to_slot_checked(
 ) -> bool {
     if slot == 0
         || capacity_bytes < std::mem::size_of::<crate::rapier::ffi::Quat>()
-        || (slot as usize) % std::mem::align_of::<f64>() != 0
+        || !(slot as usize).is_multiple_of(std::mem::align_of::<f64>())
     {
         return false;
     }
@@ -215,7 +215,7 @@ pub unsafe fn write_f64_slice(slot: i64, values: &[f64], capacity: i32) -> i32 {
         return 0;
     }
     let count = values.len().min(capacity as usize);
-    if (slot as usize) % std::mem::align_of::<f64>() != 0 {
+    if !(slot as usize).is_multiple_of(std::mem::align_of::<f64>()) {
         return 0;
     }
     // SAFETY: caller guarantees writable space for `count` elements.

@@ -8094,6 +8094,12 @@ struct Bool rigid_body_add_force_at_local_point(struct WorldHandle *world,
                                                 struct Bool wake_up);
 
 /**
+ * Add a pure torque to a dynamic body.
+ *
+ * `local_point` is validated for finiteness to preserve symmetry with the
+ * force-at-local-point entry point, but it has no effect: torque is a free
+ * vector and does not depend on the point where it is specified.
+ *
  * # Safety
  *
  * `world` must be a live pointer returned by `world_create`, or null.
@@ -8873,11 +8879,10 @@ struct Bool soft_body_clear_cohesion(struct WorldHandle *world, uint32_t id);
 /**
  * Selects the soft-body solver backend for this world.
  *
- * `mode` is `0` for the fork's own integrator (the historical default) and `1`
- * for rapier v0.36's official `SoftBody`, which integrates soft bodies inside the
- * physics pipeline together with their deformable colliders. The C ABI is
- * identical either way: creation, authoring, queries and destruction all still go
- * through the same `soft_body_*` entry points.
+ * `mode` is `0` for the fork's historical integrator and `1` for rapier v0.36's
+ * official `SoftBody`. Only the official backend is currently integrated into
+ * `world_step`; mode 0 returns `ERR_UNSUPPORTED` rather than claiming to switch
+ * to a solver that is not run by the world pipeline.
  *
  * # Returns
  * `Bool::TRUE` on success, `Bool::FALSE` on `ERR_*` (null world, unknown mode).

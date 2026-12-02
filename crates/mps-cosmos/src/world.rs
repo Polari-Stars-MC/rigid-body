@@ -1579,7 +1579,7 @@ impl CosmosWorld {
     /// 每一项是「该源在探针帧里的坐标」：
     ///
     /// - 源声明了 `frame` 时走 [`FrameGraph::position_in`]（NCA，路径最短）；不同
-    ///   root 没有合法局部坐标，按 `None` 标记并跳过该源；
+    ///   root 没有合法局部坐标，按 `None` 标记（由调用方退回根帧口径，不丢弃该源）；
     /// - 源未声明帧时按根帧处理，使用 [`FrameGraph::position_from_root`]。
     ///
     /// 绕根是错的：`1e26` 处 ulp 是 `1.6e10 m`，星-行星 `1.5e11 m` 的间距在那个

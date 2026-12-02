@@ -217,11 +217,11 @@ pub extern "C" fn articulation_body_create(
                 };
                 // Implicit servo spring toward the initial target. `insert`
                 // already created the MultibodyLink; set the spring on it.
-                if let Some((mb, link_id)) = world.inner.multibody_joints.get_mut(jh) {
-                    if let Some(link) = mb.link_mut(link_id) {
-                        // Angular X is the revolute DoF (index 3 = DIM + 0).
-                        link.joint.set_spring(3, stiffness, target);
-                    }
+                if let Some((mb, link_id)) = world.inner.multibody_joints.get_mut(jh)
+                    && let Some(link) = mb.link_mut(link_id)
+                {
+                    // Angular X is the revolute DoF (index 3 = DIM + 0).
+                    link.joint.set_spring(3, stiffness, target);
                 }
                 joints.push(jh);
             }
