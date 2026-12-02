@@ -8,6 +8,11 @@ mps-formula = { path = "../mps-formula" }
 mps-core = { path = "../mps-core" }
 mps-cosmos = { path = "../mps-cosmos" }
 mps-ffm = { path = "../mps-ffm" }
+# The JNI surface is a `cdylib` **and** an `rlib`, so the mirror can call the
+# generated `extern "system"` entries directly (`src/jni_null_args.rs`). Without
+# this, the null-argument guards could only be reasoned about, never executed.
+mps-jni = { path = "../mps-jni" }
+ljni = { workspace = true }
 rapier3d = { workspace = true }
 smallvec = { workspace = true }
 hashbrown = { workspace = true }

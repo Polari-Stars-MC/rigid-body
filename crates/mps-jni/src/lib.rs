@@ -67,6 +67,27 @@ fn pm<T>(value: jlong) -> *mut T {
     value as isize as *mut T
 }
 
+/// Copy one value out of a caller-supplied buffer, or report `ERR_NULL_POINTER`.
+///
+/// The Java surface passes raw addresses as `long`, and `null`/`0` is a value a
+/// caller can reach by accident (an uninitialised `Unsafe` field, a failed
+/// allocation, or a fixture that only fills the pointer on success). Dereferencing
+/// it inside a JNI entry kills the whole JVM: `catch_unwind` cannot catch an access
+/// violation, so every **by-value** read of a caller pointer goes through this
+/// guard instead of a bare `*p::<T>(..)`.
+///
+/// Out-parameters do not need this: the core FFI already validates them
+/// (`out.as_mut()` → `ERR_NULL_POINTER`), it is only the `T`-by-value arguments
+/// that the JNI layer has to materialise itself.
+fn read_arg<T: Copy>(ptr: *const T) -> Option<T> {
+    if ptr.is_null() {
+        er::set_error(er::ERR_NULL_POINTER, "null pointer argument");
+        return None;
+    }
+    // SAFETY: non-null, and the caller's contract makes it a live, aligned `T`.
+    Some(unsafe { *ptr })
+}
+
 fn jb(value: jint) -> Bool {
     Bool((value != 0) as u8)
 }
@@ -1304,9 +1325,10 @@ jni!(boolean servoBodyDestroy(long world, int id) {
 // friction@80, restitution@88); `material` is a `long` to one 40-byte
 // FractureMaterial buffer.
 jni!(long fractureMeshBodyCreate(long world, int shape_type, double a, double b, double c, double d, double tx, double ty, double tz, long fragments, int fragment_count, long material, int connect_fragments) {
+    let Some(material) = read_arg(p::<FractureMaterial>(material)) else { return -1 };
     handle_or_fail(fm::fracture_mesh_body_create(m::<WH>(world), sd(shape_type,a,b,c,d), v3(tx,ty,tz),
         p::<FractureFragmentDesc>(fragments), fragment_count as u32,
-        unsafe { *p::<FractureMaterial>(material) }, jb(connect_fragments)) as u64)
+        material, jb(connect_fragments)) as u64)
 });
 jni!(boolean fractureMeshBodyTrigger(long world, int id) {
     fm::fracture_mesh_body_trigger(m::<WH>(world), u32_from_jint(id)).0 as jbyte
@@ -1586,18 +1608,26 @@ jni!(double molecularVacuumCoulombConstant() { mol::molecular_vacuum_coulomb_con
 // lennard_jones_force@56, coulomb_force@80, total_force@104). The caller fills
 // the two particle buffers with Unsafe; the report buffer is written back.
 jni!(boolean molecularApplyPairForces(long world, long body_a, long body_b, long particle_a, long particle_b, double coulomb_constant, double relative_permittivity, double cutoff_radius, double softening, int lennard_jones_enabled, int coulomb_enabled, int wake_up, long out_report) {
+    let (Some(particle_a), Some(particle_b)) = (
+        read_arg(p::<MolecularParticle>(particle_a)),
+        read_arg(p::<MolecularParticle>(particle_b)),
+    ) else { return 0 };
     mol::molecular_apply_pair_forces(
         m::<WH>(world), body_a as RRaw, body_b as RRaw,
-        unsafe { *p::<MolecularParticle>(particle_a) }, unsafe { *p::<MolecularParticle>(particle_b) },
+        particle_a, particle_b,
         MolecularForceLaw { coulomb_constant, relative_permittivity, cutoff_radius, softening, lennard_jones_enabled: jb(lennard_jones_enabled), coulomb_enabled: jb(coulomb_enabled) },
         jb(wake_up), pm::<MolecularPairReport>(out_report)).0 as jbyte
 });
 jni!(boolean molecularApplyPairForcesFlag(long world, long body_a, long body_b, long particle_a, long particle_b, double coulomb_constant, double relative_permittivity, double cutoff_radius, double softening, int lennard_jones_enabled, int coulomb_enabled, int wake_up, long out_report) {
-mol::molecular_apply_pair_forces_flag(
-m::<WH>(world), body_a as RRaw, body_b as RRaw,
-unsafe { *p::<MolecularParticle>(particle_a) }, unsafe { *p::<MolecularParticle>(particle_b) },
-MolecularForceLaw { coulomb_constant, relative_permittivity, cutoff_radius, softening, lennard_jones_enabled: jb(lennard_jones_enabled), coulomb_enabled: jb(coulomb_enabled) },
-jb(wake_up), pm::<MolecularPairReport>(out_report)) as jbyte
+    let (Some(particle_a), Some(particle_b)) = (
+        read_arg(p::<MolecularParticle>(particle_a)),
+        read_arg(p::<MolecularParticle>(particle_b)),
+    ) else { return 0 };
+    mol::molecular_apply_pair_forces_flag(
+        m::<WH>(world), body_a as RRaw, body_b as RRaw,
+        particle_a, particle_b,
+        MolecularForceLaw { coulomb_constant, relative_permittivity, cutoff_radius, softening, lennard_jones_enabled: jb(lennard_jones_enabled), coulomb_enabled: jb(coulomb_enabled) },
+        jb(wake_up), pm::<MolecularPairReport>(out_report)) as jbyte
 });
 
 // =========================================================================
@@ -1621,7 +1651,8 @@ jni!(boolean fractureStressIntensityFactor(double stress, double crack_length, d
     fr::fracture_stress_intensity_factor(stress, crack_length, geometry_factor, fracture_toughness, pm::<StressIntensityReport>(out_report)).0 as jbyte
 });
 jni!(boolean fractureGriffithCriterion(double stress, double crack_length, long material, long out_report) {
-    fr::fracture_griffith_criterion(stress, crack_length, unsafe { *p::<FractureMaterial>(material) }, pm::<GriffithReport>(out_report)).0 as jbyte
+    let Some(material) = read_arg(p::<FractureMaterial>(material)) else { return 0 };
+    fr::fracture_griffith_criterion(stress, crack_length, material, pm::<GriffithReport>(out_report)).0 as jbyte
 });
 jni!(boolean fractureMinerDamage(long cycle_counts, int count, long cycles_to_failure, long out_report) {
     fr::fracture_miner_damage(p::<f64>(cycle_counts), p::<f64>(cycles_to_failure), count as u32, pm::<MinerDamageReport>(out_report)).0 as jbyte
@@ -1990,15 +2021,27 @@ jni_space!(void cosmosBuilderSetGravityScale(long builder, double value) {
     if let Some(b) = builder_mut(builder) { b.gravity_scale = value; }
 });
 // **激活**平移锁定（动态刚体不再平动，仅可转动）。
-// `RigidBodyBuilder::lock_translations` 是消费 self 的链式 API，这里
-// 把裸指针的 builder 取出、调用后再放回原地，等价于链尾 `.lock_translations()`。
+// `RigidBodyBuilder::lock_translations` 是消费 self 的链式 API，所以这里在
+// **原地**改写：`ptr::read` 取出值、变换、再 `ptr::write` 写回同一块内存，
+// 等价于链尾 `.lock_translations()`，而调用方手里的地址始终有效。
+//
+// 旧写法是 `Box::from_raw` → 变换 → `Box::into_raw(Box::new(..))` 并把新地址
+// 丢进 `let _ =`：旧分配被释放、Java 侧的 `long` 变成悬垂指针——后续任何
+// `cosmosBuilderSet*` 都是 use-after-free，`cosmosWorldInsertBody` 是对野指针
+// `Box::from_raw`（分配器复用同一地址时还会"看起来正常"），
+// `cosmosBuilderDestroy` 则是 double free。
 jni_space!(void cosmosBuilderLockTranslations(long builder) {
-    if builder != 0 {
-        unsafe {
-            let b = Box::from_raw(builder as *mut RigidBodyBuilder);
-            let b = b.lock_translations();
-            let _ = Box::into_raw(Box::new(b));
-        }
+    if builder == 0 {
+        return;
+    }
+    let raw = builder as *mut RigidBodyBuilder;
+    // SAFETY: `raw` is non-null and points at a live builder allocated by
+    // `cosmosSatelliteBuilder` / `cosmosFixedBodyBuilder`. `read` moves the value out
+    // and `write` puts the transformed value back into the same allocation, so the
+    // address handed to Java stays valid.
+    unsafe {
+        let owned = std::ptr::read(raw);
+        std::ptr::write(raw, owned.lock_translations());
     }
 });
 // 显式释放一个**未插入**的 builder。插入 `cosmosInsertBody` 后所有权已
@@ -3484,10 +3527,11 @@ jni!(int disasterSampleWind(long world, double px, double py, double pz, long ou
 // the body's local space; `edge_shrink` is a fraction in [0.0, 0.5) removed
 // from each side of every fragment's half-extents (0.0 keeps exact cells).
 jni!(long fractureMeshBodyCreateWithVoronoi(long world, int shape_type, double a, double b, double c, double d, double tx, double ty, double tz, double min_x, double min_y, double min_z, double max_x, double max_y, double max_z, long seeds, int seed_count, long material, int connect_fragments, double edge_shrink) {
+    let Some(material) = read_arg(p::<FractureMaterial>(material)) else { return -1 };
     fm::fracture_mesh_body_create_with_voronoi(wm(world), sd(shape_type,a,b,c,d), v3(tx,ty,tz),
         v3(min_x,min_y,min_z), v3(max_x,max_y,max_z),
         p::<Vec3>(seeds), seed_count as u32,
-        unsafe { *p::<FractureMaterial>(material) }, jb(connect_fragments), edge_shrink) as jlong
+        material, jb(connect_fragments), edge_shrink) as jlong
 });
 
 jni!(boolean fractureMeshBodyEnableImpactDamage(long world, int id, double scale, double threshold) {

@@ -215,6 +215,11 @@ pub mod verify_ffi_guard;
 // Java fixture declarations must remain exact matches for JNI macro exports.
 pub mod jni_signature_consistency;
 
+// JNI null-argument guards: the entries that read a `T` by value out of a caller
+// `long` buffer must report ERR_NULL_POINTER instead of faulting the JVM, and the
+// builder handle must survive `cosmosBuilderLockTranslations`.
+pub mod jni_null_args;
+
 // 精度阶梯对比：f64 / i128 / robust / 精确有理数 的精度·速度·内存，
 // 是  的落地守门。跨精度层，不属于镜像树。
 pub mod precision_ladder;

@@ -3800,10 +3800,12 @@ version = "0.1.4"
 dependencies = [
  "hashbrown 0.17.1",
  "hyperreal",
+ "jni 0.21.1",
  "mps-core",
  "mps-cosmos",
  "mps-ffm",
  "mps-formula",
+ "mps-jni",
  "num-bigint",
  "num-rational",
  "num-traits",
