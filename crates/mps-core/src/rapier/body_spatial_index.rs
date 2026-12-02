@@ -54,13 +54,25 @@ impl BodySpatialIndex {
         }
     }
 
-    pub fn update(&mut self, handle: RigidBodyHandle, body: &RigidBody, dt: f64) {
+    pub fn update(
+        &mut self,
+        handle: RigidBodyHandle,
+        body: &RigidBody,
+        colliders: &ColliderSet,
+        dt: f64,
+    ) {
         let index = handle.into_raw_parts().0 as usize;
+        let shape_radius = body
+            .colliders()
+            .iter()
+            .filter_map(|h| colliders.get(*h))
+            .map(|c| c.compute_aabb().half_extents().length())
+            .fold(0.0, f64::max);
         let value = (body.is_dynamic() && body.translation().is_finite()).then_some((
             handle,
             body.translation(),
             body.linvel(),
-            body.angvel().length(),
+            body.angvel().length() + shape_radius,
         ));
         if index >= self.entries.len() {
             if value.is_none() {
@@ -138,11 +150,11 @@ impl BodySpatialIndex {
         }
     }
 
-    pub fn sync(&mut self, bodies: &RigidBodySet, dt: f64) {
+    pub fn sync(&mut self, bodies: &RigidBodySet, colliders: &ColliderSet, dt: f64) {
         for &index in &bodies.spatial_changes()[self.cursor..] {
             // Resolve the latest generation, including remove/reinsert before query.
             if let Some((body, handle)) = bodies.get_unknown_gen(index) {
-                self.update(handle, body, dt);
+                self.update(handle, body, colliders, dt);
             } else if let Some(entry) = self.entries.get_mut(index as usize)
                 && entry.take().is_some()
             {

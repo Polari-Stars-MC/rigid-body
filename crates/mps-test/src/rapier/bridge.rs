@@ -12,7 +12,7 @@ mod tests {
             y: -2.5,
             z: 3.5,
         };
-        assert!(write_vec3_to_slot(slot, v));
+        assert!(unsafe { write_vec3_to_slot(slot, v) });
         assert!((buf[0] - 1.5).abs() < 1e-15);
         assert!((buf[1] + 2.5).abs() < 1e-15);
         assert!((buf[2] - 3.5).abs() < 1e-15);
@@ -20,7 +20,15 @@ mod tests {
 
     #[test]
     fn write_vec3_rejects_null() {
-        assert!(!write_vec3_to_slot(0, Vec3::default()));
+        assert!(!unsafe { write_vec3_to_slot(0, Vec3::default()) });
+    }
+
+    #[test]
+    fn direct_buffer_slice_rejects_misaligned_address() {
+        let mut bytes = [0u8; 32];
+        assert!(
+            unsafe { direct_double_buffer_as_slice((bytes.as_mut_ptr() as i64) + 1, 1) }.is_none()
+        );
     }
 
     #[test]

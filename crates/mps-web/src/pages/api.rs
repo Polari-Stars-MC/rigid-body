@@ -27,7 +27,7 @@ pub fn Api() -> Element {
             p { class: "p-muted", { t!("api-header-body") } }
             div { class: "code-block",
                 pre { code {
-                    "// crates/mps-core/include/rigid_body.h\n// Generated with cbindgen:0.29.4 — do not edit by hand.\n#include <stdbool.h>\n#include <stdint.h>\n#include <stdlib.h>\n\ntypedef struct WorldHandle WorldHandle;\nuint32_t world_create(double dt, uint32_t iters, uint32_t ccd);"
+                    "// crates/mps-core/include/rigid_body.h\n// Generated with cbindgen:0.29.4 — do not edit by hand.\n#include <stdbool.h>\n#include <stdint.h>\n#include <stdlib.h>\n\ntypedef struct WorldHandle WorldHandle;\nstruct Vec3 { double x, y, z; };\nstruct WorldHandle *world_create(struct Vec3 gravity);"
                 } }
             }
         }
@@ -100,7 +100,7 @@ pub fn Api() -> Element {
             p { class: "p-lead", { t!("api-error-lead") } }
             div { class: "code-block",
                 pre { code {
-                    "// 错误码 + 线程局部消息两件套\n#define ERR_OK              0\n#define ERR_NULL_POINTER    1\n#define ERR_INVALID_ARGUMENT 2\n#define ERR_INTERNAL        3\n\nuint32_t last_error_code(void);\nconst char *last_error_message(void);\nvoid last_error_clear(void);"
+                    "// 错误码 + 线程局部消息两件套\n#define ERR_OK              0\n#define ERR_NULL_POINTER    1\n#define ERR_INVALID_ARGUMENT 2\n#define ERR_NOT_FOUND        3\n#define ERR_CAPACITY         4\n#define ERR_UNSUPPORTED       5\n#define ERR_INTERNAL          6\n\nuint32_t last_error_code(void);\nconst char *last_error_message(void);\nvoid last_error_clear(void);"
                 } }
             }
             p { class: "p-note", { t!("api-error-note") } }
@@ -112,14 +112,14 @@ pub fn Api() -> Element {
             div { class: "code-block",
                 pre { code {
                     r#"// 1. 创建 world
-WorldHandle *w = world_create(dt, iters, ccd);
+WorldHandle *w = world_create((struct Vec3){ .x = 0.0, .y = -9.81, .z = 0.0 });
 
 // 2. 构造刚体 + 碰撞体
 RigidBodyBuilderHandle rb = rigid_body_builder_create(...);
-RigidBodyHandleRaw h   = world_add_rigid_body(w, rb);
+RigidBodyHandleRaw h   = world_insert_rigid_body(w, rb);
 
 // 3. 步进
-world_step(w);
+world_step(w, 1.0 / 60.0);
 
 // 4. 查询 + 读写状态
 Vec3 p; rigid_body_translation_out(w, h, &p);

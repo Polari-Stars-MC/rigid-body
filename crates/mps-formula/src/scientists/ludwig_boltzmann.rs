@@ -197,6 +197,7 @@ pub mod formulas {
         if !finite_5(temperature, molar_volume, a, b, 0.0)
             || temperature <= 0.0
             || molar_volume <= 0.0
+            || molar_volume <= b
             || a < 0.0
             || b < 0.0
         {
@@ -218,14 +219,17 @@ pub mod formulas {
         Some((tc, pc, vc))
     }
 
-    /// Maxwell relation 1: (∂T/∂V)_S = -(∂P/∂S)_V
+    /// Maxwell relation 1 is not evaluable from state scalars alone.
+    ///
+    /// An equation of state and thermodynamic derivatives are required; return
+    /// `None` instead of presenting a silent zero as a computed result.
     pub fn maxwell_relation_1(
         _temperature: f64,
         _volume: f64,
         _entropy: f64,
         _pressure: f64,
-    ) -> f64 {
-        0.0 // stub — analytical form depends on the specific EOS; use as reminder of the identity
+    ) -> Option<f64> {
+        None
     }
 
     /// Helmholtz free energy — 见上文注释（re-export 用于路径稳定）。

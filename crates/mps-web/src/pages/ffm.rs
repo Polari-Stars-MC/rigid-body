@@ -37,7 +37,7 @@ pub extern "C" fn abi_version() -> u32 {{ ABI_VERSION }}
 pub extern "C" fn abi_supports_ffm() -> Bool {{ Bool::TRUE }}
 
 #[unsafe(no_mangle)]
-pub extern "C" fn abi_supports_jni() -> Bool {{ Bool::TRUE }}"#
+pub extern "C" fn abi_supports_jni() -> Bool {{ Bool::FALSE }}"#
                 } }
             }
             p { class: "p-note", { t!("ffm-surface-note") } }
@@ -70,7 +70,7 @@ pub extern "C" fn abi_supports_jni() -> Bool {{ Bool::TRUE }}"#
             p { class: "p-muted", { t!("ffm-layout-desc") } }
             div { class: "code-block",
                 pre { code {
-                    "// Linker.downcallHandle(\"world_create\", FunctionDescriptor.of(\n//     JAVA_LONG,                            // 返回 WorldHandle*\n//     C_DOUBLE, C_INT, C_INT                // dt, iters, ccd\n// ))\nMethodHandle h = LINKER.downcallHandle(\n    lookup.find(\"world_create\"),\n    FunctionDescriptor.of(JAVA_LONG, C_DOUBLE, C_INT, C_INT)\n);\nlong world = (long) h.invokeExact(dt, iters, ccd);"
+                    "// Linker.downcallHandle(\"world_create\", FunctionDescriptor.of(\n//     JAVA_LONG,                            // 返回 WorldHandle*\n//     C_DOUBLE, C_DOUBLE, C_DOUBLE          // gravity x, y, z\n// ))\nMethodHandle h = LINKER.downcallHandle(\n    lookup.find(\"world_create\"),\n    FunctionDescriptor.of(JAVA_LONG, C_DOUBLE, C_DOUBLE, C_DOUBLE)\n);\nlong world = (long) h.invokeExact(gravityX, gravityY, gravityZ);"
                 } }
             }
         }

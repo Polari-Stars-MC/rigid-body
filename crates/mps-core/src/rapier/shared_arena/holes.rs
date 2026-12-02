@@ -115,7 +115,7 @@ impl super::SharedPhysicsArena {
             }
 
             // Write body handle map (arena index → Rapier handle)
-            self.write_body_handle(index, handle.into_raw_parts().0 as u64);
+            self.write_body_handle(index, crate::rapier::ffi::pack_rigid_body_handle(handle));
 
             let pos = body.translation();
             let vel = body.linvel();

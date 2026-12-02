@@ -655,6 +655,57 @@ mod tests {
         world_destroy(world);
     }
 
+    #[cfg(feature = "relative-force")]
+    #[test]
+    fn torque_at_local_point_ignores_the_point_by_design() {
+        let world_a = make_world();
+        let world_b = make_world();
+        let body_a = make_dynamic_body(world_a);
+        let body_b = make_dynamic_body(world_b);
+        let torque = Vec3 {
+            x: 1.0,
+            y: -2.0,
+            z: 3.0,
+        };
+        assert_eq!(
+            rigid_body_add_torque_at_local_point(
+                world_a,
+                body_a,
+                torque,
+                Vec3 {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.0,
+                },
+                Bool::TRUE,
+            ),
+            Bool::TRUE
+        );
+        assert_eq!(
+            rigid_body_add_torque_at_local_point(
+                world_b,
+                body_b,
+                torque,
+                Vec3 {
+                    x: 7.0,
+                    y: -11.0,
+                    z: 5.0,
+                },
+                Bool::TRUE,
+            ),
+            Bool::TRUE
+        );
+        world_step(world_a, 1.0 / 60.0);
+        world_step(world_b, 1.0 / 60.0);
+        let angular_a = rigid_body_get_angvel(world_a, body_a);
+        let angular_b = rigid_body_get_angvel(world_b, body_b);
+        assert!((angular_a.x - angular_b.x).abs() < 1e-12);
+        assert!((angular_a.y - angular_b.y).abs() < 1e-12);
+        assert!((angular_a.z - angular_b.z).abs() < 1e-12);
+        world_destroy(world_a);
+        world_destroy(world_b);
+    }
+
     #[test]
     fn apply_impulse_on_body() {
         let world = make_world();

@@ -505,6 +505,15 @@ mod tests {
             Err(FrameError::NonFiniteOrigin),
             "NaN 坐标进帧会让整棵树的换算污染"
         );
+        let bad_velocity = w.insert_body(
+            satellite_builder(1000.0, Vector::ZERO, Vector::new(f64::NAN, 0.0, 0.0), 0.1)
+                .gravity_scale(0.0),
+        );
+        assert_eq!(
+            w.assign_frame(bad_velocity, root),
+            Err(FrameError::NonFiniteOrigin),
+            "non-finite frame velocity must be rejected"
+        );
     }
 
     /// 句柄确实不存在时也不能静默接受。

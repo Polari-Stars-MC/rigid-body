@@ -203,6 +203,9 @@ impl FrameScope {
         local: Position,
         velocity: Vector,
     ) -> Result<FrameLocalState, FrameError> {
+        if !velocity.x.is_finite() || !velocity.y.is_finite() || !velocity.z.is_finite() {
+            return Err(FrameError::NonFiniteOrigin);
+        }
         let omega = self.graph.check_single_level_rotation(frame)?;
         self.register(handle, frame, local, velocity, omega)
     }
@@ -215,7 +218,11 @@ impl FrameScope {
         velocity: Vector,
         _omega: Vector,
     ) -> Result<FrameLocalState, FrameError> {
-        if !local.is_finite() {
+        if !local.is_finite()
+            || !velocity.x.is_finite()
+            || !velocity.y.is_finite()
+            || !velocity.z.is_finite()
+        {
             return Err(FrameError::NonFiniteOrigin);
         }
         let state = FrameLocalState {

@@ -446,7 +446,8 @@ pub struct CosmosWorld {
     /// 同序），供全 monopole 热路径使用。
     scratch_source_pos_gm_local: AlignedPosGm,
     /// 带帧探针专用的**已定位**天体源坐标表（与 `celestials` 同序）。
-    scratch_celestial_local: Vec<Vector>,
+    /// `None` 表示不同 root，调用方必须跳过该源。
+    scratch_celestial_local: Vec<Option<Vector>>,
     /// 带帧探针专用的**已定位**太阳位置（太阳光压扰动用）。
     scratch_sun_local: Vector,
     /// 显式积分路径下，需把「挂在刚体上的 collider」位姿同步写回。P1.7 之前每步
@@ -544,7 +545,7 @@ pub enum StepSkipReason {
     /// `dt <= 0`。
     NonPositive,
     /// `dt` 超过单步安全上限（当前 10s，防止误把"一帧"当"一小时"喂进来
-    /// 后让积分发散）。需要更长推进请用 `step_n` 或循环 `step`。
+    /// 后让积分发散）。需要更长推进请循环调用 `step`。
     TooLarge,
 }
 
@@ -1212,6 +1213,9 @@ impl CosmosWorld {
         if dt <= 0.0 {
             return StepResult::Skipped(StepSkipReason::NonPositive);
         }
+        if dt > MAX_STEP_DT {
+            return StepResult::Skipped(StepSkipReason::TooLarge);
+        }
 
         // --- Arena: drain Java commands (Java→Rust zero-copy channel) ---
         // 在物理推进之前把 Java 写入命令环的命令应用到刚体；推进结束后 flush
@@ -1229,17 +1233,8 @@ impl CosmosWorld {
                 // 不能在子步循环内 drain：ring 在第一子步就被清空，后续子步拿不到
                 // 命令，而每子步的 `reset_forces` 会把上一子步的力清掉。
                 self.drain_arena_commands();
-                if dt > MAX_STEP_DT {
-                    let substeps = (dt / MAX_STEP_DT).ceil() as u32;
-                    let sub_dt = dt / substeps as f64;
-                    for _ in 0..substeps {
-                        self.step_via_rapier_force(sub_dt);
-                    }
-                    StepResult::Substepped { substeps, sub_dt }
-                } else {
-                    self.step_via_rapier_force(dt);
-                    StepResult::Stepped(dt)
-                }
+                self.step_via_rapier_force(dt);
+                StepResult::Stepped(dt)
             }
             OrbitIntegration::Verlet
             | OrbitIntegration::Yoshida4
@@ -1417,6 +1412,16 @@ impl CosmosWorld {
             .unwrap_or_default()
     }
 
+    pub fn radio_take_results_limited(
+        &mut self,
+        capacity: usize,
+    ) -> Vec<crate::radio::RadioResult> {
+        self.radio
+            .as_mut()
+            .map(|r| r.take_results_limited(capacity))
+            .unwrap_or_default()
+    }
+
     pub fn radio_node_count(&self) -> usize {
         self.radio.as_ref().map_or(0, |r| r.node_count())
     }
@@ -1435,6 +1440,9 @@ impl CosmosWorld {
         }
         if dt <= 0.0 {
             return Err(StepSkipReason::NonPositive);
+        }
+        if dt > MAX_STEP_DT {
+            return Err(StepSkipReason::TooLarge);
         }
         for _ in 0..n {
             // step 内部对合法 dt 不会再返回 Skipped，这里丢弃每步的 StepResult。
@@ -1570,8 +1578,9 @@ impl CosmosWorld {
     ///
     /// 每一项是「该源在探针帧里的坐标」：
     ///
-    /// - 源声明了 `frame` 时走 [`FrameGraph::position_in`]（NCA，路径最短）；
-    /// - 源未声明帧时按根帧处理：`src.position − 帧原点`（老路径）。
+    /// - 源声明了 `frame` 时走 [`FrameGraph::position_in`]（NCA，路径最短）；不同
+    ///   root 没有合法局部坐标，按 `None` 标记并跳过该源；
+    /// - 源未声明帧时按根帧处理，使用 [`FrameGraph::position_from_root`]。
     ///
     /// 绕根是错的：`1e26` 处 ulp 是 `1.6e10 m`，星-行星 `1.5e11 m` 的间距在那个
     /// 量级上只剩一位有效数字，引力方向会算歪。NCA 让每一步减法都在**本级尺度**
@@ -1580,23 +1589,20 @@ impl CosmosWorld {
     /// 返回长度与 `self.celestials` 相同；某源算不出来（不同根）时**保留根帧
     /// 口径的退路**而不是丢弃该项——丢弃会让它静默不产生引力，比算偏更难查。
     ///
-    fn localize_celestials_for(&self, probe_frame: FrameId) -> Vec<Vector> {
+    fn localize_celestials_for(&self, probe_frame: FrameId) -> Vec<Option<Vector>> {
         let graph = self.frames.graph();
-        let frame_origin = graph
-            .origin_in_root(probe_frame)
-            .map(|o| Offset::between(o, Position::ORIGIN))
-            .unwrap_or(Offset::ZERO);
         self.celestials
             .iter()
             .map(|src| match src.frame {
                 Some(sf) if sf != probe_frame => graph
                     .position_in(probe_frame, Position::from_vector(src.position), sf)
-                    .map(|p| p.to_vector())
-                    .unwrap_or_else(|_| {
-                        (Position::from_vector(src.position) - frame_origin).to_vector()
-                    }),
-                Some(_) => src.position, // 同帧：坐标本来就是这一系的
-                None => (Position::from_vector(src.position) - frame_origin).to_vector(),
+                    .ok()
+                    .map(|p| p.to_vector()),
+                Some(_) => Some(src.position),
+                None => graph
+                    .position_from_root(probe_frame, Position::from_vector(src.position))
+                    .ok()
+                    .map(|p| p.to_vector()),
             })
             .collect()
     }
@@ -1632,11 +1638,6 @@ impl CosmosWorld {
         self.scratch_celestial_local = self.localize_celestials_for(probe_frame);
 
         let graph = self.frames.graph();
-        let frame_origin = graph
-            .origin_in_root(probe_frame)
-            .map(|o| Offset::between(o, Position::ORIGIN))
-            .unwrap_or(Offset::ZERO);
-
         // 太阳（光压扰动）：同样降到探针帧。未设太阳时保持原值（零），
         // `add_perturbation_segment` 在没有 `enable_solar` 时不读它。
         self.scratch_sun_local = if self.sun_position == Vector::ZERO {
@@ -1645,9 +1646,7 @@ impl CosmosWorld {
             graph
                 .position_from_root(probe_frame, Position::from_vector(self.sun_position))
                 .map(|p| p.to_vector())
-                .unwrap_or_else(|_| {
-                    (Position::from_vector(self.sun_position) - frame_origin).to_vector()
-                })
+                .unwrap_or(Vector::new(f64::NAN, f64::NAN, f64::NAN))
         };
 
         // n-body 源：按 arena slot 铺开的表 + `n_body_sources` 同序的 SOA 表。
@@ -1667,19 +1666,18 @@ impl CosmosWorld {
             let localized = match self.frames.state(s.handle) {
                 Some(st) if st.frame != probe_frame => graph
                     .position_in(probe_frame, st.position, st.frame)
+                    .ok()
                     .map(|p| p.to_vector())
-                    .unwrap_or_else(|_| (st.position - frame_origin).to_vector()),
+                    .unwrap_or(Vector::new(f64::NAN, f64::NAN, f64::NAN)),
                 Some(st) => st.position.to_vector(),
                 None => graph
                     .position_from_root(
                         probe_frame,
                         Position::from_vector(self.scratch_source_positions[idx]),
                     )
+                    .ok()
                     .map(|p| p.to_vector())
-                    .unwrap_or_else(|_| {
-                        (Position::from_vector(self.scratch_source_positions[idx]) - frame_origin)
-                            .to_vector()
-                    }),
+                    .unwrap_or(Vector::new(f64::NAN, f64::NAN, f64::NAN)),
             };
             if idx < self.scratch_source_positions_local.len() {
                 self.scratch_source_positions_local[idx] = localized;
@@ -1888,17 +1886,17 @@ impl CosmosWorld {
             self.frames.set_velocity(*h, *vel);
             if let Some(b) = self.bodies.get_mut(*h) {
                 b.set_body_type(*ty, true);
-                // 冻结清掉了速度（Rapier 的 `set_body_type(Fixed)` 把 `vels` 整体
-                // 归零），这里必须补回角速度——不补的话一次 unload→load 之后自转
-                // 永久为 0，而没有任何数值会报错。
+                // Freezing clears Rapier's complete velocity state, so restore both
+                // linear and angular velocity after restoring the body type.
+                b.set_linvel(*vel, true);
                 b.set_angvel(*angvel, true);
             }
         }
         Ok(())
     }
 
-    /// **卸载并归档**一个宇宙域：先按 [`Self::domain_unload`] 冻结+缓存，再把缓存
-    /// 写进 `store` 指定的目录（ §7）。
+    /// **卸载并归档**一个宇宙域：先构建并成功写入归档，再按
+    /// [`Self::domain_unload`] 冻结+缓存（ §7）。写失败时域仍保持加载态。
     ///
     /// 已卸载的域也能归档（`domain_unload` 幂等），所以「卸载 → 归档」可以重复调，
     /// 不会因为「已经卸载了」而丢档。
@@ -1909,7 +1907,9 @@ impl CosmosWorld {
         store: &crate::domain_store::DomainStore,
     ) -> Result<crate::domain_store::ArchiveStats, crate::domain_store::StoreError> {
         let archive = self.prepare_archive(frame)?;
-        Ok(store.save(&archive)?)
+        let stats = store.save(&archive)?;
+        self.domain_unload(frame)?;
+        Ok(stats)
     }
 
     /// **卸载并归档到指定的绝对文件路径**（ §7）。
@@ -1929,20 +1929,21 @@ impl CosmosWorld {
         crate::domain_store::DomainStore::ensure_absolute(path).map_err(StoreError::Io)?;
         let archive = self.prepare_archive(frame)?;
         let store = crate::domain_store::DomainStore::new(path.parent().unwrap_or(path));
-        Ok(store.save_archive_to(path, &archive)?)
+        let stats = store.save_archive_to(path, &archive)?;
+        self.domain_unload(frame)?;
+        Ok(stats)
     }
 
-    /// 取一份归档并**就地卸载**该域（`domain_archive` / `domain_archive_to` 共用）。
+    /// 构建并成功写入归档后**就地卸载**该域。
     ///
-    /// 顺序是「先取档、后卸载」：卸载会把域内动态体冻成 `Fixed`，而归档要记的是
-    /// **冻结前**的体型——否则恢复出来的物体全是 `Fixed`，永远不动。
+    /// 卸载会把域内动态体冻成 `Fixed`，所以归档必须先取冻结前的体型；同时写入
+    /// 也必须先于卸载完成，避免磁盘失败后世界已经变成卸载态。这里返回归档与
+    /// 写入统计，调用方据此选择目标路径。
     fn prepare_archive(
         &mut self,
         frame: FrameId,
     ) -> Result<crate::domain_store::DomainArchive, crate::domain_store::StoreError> {
-        let archive = self.build_domain_archive(frame)?;
-        self.domain_unload(frame)?;
-        Ok(archive)
+        self.build_domain_archive(frame)
     }
 
     /// 把域子树抓成一份**自包含**归档（拓扑 + 层级 + 名字 + 状态 + 体）。
@@ -2795,6 +2796,10 @@ impl CosmosWorld {
                 .assign_local(ab.handle, ab.frame, ab.position, ab.velocity)?;
             if let Some(b) = self.bodies.get_mut(ab.handle) {
                 b.set_body_type(ab.body_type, true);
+                b.set_linvel(ab.velocity, true);
+                // Domain archive v4 has no body angular-velocity field. Cold restore
+                // therefore uses an explicit zero compatibility default.
+                b.set_angvel(Vector::ZERO, true);
             }
         }
 
@@ -3809,11 +3814,8 @@ impl CosmosWorld {
                 sun_position: self.scratch_sun_local,
                 relativistic: self.relativistic_correction,
                 has_irregular_sources: self.has_irregular_sources,
-                nb_parallel: crate::integrator::nb_parallel_for_workload(
-                    1,
-                    self.n_body_sources.len(),
-                ),
-                ff_simd: crate::integrator::ff_simd_enabled(),
+                nb_parallel: false,
+                ff_simd: false,
                 // 源已在本帧坐标里（见上），这里必须是零。
                 frame_origin: Offset::ZERO,
                 frame_angular_velocity: omega,

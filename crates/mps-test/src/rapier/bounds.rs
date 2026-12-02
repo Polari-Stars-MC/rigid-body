@@ -100,7 +100,7 @@ mod tests {
 
         let shell = SphericalShell {
             center: Vec3::default(),
-            inner_radius: 0.5,
+            inner_radius: 0.0,
             outer_radius: 1.0,
         };
         assert_bound_hits(
@@ -226,6 +226,14 @@ mod tests {
         };
         assert!(collider_builder_create_spherical_shell(swapped).is_null());
         assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+
+        let hollow = SphericalShell {
+            inner_radius: 0.5,
+            outer_radius: 1.0,
+            ..valid_shell
+        };
+        assert!(collider_builder_create_spherical_shell(hollow).is_null());
+        assert_eq!(last_error_code(), mps_core::rapier::error::ERR_UNSUPPORTED);
     }
 
     #[test]

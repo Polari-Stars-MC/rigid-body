@@ -15,7 +15,7 @@
 //! | **名字**（星系名/星域名/恒星名…） | 宿主靠它把帧号认成现实天体；帧图里没有别的来源 |
 //! | 星域的格点元数据 | 重建时不能重新算（格参数可能已变），必须原样带回 |
 //! | 每帧的 origin/rotation/omega | 权威状态，逐位恢复 |
-//! | 每体的帧内坐标/速度 + **所属帧** + 体型 | 同上；「挂在哪个帧下」也是拓扑 |
+//! | 每体的帧内坐标/速度 + **所属帧** + 体型 | 同上；「挂在哪个帧下」也是拓扑；v4 不含体角速度，冷恢复显式按零兼容 |
 //! | **归档时刻**（`i64` 微秒） | 否则读回来只是时间胶囊，回不到「现在」 |
 //!
 //! 于是恢复**不要求帧已经存在**：一个空世界也能仅凭归档把这棵子树建出来。
@@ -158,6 +158,9 @@ pub struct ArchivedFrame {
 }
 
 /// 归档里的**一个体**：状态 + 它挂在哪个帧下（拓扑的一部分）。
+///
+/// The v4 file format has no angular-velocity field; cold restore uses zero
+/// angular velocity for compatibility. A future format version may add it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ArchivedBody {
     /// 刚体句柄。

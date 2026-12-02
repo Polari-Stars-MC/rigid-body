@@ -305,20 +305,13 @@ fn step_reports_skipped_reasons() {
         world.step(f64::INFINITY),
         StepResult::Skipped(StepSkipReason::NonFinite)
     );
-    // 无硬上限了：任意正 dt 都推进；超过 MAX_STEP_DT(10s) 走子步。
     assert_eq!(
         world.step(11.0),
-        StepResult::Substepped {
-            substeps: 2,
-            sub_dt: 5.5
-        }
+        StepResult::Skipped(StepSkipReason::TooLarge)
     );
     assert_eq!(
         world.step(31.0),
-        StepResult::Substepped {
-            substeps: 4,
-            sub_dt: 7.75
-        }
+        StepResult::Skipped(StepSkipReason::TooLarge)
     );
     assert_eq!(world.step(10.0), StepResult::Stepped(10.0));
 
@@ -336,8 +329,7 @@ fn step_reports_skipped_reasons() {
     assert!(after > before, "Stepped 应真的推进位置: {after} > {before}");
 }
 
-/// RapierForce 路径下 `dt` 介于 `MAX_STEP_DT`(10s) 与硬上限(30s) 之间时
-/// 应自动拆子步并返回 `Substepped`；超过硬上限则 `TooLarge`。
+/// RapierForce and explicit paths reject `dt` above `MAX_STEP_DT` consistently.
 #[test]
 fn step_substeps_oversized_dt_rapier_force() {
     let mut world = CosmosWorld::new(CosmosWorldConfig {
@@ -352,26 +344,14 @@ fn step_substeps_oversized_dt_rapier_force() {
         Vector::new(1.0, 0.0, 0.0),
         0.1,
     ));
-    // 25s 介于 10s 与 30s 之间 → 3 子步（每段 8⅓s）。
-    let res = world.step(25.0);
-    match res {
-        StepResult::Substepped { substeps, sub_dt } => {
-            assert_eq!(substeps, 3);
-            assert!((sub_dt - 25.0 / 3.0).abs() < 1e-9);
-        }
-        other => panic!("预期 Substepped，得到 {other:?}"),
-    }
-    // 子步累计仍推 ~25m（x += v·dt，无外力）。
-    let x = world.body_translation(h).unwrap().x;
-    assert!((x - 25.0).abs() < 1e-6, "25s 自由漂移应 ≈ 25m，实际 {x}");
-
-    // 大 dt 也照样推进（不再拒），只是拆更多子步。
+    assert_eq!(
+        world.step(25.0),
+        StepResult::Skipped(StepSkipReason::TooLarge)
+    );
+    assert_eq!(world.body_translation(h).unwrap().x, 0.0);
     assert_eq!(
         world.step(31.0),
-        StepResult::Substepped {
-            substeps: 4,
-            sub_dt: 7.75
-        }
+        StepResult::Skipped(StepSkipReason::TooLarge)
     );
 }
 
@@ -387,8 +367,7 @@ fn step_n_validates_and_batches() {
         world.step_n(f64::NAN, 10).unwrap_err(),
         StepSkipReason::NonFinite
     );
-    // 大 dt 不再被拒（原来 >30s → TooLarge）
-    assert!(world.step_n(31.0, 1).is_ok());
+    assert_eq!(world.step_n(31.0, 1).unwrap_err(), StepSkipReason::TooLarge);
 
     let h = world.insert_body(satellite_builder(
         1.0,
@@ -421,40 +400,21 @@ fn step_substep_boundary_values() {
     // dt == MAX_STEP_DT (10.0)：恰好不超，应直推 Stepped(10.0)。
     assert_eq!(world.step(10.0), StepResult::Stepped(10.0));
 
-    // dt == 硬上限 (30.0)：恰好不超 30，应走子步 3×10s。
     assert_eq!(
         world.step(30.0),
-        StepResult::Substepped {
-            substeps: 3,
-            sub_dt: 10.0
-        }
+        StepResult::Skipped(StepSkipReason::TooLarge)
     );
-
-    // dt 略超 MAX_STEP_DT (11.0)：ceil(11/10)=2 子步，每步 5.5s。
     assert_eq!(
         world.step(11.0),
-        StepResult::Substepped {
-            substeps: 2,
-            sub_dt: 5.5
-        }
+        StepResult::Skipped(StepSkipReason::TooLarge)
     );
-
-    // dt == 20.0：恰好 2 子步，每步 10.0。
     assert_eq!(
         world.step(20.0),
-        StepResult::Substepped {
-            substeps: 2,
-            sub_dt: 10.0
-        }
+        StepResult::Skipped(StepSkipReason::TooLarge)
     );
-
-    // 大 dt 不再被拒：30.0001 拆 4 子步。
     assert_eq!(
         world.step(30.0001),
-        StepResult::Substepped {
-            substeps: 4,
-            sub_dt: 7.500025
-        }
+        StepResult::Skipped(StepSkipReason::TooLarge)
     );
 }
 
@@ -2141,12 +2101,7 @@ fn auto_recenter_report_carries_diagnostics() {
     assert_eq!(r.pivot_position, Vector::new(5.0e6, 0.0, 0.0));
 }
 
-/// **`Substepped` 必须推进时间戳**。
-///
-/// `RapierForce` 路径下 `dt > 10 s` 会被拆成若干子步并返回
-/// `StepResult::Substepped`——它走了整整 `dt` 秒。早期版本只对 `Stepped` 推进时钟，
-/// 于是「每步 > 10 s」的世界里时钟永远不动 → 存档记旧时刻 → 域缺口算小 → 补算
-/// 不足，且没有任何错误。
+/// An oversized step is rejected before it can advance the timestamp.
 #[test]
 fn substepped_steps_advance_the_timestamp() {
     let mut w = CosmosWorld::new(CosmosWorldConfig {
@@ -2161,34 +2116,21 @@ fn substepped_steps_advance_the_timestamp() {
     });
     w.set_timestamp(0);
 
-    // 30 s > MAX_STEP_DT(10 s) → 必然走 Substepped。
+    // 30 s exceeds MAX_STEP_DT(10 s) and must be rejected without advancing time.
     let r = w.step(30.0);
-    assert!(
-        matches!(r, StepResult::Substepped { .. }),
-        "30 s must be substepped, got {r:?}"
-    );
-    assert_eq!(
-        w.timestamp(),
-        30_000_000,
-        "a substepped step still advances the clock by dt"
-    );
+    assert_eq!(r, StepResult::Skipped(StepSkipReason::TooLarge));
+    assert_eq!(w.timestamp(), 0);
 
-    // 再来一步，确认是累加而不是覆盖。
-    let r = w.step(30.0);
-    assert!(matches!(r, StepResult::Substepped { .. }));
-    assert_eq!(w.timestamp(), 60_000_000);
-
-    // 小步走 Stepped，同样推进。
     let r = w.step(1.0);
     assert!(matches!(r, StepResult::Stepped(_)));
-    assert_eq!(w.timestamp(), 61_000_000);
+    assert_eq!(w.timestamp(), 1_000_000);
 
     // 非法 dt 被跳过，时钟不动。
     let r = w.step(f64::NAN);
     assert!(matches!(r, StepResult::Skipped(_)));
     assert_eq!(
         w.timestamp(),
-        61_000_000,
+        1_000_000,
         "a skipped step must not move time"
     );
 }

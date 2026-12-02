@@ -66,16 +66,7 @@ pub mod formulas {
     }
 
     /// Relativistic total energy: E = γ·m·c².
-    pub fn relativistic_total_energy(rest_mass: f64, lorentz_factor: f64) -> Option<f64> {
-        if !rest_mass.is_finite()
-            || rest_mass < 0.0
-            || !lorentz_factor.is_finite()
-            || lorentz_factor < 1.0
-        {
-            return None;
-        }
-        Some(lorentz_factor * rest_mass * SPEED_OF_LIGHT * SPEED_OF_LIGHT)
-    }
+    pub use crate::relativity::relativistic_total_energy;
 
     /// Relativistic momentum magnitude: p = γ·m·v.
     pub fn relativistic_momentum(rest_mass: f64, speed: f64) -> Option<f64> {

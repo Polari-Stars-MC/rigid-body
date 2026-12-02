@@ -6,7 +6,11 @@
 //! the `velocities` / `accelerations` nalgebra buffers) so it can be compiled and
 //! unit-tested in isolation.
 //!
-//! ## Design notes (see `.hermes/plans/2026-08-24_soft-body-roadmap.md`)
+//! ## Design notes
+//!
+//! The soft-body surface is intentionally shared by composition constructors
+//! such as cloth, balloon, and rope; those constructors do not add parallel
+//! per-type stepping or lifecycle APIs.
 //!
 //! * A soft body is a cloud of point masses (`SoftParticle`) connected by
 //!   Hookean springs (`Spring`). Springs carry `stiffness` (`k`) and `damping`

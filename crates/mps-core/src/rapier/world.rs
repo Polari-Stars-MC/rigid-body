@@ -339,8 +339,7 @@ pub struct PhysicsWorld {
     pub(crate) soft_upstream_slots:
         std::collections::HashMap<u32, crate::rapier::soft_upstream::UpstreamSlot>,
     /// All SPH fluid bodies (particle clouds). Stepped independently after the
-    /// rigid-body pipeline, mirroring `soft_bodies`. See
-    /// `.hermes/plans/2026-08-30_fluid-sph-roadmap.md`.
+    /// rigid-body pipeline, mirroring `soft_bodies`.
     pub fluids: Vec<FluidWorld>,
     /// DEM granular bodies (Phase 36): particle clouds advanced independently
     /// after the rigid pipeline, mirroring `fluids`.
@@ -462,7 +461,7 @@ impl PhysicsWorld {
         let mut cache = self.body_spatial_index.lock();
         let index =
             cache.get_or_insert_with(|| BodySpatialIndex::new(&self.bodies, &self.colliders));
-        index.sync(&self.bodies, dt);
+        index.sync(&self.bodies, &self.colliders, dt);
         index.query(center, radius, dt)
     }
 
@@ -1086,14 +1085,23 @@ pub extern "C" fn world_step(world: *mut WorldHandle, delta_seconds: f64) {
         // their force each frame inside `apply_all` above, so they stay correct.
         let spatial = world.inner.body_spatial_index.get_mut();
         if let Some(index) = spatial {
-            index.sync(&world.inner.bodies, world.inner.integration_parameters.dt);
+            index.sync(
+                &world.inner.bodies,
+                &world.inner.colliders,
+                world.inner.integration_parameters.dt,
+            );
         }
         for (handle, body) in world.inner.bodies.iter_mut() {
             if body.is_dynamic() {
                 body.reset_forces(false);
             }
             if let Some(index) = spatial {
-                index.update(handle, body, world.inner.integration_parameters.dt);
+                index.update(
+                    handle,
+                    body,
+                    &world.inner.colliders,
+                    world.inner.integration_parameters.dt,
+                );
             }
         }
         world.inner.bodies.clear_spatial_changes();
@@ -1617,14 +1625,24 @@ pub extern "C" fn world_set_domain_active(
             set_error(ERR_INVALID_ARGUMENT, "domain 0 is reserved (no domain)");
             return 0;
         }
-        let Some(members) = world.inner.simulation_domains.get(&domain) else {
+        let Some(existing) = world.inner.simulation_domains.get(&domain) else {
             set_error(ERR_NOT_FOUND, "unknown simulation domain");
             return 0;
         };
+        // A slot can be reused with a new generation after a body is removed.
+        // Purge handles that no longer resolve before applying the domain state.
+        let live: std::collections::HashSet<_> = existing
+            .iter()
+            .copied()
+            .filter(|handle| world.inner.bodies.get(*handle).is_some())
+            .collect();
+        if let Some(members) = world.inner.simulation_domains.get_mut(&domain) {
+            members.retain(|handle| live.contains(handle));
+        }
         let mut changed = 0u32;
         let activate = active == Bool::TRUE;
-        for handle in members {
-            if let Some(b) = world.inner.bodies.get_mut(*handle)
+        for handle in live {
+            if let Some(b) = world.inner.bodies.get_mut(handle)
                 && activate != b.is_enabled()
             {
                 b.set_enabled(activate);

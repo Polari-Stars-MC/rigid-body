@@ -2,6 +2,8 @@
 mod tests {
     use mps_core::rapier::ffi::*;
     use mps_core::rapier::thermodynamics::*;
+    use mps_formula::scientists::ludwig_boltzmann::formulas as boltzmann;
+    use mps_formula::thermodynamics as formula_thermodynamics;
 
     fn material() -> MaterialProperties {
         MaterialProperties {
@@ -44,6 +46,12 @@ mod tests {
             Bool::TRUE
         );
         assert!(stress.stress < 0.0);
+    }
+
+    #[test]
+    fn maxwell_relation_requires_an_equation_of_state() {
+        assert!(formula_thermodynamics::maxwell_relation_1(300.0, 1.0, 1.0, 1.0).is_none());
+        assert!(boltzmann::maxwell_relation_1(300.0, 1.0, 1.0, 1.0).is_none());
     }
 
     #[test]

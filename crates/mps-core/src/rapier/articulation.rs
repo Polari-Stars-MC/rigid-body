@@ -41,6 +41,27 @@ pub(crate) struct ArticulationBody {
     pub(crate) joints: Vec<MultibodyJointHandle>,
 }
 
+fn rollback_articulation(
+    world: &mut WorldHandle,
+    links: &mut Vec<RigidBodyHandle>,
+    joints: &mut Vec<MultibodyJointHandle>,
+) {
+    for joint in joints.drain(..) {
+        world.inner.multibody_joints.remove(joint, true);
+    }
+    for link in links.drain(..) {
+        world.inner.bodies.remove(
+            link,
+            &mut world.inner.islands,
+            &mut world.inner.colliders,
+            &mut world.inner.impulse_joints,
+            &mut world.inner.multibody_joints,
+            &mut world.inner.upstream_soft_bodies,
+            true,
+        );
+    }
+}
+
 /// Create an articulated chain and return its id, or `u32::MAX` on error.
 ///
 /// `dir` is the chain direction (normalised internally), `joint_axis` the
@@ -114,7 +135,16 @@ pub extern "C" fn articulation_body_create(
             );
             return u32::MAX;
         }
-        let targets: Vec<f64> = if target_angles.is_null() || targets_len == 0 {
+        let joint_count = link_count as usize - 1;
+        if targets_len as usize > joint_count || (targets_len != 0 && target_angles.is_null()) {
+            set_error(
+                ERR_INVALID_ARGUMENT,
+                "articulation_body_create: targets_len exceeds joint count or target pointer is null",
+            );
+            return u32::MAX;
+        }
+        // Copy only the targets that can actually be consumed by this chain.
+        let targets: Vec<f64> = if targets_len == 0 {
             Vec::new()
         } else {
             let src = unsafe { std::slice::from_raw_parts(target_angles, targets_len as usize) };
@@ -135,7 +165,7 @@ pub extern "C" fn articulation_body_create(
         let base_pos = vec3_to_rapier(base);
         let spacing = link_radius * 2.0;
         let mut links: Vec<RigidBodyHandle> = Vec::with_capacity(link_count as usize);
-        let mut joints: Vec<MultibodyJointHandle> = Vec::with_capacity(link_count as usize - 1);
+        let mut joints: Vec<MultibodyJointHandle> = Vec::with_capacity(joint_count);
         for i in 0..link_count as usize {
             let pos = base_pos + dir_u * (i as f64 * spacing);
             let rb = RigidBodyBuilder::new(RigidBodyType::Dynamic)
@@ -147,6 +177,9 @@ pub extern "C" fn articulation_body_create(
                 .inner
                 .colliders
                 .insert_with_parent(col, handle, &mut world.inner.bodies);
+            // Keep every inserted body in the rollback set immediately; joint
+            // insertion can fail after this body and its collider exist.
+            links.push(handle);
             // Additional mass on the body (collider density 0 above).
             if let Some(body) = world.inner.bodies.get_mut(handle) {
                 body.set_additional_mass(link_mass, true);
@@ -179,19 +212,19 @@ pub extern "C" fn articulation_body_create(
                         ERR_INVALID_ARGUMENT,
                         "articulation_body_create: joint rejected",
                     );
+                    rollback_articulation(world, &mut links, &mut joints);
                     return u32::MAX;
                 };
                 // Implicit servo spring toward the initial target. `insert`
                 // already created the MultibodyLink; set the spring on it.
-                if let Some((mb, link_id)) = world.inner.multibody_joints.get_mut(jh)
-                    && let Some(link) = mb.link_mut(link_id)
-                {
-                    // Angular X is the revolute DoF (index 3 = DIM + 0).
-                    link.joint.set_spring(3, stiffness, target);
+                if let Some((mb, link_id)) = world.inner.multibody_joints.get_mut(jh) {
+                    if let Some(link) = mb.link_mut(link_id) {
+                        // Angular X is the revolute DoF (index 3 = DIM + 0).
+                        link.joint.set_spring(3, stiffness, target);
+                    }
                 }
                 joints.push(jh);
             }
-            links.push(handle);
         }
 
         clear_error();

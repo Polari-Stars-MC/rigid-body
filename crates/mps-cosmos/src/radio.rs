@@ -446,6 +446,11 @@ impl RadioWorld {
         std::mem::take(&mut self.results)
     }
 
+    pub fn take_results_limited(&mut self, capacity: usize) -> Vec<RadioResult> {
+        let count = capacity.min(self.results.len());
+        self.results.drain(..count).collect()
+    }
+
     // ==================== 路径追踪 ====================
 
     fn trace_path(

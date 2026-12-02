@@ -6,8 +6,10 @@ mod tests {
     };
     use mps_core::rapier::ffi::{Bool, Vec3, WorldHandle};
     use mps_core::rapier::soft_body::{
-        soft_body_particle_count, soft_body_read_particles, soft_body_read_surface_triangle_count,
-        soft_body_set_damping, soft_body_set_pressure,
+        soft_body_apply_wind, soft_body_is_sleeping, soft_body_particle_count,
+        soft_body_read_particles, soft_body_read_surface_triangle_count, soft_body_set_damping,
+        soft_body_set_pressure, soft_body_set_tear_strain, soft_body_sleep, soft_body_tear_now,
+        soft_body_wake,
     };
     use mps_core::rapier::world::{world_create, world_destroy, world_step};
 
@@ -207,6 +209,31 @@ mod tests {
             r_vented < r_pumped - 0.005,
             "venting must let the stretched shell contract: {r_pumped} → {r_vented}"
         );
+        world_destroy(world);
+    }
+
+    #[test]
+    fn balloon_inherits_soft_body_surface() {
+        let world = make_world();
+        let id = soft_balloon_create(world, desc());
+        assert_ne!(id, SENTINEL);
+
+        let pos = read_positions(world, id);
+        assert!(!pos.is_empty());
+        assert!(
+            pos.iter()
+                .all(|p| p.x.is_finite() && p.y.is_finite() && p.z.is_finite())
+        );
+        assert_eq!(
+            soft_body_apply_wind(world, id, v(1.0, 0.0, 0.0), 0.1),
+            Bool::TRUE
+        );
+        assert_eq!(soft_body_set_tear_strain(world, id, 0.5, 1), Bool::TRUE);
+        assert_eq!(soft_body_tear_now(world, id), Bool::TRUE);
+        assert_eq!(soft_body_sleep(world, id), Bool::TRUE);
+        assert_eq!(soft_body_is_sleeping(world, id), Bool::TRUE);
+        assert_eq!(soft_body_wake(world, id), Bool::TRUE);
+        assert_eq!(soft_body_is_sleeping(world, id), Bool::FALSE);
         world_destroy(world);
     }
 

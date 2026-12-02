@@ -24,7 +24,9 @@
 //!   (particle `0` = `start`, particle `segments` = `end`);
 //! * winch in / pay out → `soft_body_scale_rest_length` (scales both springs
 //!   and distance constraints);
-//! * read back → `soft_body_read_particles` / `soft_body_read_edges`.
+//! * read back → `soft_body_read_particles` / `soft_body_read_edges`;
+//! * wind, tear configuration, and sleep/wake use the shared soft-body entries.
+//!   No rope-specific duplicate lifecycle or stepping API exists.
 //!
 //! The body is switched to the `Xpbd` solver automatically — distance
 //! constraints are inert under the default `MassSpring` path.

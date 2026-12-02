@@ -22,7 +22,8 @@
 //! Everything else is inherited from the `soft_body_*` surface:
 //! `soft_body_set_pressure` (pump up / vent at runtime), `soft_body_apply_wind`,
 //! `soft_body_attach_particle` (tether the balloon), `soft_body_read_particles`
-//! / `soft_body_read_surface_mesh` (render read-back).
+//! / `soft_body_read_surface_mesh` (render read-back), tear configuration, and
+//! sleep/wake. No balloon-specific duplicate lifecycle or stepping API exists.
 //!
 //! Volume conservation (`soft_body_set_volume_conservation`) is *not* wired
 //! here: it constrains tetrahedra, and the balloon shell carries none — the

@@ -422,7 +422,8 @@ mod tests {
             .unwrap();
         w.frames_mut().graph_mut().set_name(star, Some("太阳"));
 
-        let mut b = satellite_builder(500.0, Vector::ZERO, Vector::new(0.0, 7000.0, 0.0), 0.1);
+        let mut b = satellite_builder(500.0, Vector::ZERO, Vector::new(0.0, 7000.0, 0.0), 0.1)
+            .angvel(Vector::new(0.11, -0.23, 0.37));
         b = b.gravity_scale(0.0);
         let h = w.insert_body(b);
         w.assign_frame_local(h, star, Position::new(1.0e11, 2.0, 3.0))
@@ -576,6 +577,12 @@ mod tests {
         }
         let before_pos = w.frames().state(h).unwrap().position;
         let before_vel = w.frames().state(h).unwrap().velocity;
+        let before_angvel = w.bodies().get(h).unwrap().angvel();
+        assert_ne!(
+            before_angvel,
+            Vector::ZERO,
+            "precondition: v4 source has spin"
+        );
 
         let stats = w.domain_archive(domain, &store).expect("archive");
         assert!(stats.bytes > 0);
@@ -594,6 +601,11 @@ mod tests {
             before_vel.y.to_bits()
         );
         assert!(w.bodies().get(h).unwrap().is_dynamic(), "体型恢复");
+        assert_eq!(
+            w.bodies().get(h).unwrap().angvel(),
+            Vector::ZERO,
+            "domain archive v4 has no body angular velocity; cold restore uses explicit zero"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -623,6 +635,28 @@ mod tests {
     }
 
     // ------------------------------------------------ 7. 宇宙时间戳
+
+    /// 归档写入失败时，域必须仍保持加载态：写入成功后才允许卸载。
+    #[test]
+    fn failed_archive_write_does_not_unload_domain() {
+        let root = temp_root("write_failure");
+        std::fs::create_dir_all(&root).expect("test root");
+        let blocked_root = root.join("blocked-root");
+        std::fs::write(&blocked_root, b"file blocks archive directory").expect("blocker");
+        let store = DomainStore::new(&blocked_root);
+        let (mut w, domain) = layered_world();
+
+        let err = w
+            .domain_archive(domain, &store)
+            .expect_err("a file cannot be used as the archive directory");
+        assert!(matches!(err, mps_cosmos::domain_store::StoreError::Io(_)));
+        assert_eq!(
+            w.domain_is_loaded(domain),
+            Some(true),
+            "failed archive write must not unload the domain"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     /// 时间戳只在**真的推进**时前进：跳过的一步不该消耗时间。
     #[test]

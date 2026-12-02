@@ -316,14 +316,11 @@ pub fn simulate_one_step(
     let w_new = Vector::new(w.x + domega.x, w.y + domega.y, w.z + domega.z);
     body.set_angvel(w_new, true);
 
-    // Orientation: apply Δθ = ω·dt as a small quaternion multiply.  Glam's
-    // `DQuat::from_scaled_axis` constructs a quaternion from an
-    // `axis = ω / |ω|, angle = |ω|` vector representation (here Δθ = ω·dt;
-    // half is ½·dt to land on the half-angle convention used by a unit
-    // quaternion `dq = [ê·sin(θ/2), cos(θ/2)]`).
-    let half = 0.5 * dt;
-    let half_dtheta = Vector::new(w_new.x * half, w_new.y * half, w_new.z * half);
-    let dq = rapier3d::prelude::Rotation::from_scaled_axis(half_dtheta);
+    // Orientation: apply Δθ = ω·dt as a quaternion increment. Rapier's
+    // `from_scaled_axis` accepts the full rotation vector and performs the
+    // half-angle conversion internally.
+    let dtheta = Vector::new(w_new.x * dt, w_new.y * dt, w_new.z * dt);
+    let dq = rapier3d::prelude::Rotation::from_scaled_axis(dtheta);
     let current = *body.rotation();
     let new_rot = current * dq;
     body.set_rotation(new_rot, true);

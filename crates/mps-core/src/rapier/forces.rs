@@ -901,14 +901,12 @@ impl ForceRegistry {
     /// P8: unregister all laws of a given type in a single traversal
     /// (previously caller did find_by_type + per-handle unregister = 2 traversals).
     pub fn unregister_by_type(&mut self, law_type: ForceLawType) {
-        for slot in self.laws.iter_mut() {
+        for (index, slot) in self.laws.iter_mut().enumerate() {
             if let Some(entry) = slot
                 && entry.law.law_type() == law_type
             {
                 *slot = None;
-                // free_slots tracking is handled by existing unregister() pattern;
-                // for unregister_by_type we don't track individual slots since
-                // the next register will reuse any None slot via push.
+                self.free_slots.push(index);
             }
         }
     }

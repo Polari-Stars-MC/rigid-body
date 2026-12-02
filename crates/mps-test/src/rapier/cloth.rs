@@ -6,8 +6,9 @@ mod tests {
     };
     use mps_core::rapier::ffi::{Bool, Vec3, WorldHandle};
     use mps_core::rapier::soft_body::{
-        soft_body_apply_wind, soft_body_particle_count, soft_body_read_particles,
-        soft_body_set_tear_strain, soft_body_tear_now,
+        soft_body_apply_wind, soft_body_is_sleeping, soft_body_particle_count,
+        soft_body_read_particles, soft_body_set_tear_strain, soft_body_sleep, soft_body_tear_now,
+        soft_body_wake,
     };
     use mps_core::rapier::world::{world_create, world_destroy, world_step};
 
@@ -246,6 +247,44 @@ mod tests {
             after < before,
             "tearing should remove springs: before {before}, after {after}"
         );
+        world_destroy(world);
+    }
+
+    #[test]
+    fn cloth_inherits_soft_body_surface() {
+        let world = make_world();
+        let id = soft_cloth_create(world, desc(3, 3, 0));
+        assert_ne!(id, SENTINEL);
+
+        let mut pos = vec![Vec3::default(); 9];
+        let mut inv = vec![0.0; 9];
+        assert_eq!(
+            soft_body_read_particles(world, id, pos.as_mut_ptr(), inv.as_mut_ptr(), 9),
+            9
+        );
+        assert!(
+            pos.iter()
+                .all(|p| p.x.is_finite() && p.y.is_finite() && p.z.is_finite())
+        );
+        assert_eq!(
+            soft_body_apply_wind(
+                world,
+                id,
+                Vec3 {
+                    x: 1.0,
+                    y: 0.0,
+                    z: 0.0
+                },
+                0.1
+            ),
+            Bool::TRUE
+        );
+        assert_eq!(soft_body_set_tear_strain(world, id, 0.5, 1), Bool::TRUE);
+        assert_eq!(soft_body_tear_now(world, id), Bool::TRUE);
+        assert_eq!(soft_body_sleep(world, id), Bool::TRUE);
+        assert_eq!(soft_body_is_sleeping(world, id), Bool::TRUE);
+        assert_eq!(soft_body_wake(world, id), Bool::TRUE);
+        assert_eq!(soft_body_is_sleeping(world, id), Bool::FALSE);
         world_destroy(world);
     }
 

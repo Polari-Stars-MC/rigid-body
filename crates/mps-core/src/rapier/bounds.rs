@@ -3,7 +3,8 @@ use rapier3d::prelude::{ColliderBuilder, SharedShape};
 use smallvec::SmallVec;
 
 use crate::rapier::error::{
-    ERR_CAPACITY, ERR_INVALID_ARGUMENT, ERR_NULL_POINTER, clear_error, ffi_guard, set_error,
+    ERR_CAPACITY, ERR_INVALID_ARGUMENT, ERR_NULL_POINTER, ERR_UNSUPPORTED, clear_error, ffi_guard,
+    last_error_code, set_error,
 };
 use crate::rapier::ffi::{
     Capsule, ColliderBuilderHandle, ColliderHandleRaw, Cylinder, Ellipsoid, MAX_OUTPUT_CAPACITY,
@@ -71,18 +72,30 @@ pub(crate) fn spherical_shell_shape(shell: SphericalShell) -> Option<(Pose, Shar
         return None;
     }
 
-    Some((
-        isometry_from_parts(
-            shell.center,
-            crate::rapier::ffi::Quat {
-                i: 0.0,
-                j: 0.0,
-                k: 0.0,
-                w: 1.0,
-            },
-        ),
-        SharedShape::ball(shell.outer_radius),
-    ))
+    if shell.inner_radius == 0.0 {
+        return Some((
+            isometry_from_parts(
+                shell.center,
+                crate::rapier::ffi::Quat {
+                    i: 0.0,
+                    j: 0.0,
+                    k: 0.0,
+                    w: 1.0,
+                },
+            ),
+            SharedShape::ball(shell.outer_radius),
+        ));
+    }
+
+    // Rapier's primitive shape API has no hollow sphere. A compound of a
+    // positive and negative ball is also unavailable, so returning a ball
+    // would silently violate the shell contract. Callers report this as an
+    // unsupported shape rather than accepting a solid sphere.
+    set_error(
+        ERR_UNSUPPORTED,
+        "spherical shell with inner_radius > 0 is unsupported by Rapier shape API",
+    );
+    None
 }
 
 fn ellipsoid_points(ellipsoid: Ellipsoid) -> Option<SmallVec<[Vector; 128]>> {
@@ -165,7 +178,9 @@ pub(crate) fn prism_shape(prism: Prism) -> Option<(Pose, SharedShape)> {
 
 fn builder_from_shape(shape: Option<(Pose, SharedShape)>) -> *mut ColliderBuilderHandle {
     let Some((pose, shape)) = shape else {
-        set_error(ERR_INVALID_ARGUMENT, "invalid collider shape parameters");
+        if last_error_code() != ERR_UNSUPPORTED {
+            set_error(ERR_INVALID_ARGUMENT, "invalid collider shape parameters");
+        }
         return std::ptr::null_mut();
     };
 
@@ -187,7 +202,9 @@ fn intersect_bound_count(
     };
     let _query_lock = world.inner.query_lock.read();
     let Some((pose, shape)) = bound else {
-        set_error(ERR_INVALID_ARGUMENT, "invalid bound shape parameters");
+        if last_error_code() != ERR_UNSUPPORTED {
+            set_error(ERR_INVALID_ARGUMENT, "invalid bound shape parameters");
+        }
         return 0;
     };
 
@@ -223,7 +240,9 @@ fn intersect_bound(
         return 0;
     }
     let Some((pose, shape)) = bound else {
-        set_error(ERR_INVALID_ARGUMENT, "invalid bound shape parameters");
+        if last_error_code() != ERR_UNSUPPORTED {
+            set_error(ERR_INVALID_ARGUMENT, "invalid bound shape parameters");
+        }
         return 0;
     };
 

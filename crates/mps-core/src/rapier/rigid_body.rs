@@ -1159,6 +1159,12 @@ pub extern "C" fn rigid_body_add_force_at_local_point(
     })
 }
 
+/// Add a pure torque to a dynamic body.
+///
+/// `local_point` is validated for finiteness to preserve symmetry with the
+/// force-at-local-point entry point, but it has no effect: torque is a free
+/// vector and does not depend on the point where it is specified.
+///
 /// # Safety
 ///
 /// `world` must be a live pointer returned by `world_create`, or null.

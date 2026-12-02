@@ -197,6 +197,9 @@ pub mod ffm_probe;
 // docs 指针）——不属于 rapier 镜像树。
 pub mod docs_index_consistency;
 
+// mps-web locale coverage guard — kept outside source crates per repository rules.
+pub mod web_i18n_coverage;
+
 // ABI symbol guard: every name declared in `rigid_body.h` / `cosmos.h` must be
 // linkable in the default build, so the header cannot promise a symbol that a
 // `#[cfg(feature = ...)]` block compiles out.
@@ -208,6 +211,9 @@ pub mod no_inline_cfg_test;
 // 每个 extern "C" 必须套 ffi_guard/ffi_scalar（AGENTS.md 硬性规定）——
 // 跨整个 rapier 树 + cosmos ffi 的横向审计，不属于镜像树。
 pub mod verify_ffi_guard;
+
+// Java fixture declarations must remain exact matches for JNI macro exports.
+pub mod jni_signature_consistency;
 
 // 精度阶梯对比：f64 / i128 / robust / 精确有理数 的精度·速度·内存，
 // 是  的落地守门。跨精度层，不属于镜像树。

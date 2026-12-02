@@ -93,6 +93,10 @@ impl super::SharedPhysicsArena {
 
         // Ring full check
         if write.wrapping_sub(read) >= self.max_events {
+            set_error(
+                ERR_CAPACITY,
+                "shared arena event ring full; collision event discarded",
+            );
             return; // drop event (ring full)
         }
 
@@ -138,6 +142,10 @@ impl super::SharedPhysicsArena {
         let read = self.event_read.load(Ordering::Acquire);
 
         if write.wrapping_sub(read) >= self.max_events {
+            set_error(
+                ERR_CAPACITY,
+                "shared arena event ring full; contact-force event discarded",
+            );
             return;
         }
 
@@ -180,8 +188,6 @@ impl super::SharedPhysicsArena {
         &self,
         events: &std::sync::Arc<crate::rapier::events::CollectingEventHandler>,
     ) {
-        let mut evt_count = 0u32;
-
         // Drain collision events
         let col_count = events.collision_event_count();
         for i in 0..col_count {
@@ -192,7 +198,6 @@ impl super::SharedPhysicsArena {
                 let sensor = evt.sensor.0 != 0;
                 let removed = evt.removed.0 != 0;
                 self.push_collision_event(started, collider1, collider2, sensor, removed);
-                evt_count += 1;
             }
         }
 
@@ -213,11 +218,14 @@ impl super::SharedPhysicsArena {
                     evt.max_force_direction.y,
                     evt.max_force_direction.z,
                 );
-                evt_count += 1;
             }
         }
 
-        // Update event count in header
-        self.set_header_u32(40, evt_count);
+        // The ring may already contain events from an earlier flush. Publish
+        // the actual pending count from the producer/consumer indices; using
+        // `evt_count` here made a full ring appear empty and hid dropped events.
+        let write = self.event_write.load(Ordering::Acquire);
+        let read = self.event_read.load(Ordering::Acquire);
+        self.set_header_u32(40, write.wrapping_sub(read).min(self.max_events));
     }
 }

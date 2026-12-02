@@ -3,8 +3,8 @@ use dioxus_i18n::t;
 
 use crate::metrics::{CORE_FFI_COUNT, JNI_METHOD_COUNT, VERSION};
 
-/// Java JNI Bindings — the 312-method `org.polaris2023.mps.rapier.RapierNative`
-/// surface exported by `mps-jni` via `jni!` / `jni_e_c!` macros.
+/// Java JNI Bindings — the `org.polaris2023.mps.MPSNative` surface exported by
+/// `mps-jni` via `jni!` / `jni_e_c!` macros.
 pub fn Jni() -> Element {
     rsx! {
         section { id: "sec-jni", class: "doc-section",
@@ -26,8 +26,8 @@ pub fn Jni() -> Element {
             div { class: "code-block",
                 pre { code {
                     r#"// mps-jni/src/lib.rs
-jni!(long worldCreate(double dt, int iters, int ccd) {{
-    to_jlong(wo::world_create(dt, iters as usize, ccd as usize))
+jni!(long worldCreate(double gravityX, double gravityY, double gravityZ) {{
+    to_jlong(wo::world_create(v3(gravityX, gravityY, gravityZ)))
 }});
 
 // jni_e_c! adds JNIEnv / jclass for callbacks needing VM access
@@ -60,8 +60,8 @@ jni_e_c!(void collisionEventInstall(long world, long callbackPtr) {{
                     } }
                     tbody {
                         tr {
-                            td { "org.polaris2023.mps.rapier.RapierNative" }
-                            td { "Java_org_polaris2023_mps_rapier_RapierNative_<m>" }
+                            td { "org.polaris2023.mps.MPSNative" }
+                            td { "Java_org_polaris2023_mps_MPSNative_<m>" }
                         }
                         tr {
                             td { "org.cn_grass_block.kelvin.physical.SpaceNative" }

@@ -1,6 +1,6 @@
 mod helper;
 
-use crate::helper::{jbytearray_set, jbytearray_to_array, jdoublearray_to_array};
+use crate::helper::{jbytearray_set, jbytearray_to_array};
 use ljni::JNIEnv;
 use ljni::sys::{jbyte, jbyteArray, jclass, jdouble, jdoubleArray, jint, jlong, jstring};
 #[cfg(feature = "anvilkit-bridge")]
@@ -480,10 +480,26 @@ jni!(long colliderBuilderCreateSphere(double x, double y, double z, double radiu
 jni!(long colliderBuilderCreateObb(double cx, double cy, double cz, double hx, double hy, double hz, double qi, double qj, double qk, double qw) { ptr_or_fail(col::collider_builder_create_obb(Obb {center: v3(cx, cy, cz),half_extents: v3(hx, hy, hz),rotation: qt(qi, qj, qk, qw),})) });
 jni!(long colliderBuilderCreateCompoundBoxes(long box_data, int box_count) { ptr_or_fail(col::collider_builder_create_compound_boxes(p::<f64>(box_data), u32_from_jint(box_count))) });
 jni_e_c!(long colliderBuilderCreateCompoundBoxesArray(env _env, class _class, double_array box_data, int box_count) {
-    let Some(values) = jdoublearray_to_array(&_env, box_data) else {
+    let count = match usize::try_from(box_count) {
+        Ok(value) => value,
+        Err(_) => {
+            er::set_error(er::ERR_INVALID_ARGUMENT, "negative compound box count");
+            return -1;
+        }
+    };
+    let Some(needed) = count.checked_mul(6) else {
+        er::set_error(er::ERR_CAPACITY, "compound box count overflow");
         return -1;
     };
-    ptr_or_fail(col::collider_builder_create_compound_boxes(values.as_ptr(), u32_from_jint(box_count)))
+    let Some(values) = crate::helper::jdoublearray_to_array_exact(
+        &_env,
+        box_data,
+        needed,
+        "compound box data",
+    ) else {
+        return -1;
+    };
+    ptr_or_fail(col::collider_builder_create_compound_boxes(values.as_ptr(), count as u32))
 });
 jni!(long colliderBuilderCreateConvexHull(long points_xyz, int point_count) { ptr_or_fail(col::collider_builder_create_convex_hull(p::<f64>(points_xyz), u32_from_jint(point_count))) });
 jni!(long colliderBuilderCreatePointCloudBounds(long points_xyz, int point_count) { ptr_or_fail(col::collider_builder_create_point_cloud_bounds(p::<f64>(points_xyz), u32_from_jint(point_count))) });
@@ -1806,11 +1822,11 @@ jni!(int bridgeBulkBodySnapshot(long world, long out_address, int capacity) {
 });
 
 jni!(boolean bridgeVec3ToSlot(double x, double y, double z, long slot) {
-    br::write_vec3_to_slot(slot, v3(x, y, z)).into()
+    unsafe { br::write_vec3_to_slot(slot, v3(x, y, z)) }.into()
 });
 
 jni!(boolean bridgeQuatToSlot(double i, double j, double k, double w, long slot) {
-    br::write_quat_to_slot(slot, qt(i, j, k, w)).into()
+    unsafe { br::write_quat_to_slot(slot, qt(i, j, k, w)) }.into()
 });
 
 jni!(int bridgeWriteF64Slice(long values, int value_count, long slot, int capacity) {
@@ -1818,8 +1834,15 @@ jni!(int bridgeWriteF64Slice(long values, int value_count, long slot, int capaci
         er::set_error(er::ERR_INVALID_ARGUMENT, "invalid value count");
         return 0;
     }
+    if value_count == 0 {
+        return unsafe { br::write_f64_slice(slot, &[], capacity) as jint };
+    }
+    if values == 0 {
+        er::set_error(er::ERR_NULL_POINTER, "values is null");
+        return 0;
+    }
     let v = unsafe { std::slice::from_raw_parts(p::<f64>(values), value_count as usize) };
-    br::write_f64_slice(slot, v, capacity) as jint
+    unsafe { br::write_f64_slice(slot, v, capacity) as jint }
 });
 
 jni!(long bridgeVoxelColliderFromDirectBuffer(long world, long voxel_address, int size_x, int size_y, int size_z, double voxel_size_x, double voxel_size_y, double voxel_size_z, double origin_x, double origin_y, double origin_z, int mode, int dynamic_body, int small_voxel_limit, int mesh_voxel_limit) {

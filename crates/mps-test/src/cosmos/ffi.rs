@@ -91,12 +91,12 @@ fn radio_buffers_reject_null_and_misaligned_pointers() {
 }
 
 #[test]
-fn radio_buffers_accept_documented_seventeen_field_layout() {
+fn radio_buffers_accept_documented_eighteen_field_layout() {
     use mps_cosmos::ffi::{cosmos_world_radio_register_node, cosmos_world_radio_submit_signal};
     let mut world = empty_world();
     world.enable_radio();
     let node = [
-        1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1e9, 1.0, 1e-12, 1.0, 1.0, 1.0, 0.0,
+        1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1e9, 1.0, 1e-12, 1.0, 1.0, 1.0, 0.0, 3.0,
     ];
     let signal = [
         1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1e9, 1.0, 1.0, 1.0, 0.0,
@@ -586,10 +586,8 @@ fn snapshot_parallel_branch_matches_world_state() {
     }
 }
 
-/// RapierForce 路径子步下的命令力回归（P0 修复）：`cosmosWorldStep(dt > 10s)`
-/// 拆 N 子步时，命令环里的 AddForce 曾只在第一子步生效（ring 已被 drain 清空，
-/// 后续子步的 `reset_forces` 把力清掉），命令冲量被静默截断到 1/N。修复后命令
-/// 力缓存进 `arena_cmd_forces`，每个子步 reset 之后重新施加，总冲量仍为 F·dt。
+/// Oversized-step command contract: `dt > MAX_STEP_DT` is rejected before
+/// arena commands are consumed, so the body and command ring remain unchanged.
 #[test]
 fn arena_add_force_survives_rapier_force_substeps() {
     let mut world = CosmosWorld::new({
@@ -624,10 +622,13 @@ fn arena_add_force_survives_rapier_force_substeps() {
         (base.add(OFF_CMD_WRITE) as *mut u32).write_unaligned(1);
     }
 
-    world.step(30.0); // > MAX_STEP_DT(10) → 3 substeps
+    let result = world.step(30.0); // oversized steps are rejected uniformly
+    assert_eq!(
+        result,
+        mps_cosmos::world::StepResult::Skipped(mps_cosmos::world::StepSkipReason::TooLarge)
+    );
 
-    // Rapier `add_force` 是持续力：每子步 a·sub_dt，三个子步累计 Δv = a·dt =
-    // 2·30 = 60 m/s。修复前只有第一子步拿到力，Δv ≈ 2·10 = 20 m/s。
+    // The command must remain pending because validation happens before drain.
     let vel = world
         .bodies()
         .iter()
@@ -635,8 +636,8 @@ fn arena_add_force_survives_rapier_force_substeps() {
         .map(|(_, b)| b.linvel())
         .expect("satellite body");
     assert!(
-        (vel.x - 60.0).abs() < 1e-6,
-        "command force truncated across substeps: linvel.x = {} (expected 60)",
+        vel.x.abs() < 1e-6,
+        "rejected oversized step must not apply command force: linvel.x = {}",
         vel.x
     );
     assert!(vel.y.abs() < 1e-6 && vel.z.abs() < 1e-6, "{vel:?}");

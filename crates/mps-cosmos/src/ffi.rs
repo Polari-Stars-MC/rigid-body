@@ -239,7 +239,7 @@ pub extern "C" fn cosmos_builder_destroy(builder: *mut CosmosRigidBodyBuilder) {
 /// 创建一个 `CosmosWorld`。
 ///
 /// 参数：
-/// - `dt`：积分步长（秒），合法范围 `0 < dt ≤ 30`；
+/// - `dt`：积分步长（秒），合法范围 `0 < dt ≤ 10`；
 /// - `solver_iterations`、`ccd_substeps`：rapier 求解器参数；
 /// - `orbit_integration`：0 = `RapierForce`（默认），1 = `Verlet`，
 ///   2 = `Yoshida4`，3 = `Yoshida4Kahan`，4 = `ForestRuth8`，5 = `ForestRuth8Kahan`；
@@ -261,7 +261,7 @@ pub extern "C" fn cosmos_world_create(
     ffi_guard(std::ptr::null_mut(), || {
         if !dt.is_finite()
             || dt <= 0.0
-            || dt > 30.0
+            || dt > 10.0
             || !n_body_softening_sq.is_finite()
             || n_body_softening_sq < 0.0
         {
@@ -524,7 +524,7 @@ const STEP_PANIC_SENTINEL: i32 = i32::MIN;
 /// - `-1`：`Substepped`（拆子步完成）；
 /// - `-2`：`Skipped(NonFinite)`（dt 为 NaN/Inf）；
 /// - `-3`：`Skipped(NonPositive)`（dt ≤ 0）；
-/// - `-4`：`Skipped(TooLarge)`（dt 超过 30s 硬上限）；
+/// - `-4`：`Skipped(TooLarge)`（dt 超过 10s 硬上限）；
 /// - [`i32::MIN`]：**panic 兜底哨兵**（[`STEP_PANIC_SENTINEL`]）——不可能与
 ///   任何合法返回混淆；此时已 `set_error(ERR_INTERNAL, "internal panic")`，
 ///   宿主可用 `abiLastErrorCode` 区分。
@@ -995,12 +995,12 @@ pub extern "C" fn cosmos_world_radio_register_node(
         let v = unsafe { std::slice::from_raw_parts(values, len) };
         // 发射功率必须有限：NaN/Inf 的 power 进不了传播公式（本字段虽不直接
         // 参与链路预算，但非法值代表调用方状态已坏，统一拒绝）。
-        if !v[11].is_finite() {
-            set_error(ERR_INVALID_ARGUMENT, "node power must be finite");
+        if !finite(&v[1..16]) || !v[17].is_finite() {
+            set_error(ERR_INVALID_ARGUMENT, "node physical values must be finite");
             return 0;
         }
         w.radio_register_node(crate::radio::RadioNode {
-            id: v[0] as u64,
+            id: v[0].to_bits(),
             pos: Vector::new(v[1], v[2], v[3]),
             vel: Vector::new(v[4], v[5], v[6]),
             dir: Vector::new(v[7], v[8], v[9])
@@ -1013,7 +1013,7 @@ pub extern "C" fn cosmos_world_radio_register_node(
             tx_gain: v[14],
             beam_angle: v[15],
             rx_beam_angle: crate::radio::sanitize_beam_angle(v[17]),
-            owner_body: (v[16] != 0.0).then_some(v[16] as u64),
+            owner_body: (v[16].to_bits() != 0).then_some(v[16].to_bits()),
         });
         1
     })
@@ -1024,7 +1024,7 @@ pub extern "C" fn cosmos_world_radio_register_node(
 pub extern "C" fn cosmos_world_radio_unregister_node(world: *mut CosmosWorld, id: f64) {
     ffi_guard((), || {
         if let Some(w) = unsafe { world.as_mut() } {
-            w.radio_unregister_node(id as u64);
+            w.radio_unregister_node(id.to_bits());
         }
     });
 }
@@ -1054,12 +1054,15 @@ pub extern "C" fn cosmos_world_radio_submit_signal(
         let v = unsafe { std::slice::from_raw_parts(values, len) };
         // 信号能量必须有限：NaN/Inf 的 energy 会沿 `energy · dist_att · att ·
         // rx_gain` 直接污染接收功率（NaN 结果或把噪声误判成可收包）。
-        if !v[12].is_finite() {
-            set_error(ERR_INVALID_ARGUMENT, "signal energy must be finite");
+        if !v[1].is_finite() || !finite(&v[2..15]) {
+            set_error(
+                ERR_INVALID_ARGUMENT,
+                "signal physical values must be finite",
+            );
             return 0;
         }
         w.radio_submit_signal(crate::radio::ActiveSignal {
-            id: v[0] as u64,
+            id: v[0].to_bits(),
             birth_ms: v[1] as u64,
             origin: Vector::new(v[2], v[3], v[4]),
             origin_vel: Vector::new(v[5], v[6], v[7]),
@@ -1070,7 +1073,7 @@ pub extern "C" fn cosmos_world_radio_submit_signal(
             energy: v[12],
             tx_gain: v[13],
             beam_angle: v[14],
-            owner_body: (v[15] != 0.0).then_some(v[15] as u64),
+            owner_body: (v[15].to_bits() != 0).then_some(v[15].to_bits()),
             schedule: Vec::new(),
             cursor: 0,
         });
@@ -1105,12 +1108,12 @@ pub extern "C" fn cosmos_world_radio_take_results(
         if buffer_len(out, capacity as usize, 4).is_none() {
             return 0;
         }
-        let results = w.radio_take_results();
-        let n = results.len().min(capacity as usize);
+        let results = w.radio_take_results_limited(capacity as usize);
+        let n = results.len();
         let out = unsafe { std::slice::from_raw_parts_mut(out, n * 4) };
         for (i, r) in results.iter().take(n).enumerate() {
-            out[i * 4] = r.signal_id as f64;
-            out[i * 4 + 1] = r.rx_node_id as f64;
+            out[i * 4] = f64::from_bits(r.signal_id);
+            out[i * 4 + 1] = f64::from_bits(r.rx_node_id);
             out[i * 4 + 2] = r.received_power;
             out[i * 4 + 3] = r.received_frequency;
         }

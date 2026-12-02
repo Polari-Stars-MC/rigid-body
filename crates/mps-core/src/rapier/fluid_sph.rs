@@ -1,10 +1,13 @@
-//! SPH fluid-body FFI — Phase 1 of the fluid SPH roadmap.
+//! SPH fluid-body FFI boundary.
 //!
-//! Thin compositional layer over the rapier fork's `FluidWorld` (see
-//! `rapier/src/dynamics/fluid.rs` and `.hermes/plans/2026-08-30_fluid-sph-roadmap.md`).
+//! This module supports creating a fluid, adding and reading particles, stepping
+//! it, and optionally coupling particles to rigid-body collision proxies. It is
+//! a thin marshaling layer over the vendored fork's `FluidWorld`. The public
+//! boundary has no entry points for emitters, multiphase materials, or a
+//! separate fluid solver; callers must treat those requests as unsupported.
+//!
 //! Each fluid is stored in `PhysicsWorld.fluids` keyed by its `Vec` index; the
-//! id returned to callers is that index (as `u32`). No new physics here — this
-//! module only marshals FFI arguments to/from the fork state.
+//! id returned to callers is that index as `u32`.
 
 use crate::rapier::error::{
     ERR_INVALID_ARGUMENT, ERR_NOT_FOUND, ERR_NULL_POINTER, clear_error, ffi_guard, set_error,

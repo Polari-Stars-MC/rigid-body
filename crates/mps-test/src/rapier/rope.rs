@@ -15,8 +15,10 @@ mod tests {
         ROPE_CABLE_COMPRESSION_COMPLIANCE, ROPE_MAX_PARTICLES, RopeDesc, soft_rope_create,
     };
     use mps_core::rapier::soft_body::{
-        soft_body_attach_particle, soft_body_particle_count, soft_body_read_particles,
-        soft_body_scale_rest_length, soft_body_set_damping,
+        soft_body_apply_wind, soft_body_attach_particle, soft_body_is_sleeping,
+        soft_body_particle_count, soft_body_read_particles, soft_body_scale_rest_length,
+        soft_body_set_damping, soft_body_set_tear_strain, soft_body_sleep, soft_body_tear_now,
+        soft_body_wake,
     };
     use mps_core::rapier::world::{world_create, world_destroy, world_step};
 
@@ -261,6 +263,34 @@ mod tests {
             "anchored particle must track the body: {} vs {bx}",
             pos[0].x
         );
+        world_destroy(world);
+    }
+
+    #[test]
+    fn rope_inherits_soft_body_surface() {
+        let world = make_world();
+        let id = soft_rope_create(
+            world,
+            desc(v(0.0, 2.0, 0.0), v(1.0, 2.0, 0.0), 0, Bool::FALSE),
+        );
+        assert_ne!(id, SENTINEL);
+
+        let pos = read_positions(world, id);
+        assert_eq!(pos.len(), 9);
+        assert!(
+            pos.iter()
+                .all(|p| p.x.is_finite() && p.y.is_finite() && p.z.is_finite())
+        );
+        assert_eq!(
+            soft_body_apply_wind(world, id, v(1.0, 0.0, 0.0), 0.1),
+            Bool::TRUE
+        );
+        assert_eq!(soft_body_set_tear_strain(world, id, 0.5, 1), Bool::TRUE);
+        assert_eq!(soft_body_tear_now(world, id), Bool::TRUE);
+        assert_eq!(soft_body_sleep(world, id), Bool::TRUE);
+        assert_eq!(soft_body_is_sleeping(world, id), Bool::TRUE);
+        assert_eq!(soft_body_wake(world, id), Bool::TRUE);
+        assert_eq!(soft_body_is_sleeping(world, id), Bool::FALSE);
         world_destroy(world);
     }
 

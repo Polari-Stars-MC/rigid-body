@@ -66,10 +66,23 @@ pub unsafe fn direct_double_buffer_as_slice(
     address: i64,
     capacity_elements: i32,
 ) -> Option<&'static mut [f64]> {
-    if address == 0 || capacity_elements <= 0 {
+    if capacity_elements <= 0 {
         return None;
     }
-    let len = capacity_elements as usize;
+    // SAFETY: the caller guarantees the direct buffer allocation and lifetime.
+    unsafe { direct_double_buffer_as_slice_len(address, capacity_elements as usize) }
+}
+
+/// Internal length-based variant used by callers that have already checked a
+/// byte/element multiplication. Keeping the multiplication outside the i32
+/// FFI-facing API prevents a wrapped length from reaching `from_raw_parts_mut`.
+unsafe fn direct_double_buffer_as_slice_len(
+    address: i64,
+    len: usize,
+) -> Option<&'static mut [f64]> {
+    if address == 0 || len == 0 || (address as usize) % std::mem::align_of::<f64>() != 0 {
+        return None;
+    }
     // SAFETY: upheld by the caller (see the # Safety contract above).
     Some(unsafe { slice::from_raw_parts_mut(address as *mut f64, len) })
 }
@@ -136,8 +149,24 @@ pub unsafe fn direct_byte_buffer_as_slice_mut(
 /// double y = UNSAFE.getDouble(posBuf + 8);
 /// double z = UNSAFE.getDouble(posBuf + 16);
 /// ```
-pub fn write_vec3_to_slot(slot: i64, value: crate::rapier::ffi::Vec3) -> bool {
-    if slot == 0 {
+/// # Safety
+/// `slot` must point to a writable allocation of at least 24 bytes.
+pub unsafe fn write_vec3_to_slot(slot: i64, value: crate::rapier::ffi::Vec3) -> bool {
+    write_vec3_to_slot_checked(slot, std::mem::size_of::<crate::rapier::ffi::Vec3>(), value)
+}
+
+/// Checked slot writer used by FFI adapters that know the allocation size.
+/// The legacy ABI has no capacity argument, so its safety contract remains the
+/// caller's responsibility and this wrapper only supplies the required size.
+pub(crate) fn write_vec3_to_slot_checked(
+    slot: i64,
+    capacity_bytes: usize,
+    value: crate::rapier::ffi::Vec3,
+) -> bool {
+    if slot == 0
+        || capacity_bytes < std::mem::size_of::<crate::rapier::ffi::Vec3>()
+        || (slot as usize) % std::mem::align_of::<f64>() != 0
+    {
         return false;
     }
     let out = slot as *mut f64;
@@ -150,8 +179,21 @@ pub fn write_vec3_to_slot(slot: i64, value: crate::rapier::ffi::Vec3) -> bool {
 }
 
 /// Write a `Quat` into a pre-allocated slot (32 bytes).
-pub fn write_quat_to_slot(slot: i64, value: crate::rapier::ffi::Quat) -> bool {
-    if slot == 0 {
+/// # Safety
+/// `slot` must point to a writable allocation of at least 32 bytes.
+pub unsafe fn write_quat_to_slot(slot: i64, value: crate::rapier::ffi::Quat) -> bool {
+    write_quat_to_slot_checked(slot, std::mem::size_of::<crate::rapier::ffi::Quat>(), value)
+}
+
+pub(crate) fn write_quat_to_slot_checked(
+    slot: i64,
+    capacity_bytes: usize,
+    value: crate::rapier::ffi::Quat,
+) -> bool {
+    if slot == 0
+        || capacity_bytes < std::mem::size_of::<crate::rapier::ffi::Quat>()
+        || (slot as usize) % std::mem::align_of::<f64>() != 0
+    {
         return false;
     }
     let out = slot as *mut f64;
@@ -166,11 +208,17 @@ pub fn write_quat_to_slot(slot: i64, value: crate::rapier::ffi::Quat) -> bool {
 
 /// Write multiple f64 values into a pre-allocated buffer.
 /// Returns the number of elements written.
-pub fn write_f64_slice(slot: i64, values: &[f64], capacity: i32) -> i32 {
+/// # Safety
+/// `slot` must point to writable space for `capacity` f64 values.
+pub unsafe fn write_f64_slice(slot: i64, values: &[f64], capacity: i32) -> i32 {
     if slot == 0 || capacity <= 0 {
         return 0;
     }
     let count = values.len().min(capacity as usize);
+    if (slot as usize) % std::mem::align_of::<f64>() != 0 {
+        return 0;
+    }
+    // SAFETY: caller guarantees writable space for `count` elements.
     let out = unsafe { slice::from_raw_parts_mut(slot as *mut f64, count) };
     out.copy_from_slice(&values[..count]);
     count as i32
@@ -206,8 +254,15 @@ pub fn bulk_body_snapshot_to_direct_buffer(
 ) -> i32 {
     // SAFETY: `out_address` comes from a Java DirectByteBuffer that the Java
     // caller keeps alive and exclusively hands to native for this call.
-    let Some(out) = (unsafe { direct_double_buffer_as_slice(out_address, capacity_bodies * 13) })
-    else {
+    if capacity_bodies <= 0 {
+        return 0;
+    }
+    let Some(elements) = (capacity_bodies as usize).checked_mul(13) else {
+        return 0;
+    };
+    // SAFETY: `out_address` is supplied by the caller as a live direct buffer;
+    // the checked element count prevents i32 multiplication wraparound.
+    let Some(out) = (unsafe { direct_double_buffer_as_slice_len(out_address, elements) }) else {
         return 0;
     };
 
@@ -215,6 +270,7 @@ pub fn bulk_body_snapshot_to_direct_buffer(
         Some(w) => w,
         None => return 0,
     };
+    let _query_lock = world.inner.query_lock.read();
 
     let capacity = capacity_bodies as usize;
 

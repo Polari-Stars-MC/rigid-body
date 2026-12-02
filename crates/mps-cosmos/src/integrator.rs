@@ -272,7 +272,6 @@ pub fn total_acceleration(
                 // `wide::f64x4::sqrt` 走 `sqrt_m256d` 路径，与标量 `f64::sqrt`
                 // （`sqrtsd`）相差 1 ULP，违反「原方法不变 / 逐位一致」硬约束。故 SIMD
                 // 远场不采纳，保留原始标量循环（与历史版本逐位一致）。详见
-                // `.hermes/plans/cosmos-simd-threading.md` §C2。
                 let (r_j, gm) = if !has_irregular_sources {
                     // A3: 全 monopole 时用 SOA 紧凑表 `(pos, gm)` 代替逐源查
                     // `source_positions[src_idx]` + `src.gm`，缓存局部性更好；二者值

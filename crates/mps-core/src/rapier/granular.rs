@@ -1,10 +1,15 @@
-//! Granular-body (DEM) FFI — Phase 1 of the granular roadmap.
+//! Granular-body (DEM) FFI boundary.
 //!
-//! Thin compositional layer over the rapier fork's `GranularWorld` (see
-//! `rapier/src/dynamics/granular.rs`). Each granular body is stored in
-//! `PhysicsWorld.granular_bodies` keyed by its `Vec` index; the world steps
-//! every cloud automatically inside `world_step` (mirroring `fluids`), so the
-//! standalone `granular_step` is an optional manual-tick hook.
+//! This module supports creating a granular particle cloud, adding and reading
+//! particles, stepping it, optional rigid-body collision proxies, and the
+//! voxel-dig grain-spawn link. It is a thin marshaling layer over the vendored
+//! fork's `GranularWorld`. The public boundary has no entry points for a pile
+//! generator, a separate contact solver, cohesion, or material phases; callers
+//! must treat those requests as unsupported.
+//!
+//! Each granular body is stored in `PhysicsWorld.granular_bodies` keyed by its
+//! `Vec` index; the world steps every cloud automatically inside `world_step`,
+//! while `granular_step` remains an optional manual-tick hook.
 
 use crate::rapier::error::{
     ERR_INVALID_ARGUMENT, ERR_NOT_FOUND, ERR_NULL_POINTER, clear_error, ffi_guard, set_error,

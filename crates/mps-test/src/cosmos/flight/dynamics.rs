@@ -164,6 +164,41 @@ mod tests {
     }
 
     #[test]
+    fn orientation_increment_uses_full_scaled_axis() {
+        let rotor = main_rotor();
+        let tail = tail_rotor();
+        let airfoil = default_airfoil(&rotor);
+        let mut body = satellite_builder(800.0, Vector::new(0.0, 0.0, 100.0), Vector::ZERO, 1.0)
+            .angvel(Vector::new(0.0, 0.0, 1.0))
+            .build();
+        body.recompute_mass_properties_from_colliders(&ColliderSet::new());
+        let result = simulate_one_step(
+            &mut body,
+            &rotor,
+            &tail,
+            &SeaLevelAtmosphere,
+            &ConstantGravity { g: 0.0 },
+            &FlightControls {
+                throttle: 1.0,
+                ..controls()
+            },
+            &StepConfig {
+                rotor_omega: 40.0,
+                flat_plate_area: 0.0,
+                dt: 0.1,
+                stations: 60,
+            },
+            &airfoil,
+        );
+        assert!(result.is_some(), "valid flight step must produce a report");
+        let angle = 2.0 * body.rotation().z.atan2(body.rotation().w).abs();
+        assert!(
+            angle > 0.15 && angle < 0.20,
+            "orientation angle should use the full scaled-axis increment, got {angle}"
+        );
+    }
+
+    #[test]
     fn simulate_one_step_advances_state() {
         let rotor = main_rotor();
         let tail = tail_rotor();

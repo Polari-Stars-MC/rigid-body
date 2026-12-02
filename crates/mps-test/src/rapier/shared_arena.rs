@@ -194,6 +194,20 @@ mod tests {
     }
 
     #[test]
+    fn event_ring_full_reports_capacity_and_preserves_count() {
+        let arena = SharedPhysicsArena::new(0, 0, 2, 0).expect("arena creation failed");
+        mps_core::rapier::error::last_error_clear();
+        arena.push_collision_event(true, 1, 2, false, false);
+        arena.push_collision_event(true, 3, 4, false, false);
+        arena.push_collision_event(true, 5, 6, false, false);
+        assert_eq!(arena.header_u32(OFF_EVENT_COUNT), 2);
+        assert_eq!(
+            mps_core::rapier::error::last_error_code(),
+            mps_core::rapier::error::ERR_CAPACITY
+        );
+    }
+
+    #[test]
     fn event_push_and_reset() {
         let arena = SharedPhysicsArena::new(0, 0, 8, 0).expect("arena creation failed");
 

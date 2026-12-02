@@ -588,10 +588,10 @@ pub extern "C" fn soft_body_set_gravity(world: *mut WorldHandle, id: u32, gravit
 
 // ── Phase 7: wind / air-resistance + sleeping + diagnostics ───────────────
 //
-// 复用 rapier 已有机制：
-//   * `SoftBody::apply_wind(accel, drag)` / `clear_wind()` — 纯外力（与重力同路）。
-//   * `SoftBodySet::sleep/wake/is_sleeping` — 粗粒度休眠标志（跳过 step）。
-//   * `SoftBody::kinetic_energy()` / `total_volume()` — 标量诊断（能量/体积守恒）。
+// Shared soft-body mechanisms:
+//   * `SoftBody::apply_wind(accel, drag)` / `clear_wind()` — external force.
+//   * `SoftBodySet::sleep/wake/is_sleeping` — coarse sleep state (skips step).
+//   * `SoftBody::kinetic_energy()` / `total_volume()` — scalar diagnostics.
 
 /// Phase 7: enable a uniform wind / air-resistance field on a soft body.
 ///

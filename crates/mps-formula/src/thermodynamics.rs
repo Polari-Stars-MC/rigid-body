@@ -730,6 +730,7 @@ pub fn van_der_waals_pressure(temperature: f64, molar_volume: f64, a: f64, b: f6
     if !finite_5(temperature, molar_volume, a, b, 0.0)
         || temperature <= 0.0
         || molar_volume <= 0.0
+        || molar_volume <= b
         || a < 0.0
         || b < 0.0
     {
@@ -755,10 +756,11 @@ pub fn van_der_waals_critical_point(a: f64, b: f64) -> Option<(f64, f64, f64)> {
 // Maxwell relations (thermodynamic potentials)
 // ---------------------------------------------------------------------------
 
-/// Maxwell relation 1: (∂T/∂V)_S = -(∂P/∂S)_V
-pub fn maxwell_relation_1(_temperature: f64, _volume: f64, _entropy: f64, _pressure: f64) -> f64 {
-    0.0 // stub — analytical form depends on the specific EOS; use as reminder of the identity
-}
+/// Maxwell relation 1 is not evaluable from state scalars alone.
+///
+/// An equation of state and thermodynamic derivatives are required; return
+/// `None` instead of presenting a silent zero as a computed result.
+pub use crate::scientists::ludwig_boltzmann::formulas::maxwell_relation_1;
 
 // ---------------------------------------------------------------------------
 // Enthalpy — 实现迁至 `scientists::willard_gibbs::formulas`，

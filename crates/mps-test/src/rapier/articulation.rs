@@ -133,6 +133,31 @@ mod tests {
     }
 
     #[test]
+    fn articulation_rejects_excess_target_length_without_inserting_bodies() {
+        let world = make_world();
+        let targets = [0.0; 4];
+        assert_eq!(
+            articulation_body_create(
+                world,
+                v(0.0, 5.0, 0.0),
+                v(1.0, 0.0, 0.0),
+                v(0.0, 0.0, 1.0),
+                3,
+                0.3,
+                1.0,
+                targets.as_ptr(),
+                targets.len() as u32,
+                100.0,
+                10.0,
+            ),
+            SENTINEL
+        );
+        assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+        unsafe { assert_eq!((*world).inner.bodies.len(), 0) };
+        world_destroy(world);
+    }
+
+    #[test]
     fn articulation_ffi_rejects_bad_params() {
         // Null world.
         assert_eq!(
