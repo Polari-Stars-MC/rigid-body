@@ -2890,7 +2890,7 @@ pub extern "C" fn cosmos_body_frame_local_out(
             return 0;
         };
         if let Some(state) = w.frames().state(handle) {
-            let (x, y, z) = state.position.xyz();
+            let (x, y, z) = state.position().xyz();
             out[0] = x;
             out[1] = y;
             out[2] = z;
@@ -2921,7 +2921,7 @@ pub extern "C" fn cosmos_body_frame_id(world: *const CosmosWorld, body: u64) -> 
         };
         w.frames()
             .state(unpack_handle(body))
-            .map_or(0, |s| s.frame.index() + 1)
+            .map_or(0, |s| s.frame().index() + 1)
     })
 }
 

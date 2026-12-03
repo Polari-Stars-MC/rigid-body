@@ -993,8 +993,8 @@ fn frame_name_does_not_affect_dynamics() {
     let a = named.frames().state(sat_named).unwrap();
     let b = anon.frames().state(sat_anon).unwrap();
     assert_eq!(
-        a.position.xyz().0.to_bits(),
-        b.position.xyz().0.to_bits(),
+        a.position().xyz().0.to_bits(),
+        b.position().xyz().0.to_bits(),
         "renaming must not change the dynamics (x)"
     );
     assert_eq!(

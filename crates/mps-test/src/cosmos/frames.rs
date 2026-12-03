@@ -783,11 +783,11 @@ mod tests {
         w.assign_frame_local(ship, planet, Position::new(7.0e6, 0.0, 0.0))
             .expect("assign into planet frame");
 
-        let start = w.frames().state(ship).unwrap().position;
+        let start = w.frames().state(ship).unwrap().position();
         for _ in 0..60 {
             assert!(matches!(w.step(1.0), StepResult::Stepped(_)));
         }
-        let end = w.frames().state(ship).unwrap().position;
+        let end = w.frames().state(ship).unwrap().position();
         let travelled = (end - start).length();
         assert!(
             (3.0e5..=6.0e5).contains(&travelled),
@@ -831,7 +831,7 @@ mod tests {
         let before_in_root = w
             .frames()
             .graph()
-            .position_in_root(star, before.position)
+            .position_in_root(star, before.position())
             .unwrap();
 
         assert!(
@@ -839,18 +839,18 @@ mod tests {
             "capture must succeed"
         );
         let after = w.frames().state(comet).unwrap();
-        assert_eq!(after.frame, planet, "comet now belongs to the planet");
+        assert_eq!(after.frame(), planet, "comet now belongs to the planet");
         assert_eq!(
-            after.position.xyz().0,
+            after.position().xyz().0,
             1.0e7,
             "captured coordinate must be planet-relative, got {:.6e}",
-            after.position.xyz().0
+            after.position().xyz().0
         );
         // The inertial position is unchanged (both levels are static frames -> the basis change is exact).
         let after_in_root = w
             .frames()
             .graph()
-            .position_in_root(planet, after.position)
+            .position_in_root(planet, after.position())
             .unwrap();
         assert_eq!(
             after_in_root.to_vector().x.to_bits(),
@@ -870,11 +870,11 @@ mod tests {
         src.position = Vector::ZERO;
         src.frame = Some(planet);
         w.add_celestial(src);
-        let start = w.frames().state(comet).unwrap().position;
+        let start = w.frames().state(comet).unwrap().position();
         for _ in 0..30 {
             assert!(matches!(w.step(1.0), StepResult::Stepped(_)));
         }
-        let end = w.frames().state(comet).unwrap().position;
+        let end = w.frames().state(comet).unwrap().position();
         assert!(
             (end - start).length() > 1.0,
             "captured comet must keep integrating in the new frame"
@@ -908,9 +908,9 @@ mod tests {
 
         assert!(w.reparent_frame(comet, star).is_ok(), "escape must succeed");
         let st = w.frames().state(comet).unwrap();
-        assert_eq!(st.frame, star);
+        assert_eq!(st.frame(), star);
         assert_eq!(
-            st.position.xyz().0,
+            st.position().xyz().0,
             1.5e11 + 1.0e7,
             "escaping restores heliocentric coordinates"
         );
@@ -1029,7 +1029,7 @@ mod tests {
         // so a `7e6` separation is less than one ulp -- under the root-frame interpretation it **collapses entirely to 0**, not
         // "is slightly off". That is exactly why a source must carry its frame: the displacement is simply not represented at all, not a precision issue.
         let graph = w.frames().graph();
-        let probe_root = graph.position_in_root(planet, st.position).unwrap();
+        let probe_root = graph.position_in_root(planet, st.position()).unwrap();
         let src_root = graph
             .position_in_root(star, Position::new(1.5e11, 0.0, 0.0))
             .unwrap();

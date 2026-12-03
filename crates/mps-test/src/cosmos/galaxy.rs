@@ -281,13 +281,18 @@ mod tests {
         let (mut with_g, h_g) = build(true);
         let (mut without_g, h_n) = build(false);
 
-        let p0 = with_g.frames().state(h_g).expect("state").position.xyz();
+        let p0 = with_g.frames().state(h_g).expect("state").position().xyz();
         for _ in 0..STEPS {
             with_g.step(DT);
             without_g.step(DT);
         }
-        let p_g = with_g.frames().state(h_g).expect("state").position.xyz();
-        let p_n = without_g.frames().state(h_n).expect("state").position.xyz();
+        let p_g = with_g.frames().state(h_g).expect("state").position().xyz();
+        let p_n = without_g
+            .frames()
+            .state(h_n)
+            .expect("state")
+            .position()
+            .xyz();
 
         // The displacement difference = the pure gravity contribution. The direction must point at the star (-x), magnitude about 0.5*(GM/r^2)*t^2.
         let dx = (p_g.0 - p0.0) - (p_n.0 - p0.0);

@@ -201,12 +201,12 @@ mod tests {
             let sa = original
                 .frames()
                 .state(h)
-                .map(|s| (s.position.to_vector(), s.velocity))
+                .map(|s| (s.position().to_vector(), s.velocity))
                 .unwrap_or((a.translation(), a.linvel()));
             let sb = restored
                 .frames()
                 .state(h)
-                .map(|s| (s.position.to_vector(), s.velocity))
+                .map(|s| (s.position().to_vector(), s.velocity))
                 .unwrap_or((b.translation(), b.linvel()));
             assert_eq!(
                 sa.0.x.to_bits(),

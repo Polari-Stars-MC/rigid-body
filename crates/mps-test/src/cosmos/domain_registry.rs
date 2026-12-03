@@ -156,7 +156,7 @@ mod tests {
         for _ in 0..5 {
             w.step(1.0);
         }
-        let before_pos = w.frames().state(h).expect("framed").position;
+        let before_pos = w.frames().state(h).expect("framed").position();
         let before_vel = w.frames().state(h).expect("framed").velocity;
         let before_origin = w.frames().graph().frame(domain).unwrap().origin();
 
@@ -164,7 +164,7 @@ mod tests {
         assert_eq!(w.domain_load(domain), Ok(()));
         assert_eq!(w.domain_is_loaded(domain), Some(true));
 
-        let after_pos = w.frames().state(h).expect("framed").position;
+        let after_pos = w.frames().state(h).expect("framed").position();
         let after_vel = w.frames().state(h).expect("framed").velocity;
         let after_origin = w.frames().graph().frame(domain).unwrap().origin();
         assert_eq!(

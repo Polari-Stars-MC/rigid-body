@@ -53,34 +53,39 @@ use rapier3d::prelude::{Group, InteractionGroups, InteractionTestMode, RigidBody
 /// The velocity is measured **in this frame** (not in the root frame): they differ in a rotating frame, and `v_frame` is what the integrator advances;
 /// the root-frame velocity is obtained via `v_root = v_frame + ω×r_frame + v_origin`.
 ///
-/// # Why `frame` and `position` are still two public fields
+/// # Why the frame and the coordinate are one field
 ///
-/// Callers outside this module (`CosmosWorld` reads `state.frame` and `state.position` in dozens
-/// of places) destructure the pair directly, so replacing the fields with an [`Anchored`] today
-/// would break them without changing a single computed value. The fields are therefore a
-/// *compatibility surface*, not the shape this type is converging on: [`Self::anchored`] is the
-/// accessor callers should move to, and the target is a state whose frame and coordinate can no
-/// longer be separated - at which point "coordinate stored under a frame it was never expressed
-/// in" stops being expressible instead of being merely wrong. The fields stay until the call sites
-/// move.
+/// They used to be two public fields, which made "a coordinate stored under a frame it was never
+/// expressed in" expressible: any caller could read `state.frame` and `state.position` separately
+/// and hand them to different calls. They are now a single [`Anchored`], so the two halves cannot
+/// be separated at all; [`Self::frame`] and [`Self::position`] are read-only views for the call
+/// sites that only need one half, and nothing can construct a state from a mismatched pair.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FrameLocalState {
-    /// The frame it belongs to.
-    pub frame: FrameId,
-    /// Coordinates in this frame (metres). This is the authoritative value.
-    pub position: Position,
+    /// The frame it belongs to and the coordinates in it, inseparable by construction.
+    anchored: Anchored,
     /// Velocity (m/s), measured **in this frame**. Identical bit for bit to the root-frame velocity in a rotation-free frame.
     pub velocity: Vector,
 }
 
 impl FrameLocalState {
+    /// The frame it belongs to.
+    pub fn frame(self) -> FrameId {
+        self.anchored.frame()
+    }
+
+    /// Coordinates in this frame (metres). This is the authoritative value.
+    pub fn position(self) -> Position {
+        self.anchored.local()
+    }
+
     /// The frame and the coordinate as one value, dropping the velocity.
     ///
     /// This is the convergent accessor: every [`Anchored`]-taking entrance on [`FrameScope`] starts
     /// from a value like this, so a caller never hands over a frame and a coordinate as two
     /// separate arguments that can drift apart.
     pub fn anchored(self) -> Anchored {
-        Anchored::new(self.frame, self.position)
+        Anchored::new(self.frame(), self.position())
     }
 
     /// Rebuilds the state from a frame-tagged coordinate plus an in-frame velocity.
@@ -89,8 +94,7 @@ impl FrameLocalState {
     /// lets the [`Anchored`] entrances be additive instead of a second source of truth.
     pub fn from_anchored(at: Anchored, velocity: Vector) -> Self {
         Self {
-            frame: at.frame(),
-            position: at.local(),
+            anchored: at,
             velocity,
         }
     }
@@ -335,7 +339,7 @@ impl FrameScope {
             return Vector::ZERO;
         };
         self.graph
-            .frame(state.frame)
+            .frame(state.frame())
             .map(|f| f.angular_velocity())
             .unwrap_or(Vector::ZERO)
     }
@@ -346,10 +350,10 @@ impl FrameScope {
     pub fn inertial_acceleration(&self, state: FrameLocalState) -> Vector {
         let omega = self
             .graph
-            .frame(state.frame)
+            .frame(state.frame())
             .map(|f| f.angular_velocity())
             .unwrap_or(Vector::ZERO);
-        rotational_inertial_acceleration(omega, state.position.to_vector(), state.velocity)
+        rotational_inertial_acceleration(omega, state.position().to_vector(), state.velocity)
     }
 
     /// The velocity of an in-frame body in the **root frame**: `v_root = v_frame + ω×r_frame` (+ the frame origin's velocity, which is zero
@@ -360,17 +364,25 @@ impl FrameScope {
     pub fn root_velocity(&self, state: FrameLocalState) -> Vector {
         let omega = self
             .graph
-            .frame(state.frame)
+            .frame(state.frame())
             .map(|f| f.angular_velocity())
             .unwrap_or(Vector::ZERO);
-        state.velocity + omega.cross(state.position.to_vector())
+        state.velocity + omega.cross(state.position().to_vector())
     }
 
     /// Update the in-frame position of an in-frame body (used by the integrator's write-back).
+    ///
+    /// The frame is deliberately **not** settable here: it is half of the same [`Anchored`], so a
+    /// caller that wants to move a body to another frame must go through [`Self::reparent`], which
+    /// converts the coordinate and rebases the velocity. Assigning a coordinate while keeping the
+    /// tag is the only thing this can express.
     pub fn set_local_position(&mut self, handle: RigidBodyHandle, position: Position) {
         let idx = handle.into_raw_parts().0 as usize;
         if let Some(Some(state)) = self.states.get_mut(idx) {
-            state.position = position;
+            *state = FrameLocalState::from_anchored(
+                Anchored::new(state.frame(), position),
+                state.velocity,
+            );
         }
     }
 
@@ -423,14 +435,16 @@ impl FrameScope {
         new_frame: FrameId,
     ) -> Result<FrameLocalState, FrameError> {
         let old = self.state(handle).ok_or(FrameError::UnknownFrame)?;
-        if old.frame == new_frame {
+        if old.frame() == new_frame {
             return Ok(old);
         }
         // The nested-rotation check comes first: when it fails, no partial write has happened.
         self.graph.check_single_level_rotation(new_frame)?;
 
         // Position: NCA conversion (shortest path, least rounding).
-        let new_position = self.graph.position_in(new_frame, old.position, old.frame)?;
+        let new_position = self
+            .graph
+            .position_in(new_frame, old.position(), old.frame())?;
 
         // Velocity: subtract the old frame's transport velocity and add the new frame's.
         let omega_of = |f: FrameId| {
@@ -439,14 +453,11 @@ impl FrameScope {
                 .map(|x| x.angular_velocity())
                 .unwrap_or(Vector::ZERO)
         };
-        let v_inertial = old.velocity + omega_of(old.frame).cross(old.position.to_vector());
+        let v_inertial = old.velocity + omega_of(old.frame()).cross(old.position().to_vector());
         let new_velocity = v_inertial - omega_of(new_frame).cross(new_position.to_vector());
 
-        let state = FrameLocalState {
-            frame: new_frame,
-            position: new_position,
-            velocity: new_velocity,
-        };
+        let state =
+            FrameLocalState::from_anchored(Anchored::new(new_frame, new_position), new_velocity);
         let idx = handle.into_raw_parts().0 as usize;
         if idx < self.states.len() {
             self.states[idx] = Some(state);
@@ -543,11 +554,11 @@ impl FrameScope {
         root_point: Vector,
     ) -> Option<Result<Offset, FrameError>> {
         let s = self.state(handle)?;
-        let root = match self.graph.root_of(s.frame) {
+        let root = match self.graph.root_of(s.frame()) {
             Ok(r) => r,
             Err(e) => return Some(Err(e)),
         };
-        let probe_root = match self.graph.position_in(root, s.position, s.frame) {
+        let probe_root = match self.graph.position_in(root, s.position(), s.frame()) {
             Ok(p) => p,
             Err(e) => return Some(Err(e)),
         };
@@ -570,7 +581,7 @@ impl FrameScope {
     /// coordinate transform at the moment of contact, and rapier's contact solver cannot do that.
     pub fn collision_groups_for(&self, handle: RigidBodyHandle) -> Option<InteractionGroups> {
         let s = self.state(handle)?;
-        let group = Group::from_bits_truncate(Self::frame_group_bit(s.frame));
+        let group = Group::from_bits_truncate(Self::frame_group_bit(s.frame()));
         Some(InteractionGroups::new(
             group,
             group,

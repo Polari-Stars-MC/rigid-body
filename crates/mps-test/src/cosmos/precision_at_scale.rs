@@ -184,8 +184,8 @@ mod tests {
         let sa = a.frames().state(h_a).expect("a state");
         let sb = b.frames().state(h_b).expect("b state");
         assert_eq!(
-            sa.position.xyz().0.to_bits(),
-            sb.position.xyz().0.to_bits(),
+            sa.position().xyz().0.to_bits(),
+            sb.position().xyz().0.to_bits(),
             "precondition: identical local setup"
         );
         assert_eq!(
@@ -218,8 +218,8 @@ mod tests {
 
         let ea = a.frames().state(h_a).expect("a after");
         let eb = b.frames().state(h_b).expect("b after");
-        let (ax, ay, az) = ea.position.xyz();
-        let (bx, by, bz) = eb.position.xyz();
+        let (ax, ay, az) = ea.position().xyz();
+        let (bx, by, bz) = eb.position().xyz();
 
         assert_eq!(
             ax.to_bits(),

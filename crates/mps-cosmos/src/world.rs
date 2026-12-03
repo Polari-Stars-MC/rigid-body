@@ -1776,12 +1776,12 @@ impl CosmosWorld {
             let idx = s.handle.into_raw_parts().0 as usize;
             // The source's authoritative position: in-frame coordinates when it has a frame, otherwise the root-frame cached view.
             let localized = match self.frames.state(s.handle) {
-                Some(st) if st.frame != probe_frame => graph
-                    .to_frame(Anchored::new(st.frame, st.position), probe_frame)
+                Some(st) if st.frame() != probe_frame => graph
+                    .to_frame(Anchored::new(st.frame(), st.position()), probe_frame)
                     .ok()
                     .map(|p| p.local().to_vector())
                     .unwrap_or(Vector::new(f64::NAN, f64::NAN, f64::NAN)),
-                Some(st) => st.position.to_vector(),
+                Some(st) => st.position().to_vector(),
                 None => graph
                     .root_of(probe_frame)
                     .and_then(|root| {
@@ -1820,7 +1820,7 @@ impl CosmosWorld {
     ) -> Option<(crate::sector::SectorIndex, u32)> {
         let state = frames.state(handle)?;
         let graph = frames.graph();
-        let mut cur = Some(state.frame);
+        let mut cur = Some(state.frame());
         // The depth has a hard cap (MAX_FRAME_DEPTH), so the loop always terminates.
         while let Some(id) = cur {
             let f = graph.frame(id)?;
@@ -1942,13 +1942,19 @@ impl CosmosWorld {
             let Some(st) = self.frames.state(h) else {
                 continue;
             };
-            if !ids.contains(&st.frame) {
+            if !ids.contains(&st.frame()) {
                 continue;
             }
             let Some(body) = self.bodies.get(h) else {
                 continue;
             };
-            bodies_snap.push((h, st.position, st.velocity, body.angvel(), body.body_type()));
+            bodies_snap.push((
+                h,
+                st.position(),
+                st.velocity,
+                body.angvel(),
+                body.body_type(),
+            ));
         }
 
         // 3. Freeze (switch to Fixed). This must come after the snapshot: the snapshot has to record the body type **before** freezing.
@@ -2112,7 +2118,7 @@ impl CosmosWorld {
             let Some(st) = self.frames.state(h) else {
                 continue;
             };
-            if !in_subtree.contains(&st.frame) {
+            if !in_subtree.contains(&st.frame()) {
                 continue;
             }
             let Some(b) = self.bodies.get(h) else {
@@ -2144,8 +2150,8 @@ impl CosmosWorld {
                 });
             bodies.push(ArchivedBody {
                 handle: h,
-                frame: st.frame,
-                position: st.position,
+                frame: st.frame(),
+                position: st.position(),
                 velocity: st.velocity,
                 angular_velocity: cached.map_or_else(|| b.angvel(), |(av, _)| av),
                 body_type: cached.map_or_else(|| b.body_type(), |(_, ty)| ty),
@@ -2319,7 +2325,7 @@ impl CosmosWorld {
             std::collections::HashSet::new();
         for h in self.frames.framed_handles().to_vec() {
             if let Some(st) = self.frames.state(h)
-                && in_subtree.contains(&st.frame)
+                && in_subtree.contains(&st.frame())
             {
                 movers.insert(h);
             }
@@ -2507,7 +2513,7 @@ impl CosmosWorld {
                 best.map(|(_, v)| v)
             };
             let (frame, position, velocity) = match self.frames.state(handle) {
-                Some(st) => (Some(st.frame), st.position, st.velocity),
+                Some(st) => (Some(st.frame()), st.position(), st.velocity),
                 None => (None, Position::from_vector(b.translation()), b.linvel()),
             };
             let (position, velocity) = match cached {
@@ -3061,7 +3067,7 @@ impl CosmosWorld {
             return out;
         };
         let graph = frames.graph();
-        let mut cur = Some(state.frame);
+        let mut cur = Some(state.frame());
         let mut domain_frame = None;
         while let Some(id) = cur {
             let Some(f) = graph.frame(id) else {
@@ -3173,10 +3179,10 @@ impl CosmosWorld {
             // how `frame_replay::decode_attach` reads it.
             let (idx, generation) = h.into_raw_parts();
             let packed = (((idx as u64) << 32) | generation as u64).wrapping_add(1);
-            let (lx, ly, lz) = state.position.xyz();
+            let (lx, ly, lz) = state.position().xyz();
             let mut slot = [0.0f64; ATTACH_SLOTS];
             slot[0] = f64::from_bits(packed);
-            slot[1] = state.frame.index() as f64 + 1.0;
+            slot[1] = state.frame().index() as f64 + 1.0;
             slot[2] = lx;
             slot[3] = ly;
             slot[4] = lz;
@@ -4065,14 +4071,14 @@ impl CosmosWorld {
                 continue;
             }
             // A missing frame / non-finite values are skipped instead of being computed with the wrong coordinates.
-            if self.frames.graph().origin_in_root(state.frame).is_err() {
+            if self.frames.graph().origin_in_root(state.frame()).is_err() {
                 continue;
             }
             // The rotating frame's angular velocity: the fictitious forces are added inside the integrator.
             let omega = self
                 .frames
                 .graph()
-                .frame(state.frame)
+                .frame(state.frame())
                 .map(|f| f.angular_velocity())
                 .unwrap_or(Vector::ZERO);
             let mass = self.bodies.get(h).map_or(0.0, |b| b.mass());
@@ -4082,7 +4088,7 @@ impl CosmosWorld {
             // **All four tables are localised in one go** (celestial sources / n-body positions / n-body SOA / the Sun),
             // so `frame_origin` can be zero: the sources are already in this frame's coordinates, and subtracting again would be
             // double localisation (two orders of magnitude wrong outright at `1e26`).
-            self.prepare_frame_view(state.frame);
+            self.prepare_frame_view(state.frame());
             let ctx = crate::integrator::AccelContext {
                 celestials: &self.celestials,
                 n_body_sources: &self.n_body_sources,
@@ -4102,7 +4108,7 @@ impl CosmosWorld {
                 celestial_positions: Some(&self.scratch_celestial_local),
             };
             let a0 = crate::integrator::total_acceleration(
-                state.position,
+                state.position(),
                 state.velocity,
                 mass,
                 h,
@@ -4111,7 +4117,7 @@ impl CosmosWorld {
             );
             let (r1, v1) = match mode {
                 OrbitIntegration::Verlet => crate::integrator::verlet_advance(
-                    state.position,
+                    state.position(),
                     state.velocity,
                     a0,
                     mass,
@@ -4123,7 +4129,7 @@ impl CosmosWorld {
                 OrbitIntegration::Yoshida4 | OrbitIntegration::ForestRuth8 => {
                     let (r, v) = crate::integrator::advance_highorder(
                         mode,
-                        state.position.to_vector(),
+                        state.position().to_vector(),
                         state.velocity,
                         mass,
                         h,
@@ -4140,7 +4146,7 @@ impl CosmosWorld {
                     unreachable!("assign_frame already rejects RapierForce")
                 }
             };
-            updates.push((h, state.frame, r1, v1));
+            updates.push((h, state.frame(), r1, v1));
         }
 
         // Second pass: write back. The in-frame coordinates are authoritative; `translation`/`linvel` are their root-frame projection.

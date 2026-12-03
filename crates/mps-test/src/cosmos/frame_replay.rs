@@ -184,11 +184,11 @@ mod tests {
             let state = w.frames().state(*h).unwrap();
             let (idx, generation) = h.into_raw_parts();
             bits.push(((idx as u64) << 32) | generation as u64);
-            bits.push(state.frame.index() as u64);
+            bits.push(state.frame().index() as u64);
             for v in [
-                state.position.xyz().0,
-                state.position.xyz().1,
-                state.position.xyz().2,
+                state.position().xyz().0,
+                state.position().xyz().1,
+                state.position().xyz().2,
             ] {
                 bits.push(v.to_bits());
             }

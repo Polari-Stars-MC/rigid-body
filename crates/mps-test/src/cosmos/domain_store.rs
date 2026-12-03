@@ -598,7 +598,7 @@ mod tests {
             "sector lattice metadata must come back"
         );
         // The body is attached to the star frame and its in-frame coordinates come back bit for bit.
-        let st = dst.frames().state(h).expect("framed").position;
+        let st = dst.frames().state(h).expect("framed").position();
         assert_eq!(st.xyz().0.to_bits(), 1.0e11f64.to_bits());
         assert!(
             dst.bodies().get(h).unwrap().is_dynamic(),
@@ -659,7 +659,7 @@ mod tests {
         for _ in 0..5 {
             w.step(1.0);
         }
-        let before_pos = w.frames().state(h).unwrap().position;
+        let before_pos = w.frames().state(h).unwrap().position();
         let before_vel = w.frames().state(h).unwrap().velocity;
         let before_angvel = w.bodies().get(h).unwrap().angvel();
         assert_ne!(
@@ -676,7 +676,7 @@ mod tests {
         w.domain_restore(domain, &store).expect("restore");
         assert_eq!(w.domain_is_loaded(domain), Some(true));
         assert_eq!(
-            w.frames().state(h).unwrap().position.xyz().0.to_bits(),
+            w.frames().state(h).unwrap().position().xyz().0.to_bits(),
             before_pos.xyz().0.to_bits(),
             "in-frame coordinates restored bit for bit"
         );
@@ -902,7 +902,7 @@ mod tests {
         for _ in 0..20 {
             online.step(1.0);
         }
-        let want = online.frames().state(h_online).unwrap().position;
+        let want = online.frames().state(h_online).unwrap().position();
 
         let (mut offline, domain, h) = build();
         for _ in 0..5 {
@@ -935,7 +935,7 @@ mod tests {
             "catch-up consumes the backlog without advancing the world clock"
         );
 
-        let got = offline.frames().state(h).unwrap().position;
+        let got = offline.frames().state(h).unwrap().position();
         assert_eq!(
             got.xyz().0.to_bits(),
             want.xyz().0.to_bits(),

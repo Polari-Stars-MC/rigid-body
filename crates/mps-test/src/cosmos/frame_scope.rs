@@ -140,7 +140,7 @@ mod tests {
             .expect("assign frame local");
         assert!(w.frames().is_active());
 
-        let start_local = w.frames().state(ship).unwrap().position;
+        let start_local = w.frames().state(ship).unwrap().position();
         let start_root = w.body_translation(ship).unwrap();
         assert_eq!(
             start_root.x, 1e26,
@@ -152,7 +152,7 @@ mod tests {
         }
 
         let state = w.frames().state(ship).unwrap();
-        let travelled = (state.position - start_local).length();
+        let travelled = (state.position() - start_local).length();
         assert!(
             (3.0e5..=6.0e5).contains(&travelled),
             "in-frame it should travel about 450 km (60 s x ~7.5 km/s), actually {travelled:.3e} m"
@@ -228,7 +228,7 @@ mod tests {
         framed.add_celestial(sf);
         framed.assign_frame(hf, planet).unwrap();
         // After registration the in-frame coordinate must be 7e6 (derived from the root frame, and that step is exact at 2^40).
-        let local0 = framed.frames().state(hf).unwrap().position;
+        let local0 = framed.frames().state(hf).unwrap().position();
         assert_eq!(
             local0.xyz().0,
             r0,
@@ -240,7 +240,7 @@ mod tests {
             framed.step(1.0);
         }
 
-        let lp = framed.frames().state(hf).unwrap().position;
+        let lp = framed.frames().state(hf).unwrap().position();
         let (lx, ly, lz) = lp.xyz();
         let pp = plain.body_translation(hp).unwrap();
         assert_eq!(
@@ -344,7 +344,7 @@ mod tests {
         let kept = build(true);
         let skipped = build(false);
 
-        let (px, py, pz) = kept.position.xyz();
+        let (px, py, pz) = kept.position().xyz();
         let (vx, vy, vz) = (kept.velocity.x, kept.velocity.y, kept.velocity.z);
         assert!(
             px.is_finite() && py.is_finite() && pz.is_finite(),
@@ -355,7 +355,7 @@ mod tests {
             "the framed velocity must stay finite: {vx:e} {vy:e} {vz:e}"
         );
 
-        let (sx, sy, sz) = skipped.position.xyz();
+        let (sx, sy, sz) = skipped.position().xyz();
         assert!(
             px.to_bits() != sx.to_bits()
                 || py.to_bits() != sy.to_bits()
@@ -413,8 +413,8 @@ mod tests {
 
         // **Nothing moved**: in-frame state, root-frame view, frame origin.
         let after = w.frames().state(h).unwrap();
-        let (bx, by, bz) = before.position.xyz();
-        let (ax, ay, az) = after.position.xyz();
+        let (bx, by, bz) = before.position().xyz();
+        let (ax, ay, az) = after.position().xyz();
         assert_eq!(
             bx.to_bits(),
             ax.to_bits(),
@@ -436,7 +436,7 @@ mod tests {
         for _ in 0..10 {
             w.step(1.0);
         }
-        assert!(w.frames().state(h).unwrap().position.xyz().1.is_finite());
+        assert!(w.frames().state(h).unwrap().position().xyz().1.is_finite());
     }
 
     // ---------------------------------------------------- 4. Explicitly refuse to compute wrongly
@@ -747,17 +747,17 @@ mod tests {
             .expect("the body was just given a frame");
         assert_eq!(
             at.frame(),
-            state.frame,
+            state.frame(),
             "the accessor must name the body's frame"
         );
         let (ax, ay, az) = at.local().xyz();
-        let (px, py, pz) = state.position.xyz();
+        let (px, py, pz) = state.position().xyz();
         assert_eq!(ax.to_bits(), px.to_bits(), "x bits differ from the field");
         assert_eq!(ay.to_bits(), py.to_bits(), "y bits differ from the field");
         assert_eq!(az.to_bits(), pz.to_bits(), "z bits differ from the field");
         assert_eq!(
             at,
-            Anchored::new(state.frame, state.position),
+            Anchored::new(state.frame(), state.position()),
             "the accessor is the `Anchored::new` of the two fields and of nothing else"
         );
 
@@ -795,11 +795,12 @@ mod tests {
             .unwrap();
 
         assert_eq!(
-            a.frame, b.frame,
+            a.frame(),
+            b.frame(),
             "the frame must be the one carried by the `Anchored`"
         );
-        let (ax, ay, az) = a.position.xyz();
-        let (bx, by, bz) = b.position.xyz();
+        let (ax, ay, az) = a.position().xyz();
+        let (bx, by, bz) = b.position().xyz();
         assert_eq!(ax.to_bits(), bx.to_bits(), "position x bits differ");
         assert_eq!(ay.to_bits(), by.to_bits(), "position y bits differ");
         assert_eq!(az.to_bits(), bz.to_bits(), "position z bits differ");
@@ -923,7 +924,7 @@ mod tests {
         let start = scope
             .assign_local(h, root, Position::new(1.0, 2.0, 3.0), Vector::ZERO)
             .unwrap();
-        assert_eq!(start.frame, root);
+        assert_eq!(start.frame(), root);
 
         // The coordinate is expressed in `planet`, and the body is not in `planet`.
         let moved = Position::new(7.0e6, -1.5, 42.0);
@@ -931,11 +932,12 @@ mod tests {
 
         let after = scope.state(h).unwrap();
         assert_eq!(
-            after.frame, root,
+            after.frame(),
+            root,
             "only `reparent` may re-tag a body: it also converts the coordinate and rebases the velocity"
         );
         let (mx, my, mz) = moved.xyz();
-        let (px, py, pz) = after.position.xyz();
+        let (px, py, pz) = after.position().xyz();
         assert_eq!(
             px.to_bits(),
             mx.to_bits(),
@@ -976,11 +978,12 @@ mod tests {
 
         let rebuilt = FrameLocalState::from_anchored(state.anchored(), state.velocity);
         assert_eq!(
-            rebuilt.frame, state.frame,
+            rebuilt.frame(),
+            state.frame(),
             "the frame must survive the trip"
         );
-        let (rx, ry, rz) = rebuilt.position.xyz();
-        let (sx, sy, sz) = state.position.xyz();
+        let (rx, ry, rz) = rebuilt.position().xyz();
+        let (sx, sy, sz) = state.position().xyz();
         assert_eq!(rx.to_bits(), sx.to_bits(), "position x bits lost");
         assert_eq!(ry.to_bits(), sy.to_bits(), "position y bits lost");
         assert_eq!(rz.to_bits(), sz.to_bits(), "position z bits lost");
