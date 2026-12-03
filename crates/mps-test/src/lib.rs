@@ -24,6 +24,7 @@
 pub mod cosmos {
     pub mod abi_contract;
     pub mod arena;
+    pub mod belt;
     pub mod bodies;
     pub mod celestial_rotation;
     pub mod central_body_switch;
