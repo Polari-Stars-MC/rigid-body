@@ -46,9 +46,6 @@ const CSS: &str = include_str!("site.css");
 /// navigation can never be swallowed by a hydration handler (SSR-only site).
 #[component]
 pub fn Sidebar() -> Element {
-    let i18n = i18n();
-    let zh = i18n.language() == "zh-CN";
-
     rsx! {
         style { {CSS} }
         div { class: "starfield-bg" }

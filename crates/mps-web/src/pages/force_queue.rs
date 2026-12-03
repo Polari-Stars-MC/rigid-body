@@ -1,5 +1,5 @@
 use dioxus::prelude::*;
-use dioxus_i18n::{prelude::*, t};
+use dioxus_i18n::t;
 
 /// Force Queue Tutorial page — zero-copy shared-memory force application.
 /// Live-worked example: Java enqueues forces → native consumes in world_step.

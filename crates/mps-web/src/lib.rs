@@ -6,17 +6,14 @@
 // ONE inline page: a sticky in-page table-of-contents with plain
 // `<a href="#sec-...">` anchors (native scroll, zero JS, no hydration trap).
 
-#![allow(non_snake_case, unused)]
+// `non_snake_case` stays: the page builders are named after the section they
+// render (`SoftBody`, `CosmosGravity`, ...) so `rsx!` reads like the site map.
+#![allow(non_snake_case)]
 
-mod i18n;
 mod layouts;
 mod pages;
 
 mod metrics;
-
-use dioxus::prelude::*;
-use dioxus_i18n::prelude::*;
-use unic_langid::langid;
 
 use pages::home::Home;
 

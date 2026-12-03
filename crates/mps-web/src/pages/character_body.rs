@@ -1,8 +1,5 @@
 use dioxus::prelude::*;
 use dioxus_i18n::t;
-
-use crate::metrics::*;
-
 /// Character Body — kinematic character controller driving a rigid body (Phase 3c).
 pub fn CharacterBody() -> Element {
     rsx! {

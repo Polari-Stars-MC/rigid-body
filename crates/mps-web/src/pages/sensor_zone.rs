@@ -1,8 +1,5 @@
 use dioxus::prelude::*;
 use dioxus_i18n::t;
-
-use crate::metrics::*;
-
 /// Sensor Trigger Zone — the fourth body type: a sensor collider polled for
 /// overlaps (no physical response, just events).
 pub fn SensorZone() -> Element {

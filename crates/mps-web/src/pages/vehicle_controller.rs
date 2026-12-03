@@ -1,8 +1,5 @@
 use dioxus::prelude::*;
 use dioxus_i18n::t;
-
-use crate::metrics::*;
-
 /// Ray-Cast Vehicle Controller — the fifth body type: a dynamic chassis body
 /// driven by rapier's ray-cast vehicle controller.
 pub fn VehicleController() -> Element {
