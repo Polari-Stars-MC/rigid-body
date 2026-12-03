@@ -1604,10 +1604,12 @@ impl CosmosWorld {
             .filter_map(|handle| {
                 let class = self.frames.class(*handle)?;
                 let state = self.frames.state(*handle)?;
+                // `anchored()` keeps the frame glued to the coordinate: only the level of that one
+                // frame is needed here, and there is no pair to mix up.
                 let level = self
                     .frames
                     .graph()
-                    .frame(state.frame)
+                    .frame(state.anchored().frame())
                     .and_then(|f| f.level());
                 class
                     .contradicts_frame_level(level)
@@ -2460,6 +2462,10 @@ impl CosmosWorld {
                 omega: f.angular_velocity(),
                 sector: f.sector(),
                 domain: f.domain_entry().map(|e| (*e.encoded(), e.edge_exp())),
+                // Archive-only exact anchor (v7 of the world format), same source as the domain
+                // builder: the graph's anchor table, never the f64 origin, which is already stored
+                // as `origin` above.
+                anchor: graph.archive_anchor(id).cloned(),
             });
         }
 
@@ -2525,6 +2531,9 @@ impl CosmosWorld {
                 // every restored body is "upright", and the inertia is anisotropic, so the J2 torque, the radiation-pressure
                 // area and pointing all start from a wrong orientation, the trajectory slowly diverges and nothing reports an error.
                 rotation: *b.rotation(),
+                // Archive-only declaration (v7 of the world format): the host's statement about what
+                // this body is. Never derived from the frame, because a body may hang from any frame.
+                class: self.frames.class(handle),
             });
         }
         bodies.sort_by_key(|b| b.handle.into_raw_parts());
@@ -2619,6 +2628,10 @@ impl CosmosWorld {
             relativistic_correction: crate::world_store::relativistic_code(
                 self.relativistic_correction,
             ),
+            // Not a decode: the anchors and classes above are the ones this world holds, so nothing
+            // was rounded or lost while writing them out.
+            anchor_rounding_m: 0.0,
+            body_class_lost: false,
         })
     }
 
@@ -2767,6 +2780,13 @@ impl CosmosWorld {
                 }
             }
             g.set_name(af.id, af.name.as_deref());
+            // Archive-only exact anchor (v7 of the world format). Re-attached so a load -> save
+            // round trip reproduces the same file instead of dropping the catalogue value, and so
+            // the reported rounding on the next decode measures the same thing.
+            if let Some(anchor) = &af.anchor {
+                g.set_archive_anchor(af.id, anchor.clone())
+                    .map_err(WorldStoreError::Frame)?;
+            }
         }
 
         // --- bodies: rebuilt from mass + principal_inertia ---
@@ -2826,6 +2846,11 @@ impl CosmosWorld {
                         b.set_translation(ab.position.to_vector(), true);
                     }
                 }
+            }
+            // The declared class is part of what the snapshot recorded (v7): restore it, so a later
+            // save reproduces the same file and the host need not re-declare it after a cold start.
+            if let Some(class) = ab.class {
+                self.frames.set_class(ab.handle, class);
             }
         }
 
@@ -3197,7 +3222,9 @@ impl CosmosWorld {
             let Some(state) = self.frames.state(handle) else {
                 continue;
             };
-            if let Ok(root) = self.frames.root_position(handle, state)
+            // The hot path: `root_position_at` takes the tagged coordinate, so the frame and the
+            // position cannot drift apart between the read and the call.
+            if let Ok(root) = self.frames.root_position_at(state.anchored())
                 && let Some(b) = self.bodies.get_mut(handle)
             {
                 b.set_translation(root.to_vector(), false);
@@ -4127,7 +4154,7 @@ impl CosmosWorld {
             let Some(state) = self.frames.state(h) else {
                 continue;
             };
-            let Ok(root) = self.frames.root_position(h, state) else {
+            let Ok(root) = self.frames.root_position_at(state.anchored()) else {
                 continue;
             };
             let v_root = self.frames.root_velocity(state);

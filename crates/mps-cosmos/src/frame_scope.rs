@@ -44,7 +44,7 @@
 //! The Euler force is not needed: `ω` is treated as constant within a step (`dω/dt = 0`).
 //!
 
-use crate::frames::{FrameError, FrameGraph, FrameId};
+use crate::frames::{Anchored, FrameError, FrameGraph, FrameId};
 use crate::offset::{Offset, Position};
 use rapier3d::prelude::{Group, InteractionGroups, InteractionTestMode, RigidBodyHandle, Vector};
 
@@ -52,6 +52,17 @@ use rapier3d::prelude::{Group, InteractionGroups, InteractionTestMode, RigidBody
 ///
 /// The velocity is measured **in this frame** (not in the root frame): they differ in a rotating frame, and `v_frame` is what the integrator advances;
 /// the root-frame velocity is obtained via `v_root = v_frame + ω×r_frame + v_origin`.
+///
+/// # Why `frame` and `position` are still two public fields
+///
+/// Callers outside this module (`CosmosWorld` reads `state.frame` and `state.position` in dozens
+/// of places) destructure the pair directly, so replacing the fields with an [`Anchored`] today
+/// would break them without changing a single computed value. The fields are therefore a
+/// *compatibility surface*, not the shape this type is converging on: [`Self::anchored`] is the
+/// accessor callers should move to, and the target is a state whose frame and coordinate can no
+/// longer be separated - at which point "coordinate stored under a frame it was never expressed
+/// in" stops being expressible instead of being merely wrong. The fields stay until the call sites
+/// move.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FrameLocalState {
     /// The frame it belongs to.
@@ -60,6 +71,29 @@ pub struct FrameLocalState {
     pub position: Position,
     /// Velocity (m/s), measured **in this frame**. Identical bit for bit to the root-frame velocity in a rotation-free frame.
     pub velocity: Vector,
+}
+
+impl FrameLocalState {
+    /// The frame and the coordinate as one value, dropping the velocity.
+    ///
+    /// This is the convergent accessor: every [`Anchored`]-taking entrance on [`FrameScope`] starts
+    /// from a value like this, so a caller never hands over a frame and a coordinate as two
+    /// separate arguments that can drift apart.
+    pub fn anchored(self) -> Anchored {
+        Anchored::new(self.frame, self.position)
+    }
+
+    /// Rebuilds the state from a frame-tagged coordinate plus an in-frame velocity.
+    ///
+    /// The exact inverse of [`Self::anchored`]: both directions move the same bits, which is what
+    /// lets the [`Anchored`] entrances be additive instead of a second source of truth.
+    pub fn from_anchored(at: Anchored, velocity: Vector) -> Self {
+        Self {
+            frame: at.frame(),
+            position: at.local(),
+            velocity,
+        }
+    }
 }
 
 /// The effect of a rotating frame on unit mass (Coriolis + centrifugal), measured in the frame.
@@ -143,6 +177,14 @@ impl FrameScope {
         self.states.get(idx).copied().flatten()
     }
 
+    /// The body's frame and coordinate as one value; `None` when it has no frame.
+    ///
+    /// The vesting point of the convergence: a caller holding an [`Anchored`] cannot name a frame
+    /// that differs from the one its coordinate was expressed in.
+    pub fn anchored(&self, handle: RigidBodyHandle) -> Option<Anchored> {
+        self.state(handle).map(FrameLocalState::anchored)
+    }
+
     /// Whether a body has a frame.
     pub fn is_framed(&self, handle: RigidBodyHandle) -> bool {
         self.state(handle).is_some()
@@ -219,7 +261,7 @@ impl FrameScope {
         let local = self
             .graph
             .position_in(frame, Position::from_vector(root_position), root)?;
-        self.register(handle, frame, local, velocity, omega)
+        self.register(handle, Anchored::new(frame, local), velocity, omega)
     }
 
     /// Register a rigid body under `frame`, **supplying the in-frame coordinates directly** (not derived from root-frame coordinates).
@@ -240,29 +282,42 @@ impl FrameScope {
             return Err(FrameError::NonFiniteOrigin);
         }
         let omega = self.graph.check_single_level_rotation(frame)?;
-        self.register(handle, frame, local, velocity, omega)
+        self.register(handle, Anchored::new(frame, local), velocity, omega)
     }
 
+    /// [`Self::assign_local`] with the frame glued to the coordinate it describes.
+    ///
+    /// It delegates instead of re-deriving, so the rejections are the same by construction
+    /// (unknown frame, non-finite velocity or coordinate, nested rotation) and so are the bits.
+    pub fn assign_anchored(
+        &mut self,
+        handle: RigidBodyHandle,
+        at: Anchored,
+        velocity: Vector,
+    ) -> Result<FrameLocalState, FrameError> {
+        self.assign_local(handle, at.frame(), at.local(), velocity)
+    }
+
+    /// The single write path for an in-frame state: validation plus slot bookkeeping.
+    ///
+    /// Takes the frame and its coordinate as one [`Anchored`] because the two are only meaningful
+    /// together - a bare `(FrameId, Position)` pair is exactly the shape that lets a coordinate
+    /// expressed in one frame be stored under another.
     fn register(
         &mut self,
         handle: RigidBodyHandle,
-        frame: FrameId,
-        local: Position,
+        at: Anchored,
         velocity: Vector,
         _omega: Vector,
     ) -> Result<FrameLocalState, FrameError> {
-        if !local.is_finite()
+        if !at.local().is_finite()
             || !velocity.x.is_finite()
             || !velocity.y.is_finite()
             || !velocity.z.is_finite()
         {
             return Err(FrameError::NonFiniteOrigin);
         }
-        let state = FrameLocalState {
-            frame,
-            position: local,
-            velocity,
-        };
+        let state = FrameLocalState::from_anchored(at, velocity);
         let idx = handle.into_raw_parts().0 as usize;
         if idx >= self.states.len() {
             self.states.resize(idx + 1, None);
@@ -317,6 +372,16 @@ impl FrameScope {
         if let Some(Some(state)) = self.states.get_mut(idx) {
             state.position = position;
         }
+    }
+
+    /// [`Self::set_local_position`] with the coordinate carrying its frame tag.
+    ///
+    /// When `at` names a different frame than the body currently has, this still writes only the
+    /// coordinate and leaves the frame alone: re-tagging a body is [`Self::reparent`], which also
+    /// converts the coordinate and rebases the velocity. Silently adopting `at`'s frame here would
+    /// store a coordinate that was never converted, so the extra argument is a tag, not an order.
+    pub fn set_local_position_at(&mut self, handle: RigidBodyHandle, at: Anchored) {
+        self.set_local_position(handle, at.local());
     }
 
     /// Update the velocity of an in-frame body.
@@ -422,8 +487,26 @@ impl FrameScope {
         state: FrameLocalState,
     ) -> Result<Position, FrameError> {
         let _ = handle;
-        let root = self.graph.root_of(state.frame)?;
-        self.graph.position_in(root, state.position, state.frame)
+        self.root_position_of(state.anchored())
+    }
+
+    /// [`Self::root_position`] for a caller that holds no handle to pass along (a probe, a
+    /// celestial source, a candidate position): same arithmetic, one argument.
+    ///
+    /// It cannot delegate to [`Self::root_position`] directly, because that entrance needs a
+    /// `RigidBodyHandle` it immediately discards; both entrances delegate to the same private
+    /// function instead, so the result is identical by construction rather than by copy.
+    pub fn root_position_at(&self, at: Anchored) -> Result<Position, FrameError> {
+        self.root_position_of(at)
+    }
+
+    /// The one implementation behind [`Self::root_position`] and [`Self::root_position_at`].
+    ///
+    /// It takes an [`Anchored`] rather than a `(frame, position)` pair so that the frame the
+    /// coordinate is lifted out of cannot be a different frame than the one it is read in.
+    fn root_position_of(&self, at: Anchored) -> Result<Position, FrameError> {
+        let root = self.graph.root_of(at.frame())?;
+        self.graph.position_in(root, at.local(), at.frame())
     }
 
     /// Displacement between two in-frame bodies, computed in their **nearest common ancestor** (pointing from `b` to `a`).
@@ -436,10 +519,18 @@ impl FrameScope {
     ) -> Option<Result<Offset, FrameError>> {
         let sa = self.state(a)?;
         let sb = self.state(b)?;
-        Some(
-            self.graph
-                .separation(sa.frame, sa.position, sb.frame, sb.position),
-        )
+        Some(self.separation_of(sa.anchored(), sb.anchored()))
+    }
+
+    /// [`Self::separation`] for callers that already hold coordinates instead of handles (force
+    /// probes, candidate sources).
+    ///
+    /// The handle-based form now feeds this one, so there is a single computation of "displacement
+    /// in the nearest common ancestor" and the two entrances cannot disagree.
+    pub fn separation_of(&self, a: Anchored, b: Anchored) -> Result<Offset, FrameError> {
+        // The graph already has the tag-carrying form, so this goes through it instead of
+        // unpacking the pair again: one implementation, one place to read.
+        self.graph.separation_of(a, b)
     }
 
     /// Displacement from an in-frame body to "a root-frame coordinate point", computed in `frame`.

@@ -37,6 +37,7 @@
 - [2026-12-03_21-10-22.md](logs/2026-12-03_21-10-22.md) — expose belt sampling and star-system construction to the C ABI as six additive exports
 - [2026-12-03_21-49-12.md](logs/2026-12-03_21-49-12.md) — keep an exact frame anchor beside the f64 origin in domain archives (format v6) and expose it through the C ABI
 - [2026-12-03_22-45-27.md](logs/2026-12-03_22-45-27.md) — store what a body is as a declared class, archive it in format v7 and expose it through the C ABI
+- [2026-12-04_00-33-33.md](logs/2026-12-04_00-33-33.md) — bring the whole-world snapshot to format v7 with the same anchor and class sections, and converge the frame-local state onto Anchored
 
 log: 2026-12-01 21:21:33 — restore the acceptance gate: Rust web audit, capability map removed, docs guards retargeted.
 log: 2026-12-01 23:08:18 — command 12 now reports ERR_UNSUPPORTED instead of applying at the centre of mass, and a link-time guard proves every header-declared symbol exists in the default build.
@@ -65,3 +66,4 @@ log: 2026-12-03 20:48:47 — take in the shared Vec3 include guard that lets bot
 log: 2026-12-03 21:10:22 — add six additive C exports for belt sampling and star-system construction, with the star anchor derived by the same Rust helper the builder uses so the host cannot invent a different origin.
 log: 2026-12-03 21:49:12 — bump the domain archive to v6 so a frame can carry an exact big-number anchor beside its f64 origin, report the rounding the runtime applies, and let a host set and read that anchor through two additive C exports.
 log: 2026-12-03 22:45:27 — add a stored BodyClass per body (authoritative over the frame, contradictions reported not enforced), archive it as domain format v7 with a lost-flag, and expose set/get through two additive C exports.
+log: 2026-12-04 00:33:33 — give the whole-world snapshot the same exact-anchor and declared-class sections as the domain archive (world format v7) and route the frame-local write path plus two hot paths through Anchored.

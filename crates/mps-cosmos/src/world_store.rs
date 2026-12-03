@@ -31,7 +31,7 @@
 //! - **Radius**: only the derived inertia is kept on a rigid body, and the radius itself cannot be read back. Storing the radius would mean inverting
 //!   `I = 2/5 m r²`, which is numerically unstable for small `r`. Storing the **inertia** is exact and is the quantity actually used.
 //!
-//! # Format (v1)
+//! # Format (v1, with the sections appended since)
 //!
 //! The same primitives as `domain_store` (LEB128 varint, zigzag, FNV-1a checksum, atomic write),
 //! so both sides behave identically in terms of robustness.
@@ -40,12 +40,34 @@
 //! u32 magic "MPSW" | u16 version | u8 reserved | u64 checksum
 //! varint timestamp_micros(zigzag)
 //! config: varint dt bits / 3×f64 gravity / varint iterations / varint ccd / f64 softening /
-//!       u8 integrator / varint verlet substeps / u8 has-central-body [+ celestial body id]
+//!       u8 integrator / varint verlet substeps
 //! varint frame_count | see below per frame
 //! varint body_count  | see below per body
 //! varint nbody_count | per source { varint idx_delta, varint gen, f64 mass }
 //! varint celestial_count | per source { u8 body_id, 3×f64 position, varint frame_plus1, varint max_degree }
+//! varint domain_count | per slot { varint index, u32 edge_exp, varint len + payload }
+//! physical environment: 3×f64 sun position / u8 central-body form [+ identity] /
+//!       bool adaptive / f64 tolerance / u8 relativistic mode                        (v4)
+//! u8 arena_section(1 = present, 0 = absent) [varint max_bodies, varint max_commands]   (v2)
+//! u8 cls_section(1 = present, 0 = absent)                                             (v7)
+//!     varint cls_count | per entry { varint idx_delta, varint generation, u8 class_tag,
+//!                                   varint frame_plus1 [, varint star_index] }
 //! ```
+//!
+//! A frame record is `varint idx_delta, varint parent_plus1, varint level_plus1, u8 flags`, then
+//! the flag-selected fields in bit order (origin / rotation / omega / name / sector / domain), and,
+//! since v7, an optional `varint length + StoredCoord` exact anchor at the very end - so a frame
+//! without an anchor keeps exactly its v6 bytes.
+//!
+//! | version | read | write | what changed |
+//! | ------- | ---- | ----- | ------------ |
+//! | v1 | read | write | the original format |
+//! | v2 | read | write | tail: optional shared arena capacity |
+//! | v3 | read | write | body records may carry an orientation quaternion |
+//! | v4 | read | write | tail: physical-environment section |
+//! | v5 | read | write | non-solar celestial sources carry a category + name |
+//! | v6 | read | write | `central_body` became a full [`CelestialIdentity`] |
+//! | v7 | read | write | per-frame exact anchor and the declared-body-class tail section |
 
 use crate::frames::{FrameId, FrameLevel};
 use crate::offset::{Offset, Position};
@@ -67,7 +89,11 @@ pub const WORLD_ARCHIVE_MAGIC: u32 = 0x5753_504D;
 /// v6: `central_body` went from a bare solar-system id to a full identity (`CelestialIdentity`: kind + name),
 /// symmetric with the celestial-source table encoding - when a host registers a nearby star as the central body, the old encoding could only write
 /// `CELESTIAL_ID_UNKNOWN`, which is necessarily incompatible on read-back.
-pub const WORLD_ARCHIVE_VERSION: u16 = 6;
+///
+/// v7: a frame record may carry an exact anchor ([`ArchivedFrame::anchor`]), and the tail gains an
+/// optional declared-body-class section ([`ArchivedBody::class`]). Both are optional, so every v1..v6
+/// archive still decodes; the reverse does not hold, because an old program cannot know either field.
+pub const WORLD_ARCHIVE_VERSION: u16 = 7;
 /// Oldest version that can be read.
 ///
 /// Migration policy: **new fields are always optional**, so an old archive can be read by a new program (`from_v1` only fills in defaults).
@@ -83,7 +109,10 @@ const F_OMEGA: u8 = 1 << 2;
 const F_NAME: u8 = 1 << 3;
 const F_SECTOR: u8 = 1 << 4;
 const F_DOMAIN: u8 = 1 << 5;
-const F_KNOWN: u8 = F_ORIGIN | F_ROTATION | F_OMEGA | F_NAME | F_SECTOR | F_DOMAIN;
+
+/// The frame carries the exact anchor the host attached (added in v7).
+const F_ANCHOR: u8 = 1 << 6;
+const F_KNOWN: u8 = F_ORIGIN | F_ROTATION | F_OMEGA | F_NAME | F_SECTOR | F_DOMAIN | F_ANCHOR;
 
 /// Field-presence bits in a body record.
 const B_ANGVEL: u8 = 1 << 0;
@@ -91,6 +120,9 @@ const B_ANGVEL: u8 = 1 << 0;
 /// The body carries an orientation quaternion (added in v3).
 const B_ROTATION: u8 = 1 << 1;
 const B_KNOWN: u8 = B_ANGVEL | B_ROTATION;
+
+/// Presence flag of the v7 body-class tail section (same convention as the angular-velocity one).
+const BODY_CLASS_SECTION_PRESENT: u8 = 1;
 
 /// One frame in the snapshot.
 #[derive(Clone, Debug, PartialEq)]
@@ -113,6 +145,13 @@ pub struct ArchivedFrame {
     pub sector: Option<(SectorIndex, u32)>,
     /// Domain metadata (96-byte index + edge-length exponent).
     pub domain: Option<([u8; 96], u32)>,
+    /// **Exact anchor** the host attached to this frame, if any (since v7).
+    ///
+    /// Archive-only state: [`Self::origin`] above stays authoritative for physics, and the anchor
+    /// exists so a save file can keep a catalogue value f64 cannot hold at 1e21 m, where one f64
+    /// step is already 262144 m. A frame without an annotated anchor writes no extra bytes, which is
+    /// what every frame did before v7.
+    pub anchor: Option<crate::storage::StoredCoord>,
 }
 
 /// One body in the snapshot: the **definition** (needed to rebuild) + the **state** (authoritative values).
@@ -144,6 +183,13 @@ pub struct ArchivedBody {
     pub angular_velocity: Vector,
     /// Orientation (quaternion). The identity quaternion means "upright" and occupies no file bytes in that case.
     pub rotation: Rotation,
+    /// **Declared class** of this body, if the host classified it (since v7).
+    ///
+    /// `None` = the host never classified it, which is legal and is what every archive before v7
+    /// means. A v7 archive that genuinely cannot carry the classification says so through
+    /// [`WorldArchive::body_class_lost`], so a caller can tell "the host never classified" from
+    /// "this archive could not say"; both lead to different decisions.
+    pub class: Option<crate::body_role::BodyClass>,
 }
 
 /// One n-body gravity source.
@@ -262,6 +308,21 @@ pub struct WorldArchive {
     pub adaptive_tolerance: f64,
     /// Stable ordinal of the relativistic-correction mode.
     pub relativistic_correction: u8,
+    /// **How far the runtime f64 origin of an annotated frame is from the exact anchor**
+    /// (metres, maximum over all frames; `0` when no frame carries an anchor), since v7.
+    ///
+    /// Filled in by [`decode_world`] only: a world being saved ignores it. It is reported instead
+    /// of hidden because the whole point of [`ArchivedFrame::anchor`] is precision, and at 1e21 m
+    /// one f64 step is 262144 m - a caller has to be able to see how much of the saved position the
+    /// physics side (which keeps using `origin`) can actually represent.
+    pub anchor_rounding_m: f64,
+    /// **Whether this decode lost the declared body classes** (a v6 or older archive has no class
+    /// section), since v7.
+    ///
+    /// `true` means every [`ArchivedBody::class`] is `None` because the archive could not say, not
+    /// because the host never classified anything. Same reasoning as the domain archive's
+    /// `body_class_lost`: "unclassified" and "unknown" lead to different decisions.
+    pub body_class_lost: bool,
 }
 
 /// Write statistics.
@@ -638,6 +699,9 @@ fn encode_world(a: &WorldArchive) -> Result<Vec<u8>> {
         if f.domain.is_some() {
             flags |= F_DOMAIN;
         }
+        if f.anchor.is_some() {
+            flags |= F_ANCHOR;
+        }
         body.push(flags);
         if flags & F_ORIGIN != 0 {
             put_vec3(&mut body, f.origin.to_vector());
@@ -663,6 +727,14 @@ fn encode_world(a: &WorldArchive) -> Result<Vec<u8>> {
         }
         if let Some(name) = f.name.as_deref().filter(|s| !s.is_empty()) {
             put_str(&mut body, name);
+        }
+        if let Some(anchor) = &f.anchor {
+            // Appended at the end so a frame without an anchor stays byte-identical to a v6 record,
+            // and length-prefixed so a future coordinate kind stays decodable by this reader.
+            let mut encoded = Vec::new();
+            anchor.encode(&mut encoded);
+            put_varint(&mut body, encoded.len() as u64);
+            body.extend_from_slice(&encoded);
         }
     }
 
@@ -789,6 +861,43 @@ fn encode_world(a: &WorldArchive) -> Result<Vec<u8>> {
             put_varint(&mut body, commands as u64);
         }
         None => body.push(0),
+    }
+
+    // --- declared body classes (section added in v7) ---
+    //
+    // Same idiom as the domain archive: the body records themselves stay untouched, and only the
+    // bodies the host actually classified are written here. An unclassified world therefore costs
+    // two bytes (flag + zero count), and a v6 reader that stops after the arena section loses
+    // nothing it knew about.
+    body.push(BODY_CLASS_SECTION_PRESENT);
+    let mut classed: Vec<&ArchivedBody> = a.bodies.iter().filter(|b| b.class.is_some()).collect();
+    classed.sort_by_key(|b| b.handle.into_raw_parts());
+    put_varint(&mut body, classed.len() as u64);
+    let mut prev_class = 0u64;
+    for b in classed {
+        let (index, generation) = b.handle.into_raw_parts();
+        put_varint(&mut body, (index as u64).saturating_sub(prev_class));
+        prev_class = index as u64;
+        put_varint(&mut body, generation as u64);
+        let class = b.class.expect("filtered to classified bodies");
+        body.push(class.tag());
+        match class {
+            crate::body_role::BodyClass::Star { system }
+            | crate::body_role::BodyClass::Comet { system }
+            | crate::body_role::BodyClass::Asteroid { system } => {
+                put_varint(&mut body, system.index() as u64 + 1);
+            }
+            crate::body_role::BodyClass::Planet { system, class } => {
+                put_varint(&mut body, system.index() as u64 + 1);
+                // P-type (barycentre) planets need no extra byte: the tag already says which it is.
+                if let crate::star_system::PlanetClass::SingleStar { star } = class {
+                    put_varint(&mut body, star as u64);
+                }
+            }
+            crate::body_role::BodyClass::Satellite { primary } => {
+                put_varint(&mut body, primary.index() as u64 + 1);
+            }
+        }
     }
 
     let mut out = Vec::with_capacity(body.len() + 15);
@@ -925,7 +1034,14 @@ pub fn decode_world(bytes: &[u8]) -> Result<WorldArchive> {
         };
         let flags = *body.get(pos).ok_or_else(|| corrupt("frame_flags"))?;
         pos += 1;
-        if flags & !F_KNOWN != 0 {
+        // The anchor bit only exists from v7: a v6 file that sets it is claiming a field its own
+        // version says cannot be there, so treat it as corruption instead of guessing a length.
+        let known = if version >= 7 {
+            F_KNOWN
+        } else {
+            F_KNOWN & !F_ANCHOR
+        };
+        if flags & !known != 0 {
             return Err(corrupt("unknown frame flag bits"));
         }
         let origin = if flags & F_ORIGIN != 0 {
@@ -987,6 +1103,19 @@ pub fn decode_world(bytes: &[u8]) -> Result<WorldArchive> {
         } else {
             None
         };
+        // v7: the exact anchor, last in the record so an anchor-free frame stays byte-identical to v6.
+        let anchor = if flags & F_ANCHOR != 0 {
+            let len = usize::try_from(take!("anchor_len")).map_err(|_| corrupt("anchor_len"))?;
+            let end = pos.checked_add(len).ok_or_else(|| corrupt("anchor_len"))?;
+            let slice = body.get(pos..end).ok_or_else(|| corrupt("anchor"))?;
+            pos = end;
+            Some(
+                crate::storage::StoredCoord::decode(slice)
+                    .map_err(|_| corrupt("anchor is not a well-formed coordinate"))?,
+            )
+        } else {
+            None
+        };
         frames.push(ArchivedFrame {
             id,
             parent,
@@ -997,6 +1126,7 @@ pub fn decode_world(bytes: &[u8]) -> Result<WorldArchive> {
             omega,
             sector,
             domain,
+            anchor,
         });
     }
 
@@ -1062,6 +1192,8 @@ pub fn decode_world(bytes: &[u8]) -> Result<WorldArchive> {
             velocity,
             angular_velocity,
             rotation,
+            // Filled in below from the v7 class section, if this archive has one.
+            class: None,
         });
     }
 
@@ -1246,8 +1378,106 @@ pub fn decode_world(bytes: &[u8]) -> Result<WorldArchive> {
         None
     };
 
+    // --- declared body classes (v7+) ---
+    //
+    // Read purely by version number, exactly like the arena section above: "are there bytes left"
+    // is not evidence of anything once a later version appends another section. The flag byte also
+    // keeps "the writer had no classes to record" apart from "this decode cannot say".
+    let mut body_class_lost = version < 7;
+    if version >= 7 {
+        let flag = *body.get(pos).ok_or_else(|| corrupt("cls_section"))?;
+        pos += 1;
+        match flag {
+            0 => body_class_lost = true,
+            BODY_CLASS_SECTION_PRESENT => {
+                let count =
+                    usize::try_from(take!("cls_count")).map_err(|_| corrupt("cls_count"))?;
+                let mut cls_idx = 0u64;
+                for _ in 0..count {
+                    cls_idx = cls_idx
+                        .checked_add(take!("cls_idx_delta"))
+                        .ok_or_else(|| corrupt("cls_idx_delta"))?;
+                    let generation = u32::try_from(take!("cls_generation"))
+                        .map_err(|_| corrupt("cls_generation"))?;
+                    let tag = *body.get(pos).ok_or_else(|| corrupt("cls_tag"))?;
+                    pos += 1;
+                    // References are written as `index + 1`, so 0 can never name a frame and a
+                    // truncated entry fails here instead of silently binding to frame 0.
+                    let frame_ref = |raw: u64| -> Result<FrameId> {
+                        if raw == 0 {
+                            return Err(corrupt("cls_frame"));
+                        }
+                        Ok(FrameId::from_index(
+                            u32::try_from(raw - 1).map_err(|_| corrupt("cls_frame"))?,
+                        ))
+                    };
+                    let class = match tag {
+                        0 => crate::body_role::BodyClass::Star {
+                            system: frame_ref(take!("cls_frame"))?,
+                        },
+                        1 => crate::body_role::BodyClass::Planet {
+                            system: frame_ref(take!("cls_frame"))?,
+                            class: crate::star_system::PlanetClass::Barycenter,
+                        },
+                        2 => {
+                            let system = frame_ref(take!("cls_frame"))?;
+                            let star = usize::try_from(take!("cls_star"))
+                                .map_err(|_| corrupt("cls_star"))?;
+                            crate::body_role::BodyClass::Planet {
+                                system,
+                                class: crate::star_system::PlanetClass::SingleStar { star },
+                            }
+                        }
+                        3 => crate::body_role::BodyClass::Satellite {
+                            primary: frame_ref(take!("cls_frame"))?,
+                        },
+                        4 => crate::body_role::BodyClass::Comet {
+                            system: frame_ref(take!("cls_frame"))?,
+                        },
+                        5 => crate::body_role::BodyClass::Asteroid {
+                            system: frame_ref(take!("cls_frame"))?,
+                        },
+                        _ => return Err(corrupt("cls_tag")),
+                    };
+                    let handle = RigidBodyHandle::from_raw_parts(
+                        u32::try_from(cls_idx).map_err(|_| corrupt("cls_idx_delta"))?,
+                        generation,
+                    );
+                    let slot = bodies
+                        .iter_mut()
+                        .find(|b| b.handle == handle)
+                        .ok_or_else(|| corrupt("class entry refers to an unknown body"))?;
+                    slot.class = Some(class);
+                }
+            }
+            _ => return Err(corrupt("cls_section")),
+        }
+    }
+
     if pos != body.len() {
         return Err(corrupt("trailing bytes after world archive body"));
+    }
+
+    // Since v7: how far each exact anchor is from the f64 origin the world will actually hold.
+    //
+    // Reported rather than hidden for the same reason `body_class_lost` exists: at 1e21 m one f64
+    // step is 262144 m, so a caller restoring the archive has to know how much precision the
+    // physics side keeps after the anchor is re-attached.
+    let mut anchor_rounding_m = 0.0f64;
+    for frame in &frames {
+        let Some(anchor) = &frame.anchor else {
+            continue;
+        };
+        let Ok((position, _)) = anchor.to_position() else {
+            continue;
+        };
+        let (ax, ay, az) = position.xyz();
+        let (ox, oy, oz) = frame.origin.xyz();
+        let (dx, dy, dz) = (ax - ox, ay - oy, az - oz);
+        let distance = (dx * dx + dy * dy + dz * dz).sqrt();
+        if distance.is_finite() {
+            anchor_rounding_m = anchor_rounding_m.max(distance);
+        }
     }
 
     Ok(WorldArchive {
@@ -1270,6 +1500,8 @@ pub fn decode_world(bytes: &[u8]) -> Result<WorldArchive> {
         adaptive_substeps,
         adaptive_tolerance,
         relativistic_correction: relativistic,
+        anchor_rounding_m,
+        body_class_lost,
     })
 }
 /// The **stable ordinal** of RelativisticCorrection (same reason as the integrator: not `as u8,

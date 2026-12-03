@@ -16,11 +16,14 @@
 
 mod tests {
     use mps_cosmos::bodies::satellite_builder;
+    use mps_cosmos::body_role::BodyClass;
     use mps_cosmos::domain::{DomainIndex, DomainLattice};
     use mps_cosmos::frames::FrameLevel;
     use mps_cosmos::gravity::{CelestialSource, MassPoint};
     use mps_cosmos::offset::{Offset, Position};
     use mps_cosmos::sector::{SectorIndex, SectorLattice};
+    use mps_cosmos::star_system::PlanetClass;
+    use mps_cosmos::storage::{GalaxyDecimal, StoredCoord};
     use mps_cosmos::world::{CosmosWorld, CosmosWorldConfig, OrbitIntegration};
     use mps_cosmos::world_store::{
         WORLD_ARCHIVE_MAGIC, WORLD_ARCHIVE_MIN_VERSION, WORLD_ARCHIVE_VERSION, WorldStore,
@@ -425,9 +428,10 @@ mod tests {
 
         assert_eq!(WORLD_ARCHIVE_MAGIC, 0x5753_504D);
         assert_eq!(
-            WORLD_ARCHIVE_VERSION, 6,
+            WORLD_ARCHIVE_VERSION, 7,
             "v2 arena, v3 orientation, v4 physics environment, v5 named non-solar \
-             celestials, v6 central-body identity"
+             celestials, v6 central-body identity, v7 exact frame anchors + declared \
+             body classes"
         );
         assert_eq!(
             WORLD_ARCHIVE_MIN_VERSION, 1,
@@ -456,6 +460,15 @@ mod tests {
         // Trim back to v1 segment by segment from the tail, in the reverse order of writing.
         // Layout: magic(4) version(2) reserved(1) checksum(8) body...
         let mut body = current[15..].to_vec();
+
+        // 0) body-class section (v7): rich_world declares no classes, so the section is exactly
+        //    flag(1 = present) + count(0) -> two bytes, and it is the last thing written.
+        assert_eq!(
+            &body[body.len() - 2..],
+            &[1u8, 0u8],
+            "an unclassified world still writes the empty v7 class section"
+        );
+        body.truncate(body.len() - 2);
 
         // 1) arena segment (v2): rich_world does not enable the arena -> zero bytes.
         assert_eq!(
@@ -810,6 +823,7 @@ mod tests {
             velocity: Vector::ZERO,
             angular_velocity: Vector::ZERO,
             rotation: rapier3d::prelude::Rotation::IDENTITY,
+            class: None,
         });
         let err = w.restore_world(&archive).unwrap_err();
         assert!(
@@ -1089,6 +1103,184 @@ mod tests {
         // (e.g. written by an older build), so a stray archive cannot be trusted
         // into a world either.
         assert!(CelestialBodyKind::from_code(0xFF).is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// **An exact anchor has to survive the archive byte for byte, even where f64 cannot hold it** (v7).
+    #[test]
+    fn frame_anchor_survives_the_roundtrip() {
+        let root = temp_root("anchor");
+        let store = WorldStore::new(&root);
+        let w = rich_world();
+        let mut archive = w.build_world_archive().expect("world archive");
+
+        // 1e21 m is a galaxy-scale origin, where one f64 step is 131072 m: `origin` physically
+        // cannot spell the trailing 123456.789 m, so only the exact anchor can carry it.
+        let anchor = StoredCoord::Galaxy([
+            GalaxyDecimal::parse_metres("1000000000000000123456.789").expect("galaxy coordinate"),
+            GalaxyDecimal::from_micros(0),
+            GalaxyDecimal::from_micros(0),
+        ]);
+        let target = archive
+            .frames
+            .iter()
+            .position(|f| f.parent.is_none())
+            .expect("a root frame");
+        archive.frames[target].anchor = Some(anchor.clone());
+
+        store.save("anchor", &archive).expect("save");
+        let first = std::fs::read(root.join("anchor.mpsworld")).unwrap();
+        let loaded = store.load("anchor").expect("load");
+
+        assert_eq!(
+            loaded.frames[target].anchor.as_ref(),
+            Some(&anchor),
+            "the anchor has to come back exactly, not as its nearest f64"
+        );
+        assert!(
+            loaded.anchor_rounding_m >= 1.0e4,
+            "1e21 m cannot hold 123456.789 m in f64, so the loss has to be visible: {}",
+            loaded.anchor_rounding_m
+        );
+        assert!(
+            !loaded.body_class_lost,
+            "a v7 archive always carries the class section"
+        );
+
+        // The new section must not depend on handle iteration order, so repeated saves are byte-equal.
+        store.save("anchor-again", &archive).expect("save again");
+        let second = std::fs::read(root.join("anchor-again.mpsworld")).unwrap();
+        assert_eq!(first, second, "saving twice must produce identical bytes");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// **A declared body class has to survive the round trip, star index included** (v7).
+    #[test]
+    fn declared_body_classes_survive_the_roundtrip() {
+        let root = temp_root("classes");
+        let store = WorldStore::new(&root);
+        let w = rich_world();
+        let mut archive = w.build_world_archive().expect("world archive");
+        assert!(archive.bodies.len() >= 2, "rich_world needs a few bodies");
+
+        let system = archive.frames[0].id;
+        let primary = archive.frames[1].id;
+        // `star: 1` rather than 0, so a decoder that drops the star index cannot pass by accident.
+        archive.bodies[0].class = Some(BodyClass::Planet {
+            system,
+            class: PlanetClass::SingleStar { star: 1 },
+        });
+        archive.bodies[1].class = Some(BodyClass::Satellite { primary });
+        let expected: Vec<Option<BodyClass>> = archive.bodies.iter().map(|b| b.class).collect();
+
+        store.save("classes", &archive).expect("save");
+        let loaded = store.load("classes").expect("load");
+
+        let seen: Vec<Option<BodyClass>> = loaded.bodies.iter().map(|b| b.class).collect();
+        assert_eq!(seen, expected, "every declared class has to come back");
+        assert_eq!(
+            loaded.bodies[0].class,
+            Some(BodyClass::Planet {
+                system,
+                class: PlanetClass::SingleStar { star: 1 },
+            }),
+            "the S-type star index is part of the record, not just the tag"
+        );
+        assert!(
+            !loaded.body_class_lost,
+            "a v7 archive can say what its bodies are"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// **A v6 file cannot carry classes**, and the decode has to say so instead of guessing.
+    #[test]
+    fn v6_archives_report_lost_body_classes() {
+        let root = temp_root("v6classes");
+        let store = WorldStore::new(&root);
+        let w = rich_world();
+        let mut archive = w.build_world_archive().expect("world archive");
+
+        // No anchors on purpose: the anchor bit lives inside a frame record and only exists from
+        // v7, so a "v6" file that carried one would be lying about its own version.
+        let system = archive.frames[0].id;
+        archive.bodies[0].class = Some(BodyClass::Planet {
+            system,
+            class: PlanetClass::SingleStar { star: 0 },
+        });
+        store.save("v7", &archive).expect("save");
+        let v7 = std::fs::read(root.join("v7.mpsworld")).unwrap();
+
+        // The class section is the tail, so encoding the same archive with the classes cleared
+        // yields exactly the prefix to keep - no hand-counted byte arithmetic to get wrong.
+        let mut bare = archive.clone();
+        for b in &mut bare.bodies {
+            b.class = None;
+        }
+        store.save("bare", &bare).expect("save");
+        let bare_bytes = std::fs::read(root.join("bare.mpsworld")).unwrap();
+        assert!(
+            v7.len() > bare_bytes.len(),
+            "the class section has to cost bytes"
+        );
+
+        // The v6 file is the v7 file with the *whole* class section dropped. Encoding the same
+        // archive with no classes makes that section exactly two bytes (present flag + zero
+        // count), so the shared prefix is `bare` minus those two bytes.
+        let cut = bare_bytes
+            .len()
+            .checked_sub(2)
+            .expect("the empty class section is flag + count");
+        assert_eq!(
+            &v7[15..cut],
+            &bare_bytes[15..cut],
+            "the class section has to be the only difference between the two files"
+        );
+        let mut v6 = v7[..cut].to_vec();
+        v6[4..6].copy_from_slice(&6u16.to_le_bytes());
+        let mut sum = 0xcbf2_9ce4_8422_2325u64;
+        for b in &v6[15..] {
+            sum ^= *b as u64;
+            sum = sum.wrapping_mul(0x0000_0100_0000_01B3);
+        }
+        // magic(4) version(2) reserved(1) checksum(8) -> the checksum lives at 7..15.
+        v6[7..15].copy_from_slice(&sum.to_le_bytes());
+
+        let old = decode_world(&v6).expect("a v6 archive must stay readable");
+        assert!(old.body_class_lost, "v6 predates the class section");
+        assert!(
+            old.bodies.iter().all(|b| b.class.is_none()),
+            "a v6 archive cannot say what a body is"
+        );
+        assert!(
+            old.frames.iter().all(|f| f.anchor.is_none()),
+            "a v6 archive carries no anchors"
+        );
+        assert_eq!(old.anchor_rounding_m, 0.0, "no anchor means no rounding");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// **"Never classified" is not "could not say"**: a current archive must not raise the lost flag.
+    #[test]
+    fn unclassified_worlds_do_not_report_lost_classes() {
+        let root = temp_root("unclassified");
+        let store = WorldStore::new(&root);
+        let w = rich_world();
+        let archive = w.build_world_archive().expect("world archive");
+        store.save("plain", &archive).expect("save");
+        let loaded = store.load("plain").expect("load");
+
+        assert!(
+            !loaded.body_class_lost,
+            "a v7 archive always has the class section, even when it is empty"
+        );
+        assert!(loaded.bodies.iter().all(|b| b.class.is_none()));
+        assert!(loaded.frames.iter().all(|f| f.anchor.is_none()));
+        assert_eq!(loaded.anchor_rounding_m, 0.0);
+
         let _ = std::fs::remove_dir_all(&root);
     }
 }

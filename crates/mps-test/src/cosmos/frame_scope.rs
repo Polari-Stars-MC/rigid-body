@@ -15,8 +15,8 @@
 #[cfg(test)]
 mod tests {
     use mps_cosmos::bodies::satellite_builder;
-    use mps_cosmos::frame_scope::FrameScope;
-    use mps_cosmos::frames::{FrameError, FrameGraph};
+    use mps_cosmos::frame_scope::{FrameLocalState, FrameScope};
+    use mps_cosmos::frames::{Anchored, FrameError, FrameGraph};
     use mps_cosmos::offset::{Offset, Position};
     use mps_cosmos::world::{CosmosWorld, CosmosWorldConfig, OrbitIntegration, StepResult};
     use mps_formula::celestial_data::{CelestialBodyId, get_celestial_body};
@@ -718,5 +718,290 @@ mod tests {
         assert_eq!(added.0.to_bits(), 0f64.to_bits());
         // The short-circuit path keeps it as is.
         assert_eq!(neg_zero.xyz().0.to_bits(), (-0.0f64).to_bits());
+    }
+
+    // -------------------------------- 6. `Anchored` is the convergent shape of the (frame, position) pair
+
+    /// `FrameScope::anchored` must reproduce exactly the pair the state exposes as public fields.
+    ///
+    /// Both shapes exist while the call sites migrate, and the accessor is the only thing standing
+    /// between them: if it ever disagrees with the fields, the `Anchored` entrances receive a
+    /// different input than the pair-based ones without any compiler complaint.
+    #[test]
+    fn anchored_accessor_matches_the_public_fields() {
+        let mut scope = FrameScope::new();
+        let root = scope.graph_mut().add_root();
+        let planet = scope
+            .graph_mut()
+            .add_child(root, Offset::new(1.5e11, 0.0, 0.0), None)
+            .unwrap();
+        let probe = RigidBodyHandle::from_raw_parts(3, 0);
+        // Non-trivial on purpose: a nonzero frame offset, negative components and a value that is
+        // not exactly representable, so "equal" cannot be an accident of round numbers.
+        let local = Position::new(7.1e6, -3.25e5, 1.0 / 3.0);
+        let velocity = Vector::new(0.1, -1234.5, 6.0e-7);
+        let state = scope.assign_local(probe, planet, local, velocity).unwrap();
+
+        let at = scope
+            .anchored(probe)
+            .expect("the body was just given a frame");
+        assert_eq!(
+            at.frame(),
+            state.frame,
+            "the accessor must name the body's frame"
+        );
+        let (ax, ay, az) = at.local().xyz();
+        let (px, py, pz) = state.position.xyz();
+        assert_eq!(ax.to_bits(), px.to_bits(), "x bits differ from the field");
+        assert_eq!(ay.to_bits(), py.to_bits(), "y bits differ from the field");
+        assert_eq!(az.to_bits(), pz.to_bits(), "z bits differ from the field");
+        assert_eq!(
+            at,
+            Anchored::new(state.frame, state.position),
+            "the accessor is the `Anchored::new` of the two fields and of nothing else"
+        );
+
+        // A body without a frame has no `Anchored` at all, not a default one.
+        assert!(
+            scope
+                .anchored(RigidBodyHandle::from_raw_parts(77, 0))
+                .is_none()
+        );
+    }
+
+    /// `assign_anchored` must be `assign_local` with the pair glued: same state, same bits.
+    ///
+    /// The rejection parity is checked too, because "identical by construction" is only worth
+    /// anything if the delegation did not lose one of the guards on the way.
+    #[test]
+    fn assign_anchored_matches_assign_local_bit_for_bit() {
+        let mut scope = FrameScope::new();
+        let root = scope.graph_mut().add_root();
+        let planet = scope
+            .graph_mut()
+            .add_child(root, Offset::new(2.0f64.powi(40), 0.0, 0.0), None)
+            .unwrap();
+        let local = Position::new(7.0e6, 1.0e-9, -2.5e5);
+        // `-0.0` in the x component: bit equality is the assertion, not `==` (which cannot see it).
+        let velocity = Vector::new(-0.0, 11.25, 3.0e8);
+
+        let by_pair = RigidBodyHandle::from_raw_parts(4, 0);
+        let by_anchor = RigidBodyHandle::from_raw_parts(5, 0);
+        let a = scope
+            .assign_local(by_pair, planet, local, velocity)
+            .unwrap();
+        let b = scope
+            .assign_anchored(by_anchor, Anchored::new(planet, local), velocity)
+            .unwrap();
+
+        assert_eq!(
+            a.frame, b.frame,
+            "the frame must be the one carried by the `Anchored`"
+        );
+        let (ax, ay, az) = a.position.xyz();
+        let (bx, by, bz) = b.position.xyz();
+        assert_eq!(ax.to_bits(), bx.to_bits(), "position x bits differ");
+        assert_eq!(ay.to_bits(), by.to_bits(), "position y bits differ");
+        assert_eq!(az.to_bits(), bz.to_bits(), "position z bits differ");
+        assert_eq!(
+            a.velocity.x.to_bits(),
+            b.velocity.x.to_bits(),
+            "velocity x bits differ"
+        );
+        assert_eq!(
+            a.velocity.y.to_bits(),
+            b.velocity.y.to_bits(),
+            "velocity y bits differ"
+        );
+        assert_eq!(
+            a.velocity.z.to_bits(),
+            b.velocity.z.to_bits(),
+            "velocity z bits differ"
+        );
+        assert_eq!(
+            scope.state(by_anchor).unwrap(),
+            b,
+            "the stored state is the returned state"
+        );
+
+        // Same guards: an unknown frame is still rejected, and nothing is registered. The id comes
+        // from a *different* graph, so it is valid there and absent here (this scope only holds
+        // ids 0 and 1); a freshly built root would collide with the scope's own root.
+        let ghost = RigidBodyHandle::from_raw_parts(6, 0);
+        let mut foreign = FrameGraph::new();
+        let mut foreign_id = foreign.add_root();
+        for _ in 0..4 {
+            foreign_id = foreign
+                .add_child(foreign_id, Offset::new(1.0, 0.0, 0.0), None)
+                .unwrap();
+        }
+        assert_eq!(
+            scope.assign_anchored(ghost, Anchored::new(foreign_id, local), velocity),
+            Err(FrameError::UnknownFrame)
+        );
+        assert!(
+            scope.anchored(ghost).is_none(),
+            "a rejected assignment must leave no state behind"
+        );
+    }
+
+    /// `separation_of` must be the handle-free twin of `separation`: same offset, same bits.
+    #[test]
+    fn separation_of_matches_separation() {
+        let mut scope = FrameScope::new();
+        let root = scope.graph_mut().add_root();
+        let planet = scope
+            .graph_mut()
+            .add_child(root, Offset::new(1.5e11, 0.0, 0.0), None)
+            .unwrap();
+        let a = RigidBodyHandle::from_raw_parts(7, 0);
+        let b = RigidBodyHandle::from_raw_parts(8, 0);
+        // Different frames on purpose: this only agrees if both entrances pick the same nearest
+        // common ancestor, which is exactly the part that a hand-written twin could get wrong.
+        scope
+            .assign_local(a, root, Position::new(1.0e3, 2.0e3, 3.0e3), Vector::ZERO)
+            .unwrap();
+        scope
+            .assign_local(
+                b,
+                planet,
+                Position::new(-4.0e3, 5.5e3, 0.25e3),
+                Vector::ZERO,
+            )
+            .unwrap();
+
+        let by_handles = scope.separation(a, b).unwrap().unwrap();
+        let by_anchors = scope
+            .separation_of(
+                scope.anchored(a).expect("a has a frame"),
+                scope.anchored(b).expect("b has a frame"),
+            )
+            .unwrap();
+        let (hx, hy, hz) = by_handles.xyz();
+        let (ax, ay, az) = by_anchors.xyz();
+        assert_eq!(
+            hx.to_bits(),
+            ax.to_bits(),
+            "x bits differ between the two entrances"
+        );
+        assert_eq!(
+            hy.to_bits(),
+            ay.to_bits(),
+            "y bits differ between the two entrances"
+        );
+        assert_eq!(
+            hz.to_bits(),
+            az.to_bits(),
+            "z bits differ between the two entrances"
+        );
+
+        // The direction belongs to the arguments, not to the entrance.
+        let reversed = scope
+            .separation_of(
+                scope.anchored(b).expect("b has a frame"),
+                scope.anchored(a).expect("a has a frame"),
+            )
+            .unwrap();
+        assert_eq!(reversed.xyz().0, -ax);
+        assert_eq!(reversed.xyz().1, -ay);
+        assert_eq!(reversed.xyz().2, -az);
+    }
+
+    /// A frame tag passed to `set_local_position_at` is a tag, not an order to change frames.
+    ///
+    /// If it were honoured, the body would end up in a frame while its coordinate was never
+    /// converted: exactly the silent wrong answer that `reparent` exists to compute properly.
+    #[test]
+    fn set_local_position_at_leaves_the_body_frame_alone() {
+        let mut scope = FrameScope::new();
+        let root = scope.graph_mut().add_root();
+        let planet = scope
+            .graph_mut()
+            .add_child(root, Offset::new(1.5e11, 0.0, 0.0), None)
+            .unwrap();
+        let h = RigidBodyHandle::from_raw_parts(9, 0);
+        let start = scope
+            .assign_local(h, root, Position::new(1.0, 2.0, 3.0), Vector::ZERO)
+            .unwrap();
+        assert_eq!(start.frame, root);
+
+        // The coordinate is expressed in `planet`, and the body is not in `planet`.
+        let moved = Position::new(7.0e6, -1.5, 42.0);
+        scope.set_local_position_at(h, Anchored::new(planet, moved));
+
+        let after = scope.state(h).unwrap();
+        assert_eq!(
+            after.frame, root,
+            "only `reparent` may re-tag a body: it also converts the coordinate and rebases the velocity"
+        );
+        let (mx, my, mz) = moved.xyz();
+        let (px, py, pz) = after.position.xyz();
+        assert_eq!(
+            px.to_bits(),
+            mx.to_bits(),
+            "the coordinate itself must be written verbatim"
+        );
+        assert_eq!(
+            py.to_bits(),
+            my.to_bits(),
+            "the coordinate itself must be written verbatim"
+        );
+        assert_eq!(
+            pz.to_bits(),
+            mz.to_bits(),
+            "the coordinate itself must be written verbatim"
+        );
+        assert_eq!(
+            after.velocity,
+            Vector::ZERO,
+            "the tag must not touch the velocity"
+        );
+    }
+
+    /// `anchored()` and `from_anchored()` are inverses: no bit may be lost in either direction.
+    #[test]
+    fn from_anchored_round_trip_preserves_every_bit() {
+        let mut scope = FrameScope::new();
+        let root = scope.graph_mut().add_root();
+        let planet = scope
+            .graph_mut()
+            .add_child(root, Offset::new(1.0e15, 0.0, 0.0), None)
+            .unwrap();
+        let h = RigidBodyHandle::from_raw_parts(10, 0);
+        // Values that `==` cannot distinguish but a bit comparison can: `-0.0`, a subnormal tail
+        // and a fraction that is not representable.
+        let local = Position::new(-0.0, f64::MIN_POSITIVE / 3.0, 1.0 / 3.0);
+        let velocity = Vector::new(-0.0, 1.0 / 7.0, -2.0e-300);
+        let state = scope.assign_local(h, planet, local, velocity).unwrap();
+
+        let rebuilt = FrameLocalState::from_anchored(state.anchored(), state.velocity);
+        assert_eq!(
+            rebuilt.frame, state.frame,
+            "the frame must survive the trip"
+        );
+        let (rx, ry, rz) = rebuilt.position.xyz();
+        let (sx, sy, sz) = state.position.xyz();
+        assert_eq!(rx.to_bits(), sx.to_bits(), "position x bits lost");
+        assert_eq!(ry.to_bits(), sy.to_bits(), "position y bits lost");
+        assert_eq!(rz.to_bits(), sz.to_bits(), "position z bits lost");
+        assert_eq!(
+            rebuilt.velocity.x.to_bits(),
+            state.velocity.x.to_bits(),
+            "velocity x bits lost"
+        );
+        assert_eq!(
+            rebuilt.velocity.y.to_bits(),
+            state.velocity.y.to_bits(),
+            "velocity y bits lost"
+        );
+        assert_eq!(
+            rebuilt.velocity.z.to_bits(),
+            state.velocity.z.to_bits(),
+            "velocity z bits lost"
+        );
+
+        // And back again: the `Anchored` value is a fixed point of the round trip.
+        assert_eq!(rebuilt.anchored(), state.anchored());
+        assert_eq!(rebuilt.anchored().frame(), planet);
     }
 }

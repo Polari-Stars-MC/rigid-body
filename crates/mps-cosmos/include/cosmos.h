@@ -561,8 +561,12 @@
  * v6: `central_body` went from a bare solar-system id to a full identity (`CelestialIdentity`: kind + name),
  * symmetric with the celestial-source table encoding - when a host registers a nearby star as the central body, the old encoding could only write
  * `CELESTIAL_ID_UNKNOWN`, which is necessarily incompatible on read-back.
+ *
+ * v7: a frame record may carry an exact anchor ([`ArchivedFrame::anchor`]), and the tail gains an
+ * optional declared-body-class section ([`ArchivedBody::class`]). Both are optional, so every v1..v6
+ * archive still decodes; the reverse does not hold, because an old program cannot know either field.
  */
-#define WORLD_ARCHIVE_VERSION 6
+#define WORLD_ARCHIVE_VERSION 7
 
 /**
  * Oldest version that can be read.
