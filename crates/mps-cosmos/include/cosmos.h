@@ -501,6 +501,14 @@
 #define SECTOR_INDEX_BYTES (3 * SECTOR_COMPONENT_BYTES)
 
 /**
+ * Number of decimal places a galaxy coordinate is stored with (metres).
+ *
+ * Fixed on purpose: a varying scale makes `1.0` and `1.000000` unequal and their
+ * encodings different, which would break both comparison and hashing.
+ */
+#define GALAXY_SCALE 6
+
+/**
  * Upper bound on the number of catch-up steps.
  *
  * A very long gap degenerates into large steps with lower accuracy: this path serves "catch up a few hours or days offline",
@@ -677,11 +685,20 @@ typedef struct CosmosRigidBodyBuilder CosmosRigidBodyBuilder;
  */
 typedef struct CosmosWorld CosmosWorld;
 
+/* Declared by both published headers (`rigid_body.h` and `cosmos.h`).
+ * A host that links both libraries includes both headers in one
+ * translation unit, where a second definition of this struct tag is a
+ * redefinition error (C11 6.7.2.1, and C++ alike). Whichever header is
+ * included first owns the definition, so the pair is order-independent
+ * and each header is self-contained on its own. */
+#ifndef MPS_VEC3_DEFINED
+#define MPS_VEC3_DEFINED
 typedef struct Vec3 {
   double x;
   double y;
   double z;
 } Vec3;
+#endif
 
 /**
  * C ABI mirror of [`crate::domain_store::DomainRestoreReport`].

@@ -32,10 +32,71 @@
 
 use std::path::Path;
 
+/// Types that both published headers declare with a complete definition.
+///
+/// `rigid_body.h` and `cosmos.h` are generated from different crates, but a
+/// host that links both libraries includes both headers in one translation
+/// unit, where a second `struct Tag { ... }` definition of the same tag is a
+/// redefinition error (C11 6.7.2.1, and C++ alike) that the `-Wall -Werror`
+/// header gate turns into a build failure. Every header therefore wraps the
+/// definition in the same include guard: the first header included defines the
+/// type, the second reuses it, and either header still compiles on its own.
+///
+/// The definition itself is cbindgen's output, untouched — only the guard
+/// around it is added here, so the layout cannot drift from the Rust struct
+/// cbindgen read it from. A name that cbindgen stops emitting panics the build
+/// rather than silently producing a header without the type.
+const SHARED_TYPES: &[(&str, &str)] = &[("Vec3", "MPS_VEC3_DEFINED")];
+
+/// Comment emitted directly above a guarded shared definition.
+const SHARED_TYPE_NOTE: &str = r#"/* Declared by both published headers (`rigid_body.h` and `cosmos.h`).
+ * A host that links both libraries includes both headers in one
+ * translation unit, where a second definition of this struct tag is a
+ * redefinition error (C11 6.7.2.1, and C++ alike). Whichever header is
+ * included first owns the definition, so the pair is order-independent
+ * and each header is self-contained on its own. */
+"#;
+
+/// Wraps each [`SHARED_TYPES`] definition in `include/<header>` with its guard.
+///
+/// # Panics
+///
+/// Panics when a listed type is not emitted as a plain `typedef struct <name>`
+/// block any more. That means the Rust type or the cbindgen configuration
+/// changed shape, and silently writing a header without the guard would restore
+/// the redefinition bug this function exists to prevent.
+fn guard_shared_types(header: &mut String, header_name: &str) {
+    for (type_name, guard) in SHARED_TYPES {
+        let open = format!("typedef struct {type_name} {{");
+        let start = header.find(&open).unwrap_or_else(|| {
+            panic!(
+                "mps-build-common: {header_name} no longer defines `{type_name}` as `{open}`; \
+                 update SHARED_TYPES in crates/mps-build-common/src/lib.rs"
+            )
+        });
+        let close = format!("\n}} {type_name};\n");
+        let end = start
+            + header[start..].find(&close).unwrap_or_else(|| {
+                panic!(
+                    "mps-build-common: the `{type_name}` definition in {header_name} does not \
+                         end with `{close}`; update SHARED_TYPES"
+                )
+            })
+            + close.len();
+        let definition = &header[start..end];
+        let guarded =
+            format!("{SHARED_TYPE_NOTE}#ifndef {guard}\n#define {guard}\n{definition}#endif\n");
+        header.replace_range(start..end, &guarded);
+    }
+}
+
 /// Invokes cbindgen for the crate located at `crate_dir`, reading its
 /// `cbindgen.toml` (falling back to cbindgen defaults if the file is
 /// absent), generating a header, and writing it to
 /// `crate_dir/include/<header_name>`.
+///
+/// Definitions of the types listed in [`SHARED_TYPES`] are wrapped in a shared
+/// include guard on the way out; see that constant for why.
 ///
 /// # Panics
 ///
@@ -92,7 +153,7 @@ pub fn run_cbindgen(crate_dir: &Path, header_name: &str) {
     // before any thread is spawned.
     unsafe { std::env::set_var("CARGO_NET_OFFLINE", "true") };
 
-    cbindgen::Builder::new()
+    let bindings = cbindgen::Builder::new()
         .with_config(config)
         .with_crate(crate_dir)
         .generate()
@@ -101,6 +162,21 @@ pub fn run_cbindgen(crate_dir: &Path, header_name: &str) {
                 "mpd-build-common: cbindgen failed to generate {header_name} for {}: {err}",
                 crate_dir.display()
             )
-        })
-        .write_to_file(header_path);
+        });
+
+    // `write_to_file` would skip the shared-type guard, which has to wrap the
+    // definition *cbindgen emitted* — so render to memory first, guard, then
+    // write the file.
+    let mut bytes = Vec::new();
+    bindings.write(&mut bytes);
+    let mut header = String::from_utf8(bytes).unwrap_or_else(|err| {
+        panic!("mps-build-common: cbindgen output for {header_name} is not UTF-8: {err}")
+    });
+    guard_shared_types(&mut header, header_name);
+    std::fs::write(&header_path, header.as_bytes()).unwrap_or_else(|err| {
+        panic!(
+            "mps-build-common: failed to write {}: {err}",
+            header_path.display()
+        )
+    });
 }

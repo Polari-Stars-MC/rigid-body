@@ -235,6 +235,15 @@ jobs:
         with:
           components: clippy
 
+      # `--all-features` turns on `anvilkit-bridge`, which pulls `anvilkit` ->
+      # `anvilkit-audio` -> `cpal` -> `alsa-sys` on Linux. `alsa-sys`'s build
+      # script resolves the library through pkg-config and dies with
+      # `Package 'alsa' not found` (exit 101) before clippy ever lints a
+      # workspace crate. The runner image does not ship the ALSA development
+      # headers, so install them here; only this job builds the gated surface.
+      - name: Install ALSA headers for the all-features audio path
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
 
@@ -350,6 +359,13 @@ jobs:
   audit:
     name: cargo audit
     runs-on: ubuntu-latest
+    # `rustsec/audit-check` publishes the advisory list as a check run, so it
+    # needs `checks: write`. Under the default read-only token it reports
+    # "Resource not accessible by integration" and the job fails on the
+    # permission error instead of on (or without) real advisories.
+    permissions:
+      contents: read
+      checks: write
     steps:
       - uses: actions/checkout@v4
       - uses: rustsec/audit-check@v2

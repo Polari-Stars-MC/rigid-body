@@ -611,11 +611,20 @@ typedef struct Bool {
 
 typedef uint64_t RigidBodyHandleRaw;
 
+/* Declared by both published headers (`rigid_body.h` and `cosmos.h`).
+ * A host that links both libraries includes both headers in one
+ * translation unit, where a second definition of this struct tag is a
+ * redefinition error (C11 6.7.2.1, and C++ alike). Whichever header is
+ * included first owns the definition, so the pair is order-independent
+ * and each header is self-contained on its own. */
+#ifndef MPS_VEC3_DEFINED
+#define MPS_VEC3_DEFINED
 typedef struct Vec3 {
   double x;
   double y;
   double z;
 } Vec3;
+#endif
 
 typedef struct AeroSurface {
   struct Vec3 point;
