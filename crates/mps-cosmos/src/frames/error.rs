@@ -16,6 +16,23 @@ pub enum FrameError {
     DepthExceeded,
     /// The two frames are not in the same tree, so there is no legal common coordinate system.
     DifferentRoot,
+    /// The separation the caller asked for cannot be resolved at the scale the two frames share.
+    ///
+    /// `position_in_ancestor` stops at the nearest common ancestor, so the difference is
+    /// computed from coordinates of that magnitude. When the two points sit close together
+    /// compared with it, every significant bit of their difference is gone: the honest answer
+    /// is "the ulp of the ancestor's scale", not a number. `ulp_m` is that ulp and
+    /// `requested_m` the separation that was asked for, both rounded to whole metres.
+    ///
+    /// A caller that genuinely needs the value must descend to a deeper common frame (the
+    /// sector lattice does this internally for same-galaxy pairs) or store the points in
+    /// the same frame.
+    PrecisionExhausted {
+        /// One unit in the last place at the common ancestor's scale, in metres.
+        ulp_m: u64,
+        /// The separation that was requested, in metres.
+        requested_m: u64,
+    },
     /// The frame offset contains `NaN`/`Inf`, or the angular velocity is not finite.
     NonFiniteOrigin,
     /// The frame carries an orientation and the **angular velocity is not zero**: this crate does not implement the Coriolis / centrifugal terms.

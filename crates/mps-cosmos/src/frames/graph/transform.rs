@@ -191,8 +191,157 @@ impl FrameGraph {
         let nca = self
             .nearest_common_ancestor(a_frame, b_frame)
             .ok_or(FrameError::DifferentRoot)?;
+
+        // Exact path: when both points descend from the *same* sector frame's parent (the
+        // same galaxy), the displacement is the integer lattice difference plus the small
+        // residuals. The common galaxy origin cancels in the integers instead of being
+        // added and subtracted in f64, which is what used to destroy everything below
+        // `ulp(galaxy)` (~2.2e5 m at 1e21 m).
+        if let Some(offset) =
+            self.sector_lattice_separation(a_frame, a_local, b_frame, b_local, nca)?
+        {
+            return Ok(offset);
+        }
+
         let a = self.position_in_ancestor(a_frame, a_local, nca)?;
         let b = self.position_in_ancestor(b_frame, b_local, nca)?;
+        self.check_resolvable(nca, a, b)?;
         Ok(Offset::between(a, b))
+    }
+
+    /// Separation through the sector lattice, computed in integers.
+    ///
+    /// Returns `None` whenever the fast path does not apply, which is a **normal outcome**,
+    /// not an error: different galaxies under the same NCA, a rotating frame on either path
+    /// (a rotation mixes axes, so the integer shortcut is no longer a translation), different
+    /// lattice edge lengths, or a lattice delta too large to convert exactly.
+    ///
+    /// When it does apply the result is exact: `Δindex` is an integer subtraction, `Δindex·2^k`
+    /// is exact while `|Δindex| < 2^52`, and only the metre-scale residual goes through f64.
+    fn sector_lattice_separation(
+        &self,
+        a_frame: FrameId,
+        a_local: Position,
+        b_frame: FrameId,
+        b_local: Position,
+        nca: FrameId,
+    ) -> Result<Option<Offset>, FrameError> {
+        let Some(a) = self.sector_chain(a_frame, nca)? else {
+            return Ok(None);
+        };
+        let Some(b) = self.sector_chain(b_frame, nca)? else {
+            return Ok(None);
+        };
+        let (a_index, a_exp, a_parent, a_residual) = a;
+        let (b_index, b_exp, b_parent, b_residual) = b;
+
+        // Only the same lattice, under the same parent, keeps the shortcut a translation.
+        if a_exp != b_exp || a_parent != b_parent {
+            return Ok(None);
+        }
+
+        // `Δindex` must be convertible exactly: f64 carries 53 bits, and the product with
+        // `2^k` stays exact as long as the integer itself does.
+        const EXACT_INDEX_LIMIT: u128 = 1 << 52;
+        let dx = a_index
+            .x
+            .checked_sub(b_index.x)
+            .ok_or(FrameError::SectorIndexOutOfRange)?;
+        let dy = a_index
+            .y
+            .checked_sub(b_index.y)
+            .ok_or(FrameError::SectorIndexOutOfRange)?;
+        let dz = a_index
+            .z
+            .checked_sub(b_index.z)
+            .ok_or(FrameError::SectorIndexOutOfRange)?;
+        for d in [dx, dy, dz] {
+            if d.unsigned_abs() >= EXACT_INDEX_LIMIT {
+                return Ok(None);
+            }
+        }
+
+        let edge = (2.0f64).powi(a_exp as i32);
+        if !edge.is_finite() || edge == 0.0 {
+            return Ok(None);
+        }
+        let lattice =
+            rapier3d::prelude::Vector::new(dx as f64 * edge, dy as f64 * edge, dz as f64 * edge);
+        // Residuals are small (they live below the sector frame), so this addition keeps
+        // its low bits: the lattice term is a multiple of the edge, the residual is metres.
+        let residual = (a_residual + a_local.to_vector()) - (b_residual + b_local.to_vector());
+        Ok(Some(Offset::from_vector(lattice + residual)))
+    }
+
+    /// Walk `frame` up to `nca`, returning the sector frame it passes through and the
+    /// residual displacement accumulated below it.
+    ///
+    /// `None` means "the fast path does not apply": no sector on the way, or a rotating
+    /// frame (its rotation would have to be applied before the integer shortcut).
+    #[allow(clippy::type_complexity)]
+    fn sector_chain(
+        &self,
+        frame: FrameId,
+        nca: FrameId,
+    ) -> Result<
+        Option<(
+            crate::sector::SectorIndex,
+            u32,
+            FrameId,
+            rapier3d::prelude::Vector,
+        )>,
+        FrameError,
+    > {
+        let mut cur = frame;
+        let mut residual = rapier3d::prelude::Vector::ZERO;
+        loop {
+            if cur == nca {
+                return Ok(None);
+            }
+            let f = self.frame(cur).ok_or(FrameError::UnknownFrame)?;
+            if f.rotation.is_some() {
+                return Ok(None);
+            }
+            if let Some((index, edge_exp)) = f.sector {
+                let parent = f.parent().ok_or(FrameError::DifferentRoot)?;
+                return Ok(Some((index, edge_exp, parent, residual)));
+            }
+            // Below the sector: this frame's own origin is part of the residual.
+            residual += f.origin().to_vector();
+            cur = f.parent().ok_or(FrameError::DifferentRoot)?;
+        }
+    }
+
+    /// Reject a result the chain cannot possibly resolve.
+    ///
+    /// `position_in_ancestor` stops at the NCA, so `a` and `b` are expressed **in the NCA
+    /// frame** and their magnitude is bounded by that level's scale. When the two points sit
+    /// close together compared with that magnitude, every significant bit of their difference
+    /// has already been lost: the answer is the ulp of the scale, not the separation. Returning
+    /// an error is the only honest outcome - a plausible-looking `f64` here is exactly the
+    /// "silent wrong result" a physics engine must not produce.
+    fn check_resolvable(&self, nca: FrameId, a: Position, b: Position) -> Result<(), FrameError> {
+        let scale = a.to_vector().length().max(b.to_vector().length());
+        let separation = Offset::between(a, b).length();
+        if !(scale.is_finite() && separation.is_finite()) {
+            return Err(FrameError::NonFiniteOrigin);
+        }
+        if scale <= 0.0 {
+            // Both points sit exactly on the ancestor origin: nothing is lost.
+            return Ok(());
+        }
+        let ulp = scale * f64::EPSILON;
+        // 0.1% of the answer is the budget. A far-apart pair passes trivially
+        // (ulp/|d| ~ 1e-16); a nearby pair under a huge ancestor does not — and a
+        // *coincident-looking* pair is the worst case of all, because the answer would
+        // read 0 while the two points are metres apart.
+        if separation <= 0.0 || ulp > separation * 1e-3 {
+            let _ = nca;
+            return Err(FrameError::PrecisionExhausted {
+                ulp_m: ulp.min(u64::MAX as f64) as u64,
+                requested_m: separation.min(u64::MAX as f64) as u64,
+            });
+        }
+        Ok(())
     }
 }

@@ -1174,6 +1174,124 @@ mod tests {
         );
     }
 
+    /// Cross-sector separation goes through the **integer lattice**, so a far galaxy origin
+    /// cancels in the integers instead of being added and subtracted in f64.
+    ///
+    /// At `1e21 m` one f64 ulp is `~2.2e5 m`: the naive root-frame route loses hundreds of
+    /// kilometres, which is why it is asserted here as well - it is the behaviour this test
+    /// exists to replace, not an accident.
+    #[test]
+    fn sector_separation_is_exact_across_a_far_galaxy() {
+        let lattice = SectorLattice::new(53).unwrap();
+        let edge = lattice.edge();
+        let mut g = FrameGraph::new();
+        let domain = g.add_root_leveled(FrameLevel::Domain);
+        // A galaxy a full 1e21 m away from the domain origin.
+        let galaxy = g
+            .add_child_leveled(
+                domain,
+                Offset::new(1.0e21, 0.0, 0.0),
+                None,
+                Vector::ZERO,
+                FrameLevel::Galaxy,
+            )
+            .unwrap();
+        let a = g
+            .add_sector(galaxy, lattice, SectorIndex::new(0, 0, 0))
+            .unwrap();
+        let b = g
+            .add_sector(galaxy, lattice, SectorIndex::new(1, 0, 0))
+            .unwrap();
+
+        // a sits 1234 m past the origin of sector 0, b on the origin of sector 1.
+        let sep = g
+            .separation(a, Position::new(1_234.0, 0.0, 0.0), b, Position::ORIGIN)
+            .unwrap();
+        let expected = 1_234.0 - edge;
+        assert!(
+            (sep.xyz().0 - expected).abs() < 2.0,
+            "lattice separation must keep metre detail: got {}, expected {expected}",
+            sep.xyz().0
+        );
+
+        // The route through the root cannot: it adds 1e21 to both sides first.
+        let pa = g
+            .position_in_root(a, Position::new(1_234.0, 0.0, 0.0))
+            .unwrap();
+        let pb = g.position_in_root(b, Position::ORIGIN).unwrap();
+        let naive = pa.xyz().0 - pb.xyz().0;
+        assert!(
+            (naive - expected).abs() > 1_000.0,
+            "the root-frame route is expected to lose kilometres, got error {}",
+            (naive - expected).abs()
+        );
+    }
+
+    /// A separation the chain cannot resolve is an **error**, not a plausible number.
+    ///
+    /// Two points one kilometre apart under a galaxy at `1e21 m` round to the same f64, so the
+    /// honest answer is "cannot resolve"; the previous implementation returned `0`.
+    #[test]
+    fn separation_reports_precision_exhaustion_instead_of_zero() {
+        let mut g = FrameGraph::new();
+        let domain = g.add_root_leveled(FrameLevel::Domain);
+        let galaxy = g
+            .add_child_leveled(
+                domain,
+                Offset::new(1.0e21, 0.0, 0.0),
+                None,
+                Vector::ZERO,
+                FrameLevel::Galaxy,
+            )
+            .unwrap();
+        // Two star frames hanging directly off the galaxy (level skipping is allowed), so
+        // neither side reaches a sector and the lattice fast path does not apply.
+        let a = g
+            .add_child_leveled(
+                galaxy,
+                Offset::new(1.0e21, 0.0, 0.0),
+                None,
+                Vector::ZERO,
+                FrameLevel::Star,
+            )
+            .unwrap();
+        let b = g
+            .add_child_leveled(
+                galaxy,
+                Offset::new(1.0e21, 0.0, 0.0),
+                None,
+                Vector::ZERO,
+                FrameLevel::Star,
+            )
+            .unwrap();
+
+        // 1 km apart in truth, 0 m apart once rounded into the galaxy frame.
+        let err = g
+            .separation(a, Position::new(1_000.0, 0.0, 0.0), b, Position::ORIGIN)
+            .expect_err("a 1 km separation at 1e21 m is not representable");
+        match err {
+            FrameError::PrecisionExhausted { ulp_m, .. } => {
+                assert!(
+                    ulp_m > 1_000,
+                    "reported ulp {ulp_m} m should exceed the 1 km asked for"
+                );
+            }
+            other => panic!("expected PrecisionExhausted, got {other:?}"),
+        }
+
+        // A pair that *is* resolvable at that scale still gets a number: the gate is the
+        // ratio to the answer, not the absolute scale. At 1e21 m one ulp is 2.2e5 m, so a
+        // 2e9 m separation has ~4 significant digits left.
+        let far = g
+            .separation(a, Position::ORIGIN, b, Position::new(-2.0e9, 0.0, 0.0))
+            .unwrap();
+        assert!(
+            (far.xyz().0 - 2.0e9).abs() < 1.0e6,
+            "got {} for a 2e9 m separation",
+            far.xyz().0
+        );
+    }
+
     /// Conversion between adjacent sectors is bit-exact: `position_in` does one add/subtract only.
     #[test]
     fn adjacent_sector_conversion_is_bit_exact() {

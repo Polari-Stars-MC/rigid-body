@@ -1425,6 +1425,15 @@ pub const COSMOS_FRAME_WORLD_INCOMPATIBLE: u32 = 1014;
 /// the file could never be read back — a failure that only surfaced on load, long
 /// after the data it held was gone.
 pub const COSMOS_FRAME_WORLD_UNREPRESENTABLE: u32 = 1015;
+/// The requested separation cannot be resolved at the scale the two frames share.
+///
+/// `position_in_ancestor` stops at the nearest common ancestor, so a nearby pair under a
+/// far ancestor loses every significant bit of its difference: at `1e21 m` one ulp is
+/// `2.2e5 m`, so asking for a one-kilometre separation there has no representable answer.
+/// The engine returns this instead of a plausible-looking number, because a wrong force is
+/// worse than a refused query. Callers should move the points into a deeper common frame —
+/// the sector lattice already does that internally for same-galaxy pairs.
+pub const COSMOS_FRAME_PRECISION_EXHAUSTED: u32 = 1016;
 
 /// Standard level ordinals ( / ): universe 0 -> **domain 1** -> galaxy 2 ->
 /// sector 3 -> barycenter 4 -> star 5 -> planet 6 -> satellite 7.
@@ -1464,6 +1473,7 @@ fn frame_error_code(e: FrameError) -> u32 {
         FrameError::LevelOutOfOrder { .. } => COSMOS_FRAME_LEVEL_OUT_OF_ORDER,
         FrameError::SectorIndexOutOfRange => COSMOS_FRAME_SECTOR_OUT_OF_RANGE,
         FrameError::DomainIndexOutOfRange => COSMOS_FRAME_DOMAIN_OUT_OF_RANGE,
+        FrameError::PrecisionExhausted { .. } => COSMOS_FRAME_PRECISION_EXHAUSTED,
     }
 }
 
