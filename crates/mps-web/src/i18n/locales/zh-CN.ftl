@@ -41,9 +41,9 @@ lang-zh = 中文
 lang-en = English
 
 # ---- Home page ----
-home-hero-tag = / MPS 物理观测台
+home-hero-tag = MPS · 刚体物理引擎
 home-hero-title = 运动物理系统 (米每秒)
-home-hero-desc = 基于 { $rapier } 的高精度 Rust 物理引擎。通过 C FFI ({ $ffi } 函数) 和 Java JNI ({ $jni } 方法) 暴露完整 API。支持 { $tests } 项测试、{ $gravity } 种引力模型、{ $integrators } 种辛积分器、共享内存零拷贝 Arena、{ $modules } 个公式模块和 { $bodies } 个太阳系天体。
+home-hero-desc = 基于 { $rapier } 的双精度 Rust 物理引擎：{ $ffi } 个 C ABI 函数与 { $jni } 个 JNI 方法，把世界、刚体、碰撞、查询与事件完整交给 JVM。内置 { $gravity } 种引力模型、{ $integrators } 种辛积分器、{ $modules } 个纯公式模块与 { $bodies } 个太阳系天体，由 { $tests } 项集成测试守护。
 home-cta-quickstart = 快速入门
 home-cta-api = API 参考
 
@@ -64,7 +64,7 @@ home-mod-cosmos-desc = CosmosWorld、Verlet 轨道积分、n-body 互引力、�
 home-mod-physics-title = 物理系统
 home-mod-physics-desc = 引力、地形、力注册表、事件系统、空气动力学、流体
 home-mod-formula-title = 领域公式
-home-mod-formula-desc = 107 个纯公式模块（557 函数）— 航天、天体物理、核物理、相对论、量子等。
+home-mod-formula-desc = { $modules } 个纯公式模块 — 航天、天体物理、核物理、相对论、量子等。
 home-mod-integration-title = 集成方案
 home-mod-integration-desc = Arena 共享内存、JNI/FFM 绑定、Java 生态
 home-mod-reference-title = 参考资料
@@ -117,13 +117,13 @@ arch-desc = 自 Java 顶部到 Rapier 底部的 crate 分层与每帧数据流�
 arch-stack-title = crate 堆栈
 arch-stack-lead = 自顶向下：Java 绑定 → C ABI → mps-core → Rapier3D-f64。
 arch-stack-diagram = Java 21 JNI / Java 25 FFM
-  └─ Rust C ABI (720 functions)
-       ├─ mps-formula  — { $modules } pure formula modules (557 functions)
-       ├─ mps-core     — physics engine + Rapier wrapper (World, bodies, colliders, queries, events)
-       ├─ mps-cosmos   — cosmos rigid body (separate world, Verlet orbit integration)
-       ├─ mps-jni      — JNI bindings ({ $methods } methods, incl. cosmos batch)
-       ├─ mps-ffm      — FFM metadata
-       └─ mps-test     — integration tests (incl. cosmos 19)
+  └─ Rust C ABI ({ $ffi } functions)
+       ├─ mps-formula  — { $modules } 个纯公式模块
+       ├─ mps-core     — 物理引擎 + Rapier 封装 (World、刚体、碰撞体、查询、事件)
+       ├─ mps-cosmos   — 太空刚体 (独立世界, Verlet 轨道积分)
+       ├─ mps-jni      — JNI 绑定 ({ $methods } 个方法, 含 cosmos batch)
+       ├─ mps-ffm      — FFM 元数据
+       └─ mps-test     — 集成测试 (含 cosmos)
 arch-layers-title = 各层职责
 arch-layer-formula-title = mps-formula
 arch-layer-formula-desc = { $modules } 纯公式模块（航天 / 天体物理 / 核物理等）。无 WorldHandle 依赖，可独立调用。
@@ -219,7 +219,7 @@ int-diag-kepler = keplerian_elements() 转六根数，监控半长轴漂移。
 # ---- Formula page ----
 form-tag = // mps-formula
 form-title = 公式模块
-form-desc = 独立纯 Rust crate：107 个公式模块、557 个公开函数，覆盖航天到量子物理，零 Rapier / WorldHandle 依赖。
+form-desc = 独立纯 Rust crate：{ $modules } 个公式模块，覆盖航天到量子物理，零 Rapier / WorldHandle 依赖。
 form-intro-pure = 全部公式位于独立 crate mps-formula — 纯 Rust 实现，不依赖 Rapier 或 WorldHandle。
 form-mod-kepler = kepler.rs — 开普勒方程迭代解 / 六根数转换
 form-mod-dynamics = dynamics.rs — 轨道动力学 / 双中心近似
@@ -262,7 +262,7 @@ form-mod-wave-optics = wave_optics.rs — 干涉 / 衍射 / 偏振
 form-mod-acoustics = acoustics.rs — 声学 / 多普勒
 form-mod-aero = aerodynamics.rs — 升力 / 阻力 / 翼型
 form-support-title = 辅助模块
-form-support-intro = mps-formula 内部几个共享原语，被 107 个模块复用：
+form-support-intro = mps-formula 内部几个共享原语，被 { $modules } 个模块复用：
 form-call-title = 从 Java 调用
 form-call-desc = 所有公式函数都经 C ABI 暴露，无 WorldHandle 依赖：
 
@@ -648,13 +648,29 @@ not-found-desc = 您访问的页面不存在。请返回首页。
 not-found-back = 返回首页
 
 # ---- Footer ----
-footer-text = MPS Motion Physics System v{ $version } — GitHub
+footer-text = MPS Motion Physics System v{ $version }
 nav-group-overview = 概览
 nav-group-core = mps-core
 nav-group-cosmos = mps-cosmos
 nav-group-formula = mps-formula
 nav-group-jni = mps-jni
 nav-group-ffm = mps-ffm
+
+# ---- Shell UI (top bar, search, on-this-page rail, code frames) ----
+ui-nav = 文档导航
+ui-menu = 打开导航
+ui-breadcrumb = 当前位置
+ui-search = 搜索文档
+ui-search-placeholder = 搜索章节、API、公式…
+ui-search-hint = 输入关键词，↑↓ 选择，Enter 跳转
+ui-search-results = %n% 条结果
+ui-search-empty = 没有匹配的结果
+ui-toc = 本页目录
+ui-copy = 复制
+ui-copied = 已复制
+ui-code-text = 文本
+ui-top = 回到顶部
+ui-lang = 切换语言
 # ---- 软体(Phase 0–21) ----
 soft-tag = 软体
 soft-title = 软体物理
@@ -767,6 +783,7 @@ nav-cosmos-integrator = 积分器
 nav-cosmos-orbit = 轨道与诊断
 nav-cosmos-flight = 飞行与摄动
 nav-cosmos-arena = Arena 与 JNI
+nav-moons = 天然卫星
 cw-tag = // mps-cosmos
 cw-title = 世界与天体
 cw-desc = CosmosWorld —— 独立的轨道尺度世界,与 mps-core 的 Rapier World 分离。
@@ -1052,7 +1069,14 @@ force-queue-overview-body = Java 经 ForceQueue（JNI）或 ForceQueueFFM（FFM�
 
 force-queue-layout-title = 内存布局
 force-queue-layout-desc = 队列是单块连续分配，包含三个区域：
-force-queue-layout-diagram = ForceQueueHeader (64 字节, #[repr(C, align(64))])\\n+----------+----------+----------+----------+--------+-----------+\\n| capacity | head     | tail     |generation| stride |  flags    |\\n|  u64     |  u64     |  u64     |   u64    |  u32   |   u32     |\\n+----------+----------+----------+----------+--------+-----------+\\nBitmap: (capacity + 63) / 64  x  u64  (每槽 1 位)\\nPayload: capacity x stride x 8 字节 (每分量 f64)\\nstride = 6 (body_id + force[3])  或  7 (body_id + force[3] + torque[3])
+force-queue-layout-diagram = ForceQueueHeader (64 字节, #[repr(C, align(64))])
+    +----------+----------+----------+----------+--------+-----------+
+    | capacity | head     | tail     |generation| stride |  flags    |
+    |  u64     |  u64     |  u64     |   u64    |  u32   |   u32     |
+    +----------+----------+----------+----------+--------+-----------+
+    Bitmap: (capacity + 63) / 64  x  u64  (每槽 1 位)
+    Payload: capacity x stride x 8 字节 (每分量 f64)
+    stride: 6 (body_id + force[3])  或  7 (body_id + force[3] + torque[3])
 force-queue-layout-note = 头部缓存行对齐（64 字节）。Bitmap 紧随其后。Payload 紧随 bitmap。所有偏移均由头部字段可算出 — 无需额外指针。
 
 force-queue-sync-title = 同步模型

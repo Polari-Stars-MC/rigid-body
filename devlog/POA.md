@@ -82,6 +82,17 @@ Corrections proven by reading the sources; every item carries the file that prov
 - [ ] Decide the legacy comment-language policy, then add a non-blocking counter; do not mix bulk translation with behavior changes.
 - [ ] Complete function-level audits for the remaining core files that only received static scanning, prioritizing `from_raw_parts`, `Box::from_raw`, capacity multiplication, handle lookup, and feature gates.
 
+## Web redesign — deep-space dark (mps-web)
+
+- [x] Implement the deep-space theme, responsive shell, mobile drawer and on-this-page rail.
+- [x] Connect the top bar, document search, scroll spy, code controls and footer.
+- [x] Match the section order to the sidebar, with Moons following the Cosmos chapters. The browser found 30 sections including Home.
+- [x] Use shared chapter styles for Force Queue, Moons and Soft Body. Allow long identifiers to wrap in narrow prose columns.
+- [x] Refresh the page metadata and favicon.
+- [x] Localize the new UI, hero, navigation and footer. Replace the obsolete 107 / 557 / 720 figures with generated metrics.
+- [ ] Complete the chapter-by-chapter editorial pass in both Fluent catalogs.
+- [x] Run package formatting, Clippy, web-audit and the mirror locale guard. Capture in-memory headless screenshots at 1440, 1024 and 390 px and exercise search, language deep links and the mobile drawer. Verify the narrow-screen wrapping rule against the rendered content.
+
 ## Next steps
 
 1. Resolve the vendor baseline and restore the full acceptance gate.

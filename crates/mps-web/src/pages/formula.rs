@@ -1,6 +1,8 @@
 use dioxus::prelude::*;
 use dioxus_i18n::t;
 
+use crate::metrics::FORMULA_MODULE_COUNT;
+
 /// Formula Modules — 33 pure-Rust domain modules mapped to their category headings.
 pub fn Formula() -> Element {
     rsx! {
@@ -10,7 +12,7 @@ pub fn Formula() -> Element {
             div {
                 div { class: "page-tag", { t!("form-tag") } }
                 h1 { class: "page-title", { t!("form-title") } }
-                p { class: "page-desc", { t!("form-desc") } }
+                p { class: "page-desc", { t!("form-desc", modules: FORMULA_MODULE_COUNT) } }
             }
             div { class: "page-index", "04" }
         }
@@ -196,7 +198,7 @@ pub fn Formula() -> Element {
         // ── Supporting modules ─────────────────────────────────────────────
         div { class: "section-divider",
             h2 { class: "section-heading", { t!("form-support-title") } }
-            p { class: "p-muted", { t!("form-support-intro") } }
+            p { class: "p-muted", { t!("form-support-intro", modules: FORMULA_MODULE_COUNT) } }
             ul { class: "ul-plain",
                 li { "math.rs -- finite-many / vec3 / clamp01 shared primitives" }
                 li { "integrators.rs — Leapfrog / Yoshida 4 / Forest–Ruth 8 / Kahan / 1PN+2PN" }

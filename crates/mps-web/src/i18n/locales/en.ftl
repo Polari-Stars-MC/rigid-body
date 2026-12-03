@@ -41,9 +41,9 @@ lang-zh = 中文
 lang-en = English
 
 # ---- Home page ----
-home-hero-tag = / MPS PHYSICS OBSERVATORY
+home-hero-tag = MPS · RIGID BODY PHYSICS
 home-hero-title = Motion Physics System (Meters Per Second)
-home-hero-desc = High-precision Rust physics engine based on { $rapier }. Full API exposed via C FFI ({ $ffi } functions) and Java JNI ({ $jni } methods). { $tests } tests, { $gravity } gravity models, { $integrators } symplectic integrators, zero-copy shared-memory Arena, { $modules } formula modules and { $bodies } celestial bodies.
+home-hero-desc = A double-precision Rust physics engine built on { $rapier }: { $ffi } C ABI functions and { $jni } JNI methods hand worlds, bodies, colliders, queries and events to the JVM. It ships { $gravity } gravity models, { $integrators } symplectic integrators, { $modules } pure formula modules and { $bodies } solar-system bodies, guarded by { $tests } integration tests.
 home-cta-quickstart = Quickstart
 home-cta-api = API Reference
 
@@ -64,7 +64,7 @@ home-mod-cosmos-desc = CosmosWorld, Verlet orbit integration, n-body gravity, pe
 home-mod-physics-title = Physics Systems
 home-mod-physics-desc = Gravity, terrain, force registry, events, aerodynamics, fluid
 home-mod-formula-title = Domain Formulas
-home-mod-formula-desc = 107 pure formula modules (557 functions) — spaceflight, astrophysics, nuclear, relativity, quantum, and more.
+home-mod-formula-desc = { $modules } pure formula modules — spaceflight, astrophysics, nuclear, relativity, quantum, and more.
 home-mod-integration-title = Integration
 home-mod-integration-desc = Arena shared memory, JNI/FFM bindings, Java ecosystem
 home-mod-reference-title = Reference
@@ -117,13 +117,13 @@ arch-desc = Crate layering and per-frame data flow from Java top to Rapier botto
 arch-stack-title = Crate stack
 arch-stack-lead = Top-to-bottom: Java bindings → C ABI → mps-core → Rapier3D-f64.
 arch-stack-diagram = Java 21 JNI / Java 25 FFM
-  └─ Rust C ABI (720 functions)
-       ├─ mps-formula  — { $modules } pure formula modules (557 functions)
+  └─ Rust C ABI ({ $ffi } functions)
+       ├─ mps-formula  — { $modules } pure formula modules
        ├─ mps-core     — physics engine + Rapier wrapper (World, bodies, colliders, queries, events)
        ├─ mps-cosmos   — cosmos rigid body (separate world, Verlet orbit integration)
        ├─ mps-jni      — JNI bindings ({ $methods } methods, incl. cosmos batch)
        ├─ mps-ffm      — FFM metadata
-       └─ mps-test     — integration tests (incl. cosmos 19)
+       └─ mps-test     — integration tests (incl. cosmos)
 arch-layers-title = Layer responsibilities
 arch-layer-formula-title = mps-formula
 arch-layer-formula-desc = { $modules } pure formula modules (spaceflight / astrophysics / nuclear etc.). No WorldHandle dependency; callable from anywhere.
@@ -219,7 +219,7 @@ int-diag-kepler = keplerian_elements() converts to six elements to monitor semi-
 # ---- Formula page ----
 form-tag = // mps-formula
 form-title = Formula Modules
-form-desc = A standalone pure-Rust crate: 107 formula modules and 557 public functions spanning spaceflight to quantum physics, with zero Rapier or WorldHandle dependency.
+form-desc = A standalone pure-Rust crate: { $modules } formula modules spanning spaceflight to quantum physics, with zero Rapier or WorldHandle dependency.
 form-intro-pure = All formulas live in the standalone crate mps-formula — pure Rust, no Rapier or WorldHandle dependency.
 form-mod-kepler = kepler.rs — Kepler equation iterative solver / element conversion
 form-mod-dynamics = dynamics.rs — orbit dynamics / two-centre approximation
@@ -262,7 +262,7 @@ form-mod-wave-optics = wave_optics.rs — interference / diffraction / polarizat
 form-mod-acoustics = acoustics.rs — acoustics / Doppler
 form-mod-aero = aerodynamics.rs — lift / drag / airfoils
 form-support-title = Supporting modules
-form-support-intro = A few shared primitives inside mps-formula that all 107 modules reuse:
+form-support-intro = A few shared primitives inside mps-formula that all { $modules } modules reuse:
 form-call-title = Calling from Java
 form-call-desc = All formula functions are exposed via C ABI with no WorldHandle dependency:
 
@@ -648,13 +648,29 @@ not-found-desc = The page you requested does not exist. Please return to the hom
 not-found-back = Back to Home
 
 # ---- Footer ----
-footer-text = MPS Motion Physics System v{ $version } — GitHub
+footer-text = MPS Motion Physics System v{ $version }
 nav-group-overview = Overview
 nav-group-core = mps-core
 nav-group-cosmos = mps-cosmos
 nav-group-formula = mps-formula
 nav-group-jni = mps-jni
 nav-group-ffm = mps-ffm
+
+# ---- Shell UI (top bar, search, on-this-page rail, code frames) ----
+ui-nav = Documentation
+ui-menu = Open navigation
+ui-breadcrumb = Breadcrumb
+ui-search = Search docs
+ui-search-placeholder = Search chapters, API, formulas…
+ui-search-hint = Type a keyword, ↑↓ to move, Enter to jump
+ui-search-results = %n% results
+ui-search-empty = No matching results
+ui-toc = On this page
+ui-copy = Copy
+ui-copied = Copied
+ui-code-text = Text
+ui-top = Back to top
+ui-lang = Switch language
 # ---- Soft Body (Phases 0–21) ----
 soft-tag = Soft Body
 soft-title = Soft Body Physics
@@ -767,6 +783,7 @@ nav-cosmos-integrator = Integrators
 nav-cosmos-orbit = Orbit & Diagnostics
 nav-cosmos-flight = Flight & Perturbation
 nav-cosmos-arena = Arena & JNI
+nav-moons = Moons
 cw-tag = // mps-cosmos
 cw-title = World & Bodies
 cw-desc = CosmosWorld — an independent orbital-scale world, separate from mps-core's Rapier World.
@@ -1055,7 +1072,14 @@ force-queue-overview-body = Java allocates the queue via ForceQueue (JNI) or For
 
 force-queue-layout-title = Memory Layout
 force-queue-layout-desc = The queue is a single contiguous allocation with three regions:
-force-queue-layout-diagram = ForceQueueHeader (64 bytes, #[repr(C, align(64))])\n+----------+----------+----------+----------+--------+-----------+\n| capacity | head     | tail     |generation| stride |  flags    |\n|  u64     |  u64     |  u64     |   u64    |  u32   |   u32     |\n+----------+----------+----------+----------+--------+-----------+\nBitmap: (capacity + 63) / 64  x  u64  (1 bit per slot)\nPayload: capacity x stride x 8 bytes (f64 per component)\nstride = 6 (body_id + force[3])  or  7 (body_id + force[3] + torque[3])
+force-queue-layout-diagram = ForceQueueHeader (64 bytes, #[repr(C, align(64))])
+    +----------+----------+----------+----------+--------+-----------+
+    | capacity | head     | tail     |generation| stride |  flags    |
+    |  u64     |  u64     |  u64     |   u64    |  u32   |   u32     |
+    +----------+----------+----------+----------+--------+-----------+
+    Bitmap: (capacity + 63) / 64  x  u64  (1 bit per slot)
+    Payload: capacity x stride x 8 bytes (f64 per component)
+    stride: 6 (body_id + force[3])  or  7 (body_id + force[3] + torque[3])
 force-queue-layout-note = Header is cache-line aligned (64 bytes). Bitmap follows immediately. Payload follows bitmap. All offsets computable from header fields — no separate pointers needed.
 
 force-queue-sync-title = Synchronization Model

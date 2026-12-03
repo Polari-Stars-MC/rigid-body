@@ -26,9 +26,11 @@ fn gm_g(m: f64) -> String {
 pub fn Moons() -> Element {
     rsx! {
         section { id: "sec-moons", class: "doc-section",
-            div { class: "page-header",
-                h1 { class: "page-title", { t!("moons-title") } }
-                p { class: "page-desc", { t!("moons-desc", count: MOON_COUNT) } }
+            div { class: "page-head",
+                div {
+                    h1 { class: "page-title", { t!("moons-title") } }
+                    p { class: "page-desc", { t!("moons-desc", count: MOON_COUNT) } }
+                }
             }
 
             div { class: "section-divider",
@@ -36,26 +38,28 @@ pub fn Moons() -> Element {
                 p { class: "p-lead", { t!("moons-catalog-lead") } }
                 p { class: "p-muted", { t!("moons-source-note") } }
 
-                table { class: "data-table",
-                    thead {
-                        tr {
-                            th { { t!("moons-col-planet") } }
-                            th { { t!("moons-col-name") } }
-                            th { { t!("moons-col-gm") } }
-                            th { { t!("moons-col-radius") } }
-                            th { { t!("moons-col-sma") } }
-                            th { { t!("moons-col-period") } }
-                        }
-                    }
-                    tbody {
-                        for moon in MOONS.iter() {
+                div { class: "table-wrap",
+                    table {
+                        thead {
                             tr {
-                                td { { moon.parent_planet } }
-                                td { { moon.name } }
-                                td { { gm_g(moon.gm) } }
-                                td { { km(moon.radius) } }
-                                td { { km(moon.semi_major_axis) } }
-                                td { { days(moon.orbital_period) } }
+                                th { { t!("moons-col-planet") } }
+                                th { { t!("moons-col-name") } }
+                                th { { t!("moons-col-gm") } }
+                                th { { t!("moons-col-radius") } }
+                                th { { t!("moons-col-sma") } }
+                                th { { t!("moons-col-period") } }
+                            }
+                        }
+                        tbody {
+                            for moon in MOONS.iter() {
+                                tr {
+                                    td { { moon.parent_planet } }
+                                    td { { moon.name } }
+                                    td { { gm_g(moon.gm) } }
+                                    td { { km(moon.radius) } }
+                                    td { { km(moon.semi_major_axis) } }
+                                    td { { days(moon.orbital_period) } }
+                                }
                             }
                         }
                     }
@@ -65,7 +69,9 @@ pub fn Moons() -> Element {
             div { class: "section-divider",
                 h2 { class: "section-heading", { t!("moons-ffi-title") } }
                 p { class: "p-lead", { t!("moons-ffi-lead") } }
-                pre { code { { t!("moons-ffi-body") } } }
+                div { class: "code-block",
+                    pre { code { { t!("moons-ffi-body") } } }
+                }
             }
         }
     }

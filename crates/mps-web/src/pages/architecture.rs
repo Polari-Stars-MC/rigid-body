@@ -1,7 +1,7 @@
 use dioxus::prelude::*;
 use dioxus_i18n::t;
 
-use crate::metrics::{FORMULA_MODULE_COUNT, JNI_METHOD_COUNT, TEST_COUNT};
+use crate::metrics::{CORE_FFI_COUNT, FORMULA_MODULE_COUNT, JNI_METHOD_COUNT, TEST_COUNT};
 
 /// Architecture Overview — crate graph, layering, and the Java→Rust call path.
 pub fn Architecture() -> Element {
@@ -22,7 +22,7 @@ pub fn Architecture() -> Element {
             h2 { { t!("arch-stack-title") } }
             p { class: "p-lead", { t!("arch-stack-lead") } }
             div { class: "code-block",
-                pre { code { { t!("arch-stack-diagram", modules: FORMULA_MODULE_COUNT, methods: JNI_METHOD_COUNT) } } }
+                pre { code { { t!("arch-stack-diagram", modules: FORMULA_MODULE_COUNT, methods: JNI_METHOD_COUNT, ffi: CORE_FFI_COUNT) } } }
             }
         }
 

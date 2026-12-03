@@ -52,7 +52,7 @@ fn detect_lang() -> LanguageIdentifier {
     langid!("zh-CN")
 }
 
-use crate::layouts::{Footer, LangDropdown, Sidebar};
+use crate::layouts::{ClientScript, Footer, SearchModal, Sidebar, Styles, TocRail, TopBar};
 use crate::metrics::{
     CELESTIAL_COUNT, CORE_FFI_COUNT, FORMULA_MODULE_COUNT, GRAVITY_MODEL_COUNT, INTEGRATOR_COUNT,
     JNI_METHOD_COUNT, TEST_COUNT,
@@ -88,9 +88,11 @@ use crate::pages::vehicle_controller::VehicleController;
 use crate::pages::volcano::Volcano;
 use crate::pages::voxel::Voxel;
 
-/// The whole documentation, rendered as one inline page. A sticky TOC provides
-/// in-page navigation via native `#sec-...` anchor scrolling — no router, no
-/// client-side click interception.
+/// The whole documentation, rendered as one inline page inside the site shell:
+/// sidebar + top bar + content column + on-this-page rail. Navigation is native
+/// `#sec-...` anchor scrolling — no router, no client-side click interception;
+/// the inline client script only adds the drawer, search, scroll spy and code
+/// frames on top of markup that already works without it.
 pub fn Home() -> Element {
     // Initialise i18n (Fluent) for SSR rendering.
     use_init_i18n(|| {
@@ -107,71 +109,86 @@ pub fn Home() -> Element {
     });
 
     rsx! {
-        Sidebar {}
-        div { class: "content-col",
-            LangDropdown {}
-            main { class: "page-wrap",
-            section { id: "sec-home", class: "doc-section doc-home",
-                div { class: "hero",
-                    div { class: "hero-tag", { t!("home-hero-tag") } }
-                    h1 { class: "hero-title", { t!("home-hero-title") } }
-                    p { class: "hero-desc",
-                        { t!("home-hero-desc", rapier: "Rapier3D-f64", ffi: CORE_FFI_COUNT, jni: JNI_METHOD_COUNT, tests: TEST_COUNT, gravity: GRAVITY_MODEL_COUNT, integrators: INTEGRATOR_COUNT, modules: FORMULA_MODULE_COUNT, bodies: CELESTIAL_COUNT) }
+        // Localized strings the client script needs (it has no access to Fluent).
+        div { class: "site", id: "site",
+            "data-copy": t!("ui-copy"),
+            "data-copied": t!("ui-copied"),
+            "data-results": t!("ui-search-results"),
+            "data-hint": t!("ui-search-hint"),
+            "data-code-text": t!("ui-code-text"),
+            Styles {}
+            div { class: "starfield", "aria-hidden": "true" }
+            Sidebar {}
+            div { class: "scrim", id: "scrim", "aria-hidden": "true" }
+            div { class: "content-col",
+                TopBar {}
+                main { class: "page-wrap", style: "overflow-wrap: anywhere",
+                    section { id: "sec-home", class: "doc-section doc-home",
+                        div { class: "hero",
+                            div { class: "hero-tag", { t!("home-hero-tag") } }
+                            h1 { class: "hero-title", { t!("home-hero-title") } }
+                            p { class: "hero-desc",
+                                { t!("home-hero-desc", rapier: "Rapier3D-f64", ffi: CORE_FFI_COUNT, jni: JNI_METHOD_COUNT, tests: TEST_COUNT, gravity: GRAVITY_MODEL_COUNT, integrators: INTEGRATOR_COUNT, modules: FORMULA_MODULE_COUNT, bodies: CELESTIAL_COUNT) }
+                            }
+                            div { class: "hero-actions",
+                                a { href: "#sec-quickstart", class: "btn-primary", { t!("home-cta-quickstart") } }
+                                a { href: "#sec-api", class: "btn-outline", { t!("home-cta-api") } }
+                            }
+                        }
+
+                        div { class: "metric-grid",
+                            div { class: "metric-card", strong { class: "num", { TEST_COUNT } } span { class: "label", { t!("home-stat-tests") } } }
+                            div { class: "metric-card", strong { class: "num", "300+" } span { class: "label", { t!("home-stat-formula-fns") } } }
+                            div { class: "metric-card", strong { class: "num", { FORMULA_MODULE_COUNT } } span { class: "label", { t!("home-stat-formula-modules") } } }
+                            div { class: "metric-card", strong { class: "num", { CELESTIAL_COUNT } } span { class: "label", { t!("home-stat-celestial") } } }
+                        }
+
+                        div { class: "module-grid",
+                            a { href: "#sec-architecture", class: "module-card", span { class: "idx", "01" } strong { class: "title", { t!("home-mod-core-title") } } small { class: "desc", { t!("home-mod-core-desc") } } em { class: "arrow", "↗" } }
+                            a { href: "#sec-cosmos", class: "module-card", span { class: "idx", "06" } strong { class: "title", { t!("home-mod-cosmos-title") } } small { class: "desc", { t!("home-mod-cosmos-desc") } } em { class: "arrow", "↗" } }
+                            a { href: "#sec-gravity", class: "module-card", span { class: "idx", "02" } strong { class: "title", { t!("home-mod-physics-title") } } small { class: "desc", { t!("home-mod-physics-desc") } } em { class: "arrow", "↗" } }
+                            a { href: "#sec-formula", class: "module-card", span { class: "idx", "03" } strong { class: "title", { t!("home-mod-formula-title") } } small { class: "desc", { t!("home-mod-formula-desc", modules: FORMULA_MODULE_COUNT) } } em { class: "arrow", "↗" } }
+                            a { href: "#sec-arena", class: "module-card", span { class: "idx", "04" } strong { class: "title", { t!("home-mod-integration-title") } } small { class: "desc", { t!("home-mod-integration-desc") } } em { class: "arrow", "↗" } }
+                            a { href: "#sec-api", class: "module-card", span { class: "idx", "05" } strong { class: "title", { t!("home-mod-reference-title") } } small { class: "desc", { t!("home-mod-reference-desc") } } em { class: "arrow", "↗" } }
+                        }
                     }
-                    div { class: "hero-actions",
-                        a { href: "#sec-quickstart", class: "btn-primary", { t!("home-cta-quickstart") } }
-                        a { href: "#sec-api", class: "btn-outline", { t!("home-cta-api") } }
-                    }
-                }
 
-                div { class: "metric-grid",
-                    div { class: "metric-card", strong { class: "num", { TEST_COUNT } } span { class: "label", { t!("home-stat-tests") } } }
-                    div { class: "metric-card", strong { class: "num", "300+" } span { class: "label", { t!("home-stat-formula-fns") } } }
-                    div { class: "metric-card", strong { class: "num", { FORMULA_MODULE_COUNT } } span { class: "label", { t!("home-stat-formula-modules") } } }
-                    div { class: "metric-card", strong { class: "num", { CELESTIAL_COUNT } } span { class: "label", { t!("home-stat-celestial") } } }
+                    // Chapter order follows the sidebar groups (see `layouts::NAV`).
+                    Quickstart {}
+                    Architecture {}
+                    Gravity {}
+                    Integrators {}
+                    Voxel {}
+                    SoftBody {}
+                    CharacterBody {}
+                    SensorZone {}
+                    VehicleController {}
+                    Disasters {}
+                    Volcano {}
+                    Changelog {}
+                    Events {}
+                    ForceQueue {}
+                    Arena {}
+                    Batch {}
+                    Api {}
+                    Formula {}
+                    Cosmos {}
+                    CosmosWorld {}
+                    CosmosGravity {}
+                    CosmosIntegrator {}
+                    CosmosOrbit {}
+                    CosmosFlight {}
+                    CosmosArena {}
+                    Moons {}
+                    DebugReplay {}
+                    Jni {}
+                    Ffm {}
                 }
-
-                div { class: "module-grid",
-                    a { href: "#sec-architecture", class: "module-card", span { class: "idx", "01" } strong { class: "title", { t!("home-mod-core-title") } } small { class: "desc", { t!("home-mod-core-desc") } } em { class: "arrow", "↗" } }
-                    a { href: "#sec-cosmos", class: "module-card", span { class: "idx", "06" } strong { class: "title", { t!("home-mod-cosmos-title") } } small { class: "desc", { t!("home-mod-cosmos-desc") } } em { class: "arrow", "↗" } }
-                    a { href: "#sec-gravity", class: "module-card", span { class: "idx", "02" } strong { class: "title", { t!("home-mod-physics-title") } } small { class: "desc", { t!("home-mod-physics-desc") } } em { class: "arrow", "↗" } }
-                    a { href: "#sec-formula", class: "module-card", span { class: "idx", "03" } strong { class: "title", { t!("home-mod-formula-title") } } small { class: "desc", { t!("home-mod-formula-desc") } } em { class: "arrow", "↗" } }
-                    a { href: "#sec-arena", class: "module-card", span { class: "idx", "04" } strong { class: "title", { t!("home-mod-integration-title") } } small { class: "desc", { t!("home-mod-integration-desc") } } em { class: "arrow", "↗" } }
-                    a { href: "#sec-api", class: "module-card", span { class: "idx", "05" } strong { class: "title", { t!("home-mod-reference-title") } } small { class: "desc", { t!("home-mod-reference-desc") } } em { class: "arrow", "↗" } }
-                }
+                Footer {}
             }
-
-            Quickstart {}
-            Architecture {}
-            Gravity {}
-            Integrators {}
-            Formula {}
-            Voxel {}
-            SoftBody {}
-            CharacterBody {}
-            SensorZone {}
-            VehicleController {}
-            Disasters {}
-            Volcano {}
-            Changelog {}
-            Moons {}
-            Events {}
-            ForceQueue {}
-            Arena {}
-            Batch {}
-            Cosmos {}
-            CosmosWorld {}
-            CosmosGravity {}
-            CosmosIntegrator {}
-            CosmosOrbit {}
-            CosmosFlight {}
-            CosmosArena {}
-            DebugReplay {}
-            Jni {}
-            Ffm {}
-            Api {}
-            }
+            TocRail {}
+            SearchModal {}
+            ClientScript {}
         }
-        Footer {}
     }
 }
