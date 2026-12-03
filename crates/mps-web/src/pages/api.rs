@@ -27,7 +27,7 @@ pub fn Api() -> Element {
             p { class: "p-muted", { t!("api-header-body") } }
             div { class: "code-block",
                 pre { code {
-                    "// crates/mps-core/include/rigid_body.h\n// Generated with cbindgen:0.29.4 — do not edit by hand.\n#include <stdarg.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <stdlib.h>\n\ntypedef struct WorldHandle WorldHandle;\ntypedef struct Vec3 {\n  double x;\n  double y;\n  double z;\n} Vec3;\n\nstruct WorldHandle *world_create(struct Vec3 gravity);"
+                    "// crates/mps-core/include/rigid_body.h\n// Generated with cbindgen:0.29.4 — do not edit by hand.\n#include <stdarg.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <stdlib.h>\n\ntypedef struct WorldHandle WorldHandle;\ntypedef struct Vec3 {{\n  double x;\n  double y;\n  double z;\n}} Vec3;\n\nstruct WorldHandle *world_create(struct Vec3 gravity);"
                 } }
             }
         }
@@ -112,7 +112,7 @@ pub fn Api() -> Element {
             div { class: "code-block",
                 pre { code {
                     r#"// 1. Create a world (gravity, m/s²)
-struct WorldHandle *w = world_create((struct Vec3){ .x = 0.0, .y = -9.81, .z = 0.0 });
+struct WorldHandle *w = world_create((struct Vec3){{ .x = 0.0, .y = -9.81, .z = 0.0 }});
 
 // 2. Build a rigid body and insert it into the world.
 //    `rigid_body_builder_build` consumes the builder, and
