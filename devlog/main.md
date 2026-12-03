@@ -25,6 +25,7 @@
 - [2026-12-03_13-21-00.md](logs/2026-12-03_13-21-00.md) — delete the dead i18n module and 404 page that a blanket allow(unused) had been hiding, and drop the allow
 - [2026-12-03_15-12-40.md](logs/2026-12-03_15-12-40.md) — add a per-world Minecraft terrain material table through two new exports, leaving the published ABI untouched
 - [2026-12-03_16-58-21.md](logs/2026-12-03_16-58-21.md) — compute cross-sector separation in the integer lattice and refuse separations the frame chain cannot resolve
+- [2026-12-03_17-20-45.md](logs/2026-12-03_17-20-45.md) — tag runtime coordinates with their frame so a coordinate cannot be paired with the wrong one, and migrate the celestial localisation to it
 
 log: 2026-12-01 21:21:33 — restore the acceptance gate: Rust web audit, capability map removed, docs guards retargeted.
 log: 2026-12-01 23:08:18 — command 12 now reports ERR_UNSUPPORTED instead of applying at the centre of mass, and a link-time guard proves every header-declared symbol exists in the default build.
@@ -41,3 +42,4 @@ log: 2026-12-03 13:14:18 — escape the two unescaped braces that made the docs 
 log: 2026-12-03 13:21:00 — remove the dead i18n module and 404 page plus eleven stale imports that mps-web's blanket allow(unused) was hiding, leaving only the non_snake_case exemption the page builders need.
 log: 2026-12-03 15:12:40 — add world_set_global_tables and world_terrain_collider_builder_create so two worlds can hold different terrain material tables, factoring the decode path behind _with variants instead of changing the published signatures.
 log: 2026-12-03 16:58:21 — route cross-sector separation through the exact integer lattice so a far galaxy origin cancels in integers instead of f64, and return COSMOS_FRAME_PRECISION_EXHAUSTED instead of a plausible number when the shared ancestor cannot resolve the requested separation.
+log: 2026-12-03 17:20:45 — introduce Anchored (a Position tagged with its FrameId) with separation_of/to_frame/lift_to on FrameGraph, and migrate the celestial localisation so a source frame cannot be silently paired with the wrong coordinate.

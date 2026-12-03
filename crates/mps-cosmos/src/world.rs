@@ -12,7 +12,7 @@
 //! and then hands it to `PhysicsPipeline::step` to do rapier's usual integration / constraint solving.
 
 use crate::frame_scope::FrameScope;
-use crate::frames::{FrameError, FrameId};
+use crate::frames::{Anchored, FrameError, FrameId};
 use crate::gravity::{CelestialSource, NBodySource, celestial_acceleration, gm_from_mass};
 use crate::offset::{Offset, Position};
 use crate::orbit::BodyState;
@@ -1633,10 +1633,15 @@ impl CosmosWorld {
         self.celestials
             .iter()
             .map(|src| match src.frame {
+                // `Anchored` keeps the source's frame glued to its coordinate: the pair can no
+                // longer be threaded through the wrong call.
                 Some(sf) if sf != probe_frame => graph
-                    .position_in(probe_frame, Position::from_vector(src.position), sf)
+                    .to_frame(
+                        Anchored::new(sf, Position::from_vector(src.position)),
+                        probe_frame,
+                    )
                     .ok()
-                    .map(|p| p.to_vector()),
+                    .map(|p| p.local().to_vector()),
                 Some(_) => Some(src.position),
                 None => graph
                     .position_from_root(probe_frame, Position::from_vector(src.position))

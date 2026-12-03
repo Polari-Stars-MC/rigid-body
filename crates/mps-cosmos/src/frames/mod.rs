@@ -56,6 +56,7 @@
 //!   (only same-lineage ancestor relations are allowed); the spatial near-field criterion is still computed by the caller.
 //!
 
+mod anchored;
 mod error;
 mod frame;
 mod graph;
@@ -71,6 +72,7 @@ mod level;
 ///
 pub mod hierarchy;
 
+pub use anchored::Anchored;
 pub use error::FrameError;
 pub use frame::Frame;
 pub use graph::FrameGraph;

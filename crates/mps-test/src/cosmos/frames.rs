@@ -14,7 +14,9 @@
 #[cfg(test)]
 mod tests {
     use mps_cosmos::bodies::satellite_builder;
-    use mps_cosmos::frames::{FrameError, FrameGraph, FrameId, FrameLevel, MAX_FRAME_DEPTH};
+    use mps_cosmos::frames::{
+        Anchored, FrameError, FrameGraph, FrameId, FrameLevel, MAX_FRAME_DEPTH,
+    };
     use mps_cosmos::gravity::{CelestialSource, point_mass_acceleration};
     use mps_cosmos::offset::{Offset, Position};
     use mps_cosmos::sector::{SectorIndex, SectorLattice};
@@ -1364,6 +1366,130 @@ mod tests {
             g.origin_in_root(root).unwrap().xyz().0,
             0.0,
             "the root frame IS the origin; its own offset field is never applied"
+        );
+    }
+
+    // ------------------------------------------ Anchored (frame-tagged coordinates)
+
+    /// `Anchored` refuses to subtract across frames, and only the same frame gives an `Offset`.
+    #[test]
+    fn anchored_offset_requires_the_same_frame() {
+        let mut g = FrameGraph::new();
+        let galaxy = g.add_root_leveled(FrameLevel::Galaxy);
+        let a = g
+            .add_child_leveled(
+                galaxy,
+                Offset::new(1.0e9, 0.0, 0.0),
+                None,
+                Vector::ZERO,
+                FrameLevel::Star,
+            )
+            .unwrap();
+        let b = g
+            .add_child_leveled(
+                galaxy,
+                Offset::new(3.0e9, 0.0, 0.0),
+                None,
+                Vector::ZERO,
+                FrameLevel::Star,
+            )
+            .unwrap();
+
+        let pa = Anchored::new(a, Position::new(10.0, 0.0, 0.0));
+        let pb = Anchored::new(a, Position::new(4.0, 0.0, 0.0));
+        let across = Anchored::new(b, Position::new(4.0, 0.0, 0.0));
+
+        assert_eq!(
+            pa.offset_within_frame(pb).unwrap().xyz().0,
+            6.0,
+            "same frame: a plain f64 subtraction"
+        );
+        assert!(
+            pa.offset_within_frame(across).is_none(),
+            "different frames must not subtract directly"
+        );
+
+        // Crossing frames goes through the graph, which knows the ancestor chain.
+        let sep = g.separation_of(pa, across).unwrap();
+        // a is at +1e9, b at +3e9, so a - b = -2e9, plus both locals.
+        assert!(
+            (sep.xyz().0 - (-2.0e9 + 6.0)).abs() < 1.0,
+            "got {}",
+            sep.xyz().0
+        );
+    }
+
+    /// `separation_of` is exactly the tuple API with the frames glued on.
+    #[test]
+    fn anchored_separation_matches_the_tuple_api() {
+        let mut g = FrameGraph::new();
+        let root = g.add_root_leveled(FrameLevel::Galaxy);
+        let sector_lattice = SectorLattice::new(53).unwrap();
+        let s0 = g
+            .add_sector(root, sector_lattice, SectorIndex::ORIGIN)
+            .unwrap();
+        let s1 = g
+            .add_sector(root, sector_lattice, SectorIndex::new(1, 0, 0))
+            .unwrap();
+
+        let a = Anchored::new(s0, Position::new(123.0, -4.0, 7.0));
+        let b = Anchored::new(s1, Position::new(-8.0, 0.5, 1.0));
+        let tagged = g.separation_of(a, b).unwrap();
+        let tuple = g
+            .separation(a.frame(), a.local(), b.frame(), b.local())
+            .unwrap();
+        assert_eq!(
+            tagged.xyz(),
+            tuple.xyz(),
+            "the two APIs must agree bit for bit"
+        );
+    }
+
+    /// `to_frame` retags the value, and `lift_to` stops at the requested ancestor.
+    #[test]
+    fn anchored_to_frame_retags_the_value() {
+        let mut g = FrameGraph::new();
+        let root = g.add_root_leveled(FrameLevel::Galaxy);
+        let star = g
+            .add_child_leveled(
+                root,
+                Offset::new(2.0e11, 0.0, 0.0),
+                None,
+                Vector::ZERO,
+                FrameLevel::Star,
+            )
+            .unwrap();
+        let planet = g
+            .add_child_leveled(
+                star,
+                Offset::new(1.5e11, 0.0, 0.0),
+                None,
+                Vector::ZERO,
+                FrameLevel::Planet,
+            )
+            .unwrap();
+
+        let at = Anchored::new(planet, Position::new(1_000.0, 0.0, 0.0));
+        let in_star = g.to_frame(at, star).unwrap();
+        assert_eq!(in_star.frame(), star, "the tag follows the target");
+        assert!(
+            (in_star.local().xyz().0 - (1.5e11 + 1_000.0)).abs() < 1.0,
+            "got {}",
+            in_star.local().xyz().0
+        );
+
+        let in_galaxy = g.lift_to(at, root).unwrap();
+        assert_eq!(in_galaxy.frame(), root);
+        assert!(
+            (in_galaxy.local().xyz().0 - (3.5e11 + 1_000.0)).abs() < 1.0,
+            "got {}",
+            in_galaxy.local().xyz().0
+        );
+
+        // Lifting to a non-ancestor is not a lift: the graph refuses it.
+        assert!(
+            g.lift_to(Anchored::new(star, Position::ORIGIN), planet)
+                .is_err()
         );
     }
 }

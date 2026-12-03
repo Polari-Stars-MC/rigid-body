@@ -14,7 +14,7 @@
 //! exactly that property to prove the chained transform itself introduces no error.
 
 use super::FrameGraph;
-use crate::frames::{FrameError, FrameId};
+use crate::frames::{Anchored, FrameError, FrameId};
 use crate::offset::{Offset, Position};
 use rapier3d::prelude::Rotation;
 
@@ -343,5 +343,33 @@ impl FrameGraph {
             });
         }
         Ok(())
+    }
+
+    /// Displacement between two **frame-tagged** coordinates.
+    ///
+    /// The `Anchored` twin of [`Self::separation`]: identical arithmetic, but the frame rides
+    /// along with the coordinate so it cannot be paired with the wrong one. Prefer this on any
+    /// new API surface; the tuple form stays for the existing C ABI and its callers.
+    pub fn separation_of(&self, a: Anchored, b: Anchored) -> Result<Offset, FrameError> {
+        self.separation(a.frame(), a.local(), b.frame(), b.local())
+    }
+
+    /// Re-express `at` in `target` and keep the tag in step with the value.
+    ///
+    /// Returns an `Anchored` whose frame is always `target`, so a caller can chain
+    /// conversions without re-threading the frame id by hand.
+    pub fn to_frame(&self, at: Anchored, target: FrameId) -> Result<Anchored, FrameError> {
+        self.position_in(target, at.local(), at.frame())
+            .map(|local| Anchored::new(target, local))
+    }
+
+    /// Lift `at` to `ancestor` (which must be an ancestor of its frame).
+    ///
+    /// The result is expressed **in the ancestor**, so its magnitude is bounded by that
+    /// level's scale - which is why [`Self::separation`] prefers the deepest common frame
+    /// rather than the root.
+    pub fn lift_to(&self, at: Anchored, ancestor: FrameId) -> Result<Anchored, FrameError> {
+        self.position_in_ancestor(at.frame(), at.local(), ancestor)
+            .map(|local| Anchored::new(ancestor, local))
     }
 }
