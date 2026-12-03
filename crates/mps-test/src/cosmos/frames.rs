@@ -1585,4 +1585,112 @@ mod tests {
             "the stellar system sits on the barycentre (origin_local = 0)"
         );
     }
+
+    // ------------------------------------------ Nearest common ancestor
+
+    /// The `O(d)` nearest-common-ancestor walk must agree with the obvious `O(d^2)`
+    /// definition on **every** pair, including pairs in different trees.
+    ///
+    /// The fast version exists because this call sits under every cross-frame query, and
+    /// the cheap way to write it ("first ancestor of `a` that is an ancestor of `b`") costs
+    /// a full chain walk per candidate. Replacing it is only safe if the answers are
+    /// identical, which is what this pins down.
+    #[test]
+    fn nearest_common_ancestor_matches_the_definition() {
+        fn brute_force(g: &FrameGraph, a: FrameId, b: FrameId) -> Option<FrameId> {
+            let mut chain = Vec::new();
+            let mut cur = Some(a);
+            while let Some(id) = cur {
+                chain.push(id);
+                cur = g.frame(id).and_then(|f| f.parent());
+            }
+            let mut cur = Some(b);
+            while let Some(id) = cur {
+                if chain.contains(&id) {
+                    return Some(id);
+                }
+                cur = g.frame(id).and_then(|f| f.parent());
+            }
+            None
+        }
+
+        // A tree with three depths, two branches and a second root.
+        let mut g = FrameGraph::new();
+        let universe = g.add_root_leveled(FrameLevel::Universe);
+        let galaxy = g
+            .add_child_leveled(
+                universe,
+                Offset::new(0.0, 0.0, 0.0),
+                None,
+                Vector::ZERO,
+                FrameLevel::Galaxy,
+            )
+            .unwrap();
+        let bary = g
+            .add_child_leveled(
+                galaxy,
+                Offset::new(1.0e17, 0.0, 0.0),
+                None,
+                Vector::ZERO,
+                FrameLevel::Barycenter,
+            )
+            .unwrap();
+        let system = g
+            .add_child_leveled(
+                bary,
+                Offset::new(0.0, 0.0, 0.0),
+                None,
+                Vector::ZERO,
+                FrameLevel::StellarSystem,
+            )
+            .unwrap();
+        let planet = g
+            .add_child_leveled(
+                system,
+                Offset::new(1.5e11, 0.0, 0.0),
+                None,
+                Vector::ZERO,
+                FrameLevel::Planet,
+            )
+            .unwrap();
+        let moon = g
+            .add_child_leveled(
+                planet,
+                Offset::new(4.0e8, 0.0, 0.0),
+                None,
+                Vector::ZERO,
+                FrameLevel::Satellite,
+            )
+            .unwrap();
+        // A sibling branch of the same galaxy.
+        let other_system = g
+            .add_child_leveled(
+                bary,
+                Offset::new(1.0e15, 0.0, 0.0),
+                None,
+                Vector::ZERO,
+                FrameLevel::StellarSystem,
+            )
+            .unwrap();
+        // A second, unrelated tree.
+        let lonely = g.add_root_leveled(FrameLevel::Galaxy);
+
+        let ids: Vec<FrameId> = g.ids().collect();
+        assert!(ids.len() >= 8, "the fixture must have several frames");
+        for &a in &ids {
+            for &b in &ids {
+                assert_eq!(
+                    g.nearest_common_ancestor(a, b),
+                    brute_force(&g, a, b),
+                    "NCA mismatch for {a:?} and {b:?}"
+                );
+            }
+        }
+
+        // Spot-checks that the fixture is what the test thinks it is.
+        assert_eq!(g.nearest_common_ancestor(moon, planet), Some(planet));
+        assert_eq!(g.nearest_common_ancestor(moon, other_system), Some(bary));
+        assert_eq!(g.nearest_common_ancestor(moon, lonely), None);
+        assert_eq!(g.nearest_common_ancestor(moon, moon), Some(moon));
+    }
 }

@@ -79,15 +79,36 @@ impl FrameGraph {
     /// Cross-scale conversion must go through here rather than around the root: subtracting two coordinates of order `1e26` cancels
     /// every significant bit (the ulp of `1e26` is `2.2e10 m`), whereas subtracting two `1e16` coordinates
     /// leaves only ~2 m of error. This is also the basis of the implementation of [`FrameGraph::separation`].
+    ///
+    /// # Why it walks up instead of testing ancestors
+    ///
+    /// The obvious form is "walk the ancestors of `a` and return the first that is an ancestor of
+    /// `b`", which is `O(d^2)`: the outer walk takes `d` steps and every `is_ancestor` test is another
+    /// `d`. This version equalises the two depths and then lifts both together, so it is `O(d)` with
+    /// the same answer and no cached state to invalidate. `d` is at most
+    /// [`crate::frames::MAX_FRAME_DEPTH`], but this sits under every cross-frame query - including the
+    /// per-pair calls of a near field.
     pub fn nearest_common_ancestor(&self, a: FrameId, b: FrameId) -> Option<FrameId> {
-        let mut cur = a;
-        loop {
-            let f = self.frame(cur)?;
-            if self.is_ancestor(f.id, b) {
-                return Some(f.id);
-            }
-            cur = f.parent?;
+        let mut da = self.depth(a).ok()?;
+        let mut db = self.depth(b).ok()?;
+        let mut x = a;
+        let mut y = b;
+        // Equalise depths first: only frames at the same depth can coincide.
+        while da > db {
+            x = self.frame(x)?.parent()?;
+            da -= 1;
         }
+        while db > da {
+            y = self.frame(y)?.parent()?;
+            db -= 1;
+        }
+        // Lift both until they meet. Different roots make one of them run out first, and
+        // the `?` turns that into `None`, which the callers report as `DifferentRoot`.
+        while x != y {
+            x = self.frame(x)?.parent()?;
+            y = self.frame(y)?.parent()?;
+        }
+        Some(x)
     }
 
     /// Lift coordinates from `frame` up the parent chain to the ancestor frame `ancestor` (`ancestor` must be an ancestor).
