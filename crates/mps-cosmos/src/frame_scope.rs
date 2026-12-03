@@ -98,6 +98,12 @@ pub struct FrameScope {
     states: Vec<Option<FrameLocalState>>,
     /// The handles of in-frame bodies (for hot-path iteration, avoiding a scan of everything on every substep).
     framed: Vec<RigidBodyHandle>,
+    /// **Declared body classes** by arena slot (see [`crate::body_role`]).
+    ///
+    /// Kept in the same struct as `states` so the two share one lifecycle: [`Self::forget`]
+    /// clears both, and a reused arena slot can no more inherit a stale class than a stale
+    /// coordinate. `None` = the host has not said what this body is.
+    classes: Vec<Option<crate::body_role::BodyClass>>,
 }
 
 impl FrameScope {
@@ -140,6 +146,33 @@ impl FrameScope {
     /// Whether a body has a frame.
     pub fn is_framed(&self, handle: RigidBodyHandle) -> bool {
         self.state(handle).is_some()
+    }
+
+    /// Declares what a body is (see [`crate::body_role`]).
+    ///
+    /// Independent of the frame: a body may be classified before or after it is attached, and
+    /// the declaration is **not** rejected when the frame disagrees - both orders have to work.
+    /// Use [`crate::body_role::BodyClass::contradicts_frame_level`] to check consistency.
+    pub fn set_class(&mut self, handle: RigidBodyHandle, class: crate::body_role::BodyClass) {
+        let idx = handle.into_raw_parts().0 as usize;
+        if idx >= self.classes.len() {
+            self.classes.resize(idx + 1, None);
+        }
+        self.classes[idx] = Some(class);
+    }
+
+    /// The declared class of a body, if the host declared one.
+    pub fn class(&self, handle: RigidBodyHandle) -> Option<crate::body_role::BodyClass> {
+        let idx = handle.into_raw_parts().0 as usize;
+        self.classes.get(idx).copied().flatten()
+    }
+
+    /// Removes a declared class without touching the frame.
+    pub fn clear_class(&mut self, handle: RigidBodyHandle) {
+        let idx = handle.into_raw_parts().0 as usize;
+        if let Some(slot) = self.classes.get_mut(idx) {
+            *slot = None;
+        }
     }
 
     /// Number of in-frame bodies.
@@ -372,6 +405,11 @@ impl FrameScope {
     pub fn forget(&mut self, handle: RigidBodyHandle) {
         let idx = handle.into_raw_parts().0 as usize;
         if let Some(slot) = self.states.get_mut(idx) {
+            *slot = None;
+        }
+        // The class has the same slot-reuse hazard as the state: a new body in a reused slot
+        // must not inherit "you are a planet of that system".
+        if let Some(slot) = self.classes.get_mut(idx) {
             *slot = None;
         }
         self.framed.retain(|h| *h != handle);

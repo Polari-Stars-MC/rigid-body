@@ -1811,4 +1811,70 @@ mod tests {
         assert_eq!(issues[0].frame, stray);
         assert_eq!(issues[0].kind, StructureIssueKind::SectorOutsideGalaxy);
     }
+    // ------------------------------------------ Declared body classes (v7)
+
+    /// A class is the host's statement: it survives a frame that disagrees, and the mismatch is
+    /// reported instead of silently overriding either side.
+    #[test]
+    fn body_class_is_authoritative_and_contradictions_are_reported() {
+        use mps_cosmos::body_role::BodyClass;
+        use mps_cosmos::star_system::PlanetClass;
+
+        let mut w = CosmosWorld::new(CosmosWorldConfig {
+            gravity: Vector::ZERO,
+            ..Default::default()
+        });
+        let galaxy = w
+            .frames_mut()
+            .graph_mut()
+            .add_root_leveled(FrameLevel::Galaxy);
+        let planet_frame = w
+            .frames_mut()
+            .graph_mut()
+            .add_child_leveled(
+                galaxy,
+                Offset::new(1.0e11, 0.0, 0.0),
+                None,
+                Vector::ZERO,
+                FrameLevel::Planet,
+            )
+            .unwrap();
+
+        let mut b = satellite_builder(1000.0, Vector::ZERO, Vector::ZERO, 0.1);
+        b = b.gravity_scale(0.0);
+        let body = w.insert_body(b);
+        w.assign_frame_local(body, planet_frame, Position::ORIGIN)
+            .expect("attach to the planet frame");
+
+        // Classified correctly: no contradiction.
+        let class = BodyClass::Planet {
+            system: galaxy,
+            class: PlanetClass::Barycenter,
+        };
+        w.set_body_class(body, class).expect("body exists");
+        assert_eq!(w.body_class(body), Some(class));
+        assert!(
+            w.contradicting_body_classes().is_empty(),
+            "a planet on a planet frame is consistent"
+        );
+
+        // The same body attached to the galaxy frame contradicts, and the declaration is kept
+        // unchanged: the check reports, it does not repair.
+        w.assign_frame_local(body, galaxy, Position::ORIGIN)
+            .expect("attach to the galaxy frame");
+        assert_eq!(
+            w.body_class(body),
+            Some(class),
+            "the declaration must not be overwritten by the frame"
+        );
+        let reported = w.contradicting_body_classes();
+        assert_eq!(reported.len(), 1);
+        assert_eq!(reported[0].0, body);
+        assert_eq!(reported[0].1, class);
+
+        // Clearing is explicit and separate from detaching the frame.
+        w.clear_body_class(body);
+        assert_eq!(w.body_class(body), None);
+        assert!(w.contradicting_body_classes().is_empty());
+    }
 }

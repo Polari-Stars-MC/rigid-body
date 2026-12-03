@@ -1562,6 +1562,60 @@ impl CosmosWorld {
         Ok(())
     }
 
+    /// Declares **what a body is** (see [`crate::body_role::BodyClass`]).
+    ///
+    /// Independent of the frame, and deliberately not validated against it: a host may classify
+    /// a body before attaching it to a frame or after, and the declaration stays authoritative
+    /// either way. [`Self::contradicting_body_classes`] reports the mismatch when a caller wants
+    /// to act on it.
+    pub fn set_body_class(
+        &mut self,
+        handle: RigidBodyHandle,
+        class: crate::body_role::BodyClass,
+    ) -> Result<(), FrameError> {
+        if self.bodies.get(handle).is_none() {
+            return Err(FrameError::UnknownBody);
+        }
+        self.frames.set_class(handle, class);
+        Ok(())
+    }
+
+    /// The declared class of a body, if the host declared one.
+    pub fn body_class(&self, handle: RigidBodyHandle) -> Option<crate::body_role::BodyClass> {
+        self.frames.class(handle)
+    }
+
+    /// Removes a body's declared class without touching its frame.
+    pub fn clear_body_class(&mut self, handle: RigidBodyHandle) {
+        self.frames.clear_class(handle);
+    }
+
+    /// Bodies whose declared class disagrees with the level of the frame they hang from.
+    ///
+    /// A report, not a repair: the class stays authoritative, and this exists so a host can log
+    /// or fail on its own terms instead of the mismatch staying invisible. Bodies with no frame,
+    /// no class, or a frame without a level are not reported - there is nothing to contradict.
+    pub fn contradicting_body_classes(
+        &self,
+    ) -> Vec<(RigidBodyHandle, crate::body_role::BodyClass)> {
+        self.frames
+            .framed_handles()
+            .iter()
+            .filter_map(|handle| {
+                let class = self.frames.class(*handle)?;
+                let state = self.frames.state(*handle)?;
+                let level = self
+                    .frames
+                    .graph()
+                    .frame(state.frame)
+                    .and_then(|f| f.level());
+                class
+                    .contradicts_frame_level(level)
+                    .then_some((*handle, class))
+            })
+            .collect()
+    }
+
     /// For replay only: register an in-frame body and **use the recorded in-frame velocity directly** (never read `b.linvel()`).
     ///
     /// [`Self::assign_frame_local`] reads the velocity from the rigid body - that is the root-frame cached view, which in a rotating frame
@@ -2093,6 +2147,9 @@ impl CosmosWorld {
                 velocity: st.velocity,
                 angular_velocity: cached.map_or_else(|| b.angvel(), |(av, _)| av),
                 body_type: cached.map_or_else(|| b.body_type(), |(_, ty)| ty),
+                // Archive-only declaration (v7): straight from the class table, so saving and
+                // restoring cannot invent a role the host never gave.
+                class: self.frames.class(h),
             });
         }
 
@@ -2115,6 +2172,8 @@ impl CosmosWorld {
             // Not a decode: the anchors in `frames` are the ones this world holds, and the f64
             // origins were derived from them (not the other way round), so nothing is rounded here.
             anchor_rounding_m: 0.0,
+            // Likewise: the encoder always writes the class section, so this archive cannot lose it.
+            body_class_lost: false,
         })
     }
 
@@ -2940,6 +2999,11 @@ impl CosmosWorld {
                 // clear. Old (v4) archives have no such section; the decoder
                 // yields zero for them and the report flag says so.
                 b.set_angvel(ab.angular_velocity, true);
+            }
+            // The declared class is part of what the archive recorded (v7): restore it, so a
+            // later save reproduces the same file and the host does not have to re-declare it.
+            if let Some(class) = ab.class {
+                self.frames.set_class(ab.handle, class);
             }
         }
 

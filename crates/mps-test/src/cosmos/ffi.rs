@@ -23,14 +23,14 @@ use mps_cosmos::bodies::satellite_builder;
 use mps_cosmos::ffi::{
     COSMOS_SPEC_FOREIGN_FRAME, COSMOS_SPEC_INVALID, COSMOS_SPEC_TRUNCATED, CosmosBeltParticle,
     CosmosBeltSpec, CosmosStarAnchor, CosmosStarSpec, cosmos_belt_particle,
-    cosmos_belt_particles_near, cosmos_belt_validate, cosmos_frame_add_child_leveled,
-    cosmos_frame_add_root, cosmos_frame_exact_anchor_out, cosmos_frame_level,
-    cosmos_frame_set_exact_anchor, cosmos_star_system_attach_planet, cosmos_star_system_build,
-    cosmos_star_system_star_position, cosmos_world_dynamic_body_snapshot,
+    cosmos_belt_particles_near, cosmos_belt_validate, cosmos_body_class_out, cosmos_body_set_class,
+    cosmos_frame_add_child_leveled, cosmos_frame_add_root, cosmos_frame_exact_anchor_out,
+    cosmos_frame_level, cosmos_frame_set_exact_anchor, cosmos_star_system_attach_planet,
+    cosmos_star_system_build, cosmos_star_system_star_position, cosmos_world_dynamic_body_snapshot,
     cosmos_world_dynamic_body_snapshot_count,
 };
 use mps_cosmos::world::{CosmosWorld, CosmosWorldConfig, OrbitIntegration, RelativisticCorrection};
-use mps_formula::error::{ERR_NULL_POINTER, ERR_OK};
+use mps_formula::error::{ERR_INVALID_ARGUMENT, ERR_NULL_POINTER, ERR_OK};
 use rapier3d::prelude::Vector;
 
 /// The default cosmos configuration (no celestial / sun registered; used for pure structural tests of the snapshot count + flattened layout).
@@ -1418,7 +1418,8 @@ fn domain_restore_out_exposes_angular_velocity_loss() {
     let zero = root.join("zero.mpsdom");
     store.save_archive_to(&zero, &zeroed).expect("save zeroed");
     let bytes = std::fs::read(&zero).expect("read zeroed archive");
-    let mut v4 = bytes[..bytes.len() - 2].to_vec();
+    // Both tail sections are two bytes each with no entries (class since v7, angvel since v5).
+    let mut v4 = bytes[..bytes.len() - 4].to_vec();
     v4[4..6].copy_from_slice(&4u16.to_le_bytes());
     let sum = archive_checksum(&v4[15..]);
     v4[7..15].copy_from_slice(&sum.to_le_bytes());
@@ -1777,5 +1778,61 @@ fn exact_anchor_round_trips_through_the_c_abi() {
     assert_eq!(
         cosmos_frame_exact_anchor_out(&world, root, out.as_mut_ptr(), 2, &mut written),
         COSMOS_SPEC_TRUNCATED
+    );
+}
+
+/// A declared class set through the ABI reads back through the ABI, and an undeclared body
+/// answers 0 rather than a made-up class.
+#[test]
+fn body_class_round_trips_through_the_c_abi() {
+    let mut world = empty_world();
+    let galaxy = cosmos_frame_add_root(&mut world);
+    let mut b = satellite_builder(900.0, Vector::ZERO, Vector::ZERO, 1.0);
+    b = b.gravity_scale(0.0);
+    let body = world.insert_body(b);
+    let packed = {
+        // The same packing the snapshot exports use: (idx << 32) | generation, plus one.
+        let (idx, generation) = rapier3d::prelude::RigidBodyHandle::into_raw_parts(body);
+        (((idx as u64) << 32) | (generation as u64)).wrapping_add(1)
+    };
+
+    // Declare an S-type planet around star 1 of the galaxy frame.
+    assert_eq!(
+        cosmos_body_set_class(&mut world, packed, 2, galaxy, 1),
+        ERR_OK
+    );
+    let mut tag = 0u32;
+    let mut frame = 0u32;
+    let mut star = -1i32;
+    assert_eq!(
+        cosmos_body_class_out(&world, packed, &mut tag, &mut frame, &mut star),
+        1,
+        "a declared body reports 1"
+    );
+    assert_eq!(tag, 2);
+    assert_eq!(frame, galaxy);
+    assert_eq!(star, 1);
+
+    // An undeclared body reports 0 and leaves the outs alone.
+    let other = {
+        let mut b = satellite_builder(1.0, Vector::ZERO, Vector::ZERO, 1.0);
+        b = b.gravity_scale(0.0);
+        let h = world.insert_body(b);
+        let (idx, generation) = rapier3d::prelude::RigidBodyHandle::into_raw_parts(h);
+        (((idx as u64) << 32) | (generation as u64)).wrapping_add(1)
+    };
+    let mut tag2 = 99u32;
+    let mut frame2 = 99u32;
+    let mut star2 = 99i32;
+    assert_eq!(
+        cosmos_body_class_out(&world, other, &mut tag2, &mut frame2, &mut star2),
+        0
+    );
+    assert_eq!(tag2, 99, "an absent class must not touch the outputs");
+
+    // An unknown tag is rejected instead of being mapped to something plausible.
+    assert_eq!(
+        cosmos_body_set_class(&mut world, packed, 9, galaxy, 0),
+        ERR_INVALID_ARGUMENT
     );
 }

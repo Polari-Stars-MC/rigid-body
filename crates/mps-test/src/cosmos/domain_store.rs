@@ -98,6 +98,7 @@ mod tests {
                     // Non-zero so the v5 angular-velocity section is actually exercised.
                     angular_velocity: Vector::new(-1.0e-5, 2.0e-5, -3.0e-5),
                     body_type: RigidBodyType::Dynamic,
+                    class: None,
                 },
                 ArchivedBody {
                     handle: handle(5, 2),
@@ -106,10 +107,12 @@ mod tests {
                     velocity: Vector::ZERO,
                     angular_velocity: Vector::ZERO,
                     body_type: RigidBodyType::Fixed,
+                    class: None,
                 },
             ],
             angular_velocity_lost: false,
             anchor_rounding_m: 0.0,
+            body_class_lost: false,
         }
     }
 
@@ -223,6 +226,7 @@ mod tests {
             bodies: vec![],
             angular_velocity_lost: false,
             anchor_rounding_m: 0.0,
+            body_class_lost: false,
         };
         let stats = store.save(&bare).expect("save bare");
         assert!(
@@ -306,9 +310,10 @@ mod tests {
 
         assert_eq!(DOMAIN_ARCHIVE_MAGIC, 0x4453_504D);
         assert_eq!(
-            DOMAIN_ARCHIVE_VERSION, 6,
+            DOMAIN_ARCHIVE_VERSION, 7,
             "v4 = v2 topology/name + i64 microsecond timestamp; v5 adds the optional \
-             body angular-velocity section; v6 adds the optional exact frame anchor"
+             body angular-velocity section; v6 adds the optional exact frame anchor; \
+             v7 adds the optional body-class section"
         );
         assert_eq!(
             mps_cosmos::domain_store::DOMAIN_ARCHIVE_MIN_VERSION,
@@ -343,6 +348,7 @@ mod tests {
             bodies: vec![],
             angular_velocity_lost: false,
             anchor_rounding_m: 0.0,
+            body_class_lost: false,
         };
         store.save(&a).expect("save");
         assert!(store.exists(&index, 80));
@@ -1193,7 +1199,9 @@ mod tests {
             .save_archive_to(&zero_path, &zeroed)
             .expect("save zeroed archive");
         let bytes = std::fs::read(&zero_path).expect("read zeroed archive");
-        let mut v4 = bytes[..bytes.len() - 2].to_vec();
+        // v4 = v7 minus the class section (2 bytes: flag + zero count) minus the
+        // angular-velocity section (2 bytes, same shape).
+        let mut v4 = bytes[..bytes.len() - 4].to_vec();
         v4[4..6].copy_from_slice(&4u16.to_le_bytes());
         let sum = fnv1a64(&v4[15..]);
         v4[7..15].copy_from_slice(&sum.to_le_bytes());
@@ -1464,19 +1472,113 @@ mod tests {
     fn v5_archives_still_load_without_anchors() {
         let root = temp_root("v5compat");
         let store = DomainStore::new(&root);
-        let a = rich_archive();
+        // No spinning body and no class, so both v5-and-later tail sections are exactly
+        // `[flag = 1][count = 0]` - two bytes each - and can be cut off precisely.
+        let mut a = rich_archive();
+        for body in &mut a.bodies {
+            body.angular_velocity = Vector::ZERO;
+            body.class = None;
+        }
         store.save(&a).expect("save");
 
         let path = root.join(format!("80_3_-2_7.{DOMAIN_ARCHIVE_EXT}"));
-        let mut bytes = std::fs::read(&path).expect("the archive must exist");
-        // The checksum covers the body only, so rewriting the version field is safe: this is
-        // exactly the file a previous release would have produced.
+        let bytes = std::fs::read(&path).expect("the archive must exist");
+        // v5 = v7 minus the class section (2 bytes: flag + zero count). The angular-velocity
+        // section stays: that is exactly what distinguishes v5 from v4.
+        let mut bytes = bytes[..bytes.len() - 2].to_vec();
         bytes[4..6].copy_from_slice(&5u16.to_le_bytes());
+        let sum = fnv1a64(&bytes[15..]);
+        bytes[7..15].copy_from_slice(&sum.to_le_bytes());
+
         let b = mps_cosmos::domain_store::decode_archive(&bytes).expect("v5 must stay readable");
         assert_eq!(b.frames.len(), a.frames.len());
         assert!(b.frames.iter().all(|f| f.anchor.is_none()));
         assert_eq!(b.anchor_rounding_m, 0.0);
         assert!(!b.angular_velocity_lost, "v5 still has the angvel section");
+        assert!(b.body_class_lost, "v5 predates the class section");
+        assert!(b.bodies.iter().all(|body| body.class.is_none()));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A v6 archive predates the class section: every class is `None` and the report says the
+    /// information is missing rather than "the host never classified anything".
+    #[test]
+    fn v6_archives_report_lost_body_classes() {
+        let root = temp_root("v6compat");
+        let store = DomainStore::new(&root);
+        let mut a = rich_archive();
+        for body in &mut a.bodies {
+            body.class = None;
+        }
+        store.save(&a).expect("save");
+
+        let path = root.join(format!("80_3_-2_7.{DOMAIN_ARCHIVE_EXT}"));
+        let bytes = std::fs::read(&path).expect("the archive must exist");
+        // v6 = v7 minus the class section only.
+        let mut bytes = bytes[..bytes.len() - 2].to_vec();
+        bytes[4..6].copy_from_slice(&6u16.to_le_bytes());
+        let sum = fnv1a64(&bytes[15..]);
+        bytes[7..15].copy_from_slice(&sum.to_le_bytes());
+
+        let b = mps_cosmos::domain_store::decode_archive(&bytes).expect("v6 must stay readable");
+        assert!(b.body_class_lost, "a v6 archive cannot carry classes");
+        assert!(b.bodies.iter().all(|body| body.class.is_none()));
+        assert!(!b.angular_velocity_lost, "v6 still has the angvel section");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+    /// The declared class survives the archive round trip (v7), including the S-type star index.
+    #[test]
+    fn body_class_survives_the_archive_roundtrip() {
+        use mps_cosmos::body_role::BodyClass;
+        use mps_cosmos::star_system::PlanetClass;
+
+        let root = temp_root("bodyclass");
+        let store = DomainStore::new(&root);
+        let mut a = rich_archive();
+        let system = FrameId::from_index(2);
+        // One of each shape that carries a payload.
+        a.bodies[0].class = Some(BodyClass::Planet {
+            system,
+            class: PlanetClass::SingleStar { star: 1 },
+        });
+        a.bodies[1].class = Some(BodyClass::Satellite { primary: system });
+
+        store.save(&a).expect("save");
+        let b = store.load(&a.index, a.edge_exp).expect("load");
+        assert!(!b.body_class_lost, "v7 carries the class section");
+        assert_eq!(b.bodies[0].class, a.bodies[0].class);
+        assert_eq!(b.bodies[1].class, a.bodies[1].class);
+
+        // Re-saving produces the same bytes: the section is deterministic.
+        let path = root.join(format!("80_3_-2_7.{DOMAIN_ARCHIVE_EXT}"));
+        let first = std::fs::read(&path).expect("the archive must exist");
+        store.save(&a).expect("save again");
+        let again = std::fs::read(&path).expect("the archive must exist");
+        assert_eq!(again, first);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// "The host never classified anything" and "the archive could not say" are different
+    /// answers, and only the second sets the report flag.
+    #[test]
+    fn unclassified_is_not_the_same_as_lost() {
+        let root = temp_root("unclassified");
+        let store = DomainStore::new(&root);
+        let a = rich_archive();
+        assert!(
+            a.bodies.iter().all(|body| body.class.is_none()),
+            "the fixture declares nothing"
+        );
+        store.save(&a).expect("save");
+        let b = store.load(&a.index, a.edge_exp).expect("load");
+        assert!(
+            !b.body_class_lost,
+            "a v7 archive always carries the section, so nothing was lost"
+        );
+        assert!(b.bodies.iter().all(|body| body.class.is_none()));
 
         let _ = std::fs::remove_dir_all(&root);
     }

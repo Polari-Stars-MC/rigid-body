@@ -144,9 +144,10 @@
  * Archive format version. v2 added frame topology / level / name / sector metadata;
  * v4 switched the timestamp to `i64` microseconds; v5 appends an optional
  * **angular-velocity section** after the body records; v6 adds an optional
- * **exact anchor** to a frame record (see [`ArchivedFrame::anchor`]).
+ * **exact anchor** to a frame record (see [`ArchivedFrame::anchor`]); v7 appends an
+ * optional **body-class section** (see [`ArchivedBody::class`]).
  */
-#define DOMAIN_ARCHIVE_VERSION 6
+#define DOMAIN_ARCHIVE_VERSION 7
 
 /**
  * Oldest version this decoder still reads.
@@ -2196,6 +2197,27 @@ uint32_t cosmos_frame_exact_anchor_out(const struct CosmosWorld *world,
                                        uint8_t *out,
                                        uint32_t capacity,
                                        uint32_t *written);
+
+/**
+ * Declares what a body is. The declaration is independent of its frame and is **not** rejected
+ * when the frame disagrees (see `crate::body_role`); use the returned status only for a body
+ * that does not exist.
+ */
+uint32_t cosmos_body_set_class(struct CosmosWorld *world,
+                               uint64_t body,
+                               uint32_t tag,
+                               uint32_t frame,
+                               int32_t star);
+
+/**
+ * Reads back the declaration written by [`cosmos_body_set_class`]. Returns `1` when the body has
+ * a class (and fills the outs), `0` when it has none, or a status code on failure.
+ */
+uint32_t cosmos_body_class_out(const struct CosmosWorld *world,
+                               uint64_t body,
+                               uint32_t *out_tag,
+                               uint32_t *out_frame,
+                               int32_t *out_star);
 
 #ifdef __cplusplus
 }  // extern "C"

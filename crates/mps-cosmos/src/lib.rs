@@ -83,6 +83,7 @@ pub fn __cosmos_profile_record(phase: &'static str, elapsed: std::time::Duration
 pub mod arena;
 pub mod belt;
 pub mod bodies;
+pub mod body_role;
 pub mod domain;
 pub mod domain_registry;
 pub mod domain_store;

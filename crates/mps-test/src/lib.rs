@@ -26,6 +26,7 @@ pub mod cosmos {
     pub mod arena;
     pub mod belt;
     pub mod bodies;
+    pub mod body_role;
     pub mod celestial_rotation;
     pub mod central_body_switch;
     pub mod convergence;

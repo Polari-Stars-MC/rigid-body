@@ -27,7 +27,7 @@
 //!
 //! ```text
 //! u32    magic "MPSD"
-//! u16    version (6)
+//! u16    version (7)
 //! u8     reserved (0)
 //! u64    checksum (FNV-1a 64, covering every byte after the header)
 //! varint edge_exp
@@ -52,14 +52,19 @@
 //! u8     angvel_section(1 = section present, 0 = absent)
 //!   [varint angvel_count
 //!     per entry: varint idx_delta, varint generation, angvel 3×f64]
+//! u8     cls_section(1 = section present, 0 = absent)                    (v7)
+//!   [varint cls_count
+//!     per entry: varint idx_delta, varint generation, u8 class_tag,
+//!                varint frame_ref_plus1, [varint star_index for an S-type planet]]
 //! ```
 //!
 //! # Version compatibility matrix
 //!
 //! | Archive | This program | Meaning |
 //! | --- | --- | --- |
-//! | v6 | read + write | A frame may carry an **exact anchor** ([`ArchivedFrame::anchor`]) beside its f64 origin |
-//! | v5 | read + write | Body angular velocity is archived (optional tail section) |
+//! | v7 | read + write | The tail also carries the declared body classes ([`ArchivedBody::class`]) |
+//! | v6 | read only | A frame may carry an exact anchor ([`ArchivedFrame::anchor`]); no class section |
+//! | v5 | read only | Body angular velocity is archived (optional tail section) |
 //! | v4 | read only | No angular-velocity section: restore uses zero and sets `DomainArchive::angular_velocity_lost` |
 //!
 //! The check is a range (`DOMAIN_ARCHIVE_MIN_VERSION..=DOMAIN_ARCHIVE_VERSION`), not
@@ -112,8 +117,9 @@ pub const DOMAIN_ARCHIVE_MAGIC: u32 = 0x4453_504D;
 /// Archive format version. v2 added frame topology / level / name / sector metadata;
 /// v4 switched the timestamp to `i64` microseconds; v5 appends an optional
 /// **angular-velocity section** after the body records; v6 adds an optional
-/// **exact anchor** to a frame record (see [`ArchivedFrame::anchor`]).
-pub const DOMAIN_ARCHIVE_VERSION: u16 = 6;
+/// **exact anchor** to a frame record (see [`ArchivedFrame::anchor`]); v7 appends an
+/// optional **body-class section** (see [`ArchivedBody::class`]).
+pub const DOMAIN_ARCHIVE_VERSION: u16 = 7;
 /// Oldest version this decoder still reads.
 ///
 /// Migration policy is the same as [`crate::world_store::WORLD_ARCHIVE_MIN_VERSION`]:
@@ -146,6 +152,8 @@ const ARCHIVE_HAS_NAME: u8 = 1 << 0;
 // Presence byte of the tail angular-velocity section (v5). `1` = section present;
 // `0` = absent (restore then uses zero and the report says so).
 const ANGVEL_SECTION_PRESENT: u8 = 1;
+/// Presence flag of the v7 body-class section (same convention as the angular-velocity one).
+const BODY_CLASS_SECTION_PRESENT: u8 = 1;
 
 /// Store-layer error: either a frame-graph error or a file IO error.
 ///
@@ -237,6 +245,12 @@ pub struct ArchivedBody {
     pub angular_velocity: Vector,
     /// Body type (frozen to `Fixed` while unloaded, restored on load).
     pub body_type: RigidBodyType,
+    /// **What this body is**, as the host declared it (since v7; see [`crate::body_role`]).
+    ///
+    /// `None` = the host never classified it, which is legal and is what every archive before
+    /// v7 produces. An archive older than v7 decodes every body as `None` and sets
+    /// [`DomainArchive::body_class_lost`].
+    pub class: Option<crate::body_role::BodyClass>,
 }
 
 /// The complete archive of one domain (the product of [`DomainStore::load`]).
@@ -280,6 +294,13 @@ pub struct DomainArchive {
     /// onto the f64 grid, so the honest report is the size of that rounding: the caller can then
     /// say "this frame is only approximate in memory, the archive has the exact value".
     pub anchor_rounding_m: f64,
+    /// **Whether this decode lost the declared body classes** (a v6 or older archive has no such
+    /// section).
+    ///
+    /// `true` means every [`ArchivedBody::class`] is `None` because the archive could not say,
+    /// not because the host never classified anything. Same reasoning as
+    /// [`Self::angular_velocity_lost`]: "unclassified" and "unknown" lead to different decisions.
+    pub body_class_lost: bool,
 }
 
 /// The result of one "load the archive (+ catch up on time)".
@@ -850,6 +871,46 @@ fn encode_archive(a: &DomainArchive) -> (Vec<u8>, usize) {
         put_vec3(&mut body, b.angular_velocity);
     }
 
+    // --- Tail: body-class section (v7) ---
+    //
+    // Same idiom: a body record is untouched, and only bodies the host actually classified are
+    // written. An unclassified world therefore costs two bytes (flag + zero count), and an older
+    // program never sees the section at all because the version gates it.
+    body.push(BODY_CLASS_SECTION_PRESENT);
+    let classed: Vec<&ArchivedBody> = bodies
+        .iter()
+        .copied()
+        .filter(|b| b.class.is_some())
+        .collect();
+    put_varint(&mut body, classed.len() as u64);
+    let mut prev_class = 0u64;
+    for b in classed {
+        let (idx, generation) = b.handle.into_raw_parts();
+        put_varint(&mut body, (idx as u64).saturating_sub(prev_class));
+        prev_class = idx as u64;
+        put_varint(&mut body, generation as u64);
+        let class = b.class.expect("filtered to classified bodies");
+        body.push(class.tag());
+        match class {
+            crate::body_role::BodyClass::Star { system } => {
+                put_varint(&mut body, system.index() as u64 + 1);
+            }
+            crate::body_role::BodyClass::Planet { system, class } => {
+                put_varint(&mut body, system.index() as u64 + 1);
+                if let crate::star_system::PlanetClass::SingleStar { star } = class {
+                    put_varint(&mut body, star as u64);
+                }
+            }
+            crate::body_role::BodyClass::Satellite { primary } => {
+                put_varint(&mut body, primary.index() as u64 + 1);
+            }
+            crate::body_role::BodyClass::Comet { system }
+            | crate::body_role::BodyClass::Asteroid { system } => {
+                put_varint(&mut body, system.index() as u64 + 1);
+            }
+        }
+    }
+
     let mut out = Vec::with_capacity(body.len() + 15);
     out.extend_from_slice(&DOMAIN_ARCHIVE_MAGIC.to_le_bytes());
     out.extend_from_slice(&DOMAIN_ARCHIVE_VERSION.to_le_bytes());
@@ -886,6 +947,8 @@ pub fn decode_archive(bytes: &[u8]) -> Result<DomainArchive> {
     // Since v5 the body angular velocities live in the tail; older archives have
     // no such section.
     let has_angvel_section = version >= 5;
+    // Since v7 the tail also carries the declared body classes.
+    let has_class_section = version >= 7;
     let stored_sum = u64::from_le_bytes(bytes[7..15].try_into().unwrap());
     let body = &bytes[15..];
     if fnv1a64(body) != stored_sum {
@@ -1055,6 +1118,8 @@ pub fn decode_archive(bytes: &[u8]) -> Result<DomainArchive> {
             // through `angular_velocity_lost`.
             angular_velocity: Vector::ZERO,
             body_type,
+            // Filled in below when the archive carries a v7 class section.
+            class: None,
         });
     }
 
@@ -1096,6 +1161,80 @@ pub fn decode_archive(bytes: &[u8]) -> Result<DomainArchive> {
         }
     }
 
+    // --- Tail: body-class section (v7+) ---
+    //
+    // Read purely by version number, exactly like the angular-velocity section: a future section
+    // behind this one must not be misread as part of it.
+    let mut body_class_lost = !has_class_section;
+    if has_class_section {
+        let flag = *body.get(pos).ok_or_else(|| corrupt("cls_section"))?;
+        pos += 1;
+        match flag {
+            0 => body_class_lost = true,
+            BODY_CLASS_SECTION_PRESENT => {
+                let count =
+                    usize::try_from(take!("cls_count")).map_err(|_| corrupt("cls_count"))?;
+                let mut cls_idx = 0u64;
+                for _ in 0..count {
+                    cls_idx = cls_idx
+                        .checked_add(take!("cls_idx_delta"))
+                        .ok_or_else(|| corrupt("cls_idx_delta"))?;
+                    let generation = u32::try_from(take!("cls_generation"))
+                        .map_err(|_| corrupt("cls_generation"))?;
+                    let tag = *body.get(pos).ok_or_else(|| corrupt("cls_tag"))?;
+                    pos += 1;
+                    let handle = RigidBodyHandle::from_raw_parts(
+                        u32::try_from(cls_idx).map_err(|_| corrupt("cls_idx_delta"))?,
+                        generation,
+                    );
+                    // A frame reference is stored as `index + 1`, so 0 is corruption rather
+                    // than "no frame": every class names one.
+                    macro_rules! take_frame {
+                        ($what:literal) => {{
+                            let raw = take!($what);
+                            let index = raw.checked_sub(1).ok_or_else(|| corrupt($what))?;
+                            FrameId::from_index(u32::try_from(index).map_err(|_| corrupt($what))?)
+                        }};
+                    }
+                    let class = match tag {
+                        0 => crate::body_role::BodyClass::Star {
+                            system: take_frame!("cls_star_system"),
+                        },
+                        1 => crate::body_role::BodyClass::Planet {
+                            system: take_frame!("cls_planet_system"),
+                            class: crate::star_system::PlanetClass::Barycenter,
+                        },
+                        2 => crate::body_role::BodyClass::Planet {
+                            system: take_frame!("cls_planet_system"),
+                            class: crate::star_system::PlanetClass::SingleStar {
+                                star: usize::try_from(take!("cls_planet_star"))
+                                    .map_err(|_| corrupt("cls_planet_star"))?,
+                            },
+                        },
+                        3 => crate::body_role::BodyClass::Satellite {
+                            primary: take_frame!("cls_satellite"),
+                        },
+                        4 => crate::body_role::BodyClass::Comet {
+                            system: take_frame!("cls_comet"),
+                        },
+                        5 => crate::body_role::BodyClass::Asteroid {
+                            system: take_frame!("cls_asteroid"),
+                        },
+                        _ => return Err(corrupt("cls_tag")),
+                    };
+                    // The entry must resolve to a body read above, or the section and the body
+                    // table are not the same generation.
+                    let slot = bodies
+                        .iter_mut()
+                        .find(|b| b.handle == handle)
+                        .ok_or_else(|| corrupt("class entry refers to an unknown body"))?;
+                    slot.class = Some(class);
+                }
+            }
+            _ => return Err(corrupt("cls_section")),
+        }
+    }
+
     // No trailing bytes are allowed: extra ones mean the version or layout does not match, and an error is preferable.
     if pos != body.len() {
         return Err(corrupt("trailing bytes after domain archive body"));
@@ -1132,6 +1271,7 @@ pub fn decode_archive(bytes: &[u8]) -> Result<DomainArchive> {
         bodies,
         angular_velocity_lost,
         anchor_rounding_m,
+        body_class_lost,
     })
 }
 /// One domain catch-up run.

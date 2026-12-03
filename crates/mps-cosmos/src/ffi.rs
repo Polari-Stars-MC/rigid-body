@@ -1475,6 +1475,7 @@ pub const COSMOS_LEVEL_SATELLITE: u32 = 7;
 fn frame_error_code(e: FrameError) -> u32 {
     match e {
         FrameError::UnknownFrame | FrameError::UnknownParent => COSMOS_FRAME_UNKNOWN_FRAME,
+        FrameError::UnknownBody => COSMOS_FRAME_UNKNOWN_BODY,
         FrameError::RotatingFrameNotSupported => COSMOS_FRAME_ROTATING,
         FrameError::UnsupportedIntegrationMode => COSMOS_FRAME_UNSUPPORTED_MODE,
         FrameError::NonFiniteOrigin => COSMOS_FRAME_NON_FINITE,
@@ -4048,5 +4049,114 @@ pub extern "C" fn cosmos_frame_exact_anchor_out(
         unsafe { std::ptr::copy_nonoverlapping(encoded.as_ptr(), out, encoded.len()) };
         *written = encoded.len() as u32;
         ERR_OK
+    })
+}
+
+// ---------------------------------------------------------------------------------------
+// Declared body classes (v7). Additive: two functions and a flat tag encoding, no new struct.
+//
+// The tag is the same one the archive writes (`BodyClass::tag`), so a host that reads a save
+// file and one that talks to this ABI describe a body the same way:
+//
+//   0 star          frame = system
+//   1 planet        frame = system, star not used (orbits the barycentre)
+//   2 planet        frame = system, star = which star (orbits that one)
+//   3 satellite     frame = the body it orbits
+//   4 comet         frame = system
+//   5 asteroid      frame = system
+// ---------------------------------------------------------------------------------------
+
+/// Declares what a body is. The declaration is independent of its frame and is **not** rejected
+/// when the frame disagrees (see `crate::body_role`); use the returned status only for a body
+/// that does not exist.
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_body_set_class(
+    world: *mut CosmosWorld,
+    body: u64,
+    tag: u32,
+    frame: u32,
+    star: i32,
+) -> u32 {
+    ffi_guard(ERR_NULL_POINTER, || {
+        use crate::body_role::BodyClass;
+        use crate::star_system::PlanetClass;
+        let Some(w) = (unsafe { world.as_mut() }) else {
+            set_error(ERR_NULL_POINTER, "cosmos world is null");
+            return ERR_NULL_POINTER;
+        };
+        let frame = frame_arg(frame);
+        let class = match tag {
+            0 => BodyClass::Star { system: frame },
+            1 => BodyClass::Planet {
+                system: frame,
+                class: PlanetClass::Barycenter,
+            },
+            2 => {
+                let Ok(star) = usize::try_from(star) else {
+                    set_error(ERR_INVALID_ARGUMENT, "star index must be >= 0 for tag 2");
+                    return ERR_INVALID_ARGUMENT;
+                };
+                BodyClass::Planet {
+                    system: frame,
+                    class: PlanetClass::SingleStar { star },
+                }
+            }
+            3 => BodyClass::Satellite { primary: frame },
+            4 => BodyClass::Comet { system: frame },
+            5 => BodyClass::Asteroid { system: frame },
+            _ => {
+                set_error(ERR_INVALID_ARGUMENT, "unknown body-class tag");
+                return ERR_INVALID_ARGUMENT;
+            }
+        };
+        match w.set_body_class(unpack_handle(body), class) {
+            Ok(()) => ERR_OK,
+            Err(e) => {
+                set_error(ERR_NOT_FOUND, "body does not exist");
+                frame_error_code(e)
+            }
+        }
+    })
+}
+
+/// Reads back the declaration written by [`cosmos_body_set_class`]. Returns `1` when the body has
+/// a class (and fills the outs), `0` when it has none, or a status code on failure.
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_body_class_out(
+    world: *const CosmosWorld,
+    body: u64,
+    out_tag: *mut u32,
+    out_frame: *mut u32,
+    out_star: *mut i32,
+) -> u32 {
+    ffi_guard(ERR_NULL_POINTER, || {
+        use crate::body_role::BodyClass;
+        use crate::star_system::PlanetClass;
+        let Some(w) = (unsafe { world.as_ref() }) else {
+            set_error(ERR_NULL_POINTER, "cosmos world is null");
+            return ERR_NULL_POINTER;
+        };
+        let (Some(out_tag), Some(out_frame), Some(out_star)) = (
+            unsafe { out_tag.as_mut() },
+            unsafe { out_frame.as_mut() },
+            unsafe { out_star.as_mut() },
+        ) else {
+            set_error(ERR_NULL_POINTER, "an output pointer is null");
+            return ERR_NULL_POINTER;
+        };
+        let Some(class) = w.body_class(unpack_handle(body)) else {
+            return 0;
+        };
+        *out_tag = u32::from(class.tag());
+        *out_frame = class.primary_frame().index() + 1;
+        *out_star = match class {
+            BodyClass::Planet {
+                class: PlanetClass::SingleStar { star },
+                ..
+            } => i32::try_from(star).unwrap_or(i32::MAX),
+            _ => -1,
+        };
+        // 1 = 	here is a class and the outs describe it; 0 is reserved for no class.
+        1
     })
 }

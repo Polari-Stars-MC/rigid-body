@@ -12,6 +12,11 @@ pub enum FrameError {
     UnknownParent,
     /// The queried frame does not exist (forged handle, or already discarded).
     UnknownFrame,
+    /// The body handle does not exist (removed, or never created).
+    ///
+    /// Distinct from [`Self::UnknownFrame`]: a body operation can be asked about a handle
+    /// whose frame half is fine, and "no such body" is a different answer from "no such frame".
+    UnknownBody,
     /// Chain depth exceeds [`super::MAX_FRAME_DEPTH`].
     DepthExceeded,
     /// The two frames are not in the same tree, so there is no legal common coordinate system.
