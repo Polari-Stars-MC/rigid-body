@@ -108,7 +108,7 @@ mod tests {
                 Offset::new(1.0e19, 0.0, 0.0),
                 None,
                 Vector::ZERO,
-                FrameLevel::Star,
+                FrameLevel::StellarSystem,
             )
             .unwrap();
         w.frames_mut().graph_mut().set_name(star, Some("Sun"));

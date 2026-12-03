@@ -359,7 +359,21 @@
 #define COSMOS_LEVEL_BARYCENTER 4
 
 /**
- * See [`COSMOS_LEVEL_UNIVERSE`].
+ * The **stellar system** anchor (level 5). Same ordinal as
+ * [`COSMOS_LEVEL_STAR`], which is the historical name for this level.
+ *
+ * Level 5 models the system a star's coordinates hang from, not one star: an
+ * individual star is an anchor point plus orbital elements *inside* the system, so
+ * an S-type planet hangs here with its origin on that star and a P-type planet hangs
+ * here with `origin_local ≈ 0`. Splitting "star" and "system" would need a ninth
+ * level, and the chain is fixed at eight.
+ *
+ * The old constant is kept because it is a published `#define`; both are 5.
+ */
+#define COSMOS_LEVEL_STELLAR_SYSTEM 5
+
+/**
+ * See [`COSMOS_LEVEL_STELLAR_SYSTEM`] — the historical name of level 5.
  */
 #define COSMOS_LEVEL_STAR 5
 
@@ -542,6 +556,88 @@
 #define RareEarthMotor_COPPER_TEMP_COEFF 3.93e-3
 
 /**
+ * The standard hierarchy: descend this chain one scale at a time.
+ *
+ * ```text
+ * Universe -> Domain -> Galaxy -> Sector -> Barycenter -> Star -> Planet -> Satellite
+ * ```
+ *
+ * # Why this enum exists
+ *
+ * A depth cap is just a number; it does not stop anyone from hanging a satellite frame directly under the universe root. Such a graph is
+ * numerically legal (coordinates still convert), but it **loses the geometric meaning**: cross-scale conversion bypasses
+ * the common ancestor it should go through, which brings the old "subtracting two `1e26` values" problem straight back. Levels make that mistake get rejected at
+ * [`super::FrameGraph::add_child_leveled`] time instead of waiting until some trajectory has quietly
+ * drifted off before anyone notices.
+ *
+ * Validation has exactly one rule: **the child level must be strictly deeper than the parent's**. Skipping levels is allowed (a planet hung directly under
+ * a star), inverting them is not (a satellite as the parent of a planet).
+ *
+ * Multiple stars use [`FrameLevel::Barycenter`] as the anchor point: the common barycentre of two or more stars becomes one
+ * reference point with each star frame beneath it. That way "is star A orbiting star B or the other way round" never has to be answered -
+ * both are anchored to the same point.
+ *
+ * The meaning of each level is documented in its own file under [`hierarchy`].
+ *
+ */
+enum FrameLevel
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : uint8_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+  /**
+   * Universe (the top of the inertial reference).
+   */
+  Universe = 0,
+  /**
+   * **Domain**: one block of the universe, identified by a BigInt lattice index.
+   */
+  Domain = 1,
+  /**
+   * Galaxy.
+   */
+  Galaxy = 2,
+  /**
+   * Sector (one block inside a galaxy).
+   */
+  Sector = 3,
+  /**
+   * **Multi-star barycentre**: the common centre of mass of several stars, with the star frames beneath it.
+   */
+  Barycenter = 4,
+  /**
+   * **Stellar system**: the anchor a star system's coordinates hang from.
+   *
+   * Its origin is meant to sit on the barycentre of the star(s) it contains, so
+   * `origin_local` is ~0 and the f64 grid is spent on the planets, not on the
+   * distance from the galaxy (see [`super::hierarchy::star`] for the scale and the
+   * reason the diagnostic name stays `"star"`).
+   *
+   * An individual star is **not** a frame at this level: it is an anchor point plus
+   * orbital elements inside the system. A planet orbiting one star (S-type) hangs from
+   * this frame with its origin at that star; a planet orbiting the barycentre (P-type)
+   * hangs from the same frame with `origin_local ≈ 0`. Two frame levels cannot express
+   * "star" and "system" separately without adding a ninth level, and the chain is fixed.
+   */
+  StellarSystem = 5,
+  /**
+   * Planet.
+   */
+  Planet = 6,
+  /**
+   * Satellite.
+   */
+  Satellite = 7,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum FrameLevel FrameLevel;
+#else
+typedef uint8_t FrameLevel;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+/**
  * The **two-level block** a rigid body belongs to (sector + domain), written into the body slot in one go by
  * [`SharedArena::flush_all_bodies_with_chunks`].
  *
@@ -635,6 +731,15 @@ typedef struct CosmosDomainRestoreReport {
 } CosmosDomainRestoreReport;
 
 
+
+/**
+ * The old name of [`Self::StellarSystem`], kept so existing callers keep compiling.
+ *
+ * Level 5 models the **stellar system**, not a single star, and the two cannot be
+ * separate levels without making the chain nine deep. Use [`Self::StellarSystem`] in
+ * new code.
+ */
+#define FrameLevel_Star StellarSystem
 
 
 

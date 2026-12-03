@@ -1453,7 +1453,18 @@ pub const COSMOS_LEVEL_GALAXY: u32 = 2;
 pub const COSMOS_LEVEL_SECTOR: u32 = 3;
 /// Multi-star barycentre: the common centre of mass of several stars.
 pub const COSMOS_LEVEL_BARYCENTER: u32 = 4;
-/// See [`COSMOS_LEVEL_UNIVERSE`].
+/// The **stellar system** anchor (level 5). Same ordinal as
+/// [`COSMOS_LEVEL_STAR`], which is the historical name for this level.
+///
+/// Level 5 models the system a star's coordinates hang from, not one star: an
+/// individual star is an anchor point plus orbital elements *inside* the system, so
+/// an S-type planet hangs here with its origin on that star and a P-type planet hangs
+/// here with `origin_local ≈ 0`. Splitting "star" and "system" would need a ninth
+/// level, and the chain is fixed at eight.
+///
+/// The old constant is kept because it is a published `#define`; both are 5.
+pub const COSMOS_LEVEL_STELLAR_SYSTEM: u32 = 5;
+/// See [`COSMOS_LEVEL_STELLAR_SYSTEM`] — the historical name of level 5.
 pub const COSMOS_LEVEL_STAR: u32 = 5;
 /// See [`COSMOS_LEVEL_UNIVERSE`].
 pub const COSMOS_LEVEL_PLANET: u32 = 6;

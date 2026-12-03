@@ -112,6 +112,19 @@ impl FrameGraph {
                 child: level,
             });
         }
+        // "Deeper" is not the whole rule for every level: a multi-star barycentre is an
+        // anchor *inside* a galaxy, not a top-level object, so it may only hang from the
+        // two levels that own a region of space. Everything else is rejected here rather
+        // than discovered later as a graph whose coordinates convert but mean nothing.
+        if level == FrameLevel::Barycenter
+            && let Some(pl) = parent_level
+            && !matches!(pl, FrameLevel::Galaxy | FrameLevel::Sector)
+        {
+            return Err(FrameError::LevelOutOfOrder {
+                parent: pl,
+                child: level,
+            });
+        }
         self.push_child(
             parent,
             origin,

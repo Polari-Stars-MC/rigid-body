@@ -49,7 +49,10 @@ mod tests {
         assert_eq!(g.frame(f.domain).unwrap().level(), Some(FrameLevel::Domain));
         assert_eq!(g.frame(f.galaxy).unwrap().level(), Some(FrameLevel::Galaxy));
         assert_eq!(g.frame(f.sector).unwrap().level(), Some(FrameLevel::Sector));
-        assert_eq!(g.frame(f.sun).unwrap().level(), Some(FrameLevel::Star));
+        assert_eq!(
+            g.frame(f.sun).unwrap().level(),
+            Some(FrameLevel::StellarSystem)
+        );
         assert_eq!(f.planets.len(), 8, "8 planets, the Sun is not a planet");
 
         // Topology: each level's parent must be the level above it.
@@ -224,7 +227,7 @@ mod tests {
         // The frame graph is still self-consistent.
         assert_eq!(
             w.frames().graph().frame(f.sun).unwrap().level(),
-            Some(FrameLevel::Star)
+            Some(FrameLevel::StellarSystem)
         );
     }
 

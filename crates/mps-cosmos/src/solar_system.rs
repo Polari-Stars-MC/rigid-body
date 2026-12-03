@@ -145,7 +145,7 @@ pub fn build_solar_system(
         Offset::ZERO,
         Some(tilt_rotation(sun_body)),
         Vector::new(0.0, 0.0, sun_body.rotation_rate()),
-        FrameLevel::Star,
+        FrameLevel::StellarSystem,
     )?;
     world
         .frames_mut()

@@ -156,7 +156,13 @@ mod tests {
             let star = w
                 .frames_mut()
                 .graph_mut()
-                .add_child_leveled(universe, offset, None, Vector::ZERO, FrameLevel::Star)
+                .add_child_leveled(
+                    universe,
+                    offset,
+                    None,
+                    Vector::ZERO,
+                    FrameLevel::StellarSystem,
+                )
                 .expect("star frame");
             let mut src = CelestialSource::new(body, 0);
             src.frame = Some(star);

@@ -44,8 +44,19 @@ pub enum FrameLevel {
     Sector = 3,
     /// **Multi-star barycentre**: the common centre of mass of several stars, with the star frames beneath it.
     Barycenter = 4,
-    /// Star (including single-star systems).
-    Star = 5,
+    /// **Stellar system**: the anchor a star system's coordinates hang from.
+    ///
+    /// Its origin is meant to sit on the barycentre of the star(s) it contains, so
+    /// `origin_local` is ~0 and the f64 grid is spent on the planets, not on the
+    /// distance from the galaxy (see [`super::hierarchy::star`] for the scale and the
+    /// reason the diagnostic name stays `"star"`).
+    ///
+    /// An individual star is **not** a frame at this level: it is an anchor point plus
+    /// orbital elements inside the system. A planet orbiting one star (S-type) hangs from
+    /// this frame with its origin at that star; a planet orbiting the barycentre (P-type)
+    /// hangs from the same frame with `origin_local ≈ 0`. Two frame levels cannot express
+    /// "star" and "system" separately without adding a ninth level, and the chain is fixed.
+    StellarSystem = 5,
     /// Planet.
     Planet = 6,
     /// Satellite.
@@ -53,6 +64,14 @@ pub enum FrameLevel {
 }
 
 impl FrameLevel {
+    /// The old name of [`Self::StellarSystem`], kept so existing callers keep compiling.
+    ///
+    /// Level 5 models the **stellar system**, not a single star, and the two cannot be
+    /// separate levels without making the chain nine deep. Use [`Self::StellarSystem`] in
+    /// new code.
+    #[allow(non_upper_case_globals)]
+    pub const Star: Self = Self::StellarSystem;
+
     /// Level ordinal (larger is finer). Validation only ever compares ordinals.
     #[inline]
     pub fn rank(self) -> u8 {
@@ -68,7 +87,7 @@ impl FrameLevel {
             2 => Self::Galaxy,
             3 => Self::Sector,
             4 => Self::Barycenter,
-            5 => Self::Star,
+            5 => Self::StellarSystem,
             6 => Self::Planet,
             7 => Self::Satellite,
             _ => return None,

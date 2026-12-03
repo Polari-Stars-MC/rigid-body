@@ -86,7 +86,7 @@ mod tests {
                 frame(0, None, FrameLevel::Domain, Some("Local Group")),
                 frame(1, Some(0), FrameLevel::Galaxy, Some("Milky Way")),
                 sector,
-                frame(3, Some(2), FrameLevel::Star, Some("Sun")),
+                frame(3, Some(2), FrameLevel::StellarSystem, Some("Sun")),
             ],
             bodies: vec![
                 ArchivedBody {
@@ -470,7 +470,7 @@ mod tests {
                 Offset::new(1.0e19, 0.0, 0.0),
                 None,
                 Vector::ZERO,
-                FrameLevel::Star,
+                FrameLevel::StellarSystem,
             )
             .unwrap();
         w.frames_mut().graph_mut().set_name(star, Some("Sun"));
@@ -863,7 +863,7 @@ mod tests {
                     Offset::new(1.0e11, 0.0, 0.0),
                     None,
                     Vector::ZERO,
-                    FrameLevel::Star,
+                    FrameLevel::StellarSystem,
                 )
                 .unwrap();
             // The celestial source makes only this body feel it -> freezing out-of-domain bodies does not affect the result.
@@ -987,7 +987,7 @@ mod tests {
                 Offset::new(1.0e19, 0.0, 0.0),
                 None,
                 Vector::ZERO,
-                FrameLevel::Star,
+                FrameLevel::StellarSystem,
             )
             .unwrap();
         let mut earth = CelestialSource::new(get_celestial_body(CelestialBodyId::Earth), 0);
@@ -1328,7 +1328,7 @@ mod tests {
                 Offset::new(1.0e19, 0.0, 0.0),
                 None,
                 Vector::ZERO,
-                FrameLevel::Star,
+                FrameLevel::StellarSystem,
             )
             .unwrap();
         let mut earth = CelestialSource::new(get_celestial_body(CelestialBodyId::Earth), 0);

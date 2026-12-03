@@ -111,7 +111,7 @@ pub fn build_nearby_stars(
             Offset::new(ox, oy, oz),
             Some(tilt_rotation(s)),
             Vector::new(0.0, 0.0, s.rotation_rate()),
-            FrameLevel::Star,
+            FrameLevel::StellarSystem,
         )?;
         world.frames_mut().graph_mut().set_name(star, Some(s.name));
         stars.push((s.name, star));

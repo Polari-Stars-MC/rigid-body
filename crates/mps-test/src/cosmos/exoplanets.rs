@@ -101,7 +101,7 @@ mod tests {
             let parent = g.frame(*frame).unwrap().parent().expect("parent");
             assert_eq!(
                 g.frame(parent).unwrap().level(),
-                Some(FrameLevel::Star),
+                Some(FrameLevel::StellarSystem),
                 "{name} must hang off a Star frame"
             );
             // The host star must match the host_name in that planet's record.

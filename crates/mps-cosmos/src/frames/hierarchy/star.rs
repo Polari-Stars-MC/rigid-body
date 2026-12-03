@@ -1,18 +1,41 @@
-//! Star - level `5`.
+//! Stellar system - level `5`.
 //!
 //! # What it is
 //!
-//! A star (including the central body of a single-star system). Its coordinates are usually given relative to
-//! the [barycentre](super::barycenter) or to a sector, and planet frames hang beneath it.
+//! The frame a **star system's** coordinates hang from ([`super::super::FrameLevel::StellarSystem`];
+//! the enum keeps `Star` as an alias because that was the name in every recording and archive
+//! written so far).
 //!
-//! The star frame is the **carrier of a gravity centre**: a celestial source (`CelestialSource`) of `CosmosWorld` can
-//! declare which frame it belongs to, so the "planet orbits star" force is computed at the star frame's scale instead of
-//! in the galaxy frame (`1e21 m`) - the two differ by 5 orders of magnitude, and so does the error.
+//! An individual star is **not** a frame at this level: it is an anchor point plus orbital
+//! elements inside the system. Splitting "star" and "system" would need a ninth level, and the
+//! chain is fixed at eight, so the two are expressed by the *origin* of this frame instead:
+//!
+//! | planet type | parent frame | `origin_local` | meaning |
+//! | --- | --- | --- | --- |
+//! | S-type (circumbinary companion of one star) | this frame for that star | on the star | the planet orbits one star |
+//! | P-type (circumbinary) | this frame at the barycentre | `≈ 0` | the planet orbits the common centre |
+//!
+//! The frame above is the [barycentre](super::barycenter) of the several stars, so a system's
+//! origin is meant to sit on it (`origin_local ≈ 0`): the f64 grid is then spent on the planets
+//! rather than on the distance to the galaxy.
+//!
+//! The frame is also the **carrier of a gravity centre**: a celestial source (`CelestialSource`)
+//! can declare which frame it belongs to, so a "planet orbits star" force is evaluated at this
+//! frame's scale instead of in the galaxy frame (`1e21 m`). The two differ by ten orders of
+//! magnitude, and so does the error.
 //!
 //! # Scale
 //!
-//! `1e9`-`1e12 m` (stellar radius up to interstellar distance). At this scale the ulp is about `1e-7`-`1e-4 m`,
-//! which is entirely sufficient for planetary orbits (`1e11 m` with velocity changes of order `1e-3 m/s`).
+//! `1e9`-`1e12 m` (stellar radius up to interstellar distance). At this scale the ulp is about
+//! `1e-7`-`1e-4 m`, which is entirely sufficient for planetary orbits (`1e11 m` with velocity
+//! changes of order `1e-3 m/s`).
+//!
+//! # Why the diagnostic name stays `"star"`
+//!
+//! [`LevelInfo::name`] ends up in recordings, replay reconciliation output and archive
+//! diagnostics, which have to stay comparable across hosts and versions. Renaming the string
+//! would make every existing recording unreadable for no gain, so the wire name stays `"star"`
+//! while the type and the C ABI (`COSMOS_LEVEL_STELLAR_SYSTEM`) say what it means.
 
 use super::LevelInfo;
 

@@ -435,7 +435,7 @@ mod tests {
                 Offset::new(1e17, 0.0, 0.0),
                 None,
                 Vector::ZERO,
-                FrameLevel::Star,
+                FrameLevel::StellarSystem,
             )
             .unwrap();
         let planet = g
@@ -562,7 +562,7 @@ mod tests {
             FrameLevel::Galaxy,
             FrameLevel::Sector,
             FrameLevel::Barycenter,
-            FrameLevel::Star,
+            FrameLevel::StellarSystem,
             FrameLevel::Planet,
             FrameLevel::Satellite,
         ];
@@ -627,7 +627,13 @@ mod tests {
 
         // The star frames hang under the calibration point: they are siblings, so who orbits whom need not be answered.
         let star_a = g
-            .add_child_leveled(bary, Offset::ZERO, None, Vector::ZERO, FrameLevel::Star)
+            .add_child_leveled(
+                bary,
+                Offset::ZERO,
+                None,
+                Vector::ZERO,
+                FrameLevel::StellarSystem,
+            )
             .unwrap();
         let star_b = g
             .add_child_leveled(
@@ -635,7 +641,7 @@ mod tests {
                 Offset::new(2.0e11, 0.0, 0.0),
                 None,
                 Vector::ZERO,
-                FrameLevel::Star,
+                FrameLevel::StellarSystem,
             )
             .unwrap();
         let sep = g
@@ -739,7 +745,7 @@ mod tests {
                     Offset::new(1e19, 0.0, 0.0),
                     None,
                     Vector::ZERO,
-                    FrameLevel::Star,
+                    FrameLevel::StellarSystem,
                 )
                 .unwrap();
             let planet = g
@@ -797,7 +803,7 @@ mod tests {
         let mut w = circle_world();
         let (star, planet) = {
             let mut g = FrameGraph::new();
-            let root = g.add_root_leveled(FrameLevel::Star);
+            let root = g.add_root_leveled(FrameLevel::StellarSystem);
             let planet = g
                 .add_child_leveled(
                     root,
@@ -881,7 +887,7 @@ mod tests {
         let mut w = circle_world();
         let (star, planet) = {
             let mut g = FrameGraph::new();
-            let root = g.add_root_leveled(FrameLevel::Star);
+            let root = g.add_root_leveled(FrameLevel::StellarSystem);
             let planet = g
                 .add_child_leveled(
                     root,
@@ -913,7 +919,7 @@ mod tests {
         let other = w
             .frames_mut()
             .graph_mut()
-            .add_root_leveled(FrameLevel::Star);
+            .add_root_leveled(FrameLevel::StellarSystem);
         let before = w.frames().state(comet).unwrap();
         assert!(
             w.reparent_frame(comet, other).is_err(),
@@ -969,7 +975,7 @@ mod tests {
                     Offset::new(1e19, 0.0, 0.0),
                     None,
                     Vector::ZERO,
-                    FrameLevel::Star,
+                    FrameLevel::StellarSystem,
                 )
                 .unwrap();
             let planet = g
@@ -1044,7 +1050,7 @@ mod tests {
         let mut w = circle_world();
         let planet = {
             let mut g = FrameGraph::new();
-            let root = g.add_root_leveled(FrameLevel::Star);
+            let root = g.add_root_leveled(FrameLevel::StellarSystem);
             let planet = g
                 .add_child_leveled(
                     root,
@@ -1116,7 +1122,7 @@ mod tests {
                     Offset::new(1e17, 0.0, 0.0),
                     None,
                     Vector::ZERO,
-                    FrameLevel::Star,
+                    FrameLevel::StellarSystem,
                 )
                 .unwrap();
             g.add_child_leveled(
@@ -1254,7 +1260,7 @@ mod tests {
                 Offset::new(1.0e21, 0.0, 0.0),
                 None,
                 Vector::ZERO,
-                FrameLevel::Star,
+                FrameLevel::StellarSystem,
             )
             .unwrap();
         let b = g
@@ -1263,7 +1269,7 @@ mod tests {
                 Offset::new(1.0e21, 0.0, 0.0),
                 None,
                 Vector::ZERO,
-                FrameLevel::Star,
+                FrameLevel::StellarSystem,
             )
             .unwrap();
 
@@ -1382,7 +1388,7 @@ mod tests {
                 Offset::new(1.0e9, 0.0, 0.0),
                 None,
                 Vector::ZERO,
-                FrameLevel::Star,
+                FrameLevel::StellarSystem,
             )
             .unwrap();
         let b = g
@@ -1391,7 +1397,7 @@ mod tests {
                 Offset::new(3.0e9, 0.0, 0.0),
                 None,
                 Vector::ZERO,
-                FrameLevel::Star,
+                FrameLevel::StellarSystem,
             )
             .unwrap();
 
@@ -1456,7 +1462,7 @@ mod tests {
                 Offset::new(2.0e11, 0.0, 0.0),
                 None,
                 Vector::ZERO,
-                FrameLevel::Star,
+                FrameLevel::StellarSystem,
             )
             .unwrap();
         let planet = g
@@ -1490,6 +1496,93 @@ mod tests {
         assert!(
             g.lift_to(Anchored::new(star, Position::ORIGIN), planet)
                 .is_err()
+        );
+    }
+
+    // ------------------------------------------ Level 5 is the stellar system
+
+    /// Level 5 models the **stellar system**, and the old `Star` name is an alias of it.
+    ///
+    /// An individual star is an anchor point inside that frame, not a frame of its own:
+    /// S-type planets hang from the system with their origin on the star, P-type planets
+    /// hang from the same frame with `origin_local ≈ 0`.
+    #[test]
+    fn level_five_is_the_stellar_system() {
+        assert_eq!(FrameLevel::StellarSystem.rank(), 5);
+        assert_eq!(
+            FrameLevel::Star,
+            FrameLevel::StellarSystem,
+            "the historical name must alias the same ordinal"
+        );
+        assert_eq!(
+            mps_cosmos::ffi::COSMOS_LEVEL_STELLAR_SYSTEM,
+            mps_cosmos::ffi::COSMOS_LEVEL_STAR,
+            "the C ABI keeps both names on the same number"
+        );
+        assert_eq!(mps_cosmos::ffi::COSMOS_LEVEL_STELLAR_SYSTEM, 5);
+    }
+
+    /// A multi-star barycentre is an anchor inside a galaxy, not a top-level object.
+    #[test]
+    fn barycenter_must_hang_from_a_galaxy_or_sector() {
+        let mut g = FrameGraph::new();
+        let universe = g.add_root_leveled(FrameLevel::Universe);
+        let galaxy = g
+            .add_child_leveled(
+                universe,
+                Offset::new(0.0, 0.0, 0.0),
+                None,
+                Vector::ZERO,
+                FrameLevel::Galaxy,
+            )
+            .unwrap();
+
+        // Directly under the universe: rejected.
+        let err = g
+            .add_child_leveled(
+                universe,
+                Offset::new(1.0, 0.0, 0.0),
+                None,
+                Vector::ZERO,
+                FrameLevel::Barycenter,
+            )
+            .expect_err("a barycentre cannot hang from the universe");
+        assert!(matches!(
+            err,
+            FrameError::LevelOutOfOrder {
+                child: FrameLevel::Barycenter,
+                ..
+            }
+        ));
+
+        // Under a galaxy: allowed, and a stellar system may then hang from it with
+        // `origin_local ≈ 0`, which is what keeps f64 precision for the planets.
+        let bary = g
+            .add_child_leveled(
+                galaxy,
+                Offset::new(1.0e17, 0.0, 0.0),
+                None,
+                Vector::ZERO,
+                FrameLevel::Barycenter,
+            )
+            .unwrap();
+        let system = g
+            .add_child_leveled(
+                bary,
+                Offset::new(0.0, 0.0, 0.0),
+                None,
+                Vector::ZERO,
+                FrameLevel::StellarSystem,
+            )
+            .unwrap();
+        assert_eq!(
+            g.frame(system).unwrap().level(),
+            Some(FrameLevel::StellarSystem)
+        );
+        assert_eq!(
+            g.frame(system).unwrap().origin().xyz(),
+            (0.0, 0.0, 0.0),
+            "the stellar system sits on the barycentre (origin_local = 0)"
         );
     }
 }

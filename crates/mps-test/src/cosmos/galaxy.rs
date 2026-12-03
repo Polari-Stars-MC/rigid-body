@@ -72,7 +72,7 @@ mod tests {
         for (name, star) in &f.stars {
             assert_eq!(
                 g.frame(*star).unwrap().level(),
-                Some(FrameLevel::Star),
+                Some(FrameLevel::StellarSystem),
                 "{name}"
             );
             let parent = g.frame(*star).unwrap().parent().expect("parent");
