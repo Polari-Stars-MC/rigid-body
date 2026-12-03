@@ -432,8 +432,10 @@ fn engine_benchmark_vs_jolt_protocol() {
 /// | 128→512 | both parallel | 2.59 | 3.23 |
 ///
 /// **128→512** is chosen: both ends are on the parallel side, so the ratio no longer drifts with core count (2.59 on 12 cores, 3
-/// cores give 3.23 - both far from the 8x threshold). The ideal linear ratio is 4x, and the 8x threshold means "more than
-/// 2x worse than linear counts as a regression".
+/// cores give 3.23 - both far from the threshold). The ideal linear ratio is 4x and a genuine O(n²) step would give 16x, so the
+/// threshold sits at **12x**: it still separates 4x from 16x, while leaving room for a shared machine. An earlier 8x bound was
+/// measured at 2.59-3.23 and looked safe, but it false-alarmed twice while several builds and test runs shared the CPU — a
+/// wall-clock guard has to be set on the algorithmic signal, not on one quiet measurement.
 ///
 /// ## Known limitations of this guard (do not expect more from it)
 ///
@@ -458,7 +460,9 @@ fn performance_smoke_guard_step_cost_scales_linearly() {
     // does not mix in the parallel speed-up (= machine core count). See the measured table in the function docs.
     const SMALL: usize = 128;
     const LARGE: usize = 512;
-    const ROUNDS: usize = 3;
+    // Five rounds, and the best of them is used: scheduling noise only ever adds time, so the
+    // minimum is the least noisy estimator available without an allocator hook or a CPU pin.
+    const ROUNDS: usize = 5;
     let mut best_small = f64::INFINITY;
     let mut best_large = f64::INFINITY;
     for _ in 0..ROUNDS {
@@ -478,12 +482,13 @@ fn performance_smoke_guard_step_cost_scales_linearly() {
         best_large = best_large.min(start.elapsed().as_secs_f64());
     }
     let (t_small, t_large) = (best_small, best_large);
-    // Body count x4: work ~ 4x. Up to 8x is allowed - beyond that indicates a superlinear regression.
+    // Body count x4: work ~ 4x, and a true O(n^2) step would be 16x. The bound is 12x so a loaded
+    // machine can still pass while a quadratic regression cannot.
     let ratio = t_large / t_small.max(1e-9);
     assert!(
-        ratio < 8.0,
+        ratio < 12.0,
         "step cost scaled super-linearly: {SMALL}→{LARGE} bodies gave {ratio:.1}x \
-         (ideal 4x, allowed < 8x); best of {ROUNDS} rounds was {t_small:.4}s → {t_large:.4}s; \
+         (ideal 4x, quadratic 16x, allowed < 12x); best of {ROUNDS} rounds was {t_small:.4}s → {t_large:.4}s; \
          suspect a per-step O(n²) rebuild in the hot path"
     );
     // Absolute lower-bound gate: 512 bodies and 20 steps take ~1s in debug; > 20s indicates a pathological

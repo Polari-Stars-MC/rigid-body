@@ -1050,6 +1050,34 @@ fn unpack_multibody_joint_handle(raw: u64) -> RapierMultibodyJointHandle {
     RapierMultibodyJointHandle::from_raw_parts((value & 0xFFFF_FFFF) as u32, (value >> 32) as u32)
 }
 
+/// Multibody-joint lookup that also rejects a handle this world never minted.
+///
+/// `MultibodyJointSet::get` only compares index and generation, so a handle that
+/// came from a different world lands on whatever joint happens to sit at that
+/// slot here. The live set is what distinguishes "a joint of this world" from
+/// "a number that happens to be in range", the same way `live_body` does for
+/// rigid bodies.
+pub(crate) fn live_multibody_joint(
+    joints: &crate::rapier::world::PhysicsWorld,
+    raw: RapierMultibodyJointHandle,
+) -> Option<(&rapier3d::prelude::Multibody, usize)> {
+    if !joints.live_multibody_joints.contains(&raw) {
+        return None;
+    }
+    joints.multibody_joints.get(raw)
+}
+
+/// Mutable form of [`live_multibody_joint`].
+pub(crate) fn live_multibody_joint_mut(
+    joints: &mut crate::rapier::world::PhysicsWorld,
+    raw: RapierMultibodyJointHandle,
+) -> Option<(&mut rapier3d::prelude::Multibody, usize)> {
+    if !joints.live_multibody_joints.contains(&raw) {
+        return None;
+    }
+    joints.multibody_joints.get_mut(raw)
+}
+
 fn multibody_joint_from_builder(builder: JointBuilderKind) -> rapier3d::prelude::GenericJoint {
     match builder {
         JointBuilderKind::Fixed(b) => b.build().into(),
@@ -1094,6 +1122,9 @@ pub extern "C" fn world_insert_multibody_joint(
             wake_up.0 != 0,
         ) {
             Some(handle) => {
+                // Register before packing: the handle is only usable through this
+                // world, and `live_multibody_joint*` is what enforces that.
+                world.inner.live_multibody_joints.insert(handle);
                 clear_error();
                 pack_multibody_joint_handle(handle)
             }
@@ -1124,7 +1155,7 @@ pub extern "C" fn world_multibody_joint_set_motor(
             return Bool::FALSE;
         }
         let jh = unpack_multibody_joint_handle(handle);
-        let Some((mb, link_id)) = world.inner.multibody_joints.get_mut(jh) else {
+        let Some((mb, link_id)) = live_multibody_joint_mut(&mut world.inner, jh) else {
             set_error(ERR_NOT_FOUND, "multibody joint not found");
             return Bool::FALSE;
         };
@@ -1181,7 +1212,7 @@ pub extern "C" fn world_multibody_joint_set_max_force(
             return Bool::FALSE;
         }
         let jh = unpack_multibody_joint_handle(handle);
-        let Some((mb, link_id)) = world.inner.multibody_joints.get_mut(jh) else {
+        let Some((mb, link_id)) = live_multibody_joint_mut(&mut world.inner, jh) else {
             set_error(ERR_NOT_FOUND, "multibody joint not found");
             return Bool::FALSE;
         };
@@ -1229,7 +1260,7 @@ pub extern "C" fn world_multibody_joint_get_max_force(
             return f64::NAN;
         };
         let jh = unpack_multibody_joint_handle(handle);
-        let Some((mb, link_id)) = world.inner.multibody_joints.get(jh) else {
+        let Some((mb, link_id)) = live_multibody_joint(&world.inner, jh) else {
             set_error(ERR_NOT_FOUND, "multibody joint not found");
             return f64::NAN;
         };
@@ -1265,7 +1296,7 @@ pub extern "C" fn world_multibody_joint_get_velocity(
             return f64::NAN;
         };
         let jh = unpack_multibody_joint_handle(handle);
-        let Some((mb, link_id)) = world.inner.multibody_joints.get(jh) else {
+        let Some((mb, link_id)) = live_multibody_joint(&world.inner, jh) else {
             set_error(ERR_NOT_FOUND, "multibody joint not found");
             return f64::NAN;
         };
@@ -1320,7 +1351,7 @@ pub extern "C" fn world_multibody_joint_set_spring_damping(
             return Bool::FALSE;
         }
         let jh = unpack_multibody_joint_handle(handle);
-        let Some((mb, link_id)) = world.inner.multibody_joints.get_mut(jh) else {
+        let Some((mb, link_id)) = live_multibody_joint_mut(&mut world.inner, jh) else {
             set_error(ERR_NOT_FOUND, "multibody joint not found");
             return Bool::FALSE;
         };
@@ -1386,7 +1417,7 @@ pub extern "C" fn world_multibody_joint_brake(
             return Bool::FALSE;
         }
         let jh = unpack_multibody_joint_handle(handle);
-        let Some((mb, link_id)) = world.inner.multibody_joints.get_mut(jh) else {
+        let Some((mb, link_id)) = live_multibody_joint_mut(&mut world.inner, jh) else {
             set_error(ERR_NOT_FOUND, "multibody joint not found");
             return Bool::FALSE;
         };
@@ -1463,7 +1494,7 @@ pub extern "C" fn world_multibody_joint_get_coordinate(
             return f64::NAN;
         };
         let jh = unpack_multibody_joint_handle(handle);
-        let Some((mb, link_id)) = world.inner.multibody_joints.get_mut(jh) else {
+        let Some((mb, link_id)) = live_multibody_joint_mut(&mut world.inner, jh) else {
             set_error(ERR_NOT_FOUND, "multibody joint not found");
             return f64::NAN;
         };
@@ -1490,6 +1521,10 @@ pub extern "C" fn world_remove_multibody_joint(
             return Bool::FALSE;
         };
         let jh = unpack_multibody_joint_handle(handle);
+        // Drop the registration together with the joint: a later insert may reuse
+        // the index, and a stale entry would then accept a handle that no longer
+        // means anything.
+        world.inner.live_multibody_joints.remove(&jh);
         world.inner.multibody_joints.remove(jh, wake_up.0 != 0);
         clear_error();
         Bool::TRUE

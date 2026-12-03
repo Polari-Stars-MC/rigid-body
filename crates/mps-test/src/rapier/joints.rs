@@ -1,7 +1,7 @@
 #[cfg(test)]
 mod tests {
     use mps_core::rapier::error::{
-        ERR_INVALID_ARGUMENT, ERR_NOT_FOUND, ERR_NULL_POINTER, last_error_code,
+        ERR_INVALID_ARGUMENT, ERR_NOT_FOUND, ERR_NULL_POINTER, ERR_OK, last_error_code,
     };
     use mps_core::rapier::ffi::*;
     use mps_core::rapier::ffi::{BodyStatus, JointTypeDesc};
@@ -515,6 +515,36 @@ mod tests {
             mps_core::rapier::world::world_step(world, 1.0 / 60.0);
         }
         read_angle(world, hinge, axis)
+    }
+
+    /// A multibody-joint handle minted by one world must be refused by another.
+    ///
+    /// Handles pack `index` and `generation` but carry no world identity, so
+    /// `MultibodyJointSet::get` alone cannot tell "a joint of this world" from "a
+    /// number in range". This covers the case the per-world live set does catch:
+    /// a world that never created the joint at all. It deliberately does not
+    /// cover two worlds that fill their slots in the same order — those produce
+    /// bit-identical handles, which only a world-tagged encoding could separate.
+    #[test]
+    fn multibody_joint_handle_from_another_world_is_rejected() {
+        let source = make_world();
+        let (_fixed, _body, hinge) = revolute_pair(source);
+        let target = make_world();
+        let axis = JointAxisDesc::AngX as u32;
+
+        assert_eq!(
+            world_multibody_joint_set_motor(target, hinge, axis, 1.0, 10_000.0),
+            Bool::FALSE
+        );
+        assert_eq!(last_error_code(), ERR_NOT_FOUND);
+
+        // The handle still works on the world that minted it, so the refusal
+        // above is about ownership rather than a broken handle.
+        assert_eq!(
+            world_multibody_joint_set_motor(source, hinge, axis, 1.0, 10_000.0),
+            Bool::TRUE
+        );
+        assert_eq!(last_error_code(), ERR_OK);
     }
 
     #[test]

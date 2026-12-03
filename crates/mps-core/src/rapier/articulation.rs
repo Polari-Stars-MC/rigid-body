@@ -49,6 +49,7 @@ fn rollback_articulation(
     joints: &mut Vec<MultibodyJointHandle>,
 ) {
     for joint in joints.drain(..) {
+        world.inner.live_multibody_joints.remove(&joint);
         world.inner.multibody_joints.remove(joint, true);
     }
     for link in links.drain(..) {
@@ -223,7 +224,9 @@ pub extern "C" fn articulation_body_create(
                 };
                 // Implicit servo spring toward the initial target. `insert`
                 // already created the MultibodyLink; set the spring on it.
-                if let Some((mb, link_id)) = world.inner.multibody_joints.get_mut(jh)
+                world.inner.live_multibody_joints.insert(jh);
+                if let Some((mb, link_id)) =
+                    crate::rapier::joints::live_multibody_joint_mut(&mut world.inner, jh)
                     && let Some(link) = mb.link_mut(link_id)
                 {
                     // Angular X is the revolute DoF (index 3 = DIM + 0).
@@ -349,7 +352,9 @@ pub extern "C" fn articulation_body_set_joint_target(
             );
             return Bool::FALSE;
         };
-        let Some((mb, link_id)) = world.inner.multibody_joints.get_mut(jh) else {
+        let Some((mb, link_id)) =
+            crate::rapier::joints::live_multibody_joint_mut(&mut world.inner, jh)
+        else {
             set_error(
                 ERR_NOT_FOUND,
                 "articulation_body_set_joint_target: joint gone",
