@@ -32,6 +32,7 @@
 - [2026-12-03_19-46-21.md](logs/2026-12-03_19-46-21.md) — give the galaxy and lattice levels a big-number form at the archive boundary while the runtime stays f64
 - [2026-12-03_20-17-19.md](logs/2026-12-03_20-17-19.md) — build a star system from its stars so the barycentre and the S-type/P-type origin are derived instead of arranged by hand
 - [2026-12-03_20-28-58.md](logs/2026-12-03_20-28-58.md) — validate the graph's barycentre/stellar-system pairing as a whole-graph report instead of a construction rule
+- [2026-12-03_20-35-53.md](logs/2026-12-03_20-35-53.md) — route the last four bare frame/coordinate pairs in the source localisation through Anchored
 
 log: 2026-12-01 21:21:33 — restore the acceptance gate: Rust web audit, capability map removed, docs guards retargeted.
 log: 2026-12-01 23:08:18 — command 12 now reports ERR_UNSUPPORTED instead of applying at the centre of mass, and a link-time guard proves every header-declared symbol exists in the default build.
@@ -55,3 +56,4 @@ log: 2026-12-03 18:52:22 — make nearest_common_ancestor walk both frames up to
 log: 2026-12-03 19:46:21 — add the storage boundary (fixed-scale decimal micrometres for the galaxy, unbounded integers for the domain and sector lattices) so a save file can carry the upper frames without putting big numbers in the runtime path.
 log: 2026-12-03 20:17:19 — add StarSystem::build and attach_planet so a multiple-star system derives its mass-weighted barycentre, sits the stellar-system frame on it at a zero origin, and encodes S-type versus P-type as the planet frame origin.
 log: 2026-12-03 20:28:58 — add FrameGraph::validate_structure, which reports a dangling barycentre, a stellar system off its barycentre, a sector outside a galaxy and a level ordering violation, so the pairing rules are checked on demand instead of rejecting a half-built graph.
+log: 2026-12-03 20:35:53 — migrate the remaining source-localisation call sites to Anchored so no (frame, coordinate) pair travels as two arguments and the root frame is named rather than implied.

@@ -1644,9 +1644,15 @@ impl CosmosWorld {
                     .map(|p| p.local().to_vector()),
                 Some(_) => Some(src.position),
                 None => graph
-                    .position_from_root(probe_frame, Position::from_vector(src.position))
+                    .root_of(probe_frame)
+                    .and_then(|root| {
+                        graph.to_frame(
+                            Anchored::new(root, Position::from_vector(src.position)),
+                            probe_frame,
+                        )
+                    })
                     .ok()
-                    .map(|p| p.to_vector()),
+                    .map(|p| p.local().to_vector()),
             })
             .collect()
     }
@@ -1688,8 +1694,14 @@ impl CosmosWorld {
             Vector::ZERO
         } else {
             graph
-                .position_from_root(probe_frame, Position::from_vector(self.sun_position))
-                .map(|p| p.to_vector())
+                .root_of(probe_frame)
+                .and_then(|root| {
+                    graph.to_frame(
+                        Anchored::new(root, Position::from_vector(self.sun_position)),
+                        probe_frame,
+                    )
+                })
+                .map(|p| p.local().to_vector())
                 .unwrap_or(Vector::new(f64::NAN, f64::NAN, f64::NAN))
         };
 
@@ -1709,18 +1721,24 @@ impl CosmosWorld {
             // The source's authoritative position: in-frame coordinates when it has a frame, otherwise the root-frame cached view.
             let localized = match self.frames.state(s.handle) {
                 Some(st) if st.frame != probe_frame => graph
-                    .position_in(probe_frame, st.position, st.frame)
+                    .to_frame(Anchored::new(st.frame, st.position), probe_frame)
                     .ok()
-                    .map(|p| p.to_vector())
+                    .map(|p| p.local().to_vector())
                     .unwrap_or(Vector::new(f64::NAN, f64::NAN, f64::NAN)),
                 Some(st) => st.position.to_vector(),
                 None => graph
-                    .position_from_root(
-                        probe_frame,
-                        Position::from_vector(self.scratch_source_positions[idx]),
-                    )
+                    .root_of(probe_frame)
+                    .and_then(|root| {
+                        graph.to_frame(
+                            Anchored::new(
+                                root,
+                                Position::from_vector(self.scratch_source_positions[idx]),
+                            ),
+                            probe_frame,
+                        )
+                    })
                     .ok()
-                    .map(|p| p.to_vector())
+                    .map(|p| p.local().to_vector())
                     .unwrap_or(Vector::new(f64::NAN, f64::NAN, f64::NAN)),
             };
             if idx < self.scratch_source_positions_local.len() {
