@@ -15,7 +15,7 @@
 mod tests {
     use mps_cosmos::bodies::satellite_builder;
     use mps_cosmos::frames::{
-        Anchored, FrameError, FrameGraph, FrameId, FrameLevel, MAX_FRAME_DEPTH,
+        Anchored, FrameError, FrameGraph, FrameId, FrameLevel, MAX_FRAME_DEPTH, StructureIssueKind,
     };
     use mps_cosmos::gravity::{CelestialSource, point_mass_acceleration};
     use mps_cosmos::offset::{Offset, Position};
@@ -1692,5 +1692,123 @@ mod tests {
         assert_eq!(g.nearest_common_ancestor(moon, other_system), Some(bary));
         assert_eq!(g.nearest_common_ancestor(moon, lonely), None);
         assert_eq!(g.nearest_common_ancestor(moon, moon), Some(moon));
+    }
+
+    // ------------------------------------------ Structural validation
+
+    /// A graph built through [`StarSystem`](mps_cosmos::star_system::StarSystem) is clean:
+    /// the barycentre has its system, and the system sits on it.
+    #[test]
+    fn validate_structure_accepts_a_built_star_system() {
+        use mps_cosmos::star_system::{StarSpec, StarSystem};
+        let mut g = FrameGraph::new();
+        let galaxy = g.add_root_leveled(FrameLevel::Galaxy);
+        let _system = StarSystem::build(
+            &mut g,
+            galaxy,
+            1.327_124_400_18e20,
+            &[StarSpec::centred(1.989e30)],
+        )
+        .expect("valid system");
+
+        assert_eq!(
+            g.validate_structure(),
+            Vec::new(),
+            "a system built by the builder must report no issues"
+        );
+    }
+
+    /// A barycentre with nothing hanging from it anchors nothing: the check reports it, and
+    /// reports it against the barycentre's own id so a diagnostic can point at it.
+    #[test]
+    fn validate_structure_reports_a_dangling_barycenter() {
+        let mut g = FrameGraph::new();
+        let galaxy = g.add_root_leveled(FrameLevel::Galaxy);
+        let bary = g
+            .add_child_leveled(
+                galaxy,
+                Offset::new(1.0e17, 0.0, 0.0),
+                None,
+                Vector::ZERO,
+                FrameLevel::Barycenter,
+            )
+            .unwrap();
+
+        let issues = g.validate_structure();
+        assert_eq!(issues.len(), 1, "got {issues:?}");
+        assert_eq!(issues[0].frame, bary);
+        assert_eq!(
+            issues[0].kind,
+            StructureIssueKind::BarycenterWithoutStellarSystem
+        );
+
+        // Adding the system clears it - the check is about the whole graph, not a snapshot.
+        g.add_child_leveled(
+            bary,
+            Offset::ZERO,
+            None,
+            Vector::ZERO,
+            FrameLevel::StellarSystem,
+        )
+        .unwrap();
+        assert_eq!(g.validate_structure(), Vec::new());
+    }
+
+    /// A stellar system that does not sit on its barycentre throws away the precision the
+    /// level exists for; the report says by how much.
+    #[test]
+    fn validate_structure_reports_a_stellar_system_off_the_barycenter() {
+        let mut g = FrameGraph::new();
+        let galaxy = g.add_root_leveled(FrameLevel::Galaxy);
+        let bary = g
+            .add_child_leveled(
+                galaxy,
+                Offset::new(1.0e17, 0.0, 0.0),
+                None,
+                Vector::ZERO,
+                FrameLevel::Barycenter,
+            )
+            .unwrap();
+        // 1e9 m of needless offset at the scale where the grid is still metres.
+        g.add_child_leveled(
+            bary,
+            Offset::new(1.0e9, 0.0, 0.0),
+            None,
+            Vector::ZERO,
+            FrameLevel::StellarSystem,
+        )
+        .unwrap();
+
+        let issues = g.validate_structure();
+        assert_eq!(issues.len(), 1, "got {issues:?}");
+        match issues[0].kind {
+            StructureIssueKind::StellarSystemNotOnBarycenter { offset_m } => {
+                assert!((offset_m - 1.0e9).abs() < 1.0, "got {offset_m:e}");
+            }
+            other => panic!("expected StellarSystemNotOnBarycenter, got {other:?}"),
+        }
+    }
+
+    /// A sector is a block of a galaxy lattice, so anywhere else its integer index is
+    /// meaningless. The constructor allows the pair (only the ordering is checked there), so
+    /// this is exactly what the validator is for.
+    #[test]
+    fn validate_structure_reports_a_sector_outside_a_galaxy() {
+        let mut g = FrameGraph::new();
+        let universe = g.add_root_leveled(FrameLevel::Universe);
+        let stray = g
+            .add_child_leveled(
+                universe,
+                Offset::new(1.0, 0.0, 0.0),
+                None,
+                Vector::ZERO,
+                FrameLevel::Sector,
+            )
+            .unwrap();
+
+        let issues = g.validate_structure();
+        assert_eq!(issues.len(), 1, "got {issues:?}");
+        assert_eq!(issues[0].frame, stray);
+        assert_eq!(issues[0].kind, StructureIssueKind::SectorOutsideGalaxy);
     }
 }

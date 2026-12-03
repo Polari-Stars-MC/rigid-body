@@ -8,6 +8,9 @@ mod create;
 mod edit;
 mod query;
 mod transform;
+mod validate;
+
+pub use validate::{StructureIssue, StructureIssueKind};
 
 use super::{Frame, FrameId, FrameLevel};
 use crate::offset::Offset;

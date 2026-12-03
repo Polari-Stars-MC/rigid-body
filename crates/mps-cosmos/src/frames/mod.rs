@@ -76,6 +76,7 @@ pub use anchored::Anchored;
 pub use error::FrameError;
 pub use frame::Frame;
 pub use graph::FrameGraph;
+pub use graph::{StructureIssue, StructureIssueKind};
 pub use hierarchy::LevelInfo;
 pub use id::FrameId;
 pub use level::{FrameLevel, MAX_FRAME_DEPTH};
