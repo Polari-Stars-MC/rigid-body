@@ -60,6 +60,8 @@ Corrections proven by reading the sources; every item carries the file that prov
 - [ ] Decide the feature-gated ABI contract: default stubs, feature-specific headers, or an explicit union-header contract.
 - [ ] Decide and implement Cosmos body removal, body angular velocity/torque, and flight C ABI; keep collision in design review.
 
+- [ ] ASAN reports a heap-use-after-free when a destroyed `WorldHandle` is passed back in: the stale-handle check reads `magic` (offset 22408 of the 22416-byte allocation) after `Box::from_raw` freed it. `double_destroy_is_rejected_instead_of_freeing_twice` and `entry_points_reject_a_destroyed_handle` exercise this path on purpose. A magic word inside the freed allocation cannot detect a stale handle safely; it needs a live-handle registry or a never-freed slot. The `types.rs` comment calling `magic` the first field is also wrong, because Rust reorders the fields.
+
 ### Numerical and physics
 
 - [ ] Re-derive and benchmark J3/J4, 1PN/2PN, and full Lambert convergence including retrograde transfers; current code has domain and finite-result guards only.
@@ -90,8 +92,8 @@ Corrections proven by reading the sources; every item carries the file that prov
 - [x] Use shared chapter styles for Force Queue, Moons and Soft Body. Allow long identifiers to wrap in narrow prose columns.
 - [x] Refresh the page metadata and favicon.
 - [x] Localize the new UI, hero, navigation and footer. Replace the obsolete 107 / 557 / 720 figures with generated metrics.
-- [ ] Complete the chapter-by-chapter editorial pass in both Fluent catalogs.
-- [x] Run package formatting, Clippy, web-audit and the mirror locale guard. Capture in-memory headless screenshots at 1440, 1024 and 390 px and exercise search, language deep links and the mobile drawer. Verify the narrow-screen wrapping rule against the rendered content.
+- [ ] Complete the chapter-by-chapter editorial pass in both Fluent catalogs. Editing `.ftl` requires an exception to the repository's file-format rule.
+- [x] Run package formatting, Clippy, web-audit and the mirror locale guard. Capture in-memory headless screenshots at 1440, 1024 and 390 px and exercise search, language deep links and the mobile drawer. The final SSR build rendered both languages at all three widths with document width equal to viewport width in all six cases.
 
 ## Next steps
 

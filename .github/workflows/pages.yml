@@ -23,9 +23,6 @@ jobs:
   build:
     name: Build and export static site
     runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -184,6 +181,19 @@ jobs:
         with:
           path: _site
 
+  # Deploy runs as its own job. When it ran as the next step of `build`, it
+  # queried the run's artifacts about one second after the upload finalized and
+  # intermittently found none ("No artifacts named github-pages were found"),
+  # failing an otherwise good export. A separate job starts only after `build`
+  # has completed, by which time the artifact is listed.
+  deploy:
+    name: Deploy to GitHub Pages
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v5

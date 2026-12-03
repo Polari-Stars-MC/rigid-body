@@ -299,6 +299,10 @@ jobs:
     name: Miri (nightly, non-blocking)
     runs-on: ubuntu-latest
     continue-on-error: true
+    # Without a limit a slow interpreted test holds the job for the 6-hour
+    # default and the run never finishes; the selected tests take seconds
+    # natively, so 45 minutes is ample headroom.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
@@ -320,10 +324,18 @@ jobs:
           # Handle packing casts integers to pointers; Miri needs this to follow
           # provenance rather than rejecting every handle round trip.
           MIRIFLAGS: -Zmiri-permissive-provenance
+        # The two skipped tests are pure numerical loops with no pointer work
+        # (6.7 s and 3.1 s natively in a debug build, against milliseconds for
+        # every other selected test). Under Miri the run stalled right after
+        # `bifurcation_lorenz_produces_points` for almost two hours until it was
+        # cancelled, so this job never completed. Native `cargo test` still
+        # runs both.
         run: >
           cargo miri test -p mps-test --lib --
           rapier::math rapier::integrators rapier::chaos rapier::relativity
           rapier::registry rapier::ffi_finiteness
+          --skip rapier::chaos::tests::lyapunov_rosenstein_works
+          --skip rapier::chaos::tests::chaos_detect_logistic_chaotic
 
   asan:
     name: AddressSanitizer (nightly, non-blocking)
