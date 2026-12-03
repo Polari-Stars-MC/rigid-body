@@ -97,7 +97,7 @@ impl StarSpec {
         Self::circular(mass_kg, 0.0)
     }
 
-    fn validate(self, stars: usize) -> Result<(), StarSystemError> {
+    fn validate(self) -> Result<(), StarSystemError> {
         if !self.mass_kg.is_finite() || self.mass_kg <= 0.0 {
             return Err(StarSystemError::InvalidStar);
         }
@@ -115,9 +115,6 @@ impl StarSpec {
         if !(0.0..1.0).contains(&self.eccentricity) {
             return Err(StarSystemError::InvalidEccentricity);
         }
-        // A single star has nothing to orbit: a non-zero axis is meaningless but harmless,
-        // and rejecting it would force callers to special-case the primary of every system.
-        let _ = stars;
         Ok(())
     }
 
@@ -147,6 +144,43 @@ impl StarSpec {
             state.position.z,
         ))
     }
+}
+
+/// The barycentre in the parent frame and each star's offset from it, in the order given.
+///
+/// One function so [`StarSystem::build`] and [`StarSpec::star_offsets`] cannot disagree: a host
+/// that places an S-type planet must get the same origin the builder would have used.
+fn stars_relative_to_the_barycenter(
+    mu: f64,
+    stars: &[StarSpec],
+) -> Result<(Vec<Position>, Position), StarSystemError> {
+    let single = stars.len() == 1;
+    let mut positions = Vec::with_capacity(stars.len());
+    for star in stars {
+        positions.push(star.position_at_epoch(mu, single)?);
+    }
+    let total_mass: f64 = stars.iter().map(|s| s.mass_kg).sum();
+    if !total_mass.is_finite() || total_mass <= 0.0 {
+        return Err(StarSystemError::InvalidStar);
+    }
+    let mut weighted = [0.0f64; 3];
+    for (star, position) in stars.iter().zip(&positions) {
+        let (x, y, z) = position.xyz();
+        let weight = star.mass_kg / total_mass;
+        weighted[0] += weight * x;
+        weighted[1] += weight * y;
+        weighted[2] += weight * z;
+    }
+    let barycenter = Position::new(weighted[0], weighted[1], weighted[2]);
+    let (bx, by, bz) = barycenter.xyz();
+    let offsets = positions
+        .iter()
+        .map(|position| {
+            let (x, y, z) = position.xyz();
+            Position::new(x - bx, y - by, z - bz)
+        })
+        .collect();
+    Ok((offsets, barycenter))
 }
 
 /// How a planet attaches to a star system.
@@ -189,34 +223,20 @@ impl StarSystem {
         if stars.is_empty() {
             return Err(StarSystemError::NoStars);
         }
-        let single = stars.len() == 1;
         for star in stars {
-            star.validate(stars.len())?;
+            star.validate()?;
         }
 
-        // Where each star sits relative to the barycentre, and the weighted mean that says
-        // where the barycentre is relative to the parent.
-        let mut positions = Vec::with_capacity(stars.len());
-        for star in stars {
-            positions.push(star.position_at_epoch(mu, single)?);
-        }
-        let total_mass: f64 = stars.iter().map(|s| s.mass_kg).sum();
-        if !total_mass.is_finite() || total_mass <= 0.0 {
-            return Err(StarSystemError::InvalidStar);
-        }
-        let mut weighted = [0.0f64; 3];
-        for (star, position) in stars.iter().zip(&positions) {
-            let (x, y, z) = position.xyz();
-            let w = star.mass_kg / total_mass;
-            weighted[0] += w * x;
-            weighted[1] += w * y;
-            weighted[2] += w * z;
-        }
-        let barycenter_position = Position::new(weighted[0], weighted[1], weighted[2]);
+        // The mass-weighted barycentre in the parent frame, and each star's offset from it.
+        let (offsets, barycenter_position) = stars_relative_to_the_barycenter(mu, stars)?;
 
         let barycenter = graph.add_child_leveled(
             parent,
-            Offset::new(weighted[0], weighted[1], weighted[2]),
+            Offset::new(
+                barycenter_position.xyz().0,
+                barycenter_position.xyz().1,
+                barycenter_position.xyz().2,
+            ),
             None,
             rapier3d::prelude::Vector::ZERO,
             FrameLevel::Barycenter,
@@ -232,13 +252,9 @@ impl StarSystem {
         // Stars are anchors, not frames: their coordinates are expressed in the system frame,
         // whose origin is the barycentre, so subtracting the mean above puts the system origin
         // at zero and leaves each star at its own offset from it.
-        let stars = positions
+        let stars = offsets
             .iter()
-            .map(|position| {
-                let (x, y, z) = position.xyz();
-                let (bx, by, bz) = barycenter_position.xyz();
-                Anchored::new(system, Position::new(x - bx, y - by, z - bz))
-            })
+            .map(|offset| Anchored::new(system, *offset))
             .collect();
 
         Ok(Self {
@@ -288,12 +304,39 @@ impl StarSystem {
                 Offset::new(x, y, z)
             }
         };
-        Ok(graph.add_child_leveled(
-            system.system,
-            origin,
-            None,
-            rapier3d::prelude::Vector::ZERO,
-            FrameLevel::Planet,
-        )?)
+        attach_planet_at(graph, system.system, origin)
     }
+}
+
+/// Where each star sits relative to the barycentre, in the order given.
+///
+/// The same computation [`StarSystem::build`] performs, exposed so a host that only kept the
+/// description (the C ABI does, for example) can place an S-type planet on a star without
+/// reproducing the mass weighting - and without the chance of doing it differently.
+pub fn star_offsets(mu: f64, stars: &[StarSpec]) -> Result<Vec<Position>, StarSystemError> {
+    if stars.is_empty() {
+        return Err(StarSystemError::NoStars);
+    }
+    for star in stars {
+        star.validate()?;
+    }
+    Ok(stars_relative_to_the_barycenter(mu, stars)?.0)
+}
+
+/// Creates a planet frame under `system`, with its origin at `origin` in that frame.
+///
+/// The primitive behind [`StarSystem::attach_planet`]: the zero offset means "orbits the
+/// barycentre" (P-type), a star's offset means "orbits that star" (S-type).
+pub fn attach_planet_at(
+    graph: &mut FrameGraph,
+    system: FrameId,
+    origin: Offset,
+) -> Result<FrameId, StarSystemError> {
+    Ok(graph.add_child_leveled(
+        system,
+        origin,
+        None,
+        rapier3d::prelude::Vector::ZERO,
+        FrameLevel::Planet,
+    )?)
 }

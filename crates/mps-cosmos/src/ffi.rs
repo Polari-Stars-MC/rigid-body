@@ -35,7 +35,7 @@ use crate::error::{
 };
 
 use crate::bodies::{CosmosRigidBodyBuilder, fixed_body_builder, satellite_builder};
-use crate::frames::{FrameError, FrameId};
+use crate::frames::{Anchored, FrameError, FrameId};
 use crate::gravity::CelestialSource;
 use crate::offset::{Offset, Position};
 use crate::world::{CosmosWorld, CosmosWorldConfig, OrbitIntegration, StepResult, StepSkipReason};
@@ -3509,5 +3509,447 @@ pub extern "C" fn cosmos_world_celestial_count(world: *const CosmosWorld) -> u32
             return 0;
         };
         u32::try_from(w.celestials().len()).unwrap_or(u32::MAX)
+    })
+}
+
+// ---------------------------------------------------------------------------------------
+// Belts and comets, and star systems (additive: new names only).
+//
+// These five functions expose `crate::belt` and `crate::star_system` to C. They follow the
+// same rules as everything else in this file: `ffi_guard` around every body, a `u32` status
+// where **0 is success** (the frame builders return a handle instead, so their 0 means
+// "invalid"), and no existing name or parameter touched.
+// ---------------------------------------------------------------------------------------
+
+/// A belt described by an orbit family, mirroring [`crate::belt::BeltSpec`].
+///
+/// Every range is inclusive and must be ordered; `count` is the nominal population (never
+/// iterated) and `seed` is what makes two otherwise identical belts differ. A save file only
+/// has to keep these numbers - every body is derived from them.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct CosmosBeltSpec {
+    /// The frame the belt lives in (a handle from `cosmos_frame_add_*`).
+    pub parent: u32,
+    /// Gravitational parameter of the central body [m^3/s^2].
+    pub mu: f64,
+    /// Inclusive semi-major axis range [m].
+    pub semi_major_axis_min: f64,
+    /// Inclusive semi-major axis range [m].
+    pub semi_major_axis_max: f64,
+    /// Inclusive eccentricity range (`max < 1`).
+    pub eccentricity_min: f64,
+    /// Inclusive eccentricity range (`max < 1`).
+    pub eccentricity_max: f64,
+    /// Inclusive inclination range [rad].
+    pub inclination_min: f64,
+    /// Inclusive inclination range [rad].
+    pub inclination_max: f64,
+    /// Inclusive true-anomaly range [rad].
+    pub phase_min: f64,
+    /// Inclusive true-anomaly range [rad].
+    pub phase_max: f64,
+    /// Inclusive body radius range [m].
+    pub radius_min: f64,
+    /// Inclusive body radius range [m].
+    pub radius_max: f64,
+    /// Nominal population (used to scale sampling, never to iterate).
+    pub count: u64,
+    /// Deterministic seed: the only thing that distinguishes two otherwise identical belts.
+    pub seed: u64,
+}
+
+/// One derived belt body, in the belt's parent frame.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct CosmosBeltParticle {
+    /// The frame the coordinate is expressed in (the belt's parent).
+    pub frame: u32,
+    /// Position [m].
+    pub x: f64,
+    /// Position [m].
+    pub y: f64,
+    /// Position [m].
+    pub z: f64,
+    /// Body radius [m].
+    pub radius_m: f64,
+}
+
+/// One star of a multiple system, mirroring [`crate::star_system::StarSpec`].
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct CosmosStarSpec {
+    /// Mass [kg].
+    pub mass_kg: f64,
+    /// Semi-major axis of this star's orbit around the barycentre [m].
+    pub semi_major_axis_m: f64,
+    /// Eccentricity (`0 <= e < 1`).
+    pub eccentricity: f64,
+    /// Inclination [rad].
+    pub inclination_rad: f64,
+    /// Longitude of the ascending node [rad].
+    pub raan_rad: f64,
+    /// Argument of periapsis [rad].
+    pub argument_of_periapsis_rad: f64,
+    /// True anomaly at the epoch [rad].
+    pub phase_rad: f64,
+}
+
+/// Where one star sits, in the stellar-system frame ([m]).
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct CosmosStarAnchor {
+    /// Offset from the barycentre [m].
+    pub x: f64,
+    /// Offset from the barycentre [m].
+    pub y: f64,
+    /// Offset from the barycentre [m].
+    pub z: f64,
+}
+
+/// The description is not usable: a non-positive `mu`, an inverted range, `count == 0` or an
+/// eccentricity of 1 or more.
+pub const COSMOS_SPEC_INVALID: u32 = 1020;
+/// The output buffer was smaller than the result; the first `capacity` entries were written
+/// and `written` says how many fit.
+pub const COSMOS_SPEC_TRUNCATED: u32 = 1021;
+/// The query frame is not the belt's parent frame: coordinates in different frames are not
+/// the same kind of value, so this is an error rather than an empty list.
+pub const COSMOS_SPEC_FOREIGN_FRAME: u32 = 1022;
+
+/// Builds a [`crate::belt::BeltSpec`] from the C description.
+fn belt_spec_from_c(
+    spec: &CosmosBeltSpec,
+) -> Result<crate::belt::BeltSpec, crate::belt::BeltError> {
+    crate::belt::BeltSpec::new(
+        frame_arg(spec.parent),
+        spec.mu,
+        (spec.semi_major_axis_min, spec.semi_major_axis_max),
+        (spec.eccentricity_min, spec.eccentricity_max),
+        (spec.inclination_min, spec.inclination_max),
+        (spec.phase_min, spec.phase_max),
+        (spec.radius_min, spec.radius_max),
+        spec.count,
+        spec.seed,
+    )
+}
+
+/// Maps a belt error onto the status codes above.
+fn belt_error_code(error: crate::belt::BeltError) -> u32 {
+    match error {
+        crate::belt::BeltError::InvalidMu
+        | crate::belt::BeltError::InvalidRange
+        | crate::belt::BeltError::EmptyBelt => COSMOS_SPEC_INVALID,
+        crate::belt::BeltError::ForeignFrame => COSMOS_SPEC_FOREIGN_FRAME,
+    }
+}
+
+/// Maps a star-system error onto the status codes above (frame failures reuse the frame codes).
+fn star_system_error_code(error: crate::star_system::StarSystemError) -> u32 {
+    use crate::star_system::StarSystemError;
+    match error {
+        StarSystemError::NoStars | StarSystemError::InvalidStar => COSMOS_SPEC_INVALID,
+        StarSystemError::InvalidEccentricity => COSMOS_SPEC_INVALID,
+        StarSystemError::InvalidOrbit => COSMOS_SPEC_INVALID,
+        StarSystemError::Frame(e) => frame_error_code(e),
+    }
+}
+
+/// Validates a belt description without creating anything. Returns 0 when it is usable, or
+/// [`COSMOS_SPEC_INVALID`].
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_belt_validate(spec: *const CosmosBeltSpec) -> u32 {
+    ffi_guard(ERR_NULL_POINTER, || {
+        let Some(spec) = (unsafe { spec.as_ref() }) else {
+            set_error(ERR_NULL_POINTER, "belt spec is null");
+            return ERR_NULL_POINTER;
+        };
+        match belt_spec_from_c(spec) {
+            Ok(_) => ERR_OK,
+            Err(e) => {
+                set_error(COSMOS_SPEC_INVALID, "belt description is not usable");
+                belt_error_code(e)
+            }
+        }
+    })
+}
+
+/// Derives the `index`-th body of a belt. The same index always yields the same body.
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_belt_particle(
+    spec: *const CosmosBeltSpec,
+    index: u64,
+    out: *mut CosmosBeltParticle,
+) -> u32 {
+    ffi_guard(ERR_NULL_POINTER, || {
+        let Some(spec) = (unsafe { spec.as_ref() }) else {
+            set_error(ERR_NULL_POINTER, "belt spec is null");
+            return ERR_NULL_POINTER;
+        };
+        let Some(out) = (unsafe { out.as_mut() }) else {
+            set_error(ERR_NULL_POINTER, "output pointer is null");
+            return ERR_NULL_POINTER;
+        };
+        let Ok(belt) = belt_spec_from_c(spec) else {
+            set_error(COSMOS_SPEC_INVALID, "belt description is not usable");
+            return COSMOS_SPEC_INVALID;
+        };
+        let particle = belt.particle(index);
+        let (x, y, z) = particle.anchored.local().xyz();
+        *out = CosmosBeltParticle {
+            frame: particle.anchored.frame().index() + 1,
+            x,
+            y,
+            z,
+            radius_m: particle.radius_m,
+        };
+        ERR_OK
+    })
+}
+
+/// Deterministic near-field sample: draws `budget` candidates and keeps those inside `radius_m`
+/// of `(x, y, z)` **expressed in `frame`**, which must be the belt's parent.
+///
+/// This is a sample, not an enumeration: the cost is `budget`, not the population. Writes at
+/// most `capacity` entries and stores how many were written in `written`; returns
+/// [`COSMOS_SPEC_TRUNCATED`] when there were more hits than `capacity`.
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_belt_particles_near(
+    spec: *const CosmosBeltSpec,
+    frame: u32,
+    x: f64,
+    y: f64,
+    z: f64,
+    radius_m: f64,
+    budget: u32,
+    out: *mut CosmosBeltParticle,
+    capacity: u32,
+    written: *mut u32,
+) -> u32 {
+    ffi_guard(ERR_NULL_POINTER, || {
+        let Some(spec) = (unsafe { spec.as_ref() }) else {
+            set_error(ERR_NULL_POINTER, "belt spec is null");
+            return ERR_NULL_POINTER;
+        };
+        let Some(written) = (unsafe { written.as_mut() }) else {
+            set_error(ERR_NULL_POINTER, "written pointer is null");
+            return ERR_NULL_POINTER;
+        };
+        *written = 0;
+        let Ok(belt) = belt_spec_from_c(spec) else {
+            set_error(COSMOS_SPEC_INVALID, "belt description is not usable");
+            return COSMOS_SPEC_INVALID;
+        };
+        let at = Anchored::new(frame_arg(frame), Position::new(x, y, z));
+        let hits = match belt.particles_near(at, radius_m, budget as usize) {
+            Ok(hits) => hits,
+            Err(e) => {
+                set_error(
+                    COSMOS_SPEC_FOREIGN_FRAME,
+                    "query frame is not the belt's parent",
+                );
+                return belt_error_code(e);
+            }
+        };
+        let capacity = capacity as usize;
+        if capacity > 0 && out.is_null() {
+            set_error(
+                ERR_NULL_POINTER,
+                "output buffer is null but capacity is not zero",
+            );
+            return ERR_NULL_POINTER;
+        }
+        let mut truncated = false;
+        for (slot, particle) in hits.iter().take(capacity).enumerate() {
+            let (px, py, pz) = particle.anchored.local().xyz();
+            // SAFETY: `capacity` entries were checked to be writable by the caller.
+            unsafe {
+                out.add(slot).write(CosmosBeltParticle {
+                    frame: particle.anchored.frame().index() + 1,
+                    x: px,
+                    y: py,
+                    z: pz,
+                    radius_m: particle.radius_m,
+                });
+            }
+        }
+        *written = hits.len().min(capacity) as u32;
+        if hits.len() > capacity {
+            truncated = true;
+        }
+        if truncated {
+            set_error(
+                COSMOS_SPEC_TRUNCATED,
+                "output buffer too small for every hit",
+            );
+            COSMOS_SPEC_TRUNCATED
+        } else {
+            ERR_OK
+        }
+    })
+}
+
+/// Builds a barycentre and a stellar-system frame from `count` stars under `parent`.
+///
+/// Writes the two frame handles to `out_barycenter` / `out_system` and returns 0. The system
+/// frame's origin is the barycentre, so a P-type planet attaches there with a zero origin.
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_star_system_build(
+    world: *mut CosmosWorld,
+    parent: u32,
+    mu: f64,
+    stars: *const CosmosStarSpec,
+    count: u32,
+    out_barycenter: *mut u32,
+    out_system: *mut u32,
+) -> u32 {
+    ffi_guard(ERR_NULL_POINTER, || {
+        let Some(w) = (unsafe { world.as_mut() }) else {
+            set_error(ERR_NULL_POINTER, "cosmos world is null");
+            return ERR_NULL_POINTER;
+        };
+        let (Some(out_barycenter), Some(out_system)) =
+            (unsafe { out_barycenter.as_mut() }, unsafe {
+                out_system.as_mut()
+            })
+        else {
+            set_error(ERR_NULL_POINTER, "output pointer is null");
+            return ERR_NULL_POINTER;
+        };
+        if count == 0 {
+            set_error(COSMOS_SPEC_INVALID, "a star system needs at least one star");
+            return COSMOS_SPEC_INVALID;
+        }
+        if stars.is_null() {
+            set_error(ERR_NULL_POINTER, "star array is null");
+            return ERR_NULL_POINTER;
+        };
+        let specs: Vec<crate::star_system::StarSpec> = (0..count as usize)
+            .map(|i| {
+                // SAFETY: the caller guarantees `count` valid entries.
+                let star = unsafe { &*stars.add(i) };
+                crate::star_system::StarSpec {
+                    mass_kg: star.mass_kg,
+                    semi_major_axis_m: star.semi_major_axis_m,
+                    eccentricity: star.eccentricity,
+                    inclination_rad: star.inclination_rad,
+                    raan_rad: star.raan_rad,
+                    argument_of_periapsis_rad: star.argument_of_periapsis_rad,
+                    phase_rad: star.phase_rad,
+                }
+            })
+            .collect();
+        match crate::star_system::StarSystem::build(
+            w.frames_mut().graph_mut(),
+            frame_arg(parent),
+            mu,
+            &specs,
+        ) {
+            Ok(system) => {
+                *out_barycenter = system.barycenter().index() + 1;
+                *out_system = system.system().index() + 1;
+                ERR_OK
+            }
+            Err(e) => {
+                set_error(COSMOS_SPEC_INVALID, "star system rejected");
+                star_system_error_code(e)
+            }
+        }
+    })
+}
+
+/// Where star `index` of that description sits **relative to the barycentre**, which is the
+/// origin to pass to [`cosmos_star_system_attach_planet`] for an S-type planet.
+///
+/// A pure computation from the same description the build used, so the host does not have to
+/// reproduce the mass weighting (or get it wrong) to place a planet on a star.
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_star_system_star_position(
+    mu: f64,
+    stars: *const CosmosStarSpec,
+    count: u32,
+    index: u32,
+    out: *mut CosmosStarAnchor,
+) -> u32 {
+    ffi_guard(ERR_NULL_POINTER, || {
+        let Some(out) = (unsafe { out.as_mut() }) else {
+            set_error(ERR_NULL_POINTER, "output pointer is null");
+            return ERR_NULL_POINTER;
+        };
+        if count == 0 || index >= count {
+            set_error(COSMOS_SPEC_INVALID, "star index out of range");
+            return COSMOS_SPEC_INVALID;
+        }
+        if stars.is_null() {
+            set_error(ERR_NULL_POINTER, "star array is null");
+            return ERR_NULL_POINTER;
+        };
+        let specs: Vec<crate::star_system::StarSpec> = (0..count as usize)
+            .map(|i| {
+                // SAFETY: the caller guarantees `count` valid entries.
+                let star = unsafe { &*stars.add(i) };
+                crate::star_system::StarSpec {
+                    mass_kg: star.mass_kg,
+                    semi_major_axis_m: star.semi_major_axis_m,
+                    eccentricity: star.eccentricity,
+                    inclination_rad: star.inclination_rad,
+                    raan_rad: star.raan_rad,
+                    argument_of_periapsis_rad: star.argument_of_periapsis_rad,
+                    phase_rad: star.phase_rad,
+                }
+            })
+            .collect();
+        match crate::star_system::star_offsets(mu, &specs) {
+            Ok(offsets) => {
+                let (x, y, z) = offsets[index as usize].xyz();
+                *out = CosmosStarAnchor { x, y, z };
+                ERR_OK
+            }
+            Err(e) => {
+                set_error(COSMOS_SPEC_INVALID, "star description rejected");
+                star_system_error_code(e)
+            }
+        }
+    })
+}
+
+/// Creates a planet frame under the stellar-system frame `system`, with its origin at
+/// `(x, y, z)` in that frame.
+///
+/// Pass the zero vector for a P-type planet (orbits the barycentre) or the value from
+/// [`cosmos_star_system_star_position`] for an S-type one (orbits that star). Writes the new
+/// frame handle to `out_planet` and returns 0.
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_star_system_attach_planet(
+    world: *mut CosmosWorld,
+    system: u32,
+    x: f64,
+    y: f64,
+    z: f64,
+    out_planet: *mut u32,
+) -> u32 {
+    ffi_guard(ERR_NULL_POINTER, || {
+        let Some(w) = (unsafe { world.as_mut() }) else {
+            set_error(ERR_NULL_POINTER, "cosmos world is null");
+            return ERR_NULL_POINTER;
+        };
+        let Some(out_planet) = (unsafe { out_planet.as_mut() }) else {
+            set_error(ERR_NULL_POINTER, "output pointer is null");
+            return ERR_NULL_POINTER;
+        };
+        match crate::star_system::attach_planet_at(
+            w.frames_mut().graph_mut(),
+            frame_arg(system),
+            Offset::new(x, y, z),
+        ) {
+            Ok(id) => {
+                *out_planet = id.index() + 1;
+                ERR_OK
+            }
+            Err(e) => {
+                set_error(ERR_INVALID_ARGUMENT, "planet attach rejected");
+                star_system_error_code(e)
+            }
+        }
     })
 }

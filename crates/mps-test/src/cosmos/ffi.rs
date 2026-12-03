@@ -21,9 +21,15 @@
 
 use mps_cosmos::bodies::satellite_builder;
 use mps_cosmos::ffi::{
-    cosmos_world_dynamic_body_snapshot, cosmos_world_dynamic_body_snapshot_count,
+    COSMOS_SPEC_FOREIGN_FRAME, COSMOS_SPEC_INVALID, CosmosBeltParticle, CosmosBeltSpec,
+    CosmosStarAnchor, CosmosStarSpec, cosmos_belt_particle, cosmos_belt_particles_near,
+    cosmos_belt_validate, cosmos_frame_add_child_leveled, cosmos_frame_add_root,
+    cosmos_frame_level, cosmos_star_system_attach_planet, cosmos_star_system_build,
+    cosmos_star_system_star_position, cosmos_world_dynamic_body_snapshot,
+    cosmos_world_dynamic_body_snapshot_count,
 };
 use mps_cosmos::world::{CosmosWorld, CosmosWorldConfig, OrbitIntegration, RelativisticCorrection};
+use mps_formula::error::{ERR_NULL_POINTER, ERR_OK};
 use rapier3d::prelude::Vector;
 
 /// The default cosmos configuration (no celestial / sun registered; used for pure structural tests of the snapshot count + flattened layout).
@@ -1500,4 +1506,212 @@ fn insert_body_reports_zero_on_failure() {
         "a null builder is a failure, not a silent success"
     );
     assert_eq!(world.bodies().len(), 0, "no body may be created");
+}
+
+// ---------------------------------------------------------------------------------------
+// Belts and star systems (additive exports; see `mps_cosmos::belt` and
+// `mps_cosmos::star_system`). The point of these tests is that the C shape and the Rust
+// shape agree: the same description must derive the same bodies, and the frame the host is
+// told to attach a planet to must be the frame the builder would have produced.
+// ---------------------------------------------------------------------------------------
+
+/// Solar gravitational parameter, used by the star-system fixtures.
+const MU_SOLAR: f64 = 1.327_124_400_18e20;
+
+/// A plausible main-belt description in frame `parent`.
+fn belt_spec(parent: u32) -> CosmosBeltSpec {
+    CosmosBeltSpec {
+        parent,
+        mu: 1.327_124_400_18e20,
+        semi_major_axis_min: 3.1e11,
+        semi_major_axis_max: 4.9e11,
+        eccentricity_min: 0.0,
+        eccentricity_max: 0.2,
+        inclination_min: 0.0,
+        inclination_max: 0.3,
+        phase_min: 0.0,
+        phase_max: std::f64::consts::TAU,
+        radius_min: 100.0,
+        radius_max: 50_000.0,
+        count: 1_000_000,
+        seed: 0x00C0_FFEE_1234_5678,
+    }
+}
+
+/// One star of a two-star system, written the way a host would.
+fn star_spec(mass_kg: f64, phase_rad: f64) -> CosmosStarSpec {
+    CosmosStarSpec {
+        mass_kg,
+        semi_major_axis_m: 1.0e11,
+        eccentricity: 0.0,
+        inclination_rad: 0.0,
+        raan_rad: 0.0,
+        argument_of_periapsis_rad: 0.0,
+        phase_rad,
+    }
+}
+
+/// The belt exports derive the same body twice and reject what cannot mean anything.
+#[test]
+fn belt_exports_round_trip_and_validate() {
+    let spec = belt_spec(1);
+    assert_eq!(
+        cosmos_belt_validate(&spec),
+        ERR_OK,
+        "a valid description must validate"
+    );
+
+    // Same index, same bits - the property the whole module rests on.
+    let mut first = std::mem::MaybeUninit::<CosmosBeltParticle>::uninit();
+    let mut again = std::mem::MaybeUninit::<CosmosBeltParticle>::uninit();
+    assert_eq!(cosmos_belt_particle(&spec, 7, first.as_mut_ptr()), ERR_OK);
+    assert_eq!(cosmos_belt_particle(&spec, 7, again.as_mut_ptr()), ERR_OK);
+    // SAFETY: both calls reported success, so both structs are initialised.
+    let (first, again) = unsafe { (first.assume_init(), again.assume_init()) };
+    assert_eq!(first.x.to_bits(), again.x.to_bits());
+    assert_eq!(first.y.to_bits(), again.y.to_bits());
+    assert_eq!(first.z.to_bits(), again.z.to_bits());
+    assert_eq!(
+        first.frame, spec.parent,
+        "the particle is in the belt's frame"
+    );
+
+    // An empty belt is not usable, and that is reported before anything is derived.
+    let mut empty = spec;
+    empty.count = 0;
+    assert_eq!(cosmos_belt_validate(&empty), COSMOS_SPEC_INVALID);
+
+    // A null output is a null-pointer error, not a silent success.
+    assert_eq!(
+        cosmos_belt_particle(&spec, 0, std::ptr::null_mut()),
+        ERR_NULL_POINTER
+    );
+}
+
+/// A near-field query in a frame that is not the belt's parent is an error: coordinates from
+/// different frames are not the same kind of value.
+#[test]
+fn belt_near_query_refuses_a_foreign_frame() {
+    let spec = belt_spec(1);
+    let mut written = 0u32;
+    let mut out = [CosmosBeltParticle {
+        frame: 0,
+        x: 0.0,
+        y: 0.0,
+        z: 0.0,
+        radius_m: 0.0,
+    }; 8];
+    let code = cosmos_belt_particles_near(
+        &spec,
+        2, // not the parent
+        0.0,
+        0.0,
+        0.0,
+        1.0e9,
+        16,
+        out.as_mut_ptr(),
+        out.len() as u32,
+        &mut written,
+    );
+    assert_eq!(code, COSMOS_SPEC_FOREIGN_FRAME);
+    assert_eq!(written, 0, "nothing may be reported as written on failure");
+}
+
+/// Building a star system creates levels 4 and 5, and the star position the host is given is
+/// exactly the origin the S-type planet frame ends up with.
+#[test]
+fn star_system_build_agrees_with_the_star_position_export() {
+    let mut world = empty_world();
+    let galaxy = cosmos_frame_add_root(&mut world);
+    assert_ne!(galaxy, 0, "a root frame must be created");
+    // The root is level 0; a barycentre must hang from a galaxy, so demote by building a
+    // galaxy under the root and using that.
+    let galaxy_child = cosmos_frame_add_child_leveled(&mut world, galaxy, 0.0, 0.0, 0.0, 2);
+    assert_ne!(galaxy_child, 0);
+
+    let stars = [
+        star_spec(1.989e30, 0.0),
+        star_spec(1.989e30, std::f64::consts::PI),
+    ];
+    let mut barycenter = 0u32;
+    let mut system = 0u32;
+    let code = cosmos_star_system_build(
+        &mut world,
+        galaxy_child,
+        MU_SOLAR,
+        stars.as_ptr(),
+        stars.len() as u32,
+        &mut barycenter,
+        &mut system,
+    );
+    assert_eq!(code, ERR_OK, "the system must build");
+    assert_eq!(cosmos_frame_level(&world, barycenter), 4);
+    assert_eq!(cosmos_frame_level(&world, system), 5);
+
+    // The star anchor the host can query, and the S-type planet built on it, must agree.
+    let mut anchor = CosmosStarAnchor {
+        x: 0.0,
+        y: 0.0,
+        z: 0.0,
+    };
+    assert_eq!(
+        cosmos_star_system_star_position(
+            MU_SOLAR,
+            stars.as_ptr(),
+            stars.len() as u32,
+            0,
+            &mut anchor,
+        ),
+        ERR_OK
+    );
+    assert!(
+        (anchor.x - 1.0e11).abs() < 10.0,
+        "the star must sit on its own orbit radius, got {:e}",
+        anchor.x
+    );
+
+    let mut planet = 0u32;
+    assert_eq!(
+        cosmos_star_system_attach_planet(
+            &mut world,
+            system,
+            anchor.x,
+            anchor.y,
+            anchor.z,
+            &mut planet
+        ),
+        ERR_OK
+    );
+    assert_eq!(cosmos_frame_level(&world, planet), 6);
+
+    // A P-type planet attaches at the barycentre.
+    let mut p_type = 0u32;
+    assert_eq!(
+        cosmos_star_system_attach_planet(&mut world, system, 0.0, 0.0, 0.0, &mut p_type),
+        ERR_OK
+    );
+    assert_ne!(p_type, planet);
+}
+
+/// A system without stars is refused before any frame is created.
+#[test]
+fn star_system_rejects_an_empty_star_list() {
+    let mut world = empty_world();
+    let root = cosmos_frame_add_root(&mut world);
+    let mut barycenter = 0u32;
+    let mut system = 0u32;
+    assert_eq!(
+        cosmos_star_system_build(
+            &mut world,
+            root,
+            MU_SOLAR,
+            std::ptr::null(),
+            0,
+            &mut barycenter,
+            &mut system,
+        ),
+        COSMOS_SPEC_INVALID
+    );
+    assert_eq!(barycenter, 0);
+    assert_eq!(system, 0);
 }

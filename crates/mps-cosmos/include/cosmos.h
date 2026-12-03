@@ -388,6 +388,24 @@
 #define COSMOS_LEVEL_SATELLITE 7
 
 /**
+ * The description is not usable: a non-positive `mu`, an inverted range, `count == 0` or an
+ * eccentricity of 1 or more.
+ */
+#define COSMOS_SPEC_INVALID 1020
+
+/**
+ * The output buffer was smaller than the result; the first `capacity` entries were written
+ * and `written` says how many fit.
+ */
+#define COSMOS_SPEC_TRUNCATED 1021
+
+/**
+ * The query frame is not the belt's parent frame: coordinates in different frames are not
+ * the same kind of value, so this is an error rather than an empty list.
+ */
+#define COSMOS_SPEC_FOREIGN_FRAME 1022
+
+/**
  * The v4 frame magic (`MPSDR04`): the last 4 slots of the scope section carry **sector block** metadata.
  *
  * Not accepting v4 would make **any real recording whose scene contains a block frame fail to replay at all** - the recording side picks
@@ -746,6 +764,150 @@ typedef struct CosmosDomainRestoreReport {
    */
   uint8_t angular_velocity_lost;
 } CosmosDomainRestoreReport;
+
+/**
+ * A belt described by an orbit family, mirroring [`crate::belt::BeltSpec`].
+ *
+ * Every range is inclusive and must be ordered; `count` is the nominal population (never
+ * iterated) and `seed` is what makes two otherwise identical belts differ. A save file only
+ * has to keep these numbers - every body is derived from them.
+ */
+typedef struct CosmosBeltSpec {
+  /**
+   * The frame the belt lives in (a handle from `cosmos_frame_add_*`).
+   */
+  uint32_t parent;
+  /**
+   * Gravitational parameter of the central body [m^3/s^2].
+   */
+  double mu;
+  /**
+   * Inclusive semi-major axis range [m].
+   */
+  double semi_major_axis_min;
+  /**
+   * Inclusive semi-major axis range [m].
+   */
+  double semi_major_axis_max;
+  /**
+   * Inclusive eccentricity range (`max < 1`).
+   */
+  double eccentricity_min;
+  /**
+   * Inclusive eccentricity range (`max < 1`).
+   */
+  double eccentricity_max;
+  /**
+   * Inclusive inclination range [rad].
+   */
+  double inclination_min;
+  /**
+   * Inclusive inclination range [rad].
+   */
+  double inclination_max;
+  /**
+   * Inclusive true-anomaly range [rad].
+   */
+  double phase_min;
+  /**
+   * Inclusive true-anomaly range [rad].
+   */
+  double phase_max;
+  /**
+   * Inclusive body radius range [m].
+   */
+  double radius_min;
+  /**
+   * Inclusive body radius range [m].
+   */
+  double radius_max;
+  /**
+   * Nominal population (used to scale sampling, never to iterate).
+   */
+  uint64_t count;
+  /**
+   * Deterministic seed: the only thing that distinguishes two otherwise identical belts.
+   */
+  uint64_t seed;
+} CosmosBeltSpec;
+
+/**
+ * One derived belt body, in the belt's parent frame.
+ */
+typedef struct CosmosBeltParticle {
+  /**
+   * The frame the coordinate is expressed in (the belt's parent).
+   */
+  uint32_t frame;
+  /**
+   * Position [m].
+   */
+  double x;
+  /**
+   * Position [m].
+   */
+  double y;
+  /**
+   * Position [m].
+   */
+  double z;
+  /**
+   * Body radius [m].
+   */
+  double radius_m;
+} CosmosBeltParticle;
+
+/**
+ * One star of a multiple system, mirroring [`crate::star_system::StarSpec`].
+ */
+typedef struct CosmosStarSpec {
+  /**
+   * Mass [kg].
+   */
+  double mass_kg;
+  /**
+   * Semi-major axis of this star's orbit around the barycentre [m].
+   */
+  double semi_major_axis_m;
+  /**
+   * Eccentricity (`0 <= e < 1`).
+   */
+  double eccentricity;
+  /**
+   * Inclination [rad].
+   */
+  double inclination_rad;
+  /**
+   * Longitude of the ascending node [rad].
+   */
+  double raan_rad;
+  /**
+   * Argument of periapsis [rad].
+   */
+  double argument_of_periapsis_rad;
+  /**
+   * True anomaly at the epoch [rad].
+   */
+  double phase_rad;
+} CosmosStarSpec;
+
+/**
+ * Where one star sits, in the stellar-system frame ([m]).
+ */
+typedef struct CosmosStarAnchor {
+  /**
+   * Offset from the barycentre [m].
+   */
+  double x;
+  /**
+   * Offset from the barycentre [m].
+   */
+  double y;
+  /**
+   * Offset from the barycentre [m].
+   */
+  double z;
+} CosmosStarAnchor;
 
 
 
@@ -1934,6 +2096,80 @@ uint32_t cosmos_frame_by_name(const struct CosmosWorld *world,
  * `cosmos_world_celestial_root_position`).
  */
 uint32_t cosmos_world_celestial_count(const struct CosmosWorld *world);
+
+/**
+ * Validates a belt description without creating anything. Returns 0 when it is usable, or
+ * [`COSMOS_SPEC_INVALID`].
+ */
+uint32_t cosmos_belt_validate(const struct CosmosBeltSpec *spec);
+
+/**
+ * Derives the `index`-th body of a belt. The same index always yields the same body.
+ */
+uint32_t cosmos_belt_particle(const struct CosmosBeltSpec *spec,
+                              uint64_t index,
+                              struct CosmosBeltParticle *out);
+
+/**
+ * Deterministic near-field sample: draws `budget` candidates and keeps those inside `radius_m`
+ * of `(x, y, z)` **expressed in `frame`**, which must be the belt's parent.
+ *
+ * This is a sample, not an enumeration: the cost is `budget`, not the population. Writes at
+ * most `capacity` entries and stores how many were written in `written`; returns
+ * [`COSMOS_SPEC_TRUNCATED`] when there were more hits than `capacity`.
+ */
+uint32_t cosmos_belt_particles_near(const struct CosmosBeltSpec *spec,
+                                    uint32_t frame,
+                                    double x,
+                                    double y,
+                                    double z,
+                                    double radius_m,
+                                    uint32_t budget,
+                                    struct CosmosBeltParticle *out,
+                                    uint32_t capacity,
+                                    uint32_t *written);
+
+/**
+ * Builds a barycentre and a stellar-system frame from `count` stars under `parent`.
+ *
+ * Writes the two frame handles to `out_barycenter` / `out_system` and returns 0. The system
+ * frame's origin is the barycentre, so a P-type planet attaches there with a zero origin.
+ */
+uint32_t cosmos_star_system_build(struct CosmosWorld *world,
+                                  uint32_t parent,
+                                  double mu,
+                                  const struct CosmosStarSpec *stars,
+                                  uint32_t count,
+                                  uint32_t *out_barycenter,
+                                  uint32_t *out_system);
+
+/**
+ * Where star `index` of that description sits **relative to the barycentre**, which is the
+ * origin to pass to [`cosmos_star_system_attach_planet`] for an S-type planet.
+ *
+ * A pure computation from the same description the build used, so the host does not have to
+ * reproduce the mass weighting (or get it wrong) to place a planet on a star.
+ */
+uint32_t cosmos_star_system_star_position(double mu,
+                                          const struct CosmosStarSpec *stars,
+                                          uint32_t count,
+                                          uint32_t index,
+                                          struct CosmosStarAnchor *out);
+
+/**
+ * Creates a planet frame under the stellar-system frame `system`, with its origin at
+ * `(x, y, z)` in that frame.
+ *
+ * Pass the zero vector for a P-type planet (orbits the barycentre) or the value from
+ * [`cosmos_star_system_star_position`] for an S-type one (orbits that star). Writes the new
+ * frame handle to `out_planet` and returns 0.
+ */
+uint32_t cosmos_star_system_attach_planet(struct CosmosWorld *world,
+                                          uint32_t system,
+                                          double x,
+                                          double y,
+                                          double z,
+                                          uint32_t *out_planet);
 
 #ifdef __cplusplus
 }  // extern "C"
