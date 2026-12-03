@@ -55,6 +55,7 @@ pub mod cosmos {
     pub mod radio;
     pub mod sector;
     pub mod solar_system;
+    pub mod star_system;
     pub mod storage;
     pub mod world;
     pub mod world_store;
