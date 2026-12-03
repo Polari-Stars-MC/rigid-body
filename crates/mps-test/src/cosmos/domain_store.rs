@@ -67,6 +67,7 @@ mod tests {
             rotation: Rotation::IDENTITY,
             omega: Vector::ZERO,
             sector: None,
+            anchor: None,
         }
     }
 
@@ -108,6 +109,7 @@ mod tests {
                 },
             ],
             angular_velocity_lost: false,
+            anchor_rounding_m: 0.0,
         }
     }
 
@@ -216,9 +218,11 @@ mod tests {
                 rotation: Rotation::IDENTITY,
                 omega: Vector::ZERO,
                 sector: None,
+                anchor: None,
             }],
             bodies: vec![],
             angular_velocity_lost: false,
+            anchor_rounding_m: 0.0,
         };
         let stats = store.save(&bare).expect("save bare");
         assert!(
@@ -302,9 +306,9 @@ mod tests {
 
         assert_eq!(DOMAIN_ARCHIVE_MAGIC, 0x4453_504D);
         assert_eq!(
-            DOMAIN_ARCHIVE_VERSION, 5,
+            DOMAIN_ARCHIVE_VERSION, 6,
             "v4 = v2 topology/name + i64 microsecond timestamp; v5 adds the optional \
-             body angular-velocity section"
+             body angular-velocity section; v6 adds the optional exact frame anchor"
         );
         assert_eq!(
             mps_cosmos::domain_store::DOMAIN_ARCHIVE_MIN_VERSION,
@@ -338,6 +342,7 @@ mod tests {
             frames: vec![],
             bodies: vec![],
             angular_velocity_lost: false,
+            anchor_rounding_m: 0.0,
         };
         store.save(&a).expect("save");
         assert!(store.exists(&index, 80));
@@ -1387,5 +1392,92 @@ mod tests {
         assert!(!none.truncated);
         assert_eq!(none.sub_dt, 0.0);
         assert!(!none.moved());
+    }
+    // ------------------------------------------------ 6. Exact anchors (v6)
+
+    /// A galaxy origin cannot be held exactly by the runtime f64, so the archive carries an
+    /// **exact anchor** beside it: the value survives the round trip unchanged while the f64
+    /// origin is reported as approximate.
+    #[test]
+    fn exact_anchor_survives_a_roundtrip_that_f64_cannot() {
+        use mps_cosmos::storage::{GalaxyDecimal, StoredCoord};
+
+        let root = temp_root("anchor");
+        let store = DomainStore::new(&root);
+
+        // 1e21 m + 123 456.789 m: far below one f64 ulp (2^18 m) at that magnitude.
+        let text = "1000000000000000123456.789";
+        let exact = GalaxyDecimal::parse_metres(text).expect("valid decimal");
+        let mut a = rich_archive();
+        let galaxy = a
+            .frames
+            .iter_mut()
+            .find(|f| f.level == Some(FrameLevel::Galaxy))
+            .expect("the fixture has a galaxy frame");
+        let galaxy_id = galaxy.id;
+        galaxy.anchor = Some(StoredCoord::Galaxy([
+            exact,
+            GalaxyDecimal::from_micros(0),
+            GalaxyDecimal::from_micros(0),
+        ]));
+        let expected = galaxy.anchor.clone().expect("just set");
+
+        let stats = store.save(&a).expect("save");
+        let path = root.join(format!("80_3_-2_7.{DOMAIN_ARCHIVE_EXT}"));
+        let bytes = std::fs::read(&path).expect("the archive must exist");
+        assert_eq!(bytes.len() as u64, stats.bytes as u64);
+
+        let b = store.load(&a.index, a.edge_exp).expect("load");
+        let restored = b
+            .frames
+            .iter()
+            .find(|f| f.id == galaxy_id)
+            .and_then(|f| f.anchor.clone())
+            .expect("the anchor must come back");
+        assert_eq!(
+            restored, expected,
+            "the exact anchor must survive byte for byte"
+        );
+
+        // The f64 origin the world will hold is *not* the exact value, and the archive says by
+        // how much rather than pretending otherwise.
+        assert!(
+            b.anchor_rounding_m > 1.0e4,
+            "the f64 grid step at 1e21 m must be reported, got {:e}",
+            b.anchor_rounding_m
+        );
+
+        // Saving the same archive again produces the same bytes: the anchor section is
+        // deterministic like every other field.
+        store.save(&a).expect("save again");
+        let again = std::fs::read(&path).expect("the archive must exist");
+        assert_eq!(
+            again, bytes,
+            "encoding must be deterministic with an anchor"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A v5 archive - which has no anchor flag - is still readable, and reports no rounding.
+    #[test]
+    fn v5_archives_still_load_without_anchors() {
+        let root = temp_root("v5compat");
+        let store = DomainStore::new(&root);
+        let a = rich_archive();
+        store.save(&a).expect("save");
+
+        let path = root.join(format!("80_3_-2_7.{DOMAIN_ARCHIVE_EXT}"));
+        let mut bytes = std::fs::read(&path).expect("the archive must exist");
+        // The checksum covers the body only, so rewriting the version field is safe: this is
+        // exactly the file a previous release would have produced.
+        bytes[4..6].copy_from_slice(&5u16.to_le_bytes());
+        let b = mps_cosmos::domain_store::decode_archive(&bytes).expect("v5 must stay readable");
+        assert_eq!(b.frames.len(), a.frames.len());
+        assert!(b.frames.iter().all(|f| f.anchor.is_none()));
+        assert_eq!(b.anchor_rounding_m, 0.0);
+        assert!(!b.angular_velocity_lost, "v5 still has the angvel section");
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

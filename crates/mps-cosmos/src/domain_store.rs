@@ -27,7 +27,7 @@
 //!
 //! ```text
 //! u32    magic "MPSD"
-//! u16    version (5)
+//! u16    version (6)
 //! u8     reserved (0)
 //! u64    checksum (FNV-1a 64, covering every byte after the header)
 //! varint edge_exp
@@ -41,10 +41,11 @@
 //!              varint parent_plus1 (0 = no parent)
 //!              varint level_plus1 (0 = undeclared)
 //!              u8 flags(bit0 origin / bit1 rotation / bit2 omega /
-//!                        bit3 name / bit4 sector)
+//!                        bit3 name / bit4 sector / bit5 anchor)
 //!              [origin 3×f64] [rotation 4×f64] [omega 3×f64]
 //!              [sector: 3×i128 + varint sector_edge_exp]
 //!              [name: varint length + UTF-8]
+//!              [anchor: varint length + StoredCoord (tag + payload)]   (v6)
 //! varint body_count
 //!   per body:  varint idx_delta, varint generation, varint frame_id_plus1,
 //!              u8 body_type, position 3×f64, velocity 3×f64
@@ -57,6 +58,7 @@
 //!
 //! | Archive | This program | Meaning |
 //! | --- | --- | --- |
+//! | v6 | read + write | A frame may carry an **exact anchor** ([`ArchivedFrame::anchor`]) beside its f64 origin |
 //! | v5 | read + write | Body angular velocity is archived (optional tail section) |
 //! | v4 | read only | No angular-velocity section: restore uses zero and sets `DomainArchive::angular_velocity_lost` |
 //!
@@ -109,8 +111,9 @@ use std::path::{Path, PathBuf};
 pub const DOMAIN_ARCHIVE_MAGIC: u32 = 0x4453_504D;
 /// Archive format version. v2 added frame topology / level / name / sector metadata;
 /// v4 switched the timestamp to `i64` microseconds; v5 appends an optional
-/// **angular-velocity section** after the body records.
-pub const DOMAIN_ARCHIVE_VERSION: u16 = 5;
+/// **angular-velocity section** after the body records; v6 adds an optional
+/// **exact anchor** to a frame record (see [`ArchivedFrame::anchor`]).
+pub const DOMAIN_ARCHIVE_VERSION: u16 = 6;
 /// Oldest version this decoder still reads.
 ///
 /// Migration policy is the same as [`crate::world_store::WORLD_ARCHIVE_MIN_VERSION`]:
@@ -132,7 +135,10 @@ const FLAG_ROTATION: u8 = 1 << 1;
 const FLAG_OMEGA: u8 = 1 << 2;
 const FLAG_NAME: u8 = 1 << 3;
 const FLAG_SECTOR: u8 = 1 << 4;
-const FRAME_FLAGS_KNOWN: u8 = FLAG_ORIGIN | FLAG_ROTATION | FLAG_OMEGA | FLAG_NAME | FLAG_SECTOR;
+/// Since v6: the frame also carries an exact [`ArchivedFrame::anchor`] after its other fields.
+const FLAG_ANCHOR: u8 = 1 << 5;
+const FRAME_FLAGS_KNOWN: u8 =
+    FLAG_ORIGIN | FLAG_ROTATION | FLAG_OMEGA | FLAG_NAME | FLAG_SECTOR | FLAG_ANCHOR;
 
 // The domain-name bit of the archive header.
 const ARCHIVE_HAS_NAME: u8 = 1 << 0;
@@ -195,6 +201,19 @@ pub struct ArchivedFrame {
     pub omega: Vector,
     /// Sector lattice metadata (`i128` index + edge-length exponent).
     pub sector: Option<(SectorIndex, u32)>,
+    /// **Exact anchor** for frames whose scale f64 cannot carry (a galaxy origin), since v6.
+    ///
+    /// The runtime stores `origin` as f64, so at `1e21 m` the grid step is `2.6e5 m`: a galaxy
+    /// catalogue value with metre detail is rounded the moment it enters memory. This field is
+    /// the **archive's** copy of that value in a form that can hold it
+    /// ([`crate::storage::StoredCoord::Galaxy`] is decimal metres at scale 6, and
+    /// [`crate::storage::StoredCoord::Sector`] / [`crate::storage::StoredCoord::Domain`] are
+    /// unbounded integers). Nothing in the physics path reads it - it exists so a save file
+    /// keeps what the caller supplied.
+    ///
+    /// `None` = the archive records only the f64 origin, which is what every frame did before
+    /// v6 and what every frame without an annotated anchor still does.
+    pub anchor: Option<crate::storage::StoredCoord>,
 }
 
 /// **One body** in the archive: state + which frame it hangs under (part of the topology).
@@ -253,6 +272,14 @@ pub struct DomainArchive {
     /// assertion would notice. Always `false` when written: the encoder always
     /// emits the section.
     pub angular_velocity_lost: bool,
+    /// **How far the runtime f64 origin of an annotated frame is from the exact anchor this
+    /// archive carries**, in metres (0 when they agree or when nothing was annotated).
+    ///
+    /// Since v6 a frame may carry [`ArchivedFrame::anchor`], whose whole purpose is to be more
+    /// precise than f64 at galaxy scale. Restoring it into the world necessarily rounds it back
+    /// onto the f64 grid, so the honest report is the size of that rounding: the caller can then
+    /// say "this frame is only approximate in memory, the archive has the exact value".
+    pub anchor_rounding_m: f64,
 }
 
 /// The result of one "load the archive (+ catch up on time)".
@@ -746,6 +773,9 @@ fn encode_archive(a: &DomainArchive) -> (Vec<u8>, usize) {
         if f.sector.is_some() {
             flags |= FLAG_SECTOR;
         }
+        if f.anchor.is_some() {
+            flags |= FLAG_ANCHOR;
+        }
         body.push(flags);
         if flags & FLAG_ORIGIN != 0 {
             put_vec3(&mut body, f.origin.to_vector());
@@ -767,6 +797,14 @@ fn encode_archive(a: &DomainArchive) -> (Vec<u8>, usize) {
         }
         if let Some(name) = f.name.as_deref().filter(|s| !s.is_empty()) {
             put_str(&mut body, name);
+        }
+        // Only written when the frame was annotated, so a frame without one costs a single
+        // bit and nothing else - the same trade the other optional fields make.
+        if let Some(anchor) = &f.anchor {
+            let mut encoded = Vec::new();
+            anchor.encode(&mut encoded);
+            put_varint(&mut body, encoded.len() as u64);
+            body.extend_from_slice(&encoded);
         }
     }
 
@@ -957,6 +995,20 @@ pub fn decode_archive(bytes: &[u8]) -> Result<DomainArchive> {
         } else {
             None
         };
+        // Since v6. A v5 archive can never carry the bit (`FRAME_FLAGS_KNOWN` would have
+        // rejected it), so this branch is reachable only from a v6 file.
+        let anchor = if flags & FLAG_ANCHOR != 0 {
+            let len = usize::try_from(take!("anchor_len")).map_err(|_| corrupt("anchor_len"))?;
+            let end = pos.checked_add(len).ok_or_else(|| corrupt("anchor_len"))?;
+            let slice = body.get(pos..end).ok_or_else(|| corrupt("anchor"))?;
+            pos = end;
+            Some(
+                crate::storage::StoredCoord::decode(slice)
+                    .map_err(|_| corrupt("anchor is not a well-formed coordinate"))?,
+            )
+        } else {
+            None
+        };
         frames.push(ArchivedFrame {
             id,
             parent,
@@ -966,6 +1018,7 @@ pub fn decode_archive(bytes: &[u8]) -> Result<DomainArchive> {
             rotation,
             omega,
             sector,
+            anchor,
         });
     }
 
@@ -1048,6 +1101,27 @@ pub fn decode_archive(bytes: &[u8]) -> Result<DomainArchive> {
         return Err(corrupt("trailing bytes after domain archive body"));
     }
 
+    // Since v6: how far each exact anchor is from the f64 origin the world will actually hold.
+    // Reported instead of hidden, for the same reason `angular_velocity_lost` exists: the
+    // caller has to be able to tell "this frame is exactly where the archive says" from "this
+    // frame is on the f64 grid and the archive knows better".
+    let mut anchor_rounding_m = 0.0f64;
+    for frame in &frames {
+        let Some(anchor) = &frame.anchor else {
+            continue;
+        };
+        let Ok((position, _)) = anchor.to_position() else {
+            continue;
+        };
+        let (ax, ay, az) = position.xyz();
+        let (ox, oy, oz) = frame.origin.xyz();
+        let (dx, dy, dz) = (ax - ox, ay - oy, az - oz);
+        let distance = (dx * dx + dy * dy + dz * dz).sqrt();
+        if distance.is_finite() {
+            anchor_rounding_m = anchor_rounding_m.max(distance);
+        }
+    }
+
     Ok(DomainArchive {
         frame,
         timestamp,
@@ -1057,6 +1131,7 @@ pub fn decode_archive(bytes: &[u8]) -> Result<DomainArchive> {
         frames,
         bodies,
         angular_velocity_lost,
+        anchor_rounding_m,
     })
 }
 /// One domain catch-up run.

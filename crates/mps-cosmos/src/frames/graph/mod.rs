@@ -25,12 +25,20 @@ use rapier3d::prelude::{Rotation, Vector};
 #[derive(Clone, Debug, Default)]
 pub struct FrameGraph {
     pub(super) frames: Vec<Option<Frame>>,
+    /// **Archive-only** exact anchors, parallel to `frames` (see [`FrameGraph::set_archive_anchor`]).
+    ///
+    /// Kept beside the frames instead of inside [`Frame`] so that a frame, which every physics
+    /// query touches, does not grow by the size of an optional big-number coordinate.
+    pub(super) anchors: Vec<Option<crate::storage::StoredCoord>>,
 }
 
 impl FrameGraph {
     /// An empty graph (no root, so no coordinates either).
     pub fn new() -> Self {
-        Self { frames: Vec::new() }
+        Self {
+            frames: Vec::new(),
+            anchors: Vec::new(),
+        }
     }
 
     /// Number of allocated frames (including discarded slots; nothing discards today, so it equals the number of live frames).
@@ -89,6 +97,37 @@ impl FrameGraph {
             domain,
             name: None,
         }));
+        // Keep the anchor table the same length as the frame table: one `None` per frame, so a
+        // lookup by frame index needs no search and cannot go out of step.
+        self.anchors.push(None);
         Ok(id)
+    }
+
+    /// Attaches an **exact anchor** to a frame (see [`crate::storage::StoredCoord`]).
+    ///
+    /// This is archive-only state: the physics path never reads it, and the frame's f64 origin
+    /// stays authoritative for every computation. Its single purpose is to let a save file keep
+    /// a galaxy catalogue value that f64 cannot hold, instead of recording only the rounded
+    /// origin the runtime was forced to accept.
+    pub fn set_archive_anchor(
+        &mut self,
+        frame: FrameId,
+        anchor: crate::storage::StoredCoord,
+    ) -> Result<(), super::FrameError> {
+        let index = frame.index() as usize;
+        let slot = self
+            .anchors
+            .get_mut(index)
+            .filter(|_| self.frames.get(index).is_some_and(Option::is_some))
+            .ok_or(super::FrameError::UnknownFrame)?;
+        *slot = Some(anchor);
+        Ok(())
+    }
+
+    /// The exact anchor attached to `frame`, if any.
+    pub fn archive_anchor(&self, frame: FrameId) -> Option<&crate::storage::StoredCoord> {
+        self.anchors
+            .get(frame.index() as usize)
+            .and_then(Option::as_ref)
     }
 }

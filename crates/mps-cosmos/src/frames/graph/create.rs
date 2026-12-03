@@ -27,6 +27,8 @@ impl FrameGraph {
             domain: None,
             name: None,
         }));
+        // Keep the anchor table parallel to the frame table (see `FrameGraph::set_archive_anchor`).
+        self.anchors.push(None);
         id
     }
 

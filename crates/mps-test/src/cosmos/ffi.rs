@@ -21,10 +21,11 @@
 
 use mps_cosmos::bodies::satellite_builder;
 use mps_cosmos::ffi::{
-    COSMOS_SPEC_FOREIGN_FRAME, COSMOS_SPEC_INVALID, CosmosBeltParticle, CosmosBeltSpec,
-    CosmosStarAnchor, CosmosStarSpec, cosmos_belt_particle, cosmos_belt_particles_near,
-    cosmos_belt_validate, cosmos_frame_add_child_leveled, cosmos_frame_add_root,
-    cosmos_frame_level, cosmos_star_system_attach_planet, cosmos_star_system_build,
+    COSMOS_SPEC_FOREIGN_FRAME, COSMOS_SPEC_INVALID, COSMOS_SPEC_TRUNCATED, CosmosBeltParticle,
+    CosmosBeltSpec, CosmosStarAnchor, CosmosStarSpec, cosmos_belt_particle,
+    cosmos_belt_particles_near, cosmos_belt_validate, cosmos_frame_add_child_leveled,
+    cosmos_frame_add_root, cosmos_frame_exact_anchor_out, cosmos_frame_level,
+    cosmos_frame_set_exact_anchor, cosmos_star_system_attach_planet, cosmos_star_system_build,
     cosmos_star_system_star_position, cosmos_world_dynamic_body_snapshot,
     cosmos_world_dynamic_body_snapshot_count,
 };
@@ -1714,4 +1715,67 @@ fn star_system_rejects_an_empty_star_list() {
     );
     assert_eq!(barycenter, 0);
     assert_eq!(system, 0);
+}
+
+/// An exact anchor put in through the C ABI comes back out unchanged, and a frame without one
+/// reports zero bytes rather than an error.
+#[test]
+fn exact_anchor_round_trips_through_the_c_abi() {
+    let mut world = empty_world();
+    let root = cosmos_frame_add_root(&mut world);
+
+    // 1e21 m + 123456.789 m, encoded the way the archive encodes it.
+    let anchor = mps_cosmos::storage::StoredCoord::Galaxy([
+        mps_cosmos::storage::GalaxyDecimal::parse_metres("1000000000000000123456.789")
+            .expect("valid decimal"),
+        mps_cosmos::storage::GalaxyDecimal::from_micros(0),
+        mps_cosmos::storage::GalaxyDecimal::from_micros(0),
+    ]);
+    let mut encoded = Vec::new();
+    anchor.encode(&mut encoded);
+    assert_eq!(
+        cosmos_frame_set_exact_anchor(&mut world, root, encoded.as_ptr(), encoded.len() as u32),
+        ERR_OK
+    );
+
+    let mut written = 0u32;
+    let mut out = [0u8; 64];
+    assert_eq!(
+        cosmos_frame_exact_anchor_out(
+            &world,
+            root,
+            out.as_mut_ptr(),
+            out.len() as u32,
+            &mut written
+        ),
+        ERR_OK
+    );
+    assert_eq!(written as usize, encoded.len());
+    assert_eq!(
+        &out[..written as usize],
+        &encoded[..],
+        "the anchor must come back byte for byte"
+    );
+
+    // A frame with no anchor is not an error; it simply reports nothing.
+    let other = cosmos_frame_add_root(&mut world);
+    let mut none_written = 1u32;
+    assert_eq!(
+        cosmos_frame_exact_anchor_out(
+            &world,
+            other,
+            out.as_mut_ptr(),
+            out.len() as u32,
+            &mut none_written
+        ),
+        ERR_OK
+    );
+    assert_eq!(none_written, 0);
+
+    // A capacity that cannot hold it is reported instead of a partial write.
+    let mut written = 0u32;
+    assert_eq!(
+        cosmos_frame_exact_anchor_out(&world, root, out.as_mut_ptr(), 2, &mut written),
+        COSMOS_SPEC_TRUNCATED
+    );
 }

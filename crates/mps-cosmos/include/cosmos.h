@@ -143,9 +143,10 @@
 /**
  * Archive format version. v2 added frame topology / level / name / sector metadata;
  * v4 switched the timestamp to `i64` microseconds; v5 appends an optional
- * **angular-velocity section** after the body records.
+ * **angular-velocity section** after the body records; v6 adds an optional
+ * **exact anchor** to a frame record (see [`ArchivedFrame::anchor`]).
  */
-#define DOMAIN_ARCHIVE_VERSION 5
+#define DOMAIN_ARCHIVE_VERSION 6
 
 /**
  * Oldest version this decoder still reads.
@@ -2170,6 +2171,31 @@ uint32_t cosmos_star_system_attach_planet(struct CosmosWorld *world,
                                           double y,
                                           double z,
                                           uint32_t *out_planet);
+
+/**
+ * Attaches an **exact anchor** to a frame, in the self-describing encoding of
+ * [`crate::storage::StoredCoord`].
+ *
+ * The anchor is archive-only state: the frame's f64 origin stays authoritative for every
+ * computation and for physics, and this value exists so a save file can keep a galaxy
+ * catalogue position that f64 cannot hold. Pass the bytes produced by the same encoding the
+ * archive uses (tag byte + payload); the length must be exact.
+ */
+uint32_t cosmos_frame_set_exact_anchor(struct CosmosWorld *world,
+                                       uint32_t frame,
+                                       const uint8_t *bytes,
+                                       uint32_t len);
+
+/**
+ * Writes the exact anchor attached to `frame`, in the same encoding
+ * [`cosmos_frame_set_exact_anchor`] takes. Returns the number of bytes written in `written`,
+ * or 0 in `written` when the frame has no anchor (which is not an error).
+ */
+uint32_t cosmos_frame_exact_anchor_out(const struct CosmosWorld *world,
+                                       uint32_t frame,
+                                       uint8_t *out,
+                                       uint32_t capacity,
+                                       uint32_t *written);
 
 #ifdef __cplusplus
 }  // extern "C"

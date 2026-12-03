@@ -2045,6 +2045,9 @@ impl CosmosWorld {
                 rotation: f.rotation(),
                 omega: f.angular_velocity(),
                 sector: f.sector(),
+                // Archive-only: an exact anchor the caller attached, if any. The f64 origin above
+                // stays authoritative for every computation.
+                anchor: self.frames.graph().archive_anchor(*id).cloned(),
             });
         }
 
@@ -2109,6 +2112,9 @@ impl CosmosWorld {
             // The encoder always writes the angular-velocity section, so this
             // archive itself never lost anything.
             angular_velocity_lost: false,
+            // Not a decode: the anchors in `frames` are the ones this world holds, and the f64
+            // origins were derived from them (not the other way round), so nothing is rounded here.
+            anchor_rounding_m: 0.0,
         })
     }
 
@@ -2910,6 +2916,12 @@ impl CosmosWorld {
                 return Err(StoreError::Frame(FrameError::SectorIndexOutOfRange));
             }
             g.set_name(af.id, af.name.as_deref());
+            // The exact anchor is archive-only state (v6). Re-attach it so that saving this world
+            // again reproduces the same archive instead of losing the value on the next save: the
+            // f64 origin above stays authoritative for every computation.
+            if let Some(anchor) = &af.anchor {
+                g.set_archive_anchor(af.id, anchor.clone())?;
+            }
         }
 
         // 3) Bodies: register them with the frame + the authoritative in-frame state + the body type.

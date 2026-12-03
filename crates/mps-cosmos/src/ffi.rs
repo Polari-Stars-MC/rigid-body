@@ -3953,3 +3953,100 @@ pub extern "C" fn cosmos_star_system_attach_planet(
         }
     })
 }
+
+/// Attaches an **exact anchor** to a frame, in the self-describing encoding of
+/// [`crate::storage::StoredCoord`].
+///
+/// The anchor is archive-only state: the frame's f64 origin stays authoritative for every
+/// computation and for physics, and this value exists so a save file can keep a galaxy
+/// catalogue position that f64 cannot hold. Pass the bytes produced by the same encoding the
+/// archive uses (tag byte + payload); the length must be exact.
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_frame_set_exact_anchor(
+    world: *mut CosmosWorld,
+    frame: u32,
+    bytes: *const u8,
+    len: u32,
+) -> u32 {
+    ffi_guard(ERR_NULL_POINTER, || {
+        let Some(w) = (unsafe { world.as_mut() }) else {
+            set_error(ERR_NULL_POINTER, "cosmos world is null");
+            return ERR_NULL_POINTER;
+        };
+        if len == 0 {
+            set_error(ERR_INVALID_ARGUMENT, "anchor has no bytes");
+            return ERR_INVALID_ARGUMENT;
+        }
+        let Some(raw) = (unsafe { bytes.as_ref() }) else {
+            set_error(ERR_NULL_POINTER, "anchor bytes are null");
+            return ERR_NULL_POINTER;
+        };
+        // SAFETY: the caller guarantees `len` readable bytes at `raw`.
+        let slice = unsafe { std::slice::from_raw_parts(raw, len as usize) };
+        let Ok(anchor) = crate::storage::StoredCoord::decode(slice) else {
+            set_error(
+                ERR_INVALID_ARGUMENT,
+                "anchor is not a well-formed coordinate",
+            );
+            return ERR_INVALID_ARGUMENT;
+        };
+        match w
+            .frames_mut()
+            .graph_mut()
+            .set_archive_anchor(frame_arg(frame), anchor)
+        {
+            Ok(()) => ERR_OK,
+            Err(e) => {
+                set_error(ERR_INVALID_ARGUMENT, "frame does not exist");
+                frame_error_code(e)
+            }
+        }
+    })
+}
+
+/// Writes the exact anchor attached to `frame`, in the same encoding
+/// [`cosmos_frame_set_exact_anchor`] takes. Returns the number of bytes written in `written`,
+/// or 0 in `written` when the frame has no anchor (which is not an error).
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_frame_exact_anchor_out(
+    world: *const CosmosWorld,
+    frame: u32,
+    out: *mut u8,
+    capacity: u32,
+    written: *mut u32,
+) -> u32 {
+    ffi_guard(ERR_NULL_POINTER, || {
+        let Some(w) = (unsafe { world.as_ref() }) else {
+            set_error(ERR_NULL_POINTER, "cosmos world is null");
+            return ERR_NULL_POINTER;
+        };
+        let Some(written) = (unsafe { written.as_mut() }) else {
+            set_error(ERR_NULL_POINTER, "written pointer is null");
+            return ERR_NULL_POINTER;
+        };
+        *written = 0;
+        let Some(anchor) = w.frames().graph().archive_anchor(frame_arg(frame)) else {
+            return ERR_OK;
+        };
+        let mut encoded = Vec::new();
+        anchor.encode(&mut encoded);
+        if capacity as usize > 0 && out.is_null() {
+            set_error(
+                ERR_NULL_POINTER,
+                "output buffer is null but capacity is not zero",
+            );
+            return ERR_NULL_POINTER;
+        }
+        if encoded.len() > capacity as usize {
+            set_error(
+                COSMOS_SPEC_TRUNCATED,
+                "output buffer too small for the anchor",
+            );
+            return COSMOS_SPEC_TRUNCATED;
+        }
+        // SAFETY: `capacity` bytes were promised writable by the caller and `encoded` fits.
+        unsafe { std::ptr::copy_nonoverlapping(encoded.as_ptr(), out, encoded.len()) };
+        *written = encoded.len() as u32;
+        ERR_OK
+    })
+}
