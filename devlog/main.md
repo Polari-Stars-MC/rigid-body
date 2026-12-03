@@ -29,6 +29,7 @@
 - [2026-12-03_17-44-11.md](logs/2026-12-03_17-44-11.md) — rename level 5 to the stellar system it actually models and stop a barycentre from hanging off the universe
 - [2026-12-03_18-14-22.md](logs/2026-12-03_18-14-22.md) — describe belts and comets as orbit families plus a seed so no body is ever stored per particle
 - [2026-12-03_18-52-22.md](logs/2026-12-03_18-52-22.md) — replace the quadratic ancestor test in the cross-frame query path instead of caching a transform
+- [2026-12-03_19-46-21.md](logs/2026-12-03_19-46-21.md) — give the galaxy and lattice levels a big-number form at the archive boundary while the runtime stays f64
 
 log: 2026-12-01 21:21:33 — restore the acceptance gate: Rust web audit, capability map removed, docs guards retargeted.
 log: 2026-12-01 23:08:18 — command 12 now reports ERR_UNSUPPORTED instead of applying at the centre of mass, and a link-time guard proves every header-declared symbol exists in the default build.
@@ -49,3 +50,4 @@ log: 2026-12-03 17:20:45 — introduce Anchored (a Position tagged with its Fram
 log: 2026-12-03 17:44:11 — rename FrameLevel::Star to StellarSystem (ordinal unchanged, old name kept as an alias) with COSMOS_LEVEL_STELLAR_SYSTEM in the ABI, document that a star is an anchor inside the system rather than a level, and reject a barycentre that hangs from anything but a galaxy or sector.
 log: 2026-12-03 18:14:22 — add BeltSpec/CometOrbit so a belt is an orbit family plus a seed and every body is derived on demand (deterministic per index, budgeted near-field sampling, no per-particle coordinates and no extra frame level).
 log: 2026-12-03 18:52:22 — make nearest_common_ancestor walk both frames up together instead of re-testing ancestry per candidate, turning every cross-frame query from O(d^2) into O(d) with no cached state to invalidate.
+log: 2026-12-03 19:46:21 — add the storage boundary (fixed-scale decimal micrometres for the galaxy, unbounded integers for the domain and sector lattices) so a save file can carry the upper frames without putting big numbers in the runtime path.

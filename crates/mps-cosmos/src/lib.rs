@@ -103,6 +103,7 @@ pub mod perturbation;
 pub mod radio;
 pub mod sector;
 pub mod solar_system;
+pub mod storage;
 pub mod world;
 pub mod world_store;
 
