@@ -23,7 +23,8 @@ use rapier3d::math::{Pose, Vector};
 use rapier3d::prelude::{ColliderBuilder, SharedShape};
 
 use crate::rapier::error::{
-    ERR_CAPACITY, ERR_INTERNAL, ERR_INVALID_ARGUMENT, ERR_NULL_POINTER, ffi_guard, set_error,
+    ERR_CAPACITY, ERR_INTERNAL, ERR_INVALID_ARGUMENT, ERR_NOT_FOUND, ERR_NULL_POINTER, clear_error,
+    ffi_guard, set_error,
 };
 use crate::rapier::ffi::ColliderBuilderHandle;
 
@@ -98,6 +99,18 @@ impl<'a> Cursor<'a> {
 /// Decodes the snapshot header: magic + section info + incomplete-block table.
 /// The material table no longer travels with the chunk; Java pushes it once after a datapack load (see [`set_global_tables`]).
 pub fn read_header(data: &[u8]) -> Result<(ChunkHeader, MaterialTable), &'static str> {
+    read_header_with(data, None)
+}
+
+/// Same as [`read_header`], but the material table can be supplied by the caller.
+///
+/// `None` falls through to the process-global table, which is what the legacy
+/// `terrain_collider_builder_create` path does. The `world_*` entry points pass
+/// the world's own table, so two worlds can hold different materials.
+pub fn read_header_with(
+    data: &[u8],
+    materials: Option<MaterialTable>,
+) -> Result<(ChunkHeader, MaterialTable), &'static str> {
     let mut cursor = Cursor::new(data);
     if cursor.i32()? != MAGIC {
         return Err("bad magic: not a Minecraft terrain snapshot");
@@ -109,8 +122,11 @@ pub fn read_header(data: &[u8]) -> Result<(ChunkHeader, MaterialTable), &'static
         ..Default::default()
     };
 
-    // The material table lives in shared global memory; without it no collider can be built.
-    let materials = global_tables().ok_or("global material tables are not set")?;
+    // No materials, no collider: either the caller passed a table or the global
+    // slot has one.
+    let materials = materials
+        .or_else(global_tables)
+        .ok_or("global material tables are not set")?;
 
     let non_full_count = cursor.i32()?;
     header
@@ -208,8 +224,76 @@ fn global_tables() -> Option<MaterialTable> {
 ///
 /// `pointer` must address a readable block with the layout above and the correct length.
 pub unsafe fn set_global_tables(pointer: *const u8) -> bool {
-    if pointer.is_null() {
+    let Some(table) = (unsafe { parse_tables(pointer) }) else {
         return false;
+    };
+    match GLOBAL_TABLES.lock() {
+        Ok(mut guard) => {
+            *guard = Some(table);
+            true
+        }
+        Err(_) => {
+            set_error(
+                ERR_INTERNAL,
+                "minecraft terrain material table lock is poisoned",
+            );
+            false
+        }
+    }
+}
+
+/// Stores the table on one world instead of the process-global slot, so two
+/// worlds (for example two servers in one process) no longer overwrite each
+/// other's materials.
+///
+/// Additive companion to [`set_global_tables`]: the published
+/// `set_global_tables(pointer)` signature stays as it is, and hosts that want
+/// isolation call this one.
+///
+/// # Safety
+///
+/// `world` must be a pointer from `world_create` and not yet destroyed;
+/// `pointer` must address a readable block with the layout above.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_set_global_tables(
+    world: *mut crate::rapier::ffi::types::WorldHandle,
+    pointer: *const u8,
+) -> crate::rapier::ffi::Bool {
+    crate::rapier::error::ffi_guard(crate::rapier::ffi::Bool::FALSE, || {
+        let Some((_world_lock, world)) = (unsafe { crate::rapier::ffi::types::world_mut(world) })
+        else {
+            set_error(ERR_NULL_POINTER, "world is null");
+            return crate::rapier::ffi::Bool::FALSE;
+        };
+        let Some(table) = (unsafe { parse_tables(pointer) }) else {
+            return crate::rapier::ffi::Bool::FALSE;
+        };
+        match world.inner.minecraft_tables.lock() {
+            Ok(mut guard) => {
+                *guard = Some(table);
+                clear_error();
+                crate::rapier::ffi::Bool::TRUE
+            }
+            Err(_) => {
+                set_error(
+                    ERR_INTERNAL,
+                    "minecraft terrain material table lock is poisoned",
+                );
+                crate::rapier::ffi::Bool::FALSE
+            }
+        }
+    })
+}
+
+/// Parses the host-supplied table block; shared by the global and per-world setters.
+///
+/// # Safety
+///
+/// `pointer` must address a readable block with the layout documented on
+/// [`set_global_tables`] (or be null, which returns `None`).
+unsafe fn parse_tables(pointer: *const u8) -> Option<MaterialTable> {
+    if pointer.is_null() {
+        return None;
     }
     unsafe {
         let material_count =
@@ -230,7 +314,7 @@ pub unsafe fn set_global_tables(pointer: *const u8) -> bool {
                 ERR_CAPACITY,
                 "minecraft terrain material table exceeds MPS_MAX_GLOBAL_MATERIALS / MPS_MAX_GLOBAL_PALETTE",
             );
-            return false;
+            return None;
         }
 
         let mut entries = Vec::with_capacity(material_count);
@@ -261,18 +345,8 @@ pub unsafe fn set_global_tables(pointer: *const u8) -> bool {
             palette.push(value);
         }
 
-        match GLOBAL_TABLES.lock() {
-            Ok(mut guard) => *guard = Some(MaterialTable::from_parts(entries, palette)),
-            Err(_) => {
-                set_error(
-                    ERR_INTERNAL,
-                    "minecraft terrain material table lock is poisoned",
-                );
-                return false;
-            }
-        }
+        Some(MaterialTable::from_parts(entries, palette))
     }
-    true
 }
 
 /// Material key (friction/restitution only)
@@ -441,7 +515,15 @@ fn read_sections(
 pub fn extract_grids(
     data: &[u8],
 ) -> Result<(Vec<MaterialKey>, Vec<Grid>, Vec<Vec<Aabb>>, i32, usize), &'static str> {
-    let (header, table) = read_header(data)?;
+    extract_grids_with(data, None)
+}
+
+/// Same as [`extract_grids`] with an explicit material table (`None` = global).
+pub fn extract_grids_with(
+    data: &[u8],
+    materials: Option<MaterialTable>,
+) -> Result<(Vec<MaterialKey>, Vec<Grid>, Vec<Vec<Aabb>>, i32, usize), &'static str> {
+    let (header, table) = read_header_with(data, materials)?;
     let min_y = header.min_section_y * 16;
     let height = header.section_count as usize * 16;
     let (metas, mut keys) = read_sections(data, &header, &table)?;
@@ -648,7 +730,15 @@ fn merge_grid(grid: &Grid, min_y: i32) -> Vec<Aabb> {
 ///
 /// A single-material chunk (the overwhelming majority) behaves exactly like the original.
 pub fn build_terrain_collider(data: &[u8]) -> Result<ColliderBuilder, &'static str> {
-    let mut builders = build_terrain_colliders(data)?;
+    build_terrain_collider_with(data, None)
+}
+
+/// Same as [`build_terrain_collider`] with an explicit material table (`None` = global).
+pub fn build_terrain_collider_with(
+    data: &[u8],
+    materials: Option<MaterialTable>,
+) -> Result<ColliderBuilder, &'static str> {
+    let mut builders = build_terrain_colliders_with(data, materials)?;
     // The first group is the largest (`greedy_merge` groups by material in a stable order).
     Ok(builders.remove(0))
 }
@@ -659,7 +749,15 @@ pub fn build_terrain_collider(data: &[u8]) -> Result<ColliderBuilder, &'static s
 /// on a collider, so different materials must be different colliders. The returned order matches
 /// `greedy_merge` (the material group that appears first comes first); an empty input is an error.
 pub fn build_terrain_colliders(data: &[u8]) -> Result<Vec<ColliderBuilder>, &'static str> {
-    let (keys, grids, extra, min_y, height) = extract_grids(data)?;
+    build_terrain_colliders_with(data, None)
+}
+
+/// Same as [`build_terrain_colliders`] with an explicit material table (`None` = global).
+pub fn build_terrain_colliders_with(
+    data: &[u8],
+    materials: Option<MaterialTable>,
+) -> Result<Vec<ColliderBuilder>, &'static str> {
+    let (keys, grids, extra, min_y, height) = extract_grids_with(data, materials)?;
     let materials = greedy_merge(&keys, grids, extra, min_y, height);
 
     let mut out: Vec<ColliderBuilder> = Vec::new();
@@ -721,6 +819,64 @@ pub extern "C" fn terrain_collider_builder_create(
             set_error(ERR_INVALID_ARGUMENT, "invalid terrain snapshot");
             return std::ptr::null_mut();
         };
+        Box::into_raw(Box::new(ColliderBuilderHandle {
+            inner: builder,
+            voxel_source: None,
+        }))
+    })
+}
+
+/// Builds the terrain collider from **this world's** material table.
+///
+/// Additive companion to [`terrain_collider_builder_create`]: the published
+/// entry point keeps its signature and the global table, while a host that runs
+/// several worlds calls this one after [`world_set_global_tables`] so each world
+/// uses its own materials.
+///
+/// # Safety
+///
+/// `world` must come from `world_create` and not yet be destroyed; `data` must
+/// address at least `len` readable bytes and stay valid for the duration of one
+/// call.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_terrain_collider_builder_create(
+    world: *const crate::rapier::ffi::types::WorldHandle,
+    data: *const u8,
+    len: usize,
+) -> *mut ColliderBuilderHandle {
+    ffi_guard(std::ptr::null_mut(), || {
+        let Some((_world_lock, world)) = (unsafe { crate::rapier::ffi::types::world_ref(world) })
+        else {
+            set_error(ERR_NULL_POINTER, "world is null");
+            return std::ptr::null_mut();
+        };
+        if data.is_null() || len == 0 {
+            set_error(ERR_NULL_POINTER, "terrain snapshot is null");
+            return std::ptr::null_mut();
+        }
+        let table = match world.inner.minecraft_tables.lock() {
+            Ok(guard) => guard.clone(),
+            Err(_) => {
+                set_error(
+                    ERR_INTERNAL,
+                    "minecraft terrain material table lock is poisoned",
+                );
+                return std::ptr::null_mut();
+            }
+        };
+        let Some(table) = table else {
+            set_error(
+                ERR_NOT_FOUND,
+                "this world has no terrain material table; call world_set_global_tables first",
+            );
+            return std::ptr::null_mut();
+        };
+        let bytes = unsafe { std::slice::from_raw_parts(data, len) };
+        let Ok(builder) = build_terrain_collider_with(bytes, Some(table)) else {
+            set_error(ERR_INVALID_ARGUMENT, "invalid terrain snapshot");
+            return std::ptr::null_mut();
+        };
+        clear_error();
         Box::into_raw(Box::new(ColliderBuilderHandle {
             inner: builder,
             voxel_source: None,

@@ -23,6 +23,7 @@
 - [2026-12-03_12-39-58.md](logs/2026-12-03_12-39-58.md) — put multibody-joint handles into the per-world live sets so a handle minted by one world is refused by another
 - [2026-12-03_13-14-18.md](logs/2026-12-03_13-14-18.md) — make mps-web build again by escaping two rsx braces that a broken temp directory had been hiding, and run xtask verify end to end
 - [2026-12-03_13-21-00.md](logs/2026-12-03_13-21-00.md) — delete the dead i18n module and 404 page that a blanket allow(unused) had been hiding, and drop the allow
+- [2026-12-03_15-12-40.md](logs/2026-12-03_15-12-40.md) — add a per-world Minecraft terrain material table through two new exports, leaving the published ABI untouched
 
 log: 2026-12-01 21:21:33 — restore the acceptance gate: Rust web audit, capability map removed, docs guards retargeted.
 log: 2026-12-01 23:08:18 — command 12 now reports ERR_UNSUPPORTED instead of applying at the centre of mass, and a link-time guard proves every header-declared symbol exists in the default build.
@@ -37,3 +38,4 @@ log: 2026-12-03 02:40:32 — route all 440 world-handle accesses and all 401 JNI
 log: 2026-12-03 12:39:58 — put multibody-joint handles into the same per-world live sets as bodies, colliders and impulse joints, so a handle minted by one world is refused by another instead of silently addressing whatever joint occupies that slot, with a regression test that also documents the residual identical-handle case that only a world-tagged ABI can close.
 log: 2026-12-03 13:14:18 — escape the two unescaped braces that made the docs page unparseable so mps-web builds again, and record that the "ring cannot build" blocker was really a linker temp path outside the workspace, after which xtask verify passes all ten steps locally.
 log: 2026-12-03 13:21:00 — remove the dead i18n module and 404 page plus eleven stale imports that mps-web's blanket allow(unused) was hiding, leaving only the non_snake_case exemption the page builders need.
+log: 2026-12-03 15:12:40 — add world_set_global_tables and world_terrain_collider_builder_create so two worlds can hold different terrain material tables, factoring the decode path behind _with variants instead of changing the published signatures.

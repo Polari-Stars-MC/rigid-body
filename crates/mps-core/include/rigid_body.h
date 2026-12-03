@@ -7268,6 +7268,22 @@ struct Bool world_remove_multibody_joint(struct WorldHandle *world,
                                          struct Bool wake_up);
 
 /**
+ * Stores the table on one world instead of the process-global slot, so two
+ * worlds (for example two servers in one process) no longer overwrite each
+ * other's materials.
+ *
+ * Additive companion to [`set_global_tables`]: the published
+ * `set_global_tables(pointer)` signature stays as it is, and hosts that want
+ * isolation call this one.
+ *
+ * # Safety
+ *
+ * `world` must be a pointer from `world_create` and not yet destroyed;
+ * `pointer` must address a readable block with the layout above.
+ */
+struct Bool world_set_global_tables(struct WorldHandle *world, const uint8_t *pointer);
+
+/**
  * Builds collider builders straight from a snapshot in memory owned by Java (no rigid body attached).
  *
  * # Safety
@@ -7276,6 +7292,24 @@ struct Bool world_remove_multibody_joint(struct WorldHandle *world,
  */
 struct ColliderBuilderHandle *terrain_collider_builder_create(const uint8_t *data,
                                                               uintptr_t len);
+
+/**
+ * Builds the terrain collider from **this world's** material table.
+ *
+ * Additive companion to [`terrain_collider_builder_create`]: the published
+ * entry point keeps its signature and the global table, while a host that runs
+ * several worlds calls this one after [`world_set_global_tables`] so each world
+ * uses its own materials.
+ *
+ * # Safety
+ *
+ * `world` must come from `world_create` and not yet be destroyed; `data` must
+ * address at least `len` readable bytes and stay valid for the duration of one
+ * call.
+ */
+struct ColliderBuilderHandle *world_terrain_collider_builder_create(const struct WorldHandle *world,
+                                                                    const uint8_t *data,
+                                                                    uintptr_t len);
 
 /**
  * Computes the Lennard-Jones potential at `distance` for well depth `epsilon`

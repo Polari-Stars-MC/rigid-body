@@ -460,6 +460,11 @@ pub struct PhysicsWorld {
     /// numbers happen to collide.
     pub(crate) live_multibody_joints:
         std::collections::HashSet<rapier3d::prelude::MultibodyJointHandle>,
+    /// This world's Minecraft terrain material table, if the host pushed one via
+    /// `world_set_global_tables`. The process-global slot still exists for the
+    /// published `set_global_tables` / `terrain_collider_builder_create` pair;
+    /// this field is what makes two worlds independent.
+    pub(crate) minecraft_tables: std::sync::Mutex<Option<crate::rapier::minecraft::MaterialTable>>,
     /// Last gravity cross-validation divergence pair count for this world.
     /// Previously a process-wide `static`, so two live worlds overwrote each
     /// other's diagnostic value; it now rides out of the force laws on the
@@ -561,6 +566,7 @@ impl PhysicsWorld {
             live_colliders: std::collections::HashSet::new(),
             live_joints: std::collections::HashSet::new(),
             live_multibody_joints: std::collections::HashSet::new(),
+            minecraft_tables: std::sync::Mutex::new(None),
             divergence_count: std::sync::atomic::AtomicU64::new(0),
             shared_arena: None,
             voxel_grids: std::collections::HashMap::new(),
