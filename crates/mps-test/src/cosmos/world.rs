@@ -1,8 +1,8 @@
-//! `mps_cosmos::world` 测试 —— 迁移自 `crates/mps-cosmos/src/world.rs`。
+//! `mps_cosmos::world` tests -- migrated from `crates/mps-cosmos/src/world.rs`.
 //!
-//! 涵盖 `CosmosWorld` 的 step 语义（RapierForce / Verlet 两条路径）、子步
-//! 切分边界、`step_n` 批处理、默认 `n_body_softening_sq` 限幅，以及端到端
-//! 圆轨道 LEO 演算（RapierForce 短弧 + Verlet 整圈闭合）。
+//! Covers the step semantics of `CosmosWorld` (the RapierForce and Verlet paths), substep
+//! split boundaries, `step_n` batching, the default `n_body_softening_sq` clamp, and the end-to-end
+//! circular LEO orbit run (RapierForce short arc + Verlet full-revolution closure).
 
 #[cfg(test)]
 use mps_cosmos::bodies::satellite_builder;
@@ -24,10 +24,10 @@ use mps_formula::math::KahanVec3;
 #[cfg(test)]
 use mps_formula::spaceflight::kepler_period;
 
-/// 镜像生产 `refresh_n_body_sources` 的 SOA 表构建：对每个 n-body 源按 handle 取世界位姿 +
-/// 源的 gm，得到与 `n_body_sources` 同序、同长的 `source_pos_gm`。reference-ctx 测试需要它
-/// 喂给 SIMD 远场路径（P1 起默认开启）——空表 `&[]` 会在 SIMD 默认开启后越界（串行路径
-/// 不读此表，故此前被掩盖）。
+/// Mirrors the SOA table build of production `refresh_n_body_sources`: for every n-body source, look up the world pose by handle plus
+/// the source gm, yielding a `source_pos_gm` with the same order and length as `n_body_sources`. The reference-ctx test needs it
+/// fed into the SIMD far-field path (on by default since P1) -- an empty table `&[]` goes out of bounds once SIMD is on (the serial path
+/// never reads this table, which is why the problem stayed hidden).
 #[cfg(test)]
 fn snapshot_source_pos_gm(world: &CosmosWorld) -> Vec<(Vector, f64)> {
     world
@@ -47,15 +47,15 @@ fn snapshot_source_pos_gm(world: &CosmosWorld) -> Vec<(Vector, f64)> {
 #[cfg(test)]
 use rapier3d::prelude::{RigidBodyHandle, Rotation, Vector};
 
-/// RapierForce 路径回归测试：semi-implicit Euler 在纯点质量中心引力下推一段
-/// 短弧（1/10 开普勒周期），位矢模长应保持在小幅能量漂移范围内。
+/// RapierForce path regression test: under a pure point-mass central gravity, semi-implicit Euler advances a short
+/// arc (1/10 Kepler period) and the position magnitude should stay inside a small energy-drift envelope.
 ///
-/// 旧版跑整圈 ~5900 步、且因 r=7000km 处 `celestial_acceleration` 会落进
-/// ellipsoid 分支（含非保守离心项）导致相位/闭合容差只能开到 10%。改造：
-/// - 用内部注入的"纯点质量"加速度闭包绕过天体源分支，隔离积分器本体；
-/// - 只推 1/10 周期，验证半径守恒（semi-implicit Euler 在近圆轨道小幅能量
-///   漂移，半径随之小幅偏离），CI 时间从十几秒压到亚秒；
-/// - 维持仍由 `CosmosWorld` 驱动 + `add_force` 注入路径，回归真实调用路径。
+/// The old version ran a whole revolution (~5900 steps) and, because `celestial_acceleration` at r=7000km falls into
+/// the ellipsoid branch (which has a non-conservative centrifugal term), the phase/closure tolerance had to be opened to 10%. Rework:
+/// - bypass the celestial-source branch with an internally injected "pure point mass" acceleration closure, isolating the integrator itself;
+/// - advance only 1/10 period and check radius conservation (semi-implicit Euler drifts slightly in energy
+///   on a near-circular orbit, so the radius deviates slightly too), cutting CI time from tens of seconds to under a second;
+/// - still driven by `CosmosWorld` + the `add_force` injection path, so the real call path is exercised.
 #[test]
 fn circular_leo_orbit_period_matches_kepler() {
     let earth = get_celestial_body(CelestialBodyId::Earth);
@@ -63,7 +63,7 @@ fn circular_leo_orbit_period_matches_kepler() {
     let r = 7_000_000.0_f64;
     let v = (gm / r).sqrt();
     let expected_period = kepler_period(gm, r).expect("period");
-    // 1/10 开普勒周期，1s 步长。
+    // 1/10 Kepler period, 1s step.
     let short_arc = expected_period / 10.0;
     let steps = short_arc.round() as u32;
 
@@ -81,15 +81,15 @@ fn circular_leo_orbit_period_matches_kepler() {
             adaptive_tolerance: 1e-9,
             relativistic_correction: mps_cosmos::world::RelativisticCorrection::None,
         };
-        // 让默认 softening 不污染本测试：显式归零，直接测点质量积分精度。
+        // Keep the default softening from polluting this test: zero it explicitly and measure point-mass integration accuracy directly.
         cfg.n_body_softening_sq = 0.0;
         cfg
     });
-    // 不注册 celestials —— 用 n_body_sources 给"假地球"注册点质量引力。
-    // step 内部 apply_forces 走真实 n_body_acceleration（不含 ellipsoid/J2）。
+    // No celestials registered -- use n_body_sources to register point-mass gravity for a "fake Earth".
+    // Inside step, apply_forces goes through the real n_body_acceleration (no ellipsoid/J2).
     let earth_hdl = world.insert_body(
         satellite_builder(5.972e24, Vector::new(0.0, 0.0, 0.0), Vector::ZERO, 1.0)
-            .lock_translations(), // 静止原点：地球本体不被推动
+            .lock_translations(), // stationary origin: the Earth body itself is not pushed
     );
     world.add_n_body(earth_hdl, 5.972e24);
 
@@ -111,25 +111,25 @@ fn circular_leo_orbit_period_matches_kepler() {
     let pos = world.body_translation(sat).expect("sat exists");
     println!("LEO PROBE: v_after_590_steps={:?}", world.body_linvel(sat));
     let r_final = pos.length();
-    // semi-implicit Euler 在近圆轨道会有小幅能量增长（v 提前更新），半径随
-    // 之小幅上漂。1s 步长 / 1/10 周期下，半径相对偏离应 < 1%。
+    // semi-implicit Euler gains a little energy on a near-circular orbit (v is updated early), so the radius
+    // drifts up slightly. At a 1s step / 1/10 period the relative radius deviation should be < 1%.
     assert!(
         (r_final - r).abs() / r < 0.01,
-        "短弧半径漂移过大：r0={r} -> {r_final}（Δ={:.3} km）",
+        "short-arc radius drift too large: r0={r} -> {r_final} (delta={:.3} km)",
         (r_final - r) / 1000.0
     );
-    // 用 earth_hdl 消掉未使用告警（上面已用过，留这行防误删）。
+    // Silence the unused warning with earth_hdl (used above; kept here so it is not deleted by mistake).
     let _ = earth_hdl;
 }
 
-/// Verlet 路径：纯点质量中心引力下推一整圈，闭合应远优于 RapierForce
-/// 路径。用"假地球"n-body 源（点质量互引力、不含 ellipsoid/J2 分支），
-/// 1s 步长，1 圈位置偏移实测 ~3.6km ≈ 0.05% r，远优于 RapierForce 的
-/// 整圈 10% 量级。
+/// Verlet path: advance one whole revolution under a pure point-mass central gravity; closure should be far better than the RapierForce
+/// path. Uses a "fake Earth" n-body source (point-mass mutual gravity, no ellipsoid/J2 branch),
+/// 1s step; the measured one-revolution position offset is ~3.6km ~ 0.05% r, far better than the RapierForce
+/// path's full-revolution 10% order.
 ///
-/// 此测试保留整圈跑（~5900 步）作为 Verlet 路径的端到端回归；release 下
-/// 0.05s 完成，debug 下也只 ~0.4s，不影响 CI。若日后 CI 对该时长敏感，
-/// 可如 `circular_leo_orbit_period_matches_kepler` 那样截到 1/10 短弧。
+/// This test keeps the whole revolution (~5900 steps) as the end-to-end regression for the Verlet path; in release it
+/// takes 0.05s and even in debug only ~0.4s, so CI is unaffected. If CI turns out to be sensitive to that duration later,
+/// it can be cut to a 1/10 short arc the way `circular_leo_orbit_period_matches_kepler` does.
 #[test]
 fn circular_leo_verlet_path_closes_tighter_than_rapier() {
     let earth = get_celestial_body(CelestialBodyId::Earth);
@@ -152,12 +152,12 @@ fn circular_leo_verlet_path_closes_tighter_than_rapier() {
         adaptive_tolerance: 1e-9,
         relativistic_correction: mps_cosmos::world::RelativisticCorrection::None,
     });
-    // 用"假地球"刚体作 n-body 源（点质量互引力），替代 celestial 源 ——
-    // 后者在 r=7000km 处会落 ellipsoid 分支（含非保守离心项），让圆轨道
-    // 不再严格闭合，无法干净验证积分器本身的相位精度。n-body 路径是纯
-    // `-G·M·r̂/r²` 点质量引力，圆轨道应严格闭合。
+    // Use a "fake Earth" rigid body as the n-body source (point-mass mutual gravity) instead of a celestial source --
+    // the latter falls into the ellipsoid branch at r=7000km (with a non-conservative centrifugal term), which stops the circular orbit
+    // from closing exactly and prevents a clean check of the integrator's own phase accuracy. The n-body path is pure
+    // `-G*M*r_hat/r^2` point-mass gravity, so a circular orbit should close exactly.
     let earth_hdl = world.insert_body(
-        satellite_builder(5.972e24, Vector::ZERO, Vector::ZERO, 1.0).lock_translations(), // 静止原点
+        satellite_builder(5.972e24, Vector::ZERO, Vector::ZERO, 1.0).lock_translations(), // stationary origin
     );
     world.add_n_body(earth_hdl, 5.972e24);
 
@@ -170,7 +170,7 @@ fn circular_leo_verlet_path_closes_tighter_than_rapier() {
         )
         .linear_damping(0.0)
         .angular_damping(0.0)
-        .gravity_scale(0.0), // 关键：避免 rapier.step 再加全局重力
+        .gravity_scale(0.0), // key: stop rapier.step from adding global gravity on top
     );
 
     for _ in 0..steps {
@@ -179,9 +179,12 @@ fn circular_leo_verlet_path_closes_tighter_than_rapier() {
 
     let pos = world.body_translation(h).expect("body exists");
     let off = (pos - Vector::new(r, 0.0, 0.0)).length();
-    // 纯点质量 + Verlet(1s) 一圈闭合：实测 ~3.6km ≈ 0.05% r。给 1% r
-    // 容差，留出数值余量，仍远紧于 RapierForce 路径的 10%。
-    assert!(off / r < 0.01, "Verlet 一圈偏移 {off} (>1% r)，pos={pos:?}");
+    // Pure point mass + Verlet(1s) one-revolution closure: measured ~3.6km ~ 0.05% r. Give it a 1% r
+    // tolerance for numerical headroom, still far tighter than the 10% of the RapierForce path.
+    assert!(
+        off / r < 0.01,
+        "Verlet one-revolution offset {off} (>1% r), pos={pos:?}"
+    );
 }
 
 #[test]
@@ -198,14 +201,14 @@ fn world_inserts_dynamic_body() {
     assert!((p - Vector::new(1.0, 2.0, 3.0)).length() < 1e-9);
 }
 
-/// P2.18 / M5：`clone_shallow` 必须复制所有 config 字段（gravity、积分参数、
-/// 软化长度、子步配置、轨道积分模式、相对论修正模式、太阳位置、中心天体
-/// 句柄），同时丢弃全部 body/collider/joint/celestials/n_body_sources/
+/// P2.18 / M5: `clone_shallow` must copy every config field (gravity, integration parameters,
+/// softening length, substep configuration, orbit integration mode, relativistic correction mode, sun position, central body
+/// handle) while dropping all body/collider/joint/celestials/n_body_sources/
 /// perturbations/kahan_state/scratch buffers。
 ///
-/// 用途：Monte Carlo 多世界并行 + 轨道预测 overlay——想要"同配置 + 全新
-/// 空白物理场景" 而不需要付出深拷贝整 RigidBodySet 的 ~5–10ms 代价（1000
-/// body 的 Clone 实测代价）。
+/// Purpose: Monte Carlo multi-world parallelism + orbit-prediction overlay -- you want "same config + a brand-new
+/// empty physics scene" without paying the ~5-10ms deep clone of the whole RigidBodySet (measured Clone cost
+/// for 1000 bodies).
 #[test]
 fn clone_shallow_preserves_config_drops_body_state() {
     let mut world = CosmosWorld::new(CosmosWorldConfig {
@@ -234,7 +237,7 @@ fn clone_shallow_preserves_config_drops_body_state() {
 
     let mut shallow = world.clone_shallow();
 
-    // --- config 端保留 ---
+    // --- kept on the config side ---
     assert_eq!(shallow.dynamic_body_count(), 0, "body count must reset");
     assert_eq!(shallow.n_body_softening_sq(), 5e5, "softening");
     assert_eq!(
@@ -250,10 +253,10 @@ fn clone_shallow_preserves_config_drops_body_state() {
     let central_back = shallow.central_body();
     assert!(central_back.is_some(), "central body handle preserved");
 
-    // --- body/state 端清空 ---
+    // --- cleared on the body/state side ---
     assert_eq!(shallow.dynamic_body_count(), 0);
     assert_eq!(shallow.n_body_sources().len(), 0, "n_body_sources dropped");
-    // 轨道再推一步确认是 fresh-empty scene（不 crash、不残留状态推进）：
+    // Step the orbit once more to confirm this is a fresh-empty scene (no crash, no leftover state advancing):
     let step_res = shallow.step(0.1);
     assert!(
         matches!(
@@ -263,7 +266,7 @@ fn clone_shallow_preserves_config_drops_body_state() {
         "shallow copy should remain step-able; got {step_res:?}"
     );
 
-    // 源 world 仍可继续推（deep clone 不触及原始！）：
+    // The source world can still step (the deep clone does not touch the original!):
     let orig_step = world.step(0.1);
     assert!(
         matches!(
@@ -278,12 +281,12 @@ fn clone_shallow_preserves_config_drops_body_state() {
     );
 }
 
-/// `step` 对非法 `dt` 必须返回 `Skipped(...)` 而非静默吞掉。这是 P1-5 的
-/// 核心收益：调用方现在能区分"没推进"的三种原因。
+/// `step` must return `Skipped(...)` for an invalid `dt` instead of swallowing it silently. That is the
+/// core payoff of P1-5: callers can now tell the three reasons for "did not advance" apart.
 #[test]
 fn step_reports_skipped_reasons() {
-    // RapierForce 路径才有 dt > MAX_STEP_DT 的子步拆分；显式积子路径由
-    // verlet_substeps / adaptive 控制子步，单 int 不出 Substepped。
+    // Only the RapierForce path splits substeps for dt > MAX_STEP_DT; the explicit-integrator path is driven by
+    // verlet_substeps / adaptive, so a single int never produces Substepped.
     let mut world = CosmosWorld::new(CosmosWorldConfig {
         orbit_integration: OrbitIntegration::RapierForce,
         ..CosmosWorldConfig::default()
@@ -315,8 +318,8 @@ fn step_reports_skipped_reasons() {
     );
     assert_eq!(world.step(10.0), StepResult::Stepped(10.0));
 
-    // 合法 dt 仍然推：放一个自由落体的体进来确认 Stepped 不只是返回值对、
-    // 也真的推了一步。
+    // A valid dt still advances: drop a free-falling body in to confirm Stepped is not only the right return value but
+    // really advanced one step.
     let h = world.insert_body(satellite_builder(
         1.0,
         Vector::new(0.0, 0.0, 0.0),
@@ -326,7 +329,10 @@ fn step_reports_skipped_reasons() {
     let before = world.body_translation(h).unwrap().x;
     world.step(1.0);
     let after = world.body_translation(h).unwrap().x;
-    assert!(after > before, "Stepped 应真的推进位置: {after} > {before}");
+    assert!(
+        after > before,
+        "Stepped should really advance the position: {after} > {before}"
+    );
 }
 
 /// RapierForce and explicit paths reject `dt` above `MAX_STEP_DT` consistently.
@@ -355,7 +361,7 @@ fn step_substeps_oversized_dt_rapier_force() {
     );
 }
 
-/// `step_n` 对非法 `dt` 整批拒；合法时等价于循环 `step`。
+/// `step_n` rejects an invalid `dt` for the whole batch; for a valid dt it is equivalent to looping `step`.
 #[test]
 fn step_n_validates_and_batches() {
     let mut world = CosmosWorld::new(CosmosWorldConfig::default());
@@ -375,13 +381,16 @@ fn step_n_validates_and_batches() {
         Vector::new(1.0, 0.0, 0.0),
         0.1,
     ));
-    world.step_n(2.0, 5).unwrap(); // 5×2s = 10s 自由漂移
+    world.step_n(2.0, 5).unwrap(); // 5x2s = 10s of free drift
     let x = world.body_translation(h).unwrap().x;
-    assert!((x - 10.0).abs() < 1e-6, "5×2s 应推 10m，实际 {x}");
+    assert!(
+        (x - 10.0).abs() < 1e-6,
+        "5x2s should advance 10m, actually {x}"
+    );
 }
 
-/// `step` 子步切分的边界值：`dt == MAX_STEP_DT` 直推、`dt == 硬上限` 子步、
-/// `dt` 略超 `MAX_STEP_DT` 时 ceil 子步数正确。
+/// Boundary values of `step` substep splitting: `dt == MAX_STEP_DT` advances directly, `dt == hard cap` splits,
+/// and a `dt` slightly above `MAX_STEP_DT` yields the right ceil substep count.
 #[test]
 fn step_substep_boundary_values() {
     let mut world = CosmosWorld::new(CosmosWorldConfig {
@@ -397,7 +406,7 @@ fn step_substep_boundary_values() {
         0.1,
     ));
 
-    // dt == MAX_STEP_DT (10.0)：恰好不超，应直推 Stepped(10.0)。
+    // dt == MAX_STEP_DT (10.0): exactly at the limit, so it should advance directly as Stepped(10.0).
     assert_eq!(world.step(10.0), StepResult::Stepped(10.0));
 
     assert_eq!(
@@ -418,10 +427,10 @@ fn step_substep_boundary_values() {
     );
 }
 
-/// 默认 `n_body_softening_sq` 应为 `1e3`，且两体近距离时加速度有界不发散。
+/// The default `n_body_softening_sq` should be `1e3`, and the acceleration stays bounded (no divergence) when two bodies are close.
 #[test]
 fn default_softening_bounds_close_encounter() {
-    // 默认配置应带 1e3 m² 软化。
+    // The default config should carry 1e3 m^2 softening.
     let cfg = CosmosWorldConfig::default();
     assert_eq!(cfg.n_body_softening_sq, 1e3);
 
@@ -432,7 +441,7 @@ fn default_softening_bounds_close_encounter() {
         n_body_softening_sq: CosmosWorldConfig::default().n_body_softening_sq,
         ..CosmosWorldConfig::default()
     });
-    // 两个 1t 体，相距 1m（远小于软化长度 31.6m）：软化后引力应有界。
+    // Two 1t bodies 1m apart (far below the 31.6m softening length): after softening the gravity should stay bounded.
     let a = world.insert_body(satellite_builder(
         1000.0,
         Vector::new(0.0, 0.0, 0.0),
@@ -448,11 +457,11 @@ fn default_softening_bounds_close_encounter() {
     world.add_n_body(a, 1000.0);
     world.add_n_body(b, 1000.0);
 
-    // 取 b 的初始加速度：软化平方 1e3 加在分母，1m 距离下加速度应远小于
-    // 无软化时的 G·m / r² ≈ 6.67e-11·1000 / 1 = 6.67e-8 m/s²。有软化时
-    // dist_sq + softening ≈ 1001，加速度量级再降 ~1000 倍。
+    // Take b's initial acceleration: the softening square is added to the denominator, so at 1m the acceleration should be far below
+    // the unsoftened G*m / r^2 ~ 6.67e-11*1000 / 1 = 6.67e-8 m/s^2. With softening
+    // dist_sq + softening ~ 1001, the acceleration magnitude drops by another ~1000x.
     let src_pos = snapshot_source_positions(world.bodies(), world.n_body_sources());
-    // 纯 monopole 源（无 points）不读 rotation，用 identity 切片填充。
+    // A pure monopole source (no points) does not read rotation; fill with an identity slice.
     let n_bodies = world.bodies().len();
     let src_rot: Vec<Rotation> = (0..n_bodies).map(|_| Rotation::IDENTITY).collect();
     let ctx = AccelContext {
@@ -466,7 +475,7 @@ fn default_softening_bounds_close_encounter() {
         sun_position: Vector::ZERO,
         relativistic: mps_cosmos::world::RelativisticCorrection::None,
         has_irregular_sources: true,
-        nb_parallel: false, // 串行主路径对照(路由等价由 nb_parallel_routing_bit_identical 覆盖)
+        nb_parallel: false, // serial main-path reference (routing equivalence is covered by nb_parallel_routing_bit_identical)
         ff_simd: mps_cosmos::integrator::ff_simd_enabled(),
         frame_origin: Offset::ZERO,
         frame_angular_velocity: Vector::ZERO,
@@ -480,24 +489,27 @@ fn default_softening_bounds_close_encounter() {
         &ctx,
         None,
     );
-    // 软化后 |a| 应 ≪ 无软化值 6.67e-8。给 1e-9 上限（~1.5% 无软化值）。
-    assert!(acc.length() < 1e-9, "软化后近距加速度 {acc:?} 未被有效限幅");
+    // After softening |a| should be << the unsoftened 6.67e-8. Cap it at 1e-9 (~1.5% of the unsoftened value).
+    assert!(
+        acc.length() < 1e-9,
+        "softened close-range acceleration {acc:?} is not effectively clamped"
+    );
 }
 
-/// 变质量 n-body 源回归：注册一个初始质量 m0 的 n-body 源刚体 A，受其引力的
-/// 无质量测试体 B 每步获取的加速度应正比于 A 当前 body.mass()。验证
-/// `refresh_n_body_sources` 在 step 开头把 `NBodySource.gm` 从刚体当前质量重算。
+/// Variable-mass n-body source regression: register an n-body source rigid body A with initial mass m0; the
+/// acceleration that a massless test body B picks up from its gravity each step should be proportional to A's current body.mass(). Verifies that
+/// `refresh_n_body_sources` recomputes `NBodySource.gm` from the rigid body's current mass at the start of step.
 ///
-/// 若 gm 仍是注册时固化值（没有刷新），把 A 质量从 m0 改成 m1（10×）后 B 获取的
-/// 速度增量不会随之放大；本测试通过测速度增量的比例≈10× 来捕获这种回归。
+/// If gm were still the value frozen at registration (never refreshed), changing A's mass from m0 to m1 (10x) would not scale B's
+/// velocity increment; this test catches that regression by measuring an increment ratio of ~10x.
 #[test]
 fn n_body_source_gm_tracks_live_body_mass() {
     use mps_formula::celestial_data::G;
     use rapier3d::prelude::RigidBodyHandle;
     let r = 1000.0_f64;
-    let m0 = 1.0e7_f64; // 初始源质量 (kg)
-    let m1 = 1.0e8_f64; // 10× 后的源质量 (kg)
-    // 用纯净 world：零 softening、零重力、Verlet 1 子步 / dt=1s。零扰动。
+    let m0 = 1.0e7_f64; // initial source mass (kg)
+    let m1 = 1.0e8_f64; // source mass after the 10x change (kg)
+    // Use a clean world: zero softening, zero gravity, Verlet with 1 substep / dt=1s. No perturbations.
     let make_world = |source_mass: f64| -> (CosmosWorld, RigidBodyHandle, RigidBodyHandle) {
         let mut w = CosmosWorld::new(CosmosWorldConfig {
             gravity: Vector::ZERO,
@@ -512,7 +524,7 @@ fn n_body_source_gm_tracks_live_body_mass() {
             adaptive_tolerance: 1e-9,
             relativistic_correction: mps_cosmos::world::RelativisticCorrection::None,
         });
-        // 源 A：原点、锁平移、初始 mass=source_mass，注册为 n-body 源。
+        // Source A: at the origin, translation locked, initial mass=source_mass, registered as an n-body source.
         let a = w.insert_body(
             satellite_builder(source_mass, Vector::ZERO, Vector::ZERO, 1.0)
                 .lock_translations()
@@ -521,7 +533,7 @@ fn n_body_source_gm_tracks_live_body_mass() {
                 .gravity_scale(0.0),
         );
         w.add_n_body(a, source_mass);
-        // 测试体 B：(r,0,0)、mass=1、零速、无阻尼、不施引。
+        // Test body B: (r,0,0), mass=1, zero velocity, no damping, no gravity of its own.
         let b = w.insert_body(
             satellite_builder(1.0, Vector::new(r, 0.0, 0.0), Vector::ZERO, 0.1)
                 .linear_damping(0.0)
@@ -531,74 +543,80 @@ fn n_body_source_gm_tracks_live_body_mass() {
         (w, a, b)
     };
 
-    // ① 源 A 质量 m0：B 在 1s 后获取 vx ≈ G·m0/r²。
+    // (1) Source A has mass m0: B picks up vx ~ G*m0/r^2 after 1s.
     let (mut w0, _a0, b0) = make_world(m0);
     w0.step(1.0);
     let vx0 = w0.body_linvel(b0).unwrap().x;
-    // B 在 +x，A 在原点，B 被吸向原点 → vx 为负；只比量级与方向不错号。
+    // B is at +x and A at the origin, so B is pulled toward the origin -> vx is negative; compare the magnitude only, the sign must be right.
     let expected_a0 = G * m0 / (r * r);
     assert!(
         (vx0.abs() - expected_a0).abs() / expected_a0 < 0.02,
-        "m0 场景：|vx|={abs0} 期望≈{expected_a0} (2% 容差)",
+        "m0 case: |vx|={abs0} expected ~{expected_a0} (2% tolerance)",
         abs0 = vx0.abs()
     );
-    assert!(vx0 < 0.0, "B 应被吸向原点（-x），vx 实为 {vx0}");
+    assert!(
+        vx0 < 0.0,
+        "B should be pulled toward the origin (-x), vx is actually {vx0}"
+    );
 
-    // ② 源 A 仍按 m0 注册，但 step 前把 A 的 body.mass() 改成 m1。
-    //    若 refresh 起作用：B 获取的 vx ≈ G·m1/r² = 10·G·m0/r² → 10× vx0。
-    //    若 gm 仍固化 m0：vx 与 vx0 几乎相等，ratio≈1，本断言失败。
+    // (2) Source A is still registered with m0, but we set A's body.mass() to m1 before the step.
+    //     If refresh works: B picks up vx ~ G*m1/r^2 = 10*G*m0/r^2 -> 10x vx0.
+    //     If gm is still frozen at m0: vx is almost equal to vx0, ratio ~ 1, and this assertion fails.
     let (mut w1, a1, b1) = make_world(m0);
-    // 通过新增的 set_body_mass 把 A 的刚体质量翻到 m1（旧注册源质量不变）。
+    // Raise A's rigid-body mass to m1 with the new set_body_mass (the previously registered source mass is unchanged).
     let old_mass = w1.set_body_mass(a1, m1).expect("A exists");
     assert!(
         (old_mass - m0).abs() / m0 < 1e-12,
-        "set_body_mass 返回旧质量"
+        "set_body_mass returns the previous mass"
     );
     assert!(
         (w1.body_mass(a1).unwrap() - m1).abs() / m1 < 1e-12,
-        "A 质量已变 m1"
+        "A mass is now m1"
     );
     w1.step(1.0);
     let vx1 = w1.body_linvel(b1).unwrap().x;
     let expected_a1 = G * m1 / (r * r);
     assert!(
         (vx1.abs() - expected_a1).abs() / expected_a1 < 0.02,
-        "m1 场景：|vx|={abs1} 期望≈{expected_a1} (2% 容差)；若 gm 未刷新会≈{expected_a0}",
+        "m1 case: |vx|={abs1} expected ~{expected_a1} (2% tolerance); without a gm refresh it would be ~{expected_a0}",
         abs1 = vx1.abs()
     );
-    assert!(vx1 < 0.0, "B 应仍被吸向原点（-x），vx 实为 {vx1}");
+    assert!(
+        vx1 < 0.0,
+        "B should still be pulled toward the origin (-x), vx is actually {vx1}"
+    );
 
-    // ratio（均为负值相除得正）应近似 m1/m0 = 10。
+    // ratio (a negative divided by a negative is positive) should be about m1/m0 = 10.
     let ratio = vx1 / vx0;
     assert!(
         (ratio - 10.0).abs() < 0.4,
-        "速度增量比 vx1/vx0={ratio} 应≈10 (= m1/m0)"
+        "velocity-increment ratio vx1/vx0={ratio} should be ~10 (= m1/m0)"
     );
 }
 
-/// 不规则 N 体近场：非对称质量分布产生**非径向**加速度。
+/// Irregular N-body near field: an asymmetric mass distribution produces a **non-radial** acceleration.
 ///
-/// 这是"星球不是球体"场景的核心物理路径——纯 monopole（点质量）的 n-body
-/// 算法在过去永远给出指向源质心的径向加速度 `a ∝ -r̂`；改进后的离散质点模型在
-/// 近场把每个质量点单独累加 `a = Σ G·mᵢ·dᵢ/|dᵢ|³`，允许引力偏离质心连线。
+/// This is the core physics path of the "a planet is not a sphere" scenario -- the pure monopole (point-mass) n-body
+/// algorithm used to always return a radial acceleration pointing at the source barycenter, `a ~ -r_hat`; the improved discrete point-mass model
+/// accumulates every mass point separately in the near field, `a = sum G*m_i*d_i/|d_i|^3`, so gravity may leave the barycenter line.
 ///
-/// 自制测试星系（非太阳系）：一个"双瓣哑铃"源刚体 A——两个不相等的质量团，
-/// 较重的 (3/4 M) 在 (+a, 0, 0)，较轻的 (1/4 M) 在 (-a, 0, 0)，锁定在原点不动。
-/// 哑铃的长轴沿 +x，但探测体放在 (0, R, 0)（与源质心连线为 +y），纯 monopole 模型
-/// 只能给出 (0, -GM/R², 0)——严格指向源质心，x 分量为 0。带离散质点的模型因两团
-/// 质量不等，对探测体的 +x 与 -x 拉扯不抵消，加速度出现非零 x 分量，方向偏离源
-/// 质心连线。x 分量的解析值给出（两团到 (0,R,0) 距离相等 √(a²+R²)，只剩 x 项
-/// 未抵消）：
+/// A hand-made test galaxy (not the solar system): one "two-lobe dumbbell" source rigid body A -- two unequal clumps,
+/// the heavier (3/4 M) at (+a, 0, 0) and the lighter (1/4 M) at (-a, 0, 0), locked at the origin and immobile.
+/// The dumbbell's long axis runs along +x, but the probe sits at (0, R, 0) (its line to the source barycenter is +y), and a pure monopole model
+/// can only return (0, -GM/R^2, 0) -- strictly toward the source barycenter, with an x component of 0. With discrete points the two clumps
+/// are unequal, so their +x and -x pulls on the probe do not cancel and the acceleration gains a non-zero x component, tilting away from the
+/// source-barycenter line. The analytic x component follows (both clumps are equidistant from (0,R,0) at sqrt(a^2+R^2), leaving only the x term
+/// uncancelled):
 ///   a_x = G · a / (a²+R²)^(3/2) · (3/4 M - 1/4 M) = G·a·(M/2) / (a²+R²)^(3/2)
 #[test]
 fn irregular_n_body_near_field_induces_non_radial_acceleration() {
     use mps_cosmos::gravity::MassPoint;
     use mps_formula::celestial_data::G;
 
-    let m_total: f64 = 1.0e6; // 源总质量 kg
-    let a: f64 = 100.0; // 两团块离质心 m
-    let r: f64 = 55.0; // 探测点离源质心 m（→ 必在近场分支内）
-    // 非对称质量分布：3/4 M 在 (+a,0,0)，1/4 M 在 (-a,0,0)
+    let m_total: f64 = 1.0e6; // total source mass, kg
+    let a: f64 = 100.0; // distance of each clump from the barycenter, m
+    let r: f64 = 55.0; // distance of the probe from the source barycenter, m (-> must land in the near-field branch)
+    // Asymmetric mass distribution: 3/4 M at (+a,0,0), 1/4 M at (-a,0,0)
     let heavier = 3.0 * m_total / 4.0;
     let lighter = m_total / 4.0;
     let points = vec![
@@ -611,7 +629,7 @@ fn irregular_n_body_near_field_induces_non_radial_acceleration() {
             gm: G * lighter,
         },
     ];
-    let bounding = a + 1.0; // 边界球略大于 a，含两点
+    let bounding = a + 1.0; // bounding sphere slightly larger than a, to contain both points
 
     let mut world = CosmosWorld::new(CosmosWorldConfig {
         gravity: Vector::ZERO,
@@ -641,65 +659,65 @@ fn irregular_n_body_near_field_induces_non_radial_acceleration() {
             .gravity_scale(0.0),
     );
 
-    // 步进 dt，Verlet 半步将 v 推进 a0·dt/2；故 step 后 vx ≈ a0_x·dt/2、vy ≈ a0_y·dt/2。
+    // Advance one dt; the Verlet half-step pushes v by a0*dt/2, so after step vx ~ a0_x*dt/2 and vy ~ a0_y*dt/2.
     let dt: f64 = 0.1;
     world.step(dt);
     let v = world.body_linvel(b_hdl).unwrap();
 
-    // 解析：a0_x = G·a·(heavier-lighter)/d³，d = √(a²+r²)。
+    // Analytic: a0_x = G*a*(heavier-lighter)/d^3 with d = sqrt(a^2+r^2).
     let d_cubed = (a * a + r * r).powf(1.5);
     let expected_ax = G * a * (heavier - lighter) / d_cubed;
-    // velocity-Verlet 单步 v(dt)=a0·dt/2 + a1·dt/2；源锁定，dt 内位移 ≪ √(a²+r²)，
-    // 故 a1≈a0，整步后 v ≈ a0·dt（不是 dt/2）。这才是 expected_vx 的正确放大系数。
+    // One velocity-Verlet step gives v(dt)=a0*dt/2 + a1*dt/2; the source is locked, so the displacement within dt is << sqrt(a^2+r^2),
+    // hence a1 ~ a0 and a full step gives v ~ a0*dt (not dt/2). That is the correct scale factor for expected_vx.
     let expected_vx = expected_ax * dt;
     assert!(
         expected_ax.abs() > 1e-12,
-        "预期非零 +x 加速度分量（非径向）"
+        "expected a non-zero +x acceleration component (non-radial)"
     );
     assert!(
         (v.x - expected_vx).abs() / expected_vx.abs() < 0.05,
-        "非径向 x 分量：vx={vx} 期望≈{expected_vx} (5% 容差)",
+        "non-radial x component: vx={vx} expected ~{expected_vx} (5% tolerance)",
         vx = v.x
     );
 
-    // 关键非径向信号——纯 monopole 模型必给 vx=0，本测试 vx>0 即证明近场质点求和起效。
+    // The key non-radial signal -- a pure monopole model must give vx=0, so vx>0 here proves the near-field point-mass sum works.
     assert!(
         v.x.abs() > 0.0,
-        "vx 应非零（非径向分量），实为 {vx}",
+        "vx should be non-zero (the non-radial component), actually {vx}",
         vx = v.x
     );
 
-    // y 分量解析：两点都在 (±a,0,0)，场点 (0,r,0)，到每点距离 d=√(a²+r²)，每点的 y
-    // 拉力 = G·mᵢ·(-r,0,0?）的 y 分量；求和 ay = G·r·(-(3M/4) - (M/4))/d³ = -G·M·r/d³。
-    // 与 monopole（ay_mono = -GM/r²，≈8.9× 较大）差 ~8.9×：这正是近场用质点分布而非
-    // 点 mass 的修正效应——不应近似 прошли monopole 而应精确匹配该 Σ 解析值。
+    // Analytic y component: both points sit at (+/-a,0,0) and the field point is (0,r,0), so the distance to each is d=sqrt(a^2+r^2);
+    // each point contributes a y pull; summing gives ay = G*r*(-(3M/4) - (M/4))/d^3 = -G*M*r/d^3.
+    // That differs from the monopole (ay_mono = -GM/r^2, ~8.9x larger) by ~8.9x: exactly the correction from using a point-mass
+    // distribution instead of a single point mass in the near field -- the result must not approximate the monopole but match this analytic sum exactly.
     let d_cubed_for_y = (a * a + r * r).powf(1.5);
     let expected_ay = -G * m_total * r / d_cubed_for_y;
     let expected_vy = expected_ay * dt;
     let ay = v.y;
     assert!(
         (ay - expected_vy).abs() / expected_vy.abs() < 0.05,
-        "y 分量（近场 点模型）= -GM·r/d³：ay={ay} 期望≈{expected_vy} (5% 容差)"
+        "y component (near-field point model) = -GM*r/d^3: ay={ay} expected ~{expected_vy} (5% tolerance)"
     );
     let _ = RigidBodyHandle;
 }
 
-/// 洛希极限（公式层纯函数 + 太空层查询 API）回归。
+/// Roche limit regression (formula-layer pure function + space-layer query API).
 ///
-/// 公式 `roche_limit` 之前一直被埋在 FFI 函数 `astro_roche_limit` 体里——没有
-/// 可被 crate 内部复用的纯 Rust 入口。太空层 `CosmosWorld` 因此也无法调用它
-/// （跨 crate 走 FFI 是反模式）。本测试同时覆盖两层的新增能力：
-/// 1. **公式层**：`mps_formula::astrophysics::roche_limit` 与 `roche_limit_report`
-///    作为纯函数被抽出后仍给出与旧 FFI 等价的数值，并保留非有限/非正的 None 语义。
-/// 2. **太空层**：`CosmosWorld::roche_limit_for` 用 `set_central_body` 注册过的
-///    天体反算主星密度、再喂给公式纯函数；置刚体于两侧（分别在极限内 / 外）
-///    验证 `inside_fluid_limit` 与 `inside_rigid_limit`。
+/// The formula `roche_limit` used to be buried inside the body of the FFI function `astro_roche_limit` -- there was no
+/// pure Rust entry point reusable inside the crate. The space layer `CosmosWorld` could therefore not call it either
+/// (routing across crates through FFI is an anti-pattern). This test covers the new capability in both layers:
+/// 1. **Formula layer**: `mps_formula::astrophysics::roche_limit` and `roche_limit_report`
+///    return values equivalent to the old FFI once extracted as pure functions, and keep the None semantics for non-finite / non-positive input.
+/// 2. **Space layer**: `CosmosWorld::roche_limit_for` derives the primary density from the body registered with `set_central_body`
+///    and feeds it to the pure formula; by placing a rigid body on both sides (inside / outside the limit) it
+///    checks `inside_fluid_limit` and `inside_rigid_limit`.
 #[test]
 fn roche_limit_formula_and_cosmos_end_to_end() {
     use mps_formula::astrophysics::{roche_limit, roche_limit_report};
     use mps_formula::ffi::Bool;
 
-    // 公式层：密度比 5.0（主星比卫星密 5 倍），主星半径 1.0
+    // Formula layer: density ratio 5.0 (the primary is 5x denser than the satellite), primary radius 1.0
     // → ratio = 5^(1/3) ≈ 1.70998
     // → fluid ≈ 2.44 × 1.70998 = 4.172, rigid ≈ 1.26 × 1.70998 = 2.155
     let (fluid, rigid) = roche_limit(1.0, 5.0, 1.0).unwrap();
@@ -711,17 +729,17 @@ fn roche_limit_formula_and_cosmos_end_to_end() {
         (rigid - 1.26 * 5.0f64.cbrt()).abs() < 1e-12,
         "rigid {rigid}"
     );
-    assert!(fluid > rigid, "fluid > rigid (2.44 > 1.26 系数)");
+    assert!(fluid > rigid, "fluid > rigid (2.44 > 1.26 coefficients)");
 
-    // 越界断言：在距 orbital=2.0（< rigid 2.155 < fluid 4.17）应"隔离刚体极限 +
-    // 流体极限"双重判 inner 判为 true（r=2.0 同时 < rigid 与 fluid）。
+    // Bound assertions: at orbital=2.0 (< rigid 2.155 < fluid 4.17) the "rigid limit +
+    // fluid limit" pair must both report inside (r=2.0 is below rigid and fluid at once).
     let report = roche_limit_report(1.0, 5.0, 1.0, 2.0).unwrap();
     assert_eq!(report.fluid_roche_limit, fluid);
     assert_eq!(report.rigid_roche_limit, rigid);
     assert_eq!(report.inside_fluid_limit, Bool::TRUE);
     assert_eq!(report.inside_rigid_limit, Bool::TRUE);
 
-    // 非法输入 → None（公式层被污染不会让调用方拿到 NaN）
+    // Invalid input -> None (a polluted formula layer cannot hand the caller a NaN)
     assert!(roche_limit(0.0, 5.0, 1.0).is_none(), "primary_radius=0");
     assert!(roche_limit(-1.0, 5.0, 1.0).is_none(), "primary_radius<0");
     assert!(roche_limit(f64::NAN, 5.0, 1.0).is_none(), "NaN radius");
@@ -731,16 +749,16 @@ fn roche_limit_formula_and_cosmos_end_to_end() {
         "inf dist"
     );
 
-    // 太空层端到端：以地球为中心天体，放一个低轨刚体位于赤道
-    // 地球：GM = 3.986e14, equatorial_radius ≈ 6378137 m。可推密度约 5515 kg/m³。
-    // 卫星假定为液态水状（1000 kg/m³，松散分布——典型适配流体极限模型）。
-    // 流体极限将在≈1.7×地球半径处。把"刚体"放在地球表面正上方
-    //（orbital = equatorial_radius，远小于 fluid ≈ 5219km/...）。
+    // Space-layer end to end: Earth as the central body, a low-orbit rigid body at the equator
+    // Earth: GM = 3.986e14, equatorial_radius ~ 6378137 m, implying a density of about 5515 kg/m^3.
+    // The satellite is assumed water-like (1000 kg/m^3, loosely bound -- the classic fluid-limit model).
+    // The fluid limit lands at ~1.7x the Earth radius. Put the "rigid body" just above the surface
+    // (orbital = equatorial_radius, far below fluid ~ 5219km/...).
     let earth = get_celestial_body(CelestialBodyId::Earth);
     let r_earth = earth.equatorial_radius;
     let rho_pri = (earth.gm / mps_formula::celestial_data::G)
         / ((4.0 / 3.0) * std::f64::consts::PI * r_earth.powi(3));
-    // 算解析流体极限，便于稍后核验 CosmosWorld 是否复算一致
+    // Compute the analytic fluid limit so CosmosWorld's recomputation can be checked against it later
     let expected_fluid = 2.44 * r_earth * (rho_pri / 1000.0).cbrt();
     let expected_rigid = 1.26 * r_earth * (rho_pri / 1000.0).cbrt();
 
@@ -752,8 +770,8 @@ fn roche_limit_formula_and_cosmos_end_to_end() {
     });
     world.set_central_body(Some(earth));
 
-    // (a) 刚体在 1.5×R_earth：落在刚体极限 expected_rigid (~2.21 R_earth) 与流体极限
-    //     expected_fluid (~4.31 R_earth) 双侧内 → 两个 inside 都判 true。
+    // (a) Rigid body at 1.5x R_earth: between the rigid limit expected_rigid (~2.21 R_earth) and the fluid limit
+    //     expected_fluid (~4.31 R_earth), inside both -> both inside checks report true.
     let inner = world.insert_body(satellite_builder(
         1.0,
         Vector::new(1.5 * r_earth, 0.0, 0.0),
@@ -761,7 +779,7 @@ fn roche_limit_formula_and_cosmos_end_to_end() {
         0.1,
     ));
 
-    // (b) 刚体放 2×expected_fluid 处 → 远在两极限外，inside_* 都判 false。
+    // (b) Rigid body at 2x expected_fluid -> far outside both limits, every inside_* check reports false.
     let outer = world.insert_body(satellite_builder(
         1.0,
         Vector::new(2.0 * expected_fluid, 0.0, 0.0),
@@ -771,42 +789,42 @@ fn roche_limit_formula_and_cosmos_end_to_end() {
 
     let rep_inner = world
         .roche_limit_for(inner, 1000.0)
-        .expect("inner: central_body + body 都有效");
+        .expect("inner: central_body + body are both valid");
     let rep_outer = world
         .roche_limit_for(outer, 1000.0)
-        .expect("outer: central_body + body 都有效");
+        .expect("outer: central_body + body are both valid");
 
-    // 数值核验：流体极限与解析公式一致（通过 G/π 反算主星密度）
+    // Numerical check: the fluid limit matches the analytic formula (primary density recovered through G/pi)
     let inner_fluid = rep_inner.fluid_roche_limit;
     let inner_rigid = rep_inner.rigid_roche_limit;
     assert!(
         (inner_fluid - expected_fluid).abs() / expected_fluid < 1e-9,
-        "CosmosWorld 流体极限 {inner_fluid} 应≈{expected_fluid}"
+        "CosmosWorld fluid limit {inner_fluid} should be ~{expected_fluid}"
     );
     assert!(
         (inner_rigid - expected_rigid).abs() / expected_rigid < 1e-9,
-        "CosmosWorld 刚体极限 {inner_rigid} 应≈{expected_rigid}"
+        "CosmosWorld rigid limit {inner_rigid} should be ~{expected_rigid}"
     );
     assert!(inner_rigid < inner_fluid);
 
     // 1.5×R_earth < expected_rigid (~2.21 R_earth) < expected_fluid (~4.31 R_earth)
-    // → 在 1.5R 处双双 inside。
+    // -> both inside at 1.5R.
     assert_eq!(rep_inner.inside_fluid_limit, Bool::TRUE);
     assert_eq!(rep_inner.inside_rigid_limit, Bool::TRUE);
 
-    // 2×expected_fluid 远在极限外
+    // 2x expected_fluid is far outside the limit
     assert_eq!(rep_outer.inside_fluid_limit, Bool::FALSE);
     assert_eq!(rep_outer.inside_rigid_limit, Bool::FALSE);
 
-    // 未设 central_body → roche_limit_for 返回 None（无主星，无法算）
+    // No central_body set -> roche_limit_for returns None (no primary, nothing to compute from)
     let mut world_no_earth = CosmosWorld::new(CosmosWorldConfig::default());
     let h = world_no_earth.insert_body(satellite_builder(1.0, Vector::ZERO, Vector::ZERO, 0.1));
     assert!(
         world_no_earth.roche_limit_for(h, 1000.0).is_none(),
-        "无 central_body 应返回 None"
+        "no central_body should return None"
     );
 
-    // 非法 secondary_density → None
+    // Invalid secondary_density -> None
     assert!(world.roche_limit_for(inner, 0.0).is_none(), "density=0");
     assert!(world.roche_limit_for(inner, -1.0).is_none(), "density<0");
     assert!(
@@ -814,26 +832,26 @@ fn roche_limit_formula_and_cosmos_end_to_end() {
         "NaN density"
     );
 
-    // 有效但刚体不存在 → None
+    // Valid but the rigid body does not exist -> None
     let bogus = RigidBodyHandle::from_raw_parts(u32::MAX, u32::MAX);
     assert!(
         world.roche_limit_for(bogus, 1000.0).is_none(),
-        "不存在的刚体"
+        "non-existent rigid body"
     );
 
     let _ = RigidBodyHandle;
 }
 
-/// Hill 球（天体力学界中 Roche 极限的姊妹判据）回归：先 lock 公式层
-/// `hill_sphere_radius` 的解析数值；再 verify `CosmosWorld::hill_radius_for`
-/// 用 central_body 反算主星质量、刚体本身取质量，得到与公式一致的结果。
+/// Hill sphere (the companion criterion to the Roche limit in celestial mechanics) regression: first lock the formula-layer
+/// analytic value of `hill_sphere_radius`, then verify that `CosmosWorld::hill_radius_for`
+/// derives the primary mass from central_body and takes the rigid body's own mass, matching the formula.
 ///
 /// `r_H = a · (1 - e) · (m_sec / (3·m_pri))^(1/3)`。
 #[test]
 fn hill_sphere_formula_and_cosmos_world_consistent() {
     use mps_formula::astrophysics::hill_sphere_radius;
 
-    // 公式层：典型月球-地球体系
+    // Formula layer: the classic Moon-Earth system
     //  M_earth ≈ 5.972e24 kg；M_moon ≈ 7.342e22 kg
     //  a = 3.844e8 m；e = 0.0549
     let (m_pri, m_sec, a, e) = (5.972e24, 7.342e22, 3.844e8, 0.0549);
@@ -844,7 +862,7 @@ fn hill_sphere_formula_and_cosmos_world_consistent() {
         "r_h={r_h} expect={expect}"
     );
 
-    // 边界：e 钳到 0..=1；非法输入 → None
+    // Bounds: e is clamped to 0..=1; invalid input -> None
     assert!(hill_sphere_radius(0.0, 1.0, 1.0, 0.0).is_none(), "M_pri=0");
     assert!(hill_sphere_radius(1.0, 0.0, 1.0, 0.0).is_none(), "m_sec=0");
     assert!(hill_sphere_radius(1.0, 1.0, 0.0, 0.0).is_none(), "a=0");
@@ -852,14 +870,14 @@ fn hill_sphere_formula_and_cosmos_world_consistent() {
         hill_sphere_radius(1.0, 1.0, 1.0, f64::NAN).is_none(),
         "e=NaN"
     );
-    // e>1 钳置 1 → 退化到零（(1-e)=0）
+    // e>1 clamps to 1 -> degenerate to zero ((1-e)=0)
     assert_eq!(hill_sphere_radius(1.0, 1.0, 1.0, 5.0).unwrap(), 0.0);
-    // e<0 钳置 0 → 等价 e=0
+    // e<0 clamps to 0 -> equivalent to e=0
     let r_h_neg = hill_sphere_radius(1.0, 1.0, 1.0, -0.3).unwrap();
     let r_h_zero = hill_sphere_radius(1.0, 1.0, 1.0, 0.0).unwrap();
     assert_eq!(r_h_neg, r_h_zero);
 
-    // 太空层：地球 central_body + 1000kg 刚体在 LEO 半径 7e6 m 处
+    // Space layer: Earth central_body + a 1000 kg rigid body at the LEO radius 7e6 m
     let earth = get_celestial_body(CelestialBodyId::Earth);
     let primary_mass = earth.gm / mps_formula::celestial_data::G;
     let mut world = CosmosWorld::new(CosmosWorldConfig {
@@ -874,19 +892,19 @@ fn hill_sphere_formula_and_cosmos_world_consistent() {
         Vector::ZERO,
         0.1,
     ));
-    // cosmos 不维护根数；caller 提供 a 与 e
+    // cosmos keeps no orbital elements; the caller supplies a and e
     let cosmos_r_h = world.hill_radius_for(h, 7.0e6, 0.0).unwrap();
     let expect2 = 7.0e6 * (1000.0 / (3.0 * primary_mass)).cbrt();
     assert!(
         (cosmos_r_h - expect2).abs() / expect2 < 1e-9,
         "cosmos hill {cosmos_r_h} expect {expect2}"
     );
-    // 无 central_body / 无效刚体 / 非法 a → None
+    // No central_body / invalid rigid body / invalid a -> None
     let mut world2 = CosmosWorld::new(CosmosWorldConfig::default());
     let h2 = world2.insert_body(satellite_builder(1.0, Vector::ZERO, Vector::ZERO, 0.1));
     assert!(
         world2.hill_radius_for(h2, 1e6, 0.0).is_none(),
-        "无 central_body"
+        "no central_body"
     );
     let bogus = RigidBodyHandle::from_raw_parts(u32::MAX, u32::MAX);
     assert!(
@@ -896,17 +914,17 @@ fn hill_sphere_formula_and_cosmos_world_consistent() {
     assert!(world.hill_radius_for(h, -1.0, 0.0).is_none(), "a<0");
 }
 
-/// 太空层扰动力单元回归：直接调用 perturbation 模块的两个新力函数，
-/// 对比 baseline（无扰动）确认 sign / 量级正确。比端到端跑 1000 步更稳。
+/// Space-layer perturbation force unit regression: call the perturbation module's two new force functions directly and
+/// compare against the baseline (no perturbation) to confirm sign / magnitude. More stable than 1000 end-to-end steps.
 #[test]
 fn perturbation_solar_wind_and_dynamical_friction_unit() {
     use mps_cosmos::perturbation::{dynamical_friction_force, solar_wind_pressure_force};
 
-    // ===== 太阳风动压 =====
-    // 物体在 +x，太阳在原点 → sun_to_body = +x，风沿 +x 推（远离太阳）。
-    // 静态物体（velocity=0），proton_density=5e6 n/m³, v_sw=450 m/s, area=50m²。
+    // ===== Solar wind dynamic pressure =====
+    // The body is at +x and the sun at the origin -> sun_to_body = +x, so the wind pushes along +x (away from the sun).
+    // Static body (velocity=0), proton_density=5e6 n/m^3, v_sw=450 m/s, area=50 m^2.
     // P = ρ·v² = (5e6 · m_proton)·(450)² ≈ 1.69e-9 Pa · 1e9 = 1.69 nPa → 1.69e-9 Pa
-    // F = P·A = 1.69e-9 · 50 ≈ 8.45e-8 N，方向 +x。
+    // F = P*A = 1.69e-9 * 50 ~ 8.45e-8 N along +x.
     let f_sw = solar_wind_pressure_force(
         Vector::new(1.0e11, 0.0, 0.0),
         Vector::ZERO,
@@ -914,49 +932,63 @@ fn perturbation_solar_wind_and_dynamical_friction_unit() {
         450.0,
         50.0,
     )
-    .expect("solar wind: 参数合法应返回 Some");
-    assert!(f_sw.x > 0.0, "太阳风应沿 +x：F_sw.x={}", f_sw.x);
+    .expect("solar wind: valid arguments should return Some");
+    assert!(
+        f_sw.x > 0.0,
+        "solar wind should point along +x: F_sw.x={}",
+        f_sw.x
+    );
     assert!(f_sw.x.is_finite());
-    // 量级核验：1.69e-9 Pa · 50 m² ≈ 8.45e-8 N
+    // Magnitude check: 1.69e-9 Pa * 50 m^2 ~ 8.45e-8 N
     let expect_pa = 5.0e6 * 1.6726219e-27 * 450.0f64 * 450.0;
     let expect_force = expect_pa * 50.0;
     assert!(
         (f_sw.x - expect_force).abs() / expect_force < 1e-2,
-        "量级核验：F_sw.x={0} expect≈={expect_force}",
+        "magnitude check: F_sw.x={0} expect~={expect_force}",
         f_sw.x,
     );
 
-    // 顺风而行（同方向）→ 无力
+    // Moving with the wind (same direction) -> no force
     let body_w = Vector::new(1.0e11, 0.0, 0.0);
     let strong_tail =
         solar_wind_pressure_force(body_w, Vector::new(450.0, 0.0, 0.0), 5.0e6, 100.0, 50.0);
-    assert!(strong_tail.is_none(), "顺风速度 ≥ 风速 → None");
-    // 无效参数 → None
+    assert!(
+        strong_tail.is_none(),
+        "downwind speed >= wind speed -> None"
+    );
+    // Invalid arguments -> None
     assert!(solar_wind_pressure_force(body_w, Vector::ZERO, 0.0, 100.0, 50.0).is_none());
     assert!(solar_wind_pressure_force(body_w, Vector::ZERO, 5e6, 0.0, 50.0).is_none());
     assert!(solar_wind_pressure_force(body_w, Vector::ZERO, 5e6, 100.0, 0.0).is_none());
 
-    // ===== 动力学摩擦 =====
-    // 物体以 +y 方向 7000 m/s 穿过密度 1e-20 kg/m³ 的介质，lnΛ=5，质量 1000 kg。
+    // ===== Dynamical friction =====
+    // The body crosses a medium of density 1e-20 kg/m^3 at 7000 m/s along +y, lnLambda=5, mass 1000 kg.
     let vel = Vector::new(0.0, 7000.0, 0.0);
     let f_df = dynamical_friction_force(1000.0, 1.0e-20, vel, 5.0)
-        .expect("dynamical friction: 参数合法应返回 Some");
-    // 反速度方向 → 应是 -y 分量
-    assert!(f_df.y < 0.0, "动摩擦应反速度（-y）：F_df.y={}", f_df.y);
-    assert!(f_df.x.abs() < 1e-25, "纯 +y 速度 → 摩擦应仅在 -y");
-    // 量级核验：a_mag = 4π G² M ρ lnΛ/v² = 4π · (6.6743e-11)² · 1000 · 1e-20 · 5 / 7000²
+        .expect("dynamical friction: valid arguments should return Some");
+    // Opposite to the velocity -> only the -y component should survive
+    assert!(
+        f_df.y < 0.0,
+        "dynamical friction should oppose the velocity (-y): F_df.y={}",
+        f_df.y
+    );
+    assert!(
+        f_df.x.abs() < 1e-25,
+        "pure +y velocity -> friction should be only in -y"
+    );
+    // Magnitude check: a_mag = 4*pi*G^2*M*rho*lnLambda/v^2 = 4*pi * (6.6743e-11)^2 * 1000 * 1e-20 * 5 / 7000^2
     let g = 6.67430e-11_f64;
     let a_mag_expect =
         4.0 * std::f64::consts::PI * g * g * 1000.0 * 1.0e-20 * 5.0 / (7000.0 * 7000.0);
-    let f_mag_expect = a_mag_expect * 1000.0; // 力 = m·a_df
+    let f_mag_expect = a_mag_expect * 1000.0; // force = m*a_df
     assert!(
         (f_df.y.abs() - f_mag_expect).abs() / f_mag_expect < 1e-3,
-        "量级：|F_df.y|={0} expect≈={f_mag_expect}",
+        "magnitude: |F_df.y|={0} expect~={f_mag_expect}",
         f_df.y.abs(),
     );
-    // 速度为零 → None（公式 1/v² 发散）
+    // Zero velocity -> None (the formula diverges as 1/v^2)
     assert!(dynamical_friction_force(1000.0, 1.0e-20, Vector::ZERO, 5.0).is_none());
-    // 其它非法 → None
+    // Other invalid input -> None
     assert!(
         dynamical_friction_force(0.0, 1.0e-20, vel, 5.0).is_none(),
         "m=0"
@@ -971,15 +1003,15 @@ fn perturbation_solar_wind_and_dynamical_friction_unit() {
     );
 }
 
-/// 优化一致性回归：n-body 互引力的并行 + `get_unchecked` 优化路径必须与朴素
-/// 串行 reference 逐位（bit-identical）一致。
+/// Optimisation-consistency regression: the parallel + `get_unchecked` optimised n-body mutual-gravity path must match the naive
+/// serial reference bit for bit.
 ///
-/// 构造 3 体互引力世界（Verlet 模式，无天体源/扰动），跑一次 `world.step(dt)`
-/// （走优化后的并行 a0 预计算 + 主循环 `get_unchecked`）。然后独立用串行
-/// velocity-Verlet 重算每个体的终态位置——`a0`/`a1` 都用 `total_acceleration`
-/// 在**冻结的初始配置**上求（与生产路径内部 Verlet 评估一致），半踢-全漂-半踢。
-/// 生产结果与 reference 必须逐位相等（不允许多于 `1e-12` 的偏差），否则说明
-/// 并行化或 `get_unchecked` 重构打乱了浮点运算顺序 / 数值。
+/// Build a 3-body mutual-gravity world (Verlet mode, no celestial sources / perturbations) and run one `world.step(dt)`
+/// (taking the optimised parallel a0 precomputation + the `get_unchecked` main loop). Then independently recompute each
+/// body's final position with serial velocity-Verlet, evaluating `a0`/`a1` through `total_acceleration`
+/// **on the frozen initial configuration** (matching how the production path evaluates Verlet internally): kick-drift-kick.
+/// The production result and the reference must be bit-identical (no deviation above `1e-12`), otherwise the
+/// parallelisation or the `get_unchecked` refactor has disturbed the floating-point order / values.
 #[test]
 fn n_body_optimized_matches_serial_reference_bit_identical() {
     let dt = 0.01;
@@ -995,7 +1027,7 @@ fn n_body_optimized_matches_serial_reference_bit_identical() {
         ..CosmosWorldConfig::default()
     });
 
-    // 3 个体，质量/位置/速度各异，确保互引力非零且互不对称。
+    // 3 bodies with distinct mass/position/velocity so the mutual gravity is non-zero and asymmetric.
     let defs = [
         (
             1.0e3,
@@ -1021,7 +1053,7 @@ fn n_body_optimized_matches_serial_reference_bit_identical() {
         init.push((h, b.translation(), b.linvel(), m));
     }
 
-    // 冻结初始配置：源位置快照（生产路径 `refresh_n_body_sources` 产出）。
+    // Freeze the initial configuration: a snapshot of the source positions (produced by `refresh_n_body_sources` in the production path).
     let src_pos = snapshot_source_positions(world.bodies(), world.n_body_sources());
     let n_bodies = world.bodies().len();
     let src_rot: Vec<Rotation> = (0..n_bodies).map(|_| Rotation::IDENTITY).collect();
@@ -1036,14 +1068,14 @@ fn n_body_optimized_matches_serial_reference_bit_identical() {
         sun_position: Vector::ZERO,
         relativistic: mps_cosmos::world::RelativisticCorrection::None,
         has_irregular_sources: true,
-        nb_parallel: false, // 串行主路径对照(路由等价由 nb_parallel_routing_bit_identical 覆盖)
+        nb_parallel: false, // serial main-path reference (routing equivalence is covered by nb_parallel_routing_bit_identical)
         ff_simd: mps_cosmos::integrator::ff_simd_enabled(),
         frame_origin: Offset::ZERO,
         frame_angular_velocity: Vector::ZERO,
         celestial_positions: None,
     };
 
-    // 独立串行 reference：每体 velocity-Verlet（与生产 `verlet_step` 同公式）。
+    // Independent serial reference: per-body velocity-Verlet (the same formula as the production `verlet_step`).
     let mut reference = Vec::new();
     for &(h, r0, v0, mass) in &init {
         let a0 = total_acceleration(Position::from_vector(r0), v0, mass, h, &ctx, None);
@@ -1054,7 +1086,7 @@ fn n_body_optimized_matches_serial_reference_bit_identical() {
         reference.push((h, r1, v1));
     }
 
-    // 生产路径：优化后的并行 + get_unchecked。
+    // Production path: optimised parallel + get_unchecked.
     world.step(dt);
 
     for (h, r_ref, v_ref) in reference {
@@ -1065,25 +1097,25 @@ fn n_body_optimized_matches_serial_reference_bit_identical() {
             (pos.x - r_ref.x).abs() < 1e-12
                 && (pos.y - r_ref.y).abs() < 1e-12
                 && (pos.z - r_ref.z).abs() < 1e-12,
-            "body {h:?} 优化路径位置 {pos:?} 与串行 reference {r_ref:?} 不一致"
+            "body {h:?} optimised-path position {pos:?} differs from the serial reference {r_ref:?}"
         );
         assert!(
             (vel.x - v_ref.x).abs() < 1e-12
                 && (vel.y - v_ref.y).abs() < 1e-12
                 && (vel.z - v_ref.z).abs() < 1e-12,
-            "body {h:?} 优化路径速度 {vel:?} 与串行 reference {v_ref:?} 不一致"
+            "body {h:?} optimised-path velocity {vel:?} differs from the serial reference {v_ref:?}"
         );
     }
 }
 
-/// 高阶 + Kahan 积子优化一致性回归：并行预计算的高阶推进 / Kahan 推进必须和
-/// 朴素串行 reference（直接调 `advance_highorder` / `advance_highorder_kahan`
-/// 纯函数）逐位一致。
+/// High-order + Kahan integrator optimisation-consistency regression: the parallel-precomputed high-order / Kahan advance must match the
+/// naive serial reference (calling the pure functions `advance_highorder` / `advance_highorder_kahan`
+/// directly) bit for bit.
 ///
-/// 构造 3 体互引力世界，分别用 `Yoshida4` / `ForestRuth8` / `Yoshida4Kahan` /
-/// `ForestRuth8Kahan` 跑一次 `world.step(dt)`（走并行预计算路径），再用对应
-/// 纯函数做独立串行 reference，比对每个体终态位置/速度（Kahan 还要比对累加态）。
-/// 偏差须 < 1e-12。
+/// Build a 3-body mutual-gravity world and run one `world.step(dt)` with `Yoshida4` / `ForestRuth8` / `Yoshida4Kahan` /
+/// `ForestRuth8Kahan` (taking the parallel precomputation path), then build an independent serial reference with the matching
+/// pure function and compare every body's final position/velocity (Kahan also compares the accumulator state).
+/// The deviation must stay < 1e-12.
 #[cfg(test)]
 fn highorder_bit_identical_helper(mode: OrbitIntegration) {
     let dt = 0.01;
@@ -1140,14 +1172,14 @@ fn highorder_bit_identical_helper(mode: OrbitIntegration) {
         sun_position: Vector::ZERO,
         relativistic: mps_cosmos::world::RelativisticCorrection::None,
         has_irregular_sources: true,
-        nb_parallel: false, // 串行主路径对照(路由等价由 nb_parallel_routing_bit_identical 覆盖)
+        nb_parallel: false, // serial main-path reference (routing equivalence is covered by nb_parallel_routing_bit_identical)
         ff_simd: mps_cosmos::integrator::ff_simd_enabled(),
         frame_origin: Offset::ZERO,
         frame_angular_velocity: Vector::ZERO,
         celestial_positions: None,
     };
 
-    // 串行 reference：每个体用对应纯函数推进。
+    // Serial reference: advance each body with the matching pure function.
     let use_kahan = matches!(
         mode,
         OrbitIntegration::Yoshida4Kahan | OrbitIntegration::ForestRuth8Kahan
@@ -1176,13 +1208,13 @@ fn highorder_bit_identical_helper(mode: OrbitIntegration) {
             (pos.x - r_ref.x).abs() < 1e-12
                 && (pos.y - r_ref.y).abs() < 1e-12
                 && (pos.z - r_ref.z).abs() < 1e-12,
-            "body {h:?} 高阶优化路径位置 {pos:?} 与串行 reference {r_ref:?} 不一致"
+            "body {h:?} high-order optimised-path position {pos:?} differs from the serial reference {r_ref:?}"
         );
         assert!(
             (vel.x - v_ref.x).abs() < 1e-12
                 && (vel.y - v_ref.y).abs() < 1e-12
                 && (vel.z - v_ref.z).abs() < 1e-12,
-            "body {h:?} 高阶优化路径速度 {vel:?} 与串行 reference {v_ref:?} 不一致"
+            "body {h:?} high-order optimised-path velocity {vel:?} differs from the serial reference {v_ref:?}"
         );
         if let Some((kp_ref, kv_ref)) = k_ref {
             let idx = h.into_raw_parts().0 as usize;
@@ -1194,7 +1226,7 @@ fn highorder_bit_identical_helper(mode: OrbitIntegration) {
                     && (st.1.value().x - kv_ref.value().x).abs() < 1e-12
                     && (st.1.value().y - kv_ref.value().y).abs() < 1e-12
                     && (st.1.value().z - kv_ref.value().z).abs() < 1e-12,
-                "body {h:?} Kahan 累加态与串行 reference 不一致"
+                "body {h:?} Kahan accumulator state differs from the serial reference"
             );
         }
     }
@@ -1220,13 +1252,13 @@ fn highorder_forest_ruth8_kahan_matches_serial_reference() {
     highorder_bit_identical_helper(OrbitIntegration::ForestRuth8Kahan);
 }
 
-/// `has_irregular_sources` 标志短路优化一致性回归：含一个「不规则质量分布」n-body
-/// 源的 3 体世界，跑 `world.step(dt)`（生产路径，标志由 `refresh_n_body_sources`
-/// 自动算出并喂进 `AccelContext`），再用独立串行 reference（`total_acceleration`
-/// 显式传 `has_irregular_sources: true`，走真实近场质点求和）重算终态，比对每个
-/// 体位置/速度须 < 1e-12。同时断言 `world.has_irregular_sources()` 在生产路径下
-/// 正确识别为 `true`。这把 A2 的「标志短路不影响数值」钉死：标志只改分支判据的
-/// 聚合方式，不改变任何浮点运算顺序。
+/// `has_irregular_sources` flag short-circuit optimisation-consistency regression: a 3-body world with one
+/// "irregular mass distribution" n-body source; run `world.step(dt)` (the production path, where the flag is
+/// computed automatically by `refresh_n_body_sources` and fed into `AccelContext`), then recompute the final state
+/// with an independent serial reference (`total_acceleration` with `has_irregular_sources: true` passed
+/// explicitly, taking the real near-field point-mass sum), comparing every body's position/velocity to < 1e-12. It also
+/// asserts that `world.has_irregular_sources()` reports `true` on the production path. This pins down A2's "the flag short-circuits
+/// without touching the numbers": the flag only changes how the branch predicate is aggregated, never the floating-point order.
 #[test]
 fn irregular_source_flag_shortcut_matches_full_near_field() {
     use mps_cosmos::gravity::MassPoint;
@@ -1245,8 +1277,8 @@ fn irregular_source_flag_shortcut_matches_full_near_field() {
         ..CosmosWorldConfig::default()
     });
 
-    // 1 个不规则源（两团块非对称）+ 2 个动态探测体，全部注册为 n-body 互引力源
-    // 与受力体，确保近场分支在 1 个源上真被触发。
+    // 1 irregular source (two asymmetric clumps) + 2 dynamic probe bodies, all registered as n-body mutual-gravity sources
+    // and as force-receiving bodies, guaranteeing the near-field branch really fires on that one source.
     let a = 100.0_f64;
     let m_src = 1.0e6_f64;
     let pts = vec![
@@ -1286,7 +1318,7 @@ fn irregular_source_flag_shortcut_matches_full_near_field() {
                 .gravity_scale(0.0),
         );
         if i == 0 {
-            // 源刚体锁平移，但仍作为 n-body 互引力源参与（被其它体吸引）。
+            // The source rigid body has its translation locked but still takes part as an n-body mutual-gravity source (it is pulled by the others).
             world.add_n_body_irregular(h, *m, pts.clone(), bounding);
         } else {
             world.add_n_body(h, *m);
@@ -1296,15 +1328,15 @@ fn irregular_source_flag_shortcut_matches_full_near_field() {
         handles.push(h);
     }
 
-    // 生产路径：step 内部 refresh 会算出 has_irregular_sources=true 并喂进 ctx。
+    // Production path: the refresh inside step computes has_irregular_sources=true and feeds it into ctx.
     world.step(dt);
     assert!(
         world.has_irregular_sources(),
-        "含不规则源的世界应识别出 has_irregular_sources=true"
+        "a world with an irregular source should report has_irregular_sources=true"
     );
 
-    // 独立串行 reference：冻结初始配置，用 total_acceleration（显式
-    // has_irregular_sources=true）做 velocity-Verlet，与生产 verlet_step 同公式。
+    // Independent serial reference: freeze the initial configuration and run velocity-Verlet through total_acceleration (with
+    // has_irregular_sources=true passed explicitly), the same formula as the production verlet_step.
     let src_pos = snapshot_source_positions(world.bodies(), world.n_body_sources());
     let n_bodies = world.bodies().len();
     let src_rot: Vec<Rotation> = (0..n_bodies).map(|_| Rotation::IDENTITY).collect();
@@ -1319,7 +1351,7 @@ fn irregular_source_flag_shortcut_matches_full_near_field() {
         sun_position: Vector::ZERO,
         relativistic: mps_cosmos::world::RelativisticCorrection::None,
         has_irregular_sources: true,
-        nb_parallel: false, // 串行主路径对照(路由等价由 nb_parallel_routing_bit_identical 覆盖)
+        nb_parallel: false, // serial main-path reference (routing equivalence is covered by nb_parallel_routing_bit_identical)
         ff_simd: mps_cosmos::integrator::ff_simd_enabled(),
         frame_origin: Offset::ZERO,
         frame_angular_velocity: Vector::ZERO,
@@ -1343,23 +1375,23 @@ fn irregular_source_flag_shortcut_matches_full_near_field() {
             (pos.x - r_ref.x).abs() < 1e-12
                 && (pos.y - r_ref.y).abs() < 1e-12
                 && (pos.z - r_ref.z).abs() < 1e-12,
-            "不规则源世界 body {h:?} 位置 {pos:?} 与串行 reference {r_ref:?} 不一致"
+            "irregular-source world body {h:?} position {pos:?} differs from the serial reference {r_ref:?}"
         );
         assert!(
             (vel.x - v_ref.x).abs() < 1e-12
                 && (vel.y - v_ref.y).abs() < 1e-12
                 && (vel.z - v_ref.z).abs() < 1e-12,
-            "不规则源世界 body {h:?} 速度 {vel:?} 与串行 reference {v_ref:?} 不一致"
+            "irregular-source world body {h:?} velocity {vel:?} differs from the serial reference {v_ref:?}"
         );
     }
 }
 
-/// B2 并行写回 lock-down：N 体世界（N 较大以触发 rayon 多核分桶），跑
-/// `world.step(dt)`（生产路径：3.5 段并行预计算 + B2 并行写回 body / Kahan 态），
-/// 再用独立串行 reference（同 `total_acceleration` + velocity-Verlet）重算终态，
-/// 每体位置/速度须 < 1e-12。这一把 B2「并发写回各体独有槽、与串行逐位一致」钉死：
-/// 写回顺序在不同体间无依赖，故 bit-identical。N=64 足以在常见机器上跨多个 rayon
-/// 工作线程，真正 exercise 并行写回路径。
+/// B2 parallel write-back lock-down: an N-body world (N large enough to trigger rayon multi-core bucketing) runs
+/// `world.step(dt)` (the production path: 3.5-stage parallel precomputation + B2 parallel write-back of body / Kahan state),
+/// then recomputes the final state with an independent serial reference (same `total_acceleration` + velocity-Verlet),
+/// requiring every body's position/velocity to stay < 1e-12. This pins down B2: "concurrent write-back into per-body slots is
+/// bit-identical to serial" -- write-back order has no cross-body dependency, hence bit-identical. N=64 is enough to cross several
+/// rayon worker threads on common machines, genuinely exercising the parallel write-back path.
 #[test]
 fn parallel_writeback_matches_serial_reference_bit_identical() {
     let dt = 0.01;
@@ -1376,11 +1408,11 @@ fn parallel_writeback_matches_serial_reference_bit_identical() {
         ..CosmosWorldConfig::default()
     });
 
-    // 每个体既是 n-body 互引力源也是受力体，构成全互引力 N 体问题。
+    // Every body is both an n-body mutual-gravity source and a force receiver, forming a fully mutual N-body problem.
     let mut init = Vec::new();
     for i in 0..n {
-        // 在球壳上均匀散布，质量/初速各异，确保互引力非零且非对称。
-        let theta = (i as f64) * 2.39996323_f64; // 黄金角，近似均匀
+        // Spread evenly over a spherical shell with distinct masses/initial velocities so the mutual gravity is non-zero and asymmetric.
+        let theta = (i as f64) * 2.39996323_f64; // golden angle, approximately uniform
         let r = 100.0 + (i as f64) * 1.5;
         let pos = Vector::new(
             r * theta.cos(),
@@ -1405,10 +1437,10 @@ fn parallel_writeback_matches_serial_reference_bit_identical() {
         init.push((h, b.translation(), b.linvel(), m));
     }
 
-    // 生产路径：step 内部 refresh → 3.5 并行预计算 → B2 并行写回。
+    // Production path: refresh inside step -> 3.5-stage parallel precomputation -> B2 parallel write-back.
     world.step(dt);
 
-    // 独立串行 reference：冻结初始配置，velocity-Verlet 与生产 verlet_step 同公式。
+    // Independent serial reference: freeze the initial configuration and run velocity-Verlet with the same formula as the production verlet_step.
     let src_pos = snapshot_source_positions(world.bodies(), world.n_body_sources());
     let n_bodies = world.bodies().len();
     let src_rot: Vec<Rotation> = (0..n_bodies).map(|_| Rotation::IDENTITY).collect();
@@ -1423,7 +1455,7 @@ fn parallel_writeback_matches_serial_reference_bit_identical() {
         sun_position: Vector::ZERO,
         relativistic: mps_cosmos::world::RelativisticCorrection::None,
         has_irregular_sources: true,
-        nb_parallel: false, // 串行主路径对照(路由等价由 nb_parallel_routing_bit_identical 覆盖)
+        nb_parallel: false, // serial main-path reference (routing equivalence is covered by nb_parallel_routing_bit_identical)
         ff_simd: mps_cosmos::integrator::ff_simd_enabled(),
         frame_origin: Offset::ZERO,
         frame_angular_velocity: Vector::ZERO,
@@ -1447,33 +1479,33 @@ fn parallel_writeback_matches_serial_reference_bit_identical() {
             (pos.x - r_ref.x).abs() < 1e-12
                 && (pos.y - r_ref.y).abs() < 1e-12
                 && (pos.z - r_ref.z).abs() < 1e-12,
-            "B2 并行写回 body {h:?} 位置 {pos:?} 与串行 reference {r_ref:?} 不一致"
+            "B2 parallel write-back body {h:?} position {pos:?} differs from the serial reference {r_ref:?}"
         );
         assert!(
             (vel.x - v_ref.x).abs() < 1e-12
                 && (vel.y - v_ref.y).abs() < 1e-12
                 && (vel.z - v_ref.z).abs() < 1e-12,
-            "B2 并行写回 body {h:?} 速度 {vel:?} 与串行 reference {v_ref:?} 不一致"
+            "B2 parallel write-back body {h:?} velocity {vel:?} differs from the serial reference {v_ref:?}"
         );
     }
 }
 
-/// 端到端 bit-identical 确定性闸门（E1 精神，本地基线）。
+/// End-to-end bit-identical determinism gate (in the spirit of E1, local baseline).
 ///
-/// 同一确定性初始条件推演两次，终态必须逐位相等（f64 `==`）。覆盖全链路含
-/// P1 默认开启的 SIMD 远场（多个 n-body 源会激活 `far_field_monopole_simd`）。
-/// 这是「原方法不变」铁律的顶层护栏：任何未来优化若破坏逐位一致性，此测试
-/// 必红。跨平台（Linux/Windows）一致性由同一二进制在 CI 上跑两份基线比对实现；
-/// 此处给出可本地复跑的 run-to-run 基线。
+/// Run the same deterministic initial condition twice; the final states must be bit-identical (f64 `==`). Covers the whole chain including
+/// the SIMD far field enabled by default since P1 (several n-body sources activate `far_field_monopole_simd`).
+/// This is the top-level guard for the "original method unchanged" iron rule: any future optimisation that breaks bit-identical
+/// consistency turns this test red. Cross-platform (Linux/Windows) consistency is achieved by running the same binary against two
+/// baselines in CI; this test provides the locally reproducible run-to-run baseline.
 #[test]
 fn scenario_bit_identical_determinism_gate() {
-    let sun_gm = 1.32712440018e20_f64; // 太阳 GM
-    // 多个行星作为 n-body 源（激活 SIMD 远场路径）。
+    let sun_gm = 1.32712440018e20_f64; // solar GM
+    // Several planets as n-body sources (activating the SIMD far-field path).
     let planets = [
-        (1.0e-6 * sun_gm, 5.79e10_f64, 0.0_f64),    // 类水星
-        (2.45e-6 * sun_gm, 1.082e11_f64, 0.05_f64), // 类金星
-        (3.0e-6 * sun_gm, 1.496e11_f64, 0.10_f64),  // 类地球
-        (3.2e-7 * sun_gm, 2.279e11_f64, 0.03_f64),  // 类火星
+        (1.0e-6 * sun_gm, 5.79e10_f64, 0.0_f64),    // Mercury-like
+        (2.45e-6 * sun_gm, 1.082e11_f64, 0.05_f64), // Venus-like
+        (3.0e-6 * sun_gm, 1.496e11_f64, 0.10_f64),  // Earth-like
+        (3.2e-7 * sun_gm, 2.279e11_f64, 0.03_f64),  // Mars-like
     ];
 
     let build = || {
@@ -1490,7 +1522,7 @@ fn scenario_bit_identical_determinism_gate() {
             adaptive_tolerance: 1e-9,
             relativistic_correction: mps_cosmos::world::RelativisticCorrection::None,
         });
-        // 中心恒星（静止原点，作为 n-body 源）。
+        // Central star (stationary at the origin, as an n-body source).
         let sun_h = world.insert_body(
             satellite_builder(sun_gm, Vector::ZERO, Vector::ZERO, 1.0).lock_translations(),
         );
@@ -1498,7 +1530,7 @@ fn scenario_bit_identical_determinism_gate() {
         let mut handles = Vec::new();
         for (m, a, inc) in planets {
             let r = Vector::new(a * inc.cos(), a * inc.sin(), a * 0.2_f64);
-            let v = (sun_gm / a).sqrt(); // 近似圆速度
+            let v = (sun_gm / a).sqrt(); // approximate circular speed
             let vel = Vector::new(-v * inc.sin(), v * inc.cos(), v * 0.1_f64);
             let h = world.insert_body(
                 satellite_builder(m, r, vel, 1.0)
@@ -1533,16 +1565,16 @@ fn scenario_bit_identical_determinism_gate() {
     }
 }
 
-/// F2（2026-08-20）：Hut (1981) 平衡潮自旋同步力矩。
+/// F2 (2026-08-20): Hut (1981) equilibrium-tide spin-synchronisation torque.
 ///
-/// 注意：潮汐自旋演化经 Rapier 的 `apply_torque_impulse` 接入，仅 `RapierForce`
-/// 积分路径消费（显式高阶积子不积分角运动，见 world.rs 文档）。故测试用 RapierForce。
+/// Note: the tidal spin evolution enters through Rapier's `apply_torque_impulse` and is consumed only by the `RapierForce`
+/// integration path (the explicit high-order integrators do not integrate angular motion; see the world.rs docs). Hence this test uses RapierForce.
 ///
-/// - 关闭（默认）→ 自旋不施加潮汐力矩，与历史行为逐位一致（bit-identical）。
-/// - 开启 + 设 central_body 作伴星 → 欠同步自旋被加速向同步，若干步后终态自旋
-///   与「关闭」世界发散（力矩确实接入并施加）。真实小卫星的潮汐同步时标为地质量级，
-///   500 s 内绝对增量极小（~1e-18 rad/s），故此处只验证「方向正确 + 非零 + 关闭时
-///   逐位不变」，不盲设夸大阈值。
+/// - Disabled (the default) -> no tidal torque is applied to the spin, bit-identical to the historical behaviour.
+/// - Enabled + central_body set as the companion -> a subsynchronous spin is accelerated toward synchronisation, and after some steps the final spin
+///   diverges from the disabled world (the torque really is wired in and applied). A real small satellite has a tidal synchronisation
+///   timescale of geological order, so the absolute increment within 500 s is minute (~1e-18 rad/s); this test therefore only checks "right
+///   direction + non-zero + bit-identical when disabled" and does not fabricate an exaggerated threshold.
 #[test]
 fn tidal_torque_synchronizes_spin_when_enabled() {
     let earth = get_celestial_body(CelestialBodyId::Earth);
@@ -1564,13 +1596,13 @@ fn tidal_torque_synchronizes_spin_when_enabled() {
             adaptive_tolerance: 1e-9,
             relativistic_correction: mps_cosmos::world::RelativisticCorrection::None,
         });
-        // 中心恒星（静止原点，作为 n-body 源提供轨道引力 + tidal 伴星）。
+        // Central star (stationary at the origin, providing orbital gravity as an n-body source + the tidal companion).
         let star_h = world.insert_body(
             satellite_builder(gm, Vector::ZERO, Vector::ZERO, 1.0).lock_translations(),
         );
         world.add_n_body(star_h, gm);
         world.set_central_body(Some(earth));
-        // 卫星：初始无自旋（远欠同步），tidal 必然加速其自旋向同步。
+        // Satellite: initially spinless (far subsynchronous), so tidal forces must accelerate its spin toward synchronisation.
         let h = world.insert_body(
             satellite_builder(
                 1000.0,
@@ -1585,7 +1617,7 @@ fn tidal_torque_synchronizes_spin_when_enabled() {
         );
         let cfg = mps_cosmos::world::PerturbationConfig {
             enable_tidal,
-            tidal_radius: 1.0e3_f64, // 1 km M-主星半径
+            tidal_radius: 1.0e3_f64, // 1 km: primary radius, M dwarf
             love_number_k2: 0.299,
             tidal_q: 12.0,
             ..Default::default()
@@ -1594,7 +1626,7 @@ fn tidal_torque_synchronizes_spin_when_enabled() {
         (world, h)
     };
 
-    // 关闭：自旋应恒等于初值（无潮汐力矩，Rapier 不改自旋）→ 逐位一致。
+    // Disabled: the spin should stay at its initial value (no tidal torque, Rapier does not touch the spin) -> bit-identical.
     let (mut w_off, h_off) = build(false);
     let spin0 = w_off.bodies().get(h_off).unwrap().angvel().z;
     for _ in 0..50 {
@@ -1603,7 +1635,7 @@ fn tidal_torque_synchronizes_spin_when_enabled() {
     let spin_off = w_off.bodies().get(h_off).unwrap().angvel().z;
     assert_eq!(spin_off, spin0, "tidal OFF must leave spin bit-identical");
 
-    // 开启：欠同步（初值 0 < n）被加速 → 终态自旋与「关闭」世界发散且方向为正。
+    // Enabled: subsynchronous (initial 0 < n) is accelerated -> the final spin diverges from the disabled world and points positive.
     let (mut w_on, h_on) = build(true);
     for _ in 0..50 {
         w_on.step(10.0);
@@ -1628,7 +1660,7 @@ fn tidal_torque_synchronizes_spin_when_enabled() {
 }
 
 // ---------------------------------------------------------------------------
-// add_moon / MOONS 数据预埋集成测试
+// add_moon / MOONS preloaded-data integration tests
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -1645,7 +1677,7 @@ fn cosmos_world_add_moon_registers_source() {
     );
     let src = &world.celestials()[idx.unwrap()];
     assert_eq!(src.body.name, "Moon", "moon name preserved");
-    // 月球 GM 应非零且等于 MOONS[0] 预埋值。
+    // The Moon GM should be non-zero and equal the value preloaded in MOONS[0].
     assert!((src.body.gm - mps_formula::celestial_data::MOONS[0].gm).abs() < 1.0);
 }
 
@@ -1677,18 +1709,18 @@ fn cosmos_ffi_add_moon_roundtrip() {
     assert_eq!(bad, -1, "FFI out-of-range must return -1");
 }
 
-/// P2（2026-09 多线程适配）——RapierForce 路径（FFI 默认模式）并行力注入的
-/// 正确性：N=64 动态体（≥ 外层并行 min_len 16 的多核分片规模）+ n-body 源 +
-/// 大气阻力扰动，`world.step` 后逐体速度与 `total_acceleration` 独立参考
-/// 对照（并行注入只改调度不改每体计算序列；此处对照覆盖「快照冻结 → 并行
-/// 求值 → 并发写回」全链路，力→加速度换算存在 ulp 差 → 相对容差 1e-9）。
+/// P2 (2026-09 multithreading adaptation) -- correctness of parallel force injection on the RapierForce path (the FFI
+/// default mode): N=64 dynamic bodies (>= the multi-core shard size of the outer parallel min_len 16) + an n-body source +
+/// atmospheric drag perturbation; after `world.step` each body's velocity is compared against an independent
+/// `total_acceleration` reference (parallel injection only changes scheduling, not the per-body computation sequence; this check covers
+/// the whole "freeze snapshot -> parallel evaluation -> concurrent write-back" chain, and the force-to-acceleration conversion has an ulp difference, hence the 1e-9 relative tolerance).
 ///
-/// **注意速度上限**：rapier 0.35 的 staged island solver 每步把刚体速度钳到
-/// `IntegrationParameters::normalized_max_linear_velocity`（默认 **400 m/s**，
-/// 见 worker.rs 的 integrate-positions 阶段）。本测试刻意用 |v| ≈ 100 m/s 的
-/// 慢速场景（低轨非轨道速度 + dt=1s），确保全程不触发钳制，semi-implicit
-/// 参考才可直接对照；`circular_leo_*` 系列虽用 7546 m/s 的轨道速度，但走的是
-/// 显式积子路径（不经过 rapier solver），故不受钳制影响。
+/// **Watch the velocity cap**: the staged island solver in rapier 0.35 clamps rigid-body velocity every step to
+/// `IntegrationParameters::normalized_max_linear_velocity` (default **400 m/s**;
+/// see the integrate-positions stage in worker.rs). This test deliberately uses a slow |v| ~ 100 m/s
+/// scenario (a low-orbit non-orbital speed + dt=1s) so the clamp never fires, which is what lets the semi-implicit
+/// reference be compared directly; the `circular_leo_*` family uses a 7546 m/s orbital speed but goes through
+/// the explicit-integrator path (bypassing the rapier solver), so the clamp does not affect it.
 #[test]
 fn rapier_force_parallel_inject_matches_analytic_reference() {
     use mps_cosmos::world::PerturbationConfig;
@@ -1708,8 +1740,8 @@ fn rapier_force_parallel_inject_matches_analytic_reference() {
         relativistic_correction: mps_cosmos::world::RelativisticCorrection::None,
     };
     let mut world = CosmosWorld::new(cfg_world);
-    // 中心恒星（锁定原点）作为 n-body 源提供轨道引力。
-    // 注意 add_n_body 的参数是**质量 kg**（内部 gm_from_mass），不是 GM。
+    // Central star (locked at the origin) provides orbital gravity as an n-body source.
+    // Note that add_n_body takes **mass in kg** (internally gm_from_mass), not GM.
     let m_star = 5.972e24;
     let star_h = world.insert_body(
         satellite_builder(m_star, Vector::ZERO, Vector::ZERO, 1.0).lock_translations(),
@@ -1717,8 +1749,8 @@ fn rapier_force_parallel_inject_matches_analytic_reference() {
     world.add_n_body(star_h, m_star);
     world.set_central_body(Some(earth));
 
-    // 64 颗慢速卫星：黄金角散布在 ~1 km 高度（大气密度非零 → 阻力生效），
-    // 初速 ~100 m/s（≪ 400 m/s 钳制），确定性方向。
+    // 64 slow satellites spread by the golden angle at ~1 km altitude (non-zero atmosphere density -> drag applies),
+    // initial speed ~100 m/s (<< the 400 m/s clamp), deterministic direction.
     const N: usize = 64;
     let cfg_pert = PerturbationConfig {
         enable_drag: true,
@@ -1728,7 +1760,7 @@ fn rapier_force_parallel_inject_matches_analytic_reference() {
     };
     let mut sat_states: Vec<(RigidBodyHandle, Vector, Vector)> = Vec::with_capacity(N);
     for i in 0..N {
-        let theta = i as f64 * 2.399963229728653; // 黄金角
+        let theta = i as f64 * 2.399963229728653; // golden angle
         let r = 6.379e6;
         let pos = Vector::new(
             r * theta.cos(),
@@ -1741,7 +1773,7 @@ fn rapier_force_parallel_inject_matches_analytic_reference() {
             (i % 3) as f64 - 1.0,
         );
         if dir.length_squared() == 0.0 {
-            dir = Vector::new(1.0, 0.0, 0.0); // i=52 时三个余数同时归零，避免 NaN
+            dir = Vector::new(1.0, 0.0, 0.0); // at i=52 all three remainders vanish at once; avoid a NaN
         }
         let vel = dir * (100.0 / dir.length());
         let h = world.insert_body(
@@ -1753,12 +1785,12 @@ fn rapier_force_parallel_inject_matches_analytic_reference() {
         sat_states.push((h, pos, vel));
     }
 
-    // 冻结 pre-step 状态构造独立参考 ctx（与 refresh_n_body_sources 同款 SOA 表）。
+    // Freeze the pre-step state to build an independent reference ctx (the same SOA table as refresh_n_body_sources).
     let source_pos_gm = snapshot_source_pos_gm(&world);
     let source_positions: Vec<Vector> = source_pos_gm.iter().map(|(p, _)| *p).collect::<Vec<_>>();
     let celestials: Vec<mps_cosmos::gravity::CelestialSource> = Vec::new();
     let src_rot: Vec<Rotation> = world.bodies().iter().map(|_| Rotation::IDENTITY).collect();
-    // n-body 源快照（拷贝 handle+gm，避免 ctx 借用 world 与 step 的 &mut 冲突）。
+    // n-body source snapshot (copy handle+gm so the ctx borrow does not conflict with the &mut borrow of world in step).
     let n_body_sources_ref: Vec<mps_cosmos::gravity::NBodySource> =
         vec![mps_cosmos::gravity::NBodySource::monopole(
             star_h,
@@ -1806,9 +1838,9 @@ fn rapier_force_parallel_inject_matches_analytic_reference() {
     }
 }
 
-/// P2（2026-09 多线程适配）——并行力注入的确定性：两个同构 world 各推 20 步，
-/// 终态位置/速度 **f64 逐位相等**（并行注入的求值/写回序列与 rayon 调度无关；
-/// 无 collider 时 rapier pipeline 内部亦无并行分叉）。
+/// P2 (2026-09 multithreading adaptation) -- determinism of parallel force injection: two isomorphic worlds each advance 20 steps and
+/// their final positions/velocities are **bit-identical as f64** (the evaluation/write-back sequence of parallel injection is independent of rayon
+/// scheduling; with no colliders the rapier pipeline also has no internal parallel fork).
 #[test]
 fn rapier_force_parallel_inject_is_deterministic_across_runs() {
     let build = || {
@@ -1851,7 +1883,7 @@ fn rapier_force_parallel_inject_is_deterministic_across_runs() {
         world_a.step(5.0);
         world_b.step(5.0);
     }
-    // 同构构建下 handle 一一对应（插入序一致），逐体位/速逐位比对。
+    // Under isomorphic construction the handles correspond one to one (same insertion order), so position/velocity is compared body by body, bit for bit.
     let handles: Vec<RigidBodyHandle> = world_a.bodies().iter().map(|(h, _)| h).collect::<Vec<_>>();
     for h in handles {
         assert_eq!(
@@ -1867,14 +1899,14 @@ fn rapier_force_parallel_inject_is_deterministic_across_runs() {
     }
 }
 
-/// 浮动原点重定心的物理不变性（P1）：`recenter` 只做全体平移，所有力律只依赖
-/// 相对位置，因此重定心前后推同样的 dt，**相对轨迹（体间距、相对速度）必须
-/// 一致**；绝对坐标整体平移，速度逐位不变。
+/// Physical invariance of floating-origin recentring (P1): `recenter` only translates everything, and every force law depends only on
+/// relative positions, so advancing the same dt before and after recentring must give the **same relative trajectory (body separations,
+/// relative velocities)**; absolute coordinates shift as a whole and velocities stay bit-identical.
 #[test]
 fn recenter_preserves_relative_dynamics() {
-    // 两个卫星在中心天体（地球）引力下的双体场景。world A 不重定心；world B
-    // 推几步后以卫星 A 为 pivot 重定心，再继续推。对比两者每一步后的
-    // 相对位置/相对速度。
+    // Two-body scenario: two satellites under the gravity of the central body (Earth). World A does not recentre; world B
+    // recentres on satellite A as the pivot after a few steps and then keeps advancing. Compare the
+    // relative position/velocity after every step.
     let build = || {
         let mut world = CosmosWorld::new(CosmosWorldConfig {
             gravity: Vector::ZERO,
@@ -1911,14 +1943,14 @@ fn recenter_preserves_relative_dynamics() {
     let (mut w1, a1, b1) = build();
     let (mut w2, a2, _b2) = build();
 
-    // 先各推 3 步到同一状态。
+    // First advance both 3 steps into the same state.
     for _ in 0..3 {
         w1.step(1.0);
         w2.step(1.0);
     }
 
-    // world2 重定心到卫星 A 原点。断言：pivot 体回到原点、速度不变、
-    // 相对量（A-B 间距）与重定心前逐位一致。
+    // world2 recentres to satellite A's origin. Assert: the pivot body is back at the origin, its velocity is unchanged, and
+    // the relative quantity (A-B separation) is bit-identical to before the recentring.
     let t1a = |w: &CosmosWorld, h| w.body_translation(h).expect("sat a");
     let v1a = |w: &CosmosWorld, h| w.body_linvel(h).expect("sat a");
     let pivot_before = t1a(&w2, a2);
@@ -1935,7 +1967,7 @@ fn recenter_preserves_relative_dynamics() {
     assert_eq!(rel_before, rel_after, "relative position bit-identical");
     assert_eq!(w2.sun_position(), w1.sun_position() + offset, "sun moved");
 
-    // 再各推 5 步：相对轨迹必须一致（引力只依赖相对位置）。
+    // Then advance both 5 more steps: the relative trajectory must agree (gravity depends only on relative positions).
     for i in 0..5 {
         w1.step(1.0);
         w2.step(1.0);
@@ -1955,7 +1987,7 @@ fn recenter_preserves_relative_dynamics() {
     }
 }
 
-/// `recenter` 拒绝非有限 pivot：不污染任何状态，返回零平移。
+/// `recenter` rejects a non-finite pivot: it pollutes no state and returns a zero translation.
 #[test]
 fn recenter_rejects_non_finite_pivot() {
     let mut world = CosmosWorld::new(CosmosWorldConfig {
@@ -1993,8 +2025,8 @@ fn recenter_rejects_non_finite_pivot() {
     assert_eq!(world.sun_position(), sun_before, "sun untouched");
 }
 
-/// `auto_recenter`：阈值内不触发；超阈值触发且等价于手动 recenter；
-/// 非法 threshold / 无效 pivot 不触发也不 panic。
+/// `auto_recenter`: does not fire within the threshold; above it, it fires and is equivalent to a manual recenter;
+/// an invalid threshold / an invalid pivot neither fires nor panics.
 #[test]
 fn auto_recenter_threshold_semantics() {
     let mut world = CosmosWorld::new(CosmosWorldConfig {
@@ -2018,12 +2050,12 @@ fn auto_recenter_threshold_semantics() {
     ));
     let missing = RigidBodyHandle::from_raw_parts(999, 0);
 
-    // 距离 5e6 < 1e7：不触发。
+    // distance 5e6 < 1e7: does not fire.
     let (executed, offset) = world.auto_recenter(sat, 1.0e7);
     assert!(!executed, "below threshold: no recenter");
     assert_eq!(offset, Vector::ZERO);
 
-    // 距离 5e6 >= 4e6：触发，且 offset = -pivot（与手动 recenter 一致）。
+    // distance 5e6 >= 4e6: fires, and offset = -pivot (matching a manual recenter).
     let (executed, offset) = world.auto_recenter(sat, 4.0e6);
     assert!(executed, "above threshold: recenter fired");
     assert_eq!(offset, Vector::new(-5.0e6, 0.0, 0.0));
@@ -2033,21 +2065,21 @@ fn auto_recenter_threshold_semantics() {
         "pivot at origin"
     );
 
-    // 非法 threshold：不触发。
+    // invalid threshold: does not fire.
     for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
         let (executed, offset) = world.auto_recenter(sat, bad);
         assert!(!executed, "threshold {bad} rejected");
         assert_eq!(offset, Vector::ZERO);
     }
 
-    // 无效 pivot：不触发。
+    // invalid pivot: does not fire.
     let (executed, offset) = world.auto_recenter(missing, 1.0);
     assert!(!executed, "missing pivot is a no-op");
     assert_eq!(offset, Vector::ZERO);
 }
 
-/// `auto_recenter_report`：结构化回执——执行时 offset/pivot/distance 齐
-/// 全；未执行时 pivot_position/distance 仍可用于诊断。
+/// `auto_recenter_report`: a structured receipt -- when executed, offset/pivot/distance are all
+/// populated; when not executed, pivot_position/distance are still usable for diagnostics.
 #[test]
 fn auto_recenter_report_carries_diagnostics() {
     let mut world = CosmosWorld::new(CosmosWorldConfig {
@@ -2070,7 +2102,7 @@ fn auto_recenter_report_carries_diagnostics() {
         0.1,
     ));
 
-    // 未触发（距离 5e6 < 1e7）：executed=false，但诊断字段有效。
+    // Not fired (distance 5e6 < 1e7): executed=false, but the diagnostic fields are still valid.
     let r = world.auto_recenter_report(sat, 1.0e7);
     assert!(!r.executed);
     assert_eq!(r.offset, Vector::ZERO);
@@ -2090,7 +2122,7 @@ fn auto_recenter_report_carries_diagnostics() {
         "packed handle"
     );
 
-    // 触发：offset = -pivot，报告距离 = 触发前的距离。
+    // Fired: offset = -pivot and the reported distance is the distance before firing.
     let r = world.auto_recenter_report(sat, 4.0e6);
     assert!(r.executed);
     assert_eq!(r.offset, Vector::new(-5.0e6, 0.0, 0.0));
@@ -2125,12 +2157,138 @@ fn substepped_steps_advance_the_timestamp() {
     assert!(matches!(r, StepResult::Stepped(_)));
     assert_eq!(w.timestamp(), 1_000_000);
 
-    // 非法 dt 被跳过，时钟不动。
+    // The invalid dt is skipped and the clock does not move.
     let r = w.step(f64::NAN);
     assert!(matches!(r, StepResult::Skipped(_)));
     assert_eq!(
         w.timestamp(),
         1_000_000,
         "a skipped step must not move time"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Attitude integration (explicit path) — regression guards
+// ---------------------------------------------------------------------------
+
+/// Regression: the default (`Yoshida4`) integration path wrote back translation and
+/// linear velocity only, so a body's orientation stayed at its initial value for the
+/// whole run. Every torque was therefore a no-op and archived `rotation` data was
+/// always the initial pose.
+///
+/// A body spinning at 1 rad/s for 1000 steps of 1/60 s rotates by ~16.7 rad, which
+/// must change the quaternion no matter how the rotation is represented.
+#[test]
+fn explicit_path_advances_body_orientation() {
+    let mut world = CosmosWorld::new(CosmosWorldConfig {
+        orbit_integration: OrbitIntegration::Yoshida4,
+        ..CosmosWorldConfig::default()
+    });
+    let body = world.insert_body(satellite_builder(1000.0, Vector::ZERO, Vector::ZERO, 1.0));
+    assert_eq!(
+        *world.bodies().get(body).expect("body").rotation(),
+        Rotation::IDENTITY,
+        "precondition: the body starts at identity"
+    );
+
+    assert!(world.set_body_angvel(body, Vector::new(0.0, 0.0, 1.0)));
+    for _ in 0..1000 {
+        let _ = world.step(1.0 / 60.0);
+    }
+
+    let rot = *world.bodies().get(body).expect("body").rotation();
+    let delta = (rot.w - 1.0).abs() + rot.x.abs() + rot.y.abs() + rot.z.abs();
+    assert!(
+        delta > 1e-3,
+        "orientation must advance under the default integrator, got {rot:?}"
+    );
+    // No damping configured: the spin rate is preserved.
+    let av = world.body_angvel(body).expect("angvel");
+    assert!((av.z - 1.0).abs() < 1e-12, "undamped spin changed: {av:?}");
+}
+
+/// A torque impulse must produce spin, and the spin must then rotate the body.
+#[test]
+fn torque_impulse_spins_and_rotates_a_body() {
+    let mut world = CosmosWorld::new(CosmosWorldConfig {
+        orbit_integration: OrbitIntegration::Yoshida4,
+        ..CosmosWorldConfig::default()
+    });
+    let body = world.insert_body(satellite_builder(1000.0, Vector::ZERO, Vector::ZERO, 1.0));
+    assert!(world.apply_torque_impulse(body, Vector::new(0.0, 0.0, 400.0)));
+    let av = world.body_angvel(body).expect("angvel");
+    assert!(av.z > 0.0, "impulse must produce spin, got {av:?}");
+
+    for _ in 0..120 {
+        let _ = world.step(1.0 / 60.0);
+    }
+    let rot = *world.bodies().get(body).expect("body").rotation();
+    assert!(
+        (rot.w - 1.0).abs() + rot.z.abs() > 1e-6,
+        "spin must rotate the body, got {rot:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Domain catch-up must not claim success when every step was rejected
+// ---------------------------------------------------------------------------
+
+/// Build a minimal universe -> domain -> galaxy chain with one frame-scoped body.
+#[cfg(test)]
+fn catch_up_world() -> (CosmosWorld, mps_cosmos::frames::FrameId) {
+    use mps_cosmos::domain::{DomainIndex, DomainLattice};
+    use mps_cosmos::frames::FrameLevel;
+
+    let mut w = CosmosWorld::new(CosmosWorldConfig {
+        orbit_integration: OrbitIntegration::Yoshida4,
+        ..CosmosWorldConfig::default()
+    });
+    let universe = w
+        .frames_mut()
+        .graph_mut()
+        .add_root_leveled(FrameLevel::Universe);
+    let domain = w
+        .frames_mut()
+        .graph_mut()
+        .add_domain(
+            universe,
+            DomainLattice::default_domain(),
+            DomainIndex::new(0, 0, 0),
+        )
+        .expect("add domain");
+    let galaxy = w
+        .frames_mut()
+        .graph_mut()
+        .add_child_leveled(
+            domain,
+            Offset::new(1.0e20, 0.0, 0.0),
+            None,
+            Vector::ZERO,
+            FrameLevel::Galaxy,
+        )
+        .expect("add galaxy");
+    let mut builder = satellite_builder(500.0, Vector::ZERO, Vector::new(0.0, 7000.0, 0.0), 0.1);
+    builder = builder.gravity_scale(0.0);
+    let h = w.insert_body(builder);
+    w.assign_frame_local(h, galaxy, Position::new(1.5e11, 0.0, 0.0))
+        .expect("assign frame local");
+    assert_eq!(w.domain_register(domain), Ok(()));
+    (w, domain)
+}
+
+/// A backlog large enough that `gap / MAX_CATCH_UP_STEPS` exceeds `MAX_STEP_DT`
+/// turns every catch-up step into `Skipped(TooLarge)`. The report must say the
+/// domain is *not* caught up; it used to derive `caught_up` from `steps > 0`,
+/// which stayed true even though nothing moved.
+#[test]
+fn domain_catch_up_reports_not_caught_up_when_all_steps_are_rejected() {
+    let (mut w, domain) = catch_up_world();
+    // 100_000 s of backlog: 100_000 / 4096 steps = ~24.4 s per step > MAX_STEP_DT.
+    let gap_micros = 100_000_i64 * 1_000_000;
+    let outcome = w.domain_catch_up(domain, gap_micros).expect("catch up");
+    assert!(outcome.steps > 0, "steps are still attempted");
+    assert!(
+        !outcome.caught_up,
+        "every step was rejected, so the report must not claim caught up"
     );
 }

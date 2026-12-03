@@ -1,14 +1,16 @@
-//! Ray-cast vehicle controller — a **fifth body type** built on top of rapier's
+//! Ray-cast vehicle controller —a **fifth body type** built on top of rapier's
 //! [`DynamicRayCastVehicleController`]. It drives a dynamic chassis rigid body and
 //! N wheels via suspension ray-casts against the world. Pure `mps-core` layer (no
 //! fork changes); rapier already provides the controller.
 //!
 //! Driving model (per step):
-//! 1. `world_step(world, dt)` — advances the chassis + terrains and refreshes the
+//! 1. `world_step(world, dt)` —advances the chassis + terrains and refreshes the
 //!    broad-phase BVH.
-//! 2. `vehicle_controller_update(world, id, dt)` — builds a `QueryPipelineMut`
+//! 2. `vehicle_controller_update(world, id, dt)` —builds a `QueryPipelineMut`
 //!    (requires `&mut WorldHandle`) and calls rapier's `update_vehicle`, which
 //!    applies suspension/engine/brake impulses to the chassis.
+
+use crate::rapier::ffi::types::{world_mut, world_ref};
 
 use rapier3d::control::DynamicRayCastVehicleController;
 use rapier3d::prelude::{
@@ -44,7 +46,7 @@ pub extern "C" fn vehicle_controller_create(
     translation: Vec3,
 ) -> u32 {
     ffi_guard(u32::MAX, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return u32::MAX;
         };
@@ -58,6 +60,10 @@ pub extern "C" fn vehicle_controller_create(
         let mut builder = RigidBodyBuilder::new(RigidBodyType::Dynamic);
         builder = builder.translation(vec3_to_rapier(translation));
         let body = world.inner.bodies.insert(builder.build());
+        world
+            .inner
+            .live_bodies
+            .insert(crate::rapier::ffi::pack_rigid_body_handle(body));
         let collider = ColliderBuilder::new(shape_from_desc(shape)).build();
         world
             .inner
@@ -86,7 +92,7 @@ pub extern "C" fn vehicle_controller_set_shape(
     shape: ShapeDesc,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -171,7 +177,7 @@ pub extern "C" fn vehicle_controller_add_wheel(
     side_friction_stiffness: f64,
 ) -> u32 {
     ffi_guard(u32::MAX, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return u32::MAX;
         };
@@ -270,7 +276,7 @@ fn set_wheel_field(
     f: impl FnOnce(&mut rapier3d::control::Wheel),
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -300,7 +306,7 @@ fn set_wheel_field(
 #[unsafe(no_mangle)]
 pub extern "C" fn vehicle_controller_update(world: *mut WorldHandle, id: u32, dt: f64) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -330,7 +336,7 @@ pub extern "C" fn vehicle_controller_get_translation(
     out: *mut Vec3,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -366,7 +372,7 @@ pub extern "C" fn vehicle_controller_get_velocity(
     out: *mut Vec3,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -399,7 +405,7 @@ pub extern "C" fn vehicle_controller_wheel_on_ground(
     wheel_index: u32,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -435,7 +441,7 @@ pub extern "C" fn vehicle_controller_wheel_contact_normal(
     out: *mut Vec3,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -474,7 +480,7 @@ pub extern "C" fn vehicle_controller_wheel_contact_normal(
 #[unsafe(no_mangle)]
 pub extern "C" fn vehicle_controller_destroy(world: *mut WorldHandle, id: u32) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };

@@ -38,15 +38,28 @@ mod tests {
     }
 
     #[test]
-    fn allocation_wraps_instead_of_overflow_panicking() {
+    fn exhausted_id_space_reports_capacity_instead_of_recycling_ids() {
         // The pre-consolidation registries used `+= 1` (debug-build overflow
-        // panic); IdRegistry must wrap like the fracture-mesh precedent.
+        // panic) and the first consolidation wrapped to 0, which silently
+        // retargets a caller's stale handle to a different object. The id space
+        // is exhausted instead: `u32::MAX` is the "allocation failed" sentinel.
         let mut registry: IdRegistry<u8> = IdRegistry::new();
-        // Skip near the wrap point without allocating 4 billion entries.
+        // Skip near the end without allocating 4 billion entries.
         registry.next_id = u32::MAX;
-        let last = registry.insert(0);
-        assert_eq!(last, u32::MAX);
-        let wrapped = registry.insert(1);
-        assert_eq!(wrapped, 0);
+        mps_core::rapier::error::last_error_clear();
+        let refused = registry.insert(0);
+        assert_eq!(refused, u32::MAX);
+        assert_eq!(
+            mps_core::rapier::error::last_error_code(),
+            mps_core::rapier::error::ERR_CAPACITY
+        );
+        // Nothing was inserted, and the exhausted id was not handed out.
+        assert!(registry.map.is_empty());
+        assert_eq!(
+            registry.insert(1),
+            u32::MAX,
+            "the sentinel must keep being refused, never recycled to 0"
+        );
+        mps_core::rapier::error::last_error_clear();
     }
 }

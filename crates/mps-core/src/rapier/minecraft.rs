@@ -1,19 +1,19 @@
-//! Minecraft 地形快照解包 → 逐材质贪心合并 → 碰撞体构建器。
+//! Minecraft terrain snapshot decoding -> per-material greedy merge -> collider builders.
 //!
-//! 布局与 Java 侧 `TerrainChunkSnapshot.capture` 对应（小端，整包一块内存）：
+//! The layout matches the Java side `TerrainChunkSnapshot.capture` (little-endian, one contiguous block):
 //! ```text
 //! i32 magic "TSNP", i32 sectionCount, i32 minSectionY,
-//! i32 materialCount, [f64; 3] * materialCount,            密度 / 摩擦 / 弹性
+//! i32 materialCount, [f64; 3] * materialCount,            density / friction / restitution
 //! i32 paletteCount, (i32 stateId, i32 materialIndex) * paletteCount,
 //! i32 nonFullCount, [i32 stateId, i32 boxCount, [f64; 6] * boxCount] * nonFullCount,
-//! sectionCount 段 MC 原样字节
+//! sectionCount raw MC section blobs
 //! ```
 //!
-//! 段字节就是 MC `PalettedContainer.write` 的输出：u8 bits + 调色板 + varint longCount + long[]。
-//! bits==0 是单值段（只写一个 varint），1..8 是显式调色板，>=9 走全局调色板（流里没有调色板段）。
+//! A section blob is exactly MC's `PalettedContainer.write` output: u8 bits + palette + varint longCount + long[].
+//! bits==0 is a single-value section (one varint only), 1..8 is an explicit palette, >=9 uses the global palette (no palette in the stream).
 //!
-//! 解压在主线程一次完成，逐格分流到"每材质一张整区块布尔网格"；多线程只做贪心合并，
-//! 每条线程负责一种材质。材质键只看摩擦/弹性，密度不参与。
+//! Decoding happens once on the main thread and each cell is routed into a per-material boolean grid over the whole chunk; threads only do the greedy merge,
+//! one material per thread. The material key is friction/restitution only; density plays no part.
 
 use std::collections::{HashMap, HashSet};
 
@@ -22,7 +22,9 @@ use rayon::prelude::*;
 use rapier3d::math::{Pose, Vector};
 use rapier3d::prelude::{ColliderBuilder, SharedShape};
 
-use crate::rapier::error::{ERR_INVALID_ARGUMENT, ERR_NULL_POINTER, ffi_guard, set_error};
+use crate::rapier::error::{
+    ERR_CAPACITY, ERR_INTERNAL, ERR_INVALID_ARGUMENT, ERR_NULL_POINTER, ffi_guard, set_error,
+};
 use crate::rapier::ffi::ColliderBuilderHandle;
 
 pub const MAGIC: i32 = 0x5453_4E50; // "TSNP"
@@ -78,7 +80,7 @@ impl<'a> Cursor<'a> {
         Ok(f64::from_le_bytes(bytes.try_into().unwrap()))
     }
 
-    /// MC 的 varint（低位在前，7 位一组）
+    /// MC varint (low bits first, 7 bits per byte)
     fn varint(&mut self) -> Result<i32, &'static str> {
         let mut value = 0u32;
         for shift in (0..35).step_by(7) {
@@ -93,8 +95,8 @@ impl<'a> Cursor<'a> {
     }
 }
 
-/// 解 Java 侧快照头部：magic + 子区块信息 + 不完整方块表。
-/// 材质表不再跟着区块走，改成 Java 在数据包加载后一次性塞进来的全局表（见 [`set_global_tables`]）。
+/// Decodes the snapshot header: magic + section info + incomplete-block table.
+/// The material table no longer travels with the chunk; Java pushes it once after a datapack load (see [`set_global_tables`]).
 pub fn read_header(data: &[u8]) -> Result<(ChunkHeader, MaterialTable), &'static str> {
     let mut cursor = Cursor::new(data);
     if cursor.i32()? != MAGIC {
@@ -107,7 +109,7 @@ pub fn read_header(data: &[u8]) -> Result<(ChunkHeader, MaterialTable), &'static
         ..Default::default()
     };
 
-    // 材质表在全局共享内存里；没设过表就没法建碰撞体
+    // The material table lives in shared global memory; without it no collider can be built.
     let materials = global_tables().ok_or("global material tables are not set")?;
 
     let non_full_count = cursor.i32()?;
@@ -131,16 +133,16 @@ pub fn read_header(data: &[u8]) -> Result<(ChunkHeader, MaterialTable), &'static
     Ok((header, materials))
 }
 
-/// 包内材质表：每 3 个 f64 一种材质（密度/摩擦/弹性）。
+/// In-packet material table: one material per 3 f64 (density/friction/restitution).
 #[derive(Debug, Default, Clone)]
 pub struct MaterialTable {
     entries: Vec<BlockMaterial>,
-    /// 方块状态 id -> 材质下标（全局调色盘，Java 侧建好后整块推过来）
+    /// Block-state id -> material index (the global palette, pushed over whole once Java has built it)
     palette: Vec<i32>,
 }
 
 impl MaterialTable {
-    /// entries: 每 3 个 f64 一种材质；palette: 方块状态 id -> 材质下标。
+    /// entries: one material per 3 f64; palette: block-state id -> material index.
     pub fn from_parts(entries: Vec<BlockMaterial>, palette: Vec<i32>) -> Self {
         Self { entries, palette }
     }
@@ -149,35 +151,62 @@ impl MaterialTable {
         self.entries.get(index as usize).copied()
     }
 
-    /// 状态 id 直接查全局调色盘（区块里不再带配对表）
+    /// State ids index the global palette directly (the chunk no longer carries a pairing table)
     pub fn material_of(&self, _header: &ChunkHeader, state_id: i32) -> Option<BlockMaterial> {
         if state_id < 0 {
             return None;
         }
         let index = *self.palette.get(state_id as usize)?;
         if index < 0 {
-            return None; // 负数 = 空气/没有碰撞形状的方块，这一格不参与
+            return None; // Negative = air / a block with no collision shape; this cell takes no part
         }
         self.get(index as u32)
     }
 }
 
-/// Java 传过来的全局表（数据包加载 / 重载时会被重新推送）。
+/// The global table pushed by Java (re-pushed on datapack load / reload).
+// NOTE: kept global (not per-world). `set_global_tables(pointer)` and
+// `read_header(data)` have no world parameter, and the only C ABI consumer,
+// `terrain_collider_builder_create(data, len)`, does not take a world either,
+// so a per-world table could never be reached. Moving this state onto
+// `PhysicsWorld` requires adding a world parameter to that published ABI,
+// which is a human decision (see AGENTS.md hard rules). `global_tables()` is
+// the single read path, so the change is mechanical once the ABI allows it.
 static GLOBAL_TABLES: std::sync::Mutex<Option<MaterialTable>> = std::sync::Mutex::new(None);
 
+/// Hard upper bounds on the shared terrain material table.
+///
+/// The table header comes from the host, so its counts are untrusted input: an
+/// `i32` that the native side never validated would otherwise size the vectors
+/// and the read loop. 4k materials and 64k palette entries are far above any
+/// real resource pack.
+pub const MPS_MAX_GLOBAL_MATERIALS: usize = 4096;
+pub const MPS_MAX_GLOBAL_PALETTE: usize = 65536;
+
 fn global_tables() -> Option<MaterialTable> {
-    GLOBAL_TABLES.lock().ok().and_then(|guard| guard.clone())
+    match GLOBAL_TABLES.lock() {
+        Ok(guard) => guard.clone(),
+        Err(_) => {
+            // A panic while the table was held would otherwise degrade every
+            // later chunk to "no materials" while reporting success.
+            set_error(
+                ERR_INTERNAL,
+                "minecraft terrain material table lock is poisoned",
+            );
+            None
+        }
+    }
 }
 
-/// 指针布局（Java 侧 `TerrainMaterialTable.publishSharedTable` 写的）：
-/// `+0 i32 材质条数`、`+4 i32 调色盘长度`、`+8 起 24×条数 字节（每 3 个 f64 一种材质）`、
-/// 其后 `4×长度 字节（方块状态 id -> 材质下标）`。
+/// Pointer layout (written by the Java `TerrainMaterialTable.publishSharedTable`):
+/// `+0 i32 material count`, `+4 i32 palette length`, `+8: 24 x count bytes (one material per 3 f64)`,
+/// followed by `4 x length bytes (block-state id -> material index)`.
 ///
-/// Java 侧换表时会 free 掉旧的那块，所以这里必须**拷一份**回去，不能存指针。
+/// Java frees the old block when it swaps tables, so this must **copy** the data and never keep the pointer.
 ///
 /// # Safety
 ///
-/// `pointer` 必须指向上面这个布局、且长度正确的一块可读内存。
+/// `pointer` must address a readable block with the layout above and the correct length.
 pub unsafe fn set_global_tables(pointer: *const u8) -> bool {
     if pointer.is_null() {
         return false;
@@ -192,6 +221,17 @@ pub unsafe fn set_global_tables(pointer: *const u8) -> bool {
                 .unwrap(),
         )
         .max(0) as usize;
+
+        // Reject absurd counts before the first read: the header is host-supplied
+        // and a corrupt one would otherwise drive a multi-GB allocation and a
+        // read loop far past the end of the buffer.
+        if material_count > MPS_MAX_GLOBAL_MATERIALS || palette_len > MPS_MAX_GLOBAL_PALETTE {
+            set_error(
+                ERR_CAPACITY,
+                "minecraft terrain material table exceeds MPS_MAX_GLOBAL_MATERIALS / MPS_MAX_GLOBAL_PALETTE",
+            );
+            return false;
+        }
 
         let mut entries = Vec::with_capacity(material_count);
         for i in 0..material_count {
@@ -221,14 +261,21 @@ pub unsafe fn set_global_tables(pointer: *const u8) -> bool {
             palette.push(value);
         }
 
-        if let Ok(mut guard) = GLOBAL_TABLES.lock() {
-            *guard = Some(MaterialTable::from_parts(entries, palette));
+        match GLOBAL_TABLES.lock() {
+            Ok(mut guard) => *guard = Some(MaterialTable::from_parts(entries, palette)),
+            Err(_) => {
+                set_error(
+                    ERR_INTERNAL,
+                    "minecraft terrain material table lock is poisoned",
+                );
+                return false;
+            }
         }
     }
     true
 }
 
-/// 材质键（只看摩擦/弹性）
+/// Material key (friction/restitution only)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct MaterialKey {
     pub friction: u64,
@@ -258,13 +305,13 @@ pub struct MaterialBoxes {
     pub boxes: Vec<Aabb>,
 }
 
-/// 一段（16 高）的解包元数据。
+/// Decoded metadata for one section (16 blocks tall).
 struct SectionMeta {
     bits: usize,
     palette: Vec<i32>,
     longs_offset: usize,
     long_count: usize,
-    /// 全局调色板：值是方块状态 id，流里没有调色板段
+    /// Global palette: the values are block-state ids; the stream carries no palette section
     global: bool,
 }
 
@@ -281,11 +328,11 @@ impl SectionMeta {
         }
     }
 
-    /// 取这一格里调色板/全局的下标（解码越界返回 -1）。
+    /// Palette/global index for this cell (returns -1 when decoding runs past the end).
     #[inline]
     fn value(&self, data: &[u8], cell: usize) -> i32 {
         if self.long_count == 0 {
-            // 单值段：存储恒为 0，所有格子都指向调色板第 0 项（那一项存的是方块状态 id）
+            // Single-value section: the storage is always 0, so every cell points at palette entry 0 (which holds the block-state id)
             return if self.palette.is_empty() { -1 } else { 0 };
         }
         let per_long = self.per_long();
@@ -298,13 +345,13 @@ impl SectionMeta {
         let Some(bytes) = data.get(base..base + 8) else {
             return -1;
         };
-        // MC 用 FriendlyByteBuf 写 long，netty 默认大端
+        // MC writes longs through FriendlyByteBuf, and netty defaults to big-endian
         let word = u64::from_be_bytes(bytes.try_into().unwrap());
         ((word >> offset) & self.mask()) as i32
     }
 }
 
-/// 整区块的一张布尔网格：stride = x + z*16 + y*256，y 从 min_y 起
+/// A boolean grid over the whole chunk: stride = x + z*16 + y*256, with y starting at min_y
 pub struct Grid {
     min_y: i32,
     height: usize,
@@ -330,7 +377,7 @@ impl Grid {
     }
 }
 
-/// 逐段读头部：bits / 调色板 / long 段位置，并从调色板收集材质键。
+/// Reads each section header (bits / palette / long-array position) and collects material keys from the palettes.
 fn read_sections(
     data: &[u8],
     header: &ChunkHeader,
@@ -347,7 +394,7 @@ fn read_sections(
 
         let mut palette: Vec<i32> = Vec::new();
         if bits == 0 {
-            // 单值段：只写一个 varint（就是那个值本身），没有 size 前缀
+            // Single-value section: one varint (the value itself), no size prefix
             palette.push(cursor.varint()?);
         } else if bits <= 8 {
             let palette_len = cursor.varint()?.max(0) as usize;
@@ -357,8 +404,8 @@ fn read_sections(
             }
         }
 
-        // MC 的 Data::write = writeByte(bits) + palette.write + writeLongArray，
-        // writeLongArray 自带 varint 长度（长度 0 也写），所以这里必须无条件读一个
+        // MC's Data::write = writeByte(bits) + palette.write + writeLongArray,
+        // and writeLongArray always writes a varint length (even for length 0), so one must be read unconditionally here
         let long_count = cursor.varint()?.max(0) as usize;
         let longs_offset = cursor.pos;
         cursor.pos = cursor
@@ -390,7 +437,7 @@ fn read_sections(
     Ok((metas, keys))
 }
 
-/// 主线程：解压整区块，逐格分流到各材质网格（每种材质一张整区块布尔数组）。
+/// Main thread: decode the whole chunk and route each cell into the per-material grids (one chunk-wide boolean array per material).
 pub fn extract_grids(
     data: &[u8],
 ) -> Result<(Vec<MaterialKey>, Vec<Grid>, Vec<Vec<Aabb>>, i32, usize), &'static str> {
@@ -399,7 +446,7 @@ pub fn extract_grids(
     let height = header.section_count as usize * 16;
     let (metas, mut keys) = read_sections(data, &header, &table)?;
 
-    // 全局调色板段没法从调色板里看出材质，只能先解出用到的状态 id（很少见）
+    // A global-palette section reveals no materials from its palette, so the used state ids must be decoded first (rare)
     for meta in &metas {
         if !meta.global || meta.long_count == 0 {
             continue;
@@ -422,10 +469,10 @@ pub fn extract_grids(
     }
 
     let mut grids: Vec<Grid> = keys.iter().map(|_| Grid::new(min_y, height)).collect();
-    // 不完整方块不进布尔网格：平移到格子位置后直接进同一个碰撞体
+    // Incomplete blocks skip the boolean grid: translated to their cell position they go straight into the same collider
     let mut extra: Vec<Vec<Aabb>> = keys.iter().map(|_| Vec::new()).collect();
 
-    // 唯一一次解压，逐格分流
+    // The single decode, routing each cell
     for (section, meta) in metas.iter().enumerate() {
         if meta.long_count == 0 && meta.palette.is_empty() {
             continue;
@@ -498,7 +545,7 @@ pub fn extract_grids(
     Ok((keys, grids, extra, min_y, height))
 }
 
-/// 多线程：每种材质各自在整区块范围贪心合并成盒。
+/// Multithreaded: each material is greedily merged into boxes over the whole chunk.
 pub fn greedy_merge(
     keys: &[MaterialKey],
     grids: Vec<Grid>,
@@ -583,34 +630,34 @@ fn merge_grid(grid: &Grid, min_y: i32) -> Vec<Aabb> {
     boxes
 }
 
-/// 由区块快照直接产出碰撞体构建器（不碰刚体），交给 Java 决定挂谁身上。
+/// Produces collider builders straight from a chunk snapshot (no rigid body involved); Java decides what to attach them to.
 ///
-/// 满方块是贪心合并出的大盒，不完整方块是它自己的形状盒，两者进同一个 compound。
+/// Full blocks become the greedily merged large boxes, incomplete blocks keep their own shape boxes, and both go into one compound.
 ///
-/// # 与上游 rapier 0.35 的语义差异（合并自 DeepSpace-Studio/mps）
+/// # Semantic difference from upstream rapier 0.35 (merged from DeepSpace-Studio/mps)
 ///
-/// 原实现给**每个子形状**挂自己的 `ShapeMaterial`（per-shape friction /
-/// restitution）。rapier 0.36 移除了 `ShapeMaterial`：材质现在只存在于
-/// collider 上、且按 manifold 生效（见 `ColliderMaterial`），compound 的子形状
-/// 无法再各自带材质。
+/// The original attached its own `ShapeMaterial` to **every sub-shape** (per-shape friction /
+/// restitution). rapier 0.36 removed `ShapeMaterial`: a material now lives only on
+/// the collider and applies per manifold (see `ColliderMaterial`), so the sub-shapes
+/// of a compound can no longer each carry one.
 ///
-/// 这里保留原语义的方式是：**每个材质组返回一个独立的 ColliderBuilder**，
-/// 由调用方把它们挂成同一个刚体的多个 collider。如果一个 compound 里混了多种
-/// 材质，调用 `build_terrain_collider` 的旧路径只能拿到第一组的系数——所以要
-/// 逐材质正确，必须改用 [`build_terrain_colliders`]。
+/// The way the original semantics are kept here: **each material group returns its own ColliderBuilder**,
+/// and the caller attaches them as several colliders of one rigid body. If a compound mixes
+/// materials, the older `build_terrain_collider` path only sees the first group's coefficients - so
+/// to be correct per material you must use [`build_terrain_colliders`].
 ///
-/// 单材质区块（绝大多数情况）行为与原实现完全一致。
+/// A single-material chunk (the overwhelming majority) behaves exactly like the original.
 pub fn build_terrain_collider(data: &[u8]) -> Result<ColliderBuilder, &'static str> {
     let mut builders = build_terrain_colliders(data)?;
-    // 第一组是最大的一组（`greedy_merge` 按材质分组，顺序稳定）。
+    // The first group is the largest (`greedy_merge` groups by material in a stable order).
     Ok(builders.remove(0))
 }
 
-/// 按材质分组产出碰撞体：每个材质一个 `ColliderBuilder`。
+/// Emits colliders grouped by material: one `ColliderBuilder` per material.
 ///
-/// 这是 rapier 0.36 下保留「不同方块不同摩擦」的唯一正确方式——材质挂在
-/// collider 上，所以不同材质必须是不同的 collider。返回的顺序与
-/// `greedy_merge` 一致（先出现的材质组在前），空输入报错。
+/// Under rapier 0.36 this is the only correct way to keep "different blocks, different friction": the material lives
+/// on a collider, so different materials must be different colliders. The returned order matches
+/// `greedy_merge` (the material group that appears first comes first); an empty input is an error.
 pub fn build_terrain_colliders(data: &[u8]) -> Result<Vec<ColliderBuilder>, &'static str> {
     let (keys, grids, extra, min_y, height) = extract_grids(data)?;
     let materials = greedy_merge(&keys, grids, extra, min_y, height);
@@ -640,7 +687,7 @@ pub fn build_terrain_colliders(data: &[u8]) -> Result<Vec<ColliderBuilder>, &'st
         if shapes.is_empty() {
             continue;
         }
-        // 材质挂在 collider 上（0.36 的模型），而不是每个子形状上。
+        // The material rides on the collider (the 0.36 model), not on each sub-shape.
         out.push(
             ColliderBuilder::new(SharedShape::compound(shapes))
                 .friction(material.friction)
@@ -654,11 +701,11 @@ pub fn build_terrain_colliders(data: &[u8]) -> Result<Vec<ColliderBuilder>, &'st
     Ok(out)
 }
 
-/// 由 Java 侧保留内存里的快照直接建碰撞体构建器（不挂刚体）。
+/// Builds collider builders straight from a snapshot in memory owned by Java (no rigid body attached).
 ///
 /// # Safety
 ///
-/// `data` 必须指向至少 `len` 个可读字节，且在一次调用期间保持有效。
+/// `data` must address at least `len` readable bytes and stay valid for the duration of one call.
 #[unsafe(no_mangle)]
 pub extern "C" fn terrain_collider_builder_create(
     data: *const u8,

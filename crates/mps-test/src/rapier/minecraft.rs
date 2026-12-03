@@ -1,4 +1,4 @@
-//! `mps_core::rapier::minecraft` 测试镜像（对应 `crates/mps-core/src/rapier/minecraft.rs`）。
+//! Test mirror for `mps_core::rapier::minecraft` (mirrors `crates/mps-core/src/rapier/minecraft.rs`).
 
 #[cfg(test)]
 mod tests {
@@ -6,7 +6,7 @@ mod tests {
 
     #[test]
     fn magic_is_java_snapshot_marker() {
-        // Java 侧按大端写入的 "TSNP"（0x5453_4E50）。
+        // "TSNP" as written big-endian by the Java side (0x5453_4E50).
         assert_eq!(MAGIC.to_be_bytes(), *b"TSNP");
     }
 

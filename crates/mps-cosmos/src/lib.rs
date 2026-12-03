@@ -1,39 +1,39 @@
-//! mps-cosmos — 太空刚体演算。
+//! mps-cosmos - space rigid-body simulation.
 //!
-//! 基于 `rapier3d-f64` 维护一套太空场景物理世界，使用 `mps-formula`
-//! 提供的天体数据、引力模型与积分器施加天体重力、n-body 互引力及
-//! 环境扰动力。
+//! Maintains a physics world for space scenes on top of `rapier3d-f64`, using the celestial data, gravity models and integrators provided by
+//! `mps-formula` to apply celestial gravity, n-body mutual attraction and
+//! environmental perturbation forces.
 //!
-//! 与 `mps-core` 不同，本 crate 是一个独立的太空演练器，自行持有
-//! `RigidBodySet`/`PhysicsPipeline` 等后端，仅复用 `mps-formula` 的纯
-//! 计算函数，不介入 `mps-core` 的 C ABI / 共享 arena / 力律登记表。
+//! Unlike `mps-core`, this crate is a standalone space simulation harness that owns its own
+//! `RigidBodySet`/`PhysicsPipeline` and similar backends, and only reuses the pure
+//! computation functions of `mps-formula`, without touching `mps-core`'s C ABI / shared arena / force-law registry.
 //!
-//! mps-cosmos 的 C ABI 由 `ffi` 模块导出（`cosmos_*` 符号），由 cbindgen
-//! 生成 `include/cosmos.h`，被 `mps-jni`（JNI）与 `mps-ffm`（FFM）
-//! 共同消费。
+//! The C ABI of mps-cosmos is exported by the `ffi` module (the `cosmos_*` symbols), cbindgen generates
+//! `include/cosmos.h` from it, and `mps-jni` (JNI) and `mps-ffm` (FFM)
+//! both consume it.
 
 // C ABI entry points validate raw pointers at the boundary (null checks plus
 // `ffi_guard`), so the safe-fn-raw-pointer lint is noise here.
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
-// 不再把整个 rapier3d 暴露给 workspace 外（`mps_cosmos::rapier3d::…` 曾是
-// mps-jni 的取类型路径）；只按需 re-export 公共 API 签名里出现的值类型，
-// 供下游（mps-jni）直接 `use mps_cosmos::{RigidBodyBuilder, RigidBodyHandle, Vector}`。
-// FFI 面（cosmos.h）走的是 `bodies::CosmosRigidBodyBuilder` 不透明包装，
-// 不再出现裸 rapier 类型名。
+// The whole of rapier3d is no longer exposed outside the workspace (`mps_cosmos::rapier3d::...` used to be
+// mps-jni's way of naming types); only the value types that appear in public API signatures are re-exported on demand,
+// so downstream code (mps-jni) can `use mps_cosmos::{RigidBodyBuilder, RigidBodyHandle, Vector}` directly.
+// The FFI surface (cosmos.h) goes through the opaque `bodies::CosmosRigidBodyBuilder` wrapper,
+// and bare rapier type names no longer appear there.
 pub(crate) extern crate rapier3d;
 
 pub use rapier3d::prelude::{RigidBodyBuilder, RigidBodyHandle, Vector};
 
-/// H. `explicit_substep` 阶段耗时剖分（env-gated，默认零开销）。
+/// H. Time breakdown of the `explicit_substep` phases (env-gated, zero cost by default).
 ///
-/// 仅在环境变量 `COSMOS_PROFILE=1` 时由 `world::explicit_substep` 调用。
-/// 用 `thread_local` 累加器记录 4 段（collect / refresh / advance /
-/// writeback）累计耗时与调用次数，首次调用打印表头，之后每 1000 子步
-/// 打印一次占比快照（stdout，固定前缀 `[COSMOS-PROFILE]` 便于 grep）。
+/// Only called by `world::explicit_substep` when the environment variable `COSMOS_PROFILE=1` is set.
+/// A `thread_local` accumulator records the cumulative time and call count of 4 phases (collect / refresh / advance /
+/// writeback); the first call prints a header, after which a share snapshot is printed every 1000 substeps
+/// to stdout with the fixed prefix `[COSMOS-PROFILE]` so that it is easy to grep.
 ///
-/// 不设 `COSMOS_PROFILE` 时 `world.rs` 的 `profile_phase!` 宏直接短路、
-/// 不进入本函数，故零开销、不污染任何数值/语义（守「原方法不变」）。
+/// When `COSMOS_PROFILE` is not set, the `profile_phase!` macro in `world.rs` short-circuits and does
+/// not enter this function, so it costs nothing and pollutes no number or semantics (honouring "the original method is unchanged").
 #[doc(hidden)]
 pub fn __cosmos_profile_record(phase: &'static str, elapsed: std::time::Duration) {
     use std::cell::RefCell;

@@ -135,6 +135,95 @@ pub fn unpack_impulse_joint_handle(handle: ImpulseJointHandleRaw) -> RapierImpul
     RapierImpulseJointHandle::from_raw_parts(id, generation)
 }
 
+/// Registry-checked [`unpack_impulse_joint_handle`].
+///
+/// A raw handle this world never minted maps to a handle the arena cannot hold,
+/// so every existing `impulse_joints.get(..)` not-found path (with its own
+/// `ERR_NOT_FOUND` message) fires unchanged and no call site needs new error
+/// handling. Same known limit as [`live_body`].
+#[inline]
+pub fn unpack_live_impulse_joint(
+    live: &std::collections::HashSet<ImpulseJointHandleRaw>,
+    handle: ImpulseJointHandleRaw,
+) -> RapierImpulseJointHandle {
+    if live.contains(&handle) {
+        return unpack_impulse_joint_handle(handle);
+    }
+    RapierImpulseJointHandle::from_raw_parts(u32::MAX, u32::MAX)
+}
+
+/// Resolve a raw rigid-body handle through the world's mint registry, then the arena.
+///
+/// The raw encoding is `((generation << 32) | id) + 1` and carries no world
+/// identity, so the arena alone cannot tell "this world minted that handle"
+/// from "an unrelated world minted a bit-equal handle". `live` is the set of
+/// raw handles this world minted; a handle outside it is reported as not found
+/// even when the arena happens to hold a body in that slot.
+///
+/// Known limit (by design, since the encoding is ABI-frozen): a twin world fed
+/// the same bodies in the same order mints bit-identical handles, and those are
+/// inside `live`, so they still resolve. Closing that hole needs a world id in
+/// the handle, which is an ABI change.
+#[inline]
+pub fn live_body<'w>(
+    bodies: &'w rapier3d::prelude::RigidBodySet,
+    live: &std::collections::HashSet<RigidBodyHandleRaw>,
+    handle: RigidBodyHandleRaw,
+) -> Option<&'w rapier3d::prelude::RigidBody> {
+    if !live.contains(&handle) {
+        return None;
+    }
+    bodies.get(unpack_rigid_body_handle(handle))
+}
+
+/// Mutable counterpart of [`live_body`].
+#[inline]
+pub fn live_body_mut<'w>(
+    bodies: &'w mut rapier3d::prelude::RigidBodySet,
+    live: &std::collections::HashSet<RigidBodyHandleRaw>,
+    handle: RigidBodyHandleRaw,
+) -> Option<&'w mut rapier3d::prelude::RigidBody> {
+    if !live.contains(&handle) {
+        return None;
+    }
+    bodies.get_mut(unpack_rigid_body_handle(handle))
+}
+
+/// Resolve a raw collider handle through the world's mint registry, then the arena.
+///
+/// Same contract and same known limit as [`live_body`]. Colliders minted by the C
+/// ABI (`world_insert_collider`) are tracked explicitly; colliders created through
+/// rapier's `insert_with_parent` (vehicle chassis, character body, servo body,
+/// articulation links, soft-body / fluid / granular proxies, sensor zones) are
+/// reached only through a body handle the caller already holds, so they are
+/// tracked through their parent body instead of a second registry.
+#[inline]
+pub fn live_collider<'w>(
+    colliders: &'w rapier3d::prelude::ColliderSet,
+    live: &std::collections::HashSet<ColliderHandleRaw>,
+    handle: ColliderHandleRaw,
+) -> Option<&'w rapier3d::prelude::Collider> {
+    let collider = colliders.get(unpack_collider_handle(handle))?;
+    if live.contains(&handle) || collider.parent().is_some() {
+        return Some(collider);
+    }
+    None
+}
+
+/// Mutable counterpart of [`live_collider`].
+#[inline]
+pub fn live_collider_mut<'w>(
+    colliders: &'w mut rapier3d::prelude::ColliderSet,
+    live: &std::collections::HashSet<ColliderHandleRaw>,
+    handle: ColliderHandleRaw,
+) -> Option<&'w mut rapier3d::prelude::Collider> {
+    let collider = colliders.get_mut(unpack_collider_handle(handle))?;
+    if live.contains(&handle) || collider.parent().is_some() {
+        return Some(collider);
+    }
+    None
+}
+
 pub(crate) fn body_status_to_rapier(status: BodyStatus) -> rapier3d::prelude::RigidBodyType {
     match status {
         BodyStatus::Dynamic => rapier3d::prelude::RigidBodyType::Dynamic,

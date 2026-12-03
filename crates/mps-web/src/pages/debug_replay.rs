@@ -1,8 +1,8 @@
 use dioxus::prelude::*;
 use dioxus_i18n::t;
 
-/// 解析导出 blob（f64 槽数组）为逐帧轨迹点：每体 handle → (x, z) 序列
-/// （俯视投影；y 用于配色深度）。v1/v2 magic 都识别。返回 (轨迹序列, 事件)。
+/// Parse an exported blob (a f64 slot array) into per-frame trajectory points: for each body handle -> an (x, z) series
+/// (top-down projection; y is only used to colour by depth). Both v1 and v2 magics are recognised. Returns (trajectory series, events).
 fn parse_blob(slots: &[f64]) -> Result<(Vec<(u64, Vec<[f64; 3]>)>, Vec<[f64; 5]>), &'static str> {
     if slots.len() < 2 {
         return Err("blob too short");
@@ -66,9 +66,9 @@ fn parse_blob(slots: &[f64]) -> Result<(Vec<(u64, Vec<[f64; 3]>)>, Vec<[f64; 5]>
     Ok((tracks, events))
 }
 
-/// 轨迹 SVG：XZ 俯视正交投影，每体一条 polyline + 起点/终点圆点，
-/// 每体一个稳定色相；v2 事件叠为碰撞标记（started=黄 ×、stopped=灰 点、
-/// contact-force=红 半透明圆，半径按力度对数缩放）。viewBox 自适应包围盒。
+/// Trajectory SVG: an XZ top-down orthographic projection, one polyline per body plus start/end dots,
+/// one stable hue per body; v2 events are overlaid as collision markers (started = yellow x, stopped = grey dot,
+/// contact-force = red translucent circle, radius scaled logarithmically by the force). The viewBox fits the bounding box.
 fn trajectory_svg(tracks: &[(u64, Vec<[f64; 3]>)], events: &[[f64; 5]]) -> String {
     let all: Vec<[f64; 3]> = tracks.iter().flat_map(|(_, p)| p.iter().copied()).collect();
     if all.is_empty() {
@@ -97,7 +97,7 @@ fn trajectory_svg(tracks: &[(u64, Vec<[f64; 3]>)], events: &[[f64; 5]]) -> Strin
         r#"<svg viewBox="0 0 520 520" xmlns="http://www.w3.org/2000/svg" style="max-width:520px;width:100%;background:#0d1117;border-radius:8px">"#,
     );
     for (idx, (_, pts)) in tracks.iter().enumerate() {
-        // 每体一个稳定色相（golden-angle 步进，相邻轨迹区分度好）。
+        // one stable hue per body (a golden-angle step keeps neighbouring trajectories distinguishable).
         let hue = (idx * 47) % 360;
         let color = format!("hsl({hue},85%,62%)");
         let path: String = pts
@@ -119,8 +119,8 @@ fn trajectory_svg(tracks: &[(u64, Vec<[f64; 3]>)], events: &[[f64; 5]]) -> Strin
             ));
         }
     }
-    // v2 事件层：事件槽 (kind, colliderA, colliderB, force, maxForce)。
-    // 碰撞事件不带位置（handle 对），只画力事件的位置圆 + 全局碰撞计数徽标。
+    // v2 event layer: event slots (kind, colliderA, colliderB, force, maxForce).
+    // Collision events carry no position (they are a handle pair), so only force-event position circles and a global collision count badge are drawn.
     const KIND_STARTED: f64 = 1.0;
     const KIND_STOPPED: f64 = 2.0;
     const KIND_FORCE: f64 = 3.0;
@@ -131,14 +131,14 @@ fn trajectory_svg(tracks: &[(u64, Vec<[f64; 3]>)], events: &[[f64; 5]]) -> Strin
             KIND_STARTED => n_started += 1,
             KIND_STOPPED => n_stopped += 1,
             KIND_FORCE => {
-                // 力事件没有世界坐标（只有 handle 对 + 力值），无法定位：
-                // 用力值决定徽标列表的呈现，位置层留给未来带位置的帧。
+                // Force events have no world coordinate (only a handle pair + a force value), so they cannot be located:
+                // the force value decides how the badge list is presented, and the position layer is left for future frames that carry positions.
             }
             _ => {}
         }
     }
     if !events.is_empty() {
-        // r##"..."##：字符串里有 fill="#…"（"# 会终止 r#"…"#）。
+        // r##"..."##: the string contains fill="#...", and "# would terminate r#"..."#.
         svg.push_str(&format!(
             r##"<g font-family="monospace" font-size="13"><rect x="8" y="8" width="188" height="24" rx="4" fill="#000000aa"/><text x="16" y="25" fill="#{TEXT_COLOR}">events: {n_started} started, {n_stopped} stopped</text></g>"##,
             TEXT_COLOR = "e6edf3"
@@ -148,13 +148,13 @@ fn trajectory_svg(tracks: &[(u64, Vec<[f64; 3]>)], events: &[[f64; 5]]) -> Strin
     svg
 }
 
-/// 内置示例 blob：单球 5 帧 x 漂移下落（XZ 平面 + 碰撞开始事件），
-/// 用于文档页静态渲染解码器输出——这是 parse_blob/trajectory_svg 的
-/// 编译期用户（防 dead_code），也是格式的最小活样例。
+/// Built-in sample blob: a single sphere drifting and falling over 5 frames (XZ plane + collision-started event),
+/// used to statically render the decoder output on the docs page -- this is the
+/// compile-time user of parse_blob/trajectory_svg (guarding against dead_code) and the minimal live sample of the format.
 fn sample_blob() -> Vec<f64> {
     let handle = f64::from_bits(0x0000_0001_0000_0002); // gen=1, idx=2
     let mut blob = vec![2.0, 0.0]; // frame_count=2, dropped=0
-    // 帧 0：v1 magic。
+    // frame 0: v1 magic.
     blob.push(f64::from_bits(0x4d50_5344_5230_3131));
     blob.push(1.0); // body_count
     blob.push(1.0 / 60.0); // dt
@@ -162,7 +162,7 @@ fn sample_blob() -> Vec<f64> {
     blob.extend([
         0.0, 10.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0,
     ]);
-    // 帧 1：v2 magic + 事件段（1 started）。
+    // frame 1: v2 magic + event segment (1 started).
     blob.push(f64::from_bits(0x4d50_5344_5230_3231));
     blob.push(1.0);
     blob.push(1.0 / 60.0);
@@ -175,9 +175,9 @@ fn sample_blob() -> Vec<f64> {
     blob
 }
 
-/// Debug Replay — Jolt-Viewer 风格录制回放：`debugRecording*` JNI 面的
-/// 导出 blob 布局文档 + Java 端最小 Canvas 回放示例（SSR 文档页，
-/// 无 JS，代码示例供宿主复制）。
+/// Debug Replay -- Jolt-Viewer style record/replay: the export blob layout of the `debugRecording*` JNI surface
+/// plus a minimal Java Canvas replay example (an SSR docs page,
+/// no JS; the code samples are meant to be copied by the host).
 pub fn DebugReplay() -> Element {
     rsx! {
         section { id: "sec-debug-replay", class: "doc-section",
@@ -197,14 +197,14 @@ pub fn DebugReplay() -> Element {
             p { class: "p-lead", { t!("replay-lifecycle-lead") } }
             div { class: "code-block",
                 pre { code {
-                    r#"// 录制环形缓冲：溢出覆盖最旧帧（Jolt Viewer 语义）
-debugRecordingStart(world, 600);          // 环容量 = 600 帧（10s @60Hz）
-// 每帧推进后捕获（未录制时是静默 no-op，热路径可无条件调用）：
+                    r#"// Recording ring buffer: overflow overwrites the oldest frame (Jolt Viewer semantics)
+debugRecordingStart(world, 600);          // ring capacity = 600 frames (10 s @60Hz)
+// capture after every frame advance (a silent no-op when not recording, so the hot path may call it unconditionally):
 worldStep(world, dt);
 debugRecordingCapture(world);
-// 停止后读回：
-int frames = debugRecordingStop(world);   // 返回保留帧数
-debugRecordingDrop(world);                // 释放内存（可选）"#
+// read back after stopping:
+int frames = debugRecordingStop(world);   // returns the number of retained frames
+debugRecordingDrop(world);                // free the memory (optional)"#
                 } }
             }
             p { class: "p-note", { t!("replay-lifecycle-note") } }
@@ -224,7 +224,7 @@ debugRecordingDrop(world);                // 释放内存（可选）"#
                     tbody {
                         tr { td { "[0]" } td { "frame_count" } td { { t!("replay-row-frame-count") } } }
                         tr { td { "[1]" } td { "dropped" } td { { t!("replay-row-dropped") } } }
-                        tr { td { "逐帧" } td { "magic" } td { { t!("replay-row-magic") } } }
+                        tr { td { "per frame" } td { "magic" } td { { t!("replay-row-magic") } } }
                         tr { td { "" } td { "body_count" } td { { t!("replay-row-body-count") } } }
                         tr { td { "" } td { "dt" } td { { t!("replay-row-dt") } } }
                         tr { td { "" } td { "handle × N" } td { { t!("replay-row-handle") } } }
@@ -241,26 +241,26 @@ debugRecordingDrop(world);                // 释放内存（可选）"#
             p { class: "p-lead", { t!("replay-java-lead") } }
             div { class: "code-block",
                 pre { code {
-                    r#"// 两段式导出：先查大小，再分配 native 缓冲
+                    r#"// two-stage export: query the size first, then allocate the native buffer
 int slots = debugRecordingExport(world, 0, 0);
 long blob = Unsafe.allocateMemory((long) slots * 8);
 debugRecordingExport(world, blob, slots);
 DoubleBuffer db = new DirectByteBuffer(blob, slots * 8L)
         .order(ByteOrder.nativeOrder()).asDoubleBuffer();
 
-// 逐帧解码（13 lanes: pos3 + quat4 + linvel3 + angvel3）
+// per-frame decode (13 lanes: pos3 + quat4 + linvel3 + angvel3)
 int frameCount = (int) db.get(0);
-int cursor = 2;                          // 跳过 [frame_count, dropped]
+int cursor = 2;                          // skip [frame_count, dropped]
 for (int f = 0; f < frameCount; f++) {{
-    double magic = db.get(cursor++);     // MPSDR01 位型，可校验
+    double magic = db.get(cursor++);     // the MPSDR01 bit pattern, verifiable
     int bodies    = (int) db.get(cursor++);
     double dt     = db.get(cursor++);
     for (int b = 0; b < bodies; b++) {{
         long handle = Double.doubleToRawLongBits(db.get(cursor++));
         double x = db.get(cursor++), y = db.get(cursor++), z = db.get(cursor++);
-        // quat(i,j,k,w) 在 lanes 3..7 —— 渲染时只需 pose 的话可跳过
+        // quat(i,j,k,w) lives in lanes 3..7 -- skip it if rendering only needs the pose
         cursor += 10;                    // quat4 + linvel3 + angvel3
-        render(handle, x, y, z);         // 正交投影到 Canvas，逐帧绘制
+        render(handle, x, y, z);         // orthographic projection onto the Canvas, drawn frame by frame
     }}
 }}"#
                 } }
@@ -268,13 +268,13 @@ for (int f = 0; f < frameCount; f++) {{
             p { class: "p-muted", { t!("replay-java-note") } }
         }
 
-        // ── Trajectory viewer（服务端解析 + SVG 轨迹图）──────────────────────
+        // -- Trajectory viewer (server-side decode + SVG trajectory plot) ------------------
         div { class: "section-divider",
             h2 { class: "section-heading", { t!("replay-viz-title") } }
             p { class: "p-lead", { t!("replay-viz-lead") } }
             p { class: "p-muted", { t!("replay-viz-hint") } }
-            // 解码器活样例：内置 2 帧 blob → 静态 SVG（轨迹 + 事件徽标）。
-            // 宿主粘贴真实 blob 后走同一条 parse_blob → trajectory_svg 路径。
+            // a live decoder sample: a built-in 2-frame blob -> static SVG (trajectory + event badges).
+            // a host pasting a real blob goes through the same parse_blob -> trajectory_svg path.
             div { class: "viz-frame",
                 dangerous_inner_html: {
                     match parse_blob(&sample_blob()) {
@@ -292,11 +292,11 @@ for (int f = 0; f < frameCount; f++) {{
             p { class: "p-lead", { t!("replay-recenter-lead") } }
             div { class: "code-block",
                 pre { code {
-                    r#"// 浮动原点：长距航线坐标超过 1e7 m 后以主飞船为 pivot 重定位
+                    r#"// floating origin: once a long-haul coordinate exceeds 1e7 m, recentre on the main ship as the pivot
 int ok = cosmosWorldRecenter(world, shipX, shipY, shipZ, offsetPtr);
-// offsetPtr 收到实际平移量（3×f64）；所有位置 += offset，物理不变。
-// 必须在两次 cosmosWorldStep 之间调用，录制帧坐标会随之跳变，
-// 回放器按帧内 handle 对齐、跨帧位置差渲染即可自然衔接。"#
+// offsetPtr receives the actual translation (3x f64); all positions += offset and the physics is unchanged.
+// it must be called between two cosmosWorldStep calls; recorded frame coordinates then jump,
+// and a replayer that aligns by in-frame handle and renders cross-frame position differences joins up naturally."#
                 } }
             }
             p { class: "p-note", { t!("replay-recenter-note") } }
@@ -308,15 +308,15 @@ int ok = cosmosWorldRecenter(world, shipX, shipY, shipZ, offsetPtr);
             p { class: "p-lead", { t!("replay-events-lead") } }
             div { class: "code-block",
                 pre { code {
-                    r#"// v2：帧尾事件段（碰撞开始/结束 + 接触力）
+                    r#"// v2: an event segment at the frame tail (collision started/stopped + contact force)
 debugRecordingStart(world, 600);
-debugRecordingEnableEvents(world, 1);      // 开启事件段（帧 magic 变 MPSDR02）
+debugRecordingEnableEvents(world, 1);      // enable the event segment (the frame magic becomes MPSDR02)
 worldStep(world, dt);
 debugRecordingCapture(world);
-// v2 帧解码：body 表读完后若 magic == MPSDR02，帧尾还有
-// [event_count, 逐事件 (kind, colliderA, colliderB, force, maxForce)]
+// v2 frame decode: after the body table, if magic == MPSDR02 the frame tail also holds
+// [event_count, per event (kind, colliderA, colliderB, force, maxForce)]
 // kind: 1=collision-start, 2=collision-stop, 3=contact-force。
-// 旧版查看器读到 MPSDR01 就停在 body 表尾，不会误读事件段。"#
+// an old viewer stops at the end of the body table when it sees MPSDR01 and never misreads the event segment."#
                 } }
             }
             p { class: "p-muted", { t!("replay-events-note") } }
@@ -328,10 +328,10 @@ debugRecordingCapture(world);
             p { class: "p-lead", { t!("replay-auto-lead") } }
             div { class: "code-block",
                 pre { code {
-                    r#"// 自动 recenter：每帧 step 后一行调用，超阈值才真正平移
+                    r#"// automatic recenter: one call per frame after step; it only translates once the threshold is exceeded
 int fired = cosmosWorldAutoRecenter(world, shipHandle, 1.0e7, offsetPtr);
-// 返回 1 = 本次执行了重定位（offsetPtr 收到平移量）；0 = 距离未超阈值。
-// threshold 单调米；MC 服务器建议 1e7（f64 坐标精度在 1e7 m 外开始吃紧）。"#
+// returns 1 = a recentre ran this call (offsetPtr received the translation); 0 = the distance did not exceed the threshold.
+// threshold is in monotonic metres; MC servers should use 1e7 (f64 coordinate precision gets tight beyond 1e7 m)."#
                 } }
             }
             p { class: "p-note", { t!("replay-auto-note") } }

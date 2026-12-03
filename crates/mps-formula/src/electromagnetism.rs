@@ -12,8 +12,8 @@ use crate::math::{
     EPS_GENERAL as EPSILON, KahanSum, finite_many, finite_non_negative, finite_positive,
 };
 
-const VACUUM_PERMITTIVITY: f64 = 8.854_187_812_8e-12;
-const VACUUM_PERMEABILITY: f64 = 1.256_637_062_12e-6;
+const VACUUM_PERMITTIVITY: f64 = crate::constants::EPS_0;
+const VACUUM_PERMEABILITY: f64 = crate::constants::MU_0;
 const MAX_FIELD_CELLS: u32 = 2_000_000;
 
 fn field_valid(field: ElectromagneticField) -> bool {
@@ -387,7 +387,7 @@ pub extern "C" fn em_vacuum_permeability() -> f64 {
 /// Biot-Savart law: dB = (mu0/4pi) * I * dl x r_hat / r^2
 /// Returns the magnetic field contribution at `point` from a current element.
 pub fn biot_savart_element(current: f64, dl: Vec3, position: Vec3, point: Vec3) -> Option<Vec3> {
-    let mu0 = 1.25663706212e-6;
+    let mu0 = crate::constants::MU_0;
     if !vec3_finite(dl) || !vec3_finite(position) || !vec3_finite(point) || !current.is_finite() {
         return None;
     }
@@ -405,7 +405,7 @@ pub fn biot_savart_element(current: f64, dl: Vec3, position: Vec3, point: Vec3) 
 /// Biot-Savart law for a finite straight wire segment.
 /// Returns B at `point` from wire from `p1` to `p2` carrying current.
 pub fn biot_savart_wire_segment(current: f64, p1: Vec3, p2: Vec3, point: Vec3) -> Option<Vec3> {
-    let mu0 = 1.25663706212e-6;
+    let mu0 = crate::constants::MU_0;
     if !finite_many(&[current, p1.x, p1.y, p1.z, p2.x, p2.y]) || !vec3_finite(point) {
         return None;
     }
@@ -439,7 +439,7 @@ pub fn biot_savart_wire_segment(current: f64, p1: Vec3, p2: Vec3, point: Vec3) -
 
 /// Poynting vector: S = E x H (W/m^2) where H = B / mu0
 pub fn poynting_vector(e: Vec3, b: Vec3) -> Option<Vec3> {
-    let mu0 = 1.25663706212e-6;
+    let mu0 = crate::constants::MU_0;
     if !vec3_finite(e) || !vec3_finite(b) {
         return None;
     }
@@ -451,8 +451,8 @@ pub fn poynting_vector(e: Vec3, b: Vec3) -> Option<Vec3> {
 
 /// Poynting vector magnitude for plane wave: |S| = |E|^2 / (mu0 * c)
 pub fn poynting_magnitude_plane_wave(e_field_magnitude: f64) -> Option<f64> {
-    let c = 299_792_458.0;
-    let mu0 = 1.25663706212e-6;
+    let c = crate::constants::C;
+    let mu0 = crate::constants::MU_0;
     if !e_field_magnitude.is_finite() || e_field_magnitude < 0.0 {
         return None;
     }
@@ -465,7 +465,7 @@ pub fn poynting_magnitude_plane_wave(e_field_magnitude: f64) -> Option<f64> {
 
 /// Phase velocity in medium: v = c / n
 pub fn phase_velocity(refractive_index: f64) -> Option<f64> {
-    let c = 299_792_458.0;
+    let c = crate::constants::C;
     if !refractive_index.is_finite() || refractive_index <= 0.0 {
         return None;
     }
@@ -474,7 +474,7 @@ pub fn phase_velocity(refractive_index: f64) -> Option<f64> {
 
 /// Wavelength: lambda = c / (n * f)
 pub fn wavelength_in_medium(frequency: f64, refractive_index: f64) -> Option<f64> {
-    let c = 299_792_458.0;
+    let c = crate::constants::C;
     if !frequency.is_finite()
         || frequency <= 0.0
         || !refractive_index.is_finite()
@@ -513,7 +513,7 @@ pub fn skin_depth(frequency: f64, permeability: f64, conductivity: f64) -> Optio
 
 /// EM wave vacuum wavelength: lambda = c / f
 pub fn vacuum_wavelength(frequency: f64) -> Option<f64> {
-    let c = 299_792_458.0;
+    let c = crate::constants::C;
     if !frequency.is_finite() || frequency <= 0.0 {
         return None;
     }
@@ -522,7 +522,7 @@ pub fn vacuum_wavelength(frequency: f64) -> Option<f64> {
 
 /// EM wave frequency: f = c / lambda
 pub fn wave_frequency(wavelength: f64) -> Option<f64> {
-    let c = 299_792_458.0;
+    let c = crate::constants::C;
     if !wavelength.is_finite() || wavelength <= 0.0 {
         return None;
     }
@@ -714,7 +714,7 @@ pub fn coaxial_cutoff_frequency(
     if inner_diameter <= 0.0 || outer_diameter <= inner_diameter || relative_permittivity <= 0.0 {
         return None;
     }
-    let c = 299_792_458.0;
+    let c = crate::constants::C;
     let mean_diameter = 0.5 * (inner_diameter + outer_diameter);
     Some(c / (std::f64::consts::PI * mean_diameter * relative_permittivity.sqrt()))
 }

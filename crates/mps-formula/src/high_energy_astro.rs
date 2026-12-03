@@ -6,7 +6,7 @@
 use crate::error::{ERR_INVALID_ARGUMENT, set_error};
 use crate::math::finite_positive;
 
-const SPEED_OF_LIGHT: f64 = 299_792_458.0;
+const SPEED_OF_LIGHT: f64 = crate::constants::C;
 
 /// Characteristic spin-down age of an isolated pulsar `τ = P / (2 · Ṗ)`,
 /// i.e. the inferred age if the current spin is fully attributable to
@@ -112,7 +112,7 @@ pub fn eddington_limited_luminosity(mass_kg: f64, opacity: f64) -> Option<f64> {
         set_error(ERR_INVALID_ARGUMENT, "bad Eddington luminosity args");
         return None;
     }
-    const G: f64 = 6.67430e-11;
+    const G: f64 = crate::constants::G;
     Some(4.0 * core::f64::consts::PI * G * mass_kg * SPEED_OF_LIGHT / opacity)
 }
 
@@ -140,7 +140,7 @@ pub fn xray_disc_bolometric_luminosity(
     spectral_hardening: f64,
 ) -> Option<f64> {
     const KEV_TO_K: f64 = 1.160451812e7; // 1 keV/k_B in K
-    const SIGMA_SB: f64 = 5.670374419e-8;
+    const SIGMA_SB: f64 = crate::constants::SIGMA_SB;
     const L_SUN: f64 = 3.828e26;
     if !finite_positive(k_t_eff_kev)
         || !finite_positive(r_in_km)

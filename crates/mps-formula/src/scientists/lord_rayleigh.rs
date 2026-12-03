@@ -1,10 +1,10 @@
-//! John William Strutt, 3rd Baron Rayleigh —— 贡献目录与公式实现。
+//! John William Strutt, 3rd Baron Rayleigh — contribution catalogue and formula implementations.
 //!
-//! 瑞利散射、瑞利商与瑞利判据为代表公式。不引入 Rapier / `WorldHandle`。
+//! Rayleigh scattering, the Rayleigh quotient and the Rayleigh criterion are the representative formulas. It does not touch Rapier / `WorldHandle`.
 
 use super::ScientistRecord;
 
-/// 本科学家的贡献记录。
+/// Contribution record of this scientist.
 #[allow(dead_code)]
 pub const SCIENTIST: ScientistRecord = ScientistRecord {
     id: "lord_rayleigh",
@@ -17,7 +17,7 @@ pub const SCIENTIST: ScientistRecord = ScientistRecord {
     key_constants: "Rayleigh scattering ∝ 1/λ⁴",
 };
 
-/// 该科学家名下的公式实现。
+/// Formula implementations under this scientist's name.
 pub mod formulas {
     use crate::math::{finite_non_negative, finite_positive};
 

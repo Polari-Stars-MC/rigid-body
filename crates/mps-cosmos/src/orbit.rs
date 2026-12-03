@@ -1,15 +1,15 @@
-//! 轨道诊断 — 从刚体状态提取轨道根数、能量、角动量。
+//! Orbit diagnostics - derive orbital elements, energy and angular momentum from rigid-body state.
 //!
-//! 只读 API，复用 `mps_formula::spaceflight::state_to_elements` 与
-//! `mps_formula::integrators` 的纯计算函数。`Body` 参数以平移/速度向量
-//! 传入，避免与 `RigidBody` 生命周期耦合。
+//! Read-only API that reuses `mps_formula::spaceflight::state_to_elements` and
+//! the pure computation helpers of `mps_formula::integrators`. The `Body` argument is
+//! passed as translation/velocity vectors, avoiding coupling to the `RigidBody` lifetime.
 
 use mps_formula::ffi::OrbitalElements;
 use mps_formula::integrators::{specific_angular_momentum, specific_energy};
 use mps_formula::spaceflight;
 use rapier3d::prelude::Vector;
 
-/// 刚体的瞬时位置/速度切片，用于轨道诊断。
+/// Instantaneous position/velocity slice of a rigid body, used for orbit diagnostics.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct BodyState {
     pub position: Vector,
@@ -37,23 +37,23 @@ impl BodyState {
     }
 }
 
-/// 计算瞬时 osculating 轨道根数。返回 `None` 表示轨道退化（径向/无中心质量）。
+/// Compute the instantaneous osculating orbital elements. Returns `None` when the orbit is degenerate (radial or no central mass).
 pub fn elements_of(state: BodyState, central_gm: f64) -> Option<OrbitalElements> {
     spaceflight::state_to_elements(state.to_ffi(), central_gm)
 }
 
-/// 比机械能 `E = ½v² - GM/r`。<0 绑定，=0 抛物，>0 双曲。
+/// Specific mechanical energy `E = ½v² - GM/r`. <0 bound, =0 parabolic, >0 hyperbolic.
 pub fn energy_of(state: BodyState, central_gm: f64) -> f64 {
     specific_energy(to_ffi(state.position), to_ffi(state.velocity), central_gm)
 }
 
-/// 比角动量 `h = r × v`。
+/// Specific angular momentum `h = r × v`.
 pub fn angular_momentum_of(state: BodyState) -> Vector {
     let h = specific_angular_momentum(to_ffi(state.position), to_ffi(state.velocity));
     Vector::new(h.x, h.y, h.z)
 }
 
-/// 过赤道的高度（假定赤道在 xy 平面，正 z 为北极）。
+/// Height above the equator (the equator is assumed to be the xy plane, positive z points north).
 pub fn height_above_equator(state: BodyState, body_radius: f64) -> f64 {
     state.position.length() - body_radius
 }

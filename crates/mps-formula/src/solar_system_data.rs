@@ -1,18 +1,19 @@
-// 由 `ephemeris.rs` 通过 `include!` 引入。单独一个文件是为了让「数据」与「公式」
-// 在阅读时分得开：改数据不必穿过一堆函数。
+// Pulled in by `ephemeris.rs` through `include!`. It lives in a file of its own so that "data" and
+// "formulas" stay visually separate when reading: changing data does not have to wade through a pile
+// of functions.
 //
-// 数据来源与精度声明见 `ephemeris.rs` 的模块文档。所有根数取自
-// JPL SSD "Approximate Positions of the Planets" Table 1（相对 J2000 平黄道，
-// 标称有效 1800–2050 AD）；倾角与自转周期取自 NASA NSSDC Planetary Fact Sheet。
+// Data sources and the accuracy statement are in the module documentation of `ephemeris.rs`. All elements
+// come from JPL SSD "Approximate Positions of the Planets" Table 1 (relative to the J2000 mean ecliptic,
+// nominally valid 1800–2050 AD); obliquities and rotation periods come from the NASA NSSDC Planetary Fact Sheet.
 //
-// 域 / 星域索引全部是 0：太阳系整体落在域 (0,0,0) 的星域 (0,0,0) 里
-// （域边长 2^80 m ≈ 1.28 亿光年，星域边长 2^53 m ≈ 0.95 光年）。
+// The domain / star-domain indices are all 0: the whole solar system sits in star domain (0,0,0) of domain (0,0,0)
+// (domain edge 2^80 m ≈ 128 million light years, star-domain edge 2^53 m ≈ 0.95 light years).
 
 const SUN: SolarSystemBody = SolarSystemBody {
     celestial_id: CelestialBodyId::Sun,
     name: "Sun",
-    // 太阳在日心坐标的原点。根数填 0 而不是编一个 a=0 的「轨道」，
-    // 因为 `elements_at` 会被 state_at 调；调用方应当跳过太阳本身。
+    // The sun sits at the origin of heliocentric coordinates. The elements are 0 rather than an invented
+    // "orbit" with a=0, because `elements_at` is called by state_at; callers should skip the sun itself.
     semi_major_axis_au: 0.0,
     eccentricity: 0.0,
     inclination_deg: 0.0,
@@ -25,9 +26,9 @@ const SUN: SolarSystemBody = SolarSystemBody {
     mean_longitude_rate: 0.0,
     longitude_of_perihelion_rate: 0.0,
     longitude_of_ascending_node_rate: 0.0,
-    // 太阳自转轴相对黄道约 7.25°。
+    // The sun's rotation axis is about 7.25° from the ecliptic.
     obliquity_deg: 7.25,
-    // 赤道自转周期 25.38 日（Carrington 会合周期是 27.275 d，别混）。
+    // Equatorial rotation period 25.38 days (the Carrington synodic period is 27.275 d — do not mix them up).
     sidereal_rotation_period_s: 25.38 * SECONDS_PER_DAY,
     domain_index: (0, 0, 0),
     sector_index: (0, 0, 0),
@@ -73,8 +74,9 @@ const VENUS: SolarSystemBody = SolarSystemBody {
     mean_longitude_rate: 58517.81538729,
     longitude_of_perihelion_rate: 0.00268329,
     longitude_of_ascending_node_rate: -0.27769418,
-    // 177.4° = 几乎倒立，即**逆向**自转。负周期与它一致（双重表达同一件事，
-    // 因为下游有人用倾角、有人用周期符号）。
+    // 177.4° = almost upside down, i.e. **retrograde** rotation. The negative period matches it (two ways of
+    // expressing the same thing, because downstream code uses the obliquity in some places and the period sign
+    // in others).
     obliquity_deg: 177.4,
     sidereal_rotation_period_s: -5832.5 * 3600.0,
     domain_index: (0, 0, 0),
@@ -84,8 +86,8 @@ const VENUS: SolarSystemBody = SolarSystemBody {
 };
 
 const EARTH: SolarSystemBody = SolarSystemBody {
-    // JPL Table 1 给的是**地月质心**（EM Bary），不是地球本体。两者相差约
-    // 4 700 km（地心到地月质心），比这里任何别的误差都小，但要知道。
+    // JPL Table 1 gives the **Earth-Moon barycentre** (EM Bary), not the Earth itself. The two differ by about
+    // 4 700 km (geocentre to EMB), smaller than any other error here, but it should be known.
     celestial_id: CelestialBodyId::Earth,
     name: "Earth",
     semi_major_axis_au: 1.00000261,
@@ -100,7 +102,7 @@ const EARTH: SolarSystemBody = SolarSystemBody {
     mean_longitude_rate: 35999.37244981,
     longitude_of_perihelion_rate: 0.32327364,
     longitude_of_ascending_node_rate: 0.0,
-    // 23.44°：黄赤交角，季节的来源。
+    // 23.44°: the axial tilt, the origin of the seasons.
     obliquity_deg: 23.4,
     sidereal_rotation_period_s: 23.9344696 * 3600.0,
     domain_index: (0, 0, 0),
@@ -170,7 +172,7 @@ const SATURN: SolarSystemBody = SolarSystemBody {
     mean_longitude_rate: 1222.49362201,
     longitude_of_perihelion_rate: -0.41897216,
     longitude_of_ascending_node_rate: -0.28867794,
-    // 26.7°：环面与赤道共面，这个值决定环的朝向。
+    // 26.7°: the ring plane is coplanar with the equator; this value sets the ring orientation.
     obliquity_deg: 26.7,
     sidereal_rotation_period_s: 10.656 * 3600.0,
     domain_index: (0, 0, 0),
@@ -194,7 +196,7 @@ const URANUS: SolarSystemBody = SolarSystemBody {
     mean_longitude_rate: 428.48202785,
     longitude_of_perihelion_rate: 0.40805281,
     longitude_of_ascending_node_rate: 0.04240589,
-    // 97.8°：几乎躺在轨道面上转。倾成 0 会让它的 J2 力矩方向完全错。
+    // 97.8°: it rotates almost lying in its orbital plane. Flattening it to 0 would put its J2 torque direction completely wrong.
     obliquity_deg: 97.8,
     sidereal_rotation_period_s: -17.24 * 3600.0,
     domain_index: (0, 0, 0),

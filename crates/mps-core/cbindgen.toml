@@ -5,6 +5,75 @@ cpp_compat = true
 documentation = true
 include_guard = "RIGID_BODY_H"
 
+# Feature-gated exports notice.
+#
+# cbindgen parses source *text*, so an item behind `#[cfg(feature = "...")]` is
+# emitted into the header even when that feature is off. The declarations have
+# to stay (they are the published ABI when the feature is on), but a host that
+# compiles against this header and links the *default* cdylib references
+# symbols that were never compiled and fails at load time with
+# `undefined symbol`.
+#
+# The block below is what a C host reads instead: every listed name is defined
+# only when the listed Cargo feature is enabled. It is emitted verbatim by
+# cbindgen (`after_includes`, so it sits inside the include guard, before the
+# first declaration), and `xtask verify` cross-checks it against the
+# `FEATURE_GATED` table in `crates/mps-test/build.rs`, which is the list the
+# link-time ABI guard actually uses. Change one, change the other: a mismatch
+# fails the gate instead of drifting.
+#
+# Keep the block's machine-readable shape: `feature:`, then one symbol per
+# line. `xtask verify` parses it, so a prose line that happens to be a single
+# token would be read as a symbol.
+after_includes = """
+/* -------------------------------------------------------------------------
+ * Feature-gated exports - NOT part of the default build
+ *
+ * Every symbol listed below is declared by this header but defined only when
+ * the named Cargo feature is enabled, so the default cdylib does not export
+ * it. A host that compiles against this header and links that default library
+ * fails at load time, not at compile time. Enable the feature, or do not
+ * reference the symbol.
+ *
+ * The list is generated text, kept in sync with crates/mps-test/build.rs by
+ * `cargo run -p xtask -- verify`, which fails when the two disagree.
+ *
+ * anvilkit-bridge:
+ *   anvilkit_app_apply_aero_surfaces
+ *   anvilkit_app_apply_aero_voxel_grid
+ *   anvilkit_app_apply_fluid_aabb_forces
+ *   anvilkit_app_apply_trajectory_forces
+ *   anvilkit_app_constraint_to_joint
+ *   anvilkit_app_create
+ *   anvilkit_app_create_constraint
+ *   anvilkit_app_destroy
+ *   anvilkit_app_entity_to_body
+ *   anvilkit_app_entity_to_collider
+ *   anvilkit_app_entity_to_soft_body
+ *   anvilkit_app_remove_constraint
+ *   anvilkit_app_set_material
+ *   anvilkit_app_set_transform
+ *   anvilkit_app_spawn_body
+ *   anvilkit_app_spawn_body_with_collider
+ *   anvilkit_app_spawn_soft_body
+ *   anvilkit_app_sync_to_world
+ *   anvilkit_app_update
+ *   material_elastic_collision_relative_speed
+ *   material_hertz_contact_force
+ *   material_stress_strain_linear
+ * relative-force:
+ *   rigid_body_add_force_at_local_point
+ *   rigid_body_add_force_at_local_point_flag
+ *   rigid_body_add_torque_at_local_point
+ *   rigid_body_add_torque_at_local_point_flag
+ *   world_get_relative_force_enabled
+ *   world_get_relative_force_local_point
+ *   world_remove_relative_force
+ *   world_set_relative_force_enabled
+ *   world_set_relative_force_local_point
+ * ------------------------------------------------------------------------- */
+"""
+
 [parse]
 # Parse `mps-formula` so shared FFI value types (`Vec3`, `Quat`, `Bool`,
 # `ShapeDesc`, ...) get their `typedef struct`/`typedef enum` definitions

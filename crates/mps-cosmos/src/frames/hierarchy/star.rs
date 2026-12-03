@@ -1,22 +1,22 @@
-//! 恒星 —— 层级 `5`。
+//! Star - level `5`.
 //!
-//! # 是什么
+//! # What it is
 //!
-//! 一颗恒星（含单星系统的中心天体）。它的坐标通常是相对
-//! [标定点](super::barycenter) 或星域给的，行星帧挂在它下面。
+//! A star (including the central body of a single-star system). Its coordinates are usually given relative to
+//! the [barycentre](super::barycenter) or to a sector, and planet frames hang beneath it.
 //!
-//! 恒星帧是**引力中心的载体**：`CosmosWorld` 的天体源（`CelestialSource`）可以
-//! 声明自己属于哪个帧，于是「行星绕恒星」这条力在恒星帧的尺度上算，而不是在
-//! 星系帧（`1e21 m`）里算——两地相差 5 个数量级，误差同理。
+//! The star frame is the **carrier of a gravity centre**: a celestial source (`CelestialSource`) of `CosmosWorld` can
+//! declare which frame it belongs to, so the "planet orbits star" force is computed at the star frame's scale instead of
+//! in the galaxy frame (`1e21 m`) - the two differ by 5 orders of magnitude, and so does the error.
 //!
-//! # 尺度
+//! # Scale
 //!
-//! `1e9`–`1e12 m`（恒星半径到恒星间距）。在这个尺度上 ulp 约 `1e-7`–`1e-4 m`，
-//! 行星轨道（`1e11 m`、`1e-3 m/s` 量级的速度变化）完全够用。
+//! `1e9`-`1e12 m` (stellar radius up to interstellar distance). At this scale the ulp is about `1e-7`-`1e-4 m`,
+//! which is entirely sufficient for planetary orbits (`1e11 m` with velocity changes of order `1e-3 m/s`).
 
 use super::LevelInfo;
 
-/// 本级的表项。
+/// Table entry for this level.
 pub const INFO: LevelInfo = LevelInfo {
     rank: 5,
     name: "star",

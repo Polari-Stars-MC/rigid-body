@@ -1,12 +1,12 @@
-//! Henri Poincaré —— 贡献目录与公式实现。
+//! Henri Poincaré — contribution catalogue and formula implementations.
 //!
-//! 本文件收录该科学家的里程碑式贡献，并承载其名下的公式实现
-//! （从原 `mps-formula` 域模块迁移而来；实现在此，域模块仅作
-//! `pub use` 重导出以保持 FFI/ABI 不变）。不引入 Rapier / `WorldHandle`。
+//! This file collects this scientist's milestone contributions and hosts the formula implementations under their name
+//! (migrated from the original `mps-formula` domain modules; the implementations live here, and the domain modules only
+//! re-export them with `pub use` so the FFI/ABI is unchanged). It does not touch Rapier / `WorldHandle`.
 
 use super::ScientistRecord;
 
-/// 本科学家的贡献记录。
+/// Contribution record of this scientist.
 #[allow(dead_code)]
 pub const SCIENTIST: ScientistRecord = ScientistRecord {
     id: "henri_poincare",
@@ -19,129 +19,65 @@ pub const SCIENTIST: ScientistRecord = ScientistRecord {
     key_constants: "",
 };
 
-/// 该科学家名下的公式实现（从各域模块迁移而来）。
+/// Formulas attributed to this scientist (kept here as `pub use` forwards or as the
+/// single implementation when no topical module owns the law yet).
 pub mod formulas {
-    pub const SPEED_OF_LIGHT: f64 = 299_792_458.0;
+    pub const SPEED_OF_LIGHT: f64 = crate::constants::C;
 
-    /// Relativistic longitudinal Doppler shift.
-    pub fn relativistic_doppler_longitudinal(
-        source_frequency: f64,
-        relative_velocity: f64,
-        approaching: bool,
-    ) -> Option<f64> {
-        let c = 299_792_458.0;
-        if !source_frequency.is_finite()
-            || source_frequency <= 0.0
-            || !relative_velocity.is_finite()
-            || relative_velocity < 0.0
-            || relative_velocity >= c
-        {
-            return None;
-        }
-        let beta = relative_velocity / c;
-        let shift = ((1.0 - beta) / (1.0 + beta)).sqrt();
-        Some(if approaching {
-            source_frequency / shift
-        } else {
-            source_frequency * shift
-        })
-    }
+    /// Forwarded to [`crate::scientists::albert_einstein::formulas::relativistic_doppler_longitudinal`].
+    ///
+    /// The copy previously kept here was byte-identical, so the two could only
+    /// drift apart.
+    pub use crate::scientists::albert_einstein::formulas::relativistic_doppler_longitudinal;
 
-    /// Relativistic transverse Doppler: f' = f/γ
-    pub fn relativistic_doppler_transverse(
-        source_frequency: f64,
-        relative_velocity: f64,
-    ) -> Option<f64> {
-        let c = 299_792_458.0;
-        if !source_frequency.is_finite()
-            || source_frequency <= 0.0
-            || !relative_velocity.is_finite()
-            || relative_velocity < 0.0
-            || relative_velocity >= c
-        {
-            return None;
-        }
-        let gamma = 1.0 / (1.0 - (relative_velocity / c).powi(2)).sqrt();
-        Some(source_frequency / gamma)
-    }
+    /// Forwarded to [`crate::scientists::albert_einstein::formulas::relativistic_doppler_transverse`].
+    ///
+    /// The copy previously kept here was byte-identical, so the two could only
+    /// drift apart.
+    pub use crate::scientists::albert_einstein::formulas::relativistic_doppler_transverse;
 
     /// Relativistic total energy: E = γ·m·c².
     pub use crate::relativity::relativistic_total_energy;
 
-    /// Relativistic momentum magnitude: p = γ·m·v.
-    pub fn relativistic_momentum(rest_mass: f64, speed: f64) -> Option<f64> {
-        if !rest_mass.is_finite()
-            || rest_mass < 0.0
-            || !speed.is_finite()
-            || !(0.0..SPEED_OF_LIGHT).contains(&speed)
-        {
-            return None;
-        }
-        let beta = speed / SPEED_OF_LIGHT;
-        let gamma = 1.0 / (1.0 - beta * beta).sqrt();
-        Some(gamma * rest_mass * speed)
-    }
+    /// Forwarded to [`crate::scientists::albert_einstein::formulas::relativistic_momentum`].
+    ///
+    /// The copy previously kept here was byte-identical, so the two could only
+    /// drift apart.
+    pub use crate::scientists::albert_einstein::formulas::relativistic_momentum;
 
-    /// Energy–momentum relation (inverse of invariant mass): E = √(m²c⁴ + p²c²).
-    pub fn relativistic_energy_from_momentum(rest_mass: f64, momentum: f64) -> Option<f64> {
-        if !rest_mass.is_finite() || rest_mass < 0.0 || !momentum.is_finite() || momentum < 0.0 {
-            return None;
-        }
-        let c2 = SPEED_OF_LIGHT * SPEED_OF_LIGHT;
-        Some((rest_mass * rest_mass * c2 * c2 + momentum * momentum * c2).sqrt())
-    }
+    /// Forwarded to [`crate::scientists::albert_einstein::formulas::relativistic_energy_from_momentum`].
+    ///
+    /// The copy previously kept here was byte-identical, so the two could only
+    /// drift apart.
+    pub use crate::scientists::albert_einstein::formulas::relativistic_energy_from_momentum;
 
-    /// Relativistic aberration of light: cos θ' = (cos θ − β) / (1 − β·cos θ).
-    pub fn relativistic_aberration(cos_theta: f64, beta: f64) -> Option<f64> {
-        if !cos_theta.is_finite() || !beta.is_finite() || beta.abs() >= 1.0 {
-            return None;
-        }
-        let denom = 1.0 - beta * cos_theta;
-        if denom.abs() < 1.0e-12 {
-            return None;
-        }
-        Some(((cos_theta - beta) / denom).clamp(-1.0, 1.0))
-    }
+    /// Forwarded to [`crate::scientists::albert_einstein::formulas::relativistic_aberration`].
+    ///
+    /// The copy previously kept here was byte-identical, so the two could only
+    /// drift apart.
+    pub use crate::scientists::albert_einstein::formulas::relativistic_aberration;
 
-    /// Relativistic Doppler beaming (boost) factor: δ = 1 / [γ·(1 − β·cos θ)].
-    pub fn relativistic_doppler_beaming_factor(beta: f64, cos_theta: f64) -> Option<f64> {
-        if !beta.is_finite() || !(0.0..1.0).contains(&beta) || !cos_theta.is_finite() {
-            return None;
-        }
-        let gamma = 1.0 / (1.0 - beta * beta).sqrt();
-        let denom = gamma * (1.0 - beta * cos_theta);
-        if denom.abs() < 1.0e-12 {
-            return None;
-        }
-        Some(1.0 / denom)
-    }
+    /// Forwarded to [`crate::scientists::albert_einstein::formulas::relativistic_doppler_beaming_factor`].
+    ///
+    /// The copy previously kept here was byte-identical, so the two could only
+    /// drift apart.
+    pub use crate::scientists::albert_einstein::formulas::relativistic_doppler_beaming_factor;
 
-    /// Gravitational redshift: z = 1 / sqrt(1 - R_s / r) - 1
-    pub fn gravitational_redshift(mass: f64, radius: f64, g: f64) -> Option<f64> {
-        let c = 299_792_458.0;
-        if !mass.is_finite() || mass <= 0.0 || !radius.is_finite() || !g.is_finite() || g <= 0.0 {
-            return None;
-        }
-        let rs = 2.0 * g * mass / (c * c);
-        if radius <= rs {
-            return None;
-        } // inside horizon
-        Some(1.0 / (1.0 - rs / radius).sqrt() - 1.0)
-    }
+    /// Forwarded to [`crate::scientists::albert_einstein::formulas::gravitational_redshift`].
+    ///
+    /// The copy previously kept here was byte-identical, so the two could only
+    /// drift apart.
+    pub use crate::scientists::albert_einstein::formulas::gravitational_redshift;
 
-    /// Cosmological redshift: z = 1/a - 1
-    pub fn cosmological_redshift(scale_factor: f64) -> Option<f64> {
-        if !scale_factor.is_finite() || scale_factor <= 0.0 {
-            return None;
-        }
-        Some(1.0 / scale_factor - 1.0)
-    }
+    /// Forwarded to [`crate::scientists::albert_einstein::formulas::cosmological_redshift`].
+    ///
+    /// The copy previously kept here was byte-identical, so the two could only
+    /// drift apart.
+    pub use crate::scientists::albert_einstein::formulas::cosmological_redshift;
 
-    /// Redshift from wavelengths: z = (λ_obs - λ_em) / λ_em
-    pub fn redshift_from_wavelengths(observed: f64, emitted: f64) -> Option<f64> {
-        if !observed.is_finite() || !emitted.is_finite() || emitted <= 0.0 {
-            return None;
-        }
-        Some(observed / emitted - 1.0)
-    }
+    /// Forwarded to [`crate::scientists::albert_einstein::formulas::redshift_from_wavelengths`].
+    ///
+    /// The copy previously kept here was byte-identical, so the two could only
+    /// drift apart.
+    pub use crate::scientists::albert_einstein::formulas::redshift_from_wavelengths;
 }

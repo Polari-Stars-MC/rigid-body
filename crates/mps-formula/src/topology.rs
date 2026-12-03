@@ -137,6 +137,10 @@ pub extern "C" fn topology_simp_stiffness(
             || !finite_positive(stiffness_solid)
             || stiffness_solid < stiffness_min
         {
+            set_error(
+                ERR_INVALID_ARGUMENT,
+                "topology_simp_stiffness: invalid or out-of-domain input",
+            );
             return f64::NAN;
         }
         stiffness_min + density.powf(penalization) * (stiffness_solid - stiffness_min)
@@ -158,6 +162,10 @@ pub extern "C" fn topology_compliance_sensitivity(
     ffi_guard(f64::NAN, || {
         if !density_valid(density) || !finite_non_negative(element_energy) || !params_valid(params)
         {
+            set_error(
+                ERR_INVALID_ARGUMENT,
+                "topology_compliance_sensitivity: invalid or out-of-domain input",
+            );
             return f64::NAN;
         }
         let physical_density = density.max(params.min_density);

@@ -1,32 +1,32 @@
-//! 宇宙域的**加载 / 卸载 / 状态缓存**（ §5）。
+//! **Load / unload / state caching** for domains ( §5).
 //!
-//! 域是宇宙里的一块，而宇宙理论无限：宿主不可能、也不需要同时把每个域都塞进
-//! 内存和 arena。所以域有生命周期：
+//! A domain is one block of the universe, and the universe is infinite in theory: a host cannot and need not hold every domain in
+//! memory and in the arena at the same time. So domains have a lifecycle:
 //!
 //! ```text
-//!   register ──► loaded ──unload──► unloaded（状态进缓存，体被冻结）
+//!   register ──► loaded ──unload──► unloaded (the state goes into the cache, the bodies are frozen)
 //!                  ▲                    │
 //!                  └────── load ────────┘
 //! ```
 //!
-//! # 「缓存」缓存的是什么
+//! # What the "cache" actually caches
 //!
-//! 缓存的是**权威状态**：域的每帧的 `origin / rotation /
-//! angular_velocity`，以及域内每个带帧体的**帧内坐标与速度**。恢复时必须写回
-//! 这些，而不是写回根帧坐标——根帧坐标只是缓存视图，深度一深就丢位。
+//! It caches the **authoritative state**: `origin / rotation /
+//! angular_velocity` of every frame in the domain, plus the **in-frame coordinates and velocities** of every framed body in it. Restoring must write back
+//! exactly those, not root-frame coordinates - root-frame coordinates are only a cached view and start losing bits once the chain is deep.
 //!
-//! # 卸载为什么必须**冻结**
+//! # Why unloading must **freeze**
 //!
-//! 如果只把状态拷进缓存而不冻结，体在卸载期间继续积分，缓存立刻过期；下次
-//! `load` 会把它**拉回旧时刻**——一个静默的「时间倒流」，比不缓存危险得多。
+//! If the state were only copied into the cache without freezing, the bodies would keep integrating while unloaded and the cache would be stale at once; the next
+//! `load` would **drag it back to an older instant** - a silent "time reversal", far more dangerous than not caching at all.
 //!
-//! 所以卸载把域内的动态体改成 `Fixed`，加载时恢复原来的体型。这样「卸载」等于
-//! 「冻结 + 存档」，语义闭合。
+//! So unloading turns the domain's dynamic bodies into `Fixed` and loading restores the original body type. That way "unloading" means
+//! "freeze + archive", and the semantics are closed.
 //!
-//! # 这个模块**不**做的事
+//! # What this module does **not** do
 //!
-//! 不释放内存（帧与体的槽位保留，只是内容被冻结/缓存）。真正的释放要靠宿主丢弃
-//! 整个世界；域粒度只保证「不活跃的域不占 arena 带宽」，不保证「不占进程内存」。
+//! It frees no memory (the slots for frames and bodies are kept, their contents are merely frozen or cached). Real release requires the host to drop
+//! the whole world; domain granularity only guarantees that "an inactive domain costs no arena bandwidth", not that it "costs no process memory".
 //!
 
 use crate::domain::DomainIndex;
@@ -34,65 +34,65 @@ use crate::frames::FrameId;
 use crate::offset::{Offset, Position};
 use rapier3d::prelude::{RigidBodyHandle, RigidBodyType, Rotation, Vector};
 
-/// 一个域被卸载时存下来的**权威状态**。
+/// The **authoritative state** stored when a domain is unloaded.
 ///
-/// `PartialEq` 是给存档层用的：读回来的归档要与内存里的缓存逐字段相等，才谈得上
-/// 「存进去再读出来是同一个状态」。
+/// `PartialEq` exists for the archive layer: an archive read back has to equal the in-memory cache field by field before one can speak of
+/// "what goes in comes out as the same state".
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DomainCache {
-    /// 域内每帧：`(帧, 原点, 姿态, 角速度)`。
+    /// Per frame in the domain: `(frame, origin, orientation, angular velocity)`.
     pub frames: Vec<(FrameId, Offset, Rotation, Vector)>,
-    /// 域内每个带帧体：`(句柄, 帧内坐标, 速度, 卸载前的体型)`。
+    /// Per framed body in the domain: `(handle, in-frame coordinates, velocity, body type before unloading)`.
     ///
-    /// 体型要存：卸载时改成 `Fixed` 冻结，加载时必须恢复**原来**的体型，否则一个
-    /// 本来就静止的物体会在重载后从 `Fixed` 变 `Dynamic`（凭空开始下落）。
-    /// 元组是 (句柄, 帧内坐标, 线速度, 角速度, 体型)。
+    /// The body type has to be stored: unloading changes it to `Fixed` to freeze the body, and loading must restore the **original** type, otherwise a body
+    /// that was genuinely at rest would go from `Fixed` to `Dynamic` after a reload and start falling out of nowhere.
+    /// The tuple is (handle, in-frame coordinates, linear velocity, angular velocity, body type).
     ///
-    /// **角速度必须在**：卸载时 set_body_type(Fixed) 会让 Rapier 把
-    /// els 整体清零（线速度与角速度一起）。只存线速度的话，一次
-    /// unload→load 之后自转永久归零——而自转角速度是轨道之外最容易被忽略、
-    /// 又最容易被力矩放大的量。线速度也别指望后面有人重建：不带帧的体没有任何
-    /// 路径会重新算它。
+    /// **The angular velocity has to be there**: on unload, set_body_type(Fixed) makes Rapier zero the
+    /// vels wholesale (linear and angular together). If only the linear velocity were stored, one
+    /// unload -> load cycle would zero the spin forever - and the spin angular velocity is, outside the orbit, the quantity most easily overlooked
+    /// and most easily amplified by a torque. Nor can the linear velocity be expected to be rebuilt later: a body without a frame has no
+    /// code path that would recompute it.
     pub bodies: Vec<(RigidBodyHandle, Position, Vector, Vector, RigidBodyType)>,
 }
 
-/// 一个已登记的域。
+/// One registered domain.
 #[derive(Clone, Debug)]
 pub struct DomainSlot {
-    /// 该域的帧（帧图里 `FrameLevel::Domain` 的那一帧）。
+    /// The domain's frame (the one at `FrameLevel::Domain` in the frame graph).
     pub frame: FrameId,
-    /// 格点索引。
+    /// Lattice index.
     pub index: DomainIndex,
-    /// 边长指数。
+    /// Edge-length exponent.
     pub edge_exp: u32,
-    /// `None` = 已加载（状态在仿真里）；`Some` = 已卸载（状态在这个缓存里）。
+    /// `None` = loaded (the state lives in the simulation); `Some` = unloaded (the state lives in this cache).
     pub cache: Option<DomainCache>,
 }
 
 impl DomainSlot {
-    /// 是否已加载。
+    /// Whether it is loaded.
     #[inline]
     pub fn is_loaded(&self) -> bool {
         self.cache.is_none()
     }
 }
 
-/// 域注册表：登记哪些域存在、各自是否加载、卸载时状态在哪。
+/// Domain registry: which domains exist, whether each of them is loaded, and where the state lives while unloaded.
 ///
-/// 句柄按下标分配、不删除——与 [`crate::frames::FrameGraph`] 同一条理由：删了再建
-/// 会让缓存里的旧记录冒充新域。
+/// Handles are allocated by index and never removed - the same reason as for [`crate::frames::FrameGraph`]: removing and re-creating would let
+/// an old record in the cache impersonate a new domain.
 #[derive(Clone, Debug, Default)]
 pub struct DomainRegistry {
     slots: Vec<DomainSlot>,
 }
 
 impl DomainRegistry {
-    /// 空表。
+    /// An empty registry.
     pub fn new() -> Self {
         Self { slots: Vec::new() }
     }
 
-    /// 登记一个域。同一个帧重复登记返回 `false`（幂等，不覆盖已有缓存）。
+    /// Register a domain. Registering the same frame twice returns `false` (idempotent, an existing cache is not overwritten).
     pub fn register(&mut self, frame: FrameId, index: DomainIndex, edge_exp: u32) -> bool {
         if self.slot(frame).is_some() {
             return false;
@@ -106,54 +106,54 @@ impl DomainRegistry {
         true
     }
 
-    /// 已登记的域数。
+    /// Number of registered domains.
     pub fn len(&self) -> usize {
         self.slots.len()
     }
 
-    /// 是否一个域都没登记。
+    /// Whether no domain is registered at all.
     pub fn is_empty(&self) -> bool {
         self.slots.is_empty()
     }
 
-    /// 按帧查。
+    /// Look up by frame.
     pub fn slot(&self, frame: FrameId) -> Option<&DomainSlot> {
         self.slots.iter().find(|s| s.frame == frame)
     }
 
-    /// 按帧定位（可写）。
+    /// Locate by frame (mutable).
     pub fn slot_mut(&mut self, frame: FrameId) -> Option<&mut DomainSlot> {
         self.slots.iter_mut().find(|s| s.frame == frame)
     }
 
-    /// 该域是否已加载；`None` = 没登记过这个帧。
+    /// Whether that domain is loaded; `None` = this frame was never registered.
     pub fn is_loaded(&self, frame: FrameId) -> Option<bool> {
         self.slot(frame).map(|s| s.is_loaded())
     }
 
-    /// 已加载的域数（宿主用它决定「活跃域预算」）。
+    /// Number of loaded domains (the host uses it to decide its "active domain budget").
     pub fn loaded_count(&self) -> usize {
         self.slots.iter().filter(|s| s.is_loaded()).count()
     }
 
-    /// 已卸载的域数。
+    /// Number of unloaded domains.
     pub fn unloaded_count(&self) -> usize {
         self.slots.iter().filter(|s| !s.is_loaded()).count()
     }
 
-    /// 已登记的域帧列表（按登记顺序）。
+    /// List of registered domain frames (in registration order).
     ///
-    /// 世界快照要用它：注册表状态本身是**世界状态**的一部分——冷启动后若不重建，
-    /// 卸载态的域内体会永久停在 Fixed（快照存的是冻结后的体型），而且没有任何
-    /// 错误。见  §7。
+    /// The world snapshot needs it: the registry state is itself part of the **world state** - if it is not rebuilt after a cold start,
+    /// bodies inside unloaded domains stay at Fixed forever (the snapshot stores the frozen body type) and there is no
+    /// error at all. See  §7.
     pub fn frames(&self) -> impl Iterator<Item = FrameId> + '_ {
         self.slots.iter().map(|s| s.frame)
     }
 
-    /// 该域帧是否是**已卸载**的域（供 arena 热路径判断「这体要不要上传」）。
+    /// Whether this domain frame is an **unloaded** domain (for the arena hot path to decide "upload this body or not").
     ///
-    /// `None`（没登记）按「加载」处理：不登记的帧不该因为注册表缺项就从宿主眼里
-    /// 消失——那是隐形的数据丢失。
+    /// `None` (not registered) is treated as "loaded": an unregistered frame should not vanish from the host's view just because the registry
+    /// lacks an entry - that would be invisible data loss.
     #[inline]
     pub fn is_unloaded(&self, frame: FrameId) -> bool {
         matches!(self.slot(frame), Some(s) if !s.is_loaded())

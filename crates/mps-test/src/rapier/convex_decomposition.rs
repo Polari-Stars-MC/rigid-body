@@ -50,7 +50,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // 输入校验
+    // Input validation
     // -----------------------------------------------------------------------
 
     #[test]
@@ -59,13 +59,13 @@ mod tests {
         assert!(decompose(&[], &[], &opts).is_none());
         let (p, t) = box_mesh([0.0; 3], [1.0; 3]);
         assert!(decompose(&p, &[], &opts).is_none());
-        // 索引越界
+        // Index out of bounds
         let bad = vec![Triangle { a: 0, b: 1, c: 99 }];
         assert!(decompose(&p, &bad, &opts).is_none());
-        // 退化三角形（两个索引相同）
+        // Degenerate triangle (two identical indices)
         let degen = vec![Triangle { a: 0, b: 0, c: 1 }];
         assert!(decompose(&p, &degen, &opts).is_none());
-        // 非有限坐标
+        // Non-finite coordinates
         let mut nan_p = p.clone();
         nan_p[0][0] = f64::NAN;
         assert!(decompose(&nan_p, &t, &opts).is_none());
@@ -87,7 +87,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // 凸输入：不应被拆
+    // Convex input: must not be split
     // -----------------------------------------------------------------------
 
     #[test]
@@ -112,7 +112,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // 凹输入：必须被拆成多块
+    // Concave input: must be split into several parts
     // -----------------------------------------------------------------------
 
     #[test]
@@ -124,7 +124,7 @@ mod tests {
             "a concave L-shape must be split, got {} part(s)",
             parts.len()
         );
-        // 每一块都必须是真凸的（点数 >= 4 且体积可算）
+        // Every part must be genuinely convex (vertex count >= 4 and volume computable)
         for (i, part) in parts.iter().enumerate() {
             assert!(
                 part.points.len() >= 4,
@@ -138,8 +138,8 @@ mod tests {
     fn concave_l_shape_volume_is_approximately_preserved() {
         let (p, t) = l_shape_mesh();
         let parts = decompose(&p, &t, &DecomposeOptions::default()).unwrap();
-        // L 形体由两块不重叠的盒子组成：2*1*1 + 1*2*1 = 4
-        // 分解后的凸块体积之和应当接近这个值（允许切分产生的微小重叠）
+        // The L shape is two non-overlapping boxes: 2*1*1 + 1*2*1 = 4
+        // The decomposed convex parts must sum to about this value (small overlaps from cutting are allowed)
         let v = total_volume(&parts).unwrap();
         assert!(
             (v - 4.0).abs() / 4.0 < 0.05,
@@ -155,7 +155,7 @@ mod tests {
             ..DecomposeOptions::default()
         };
         let parts = decompose(&p, &t, &opts).unwrap();
-        // 深度 1 最多 2 块
+        // Depth 1 yields at most 2 parts
         assert!(
             parts.len() <= 2,
             "max_depth=1 produced {} parts",
@@ -181,7 +181,7 @@ mod tests {
     #[test]
     fn min_extent_stops_splitting_tiny_parts() {
         let (p, t) = l_shape_mesh();
-        // 比整个模型还大：第一次就停止
+        // Larger than the whole model: stop on the first iteration
         let opts = DecomposeOptions {
             min_extent: 100.0,
             ..DecomposeOptions::default()
@@ -195,7 +195,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // 确定性与幂等
+    // Determinism and idempotence
     // -----------------------------------------------------------------------
 
     #[test]
@@ -227,7 +227,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // 报告辅助
+    // Report helper
     // -----------------------------------------------------------------------
 
     #[test]
@@ -244,12 +244,12 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // 退化几何：不得死循环
+    // Degenerate geometry: must not loop forever
     // -----------------------------------------------------------------------
 
     #[test]
     fn degenerate_coplanar_input_terminates() {
-        // 全部点共面：没有可分的轴，必须原样返回而不是无限递归
+        // All points coplanar: there is no splittable axis, so return the input unchanged instead of recursing forever
         let p = vec![
             [0.0, 0.0, 0.0],
             [1.0, 0.0, 0.0],

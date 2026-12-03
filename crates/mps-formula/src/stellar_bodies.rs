@@ -1,83 +1,88 @@
-//! 让**邻近恒星**成为引力源：把星表的物理参数转成 `CelestialBody` 静态表。
+//! Turn **nearby stars** into gravity sources: convert the catalogue's physical parameters into a static `CelestialBody` table.
 //!
-//! # 为什么不能直接用 `CelestialBodyId`
+//! # Why `CelestialBodyId` cannot simply be used
 //!
-//! `CelestialBodyId` 是**封闭枚举**（10 个太阳系天体），被 179 处代码 `match`。
-//! 往里加 29 颗恒星会波及每一个 `match`，而绝大多数根本不该认识比邻星。
+//! `CelestialBodyId` is a **closed enum** (10 solar-system bodies) that 179 code sites `match` on.
+//! Adding 29 stars would ripple into every one of those `match`es, and the vast majority have no
+//! business knowing about Proxima Centauri.
 //!
-//! 所以这里另开一张 `&'static CelestialBody` 表 + 按名字的查询入口
-//! [`stellar_body`]。`CelestialSource` 只要求 `&'static CelestialBody`，
-//! 拿到它就能把恒星当引力源。
+//! So a separate `&'static CelestialBody` table plus a by-name lookup entry point
+//! ([`stellar_body`]) is opened here. `CelestialSource` only requires a `&'static CelestialBody`, so
+//! once you have one the star can serve as a gravity source.
 //!
-//! # GM 怎么算
+//! # How GM is computed
 //!
-//! 星表给的是**太阳质量倍数**，而引力需要 `GM`（m³/s²）。换算：
+//! The catalogue gives **solar-mass multiples**, whereas gravity needs `GM` (m³/s²). Conversion:
 //!
 //! ```text
 //! GM = mass_solar × SUN_GM
 //! ```
 //!
-//! 用 `SUN_GM` 而不是「质量 × G」：这样**整条换算只有一个常数来源**，不会因为
-//! `G` 的取值版本不同而与太阳系内部不自洽——比邻星的引力与太阳的引力必须是
-//! 同一把尺子量出来的。
+//! `SUN_GM` is used rather than "mass × G" so that **the whole conversion has a single source of
+//! constants** and cannot become internally inconsistent with the solar system because of a
+//! different version of `G` — Proxima's gravity and the sun's gravity must be measured with the same
+//! ruler.
 //!
-//! # 半径与 J2
+//! # Radius and J2
 //!
-//! 半径用 `radius_solar × SUN_EQ_RADIUS`。**J2 一律取 0**：绝大多数恒星的自转
-//! 扁率没有被测出来，编一个 J2 会让「恒星扁率」变成一个看起来精确的假数。
-//! `0` 表示「按点质量处理」——这是**诚实**的默认值，不是偷懒。
+//! The radius is `radius_solar × SUN_EQ_RADIUS`. **J2 is always 0**: the rotational flattening of
+//! the vast majority of stars has never been measured, and inventing a J2 would turn "stellar
+//! flattening" into a fake number that looks precise. `0` means "treat it as a point mass" — an
+//! **honest** default, not laziness.
 //!
-//! # 为什么用 `OnceLock` 而不是 `static` 数组字面量
+//! # Why `OnceLock` instead of a `static` array literal
 //!
-//! `CelestialBody` 没有 `Copy`（它含 `&'static [f64]`，本可以 `Copy`，但数据层
-//! 已经定型），所以 `const fn` 返回数组再逐个赋值编译不过。`OnceLock` 只在首次
-//! 查询时构造一次，之后是普通引用——对「引力源表」这种全局只读数据是最合适的形状。
+//! `CelestialBody` is not `Copy` (it holds `&'static [f64]`, which could be `Copy`, but the data
+//! layer is already settled), so a `const fn` returning an array and then assigning element by
+//! element does not compile. `OnceLock` constructs the table once on first lookup and is an ordinary
+//! reference afterwards — the most suitable shape for globally read-only data such as a "gravity
+//! source table".
 
 use crate::celestial_data::{CelestialBody, SUN_EQ_RADIUS, SUN_GM};
 use crate::galaxy_data::{NEARBY_STARS, StarSystem};
 use std::sync::OnceLock;
 
-/// 整张恒星引力源表（首次查询时构造）。
+/// The whole stellar gravity-source table (constructed on first lookup).
 static STELLAR_BODIES: OnceLock<Vec<CelestialBody>> = OnceLock::new();
 
-/// 把一条星表记录转成引力源。
+/// Convert one catalogue record into a gravity source.
 ///
-/// 公开是为了让调用方能对**不在**星表里的恒星（比如宿主自己的数据）复用同一套
-/// 单位换算，而不是各自实现一遍 `mass_solar × SUN_GM`。
+/// It is public so callers can reuse the same unit conversion for stars **not** in the catalogue
+/// (the host's own data, say), instead of each implementing `mass_solar × SUN_GM` again.
 pub fn body_from_star(s: &StarSystem) -> CelestialBody {
     let radius = s.radius_solar * SUN_EQ_RADIUS;
     CelestialBody {
         name: s.name,
-        // 质量倍数 × 太阳 GM：整条换算只有一个常数来源。
+        // Mass multiple × solar GM: the whole conversion has a single source of constants.
         gm: s.mass_solar * SUN_GM,
         equatorial_radius: radius,
-        // 扁率未测量。0 = 按球处理（不是「测出来是 0」）。
+        // Flattening unmeasured. 0 = treat as a sphere (not "measured to be 0").
         flattening: 0.0,
         rotation_rate: rotation_rate_from_period_days(s.rotation_period_days),
-        // J2..J6 全 0：绝大多数恒星的自转扁率没被测出来，编一个会变成假精度。
+        // J2..J6 are all 0: the rotational flattening of most stars is unmeasured, and inventing one would be fake precision.
         j2: 0.0,
         j3: 0.0,
         j4: 0.0,
         j5: 0.0,
         j6: 0.0,
-        // 不建球谐：恒星的多极矩需要专门测光数据。
+        // No spherical harmonics: stellar multipole moments would need dedicated photometry.
         max_degree: 0,
         c_coeffs: &[],
         s_coeffs: &[],
         ref_radius: radius,
-        // 恒星没有「大气标高」这种属性。
+        // Stars have no such thing as an "atmosphere scale height".
         surface_density: 0.0,
         scale_height: 0.0,
-        // 恒星不接收自己的辐射压。
+        // A star does not receive its own radiation pressure.
         solar_pressure_constant: 0.0,
     }
 }
 
-/// 自转周期（日）→ 角速度（rad/s）。非法输入返回 `0`（不是 `NaN`）。
+/// Rotation period (days) → angular velocity (rad/s). Invalid input returns `0` (not `NaN`).
 pub fn rotation_rate_from_period_days(period_days: f64) -> f64 {
-    // !(x > 0.0) 而不是 x <= 0.0：NaN 两个比较都是 false，用前者才能把
-    // 「NaN 周期」也挡下去（后者会让 NaN 穿过去）。clippy 嫌它难读，但这里是
-    // **故意的**——换成 partial_cmp 反而要写三行来达到同样的效果。
+    // !(x > 0.0) rather than x <= 0.0: both comparisons are false for NaN, so only the former also
+    // rejects a "NaN period" (the latter lets NaN through). clippy finds it hard to read, but that is
+    // **deliberate** here — switching to partial_cmp would take three lines to achieve the same thing.
     #[allow(clippy::neg_cmp_op_on_partial_ord)]
     if !(period_days > 0.0) || !period_days.is_finite() {
         return 0.0;
@@ -89,22 +94,22 @@ fn table() -> &'static Vec<CelestialBody> {
     STELLAR_BODIES.get_or_init(|| NEARBY_STARS.iter().map(body_from_star).collect())
 }
 
-/// 按名字取恒星引力源（大小写不敏感）。`None` = 星表里没有。
+/// Look up a stellar gravity source by name (case-insensitive). `None` = not in the catalogue.
 pub fn stellar_body(name: &str) -> Option<&'static CelestialBody> {
     table().iter().find(|b| b.name.eq_ignore_ascii_case(name))
 }
 
-/// 按星表下标取（顺序与 [`NEARBY_STARS`] 一致）。
+/// Look up by catalogue index (same order as [`NEARBY_STARS`]).
 pub fn stellar_body_at(index: usize) -> Option<&'static CelestialBody> {
     table().get(index)
 }
 
-/// 整张表（顺序与 [`NEARBY_STARS`] 一致）。
+/// The whole table (same order as [`NEARBY_STARS`]).
 pub fn stellar_bodies() -> &'static [CelestialBody] {
     table().as_slice()
 }
 
-/// 编译期钉住：太阳的 GM 与半径是正的（换算的基准）。
+/// Compile-time check: the sun's GM and radius are positive (the basis of the conversion).
 const _: () = {
     assert!(SUN_GM > 0.0);
     assert!(SUN_EQ_RADIUS > 0.0);

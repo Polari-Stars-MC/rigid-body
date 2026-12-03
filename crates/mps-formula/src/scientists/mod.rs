@@ -1,34 +1,34 @@
-//! 科学家目录模块（每个科学家一个子文件，公式实现内迁）。
+//! Scientist catalogue module (one sub-file per scientist; the formula implementations moved in here).
 //!
-//! 与 `disciplines` 模块通过 `field_id` 对齐；每位科学家的元数据与公式
-//! 实现放在 `scientists/<id>.rs`（原域模块仅 `pub use` 重导出）。
-//! 纯数据 + 纯函数，不依赖 Rapier / `WorldHandle`。
+//! Aligned with the `disciplines` module through `field_id`; each scientist's metadata and formula
+//! implementations live in `scientists/<id>.rs` (the legacy domain modules only re-export them).
+//! Pure data + pure functions; no dependency on Rapier / `WorldHandle`.
 
-/// 一级学科标识类型（与 `disciplines` 模块一致）。
+/// First-level discipline identifier type (consistent with the `disciplines` module).
 pub type FieldId = &'static str;
 
-/// 科学家贡献记录。
+/// Scientist contribution record.
 #[derive(Clone, Copy, Debug)]
 pub struct ScientistRecord {
-    /// 稳定 `id`（小写，空格用下划线）。
+    /// Stable `id` (lowercase, spaces replaced by underscores).
     pub id: &'static str,
-    /// 姓名（原文）。
+    /// Name (as originally written).
     pub name: &'static str,
-    /// 出生年份（公元前用负数；`None` 表示未知）。
+    /// Birth year (negative for BC; `None` means unknown).
     pub birth_year: Option<i32>,
-    /// 逝世年份（`None` 表示在世或未知）。
+    /// Death year (`None` means living or unknown).
     pub death_year: Option<i32>,
-    /// 一级学科 `field_id`（与 `disciplines` 模块对齐）。
+    /// First-level discipline `field_id` (aligned with the `disciplines` module).
     pub field_id: FieldId,
-    /// 国籍/地区。
+    /// Nationality / region.
     pub nationality: &'static str,
-    /// 一句话贡献摘要。
+    /// One-sentence contribution summary.
     pub contribution: &'static str,
-    /// 代表性常数或公式（无则空字符串）。
+    /// Representative constants or formulas (empty string when there are none).
     pub key_constants: &'static str,
 }
 
-/// 各科学家的 `ScientistRecord` 常量（按 `id` 字典序重导出为 `SCIENTIST_<ID>`）。
+/// The `ScientistRecord` constants of every scientist (re-exported as `SCIENTIST_<ID>` in `id` lexicographic order).
 pub use self::albert_einstein::SCIENTIST as SCIENTIST_ALBERT_EINSTEIN;
 pub use self::aleksandr_lyapunov::SCIENTIST as SCIENTIST_ALEKSANDR_LYAPUNOV;
 pub use self::andre_marie_ampere::SCIENTIST as SCIENTIST_ANDRE_MARIE_AMPERE;
@@ -96,7 +96,7 @@ pub use self::willard_gibbs::SCIENTIST as SCIENTIST_WILLARD_GIBBS;
 pub use self::william_rowan_hamilton::SCIENTIST as SCIENTIST_WILLIAM_ROWAN_HAMILTON;
 pub use self::wolfgang_pauli::SCIENTIST as SCIENTIST_WOLFGANG_PAULI;
 
-/// 各科学家的子模块（元数据 + `formulas` 实现）。
+/// The sub-module of each scientist (metadata + `formulas` implementations).
 #[path = "albert_einstein.rs"]
 pub mod albert_einstein;
 #[path = "aleksandr_lyapunov.rs"]
@@ -234,12 +234,12 @@ pub mod william_rowan_hamilton;
 #[path = "wolfgang_pauli.rs"]
 pub mod wolfgang_pauli;
 
-/// 收录的科学家总数。
+/// Total number of scientists included.
 pub fn scientist_count() -> usize {
     66
 }
 
-/// 收录的所有科学家记录（按 `id` 字典序）。
+/// All included scientist records (ordered lexicographically by `id`).
 pub static SCIENTISTS: &[ScientistRecord] = &[
     self::albert_einstein::SCIENTIST,
     self::edwin_hubble::SCIENTIST,
@@ -309,9 +309,9 @@ pub static SCIENTISTS: &[ScientistRecord] = &[
     self::wolfgang_pauli::SCIENTIST,
 ];
 
-/// 按 `id` 精确查找一位科学家。空/未知返回 `None`。
+/// Look up one scientist exactly by `id`. Empty / unknown returns `None`.
 ///
-/// 纯函数：不读写线程局部错误槽，失败仅由 `None` 表达（domain.rs 策略）。
+/// Pure function: it never touches the thread-local error slot; failure is expressed only by `None` (the domain.rs policy).
 pub fn scientist_by_id(id: &str) -> Option<&'static ScientistRecord> {
     if id.is_empty() {
         return None;
@@ -319,9 +319,9 @@ pub fn scientist_by_id(id: &str) -> Option<&'static ScientistRecord> {
     SCIENTISTS.iter().find(|s| s.id == id)
 }
 
-/// 按一级 `field_id` 过滤，返回匹配科学家的切片。
+/// Filter by first-level `field_id`, returning a slice of the matching scientists.
 ///
-/// 纯函数：不读写线程局部错误槽，空 `field_id` 返回空切片。
+/// Pure function: it never touches the thread-local error slot, and an empty `field_id` returns an empty slice.
 pub fn scientists_by_field(field_id: &str) -> Vec<&'static ScientistRecord> {
     if field_id.is_empty() {
         return Vec::new();
@@ -332,12 +332,12 @@ pub fn scientists_by_field(field_id: &str) -> Vec<&'static ScientistRecord> {
         .collect()
 }
 
-/// 指定学科下的科学家人数。
+/// Number of scientists in the given discipline.
 pub fn scientist_count_by_field(field_id: &str) -> usize {
     scientists_by_field(field_id).len()
 }
 
-/// 返回给定公式模块相关的科学家 `id` 列表。
+/// The list of scientist `id`s related to a given formula module.
 pub fn scientists_for_module(module: &str) -> Vec<&'static str> {
     let fields: &[&str] = match module {
         "acoustics" | "wave_optics" => &["optics"],

@@ -34,12 +34,9 @@ pub(crate) use crate::rapier::ffi::{
     WorldHandle, unpack_rigid_body_handle, vec3_finite, vec3_from_rapier, vec3_to_rapier,
 };
 pub(crate) use rapier3d::prelude::Vector;
-pub(crate) use std::f64::consts::{PI, TAU};
 
 // Numeric constants reused across submodules.
 pub(crate) const EPS: f64 = 1.0e-12;
-pub(crate) const SIGMA: f64 = 5.670_374_419e-8;
-pub(crate) const SPEED_OF_LIGHT: f64 = 299_792_458.0;
 
 pub(crate) fn finite(values: &[f64]) -> bool {
     values.iter().all(|value| value.is_finite())
@@ -72,10 +69,6 @@ pub(crate) fn cross(a: Vector, b: Vector) -> Vector {
         a.z * b.x - a.x * b.z,
         a.x * b.y - a.y * b.x,
     )
-}
-
-pub(crate) fn clamp_unit(value: f64) -> f64 {
-    value.clamp(-1.0, 1.0)
 }
 
 // Per-domain submodules — see OPTIMIZATION.md §3 for the layout rationale.

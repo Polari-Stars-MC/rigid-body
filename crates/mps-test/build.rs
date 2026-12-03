@@ -33,6 +33,12 @@ const HEADERS: [&str; 2] = [
 /// Every entry is an ABI promise that only holds when the corresponding
 /// feature is enabled. Adding a name here without a feature would hide a real
 /// link failure, which is why the list is explicit rather than heuristic.
+///
+/// This table is one half of a two-sided contract: `crates/mps-core/cbindgen.toml`
+/// (`after_includes`) emits the same names into `rigid_body.h`, so a C host that
+/// reads the header knows which declarations it must not reference. Add or
+/// remove a feature-gated export in both places — `xtask verify`'s `headers-cc`
+/// step fails when the two disagree.
 const FEATURE_GATED: &[(&str, &str)] = &[
     // `anvilkit-bridge` compiles the whole `anvilkit` module, including the
     // three `material_*` helpers that live in it.

@@ -53,6 +53,10 @@ pub extern "C" fn biomechanics_hill_force_length_factor(
             || !finite_positive(optimal_fiber_length)
             || !finite_positive(width)
         {
+            set_error(
+                ERR_INVALID_ARGUMENT,
+                "biomechanics_hill_force_length_factor: invalid or out-of-domain input",
+            );
             return f64::NAN;
         }
         let normalized = fiber_length / optimal_fiber_length;
@@ -75,6 +79,10 @@ pub extern "C" fn biomechanics_hill_force_velocity_factor(
 ) -> f64 {
     ffi_guard(f64::NAN, || {
         if !fiber_velocity.is_finite() || !finite_positive(max_contraction_velocity) {
+            set_error(
+                ERR_INVALID_ARGUMENT,
+                "biomechanics_hill_force_velocity_factor: invalid or out-of-domain input",
+            );
             return f64::NAN;
         }
         let normalized = fiber_velocity / max_contraction_velocity;
@@ -235,6 +243,10 @@ pub extern "C" fn biomechanics_skeletal_joint_limit(
 pub extern "C" fn biomechanics_muscle_joint_torque(muscle_force: f64, moment_arm: f64) -> f64 {
     ffi_guard(f64::NAN, || {
         if !muscle_force.is_finite() || !moment_arm.is_finite() {
+            set_error(
+                ERR_INVALID_ARGUMENT,
+                "biomechanics_muscle_joint_torque: invalid or out-of-domain input",
+            );
             return f64::NAN;
         }
         muscle_force * moment_arm

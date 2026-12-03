@@ -142,6 +142,10 @@ fn solve_dense_system_in_place(
 pub extern "C" fn continuum_tetra_volume(tetra: FemTetrahedron) -> f64 {
     ffi_guard(f64::NAN, || {
         if !tetra_valid(tetra) {
+            set_error(
+                ERR_INVALID_ARGUMENT,
+                "continuum_tetra_volume: invalid or out-of-domain input",
+            );
             return f64::NAN;
         }
         let a = vec3_to_rapier(tetra.a);

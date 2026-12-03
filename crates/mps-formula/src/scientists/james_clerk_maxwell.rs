@@ -1,12 +1,12 @@
-//! James Clerk Maxwell —— 贡献目录与公式实现。
+//! James Clerk Maxwell — contribution catalogue and formula implementations.
 //!
-//! 本文件收录该科学家的里程碑式贡献，并承载其名下的公式实现
-//! （从原 `mps-formula` 域模块迁移而来；实现在此，域模块仅作
-//! `pub use` 重导出以保持 FFI/ABI 不变）。不引入 Rapier / `WorldHandle`。
+//! This file collects this scientist's milestone contributions and hosts the formula implementations under their name
+//! (migrated from the original `mps-formula` domain modules; the implementations live here, and the domain modules only
+//! re-export them with `pub use` so the FFI/ABI is unchanged). It does not touch Rapier / `WorldHandle`.
 
 use super::ScientistRecord;
 
-/// 本科学家的贡献记录。
+/// Contribution record of this scientist.
 #[allow(dead_code)]
 pub const SCIENTIST: ScientistRecord = ScientistRecord {
     id: "james_clerk_maxwell",
@@ -19,10 +19,11 @@ pub const SCIENTIST: ScientistRecord = ScientistRecord {
     key_constants: "c",
 };
 
-/// 该科学家名下的公式实现（从各域模块迁移而来）。
+/// Formulas attributed to this scientist (kept here as `pub use` forwards or as the
+/// single implementation when no topical module owns the law yet).
 pub mod formulas {
     use crate::ffi::*;
-    pub const G: f64 = 6.67430e-11;
+    pub const G: f64 = crate::constants::G;
     const PI: f64 = std::f64::consts::PI;
     fn finite_6(v: &[f64; 6]) -> bool {
         v.iter().all(|x| x.is_finite())
@@ -36,7 +37,7 @@ pub mod formulas {
         position: Vec3,
         point: Vec3,
     ) -> Option<Vec3> {
-        let mu0 = 1.25663706212e-6;
+        let mu0 = crate::constants::MU_0;
         if !vec3_finite(dl) || !vec3_finite(position) || !vec3_finite(point) || !current.is_finite()
         {
             return None;
@@ -55,7 +56,7 @@ pub mod formulas {
     /// Biot-Savart law for a finite straight wire segment.
     /// Returns B at `point` from wire from `p1` to `p2` carrying current.
     pub fn biot_savart_wire_segment(current: f64, p1: Vec3, p2: Vec3, point: Vec3) -> Option<Vec3> {
-        let mu0 = 1.25663706212e-6;
+        let mu0 = crate::constants::MU_0;
         if !finite_6(&[current, p1.x, p1.y, p1.z, p2.x, p2.y]) || !vec3_finite(point) {
             return None;
         }
@@ -85,7 +86,7 @@ pub mod formulas {
 
     /// Poynting vector: S = E x H (W/m^2) where H = B / mu0
     pub fn poynting_vector(e: Vec3, b: Vec3) -> Option<Vec3> {
-        let mu0 = 1.25663706212e-6;
+        let mu0 = crate::constants::MU_0;
         if !vec3_finite(e) || !vec3_finite(b) {
             return None;
         }
@@ -97,8 +98,8 @@ pub mod formulas {
 
     /// Poynting vector magnitude for plane wave: |S| = |E|^2 / (mu0 * c)
     pub fn poynting_magnitude_plane_wave(e_field_magnitude: f64) -> Option<f64> {
-        let c = 299_792_458.0;
-        let mu0 = 1.25663706212e-6;
+        let c = crate::constants::C;
+        let mu0 = crate::constants::MU_0;
         if !e_field_magnitude.is_finite() || e_field_magnitude < 0.0 {
             return None;
         }
@@ -107,7 +108,7 @@ pub mod formulas {
 
     /// Phase velocity in medium: v = c / n
     pub fn phase_velocity(refractive_index: f64) -> Option<f64> {
-        let c = 299_792_458.0;
+        let c = crate::constants::C;
         if !refractive_index.is_finite() || refractive_index <= 0.0 {
             return None;
         }
@@ -116,7 +117,7 @@ pub mod formulas {
 
     /// Wavelength: lambda = c / (n * f)
     pub fn wavelength_in_medium(frequency: f64, refractive_index: f64) -> Option<f64> {
-        let c = 299_792_458.0;
+        let c = crate::constants::C;
         if !frequency.is_finite()
             || frequency <= 0.0
             || !refractive_index.is_finite()
@@ -155,7 +156,7 @@ pub mod formulas {
 
     /// EM wave vacuum wavelength: lambda = c / f
     pub fn vacuum_wavelength(frequency: f64) -> Option<f64> {
-        let c = 299_792_458.0;
+        let c = crate::constants::C;
         if !frequency.is_finite() || frequency <= 0.0 {
             return None;
         }
@@ -164,7 +165,7 @@ pub mod formulas {
 
     /// EM wave frequency: f = c / lambda
     pub fn wave_frequency(wavelength: f64) -> Option<f64> {
-        let c = 299_792_458.0;
+        let c = crate::constants::C;
         if !wavelength.is_finite() || wavelength <= 0.0 {
             return None;
         }
@@ -358,7 +359,7 @@ pub mod formulas {
         {
             return None;
         }
-        let c = 299_792_458.0;
+        let c = crate::constants::C;
         let mean_diameter = 0.5 * (inner_diameter + outer_diameter);
         Some(c / (std::f64::consts::PI * mean_diameter * relative_permittivity.sqrt()))
     }
@@ -401,9 +402,9 @@ pub mod formulas {
     // ----- Maxwell's own core contributions to electromagnetism -----
 
     /// Vacuum permeability and permittivity (SI): μ0 = 4π·10⁻⁷ H/m, ε0 = 1/(μ0·c²).
-    const MU0: f64 = 1.256_637_061_4e-6;
+    const MU0: f64 = crate::constants::MU_0;
     const EPSILON0: f64 = 1.0 / (MU0 * SPEED_OF_LIGHT * SPEED_OF_LIGHT);
-    const SPEED_OF_LIGHT: f64 = 299_792_458.0;
+    const SPEED_OF_LIGHT: f64 = crate::constants::C;
 
     /// Maxwell's derivation of the vacuum speed of light from μ0 and ε0:
     /// `c = 1 / √(μ0·ε0)`.
@@ -429,9 +430,16 @@ pub mod formulas {
     /// Gauss's law for electricity (integral form): the electric flux through a
     /// closed surface equals the enclosed charge divided by ε0, `Φ_E = Q / ε0`.
     ///
-    /// Returns `None` for non-finite or non-positive `charge`.
+    /// The sign of the flux follows the sign of `charge` (a negative enclosed
+    /// charge gives a negative, inward flux) and a zero charge gives zero flux.
+    /// Returns `None` only for non-finite input.
+    //
+    // NOTE: diverges from `scientists/carl_friedrich_gauss.rs`: this form
+    // hard-codes ε₀ while the Gauss copy takes it as a parameter. Both accept
+    // either sign of `charge` — the `charge <= 0.0` rejection that used to live
+    // here made the sign half of Gauss's law unrepresentable, and was fixed.
     pub fn gauss_law_electric_flux(charge: f64) -> Option<f64> {
-        if !charge.is_finite() || charge <= 0.0 {
+        if !charge.is_finite() {
             return None;
         }
         Some(charge / EPSILON0)

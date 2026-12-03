@@ -1,11 +1,11 @@
-//! Edward Norton Lorenz —— 贡献目录与公式实现。
+//! Edward Norton Lorenz — contribution catalogue and formula implementations.
 //!
-//! 混沌理论先驱；洛伦兹吸引子与确定性非周期流为代表公式。
-//! 不引入 Rapier / `WorldHandle`。
+//! A pioneer of chaos theory; the Lorenz attractor and deterministic nonperiodic flow are the representative formulas.
+//! It does not touch Rapier / `WorldHandle`.
 
 use super::ScientistRecord;
 
-/// 本科学家的贡献记录。
+/// Contribution record of this scientist.
 #[allow(dead_code)]
 pub const SCIENTIST: ScientistRecord = ScientistRecord {
     id: "edward_lorenz",
@@ -18,7 +18,7 @@ pub const SCIENTIST: ScientistRecord = ScientistRecord {
     key_constants: "Lorenz system (sigma, rho, beta)",
 };
 
-/// 该科学家名下的公式实现。
+/// Formula implementations under this scientist's name.
 pub mod formulas {
     use crate::math::finite;
 

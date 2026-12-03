@@ -1,12 +1,12 @@
-//! `mps_cosmos::galaxy` 测试 —— 用星表建其他恒星系帧树的守门。
+//! `mps_cosmos::galaxy` tests -- guarding frame-tree construction for other star systems from a star catalogue.
 //!
-//! 五组断言：
+//! Five assertion groups:
 //!
-//! 1. **星域去重**：同一星域的多颗恒星共用**一个** `Sector` 帧（不是每颗一个）；
-//! 2. **层级正确**：`Galaxy → Sector → Star`，且恒星是星域的**兄弟**而非孙子；
-//! 3. **帧内偏移是小量**：恒星原点是「星域内偏移」，不是绝对坐标；
-//! 4. **复用银河系**：传入已有的银河系帧时不新建第二个；
-//! 5. **不建行星**：星表里 `known_planets` 只是数字，帧树里没有 `Planet` 子帧。
+//! 1. **Sector deduplication**: several stars in the same sector share **one** `Sector` frame (not one each);
+//! 2. **Correct levels**: `Galaxy -> Sector -> Star`, and a star is a **sibling** of the sector, not a grandchild;
+//! 3. **In-frame offsets are small**: a star origin is an "offset inside the sector", not an absolute coordinate;
+//! 4. **Reuse the Milky Way**: passing an existing galaxy frame creates no second one;
+//! 5. **No planets**: `known_planets` in the catalogue is only a number, and the frame tree has no `Planet` child frame.
 
 mod tests {
     use mps_cosmos::frames::FrameLevel;
@@ -40,14 +40,14 @@ mod tests {
             expected.len(),
             "one Sector frame per distinct index, not one per star"
         );
-        // 每条星域都必须是索引 → 帧的映射，且键集合与 `distinct_sectors` 一致。
+        // Every sector must be an index -> frame mapping, and the key set must match `distinct_sectors`.
         for idx in &expected {
             assert!(f.sectors.contains_key(idx), "sector {idx:?} missing");
         }
 
-        // 恒星总数 == 星表长度（每颗都建了）。
+        // The total number of stars equals the catalogue length (each one got a frame).
         assert_eq!(f.stars.len(), NEARBY_STARS.len());
-        // 恒星帧两两不同（没有把多颗恒星塞进同一帧）。
+        // The star frames are pairwise distinct (several stars were not crammed into one frame).
         let mut ids: Vec<_> = f.stars.iter().map(|(_, id)| id.index()).collect();
         ids.sort_unstable();
         ids.dedup();
@@ -81,19 +81,19 @@ mod tests {
                 Some(FrameLevel::Sector),
                 "{name} must hang off a Sector, not off the Galaxy directly"
             );
-            // 恒星名写上了。
+            // The star name is set.
             assert_eq!(g.frame(*star).unwrap().name(), Some(*name));
         }
     }
 
-    /// 同一星域的两颗恒星必须是**兄弟**（同一个 parent）。
+    /// Two stars in the same sector must be **siblings** (same parent).
     #[test]
     fn stars_in_the_same_sector_are_siblings() {
         let mut w = world();
         let f = build_nearby_stars(&mut w, None).expect("build");
         let g = w.frames().graph();
 
-        // 比邻星与半人马座 α A 都在 `(3,-4,-1)`（`galaxy_data` 的实测结果）。
+        // Proxima and Alpha Centauri A are both in `(3,-4,-1)` (measured from `galaxy_data`).
         let proxima = f.star("Proxima Centauri").expect("Proxima");
         let alpha = f.star("Alpha Centauri A").expect("Alpha Cen A");
         assert_eq!(
@@ -101,10 +101,10 @@ mod tests {
             g.frame(alpha).unwrap().parent(),
             "the two nearest systems share sector (3,-4,-1)"
         );
-        // 但它们不是同一帧。
+        // But they are not the same frame.
         assert_ne!(proxima, alpha);
 
-        // 反面：Vega 与 Proxima 相距很远，星域必然不同。
+        // The other way round: Vega and Proxima are far apart, so their sectors must differ.
         let vega = f.star("Vega").expect("Vega");
         assert_ne!(
             g.frame(vega).unwrap().parent(),
@@ -113,10 +113,10 @@ mod tests {
         );
     }
 
-    /// 帧内偏移必须是**小量**（< 一个星域边长），不是绝对银道坐标。
+    /// The in-frame offset must be **small** (< one sector edge), not an absolute galactic coordinate.
     ///
-    /// 这条钉住分层设计的核心：帧内坐标要小（`f64` 精度），帧间偏移承载大数。
-    /// 如果实现里误用了 `galactic_xyz_meters()` 当偏移，偏移会是 1e17 m 量级。
+    /// This pins the core of the layering design: in-frame coordinates stay small (`f64` precision) and inter-frame offsets carry the big numbers.
+    /// If the implementation mistakenly used `galactic_xyz_meters()` as the offset, the offset would be of order 1e17 m.
     #[test]
     fn star_origins_are_intra_sector_offsets() {
         let mut w = world();
@@ -132,7 +132,7 @@ mod tests {
                 "{name}: intra-sector offset {m:.4e} m must be < one sector ({edge:.4e} m). \
                  Using the absolute galactic position here would blow this up by orders of magnitude."
             );
-            // 也不该是负数（`offset_within_sector` 是非负余量）。
+            // Nor should it be negative (`offset_within_sector` is a non-negative remainder).
             assert!(
                 x >= 0.0 && y >= 0.0 && z >= 0.0,
                 "{name}: offsets are remainders"
@@ -140,11 +140,11 @@ mod tests {
         }
     }
 
-    /// 传入已有的银河系帧 → 复用它，不新建第二个。
+    /// Passing an existing galaxy frame -> reuse it, do not create a second one.
     #[test]
     fn reuses_an_existing_galaxy_frame() {
         let mut w = world();
-        // 先建太阳系（它自带一条 Universe → Domain → Galaxy → Sector → Star）。
+        // Build the solar system first (it brings its own Universe -> Domain -> Galaxy -> Sector -> Star).
         let solar = build_solar_system(&mut w, 0.0).expect("solar");
         let before = w.frames().graph().len();
 
@@ -155,7 +155,7 @@ mod tests {
             "the caller's galaxy frame must be reused"
         );
         let g = w.frames().graph();
-        // 银河系的子帧 = 太阳系星域 + 星表的各星域。
+        // The galaxy's child frames = the solar-system sector + the catalogue's sectors.
         let child_sectors = g
             .ids()
             .filter(|id| g.frame(*id).and_then(|x| x.parent()) == Some(solar.galaxy))
@@ -166,9 +166,9 @@ mod tests {
             1 + f.sectors.len(),
             "the solar sector plus every catalogued sector"
         );
-        // 帧数确实是增加了（而不是把旧的清掉）。
+        // The frame count really grew (the old ones were not cleared).
         assert!(w.frames().graph().len() > before);
-        // 太阳系自己的太阳帧还在。
+        // The solar system's own sun frame is still there.
         assert_eq!(
             g.frame(solar.sun).unwrap().name(),
             Some("Sun"),
@@ -176,10 +176,10 @@ mod tests {
         );
     }
 
-    /// 不建 `Planet` 帧：星表只有 `known_planets` 计数，没有轨道根数。
+    /// No `Planet` frame is created: the catalogue has only a `known_planets` count, no orbital elements.
     ///
-    /// 这条是**有意的负断言**：将来若有人「顺手」按 `known_planets` 生成一堆行星，
-    /// 那些行星的轨道会是编的——不如没有。
+    /// This is a **deliberate negative assertion**: if someone later "helpfully" generated a pile of planets from `known_planets`,
+    /// those planets' orbits would be made up -- better to have none.
     #[test]
     fn no_planet_frames_are_invented() {
         let mut w = world();
@@ -194,7 +194,7 @@ mod tests {
             "the star catalogue has no orbital elements, so no Planet frames may appear"
         );
 
-        // 但星表里确实有带行星的恒星（否则这条测试是空的）。
+        // But the catalogue really does contain stars with planets (otherwise this test would be empty).
         assert!(
             NEARBY_STARS.iter().any(|s| s.known_planets > 0),
             "sanity: some catalogued stars are known to host planets"
@@ -202,20 +202,20 @@ mod tests {
         let _ = f;
     }
 
-    /// 名字查询 + 未知名字。
+    /// Name lookup + an unknown name.
     #[test]
     fn name_lookup() {
         let mut w = world();
         let f = build_nearby_stars(&mut w, None).expect("build");
         assert!(f.star("sirius").is_some(), "case-insensitive");
         assert!(f.star("Betelgeuse").is_none());
-        // 每个名字都能查回自己的帧。
+        // Every name resolves back to its own frame.
         for (name, id) in &f.stars {
             assert_eq!(f.star(name), Some(*id), "{name}");
         }
     }
 
-    /// 星域帧的名字是**索引描述**（一域多星，不能用恒星名）。
+    /// A sector frame's name is an **index description** (one sector, many stars, so a star name cannot be used).
     #[test]
     fn sector_names_describe_the_index_not_a_star() {
         let mut w = world();
@@ -231,25 +231,25 @@ mod tests {
                 name.contains(&idx.0.to_string()),
                 "sector name must include the index; got {name:?} for {idx:?}"
             );
-            // 不能是某颗恒星的名字（同一星域有多颗恒星）。
+            // It must not be the name of some star (a sector holds several stars).
             assert!(
                 star_by_name(name).is_none(),
                 "a sector must not be named after a star; got {name:?}"
             );
         }
     }
-    /// **多恒星系统真的能跑**：注册引力源后，比邻星帧里的飞船受到引力。
+    /// **Multi-star systems really run**: after registering gravity sources, a ship inside Proxima's frame feels gravity.
     ///
-    /// # 为什么必须做**差分**比较
+    /// # Why the comparison must be **differential**
     ///
-    /// 这条测试的第一版只断言「速度变了」。那是**假绿**：恒星帧带着自己的自转
-    /// （`angular_velocity`，），离心伪力在 1 AU 处是 `ω²r ≈ 0.116 m/s²`，
-    /// 比真正的引力 `GM/r² ≈ 7.24e-4 m/s²` **大 160 倍**。所以「速度变了」几乎
-    /// 全是离心力，引力源接没接上都会通过——实测把 `position` 填成根帧坐标
-    /// （引力归零）时，这条依然绿。
+    /// The first version of this test only asserted "the velocity changed". That was **fake green**: the star frame carries its own rotation
+    /// (`angular_velocity`), and the centrifugal pseudo-force at 1 AU is `omega^2*r ~ 0.116 m/s^2`,
+    /// **160x larger** than the real gravity `GM/r^2 ~ 7.24e-4 m/s^2`. So "the velocity changed" was almost
+    /// entirely the centrifugal force, and the test passed whether or not the gravity source was wired in -- measured: with `position` filled
+    /// as a root-frame coordinate (gravity zero), this still stayed green.
     ///
-    /// 改成**两个世界相减**：一个有恒星源、一个没有，其余完全相同。离心力在两边
-    /// 相同，差值就是纯引力项。
+    /// Changed to **subtract two worlds**: one with the star source, one without, everything else identical. The centrifugal force is the
+    /// same on both sides, so the difference is the pure gravity term.
     #[test]
     fn stellar_gravity_actually_pulls() {
         use mps_cosmos::bodies::satellite_builder;
@@ -260,7 +260,7 @@ mod tests {
         const STEPS: usize = 200;
         const DT: f64 = 1.0;
 
-        // 造一个「比邻星帧 + 一个 1 AU 处的体」的世界；`with_gravity` 决定是否挂源。
+        // Build a world with "the Proxima frame + a body at 1 AU"; `with_gravity` decides whether the source is attached.
         let build = |with_gravity: bool| -> (CosmosWorld, rapier3d::prelude::RigidBodyHandle) {
             let mut w = world();
             let f = build_nearby_stars(&mut w, None).expect("build");
@@ -289,14 +289,14 @@ mod tests {
         let p_g = with_g.frames().state(h_g).expect("state").position.xyz();
         let p_n = without_g.frames().state(h_n).expect("state").position.xyz();
 
-        // 差位移 = 纯引力贡献。方向必须指向恒星（-x），大小约 ½·(GM/r²)·t²。
+        // The displacement difference = the pure gravity contribution. The direction must point at the star (-x), magnitude about 0.5*(GM/r^2)*t^2.
         let dx = (p_g.0 - p0.0) - (p_n.0 - p0.0);
         let gm = mps_formula::stellar_bodies::stellar_body("Proxima Centauri")
             .expect("body")
             .gm;
         let a_grav = gm / (R * R);
         let t = STEPS as f64 * DT;
-        let expected = -0.5 * a_grav * t * t; // 加速度朝 -x
+        let expected = -0.5 * a_grav * t * t; // acceleration toward -x
         println!("gravitational dx = {dx:.4e} m, expected ≈ {expected:.4e} m");
 
         assert!(
@@ -313,7 +313,7 @@ mod tests {
              instead of frame-local zero."
         );
 
-        // 顺带钉住圆轨速度（与时间无关的判据，验证 GM 用对了）。
+        // It also pins the circular speed (a time-independent criterion confirming GM was used correctly).
         let v_circular = (gm / R).sqrt();
         assert!(
             (10_300.0..=10_500.0).contains(&v_circular),
@@ -321,7 +321,7 @@ mod tests {
              got {v_circular:.1}. Earth's 29 785 m/s uses the SUN's GM, not this star's."
         );
     }
-    /// 全量注册 29 颗，且**不重复**（每颗一个源）。
+    /// All 29 are registered, and **without duplicates** (one source each).
     #[test]
     fn registering_all_stars_adds_one_source_each() {
         use mps_cosmos::galaxy::register_stellar_gravity;
@@ -331,13 +331,13 @@ mod tests {
         let n = register_stellar_gravity(&mut w, &f);
         assert_eq!(n, NEARBY_STARS.len(), "one gravity source per star");
         assert_eq!(w.celestials().len(), before + n);
-        // 每条都带正确的 frame，且 `position` 是**帧内坐标**——恒星就在自己帧的
-        // 原点，所以必须是 `Vector::ZERO`。
+        // Each carries the correct frame, and `position` is an **in-frame coordinate** -- a star sits at the origin of
+        // its own frame, so it must be `Vector::ZERO`.
         //
-        // 这条钉住一个真实踩到的坑（我自己踩的）：字段文档写的是「世界坐标」，
-        // 但 `localize_celestials_for` 对「源帧 == 探针帧」直接采用 `src.position`
-        // 当作**帧内**坐标。填根帧坐标（4e16 m）会让引力源跑到那么远，引力归零
-        // ——**而且不报错**（实测 200 步位移与「完全没有引力源」逐位相同）。
+        // This pins a trap that was really hit (by me): the field docs say "world coordinates",
+        // but `localize_celestials_for` takes `src.position` directly as an **in-frame** coordinate when "source frame == probe frame".
+        // Filling in root-frame coordinates (4e16 m) puts the gravity source that far away and zeroes the gravity
+        // -- **with no error at all** (measured: the 200-step displacement was bit-identical to "no gravity source whatsoever").
         for (name, star_frame) in &f.stars {
             let found = w
                 .celestials()
@@ -351,7 +351,7 @@ mod tests {
                  light-years away and zero out gravity."
             );
         }
-        // 恒星在根帧里确实离原点很远——证明上面那条断言不是「都在原点」。
+        // The star really is far from the origin in the root frame -- proving the assertion above is not "everything is at the origin".
         let far = f
             .stars
             .iter()

@@ -1,12 +1,12 @@
-//! André-Marie Ampère —— 贡献目录与公式实现。
+//! André-Marie Ampère — contribution catalogue and formula implementations.
 //!
-//! 本文件收录该科学家的里程碑式贡献,并承载其名下的公式实现
-//! (从原 `mps-formula` 域模块迁移而来;实现在此,域模块仅作
-//! `pub use` 重导出以保持 FFI/ABI 不变)。不引入 Rapier / `WorldHandle`。
+//! This file collects this scientist's milestone contributions and hosts the formula implementations under their name
+//! (migrated from the original `mps-formula` domain modules; the implementations live here, and the domain modules only
+//! re-export them with `pub use` so the FFI/ABI is unchanged). It does not touch Rapier / `WorldHandle`.
 
 use super::ScientistRecord;
 
-/// 本科学家的贡献记录。
+/// Contribution record of this scientist.
 #[allow(dead_code)]
 pub const SCIENTIST: ScientistRecord = ScientistRecord {
     id: "andre_marie_ampere",
@@ -19,11 +19,11 @@ pub const SCIENTIST: ScientistRecord = ScientistRecord {
     key_constants: "A",
 };
 
-/// 该科学家名下的公式实现 (从各域模块迁移而来)。
+/// Formula implementations under this scientist's name (migrated from the domain modules).
 pub mod formulas {
     use crate::math::*;
 
-    const MU0: f64 = 1.256_637_061_4e-6;
+    const MU0: f64 = crate::constants::MU_0;
 
     /// Force per unit length between two parallel currents separated by `d`:
     /// `F/L = (μ0 / 2π) · I1 · I2 / d`. Returns N/m.

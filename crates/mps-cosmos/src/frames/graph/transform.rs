@@ -1,17 +1,17 @@
-//! 换坐标：最近公共祖先（NCA）与逐级变换。
+//! Coordinate conversion: the nearest common ancestor (NCA) and level-by-level transforms.
 //!
-//! 这是整个模块**为什么存在**的那部分：跨尺度换算必须走 NCA，不能绕根走。
-//! 两个 `1e26` 量级的坐标相减会抵消掉全部有效位（`1e26` 的 ulp 是 `2.2e10 m`），
-//! 而两个 `1e16` 的坐标相减只剩 ~2 m 的误差。选公共祖先就是把减法放在**两个
-//! 坐标真正共享的那个尺度**上做。
+//! This is the part that explains **why the whole module exists**: cross-scale conversion must go through the NCA, never around the root.
+//! Subtracting two coordinates of order `1e26` cancels every significant bit (the ulp of `1e26` is `2.2e10 m`),
+//! whereas subtracting two `1e16` coordinates leaves only ~2 m of error. Choosing the common ancestor means doing the subtraction at **the
+//! scale the two coordinates actually share**.
 //!
-//! # 正向与反向是两条路
+//! # Forward and backward are two different paths
 //!
-//! - 子 → 祖先（`position_in_ancestor`）：逐级「转 + 移」；
-//! - 祖先 → 子（`position_from_ancestor`）：逐级「移 + 反转」。
+//! - child -> ancestor (`position_in_ancestor`): "rotate, then translate" level by level;
+//! - ancestor -> child (`position_from_ancestor`): "translate, then rotate back" level by level.
 //!
-//! 恒等旋转 + 2 的幂偏移时两者互逆且**逐位精确**（加法可逆），守门测试正是用
-//! 这个性质证明「链式变换本身不引入误差」。
+//! With identity rotations and power-of-two offsets the two are inverses of each other and **bit-exact** (addition is invertible), and the gate test uses
+//! exactly that property to prove the chained transform itself introduces no error.
 
 use super::FrameGraph;
 use crate::frames::{FrameError, FrameId};
@@ -19,9 +19,9 @@ use crate::offset::{Offset, Position};
 use rapier3d::prelude::Rotation;
 
 impl FrameGraph {
-    /// 本帧姿态相对根帧的旋转（逐级相乘）。
+    /// Rotation of this frame's orientation relative to the root (multiplied level by level).
     pub fn rotation_in_root(&self, id: FrameId) -> Result<Rotation, FrameError> {
-        // 先收集从帧到根的路径，再从根往叶乘，保持与 `position_in_root` 同序。
+        // Collect the frame-to-root path first, then multiply from root to leaf, keeping the same order as `position_in_root`.
         let mut path = Vec::with_capacity(crate::frames::MAX_FRAME_DEPTH as usize + 1);
         let mut cur = id;
         loop {
@@ -39,11 +39,11 @@ impl FrameGraph {
         Ok(rot)
     }
 
-    /// 把子帧里的坐标换到根帧。
+    /// Convert coordinates in a child frame into the root frame.
     ///
-    /// **只给展示/缓存用**：这条路径沿链累加，深度越深误差越大
-    /// （`1e26` 处 6 级之后可达 `1e11 m`）。力评估必须走
-    /// [`Self::separation`] 的 NCA 口径。
+    /// **For display and cache only**: this path accumulates along the chain, so the error grows with depth
+    /// (up to `1e11 m` after 6 levels at `1e26`). Force evaluation must use the NCA
+    /// measure of [`Self::separation`].
     pub fn position_in_root(&self, id: FrameId, local: Position) -> Result<Position, FrameError> {
         if !local.is_finite() {
             return Err(FrameError::NonFiniteOrigin);
@@ -63,22 +63,22 @@ impl FrameGraph {
         }
     }
 
-    /// 本帧原点在**根帧**坐标里的位置（即 `position_in_root(id, ORIGIN)`）。
+    /// Position of this frame's origin in **root-frame** coordinates (i.e. `position_in_root(id, ORIGIN)`).
     ///
-    /// 无旋转链上它就是各级 `origin` 之和。带帧体的积分用它把根帧里的天体/n-body
-    /// 源搬进本帧坐标：`p_frame = p_root - origin_in_root`（无旋转时不必转）。
+    /// On a rotation-free chain it is simply the sum of the `origin`s at each level. Integration of in-frame bodies uses it to move celestial / n-body
+    /// sources from root coordinates into this frame: `p_frame = p_root - origin_in_root` (no rotation is needed on a rotation-free chain).
     ///
-    /// 见 [`crate::frame_scope`]：只有无旋转帧能承载动力学，所以这里对承载方
-    /// 永远是纯平移，误差就是一次减法。
+    /// See [`crate::frame_scope`]: only rotation-free frames can carry dynamics, so for a carrier this is
+    /// always a pure translation and the error is a single subtraction.
     pub fn origin_in_root(&self, id: FrameId) -> Result<Position, FrameError> {
         self.position_in_root(id, Position::ORIGIN)
     }
 
-    /// 两个帧的最近公共祖先（含「一方是另一方的祖先」的情形）。
+    /// The nearest common ancestor of two frames (including the case where one is an ancestor of the other).
     ///
-    /// 跨尺度换算必须走这里而不是绕根：两个 `1e26` 量级的坐标相减会抵消掉
-    /// 全部有效位（`1e26` 的 ulp 是 `2.2e10 m`），而两个 `1e16` 的坐标相减
-    /// 只剩 ~2 m 的误差。这也是 [`FrameGraph::separation`] 的实现基础。
+    /// Cross-scale conversion must go through here rather than around the root: subtracting two coordinates of order `1e26` cancels
+    /// every significant bit (the ulp of `1e26` is `2.2e10 m`), whereas subtracting two `1e16` coordinates
+    /// leaves only ~2 m of error. This is also the basis of the implementation of [`FrameGraph::separation`].
     pub fn nearest_common_ancestor(&self, a: FrameId, b: FrameId) -> Option<FrameId> {
         let mut cur = a;
         loop {
@@ -90,7 +90,7 @@ impl FrameGraph {
         }
     }
 
-    /// 把 `frame` 里的坐标沿父链升到祖先帧 `ancestor`（`ancestor` 必须是祖先）。
+    /// Lift coordinates from `frame` up the parent chain to the ancestor frame `ancestor` (`ancestor` must be an ancestor).
     fn position_in_ancestor(
         &self,
         frame: FrameId,
@@ -111,7 +111,7 @@ impl FrameGraph {
         }
     }
 
-    /// 把祖先帧 `ancestor` 里的坐标降到 `frame`（`ancestor` 必须是祖先）。
+    /// Drop coordinates from the ancestor frame `ancestor` down to `frame` (`ancestor` must be an ancestor).
     fn position_from_ancestor(
         &self,
         frame: FrameId,
@@ -121,9 +121,9 @@ impl FrameGraph {
         if frame == ancestor {
             return Ok(point);
         }
-        // 收集 ancestor → frame 的路径（叶在最后）：升到 `ancestor` 就停，
-        // 不能一路收到根——那会把「祖先之外的兄弟分支」也套进来。
-        // 存**引用**而不是复制：`Frame` 含 `BigInt`，不是 `Copy`。
+        // Collect the ancestor -> frame path (leaf last): stop once at `ancestor`,
+        // never all the way to the root - that would drag in sibling branches outside the ancestor as well.
+        // Store **references** rather than copies: `Frame` contains a `BigInt` and is not `Copy`.
         let mut path = Vec::with_capacity(crate::frames::MAX_FRAME_DEPTH as usize + 1);
         let mut cur = frame;
         while cur != ancestor {
@@ -140,8 +140,8 @@ impl FrameGraph {
         Ok(pos)
     }
 
-    /// 把 `source` 帧里的坐标换到 `target` 帧（两帧必须同根）。
-    /// 走**最近公共祖先**而不是绕根：换算路径最短，舍入最少。
+    /// Convert coordinates from the `source` frame into the `target` frame (both must share a root).
+    /// Goes through the **nearest common ancestor** rather than around the root: shortest path, least rounding.
     pub fn position_in(
         &self,
         target: FrameId,
@@ -158,7 +158,7 @@ impl FrameGraph {
         self.position_from_ancestor(target, in_nca, nca)
     }
 
-    /// 把根帧坐标换到 `target` 帧（根 → 叶，逐级「移 + 反转」）。
+    /// Convert root-frame coordinates into the `target` frame (root -> leaf, "translate, then rotate back" level by level).
     pub fn position_from_root(
         &self,
         target: FrameId,
@@ -168,15 +168,15 @@ impl FrameGraph {
         self.position_from_ancestor(target, root, root_id)
     }
 
-    /// 两个（帧, 坐标）之间的位移，**在最近公共祖先的坐标里**；从 `b` 指向 `a`。
+    /// Displacement between two (frame, coordinate) pairs, **in the coordinates of their nearest common ancestor**; points from `b` to `a`.
     ///
-    /// 这是跨尺度引力唯一的合法输入（力律只接收 [`Offset`]，见 ）：
-    /// 两帧同根时差值有定义；不同根时返回 [`FrameError::DifferentRoot`]，
-    /// 而不是悄悄给出一个「宇宙绝对坐标」。
+    /// This is the only legal input for cross-scale gravity (force laws only take an [`Offset`], see ):
+    /// the difference is defined when both frames share a root; with different roots it returns [`FrameError::DifferentRoot`]
+    /// instead of quietly handing out an "absolute universe coordinate".
     ///
-    /// 选公共祖先而不是根，是为了避免大坐标相消：本地行星与本地星系核心的
-    /// 位移在星系帧里算，误差是 `1e16` 的 ulp（~2 m），在根帧里算是 `1e26`
-    /// 的 ulp（~`2.2e10 m`）。
+    /// The common ancestor is chosen over the root to avoid cancellation of large coordinates: the displacement between a local planet and the local galactic core is
+    /// computed in the galaxy frame with an error of the ulp of `1e16` (~2 m), and in the root frame with that of `1e26`
+    /// (~`2.2e10 m`).
     ///
     pub fn separation(
         &self,

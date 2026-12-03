@@ -1,10 +1,10 @@
-//! Hendrik Antoon Lorentz —— 贡献目录与公式实现。
+//! Hendrik Antoon Lorentz — contribution catalogue and formula implementations.
 //!
-//! 洛伦兹力、洛伦兹因子与洛伦兹收缩为代表公式。不引入 Rapier / `WorldHandle`。
+//! The Lorentz force, the Lorentz factor and Lorentz contraction are the representative formulas. It does not touch Rapier / `WorldHandle`.
 
 use super::ScientistRecord;
 
-/// 本科学家的贡献记录。
+/// Contribution record of this scientist.
 #[allow(dead_code)]
 pub const SCIENTIST: ScientistRecord = ScientistRecord {
     id: "hendrik_lorentz",
@@ -17,7 +17,7 @@ pub const SCIENTIST: ScientistRecord = ScientistRecord {
     key_constants: "Lorentz factor γ = 1/√(1−v²/c²)",
 };
 
-/// 该科学家名下的公式实现。
+/// Formula implementations under this scientist's name.
 pub mod formulas {
     use crate::math::finite_non_negative;
 

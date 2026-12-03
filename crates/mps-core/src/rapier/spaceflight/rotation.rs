@@ -7,6 +7,8 @@
 //! `#[unsafe(no_mangle)]` name, signature, and behaviour — the crate-level
 //! `pub use` in `super::mod` keeps ABI paths stable.
 
+use crate::rapier::ffi::types::world_mut;
+
 use super::*;
 
 /// # Safety
@@ -23,7 +25,7 @@ pub extern "C" fn space_apply_cmg_torque_to_body(
     out_exchange: *mut CmgExchange,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -89,7 +91,7 @@ pub extern "C" fn space_apply_magnetic_torquer_to_body(
     out_dipole: *mut Vec3,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -156,18 +158,21 @@ pub extern "C" fn space_cmg_exchange(
             set_error(ERR_INVALID_ARGUMENT, "invalid CMG parameters");
             return Bool::FALSE;
         }
-        let Some(axis) = vec3_to_rapier(gimbal_axis).try_normalize() else {
+        if vec3_to_rapier(gimbal_axis).try_normalize().is_none() {
             set_error(ERR_INVALID_ARGUMENT, "CMG gimbal axis is zero");
             return Bool::FALSE;
-        };
-        let h_dot = cross(axis * gimbal_rate, vec3_to_rapier(wheel_momentum));
-        write_out(
-            out_exchange,
-            CmgExchange {
-                body_torque: vec3_from_rapier(-h_dot),
-                wheel_momentum_dot: vec3_from_rapier(h_dot),
-            },
-        )
+        }
+        match mps_formula::spaceflight::rotation::cmg_exchange(
+            gimbal_axis,
+            wheel_momentum,
+            gimbal_rate,
+        ) {
+            Some(value) => write_out(out_exchange, value),
+            None => {
+                set_error(ERR_INVALID_ARGUMENT, "invalid CMG parameters");
+                Bool::FALSE
+            }
+        }
     })
 }
 
@@ -192,18 +197,20 @@ pub extern "C" fn space_cmg_robust_pseudoinverse_diag(
             );
             return Bool::FALSE;
         }
-        let solve = |j: f64, t: f64| j * t / (j * j + damping * damping);
-        write_out(
-            out_inverse,
-            CmgRobustInverse {
-                gimbal_rates: Vec3 {
-                    x: solve(jacobian_diag.x, desired_torque.x),
-                    y: solve(jacobian_diag.y, desired_torque.y),
-                    z: solve(jacobian_diag.z, desired_torque.z),
-                },
-                damping,
-            },
-        )
+        match mps_formula::spaceflight::rotation::cmg_robust_pseudoinverse_diag(
+            jacobian_diag,
+            desired_torque,
+            damping,
+        ) {
+            Some(value) => write_out(out_inverse, value),
+            None => {
+                set_error(
+                    ERR_INVALID_ARGUMENT,
+                    "invalid CMG robust inverse parameters",
+                );
+                Bool::FALSE
+            }
+        }
     })
 }
 
@@ -231,7 +238,14 @@ pub extern "C" fn space_ekf_gain_scalar(
             return invalid_nan("invalid EKF innovation covariance");
         }
         clear_error();
-        covariance * measurement_jacobian / innovation_covariance
+        match mps_formula::spaceflight::rotation::ekf_gain_scalar(
+            covariance,
+            measurement_jacobian,
+            measurement_noise,
+        ) {
+            Some(value) => value,
+            None => invalid_nan("invalid EKF gain parameters"),
+        }
     })
 }
 
@@ -254,13 +268,19 @@ pub extern "C" fn space_ekf_predict_scalar(
             set_error(ERR_INVALID_ARGUMENT, "invalid EKF prediction parameters");
             return Bool::FALSE;
         }
-        write_out(
-            out_prediction,
-            ScalarKalman {
-                value: state + nonlinear_delta,
-                covariance: jacobian * covariance * jacobian + process_noise,
-            },
-        )
+        match mps_formula::spaceflight::rotation::ekf_predict_scalar(
+            state,
+            covariance,
+            nonlinear_delta,
+            jacobian,
+            process_noise,
+        ) {
+            Some(value) => write_out(out_prediction, value),
+            None => {
+                set_error(ERR_INVALID_ARGUMENT, "invalid EKF prediction parameters");
+                Bool::FALSE
+            }
+        }
     })
 }
 
@@ -289,13 +309,20 @@ pub extern "C" fn space_ekf_update_scalar(
             set_error(ERR_INVALID_ARGUMENT, "invalid EKF update parameters");
             return Bool::FALSE;
         }
-        write_out(
-            out_update,
-            ScalarKalman {
-                value: predicted_state + kalman_gain * (measurement - predicted_measurement),
-                covariance: (1.0 - kalman_gain * measurement_jacobian) * predicted_covariance,
-            },
-        )
+        match mps_formula::spaceflight::rotation::ekf_update_scalar(
+            predicted_state,
+            predicted_covariance,
+            measurement,
+            predicted_measurement,
+            kalman_gain,
+            measurement_jacobian,
+        ) {
+            Some(value) => write_out(out_update, value),
+            None => {
+                set_error(ERR_INVALID_ARGUMENT, "invalid EKF update parameters");
+                Bool::FALSE
+            }
+        }
     })
 }
 
@@ -350,17 +377,21 @@ pub extern "C" fn space_magnetic_torquer_dipole(
             return Bool::FALSE;
         }
         let b = vec3_to_rapier(magnetic_field);
-        let b2 = b.length_squared();
-        if b2 <= EPS {
+        if b.length_squared() <= EPS {
             set_error(ERR_INVALID_ARGUMENT, "magnetic field is zero");
             return Bool::FALSE;
         }
-        let mut m = cross(b, vec3_to_rapier(commanded_torque)) / b2;
-        let mn = m.length();
-        if mn > max_dipole && mn > EPS {
-            m *= max_dipole / mn;
+        match mps_formula::spaceflight::rotation::magnetic_torquer_dipole(
+            commanded_torque,
+            magnetic_field,
+            max_dipole,
+        ) {
+            Some(value) => write_out(out_dipole, value),
+            None => {
+                set_error(ERR_INVALID_ARGUMENT, "invalid magnetic torquer parameters");
+                Bool::FALSE
+            }
         }
-        write_out(out_dipole, vec3_from_rapier(m))
     })
 }
 
@@ -382,18 +413,17 @@ pub extern "C" fn space_quaternion_derivative(
             );
             return Bool::FALSE;
         }
-        let wx = angular_velocity.x;
-        let wy = angular_velocity.y;
-        let wz = angular_velocity.z;
-        write_out(
-            out_derivative,
-            QuaternionDerivative {
-                i_dot: 0.5 * (attitude.w * wx + attitude.j * wz - attitude.k * wy),
-                j_dot: 0.5 * (attitude.w * wy + attitude.k * wx - attitude.i * wz),
-                k_dot: 0.5 * (attitude.w * wz + attitude.i * wy - attitude.j * wx),
-                w_dot: -0.5 * (attitude.i * wx + attitude.j * wy + attitude.k * wz),
-            },
-        )
+        match mps_formula::spaceflight::rotation::quaternion_derivative(attitude, angular_velocity)
+        {
+            Some(value) => write_out(out_derivative, value),
+            None => {
+                set_error(
+                    ERR_INVALID_ARGUMENT,
+                    "invalid quaternion kinematics parameters",
+                );
+                Bool::FALSE
+            }
+        }
     })
 }
 
@@ -417,23 +447,17 @@ pub extern "C" fn space_rigid_body_euler_derivative(
             set_error(ERR_INVALID_ARGUMENT, "invalid Euler rigid-body parameters");
             return Bool::FALSE;
         }
-        let omega = vec3_to_rapier(angular_velocity);
-        let h = Vector::new(
-            inertia_diag.x * omega.x,
-            inertia_diag.y * omega.y,
-            inertia_diag.z * omega.z,
-        );
-        let accel = Vector::new(
-            (torque.x - (omega.y * h.z - omega.z * h.y)) / inertia_diag.x,
-            (torque.y - (omega.z * h.x - omega.x * h.z)) / inertia_diag.y,
-            (torque.z - (omega.x * h.y - omega.y * h.x)) / inertia_diag.z,
-        );
-        write_out(
-            out_derivative,
-            RigidBodyEulerDerivative {
-                angular_acceleration: vec3_from_rapier(accel),
-            },
-        )
+        match mps_formula::spaceflight::rotation::rigid_body_euler_derivative(
+            inertia_diag,
+            angular_velocity,
+            torque,
+        ) {
+            Some(value) => write_out(out_derivative, value),
+            None => {
+                set_error(ERR_INVALID_ARGUMENT, "invalid Euler rigid-body parameters");
+                Bool::FALSE
+            }
+        }
     })
 }
 
@@ -454,7 +478,15 @@ pub extern "C" fn space_solar_array_pd_torque(
             return invalid_nan("invalid solar array PD parameters");
         }
         clear_error();
-        kp * angle_error + kd * rate_error
+        match mps_formula::spaceflight::rotation::solar_array_pd_torque(
+            angle_error,
+            rate_error,
+            kp,
+            kd,
+        ) {
+            Some(value) => value,
+            None => invalid_nan("invalid solar array PD parameters"),
+        }
     })
 }
 
@@ -482,7 +514,16 @@ pub extern "C" fn space_surface_charging_current_balance(
             return invalid_nan("invalid surface charging current parameters");
         }
         clear_error();
-        photo_current + secondary_current + backscatter_current + ion_current - electron_current
+        match mps_formula::spaceflight::debris::surface_charging_current_balance(
+            photo_current,
+            secondary_current,
+            backscatter_current,
+            electron_current,
+            ion_current,
+        ) {
+            Some(value) => value,
+            None => invalid_nan("invalid surface charging current parameters"),
+        }
     })
 }
 
@@ -497,63 +538,38 @@ pub extern "C" fn space_triad_attitude(
     out_attitude: *mut Quat,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let make_basis = |a: Vec3, b: Vec3| -> Option<(Vector, Vector, Vector)> {
-            let t1 = vec3_to_rapier(a).try_normalize()?;
-            let t2 = cross(t1, vec3_to_rapier(b)).try_normalize()?;
-            let t3 = cross(t1, t2);
-            Some((t1, t2, t3))
-        };
-        let Some((bt1, bt2, bt3)) = make_basis(body_primary, body_secondary) else {
+        if !triad_pair_is_valid(body_primary, body_secondary) {
             set_error(ERR_INVALID_ARGUMENT, "invalid TRIAD body vectors");
             return Bool::FALSE;
-        };
-        let Some((rt1, rt2, rt3)) = make_basis(reference_primary, reference_secondary) else {
+        }
+        if !triad_pair_is_valid(reference_primary, reference_secondary) {
             set_error(ERR_INVALID_ARGUMENT, "invalid TRIAD reference vectors");
             return Bool::FALSE;
-        };
-        let m00 = bt1.x * rt1.x + bt2.x * rt2.x + bt3.x * rt3.x;
-        let m01 = bt1.x * rt1.y + bt2.x * rt2.y + bt3.x * rt3.y;
-        let m02 = bt1.x * rt1.z + bt2.x * rt2.z + bt3.x * rt3.z;
-        let m10 = bt1.y * rt1.x + bt2.y * rt2.x + bt3.y * rt3.x;
-        let m11 = bt1.y * rt1.y + bt2.y * rt2.y + bt3.y * rt3.y;
-        let m12 = bt1.y * rt1.z + bt2.y * rt2.z + bt3.y * rt3.z;
-        let m20 = bt1.z * rt1.x + bt2.z * rt2.x + bt3.z * rt3.x;
-        let m21 = bt1.z * rt1.y + bt2.z * rt2.y + bt3.z * rt3.y;
-        let m22 = bt1.z * rt1.z + bt2.z * rt2.z + bt3.z * rt3.z;
-        let trace = m00 + m11 + m22;
-        let q = if trace > 0.0 {
-            let s = (trace + 1.0).sqrt() * 2.0;
-            Quat {
-                w: 0.25 * s,
-                i: (m21 - m12) / s,
-                j: (m02 - m20) / s,
-                k: (m10 - m01) / s,
+        }
+        match mps_formula::spaceflight::rotation::triad_attitude(
+            body_primary,
+            body_secondary,
+            reference_primary,
+            reference_secondary,
+        ) {
+            Some(value) => write_out(out_attitude, value),
+            None => {
+                set_error(ERR_INVALID_ARGUMENT, "invalid TRIAD vectors");
+                Bool::FALSE
             }
-        } else if m00 > m11 && m00 > m22 {
-            let s = (1.0 + m00 - m11 - m22).sqrt() * 2.0;
-            Quat {
-                w: (m21 - m12) / s,
-                i: 0.25 * s,
-                j: (m01 + m10) / s,
-                k: (m02 + m20) / s,
-            }
-        } else if m11 > m22 {
-            let s = (1.0 + m11 - m00 - m22).sqrt() * 2.0;
-            Quat {
-                w: (m02 - m20) / s,
-                i: (m01 + m10) / s,
-                j: 0.25 * s,
-                k: (m12 + m21) / s,
-            }
-        } else {
-            let s = (1.0 + m22 - m00 - m11).sqrt() * 2.0;
-            Quat {
-                w: (m10 - m01) / s,
-                i: (m02 + m20) / s,
-                j: (m12 + m21) / s,
-                k: 0.25 * s,
-            }
-        };
-        write_out(out_attitude, q)
+        }
     })
+}
+
+/// Returns `true` when the `(a, b)` pair spans a usable TRIAD basis, i.e. both
+/// a normalised primary and the transverse axis built from it exist.
+///
+/// Only used to keep the distinct body/reference error messages of
+/// [`space_triad_attitude`]; the quaternion itself comes from
+/// `mps_formula::spaceflight::rotation::triad_attitude`.
+fn triad_pair_is_valid(a: Vec3, b: Vec3) -> bool {
+    let Some(t1) = vec3_to_rapier(a).try_normalize() else {
+        return false;
+    };
+    cross(t1, vec3_to_rapier(b)).try_normalize().is_some()
 }

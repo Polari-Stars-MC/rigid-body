@@ -1,80 +1,88 @@
-//! 太阳系**扩展成员**：卫星、矮行星、主要小行星。
+//! **Extended members** of the solar system: moons, dwarf planets and major asteroids.
 //!
-//! # 与 `ephemeris::SOLAR_SYSTEM` 的分工
+//! # Division of labour with `ephemeris::SOLAR_SYSTEM`
 //!
-//! - `ephemeris::SOLAR_SYSTEM` 是**绕太阳**的 8 大行星（+ 太阳），带 JPL 轨道根数
-//!   与每世纪变化率——那张表能算出「某天在哪」。
-//! - 本模块是**绕行星**的卫星、以及**绕太阳但不在那张表里**的矮行星 / 小行星。
-//!   它们没有 JPL Table 1 那样的根数（那张表只到 8 大行星），所以这里给的是
-//!   **平均轨道**（半长轴 + 周期 + 偏心率 + 倾角）+ **自转轴倾角** + **格点坐标**。
+//! - `ephemeris::SOLAR_SYSTEM` holds the 8 major planets **orbiting the sun** (+ the sun) with JPL
+//!   orbital elements and per-century rates — that table can compute "where on a given day".
+//! - This module holds the moons **orbiting planets**, plus the dwarf planets / asteroids that
+//!   **orbit the sun but are not in that table**. They have no elements of the JPL Table 1 kind (that
+//!   table stops at the 8 planets), so what is given here is a **mean orbit** (semi-major axis +
+//!   period + eccentricity + inclination) + **rotation-axis obliquity** + **lattice coordinates**.
 //!
-//! 为什么值得分开：行星需要「高精度历表」（误差几十角秒），而卫星/矮行星在
-//! 这个仓库的用途是**引力源与场景成员**——它们的 GM、轨道半径、自转轴倾角
-//! 比「J2000 那天的精确位置」重要得多。
+//! Why it is worth separating: planets need a "high-precision ephemeris" (errors of a few tens of
+//! arcseconds), whereas moons/dwarf planets are used in this repo as **gravity sources and scene
+//! members** — their GM, orbital radius and rotation-axis obliquity matter far more than "the exact
+//! position on the J2000 day".
 //!
-//! # 数据来源
+//! # Data sources
 //!
-//! - 卫星轨道与半径：[NASA NSSDCA Planetary Satellite Physical Parameters][jplsat]
-//! - 矮行星与小行星：[NASA Planetary Fact Sheet (Dwarf Planets)][nasa]
-//! - 自转轴倾角：同两张表；金星/天王星等逆向自转用负周期表达
+//! - Moon orbits and radii: [NASA NSSDCA Planetary Satellite Physical Parameters][jplsat]
+//! - Dwarf planets and asteroids: [NASA Planetary Fact Sheet (Dwarf Planets)][nasa]
+//! - Rotation-axis obliquity: the same two tables; retrograde rotators such as Venus/Uranus are
+//!   expressed with a negative period
 //!
 //! [jplsat]: https://ssd.jpl.nasa.gov/sats/phys_par/
 //! [nasa]: https://nssdc.gsfc.nasa.gov/planetary/factsheet/
 //!
-//! # 精度声明
+//! # Accuracy statement
 //!
-//! 这些是**平均轨道**：真实轨道有偏心率、倾角、节点进动，甚至共振（Io-Europa-
-//! Ganymede 的 Laplace 共振、Titan 的偏心率由 Saturn 的倾角维持）。本模块不建模
-//! 那些——用来算「某时刻在某处」会有明显误差，用来做**引力源 / 帧原点 / 自转轴**
-//! 足够。
+//! These are **mean orbits**: real orbits have eccentricity, inclination, nodal precession and even
+//! resonances (the Laplace resonance of Io-Europa-Ganymede, Titan's eccentricity maintained by
+//! Saturn's obliquity). This module does not model any of that — using it to compute "where at a given
+//! instant" carries visible error, but it is enough for **gravity sources / frame origins / rotation
+//! axes**.
 //!
-//! 卫星的轨道**不受 JPL Table 1 有效期约束**（那张表只覆盖行星）；但卫星数据本
-//! 身也是某一历元的平均量，长期外推同样会漂。
+//! Moon orbits are **not constrained by the JPL Table 1 validity window** (that table only covers
+//! planets); but the moon data itself is a mean quantity at some epoch, so long extrapolation drifts
+//! too.
 
-/// 一个**绕着某个父天体转**的成员（卫星 / 矮行星的伴星）。
+/// A member **orbiting some parent body** (a moon / a companion of a dwarf planet).
 ///
-/// 刻意不复用 [`crate::celestial_data::Moon`]：那个类型只有 `gm`/`radius`/
-/// `semi_major_axis`/`orbital_period` 四个字段，没有自转轴倾角、偏心率、格点坐标。
-/// 加字段会动到已有结构（`celestial_data` 是稳定数据层），所以另开一张。
+/// [`crate::celestial_data::Moon`] is deliberately not reused: that type has only four fields
+/// (`gm`/`radius`/`semi_major_axis`/`orbital_period`), with no rotation-axis obliquity, eccentricity
+/// or lattice coordinates. Adding fields would touch an existing structure (`celestial_data` is a
+/// stable data layer), so a separate table is opened.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct OrbiterBody {
-    /// 名字。
+    /// Name.
     pub name: &'static str,
-    /// 父天体名字（与 `celestial_data::CelestialBody.name` 或
-    /// [`crate::ephemeris::SolarSystemBody::name`] 一致）。
+    /// Parent body name (identical to `celestial_data::CelestialBody.name` or
+    /// [`crate::ephemeris::SolarSystemBody::name`]).
     pub parent_name: &'static str,
-    /// 引力常数 `GM`（m³/s²）。
+    /// Gravitational constant `GM` (m³/s²).
     pub gm: f64,
-    /// 平均半径（m）。
+    /// Mean radius (m).
     pub radius: f64,
-    /// 轨道半长轴（m，从**父天体中心**算）。
+    /// Orbital semi-major axis (m, measured from the **parent body's centre**).
     pub semi_major_axis: f64,
-    /// 轨道偏心率。
+    /// Orbital eccentricity.
     pub eccentricity: f64,
-    /// 轨道周期（s）。**负值表示逆行轨道**（如海卫一 Triton）。
+    /// Orbital period (s). **A negative value means a retrograde orbit** (Triton, for example).
     pub orbital_period: f64,
-    /// 轨道倾角（度，相对父行星赤道面）。
+    /// Orbital inclination (degrees, relative to the parent planet's equatorial plane).
     pub orbital_inclination_deg: f64,
-    /// **自转轴倾角**（度，相对自身轨道法线）。
+    /// **Rotation-axis obliquity** (degrees, relative to its own orbital normal).
     ///
-    /// 大多数卫星是**潮汐锁定**的（自转轴几乎与轨道法线重合），所以这里的值接近 0。
-    /// 例外：土卫八 Iapetus 有明显的自转轴倾斜（~8°），天王星的卫星因为母星躺着
-    /// 转而继承了大倾角——那种情况**不在这里表达**（它是父帧姿态的后果，不是卫星
-    /// 自己的属性）。
+    /// Most moons are **tidally locked** (their rotation axis almost coincides with the orbital
+    /// normal), so values here are close to 0. Exceptions: Iapetus has a clearly tilted rotation axis
+    /// (~8°), and Uranus's moons inherit large tilts because their parent planet lies on its side —
+    /// that case is **not expressed here** (it is a consequence of the parent frame's orientation,
+    /// not a property of the moon itself).
     pub obliquity_deg: f64,
-    /// 恒星自转周期（s，负值 = 逆行）。潮汐锁定 ⇒ 等于轨道周期。
+    /// Stellar rotation period (s, negative = retrograde). Tidally locked ⇒ equal to the orbital period.
     pub sidereal_rotation_period_s: f64,
-    /// 星域格点索引（`(x,y,z)`，单位 = 星域边长 `2^53 m`）。
+    /// Star-domain lattice index (`(x,y,z)`, unit = star-domain edge length `2^53 m`).
     ///
-    /// 太阳系整体在星域 `(0,0,0)`，所以卫星也全是 `(0,0,0)`。保留字段的理由同
-    /// 行星：将来换星系改的是数据，不是给坐标系加偏移。
+    /// The whole solar system is in star domain `(0,0,0)`, so moons are all `(0,0,0)` too. The field is
+    /// kept for the same reason as for planets: switching galaxies later changes the data, not an
+    /// offset added to the coordinate system.
     pub sector_index: (i128, i128, i128),
-    /// 星域边长指数（`2^53 m`）。
+    /// Star-domain edge exponent (`2^53 m`).
     pub sector_edge_exp: u32,
 }
 
 impl OrbiterBody {
-    /// 自转角速度（rad/s，带符号）。
+    /// Rotation angular velocity (rad/s, signed).
     pub fn rotation_rate(&self) -> f64 {
         if self.sidereal_rotation_period_s == 0.0 || !self.sidereal_rotation_period_s.is_finite() {
             return 0.0;
@@ -82,27 +90,27 @@ impl OrbiterBody {
         core::f64::consts::TAU / self.sidereal_rotation_period_s
     }
 
-    /// 轨道周期（s）的绝对值。
+    /// Absolute value of the orbital period (s).
     pub fn period(&self) -> f64 {
         self.orbital_period.abs()
     }
 
-    /// 是否逆行轨道。
+    /// Whether the orbit is retrograde.
     pub fn retrograde(&self) -> bool {
         self.orbital_period < 0.0
     }
 
-    /// 用圆轨道近似给出轨道的**瞬时速率**（m/s）。只用于量级检查与初始速度。
+    /// The orbit's **instantaneous speed** (m/s) under a circular-orbit approximation. Only for magnitude checks and initial velocity.
     pub fn circular_speed(&self) -> Option<f64> {
         if self.semi_major_axis <= 0.0 || self.gm <= 0.0 {
             return None;
         }
-        // 用父天体的 GM 才是正确的圆轨速度；这里 gm 是**自身**的，所以调用方
-        // 应当用 `circular_speed_around(parent_gm)`。
+        // The circular-orbit speed must use the parent body's GM; the `gm` here is **its own**, so callers
+        // should use `circular_speed_around(parent_gm)`.
         None
     }
 
-    /// 绕父天体的圆轨速度（m/s）。`parent_gm` 是父天体的 `GM`。
+    /// Circular-orbit speed around the parent body (m/s). `parent_gm` is the parent body's `GM`.
     pub fn circular_speed_around(&self, parent_gm: f64) -> Option<f64> {
         if self.semi_major_axis <= 0.0 || parent_gm <= 0.0 {
             return None;
@@ -112,37 +120,37 @@ impl OrbiterBody {
     }
 }
 
-/// 一个**绕太阳**的天体，但不在 `ephemeris::SOLAR_SYSTEM` 里（矮行星 / 小行星）。
+/// A body **orbiting the sun** that is not in `ephemeris::SOLAR_SYSTEM` (dwarf planet / asteroid).
 ///
-/// 这些没有 JPL Table 1 的根数，所以给的是平均轨道六根数（无变化率）。
+/// These have no JPL Table 1 elements, so the six mean orbital elements are given (with no rates).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DwarfPlanet {
-    /// 名字。
+    /// Name.
     pub name: &'static str,
-    /// 引力常数 `GM`（m³/s²）。
+    /// Gravitational constant `GM` (m³/s²).
     pub gm: f64,
-    /// 平均半径（m）。
+    /// Mean radius (m).
     pub radius: f64,
-    /// 半长轴（m）。
+    /// Semi-major axis (m).
     pub semi_major_axis: f64,
-    /// 偏心率。
+    /// Eccentricity.
     pub eccentricity: f64,
-    /// 轨道倾角（度，相对黄道）。
+    /// Orbital inclination (degrees, relative to the ecliptic).
     pub inclination_deg: f64,
-    /// 轨道周期（s）。
+    /// Orbital period (s).
     pub orbital_period: f64,
-    /// **自转轴倾角**（度，相对轨道法线）。
+    /// **Rotation-axis obliquity** (degrees, relative to the orbital normal).
     pub obliquity_deg: f64,
-    /// 恒星自转周期（s，负值 = 逆行）。
+    /// Stellar rotation period (s, negative = retrograde).
     pub sidereal_rotation_period_s: f64,
-    /// 星域格点索引。
+    /// Star-domain lattice index.
     pub sector_index: (i128, i128, i128),
-    /// 星域边长指数。
+    /// Star-domain edge exponent.
     pub sector_edge_exp: u32,
 }
 
 impl DwarfPlanet {
-    /// 自转角速度（rad/s）。
+    /// Rotation angular velocity (rad/s).
     pub fn rotation_rate(&self) -> f64 {
         if self.sidereal_rotation_period_s == 0.0 || !self.sidereal_rotation_period_s.is_finite() {
             return 0.0;
@@ -150,20 +158,20 @@ impl DwarfPlanet {
         core::f64::consts::TAU / self.sidereal_rotation_period_s
     }
 
-    /// 用太阳的 `GM` 给出这条轨道的平均速率（m/s）。
+    /// The mean speed of this orbit (m/s) using the sun's `GM`.
     pub fn mean_speed(&self, sun_gm: f64) -> Option<f64> {
         if self.semi_major_axis <= 0.0 {
             return None;
         }
-        // 活力方程的平均值近似：圆轨速度按半长轴算。
+        // Mean-value approximation of the vis-viva equation: circular-orbit speed evaluated at the semi-major axis.
         let v = (sun_gm / self.semi_major_axis).sqrt();
         v.is_finite().then_some(v)
     }
 }
 
-/// 所有绕父天体的成员（卫星）。
+/// All members orbiting parent bodies (moons).
 pub const ORBITERS: &[OrbiterBody] = &[
-    // ---- 地球 ----
+    // ---- Earth ----
     OrbiterBody {
         name: "Moon",
         parent_name: "Earth",
@@ -173,14 +181,14 @@ pub const ORBITERS: &[OrbiterBody] = &[
         eccentricity: 0.054_9,
         orbital_period: 2.360_592e6,
         orbital_inclination_deg: 5.145,
-        // 潮汐锁定：自转轴倾角 ~6.68°（相对轨道面），但相对黄道只有 1.54°。
-        // 这里给的是**相对轨道法线**的值。
+        // Tidally locked: the rotation-axis obliquity is ~6.68° (relative to the orbital plane) but only
+        // 1.54° relative to the ecliptic. The value given here is **relative to the orbital normal**.
         obliquity_deg: 6.68,
         sidereal_rotation_period_s: 2.360_592e6,
         sector_index: (0, 0, 0),
         sector_edge_exp: 53,
     },
-    // ---- 火星 ----
+    // ---- Mars ----
     OrbiterBody {
         name: "Phobos",
         parent_name: "Mars",
@@ -209,7 +217,7 @@ pub const ORBITERS: &[OrbiterBody] = &[
         sector_index: (0, 0, 0),
         sector_edge_exp: 53,
     },
-    // ---- 木星（伽利略卫星 + 内卫星）----
+    // ---- Jupiter (Galilean moons + inner moons) ----
     OrbiterBody {
         name: "Io",
         parent_name: "Jupiter",
@@ -266,7 +274,7 @@ pub const ORBITERS: &[OrbiterBody] = &[
         sector_index: (0, 0, 0),
         sector_edge_exp: 53,
     },
-    // ---- 土星 ----
+    // ---- Saturn ----
     OrbiterBody {
         name: "Mimas",
         parent_name: "Saturn",
@@ -360,13 +368,13 @@ pub const ORBITERS: &[OrbiterBody] = &[
         eccentricity: 0.028_6,
         orbital_period: 6.853_378e6,
         orbital_inclination_deg: 15.47,
-        // Iapetus 是**非潮汐锁定**的显著例外之一：自转轴有 ~8° 的倾斜。
+        // Iapetus is one of the notable **non-tidally-locked** exceptions: its rotation axis is tilted by ~8°.
         obliquity_deg: 8.0,
         sidereal_rotation_period_s: 6.853_378e6,
         sector_index: (0, 0, 0),
         sector_edge_exp: 53,
     },
-    // ---- 天王星 ----
+    // ---- Uranus ----
     OrbiterBody {
         name: "Miranda",
         parent_name: "Uranus",
@@ -437,7 +445,7 @@ pub const ORBITERS: &[OrbiterBody] = &[
         sector_index: (0, 0, 0),
         sector_edge_exp: 53,
     },
-    // ---- 海王星 ----
+    // ---- Neptune ----
     OrbiterBody {
         name: "Triton",
         parent_name: "Neptune",
@@ -445,12 +453,13 @@ pub const ORBITERS: &[OrbiterBody] = &[
         radius: 1.353_4e6,
         semi_major_axis: 3.547_59e8,
         eccentricity: 0.000_0,
-        // **负值 = 逆行**。Triton 是太阳系唯一一颗大型逆行卫星（被捕获的
-        // Kuiper 带天体），这也是它潮汐演化与轨道倾角的关键特征。
+        // **A negative value means retrograde**. Triton is the only large retrograde moon in the solar
+        // system (a captured Kuiper-belt object), which is also the key feature of its tidal evolution
+        // and orbital inclination.
         orbital_period: -5.076_8e5,
         orbital_inclination_deg: 156.885,
         obliquity_deg: 0.0,
-        // 潮汐锁定但逆行 → 自转周期也是负的。
+        // Tidally locked but retrograde → the rotation period is negative too.
         sidereal_rotation_period_s: -5.076_8e5,
         sector_index: (0, 0, 0),
         sector_edge_exp: 53,
@@ -469,7 +478,7 @@ pub const ORBITERS: &[OrbiterBody] = &[
         sector_index: (0, 0, 0),
         sector_edge_exp: 53,
     },
-    // ---- 冥王星 ----
+    // ---- Pluto ----
     OrbiterBody {
         name: "Charon",
         parent_name: "Pluto",
@@ -486,7 +495,7 @@ pub const ORBITERS: &[OrbiterBody] = &[
     },
 ];
 
-/// 绕太阳的**矮行星与小行星**（不在 `ephemeris::SOLAR_SYSTEM` 里）。
+/// **Dwarf planets and asteroids** orbiting the sun (not in `ephemeris::SOLAR_SYSTEM`).
 pub const DWARF_PLANETS: &[DwarfPlanet] = &[
     DwarfPlanet {
         name: "Ceres",
@@ -510,7 +519,7 @@ pub const DWARF_PLANETS: &[DwarfPlanet] = &[
         eccentricity: 0.248_8,
         inclination_deg: 17.16,
         orbital_period: 7.823_4e9,
-        // 119.5° = 几乎倒立（与 Charon 形成双星系统，自转被潮汐锁定）。
+        // 119.5° = almost upside down (it forms a binary system with Charon and is tidally locked).
         obliquity_deg: 119.5,
         sidereal_rotation_period_s: -5.511_0e5,
         sector_index: (0, 0, 0),
@@ -570,28 +579,28 @@ pub const DWARF_PLANETS: &[DwarfPlanet] = &[
     },
 ];
 
-/// 按名字查卫星。
+/// Look up a moon by name.
 pub fn orbiter_by_name(name: &str) -> Option<&'static OrbiterBody> {
     ORBITERS.iter().find(|b| b.name.eq_ignore_ascii_case(name))
 }
 
-/// 查某颗行星的所有卫星。
+/// All moons of a given planet.
 pub fn orbiters_of(parent: &str) -> impl Iterator<Item = &'static OrbiterBody> + '_ {
     ORBITERS
         .iter()
         .filter(move |b| b.parent_name.eq_ignore_ascii_case(parent))
 }
 
-/// 按名字查矮行星 / 小行星。
+/// Look up a dwarf planet / asteroid by name.
 pub fn dwarf_planet_by_name(name: &str) -> Option<&'static DwarfPlanet> {
     DWARF_PLANETS
         .iter()
         .find(|b| b.name.eq_ignore_ascii_case(name))
 }
 
-/// 编译期钉住表形状（改数据时这里的数字要跟着改，改不动就说明漏了）。
+/// Compile-time check of the table shape (changing the data means changing the numbers here; if they cannot be changed, something was missed).
 const _: () = {
-    // 22 颗卫星 + 6 个矮行星/小行星。数字变了必须是有意的。
+    // 22 moons + 6 dwarf planets/asteroids. A change in these numbers must be intentional.
     assert!(ORBITERS.len() == 22);
     assert!(DWARF_PLANETS.len() == 6);
 };

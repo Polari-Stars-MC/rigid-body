@@ -420,7 +420,7 @@ pub struct NewtonGravityLaw {
 impl Default for NewtonGravityLaw {
     fn default() -> Self {
         Self {
-            gravitational_constant: 6.67430e-11,
+            gravitational_constant: crate::constants::G,
             min_distance: 0.01,
             max_distance: 0.0,
             enabled: Bool::FALSE,

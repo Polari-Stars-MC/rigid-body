@@ -21,7 +21,10 @@ pub extern "C" fn space_arm_first_joint_inverse(wrist_x: f64, wrist_y: f64) -> f
             return invalid_nan("invalid first joint inverse parameters");
         }
         clear_error();
-        wrist_y.atan2(wrist_x)
+        match mps_formula::spaceflight::dynamics::arm_first_joint_inverse(wrist_x, wrist_y) {
+            Some(value) => value,
+            None => invalid_nan("invalid first joint inverse parameters"),
+        }
     })
 }
 
@@ -51,8 +54,16 @@ pub extern "C" fn space_arm_third_joint_angle(
             return invalid_nan("third joint target is unreachable");
         }
         clear_error();
-        let s3 = (1.0 - c3 * c3).sqrt() * if elbow_up.0 != 0 { 1.0 } else { -1.0 };
-        s3.atan2(c3)
+        match mps_formula::spaceflight::dynamics::arm_third_joint_angle(
+            planar_radius,
+            vertical_offset,
+            link2,
+            link3,
+            elbow_up.0 != 0,
+        ) {
+            Some(value) => value,
+            None => invalid_nan("invalid third joint inverse parameters"),
+        }
     })
 }
 
@@ -81,16 +92,23 @@ pub extern "C" fn space_artificial_potential_guidance(
             );
             return Bool::FALSE;
         }
-        let p = vec3_to_rapier(position);
-        let attractive = (vec3_to_rapier(target) - p) * attractive_gain;
-        let away = p - vec3_to_rapier(obstacle);
-        let d = away.length();
-        let repulsive = if d > EPS && d < influence_radius {
-            away / d * repulsive_gain * (1.0 / d - 1.0 / influence_radius) / (d * d)
-        } else {
-            Vector::ZERO
-        };
-        write_out(out_command, vec3_from_rapier(attractive + repulsive))
+        match mps_formula::spaceflight::dynamics::artificial_potential_guidance(
+            position,
+            target,
+            obstacle,
+            attractive_gain,
+            repulsive_gain,
+            influence_radius,
+        ) {
+            Some(value) => write_out(out_command, value),
+            None => {
+                set_error(
+                    ERR_INVALID_ARGUMENT,
+                    "invalid artificial potential guidance parameters",
+                );
+                Bool::FALSE
+            }
+        }
     })
 }
 
@@ -111,24 +129,17 @@ pub extern "C" fn space_bang_off_bang_profile(
             set_error(ERR_INVALID_ARGUMENT, "invalid bang-off-bang parameters");
             return Bool::FALSE;
         }
-        let theta = angle.abs();
-        let triangular_angle = max_rate * max_rate / max_acceleration;
-        let (coast, total, switch_angle) = if theta <= triangular_angle {
-            let t = (theta / max_acceleration).sqrt();
-            (0.0, 2.0 * t, 0.5 * theta)
-        } else {
-            let accel_time = max_rate / max_acceleration;
-            let coast = (theta - triangular_angle) / max_rate;
-            (coast, 2.0 * accel_time + coast, 0.5 * triangular_angle)
-        };
-        write_out(
-            out_profile,
-            BangOffBangProfile {
-                coast_time: coast,
-                total_time: total,
-                switch_angle,
-            },
-        )
+        match mps_formula::spaceflight::dynamics::bang_off_bang_profile(
+            angle,
+            max_acceleration,
+            max_rate,
+        ) {
+            Some(value) => write_out(out_profile, value),
+            None => {
+                set_error(ERR_INVALID_ARGUMENT, "invalid bang-off-bang parameters");
+                Bool::FALSE
+            }
+        }
     })
 }
 
@@ -149,20 +160,16 @@ pub extern "C" fn space_cw_derivative(
             );
             return Bool::FALSE;
         }
-        let n = mean_motion;
-        let r = state.position;
-        let v = state.velocity;
-        write_out(
-            out_derivative,
-            CwDerivative {
-                velocity: v,
-                acceleration: Vec3 {
-                    x: 3.0 * n * n * r.x + 2.0 * n * v.y,
-                    y: -2.0 * n * v.x,
-                    z: -n * n * r.z,
-                },
-            },
-        )
+        match mps_formula::spaceflight::dynamics::cw_derivative(state, mean_motion) {
+            Some(value) => write_out(out_derivative, value),
+            None => {
+                set_error(
+                    ERR_INVALID_ARGUMENT,
+                    "invalid Clohessy-Wiltshire parameters",
+                );
+                Bool::FALSE
+            }
+        }
     })
 }
 
@@ -181,29 +188,13 @@ pub extern "C" fn space_dh_transform(
             set_error(ERR_INVALID_ARGUMENT, "invalid D-H parameters");
             return Bool::FALSE;
         }
-        let (st, ct) = theta.sin_cos();
-        let (sa, ca) = alpha.sin_cos();
-        write_out(
-            out_transform,
-            DhTransform {
-                m00: ct,
-                m01: -st * ca,
-                m02: st * sa,
-                m03: a * ct,
-                m10: st,
-                m11: ct * ca,
-                m12: -ct * sa,
-                m13: a * st,
-                m20: 0.0,
-                m21: sa,
-                m22: ca,
-                m23: d,
-                m30: 0.0,
-                m31: 0.0,
-                m32: 0.0,
-                m33: 1.0,
-            },
-        )
+        match mps_formula::spaceflight::dynamics::dh_transform(theta, d, a, alpha) {
+            Some(value) => write_out(out_transform, value),
+            None => {
+                set_error(ERR_INVALID_ARGUMENT, "invalid D-H parameters");
+                Bool::FALSE
+            }
+        }
     })
 }
 
@@ -228,7 +219,15 @@ pub extern "C" fn space_docking_buffer_energy(
             return invalid_nan("invalid docking buffer parameters");
         }
         clear_error();
-        0.5 * reduced_mass * relative_speed * relative_speed / efficiency
+        match mps_formula::spaceflight::dynamics::docking_buffer_energy(
+            relative_speed,
+            reduced_mass,
+            stroke,
+            efficiency,
+        ) {
+            Some(value) => value,
+            None => invalid_nan("invalid docking buffer parameters"),
+        }
     })
 }
 
@@ -248,7 +247,14 @@ pub extern "C" fn space_docking_glideslope_command(
             return invalid_nan("invalid docking glideslope parameters");
         }
         clear_error();
-        (-desired_slope * range).clamp(-closing_speed_limit, closing_speed_limit)
+        match mps_formula::spaceflight::dynamics::docking_glideslope_command(
+            range,
+            desired_slope,
+            closing_speed_limit,
+        ) {
+            Some(value) => value,
+            None => invalid_nan("invalid docking glideslope parameters"),
+        }
     })
 }
 
@@ -279,15 +285,20 @@ pub extern "C" fn space_flexible_mode_derivative(
             set_error(ERR_INVALID_ARGUMENT, "invalid flexible mode parameters");
             return Bool::FALSE;
         }
-        write_out(
-            out_derivative,
-            FlexibleModeDerivative {
-                displacement_dot: velocity,
-                velocity_dot: modal_force / modal_mass
-                    - 2.0 * damping_ratio * natural_frequency * velocity
-                    - natural_frequency * natural_frequency * displacement,
-            },
-        )
+        match mps_formula::spaceflight::dynamics::flexible_mode_derivative(
+            displacement,
+            velocity,
+            natural_frequency,
+            damping_ratio,
+            modal_force,
+            modal_mass,
+        ) {
+            Some(value) => write_out(out_derivative, value),
+            None => {
+                set_error(ERR_INVALID_ARGUMENT, "invalid flexible mode parameters");
+                Bool::FALSE
+            }
+        }
     })
 }
 
@@ -313,16 +324,21 @@ pub extern "C" fn space_manipulator_dynamics_diag(
             );
             return Bool::FALSE;
         }
-        write_out(
-            out_dynamics,
-            ManipulatorDynamics {
-                torque: Vec3 {
-                    x: mass_matrix_diag.x * joint_acceleration.x + coriolis.x + gravity.x,
-                    y: mass_matrix_diag.y * joint_acceleration.y + coriolis.y + gravity.y,
-                    z: mass_matrix_diag.z * joint_acceleration.z + coriolis.z + gravity.z,
-                },
-            },
-        )
+        match mps_formula::spaceflight::dynamics::manipulator_dynamics_diag(
+            mass_matrix_diag,
+            joint_acceleration,
+            coriolis,
+            gravity,
+        ) {
+            Some(value) => write_out(out_dynamics, value),
+            None => {
+                set_error(
+                    ERR_INVALID_ARGUMENT,
+                    "invalid manipulator dynamics parameters",
+                );
+                Bool::FALSE
+            }
+        }
     })
 }
 
@@ -351,31 +367,20 @@ pub extern "C" fn space_mass_properties_two_body(
             set_error(ERR_INVALID_ARGUMENT, "invalid mass properties parameters");
             return Bool::FALSE;
         }
-        let p1 = vec3_to_rapier(position1);
-        let p2 = vec3_to_rapier(position2);
-        let total = mass1 + mass2;
-        let com = (p1 * mass1 + p2 * mass2) / total;
-        let parallel = |m: f64, p: Vector, i: Vec3| -> Vec3 {
-            let d = p - com;
-            Vec3 {
-                x: i.x + m * (d.y * d.y + d.z * d.z),
-                y: i.y + m * (d.x * d.x + d.z * d.z),
-                z: i.z + m * (d.x * d.x + d.y * d.y),
+        match mps_formula::spaceflight::dynamics::mass_properties_two_body(
+            mass1,
+            position1,
+            inertia1_diag,
+            mass2,
+            position2,
+            inertia2_diag,
+        ) {
+            Some(value) => write_out(out_properties, value),
+            None => {
+                set_error(ERR_INVALID_ARGUMENT, "invalid mass properties parameters");
+                Bool::FALSE
             }
-        };
-        let i1 = parallel(mass1, p1, inertia1_diag);
-        let i2 = parallel(mass2, p2, inertia2_diag);
-        write_out(
-            out_properties,
-            MassProperties {
-                center_of_mass: vec3_from_rapier(com),
-                inertia_diag: Vec3 {
-                    x: i1.x + i2.x,
-                    y: i1.y + i2.y,
-                    z: i1.z + i2.z,
-                },
-            },
-        )
+        }
     })
 }
 
@@ -398,7 +403,14 @@ pub extern "C" fn space_radiation_absorbed_dose(
             return invalid_nan("invalid radiation dose parameters");
         }
         clear_error();
-        energy_joules / mass_kg * quality_factor
+        match mps_formula::spaceflight::debris::radiation_absorbed_dose(
+            energy_joules,
+            mass_kg,
+            quality_factor,
+        ) {
+            Some(value) => value,
+            None => invalid_nan("invalid radiation dose parameters"),
+        }
     })
 }
 
@@ -427,15 +439,20 @@ pub extern "C" fn space_slosh_pendulum_derivative(
             set_error(ERR_INVALID_ARGUMENT, "invalid slosh pendulum parameters");
             return Bool::FALSE;
         }
-        write_out(
-            out_derivative,
-            SloshPendulumDerivative {
-                angle_dot: angular_rate,
-                angular_rate_dot: -(gravity / length) * angle.sin()
-                    - damping * angular_rate
-                    - lateral_acceleration / length,
-            },
-        )
+        match mps_formula::spaceflight::dynamics::slosh_pendulum_derivative(
+            angle,
+            angular_rate,
+            length,
+            damping,
+            lateral_acceleration,
+            gravity,
+        ) {
+            Some(value) => write_out(out_derivative, value),
+            None => {
+                set_error(ERR_INVALID_ARGUMENT, "invalid slosh pendulum parameters");
+                Bool::FALSE
+            }
+        }
     })
 }
 
@@ -456,19 +473,19 @@ pub extern "C" fn space_variational_two_body(
             );
             return Bool::FALSE;
         }
-        let r = vec3_to_rapier(position);
-        let rn = r.length();
-        if rn <= EPS {
+        if vec3_to_rapier(position).length() <= EPS {
             set_error(ERR_INVALID_ARGUMENT, "variational position is zero");
             return Bool::FALSE;
         }
-        write_out(
-            out_derivative,
-            VariationalState {
-                position_dot: velocity,
-                // Compute mu/r³ as mu/(r² * |r|) to avoid powi(3) overflow
-                velocity_dot: vec3_from_rapier(-r * (mu / (rn * rn.sqrt()))),
-            },
-        )
+        match mps_formula::spaceflight::dynamics::variational_two_body(position, velocity, mu) {
+            Some(value) => write_out(out_derivative, value),
+            None => {
+                set_error(
+                    ERR_INVALID_ARGUMENT,
+                    "invalid variational equation parameters",
+                );
+                Bool::FALSE
+            }
+        }
     })
 }

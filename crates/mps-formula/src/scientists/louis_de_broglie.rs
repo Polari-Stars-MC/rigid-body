@@ -1,10 +1,10 @@
-//! Louis de Broglie —— 贡献目录与公式实现。
+//! Louis de Broglie — contribution catalogue and formula implementations.
 //!
-//! 物质波（德布罗意波长）为代表公式。不引入 Rapier / `WorldHandle`。
+//! Matter waves (the de Broglie wavelength) are the representative formula. It does not touch Rapier / `WorldHandle`.
 
 use super::ScientistRecord;
 
-/// 本科学家的贡献记录。
+/// Contribution record of this scientist.
 #[allow(dead_code)]
 pub const SCIENTIST: ScientistRecord = ScientistRecord {
     id: "louis_de_broglie",
@@ -17,18 +17,22 @@ pub const SCIENTIST: ScientistRecord = ScientistRecord {
     key_constants: "λ = h/p",
 };
 
-/// 该科学家名下的公式实现。
+/// Formula implementations under this scientist's name.
 pub mod formulas {
     use crate::math::finite_positive;
 
     /// Planck constant (J·s).
-    pub const PLANCK_H: f64 = 6.626_070_15e-34;
+    pub const PLANCK_H: f64 = crate::constants::H_PLANCK;
 
     /// de Broglie wavelength of a particle with momentum `p`:
     ///
     /// ```text
     /// λ = h / p
     /// ```
+    // NOTE: diverges from `scientists/other.rs`: this form takes the momentum
+    // directly, the other takes (mass, velocity) and forms p = m·v. Kept as two
+    // functions because they are different signatures, not two copies of one
+    // expression.
     pub fn de_broglie_wavelength(momentum: f64) -> Option<f64> {
         if !finite_positive(momentum) {
             return None;

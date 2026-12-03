@@ -1,15 +1,15 @@
-//! `mps_cosmos::sector` 测试 —— 星域 **i64 均匀格点**的精确性守门。
+//! `mps_cosmos::sector` tests -- guarding the exactness of the sector **i64 uniform lattice**.
 //!
-//! 这一组钉的是三条**精确性**（不是「误差可忽略」）：
+//! This group pins three **exactness** properties (not "the error is negligible"):
 //!
-//! 1. **归属精确**：`floor(x / edge)` 里除法是 2 的幂缩放，无舍入；边界上的点
-//!    归属唯一，反复查不会抖动。
-//! 2. **原点精确**：`index as f64 * edge` 在 `2^52` 以内逐位精确；相邻星域原点
-//!    之差**恒等于**边长（不是「约等于」）。
-//! 3. **往返精确**：星系坐标 → 星域局部 → 星系坐标，`to_bits` 逐位相同。
+//! 1. **Exact attribution**: the division in `floor(x / edge)` is a power-of-two scaling with no rounding; a point on the boundary
+//!    belongs to exactly one sector, and repeated queries do not wobble.
+//! 2. **Exact origins**: `index as f64 * edge` is bit-exact within `2^52`, and the difference between adjacent sector origins
+//!    is **identically** the edge length (not "approximately").
+//! 3. **Exact round trip**: galactic coordinate -> sector-local -> galactic coordinate keeps `to_bits` identical.
 //!
-//! 另外钉边界：非 2 的幂边长、超范围索引、非有限坐标必须被拒——它们是「精确性
-//! 失效」的分支，静默接受会让整条链在不该错的量级上错。
+//! It also pins the boundaries: a non-power-of-two edge, an out-of-range index and a non-finite coordinate must all be rejected --
+//! those are the branches where "exactness is lost", and accepting them silently would corrupt the whole chain at a magnitude where it must not be wrong.
 //!
 
 #[cfg(test)]
@@ -23,17 +23,17 @@ mod tests {
         Position::new(x, y, z)
     }
 
-    // --------------------------------------------------- 1. 边长是精确的 2 的幂
+    // --------------------------------------------------- 1. The edge is an exact power of two
 
     #[test]
     fn edge_is_an_exact_power_of_two() {
         let l = SectorLattice::default_ly();
         assert_eq!(l.edge_exp(), DEFAULT_SECTOR_EDGE_EXP);
-        // `2^53` 精确可表示：尾数全零，指数是 1023+53。
+        // `2^53` is exactly representable: the mantissa is all zeros and the exponent is 1023+53.
         assert_eq!(l.edge(), 2f64.powi(53));
         assert_eq!(l.edge().to_bits(), 0x4340_0000_0000_0000);
 
-        // 换一个指数也精确。
+        // Another exponent is exact too.
         let small = SectorLattice::new(40).unwrap();
         assert_eq!(small.edge(), 2f64.powi(40));
         assert_eq!(small.edge().to_bits(), 0x4270_0000_0000_0000);
@@ -48,32 +48,32 @@ mod tests {
         );
     }
 
-    // -------------------------------------------------------- 2. 归属精确
+    // -------------------------------------------------------- 2. Exact attribution
 
-    /// 边界上的点归属唯一，且**不会因为浮点抖动换星域**。
+    /// A point on the boundary belongs to exactly one sector, and **never switches sector because of floating-point wobble**.
     ///
-    /// 这是 i64 体系的全部意义：星域编号是整数，`x/edge` 又是 2 的幂缩放，
-    /// 所以「点在哪一域」是精确判定，不是近似判定。
+    /// That is the whole point of the i64 system: the sector number is an integer and `x/edge` is a power-of-two scaling,
+    /// so "which sector holds this point" is an exact decision, not an approximate one.
     #[test]
     fn sector_assignment_is_exact_at_boundaries() {
         let l = SectorLattice::default_ly();
         let edge = l.edge();
 
-        // 原点。
+        // The origin.
         assert_eq!(l.index_of(p(0.0, 0.0, 0.0)), Some(SectorIndex::ORIGIN));
-        // 刚好在边界上 → 属于**后**一域（floor 语义）。
+        // Exactly on the boundary -> belongs to the **next** sector (floor semantics).
         assert_eq!(
             l.index_of(p(edge, 0.0, 0.0)),
             Some(SectorIndex::new(1, 0, 0))
         );
-        // 边界前一个最小可分辨步长 → 仍属于前一域。
+        // One minimal representable step before the boundary -> still the previous sector.
         let just_below = edge - edge * f64::EPSILON / 2.0;
         assert_eq!(
             l.index_of(p(just_below, 0.0, 0.0)),
             Some(SectorIndex::new(0, 0, 0)),
             "a point one half-ulp below the boundary must stay in sector 0"
         );
-        // 负方向：-1 米落在 -1 号星域（floor 而不是 trunc）。
+        // Negative direction: -1 metre lands in sector -1 (floor, not trunc).
         assert_eq!(
             l.index_of(p(-1.0, -1.0, -1.0)),
             Some(SectorIndex::new(-1, -1, -1)),
@@ -85,7 +85,7 @@ mod tests {
         );
     }
 
-    /// 归属是幂等的：同一个点查一万次得到同一个索引（没有隐藏状态/抖动）。
+    /// Attribution is idempotent: querying the same point ten thousand times yields the same index (no hidden state, no wobble).
     #[test]
     fn assignment_is_idempotent() {
         let l = SectorLattice::default_ly();
@@ -101,16 +101,16 @@ mod tests {
         let l = SectorLattice::default_ly();
         assert_eq!(l.index_of(p(f64::NAN, 0.0, 0.0)), None);
         assert_eq!(l.index_of(p(f64::INFINITY, 0.0, 0.0)), None);
-        // 索引超 2^52：星域装不下，该由星系帧直接承载。
+        // Index above 2^52: the sector cannot hold it and the galaxy frame should carry it directly.
         assert_eq!(l.index_of(p(1e300, 0.0, 0.0)), None);
-        // 刚好越界：(MAX+1) * edge。
+        // Just past the boundary: (MAX+1) * edge.
         let over = (MAX_SECTOR_INDEX as f64 + 1.0) * l.edge();
         assert_eq!(l.index_of(p(over, 0.0, 0.0)), None);
     }
 
-    // -------------------------------------------------------- 3. 原点精确
+    // -------------------------------------------------------- 3. Exact origins
 
-    /// 相邻星域原点之差**恒等于**边长——逐位相等，不是近似。
+    /// The difference between adjacent sector origins is **identically** the edge length -- bit-exact, not approximate.
     #[test]
     fn adjacent_sector_origins_differ_by_exactly_one_edge() {
         let l = SectorLattice::default_ly();
@@ -135,14 +135,14 @@ mod tests {
         }
     }
 
-    /// 原点本身逐位精确：`index × 2^k` 等于用 `2^k` 直接缩放的结果。
+    /// The origin itself is bit-exact: `index x 2^k` equals the result of scaling directly by `2^k`.
     #[test]
     fn sector_origin_is_exactly_representable() {
         let l = SectorLattice::default_ly();
         let edge = l.edge();
         for i in [0i128, 1, -1, 7, -7, 1_000_000, -1_000_000, MAX_SECTOR_INDEX] {
             let origin = l.origin_of(SectorIndex::new(i, 0, 0)).unwrap();
-            // 精确缩放：尾数不动，只动指数。
+            // Exact scaling: the mantissa is untouched, only the exponent moves.
             assert_eq!(
                 origin.xyz().0.to_bits(),
                 ((i as f64) * edge).to_bits(),
@@ -165,15 +165,15 @@ mod tests {
             "past the bound the origin is no longer exact — reject, don't approximate"
         );
         assert!(!SectorIndex::new(i128::MIN, 0, 0).is_representable());
-        // i128 的类型范围远大于精确半径：2^100 能装但不精确。
+        // The i128 type range is far wider than the exact radius: 2^100 fits but is not exact.
         assert!(!SectorIndex::new(1i128 << 100, 0, 0).is_representable());
     }
 
-    // ------------------------------------------------------ 4. 往返逐位
+    // ------------------------------------------------------ 4. Bit-exact round trip
 
-    /// 星系坐标 → 星域局部 → 星系坐标：`to_bits` 逐位相同。
+    /// Galactic coordinate -> sector-local -> galactic coordinate: `to_bits` identical.
     ///
-    /// 这条是「星域内坐标是本级小量、且换算不丢信息」的直接证据。
+    /// This is direct evidence that "in-sector coordinates are small at this level and the conversion loses no information".
     #[test]
     fn galaxy_to_local_roundtrip_is_bit_identical() {
         let l = SectorLattice::default_ly();
@@ -197,7 +197,7 @@ mod tests {
                     "galaxy→local→galaxy must be bit-exact at {point:?} (sector {index:?})"
                 );
             }
-            // 局部坐标必须落在 `[0, edge)`：这正是「本级小量」的意思。
+            // The local coordinate must land in `[0, edge)`: exactly what "small at this level" means.
             assert!(
                 local.xyz().0.abs() <= l.edge(),
                 "local coordinate must stay within one edge"
@@ -205,13 +205,13 @@ mod tests {
         }
     }
 
-    /// 局部坐标的量级：|local| < edge，所以相对精度是 `1e-16 × edge`，
-    /// 而不是 `1e-16 × 星系尺度`。这条量化了「均匀分域保住精度」。
+    /// Magnitude of local coordinates: |local| < edge, so the relative precision is `1e-16 x edge`,
+    /// not `1e-16 x galactic scale`. This quantifies "uniform partitioning preserves precision".
     #[test]
     fn local_coordinates_stay_within_one_edge() {
         let l = SectorLattice::default_ly();
         let edge = l.edge();
-        // 星系边缘 1e21 m 处的点。
+        // A point at the galactic edge, 1e21 m.
         let far = p(1.0e21, -5.0e20, 2.5e20);
         let index = l.index_of(far).unwrap();
         let local = l.local_of(far, index).unwrap();
@@ -221,11 +221,11 @@ mod tests {
                 "local magnitude {v:.3e} must be below one edge {edge:.3e}"
             );
         }
-        // 索引量级检验：1e21 / 2^53 ≈ 1.1e5，远在 2^52 之内。
+        // Index magnitude check: 1e21 / 2^53 ~ 1.1e5, comfortably inside 2^52.
         assert!(index.x.unsigned_abs() < 1_000_000);
     }
 
-    /// 均匀性：任意两个相邻星域，`index_of(origin)` 必须回到索引自身。
+    /// Uniformity: for any two adjacent sectors, `index_of(origin)` must return the index itself.
     #[test]
     fn origin_maps_back_to_its_own_index() {
         let l = SectorLattice::default_ly();
@@ -243,12 +243,12 @@ mod tests {
         }
     }
 
-    // ------------------------------------- 5. i128 ↔ 16 字节大端补码（跨语言）
+    // ------------------------------------- 5. i128 <-> 16-byte big-endian two's complement (cross-language)
 
-    /// 48 字节编解码往返：**负数、极值、零**都要逐字节回来。
+    /// A 48-byte encode/decode round trip: **negatives, extremes and zero** all come back byte for byte.
     ///
-    /// 这个形状是给 Java `new BigInteger(byte[])` 用的（大端二进制补码），所以
-    /// 编码必须与标准库的 `to_be_bytes` 一致，不能自己发明长度或补位规则。
+    /// This shape is for Java `new BigInteger(byte[])` (big-endian binary two's complement), so the encoding
+    /// must match the standard library's `to_be_bytes`; it must not invent its own length or padding rules.
     #[test]
     fn index_bytes_roundtrip_is_exact() {
         for index in [
@@ -269,7 +269,7 @@ mod tests {
         }
     }
 
-    /// 字节形状逐字节对齐 `i128::to_be_bytes`（Java 的 BigInteger 契约）。
+    /// The byte shape matches `i128::to_be_bytes` byte for byte (Java's BigInteger contract).
     #[test]
     fn index_bytes_match_the_big_integer_contract() {
         let index = SectorIndex::new(-2, 1, -1);
@@ -277,16 +277,16 @@ mod tests {
         assert_eq!(&bytes[0..16], &(-2i128).to_be_bytes(), "x = -2");
         assert_eq!(&bytes[16..32], &1i128.to_be_bytes(), "y = 1");
         assert_eq!(&bytes[32..48], &(-1i128).to_be_bytes(), "z = -1");
-        // 大端：负数的首字节必须是 0xFF（符号扩展），不是 0x00。
+        // Big-endian: the first byte of a negative number must be 0xFF (sign extension), not 0x00.
         assert_eq!(bytes[0], 0xFF, "big-endian two's complement sign byte");
         assert_eq!(bytes[32], 0xFF);
-        // -1 的 16 字节全 0xFF。
+        // -1 is 16 bytes of 0xFF.
         assert!(bytes[32..48].iter().all(|b| *b == 0xFF));
     }
 
-    /// `i128` 的**类型范围**远大于**精确半径**：这两件事必须分得清。
+    /// The **type range** of `i128` is far wider than the **exact radius**: these two must be kept apart.
     ///
-    /// `2^100` 能被 `i128` 装下，但原点不再精确 → `origin_of` 拒绝。
+    /// `i128` can hold `2^100`, but the origin is no longer exact -> `origin_of` refuses.
     #[test]
     fn type_range_is_wider_than_the_exact_radius() {
         assert!(!SectorIndex::new(1i128 << 100, 0, 0).is_representable());
@@ -294,7 +294,7 @@ mod tests {
             SectorIndex::new(MAX_SECTOR_INDEX, 0, 0).is_representable(),
             "the documented exact radius itself is fine"
         );
-        // i128 能构造出来的值，格点照样拒绝给出原点。
+        // A value i128 can construct, and the lattice still refuses to give an origin for it.
         assert_eq!(
             SectorLattice::default_ly().origin_of(SectorIndex::new(1i128 << 100, 0, 0)),
             None

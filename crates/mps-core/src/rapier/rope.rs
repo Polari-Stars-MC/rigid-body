@@ -38,6 +38,8 @@
 //! behaviour (unilateral compression compliance), rest-length slack, and
 //! straight-span generation aimed at tether/winch scenarios.
 
+use crate::rapier::ffi::types::world_mut;
+
 use crate::rapier::error::{
     ERR_CAPACITY, ERR_INVALID_ARGUMENT, ERR_NULL_POINTER, clear_error, ffi_guard, set_error,
 };
@@ -131,7 +133,7 @@ pub struct RopeDesc {
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_rope_create(world: *mut WorldHandle, desc: RopeDesc) -> u32 {
     ffi_guard(u32::MAX, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "soft_rope_create: world is null");
             return u32::MAX;
         };

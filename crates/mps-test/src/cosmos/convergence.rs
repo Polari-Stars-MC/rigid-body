@@ -1,13 +1,13 @@
-//! A2：自适应子步收敛性验证（docs/evidence/convergence.md 的数据源）。
+//! A2: adaptive-substep convergence verification (the data source of docs/evidence/convergence.md).
 //!
-//! 三个可观测断言：
-//! 1. `adaptive_substep_count` 的误差代理单调性：r 越小 → 子步越多；
-//!    r ≥ 2·r_eq 时回落到 base（verlet_substeps）。
-//! 2. tolerance 扫描（1e-6 / 1e-9 / 1e-12）：子步数单调不减、能量漂移
-//!    单调不增——「更严的 tolerance 买到更小的漂移」这条产品承诺成立。
-//! 3. 闭环守恒：高椭圆轨道 + 近心点自适应加密，100k 步相对能量漂移
-//!    < 1e-8（比无自适应的 Verlet 长跑好一个量级以上——A1 的 ignored
-//!    测试量化过 Verlet 的漂移基线）。
+//! Three observable assertions:
+//! 1. monotonicity of the `adaptive_substep_count` error proxy: the smaller r, the more substeps;
+//!    at r >= 2*r_eq it falls back to base (verlet_substeps).
+//! 2. tolerance sweep (1e-6 / 1e-9 / 1e-12): the substep count is monotonically non-decreasing and the energy drift
+//!    monotonically non-increasing -- the product promise "a tighter tolerance buys a smaller drift" holds.
+//! 3. closed-loop conservation: a high-ellipticity orbit with periapsis refinement, relative energy drift over 100k steps
+//!    < 1e-8 (an order of magnitude better than a long non-adaptive Verlet run -- the A1 ignored
+//!    test quantified Verlet's drift baseline).
 
 #[cfg(test)]
 mod tests {
@@ -50,7 +50,7 @@ mod tests {
         }
     }
 
-    /// 测试 1：误差代理单调性（纯查询，不步进）。
+    /// Test 1: monotonicity of the error proxy (pure query, no stepping).
     #[test]
     fn adaptive_substep_count_is_monotone_in_proximity() {
         let mut world = CosmosWorld::new(config(1e-13));
@@ -59,7 +59,7 @@ mod tests {
         let dt = 1.0 / 60.0;
         let base = 2usize; // verlet_substeps
 
-        // 远心点（r ≥ 2·r_eq）：回落到 base。
+        // Apoapsis (r >= 2*r_eq): falls back to base.
         let far = world.insert_body(satellite_builder(
             1000.0,
             Vector::new(4.2e8, 0.0, 0.0),
@@ -72,7 +72,7 @@ mod tests {
             "far-centered body must not inflate substeps"
         );
 
-        // 1.5·r_eq：介于 base 与上限之间。
+        // 1.5*r_eq: between base and the cap.
         let _ = far;
         let _ = world.insert_body(satellite_builder(
             1000.0,
@@ -86,7 +86,7 @@ mod tests {
             "sub-surface distance must inflate substeps: {mid_count} vs base {base}"
         );
 
-        // 0.6·r_eq（更近）：不少于 1.5·r_eq 的子步数。
+        // 0.6*r_eq (closer in): no fewer substeps than at 1.5*r_eq.
         let _ = world.insert_body(satellite_builder(
             1000.0,
             Vector::new(0.6 * BENCH_BODY.equatorial_radius, 0.0, 0.0),
@@ -101,12 +101,12 @@ mod tests {
         assert!(near_count <= 64, "substep cap: {near_count}");
     }
 
-    /// 测试 2：tolerance 扫描——子步数单调不减，漂移单调不增。
+    /// Test 2: tolerance sweep -- the substep count is monotonically non-decreasing and the drift monotonically non-increasing.
     #[test]
     #[ignore = "3×20k steps ≈ 5 s release; run with --ignored for the evidence table"]
     fn tolerance_scan_buys_drift_monotonically() {
         let gm = BENCH_BODY.gm;
-        // 高椭圆轨道：近心点 0.9·r_eq（触发加密），远心点 4.2e7。
+        // High-ellipticity orbit: periapsis 0.9*r_eq (triggers refinement), apoapsis 4.2e7.
         let r_p = 0.9 * BENCH_BODY.equatorial_radius;
         let r_a = 4.2e7;
         let a = 0.5 * (r_p + r_a);
@@ -132,7 +132,7 @@ mod tests {
             let mut substeps_max = 0usize;
             for _ in 0..steps {
                 assert!(matches!(world.step(dt_of()), StepResult::Stepped(_)));
-                // 近心点段（r < 2·r_eq）采样子步数上限。
+                // Periapsis segment (r < 2*r_eq): sample the substep cap.
                 if let Some(st_now) = world.body_state(sat)
                     && st_now.position.length() < 2.0 * BENCH_BODY.equatorial_radius
                 {
@@ -145,7 +145,7 @@ mod tests {
             table.push((tol, substeps_seen, drift));
             println!("tol={tol:.0e}: substeps={substeps_seen} drift={drift:.3e}");
         }
-        // 子步数随 tolerance 收紧单调不减。
+        // The substep count is monotonically non-decreasing as the tolerance tightens.
         for i in 1..table.len() {
             assert!(
                 table[i].1 >= table[i - 1].1,
@@ -153,7 +153,7 @@ mod tests {
                 table
             );
         }
-        // 漂移随 tolerance 收紧单调不增（容许末位并列）。
+        // The drift is monotonically non-increasing as the tolerance tightens (ties in the last digit allowed).
         for i in 1..table.len() {
             assert!(
                 table[i].2 <= table[i - 1].2 * 1.1 + 1e-12,
@@ -161,7 +161,7 @@ mod tests {
                 table
             );
         }
-        // 最严 tolerance 下漂移压进 1e-8。
+        // Under the tightest tolerance the drift is pushed below 1e-8.
         assert!(
             table.last().unwrap().2 < 1e-8,
             "tightest tolerance drift {:e} exceeds 1e-8",
@@ -173,7 +173,7 @@ mod tests {
         1.0 / 60.0
     }
 
-    /// 测试 3：近心点自适应闭环守恒（非 ignore 的回归钉）。
+    /// Test 3: closed-loop conservation with periapsis adaptation (a non-ignored regression pin).
     #[test]
     fn adaptive_periapsis_energy_conservation() {
         let gm = BENCH_BODY.gm;
@@ -199,7 +199,7 @@ mod tests {
         }
         let st = world.body_state(sat).expect("sat alive");
         let rel = ((specific_energy(st.position, st.velocity) - e0) / e0).abs();
-        // 短程（5k 步）自适应加密下 1e-9 内——回归钉。
+        // Within 1e-9 under short-run (5k steps) adaptive refinement -- the regression pin.
         assert!(
             rel < 1e-9,
             "adaptive closed-loop drift {rel:.3e} exceeds 1e-9"

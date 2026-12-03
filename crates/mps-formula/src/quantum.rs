@@ -6,8 +6,8 @@ use crate::ffi::{
 use crate::math::{EPS_GENERAL as EPSILON, finite_non_negative, finite_positive};
 use std::f64::consts::PI;
 
-pub const REDUCED_PLANCK: f64 = 1.054_571_817e-34;
-pub const PLANCK: f64 = 6.62607015e-34;
+pub const REDUCED_PLANCK: f64 = crate::constants::H_BAR;
+pub const PLANCK: f64 = crate::constants::H_PLANCK;
 
 fn effective_hbar(reduced_planck: f64) -> f64 {
     if reduced_planck == 0.0 {
@@ -83,6 +83,10 @@ pub extern "C" fn quantum_reduced_planck_constant() -> f64 {
 pub extern "C" fn quantum_wave_probability_density(wave: QuantumWaveFunction) -> f64 {
     ffi_guard(f64::NAN, || {
         if !wave_function_valid(wave) {
+            set_error(
+                ERR_INVALID_ARGUMENT,
+                "quantum_wave_probability_density: invalid or out-of-domain input",
+            );
             return f64::NAN;
         }
         wave.amplitude_real * wave.amplitude_real + wave.amplitude_imag * wave.amplitude_imag
@@ -138,6 +142,10 @@ pub extern "C" fn quantum_wkb_transmission(action_integral: f64, reduced_planck:
     ffi_guard(f64::NAN, || {
         let hbar = effective_hbar(reduced_planck);
         if !finite_non_negative(action_integral) || !finite_positive(hbar) {
+            set_error(
+                ERR_INVALID_ARGUMENT,
+                "quantum_wkb_transmission: invalid or out-of-domain input",
+            );
             return f64::NAN;
         }
         (-2.0 * action_integral / hbar).exp().clamp(0.0, 1.0)
@@ -180,10 +188,15 @@ pub extern "C" fn quantum_rectangular_barrier_tunneling(
 /// barrier fields return `f64::NAN`.
 #[unsafe(no_mangle)]
 pub extern "C" fn quantum_rectangular_barrier_probability(barrier: QuantumBarrier) -> f64 {
-    ffi_guard(f64::NAN, || {
-        compute_tunneling(barrier)
-            .map(|report| report.transmission_coefficient)
-            .unwrap_or(f64::NAN)
+    ffi_guard(f64::NAN, || match compute_tunneling(barrier) {
+        Some(report) => report.transmission_coefficient,
+        None => {
+            set_error(
+                ERR_INVALID_ARGUMENT,
+                "quantum_rectangular_barrier_probability: invalid barrier",
+            );
+            f64::NAN
+        }
     })
 }
 
@@ -199,6 +212,10 @@ pub extern "C" fn quantum_zero_point_energy(angular_frequency: f64, reduced_plan
     ffi_guard(f64::NAN, || {
         let hbar = effective_hbar(reduced_planck);
         if !finite_non_negative(angular_frequency) || !finite_positive(hbar) {
+            set_error(
+                ERR_INVALID_ARGUMENT,
+                "quantum_zero_point_energy: invalid or out-of-domain input",
+            );
             return f64::NAN;
         }
         0.5 * hbar * angular_frequency
@@ -392,23 +409,42 @@ pub fn minimum_uncertainty_product() -> f64 {
 // Pauli matrices
 // ---------------------------------------------------------------------------
 
-/// Pauli sigma_x matrix-vector multiply.
-pub fn pauli_sigma_x(_spinor: (f64, f64)) -> ((f64, f64), (f64, f64)) {
-    ((0.0, 1.0), (1.0, 0.0))
+/// Pauli `σ_x` acting on a two-spinor, as a matrix-vector product.
+///
+/// The spinor `(a, b)` has **real** components and `σ_x = [[0, 1], [1, 0]]`, so
+/// the result is `(b, a)`. Each component is returned as a complex pair
+/// `(re, im)` because `σ_y` has imaginary entries; for `σ_x` both imaginary
+/// parts are zero. The previous implementation ignored its argument and returned
+/// the matrix itself.
+pub fn pauli_sigma_x(spinor: (f64, f64)) -> ((f64, f64), (f64, f64)) {
+    let (a, b) = spinor;
+    ((b, 0.0), (a, 0.0))
 }
 
-/// Pauli sigma_y matrix-vector multiply.
+/// Pauli `σ_y` acting on a two-spinor, as a matrix-vector product.
+///
+/// `σ_y = [[0, -i], [i, 0]]`, so `σ_y·(a, b) = (-i·b, i·a)`; written as complex
+/// pairs that is `((0, -b), (0, a))`. The previous implementation mixed the real
+/// and imaginary parts of both components.
 pub fn pauli_sigma_y(spinor: (f64, f64)) -> ((f64, f64), (f64, f64)) {
-    // ((0, -i), (i, 0))
-    ((-spinor.1, spinor.0), (spinor.1, -spinor.0))
+    let (a, b) = spinor;
+    ((0.0, -b), (0.0, a))
 }
 
-/// Pauli sigma_z matrix-vector multiply.
+/// Pauli `σ_z` acting on a two-spinor.
+///
+/// `σ_z = [[1, 0], [0, -1]]`, so the result `(a, -b)` stays real and is returned
+/// without the complex wrapper.
 pub fn pauli_sigma_z(spinor: (f64, f64)) -> (f64, f64) {
     (spinor.0, -spinor.1)
 }
 
-/// Spin expectation value in direction n from spinor.
+/// Expectation value `(⟨σx⟩, ⟨σy⟩, ⟨σz⟩)` of a two-spinor.
+///
+/// For a normalised real spinor `(a, b)`: `⟨σx⟩ = 2ab`, `⟨σz⟩ = a² − b²`, and
+/// `⟨σy⟩ = 2·Im(a*b) = 0` **exactly** — a real spinor has no `σ_y` expectation.
+/// That is a property of the input, not the "simplification" the old comment
+/// claimed.
 pub fn spin_expectation(spinor: (f64, f64)) -> (f64, f64, f64) {
     let (a, b) = spinor;
     let norm2 = a * a + b * b;
@@ -416,7 +452,7 @@ pub fn spin_expectation(spinor: (f64, f64)) -> (f64, f64, f64) {
         return (0.0, 0.0, 0.0);
     }
     let sx = 2.0 * (a * b) / norm2;
-    let sy = 0.0; // simplified
+    let sy = 0.0;
     let sz = (a * a - b * b) / norm2;
     (sx, sy, sz)
 }
@@ -549,7 +585,7 @@ pub fn variational_hydrogen_energy(alpha: f64) -> Option<f64> {
     let hbar = REDUCED_PLANCK;
     let mass_e = 9.109_383_701_5e-31;
     let e_charge = 1.602_176_634e-19;
-    let epsilon0 = 8.854_187_812_8e-12;
+    let epsilon0 = crate::constants::EPS_0;
     if !alpha.is_finite() || alpha <= 0.0 {
         return None;
     }
@@ -563,7 +599,7 @@ pub fn variational_hydrogen_optimal_alpha() -> f64 {
     let hbar = REDUCED_PLANCK;
     let mass_e = 9.109_383_701_5e-31;
     let e_charge = 1.602_176_634e-19;
-    let epsilon0 = 8.854_187_812_8e-12;
+    let epsilon0 = crate::constants::EPS_0;
     mass_e * e_charge * e_charge / (4.0 * PI * epsilon0 * hbar * hbar)
 }
 
@@ -695,7 +731,7 @@ pub fn photoelectric_max_kinetic(frequency: f64, work_function: f64) -> Option<f
 // Compton scattering
 // ---------------------------------------------------------------------------
 
-const COMPTON_C: f64 = 299_792_458.0;
+const COMPTON_C: f64 = crate::constants::C;
 const COMPTON_M_E: f64 = 9.109_383_701_5e-31;
 
 /// Compton wavelength shift: Δλ = (h / m_e c)·(1 − cos θ).
@@ -768,7 +804,7 @@ pub fn landau_level(
 // Einstein A (spontaneous emission) coefficient
 // ---------------------------------------------------------------------------
 
-const EINSTEIN_EPS0: f64 = 8.854_187_812_8e-12;
+const EINSTEIN_EPS0: f64 = crate::constants::EPS_0;
 
 /// Einstein A (spontaneous emission) coefficient for an electric-dipole
 /// transition: A = ω³·|d|² / (3·π·ε₀·ħ·c³), with ω = 2π·f.

@@ -1,38 +1,38 @@
-//! 用预置星表**在银河系里建出其他恒星系**的帧树。
+//! Build the frame trees of **other star systems inside the Milky Way** from the built-in star catalogue.
 //!
-//! # 为什么需要这一层
+//! # Why this layer is needed
 //!
-//! [`crate::solar_system::build_solar_system`] 只建一个太阳系（星域 `(0,0,0)`）。
-//! `mps_formula::galaxy_data` 有 29 颗邻近恒星的坐标与参数，但它们只是**数据**——
-//! 要成为世界里的东西，得有帧。本模块把「星表条目」变成「帧树」。
+//! [`crate::solar_system::build_solar_system`] builds exactly one solar system (sector `(0,0,0)`).
+//! `mps_formula::galaxy_data` has the coordinates and parameters of 29 nearby stars, but they are only **data** -
+//! to become something in the world they need frames. This module turns "catalogue entry" into "frame tree".
 //!
-//! # 每个恒星系是一棵子树
+//! # Each star system is a subtree
 //!
 //! ```text
-//! Galaxy(2)                       ← 银河系（已存在或由本模块补建）
-//!   └─ Sector(3)  索引 (3,-4,-1)   ← 比邻星所在的星域
+//! Galaxy(2)                       <- the galaxy frame (already there, or created by this module)
+//!   └─ Sector(3)  index (3,-4,-1)   <- the sector Proxima Centauri lives in
 //!        └─ Star(5) "Proxima Centauri"
 //! ```
 //!
-//! **同一星域里的多颗恒星共用同一个 `Sector` 帧**——这是星域的意义：它是「一块
-//! 空间」，不是「一颗恒星的容器」。比邻星与半人马座 α 都在 `(3,-4,-1)`，两者是
-//! 兄弟帧。
+//! **Several stars in the same sector share one `Sector` frame** - that is the point of a sector: it is "a piece of
+//! space", not "a container for one star". Proxima Centauri and Alpha Centauri both sit at `(3,-4,-1)` and are
+//! sibling frames.
 //!
-//! # 坐标怎么摆
+//! # How coordinates are placed
 //!
-//! 恒星在星域内的位置取 [`StarSystem::offset_within_sector`]——那是「银道坐标减去
-//! 星域原点」，是个**小量**（< 0.95 光年），符合「帧内小坐标 + 帧间大偏移」的
-//! 分层设计。星域索引本身承载「在哪一片空间」。
+//! A star's position inside its sector comes from [`StarSystem::offset_within_sector`] - that is "galactic coordinates minus
+//! the sector origin", a **small** quantity (< 0.95 ly), which fits the layered design of "small in-frame coordinates + large
+//! inter-frame offsets". The sector index itself carries "which piece of space".
 //!
-//! # 不做什么
+//! # What it does not do
 //!
-//! - **不建行星**：`galaxy_data` 只记 `known_planets: u8`（数量），没有轨道根数。
-//!   编出来是污染——见  的「仍然没有的」。
-//! - **不建引力源**：恒星的质量/光度是数据，把它变成 `CelestialSource` 需要
-//!   `GM` 与多极矩，而 `CelestialBodyId` 是封闭枚举（装不下比邻星）。要做得先扩
-//!   那套枚举，属于另一层设计。
-//! - **不改现有的太阳系帧**：如果世界里已经有太阳系（星域 `(0,0,0)`），本模块
-//!   复用它的 `Galaxy` 帧，并且在**同一星域**的情况下复用 `Sector` 帧。
+//! - **It creates no planets**: `galaxy_data` only records `known_planets: u8` (a count) and no orbital elements.
+//!   Inventing them is pollution - see  "what is still missing".
+//! - **It creates no gravity sources**: a star's mass and luminosity are data, and turning them into a `CelestialSource` needs
+//!   `GM` and the multipole moments, while `CelestialBodyId` is a closed enum (it cannot hold Proxima Centauri). Doing so would first
+//!   require extending that enum set, which is another layer of design.
+//! - **It does not change the existing solar-system frames**: if the world already has a solar system (sector `(0,0,0)`), this module
+//!   reuses its `Galaxy` frame, and reuses the `Sector` frame when it is the **same sector**.
 
 use crate::frames::{FrameId, FrameLevel};
 use crate::offset::Offset;
@@ -42,19 +42,19 @@ use mps_formula::galaxy_data::{NEARBY_STARS, StarSystem};
 use rapier3d::prelude::{Rotation, Vector};
 use std::collections::BTreeMap;
 
-/// 建好的恒星系帧。
+/// The frames of the star systems that were built.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StellarFrames {
-    /// 银河系帧。
+    /// The Milky Way frame.
     pub galaxy: FrameId,
-    /// 星域索引 → 星域帧。
+    /// Sector index -> sector frame.
     pub sectors: BTreeMap<(i128, i128, i128), FrameId>,
-    /// 恒星名 → 恒星帧（按星表顺序）。
+    /// Star name -> star frame (in catalogue order).
     pub stars: Vec<(&'static str, FrameId)>,
 }
 
 impl StellarFrames {
-    /// 按名字取恒星帧。
+    /// Look up a star frame by name.
     pub fn star(&self, name: &str) -> Option<FrameId> {
         self.stars
             .iter()
@@ -63,12 +63,12 @@ impl StellarFrames {
     }
 }
 
-/// 把**整个星表**建进 `world`（追加）。
+/// Build the **whole catalogue** into `world` (appending).
 ///
-/// `galaxy` 是银河系帧：传 `None` 时本模块自己建一个（`Universe → Domain → Galaxy`）；
-/// 传 `Some` 时用它（通常是 `build_solar_system` 返回的那个，避免两条银河系）。
+/// `galaxy` is the Milky Way frame: passing `None` makes this module build one (`Universe -> Domain -> Galaxy`);
+/// passing `Some` uses it (usually the one `build_solar_system` returned, to avoid two Milky Ways).
 ///
-/// 失败返回 `FrameError`（层级校验拒绝，或索引超出精确半径）。
+/// Returns `FrameError` on failure (rejected by level validation, or an index outside the exact radius).
 pub fn build_nearby_stars(
     world: &mut CosmosWorld,
     galaxy: Option<FrameId>,
@@ -78,14 +78,14 @@ pub fn build_nearby_stars(
         None => create_galaxy(world)?,
     };
 
-    // 星域帧按索引去重：同一星域的多颗恒星共用一帧。
+    // Sector frames are deduplicated by index: several stars in the same sector share one frame.
     let mut sectors: BTreeMap<(i128, i128, i128), FrameId> = BTreeMap::new();
     let mut stars: Vec<(&'static str, FrameId)> = Vec::with_capacity(NEARBY_STARS.len());
 
     for s in NEARBY_STARS {
         let Some(index) = s.sector_index() else {
-            // 索引算不出来（距离非有限）→ 跳过而非塞个原点：一颗落在银心的恒星
-            // 会让引力算成 1/0，比「少一颗」糟糕得多。
+            // The index cannot be computed (non-finite distance) -> skip instead of inserting an origin: a star that lands on the galactic centre
+            // would make gravity evaluate to 1/0, far worse than "one star fewer".
             continue;
         };
         let sector = match sectors.get(&index) {
@@ -97,7 +97,7 @@ pub fn build_nearby_stars(
                         .ok_or(crate::frames::FrameError::SectorIndexOutOfRange)?,
                     SectorIndex::new(index.0, index.1, index.2),
                 )?;
-                // 星域名：用索引描述「这一片空间」，不是恒星名（一域多星）。
+                // Sector name: the index describes "this piece of space", not the star name (one sector holds several stars).
                 let name = format!("星域 ({}, {}, {})", index.0, index.1, index.2);
                 world.frames_mut().graph_mut().set_name(f, Some(&name));
                 sectors.insert(index, f);
@@ -124,7 +124,7 @@ pub fn build_nearby_stars(
     })
 }
 
-/// 建一条 `Universe → Domain → Galaxy` 骨架（世界里还没有银河系时用）。
+/// Build a `Universe -> Domain -> Galaxy` skeleton (used when the world has no Milky Way yet).
 fn create_galaxy(world: &mut CosmosWorld) -> Result<FrameId, crate::frames::FrameError> {
     use crate::domain::{DomainIndex, DomainLattice};
     let universe = world
@@ -154,59 +154,59 @@ fn create_galaxy(world: &mut CosmosWorld) -> Result<FrameId, crate::frames::Fram
     Ok(galaxy)
 }
 
-/// 自转轴倾角 → 姿态四元数（与 `solar_system` 同一约定）。
+/// Rotation-axis obliquity -> orientation quaternion (the same convention as `solar_system`).
 ///
-/// 恒星自转轴倾角**目前没有测量数据**（`galaxy_data` 里全是 0），所以这里
-/// 实际上得到单位四元数。保留函数是为了让「有数据时自动生效」——把
-/// `obliquity_deg` 填上就会转动，不必改代码。
+/// Star rotation-axis obliquities have **no measured data yet** (`galaxy_data` is all zeros), so this actually
+/// yields the identity quaternion. The function is kept so that "it takes effect once data exists" - filling in
+/// `obliquity_deg` makes the star turn without any code change.
 fn tilt_rotation(s: &StarSystem) -> Rotation {
     let half = s.obliquity_deg.to_radians() / 2.0;
     Rotation::from_xyzw(half.sin(), 0.0, 0.0, half.cos())
 }
 
-/// 一颗恒星在银河系坐标系里的**星域原点 + 帧内偏移**（m）。
+/// A star's **sector origin + in-frame offset** in the Milky Way's coordinate system (m).
 ///
-/// 这是 [`build_nearby_stars`] 计算帧时用的同一套量，单独暴露给调用方做校验或
-/// 自己摆帧。
+/// These are the same quantities [`build_nearby_stars`] uses when it computes frames, exposed separately so callers can validate
+/// or place frames themselves.
 pub fn stellar_position(s: &StarSystem) -> Option<(f64, f64, f64)> {
     s.galactic_xyz_meters().into()
 }
 
-/// 编译期钉住：星表非空。
+/// Pinned at compile time: the catalogue is not empty.
 const _: () = {
     assert!(!NEARBY_STARS.is_empty());
 };
-/// 把星表里的恒星**注册成引力源**（需要先调用 [`build_nearby_stars`]）。
+/// Register the catalogue's stars as **gravity sources** ([`build_nearby_stars`] must have been called first).
 ///
-/// 返回注册了几颗。每颗恒星的引力源：
+/// Returns how many were registered. The gravity source of each star:
 ///
-/// - `body` 来自 [`mps_formula::stellar_bodies::stellar_body`]（GM 由质量倍数 ×
-///   `SUN_GM` 换算，J2..J6 全 0 = 未测量）；
-/// - `frame` 是它的 `Star` 帧，`position` 是帧内**零**（恒星就在自己帧的原点）；
-/// - `max_sh_degree = 0`（点质量；恒星的球谐需要专门测光数据）。
+/// - `body` comes from [`mps_formula::stellar_bodies::stellar_body`] (GM is converted from the mass multiple times
+///   `SUN_GM`, and J2..J6 are all 0 = not measured);
+/// - `frame` is its `Star` frame and `position` is **zero** in that frame (the star sits at its own frame's origin);
+/// - `max_sh_degree = 0` (point mass; the spherical harmonics of a star need dedicated photometric data).
 ///
-/// # 为什么不自动调用
+/// # Why it is not called automatically
 ///
-/// 引力源的**数量直接决定每步的力评估成本**。29 颗恒星 + 它们的行星会让一个
-/// 只有一艘飞船的场景每步算 30 次引力——而大多数场景只关心**最近的那一颗**。
-/// 所以「建帧」（便宜、必要的拓扑）与「注册引力源」（贵、可选）分开，由调用方
-/// 决定。要全注册就调这个；只要几颗就 `add_celestial` 自己挑。
+/// The **number of gravity sources directly sets the cost of each step's force evaluation**. 29 stars plus their planets would make a
+/// scene with a single ship evaluate gravity 30 times per step - while most scenes only care about **the nearest one**.
+/// So "build the frames" (cheap, necessary topology) and "register gravity sources" (expensive, optional) are kept apart and left
+/// to the caller. Call this to register all of them; use `add_celestial` and pick yourself if you only need a few.
 pub fn register_stellar_gravity(world: &mut CosmosWorld, frames: &StellarFrames) -> usize {
     use crate::gravity::CelestialSource;
     let mut registered = 0;
     for (name, star_frame) in &frames.stars {
         let Some(body) = mps_formula::stellar_bodies::stellar_body(name) else {
-            // 星表里有、引力源表里没有 —— 不该发生（两张表同源），跳过而非 panic。
+            // Present in the catalogue but not in the gravity-source table - should not happen (both tables share one source), so skip rather than panic.
             continue;
         };
         let mut source = CelestialSource::new(body, 0);
-        // **position 是帧内坐标**（源声明了 rame 时）。
+        // **position is an in-frame coordinate** (when the source declares a `frame`).
         //
-        // 恒星就在自己帧的原点，所以是 ZERO。这里**不要**填根帧坐标：
-        // CosmosWorld::localize_celestials_for 对「源帧 == 探针帧」的情形直接
-        // 返回 src.position（world.rs），也就是把它当帧内坐标。填根帧坐标会
-        // 让引力源跑到 4e16 m 外，引力变成 0——**而且不报错**（实测：200 步的
-        // 位移与「完全没有引力源」逐位相同）。
+        // The star sits at its own frame's origin, hence ZERO. Do **not** put root-frame coordinates here:
+        // `CosmosWorld::localize_celestials_for` returns `src.position` directly when "source frame == probe frame"
+        // (world.rs), i.e. it treats it as an in-frame coordinate. Putting root-frame coordinates here would
+        // send the gravity source 4e16 m away, make gravity 0 - **and raise no error** (measured: the 200-step
+        // displacement is bit-identical to "there is no gravity source at all").
         source.position = Vector::ZERO;
         source.frame = Some(*star_frame);
         world.add_celestial(source);
@@ -215,10 +215,10 @@ pub fn register_stellar_gravity(world: &mut CosmosWorld, frames: &StellarFrames)
     registered
 }
 
-/// 只注册**离太阳最近**的 `n` 颗恒星（按星表顺序，星表已按距离排序）。
+/// Register only the `n` stars **closest to the Sun** (in catalogue order, the catalogue is sorted by distance).
 ///
-/// 这是「性能敏感场景」的入口：29 颗全注册通常没必要，最近的几颗才是真正影响
-/// 轨道的。返回注册了几颗。
+/// This is the entry point for "performance-sensitive scenes": registering all 29 is usually unnecessary, and the nearest few are the ones
+/// that actually shape the orbit. Returns how many were registered.
 pub fn register_nearest_stellar_gravity(
     world: &mut CosmosWorld,
     frames: &StellarFrames,
@@ -231,13 +231,13 @@ pub fn register_nearest_stellar_gravity(
             continue;
         };
         let mut source = CelestialSource::new(body, 0);
-        // **position 是帧内坐标**（源声明了 rame 时）。
+        // **position is an in-frame coordinate** (when the source declares a `frame`).
         //
-        // 恒星就在自己帧的原点，所以是 ZERO。这里**不要**填根帧坐标：
-        // CosmosWorld::localize_celestials_for 对「源帧 == 探针帧」的情形直接
-        // 返回 src.position（world.rs），也就是把它当帧内坐标。填根帧坐标会
-        // 让引力源跑到 4e16 m 外，引力变成 0——**而且不报错**（实测：200 步的
-        // 位移与「完全没有引力源」逐位相同）。
+        // The star sits at its own frame's origin, hence ZERO. Do **not** put root-frame coordinates here:
+        // `CosmosWorld::localize_celestials_for` returns `src.position` directly when "source frame == probe frame"
+        // (world.rs), i.e. it treats it as an in-frame coordinate. Putting root-frame coordinates here would
+        // send the gravity source 4e16 m away, make gravity 0 - **and raise no error** (measured: the 200-step
+        // displacement is bit-identical to "there is no gravity source at all".
         source.position = Vector::ZERO;
         source.frame = Some(*star_frame);
         world.add_celestial(source);

@@ -31,9 +31,9 @@ pub fn ballistic_coefficient_checked(
     domain::divide(mass, denominator)
 }
 
-/// Bi-elliptic transfer total delta-V for triple-impulse maneuver.
+/// Bi-elliptic transfer total delta-V for a triple-impulse maneuver.
 /// Efficient when r2/r1 > 11.94 for coplanar transfers.
-/// `hohmann_transfer` 的 checked 变体：逐参数域校验并拒绝非有限中间量。
+/// Checked variant of `hohmann_transfer`: per-argument domain validation, rejecting non-finite intermediates.
 pub fn hohmann_transfer_checked(
     mu: f64,
     radius1: f64,
@@ -61,7 +61,7 @@ pub fn hohmann_transfer(mu: f64, radius1: f64, radius2: f64) -> Option<HohmannTr
     hohmann_transfer_checked(mu, radius1, radius2).ok()
 }
 
-/// `bi_elliptic_transfer_delta_v` 的 checked 变体。
+/// Checked variant of `bi_elliptic_transfer_delta_v`.
 pub fn bi_elliptic_transfer_delta_v_checked(
     mu: f64,
     r1: f64,
@@ -95,7 +95,7 @@ pub fn bi_elliptic_transfer_delta_v(
     bi_elliptic_transfer_delta_v_checked(mu, r1, r2, r_intermediate).ok()
 }
 
-/// `combined_maneuver_delta_v` 的 checked 变体。
+/// Checked variant of `combined_maneuver_delta_v`.
 pub fn combined_maneuver_delta_v_checked(
     mu: f64,
     r1: f64,

@@ -35,8 +35,8 @@ pub(crate) use crate::ffi::{
 
 // Numeric constants reused across submodules.
 pub(crate) const EPS: f64 = 1.0e-12;
-pub(crate) const SIGMA: f64 = 5.670_374_419e-8;
-pub(crate) const SPEED_OF_LIGHT: f64 = 299_792_458.0;
+pub(crate) const SIGMA: f64 = crate::constants::SIGMA_SB;
+pub(crate) const SPEED_OF_LIGHT: f64 = crate::constants::C;
 
 /// Returns `true` only if every element is finite (no NaN / infinity).
 pub(crate) fn finite(values: &[f64]) -> bool {
@@ -45,9 +45,11 @@ pub(crate) fn finite(values: &[f64]) -> bool {
 
 /// Clamps `value` into the `[−1.0, 1.0]` interval — used to keep square roots
 /// of `1 − x²` numerically safe.
-pub(crate) fn clamp_unit(value: f64) -> f64 {
-    value.clamp(-1.0, 1.0)
-}
+///
+/// Re-exported from [`crate::math`] so the crate has exactly one definition:
+/// this module used to carry its own copy while `integrators` inlined a third,
+/// unclamped expression.
+pub(crate) use crate::math::clamp_unit;
 
 /// Stumpff functions `c(z) = (1 − cos√z)/z` and `s(z) = (√z − sin√z)/(z√z)`,
 /// with the `z → 0` limiting forms `c(0) = ½`, `s(0) = 1/6` used by the

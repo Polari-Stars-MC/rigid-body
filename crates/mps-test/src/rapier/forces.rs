@@ -369,9 +369,9 @@ mod tests {
         assert_eq!(ec.len(), 1);
     }
 
-    // 从 mps-core/src/rapier/forces.rs 的内联 `mod tests` 搬来。
-    // 原测试还断言了 `find_by_type`/`len` 的中间状态，那两条上面已有覆盖；
-    // 这里保留它真正独有的那一条：按类型批量注销（`unregister_by_type`）。
+    // Moved here from the inline `mod tests` in mps-core/src/rapier/forces.rs.
+    // The original test also asserted the intermediate state of `find_by_type`/`len`, which the tests above already cover;
+    // only the genuinely unique one is kept here: batch unregister by type (`unregister_by_type`).
     #[test]
     fn unregister_by_type_removes_all_laws_of_that_type() {
         let mut reg = ForceRegistry::new();

@@ -1,22 +1,27 @@
-//! 官方 `SoftBody` 后端：把 mps 的软体授权数据镜像到 rapier v0.36 的软体上求解。
+//! Official `SoftBody` backend: mirrors the mps soft-body authority data onto rapier
+//! v0.36's soft body and lets that solve it.
 //!
-//! 迁移目标：软体的**求解**只有一个实现（官方 XPBD 元件 + 可变形碰撞体），mps 侧保留
-//! **授权**（增量 `add_particle` / `add_spring` / `add_triangle` / `add_tetrahedron`）与
-//! **查询**（粒子、能量、体积、应力）。89 个 `soft_body_*` C ABI 签名一个都不变。
+//! Migration goal: soft-body **solving** has exactly one implementation (the official
+//! XPBD elements + deformable colliders), while the mps side keeps **authority**
+//! (incremental `add_particle` / `add_spring` / `add_triangle` / `add_tetrahedron`) and
+//! **query** (particles, energy, volume, stress). Not one of the 89 `soft_body_*` C ABI
+//! signatures changes.
 //!
-//! ## 每步的两次同步
+//! ## Two synchronisations per step
 //!
 //! ```text
-//! prepare():  拓扑变了就重建官方体 → 位姿/速度推过去 → 扩展项写进 fork_extras → 每体重力
-//! pipeline.step(...)                      ← 官方求解（弹性/体积/接触/CCD）
-//! collect():  官方体的解写回授权数据      ← C ABI 的读接口拿到的就是本步结果
+//! prepare():  rebuild the official body when the topology changed → push pose/velocity → write extension terms into fork_extras → per-body gravity
+//! pipeline.step(...)                      ← official solve (elasticity/volume/contact/CCD)
+//! collect():  write the official body's solution back into the authority data ← the C ABI read interfaces return this step's result
 //! ```
 //!
-//! ## 扩展项的落点
+//! ## Where the extension terms land
 //!
-//! fork 独有的本构（风、气压、体级阻尼、温度场、粘弹性、各向异性、主动应变、内聚、
-//! 子步、撕裂三准则）已经在 rapier 里融合进官方求解路径（`dynamics::soft_body::
-//! fork_extras`），这里只负责把 mps 的字段翻译成设置调用。
+//! The fork-only constitutive behaviours (wind, pressure, body-level damping,
+//! temperature field, viscoelasticity, anisotropy, active strain, cohesion, substeps,
+//! the three tear criteria) are already fused into the official solve path inside
+//! rapier (`dynamics::soft_body::fork_extras`); this file only translates the mps
+//! fields into setter calls.
 
 use std::collections::{HashMap, HashSet};
 
@@ -31,18 +36,18 @@ use rapier3d::prelude::{
     ViscoelasticParams, Wind,
 };
 
-/// 软体求解后端。
+/// Soft-body solve backend.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum SoftBodyBackend {
-    /// fork 自研积分器（历史路径，逐步被官方后端取代）。
+    /// The fork's own integrator (the historical path, gradually replaced by the official backend).
     Fork,
-    /// rapier 官方 `SoftBody` 求解（默认：迁移目标）。
+    /// rapier's official `SoftBody` solve (the default: the migration target).
     #[default]
     Upstream,
 }
 
 impl SoftBodyBackend {
-    /// C ABI 模式值：`0` = fork，`1` = upstream。
+    /// C ABI mode values: `0` = fork, `1` = upstream.
     pub(crate) fn from_ffi(mode: u32) -> Option<Self> {
         match mode {
             0 => Some(Self::Fork),
@@ -52,11 +57,11 @@ impl SoftBodyBackend {
     }
 }
 
-/// 一个授权体在官方 `SoftBodySet` 里的镜像。
+/// The mirror of one authority body inside the official `SoftBodySet`.
 #[derive(Clone, Copy)]
 pub(crate) struct UpstreamSlot {
     pub(crate) handle: SoftBodyHandle,
-    /// 建体时的拓扑指纹：变了才重建（位置/速度每帧都变，不参与）。
+    /// Topology fingerprint taken when the body was built: only a change forces a rebuild (positions/velocities change every frame and take no part).
     topology: u64,
 }
 
@@ -65,7 +70,7 @@ fn mix(h: &mut u64, v: u64) {
     *h = h.wrapping_mul(0x1000_0000_01b3);
 }
 
-/// 拓扑指纹：粒子数、边、约束、面、体的数量与索引。
+/// Topology fingerprint: counts and indices of particles, edges, constraints, faces and bodies.
 fn topology_signature(body: &ForkSoftBody) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     mix(&mut h, body.particles.len() as u64);
@@ -115,10 +120,9 @@ fn topology_signature(body: &ForkSoftBody) -> u64 {
     h
 }
 
-/// 从授权数据建一个官方软体。
+/// Build one official soft body from the authority data.
 ///
-/// 边 = 弹簧 ∪ 距离约束的端点对（两者描述同一批结构边，只是不同求解器用）；有三角面时
-/// 同时注册表面，让官方可变形碰撞体生效；没有面拓扑的粒子云不建表面碰撞体。
+/// Edges = the endpoint pairs of springs ∪ distance constraints (both describe the same set of structural edges, just for different solvers); when triangle faces exist the surface is registered as well, so the official deformable collider takes effect; a particle cloud without face topology gets no surface collider.
 fn build(
     body: &ForkSoftBody,
     bodies: &mut RigidBodySet,
@@ -174,8 +178,9 @@ fn build(
         .edges(edges)
         .pinned_particles(pinned)
         .masses(masses)
-        // 每个软体可以有自己的重力：官方只认世界重力 × gravity_scale，所以这里关掉，
-        // 由 `prepare` 每步按 `body.gravity` 折算成粒子力。
+        // Each soft body may have its own gravity: the official solver only knows world
+        // gravity × gravity_scale, so it is switched off here and `prepare` converts
+        // `body.gravity` into particle forces every step.
         .gravity_scale(0.0)
         .can_sleep(true);
 
@@ -211,14 +216,15 @@ fn build(
     set.insert(builder, bodies, colliders)
 }
 
-/// 把授权数据里的扩展项翻译成 rapier 的 `fork_extras` 设置。
+/// Translate the extension terms of the authority data into rapier's `fork_extras` settings.
 fn sync_extras(sim: &mut rapier3d::prelude::SoftBody, body: &ForkSoftBody) {
     sim.set_wind_field(body.wind.map(|w| Wind {
         accel: w.accel,
         drag: w.drag,
     }));
-    // Phase 11 内压：官方求解器直接消费 `fork.pressure`（边界面压力），
-    // 这里必须逐帧同步（`soft_body_set_pressure` 只写授权数据）。
+    // Phase 11 internal pressure: the official solver consumes `fork.pressure` directly
+    // (a boundary-surface pressure), so it has to be synchronised every frame
+    // (`soft_body_set_pressure` only writes the authority data).
     sim.set_internal_pressure(body.pressure);
     let _ = sim.set_fork_damping(body.damping.clamp(0.0, 0.999));
     let _ = sim.set_thermal_field(body.temperature.map(|t| ThermalParams {
@@ -240,7 +246,7 @@ fn sync_extras(sim: &mut rapier3d::prelude::SoftBody, body: &ForkSoftBody) {
     }));
 }
 
-/// 步进前：按需重建、推进位姿/速度与每体重力。
+/// Before stepping: rebuild on demand, advance pose/velocity and per-body gravity.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn prepare(
     fork: &mut ForkSoftBodySet,
@@ -252,7 +258,7 @@ pub(crate) fn prepare(
     impulse_joints: &mut ImpulseJointSet,
     multibody_joints: &mut MultibodyJointSet,
 ) {
-    // 先清掉已经不在授权集合里的镜像（`soft_body_destroy` 只动授权数据）。
+    // First drop the mirrors that are no longer in the authority set (`soft_body_destroy` only touches the authority data).
     if !slots.is_empty() {
         let stale: Vec<u32> = slots
             .keys()
@@ -332,8 +338,10 @@ pub(crate) fn prepare(
         let Some(handle) = slots.get(&(id as u32)).map(|s| s.handle) else {
             continue;
         };
-        // 官方软体参与求解的前提（见 `collect_awake_bodies`）：根刚体必须在活动岛里、
-        // 不睡眠、已启用。mps 的软体没有碰撞体，岛不会自然把它算进来，所以每步显式唤醒。
+        // Prerequisite for an official soft body to take part in the solve (see
+        // `collect_awake_bodies`): the root rigid body must be in an active island, must not
+        // be sleeping and must be enabled. An mps soft body has no collider, so the island
+        // never picks it up on its own — hence the explicit wake every step.
         if !body.sleeping
             && let Some(root) = set.get(handle).map(|s| s.root_body())
             && let Some(rb) = bodies.get_mut(root)
@@ -345,11 +353,12 @@ pub(crate) fn prepare(
             continue;
         };
 
-        // 拓扑/外部参数：每次全量同步（都是廉价的字段赋值与 wake）。
+        // Topology/external parameters: fully synchronised every time (all of them cheap field assignments and wake calls).
         sync_extras(sim, body);
 
-        // 位姿/速度：授权数据是真相源。只在重建时整批推：每步回推等于把官方求解结果
-        // 当作“用户瞬移”覆盖掉，软体会被钉在原地。
+        // Pose/velocity: the authority data is the source of truth. The whole batch is only
+        // pushed on rebuild: pushing every step would overlay the official solve result as a
+        // "user teleport" and pin the soft body in place.
         sim.reset_forces(false);
         let n = sim.num_particles().min(body.particles.len());
         if rebuild {
@@ -357,8 +366,9 @@ pub(crate) fn prepare(
                 sim.set_particle_position(i, p.pos);
                 sim.set_particle_velocity(i, p.vel);
             }
-            // 绑定到刚体的粒子：官方有自己的 attachment（锚点按当前位姿算局部坐标），
-            // 重建时注册一次即可。
+            // Particles bound to a rigid body: the official solver has its own attachment
+            // (the anchor's local coordinates are computed from the current pose), and
+            // registering it once on rebuild is enough.
             // Bound particles are driven via kinematic target below, not the official
             // two-way attachment constraint (which would drag the rigid body back).
             for (i, p) in body.particles.iter().take(n).enumerate() {
@@ -368,7 +378,7 @@ pub(crate) fn prepare(
             }
         }
 
-        // 皮层蒙皮（LBS）：根据当前骨骼位姿计算目标位置，缓存供 collect() 覆盖。
+        // Skin deformation (LBS): compute the target positions from the current bone poses and cache them for collect() to overwrite.
         if let Some(skin) = &body.skin {
             if body.skin_targets.len() != body.particles.len() {
                 body.skin_targets = vec![rapier3d::math::Vector::ZERO; body.particles.len()];
@@ -397,10 +407,14 @@ pub(crate) fn prepare(
             }
         }
 
-        // 绑定到刚体的 pinned 质点：官方 attach_particle 是点对点约束，无法驱动 inv_mass=0
-        // 的质点，这里每步把它们设为运动学目标，实现 fork 的刚性跟随语义。
-        // 绑定到刚体的质点：fork 语义是刚性跟随，官方 attach_particle 是点对点约束且对
-        // pinned 质点失效；这里每步直接写位姿/速度实现刚性跟随。
+        // Pinned particles bound to a rigid body: the official attach_particle is a
+        // point-to-point constraint and cannot drive a particle with inv_mass=0, so here they
+        // are set as kinematic targets every step, reproducing the fork's rigid-follow
+        // semantics.
+        // Particles bound to a rigid body: the fork semantics are rigid following, while the
+        // official attach_particle is a point-to-point constraint with no effect on pinned
+        // particles; here the pose/velocity are written directly every step to get rigid
+        // following.
         for (i, p) in body.particles.iter().take(n).enumerate() {
             if let Some(anchor) = p.bound_body
                 && let Some(rb) = bodies.get(anchor)
@@ -422,7 +436,7 @@ pub(crate) fn prepare(
             }
         }
 
-        // 每体重力：官方 g 已关，这里按 fork 的 `gravity` 逐粒子施加。
+        // Per-body gravity: the official g is off, so it is applied per particle from the fork's `gravity`.
         let gravity = body.gravity;
         for (i, p) in body.particles.iter().take(n).enumerate() {
             let inv_mass = p.inv_mass;
@@ -433,9 +447,10 @@ pub(crate) fn prepare(
             sim.add_particle_force(i, gravity * mass, false);
         }
 
-        // 逐边静止长度：把每个弹簧/距离约束自己的 activation（主动应变）折算成官方边的
-        // rest length（`rest·(1 − γ)`）。官方的边顺序与 `build` 里一致：先 `springs`
-        // 后 `distance_constraints`，所以按下标直接对上。
+        // Per-edge rest length: convert each spring/distance constraint's own activation
+        // (active strain) into the official edge's rest length (`rest·(1 − γ)`). The official
+        // edge order matches `build` — `springs` first, then `distance_constraints` — so the
+        // indices line up directly.
         let base = body.springs.len();
         for (k, s) in body.springs.iter().enumerate() {
             sim.set_edge_rest_length(k, s.rest_length * (1.0 - s.activation.clamp(0.0, 1.0)));
@@ -444,9 +459,11 @@ pub(crate) fn prepare(
             sim.set_edge_rest_length(base + k, c.rest * (1.0 - c.activation.clamp(0.0, 1.0)));
         }
 
-        // 逐边刚度：fork 用的是 `Spring.stiffness`（N/m）与 `DistanceConstraint.compliance`
-        // （XPBD α），官方边用的是 `SpringCoefficients`（固有频率 Hz + 阻尼比）。这里做单调
-        // 换算：`f = √(k/m)/2π`；α 则取 `f = 1/(2π√(α·m))`，α→0 视为刚性（高频）。
+        // Per-edge stiffness: the fork uses `Spring.stiffness` (N/m) and
+        // `DistanceConstraint.compliance` (XPBD α), whereas the official edge uses
+        // `SpringCoefficients` (natural frequency in Hz + damping ratio). The conversion here
+        // is monotonic: `f = √(k/m)/2π`; for α, `f = 1/(2π√(α·m))`, with α→0 treated as rigid
+        // (high frequency).
         for (k, s) in body.springs.iter().enumerate() {
             let m = edge_mass(body, s.a, s.b);
             let f = (s.stiffness / m).sqrt() / (2.0 * std::f64::consts::PI);
@@ -472,17 +489,18 @@ pub(crate) fn prepare(
             sim.set_edge_compression_softness(base + k, Some(softness(fc)));
         }
 
-        // 授权数据的 `sleeping` 直接映射到官方的 enabled 开关：官方有自己的睡眠
-        // 体系（island + 根刚体），这里只保证“标记为睡着的软体不被推进”。
+        // The authority data's `sleeping` maps straight onto the official enabled switch: the
+        // official side has its own sleep system (island + root rigid body), and all that is
+        // guaranteed here is that "a soft body marked asleep is not advanced".
         sim.set_enabled(!body.sleeping);
-        // 授权数据是真相源：每步显式唤醒，否则官方会按根刚体的睡眠状态跳过求解。
+        // The authority data is the source of truth: wake explicitly every step, otherwise the official path skips the solve according to the root body's sleep state.
         if !body.sleeping {
             sim.wake_up();
         }
     }
 }
 
-/// 步进后：把官方体的解写回授权数据（C ABI 的读接口读授权数据）。
+/// After stepping: write the official body's solution back into the authority data (the C ABI read interfaces read the authority data).
 pub(crate) fn collect(
     fork: &mut ForkSoftBodySet,
     set: &SoftBodySet,
@@ -560,19 +578,19 @@ pub(crate) fn collect(
     fork.apply_cohesion();
 }
 
-/// 逐边换算用的阻尼比：接近临界阻尼，避免引入额外振荡。
+/// Damping ratio used by the per-edge conversion: close to critical damping, to avoid introducing extra oscillation.
 const EDGE_DAMPING_RATIO: Real = 0.7;
-/// 视为“刚性”的固有频率（Hz）。
+/// Natural frequency (Hz) treated as "rigid".
 const RIGID_FREQUENCY: Real = 120.0;
 
-/// 一条边的等效质量：两端粒子质量的平均值。
+/// Equivalent mass of one edge: the average of the two endpoint particles' masses.
 fn edge_mass(body: &ForkSoftBody, a: usize, b: usize) -> Real {
     let ma = body.particles.get(a).map(|p| p.mass()).unwrap_or(1.0);
     let mb = body.particles.get(b).map(|p| p.mass()).unwrap_or(1.0);
     ((ma + mb) * 0.5).max(1.0e-9)
 }
 
-/// 把固有频率折成官方边的软度系数（频率夹在合理区间内）。
+/// Fold a natural frequency into the official edge's softness coefficient (the frequency is clamped to a sensible range).
 fn softness(frequency: Real) -> SpringCoefficients<Real> {
     SpringCoefficients {
         natural_frequency: frequency.clamp(0.1, RIGID_FREQUENCY),

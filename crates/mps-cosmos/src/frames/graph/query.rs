@@ -1,9 +1,9 @@
-//! 查拓扑：深度、根、祖先关系、互相作用闸门、单级转动检查。
+//! Topology queries: depth, root, ancestry, the interaction gate, the single-level rotation check.
 //!
-//! 这一组全部是**只读**的，且都沿父链走。父链长度有硬上限
-//! （[`MAX_FRAME_DEPTH`](crate::frames::MAX_FRAME_DEPTH)），所以每个循环都必然
-//! 终止——但 `depth` 仍然显式检查上限并报 `DepthExceeded`：图理论上构造不出超深
-//! 链（建图时就拒），真出现了说明内部不一致，报错比死循环好。
+//! Everything here is **read-only** and walks the parent chain. The chain length has a hard cap
+//! ([`MAX_FRAME_DEPTH`](crate::frames::MAX_FRAME_DEPTH)), so every loop must
+//! terminate - yet `depth` still checks the cap explicitly and reports `DepthExceeded`: the graph cannot in theory be built into an over-deep
+//! chain (that is rejected at build time), so if it ever happens the internals are inconsistent, and an error beats an infinite loop.
 
 use super::FrameGraph;
 use crate::frames::{FrameError, FrameId};
@@ -12,8 +12,8 @@ use crate::sector::SectorIndex;
 use rapier3d::prelude::Vector;
 
 impl FrameGraph {
-    /// 遍历所有有效帧句柄（按下标升序）。FrameGraph 不暴露内部 Vec，所以
-    /// 「这个域下面有哪些帧」只能靠它 + [Self::is_ancestor]。
+    /// Iterate all live frame handles (ascending index). FrameGraph does not expose its internal Vec, so
+    /// "which frames live under this domain" can only be answered with this plus [Self::is_ancestor].
     pub fn ids(&self) -> impl Iterator<Item = FrameId> + '_ {
         self.frames
             .iter()
@@ -21,7 +21,7 @@ impl FrameGraph {
             .filter_map(|(i, f)| f.as_ref().map(|_| FrameId::from_index(i as u32)))
     }
 
-    /// 帧的深度（根 = 0）。
+    /// Depth of a frame (root = 0).
     pub fn depth(&self, id: FrameId) -> Result<u32, FrameError> {
         let mut depth = 0u32;
         let mut cur = id;
@@ -32,8 +32,8 @@ impl FrameGraph {
                 Some(parent) => {
                     depth += 1;
                     if depth > crate::frames::MAX_FRAME_DEPTH {
-                        // 图本身不可能构造出这种形状（add_child 会拒），
-                        // 出现即说明内部不一致，按深度错误上报而不是死循环。
+                        // The graph cannot be built into this shape (add_child rejects it),
+                        // so seeing it means the internals are inconsistent: report a depth error instead of looping forever.
                         return Err(FrameError::DepthExceeded);
                     }
                     cur = parent;
@@ -42,7 +42,7 @@ impl FrameGraph {
         }
     }
 
-    /// 所属根帧。
+    /// The root frame this frame belongs to.
     pub fn root_of(&self, id: FrameId) -> Result<FrameId, FrameError> {
         let mut cur = id;
         loop {
@@ -54,7 +54,7 @@ impl FrameGraph {
         }
     }
 
-    /// `a` 是否为 `b` 的祖先（含相等）。
+    /// Whether `a` is an ancestor of `b` (equality counts).
     pub fn is_ancestor(&self, a: FrameId, b: FrameId) -> bool {
         let mut cur = b;
         loop {
@@ -71,39 +71,39 @@ impl FrameGraph {
         }
     }
 
-    /// 层级闸门：两个帧是否允许直接计算相互作用。
+    /// Level gate: whether two frames may compute an interaction directly.
     ///
-    /// 规则是**祖先关系**（或同帧）：一条链上相邻的尺度共享同一片空间，可以做
-    /// 近场/远场计算；兄弟树（两个不同星系、两颗不同恒星）之间没有天然公共
-    /// 参考系，必须先显式建立桥接帧，否则不做。
+    /// The rule is **ancestry** (or the same frame): adjacent scales on one chain share the same space and may do
+    /// near-field / far-field computation; between sibling trees (two different galaxies, two different stars) there is no natural common
+    /// frame, so a bridge frame must be created explicitly first, otherwise no interaction is computed.
     ///
-    /// 这只是**层级**闸门，不回答「距离多远」——空间判据（近场阈值、软化半径）
-    /// 仍由调用方按各自物理决定。
+    /// This is only the **level** gate and does not answer "how far apart" - the spatial criterion (near-field threshold, softening radius)
+    /// is still up to the caller per its own physics.
     pub fn can_interact(&self, a: FrameId, b: FrameId) -> bool {
         self.is_ancestor(a, b) || self.is_ancestor(b, a)
     }
 
-    /// 检查本帧能否承载**转动帧动力学**：自身可以转，但祖先不得转动。
+    /// Check whether this frame can carry **rotating-frame dynamics**: it may rotate itself, but no ancestor may be rotating.
     ///
-    /// # 为什么祖先不能转
+    /// # Why ancestors must not rotate
     ///
-    /// 一级转动帧的伪力是标准形式：
+    /// The fictitious forces of a single-level rotating frame have the standard form:
     ///
     /// ```text
     /// a_rot = a_inertial − 2ω×v − ω×(ω×r)
     /// ```
     ///
-    /// 两级嵌套转动时，`a_inertial` 本身要先从惯性系变换到中间帧，`ω` 变成
-    /// 「各级角速度按姿态逐跳合成」的向量，`r` 也要变换——公式仍是同一组，
-    /// 但三项全都换了坐标系，而本 crate 目前没有逐跳变换的实现。
+    /// With two nested rotations, `a_inertial` itself first has to be transformed from the inertial frame into the intermediate frame, `ω` becomes
+    /// the vector obtained by composing the angular velocities hop by hop through the orientations, and `r` needs transforming too - the formulae are still the same set,
+    /// but all three terms are now in another coordinate system, and this crate does not implement hop-by-hop transforms yet.
     ///
-    /// 所以**显式拒绝**而不是近似：近似会在非共轴时静默算错（共轴时恰好对，
-    /// 那才是最难发现的 bug）。行星固连系（行星绕自身轴转、恒星系不转）是
-    /// 单级，正是本阶段要覆盖的情形。
+    /// So it is **rejected explicitly** rather than approximated: the approximation is silently wrong when the axes are not coaxial (it happens to be right when they are,
+    /// which is the hardest kind of bug to find). A planet-fixed frame (the planet spins about its own axis, the star frame does not) is
+    /// single-level, and that is exactly the case this stage is meant to cover.
     ///
-    /// 见 。
+    /// See .
     pub fn check_single_level_rotation(&self, id: FrameId) -> Result<Vector, FrameError> {
-        // 借用而不是复制：`Frame` 现在含 `BigInt`（域索引），不再是 `Copy`。
+        // Borrow rather than copy: `Frame` now contains a `BigInt` (the domain index) and is no longer `Copy`.
         let f = self.frame(id).ok_or(FrameError::UnknownFrame)?;
         let mut cur = f;
         while let Some(parent_id) = cur.parent() {
@@ -116,14 +116,14 @@ impl FrameGraph {
         Ok(cur.angular_velocity())
     }
 
-    /// 一个**星系坐标**点属于哪个星域——按该图里已有的星域帧的格点参数查。
+    /// Which sector a **galaxy-coordinate** point belongs to - looked up with the lattice parameters of the sector frames already in the graph.
     ///
-    /// 用法与语义：星域划分必须全局一致（同一星系只会用一种边长），所以这里取
-    /// **任一**星域帧的 `edge_exp`；图里还没有星域帧时返回 `None`（没有划分，
-    /// 无从谈归属）。用 `SectorLattice::index_of` 做精确除法，**不是**近似。
+    /// Usage and semantics: the sector subdivision has to be globally consistent (one galaxy uses a single edge length), so this takes
+    /// the `edge_exp` of **any** sector frame; when the graph has no sector frame yet it returns `None` (no subdivision,
+    /// so there is no membership to speak of). `SectorLattice::index_of` does it with exact division, **not** an approximation.
     ///
-    /// 注意 `add_child_leveled(.., Sector)` 建的帧不带格点参数，会被跳过——那种帧
-    /// 只是层级标记，不是区块。见 [`crate::frames::hierarchy::sector`]。
+    /// Note that a frame built by `add_child_leveled(.., Sector)` carries no lattice parameters and is skipped - such a frame
+    /// is only a level tag, not a block. See [`crate::frames::hierarchy::sector`].
     pub fn sector_of(&self, galaxy_local: Position) -> Option<SectorIndex> {
         let edge_exp = self
             .frames
@@ -133,13 +133,13 @@ impl FrameGraph {
         crate::sector::SectorLattice::new(edge_exp)?.index_of(galaxy_local)
     }
 
-    /// 一个**世界坐标**点属于哪个宇宙域——按该图里已有的域帧的格点参数查。
+    /// Which domain a **world-coordinate** point belongs to - looked up with the lattice parameters of the domain frames already in the graph.
     ///
-    /// 与 [`Self::sector_of`] 同构：图里还没有域帧时返回 `None`（没有划分，无从
-    /// 谈归属）。域索引是 `BigInt`，所以任意远的世界坐标都查得出唯一答案。
+    /// Isomorphic to [`Self::sector_of`]: it returns `None` when the graph has no domain frame yet (no subdivision, so
+    /// no membership). The domain index is a `BigInt`, so any world coordinate, however distant, has a single answer.
     ///
-    /// 注意结果是**粗**的：域边长远大于任何内部结构，而且 `f64 → BigInt` 只保留
-    /// f64 已有的有效位。这一级的职责是「归到哪一块」，不是精确分割。
+    /// Note that the result is **coarse**: the domain edge length is far larger than any internal structure, and `f64 → BigInt` keeps only
+    /// the significant bits f64 already had. This level's job is "which block does it fall into", not exact subdivision.
     pub fn domain_of(&self, world: Position) -> Option<crate::domain::DomainIndex> {
         let edge_exp = self
             .frames
@@ -148,14 +148,14 @@ impl FrameGraph {
             .find_map(|f| f.domain.as_ref().map(|d| d.edge_exp()))?;
         crate::domain::DomainLattice::new(edge_exp)?.index_of(world)
     }
-    /// 按**名字**查帧（第一个匹配；名字不必唯一）。
+    /// Look a frame up **by name** (first match; names need not be unique).
     ///
-    /// 名字是宿主与数据层之间的天然键：预置星表用恒星名、系外行星用行星名。有了
-    /// 这个入口，C ABI 就不必要求宿主保存帧号，也不必给 `build_*` 入口加输出数组。
+    /// The name is the natural key between the host and the data layer: the built-in star catalogue uses star names, exoplanets use planet names. With
+    /// this entry point the C ABI need not make the host store frame ids, and the `build_*` entry points need no output arrays.
     ///
-    /// 复杂度是 `O(n)` 线性扫描——帧数量是场景级的（几十到几百），不值得为它维护
-    /// 一张反向索引并在 `set_name` 时保持同步（那会引入「索引与真值不一致」这一整类
-    /// bug）。真的需要频繁按名字查时再优化。
+    /// The complexity is an `O(n)` linear scan - the frame count is scene-sized (tens to hundreds), not worth maintaining
+    /// a reverse index and keeping it in sync on `set_name` (that introduces the whole class of
+    /// "index disagrees with the truth" bugs). Optimise when frequent lookup by name is genuinely needed.
     pub fn frame_by_name(&self, name: &str) -> Option<FrameId> {
         self.frames
             .iter()
@@ -164,7 +164,7 @@ impl FrameGraph {
             .map(|f| f.id())
     }
 
-    /// 所有名字等于 `name` 的帧（同名帧在手工场景里是可能的）。
+    /// All frames whose name equals `name` (duplicate names are possible in hand-built scenes).
     pub fn frames_named<'a>(&'a self, name: &'a str) -> impl Iterator<Item = FrameId> + 'a {
         self.frames
             .iter()

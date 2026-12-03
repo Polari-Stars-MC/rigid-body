@@ -1,3 +1,5 @@
+use crate::rapier::ffi::types::{world_mut, world_ref};
+
 use rapier3d::prelude::{
     FixedJointBuilder, GenericJointBuilder, ImpulseJointHandle as RapierImpulseJointHandle,
     JointAxesMask, JointAxis, MotorModel, PrismaticJointBuilder, RevoluteJointBuilder,
@@ -10,7 +12,7 @@ use crate::rapier::error::{
 use crate::rapier::ffi::{
     Bool, ImpulseJointHandleRaw, JointAxisDesc, JointBuilderHandle, JointTypeDesc,
     RigidBodyHandleRaw, Vec3, WorldHandle, joint_axis_from_raw, joint_axis_to_rapier,
-    joint_type_from_raw, pack_impulse_joint_handle, unpack_impulse_joint_handle,
+    joint_type_from_raw, pack_impulse_joint_handle, unpack_live_impulse_joint,
     unpack_rigid_body_handle, vec3_finite, vec3_to_rapier,
 };
 use rapier3d::dynamics::MultibodyJointHandle as RapierMultibodyJointHandle;
@@ -434,7 +436,7 @@ fn build_and_insert(
 ) -> RapierImpulseJointHandle {
     let body1 = unpack_rigid_body_handle(body1);
     let body2 = unpack_rigid_body_handle(body2);
-    match builder {
+    let handle = match builder {
         JointBuilderKind::Fixed(builder) => {
             world
                 .inner
@@ -477,7 +479,14 @@ fn build_and_insert(
                 .impulse_joints
                 .insert(body1, body2, builder.build(), wake_up)
         }
-    }
+    };
+    // Registry insert: the raw encoding has no world identity, so every world
+    // records the handles it minted and lookups consult that set.
+    world
+        .inner
+        .live_joints
+        .insert(pack_impulse_joint_handle(handle));
+    handle
 }
 
 /// # Safety
@@ -494,13 +503,12 @@ pub extern "C" fn world_insert_impulse_joint(
     wake_up: Bool,
 ) -> ImpulseJointHandleRaw {
     ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return 0;
         };
-        // 裸指针取锁：避免锁守卫的借用与下方 &mut WorldHandle 冲突
-        let lock_ptr = &world.inner.query_lock as *const parking_lot::RwLock<()>;
-        let _query_lock = unsafe { (*lock_ptr).write() };
+        // Take the lock through a raw pointer: that keeps the lock guard's borrow
+        // from conflicting with the `&mut WorldHandle` below.
         if builder.is_null() {
             set_error(ERR_NULL_POINTER, "joint builder is null");
             return 0;
@@ -523,16 +531,18 @@ pub extern "C" fn world_remove_impulse_joint(
     wake_up: Bool,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
-        let _query_lock = world.inner.query_lock.write();
 
         world
             .inner
             .impulse_joints
-            .remove(unpack_impulse_joint_handle(handle), wake_up.0 != 0)
+            .remove(
+                unpack_live_impulse_joint(&world.inner.live_joints, handle),
+                wake_up.0 != 0,
+            )
             .is_some()
             .into()
     })
@@ -699,12 +709,10 @@ pub extern "C" fn world_insert_generic_joint(
     wake_up: Bool,
 ) -> ImpulseJointHandleRaw {
     ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return 0;
         };
-        let lock_ptr = &world.inner.query_lock as *const parking_lot::RwLock<()>;
-        let _query_lock = unsafe { (*lock_ptr).write() };
         if builder.is_null() {
             set_error(ERR_NULL_POINTER, "generic joint builder is null");
             return 0;
@@ -717,6 +725,10 @@ pub extern "C" fn world_insert_generic_joint(
                 .inner
                 .impulse_joints
                 .insert(b1, b2, builder.inner.build(), wake_up.0 != 0);
+        world
+            .inner
+            .live_joints
+            .insert(pack_impulse_joint_handle(handle));
         pack_impulse_joint_handle(handle)
     })
 }
@@ -730,7 +742,7 @@ pub extern "C" fn world_joint_axis_state(
     out_angle: *mut f64,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return crate::rapier::ffi::Bool::FALSE;
         };
@@ -738,7 +750,7 @@ pub extern "C" fn world_joint_axis_state(
             set_error(ERR_NULL_POINTER, "out_angle is null");
             return crate::rapier::ffi::Bool::FALSE;
         }
-        let handle = unpack_impulse_joint_handle(joint);
+        let handle = unpack_live_impulse_joint(&world.inner.live_joints, joint);
         let Some(ij) = world.inner.impulse_joints.get(handle) else {
             set_error(ERR_NOT_FOUND, "impulse joint not found");
             return crate::rapier::ffi::Bool::FALSE;
@@ -771,7 +783,7 @@ pub extern "C" fn world_joint_set_motor(
     max_force: f64,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return crate::rapier::ffi::Bool::FALSE;
         };
@@ -786,7 +798,7 @@ pub extern "C" fn world_joint_set_motor(
             set_error(ERR_INVALID_ARGUMENT, "invalid motor parameters");
             return crate::rapier::ffi::Bool::FALSE;
         }
-        let handle = unpack_impulse_joint_handle(joint);
+        let handle = unpack_live_impulse_joint(&world.inner.live_joints, joint);
         let Some(ij) = world.inner.impulse_joints.get_mut(handle, true) else {
             set_error(ERR_NOT_FOUND, "impulse joint not found");
             return crate::rapier::ffi::Bool::FALSE;
@@ -817,7 +829,7 @@ pub extern "C" fn world_batch_set_motor(
     max_forces: *const f64,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             return Bool::FALSE;
         };
         if count == 0
@@ -849,7 +861,7 @@ pub extern "C" fn world_batch_set_motor(
             {
                 return Bool::FALSE;
             }
-            let handle = unpack_impulse_joint_handle(joints[i]);
+            let handle = unpack_live_impulse_joint(&world.inner.live_joints, joints[i]);
             let Some(ij) = world.inner.impulse_joints.get_mut(handle, true) else {
                 return Bool::FALSE;
             };
@@ -876,7 +888,7 @@ pub extern "C" fn world_batch_joint_axis_state(
     out: *mut f64,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             return Bool::FALSE;
         };
         if count == 0 || count > 65536 || joints.is_null() || axes.is_null() || out.is_null() {
@@ -887,7 +899,7 @@ pub extern "C" fn world_batch_joint_axis_state(
         let axes = unsafe { std::slice::from_raw_parts(axes, count) };
         let out = unsafe { std::slice::from_raw_parts_mut(out, count) };
         for i in 0..count {
-            let handle = unpack_impulse_joint_handle(joints[i]);
+            let handle = unpack_live_impulse_joint(&world.inner.live_joints, joints[i]);
             let Some(ij) = world.inner.impulse_joints.get(handle) else {
                 return Bool::FALSE;
             };
@@ -928,7 +940,7 @@ pub extern "C" fn world_joint_step_to_capped(
         return Bool::FALSE;
     }
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -936,7 +948,7 @@ pub extern "C" fn world_joint_step_to_capped(
             set_error(ERR_INVALID_ARGUMENT, "target is not finite");
             return Bool::FALSE;
         }
-        let handle = unpack_impulse_joint_handle(joint);
+        let handle = unpack_live_impulse_joint(&world.inner.live_joints, joint);
 
         let h1;
         let h2;
@@ -1021,14 +1033,14 @@ pub extern "C" fn world_joint_step_to_capped(
     })
 }
 
-// ======================= 多体关节（multibody joint）=======================
-// Rapier 两套关节系统：
-//   * impulse joint   —— 迭代约束求解（world_insert_impulse_joint 那一套）
-//   * multibody joint —— 多体求解器直接解运动方程（MultibodyJointSet）
-// 多体关节对串联机构/马达更稳，这里给 Java 暴露通用入口。
+// ======================= Multibody joints =======================
+// Rapier has two joint systems:
+//   * impulse joint   -- iterative constraint solving (the world_insert_impulse_joint family)
+//   * multibody joint -- a multibody solver that solves the equations of motion directly (MultibodyJointSet)
+// Multibody joints are more stable for serial mechanisms / motors, so a generic entry point is exposed to Java here.
 
 fn pack_multibody_joint_handle(handle: RapierMultibodyJointHandle) -> u64 {
-    // +1 偏移：0 留给「失败」（JNI 层的 handle_or_fail 只认 0）
+    // +1 offset: 0 is reserved for "failure" (the JNI layer's handle_or_fail only knows 0)
     let (index, generation) = handle.into_raw_parts();
     (((generation as u64) << 32) | (index as u64)) + 1
 }
@@ -1050,10 +1062,10 @@ fn multibody_joint_from_builder(builder: JointBuilderKind) -> rapier3d::prelude:
     }
 }
 
-/// 用 multibody joint 连接两个刚体（解运动方程那套），返回 handle；`u64::MAX` = 失败。
+/// Connect two rigid bodies with a multibody joint (the equations-of-motion variant) and return the handle; `u64::MAX` = failure.
 ///
 /// # Safety
-/// `world` / `builder` 必须是有效指针，调用后 builder 所有权转移给本函数。
+/// `world` / `builder` must be valid pointers; after the call the builder's ownership transfers to this function.
 #[unsafe(no_mangle)]
 pub extern "C" fn world_insert_multibody_joint(
     world: *mut WorldHandle,
@@ -1063,12 +1075,10 @@ pub extern "C" fn world_insert_multibody_joint(
     wake_up: Bool,
 ) -> u64 {
     ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return 0;
         };
-        let lock_ptr = &world.inner.query_lock as *const parking_lot::RwLock<()>;
-        let _query_lock = unsafe { (*lock_ptr).write() };
         if builder.is_null() {
             set_error(ERR_NULL_POINTER, "joint builder is null");
             return 0;
@@ -1095,7 +1105,7 @@ pub extern "C" fn world_insert_multibody_joint(
     })
 }
 
-/// 设置 multibody joint 的弹簧马达（目标角度 + 刚度）。
+/// Set the spring motor of a multibody joint (target angle + stiffness).
 #[unsafe(no_mangle)]
 pub extern "C" fn world_multibody_joint_set_motor(
     world: *mut WorldHandle,
@@ -1105,7 +1115,7 @@ pub extern "C" fn world_multibody_joint_set_motor(
     stiffness: f64,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -1129,25 +1139,28 @@ pub extern "C" fn world_multibody_joint_set_motor(
     })
 }
 
-/// 设置 multibody joint 某个轴的**力矩上限** `[N·m]` 或 **力上限** `[N]`。
+/// Set the **torque limit** `[N·m]` or **force limit** `[N]` of one axis of a multibody joint.
 ///
-/// 弹簧产生的广义力 `−k·(q − rest) − c·v` 在进入求解器前被 clamp 到
-/// `±max_force`。这对应 impulse joint 那边 `world_joint_set_motor` 的
-/// `max_force` 参数，是 multibody 路径此前缺失的能力。
+/// The generalized force produced by the spring, `−k·(q − rest) − c·v`, is clamped to
+/// `±max_force` before it reaches the solver. This corresponds to the `max_force`
+/// argument of `world_joint_set_motor` on the impulse-joint side and is a capability
+/// the multibody path was missing.
 ///
-/// # 为什么需要它
+/// # Why it is needed
 ///
-/// 真实电机的可用转矩是**转速的函数**，不是一个常数。没有这个上限，调用方
-/// 只能"挑一个刚度然后祈祷"，无法表达"这台电机在这个转速下最多出这么多力"。
-/// 有了它，调用方按 [`mps_formula::motors`] 的模型每步算出包络再写进来，
-/// 九种电机模型就同时适用于两条关节路径。
+/// A real motor's available torque is a **function of speed**, not a constant. Without
+/// this limit a caller can only "pick a stiffness and pray", and cannot express "this
+/// motor produces at most this much force at this speed". With it, the caller computes
+/// the envelope every step from the [`mps_formula::motors`] model and writes it in, so
+/// the nine motor models apply to both joint paths at once.
 ///
-/// `max_force = f64::MAX` 表示不设限（默认）。`max_force = 0` 让该轴完全不
-/// 出力，但保留弹簧参数——比拆掉再重建便宜。
+/// `max_force = f64::MAX` means no limit (the default). `max_force = 0` makes that axis
+/// produce no force at all while keeping the spring parameters — cheaper than removing
+/// the joint and rebuilding it.
 ///
 /// # Safety
 ///
-/// `world` 必须是 `world_create` 返回且尚未销毁的指针。
+/// `world` must be a pointer returned by `world_create` and not yet destroyed.
 #[unsafe(no_mangle)]
 pub extern "C" fn world_multibody_joint_set_max_force(
     world: *mut WorldHandle,
@@ -1156,7 +1169,7 @@ pub extern "C" fn world_multibody_joint_set_max_force(
     max_force: f64,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -1182,11 +1195,11 @@ pub extern "C" fn world_multibody_joint_set_max_force(
     })
 }
 
-/// `u8` 返回变体，语义同 [`world_multibody_joint_set_max_force`]。
+/// The `u8`-returning variant; semantics as in [`world_multibody_joint_set_max_force`].
 ///
 /// # Safety
 ///
-/// 同 [`world_multibody_joint_set_max_force`]。
+/// Same as [`world_multibody_joint_set_max_force`].
 #[unsafe(no_mangle)]
 pub extern "C" fn world_multibody_joint_set_max_force_flag(
     world: *mut WorldHandle,
@@ -1199,11 +1212,11 @@ pub extern "C" fn world_multibody_joint_set_max_force_flag(
     })
 }
 
-/// 读 multibody joint 某个轴的力矩/力上限；失败返回 `NaN`。
+/// Read the torque/force limit of one axis of a multibody joint; returns `NaN` on failure.
 ///
 /// # Safety
 ///
-/// `world` 必须是 `world_create` 返回且尚未销毁的指针。
+/// `world` must be a pointer returned by `world_create` and not yet destroyed.
 #[unsafe(no_mangle)]
 pub extern "C" fn world_multibody_joint_get_max_force(
     world: *mut WorldHandle,
@@ -1211,7 +1224,7 @@ pub extern "C" fn world_multibody_joint_get_max_force(
     axis: u32,
 ) -> f64 {
     ffi_guard(f64::NAN, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return f64::NAN;
         };
@@ -1230,15 +1243,16 @@ pub extern "C" fn world_multibody_joint_get_max_force(
     })
 }
 
-/// 读 multibody joint 某个轴的**广义速度** `[rad/s]` 或 `[m/s]`；失败返回 `NaN`。
+/// Read the **generalized velocity** `[rad/s]` or `[m/s]` of one axis of a multibody joint; returns `NaN` on failure.
 ///
-/// 这是 multibody 驱动体的**权威**速度：求解器每步用广义速度覆盖刚体的
-/// `vels`，所以读刚体 `angvel` 拿到的值可能已被覆盖。要按
-/// [`mps_formula::motors`] 的 `torque_at_speed(ω)` 算包络，必须从这里读 ω。
+/// This is the **authoritative** velocity of a multibody-driven body: every step the
+/// solver overwrites the body's `vels` with the generalized velocity, so the `angvel`
+/// read back from the body may already have been overwritten. To compute the envelope
+/// through `torque_at_speed(ω)` of [`mps_formula::motors`], ω must be read here.
 ///
 /// # Safety
 ///
-/// `world` 必须是 `world_create` 返回且尚未销毁的指针。
+/// `world` must be a pointer returned by `world_create` and not yet destroyed.
 #[unsafe(no_mangle)]
 pub extern "C" fn world_multibody_joint_get_velocity(
     world: *mut WorldHandle,
@@ -1246,7 +1260,7 @@ pub extern "C" fn world_multibody_joint_get_velocity(
     axis: u32,
 ) -> f64 {
     ffi_guard(f64::NAN, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return f64::NAN;
         };
@@ -1265,23 +1279,27 @@ pub extern "C" fn world_multibody_joint_get_velocity(
     })
 }
 
-/// 设置 multibody joint 弹簧的阻尼系数（`F = −k(q − rest) − c·v`）。
+/// Set the damping coefficient of a multibody joint's spring (`F = −k(q − rest) − c·v`).
 ///
-/// 与 `stiffness` 相互独立。弹簧本身已经带一个隐式 `−k·dt·v` 项（backward-Euler
-/// 一致性要求），所以它的阻尼被锁死在 `c = k`：刚度调高时阻尼自动跟着涨，
-/// 无法单独要「高阻尼、低刚度」的刹车特性。
+/// It is independent of `stiffness`. The spring itself already carries an implicit
+/// `−k·dt·v` term (required by backward-Euler consistency), which pins its damping at
+/// `c = k`: raising the stiffness automatically raises the damping, so a "high damping,
+/// low stiffness" braking behaviour cannot be requested on its own.
 ///
-/// `damping = 0` 恢复改动前的行为（逐位相同）。`damping` 必须有限且 `>= 0`。
+/// `damping = 0` restores the pre-change behaviour (bit-identical). `damping` must be
+/// finite and `>= 0`.
 ///
-/// # 为什么这是「刹车」而不是又一个伺服
+/// # Why this is a "brake" and not just another servo
 ///
-/// 伺服（`k > 0`）只能把关节驱向某个目标角：松手时不写目标，弹簧就继续把
-/// 关节拉回最后写入的那个角度，于是物体在目标两侧反复振荡。纯阻尼
-/// （`k = 0, c > 0`）没有目标角，只消耗角速度，关节会真正停下来。
+/// A servo (`k > 0`) can only drive the joint towards a target angle: when the caller
+/// lets go without writing a target, the spring keeps pulling the joint back to the
+/// last angle written, so the body oscillates around the target. Pure damping
+/// (`k = 0, c > 0`) has no target angle and only drains angular velocity, so the joint
+/// really stops.
 ///
 /// # Safety
 ///
-/// `world` 必须是 `world_create` 返回且尚未销毁的指针。
+/// `world` must be a pointer returned by `world_create` and not yet destroyed.
 #[unsafe(no_mangle)]
 pub extern "C" fn world_multibody_joint_set_spring_damping(
     world: *mut WorldHandle,
@@ -1290,7 +1308,7 @@ pub extern "C" fn world_multibody_joint_set_spring_damping(
     damping: f64,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -1317,11 +1335,11 @@ pub extern "C" fn world_multibody_joint_set_spring_damping(
     })
 }
 
-/// `u8` 返回变体，语义同 [`world_multibody_joint_set_spring_damping`]。
+/// The `u8`-returning variant; semantics as in [`world_multibody_joint_set_spring_damping`].
 ///
 /// # Safety
 ///
-/// 同 [`world_multibody_joint_set_spring_damping`]。
+/// Same as [`world_multibody_joint_set_spring_damping`].
 #[unsafe(no_mangle)]
 pub extern "C" fn world_multibody_joint_set_spring_damping_flag(
     world: *mut WorldHandle,
@@ -1334,17 +1352,20 @@ pub extern "C" fn world_multibody_joint_set_spring_damping_flag(
     })
 }
 
-/// 让 multibody joint 的某个轴进入「刹车」状态：关掉位置刚度，只留阻尼。
+/// Put one axis of a multibody joint into the "brake" state: turn the position
+/// stiffness off and keep only damping.
 ///
-/// 等价于 `set_motor(target, 0.0)` + `set_spring_damping(damping)`，封成一个
-/// 入口是因为这两步必须同时做——只关刚度不关阻尼，关节会自由漂移；只加阻尼
-/// 不关刚度，弹簧仍会把关节拉回旧目标。
+/// Equivalent to `set_motor(target, 0.0)` + `set_spring_damping(damping)`; it is one
+/// entry point because both steps must happen together — turning off only the stiffness
+/// lets the joint drift freely, and adding only damping still lets the spring pull the
+/// joint back to the old target.
 ///
-/// `damping <= 0` 表示不刹车（恢复自由），此时刚度一并清零。
+/// `damping <= 0` means no braking (back to free), in which case the stiffness is
+/// cleared as well.
 ///
 /// # Safety
 ///
-/// `world` 必须是 `world_create` 返回且尚未销毁的指针。
+/// `world` must be a pointer returned by `world_create` and not yet destroyed.
 #[unsafe(no_mangle)]
 pub extern "C" fn world_multibody_joint_brake(
     world: *mut WorldHandle,
@@ -1353,7 +1374,7 @@ pub extern "C" fn world_multibody_joint_brake(
     damping: f64,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -1370,7 +1391,7 @@ pub extern "C" fn world_multibody_joint_brake(
             return Bool::FALSE;
         };
         let dof = joint_axis_to_rapier(joint_axis_from_raw(axis)) as usize;
-        // 关掉位置刚度：rest 锚到当前角，即使 k 残留也不产生回复力。
+        // Turn the position stiffness off: rest is anchored to the current angle, so even a residual k produces no restoring force.
         let current = match mb.link(link_id) {
             Some(link) => link.joint.coordinate(dof),
             None => {
@@ -1385,10 +1406,11 @@ pub extern "C" fn world_multibody_joint_brake(
             set_error(ERR_NOT_FOUND, "multibody link not found");
             return Bool::FALSE;
         }
-        // 真正让刹车生效的是 multibody 的逐 DoF 阻尼向量（求解器里以
-        // `dt·d` 进质量矩阵对角）。它的默认值由 `default_damping` 给每个自由
-        // 角 DoF 填 0.1——相对 `MOTOR_STIFFNESS = 1e7` 等于没有，这正是电机
-        // 松手后刹不住的数值根源。这里把它覆盖成调用方要的值。
+        // What actually makes the brake work is the multibody per-DoF damping vector
+        // (it enters the mass-matrix diagonal as `dt·d`). `default_damping` fills every
+        // free angular DoF with 0.1 — against `MOTOR_STIFFNESS = 1e7` that is
+        // effectively nothing, which is exactly the numerical reason a motor cannot
+        // stop after release. Here it is overwritten with the caller's value.
         if !mb.set_joint_damping(link_id, dof, damping) {
             set_error(ERR_INVALID_ARGUMENT, "cannot damp that joint axis");
             return Bool::FALSE;
@@ -1398,11 +1420,11 @@ pub extern "C" fn world_multibody_joint_brake(
     })
 }
 
-/// `u8` 返回变体，语义同 [`world_multibody_joint_brake`]。
+/// The `u8`-returning variant; semantics as in [`world_multibody_joint_brake`].
 ///
 /// # Safety
 ///
-/// 同 [`world_multibody_joint_brake`]。
+/// Same as [`world_multibody_joint_brake`].
 #[unsafe(no_mangle)]
 pub extern "C" fn world_multibody_joint_brake_flag(
     world: *mut WorldHandle,
@@ -1415,18 +1437,20 @@ pub extern "C" fn world_multibody_joint_brake_flag(
     })
 }
 
-/// 读 multibody joint 在 `axis` 上的广义坐标（角度或位移）。
+/// Read the generalized coordinate (angle or displacement) of a multibody joint on `axis`.
 ///
-/// 挂在 multibody 上的刚体，其 `rigid_body_get_angvel` **不是**权威状态：
-/// `multibody::update_velocities` 每步用求解器结果覆盖 `bodies.vels`。要观察
-/// 刹车是否生效，必须读关节自己的坐标，也就是这个入口。
+/// For a body attached to a multibody, `rigid_body_get_angvel` is **not** the
+/// authoritative state: `multibody::update_velocities` overwrites `bodies.vels` with the
+/// solver result every step. To observe whether braking took effect, the joint's own
+/// coordinate has to be read — that is this entry point.
 ///
-/// 失败返回 `NaN`。用 `world_multibody_joint_get_coordinate` 的正常路径判断成功：
-/// `f64` 返回型无法携带错误码，调用方读 `abi_last_error_code`。
+/// Returns `NaN` on failure. Success is judged the normal way for
+/// `world_multibody_joint_get_coordinate`: an `f64` return type cannot carry an error
+/// code, so the caller reads `abi_last_error_code`.
 ///
 /// # Safety
 ///
-/// `world` 必须是 `world_create` 返回且尚未销毁的指针。
+/// `world` must be a pointer returned by `world_create` and not yet destroyed.
 #[unsafe(no_mangle)]
 pub extern "C" fn world_multibody_joint_get_coordinate(
     world: *mut WorldHandle,
@@ -1434,7 +1458,7 @@ pub extern "C" fn world_multibody_joint_get_coordinate(
     axis: u32,
 ) -> f64 {
     ffi_guard(f64::NAN, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return f64::NAN;
         };
@@ -1453,7 +1477,7 @@ pub extern "C" fn world_multibody_joint_get_coordinate(
     })
 }
 
-/// 移除 multibody joint。
+/// Remove a multibody joint.
 #[unsafe(no_mangle)]
 pub extern "C" fn world_remove_multibody_joint(
     world: *mut WorldHandle,
@@ -1461,7 +1485,7 @@ pub extern "C" fn world_remove_multibody_joint(
     wake_up: Bool,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };

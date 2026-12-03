@@ -28,7 +28,7 @@ pub fn Arena() -> Element {
             p { class: "p-muted", { t!("arena-layout-desc") } }
             div { class: "code-block",
                 pre { code {
-                    "┌──────────────── Arena Header ────────────────┐\n│ magic • version • body_count • slots_capacity │\n├──────────────────┬─────────────────────────────┤\n│ BodySlot[N]      │ position • rotation         │\n│  (SoA fields)    │ linear_vel • angular_vel    │\n│                  │ force_accum • torque_accum  │\n├──────────────────┼─────────────────────────────┤\n│ Holes ring       │ 复用被删除槽位的索引         │\n│ RingBuffer<u32>  │ O(1) alloc / free            │\n└──────────────────┴─────────────────────────────┘"
+                    "┌──────────────── Arena Header ────────────────┐\n│ magic • version • body_count • slots_capacity │\n├──────────────────┬─────────────────────────────┤\n│ BodySlot[N]      │ position • rotation         │\n│  (SoA fields)    │ linear_vel • angular_vel    │\n│                  │ force_accum • torque_accum  │\n├──────────────────┼─────────────────────────────┤\n│ Holes ring       │ reuse freed slot index        │\n│ RingBuffer<u32>  │ O(1) alloc / free            │\n└──────────────────┴─────────────────────────────┘"
                 } }
             }
         }

@@ -1,38 +1,65 @@
-//! 源 crate 不得内联 `#[cfg(test)]` 模块（ / BOUNDARY.md「测试边界」）。
+//! Source crates must not inline `#[cfg(test)]` modules (BOUNDARY.md, "test boundary").
 //!
-//! 规则原文：**全部集成测试放在 `mps-test`**，源 crate 不另放一套内联测试来
-//! 代替镜像。`verify_module_mirror` 只比对目录清单，看不见「源文件里自己长出
-//! 来的 `mod tests`」——这类测试不进 `mps-test`，因此：
+//! The rule as written: **all integration tests live in `mps-test`**; a source crate
+//! must not keep a second, inline set of tests in place of the mirror.
+//! `verify_module_mirror` only compares directory listings, so it cannot see a
+//! `mod tests` that grew inside a source file — such tests never enter `mps-test`,
+//! and therefore:
 //!
-//! - 它的 `#[test]` 不进文档站的计数口径，但会真的跑（= 计数与实际不一致）；
-//! - 它绕过了镜像规则：新增模块时没人被迫补 `mps-test` 侧文件；
-//! - 它在 `mps-core` 这样的 `cdylib` 里被一起编进去，测试配置和宿主配置纠缠
-//!   在一起（ 的背景原话）。
+//! - their `#[test]` functions stay outside the documentation site's counting
+//!   convention while still really running (= the count disagrees with reality);
+//! - they bypass the mirror rule: adding a module no longer forces anyone to add
+//!   the `mps-test` side file;
+//! - they are compiled into a `cdylib` like `mps-core`, entangling the test profile
+//!   with the host profile.
 //!
-//! 守卫落地时仓库里有 3 处违规，全部是「顺手在源文件里补了个断言」：
-//! `cross_validate.rs`（4 个）、`forces.rs`（1 个）、`mps-web/src/lib.rs`（1 个）。
+//! When this guard landed the repository had 3 violations, all of the form "someone
+//! slipped an assertion into the source file while passing by": `cross_validate.rs`
+//! (4), `forces.rs` (1), `mps-web/src/lib.rs` (1).
 //!
-//! `mps-web` 是文档站，不是  点名的那三个源 crate；它的 i18n 守卫测试
-//! 需要在自身 crate 内取 `CARGO_MANIFEST_DIR` 下的 locale 文件，且 `mps-web`
-//! 不依赖 `mps-test`（BOUNDARY.md 禁止文档站链接模拟器）。所以它在下面的白名单
-//! 里，并且只豁免 `mps-*` 里它一个。
+//! `mps-web` is the documentation site, not one of the three source crates the rule
+//! names; its i18n guard test needs to read the locale files under
+//! `CARGO_MANIFEST_DIR` from inside its own crate, and `mps-web` does not depend on
+//! `mps-test` (BOUNDARY.md forbids the documentation site from linking the
+//! simulator). So it is in the allow-list below, and it is the only `mps-*` crate
+//! exempted.
 //!
-//! 白名单**不是**给「先放着」留的口子：往里加条目等于改 ，要写明理由。
+//! The allow-list is **not** a loophole for "leave it for now": adding an entry is a
+//! change to the rule itself and needs a written reason.
 
 #[cfg(test)]
 mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
 
-    /// 允许内联 `#[cfg(test)]` 的 crate，附理由。
+    /// Crates allowed to inline `#[cfg(test)]`, each with a reason.
     ///
-    /// 键是 crate 目录名。空理由列表以外的东西一律算违规。
-    const ALLOWED: &[(&str, &str)] = &[(
-        "mps-web",
-        "文档站的 i18n 覆盖测试必须在自身 crate 内读 src/i18n/locales；\
-         mps-web 不依赖 mps-test（BOUNDARY.md：文档站不链接模拟器），\
-         而  点名的是 mps-core / mps-formula / mps-cosmos 三个源 crate",
-    )];
+    /// The key is the crate directory name. Anything beyond an empty reason list
+    /// counts as a violation.
+    const ALLOWED: &[(&str, &str)] = &[
+        (
+            "mps-web",
+            "The documentation site's i18n coverage test has to read src/i18n/locales \
+             from inside its own crate; mps-web does not depend on mps-test \
+             (BOUNDARY.md: the documentation site does not link the simulator), and \
+             the rule names mps-core / mps-formula / mps-cosmos as the three source \
+             crates",
+        ),
+        (
+            "xtask",
+            "Workspace tooling, not a source crate: its tests exercise private \
+             helpers (the Java layout solver, the acceptance-gate step parser) that \
+             the mps-test mirror cannot reach, and mps-test does not depend on \
+             xtask. The rule this guard enforces names mps-core / mps-formula / \
+             mps-cosmos.",
+        ),
+        (
+            "mps-bindgen-macro",
+            "Proc-macro crate, same reason as xtask: the argument parsers are only \
+             reachable from inside the crate, and no source crate links it as a \
+             test dependency.",
+        ),
+    ];
 
     fn project_root() -> PathBuf {
         let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -51,7 +78,7 @@ mod tests {
             let path = entry.path();
             if path.is_dir() {
                 let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-                // vendored fork 是自己 workspace、自己测试基线。
+                // The vendored fork has its own workspace and its own test baseline.
                 if name == "rapier" || name == "target" {
                     continue;
                 }
@@ -62,9 +89,10 @@ mod tests {
         }
     }
 
-    /// 真实的内联测试模块：一行去掉注释后形如 `mod <name> {`（可带 `pub`），
-    /// 且判断依据只看**是否被 `#[cfg(test)]` 直接前置**。裸 `mod tests` 也会被
-    /// 抓到，因为它是靠 `#[cfg(test)]` 才不进 release 的。
+    /// A real inline test module: after comments are stripped, a line looks like
+    /// `mod <name> {` (optionally with `pub`), and the only evidence that counts is
+    /// **whether `#[cfg(test)]` directly precedes it**. A bare `mod tests` is caught
+    /// as well, because it is `#[cfg(test)]` that keeps it out of release.
     #[test]
     fn source_crates_have_no_inline_cfg_test_modules() {
         let root = project_root();
@@ -81,7 +109,7 @@ mod tests {
                 continue;
             }
             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            // 跳过测试 crate 自身与 vendored 桩目录。
+            // Skip the test crate itself and the vendored stub directory.
             if name == "mps-test" || name == "rapier3d-f64" {
                 continue;
             }
@@ -127,20 +155,25 @@ mod tests {
 
         assert!(
             offenders.is_empty(),
-            "源 crate 里出现了内联 `#[cfg(test)]` 模块—— 规定全部集成测试放 \
-             mps-test 并按源模块镜像：{offenders:#?}\n  \
-             修法：把断言搬到 `crates/mps-test/src/<层>/<同名模块>.rs`，并在对应 \
-             `mod` 树里挂上；源文件只保留实现。\n  \
-             如果是新建的守卫测试而非业务断言，它应当住在本 crate（mps-test）里，\
-             而不是住进被它检查的 crate。\n  \
-             例外只经由本文件的 ALLOWED 表（附理由），不要就地 #[allow]。"
+            "inline `#[cfg(test)]` modules appeared in a source crate — the rule \
+             requires every integration test to live in mps-test and mirror its \
+             source module: {offenders:#?}\n  \
+             Fix: move the assertions to `crates/mps-test/src/<layer>/<same_module>.rs` \
+             and hang them on the matching \
+             `mod` tree; the source file keeps only the implementation.\n  \
+             If it is a new guard test rather than a behaviour assertion, it belongs \
+             in this crate (mps-test), \
+             not inside the crate it inspects.\n  \
+             Exceptions go only through this file's ALLOWED table (with a reason); \
+             do not add #[allow] on the spot."
         );
 
-        // 白名单条目必须真的还在用，否则它会变成永久的静默豁免。
+        // Allow-list entries must still be genuinely in use, otherwise they become a
+        // permanent silent exemption.
         for (name, reason) in ALLOWED {
             assert!(
                 !reason.trim().is_empty(),
-                "ALLOWED 里 {name} 没有写理由——豁免必须能自解释"
+                "ALLOWED entry {name} has no reason — an exemption must explain itself"
             );
         }
     }

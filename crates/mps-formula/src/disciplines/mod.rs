@@ -1,30 +1,30 @@
-//! 学科公开目录模块（按一级学科分类）。
+//! Public discipline catalogue module (grouped by first-level discipline).
 //!
-//! 本模块收录 `mps-formula` 公式库覆盖的物理/应用数学一级学科，与
-//! `scientists` 模块通过 `field_id` 对齐。每个学科对应 `disciplines/<id>.rs`
-//! 一个子文件（存放该学科的 `DISCIPLINE` 常量）。纯数据模块，仅提供只读
-//! 访问函数，不依赖 Rapier 或 `WorldHandle`，并经 `mps-core` 重导出供
-//! Java/JNI 调用。
+//! This module collects the physics / applied-mathematics first-level disciplines covered by the
+//! `mps-formula` formula library, aligned with the `scientists` module through `field_id`. Each
+//! discipline has one sub-file `disciplines/<id>.rs` holding that discipline's `DISCIPLINE`
+//! constant. It is a pure data module that only exposes read-only accessors, does not depend on
+//! Rapier or `WorldHandle`, and is re-exported through `mps-core` for Java/JNI callers.
 
-/// 一级学科记录。
+/// A first-level discipline record.
 #[derive(Clone, Copy, Debug)]
 pub struct Discipline {
-    /// 稳定标识（小写，例如 `"quantum_mechanics"`）。
+    /// Stable identifier (lowercase, e.g. `"quantum_mechanics"`).
     pub field_id: &'static str,
-    /// 学科中文名（例如 `"量子力学"`）。
+    /// Chinese name of the discipline (e.g. the Chinese for "quantum mechanics").
     pub name_zh: &'static str,
-    /// 学科英文名（例如 `"Quantum Mechanics"`）。
+    /// English name of the discipline (e.g. `"Quantum Mechanics"`).
     pub name_en: &'static str,
-    /// 父学科 `field_id`（顶级学科填 `""`）。
+    /// Parent discipline `field_id` (empty for a top-level discipline).
     pub parent_id: &'static str,
-    /// 一句话简介。
+    /// One-sentence summary.
     pub summary: &'static str,
-    /// 代表性常数/公式（无则空字符串）。
+    /// Representative constants / formulas (empty string when there are none).
     pub key_symbols: &'static str,
 }
 
-/// 各学科的 `Discipline` 常量（按 `field_id` 字典序重导出为
-/// `DISCIPLINE_<FIELD_ID Upper>`）。
+/// The `Discipline` constant of each discipline (re-exported as
+/// `DISCIPLINE_<FIELD_ID Upper>` in `field_id` lexicographic order).
 pub use self::astro::DISCIPLINE as DISCIPLINE_ASTRO;
 pub use self::condmat::DISCIPLINE as DISCIPLINE_CONDMAT;
 pub use self::electromagnetism::DISCIPLINE as DISCIPLINE_ELECTROMAGNETISM;
@@ -37,7 +37,7 @@ pub use self::quantum_mechanics::DISCIPLINE as DISCIPLINE_QUANTUM_MECHANICS;
 pub use self::relativity::DISCIPLINE as DISCIPLINE_RELATIVITY;
 pub use self::statistical::DISCIPLINE as DISCIPLINE_STATISTICAL;
 
-/// 各学科的子模块（每个学科一个 `.rs` 文件）。
+/// The sub-module of each discipline (one `.rs` file per discipline).
 #[path = "astro.rs"]
 pub mod astro;
 #[path = "condmat.rs"]
@@ -61,7 +61,7 @@ pub mod relativity;
 #[path = "statistical.rs"]
 pub mod statistical;
 
-/// 收录的学科记录（按 `field_id` 字典序排列）。
+/// The included discipline records (ordered lexicographically by `field_id`).
 pub static DISCIPLINES: &[Discipline] = &[
     self::astro::DISCIPLINE,
     self::condmat::DISCIPLINE,
@@ -76,14 +76,14 @@ pub static DISCIPLINES: &[Discipline] = &[
     self::statistical::DISCIPLINE,
 ];
 
-/// 顶级学科数量（全部为 `parent_id == ""`）。
+/// Number of top-level disciplines (all of which have `parent_id == ""`).
 pub fn discipline_count() -> usize {
     DISCIPLINES.len()
 }
 
-/// 按 `field_id` 精确查找一个学科。返回 `None` 当 `field_id` 为空或不存在。
+/// Look up one discipline exactly by `field_id`. Returns `None` when `field_id` is empty or unknown.
 ///
-/// 纯函数：不读写线程局部错误槽，失败仅由 `None` 表达（domain.rs 策略）。
+/// Pure function: it never touches the thread-local error slot; failure is expressed only by `None` (the domain.rs policy).
 pub fn discipline_by_id(field_id: &str) -> Option<&'static Discipline> {
     if field_id.is_empty() {
         return None;

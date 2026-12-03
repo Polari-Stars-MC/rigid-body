@@ -1,44 +1,48 @@
-// ── 粒子云 → 体积散射的 C ABI─────────────────────────────────────
+// ── Particle clouds → volumetric scattering C ABI ───────────────────────────
 //
-// 公式在 `mps_formula::tyndall_particles`，这里负责**从 WorldHandle 读粒子**再
-// 调公式。这是与 `emag.rs` 的 tyndall 包装最大的不同：那些是纯计算器，这些要碰
-// 世界状态。
+// The formulas live in `mps_formula::tyndall_particles`; this file is responsible
+// for **reading the particles from a WorldHandle** and then calling the formulas.
+// That is the biggest difference from the tyndall wrappers in `emag.rs`: those are
+// pure calculators, whereas these touch world state.
 //
-// ## 为什么要单独一个模块
+// ## Why a separate module
 //
-// `emag.rs` 的文档明确写着「No WorldHandle / Rapier state is touched」。把读
-// 粒子云的入口塞进 `emag.rs` 会破坏这个约定，所以独立成 `tyndall_scene.rs`。
+// The `emag.rs` documentation states explicitly "No WorldHandle / Rapier state is
+// touched". Slipping particle-cloud reading entry points into `emag.rs` would break
+// that promise, so they live in a separate `tyndall_scene.rs`.
 //
-// ## 两种光源
+// ## Two kinds of particle source
 //
-// 流体（SPH）和颗粒（DEM）的粒子结构不同，但散射积分只看**位置**，所以两条读
-// 粒子的路径汇到同一个公式。
+// Fluids (SPH) and granular bodies (DEM) have different particle structures, but the
+// scattering integral only looks at **positions**, so both reading paths feed the
+// same formula.
+
+use crate::rapier::ffi::types::world_ref;
 
 use crate::rapier::error::{
     ERR_INVALID_ARGUMENT, ERR_NOT_FOUND, ERR_NULL_POINTER, clear_error, ffi_guard, set_error,
 };
 use crate::rapier::ffi::{Bool, Vec3, WorldHandle, vec3_finite, vec3_from_rapier};
-/// 粒子云来源。
+/// Particle-cloud source.
 pub const TYNDALL_SOURCE_FLUID: u32 = 0;
-/// 颗粒（DEM）粒子云。
+/// Granular (DEM) particle cloud.
 pub const TYNDALL_SOURCE_GRANULAR: u32 = 1;
 
-/// 已分配的粒子云来源个数。
+/// Number of particle-cloud sources allocated so far.
 #[unsafe(no_mangle)]
 pub extern "C" fn tyndall_source_abi_version() -> u32 {
     ffi_guard(0, || 2)
 }
 
-/// 收集指定来源的粒子位置到内部缓冲区并返回粒子数。
+/// Collect the particle positions of the given source into an internal buffer and return the particle count.
 ///
-/// 返回值是**总粒子数**（不是拷贝数）—— 与 `granular_read_particles` /
-/// `soft_body_read_*` 的约定一致：调用方先用 `out == null` 探总数，再按需分配。
+/// The return value is the **total particle count** (not the number copied) — matching the convention of `granular_read_particles` / `soft_body_read_*`: the caller first probes the total with `out == null`, then allocates as needed.
 ///
 /// # Returns
-/// 粒子总数；world 为 null / id 未知 → 0 并设置错误码。
+/// The total particle count; a null world / unknown id → 0 with an error code set.
 ///
 /// # Safety
-/// `world` 必须有效；`out` 可为 null（只探数量）或指向至少 `capacity` 个 `Vec3`。
+/// `world` must be valid; `out` may be null (count only) or point to at least `capacity` `Vec3`s.
 #[unsafe(no_mangle)]
 pub extern "C" fn tyndall_collect_particles(
     world: *const WorldHandle,
@@ -48,10 +52,11 @@ pub extern "C" fn tyndall_collect_particles(
     capacity: u32,
 ) -> u32 {
     ffi_guard(0, || {
-        let world = match unsafe { require_world(world, "tyndall_collect_particles") } {
-            Ok(w) => w,
-            Err(e) => return e.0 as u32,
-        };
+        let (_world_guard, world) =
+            match unsafe { require_world(world, "tyndall_collect_particles") } {
+                Ok(pair) => pair,
+                Err(e) => return e.0 as u32,
+            };
         let idx = id as usize;
         let cap = capacity as usize;
 
@@ -102,16 +107,15 @@ pub extern "C" fn tyndall_collect_particles(
     })
 }
 
-/// 沿视线穿过粒子云的单次散射累积亮度（直接读世界里的粒子）。
+/// Accumulated single-shot in-scattered radiance along a line of sight through a particle cloud (reading the world's particles directly).
 ///
-/// 与 [`mps_formula::tyndall_particles::inscatter_through_particles`] 同一个
-/// 物理模型，区别是粒子由 `(source, id)` 从世界里取，而不是调用方传入。
+/// Same physical model as [`mps_formula::tyndall_particles::inscatter_through_particles`]; the difference is that the particles are fetched from the world by `(source, id)` instead of being passed in by the caller.
 ///
 /// # Returns
-/// `Bool::TRUE` 成功并把亮度写进 `out`；失败不动 `out`。
+/// `Bool::TRUE` on success, with the radiance written into `out`; on failure `out` is untouched.
 ///
 /// # Safety
-/// `world` 必须有效；`out` 必须可写。
+/// `world` must be valid; `out` must be writable.
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
 pub extern "C" fn tyndall_inscatter_from_world(
@@ -130,10 +134,11 @@ pub extern "C" fn tyndall_inscatter_from_world(
     out: *mut f64,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let world = match unsafe { require_world(world, "tyndall_inscatter_from_world") } {
-            Ok(w) => w,
-            Err(e) => return e,
-        };
+        let (_world_guard, world) =
+            match unsafe { require_world(world, "tyndall_inscatter_from_world") } {
+                Ok(pair) => pair,
+                Err(e) => return e,
+            };
         if out.is_null() {
             set_error(
                 ERR_NULL_POINTER,
@@ -145,8 +150,9 @@ pub extern "C" fn tyndall_inscatter_from_world(
             return e;
         }
 
-        // 取粒子位置到本地缓冲。渲染每帧调用一次，粒子数一般 10³~10⁵，
-        // 这个拷贝是必要的——公式层不依赖 rapier 类型。
+        // Get the particle positions into a local buffer. The renderer calls this once per
+        // frame with typically 10³..10⁵ particles; the copy is necessary — the formula
+        // layer must not depend on rapier types.
         let idx = id as usize;
         let positions: Vec<[f64; 3]> = match source {
             TYNDALL_SOURCE_FLUID => {
@@ -186,9 +192,11 @@ pub extern "C" fn tyndall_inscatter_from_world(
             }
         };
 
-        // 单颗粒质量：流体取首粒子质量（SPH 里通常全部相同），颗粒取首粒子。
-        // 若粒子质量不一致，通道的语义是"用第一个粒子的代表值"——这在求解器里
-        // 是常见前提，注释在此以免误解。
+        // Per-particle mass: for a fluid, the first particle's mass (in SPH they are
+        // usually all equal); for a granular body, likewise the first particle. If the
+        // masses are not uniform, the channel's semantics are "use the representative
+        // value of the first particle" — a common premise inside solvers, noted here so
+        // it is not misread.
         let particle_mass = match source {
             TYNDALL_SOURCE_FLUID => world.inner.fluids[idx]
                 .particles
@@ -238,12 +246,12 @@ pub extern "C" fn tyndall_inscatter_from_world(
     })
 }
 
-/// 在查询点估计粒子云的**数密度**（个/m³），直接读世界。
+/// Estimate the **number density** of a particle cloud (per m³) at the query point, reading the world directly.
 ///
-/// 渲染层可以用它做自适应采样密度：在数密度高的区域多取几个采样点。
+/// The render layer can use it for adaptive sample density: take more samples where the number density is high.
 ///
 /// # Safety
-/// `world` 必须有效；`out` 必须可写。
+/// `world` must be valid; `out` must be writable.
 #[unsafe(no_mangle)]
 pub extern "C" fn tyndall_density_from_world(
     world: *const WorldHandle,
@@ -254,10 +262,11 @@ pub extern "C" fn tyndall_density_from_world(
     out: *mut f64,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let world = match unsafe { require_world(world, "tyndall_density_from_world") } {
-            Ok(w) => w,
-            Err(e) => return e,
-        };
+        let (_world_guard, world) =
+            match unsafe { require_world(world, "tyndall_density_from_world") } {
+                Ok(pair) => pair,
+                Err(e) => return e,
+            };
         if out.is_null() {
             set_error(ERR_NULL_POINTER, "tyndall_density_from_world: out is null");
             return Bool::FALSE;
@@ -332,10 +341,10 @@ pub extern "C" fn tyndall_density_from_world(
     })
 }
 
-/// 粒子云的包围盒（渲染层做视锥剔除）。
+/// Bounding box of a particle cloud (for render-layer frustum culling).
 ///
 /// # Safety
-/// `world` 必须有效；`out_min` / `out_max` 必须可写。
+/// `world` must be valid; `out_min` / `out_max` must be writable.
 #[unsafe(no_mangle)]
 pub extern "C" fn tyndall_bounds_from_world(
     world: *const WorldHandle,
@@ -345,7 +354,7 @@ pub extern "C" fn tyndall_bounds_from_world(
     out_max: *mut Vec3,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "tyndall_bounds_from_world: world is null");
             return Bool::FALSE;
         };
@@ -417,15 +426,14 @@ pub extern "C" fn tyndall_bounds_from_world(
     })
 }
 
-/// 粒子云的分通道散射亮度：直接读世界里的粒子，输出 RGB。
+/// Per-channel scattered radiance of a particle cloud: reads the world's particles directly and outputs RGB.
 ///
-/// 这是"流动的烟雾里的彩色光柱"的完整入口 —— 粒子驱动 + 分通道。
+/// This is the complete entry point for "coloured light shafts in drifting smoke" — particle-driven + per-channel.
 ///
-/// 六个截面参数顺序固定为 `sca_r/g/b` 然后 `ext_r/g/b`，与
-/// `tyndall_inscatter_spectral` 一致，便于宿主复用同一份参数表。
+/// The six cross-section parameters are always ordered `sca_r/g/b` then `ext_r/g/b`, matching `tyndall_inscatter_spectral`, so hosts can reuse one parameter table.
 ///
 /// # Safety
-/// `world` 必须有效；`out_r` / `out_g` / `out_b` 必须可写。
+/// `world` must be valid; `out_r` / `out_g` / `out_b` must be writable.
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
 pub extern "C" fn tyndall_spectral_from_world(
@@ -456,10 +464,11 @@ pub extern "C" fn tyndall_spectral_from_world(
             set_error(ERR_NULL_POINTER, "tyndall_spectral_from_world: out is null");
             return Bool::FALSE;
         }
-        let world = match unsafe { require_world(world, "tyndall_spectral_from_world") } {
-            Ok(w) => w,
-            Err(e) => return e,
-        };
+        let (_world_guard, world) =
+            match unsafe { require_world(world, "tyndall_spectral_from_world") } {
+                Ok(pair) => pair,
+                Err(e) => return e,
+            };
         if !vec3_finite(origin) || !vec3_finite(direction) {
             set_error(
                 ERR_INVALID_ARGUMENT,
@@ -520,24 +529,30 @@ pub extern "C" fn tyndall_spectral_from_world(
     })
 }
 
-/// 校验 `world` 非空，返回引用或已设置错误码。
+/// Validate that `world` is non-null and return a reference, or an already-set error code.
 ///
-/// 五个场景入口原本各自写一遍这段。抽出来只改一处，也保证错误消息格式统一。
+/// The five scene entry points each used to repeat this snippet. Extracting it changes one place only and also keeps the error-message format uniform.
 ///
 /// # Safety
-/// `world` 必须是调用方传入的裸指针，且在此函数返回后仍然有效。
-unsafe fn require_world<'a>(world: *const WorldHandle, who: &str) -> Result<&'a WorldHandle, Bool> {
-    match unsafe { world.as_ref() } {
-        Some(w) => Ok(w),
+/// `world` must be a caller-supplied raw pointer that stays valid until this function returns.
+unsafe fn require_world<'a>(
+    world: *const WorldHandle,
+    who: &str,
+) -> Result<(crate::rapier::ffi::types::WorldRef<'a>, &'a WorldHandle), Bool> {
+    // Validates null, alignment and the handle magic, then holds the shared
+    // world lock for as long as the returned guard lives: a read-only entry
+    // can no longer race `world_step`. The entry name goes into the message so
+    // a host can locate the call that failed.
+    match unsafe { world_ref(world) } {
+        Some(pair) => Ok(pair),
         None => {
-            // 错误消息里带入口名，宿主能直接定位是哪个调用传了 null。
-            set_error(ERR_NULL_POINTER, &format!("{who}: world is null"));
+            set_error(ERR_NULL_POINTER, &format!("{who}: world is null or stale"));
             Err(Bool::FALSE)
         }
     }
 }
 
-/// 校验 `origin` / `direction` 的每个分量有限。
+/// Validate that every component of `origin` / `direction` is finite.
 fn require_finite_ray(origin: Vec3, direction: Vec3, who: &str) -> Result<(), Bool> {
     if !vec3_finite(origin) || !vec3_finite(direction) {
         set_error(
@@ -548,10 +563,9 @@ fn require_finite_ray(origin: Vec3, direction: Vec3, who: &str) -> Result<(), Bo
     }
     Ok(())
 }
-/// 从世界里收集指定来源的粒子位置。
+/// Collect the particle positions of the given source from the world.
 ///
-/// 抽出来避免三个入口重复那段 match —— 也是 `verify_module_mirror` 之外
-/// 唯一能让这段逻辑只写一次的办法。
+/// Extracted to avoid repeating that match in three entry points — and, apart from `verify_module_mirror`, the only way to make this logic exist only once.
 fn collect_positions(world: &WorldHandle, source: u32, id: u32) -> Result<Vec<[f64; 3]>, Bool> {
     let idx = id as usize;
     match source {
@@ -587,7 +601,7 @@ fn collect_positions(world: &WorldHandle, source: u32, id: u32) -> Result<Vec<[f
     }
 }
 
-/// 取粒子的代表质量（SPH 里通常全部相同）。
+/// Representative particle mass (usually identical for all particles in SPH).
 fn particle_mass(world: &WorldHandle, source: u32, id: u32) -> f64 {
     let idx = id as usize;
     let m = match source {
@@ -599,12 +613,12 @@ fn particle_mass(world: &WorldHandle, source: u32, id: u32) -> f64 {
     };
     m.unwrap_or(1.0)
 }
-/// 加速版标量散射：用均匀网格把密度查询从 `O(N)` 降到 `O(k)`。
+/// Accelerated scalar scattering: a uniform grid brings the density query from `O(N)` down to `O(k)`.
 ///
-/// 粒子数少于阈值时自动退化为朴素路径，结果**逐位相同**。
+/// With fewer particles than the threshold it degrades automatically to the naive path, and the result is **bit-identical**.
 ///
 /// # Safety
-/// `world` 必须有效；`out` 必须可写。
+/// `world` must be valid; `out` must be writable.
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
 pub extern "C" fn tyndall_inscatter_from_world_accelerated(
@@ -630,9 +644,9 @@ pub extern "C" fn tyndall_inscatter_from_world_accelerated(
             );
             return Bool::FALSE;
         }
-        let world =
+        let (_world_guard, world) =
             match unsafe { require_world(world, "tyndall_inscatter_from_world_accelerated") } {
-                Ok(w) => w,
+                Ok(pair) => pair,
                 Err(e) => return e,
             };
         if !vec3_finite(origin) || !vec3_finite(direction) {
@@ -679,13 +693,12 @@ pub extern "C" fn tyndall_inscatter_from_world_accelerated(
         }
     })
 }
-/// **完整版**：粒子驱动 + 分通道 + 多次散射 + 空间加速。
+/// **Complete version**: particle-driven + per-channel + multiple scattering + spatial acceleration.
 ///
-/// 把四条早先决定的能力合成一个入口。`orders = 1` 时与
-/// `tyndall_spectral_from_world` 等价（只多了一次级数求和的短路）。
+/// Combines four previously decided capabilities into one entry point. With `orders = 1` it is equivalent to `tyndall_spectral_from_world` (only one short-circuit in the series sum more).
 ///
 /// # Safety
-/// `world` 必须有效；三个 `out_*` 必须可写。
+/// `world` must be valid; all three `out_*` must be writable.
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
 pub extern "C" fn tyndall_spectral_full_from_world(
@@ -721,10 +734,11 @@ pub extern "C" fn tyndall_spectral_full_from_world(
             );
             return Bool::FALSE;
         }
-        let world = match unsafe { require_world(world, "tyndall_spectral_full_from_world") } {
-            Ok(w) => w,
-            Err(e) => return e,
-        };
+        let (_world_guard, world) =
+            match unsafe { require_world(world, "tyndall_spectral_full_from_world") } {
+                Ok(pair) => pair,
+                Err(e) => return e,
+            };
         if !vec3_finite(origin) || !vec3_finite(direction) {
             set_error(
                 ERR_INVALID_ARGUMENT,
@@ -782,19 +796,19 @@ pub extern "C" fn tyndall_spectral_full_from_world(
         }
     })
 }
-/// **粒子云 + 连续光谱 + CIE 积分 → 线性 sRGB**。
+/// **Particle cloud + continuous spectrum + CIE integration → linear sRGB**.
 ///
-/// 这是丁达尔链条上最后一个组合入口。此前宿主只能二选一：
+/// This is the last composite entry point in the Tyndall chain. Before it, a host had to choose:
 ///
-/// * `tyndall_spectral_full_from_world` —— 粒子驱动，但只有三离散波长
-/// * `tyndall_inscatter_rgb_uniform` —— CIE 积分，但只支持均匀介质
+/// * `tyndall_spectral_full_from_world` —— particle-driven, but only three discrete wavelengths
+/// * `tyndall_inscatter_rgb_uniform` —— CIE integration, but only a uniform medium
 ///
-/// 本函数两者兼有。颗粒质量从世界里读取，不用宿主提供。
+/// This function has both. The particle mass is read from the world instead of being supplied by the host.
 ///
-/// 输出是**线性** sRGB，显示端还需 gamma 编码。
+/// The output is **linear** sRGB; the display side still has to apply gamma encoding.
 ///
 /// # Safety
-/// `world` 必须有效；三个 `out_*` 必须可写。
+/// `world` must be valid; all three `out_*` must be writable.
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
 pub extern "C" fn tyndall_rgb_from_world(
@@ -821,8 +835,9 @@ pub extern "C" fn tyndall_rgb_from_world(
             set_error(ERR_NULL_POINTER, "tyndall_rgb_from_world: out is null");
             return Bool::FALSE;
         }
-        let world = match unsafe { require_world(world, "tyndall_rgb_from_world") } {
-            Ok(w) => w,
+        let (_world_guard, world) = match unsafe { require_world(world, "tyndall_rgb_from_world") }
+        {
+            Ok(pair) => pair,
             Err(e) => return e,
         };
         if let Err(e) = require_finite_ray(origin, direction, "tyndall_rgb_from_world") {

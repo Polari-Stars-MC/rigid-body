@@ -1,11 +1,11 @@
-//! Thomas Young —— 贡献目录与公式实现。
+//! Thomas Young — contribution catalogue and formula implementations.
 //!
-//! 杨氏双缝干涉实验证实光的波动性；双缝条纹间距与单缝包络为代表公式。
-//! 不引入 Rapier / `WorldHandle`。
+//! Young's double-slit interference experiment established the wave nature of light; the fringe spacing and the single-slit envelope are the representative formulas.
+//! It does not touch Rapier / `WorldHandle`.
 
 use super::ScientistRecord;
 
-/// 本科学家的贡献记录。
+/// Contribution record of this scientist.
 #[allow(dead_code)]
 pub const SCIENTIST: ScientistRecord = ScientistRecord {
     id: "thomas_young",
@@ -18,7 +18,7 @@ pub const SCIENTIST: ScientistRecord = ScientistRecord {
     key_constants: "Young's fringe spacing",
 };
 
-/// 该科学家名下的公式实现。
+/// Formula implementations under this scientist's name.
 pub mod formulas {
     use crate::math::finite_positive;
     use std::f64::consts::PI;

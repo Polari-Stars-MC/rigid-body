@@ -1,12 +1,12 @@
-//! Joseph-Louis Lagrange —— 贡献目录与公式实现。
+//! Joseph-Louis Lagrange — contribution catalogue and formula implementations.
 //!
-//! 本文件收录该科学家的里程碑式贡献，并承载其名下的公式实现
-//! （从原 `mps-formula` 域模块迁移而来；实现在此，域模块仅作
-//! `pub use` 重导出以保持 FFI/ABI 不变）。不引入 Rapier / `WorldHandle`。
+//! This file collects this scientist's milestone contributions and hosts the formula implementations under their name
+//! (migrated from the original `mps-formula` domain modules; the implementations live here, and the domain modules only
+//! re-export them with `pub use` so the FFI/ABI is unchanged). It does not touch Rapier / `WorldHandle`.
 
 use super::ScientistRecord;
 
-/// 本科学家的贡献记录。
+/// Contribution record of this scientist.
 #[allow(dead_code)]
 pub const SCIENTIST: ScientistRecord = ScientistRecord {
     id: "joseph_louis_lagrange",
@@ -19,7 +19,8 @@ pub const SCIENTIST: ScientistRecord = ScientistRecord {
     key_constants: "",
 };
 
-/// 该科学家名下的公式实现（从各域模块迁移而来）。
+/// Formulas attributed to this scientist (kept here as `pub use` forwards or as the
+/// single implementation when no topical module owns the law yet).
 pub mod formulas {
     /// PID step-size controller for adaptive integration.
     ///
@@ -57,53 +58,15 @@ pub mod formulas {
         err <= tolerance
     }
 
-    /// Evaluate Carlson's symmetric elliptic integral R_F(x, y, z).
-    pub fn carlson_rf(x: f64, y: f64, z: f64) -> f64 {
-        let mut x = x;
-        let mut y = y;
-        let mut z = z;
+    /// Forwarded to [`crate::scientists::isaac_newton::formulas::carlson_rf`].
+    ///
+    /// The copy previously kept here was byte-identical, so the two could only
+    /// drift apart.
+    pub use crate::scientists::isaac_newton::formulas::carlson_rf;
 
-        for _ in 0..20 {
-            let lambda = x.sqrt() * y.sqrt() + y.sqrt() * z.sqrt() + z.sqrt() * x.sqrt();
-            x = (x + lambda) * 0.25;
-            y = (y + lambda) * 0.25;
-            z = (z + lambda) * 0.25;
-
-            let avg = (x + y + z) / 3.0;
-            let max_dev = ((x - avg).abs()).max((y - avg).abs()).max((z - avg).abs());
-            if max_dev < 1e-15 * avg {
-                break;
-            }
-        }
-
-        let avg = (x + y + z) / 3.0;
-        avg.powf(-0.5)
-    }
-
-    /// Evaluate Carlson's symmetric elliptic integral R_D(x, y, z).
-    pub fn carlson_rd(x: f64, y: f64, z: f64) -> f64 {
-        let mut x = x;
-        let mut y = y;
-        let mut z = z;
-        let mut sum = 0.0;
-        let mut fac = 1.0;
-
-        for _ in 0..20 {
-            let lambda = x.sqrt() * y.sqrt() + y.sqrt() * z.sqrt() + z.sqrt() * x.sqrt();
-            sum += fac / (z.sqrt() * (z + lambda));
-            fac *= 0.25;
-            x = (x + lambda) * 0.25;
-            y = (y + lambda) * 0.25;
-            z = (z + lambda) * 0.25;
-
-            let avg = (x + y + z) / 3.0;
-            let max_dev = ((x - avg).abs()).max((y - avg).abs()).max((z - avg).abs());
-            if max_dev < 1e-15 * avg {
-                break;
-            }
-        }
-
-        let avg = (x + y + z) / 3.0;
-        sum + fac * 3.0 * avg.powf(-1.5)
-    }
+    /// Forwarded to [`crate::scientists::isaac_newton::formulas::carlson_rd`].
+    ///
+    /// The copy previously kept here was byte-identical, so the two could only
+    /// drift apart.
+    pub use crate::scientists::isaac_newton::formulas::carlson_rd;
 }

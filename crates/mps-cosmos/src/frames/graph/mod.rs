@@ -1,8 +1,8 @@
-//! 参考系图本体与槽分配。
+//! The frame graph itself and its slot allocation.
 //!
-//! 实现按**动词**拆到兄弟文件：`create`（建图）、`edit`（改状态）、`query`
-//! （查拓扑）、`transform`（换坐标）。四个文件都写 `impl FrameGraph`——Rust 允许
-//! 同一个类型的 `impl` 分散在同一 crate 的任意模块里，所以拆分不会改变任何调用点。
+//! The implementation is split into sibling files by **verb**: `create` (build graphs), `edit` (change state), `query`
+//! (inspect topology) and `transform` (convert coordinates). All four files write `impl FrameGraph` - Rust allows
+//! the `impl` blocks of one type to be spread over any module of the same crate, so the split changes no call site.
 
 mod create;
 mod edit;
@@ -14,44 +14,43 @@ use crate::offset::Offset;
 use crate::sector::SectorIndex;
 use rapier3d::prelude::{Rotation, Vector};
 
-/// 一棵参考系树（森林：允许多个根）。
+/// One frame tree (a forest: several roots are allowed).
 ///
-/// 句柄按下标分配，`Vec` 保证 `O(1)` 取帧；不提供删除，所以句柄不会失效
-/// ——这是刻意的：句柄复用会让缓存/录制里的旧帧冒充新帧
-/// （ 的同一条
-/// 教训）。
+/// Handles are allocated by index and a `Vec` gives `O(1)` frame lookup; there is no removal, so a handle never goes stale,
+/// deliberately so: reusing a handle would let an old frame in a cache or recording masquerade as a new one (the same
+/// lesson).
 #[derive(Clone, Debug, Default)]
 pub struct FrameGraph {
     pub(super) frames: Vec<Option<Frame>>,
 }
 
 impl FrameGraph {
-    /// 空图（没有根，也没有坐标可言）。
+    /// An empty graph (no root, so no coordinates either).
     pub fn new() -> Self {
         Self { frames: Vec::new() }
     }
 
-    /// 已分配的帧数（含已丢弃的槽，当前不提供丢弃所以等于有效帧数）。
+    /// Number of allocated frames (including discarded slots; nothing discards today, so it equals the number of live frames).
     pub fn len(&self) -> usize {
         self.frames.iter().filter(|f| f.is_some()).count()
     }
 
-    /// 是否还没有任何帧。
+    /// Whether there is no frame yet.
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
-    /// 取帧描述。
+    /// Look up a frame record.
     pub fn frame(&self, id: FrameId) -> Option<&Frame> {
         self.frames
             .get(id.index() as usize)
             .and_then(|f| f.as_ref())
     }
 
-    /// 追加一个槽并返回新句柄。**唯一的分配点**。
+    /// Append a slot and return the new handle. **The only allocation point**.
     ///
-    /// 建图（`create.rs`）走的是「先校验、再调本函数」：把「写一个槽」这件事压到
-    /// 一处，是保证「句柄 == 下标」这条不变量只有一个地方能破。
+    /// Graph building (`create.rs`) validates first and then calls this function: squeezing "write one slot" into
+    /// one place means the "handle == index" invariant can only be broken in one place.
     fn push_child(
         &mut self,
         parent: FrameId,
@@ -62,8 +61,8 @@ impl FrameGraph {
         sector: Option<(SectorIndex, u32)>,
         domain: Option<crate::domain::DomainEntry>,
     ) -> Result<FrameId, super::FrameError> {
-        // 非有限校验放在这里而不是各调用点：`add_child_spinning` 和
-        // `add_child_leveled` 都要它，各写一遍迟早漏一处。
+        // The non-finite check lives here rather than at each call site: `add_child_spinning` and
+        // `add_child_leveled` both need it, and writing it twice would eventually miss one.
         if !origin.is_finite()
             || !angular_velocity.x.is_finite()
             || !angular_velocity.y.is_finite()

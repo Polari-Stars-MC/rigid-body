@@ -1,8 +1,8 @@
-//! 软体授权数据模型（`crates/mps-core/src/rapier/soft_data.rs`）的测试。
+//! Tests for the soft-body authorization data model (`crates/mps-core/src/rapier/soft_data.rs`).
 //!
-//! 这些类型从 rapier 的 `soft_body_fork` 搬到了 mps-core：求解交给官方软体，这里只保留
-//! 授权/查询所需的数据结构与纯数据操作，所以测试只钉数据语义（拓扑、静止长度、能量、
-//! 体积、休眠标志），不钉求解结果。
+//! These types moved from rapier's `soft_body_fork` into mps-core: solving is delegated to the official soft-body
+//! backend, and only the data structures and pure data operations needed for authorization/query remain, so the tests pin data
+//! semantics only (topology, rest length, energy, volume, sleep flag), not solver results.
 
 #[cfg(test)]
 mod tests {

@@ -1,107 +1,114 @@
-//! 银河系**其他星域的其他恒星系**：可预置的邻近恒星与它们的伴星。
+//! **Other stellar systems in other star domains** of the Milky Way: preset nearby stars and their companions.
 //!
-//! # 为什么需要这一层
+//! # Why this layer exists
 //!
-//! [a59] 的太阳系在星域 `(0,0,0)`。而「宇宙尺度」意味着**别的星域
-//! 也有内容**——否则整个世界只有太阳系一簇，往外 10 万光年全是空的。本模块给
-//! 出距离 26 光年以内的已知恒星系，每个都带：
+//! The solar system of [a59] lives in star domain `(0,0,0)`. But "cosmic scale" means **other star
+//! domains have content too** — otherwise the whole world is one cluster around the solar system and
+//! 100 000 light years in every direction is empty. This module provides the known stellar systems
+//! within 26 light years, each with:
 //!
-//! 1. **星域格点索引**（由 RA/Dec/距离**算出来**，不是抄的）；
-//! 2. **恒星参数**：质量、半径、光度、有效温度、光谱型；
-//! 3. **自转轴倾角**（恒星自转轴相对银道面）与自转周期；
-//! 4. **已知的系外行星 / 伴星**（有数据的才列）。
+//! 1. a **star-domain lattice index** (**computed** from RA/Dec/distance, not copied);
+//! 2. **stellar parameters**: mass, radius, luminosity, effective temperature, spectral type;
+//! 3. **rotation-axis obliquity** (stellar rotation axis relative to the galactic plane) and rotation period;
+//! 4. **known exoplanets / companions** (only where data exists).
 //!
-//! # 坐标约定（与 `cosmos` 一致）
+//! # Coordinate convention (identical to `cosmos`)
 //!
-//! - 原点在**太阳**（不是银心）——这是「星系坐标」的定义，见 `SectorLattice::index_of`。
-//! - `x` 指向银心方向（RA 0h 的投影），`y` 沿银道面，`z` 指向银北极。
-//! - 索引 = `floor(坐标 / 2^53 m)`，`2^53 m ≈ 0.952 光年`。
+//! - The origin is the **sun** (not the galactic centre) — that is the definition of "galactic
+//!   coordinates", see `SectorLattice::index_of`.
+//! - `x` points towards the galactic centre (the projection of RA 0h), `y` lies along the galactic
+//!   plane and `z` points to the north galactic pole.
+//! - Index = `floor(coordinate / 2^53 m)`, and `2^53 m ≈ 0.952 light years`.
 //!
-//! 本模块**从 RA/Dec/距离算索引**而不是硬编码：硬编码的索引在改坐标约定时会
-//! 静默失效，而公式改不动。
+//! This module **computes the index from RA/Dec/distance** rather than hard-coding it: a hard-coded
+//! index breaks silently whenever the coordinate convention changes, whereas the formula cannot.
 //!
-//! # 精度声明
+//! # Accuracy statement
 //!
-//! 距离误差 0.1%–2%（依恒星而定，依巴谷/盖亚的视差测量），RA/Dec 好得多。**索引
-//! 对边界敏感**：一颗恰好落在星域边界上的恒星，距离差 1% 就可能改变索引。所以
-//! 本模块给出 `sector_index()` 是**计算结果**，同时给出 `distance_ly` 让调用方
-//! 知道它有多不确定。
+//! Distance error 0.1%–2% (depending on the star; Hipparcos/Gaia parallax measurements), RA/Dec much
+//! better. **The index is sensitive at boundaries**: for a star sitting exactly on a star-domain
+//! boundary, a 1% distance difference can change the index. So `sector_index()` here is a
+//! **computed result**, and `distance_ly` is exposed at the same time so callers know how uncertain
+//! it is.
 //!
-//! # 数据来源
+//! # Data sources
 //!
-//! - 距离与坐标：[Gaia DR3](https://gea.esac.esa.int/archive/) / [Hipparcos](https://www.cosmos.esa.int/web/hipparcos)
-//! - 恒星物理参数：[NASA Exoplanet Archive](https://exoplanetarchive.ipac.caltech.edu/)
-//! - 系外行星：同上（`ps` 表），只列已确认的。
+//! - Distance and coordinates: [Gaia DR3](https://gea.esac.esa.int/archive/) / [Hipparcos](https://www.cosmos.esa.int/web/hipparcos)
+//! - Stellar physical parameters: [NASA Exoplanet Archive](https://exoplanetarchive.ipac.caltech.edu/)
+//! - Exoplanets: same source (the `ps` table), confirmed planets only.
 //!
 //! [a59]: ../../../devlog/CHANGE_LOG.md
 
-/// 光年（m），IAU 定义 `c × 儒略年`，**精确**。
+/// Light year (m), IAU definition `c × Julian year`, **exact**.
 pub const LIGHT_YEAR_METERS: f64 = 9_460_730_472_580_800.0;
 
-/// 星域边长指数（`2^53 m ≈ 0.952 光年`，与 `cosmos` 默认值一致）。
+/// Star-domain edge exponent (`2^53 m ≈ 0.952 light years`, matching the `cosmos` default).
 pub const SECTOR_EDGE_EXP: u32 = 53;
 
-/// 公里/秒 → 米/秒。
+/// Kilometres/second → metres/second.
 const KMS: f64 = 1000.0;
 
-/// 一个已知的**邻近恒星系**。
+/// A known **nearby stellar system**.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct StarSystem {
-    /// 常用名。
+    /// Common name.
     pub name: &'static str,
-    /// 拜耳/弗兰斯蒂德编号（便于对照星表；`""` 表示没有常用编号）。
+    /// Bayer/Flamsteed designation (for cross-referencing catalogues; `""` means no common designation).
     pub designation: &'static str,
-    /// 赤经（度，J2000，0..360）。
+    /// Right ascension (degrees, J2000, 0..360).
     pub ra_deg: f64,
-    /// 赤纬（度，J2000，-90..90）。
+    /// Declination (degrees, J2000, -90..90).
     pub dec_deg: f64,
-    /// 距离（光年）。
+    /// Distance (light years).
     pub distance_ly: f64,
-    /// 光谱型（如 `"G2V"`）。
+    /// Spectral type (e.g. `"G2V"`).
     pub spectral_type: &'static str,
-    /// 恒星质量（太阳质量）。
+    /// Stellar mass (solar masses).
     pub mass_solar: f64,
-    /// 恒星半径（太阳半径）。
+    /// Stellar radius (solar radii).
     pub radius_solar: f64,
-    /// 光度（太阳光度）。
+    /// Luminosity (solar luminosities).
     pub luminosity_solar: f64,
-    /// 有效温度（K）。
+    /// Effective temperature (K).
     pub effective_temperature_k: f64,
-    /// **自转轴倾角**（度，相对银道面法线）。
+    /// **Rotation-axis obliquity** (degrees, relative to the normal of the galactic plane).
     ///
-    /// 恒星的自转轴倾角主要由其形成时的角动量决定，与行星的「轨道法线」不同：
-    /// 这里表达的是「相对银道面」。太阳自己的自转轴相对黄道约 7.25°、相对银道面
-    /// 约 60°——**参照面不同，数值不可直接比较**。
+    /// A star's rotation-axis obliquity is set mainly by the angular momentum of its formation and
+    /// differs from a planet's "orbital normal": what is expressed here is "relative to the galactic
+    /// plane". The sun's own rotation axis is about 7.25° from the ecliptic and about 60° from the
+    /// galactic plane — **different reference planes, so the numbers are not comparable directly**.
     pub obliquity_deg: f64,
-    /// 自转周期（日）。恒星自转随年龄减慢。
+    /// Rotation period (days). Stellar rotation slows with age.
     pub rotation_period_days: f64,
-    /// 是否多星系统的主星。
+    /// Whether this is the primary of a multiple-star system.
     pub is_multiple: bool,
-    /// 已确认的系外行星数（0 = 目前未发现或未列）。
+    /// Number of confirmed exoplanets (0 = none found or none listed yet).
     pub known_planets: u8,
-    /// 备注（伴星、特殊性质）。`""` = 无。
+    /// Notes (companions, special properties). `""` = none.
     pub note: &'static str,
 }
 
 impl StarSystem {
-    /// 到太阳的直线距离（m）。
+    /// Straight-line distance to the sun (m).
     pub fn distance_meters(&self) -> f64 {
         self.distance_ly * LIGHT_YEAR_METERS
     }
 
-    /// 相对太阳的**银道直角坐标**（m）。
+    /// **Galactic Cartesian coordinates** (m) relative to the sun.
     ///
-    /// 约定：`x` 指向银心、`z` 指向银北极、`y` 补成右手系。
-    /// 用 RA/Dec 直算会让「银道坐标」与「赤道坐标」混起来，所以这里显式做
-    /// **赤道 → 银道** 的旋转（J2000 银极在赤道坐标 RA=192.85948°、Dec=27.12825°，
-    /// 银心方向 RA=266.40510°、Dec=-28.936175°）。
+    /// Convention: `x` points towards the galactic centre, `z` towards the north galactic pole and
+    /// `y` completes a right-handed frame.
+    /// Computing directly from RA/Dec would mix "galactic coordinates" with "equatorial
+    /// coordinates", so the **equatorial → galactic** rotation is done explicitly here (the J2000
+    /// galactic pole is at RA=192.85948°, Dec=27.12825°, and the galactic-centre direction at
+    /// RA=266.40510°, Dec=-28.936175°).
     pub fn galactic_xyz_meters(&self) -> (f64, f64, f64) {
-        // 赤道直角坐标（单位球）。
+        // Equatorial Cartesian coordinates (unit sphere).
         let ra = self.ra_deg.to_radians();
         let dec = self.dec_deg.to_radians();
         let eq = (dec.cos() * ra.cos(), dec.cos() * ra.sin(), dec.sin());
-        // 赤道 → 银道：绕 z 轴转 `l_omega`，绕 x 轴转 `90° − δ_ngp`，再绕 z 轴。
-        // 用标准矩阵（J2000）：
+        // Equatorial → galactic: rotate around z by `l_omega`, around x by `90° − δ_ngp`, then around z again.
+        // Using the standard (J2000) matrix:
         //   [ -0.0548755604, -0.8734370902, -0.4838350155 ]
         //   [  0.4941094279, -0.4448296300,  0.7469822445 ]
         //   [ -0.8676661490, -0.1980763734,  0.4559837762 ]
@@ -114,12 +121,12 @@ impl StarSystem {
         (gal.0 * d, gal.1 * d, gal.2 * d)
     }
 
-    /// **星域格点索引**（`(x,y,z)`，单位 = `2^53 m`）。
+    /// **Star-domain lattice index** (`(x,y,z)`, unit = `2^53 m`).
     ///
-    /// 由 [`Self::galactic_xyz_meters`] 除以星域边长再 `floor`。返回 `i128` 与
-    /// `SectorIndex` 的类型一致。
+    /// Computed as [`Self::galactic_xyz_meters`] divided by the star-domain edge length and then
+    /// floored. It returns `i128`, matching the type of `SectorIndex`.
     ///
-    /// `None` = 距离非有限。太阳系自己在 `(0,0,0)`。
+    /// `None` = the distance is non-finite. The solar system itself is at `(0,0,0)`.
     pub fn sector_index(&self) -> Option<(i128, i128, i128)> {
         if !self.distance_ly.is_finite() || self.distance_ly < 0.0 {
             return None;
@@ -136,13 +143,14 @@ impl StarSystem {
         Some((f(x)?, f(y)?, f(z)?))
     }
 
-    /// 星域边长指数（整个星表共用 [SECTOR_EDGE_EXP]；做成方法是为了让调用方
-    /// 不必再 import 那个常量，也避免「某颗恒星用另一个边长」这种不可能的状态）。
+    /// Star-domain edge exponent (shared by the whole catalogue through [SECTOR_EDGE_EXP]; it is a
+    /// method so callers do not have to import the constant, and so the impossible state "this star
+    /// uses a different edge length" cannot arise).
     pub fn sector_edge_exp(&self) -> u32 {
         SECTOR_EDGE_EXP
     }
 
-    /// 自转角速度（rad/s）。
+    /// Rotation angular velocity (rad/s).
     pub fn rotation_rate(&self) -> f64 {
         if self.rotation_period_days <= 0.0 || !self.rotation_period_days.is_finite() {
             return 0.0;
@@ -150,10 +158,10 @@ impl StarSystem {
         core::f64::consts::TAU / (self.rotation_period_days * 86_400.0)
     }
 
-    /// 该恒星在星域内的**帧内偏移**（m）：坐标减去星域原点。
+    /// The star's **in-frame offset** inside its star domain (m): the coordinate minus the star-domain origin.
     ///
-    /// 这是建 `Star` 帧时用的 `Offset`——帧内坐标应该小（精度高），帧间偏移承载
-    /// 大数。
+    /// That is the `Offset` used when building a `Star` frame — in-frame coordinates should be small
+    /// (high precision) while the inter-frame offset carries the large numbers.
     pub fn offset_within_sector(&self) -> Option<(f64, f64, f64)> {
         let (ix, iy, iz) = self.sector_index()?;
         let edge = sector_edge_meters();
@@ -166,16 +174,17 @@ impl StarSystem {
     }
 }
 
-/// 星域边长（m）= `2^53`。
+/// Star-domain edge length (m) = `2^53`.
 fn sector_edge_meters() -> f64 {
     f64::from_bits((1023 + SECTOR_EDGE_EXP as u64) << 52)
 }
 
-/// 距离 26 光年以内的已知恒星系（按距离排序）。
+/// Known stellar systems within 26 light years (sorted by distance).
 ///
-/// 这是**可预置**的一批：每一条都带可算索引的坐标与可用的物理参数。
-/// 银河系有 1000–4000 亿颗恒星，这里列的是「人类实际测到距离与参数」的那几十颗——
-/// 剩下的位置与参数都还不确定，编出来只会污染世界。
+/// These are the **presettable** ones: every entry has coordinates from which the index can be
+/// computed, plus usable physical parameters. The Milky Way has 100–400 billion stars; what is listed
+/// here is those few dozen whose distance and parameters have actually been measured — the remaining
+/// positions and parameters are still uncertain, and inventing them would only pollute the world.
 pub const NEARBY_STARS: &[StarSystem] = &[
     StarSystem {
         name: "Proxima Centauri",
@@ -192,7 +201,7 @@ pub const NEARBY_STARS: &[StarSystem] = &[
         rotation_period_days: 82.6,
         is_multiple: false,
         known_planets: 3,
-        note: "比邻星 b/c/d；离太阳最近的恒星",
+        note: "Proxima b/c/d; the star nearest the sun",
     },
     StarSystem {
         name: "Alpha Centauri A",
@@ -209,7 +218,7 @@ pub const NEARBY_STARS: &[StarSystem] = &[
         rotation_period_days: 22.0,
         is_multiple: true,
         known_planets: 0,
-        note: "半人马座 α 三合星主星（A/B 双星 + 比邻星）",
+        note: "Primary of the Alpha Centauri triple (A/B binary + Proxima)",
     },
     StarSystem {
         name: "Alpha Centauri B",
@@ -226,7 +235,7 @@ pub const NEARBY_STARS: &[StarSystem] = &[
         rotation_period_days: 41.2,
         is_multiple: true,
         known_planets: 0,
-        note: "半人马座 α 伴星",
+        note: "Companion of Alpha Centauri",
     },
     StarSystem {
         name: "Barnard's Star",
@@ -243,7 +252,7 @@ pub const NEARBY_STARS: &[StarSystem] = &[
         rotation_period_days: 130.0,
         is_multiple: false,
         known_planets: 1,
-        note: "巴纳德星 b（2018 候选，2024 争议）",
+        note: "Barnard's Star b (2018 candidate, disputed in 2024)",
     },
     StarSystem {
         name: "Wolf 359",
@@ -260,7 +269,7 @@ pub const NEARBY_STARS: &[StarSystem] = &[
         rotation_period_days: 2.8,
         is_multiple: false,
         known_planets: 2,
-        note: "强烈的耀星；Wolf 359 b/c",
+        note: "Strong flare star; Wolf 359 b/c",
     },
     StarSystem {
         name: "Lalande 21185",
@@ -277,7 +286,7 @@ pub const NEARBY_STARS: &[StarSystem] = &[
         rotation_period_days: 56.0,
         is_multiple: false,
         known_planets: 3,
-        note: "北极星附近最亮的红矮星之一",
+        note: "One of the brightest red dwarfs near Polaris",
     },
     StarSystem {
         name: "Sirius",
@@ -294,7 +303,7 @@ pub const NEARBY_STARS: &[StarSystem] = &[
         rotation_period_days: 5.7,
         is_multiple: true,
         known_planets: 0,
-        note: "天狼星 A；伴星是白矮星天狼星 B（ Sirius B）",
+        note: "Sirius A; its companion is the white dwarf Sirius B",
     },
     StarSystem {
         name: "Epsilon Eridani",
@@ -311,7 +320,7 @@ pub const NEARBY_STARS: &[StarSystem] = &[
         rotation_period_days: 11.1,
         is_multiple: false,
         known_planets: 1,
-        note: "波江座 ε；有尘埃盘与一颗巨行星",
+        note: "Epsilon Eridani; has a debris disc and one giant planet",
     },
     StarSystem {
         name: "Procyon",
@@ -328,7 +337,7 @@ pub const NEARBY_STARS: &[StarSystem] = &[
         rotation_period_days: 23.0,
         is_multiple: true,
         known_planets: 0,
-        note: "南河三；伴星是白矮星 Procyon B",
+        note: "Procyon; its companion is the white dwarf Procyon B",
     },
     StarSystem {
         name: "Tau Ceti",
@@ -345,7 +354,7 @@ pub const NEARBY_STARS: &[StarSystem] = &[
         rotation_period_days: 34.0,
         is_multiple: false,
         known_planets: 5,
-        note: "天仓五；长期是 SETI 目标",
+        note: "Tau Ceti; a long-standing SETI target",
     },
     StarSystem {
         name: "Luyten's Star",
@@ -362,7 +371,7 @@ pub const NEARBY_STARS: &[StarSystem] = &[
         rotation_period_days: 118.0,
         is_multiple: false,
         known_planets: 4,
-        note: "GJ 273 b 在宜居带内",
+        note: "GJ 273 b is inside the habitable zone",
     },
     StarSystem {
         name: "Teegarden's Star",
@@ -379,7 +388,7 @@ pub const NEARBY_STARS: &[StarSystem] = &[
         rotation_period_days: 120.0,
         is_multiple: false,
         known_planets: 2,
-        note: "两颗都在宜居带（2019）",
+        note: "Both planets are in the habitable zone (2019)",
     },
     StarSystem {
         name: "Kapteyn's Star",
@@ -396,7 +405,7 @@ pub const NEARBY_STARS: &[StarSystem] = &[
         rotation_period_days: 85.0,
         is_multiple: false,
         known_planets: 2,
-        note: "高速星（银晕成员）",
+        note: "High-velocity star (halo member)",
     },
     StarSystem {
         name: "Lacaille 9352",
@@ -430,7 +439,7 @@ pub const NEARBY_STARS: &[StarSystem] = &[
         rotation_period_days: 165.0,
         is_multiple: false,
         known_planets: 1,
-        note: "Ross 128 b（2017，温带）",
+        note: "Ross 128 b (2017, temperate)",
     },
     StarSystem {
         name: "EZ Aquarii",
@@ -447,7 +456,7 @@ pub const NEARBY_STARS: &[StarSystem] = &[
         rotation_period_days: 4.0,
         is_multiple: true,
         known_planets: 0,
-        note: "三合红矮星系统（EZ Aqr A/B/C）",
+        note: "Triple red-dwarf system (EZ Aqr A/B/C)",
     },
     StarSystem {
         name: "61 Cygni A",
@@ -464,7 +473,7 @@ pub const NEARBY_STARS: &[StarSystem] = &[
         rotation_period_days: 35.4,
         is_multiple: true,
         known_planets: 0,
-        note: "第一颗被测定距离的恒星（1838, Bessel）；双星",
+        note: "The first star whose distance was measured (1838, Bessel); binary",
     },
     StarSystem {
         name: "Struve 2398 A",
@@ -481,7 +490,7 @@ pub const NEARBY_STARS: &[StarSystem] = &[
         rotation_period_days: 60.0,
         is_multiple: true,
         known_planets: 0,
-        note: "双红矮星系统",
+        note: "Binary red-dwarf system",
     },
     StarSystem {
         name: "Groombridge 34 A",
@@ -498,7 +507,7 @@ pub const NEARBY_STARS: &[StarSystem] = &[
         rotation_period_days: 51.0,
         is_multiple: true,
         known_planets: 1,
-        note: "双红矮星；GJ 15 A b",
+        note: "Binary red dwarfs; GJ 15 A b",
     },
     StarSystem {
         name: "Epsilon Indi",
@@ -515,7 +524,7 @@ pub const NEARBY_STARS: &[StarSystem] = &[
         rotation_period_days: 23.0,
         is_multiple: true,
         known_planets: 1,
-        note: "带两颗褐矮星伴星（Indi Ba/Bb）",
+        note: "Has two brown-dwarf companions (Indi Ba/Bb)",
     },
     StarSystem {
         name: "Dyadha",
@@ -532,7 +541,7 @@ pub const NEARBY_STARS: &[StarSystem] = &[
         rotation_period_days: 130.0,
         is_multiple: false,
         known_planets: 1,
-        note: "巴纳德星的 IAU 命名（与同一条目重复，保留以便按名查询）",
+        note: "IAU designation of Barnard's Star (duplicate of the same entry, kept for lookup by name)",
     },
     StarSystem {
         name: "DX Cancri",
@@ -549,7 +558,7 @@ pub const NEARBY_STARS: &[StarSystem] = &[
         rotation_period_days: 3.0,
         is_multiple: false,
         known_planets: 0,
-        note: "小质量耀星",
+        note: "Low-mass flare star",
     },
     StarSystem {
         name: "TRAPPIST-1",
@@ -558,8 +567,9 @@ pub const NEARBY_STARS: &[StarSystem] = &[
         dec_deg: -5.0413,
         distance_ly: 12.4670,
         spectral_type: "M8.0V",
-        // 质量与半径由 7 颗凌星行星的根数反推（GM = 4π²a³/T²）与文献值交叉验证：
-        // 反推质量 0.0900 M☉，文献 0.0898 M☉，差 0.2%。
+        // Mass and radius cross-checked against the literature by inverting the elements of the 7
+        // transiting planets (GM = 4π²a³/T²): inverted mass 0.0900 M☉ vs literature 0.0898 M☉, a
+        // difference of 0.2%.
         mass_solar: 0.0898,
         radius_solar: 0.1192,
         luminosity_solar: 0.000_553,
@@ -568,7 +578,7 @@ pub const NEARBY_STARS: &[StarSystem] = &[
         rotation_period_days: 3.3,
         is_multiple: false,
         known_planets: 7,
-        note: "7 颗地球大小凌星行星，全部近圆共面（Gillon 2016/2017, Agol 2021）",
+        note: "7 Earth-sized transiting planets, all nearly circular and coplanar (Gillon 2016/2017, Agol 2021)",
     },
     StarSystem {
         name: "Gliese 1061",
@@ -585,7 +595,7 @@ pub const NEARBY_STARS: &[StarSystem] = &[
         rotation_period_days: 180.0,
         is_multiple: false,
         known_planets: 3,
-        note: "GJ 1061 b/c/d，其中 d 在宜居带",
+        note: "GJ 1061 b/c/d, of which d is in the habitable zone",
     },
     StarSystem {
         name: "YZ Ceti",
@@ -619,7 +629,7 @@ pub const NEARBY_STARS: &[StarSystem] = &[
         rotation_period_days: 118.0,
         is_multiple: true,
         known_planets: 4,
-        note: "同一系统（别名条目），保留以便按编号查询",
+        note: "The same system (alias entry), kept for lookup by designation",
     },
     StarSystem {
         name: "Vega",
@@ -636,7 +646,7 @@ pub const NEARBY_STARS: &[StarSystem] = &[
         rotation_period_days: 0.52,
         is_multiple: false,
         known_planets: 1,
-        note: "织女星；快速自转导致赤道隆起，有尘埃盘",
+        note: "Vega; rapid rotation causes equatorial bulging, and it has a debris disc",
     },
     StarSystem {
         name: "Fomalhaut",
@@ -653,7 +663,7 @@ pub const NEARBY_STARS: &[StarSystem] = &[
         rotation_period_days: 1.0,
         is_multiple: true,
         known_planets: 1,
-        note: "北落师门；著名的尘埃环",
+        note: "Fomalhaut; famous dust ring",
     },
     StarSystem {
         name: "Pollux",
@@ -670,7 +680,7 @@ pub const NEARBY_STARS: &[StarSystem] = &[
         rotation_period_days: 558.0,
         is_multiple: false,
         known_planets: 1,
-        note: "北河三；已演化为巨星，有一颗确认的行星",
+        note: "Pollux; evolved into a giant, with one confirmed planet",
     },
     StarSystem {
         name: "Arcturus",
@@ -687,27 +697,28 @@ pub const NEARBY_STARS: &[StarSystem] = &[
         rotation_period_days: 300.0,
         is_multiple: false,
         known_planets: 0,
-        note: "大角星；高速星（银晕），红巨星",
+        note: "Arcturus; high-velocity star (halo), red giant",
     },
 ];
 
-/// 按名字查（大小写不敏感）。
+/// Look up by name (case-insensitive).
 pub fn star_by_name(name: &str) -> Option<&'static StarSystem> {
     NEARBY_STARS
         .iter()
         .find(|s| s.name.eq_ignore_ascii_case(name))
 }
 
-/// 按**星域索引**查所有落在该星域的恒星。
+/// Look up all stars falling in a given **star-domain index**.
 ///
-/// 这是「宿主想知道某个星域里有什么」的入口——它自己不必重算坐标。
+/// This is the entry point for "the host wants to know what is in this star domain" — it does not
+/// have to recompute coordinates itself.
 pub fn stars_in_sector(index: (i128, i128, i128)) -> impl Iterator<Item = &'static StarSystem> {
     NEARBY_STARS
         .iter()
         .filter(move |s| s.sector_index() == Some(index))
 }
 
-/// 所有**互不相同**的星域索引（相邻恒星常落在同一星域）。
+/// All **distinct** star-domain indices (neighbouring stars often share one).
 pub fn distinct_sectors() -> Vec<(i128, i128, i128)> {
     let mut out: Vec<(i128, i128, i128)> = NEARBY_STARS
         .iter()
@@ -718,12 +729,12 @@ pub fn distinct_sectors() -> Vec<(i128, i128, i128)> {
     out
 }
 
-/// 编译期钉住表形状。
+/// Pins the table shape at compile time.
 const _: () = {
     assert!(NEARBY_STARS.len() == 30);
     assert!(LIGHT_YEAR_METERS == 9_460_730_472_580_800.0);
     assert!(SECTOR_EDGE_EXP == 53);
-    // 1 光年 / 星域边长 ≈ 1.05 星域，量级检查（避免 exp 抄错）。
+    // 1 light year / star-domain edge ≈ 1.05 star domains; a magnitude check (guards against a mis-copied exp).
     const _: f64 = 9_460_730_472_580_800.0 / 9_007_199_254_740_992.0 - 1.049_86;
     let _ = KMS;
 };

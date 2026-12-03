@@ -1,12 +1,12 @@
-//! `mps_formula::galaxy_data` 测试 —— 邻近恒星与星域索引的守门。
+//! Tests for `mps_formula::galaxy_data` - the gate on nearby stars and the star-domain index.
 //!
-//! 五组断言：
+//! Five groups of assertions:
 //!
-//! 1. **赤道→银道旋转矩阵正确**（银心必须落在 +x，这是最强的单点校验）；
-//! 2. **距离往返**：`galactic_xyz_meters()` 的模必须等于 `distance_ly`；
-//! 3. **星域索引由公式算出**且与坐标一致（相减后落在 `[0, edge)`）；
-//! 4. **帧内偏移**是有界的小量（证明「帧内小坐标 + 帧间大偏移」这条设计成立）；
-//! 5. **物理参数量级**（质量/半径/温度/光度之间自洽）。
+//! 1. **the equatorial→galactic rotation matrix is correct** (the galactic center must land on +x - the strongest single-point check);
+//! 2. **distance round-trip**: the magnitude of `galactic_xyz_meters()` must equal `distance_ly`;
+//! 3. **the star-domain index is derived from the formula** and agrees with the coordinates (the difference lands in `[0, edge)`);
+//! 4. **the in-frame offset** is a bounded small quantity (proving the "small in-frame coordinates + large inter-frame offset" design holds);
+//! 5. **physical parameter magnitudes** (mass/radius/temperature/luminosity are mutually consistent).
 
 mod tests {
     use mps_formula::galaxy_data::{
@@ -18,14 +18,14 @@ mod tests {
         f64::from_bits((1023 + SECTOR_EDGE_EXP as u64) << 52)
     }
 
-    /// **赤道→银道变换必须把银心方向放在 +x**。
+    /// **The equatorial→galactic transform must put the galactic-center direction on +x**.
     ///
-    /// 这条用**生产代码**（`StarSystem::galactic_xyz_meters`）验证一个独立已知事实，
-    /// 而不是在测试里再抄一遍矩阵——抄一遍的结果是：把生产矩阵改错，测试里的副本
-    /// 不会跟着错，于是测试照样通过（这个坑我先踩了一次）。
+    /// This line verifies an independently known fact using **production code** (`StarSystem::galactic_xyz_meters`)
+    /// rather than copying the matrix into the test again - a copy has the property that if the production matrix is
+    /// wrong, the test's copy is wrong in the same way, so the test still passes (I walked into that trap once).
     ///
-    /// 做法：造一个**位于银心方向**的假恒星（RA=266.405°, Dec=-28.936°，正是
-    /// J2000 银心），距离取 1 ly。它的 galactic_xyz 必须几乎只有 +x 分量。
+    /// Method: fabricate a fake star **in the galactic-center direction** (RA=266.405°, Dec=-28.936°, exactly the
+    /// J2000 galactic center) at a distance of 1 ly. Its galactic_xyz must have almost only the +x component.
     #[test]
     fn galactic_transform_puts_the_galactic_center_on_plus_x() {
         let gc = StarSystem {
@@ -54,14 +54,14 @@ mod tests {
         );
         assert!(ny.abs() < 0.01, "no y component; got {ny:.4}");
         assert!(nz.abs() < 0.01, "no z component; got {nz:.4}");
-        // 模长必须是 1（矩阵正交）。
+        // The magnitude must be 1 (the matrix is orthogonal).
         let n = (nx * nx + ny * ny + nz * nz).sqrt();
         assert!(
             (n - 1.0).abs() < 1e-9,
             "the matrix must be orthonormal; got {n}"
         );
 
-        // 反面校验：银**北**极（RA=192.85948°, Dec=27.12825°）必须落在 +z。
+        // Counter-check: the galactic **north** pole (RA=192.85948°, Dec=27.12825°) must land on +z.
         let ngp = StarSystem {
             ra_deg: 192.859_48,
             dec_deg: 27.128_25,
@@ -75,7 +75,7 @@ mod tests {
         );
     }
 
-    /// 距离往返：银道坐标的模 == `distance_ly`。
+    /// Distance round-trip: the magnitude of the galactic coordinates == `distance_ly`.
     #[test]
     fn distances_round_trip() {
         for s in NEARBY_STARS {
@@ -90,7 +90,7 @@ mod tests {
         }
     }
 
-    /// 星域索引必须与坐标自洽：`坐标 − 索引·edge ∈ [0, edge)`。
+    /// The star-domain index must be consistent with the coordinates: `coordinate − index·edge ∈ [0, edge)`.
     #[test]
     fn sector_indices_are_consistent_with_coordinates() {
         let edge = sector_edge();
@@ -105,7 +105,7 @@ mod tests {
                      (a wrong floor vs trunc would put negatives at -1)",
                     s.name
                 );
-                // 帧内偏移必须与这个余量一致。
+                // The in-frame offset must equal this remainder.
                 let off = s.offset_within_sector().expect("offset");
                 let got = match name {
                     "x" => off.0,
@@ -121,7 +121,7 @@ mod tests {
         }
     }
 
-    /// 「帧内小坐标 + 帧间大偏移」这条设计必须成立：帧内偏移 < 一个星域边长。
+    /// The "small in-frame coordinates + large inter-frame offset" design must hold: the in-frame offset < one star-domain edge length.
     #[test]
     fn intra_sector_offsets_are_small() {
         let edge = sector_edge();
@@ -136,7 +136,7 @@ mod tests {
         }
     }
 
-    /// 太阳在原点：`(0,0,0)` 不属于表里任何一颗（表里都是**别的**恒星）。
+    /// The Sun is at the origin: `(0,0,0)` does not belong to any entry in the table (the table holds **other** stars).
     #[test]
     fn solar_system_sits_at_the_sector_origin() {
         let origin = (0i128, 0i128, 0i128);
@@ -145,7 +145,7 @@ mod tests {
             at_origin.is_empty(),
             "no catalogued star is within 0.95 ly of the Sun; got {at_origin:?}"
         );
-        // 最近的比邻星在 4.25 ly = 约 4.5 个星域之外。
+        // The nearest Proxima is at 4.25 ly = about 4.5 star domains away.
         let proxima = star_by_name("Proxima Centauri").expect("Proxima");
         let (ix, iy, iz) = proxima.sector_index().unwrap();
         let chebyshev = ix.abs().max(iy.abs()).max(iz.abs());
@@ -155,7 +155,7 @@ mod tests {
         );
     }
 
-    /// 表里必须是**多个**星域，否则「银河系其他星域」这名头站不住。
+    /// The table must span **several** star domains, otherwise the "other domains of the Milky Way" claim does not hold.
     #[test]
     fn the_catalogue_spans_many_sectors() {
         let sectors = distinct_sectors();
@@ -164,17 +164,17 @@ mod tests {
             "the catalogue must span many sectors; got {}",
             sectors.len()
         );
-        // 每个列出的星域都必须真的能查回至少一颗恒星。
+        // Every listed star domain must really query back at least one star.
         for idx in &sectors {
             let n = stars_in_sector(*idx).count();
             assert!(n >= 1, "sector {idx:?} must contain at least one star");
         }
-        // 总数守恒：所有星域的恒星数之和 == 表长。
+        // Count conservation: the sum of stars over all domains == the table length.
         let total: usize = sectors.iter().map(|i| stars_in_sector(*i).count()).sum();
         assert_eq!(total, NEARBY_STARS.len());
     }
 
-    /// 物理参数量级自洽。
+    /// Physical parameter magnitudes are self-consistent.
     #[test]
     fn stellar_parameters_are_plausible() {
         for s in NEARBY_STARS {
@@ -212,12 +212,12 @@ mod tests {
                 "{}: this catalogue is 'nearby'",
                 s.name
             );
-            // 温度-光度的一致性：用黑体半径关系 L = 4πR²σT⁴ 检验量级。
+            // Temperature-luminosity consistency: check the magnitude with the blackbody radius relation L = 4πR²σT⁴.
             //
-            // 容差 3 倍（对数意义上的「同数量级」）：M 型矮星的大气模型偏离黑体
-            // 很远（分子吸收带），而巨星/亚巨星的「半径」是视直径测量，本就粗糙。
-            // 这条能抓住「把半径写成太阳质量」这类量级错误，抓不住 30% 的精度问题——
-            // 那不是它的职责。
+            // Tolerance of a factor 3 ("same order of magnitude" in the logarithmic sense): M-dwarf atmosphere models deviate from blackbody
+            // by a lot (molecular absorption bands), while the "radius" of giants/subgiants comes from apparent-diameter measurement and is crude anyway.
+            // This catches magnitude blunders like "the radius was written as the solar mass", but not 30% precision issues -
+            // that is not its job.
             let expected =
                 s.radius_solar * s.radius_solar * (s.effective_temperature_k / 5772.0).powi(4);
             let rel = (s.luminosity_solar - expected).abs() / s.luminosity_solar.max(expected);
@@ -236,18 +236,18 @@ mod tests {
         }
     }
 
-    /// 查询入口：名字大小写不敏感、未知名字返回 `None`。
+    /// Query entry point: name lookup is case-insensitive and an unknown name returns `None`.
     #[test]
     fn name_lookup() {
         assert_eq!(star_by_name("sirius").map(|s| s.name), Some("Sirius"));
         assert_eq!(star_by_name("VEGA").map(|s| s.name), Some("Vega"));
         assert!(star_by_name("Betelgeuse").is_none());
-        // 多星系统标了 `is_multiple`。
+        // Multiple-star systems are flagged with `is_multiple`.
         assert!(star_by_name("Sirius").unwrap().is_multiple);
         assert!(!star_by_name("Proxima Centauri").unwrap().is_multiple);
     }
 
-    /// 编译期钉住表形状与常量。
+    /// Pin the table shape and constants at compile time.
     const _: () = {
         assert!(NEARBY_STARS.len() == 30);
         assert!(SECTOR_EDGE_EXP == 53);

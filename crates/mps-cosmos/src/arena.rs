@@ -37,34 +37,34 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 // ---------------------------------------------------------------------------
 
 /// Magic number identifying a valid cosmos arena: "COSMAREN".
-pub const ARENA_MAGIC: u64 = 0x434F534D_4152454E;
+pub const MPS_COSMOS_ARENA_MAGIC: u64 = 0x434F534D_4152454E;
 
 /// Current cosmos arena layout version — increment on any layout change.
 ///
-/// 头文件里经 cbindgen `[export] rename` 导出为 **`COSMOS_ARENA_VERSION`**：
-/// 与 mps-core `rigid_body.h` 的同名宏（对端已改名 `MPS_ARENA_VERSION`）不再
-/// 冲突，宿主可同时 include 两份头而不触发宏重定义。Rust 侧常量名保持
-/// `ARENA_VERSION` 不变（mps-test 等既有引用方不受影响）。
+/// In the header cbindgen `[export] rename` exports it as **`COSMOS_ARENA_VERSION`**: it
+/// no longer clashes with the same-named macro in mps-core's `rigid_body.h` (that side was renamed to `MPS_ARENA_VERSION`), so
+/// a host can include both headers without triggering a macro redefinition. The Rust-side constant name stays
+/// `ARENA_VERSION` as it was (existing users such as mps-test are unaffected).
 pub const ARENA_VERSION: u32 = 3;
 
-/// 一个刚体**所属的两级区块**（星域 + 宇宙域），供 [`SharedArena::flush_all_bodies_with_chunks`]
-/// 一次写进 body 槽。
+/// The **two-level block** a rigid body belongs to (sector + domain), written into the body slot in one go by
+/// [`SharedArena::flush_all_bodies_with_chunks`].
 ///
-/// `sector` 是值（`i128` 便宜、`Copy`）；`domain` 是引用（`DomainEntry` 里是
-/// `BigInt`，不能每体每步复制）。两者都是「最近的同级祖先」，`None` = 不在任何
-/// 该级区块内。
+/// `sector` is a value (`i128` is cheap and `Copy`); `domain` is a reference (`DomainEntry` holds a
+/// `BigInt`, which must not be copied per body per step). Both are "the nearest ancestor of that level", `None` = not inside any
+/// block of that level.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ChunkRef<'a> {
-    /// 最近的星域祖先 + 边长指数。
+    /// The nearest sector ancestor + the edge-length exponent.
     pub sector: Option<(crate::sector::SectorIndex, u32)>,
-    /// 最近的宇宙域祖先（含预编码字节）。
+    /// The nearest domain ancestor (including the pre-encoded bytes).
     pub domain: Option<&'a crate::domain::DomainEntry>,
-    /// 所属域**已卸载**：槽位应被清空，宿主因此不为它占内存。
+    /// The containing domain is **unloaded**: the slot should be cleared, so the host reserves no memory for it.
     pub hidden: bool,
 }
 
 impl ChunkRef<'_> {
-    /// 不在任何区块内（默认路径）。
+    /// Not inside any block (the default path).
     pub const EMPTY: Self = Self {
         sector: None,
         domain: None,
@@ -74,58 +74,58 @@ impl ChunkRef<'_> {
 
 /// Body slot stride (must match Java side exactly).
 ///
-/// v2在尾部加了 **星域区块索引**：48 字节（3 × 16 字节大端补码）+
-/// `edge_exp`（`u32`）+ 对齐填充。96 → 160。
+/// v2 appended the **sector block index** at the tail: 48 bytes (3 × 16 bytes of big-endian two's complement) +
+/// `edge_exp` (`u32`) + alignment padding. 96 -> 160.
 ///
-/// v3再加 **宇宙域索引**：96 字节（3 × 32 字节大端补码）+ `edge_exp`。
-/// 160 → 256。
+/// v3 added the **domain index** on top: 96 bytes (3 × 32 bytes of big-endian two's complement) + `edge_exp`.
+/// 160 → 256.
 ///
 /// ```text
 ///   0..8     handle (u64)
-///   8..80    pos3 / vel3 / angvel3（9 × f64）
+///   8..80    pos3 / vel3 / angvel3(9 × f64)
 ///  80..84    body_type (u32)
 ///  84..88    sleeping (u32)
 ///  88..96    user_data (u64)
-///  96..112   星域索引 x（i128，16 字节大端补码）
-/// 112..128   星域索引 y
-/// 128..144   星域索引 z
-/// 144..148   sector edge_exp (u32)；u32::MAX = 该体不在任何星域区块内
-/// 148..152   domain edge_exp (u32)；u32::MAX = 该体不在任何宇宙域内
-/// 152..160   保留（对齐）
-/// 160..192   宇宙域索引 x（BigInt 256 位，32 字节大端补码）
-/// 192..224   宇宙域索引 y
-/// 224..256   宇宙域索引 z
+///  96..112   sector index x (i128, 16 bytes of big-endian two's complement)
+/// 112..128   sector index y
+/// 128..144   sector index z
+/// 144..148   sector edge_exp (u32); u32::MAX = the body is in no sector block
+/// 148..152   domain edge_exp (u32); u32::MAX = the body is in no domain
+/// 152..160   reserved (alignment)
+/// 160..192   domain index x (BigInt, 256 bits, 32 bytes of big-endian two's complement)
+/// 192..224   domain index y
+/// 224..256   domain index z
 /// ```
 ///
-/// 两级索引都选**大端补码**：Java 侧 `new BigInteger(bytes)` 直接就能读，宿主不需要
-/// 任何自定义解码。
+/// Both index levels use **big-endian two's complement**: Java's `new BigInteger(bytes)` reads it directly, so the host needs no
+/// custom decoding at all.
 ///
-/// # 为什么域索引是 96 字节而不是可变长
+/// # Why the domain index is 96 bytes instead of variable length
 ///
-/// 域索引是 `BigInt`（无界），但 arena 槽必须定长。取舍与论证见
-/// [`crate::domain`]：256 位覆盖 `±2^335 m`，比可观测宇宙大 74 个数量级；
-/// 更宽的索引在建帧时就被拒了（[`crate::frames::FrameError::DomainIndexOutOfRange`]），
-/// 所以到这一步一定能编码。
+/// A domain index is a `BigInt` (unbounded), but an arena slot has to be fixed length. The trade-off and its argument are in
+/// [`crate::domain`]: 256 bits cover `±2^335 m`, 74 orders of magnitude more than the observable universe;
+/// a wider index is already rejected at frame-build time ([`crate::frames::FrameError::DomainIndexOutOfRange`]),
+/// so by this point it can always be encoded.
 ///
-/// # 为什么记「所属区块」而不只是「所在帧」
+/// # Why the "containing block" is recorded and not just "the containing frame"
 ///
-/// 星域与域都是**区块**：一块空间的所有实体共用同一个格点索引。宿主按区块
-/// 加载/卸载、按区块做 LOD 时，需要的正是「这个体属于哪一块」。一个体可能住在
-/// 行星帧里（比星域深得多），所以这里记的是**最近的**同级祖先，不是它自己的帧。
+/// Sectors and domains are both **blocks**: every entity in one piece of space shares the same lattice index. When the host
+/// loads and unloads by block and does per-block LOD, what it needs is exactly "which block does this body belong to". A body may live in a
+/// planet frame (far deeper than a sector), so what is recorded here is the **nearest** ancestor of that level, not its own frame.
 ///
-pub const BODY_SLOT_STRIDE: u32 = 256;
+pub const MPS_COSMOS_BODY_SLOT_STRIDE: u32 = 256;
 /// Command slot stride — 5 × u64 (cmd_type, body_index, a0, a1, a2).
-pub const CMD_SLOT_STRIDE: u32 = 40;
+pub const MPS_COSMOS_CMD_SLOT_STRIDE: u32 = 40;
 
 /// Header size in bytes.
-pub const HEADER_SIZE: usize = 128;
+pub const MPS_COSMOS_HEADER_SIZE: usize = 128;
 
 /// Upper bounds for arena capacities — defense against absurd FFI requests.
-pub const MAX_ARENA_BODIES: u32 = 1_000_000;
-pub const MAX_ARENA_COMMANDS: u32 = 1_000_000;
+pub const MPS_COSMOS_MAX_ARENA_BODIES: u32 = 1_000_000;
+pub const MPS_COSMOS_MAX_ARENA_COMMANDS: u32 = 1_000_000;
 /// Hard cap on the total arena allocation (256 MiB) — also the Java
 /// `ByteBuffer.capacity()` 2 GiB ceiling.  Keep ≤ `i32::MAX`.
-pub const MAX_ARENA_TOTAL_BYTES: usize = 256 * 1024 * 1024;
+pub const MPS_COSMOS_MAX_ARENA_TOTAL_BYTES: usize = 256 * 1024 * 1024;
 
 // Header offset table (bytes) — stable ABI, mirrored by the Java side and the
 // round-trip tests in `mps-test`.  The full map (including the placeholder
@@ -133,7 +133,7 @@ pub const MAX_ARENA_TOTAL_BYTES: usize = 256 * 1024 * 1024;
 // in `docs/cosmos-arena.md`.
 pub const OFF_BODY_COUNT: usize = 32; // u32: bodies flushed last step
 pub const OFF_CMD_WRITE: usize = 44; // u32: SPSC ring write index (Java → Rust)
-pub const OFF_BODY_SLOT_BASE: usize = HEADER_SIZE; // body slots start here
+pub const OFF_BODY_SLOT_BASE: usize = MPS_COSMOS_HEADER_SIZE; // body slots start here
 /// Header offset (u64) storing the command-ring base offset (dynamic: depends on
 /// max_bodies).  Read this at map time instead of recomputing the layout.
 pub const OFF_CMD_RING: usize = 96;
@@ -174,22 +174,22 @@ pub struct SharedArena {
     pub(super) max_bodies: u32,
     /// Max commands.
     pub(super) max_commands: u32,
-    /// 上一帧 `flush_all_bodies` 实际写入的 body 数（尾清零回收用，同 mps-core
-    /// `prev_body_active_count` 语义）。
+    /// The number of bodies the previous frame's `flush_all_bodies` actually wrote (used to reclaim the tail, with the same meaning as mps-core's
+    /// `prev_body_active_count`).
     pub(super) prev_body_active_count: AtomicU32,
 }
 
 impl SharedArena {
-    /// 该 arena 的 `max_bodies` 容量。
+    /// The arena's `max_bodies` capacity.
     ///
-    /// 世界快照只记**容量**，不记内容：arena 是宿主映射的共享内存（输出通道），
-    /// 不是世界状态。冷启动后按同样规格重建一块空 arena 即可，把旧内容拷过去反而
-    /// 会让宿主看到属于上个进程的陈旧读数。见  §8。
+    /// The world snapshot records the **capacity** only, never the contents: the arena is shared memory mapped by the host (an output channel),
+    /// not world state. After a cold start it is enough to rebuild an empty arena of the same shape; copying the old contents over would
+    /// instead let the host see stale readings belonging to the previous process. See  §8.
     pub fn max_bodies(&self) -> u32 {
         self.max_bodies
     }
 
-    /// 该 arena 的 `max_commands` 容量。
+    /// The arena's `max_commands` capacity.
     pub fn max_commands(&self) -> u32 {
         self.max_commands
     }
@@ -205,26 +205,27 @@ impl SharedArena {
     /// Create a new arena with the given body/command capacities.
     ///
     /// Returns the arena, or `None` if a capacity exceeds `MAX_ARENA_*`, the
-    /// total size exceeds `MAX_ARENA_TOTAL_BYTES`, or the allocation fails.
+    /// total size exceeds `MPS_COSMOS_MAX_ARENA_TOTAL_BYTES`, or the allocation fails.
     pub fn new(max_bodies: u32, max_commands: u32) -> Option<Self> {
         if max_bodies == 0
             || max_commands == 0
-            || max_bodies > MAX_ARENA_BODIES
-            || max_commands > MAX_ARENA_COMMANDS
+            || max_bodies > MPS_COSMOS_MAX_ARENA_BODIES
+            || max_commands > MPS_COSMOS_MAX_ARENA_COMMANDS
         {
             return None;
         }
 
-        let body_slots_size = max_bodies as usize * BODY_SLOT_STRIDE as usize;
+        let body_slots_size = max_bodies as usize * MPS_COSMOS_BODY_SLOT_STRIDE as usize;
         let body_handle_map_size = max_bodies as usize * 8; // u64 per body
-        let cmd_ring_size = max_commands as usize * CMD_SLOT_STRIDE as usize;
+        let cmd_ring_size = max_commands as usize * MPS_COSMOS_CMD_SLOT_STRIDE as usize;
 
-        let total_size = HEADER_SIZE + body_slots_size + body_handle_map_size + cmd_ring_size;
+        let total_size =
+            MPS_COSMOS_HEADER_SIZE + body_slots_size + body_handle_map_size + cmd_ring_size;
         // Arena is exposed to Java as a `ByteBuffer` whose `capacity()` is `int`,
         // so the total size MUST stay ≤ `Integer.MAX_VALUE` (2 GiB).  The 256 MiB
         // cap already guarantees this, but we assert it explicitly so a future cap
         // bump cannot silently break the Java consumer.
-        if total_size > MAX_ARENA_TOTAL_BYTES || total_size > (i32::MAX as usize) {
+        if total_size > MPS_COSMOS_MAX_ARENA_TOTAL_BYTES || total_size > (i32::MAX as usize) {
             return None;
         }
 
@@ -234,12 +235,12 @@ impl SharedArena {
             return None;
         }
 
-        let body_slots_offset = HEADER_SIZE;
+        let body_slots_offset = MPS_COSMOS_HEADER_SIZE;
         let body_handle_map_offset = body_slots_offset + body_slots_size;
         let cmd_ring_offset = body_handle_map_offset + body_handle_map_size;
 
         unsafe {
-            (ptr as *mut u64).write_unaligned(ARENA_MAGIC);
+            (ptr as *mut u64).write_unaligned(MPS_COSMOS_ARENA_MAGIC);
             (ptr.add(8) as *mut u32).write_unaligned(ARENA_VERSION);
             (ptr.add(12) as *mut u32).write_unaligned(0); // flags
             (ptr.add(16) as *mut u32).write_unaligned(max_bodies);
@@ -250,15 +251,15 @@ impl SharedArena {
             (ptr.add(36) as *mut u32).write_unaligned(0); // collider_count (unused)
             (ptr.add(40) as *mut u32).write_unaligned(0); // event_count (unused)
             (ptr.add(44) as *mut u32).write_unaligned(0); // cmd_write (pending count)
-            (ptr.add(48) as *mut u32).write_unaligned(BODY_SLOT_STRIDE);
+            (ptr.add(48) as *mut u32).write_unaligned(MPS_COSMOS_BODY_SLOT_STRIDE);
             (ptr.add(52) as *mut u32).write_unaligned(0); // collider_slot_stride (unused)
-            (ptr.add(56) as *mut u32).write_unaligned(CMD_SLOT_STRIDE);
+            (ptr.add(56) as *mut u32).write_unaligned(MPS_COSMOS_CMD_SLOT_STRIDE);
             (ptr.add(60) as *mut u32).write_unaligned(0); // event_slot_stride (unused)
             // Region offsets (Java reads these instead of recomputing).
             (ptr.add(OFF_BODY_HANDLE_MAP) as *mut u64)
                 .write_unaligned(body_handle_map_offset as u64);
             (ptr.add(OFF_CMD_RING) as *mut u64).write_unaligned(cmd_ring_offset as u64);
-            // `body_slots_offset` is always HEADER_SIZE (128); no header slot for it.
+            // `body_slots_offset` is always MPS_COSMOS_HEADER_SIZE (128); no header slot for it.
         }
 
         Some(Self {
@@ -305,7 +306,7 @@ impl SharedArena {
     pub(super) fn body_slot_ptr(&self, index: u32) -> *mut u8 {
         unsafe {
             self.ptr
-                .add(self.body_slots_offset + index as usize * BODY_SLOT_STRIDE as usize)
+                .add(self.body_slots_offset + index as usize * MPS_COSMOS_BODY_SLOT_STRIDE as usize)
         }
     }
 
@@ -352,9 +353,9 @@ impl SharedArena {
             (&*(slot.add(80) as *const AtomicU32)).store(body_type, Ordering::Relaxed);
             (&*(slot.add(84) as *const AtomicU32)).store(sleeping, Ordering::Relaxed);
             (&*(slot.add(88) as *const AtomicU64)).store(user_data, Ordering::Relaxed);
-            // 星域区块：48 字节大端补码 + edge_exp。整块 48 字节不是
-            // 原子宽度，所以用两次 16 字节写 + 一次 16 字节写；seqlock 的偶数代
-            // Release 才是可见性边界，分几次写不影响读者视角。
+            // Sector block: 48 bytes of big-endian two's complement + edge_exp. A whole 48-byte block is not
+            // an atomic width, so it takes two 16-byte writes plus one more 16-byte write; the even generation of the seqlock
+            // Release is the visibility boundary, and splitting the writes does not change what a reader sees.
             let (bytes, edge_exp) = match sector {
                 Some((idx, e)) => (idx.to_bytes(), e),
                 None => (
@@ -368,8 +369,8 @@ impl SharedArena {
             std::ptr::copy_nonoverlapping(bytes.as_ptr().add(32), dst.add(32), 16);
             (&*(slot.add(OFF_BODY_SECTOR_EDGE_EXP) as *const AtomicU32))
                 .store(edge_exp, Ordering::Relaxed);
-            // 宇宙域：96 字节大端补码 + edge_exp。**编码在建帧时算好**
-            // （`DomainEntry`），这里只拷字节——热路径不做 `BigInt` 分配。
+            // Domain: 96 bytes of big-endian two's complement + edge_exp. **The encoding is computed at frame-build time**
+            // (`DomainEntry`); here only the bytes are copied - the hot path does no `BigInt` allocation.
             let (domain_bytes, domain_edge_exp) = match domain {
                 Some(entry) => (entry.encoded(), entry.edge_exp()),
                 None => (
@@ -414,23 +415,23 @@ impl SharedArena {
     /// body (in insertion order, matching `arena_idx_map`), writes the body
     /// slot, and tail-clears only the `[curr .. prev]` region (M3-style).
     ///
-    /// 多线程：体数 ≥ [`FLUSH_PARALLEL_MIN`] 时槽写入阶段按 rayon 并行——每个
-    /// body 槽（96B seqlock 域 + handle map 项）互不重叠，逐槽写序列与串行完全
-    /// 相同（seqlock 协议按槽独立，Java 读侧语义不变）；header 活跃数与尾部
-    /// 清零仍在所有槽写入完成后**串行**执行（顺序依赖：header 是「已写槽数」
-    /// 的发布点）。低于阈值走原串行循环（零分配、行为逐位不变）。
+    /// Multi-threading: with a body count ≥ [`FLUSH_PARALLEL_MIN`] the slot-writing phase is parallelised with rayon - every
+    /// body slot (96B seqlock area + handle-map entry) is disjoint, and the per-slot write sequence is exactly
+    /// the same as the serial one (the seqlock protocol is per slot, so the Java read-side semantics are unchanged); the header active count and the tail
+    /// clearing are still done **serially** after all slot writes finish (an ordering dependency: the header is the publication point of
+    /// "the number of slots written"). Below the threshold the original serial loop runs (zero allocation, bit-identical behaviour).
     pub fn flush_all_bodies(&self, bodies: &rapier3d::prelude::RigidBodySet) {
         self.flush_all_bodies_with_chunks(bodies, &|_| ChunkRef::EMPTY);
     }
 
-    /// [`Self::flush_all_bodies`] 的变体：额外写每个体**所属的区块**
-    /// （星域  + 宇宙域 ）。
+    /// A variant of [`Self::flush_all_bodies`] that additionally writes the **containing block** of every body
+    /// (sector + domain).
     ///
-    /// 一次闭包调用同时给出两级区块，而不是两个闭包各走一遍父链：一个体每步要写
-    /// 一次槽，走两遍祖先链就是两倍的指针追逐。合并成一次查询，开销不增。
+    /// One closure call yields both block levels at once instead of two closures each walking the parent chain: a body writes a slot
+    /// once per step, and walking the ancestor chain twice means twice the pointer chasing. Merging it into one query adds no cost.
     ///
-    /// 为什么是**最近的祖先**而不是它自己的帧：一个体可能住在行星帧里（比星域深
-    /// 得多），而宿主按区块加载/卸载要的是「这块空间」，不是「这个体的坐标系」。
+    /// Why the **nearest ancestor** instead of its own frame: a body may live in a planet frame (far deeper than
+    /// a sector), while the host's per-block load and unload wants "this piece of space", not "this body's coordinate system".
     ///
     pub fn flush_all_bodies_with_chunks<'a, F>(
         &self,
@@ -441,13 +442,13 @@ impl SharedArena {
     {
         use rayon::prelude::*;
 
-        // 并行 flush 的体数下限：低于它 seqlock 槽写本身足够便宜，rayon 分片
-        // 调度开销不划算。
+        // Lower bound on the body count for a parallel flush: below it the seqlock slot write itself is cheap enough that
+        // the rayon sharding overhead is not worth it.
         const FLUSH_PARALLEL_MIN: usize = 512;
 
         let total = bodies.len().min(self.max_bodies as usize);
         if total >= FLUSH_PARALLEL_MIN {
-            // 先按插入序收集 (arena index, handle)，再并行写各自槽。
+            // Collect (arena index, handle) in insertion order first, then write each slot in parallel.
             let pairs: Vec<(u32, rapier3d::prelude::RigidBodyHandle)> = bodies
                 .iter()
                 .take(total)
@@ -463,8 +464,8 @@ impl SharedArena {
             }
         }
 
-        // 槽全部写完后才发布 header 活跃数 + 尾部清零（与串行版的收尾一致；
-        // header 是「已写槽数」的发布点，必须在所有槽写入之后）。
+        // Only after every slot is written are the header active count and the tail clearing published (the same finish as the serial version;
+        // the header is the publication point of "slots written", so it must come after all slot writes).
         let total_u32 = total as u32;
         self.set_header_u32(32, total_u32);
         let prev = self.prev_body_active_count.load(Ordering::Relaxed);
@@ -477,8 +478,8 @@ impl SharedArena {
             .store(total_u32, Ordering::Relaxed);
     }
 
-    /// 把单个 body 的状态写进它的 arena 槽（`flush_all_bodies` 的每体主体，
-    /// 串行/并行共用同一段写序列）。
+    /// Write one body's state into its arena slot (the per-body core of `flush_all_bodies`,
+    /// shared by the serial and the parallel path).
     fn flush_one_body<'a, F>(
         &self,
         bodies: &rapier3d::prelude::RigidBodySet,
@@ -488,13 +489,13 @@ impl SharedArena {
     ) where
         F: Fn(rapier3d::prelude::RigidBodyHandle) -> ChunkRef<'a>,
     {
-        // 一次查询拿到两级区块（走一遍父链）：隐藏判定与槽内容共用这一份结果，
-        // 不重复遍历。
+        // One query yields both block levels (one walk of the parent chain): the culling decision and the slot contents share this result,
+        // so the chain is not traversed twice.
         let chunk = chunk_of(handle);
-        // 所属域已卸载 → 清空槽位（gen = 0）。宿主读侧看到「空槽」，于是这块空间
-        // 在 arena 里不占带宽、不占它的镜像内存——这正是「卸载能省空间」的落点。
-        // 注意 `body_count` 仍是插入序总数：空洞用 gen=0 表示，不是把后面的槽前移
-        // （前移会让句柄↔槽的映射漂移，而那个映射是宿主缓存住的）。
+        // The containing domain is unloaded -> clear the slot (gen = 0). The host's read side sees an "empty slot", so this piece of space
+        // costs no arena bandwidth and no mirror memory - which is exactly where "unloading saves space" bites.
+        // Note that `body_count` is still the insertion-order total: holes are expressed as gen=0, not by shifting later slots forward
+        // (shifting would make the handle-to-slot mapping drift, and the host caches that mapping).
         if chunk.hidden {
             self.clear_body_slot(index);
             self.write_body_handle(index, 0);
@@ -545,7 +546,7 @@ impl SharedArena {
         let wrapped = index % self.max_commands;
         unsafe {
             self.ptr
-                .add(self.cmd_ring_offset + wrapped as usize * CMD_SLOT_STRIDE as usize)
+                .add(self.cmd_ring_offset + wrapped as usize * MPS_COSMOS_CMD_SLOT_STRIDE as usize)
         }
     }
 
@@ -559,8 +560,8 @@ impl SharedArena {
         let write = self.header_u32(44).min(self.max_commands);
         for read in 0..write {
             let slot = self.cmd_slot_ptr(read);
-            // 命令槽布局（与 `write_command` / Java 侧一致）：5 × u64 —
-            // [cmd_type@0, body_index@8, a0@16, a1@24, a2@32]。
+            // Command slot layout (identical to `write_command` / the Java side): 5 × u64 -
+            // [cmd_type@0, body_index@8, a0@16, a1@24, a2@32].
             let cmd_type = unsafe { (slot as *const u32).read_unaligned() };
             let body_index = unsafe { (slot.add(8) as *const u32).read_unaligned() };
             let arg0 = unsafe { (slot.add(16) as *const f64).read_unaligned() };

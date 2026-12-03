@@ -1,44 +1,49 @@
-//! 丁达尔效应（Tyndall effect）的数据层：体积散射的物理量计算。
+//! Data layer of the Tyndall effect: physical quantities of volumetric scattering.
 //!
-//! 这一层**只算数据，不做渲染**。渲染（把光柱画出来）由宿主负责；这里提供
-//! 它需要的全部输入：散射系数、消光系数、相函数值、沿视线的累积亮度。
+//! This layer **only computes numbers, it does not render**. Rendering (drawing the light
+//! shaft) is the host's job; this layer supplies every input it needs: the scattering
+//! coefficient, the extinction coefficient, the phase-function value and the accumulated
+//! radiance along the line of sight.
 //!
-//! ## 为什么丁达尔主要是米氏散射，不是瑞利
+//! ## Why the Tyndall effect is mostly Mie, not Rayleigh
 //!
-//! 这是最容易搞错的地方。丁达尔效应的标志是**能看到一束接近白色的光柱**
-//! （烟雾、胶体、粉尘里的可见光束）。而瑞利散射（1/λ⁴）会给出**蓝色**光柱。
+//! This is the easiest thing to get wrong. The hallmark of the Tyndall effect is a **visible,
+//! nearly white light shaft** (a visible beam in smoke, colloid or dust). Rayleigh scattering
+//! (1/λ⁴) would give a **blue** shaft.
 //!
-//! | | 瑞利 | 米氏 |
+//! | | Rayleigh | Mie |
 //! | --- | --- | --- |
-//! | 适用 | 粒径 ≪ λ（气体分子） | 粒径 ≈ 或 > λ（胶体、雾滴、粉尘） |
-//! | 波长依赖 | 1/λ⁴ | 弱，近似无关 |
-//! | 角分布 | 前后对称（1+cos²θ） | **强烈前倾** |
+//! | Applies when | particle size ≪ λ (gas molecules) | particle size ≈ or > λ (colloids, droplets, dust) |
+//! | Wavelength dependence | 1/λ⁴ | weak, roughly independent |
+//! | Angular distribution | symmetric fore/aft (1+cos²θ) | **strongly forward** |
 //!
-//! 所以本模块以米氏为主，瑞利作为对照保留（
-//! [`crate::electromagnetism::rayleigh_scattering_cross_section`] 已有精确式）。
+//! So this module is Mie-first, with Rayleigh kept as a reference (the exact formula already
+//! exists in [`crate::electromagnetism::rayleigh_scattering_cross_section`]).
 //!
-//! ## 关于精度的诚实说明
+//! ## An honest note on accuracy
 //!
-//! 米氏散射的**精确解**需要 Riccati-Bessel 函数的级数求和
-//! （Bohren & Huffman, *Absorption and Scattering of Light by Small Particles*）。
-//! 本仓库**没有贝塞尔函数实现**（`mps-formula` 里 0 处），引入它需要新增数值库
-//! 依赖。
+//! The **exact solution** of Mie scattering needs a series sum of Riccati-Bessel functions
+//! (Bohren & Huffman, *Absorption and Scattering of Light by Small Particles*). This repo has
+//! **no Bessel-function implementation** (0 occurrences in `mps-formula`), and adding one would
+//! mean a new numerical dependency.
 //!
-//! 因此这里用**渐近式与近似式**，它们的适用范围写在每个函数的文档里：
+//! So **asymptotic and approximate forms** are used here, and their validity range is stated in
+//! each function's documentation:
 //!
-//! * 小尺寸参数（`x ≪ 1`）→ 瑞利极限，用精确式
-//! * 中等尺寸参数 → van de Hulst 反常衍射近似，误差约 10~20%
-//! * 大尺寸参数（`x ≫ 1`）→ 消光趋近 `2`（消光佯谬）
+//! * small size parameter (`x ≪ 1`) → the Rayleigh limit, using the exact formula
+//! * medium size parameter → van de Hulst anomalous diffraction, error about 10~20%
+//! * large size parameter (`x ≫ 1`) → extinction tends to `2` (the extinction paradox)
 //!
-//! **对渲染用途（可见光柱的亮度分布）这够用**：人眼对光柱亮度的分辨远达不到
-//! 20% 的精度。如果将来要做定量光度学，应该引入贝塞尔实现。
+//! **That is enough for rendering (the brightness distribution of a visible shaft)**: the human
+//! eye nowhere near resolves 20% in shaft brightness. If quantitative photometry is ever needed,
+//! a Bessel implementation should be added.
 
-/// 尺寸参数 `x = π·d/λ`（无量纲）。米氏理论的一切都从它开始。
+/// Size parameter `x = π·d/λ` (dimensionless). Everything in Mie theory starts from it.
 ///
-/// `d` 是颗粒直径，`λ` 是真空波长，都取米。
+/// `d` is the particle diameter, `λ` the vacuum wavelength, both in metres.
 ///
 /// # Returns
-/// `Some(x)`；任一输入非有限或 `<= 0` 时 `None`。
+/// `Some(x)`; `None` when any input is non-finite or `<= 0`.
 pub fn size_parameter(diameter: f64, wavelength: f64) -> Option<f64> {
     if !diameter.is_finite() || !wavelength.is_finite() {
         return None;
@@ -49,13 +54,14 @@ pub fn size_parameter(diameter: f64, wavelength: f64) -> Option<f64> {
     Some(std::f64::consts::PI * diameter / wavelength)
 }
 
-/// 瑞利相函数（归一化到 `∫p dΩ/(4π) = 1`）。
+/// Rayleigh phase function (normalised to `∫p dΩ/(4π) = 1`).
 ///
 /// `p(θ) = (3/4)·(1 + cos²θ)`
 ///
-/// 前后对称 —— 这是瑞利散射的特征，也是它和丁达尔（强前倾）的区别。
+/// Fore/aft symmetric — that is the signature of Rayleigh scattering and what distinguishes it
+/// from Tyndall (strongly forward).
 ///
-/// `cos_theta` 必须落在 `[-1, 1]`。
+/// `cos_theta` must lie in `[-1, 1]`.
 pub fn rayleigh_phase(cos_theta: f64) -> Option<f64> {
     if !cos_theta.is_finite() || !(-1.0..=1.0).contains(&cos_theta) {
         return None;
@@ -63,23 +69,25 @@ pub fn rayleigh_phase(cos_theta: f64) -> Option<f64> {
     Some(0.75 * (1.0 + cos_theta * cos_theta))
 }
 
-/// Henyey–Greenstein 相函数（归一化到 `∫p dΩ/(4π) = 1`）。
+/// Henyey–Greenstein phase function (normalised to `∫p dΩ/(4π) = 1`).
 ///
 /// `p(θ) = (1 - g²) / (1 + g² - 2g·cosθ)^(3/2)`
 ///
-/// `g` 是非对称参数，落在 `(-1, 1)`：
+/// `g` is the asymmetry parameter, in `(-1, 1)`:
 ///
-/// | `g` | 含义 |
+/// | `g` | Meaning |
 /// | --- | --- |
-/// | `0` | 各向同性 |
-/// | `0 < g < 1` | **前倾**（丁达尔光柱的特征，典型值 `0.7~0.9`） |
-/// | `-1 < g < 0` | 后倾 |
+/// | `0` | Isotropic |
+/// | `0 < g < 1` | **Forward-peaked** (the Tyndall shaft case, typically `0.7~0.9`) |
+/// | `-1 < g < 0` | Backward-peaked |
 ///
-/// 之所以用 HG 而不是真正的米氏相函数：HG 是解析式、无特殊函数依赖、且对
-/// 前倾的刻画足够好。真正的米氏相函数有振荡的旁瓣，对渲染意义不大。
+/// Why HG instead of the real Mie phase function: HG is analytic, needs no special functions,
+/// and describes forward peaking well enough. The real Mie phase function has oscillatory side
+/// lobes that hardly matter for rendering.
 ///
-/// **`g` 越接近 1 越前倾，光柱越"亮且窄"**。`g = 0.9` 时正前方亮度是侧向的
-/// 约 `(1+g²)/(1-g)² ≈ 181` 倍，这就是为什么丁达尔光柱看起来像"一条亮线"。
+/// **The closer `g` is to 1, the more forward-peaked and the "brighter and narrower" the shaft**.
+/// At `g = 0.9` the straight-ahead brightness is about `(1+g²)/(1-g)² ≈ 181` times the sideways
+/// value — which is why a Tyndall shaft looks like "a bright line".
 pub fn henyey_greenstein_phase(cos_theta: f64, g: f64) -> Option<f64> {
     if !cos_theta.is_finite() || !g.is_finite() {
         return None;
@@ -94,20 +102,20 @@ pub fn henyey_greenstein_phase(cos_theta: f64, g: f64) -> Option<f64> {
     Some((1.0 - g * g) / denom.powf(1.5))
 }
 
-/// 米氏散射效率因子 `Q_sca`（渐近近似）。
+/// Mie scattering efficiency factor `Q_sca` (asymptotic approximation).
 ///
-/// **不是精确解**（精确解需要 Riccati-Bessel 级数）。这里用三段近似：
+/// **Not the exact solution** (that needs the Riccati-Bessel series). Three regimes are used here:
 ///
-/// | 尺寸参数 `x` | 采用的近似 | 依据 |
+/// | Size parameter `x` | Approximation used | Basis |
 /// | --- | --- | --- |
-/// | `x < 0.3` | 瑞利极限 `Q_sca ≈ (8/3)·x⁴·|K|²` | 小颗粒渐近式 |
-/// | `0.3 ≤ x < 20` | van de Hulst 反常衍射 | 中等颗粒，误差 10~20% |
-/// | `x ≥ 20` | `Q_sca → 2`（消光佯谬） | 大颗粒极限 |
+/// | `x < 0.3` | Rayleigh limit `Q_sca ≈ (8/3)·x⁴·|K|²` | small-particle asymptote |
+/// | `0.3 ≤ x < 20` | van de Hulst anomalous diffraction | medium particles, error 10~20% |
+/// | `x ≥ 20` | `Q_sca → 2` (extinction paradox) | large-particle limit |
 ///
-/// `refractive_index` 是**相对**折射率（颗粒/介质），通常 `1.3~1.6`（水/矿物
-/// 在空气中）。
+/// `refractive_index` is the **relative** refractive index (particle/medium), usually `1.3~1.6`
+/// (water/minerals in air).
 ///
-/// **渲染用途够用**；定量光度学需要精确解。
+/// **Good enough for rendering**; quantitative photometry needs the exact solution.
 pub fn mie_scattering_efficiency(size_param: f64, refractive_index: f64) -> Option<f64> {
     if !size_param.is_finite() || !refractive_index.is_finite() {
         return None;
@@ -115,67 +123,67 @@ pub fn mie_scattering_efficiency(size_param: f64, refractive_index: f64) -> Opti
     if size_param <= 0.0 || refractive_index <= 0.0 {
         return None;
     }
-    // 相对折射率对比因子 |K|² = |(m²-1)/(m²+2)|²，三段近似共用。
+    // Relative-refractive-index contrast factor |K|² = |(m²-1)/(m²+2)|², shared by the three regimes.
     let m2 = refractive_index * refractive_index;
     let k = (m2 - 1.0) / (m2 + 2.0);
     let k2 = k * k;
 
     let q = if size_param < 0.3 {
-        // 瑞利极限：Q_sca = (8/3)·x⁴·|K|²
+        // Rayleigh limit: Q_sca = (8/3)·x⁴·|K|²
         8.0 / 3.0 * size_param.powi(4) * k2
     } else if size_param < 20.0 {
-        // van de Hulst 反常衍射：在瑞利与几何光学之间平滑过渡。
-        // 用 `2 - 4/ρ·sin(ρ) + 4/ρ²·(1-cos(ρ))` 的消光式（ρ = 2x(m-1)）
-        // 乘以单散射反照率近似，得到散射效率。
+        // van de Hulst anomalous diffraction: a smooth transition between Rayleigh and geometrical optics.
+        // Uses the extinction form `2 - 4/ρ·sin(ρ) + 4/ρ²·(1-cos(ρ))` (ρ = 2x(m-1))
+        // multiplied by the single-scattering-albedo approximation to obtain the scattering efficiency.
         let rho = 2.0 * size_param * (refractive_index - 1.0);
         let extinction = if rho.abs() < 1e-9 {
             0.0
         } else {
             2.0 - 4.0 / rho * rho.sin() + 4.0 / (rho * rho) * (1.0 - rho.cos())
         };
-        // 消光 = 散射 + 吸收。忽略吸收（透明颗粒）时散射 ≈ 消光。
+        // Extinction = scattering + absorption. Ignoring absorption (transparent particles) leaves scattering ≈ extinction.
         extinction.max(0.0) * (k2 / (k2 + 0.25)).max(0.1)
     } else {
-        // 大颗粒：消光趋近 2，散射近似同样趋近 2·(散射/消光比)。
+        // Large particles: extinction tends to 2, and scattering tends to 2·(scattering/extinction ratio).
         2.0 * (k2 / (k2 + 0.25)).max(0.2)
     };
     Some(q.max(0.0))
 }
 
-/// 米氏散射效率 `Q_sca` 的**精确解**（Riccati–Bessel 级数）。
+/// **Exact solution** for the Mie scattering efficiency `Q_sca` (Riccati–Bessel series).
 ///
-/// 与 [`mie_scattering_efficiency`] 的关系：
+/// Relation to [`mie_scattering_efficiency`]:
 ///
-/// | | 本函数 | `mie_scattering_efficiency` |
+/// | | This function | `mie_scattering_efficiency` |
 /// | --- | --- | --- |
-/// | 方法 | Riccati–Bessel 级数求和 | 三段渐近近似 |
-/// | 精度 | 中等尺寸已验证（`x=10` 对照文献差 1.5%） | 10~20% |
-/// | 代价 | `O(n_max)` 次复数运算 | `O(1)` |
-/// | 适用 | 需要定量正确时 | 实时渲染、参数扫描 |
+/// | Method | Riccati–Bessel series sum | three-regime asymptotic approximation |
+/// | Accuracy | verified at medium size (`x=10` differs 1.5% from the literature) | 10~20% |
+/// | Cost | `O(n_max)` complex operations | `O(1)` |
+/// | Use when | quantitative correctness is required | real-time rendering, parameter sweeps |
 ///
-/// ## 实现
+/// ## Implementation
 ///
 /// ```text
 /// Q_sca = (2/x²)·Σ_{n=1}^{n_max} (2n+1)·(|a_n|² + |b_n|²)
 /// Q_ext = (2/x²)·Σ_{n=1}^{n_max} (2n+1)·Re(a_n + b_n)
 /// ```
 ///
-/// 截断阶数用 Wiscombe 公式（[`crate::bessel::mie_max_order`]）。
+/// The truncation order uses Wiscombe's formula ([`crate::bessel::mie_max_order`]).
 ///
-/// ## 精度说明（重要）
+/// ## Accuracy note (important)
 ///
-/// * `x > 1`：`Q_ext(m=1.33, x=10)` 与文献值差 1.5%
-/// * **`x → 0`：与 Clausius–Mossotti 的 `(8/3)x⁴|K|²` 一致到 1e-6**
-///   （ 修复了此前的 1.52 倍偏差）
+/// * `x > 1`: `Q_ext(m=1.33, x=10)` differs from the literature value by 1.5%
+/// * **`x → 0`: agrees with Clausius–Mossotti's `(8/3)x⁴|K|²` to 1e-6**
+///   (a later fix removed the previous 1.52× deviation)
 ///
-/// 两个区间都已对照独立判据验证。
+/// Both regimes have been verified against independent criteria.
 ///
 /// # Parameters
-/// * `size_param` 尺寸参数 `x = πd/λ`
-/// * `refractive_index` **实部**（相对折射率，通常 1.3~1.6）。虚部（吸收）传 0
+/// * `size_param` size parameter `x = πd/λ`
+/// * `refractive_index` the **real part** (relative refractive index, usually 1.3~1.6). Pass 0 for the imaginary (absorption) part
 ///
 /// # Returns
-/// `Some(Q_sca)`；参数非法或级数不收敛时 `None`。
+/// `Some(Q_sca)`; `None` when the parameters are invalid or the series does not converge.
 pub fn mie_scattering_efficiency_exact(size_param: f64, refractive_index: f64) -> Option<f64> {
     if !size_param.is_finite() || !refractive_index.is_finite() {
         return None;
@@ -188,15 +196,15 @@ pub fn mie_scattering_efficiency_exact(size_param: f64, refractive_index: f64) -
     Some(q_sca)
 }
 
-/// 米氏消光效率 `Q_ext` 的精确解。
+/// Exact solution for the Mie extinction efficiency `Q_ext`.
 ///
-/// `Q_ext = Q_sca + Q_abs`。实折射率（无吸收）时满足光学定理：
+/// `Q_ext = Q_sca + Q_abs`. With a real refractive index (no absorption) it satisfies the optical theorem:
 ///
 /// ```text
-/// Q_ext == Q_sca     （无吸收时）
+/// Q_ext == Q_sca     (when there is no absorption)
 /// ```
 ///
-/// 这个等式是  里验证实现正确性的核心判据。
+/// This equality is the core criterion used to verify the implementation's correctness.
 pub fn mie_extinction_efficiency_exact(size_param: f64, refractive_index: f64) -> Option<f64> {
     if !size_param.is_finite() || !refractive_index.is_finite() {
         return None;
@@ -209,43 +217,43 @@ pub fn mie_extinction_efficiency_exact(size_param: f64, refractive_index: f64) -
     Some(q_ext)
 }
 
-/// 复折射率下的米氏效率三元组 `(Q_ext, Q_sca, Q_abs)`。
+/// The Mie efficiency triple `(Q_ext, Q_sca, Q_abs)` for a complex refractive index.
 ///
-/// ## 复折射率的意义
+/// ## What a complex refractive index means
 ///
-/// `m = n + i·κ`：
+/// `m = n + i·κ`:
 ///
-/// * `n`（实部）—— 折射，决定散射的强度
-/// * `κ`（虚部）—— **吸收**，决定光被转化成热的比例
+/// * `n` (real part) — refraction, sets the scattering strength
+/// * `κ` (imaginary part) — **absorption**, sets how much light becomes heat
 ///
-/// `κ = 0` 是无吸收的透明颗粒（水滴、玻璃）；`κ > 0` 是有色/吸光颗粒
-/// （烟灰、矿物粉尘、金属氧化物）。
+/// `κ = 0` is a transparent, non-absorbing particle (water droplet, glass); `κ > 0` is a
+/// coloured/absorbing particle (soot, mineral dust, metal oxides).
 ///
-/// ## 三条物理约束（都有测试）
+/// ## Three physical constraints (all covered by tests)
 ///
 /// ```text
-/// Q_ext == Q_sca        当 κ = 0（光学定理）
-/// Q_abs == 0            当 κ = 0
-/// Q_abs >= 0            恒成立
-/// Q_ext >= Q_sca        恒成立（Q_abs = Q_ext - Q_sca）
+/// Q_ext == Q_sca        when κ = 0 (optical theorem)
+/// Q_abs == 0            when κ = 0
+/// Q_abs >= 0            always
+/// Q_ext >= Q_sca        always (Q_abs = Q_ext - Q_sca)
 /// ```
 ///
-/// `Q_sca` 会随 `κ` 增大而**下降**——吸收抢走了本该散射的能量。这与
-///  里"偏红必须有吸收"是同一件事：
-/// 吸收让某些通道的散射光变少。
+/// `Q_sca` **falls** as `κ` grows — absorption takes energy that would otherwise be scattered.
+/// This is the same point as "reddening requires absorption" in the spectral layer:
+/// absorption reduces the scattered light of some channels.
 ///
-/// ## 与 `mie_scattering_efficiency_exact` 的关系
+/// ## Relation to `mie_scattering_efficiency_exact`
 ///
-/// 那个函数只返回 `Q_sca`（`κ` 固定为 0）。本函数同时返回三者，
-/// 让宿主能算出"多少光被散射出来、多少被吸收"。
+/// That function returns only `Q_sca` (`κ` fixed at 0). This one returns all three, so the host
+/// can compute how much light is scattered out and how much is absorbed.
 ///
 /// # Parameters
-/// * `size_param` 尺寸参数 `x = πd/λ`
-/// * `refractive_index_real` 实部 `n`（通常 1.3~1.6）
-/// * `refractive_index_imag` 虚部 `κ`（`>= 0`；0 = 无吸收）
+/// * `size_param` size parameter `x = πd/λ`
+/// * `refractive_index_real` real part `n` (usually 1.3~1.6)
+/// * `refractive_index_imag` imaginary part `κ` (`>= 0`; 0 = no absorption)
 ///
 /// # Returns
-/// `Some((Q_ext, Q_sca, Q_abs))`；参数非法或级数不收敛时 `None`。
+/// `Some((Q_ext, Q_sca, Q_abs))`; `None` when the parameters are invalid or the series does not converge.
 pub fn mie_efficiencies_complex(
     size_param: f64,
     refractive_index_real: f64,
@@ -261,23 +269,23 @@ pub fn mie_efficiencies_complex(
         return None;
     }
     let m = crate::bessel::Complex::new(refractive_index_real, refractive_index_imag);
-    // 批量求解：三个级数各算一次，复杂度 O(nmax) 而非 O(nmax²)。
-    // `Q_abs = Q_ext - Q_sca` 的浮点残差已在批量版里钳到 0。
+    // Batched solve: each of the three series is evaluated once, so the cost is O(nmax) rather than O(nmax²).
+    // The floating-point residual of `Q_abs = Q_ext - Q_sca` is clamped to 0 in the batched version.
     crate::bessel::mie_efficiencies_series(m, size_param)
 }
 
-/// 复折射率下的**单散射反照率** `ω = Q_sca / Q_ext`。
+/// **Single-scattering albedo** for a complex refractive index, `ω = Q_sca / Q_ext`.
 ///
-/// 这是  里 `ω` 的精确版：
+/// This is the exact version of `ω` in the spectral layer:
 ///
-/// | `ω` | 含义 |
+/// | `ω` | Meaning |
 /// | --- | --- |
-/// | `1` | 纯散射（水滴、玻璃）—— 光柱最亮 |
-/// | `0.5` | 一半吸收 |
-/// | `→ 0` | 强吸收（烟灰、墨汁）—— 光柱极暗 |
+/// | `1` | Pure scattering (water droplet, glass) — the brightest shaft |
+/// | `0.5` | Half absorbed |
+/// | `→ 0` | Strongly absorbing (soot, ink) — a very dim shaft |
 ///
 /// # Returns
-/// `Some(ω)`；`Q_ext == 0` 时返回 `None`（无消光则反照率无定义）。
+/// `Some(ω)`; `None` when `Q_ext == 0` (with no extinction the albedo is undefined).
 pub fn single_scattering_albedo_complex(
     size_param: f64,
     refractive_index_real: f64,
@@ -290,22 +298,22 @@ pub fn single_scattering_albedo_complex(
     }
     Some((q_sca / q_ext).clamp(0.0, 1.0))
 }
-/// 按尺寸参数自动选择米氏算法。
+/// Pick the Mie algorithm automatically from the size parameter.
 ///
-/// | `x` | 用哪个 | 理由 |
+/// | `x` | Which one | Why |
 /// | --- | --- | --- |
-/// | `x < 0.3` | 渐近式（瑞利） | `O(1)` 且解析精确，比跑级数快几个数量级 |
-/// | `x >= 0.3` | 精确解 | 渐近式的 van de Hulst 近似误差 10~20% |
+/// | `x < 0.3` | asymptotic form (Rayleigh) | `O(1)` and analytically exact, orders of magnitude faster than running the series |
+/// | `x >= 0.3` | exact solution | the asymptotic van de Hulst approximation has 10~20% error |
 ///
-/// ## 历史：分区曾用于规避精确解的 bug
+/// ## History: the split once worked around a bug in the exact solution
 ///
-///  引入这个分区时，理由是「精确解在 `x → 0` 有 1.52 倍偏差」。
-/// 那个偏差已在  查清并修复（`a_n` 误用 `m²` 而非 `m`），现在
-/// **两个方法在瑞利区一致到 1e-6**。
+/// When the split was introduced, the reason was "the exact solution has a 1.52× deviation as
+/// `x → 0`". That deviation was later tracked down and fixed (`a_n` used `m²` instead of `m`),
+/// and now **both methods agree to 1e-6 in the Rayleigh regime**.
 ///
-/// 分区仍然保留，但理由从"规避错误"变成"**省算力**"：`x < 0.3` 时渐近式
-/// 是闭式的，没必要跑 10 阶级数求和。
-///
+/// The split is kept, but its justification changed from "avoid a wrong answer" to
+/// "**save compute**": for `x < 0.3` the asymptotic form is closed-form, so there is no reason to
+/// run a 10-term series.
 pub fn mie_scattering_efficiency_best(size_param: f64, refractive_index: f64) -> Option<f64> {
     if !size_param.is_finite() || !refractive_index.is_finite() {
         return None;
@@ -316,18 +324,18 @@ pub fn mie_scattering_efficiency_best(size_param: f64, refractive_index: f64) ->
     if size_param < 0.3 {
         mie_scattering_efficiency(size_param, refractive_index)
     } else {
-        // 级数不收敛时退回渐近式，而不是返回 None —— 渲染层不该因为数值问题
-        // 失去整个光柱。
+        // When the series does not converge, fall back to the asymptotic form instead of returning None —
+        // the render layer should not lose the whole light shaft to a numerical problem.
         mie_scattering_efficiency_exact(size_param, refractive_index)
             .or_else(|| mie_scattering_efficiency(size_param, refractive_index))
     }
 }
-/// Beer–Lambert 透射率：`T = exp(-σ_ext·n·L)`。
+/// Beer–Lambert transmittance: `T = exp(-σ_ext·n·L)`.
 ///
-/// `sigma_ext` 是单颗粒消光截面（m²），`number_density` 是数密度（个/m³），
-/// `path_length` 是路径长度（m）。三者的乘积是光学厚度 `τ`。
+/// `sigma_ext` is the single-particle extinction cross-section (m²), `number_density` the number
+/// density (per m³) and `path_length` the path length (m). Their product is the optical depth `τ`.
 ///
-/// `T` 落在 `(0, 1]`：`τ = 0` 时完全透射。
+/// `T` lies in `(0, 1]`: at `τ = 0` it is fully transmissive.
 pub fn beer_lambert_transmittance(
     sigma_ext: f64,
     number_density: f64,
@@ -342,7 +350,7 @@ pub fn beer_lambert_transmittance(
     Some((-sigma_ext * number_density * path_length).exp())
 }
 
-/// 光学厚度 `τ = σ_ext·n·L`（`beer_lambert_transmittance` 的指数）。
+/// Optical depth `τ = σ_ext·n·L` (the exponent of `beer_lambert_transmittance`).
 pub fn optical_thickness(sigma_ext: f64, number_density: f64, path_length: f64) -> Option<f64> {
     if !sigma_ext.is_finite() || !number_density.is_finite() || !path_length.is_finite() {
         return None;
@@ -353,10 +361,10 @@ pub fn optical_thickness(sigma_ext: f64, number_density: f64, path_length: f64) 
     Some(sigma_ext * number_density * path_length)
 }
 
-/// 单散射反照率 `ω = σ_sca / σ_ext`，落在 `[0, 1]`。
+/// Single-scattering albedo `ω = σ_sca / σ_ext`, in `[0, 1]`.
 ///
-/// `ω → 1` 表示颗粒几乎不吸收（纯散射，光柱明亮）；`ω → 0` 表示几乎全吸收
-/// （光柱发暗甚至看不到，像墨汁）。
+/// `ω → 1` means the particle barely absorbs (pure scattering, a bright shaft); `ω → 0` means it
+/// absorbs almost everything (the shaft is dim or invisible, like ink).
 pub fn single_scattering_albedo(sigma_sca: f64, sigma_ext: f64) -> Option<f64> {
     if !sigma_sca.is_finite() || !sigma_ext.is_finite() {
         return None;
@@ -365,38 +373,39 @@ pub fn single_scattering_albedo(sigma_sca: f64, sigma_ext: f64) -> Option<f64> {
         return None;
     }
     if sigma_sca > sigma_ext {
-        // 散射不能超过消光（物理约束）；拒绝而不是静默截断，避免掩盖调用错误。
+        // Scattering cannot exceed extinction (a physical constraint); reject instead of silently truncating, which would hide a caller error.
         return None;
     }
     Some(sigma_sca / sigma_ext)
 }
 
-/// 沿视线**单次散射**的入射散射亮度（渲染层要的核心数字）。
+/// In-scattered radiance along a line of sight for **single scattering** (the core number the render layer needs).
 ///
-/// 把视线分成 `steps` 段，每段累积：
+/// The line of sight is split into `steps` segments, each contributing:
 ///
 /// ```text
 /// L += T(0→s) · σ_sca · n · p(θ) · I_light · Δs
 /// ```
 ///
-/// 其中 `T(0→s)` 是从起点到该段的透射率（Beer–Lambert），所以靠近光源的
-/// 段落贡献更大 —— 这是"光柱越靠近光源越亮"的物理来源。
+/// where `T(0→s)` is the transmittance from the start to that segment (Beer–Lambert), so segments
+/// closer to the light source contribute more — that is the physical origin of "the shaft is
+/// brighter nearer the light".
 ///
-/// ## 参数
+/// ## Parameters
 ///
-/// * `sigma_sca` 单颗粒散射截面（m²）
-/// * `sigma_ext` 单颗粒消光截面（m²），必须 `>= sigma_sca`
-/// * `number_density` 数密度（个/m³）
-/// * `phase` 相函数在该散射角的值（见 [`henyey_greenstein_phase`]）
-/// * `light_intensity` 入射光在该方向上的强度（任意单位）
-/// * `ray_length` 视线在介质内的总长度（m）
-/// * `steps` 采样段数，必须 `>= 1`
+/// * `sigma_sca` single-particle scattering cross-section (m²)
+/// * `sigma_ext` single-particle extinction cross-section (m²), must be `>= sigma_sca`
+/// * `number_density` number density (per m³)
+/// * `phase` the phase function at that scattering angle (see [`henyey_greenstein_phase`])
+/// * `light_intensity` incident light intensity in that direction (arbitrary units)
+/// * `ray_length` total length of the line of sight inside the medium (m)
+/// * `steps` number of sample segments, must be `>= 1`
 ///
 /// # Returns
-/// `Some(累积亮度)`；参数非法时 `None`。
+/// `Some(accumulated radiance)`; `None` when the parameters are invalid.
 ///
-/// 注意这是**单次散射**近似，忽略多次散射。对光学厚度 `τ < 1` 的稀薄烟雾
-/// 足够；浓雾会低估亮度。
+/// Note this is the **single-scattering** approximation; multiple scattering is ignored. It is
+/// fine for thin smoke with optical depth `τ < 1`; dense fog makes it underestimate brightness.
 pub fn inscatter_along_ray(
     sigma_sca: f64,
     sigma_ext: f64,
@@ -435,26 +444,27 @@ pub fn inscatter_along_ray(
     let tau_per_step = sigma_ext * number_density * ds;
     let trans_per_step = (-tau_per_step).exp();
 
-    // 每步用**解析积分**而不是中点近似。
+    // Each step uses the **analytic integral** rather than a midpoint approximation.
     //
-    // 单步内密度均匀时，该段贡献有闭式：
+    // With uniform density inside a step, that step's contribution is closed-form:
     //
     // ```text
     // ∫_0^ds T(s)·σ_sca·n·p·I ds = T_step_start · (σ_sca/σ_ext)·p·I · (1 − e^(−τ_step))
     // ```
     //
-    // ## 为什么不能用中点法（旧实现）
+    // ## Why the midpoint method cannot be used (the old implementation)
     //
-    // 旧写法是 `sum += trans_mid·σ_sca·n·p·I·ds`，`trans_mid = trans^(k+0.5)`。
-    // 它有两个问题：
+    // The old code did `sum += trans_mid·σ_sca·n·p·I·ds` with `trans_mid = trans^(k+0.5)`.
+    // It had two problems:
     //
-    // 1. **只是近似**（中点法对指数衰减有一阶误差）
-    // 2. **厚介质下会静默归零**：`τ_step > ~700` 时 `exp(−τ_step)` 下溢到 0，
-    //    于是 `sqrt(0) = 0`，整条视线的亮度变成 0。正确答案应该饱和在反照率
-    //    `σ_sca/σ_ext`，而不是 0。
+    // 1. **It is only an approximation** (the midpoint rule has first-order error on exponential decay)
+    // 2. **In thick media it silently collapses to zero**: for `τ_step > ~700`, `exp(−τ_step)`
+    //    underflows to 0, so `sqrt(0) = 0` and the whole line of sight becomes 0. The correct
+    //    answer should saturate at the albedo `σ_sca/σ_ext`, not 0.
     //
-    // 新写法里 `(1 − e^(−τ_step))` 在 `τ_step → ∞` 时**稳定趋于 1**，不会下溢。
-    // 实测 `n = 1e13`（τ ≈ 4000）时旧实现给 `1e-12`，新实现给 `≈1`（反照率）。
+    // In the new form `(1 − e^(−τ_step))` **converges stably to 1** as `τ_step → ∞` and cannot
+    // underflow. Measured: at `n = 1e13` (τ ≈ 4000) the old implementation gave `1e-12` and the
+    // new one gives `≈1` (the albedo).
     let albedo = sigma_sca / sigma_ext;
     let source = albedo * phase * light_intensity;
     let absorbed_per_step = 1.0 - trans_per_step;
@@ -467,44 +477,46 @@ pub fn inscatter_along_ray(
     Some(sum)
 }
 
-/// 丁达尔**可见度**评分（领域封装，渲染层可直接用这个数字调制亮度）。
+/// Tyndall **visibility** score (a domain wrapper; the render layer can modulate brightness with this number directly).
 ///
-/// 把散射系数换算成 `0..=1` 的直观量。
+/// Turns the scattering coefficients into an intuitive `0..=1` quantity.
 ///
 /// ```text
 /// visibility = ω · (1 - T_in) · T_out · front_bias
 /// ```
 ///
-/// 四项各有物理含义：
+/// The four factors each have a physical meaning:
 ///
-/// * `ω` 单散射反照率：纯吸收介质（像墨汁）看不到光柱
-/// * `1 - T_in` 入射光在介质内被散射掉的比例 —— **太稀就没有散射**
-/// * `T_out` 散射光离开介质的平均透射率 —— **太浓就出不来**
-/// * `front_bias` 前倾程度：`g` 越接近 1，正视光源时越亮
+/// * `ω` single-scattering albedo: in a purely absorbing medium (ink) no shaft is visible
+/// * `1 - T_in` the fraction of incident light scattered inside the medium — **too thin and nothing scatters**
+/// * `T_out` the average transmittance for scattered light leaving the medium — **too thick and it cannot get out**
+/// * `front_bias` the degree of forward peaking: the closer `g` is to 1, the brighter the shaft when looking at the source
 ///
-/// ## 为什么必须有 `T_out` 这一项
+/// ## Why the `T_out` term is mandatory
 ///
-/// 只用 `ω·(1-T_in)·front_bias` 会得出一个明显错误的结论：介质越浓可见度越高
-/// （因为 `1-T_in → 1`）。但现实中浓到看不清的烟雾里**根本看不到光柱** ——
-/// 散射光和入射光一样，都要穿过介质才能到达观察者。
+/// Using only `ω·(1-T_in)·front_bias` leads to an obviously wrong conclusion: the denser the
+/// medium, the more visible the shaft (because `1-T_in → 1`). But in reality, smoke so dense that
+/// you cannot see through it shows **no shaft at all** — scattered light, like the incident light,
+/// still has to cross the medium to reach the observer.
 ///
-/// `T_out` 用**两程透射**的几何平均近似：
+/// `T_out` is approximated by the geometric mean of the two-way transmittance:
 ///
 /// ```text
 /// T_out = (T_in)^(1/2)
 /// ```
 ///
-/// 因为散射点平均位于介质中点，出射剩余路程约是总长的一半。这个近似在光学
-/// 厚度均匀时是精确的，在非均匀介质里是合理的一阶估计。
+/// because a scattering point sits on average mid-way through the medium, so roughly half the
+/// total length remains on the way out. That approximation is exact for a uniform optical depth
+/// and a reasonable first-order estimate in a non-uniform medium.
 ///
-/// 加上这一项后，可见度在 `τ ≈ 1.5` 附近取最大 —— 这与"浓度刚好的烟雾里光柱
-/// 最明显"的经验一致。
+/// With that term, visibility peaks near `τ ≈ 1.5` — matching the experience that a shaft is most
+/// visible in smoke of just the right density.
 ///
 /// # Parameters
-/// * `sigma_sca` / `sigma_ext` 单颗粒散射/消光截面
-/// * `number_density` 数密度
-/// * `path_length` 视线在介质内的长度
-/// * `g` HG 非对称参数
+/// * `sigma_sca` / `sigma_ext` single-particle scattering / extinction cross-section
+/// * `number_density` number density
+/// * `path_length` length of the line of sight inside the medium
+/// * `g` HG asymmetry parameter
 pub fn tyndall_visibility(
     sigma_sca: f64,
     sigma_ext: f64,
@@ -517,67 +529,73 @@ pub fn tyndall_visibility(
     if !g.is_finite() || g.abs() >= 1.0 {
         return None;
     }
-    // 出射路径的平均透射率：散射点平均在介质中点，剩余路程约一半。
+    // Average transmittance of the outgoing path: scattering points sit mid-medium on average, so about half the path remains.
     let trans_out = trans_in.sqrt();
-    // 前倾因子：g = 0 时 0.5（各向同性取中值），g → 1 时趋近 1。
+    // Forward-peaking factor: 0.5 at g = 0 (the isotropic midpoint), approaching 1 as g → 1.
     let front_bias = 0.5 + 0.5 * g.max(0.0);
     Some((albedo * (1.0 - trans_in) * trans_out * front_bias).clamp(0.0, 1.0))
 }
 
-// ── 多次散射近似─────────────────────────────────────────────────
+// ── Multiple-scattering approximation ──────────────────────────────
 
-/// 多次散射的阶数上限（避免病态参数下无限循环）。
+/// Upper bound on the multiple-scattering order (prevents an endless loop on pathological parameters).
 pub const MAX_SCATTER_ORDERS: u32 = 16;
 
-/// 沿视线**含多次散射**的累积亮度。
+/// Accumulated radiance along a line of sight **including multiple scattering**.
 ///
-/// ## 为什么需要
+/// ## Why it is needed
 ///
-/// [`inscatter_along_ray`] 只算光**第一次**被散射就进入视线的部分。厚介质
-/// （光学厚度 `τ > 2`）里，光实际会经历多次散射才出来，单次近似**低估**亮度
-/// 2~5 倍。
+/// [`inscatter_along_ray`] only counts light that is scattered **for the first time** into the line
+/// of sight. In a thick medium (optical depth `τ > 2`) light actually scatters several times
+/// before escaping, and the single-scattering approximation **underestimates** the radiance by
+/// 2~5×.
 ///
-/// ## 采用的近似：阶数递推
+/// ## The approximation used: order recursion
 ///
-/// 不做完整的辐射传输求解（那需要迭代整个光场），而是利用一个物理事实：
+/// Instead of solving the full radiative transfer (which needs iterating the whole light field),
+/// one physical fact is used:
 ///
-/// **每次散射后，只有 `ω = σ_sca/σ_ext` 的部分继续传播**（其余被吸收）。
+/// **after each scattering event, only the `ω = σ_sca/σ_ext` fraction keeps propagating** (the
+/// rest is absorbed).
 ///
-/// 所以第 `n` 阶的贡献近似为第 `n-1` 阶乘以 `ω` 和一个几何因子：
+/// So the `n`-th order contribution is approximately the `(n-1)`-th order times `ω` and a
+/// geometric factor:
 ///
 /// ```text
 /// L_total = L_1 · Σ_{n=0}^{N-1} (ω · g)^n
 /// ```
 ///
-/// 其中 `g` 是**几何衰减因子**，表示散射光重新进入视线的立体角比例。取
-/// `g = 0.5` 是一个常用的一阶估计（散射大致前后各半），可用
-/// `geometric_factor` 参数调整。
+/// where `g` is the **geometric attenuation factor**, the fraction of solid angle through which
+/// scattered light re-enters the line of sight. `g = 0.5` is a common first-order estimate
+/// (roughly half forward, half backward) and can be tuned through the `geometric_factor` argument.
 ///
-/// 这是等比级数，闭式求和：
+/// This is a geometric series, summed in closed form:
 ///
 /// ```text
 /// L_total = L_1 · (1 - r^N) / (1 - r)      r = ω·g
 /// ```
 ///
-/// ## 精度与局限
+/// ## Accuracy and limitations
 ///
-/// 这是**工程近似**，不是辐射传输的精确解。它的正确性依赖：
+/// This is an **engineering approximation**, not the exact solution of radiative transfer. Its
+/// validity relies on:
 ///
-/// * `ω·g < 1`（否则级数发散 —— 物理上 `ω <= 1`、`g < 1` 保证）
-/// * 介质近似均匀（`σ` 沿视线变化时误差增大）
+/// * `ω·g < 1` (otherwise the series diverges — physically guaranteed by `ω <= 1`, `g < 1`)
+/// * a roughly uniform medium (the error grows when `σ` varies along the line of sight)
 ///
-/// 对渲染用途足够：视觉上重要的是"厚介质不该比薄介质暗"，而这个模型保证了
-/// 亮度随 `τ` 单调上升到饱和，不会像单次散射那样过早在某个厚度封顶。
+/// It is enough for rendering: what matters visually is that "thick media should not look dimmer
+/// than thin ones", and this model guarantees brightness rising monotonically with `τ` up to
+/// saturation, instead of capping early at some thickness the way single scattering does.
 ///
 /// # Parameters
-/// * `sigma_sca` / `sigma_ext` 单颗粒散射/消光截面
-/// * `number_density` 数密度
-/// * `phase` 相函数值
-/// * `light_intensity` 入射光强度
-/// * `ray_length` 视线长度
-/// * `steps` 单次积分的采样段数
-/// * `orders` 计入的散射阶数（`1` = 只有单次，与 `inscatter_along_ray` 相同）
-/// * `geometric_factor` 几何衰减因子，落在 `(0, 1]`；`0.5` 是常用估计
+/// * `sigma_sca` / `sigma_ext` single-particle scattering / extinction cross-section
+/// * `number_density` number density
+/// * `phase` phase-function value
+/// * `light_intensity` incident light intensity
+/// * `ray_length` line-of-sight length
+/// * `steps` number of sample segments in the single-scattering integral
+/// * `orders` number of scattering orders included (`1` = single scattering only, same as `inscatter_along_ray`)
+/// * `geometric_factor` geometric attenuation factor in `(0, 1]`; `0.5` is a common estimate
 #[allow(clippy::too_many_arguments)]
 pub fn inscatter_along_ray_multiple(
     sigma_sca: f64,
@@ -599,7 +617,7 @@ pub fn inscatter_along_ray_multiple(
     if orders == 0 || orders > MAX_SCATTER_ORDERS {
         return None;
     }
-    // 单次散射是基础项，参数校验由它完成。
+    // Single scattering is the base term; it also performs the parameter validation.
     let first = inscatter_along_ray(
         sigma_sca,
         sigma_ext,
@@ -610,20 +628,20 @@ pub fn inscatter_along_ray_multiple(
         steps,
     )?;
 
-    // 单次阶不需要反照率（它就是"第一次散射"本身）。
+    // The single-scattering order needs no albedo (it is "the first scattering" itself).
     if orders == 1 {
         return Some(first);
     }
 
     let albedo = single_scattering_albedo(sigma_sca, sigma_ext)?;
     let r = albedo * geometric_factor;
-    // r < 1 由 albedo <= 1 与 geometric_factor < 1 保证；这里防御性处理 r == 1
-    // （albedo == 1 且 g == 1 的退化情形，级数不收敛）。
+    // r < 1 is guaranteed by albedo <= 1 and geometric_factor < 1; this is defensive handling of r == 1
+    // (the degenerate case albedo == 1 with g == 1, where the series does not converge).
     if r >= 1.0 {
-        // 纯散射且完全前向：所有光都留在系统里，按阶数线性累加。
+        // Pure scattering and fully forward: all the light stays in the system, so accumulate linearly by order.
         return Some(first * orders as f64);
     }
-    // 等比级数：1 + r + r² + ... + r^(N-1) = (1 - r^N)/(1 - r)
+    // Geometric series: 1 + r + r² + ... + r^(N-1) = (1 - r^N)/(1 - r)
     let factor = (1.0 - r.powi(orders as i32)) / (1.0 - r);
     Some(first * factor)
 }

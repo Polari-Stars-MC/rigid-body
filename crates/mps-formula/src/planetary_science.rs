@@ -6,7 +6,7 @@
 use crate::error::{ERR_INVALID_ARGUMENT, set_error};
 use crate::math::{finite, finite_positive};
 
-const SIGMA_SB: f64 = 5.670374419e-8;
+const SIGMA_SB: f64 = crate::constants::SIGMA_SB;
 
 /// Single-layer grey greenhouse equilibrium surface temperature.
 ///
@@ -104,7 +104,7 @@ pub fn tidal_heating_power(
     dissipation_q: f64,
     semi_major_axis_m: f64,
 ) -> Option<f64> {
-    const G: f64 = 6.67430e-11;
+    const G: f64 = crate::constants::G;
     if !finite_positive(primary_mass_kg)
         || !finite_positive(satellite_radius_m)
         || !finite_positive(mean_motion)

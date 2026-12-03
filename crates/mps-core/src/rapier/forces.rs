@@ -513,6 +513,13 @@ pub struct ForceFacade<'a> {
     pub scratch_body_data: &'a mut SmallVec<[(RigidBodyHandle, f64, Vector); 64]>,
     /// Accumulated Reynolds number (shared across air drag laws).
     pub max_reynolds: f64,
+    /// Side-channel diagnostic scalar: the gravity cross-validation law writes
+    /// the number of divergent (body, line, line) pairs it saw here, and
+    /// `world_step` copies it into `PhysicsWorld::divergence_count`. It used to
+    /// be a process-wide `static`, which made concurrent worlds clobber each
+    /// other; riding out on the facade keeps it per-world without giving force
+    /// laws access to the whole world.
+    pub divergence_count: u64,
 }
 
 impl<'a> ForceFacade<'a> {
@@ -541,6 +548,7 @@ impl<'a> ForceFacade<'a> {
             scratch_force_pairs_alt,
             scratch_body_data,
             max_reynolds: 0.0,
+            divergence_count: 0,
         }
     }
 

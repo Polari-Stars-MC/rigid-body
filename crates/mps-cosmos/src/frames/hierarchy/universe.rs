@@ -1,23 +1,23 @@
-//! 宇宙 —— 层级 `0`，整条链的根。
+//! Universe - level `0`, the root of the whole chain.
 //!
-//! # 是什么
+//! # What it is
 //!
-//! 惯性参考的最顶层。宇宙帧里没有「谁在绕谁」，只有绝对化的位置与姿态；
-//! 一切别的层级都是它下面的一棵树。世界可以有**多个**宇宙根（两个互不相关的
-//! 星系各一棵树），跨根求坐标返回
+//! The topmost level of the inertial reference. In a universe frame there is no "who orbits whom", only absolute positions and orientations;
+//! every other level is a tree beneath it. A world may have **several** universe roots (two unrelated
+//! galaxies, one tree each), and asking for coordinates across roots returns
 //! [`FrameError::DifferentRoot`](super::super::FrameError::DifferentRoot)——
-//! 这正是「它们之间没有共同参考系」的表达。
+//! which is exactly how "there is no common frame between them" is expressed.
 //!
-//! # 尺度
+//! # Scale
 //!
-//! 没有尺度：`f64::INFINITY`。到了这一级，坐标的数量级已经超出 f64 能分辨的
-//! 范围（`1e26 m` 处 ulp ≈ `2.2e10 m`），所以宇宙帧的坐标**只能当展示/缓存
-//! 视图**，绝不能拿去算力。真正的力评估走最近公共祖先。
+//! No scale: `f64::INFINITY`. At this level the magnitude of coordinates already exceeds what f64 can
+//! resolve (the ulp at `1e26 m` is ≈ `2.2e10 m`), so universe-frame coordinates may **only serve as a display/cache
+//! view** and must never be used to compute forces. Real force evaluation goes through the nearest common ancestor.
 //!
 
 use super::LevelInfo;
 
-/// 本级的表项。
+/// Table entry for this level.
 pub const INFO: LevelInfo = LevelInfo {
     rank: 0,
     name: "universe",

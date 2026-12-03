@@ -44,15 +44,15 @@ mod tests {
         assert_eq!(
             ARENA_VERSION, ARENA_VERSION_PIN,
             "ARENA_VERSION drifted: shared_arena ABI changed — bump mps-ffm::ABI_VERSION \
-             to trigger Java-side IllegalStateException 防呆"
+             to trigger the Java-side IllegalStateException fail-safe"
         );
         assert_eq!(
-            BODY_SLOT_STRIDE, 96,
-            "BODY_SLOT_STRIDE drifted: shared_arena ABI changed — bump mps-ffm::ABI_VERSION"
+            MPS_CORE_BODY_SLOT_STRIDE, 96,
+            "MPS_CORE_BODY_SLOT_STRIDE drifted: shared_arena ABI changed — bump mps-ffm::ABI_VERSION"
         );
         assert_eq!(
-            CMD_SLOT_STRIDE, 32,
-            "CMD_SLOT_STRIDE drifted: shared_arena ABI changed — bump mps-ffm::ABI_VERSION"
+            MPS_CORE_CMD_SLOT_STRIDE, 32,
+            "MPS_CORE_CMD_SLOT_STRIDE drifted: shared_arena ABI changed — bump mps-ffm::ABI_VERSION"
         );
         assert_eq!(
             COLLIDER_SLOT_STRIDE, 80,
@@ -63,29 +63,29 @@ mod tests {
             "EVENT_SLOT_STRIDE drifted: shared_arena ABI changed — bump mps-ffm::ABI_VERSION"
         );
         assert_eq!(
-            HEADER_SIZE, 128,
-            "HEADER_SIZE drifted: shared_arena ABI changed — bump mps-ffm::ABI_VERSION"
+            MPS_CORE_HEADER_SIZE, 128,
+            "MPS_CORE_HEADER_SIZE drifted: shared_arena ABI changed — bump mps-ffm::ABI_VERSION"
         );
         assert_eq!(
-            MAX_ARENA_BODIES, 1_000_000,
-            "MAX_ARENA_BODIES drifted: shared_arena ABI changed — bump mps-ffm::ABI_VERSION"
+            MPS_CORE_MAX_ARENA_BODIES, 1_000_000,
+            "MPS_CORE_MAX_ARENA_BODIES drifted: shared_arena ABI changed — bump mps-ffm::ABI_VERSION"
         );
         assert_eq!(
-            MAX_ARENA_COLLIDERS, 1_000_000,
-            "MAX_ARENA_COLLIDERS drifted: shared_arena ABI changed — bump mps-ffm::ABI_VERSION"
+            MPS_CORE_MAX_ARENA_COLLIDERS, 1_000_000,
+            "MPS_CORE_MAX_ARENA_COLLIDERS drifted: shared_arena ABI changed — bump mps-ffm::ABI_VERSION"
         );
         assert_eq!(
-            MAX_ARENA_COMMANDS, 1_000_000,
-            "MAX_ARENA_COMMANDS drifted: shared_arena ABI changed — bump mps-ffm::ABI_VERSION"
+            MPS_CORE_MAX_ARENA_COMMANDS, 1_000_000,
+            "MPS_CORE_MAX_ARENA_COMMANDS drifted: shared_arena ABI changed — bump mps-ffm::ABI_VERSION"
         );
         assert_eq!(
-            MAX_ARENA_EVENTS, 1_000_000,
-            "MAX_ARENA_EVENTS drifted: shared_arena ABI changed — bump mps-ffm::ABI_VERSION"
+            MPS_CORE_MAX_ARENA_EVENTS, 1_000_000,
+            "MPS_CORE_MAX_ARENA_EVENTS drifted: shared_arena ABI changed — bump mps-ffm::ABI_VERSION"
         );
         assert_eq!(
-            MAX_ARENA_TOTAL_BYTES,
+            MPS_CORE_MAX_ARENA_TOTAL_BYTES,
             256 * 1024 * 1024,
-            "MAX_ARENA_TOTAL_BYTES drifted: shared_arena ABI changed — bump mps-ffm::ABI_VERSION"
+            "MPS_CORE_MAX_ARENA_TOTAL_BYTES drifted: shared_arena ABI changed — bump mps-ffm::ABI_VERSION"
         );
 
         // Companion version lock (same direction as ARENA_VERSION):
@@ -94,7 +94,7 @@ mod tests {
             mps_ffm::ABI_VERSION,
             ABI_VERSION_PIN,
             "mps-ffm::ABI_VERSION drifted — when ARENA_VERSION bumps this must bump in lockstep \
-             so Java raises IllegalStateException 防呆 (OPTIMIZATION.md §10)"
+             so Java raises IllegalStateException as a fail-safe (OPTIMIZATION.md §10)"
         );
     }
 }

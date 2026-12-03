@@ -9,6 +9,8 @@
 //! Each fluid is stored in `PhysicsWorld.fluids` keyed by its `Vec` index; the
 //! id returned to callers is that index as `u32`.
 
+use crate::rapier::ffi::types::{world_mut, world_ref};
+
 use crate::rapier::error::{
     ERR_INVALID_ARGUMENT, ERR_NOT_FOUND, ERR_NULL_POINTER, clear_error, ffi_guard, set_error,
 };
@@ -19,12 +21,12 @@ use rapier3d::prelude::{ColliderBuilder, RigidBodyBuilder, RigidBodyHandle, Rigi
 /// Create an SPH fluid world and return its id (the `Vec` index in
 /// `PhysicsWorld.fluids`). Returns `u32::MAX` on error.
 ///
-/// * `gravity_x/y/z` — constant body acceleration (finite).
-/// * `smoothing_radius` — SPH kernel cutoff `h` (`> 0`).
-/// * `gas_constant` — equation-of-state stiffness `k` (`>= 0`, finite).
-/// * `rest_density` — target density `ρ₀` (`> 0`).
-/// * `viscosity` — dynamic viscosity `μ` (`>= 0`).
-/// * `surface_tension` — cohesion coefficient `σ` (`>= 0`).
+/// * `gravity_x/y/z` constant body acceleration (finite).
+/// * `smoothing_radius` SPH kernel cutoff `h` (`> 0`).
+/// * `gas_constant` equation-of-state stiffness `k` (`>= 0`, finite).
+/// * `rest_density` target density `ρ₀` (`> 0`).
+/// * `viscosity` dynamic viscosity `μ` (`>= 0`).
+/// * `surface_tension` cohesion coefficient `σ` (`>= 0`).
 ///
 /// # Safety
 /// `world` must be a valid world pointer.
@@ -41,7 +43,7 @@ pub extern "C" fn fluid_create(
     surface_tension: f64,
 ) -> u32 {
     ffi_guard(u32::MAX, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "fluid_create: world is null");
             return u32::MAX;
         };
@@ -100,7 +102,7 @@ pub extern "C" fn fluid_add_particle(
     mass: f64,
 ) -> u32 {
     ffi_guard(u32::MAX, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "fluid_add_particle: world is null");
             return u32::MAX;
         };
@@ -142,7 +144,7 @@ pub extern "C" fn fluid_add_particle(
 #[unsafe(no_mangle)]
 pub extern "C" fn fluid_particle_count(world: *const WorldHandle, id: u32) -> u32 {
     ffi_guard(u32::MAX, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "fluid_particle_count: world is null");
             return u32::MAX;
         };
@@ -172,7 +174,7 @@ pub extern "C" fn fluid_get_particle(
     out_density: *mut f64,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "fluid_get_particle: world is null");
             return Bool::FALSE;
         };
@@ -209,7 +211,7 @@ pub extern "C" fn fluid_get_particle(
 #[unsafe(no_mangle)]
 pub extern "C" fn fluid_step(world: *mut WorldHandle, id: u32, dt: f64) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "fluid_step: world is null");
             return Bool::FALSE;
         };
@@ -253,7 +255,7 @@ pub extern "C" fn fluid_enable_collision(
     enabled: Bool,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "fluid_enable_collision: world is null");
             return Bool::FALSE;
         };
@@ -304,6 +306,10 @@ pub extern "C" fn fluid_enable_collision(
                 .linvel(p.vel)
                 .build();
             let h = world.inner.bodies.insert(rb);
+            world
+                .inner
+                .live_bodies
+                .insert(crate::rapier::ffi::pack_rigid_body_handle(h));
             let col = ColliderBuilder::ball(particle_radius).density(0.0).build();
             world
                 .inner

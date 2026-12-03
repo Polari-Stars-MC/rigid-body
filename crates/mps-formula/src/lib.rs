@@ -12,6 +12,7 @@ pub mod bessel;
 pub mod biomechanics;
 pub mod celestial_data;
 pub mod chaos;
+pub mod constants;
 pub mod contact_mechanics;
 pub mod continuum;
 pub mod control_theory;

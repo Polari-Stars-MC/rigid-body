@@ -290,9 +290,10 @@ fn apply_coulomb_friction_forces_with_facade(
     let dynamic_mu = params.dynamic_coefficient.max(0.0);
     let threshold = params.velocity_threshold.max(0.0);
 
-    // P1 修复：复用 facade.friction_work 跨帧缓冲（与 FrameWorkBuffers.friction_work
-    // 同源），避免每帧 `Vec::new()` 分配。此函数由 apply_body_interactions_with_facade
-    // 在 Coulomb law 未注册时调用，是热路径上唯一仍走旧路径的力。
+    // P1 fix: reuse the cross-frame buffer facade.friction_work (same source as
+    // FrameWorkBuffers.friction_work) instead of allocating a `Vec::new()` every frame. This
+    // function is called by apply_body_interactions_with_facade when no Coulomb law is
+    // registered, and it is the only force on the hot path that still takes the old route.
     facade.friction_work.clear();
 
     for contact_pair in narrow_phase.contact_pairs() {
@@ -358,9 +359,10 @@ fn apply_coulomb_friction_forces_with_facade(
     }
 
     use crate::rapier::forces::ForceLawType;
-    // 不能 `for ... in facade.friction_work.iter()` 同时 `facade.add_force(...)` —— 后者
-    // 需 `&mut facade` 会与对 `facade.friction_work` 的共享借用冲突。改为按索引消耗：
-    // 逐项 `(*rb1, *rb2, *force)` 读出（Copy 类型），借用立即释放，再 `add_force`。
+    // `for ... in facade.friction_work.iter()` cannot be combined with `facade.add_force(...)` —
+    // the latter takes `&mut facade`, which conflicts with the shared borrow of
+    // `facade.friction_work`. So consume by index instead: read each `(*rb1, *rb2, *force)` out
+    // (Copy types), the borrow ends immediately, and then call `add_force`.
     let n_pairs = facade.friction_work.len();
     for i in 0..n_pairs {
         let (rb1, rb2, force) = facade.friction_work[i];

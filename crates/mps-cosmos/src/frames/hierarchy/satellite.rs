@@ -1,24 +1,24 @@
-//! 卫星 —— 层级 `7`，标准链的最细一级。
+//! Satellite - level `7`, the finest level of the standard chain.
 //!
-//! # 是什么
+//! # What it is
 //!
-//! 绕行星运行的天然或人造卫星。挂在行星帧下，是整条链的叶子。
+//! A natural or artificial satellite orbiting a planet. It hangs under a planet frame and is the leaf of the whole chain.
 //!
-//! # 为什么它也是深度上限
+//! # Why this level is also the depth cap
 //!
-//! [`MAX_FRAME_DEPTH`](super::super::MAX_FRAME_DEPTH) 恰好等于本级的序号：标准链
-//! 到这里就结束。再深的分层（卫星的卫星、地表局部坐标）已经不该靠继续叠参考系
-//! 来解决——那属于解析传播或渲染层的局部坐标，不是动力学参考系。硬上限的意义是
-//! 阻止「一有精度问题就再加一层」这种无界堆叠。
+//! [`MAX_FRAME_DEPTH`](super::super::MAX_FRAME_DEPTH) is exactly this level's ordinal: the standard chain
+//! ends here. Deeper layering (a satellite's satellite, surface-local coordinates) should no longer be solved by stacking more frames -
+//! that belongs to analytic propagation or to render-layer local coordinates, not to a dynamic frame. The point of the hard cap is
+//! to stop the unbounded stacking of "a precision problem, so add another level".
 //!
-//! # 尺度
+//! # Scale
 //!
-//! `1e5`–`1e9 m`（低轨卫星到高轨/远距卫星）。在这个尺度上 ulp 约 `1e-11` m，
-//! 比任何真实测量都细，`1e-16` 的相对精度完全兑现。
+//! `1e5`-`1e9 m` (low orbit up to high or distant orbits). At this scale the ulp is about `1e-11` m,
+//! finer than any real measurement, so the `1e-16` relative precision is fully delivered.
 
 use super::LevelInfo;
 
-/// 本级的表项。
+/// Table entry for this level.
 pub const INFO: LevelInfo = LevelInfo {
     rank: 7,
     name: "satellite",

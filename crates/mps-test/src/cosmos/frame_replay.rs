@@ -1,18 +1,18 @@
-//! `mps_cosmos::frame_replay` 测试 —— v3 录制的**回放器**守门。
+//! `mps_cosmos::frame_replay` tests -- guarding the **replayer** of the v3 recording.
 //!
-//!  只把帧状态**写进**了录制；写进去不等于能读回来继续跑。这一组钉的是
-//! 「读回来并且继续跑」——而且是**逐位**的：
+//! Recording only **writes** frame state; writing it in does not mean it can be read back and keep running. This group pins
+//! "read it back and keep running" -- and **bit for bit**:
 //!
-//! 1. **编码→解码往返无损**：帧表与带帧体表的每个字节都对得上（含 `+1` 编码、
-//!    `f64::from_bits` 打包句柄、root 相对量 vs 父相对量的换算）。
-//! 2. **checkpoint/resume 逐位一致**：跑 600 步，在第 300 步取一份录制，把它恢复
-//!    到一个新世界再跑 300 步，终态与「一路跑完 600 步」**逐位相同**。
-//!    这是「录制重演」的真正含义，也是  那句「录权威状态才能从同样的初态
-//!    出发」的可执行证据。
-//! 3. **转动帧也必须逐位一致**：帧姿态在 `step` 里前进，恢复时若不带上
-//!    `angular_velocity` 与当前 `rotation`，续跑会偏——这条专门钉它。
-//! 4. **拒绝不合法的输入**：v1/v2 帧没有帧段（不能凭空恢复）、截断的 blob、
-//!    非整数计数、伪造的父帧。
+//! 1. **Encode -> decode round trip is lossless**: every byte of the frame table and the framed-body table matches (including the
+//!    `+1` encoding, the `f64::from_bits` packed handles, and the conversion between root-relative and parent-relative quantities).
+//! 2. **checkpoint/resume is bit-identical**: run 600 steps, take a recording at step 300, restore it into a new world and run 300 more
+//!    steps; the final state is **bit-identical** to "run all 600 steps at once".
+//!    That is the real meaning of "replay a recording", and the executable evidence for "only by recording the authoritative state
+//!    can you start from the same initial state".
+//! 3. **A rotating frame must be bit-identical too**: frame poses advance inside `step`, so a restore that omits the current
+//!    `angular_velocity` and `rotation` makes the continuation drift -- this group pins exactly that.
+//! 4. **Reject illegal input**: v1/v2 frames carry no frame segment (nothing to restore from), truncated blobs,
+//!    non-integer counts, forged parents.
 //!
 
 #[cfg(test)]
@@ -47,10 +47,10 @@ mod tests {
         (gm / r).sqrt()
     }
 
-    /// 多尺度场景：根帧 → 星系帧（`1e26 m`）→ 行星帧（`1.5e11 m`），
-    /// 两个带帧体（一个在行星帧里绕转，一个在星系帧里慢漂）。
+    /// A multi-scale scenario: root frame -> galaxy frame (`1e26 m`) -> planet frame (`1.5e11 m`),
+    /// with two framed bodies (one orbiting in the planet frame, one drifting slowly in the galaxy frame).
     ///
-    /// 返回 `(world, 句柄表)`。
+    /// Returns `(world, handle table)`.
     fn build_scene() -> (CosmosWorld, Vec<RigidBodyHandle>) {
         let gm = get_celestial_body(CelestialBodyId::Earth).gm;
         let mut w = frame_world(OrbitIntegration::Verlet);
@@ -66,7 +66,7 @@ mod tests {
             .add_child(galaxy, Offset::new(1.5e11, 0.0, 0.0), None)
             .unwrap();
 
-        // 体 0：行星帧里 7000 km 圆轨道。
+        // Body 0: a 7000 km circular orbit in the planet frame.
         let mut b0 = satellite_builder(
             1000.0,
             Vector::ZERO,
@@ -75,12 +75,12 @@ mod tests {
         );
         b0 = b0.gravity_scale(0.0);
         let h0 = w.insert_body(b0);
-        // 体 1：星系帧里慢漂（不受力，纯惯性）。
+        // Body 1: drifting slowly in the galaxy frame (no forces, pure inertia).
         let mut b1 = satellite_builder(500.0, Vector::ZERO, Vector::new(3.0, 0.0, 0.0), 0.2);
         b1 = b1.gravity_scale(0.0);
         let h1 = w.insert_body(b1);
 
-        // 天体源放在行星帧原点（根帧 `1e26 + 1.5e11` 处）。
+        // The celestial source sits at the planet-frame origin (`1e26 + 1.5e11` in the root frame).
         let mut src = CelestialSource::new(
             get_celestial_body(CelestialBodyId::Earth),
             get_celestial_body(CelestialBodyId::Earth).max_degree,
@@ -96,21 +96,21 @@ mod tests {
         (w, vec![h0, h1])
     }
 
-    /// 把 `encode_frame_recording` 的两个 Vec 拼成一段**完整的 v3 blob**
+    /// Concatenate the two Vecs of `encode_frame_recording` into one **complete v3 blob**
     /// （`[frame_count=1, dropped=0, magic, body_count, dt, bodies, event_count=0,
-    ///    scopes.., attaches..]`），即 `debug_recording_export` 的单帧形态。
+    ///    scopes.., attaches..]`), i.e. the single-frame form of `debug_recording_export`.
     ///
-    /// 手搓而不是调 `mps-core`：`mps-cosmos` 不能依赖它（BOUNDARY.md），而回放器
-    /// 要能吃**任何**符合 v3 布局的 blob。这也顺带证明两端布局真的一致。
+    /// Hand-built rather than calling `mps-core`: `mps-cosmos` must not depend on it (BOUNDARY.md), and the replayer
+    /// must be able to consume **any** blob matching the v3 layout. This also proves the two layouts really agree.
     ///
-    /// **注意：这里手写 `RECORDING_MAGIC_V3` 会掩盖一类真实缺陷。** `mps-core` 的
-    /// `RecordedFrame::magic()` 是按**内容**选版本的：只要有一个 scope 带星域
-    /// 元数据（槽 12 非零）就写 `MPSDR04`。所以真实录制在含区块帧时是 v4，而这里
-    /// 硬塞 v3 会让「v4 解码路径」根本不被测到。`real_magic_for` 按同样规则算出
-    /// 应写的 magic，用到它的测试才真正覆盖录制端。
+    /// **Note: hand-writing `RECORDING_MAGIC_V3` here hides a class of real defect.** `mps-core`'s
+    /// `RecordedFrame::magic()` picks the version by **content**: as soon as one scope carries sector
+    /// metadata (slot 12 non-zero) it writes `MPSDR04`. So a real recording with block frames is v4, and hard-coding
+    /// v3 here would leave the "v4 decode path" entirely untested. `real_magic_for` computes the magic that
+    /// should be written by the same rule, so only the tests that use it really cover the recording side.
     fn real_magic_for(scopes: &[[f64; mps_cosmos::frame_replay::SCOPE_SLOTS]]) -> u64 {
-        // 与 `mps-core::rapier::debug_recording::RecordedFrame::magic()` 同源规则：
-        // 任一 scope 的槽 12（`edge_exp + 1`）非零 → v4。
+        // Same rule as `mps-core::rapier::debug_recording::RecordedFrame::magic()`:
+        // any scope with a non-zero slot 12 (`edge_exp + 1`) -> v4.
         if scopes.iter().any(|s| s[12] != 0.0) {
             mps_cosmos::frame_replay::RECORDING_MAGIC_V4
         } else {
@@ -123,7 +123,7 @@ mod tests {
         encode_slots_as_blob(&scopes, &attaches, dt, bodies, RECORDING_MAGIC_V3)
     }
 
-    /// 按**内容**选 magic 拼 blob（真实录制端的行为）。
+    /// Pick the magic by **content** and assemble the blob (what the real recording side does).
     fn encode_as_real_blob(w: &CosmosWorld, dt: f64, bodies: usize) -> Vec<f64> {
         let (scopes, attaches, _domains) = w.encode_frame_recording();
         let magic = real_magic_for(&scopes);
@@ -144,8 +144,8 @@ mod tests {
             bodies as f64,
             dt,
         ];
-        // 13 lane 的体表：回放器不解它们（权威状态在 attach 段），但长度要对，
-        // 否则游标会错位。填 0 值即可。
+        // The 13-lane body table: the replayer does not decode it (the authoritative state is in the attach segment), but the length
+        // must be right, otherwise the cursor misaligns. Filling zeros is enough.
         blob.extend(std::iter::repeat_n(0.0, bodies * (1 + LANES_PER_BODY)));
         blob.push(0.0); // event_count = 0
         blob.push(scopes.len() as f64);
@@ -159,7 +159,7 @@ mod tests {
         blob
     }
 
-    /// 逐位快照：帧表（原点/姿态/角速度）+ 带帧体（帧内坐标/速度）的原始位。
+    /// A bit-level snapshot: the raw bits of the frame table (origin/pose/angular velocity) + framed bodies (in-frame coordinates/velocity).
     fn bit_snapshot(w: &CosmosWorld) -> Vec<u64> {
         let mut bits = Vec::new();
         let graph = w.frames().graph();
@@ -199,7 +199,7 @@ mod tests {
         bits
     }
 
-    // ------------------------------------------------------ 1. 编码/解码往返
+    // ------------------------------------------------------ 1. Encode/decode round trip
 
     #[test]
     fn encode_decode_roundtrip_is_lossless() {
@@ -212,17 +212,17 @@ mod tests {
         assert_eq!(frame.frames.len(), 3, "root + galaxy + planet");
         assert_eq!(frame.attaches.len(), 2, "two framed bodies");
 
-        // 帧 id 必须逐位对上（`+1` 编码：id 0 → 槽值 1）。
+        // The frame ids must match bit for bit (the `+1` encoding: id 0 -> slot value 1).
         assert_eq!(frame.frames[0].frame.index(), 0, "root frame id");
         assert_eq!(frame.frames[1].frame.index(), 1, "galaxy frame id");
         assert_eq!(frame.frames[2].frame.index(), 2, "planet frame id");
-        // 拓扑：root 无父，其余逐级挂。
+        // Topology: the root has no parent and the rest hang level by level.
         assert!(frame.frames[0].parent.is_none(), "root has no parent");
         assert_eq!(frame.frames[1].parent.unwrap().index(), 0);
         assert_eq!(frame.frames[2].parent.unwrap().index(), 1);
 
-        // 原点是**父相对**量（直接拷贝才逐位可逆）：galaxy 相对根 1e26、
-        // planet 相对 galaxy 1.5e11。存根相对量会让恢复多一次不可逆的重算。
+        // Origins are **parent-relative** (only a direct copy is bit-reversible): galaxy is 1e26 relative to the root and
+        // planet is 1.5e11 relative to galaxy. Storing root-relative quantities would add one irreversible recomputation on restore.
         assert_eq!(
             frame.frames[1].origin.xyz().0,
             1e26,
@@ -234,7 +234,7 @@ mod tests {
             "planet origin must be parent-relative, got {planet_origin}"
         );
 
-        // 带帧体的帧内权威坐标必须无损（这正是 13 lane 做不到的）。
+        // The in-frame authoritative coordinates of a framed body must be lossless (exactly what the 13 lanes cannot do).
         let a0 = frame
             .attaches
             .iter()
@@ -242,7 +242,7 @@ mod tests {
             .expect("planet-frame body");
         assert_eq!(a0.position.xyz().0, 7.0e6, "frame-local x survives exactly");
 
-        // 句柄：packed（含 +1）解回来必须等于原句柄。
+        // Handles: unpacking the packed value (including the +1) must give back the original handle.
         let expected: Vec<u64> = handles
             .iter()
             .map(|h| {
@@ -258,24 +258,24 @@ mod tests {
 
     // -------------------------------------------------- 2. checkpoint/resume
 
-    /// **核心守门**：600 步 check/resume 逐位一致。
+    /// **The core guard**: 600-step check/resume is bit-identical.
     ///
-    /// 做法不是「跑两遍同样的脚本」（那只能证明确定性），而是：
-    /// 一路跑 600 步 → 在第 300 步取录制 → 从录制恢复到新世界 → 再跑 300 步 →
-    /// 与「一路跑完」的终态逐位比对。任何一步恢复不准都会发散。
+    /// The method is not "run the same script twice" (that only proves determinism), it is:
+    /// run 600 steps -> take a recording at step 300 -> restore from it into a new world -> run 300 more steps ->
+    /// compare bit for bit with the "ran all the way" final state. Any inexact restore diverges.
     #[test]
     fn checkpoint_resume_600_steps_is_bit_identical() {
         const SPLIT: usize = 300;
         const TOTAL: usize = 600;
 
-        // (a) 基线：一路跑完。
+        // (a) Baseline: run all the way.
         let (mut a, _) = build_scene();
         for _ in 0..TOTAL {
             assert!(matches!(a.step(1.0), StepResult::Stepped(_)));
         }
         let baseline = bit_snapshot(&a);
 
-        // (b) 跑到 SPLIT 取录制。
+        // (b) Run to SPLIT and take a recording.
         let (mut b, _) = build_scene();
         for _ in 0..SPLIT {
             assert!(matches!(b.step(1.0), StepResult::Stepped(_)));
@@ -283,14 +283,14 @@ mod tests {
         let blob = encode_as_blob(&b, 1.0, 2);
         let recorded = decode_recording(&blob).expect("decode mid-run");
 
-        // (c) 新世界：同样场景（同句柄），把录制状态盖上去。
+        // (c) New world: the same scenario (same handles), then overwrite the state with the recording.
         //
-        // 注意顺序：先建场景（拿到同样的 arena 槽/句柄），再 `restore_frame`。
-        // 回放器是「改状态」而不是「换世界」——语义与 record_replay 的既有做法一致。
+        // Note the order: build the scenario first (to get the same arena slots/handles), then `restore_frame`.
+        // The replayer **changes state** rather than **swapping worlds** -- the same semantics as the existing record_replay approach.
         let (mut c, _) = build_scene();
         restore_frame(&mut c, &recorded[0]).expect("restore");
 
-        // 恢复后立刻应逐位一致（这条先单独断言：否则后面 300 步的比对定位不到问题）。
+        // Immediately after the restore it should be bit-identical (assert this separately first, otherwise a mismatch in the later 300 steps cannot be localised).
         assert_eq!(
             bit_snapshot(&c),
             bit_snapshot(&b),
@@ -317,17 +317,17 @@ mod tests {
         }
     }
 
-    // ------------------------------------------------ 3. 转动帧也要逐位一致
+    // ------------------------------------------------ 3. A rotating frame must be bit-identical too
 
-    /// 转动帧的姿态在 `step` 里前进；恢复时若不带上当前 `rotation` 与
-    /// `angular_velocity`，续跑会从错误角度出发、科氏/离心全偏。
+    /// A rotating frame's pose advances inside `step`; a restore that omits the current `rotation` and
+    /// `angular_velocity` restarts from the wrong angle and gets Coriolis/centrifugal completely wrong.
     #[test]
     fn rotating_frame_checkpoint_resume_is_bit_identical() {
         let gm = get_celestial_body(CelestialBodyId::Earth).gm;
         let build = || {
             let mut w = frame_world(OrbitIntegration::Verlet);
             let root = w.frames_mut().graph_mut().add_root();
-            // 行星固连系：绕 +z 以 7.3e-5 rad/s（地球自转率）。
+            // Planet-fixed frame: rotating about +z at 7.3e-5 rad/s (the Earth's spin rate).
             let spin = w
                 .frames_mut()
                 .graph_mut()
@@ -365,7 +365,7 @@ mod tests {
         for _ in 0..SPLIT {
             b.step(1.0);
         }
-        // 帧姿态在 240 步后必须**已经不在恒等**（否则这条测试等于没测转动）。
+        // After 240 steps the frame pose must **no longer be the identity** (otherwise this test does not test rotation at all).
         let rot = b
             .frames()
             .graph()
@@ -395,9 +395,9 @@ mod tests {
         );
     }
 
-    // ------------------------------------------------------ 4. 拒绝不合法输入
+    // ------------------------------------------------------ 4. Reject illegal input
 
-    /// v1/v2 帧里**没有**帧段；从它们「恢复」帧作用域等于凭空造数据。
+    /// v1/v2 frames have **no** frame segment; "restoring" a frame scope from them would be inventing data.
     #[test]
     fn non_v3_magic_is_rejected() {
         for magic in [RECORDING_MAGIC_V1, RECORDING_MAGIC_V2] {
@@ -411,14 +411,14 @@ mod tests {
         }
     }
 
-    /// **真实录制端在含区块帧时写 v4**，解码器必须接受它。
+    /// **The real recording side writes v4 when block frames are present**, and the decoder must accept it.
     ///
-    /// 这条是回归守门：此前的测试辅助函数手写 `RECORDING_MAGIC_V3`，于是「录制端
-    /// 按内容升到 v4」这条路完全没被测到——只要场景里有星域帧，`mps-core` 就会写
-    /// `MPSDR04`，而 `decode_recording` 只认 v3，真实录制**根本回放不了**。测试
-    /// 因为手搓 magic 而全绿，缺陷藏在测试的假设里。
+    /// This is a regression guard: the test helper used to hard-code `RECORDING_MAGIC_V3`, so the path where "the recording side
+    /// upgrades to v4 by content" went entirely untested -- whenever the scenario contains a sector frame, `mps-core` writes
+    /// `MPSDR04` and `decode_recording` only accepted v3, so a real recording **could not be replayed at all**. The tests
+    /// were all green because the magic was hand-made: the defect hid inside the test's assumption.
     ///
-    /// 现在按 `mps-core` 同源规则算 magic，两种情形都必须能解。
+    /// Now the magic is computed by the same rule as `mps-core`, and both cases must decode.
     #[test]
     fn v4_frames_from_a_sector_scene_decode() {
         let (mut w, _) = build_scene();
@@ -443,8 +443,8 @@ mod tests {
         let blob = encode_as_real_blob(&w, 1.0, 1);
         let decoded = decode_recording(&blob).expect("v4 frames must decode");
         assert_eq!(decoded.len(), 1);
-        // 解码把 scope 段解成 `RecordedFrame`（帧身份 + 状态）；区块元数据已回到
-        // `Frame::sector()` 的结构体字段里，所以断言它，而不是断言槽下标。
+        // The decode turns the scope segment into `RecordedFrame`s (frame identity + state); the block metadata is back in
+        // the struct fields of `Frame::sector()`, so assert on them rather than on slot indices.
         let sector_frame = decoded[0]
             .frames
             .iter()
@@ -456,7 +456,7 @@ mod tests {
             "chunk identity must survive decoding, not just the coordinates"
         );
 
-        // 编码端：槽 12..16 的形状是 ABI 契约。
+        // On the encoding side: the shape of slots 12..16 is an ABI contract.
         let (scopes, _, _) = w.encode_frame_recording();
         let scope = scopes
             .iter()
@@ -468,7 +468,7 @@ mod tests {
         assert_eq!(scope[15], -3.0);
     }
 
-    /// 无区块帧时录制端仍写 v3（不无谓升级版本）。
+    /// With no block frames the recording side still writes v3 (no gratuitous version bump).
     #[test]
     fn plain_scenes_still_record_as_v3() {
         let (w, _) = build_scene();
@@ -481,15 +481,15 @@ mod tests {
         assert!(decode_recording(&encode_as_real_blob(&w, 1.0, 1)).is_ok());
     }
 
-    // ------------------------------------------------ v5：宇宙域段
+    // ------------------------------------------------ v5: universe-domain segment
 
-    /// **域归属必须存在独立段里，而且要能原样回来。**
+    /// **Domain attribution must live in its own segment and come back exactly.**
     ///
-    /// 这条是 v5 的端到端守门：256 位索引（`2^200` 与负值）经过
-    /// `encode → blob → decode → restore` 之后必须逐字节相同。
+    /// This is the v5 end-to-end guard: a 256-bit index (`2^200` and a negative value) must be byte-identical after
+    /// `encode -> blob -> decode -> restore`.
     ///
-    /// 为什么单独一段：索引 96 字节塞不进 16 槽 scope，且 256 位既不能用 `as f64`
-    /// （丢高位）也不能用 `f64::from_bits`（负值补码以 `0xFF` 开头 → NaN）。
+    /// Why a separate segment: a 96-byte index does not fit the 16-slot scope, and 256 bits can use neither `as f64`
+    /// (loses the high bits) nor `f64::from_bits` (a negative two's complement starts with `0xFF` -> NaN).
     #[test]
     fn domain_metadata_survives_the_v5_recording_roundtrip() {
         use mps_cosmos::domain::{DomainIndex, DomainLattice};
@@ -497,8 +497,8 @@ mod tests {
 
         let (mut w, _) = build_scene();
         let root = mps_cosmos::frames::FrameId::from_index(0);
-        // 一个刻意「难」的索引：正值跨 256 位高位 + 全 1 的负值（补码以 0xFF 开头，
-        // 正是 f64::from_bits 会变成 NaN 的那种）。
+        // A deliberately "hard" index: a positive value crossing the high 256-bit half + an all-ones negative value (two's complement starting with 0xFF,
+        // exactly the kind that becomes a NaN under f64::from_bits).
         let index = DomainIndex::new(
             num_bigint::BigInt::from(1) << 200u32,
             -num_bigint::BigInt::from(1),
@@ -522,7 +522,7 @@ mod tests {
         assert_eq!(domains.len(), 1, "one domain frame → one domain entry");
         assert_eq!(domains[0][0], id.index() as f64 + 1.0, "domain frame id");
         assert_eq!(domains[0][2], 1.0, "has index");
-        // 半肢都必须是「小整数」：不能出现 NaN/Inf 的可能。
+        // Every limb must be a "small integer": no possibility of NaN/Inf.
         for half in &domains[0][3..3 + 24] {
             assert!(
                 half.is_finite() && *half >= 0.0 && *half <= u32::MAX as f64,
@@ -530,7 +530,7 @@ mod tests {
             );
         }
 
-        // 拼成 v5 blob（域段非空 ⇒ 录制端会写 v5）。
+        // Assemble the v5 blob (a non-empty domain segment means the recording side writes v5).
         let mut blob = vec![1.0, 0.0, f64::from_bits(RECORDING_MAGIC_V5), 1.0, 1.0];
         blob.extend(std::iter::repeat_n(0.0, 1 + LANES_PER_BODY));
         blob.push(0.0); // event_count
@@ -563,7 +563,7 @@ mod tests {
             "the 96-byte index must survive byte-for-byte (this is why it is not packed as f64)"
         );
 
-        // 恢复到一个新世界：`Frame::domain()` 必须回来（而不只是坐标对）。
+        // Restore into a new world: `Frame::domain()` must come back (not just matching coordinates).
         let (mut fresh, _) = build_scene();
         mps_cosmos::frame_replay::restore_frame(&mut fresh, &decoded[0]).expect("restore");
         let restored = fresh
@@ -579,22 +579,22 @@ mod tests {
         assert_eq!(DOMAIN_SLOTS, 27, "1 id + 1 edge + 1 flag + 24 halves");
     }
 
-    /// 域段里的**非整数/超范围半肢**必须被拒绝，而不是解出一个「看起来合法」的索引。
+    /// **A non-integer / out-of-range limb in the domain segment must be rejected** rather than decoded into an index that "looks legal".
     #[test]
     fn corrupt_domain_halves_are_rejected() {
         use mps_cosmos::frame_replay::{DOMAIN_SLOTS, RECORDING_MAGIC_V5};
 
         let bad_cases: [fn(&mut [f64; DOMAIN_SLOTS]); 3] = [
-            // 半肢有小数部分
+            // the limb has a fractional part
             |d| d[3] = 1.5,
-            // 半肢超出 u32
+            // the limb exceeds u32
             |d| d[3] = 4294967296.0,
-            // 半肢是 NaN
+            // the limb is NaN
             |d| d[3] = f64::NAN,
         ];
         for mutate in bad_cases {
             let mut domain = [0.0f64; DOMAIN_SLOTS];
-            domain[0] = 2.0; // 帧 id 1
+            domain[0] = 2.0; // frame id 1
             domain[1] = 81.0; // edge_exp 80
             domain[2] = 1.0;
             mutate(&mut domain);
@@ -618,24 +618,24 @@ mod tests {
 
     #[test]
     fn truncated_and_corrupt_blobs_are_rejected() {
-        // 空 blob。
+        // An empty blob.
         assert!(matches!(
             decode_recording(&[]),
             Err(ReplayError::Truncated { .. })
         ));
-        // 只有 header，声称 1 帧但后面没有内容。
+        // Only a header, claiming 1 frame but with nothing after it.
         assert!(matches!(
             decode_recording(&[1.0, 0.0]),
             Err(ReplayError::Truncated { .. })
         ));
-        // scope 计数是负数：不是合法计数。
+        // A negative scope count: not a legal count.
         let mut blob = vec![1.0, 0.0, f64::from_bits(RECORDING_MAGIC_V3), 0.0, 1.0, 0.0];
         blob.push(-1.0);
         assert_eq!(
             decode_recording(&blob),
             Err(ReplayError::CorruptSlot { section: "scope" })
         );
-        // scope 计数是 1 但后面没有 12 个槽。
+        // scope count is 1 but the 12 slots are missing.
         let mut blob = vec![1.0, 0.0, f64::from_bits(RECORDING_MAGIC_V3), 0.0, 1.0, 0.0];
         blob.push(1.0);
         assert!(matches!(
@@ -644,12 +644,12 @@ mod tests {
         ));
     }
 
-    /// 伪造的父帧（父 id ≥ 自己的 id）不能静默接受：拓扑依赖必须先建父。
+    /// A forged parent (a parent id >= its own id) must not be silently accepted: topology dependencies require the parent to exist first.
     #[test]
     fn forged_parent_is_rejected() {
         let (w, _) = build_scene();
         let mut recorded = decode_recording(&encode_as_blob(&w, 1.0, 2)).expect("decode");
-        // 把 galaxy（id 1）的父改成不存在的 id 9。
+        // Change the parent of galaxy (id 1) to the non-existent id 9.
         recorded[0].frames[1].parent = Some(mps_cosmos::frames::FrameId::from_index(9));
         let mut target = build_scene().0;
         assert_eq!(
@@ -658,7 +658,7 @@ mod tests {
         );
     }
 
-    /// 槽数常量必须两端一致（`mps-core` 的 `SCOPE_SLOTS` 是 16）。
+    /// The slot-count constant must agree on both sides (`SCOPE_SLOTS` is 16 in `mps-core`).
     #[test]
     fn slot_counts_match_the_documented_layout() {
         assert_eq!(
@@ -667,16 +667,16 @@ mod tests {
         );
     }
 
-    /// **区块元数据必须经录制往返后仍在**（v4，）。
+    /// **Block metadata must survive the recording round trip** (v4).
     ///
-    /// 这条是「元数据丢失不会让任何数值测试变红」那类缺陷的守门：不还原区块身份，
-    /// 动力学仍然逐位一致（原点被精确拷贝），但 `Frame::sector()` 消失，宿主按区块
-    /// 加载/卸载就失灵了。所以必须显式断言身份，而不是只比数值。
+    /// This guards the class of defect where "losing metadata turns no numeric test red": without restoring the block identity
+    /// the dynamics stay bit-identical (the origin is copied exactly), but `Frame::sector()` disappears and the host's load/unload
+    /// by block stops working. So identity must be asserted explicitly instead of only comparing numbers.
     ///
     #[test]
     fn sector_chunk_metadata_survives_the_recording_roundtrip() {
         let (mut w, _) = build_scene();
-        // 在根帧下建一个区块（负索引，考验补码/符号）。
+        // Build a block under the root frame (a negative index, exercising two's complement / sign).
         let galaxy = mps_cosmos::frames::FrameId::from_index(0);
         let lattice = mps_cosmos::sector::SectorLattice::new(53).unwrap();
         let chunk = SectorIndex::new(-17, 42, -3);
@@ -691,7 +691,7 @@ mod tests {
         );
 
         let (scopes, attaches, _domains) = w.encode_frame_recording();
-        // v4：区块帧的槽 12 必须非零（`edge_exp + 1`），13..16 是索引。
+        // v4: slot 12 of a block frame must be non-zero (`edge_exp + 1`), and 13..16 hold the index.
         let sector_scope = scopes
             .iter()
             .find(|s| s[0] == (id.index() as f64 + 1.0))
@@ -701,12 +701,12 @@ mod tests {
         assert_eq!(sector_scope[14], 42.0);
         assert_eq!(sector_scope[15], -3.0);
 
-        // 往返：恢复到一个新世界（同场景），区块身份必须回来。
+        // Round trip: restore into a new world (same scenario) and the block identity must come back.
         let flat_scopes: Vec<f64> = scopes.iter().flatten().copied().collect();
         let flat_attaches: Vec<f64> = attaches.iter().flatten().copied().collect();
         let (mut fresh, _) = build_scene();
-        // 目标世界先有 0..2 号帧，区块帧 id 可能不存在 → restore 会补建（但补建的是
-        // 普通帧），随后 `set_sector` 把身份写回去。
+        // The target world has frames 0..2 first, so the block frame's id may not exist -> restore creates it (as a plain
+        // frame), and `set_sector` then writes the identity back.
         mps_cosmos::frame_replay::restore_from_slots(&mut fresh, &flat_scopes, &flat_attaches)
             .expect("restore");
         assert_eq!(
@@ -716,18 +716,18 @@ mod tests {
         );
     }
 
-    /// **导出 → 恢复 → 再导出必须逐字节相同**（回放的幂等性）。
+    /// **Export -> restore -> export again must be byte-identical** (replay idempotence).
     ///
-    /// 这条是 JNI fixture 抓出来的：`set_rotation` 若把「数值上等于恒等」的四元数
-    /// 归一成 `None`，再导出写的就是 `Rotation::IDENTITY` 的 `+0.0`，而原件可能是
-    /// `-0.0`——数值相同、位级不同，正是最难发现的那种偏差。
+    /// This came out of the JNI fixture: if `set_rotation` normalises a quaternion that is numerically the identity into
+    /// `None`, re-exporting writes the `+0.0` of `Rotation::IDENTITY` while the original may have been
+    /// `-0.0` -- same value, different bits, exactly the hardest kind of deviation to find.
     #[test]
     fn export_restore_reexport_is_byte_identical() {
         use mps_cosmos::frame_replay::ATTACH_SLOTS;
 
         let (mut w, _) = build_scene();
-        // 加上 Java fixture 里特有的两种状态：一个**已转动过**的帧 + 第二棵树。
-        // 只测简单场景会漏掉这两条路径（JNI fixture 正是这样抓到的偏差）。
+        // Add the two states specific to the Java fixture: a frame that **has rotated** + a second tree.
+        // Testing only the simple scenario would miss both paths (that is exactly how the JNI fixture caught the deviation).
         {
             let root = mps_cosmos::frames::FrameId::from_index(0);
             w.frames_mut()
@@ -739,7 +739,7 @@ mod tests {
         for _ in 0..10 {
             w.step(1.0);
         }
-        // 帧姿态确实转过了（否则这条测试等于没测转动路径）。
+        // The frame pose really did rotate (otherwise this test does not test the rotation path).
         let spun = mps_cosmos::frames::FrameId::from_index(3);
         let rot = w.frames().graph().rotation_in_root(spun).unwrap();
         assert!(
@@ -777,14 +777,14 @@ mod tests {
         }
     }
 
-    /// 录制里的 `kind = 4`（跨帧重挂）必须被回放器解出来（ §5）。
+    /// `kind = 4` in the recording (re-attaching across frames) must be decoded by the replayer (section 5).
     ///
-    /// 它**不是**恢复所必需的（`attaches` 已经带着「当前在哪一帧」），但它是
-    /// 「轨迹为什么在这里拐了」的唯一解释——捕获是离散状态变更，光看位姿看不出
-    /// 原因。所以录制写、回放读，这条链路要通。
+    /// It is **not** required for a restore (`attaches` already carries "which frame it is in"), but it is
+    /// the only explanation of "why the trajectory turns here" -- capture is a discrete state change, and the pose alone does not
+    /// reveal the reason. So the recording writes it and the replayer reads it: that chain must work.
     #[test]
     fn frame_change_events_are_decoded() {
-        // 手工拼一帧 v3 blob：0 个 scope/attach，事件段里放一条 kind=4。
+        // Hand-assemble one v3 blob: 0 scopes/attaches, with one kind=4 event in the event segment.
         let body_handle: u64 = 0x00AB_CDEF_1234;
         let new_frame: u32 = 7;
         let blob = vec![
@@ -795,10 +795,10 @@ mod tests {
             1.0,                         // dt
             1.0,                         // event_count
             4.0,                         // kind = frame-change
-            f64::from_bits(body_handle), // 句柄（bits 保真）
-            (new_frame as f64) + 1.0,    // 新帧 id（+1 编码）
-            0.0,                         // 保留
-            0.0,                         // 保留
+            f64::from_bits(body_handle), // handle (bits preserved)
+            (new_frame as f64) + 1.0,    // new frame id (+1 encoding)
+            0.0,                         // reserved
+            0.0,                         // reserved
             0.0,                         // scope_count
             0.0,                         // attach_count
         ];
@@ -814,12 +814,12 @@ mod tests {
             }],
             "kind=4 must surface as a typed FrameChange"
         );
-        // 同一帧里没有帧段/绑定段（这条 blob 只带事件）。
+        // This frame has no frame segment and no binding segment (this blob carries only the event).
         assert!(rec[0].frames.is_empty());
         assert!(rec[0].attaches.is_empty());
     }
 
-    /// `kind = 4` 但新帧 id 槽是 0（编码里的「无」）→ 损坏，不当成合法重挂。
+    /// `kind = 4` but the new-frame-id slot is 0 (the encoding's "none") -> corrupted, not a legal re-attachment.
     #[test]
     fn frame_change_with_missing_target_frame_is_corrupt() {
         let mut blob = vec![
@@ -841,20 +841,20 @@ mod tests {
             decode_recording(&blob),
             Err(ReplayError::CorruptSlot { section: "event" })
         );
-        // 换成合法的 id 就能解。
+        // With a legal id it decodes.
         blob[8] = 2.0;
         assert!(decode_recording(&blob).is_ok());
     }
 
-    // ------------------------------------------------ v5 快捷路径
+    // ------------------------------------------------ v5 fast path
 
-    /// **快捷路径必须显式补域段**，否则域归属静默丢失。
+    /// **The fast path must fill in the domain segment explicitly**, otherwise domain attribution is silently lost.
     ///
-    /// `restore_from_slots` 只吃 scope/attach 两段——这是已发布的 ABI 形状。域段在
-    /// 第三段里，宿主若只调它，回放出来的世界动力学逐位一致，但
-    /// `Frame::domain()` 变 `None`（宿主按域加载/卸载就失灵），**且不报错**。
+    /// `restore_from_slots` takes only the scope/attach segments -- that is the published ABI shape. The domain segment is in
+    /// the third, so a host calling only it gets a world whose dynamics are bit-identical but whose
+    /// `Frame::domain()` becomes `None` (load/unload by domain stops working), **with no error**.
     ///
-    /// 这条测试先证明「丢了」，再证明「补上 `restore_domains_from_slots` 就回来了」。
+    /// This test first proves "it is lost", then that "adding `restore_domains_from_slots` brings it back".
     #[test]
     fn quick_path_drops_domains_unless_restored_explicitly() {
         use mps_cosmos::domain::{DomainIndex, DomainLattice};
@@ -883,7 +883,7 @@ mod tests {
         let flat_attaches: Vec<f64> = attaches.iter().flatten().copied().collect();
         let flat_domains: Vec<f64> = domains.iter().flatten().copied().collect();
 
-        // 1) 只走 scope/attach：域归属**丢失**（而且不报错）。
+        // 1) Only scope/attach: domain attribution is **lost** (and no error is raised).
         let (mut quick, _) = build_scene();
         mps_cosmos::frame_replay::restore_from_slots(&mut quick, &flat_scopes, &flat_attaches)
             .expect("restore scopes");
@@ -904,7 +904,7 @@ mod tests {
             "the quick path alone silently drops the domain identity"
         );
 
-        // 2) 补上域段：身份回来。
+        // 2) Add the domain segment: identity comes back.
         restore_domains_from_slots(&mut quick, &flat_domains).expect("restore domains");
         let restored = quick
             .frames()
@@ -919,22 +919,22 @@ mod tests {
             index
         );
 
-        // 3) 槽数不是 27 的整数倍 → 报错，不猜。
+        // 3) A slot count that is not a multiple of 27 -> error, no guessing.
         assert!(matches!(
             restore_domains_from_slots(&mut quick, &[0.0; 26]),
             Err(ReplayError::CorruptSlot { section: "domain" })
         ));
     }
 
-    /// **「域帧但没有索引」不得变成原点域**（`has_index == 0` 的语义）。
+    /// **"A domain frame without an index" must not become domain zero** (the semantics of `has_index == 0`).
     ///
-    /// 写入端对「没有索引」写 `slot[2] = 0.0`，对「有索引」写 `1.0`。早期解码把
-    /// `0` 解成 `[0u8; 96]`，而全零索引是一个**合法的域号**——于是「没有索引」在
-    /// 回放后凭空变成「在 (0,0,0) 域」。动力学逐位一致，所以永远不会报错，只会让
-    /// 按域加载/卸载莫名多出一个域。
+    /// The writer writes `slot[2] = 0.0` for "no index" and `1.0` for "has an index". Early decoding read
+    /// `0` as `[0u8; 96]`, and an all-zero index is a **legal domain number** -- so "no index" turned into
+    /// "in domain (0,0,0)" out of nowhere after a replay. The dynamics stay bit-identical so it never errors; it just makes
+    /// load/unload by domain sprout an extra domain.
     ///
-    /// 这条同时钉住「从空世界恢复」与「从已有域的世界恢复」结果一致：`None` 必须
-    /// **清除**目标原有的域归属，而不是留着。
+    /// It also pins that "restore into an empty world" and "restore into a world with existing domains" agree: `None` must
+    /// **clear** the target's previous attribution rather than keep it.
     #[test]
     fn domain_entry_without_index_clears_instead_of_inventing_origin() {
         use mps_cosmos::domain::DomainIndex;
@@ -943,16 +943,16 @@ mod tests {
         let (mut w, _) = build_scene();
         let target_frame = mps_cosmos::frames::FrameId::from_index(2);
 
-        // 目标世界先给该帧一个**真实**域，稍后要验证 `None` 会把它清掉。
+        // Give that frame a **real** domain in the target world first; later we verify that `None` clears it.
         w.frames_mut()
             .graph_mut()
             .set_domain(target_frame, DomainIndex::new(9, 8, 7), 80);
 
-        // 手工构造一个「域帧但无索引」的槽：帧 id、edge_exp+1、has_index=0。
+        // Hand-build a slot for "a domain frame without an index": frame id, edge_exp+1, has_index=0.
         let mut slots = [0.0f64; DOMAIN_SLOTS];
-        slots[0] = target_frame.index() as f64 + 1.0; // id_slot 是 +1 编码
+        slots[0] = target_frame.index() as f64 + 1.0; // id_slot uses the +1 encoding
         slots[1] = 81.0; // edge_exp 80
-        slots[2] = 0.0; // 无索引
+        slots[2] = 0.0; // no index
 
         restore_domains_from_slots(&mut w, &slots).expect("a null-index entry is legal");
 
@@ -969,12 +969,12 @@ mod tests {
         );
     }
 
-    /// **attach 段里的 `frame_id = 0` 是损坏，不是「根帧」**。
+    /// **`frame_id = 0` in the attach segment is corruption, not "the root frame"**.
     ///
-    /// `frame_id+1` 编码里 `0` 表示「不带帧」，而本表每一项都是一个**带帧体**的
-    /// 绑定——那种体不该出现在这里。早期解码用 `saturating_sub(1)`，于是损坏的
-    /// blob 会让刚体静默挂到帧 0（根帧）：一个本该在 1e26 m 处的体被当成根帧坐标
-    /// 解释，帧内精度全丢，而动力学照跑、不报错。
+    /// In the `frame_id+1` encoding `0` means "carries no frame", while every entry of this table is a **framed body**
+    /// binding -- such a body should never appear here. Early decoding used `saturating_sub(1)`, so a corrupted
+    /// blob silently attached the rigid body to frame 0 (the root frame): a body that should be at 1e26 m was interpreted
+    /// as a root-frame coordinate, all in-frame precision was lost, and the dynamics kept running with no error.
     #[test]
     fn attach_with_zero_frame_id_is_corrupt_not_root() {
         use mps_cosmos::frame_replay::{ATTACH_SLOTS, ReplayError, restore_from_slots};
@@ -985,10 +985,10 @@ mod tests {
         let flat_scopes: Vec<f64> = scopes.iter().flatten().copied().collect();
         let mut flat_attaches: Vec<f64> = attaches.iter().flatten().copied().collect();
 
-        // 正常情况：解码成功。
+        // Normal case: it decodes.
         restore_from_slots(&mut w, &flat_scopes, &flat_attaches).expect("baseline restores");
 
-        // 把第一个 attach 的帧槽改成 0（=「不带帧」）。
+        // Change the first attach's frame slot to 0 (= "no frame").
         flat_attaches[1] = 0.0;
         assert_eq!(
             flat_attaches.len() % ATTACH_SLOTS,

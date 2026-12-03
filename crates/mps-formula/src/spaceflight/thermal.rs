@@ -12,8 +12,8 @@
 use super::*;
 use crate::domain::{self, FormulaError};
 
-/// `heat_pipe_thermal_resistance` 的 checked 变体：逐项有限性校验，
-/// 失败时返回带参数名的 [`FormulaError`]。
+/// Checked variant of `heat_pipe_thermal_resistance`: per-term finiteness validation,
+/// returning a [`FormulaError`] naming the offending argument on failure.
 pub fn heat_pipe_thermal_resistance_checked(
     evaporator_resistance: f64,
     vapor_resistance: f64,
@@ -45,7 +45,7 @@ pub fn heat_pipe_thermal_resistance(
     .ok()
 }
 
-/// `radiator_power` 的 checked 变体。
+/// Checked variant of `radiator_power`.
 pub fn radiator_power_checked(
     area: f64,
     emissivity: f64,
@@ -83,7 +83,7 @@ pub fn radiator_power(
     .ok()
 }
 
-/// `reentry_peak_g_load` 的 checked 变体。
+/// Checked variant of `reentry_peak_g_load`.
 pub fn reentry_peak_g_load_checked(
     beta: f64,
     entry_velocity: f64,
@@ -103,7 +103,7 @@ pub fn reentry_peak_g_load_checked(
     }
     domain::finite_result(
         entry_velocity * entry_velocity * sin_gamma
-            / (2.0 * std::f64::consts::E * beta * 9.80665 * scale_height),
+            / (2.0 * std::f64::consts::E * beta * crate::constants::G0 * scale_height),
         "peak g-load",
     )
 }
@@ -118,7 +118,7 @@ pub fn reentry_peak_g_load(
     reentry_peak_g_load_checked(beta, entry_velocity, entry_angle, scale_height).ok()
 }
 
-/// `single_phase_loop_heat_transfer` 的 checked 变体。
+/// Checked variant of `single_phase_loop_heat_transfer`.
 pub fn single_phase_loop_heat_transfer_checked(
     mass_flow_rate: f64,
     specific_heat: f64,
@@ -154,7 +154,7 @@ pub fn single_phase_loop_heat_transfer(
     .ok()
 }
 
-/// `sutton_graves_heat_rate` 的 checked 变体。
+/// Checked variant of `sutton_graves_heat_rate`.
 pub fn sutton_graves_heat_rate_checked(
     density: f64,
     velocity: f64,
@@ -181,7 +181,7 @@ pub fn sutton_graves_heat_rate(
     sutton_graves_heat_rate_checked(density, velocity, nose_radius, planet_k).ok()
 }
 
-/// `thermal_balance` 的 checked 变体。
+/// Checked variant of `thermal_balance`.
 pub fn thermal_balance_checked(
     absorbed_power: f64,
     internal_power: f64,

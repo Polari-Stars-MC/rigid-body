@@ -16,8 +16,19 @@ pub const ERR_CAPACITY: u32 = 4;
 pub const ERR_UNSUPPORTED: u32 = 5;
 pub const ERR_INTERNAL: u32 = 6;
 
+/// Reset the current thread's error slot to `ERR_OK` / "ok".
+///
+/// Called at the top of every FFI entry point (via [`ffi_guard`]), so the
+/// already-clean path must not allocate: the stored message is only replaced
+/// when it is something other than the literal "ok".
 pub fn clear_error() {
-    set_error(ERR_OK, "ok");
+    LAST_ERROR_CODE.with(|cell| cell.set(ERR_OK));
+    LAST_ERROR_MESSAGE.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if slot.as_bytes() != b"ok" {
+            *slot = CString::new("ok").expect("static string has no nul");
+        }
+    });
 }
 
 pub fn set_error(code: u32, message: &str) {
@@ -40,7 +51,22 @@ pub fn set_error(code: u32, message: &str) {
 /// the barrier lives here next to the shared error slot. `default` is the
 /// return value a caller already treats as the failure sentinel for that
 /// entry point (`0` / `f64::NAN` / `Bool::FALSE` / `()`).
+///
+/// ## Error-slot contract
+///
+/// The slot is cleared **before** the body runs, so it always describes *this*
+/// call: a successful call leaves `ERR_OK` behind instead of whatever an
+/// unrelated earlier call reported, and a rejected call leaves the reason its
+/// body recorded. Clearing before the body (rather than after a successful
+/// return) is what keeps the two halves consistent — a body reports a failure by
+/// setting a code and returning a sentinel, and clearing on the success path
+/// would erase that code.
+///
+/// Nested entry points are the one case this could lose information, so the
+/// crate is checked for it: no entry point sets an error and then calls another
+/// entry point without returning first.
 pub fn ffi_guard<R>(default: R, f: impl FnOnce() -> R) -> R {
+    clear_error();
     match catch_unwind(AssertUnwindSafe(f)) {
         Ok(value) => value,
         Err(_) => {

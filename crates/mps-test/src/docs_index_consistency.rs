@@ -357,7 +357,7 @@ mod tests {
     /// from punctuation, and it misfired both ways: it flagged
     /// `0030-spectral-from-mie.md`'s "**5 个测试随机失败**" (a record of one bad
     /// run) and it would have skipped a genuine repo-wide total on a line that
-    /// happened to contain `（`. Guessing is not worth it; naming the pages is
+    /// happened to contain `(`. Guessing is not worth it; naming the pages is
     /// honest and fails loudly when a new page starts carrying a total.
     #[test]
     fn doc_test_counts_match_the_generated_metrics() {
@@ -403,7 +403,7 @@ mod tests {
                     && found != test_count
                 {
                     drift.push(format!(
-                        "{rel}:{} says {found} 个测试, generated value is {test_count}",
+                        "{rel}:{} says {found} tests, generated value is {test_count}",
                         idx + 1
                     ));
                 }

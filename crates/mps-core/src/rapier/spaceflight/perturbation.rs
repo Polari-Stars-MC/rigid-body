@@ -7,6 +7,8 @@
 //! `#[unsafe(no_mangle)]` name, signature, and behaviour — the crate-level
 //! `pub use` in `super::mod` keeps ABI paths stable.
 
+use crate::rapier::ffi::types::world_mut;
+
 use super::*;
 
 /// # Safety
@@ -29,7 +31,7 @@ pub extern "C" fn space_apply_atmospheric_drag_to_body(
             set_error(ERR_INVALID_ARGUMENT, "invalid atmospheric drag body mass");
             return Bool::FALSE;
         }
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -106,7 +108,7 @@ pub extern "C" fn space_apply_gravity_gradient_torque_to_body(
     out_torque: *mut Vec3,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -174,7 +176,7 @@ pub extern "C" fn space_apply_j2_force_to_body(
             set_error(ERR_INVALID_ARGUMENT, "invalid J2 body mass");
             return Bool::FALSE;
         }
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -249,7 +251,7 @@ pub extern "C" fn space_apply_solar_radiation_pressure_to_body(
             set_error(ERR_INVALID_ARGUMENT, "invalid solar radiation body mass");
             return Bool::FALSE;
         }
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -335,7 +337,15 @@ pub extern "C" fn space_atmospheric_density_scale_height(
             return invalid_nan("invalid atmospheric density scale-height parameters");
         }
         clear_error();
-        reference_density * (-(altitude - reference_altitude) / scale_height).exp()
+        match mps_formula::spaceflight::perturbation::atmospheric_density_scale_height(
+            reference_density,
+            altitude,
+            reference_altitude,
+            scale_height,
+        ) {
+            Some(value) => value,
+            None => invalid_nan("invalid atmospheric density scale-height parameters"),
+        }
     })
 }
 
@@ -363,14 +373,20 @@ pub extern "C" fn space_atmospheric_drag_acceleration(
             set_error(ERR_INVALID_ARGUMENT, "invalid atmospheric drag parameters");
             return Bool::FALSE;
         }
-        let rel = vec3_to_rapier(velocity) - vec3_to_rapier(atmosphere_velocity);
-        let speed = rel.length();
-        let acc = if speed > EPS {
-            -rel * (0.5 * density * speed * drag_coefficient * area / mass)
-        } else {
-            Vector::ZERO
-        };
-        write_out(out_acceleration, vec3_from_rapier(acc))
+        match mps_formula::spaceflight::perturbation::atmospheric_drag_acceleration(
+            velocity,
+            atmosphere_velocity,
+            density,
+            drag_coefficient,
+            area,
+            mass,
+        ) {
+            Some(value) => write_out(out_acceleration, value),
+            None => {
+                set_error(ERR_INVALID_ARGUMENT, "invalid atmospheric drag parameters");
+                Bool::FALSE
+            }
+        }
     })
 }
 
@@ -397,14 +413,21 @@ pub extern "C" fn space_atomic_oxygen_erosion(
             );
             return Bool::FALSE;
         }
-        let volume_loss = fluence * erosion_yield * area;
-        write_out(
-            out_erosion,
-            AtomicOxygenErosion {
-                volume_loss,
-                mass_loss: volume_loss * density,
-            },
-        )
+        match mps_formula::spaceflight::debris::atomic_oxygen_erosion(
+            fluence,
+            erosion_yield,
+            area,
+            density,
+        ) {
+            Some(value) => write_out(out_erosion, value),
+            None => {
+                set_error(
+                    ERR_INVALID_ARGUMENT,
+                    "invalid atomic oxygen erosion parameters",
+                );
+                Bool::FALSE
+            }
+        }
     })
 }
 
@@ -426,21 +449,24 @@ pub extern "C" fn space_gravity_gradient_torque(
             return Bool::FALSE;
         }
         let r = vec3_to_rapier(position);
-        let rn = r.length();
-        if rn <= EPS {
+        if r.length() <= EPS {
             set_error(ERR_INVALID_ARGUMENT, "gravity-gradient position is zero");
             return Bool::FALSE;
         }
-        let n = r / rn;
-        let in_vec = Vector::new(
-            inertia_diag.x * n.x,
-            inertia_diag.y * n.y,
-            inertia_diag.z * n.z,
-        );
-        write_out(
-            out_torque,
-            vec3_from_rapier(cross(n, in_vec) * (3.0 * mu / (rn * rn.sqrt()))),
-        )
+        match mps_formula::spaceflight::rotation::gravity_gradient_torque(
+            position,
+            inertia_diag,
+            mu,
+        ) {
+            Some(value) => write_out(out_torque, value),
+            None => {
+                set_error(
+                    ERR_INVALID_ARGUMENT,
+                    "invalid gravity-gradient torque parameters",
+                );
+                Bool::FALSE
+            }
+        }
     })
 }
 
@@ -463,22 +489,22 @@ pub extern "C" fn space_j2_acceleration(
             set_error(ERR_INVALID_ARGUMENT, "invalid J2 parameters");
             return Bool::FALSE;
         }
-        let r = vec3_to_rapier(position);
-        let radius = r.length();
-        if radius <= EPS {
+        if vec3_to_rapier(position).length() <= EPS {
             set_error(ERR_INVALID_ARGUMENT, "position magnitude is zero");
             return Bool::FALSE;
         }
-        let z2_r2 = (r.z * r.z) / (radius * radius);
-        let factor = 1.5 * j2 * mu * equatorial_radius * equatorial_radius / radius.powi(5);
-        write_out(
-            out_acceleration,
-            vec3_from_rapier(Vector::new(
-                factor * r.x * (5.0 * z2_r2 - 1.0),
-                factor * r.y * (5.0 * z2_r2 - 1.0),
-                factor * r.z * (5.0 * z2_r2 - 3.0),
-            )),
-        )
+        match mps_formula::spaceflight::perturbation::j2_acceleration(
+            position,
+            mu,
+            equatorial_radius,
+            j2,
+        ) {
+            Some(value) => write_out(out_acceleration, value),
+            None => {
+                set_error(ERR_INVALID_ARGUMENT, "invalid J2 parameters");
+                Bool::FALSE
+            }
+        }
     })
 }
 
@@ -494,7 +520,14 @@ pub extern "C" fn space_sagnac_phase_rate(area: f64, angular_rate: f64, waveleng
             return invalid_nan("invalid Sagnac parameters");
         }
         clear_error();
-        8.0 * PI * area * angular_rate / (wavelength * SPEED_OF_LIGHT)
+        match mps_formula::spaceflight::perturbation::sagnac_phase_rate(
+            area,
+            angular_rate,
+            wavelength,
+        ) {
+            Some(value) => value,
+            None => invalid_nan("invalid Sagnac parameters"),
+        }
     })
 }
 
@@ -523,13 +556,25 @@ pub extern "C" fn space_solar_radiation_pressure_acceleration(
             );
             return Bool::FALSE;
         }
-        let Some(dir) = vec3_to_rapier(sun_direction).try_normalize() else {
+        if vec3_to_rapier(sun_direction).try_normalize().is_none() {
             set_error(ERR_INVALID_ARGUMENT, "sun direction is zero");
             return Bool::FALSE;
-        };
-        write_out(
-            out_acceleration,
-            vec3_from_rapier(dir * (solar_flux / SPEED_OF_LIGHT * reflectivity * area / mass)),
-        )
+        }
+        match mps_formula::spaceflight::perturbation::solar_radiation_pressure_acceleration(
+            sun_direction,
+            solar_flux,
+            reflectivity,
+            area,
+            mass,
+        ) {
+            Some(value) => write_out(out_acceleration, value),
+            None => {
+                set_error(
+                    ERR_INVALID_ARGUMENT,
+                    "invalid solar radiation pressure parameters",
+                );
+                Bool::FALSE
+            }
+        }
     })
 }

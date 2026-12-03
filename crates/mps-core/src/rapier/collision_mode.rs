@@ -2,6 +2,8 @@
 //! Changing the policy affects only `world_insert_default_collider`; explicit
 //! collider APIs and previously inserted colliders retain their behavior.
 
+use crate::rapier::ffi::types::{world_mut, world_ref};
+
 use super::error::{
     ERR_INVALID_ARGUMENT, ERR_NOT_FOUND, ERR_NULL_POINTER, clear_error, ffi_guard, set_error,
 };
@@ -49,7 +51,7 @@ pub extern "C" fn world_create_with_collision_mode(gravity: Vec3, mode: u32) -> 
             return std::ptr::null_mut();
         };
         let world = super::world::world_create(gravity);
-        if let Some(w) = unsafe { world.as_mut() } {
+        if let Some((_world_lock, w)) = unsafe { world_mut(world) } {
             w.inner.default_collision_mode = mode;
             clear_error();
         }
@@ -63,7 +65,7 @@ pub extern "C" fn world_create_with_collision_mode(gravity: Vec3, mode: u32) -> 
 #[unsafe(no_mangle)]
 pub extern "C" fn world_set_default_collision_mode(world: *mut WorldHandle, mode: u32) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(w) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, w)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -83,7 +85,7 @@ pub extern "C" fn world_set_default_collision_mode(world: *mut WorldHandle, mode
 #[unsafe(no_mangle)]
 pub extern "C" fn world_get_default_collision_mode(world: *const WorldHandle) -> u32 {
     ffi_guard(u32::MAX, || {
-        let Some(w) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, w)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return u32::MAX;
         };
@@ -108,7 +110,7 @@ pub extern "C" fn world_insert_default_collider(
     compound_builder: *const ColliderBuilderHandle,
 ) -> ColliderHandleRaw {
     ffi_guard(0, || {
-        let Some(w) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, w)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return 0;
         };

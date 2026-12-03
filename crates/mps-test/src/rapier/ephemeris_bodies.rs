@@ -1,11 +1,11 @@
-//! `mps_formula::ephemeris_bodies` 测试 —— 卫星与矮行星预置数据的守门。
+//! Tests for `mps_formula::ephemeris_bodies` - the gate on the moon and dwarf-planet preset data.
 //!
-//! 四组断言：
+//! Four groups of assertions:
 //!
-//! 1. **开普勒第三定律**逐颗校验卫星轨道（这是抓到 6 颗周期抄错的那条判据）；
-//! 2. **逆行天体**的符号（Triton）与倾角自洽；
-//! 3. **潮汐锁定**：卫星自转周期应等于轨道周期；
-//! 4. **矮行星**的轨道与自转量级合理。
+//! 1. **Kepler's third law** checks every moon orbit (this is the criterion that caught 6 mistyped periods);
+//! 2. the sign of **retrograde bodies** (Triton) is consistent with the inclination;
+//! 3. **tidal locking**: a moon's rotation period should equal its orbital period;
+//! 4. the orbital and rotational magnitudes of **dwarf planets** are reasonable.
 
 mod tests {
     use mps_formula::celestial_data::{CelestialBodyId, get_celestial_body};
@@ -13,7 +13,7 @@ mod tests {
         DWARF_PLANETS, ORBITERS, dwarf_planet_by_name, orbiter_by_name, orbiters_of,
     };
 
-    /// 父天体的 `GM`。
+    /// `GM` of the parent body.
     fn parent_gm(name: &str) -> Option<f64> {
         Some(match name {
             "Earth" => get_celestial_body(CelestialBodyId::Earth).gm,
@@ -22,19 +22,19 @@ mod tests {
             "Saturn" => get_celestial_body(CelestialBodyId::Saturn).gm,
             "Uranus" => get_celestial_body(CelestialBodyId::Uranus).gm,
             "Neptune" => get_celestial_body(CelestialBodyId::Neptune).gm,
-            // 冥王星不在 `CelestialBodyId` 里，用 JPL SBDB 的 GM。
+            // Pluto is not in `CelestialBodyId`, so use the JPL SBDB GM.
             "Pluto" => 8.71e11,
             _ => return None,
         })
     }
 
-    /// **开普勒第三定律**：`a³ = GM·T²/4π²`。
+    /// **Kepler's third law**: `a³ = GM·T²/4π²`.
     ///
-    /// 这条判据在开发期抓到了 6 颗卫星的周期抄错（偏差 ~15.7%，且是同一个常数，
-    /// 说明是从别处整段复制过来的）。单看「周期是几万秒」是发现不了的。
+    /// During development this criterion caught 6 moons with mistyped periods (deviation ~15.7%, and the same constant,
+    /// showing it had been copied wholesale from elsewhere). Looking only at "the period is tens of thousands of seconds" cannot find it.
     ///
-    /// 容差 1%：数据表本身是平均值（偏心率会让瞬时周期在平均附近摆动），
-    /// 而 `a` 与 `T` 来自不同来源的四舍五入。
+    /// 1% tolerance: the table values are averages (eccentricity makes the instantaneous period oscillate around the mean),
+    /// and `a` and `T` come from different sources with their own rounding.
     #[test]
     fn satellite_orbits_satisfy_keplers_third_law() {
         let mut checked = 0;
@@ -45,8 +45,8 @@ mod tests {
             let t = m.period();
             let a_calc = (gm * t * t / (4.0 * std::f64::consts::PI * std::f64::consts::PI)).cbrt();
             let rel = (a_calc - m.semi_major_axis).abs() / m.semi_major_axis;
-            // 双星系统的卫星（Charon 绕的是冥王星-冥卫质心，不是冥王星中心）
-            // 用「绕父天体中心」的公式必然偏几个百分点。放行但记下来。
+            // Moon of a binary system (Charon orbits the Pluto-Charon barycentre, not Pluto's centre)
+            // so the "orbits the parent's centre" formula is necessarily off by a few percent. Allowed, but noted.
             let tol = if m.name == "Charon" { 0.05 } else { 0.01 };
             assert!(
                 rel < tol,
@@ -65,7 +65,7 @@ mod tests {
         );
     }
 
-    /// 逆行天体：Triton 是太阳系唯一一颗大型逆行卫星。
+    /// Retrograde bodies: Triton is the only large retrograde moon in the Solar System.
     #[test]
     fn retrograde_bodies_are_flagged_consistently() {
         let triton = orbiter_by_name("Triton").expect("Triton");
@@ -87,7 +87,7 @@ mod tests {
             "a negative period must give a negative angular velocity"
         );
 
-        // 其它卫星都不是逆行。
+        // No other moon is retrograde.
         for m in ORBITERS.iter().filter(|m| m.name != "Triton") {
             assert!(
                 !m.retrograde(),
@@ -97,9 +97,9 @@ mod tests {
         }
     }
 
-    /// 潮汐锁定：自转周期 == 轨道周期（符号也一致）。
+    /// Tidal locking: rotation period == orbital period (signs agree too).
     ///
-    /// 例外是 Nereid（非同步自转）和 Iapetus（部分锁定）。
+    /// The exceptions are Nereid (non-synchronous rotation) and Iapetus (partially locked).
     #[test]
     fn tidally_locked_moons_rotate_once_per_orbit() {
         const EXCEPTIONS: &[&str] = &["Nereid", "Iapetus"];
@@ -114,7 +114,7 @@ mod tests {
                 m.name
             );
         }
-        // Nereid 确实不同步（这是一条独立的知识点，不是抄漏）。
+        // Nereid really is non-synchronous (an independent fact, not a transcription slip).
         let nereid = orbiter_by_name("Nereid").unwrap();
         assert_ne!(
             nereid.sidereal_rotation_period_s.to_bits(),
@@ -123,7 +123,7 @@ mod tests {
         );
     }
 
-    /// 名字查询与父子关系。
+    /// Name lookup and parent-child relations.
     #[test]
     fn name_lookup_and_parentage() {
         assert_eq!(orbiter_by_name("titan").map(|m| m.name), Some("Titan"));
@@ -141,7 +141,7 @@ mod tests {
         assert!(saturns.contains(&"Enceladus"));
         assert!(saturns.len() >= 6, "the principal Saturnian moons");
 
-        // 每颗卫星的父天体都必须是已知名字（防拼错）。
+        // Every moon's parent must be a known name (guards against typos).
         for m in ORBITERS {
             assert!(
                 parent_gm(m.parent_name).is_some(),
@@ -152,13 +152,13 @@ mod tests {
         }
     }
 
-    /// 矮行星 / 小行星：量级与自洽性。
+    /// Dwarf planets / asteroids: magnitudes and self-consistency.
     #[test]
     fn dwarf_planets_are_physically_plausible() {
         let sun = get_celestial_body(CelestialBodyId::Sun).gm;
         assert_eq!(DWARF_PLANETS.len(), 6);
 
-        // Ceres 是小行星带天体：半长轴 ~2.77 au。
+        // Ceres is a main-belt body: semi-major axis ~2.77 au.
         let ceres = dwarf_planet_by_name("Ceres").expect("Ceres");
         let au = 1.495_978_707e11;
         assert!(
@@ -166,14 +166,14 @@ mod tests {
             "Ceres orbits at 2.77 au; got {}",
             ceres.semi_major_axis / au
         );
-        // 开普勒第三定律同样适用（这里 `orbital_period` 是绕太阳的）。
+        // Kepler's third law applies here too (`orbital_period` is around the Sun).
         let a_calc = (sun * ceres.orbital_period * ceres.orbital_period
             / (4.0 * std::f64::consts::PI * std::f64::consts::PI))
             .cbrt();
         let rel = (a_calc - ceres.semi_major_axis).abs() / ceres.semi_major_axis;
         assert!(rel < 0.01, "Ceres: Kepler's third law mismatch {rel:.3e}");
 
-        // Pluto：119.5° 倾角 + 逆行自转（与 Charon 潮汐锁定）。
+        // Pluto: 119.5° inclination + retrograde rotation (tidally locked with Charon).
         let pluto = dwarf_planet_by_name("Pluto").expect("Pluto");
         assert!(pluto.obliquity_deg > 90.0, "Pluto is nearly upside down");
         assert!(
@@ -181,7 +181,7 @@ mod tests {
             "Pluto's spin period is negative, consistent with its 119.5° tilt"
         );
 
-        // 每颗矮行星的自转周期都必须是有限非零。
+        // Every dwarf planet's rotation period must be finite and non-zero.
         for d in DWARF_PLANETS {
             assert!(d.rotation_rate().is_finite(), "{}", d.name);
             assert_ne!(d.rotation_rate(), 0.0, "{}", d.name);
@@ -199,28 +199,28 @@ mod tests {
         assert!(dwarf_planet_by_name("Nibiru").is_none());
     }
 
-    /// 圆轨速度辅助函数：`v = sqrt(GM/a)`。
+    /// Circular-orbit velocity helper: `v = sqrt(GM/a)`.
     #[test]
     fn circular_speed_helper_sanity() {
         let moon = orbiter_by_name("Moon").unwrap();
         let earth_gm = get_celestial_body(CelestialBodyId::Earth).gm;
         let v = moon.circular_speed_around(earth_gm).expect("speed");
-        // 月球轨道速度 ~1.022 km/s。
+        // The Moon's orbital velocity is ~1.022 km/s.
         assert!(
             (v - 1022.0).abs() < 10.0,
             "the Moon's orbital speed is ~1.022 km/s; got {v:.1} m/s"
         );
-        // 自身 GM 不能当父 GM 用（那是 1/81 的关系，速度差 9 倍）。
+        // A body's own GM cannot be used as the parent GM (that is a 1/81 relation, a 9x velocity difference).
         assert!(moon.circular_speed_around(0.0).is_none());
         assert!(moon.circular_speed_around(-1.0).is_none());
 
-        // 矮行星用太阳 GM。
+        // Dwarf planets use the solar GM.
         let sun = get_celestial_body(CelestialBodyId::Sun).gm;
         let v_ceres = dwarf_planet_by_name("Ceres")
             .unwrap()
             .mean_speed(sun)
             .unwrap();
-        // 谷神星轨道速度 ~17.9 km/s。
+        // Ceres' orbital velocity is ~17.9 km/s.
         assert!(
             (v_ceres - 17_900.0).abs() < 500.0,
             "Ceres' orbital speed is ~17.9 km/s; got {:.0} m/s",
@@ -228,7 +228,7 @@ mod tests {
         );
     }
 
-    /// 编译期钉住表形状。
+    /// Pin the table shape at compile time.
     const _: () = {
         assert!(ORBITERS.len() == 22);
         assert!(DWARF_PLANETS.len() == 6);

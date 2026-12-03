@@ -20,12 +20,12 @@ use crate::math::{
 
 const MASS_EPSILON: f64 = 1.0e-30;
 pub const PI: f64 = std::f64::consts::PI;
-const VACUUM_PERMITTIVITY: f64 = 8.854_187_812_8e-12;
-const VACUUM_PERMEABILITY: f64 = 1.256_637_062_12e-6;
-pub const SPEED_OF_LIGHT: f64 = 299_792_458.0;
+const VACUUM_PERMITTIVITY: f64 = crate::constants::EPS_0;
+const VACUUM_PERMEABILITY: f64 = crate::constants::MU_0;
+pub const SPEED_OF_LIGHT: f64 = crate::constants::C;
 pub const ELECTRON_MASS: f64 = 9.109_383_56e-31;
 pub const ELECTRON_CHARGE: f64 = 1.602_176_634e-19;
-pub const BOLTZMANN: f64 = 1.380_649e-23;
+pub const BOLTZMANN: f64 = crate::constants::K_B;
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -1086,8 +1086,8 @@ pub extern "C" fn pl_pic_step_report(
 
 /// Plasma beta: β = 2μ₀·n·k·T / B²
 pub fn plasma_beta(density: f64, temperature: f64, magnetic_field: f64) -> Option<f64> {
-    let mu0 = 1.25663706212e-6;
-    let kb = 1.380649e-23;
+    let mu0 = crate::constants::MU_0;
+    let kb = crate::constants::K_B;
     if !density.is_finite()
         || density < 0.0
         || !temperature.is_finite()
@@ -1216,7 +1216,7 @@ pub fn mirror_loss_cone_angle(max_field: f64, min_field: f64) -> Option<f64> {
     {
         return None;
     }
-    Some((min_field / max_field).sqrt().asin())
+    Some(crate::math::clamp_unit((min_field / max_field).sqrt()).asin())
 }
 
 // ===========================================================================

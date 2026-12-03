@@ -12,7 +12,7 @@
 
 use std::sync::atomic::Ordering;
 
-use super::{CMD_SLOT_STRIDE, EVENT_SLOT_STRIDE, OFF_CMD_WRITE};
+use super::{EVENT_SLOT_STRIDE, MPS_CORE_CMD_SLOT_STRIDE, OFF_CMD_WRITE};
 use crate::rapier::error::{ERR_CAPACITY, set_error};
 
 impl super::SharedPhysicsArena {
@@ -24,7 +24,7 @@ impl super::SharedPhysicsArena {
         let wrapped = index % self.max_commands;
         unsafe {
             self.ptr
-                .add(self.cmd_ring_offset + wrapped as usize * CMD_SLOT_STRIDE as usize)
+                .add(self.cmd_ring_offset + wrapped as usize * MPS_CORE_CMD_SLOT_STRIDE as usize)
         }
     }
 
@@ -93,10 +93,10 @@ impl super::SharedPhysicsArena {
 
         // Ring full check
         if write.wrapping_sub(read) >= self.max_events {
-            set_error(
-                ERR_CAPACITY,
-                "shared arena event ring full; collision event discarded",
-            );
+            // A full ring is a throughput signal, not a failed step: count the
+            // drop and let the host read the counter. Leaving ERR_CAPACITY in
+            // the error slot would make a successful world_step look failed.
+            self.dropped_events.fetch_add(1, Ordering::Relaxed);
             return; // drop event (ring full)
         }
 
@@ -142,10 +142,7 @@ impl super::SharedPhysicsArena {
         let read = self.event_read.load(Ordering::Acquire);
 
         if write.wrapping_sub(read) >= self.max_events {
-            set_error(
-                ERR_CAPACITY,
-                "shared arena event ring full; contact-force event discarded",
-            );
+            self.dropped_events.fetch_add(1, Ordering::Relaxed);
             return;
         }
 

@@ -1,7 +1,7 @@
-//! 建图：加根、加子帧、加星域区块。
+//! Building graphs: add roots, add child frames, add sector blocks.
 //!
-//! 所有入口最终都落到 [`FrameGraph::push_child`](super::FrameGraph) 这一个分配点
-//! （根帧除外，它的父是 `None`）。
+//! Every entry point ultimately lands on the single allocation point [`FrameGraph::push_child`](super::FrameGraph)
+//! (except root frames, whose parent is `None`).
 
 use super::FrameGraph;
 use crate::frames::{Frame, FrameError, FrameId, FrameLevel};
@@ -10,10 +10,10 @@ use crate::sector::{SectorIndex, SectorLattice};
 use rapier3d::prelude::{Rotation, Vector};
 
 impl FrameGraph {
-    /// 新建一个根帧（原点在根坐标里就是 `ZERO`，姿态恒等）。
+    /// Create a new root frame (its origin is `ZERO` in root coordinates and its orientation is identity).
     ///
-    /// 多根是合法的：两个互不相关的星系各自一棵树。跨树求坐标会得到
-    /// [`FrameError::DifferentRoot`]——这正是「它们之间没有共同参考系」的表达。
+    /// Multiple roots are legal: two unrelated galaxies, one tree each. Asking for coordinates across trees yields
+    /// [`FrameError::DifferentRoot`] - which is exactly how "there is no common frame between them" is expressed.
     pub fn add_root(&mut self) -> FrameId {
         let id = FrameId::from_index(self.frames.len() as u32);
         self.frames.push(Some(Frame {
@@ -30,9 +30,9 @@ impl FrameGraph {
         id
     }
 
-    /// 新建一个**带层级**的根帧（标准链的顶层，通常是宇宙或星系）。
+    /// Create a new root frame **with a level** (the top of the standard chain, usually the universe or a galaxy).
     ///
-    /// 见 。
+    /// See .
     pub fn add_root_leveled(&mut self, level: FrameLevel) -> FrameId {
         let id = self.add_root();
         if let Some(slot) = self
@@ -45,15 +45,15 @@ impl FrameGraph {
         id
     }
 
-    /// 在 `parent` 下新建一帧，原点相对父帧偏移 `origin`（可选姿态 `rotation`）。
+    /// Create a frame under `parent` with its origin offset by `origin` from the parent (optional orientation `rotation`).
     ///
-    /// 深度限制：`depth(parent) + 1 > MAX_FRAME_DEPTH` 时返回
-    /// [`FrameError::DepthExceeded`]；`origin` 非有限时返回
-    /// [`FrameError::NonFiniteOrigin`]。
+    /// Depth limit: returns
+    /// [`FrameError::DepthExceeded`] when `depth(parent) + 1 > MAX_FRAME_DEPTH`, and a non-finite `origin` returns
+    /// [`FrameError::NonFiniteOrigin`].
     ///
-    /// 角速度为零：静态帧。要转动帧用 [`Self::add_child_spinning`]。
-    /// **不声明层级**——这条是给老调用方的通用入口；标准链用
-    /// [`Self::add_child_leveled`]。
+    /// Angular velocity is zero: a static frame. Use [`Self::add_child_spinning`] for a rotating one.
+    /// **Declares no level** - this is the generic entry point kept for old callers; the standard chain uses
+    /// [`Self::add_child_leveled`].
     pub fn add_child(
         &mut self,
         parent: FrameId,
@@ -63,12 +63,12 @@ impl FrameGraph {
         self.push_child(parent, origin, rotation, Vector::ZERO, None, None, None)
     }
 
-    /// 在 `parent` 下新建一个**转动**帧：姿态 `rotation`、角速度
-    /// `angular_velocity`（父帧度量，rad/s）。
+    /// Create a **rotating** frame under `parent`: orientation `rotation` and angular velocity
+    /// `angular_velocity` (measured in the parent frame, rad/s).
     ///
-    /// 行星固连系就是这一种：`rotation` 是当前历元的姿态，
-    /// `angular_velocity = (0, 0, rotation_rate)`，`step` 每步推进姿态。
-    /// 住进这种帧的体会拿到科氏力与离心力。
+    /// A planet-fixed frame is exactly this: `rotation` is the orientation at the current epoch,
+    /// `angular_velocity = (0, 0, rotation_rate)`, and `step` advances the orientation on every step.
+    /// A body living in such a frame receives the Coriolis and centrifugal forces.
     ///
     pub fn add_child_spinning(
         &mut self,
@@ -80,20 +80,20 @@ impl FrameGraph {
         self.push_child(parent, origin, rotation, angular_velocity, None, None, None)
     }
 
-    /// 按**标准层级**在 `parent` 下建帧，并校验层级单调。
+    /// Create a frame under `parent` following the **standard levels**, validating level monotonicity.
     ///
-    /// 父帧已声明层级且 `parent.level.can_parent(child)` 为假时返回
-    /// [`FrameError::LevelOutOfOrder`]。父帧未声明层级时无法校验，按允许处理
-    /// （老图没有层级信息，拒它反而破坏兼容）。
+    /// Returns
+    /// [`FrameError::LevelOutOfOrder`] when the parent declares a level and `parent.level.can_parent(child)` is false. An unannotated parent cannot be validated and is allowed
+    /// (old graphs carry no level information; rejecting them would break compatibility instead).
     ///
-    /// `origin` / `rotation` / `angular_velocity` 语义与 [`Self::add_child_spinning`]
-    /// 相同。
+    /// `origin` / `rotation` / `angular_velocity` have the same meaning as
+    /// in [`Self::add_child_spinning`].
     ///
-    /// # 这条**不**建星域区块
+    /// # This does **not** build a sector block
     ///
-    /// 传 `FrameLevel::Sector` 只会得到一个**层级标记**（`Frame::sector()` 是
-    /// `None`）。真正的格点区块走 [`Self::add_sector`]——它的原点由格点算，不接受
-    /// 自由偏移。见 [`super::super::hierarchy::sector`]。
+    /// Passing `FrameLevel::Sector` only yields a **level tag** (`Frame::sector()` is
+    /// `None`). A real lattice block goes through [`Self::add_sector`] - its origin is computed from the lattice and does not accept a
+    /// free offset. See [`super::super::hierarchy::sector`].
     ///
     pub fn add_child_leveled(
         &mut self,
@@ -123,15 +123,15 @@ impl FrameGraph {
         )
     }
 
-    /// 在星系帧 `galaxy` 下建一个**星域**帧，原点由 i128 格点算出。
+    /// Create a **sector** frame under the galaxy frame `galaxy` with its origin computed from an i128 lattice.
     ///
-    /// 这是星域区块的唯一合法建法：原点**不能**由调用方随便给。星域是均匀格点，
-    /// `origin = index × 2^edge_exp` 精确可表示、相邻星域间距恒等于边长——这两条
-    /// 精确性正是「用整数而不是浮点偏移」的全部理由。允许自由偏移就等于把它们
-    /// 丢掉。
+    /// This is the only legal way to create a sector block: the origin **must not** be supplied freely by the caller. A sector is a uniform lattice,
+    /// `origin = index × 2^edge_exp` is exactly representable and adjacent sectors are always one edge length apart - those two
+    /// exactness properties are the entire reason for using integers instead of floating-point offsets. Allowing a free offset throws them
+    /// away.
     ///
-    /// 拒绝：`galaxy` 不存在或层级不允许（星域必须在 `FrameLevel::Sector` 之上）、
-    /// 索引超出 `2^52`（原点不再精确）、索引/原点的换算失败。
+    /// Rejected when: `galaxy` does not exist or the level does not allow it (a sector must sit below `FrameLevel::Sector`),
+    /// the index exceeds `2^52` (the origin stops being exact), or converting index to origin fails.
     ///
     pub fn add_sector(
         &mut self,
@@ -162,13 +162,13 @@ impl FrameGraph {
         )
     }
 
-    /// 在宇宙帧 `universe` 下建一个**宇宙域**帧，原点由 BigInt 格点算出。
+    /// Create a **domain** frame under the universe frame `universe` with its origin computed from a BigInt lattice.
     ///
-    /// 与 [`Self::add_sector`] 同构，只是索引是任意精度、原点**不是**逐位精确的
-    /// （域是粗锚点，见 [`crate::domain`] 模块文档）。
+    /// Isomorphic to [`Self::add_sector`], except that the index has arbitrary precision and the origin is **not** bit-exact
+    /// (a domain is a coarse anchor, see the [`crate::domain`] module docs).
     ///
-    /// 拒绝：`universe` 不存在或层级不允许（域必须在 `FrameLevel::Domain` 之上）、
-    /// 索引超 256 位（[`FrameError::DomainIndexOutOfRange`]）、原点换算溢出。
+    /// Rejected when: `universe` does not exist or the level does not allow it (a domain must sit below `FrameLevel::Domain`),
+    /// the index exceeds 256 bits ([`FrameError::DomainIndexOutOfRange`]), or converting the origin overflows.
     ///
     pub fn add_domain(
         &mut self,
@@ -179,7 +179,7 @@ impl FrameGraph {
         let origin = lattice
             .origin_of(&index)
             .ok_or(FrameError::DomainIndexOutOfRange)?;
-        // 编码在这里做一次并缓存进帧：arena 每体每步只拷这 96 字节，不再分配。
+        // Encoding happens once here and is cached in the frame: the arena copies only these 96 bytes per body per step, with no allocation.
         let entry = crate::domain::DomainEntry::new(index, lattice.edge_exp())
             .ok_or(FrameError::DomainIndexOutOfRange)?;
         let parent_level = self

@@ -1,11 +1,11 @@
-//! `mps-core/src/rapier/tyndall_scene.rs` 的镜像测试。
+//! Mirror test for `mps-core/src/rapier/tyndall_scene.rs`.
 //!
-//! 这个模块的端到端行为（读真实流体粒子算散射）在
-//! [`crate::rapier::tyndall_particles`] 里测过了 —— 那里有完整的粒子云/散射
-//! 积分测试。这里只覆盖**模块自身的入口契约**：来源枚举、错误码、null 处理。
+//! This module's end-to-end behaviour (reading real fluid particles and computing scattering) is covered in
+//! [`crate::rapier::tyndall_particles`] - that file has the full particle-cloud/scattering
+//! integration tests. Here we only cover **the module's own entry-point contract**: source enum, error codes, null handling.
 //!
-//! 之所以不重复搬一遍物理测试：`tyndall_scene` 只是把
-//! `mps_formula::tyndall_particles` 的结果搬进 C ABI，物理正确性属于公式层。
+//! The physics tests are not duplicated because `tyndall_scene` only moves
+//! `mps_formula::tyndall_particles` results into the C ABI; physical correctness belongs to the formula layer.
 
 use mps_core::rapier::error::{
     ERR_INVALID_ARGUMENT, ERR_NOT_FOUND, ERR_NULL_POINTER, last_error_code,
@@ -39,7 +39,7 @@ fn make_smoke(world: *mut WorldHandle, count: u32) -> u32 {
 
 #[test]
 fn source_ids_are_stable() {
-    // 这两个数字进了头文件的 `#define`，不能随便改。
+    // These two numbers end up in the header's `#define`; do not change them casually.
     assert_eq!(TYNDALL_SOURCE_FLUID, 0);
     assert_eq!(TYNDALL_SOURCE_GRANULAR, 1);
     assert_eq!(tyndall_source_abi_version(), 2);
@@ -53,7 +53,7 @@ fn collect_particles_reports_total_not_copied() {
     let total = tyndall_collect_particles(world, TYNDALL_SOURCE_FLUID, id, std::ptr::null_mut(), 0);
     assert_eq!(total, 4);
 
-    // 容量不足：仍返回总数。
+    // Insufficient capacity: still returns the total count.
     let mut buf = vec![Vec3::default(); 2];
     let n = tyndall_collect_particles(world, TYNDALL_SOURCE_FLUID, id, buf.as_mut_ptr(), 2);
     assert_eq!(n, 4);
@@ -66,14 +66,14 @@ fn collect_particles_error_paths() {
     let world = make_world();
     let id = make_smoke(world, 2);
 
-    // 未知来源。
+    // Unknown source.
     assert_eq!(
         tyndall_collect_particles(world, 42, id, std::ptr::null_mut(), 0),
         0
     );
     assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
 
-    // 未知 id。
+    // Unknown id.
     assert_eq!(
         tyndall_collect_particles(world, TYNDALL_SOURCE_FLUID, 999, std::ptr::null_mut(), 0),
         0
@@ -187,7 +187,7 @@ fn density_and_bounds_reject_null_out() {
 
     world_destroy(world);
 }
-/// 粒子驱动 + 分通道的完整链路：从真实流体粒子算 RGB 光柱。
+/// Full particle-driven, per-channel path: compute the RGB light shaft from real fluid particles.
 #[test]
 fn spectral_from_world_end_to_end() {
     let world = make_world();
@@ -196,7 +196,7 @@ fn spectral_from_world_end_to_end() {
     let mut r = 0.0f64;
     let mut g = 0.0f64;
     let mut b = 0.0f64;
-    // sigma 取 1e-2 量级使 tau ≫ 1（见 tyndall_spectral 的量级说明）。
+    // sigma is on the order of 1e-2 so that tau ≫ 1 (see the magnitude notes in tyndall_spectral).
     let ok = tyndall_spectral_from_world(
         world,
         TYNDALL_SOURCE_FLUID,
@@ -213,8 +213,8 @@ fn spectral_from_world_end_to_end() {
         },
         200.0,
         0.8,
-        // 用与公式层测试相同的比例：sca ∝ λ^-1，abs ∝ λ^-4（蓝端强吸收）。
-        // 红(650) sca=8.46e-3 ext=2.36e-2；蓝(450) sca=1.22e-2 ext=7.91e-2。
+        // Same ratios as the formula-layer tests: sca ∝ λ^-1, abs ∝ λ^-4 (strong absorption at the blue end).
+        // red(650) sca=8.46e-3 ext=2.36e-2; blue(450) sca=1.22e-2 ext=7.91e-2.
         8.46e-3, // sca_r
         1.0e-2,  // sca_g
         1.22e-2, // sca_b
@@ -232,7 +232,7 @@ fn spectral_from_world_end_to_end() {
     );
     assert_eq!(ok, Bool::TRUE, "spectral inscatter should succeed");
     assert!(r > 0.0 && g > 0.0 && b > 0.0, "r={r} g={g} b={b}");
-    // 消光蓝端最强 => 红光胜出。
+    // Extinction is strongest at the blue end => red wins.
     assert!(r > b, "blue is attenuated hardest: r={r} b={b}");
 
     world_destroy(world);
@@ -277,7 +277,7 @@ fn spectral_from_world_rejects_bad_input() {
     );
     assert_eq!(last_error_code(), ERR_NULL_POINTER);
 
-    // 未归一化方向：失败且不写 out。
+    // Non-normalized direction: fails without writing out.
     assert_eq!(
         tyndall_spectral_from_world(
             world,
@@ -312,10 +312,10 @@ fn spectral_from_world_rejects_bad_input() {
 
     world_destroy(world);
 }
-/// `tyndall_rgb_from_world` 的三输出契约：成功时全部写入，失败时一个都不动。
+/// Three-output contract of `tyndall_rgb_from_world`: on success all are written, on failure none is touched.
 ///
-/// 按本文件的约定，这里只覆盖**入口契约**；粒子云 + CIE 的物理正确性在
-/// `crate::rapier::tyndall_spectral` 里测过。
+/// Per this file's convention we only cover **the entry-point contract**; the particle-cloud + CIE physics is
+/// tested in `crate::rapier::tyndall_spectral`.
 #[test]
 fn rgb_from_world_writes_three_outputs() {
     let world = make_world();
@@ -326,9 +326,9 @@ fn rgb_from_world_writes_three_outputs() {
         world,
         TYNDALL_SOURCE_FLUID,
         id,
-        1e-6, // 直径
+        1e-6, // diameter
         1.33, // n
-        0.0,  // kappa（透明）
+        0.0,  // kappa (transparent)
         Vec3 {
             x: -0.5,
             y: 0.0,
@@ -339,24 +339,24 @@ fn rgb_from_world_writes_three_outputs() {
             y: 0.0,
             z: 0.0,
         },
-        6.0, // 视线长度
-        0.8, // 核半径
+        6.0, // view length
+        0.8, // core radius
         1.0, // phase
-        1.0, // 入射光
+        1.0, // incident light
         32,  // steps
         9,   // samples
         &mut r,
         &mut g,
         &mut b,
     );
-    assert_eq!(ok, Bool::TRUE, "rgb 入口应成功");
+    assert_eq!(ok, Bool::TRUE, "the rgb entry point should succeed");
     assert!(
         r >= 0.0 && g >= 0.0 && b >= 0.0,
-        "三个输出都必须非负：({r}, {g}, {b})"
+        "all three outputs must be non-negative: ({r}, {g}, {b})"
     );
     assert!(
         r.is_finite() && g.is_finite() && b.is_finite(),
-        "三个输出都必须有限"
+        "all three outputs must be finite"
     );
 
     world_destroy(world);
@@ -367,7 +367,7 @@ fn rgb_from_world_rejects_invalid_without_writing() {
     let world = make_world();
     let id = make_smoke(world, 10);
 
-    // null 输出。
+    // Null output.
     let (mut g, mut b) = (0.0f64, 0.0f64);
     assert_eq!(
         tyndall_rgb_from_world(
@@ -397,7 +397,7 @@ fn rgb_from_world_rejects_invalid_without_writing() {
     );
     assert_eq!(last_error_code(), ERR_NULL_POINTER);
 
-    // 未归一化方向：失败且不写。
+    // Non-normalized direction: fails without writing.
     let (mut r, mut g2, mut b2) = (-1.0f64, -1.0f64, -1.0f64);
     assert_eq!(
         tyndall_rgb_from_world(
@@ -425,9 +425,9 @@ fn rgb_from_world_rejects_invalid_without_writing() {
         ),
         Bool::FALSE
     );
-    assert_eq!((r, g2, b2), (-1.0, -1.0, -1.0), "失败时不得写入");
+    assert_eq!((r, g2, b2), (-1.0, -1.0, -1.0), "must not write on failure");
 
-    // 未知来源。
+    // Unknown source.
     let (mut r3, mut g3, mut b3) = (0.0f64, 0.0f64, 0.0f64);
     assert_eq!(
         tyndall_rgb_from_world(

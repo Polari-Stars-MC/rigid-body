@@ -1,4 +1,3 @@
-
 #[cfg(test)]
 mod debug_tests {
     use mps_cosmos::bodies::satellite_builder;

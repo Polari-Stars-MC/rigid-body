@@ -1,11 +1,11 @@
-//! A1：f64 长时积分漂移回归矩阵（docs/evidence/numeric-drift.md 的数据源）。
+//! A1: f64 long-run integration drift regression matrix (the data source of docs/evidence/numeric-drift.md).
 //!
-//! 「f64 + Kahan 值得存在」的量化证据：
-//! - 单摆能量守恒（Verlet vs Yoshida4Kahan）
-//! - 圆轨道半长轴/偏心率漂移（kepler elements 提取）
-//! - 每个测试打印 drift-vs-time 数据点供 evidence 表格抄录。
+//! Quantified evidence that "f64 + Kahan is worth having":
+//! - pendulum energy conservation (Verlet vs Yoshida4Kahan)
+//! - circular-orbit semi-major-axis/eccentricity drift (extracted with kepler elements)
+//! - every test prints drift-vs-time data points for the evidence tables to copy.
 //!
-//! 长跑项标 `#[ignore]`，evidence 复现命令：
+//! Long runs are marked `#[ignore]`; the evidence reproduction command:
 //! `cargo test -p mps-test --lib -- drift_matrix --ignored --nocapture`
 
 #[cfg(test)]
@@ -20,10 +20,10 @@ mod tests {
     use mps_formula::celestial_data::CelestialBody;
     use rapier3d::prelude::Vector;
 
-    /// 一个绝热线性的中心天体（球对称、无 J2、无大气）——漂移矩阵的基准源。
+    /// An adiabatic, spherically symmetric central body (no J2, no atmosphere) -- the reference source of the drift matrix.
     static BENCH_BODY: CelestialBody = CelestialBody {
         name: "bench",
-        gm: 3.986_004_418e14, // 地球 GM
+        gm: 3.986_004_418e14, // Earth GM
         equatorial_radius: 6.3781e6,
         flattening: 0.0,
         rotation_rate: 0.0,
@@ -57,20 +57,20 @@ mod tests {
         }
     }
 
-    /// 圆轨道速度（解析）：v = sqrt(GM / r)。
+    /// Circular-orbit speed (analytic): v = sqrt(GM / r).
     fn circular_speed(gm: f64, r: f64) -> f64 {
         (gm / r).sqrt()
     }
 
-    /// 摆体能量：E = ½v² − GM/r（单位质量）。
+    /// Pendulum energy: E = 0.5*v^2 - GM/r (per unit mass).
     fn specific_energy(pos: Vector, vel: Vector, gm: f64) -> f64 {
         0.5 * vel.length_squared() - gm / pos.length()
     }
 
-    /// 测试 1：单摆（高椭圆轨道 e≈0.97）能量漂移——Verlet vs Yoshida4Kahan。
+    /// Test 1: pendulum (high-ellipticity orbit, e ~ 0.97) energy drift -- Verlet vs Yoshida4Kahan.
     ///
-    /// 初始近心点 r_p = 6.6e6 m（地表上方 ~200 km），远心点 r_a = 4.2e8 m
-    /// （约月球距离）。椭圆轨道用 vis-viva 定近心点速度。
+    /// Initial periapsis r_p = 6.6e6 m (~200 km above the surface), apoapsis r_a = 4.2e8 m
+    /// (about the lunar distance). The elliptic orbit sets the periapsis speed with vis-viva.
     #[test]
     #[ignore = "long-running (2×100k steps); run with --ignored for evidence table"]
     fn drift_pendulum_energy_kahan_vs_verlet() {
@@ -78,7 +78,7 @@ mod tests {
         let r_p = 6.6e6;
         let r_a = 4.2e8;
         let a = 0.5 * (r_p + r_a);
-        // vis-viva: v² = GM(2/r − 1/a)，在近心点切向出发。
+        // vis-viva: v^2 = GM(2/r - 1/a), departing tangentially at periapsis.
         let v_p = (gm * (2.0 / r_p - 1.0 / a)).sqrt();
         let e0 = specific_energy(Vector::new(r_p, 0.0, 0.0), Vector::new(0.0, v_p, 0.0), gm);
 
@@ -111,7 +111,7 @@ mod tests {
         let verlet = run(OrbitIntegration::Verlet);
         let kahan = run(OrbitIntegration::Yoshida4Kahan);
 
-        // 相对漂移 |E(t) − E(0)| / |E(0)|。
+        // relative drift |E(t) - E(0)| / |E(0)|.
         let rel = |samples: &[(usize, f64)]| -> Vec<(usize, f64)> {
             samples
                 .iter()
@@ -127,23 +127,23 @@ mod tests {
             println!("{:>8}  {:.3e}  {:.3e}", rv[i].0, rv[i].1, rk[i].1);
         }
 
-        // Kahan 版必须显著优于 Verlet：最终漂移至少低一个量级。
+        // The Kahan variant must be significantly better than Verlet: at least an order of magnitude less final drift.
         let last_v = rv.last().expect("samples").1;
         let last_k = rk.last().expect("samples").1;
         assert!(
             last_k < last_v * 0.1,
             "yoshida4+kahan drift ({last_k:.3e}) should beat verlet ({last_v:.3e}) by 10x+"
         );
-        // 辛积子守恒：Kahan 版 100k 步相对漂移 < 1e-9。
+        // Symplectic conservation: the Kahan variant keeps the relative drift over 100k steps below 1e-9.
         assert!(last_k < 1e-9, "kahan drift {last_k:.3e} exceeds 1e-9");
     }
 
-    /// 测试 2：圆轨道半长轴/偏心率漂移（Yoshida4Kahan，kepler elements 提取）。
+    /// Test 2: circular-orbit semi-major-axis/eccentricity drift (Yoshida4Kahan, extracted with kepler elements).
     #[test]
     #[ignore = "long-running (200k steps); run with --ignored for evidence table"]
     fn drift_circular_orbit_elements_yoshida4_kahan() {
         let gm = BENCH_BODY.gm;
-        let r0 = 8.0e6; // 地表上方 ~1.6e6 m，软化区（ε=1 m）之外
+        let r0 = 8.0e6; // ~1.6e6 m above the surface, outside the softening region (epsilon=1 m)
         let v0 = circular_speed(gm, r0);
         let mu = gm;
 
@@ -192,8 +192,8 @@ mod tests {
         );
     }
 
-    /// 测试 3（轻量，非 ignore）：短程守恒冒烟——确保上面两个 ignored 测试的
-    /// 基础设施（energy 提取、elements 提取）没坏。1000 步 Verlet 圆轨道。
+    /// Test 3 (light, not ignored): short-run conservation smoke test -- ensures the infrastructure of the two ignored
+    /// tests above (energy extraction, elements extraction) is not broken. 1000-step Verlet circle.
     #[test]
     fn drift_matrix_infrastructure_smoke() {
         let gm = BENCH_BODY.gm;
@@ -217,9 +217,9 @@ mod tests {
         let st = world.body_state(sat).expect("sat alive");
         let e1 = specific_energy(st.position, st.velocity, gm);
         let rel = ((e1 - e0) / e0).abs();
-        // 1000 步 Verlet 短程：1e-8 内（100k 步的长程断言在 ignored 测试里）。
+        // 1000-step short Verlet run: within 1e-8 (the long-run assertion over 100k steps lives in the ignored test).
         assert!(rel < 1e-8, "short-run drift {rel:.3e} exceeds 1e-8");
-        // 点质量回归：解析对照一次性验证。
+        // Point-mass regression: a one-off analytic comparison.
         let a = point_mass_acceleration(Offset::new(2.0, 0.0, 0.0), gm);
         let expect = gm / 4.0; // GM/r², r=2
         assert!((a.x + expect).abs() < 1e-6 * expect);

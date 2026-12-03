@@ -1,4 +1,4 @@
-//! `mps_cosmos::orbit` 测试 —— 迁移自 `crates/mps-cosmos/src/orbit.rs`。
+//! `mps_cosmos::orbit` tests -- migrated from `crates/mps-cosmos/src/orbit.rs`.
 
 #[cfg(test)]
 use mps_cosmos::orbit::{BodyState, angular_momentum_of, elements_of, energy_of};
@@ -44,15 +44,15 @@ fn circular_orbit_energy_and_period() {
     let earth = get_celestial_body(CelestialBodyId::Earth);
     let gm = earth.gm;
     let r = 7_000_000.0;
-    let v = (gm / r).sqrt(); // 圆轨道速度
+    let v = (gm / r).sqrt(); // circular-orbit speed
     let state = BodyState::new(Vector::new(r, 0.0, 0.0), Vector::new(0.0, v, 0.0));
     let e = energy_of(state, gm);
-    let expected_e = -gm / (2.0 * r); // 圆轨比能量
+    let expected_e = -gm / (2.0 * r); // specific orbital energy of a circular orbit
     assert!((e - expected_e).abs() / expected_e.abs() < 1e-9);
     let h = angular_momentum_of(state);
-    // 角动量大小 = r·v
+    // angular momentum magnitude = r * v
     assert!((h.length() - r * v).abs() / (r * v) < 1e-9);
-    // 与开普勒第三定律一致
+    // consistent with Kepler's third law
     let expected_period = kepler_period(gm, r).expect("period");
     let measured_period = 2.0 * std::f64::consts::PI * r / v;
     assert!((measured_period - expected_period).abs() / expected_period < 1e-9);

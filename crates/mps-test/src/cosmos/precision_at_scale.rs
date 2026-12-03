@@ -1,19 +1,19 @@
-//! **分层坐标系的精度验收**：证明「距原点 4.2 光年」与「在原点」算出的物理
-//! **逐位相同**。
+//! **Precision acceptance of the layered coordinate system**: proving that the physics computed "4.2 light years from the origin" is
+//! **bit-identical** to the physics computed "at the origin".
 //!
-//! # 这是整套分层设计真正的验收标准
+//! # This is the real acceptance criterion of the whole layered design
 //!
-//! // 的全部动机是：`f64` 在 `1e17 m` 处的 ulp 是
-//! **十几米**，所以任何「把绝对位置塞进一个 `f64`」的方案都会在那时失去米级精度。
-//! 分层的解法是「帧内小坐标 + 帧间偏移」，让**力律只看到小量**。
+//! The whole motivation is that the f64 ulp at `1e17 m` is
+//! **over ten metres**, so any scheme that packs an absolute position into a single `f64` loses metre-level precision there.
+//! Layering solves it with "small in-frame coordinates + inter-frame offsets", so that **force laws only ever see small quantities**.
 //!
-//! 但「设计上应该成立」不等于「实现了」。本文件用三组断言把它钉死：
+//! But "it should hold by design" is not "it holds in the implementation". This file pins it with three assertion groups:
 //!
-//! 1. **绝对坐标确实会丢精度**（量化给出丢了多米）——证明问题真实存在；
-//! 2. **帧内坐标不丢精度**——证明分层解决了它；
-//! 3. **同一条轨道在两个不同绝对位置上的轨迹逐位相同**——证明力律真的只吃小量。
+//! 1. **Absolute coordinates really do lose precision** (quantified in metres) -- proving the problem is real;
+//! 2. **In-frame coordinates do not lose precision** -- proving layering solves it;
+//! 3. **The same orbit at two different absolute positions gives a bit-identical trajectory** -- proving force laws really consume small quantities only.
 //!
-//! 第 3 条是最强的：如果哪天有人「优化」成先把源抬到根帧再算，第 3 条会立刻红。
+//! The third is the strongest: if someone ever "optimises" by lifting the source to the root frame before computing, it turns red at once.
 //!
 
 mod tests {
@@ -40,7 +40,7 @@ mod tests {
         })
     }
 
-    /// 给 `f64` 在量级 `x` 处的 ulp（相邻可表示数之差）。
+    /// The ulp of `f64` at magnitude `x` (the gap between adjacent representable numbers).
     fn ulp_at(x: f64) -> f64 {
         let a = x.abs();
         if a == 0.0 {
@@ -49,10 +49,10 @@ mod tests {
         f64::from_bits(a.to_bits() + 1) - a
     }
 
-    /// **问题真实存在**：`1e17 m` 处的 f64 ulp 是米级，一千公里也只剩几千个 ulp。
+    /// **The problem is real**: the f64 ulp at `1e17 m` is metre-level, and a thousand kilometres is only a few thousand ulp.
     ///
-    /// 这条不是在测我们的代码，而是在**量化分层设计的动机**。如果将来 `f64` 变成
-    /// 128 位，这条会红——那正是它该红的时候。
+    /// This does not test our code, it **quantifies the motivation for the layered design**. If `f64` ever becomes
+    /// 128-bit this turns red -- and that is exactly when it should.
     #[test]
     fn absolute_f64_coordinates_lose_meter_precision_at_light_year_scale() {
         let ly = 9.460_730_472_580_8e15;
@@ -66,13 +66,13 @@ mod tests {
             println!("{label:20} = {x:.4e} m  ulp = {ulp:.4e} m");
         }
 
-        // 1 AU 处 ulp 是微米级：没问题。
+        // At 1 AU the ulp is micron-level: no problem.
         assert!(
             ulp_at(AU_METERS) < 1e-4,
             "at 1 AU the f64 ulp must be sub-millimetre; got {:.3e}",
             ulp_at(AU_METERS)
         );
-        // 4.2 光年处 ulp 已经是米级。
+        // At 4.2 light years the ulp is already metre-level.
         let ulp_proxima = ulp_at(4.2 * ly);
         assert!(
             ulp_proxima > 1.0,
@@ -82,17 +82,17 @@ mod tests {
         println!("--> at 4.2 ly, one f64 step is {ulp_proxima:.1} m");
     }
 
-    /// **分层解决了它**：帧内坐标回到 `1 AU` 量级，ulp 回到微米级。
+    /// **Layering solves it**: in-frame coordinates fall back to the `1 AU` magnitude and the ulp back to microns.
     ///
-    /// 恒星在根帧里是 `4e16 m` 量级，但它的**帧内坐标**（行星到恒星）仍然是
-    /// `1 AU`，所以力律看到的数是小的。
+    /// A star sits at `4e16 m` in the root frame, but its **in-frame coordinate** (planet to star) is still
+    /// `1 AU`, so the numbers the force law sees are small.
     #[test]
     fn frame_local_coordinates_restore_micrometre_precision() {
         let mut w = world();
         let stars = build_nearby_stars(&mut w, None).expect("stars");
         let proxima = stars.star("Proxima Centauri").expect("Proxima");
 
-        // 恒星在根帧里的位置：光年级。
+        // The star's position in the root frame: light-year scale.
         let root = w.frames().graph().origin_in_root(proxima).expect("root");
         let (rx, ry, rz) = root.xyz();
         let r_root = (rx * rx + ry * ry + rz * rz).sqrt();
@@ -101,7 +101,7 @@ mod tests {
             "Proxima must be light-years away in root coordinates; got {r_root:.3e} m"
         );
 
-        // 1 AU 的帧内偏移：与根帧量级无关。
+        // An in-frame offset of 1 AU: independent of the root-frame magnitude.
         let local = 1.0 * AU_METERS;
         let local_ulp = ulp_at(local);
         println!(
@@ -112,41 +112,41 @@ mod tests {
             local_ulp < 1e-4,
             "a 1 AU frame-local coordinate must keep sub-millimetre ulp; got {local_ulp:.3e}"
         );
-        // 帧内 ulp 比根帧 ulp 小至少 4 个数量级。
+        // The in-frame ulp is at least 4 orders of magnitude smaller than the root-frame ulp.
         assert!(
             ulp_at(r_root) / local_ulp > 1e4,
             "the whole point of the hierarchy: local ulp must be far smaller than root ulp"
         );
     }
 
-    /// **最强断言**：同一条轨道在两个不同绝对位置上的轨迹**逐位相同**。
+    /// **The strongest assertion**: the same orbit at two different absolute positions gives a **bit-identical trajectory**.
     ///
-    /// 做法：两个世界用**同一个**天体（同样的 GM、同样的半径）当引力源，卫星的
-    /// **帧内**初始状态也完全相同。唯一变量是那个帧在根坐标系里的位置：
+    /// Method: both worlds use the **same** celestial body (same GM, same radius) as the gravity source, and the satellite's
+    /// **in-frame** initial state is identical too. The only variable is where that frame sits in the root system:
     ///
-    /// - 世界 A：`Star` 帧在原点，根帧位置 `(0, 0, 0)`；
-    /// - 世界 B：`Star` 帧在 `4.2e16 m` 外（比邻星的真实星域位置附近）。
+    /// - world A: the `Star` frame is at the origin, root-frame position `(0, 0, 0)`;
+    /// - world B: the `Star` frame is `4.2e16 m` away (near Proxima's real sector position).
     ///
-    /// # 必须控住的两个变量
+    /// # Two variables that must be controlled
     ///
-    /// 1. **帧自转**：恒星帧的 `angular_velocity` 会产生离心伪力。
-    ///    两个帧的自转速率不同（太阳 2.865e-6 与比邻星 8.8e-7 rad/s）就无法比较，
-    ///    所以**两边都显式建成 ω=0**。第一次写这条测试时我没控它，位移里
-    ///    混着 2319 m 的离心漂移，把真正的精度信号淹没了。
-    /// 2. **源的 `position` 口径**：源声明了 `frame` 时 `position` 是**帧内**坐标
-    ///    （`localize_celestials_for` 对同帧源直接采用它），所以两边都是 `ZERO`。
+    /// 1. **Frame rotation**: the `angular_velocity` of the star frame produces a centrifugal pseudo-force.
+    ///    Two frames spinning at different rates (the Sun's 2.865e-6 vs Proxima's 8.8e-7 rad/s) cannot be compared,
+    ///    so **both are explicitly built with omega=0**. The first draft of this test did not control it, so the displacement
+    ///    carried 2319 m of centrifugal drift that drowned the real precision signal.
+    /// 2. **The `position` interpretation of the source**: when a source declares `frame`, `position` is an **in-frame** coordinate
+    ///    (`localize_celestials_for` takes it directly for a same-frame source), so both sides use `ZERO`.
     ///
-    /// # 这条测试能抓住什么
+    /// # What this test can catch
     ///
-    /// 如果哪天有人把力评估「优化」成先把源抬到根帧再相减，世界 B 会掉精度
-    /// （`4e16` 处 ulp 是米级），这条立刻红。
+    /// If someone ever "optimises" force evaluation by lifting the source to the root frame and subtracting there, world B loses precision
+    /// (the ulp at `4e16` is metre-level) and this turns red at once.
     #[test]
     fn identical_local_setup_gives_bit_identical_trajectories() {
         let body = get_celestial_body(CelestialBodyId::Jupiter);
         let r0 = 1.0 * AU_METERS;
         let v0 = (body.gm / r0).sqrt();
 
-        // 造一个「一个星帧挂在根下」的世界；`offset` 决定它在根帧里的位置。
+        // Build a world with "one star frame under the root"; `offset` decides where it sits in the root frame.
         let build = |offset: Offset| -> (CosmosWorld, FrameId, RigidBodyHandle) {
             let mut w = world();
             let universe = w
@@ -169,12 +169,12 @@ mod tests {
             (w, star, h)
         };
 
-        // 4.2 光年 —— 比邻星量级。
+        // 4.2 light years -- Proxima's magnitude.
         let far = 4.2 * 9.460_730_472_580_8e15;
         let (mut a, frame_a, h_a) = build(Offset::ZERO);
         let (mut b, frame_b, h_b) = build(Offset::new(far, -far, 0.25 * far));
 
-        // 前置条件：帧内初始状态逐位一致。
+        // Precondition: the in-frame initial states are bit-identical.
         let sa = a.frames().state(h_a).expect("a state");
         let sb = b.frames().state(h_b).expect("b state");
         assert_eq!(
@@ -187,7 +187,7 @@ mod tests {
             sb.velocity.y.to_bits(),
             "precondition: identical local velocity"
         );
-        // 前置条件：两个帧的自转必须都是 0（否则离心伪力会不同）。
+        // Precondition: both frames must have zero rotation (otherwise the centrifugal pseudo-force differs).
         assert_eq!(
             a.frames()
                 .graph()
@@ -239,7 +239,7 @@ mod tests {
         assert_eq!(ea.velocity.y.to_bits(), eb.velocity.y.to_bits(), "vy");
         assert_eq!(ea.velocity.z.to_bits(), eb.velocity.z.to_bits(), "vz");
 
-        // 反面证据：两个帧确实相差光年级——上面那条不是「都在原点」。
+        // Counter-evidence: the two frames really are light-years apart -- the assertion above is not "both at the origin".
         let oa = a.frames().graph().origin_in_root(frame_a).unwrap().xyz();
         let ob = b.frames().graph().origin_in_root(frame_b).unwrap().xyz();
         let sep = ((oa.0 - ob.0).powi(2) + (oa.1 - ob.1).powi(2) + (oa.2 - ob.2).powi(2)).sqrt();
@@ -251,17 +251,17 @@ mod tests {
             sep > 4.0 * 9.460_730_472_580_8e15,
             "the two frames must really be light-years apart; got {sep:.3e} m"
         );
-        // 而且运动确实发生了（不是「两边都没动」）。
+        // And motion really happened (it is not "nothing moved on either side").
         assert!(
             (ay - r0).abs() > 1.0,
             "the body must actually have moved along its orbit; got dy={:.3e} m",
             ay - r0
         );
     }
-    /// 跨星域：两个不同恒星系的体互相之间的**距离**仍能正确计算（走 NCA，不绕根）。
+    /// Cross-sector: the **distance** between two bodies in different star systems is still computed correctly (via NCA, without routing through the root).
     ///
-    /// 这条测的是 `Offset` 的跨帧能力：比邻星与半人马座 α 相距 0.2 ly，两者都在
-    /// 星域 `(3,-4,-1)`，所以最近公共祖先是那个星域——距离应当精确到米级。
+    /// This tests the cross-frame capability of `Offset`: Proxima and Alpha Centauri are 0.2 ly apart and both lie in
+    /// sector `(3,-4,-1)`, so their nearest common ancestor is that sector -- the distance should be accurate to the metre.
     #[test]
     fn cross_system_distance_uses_the_common_ancestor() {
         let mut w = world();
@@ -269,7 +269,7 @@ mod tests {
         let proxima = stars.star("Proxima Centauri").expect("Proxima");
         let alpha = stars.star("Alpha Centauri A").expect("Alpha Cen A");
 
-        // 两者同属一个星域（同在 (3,-4,-1)）——这是 `galaxy_data` 的实测结果。
+        // Both belong to the same sector (both in (3,-4,-1)) -- measured from `galaxy_data`.
         let nca = w
             .frames()
             .graph()
@@ -281,8 +281,8 @@ mod tests {
             "siblings inside one sector share the sector as their common ancestor"
         );
 
-        // 用星表距离做独立对照：Proxima 4.2465 ly、Alpha Cen A 4.3650 ly，
-        // 两者夹角很小 → 相距约 0.118 ly ≈ 1.1e15 m。
+        // Cross-check with the catalogue distances: Proxima 4.2465 ly, Alpha Cen A 4.3650 ly;
+        // the angle between them is small -> they are about 0.118 ly ~ 1.1e15 m apart.
         let pa = w.frames().graph().origin_in_root(proxima).unwrap().xyz();
         let aa = w.frames().graph().origin_in_root(alpha).unwrap().xyz();
         let sep = ((pa.0 - aa.0).powi(2) + (pa.1 - aa.1).powi(2) + (pa.2 - aa.2).powi(2)).sqrt();
@@ -294,8 +294,8 @@ mod tests {
             sep / ly
         );
 
-        // 通过 NCA 算的位移必须与「各自到根再相减」在**这个量级上**一致——
-        // 注意后者会丢精度，所以只比相对误差。
+        // The offset computed through the NCA must agree with "each to the root and subtract" **at this magnitude** --
+        // note that the latter loses precision, so only the relative error is compared.
         let nca_pos = w.frames().graph().origin_in_root(nca).unwrap();
         let d_nca = Offset::between(
             Position::from_vector(Vector::new(pa.0, pa.1, pa.2)),

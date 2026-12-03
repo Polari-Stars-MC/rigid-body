@@ -243,7 +243,13 @@ pub extern "C" fn rigid_body_consume_force_queue(
             return ERR_OK;
         }
 
-        let world = unsafe { &mut *world };
+        // Validated, serialised access: null, alignment and the handle magic are
+        // checked before the world is dereferenced, and the world lock is held
+        // for the rest of the call.
+        let Some((_world_lock, world)) = (unsafe { crate::rapier::ffi::types::world_mut(world) })
+        else {
+            return ERR_NULL_POINTER;
+        };
         let bitmap = unsafe { hdr.bitmap() };
         let payload = unsafe { hdr.payload() };
 

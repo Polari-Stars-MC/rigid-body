@@ -138,7 +138,7 @@ jni_e_c!(void collisionEventInstall(long world, long callbackPtr) {{
             p { class: "p-lead", { t!("jni-handle-lead") } }
             div { class: "code-block",
                 pre { code {
-                    "// RigidBodyHandle → jlong (high 32 = index, low 32 = generation)\n// 与 Rapier RigidBodyHandle::into_raw_parts() 顺序一致\nlong handle = worldCreate(...);\nlong ptr      = cosmosInsertBody(world, builder);"
+                    "// RigidBodyHandle -> jlong (high 32 = index, low 32 = generation)\n// same order as Rapier RigidBodyHandle::into_raw_parts()\nlong handle = worldCreate(...);\nlong ptr      = cosmosInsertBody(world, builder);"
                 } }
             }
             p { class: "p-note", { t!("jni-handle-note") } }
@@ -150,8 +150,8 @@ jni_e_c!(void collisionEventInstall(long world, long callbackPtr) {{
             p { class: "p-lead", { t!("jni-arena-lead") } }
             div { class: "code-block",
                 pre { code {
-                    r#"// arenaAsDirectByteBuffer 通过 NewDirectByteBuffer 把原生 Arena
-// 包装成 java.nio.ByteBuffer，Java 端读写零 JNI 往返
+                    r#"// arenaAsDirectByteBuffer wraps the native Arena with NewDirectByteBuffer
+// into a java.nio.ByteBuffer, so Java-side reads and writes take zero JNI round trips
 ByteBuffer buf = RapierNative.arenaAsDirectByteBuffer(world);
 DoubleBuffer db = buf.asDoubleBuffer();
 db.position(OFFSET_BODY_0_LINVEL);

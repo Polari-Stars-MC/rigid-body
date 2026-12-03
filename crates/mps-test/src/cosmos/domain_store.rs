@@ -1,13 +1,13 @@
-//! `mps_cosmos::domain_store` 测试 —— 宇宙域文件存档的守门（ §7）。
+//! `mps_cosmos::domain_store` tests -- guarding the universe-domain file archive (section 7).
 //!
-//! 六组断言：
+//! Six assertion groups:
 //!
-//! 1. **自包含**：归档带拓扑/层级/名字/星域元数据，**空世界**也能重建整棵子树；
-//! 2. **无损**：编码 → 解码 → 逐位相等（f64 用 `to_bits` 比），含 BigInt 大索引与名字；
-//! 3. **省空间**：比朴素定宽布局小，且恒等姿态/零原点/零角速度/无名字确实不落字节；
-//! 4. **确定性**：同一状态写两次，字节完全相同；
-//! 5. **损坏检测**：魔数/版本/校验和/截断/尾部多余字节一律报错，不返回半个世界；
-//! 6. **绝对路径**：相对路径一律拒绝，且被拒时**不改变**世界状态。
+//! 1. **Self-contained**: the archive carries topology/levels/names/sector metadata, so **an empty world** can rebuild the whole subtree;
+//! 2. **Lossless**: encode -> decode -> bit-identical (f64 compared with `to_bits`), BigInt large indices and names included;
+//! 3. **Space saving**: smaller than a naive fixed-width layout, and identity poses / zero origins / zero angular velocity / absent names really cost no bytes;
+//! 4. **Determinism**: writing the same state twice produces identical bytes;
+//! 5. **Corruption detection**: magic/version/checksum/truncation/trailing bytes all error out instead of returning half a world;
+//! 6. **Absolute paths**: relative paths are always rejected, and a rejection **changes no** world state.
 //!
 
 #![cfg(test)]
@@ -26,10 +26,10 @@ mod tests {
     use rapier3d::prelude::{RigidBodyHandle, RigidBodyType, Rotation, Vector};
     use std::path::PathBuf;
 
-    /// 一个隔离的临时目录（进程 id + 计数器，避免并行测试互踩）。
+    /// An isolated temporary directory (process id + counter so parallel tests do not collide).
     ///
-    /// 放 workspace 的 `target/` 下而不是 `%TEMP%`：某些受限环境里系统临时目录
-    /// 对本进程不可写（会得到 `PermissionDenied`），而 `target/` 一定可写。
+    /// It lives under the workspace `target/` rather than `%TEMP%`: in some restricted environments the system temporary directory
+    /// is not writable by this process (it yields `PermissionDenied`), while `target/` always is.
     fn temp_root(tag: &str) -> PathBuf {
         use std::sync::atomic::{AtomicU32, Ordering};
         static SEQ: AtomicU32 = AtomicU32::new(0);
@@ -45,6 +45,18 @@ mod tests {
         RigidBodyHandle::from_raw_parts(idx, generation)
     }
 
+    /// FNV-1a 64, the archive checksum. Reimplemented here on purpose: these tests
+    /// hand-build an old (v4) archive, and the only legitimate way to do that is to
+    /// recompute the checksum over the patched bytes.
+    fn fnv1a64(bytes: &[u8]) -> u64 {
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        for b in bytes {
+            hash ^= *b as u64;
+            hash = hash.wrapping_mul(0x0000_0100_0000_01B3);
+        }
+        hash
+    }
+
     fn frame(id: u32, parent: Option<u32>, level: FrameLevel, name: Option<&str>) -> ArchivedFrame {
         ArchivedFrame {
             id: FrameId::from_index(id),
@@ -58,9 +70,9 @@ mod tests {
         }
     }
 
-    /// 一份「有内容」的归档：4 帧（域/星系/星域/恒星）+ 1 个带名字与星域元数据的帧。
+    /// A "content-rich" archive: 4 frames (domain/galaxy/sector/star) + one frame with a name and sector metadata.
     fn rich_archive() -> DomainArchive {
-        let mut sector = frame(2, Some(1), FrameLevel::Sector, Some("猎户臂 0 号星域"));
+        let mut sector = frame(2, Some(1), FrameLevel::Sector, Some("Orion Arm Sector 0"));
         sector.sector = Some((SectorIndex::new(-3, 7, -1), 53));
         sector.rotation = Rotation::from_xyzw(0.1, 0.2, 0.3, 0.9);
         sector.omega = Vector::new(1.0e-4, -2.0e-4, 3.0e-4);
@@ -69,12 +81,12 @@ mod tests {
             timestamp: 100_000_000,
             index: DomainIndex::new(3, -2, 7),
             edge_exp: 80,
-            name: Some("本星系群".to_owned()),
+            name: Some("Local Group".to_owned()),
             frames: vec![
-                frame(0, None, FrameLevel::Domain, Some("本星系群")),
-                frame(1, Some(0), FrameLevel::Galaxy, Some("银河系")),
+                frame(0, None, FrameLevel::Domain, Some("Local Group")),
+                frame(1, Some(0), FrameLevel::Galaxy, Some("Milky Way")),
                 sector,
-                frame(3, Some(2), FrameLevel::Star, Some("太阳")),
+                frame(3, Some(2), FrameLevel::Star, Some("Sun")),
             ],
             bodies: vec![
                 ArchivedBody {
@@ -82,6 +94,8 @@ mod tests {
                     frame: FrameId::from_index(3),
                     position: Position::new(1.0e11, 2.0e11, 3.0e11),
                     velocity: Vector::new(1.0, 2.0, 3.0),
+                    // Non-zero so the v5 angular-velocity section is actually exercised.
+                    angular_velocity: Vector::new(-1.0e-5, 2.0e-5, -3.0e-5),
                     body_type: RigidBodyType::Dynamic,
                 },
                 ArchivedBody {
@@ -89,15 +103,17 @@ mod tests {
                     frame: FrameId::from_index(2),
                     position: Position::new(-1.0, -2.0, -3.0),
                     velocity: Vector::ZERO,
+                    angular_velocity: Vector::ZERO,
                     body_type: RigidBodyType::Fixed,
                 },
             ],
+            angular_velocity_lost: false,
         }
     }
 
-    // ------------------------------------------------ 2. 无损
+    // ------------------------------------------------ 2. Lossless
 
-    /// 编码 → 解码必须逐位回到同一个归档（f64 用 `to_bits` 比）。
+    /// Encode -> decode must return the same archive bit for bit (f64 compared with `to_bits`).
     #[test]
     fn roundtrip_is_bit_exact() {
         let root = temp_root("roundtrip");
@@ -109,15 +125,15 @@ mod tests {
         assert_eq!(b.frame, a.frame);
         assert_eq!(b.index, a.index);
         assert_eq!(b.edge_exp, a.edge_exp);
-        assert_eq!(b.name, a.name, "域名");
+        assert_eq!(b.name, a.name, "domain name");
 
         assert_eq!(b.frames.len(), a.frames.len());
         for (x, y) in b.frames.iter().zip(a.frames.iter()) {
             assert_eq!(x.id, y.id);
-            assert_eq!(x.parent, y.parent, "父帧（拓扑）");
-            assert_eq!(x.level, y.level, "层级");
-            assert_eq!(x.name, y.name, "名字");
-            assert_eq!(x.sector, y.sector, "星域元数据");
+            assert_eq!(x.parent, y.parent, "parent frame (topology)");
+            assert_eq!(x.level, y.level, "level");
+            assert_eq!(x.name, y.name, "name");
+            assert_eq!(x.sector, y.sector, "sector metadata");
             assert_eq!(x.origin.xyz().0.to_bits(), y.origin.xyz().0.to_bits());
             assert_eq!(x.rotation.x.to_bits(), y.rotation.x.to_bits());
             assert_eq!(x.rotation.w.to_bits(), y.rotation.w.to_bits());
@@ -126,15 +142,36 @@ mod tests {
         assert_eq!(b.bodies.len(), a.bodies.len());
         for (x, y) in b.bodies.iter().zip(a.bodies.iter()) {
             assert_eq!(x.handle, y.handle);
-            assert_eq!(x.frame, y.frame, "体挂在哪个帧下");
+            assert_eq!(x.frame, y.frame, "which frame the body hangs under");
             assert_eq!(x.body_type, y.body_type);
             assert_eq!(x.position.xyz().0.to_bits(), y.position.xyz().0.to_bits());
             assert_eq!(x.velocity.z.to_bits(), y.velocity.z.to_bits());
+            // v5: the angular velocity is part of the state and must round trip
+            // bit-for-bit. A lossy tail here silently stops every rotating body.
+            assert_eq!(
+                x.angular_velocity.x.to_bits(),
+                y.angular_velocity.x.to_bits(),
+                "body angular velocity x"
+            );
+            assert_eq!(
+                x.angular_velocity.y.to_bits(),
+                y.angular_velocity.y.to_bits(),
+                "body angular velocity y"
+            );
+            assert_eq!(
+                x.angular_velocity.z.to_bits(),
+                y.angular_velocity.z.to_bits(),
+                "body angular velocity z"
+            );
         }
+        assert!(
+            !b.angular_velocity_lost,
+            "a freshly written archive must carry the angular-velocity section"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// BigInt 索引（远超 i128）也能逐位往返——存档不能把「无限」压回 128 位。
+    /// BigInt indices (far beyond i128) round trip bit for bit too -- an archive must not squeeze "the infinite" back into 128 bits.
     #[test]
     fn huge_bigint_index_roundtrips() {
         let root = temp_root("bigint");
@@ -148,17 +185,17 @@ mod tests {
         let index = a.index.clone();
         store.save(&a).expect("save");
         let b = store.load(&index, a.edge_exp).expect("load");
-        assert_eq!(b.index, index, "2^300 必须原样回来");
+        assert_eq!(b.index, index, "2^300 must come back unchanged");
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    // ------------------------------------------------ 3. 省空间
+    // ------------------------------------------------ 3. Space saving
 
-    /// 比朴素定宽布局小，且**被省略的字段确实不落字节**。
+    /// Smaller than a naive fixed-width layout, and **omitted fields really cost no bytes**.
     ///
-    /// 用「把默认值填成真值，体积必须恰好增加已知字节数」来量化：原点 24、姿态 32、
-    /// 角速度 24、名字 1+3。这条比「省了百分之几」更硬——它钉住的是**哪几个字段、
-    /// 每个多少字节**。
+    /// It is quantified by "fill a default with its true value and the size must grow by exactly the known byte count": origin 24, pose 32,
+    /// angular velocity 24, name 1+3. This is harder than "saves some percent" -- it pins **which fields and**
+    /// **how many bytes each**.
     #[test]
     fn archive_is_compact_and_omits_defaults() {
         let root = temp_root("compact");
@@ -181,17 +218,18 @@ mod tests {
                 sector: None,
             }],
             bodies: vec![],
+            angular_velocity_lost: false,
         };
         let stats = store.save(&bare).expect("save bare");
         assert!(
             stats.bytes < stats.naive_bytes,
-            "必须比朴素布局小：{} vs {}",
+            "must be smaller than the naive layout: {} vs {}",
             stats.bytes,
             stats.naive_bytes
         );
         assert!(
             stats.saved_ratio() > 0.40,
-            "至少省 40%：got {:.1}%",
+            "should save at least 40%: got {:.1}%",
             stats.saved_ratio() * 100.0
         );
 
@@ -204,14 +242,14 @@ mod tests {
         assert_eq!(
             fat_stats.bytes - stats.bytes,
             24 + 32 + 24 + 1 + 3,
-            "原点 24 + 姿态 32 + 角速度 24 + 名字长度前缀 1 + 3 字节"
+            "origin 24 + pose 32 + angular velocity 24 + name length prefix 1 + 3 bytes"
         );
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    // ------------------------------------------------ 4. 确定性
+    // ------------------------------------------------ 4. Determinism
 
-    /// 同一状态写两次，字节完全相同（否则归档无法 diff，也无法当测试夹具）。
+    /// Writing the same state twice must produce identical bytes (otherwise an archive cannot be diffed or used as a fixture).
     #[test]
     fn archive_is_deterministic() {
         let root = temp_root("determinism");
@@ -221,13 +259,13 @@ mod tests {
         let first = std::fs::read(store.archive_path(&a.index, a.edge_exp).unwrap()).unwrap();
         store.save(&a).expect("save 2");
         let second = std::fs::read(store.archive_path(&a.index, a.edge_exp).unwrap()).unwrap();
-        assert_eq!(first, second, "两次写入必须逐字节相同");
+        assert_eq!(first, second, "the two writes must be byte-identical");
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    // ------------------------------------------------ 5. 损坏检测
+    // ------------------------------------------------ 5. Corruption detection
 
-    /// 魔数 / 版本 / 校验和 / 截断 / 多余字节 —— 一律 `InvalidData`。
+    /// Magic / version / checksum / truncation / extra bytes -- all `InvalidData`.
     #[test]
     fn corrupt_archives_are_rejected() {
         let root = temp_root("corrupt");
@@ -264,15 +302,21 @@ mod tests {
 
         assert_eq!(DOMAIN_ARCHIVE_MAGIC, 0x4453_504D);
         assert_eq!(
-            DOMAIN_ARCHIVE_VERSION, 4,
-            "v4 = v2 拓扑/名字 + i64 微秒时间戳"
+            DOMAIN_ARCHIVE_VERSION, 5,
+            "v4 = v2 topology/name + i64 microsecond timestamp; v5 adds the optional \
+             body angular-velocity section"
+        );
+        assert_eq!(
+            mps_cosmos::domain_store::DOMAIN_ARCHIVE_MIN_VERSION,
+            4,
+            "v4 archives must stay readable (no angular-velocity section)"
         );
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    // ------------------------------------------------ 6. 路径
+    // ------------------------------------------------ 6. Paths
 
-    /// 文件名由索引确定性推出、落在根目录内，且 `exists`/`remove` 自洽。
+    /// The file name is derived deterministically from the index, stays inside the root, and `exists`/`remove` are self-consistent.
     #[test]
     fn archive_path_is_deterministic_and_contained() {
         let root = temp_root("path");
@@ -283,8 +327,8 @@ mod tests {
             path.file_name().unwrap().to_str().unwrap(),
             format!("80_3_-2_7.{DOMAIN_ARCHIVE_EXT}")
         );
-        assert!(path.starts_with(&root), "必须落在根目录内");
-        assert!(!store.exists(&index, 80), "还没写");
+        assert!(path.starts_with(&root), "it must stay inside the root");
+        assert!(!store.exists(&index, 80), "not written yet");
         let a = DomainArchive {
             frame: FrameId::from_index(0),
             timestamp: 0,
@@ -293,15 +337,22 @@ mod tests {
             name: None,
             frames: vec![],
             bodies: vec![],
+            angular_velocity_lost: false,
         };
         store.save(&a).expect("save");
         assert!(store.exists(&index, 80));
-        assert!(store.remove(&index, 80).unwrap(), "第一次删成功");
-        assert!(!store.remove(&index, 80).unwrap(), "第二次已是 NotFound");
+        assert!(
+            store.remove(&index, 80).unwrap(),
+            "the first remove succeeds"
+        );
+        assert!(
+            !store.remove(&index, 80).unwrap(),
+            "the second is already NotFound"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// **相对路径一律拒绝**：相对路径随进程工作目录漂移。
+    /// **Relative paths are always rejected**: a relative path drifts with the process working directory.
     #[test]
     fn relative_storage_paths_are_rejected() {
         let root = temp_root("relative");
@@ -326,7 +377,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// `save_archive_to` / `load_archive_from` 用调用方给的路径（任意文件名/深度）。
+    /// `save_archive_to` / `load_archive_from` use the path the caller gives (any file name / depth).
     #[test]
     fn save_to_and_load_from_honour_the_given_path() {
         let root = temp_root("explicit");
@@ -335,7 +386,7 @@ mod tests {
         let path = root.join("a/b/c/custom-name.bin");
         let stats = store.save_archive_to(&path, &a).expect("save_archive_to");
         assert!(stats.bytes > 0);
-        assert!(path.is_file(), "自定义路径必须真的写出来");
+        assert!(path.is_file(), "the custom path must really be written");
         let b = store.load_archive_from(&path).expect("load_archive_from");
         assert_eq!(b.frames.len(), a.frames.len());
         assert_eq!(b.index, a.index);
@@ -344,7 +395,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// 读不存在的归档 → `NotFound`。
+    /// Reading a non-existent archive -> `NotFound`.
     #[test]
     fn loading_a_missing_archive_is_not_found() {
         let root = temp_root("missing");
@@ -355,9 +406,9 @@ mod tests {
         assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
     }
 
-    // ------------------------------------------------ 1. 自包含：空世界重建
+    // ------------------------------------------------ 1. Self-contained: rebuild from an empty world
 
-    /// 建一个带分层（域 → 星系 → 星域 → 恒星）与名字的世界。
+    /// Build a world with a hierarchy (domain -> galaxy -> sector -> star) and names.
     fn layered_world() -> (CosmosWorld, FrameId) {
         let mut w = CosmosWorld::new(CosmosWorldConfig {
             gravity: Vector::ZERO,
@@ -384,7 +435,7 @@ mod tests {
             .unwrap();
         w.frames_mut()
             .graph_mut()
-            .set_name(domain, Some("本星系群"));
+            .set_name(domain, Some("Local Group"));
         let galaxy = w
             .frames_mut()
             .graph_mut()
@@ -396,7 +447,9 @@ mod tests {
                 FrameLevel::Galaxy,
             )
             .unwrap();
-        w.frames_mut().graph_mut().set_name(galaxy, Some("银河系"));
+        w.frames_mut()
+            .graph_mut()
+            .set_name(galaxy, Some("Milky Way"));
         let sector = w
             .frames_mut()
             .graph_mut()
@@ -408,7 +461,7 @@ mod tests {
             .unwrap();
         w.frames_mut()
             .graph_mut()
-            .set_name(sector, Some("猎户臂 0 号星域"));
+            .set_name(sector, Some("Orion Arm Sector 0"));
         let star = w
             .frames_mut()
             .graph_mut()
@@ -420,7 +473,7 @@ mod tests {
                 FrameLevel::Star,
             )
             .unwrap();
-        w.frames_mut().graph_mut().set_name(star, Some("太阳"));
+        w.frames_mut().graph_mut().set_name(star, Some("Sun"));
 
         let mut b = satellite_builder(500.0, Vector::ZERO, Vector::new(0.0, 7000.0, 0.0), 0.1)
             .angvel(Vector::new(0.11, -0.23, 0.37));
@@ -432,39 +485,46 @@ mod tests {
         (w, domain)
     }
 
-    /// **归档是自包含的**：一个只有域帧的空世界，能凭归档把整棵子树（含名字、
-    /// 层级、父帧关系、星域元数据）与体一起重建出来。
+    /// **The archive is self-contained**: an empty world that only has the domain frame can rebuild the whole subtree
+    /// (names, levels, parent relations, sector metadata) and the bodies from the archive alone.
     ///
-    /// 这是「存档里也包括星系/星域名等分层数据」这一要求的守门。
+    /// This is the guard for the requirement that "the archive also carries hierarchical data such as galaxy/sector names".
     #[test]
     fn archive_rebuilds_the_subtree_in_an_empty_world() {
         let root = temp_root("selfcontained");
         let (mut src, domain) = layered_world();
         let archive = src.build_domain_archive(domain).expect("build");
-        // 归档里应当有四层：域 / 星系 / 星域 / 恒星。
-        assert_eq!(archive.frames.len(), 4, "域子树里 4 帧");
-        assert_eq!(archive.name.as_deref(), Some("本星系群"), "域名");
+        // The archive should hold four levels: domain / galaxy / sector / star.
+        assert_eq!(archive.frames.len(), 4, "4 frames in the domain subtree");
+        assert_eq!(archive.name.as_deref(), Some("Local Group"), "domain name");
         let names: Vec<_> = archive
             .frames
             .iter()
             .filter_map(|f| f.name.clone())
             .collect();
-        assert!(names.contains(&"银河系".to_owned()), "星系名");
-        assert!(names.contains(&"猎户臂 0 号星域".to_owned()), "星域名");
-        assert!(names.contains(&"太阳".to_owned()), "恒星名");
+        assert!(names.contains(&"Milky Way".to_owned()), "galaxy name");
+        assert!(
+            names.contains(&"Orion Arm Sector 0".to_owned()),
+            "sector name"
+        );
+        assert!(names.contains(&"Sun".to_owned()), "star name");
         assert!(
             archive
                 .frames
                 .iter()
                 .any(|f| f.sector == Some((SectorIndex::new(-3, 7, -1), 53))),
-            "星域元数据必须进档"
+            "sector metadata must reach the archive"
         );
 
         let path = root.join("sub.mpsdom");
         src.domain_archive_to(domain, &path).expect("archive");
-        assert_eq!(src.domain_is_loaded(domain), Some(false), "归档即卸载");
+        assert_eq!(
+            src.domain_is_loaded(domain),
+            Some(false),
+            "archiving means unloaded"
+        );
 
-        // 目标世界：只有同样编号的域帧，**其它帧全都没有**。
+        // Target world: it has only a domain frame with the same index and **none of the other frames**.
         let mut dst = CosmosWorld::new(CosmosWorldConfig {
             gravity: Vector::ZERO,
             dt: 1.0,
@@ -488,8 +548,11 @@ mod tests {
                 DomainIndex::new(1, 2, 3),
             )
             .unwrap();
-        assert_eq!(d2, domain, "编号必须一致，否则归档装不进来");
-        // 体也要先存在（体不属于帧图，重建不了）。
+        assert_eq!(
+            d2, domain,
+            "the index must match, otherwise the archive cannot be restored"
+        );
+        // The bodies must exist first too (bodies do not belong to the frame graph, so they cannot be rebuilt).
         let mut b = satellite_builder(500.0, Vector::ZERO, Vector::new(0.0, 7000.0, 0.0), 0.1);
         b = b.gravity_scale(0.0);
         let h = dst.insert_body(b);
@@ -497,37 +560,44 @@ mod tests {
 
         dst.domain_restore_from(d2, &path).expect("restore");
 
-        // 帧被补建出来，且名字/层级/父帧/星域元数据全都回来了。
+        // The frames were created on demand, and the name/level/parent/sector metadata all came back.
         let g = dst.frames().graph();
-        assert_eq!(g.len(), 5, "宇宙 + 域子树 4 帧");
+        assert_eq!(g.len(), 5, "universe + 4 frames of the domain subtree");
         let galaxy = g
             .ids()
-            .find(|id| g.frame(*id).and_then(|f| f.name()) == Some("银河系"))
-            .expect("银河系必须被重建");
+            .find(|id| g.frame(*id).and_then(|f| f.name()) == Some("Milky Way"))
+            .expect("Milky Way must be rebuilt");
         assert_eq!(
             g.frame(galaxy).unwrap().level(),
             Some(FrameLevel::Galaxy),
-            "层级必须回来"
+            "the level must come back"
         );
-        assert_eq!(g.frame(galaxy).unwrap().parent(), Some(d2), "父帧必须回来");
+        assert_eq!(
+            g.frame(galaxy).unwrap().parent(),
+            Some(d2),
+            "the parent must come back"
+        );
         let sector = g
             .ids()
-            .find(|id| g.frame(*id).and_then(|f| f.name()) == Some("猎户臂 0 号星域"))
-            .expect("星域名必须被重建");
+            .find(|id| g.frame(*id).and_then(|f| f.name()) == Some("Orion Arm Sector 0"))
+            .expect("the sector name must be rebuilt");
         assert_eq!(
             g.frame(sector).unwrap().sector(),
             Some((SectorIndex::new(-3, 7, -1), 53)),
-            "星域格点元数据必须回来"
+            "sector lattice metadata must come back"
         );
-        // 体已挂到恒星帧、帧内坐标逐位回来。
+        // The body is attached to the star frame and its in-frame coordinates come back bit for bit.
         let st = dst.frames().state(h).expect("framed").position;
         assert_eq!(st.xyz().0.to_bits(), 1.0e11f64.to_bits());
-        assert!(dst.bodies().get(h).unwrap().is_dynamic(), "体型恢复");
+        assert!(
+            dst.bodies().get(h).unwrap().is_dynamic(),
+            "body type restored"
+        );
         assert_eq!(dst.domain_is_loaded(d2), Some(true));
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// 归档的域帧号与请求的帧不一致 → 拒绝（防止把 A 域的档装到 B 域）。
+    /// The domain frame index in the archive differs from the requested frame -> reject (so an A-domain archive cannot be loaded into domain B).
     #[test]
     fn restoring_a_mismatched_frame_is_rejected() {
         let root = temp_root("mismatch");
@@ -561,11 +631,14 @@ mod tests {
             )
             .unwrap();
         w.domain_register(b).unwrap();
-        assert!(w.domain_restore(b, &store).is_err(), "帧号不匹配必须拒绝");
+        assert!(
+            w.domain_restore(b, &store).is_err(),
+            "a mismatched frame index must be rejected"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// 世界级闭环（原地）：归档 → 恢复，状态逐位相同。
+    /// World-level closed loop (in place): archive -> restore gives a bit-identical state.
     #[test]
     fn world_archive_and_restore_roundtrip_in_place() {
         let root = temp_root("world");
@@ -581,35 +654,49 @@ mod tests {
         assert_ne!(
             before_angvel,
             Vector::ZERO,
-            "precondition: v4 source has spin"
+            "precondition: the archived body is spinning"
         );
 
         let stats = w.domain_archive(domain, &store).expect("archive");
         assert!(stats.bytes > 0);
         assert_eq!(w.domain_is_loaded(domain), Some(false));
-        assert!(!w.bodies().get(h).unwrap().is_dynamic(), "卸载冻结");
+        assert!(!w.bodies().get(h).unwrap().is_dynamic(), "unload freezes");
 
         w.domain_restore(domain, &store).expect("restore");
         assert_eq!(w.domain_is_loaded(domain), Some(true));
         assert_eq!(
             w.frames().state(h).unwrap().position.xyz().0.to_bits(),
             before_pos.xyz().0.to_bits(),
-            "帧内坐标逐位恢复"
+            "in-frame coordinates restored bit for bit"
         );
         assert_eq!(
             w.frames().state(h).unwrap().velocity.y.to_bits(),
             before_vel.y.to_bits()
         );
-        assert!(w.bodies().get(h).unwrap().is_dynamic(), "体型恢复");
-        assert_eq!(
-            w.bodies().get(h).unwrap().angvel(),
-            Vector::ZERO,
-            "domain archive v4 has no body angular velocity; cold restore uses explicit zero"
+        assert!(
+            w.bodies().get(h).unwrap().is_dynamic(),
+            "body type restored"
         );
+        // v5: the spin must come back bit-for-bit. Until v5 the archive had no
+        // angular-velocity field at all, so this assertion used to pin the loss
+        // (`angvel == ZERO` with a "compatibility default" comment) — i.e. the
+        // round trip silently stopped every rotating body in the domain.
+        let after_angvel = w.bodies().get(h).unwrap().angvel();
+        for (axis, got, want) in [
+            ("x", after_angvel.x, before_angvel.x),
+            ("y", after_angvel.y, before_angvel.y),
+            ("z", after_angvel.z, before_angvel.z),
+        ] {
+            assert_eq!(
+                got.to_bits(),
+                want.to_bits(),
+                "body angular velocity {axis} must survive archive -> restore"
+            );
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// 世界级：`domain_archive_to` 用绝对路径；相对路径被拒**且不改变卸载状态**。
+    /// World level: `domain_archive_to` takes an absolute path; a relative path is rejected **and does not change the unloaded state**.
     #[test]
     fn world_archive_to_absolute_path() {
         let root = temp_root("world_abs");
@@ -621,7 +708,7 @@ mod tests {
         assert_eq!(
             w.domain_is_loaded(domain),
             Some(true),
-            "被拒的路径不该把域弄成卸载态"
+            "a rejected path must not leave the domain unloaded"
         );
 
         let stats = w.domain_archive_to(domain, &path).expect("archive_to");
@@ -634,9 +721,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    // ------------------------------------------------ 7. 宇宙时间戳
+    // ------------------------------------------------ 7. Universe timestamp
 
-    /// 归档写入失败时，域必须仍保持加载态：写入成功后才允许卸载。
+    /// When archiving fails the domain must stay loaded: the unload is only allowed after a successful write.
     #[test]
     fn failed_archive_write_does_not_unload_domain() {
         let root = temp_root("write_failure");
@@ -658,7 +745,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// 时间戳只在**真的推进**时前进：跳过的一步不该消耗时间。
+    /// The timestamp only moves forward when it **really advances**: a skipped step must not consume time.
     #[test]
     fn timestamp_advances_only_on_real_steps() {
         use mps_cosmos::world::StepResult;
@@ -666,35 +753,43 @@ mod tests {
             dt: 1.0,
             ..CosmosWorldConfig::default()
         });
-        assert_eq!(w.timestamp(), 0, "初始时刻");
+        assert_eq!(w.timestamp(), 0, "initial instant");
         for expect in 1..=3 {
             assert!(matches!(w.step(1.0), StepResult::Stepped(_)));
-            assert_eq!(w.timestamp(), expect as i64 * 1_000_000, "每步推进 dt");
+            assert_eq!(
+                w.timestamp(),
+                expect as i64 * 1_000_000,
+                "each step advances by dt"
+            );
         }
-        // 跳过的一步不推进时间。
+        // A skipped step does not advance time.
         assert!(matches!(w.step(f64::NAN), StepResult::Skipped(_)));
         assert!(matches!(w.step(0.0), StepResult::Skipped(_)));
         assert!(matches!(w.step(-1.0), StepResult::Skipped(_)));
-        assert_eq!(w.timestamp(), 3_000_000, "Skipped 不消耗时间");
-        // 拨钟：只改标签。
+        assert_eq!(w.timestamp(), 3_000_000, "Skipped consumes no time");
+        // Set the clock: it only changes the label.
         w.set_timestamp(1_000_000_000);
         assert_eq!(w.timestamp(), 1_000_000_000, "1e3 s = 1e9 µs");
         assert_eq!(w.time_seconds(), 1000.0);
-        // 刻度换算：非有限的 dt 不推进时间，超大 dt 饱和而不是回绕。
+        // Scale conversion: a non-finite dt does not advance time and an oversized dt saturates instead of wrapping.
         assert_eq!(
             mps_cosmos::world::micros_from_seconds(f64::INFINITY),
             0,
-            "非有限 dt"
+            "non-finite dt"
         );
         assert_eq!(
             mps_cosmos::world::micros_from_seconds(1e300),
             i64::MAX,
-            "超大 dt 必须饱和"
+            "an oversized dt must saturate"
         );
-        assert_eq!(mps_cosmos::world::micros_from_seconds(0.5), 500_000, "亚秒");
+        assert_eq!(
+            mps_cosmos::world::micros_from_seconds(0.5),
+            500_000,
+            "sub-second"
+        );
     }
 
-    /// 归档记下归档时刻；读档时报告缺口，并且**不**偷偷补算。
+    /// The archive records the instant it was taken; reading it reports the gap and does **not** silently catch up.
     #[test]
     fn archive_records_time_and_restore_reports_gap() {
         let root = temp_root("timestamp");
@@ -707,25 +802,25 @@ mod tests {
         assert_eq!(w.timestamp(), 5_000_000);
         w.domain_archive_to(domain, &path).expect("archive");
 
-        // 世界继续走 10 秒（域已卸载）。
+        // The world keeps running for 10 seconds (the domain is unloaded).
         for _ in 0..10 {
             w.step(1.0);
         }
         assert_eq!(w.timestamp(), 15_000_000);
 
         let report = w.domain_restore_from(domain, &path).expect("restore");
-        assert_eq!(report.archive_micros, 5_000_000, "归档时刻");
-        assert_eq!(report.world_micros, 15_000_000, "世界现在");
-        assert_eq!(report.gap_micros, 10_000_000, "缺口 10 秒");
-        assert!(!report.caught_up, "只读档，不补算");
+        assert_eq!(report.archive_micros, 5_000_000, "archive instant");
+        assert_eq!(report.world_micros, 15_000_000, "world now");
+        assert_eq!(report.gap_micros, 10_000_000, "the gap is 10 seconds");
+        assert!(!report.caught_up, "read only, no catch-up");
         assert_eq!(report.catch_up_steps, 0);
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// 补算把域推到世界现在：与「一直在线」的参照世界逐位一致。
+    /// Catch-up pushes the domain to the world's present: bit-identical to a reference world that "stayed online".
     ///
-    /// 这条钉的是补算的**语义正确性**，不只是「步数非零」：卸载 → 继续走 → 读档 →
-    /// 补算之后的位置，必须等于同一个域**从未被卸载**时的位置。
+    /// It pins the **semantic correctness** of catch-up, not merely "the step count is non-zero": after unload -> keep
+    /// running -> load -> catch up, the position must equal that of the same domain that was **never unloaded**.
     #[test]
     fn catch_up_matches_an_always_online_world() {
         use mps_cosmos::gravity::CelestialSource;
@@ -735,7 +830,7 @@ mod tests {
         let path = root.join("dom.mpsdom");
         let gm = get_celestial_body(CelestialBodyId::Earth).gm;
 
-        // 同一个世界的两份拷贝：一份一直在线，一份中途卸载。
+        // Two copies of the same world: one stays online, one is unloaded mid-flight.
         let build = || {
             let mut w = CosmosWorld::new(CosmosWorldConfig {
                 gravity: Vector::ZERO,
@@ -771,7 +866,7 @@ mod tests {
                     FrameLevel::Star,
                 )
                 .unwrap();
-            // 天体源只让这个体感受它 → 域外体被冻结不影响结果。
+            // The celestial source makes only this body feel it -> freezing out-of-domain bodies does not affect the result.
             let mut src = CelestialSource::new(
                 get_celestial_body(CelestialBodyId::Earth),
                 get_celestial_body(CelestialBodyId::Earth).max_degree,
@@ -806,27 +901,34 @@ mod tests {
         for _ in 0..15 {
             offline.step(1.0);
         }
-        assert_eq!(offline.timestamp(), 20_000_000, "两条时间线对齐到同一时刻");
+        assert_eq!(
+            offline.timestamp(),
+            20_000_000,
+            "both timelines align on the same instant"
+        );
 
         let report = offline
             .domain_restore_and_catch_up_from(domain, &path)
             .expect("restore+catch_up");
         assert_eq!(report.archive_micros, 5_000_000);
         assert_eq!(report.world_micros, 20_000_000);
-        assert_eq!(report.gap_micros, 15_000_000, "缺口 15 秒");
-        assert!(report.caught_up, "应当补算");
-        assert_eq!(report.catch_up_steps, 15, "1 s 步长补 15 s 走 15 步");
+        assert_eq!(report.gap_micros, 15_000_000, "the gap is 15 seconds");
+        assert!(report.caught_up, "it should catch up");
+        assert_eq!(
+            report.catch_up_steps, 15,
+            "a 1 s step covers 15 s in 15 steps"
+        );
         assert_eq!(
             offline.timestamp(),
             20_000_000,
-            "补算消耗积压，不推进世界时钟"
+            "catch-up consumes the backlog without advancing the world clock"
         );
 
         let got = offline.frames().state(h).unwrap().position;
         assert_eq!(
             got.xyz().0.to_bits(),
             want.xyz().0.to_bits(),
-            "补算后 x 必须与「一直在线」逐位一致：got {:.6e}, want {:.6e}",
+            "after catch-up x must be bit-identical to the always-online world: got {:.6e}, want {:.6e}",
             got.xyz().0,
             want.xyz().0
         );
@@ -835,15 +937,15 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// **补算不得把域外的体永久停住**。
+    /// **Catch-up must not stop out-of-domain bodies for good**.
     ///
-    /// `domain_catch_up` 为了「别顺手推别的域」会把域外动态体临时冻成 `Fixed`。
-    /// 而 Rapier 在 `set_body_type(Fixed)` 里直接 `self.vels = zero()`——只还原体型
-    /// 的话，域外那些**不带帧**的体会永久失速：它们没有 `FrameScope` 条目，没有
-    /// 任何后续路径会重建速度，于是从 0 被引力重新加速，轨道形状全错。
+    /// To avoid "accidentally stepping other domains", `domain_catch_up` temporarily freezes out-of-domain dynamic bodies as `Fixed`.
+    /// Rapier's `set_body_type(Fixed)` does `self.vels = zero()` outright -- restoring only the body type
+    /// would leave the out-of-domain bodies **that carry no frame** permanently stalled: they have no `FrameScope` entry
+    /// and no later path rebuilds their velocity, so gravity re-accelerates them from 0 and the orbit shape is entirely wrong.
     ///
-    /// 这条测试的判据是「速度逐位不变」，而不是「速度不为零」——后者太弱，一个
-    /// 被重新加速过的体也非零。
+    /// The criterion here is "the velocity is bit-identical", not "the velocity is non-zero" -- the latter is too weak, since a
+    /// re-accelerated body is non-zero as well.
     #[test]
     fn catch_up_does_not_stop_bodies_outside_the_domain() {
         use mps_cosmos::bodies::satellite_builder;
@@ -891,7 +993,7 @@ mod tests {
         let mut earth = CelestialSource::new(get_celestial_body(CelestialBodyId::Earth), 0);
         earth.frame = Some(star);
         w.add_celestial(earth);
-        // 域内一个体（补算的 movers）。
+        // One body inside the domain (the movers for catch-up).
         let inside = w.insert_body(satellite_builder(
             1000.0,
             Vector::ZERO,
@@ -900,7 +1002,7 @@ mod tests {
         ));
         w.assign_frame_local(inside, star, Position::new(7.0e6, 0.0, 0.0))
             .unwrap();
-        // 域外一个**不带帧**的动态体（关键：它没有 FrameScope 条目）。
+        // One dynamic body **outside** the domain with no frame (the key: it has no FrameScope entry).
         let outside = w.insert_body(satellite_builder(
             500.0,
             Vector::new(5.0e11, 0.0, 0.0),
@@ -915,7 +1017,7 @@ mod tests {
         let (wx, wy, wz) = (before.angvel().x, before.angvel().y, before.angvel().z);
         assert_ne!(vx, 0.0, "precondition: the outside body is moving");
 
-        // 读档并补算一大段缺口。
+        // Read the archive and catch up over a large gap.
         w.domain_restore_and_catch_up_from(domain, &path).ok();
         if w.domain_is_loaded(domain) == Some(false) {
             w.domain_load(domain).unwrap();
@@ -957,14 +1059,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// **对已卸载的域再次归档，存的必须是原体型而不是 `Fixed`**。
+    /// **Archiving an already-unloaded domain must store the original body type, not `Fixed`**.
     ///
-    /// `domain_unload` 会把域内动态体冻成 `Fixed`。而「卸载 → 归档」可以重复调
-    /// （`DomainStore` 的用法就是这样：先卸载释放内存，再落盘）。第二次起活体的
-    /// 体型都是 `Fixed`，直接读它写档 = 把冻结当成定义 → 恢复后整个域的天体永久
-    /// 静止，而且没有任何错误。
+    /// `domain_unload` freezes the domain's dynamic bodies as `Fixed`. But "unload -> archive" can be called repeatedly
+    /// (that is how `DomainStore` is used: unload to free memory, then write to disk). From the second call on the live bodies
+    /// are all `Fixed`, so reading them to write the archive would treat freezing as the definition -> after a restore the whole
+    /// domain's celestials stand still forever, with no error at all.
     ///
-    /// 真值在 `DomainCache`（存的正是卸载**前**的体型）。
+    /// The truth lives in `DomainCache` (which stores the body type from **before** the unload).
     #[test]
     fn re_archiving_an_unloaded_domain_keeps_the_original_body_type() {
         use mps_cosmos::bodies::satellite_builder;
@@ -1004,7 +1106,7 @@ mod tests {
             .unwrap();
         w.domain_register(domain).unwrap();
 
-        // 第一次：卸载前归档（体型正确）。
+        // First call: archive before unloading (the body type is correct).
         w.domain_unload(domain).unwrap();
         let first = w.build_domain_archive(domain).expect("archive #1");
         assert_eq!(
@@ -1013,7 +1115,7 @@ mod tests {
             "the first archive must record the real type"
         );
 
-        // 第二次：域**已经**是卸载态（活体 `Fixed`），再归档一次。
+        // Second call: the domain is **already** unloaded (the live body is `Fixed`), archive once more.
         assert_eq!(
             w.bodies().get(h).unwrap().body_type(),
             RigidBodyType::Fixed,
@@ -1028,12 +1130,103 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// **卸载 → 加载之后自转不能停**。
+    /// **The domain archive must carry the body spin, and say when it cannot.**
     ///
-    /// `domain_unload` 把域内动态体冻成 `Fixed`，而 Rapier 的 `set_body_type` 会把
-    /// `vels` **整体**清零——线速度与角速度一起。`DomainCache` 早期只存了
-    /// `(位置, 线速度, 体型)`，于是角速度永远补不回来：一次 unload→load 之后
-    /// 所有卫星永久停止自转，而没有任何数值会报错（轨道还对着，只是不再转）。
+    /// `domain_store` used to archive position + velocity and nothing else, so
+    /// "unload -> archive -> load" restored every body with `angvel = 0` and
+    /// reported success — a rotating system came back frozen, with no numeric
+    /// error anywhere (the orbit shape barely moves; torque coupling does the
+    /// damage later). v5 adds an optional angular-velocity section; a v4 archive
+    /// (which cannot carry it) must surface `angular_velocity_lost` instead.
+    #[test]
+    fn domain_restore_preserves_angular_velocity_and_flags_a_v4_archive() {
+        let root = temp_root("angvel_archive");
+        let store = DomainStore::new(&root);
+        let (mut w, domain) = layered_world();
+        let h = w.frames().framed_handles()[0];
+        // A spin no integration step produced, so the assertion measures the
+        // archive and not the dynamics.
+        let spin = Vector::new(0.11, -0.23, 0.37);
+        assert!(w.set_body_angvel(h, spin), "precondition: body exists");
+
+        let archive = w.build_domain_archive(domain).expect("build archive");
+        let v5_path = root.join("spin.mpsdom");
+        store
+            .save_archive_to(&v5_path, &archive)
+            .expect("save v5 archive");
+
+        // --- v5: the spin survives, and the archive says nothing was lost ---
+        let report = w.domain_restore_from(domain, &v5_path).expect("restore v5");
+        assert!(
+            !report.angular_velocity_lost,
+            "a v5 archive carries the angular-velocity section"
+        );
+        let got = w.bodies().get(h).unwrap().angvel();
+        for (axis, got, want) in [
+            ("x", got.x, spin.x),
+            ("y", got.y, spin.y),
+            ("z", got.z, spin.z),
+        ] {
+            assert_eq!(
+                got.to_bits(),
+                want.to_bits(),
+                "body angular velocity {axis} must survive archive -> restore bit-for-bit"
+            );
+        }
+
+        // --- Hand-build a v4 archive: the same bytes with the v5 tail removed ---
+        //
+        // With no spinning body the tail is exactly `[present = 1][count = 0]`, so
+        // dropping the last two bytes and stamping version 4 yields what a v4
+        // writer produced: identical body records, no angular-velocity section.
+        let mut zeroed = archive.clone();
+        for b in &mut zeroed.bodies {
+            b.angular_velocity = Vector::ZERO;
+        }
+        let zero_path = root.join("zero.mpsdom");
+        store
+            .save_archive_to(&zero_path, &zeroed)
+            .expect("save zeroed archive");
+        let bytes = std::fs::read(&zero_path).expect("read zeroed archive");
+        let mut v4 = bytes[..bytes.len() - 2].to_vec();
+        v4[4..6].copy_from_slice(&4u16.to_le_bytes());
+        let sum = fnv1a64(&v4[15..]);
+        v4[7..15].copy_from_slice(&sum.to_le_bytes());
+        let v4_path = root.join("old.mpsdom");
+        std::fs::write(&v4_path, &v4).expect("write v4 archive");
+
+        // The body still spins from the v5 restore above; a v4 restore must zero
+        // it **and say so** — that flag is the only difference the host can see.
+        let report = w.domain_restore_from(domain, &v4_path).expect("restore v4");
+        assert!(
+            report.angular_velocity_lost,
+            "a v4 archive has no angular-velocity section; the report must flag it"
+        );
+        assert_eq!(
+            w.bodies().get(h).unwrap().angvel(),
+            Vector::ZERO,
+            "a v4 archive restores every body with zero angular velocity"
+        );
+
+        // Decode level, without a world: the flag and the zero vectors must agree.
+        let decoded = decode_archive(&v4).expect("decode hand-built v4 archive");
+        assert!(decoded.angular_velocity_lost);
+        assert!(
+            decoded
+                .bodies
+                .iter()
+                .all(|b| b.angular_velocity == Vector::ZERO),
+            "no angular-velocity section means zero for every body"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// **Spin must not stop after unload -> load**.
+    ///
+    /// `domain_unload` freezes the domain's dynamic bodies as `Fixed`, and Rapier's `set_body_type` clears
+    /// `vels` **as a whole** -- linear and angular velocity together. `DomainCache` originally stored only
+    /// `(position, linear velocity, body type)`, so the angular velocity could never be restored: after one unload->load
+    /// every satellite stopped spinning forever, with no numeric error reported (the orbit still matched, it just no longer spun).
     #[test]
     fn unload_load_preserves_angular_velocity() {
         use mps_cosmos::bodies::satellite_builder;
@@ -1062,7 +1255,7 @@ mod tests {
                 DomainIndex::new(4, 4, 4),
             )
             .unwrap();
-        // 一个既公转又自转的卫星：角速度取一个不像 0、也不像轴角小量的值。
+        // A satellite that both orbits and spins: pick an angular velocity that is neither ~0 nor an axial-angle epsilon.
         let mut b = satellite_builder(900.0, Vector::ZERO, Vector::new(0.0, 7450.0, 0.0), 1.5);
         b = b.angvel(Vector::new(0.11, -0.23, 0.37));
         let h = w.insert_body(b);
@@ -1091,11 +1284,11 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(&root);
     }
-    /// **补算被截断时必须上报**（`truncated` / `sub_dt`）。
+    /// **A truncated catch-up must be reported** (`truncated` / `sub_dt`).
     ///
-    /// `caught_up == true` 只说「跑了步」，不说「追平了」。落后 33 天在 1 s 步长下要
-    /// 280 万步，被截到 `MAX_CATCH_UP_STEPS`(4096) 后 `sub_dt` 会变成几百秒——那是一次
-    /// 大步长的**粗算**，不是「追上了」。宿主据此决定继续补还是接受近似。
+    /// `caught_up == true` only says "steps ran", not "it caught up". Falling 33 days behind at a 1 s step needs
+    /// 2.8 million steps; truncated to `MAX_CATCH_UP_STEPS`(4096) the `sub_dt` becomes several hundred seconds -- that is one
+    /// big-step **coarse pass**, not "caught up". The host decides from that whether to keep catching up or accept the approximation.
     #[test]
     fn catch_up_reports_truncation_and_sub_dt() {
         use mps_cosmos::bodies::satellite_builder;
@@ -1154,7 +1347,7 @@ mod tests {
         w.assign_frame_local(h, star, Position::new(7.0e6, 0.0, 0.0))
             .unwrap();
 
-        // 短缺口：按 dt 走完，不截断。
+        // Short gap: covered at dt, not truncated.
         let short = w.domain_catch_up(dom, 10_000_000).expect("short catch-up");
         assert_eq!(short.steps, 10, "10 s at dt=1 s is 10 steps");
         assert!(!short.truncated, "10 steps is far below the cap");
@@ -1164,7 +1357,7 @@ mod tests {
         );
         assert!(short.moved());
 
-        // 长缺口（33 天）：步数被截到 MAX_CATCH_UP_STEPS，必须报 truncated。
+        // Long gap (33 days): the step count is capped at MAX_CATCH_UP_STEPS and truncation must be reported.
         let gap_micros = 33 * 24 * 3600 * 1_000_000i64;
         let long = w.domain_catch_up(dom, gap_micros).expect("long catch-up");
         assert_eq!(
@@ -1181,14 +1374,14 @@ mod tests {
             "when truncated the sub_dt grows beyond dt; got {}",
             long.sub_dt
         );
-        // 33e6 s / 4096 ≈ 8058 s，量级对得上。
+        // 33e6 s / 4096 ~ 8058 s, the magnitude checks out.
         assert!(
             (long.sub_dt - 33.0 * 86400.0 / 4096.0).abs() < 1.0,
             "sub_dt must be gap/steps; got {}",
             long.sub_dt
         );
 
-        // 零/负缺口：什么都不做，也不报截断。
+        // Zero/negative gap: nothing to do, and no truncation reported.
         let none = w.domain_catch_up(dom, 0).expect("zero gap");
         assert_eq!(none.steps, 0);
         assert!(!none.truncated);

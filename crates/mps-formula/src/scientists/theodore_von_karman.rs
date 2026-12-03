@@ -1,10 +1,10 @@
-//! Theodore von Kármán —— 贡献目录与公式实现。
+//! Theodore von Kármán — contribution catalogue and formula implementations.
 //!
-//! 卡门涡街与斯特劳哈尔数为代表公式。不引入 Rapier / `WorldHandle`。
+//! The Kármán vortex street and the Strouhal number are the representative formulas. It does not touch Rapier / `WorldHandle`.
 
 use super::ScientistRecord;
 
-/// 本科学家的贡献记录。
+/// Contribution record of this scientist.
 #[allow(dead_code)]
 pub const SCIENTIST: ScientistRecord = ScientistRecord {
     id: "theodore_von_karman",
@@ -17,7 +17,7 @@ pub const SCIENTIST: ScientistRecord = ScientistRecord {
     key_constants: "Strouhal number St = f·L/U",
 };
 
-/// 该科学家名下的公式实现。
+/// Formula implementations under this scientist's name.
 pub mod formulas {
     use crate::math::finite_positive;
 

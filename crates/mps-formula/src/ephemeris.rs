@@ -1,164 +1,176 @@
-//! 太阳系的**预置星历**：J2000 轨道根数、自转轴倾角、以及在宇宙域格点里的坐标。
+//! **Preset ephemeris** of the solar system: J2000 orbital elements, rotation-axis obliquity,
+//! and coordinates in the universe-domain lattice.
 //!
-//! # 为什么需要这一层
+//! # Why this layer exists
 //!
-//! `celestial_data` 给的是**天体本身的常数**（GM、半径、J 带谐、大气）。要让一个
-//! 世界真的能跑起来，还缺三样「天体在哪、朝哪、属于哪个域」的数据：
+//! `celestial_data` provides the **body constants themselves** (GM, radius, J zonal harmonics,
+//! atmosphere). For a world to actually run, three more kinds of data are missing — "where a body
+//! is, which way it faces, and which domain it belongs to":
 //!
-//! 1. **轨道根数 + 变化率**（JPL 的近似历表）：没有它就只能把行星摆在原点，
-//!    或者手填一堆坐标——两种都会让「太阳系」变成一个形状不对的东西。
-//! 2. **自转轴倾角**（obliquity）：没有它，地球的黄赤交角是 0，季节消失、太阳
-//!    同步轨道的进动率算错；天王星是「躺着转」的，倾成 0 会让它的 J2 力矩方向
-//!    完全错。
-//! 3. **宇宙域 / 星域格点坐标**：本仓库的坐标是分层的，一颗行星
-//!    的「绝对位置」是（域索引, 星域索引, 帧内坐标）三元组。不给预置值，宿主
-//!    就得自己拿大整数算一遍——那是每个宿主都会算错一遍的东西。
+//! 1. **Orbital elements + rates of change** (JPL's approximate ephemeris): without them the
+//!    planets can only sit at the origin or be hand-filled with coordinates — either way the
+//!    "solar system" becomes something with the wrong shape.
+//! 2. **Rotation-axis obliquity**: without it Earth's axial tilt is 0, seasons vanish and the
+//!    precession rate of sun-synchronous orbits is computed wrongly; Uranus rotates "on its side",
+//!    and flattening it to 0 would put the direction of its J2 torque completely wrong.
+//! 3. **Universe-domain / star-domain lattice coordinates**: coordinates in this repo are
+//!    hierarchical, so a planet's "absolute position" is the triple (domain index, sector index,
+//!    in-frame coordinates). Without preset values the host would have to recompute it with big
+//!    integers — exactly the thing every host gets wrong once.
 //!
-//! # 数据来源（都是公开表，不手编）
+//! # Data sources (all public tables, nothing hand-made)
 //!
-//! - 轨道根数与每世纪变化率：[JPL SSD, Approximate Positions of the Planets][jpl1]
-//!   Table 1（相对 J2000 平黄道与春分点，标称有效区间 1800–2050 AD）。
-//! - 自转轴倾角 / 自转周期 / 赤道半径 / 质量：[NASA NSSDCA Planetary Fact Sheet][nasa]。
-//! - 天文单位：IAU 2012 定义值 `1 au = 149 597 870 700 m`（精确）。
-//! - 光年：IAU 定义 `1 ly = 9 460 730 472 580 800 m`（精确，`c × 儒略年`）。
+//! - Orbital elements and per-century rates: [JPL SSD, Approximate Positions of the Planets][jpl1]
+//!   Table 1 (relative to the J2000 mean ecliptic and equinox, nominal validity 1800–2050 AD).
+//! - Rotation-axis obliquity / rotation period / equatorial radius / mass: [NASA NSSDCA Planetary Fact Sheet][nasa].
+//! - Astronomical unit: IAU 2012 definition `1 au = 149 597 870 700 m` (exact).
+//! - Light year: IAU definition `1 ly = 9 460 730 472 580 800 m` (exact, `c × Julian year`).
 //!
 //! [jpl1]: https://ssd.jpl.nasa.gov/planets/approx_pos.html
 //! [nasa]: https://nssdc.gsfc.nasa.gov/planetary/factsheet/
 //!
-//! # 精度与**有效期**（不要假装它更准）
+//! # Accuracy and **validity window** (do not pretend it is better than it is)
 //!
-//! Table 1 的标称误差（1800–2050 AD，日心黄经）：
+//! The nominal Table 1 errors (1800–2050 AD, heliocentric ecliptic longitude):
 //!
-//! | 天体 | 黄经 | 黄纬 | 距离 |
+//! | Body | Longitude | Latitude | Distance |
 //! | --- | --- | --- | --- |
-//! | 水星 | 15″ | 1″ | 1 000 km |
-//! | 金星 | 20″ | 1″ | 4 000 km |
-//! | 地月质心 | 20″ | 8″ | 6 000 km |
-//! | 火星 | 40″ | 2″ | 25 000 km |
-//! | 木星 | 400″ | 10″ | 600 000 km |
-//! | 土星 | 600″ | 25″ | 1 500 000 km |
-//! | 天王星 | 50″ | 2″ | 1 000 000 km |
-//! | 海王星 | 10″ | 1″ | 200 000 km |
+//! | Mercury | 15″ | 1″ | 1 000 km |
+//! | Venus | 20″ | 1″ | 4 000 km |
+//! | Earth-Moon barycentre | 20″ | 8″ | 6 000 km |
+//! | Mars | 40″ | 2″ | 25 000 km |
+//! | Jupiter | 400″ | 10″ | 600 000 km |
+//! | Saturn | 600″ | 25″ | 1 500 000 km |
+//! | Uranus | 50″ | 2″ | 1 000 000 km |
+//! | Neptune | 10″ | 1″ | 200 000 km |
 //!
-//! 也就是说木星的位置有 ~600 000 km 的不确定度，是木星半径的 8 倍。对「轨道力学
-//! 演示 / 游戏 / 任务规划的量级估算」足够；对**深空导航**不够，那里要用真正的
-//! 数值历表（DE440 之类）。
+//! In other words Jupiter's position carries ~600 000 km of uncertainty, eight times Jupiter's
+//! radius. That is enough for "orbital-mechanics demos / games / order-of-magnitude mission
+//! planning"; it is not enough for **deep-space navigation**, which needs a real numerical
+//! ephemeris (DE440 and the like).
 //!
-//! **这张表在 1800–2050 AD 之外不该用**：公式是拟合出来的，外推会单调变坏。
-//! [`SolarSystemBody::state_at`] 不会阻止你算 3000 年，但 [`EPHEMERIS_VALID`]
-//! 给了可判定的区间，宿主应当用它做门槛。
+//! **This table should not be used outside 1800–2050 AD**: the formulas are fits, and
+//! extrapolation degrades monotonically. [`SolarSystemBody::state_at`] will not stop you from
+//! computing year 3000, but [`EPHEMERIS_VALID`] gives a decidable interval that hosts should use
+//! as a gate.
 //!
-//! # 与 `celestial_data` 的分工
+//! # Division of labour with `celestial_data`
 //!
-//! 这里**不重复** GM / 半径 / J2。要拿完整天体常数，用
-//! [`crate::celestial_data::get_celestial_body`]，本模块的
-//! [`SolarSystemBody::celestial_id`] 给出对应的 `CelestialBodyId`。
-//! 这样「GM 只有一个来源」，不会出现两个表对不上的经典事故。
+//! GM / radius / J2 are **not duplicated** here. For the full set of body constants use
+//! [`crate::celestial_data::get_celestial_body`]; this module's
+//! [`SolarSystemBody::celestial_id`] gives the matching `CelestialBodyId`. That keeps "GM has
+//! exactly one source", so the classic accident of two disagreeing tables cannot happen.
 
 use crate::celestial_data::CelestialBodyId;
 use crate::ffi::types::physics::{OrbitalElements, StateVector};
 use crate::spaceflight::kepler::elements_to_state;
 
-/// 天文单位（m），IAU 2012 定义值，**精确**。
-pub const AU_METERS: f64 = 149_597_870_700.0;
+/// Astronomical unit (m), the IAU 2012 definition value, **exact**.
+pub const AU_METERS: f64 = crate::constants::AU;
 
-/// 光年（m），IAU 定义 `c × 儒略年`，**精确**。
+/// Light year (m), IAU definition `c × Julian year`, **exact**.
 pub const LIGHT_YEAR_METERS: f64 = 9_460_730_472_580_800.0;
 
-/// J2000.0 历元的儒略日（2000-01-01 12:00 TT）。轨道根数的参考时刻。
+/// Julian day of the J2000.0 epoch (2000-01-01 12:00 TT). The reference time of the orbital elements.
 pub const J2000_JULIAN_DAY: f64 = 2_451_545.0;
 
-/// 儒略世纪的天数（`36525`）。变化率的单位是「每儒略世纪」。
+/// Days in a Julian century (`36525`). The rates of change are expressed per Julian century.
 pub const DAYS_PER_JULIAN_CENTURY: f64 = 36_525.0;
 
-/// 秒 / 日。
+/// Seconds per day.
 pub const SECONDS_PER_DAY: f64 = 86_400.0;
 
-/// 这张近似历表**标称有效**的区间（儒略日）。
+/// The interval in which this approximate ephemeris is **nominally valid** (Julian days).
 ///
-/// 外推不会报错，只会越来越不准。宿主应当用它做门槛，而不是假设永远准。
+/// Extrapolation raises no error, it just gets steadily less accurate. Hosts should gate on this rather than assume it is always right.
 pub const EPHEMERIS_VALID: (f64, f64) = (2_378_114.5, 2_469_807.5); // 1800-01-01 … 2050-01-01
 
-/// 一颗行星（或太阳）的预置星历。
+/// The preset ephemeris of one planet (or the sun).
 ///
-/// 六个根数各配一个「每儒略世纪」的变化率——JPL Table 1 就是按这个形式给的，
-/// 直接照抄比先拟合成别的形式更不容易引入抄写错误。
+/// Each of the six elements has a matching "per Julian century" rate — JPL Table 1 is published in
+/// exactly this form, and copying it directly is less error-prone than first fitting it into
+/// another form.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SolarSystemBody {
-    /// 对应的天体常数 id（GM/半径/J 带谐从 `celestial_data` 取，不在这里重复）。
+    /// The matching body-constant id (GM/radius/J zonal harmonics come from `celestial_data` and are not duplicated here).
     pub celestial_id: CelestialBodyId,
-    /// 名字（与 `celestial_data` 里的一致，便于日志/调试）。
+    /// Name (identical to the one in `celestial_data`, for logging/debugging convenience).
     pub name: &'static str,
 
-    // ---- J2000 时刻的六个根数 ----
-    /// 半长轴（au）。
+    // ---- The six J2000 elements ----
+    /// Semi-major axis (au).
     pub semi_major_axis_au: f64,
-    /// 偏心率。
+    /// Eccentricity.
     pub eccentricity: f64,
-    /// 轨道倾角（度，相对 J2000 平黄道）。
+    /// Orbital inclination (degrees, relative to the J2000 mean ecliptic).
     pub inclination_deg: f64,
-    /// 平黄经 `L`（度）。
+    /// Mean longitude `L` (degrees).
     pub mean_longitude_deg: f64,
-    /// 近日点黄经 `ϖ`（度）。
+    /// Longitude of perihelion `ϖ` (degrees).
     pub longitude_of_perihelion_deg: f64,
-    /// 升交点黄经 `Ω`（度）。
+    /// Longitude of the ascending node `Ω` (degrees).
     pub longitude_of_ascending_node_deg: f64,
 
-    // ---- 每儒略世纪的变化率 ----
-    /// 半长轴变化率（au/世纪）。
+    // ---- Rates of change per Julian century ----
+    /// Semi-major-axis rate (au/century).
     pub semi_major_axis_rate: f64,
-    /// 偏心率变化率（/世纪）。
+    /// Eccentricity rate (per century).
     pub eccentricity_rate: f64,
-    /// 倾角变化率（度/世纪）。
+    /// Inclination rate (degrees/century).
     pub inclination_rate: f64,
-    /// 平黄经变化率（度/世纪）。
+    /// Mean-longitude rate (degrees/century).
     pub mean_longitude_rate: f64,
-    /// 近日点黄经变化率（度/世纪）。
+    /// Perihelion-longitude rate (degrees/century).
     pub longitude_of_perihelion_rate: f64,
-    /// 升交点黄经变化率（度/世纪）。
+    /// Ascending-node-longitude rate (degrees/century).
     pub longitude_of_ascending_node_rate: f64,
 
-    // ---- 自转 ----
-    /// **自转轴倾角**（度）：自转轴相对轨道法线的夹角。
+    // ---- Rotation ----
+    /// **Rotation-axis obliquity** (degrees): the angle between the rotation axis and the orbital normal.
     ///
-    /// 也就是教科书里的 obliquity to orbit。地球 23.44° 给出黄赤交角与季节；
-    /// 金星 177.4° 表示它**逆向**自转；天王星 97.8° 表示它几乎躺着转。
+    /// That is the textbook "obliquity to orbit". Earth's 23.44° produces the axial tilt and the
+    /// seasons; Venus's 177.4° means it rotates **retrograde**; Uranus's 97.8° means it rotates
+    /// almost lying down.
     ///
-    /// 别把它和轨道倾角（`inclination_deg`）搞混：后者是轨道面相对黄道的夹角，
-    /// 前者是自转轴相对轨道面的夹角。两者独立，混用会让一整套力矩算错。
+    /// Do not confuse it with the orbital inclination (`inclination_deg`): the latter is the angle
+    /// of the orbital plane against the ecliptic, the former the angle of the rotation axis against
+    /// the orbital plane. They are independent, and mixing them up makes an entire set of torques
+    /// wrong.
     pub obliquity_deg: f64,
-    /// 恒星自转周期（秒）。**负值表示逆向自转**（金星、天王星）。
+    /// Stellar rotation period (seconds). **A negative value means retrograde rotation** (Venus, Uranus).
     pub sidereal_rotation_period_s: f64,
 
-    // ---- 在宇宙域格点里的位置 ----
-    /// 宇宙域格点索引（`(x, y, z)`，单位 = 域边长 `2^80 m`）。
+    // ---- Position in the universe-domain lattice ----
+    /// Universe-domain lattice index (`(x, y, z)`, unit = domain edge length `2^80 m`).
     ///
-    /// 太阳系整体落在域 `(0, 0, 0)` 里：域边长 `2^80 m ≈ 1.28 亿光年`，
-    /// 而银河系直径才 ~10 万光年。所以这个字段现在**全是 0**——但它不是装饰：
-    /// 域是 `BigInt` 索引，将来把场景挪到「另一个星系」时改的是这里的值，
-    /// 而不是给坐标系加偏移。
+    /// The whole solar system sits in domain `(0, 0, 0)`: the domain edge is
+    /// `2^80 m ≈ 128 million light years`, while the Milky Way is only ~100 000 light years
+    /// across. So this field is **all zeros** today — but it is not decoration: domains are
+    /// `BigInt` indices, and moving a scene to "another galaxy" later means changing the value
+    /// here rather than adding an offset to the coordinate system.
     pub domain_index: (i128, i128, i128),
-    /// 星域格点索引（`(x, y, z)`，单位 = 星域边长 `2^53 m ≈ 0.95 光年`）。
+    /// Star-domain lattice index (`(x, y, z)`, unit = star-domain edge length `2^53 m ≈ 0.95 light years`).
     ///
-    /// 太阳系直径（到日球层顶 ~120 au ≈ 1.8e13 m）远小于一个星域，所以也全是 0。
-    /// 取 `i128` 是因为 `SectorIndex` 用 `i128`。
+    /// The solar system's diameter (to the heliopause, ~120 au ≈ 1.8e13 m) is far smaller than one
+    /// star domain, so these are all zeros too.
+    /// It is `i128` because `SectorIndex` is `i128`.
     ///
     pub sector_index: (i128, i128, i128),
-    /// 宇宙域边长指数（`edge = 2^80 m`，与 `cosmos` 的默认值一致）。
+    /// Universe-domain edge exponent (`edge = 2^80 m`, matching the `cosmos` default).
     pub domain_edge_exp: u32,
-    /// 星域边长指数（`edge = 2^53 m`，与 `cosmos` 的默认值一致）。
+    /// Star-domain edge exponent (`edge = 2^53 m`, matching the `cosmos` default).
     pub sector_edge_exp: u32,
 }
 
 impl SolarSystemBody {
-    /// 该天体在 J2000 之后 `days` 天的**轨道根数**（按 JPL Table 1 线性外推）。
+    /// The body's **orbital elements** `days` days after J2000 (linear extrapolation of JPL Table 1).
     ///
-    /// 返回的 `OrbitalElements` 是 `spaceflight::kepler` 的输入形状，可直接喂给
-    /// [`elements_to_state`] 换成位置速度。
+    /// The returned `OrbitalElements` is the input shape of `spaceflight::kepler`, so it can be fed
+    /// straight to [`elements_to_state`] to obtain position and velocity.
     ///
-    /// 注意 `OrbitalElements` 用的是**真近点角**，而 JPL 给的是**平黄经**。换算：
-    /// `ω = ϖ − Ω`、`M = L − ϖ`，再把 `M` 解 Kepler 方程得偏近点角 `E`，
-    /// 最后 `tan(ν/2) = √((1+e)/(1−e)) · tan(E/2)`。
+    /// Note that `OrbitalElements` uses the **true anomaly**, whereas JPL gives the **mean
+    /// longitude**. Conversion: `ω = ϖ − Ω`, `M = L − ϖ`, then solve Kepler's equation for `M` to get
+    /// the eccentric anomaly `E`, and finally `tan(ν/2) = √((1+e)/(1−e)) · tan(E/2)`.
     pub fn elements_at(&self, days_since_j2000: f64) -> Option<OrbitalElements> {
         if !days_since_j2000.is_finite() {
             return None;
@@ -174,12 +186,12 @@ impl SolarSystemBody {
 
         // ω = ϖ − Ω
         let argp_deg = peri - node;
-        // M = L − ϖ，归到 (−180, 180]
+        // M = L − ϖ, normalised to (−180, 180]
         let mean_anomaly_deg = normalize_degrees(l - peri);
 
         let m = mean_anomaly_deg.to_radians();
         let ecc_anomaly = solve_kepler(m, e);
-        // 真近点角
+        // true anomaly
         let nu = 2.0 * (((1.0 + e) / (1.0 - e)).sqrt() * (ecc_anomaly / 2.0).tan()).atan2(1.0);
 
         let a_m = a * AU_METERS;
@@ -203,18 +215,19 @@ impl SolarSystemBody {
         })
     }
 
-    /// 该天体在 J2000 之后 `days` 天的**日心状态矢量**（相对太阳，J2000 平黄道）。
+    /// The body's **heliocentric state vector** `days` days after J2000 (relative to the sun, J2000 mean ecliptic).
     ///
-    /// `mu` 是中心天体的引力常数；对行星绕太阳取 `celestial_data` 里太阳的 `gm`。
-    /// 返回 `None` 表示参数不合法（根数退化 / Kepler 不收敛）。
+    /// `mu` is the gravitational constant of the central body; for a planet orbiting the sun, use
+    /// the sun's `gm` from `celestial_data`.
+    /// `None` means the parameters are invalid (degenerate elements / Kepler did not converge).
     pub fn state_at(&self, days_since_j2000: f64, mu: f64) -> Option<StateVector> {
         elements_to_state(self.elements_at(days_since_j2000)?, mu)
     }
 
-    /// 自转角速度（rad/s，**带符号**，负 = 逆向）。
+    /// Rotation angular velocity (rad/s, **signed**, negative = retrograde).
     ///
-    /// 从恒星自转周期算，`2π / T`。倾角是 [`Self::obliquity_deg`]，两者一起才能
-    /// 定出「自转轴朝哪」。
+    /// Computed from the stellar rotation period as `2π / T`. The tilt is [`Self::obliquity_deg`];
+    /// together they define "which way the rotation axis points".
     pub fn rotation_rate(&self) -> f64 {
         if self.sidereal_rotation_period_s == 0.0 || !self.sidereal_rotation_period_s.is_finite() {
             return 0.0;
@@ -222,10 +235,10 @@ impl SolarSystemBody {
         std::f64::consts::TAU / self.sidereal_rotation_period_s
     }
 
-    /// 宇宙域格点里的**绝对**位置下界（m）：把域索引与星域索引折成米。
+    /// The **absolute** position lower bound (m) in the universe-domain lattice: the domain index and sector index folded into metres.
     ///
-    /// 这是「太阳系在宇宙里的门牌号」，不是行星位置。行星位置由
-    /// [`Self::state_at`] 给，两者相加才是绝对坐标。
+    /// This is "the solar system's street address in the universe", not a planet position. Planet
+    /// positions come from [`Self::state_at`], and only their sum is an absolute coordinate.
     pub fn lattice_origin_meters(&self) -> Option<(f64, f64, f64)> {
         let domain_edge = edge_from_exp(self.domain_edge_exp)?;
         let sector_edge = edge_from_exp(self.sector_edge_exp)?;
@@ -243,7 +256,7 @@ impl SolarSystemBody {
     }
 }
 
-/// `2^exp`（exp > 1023 时 `2^k` 溢出成 `inf`，返回 `None` 而不是悄悄给个 `inf`）。
+/// `2^exp` (`2^k` overflows to `inf` for exp > 1023; return `None` rather than handing back an `inf` silently).
 fn edge_from_exp(exp: u32) -> Option<f64> {
     if exp > 1023 {
         return None;
@@ -251,7 +264,7 @@ fn edge_from_exp(exp: u32) -> Option<f64> {
     Some(f64::from_bits((1023 + exp as u64) << 52))
 }
 
-/// 把角度归一到 `(−180, 180]`。
+/// Normalise an angle to `(−180, 180]`.
 fn normalize_degrees(d: f64) -> f64 {
     let mut v = d % 360.0;
     if v > 180.0 {
@@ -262,12 +275,14 @@ fn normalize_degrees(d: f64) -> f64 {
     v
 }
 
-/// 解 Kepler 方程 `M = E − e·sin E`（弧度制），Newton 迭代。
+/// Solve Kepler's equation `M = E − e·sin E` (radians) by Newton iteration.
 ///
-/// 初值取 `E₀ = M + e·sin M`（JPL 文档推荐的更快收敛形式）。迭代上限 60 次，
-/// 收敛判据 `|ΔE| ≤ 1e-13`——对 `e < 0.97` 的太阳系行星（最大是水星 0.206）
-/// 通常 3–4 次就够。不收敛时返回当前值而不是 panic：Kepler 方程对 `e < 1`
-/// 永远有唯一解，不收敛只可能是输入退化（已在上游挡掉）。
+/// The initial guess is `E₀ = M + e·sin M` (the faster-converging form recommended by the JPL
+/// documentation). The iteration cap is 60 and the convergence test is `|ΔE| ≤ 1e-13` — for
+/// solar-system planets with `e < 0.97` (the largest is Mercury at 0.206) 3–4 iterations are
+/// usually enough. When it does not converge, the current value is returned instead of panicking:
+/// Kepler's equation has a unique solution for every `e < 1`, so non-convergence can only mean
+/// degenerate input (already rejected upstream).
 fn solve_kepler(m: f64, e: f64) -> f64 {
     let mut ecc = m + e * m.sin();
     for _ in 0..60 {
@@ -287,20 +302,20 @@ fn solve_kepler(m: f64, e: f64) -> f64 {
 
 include!("solar_system_data.rs");
 
-/// 太阳系预置表（9 条：太阳 + 8 大行星）。
+/// The solar-system preset table (9 entries: the sun + the 8 major planets).
 ///
-/// 太阳的轨道根数是全 0（它就在日心原点），保留一条记录是为了让
-/// 「遍历所有天体」这件事不必特判。
+/// The sun's orbital elements are all 0 (it sits at the heliocentric origin); the entry is kept so
+/// that "iterate over every body" needs no special case.
 pub const SOLAR_SYSTEM: [SolarSystemBody; 9] = [
     SUN, MERCURY, VENUS, EARTH, MARS, JUPITER, SATURN, URANUS, NEPTUNE,
 ];
 
-/// 按 `CelestialBodyId` 查预置星历。
+/// Look up the preset ephemeris by `CelestialBodyId`.
 pub fn solar_system_body(id: CelestialBodyId) -> Option<&'static SolarSystemBody> {
     SOLAR_SYSTEM.iter().find(|b| b.celestial_id == id)
 }
 
-/// 按名字查（大小写不敏感，接受 `"Earth"` / `"earth"`）。
+/// Look up by name (case-insensitive; both `"Earth"` and `"earth"` are accepted).
 pub fn solar_system_by_name(name: &str) -> Option<&'static SolarSystemBody> {
     SOLAR_SYSTEM
         .iter()

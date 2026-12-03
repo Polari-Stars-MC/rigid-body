@@ -1,27 +1,26 @@
-//! 录制 v3 的**回放器**：把 blob 里的帧作用域状态还原成可继续步进的世界状态
-//! 。
+//! The **replayer** for recording v3: turn the frame-scope state in a blob back into a world state that can keep stepping.
 //!
-//! # 它解决什么问题
+//! # What problem it solves
 //!
-//!  只把帧状态**写进**了录制。写进去不等于能用： 的权威状态是
-//! `(frame_id, 帧内坐标)`，而 blob 还是扁平的 `f64` 槽。本模块做三件事：
+//!  only **wrote** the frame state into the recording. Writing it in is not the same as being able to use it: the authoritative state is
+//! `(frame_id, in-frame coordinates)`, while the blob is still flat `f64` slots. This module does three things:
 //!
 //! ```text
-//! decode  : &[f64]      → FrameRecording      （按 magic 校验版本、按段游标解）
-//! restore : FrameRecording → FrameScope        （重建帧图拓扑 + 逐体帧内状态）
-//! verify  : FrameRecording ↔ FrameScope        （重演前的自检，防静默错位）
+//! decode  : &[f64]      → FrameRecording      (verify the version by magic, decode with a per-section cursor)
+//! restore : FrameRecording → FrameScope        (rebuild the frame-graph topology + per-body in-frame state)
+//! verify  : FrameRecording ↔ FrameScope        (the pre-replay self-check against silent misalignment)
 //! ```
 //!
-//! # 三条不可让步的约束
+//! # Three non-negotiable constraints
 //!
-//! 1. **只认 `MPSDR03`。** v1/v2 帧里没有帧状态，从它们「恢复」帧作用域等于
-//!    凭空造数据。`decode` 对 v1/v2 返回 [`ReplayError::NotFrameScopeV3`]，不猜。
-//! 2. **帧内坐标是权威值，`translation` 不是。** `restore` 只写帧内坐标与帧内
-//!    速度，然后由 `FrameScope` 的既有路径重新推导根帧缓存视图。绝不拿 13 lane
-//!    的 `pos` 反推帧内坐标——那在 `1e26 m` 处会把 `7e6` 抹成 0。
-//! 3. **拓扑按 `parent_id` 重建，不是拍平。** 拍平（全部挂到根）在动力学上等价，
-//!    但 `can_interact` / 嵌套转动检查会与原始世界不一致——「重演结果对，但行为
-//!    变了」是最难查的一类 bug，所以拒绝拍平。
+//! 1. **Only `MPSDR03` is accepted.** v1/v2 frames carry no frame state, so "restoring" a frame scope from them would mean
+//!    inventing data. `decode` returns [`ReplayError::NotFrameScopeV3`] for v1/v2 instead of guessing.
+//! 2. **In-frame coordinates are authoritative, `translation` is not.** `restore` writes only the in-frame coordinates and in-frame
+//!    velocity, and the root-frame cached view is then rederived by `FrameScope`'s existing path. The 13-lane
+//!    `pos` is never inverted back into in-frame coordinates - at `1e26 m` that would wipe `7e6` out to 0.
+//! 3. **The topology is rebuilt from `parent_id`, not flattened.** Flattening (hanging everything off the root) is dynamically equivalent,
+//!    but `can_interact` and the nested-rotation check then disagree with the original world - "the replay result is right but the behaviour
+//!    changed" is the hardest class of bug to track down, so flattening is rejected.
 //!
 
 use crate::frames::{FrameError, FrameId};
@@ -29,55 +28,55 @@ use crate::offset::{Offset, Position};
 use crate::sector::SectorIndex;
 use rapier3d::prelude::{RigidBodyHandle, Rotation, Vector};
 
-/// v3 帧 magic（`MPSDR03`）。与 `mps-core` 的 `RECORDING_MAGIC_V3` 逐位相同。
+/// The v3 frame magic (`MPSDR03`). Bit-identical to `RECORDING_MAGIC_V3` in `mps-core`.
 pub const RECORDING_MAGIC_V3: u64 = 0x4d50534452303331;
-/// v4 帧 magic（`MPSDR04`）：scope 段尾部 4 槽带**星域区块**元数据。
+/// The v4 frame magic (`MPSDR04`): the last 4 slots of the scope section carry **sector block** metadata.
 ///
-/// 不认 v4 会让「场景里只要有区块帧」的真实录制**整段回放失败**——录制端按内容
-/// 选版本，不是按调用方意愿。
+/// Not accepting v4 would make **any real recording whose scene contains a block frame fail to replay at all** - the recording side picks
+/// the version by content, not by what the caller would like.
 pub const RECORDING_MAGIC_V4: u64 = 0x4d50534452303431;
-/// v5 帧 magic（`MPSDR05`）：帧尾追加**宇宙域**段。
+/// The v5 frame magic (`MPSDR05`): a **domain** section is appended at the end of the frame.
 ///
-/// 为什么域索引单独一段而不是挤进 scope 槽：索引是 96 字节（3 × 32 字节补码），
-/// 而 `SCOPE_SLOTS = 16` 是**已发布给宿主的 ABI 常量**，改它等于让所有宿主重编。
-/// 独立段只让含域帧的录制变长。
+/// Why the domain index gets its own section instead of being squeezed into the scope slots: the index is 96 bytes (3 × 32 bytes of two's complement),
+/// while `SCOPE_SLOTS = 16` is an **ABI constant already published to hosts**, and changing it would force every host to recompile.
+/// A separate section only makes recordings that contain domain frames longer.
 ///
-/// 为什么不用 `f64::from_bits` 打包：负索引补码以 `0xFF` 开头，位模式 `0xFFF8...`
-/// 是 **NaN**，Java 的 `double` 往返可能把它 quiet 掉——索引会悄悄改变且不报错。
-/// 所以索引按 32 位半肢存（每个 < `2^32`，`f64` 精确）。
+/// Why not pack with `f64::from_bits`: a negative index's two's complement starts with `0xFF`, and the bit pattern `0xFFF8...`
+/// is **NaN**, and a Java `double` round trip may quieten it - the index would change silently and raise no error.
+/// So the index is stored as 32-bit halves (each < `2^32`, exact in `f64`).
 pub const RECORDING_MAGIC_V5: u64 = 0x4d50534452303531;
-/// v5 宇宙域段每项槽数（与 `mps-core` 的 `DOMAIN_SLOTS` 一致）。
+/// Slots per entry in the v5 domain section (matches `DOMAIN_SLOTS` in `mps-core`).
 ///
-/// `[0] frame+1, [1] edge_exp+1, [2] 有索引?, [3..27] 24×32 位半肢`。
+/// `[0] frame+1, [1] edge_exp+1, [2] has an index?, [3..27] 24 × 32-bit halves`.
 pub const DOMAIN_SLOTS: usize = 27;
-/// 索引半肢数（96 字节 ÷ 4）。
+/// Number of index halves (96 bytes ÷ 4).
 const DOMAIN_HALVES: usize = 24;
-/// v1 帧 magic（`MPSDR01`）：没有帧段，不能用于回放帧作用域。
+/// The v1 frame magic (`MPSDR01`): no frame section, unusable for replaying frame scopes.
 pub const RECORDING_MAGIC_V1: u64 = 0x4d50534452303131;
-/// v2 帧 magic（`MPSDR02`）：有事件段，仍没有帧段。
+/// The v2 frame magic (`MPSDR02`): has an event section, still no frame section.
 pub const RECORDING_MAGIC_V2: u64 = 0x4d50534452303231;
 
-/// 13 lane 的每体 payload（与 `world_body_snapshot` 一致）。
+/// The 13-lane per-body payload (identical to `world_body_snapshot`).
 pub const LANES_PER_BODY: usize = 13;
-/// v3 scope 段每项槽数（与 `mps-core` 的 `SCOPE_SLOTS` 一致）。
+/// Slots per entry in the v3 scope section (matches `SCOPE_SLOTS` in `mps-core`).
 ///
-/// v4 起是 **16**：尾部 4 槽是星域区块元数据。
+/// From v4 it is **16**: the last 4 slots are the sector block metadata.
 pub const SCOPE_SLOTS: usize = 16;
-/// v3 attach 段每项槽数（与 `mps-core` 的 `ATTACH_SLOTS` 一致）。
+/// Slots per entry in the v3 attach section (matches `ATTACH_SLOTS` in `mps-core`).
 pub const ATTACH_SLOTS: usize = 8;
-/// v2 事件段每项槽数。
+/// Slots per entry in the v2 event section.
 pub const EVENT_SLOTS: usize = 5;
 
-/// 回放失败的原因。全部是「不解就会静默错」的分支。
+/// Why a replay fails. Every variant is a branch where not failing would go silently wrong.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReplayError {
-    /// 这个 magic 不是 v3：帧段不存在。
+    /// The magic is not v3: there is no frame section.
     NotFrameScopeV3 { magic: u64 },
-    /// blob 太短／段游标越界（截断的录制或版本串了）。
+    /// The blob is too short / a section cursor went out of bounds (a truncated recording or mixed versions).
     Truncated { need: usize, have: usize },
-    /// 槽里出现了非有限值或非法计数（负数、非整数）。
+    /// A slot holds a non-finite value or an illegal count (negative, non-integer).
     CorruptSlot { section: &'static str },
-    /// 帧图本身拒绝了重建（未知父帧、深度超限、非有限原点）。
+    /// The frame graph itself rejected the rebuild (unknown parent, depth exceeded, non-finite origin).
     FrameGraph(FrameError),
 }
 
@@ -87,101 +86,101 @@ impl From<FrameError> for ReplayError {
     }
 }
 
-/// 一个帧的录制状态（从 scope 槽解出来的中间形态）。
+/// The recorded state of one frame (the intermediate form decoded from scope slots).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RecordedFrame {
-    /// 帧 id（`0` = 「无」，所以真实 id 是 `slot - 1`）。
+    /// Frame id (`0` = "none", so the real id is `slot - 1`).
     pub frame: FrameId,
-    /// 父帧；`None` = 根帧。
+    /// Parent frame; `None` = a root.
     pub parent: Option<FrameId>,
-    /// 帧原点**相对父帧**的位移（即 `Frame` 自己的表示，不是根相对量）。
+    /// Displacement of the frame origin **relative to the parent** (i.e. `Frame`'s own representation, not a root-relative quantity).
     ///
-    /// 存父相对量是刻意的：根相对量要靠「沿链乘/加」重算，而重算不是逐位可逆的
-    /// （`inverse() * x` 再 `* inverse()` 会掉 ulp）。父相对量是直接拷贝，
-    /// 回放天然逐位精确——这是  的核心取舍。
+    /// Storing parent-relative quantities is deliberate: root-relative ones would have to be recomputed by multiplying/adding along the chain, and that is not
+    /// bit-reversible (`inverse() * x` followed by `* inverse()` loses ulp). A parent-relative quantity is a direct copy, so
+    /// replay is bit-exact by construction - that is the core trade-off.
     pub origin: Offset,
-    /// 帧**相对父帧**的姿态（同上，直接拷贝）。
+    /// Orientation of the frame **relative to the parent** (as above, a direct copy).
     pub rotation: Rotation,
-    /// 帧角速度（本帧度量，rad/s）。
+    /// The frame's angular velocity (measured in this frame, rad/s).
     pub angular_velocity: Vector,
-    /// 该帧是否是**星域区块**；`None` = 不是。
+    /// Whether this frame is a **sector block**; `None` = it is not.
     ///
-    /// 这是 v4 新增的权威元数据：区块索引**不能**从原点反推——「这一帧是不是一个
-    /// 区块」这个判断没有别的依据。丢了它，回放后的世界在动力学上仍然逐位一致
-    /// （原点被精确拷贝），但 `Frame::sector()` 会消失，宿主按区块加载/卸载就失灵。
+    /// This is authoritative metadata added in v4: the block index **cannot** be derived from the origin - whether this frame is a
+    /// block has no other evidence. Losing it leaves the replayed world dynamically bit-identical
+    /// (the origin is copied exactly), but `Frame::sector()` disappears and the host's per-block load/unload stops working.
     ///
     pub sector: Option<(SectorIndex, u32)>,
 }
 
-/// 一个带帧体的录制状态。
+/// The recorded state of one in-frame body.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RecordedAttach {
-    /// C ABI 的 **packed 句柄**（含 `+1` 偏移，见 `crate::ffi::pack_handle`）。
+    /// The C ABI **packed handle** (including the `+1` offset, see `crate::ffi::pack_handle`).
     ///
-    /// 不在这里解成 `RigidBodyHandle`：回放的目标世界可能还没有那个体，解早了
-    /// 只会得到一个悬空句柄；由 [`ReplayTarget::attach`] 自己按需解。
+    /// It is not unpacked into a `RigidBodyHandle` here: the replay target world may not have that body yet, and unpacking too early
+    /// would only give a dangling handle; [`ReplayTarget::attach`] unpacks it on demand.
     pub packed_handle: u64,
-    /// 所属帧。
+    /// The frame it belongs to.
     pub frame: FrameId,
-    /// **帧内权威坐标**（不是 `translation` 的根帧视图）。
+    /// **Authoritative in-frame coordinates** (not the root-frame view in `translation`).
     pub position: Position,
-    /// 帧内速度。
+    /// In-frame velocity.
     pub velocity: Vector,
 }
 
-/// 一次**跨帧重挂**（彗星捕获 / 逃逸， §5）。
+/// One **cross-frame re-parent** (comet capture / escape,  §5).
 ///
-/// 录制里的事件段把它记成 `kind = 4`；回放侧解出来供宿主/查看器使用。
+/// The recording's event section records it as `kind = 4`; the replay side decodes it for the host / viewer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FrameChange {
-    /// C ABI 的 packed 句柄（含 `+1` 偏移）。
+    /// The C ABI packed handle (including the `+1` offset).
     pub packed_handle: u64,
-    /// 重挂后的帧。
+    /// The frame after the re-parent.
     pub new_frame: FrameId,
 }
 
-/// 解出来的一帧录制内容。
+/// The decoded content of one recorded frame.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FrameRecording {
-    /// 本帧的 `dt`。
+    /// This frame's `dt`.
     pub dt: f64,
-    /// 帧表（根优先，按 id 升序）。
+    /// The frame table (roots first, ascending id).
     pub frames: Vec<RecordedFrame>,
-    /// 带帧体表。
+    /// The in-frame body table.
     pub attaches: Vec<RecordedAttach>,
-    /// v5 宇宙域表：帧 id → (索引, edge_exp)。
+    /// The v5 domain table: frame id -> (index, edge_exp).
     ///
-    /// **索引是 Option**：录制里「这一帧是域但没有索引」（写入端传 null）与
-    /// 「这一帧不是域」（不出现在本表里）是两件不同的事。早期版本把前者也解成
-    /// [0u8; 96]，于是「非域帧」在回放后变成真实的原点域 (0,0,0)——动力学
-    /// 逐位一致，所以永远不会报错，只会让按域加载/卸载莫名多出一个域。
+    /// **The index is an Option**: in the recording "this frame is a domain but has no index" (the writer passed null) and
+    /// "this frame is not a domain" (absent from this table) are two different things. Early versions decoded the former as
+    /// [0u8; 96], so a "non-domain frame" became a real origin domain (0,0,0) after replay - the dynamics stayed
+    /// bit-identical, so it never raised an error; it simply added a spurious domain for per-domain load/unload.
     ///
-    /// 单独一张表而不是挂在 `RecordedFrame` 上：域段是按**帧 id** 索引的，而 scope
-    /// 段按出现顺序；两者用 id 关联，避免要求「域项与 scope 项一一对应」（同一帧
-    /// 可能只出现在其中一段里）。
+    /// A separate table rather than a field on `RecordedFrame`: the domain section is indexed by **frame id**, while the scope
+    /// section is in order of appearance; they are related by id, avoiding any requirement that "domain entries line up one-to-one with scope entries" (one frame
+    /// may appear in only one of the two).
     pub domains: Vec<(Option<[u8; 96]>, u32, FrameId)>,
-    /// 本帧发生的**跨帧重挂**事件（顺序 = 录制顺序）。
+    /// The **cross-frame re-parent** events that happened in this frame (order = recording order).
     ///
-    /// 注意它不是恢复所必需的：`attaches` 里每个体已经带着「当前在哪一帧」。
-    /// 它存在是为了回答**「为什么轨迹在这里拐了」**——捕获是离散状态变更，光看
-    /// 位姿看不出原因。
+    /// Note it is not needed for restoration: every body in `attaches` already carries "which frame it is in now".
+    /// It exists to answer **"why did the trajectory bend here"** - a capture is a discrete state change, and looking at the
+    /// pose alone does not reveal the cause.
     pub frame_changes: Vec<FrameChange>,
 }
 
-/// 事件段里的种类编号（与 `mps-core` 的 `EVENT_*` 逐值一致）。
+/// Kind numbers in the event section (value-for-value identical to `EVENT_*` in `mps-core`).
 const EVENT_COLLISION_STARTED: u32 = 1;
 const EVENT_COLLISION_STOPPED: u32 = 2;
 const EVENT_CONTACT_FORCE: u32 = 3;
 const EVENT_FRAME_CHANGE: u32 = 4;
 
-/// 一段录制里的所有帧（`decode_all` 的产物）。
+/// All frames in one recording (the product of `decode_all`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Recording {
-    /// 逐帧内容（与 blob 的帧序一致）。
+    /// The per-frame contents (in the blob's frame order).
     pub frames: Vec<FrameRecording>,
 }
 
-/// 把 blob 的一个槽读成 `usize` 计数：必须是非负整数且有限。
+/// Read one blob slot as a `usize` count: it must be a non-negative integer and finite.
 fn count_slot(raw: f64, section: &'static str) -> Result<usize, ReplayError> {
     if !raw.is_finite() || raw < 0.0 || raw.fract() != 0.0 || raw > u32::MAX as f64 {
         return Err(ReplayError::CorruptSlot { section });
@@ -189,21 +188,21 @@ fn count_slot(raw: f64, section: &'static str) -> Result<usize, ReplayError> {
     Ok(raw as usize)
 }
 
-/// 把 blob 的一个槽读成 `u32` id（同上，另加范围检查）。
+/// Read one blob slot as a `u32` id (as above, plus a range check).
 fn id_slot(raw: f64, section: &'static str) -> Result<u32, ReplayError> {
     let n = count_slot(raw, section)?;
     u32::try_from(n).map_err(|_| ReplayError::CorruptSlot { section })
 }
 
-/// 读一段 `SCOPE_SLOTS` 槽成 `RecordedFrame`。
+/// Read one run of `SCOPE_SLOTS` slots as a `RecordedFrame`.
 ///
-/// 帧 id 槽是 **`+1` 编码**（`0` 保留给「无」），解回来必须减 1；漏减会让整张
-/// 帧表整体错位一位，回放会在一个「看起来合理」的错世界上继续跑——比崩溃更糟。
+/// The frame-id slot uses **`+1` encoding** (`0` is reserved for "none"), so 1 must be subtracted when decoding; forgetting that shifts the whole
+/// frame table by one, and the replay carries on in a "plausible-looking" wrong world - worse than crashing.
 fn decode_scope(slots: &[f64]) -> Result<RecordedFrame, ReplayError> {
     debug_assert_eq!(slots.len(), SCOPE_SLOTS);
     let scope_id = id_slot(slots[0], "scope")?;
     let parent_id = id_slot(slots[1], "scope")?;
-    // `scope_id == 0` 在编码里代表「无」，出现即损坏（帧表的每一项都是一个真帧）。
+    // `scope_id == 0` means "none" in the encoding, so seeing it is corruption (every entry of the frame table is a real frame).
     if scope_id == 0 {
         return Err(ReplayError::CorruptSlot { section: "scope" });
     }
@@ -214,9 +213,9 @@ fn decode_scope(slots: &[f64]) -> Result<RecordedFrame, ReplayError> {
     let (ox, oy, oz) = (nums[0], nums[1], nums[2]);
     let (qi, qj, qk, qw) = (nums[3], nums[4], nums[5], nums[6]);
     let (wx, wy, wz) = (nums[7], nums[8], nums[9]);
-    // **不做归一化**：录制是无损传输，不是校验器。归一化会改掉最后几位，
-    // 让「从录制恢复」不再逐位一致——那正是回放最不能容忍的偏差。
-    // 退化输入（非有限/零模）按损坏处理，而不是静默退回恒等姿态。
+    // **No normalisation**: a recording is a lossless transport, not a validator. Normalising would change the last few bits and
+    // make "restore from recording" no longer bit-identical - exactly the deviation a replay can least tolerate.
+    // Degenerate input (non-finite / zero norm) is treated as corruption rather than silently falling back to the identity orientation.
     let rotation = Rotation::from_xyzw(qi, qj, qk, qw);
     let (qx, qy, qz, qw_c) = (rotation.x, rotation.y, rotation.z, rotation.w);
     let norm_sq = qx * qx + qy * qy + qz * qz + qw_c * qw_c;
@@ -237,14 +236,14 @@ fn decode_scope(slots: &[f64]) -> Result<RecordedFrame, ReplayError> {
     })
 }
 
-/// 解 scope 槽 12..16 的**星域区块**元数据（v4，）。
+/// Decode the **sector block** metadata from scope slots 12..16 (v4, ).
 ///
-/// 槽 12 存 `edge_exp + 1`，`0` = 不是区块（v3 帧恒为此值，于是 v3 解出来是
-/// `None`——向后兼容不需要额外分支）。槽 13..16 是 `i128` 格点索引，以 f64 存：
-/// 索引的精确半径是 `2^52`，合法值在 f64 里逐位精确，所以这一步无损。
+/// Slot 12 holds `edge_exp + 1`, with `0` = not a block (a v3 frame always has this value, so a v3 frame decodes to
+/// `None` - backward compatibility needs no extra branch). Slots 13..16 are the `i128` lattice index stored as f64:
+/// the exactness radius of the index is `2^52`, and legal values are bit-exact in f64, so this step is lossless.
 ///
-/// 长度不足 16 槽（v3 帧）直接当「不是区块」——v3 没有那 4 个槽是格式事实，
-/// 不是损坏。
+/// A run shorter than 16 slots (a v3 frame) is treated as "not a block" outright - v3 not having those 4 slots is a format fact,
+/// not corruption.
 ///
 fn decode_sector_fields(slots: &[f64]) -> Result<Option<(SectorIndex, u32)>, ReplayError> {
     let Some(flag) = slots.get(12).copied() else {
@@ -254,14 +253,14 @@ fn decode_sector_fields(slots: &[f64]) -> Result<Option<(SectorIndex, u32)>, Rep
         return Ok(None);
     }
     let raw_exp = count_slot(flag, "scope")?;
-    // 编码是 `edge_exp + 1`，所以 `1..=1024` 对应合法指数 `0..=1023`。
+    // The encoding is `edge_exp + 1`, so `1..=1024` corresponds to the legal exponents `0..=1023`.
     let edge_exp =
         u32::try_from(raw_exp - 1).map_err(|_| ReplayError::CorruptSlot { section: "scope" })?;
     if edge_exp > crate::sector::MAX_EDGE_EXP {
         return Err(ReplayError::CorruptSlot { section: "scope" });
     }
-    // 索引槽必须是**精确整数**：非整数或越界都说明录制坏了（`add_sector` 拦得住，
-    // 但录制可能被第三方改写）。
+    // The index slots have to be **exact integers**: a non-integer or an out-of-range value means the recording is broken (`add_sector` would
+    // have rejected it, but a recording can be rewritten by a third party).
     let step = |raw: f64| -> Result<i128, ReplayError> {
         let bad = ReplayError::CorruptSlot { section: "scope" };
         if !raw.is_finite() || raw.fract() != 0.0 {
@@ -278,7 +277,7 @@ fn decode_sector_fields(slots: &[f64]) -> Result<Option<(SectorIndex, u32)>, Rep
     Ok(Some((index, edge_exp)))
 }
 
-/// 读一段 `ATTACH_SLOTS` 槽成 `RecordedAttach`。`handle` 走 `f64::from_bits`。
+/// Read one run of `ATTACH_SLOTS` slots as a `RecordedAttach`. `handle` goes through `f64::from_bits`.
 fn decode_attach(slots: &[f64]) -> Result<RecordedAttach, ReplayError> {
     debug_assert_eq!(slots.len(), ATTACH_SLOTS);
     let packed = slots[0].to_bits();
@@ -289,13 +288,13 @@ fn decode_attach(slots: &[f64]) -> Result<RecordedAttach, ReplayError> {
     }
     Ok(RecordedAttach {
         packed_handle: packed,
-        // `frame_id+1` 编码，解回来减 1。
+        // `frame_id+1` encoding, so subtract 1 when decoding.
         //
-        // **`0` 是硬错误，不是「根帧」**：本表每一项都是一个**带帧体**的绑定，
-        // 编码里的 `0` 表示「不带帧」——那种体不该出现在这里。早期版本用
-        // `saturating_sub(1)`，于是损坏的 blob 会让刚体静默挂到帧 0（根帧）：
-        // 一个本该在 1e26 m 处的体被当成根帧坐标解释，帧内精度全丢，而动力学
-        // 照跑、不报错。`decode_scope` 对同款编码早就是硬错误，这里对齐它。
+        // **`0` is a hard error, not "the root frame"**: every entry in this table is the binding of an **in-frame body**,
+        // and `0` in the encoding means "no frame" - such a body should not appear here. Early versions used
+        // `saturating_sub(1)`, so a corrupt blob silently hung the rigid body on frame 0 (the root):
+        // a body that belongs at 1e26 m was interpreted as root-frame coordinates, losing all in-frame precision, while the dynamics
+        // kept running with no error. `decode_scope` has always treated the same encoding as a hard error, and this aligns with it.
         frame: {
             if frame_id == 0 {
                 return Err(ReplayError::CorruptSlot { section: "attach" });
@@ -307,11 +306,11 @@ fn decode_attach(slots: &[f64]) -> Result<RecordedAttach, ReplayError> {
     })
 }
 
-/// 解一个 v5 宇宙域条目（`DOMAIN_SLOTS` 槽）。
+/// Decode one v5 domain entry (`DOMAIN_SLOTS` slots).
 ///
-/// 校验点：帧 id 非零、`edge_exp` 是合法整数、24 个半肢都在 `0..=u32::MAX` 且无
-/// 小数部分。任何一条不过都是 `CorruptSlot`——损坏的录制不能悄悄变成一个「看起来
-/// 合法」的域索引（那种错误只会在几小时后表现为「域归属莫名变了」）。
+/// Checks: the frame id is non-zero, `edge_exp` is a legal integer, all 24 halves are within `0..=u32::MAX` and have no
+/// fractional part. Failing any one is `CorruptSlot` - a corrupt recording must not quietly become a
+/// "plausible" domain index (that kind of error only shows up hours later as "the domain membership changed for no reason").
 fn decode_domain(slots: &[f64]) -> Result<(Option<[u8; 96]>, u32, FrameId), ReplayError> {
     debug_assert_eq!(slots.len(), DOMAIN_SLOTS);
     let frame_id = id_slot(slots[0], "domain")?;
@@ -327,8 +326,8 @@ fn decode_domain(slots: &[f64]) -> Result<(Option<[u8; 96]>, u32, FrameId), Repl
 
     let has_index = slots[2];
     if has_index == 0.0 {
-        // 「域帧但没有索引」（写入端传 null index）。**不是**原点域：全零索引是一个
-        // 合法的域号，把它当默认值会让「没有索引」凭空变成「在 (0,0,0) 域」。
+        // "domain frame but no index" (the writer passed a null index). **Not** the origin domain: an all-zero index is a
+        // legal domain number, and treating it as a default would turn "no index" into "in domain (0,0,0)" out of thin air.
         return Ok((None, edge_exp, frame));
     }
     if has_index != 1.0 {
@@ -345,10 +344,10 @@ fn decode_domain(slots: &[f64]) -> Result<(Option<[u8; 96]>, u32, FrameId), Repl
     Ok((Some(bytes), edge_exp, frame))
 }
 
-/// 把 96 字节索引切成 24 个 32 位半肢（`decode_domain` 的逆）。
+/// Split a 96-byte index into 24 32-bit halves (the inverse of `decode_domain`).
 ///
-/// 与 `mps-core::rapier::debug_recording::index_halves` 同源：两端必须逐位一致，
-/// 否则录与放之间会悄悄错位。
+/// Same origin as `mps-core::rapier::debug_recording::index_halves`: the two sides have to agree bit for bit,
+/// otherwise recording and replay drift apart silently.
 pub fn domain_halves(bytes: &[u8; 96]) -> [f64; DOMAIN_HALVES] {
     let mut out = [0.0f64; DOMAIN_HALVES];
     for (i, half) in out.iter_mut().enumerate() {
@@ -360,9 +359,9 @@ pub fn domain_halves(bytes: &[u8; 96]) -> [f64; DOMAIN_HALVES] {
     out
 }
 
-/// `CosmosWorld` 作为回放目标：把 v3 录制还原成可继续步进的世界。
+/// `CosmosWorld` as a replay target: restore a v3 recording into a world that can keep stepping.
 ///
-/// 放在这里而不是测试里，是因为**宿主**也要能用它做「读档继续跑」。
+/// It lives here rather than in a test because the **host** also needs it to "load and keep running".
 impl crate::frame_replay::ReplayTarget for crate::world::CosmosWorld {
     fn has_frame(&self, frame: FrameId) -> bool {
         self.frames().graph().frame(frame).is_some()
@@ -373,8 +372,8 @@ impl crate::frame_replay::ReplayTarget for crate::world::CosmosWorld {
     }
 
     fn add_child(&mut self, parent: FrameId, origin: Offset) -> Result<FrameId, FrameError> {
-        // 建帧时先给静态形态；姿态/角速度随后由 `set_frame_state` 统一设成录制值
-        // （两处都设同一份值，避免「建的时候漏一个字段」的漂移）。
+        // Frames are created in their static shape first; the orientation and angular velocity are then set uniformly to the recorded values by `set_frame_state`
+        // (both places set the same value, avoiding drift from "a field was missed while creating").
         self.frames_mut()
             .graph_mut()
             .add_child(parent, origin, None)
@@ -423,8 +422,8 @@ impl crate::frame_replay::ReplayTarget for crate::world::CosmosWorld {
         index_bytes: [u8; 96],
         edge_exp: u32,
     ) -> Result<(), FrameError> {
-        // 96 字节 → `DomainIndex`。`set_domain` 自己做宽度检查与编码，超出 256 位
-        // 就返回 false——回放不猜，也不截断。
+        // 96 bytes -> `DomainIndex`. `set_domain` does the width check and the encoding itself; beyond 256 bits it
+        // returns false - replay does not guess and does not truncate.
         let index = crate::domain::DomainIndex::from_bytes(&index_bytes);
         if self
             .frames_mut()
@@ -460,7 +459,7 @@ impl crate::frame_replay::ReplayTarget for crate::world::CosmosWorld {
         position: Position,
         velocity: Vector,
     ) -> Result<(), FrameError> {
-        // 0 是失败哨兵；解回 u64::MAX 查不到体，自然返回 `UnknownFrame`。
+        // 0 is the failure sentinel; unpacking gives u64::MAX, no body is found, and `UnknownFrame` follows naturally.
         let raw = packed_handle.checked_sub(1).unwrap_or(u64::MAX);
         let handle = RigidBodyHandle::from_raw_parts(
             ((raw >> 32) & 0xFFFF_FFFF) as u32,
@@ -471,25 +470,25 @@ impl crate::frame_replay::ReplayTarget for crate::world::CosmosWorld {
 }
 
 impl FrameRecording {
-    /// 从**一帧**的 v3 槽解出帧状态，返回 `(内容, 消耗的槽数)`。
+    /// Decode the frame state from **one frame**'s v3 slots, returning `(content, slots consumed)`.
     ///
-    /// `slots[0]` 必须是 `body_count`（即**不含** magic 槽），与
-    /// `debug_recording_frame` 的返回布局一致：
+    /// `slots[0]` must be `body_count` (i.e. **not** including the magic slot), matching the layout
+    /// returned by `debug_recording_frame`:
     ///
     /// ```text
     /// body_count | dt | bodies.. | event_count | events..
     ///            | scope_count | scopes.. | attach_count | attaches..
-    ///            | [domain_count | domains..]        ← 仅 v5
+    ///            | [domain_count | domains..]        <- v5 only
     /// ```
     ///
-    /// 事件段**总是**有计数槽（`0` = 无），这是 v3 相对 v2 的形状变化：v2 靠
-    /// magic 判断「有没有事件段」，v3 靠计数槽。这样同一个解码器能吃
-    /// `debug_recording_export` 的帧切片和 `debug_recording_frame` 的读回，
-    /// 不必为两种来源写两套游标逻辑（写两套就是两处会漂的地方）。
+    /// The event section **always** has a count slot (`0` = none); that is the shape change v3 made relative to v2: v2 decided "is there an
+    /// event section" from the magic, v3 from a count slot. That way one decoder can consume both the frame slices of
+    /// `debug_recording_export` and the read-back of `debug_recording_frame`,
+    /// without writing two sets of cursor logic for the two sources (two sets means two places that can drift).
     ///
-    /// **域段只在 v5 出现**，所以调用方必须告诉本函数帧是不是 v5：v4 及更早的帧
-    /// 在 attach 段之后就结束了，若在这里无条件再读一个计数槽，会把**下一帧的
-    /// magic** 当成域计数。
+    /// **The domain section only appears in v5**, so the caller has to tell this function whether the frame is v5: a v4 or earlier frame
+    /// ends right after the attach section, and reading one more count slot unconditionally here would take the **next frame's
+    /// magic** for a domain count.
     pub fn decode_frame_slots(
         slots: &[f64],
         has_domain_section: bool,
@@ -524,9 +523,9 @@ impl FrameRecording {
             });
         }
 
-        // 事件段：碰撞/接触力事件回放不需要（游标走过去即可），但**跨帧重挂要留下**——
-        // 它是「轨迹为什么在这里拐了」的唯一解释，也是宿主校验「我的捕获调用与录制一致」
-        // 的依据。
+        // Event section: replay does not need collision / contact-force events (the cursor just walks over them), but **cross-frame re-parents must be kept** -
+        // they are the only explanation of "why did the trajectory bend here", and the evidence a host uses to check "my capture calls match
+        // the recording".
         let event_count = take(&mut cursor, "event")?;
         let events_start = cursor;
         let events_end =
@@ -554,7 +553,7 @@ impl FrameRecording {
                     | EVENT_FRAME_CHANGE
             ));
             if kind == EVENT_FRAME_CHANGE {
-                // 槽 1 = 句柄（bits），槽 2 = 新帧 id + 1。
+                // slot 1 = handle (bits), slot 2 = new frame id + 1.
                 let packed = slots[base + 1].to_bits();
                 let new_frame = id_slot(slots[base + 2], "event")?;
                 if new_frame == 0 {
@@ -610,7 +609,7 @@ impl FrameRecording {
         }
         cursor = attach_end;
 
-        // v5 域段。只有 v5 帧才有；其余版本到此结束。
+        // The v5 domain section. Only v5 frames have it; other versions end here.
         let mut domains = Vec::new();
         if has_domain_section {
             let domain_count = take(&mut cursor, "domain")?;
@@ -647,14 +646,14 @@ impl FrameRecording {
     }
 }
 
-/// 解码整段 blob（`debug_recording_export` 的输出）。
+/// Decode a whole blob (the output of `debug_recording_export`).
 ///
-/// blob 布局：`[frame_count, dropped, 逐帧...]`；每帧
+/// Blob layout: `[frame_count, dropped, frame by frame...]`; each frame
 /// `magic | body_count | dt | bodies.. | event_count | events.. |
-///  scope_count | scopes.. | attach_count | attaches..`。
+///  scope_count | scopes.. | attach_count | attaches..`.
 ///
-/// 只接受 `MPSDR03`：v1/v2 帧里没有帧段，从它们「恢复」帧作用域等于凭空造数据。
-/// 见 。
+/// Only `MPSDR03` is accepted: v1/v2 frames have no frame section, so "restoring" a frame scope from them is inventing data.
+/// See .
 pub fn decode_recording(blob: &[f64]) -> Result<Vec<FrameRecording>, ReplayError> {
     if blob.len() < 2 {
         return Err(ReplayError::Truncated {
@@ -671,13 +670,13 @@ pub fn decode_recording(blob: &[f64]) -> Result<Vec<FrameRecording>, ReplayError
             have: blob.len(),
         })?;
         let magic = magic.to_bits();
-        // 接受 v3/v4：两者段布局相同，v4 只是 scope 槽 12..16 带星域区块元数据。
-        // 拒绝 v1/v2：它们没有帧段，凭空恢复等于造数据。
+        // v3 and v4 are accepted: their section layout is the same, v4 only adds sector block metadata in scope slots 12..16.
+        // v1/v2 are rejected: they have no frame section, and restoring out of thin air is inventing data.
         if magic != RECORDING_MAGIC_V3 && magic != RECORDING_MAGIC_V4 && magic != RECORDING_MAGIC_V5
         {
             return Err(ReplayError::NotFrameScopeV3 { magic });
         }
-        // magic 之后就是 `decode_frame_slots` 认识的形状。
+        // After the magic comes the shape `decode_frame_slots` understands.
         let body_start = cursor + 1;
         let tail = blob.get(body_start..).ok_or(ReplayError::Truncated {
             need: body_start + 1,
@@ -691,22 +690,22 @@ pub fn decode_recording(blob: &[f64]) -> Result<Vec<FrameRecording>, ReplayError
     Ok(out)
 }
 
-/// 回放需要的世界侧最小接口。
+/// The minimal world-side interface a replay needs.
 ///
-/// 用 trait 而不是直接抓 `CosmosWorld`：这样回放逻辑能被纯单元测试驱动，也不需要
-/// 在 `mps-cosmos` 里为了回放给 `CosmosWorld` 加一批只有测试用的方法。
+/// A trait instead of grabbing `CosmosWorld` directly: that way the replay logic can be driven by pure unit tests, and `mps-cosmos` need not
+/// gain a batch of test-only methods on `CosmosWorld` just for replay.
 pub trait ReplayTarget {
-    /// 是否已有该帧。
+    /// Whether that frame already exists.
     fn has_frame(&self, frame: FrameId) -> bool;
-    /// 建一个根帧，返回新 id。
+    /// Create a root frame and return its new id.
     fn add_root(&mut self) -> FrameId;
-    /// 在父帧下建子帧。
+    /// Create a child frame under a parent.
     fn add_child(&mut self, parent: FrameId, origin: Offset) -> Result<FrameId, FrameError>;
-    /// **把帧状态设成录制值**（父相对原点 / 姿态 / 角速度）。
+    /// **Set the frame state to the recorded values** (parent-relative origin / orientation / angular velocity).
     ///
-    /// 这一步不能省：`restore` 的语义是「设成这个状态」，不是「建出来就行」。
-    /// 转动帧的 `rotation` 在 `step` 里前进；只建不设会让恢复后的世界停在恒等
-    /// 姿态上，续跑的科氏/离心全偏——而且**不报错**，只是数字慢慢分叉。
+    /// This step cannot be skipped: `restore` means "set it to this state", not "create it and be done".
+    /// A rotating frame's `rotation` advances in `step`; creating without setting would leave the restored world at the identity
+    /// orientation, with the Coriolis / centrifugal terms of the continuation all wrong - **and no error**, just numbers slowly diverging.
     fn set_frame_state(
         &mut self,
         frame: FrameId,
@@ -714,10 +713,10 @@ pub trait ReplayTarget {
         rotation: Rotation,
         angular_velocity: Vector,
     ) -> Result<(), FrameError>;
-    /// 把刚体登记到帧下（帧内坐标直接给）。
+    /// Register a rigid body under a frame (in-frame coordinates given directly).
     ///
-    /// `packed_handle` 是 C ABI 编码（含 `+1` 偏移）；实现方用
-    /// `crate::ffi::unpack_handle` 解回 `RigidBodyHandle`。
+    /// `packed_handle` is the C ABI encoding (including the `+1` offset); the implementation uses
+    /// `crate::ffi::unpack_handle` to get the `RigidBodyHandle` back.
     fn attach(
         &mut self,
         packed_handle: u64,
@@ -726,12 +725,12 @@ pub trait ReplayTarget {
         velocity: Vector,
     ) -> Result<(), FrameError>;
 
-    /// 把帧的**星域区块**元数据设成录制值。
+    /// Set the frame's **sector block** metadata to the recorded values.
     ///
-    /// 默认实现是 no-op，供不关心区块的回放目标使用；`CosmosWorld` 会覆盖它。
-    /// 注意它是**必需**的一步而不是可选优化：不设的话回放后
-    /// `Frame::sector()` 消失，宿主按区块加载/卸载就失灵了——而动力学依然逐位
-    /// 一致，所以这种缺失**不会让任何数值测试变红**。
+    /// The default implementation is a no-op, for replay targets that do not care about blocks; `CosmosWorld` overrides it.
+    /// Note this is a **required** step, not an optional optimisation: without it, `Frame::sector()` disappears after
+    /// replay and the host's per-block load/unload stops working - while the dynamics stay bit-identical, so this
+    /// omission **turns no numeric test red**.
     ///
     fn set_sector(
         &mut self,
@@ -742,25 +741,25 @@ pub trait ReplayTarget {
         Ok(())
     }
 
-    /// 清除帧的**星域区块**元数据。
+    /// Clear the frame's **sector block** metadata.
     ///
-    /// 与 [`Self::set_sector`] 成对：录制里「这一帧不是区块」是一个**确定的事实**
-    /// （v4/v5 的对应槽写 0.0），不是「没有信息」。只写不清的话，回放结果取决于
-    /// 目标世界原有状态——同一份录制喂给空世界和喂给跑过的世界会得到两种身份。
+    /// The pair of [`Self::set_sector`]: in a recording "this frame is not a block" is a **definite fact**
+    /// (the corresponding slot in v4/v5 is written as 0.0), not "no information". Writing without clearing makes the replay result depend on
+    /// the target world's prior state - the same recording fed to an empty world and to a used one yields two different identities.
     fn clear_sector(&mut self, _frame: FrameId) -> Result<(), FrameError> {
         Ok(())
     }
 
-    /// 清除帧的**宇宙域**元数据。理由同 [`Self::clear_sector`]。
+    /// Clear the frame's **domain** metadata. Same reasoning as [`Self::clear_sector`].
     fn clear_domain(&mut self, _frame: FrameId) -> Result<(), FrameError> {
         Ok(())
     }
 
-    /// 默认实现是 **no-op**：只关心帧状态的测试替身不该被迫实现域语义。
+    /// The default implementation is a **no-op**: a test double that only cares about frame state should not be forced to implement domain semantics.
     ///
-    /// 但真实实现（`CosmosWorld`）必须覆盖它——否则回放出来的世界会丢掉域归属，
-    /// 而那是静默的（动力学仍然逐位一致）。同一类陷阱在 `set_sector` 上已经踩过
-    /// 一次，这条注释是为了不踩第二次。
+    /// But the real implementation (`CosmosWorld`) must override it - otherwise the replayed world loses domain membership,
+    /// and that is silent (the dynamics stay bit-identical). The same trap was already hit once with `set_sector`;
+    /// this comment exists so that it is not hit a second time.
     ///
     fn set_domain(
         &mut self,
@@ -772,25 +771,25 @@ pub trait ReplayTarget {
     }
 }
 
-/// 把一帧录制内容还原进 `target`。
+/// Restore one recorded frame into `target`.
 ///
-/// # 三个阶段（顺序不能换）
+/// # Three stages (the order cannot change)
 ///
-/// 1. **校验拓扑**：帧表按 id 升序，所以父 id 必须小于子 id、且父帧必须在表内。
-///    伪造/损坏的父 id 在这里失败，而不是建到一半留下半个世界。
-/// 2. **建缺失的帧**（已存在的跳过——回放是「改状态」不是「换世界」）。
-/// 3. **把所有帧的状态设成录制值**（含已存在的帧）。漏掉这一步，转动帧会停在
-///    旧姿态上继续跑，静默分叉。
+/// 1. **Validate the topology**: the frame table is in ascending id, so a parent id must be smaller than its child's and the parent must be in the table.
+///    A forged or corrupt parent id fails here instead of leaving half a world behind.
+/// 2. **Create the missing frames** (existing ones are skipped - a replay changes state, it does not swap worlds).
+/// 3. **Set every frame's state to the recorded values** (including existing frames). Skip this and rotating frames keep running at their
+///    old orientation, diverging silently.
 ///
-/// 最后逐体登记帧内权威坐标与**帧内**速度（不是根帧缓存视图）。
+/// Finally each body is registered with its authoritative in-frame coordinates and its **in-frame** velocity (not the root-frame cached view).
 pub fn restore_frame<T: ReplayTarget>(
     target: &mut T,
     recording: &FrameRecording,
 ) -> Result<(), ReplayError> {
-    // ---- 1. 校验拓扑 ----
+    // ---- 1. validate the topology ----
     for (i, f) in recording.frames.iter().enumerate() {
         if i > 0 && recording.frames[i - 1].frame.index() >= f.frame.index() {
-            // 帧表必须严格按 id 升序且不重复，否则「父先于子」的推论不成立。
+            // The frame table must be strictly ascending in id with no duplicates, otherwise the "parent before child" inference fails.
             return Err(ReplayError::FrameGraph(FrameError::UnknownFrame));
         }
         if let Some(parent) = f.parent {
@@ -803,7 +802,7 @@ pub fn restore_frame<T: ReplayTarget>(
         }
     }
 
-    // ---- 2. 建缺失的帧（帧表已按 id 升序 → 一遍过去父一定先建好） ----
+    // ---- 2. create the missing frames (the table is ascending in id -> one pass suffices, the parent is always built first) ----
     for f in &recording.frames {
         if target.has_frame(f.frame) {
             continue;
@@ -816,7 +815,7 @@ pub fn restore_frame<T: ReplayTarget>(
                 }
             }
             Some(parent) => {
-                // 父相对原点直接来自录制值，不重算。
+                // The parent-relative origin comes straight from the recording, never recomputed.
                 let id = target.add_child(parent, f.origin)?;
                 if id != f.frame {
                     return Err(ReplayError::FrameGraph(FrameError::UnknownFrame));
@@ -825,26 +824,26 @@ pub fn restore_frame<T: ReplayTarget>(
         }
     }
 
-    // ---- 3. 把所有帧的状态设成录制值（含已存在的帧） ----
+    // ---- 3. set every frame's state to the recorded values (including existing frames) ----
     for f in &recording.frames {
         target.set_frame_state(f.frame, f.origin, f.rotation, f.angular_velocity)?;
-        // 区块元数据单独设：它不是「帧的坐标」，而是「帧的身份」。分开设让
-        // 「忘了还原身份」这类错误在阅读时显眼，而不是混在一串参数里。
+        // The block metadata is set separately: it is not "the frame's coordinates" but "the frame's identity". Setting it apart keeps
+        // errors like "forgot to restore the identity" visible when reading, instead of buried in a list of arguments.
         //
-        // **写与清成对**：录制里「这一帧不是区块」是一个确定的事实（对应槽写
-        // 0.0），不是「没有信息」。只写不清的话，同一份录制喂给「跑过的世界」
-        // 会保留目标原有的区块归属，喂给空世界则没有——回放结果取决于目标状态。
+        // **Write and clear come in pairs**: in a recording "this frame is not a block" is a definite fact (the corresponding slot holds
+        // 0.0), not "no information". Writing without clearing means the same recording fed to a "used world"
+        // keeps the target's prior block membership while an empty world gets none - the replay result depends on the target state.
         match f.sector {
             Some((index, edge_exp)) => target.set_sector(f.frame, index, edge_exp)?,
             None => target.clear_sector(f.frame)?,
         }
     }
 
-    // 域归属（v5）：与星域同理，它是**身份**而不是坐标。不还原的话回放出来的
-    // 世界动力学依然逐位一致，但 `Frame::domain()` 消失，宿主按域加载/卸载就失灵。
+    // Domain membership (v5): for the same reason as sectors, it is **identity**, not coordinates. Without restoring it the replayed
+    // world's dynamics stay bit-identical, but `Frame::domain()` disappears and the host's per-domain load/unload stops working.
     //
-    // `None` 态（域帧但无索引）走 `clear_domain`，**不是**写入全零索引——全零是
-    // 一个合法的域号，把它当默认值会让「没有索引」凭空变成「在 (0,0,0) 域」。
+    // The `None` state (a domain frame without an index) goes through `clear_domain`, **not** by writing an all-zero index - all-zero is a
+    // legal domain number, and treating it as a default would turn "no index" into "in domain (0,0,0)" out of thin air.
     for (bytes, edge_exp, frame) in &recording.domains {
         match bytes {
             Some(b) => target.set_domain(*frame, *b, *edge_exp)?,
@@ -858,14 +857,14 @@ pub fn restore_frame<T: ReplayTarget>(
     Ok(())
 }
 
-/// 把**两段裸槽**（无 blob 头、无 magic）还原进 `target`。
+/// Restore **two raw slot runs** (no blob header, no magic) into `target`.
 ///
-/// 这是 C ABI `cosmos_world_restore_frame_slots` 的实现，也是「录下来直接喂回去」
-/// 的最短路径：`scopes` / `attaches` 就是
-/// [`crate::world::CosmosWorld::encode_frame_recording`] 的输出形状。
+/// This is the implementation of the C ABI `cosmos_world_restore_frame_slots` and the shortest path for "record it and feed it straight back":
+/// `scopes` / `attaches` are exactly the output shape of
+/// [`crate::world::CosmosWorld::encode_frame_recording`].
 ///
-/// 与 [`decode_recording`] 的区别只在入口形状（这里没有帧头与 magic）；两者最终
-/// 都走同一个 [`restore_frame`]，所以行为不会漂。
+/// The only difference from [`decode_recording`] is the entrance shape (no frame header or magic here); both end up in
+/// the same [`restore_frame`], so the behaviour cannot drift.
 pub fn restore_from_slots<T: ReplayTarget>(
     target: &mut T,
     scope_slots: &[f64],
@@ -877,8 +876,8 @@ pub fn restore_from_slots<T: ReplayTarget>(
     if !attach_slots.len().is_multiple_of(ATTACH_SLOTS) {
         return Err(ReplayError::CorruptSlot { section: "attach" });
     }
-    // 切成定长数组：`as_chunks` 让「一条 = 12 槽」在类型里就有保证，
-    // 免掉 `chunks_exact` 的运行时长度检查（切不整已经在上面拒掉了）。
+    // Split into fixed-length arrays: `as_chunks` guarantees "one entry = 12 slots" in the type,
+    // removing `chunks_exact`'s run-time length check (a ragged split was already rejected above).
     let (scope_chunks, _) = scope_slots.as_chunks::<SCOPE_SLOTS>();
     let (attach_chunks, _) = attach_slots.as_chunks::<ATTACH_SLOTS>();
     let mut frames = Vec::with_capacity(scope_chunks.len());
@@ -893,17 +892,17 @@ pub fn restore_from_slots<T: ReplayTarget>(
         dt: 0.0,
         frames,
         attaches,
-        // 裸槽入口不带域段：域表只存在于整段 blob 里（它按帧 id 关联，
-        // 而裸槽入口的调用方通常只关心状态）。
+        // The raw-slot entrance carries no domain section: the domain table exists only in a whole blob (it is keyed by frame id,
+        // and callers of the raw-slot entrance usually only care about state).
         domains: Vec::new(),
-        // 裸槽入口不带事件段：重挂记录只存在于整段 blob 里。
+        // The raw-slot entrance carries no event section: re-parent records exist only in a whole blob.
         frame_changes: Vec::new(),
     };
     restore_frame(target, &recording)
 }
 
-/// 编译期钉住槽数（`AGENTS.md` 不要在源 crate 写 `#[cfg(test)]`；形状约定用
-/// `const` 断言表达）。行为测试在 `crates/mps-test/src/cosmos/frame_replay.rs`。
+/// Pin the slot counts at compile time (per `AGENTS.md`, source crates carry no `#[cfg(test)]`; shape conventions are expressed
+/// as `const` assertions). The behaviour tests are in `crates/mps-test/src/cosmos/frame_replay.rs`.
 const _: () = {
     assert!(SCOPE_SLOTS == 16);
     assert!(ATTACH_SLOTS == 8);
@@ -911,17 +910,17 @@ const _: () = {
     assert!(DOMAIN_SLOTS == 27);
 };
 
-/// 从**裸域段**恢复帧的宇宙域归属（v5 快捷路径的补丁）。
+/// Restore frames' domain membership from a **raw domain section** (the patch for the v5 shortcut path).
 ///
-/// 为什么需要这条：`restore_from_slots` 只吃 scope/attach 两段，而域归属在**第三段**
-/// 里。它的 C ABI 签名是**已发布**的，加参数即破坏；所以域段走这条独立入口。
+/// Why this is needed: `restore_from_slots` only takes the scope/attach runs, while domain membership lives in a **third section**.
+/// Its C ABI signature is **already published**, and adding a parameter breaks it; so the domain section gets this separate entrance.
 ///
-/// **不调它不会报错**——只是回放出来的世界丢掉 `Frame::domain()`，动力学仍逐位一致。
-/// 这正是「快捷路径绕过完整解码」最容易漏的一环：真实录制走 [`decode_recording`]
-/// 会带上域表，而「录下来直接喂回去」的宿主必须显式补这一次。
+/// **Not calling it raises no error** - the replayed world simply loses `Frame::domain()` while the dynamics stay bit-identical.
+/// This is exactly the easiest thing to miss on the "shortcut path around full decoding": a real recording through [`decode_recording`]
+/// carries the domain table, while a host doing "record it and feed it straight back" has to add this step explicitly.
 ///
-/// `domain_slots` 的形状就是 [`crate::world::CosmosWorld::encode_frame_recording`] 的
-/// 第三段（每项 [`DOMAIN_SLOTS`] 槽）。
+/// The shape of `domain_slots` is the third section of
+/// [`crate::world::CosmosWorld::encode_frame_recording`] ([`DOMAIN_SLOTS`] slots per entry).
 pub fn restore_domains_from_slots<T: ReplayTarget>(
     target: &mut T,
     domain_slots: &[f64],

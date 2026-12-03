@@ -363,6 +363,18 @@ pub fn clamp01(value: f64) -> f64 {
     value.clamp(0.0, 1.0)
 }
 
+/// Clamp an inverse-trigonometry argument to the closed interval [-1, 1].
+///
+/// `acos`/`asin` are only defined on [-1, 1]. Rounding in the preceding
+/// arithmetic routinely produces `1.0000000000000002` for an orbit that is
+/// exactly polar or exactly circular, and an unclamped call then returns NaN
+/// for a perfectly valid state vector. Every `acos`/`asin` argument in this
+/// crate goes through this helper.
+#[inline]
+pub fn clamp_unit(value: f64) -> f64 {
+    value.clamp(-1.0, 1.0)
+}
+
 /// Clamp `value` to the closed interval [lo, hi].
 #[inline]
 pub fn clamp(value: f64, lo: f64, hi: f64) -> f64 {

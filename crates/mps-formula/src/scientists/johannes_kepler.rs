@@ -1,12 +1,13 @@
-//! Johannes Kepler —— 贡献目录与公式实现。
+//! Johannes Kepler — catalogue record and the formulas attributed to him.
 //!
-//! 本文件收录该科学家的里程碑式贡献，并承载其名下的公式实现
-//! （从原 `mps-formula` 域模块迁移而来；实现在此，域模块仅作
-//! `pub use` 重导出以保持 FFI/ABI 不变）。不引入 Rapier / `WorldHandle`。
+//! The algorithm lives in its topical module; this file keeps only the
+//! [`ScientistRecord`] metadata plus `pub use` forwards, so the documented path
+//! `mps_formula::scientists::johannes_kepler::formulas::keplerian_elements`
+//! stays valid without a second implementation to keep in sync.
 
 use super::ScientistRecord;
 
-/// 本科学家的贡献记录。
+/// Catalogue record for this scientist.
 #[allow(dead_code)]
 pub const SCIENTIST: ScientistRecord = ScientistRecord {
     id: "johannes_kepler",
@@ -15,100 +16,24 @@ pub const SCIENTIST: ScientistRecord = ScientistRecord {
     death_year: Some(1630),
     field_id: "astro",
     nationality: "German",
-    contribution: "Kepler's l of planetary motion",
+    contribution: "Kepler's laws of planetary motion",
     key_constants: "",
 };
 
-/// 该科学家名下的公式实现（从各域模块迁移而来）。
+/// Formulas attributed to this scientist.
 pub mod formulas {
-    use crate::ffi::*;
-
     /// Compute the osculating Keplerian orbital elements.
     ///
-    /// Returns (semi_major_axis, eccentricity, inclination, RAAN, arg_periapsis, true_anomaly)
-    /// or zeros for invalid orbits.
-    pub fn keplerian_elements(
-        position: Vec3,
-        velocity: Vec3,
-        gm: f64,
-    ) -> (f64, f64, f64, f64, f64, f64) {
-        let r = vec3_to_rapier(position);
-        let v = vec3_to_rapier(velocity);
-        let r_mag = r.length();
+    /// Forwarded to [`crate::integrators::keplerian_elements`]; the copy that
+    /// lived here computed RAAN as `acos(n_vec.x) / n` and therefore returned
+    /// NaN for every inclined orbit.
+    pub use crate::integrators::keplerian_elements;
 
-        if r_mag < 1e-12 {
-            return (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
-        }
-
-        let v2 = v.x * v.x + v.y * v.y + v.z * v.z;
-
-        // Specific angular momentum
-        let h_vec = r.cross(v);
-        let h = h_vec.length();
-        if h < 1e-20 {
-            return (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
-        }
-
-        // Semi-major axis from vis-viva: a = 1 / (2/r - v²/GM)
-        let a = 1.0 / (2.0 / r_mag - v2 / gm);
-        if !a.is_finite() || a <= 0.0 {
-            return (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
-        }
-
-        // Eccentricity vector: e = (v × h)/GM - r̂
-        let e_vec = (v.cross(h_vec)) / gm - r / r_mag;
-        let e = e_vec.length();
-
-        // Inclination: cos i = h_z / h
-        let inc = (h_vec.z / h).acos();
-
-        // Node vector: n = k̂ × h
-        let n_vec = crate::math::Vector3f64::new(-h_vec.y, h_vec.x, 0.0);
-        let n = n_vec.length();
-
-        // RAAN
-        let raan = if n > 1e-20 {
-            let mut om = n_vec.x.acos() / n;
-            if n_vec.y < 0.0 {
-                om = 2.0 * std::f64::consts::PI - om;
-            }
-            om
-        } else {
-            0.0
-        };
-
-        // Argument of periapsis
-        let argp = if n > 1e-20 && e > 1e-12 {
-            let mut w = (n_vec.dot(e_vec) / (n * e)).acos();
-            if e_vec.z < 0.0 {
-                w = 2.0 * std::f64::consts::PI - w;
-            }
-            w
-        } else {
-            0.0
-        };
-
-        // True anomaly
-        let nu = if e > 1e-12 {
-            let mut f = (e_vec.dot(r) / (e * r_mag)).acos();
-            if r.dot(v) < 0.0 {
-                f = 2.0 * std::f64::consts::PI - f;
-            }
-            f
-        } else {
-            // Circular orbit: use argument of latitude
-            let mut u = (n_vec.dot(r) / (n * r_mag)).acos();
-            if r.z < 0.0 {
-                u = 2.0 * std::f64::consts::PI - u;
-            }
-            u
-        };
-
-        (a, e, inc, raan, argp, nu)
-    }
-
-    /// Kepler's third law (scalar): T² = 4π² a³ / (GM)
-    /// Returns orbital period `T` given semi-major axis `a` and central mass `M`.
+    /// Kepler's third law (scalar): `T² = 4π² a³ / (GM)`.
+    ///
+    /// Returns the orbital period `T` for a semi-major axis `a` and a central
+    /// mass `M`, or `None` for non-finite / non-positive inputs and for a period
+    /// that is not representable as a finite `f64`.
     pub fn kepler_period(semi_major_axis: f64, mass: f64) -> Option<f64> {
         if !semi_major_axis.is_finite()
             || !mass.is_finite()
@@ -117,7 +42,7 @@ pub mod formulas {
         {
             return None;
         }
-        const G: f64 = 6.674_30e-11;
+        const G: f64 = crate::constants::G;
         let period = 2.0 * std::f64::consts::PI * (semi_major_axis.powi(3) / (G * mass)).sqrt();
         if !period.is_finite() {
             return None;

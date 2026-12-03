@@ -18,10 +18,10 @@
 //! items are silently omitted from `rigid_body.h`.
 
 use crate::rapier::ffi::{Bool, ffi_scalar};
-// 公式入口走学科窗口 `mps_formula::disciplines::nuclear`,
-// 不直接 `use mps_formula::nuclear::*` 而绕过学科目录。
-// disciplines::nuclear re-export 包含 enrico_fermi + ernest_rutherford 全部
-// 核物理公式,实现裸函数调用接口形状不变。
+// Formula entry points go through the discipline window `mps_formula::disciplines::nuclear`,
+// rather than `use mps_formula::nuclear::*` directly and bypassing the discipline catalogue.
+// The `disciplines::nuclear` re-export covers every nuclear-physics formula of enrico_fermi +
+// ernest_rutherford, so the bare-function call interface keeps its shape.
 use mps_formula::disciplines::nuclear::*;
 
 #[unsafe(no_mangle)]

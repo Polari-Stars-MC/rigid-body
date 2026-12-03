@@ -1,10 +1,10 @@
-//! Edwin Hubble —— 贡献目录与公式实现。
+//! Edwin Hubble — contribution catalogue and formula implementations.
 //!
-//! 哈勃定律（宇宙膨胀）为代表公式。不引入 Rapier / `WorldHandle`。
+//! Hubble's law (cosmic expansion) is the representative formula. It does not touch Rapier / `WorldHandle`.
 
 use super::ScientistRecord;
 
-/// 本科学家的贡献记录。
+/// Contribution record of this scientist.
 #[allow(dead_code)]
 pub const SCIENTIST: ScientistRecord = ScientistRecord {
     id: "edwin_hubble",
@@ -17,7 +17,7 @@ pub const SCIENTIST: ScientistRecord = ScientistRecord {
     key_constants: "v = H₀·d",
 };
 
-/// 该科学家名下的公式实现。
+/// Formula implementations under this scientist's name.
 pub mod formulas {
     use crate::math::{finite_non_negative, finite_positive};
 

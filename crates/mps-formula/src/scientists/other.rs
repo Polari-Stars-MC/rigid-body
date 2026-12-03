@@ -1,24 +1,29 @@
-//! 跨科学家共享公式集合。
+//! Formulas shared across scientists.
 //!
-//! 某些公式由多位科学家独立给出（或作为公共物理定律被多人使用），
-//! 不应在每位科学家的文件里各写一份相同实现。本模块集中存放这类
-//! "共同公式"，各科学家文件通过 `pub use crate::scientists::other::formulas::*;`
-//! （或具名 `pub use`）引用，避免重复定义与 E0252 冲突。
+//! Some formulas were derived independently by several scientists (or are common physical laws
+//! used by many), so there is no reason to write the same implementation in each scientist's file.
+//! This module collects such "shared formulas" in one place, and each scientist file refers to them
+//! through `pub use crate::scientists::other::formulas::*;` (or a named `pub use`), avoiding
+//! duplicate definitions and E0252 conflicts.
 //!
-//! 纯函数，不依赖 Rapier / `WorldHandle`。
+//! Pure functions; no dependency on Rapier / `WorldHandle`.
 
-/// 普朗克常数 h = 6.62607015e-34 J·s（2019 SI 精确值）。
-pub const PLANCK: f64 = 6.626_070_15e-34;
+/// Planck constant h = 6.62607015e-34 J·s (2019 SI exact value).
+pub const PLANCK: f64 = crate::constants::H_PLANCK;
 
-/// 跨科学家共享公式集合。
+/// The collection of formulas shared across scientists.
 pub mod formulas {
     use super::PLANCK;
 
-    /// 德布罗意波长（物质波）：λ = h / (m·v)。
+    /// de Broglie wavelength (matter waves): λ = h / (m·v).
     ///
-    /// 由 de Broglie (1924) 提出，是波粒二象性的核心关系，被 Schrödinger、
-    /// Dirac 等多位量子力学奠基者共用，故置于本共享模块。
-    /// `mass` 与 `velocity` 必须为有限正值。
+    /// Proposed by de Broglie (1924), it is the central relation of wave-particle duality, shared
+    /// by Schrödinger, Dirac and several other founders of quantum mechanics, hence its place in
+    /// this shared module.
+    /// `mass` and `velocity` must be finite and positive.
+    // NOTE: diverges from `scientists/louis_de_broglie.rs`: that form takes the
+    // momentum directly; this one takes (mass, velocity). Kept as two functions
+    // because they are different signatures.
     pub fn de_broglie_wavelength(mass: f64, velocity: f64) -> Option<f64> {
         if !mass.is_finite() || mass <= 0.0 || !velocity.is_finite() || velocity <= 0.0 {
             return None;

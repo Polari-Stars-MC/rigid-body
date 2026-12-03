@@ -19,9 +19,18 @@
 
 use std::slice;
 
-use crate::rapier::error::{ERR_INVALID_ARGUMENT, ERR_NULL_POINTER, ffi_guard, set_error};
+use crate::rapier::error::{
+    ERR_CAPACITY, ERR_INVALID_ARGUMENT, ERR_NULL_POINTER, ffi_guard, set_error,
+};
 use crate::rapier::ffi::{Bool, ffi_scalar};
 use mps_formula::material_mechanics::*;
+
+/// Upper bound on the `f64` window one call may traverse.
+///
+/// The C ABI receives a bare pointer plus a count, so this is the only defence
+/// against a mismatched count turning into an unbounded read of the caller's
+/// buffer. Fatigue bins are per-load-level and never remotely this numerous.
+const MAX_MINERS_RATIOS: u32 = 1_000_000;
 
 #[unsafe(no_mangle)]
 pub extern "C" fn material_mechanics_hookes_law_uniaxial(
@@ -294,7 +303,7 @@ pub extern "C" fn material_mechanics_principal_stresses(
         set_error(ERR_NULL_POINTER, "output pointer is null");
         return Bool::FALSE;
     }
-    // 三个分量各走一次 ffi_scalar（panic 屏障 + 错误槽语义统一）。
+    // Each of the three components goes through ffi_scalar once (panic barrier + uniform error-slot semantics).
     let s1 = ffi_scalar(out, || {
         principal_stresses(sx, sy, sz, txy, tyz, tzx).map(|(a, _, _)| a)
     });
@@ -314,6 +323,8 @@ pub extern "C" fn material_mechanics_principal_stresses(
 /// Miner's linear damage rule: D = Σ (nᵢ / N_fᵢ). `ratios` points to
 /// `count` `f64` elements (each nᵢ/N_fᵢ). Writes the summed damage into `out`.
 /// Returns `Bool::FALSE` on null pointers, empty/short input, or invalid data.
+/// `count` above 1 000 000 is rejected with `ERR_CAPACITY` instead of being
+/// walked.
 #[unsafe(no_mangle)]
 pub extern "C" fn material_mechanics_miners_damage(
     ratios: *const f64,
@@ -325,6 +336,10 @@ pub extern "C" fn material_mechanics_miners_damage(
         return Bool::FALSE;
     }
     ffi_guard(Bool::FALSE, || {
+        if count > MAX_MINERS_RATIOS {
+            set_error(ERR_CAPACITY, "miners damage ratio count is too large");
+            return Bool::FALSE;
+        }
         let ratios = unsafe { slice::from_raw_parts(ratios, count as usize) };
         match miners_damage(ratios) {
             Some(d) => {

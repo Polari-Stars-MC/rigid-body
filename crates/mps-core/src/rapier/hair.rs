@@ -9,6 +9,8 @@
 //! is stored as a `SoftBody` with specific parameters optimized for hair simulation
 //! (low stiffness, high damping, mass-spring solver).
 
+use crate::rapier::ffi::types::world_mut;
+
 use rapier3d::math::Vector;
 use rapier3d::prelude::RigidBodyHandle;
 
@@ -85,7 +87,7 @@ pub extern "C" fn hair_system_create(
     strand_count: u32,
 ) -> u32 {
     ffi_guard(u32::MAX, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return u32::MAX;
         };
@@ -150,7 +152,7 @@ pub extern "C" fn hair_system_create(
 #[unsafe(no_mangle)]
 pub extern "C" fn hair_system_build(world: *mut WorldHandle, id: u32) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -255,7 +257,7 @@ pub extern "C" fn hair_system_build(world: *mut WorldHandle, id: u32) -> Bool {
 #[unsafe(no_mangle)]
 pub extern "C" fn hair_system_set_wind(world: *mut WorldHandle, id: u32, wind: Vec3) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -300,7 +302,7 @@ pub extern "C" fn hair_system_set_gravity_scale(
     scale: f64,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -338,7 +340,7 @@ pub extern "C" fn hair_system_set_gravity_scale(
 #[unsafe(no_mangle)]
 pub extern "C" fn hair_system_remove(world: *mut WorldHandle, id: u32) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -374,7 +376,7 @@ pub extern "C" fn hair_system_strand_soft_body(
     strand_index: u32,
 ) -> u32 {
     ffi_guard(u32::MAX, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return u32::MAX;
         };

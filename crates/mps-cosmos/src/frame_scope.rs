@@ -1,82 +1,82 @@
-//! 帧作用域：把「体属于哪个参考系」从约定变成显式状态（P2，）。
+//! Frame scopes: turning "which frame a body belongs to" from a convention into explicit state (P2, ).
 //!
-//!  给了参考系图，
-//! 但帧图本身只是数学——没有任何体住在里面。本模块补上那一半：
+//!  provides the frame graph,
+//! but the frame graph by itself is only mathematics - no body lives in it. This module supplies the other half:
 //!
 //! ```text
-//! 权威状态：  (frame_id, 本帧坐标)         ← 小量，全尺度上 ~1e-16 相对精度
-//! 缓存视图：  rigid_body.translation       ← 根帧坐标，供给 arena / 查询 / 宿主
+//! authoritative state:  (frame_id, in-frame coordinates)  <- small quantities, ~1e-16 relative precision at every scale
+//! cached view:          rigid_body.translation        <- root-frame coordinates, for the arena / queries / the host
 //! ```
 //!
-//! # 为什么权威状态必须是帧内坐标
+//! # Why the authoritative state has to be in-frame coordinates
 //!
-//! `1e26 m` 处的 f64 ulp 是 `2.2e10 m`，60 秒的轨道运动（~450 km）在那个量级上
-//! **一个位都不动**（ 实测）。所以根帧坐标不能承载多尺度动力学，它只能是
-//! 一个给人看/给宿主读的缓存视图。`translation` 保留根帧坐标是有意的：arena、
-//! 无线电、洛希/希尔半径、`recenter` 全部按根帧读它，改成帧内坐标会让这些
-//! 地方**静默**算错。
+//! The f64 ulp at `1e26 m` is `2.2e10 m`, so 60 seconds of orbital motion (~450 km) at that magnitude moves
+//! **not a single bit** (measured). So root-frame coordinates cannot carry multi-scale dynamics; they can only be
+//! a cached view for humans and for the host to read. Keeping root-frame coordinates in `translation` is deliberate: the arena,
+//! radio, the Roche/Hill radii and `recenter` all read it as root-frame coordinates, and switching it to in-frame coordinates would make those
+//! places **silently** compute the wrong thing.
 //!
-//! # 边界（这三条是刻意的）
+//! # Boundaries (all three are deliberate)
 //!
-//! 1. **转动帧只支持一级。** 祖先帧也在转的情形需要逐跳坐标变换，本 crate 没有
-//!    实现，`assign` 直接拒绝（[`FrameError::NestedRotationNotSupported`]）。
-//!    近似在共轴时恰好正确、非共轴时静默算错——那是最难发现的 bug，所以拒绝。
-//! 2. **带帧体不进 `RapierForce` 路径。** 那条路径把力交给 rapier 的
-//!    semi-implicit Euler，积分发生在 `translation`（根帧）里，帧内精度无处安放。
-//!    `CosmosWorld::assign_frame` 在该模式下直接拒绝。
-//! 3. **跨帧不做接触。** rapier 的求解器按根帧坐标配对，跨帧接触需要在接触时刻
-//!    做变换，它做不到。带帧体的 collider 被分到「每帧一组」的碰撞组，与其它帧
-//!    互不作用（[`FrameScope::collision_groups_for`]）。当前 cosmos 不创建 collider，
-//!    所以这一步今天是空实现——钩子先就位，等 collider API 落地即可生效。
+//! 1. **Only one level of rotating frame is supported.** A rotating ancestor needs hop-by-hop coordinate transforms, which this crate does not
+//!    implement, so `assign` rejects it outright ([`FrameError::NestedRotationNotSupported`]).
+//!    The approximation is exactly right when the axes are coaxial and silently wrong when they are not - the hardest bug to find, hence the rejection.
+//! 2. **In-frame bodies never take the `RapierForce` path.** That path hands the forces to rapier's
+//!    semi-implicit Euler, so integration happens in `translation` (the root frame) and there is nowhere to put in-frame precision.
+//!    `CosmosWorld::assign_frame` rejects it outright in that mode.
+//! 3. **No contacts across frames.** rapier's solver pairs bodies by root-frame coordinates, and a cross-frame contact would need a
+//!    transform at the moment of contact, which it cannot do. In-frame bodies' colliders go into per-frame collision groups and do
+//!    not interact with other frames ([`FrameScope::collision_groups_for`]). cosmos creates no colliders today,
+//!    so this step is a no-op for now - the hook is in place and takes effect once the collider API lands.
 //!
-//! # 转动帧的动力学
+//! # Dynamics in a rotating frame
 //!
-//! 角速度为 `ω`（帧内度量，rad/s）的转动帧里，惯性系加速度 `a` 换成帧内加速度：
+//! In a rotating frame with angular velocity `ω` (measured in the frame, rad/s) the inertial acceleration `a` becomes the in-frame acceleration:
 //!
 //! ```text
 //! a_frame = a_inertial − 2·ω×v_frame − ω×(ω×r_frame)
-//!            └─── 科氏 ───┘   └──── 离心 ────┘
+//!            └── Coriolis ──┘   └── centrifugal ──┘
 //! ```
 //!
-//! 两项都只用**帧内**量（`r_frame`、`v_frame`）——这正是帧内坐标作为权威状态的
-//! 直接好处：不必先把它们抬到根帧（那会在大尺度上丢位）。
+//! Both terms use **in-frame** quantities only (`r_frame`, `v_frame`) - which is precisely the direct benefit of in-frame coordinates
+//! being the authoritative state: they never have to be lifted to the root frame first (which would lose bits at large scales).
 //!
-//! 欧拉力不需要：`ω` 在一步内视为常量（`dω/dt = 0`）。
+//! The Euler force is not needed: `ω` is treated as constant within a step (`dω/dt = 0`).
 //!
 
 use crate::frames::{FrameError, FrameGraph, FrameId};
 use crate::offset::{Offset, Position};
 use rapier3d::prelude::{Group, InteractionGroups, InteractionTestMode, RigidBodyHandle, Vector};
 
-/// 一个带帧体的权威状态：本帧坐标 + 速度。
+/// The authoritative state of one in-frame body: in-frame coordinates + velocity.
 ///
-/// 速度是**本帧**度量（不是根帧）：转动帧里两者不同，`v_frame` 才是积分器推进的
-/// 量，根帧速度要经 `v_root = v_frame + ω×r_frame + v_origin` 换算。
+/// The velocity is measured **in this frame** (not in the root frame): they differ in a rotating frame, and `v_frame` is what the integrator advances;
+/// the root-frame velocity is obtained via `v_root = v_frame + ω×r_frame + v_origin`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FrameLocalState {
-    /// 所属参考系。
+    /// The frame it belongs to.
     pub frame: FrameId,
-    /// 本帧里的坐标（米）。这是权威值。
+    /// Coordinates in this frame (metres). This is the authoritative value.
     pub position: Position,
-    /// 速度（m/s），**本帧**度量。无旋转帧下与根帧速度逐位相同。
+    /// Velocity (m/s), measured **in this frame**. Identical bit for bit to the root-frame velocity in a rotation-free frame.
     pub velocity: Vector,
 }
 
-/// 转动帧对单位质量的作用（科氏 + 离心），帧内度量。
+/// The effect of a rotating frame on unit mass (Coriolis + centrifugal), measured in the frame.
 ///
-/// `ω` 是帧的角速度（帧内度量，rad/s），`r` 是帧内坐标，`v` 是帧内速度：
+/// `ω` is the frame's angular velocity (measured in the frame, rad/s), `r` the in-frame coordinates and `v` the in-frame velocity:
 ///
 /// ```text
-/// 科氏：−2·ω × v
-/// 离心：−ω × (ω × r)
+/// Coriolis: −2·ω × v
+/// Centrifugal: −ω × (ω × r)
 /// ```
 ///
-/// 两者都是**伪力**：它们不出现在惯性系的力律里，而是「在非惯性系里写运动方程」
-/// 的修正项。所以它们在积分器的加速度评估**之后**叠加，而不是混进
-/// [`crate::integrator::total_acceleration`] 的力律序列——混进去会让
-/// 「力律只接收相对位移」这条分层失效，因为离心项依赖绝对 `r`。
+/// Both are **fictitious forces**: they do not appear in the inertial frame's force laws but are the correction terms of
+/// "writing the equations of motion in a non-inertial frame". They are therefore added **after** the integrator's acceleration
+/// evaluation instead of being mixed into the force-law sequence of [`crate::integrator::total_acceleration`] - mixing them in would break
+/// the layering rule "force laws only take relative displacements", because the centrifugal term depends on the absolute `r`.
 ///
-/// 见 。
+/// See .
 #[inline]
 pub fn rotational_inertial_acceleration(omega: Vector, r: Vector, v: Vector) -> Vector {
     if omega == Vector::ZERO {
@@ -87,86 +87,86 @@ pub fn rotational_inertial_acceleration(omega: Vector, r: Vector, v: Vector) -> 
     coriolis + centrifugal
 }
 
-/// 帧作用域：参考系图 + 每体的权威帧内状态。
+/// Frame scopes: the frame graph plus every body's authoritative in-frame state.
 ///
-/// 按 arena 槽号索引（与 `perturbations`、`kahan_state` 同一套约定）；删除刚体后
-/// 槽号会被 rapier 复用，所以 `CosmosWorld` 在移除刚体时必须 [`Self::forget`]。
+/// Indexed by arena slot number (the same convention as `perturbations` and `kahan_state`); after a rigid body is removed
+/// rapier reuses the slot number, so `CosmosWorld` must call [`Self::forget`] when it removes a rigid body.
 #[derive(Clone, Debug, Default)]
 pub struct FrameScope {
     graph: FrameGraph,
-    /// 按 arena 槽号的权威状态。`None` = 该体不做帧作用域（走根帧老路径）。
+    /// The authoritative state by arena slot number. `None` = this body has no frame scope (it runs the old root-frame path).
     states: Vec<Option<FrameLocalState>>,
-    /// 带帧体的句柄列表（热路径遍历用，避免每子步扫全体）。
+    /// The handles of in-frame bodies (for hot-path iteration, avoiding a scan of everything on every substep).
     framed: Vec<RigidBodyHandle>,
 }
 
 impl FrameScope {
-    /// 空作用域：没有帧（连根帧都没有），也没有带帧体。
+    /// An empty scope: no frame at all (not even a root) and no in-frame body.
     ///
-    /// `is_active() == false` 时 `CosmosWorld` 走与改动前**逐位相同**的路径。
+    /// While `is_active() == false` `CosmosWorld` runs a path that is **bit-identical** to the one before the change.
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// 参考系图（只读）。
+    /// The frame graph (read-only).
     pub fn graph(&self) -> &FrameGraph {
         &self.graph
     }
 
-    /// 参考系图（可变）：加帧、改帧原点。改帧原点**不会**移动已存的帧内坐标——
-    /// 这是帧内坐标作为权威状态的好处（改坐标系的定义不动物理）。
+    /// The frame graph (mutable): adding frames, changing frame origins. Changing a frame origin **does not** move the stored in-frame coordinates -
+    /// that is the benefit of in-frame coordinates being authoritative (redefining the coordinate system does not move the physics).
     pub fn graph_mut(&mut self) -> &mut FrameGraph {
         &mut self.graph
     }
 
-    /// 是否有任何体带帧。
+    /// Whether any body has a frame.
     ///
-    /// 热路径的门：`false` 时 `CosmosWorld` 完全不走帧逻辑，行为与改动前逐位一致。
+    /// The hot-path gate: while `false`, `CosmosWorld` takes no frame logic at all and behaves bit-identically to before the change.
     pub fn is_active(&self) -> bool {
         !self.framed.is_empty()
     }
 
-    /// 带帧体的句柄列表（顺序 = 分配顺序）。
+    /// The handles of in-frame bodies (order = assignment order).
     pub fn framed_handles(&self) -> &[RigidBodyHandle] {
         &self.framed
     }
 
-    /// 某体的权威状态；不带帧返回 `None`。
+    /// A body's authoritative state; returns `None` when it has no frame.
     pub fn state(&self, handle: RigidBodyHandle) -> Option<FrameLocalState> {
         let idx = handle.into_raw_parts().0 as usize;
         self.states.get(idx).copied().flatten()
     }
 
-    /// 某体是否带帧。
+    /// Whether a body has a frame.
     pub fn is_framed(&self, handle: RigidBodyHandle) -> bool {
         self.state(handle).is_some()
     }
 
-    /// 带帧体数。
+    /// Number of in-frame bodies.
     pub fn len(&self) -> usize {
         self.framed.len()
     }
 
-    /// 没有带帧体。
+    /// There are no in-frame bodies.
     pub fn is_empty(&self) -> bool {
         self.framed.is_empty()
     }
 
-    /// 把刚体登记到 `frame` 下，用它的**当前根帧坐标**作为起点（体不跳位）。
+    /// Register a rigid body under `frame`, using its **current root-frame coordinates** as the starting point (the body does not jump).
     ///
-    /// 拒绝情形（都是「会静默算错」而不是风格问题）：
-    /// - `frame` 不存在 → [`FrameError::UnknownFrame`]；
-    /// - 根帧坐标非有限 → [`FrameError::NonFiniteOrigin`]；
-    /// - 祖先帧也在转 → [`FrameError::NestedRotationNotSupported`]。
+    /// Rejected cases (all of them "would silently compute the wrong thing", not style issues):
+    /// - `frame` does not exist -> [`FrameError::UnknownFrame`];
+    /// - the root-frame coordinates are not finite -> [`FrameError::NonFiniteOrigin`];
+    /// - an ancestor frame is also rotating -> [`FrameError::NestedRotationNotSupported`].
     ///
-    /// # 什么时候**不能**用这个入口
+    /// # When this entrance **cannot** be used
     ///
-    /// 它靠「根帧坐标 − 帧原点」求帧内坐标，而这一步在根帧已经丢掉有效位时会
-    /// 得到**错的值**：体在 `1e26 m` 处的行星帧里、离帧原点 `7e6 m`，但
-    /// `1e26 + 7e6 == 1e26`（该量级 ulp 是 `2.2e10 m`），相减得 0。
+    /// It derives the in-frame coordinates from "root-frame coordinates − frame origin", and when the root frame has already lost
+    /// significant bits that step yields the **wrong value**: a body in a planet frame at `1e26 m`, `7e6 m` from the frame origin, gives
+    /// `1e26 + 7e6 == 1e26` (the ulp at that magnitude is `2.2e10 m`), so the subtraction gives 0.
     ///
-    /// 换句话说：**从根帧坐标反推帧内坐标，前提是根帧坐标本来就存得下它。**
-    /// 存不下时（正是帧作用域存在的理由）用 [`Self::assign_local`] 直接给帧内坐标。
+    /// In other words: **deriving in-frame coordinates from root-frame coordinates is only valid if the root-frame coordinates could hold them in the first place.**
+    /// When they cannot (which is exactly why frame scopes exist), use [`Self::assign_local`] to supply the in-frame coordinates directly.
     pub fn assign(
         &mut self,
         handle: RigidBodyHandle,
@@ -180,7 +180,7 @@ impl FrameScope {
         {
             return Err(FrameError::NonFiniteOrigin);
         }
-        // 一级转动检查：祖先也在转就没有可用的伪力公式。
+        // Single-level rotation check: with a rotating ancestor there is no usable fictitious-force formula.
         let omega = self.graph.check_single_level_rotation(frame)?;
         let root = self.graph.root_of(frame)?;
         let local = self
@@ -189,13 +189,13 @@ impl FrameScope {
         self.register(handle, frame, local, velocity, omega)
     }
 
-    /// 把刚体登记到 `frame` 下，**直接给帧内坐标**（不代表从根帧坐标反推）。
+    /// Register a rigid body under `frame`, **supplying the in-frame coordinates directly** (not derived from root-frame coordinates).
     ///
-    /// 这是多尺度场景的正确入口：帧内坐标是小量、总是存得下；根帧坐标只是缓存
-    /// 视图，从它反推会丢位（见 [`Self::assign`] 的说明）。
+    /// This is the correct entrance for multi-scale scenes: in-frame coordinates are small and always fit; root-frame coordinates are only a cached
+    /// view, and deriving from them loses bits (see the notes on [`Self::assign`]).
     ///
-    /// `velocity` 是**帧内**速度（转动帧下与根帧速度不同）。拒绝情形与
-    /// [`Self::assign`] 相同。
+    /// `velocity` is the **in-frame** velocity (different from the root-frame velocity in a rotating frame). The rejected cases are the same as
+    /// for [`Self::assign`].
     pub fn assign_local(
         &mut self,
         handle: RigidBodyHandle,
@@ -241,7 +241,7 @@ impl FrameScope {
         Ok(state)
     }
 
-    /// 某体所在帧的角速度（帧内度量）；不带帧或帧不转时为零。
+    /// The angular velocity of a body's frame (measured in the frame); zero when it has no frame or the frame does not rotate.
     pub fn angular_velocity_of(&self, handle: RigidBodyHandle) -> Vector {
         let Some(state) = self.state(handle) else {
             return Vector::ZERO;
@@ -252,9 +252,9 @@ impl FrameScope {
             .unwrap_or(Vector::ZERO)
     }
 
-    /// 带帧体的**伪力加速度**（科氏 + 离心），由积分器在力律之后叠加。
+    /// The **fictitious-force acceleration** of an in-frame body (Coriolis + centrifugal), added by the integrator after the force laws.
     ///
-    /// 静止帧返回 [`Vector::ZERO`]，调用方无需分支。
+    /// A non-rotating frame returns [`Vector::ZERO`], so the caller needs no branch.
     pub fn inertial_acceleration(&self, state: FrameLocalState) -> Vector {
         let omega = self
             .graph
@@ -264,11 +264,11 @@ impl FrameScope {
         rotational_inertial_acceleration(omega, state.position.to_vector(), state.velocity)
     }
 
-    /// 带帧体在**根帧**里的速度：`v_root = v_frame + ω×r_frame`（+ 帧原点速度，本
-    /// crate 的帧原点静止，故为零）。
+    /// The velocity of an in-frame body in the **root frame**: `v_root = v_frame + ω×r_frame` (+ the frame origin's velocity, which is zero
+    /// in this crate because frame origins are static).
     ///
-    /// 写回 `translation` 时用不到它（位姿只要位置），但 arena 回读与宿主查询要
-    /// 看到根帧速度，否则「帧内动、世界不动」的错觉会扩散到诊断里。
+    /// Writing back `translation` does not need it (a pose only needs a position), but arena read-back and host queries have to
+    /// see the root-frame velocity, otherwise the illusion of "moving in the frame, still in the world" spreads into diagnostics.
     pub fn root_velocity(&self, state: FrameLocalState) -> Vector {
         let omega = self
             .graph
@@ -278,7 +278,7 @@ impl FrameScope {
         state.velocity + omega.cross(state.position.to_vector())
     }
 
-    /// 更新带帧体的帧内位置（积分器写回用）。
+    /// Update the in-frame position of an in-frame body (used by the integrator's write-back).
     pub fn set_local_position(&mut self, handle: RigidBodyHandle, position: Position) {
         let idx = handle.into_raw_parts().0 as usize;
         if let Some(Some(state)) = self.states.get_mut(idx) {
@@ -286,7 +286,7 @@ impl FrameScope {
         }
     }
 
-    /// 更新带帧体的速度。
+    /// Update the velocity of an in-frame body.
     pub fn set_velocity(&mut self, handle: RigidBodyHandle, velocity: Vector) {
         let idx = handle.into_raw_parts().0 as usize;
         if let Some(Some(state)) = self.states.get_mut(idx) {
@@ -294,30 +294,30 @@ impl FrameScope {
         }
     }
 
-    /// **跨帧重挂**（彗星捕获 / 逃逸，）。
+    /// **Re-parent across frames** (comet capture / escape, ).
     ///
-    /// 把一个带帧体的权威状态从 `old_frame` 换到 `new_frame`，坐标经**最近公共
-    /// 祖先**换算，速度按伪力关系换基：
+    /// Move an in-frame body's authoritative state from `old_frame` to `new_frame`, converting the coordinates through the **nearest common
+    /// ancestor** and rebasing the velocity through the fictitious-force relation:
     ///
     /// ```text
     /// v_new = v_old + (ω_old × r_old) − (ω_new × r_new)
     /// ```
     ///
-    /// 右边两项是各自帧相对惯性系的牵连速度。这样换基是**物理等价**的：
-    /// 同一个惯性速度，只是换了个坐标系去描述它。静止帧下两项都为零，退化成一
-    /// 次纯位置换算（逐位一致）。
+    /// the two terms on the right are the transport velocities of each frame relative to the inertial frame. This rebasing is **physically equivalent**:
+    /// the same inertial velocity, merely described in another coordinate system. In non-rotating frames both terms are zero and it degenerates into
+    /// a pure position conversion (bit-identical).
     ///
-    /// # 为什么必须走 NCA
+    /// # Why the NCA is mandatory
     ///
-    /// 彗星从恒星系（`1e16 m` 尺度）被行星捕获时，旧坐标在恒星系是小量、新坐标
-    /// 在行星系也是小量，但**中间那段 `1.5e11 m` 的差**只能在行星-恒星的公共
-    /// 祖先里算。绕根会让两边都变成 `1e26` 量级，`1.6e10 m` 的 ulp 直接把捕获
-    /// 后的轨道打成噪声。
+    /// When a comet is captured by a planet out of a star system (`1e16 m` scale), the old coordinates are small in the star system and the new ones
+    /// are small in the planet system too, but **the `1.5e11 m` difference in between** can only be computed in the planet-star common
+    /// ancestor. Going around the root would put both sides at `1e26`, where the `1.6e10 m` ulp turns the post-capture
+    /// orbit into noise.
     ///
-    /// # 拒绝情形
+    /// # Rejected cases
     ///
-    /// 体不带帧（`handle` 没有权威状态）、旧帧与新帧不同根、新帧存在嵌套转动。
-    /// 任一失败都**不改任何状态**——捕获失败比捕获到错的位置好。
+    /// The body has no frame (`handle` has no authoritative state), the old and new frames have different roots, or the new frame has a nested rotation.
+    /// Any failure **changes no state at all** - a failed capture beats capturing into the wrong position.
     ///
     pub fn reparent(
         &mut self,
@@ -328,13 +328,13 @@ impl FrameScope {
         if old.frame == new_frame {
             return Ok(old);
         }
-        // 嵌套转动检查放在最前：它失败时不产生任何部分写入。
+        // The nested-rotation check comes first: when it fails, no partial write has happened.
         self.graph.check_single_level_rotation(new_frame)?;
 
-        // 位置：NCA 换算（路径最短、舍入最少）。
+        // Position: NCA conversion (shortest path, least rounding).
         let new_position = self.graph.position_in(new_frame, old.position, old.frame)?;
 
-        // 速度：减去旧帧牵连速度、加上新帧牵连速度。
+        // Velocity: subtract the old frame's transport velocity and add the new frame's.
         let omega_of = |f: FrameId| {
             self.graph
                 .frame(f)
@@ -356,7 +356,7 @@ impl FrameScope {
         Ok(state)
     }
 
-    /// 取消某体的帧作用域（回到根帧老路径）。返回被取消的状态。
+    /// Remove a body's frame scope (back to the old root-frame path). Returns the state that was removed.
     pub fn detach(&mut self, handle: RigidBodyHandle) -> Option<FrameLocalState> {
         let idx = handle.into_raw_parts().0 as usize;
         let prev = self.states.get_mut(idx)?.take()?;
@@ -364,11 +364,11 @@ impl FrameScope {
         Some(prev)
     }
 
-    /// 遗忘某体（刚体被移除时调用，防槽号复用后旧帧冒充新帧）。
+    /// Forget a body (called when a rigid body is removed, so a reused slot cannot pass an old frame off as a new one).
     ///
-    /// 与 `packed u64` 句柄的代数问题同源（ 的教训）：rapier 的
-    /// `Arena::remove` 会留下墓碑并复用槽号，不清就会读到一个属于**旧体**的
-    /// 帧内状态。
+    /// The same root cause as the arithmetic problem of `packed u64` handles (the lesson): rapier's
+    /// `Arena::remove` leaves a tombstone and reuses the slot number, so without clearing it you read in-frame state belonging to an
+    /// **old body**.
     pub fn forget(&mut self, handle: RigidBodyHandle) {
         let idx = handle.into_raw_parts().0 as usize;
         if let Some(slot) = self.states.get_mut(idx) {
@@ -377,7 +377,7 @@ impl FrameScope {
         self.framed.retain(|h| *h != handle);
     }
 
-    /// 帧内坐标 → 根帧坐标（缓存视图）。
+    /// In-frame coordinates -> root-frame coordinates (the cached view).
     pub fn root_position(
         &self,
         handle: RigidBodyHandle,
@@ -388,9 +388,9 @@ impl FrameScope {
         self.graph.position_in(root, state.position, state.frame)
     }
 
-    /// 两个带帧体之间的位移，在它们的**最近公共祖先**里算（从 `b` 指向 `a`）。
+    /// Displacement between two in-frame bodies, computed in their **nearest common ancestor** (pointing from `b` to `a`).
     ///
-    /// 这是跨帧引力唯一正确的入口：直接拿两根帧坐标相减等于把两套坐标系混用。
+    /// This is the only correct entrance for cross-frame gravity: subtracting the two root-frame coordinates directly mixes two coordinate systems.
     pub fn separation(
         &self,
         a: RigidBodyHandle,
@@ -404,10 +404,10 @@ impl FrameScope {
         )
     }
 
-    /// 带帧体到「根帧坐标点」的位移，在 `frame` 里算。
+    /// Displacement from an in-frame body to "a root-frame coordinate point", computed in `frame`.
     ///
-    /// 用于把根帧里的天体/n-body 源换算到带帧体的坐标系里（源本身不带宽坐标
-    /// 时，它的根帧坐标就是 `position`）。
+    /// Used to convert celestial / n-body sources given in root coordinates into an in-frame body's coordinate system (when the source itself
+    /// carries no frame, its root-frame coordinates are just `position`).
     pub fn offset_to_root_point(
         &self,
         handle: RigidBodyHandle,
@@ -428,17 +428,17 @@ impl FrameScope {
         )))
     }
 
-    /// 带帧体的碰撞分组：**每帧一组，只与同帧作用**。
+    /// Collision groups for an in-frame body: **one group per frame, interacting only within the same frame**.
     ///
-    /// 返回 `None` 表示该体不带帧（调用方应保持原有分组不动）。分组位取
-    /// `1 + frame.index() % 31`（bit 1..31），**刻意避开 bit 0**：rapier 的
-    /// `Group::GROUP_1`（bit 0）是不带帧体的默认 membership，占了它会让
-    /// 「不带帧体 ↔ frame 0 体」意外通过双向测试（不带帧体 filter 是 `ALL`），
-    /// 等于给跨帧接触漏一个后门。
+    /// Returning `None` means the body has no frame (the caller should leave the existing groups alone). The group bit is
+    /// `1 + frame.index() % 31` (bits 1..31), **deliberately avoiding bit 0**: rapier's
+    /// `Group::GROUP_1` (bit 0) is the default membership of bodies without a frame, and taking it would let
+    /// "frame-less body <-> frame 0 body" accidentally pass the two-way test (the frame-less filter is `ALL`),
+    /// leaving a back door for cross-frame contacts.
     ///
-    /// 规则比 [`FrameGraph::can_interact`] **更严**：层级闸门允许祖先/后代帧
-    /// 相互作用（远场引力需要），但求解器接触只在同帧成立——跨帧接触需要在
-    /// 接触时刻做坐标变换，rapier 的接触求解器做不到。
+    /// The rule is **stricter** than [`FrameGraph::can_interact`]: the level gate allows ancestor/descendant frames to
+    /// interact (far-field gravity needs that), but solver contacts only make sense within one frame - a cross-frame contact would need a
+    /// coordinate transform at the moment of contact, and rapier's contact solver cannot do that.
     pub fn collision_groups_for(&self, handle: RigidBodyHandle) -> Option<InteractionGroups> {
         let s = self.state(handle)?;
         let group = Group::from_bits_truncate(Self::frame_group_bit(s.frame));
@@ -449,7 +449,7 @@ impl FrameScope {
         ))
     }
 
-    /// 帧对应的碰撞组位：`1 + index % 31`，避开 bit 0 与「不带帧默认组」冲突。
+    /// Collision-group bit for a frame: `1 + index % 31`, avoiding a clash with the frame-less default group in bit 0.
     fn frame_group_bit(frame: FrameId) -> u32 {
         1u32 << (1 + frame.index() % 31)
     }

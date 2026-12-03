@@ -309,38 +309,38 @@ fn world_step_performance_matrix() {
     std::fs::write(root.join("world-step-matrix-raw.csv"), raw).unwrap();
 }
 
-/// Jolt/Rapier 跨引擎对比基准（`#[ignore]`，与 `world_step_performance_matrix`
-/// 同协议：release、--test-threads=1、10 轮轮换取 p50/p95）。
+/// Jolt/Rapier cross-engine comparison benchmark (`#[ignore]`, same protocol as `world_step_performance_matrix`
+/// : release, --test-threads=1, 10 rotating rounds taking p50/p95).
 ///
-/// **对比方法**（ 之后的定论：Jolt 是 C++，不编进本仓库）：
-/// 1. 本测试用**与 Jolt 官方 Testbed 基准同构的场景**（10k 刚体球堆 +
-///    solver 迭代扫描）跑 mps 的 `world_step`，输出标准化 CSV
-///    `target/engine-compare-mps.csv`：每步墙钟毫秒（p50/p95/mean）、
-///    CPU%、阶段分解（broad/narrow/solver）。
-/// 2. 同机同场景的 Jolt 数字由 Jolt 官方 `PerformanceTest`（JoltPhysics 仓库
-///    `Testbed/Tests/PerformanceTest.cpp`，默认 4×4×4 堆叠 ×N）或自建
-///    `jolt::PerformanceTest` 采集，填进 `docs/evidence/engine-compare.md`
-///    的对照表。两张表同负载、同迭代数（Jolt 12 vs mps 12）、同 sleeping
-///    策略才可比。
-/// 3. 结论记录进 evidence 文档（日期、commit、CPU 型号、频率），不进 CI。
+/// **Comparison method** (the conclusion drawn afterwards: Jolt is C++ and is not compiled into this repo):
+/// 1. This test runs mps's `world_step` on **a scene isomorphic to the official Jolt Testbed benchmark** (a 10k rigid-body ball pile +
+///    a solver-iteration sweep) and prints a standardized CSV
+///    `target/engine-compare-mps.csv`: wall-clock ms per step (p50/p95/mean),
+///    CPU%, and a phase breakdown (broad/narrow/solver).
+/// 2. The Jolt numbers for the same scene on the same machine come from Jolt's official `PerformanceTest` (JoltPhysics repo,
+///    `Testbed/Tests/PerformanceTest.cpp`, default 4x4x4 stack xN) or a home-made
+///    `jolt::PerformanceTest`, and are filled into the comparison table in `docs/evidence/engine-compare.md`
+///    . The two tables are comparable only with the same load, the same iteration count (Jolt 12 vs mps 12) and the same sleeping
+///    policy.
+/// 3. Conclusions are recorded in the evidence doc (date, commit, CPU model, clock), not in CI.
 ///
-/// 场景刻意与 Jolt PerformanceTest 对齐：立方体堆叠（有休眠收益）而非
-/// 本文件主矩阵的无限反弹球对（无休眠、纯 solver 压力）——前者是 MC 服务器
-/// 的真实负载形态。
+/// The scene is deliberately aligned with Jolt's PerformanceTest: a cube stack (which benefits from sleeping) rather than
+/// this file's main matrix of infinitely bouncing ball pairs (no sleeping, pure solver stress) - the former is the MC server's
+/// real load shape.
 #[test]
 #[ignore = "cross-engine compare; run alone with --release --test-threads=1 --nocapture"]
 fn engine_benchmark_vs_jolt_protocol() {
     if cfg!(debug_assertions) {
         panic!("run the engine compare with --release");
     }
-    // Jolt PerformanceTest 默认 4 级金字塔 × 每级 4×4（共 ~100 动态体 +
-    // 地面）；这里放大到 MC 服务器量级：N×N 网格立方体落在静态地面上。
+    // Jolt's PerformanceTest defaults to a 4-level pyramid x 4x4 per level (~100 dynamic bodies +
+    // the ground); here it is scaled up to MC-server magnitude: an N x N grid of cubes on static ground.
     let side = std::env::var("MPS_COMPARE_SIDE")
         .map(|v| v.parse::<usize>().expect("MPS_COMPARE_SIDE must be usize"))
-        .unwrap_or(40); // 40×40 = 1600 立方体，接近 Jolt 大场景
+        .unwrap_or(40); // 40x40 = 1600 cubes, close to Jolt's large scene
     let steps = std::env::var("MPS_COMPARE_STEPS")
         .map(|v| v.parse::<usize>().expect("MPS_COMPARE_STEPS must be usize"))
-        .unwrap_or(600); // 10 秒模拟，够休眠稳定
+        .unwrap_or(600); // 10 s of simulation, enough for sleeping to settle
     assert!(side > 0 && steps > 0);
 
     let mut wall = Vec::with_capacity(10);
@@ -351,10 +351,10 @@ fn engine_benchmark_vs_jolt_protocol() {
             z: 0.0,
         }));
         let w = unsafe { &mut (*world.0).inner };
-        // 静态地面。
+        // Static ground.
         w.colliders
             .insert(ColliderBuilder::cuboid(1e4, 0.5, 1e4).build());
-        // side×side 立方体堆（间隔略大于边长，避免初始穿插）。
+        // A side x side cube stack (spacing slightly larger than the edge length to avoid initial interpenetration).
         let spacing = 1.1;
         for i in 0..side {
             for j in 0..side {
@@ -374,12 +374,12 @@ fn engine_benchmark_vs_jolt_protocol() {
                 );
             }
         }
-        // solver 迭代对齐 Jolt 默认 12。
+        // Align solver iterations with Jolt's default of 12.
         assert_eq!(
             world_apply_runtime_settings(world.0, 12, 1, 0, 0, 0, 1),
             Bool::TRUE
         );
-        // 预热 60 步（落定+休眠），不计入计时——与 Jolt 采集方式一致。
+        // Warm up 60 steps (settle + sleep), not counted in the timing - same as Jolt's collection method.
         for _ in 0..60 {
             world_step(world.0, 1.0 / 60.0);
         }
@@ -388,7 +388,7 @@ fn engine_benchmark_vs_jolt_protocol() {
             world_step(world.0, 1.0 / 60.0);
         }
         wall.push(start.elapsed().as_secs_f64() * 1000.0 / steps as f64);
-        drop(world); // World RAII 统一销毁（手动 destroy 会 double-free）
+        drop(world); // World RAII handles destruction uniformly (a manual destroy would double-free)
     }
     wall.sort_by(f64::total_cmp);
     let p50 = wall[4];
@@ -400,7 +400,7 @@ fn engine_benchmark_vs_jolt_protocol() {
         side * side,
     );
 
-    // 标准化输出：docs/evidence/engine-compare.md 的采集脚本消费这个 CSV。
+    // Standardized output: the collection script for docs/evidence/engine-compare.md consumes this CSV.
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
     std::fs::create_dir_all(&root).unwrap();
     let csv = format!(
@@ -410,52 +410,52 @@ fn engine_benchmark_vs_jolt_protocol() {
     std::fs::write(root.join("engine-compare-mps.csv"), csv).unwrap();
 }
 
-/// 轻量性能回归守门（CI 默认跑，非 `#[ignore]`）。
+/// Lightweight performance-regression gate (runs in CI by default, not `#[ignore]`).
 ///
-/// 与 `world_step_performance_matrix`（release 手动跑）互补：这个场景在
-/// debug profile 下也能跑，不追求绝对数字，只抓**数量级**回归——某次改动
-/// 若让步进成本随体数超线性爆炸（典型的 per-step 全量重建），这里直接红。
+/// Complementary to `world_step_performance_matrix` (run manually in release): this scene also runs
+/// under the debug profile and does not chase absolute numbers, only **order-of-magnitude** regressions - a change that
+/// makes step cost explode superlinearly with body count (typically a full rebuild every step) goes red here.
 ///
-/// ## 为什么必须是 128→512，而不是 32→128
+/// ## Why it must be 128→512 and not 32→128
 ///
-/// `parallel::PAR_MIN_ITEMS` 恰好是 128。原先的锚点「32 体 对 128 体」因此
-/// 横跨了并行阈值——**32 体走串行、128 体走并行**，比值里混进了并行加速比，
-/// 而加速比等于机器核数。实测同一提交：本机 12 线程 4.69×（best-of-3）稳过，
-/// macOS runner（3–4 核）8.3× 直接越过 8× 阈值。这不是回归，是锚点选错。
+/// `parallel::PAR_MIN_ITEMS` is exactly 128. The original anchor "32 bodies vs 128 bodies" therefore
+/// straddled the parallel threshold - **32 bodies ran serially and 128 bodies in parallel**, so the ratio mixed in the parallel speed-up,
+/// and the speed-up equals the machine's core count. Measured on the same commit: this machine with 12 threads passed stably at 4.69x (best-of-3),
+/// while the macOS runner (3-4 cores) hit 8.3x and crossed the 8x threshold. That was not a regression but a badly chosen anchor.
 ///
-/// 同机实测（12 线程，20 步，体数一律 4× 增长，best-of-3）：
+/// Measured on one machine (12 threads, 20 steps, body counts growing 4x each time, best-of-3):
 ///
-/// | 场景对 | 两侧路径 | 12 线程 | 3 线程 |
+/// | Scene pair | Paths on both sides | 12 threads | 3 threads |
 /// | --- | --- | --- | --- |
-/// | 32→96   | 都串行 | 3.00 | 2.83 |
-/// | 32→128  | 串行 / 并行 | 4.69 | — |
-/// | 128→512 | 都并行 | 2.59 | 3.23 |
+/// | 32→96   | both serial | 3.00 | 2.83 |
+/// | 32→128  | serial / parallel | 4.69 | — |
+/// | 128→512 | both parallel | 2.59 | 3.23 |
 ///
-/// 取 **128→512**：两端同在并行侧，比值不再随核数漂移（12 核 2.59、3 核
-/// 3.23，相对 8× 阈值余量都很大）。理想线性比值 4×，阈值 8× 即「超过线性
-/// 2× 就算回归」。
+/// **128→512** is chosen: both ends are on the parallel side, so the ratio no longer drifts with core count (2.59 on 12 cores, 3
+/// cores give 3.23 - both far from the 8x threshold). The ideal linear ratio is 4x, and the 8x threshold means "more than
+/// 2x worse than linear counts as a regression".
 ///
-/// ## 这个守卫的已知局限（别指望它更多）
+/// ## Known limitations of this guard (do not expect more from it)
 ///
-/// 它对**注入式**的 per-step O(n²) 检测力很弱：实测人为让每步为每个体重算
-/// 全体派生量，32→96 的比值只从 2.40 抬到 3.11——一步物理本身的成本远大于
-/// 那点注入。根因是「每步分配 / 全量重建」这类回归在计时代价上被真正的物理
-/// 工作量稀释。要精确抓它们得数分配次数，但 `mps-test` 是单个测试二进制，
-/// 装 `#[global_allocator]` 会污染同文件里其余 1600+ 个测试（`precision_ladder.rs`
-/// 顶部已就此定过调子：用 `dhat` / `heaptrack` 这类外部工具，不要装钩子）。
+/// It is weak at detecting **injected** per-step O(n²): making every step recompute all derived quantities for every body
+/// only raised the 32→96 ratio from 2.40 to 3.11, because the cost of one physics step itself dwarfs
+/// that injection. The root cause is that regressions like "allocate every step / full rebuild" are diluted in timing cost by the real physics
+/// workload. Catching them precisely would require counting allocations, but `mps-test` is a single test binary and
+/// installing a `#[global_allocator]` would contaminate the other 1600+ tests in the same binary (`precision_ladder.rs`
+/// has already set the tone on this at its top: use external tools like `dhat` / `heaptrack`, do not install hooks).
 ///
-/// 也试过「读 `FrameWorkBuffers` 各 scratch 的容量，断言稳态不增长」这条
-/// 结构路线：容量是分配的间接代理，而 `world_step` 用 `mem::take` 拿走缓冲、
-/// 用完放回，注入 `shrink_to_fit()` 后 `facade` 会重新 reserve 回同样容量，
-/// 断言照样绿。**间接代理在这里失效，所以没有采用。**
+/// The structural route "read the capacity of each `FrameWorkBuffers` scratch and assert it does not grow in the steady state"
+/// was also tried: capacity is an indirect proxy for allocation, and `world_step` takes the buffers with `mem::take` and
+/// puts them back, so after injecting `shrink_to_fit()` the `facade` reserves the same capacity again and
+/// the assertion stays green. **The indirect proxy fails here, so it was not adopted.**
 ///
-/// 绝对性能与 S 曲线留给 `world_step_performance_matrix` / `engine_benchmark_*`
-/// ——都是 `#[ignore]`，release 手动跑，本来就不该进 CI 默认集。
+/// Absolute performance and the S-curve are left to `world_step_performance_matrix` / `engine_benchmark_*`
+/// - all `#[ignore]`, run manually in release, and they never belonged in the default CI set anyway.
 #[test]
 fn performance_smoke_guard_step_cost_scales_linearly() {
     let steps = 20;
-    // 两端都在 `parallel::PAR_MIN_ITEMS`(128) 之上：比值只反映算法扩展性，
-    // 不混入并行加速比（=机器核数）。见函数文档的实测表。
+    // Both ends are above `parallel::PAR_MIN_ITEMS`(128): the ratio reflects algorithmic scaling only and
+    // does not mix in the parallel speed-up (= machine core count). See the measured table in the function docs.
     const SMALL: usize = 128;
     const LARGE: usize = 512;
     const ROUNDS: usize = 3;
@@ -478,7 +478,7 @@ fn performance_smoke_guard_step_cost_scales_linearly() {
         best_large = best_large.min(start.elapsed().as_secs_f64());
     }
     let (t_small, t_large) = (best_small, best_large);
-    // 体数 4×：工作量 ≈ 4×。允许到 8× —— 超过说明出现超线性回归。
+    // Body count x4: work ~ 4x. Up to 8x is allowed - beyond that indicates a superlinear regression.
     let ratio = t_large / t_small.max(1e-9);
     assert!(
         ratio < 8.0,
@@ -486,8 +486,8 @@ fn performance_smoke_guard_step_cost_scales_linearly() {
          (ideal 4x, allowed < 8x); best of {ROUNDS} rounds was {t_small:.4}s → {t_large:.4}s; \
          suspect a per-step O(n²) rebuild in the hot path"
     );
-    // 绝对下限守门：512 体 20 步在 debug 下通常 ~1s；> 20s 说明有病态
-    // 回归（debug 波动大，阈值极宽——只抓数量级劣化）。
+    // Absolute lower-bound gate: 512 bodies and 20 steps take ~1s in debug; > 20s indicates a pathological
+    // regression (debug is noisy, so the threshold is very wide - it only catches order-of-magnitude degradation).
     assert!(
         t_large < 20.0,
         "{LARGE} bodies × 20 steps took {t_large:.2}s in debug; a pathological regression \

@@ -1,240 +1,287 @@
-//! ABI 探针与兼容层 cdylib（`mps_ffm_probe` 或被 Java 宿主以任意名加载）。
+//! ABI probe and compatibility cdylib (loaded as `mps_ffm_probe`, or under any
+//! name a Java host prefers).
 //!
-//! 职责：
-//! 1. **ABI 版本探针**：`abi_version` / `abi_supports_ffm` / `abi_supports_jni`
-//!    —— JVM 侧（FFM `Linker` 或 JNI `System.loadLibrary`）加载后先调这组
-//!    函数确认符号面一致，防止"每次都失效"式的静默 ABI 漂移。
-//! 2. **公式层错误通道**：`last_error_*` / `error_code_name` 从本 cdylib
-//!    也导出——mps-formula 的 ~200 个纯公式 C 入口（`chaos_*`、`em_*`、
-//!    `wo_*`、`rel_*`…）是 JVM 可以**不经 mps-core 的世界 API** 直接 FFM
-//!    链接的；此前这些入口的错误槽只能通过 mps-core cdylib 的
-//!    `last_error_*` 读，宿主只加载探针库 + 公式函数时拿不到错误详情。
-//!    本库静态链接了同一份 mps-formula（槽实现同源），导出同一组符号后
-//!    宿主从本库链接公式函数时错误读写在同一槽上闭环。
+//! Responsibilities:
 //!
-//! **槽配对语义**：thread-local 槽按 **cdylib 实例**隔离——一个 JVM 里同时
-//! 加载 `mps_rigid_body`（mps-jni）和本库时，两边各有一份 mps-formula 静态
-//! 代码，槽不共享。从哪个库链接公式函数，就从哪个库读 `last_error_*`。
-//! `abi_error_slot_note` 导出这条规则的机器可读文本。
+//! 1. **ABI version probe**: `abi_version` / `abi_supports_ffm` /
+//!    `abi_supports_jni`. A JVM host (FFM `Linker` or JNI
+//!    `System.loadLibrary`) calls these right after loading to confirm the symbol
+//!    surface matches, instead of discovering a silent ABI drift as a failure
+//!    later.
+//! 2. **Formula-layer error channel**: `last_error_*` / `error_code_name` are
+//!    exported here too. The roughly 200 pure-formula C entry points of
+//!    `mps-formula` (`chaos_*`, `em_*`, `wo_*`, `rel_*`, ...) can be linked
+//!    directly from the JVM through FFM without going through `mps-core`'s world
+//!    API, and a host that loads only this probe plus the formula functions could
+//!    not read their error slot before. This library statically links the same
+//!    `mps-formula`, so the slot the formula entry points write is the slot these
+//!    accessors read.
+//!
+//! **Slot pairing**: the thread-local slot is per **cdylib instance**. A JVM that
+//! loads both `mps_rigid_body` (mps-jni) and this library has two copies of the
+//! `mps-formula` statics, and the slots are not shared. Read `last_error_*` from
+//! the same library that produced the error. `abi_error_slot_note` exports that
+//! rule as machine-readable text.
 
 use mps_core::rapier::error as er;
 use mps_core::rapier::ffi::Bool;
 
-/// 顶层符号面的版本。宿主加载后先比这个值，不一致就拒绝工作。
+/// Version of the top-level symbol surface. A host compares this after loading
+/// and refuses to work on a mismatch.
 ///
-/// # 版本史
+/// # Version history
 ///
-/// - **v1** 初始探针面；
-/// - **v2** 纯增量（只加符号，改旧符号语义不动）；
-/// - **v3****破坏性**：cosmos 层级插入「宇宙域」一级，
-///   `COSMOS_LEVEL_*` 从 `0..=6` 变成 `0..=7`（星系 1→2、星域 2→3、
-///   标定点 3→4、恒星 4→5、行星 5→6、卫星 6→7），深度预算 6→7，
-///   cosmos arena 的 `BODY_SLOT_STRIDE` 160→256。按旧值硬编码层级号或槽偏移的
-///   宿主必须重编——这正是升版本号要拦的事。
-///
+/// - **v1** initial probe surface;
+/// - **v2** additive only (new symbols, no change to existing semantics);
+/// - **v3** **breaking**: Cosmos gained a "cosmic domain" level, so
+///   `COSMOS_LEVEL_*` moved from `0..=6` to `0..=7` (galaxy 1→2, sector 2→3,
+///   barycenter 3→4, star 4→5, planet 5→6, satellite 6→7), the depth budget went
+///   from 6 to 7, and the Cosmos arena slot stride went from 160 to 256. A host
+///   that hard-codes the old level numbers or slot offsets must be rebuilt —
+///   which is exactly what the version bump is for.
 pub const ABI_VERSION: u32 = 3;
 
 #[unsafe(no_mangle)]
 pub extern "C" fn abi_version() -> u32 {
-    ABI_VERSION
+    er::ffi_guard(0, || ABI_VERSION)
 }
 
-/// FFM 通道可用性：本库是标准 `extern "C"` 面，FFM `Linker::downcall` 直接可调。
+/// FFM availability: this library is a plain `extern "C"` surface, so an FFM
+/// `Linker::downcall` reaches it directly.
 #[unsafe(no_mangle)]
 pub extern "C" fn abi_supports_ffm() -> Bool {
-    Bool::TRUE
+    er::ffi_guard(Bool::FALSE, || Bool::TRUE)
 }
 
-/// JNI 通道可用性：JNI 符号面由 `mps_rigid_body`（mps-jni）承担；本库不带
-/// `Java_*` 符号，JNI 宿主应加载 mps-jni。显式返回 FALSE 让探针不再靠
-/// "加载失败" 才发现。
+/// JNI availability: the JNI symbol surface belongs to `mps_rigid_body`
+/// (mps-jni). This library carries no `Java_*` symbols, so a JNI host should load
+/// mps-jni. Returning FALSE explicitly means a probe no longer has to discover
+/// that through a failed load.
 #[unsafe(no_mangle)]
 pub extern "C" fn abi_supports_jni() -> Bool {
-    Bool::FALSE
+    er::ffi_guard(Bool::FALSE, || Bool::FALSE)
 }
 
-/// 公式层 C ABI 是否已进入本库的探针覆盖：宿主可以据此判断"公式错误槽在
-/// 本库可读"。ABI v2 起恒为 TRUE。
+/// Whether the formula-layer C ABI is inside this library's probe coverage: a
+/// host can use it to decide "the formula error slot is readable from here".
+/// Always TRUE since ABI v2.
 #[unsafe(no_mangle)]
 pub extern "C" fn abi_supports_formula_ffi() -> Bool {
-    Bool::TRUE
+    er::ffi_guard(Bool::FALSE, || Bool::TRUE)
 }
 
-/// 错误槽配对语义的静态说明（供探针/日志打印）：同 JVM 内 mps-jni 与 mps-ffm
-/// 两个 cdylib 的 thread-local 错误槽互不共享，读错误必须从写入它的同一个
-/// 库读。返回指针 'static，不可写、不可释放。
+/// Machine-readable description of the slot-pairing rule (for probes and logs):
+/// inside one JVM the thread-local error slots of the mps-jni and mps-ffm
+/// cdylibs are not shared, so an error must be read from the library that
+/// reported it. The returned pointer is `'static`, read-only and must not be
+/// freed.
 ///
 /// # Safety
-/// 无参数；返回的指针指向 'static NUL 结尾字符串，只读、不释放。
+///
+/// Takes no arguments. The returned pointer refers to a `'static`
+/// NUL-terminated string owned by this library: read-only, never freed by the
+/// caller.
 #[unsafe(no_mangle)]
 pub extern "C" fn abi_error_slot_note() -> *const std::os::raw::c_char {
-    c"errors are thread-local per cdylib; read last_error_* from the same library that reported the error".as_ptr()
+    er::ffi_guard(std::ptr::null(), || {
+        c"errors are thread-local per cdylib; read last_error_* from the same library that reported the error".as_ptr()
+    })
 }
 
 // ---------------------------------------------------------------------------
-// 公式层错误通道：`last_error_code` / `last_error_message` / `last_error_clear`
-// / `error_code_name` 不在此重复定义——mps-core rlib 里它们已带 `#[no_mangle]`，
-// 链接进本 cdylib 后自动出现在导出表。本库静态链接的 mps-formula 与 mps-core
-// 是同一份编译单元，公式入口写的槽就是这四个访问器读的槽：闭环成立。
-// （若未来 mps-core 不再传递导出，可在此以 #[no_mangle] 转发补齐——注意不要
-// 与 rlib 符号重复定义，否则 MSVC LNK2005。）
+// Formula-layer error channel: `last_error_code` / `last_error_message` /
+// `last_error_clear` / `error_code_name` are not redefined here. They already
+// carry `#[no_mangle]` in the mps-core rlib and therefore appear in this
+// cdylib's export table once linked. The `mps-formula` statically linked here and
+// the one inside mps-core are the same compilation unit, so the slot the formula
+// entries write is the slot these four accessors read.
+//
+// (If mps-core ever stops re-exporting them, forward them here with
+// `#[no_mangle]` — but do not define a symbol the rlib already defines, or MSVC
+// reports LNK2005.)
 // ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
-// 公式层冒烟探针：宿主加载后调一次，确认公式 C ABI 在本库真的可调、错误槽
-// 真的可读（非法输入 → ERR_INVALID_ARGUMENT → last_error_code 返回 2）。
-// 返回 ERR_OK 表示整链路健康；否则返回非零码，Java 侧可判定"公式层失效"。
+// Formula-layer smoke probe: a host calls this once after loading to confirm the
+// formula C ABI is really callable and the error slot is really readable
+// (invalid input -> ERR_INVALID_ARGUMENT -> `last_error_code` returns 2).
+// ERR_OK means the whole chain is healthy; any other code lets the Java side
+// conclude "the formula layer is broken".
 // ---------------------------------------------------------------------------
 
 /// # Safety
-/// 无参数；无副作用（探针内部 clear 错误槽）。
+///
+/// Takes no arguments and has no side effects (the probe clears the error slot
+/// itself).
 #[unsafe(no_mangle)]
 pub extern "C" fn abi_formula_ffi_healthcheck() -> u32 {
-    use mps_formula::error::{ERR_INVALID_ARGUMENT, ERR_OK};
-    er::last_error_clear();
-    // 走一个真实的公式 C 入口（wo_wavenumber）：非法输入 → NaN 哨兵 + 槽写
-    // ERR_INVALID_ARGUMENT；合法输入 → 确定值 + 槽清回 OK。两段都过才算健康。
-    let bad = mps_formula::wave_optics::wo_wavenumber(-1.0);
-    let bad_code = er::last_error_code();
-    if !(bad.is_nan() && bad_code == ERR_INVALID_ARGUMENT) {
-        return if bad_code == ERR_OK {
-            ERR_INTERNAL_CODE
-        } else {
-            bad_code
-        };
-    }
-    let good = mps_formula::wave_optics::wo_wavenumber(1.0);
-    let good_code = er::last_error_code();
-    // 2π/1m = 6.283185307…（f64 精确到两位尾差以内）。
-    if (good - std::f64::consts::TAU).abs() > 1e-12 || good_code != ERR_OK {
-        return if good_code == ERR_OK {
-            ERR_INTERNAL_CODE
-        } else {
-            good_code
-        };
-    }
-    er::last_error_clear();
-    ERR_OK
+    er::ffi_guard(ERR_INTERNAL_CODE, || {
+        use mps_formula::error::{ERR_INVALID_ARGUMENT, ERR_OK};
+        er::last_error_clear();
+        // Drive a real formula C entry point (`wo_wavenumber`): invalid input
+        // must produce a NaN sentinel plus ERR_INVALID_ARGUMENT in the slot, and
+        // valid input a definite value with the slot back at OK. Both halves must
+        // pass for the chain to count as healthy.
+        let bad = mps_formula::wave_optics::wo_wavenumber(-1.0);
+        let bad_code = er::last_error_code();
+        if !(bad.is_nan() && bad_code == ERR_INVALID_ARGUMENT) {
+            return if bad_code == ERR_OK {
+                ERR_INTERNAL_CODE
+            } else {
+                bad_code
+            };
+        }
+        let good = mps_formula::wave_optics::wo_wavenumber(1.0);
+        let good_code = er::last_error_code();
+        // 2π / 1 m = 6.283185307..., accurate to the last two digits of f64.
+        if (good - std::f64::consts::TAU).abs() > 1e-12 || good_code != ERR_OK {
+            return if good_code == ERR_OK {
+                ERR_INTERNAL_CODE
+            } else {
+                good_code
+            };
+        }
+        er::last_error_clear();
+        ERR_OK
+    })
 }
 
-/// `ERR_INTERNAL` 的本地副本（探针自身对域的"非预期"分类）。
+/// Local copy of `ERR_INTERNAL` (the probe's own "ran, but the result violates
+/// the contract" classification).
 const ERR_INTERNAL_CODE: u32 = 6;
 
 // ---------------------------------------------------------------------------
-// 端到端冒烟探针（v3 加的，ABI_VERSION 不动——只加符号不改旧符号语义）：
-// 走真实 mps-core 世界 API 的最小往返，验证"探针库加载后世界面也能用"。
-// 世界面主通道仍是 mps-jni；本探针是加载诊断的兜底（JVM 侧如果怀疑
-// mps_rigid_body 坏了，先调这两个，能区分"库没链接好"和"JNI 层坏了"）。
+// End-to-end smoke probes (added in v3 without touching `ABI_VERSION`, because
+// they only add symbols): a minimal round trip through the real mps-core world
+// API, proving "the world surface works too once this probe library is loaded".
+// The main world channel is still mps-jni; these probes are the fallback for
+// load diagnostics — a JVM that suspects `mps_rigid_body` is broken calls them
+// first to tell "the library did not link" apart from "the JNI layer is broken".
 // ---------------------------------------------------------------------------
 
-/// 录制往返探针：建世界 → 开录 → 捕获 2 帧 → 停录 → 两段式导出 → 校验
-/// blob 头部 [2,0] 与首个帧 magic 是 MPSDR01。返回 ERR_OK=0 表示健康，
-/// 否则返回错误码（ERR_INTERNAL=6 表示"跑了但结果不符合契约"）。
+/// Recording round-trip probe: create a world, start recording, capture two
+/// frames, stop, export in the two-stage form, then check the blob header
+/// (`[2, 0]`) and that the first frame's magic is MPSDR01. Returns ERR_OK (0)
+/// when healthy; otherwise an error code (ERR_INTERNAL = 6 means "it ran, but the
+/// result violates the contract").
 ///
-/// 探针自建自毁世界，不留全局状态；错误槽最后清回 OK。
+/// The probe creates and destroys its own world and leaves no global state; the
+/// error slot is cleared to OK at the end.
 ///
 /// # Safety
-/// 无参数；内部调用 world_create/world_destroy 等安全包装，无裸指针越界。
+///
+/// Takes no arguments. Internally uses the safe wrappers (`world_create` /
+/// `world_destroy`), so no raw pointer is dereferenced out of bounds.
 #[unsafe(no_mangle)]
 pub extern "C" fn abi_recording_roundtrip_probe() -> u32 {
-    use mps_core::rapier::debug_recording::{
-        debug_recording_capture, debug_recording_export, debug_recording_start,
-        debug_recording_stop,
-    };
-    use mps_core::rapier::ffi::Vec3;
-    use mps_formula::error::ERR_OK;
-    er::last_error_clear();
-    // 直接调 rlib 里的 FFI 函数（同一编译单元，符号不经过动态导出表）。
-    let world = mps_core::rapier::world::world_create(Vec3 {
-        x: 0.0,
-        y: -9.81,
-        z: 0.0,
-    });
-    if world.is_null() {
-        return ERR_INTERNAL_CODE;
-    }
-    let fail = ERR_INTERNAL_CODE;
-    // 开始录制 → 两次捕获 → 停止 → 导出（两段式）。
-    let started = debug_recording_start(world, 16);
-    debug_recording_capture(world);
-    debug_recording_capture(world);
-    let stopped = debug_recording_stop(world);
-    let size = debug_recording_export(world, std::ptr::null_mut(), 0);
-    if started == 0 || stopped != 2 || size < 2 {
+    er::ffi_guard(ERR_INTERNAL_CODE, || {
+        use mps_core::rapier::debug_recording::{
+            debug_recording_capture, debug_recording_export, debug_recording_start,
+            debug_recording_stop,
+        };
+        use mps_core::rapier::ffi::Vec3;
+        use mps_formula::error::ERR_OK;
+        er::last_error_clear();
+        // Call the rlib's FFI functions directly: same compilation unit, so the
+        // symbols do not travel through the dynamic export table.
+        let world = mps_core::rapier::world::world_create(Vec3 {
+            x: 0.0,
+            y: -9.81,
+            z: 0.0,
+        });
+        if world.is_null() {
+            return ERR_INTERNAL_CODE;
+        }
+        let fail = ERR_INTERNAL_CODE;
+        // Start recording, capture twice, stop, export (two-stage form).
+        let started = debug_recording_start(world, 16);
+        debug_recording_capture(world);
+        debug_recording_capture(world);
+        let stopped = debug_recording_stop(world);
+        let size = debug_recording_export(world, std::ptr::null_mut(), 0);
+        if started == 0 || stopped != 2 || size < 2 {
+            mps_core::rapier::world::world_destroy(world);
+            return fail;
+        }
+        let mut blob = vec![0.0f64; size as usize];
+        let written = debug_recording_export(world, blob.as_mut_ptr(), size);
         mps_core::rapier::world::world_destroy(world);
-        return fail;
-    }
-    let mut blob = vec![0.0f64; size as usize];
-    let written = debug_recording_export(world, blob.as_mut_ptr(), size);
-    mps_core::rapier::world::world_destroy(world);
-    if written != size {
-        return fail;
-    }
-    // 头部：frame_count == 2, dropped == 0；首帧 magic == MPSDR01。
-    let frames = blob[0] as u32;
-    let dropped = blob[1] as u32;
-    let magic = f64::to_bits(blob[2]);
-    // MPSDR01 = "MPSDR01" 的 f64 位型（与 debug_recording.rs 的常量逐位一致）。
-    const MAGIC_V1: u64 = 0x4d50_5344_5230_3131;
-    if frames != 2 || dropped != 0 || magic != MAGIC_V1 {
-        return fail;
-    }
-    er::last_error_clear();
-    ERR_OK
+        if written != size {
+            return fail;
+        }
+        // Header: frame_count == 2, dropped == 0; first frame magic == MPSDR01.
+        let frames = blob[0] as u32;
+        let dropped = blob[1] as u32;
+        let magic = f64::to_bits(blob[2]);
+        // MPSDR01 = the f64 bit pattern of "MPSDR01" (bit-identical to the
+        // constant in debug_recording.rs).
+        const MAGIC_V1: u64 = 0x4d50_5344_5230_3131;
+        if frames != 2 || dropped != 0 || magic != MAGIC_V1 {
+            return fail;
+        }
+        er::last_error_clear();
+        ERR_OK
+    })
 }
 
-/// voxel-bake 确定性探针：同一份 4×2×4 体素网格 bake 两次，逐槽比较
-/// 输出 box 列表完全一致（MC 端缓存的前提）。返回 ERR_OK 表示健康。
+/// Voxel-bake determinism probe: bake the same 4×2×4 voxel grid twice and compare
+/// the resulting box lists element by element (the precondition for the
+/// client-side cache). ERR_OK means healthy.
 ///
 /// # Safety
-/// 无参数；体素网格在探针栈上，全程无并发。
+///
+/// Takes no arguments. The voxel grid lives on the probe's stack and nothing runs
+/// concurrently.
 #[unsafe(no_mangle)]
 pub extern "C" fn abi_voxel_bake_determinism_probe() -> u32 {
-    use mps_core::rapier::ffi::Vec3;
-    use mps_core::rapier::voxel::voxel_bake_boxes;
-    use mps_formula::error::ERR_OK;
-    er::last_error_clear();
-    // 4×2×4 网格：左半全实心（应合并成一个大 box），右半交错（多 box）。
-    let (sx, sy, sz) = (4u32, 2u32, 4u32);
-    let mut voxels = vec![0u8; (sx * sy * sz) as usize];
-    for x in 0..2usize {
-        for y in 0..sy as usize {
-            for z in 0..sz as usize {
-                voxels[(y * sz as usize + z) * sx as usize + x] = 1;
+    er::ffi_guard(ERR_INTERNAL_CODE, || {
+        use mps_core::rapier::ffi::Vec3;
+        use mps_core::rapier::voxel::voxel_bake_boxes;
+        use mps_formula::error::ERR_OK;
+        er::last_error_clear();
+        // 4×2×4 grid: the left half is solid (should merge into one box), the
+        // right half is interleaved (several boxes).
+        let (sx, sy, sz) = (4u32, 2u32, 4u32);
+        let mut voxels = vec![0u8; (sx * sy * sz) as usize];
+        for x in 0..2usize {
+            for y in 0..sy as usize {
+                for z in 0..sz as usize {
+                    voxels[(y * sz as usize + z) * sx as usize + x] = 1;
+                }
             }
         }
-    }
-    voxels[3] = 1; // 右上角单个体素 → 第二个 box。
-    let bake = |out: &mut Vec<f64>| -> u32 {
-        voxel_bake_boxes(
-            voxels.as_ptr(),
-            sx,
-            sy,
-            sz,
-            1.0,
-            1.0,
-            1.0,
-            Vec3 {
-                x: 0.0,
-                y: 0.0,
-                z: 0.0,
-            },
-            out.as_mut_ptr(),
-            (out.len() / 6).max(1) as u32,
-        )
-    };
-    // 两段式：先查 count，再分配后 bake。
-    let count = bake(&mut Vec::new());
-    if count == 0 {
-        return ERR_INTERNAL_CODE;
-    }
-    let mut a = vec![0.0f64; count as usize * 6];
-    let n_a = bake(&mut a);
-    let mut b = vec![0.0f64; count as usize * 6];
-    let n_b = bake(&mut b);
-    if n_a != count || n_b != count || a != b {
-        return ERR_INTERNAL_CODE;
-    }
-    er::last_error_clear();
-    ERR_OK
+        voxels[3] = 1; // One extra voxel in the top-right corner -> a second box.
+        let bake = |out: &mut Vec<f64>| -> u32 {
+            voxel_bake_boxes(
+                voxels.as_ptr(),
+                sx,
+                sy,
+                sz,
+                1.0,
+                1.0,
+                1.0,
+                Vec3 {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.0,
+                },
+                out.as_mut_ptr(),
+                (out.len() / 6).max(1) as u32,
+            )
+        };
+        // Two-stage: query the count first, then allocate and bake.
+        let count = bake(&mut Vec::new());
+        if count == 0 {
+            return ERR_INTERNAL_CODE;
+        }
+        let mut a = vec![0.0f64; count as usize * 6];
+        let n_a = bake(&mut a);
+        let mut b = vec![0.0f64; count as usize * 6];
+        let n_b = bake(&mut b);
+        if n_a != count || n_b != count || a != b {
+            return ERR_INTERNAL_CODE;
+        }
+        er::last_error_clear();
+        ERR_OK
+    })
 }

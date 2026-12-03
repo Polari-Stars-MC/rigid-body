@@ -1,15 +1,15 @@
-//! C1：长期轨道基准（docs/evidence/numeric-drift.md 附表的数据源）。
+//! C1: long-run orbit benchmarks (the data source of the table in docs/evidence/numeric-drift.md).
 //!
-//! 三个 1M 步量级的长跑基准（`#[ignore]`，release 复现）：
-//! 1. L4 稳定性：太阳-地球三角平动点上的测试粒子，1M 步（dt=30 s ≈ 0.95 年）
-//!    相对地球的角距保持在 60° ± 5°——n-body 对称性 + 辛积子的长期能量
-//!    守恒共同钉住。
-//! 2. 月式轨道：环月卫星 a = 5×月半径，1M 步（dt=30 s ≈ 200+ 圈），根数
-//!    漂移 |Δa|/a 上限钉死。
-//! 3. Plummer ε 扫描：近场软化 ε ∈ {1, 1e3, 1e5}，穿透场景下加速度
-//!    连续且有界（A1/C1 共同承诺「软化替代 1 m 硬截止」的量化）。
+//! Three 1M-step-scale long runs (`#[ignore]`, reproduced in release):
+//! 1. L4 stability: a test particle at the Sun-Earth triangular libration point over 1M steps (dt=30 s ~ 0.95 year)
+//!    keeps its angular separation from the Earth within 60 deg +/- 5 deg -- pinned jointly by n-body symmetry and the
+//!    symplectic integrator's long-term energy conservation.
+//! 2. Moon-like orbit: a lunar satellite at a = 5x the Moon's radius over 1M steps (dt=30 s ~ 200+ revolutions); the element
+//!    drift |da|/a has a hard upper bound.
+//! 3. Plummer epsilon sweep: near-field softening epsilon in {1, 1e3, 1e5}; in a penetration scenario the acceleration stays
+//!    continuous and bounded (the joint A1/C1 quantification of "softening replaces the 1 m hard cutoff").
 //!
-//! 复现：`cargo test -p mps-test --release --lib -- long_orbit --ignored --nocapture`
+//! Reproduction: `cargo test -p mps-test --release --lib -- long_orbit --ignored --nocapture`
 
 #[cfg(test)]
 mod tests {
@@ -28,7 +28,7 @@ mod tests {
         }
     }
 
-    /// 基准 1：L4 稳定性。
+    /// Benchmark 1: L4 stability.
     #[test]
     #[ignore = "1M steps long-running; run with --ignored for evidence"]
     fn l4_triangle_remains_stable_over_1m_steps() {
@@ -36,7 +36,7 @@ mod tests {
         world.add_celestial(CelestialSource::new(&SUN, 0));
         world.set_central_body(Some(&SUN));
 
-        // 地球：放在圆轨道上（r = 1 AU），作为 n-body 源（质量真实量级）。
+        // Earth: placed on a circular orbit (r = 1 AU) as an n-body source (realistic mass).
         let au = 1.496e11;
         let v_earth = (SUN.gm / au).sqrt();
         let earth_mass = 5.972e24;
@@ -48,14 +48,14 @@ mod tests {
         ));
         world.add_n_body(earth, earth_mass);
 
-        // L4 测试粒子：地球前方 60°，同角速度。
+        // The L4 test particle: 60 deg ahead of the Earth, same angular rate.
         let theta = 60f64.to_radians();
         let l4 = Vector::new(au * theta.cos(), au * theta.sin(), 0.0);
         let omega = v_earth / au;
         let v_l4 = Vector::new(-omega * l4.y, omega * l4.x, 0.0);
         let probe = world.insert_body(satellite_builder(1000.0, l4, v_l4, 1.0));
 
-        let dt = 30.0; // world_step 上限 30 s（MAX_STEP_DT）
+        let dt = 30.0; // world_step cap, 30 s (MAX_STEP_DT)
         let steps = 1_000_000usize;
         let sample_every = 100_000usize;
         for s in 1..=steps {
@@ -69,9 +69,9 @@ mod tests {
             if s % sample_every == 0 {
                 let pe = world.body_state(earth).expect("earth");
                 let pp = world.body_state(probe).expect("probe");
-                // 角分离（L4 契约：探测器与地球对日心的角距恒 60°；取两个
-                // 绝对角的差并归一化到 (-180°, 180°]——世界系里 rel 矢量本身
-                // 随轨道旋转，且差值会越过 ±180° 回绕）。
+                // Angular separation (the L4 contract: the probe-Earth angle about the Sun stays at 60 deg; take the difference
+                // of the two absolute angles and wrap it into (-180, 180] -- in the world frame the rel vector itself rotates
+                // with the orbit, and the difference wraps past +/-180).
                 let ae = pe.position.y.atan2(pe.position.x).to_degrees();
                 let ap = pp.position.y.atan2(pp.position.x).to_degrees();
                 let mut ang = (ap - ae) % 360.0;
@@ -95,7 +95,7 @@ mod tests {
         println!("final L4 angle-sep: {:.3} deg", ap - ae);
     }
 
-    /// 基准 2：月式轨道 1M 步根数漂移。
+    /// Benchmark 2: element drift over 1M steps of a Moon-like orbit.
     #[test]
     #[ignore = "1M steps long-running; run with --ignored for evidence"]
     fn lunar_orbit_elements_drift_over_1m_steps() {
@@ -103,7 +103,7 @@ mod tests {
         world.add_celestial(CelestialSource::new(&MOON, 0));
         world.set_central_body(Some(&MOON));
 
-        // 环月圆轨道：a = 5×月半径——低月轨，避开形变区。
+        // Lunar circular orbit: a = 5x the Moon's radius, a low lunar orbit that avoids the deformation region.
         let a0 = 5.0 * MOON.equatorial_radius;
         let v0 = (MOON.gm / a0).sqrt();
         let sat = world.insert_body(satellite_builder(
@@ -114,7 +114,7 @@ mod tests {
         ));
 
         let dt = 30.0;
-        let steps = 1_000_000usize; // ≈ 2.9 年 ≈ 200+ 圈（周期 ~38 h）
+        let steps = 1_000_000usize; // ~ 2.9 years ~ 200+ revolutions (period ~38 h)
         let sample_every = 100_000usize;
         let mut max_da = 0.0f64;
         for s in 1..=steps {
@@ -142,14 +142,14 @@ mod tests {
         );
     }
 
-    /// 基准 3：Plummer ε 扫描——穿透下加速度连续、有界。
+    /// Benchmark 3: Plummer epsilon sweep -- the acceleration stays continuous and bounded under penetration.
     #[test]
     #[ignore = "epsilon-response table; run with --ignored for evidence"]
     fn plummer_softening_response_is_continuous_and_bounded() {
         use mps_cosmos::gravity::point_mass_acceleration_with_softening;
 
-        // r/ε ∈ {0.1, 1, 100}：软化核内/边界/远场（Plummer 远场收敛是
-        // O(1.5·ε²/r²)，10ε 处偏差 ~1.5%，100ε 处 ~0.015%——断言钉 100ε）。
+        // r/eps in {0.1, 1, 100}: inside the softening core / at the boundary / far field (Plummer far-field convergence is
+        // O(1.5*eps^2/r^2): the deviation is ~1.5% at 10eps and ~0.015% at 100eps -- the assertion pins 100eps).
         let epsilons = [1.0, 1e3, 1e5];
         let gm = EARTH.gm;
         println!("eps      r      |a|           ratio(|a|/a_point)");
@@ -162,13 +162,13 @@ mod tests {
                 let a_point = gm / (r * r);
                 let ratio = a_soft / a_point;
                 println!("{eps:.0e}  {r:.3e}  {a_soft:.4e}  {ratio:.4}");
-                // 核内（r<ε）软化显著削弱奇点：|a| 有界（< 点质量值）。
+                // Inside the core (r<eps) softening strongly weakens the singularity: |a| is bounded (< the point-mass value).
                 assert!(a_soft <= a_point * (1.0 + 1e-12));
-                // 远场（r≥100ε）应回归点质量（比值 > 0.999）。
+                // Far field (r>=100eps) should return to point mass (ratio > 0.999).
                 if frac >= 100.0 {
                     assert!(ratio > 0.999, "far field must converge to point mass");
                 }
-                // 核内（r<ε）应被压住：比值 < 点质量的发散程度，有界。
+                // Inside the core (r<eps) it should be suppressed: the ratio < the point-mass divergence, bounded.
                 if frac < 1.0 {
                     assert!(a_soft.is_finite() && a_soft > 0.0);
                 }

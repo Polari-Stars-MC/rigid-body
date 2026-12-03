@@ -1,13 +1,13 @@
-//! `mps_cosmos::exoplanets` 测试 —— 系外行星帧树的守门。
+//! `mps_cosmos::exoplanets` tests -- guarding the exoplanet frame tree.
 //!
-//! 六组断言：
+//! Six assertion groups:
 //!
-//! 1. **距离恰好是近点** `a(1−e)`：验证「相位约定 0」与根数换算都对；
-//! 2. **速度随距离递减**且与圆轨速度同量级（能量关系）；
-//! 3. **帧树层级**：`Star → Planet`，且行星不跨宿主挂错；
-//! 4. **引力源位置是根帧坐标**（与 `galaxy` 同一个坑）；
-//! 5. **质量未知的行星不注册引力源**；
-//! 6. **GM 用 G 而不是 SUN_GM**（换算路径唯一）。
+//! 1. **The distance is exactly the periapsis** `a(1-e)`: verifies that "phase convention 0" and the element conversion are both right;
+//! 2. **Speed decreases with distance** and is of the same order as the circular speed (the energy relation);
+//! 3. **Frame-tree levels**: `Star -> Planet`, and a planet never hangs under the wrong host;
+//! 4. **The gravity-source position is the root-frame coordinate** (the same trap as in `galaxy`);
+//! 5. **A planet of unknown mass registers no gravity source**;
+//! 6. **GM uses G, not SUN_GM** (a single conversion path).
 
 mod tests {
     use mps_cosmos::exoplanets::{
@@ -34,10 +34,10 @@ mod tests {
         })
     }
 
-    /// 相位 0 时，距离**必须**恰好等于近点距离 `a(1−e)`。
+    /// At phase 0 the distance **must** equal the periapsis distance `a(1-e)`.
     ///
-    /// 这条同时钉住两件事：`true_anomaly = 0` 确实表示近点；`a`、`e`、`GM` 的
-    /// 单位换算没串（`AU_METERS` 忘了乘会让距离差 1.5e11 倍）。
+    /// This pins two things at once: `true_anomaly = 0` really means the periapsis, and the unit conversion of `a`, `e`, `GM` is
+    /// consistent (forgetting to multiply by `AU_METERS` would offset the distance by a factor of 1.5e11).
     #[test]
     fn phase_zero_puts_the_planet_at_pericenter() {
         for p in EXOPLANETS {
@@ -52,15 +52,15 @@ mod tests {
                  shows up here.",
                 p.name
             );
-            // 近点速度必须大于平均（活力方程）：v² = GM(2/r − 1/a)
+            // The periapsis speed must exceed the mean (vis-viva): v^2 = GM(2/r - 1/a)
             assert!(vel.length() > 0.0, "{}", p.name);
         }
     }
 
-    /// 速度与距离满足**活力方程** `v² = GM(2/r − 1/a)`。
+    /// Speed and distance satisfy the **vis-viva equation** `v^2 = GM(2/r - 1/a)`.
     ///
-    /// 这条检验的是「速度与位置自洽」——如果 `elements_to_state` 的 `mu` 用错
-    /// （比如用太阳的 GM），能量会差 8 倍，速度差 2.8 倍，这里立刻红。
+    /// It checks that "speed and position are self-consistent" -- if the `mu` of `elements_to_state` were wrong
+    /// (say the Sun's GM), the energy would be off by 8x and the speed by 2.8x, and this turns red at once.
     #[test]
     fn velocity_and_distance_satisfy_the_vis_viva_equation() {
         for p in EXOPLANETS {
@@ -79,7 +79,7 @@ mod tests {
         }
     }
 
-    /// 帧树：`Star → Planet`，且行星挂在**自己的**母恒星下。
+    /// Frame tree: `Star -> Planet`, and a planet hangs under **its own** host star.
     #[test]
     fn frames_hang_off_the_right_star() {
         let mut w = world();
@@ -104,7 +104,7 @@ mod tests {
                 Some(FrameLevel::Star),
                 "{name} must hang off a Star frame"
             );
-            // 母恒星必须与该行星记录里的 host_name 一致。
+            // The host star must match the host_name in that planet's record.
             let host = EXOPLANETS
                 .iter()
                 .find(|p| p.name == *name)
@@ -119,7 +119,7 @@ mod tests {
         }
     }
 
-    /// 帧原点等于 `orbit_state` 算出的位置（不是 0，也不是绝对坐标）。
+    /// The frame origin equals the position computed by `orbit_state` (not 0, and not an absolute coordinate).
     #[test]
     fn frame_origins_match_the_computed_orbit() {
         let mut w = world();
@@ -139,7 +139,7 @@ mod tests {
                 want.y,
                 want.z
             );
-            // 位置量级：这些系统的 `a` 都在 0.01–0.07 au。
+            // Position magnitude: these systems all have `a` in 0.01-0.07 au.
             let r = want.length() / AU_METERS;
             assert!(
                 (0.005..0.1).contains(&r),
@@ -148,14 +148,14 @@ mod tests {
         }
     }
 
-    /// 相位可调：不同相位给出不同位置，但**距离仍在 [近日点, 远日点]** 内。
+    /// Phase is adjustable: different phases give different positions, but **the distance stays within [perihelion, aphelion]**.
     #[test]
     fn phase_moves_the_planet_without_leaving_the_orbit() {
         let mut w = world();
         let stars = build_nearby_stars(&mut w, None).expect("stars");
-        // 按索引给不同相位，验证「相位真的被用上了」。
+        // Give each index a different phase, verifying that "phase really is used".
         let exo = build_exoplanet_systems_with_phase(&mut w, &stars, |p| {
-            // 用半长轴做种子，让每颗行星相位不同（只是测试用的确定性散布）。
+            // Seed with the semi-major axis so every planet gets a different phase (just a deterministic spread for the test).
             (p.semi_major_axis_au * 1e3) % std::f64::consts::TAU
         });
         assert_eq!(exo.planets.len(), EXOPLANETS.len());
@@ -173,11 +173,11 @@ mod tests {
             );
         }
 
-        // **关键判据：同一颗行星在不同相位下的位置必须不同。**
+        // **The key criterion: the same planet at different phases must give different positions.**
         //
-        // 第一版这里写的是「11 颗行星的位置互不相同」——那条**恒真**（每颗的 a、e
-        // 本来就不同），所以把「相位不生效」的变异体放过去也不会红（实测 MUT=0）。
-        // 只有同一颗行星跨相位比较才能真正测到 phase 参数有没有被用上。
+        // The first version said "the positions of 11 planets differ from each other" -- that is **always true** (their a and e
+        // differ anyway), so a mutant that ignores the phase would still pass (measured MUT=0).
+        // Only comparing the same planet across phases actually tests whether the phase argument is used.
         let mut probe_w = world();
         let probe_stars = build_nearby_stars(&mut probe_w, None).expect("stars");
         let at_0 = build_exoplanet_systems_with_phase(&mut probe_w, &probe_stars, |_| 0.0);
@@ -211,7 +211,7 @@ mod tests {
             + (pos_0.1 - pos_pi.1).powi(2)
             + (pos_0.2 - pos_pi.2).powi(2))
         .sqrt();
-        // 近点 → 远点，位移约等于 2ae。TRAPPIST-1 e 的 2ae ≈ 2.1e6 m。
+        // Periapsis -> apoapsis is a displacement of about 2ae. For TRAPPIST-1 e, 2ae ~ 2.1e6 m.
         let p_e = EXOPLANETS.iter().find(|p| p.name == target).expect("cat");
         let expected = 2.0 * p_e.semi_major_axis_meters() * p_e.eccentricity;
         assert!(
@@ -221,7 +221,7 @@ mod tests {
         );
     }
 
-    /// **引力源位置是根帧坐标**（与 `galaxy` 同一个坑），且质量未知的不注册。
+    /// **The gravity-source position is the root-frame coordinate** (the same trap as in `galaxy`), and unknown masses register nothing.
     #[test]
     fn gravity_sources_use_root_coordinates_and_skip_unknown_masses() {
         let mut w = world();
@@ -230,7 +230,7 @@ mod tests {
         let before = w.celestials().len();
         let n = register_exoplanet_gravity(&mut w, &exo);
 
-        // 所有 11 颗都有质量（本数据层只收根数齐全的），所以全注册。
+        // All 11 have a mass (this data layer only takes complete element sets), so all are registered.
         let with_mass = EXOPLANETS.iter().filter(|p| p.mass_earth.is_some()).count();
         assert_eq!(
             n, with_mass,
@@ -238,8 +238,8 @@ mod tests {
         );
         assert_eq!(w.celestials().len(), before + n);
 
-        // 每条的位置必须是**帧内坐标**——行星就在自己帧的原点，所以是 `ZERO`。
-        // （`frame` 被设置时 `position` 按帧内解释，见 `galaxy` 里同名断言的注释。）
+        // Every position must be an **in-frame coordinate** -- a planet sits at the origin of its own frame, so `ZERO`.
+        // (`position` is interpreted in-frame once `frame` is set; see the note on the same assertion in `galaxy`.)
         for (name, frame) in &exo.planets {
             let found = w
                 .celestials()
@@ -252,7 +252,7 @@ mod tests {
                  place it light-years away and zero out its gravity"
             );
         }
-        // 行星的帧在根帧里确实离原点很远（证明上面那条不是「都在原点」）。
+        // The planet's frame really is far from the origin in the root frame (proving the previous assertion is not "everything is at the origin").
         let far = exo
             .planets
             .iter()
@@ -265,10 +265,10 @@ mod tests {
         );
     }
 
-    /// **GM 必须用 `M·G`，不是 `M·SUN_GM`**。
+    /// **GM must be `M*G`, not `M*SUN_GM`**.
     ///
-    /// 系外行星质量以**地球质量**给出，而 `SUN_GM` 只适用于「太阳质量倍数」。
-    /// 用错会差 333 000 倍——这条直接算给出来对照。
+    /// Exoplanet masses are given in **Earth masses**, while `SUN_GM` applies only to "multiples of the solar mass".
+    /// Using the wrong one is off by 333000x -- this assertion computes it directly for comparison.
     #[test]
     fn planet_gm_uses_the_gravitational_constant_not_the_solar_gm() {
         use mps_formula::celestial_data::SUN_GM;
@@ -280,7 +280,7 @@ mod tests {
         let exo = build_exoplanet_systems(&mut w, &stars);
         register_exoplanet_gravity(&mut w, &exo);
 
-        // 抽查 TRAPPIST-1 e（0.692 M⊕）。
+        // Spot-check TRAPPIST-1 e (0.692 M_earth).
         let p = EXOPLANETS
             .iter()
             .find(|p| p.name == "TRAPPIST-1 e")
@@ -300,8 +300,8 @@ mod tests {
             want_gm,
             SUN_GM / (p.mass_earth.unwrap() * EARTH_MASS_KG * G)
         );
-        // 量级自洽：1 M⊕ 的 GM 必须恰好等于地球的真实 GM（3.986e14 m³/s²）——
-        // 这是「单位换算没错」的最干净判据。
+        // Magnitude sanity: the GM of 1 M_earth must equal the real Earth GM exactly (3.986e14 m^3/s^2) --
+        // the cleanest criterion for "the unit conversion is right".
         let one_earth_gm = EARTH_MASS_KG * G;
         assert!(
             (one_earth_gm - 3.986e14).abs() / 3.986e14 < 1e-3,
@@ -313,14 +313,14 @@ mod tests {
             "a 0.692 M⊕ planet's GM is about 2.758e14 m³/s²; got {:.4e}",
             src.body.gm
         );
-        // 球谐与扁率全 0（未测量）。
+        // Spherical harmonics and flattening are all 0 (not measured).
         assert_eq!(src.body.max_degree, 0);
         assert_eq!(src.body.j2, 0.0);
         assert_eq!(src.body.flattening, 0.0);
         assert_eq!(src.body.rotation_rate, 0.0, "spin is unmeasured");
     }
 
-    /// `planets_of` 按宿主分组。
+    /// `planets_of` groups by host.
     #[test]
     fn planets_of_groups_by_host() {
         let mut w = world();

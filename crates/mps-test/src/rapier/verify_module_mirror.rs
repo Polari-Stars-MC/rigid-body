@@ -31,18 +31,18 @@
 //! assert!(test_cosmos == cosmos_src - {lib.rs, ffi.rs})
 //! ```
 //!
-//! # §N1 增强：形态度校验
+//! # §N1 enhancement: shape parity check
 //!
-//! 上一轮 §3 把 `core/rapier/spaceflight.rs` 拆成 `spaceflight/` 含 8 个子
-//! 文件；formula 那侧恰好保留了同名 `spaceflight.rs` 纯公式文件，导致
-//! 上面的 union 集合仍包含 `spaceflight.rs`、test 那侧 1746 行单文件 mirror
-//! 被"撞名"通过 — 漏报。`list_entries` 现既列文件名也列**目录形态标记**
-//! (`(name, is_dir)`),`mirror_shape_matches` 额外校验：当 core 把某个名字
-//! 拆成 `<name>/` 目录时,mirror 那侧允许相应文件以以下两种形式出现:
-//!   (a) `<name>/` 目录（对应 §N1 方案 A 的同步拆分，推荐）;
-//!   (b) `<name>.rs` 文件（mirror 不拆，作为过渡，但 CI 提醒）。
-//! 然而**反过来禁止**：mirror 是目录而 core 仍是单文件 —— 说明 mirror
-//! 漂在 core 前面，是 mirror 的孤立拆分。
+//! The previous round's §3 split `core/rapier/spaceflight.rs` into `spaceflight/` with 8 sub-
+//! files; the formula side happened to keep a pure-formula file named `spaceflight.rs`, so
+//! the union set above still contained `spaceflight.rs`, and the 1746-line single-file mirror on the test side
+//! passed by "name collision" - a false negative. `list_entries` now lists both the file name and a **directory-shape marker**
+//! (`(name, is_dir)`), and `mirror_shape_matches` additionally checks: when core splits a name into
+//! a `<name>/` directory, the mirror side may contain the corresponding file in either of these two forms:
+//!   (a) a `<name>/` directory (the synchronized split of §N1 option A, recommended);
+//!   (b) a `<name>.rs` file (the mirror is not split - a transition state, but CI warns about it).
+//! The reverse is **forbidden**, however: the mirror is a directory while core is still a single file - meaning the mirror
+//! drifted ahead of core and the split exists only in the mirror.
 
 #[cfg(test)]
 mod tests {
@@ -138,9 +138,9 @@ mod tests {
         //                            production side
         //   force_queue_integration— end-to-end arena/force-queue wiring test
         //   performance_matrix     — `#[ignore]`d step benchmark (docs/world-step-benchmarks.md)
-        //   sleep_wake             — A3 挖洞唤醒 + 稳定包络（evidence/numeric-drift.md）；
-        //                            无可镜像的 `core::rapier::sleep_wake` 模块
-        //   record_replay          — D2 位级录制重演守门（docs/evidence/numeric-drift.md §6）
+        //   sleep_wake             — A3 hole-induced wake-up + stability envelope (evidence/numeric-drift.md);
+        //                            there is no `core::rapier::sleep_wake` module to mirror
+        //   record_replay          — D2 bit-exact record/replay gate (docs/evidence/numeric-drift.md §6)
         let test_only_extras: std::collections::BTreeSet<String> = [
             "ffi",
             "arena_compat",
@@ -153,15 +153,15 @@ mod tests {
             "performance_matrix",
             "sleep_wake",
             "record_replay",
-            // 真实物理验证系列：摩擦/恢复系数能量学、颗粒休止角
+            // Real-physics validation series: friction/restitution energetics, granular angle of repose
             "friction_restitution_energy",
             "granular_repose",
-            // 零引用 C ABI 的有限性扫描（ROADMAP「还开着」第 6 条）。
-            // 跨 15 个模块、86 个入口的表驱动测试，无单一生产侧对应模块。
+            // Finiteness sweep of the zero-reference C ABI (ROADMAP "still open" item 6).
+            // A table-driven test across 15 modules and 86 entry points; no single production-side module corresponds to it.
             "ffi_finiteness",
-            // 守恒律断言（动量/角动量/机械能），纯 C ABI 面，无生产侧对应模块。
+            // Conservation-law assertions (momentum/angular momentum/mechanical energy); pure C ABI surface, no production-side module.
             "conservation_laws",
-            // 解析解对照（热力学/相对论），跨两个 formula 模块，无单一生产侧对应模块。
+            // Analytic-solution comparisons (thermodynamics/relativity) spanning two formula modules; no single production-side module.
             "analytic_reference",
         ]
         .into_iter()
@@ -171,10 +171,10 @@ mod tests {
             expected.remove(extra);
         }
 
-        // `include!` 进来的**数据文件**不是模块，不该要求镜像。
-        //   solar_system_data — `ephemeris.rs` 用 `include!` 引入的 JPL/NASA 数值表。
-        //                       它没有 `mod` 声明，也不需要单独的测试文件（数值由
-        //                       `test/rapier/ephemeris.rs` 的 10 条断言覆盖）。
+        // **Data files** pulled in via `include!` are not modules and must not be required to have a mirror.
+        //   solar_system_data — the JPL/NASA value table `ephemeris.rs` pulls in with `include!`.
+        //                       It has no `mod` declaration and needs no separate test file (the values are covered by
+        //                       the 10 assertions in `test/rapier/ephemeris.rs`).
         const INCLUDED_DATA_FILES: &[&str] = &["solar_system_data"];
         for name in INCLUDED_DATA_FILES {
             expected.remove(*name);
@@ -234,11 +234,11 @@ mod tests {
         if !orphans.is_empty() || !missing.is_empty() || !shape_mismatch_hard.is_empty() {
             panic!(
                 "rapier mirror drift detected:\n  \
-                 孤儿 test-modules (test has but neither core nor formula declares \
+                 orphan test modules (test has them but neither core nor formula declares \
                  such a submodule): {orphans:?}\n  \
-                 缺失 test-modules (core/formula has submodule but test has no mirror): \
+                 missing test modules (core/formula has the submodule but test has no mirror): \
                  {missing:?}\n  \
-                 形态错位 (test has <name>/ but core only has <name>.rs — test drifted \
+                 shape mismatch (test has <name>/ but core only has <name>.rs - test drifted \
                  AHEAD of production, fix by either aligning core or collapsing test): \
                  {shape_mismatch_hard:?}\n\n  \
                  EDITION.md / DESIGN.md rule: when adding/removing/renaming a \
@@ -249,13 +249,13 @@ mod tests {
             );
         }
         // Soft hint: print to stderr so a CI log surfaces the transition debt
-        // without failing the build, until §N1 方案 A is finished.
+        // without failing the build, until §N1 option A is finished.
         if !shape_mismatch_soft.is_empty() {
             eprintln!(
                 "rapier mirror: test side still uses single-file <name>.rs for module(s) \
                  {shape_mismatch_soft:?} which the production side has split into \
                  <name>/ subdirectories. Consider syncing the split on test side \
-                 (OPTIMIZATION.md §N1 方案 A) for mirror shape parity."
+                 (OPTIMIZATION.md §N1 option A) for mirror shape parity."
             );
         }
     }
@@ -276,20 +276,20 @@ mod tests {
             .filter(|n| *n != "ffi" && !test_cosmos.contains_key(*n))
             .cloned()
             .collect();
-        // Test-only cosmos 文件（没有对应的 cosmos 源子模块）：
-        //   drift_matrix            — A1 数值漂移证据的测试矩阵（纯测试证据）
-        //   long_orbit              — C1 长期轨道基准（evidence/numeric-drift.md 附表）
-        //   convergence             — A2 收敛性扫描 + adaptive 修复证据
-        //   celestial_rotation      — C3 天体自转表面平衡（evidence/convergence.md）
-        //   central_body_switch     — C2 central_body 切换 SOI 契约（evidence/convergence.md）
-        //   cross_world             — E2 双世界一致性抽查
-        //   drag_terminal_velocity  — 真实物理验证：大气终端速度
-        //   hohmann_transfer_validation — 真实物理验证：Hohmann 转移闭环
-        //   precision_at_scale      — 分层坐标系的**跨模块**精度验收：
-        //                             同时涉及帧图（`frames`）、源的帧内定位（`world`）与
-        //                             积分器，没有单一的 cosmos 源模块可镜像。它是
-        //                             「4.2 光年处轨迹逐位相同」这条整体性质，不是某个
-        //                             模块的单元测试——与 drift_matrix / long_orbit 同类。
+        // Test-only cosmos files (with no corresponding cosmos source submodule):
+        //   drift_matrix            — the test matrix for the A1 numeric-drift evidence (test evidence only)
+        //   long_orbit              — C1 long-term orbit benchmark (table in evidence/numeric-drift.md)
+        //   convergence             — A2 convergence sweep + adaptive fix evidence
+        //   celestial_rotation      — C3 surface equilibrium of a rotating body (evidence/convergence.md)
+        //   central_body_switch     — C2 central_body switch SOI contract (evidence/convergence.md)
+        //   cross_world             — E2 two-world consistency spot check
+        //   drag_terminal_velocity  — real-physics validation: atmospheric terminal velocity
+        //   hohmann_transfer_validation — real-physics validation: closed-loop Hohmann transfer
+        //   precision_at_scale      — a **cross-module** precision acceptance check of the hierarchical coordinate system:
+        //                             it involves the frame graph (`frames`), in-frame positioning in the source (`world`) and
+        //                             the integrator; there is no single cosmos source module to mirror. It is
+        //                             the holistic property "trajectories are bit-identical at 4.2 light-years", not a unit test of one
+        //                             module - same category as drift_matrix / long_orbit.
         let test_only_extras: std::collections::BTreeSet<&str> = [
             "drift_matrix",
             "long_orbit",
@@ -300,7 +300,7 @@ mod tests {
             "drag_terminal_velocity",
             "hohmann_transfer_validation",
             "precision_at_scale",
-            // C ABI 参数落地契约：gravity_scale / lock / 阻尼 / step_n。
+            // C ABI parameter application contract: gravity_scale / lock / damping / step_n.
             "abi_contract",
         ]
         .into_iter()
@@ -326,9 +326,9 @@ mod tests {
                 "cosmos mirror drift detected:\n  \
                  missing test modules (cosmos src has submodule but test has no mirror): \
                  {missing_in_test:?}\n  \
-                 孤儿 test modules (test has but cosmos src doesn't define): \
+                 orphan test modules (test has them but cosmos src does not define them): \
                  {orphans_in_test:?}\n  \
-                 形态错位 (test has <name>/ but cosmos src only has <name>.rs): \
+                 shape mismatch (test has <name>/ but cosmos src only has <name>.rs): \
                  {shape_mismatch_hard:?}\n"
             );
         }

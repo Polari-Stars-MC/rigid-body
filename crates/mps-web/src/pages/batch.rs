@@ -1,7 +1,7 @@
 use dioxus::prelude::*;
 use dioxus_i18n::t;
 
-/// Box3D 批量碰撞体 — 批量插入 + 合并 + 物理感预设。
+/// Box3D batch colliders -- batch insertion + merging + physics-feel presets.
 pub fn Batch() -> Element {
     rsx! {
         section { id: "sec-batch", class: "doc-section",
@@ -14,7 +14,7 @@ pub fn Batch() -> Element {
             div { class: "page-index", "13" }
         }
 
-        // ── 管线概览 ──────────────────────────────────────────────────────
+        // -- pipeline overview ------------------------------------------------
         div { class: "section-card",
             h2 { { t!("batch-pipeline-title") } }
             p { class: "p-lead", { t!("batch-pipeline-lead") } }
@@ -48,7 +48,7 @@ pub fn Batch() -> Element {
             }
         }
 
-        // ── ColliderRequest 字段 ──────────────────────────────────────────
+        // -- ColliderRequest fields ------------------------------------------
         div { class: "section-divider",
             h2 { class: "section-heading", { t!("batch-request-title") } }
             p { class: "p-muted", { t!("batch-request-lead") } }
@@ -120,7 +120,7 @@ pub fn Batch() -> Element {
             }
         }
 
-        // ── Box3D 预设 ────────────────────────────────────────────────────
+        // -- Box3D presets ---------------------------------------------------
         div { class: "section-divider",
             h2 { class: "section-heading", { t!("batch-preset-title") } }
             p { class: "p-lead", { t!("batch-preset-lead") } }
@@ -155,7 +155,7 @@ pub fn Batch() -> Element {
             }
         }
 
-        // ── 合并策略 ──────────────────────────────────────────────────────
+        // -- merge strategy --------------------------------------------------
         div { class: "section-divider",
             h2 { class: "section-heading", { t!("batch-merge-title") } }
             p { class: "p-lead", { t!("batch-merge-lead") } }
@@ -187,7 +187,7 @@ pub fn Batch() -> Element {
             }
         }
 
-        // ── 侵蚀 (Erosion) ────────────────────────────────────────────────
+        // -- erosion ---------------------------------------------------------
         div { class: "section-divider",
             h2 { class: "section-heading", { t!("batch-erosion-title") } }
             p { class: "p-lead", { t!("batch-erosion-lead") } }
@@ -208,18 +208,18 @@ pub fn Batch() -> Element {
             p { class: "p-note", { t!("batch-erosion-note") } }
         }
 
-        // ── FFI 入口 ──────────────────────────────────────────────────────
+        // -- FFI entry points ------------------------------------------------
         div { class: "section-divider",
             h2 { class: "section-heading", { t!("batch-ffi-title") } }
             p { class: "p-muted", { t!("batch-ffi-lead") } }
             div { class: "code-block",
                 pre { code {
-                    "// 批量插入碰撞体\nuint32_t world_batch_add_colliders(\n    WorldHandle* world,\n    const ColliderRequest* requests,\n    uint32_t count,\n    Box3DPreset preset,\n    ColliderHandleRaw* out_handles,\n    uint32_t out_capacity);\n\n// 合并静态形状为单个 compound\nuint32_t world_merge_static_shapes(\n    WorldHandle* world,\n    const ColliderRequest* requests,\n    uint32_t count,\n    Box3DPreset preset,\n    ColliderHandleRaw* out_handles,\n    uint32_t out_capacity);\n\n// 预设构造器\nBox3DPreset box3d_preset_default(void);\nBox3DPreset box3d_preset_sticky(void);\nBox3DPreset box3d_preset_bouncy(void);"
+                    "// batch-insert colliders\nuint32_t world_batch_add_colliders(\n    WorldHandle* world,\n    const ColliderRequest* requests,\n    uint32_t count,\n    Box3DPreset preset,\n    ColliderHandleRaw* out_handles,\n    uint32_t out_capacity);\n\n// merge static shapes into a single compound\nuint32_t world_merge_static_shapes(\n    WorldHandle* world,\n    const ColliderRequest* requests,\n    uint32_t count,\n    Box3DPreset preset,\n    ColliderHandleRaw* out_handles,\n    uint32_t out_capacity);\n\n// preset constructors\nBox3DPreset box3d_preset_default(void);\nBox3DPreset box3d_preset_sticky(void);\nBox3DPreset box3d_preset_bouncy(void);"
                 } }
             }
         }
 
-        // ── 限制 ──────────────────────────────────────────────────────────
+        // -- limits ----------------------------------------------------------
         div { class: "section-divider",
             h2 { class: "section-heading", { t!("batch-limits-title") } }
             ul { class: "ul-plain",
@@ -229,13 +229,13 @@ pub fn Batch() -> Element {
             }
         }
 
-        // ── 使用示例 ──────────────────────────────────────────────────────
+        // -- usage example ---------------------------------------------------
         div { class: "section-divider",
             h2 { class: "section-heading", { t!("batch-example-title") } }
             p { class: "p-muted", { t!("batch-example-lead") } }
             div { class: "code-block",
                 pre { code {
-                    "// Rust 端：构造 3 个球体请求\nlet requests = [\n    ColliderRequest {{\n        shape: ShapeDesc {{ shape_type: 0, a: 0.5, ..Default::default() }},\n        translation: Vec3 {{ x: 0.0, y: 0.0, z: 0.0 }},\n        ..Default::default()\n    }},\n    // ... 两个更多\n];\nlet preset = Box3DPreset::box3d_default();\nlet handles = world.inner.batch_add_colliders(&requests, &preset);\n// 同材质 → 合并为 1 个 compound（3 个球）"
+                    "// Rust side: build 3 sphere requests\nlet requests = [\n    ColliderRequest {{\n        shape: ShapeDesc {{ shape_type: 0, a: 0.5, ..Default::default() }},\n        translation: Vec3 {{ x: 0.0, y: 0.0, z: 0.0 }},\n        ..Default::default()\n    }},\n    // ... two more\n];\nlet preset = Box3DPreset::box3d_default();\nlet handles = world.inner.batch_add_colliders(&requests, &preset);\n// same material -> merged into 1 compound (3 spheres)"
                 } }
             }
         }

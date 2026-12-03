@@ -1,3 +1,5 @@
+use crate::rapier::ffi::types::{world_mut, world_ref};
+
 use rapier3d::prelude::{MassProperties, RigidBodyBuilder};
 
 use crate::rapier::error::{
@@ -6,8 +8,9 @@ use crate::rapier::error::{
 use crate::rapier::ffi::{
     BodyStatus, Bool, Quat, RigidBodyBuilderHandle, RigidBodyHandleRaw, RigidBodyMemHandle, Vec3,
     WorldHandle, body_status_from_rapier, body_status_from_raw, body_status_to_rapier,
-    body_status_to_raw, isometry_from_parts, pack_rigid_body_handle, quat_finite, quat_from_rapier,
-    quat_to_rapier, unpack_rigid_body_handle, vec3_finite, vec3_from_rapier, vec3_to_rapier,
+    body_status_to_raw, isometry_from_parts, live_body, live_body_mut, pack_rigid_body_handle,
+    quat_finite, quat_from_rapier, quat_to_rapier, unpack_rigid_body_handle, vec3_finite,
+    vec3_from_rapier, vec3_to_rapier,
 };
 
 #[cfg(feature = "relative-force")]
@@ -428,11 +431,10 @@ pub extern "C" fn world_insert_rigid_body(
     memory_handle: *mut RigidBodyMemHandle,
 ) -> RigidBodyHandleRaw {
     ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return 0;
         };
-        let _query_lock = world.inner.query_lock.write();
         if memory_handle.is_null() {
             set_error(ERR_NULL_POINTER, "rigid body pointer is null");
             return 0;
@@ -440,8 +442,13 @@ pub extern "C" fn world_insert_rigid_body(
 
         let mut built = unsafe { Box::from_raw(memory_handle).inner };
         world.inner.runtime_settings.apply_body(&mut built);
+        let handle = world.inner.bodies.insert(built);
+        world
+            .inner
+            .live_bodies
+            .insert(pack_rigid_body_handle(handle));
         clear_error();
-        pack_rigid_body_handle(world.inner.bodies.insert(built))
+        pack_rigid_body_handle(handle)
     })
 }
 
@@ -455,11 +462,10 @@ pub extern "C" fn world_remove_rigid_body(
     remove_attached_colliders: Bool,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
-        let _query_lock = world.inner.query_lock.write();
 
         let removed = world
             .inner
@@ -478,7 +484,7 @@ pub extern "C" fn world_remove_rigid_body(
             set_error(ERR_NOT_FOUND, "body was not found");
             return Bool::FALSE;
         }
-        // B1：被移除的体要从所有模拟域成员表里清掉，避免悬空句柄。
+        // B1: a removed body must be cleared from every simulation-domain membership table, to avoid dangling handles.
         let removed_handle = unpack_rigid_body_handle(handle);
         for members in world.inner.simulation_domains.values_mut() {
             members.remove(&removed_handle);
@@ -498,17 +504,12 @@ pub extern "C" fn world_copy_rigid_body(
     handle: RigidBodyHandleRaw,
 ) -> *mut RigidBodyMemHandle {
     ffi_guard(std::ptr::null_mut(), || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return std::ptr::null_mut();
         };
-        let _query_lock = world.inner.query_lock.write();
 
-        let Some(rb) = world
-            .inner
-            .bodies
-            .get(unpack_rigid_body_handle(handle))
-            .cloned()
+        let Some(rb) = live_body(&world.inner.bodies, &world.inner.live_bodies, handle).cloned()
         else {
             set_error(ERR_NOT_FOUND, "body was not found");
             return std::ptr::null_mut();
@@ -542,12 +543,12 @@ pub extern "C" fn rigid_body_get_status(
     handle: RigidBodyHandleRaw,
 ) -> u32 {
     ffi_guard(body_status_to_raw(BodyStatus::Fixed), || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return body_status_to_raw(BodyStatus::Fixed);
         };
 
-        let Some(body) = world.inner.bodies.get(unpack_rigid_body_handle(handle)) else {
+        let Some(body) = live_body(&world.inner.bodies, &world.inner.live_bodies, handle) else {
             set_error(ERR_NOT_FOUND, "body was not found");
             return body_status_to_raw(BodyStatus::Fixed);
         };
@@ -567,12 +568,13 @@ pub extern "C" fn rigid_body_set_status(
     wake_up: Bool,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
 
-        let Some(body) = world.inner.bodies.get_mut(unpack_rigid_body_handle(handle)) else {
+        let Some(body) = live_body_mut(&mut world.inner.bodies, &world.inner.live_bodies, handle)
+        else {
             set_error(ERR_NOT_FOUND, "body was not found");
             return Bool::FALSE;
         };
@@ -595,12 +597,12 @@ pub extern "C" fn rigid_body_get_translation(
     handle: RigidBodyHandleRaw,
 ) -> Vec3 {
     ffi_guard(Vec3::default(), || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Vec3::default();
         };
 
-        let Some(body) = world.inner.bodies.get(unpack_rigid_body_handle(handle)) else {
+        let Some(body) = live_body(&world.inner.bodies, &world.inner.live_bodies, handle) else {
             set_error(ERR_NOT_FOUND, "body was not found");
             return Vec3::default();
         };
@@ -638,12 +640,12 @@ pub extern "C" fn rigid_body_get_rotation(
     handle: RigidBodyHandleRaw,
 ) -> Quat {
     ffi_guard(Quat::default(), || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Quat::default();
         };
 
-        let Some(body) = world.inner.bodies.get(unpack_rigid_body_handle(handle)) else {
+        let Some(body) = live_body(&world.inner.bodies, &world.inner.live_bodies, handle) else {
             set_error(ERR_NOT_FOUND, "body was not found");
             return Quat::default();
         };
@@ -684,11 +686,12 @@ pub extern "C" fn rigid_body_set_pose(
     wake_up: Bool,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
-        let Some(body) = world.inner.bodies.get_mut(unpack_rigid_body_handle(handle)) else {
+        let Some(body) = live_body_mut(&mut world.inner.bodies, &world.inner.live_bodies, handle)
+        else {
             set_error(ERR_NOT_FOUND, "body was not found");
             return Bool::FALSE;
         };
@@ -714,11 +717,12 @@ pub extern "C" fn rigid_body_set_translation(
     wake_up: Bool,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
-        let Some(body) = world.inner.bodies.get_mut(unpack_rigid_body_handle(handle)) else {
+        let Some(body) = live_body_mut(&mut world.inner.bodies, &world.inner.live_bodies, handle)
+        else {
             set_error(ERR_NOT_FOUND, "body was not found");
             return Bool::FALSE;
         };
@@ -740,11 +744,12 @@ pub extern "C" fn rigid_body_set_next_kinematic_position(
     translation: Vec3,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
-        let Some(body) = world.inner.bodies.get_mut(unpack_rigid_body_handle(handle)) else {
+        let Some(body) = live_body_mut(&mut world.inner.bodies, &world.inner.live_bodies, handle)
+        else {
             set_error(ERR_NOT_FOUND, "body was not found");
             return Bool::FALSE;
         };
@@ -789,11 +794,12 @@ pub extern "C" fn rigid_body_set_rotation(
     wake_up: Bool,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
-        let Some(body) = world.inner.bodies.get_mut(unpack_rigid_body_handle(handle)) else {
+        let Some(body) = live_body_mut(&mut world.inner.bodies, &world.inner.live_bodies, handle)
+        else {
             set_error(ERR_NOT_FOUND, "body was not found");
             return Bool::FALSE;
         };
@@ -845,11 +851,12 @@ pub extern "C" fn rigid_body_set_pose_flag(
 #[unsafe(no_mangle)]
 pub extern "C" fn rigid_body_get_mass(world: *mut WorldHandle, handle: RigidBodyHandleRaw) -> f64 {
     ffi_guard(0.0, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return 0.0;
         };
-        let Some(body) = world.inner.bodies.get_mut(unpack_rigid_body_handle(handle)) else {
+        let Some(body) = live_body_mut(&mut world.inner.bodies, &world.inner.live_bodies, handle)
+        else {
             set_error(ERR_NOT_FOUND, "body was not found");
             return 0.0;
         };
@@ -868,12 +875,12 @@ pub extern "C" fn rigid_body_get_force(
     handle: RigidBodyHandleRaw,
 ) -> Vec3 {
     ffi_guard(Vec3::default(), || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Vec3::default();
         };
 
-        let Some(body) = world.inner.bodies.get(unpack_rigid_body_handle(handle)) else {
+        let Some(body) = live_body(&world.inner.bodies, &world.inner.live_bodies, handle) else {
             set_error(ERR_NOT_FOUND, "body was not found");
             return Vec3::default();
         };
@@ -891,12 +898,12 @@ pub extern "C" fn rigid_body_get_linvel(
     handle: RigidBodyHandleRaw,
 ) -> Vec3 {
     ffi_guard(Vec3::default(), || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Vec3::default();
         };
 
-        let Some(body) = world.inner.bodies.get(unpack_rigid_body_handle(handle)) else {
+        let Some(body) = live_body(&world.inner.bodies, &world.inner.live_bodies, handle) else {
             set_error(ERR_NOT_FOUND, "body was not found");
             return Vec3::default();
         };
@@ -936,11 +943,12 @@ pub extern "C" fn rigid_body_set_linvel(
     wake_up: Bool,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
-        let Some(body) = world.inner.bodies.get_mut(unpack_rigid_body_handle(handle)) else {
+        let Some(body) = live_body_mut(&mut world.inner.bodies, &world.inner.live_bodies, handle)
+        else {
             set_error(ERR_NOT_FOUND, "body was not found");
             return Bool::FALSE;
         };
@@ -979,12 +987,12 @@ pub extern "C" fn rigid_body_get_angvel(
     handle: RigidBodyHandleRaw,
 ) -> Vec3 {
     ffi_guard(Vec3::default(), || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Vec3::default();
         };
 
-        let Some(body) = world.inner.bodies.get(unpack_rigid_body_handle(handle)) else {
+        let Some(body) = live_body(&world.inner.bodies, &world.inner.live_bodies, handle) else {
             set_error(ERR_NOT_FOUND, "body was not found");
             return Vec3::default();
         };
@@ -1024,11 +1032,12 @@ pub extern "C" fn rigid_body_set_angvel(
     wake_up: Bool,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
-        let Some(body) = world.inner.bodies.get_mut(unpack_rigid_body_handle(handle)) else {
+        let Some(body) = live_body_mut(&mut world.inner.bodies, &world.inner.live_bodies, handle)
+        else {
             set_error(ERR_NOT_FOUND, "body was not found");
             return Bool::FALSE;
         };
@@ -1069,11 +1078,12 @@ pub extern "C" fn rigid_body_add_force(
     wake_up: Bool,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
-        let Some(body) = world.inner.bodies.get_mut(unpack_rigid_body_handle(handle)) else {
+        let Some(body) = live_body_mut(&mut world.inner.bodies, &world.inner.live_bodies, handle)
+        else {
             set_error(ERR_NOT_FOUND, "body was not found");
             return Bool::FALSE;
         };
@@ -1100,11 +1110,12 @@ pub extern "C" fn rigid_body_add_force_at_point(
     wake_up: Bool,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
-        let Some(body) = world.inner.bodies.get_mut(unpack_rigid_body_handle(handle)) else {
+        let Some(body) = live_body_mut(&mut world.inner.bodies, &world.inner.live_bodies, handle)
+        else {
             set_error(ERR_NOT_FOUND, "body was not found");
             return Bool::FALSE;
         };
@@ -1132,11 +1143,12 @@ pub extern "C" fn rigid_body_add_force_at_local_point(
     wake_up: Bool,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
-        let Some(body) = world.inner.bodies.get_mut(unpack_rigid_body_handle(handle)) else {
+        let Some(body) = live_body_mut(&mut world.inner.bodies, &world.inner.live_bodies, handle)
+        else {
             set_error(ERR_NOT_FOUND, "body was not found");
             return Bool::FALSE;
         };
@@ -1178,11 +1190,12 @@ pub extern "C" fn rigid_body_add_torque_at_local_point(
     wake_up: Bool,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
-        let Some(body) = world.inner.bodies.get_mut(unpack_rigid_body_handle(handle)) else {
+        let Some(body) = live_body_mut(&mut world.inner.bodies, &world.inner.live_bodies, handle)
+        else {
             set_error(ERR_NOT_FOUND, "body was not found");
             return Bool::FALSE;
         };
@@ -1251,11 +1264,12 @@ pub extern "C" fn rigid_body_reset_force(
     wake_up: Bool,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
-        let Some(body) = world.inner.bodies.get_mut(unpack_rigid_body_handle(handle)) else {
+        let Some(body) = live_body_mut(&mut world.inner.bodies, &world.inner.live_bodies, handle)
+        else {
             set_error(ERR_NOT_FOUND, "body was not found");
             return Bool::FALSE;
         };
@@ -1290,11 +1304,12 @@ pub extern "C" fn rigid_body_add_torque(
     wake_up: Bool,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
-        let Some(body) = world.inner.bodies.get_mut(unpack_rigid_body_handle(handle)) else {
+        let Some(body) = live_body_mut(&mut world.inner.bodies, &world.inner.live_bodies, handle)
+        else {
             set_error(ERR_NOT_FOUND, "body was not found");
             return Bool::FALSE;
         };
@@ -1319,11 +1334,12 @@ pub extern "C" fn rigid_body_reset_torque(
     wake_up: Bool,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
-        let Some(body) = world.inner.bodies.get_mut(unpack_rigid_body_handle(handle)) else {
+        let Some(body) = live_body_mut(&mut world.inner.bodies, &world.inner.live_bodies, handle)
+        else {
             set_error(ERR_NOT_FOUND, "body was not found");
             return Bool::FALSE;
         };
@@ -1360,11 +1376,12 @@ pub extern "C" fn rigid_body_apply_impulse(
     wake_up: Bool,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
-        let Some(body) = world.inner.bodies.get_mut(unpack_rigid_body_handle(handle)) else {
+        let Some(body) = live_body_mut(&mut world.inner.bodies, &world.inner.live_bodies, handle)
+        else {
             set_error(ERR_NOT_FOUND, "body was not found");
             return Bool::FALSE;
         };
@@ -1405,11 +1422,12 @@ pub extern "C" fn rigid_body_apply_torque_impulse(
     wake_up: Bool,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
-        let Some(body) = world.inner.bodies.get_mut(unpack_rigid_body_handle(handle)) else {
+        let Some(body) = live_body_mut(&mut world.inner.bodies, &world.inner.live_bodies, handle)
+        else {
             set_error(ERR_NOT_FOUND, "body was not found");
             return Bool::FALSE;
         };
@@ -1448,9 +1466,10 @@ pub extern "C" fn rigid_body_enable_ccd(
     handle: RigidBodyHandleRaw,
     enabled: Bool,
 ) -> Bool {
-    // Shim ( 迁移第 2 步): 转发到通用属性通道。`Bool` 按 0/1 映射成`f64`。
-    // 外层保留 `ffi_guard`：`verify_ffi_guard` 要求每个 `extern "C"` 入口
-    // 直接包含它，而不是依赖被调用者内部的守卫。
+    // Shim (migration step 2): forwards to the generic property channel. `Bool` maps to `f64` as 0/1.
+    // The outer `ffi_guard` is kept: `verify_ffi_guard` requires every
+    // `extern "C"` entry point to contain it directly instead of relying on a
+    // guard inside the callee.
     ffi_guard(Bool::FALSE, || {
         rigid_body_set_param(world, handle, RIGID_BODY_PARAM_ENABLE_CCD, enabled.0 as f64)
     })
@@ -1474,11 +1493,12 @@ pub extern "C" fn rigid_body_enable_ccd_flag(
 #[unsafe(no_mangle)]
 pub extern "C" fn rigid_body_sleep(world: *mut WorldHandle, handle: RigidBodyHandleRaw) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
-        let Some(body) = world.inner.bodies.get_mut(unpack_rigid_body_handle(handle)) else {
+        let Some(body) = live_body_mut(&mut world.inner.bodies, &world.inner.live_bodies, handle)
+        else {
             set_error(ERR_NOT_FOUND, "body was not found");
             return Bool::FALSE;
         };
@@ -1506,9 +1526,10 @@ pub extern "C" fn rigid_body_wake_up(
     handle: RigidBodyHandleRaw,
     strong: Bool,
 ) -> Bool {
-    // Shim ( 迁移第 2 步): 转发到通用属性通道。`Bool` 按 0/1 映射成`f64`。
-    // 外层保留 `ffi_guard`：`verify_ffi_guard` 要求每个 `extern "C"` 入口
-    // 直接包含它，而不是依赖被调用者内部的守卫。
+    // Shim (migration step 2): forwards to the generic property channel. `Bool` maps to `f64` as 0/1.
+    // The outer `ffi_guard` is kept: `verify_ffi_guard` requires every
+    // `extern "C"` entry point to contain it directly instead of relying on a
+    // guard inside the callee.
     ffi_guard(Bool::FALSE, || {
         rigid_body_set_param(world, handle, RIGID_BODY_PARAM_WAKE_UP, strong.0 as f64)
     })
@@ -1535,12 +1556,12 @@ pub extern "C" fn rigid_body_is_sleeping(
     handle: RigidBodyHandleRaw,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
 
-        let Some(body) = world.inner.bodies.get(unpack_rigid_body_handle(handle)) else {
+        let Some(body) = live_body(&world.inner.bodies, &world.inner.live_bodies, handle) else {
             set_error(ERR_NOT_FOUND, "body was not found");
             return Bool::FALSE;
         };
@@ -1560,45 +1581,50 @@ pub extern "C" fn rigid_body_is_sleeping_flag(
     ffi_guard(0, || rigid_body_is_sleeping(world, handle).0)
 }
 
-// ── 通用属性通道（，rigid_body 批） ──────────────────────────────────
+// ── Generic property channel (rigid_body batch) ─────────────────────────────
 //
-// 第三个模块。这里能吸收的入口很少——扫描（docs/abi-merge-scan.md）显示
-// rigid 的 34 个未覆盖 setter 里绝大多数是 `Vec3 + Bool` 形态（施加力/冲量）
-// 或向量型的速度/位姿设置，都不属于"标量属性"。
+// The third module. Very few entry points can be absorbed here — a scan
+// (docs/abi-merge-scan.md) shows that most of the 34 uncovered rigid-body setters are
+// `Vec3 + Bool` shapes (applying forces/impulses) or vector-valued velocity/pose
+// setters, and none of those is a "scalar property".
 //
-// ## 为什么只有 3 个属性
+// ## Why only 3 properties
 //
-// * `simulation_domain`（u32）**故意不收**：它要拿查询锁、把体从旧域摘除、
-//   在目标域 inactive 时立刻冻结。这些副作用不适合塞进通用通道，留在专用入口
-//   更安全。这是"能合并但不该合并"的例子。
-// * `Vec3 + Bool` 那一批（`add_force` / `apply_impulse` / `set_linvel` …）
-//   需要"向量 + 可选开关"的通道，那是另一个设计，不在本批。
+// * `simulation_domain` (u32) is **deliberately not absorbed**: it has to take the
+//   query lock, detach the body from the old domain, and freeze it immediately when
+//   the target domain is inactive. Those side effects do not belong in a generic
+//   channel; leaving them in the dedicated entry point is safer. This is the "can be
+//   merged but should not be" example.
+// * The `Vec3 + Bool` batch (`add_force` / `apply_impulse` / `set_linvel` ...) needs a
+//   "vector + optional flag" channel, which is a different design and not part of this
+//   batch.
 //
-// 留下来的三个都是干净的实体级布尔/标量开关。
+// The three that remain are all clean entity-level boolean/scalar switches.
 
-/// `rigid_body_set_param` 的属性编号。
+/// Property numbers for `rigid_body_set_param`.
 pub const RIGID_BODY_PARAM_ENABLE_CCD: u32 = 0;
-/// `wake_up(strong)`：非零 = 强唤醒（清空睡眠计时器），零 = 普通唤醒。
+/// `wake_up(strong)`: non-zero = strong wake-up (clears the sleep timer), zero = normal wake-up.
 pub const RIGID_BODY_PARAM_WAKE_UP: u32 = 1;
-/// `enabled`：暂停/恢复该体的模拟。
+/// `enabled`: pauses/resumes the simulation of this body.
 pub const RIGID_BODY_PARAM_ENABLED: u32 = 2;
 
-/// 已分配的 rigid_body 属性个数。
+/// Number of rigid_body properties allocated so far.
 #[unsafe(no_mangle)]
 pub extern "C" fn rigid_body_param_abi_version() -> u32 {
     ffi_guard(0, || 3)
 }
 
-/// 通用 rigid-body 属性写入通道。
+/// Generic rigid-body property write channel.
 ///
-/// 语义同 `soft_body_set_param` / `collider_set_param`（ 三条规则）。
+/// Semantics as in `soft_body_set_param` / `collider_set_param` (the same three rules).
 ///
 /// # Returns
-/// `Bool::TRUE` 成功；world 为 null → `ERR_NULL_POINTER`；句柄无效 →
-/// `ERR_NOT_FOUND`；`param` 未分配或载荷非有限 → `ERR_INVALID_ARGUMENT`。
+/// `Bool::TRUE` on success; world null → `ERR_NULL_POINTER`; invalid handle →
+/// `ERR_NOT_FOUND`; `param` unallocated or its payload non-finite →
+/// `ERR_INVALID_ARGUMENT`.
 ///
 /// # Safety
-/// `world` 必须有效。
+/// `world` must be valid.
 #[unsafe(no_mangle)]
 pub extern "C" fn rigid_body_set_param(
     world: *mut WorldHandle,
@@ -1607,7 +1633,7 @@ pub extern "C" fn rigid_body_set_param(
     value: f64,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "rigid_body_set_param: world is null");
             return Bool::FALSE;
         };
@@ -1641,10 +1667,10 @@ pub extern "C" fn rigid_body_set_param(
     })
 }
 
-/// `u8` 返回变体，语义同 [`rigid_body_set_param`]。
+/// The `u8`-returning variant; semantics as in [`rigid_body_set_param`].
 ///
 /// # Safety
-/// 同 [`rigid_body_set_param`]。
+/// Same as [`rigid_body_set_param`].
 #[unsafe(no_mangle)]
 pub extern "C" fn rigid_body_set_param_flag(
     world: *mut WorldHandle,
@@ -1655,39 +1681,43 @@ pub extern "C" fn rigid_body_set_param_flag(
     ffi_guard(0, || rigid_body_set_param(world, handle, param, value).0)
 }
 
-// ── 向量 + 可选开关通道 ───────────────────────────────────────────
+// ── Vector + optional flag channel ──────────────────────────────────
 //
-// 一批入口的形状是 `(world, handle, Vec3, Bool)`：一个向量载荷加一个 wake_up
-// 开关。`collider_set_vec3_param` 装不下最后的 `Bool`，所以需要独立通道。
+// A batch of entry points has the shape `(world, handle, Vec3, Bool)`: a vector
+// payload plus a wake_up flag. `collider_set_vec3_param` cannot hold the trailing
+// `Bool`, so a channel of its own is needed.
 //
-// ## 为什么不直接给 vec3 通道加参数
+// ## Why not just add a parameter to the vec3 channel
 //
-// `collider_set_vec3_param(world, handle, param, x, y, z)` 的语义是"把这个向量
-// 属性设成 (x,y,z)"。如果再加一个 `wake_up`，通道语义就变成"设一个值 + 可能
-// 顺带唤醒"，而 collider 那边根本没有唤醒概念。给不相关的模块加无用参数会污染
-// 语义，所以独立成 `rigid_body_set_vec3_flag_param`。
+// `collider_set_vec3_param(world, handle, param, x, y, z)` means "set this vector
+// property to (x,y,z)". Adding a `wake_up` would change the channel's meaning to
+// "set a value + maybe wake something up", while colliders have no notion of waking at
+// all. Adding an unused parameter to an unrelated module pollutes the semantics, hence
+// the separate `rigid_body_set_vec3_flag_param`.
 //
-// ## 一个必须记清的语义分歧
+// ## A semantic split that must be kept straight
 //
-// 这 14 个入口分成两类，**语义完全不同**：
+// These 14 entry points fall into two classes whose **semantics are completely different**:
 //
-// | 类型 | 代表 | 语义 |
+// | Kind | Examples | Semantics |
 // | --- | --- | --- |
-// | 累积 | `add_force` / `add_torque` / `apply_impulse` | **加上**一份，可多次调用叠加 |
-// | 设定 | `set_linvel` / `set_angvel` / `set_translation` | **设成**这个值，覆盖 |
+// | Accumulating | `add_force` / `add_torque` / `apply_impulse` | **adds** a contribution; repeated calls stack |
+// | Setting | `set_linvel` / `set_angvel` / `set_translation` | **sets** the value, overwriting |
 //
-// 两类共用同一个签名形状，所以能进同一个通道，但 `param` 必须区分开 ——
-// 把 `ADD_FORCE` 和 `SET_LINVEL` 混成一个编号会让"累积"和"覆盖"变成同一件事，
-// 那是灾难性的语义错误。
+// Both share one signature shape, so they fit the same channel, but `param` must keep
+// them apart — conflating `ADD_FORCE` and `SET_LINVEL` into one number would make
+// "accumulate" and "overwrite" the same operation, which is a catastrophic semantic
+// error.
 //
-// ## wake_up 的处理
+// ## Handling of wake_up
 //
-// `Bool` 在 C 侧是 0/1，通道用 `u8` 接收（与仓库既有的 `_flag` 约定一致）。
-// 非零即真，与专用入口的 `wake_up.0 != 0` 判定一致。
+// `Bool` is 0/1 on the C side and the channel receives it as `u8` (consistent with the
+// repo's existing `_flag` convention). Non-zero means true, matching the dedicated
+// entry points' `wake_up.0 != 0` test.
 
-/// `rigid_body_set_vec3_flag_param` 的属性编号。
+/// Property numbers for `rigid_body_set_vec3_flag_param`.
 ///
-/// **累积型（0~3）与设定型（4~6）必须分开编号**，见上面的语义分歧说明。
+/// **The accumulating kind (0~3) and the setting kind (4~6) must be numbered separately** — see the semantic split above.
 pub const RIGID_BODY_VEC3_ADD_FORCE: u32 = 0;
 pub const RIGID_BODY_VEC3_ADD_TORQUE: u32 = 1;
 pub const RIGID_BODY_VEC3_APPLY_IMPULSE: u32 = 2;
@@ -1696,20 +1726,21 @@ pub const RIGID_BODY_VEC3_SET_LINVEL: u32 = 4;
 pub const RIGID_BODY_VEC3_SET_ANGVEL: u32 = 5;
 pub const RIGID_BODY_VEC3_SET_TRANSLATION: u32 = 6;
 
-/// 已分配的"向量 + 开关"属性个数。
+/// Number of "vector + flag" properties allocated so far.
 #[unsafe(no_mangle)]
 pub extern "C" fn rigid_body_vec3_flag_param_abi_version() -> u32 {
     ffi_guard(0, || 7)
 }
 
-/// 向量 + 可选唤醒通道。
+/// Vector + optional wake-up channel.
 ///
 /// # Returns
-/// `Bool::TRUE` 成功；world 为 null → `ERR_NULL_POINTER`；句柄无效 →
-/// `ERR_NOT_FOUND`；`param` 未分配或分量非有限 → `ERR_INVALID_ARGUMENT`。
+/// `Bool::TRUE` on success; world null → `ERR_NULL_POINTER`; invalid handle →
+/// `ERR_NOT_FOUND`; `param` unallocated or a component non-finite →
+/// `ERR_INVALID_ARGUMENT`.
 ///
 /// # Safety
-/// `world` 必须有效。
+/// `world` must be valid.
 #[unsafe(no_mangle)]
 pub extern "C" fn rigid_body_set_vec3_flag_param(
     world: *mut WorldHandle,
@@ -1721,7 +1752,7 @@ pub extern "C" fn rigid_body_set_vec3_flag_param(
     flag: u8,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(
                 ERR_NULL_POINTER,
                 "rigid_body_set_vec3_flag_param: world is null",
@@ -1744,16 +1775,16 @@ pub extern "C" fn rigid_body_set_vec3_flag_param(
             );
             return Bool::FALSE;
         };
-        // 与专用入口的 `wake_up.0 != 0` 一致：非零即真。
+        // Consistent with the dedicated entry points' `wake_up.0 != 0`: non-zero means true.
         let wake = flag != 0;
         let v = vec3_to_rapier(value);
         match param {
-            // ── 累积型：多次调用叠加 ──
+            // ── Accumulating kind: repeated calls stack ──
             RIGID_BODY_VEC3_ADD_FORCE => body.add_force(v, wake),
             RIGID_BODY_VEC3_ADD_TORQUE => body.add_torque(v, wake),
             RIGID_BODY_VEC3_APPLY_IMPULSE => body.apply_impulse(v, wake),
             RIGID_BODY_VEC3_APPLY_TORQUE_IMPULSE => body.apply_torque_impulse(v, wake),
-            // ── 设定型：覆盖当前值 ──
+            // ── Setting kind: overwrites the current value ──
             RIGID_BODY_VEC3_SET_LINVEL => body.set_linvel(v, wake),
             RIGID_BODY_VEC3_SET_ANGVEL => body.set_angvel(v, wake),
             RIGID_BODY_VEC3_SET_TRANSLATION => body.set_translation(v, wake),

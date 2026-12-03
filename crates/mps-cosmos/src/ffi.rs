@@ -1,24 +1,24 @@
-//! mps-cosmos 的 C ABI 出口（FFI 层）。
+//! The C ABI exit of mps-cosmos (the FFI layer).
 //!
-//! 由 `mps-jni`（JNI 路径）与 `mps-ffm`（FFM 路径）共同消费，
-//! 作为 mps-cosmos 的唯一 C ABI 来源。本模块的符号由 cbindgen 生成
-//! `crates/mps-cosmos/include/cosmos.h` —— 与 `mps-core` 的 `rigid_body.h`
-//! 平行、互不耦合（[CLAUDE.md]：mps-cosmos 不介入 mps-core 的 C ABI）。
+//! Consumed jointly by `mps-jni` (the JNI path) and `mps-ffm` (the FFM path),
+//! it is the single source of mps-cosmos's C ABI. cbindgen generates
+//! `crates/mps-cosmos/include/cosmos.h` from this module's symbols - parallel to, and not coupled with,
+//! `mps-core`'s `rigid_body.h` ([CLAUDE.md]: mps-cosmos does not touch mps-core's C ABI).
 //!
-//! 每个入口都过 `ffi_guard`（`catch_unwind`）：panic → `set_error(ERR_INTERNAL,
-//! ...)` + 各入口自己的失败哨兵（与 mps-core/`src/rapier/error.rs` 同模式）。
-//! workspace profile 的 `panic` 保持 **"unwind"**（根 `Cargo.toml`
-//! `[profile.release]` 明文注释：cdylib 跑在 JVM 里，`"abort"` 会让
-//! `catch_unwind` 失效、panic 直接杀死宿主进程），unwind 由 `ffi_guard` 兜住，
-//! panics 不可能穿进 JVM。
+//! Every entry point goes through `ffi_guard` (`catch_unwind`): a panic -> `set_error(ERR_INTERNAL,
+//! ...)` plus the entry point's own failure sentinel (the same pattern as mps-core's `src/rapier/error.rs`).
+//! The workspace profile keeps `panic = "unwind"` (spelled out in a comment under
+//! `[profile.release]` in the root `Cargo.toml`: a cdylib runs inside the JVM, and `"abort"` would
+//! make `catch_unwind` useless and let a panic kill the host process), so unwind is absorbed by `ffi_guard` and
+//! panics cannot cross into the JVM.
 //!
-//! ### Handle 编码
+//! ### Handle encoding
 //!
-//! `cosmos_world_*` 返回 `*mut CosmosWorld`（Java 拥有，须伴 `cosmos_world_destroy`）。
-//! builder 同理返回 `*mut RigidBodyBuilder`。插入后返回的 packed `u64` body
-//! handle 与 JNI 侧 `pack_handle` 完全一致：`(idx << 32) | generation`，
-//! 顺序与 `RigidBodyHandle::into_raw_parts()` 相同。**注意**：这不是
-//! mps-core 的 `+1/-1` 编码，cosmos 用 raw parts。
+//! `cosmos_world_*` returns `*mut CosmosWorld` (owned by Java, and it must be paired with `cosmos_world_destroy`).
+//! A builder likewise returns `*mut RigidBodyBuilder`. The packed `u64` body handle returned after insertion
+//! is exactly the JNI side's `pack_handle`: `(idx << 32) | generation`,
+//! in the same order as `RigidBodyHandle::into_raw_parts()`. **Note**: this is not
+//! mps-core's `+1/-1` encoding; cosmos uses raw parts.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -30,7 +30,8 @@ use rapier3d::prelude::{RigidBodyHandle, Rotation, Vector};
 // ERR_* come from the crate-local literal declarations (see `crate::error`)
 // so cbindgen can emit them as `#define`s into `cosmos.h`.
 use crate::error::{
-    ERR_CAPACITY, ERR_INTERNAL, ERR_INVALID_ARGUMENT, ERR_NOT_FOUND, ERR_NULL_POINTER,
+    ERR_CAPACITY, ERR_INTERNAL, ERR_INVALID_ARGUMENT, ERR_NOT_FOUND, ERR_NULL_POINTER, ERR_OK,
+    clear_error,
 };
 
 use crate::bodies::{CosmosRigidBodyBuilder, fixed_body_builder, satellite_builder};
@@ -39,15 +40,15 @@ use crate::gravity::CelestialSource;
 use crate::offset::{Offset, Position};
 use crate::world::{CosmosWorld, CosmosWorldConfig, OrbitIntegration, StepResult, StepSkipReason};
 
-/// 由 `CelestialBodyId`（整数 0..=9）拿 `&'static CelestialBody`；非法则 `N。
+/// Get the `&'static CelestialBody` for a `CelestialBodyId` (integer 0..=9); an invalid one gives `N.
 fn celestial_by_id(id: i32) -> Option<&'static mps_formula::celestial_data::CelestialBody> {
     let id = u32::try_from(id).ok()?;
     celestial_body_id_from_u32(id).map(get_celestial_body)
 }
 
-/// 单次 `*_snapshot` 调用允许的最大 body 容量（与 mps-core
-/// `ffi::convert::MAX_OUTPUT_CAPACITY` 对齐——cosmos 不依赖 mps-core，
-/// 此常量在本 crate 内独立定义；改动时请两边同步）。
+/// Maximum body capacity a single `*_snapshot` call allows (aligned with mps-core's
+/// `ffi::convert::MAX_OUTPUT_CAPACITY` - cosmos does not depend on mps-core, so
+/// this constant is defined independently in this crate; keep the two sides in sync when changing it).
 const MAX_OUTPUT_CAPACITY: u32 = 1_000_000;
 
 #[inline]
@@ -80,17 +81,17 @@ fn buffer_len<T>(ptr: *const T, count: usize, stride: usize) -> Option<usize> {
     }
 }
 
-/// 把 `RigidBodyHandle` 打包为 `u64`：`((idx << 32) | generation) + 1`。
+/// Pack a `RigidBodyHandle` into a `u64`: `((idx << 32) | generation) + 1`.
 ///
-/// **必须 +1**：第一个插入的刚体句柄是 `(idx = 0, generation = 0)`，不偏移时打包结果就是 0，
-/// 而整套 C ABI / JNI 都用 0 当"失败"哨兵 —— 有效句柄会被上层直接当成失败丢掉
-/// （现象：插入明明成功，Java 侧读回却是 null）。与 `mps-core` 的 `pack_handle_parts` 同一处理。
+/// **The +1 is mandatory**: the first inserted rigid-body handle is `(idx = 0, generation = 0)`, and without the offset the packed value is 0,
+/// while the whole C ABI / JNI uses 0 as the "failure" sentinel - a valid handle would be discarded as a failure by the layer above
+/// (symptom: the insertion plainly succeeded, yet Java reads back null). Same treatment as `mps-core`'s `pack_handle_parts`.
 fn pack_handle(h: RigidBodyHandle) -> u64 {
     let (idx, generation) = h.into_raw_parts();
     (((idx as u64) << 32) | (generation as u64)).wrapping_add(1)
 }
 
-/// 反解 `pack_handle` 产物。0（失败哨兵）解出 `u64::MAX`，查不到刚体。
+/// Invert the product of `pack_handle`. 0 (the failure sentinel) unpacks to `u64::MAX` and finds no rigid body.
 fn unpack_handle(packed: u64) -> RigidBodyHandle {
     let raw = packed.checked_sub(1).unwrap_or(u64::MAX);
     let idx = ((raw >> 32) & 0xFFFF_FFFF) as u32;
@@ -98,7 +99,58 @@ fn unpack_handle(packed: u64) -> RigidBodyHandle {
     RigidBodyHandle::from_raw_parts(idx, generation)
 }
 
-/// panic → `ERR_INTERNAL`，返回 `default`（FFI 边界统一兜底）。
+/// Decode a 1-based C ABI frame handle into a [`FrameId`].
+///
+/// The ABI encodes "no frame" as `0` and real frames as `index + 1`. A `0` used
+/// to decode to frame 0 — i.e. the root frame — so a host that passed it by
+/// accident silently operated on the root instead of getting an error.
+///
+/// `0` now decodes to the never-allocated index `u32::MAX`, which every consumer
+/// already treats as "unknown frame" (`FrameGraph::frames` is a `Vec`, so
+/// `get(u32::MAX)` is `None`). That is deliberate: it routes the bad handle into
+/// each entry point's *own* documented failure value — `COSMOS_FRAME_UNKNOWN_FRAME`,
+/// `-1`, `0`, or `false` — instead of a sentinel invented here that could collide
+/// with a real result. The thread-local error slot additionally explains why.
+fn frame_arg(frame: u32) -> FrameId {
+    match frame.checked_sub(1) {
+        Some(index) => FrameId::from_index(index),
+        None => {
+            set_error(
+                ERR_INVALID_ARGUMENT,
+                "frame handle is 1-based; 0 means \"no frame\" and is not a valid frame",
+            );
+            FrameId::from_index(u32::MAX)
+        }
+    }
+}
+
+/// Version of the `cosmos.h` symbol surface.
+///
+/// Consumers should compare this against the value they compiled against before
+/// using any frame-level constant. History:
+///
+/// - `1` / `2`: initial surface and the additive-only revision.
+/// - `3`: **breaking** — a `CosmosLevel::Domain` level was inserted between the
+///   universe and the galaxy, so every `COSMOS_LEVEL_*` value shifted by one and
+///   `MPS_COSMOS_BODY_SLOT_STRIDE` in the shared arena changed from 160 to 256. A host that
+///   hard-codes level numbers or slot strides from the older headers must rebuild.
+/// - `4`: additive only — `cosmos_body_set_angvel`,
+///   `cosmos_body_add_torque_impulse`, `cosmos_body_angvel_out`,
+///   `cosmos_abi_version` itself, plus a `caught_up` flag on the domain
+///   catch-up report. No existing symbol changed.
+pub const COSMOS_ABI_VERSION: u32 = 4;
+
+/// Return the `cosmos.h` ABI version (see [`COSMOS_ABI_VERSION`] for history).
+///
+/// This is the only way a host that links just this library can tell which
+/// constant semantics it is talking to; the `mps-ffm` probe's `ABI_VERSION`
+/// belongs to a different crate and cannot be observed from here.
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_abi_version() -> u32 {
+    ffi_guard(COSMOS_ABI_VERSION, || COSMOS_ABI_VERSION)
+}
+
+/// A panic -> `ERR_INTERNAL`, returning `default` (the uniform FFI-boundary fallback).
 fn ffi_guard<R>(default: R, f: impl FnOnce() -> R) -> R {
     match catch_unwind(AssertUnwindSafe(f)) {
         Ok(value) => value,
@@ -113,8 +165,8 @@ fn ffi_guard<R>(default: R, f: impl FnOnce() -> R) -> R {
 // Builder
 // ---------------------------------------------------------------------------
 
-/// 构造一个动态刚体 builder（质量 kg、初始位置/速度）。返回 `*mut` 给调用
-/// 方；后续交给 `cosmos_world_insert_body` 插入。失败（panic）返回 null。
+/// Build a dynamic rigid-body builder (mass in kg, initial position / velocity). The `*mut` is handed to the
+/// caller, who later passes it to `cosmos_world_insert_body`. A failure (panic) returns null.
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_satellite_builder(
     mass: f64,
@@ -143,7 +195,7 @@ pub extern "C" fn cosmos_satellite_builder(
     })
 }
 
-/// 构造固定（静态）刚体 builder —— 适合做 n-body 引力源中心本体。
+/// Build a fixed (static) rigid-body builder - suitable as the central body of an n-body gravity source.
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_fixed_body_builder(
     px: f64,
@@ -197,13 +249,13 @@ pub extern "C" fn cosmos_builder_set_gravity_scale(
     });
 }
 
-/// **激活**平移锁定（动态刚体不再平动，仅可转动）。`RigidBodyBuilder::lock_translations`
-/// 是消费 self 的链式 API，所以这里在**原地**改写：`ptr::read` 取出值、消费它、
-/// 再 `ptr::write` 写回同一块内存。
+/// **Enable** the translation lock (the dynamic body stops translating and can only rotate). `RigidBodyBuilder::lock_translations`
+/// is a self-consuming chain API, so it is rewritten **in place** here: `ptr::read` takes the value out, consumes it,
+/// and `ptr::write` puts it back into the same memory.
 ///
-/// 之前是 `Box::from_raw` → 变换 → `Box::into_raw(Box::new(..))` 并且丢掉新地址：
-/// 旧内存被释放、`builder` 句柄变成悬垂指针，调用方下一次 set/insert 就是
-/// use-after-free（分配器恰好复用同一地址时还会「看起来正常」）。
+/// It used to be `Box::from_raw` -> transform -> `Box::into_raw(Box::new(..))` with the new address thrown away:
+/// the old memory was freed and the `builder` handle became a dangling pointer, so the caller's next set/insert was a
+/// use-after-free (which even "looks fine" when the allocator happens to reuse the same address).
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_builder_lock_translations(builder: *mut CosmosRigidBodyBuilder) {
     ffi_guard((), || {
@@ -221,8 +273,8 @@ pub extern "C" fn cosmos_builder_lock_translations(builder: *mut CosmosRigidBody
     });
 }
 
-/// 显式释放一个**未插入**的 builder。插入 `cosmos_world_insert_body` 后所有权
-/// 已转移，**不要**再调本函数（会 double-free）。null 是 no-op。
+/// Explicitly free a builder that has **not been inserted**. After `cosmos_world_insert_body` ownership has
+/// already moved, and this function must **not** be called again (double free). null is a no-op.
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_builder_destroy(builder: *mut CosmosRigidBodyBuilder) {
     ffi_guard((), || {
@@ -233,22 +285,22 @@ pub extern "C" fn cosmos_builder_destroy(builder: *mut CosmosRigidBodyBuilder) {
 }
 
 // ---------------------------------------------------------------------------
-// World 生命周期与配置
+// World lifecycle and configuration
 // ---------------------------------------------------------------------------
 
-/// 创建一个 `CosmosWorld`。
+/// Create a `CosmosWorld`.
 ///
-/// 参数：
-/// - `dt`：积分步长（秒），合法范围 `0 < dt ≤ 10`；
-/// - `solver_iterations`、`ccd_substeps`：rapier 求解器参数；
-/// - `orbit_integration`：0 = `RapierForce`（默认），1 = `Verlet`，
-///   2 = `Yoshida4`，3 = `Yoshida4Kahan`，4 = `ForestRuth8`，5 = `ForestRuth8Kahan`；
-///   `6..=u32::MAX` 非法：返回 null（`ERR_INVALID_ARGUMENT`）——此前未识别的值
-///   会静默落到 1 阶 `RapierForce`，调用方以为选了高阶积子实际在走半隐式欧拉；
-/// - `verlet_substeps`：Verlet 路径的内部子步数（≥1，仅 `Verlet` 模式生效）；
-/// - `n：n-body 互引力软化平方项（m²），0 表示无软化。
+/// Parameters:
+/// - `dt`: integration step (seconds), legal range `0 < dt ≤ 10`;
+/// - `solver_iterations`, `ccd_substeps`: rapier solver parameters;
+/// - `orbit_integration`: 0 = `RapierForce` (the default), 1 = `Verlet`,
+///   2 = `Yoshida4`,3 = `Yoshida4Kahan`,4 = `ForestRuth8`,5 = `ForestRuth8Kahan`;
+///   `6..=u32::MAX` is illegal and returns null (`ERR_INVALID_ARGUMENT`) - previously an unrecognised value
+///   silently fell back to first-order `RapierForce`, so the caller believed a higher-order integrator was selected while semi-implicit Euler ran;
+/// - `verlet_substeps`: internal substep count of the Verlet path (≥1, effective only in `Verlet` mode);
+/// - `n`: the n-body mutual-attraction softening square term (m²); 0 means no softening.
 ///
-/// 失败（panic）返回 null。
+/// A failure (panic) returns null.
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_create(
     dt: f64,
@@ -275,7 +327,7 @@ pub extern "C" fn cosmos_world_create(
             3 => OrbitIntegration::Yoshida4Kahan,
             4 => OrbitIntegration::ForestRuth8,
             5 => OrbitIntegration::ForestRuth8Kahan,
-            // 6..=u32::MAX 显式拒绝而不是静默落回 RapierForce（见上方文档）。
+            // 6..=u32::MAX is rejected explicitly instead of silently falling back to RapierForce (see the docs above).
             _ => {
                 set_error(ERR_INVALID_ARGUMENT, "orbit_integration must be 0..=5");
                 return std::ptr::null_mut();
@@ -296,7 +348,7 @@ pub extern "C" fn cosmos_world_create(
     })
 }
 
-/// 销毁 `cosmos_world_create` 产出的世界。null 是 no-op。
+/// Destroy a world produced by `cosmos_world_create`. null is a no-op.
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_destroy(world: *mut CosmosWorld) {
     ffi_guard((), || {
@@ -306,7 +358,7 @@ pub extern "C" fn cosmos_world_destroy(world: *mut CosmosWorld) {
     });
 }
 
-/// 设太阳位置（光压方向参考）。
+/// Set the Sun's position (the direction reference for radiation pressure).
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_set_sun_position(world: *mut CosmosWorld, pos: Vec3) {
     ffi_guard((), || {
@@ -316,8 +368,8 @@ pub extern "C" fn cosmos_world_set_sun_position(world: *mut CosmosWorld, pos: Ve
     });
 }
 
-/// 设/改 n-body 中心天体（按整数 id：0=Sun..9=Neptune）。`id < 0` 清除。
-/// 返回 1 成功 / 0 失败（world 为 null）。
+/// Set or change the n-body central body (by integer id: 0=Sun..9=Neptune). `id < 0` clears it.
+/// Returns 1 on success / 0 on failure (a null world).
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_set_central_body(world: *mut CosmosWorld, id: i32) -> u8 {
     ffi_guard(0, || {
@@ -331,9 +383,9 @@ pub extern "C" fn cosmos_world_set_central_body(world: *mut CosmosWorld, id: i32
     })
 }
 
-/// 注册一个天体引力源。`celestial_id` 见 `cosmos_world_set_central_body`；
-/// `max_sh_degree` 限制球谐展开最高阶（受 `body.max_degree` 上限约束）。
-/// 返回注册到世界中的源索引（≥0 成功；-1 参数错 / world 为 null）。
+/// Register a celestial gravity source. For `celestial_id` see `cosmos_world_set_central_body`;
+/// `max_sh_degree` limits the highest degree of the spherical-harmonic expansion (bounded by `body.max_degree`).
+/// Returns the index of the source registered in the world (≥0 on success; -1 for a bad argument or a null world).
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_add_celestial(
     world: *mut CosmosWorld,
@@ -354,8 +406,8 @@ pub extern "C" fn cosmos_world_add_celestial(
     })
 }
 
-/// 注册一个自然卫星（月球）引力源，按 `mps_formula::celestial_data::MOONS`
-/// 数组下标查找。越界或空世界返回 -1，成功返回内部索引（与 `add_celestial` 同语义）。
+/// Register a natural-satellite (moon) gravity source, looked up by index in
+/// `mps_formula::celestial_data::MOONS`. Out of range or an empty world returns -1; success returns the internal index (same meaning as `add_celestial`).
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_add_moon(world: *mut CosmosWorld, moon_index: i32) -> i32 {
     ffi_guard(-1, || {
@@ -371,11 +423,11 @@ pub extern "C" fn cosmos_world_add_moon(world: *mut CosmosWorld, moon_index: i32
     })
 }
 
-/// 把已插入的刚体登记为 n-body 互引力质点源（给定质量 kg）。
-/// `body` 是 `cosmos_world_insert_body` 返回的 packed handle。返回 1 / 0。
+/// Register an already-inserted rigid body as an n-body mutual-attraction point source (with a mass in kg).
+/// `body` is the packed handle returned by `cosmos_world_insert_body`. Returns 1 / 0.
 ///
-/// `mass` 必须有限且为正——非法时返回 0（`ERR_INVALID_ARGUMENT`），不登记源
-/// （与 `world::add_n_body` 的拒绝语义一致）。
+/// `mass` must be finite and positive - if it is not, 0 is returned (`ERR_INVALID_ARGUMENT`) and no source is registered
+/// (the same rejection semantics as `world::add_n_body`).
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_add_n_body(world: *mut CosmosWorld, body: u64, mass: f64) -> u8 {
     ffi_guard(0, || {
@@ -395,57 +447,78 @@ pub extern "C" fn cosmos_world_add_n_body(world: *mut CosmosWorld, body: u64, ma
     })
 }
 
-/// 插入 builder，返回打包的 body 句柄（0 = 失败）。builder 所有权转移。
-/// 连带把质量登记为 n-body 源。`mass` 非法（非有限/非正）时不登记源，但
-/// builder 仍会被插入（返回其句柄）。
+/// Insert a builder and return the packed body handle (`0` = failure). Builder
+/// ownership transfers. The mass is also registered as an n-body source. An
+/// invalid `mass` (non-finite / non-positive) skips the source registration, but
+/// the builder is still inserted (its handle is returned).
+///
+/// Failure is `0`, matching every other `*_out` style entry point: `pack_handle`
+/// adds 1, so `0` can never be a real handle. When `world` is null the builder is
+/// **freed** here (ownership transferred, so a host that obeys the contract would
+/// otherwise leak it on every failed insert).
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_insert_body_as_gravity_source(
     world: *mut CosmosWorld,
     builder: *mut CosmosRigidBodyBuilder,
     mass: f64,
 ) -> u64 {
-    ffi_guard(u64::MAX, || {
-        let w = match unsafe { world.as_mut() } {
-            Some(t) => t,
-            None => return u64::MAX,
+    ffi_guard(0, || {
+        // Take ownership first: every exit path below must free the builder.
+        let owned = if builder.is_null() {
+            None
+        } else {
+            Some(unsafe { Box::from_raw(builder) })
         };
-        if builder.is_null() {
-            return u64::MAX;
-        }
-        let b = unsafe { Box::from_raw(builder) }.into_inner();
-        pack_handle(w.insert_body_as_gravity_source(b, mass))
+        let Some(w) = (unsafe { world.as_mut() }) else {
+            set_error(ERR_NULL_POINTER, "cosmos world is null");
+            return 0;
+        };
+        let Some(builder) = owned else {
+            set_error(ERR_NULL_POINTER, "builder is null");
+            return 0;
+        };
+        pack_handle(w.insert_body_as_gravity_source(builder.into_inner(), mass))
     })
 }
 
-/// 插入 builder，返回打包的 body 句柄（0 = 失败）。builder 所有权转移。
+/// Insert a builder and return the packed body handle (`0` = failure). Builder
+/// ownership transfers.
+///
+/// Failure is `0` (see [`cosmos_world_insert_body_as_gravity_source`]); a null
+/// `world` still frees the builder instead of leaking it.
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_insert_body(
     world: *mut CosmosWorld,
     builder: *mut CosmosRigidBodyBuilder,
 ) -> u64 {
-    ffi_guard(u64::MAX, || {
-        let w = match unsafe { world.as_mut() } {
-            Some(t) => t,
-            None => return u64::MAX,
+    ffi_guard(0, || {
+        let owned = if builder.is_null() {
+            None
+        } else {
+            Some(unsafe { Box::from_raw(builder) })
         };
-        if builder.is_null() {
-            return u64::MAX;
-        }
-        let b = unsafe { Box::from_raw(builder) }.into_inner();
-        pack_handle(w.insert_body(b))
+        let Some(w) = (unsafe { world.as_mut() }) else {
+            set_error(ERR_NULL_POINTER, "cosmos world is null");
+            return 0;
+        };
+        let Some(builder) = owned else {
+            set_error(ERR_NULL_POINTER, "builder is null");
+            return 0;
+        };
+        pack_handle(w.insert_body(builder.into_inner()))
     })
 }
 
-/// 设置某刚体的环境扰动配置（大气阻力 + 太阳光压 + 太阳风动压 +
-/// Chandrasekhar 动力学摩擦）。返回 1 / 0。
+/// Set a rigid body's environmental perturbation configuration (atmospheric drag + solar radiation pressure + solar-wind dynamic pressure +
+/// Chandrasekhar dynamical friction). Returns 1 / 0.
 ///
-/// 全部数值参数须为有限值（0 = 未配置的合法值）：`N/`±Inf` 会经
-/// atmospheric_drag / solar_pressure / solar_wind / dynamical_friction 直接把
-/// 非有限值注进合力、污染积分态。非法 → 返回 0（`ERR_INVALID_ARGUMENT`），
-/// 不触碰扰动表。`enable_*` 是 int 开关，不参与校验。
+/// Every numeric parameter must be finite (0 is a legal "not configured" value): `NaN`/`±Inf` would be injected
+/// straight into the total force by atmospheric_drag / solar_pressure / solar_wind / dynamical_friction
+/// and pollute the integration state. Invalid -> returns 0 (`ERR_INVALID_ARGUMENT`) without
+/// touching the perturbation table. The `enable_*` int switches take no part in validation.
 ///
-/// `sun_position` 通过 `cosmos_world_set_sun_position` 单独设置；太阳风方向
-/// 复用 `sun_position → 刚体位置` 的世界方向。
+/// `sun_position` is set separately through `cosmos_world_set_sun_position`; the solar-wind direction
+/// reuses the world direction `sun_position -> rigid-body position`.
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_set_perturbation(
     world: *mut CosmosWorld,
@@ -513,21 +586,21 @@ pub extern "C" fn cosmos_world_set_perturbation(
     })
 }
 
-/// `ffi_guard` 的 panic 兜底哨兵：`i32::MIN` 不可能由任何合法 `StepResult`
-/// 映射产生（合法返回集为 `>0`、`-1`、`-2`、`-3`、`-4`，见
-/// [`cosmos_world_step`] 的文档）。旧实现复用 `-2`（`Skipped(NonFinite)`），
-/// panic 会被 ABI 解码成「dt 非有限」被宿主静默吞掉。
+/// The panic fallback sentinel of `ffi_guard`: `i32::MIN` cannot be produced by any legal `StepResult`
+/// mapping (the legal return set is `>0`, `-1`, `-2`, `-3`, `-4`, see
+/// the docs of [`cosmos_world_step`]). The old implementation reused `-2` (`Skipped(NonFinite)`), so a
+/// panic was decoded by the ABI as "dt not finite" and silently swallowed by the host.
 const STEP_PANIC_SENTINEL: i32 = i32::MIN;
 
-/// 推进一步，返回一个 `int` 编码的 `StepResult`：
-/// - `>0`：`Stepped(n)` —— 实际推进的秒数 ×1000；
-/// - `-1`：`Substepped`（拆子步完成）；
-/// - `-2`：`Skipped(NonFinite)`（dt 为 NaN/Inf）；
-/// - `-3`：`Skipped(NonPositive)`（dt ≤ 0）；
-/// - `-4`：`Skipped(TooLarge)`（dt 超过 10s 硬上限）；
-/// - [`i32::MIN`]：**panic 兜底哨兵**（[`STEP_PANIC_SENTINEL`]）——不可能与
-///   任何合法返回混淆；此时已 `set_error(ERR_INTERNAL, "internal panic")`，
-///   宿主可用 `abiLastErrorCode` 区分。
+/// Advance one step and return an `int`-encoded `StepResult`:
+/// - `>0`: `Stepped(n)` - the seconds actually advanced ×1000;
+/// - `-1`: `Substepped` (the substeps finished);
+/// - `-2`: `Skipped(NonFinite)` (dt is NaN/Inf);
+/// - `-3`:`Skipped(NonPositive)`(dt ≤ 0);
+/// - `-4`: `Skipped(TooLarge)` (dt exceeds the hard 10 s cap);
+/// - [`i32::MIN`]: the **panic fallback sentinel** ([`STEP_PANIC_SENTINEL`]) - impossible to confuse with
+///   any legal return; in that case `set_error(ERR_INTERNAL, "internal panic")` has already run and the
+///   host can tell it apart with `abiLastErrorCode`.
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_step(world: *mut CosmosWorld, dt: f64) -> i32 {
     ffi_guard(STEP_PANIC_SENTINEL, || {
@@ -545,8 +618,8 @@ pub extern "C" fn cosmos_world_step(world: *mut CosmosWorld, dt: f64) -> i32 {
     })
 }
 
-/// 循环 ` 次推进 `dt`，任一步非法整批拒。
-/// 返回 0 = 成功；1 = NonFinite；2 = NonPositive；3 = TooLarge。
+/// Loop ` times advancing `dt`; any illegal step rejects the whole batch.
+/// Returns 0 = success; 1 = NonFinite; 2 = NonPositive; 3 = TooLarge.
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_step_n(world: *mut CosmosWorld, dt: f64, n: u32) -> i32 {
     ffi_guard(1, || {
@@ -563,16 +636,16 @@ pub extern "C" fn cosmos_world_step_n(world: *mut CosmosWorld, dt: f64, n: u32) 
     })
 }
 
-/// 创建共享内存 arena（Java 零拷贝命令通道 + 状态回读）。
+/// Create the shared-memory arena (the Java zero-copy command channel + state read-back).
 ///
-/// 写入 `out_address` / `out_size`（传 `n 可跳过对应输出）；返回的 `*mut CosmosWorld`
-/// 不变。一个世界最多一个 arena，已存在则原样保留并返回 `false`。容量必须 >0 且
-/// 不超过上限，总分配 ≤ 256 MiB。Java 侧用 `out_address`/`out_size` 把这块内存
-/// 映射成 native-order 的 `ByteBuffer`，命令环写入 + body 槽零拷贝读取都走它。
+/// Writes `out_address` / `out_size` (passing ` skips the corresponding output); the returned `*mut CosmosWorld`
+/// is unchanged. A world has at most one arena; if one already exists it is kept as it is and `false` is returned. The capacity must be >0 and
+/// no more than the limit, with a total allocation ≤ 256 MiB. Java uses `out_address`/`out_size` to map this memory
+/// as a native-order `ByteBuffer`; command-ring writes and zero-copy body-slot reads both go through it.
 ///
 /// # Safety
-/// `world` 须为 `cosmos_world_create` 产出的有效指针或 null；`out_address` /
-/// `out_size` 若为非负则指向 8 字节可写内存。
+/// `world` must be a valid pointer produced by `cosmos_world_create`, or null; `out_address` /
+/// `out_size`, if non-null, must point at 8 bytes of writable memory.
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_create_shared_arena(
     world: *mut CosmosWorld,
@@ -620,11 +693,11 @@ pub extern "C" fn cosmos_world_create_shared_arena(
     })
 }
 
-/// 销毁共享 arena（若有的话）。`n world 是 no-op。销毁前 Java 必须已释放映射
-/// 该 arena 的 `ByteBuffer`，否则会 use-after-free。
+/// Destroy the shared arena (if any). A null world is a no-op. Java must have released the `ByteBuffer` mapping
+/// of that arena before destroying it, otherwise it is a use-after-free.
 ///
 /// # Safety
-/// `world` 须为 `cosmos_world_create` 产出的有效指针或 null。
+/// `world` must be a valid pointer produced by `cosmos_world_create`, or null.
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_destroy_shared_arena(world: *mut CosmosWorld) {
     ffi_guard((), || {
@@ -634,10 +707,10 @@ pub extern "C" fn cosmos_world_destroy_shared_arena(world: *mut CosmosWorld) {
     })
 }
 
-/// 取 arena 基地址（无 arena 时返回 0）。供 Java 映射 `ByteBuffer` 的地址来源。
+/// Get the arena base address (0 when there is no arena). The address source for Java's `ByteBuffer` mapping.
 ///
 /// # Safety
-/// `world` 须为 `cosmos_world_create` 产出的有效指针或 null。
+/// `world` must be a valid pointer produced by `cosmos_world_create`, or null.
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_get_shared_arena_address(world: *const CosmosWorld) -> u64 {
     ffi_guard(0, || {
@@ -645,10 +718,10 @@ pub extern "C" fn cosmos_world_get_shared_arena_address(world: *const CosmosWorl
     })
 }
 
-/// 取 arena 总字节大小（无 arena 时返回 0）。供 Java 映射 `ByteBuffer` 的容量来源。
+/// Get the total arena size in bytes (0 when there is no arena). The capacity source for Java's `ByteBuffer` mapping.
 ///
 /// # Safety
-/// `world` 须为 `cosmos_world_create` 产出的有效指针或 null。
+/// `world` must be a valid pointer produced by `cosmos_world_create`, or null.
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_get_shared_arena_size(world: *const CosmosWorld) -> u64 {
     ffi_guard(0, || {
@@ -656,8 +729,8 @@ pub extern "C" fn cosmos_world_get_shared_arena_size(world: *const CosmosWorld) 
     })
 }
 
-/// 取刚体当前位置（3×f64）。`out` 指向 24 字节 native 缓冲（`Vec3`）。
-/// 返回 1 成功 / -1 句柄无效或 world 为 null。
+/// Get a rigid body's current position (3×f64). `out` points at a 24-byte native buffer (`Vec3`).
+/// Returns 1 on success / -1 for an invalid handle or a null world.
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_body_translation_out(
     world: *const CosmosWorld,
@@ -681,7 +754,7 @@ pub extern "C" fn cosmos_body_translation_out(
     })
 }
 
-/// 取刚体当前线速度（3×f64）。返回 1 成功 / -1 失败。
+/// Get a rigid body's current linear velocity (3×f64). Returns 1 on success / -1 on failure.
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_body_linvel_out(
     world: *const CosmosWorld,
@@ -705,7 +778,7 @@ pub extern "C" fn cosmos_body_linvel_out(
     })
 }
 
-/// 取刚体质量（kg）。`-1.0` 表示句柄无效 / world 为 null。
+/// Get a rigid body's mass (kg). `-1.0` means an invalid handle or a null world.
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_body_mass(world: *const CosmosWorld, body: u64) -> f64 {
     ffi_guard(-1.0, || {
@@ -717,11 +790,104 @@ pub extern "C" fn cosmos_body_mass(world: *const CosmosWorld, body: u64) -> f64 
     })
 }
 
-/// Hill 球半径（m）：刚体作为卫星时其自引力主导范围，与 Roche 极限互补。
+/// Set a body's angular velocity (rad/s, world axes).
 ///
-/// 主星质量由 `cosmos_world_set_central_body` 注册的天体 GM/G 反算；卫星质量
-/// 取自刚体本身；`semi_major_axis`（m）与 `eccentricity`（0..=1）由调用方提
-/// 供。`N 表示无 `central_body` / 句柄无效 / 参数非法。
+/// Added because the C ABI had no way to give a body spin: the only channel was
+/// the arena command ring's `AddTorque`, which the explicit integration path
+/// previously did not consume at all.
+///
+/// Returns `0` (`ERR_OK`) on success, `ERR_NULL_POINTER` for a null world,
+/// `ERR_INVALID_ARGUMENT` for non-finite input, `ERR_NOT_FOUND` for an unknown
+/// body handle. New symbol; no published signature changed.
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_body_set_angvel(
+    world: *mut CosmosWorld,
+    body: u64,
+    x: f64,
+    y: f64,
+    z: f64,
+) -> u32 {
+    ffi_guard(ERR_INTERNAL, || {
+        let Some(w) = (unsafe { world.as_mut() }) else {
+            set_error(ERR_NULL_POINTER, "cosmos world is null");
+            return ERR_NULL_POINTER;
+        };
+        if !finite(&[x, y, z]) {
+            set_error(ERR_INVALID_ARGUMENT, "angular velocity must be finite");
+            return ERR_INVALID_ARGUMENT;
+        }
+        if !w.set_body_angvel(unpack_handle(body), Vector::new(x, y, z)) {
+            set_error(ERR_NOT_FOUND, "unknown body handle");
+            return ERR_NOT_FOUND;
+        }
+        clear_error();
+        ERR_OK
+    })
+}
+
+/// Apply an instantaneous angular impulse (N·m·s) at the body's center of mass.
+///
+/// Uses `w += I^-1 * impulse` with the body's world-space inverse inertia, i.e.
+/// the same relation rapier applies for `apply_torque_impulse`. Unlike
+/// [`cosmos_body_set_angvel`] this composes with whatever spin the body already
+/// has.
+///
+/// Returns `0` (`ERR_OK`) on success, `ERR_NULL_POINTER`, `ERR_INVALID_ARGUMENT`
+/// (non-finite components) or `ERR_NOT_FOUND` (unknown handle). New symbol.
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_body_add_torque_impulse(
+    world: *mut CosmosWorld,
+    body: u64,
+    x: f64,
+    y: f64,
+    z: f64,
+) -> u32 {
+    ffi_guard(ERR_INTERNAL, || {
+        let Some(w) = (unsafe { world.as_mut() }) else {
+            set_error(ERR_NULL_POINTER, "cosmos world is null");
+            return ERR_NULL_POINTER;
+        };
+        if !finite(&[x, y, z]) {
+            set_error(ERR_INVALID_ARGUMENT, "torque impulse must be finite");
+            return ERR_INVALID_ARGUMENT;
+        }
+        if !w.apply_torque_impulse(unpack_handle(body), Vector::new(x, y, z)) {
+            set_error(ERR_NOT_FOUND, "unknown body handle");
+            return ERR_NOT_FOUND;
+        }
+        clear_error();
+        ERR_OK
+    })
+}
+
+/// Read a body's angular velocity (rad/s, world axes). `1` = ok / `-1` = failure.
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_body_angvel_out(
+    world: *const CosmosWorld,
+    body: u64,
+    out: *mut Vec3,
+) -> i32 {
+    ffi_guard(-1, || {
+        let Some(w) = (unsafe { world.as_ref() }) else {
+            return -1;
+        };
+        let Some(v) = w.body_angvel(unpack_handle(body)) else {
+            return -1;
+        };
+        if let Some(o) = unsafe { out.as_mut() } {
+            o.x = v.x;
+            o.y = v.y;
+            o.z = v.z;
+        }
+        1
+    })
+}
+
+/// Hill sphere radius (m): the range a rigid body dominates by its own gravity when it acts as a satellite, complementary to the Roche limit.
+///
+/// The primary's mass is recovered from the GM/G of the body registered by `cosmos_world_set_central_body`; the satellite's mass
+/// comes from the rigid body itself; `semi_major_axis` (m) and `eccentricity` (0..=1) are supplied by the
+/// caller. `N` means no `central_body` / an invalid handle / an illegal parameter.
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_hill_radius_for(
     world: *const CosmosWorld,
@@ -739,7 +905,7 @@ pub extern "C" fn cosmos_hill_radius_for(
     })
 }
 
-/// 当前动态刚体数量。
+/// The current number of dynamic rigid bodies.
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_dynamic_body_count(world: *const CosmosWorld) -> u32 {
     ffi_guard(0, || {
@@ -751,16 +917,16 @@ pub extern "C" fn cosmos_world_dynamic_body_count(world: *const CosmosWorld) -> 
     })
 }
 
-/// 动态刚体数量（用于 sizing `cosmos_world_dynamic_body_snapshot` 调用）。
+/// Dynamic rigid-body count (for sizing a `cosmos_world_dynamic_body_snapshot` call).
 ///
-/// 与 [`cosmos_world_dynamic_body_count`] 在当前实现里返回相同数；
-/// 单独导出独立计法以与 mps-core `world_dynamic_body_snapshot_count`
-/// 的 ABI 形态对齐——Java 端可以以完全相同的 Java 代码模式先用
-/// `cosmosWorldDynamicBodySnapshotCount` 拿到 N，分配 `long[N]` 与
-/// `double[N * 7]`，再调 `cosmosWorldDynamicBodySnapshot` 拉一次全数据。
+/// In the current implementation this returns the same number as [`cosmos_world_dynamic_body_count`];
+/// it is exported separately with its own count so that the ABI shape lines up with mps-core's
+/// `world_dynamic_body_snapshot_count` - Java can use the exact same Java code pattern: first call
+/// `cosmosWorldDynamicBodySnapshotCount` to get N, allocate `long[N]` and
+/// `double[N * 7]`, then call `cosmosWorldDynamicBodySnapshot` once to pull all the data.
 ///
 /// # Safety
-/// `world` 可为 null（返回 0），其余情形须是 `cosmos_world_create` 产出的有效指针。
+/// `world` may be null (returns 0); in every other case it must be a valid pointer produced by `cosmos_world_create`.
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_dynamic_body_snapshot_count(world: *const CosmosWorld) -> u32 {
     ffi_guard(0, || {
@@ -772,37 +938,37 @@ pub extern "C" fn cosmos_world_dynamic_body_snapshot_count(world: *const CosmosW
     })
 }
 
-/// 批量快照动态刚体的 handle + pose（7 f64/body：pos3 + quat4）。
+/// Batch-snapshot the handles + poses of the dynamic rigid bodies (7 f64 per body: pos3 + quat4).
 ///
-/// 与 mps-core `world_dynamic_body_snapshot` 完全平行，目的同样：把每 tick
-/// Java 端原本要按 N 次 `cosmos_body_translation_out` 往返取所有 pos 的
-/// 路径合并成**一次 JNI 调用 + 一份连续 f64[]**——N=1000 卫星的取位延迟
-/// 从 ~600 µs/tick 砍到 ~50 µs/tick（见 `性能分析.MD` §11.1 / §12.1，
-/// M1 + L1 同根改动）。
+/// Exactly parallel to mps-core's `world_dynamic_body_snapshot`, for the same purpose: merge the per-tick
+/// path, in which Java used to make N round trips through `cosmos_body_translation_out` to read every pos, into
+/// **one JNI call + one contiguous f64[]** - the position-read latency for N=1000 satellites drops
+/// from ~600 µs/tick to ~50 µs/tick (see the performance analysis notes §11.1 / §12.1,
+/// the M1 + L1 same-root change).
 ///
-/// # 布局
-/// - `out_handles[i]`: `pack_handle = (idx << 32) | generation` —— 与
-///   `cosmos_insert_body` / `cosmos_body_translation_out` 等所有 cosmos
-///   body handle ABI 一致（**注意**：与 mps-core 的 `+1/-1` 编码不同）。
-/// - `out_values[i * 7 .. i * 7 + 3]`：位置 `pos.x, pos.y, pos.z`
-/// - `out_values[i * 7 + 3 .. i * 7 + 7]`：旋转 `quat.i, quat.j, quat.k, quat.w`
-///   （与 rapier3d `Rotation::xyzw` 顺序一致，Java 端可以直接映射到
-///   `Quatd(i, j, k, w)` 或 JOML `Quaterniond`）。
+/// # Layout
+/// - `out_handles[i]`: `pack_handle = (idx << 32) | generation` - identical to
+///   every other cosmos body-handle ABI such as `cosmos_insert_body` / `cosmos_body_translation_out`
+///   (**note**: different from mps-core's `+1/-1` encoding).
+/// - `out_values[i * 7 .. i * 7 + 3]`: position `pos.x, pos.y, pos.z`
+/// - `out_values[i * 7 + 3 .. i * 7 + 7]`: rotation `quat.i, quat.j, quat.k, quat.w`
+///   (in the same order as rapier3d's `Rotation::xyzw`, so Java can map it directly onto
+///   `Quatd(i, j, k, w)` or JOML's `Quaterniond`).
 ///
-/// 只写动态刚体（`is_dynamic() == true`），跳过 fixed / kinematic —— 与
-/// `dynamic_body_count` / `cosmosWorldDynamicBodySnapshotCount` 一致。容量
-/// 不够时只填到 `capacity` 为止并返回实际数量；调用方应按 count 先分配。
+/// Only dynamic rigid bodies (`is_dynamic() == true`) are written; fixed / kinematic ones are skipped - consistent with
+/// `dynamic_body_count` / `cosmosWorldDynamicBodySnapshotCount`. If the capacity
+/// is not enough it fills up to `capacity` and returns the actual count; the caller should allocate by count first.
 ///
-/// # 返回值
-/// 实际写入的 body 数；任一前置参数非法返回 0（并 `set_error`）：
-/// - `world` null → `ERR_NULL_POINTER`，返回 0
-/// - `out_handles` / `out_values` null，或 `capacity == 0`，
-///   或 `capacity > MAX_OUTPUT_CAPACITY` → `ERR_CAPACITY`，返回 0
+/// # Return value
+/// The number of bodies actually written; any illegal precondition returns 0 (and calls `set_error`):
+/// - a null `world` -> `ERR_NULL_POINTER`, returns 0
+/// - `out_handles` / `out_values` null, or `capacity == 0`,
+///   or `capacity > MAX_OUTPUT_CAPACITY` -> `ERR_CAPACITY`, returns 0
 ///
 /// # Safety
-/// `out_handles` 指向至少 `capacity` 个 `u64` 可写内存；`out_values` 指向
-/// 至少 `capacity * 7` 个 `f64` 可写内存。`world` 须为 `cosmos_world_create`
-/// 产出的指针或 null。调用方应在写入完成前不让另一线程同时操作这两个缓冲。
+/// `out_handles` points at room for at least `capacity` `u64`s; `out_values` points at room for at least
+/// `capacity * 7` `f64`s. `world` must be a pointer produced by `cosmos_world_create`
+/// or null. The caller should not let another thread touch these two buffers until the write finishes.
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_dynamic_body_snapshot(
     world: *const CosmosWorld,
@@ -837,13 +1003,13 @@ pub extern "C" fn cosmos_world_dynamic_body_snapshot(
         let handles_out = unsafe { std::slice::from_raw_parts_mut(out_handles, capacity) };
         let values = unsafe { std::slice::from_raw_parts_mut(out_values, value_capacity) };
 
-        // 两段式快照（与显式积子路径的 collect/advance 同款并行模式）：先按
-        // 插入序收集动态体 handle，≥ SNAPSHOT_PARALLEL_MIN 个时把每体 7-f64
-        // 位姿放到 rayon 池上保序计算（只读 bodies），最后串行回写调用方缓冲
-        // ——输出与串行循环逐位一致（每体计算不变，槽互不重叠）。
+        // Two-phase snapshot (the same parallel pattern as the explicit integrator path's collect/advance): first collect the
+        // dynamic body handles in insertion order, then, with ≥ SNAPSHOT_PARALLEL_MIN of them, compute each body's 7-f64 pose on the rayon pool
+        // preserving order (read-only over the bodies), and finally write back into the caller's buffers serially
+        // - the output is bit-identical to the serial loop (each body's computation is unchanged and the slots are disjoint).
         const SNAPSHOT_PARALLEL_MIN: usize = 128;
-        // 闭包只捕获 `&RigidBodySet`（Sync）——`&CosmosWorld` 含非 Sync 的
-        // `AlignedPosGm`（NonNull 对齐缓冲），不能整体跨线程共享。
+        // The closure captures only `&RigidBodySet` (which is Sync) - `&CosmosWorld` contains the non-Sync
+        // `AlignedPosGm` (an aligned NonNull buffer), so it cannot be shared across threads as a whole.
         let bodies_set = w.bodies();
         let handles: Vec<RigidBodyHandle> = bodies_set
             .iter()
@@ -887,10 +1053,10 @@ pub extern "C" fn cosmos_world_dynamic_body_snapshot(
 }
 
 // ---------------------------------------------------------------------------
-// Radio —— 星际无线电传播（Kelvin 空间坐标系）
+// Radio - interstellar radio propagation (Kelvin space coordinate system)
 // ---------------------------------------------------------------------------
 
-/// 启用无线电子世界。之后天体可注册为反射体、收发器可注册/发射。
+/// Enable the radio sub-world. Afterwards bodies can be registered as reflectors and transceivers can be registered and transmit.
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_enable_radio(world: *mut CosmosWorld) -> u8 {
     ffi_guard(0, || {
@@ -903,7 +1069,7 @@ pub extern "C" fn cosmos_world_enable_radio(world: *mut CosmosWorld) -> u8 {
     })
 }
 
-/// 查询无线电子世界是否已启用。
+/// Query whether the radio sub-world is enabled.
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_radio_enabled(world: *const CosmosWorld) -> u8 {
     ffi_guard(0, || {
@@ -911,8 +1077,8 @@ pub extern "C" fn cosmos_world_radio_enabled(world: *const CosmosWorld) -> u8 {
     })
 }
 
-/// 设置无线电波速（m/s）。Java 建完 cosmos 世界后调一次；非法值回落默认值。
-/// 返回 1 成功 / 0 world 无效或未启用 radio。
+/// Set the radio wave speed (m/s). Java calls this once after building the cosmos world; an invalid value falls back to the default.
+/// Returns 1 on success / 0 for an invalid world or radio not enabled.
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_radio_set_wave_speed(world: *mut CosmosWorld, speed: f64) -> u8 {
     ffi_guard(0, || {
@@ -928,7 +1094,7 @@ pub extern "C" fn cosmos_world_radio_set_wave_speed(world: *mut CosmosWorld, spe
     })
 }
 
-/// 读回当前无线电波速（m/s）；world 无效或未启用 radio 返回 0。
+/// Read back the current radio wave speed (m/s); an invalid world or disabled radio returns 0.
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_radio_wave_speed(world: *const CosmosWorld) -> f64 {
     ffi_guard(0.0, || {
@@ -936,7 +1102,7 @@ pub extern "C" fn cosmos_world_radio_wave_speed(world: *const CosmosWorld) -> f6
     })
 }
 
-/// 注册一个反射天体：`body` 是打包的刚体句柄（`pack_handle`），`radius` 米。
+/// Register a reflecting body: `body` is a packed rigid-body handle (`pack_handle`) and `radius` is in metres.
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_radio_add_reflector(
     world: *mut CosmosWorld,
@@ -959,7 +1125,7 @@ pub extern "C" fn cosmos_world_radio_add_reflector(
     })
 }
 
-/// 移除反射天体。
+/// Remove a reflecting body.
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_radio_remove_reflector(world: *mut CosmosWorld, body: u64) {
     ffi_guard((), || {
@@ -969,12 +1135,12 @@ pub extern "C" fn cosmos_world_radio_remove_reflector(world: *mut CosmosWorld, b
     });
 }
 
-/// 注册/覆盖一个收发器节点。
+/// Register or overwrite a transceiver node.
 ///
-/// 参数布局（全部 f64，按顺序）：
+/// Parameter layout (all f64, in order):
 /// `id, px, py, pz, vx, vy, vz, dx, dy, dz, frequency, power, sensitivity,
-///  rx_gain, tx_gain, beam_angle, owner_body, rx_beam_angle`。
-/// `owner_body`：节点所属刚体句柄（飞船），0 表示无（用于跳过源自身反射）。
+///  rx_gain, tx_gain, beam_angle, owner_body, rx_beam_angle`.
+/// `owner_body`: the handle of the rigid body the node belongs to (a ship); 0 means none (used to skip reflection off the source itself).
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_radio_register_node(
     world: *mut CosmosWorld,
@@ -993,8 +1159,8 @@ pub extern "C" fn cosmos_world_radio_register_node(
             return 0;
         };
         let v = unsafe { std::slice::from_raw_parts(values, len) };
-        // 发射功率必须有限：NaN/Inf 的 power 进不了传播公式（本字段虽不直接
-        // 参与链路预算，但非法值代表调用方状态已坏，统一拒绝）。
+        // The transmit power must be finite: a NaN/Inf power must not reach the propagation formulae (this field does not take part in the link
+        // budget directly, but an illegal value means the caller's state is already broken, so it is rejected uniformly).
         if !finite(&v[1..16]) || !v[17].is_finite() {
             set_error(ERR_INVALID_ARGUMENT, "node physical values must be finite");
             return 0;
@@ -1019,7 +1185,7 @@ pub extern "C" fn cosmos_world_radio_register_node(
     })
 }
 
-/// 注销收发器节点（`id` 按 u64 位型传入 f64 槽，即 `f64::from_bits(id)`）。
+/// Unregister a transceiver node (`id` is passed as its u64 bit pattern in an f64 slot, i.e. `f64::from_bits(id)`).
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_radio_unregister_node(world: *mut CosmosWorld, id: f64) {
     ffi_guard((), || {
@@ -1029,9 +1195,9 @@ pub extern "C" fn cosmos_world_radio_unregister_node(world: *mut CosmosWorld, id
     });
 }
 
-/// 提交一个活跃信号（发射）。
+/// Submit an active signal (a transmission).
 ///
-/// 参数布局（f64，按顺序）：
+/// Parameter layout (f64, in order):
 /// `id, birth_ms, ox, oy, oz, ovx, ovy, ovz, odx, ody, odz,
 ///  frequency, energy, tx_gain, beam_angle, owner_body`
 #[unsafe(no_mangle)]
@@ -1052,8 +1218,8 @@ pub extern "C" fn cosmos_world_radio_submit_signal(
             return 0;
         };
         let v = unsafe { std::slice::from_raw_parts(values, len) };
-        // 信号能量必须有限：NaN/Inf 的 energy 会沿 `energy · dist_att · att ·
-        // rx_gain` 直接污染接收功率（NaN 结果或把噪声误判成可收包）。
+        // The signal energy must be finite: a NaN/Inf energy would pollute the received power along `energy · dist_att · att ·
+        // rx_gain` (a NaN result, or noise misjudged as a receivable packet).
         if !v[1].is_finite() || !finite(&v[2..15]) {
             set_error(
                 ERR_INVALID_ARGUMENT,
@@ -1081,12 +1247,12 @@ pub extern "C" fn cosmos_world_radio_submit_signal(
     })
 }
 
-/// 取走本轮传播结果：`out` 指向 `capacity * 4` 个 f64 缓冲，
-/// 每条 = `signal_id, rx_node_id, received_power, received_frequency`（f64 位型存 id）。
-/// 返回实际条数。
+/// Take this round's propagation results: `out` points at a buffer of `capacity * 4` f64s,
+/// each entry = `signal_id, rx_node_id, received_power, received_frequency` (ids stored as f64 bit patterns).
+/// Returns the actual number of entries.
 ///
-/// - `capacity == 0` → 返回 0（`ERR_INVALID_ARGUMENT`），先于 out 指针校验；
-/// - `out` 为 null 且 `capacity > 0` → 返回 0（`ERR_NULL_POINTER`）。
+/// - `capacity == 0` -> returns 0 (`ERR_INVALID_ARGUMENT`), checked before the out pointer;
+/// - a null `out` with `capacity > 0` -> returns 0 (`ERR_NULL_POINTER`).
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_radio_take_results(
     world: *mut CosmosWorld,
@@ -1098,9 +1264,9 @@ pub extern "C" fn cosmos_world_radio_take_results(
             set_error(ERR_NULL_POINTER, "cosmos world is null");
             return 0;
         };
-        // capacity == 0 先于 out 指针校验：0 容量不需要任何缓冲，报
-        // `ERR_INVALID_ARGUMENT` 而不是把「调用方故意传 null + 0」误判成
-        // `ERR_NULL_POINTER`。null out + **非 0** 容量仍是 `ERR_NULL_POINTER`。
+        // capacity == 0 is checked before the out pointer: zero capacity needs no buffer at all, so
+        // `ERR_INVALID_ARGUMENT` is reported instead of mistaking a deliberate "null + 0" from the caller for
+        // `ERR_NULL_POINTER`. A null out with a **non-zero** capacity is still `ERR_NULL_POINTER`.
         if capacity == 0 {
             set_error(ERR_INVALID_ARGUMENT, "capacity is zero");
             return 0;
@@ -1121,8 +1287,8 @@ pub extern "C" fn cosmos_world_radio_take_results(
     })
 }
 
-/// 显式推进一轮无线电传播（节点/信号提交后调用；读取最新天体位置）。
-/// 返回 1 成功 / 0 world 无效或未启用 radio。
+/// Advance radio propagation by one round explicitly (called after nodes / signals are submitted; reads the latest body positions).
+/// Returns 1 on success / 0 for an invalid world or radio not enabled.
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_radio_step(world: *mut CosmosWorld) -> u8 {
     ffi_guard(0, || {
@@ -1138,17 +1304,17 @@ pub extern "C" fn cosmos_world_radio_step(world: *mut CosmosWorld) -> u8 {
     })
 }
 
-/// 自动 recenter：仅当 `pivot` 刚体距世界原点超过 `threshold` 米时，以
-/// pivot 位置为参考执行浮动原点重定位（见 `CosmosWorld::recenter`）。
+/// Automatic recentring: only when the `pivot` rigid body is more than `threshold` metres from the world origin is the
+/// floating-origin recentring performed with the pivot position as reference (see `CosmosWorld::recenter`).
 ///
-/// 返回 1 = 已执行 recenter，`out_offset`（3×f64，24 字节）收到实际平移量；
-/// 返回 0 = 未触发（距离未超阈值 / pivot 无效 / threshold 非法）或 world
-/// 为 null——未触发不是错误，不写错误槽。`threshold <= 0` 视为非法配置，
-/// 写 `ERR_INVALID_ARGUMENT`。
+/// Returns 1 = a recentre was performed, with `out_offset` (3×f64, 24 bytes) receiving the actual translation;
+/// returns 0 = not triggered (the distance is under the threshold / an invalid pivot / an illegal threshold) or the world
+/// is null - not triggering is not an error, so no error slot is written. `threshold <= 0` counts as an illegal configuration
+/// and writes `ERR_INVALID_ARGUMENT`.
 ///
 /// # Safety
-/// `world` 必须是 `cosmos_world_create` 返回的指针（或 null）；`out_offset`
-/// 为 null 时允许（调用方只要布尔结果），非 null 必须指向 3 个可写 f64。
+/// `world` must be a pointer returned by `cosmos_world_create` (or null); `out_offset`
+/// may be null (the caller only wants the boolean), and if non-null it must point at 3 writable f64s.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cosmos_world_auto_recenter(
     world: *mut CosmosWorld,
@@ -1185,97 +1351,107 @@ pub unsafe extern "C" fn cosmos_world_auto_recenter(
 }
 
 // ---------------------------------------------------------------------------
-// 参考系图（ / ）
+// Frame graph ( / )
 // ---------------------------------------------------------------------------
 
-/// 帧作用域登记结果的码。
+/// Result codes for frame-scope registration.
 ///
-/// 与 `ERR_*`（`0..6`，通用 ABI 错误）分开编号：这组回答的是「**帧内动力学
-/// 能不能用**」，宿主需要区分「参数不合法」与「这个模式/帧根本不支持」。
+/// Numbered separately from `ERR_*` (`0..6`, the generic ABI errors): this group answers "**can in-frame dynamics
+/// be used at all**", and the host needs to tell an illegal argument apart from "this mode / frame does not support it".
 ///
-/// 全部带 `COSMOS_FRAME_` 前缀再进 `cosmos.h`——`OK` / `UNKNOWN_FRAME` 这种
-/// 通用名会污染宿主预处理器的命名空间（与 `ERR_*` 是 C 生态既有约定不同，
-/// 这组是本仓库新加的）。
+/// They all enter `cosmos.h` with the `COSMOS_FRAME_` prefix - generic names like `OK` / `UNKNOWN_FRAME` would pollute the
+/// host preprocessor's namespace (unlike `ERR_*`, which is an existing C-ecosystem convention,
+/// this group was added by this repository).
 pub const COSMOS_FRAME_OK: u32 = 0;
-/// 帧不存在（跨图句柄 / 下标越界）。
+/// The frame does not exist (a handle from another graph / an out-of-range index).
 pub const COSMOS_FRAME_UNKNOWN_FRAME: u32 = 1001;
-/// 该帧带姿态但本 crate 无法承载其动力学（当前只在帧图不自洽时出现）。
+/// The frame carries an orientation but this crate cannot carry its dynamics (today this only happens when the frame graph is inconsistent).
 ///
-///  起转动帧**可以**
-/// 承载动力学（科氏/离心已实现）；`1008` 才是新的「做不到」。
+///  onwards a rotating frame **can** carry
+/// dynamics (the Coriolis / centrifugal terms are implemented); `1008` is the new "cannot do it".
 pub const COSMOS_FRAME_ROTATING: u32 = 1002;
-/// 当前积分模式不支持帧作用域（`RapierForce` / `*Kahan`）。
+/// The current integration mode does not support frame scopes (`RapierForce` / `*Kahan`).
 pub const COSMOS_FRAME_UNSUPPORTED_MODE: u32 = 1003;
-/// 坐标含 `N/`Inf`（含帧角速度非有限）。
+/// The coordinate contains `NaN`/`Inf` (including a non-finite frame angular velocity).
 pub const COSMOS_FRAME_NON_FINITE: u32 = 1004;
-/// 刚体句柄不存在，或该体不在帧作用域里。
+/// The rigid-body handle does not exist, or that body is not in a frame scope.
 pub const COSMOS_FRAME_UNKNOWN_BODY: u32 = 1005;
-/// 两帧不同根（没有公共坐标）。
+/// The two frames have different roots (no common coordinates).
 pub const COSMOS_FRAME_DIFFERENT_ROOT: u32 = 1006;
-/// 帧链深度超过 `MAX_FRAME_DEPTH`。
+/// The frame chain depth exceeds `MAX_FRAME_DEPTH`.
 pub const COSMOS_FRAME_DEPTH_EXCEEDED: u32 = 1007;
-/// 祖先帧也在转动：两级嵌套转动的伪力需要逐跳坐标变换，尚未实现。
+/// An ancestor frame is also rotating: the fictitious forces of two nested rotations need hop-by-hop coordinate transforms, not implemented yet.
 ///
-/// 近似（把各级角速度直接相加）在共轴时恰好正确、非共轴时静默算错，所以拒绝。
+/// The approximation (simply adding the angular velocities) is exactly right when coaxial and silently wrong otherwise, so it is rejected.
 pub const COSMOS_FRAME_NESTED_ROTATION: u32 = 1008;
-/// 层级反序：子帧的 `FrameLevel` 没有严格深于父帧。
+/// Levels in the wrong order: the child's `FrameLevel` is not strictly deeper than the parent's.
 ///
-/// 这种图数值上能换算，但会绕开应有的公共祖先，把跨尺度换算推回「两个 `1e26`
-/// 相减」。拒在建图时，而不是等轨迹悄悄偏了才发现。
+/// Such a graph is numerically convertible, but it bypasses the common ancestor it should go through and pushes cross-scale conversion back to "subtracting
+/// two `1e26` values". Rejected at graph-build time instead of being discovered after a trajectory has quietly drifted.
 pub const COSMOS_FRAME_LEVEL_OUT_OF_ORDER: u32 = 1009;
-/// 星域格点索引超出 2^52：原点不再精确。
+/// The sector lattice index exceeds 2^52: the origin is no longer exact.
 ///
-/// 星域之外的空间该由星系帧直接承载，而不是硬塞进星域。
+/// Space outside a sector should be carried directly by the galaxy frame instead of being forced into a sector.
 pub const COSMOS_FRAME_SECTOR_OUT_OF_RANGE: u32 = 1010;
-/// 宇宙域索引超出 256 位编码范围。
+/// The domain index exceeds the 256-bit encoding range.
 ///
-/// `BigInt` 类型无界，但 arena 槽 / JNI `byte[]` / C 缓冲是定长 96 字节。超宽时
-/// **拒绝**而不是截断——截断会静默把两个相距极远的域叠成一个。
+/// `BigInt` is unbounded, but arena slots / JNI `byte[]` / C buffers are a fixed 96 bytes. An over-wide index is
+/// **rejected** rather than truncated - truncation would silently stack two very distant domains into one.
 pub const COSMOS_FRAME_DOMAIN_OUT_OF_RANGE: u32 = 1011;
-/// 宇宙域**文件存档**的 IO 错误（路径非法、目录不可写、归档缺失/损坏）。
+/// IO error of the domain **file archive** (an illegal path, an unwritable directory, a missing or corrupt archive).
 ///
-/// 与帧图错误分开：文件系统不是帧图的事，混进上面那组码会让宿主以为「坐标系
-/// 不自洽」，而实际只是磁盘满了或路径写错。
+/// Kept apart from the frame-graph errors: the file system is not the frame graph's business, and mixing it into the group above would make the host think
+/// the "coordinate system is inconsistent" when the disk is simply full or the path misspelled.
 pub const COSMOS_FRAME_ARCHIVE_IO: u32 = 1012;
-/// 存档路径被拒：不是**绝对**路径，或不是合法 UTF-8。
+/// The archive path was rejected: it is not an **absolute** path, or not valid UTF-8.
 ///
-/// 单独一个码是因为它属于**调用方写错**（与磁盘满/文件缺失这类环境问题不同），
-/// 宿主应当把自己的 bug 和环境的偶发失败分开处理。
+/// It gets its own code because it is **caller error** (unlike environmental problems such as a full disk or a missing file),
+/// and the host should handle its own bugs separately from incidental environmental failures.
 pub const COSMOS_FRAME_ARCHIVE_PATH: u32 = 1013;
-/// **世界级快照**的失败码：档案里的积分器序号/天体 id/体型不认识，或帧号与句柄
-/// 对不上。
+/// Failure codes of the **world-level snapshot**: an unrecognised integrator ordinal / celestial id / body type in the archive, or frame ids and handles
+/// that do not match.
 ///
-/// 单独一个码：这些不是「磁盘坏了」，而是「档案与本程序的世界模型不同源」。
-/// 宿主该提示用户升级而不是重试。
+/// One code of its own: these are not "the disk broke" but "the archive and this program's world model are not from the same source".
+/// The host should tell the user to upgrade instead of retrying.
 ///
 pub const COSMOS_FRAME_WORLD_INCOMPATIBLE: u32 = 1014;
+/// `cosmos_world_save` refused to write: the world contains a source the archive
+/// format cannot express (a host-constructed `CelestialBody` that is in neither
+/// the solar-system table nor the stellar/exoplanet tables).
+///
+/// A separate code because the save did **not** fail for an environmental reason:
+/// nothing was written, and retrying will not help. The old behaviour encoded such
+/// a source with an illegal kind byte `0xFF`, so the save returned success while
+/// the file could never be read back — a failure that only surfaced on load, long
+/// after the data it held was gone.
+pub const COSMOS_FRAME_WORLD_UNREPRESENTABLE: u32 = 1015;
 
-/// 标准层级序号（ / ）：宇宙 0 → **宇宙域 1** → 星系 2 →
-/// 星域 3 → 多星标定点 4 → 恒星 5 → 行星 6 → 卫星 7。
+/// Standard level ordinals ( / ): universe 0 -> **domain 1** -> galaxy 2 ->
+/// sector 3 -> barycenter 4 -> star 5 -> planet 6 -> satellite 7.
 ///
-/// `add_child` 只校验「子严格更深」。
+/// `add_child` only validates that the child is strictly deeper.
 ///
-/// # v3 的破坏性变化
+/// # The breaking change in v3
 ///
-/// 插入「宇宙域」一级后，原来的 1..6 全部 +1（星系 1→2 … 卫星 6→7）。所以
-/// `mps-ffm::ABI_VERSION` 同步从 2 升到 3：宿主若按旧值硬编码层级号，必须重编。
+/// Inserting the "domain" level shifted the old 1..6 all by +1 (galaxy 1 -> 2 ... satellite 6 -> 7). That is why
+/// `mps-ffm::ABI_VERSION` went from 2 to 3 at the same time: a host that hard-coded the old level numbers must recompile.
 pub const COSMOS_LEVEL_UNIVERSE: u32 = 0;
-/// 宇宙域（BigInt 格点，）。见 [`COSMOS_LEVEL_UNIVERSE`]。
+/// Domain (BigInt lattice, ). See [`COSMOS_LEVEL_UNIVERSE`].
 pub const COSMOS_LEVEL_DOMAIN: u32 = 1;
-/// 见 [`COSMOS_LEVEL_UNIVERSE`]。
+/// See [`COSMOS_LEVEL_UNIVERSE`].
 pub const COSMOS_LEVEL_GALAXY: u32 = 2;
-/// 见 [`COSMOS_LEVEL_UNIVERSE`]。
+/// See [`COSMOS_LEVEL_UNIVERSE`].
 pub const COSMOS_LEVEL_SECTOR: u32 = 3;
-/// 多恒星标定点：若干恒星的公共质心。
+/// Multi-star barycentre: the common centre of mass of several stars.
 pub const COSMOS_LEVEL_BARYCENTER: u32 = 4;
-/// 见 [`COSMOS_LEVEL_UNIVERSE`]。
+/// See [`COSMOS_LEVEL_UNIVERSE`].
 pub const COSMOS_LEVEL_STAR: u32 = 5;
-/// 见 [`COSMOS_LEVEL_UNIVERSE`]。
+/// See [`COSMOS_LEVEL_UNIVERSE`].
 pub const COSMOS_LEVEL_PLANET: u32 = 6;
-/// 见 [`COSMOS_LEVEL_UNIVERSE`]。
+/// See [`COSMOS_LEVEL_UNIVERSE`].
 pub const COSMOS_LEVEL_SATELLITE: u32 = 7;
 
-/// `FrameError` → 上面那组码。
+/// `FrameError` -> the group of codes above.
 fn frame_error_code(e: FrameError) -> u32 {
     match e {
         FrameError::UnknownFrame | FrameError::UnknownParent => COSMOS_FRAME_UNKNOWN_FRAME,
@@ -1291,11 +1467,10 @@ fn frame_error_code(e: FrameError) -> u32 {
     }
 }
 
-/// 新建一个根帧，返回帧 id（`>= 1`；`0` = 失败）。
+/// Create a new root frame and return its frame id (`>= 1`; `0` = failure).
 ///
-/// 帧 id 是**本世界内**的单调句柄，不复用、不可跨世界使用（跨世界传入会得到
-/// [`COSMOS_FRAME_UNKNOWN_FRAME`]）。见
-/// 。
+/// A frame id is a monotonic handle **within this world**; it is never reused and must not cross worlds (passing one from another world yields
+/// [`COSMOS_FRAME_UNKNOWN_FRAME`]).
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_frame_add_root(world: *mut CosmosWorld) -> u32 {
     ffi_guard(0, || {
@@ -1307,10 +1482,10 @@ pub extern "C" fn cosmos_frame_add_root(world: *mut CosmosWorld) -> u32 {
     })
 }
 
-/// 在 `parent` 下建子帧，原点相对父帧偏移 `(dx, dy, dz)` 米；返回子帧 id。
+/// Create a child frame under `parent` with its origin offset from the parent by `(dx, dy, dz)` metres; returns the child's id.
 ///
-/// 静态帧（姿态恒等、不转）。要行星固连系这类**转动帧**用
-/// [`cosmos_frame_add_child_spinning`]。
+/// A static frame (identity orientation, no rotation). For a **rotating frame** such as a planet-fixed one, use
+/// [`cosmos_frame_add_child_spinning`].
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_frame_add_child(
     world: *mut CosmosWorld,
@@ -1328,7 +1503,7 @@ pub extern "C" fn cosmos_frame_add_child(
             set_error(ERR_INVALID_ARGUMENT, "frame origin must be finite");
             return 0;
         }
-        let parent = FrameId::from_index(parent.saturating_sub(1));
+        let parent = frame_arg(parent);
         match w
             .frames_mut()
             .graph_mut()
@@ -1343,14 +1518,14 @@ pub extern "C" fn cosmos_frame_add_child(
     })
 }
 
-/// 在 `parent` 下建一个**带标准层级**的子帧（，静态帧）。
+/// Create a child frame with a **standard level** under `parent` (, static frame).
 ///
-/// `level` 是 `COSMOS_LEVEL_*`（0..=7）。父帧已声明层级且子层级没有严格更深时
-/// 返回 `COSMOS_FRAME_LEVEL_OUT_OF_ORDER`——这条校验存在是因为「卫星挂在宇宙
-/// 根下」数值上能算，但会绕开应有的公共祖先，让跨尺度换算回到「两个 `1e26`
-/// 相减」。
+/// `level` is a `COSMOS_LEVEL_*` (0..=7). When the parent declares a level and the child's is not strictly deeper,
+/// `COSMOS_FRAME_LEVEL_OUT_OF_ORDER` is returned - the check exists because "a satellite hanging under the universe
+/// root" is numerically computable but bypasses the common ancestor it should go through, taking cross-scale conversion back to "subtracting two `1e26`
+/// values".
 ///
-/// 返回帧 id（`>= 1`；`0` = 失败）。
+/// Returns the frame id (`>= 1`; `0` = failure).
 ///
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_frame_add_child_leveled(
@@ -1372,10 +1547,10 @@ pub extern "C" fn cosmos_frame_add_child_leveled(
             return 0;
         }
         let Some(level) = u8::try_from(level).ok().and_then(FrameLevel::from_rank) else {
-            set_error(ERR_INVALID_ARGUMENT, "level must be 0..=6");
+            set_error(ERR_INVALID_ARGUMENT, "level must be 0..=7");
             return COSMOS_FRAME_LEVEL_OUT_OF_ORDER;
         };
-        let parent = FrameId::from_index(parent.saturating_sub(1));
+        let parent = frame_arg(parent);
         match w.frames_mut().graph_mut().add_child_leveled(
             parent,
             Offset::new(dx, dy, dz),
@@ -1392,15 +1567,15 @@ pub extern "C" fn cosmos_frame_add_child_leveled(
     })
 }
 
-/// 把某帧的原点设成若干质量点的**质量加权质心**（多恒星标定点，）。
+/// Set a frame's origin to the **mass-weighted barycentre** of several mass points (multi-star anchoring, ).
 ///
-/// `members` 是扁平的 `[x, y, z, mass, x, y, z, mass, ...]`（4 个 f64 一组），
-/// 坐标在 `frame` 的**父帧**里表达。原点取 `Σmᵢrᵢ / Σmᵢ`，于是「谁绕谁」不必
-/// 回答：各恒星都相对同一个点标定。
+/// `members` is a flat `[x, y, z, mass, x, y, z, mass, ...]` (4 f64 per group),
+/// with coordinates expressed in `frame`'s **parent frame**. The origin is `Σmᵢrᵢ / Σmᵢ`, so "who orbits whom" never has
+/// to be answered: every star is anchored to the same point.
 ///
-/// 用父帧坐标而不是根帧坐标是必须的：`1e26` 处算质心会把 `1e16` 的间距整个抹掉。
+/// Parent coordinates rather than root coordinates are mandatory: computing the barycentre at `1e26` wipes out a `1e16` separation completely.
 ///
-/// 返回 `0` = 成功，其余为 `COSMOS_FRAME_*` 码。
+/// Returns `0` = success; anything else is a `COSMOS_FRAME_*` code.
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_frame_set_barycenter(
     world: *mut CosmosWorld,
@@ -1426,14 +1601,14 @@ pub extern "C" fn cosmos_frame_set_barycenter(
             set_error(ERR_INVALID_ARGUMENT, "barycenter members must be finite");
             return COSMOS_FRAME_NON_FINITE;
         }
-        // 每 4 个 f64 一组 `[x, y, z, mass]`；`as_chunks` 让「一组 4 个」在类型里
-        // 就有保证（长度不整由上面的 `member_count * 4` 保证）。
+        // One group of 4 f64s is `[x, y, z, mass]`; `as_chunks` makes "4 per group" a
+        // type-level guarantee (a ragged length was already excluded by `member_count * 4` above).
         let (grouped, _) = flats.as_chunks::<4>();
         let points: Vec<(Vector, f64)> = grouped
             .iter()
             .map(|c| (Vector::new(c[0], c[1], c[2]), c[3]))
             .collect();
-        let id = FrameId::from_index(frame.saturating_sub(1));
+        let id = frame_arg(frame);
         if w.frames_mut().graph_mut().set_barycenter(id, &points) {
             COSMOS_FRAME_OK
         } else {
@@ -1443,13 +1618,13 @@ pub extern "C" fn cosmos_frame_set_barycenter(
     })
 }
 
-/// 把一个带帧体**跨帧重挂**（彗星捕获 / 逃逸，）。
+/// **Re-parent an in-frame body across frames** (comet capture / escape, ).
 ///
-/// 坐标经**最近公共祖先**换算、速度换基，然后重建根帧缓存视图。逃逸是反向调用
-/// （行星帧 → 恒星帧），同一个入口。
+/// Coordinates convert through the **nearest common ancestor**, the velocity is rebased, and then the root-frame cached view is rebuilt. An escape is the reverse call
+/// (planet frame -> star frame), through the same entrance.
 ///
-/// 返回 `0` = 成功，其余为 `COSMOS_FRAME_*` 码（`DIFFERENT_ROOT` 表示两帧不在
-/// 同一棵树；失败时**不改任何状态**）。
+/// Returns `0` = success; anything else is a `COSMOS_FRAME_*` code (`DIFFERENT_ROOT` means the two frames are not in
+/// the same tree; on failure **no state changes**).
 ///
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_body_reparent_frame(
@@ -1467,9 +1642,9 @@ pub extern "C" fn cosmos_body_reparent_frame(
             set_error(ERR_NOT_FOUND, "body is not frame-scoped");
             return COSMOS_FRAME_UNKNOWN_BODY;
         }
-        let frame = FrameId::from_index(new_frame.saturating_sub(1));
-        // 走世界侧入口（它自己会重建碰撞分组与根帧缓存视图），并保留具体错误码：
-        // 宿主需要区分「不同根」与「嵌套转动」。
+        let frame = frame_arg(new_frame);
+        // Goes through the world-side entrance (which rebuilds the collision groups and the root-frame cached view itself) and keeps the specific error code:
+        // the host needs to tell "different roots" from "nested rotation".
         match w.reparent_frame(handle, frame) {
             Ok(()) => COSMOS_FRAME_OK,
             Err(e) => {
@@ -1480,17 +1655,17 @@ pub extern "C" fn cosmos_body_reparent_frame(
     })
 }
 
-/// 在 `galaxy` 下建一个**星域**帧，原点由 i64 均匀格点算出。
+/// Create a **sector** frame under `galaxy` with its origin computed from a uniform i64 lattice.
 ///
-/// 星域是**均匀 i64 格点**：索引精确、原点精确、相邻星域间距恒等于 `2^edge_exp`。
-/// 原点**不能**由调用方随便给——允许自由偏移就等于丢掉那三条精确性，所以这里只
-/// 收索引与边长指数。
+/// A sector is a **uniform i64 lattice**: exact index, exact origin, and the spacing between adjacent sectors is always exactly `2^edge_exp`.
+/// The origin **must not** come freely from the caller - allowing a free offset means throwing those three exactness properties away, so only the
+/// index and the edge-length exponent are accepted here.
 ///
-/// 返回帧 id（`>= 1`；`0` = 失败）。
+/// Returns the frame id (`>= 1`; `0` = failure).
 ///
-/// `index_bytes` 指向 **48 字节**：三个分量各 16 字节**大端二进制补码**
-/// （[`crate::sector::SECTOR_INDEX_BYTES`]）。这个形状是给 Java 的
-/// ew BigInteger(byte[])` 用的——两端不需要任何字节序/符号位约定。
+/// `index_bytes` points at **48 bytes**: each of the three components is 16 bytes of **big-endian two's complement**
+/// ([`crate::sector::SECTOR_INDEX_BYTES`]). That shape is for Java's
+/// `new BigInteger(byte[])` - the two sides need no byte-order or sign-bit convention.
 ///
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_frame_add_sector(
@@ -1514,10 +1689,10 @@ pub extern "C" fn cosmos_frame_add_sector(
             return 0;
         };
         let mut buf = [0u8; SECTOR_INDEX_BYTES];
-        // SAFETY: 调用方保证 `index_bytes` 指向 48 字节。
+        // SAFETY: the caller guarantees `index_bytes` points at 48 bytes.
         buf.copy_from_slice(unsafe { std::slice::from_raw_parts(raw, SECTOR_INDEX_BYTES) });
         let index = SectorIndex::from_bytes(&buf);
-        let galaxy = FrameId::from_index(galaxy.saturating_sub(1));
+        let galaxy = frame_arg(galaxy);
         match w
             .frames_mut()
             .graph_mut()
@@ -1532,7 +1707,7 @@ pub extern "C" fn cosmos_frame_add_sector(
     })
 }
 
-/// 读某帧的星域索引（写 48 字节大端补码）与边长指数。返回 `1` = 是星域帧，`0` = 不是。
+/// Read a frame's sector index (writing 48 bytes of big-endian two's complement) and its edge-length exponent. Returns `1` = it is a sector frame, `0` = it is not.
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_frame_sector_out(
     world: *const CosmosWorld,
@@ -1546,7 +1721,7 @@ pub extern "C" fn cosmos_frame_sector_out(
             set_error(ERR_NULL_POINTER, "cosmos world is null");
             return 0;
         };
-        let id = FrameId::from_index(frame.saturating_sub(1));
+        let id = frame_arg(frame);
         let Some(f) = w.frames().graph().frame(id) else {
             return 0;
         };
@@ -1558,7 +1733,7 @@ pub extern "C" fn cosmos_frame_sector_out(
             return 0;
         }
         let bytes = index.to_bytes();
-        // SAFETY: 调用方保证 `out_index_bytes` 可写 48 字节。
+        // SAFETY: the caller guarantees `out_index_bytes` has room for 48 bytes.
         unsafe {
             std::ptr::copy_nonoverlapping(bytes.as_ptr(), out_index_bytes, SECTOR_INDEX_BYTES);
         }
@@ -1569,9 +1744,9 @@ pub extern "C" fn cosmos_frame_sector_out(
     })
 }
 
-/// 把一个**星系坐标**点查成星域索引（写 48 字节大端补码）。
+/// Look up the sector index of a **galaxy-coordinate** point (writing 48 bytes of big-endian two's complement).
 ///
-/// 返回 `1` = 查到，`0` = 图里还没有星域划分、坐标非有限、或索引超出 `2^52`。
+/// Returns `1` = found, `0` = the graph has no sector subdivision yet, the coordinate is not finite, or the index exceeds `2^52`.
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_sector_of(
     world: *const CosmosWorld,
@@ -1594,7 +1769,7 @@ pub extern "C" fn cosmos_world_sector_of(
             return 0;
         }
         let bytes = index.to_bytes();
-        // SAFETY: 调用方保证 `out_index_bytes` 可写 48 字节。
+        // SAFETY: the caller guarantees `out_index_bytes` has room for 48 bytes.
         unsafe {
             std::ptr::copy_nonoverlapping(bytes.as_ptr(), out_index_bytes, SECTOR_INDEX_BYTES);
         }
@@ -1602,13 +1777,13 @@ pub extern "C" fn cosmos_world_sector_of(
     })
 }
 
-/// 星域索引的**精确半径**（`2^52`），写 16 字节大端补码。
+/// The **exactness radius** of a sector index (`2^52`), written as 16 bytes of big-endian two's complement.
 ///
-/// `MAX_SECTOR_INDEX` 的 ABI 形态。**必须走函数**：`#define` 会让 C 侧拿到
-/// `1 << 52`——在 C 里那是 `int` 左移 52 位（未定义行为）。而且它是 `i128`，
-/// 只能按 16 字节传。
+/// The ABI form of `MAX_SECTOR_INDEX`. **It has to be a function**: a `#define` would give the C side
+/// `1 << 52` - in C that is shifting an `int` left by 52 bits (undefined behaviour). And it is an `i128`,
+/// so it can only be passed as 16 bytes.
 ///
-/// 见 。
+/// See .
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_sector_max_index_out(out_index_bytes: *mut u8) -> u32 {
     ffi_guard(0, || {
@@ -1618,7 +1793,7 @@ pub extern "C" fn cosmos_sector_max_index_out(out_index_bytes: *mut u8) -> u32 {
             return 0;
         }
         let bytes = SectorIndex::new(crate::sector::MAX_SECTOR_INDEX, 0, 0).to_bytes();
-        // 只写第一个分量（16 字节）——上限是一个数，不是三元组。
+        // Only the first component (16 bytes) is written - the bound is one number, not a triple.
         unsafe {
             std::ptr::copy_nonoverlapping(bytes.as_ptr(), out_index_bytes, SECTOR_COMPONENT_BYTES);
         }
@@ -1626,35 +1801,35 @@ pub extern "C" fn cosmos_sector_max_index_out(out_index_bytes: *mut u8) -> u32 {
     })
 }
 
-/// 每个索引分量在 FFI / JNI / arena 里占的字节数（16）。
+/// Bytes each index component occupies in FFI / JNI / the arena (16).
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_sector_component_bytes() -> u32 {
     ffi_guard(0, || crate::sector::SECTOR_COMPONENT_BYTES as u32)
 }
 
-/// 一个完整星域索引的字节数（48 = 3 × 16）。
+/// Bytes in a complete sector index (48 = 3 × 16).
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_sector_index_bytes() -> u32 {
     ffi_guard(0, || crate::sector::SECTOR_INDEX_BYTES as u32)
 }
 
-/// 默认星域边长指数（`edge = 2^53 m ≈ 0.95 ly`）。
+/// Default sector edge-length exponent (`edge = 2^53 m ≈ 0.95 ly`).
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_sector_default_edge_exp() -> u32 {
     ffi_guard(0, || crate::sector::DEFAULT_SECTOR_EDGE_EXP)
 }
 
-// ── 宇宙域：BigInt 格点──────────────────────────────────
-// 索引是 `num_bigint::BigInt`（无界），跨语言走 **96 字节**（3 分量 × 32 字节
-// 大端补码）。Java 侧 `new BigInteger(byte[32])` 直接读。超过 256 位的索引被拒
-// （`COSMOS_FRAME_DOMAIN_OUT_OF_RANGE`），不截断。
+// ── Domain: BigInt lattice ─────────────────────────────
+// The index is a `num_bigint::BigInt` (unbounded); across languages it travels as **96 bytes** (3 components × 32 bytes
+// of big-endian two's complement). Java's `new BigInteger(byte[32])` reads it directly. An index beyond 256 bits is rejected
+// (`COSMOS_FRAME_DOMAIN_OUT_OF_RANGE`), never truncated.
 
-// （`COSMOS_FRAME_DOMAIN_OUT_OF_RANGE`），不截断。
+// (`COSMOS_FRAME_DOMAIN_OUT_OF_RANGE`), never truncated.
 
-/// 在 `universe` 下建一个**宇宙域**帧，原点由格点算出。
+/// Create a **domain** frame under `universe` with its origin computed from the lattice.
 ///
-/// `index_bytes` 指向 **96 字节**（[`crate::domain::DOMAIN_INDEX_BYTES`]）。
-/// 返回帧 id（`>= 1`；`0` = 失败）。
+/// `index_bytes` points at **96 bytes** ([`crate::domain::DOMAIN_INDEX_BYTES`]).
+/// Returns the frame id (`>= 1`; `0` = failure).
 ///
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_frame_add_domain(
@@ -1678,10 +1853,10 @@ pub extern "C" fn cosmos_frame_add_domain(
             return 0;
         }
         let mut buf = [0u8; DOMAIN_INDEX_BYTES];
-        // SAFETY: 调用方保证 `index_bytes` 指向 96 字节。
+        // SAFETY: the caller guarantees `index_bytes` points at 96 bytes.
         buf.copy_from_slice(unsafe { std::slice::from_raw_parts(index_bytes, DOMAIN_INDEX_BYTES) });
         let index = DomainIndex::from_bytes(&buf);
-        let universe = FrameId::from_index(universe.saturating_sub(1));
+        let universe = frame_arg(universe);
         match w
             .frames_mut()
             .graph_mut()
@@ -1696,7 +1871,7 @@ pub extern "C" fn cosmos_frame_add_domain(
     })
 }
 
-/// 读某帧的宇宙域索引（写 96 字节）与边长指数。返回 `1` = 是域帧，`0` = 不是。
+/// Read a frame's domain index (writing 96 bytes) and its edge-length exponent. Returns `1` = it is a domain frame, `0` = it is not.
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_frame_domain_out(
     world: *const CosmosWorld,
@@ -1710,7 +1885,7 @@ pub extern "C" fn cosmos_frame_domain_out(
             set_error(ERR_NULL_POINTER, "cosmos world is null");
             return 0;
         };
-        let id = FrameId::from_index(frame.saturating_sub(1));
+        let id = frame_arg(frame);
         let Some(f) = w.frames().graph().frame(id) else {
             return 0;
         };
@@ -1721,12 +1896,12 @@ pub extern "C" fn cosmos_frame_domain_out(
             set_error(ERR_NULL_POINTER, "out_index_bytes is null");
             return 0;
         }
-        // 帧里的索引建图时已通过 256 位检查，这里必能编码。
+        // The index stored in the frame already passed the 256-bit check at build time, so it can always be encoded here.
         let Some(bytes) = index.to_bytes() else {
             set_error(ERR_INTERNAL, "stored domain index does not fit 256 bits");
             return 0;
         };
-        // SAFETY: 调用方保证 `out_index_bytes` 可写 96 字节。
+        // SAFETY: the caller guarantees `out_index_bytes` has room for 96 bytes.
         unsafe {
             std::ptr::copy_nonoverlapping(bytes.as_ptr(), out_index_bytes, DOMAIN_INDEX_BYTES);
         }
@@ -1737,9 +1912,9 @@ pub extern "C" fn cosmos_frame_domain_out(
     })
 }
 
-/// 把一个**世界坐标**点查成宇宙域索引（写 96 字节）。
+/// Look up the domain index of a **world-coordinate** point (writing 96 bytes).
 ///
-/// 返回 `1` = 查到，`0` = 图里还没有域划分、坐标非有限、或查出的索引超 256 位。
+/// Returns `1` = found, `0` = the graph has no domain subdivision yet, the coordinate is not finite, or the index found exceeds 256 bits.
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_domain_of(
     world: *const CosmosWorld,
@@ -1758,7 +1933,7 @@ pub extern "C" fn cosmos_world_domain_of(
             return 0;
         };
         let Some(bytes) = index.to_bytes() else {
-            // 查出来的域号超宽：说明坐标远到 256 位都装不下，编码不了。
+            // The domain number found is over-wide: the coordinate is so far out that even 256 bits cannot hold it, so it cannot be encoded.
             set_error(ERR_INVALID_ARGUMENT, "domain index does not fit 256 bits");
             return COSMOS_FRAME_DOMAIN_OUT_OF_RANGE;
         };
@@ -1766,7 +1941,7 @@ pub extern "C" fn cosmos_world_domain_of(
             set_error(ERR_NULL_POINTER, "out_index_bytes is null");
             return 0;
         }
-        // SAFETY: 调用方保证 `out_index_bytes` 可写 96 字节。
+        // SAFETY: the caller guarantees `out_index_bytes` has room for 96 bytes.
         unsafe {
             std::ptr::copy_nonoverlapping(bytes.as_ptr(), out_index_bytes, DOMAIN_INDEX_BYTES);
         }
@@ -1774,31 +1949,31 @@ pub extern "C" fn cosmos_world_domain_of(
     })
 }
 
-/// 每个域索引分量的字节数（32）与完整索引的字节数（96）。
+/// Bytes per domain-index component (32) and per complete index (96).
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_domain_component_bytes() -> u32 {
     ffi_guard(0, || crate::domain::DOMAIN_COMPONENT_BYTES as u32)
 }
 
-/// 一个完整域索引的字节数（96 = 3 × 32）。
+/// Bytes in a complete domain index (96 = 3 × 32).
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_domain_index_bytes() -> u32 {
     ffi_guard(0, || crate::domain::DOMAIN_INDEX_BYTES as u32)
 }
 
-/// 默认宇宙域边长指数（`2^80 m ≈ 1.21e24 m`）。
+/// Default domain edge-length exponent (`2^80 m ≈ 1.21e24 m`).
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_domain_default_edge_exp() -> u32 {
     ffi_guard(0, || crate::domain::DEFAULT_DOMAIN_EDGE_EXP)
 }
 
-// ── 宇宙域的生命周期：登记 / 卸载 / 加载（ §5）──────────────
-// 域是**帧级静态**数据，所以这几个入口都是「按帧操作一次」，不在每体每步的热
-// 路径上。返回值统一用 `COSMOS_FRAME_*` 码。
+// ── Domain lifecycle: register / unload / load ( §5) ──────────
+// A domain is **frame-level static** data, so these entry points are all "one operation per frame" and are not on the per-body per-step hot
+// path. The return values all use `COSMOS_FRAME_*` codes.
 
-/// 把某个域帧纳入加载/卸载管理。返回 `0` = 成功。
+/// Bring a domain frame under load/unload management. Returns `0` = success.
 ///
-/// 建完域帧（`cosmos_frame_add_domain`）后调一次。不登记也能用，只是无法卸载。
+/// Call once after building the domain frame (`cosmos_frame_add_domain`). It works without registering, but then it cannot be unloaded.
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_domain_register(world: *mut CosmosWorld, frame: u32) -> u32 {
     ffi_guard(COSMOS_FRAME_UNKNOWN_FRAME, || {
@@ -1806,7 +1981,7 @@ pub extern "C" fn cosmos_domain_register(world: *mut CosmosWorld, frame: u32) ->
             set_error(ERR_NULL_POINTER, "cosmos world is null");
             return COSMOS_FRAME_UNKNOWN_FRAME;
         };
-        let id = FrameId::from_index(frame.saturating_sub(1));
+        let id = frame_arg(frame);
         match w.domain_register(id) {
             Ok(()) => COSMOS_FRAME_OK,
             Err(e) => frame_error_code(e),
@@ -1814,10 +1989,10 @@ pub extern "C" fn cosmos_domain_register(world: *mut CosmosWorld, frame: u32) ->
     })
 }
 
-/// **卸载**一个域：快照权威状态进缓存，并冻结域内动态体。
+/// **Unload** a domain: snapshot the authoritative state into the cache and freeze the dynamic bodies inside it.
 ///
-/// 卸载后该域内的体在 arena 里表现为**空槽**（`gen = 0`），宿主因此不再为它占
-/// 镜像内存。已是卸载态返回 `0`（幂等）。
+/// After unloading, the bodies inside that domain appear in the arena as **empty slots** (`gen = 0`), so the host no longer reserves
+/// mirror memory for them. If it is already unloaded it returns `0` (idempotent).
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_domain_unload(world: *mut CosmosWorld, frame: u32) -> u32 {
     ffi_guard(COSMOS_FRAME_UNKNOWN_FRAME, || {
@@ -1825,7 +2000,7 @@ pub extern "C" fn cosmos_domain_unload(world: *mut CosmosWorld, frame: u32) -> u
             set_error(ERR_NULL_POINTER, "cosmos world is null");
             return COSMOS_FRAME_UNKNOWN_FRAME;
         };
-        let id = FrameId::from_index(frame.saturating_sub(1));
+        let id = frame_arg(frame);
         match w.domain_unload(id) {
             Ok(()) => COSMOS_FRAME_OK,
             Err(e) => frame_error_code(e),
@@ -1833,9 +2008,9 @@ pub extern "C" fn cosmos_domain_unload(world: *mut CosmosWorld, frame: u32) -> u
     })
 }
 
-/// **加载**一个域：从缓存恢复帧状态与体内权威状态，并还原体型。
+/// **Load** a domain: restore the frame state and the bodies' authoritative state from the cache, and restore the body types.
 ///
-/// 已是加载态返回 `0`（幂等）。
+/// If it is already loaded it returns `0` (idempotent).
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_domain_load(world: *mut CosmosWorld, frame: u32) -> u32 {
     ffi_guard(COSMOS_FRAME_UNKNOWN_FRAME, || {
@@ -1843,7 +2018,7 @@ pub extern "C" fn cosmos_domain_load(world: *mut CosmosWorld, frame: u32) -> u32
             set_error(ERR_NULL_POINTER, "cosmos world is null");
             return COSMOS_FRAME_UNKNOWN_FRAME;
         };
-        let id = FrameId::from_index(frame.saturating_sub(1));
+        let id = frame_arg(frame);
         match w.domain_load(id) {
             Ok(()) => COSMOS_FRAME_OK,
             Err(e) => frame_error_code(e),
@@ -1851,7 +2026,7 @@ pub extern "C" fn cosmos_domain_load(world: *mut CosmosWorld, frame: u32) -> u32
     })
 }
 
-/// 该域是否已加载。返回 `1` = 已加载，`0` = 已卸载，`-1` = 该帧不是已登记的域。
+/// Whether that domain is loaded. Returns `1` = loaded, `0` = unloaded, `-1` = that frame is not a registered domain.
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_domain_is_loaded(world: *const CosmosWorld, frame: u32) -> i32 {
     ffi_guard(-1, || {
@@ -1859,7 +2034,7 @@ pub extern "C" fn cosmos_domain_is_loaded(world: *const CosmosWorld, frame: u32)
             set_error(ERR_NULL_POINTER, "cosmos world is null");
             return -1;
         };
-        let id = FrameId::from_index(frame.saturating_sub(1));
+        let id = frame_arg(frame);
         match w.domain_is_loaded(id) {
             Some(true) => 1,
             Some(false) => 0,
@@ -1868,7 +2043,7 @@ pub extern "C" fn cosmos_domain_is_loaded(world: *const CosmosWorld, frame: u32)
     })
 }
 
-/// 已加载的域数。
+/// Number of loaded domains.
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_domain_loaded_count(world: *const CosmosWorld) -> u32 {
     ffi_guard(0, || {
@@ -1880,9 +2055,9 @@ pub extern "C" fn cosmos_domain_loaded_count(world: *const CosmosWorld) -> u32 {
     })
 }
 
-/// 宇宙**时间戳**（秒）：整个世界共同的仿真时间轴。
+/// The cosmos **timestamp** (seconds): the simulation timeline shared by the whole world.
 ///
-/// 域归档时记下它，重载时据此算缺口。
+/// A domain archive records it, and reloading uses it to compute the gap.
 ///
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_time(world: *const CosmosWorld) -> i64 {
@@ -1895,10 +2070,10 @@ pub extern "C" fn cosmos_world_time(world: *const CosmosWorld) -> i64 {
     })
 }
 
-/// 把时间轴设到某个时刻（离线续跑对齐历元）。返回 `0` = 成功。
+/// Set the timeline to a given instant (aligning the epoch for an offline continuation). Returns `0` = success.
 ///
-/// 只改时间标签，不动任何体/帧状态；要「让世界演化到某时刻」用
-/// [`cosmos_domain_restore_catch_up`]。
+/// It only changes the time label and touches no body or frame state; to "evolve the world to a given instant" use
+/// [`cosmos_domain_restore_catch_up`].
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_set_time(world: *mut CosmosWorld, micros: i64) -> u32 {
     ffi_guard(ERR_NULL_POINTER, || {
@@ -1906,20 +2081,20 @@ pub extern "C" fn cosmos_world_set_time(world: *mut CosmosWorld, micros: i64) ->
             set_error(ERR_NULL_POINTER, "cosmos world is null");
             return ERR_NULL_POINTER;
         };
-        // 任何 i64 微秒都是合法时刻（含负值），所以没有「非法输入」分支。
+        // Any i64 microseconds value is a legal instant (negatives included), so there is no "illegal input" branch.
         w.set_timestamp(micros);
         COSMOS_FRAME_OK
     })
 }
 
-/// **读档 + 补算到世界现在**。
+/// **Load the archive + catch up to the world's now**.
 ///
-/// 域被卸载了 Δt，重载时把 Δt 补上：只让该域的体参与积分，其余体临时冻结，然后
-/// 按世界 `dt` 分步推进。补算**不推进世界时钟**（消耗的是积压）。
+/// The domain was unloaded for Δt, and reloading catches that Δt up: only the domain's bodies take part in the integration, the rest stay temporarily frozen, and
+/// the world's `dt` steps the advance. The catch-up **does not advance the world clock** (it consumes the backlog).
 ///
-/// `out_steps`（可为 null）写入实际补了多少步；`out_gap`（可为 null）写入缺口秒数。
+/// `out_steps` (may be null) receives the number of steps actually caught up; `out_gap` (may be null) receives the gap in seconds.
 ///
-/// 返回 `0` = 成功；`1013` = 路径不是绝对；`1012` = 文件缺失/损坏/其它 IO。
+/// Returns `0` = success; `1013` = the path is not absolute; `1012` = a missing or corrupt file / other IO.
 ///
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_domain_restore_catch_up(
@@ -1942,7 +2117,7 @@ pub extern "C" fn cosmos_domain_restore_catch_up(
             );
             return COSMOS_FRAME_ARCHIVE_PATH;
         };
-        let id = FrameId::from_index(frame.saturating_sub(1));
+        let id = frame_arg(frame);
         match w.domain_restore_and_catch_up_from(id, &path) {
             Ok(report) => {
                 if let Some(out) = unsafe { out_steps.as_mut() } {
@@ -1958,7 +2133,7 @@ pub extern "C" fn cosmos_domain_restore_catch_up(
     })
 }
 
-/// 已卸载的域数。
+/// Number of unloaded domains.
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_domain_unloaded_count(world: *const CosmosWorld) -> u32 {
     ffi_guard(0, || {
@@ -1970,7 +2145,7 @@ pub extern "C" fn cosmos_domain_unloaded_count(world: *const CosmosWorld) -> u32
     })
 }
 
-/// 把 `(ptr, len)` 解成 UTF-8 路径。非 UTF-8/null 返回 `N。
+/// Decode `(ptr, len)` into a UTF-8 path. A non-UTF-8 value or null returns `N.
 fn path_from_raw(path: *const u8, len: u32) -> Option<std::path::PathBuf> {
     if path.is_null() || len == 0 {
         return None;
@@ -1981,14 +2156,14 @@ fn path_from_raw(path: *const u8, len: u32) -> Option<std::path::PathBuf> {
         .map(std::path::PathBuf::from)
 }
 
-/// 把 `StoreError` 映射成状态码，并把 io 细节写进 `last_error`。
+/// Map a `StoreError` onto a status code and write the io details into `last_error`.
 fn store_error_code(e: crate::domain_store::StoreError) -> u32 {
     use crate::domain_store::StoreError;
     match e {
         StoreError::Frame(fe) => frame_error_code(fe),
         StoreError::Io(io) => {
-            // 路径非绝对（`InvalidInput`）单独给一个码：那是**调用方写错了**，
-            // 与「磁盘满/文件缺失」这类环境问题要能分开判断。
+            // A non-absolute path (`InvalidInput`) gets a code of its own: that is **caller error**,
+            // and it has to be distinguishable from environmental problems like a full disk or a missing file.
             if io.kind() == std::io::ErrorKind::InvalidInput {
                 set_error(
                     ERR_INVALID_ARGUMENT,
@@ -2003,16 +2178,16 @@ fn store_error_code(e: crate::domain_store::StoreError) -> u32 {
     }
 }
 
-/// **卸载并归档**一个宇宙域到**绝对文件路径** `path`（ §7）。
+/// **Unload and archive** a domain to the **absolute file path** `path` ( §7).
 ///
-/// 路径必须是**绝对**的（`C:\saves\dom1.mpsdom`、`/saves/dom1.mpsdom`）：相对路径
-/// 会随宿主的工作目录漂移，同一个域两次卸载可能落到不同文件。传相对路径返回
-/// `COSMOS_FRAME_ARCHIVE_PATH`(1013) 且**不改动任何状态**。
+/// The path must be **absolute** (`C:\saves\dom1.mpsdom`, `/saves/dom1.mpsdom`): a relative path
+/// drifts with the host's working directory, so two unloads of the same domain could land in different files. A relative path returns
+/// `COSMOS_FRAME_ARCHIVE_PATH`(1013) and **changes no state**.
 ///
-/// 目标目录不存在会自动创建；写入是原子的（`.tmp` + `rename`）。
+/// A missing target directory is created automatically; the write is atomic (`.tmp` + `rename`).
 ///
-/// 返回 `0` = 成功；`1013` = 路径不是绝对/不是合法 UTF-8；`1012` = 其它 IO 失败；
-/// 其余为 `COSMOS_FRAME_*` 帧图码。
+/// Returns `0` = success; `1013` = the path is not absolute / not valid UTF-8; `1012` = another IO failure;
+/// anything else is a `COSMOS_FRAME_*` frame-graph code.
 ///
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_domain_archive(
@@ -2033,7 +2208,7 @@ pub extern "C" fn cosmos_domain_archive(
             );
             return COSMOS_FRAME_ARCHIVE_PATH;
         };
-        let id = FrameId::from_index(frame.saturating_sub(1));
+        let id = frame_arg(frame);
         match w.domain_archive_to(id, &path) {
             Ok(_stats) => COSMOS_FRAME_OK,
             Err(e) => store_error_code(e),
@@ -2041,12 +2216,12 @@ pub extern "C" fn cosmos_domain_archive(
     })
 }
 
-/// **从绝对文件路径**读回归档并恢复一个宇宙域（ §7）。
+/// Read an archive back **from an absolute file path** and restore a domain ( §7).
 ///
-/// 三道校验见 [`CosmosWorld::domain_restore`]：帧号必须匹配、归档引用的帧必须仍在
-/// 帧图里、校验和必须对。任何一条不过都**不**改动世界状态。
+/// The three checks are in [`CosmosWorld::domain_restore`]: the frame id must match, the frames the archive references must still be in
+/// the frame graph, and the checksum must be right. Failing any one of them changes **no** world state.
 ///
-/// 返回 `0` = 成功；`1013` = 路径不是绝对；`1012` = 文件缺失/损坏/其它 IO。
+/// Returns `0` = success; `1013` = the path is not absolute; `1012` = a missing or corrupt file / other IO.
 ///
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_domain_restore(
@@ -2067,7 +2242,7 @@ pub extern "C" fn cosmos_domain_restore(
             );
             return COSMOS_FRAME_ARCHIVE_PATH;
         };
-        let id = FrameId::from_index(frame.saturating_sub(1));
+        let id = frame_arg(frame);
         match w.domain_restore_from(id, &path) {
             Ok(_report) => COSMOS_FRAME_OK,
             Err(e) => store_error_code(e),
@@ -2075,16 +2250,145 @@ pub extern "C" fn cosmos_domain_restore(
     })
 }
 
-/// **把整个世界存成快照**写到绝对路径。
+/// C ABI mirror of [`crate::domain_store::DomainRestoreReport`].
 ///
-/// 与会话级的 `cosmos_domain_archive` 不同：这条连**体的定义**（质量、主惯量、体型、
-/// 阻尼、`gravity_scale`）与**引力源**（n-body 质点、天体 J 带谐）一起存，所以
-/// 「存盘 → 进程退出 → 新进程读回 → 继续跑」成立。
+/// Written by [`cosmos_domain_restore_out`] and
+/// [`cosmos_domain_restore_catch_up_out`]; the older entry points keep their own
+/// signatures (adding parameters would break every existing caller).
 ///
-/// 路径必须是**绝对**的（同 `cosmos_domain_archive`：相对路径随工作目录漂移）。
-/// 目录不存在会自动创建；写入是原子的。
+/// `angular_velocity_lost` is the field those older entry points cannot express:
+/// `1` means the archive was v4 or older, so every body in the domain was restored
+/// with zero angular velocity. A host that ignores it sees a rotating system come
+/// back frozen, with no numeric error anywhere.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CosmosDomainRestoreReport {
+    /// Timestamp stored in the archive (`i64` microseconds).
+    pub archive_micros: i64,
+    /// World timestamp at restore time (`i64` microseconds).
+    pub world_micros: i64,
+    /// `world_micros - archive_micros` (`> 0` = the domain was behind).
+    pub gap_micros: i64,
+    /// Effective catch-up sub-step in seconds (`0` = no catch-up ran).
+    pub sub_dt: f64,
+    /// Catch-up steps actually run (`0` = none).
+    pub catch_up_steps: u32,
+    /// `1` = every attempted catch-up step advanced the world.
+    pub caught_up: u8,
+    /// `1` = the step count was clamped (the backlog was not consumed).
+    pub truncated: u8,
+    /// `1` = the archive carried no angular velocities (v4 or older); restored as zero.
+    pub angular_velocity_lost: u8,
+}
+
+impl CosmosDomainRestoreReport {
+    fn from_report(report: &crate::domain_store::DomainRestoreReport) -> Self {
+        Self {
+            archive_micros: report.archive_micros,
+            world_micros: report.world_micros,
+            gap_micros: report.gap_micros,
+            sub_dt: report.sub_dt,
+            catch_up_steps: report.catch_up_steps,
+            caught_up: u8::from(report.caught_up),
+            truncated: u8::from(report.truncated),
+            angular_velocity_lost: u8::from(report.angular_velocity_lost),
+        }
+    }
+}
+
+/// **Read a domain archive and restore it**, reporting the full outcome.
 ///
-/// 返回 `0` = 成功；`1013` = 路径不是绝对；`1012` = 写失败。
+/// Increment-only sibling of [`cosmos_domain_restore`]: same arguments plus
+/// `out_report`. The out pointer may be null, in which case nothing is written.
+///
+/// Returns `0` = success; `1013` = path not absolute; `1012` = missing/corrupt
+/// file or other IO; otherwise a `COSMOS_FRAME_*` frame-graph code.
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_domain_restore_out(
+    world: *mut CosmosWorld,
+    frame: u32,
+    path: *const u8,
+    path_len: u32,
+    out_report: *mut CosmosDomainRestoreReport,
+) -> u32 {
+    ffi_guard(COSMOS_FRAME_ARCHIVE_IO, || {
+        let Some(w) = (unsafe { world.as_mut() }) else {
+            set_error(ERR_NULL_POINTER, "cosmos world is null");
+            return COSMOS_FRAME_ARCHIVE_IO;
+        };
+        let Some(path) = path_from_raw(path, path_len) else {
+            set_error(
+                ERR_INVALID_ARGUMENT,
+                "path is null/empty or not valid UTF-8",
+            );
+            return COSMOS_FRAME_ARCHIVE_PATH;
+        };
+        let id = frame_arg(frame);
+        match w.domain_restore_from(id, &path) {
+            Ok(report) => {
+                if let Some(out) = unsafe { out_report.as_mut() } {
+                    *out = CosmosDomainRestoreReport::from_report(&report);
+                }
+                COSMOS_FRAME_OK
+            }
+            Err(e) => store_error_code(e),
+        }
+    })
+}
+
+/// **Read a domain archive, restore it and catch up to "now"**, reporting the
+/// full outcome.
+///
+/// Increment-only sibling of [`cosmos_domain_restore_catch_up`]: it keeps that
+/// entry point's `out_steps`/`out_gap` information inside `out_report` *and* adds
+/// `angular_velocity_lost`, which the older pointer pair cannot express.
+///
+/// Returns the same codes as [`cosmos_domain_restore_catch_up`].
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_domain_restore_catch_up_out(
+    world: *mut CosmosWorld,
+    frame: u32,
+    path: *const u8,
+    path_len: u32,
+    out_report: *mut CosmosDomainRestoreReport,
+) -> u32 {
+    ffi_guard(COSMOS_FRAME_ARCHIVE_IO, || {
+        let Some(w) = (unsafe { world.as_mut() }) else {
+            set_error(ERR_NULL_POINTER, "cosmos world is null");
+            return COSMOS_FRAME_ARCHIVE_IO;
+        };
+        let Some(path) = path_from_raw(path, path_len) else {
+            set_error(
+                ERR_INVALID_ARGUMENT,
+                "path is null/empty or not valid UTF-8",
+            );
+            return COSMOS_FRAME_ARCHIVE_PATH;
+        };
+        let id = frame_arg(frame);
+        match w.domain_restore_and_catch_up_from(id, &path) {
+            Ok(report) => {
+                if let Some(out) = unsafe { out_report.as_mut() } {
+                    *out = CosmosDomainRestoreReport::from_report(&report);
+                }
+                COSMOS_FRAME_OK
+            }
+            Err(e) => store_error_code(e),
+        }
+    })
+}
+
+/// **Save the whole world as a snapshot** to an absolute path.
+///
+/// Unlike the session-level `cosmos_domain_archive`, this also stores the **body definitions** (mass, principal inertia, body type,
+/// damping, `gravity_scale`) together with the **gravity sources** (n-body point sources, celestial J zonals), so
+/// "save -> process exits -> a new process reads it back -> keep running" holds.
+///
+/// The path must be **absolute** (same as `cosmos_domain_archive`: a relative path drifts with the working directory).
+/// A missing directory is created automatically; the write is atomic.
+///
+/// Returns `0` = success; `1013` = the path is not absolute; `1012` = the write failed;
+/// `1015` = the world cannot be expressed by the archive format (see
+/// [`COSMOS_FRAME_WORLD_UNREPRESENTABLE`]) — nothing is written in that case.
 ///
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_save(
@@ -2093,6 +2397,7 @@ pub extern "C" fn cosmos_world_save(
     path_len: u32,
 ) -> u32 {
     ffi_guard(COSMOS_FRAME_ARCHIVE_IO, || {
+        use crate::world_store::WorldStoreError;
         let Some(w) = (unsafe { world.as_ref() }) else {
             set_error(ERR_NULL_POINTER, "cosmos world is null");
             return COSMOS_FRAME_ARCHIVE_IO;
@@ -2104,9 +2409,28 @@ pub extern "C" fn cosmos_world_save(
             );
             return COSMOS_FRAME_ARCHIVE_PATH;
         };
+        // Fail **before** touching the disk. Building the archive is where an
+        // inexpressible source is detected; encoding then re-checks the same
+        // invariant, so no partial or permanently unreadable file can be produced.
+        let archive = match w.build_world_archive() {
+            Ok(archive) => archive,
+            Err(e) => {
+                set_error(
+                    ERR_INVALID_ARGUMENT,
+                    match &e {
+                        WorldStoreError::UnnamedCelestial => {
+                            "world contains a celestial source with no stable identity; \
+                             the archive format cannot store it"
+                        }
+                        _ => "world cannot be expressed as an archive",
+                    },
+                );
+                return COSMOS_FRAME_WORLD_UNREPRESENTABLE;
+            }
+        };
         let store =
             crate::world_store::WorldStore::new(path.parent().unwrap_or(std::path::Path::new(".")));
-        match store.save_archive_to(&path, &w.build_world_archive()) {
+        match store.save_archive_to(&path, &archive) {
             Ok(_) => COSMOS_FRAME_OK,
             Err(e) if e.kind() == std::io::ErrorKind::InvalidInput => {
                 set_error(
@@ -2114,6 +2438,13 @@ pub extern "C" fn cosmos_world_save(
                     "storage path rejected (must be absolute)",
                 );
                 COSMOS_FRAME_ARCHIVE_PATH
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+                set_error(
+                    ERR_INVALID_ARGUMENT,
+                    "world snapshot contains a source the archive format cannot express",
+                );
+                COSMOS_FRAME_WORLD_UNREPRESENTABLE
             }
             Err(_) => {
                 set_error(ERR_INTERNAL, "world snapshot write failed");
@@ -2123,14 +2454,14 @@ pub extern "C" fn cosmos_world_save(
     })
 }
 
-/// **冷启动**：从绝对路径读回世界快照并重建**整个**世界。
+/// **Cold start**: read a world snapshot back from an absolute path and rebuild the **whole** world.
 ///
-/// 语义是「变成那个世界」而不是「合并」：现有帧图/体/引力源会被清空。合并会在句柄
-/// 冲突时产生一个谁都解释不清的混合体。
+/// The semantics are "become that world", not "merge": the existing frame graph / bodies / gravity sources are cleared. Merging would produce
+/// an unexplainable hybrid whenever handles collide.
 ///
-/// 返回 `0` = 成功；`1013` = 路径不是绝对；`1012` = 文件缺失/损坏；
-/// `1014` = 档案与本程序的世界模型不同源（积分器序号/天体 id/体型不认识，或帧号与
-/// 句柄对不上）。
+/// Returns `0` = success; `1013` = the path is not absolute; `1012` = the file is missing or corrupt;
+/// `1014` = the archive and this program's world model are not from the same source (an unrecognised integrator ordinal / celestial id / body type, or frame ids and
+/// handles that do not match).
 ///
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_load(
@@ -2176,6 +2507,7 @@ pub extern "C" fn cosmos_world_load(
                         WorldStoreError::UnknownIntegrator(_) => "unknown integrator code",
                         WorldStoreError::UnknownCelestial(_) => "unknown celestial id",
                         WorldStoreError::UnknownCelestialName(_) => "unknown celestial name",
+                        WorldStoreError::UnnamedCelestial => "unnamed celestial source",
                         WorldStoreError::UnsupportedBodyType => "unsupported body type",
                         WorldStoreError::FrameIdMismatch { .. } => "frame id mismatch",
                         WorldStoreError::HandleMismatch { .. } => "body handle mismatch",
@@ -2190,7 +2522,7 @@ pub extern "C" fn cosmos_world_load(
     })
 }
 
-/// 读某帧声明的层级序号（`0..=7`）；未声明返回 `-1`、帧不存在返回 `-2`。
+/// Read the level ordinal a frame declares (`0..=7`); `-1` when undeclared and `-2` when the frame does not exist.
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_frame_level(world: *const CosmosWorld, frame: u32) -> i32 {
     ffi_guard(-2, || {
@@ -2198,7 +2530,7 @@ pub extern "C" fn cosmos_frame_level(world: *const CosmosWorld, frame: u32) -> i
             set_error(ERR_NULL_POINTER, "cosmos world is null");
             return -2;
         };
-        let id = FrameId::from_index(frame.saturating_sub(1));
+        let id = frame_arg(frame);
         match w.frames().graph().frame(id) {
             Some(f) => f.level().map_or(-1, |l| l.rank() as i32),
             None => -2,
@@ -2206,16 +2538,16 @@ pub extern "C" fn cosmos_frame_level(world: *const CosmosWorld, frame: u32) -> i
     })
 }
 
-/// 设置某帧的**可读名字**（UTF-8，如 `"银河系"` / `"猎户臂 0 号星域"`）。
+/// Set a frame's **human-readable name** (UTF-8; the names `mps-cosmos` writes are Chinese, so callers pass UTF-8 bytes and the length is counted in bytes).
 ///
-/// `n 为 null 或 ame_len == 0` = **清除**名字（「空名字」与「无名字」是同一件
-/// 事，见 `FrameGraph::set_name`）。写入后它会随域存档一起落盘并在恢复时带回来
-/// （ §7）。
+/// A null `n` or `ame_len == 0` = **clear** the name ("empty name" and "no name" are the same
+/// thing, see `FrameGraph::set_name`). Once written it goes to disk with the domain archive and comes back on restore
+/// ( §7).
 ///
-/// 名字**不参与任何计算**：改名前后 `step` 出的状态逐位相同。
+/// The name **takes part in no computation**: the state stepped out before and after a rename is bit-identical.
 ///
-/// 返回 `0` = 成功；`ERR_NULL_POINTER` = world 为 null；`ERR_INVALID_ARGUMENT` =
-/// 不是合法 UTF-8；`ERR_CAPACITY` = 超长；`COSMOS_FRAME_UNKNOWN_FRAME` = 帧不存在。
+/// Returns `0` = success; `ERR_NULL_POINTER` = a null world; `ERR_INVALID_ARGUMENT` =
+/// not valid UTF-8; `ERR_CAPACITY` = too long; `COSMOS_FRAME_UNKNOWN_FRAME` = no such frame.
 ///
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_frame_set_name(
@@ -2229,8 +2561,8 @@ pub extern "C" fn cosmos_frame_set_name(
             set_error(ERR_NULL_POINTER, "cosmos world is null");
             return ERR_NULL_POINTER;
         };
-        // 空串与 null 同义：都表示「没有名字」。存档里只有一个表示，否则往返之后
-        // 「空名字」会冒充「无名字」。
+        // An empty string and null mean the same: "no name". An archive has exactly one representation, otherwise after a round trip
+        // an "empty name" would impersonate "no name".
         let text = if name.is_null() || name_len == 0 {
             None
         } else {
@@ -2238,7 +2570,7 @@ pub extern "C" fn cosmos_frame_set_name(
                 set_error(ERR_CAPACITY, "name is too long");
                 return ERR_CAPACITY;
             }
-            // SAFETY: 调用方保证 `n 可读 `n 字节。
+            // SAFETY: the caller guarantees `n` has `n` readable bytes.
             let bytes = unsafe { std::slice::from_raw_parts(name, name_len as usize) };
             match std::str::from_utf8(bytes) {
                 Ok(s) => Some(s),
@@ -2248,7 +2580,7 @@ pub extern "C" fn cosmos_frame_set_name(
                 }
             }
         };
-        let id = FrameId::from_index(frame.saturating_sub(1));
+        let id = frame_arg(frame);
         if w.frames_mut().graph_mut().set_name(id, text) {
             COSMOS_FRAME_OK
         } else {
@@ -2258,17 +2590,17 @@ pub extern "C" fn cosmos_frame_set_name(
     })
 }
 
-/// 读某帧名字的 **UTF-8 字节长度**（不含 NUL）。
+/// Read the **UTF-8 byte length** of a frame's name (no NUL included).
 ///
-/// 返回 `>= 0` = 字节数（`0` = 没有名字）；`-1` = 帧不存在。
+/// Returns `>= 0` = the byte count (`0` = no name); `-1` = no such frame.
 ///
-/// 两段式读取的第一段：先问长度，再分配缓冲调 [`cosmos_frame_name_out`]。这样
-/// ABI 既不用「猜一个够大的缓冲」，也不会把半个 UTF-8 码点写进调用方的内存。
+/// The first half of a two-pass read: ask for the length first, then allocate a buffer and call [`cosmos_frame_name_out`]. That way
+/// the ABI neither has to "guess a large enough buffer" nor write half a UTF-8 code point into the caller's memory.
 ///
-/// **JNI 侧没有单独暴露这一条**：`cosmosFrameName` 内部就是这两段的合成，直接返回
-/// `jstring`。这不是遗漏——两段式解决的是 C 调用方的**内存管理**问题（谁分配、
-/// 多大），而 Java 的 `String` 由 JVM 管，暴露出来只会让宿主多做一次无意义的往返。
-/// 所以这两个入口「无 JNI」是设计决定，不是覆盖缺口。
+/// **The JNI side does not expose this one separately**: `cosmosFrameName` composes the two passes internally and returns the
+/// `jstring` directly. That is not an omission - the two-pass form solves a **memory management** problem of C callers (who allocates,
+/// how large), while Java's `String` is managed by the JVM, and exposing it would only add a pointless round trip for the host.
+/// So "no JNI" for these two entry points is a design decision, not a coverage gap.
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_frame_name_len(world: *const CosmosWorld, frame: u32) -> i64 {
     ffi_guard(-1, || {
@@ -2276,7 +2608,7 @@ pub extern "C" fn cosmos_frame_name_len(world: *const CosmosWorld, frame: u32) -
             set_error(ERR_NULL_POINTER, "cosmos world is null");
             return -1;
         };
-        let id = FrameId::from_index(frame.saturating_sub(1));
+        let id = frame_arg(frame);
         match w.frames().graph().frame(id) {
             Some(f) => f.name().map_or(0, |n| n.len() as i64),
             None => -1,
@@ -2284,14 +2616,14 @@ pub extern "C" fn cosmos_frame_name_len(world: *const CosmosWorld, frame: u32) -
     })
 }
 
-/// 把某帧名字的 UTF-8 字节写进 `out_name`（**不写 NUL**）。
+/// Write a frame's name bytes (UTF-8) into `out_name` (**no NUL is written**).
 ///
-/// 返回名字的**完整字节数**，与是否真的写入无关：
+/// Returns the **complete byte count** of the name regardless of whether it was actually written:
 ///
-/// - `out_name` 非 null 且 `capacity >= 返回长度` → 已写入；
-/// - 否则**一个字节都不写**，调用方按返回值扩容后重调（不会出现半截 UTF-8）。
+/// - `out_name` non-null and `capacity >= the returned length` -> it was written;
+/// - otherwise **not one byte is written**; the caller grows the buffer to the returned size and calls again (no truncated UTF-8 can appear).
 ///
-/// `0` = 没有名字；`-1` = world 为 null 或帧不存在。
+/// `0` = no name; `-1` = a null world or no such frame.
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_frame_name_out(
     world: *const CosmosWorld,
@@ -2304,7 +2636,7 @@ pub extern "C" fn cosmos_frame_name_out(
             set_error(ERR_NULL_POINTER, "cosmos world is null");
             return -1;
         };
-        let id = FrameId::from_index(frame.saturating_sub(1));
+        let id = frame_arg(frame);
         let Some(f) = w.frames().graph().frame(id) else {
             return -1;
         };
@@ -2313,7 +2645,7 @@ pub extern "C" fn cosmos_frame_name_out(
         };
         let len = text.len();
         if !out_name.is_null() && capacity as usize >= len {
-            // SAFETY: 调用方保证 `out_name` 可写 `capacity >= len` 字节。
+            // SAFETY: the caller guarantees `out_name` has `capacity >= len` writable bytes.
             unsafe {
                 std::ptr::copy_nonoverlapping(text.as_ptr(), out_name, len);
             }
@@ -2322,13 +2654,13 @@ pub extern "C" fn cosmos_frame_name_out(
     })
 }
 
-/// 在 `parent` 下建一个**转动**帧（行星固连系），原点偏移 `(dx, dy, dz)` 米、
+/// Create a **rotating** frame (a planet-fixed one) under `parent` with origin offset `(dx, dy, dz)` metres and
 ///
-/// 住进这种帧的体会拿到科氏力 `−2ω×v` 与离心力 `−ω×(ω×r)`（
-/// ）。帧姿态每 `step`
-/// 按 `ω·dt` 前进，所以重演复现同样的 `dt` 序列就能逐位对齐。
+/// a body living in such a frame receives the Coriolis force `−2ω×v` and the centrifugal force `−ω×(ω×r)` (`
+/// ). The frame's orientation advances by `ω·dt`
+/// on every `step`, so a replay that reproduces the same `dt` sequence lines up bit for bit.
 ///
-/// 祖先帧也在转时返回 `COSMOS_FRAME_NESTED_ROTATION`（拒绝而非近似）。
+/// Returns `COSMOS_FRAME_NESTED_ROTATION` when an ancestor frame is also rotating (rejected rather than approximated).
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_frame_add_child_spinning(
     world: *mut CosmosWorld,
@@ -2349,9 +2681,9 @@ pub extern "C" fn cosmos_frame_add_child_spinning(
             set_error(ERR_INVALID_ARGUMENT, "frame origin/spin must be finite");
             return 0;
         }
-        let parent = FrameId::from_index(parent.saturating_sub(1));
-        // 初始姿态恒等：调用方若要「已转到某角度」，随后用
-        // `cosmos_frame_set_rotation` 设。
+        let parent = frame_arg(parent);
+        // The initial orientation is the identity: a caller wanting "already turned to some angle" follows up with
+        // `cosmos_frame_set_rotation`.
         match w.frames_mut().graph_mut().add_child_spinning(
             parent,
             Offset::new(dx, dy, dz),
@@ -2367,7 +2699,7 @@ pub extern "C" fn cosmos_frame_add_child_spinning(
     })
 }
 
-/// 设置某帧的角速度（`0` = 停转）。返回 `0` = 成功，否则为 `COSMOS_FRAME_*` 码。
+/// Set a frame's angular velocity (`0` = stop rotating). Returns `0` = success, otherwise a `COSMOS_FRAME_*` code.
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_frame_set_angular_velocity(
     world: *mut CosmosWorld,
@@ -2385,7 +2717,7 @@ pub extern "C" fn cosmos_frame_set_angular_velocity(
             set_error(ERR_INVALID_ARGUMENT, "angular velocity must be finite");
             return COSMOS_FRAME_NON_FINITE;
         }
-        let id = FrameId::from_index(frame.saturating_sub(1));
+        let id = frame_arg(frame);
         if w.frames_mut()
             .graph_mut()
             .set_angular_velocity(id, Vector::new(wx, wy, wz))
@@ -2397,11 +2729,11 @@ pub extern "C" fn cosmos_frame_set_angular_velocity(
     })
 }
 
-/// 设置某帧相对父帧的姿态（四元数 `(qi, qj, qk, qw)`）。
+/// Set a frame's orientation relative to its parent (quaternion `(qi, qj, qk, qw)`).
 ///
-/// 与角速度独立：姿态是**当前角度**，角速度是它的变化率。`step` 只按角速度前进
-/// 姿态，本入口用于把帧初始化到某个历元角度。
-/// 返回 `0` = 成功，否则为 `COSMOS_FRAME_*` 码。
+/// Independent of the angular velocity: the orientation is the **current angle** and the angular velocity its rate of change. `step` advances the orientation only by the angular velocity,
+/// and this entrance is for initialising a frame to some epoch angle.
+/// Returns `0` = success, otherwise a `COSMOS_FRAME_*` code.
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_frame_set_rotation(
     world: *mut CosmosWorld,
@@ -2420,9 +2752,9 @@ pub extern "C" fn cosmos_frame_set_rotation(
             set_error(ERR_INVALID_ARGUMENT, "rotation must be finite");
             return COSMOS_FRAME_NON_FINITE;
         }
-        // 本 fork 的 `Rotation` 就是裸四元数（`DVec4` 形态，xyzw 分量访问，
-        // 不是 `UnitQuaternion` 包装）：没有 `try_normalize`，退化四元数要自己挡。
-        // ABI 顺序是 `(qi,qj,qk,qw)`，`from_xyzw` 也是 `(x,y,z,w)`。
+        // In this fork `Rotation` is a bare quaternion (a `DVec4` with xyzw component access,
+        // not a `UnitQuaternion` wrapper): there is no `try_normalize`, so degenerate quaternions have to be rejected here.
+        // The ABI order is `(qi,qj,qk,qw)` and `from_xyzw` also takes `(x,y,z,w)`.
         let raw = Rotation::from_xyzw(qi, qj, qk, qw);
         let (qx, qy, qz, qw_c) = (raw.x, raw.y, raw.z, raw.w);
         let norm_sq = qx * qx + qy * qy + qz * qz + qw_c * qw_c;
@@ -2431,7 +2763,7 @@ pub extern "C" fn cosmos_frame_set_rotation(
             return COSMOS_FRAME_NON_FINITE;
         }
         let rot = raw.normalize();
-        let id = FrameId::from_index(frame.saturating_sub(1));
+        let id = frame_arg(frame);
         if w.frames_mut().graph_mut().set_rotation(id, rot) {
             COSMOS_FRAME_OK
         } else {
@@ -2440,7 +2772,7 @@ pub extern "C" fn cosmos_frame_set_rotation(
     })
 }
 
-/// 读某帧相对父帧的角速度（3×f64）。返回 `1` = 写出，`0` = 帧不存在。
+/// Read a frame's angular velocity relative to its parent (3×f64). Returns `1` = written, `0` = no such frame.
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_frame_angular_velocity_out(
     world: *const CosmosWorld,
@@ -2458,7 +2790,7 @@ pub extern "C" fn cosmos_frame_angular_velocity_out(
             set_error(ERR_NULL_POINTER, "out_xyz is null");
             return 0;
         };
-        let id = FrameId::from_index(frame.saturating_sub(1));
+        let id = frame_arg(frame);
         match w.frames().graph().frame(id) {
             Some(f) => {
                 let omega = f.angular_velocity();
@@ -2472,10 +2804,10 @@ pub extern "C" fn cosmos_frame_angular_velocity_out(
     })
 }
 
-/// 把刚体登记到 `frame` 下，**帧内坐标由调用方直接给**（`lx, ly, lz` 米）。
+/// Register a rigid body under `frame` with the **in-frame coordinates supplied directly by the caller** (`lx, ly, lz` metres).
 ///
-/// 这是多尺度场景的正确入口：从根帧坐标反推会丢位（`1e26 + 7e6 == 1e26`）。
-/// 返回 `0` = 成功，其余为 [`COSMOS_FRAME_OK`] 的码。
+/// This is the correct entrance for multi-scale scenes: deriving them from root-frame coordinates loses bits (`1e26 + 7e6 == 1e26`).
+/// Returns `0` = success; anything else is a code from the [`COSMOS_FRAME_OK`] family.
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_body_assign_frame_local(
     world: *mut CosmosWorld,
@@ -2494,7 +2826,7 @@ pub extern "C" fn cosmos_body_assign_frame_local(
             set_error(ERR_INVALID_ARGUMENT, "frame-local position must be finite");
             return COSMOS_FRAME_NON_FINITE;
         }
-        let frame = FrameId::from_index(frame.saturating_sub(1));
+        let frame = frame_arg(frame);
         match w.assign_frame_local(unpack_handle(body), frame, Position::new(lx, ly, lz)) {
             Ok(()) => COSMOS_FRAME_OK,
             Err(e) => frame_error_code(e),
@@ -2502,7 +2834,7 @@ pub extern "C" fn cosmos_body_assign_frame_local(
     })
 }
 
-/// 取消刚体的帧作用域（回到根帧路径）。返回 `1` = 取消了，`0` = 本来就没有。
+/// Remove a rigid body's frame scope (back to the root-frame path). Returns `1` = removed, `0` = it had none.
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_body_detach_frame(world: *mut CosmosWorld, body: u64) -> u32 {
     ffi_guard(0, || {
@@ -2514,9 +2846,9 @@ pub extern "C" fn cosmos_body_detach_frame(world: *mut CosmosWorld, body: u64) -
     })
 }
 
-/// 取刚体的**帧内**位置（3×f64, 24 字节）；不带帧时写根帧位置并把返回置 0。
+/// Get a rigid body's **in-frame** position (3×f64, 24 bytes); when it has no frame the root-frame position is written and 0 is returned.
 ///
-/// 返回 `1` = 写的是帧内坐标，`0` = 写的是根帧坐标（体不带帧）。
+/// Returns `1` = in-frame coordinates were written, `0` = root-frame coordinates were written (the body has no frame).
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_body_frame_local_out(
     world: *const CosmosWorld,
@@ -2557,7 +2889,7 @@ pub extern "C" fn cosmos_body_frame_local_out(
     })
 }
 
-/// 取刚体所属帧 id（1 起）；不带帧返回 0。
+/// Get the id of the frame a rigid body belongs to (1-based); returns 0 when it has no frame.
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_body_frame_id(world: *const CosmosWorld, body: u64) -> u32 {
     ffi_guard(0, || {
@@ -2571,7 +2903,7 @@ pub extern "C" fn cosmos_body_frame_id(world: *const CosmosWorld, body: u64) -> 
     })
 }
 
-/// 当前带帧刚体数（`frames.is_active()` 的量化形式）。
+/// The current number of in-frame rigid bodies (the quantified form of `frames.is_active()`).
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_framed_body_count(world: *const CosmosWorld) -> u32 {
     ffi_guard(0, || {
@@ -2583,7 +2915,7 @@ pub extern "C" fn cosmos_world_framed_body_count(world: *const CosmosWorld) -> u
     })
 }
 
-/// 帧数（含根帧；不含「已丢弃的槽」——本模块不提供删除）。
+/// Number of frames (roots included; discarded slots excluded - this module offers no removal).
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_frame_count(world: *const CosmosWorld) -> u32 {
     ffi_guard(0, || {
@@ -2595,10 +2927,10 @@ pub extern "C" fn cosmos_world_frame_count(world: *const CosmosWorld) -> u32 {
     })
 }
 
-/// 两体之间的位移，**在最近公共祖先的坐标里**算（跨尺度引力的正确入口）。
+/// Displacement between two bodies, computed **in the coordinates of their nearest common ancestor** (the correct entrance for cross-scale gravity).
 ///
-/// 写 3×f64 到 `out_xyz`；返回 `0` = 成功，其余为 [`COSMOS_FRAME_OK`] 的码
-/// （典型：两体分属不同根 → `DIFFERENT_ROOT`；任一不带帧 → `UNKNOWN_FRAME`）。
+/// Writes 3×f64 into `out_xyz`; returns `0` = success, anything else a code from the [`COSMOS_FRAME_OK`] family
+/// (typically: the two bodies have different roots -> `DIFFERENT_ROOT`; either has no frame -> `UNKNOWN_FRAME`).
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_separation_between_bodies(
     world: *const CosmosWorld,
@@ -2638,32 +2970,32 @@ pub extern "C" fn cosmos_separation_between_bodies(
 }
 
 // ---------------------------------------------------------------------------
-// 帧状态导出 / 回放（ v3 录制、 回放器）
+// Frame-state export / replay ( v3 recording,  replayer)
 // ---------------------------------------------------------------------------
 
-/// 一个 scope 条目占几槽（12）。宿主算缓冲大小用。
+/// Slots per scope entry (12). For the host to size its buffers.
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_frame_scope_slots() -> u32 {
     ffi_guard(0, || crate::frame_replay::SCOPE_SLOTS as u32)
 }
 
-/// 一个 attach 条目占几槽（8）。
+/// Slots per attach entry (8).
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_frame_attach_slots() -> u32 {
     ffi_guard(0, || crate::frame_replay::ATTACH_SLOTS as u32)
 }
 
-/// 把当前帧作用域状态导出成 **v3 录制的两段槽**，写进调用方缓冲。
+/// Export the current frame-scope state as the **two slot runs of a v3 recording**, written into the caller's buffers.
 ///
-/// 先传 `(null, 0, null, 0)` 查容量：返回值高 16 位是 scope **条目数**、
-/// 低 16 位是 attach **条目数**（宇宙场景两者都是个位数到几十，16 位够）。再按
-/// `条目数 × cosmos_frame_scope_slots()` / `× cosmos_frame_attach_slots()` 分配。
+/// Pass `(null, 0, null, 0)` first to query the capacity: the high 16 bits of the return value are the scope **entry count** and
+/// the low 16 bits the attach **entry count** (in cosmic scenes both are single digits to tens, so 16 bits suffice). Then allocate by
+/// `entry count × cosmos_frame_scope_slots()` / `× cosmos_frame_attach_slots()`.
 ///
-/// 也可以只导出其中一段（另一段指针传 `n 表示「不要」）。
+/// Only one of the two runs may be exported (pass `n` for the other pointer to say "not wanted").
 ///
-/// 这两段就是 `debug_recording_push_frame_scope` /
-/// `debug_recording_push_frame_attach` 的入参形状，调用方不需要自己换算。
-/// 布局见 。
+/// These two runs are exactly the argument shape of `debug_recording_push_frame_scope` /
+/// `debug_recording_push_frame_attach`, so the caller needs no conversion of its own.
+/// For the layout see .
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_export_frame_slots(
     world: *const CosmosWorld,
@@ -2682,9 +3014,9 @@ pub extern "C" fn cosmos_world_export_frame_slots(
         let want_scopes = out_scopes.is_null();
         let want_attaches = out_attaches.is_null();
         if want_scopes && want_attaches {
-            // 计数查询：低 16 位 scope 数、高 16 位 attach 数。
-            // 域数走独立入口 `cosmos_world_export_frame_domains`——本入口是**已发布**
-            // 的 ABI，返回值编码与参数表都不能改（AGENTS.md 的硬规则）。
+            // Count query: the low 16 bits are the scope count, the high 16 bits the attach count.
+            // The domain count uses the separate `cosmos_world_export_frame_domains` entrance - this entrance is an **already published**
+            // ABI, and neither the return encoding nor the parameter list may change (a hard rule in AGENTS.md).
             let s = (scopes.len() as u32) & 0xFFFF;
             let a = (attaches.len() as u32) & 0xFFFF;
             return (s << 16) | a;
@@ -2715,17 +3047,17 @@ pub extern "C" fn cosmos_world_export_frame_slots(
     })
 }
 
-/// 把当前帧作用域的**宇宙域段**导出（v5，）。
+/// Export the **domain section** of the current frame scope (v5, ).
 ///
-/// 与 [`cosmos_world_export_frame_slots`] 分开一个入口而不是给它加参数：那个入口
-/// 是**已发布**的 ABI（参数表与返回值编码都被宿主编译进二进制），加参数即破坏。
+/// A separate entrance rather than an extra parameter on [`cosmos_world_export_frame_slots`]: that entrance
+/// is an **already published** ABI (both the parameter list and the return encoding are compiled into host binaries), so adding a parameter breaks it.
 ///
-/// - `out_domains == null` → 只查询，返回**域条目数**；
-/// - 否则返回 `0` = 成功，`COSMOS_FRAME_UNKNOWN_FRAME` = 缓冲不足。
+/// - `out_domains == null` -> query only, returning the **number of domain entries**;
+/// - otherwise returns `0` = success, `COSMOS_FRAME_UNKNOWN_FRAME` = the buffer is too small.
 ///
-/// 每项 `cosmos_frame_domain_slots()` 个 f64 槽，形状与
-/// `debug_recording_push_frame_domain` 的入参一致。**不导出域段就等于录出来的帧
-/// 丢掉域归属**，而动力学仍然逐位一致——这种缺失不会让任何数值测试变红。
+/// Each entry takes `cosmos_frame_domain_slots()` f64 slots, in the same shape as
+/// the arguments of `debug_recording_push_frame_domain`. **Not exporting the domain section means the recorded frames
+/// lose their domain membership**, while the dynamics stay bit-identical - and that omission turns no numeric test red.
 ///
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_export_frame_domains(
@@ -2756,22 +3088,22 @@ pub extern "C" fn cosmos_world_export_frame_domains(
     })
 }
 
-/// 一个宇宙域条目占多少 f64 槽（`DOMAIN_SLOTS` 的 ABI 形态）。
+/// How many f64 slots one domain entry takes (the ABI form of `DOMAIN_SLOTS`).
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_frame_domain_slots() -> u32 {
     ffi_guard(0, || crate::frame_replay::DOMAIN_SLOTS as u32)
 }
 
-/// 从 v3 录制的两段槽**恢复**帧作用域（读档继续跑）。
+/// **Restore** the frame scope from the two slot runs of a v3 recording (load and keep running).
 ///
-/// `scopes` / `attaches` 的形状与 [`cosmos_world_export_frame_slots`] 的输出、
-/// `debug_recording_push_frame_*` 的入参完全一致——录下来喂回去不需要任何换算。
+/// The shape of `scopes` / `attaches` matches the output of [`cosmos_world_export_frame_slots`] and
+/// the arguments of `debug_recording_push_frame_*` exactly - recording it and feeding it back needs no conversion.
 ///
-/// 语义是「把状态设成录制值」：已存在的帧被覆盖（含姿态与角速度），缺失的帧按
-/// 拓扑补建，带帧体按 `packed_handle` 找回。所以调用方要先跑同样的场景构建拿到
-/// 同样的句柄，再调本入口。
+/// The semantics are "set the state to the recorded values": existing frames are overwritten (orientation and angular velocity included), missing frames are
+/// created from the topology, and in-frame bodies are found by `packed_handle`. So the caller has to run the same scene construction first to get
+/// the same handles, and then call this entrance.
 ///
-/// 返回 `0` = 成功，其余为 `COSMOS_FRAME_*` 码。
+/// Returns `0` = success; anything else is a `COSMOS_FRAME_*` code.
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_restore_frame_slots(
     world: *mut CosmosWorld,
@@ -2814,22 +3146,22 @@ pub extern "C" fn cosmos_world_restore_frame_slots(
     })
 }
 
-/// **完整路径**：把一整段录制 blob 解码并应用到这个世界（含域段与跨帧重挂）。
+/// **The full path**: decode a whole recording blob and apply it to this world (domain section and cross-frame re-parents included).
 ///
-/// 为什么需要这条：cosmos_world_restore_frame_slots 只吃 scope/attach 两段（那是
-/// 已发布的 ABI 形状），域段要走 cosmos_world_restore_frame_domains 补一次。
-/// 而**唯一能一次拿全部信息的路径**是 `frame_replay::decode_recording——它解析
-/// 帧头、magic、每帧的事件/scope/attach/domain 四段。它以前**没有任何 C ABI 出口**，
-/// 于是外部宿主只能走捷径，"录下来直接喂回去"这条最自然的用法反而要自己拼三次调用。
+/// Why this is needed: cosmos_world_restore_frame_slots only takes the scope/attach runs (that is
+/// the published ABI shape), and the domain run has to be patched in with cosmos_world_restore_frame_domains.
+/// And **the only path that gets all the information in one go** is `frame_replay::decode_recording` - it parses
+/// the frame header, the magic and each frame's four sections (event/scope/attach/domain). It used to have **no C ABI exit at all**,
+/// so an external host had to take the shortcut, and the most natural usage, "record it and feed it straight back", meant stitching three calls together.
 ///
-/// `blob` 是录制导出的 f64 槽（debug_recording_export 的输出）。`blob_items 是
-/// **槽数**，不是字节数。
+/// `blob` is the f64 slots exported by a recording (the output of debug_recording_export). `blob_items` is
+/// the **slot count**, not a byte count.
 ///
-/// 返回 `0` = 成功；COSMOS_FRAME_NON_FINITE = blob 损坏；
-/// COSMOS_FRAME_UNKNOWN_FRAME = 拓扑接不上（父帧不存在等）。
+/// Returns `0` = success; COSMOS_FRAME_NON_FINITE = the blob is corrupt;
+/// COSMOS_FRAME_UNKNOWN_FRAME = the topology does not connect (a parent frame does not exist, etc.).
 ///
-/// 语义是「按录制顺序逐帧应用」：同一帧号在后面的录制里出现时，后面的胜出——
-/// 与 `restore_frame` 的「设成录制值」一致。
+/// The semantics are "apply frame by frame in recording order": when the same frame id appears in a later recording, the later one wins -
+/// consistent with `restore_frame`'s "set to the recorded values".
 ///
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_restore_recording(
@@ -2847,7 +3179,7 @@ pub extern "C" fn cosmos_world_restore_recording(
             set_error(ERR_NULL_POINTER, "blob is null");
             return COSMOS_FRAME_UNKNOWN_FRAME;
         }
-        // SAFETY: 调用方保证 `blob` 指向 `blob_items` 个 f64。
+        // SAFETY: the caller guarantees `blob` points at `blob_items` f64s.
         let slots: &[f64] = unsafe { std::slice::from_raw_parts(blob, blob_items as usize) };
         let recordings = match crate::frame_replay::decode_recording(slots) {
             Ok(r) => r,
@@ -2872,17 +3204,17 @@ pub extern "C" fn cosmos_world_restore_recording(
     })
 }
 
-/// 一段录制 blob 里有多少帧（用于分配与校验；`0` = blob 太短/损坏）。
+/// How many frames a recording blob holds (for allocation and validation; `0` = the blob is too short or corrupt).
 ///
-/// 配合 [cosmos_world_restore_recording] 使用：宿主先问帧数，再决定是否值得
-/// 走完整路径（帧数很多时它比裸槽路径慢，因为它逐帧解析四段）。
+/// Used together with [cosmos_world_restore_recording]: the host asks for the frame count first and then decides whether it is worth
+/// taking the full path (with many frames it is slower than the raw-slot path, because it parses four sections per frame).
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_recording_frame_count(blob: *const f64, blob_items: u32) -> u32 {
     ffi_guard(0, || {
         if blob.is_null() || blob_items < 2 {
             return 0;
         }
-        // SAFETY: 调用方保证 `blob` 指向 `blob_items` 个 f64。
+        // SAFETY: the caller guarantees `blob` points at `blob_items` f64s.
         let slots: &[f64] = unsafe { std::slice::from_raw_parts(blob, blob_items as usize) };
         match crate::frame_replay::decode_recording(slots) {
             Ok(r) => r.len() as u32,
@@ -2891,17 +3223,17 @@ pub extern "C" fn cosmos_recording_frame_count(blob: *const f64, blob_items: u32
     })
 }
 
-/// 从**裸域段**恢复帧的宇宙域归属（v5， §7）。
+/// Restore frames' domain membership from a **raw domain run** (v5,  §7).
 ///
-/// 为什么不给 `cosmos_world_restore_frame_slots` 加参数：那个入口是**已发布**的
-/// ABI，加参数即破坏。域段走这条独立入口。
+/// Why no extra parameter on `cosmos_world_restore_frame_slots`: that entrance is an **already published**
+/// ABI and adding a parameter breaks it. The domain run gets this separate entrance.
 ///
-/// **不调它不会报错**——只是回放出来的世界丢掉 `Frame::domain()`，动力学仍逐位一致。
-/// 真实录制走 `decode_recording` 会带上域表；而「录下来直接喂回去」的宿主必须显式
-/// 补这一次。
+/// **Not calling it raises no error** - the replayed world simply loses `Frame::domain()` while the dynamics stay bit-identical.
+/// A real recording through `decode_recording` carries the domain table; a host doing "record it and feed it straight back" must add it
+/// explicitly.
 ///
-/// `domain_items` 是**条目数**（不是槽数），每项 `cosmos_frame_domain_slots()` 槽。
-/// 返回 `0` = 成功；`COSMOS_FRAME_NON_FINITE` = 槽损坏（非整数半肢等）。
+/// `domain_items` is the **entry count** (not the slot count), with `cosmos_frame_domain_slots()` slots per entry.
+/// Returns `0` = success; `COSMOS_FRAME_NON_FINITE` = a corrupt slot (a non-integer half, etc.).
 ///
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_restore_frame_domains(
@@ -2934,23 +3266,23 @@ pub extern "C" fn cosmos_world_restore_frame_domains(
     })
 }
 // ---------------------------------------------------------------------------
-// 预置天体目录：邻近恒星与系外行星
+// Built-in celestial catalogues: nearby stars and exoplanets
 // ---------------------------------------------------------------------------
 
-/// 用预置星表在银河系里建出其他恒星系（`Star` 帧 + 各自的 `Sector` 帧）。
+/// Build other star systems inside the Milky Way from the built-in star catalogue (`Star` frames plus their own `Sector` frames).
 ///
-/// `galaxy`：银河系帧。传 `0` 表示**没有**，本入口自己建一条
-/// `Universe → Domain → Galaxy` 骨架；传非零则复用（通常是太阳系那条，避免出现
-/// 两个银河系）。
+/// `galaxy`: the Milky Way frame. Passing `0` means **there is none** and this entrance builds a
+/// `Universe -> Domain -> Galaxy` skeleton itself; a non-zero value is reused (usually the solar system's, to avoid
+/// two Milky Ways).
 ///
-/// 返回成功创建的 `Star` 帧数（失败返回 `ERR_*`）。`0` 也可能是「星表为空」——
-/// 那是编译期常量，实际不会发生。
+/// Returns the number of `Star` frames created successfully (a failure returns `ERR_*`). `0` could also mean "the catalogue is empty" -
+/// that is a compile-time constant, so it cannot happen in practice.
 ///
-/// # 为什么用计数而不是输出数组
+/// # Why a count instead of an output array
 ///
-/// 帧号可以事后用 [`cosmos_frame_child_count`] / [`cosmos_frame_child_at`] 遍历，
-/// 也可以按名字查（[`cosmos_frame_by_name`]）。给每个入口加输出指针会让 ABI 面
-/// 膨胀，而真正需要的「建了多少」用一个计数就够。
+/// Frame ids can be enumerated afterwards with [`cosmos_frame_child_count`] / [`cosmos_frame_child_at`],
+/// or looked up by name ([`cosmos_frame_by_name`]). Giving every entrance an output pointer would bloat the ABI
+/// surface, while the only thing actually needed, "how many were built", is satisfied by one count.
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_build_nearby_stars(world: *mut CosmosWorld, galaxy: u64) -> u32 {
     ffi_guard(ERR_NULL_POINTER, || {
@@ -2958,8 +3290,8 @@ pub extern "C" fn cosmos_world_build_nearby_stars(world: *mut CosmosWorld, galax
             set_error(ERR_NULL_POINTER, "cosmos world is null");
             return ERR_NULL_POINTER;
         };
-        // FFI 的帧句柄是 **1-based**（  = 没有），帧图内部是 0-based：
-        // 与 `cosmos_frame_set_name` 的 `frame.saturating_sub(1)` 同一约定。
+        // FFI frame handles are **1-based** (0 = none) while the frame graph is 0-based internally:
+        // the same convention as `frame.saturating_sub(1)` in `cosmos_frame_set_name`.
         let galaxy = if galaxy == 0 {
             None
         } else {
@@ -2977,13 +3309,13 @@ pub extern "C" fn cosmos_world_build_nearby_stars(world: *mut CosmosWorld, galax
     })
 }
 
-/// 把星表里的恒星注册成引力源。`n` = 只注册最近的 `n` 颗，传 `0` 表示**全部**。
+/// Register the catalogue's stars as gravity sources. `n` = register only the nearest `n`; passing `0` means **all**.
 ///
-/// 返回注册了几个。注意这需要先调用 [`cosmos_world_build_nearby_stars`]
-/// ——没有帧的源会被跳过。
+/// Returns how many were registered. Note this requires [`cosmos_world_build_nearby_stars`] to have been called first
+/// - sources without a frame are skipped.
 ///
-/// `n` 的存在是因为**引力源数量直接决定每步成本**：29 颗恒星会让「只有一艘飞船」
-/// 的场景每步算几十次引力，而多数场景只关心最近的那一颗。
+/// `n` exists because **the number of gravity sources directly sets the per-step cost**: 29 stars would make a "one ship only"
+/// scene evaluate dozens of gravities per step, while most scenes only care about the nearest one.
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_register_stellar_gravity(world: *mut CosmosWorld, n: u32) -> u32 {
     ffi_guard(ERR_NULL_POINTER, || {
@@ -2991,7 +3323,7 @@ pub extern "C" fn cosmos_world_register_stellar_gravity(world: *mut CosmosWorld,
             set_error(ERR_NULL_POINTER, "cosmos world is null");
             return ERR_NULL_POINTER;
         };
-        // 帧树里的恒星帧 = 已建好的那批。用名字回查，避免要求宿主保存句柄。
+        // The star frames in the frame tree are the ones already built. Look them up by name so that the host need not store handles.
         let names: Vec<&'static str> = mps_formula::galaxy_data::NEARBY_STARS
             .iter()
             .map(|s| s.name)
@@ -3020,10 +3352,10 @@ pub extern "C" fn cosmos_world_register_stellar_gravity(world: *mut CosmosWorld,
     })
 }
 
-/// 用预置系外行星数据建出 `Planet` 帧（挂在各自的母恒星帧下）。
+/// Build `Planet` frames from the built-in exoplanet data (each under its host star's frame).
 ///
-/// 返回成功创建的 `Planet` 帧数。母恒星帧不存在时该行星被跳过——所以应当先调用
-/// [`cosmos_world_build_nearby_stars`]。
+/// Returns the number of `Planet` frames created successfully. A planet whose host star frame does not exist is skipped - so
+/// [`cosmos_world_build_nearby_stars`].
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_build_exoplanets(world: *mut CosmosWorld) -> u32 {
     ffi_guard(ERR_NULL_POINTER, || {
@@ -3031,7 +3363,7 @@ pub extern "C" fn cosmos_world_build_exoplanets(world: *mut CosmosWorld) -> u32 
             set_error(ERR_NULL_POINTER, "cosmos world is null");
             return ERR_NULL_POINTER;
         };
-        // 重建恒星帧表（同上的名字回查）。
+        // Rebuild the star frame table (a name lookup as above).
         let mut frames = crate::galaxy::StellarFrames {
             galaxy: crate::frames::FrameId::from_index(0),
             sectors: std::collections::BTreeMap::new(),
@@ -3047,9 +3379,9 @@ pub extern "C" fn cosmos_world_build_exoplanets(world: *mut CosmosWorld) -> u32 
     })
 }
 
-/// 把系外行星注册成引力源（`mass_earth` 未知的跳过）。返回注册了几个。
+/// Register exoplanets as gravity sources (those with an unknown `mass_earth` are skipped). Returns how many were registered.
 ///
-/// 需要先调用 [`cosmos_world_build_exoplanets`]。
+/// Requires [`cosmos_world_build_exoplanets`] to have been called first.
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_register_exoplanet_gravity(world: *mut CosmosWorld) -> u32 {
     ffi_guard(ERR_NULL_POINTER, || {
@@ -3071,13 +3403,13 @@ pub extern "C" fn cosmos_world_register_exoplanet_gravity(world: *mut CosmosWorl
     })
 }
 
-/// 某个天体引力源在**根帧**里的质心位置。返回 `1` = 成功、`0` = 失败。
+/// The centre-of-mass position of a celestial gravity source in the **root frame**. Returns `1` = success, `0` = failure.
 ///
-/// 需要它的理由：[`CelestialSource::position`] 的口径随 `frame` 变化——声明了帧
-/// 就是**帧内**坐标。想拿「这根恒星在根帧里到底在哪」必须按帧图换算，也就是走这个
-/// 入口。`index` 是 `0..cosmos_world_celestial_count()`。
+/// Why it is needed: the meaning of [`CelestialSource::position`] depends on `frame` - declaring a frame
+/// means **in-frame** coordinates. To get "where is this star in the root frame" one must convert through the frame graph, i.e. go through
+/// this entrance. `index` is in `0..cosmos_world_celestial_count()`.
 ///
-/// 位置写进 `out`（3 个 `f64`，`x y z`）。
+/// The position is written into `out` (3 `f64`s, `x y z`).
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_celestial_root_position(
     world: *const CosmosWorld,
@@ -3108,13 +3440,13 @@ pub extern "C" fn cosmos_world_celestial_root_position(
         0
     })
 }
-/// 按**名字**查帧，返回帧号（`>= 1`）；`0` = 没找到。
+/// Look a frame up **by name**, returning its frame id (`>= 1`); `0` = not found.
 ///
-/// 名字是宿主与数据层之间的天然键：预置星表用恒星名、系外行星用行星名、恒星系用
-/// 星域索引描述。有了它，`build_*` 入口不必输出句柄数组，宿主也不必自己遍历帧树。
+/// The name is the natural key between the host and the data layer: the built-in star catalogue uses star names, exoplanets use planet names and star systems use
+/// a sector index. With it the `build_*` entrances need no handle arrays and the host need not walk the frame tree itself.
 ///
-/// 同名帧返回**第一个**；要全部用遍历。`name` 为 null 或 `name_len == 0` 时返回 `0`
-/// （空名字不是一个键——空串与 null 在 `cosmos_frame_set_name` 里同义）。
+/// Duplicate names return the **first** match; use iteration for all of them. A null `name` or `name_len == 0` returns `0`
+/// (an empty name is not a key - an empty string and null mean the same in `cosmos_frame_set_name`).
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_frame_by_name(
     world: *const CosmosWorld,
@@ -3133,7 +3465,7 @@ pub extern "C" fn cosmos_frame_by_name(
             set_error(ERR_CAPACITY, "name is too long");
             return 0;
         }
-        // SAFETY: 调用方保证 `name` 可读 `name_len` 字节。
+        // SAFETY: the caller guarantees `name` has `name_len` readable bytes.
         let bytes = unsafe { std::slice::from_raw_parts(name, name_len as usize) };
         let Ok(text) = std::str::from_utf8(bytes) else {
             set_error(ERR_INVALID_ARGUMENT, "name must be valid UTF-8");
@@ -3146,8 +3478,8 @@ pub extern "C" fn cosmos_frame_by_name(
     })
 }
 
-/// 天体引力源的数量（`0..count` 是最近一次 `cosmos_world_celestial_root_position`
-/// 的合法 `index` 范围）。
+/// The number of celestial gravity sources (`0..count` is the valid `index` range of the most recent
+/// `cosmos_world_celestial_root_position`).
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_celestial_count(world: *const CosmosWorld) -> u32 {
     ffi_guard(0, || {

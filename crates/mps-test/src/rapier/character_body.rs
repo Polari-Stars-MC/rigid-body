@@ -1029,20 +1029,20 @@ mod tests {
         world_destroy(world);
     }
 
-    /// B3：移动载具承载角色（「站在移动平台上不滑动」）。
+    /// B3: a moving vehicle carries the character ("standing on a moving platform without sliding").
     ///
-    /// 位置型 kinematic 平台每步前进 +X 5 m/s；角色仅下发零位移移动
-    /// （站着不动）。断言：角色被平台携带随行（相对平台位移 < 0.05 m），
-    /// 且全程 grounded。
+    /// The position-based kinematic platform advances +X at 5 m/s per step; the character only issues a zero-displacement move
+    /// (standing still). Assertion: the character is carried along by the platform (displacement relative to the platform < 0.05 m),
+    /// and stays grounded the whole time.
     ///
-    /// 这是「moving ground」回归钉子：若 KCC 的地面碰撞解析丢失平台的
-    /// 运动参照系，角色会留在原地并被平台穿过（相对位移 ≈ 平台位移）。
+    /// This is the "moving ground" regression nail: if the KCC's ground-contact resolution loses the platform's
+    /// moving reference frame, the character stays put and the platform passes through it (relative displacement ~ platform displacement).
     #[test]
     fn character_carried_by_moving_platform() {
         use mps_core::rapier::rigid_body::rigid_body_set_next_kinematic_position;
         let world = make_world();
 
-        // 平台：位置型 kinematic 立方体（顶面 y = 0），每步 +X 5/60 m。
+        // Platform: position-based kinematic cube (top face y = 0), +X by 5/60 m per step.
         let platform_builder = rigid_body_builder_create(BodyStatus::KinematicPositionBased as u32);
         rigid_body_builder_set_translation(
             platform_builder,
@@ -1063,7 +1063,7 @@ mod tests {
         let collider = collider_builder_build(collider_builder_create_ex(shape));
         world_insert_collider_with_parent(world, collider, platform);
 
-        // 角色站在平台中心上方。
+        // The character stands above the platform center.
         let id = character_body_create(
             world,
             ShapeDesc {
@@ -1081,9 +1081,9 @@ mod tests {
 
         let dt = 1.0 / 60.0;
         let speed = 5.0; // m/s
-        let steps = 120usize; // 2 秒，平台走 10 m
+        let steps = 120usize; // 2 s, the platform travels 10 m
 
-        // 让角色落到平台（先 prime broad phase）。
+        // Let the character settle onto the platform (prime the broad phase first).
         let mut t = Vec3::default();
         world_step(world, dt);
         for _ in 0..180 {
@@ -1113,8 +1113,8 @@ mod tests {
             character_body_get_translation(world, id, &mut t),
             Bool::TRUE
         );
-        // 站稳断言：rest 高度在球面接触范围（fork 的 grounded 标志在
-        // step+move 顺序下不可靠，与 lands_and_grounds_on_floor 同款用位姿）。
+        // Standing assertion: the rest height is within spherical contact range (the fork's grounded flag is unreliable
+        // with the step+move ordering, so this test uses poses like lands_and_grounds_on_floor does).
         assert!(
             t.y > 0.4 && t.y < 0.8,
             "must rest on platform: y={:.4}",
@@ -1123,7 +1123,7 @@ mod tests {
         let rel0 = t.y;
 
         for s in 1..=steps {
-            // 平台匀速前进。
+            // The platform advances at constant speed.
             let px = speed * dt * s as f64;
             assert_eq!(
                 rigid_body_set_next_kinematic_position(
@@ -1138,7 +1138,7 @@ mod tests {
                 Bool::TRUE
             );
             world_step(world, dt);
-            // 角色不动（零期望位移）。
+            // The character does not move (zero expected displacement).
             let _ = character_body_move(
                 world,
                 id,
@@ -1168,7 +1168,7 @@ mod tests {
             "character must be carried by platform: rel_x={rel_x:.4} (char x={:.3}, platform x={expected_x:.3})",
             t.x
         );
-        // y 不漂移（不被平台顶飞也不下陷）。
+        // No y drift (neither launched off the platform nor sinking into it).
         assert!(
             (t.y - rel0).abs() < 0.1,
             "character y must not drift: {} -> {}",

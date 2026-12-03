@@ -1,12 +1,12 @@
-//! Erwin Schrödinger —— 贡献目录与公式实现。
+//! Erwin Schrödinger — contribution catalogue and formula implementations.
 //!
-//! 本文件收录该科学家的里程碑式贡献，并承载其名下的公式实现
-//! （从原 `mps-formula` 域模块迁移而来；实现在此，域模块仅作
-//! `pub use` 重导出以保持 FFI/ABI 不变）。不引入 Rapier / `WorldHandle`。
+//! This file collects this scientist's milestone contributions and hosts the formula implementations under their name
+//! (migrated from the original `mps-formula` domain modules; the implementations live here, and the domain modules only
+//! re-export them with `pub use` so the FFI/ABI is unchanged). It does not touch Rapier / `WorldHandle`.
 
 use super::ScientistRecord;
 
-/// 本科学家的贡献记录。
+/// Contribution record of this scientist.
 #[allow(dead_code)]
 pub const SCIENTIST: ScientistRecord = ScientistRecord {
     id: "erwin_schrodinger",
@@ -19,11 +19,12 @@ pub const SCIENTIST: ScientistRecord = ScientistRecord {
     key_constants: "",
 };
 
-/// 该科学家名下的公式实现（从各域模块迁移而来）。
+/// Formulas attributed to this scientist (kept here as `pub use` forwards or as the
+/// single implementation when no topical module owns the law yet).
 pub mod formulas {
     const PI: f64 = std::f64::consts::PI;
-    pub const PLANCK: f64 = 6.62607015e-34;
-    pub const REDUCED_PLANCK: f64 = 1.054_571_817e-34;
+    pub const PLANCK: f64 = crate::constants::H_PLANCK;
+    pub const REDUCED_PLANCK: f64 = crate::constants::H_BAR;
 
     /// Free-particle plane wave: psi(x, t) = A * exp(i(kx - omega t))
     /// Returns (real, imag) components.

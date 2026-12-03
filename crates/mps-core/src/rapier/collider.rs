@@ -1,3 +1,5 @@
+use crate::rapier::ffi::types::{world_mut, world_ref};
+
 use crate::convert::quat_to_rapier;
 use crate::rapier::error::{
     ERR_INVALID_ARGUMENT, ERR_NOT_FOUND, ERR_NULL_POINTER, ffi_guard, set_error,
@@ -6,25 +8,20 @@ use crate::rapier::ffi::{
     AabbDesc, Bool, ColliderBuilderHandle, ColliderHandleRaw, ColliderMemHandle,
     InteractionGroupsDesc, Obb, Quat, RigidBodyHandleRaw, ShapeDesc, Sphere, Vec3, WorldHandle,
     active_events_from_bits, active_hooks_from_bits, interaction_groups_to_rapier,
-    isometry_from_parts, pack_collider_handle, quat_finite, quat_from_rapier, shape_desc_valid,
-    shape_from_desc, unpack_collider_handle, unpack_rigid_body_handle, vec3_finite,
-    vec3_from_rapier, vec3_to_rapier,
+    isometry_from_parts, live_collider, live_collider_mut, pack_collider_handle, quat_finite,
+    quat_from_rapier, shape_desc_valid, shape_from_desc, unpack_collider_handle,
+    unpack_rigid_body_handle, vec3_finite, vec3_from_rapier, vec3_to_rapier,
 };
 use rapier3d::math::{Pose, Rotation, Vector};
 use rapier3d::na::Unit;
 use rapier3d::prelude::{Array2, CoefficientCombineRule, ColliderBuilder, SharedShape, TypedShape};
 
-// Side-channel that carries a voxel source grid from `collider_builder_build`
-// to the immediately-following `world_insert_collider*` call on the same
-// thread. The mod always builds then inserts a builder in one logical step,
-// so this is safe: `collider_builder_build` stores the cache (only present
-// for voxel builders) and the next insert consumes it. Non-voxel builders
-// leave it `None`, so inserts of ordinary colliders are unaffected.
-thread_local! {
-    #[allow(clippy::missing_const_for_thread_local)]
-    static PENDING_VOXEL_CACHE: std::cell::RefCell<Option<crate::rapier::voxel::VoxelCache>> =
-        std::cell::RefCell::new(None);
-}
+// The voxel source grid used to travel from `collider_builder_build` to the
+// following `world_insert_collider*` call through a thread-local slot. That
+// silently lost the grid when the build and the insert happened on different
+// threads, and attached the wrong grid when two builders were built between
+// one insert. It now lives on `ColliderMemHandle` and is handed over by the
+// insert path, which owns the handle.
 use smallvec::SmallVec;
 
 const MIN_HALF_EXTENT: f64 = 1.0e-9;
@@ -32,7 +29,7 @@ const MAX_RAW_POINTS: u32 = 1_000_000;
 const MAX_HEIGHTMAP_CELLS: usize = 4_000_000;
 const MAX_EDGE_COUNT: u32 = 1_000_000;
 const MAX_SPHERE_COUNT: u32 = 1_000_000;
-/// 复合碰撞体的盒数上限：跟 voxel 那边保持一致，按 MC 最大世界高度放大。
+/// Part-count cap for a compound collider: consistent with the voxel side, scaled up by the MC maximum world height.
 const MAX_COMPOUND_PARTS: u32 = 1_000_000;
 
 fn default_builder(shape_desc: ShapeDesc) -> ColliderBuilder {
@@ -756,10 +753,11 @@ pub extern "C" fn collider_builder_build(
             inner,
             voxel_source,
         } = *builder;
-        // Hand the voxel source grid (if any) to the next `world_insert_collider*`.
-        PENDING_VOXEL_CACHE.with(|slot| *slot.borrow_mut() = voxel_source);
+        // The voxel source grid travels with the built collider so the insert
+        // path cannot pick up another build's grid (or lose it across threads).
         Box::into_raw(Box::new(ColliderMemHandle {
             inner: inner.build(),
+            voxel_source,
         }))
     })
 }
@@ -1113,7 +1111,7 @@ pub extern "C" fn world_insert_collider(
     memory_handle: *mut ColliderMemHandle,
 ) -> ColliderHandleRaw {
     ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return 0;
         };
@@ -1122,11 +1120,18 @@ pub extern "C" fn world_insert_collider(
             return 0;
         }
 
-        let mut built = unsafe { Box::from_raw(memory_handle).inner };
+        let ColliderMemHandle {
+            inner: mut built,
+            voxel_source,
+        } = *unsafe { Box::from_raw(memory_handle) };
         world.inner.runtime_settings.apply_collider(&mut built);
         let handle = world.inner.colliders.insert(built);
+        world
+            .inner
+            .live_colliders
+            .insert(pack_collider_handle(handle));
         crate::rapier::world::invalidate_region_index(&mut world.inner);
-        if let Some(cache) = PENDING_VOXEL_CACHE.with(|slot| slot.borrow_mut().take()) {
+        if let Some(cache) = voxel_source {
             world
                 .inner
                 .voxel_grids
@@ -1148,7 +1153,7 @@ pub extern "C" fn world_insert_collider_with_parent(
     parent: RigidBodyHandleRaw,
 ) -> ColliderHandleRaw {
     ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return 0;
         };
@@ -1157,7 +1162,10 @@ pub extern "C" fn world_insert_collider_with_parent(
             return 0;
         }
 
-        let mut built = unsafe { Box::from_raw(memory_handle).inner };
+        let ColliderMemHandle {
+            inner: mut built,
+            voxel_source,
+        } = *unsafe { Box::from_raw(memory_handle) };
         world.inner.runtime_settings.apply_collider(&mut built);
         let handle = world.inner.colliders.insert_with_parent(
             built,
@@ -1165,7 +1173,7 @@ pub extern "C" fn world_insert_collider_with_parent(
             &mut world.inner.bodies,
         );
         crate::rapier::world::invalidate_region_index(&mut world.inner);
-        if let Some(cache) = PENDING_VOXEL_CACHE.with(|slot| slot.borrow_mut().take()) {
+        if let Some(cache) = voxel_source {
             world
                 .inner
                 .voxel_grids
@@ -1185,7 +1193,7 @@ pub extern "C" fn world_remove_collider(
     wake_up: Bool,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -1224,22 +1232,22 @@ pub extern "C" fn world_copy_collider(
     handle: ColliderHandleRaw,
 ) -> *mut ColliderMemHandle {
     ffi_guard(std::ptr::null_mut(), || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return std::ptr::null_mut();
         };
 
-        let Some(collider) = world
-            .inner
-            .colliders
-            .get(unpack_collider_handle(handle))
-            .cloned()
+        let Some(collider) =
+            live_collider(&world.inner.colliders, &world.inner.live_colliders, handle).cloned()
         else {
             set_error(ERR_NOT_FOUND, "collider not found");
             return std::ptr::null_mut();
         };
 
-        Box::into_raw(Box::new(ColliderMemHandle { inner: collider }))
+        Box::into_raw(Box::new(ColliderMemHandle {
+            inner: collider,
+            voxel_source: None,
+        }))
     })
 }
 
@@ -1264,12 +1272,14 @@ pub extern "C" fn collider_get_translation(
     handle: ColliderHandleRaw,
 ) -> Vec3 {
     ffi_guard(Vec3::default(), || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Vec3::default();
         };
 
-        let Some(collider) = world.inner.colliders.get(unpack_collider_handle(handle)) else {
+        let Some(collider) =
+            live_collider(&world.inner.colliders, &world.inner.live_colliders, handle)
+        else {
             set_error(ERR_NOT_FOUND, "collider not found");
             return Vec3::default();
         };
@@ -1286,13 +1296,15 @@ pub extern "C" fn collider_get_shape_count(
     handle: ColliderHandleRaw,
 ) -> usize {
     ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return 0;
         };
 
         // Invalid handle: return 0 instead of panicking across the FFI boundary.
-        let Some(collider) = world.inner.colliders.get(unpack_collider_handle(handle)) else {
+        let Some(collider) =
+            live_collider(&world.inner.colliders, &world.inner.live_colliders, handle)
+        else {
             set_error(ERR_NOT_FOUND, "collider not found");
             return 0;
         };
@@ -1332,12 +1344,14 @@ pub extern "C" fn collider_get_rotation(
     handle: ColliderHandleRaw,
 ) -> Quat {
     ffi_guard(Quat::default(), || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Quat::default();
         };
 
-        let Some(collider) = world.inner.colliders.get(unpack_collider_handle(handle)) else {
+        let Some(collider) =
+            live_collider(&world.inner.colliders, &world.inner.live_colliders, handle)
+        else {
             set_error(ERR_NOT_FOUND, "collider not found");
             return Quat::default();
         };
@@ -1376,15 +1390,15 @@ pub extern "C" fn collider_set_pose(
     rotation: Quat,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
-        let Some(collider) = world
-            .inner
-            .colliders
-            .get_mut(unpack_collider_handle(handle))
-        else {
+        let Some(collider) = live_collider_mut(
+            &mut world.inner.colliders,
+            &world.inner.live_colliders,
+            handle,
+        ) else {
             set_error(ERR_NOT_FOUND, "collider not found");
             return Bool::FALSE;
         };
@@ -1409,15 +1423,15 @@ pub extern "C" fn collider_set_translation(
     translation: Vec3,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
-        let Some(collider) = world
-            .inner
-            .colliders
-            .get_mut(unpack_collider_handle(handle))
-        else {
+        let Some(collider) = live_collider_mut(
+            &mut world.inner.colliders,
+            &world.inner.live_colliders,
+            handle,
+        ) else {
             set_error(ERR_NOT_FOUND, "collider not found");
             return Bool::FALSE;
         };
@@ -1442,15 +1456,15 @@ pub extern "C" fn collider_set_rotation(
     rotation: Quat,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
-        let Some(collider) = world
-            .inner
-            .colliders
-            .get_mut(unpack_collider_handle(handle))
-        else {
+        let Some(collider) = live_collider_mut(
+            &mut world.inner.colliders,
+            &world.inner.live_colliders,
+            handle,
+        ) else {
             set_error(ERR_NOT_FOUND, "collider not found");
             return Bool::FALSE;
         };
@@ -1490,15 +1504,15 @@ pub extern "C" fn collider_set_sensor(
     sensor: Bool,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
-        let Some(collider) = world
-            .inner
-            .colliders
-            .get_mut(unpack_collider_handle(handle))
-        else {
+        let Some(collider) = live_collider_mut(
+            &mut world.inner.colliders,
+            &world.inner.live_colliders,
+            handle,
+        ) else {
             set_error(ERR_NOT_FOUND, "collider not found");
             return Bool::FALSE;
         };
@@ -1530,11 +1544,13 @@ pub extern "C" fn collider_set_friction(
     handle: ColliderHandleRaw,
     friction: f64,
 ) -> Bool {
-    // Shim ( 迁移第 2 步): 转发到通用属性通道。
+    // Shim (migration step 2): forwards to the generic property channel.
     //
-    // 外层保留 `ffi_guard`：`verify_ffi_guard` 要求每个 `extern "C"` 入口直接
-    // 包含它，而不是依赖被调用者内部的守卫。多一层 catch_unwind 也确实是必要
-    // 的——万一将来 `collider_set_param` 内部 panic，这里还能兜住。
+    // The outer `ffi_guard` is kept: `verify_ffi_guard` requires every
+    // `extern "C"` entry point to contain it directly instead of relying on a
+    // guard inside the callee. The extra catch_unwind is genuinely necessary
+    // too — if `collider_set_param` ever panics internally, this still catches
+    // it.
     ffi_guard(Bool::FALSE, || {
         collider_set_param(world, handle, COLLIDER_PARAM_FRICTION, friction)
     })
@@ -1554,8 +1570,8 @@ pub extern "C" fn collider_set_friction_flag(
 
 /// Set the rolling-resistance coefficient of a collider.
 ///
-/// Rolling resistance opposes *rolling* — rotation about an axis lying in the
-/// contact tangent plane — not sliding. Coulomb friction already stops slipping;
+/// Rolling resistance opposes *rolling* —rotation about an axis lying in the
+/// contact tangent plane —not sliding. Coulomb friction already stops slipping;
 /// a ball that rolls without slipping has zero slip velocity, so without this
 /// coefficient it rolls forever. Typical values: ~0.001 steel-on-steel,
 /// ~0.01-0.03 tire-on-asphalt. `0.0` disables the constraint (default), which
@@ -1573,10 +1589,11 @@ pub extern "C" fn collider_set_rolling_resistance(
     handle: ColliderHandleRaw,
     coefficient: f64,
 ) -> Bool {
-    // Shim ( 迁移第 2 步): 转发到通用属性通道。
+    // Shim (migration step 2): forwards to the generic property channel.
     //
-    // 外层保留 `ffi_guard`：`verify_ffi_guard` 要求每个 `extern "C"` 入口直接
-    // 包含它，而不是依赖被调用者内部的守卫。
+    // The outer `ffi_guard` is kept: `verify_ffi_guard` requires every
+    // `extern "C"` entry point to contain it directly instead of relying on a
+    // guard inside the callee.
     ffi_guard(Bool::FALSE, || {
         collider_set_param(
             world,
@@ -1617,11 +1634,13 @@ pub extern "C" fn collider_get_rolling_resistance(
     handle: ColliderHandleRaw,
 ) -> f64 {
     ffi_guard(0.0, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return 0.0;
         };
-        let Some(collider) = world.inner.colliders.get(unpack_collider_handle(handle)) else {
+        let Some(collider) =
+            live_collider(&world.inner.colliders, &world.inner.live_colliders, handle)
+        else {
             set_error(ERR_NOT_FOUND, "collider not found");
             return 0.0;
         };
@@ -1638,9 +1657,10 @@ pub extern "C" fn collider_set_restitution(
     handle: ColliderHandleRaw,
     restitution: f64,
 ) -> Bool {
-    // Shim ( 迁移第 2 步): 转发到通用属性通道。
-    // 外层保留 `ffi_guard`：`verify_ffi_guard` 要求每个 `extern "C"` 入口
-    // 直接包含它，而不是依赖被调用者内部的守卫。
+    // Shim (migration step 2): forwards to the generic property channel.
+    // The outer `ffi_guard` is kept: `verify_ffi_guard` requires every
+    // `extern "C"` entry point to contain it directly instead of relying on a
+    // guard inside the callee.
     ffi_guard(Bool::FALSE, || {
         collider_set_param(world, handle, COLLIDER_PARAM_RESTITUTION, restitution)
     })
@@ -1656,15 +1676,15 @@ pub extern "C" fn collider_set_friction_combine_rule(
     rule: u32,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
-        let Some(collider) = world
-            .inner
-            .colliders
-            .get_mut(unpack_collider_handle(handle))
-        else {
+        let Some(collider) = live_collider_mut(
+            &mut world.inner.colliders,
+            &world.inner.live_colliders,
+            handle,
+        ) else {
             set_error(ERR_NOT_FOUND, "collider not found");
             return Bool::FALSE;
         };
@@ -1692,15 +1712,15 @@ pub extern "C" fn collider_set_restitution_combine_rule(
     rule: u32,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
-        let Some(collider) = world
-            .inner
-            .colliders
-            .get_mut(unpack_collider_handle(handle))
-        else {
+        let Some(collider) = live_collider_mut(
+            &mut world.inner.colliders,
+            &world.inner.live_colliders,
+            handle,
+        ) else {
             set_error(ERR_NOT_FOUND, "collider not found");
             return Bool::FALSE;
         };
@@ -1740,15 +1760,15 @@ pub extern "C" fn collider_set_collision_groups(
     groups: InteractionGroupsDesc,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
-        let Some(collider) = world
-            .inner
-            .colliders
-            .get_mut(unpack_collider_handle(handle))
-        else {
+        let Some(collider) = live_collider_mut(
+            &mut world.inner.colliders,
+            &world.inner.live_colliders,
+            handle,
+        ) else {
             set_error(ERR_NOT_FOUND, "collider not found");
             return Bool::FALSE;
         };
@@ -1781,15 +1801,15 @@ pub extern "C" fn collider_set_solver_groups(
     groups: InteractionGroupsDesc,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
-        let Some(collider) = world
-            .inner
-            .colliders
-            .get_mut(unpack_collider_handle(handle))
-        else {
+        let Some(collider) = live_collider_mut(
+            &mut world.inner.colliders,
+            &world.inner.live_colliders,
+            handle,
+        ) else {
             set_error(ERR_NOT_FOUND, "collider not found");
             return Bool::FALSE;
         };
@@ -1822,15 +1842,15 @@ pub extern "C" fn collider_set_active_events(
     active_events_bits: u32,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
-        let Some(collider) = world
-            .inner
-            .colliders
-            .get_mut(unpack_collider_handle(handle))
-        else {
+        let Some(collider) = live_collider_mut(
+            &mut world.inner.colliders,
+            &world.inner.live_colliders,
+            handle,
+        ) else {
             set_error(ERR_NOT_FOUND, "collider not found");
             return Bool::FALSE;
         };
@@ -1865,15 +1885,15 @@ pub extern "C" fn collider_set_active_hooks(
     active_hooks_bits: u32,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
-        let Some(collider) = world
-            .inner
-            .colliders
-            .get_mut(unpack_collider_handle(handle))
-        else {
+        let Some(collider) = live_collider_mut(
+            &mut world.inner.colliders,
+            &world.inner.live_colliders,
+            handle,
+        ) else {
             set_error(ERR_NOT_FOUND, "collider not found");
             return Bool::FALSE;
         };
@@ -1907,10 +1927,11 @@ pub extern "C" fn collider_set_contact_force_event_threshold(
     handle: ColliderHandleRaw,
     threshold: f64,
 ) -> Bool {
-    // Shim ( 迁移第 2 步): 转发到通用属性通道。
+    // Shim (migration step 2): forwards to the generic property channel.
     //
-    // 外层保留 `ffi_guard`：`verify_ffi_guard` 要求每个 `extern "C"` 入口直接
-    // 包含它，而不是依赖被调用者内部的守卫。
+    // The outer `ffi_guard` is kept: `verify_ffi_guard` requires every
+    // `extern "C"` entry point to contain it directly instead of relying on a
+    // guard inside the callee.
     ffi_guard(Bool::FALSE, || {
         collider_set_param(
             world,
@@ -1944,12 +1965,14 @@ pub extern "C" fn collider_get_density(
     handle: ColliderHandleRaw,
 ) -> f64 {
     ffi_guard(0.0, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return 0.0;
         };
 
-        let Some(collider) = world.inner.colliders.get(unpack_collider_handle(handle)) else {
+        let Some(collider) =
+            live_collider(&world.inner.colliders, &world.inner.live_colliders, handle)
+        else {
             set_error(ERR_NOT_FOUND, "collider not found");
             return 0.0;
         };
@@ -1957,69 +1980,78 @@ pub extern "C" fn collider_get_density(
     })
 }
 
-// ── 通用属性通道（，collider 批） ────────────────────────────────────
+// ── Generic property channel (collider batch) ───────────────────────────────
 //
-// 这是 ABI 收敛跨模块复用的验证：`soft_body` 证明了这套模式在**一个模块内**可行，
-// 但没证明它能**跨模块**。collider 与 soft_body 有三处实质差异，这一批就是为了
-// 确认这些差异不会撑破设计。
+// This is the cross-module validation of ABI convergence: `soft_body` proved the
+// pattern works **inside one module**, but not that it works **across modules**.
+// collider and soft_body differ in three substantial ways, and this batch exists to
+// confirm that those differences do not break the design.
 //
-// ## 与 soft_body 的三处差异
+// ## The three differences from soft_body
 //
-// 1. **实体句柄不同**：soft_body 用 `u32` 索引，collider 用 packed
-//    `ColliderHandleRaw`（`u64`，含 generation）。通道签名因此是
-//    `(world, handle, param, value)` 而不是 `(world, id, param, value)`。
-// 2. **有 `_flag` 变体**：9 个 setter 里有 8 个另有 `_flag` 返回 `u8`。
-//    通道只提供 `Bool` 版本 + 一个统一的 `_flag` 包装，不重复 9 次。
-// 3. **必要副作用**：每个 setter 都要调 `refresh_region_body`，否则 region
-//    缓存会过期。通道里必须逐个保留，漏一个就是静默的行为差异。
+// 1. **Different entity handle**: soft_body uses a `u32` index, collider uses a
+//    packed `ColliderHandleRaw` (`u64`, including the generation). The channel
+//    signature is therefore `(world, handle, param, value)` instead of
+//    `(world, id, param, value)`.
+// 2. **It has `_flag` variants**: 8 of the 9 setters also have a `_flag` variant
+//    returning `u8`. The channel provides only the `Bool` version plus one uniform
+//    `_flag` wrapper, instead of repeating it 9 times.
+// 3. **A mandatory side effect**: every setter must call `refresh_region_body`,
+//    otherwise the region cache goes stale. The channel must keep that in every
+//    branch — missing one is a silent behavioural difference.
 //
-// 结论：设计撑住了。差异体现在签名与副作用，不影响"一个通道吸收 N 个入口"的
-// 核心主张。
-
-/// `collider_set_param` 的属性编号。
+// Conclusion: the design holds up. The differences land in signatures and side
+// effects, not in the core claim that "one channel absorbs N entry points".
+/// Property numbers for `collider_set_param`.
 ///
-/// 与 `SOFT_PARAM_*` 是**独立的编号空间** —— 两个通道的实体类型不同，
-/// 混用没有意义。
+/// This is a **separate number space** from `SOFT_PARAM_*` — the two channels have
+/// different entity types, so mixing them would be meaningless.
 pub const COLLIDER_PARAM_FRICTION: u32 = 0;
 pub const COLLIDER_PARAM_ROLLING_RESISTANCE: u32 = 1;
 pub const COLLIDER_PARAM_RESTITUTION: u32 = 2;
 pub const COLLIDER_PARAM_CONTACT_FORCE_EVENT_THRESHOLD: u32 = 3;
-/// 摩擦合并规则：`0`=Average, `1`=Min, `2`=Multiply, `3`=Max, `4`=ClampedSum。
+/// Friction combine rule: `0`=Average, `1`=Min, `2`=Multiply, `3`=Max, `4`=ClampedSum.
 ///
-/// **注意**：与专用入口 `collider_set_friction_combine_rule` 一致，越界值会被
-/// 静默当作 `Average`（该入口的 `_ =>` 分支）。这是既有行为，通道沿用而不是
-/// 改成拒绝 —— 改语义属于另一个决定，不该混在收敛里。
+/// **Note**: consistent with the dedicated `collider_set_friction_combine_rule`
+/// entry point, an out-of-range value is silently treated as `Average` (that entry
+/// point's `_ =>` branch). This is existing behaviour; the channel follows it rather
+/// than switching to rejection — changing the semantics is a separate decision and
+/// does not belong in a convergence change.
 pub const COLLIDER_PARAM_FRICTION_COMBINE_RULE: u32 = 4;
 pub const COLLIDER_PARAM_RESTITUTION_COMBINE_RULE: u32 = 5;
-/// 激活的事件位（bitfield，见 `active_events_from_bits`）。
+/// Active event bits (bitfield, see `active_events_from_bits`).
 pub const COLLIDER_PARAM_ACTIVE_EVENTS: u32 = 6;
-/// 激活的钩子位（bitfield，见 `active_hooks_from_bits`）。
+/// Active hook bits (bitfield, see `active_hooks_from_bits`).
 pub const COLLIDER_PARAM_ACTIVE_HOOKS: u32 = 7;
-/// 传感器标志（`0` = 实体，非 `0` = 传感器）。
+/// Sensor flag (`0` = solid, non-`0` = sensor).
 pub const COLLIDER_PARAM_SENSOR: u32 = 8;
 
-/// 已分配的 collider 属性个数。
+/// Number of collider properties allocated so far.
 ///
-/// 只增不减，已分配的编号永不复用。
+/// Only ever grows; an allocated number is never reused.
 #[unsafe(no_mangle)]
 pub extern "C" fn collider_param_abi_version() -> u32 {
     ffi_guard(0, || 9)
 }
 
-/// 通用 collider 标量属性写入通道。
+/// Generic collider scalar-property write channel.
 ///
-/// 语义与 `soft_body_set_param` 一致（ 三条规则）：
+/// Semantics match `soft_body_set_param` (the same three rules):
 ///
-/// 1. **失败是"不改"** —— 任何一步校验失败，collider 状态完全不变。
-/// 2. **未知 `param` 返回 `ERR_INVALID_ARGUMENT`**，不静默当作 0。
-/// 3. 每个 `param` 的属性名与值域见 `docs/abi-convergence.md`。
+/// 1. **Failure means "unchanged"** — if any validation step fails, the collider
+///    state stays completely unchanged.
+/// 2. **An unknown `param` returns `ERR_INVALID_ARGUMENT`**, with no silent
+///    treatment as 0.
+/// 3. The property name and value range of each `param` are in
+///    `docs/abi-convergence.md`.
 ///
 /// # Returns
-/// `Bool::TRUE` 成功；world 为 null → `ERR_NULL_POINTER`；collider 句柄无效 →
-/// `ERR_NOT_FOUND`；`param` 未分配或值域非法 → `ERR_INVALID_ARGUMENT`。
+/// `Bool::TRUE` on success; world null → `ERR_NULL_POINTER`; invalid collider handle
+/// → `ERR_NOT_FOUND`; `param` unallocated or its value out of range →
+/// `ERR_INVALID_ARGUMENT`.
 ///
 /// # Safety
-/// `world` 必须有效。
+/// `world` must be valid.
 #[unsafe(no_mangle)]
 pub extern "C" fn collider_set_param(
     world: *mut WorldHandle,
@@ -2028,7 +2060,7 @@ pub extern "C" fn collider_set_param(
     value: f64,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "collider_set_param: world is null");
             return Bool::FALSE;
         };
@@ -2037,9 +2069,11 @@ pub extern "C" fn collider_set_param(
             set_error(ERR_NOT_FOUND, "collider_set_param: collider not found");
             return Bool::FALSE;
         };
-        // 每个分支的校验与对应专用入口逐条一致，否则同一件事通过两条路径会有
-        // 两种结论。`refresh_region_body` 在全部成功路径上都要调用 —— 它是
-        // region 缓存失效的必要副作用，漏掉会让后续查询读到陈旧几何。
+        // Each branch's validation matches the corresponding dedicated entry point
+        // one for one, otherwise the same thing would reach two different
+        // conclusions through the two paths. `refresh_region_body` must be called on
+        // every success path — it is the mandatory side effect that invalidates the
+        // region cache, and missing it makes later queries read stale geometry.
         match param {
             COLLIDER_PARAM_FRICTION => {
                 if !value.is_finite() || value < 0.0 {
@@ -2103,7 +2137,7 @@ pub extern "C" fn collider_set_param(
                 collider.set_restitution_combine_rule(combine_rule(value as u32));
             }
             COLLIDER_PARAM_ACTIVE_EVENTS => {
-                // 位域是 u32 语义：拒绝负数、小数和越界。
+                // Bitfields are u32 semantics: negative numbers, fractions and out-of-range values are rejected.
                 if !value.is_finite()
                     || value < 0.0
                     || value > u32::MAX as f64
@@ -2155,13 +2189,15 @@ pub extern "C" fn collider_set_param(
     })
 }
 
-/// `u8` 返回变体，语义同 [`collider_set_param`]。
+/// The `u8`-returning variant; semantics as in [`collider_set_param`].
 ///
-/// 专用入口里有 8 个各有自己的 `_flag` 变体（`collider_set_friction_flag` 等）。
-/// 通道只提供一个统一包装，而不是重复 8 次 —— 这正是收敛要省掉的东西。
+/// Among the dedicated entry points, 8 each have their own `_flag` variant
+/// (`collider_set_friction_flag` and friends). The channel provides one uniform
+/// wrapper instead of repeating it 8 times — exactly what the convergence is meant
+/// to remove.
 ///
 /// # Safety
-/// 同 [`collider_set_param`]。
+/// Same as [`collider_set_param`].
 #[unsafe(no_mangle)]
 pub extern "C" fn collider_set_param_flag(
     world: *mut WorldHandle,
@@ -2171,11 +2207,13 @@ pub extern "C" fn collider_set_param_flag(
 ) -> u8 {
     ffi_guard(0, || collider_set_param(world, handle, param, value).0)
 }
-/// 把 C 侧的规则编号映射成 rapier 枚举。
+/// Map the C-side rule number to the rapier enum.
 ///
-/// **与 `collider_set_friction_combine_rule` 的内联 `match` 逐条一致**：越界值
-/// 落到 `Average`。之所以不在这里改成拒绝，是因为那会改变既有语义；通道的职责
-/// 是等价迁移，不是顺手修 bug。真要改，应该两个入口一起改并单独记一条 CHANGE_LOG。
+/// **Matches the inline `match` of `collider_set_friction_combine_rule` branch for
+/// branch**: an out-of-range value falls through to `Average`. It is not changed into
+/// a rejection here because that would alter existing semantics; the channel's job is
+/// an equivalent migration, not a drive-by bug fix. If it really should change, both
+/// entry points must change together and get their own CHANGE_LOG entry.
 fn combine_rule(rule: u32) -> CoefficientCombineRule {
     match rule {
         1 => CoefficientCombineRule::Min,
@@ -2186,67 +2224,72 @@ fn combine_rule(rule: u32) -> CoefficientCombineRule {
     }
 }
 
-// ── 向量与复合载荷通道（ 第四批，验证设计上限） ──────────────────────
+// ── Vector and compound payload channel (fourth batch, probing the design limit) ──
 //
-// 前三批都是纯标量。这一批处理两类**不同形状**的载荷，目的是测出这套设计的真实
-// 上限：
+// The first three batches were pure scalars. This batch handles two payloads of
+// **different shapes**, in order to measure the real limit of the design:
 //
-// 1. **向量**：`Vec3`（3 个 f64）和 `Quat`（4 个 f64）。`set_param` 的单个
-//    `f64` 装不下，需要独立签名。
-// 2. **复合**：`InteractionGroupsDesc`（2 个 u32）。既不是标量也不是向量，
-//    而是"固定宽度的小结构体"。
+// 1. **Vectors**: `Vec3` (3 f64s) and `Quat` (4 f64s). The single `f64` of
+//    `set_param` cannot hold them, so they need their own signature.
+// 2. **Compound**: `InteractionGroupsDesc` (2 u32s). Neither a scalar nor a vector,
+//    but a "fixed-width small struct".
 //
-// ## 设计结论（先说答案）
+// ## Design conclusion (the answer first)
 //
-// 两类都能收敛，但**代价不同**：
+// Both converge, but **at different cost**:
 //
-// * 向量用 `(x, y, z)` / `(x, y, z, w)` 展开成独立参数 —— 干净，一个通道吸收
-//   3 个入口（pose / translation / rotation）。
-// * 复合载荷用 `(a, b)` 两个 u32 —— 也干净，但**只能吸收载荷恰好是 2 个 u32 的
-//   入口**。载荷变成 3 个或含混合类型时，就得再开一个通道。
+// * A vector expands into individual `(x, y, z)` / `(x, y, z, w)` parameters —
+//   clean, one channel absorbs 3 entry points (pose / translation / rotation).
+// * A compound payload uses two u32s `(a, b)` — also clean, but it can **only
+//   absorb entry points whose payload is exactly 2 u32s**. When the payload becomes
+//   3 fields or mixes types, another channel is needed.
 //
-// 也就是说：**标量与向量的收敛是"形状级"的，复合载荷的收敛是"宽度级"的。**
-// 后者不能无限扩展，这是这套设计的真实边界。
+// In other words: **scalar and vector convergence is "shape-level", compound-payload
+// convergence is "width-level".** The latter cannot be extended indefinitely, which
+// is the real boundary of this design.
 //
-// 顺带一个观察：`InteractionGroupsDesc` 只有 2 个 u32，所以它其实**可以**塞进
-// 一个 `u64`（高 32 位 memberships，低 32 位 filter）。但那样会让 C 侧调用者
-// 手工做位移，容易错。展开成两个参数更清楚，代价是通道签名固定为 2 个 u32。
+// A related observation: `InteractionGroupsDesc` has only 2 u32s, so it actually
+// **could** fit into a single `u64` (high 32 bits memberships, low 32 bits filter).
+// But that would make C callers do the shifting by hand, which is error-prone.
+// Expanding it into two parameters is clearer, at the price of fixing the channel
+// signature to 2 u32s.
 
-/// `collider_set_vec3_param` 的属性编号。
+/// Property numbers for `collider_set_vec3_param`.
 pub const COLLIDER_VEC3_TRANSLATION: u32 = 0;
-/// 旋转用四元数，走 `collider_set_quat_param`（4 个分量）。
+/// Rotation uses a quaternion, which goes through `collider_set_quat_param` (4 components).
 pub const COLLIDER_QUAT_ROTATION: u32 = 0;
 
-/// 已分配的向量属性个数。
+/// Number of vector properties allocated so far.
 #[unsafe(no_mangle)]
 pub extern "C" fn collider_vec3_param_abi_version() -> u32 {
     ffi_guard(0, || 1)
 }
 
-/// 已分配的四元数属性个数。
+/// Number of quaternion properties allocated so far.
 #[unsafe(no_mangle)]
 pub extern "C" fn collider_quat_param_abi_version() -> u32 {
     ffi_guard(0, || 1)
 }
 
-/// 已分配的"2×u32 复合载荷"属性个数。
+/// Number of "2×u32 compound payload" properties allocated so far.
 #[unsafe(no_mangle)]
 pub extern "C" fn collider_u32x2_param_abi_version() -> u32 {
     ffi_guard(0, || 2)
 }
 
-/// `collider_set_u32x2_param` 的属性编号。
+/// Property numbers for `collider_set_u32x2_param`.
 pub const COLLIDER_U32X2_COLLISION_GROUPS: u32 = 0;
 pub const COLLIDER_U32X2_SOLVER_GROUPS: u32 = 1;
 
-/// 向量属性写入通道（`Vec3` 载荷）。
+/// Vector-property write channel (`Vec3` payload).
 ///
 /// # Returns
-/// `Bool::TRUE` 成功；world 为 null → `ERR_NULL_POINTER`；句柄无效 →
-/// `ERR_NOT_FOUND`；`param` 未分配或分量非有限 → `ERR_INVALID_ARGUMENT`。
+/// `Bool::TRUE` on success; world null → `ERR_NULL_POINTER`; invalid handle →
+/// `ERR_NOT_FOUND`; `param` unallocated or a component non-finite →
+/// `ERR_INVALID_ARGUMENT`.
 ///
 /// # Safety
-/// `world` 必须有效。
+/// `world` must be valid.
 #[unsafe(no_mangle)]
 pub extern "C" fn collider_set_vec3_param(
     world: *mut WorldHandle,
@@ -2257,7 +2300,7 @@ pub extern "C" fn collider_set_vec3_param(
     z: f64,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "collider_set_vec3_param: world is null");
             return Bool::FALSE;
         };
@@ -2276,9 +2319,10 @@ pub extern "C" fn collider_set_vec3_param(
                     );
                     return Bool::FALSE;
                 }
-                // 只改平移，保留现有旋转 —— 与 `collider_set_translation` 一致。
-                // `position()` 返回 `Pose`，其 `translation` 已是 `DVec3`，没有
-                // 额外的 `.vector` 层。
+                // Only the translation is changed, the existing rotation is kept —
+                // consistent with `collider_set_translation`. `position()` returns a
+                // `Pose` whose `translation` is already a `DVec3`, with no extra
+                // `.vector` layer.
                 let pose = collider.position();
                 collider.set_position(Pose::from_parts(vec3_to_rapier(translation), pose.rotation));
             }
@@ -2297,10 +2341,10 @@ pub extern "C" fn collider_set_vec3_param(
     })
 }
 
-/// 四元数属性写入通道（`Quat` 载荷）。
+/// Quaternion-property write channel (`Quat` payload).
 ///
 /// # Safety
-/// `world` 必须有效。
+/// `world` must be valid.
 #[unsafe(no_mangle)]
 pub extern "C" fn collider_set_quat_param(
     world: *mut WorldHandle,
@@ -2312,7 +2356,7 @@ pub extern "C" fn collider_set_quat_param(
     w: f64,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "collider_set_quat_param: world is null");
             return Bool::FALSE;
         };
@@ -2323,8 +2367,9 @@ pub extern "C" fn collider_set_quat_param(
         };
         match param {
             COLLIDER_QUAT_ROTATION => {
-                // `Quat` 的字段是 `i/j/k/w`（不是 `x/y/z/w`）—— 沿用仓库既有
-                // 的四元数分量命名，避免和 glam/nalgebra 的约定混淆。
+                // `Quat`'s fields are `i/j/k/w` (not `x/y/z/w`) — following the
+                // repository's existing quaternion component naming, to avoid
+                // confusion with the glam/nalgebra convention.
                 let rotation = Quat {
                     i: x,
                     j: y,
@@ -2338,7 +2383,7 @@ pub extern "C" fn collider_set_quat_param(
                     );
                     return Bool::FALSE;
                 }
-                // 只改旋转，保留现有平移 —— 与 `collider_set_rotation` 一致。
+                // Only the rotation is changed, the existing translation is kept — consistent with `collider_set_rotation`.
                 collider.set_rotation(quat_to_rapier(rotation));
             }
             _ => {
@@ -2356,14 +2401,15 @@ pub extern "C" fn collider_set_quat_param(
     })
 }
 
-/// 复合载荷写入通道（固定 2 个 `u32`，如 `InteractionGroupsDesc`）。
+/// Compound-payload write channel (fixed 2 `u32`s, e.g. `InteractionGroupsDesc`).
 ///
-/// **这是本设计的边界**：通道签名写死了 2 个 `u32`。载荷宽度不同的复合属性
-/// （3 个字段、混合类型）无法复用这个通道，必须另开一个。所以复合载荷的收敛
-/// 是"宽度级"的，不像标量那样是"形状级"的。
+/// **This is the limit of the design**: the channel signature hard-codes 2 `u32`s. A
+/// compound property of a different payload width (3 fields, mixed types) cannot
+/// reuse this channel and must open another one. So compound-payload convergence is
+/// "width-level", unlike scalars, which are "shape-level".
 ///
 /// # Safety
-/// `world` 必须有效。
+/// `world` must be valid.
 #[unsafe(no_mangle)]
 pub extern "C" fn collider_set_u32x2_param(
     world: *mut WorldHandle,
@@ -2373,7 +2419,7 @@ pub extern "C" fn collider_set_u32x2_param(
     b: u32,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "collider_set_u32x2_param: world is null");
             return Bool::FALSE;
         };

@@ -27,7 +27,7 @@ pub fn Api() -> Element {
             p { class: "p-muted", { t!("api-header-body") } }
             div { class: "code-block",
                 pre { code {
-                    "// crates/mps-core/include/rigid_body.h\n// Generated with cbindgen:0.29.4 — do not edit by hand.\n#include <stdbool.h>\n#include <stdint.h>\n#include <stdlib.h>\n\ntypedef struct WorldHandle WorldHandle;\nstruct Vec3 { double x, y, z; };\nstruct WorldHandle *world_create(struct Vec3 gravity);"
+                    "// crates/mps-core/include/rigid_body.h\n// Generated with cbindgen:0.29.4 — do not edit by hand.\n#include <stdarg.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <stdlib.h>\n\ntypedef struct WorldHandle WorldHandle;\ntypedef struct Vec3 {\n  double x;\n  double y;\n  double z;\n} Vec3;\n\nstruct WorldHandle *world_create(struct Vec3 gravity);"
                 } }
             }
         }
@@ -100,7 +100,7 @@ pub fn Api() -> Element {
             p { class: "p-lead", { t!("api-error-lead") } }
             div { class: "code-block",
                 pre { code {
-                    "// 错误码 + 线程局部消息两件套\n#define ERR_OK              0\n#define ERR_NULL_POINTER    1\n#define ERR_INVALID_ARGUMENT 2\n#define ERR_NOT_FOUND        3\n#define ERR_CAPACITY         4\n#define ERR_UNSUPPORTED       5\n#define ERR_INTERNAL          6\n\nuint32_t last_error_code(void);\nconst char *last_error_message(void);\nvoid last_error_clear(void);"
+                    "// error codes + thread-local message pair\n#define ERR_OK              0\n#define ERR_NULL_POINTER    1\n#define ERR_INVALID_ARGUMENT 2\n#define ERR_NOT_FOUND        3\n#define ERR_CAPACITY         4\n#define ERR_UNSUPPORTED       5\n#define ERR_INTERNAL          6\n\nuint32_t last_error_code(void);\nconst char *last_error_message(void);\nvoid last_error_clear(void);"
                 } }
             }
             p { class: "p-note", { t!("api-error-note") } }
@@ -111,20 +111,24 @@ pub fn Api() -> Element {
             h2 { class: "section-heading", { t!("api-lifecycle-title") } }
             div { class: "code-block",
                 pre { code {
-                    r#"// 1. 创建 world
-WorldHandle *w = world_create((struct Vec3){ .x = 0.0, .y = -9.81, .z = 0.0 });
+                    r#"// 1. Create a world (gravity, m/s²)
+struct WorldHandle *w = world_create((struct Vec3){ .x = 0.0, .y = -9.81, .z = 0.0 });
 
-// 2. 构造刚体 + 碰撞体
-RigidBodyBuilderHandle rb = rigid_body_builder_create(...);
-RigidBodyHandleRaw h   = world_insert_rigid_body(w, rb);
+// 2. Build a rigid body and insert it into the world.
+//    `rigid_body_builder_build` consumes the builder, and
+//    `world_insert_rigid_body` consumes the built body: destroy neither.
+struct RigidBodyBuilderHandle *rb = rigid_body_builder_create(BodyStatus_Dynamic);
+struct RigidBodyMemHandle *body  = rigid_body_builder_build(rb);
+RigidBodyHandleRaw h             = world_insert_rigid_body(w, body);
 
-// 3. 步进
+// 3. Step
 world_step(w, 1.0 / 60.0);
 
-// 4. 查询 + 读写状态
-Vec3 p; rigid_body_translation_out(w, h, &p);
+// 4. Read state back (out-parameter, packed handle)
+struct Vec3 p;
+rigid_body_get_translation_out(w, h, &p);
 
-// 5. 销毁
+// 5. Destroy the world (invalidates every handle it handed out)
 world_destroy(w);"#
                 } }
             }

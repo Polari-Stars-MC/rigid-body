@@ -1,46 +1,46 @@
-//! 星际无线电传播（Kelvin 空间坐标系，f64）。
+//! Interstellar radio propagation (Kelvin space coordinate system, f64).
 //!
-//! 与 `CosmosWorld` 松耦合：传播所需的"反射天体"直接来自 cosmos 世界的
-//! 刚体集合（位置 f64 原生，无需 Java 复制）；收发器（天线）状态由 Java
-//! 经共享缓冲批量提交，传播结果同样批量回读。
+//! Loosely coupled to `CosmosWorld`: the "reflecting bodies" propagation needs come straight from the cosmos world's
+//! rigid-body set (positions are native f64, with no copying from Java); the transceiver (antenna) state is submitted by Java
+//! in batches through shared buffers, and the propagation results are read back in batches the same way.
 //!
-//! 模型（与 Java 侧旧实现等价，全部 double）：
-//! - 发射出去是一条**球面波前**，按 [`WAVE_SPEED`] 往外扩；波前扫过哪个天线，
-//!   就给哪个天线投递一次（同一条波能先后到达远近不同的端，不会因为"有人收到"就消失）；
-//! - 波前强度按 1/d² 衰减，掉到 [`NOISE_FLOOR`]（背景噪声）以下才销毁；
-//! - 每个天线判定时走直射 + 天体球面镜面反射，最多 [`MAX_BOUNCES`] 次；
-//! - 跳过源天线所在天体与目标天线所在天体；
-//! - 投递能量按路径长度 1/d² 衰减，反射乘 [`REFLECT_ATTENUATION`]；
-//! - 多普勒频移按收发相对速度投影；
-//! - 定向天线按波束锥角过滤；接收端按方向给增益（正对满系数、越偏越低、出锥 0）。
+//! The model (equivalent to the old Java-side implementation, all double):
+//! - what is emitted is a **spherical wavefront** expanding outwards at [`WAVE_SPEED`]; whichever antenna the wavefront sweeps over
+//!   receives one delivery (one wave can reach a near and a far end one after the other and does not vanish just because "someone received it");
+//! - the wavefront strength decays as 1/d² and it is only destroyed once it drops below [`NOISE_FLOOR`] (the background noise);
+//! - each antenna is evaluated along the direct path plus specular reflection off celestial spheres, at most [`MAX_BOUNCES`] times;
+//! - the body hosting the source antenna and the body hosting the target antenna are skipped;
+//! - the delivered energy decays as 1/d² over the path length, and each reflection multiplies by [`REFLECT_ATTENUATION`];
+//! - the Doppler shift is projected from the relative transmit/receive velocity;
+//! - directional antennas are filtered by their beam cone angle; the receiver applies a direction-dependent gain (full coefficient when aimed, lower as it deviates, 0 outside the cone).
 
 use rapier3d::prelude::{RigidBodyHandle, Vector};
 
-/// 最大反射次数
+/// Maximum number of reflections
 pub const MAX_BOUNCES: u32 = 3;
-/// 每次反射能量保留比
+/// Fraction of the energy kept per reflection
 pub const REFLECT_ATTENUATION: f64 = 0.8;
-/// 命中判定最小距离（m）
+/// Minimum distance for a hit test (m)
 pub const HIT_EPS: f64 = 1.0e-6;
-/// 天文单位（m），写波速用的。
+/// The astronomical unit (m), used for expressing the wave speed.
 pub const AU: f64 = 1.495_978_707e11;
-/// 默认波速（m/s）：**100 AU/s**（比光速快得多，跨星系通讯不至于等十几分钟）。
-/// 实际用的是 [`RadioWorld::set_wave_speed`] 设进去的值（Java 建完世界传），
-/// 没设过才用这个默认值。决定波前什么时候到达某个天线。
+/// Default wave speed (m/s): **100 AU/s** (far faster than light, so interstellar communication does not take tens of minutes).
+/// What is actually used is the value set through [`RadioWorld::set_wave_speed`] (passed by Java after the world is built); this default
+/// only applies when nothing was set. It decides when the wavefront reaches a given antenna.
 pub const WAVE_SPEED: f64 = 100.0 * AU;
-/// 背景噪声底（W）：波前强度掉到它以下就销毁。
-/// 射程 = [`max_range`] = sqrt(能量 / 噪声底)：100 W 全向约 3.16e11 m（≈2.11 AU，
-/// 按 100 AU/s 飞 21 ms）。
+/// Background noise floor (W): the wavefront is destroyed once its strength drops below it.
+/// Range = [`max_range`] = sqrt(energy / noise floor): 100 W omnidirectional is about 3.16e11 m (≈2.11 AU,
+/// i.e. 21 ms of flight at 100 AU/s).
 pub const NOISE_FLOOR: f64 = 1.0e-21;
-/// 灵敏度兜底下限（W）
+/// Lower bound of the sensitivity floor (W)
 pub const MIN_SENSITIVITY: f64 = 1.0e-15;
 
-/// 强度掉到背景噪声以下时，波前走到的距离（米）：`sqrt(能量 / 噪声底)`。
+/// Distance (metres) the wavefront travels before its strength falls below the background noise: `sqrt(energy / noise floor)`.
 pub fn max_range(energy: f64) -> f64 {
     (energy.max(0.0) / NOISE_FLOOR).sqrt()
 }
 
-/// 从 Java 缓冲里读出来的波束半张角：非法值（没写、NaN、负数）一律当全向。
+/// The beam half-angle read from the Java buffer: any invalid value (not written, NaN, negative) is treated as omnidirectional.
 pub fn sanitize_beam_angle(value: f64) -> f64 {
     if value.is_finite() && value > 0.0 {
         value.min(std::f64::consts::PI)
@@ -49,16 +49,16 @@ pub fn sanitize_beam_angle(value: f64) -> f64 {
     }
 }
 
-/// 波前已经扩到多远（米）：波速 × 年龄。
+/// How far the wavefront has expanded (metres): wave speed × age.
 fn wave_front(signal: &ActiveSignal, now_ms: u64, wave_speed: f64) -> f64 {
     (now_ms.saturating_sub(signal.birth_ms) as f64 / 1000.0) * wave_speed
 }
 
-/// 波前追上接收端要多久（秒）：解 `|d0 + v·t| = c·t`。
+/// How long the wavefront takes to catch the receiver (seconds): solve `|d0 + v·t| = c·t`.
 ///
-/// 展开成 `(v²−c²)t² + 2(v·d0)t + d0² = 0`，取最小的正根；
-/// 波速永远大于接收端速度，所以正根一定存在（除非波速被设成 ≤ |v|）。
-/// 静止（v=0）时就是 `|d0| / c`。
+/// Expanded to `(v²−c²)t² + 2(v·d0)t + d0² = 0`, taking the smallest positive root;
+/// the wave speed is always greater than the receiver's speed, so a positive root always exists (unless the wave speed was set to ≤ |v|).
+/// At rest (v=0) it is simply `|d0| / c`.
 fn catch_up_time(origin: Vector, rx_pos: Vector, rx_vel: Vector, speed: f64) -> Option<f64> {
     let d0 = rx_pos - origin;
     let a = rx_vel.length_squared() - speed * speed;
@@ -66,7 +66,7 @@ fn catch_up_time(origin: Vector, rx_pos: Vector, rx_vel: Vector, speed: f64) -> 
     let c0 = d0.length_squared();
 
     let roots = if a.abs() <= 1.0e-12 {
-        // 退化：接收端速度刚好等于波速，退成一次方程
+        // Degenerate case: the receiver's speed exactly equals the wave speed, so it reduces to a linear equation
         if b.abs() <= 1.0e-12 {
             None
         } else {
@@ -87,7 +87,7 @@ fn catch_up_time(origin: Vector, rx_pos: Vector, rx_vel: Vector, speed: f64) -> 
     roots.filter(|t| t.is_finite() && *t > 0.0)
 }
 
-/// 天线（收发器）槽位 —— Java 提交的完整状态。
+/// An antenna (transceiver) slot - the complete state submitted by Java.
 #[derive(Clone, Debug)]
 pub struct RadioNode {
     pub id: u64,
@@ -99,11 +99,11 @@ pub struct RadioNode {
     pub sensitivity: f64,
     pub rx_gain: f64,
     pub tx_gain: f64,
-    /// 发射波束半张角（弧度，π = 全向）
+    /// Transmit beam half-angle (radians, π = omnidirectional)
     pub beam_angle: f64,
-    /// 接收波束半张角（弧度，π = 全向）：来的方向不在这个锥里就不收
+    /// Receive beam half-angle (radians, π = omnidirectional): a signal arriving from outside this cone is not received
     pub rx_beam_angle: f64,
-    /// 天线是否属于某刚体（飞船），用于跳过来自飞船自身的反射干扰
+    /// Whether the antenna belongs to a rigid body (ship), used to skip interference reflected off the ship itself
     pub owner_body: Option<u64>,
 }
 
@@ -112,30 +112,30 @@ impl RadioNode {
         self.tx_gain > 1.0 && self.beam_angle < std::f64::consts::PI
     }
 
-    /// 接收方向增益：`系数 × cos(夹角 / 半张角 × π/2)`。
+    /// Receive direction gain: `coefficient × cos(angle / half_angle × π/2)`.
     ///
-    /// - `系数` 就是 `rx_gain`（Java 按天线类型给，全向天线 1、方向性天线/dish 更大）；
-    /// - 来的方向越偏离天线指向（`dir`），夹角越大、增益越低，正对时满增益；
-    /// - 夹角超过 `rx_beam_angle` 直接返回 0：出了接收锥就不收。
+    /// - the `coefficient` is `rx_gain` (given by Java per antenna type: 1 for an omnidirectional antenna, larger for a directional antenna / dish);
+    /// - the further the incoming direction deviates from the antenna's aiming direction (`dir`), the larger the angle and the lower the gain; aimed straight at it gives full gain;
+    /// - an angle beyond `rx_beam_angle` returns 0 outright: outside the receive cone nothing is received.
     pub fn rx_gain_factor(&self, from: Vector) -> f64 {
         NodeView::of(self).gain_from(from)
     }
 }
 
-/// 一步之内不变的节点量：方向先归一化、"接收锥的 cos"先算好，
-/// 这样每对判定就不用重复归一化、也不用为了"在不在锥里"再 acos 一次。
+/// Per-node quantities that do not change within a step: the direction is normalised and "the cos of the receive cone" precomputed,
+/// so every pairwise test avoids re-normalising and avoids another acos just to answer "is it inside the cone".
 #[derive(Clone, Copy)]
 struct NodeView {
     id: u64,
     pos: Vector,
     vel: Vector,
-    /// 已归一化的天线指向；零向量表示没给方向（当全向）。
+    /// The normalised antenna aiming direction; the zero vector means no direction was given (treated as omnidirectional).
     axis: Vector,
-    /// 峰值系数（Java 给的 rx_gain）。
+    /// Peak coefficient (the rx_gain given by Java).
     coeff: f64,
-    /// 接收半张角（π = 全向）。
+    /// Receive half-angle (π = omnidirectional).
     beam: f64,
-    /// cos(beam)，锥内判定直接比这个。
+    /// cos(beam); the inside-the-cone test compares against this directly.
     cos_beam: f64,
     omni: bool,
     sensitivity: f64,
@@ -163,7 +163,7 @@ impl NodeView {
         }
     }
 
-    /// 信号从 `from` 过来，这个台的接收方向增益；0 = 出了接收锥不收。
+    /// Receive direction gain of this station for a signal arriving from `from`; 0 = outside the receive cone, not received.
     fn gain_from(&self, from: Vector) -> f64 {
         if self.omni || self.axis == Vector::ZERO {
             return self.coeff;
@@ -173,17 +173,17 @@ impl NodeView {
         };
         let dot = incoming.dot(self.axis).clamp(-1.0, 1.0);
         if dot < self.cos_beam {
-            return 0.0; // 角度外不接受（比 cos，省一次 acos）
+            return 0.0; // outside the angle, not accepted (comparing cos saves one acos)
         }
         let t = (dot.acos() / self.beam).clamp(0.0, 1.0);
         self.coeff * (t * std::f64::consts::FRAC_PI_2).cos()
     }
 }
 
-/// 活跃信号（发射端状态已在此快照，传播期间不再变化）。
+/// An active signal (the transmitter's state is snapshotted here and does not change during propagation).
 ///
-/// 传播不用"每步把所有接收端扫一遍"，而是发射时就把**最快到达时刻**解析算出来
-/// （直线距离 / 波速）排成时刻表，物理刻走到哪就判哪几条。
+/// Propagation does not "scan every receiver every step": at emission time the **earliest arrival instants** are computed analytically
+/// (straight-line distance / wave speed) and sorted into a schedule, and as the physical clock advances only the due entries are evaluated.
 #[derive(Clone, Debug)]
 pub struct ActiveSignal {
     pub id: u64,
@@ -196,30 +196,30 @@ pub struct ActiveSignal {
     pub tx_gain: f64,
     pub beam_angle: f64,
     pub owner_body: Option<u64>,
-    /// 到达时刻表，按 `at_ms` 升序（发射时才建，见 [`RadioWorld::build_schedule`]）。
+    /// The arrival schedule, sorted by ascending `at_ms` (built at emission time, see [`RadioWorld::build_schedule`]).
     pub schedule: Vec<Arrival>,
-    /// 时刻表处理到哪一条了。
+    /// How far the schedule has been processed.
     pub cursor: usize,
 }
 
-/// 到达时刻表的一条：这条波最快什么时候能到某个接收端。
+/// One entry of the arrival schedule: the earliest instant this wave can reach a given receiver.
 #[derive(Clone, Copy, Debug)]
 pub struct Arrival {
-    /// 最早可能到达的墙钟时刻（ms）= 出生时刻 + 直线距离 / 波速。
+    /// Earliest possible wall-clock arrival (ms) = birth instant + straight-line distance / wave speed.
     pub at_ms: u64,
     pub node_id: u64,
-    /// 建表时节点在 `nodes` 里的下标（到点时先用它，id 对不上再线性找）。
+    /// The node's index in `nodes` when the schedule was built (used first when due; if the id does not match, fall back to a linear search).
     pub index: usize,
 }
 
-/// 反射天体 —— 来自 CosmosWorld 刚体（位置每次 step 实时读）。
+/// A reflecting body - taken from the CosmosWorld rigid bodies (positions are read live on every step).
 #[derive(Clone, Copy, Debug)]
 pub struct Reflector {
     pub handle: RigidBodyHandle,
     pub radius: f64,
 }
 
-/// 传播用反射体（句柄 + 最新位置 + 半径）。
+/// A reflector used by propagation (handle + latest position + radius).
 #[derive(Clone, Copy, Debug)]
 pub struct ReflectorState {
     pub handle_raw: u64,
@@ -227,7 +227,7 @@ pub struct ReflectorState {
     pub radius: f64,
 }
 
-/// 传播结果（写入 Java 回读缓冲）。
+/// A propagation result (written into the Java read-back buffer).
 #[derive(Clone, Copy, Debug)]
 pub struct RadioResult {
     pub signal_id: u64,
@@ -236,15 +236,15 @@ pub struct RadioResult {
     pub received_frequency: f64,
 }
 
-/// 无线电传播世界。挂接在 `CosmosWorld` 上（Java 每 SpaceWorld 一个）。
+/// The radio propagation world. Attached to `CosmosWorld` (one per SpaceWorld in Java).
 pub struct RadioWorld {
     nodes: Vec<RadioNode>,
     signals: Vec<ActiveSignal>,
     pub(crate) reflectors: Vec<Reflector>,
     results: Vec<RadioResult>,
-    /// 上一步的时间戳（用于清理过期信号）
+    /// The previous step's timestamp (used to purge expired signals)
     last_step_ms: u64,
-    /// 波速（m/s）。Java 建完世界会通过 FFI 覆盖；没设过就用 [`WAVE_SPEED`]。
+    /// Wave speed (m/s). Java overrides it through the FFI after building the world; if never set, [`WAVE_SPEED`] is used.
     wave_speed: f64,
 }
 
@@ -260,8 +260,8 @@ impl RadioWorld {
         }
     }
 
-    /// 设置波速（m/s）。非法值（NaN / ≤0）回落到默认 [`WAVE_SPEED`]。
-    /// 已经飞出去、还没开始判定的波会按新波速重排时刻表；判定过的不动。
+    /// Set the wave speed (m/s). An invalid value (NaN / ≤0) falls back to the default [`WAVE_SPEED`].
+    /// Waves already in flight whose schedule has not started being processed are rescheduled at the new speed; those already processed stay as they are.
     pub fn set_wave_speed(&mut self, speed: f64) {
         self.wave_speed = if speed.is_finite() && speed > 0.0 {
             speed
@@ -270,7 +270,7 @@ impl RadioWorld {
         };
         for i in 0..self.signals.len() {
             if self.signals[i].cursor != 0 {
-                continue; // 已经判过一些了，半路换波速不重排，免得重复投递
+                continue; // some entries were already processed; changing the wave speed midway does not reschedule, to avoid duplicate deliveries
             }
             let schedule = self.build_schedule(&self.signals[i]);
             self.signals[i].schedule = schedule;
@@ -281,12 +281,12 @@ impl RadioWorld {
         self.wave_speed
     }
 
-    /// 解析出"这条波最快什么时候到每个接收端"。
+    /// Work out analytically "when can this wave reach each receiver at the earliest".
     ///
-    /// 不是拿发射那一刻的直线距离去除波速——接收端在动，波前是**追上**它的：
-    /// 解 `|d0 + v·t| = c·t`（d0 = 发射时的相对位置，v = 接收端快照速度，c = 波速），
-    /// 取最小的正根，就是波前追上的时刻。静止时退化成 `|d0| / c`。
-    /// 追上的那一刻波前一共走了 `c·t`，超过噪声底射程就说明追到之前波已经烧完，不进表。
+    /// This is not the straight-line distance at emission divided by the wave speed - the receiver is moving, so the wavefront **catches up** with it:
+    /// solve `|d0 + v·t| = c·t` (d0 = the relative position at emission, v = the receiver's snapshotted velocity, c = the wave speed),
+    /// take the smallest positive root, and that is the instant the wavefront catches up. At rest it reduces to `|d0| / c`.
+    /// By that instant the wavefront has travelled `c·t` in total; if that exceeds the noise-floor range, the wave burns out before catching up and is not scheduled.
     fn build_schedule(&self, signal: &ActiveSignal) -> Vec<Arrival> {
         let speed = self.wave_speed.max(1.0);
         let reach = max_range(signal.energy);
@@ -296,7 +296,7 @@ impl RadioWorld {
                 continue;
             };
             if speed * catch_time > reach {
-                continue; // 追上之前波就烧完了
+                continue; // the wave burns out before it catches up
             }
             let at_ms = signal.birth_ms + (catch_time * 1000.0).ceil() as u64;
             schedule.push(Arrival {
@@ -309,7 +309,7 @@ impl RadioWorld {
         schedule
     }
 
-    // ==================== 注册/注销 ====================
+    // ==================== register / unregister ====================
 
     pub fn register_node(&mut self, node: RadioNode) {
         if let Some(slot) = self.nodes.iter_mut().find(|n| n.id == node.id) {
@@ -319,7 +319,7 @@ impl RadioWorld {
         }
     }
 
-    /// 整表覆盖：以本次提交为准（Java 每 tick 提交全部在线收发器）。
+    /// Overwrite the whole table with this submission (Java submits every online transceiver each tick).
     pub fn set_nodes(&mut self, nodes: Vec<RadioNode>) {
         self.nodes = nodes;
     }
@@ -358,14 +358,14 @@ impl RadioWorld {
         &self.reflectors
     }
 
-    // ==================== 信号 ====================
+    // ==================== signals ====================
 
     pub fn submit_signal(&mut self, signal: ActiveSignal) {
         let mut signal = signal;
-        // 发射时就把到达时刻表建好：之后每步只处理"到点了"的那几条
+        // The arrival schedule is built at emission time: afterwards each step only handles the entries that are "due"
         signal.schedule = self.build_schedule(&signal);
         signal.cursor = 0;
-        // 同 id（同一发射事件）只保留最新一条
+        // For the same id (the same emission event) only the latest entry is kept
         if let Some(existing) = self.signals.iter_mut().find(|s| s.id == signal.id) {
             *existing = signal;
         } else {
@@ -373,17 +373,17 @@ impl RadioWorld {
         }
     }
 
-    // ==================== 传播 ====================
+    // ==================== propagation ====================
 
-    /// 执行一轮波前推进（在天体 step 之后调用，反射天体位置为最新）。
-    /// `now_ms` 由调用方（世界 step）提供，用来算波前扩到哪了。
+    /// Run one round of wavefront advancement (called after the celestial step, so reflector positions are current).
+    /// `now_ms` is supplied by the caller (the world step) and is used to work out how far the wavefront has expanded.
     pub fn step(&mut self, bodies: &[ReflectorState], now_ms: u64) {
         self.results.clear();
 
-        // 1. 波前强度掉到背景噪声以下就销毁（射程 = sqrt(能量 / 噪声底)）。
-        //    没人听的时候也得走这一步，不然波会一直挂在表里。
-        //    但时刻表里还有没判定的接收端就先留着：射程内的到点时刻一定早于烧毁时刻，
-        //    只是整数毫秒量化后两者可能落在同一步，先烧掉就会把该收的全吞了。
+        // 1. A wavefront is destroyed once its strength drops below the background noise (range = sqrt(energy / noise floor)).
+        //    This step has to run even when nobody is listening, otherwise the wave would stay in the table forever.
+        //    But if the schedule still has receivers left to evaluate, keep it: an in-range arrival is always earlier than the burnout instant,
+        //    it is only that integer-millisecond quantisation can put both in the same step, and burning out first would swallow deliveries that were due.
         let wave_speed = self.wave_speed;
         self.signals.retain(|s| {
             s.cursor < s.schedule.len()
@@ -395,10 +395,10 @@ impl RadioWorld {
             return;
         }
 
-        // 2. 时刻表到点了才判定：每条波只处理 `at_ms <= now` 的那几条。
-        //    同一条波先到近端后到远端，天然就是这么排的；每步不再扫全部接收端。
+        // 2. Evaluate only when the schedule is due: for each wave, only the entries with `at_ms <= now` are processed.
+        //    One wave reaches the near end before the far end, which is the natural order; each step no longer scans every receiver.
         for i in 0..self.signals.len() {
-            // 发射端波束也提前算：定向才需要判，锥角 cos 只算一次
+            // The transmit beam is also precomputed: only a directional antenna needs the test, and the cone's cos is computed once
             let tx_directive =
                 self.signals[i].tx_gain > 1.0 && self.signals[i].beam_angle < std::f64::consts::PI;
             let tx_cos_beam = self.signals[i]
@@ -412,12 +412,12 @@ impl RadioWorld {
             {
                 let arrival = self.signals[i].schedule[cursor];
                 cursor += 1;
-                // 先按建表时的下标取（快路径），节点表换过位置再按 id 找
+                // Try the index from schedule-building time first (fast path); if the node table moved, look up by id
                 let node = match self.nodes.get(arrival.index) {
                     Some(node) if node.id == arrival.node_id => node,
                     _ => match self.nodes.iter().find(|n| n.id == arrival.node_id) {
                         Some(node) => node,
-                        None => continue, // 这个接收端已经没了
+                        None => continue, // this receiver is gone
                     },
                 };
                 let rx = NodeView::of(node);
@@ -451,7 +451,7 @@ impl RadioWorld {
         self.results.drain(..count).collect()
     }
 
-    // ==================== 路径追踪 ====================
+    // ==================== path tracing ====================
 
     fn trace_path(
         &self,
@@ -463,7 +463,7 @@ impl RadioWorld {
     ) -> Option<RadioResult> {
         let floor = rx.sensitivity.max(MIN_SENSITIVITY);
 
-        // 接收方向增益：正对来波满增益，越来越偏越来越低，出了接收锥就是 0（不收）
+        // Receive direction gain: full when facing the incoming wave, falling as the deviation grows, 0 outside the receive cone (not received)
         let direct_gain = rx.gain_from(signal.origin);
         if direct_gain <= 0.0 {
             return None;
@@ -475,7 +475,7 @@ impl RadioWorld {
             return None;
         }
 
-        // 发射端波束判定：发射端 → 接收端方向是否在波束内（比 cos，省一次 acos）
+        // Transmit beam test: is the transmitter -> receiver direction inside the beam (comparing cos saves one acos)
         if tx_directive {
             let cos_axis = (to_rx.dot(signal.origin_dir) / distance).clamp(-1.0, 1.0);
             if cos_axis < tx_cos_beam {
@@ -483,13 +483,13 @@ impl RadioWorld {
             }
         }
 
-        // 直射的最强可能功率都收不到 → 连遮挡都不用算
+        // Even the strongest possible direct power would not be received -> no need to compute occluders at all
         if signal.energy * dist_att(distance) * direct_gain <= floor {
             return None;
         }
 
-        // 源/目标各自所在的天体（天线在行星表面时该行星不遮挡自身视线）。
-        // 以 owner_body（刚体句柄）优先；退化时按“位置在球内”兜底。
+        // The bodies the source and target sit on (an antenna on a planet's surface is not occluded by that planet itself).
+        // The owner_body (rigid-body handle) takes precedence; as a fallback, "the position is inside the sphere" is used.
         let source_body = signal
             .owner_body
             .and_then(|h| bodies.iter().position(|r| r.handle_raw == h))
@@ -507,29 +507,29 @@ impl RadioWorld {
                     .position(|r| rx.pos.distance(r.pos) <= r.radius * 1.02)
             });
 
-        // 1) 尝试直射（跳过源/目标所在天体）；记录首个挡路天体
+        // 1) Try the direct path (skipping the source's and target's bodies); record the first blocking body
         let direct_blocker =
             first_blocker_idx(signal.origin, rx.pos, bodies, source_body, target_body);
         if direct_blocker.is_none() {
             return self.finish(signal, rx, distance, 1.0, direct_gain);
         }
 
-        // 2) 直射被挡 → 经第三个天体 M（不是挡路天体本身）的球面镜面反射一次
-        //    反射点 P ∈ 球面，满足 ∠(origin→P, P→M) == ∠(P→M, P→rx)
-        //    在 A、B、M 三点所在平面内解圆上反射（2D 问题）。
-        let mut best: Option<(f64, f64, f64)> = None; // (path_len, att, 接收增益)
+        // 2) Direct path blocked -> one specular reflection off the sphere of a third body M (not the blocker itself)
+        //    the reflection point P on the sphere satisfies angle(origin->P, P->M) == angle(P->M, P->rx)
+        //    solved as a reflection on the circle inside the plane through A, B and M (a 2D problem).
+        let mut best: Option<(f64, f64, f64)> = None; // (path_len, att, receive gain)
         for (i, r) in bodies.iter().enumerate() {
             if source_body == Some(i) || target_body == Some(i) || direct_blocker == Some(i) {
-                continue; // 源/目标所在天体 + 挡路天体 不当作反射面
+                continue; // the source's and target's bodies plus the blocking body are not used as reflectors
             }
-            // 预筛：方向角 / 强度都够不着的天体直接跳过，不做那 360 点粗扫
+            // Pre-filter: a body that is out of reach by direction or strength is skipped, without that 360-point coarse sweep
             if !planet_may_reflect(signal, tx_directive, rx, r, floor) {
                 continue;
             }
             if let Some((p_len, att, point)) =
                 sphere_reflect_path(signal.origin, rx.pos, r.pos, r.radius, bodies, i)
             {
-                // 反射进来的方向按反射点算，同样过接收方向增益
+                // The incoming direction is taken at the reflection point and likewise goes through the receive direction gain
                 let gain = rx.gain_from(point);
                 if gain <= 0.0 {
                     continue;
@@ -574,7 +574,7 @@ impl Default for RadioWorld {
     }
 }
 
-/// 射线 A→B 是否被某个天体（跳过 skip 集合）截断；返回最近命中距离。
+/// Whether the ray A->B is truncated by some body (skipping the `skip` set); returns the nearest hit distance.
 fn first_blocker(
     a: Vector,
     b: Vector,
@@ -589,11 +589,11 @@ fn first_blocker(
         .enumerate()
         .filter(|(i, _)| Some(*i) != skip_source && Some(*i) != skip_target)
         .filter_map(|(_, r)| ray_sphere_hit(a, dir, max_dist, r.pos, r.radius))
-        // `total_cmp` 保证 NaN 也有全序，恶意/坏输入不会在 FFI 边界 panic。
+        // `total_cmp` gives NaN a total order too, so malicious or bad input cannot panic at the FFI boundary.
         .min_by(|x, y| x.total_cmp(y))
 }
 
-/// 返回首个截断 A→B 的天体索引（无截断返回 None）。
+/// Returns the index of the first body that truncates A->B (None when nothing truncates).
 fn first_blocker_idx(
     a: Vector,
     b: Vector,
@@ -612,7 +612,7 @@ fn first_blocker_idx(
         .map(|(i, _)| i)
 }
 
-/// 射线与球面相交：返回 t（> HIT_EPS 且 < max_dist）。
+/// Ray-sphere intersection: returns t (> HIT_EPS and < max_dist).
 fn ray_sphere_hit(
     a: Vector,
     dir: Vector,
@@ -639,8 +639,8 @@ fn ray_sphere_hit(
     }
 }
 
-/// 球面反射粗扫的 (cos, sin) 采样表：均匀采样，全局算一次，所有调用共用。
-/// 原来每个采样点都现算 sin/cos，一次反射搜索就是几百次三角函数。
+/// The (cos, sin) sample table for the coarse spherical-reflection sweep: uniformly sampled, computed once globally and shared by all callers.
+/// Previously every sample point computed sin/cos on the fly, so one reflection search cost hundreds of trigonometric calls.
 const SCAN_SAMPLES: usize = 128;
 static SCAN_TRIG: std::sync::OnceLock<[(f64, f64); SCAN_SAMPLES]> = std::sync::OnceLock::new();
 
@@ -656,9 +656,9 @@ fn scan_trig() -> &'static [(f64, f64); SCAN_SAMPLES] {
     })
 }
 
-/// 预筛：这颗天体有没有可能把这条波反射到这个接收端。
-/// 三个判据都很便宜（方向角 / 强度 / 波够不够得着），不过就跳过整段反射搜索
-/// （那是 360 点粗扫 + 每段二分，单次几微秒）。
+/// Pre-filter: could this body possibly reflect this wave onto this receiver?
+/// All three criteria are cheap (direction angle / strength / whether the wave can reach at all); failing one skips the entire reflection search
+/// (a 360-point coarse sweep plus a bisection per segment, a few microseconds each time).
 fn planet_may_reflect(
     signal: &ActiveSignal,
     tx_directive: bool,
@@ -669,18 +669,18 @@ fn planet_may_reflect(
     let to_planet = planet.pos - signal.origin;
     let d1 = to_planet.length();
     if d1 <= planet.radius {
-        return false; // 波源就在球里，谈不上反射
+        return false; // the wave source is inside the sphere, so there is no reflection to speak of
     }
-    // 1) 强度：波走到这颗天体时已经低于背景噪声 → 波到不了它
+    // 1) strength: by the time the wave reaches this body it is already below the background noise -> it cannot get there
     if signal.energy * dist_att(d1) < NOISE_FLOOR {
         return false;
     }
-    // 2) 强度：反射最短路径（三角不等式 d1+d2 是下界）都过不了接收门限 → 没戏
+    // 2) strength: even the shortest reflected path (the triangle inequality d1+d2 is a lower bound) misses the receive threshold -> no chance
     let d2 = (rx.pos - planet.pos).length();
     if signal.energy * dist_att(d1 + d2) * REFLECT_ATTENUATION * rx.coeff <= floor {
         return false;
     }
-    // 3) 方向角：定向发射时，整颗天体都在波束外 → 波前扫不到它
+    // 3) direction angle: with a directional transmitter the whole body lies outside the beam -> the wavefront never sweeps it
     if tx_directive {
         let cos_axis = (to_planet.dot(signal.origin_dir) / d1).clamp(-1.0, 1.0);
         let half = (planet.radius / d1).clamp(0.0, 1.0).asin();
@@ -694,9 +694,9 @@ fn planet_may_reflect(
     true
 }
 
-/// 经球面 M 的一次镜面反射路径（3D 球面镜像法近似）：
-/// 反射点 P 在 A、B、M 平面内的球面上，满足反射角相等。
-/// 在平面内用角度二分逼近反射点，然后验证 A→P 与 P→B 均不被其它天体截断。
+/// One specular reflection path off sphere M (a 3D spherical mirror-image approximation):
+/// the reflection point P lies on the sphere inside the plane through A, B and M and makes the angles of incidence and reflection equal.
+/// The point is approached by an angular bisection inside the plane, then both A->P and P->B are checked for truncation by other bodies.
 fn sphere_reflect_path(
     a: Vector,
     b: Vector,
@@ -713,21 +713,21 @@ fn sphere_reflect_path(
         return None;
     }
 
-    // A、B、M 三点平面内求解球面反射点 P。
-    // 反射定律（入射角=反射角）等价于：P 在球面上且
-    //   (A−P)·(B−P) 与 P 的位置满足切线对称条件。
-    // 平面内用角度二分：取参考方向 e1 = A 方向，法向 e3 = e1×B方向，
-    // e2 = e3×e1。设 P(θ) = center + (e1·cosθ + e2·sinθ)·radius。
-    // 反射角差 f(θ) = angle(in, normal) − angle(out, normal) 单调过零。
-    // 用扫描+分段二分（数值稳健，成本可忽略：反射体数量很少）。
+    // Solve for the spherical reflection point P inside the plane through A, B and M.
+    // The law of reflection (angle of incidence = angle of reflection) is equivalent to: P is on the sphere and
+    //   the positions of (A−P)·(B−P) and P satisfy the tangent symmetry condition.
+    // Angular bisection inside the plane: take the reference direction e1 = the direction of A, the normal e3 = e1 × the direction of B,
+    // and e2 = e3×e1. Let P(θ) = center + (e1·cosθ + e2·sinθ)·radius.
+    // The reflection-angle difference f(θ) = angle(in, normal) − angle(out, normal) crosses zero monotonically.
+    // Uses a sweep plus a per-segment bisection (numerically robust, the cost is negligible: reflectors are few).
 
     let e1 = va / da;
     let e3 = va.cross(vb).try_normalize()?;
     let e2 = e3.cross(e1).try_normalize()?;
 
-    // 反射点朝向约束：P 必须同时被 A 与 B “看见”的前半球
-    // 前半球（对 A）：A·P 方向上 (P−A) 与 (P−M) 点积 < 0 无意义，直接算。
-    // 反射角差函数 g(θ)：找到使入射角 == 出射角的 θ
+    // Reflection-point facing constraint: P must lie on the front hemisphere visible to both A and B
+    // Front hemisphere (for A): with the dot product of (P−A) and (P−M) along the A·P direction below 0 it is meaningless, so compute it directly.
+    // The reflection-angle difference function g(θ): find the θ where angle of incidence == angle of reflection
     let g_at = |c: f64, s: f64| -> f64 {
         let p = center + (e1 * c + e2 * s) * radius;
         let normal = (p - center).try_normalize();
@@ -739,18 +739,18 @@ fn sphere_reflect_path(
         let (Some(in_dir), Some(out_dir)) = (in_dir, out_dir) else {
             return f64::MAX;
         };
-        // 入射/出射必须从反射面外侧（可见半球内）
+        // Incidence and exit must come from outside the reflecting surface (inside the visible hemisphere)
         if in_dir.dot(normal) <= 1e-9 || out_dir.dot(normal) <= 1e-9 {
             return f64::MAX;
         }
-        // 反射角相等 ⟺ 两个夹角的 cos 相等（cos 在 [0,π] 单调），直接比 dot，省两次 acos
+        // Equal reflection angles <=> equal cosines of the two angles (cos is monotone on [0,π]); compare the dots directly, saving two acos calls
         in_dir.dot(normal) - out_dir.dot(normal)
     };
     let g = |theta: f64| -> f64 { g_at(theta.cos(), theta.sin()) };
 
-    // 粗扫定位变号区间，然后二分精化。
-    // 128 点（2.8°）足够框住根区间，二分 30 次已经把区间压到 1e-9 rad 以下，
-    // 再密的粗扫只是白算 g()（每次还带两次归一化）。
+    // Locate the sign-change interval with a coarse sweep, then refine by bisection.
+    // 128 points (2.8°) is enough to bracket the root interval, and 30 bisections already squeeze it below 1e-9 rad,
+    // so a denser coarse sweep would only compute g() for nothing (each call also does two normalisations).
     let table = scan_trig();
     let mut best_theta: Option<f64> = None;
     let mut prev_theta = -std::f64::consts::PI;
@@ -761,7 +761,7 @@ fn sphere_reflect_path(
             -std::f64::consts::PI + 2.0 * std::f64::consts::PI * (i as f64) / (SCAN_SAMPLES as f64);
         let cur_g = g_at(c, s);
         if prev_g.is_finite() && cur_g.is_finite() && prev_g * cur_g <= 0.0 {
-            // 区间 [prev_theta, theta] 内二分
+            // Bisect inside [prev_theta, theta]
             let mut lo = prev_theta;
             let mut hi = theta;
             let mut glo = prev_g;
@@ -798,7 +798,7 @@ fn sphere_reflect_path(
     }
     let path_len = a.distance(p) + p.distance(b);
 
-    // 验证两段均不被其它天体截断
+    // Verify that neither segment is truncated by other bodies
     let skip_mirror = Some(mirror_idx);
     let src_block = first_blocker(a, p, bodies, None, skip_mirror);
     if src_block.is_some() {
@@ -812,7 +812,7 @@ fn sphere_reflect_path(
     Some((path_len, REFLECT_ATTENUATION, p))
 }
 
-/// 距离衰减：1/d²（游戏链路模型，不做频段相关的弗里斯损耗）
+/// Distance attenuation: 1/d² (a game link-budget model; no frequency-dependent Friis loss)
 fn dist_att(distance: f64) -> f64 {
     if distance <= 1.0 {
         1.0
@@ -821,5 +821,5 @@ fn dist_att(distance: f64) -> f64 {
     }
 }
 
-// 单元测试已迁到 mps-test 镜像文件 crates/mps-test/src/cosmos/radio.rs。
-// （仓库约定：源 crate 不放 #[cfg(test)] 模块，见 AGENTS.md）。
+// The unit tests have moved to the mps-test mirror file crates/mps-test/src/cosmos/radio.rs.
+// (Repository convention: source crates carry no #[cfg(test)] modules, see AGENTS.md.)

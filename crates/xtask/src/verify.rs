@@ -18,10 +18,13 @@
 //! ```text
 //! fmt            cargo fmt --check -p <every workspace member>   (never --all)
 //! clippy         cargo clippy --all-targets -- -D warnings
+//! features       cargo clippy --all-targets --all-features -- -D warnings
 //! test           cargo test
 //! build-release  cargo build --release        (also regenerates both headers)
 //! headers        git diff --exit-code -- crates/{mps-core,mps-cosmos}/include/*
+//! headers-cc     one .c including both headers, `cc -fsyntax-only -Wall -Werror`
 //! metrics        in-process `dump-metrics`, then git diff on metrics.rs
+//! javagen        in-process `gen-java`, then `javac` over target/javagen
 //! web-audit      i18n parity / anchors / stat-num, in process (web_audit.rs)
 //! ```
 //!
@@ -54,10 +57,13 @@ use std::time::{Duration, Instant};
 pub(crate) const ALL_STEPS: &[&str] = &[
     "fmt",
     "clippy",
+    "features",
     "test",
     "build-release",
     "headers",
+    "headers-cc",
     "metrics",
+    "javagen",
     "web-audit",
 ];
 
@@ -68,10 +74,20 @@ fn describe(step: &str) -> &'static str {
             "rustfmt over the 10 workspace members only (never `--all`: the vendored rapier fork has its own baseline)"
         }
         "clippy" => "clippy over all targets with -D warnings",
+        "features" => {
+            "clippy over all targets with --all-features (the gated ABI surface is built by nothing else)"
+        }
         "test" => "the full default-feature test suite (includes every in-repo guard test)",
         "build-release" => "release build; also regenerates rigid_body.h / cosmos.h via cbindgen",
         "headers" => "generated C headers are byte-identical to a fresh build",
+        "headers-cc" => {
+            "both headers compile together in one translation unit, and the header's \
+             feature-gated export notice matches the ABI guard's allowlist"
+        }
         "metrics" => "crates/mps-web/src/metrics.rs matches the generator",
+        "javagen" => {
+            "regenerate the Java value classes and compile them with javac (the output used to be uncompilable)"
+        }
         "web-audit" => {
             "i18n parity, in-page anchors, stat-num hygiene (in process, crates/xtask/src/web_audit.rs)"
         }
@@ -113,14 +129,20 @@ fn command_preview(step: &str) -> &'static str {
     match step {
         "fmt" => "cargo fmt --check -p <workspace member>...",
         "clippy" => "cargo clippy --all-targets -- -D warnings",
+        "features" => "cargo clippy --all-targets --all-features -- -D warnings",
         "test" => "cargo test",
         "build-release" => "cargo build --release",
         "headers" => {
             "git diff --exit-code -- crates/mps-core/include/rigid_body.h crates/mps-cosmos/include/cosmos.h"
         }
+        "headers-cc" => {
+            "cc -fsyntax-only on one .c that includes rigid_body.h and cosmos.h together + \
+             feature-gate notice vs mps-test/build.rs FEATURE_GATED"
+        }
         "metrics" => {
             "dump-metrics (in process) + git diff --exit-code -- crates/mps-web/src/metrics.rs"
         }
+        "javagen" => "gen-java (in process) + javac over target/javagen",
         "web-audit" => "web-audit (in process)",
         _ => "?",
     }
@@ -169,10 +191,25 @@ pub(crate) fn run(root: &Path, opts: &Options) -> Result<String, String> {
                 "clippy",
                 &["clippy", "--all-targets", "--", "-D", "warnings"],
             ),
+            "features" => step_cargo(
+                root,
+                opts,
+                "features",
+                &[
+                    "clippy",
+                    "--all-targets",
+                    "--all-features",
+                    "--",
+                    "-D",
+                    "warnings",
+                ],
+            ),
             "test" => step_cargo(root, opts, "test", &["test"]),
             "build-release" => step_cargo(root, opts, "build-release", &["build", "--release"]),
             "headers" => step_headers(root),
+            "headers-cc" => step_headers_cc(root),
             "metrics" => step_metrics(root),
+            "javagen" => step_javagen(root),
             "web-audit" => step_web_audit(root),
             other => Err(format!("internal: no implementation for step {other:?}")),
         };
@@ -308,6 +345,390 @@ fn step_headers(root: &Path) -> Result<String, String> {
         ));
     }
     Ok("rigid_body.h / cosmos.h up to date".to_string())
+}
+
+/// Compile one translation unit that includes **both** generated headers.
+///
+/// Each header is self-contained on its own (CI syntax-checks them one by one),
+/// but a host that links both libraries includes both. They used to define the
+/// same macro names with different values (`ARENA_MAGIC`, `BODY_SLOT_STRIDE`
+/// 96 vs 256, `CMD_SLOT_STRIDE` 32 vs 40), so the second `#include` either fails
+/// under `-Werror` or silently wins and the host walks the wrong arena layout.
+///
+/// The step also owns the *link* half of that contract, which no compiler can
+/// check: `rigid_body.h` declares 31 exports that the default build does not
+/// compile (`anvilkit-bridge` and `relative-force`). They have to stay in the
+/// header — they are the published ABI when the feature is on — so the header
+/// carries a notice listing exactly which names are gated by which feature,
+/// and this step fails when that notice and the `FEATURE_GATED` table in
+/// `crates/mps-test/build.rs` (the list the link-time ABI guard uses) disagree.
+/// Without it the notice would be prose that rots the first time a feature-gated
+/// export is added.
+fn step_headers_cc(root: &Path) -> Result<String, String> {
+    let syntax = syntax_check_headers(root)?;
+    let notice = header_feature_notice(root)?;
+    let allowlist = feature_gated_allowlist(root)?;
+
+    let mut problems: Vec<String> = Vec::new();
+    for (feature, names) in &allowlist {
+        let documented = notice.get(feature);
+        match documented {
+            None => problems.push(format!(
+                "feature `{feature}` is listed in mps-test/build.rs but the header notice has \
+                 no section for it"
+            )),
+            Some(documented) => {
+                for name in names {
+                    if !documented.contains(name) {
+                        problems.push(format!(
+                            "`{name}` is feature-gated on `{feature}` in mps-test/build.rs but \
+                             is missing from the header notice"
+                        ));
+                    }
+                }
+                for name in documented {
+                    if !names.contains(name) {
+                        problems.push(format!(
+                            "the header notice lists `{name}` under `{feature}`, but \
+                             mps-test/build.rs does not gate it on that feature"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    for (feature, names) in &notice {
+        if !allowlist.contains_key(feature) {
+            problems.push(format!(
+                "the header notice documents feature `{feature}` ({} symbol(s)), but \
+                 mps-test/build.rs has no such gate — a host would refuse to link symbols \
+                 that the default build actually exports",
+                names.len()
+            ));
+        }
+    }
+    if !problems.is_empty() {
+        return Err(format!(
+            "the feature-gated notice in rigid_body.h and the ABI guard disagree.\n\
+             Fix crates/mps-core/cbindgen.toml (`after_includes`) and crates/mps-test/build.rs \
+             (`FEATURE_GATED`) together:\n- {}",
+            problems.join("\n- ")
+        ));
+    }
+
+    let gated: usize = allowlist.values().map(|names| names.len()).sum();
+    Ok(format!(
+        "{syntax}; {gated} feature-gated export(s) documented and in sync with the ABI guard"
+    ))
+}
+
+fn syntax_check_headers(root: &Path) -> Result<String, String> {
+    let source = "#include \"crates/mps-core/include/rigid_body.h\"\n\
+                  #include \"crates/mps-cosmos/include/cosmos.h\"\n\
+                  int main(void) { return 0; }\n";
+    let probe = root.join("target").join("mps_headers_both.c");
+    if let Some(parent) = probe.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    std::fs::write(&probe, source)
+        .map_err(|e| format!("could not write {}: {e}", probe.display()))?;
+
+    let mut missing = Vec::new();
+    for compiler in ["cc", "gcc", "clang"] {
+        let output = std::process::Command::new(compiler)
+            .arg(format!("-I{}", root.display()))
+            .args(["-fsyntax-only", "-std=c11", "-Wall", "-Werror"])
+            .arg(&probe)
+            .output();
+        match output {
+            Ok(output) if output.status.success() => {
+                return Ok(format!("both headers compile together ({compiler})"));
+            }
+            Ok(output) => {
+                let text = format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                return Err(format!(
+                    "{compiler} rejected a .c that includes both generated headers:\n{}",
+                    tail_lines(&text, 40)
+                ));
+            }
+            // Not installed: try the next one.
+            Err(_) => missing.push(compiler),
+        }
+    }
+    Ok(format!(
+        "compilation skipped (no C compiler on PATH; tried {})",
+        missing.join(", ")
+    ))
+}
+
+/// Parse the feature-gated notice out of `crates/mps-core/include/rigid_body.h`.
+///
+/// The notice is emitted by cbindgen's `after_includes` (see
+/// `crates/mps-core/cbindgen.toml`), so it is part of the generated artifact
+/// and cannot be appended by this tool: a build would erase anything added
+/// afterwards. Shape: a `Feature-gated exports` comment block holding
+/// `feature:` section headers, each followed by one symbol name per line.
+fn header_feature_notice(
+    root: &Path,
+) -> Result<std::collections::BTreeMap<String, Vec<String>>, String> {
+    let path = root.join("crates/mps-core/include/rigid_body.h");
+    let text =
+        std::fs::read_to_string(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    parse_feature_notice(&text).ok_or_else(|| {
+        format!(
+            "{} has no `Feature-gated exports` notice. It is generated from \
+             crates/mps-core/cbindgen.toml (`after_includes`); do not delete it — a host \
+             cannot tell which declared symbols the default build does not export without it.",
+            path.display()
+        )
+    })
+}
+
+/// Extract `feature -> [symbol, ...]` from the notice block, or `None` when
+/// the block is absent.
+fn parse_feature_notice(header: &str) -> Option<std::collections::BTreeMap<String, Vec<String>>> {
+    let marker = header.find("Feature-gated exports")?;
+    let body_start = marker;
+    let body_end = body_start + header[body_start..].find("*/")?;
+    let mut out: std::collections::BTreeMap<String, Vec<String>> =
+        std::collections::BTreeMap::new();
+    let mut current: Option<String> = None;
+    for raw in header[body_start..body_end].lines() {
+        // Strip the comment decoration a `/* ... */` block carries.
+        let line = raw
+            .trim()
+            .trim_start_matches('*')
+            .trim_start_matches('/')
+            .trim();
+        if line.is_empty() {
+            continue;
+        }
+        // Prose lines hold spaces or punctuation; only single tokens matter.
+        if line.contains(' ') {
+            continue;
+        }
+        if let Some(feature) = line.strip_suffix(':') {
+            if is_symbol_token(feature, true) {
+                current = Some(feature.to_string());
+                out.entry(feature.to_string()).or_default();
+            }
+            continue;
+        }
+        if let Some(feature) = &current
+            && is_symbol_token(line, false)
+        {
+            out.entry(feature.clone())
+                .or_default()
+                .push(line.to_string());
+        }
+    }
+    if out.is_empty() { None } else { Some(out) }
+}
+
+/// A single Cargo-feature name (dashes allowed) or C symbol (underscores).
+fn is_symbol_token(token: &str, allow_dash: bool) -> bool {
+    !token.is_empty()
+        && token.chars().all(|c| {
+            c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || (allow_dash && c == '-')
+        })
+}
+
+/// Parse the `FEATURE_GATED` table out of `crates/mps-test/build.rs`.
+///
+/// That table is the ABI guard's allowlist: those names are declared by the
+/// headers and deliberately not linked by the default build. Reading it keeps
+/// one source of truth instead of a third copy inside the gate.
+fn feature_gated_allowlist(
+    root: &Path,
+) -> Result<std::collections::BTreeMap<String, Vec<String>>, String> {
+    let path = root.join("crates/mps-test/build.rs");
+    let text =
+        std::fs::read_to_string(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    parse_feature_gated(&text).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn parse_feature_gated(
+    text: &str,
+) -> Result<std::collections::BTreeMap<String, Vec<String>>, String> {
+    let start = text.find("const FEATURE_GATED").ok_or_else(|| {
+        "no `const FEATURE_GATED` — the ABI guard's contract changed and this gate has to follow it"
+            .to_string()
+    })?;
+    let end = text[start..]
+        .find("\n];")
+        .map(|i| start + i)
+        .ok_or_else(|| "could not find the end of the FEATURE_GATED table".to_string())?;
+
+    let mut out: std::collections::BTreeMap<String, Vec<String>> =
+        std::collections::BTreeMap::new();
+    let mut pairs = 0usize;
+    for (name, feature) in string_pairs(&text[start..end]) {
+        pairs += 1;
+        out.entry(feature).or_default().push(name);
+    }
+    if pairs == 0 {
+        return Err(
+            "the FEATURE_GATED table holds no `(\"symbol\", \"feature\")` entries".to_string(),
+        );
+    }
+    Ok(out)
+}
+
+/// Every `("a", "b")` pair in a slice of Rust source, in order.
+///
+/// Whitespace around the tuple's elements is insignificant (rustfmt turns a
+/// long entry into a three-line tuple), and `//` comments are dropped first so
+/// prose such as `("not", "a", "tuple")` inside a comment cannot be read as an
+/// entry. The table only holds identifiers and feature names, so a naive
+/// comment strip is safe here.
+fn string_pairs(source: &str) -> Vec<(String, String)> {
+    let mut stripped = String::with_capacity(source.len());
+    for line in source.lines() {
+        stripped.push_str(match line.find("//") {
+            Some(at) => &line[..at],
+            None => line,
+        });
+        stripped.push('\n');
+    }
+    let source = stripped.as_str();
+    let bytes = source.as_bytes();
+
+    let mut pairs = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'(' {
+            i += 1;
+            continue;
+        }
+        let mut j = i + 1;
+        while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+            j += 1;
+        }
+        if j >= bytes.len() || bytes[j] != b'"' {
+            i += 1;
+            continue;
+        }
+        let Some((first, after)) = read_string_literal(source, j + 1) else {
+            i += 1;
+            continue;
+        };
+        j = after;
+        while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+            j += 1;
+        }
+        if j >= bytes.len() || bytes[j] != b',' {
+            i += 1;
+            continue;
+        }
+        j += 1;
+        while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+            j += 1;
+        }
+        if j >= bytes.len() || bytes[j] != b'"' {
+            i += 1;
+            continue;
+        }
+        let Some((second, after)) = read_string_literal(source, j + 1) else {
+            i += 1;
+            continue;
+        };
+        pairs.push((first, second));
+        i = after;
+    }
+    pairs
+}
+
+/// Read a plain `"..."` literal whose opening quote is at `from - 1`.
+fn read_string_literal(source: &str, from: usize) -> Option<(String, usize)> {
+    let bytes = source.as_bytes();
+    let mut j = from;
+    while j < bytes.len() {
+        match bytes[j] {
+            b'"' => return Some((source[from..j].to_string(), j + 1)),
+            b'\\' | b'\n' => return None,
+            _ => j += 1,
+        }
+    }
+    None
+}
+
+/// Regenerate the Java value classes and compile them.
+///
+/// The generator used to emit code that referenced a `NativeMemory` class which
+/// did not exist anywhere, and wrote an `int` ternary into a `byte` setter — both
+/// invisible because nothing ever compiled the output. `javac` is optional on a
+/// dev box (the compile is skipped with a loud message), but present in CI.
+fn step_javagen(root: &Path) -> Result<String, String> {
+    crate::gen_java::run(root, None)?;
+    let out_base = root.join("target/javagen");
+
+    let mut sources: Vec<std::path::PathBuf> = Vec::new();
+    let mut stack = vec![out_base.clone()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if p.extension().and_then(|s| s.to_str()) == Some("java") {
+                sources.push(p);
+            }
+        }
+    }
+    if sources.is_empty() {
+        return Err(format!(
+            "gen-java wrote no .java files to {}",
+            out_base.display()
+        ));
+    }
+
+    // `javac @argfile` keeps the command line short enough for every platform.
+    let argfile = root.join("target").join("mps_javagen_sources.txt");
+    if let Some(parent) = argfile.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let listing = sources
+        .iter()
+        .map(|p| p.display().to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    std::fs::write(&argfile, listing)
+        .map_err(|e| format!("could not write {}: {e}", argfile.display()))?;
+
+    let classes = out_base.join("classes");
+    std::fs::create_dir_all(&classes)
+        .map_err(|e| format!("could not create {}: {e}", classes.display()))?;
+    let output = std::process::Command::new("javac")
+        .args(["-encoding", "UTF-8", "-nowarn", "-d"])
+        .arg(&classes)
+        .arg(format!("@{}", argfile.display()))
+        .output();
+    match output {
+        Ok(output) if output.status.success() => {
+            Ok(format!("{} generated classes compile", sources.len()))
+        }
+        Ok(output) => Err(format!(
+            "javac rejected the generated classes:\n{}",
+            tail_lines(
+                &format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                ),
+                40
+            )
+        )),
+        Err(_) => Ok(format!(
+            "generated {} classes; compile skipped (javac not on PATH)",
+            sources.len()
+        )),
+    }
 }
 
 fn step_metrics(root: &Path) -> Result<String, String> {
@@ -479,5 +900,119 @@ fn fmt_dur(d: Duration) -> String {
         format!("{secs}.{:01}s", d.subsec_millis() / 100)
     } else {
         format!("{}ms", d.as_millis())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    fn as_sets(
+        map: std::collections::BTreeMap<String, Vec<String>>,
+    ) -> std::collections::BTreeMap<String, BTreeSet<String>> {
+        map.into_iter()
+            .map(|(k, v)| (k, v.into_iter().collect()))
+            .collect()
+    }
+
+    #[test]
+    fn notice_parser_reads_sections_and_ignores_prose() {
+        let header = r#"
+/* -------------------------------------------------------------------------
+ * Feature-gated exports - NOT part of the default build
+ *
+ * Every symbol listed below is declared by this header but defined only when
+ * the named Cargo feature is enabled.
+ *
+ * anvilkit-bridge:
+ *   anvilkit_app_create
+ *   anvilkit_app_destroy
+ * relative-force:
+ *   world_set_relative_force_enabled
+ * ------------------------------------------------------------------------- */
+"#;
+        let parsed = parse_feature_notice(header).expect("the notice is present");
+        assert_eq!(
+            parsed,
+            std::collections::BTreeMap::from([
+                (
+                    "anvilkit-bridge".to_string(),
+                    vec![
+                        "anvilkit_app_create".to_string(),
+                        "anvilkit_app_destroy".to_string()
+                    ]
+                ),
+                (
+                    "relative-force".to_string(),
+                    vec!["world_set_relative_force_enabled".to_string()]
+                ),
+            ])
+        );
+        assert!(parse_feature_notice("/* nothing here */").is_none());
+    }
+
+    #[test]
+    fn abi_guard_parser_reads_multiline_tuples() {
+        let source = r#"
+const FEATURE_GATED: &[(&str, &str)] = &[
+    // a comment with ("not", "a", "tuple") noise
+    ("anvilkit_app_create", "anvilkit-bridge"),
+    (
+        "material_hertz_contact_force",
+        "anvilkit-bridge",
+    ),
+    ("world_remove_relative_force", "relative-force"),
+];
+"#;
+        let parsed = parse_feature_gated(source).expect("the table is present");
+        assert_eq!(
+            parsed,
+            std::collections::BTreeMap::from([
+                (
+                    "anvilkit-bridge".to_string(),
+                    vec![
+                        "anvilkit_app_create".to_string(),
+                        "material_hertz_contact_force".to_string()
+                    ]
+                ),
+                (
+                    "relative-force".to_string(),
+                    vec!["world_remove_relative_force".to_string()]
+                ),
+            ])
+        );
+    }
+
+    /// The `after_includes` text in `cbindgen.toml` is emitted verbatim into
+    /// `rigid_body.h`, so this compares the checked-in contract against the
+    /// table the link-time ABI guard uses — without needing a rebuild.
+    #[test]
+    fn cbindgen_notice_matches_the_abi_guard_allowlist() {
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let root = manifest
+            .parent()
+            .expect("crates/")
+            .parent()
+            .expect("workspace root")
+            .to_path_buf();
+
+        let toml_path = root.join("crates/mps-core/cbindgen.toml");
+        let toml = std::fs::read_to_string(&toml_path)
+            .map_err(|e| format!("read {}: {e}", toml_path.display()))
+            .expect("cbindgen.toml is readable");
+        let opener = "after_includes = \"\"\"";
+        let start = toml.find(opener).expect("after_includes block exists") + opener.len();
+        let end = start + toml[start..].find("\"\"\"").expect("block is terminated");
+        let notice = parse_feature_notice(&toml[start..end]).expect("the notice is present");
+
+        let allowlist =
+            feature_gated_allowlist(&root).expect("the ABI guard allowlist is readable");
+        assert_eq!(
+            as_sets(notice),
+            as_sets(allowlist),
+            "the header notice and crates/mps-test/build.rs FEATURE_GATED disagree; \
+             change crates/mps-core/cbindgen.toml and the allowlist together"
+        );
     }
 }

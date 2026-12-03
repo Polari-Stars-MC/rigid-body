@@ -117,6 +117,10 @@ pub extern "C" fn transmission_gear_target_angle(
 ) -> f64 {
     ffi_guard(f64::NAN, || {
         if !finite(driver_angle) || !finite_positive(ratio) || !finite(phase) {
+            set_error(
+                ERR_INVALID_ARGUMENT,
+                "transmission_gear_target_angle: invalid or out-of-domain input",
+            );
             return f64::NAN;
         }
         let sign = if opposite_direction.0 != 0 { -1.0 } else { 1.0 };
@@ -186,6 +190,10 @@ pub extern "C" fn transmission_screw_target_translation(
 ) -> f64 {
     ffi_guard(f64::NAN, || {
         if !finite(screw_angle) || !finite(lead) || !finite(phase) {
+            set_error(
+                ERR_INVALID_ARGUMENT,
+                "transmission_screw_target_translation: invalid or out-of-domain input",
+            );
             return f64::NAN;
         }
         let handedness = if right_handed.0 != 0 { 1.0 } else { -1.0 };
@@ -334,6 +342,14 @@ pub extern "C" fn transmission_archimedean_spiral_radius(
             return f64::NAN;
         }
         let radius = initial_radius + radial_pitch * (angle - phase);
-        if radius >= 0.0 { radius } else { f64::NAN }
+        if radius >= 0.0 {
+            radius
+        } else {
+            set_error(
+                ERR_INVALID_ARGUMENT,
+                "transmission_archimedean_spiral_radius: radius goes negative",
+            );
+            f64::NAN
+        }
     })
 }

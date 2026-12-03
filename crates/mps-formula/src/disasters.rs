@@ -10,7 +10,7 @@
 //!   `(R_m/r)^0.6` outside; adds a radial inflow fraction (boundary-layer
 //!   convergence), the storm translation velocity, and a power-law height
 //!   profile `v(z) = v₁₀ (z/z₁₀)^α` above the reference height. The same
-//!   model covers both regional names — 台风 (typhoon, NW Pacific) and
+//!   model covers both regional names — typhoon (NW Pacific) and
 //!   hurricane (Atlantic/NE Pacific) — via the `spin` sign (+1
 //!   counterclockwise for the northern hemisphere, −1 clockwise).
 //! * **Tornado** — Rankine combined vortex on a vertical axis with a much
@@ -32,7 +32,7 @@ pub const AIR_DENSITY_SEA_LEVEL: f64 = 1.225;
 /// Dense bulk ice density (kg/m³).
 pub const ICE_DENSITY: f64 = 917.0;
 /// Standard gravity (m/s²).
-pub const GRAVITY: f64 = 9.80665;
+pub const GRAVITY: f64 = crate::constants::G0;
 
 // ---------------------------------------------------------------------------
 // Tropical cyclone — typhoon / hurricane

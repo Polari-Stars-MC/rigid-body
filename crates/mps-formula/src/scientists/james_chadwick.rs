@@ -1,10 +1,10 @@
-//! James Chadwick —— 贡献目录与公式实现。
+//! James Chadwick — contribution catalogue and formula implementations.
 //!
-//! 中子质量亏损与结合能（质能等价）为代表公式。不引入 Rapier / `WorldHandle`。
+//! The neutron mass defect and binding energy (mass-energy equivalence) are the representative formula. It does not touch Rapier / `WorldHandle`.
 
 use super::ScientistRecord;
 
-/// 本科学家的贡献记录。
+/// Contribution record of this scientist.
 #[allow(dead_code)]
 pub const SCIENTIST: ScientistRecord = ScientistRecord {
     id: "james_chadwick",
@@ -17,7 +17,7 @@ pub const SCIENTIST: ScientistRecord = ScientistRecord {
     key_constants: "mass defect Δm",
 };
 
-/// 该科学家名下的公式实现。
+/// Formula implementations under this scientist's name.
 pub mod formulas {
     use crate::math::{finite_non_negative, finite_positive};
 

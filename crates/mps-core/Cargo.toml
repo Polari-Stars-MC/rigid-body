@@ -4,7 +4,11 @@ version.workspace = true
 edition.workspace = true
 
 [lib]
-crate-type = ["cdylib", "rlib"]
+# `rlib` only: `mps-core` is an implementation crate consumed by `mps-jni`
+# (the shipped JVM cdylib) and `mps-ffm` (the FFM probe cdylib). Building it as
+# a `cdylib` as well would ship the same ~1000 `#[no_mangle]` symbols — and a
+# second, independent thread-local error slot — in a second shared library.
+crate-type = ["rlib"]
 
 [dependencies]
 mps-formula = { path = "../mps-formula" }
@@ -15,13 +19,13 @@ smallvec = { workspace = true }
 rayon = { workspace = true }
 anvilkit = { workspace = true, optional = true }
 bevy_ecs = { workspace = true, optional = true }
-dashmap = { workspace = true }
+dashmap = { workspace = true, optional = true }
 mps-bindgen-macro = { path = "../mps-bindgen-macro" }
 
 [features]
 default = []
-anvilkit-bridge = ["dep:anvilkit", "dep:bevy_ecs"]
-relative-force = []
+anvilkit-bridge = ["dep:anvilkit", "dep:bevy_ecs", "dep:dashmap"]
+relative-force = ["dep:dashmap"]
 profiler = ["rapier3d/profiler"]
 
 [build-dependencies]

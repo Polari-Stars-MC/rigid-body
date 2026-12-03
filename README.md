@@ -41,10 +41,10 @@ rapier/     vendored rapier3d-f64（独立 workspace）
 ## 构建
 
 ```powershell
-cargo run -p xtask -- verify     # 唯一的验收入口：fmt / clippy / test / release / 生成物 / web audit
+cargo run -p xtask -- verify     # 唯一的验收入口：fmt / clippy / --all-features / test / release / 生成物 / 头文件同编译 / web audit
 ```
 
-`xtask verify` 跑的七步与 CI 一一对应，退出码就是结论；`cargo run -p xtask -- verify --list` 会打印每一步及其命令。单跑某一条时用 `cargo test -p mps-test <名称>` 或 `cargo build --release -p mps-jni`。
+`xtask verify` 跑的十步与 CI 一一对应，退出码就是结论；`cargo run -p xtask -- verify --list` 会打印每一步及其命令。单跑某一条时用 `cargo test -p mps-test <名称>` 或 `cargo build --release -p mps-jni`。
 
 改 C ABI 之前看两份生成头文件（`crates/mps-core/include/rigid_body.h`、`crates/mps-cosmos/include/cosmos.h`）：它们是唯一权威的对外入口清单，由 cbindgen 从源码生成，不要手改。
 

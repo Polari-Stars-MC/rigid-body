@@ -101,21 +101,29 @@ mod tests {
 
     #[test]
     fn landau_level_ground_magnetic() {
-        // E_0 = ½·(eB/m)·ħ for ground state in B=1 T.
+        // E_n = (n + ½)·(q·B/m)·ħ. Two copies of this formula exist (the topical
+        // `quantum` module and the `max_planck` scientist catalogue); naming the
+        // path explicitly removes the ambiguity. ħ comes from the crate's single
+        // source so the assertion does not depend on how many digits a literal
+        // happened to be typed with.
+        use mps_formula::constants::H_BAR;
+        use mps_formula::quantum::landau_level;
+
         let b = 1.0;
         let e = 1.602_176_634e-19;
         let m = 9.109_383_701_5e-31;
-        let hbar = 1.054_571_817e-34;
+
+        let spacing = (e * b / m) * H_BAR; // ħ·ω_c: one full Landau spacing
         let e0 = landau_level(0, b, e, m).unwrap();
-        let expected = 0.5 * (e * b / m) * hbar;
-        assert!((e0 - expected).abs() / expected < 1.0e-9, "e0={e0}");
-        // n=1 is exactly one quantum above n=0: E_1 - E_0 = S = 2·expected
-        // (expected = 0.5·S).  Each step adds the full cyclotron spacing S.
+        assert!((e0 - 0.5 * spacing).abs() / spacing < 1.0e-12, "e0={e0:e}");
+
+        // n = 1 sits exactly one spacing above n = 0.
         let e1 = landau_level(1, b, e, m).unwrap();
         assert!(
-            (e1 - e0 - 2.0 * expected).abs() / expected < 1.0e-12,
-            "e1={e1}"
+            (e1 - e0 - spacing).abs() / spacing < 1.0e-12,
+            "e1={e1:e}, e0={e0:e}"
         );
+
         assert!(landau_level(-1, b, e, m).is_none());
     }
 
@@ -147,5 +155,18 @@ mod tests {
             clebsch_gordan_allowed(1.0, 1.0, 2.5, 1.0, 1.0, 2.0).unwrap(),
             0.0
         );
+    }
+
+    #[test]
+    fn pauli_matrices_act_as_matrix_vector_products() {
+        // sigma_x = [[0, 1], [1, 0]], sigma_y = [[0, -i], [i, 0]],
+        // sigma_z = [[1, 0], [0, -1]] applied to the real spinor (2, 3).
+        // Components come back as (re, im) where the entry is complex.
+        assert_eq!(pauli_sigma_x((2.0, 3.0)), ((3.0, 0.0), (2.0, 0.0)));
+        assert_eq!(pauli_sigma_y((2.0, 3.0)), ((0.0, -3.0), (0.0, 2.0)));
+        assert_eq!(pauli_sigma_z((2.0, 3.0)), (2.0, -3.0));
+        // The regression: sigma_x used to ignore its argument and return the
+        // matrix itself.
+        assert_ne!(pauli_sigma_x((2.0, 3.0)), ((0.0, 1.0), (1.0, 0.0)));
     }
 }

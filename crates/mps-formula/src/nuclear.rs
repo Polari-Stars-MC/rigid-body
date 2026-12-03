@@ -1,9 +1,9 @@
-//! 旧域模块 —— 公式已迁移到 `crate::scientists::{enrico_fermi, ernest_rutherford,
-//! marie_curie}::formulas::*` 中。本文件保留为 re-export 兼容层,
-//! 现有调用路径 `mps_formula::nuclear::<fn>` 解析到对应科学家公式定义。
-//! 注意歧义函数(specific_activity / gamma_attenuation / half_value_layer)
-//! 同时存在于 enrico_fermi 与 marie_curie;本 shim 显式选 enrico_fermi
-//! (函数体与 marie_curie 相同)以避免 glob 冲突 (E0252)。
+//! Legacy domain module — the formulas have moved to `crate::scientists::{enrico_fermi, ernest_rutherford,
+//! marie_curie}::formulas::*`. This file remains as a re-export compatibility layer, so the existing call
+//! path `mps_formula::nuclear::<fn>` resolves to the corresponding scientist formula definition.
+//! Note the ambiguous functions (specific_activity / gamma_attenuation / half_value_layer) exist in both
+//! enrico_fermi and marie_curie; this shim chooses enrico_fermi explicitly (the function bodies are
+//! identical to marie_curie's) to avoid a glob conflict (E0252).
 
 pub use crate::scientists::enrico_fermi::formulas::activity;
 pub use crate::scientists::enrico_fermi::formulas::bateman_abundance;

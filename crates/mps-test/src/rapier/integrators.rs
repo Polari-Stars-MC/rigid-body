@@ -190,4 +190,119 @@ mod tests {
         // Small error → larger step
         assert!(dt_large > dt);
     }
+
+    /// Build a state vector from osculating elements with the textbook
+    /// perifocal-to-inertial rotation `Rz(Ω)·Rx(i)·Rz(ω)`.
+    ///
+    /// The construction is independent of the code under test (it is the
+    /// textbook forward map, written out here), so recovering the elements from
+    /// it is a real round-trip assertion rather than a tautology.
+    fn state_from_elements(
+        a: f64,
+        e: f64,
+        inc: f64,
+        raan: f64,
+        argp: f64,
+        nu: f64,
+        gm: f64,
+    ) -> (Vec3, Vec3) {
+        let p = a * (1.0 - e * e);
+        let (snu, cnu) = nu.sin_cos();
+        let denom = 1.0 + e * cnu;
+        let r_pf = (p * cnu / denom, p * snu / denom, 0.0);
+        let sp = (gm / p).sqrt();
+        let v_pf = (-sp * snu, sp * (e + cnu), 0.0);
+
+        let (so, co) = raan.sin_cos();
+        let (si, ci) = inc.sin_cos();
+        let (sw, cw) = argp.sin_cos();
+
+        // R = Rz(Ω) · Rx(i) · Rz(ω), applied to a perifocal vector.
+        let rotate = |x: f64, y: f64, z: f64| -> Vec3 {
+            // Rz(ω)
+            let x1 = cw * x - sw * y;
+            let y1 = sw * x + cw * y;
+            let z1 = z;
+            // Rx(i)
+            let x2 = x1;
+            let y2 = ci * y1 - si * z1;
+            let z2 = si * y1 + ci * z1;
+            // Rz(Ω)
+            Vec3 {
+                x: co * x2 - so * y2,
+                y: so * x2 + co * y2,
+                z: z2,
+            }
+        };
+
+        (
+            rotate(r_pf.0, r_pf.1, r_pf.2),
+            rotate(v_pf.0, v_pf.1, v_pf.2),
+        )
+    }
+
+    #[test]
+    fn keplerian_elements_inclined_orbit_recovers_reference_elements() {
+        let gm = 3.986004415e14;
+        let (a, e, inc, raan, argp, nu) = (7.0e6, 0.01, 0.9, 1.2, 0.7, 0.4);
+        let (pos, vel) = state_from_elements(a, e, inc, raan, argp, nu, gm);
+
+        let (a_got, e_got, inc_got, raan_got, argp_got, nu_got) = keplerian_elements(pos, vel, gm);
+
+        // The regression this test exists for: RAAN used to be computed as
+        // `acos(n_vec.x) / n`, where `n_vec.x` is an angular-momentum component
+        // in m²/s. `acos` was out of domain for every inclined orbit, so RAAN
+        // came back NaN while the C entry point still reported success.
+        for (name, value) in [
+            ("inclination", inc_got),
+            ("RAAN", raan_got),
+            ("argument of periapsis", argp_got),
+            ("true anomaly", nu_got),
+        ] {
+            assert!(value.is_finite(), "{name} must be finite, got {value}");
+        }
+        assert!(
+            (0.0..std::f64::consts::TAU).contains(&raan_got),
+            "RAAN must lie in [0, 2π), got {raan_got}"
+        );
+
+        let tol = 1e-9;
+        assert!((a_got - a).abs() / a < tol, "a: got {a_got}, want {a}");
+        assert!((e_got - e).abs() < tol, "e: got {e_got}, want {e}");
+        assert!((inc_got - inc).abs() < tol, "i: got {inc_got}, want {inc}");
+        assert!(
+            (raan_got - raan).abs() < tol,
+            "RAAN: got {raan_got}, want {raan}"
+        );
+        assert!(
+            (argp_got - argp).abs() < tol,
+            "argp: got {argp_got}, want {argp}"
+        );
+        assert!((nu_got - nu).abs() < tol, "nu: got {nu_got}, want {nu}");
+    }
+
+    #[test]
+    fn integrator_keplerian_elements_rejects_degenerate_state() {
+        use mps_core::rapier::error::{ERR_INVALID_ARGUMENT, last_error_clear, last_error_code};
+
+        last_error_clear();
+        let zero = Vec3 {
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+        };
+        let mut out = [0.0_f64; 6];
+        let ok = integrator_keplerian_elements(zero, zero, 3.986004415e14, out.as_mut_ptr());
+
+        assert_eq!(ok.0, 0, "a zero state vector must be rejected");
+        assert_eq!(
+            last_error_code(),
+            ERR_INVALID_ARGUMENT,
+            "the rejection must be reported through the error slot"
+        );
+        assert!(
+            out.iter().all(|value| *value == 0.0),
+            "a rejected call must not write a partial element set"
+        );
+    }
 }

@@ -1,12 +1,12 @@
-//! Albert Einstein —— 贡献目录与公式实现。
+//! Albert Einstein — contribution catalogue and formula implementations.
 //!
-//! 本文件收录该科学家的里程碑式贡献，并承载其名下的公式实现
-//! （从原 `mps-formula` 域模块迁移而来；实现在此，域模块仅作
-//! `pub use` 重导出以保持 FFI/ABI 不变）。不引入 Rapier / `WorldHandle`。
+//! This file collects this scientist's milestone contributions and hosts the formula implementations under their name
+//! (migrated from the original `mps-formula` domain modules; the implementations live here, and the domain modules only
+//! re-export them with `pub use` so the FFI/ABI is unchanged). It does not touch Rapier / `WorldHandle`.
 
 use super::ScientistRecord;
 
-/// 本科学家的贡献记录。
+/// Contribution record of this scientist.
 #[allow(dead_code)]
 pub const SCIENTIST: ScientistRecord = ScientistRecord {
     id: "albert_einstein",
@@ -19,23 +19,24 @@ pub const SCIENTIST: ScientistRecord = ScientistRecord {
     key_constants: "E=mc²",
 };
 
-/// 该科学家名下的公式实现（从各域模块迁移而来）。
+/// Formulas attributed to this scientist (kept here as `pub use` forwards or as the
+/// single implementation when no topical module owns the law yet).
 pub mod formulas {
 
     use crate::error::*;
     use crate::math::*;
 
-    pub const G: f64 = 6.67430e-11;
-    const HAWKING_HBAR: f64 = 1.054_571_817e-34;
-    const HAWKING_KB: f64 = 1.380_649e-23;
+    pub const G: f64 = crate::constants::G;
+    const HAWKING_HBAR: f64 = crate::constants::H_BAR;
+    const HAWKING_KB: f64 = crate::constants::K_B;
     const METRES_PER_MEGAPARSEC: f64 = 1.0e6 * METRES_PER_PARSEC;
     const METRES_PER_PARSEC: f64 = 3.085_677_581_491_367e16;
-    pub const SPEED_OF_LIGHT: f64 = 299_792_458.0;
+    pub const SPEED_OF_LIGHT: f64 = crate::constants::C;
 
     /// Kerr metric horizon radii.
     /// Returns (r_outer, r_inner) where r = GM/c^2 +- sqrt((GM/c^2)^2 - a^2)
     pub fn kerr_horizon_radii(mass: f64, spin_parameter: f64, g: f64) -> Option<(f64, f64)> {
-        let c = 299_792_458.0;
+        let c = crate::constants::C;
         if !mass.is_finite()
             || mass <= 0.0
             || !spin_parameter.is_finite()
@@ -60,7 +61,7 @@ pub mod formulas {
         polar_angle: f64,
         g: f64,
     ) -> Option<f64> {
-        let c = 299_792_458.0;
+        let c = crate::constants::C;
         if !mass.is_finite()
             || mass <= 0.0
             || !spin_parameter.is_finite()
@@ -88,7 +89,7 @@ pub mod formulas {
         theta: f64,
         g: f64,
     ) -> Option<f64> {
-        let c = 299_792_458.0;
+        let c = crate::constants::C;
         if !mass.is_finite()
             || mass <= 0.0
             || !spin_parameter.is_finite()
@@ -109,7 +110,7 @@ pub mod formulas {
 
     /// Innermost Stable Circular Orbit (ISCO) for Schwarzschild: 6 M (3 R_s)
     pub fn schwarzschild_isco(mass: f64, g: f64) -> Option<f64> {
-        let c = 299_792_458.0;
+        let c = crate::constants::C;
         if !mass.is_finite() || mass <= 0.0 || !g.is_finite() || g <= 0.0 {
             return None;
         }
@@ -121,7 +122,7 @@ pub mod formulas {
     /// where Z1 = 1 + (1 - a^2)^(1/3) * ((1+a)^(1/3) + (1-a)^(1/3))
     /// Z2 = sqrt(3*a^2 + Z1^2)
     pub fn kerr_isco(mass: f64, spin_parameter: f64, g: f64, prograde: bool) -> Option<f64> {
-        let c = 299_792_458.0;
+        let c = crate::constants::C;
         if !mass.is_finite()
             || mass <= 0.0
             || !spin_parameter.is_finite()
@@ -152,7 +153,7 @@ pub mod formulas {
 
     /// Gravitational redshift: z = 1 / sqrt(1 - R_s / r) - 1
     pub fn gravitational_redshift(mass: f64, radius: f64, g: f64) -> Option<f64> {
-        let c = 299_792_458.0;
+        let c = crate::constants::C;
         if !mass.is_finite() || mass <= 0.0 || !radius.is_finite() || !g.is_finite() || g <= 0.0 {
             return None;
         }
@@ -165,7 +166,7 @@ pub mod formulas {
 
     /// Reissner-Nordstrom horizon radii: r = m +- sqrt(m^2 - Q^2)
     pub fn reissner_nordstrom_horizons(mass: f64, charge: f64, g: f64) -> Option<(f64, f64)> {
-        let c = 299_792_458.0;
+        let c = crate::constants::C;
         let k = 8.9875517923e9;
         if !mass.is_finite()
             || mass <= 0.0
@@ -193,8 +194,8 @@ pub mod formulas {
         chirp_mass_kg: f64,
         orbital_frequency: f64,
     ) -> Option<f64> {
-        let g = 6.67430e-11;
-        let c = 299_792_458.0;
+        let g = crate::constants::G;
+        let c = crate::constants::C;
         if !distance.is_finite()
             || distance <= 0.0
             || !chirp_mass_kg.is_finite()
@@ -219,8 +220,8 @@ pub mod formulas {
 
     /// GW frequency evolution: df/dt ∝ f^(11/3)
     pub fn gw_frequency_derivative(frequency: f64, chirp_mass_kg: f64) -> Option<f64> {
-        let g = 6.67430e-11;
-        let c = 299_792_458.0;
+        let g = crate::constants::G;
+        let c = crate::constants::C;
         if !frequency.is_finite()
             || frequency <= 0.0
             || !chirp_mass_kg.is_finite()
@@ -243,7 +244,7 @@ pub mod formulas {
         relative_velocity: f64,
         approaching: bool,
     ) -> Option<f64> {
-        let c = 299_792_458.0;
+        let c = crate::constants::C;
         if !source_frequency.is_finite()
             || source_frequency <= 0.0
             || !relative_velocity.is_finite()
@@ -266,7 +267,7 @@ pub mod formulas {
         source_frequency: f64,
         relative_velocity: f64,
     ) -> Option<f64> {
-        let c = 299_792_458.0;
+        let c = crate::constants::C;
         if !source_frequency.is_finite()
             || source_frequency <= 0.0
             || !relative_velocity.is_finite()
@@ -286,8 +287,8 @@ pub mod formulas {
         dist_source: f64,
         dist_ls: f64,
     ) -> Option<f64> {
-        let g = 6.67430e-11;
-        let c = 299_792_458.0;
+        let g = crate::constants::G;
+        let c = crate::constants::C;
         if !mass_kg.is_finite()
             || mass_kg <= 0.0
             || !dist_lens.is_finite()
@@ -324,8 +325,8 @@ pub mod formulas {
         spin_parameter: f64,
         orbital_radius: f64,
     ) -> Option<f64> {
-        let g = 6.67430e-11;
-        let c = 299_792_458.0;
+        let g = crate::constants::G;
+        let c = crate::constants::C;
         if !mass_kg.is_finite()
             || mass_kg <= 0.0
             || !spin_parameter.is_finite()
@@ -410,7 +411,7 @@ pub mod formulas {
     /// Returns seconds until coalescence.  For reference, a 1.4 Msun + 1.4 Msun
     /// binary at f_gw = 100 Hz has t_c ≈ 2.2 s.
     pub fn gw_inspiral_time_to_coalescence(chirp_mass_kg: f64, f_gw_hz: f64) -> Option<f64> {
-        const G: f64 = 6.67430e-11;
+        const G: f64 = crate::constants::G;
         if !finite_positive(chirp_mass_kg) || !finite_positive(f_gw_hz) {
             set_error(ERR_INVALID_ARGUMENT, "bad GW t_c args");
             return None;
@@ -612,11 +613,12 @@ pub mod formulas {
         Some(3.0 * n_atoms * r * x * x * ex / (ex - 1.0).powi(2))
     }
 
-    const ALBERT_PLANCK_H: f64 = 6.62607015e-34;
+    const ALBERT_PLANCK_H: f64 = crate::constants::H_PLANCK;
 
     /// Photoelectric threshold frequency: f₀ = W / h, where W is the work function.
-    /// Einstein (1905)——对光电效应的解释：光子能量必须超过金属功函数
-    /// 才能打出电子，阈值频率由 W = h·f₀ 决定。
+    /// Einstein (1905) — the explanation of the photoelectric effect: a photon's energy must
+    /// exceed the metal's work function to eject an electron, and the threshold frequency follows
+    /// from W = h·f₀.
     pub fn photoelectric_threshold(work_function: f64) -> Option<f64> {
         if !work_function.is_finite() || work_function <= 0.0 {
             return None;

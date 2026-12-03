@@ -9,7 +9,7 @@ use crate::ffi::{
 
 use crate::math::{KahanSum, finite_non_negative, finite_positive};
 
-const STEFAN_BOLTZMANN: f64 = 5.670_374_419e-8;
+const STEFAN_BOLTZMANN: f64 = crate::constants::SIGMA_SB;
 const MAX_FEM_NODES: u32 = 1_000_000;
 const MAX_FEM_EDGES: u32 = 2_000_000;
 
@@ -763,26 +763,26 @@ pub fn van_der_waals_critical_point(a: f64, b: f64) -> Option<(f64, f64, f64)> {
 pub use crate::scientists::ludwig_boltzmann::formulas::maxwell_relation_1;
 
 // ---------------------------------------------------------------------------
-// Enthalpy — 实现迁至 `scientists::willard_gibbs::formulas`，
-// 此处仅 `pub use` 重导出以保持 `mps_formula::thermodynamics::*` 路径稳定。
+// Enthalpy — implementation moved to `scientists::willard_gibbs::formulas`,
+// only re-exported here with `pub use`, to keep the `mps_formula::thermodynamics::*` path stable.
 // ---------------------------------------------------------------------------
 pub use crate::scientists::willard_gibbs::formulas::enthalpy;
 
 // ---------------------------------------------------------------------------
-// Helmholtz free energy — 实现迁至 `scientists::hermann_von_helmholtz::formulas`，
-// 此处仅 `pub use` 重导出以保持 `mps_formula::thermodynamics::*` 路径稳定。
+// Helmholtz free energy — implementation moved to `scientists::hermann_von_helmholtz::formulas`,
+// only re-exported here with `pub use`, to keep the `mps_formula::thermodynamics::*` path stable.
 // ---------------------------------------------------------------------------
 pub use crate::scientists::hermann_von_helmholtz::formulas::helmholtz_free_energy;
 
 // ---------------------------------------------------------------------------
-// Gibbs free energy — 实现迁至 `scientists::willard_gibbs::formulas`，
-// 此处仅 `pub use` 重导出以保持 `mps_formula::thermodynamics::*` 路径稳定。
+// Gibbs free energy — implementation moved to `scientists::willard_gibbs::formulas`,
+// only re-exported here with `pub use`, to keep the `mps_formula::thermodynamics::*` path stable.
 // ---------------------------------------------------------------------------
 pub use crate::scientists::willard_gibbs::formulas::gibbs_free_energy;
 
 // ---------------------------------------------------------------------------
-// Joule-Thomson effect — 实现迁至 `scientists::james_thomson::formulas`，
-// 此处仅 `pub use` 重导出以保持 `mps_formula::thermodynamics::*` 路径稳定。
+// Joule-Thomson effect — implementation moved to `scientists::james_thomson::formulas`,
+// only re-exported here with `pub use`, to keep the `mps_formula::thermodynamics::*` path stable.
 // ---------------------------------------------------------------------------
 pub use crate::scientists::james_thomson::formulas::joule_thomson_coefficient;
 pub use crate::scientists::james_thomson::formulas::joule_thomson_inversion_temperature;
@@ -792,14 +792,14 @@ pub use crate::scientists::james_thomson::formulas::joule_thomson_inversion_temp
 // ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
-// Debye heat capacity — 实现迁至 `scientists::peter_debye::formulas`，
-// 此处仅 `pub use` 重导出以保持 `mps_formula::thermodynamics::*` 路径稳定。
+// Debye heat capacity — implementation moved to `scientists::peter_debye::formulas`,
+// only re-exported here with `pub use`, to keep the `mps_formula::thermodynamics::*` path stable.
 // ---------------------------------------------------------------------------
 pub use crate::scientists::peter_debye::formulas::debye_heat_capacity_low_t;
 
 // ---------------------------------------------------------------------------
-// Einstein heat capacity — 实现迁至 `scientists::albert_einstein::formulas`，
-// 此处仅 `pub use` 重导出以保持 `mps_formula::thermodynamics::*` 路径稳定。
+// Einstein heat capacity — implementation moved to `scientists::albert_einstein::formulas`,
+// only re-exported here with `pub use`, to keep the `mps_formula::thermodynamics::*` path stable.
 // ---------------------------------------------------------------------------
 pub use crate::scientists::albert_einstein::formulas::einstein_heat_capacity;
 

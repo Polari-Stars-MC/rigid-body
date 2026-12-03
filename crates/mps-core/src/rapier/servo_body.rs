@@ -1,4 +1,4 @@
-//! PD/PID servo body — a **sixth body type** alongside rigid bodies, soft bodies,
+//! PD/PID servo body —a **sixth body type** alongside rigid bodies, soft bodies,
 //! character bodies, sensor zones and vehicles. A servo body is a dynamic rigid
 //! body driven by a rapier `PdController` or `PidController` toward a target pose
 //! (position + rotation) and/or target velocities. Each `servo_body_update` step
@@ -6,16 +6,18 @@
 //! target and writes it back via `set_linvel`/`set_angvel`, so the body is
 //! *driven* toward its target by the solver rather than kinematically snapped.
 //!
-//! This is a pure `mps-core` composition layer — rapier's `control` module
+//! This is a pure `mps-core` composition layer —rapier's `control` module
 //! already provides `PdController`/`PidController`; no fork changes.
 //!
 //! Driving model (per step):
-//! 1. `world_step(world, dt)` — advances the body and resolves contacts.
-//! 2. `servo_body_update(world, id, dt)` — computes the PD/PID correction and
+//! 1. `world_step(world, dt)` —advances the body and resolves contacts.
+//! 2. `servo_body_update(world, id, dt)` —computes the PD/PID correction and
 //!    writes the corrected linear/angular velocity back to the body.
 //!
 //! Typical uses: spacecraft attitude control (RCS/reaction-wheel abstraction),
 //! robotic arm joints, active stabilization, hover/seek behaviors.
+
+use crate::rapier::ffi::types::{world_mut, world_ref};
 
 use rapier3d::control::{PdController, PdController as RapierPdController, PidController};
 use rapier3d::math::{Rotation, Vector};
@@ -105,7 +107,7 @@ pub extern "C" fn servo_body_create(
     axes: u8,
 ) -> u32 {
     ffi_guard(u32::MAX, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return u32::MAX;
         };
@@ -128,6 +130,10 @@ pub extern "C" fn servo_body_create(
         let mut builder = RigidBodyBuilder::new(RigidBodyType::Dynamic);
         builder = builder.translation(vec3_to_rapier(translation));
         let body = world.inner.bodies.insert(builder.build());
+        world
+            .inner
+            .live_bodies
+            .insert(crate::rapier::ffi::pack_rigid_body_handle(body));
         let collider = ColliderBuilder::new(shape_from_desc(shape)).build();
         world
             .inner
@@ -164,7 +170,7 @@ pub extern "C" fn servo_body_set_target_position(
     position: Vec3,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -197,7 +203,7 @@ pub extern "C" fn servo_body_set_target_rotation(
     rotation: Quat,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -241,7 +247,7 @@ pub extern "C" fn servo_body_set_target_velocity(
     velocity: Vec3,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -273,7 +279,7 @@ pub extern "C" fn servo_body_set_target_angular_velocity(
     velocity: Vec3,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -306,7 +312,7 @@ pub extern "C" fn servo_body_set_target_angular_velocity(
 #[unsafe(no_mangle)]
 pub extern "C" fn servo_body_update(world: *mut WorldHandle, id: u32, dt: f64) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -335,7 +341,7 @@ pub extern "C" fn servo_body_update(world: *mut WorldHandle, id: u32, dt: f64) -
         };
         // Write the corrected velocity back. `rigid_body_correction` returns a
         // velocity *change* (Δv), so we add it to the body's current velocity.
-        // wake_up=false avoids unnecessary island wake cascades — the body is
+        // wake_up=false avoids unnecessary island wake cascades —the body is
         // already awake (we just stepped it) and the servo runs every frame.
         body.set_linvel(body.linvel() + correction.linvel, false);
         body.set_angvel(body.angvel() + correction.angvel, false);
@@ -355,7 +361,7 @@ pub extern "C" fn servo_body_get_translation(
     out: *mut Vec3,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -386,7 +392,7 @@ pub extern "C" fn servo_body_get_velocity(
     out: *mut Vec3,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -418,7 +424,7 @@ pub extern "C" fn servo_body_get_rigid_body_handle(
     id: u32,
 ) -> RigidBodyHandleRaw {
     ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return 0;
         };
@@ -442,7 +448,7 @@ pub extern "C" fn servo_body_get_rigid_body_handle(
 #[unsafe(no_mangle)]
 pub extern "C" fn servo_body_destroy(world: *mut WorldHandle, id: u32) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };

@@ -244,7 +244,7 @@ pub use layout::CommandType;
 // ---------------------------------------------------------------------------
 
 /// Magic number identifying a valid arena: "MPS_AREN"
-pub const ARENA_MAGIC: u64 = 0x4D50535F4152454E;
+pub const MPS_CORE_ARENA_MAGIC: u64 = 0x4D50535F4152454E;
 
 /// Current arena layout version — increment when layout changes.
 ///
@@ -262,21 +262,21 @@ pub const MPS_ARENA_VERSION: u32 = 2;
 pub use MPS_ARENA_VERSION as ARENA_VERSION;
 
 /// Strides (must match Java side exactly)
-pub const BODY_SLOT_STRIDE: u32 = 96;
+pub const MPS_CORE_BODY_SLOT_STRIDE: u32 = 96;
 pub const COLLIDER_SLOT_STRIDE: u32 = 80;
-pub const CMD_SLOT_STRIDE: u32 = 32;
+pub const MPS_CORE_CMD_SLOT_STRIDE: u32 = 32;
 pub const EVENT_SLOT_STRIDE: u32 = 64;
 
 /// Header size in bytes
-pub const HEADER_SIZE: usize = 128;
+pub const MPS_CORE_HEADER_SIZE: usize = 128;
 
 /// Upper bounds for arena capacities — defense against absurd FFI requests.
-pub const MAX_ARENA_BODIES: u32 = 1_000_000;
-pub const MAX_ARENA_COLLIDERS: u32 = 1_000_000;
-pub const MAX_ARENA_EVENTS: u32 = 1_000_000;
-pub const MAX_ARENA_COMMANDS: u32 = 1_000_000;
+pub const MPS_CORE_MAX_ARENA_BODIES: u32 = 1_000_000;
+pub const MPS_CORE_MAX_ARENA_COLLIDERS: u32 = 1_000_000;
+pub const MPS_CORE_MAX_ARENA_EVENTS: u32 = 1_000_000;
+pub const MPS_CORE_MAX_ARENA_COMMANDS: u32 = 1_000_000;
 /// Hard cap on the total arena allocation (256 MiB).
-pub const MAX_ARENA_TOTAL_BYTES: usize = 256 * 1024 * 1024;
+pub const MPS_CORE_MAX_ARENA_TOTAL_BYTES: usize = 256 * 1024 * 1024;
 
 /// Integration params region: dt(8) + solver_iterations(4) + ccd_substeps(4) + gravity(24)
 pub const INTEGRATION_PARAMS_SIZE: usize = 40;
@@ -343,18 +343,26 @@ pub struct SharedPhysicsArena {
     pub(super) event_write: AtomicU32,
     /// Event ring read index (Java reads from this)
     pub(super) event_read: AtomicU32,
-    /// 上一帧 `flush_all_bodies` 实际写入的 body 数（即"上次的
-    /// active_count"）。M3 优化用：下一帧若 active_count 缩水到这个数
-    /// 以内，只在 `[ curr_count .. prev_count ]` 区间清零一次，省去
-    /// 旧的 `for i in curr_count..max_bodies { clear_body_slot(i); }`
-    /// 逐 slot 清零（性能分析.MD §11.3 M3 落地）。
-    /// 初始 0 —— `alloc_zeroed` 已保证全部 body slot 的 generation=0。
-    /// 用 `AtomicU32` 而非 plain `u32` 是因为 `flush_all_bodies` 接收
-    /// `&self`（arena 同时由 Java 跨线程读，结构体整体 `Sync`），与既有
-    /// `event_write` / `event_read` 一致用 `Relaxed` load/store。
+    /// The number of bodies the previous frame's `flush_all_bodies` actually wrote (i.e.
+    /// the "previous active_count"). Used by the M3 optimisation: if the next frame's
+    /// active_count shrinks to at most this number, only the
+    /// `[ curr_count .. prev_count ]` range is zeroed once, replacing the old
+    /// `for i in curr_count..max_bodies { clear_body_slot(i); }` per-slot zeroing
+    /// (PERFORMANCE_ANALYSIS.MD §11.3, M3 landing).
+    /// Starts at 0 — `alloc_zeroed` already guarantees generation=0 for every body slot.
+    /// It is an `AtomicU32` rather than a plain `u32` because `flush_all_bodies` takes
+    /// `&self` (the arena is also read by Java across threads, and the struct is `Sync`
+    /// as a whole), and it uses `Relaxed` load/store like the existing `event_write` /
+    /// `event_read`.
     pub(super) prev_body_active_count: AtomicU32,
-    /// 上一帧 `flush_all_colliders` 实际写入的 collider 数——同 body
-    /// 的 prev_body_active_count 语义（L4：collider 端的尾清零优化）。
+    /// Events dropped because the ring was full. Read by
+    /// world_get_shared_arena_dropped; the step path never reports a full
+    /// ring through the thread-local error slot, because a successful
+    /// world_step must not leave a stale ERR_CAPACITY behind.
+    pub(super) dropped_events: AtomicU32,
+    /// The number of colliders the previous frame's `flush_all_colliders` actually wrote
+    /// — the same semantics as the body-side prev_body_active_count (L4: the collider-side
+    /// tail-zeroing optimisation).
     pub(super) prev_collider_active_count: AtomicU32,
 }
 
@@ -368,30 +376,30 @@ impl SharedPhysicsArena {
     ///
     /// Returns the arena and the raw pointer (for passing to Java), or `None`
     /// if a capacity exceeds `MAX_ARENA_*`, the total size exceeds
-    /// `MAX_ARENA_TOTAL_BYTES`, or the allocation fails.
+    /// `MPS_CORE_MAX_ARENA_TOTAL_BYTES`, or the allocation fails.
     pub fn new(
         max_bodies: u32,
         max_colliders: u32,
         max_events: u32,
         max_commands: u32,
     ) -> Option<Self> {
-        if max_bodies > MAX_ARENA_BODIES
-            || max_colliders > MAX_ARENA_COLLIDERS
-            || max_events > MAX_ARENA_EVENTS
-            || max_commands > MAX_ARENA_COMMANDS
+        if max_bodies > MPS_CORE_MAX_ARENA_BODIES
+            || max_colliders > MPS_CORE_MAX_ARENA_COLLIDERS
+            || max_events > MPS_CORE_MAX_ARENA_EVENTS
+            || max_commands > MPS_CORE_MAX_ARENA_COMMANDS
         {
             return None;
         }
 
         // Capacity caps above keep every product well inside usize range.
-        let body_slots_size = max_bodies as usize * BODY_SLOT_STRIDE as usize;
+        let body_slots_size = max_bodies as usize * MPS_CORE_BODY_SLOT_STRIDE as usize;
         let collider_slots_size = max_colliders as usize * COLLIDER_SLOT_STRIDE as usize;
         let body_handle_map_size = max_bodies as usize * 8; // u64 per body
         let force_report_size = 32 * 32; // 32 slots × 32 bytes (ForceLawType 0..31)
-        let cmd_ring_size = max_commands as usize * CMD_SLOT_STRIDE as usize;
+        let cmd_ring_size = max_commands as usize * MPS_CORE_CMD_SLOT_STRIDE as usize;
         let event_ring_size = max_events as usize * EVENT_SLOT_STRIDE as usize;
 
-        let total_size = HEADER_SIZE
+        let total_size = MPS_CORE_HEADER_SIZE
             + body_slots_size
             + collider_slots_size
             + body_handle_map_size
@@ -400,7 +408,7 @@ impl SharedPhysicsArena {
             + FORCE_SUMMARY_SIZE
             + cmd_ring_size
             + event_ring_size;
-        if total_size > MAX_ARENA_TOTAL_BYTES {
+        if total_size > MPS_CORE_MAX_ARENA_TOTAL_BYTES {
             return None;
         }
 
@@ -410,7 +418,7 @@ impl SharedPhysicsArena {
             return None;
         }
 
-        let body_slots_offset = HEADER_SIZE;
+        let body_slots_offset = MPS_CORE_HEADER_SIZE;
         let collider_slots_offset = body_slots_offset + body_slots_size;
         let body_handle_map_offset = collider_slots_offset + collider_slots_size;
         let force_report_offset = body_handle_map_offset + body_handle_map_size;
@@ -421,16 +429,16 @@ impl SharedPhysicsArena {
 
         // Write header
         unsafe {
-            (ptr as *mut u64).write_unaligned(ARENA_MAGIC);
+            (ptr as *mut u64).write_unaligned(MPS_CORE_ARENA_MAGIC);
             (ptr.add(8) as *mut u32).write_unaligned(MPS_ARENA_VERSION);
             (ptr.add(12) as *mut u32).write_unaligned(0);
             (ptr.add(16) as *mut u32).write_unaligned(max_bodies);
             (ptr.add(20) as *mut u32).write_unaligned(max_colliders);
             (ptr.add(24) as *mut u32).write_unaligned(max_events);
             (ptr.add(28) as *mut u32).write_unaligned(max_commands);
-            (ptr.add(48) as *mut u32).write_unaligned(BODY_SLOT_STRIDE);
+            (ptr.add(48) as *mut u32).write_unaligned(MPS_CORE_BODY_SLOT_STRIDE);
             (ptr.add(52) as *mut u32).write_unaligned(COLLIDER_SLOT_STRIDE);
-            (ptr.add(56) as *mut u32).write_unaligned(CMD_SLOT_STRIDE);
+            (ptr.add(56) as *mut u32).write_unaligned(MPS_CORE_CMD_SLOT_STRIDE);
             (ptr.add(60) as *mut u32).write_unaligned(EVENT_SLOT_STRIDE);
             // Region offsets (Java reads these instead of recomputing)
             (ptr.add(OFF_BODY_HANDLE_MAP) as *mut u64)
@@ -445,6 +453,7 @@ impl SharedPhysicsArena {
         }
 
         Some(Self {
+            dropped_events: AtomicU32::new(0),
             ptr,
             size: total_size,
             body_slots_offset,

@@ -20,6 +20,8 @@
 //! `error.rs` (`ERR_OK = 0` on success) and never panic across the FFI
 //! boundary.
 
+use crate::rapier::ffi::types::world_mut;
+
 use mps_formula::disasters::{AIR_DENSITY_SEA_LEVEL, wind_drag_force};
 use mps_formula::volcano::{
     AMBIENT_TEMPERATURE, BOMB_RADIUS, BOMB_SPEED, PlumeParams, ROCK_DENSITY, body_heating_rate,
@@ -125,7 +127,7 @@ pub extern "C" fn volcano_add(
     out_id: *mut u32,
 ) -> u8 {
     ffi_guard(ERR_INTERNAL as u8, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return ERR_NULL_POINTER as u8;
         };
@@ -191,7 +193,7 @@ pub extern "C" fn volcano_add(
 #[unsafe(no_mangle)]
 pub extern "C" fn volcano_remove(world: *mut WorldHandle, id: u32) -> u8 {
     ffi_guard(ERR_INTERNAL as u8, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return ERR_NULL_POINTER as u8;
         };
@@ -214,7 +216,7 @@ pub extern "C" fn volcano_remove(world: *mut WorldHandle, id: u32) -> u8 {
 #[unsafe(no_mangle)]
 pub extern "C" fn volcano_clear(world: *mut WorldHandle) -> u8 {
     ffi_guard(ERR_INTERNAL as u8, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return ERR_NULL_POINTER as u8;
         };
@@ -234,7 +236,7 @@ pub extern "C" fn volcano_clear(world: *mut WorldHandle) -> u8 {
 #[unsafe(no_mangle)]
 pub extern "C" fn volcano_advance(world: *mut WorldHandle, dt: f64) -> u8 {
     ffi_guard(ERR_INTERNAL as u8, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return ERR_NULL_POINTER as u8;
         };
@@ -271,7 +273,7 @@ pub extern "C" fn volcano_sample_flow(
     out_flow: *mut Vec3,
 ) -> u8 {
     ffi_guard(ERR_INTERNAL as u8, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return ERR_NULL_POINTER as u8;
         };
@@ -314,7 +316,7 @@ pub extern "C" fn volcano_sample_temperature(
     out_temp: *mut f64,
 ) -> u8 {
     ffi_guard(ERR_INTERNAL as u8, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return ERR_NULL_POINTER as u8;
         };
@@ -357,7 +359,7 @@ pub extern "C" fn volcano_body_temperature(
     out_temp: *mut f64,
 ) -> u8 {
     ffi_guard(ERR_INTERNAL as u8, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return ERR_NULL_POINTER as u8;
         };
@@ -392,7 +394,7 @@ pub extern "C" fn volcano_set_body_temperature(
     temperature: f64,
 ) -> u8 {
     ffi_guard(ERR_INTERNAL as u8, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return ERR_NULL_POINTER as u8;
         };
@@ -463,7 +465,7 @@ pub extern "C" fn volcano_apply(
     out_melted_count: *mut u32,
 ) -> u8 {
     ffi_guard(ERR_INTERNAL as u8, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return ERR_NULL_POINTER as u8;
         };

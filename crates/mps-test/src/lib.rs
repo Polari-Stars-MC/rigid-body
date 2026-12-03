@@ -1,20 +1,24 @@
 // mps-test - extracted integration tests for mps-core physics engine
 // Each module mirrors a rapier submodule from mps-core
 
-// 这个 crate 只是在 `cfg(test)` 下才有内容：它的全部产出都是 `#[test]`
-// 函数，而 `#[test]` 函数**只在测试构建里存在**。于是非测试构建（`cargo build
-// -p mps-test`，以及 `clippy --all-targets` 顺带编出的那个 lib 目标）里模块
-// 检索不到任何使用者，会报 unused_imports / dead_code。
+// This crate only has content under `cfg(test)`: everything it produces is a
+// `#[test]` function, and `#[test]` functions **exist only in a test build**. So in a
+// non-test build (`cargo build -p mps-test`, plus the lib target that
+// `clippy --all-targets` compiles on the side) no module finds a user and the build
+// reports unused_imports / dead_code.
 //
-// 这两条 lint 在这个构建模式下没有意义——不是「有死代码要清」，而是「整个
-// crate 在这个模式下本来就该是空的」。所以按 not(test) 精确豁免，**不用**
-// 无条件 allow：测试构建（也就是唯一有意义的构建）里这两条 lint 照常生效，
-// 真出现了未使用的 import 一样会红。
+// Those two lints are meaningless in this build mode — this is not "there is dead
+// code to clean up", it is "the whole crate is supposed to be empty in this mode".
+// So they are exempted precisely under not(test), **without** an unconditional
+// allow: in a test build (the only meaningful one) both lints still apply, and a
+// genuinely unused import still fails the build.
 //
-// 另一条路是把各文件的顶层 `#[test]` 收进 `#[cfg(test)] mod tests { … }`
-// （库里 130/155 个文件是这么写的，这是约定）。但剩下 21 个偏离文件里有
-// 跨文件引用的顶层 helper，整体搬迁会同时改掉测试全名，收益只到 lint 这一层，
-// 不值得。真要在结构上统一，应当单开一轮做全量迁移。
+// The other route is to move each file's top-level `#[test]` items into
+// `#[cfg(test)] mod tests { … }` (130 of the 155 files in the crate do this; it is
+// the convention). But the remaining 21 deviating files hold cross-file top-level
+// helpers, so a wholesale move would rename the tests at the same time, and the
+// benefit stops at the lint layer — not worth it. A real structural unification
+// should be its own full-migration round.
 #![cfg_attr(not(test), allow(unused_imports, dead_code))]
 
 pub mod cosmos {
@@ -78,6 +82,7 @@ pub mod rapier {
     pub mod collision_mode;
     pub mod compat;
     pub mod conservation_laws;
+    pub mod constants;
     pub mod contact_mechanics;
     pub mod continuum;
     pub mod control_theory;
@@ -108,11 +113,13 @@ pub mod rapier {
     pub mod fracture_mesh;
     pub mod galaxy_data;
     pub mod stellar_bodies;
-    // 真实物理验证系列：摩擦/恢复系数能量学（库仑锥 + 反弹速度比 + 静摩擦保持）
+    // Real-physics validation series: friction / restitution energetics (Coulomb
+    // cone + bounce speed ratio + static-friction hold)
     pub mod friction_restitution_energy;
     pub mod galactic_dynamics;
     pub mod granular;
-    // 真实物理验证系列：颗粒休止角（摩擦单调性 + 对称/守恒）
+    // Real-physics validation series: granular angle of repose (friction
+    // monotonicity + symmetry / conservation)
     pub mod granular_repose;
     pub mod gravitational_models;
     pub mod hair;
@@ -178,23 +185,25 @@ pub mod rapier {
     pub mod wave_optics;
     pub mod world;
 
-    // CI守门测试：跨 crate 模块镜像对齐 (OPTIMIZATION.md §8)。
+    // CI guard test: cross-crate module mirror alignment (OPTIMIZATION.md §8).
     pub mod verify_module_mirror;
-    // ABI 锁定测试：pin shared_arena constants (OPTIMIZATION.md §10)。
+    // ABI lock test: pin shared_arena constants (OPTIMIZATION.md §10).
     pub mod arena_compat;
-    // 跨 crate 错误码一致性 (OPTIMIZATION.md §1 可选加固)。
+    // Cross-crate error-code consistency (OPTIMIZATION.md §1, optional hardening).
     pub mod error_consistency;
-    // 跨 crate 版本锁定 (ARENA_VERSION ↔ ABI_VERSION, OPTIMIZATION.md §N6)。
+    // Cross-crate version lock (ARENA_VERSION ↔ ABI_VERSION, OPTIMIZATION.md §N6).
     pub mod version_consistency;
-    // mps-web metrics.rs ↔ source counts 同步 (OPTIMIZATION.md §N3)。
+    // mps-web metrics.rs ↔ source counts sync (OPTIMIZATION.md §N3).
     pub mod verify_metrics_sync;
 }
 
-// mps-ffm 探针库契约守门（公式层 JNI/FFM 兼容性）——不属于 rapier 镜像树。
+// mps-ffm probe-library contract guard (formula-layer JNI/FFM compatibility) — not
+// part of the rapier mirror tree.
 pub mod ffm_probe;
 
-// 文档索引一致性守门（docs/ 可达性、相对链接、文档数字一致性
-// docs 指针）——不属于 rapier 镜像树。
+// Documentation index consistency guard (docs/ reachability, relative links,
+// documentation number consistency, docs pointers) — not part of the rapier mirror
+// tree.
 pub mod docs_index_consistency;
 
 // mps-web locale coverage guard — kept outside source crates per repository rules.
@@ -205,12 +214,17 @@ pub mod web_i18n_coverage;
 // `#[cfg(feature = ...)]` block compiles out.
 pub mod abi_symbols;
 
-//  守门：源 crate 不得内联 #[cfg(test)] 模块（测试一律住 mps-test）。
+// Guard: a source crate must not inline a #[cfg(test)] module (tests live in mps-test).
 pub mod no_inline_cfg_test;
 
-// 每个 extern "C" 必须套 ffi_guard/ffi_scalar（AGENTS.md 硬性规定）——
-// 跨整个 rapier 树 + cosmos ffi 的横向审计，不属于镜像树。
+// Every extern "C" entry must be wrapped in ffi_guard/ffi_scalar (AGENTS.md hard
+// rule) — a cross-cutting audit of the whole rapier tree + the cosmos ffi, not part
+// of the mirror tree.
 pub mod verify_ffi_guard;
+
+// English-only comment rule (AGENTS.md §3) as a non-blocking ratchet: the
+// current amount of CJK text is frozen and may only go down.
+pub mod comment_language;
 
 // Java fixture declarations must remain exact matches for JNI macro exports.
 pub mod jni_signature_consistency;
@@ -220,6 +234,11 @@ pub mod jni_signature_consistency;
 // builder handle must survive `cosmosBuilderLockTranslations`.
 pub mod jni_null_args;
 
-// 精度阶梯对比：f64 / i128 / robust / 精确有理数 的精度·速度·内存，
-// 是  的落地守门。跨精度层，不属于镜像树。
+// Element counts on the JNI / C ABI boundary: an inconsistent pointer/count pair must
+// be rejected by an explicit upper bound before the first read.
+pub mod jni_arg_bounds;
+
+// Precision-ladder comparison: precision, speed and memory of f64 / i128 / robust /
+// exact rationals — the landing guard for that decision. Crosses precision layers and
+// is not part of the mirror tree.
 pub mod precision_ladder;

@@ -9,6 +9,53 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
+/* -------------------------------------------------------------------------
+ * Feature-gated exports - NOT part of the default build
+ *
+ * Every symbol listed below is declared by this header but defined only when
+ * the named Cargo feature is enabled, so the default cdylib does not export
+ * it. A host that compiles against this header and links that default library
+ * fails at load time, not at compile time. Enable the feature, or do not
+ * reference the symbol.
+ *
+ * The list is generated text, kept in sync with crates/mps-test/build.rs by
+ * `cargo run -p xtask -- verify`, which fails when the two disagree.
+ *
+ * anvilkit-bridge:
+ *   anvilkit_app_apply_aero_surfaces
+ *   anvilkit_app_apply_aero_voxel_grid
+ *   anvilkit_app_apply_fluid_aabb_forces
+ *   anvilkit_app_apply_trajectory_forces
+ *   anvilkit_app_constraint_to_joint
+ *   anvilkit_app_create
+ *   anvilkit_app_create_constraint
+ *   anvilkit_app_destroy
+ *   anvilkit_app_entity_to_body
+ *   anvilkit_app_entity_to_collider
+ *   anvilkit_app_entity_to_soft_body
+ *   anvilkit_app_remove_constraint
+ *   anvilkit_app_set_material
+ *   anvilkit_app_set_transform
+ *   anvilkit_app_spawn_body
+ *   anvilkit_app_spawn_body_with_collider
+ *   anvilkit_app_spawn_soft_body
+ *   anvilkit_app_sync_to_world
+ *   anvilkit_app_update
+ *   material_elastic_collision_relative_speed
+ *   material_hertz_contact_force
+ *   material_stress_strain_linear
+ * relative-force:
+ *   rigid_body_add_force_at_local_point
+ *   rigid_body_add_force_at_local_point_flag
+ *   rigid_body_add_torque_at_local_point
+ *   rigid_body_add_torque_at_local_point_flag
+ *   world_get_relative_force_enabled
+ *   world_get_relative_force_local_point
+ *   world_remove_relative_force
+ *   world_set_relative_force_enabled
+ *   world_set_relative_force_local_point
+ * ------------------------------------------------------------------------- */
+
 
 /**
  * Upper bound on balloon particles accepted in one creation call.
@@ -42,10 +89,10 @@
 #define CLOTH_MAX_PARTICLES 262144
 
 /**
- * `collider_set_param` 的属性编号。
+ * Property numbers for `collider_set_param`.
  *
- * 与 `SOFT_PARAM_*` 是**独立的编号空间** —— 两个通道的实体类型不同，
- * 混用没有意义。
+ * This is a **separate number space** from `SOFT_PARAM_*` — the two channels have
+ * different entity types, so mixing them would be meaningless.
  */
 #define COLLIDER_PARAM_FRICTION 0
 
@@ -56,43 +103,45 @@
 #define COLLIDER_PARAM_CONTACT_FORCE_EVENT_THRESHOLD 3
 
 /**
- * 摩擦合并规则：`0`=Average, `1`=Min, `2`=Multiply, `3`=Max, `4`=ClampedSum。
+ * Friction combine rule: `0`=Average, `1`=Min, `2`=Multiply, `3`=Max, `4`=ClampedSum.
  *
- * **注意**：与专用入口 `collider_set_friction_combine_rule` 一致，越界值会被
- * 静默当作 `Average`（该入口的 `_ =>` 分支）。这是既有行为，通道沿用而不是
- * 改成拒绝 —— 改语义属于另一个决定，不该混在收敛里。
+ * **Note**: consistent with the dedicated `collider_set_friction_combine_rule`
+ * entry point, an out-of-range value is silently treated as `Average` (that entry
+ * point's `_ =>` branch). This is existing behaviour; the channel follows it rather
+ * than switching to rejection — changing the semantics is a separate decision and
+ * does not belong in a convergence change.
  */
 #define COLLIDER_PARAM_FRICTION_COMBINE_RULE 4
 
 #define COLLIDER_PARAM_RESTITUTION_COMBINE_RULE 5
 
 /**
- * 激活的事件位（bitfield，见 `active_events_from_bits`）。
+ * Active event bits (bitfield, see `active_events_from_bits`).
  */
 #define COLLIDER_PARAM_ACTIVE_EVENTS 6
 
 /**
- * 激活的钩子位（bitfield，见 `active_hooks_from_bits`）。
+ * Active hook bits (bitfield, see `active_hooks_from_bits`).
  */
 #define COLLIDER_PARAM_ACTIVE_HOOKS 7
 
 /**
- * 传感器标志（`0` = 实体，非 `0` = 传感器）。
+ * Sensor flag (`0` = solid, non-`0` = sensor).
  */
 #define COLLIDER_PARAM_SENSOR 8
 
 /**
- * `collider_set_vec3_param` 的属性编号。
+ * Property numbers for `collider_set_vec3_param`.
  */
 #define COLLIDER_VEC3_TRANSLATION 0
 
 /**
- * 旋转用四元数，走 `collider_set_quat_param`（4 个分量）。
+ * Rotation uses a quaternion, which goes through `collider_set_quat_param` (4 components).
  */
 #define COLLIDER_QUAT_ROTATION 0
 
 /**
- * `collider_set_u32x2_param` 的属性编号。
+ * Property numbers for `collider_set_u32x2_param`.
  */
 #define COLLIDER_U32X2_COLLISION_GROUPS 0
 
@@ -159,24 +208,36 @@
 #define MAGIC 1414745680
 
 /**
- * `rigid_body_set_param` 的属性编号。
+ * Hard upper bounds on the shared terrain material table.
+ *
+ * The table header comes from the host, so its counts are untrusted input: an
+ * `i32` that the native side never validated would otherwise size the vectors
+ * and the read loop. 4k materials and 64k palette entries are far above any
+ * real resource pack.
+ */
+#define MPS_MAX_GLOBAL_MATERIALS 4096
+
+#define MPS_MAX_GLOBAL_PALETTE 65536
+
+/**
+ * Property numbers for `rigid_body_set_param`.
  */
 #define RIGID_BODY_PARAM_ENABLE_CCD 0
 
 /**
- * `wake_up(strong)`：非零 = 强唤醒（清空睡眠计时器），零 = 普通唤醒。
+ * `wake_up(strong)`: non-zero = strong wake-up (clears the sleep timer), zero = normal wake-up.
  */
 #define RIGID_BODY_PARAM_WAKE_UP 1
 
 /**
- * `enabled`：暂停/恢复该体的模拟。
+ * `enabled`: pauses/resumes the simulation of this body.
  */
 #define RIGID_BODY_PARAM_ENABLED 2
 
 /**
- * `rigid_body_set_vec3_flag_param` 的属性编号。
+ * Property numbers for `rigid_body_set_vec3_flag_param`.
  *
- * **累积型（0~3）与设定型（4~6）必须分开编号**，见上面的语义分歧说明。
+ * **The accumulating kind (0~3) and the setting kind (4~6) must be numbered separately** — see the semantic split above.
  */
 #define RIGID_BODY_VEC3_ADD_FORCE 0
 
@@ -195,7 +256,7 @@
 /**
  * Magic number identifying a valid arena: "MPS_AREN"
  */
-#define ARENA_MAGIC 5571044407640212814
+#define MPS_CORE_ARENA_MAGIC 5571044407640212814
 
 /**
  * Current arena layout version — increment when layout changes.
@@ -210,34 +271,34 @@
 /**
  * Strides (must match Java side exactly)
  */
-#define BODY_SLOT_STRIDE 96
+#define MPS_CORE_BODY_SLOT_STRIDE 96
 
 #define COLLIDER_SLOT_STRIDE 80
 
-#define CMD_SLOT_STRIDE 32
+#define MPS_CORE_CMD_SLOT_STRIDE 32
 
 #define EVENT_SLOT_STRIDE 64
 
 /**
  * Header size in bytes
  */
-#define HEADER_SIZE 128
+#define MPS_CORE_HEADER_SIZE 128
 
 /**
  * Upper bounds for arena capacities — defense against absurd FFI requests.
  */
-#define MAX_ARENA_BODIES 1000000
+#define MPS_CORE_MAX_ARENA_BODIES 1000000
 
-#define MAX_ARENA_COLLIDERS 1000000
+#define MPS_CORE_MAX_ARENA_COLLIDERS 1000000
 
-#define MAX_ARENA_EVENTS 1000000
+#define MPS_CORE_MAX_ARENA_EVENTS 1000000
 
-#define MAX_ARENA_COMMANDS 1000000
+#define MPS_CORE_MAX_ARENA_COMMANDS 1000000
 
 /**
  * Hard cap on the total arena allocation (256 MiB).
  */
-#define MAX_ARENA_TOTAL_BYTES ((256 * 1024) * 1024)
+#define MPS_CORE_MAX_ARENA_TOTAL_BYTES ((256 * 1024) * 1024)
 
 /**
  * Integration params region: dt(8) + solver_iterations(4) + ccd_substeps(4) + gravity(24)
@@ -250,12 +311,13 @@
 #define FORCE_SUMMARY_SIZE 64
 
 /**
- * `soft_body_set_param` / `soft_body_get_param` 的属性编号。
+ * Property numbers for `soft_body_set_param` / `soft_body_get_param`.
  *
- * cbindgen 会把每个 `pub const u32` 导出成头文件里的 `#define SOFT_PARAM_*`，
- * 所以 C 侧不需要手工同步。但**头文件是生成物**，数值漂移只会在 rebase 时
- * 暴露，因此测试里仍逐个核对 Rust 常量与 `soft_body_param_abi_version()`
- * 的一致性（见 `crates/mps-test/src/rapier/soft_body.rs`）。
+ * cbindgen exports every `pub const u32` as a `#define SOFT_PARAM_*` in the header,
+ * so the C side needs no manual synchronisation. But **the header is generated**,
+ * so a value drift only shows up on rebase; the tests therefore still check every
+ * Rust constant against `soft_body_param_abi_version()` one by one (see
+ * `crates/mps-test/src/rapier/soft_body.rs`).
  */
 #define SOFT_PARAM_COROTATED 0
 
@@ -270,25 +332,26 @@
 #define SOFT_PARAM_ACTIVATION 5
 
 /**
- * 自碰撞接触摩擦系数 μ（需先开启自碰撞；0 ≤ μ ≤ 1）。
+ * Self-collision contact friction coefficient μ (self-collision must be enabled first; 0 ≤ μ ≤ 1).
  */
 #define SOFT_PARAM_SELF_COLLISION_FRICTION 6
 
 /**
- * 跨体碰撞接触摩擦系数 μ（需先开启跨体碰撞；0 ≤ μ ≤ 1）。
+ * Cross-body collision contact friction coefficient μ (cross-body collision must be enabled first; 0 ≤ μ ≤ 1).
  */
 #define SOFT_PARAM_CROSS_COLLISION_FRICTION 7
 
 /**
- * 体积守恒约束柔度（`0` = 硬/不可压缩）。
+ * Volume-conservation constraint compliance (`0` = hard / incompressible).
  */
 #define SOFT_PARAM_VOLUME_CONSERVATION 8
 
 /**
- * `soft_body_clear_param` 的属性编号。
+ * Property numbers for `soft_body_clear_param`.
  *
- * 复用 `set_param` 的编号空间：同一个属性"可设可清"时用同一个数字，
- * 这样宿主只需记一份属性表。
+ * They reuse the number space of `set_param`: when a property can be both set and
+ * cleared, the same number is used, so the host only has to keep one property
+ * table.
  */
 #define SOFT_CLEAR_WIND 0
 
@@ -307,7 +370,7 @@
 #define SOFT_CLEAR_COHESION 7
 
 /**
- * `soft_body_set_indexed_param` 的属性编号。
+ * Property numbers for `soft_body_set_indexed_param`.
  */
 #define SOFT_IDX_SPRING_STIFFNESS 0
 
@@ -327,18 +390,19 @@
 #define SOFT_SPRING_CUSTOM_ID 20546
 
 /**
- * 粒子云来源。
+ * Particle-cloud source.
  */
 #define TYNDALL_SOURCE_FLUID 0
 
 /**
- * 颗粒（DEM）粒子云。
+ * Granular (DEM) particle cloud.
  */
 #define TYNDALL_SOURCE_GRANULAR 1
 
 /**
- * Minecraft 维度允许的最大高度（4064 格 = 254 个 section）。
- * 地形体素网格是 16 × 世界高度 × 16，格子上限按世界最高取，不再按老版本的 256 格卡。
+ * Maximum height allowed by a Minecraft dimension (4064 blocks = 254 sections).
+ * The terrain voxel grid is 16 × world height × 16, so the cell cap follows the world
+ * height instead of sticking to the old 256-block limit.
  */
 #define MC_MAX_WORLD_HEIGHT 4064
 
@@ -363,8 +427,8 @@ enum CrossValidateAggregation
    * line contributes its difference from Newton as a *bounded* additive
    * correction (`a += correction_blend * (a_other − a_newton)`) **only**
    * if `|a_other − a_newton| / |a_newton| ≤ tolerance` — otherwise the
-   * line is vetoed. This is the user's requested "牛顿力学为主、其他
-   * 公式并行做验证修正、避免偏移太大" mode and is the default.
+   * line is vetoed. This is the requested "Newton first, other
+   * formulae cross-check and correct in parallel, offset kept small" mode and is the default.
    */
   CrossValidateAggregation_NewtonAnchored = 0,
   /**
@@ -501,7 +565,7 @@ typedef struct ColliderBuilderHandle ColliderBuilderHandle;
 typedef struct ColliderMemHandle ColliderMemHandle;
 
 /**
- * 复数（`f64` 精度）。
+ * Complex number (`f64` precision).
  */
 typedef struct Complex Complex;
 
@@ -531,7 +595,7 @@ typedef struct RigidBodyBuilderHandle RigidBodyBuilderHandle;
 typedef struct RigidBodyMemHandle RigidBodyMemHandle;
 
 /**
- * RGB 三通道亮度。
+ * RGB three-channel radiance.
  */
 typedef struct SpectralLuminance SpectralLuminance;
 
@@ -2683,7 +2747,7 @@ struct Bool material_hertz_contact_force(struct MaterialProperties material1,
  * `dir` is the chain direction (normalised internally), `joint_axis` the
  * local-space rotation axis of every revolute joint (must not be parallel to
  * `dir` — a perpendicular axis gives a planar arm). `target_angles` may be
- * null or shorter than `link_count − 1`; missing targets default to `0`.
+ * null or shorter than `link_count - 1`; missing targets default to `0`.
  *
  * # Safety
  *
@@ -3566,8 +3630,8 @@ uint8_t collider_set_friction_flag(struct WorldHandle *world,
 /**
  * Set the rolling-resistance coefficient of a collider.
  *
- * Rolling resistance opposes *rolling* — rotation about an axis lying in the
- * contact tangent plane — not sliding. Coulomb friction already stops slipping;
+ * Rolling resistance opposes *rolling* —rotation about an axis lying in the
+ * contact tangent plane —not sliding. Coulomb friction already stops slipping;
  * a ball that rolls without slipping has zero slip velocity, so without this
  * coefficient it rolls forever. Typical values: ~0.001 steel-on-steel,
  * ~0.01-0.03 tire-on-asphalt. `0.0` disables the constraint (default), which
@@ -3741,27 +3805,31 @@ uint8_t collider_set_contact_force_event_threshold_flag(struct WorldHandle *worl
 double collider_get_density(const struct WorldHandle *world, ColliderHandleRaw handle);
 
 /**
- * 已分配的 collider 属性个数。
+ * Number of collider properties allocated so far.
  *
- * 只增不减，已分配的编号永不复用。
+ * Only ever grows; an allocated number is never reused.
  */
 uint32_t collider_param_abi_version(void);
 
 /**
- * 通用 collider 标量属性写入通道。
+ * Generic collider scalar-property write channel.
  *
- * 语义与 `soft_body_set_param` 一致（ 三条规则）：
+ * Semantics match `soft_body_set_param` (the same three rules):
  *
- * 1. **失败是"不改"** —— 任何一步校验失败，collider 状态完全不变。
- * 2. **未知 `param` 返回 `ERR_INVALID_ARGUMENT`**，不静默当作 0。
- * 3. 每个 `param` 的属性名与值域见 `docs/abi-convergence.md`。
+ * 1. **Failure means "unchanged"** — if any validation step fails, the collider
+ *    state stays completely unchanged.
+ * 2. **An unknown `param` returns `ERR_INVALID_ARGUMENT`**, with no silent
+ *    treatment as 0.
+ * 3. The property name and value range of each `param` are in
+ *    `docs/abi-convergence.md`.
  *
  * # Returns
- * `Bool::TRUE` 成功；world 为 null → `ERR_NULL_POINTER`；collider 句柄无效 →
- * `ERR_NOT_FOUND`；`param` 未分配或值域非法 → `ERR_INVALID_ARGUMENT`。
+ * `Bool::TRUE` on success; world null → `ERR_NULL_POINTER`; invalid collider handle
+ * → `ERR_NOT_FOUND`; `param` unallocated or its value out of range →
+ * `ERR_INVALID_ARGUMENT`.
  *
  * # Safety
- * `world` 必须有效。
+ * `world` must be valid.
  */
 struct Bool collider_set_param(struct WorldHandle *world,
                                ColliderHandleRaw handle,
@@ -3769,13 +3837,15 @@ struct Bool collider_set_param(struct WorldHandle *world,
                                double value);
 
 /**
- * `u8` 返回变体，语义同 [`collider_set_param`]。
+ * The `u8`-returning variant; semantics as in [`collider_set_param`].
  *
- * 专用入口里有 8 个各有自己的 `_flag` 变体（`collider_set_friction_flag` 等）。
- * 通道只提供一个统一包装，而不是重复 8 次 —— 这正是收敛要省掉的东西。
+ * Among the dedicated entry points, 8 each have their own `_flag` variant
+ * (`collider_set_friction_flag` and friends). The channel provides one uniform
+ * wrapper instead of repeating it 8 times — exactly what the convergence is meant
+ * to remove.
  *
  * # Safety
- * 同 [`collider_set_param`]。
+ * Same as [`collider_set_param`].
  */
 uint8_t collider_set_param_flag(struct WorldHandle *world,
                                 ColliderHandleRaw handle,
@@ -3783,29 +3853,30 @@ uint8_t collider_set_param_flag(struct WorldHandle *world,
                                 double value);
 
 /**
- * 已分配的向量属性个数。
+ * Number of vector properties allocated so far.
  */
 uint32_t collider_vec3_param_abi_version(void);
 
 /**
- * 已分配的四元数属性个数。
+ * Number of quaternion properties allocated so far.
  */
 uint32_t collider_quat_param_abi_version(void);
 
 /**
- * 已分配的"2×u32 复合载荷"属性个数。
+ * Number of "2×u32 compound payload" properties allocated so far.
  */
 uint32_t collider_u32x2_param_abi_version(void);
 
 /**
- * 向量属性写入通道（`Vec3` 载荷）。
+ * Vector-property write channel (`Vec3` payload).
  *
  * # Returns
- * `Bool::TRUE` 成功；world 为 null → `ERR_NULL_POINTER`；句柄无效 →
- * `ERR_NOT_FOUND`；`param` 未分配或分量非有限 → `ERR_INVALID_ARGUMENT`。
+ * `Bool::TRUE` on success; world null → `ERR_NULL_POINTER`; invalid handle →
+ * `ERR_NOT_FOUND`; `param` unallocated or a component non-finite →
+ * `ERR_INVALID_ARGUMENT`.
  *
  * # Safety
- * `world` 必须有效。
+ * `world` must be valid.
  */
 struct Bool collider_set_vec3_param(struct WorldHandle *world,
                                     ColliderHandleRaw handle,
@@ -3815,10 +3886,10 @@ struct Bool collider_set_vec3_param(struct WorldHandle *world,
                                     double z);
 
 /**
- * 四元数属性写入通道（`Quat` 载荷）。
+ * Quaternion-property write channel (`Quat` payload).
  *
  * # Safety
- * `world` 必须有效。
+ * `world` must be valid.
  */
 struct Bool collider_set_quat_param(struct WorldHandle *world,
                                     ColliderHandleRaw handle,
@@ -3829,14 +3900,15 @@ struct Bool collider_set_quat_param(struct WorldHandle *world,
                                     double w);
 
 /**
- * 复合载荷写入通道（固定 2 个 `u32`，如 `InteractionGroupsDesc`）。
+ * Compound-payload write channel (fixed 2 `u32`s, e.g. `InteractionGroupsDesc`).
  *
- * **这是本设计的边界**：通道签名写死了 2 个 `u32`。载荷宽度不同的复合属性
- * （3 个字段、混合类型）无法复用这个通道，必须另开一个。所以复合载荷的收敛
- * 是"宽度级"的，不像标量那样是"形状级"的。
+ * **This is the limit of the design**: the channel signature hard-codes 2 `u32`s. A
+ * compound property of a different payload width (3 fields, mixed types) cannot
+ * reuse this channel and must open another one. So compound-payload convergence is
+ * "width-level", unlike scalars, which are "shape-level".
  *
  * # Safety
- * `world` 必须有效。
+ * `world` must be valid.
  */
 struct Bool collider_set_u32x2_param(struct WorldHandle *world,
                                      ColliderHandleRaw handle,
@@ -4098,7 +4170,7 @@ struct CharacterCollision character_body_get_collision(const struct WorldHandle 
  * "pushes" crates/other rigid bodies. For each captured collision that was
  * actually blocked (non-zero `translation_remaining`) against a dynamic body, we
  * apply an impulse of `character_mass * remaining / dt` along the blocked
- * direction — i.e. the momentum the character wanted to carry into the body.
+ * direction i.e. the momentum the character wanted to carry into the body.
  * Rapier's own `solve_character_collision_impulses` only separates bodies, so the
  * forward push is implemented here, with no fork changes. Call this after each
  * move that reported contacts.
@@ -4299,7 +4371,7 @@ struct Bool character_controller_solve_impulses(struct WorldHandle *world,
  * Like [`character_controller_move_shape`] but additionally samples the world's
  * registered terrain gravity (polyhedron / DEM / lunar-mascon) at the character's
  * current `translation` and folds the resulting free-fall displacement
- * (`陆路a路dt虏`, directed along the local terrain-gravity acceleration `a`) into the
+ * (`½·a·dt²`, directed along the local terrain-gravity acceleration `a`) into the
  * desired translation.  This lets a kinematic character fall toward and stand on an
  * irregular small-body surface instead of floating.  When no terrain-gravity law is
  * registered the call is identical to `character_controller_move_shape`.
@@ -4521,25 +4593,24 @@ uint32_t debug_recording_frame(struct WorldHandle *world,
 uint32_t debug_recording_enable_events(struct WorldHandle *world, struct Bool enable);
 
 /**
- * 追加一个 frame-scope 条目到**下一帧**的捕获。
+ * Append one frame-scope entry to the capture of the **next** frame.
  *
- * 布局（每项 16 个 f64 槽，前 12 槽由本入口填，后 4 槽留给
- * [`debug_recording_push_frame_sector`]）：
+ * Layout (16 f64 slots per item; this entry fills the first 12 and the last 4 are left to
+ * [`debug_recording_push_frame_sector`]):
  *
  * ```text
  *  0      scope_id + 1
- *  1      parent_id + 1（0 = 根）
- *  2..5   origin_xyz（父相对）
- *  5..9   quat_ijKw（父相对）
+ *  1      parent_id + 1 (0 = root)
+ *  2..5   origin_xyz (parent-relative)
+ *  5..9   quat_ijKw (parent-relative)
  *  9..12  omega_xyz
- * 12      sector_edge_exp + 1（0 = 不是星域区块）
- * 13..16 sector_x/y/z（i128 格点，f64 无损）
+ * 12      sector_edge_exp + 1 (0 = not a star-domain sector)
+ * 13..16 sector_x/y/z (i128 lattice point, lossless in f64)
  * ```
  *
- * `parent_id` 是给回放器重建**拓扑**用的：只靠 `origin_in_root` 可以还原动力学，
- * 但还原不了父子关系，那样 `can_interact` / 嵌套转动检查就与原始世界不一致了。
+ * `parent_id` is what lets the replayer rebuild the **topology**: `origin_in_root` alone restores the dynamics but not the parent/child relations, and then `can_interact` / nested-rotation checks would disagree with the original world.
  *
- * 典型用法（每步、capture 之前）：
+ * Typical usage (every step, before capture):
  *
  * ```text
  * debug_recording_clear_frame_scopes(world);
@@ -4549,9 +4620,8 @@ uint32_t debug_recording_enable_events(struct WorldHandle *world, struct Bool en
  * debug_recording_capture(world);
  * ```
  *
- * 没有区块元数据的帧打 `MPSDR03`；有的话打 `MPSDR04`（v3 解码器按 12 槽步进，
- * 会把区块槽误读成下一个 scope 的 id，所以必须靠版本号让它停手）。
- * 不碰帧作用域的世界仍然是 v1/v2——**格式一位不变**。
+ * A frame without sector metadata is stamped `MPSDR03`; with it, `MPSDR04` (a v3 decoder steps by 12 slots and would misread the sector slots as the next scope's id, so the version number is what makes it stop).
+ * A world that never touches frame scopes stays v1/v2 — **the format does not change by a single bit**.
  *
  * # Safety
  * `world` must be a valid world pointer (or null).
@@ -4571,9 +4641,9 @@ uint32_t debug_recording_push_frame_scope(struct WorldHandle *world,
                                           double omega_z);
 
 /**
- * 清空本帧待写入的 frame-scope 条目（每步第一步调用）。
+ * Clear this frame's pending frame-scope entries (call it first in every step).
  *
- * 不清的话条目会跨步累积——帧状态每步都变，累积等于把历史串成一帧。
+ * Without clearing, entries accumulate across steps — frame state changes every step, so accumulating stitches history into one frame.
  *
  * # Safety
  * `world` must be a valid world pointer (or null).
@@ -4581,14 +4651,11 @@ uint32_t debug_recording_push_frame_scope(struct WorldHandle *world,
 uint32_t debug_recording_clear_frame_scopes(struct WorldHandle *world);
 
 /**
- * 追加一个**带帧体绑定**到下一帧的捕获（v3）。
+ * Append one **framed-body attachment** to the capture of the next frame (v3).
  *
- * 布局（每项 8 个 f64 槽）：`handle`（packed u64 走 `f64::from_bits`）+
- * `frame_id+1` + 帧内坐标(3) + 帧内速度(3)。
+ * Layout (8 f64 slots per item): `handle` (packed u64 via `f64::from_bits`) + `frame_id+1` + in-frame position (3) + in-frame velocity (3).
  *
- * 这是 v3 里**最容易被略过、又最不能略过**的一段：13 lane 里的 `pos` 是根帧
- * 缓存视图，`1e26 m` 处连 `7e6` 的偏移都存不下（ulp `2.2e10 m`）。回放器只有
- * 拿到帧内坐标才能无损重建。
+ * This is the section that is **easiest to skip and least skippable** in v3: `pos` in the 13 lanes is the root-frame cached view, and at `1e26 m` it cannot even hold an offset of `7e6` (ulp `2.2e10 m`). Only with the in-frame coordinates can the replayer rebuild the state losslessly.
  *
  * # Safety
  * `world` must be a valid world pointer (or null).
@@ -4604,19 +4671,15 @@ uint32_t debug_recording_push_frame_attach(struct WorldHandle *world,
                                            double vel_z);
 
 /**
- * 追加一个**宇宙域条目**到下一帧的捕获（v5）。
+ * Append one **universe-domain entry** to the capture of the next frame (v5).
  *
- * 布局（每项 `DOMAIN_SLOTS` = 27 个 f64 槽）：`frame_id+1` + `edge_exp+1` +
- * 「是否有索引」+ 24×32 位半肢（96 字节索引，每 4 字节一组，大端）。
+ * Layout (`DOMAIN_SLOTS` = 27 f64 slots per item): `frame_id+1` + `edge_exp+1` + a "has index" flag + 24 × 32-bit half-limbs (the 96-byte index, 4 bytes per group, big-endian).
  *
- * # 为什么索引走 32 位半肢而不是 `f64::from_bits`
+ * # Why the index uses 32-bit half-limbs instead of `f64::from_bits`
  *
- * 负索引的 96 字节补码以 `0xFF` 开头，按 8 字节切成 `f64` 位模式时，
- * `0xFFF8...` 正是 **NaN**。Java 的 `double` 往返可能把 signaling NaN quiet 成
- * 另一个 NaN，索引就悄悄变了——而且不会报错。24 个 32 位整数各自 < `2^32`，
- * `f64` 精确表示，往返无损。
+ * The 96-byte two's complement of a negative index starts with `0xFF`, and when it is sliced into `f64` bit patterns 8 bytes at a time, `0xFFF8...` is exactly a **NaN**. A Java `double` round trip may quiet a signalling NaN into another NaN and the index silently changes — with no error. Each of the 24 32-bit integers is < `2^32`, which `f64` represents exactly, so the round trip is lossless.
  *
- * `index_bytes` 为 null 或长度不为 96 → 该帧记为「无域索引」（非域帧）。
+ * A null `index_bytes` or a length other than 96 → that frame is recorded as "no domain index" (a non-domain frame).
  *
  * # Safety
  * `index_bytes` must point to 96 readable bytes, or be null.
@@ -4627,12 +4690,12 @@ uint32_t debug_recording_push_frame_domain(struct WorldHandle *world,
                                            const uint8_t *index_bytes);
 
 /**
- * 一个宇宙域条目占多少 f64 槽（`DOMAIN_SLOTS` 的 ABI 形态）。
+ * How many f64 slots one universe-domain entry occupies (the ABI form of `DOMAIN_SLOTS`).
  */
 uint32_t debug_recording_domain_slots(void);
 
 /**
- * 本帧待写入的带帧体绑定数（诊断用）。
+ * Number of framed-body attachments pending for this frame (diagnostics).
  *
  * # Safety
  * `world` must be a valid world pointer (or null).
@@ -4640,7 +4703,7 @@ uint32_t debug_recording_domain_slots(void);
 uint32_t debug_recording_frame_attach_count(struct WorldHandle *world);
 
 /**
- * 本帧待写入的 frame-scope 条目数（诊断用：确认宿主确实喂了）。
+ * Number of frame-scope entries pending for this frame (diagnostics: confirms the host really fed them in).
  *
  * # Safety
  * `world` must be a valid world pointer (or null).
@@ -4648,19 +4711,13 @@ uint32_t debug_recording_frame_attach_count(struct WorldHandle *world);
 uint32_t debug_recording_frame_scope_count(struct WorldHandle *world);
 
 /**
- * 给**已推入**的某个 frame-scope 补上**星域区块**元数据（v4，）。
+ * Attach **star-domain sector** metadata to a frame-scope that was **already pushed** (v4).
  *
- * `scope_id` 必须与刚才 `debug_recording_push_frame_scope` 收到的那个**完全相同**
- * （含它的 `+1` 编码）——本入口按该槽精确查找。刻意不提供「按裸帧 id 查」的变体：
- * 两套编码并存时，`frame_id = 2` 究竟指 2 号帧还是「编码 2」会在每次调用点重新
- * 判断一次，而错一个就是**另一帧拿到区块身份**，静默且难查。
+ * `scope_id` must be **exactly** the one `debug_recording_push_frame_scope` just received (including its `+1` encoding) — this entry looks the slot up precisely. A "look up by bare frame id" variant is deliberately not provided: with two encodings coexisting, whether `frame_id = 2` means frame 2 or "encoded 2" would have to be re-decided at every call site, and getting it wrong gives **the sector identity to a different frame**, silently and hard to trace.
  *
- * 找不到对应帧 → 返回 `ERR_NOT_FOUND` 且不改任何槽（不静默丢弃：那会让「明明是
- * 区块却没记下来」变成静默丢数据）。
+ * No matching frame → returns `ERR_NOT_FOUND` and changes no slot (not a silent drop: that would turn "it was a sector but was not recorded" into silent data loss).
  *
- * `x/y/z` 是 `i128` 格点索引。**这里用 f64 传是安全的**：索引的精确半径是
- * `2^52`，越界索引在 `add_sector` 就被拒了，所以合法索引 ↔ f64
- * 逐位无损。ABI/arena 那边才需要 16 字节编码（那边没有 f64 的概念）。
+ * `x/y/z` are `i128` lattice indices. **Passing them as f64 here is safe**: an index's exact radius is `2^52`, and out-of-range indices are rejected in `add_sector`, so a legal index ↔ f64 is bit-lossless. Only the ABI/arena side needs the 16-byte encoding (that side has no notion of f64).
  *
  * # Safety
  * `world` must be a valid world pointer (or null).
@@ -4674,31 +4731,23 @@ uint32_t debug_recording_push_frame_sector(struct WorldHandle *world,
                                            double z);
 
 /**
- * 一个 frame-scope 条目占多少 f64 槽（宿主用来算导出缓冲大小）。
+ * How many f64 slots one frame-scope entry occupies (hosts size the export buffer with it).
  *
- * 编译期常量 `SCOPE_SLOTS` 的 ABI 形态：头文件里 cbindgen 不会导出 Rust
- * 常量，所以宿主靠本入口问。走 `ffi_guard` 虽然它不可能 panic，但
- * `verify_ffi_guard` 是**静态**扫描（AGENTS.md 的硬规则），白名单只留给
- * 有三段 tail-call 理由的入口——不为一个纯常量破例。
+ * The ABI form of the compile-time constant `SCOPE_SLOTS`: cbindgen does not export Rust constants into the header, so the host asks through this entry point. It goes through `ffi_guard` even though it cannot panic, because `verify_ffi_guard` is a **static** scan (a hard rule in AGENTS.md) and the allow-list is reserved for entries with a three-way tail-call reason — a pure constant does not get an exception.
  */
 uint32_t debug_recording_scope_slots(void);
 
 /**
- * 一个带帧体绑定条目占多少 f64 槽（`ATTACH_SLOTS` 的 ABI 形态）。
+ * How many f64 slots one framed-body attachment entry occupies (the ABI form of `ATTACH_SLOTS`).
  */
 uint32_t debug_recording_attach_slots(void);
 
 /**
- * 推入一条**跨帧重挂**事件（彗星捕获 / 逃逸， §5）。
+ * Push one **cross-frame reparenting** event (comet capture / escape, see §5).
  *
- * 它出现在**下一帧**的事件段里：`kind = 4`、`handleA` = 刚体 packed 句柄、
- * `handleB` = 重挂后的帧 id（`+1` 编码，与 scope 段一致）。语义是「这一帧这个
- * 体换了参考系」——逐帧位姿能让查看器看到轨迹形状突变，但只有事件能说明
- * **为什么**变。
+ * It appears in the event section of the **next** frame: `kind = 4`, `handleA` = the rigid body's packed handle, `handleB` = the frame id after reparenting (`+1` encoded, consistent with the scope section). The meaning is "this frame, this body changed reference frame" — per-frame poses let a viewer see the trajectory shape jump, but only the event can explain **why**.
  *
- * 需要先调 `debug_recording_enable_events`：没开事件段时本调用被**静默丢弃**
- * 且返回成功，以免一次捕获就把宿主推到 v2/v3 格式（格式应由宿主显式选择）。
- * 宿主在 `cosmos` 侧 `reparent_frame` 成功后调用它即可。
+ * `debug_recording_enable_events` must be called first: with the event section disabled this call is **silently dropped** and reports success, so that a single capture cannot push the host into the v2/v3 format (the host should choose the format explicitly). The host simply calls it after a successful `reparent_frame` on the `cosmos` side.
  *
  * # Safety
  * `world` must be a valid world pointer (or null).
@@ -6068,7 +6117,8 @@ double fluid_sph_viscosity_laplacian(double distance, double smoothing_radius);
  *
  * `particles` must point to `particle_count` `SphParticle` values (or be
  * null when `particle_count` is 0); `out_density` must point to writable
- * space for one `f64`.
+ * space for one `f64`. `particle_count` above 1 048 576 is rejected with
+ * `ERR_CAPACITY` instead of being walked.
  */
 struct Bool fluid_sph_estimate_density(struct Vec3 position,
                                        const struct SphParticle *particles,
@@ -6081,7 +6131,8 @@ struct Bool fluid_sph_estimate_density(struct Vec3 position,
  *
  * `particles` must point to `particle_count` `SphParticle` values (or be
  * null when `particle_count` is 0); `out_report` must point to writable
- * space for one `SphForceReport`.
+ * space for one `SphForceReport`. `particle_count` above 1 048 576 is
+ * rejected with `ERR_CAPACITY` instead of being walked.
  */
 struct Bool fluid_sph_estimate_forces(struct SphParticle particle,
                                       const struct SphParticle *particles,
@@ -6123,12 +6174,12 @@ struct Bool fluid_bernoulli_report(double pressure,
  * Create an SPH fluid world and return its id (the `Vec` index in
  * `PhysicsWorld.fluids`). Returns `u32::MAX` on error.
  *
- * * `gravity_x/y/z` — constant body acceleration (finite).
- * * `smoothing_radius` — SPH kernel cutoff `h` (`> 0`).
- * * `gas_constant` — equation-of-state stiffness `k` (`>= 0`, finite).
- * * `rest_density` — target density `ρ₀` (`> 0`).
- * * `viscosity` — dynamic viscosity `μ` (`>= 0`).
- * * `surface_tension` — cohesion coefficient `σ` (`>= 0`).
+ * * `gravity_x/y/z` constant body acceleration (finite).
+ * * `smoothing_radius` SPH kernel cutoff `h` (`> 0`).
+ * * `gas_constant` equation-of-state stiffness `k` (`>= 0`, finite).
+ * * `rest_density` target density `ρ₀` (`> 0`).
+ * * `viscosity` dynamic viscosity `μ` (`>= 0`).
+ * * `surface_tension` cohesion coefficient `σ` (`>= 0`).
  *
  * # Safety
  * `world` must be a valid world pointer.
@@ -6340,7 +6391,10 @@ uint32_t fracture_mesh_body_create(struct WorldHandle *world,
  * # Safety
  *
  * `world` must be a valid world pointer. `seeds` must point to
- * `seed_count` valid `Vec3`s.
+ * `seed_count` valid `Vec3`s. `seed_count` is bounded by the same
+ * `MAX_FRACTURE_MESH_PARTS` limit the fragment list obeys: the seed buffer is
+ * walked before the generated fragments are checked, so an unbounded count
+ * would read past the end of the caller's allocation.
  */
 uint32_t fracture_mesh_body_create_with_voronoi(struct WorldHandle *world,
                                                 struct ShapeDesc shape,
@@ -6451,7 +6505,7 @@ struct Bool fracture_mesh_body_remove(struct WorldHandle *world, uint32_t id);
  * `scale`, into the body's impact damage; once the accumulated damage
  * reaches `threshold` the body auto-fractures (same path as the manual
  * trigger: source body replaced by its fragment set). Disabling after the
- * fact is not supported — pass a huge `threshold` to effectively neutralize.
+ * fact is not supported —pass a huge `threshold` to effectively neutralize.
  *
  * # Safety
  *
@@ -6466,7 +6520,7 @@ struct Bool fracture_mesh_body_enable_impact_damage(struct WorldHandle *world,
  * Read the accumulated impact damage of a fracture mesh body.
  *
  * Writes the current value to `out_damage` (always allowed, even after the
- * body has fractured — the value then stays at its trigger-time level).
+ * body has fractured —the value then stays at its trigger-time level).
  *
  * # Safety
  *
@@ -6478,25 +6532,31 @@ struct Bool fracture_mesh_body_get_impact_damage(struct WorldHandle *world,
                                                  double *out_damage);
 
 /**
- * B2：把本步的接触力事件转成碎裂应力并触发自动碎裂（closed loop）。
+ * B2: turn this step's contact-force events into fracture stress and trigger automatic
+ * fracture (closed loop).
  *
- * 与 `accumulate_impact_damage`（solver 累计冲量路径，`world_step` 内每步
- * 自动调用）互补：本入口消费 `contact_force_events`（事件路径，以
- * `max_force_magnitude` 为应力代理——它反映的是单接触点的峰值法向力，
- * 更接近断裂力学的应力强度语义）。宿主在 `world_step` 之后调用一次：
+ * Complementary to `accumulate_impact_damage` (the solver's accumulated-impulse path,
+ * called automatically every step inside `world_step`): this entry point consumes
+ * `contact_force_events` (the event path, using `max_force_magnitude` as the stress
+ * proxy — it reflects the peak normal force at a single contact, which is closer to
+ * fracture mechanics' stress-intensity semantics). The host calls it once after
+ * `world_step`:
  *
- * 1. 收集本步所有接触力事件，按「事件端点 collider → 所属刚体 → 已注册
- *    的碎裂体」映射，对每个碎裂体取 `max_force_magnitude` 的最大值；
- * 2. `stress = 峰值力 × scale`，写入 `current_stress_intensity`；
- * 3. 触发模式为 StressIntensity/Griffith 且应力 ≥ 阈值的碎裂体当场碎裂
- *    （与手动 `fracture_mesh_body_set_stress` 完全同一条触发路径）。
+ * 1. collect all of this step's contact-force events and map them through "event
+ *    endpoint collider → owning rigid body → registered fracture body", taking the
+ *    maximum `max_force_magnitude` per fracture body;
+ * 2. `stress = peak force × scale`, written into `current_stress_intensity`;
+ * 3. fracture bodies whose trigger mode is StressIntensity/Griffith and whose stress is
+ *    at or above the threshold fracture on the spot (exactly the same trigger path as
+ *    the manual `fracture_mesh_body_set_stress`).
  *
- * 返回本调用碎裂的碎裂体个数；`out_ids` 非空时写出碎裂体 id（至多
- * `out_cap` 个）。消费后清空 legacy 接触力事件队列（单消费者语义）。
+ * Returns the number of fracture bodies broken by this call; a non-null `out_ids`
+ * receives their ids (at most `out_cap`). After consuming, the legacy contact-force
+ * event queue is cleared (single-consumer semantics).
  *
  * # Safety
- * `world` 必须是有效 world 指针；`out_ids`（若非空）必须可写 `out_cap` 个
- * `u32`。
+ * `world` must be a valid world pointer; `out_ids` (if non-null) must be writable for
+ * `out_cap` `u32`s.
  */
 uint32_t world_auto_fracture_from_contact_forces(struct WorldHandle *world,
                                                  double scale,
@@ -6514,7 +6574,7 @@ uint32_t world_auto_fracture_from_contact_forces(struct WorldHandle *world,
  * u32::MAX` to unlink (the remaining parameters are ignored).
  *
  * Grain mass/radius are caller-chosen (the link does not derive them from
- * the fragment volume); grain spawn is best-effort — a link naming a
+ * the fragment volume); grain spawn is best-effort —a link naming a
  * granular body destroyed before the trigger silently falls back to rigid
  * fragments for those pieces.
  *
@@ -6596,7 +6656,7 @@ uint32_t granular_read_particles(const struct WorldHandle *world,
 
 /**
  * Manually advance one granular body by `dt`. `world_step` already ticks
- * every granular body — this is for callers that want a custom substep loop.
+ * every granular body —this is for callers that want a custom substep loop.
  *
  * # Safety
  *
@@ -6640,10 +6700,10 @@ struct Bool granular_get_voxel_dig_link(const struct WorldHandle *world,
 /**
  * Enable/disable rigid-body collision coupling for a granular body (Phase 38,
  * mirroring `fluid_enable_collision`): when enabled, every particle gets a
- * dynamic proxy `RigidBody` (gravity_scale 0 — the DEM integrator applies
+ * dynamic proxy `RigidBody` (gravity_scale 0 —the DEM integrator applies
  * gravity itself) plus a `Ball` collider of `particle_radius`. `world_step`
  * then syncs particle poses into the proxies before the rigid step, reads the
- * contacted poses back after it, and only then runs the DEM integrator — so
+ * contacted poses back after it, and only then runs the DEM integrator —so
  * grains pile up on voxel terrain / rigid bodies instead of falling through.
  *
  * Enabling again re-syncs the proxy set to the current particle count (new
@@ -7019,10 +7079,10 @@ struct Bool world_joint_step_to_capped(struct WorldHandle *world,
                                        double max_step);
 
 /**
- * 用 multibody joint 连接两个刚体（解运动方程那套），返回 handle；`u64::MAX` = 失败。
+ * Connect two rigid bodies with a multibody joint (the equations-of-motion variant) and return the handle; `u64::MAX` = failure.
  *
  * # Safety
- * `world` / `builder` 必须是有效指针，调用后 builder 所有权转移给本函数。
+ * `world` / `builder` must be valid pointers; after the call the builder's ownership transfers to this function.
  */
 uint64_t world_insert_multibody_joint(struct WorldHandle *world,
                                       RigidBodyHandleRaw body1,
@@ -7031,7 +7091,7 @@ uint64_t world_insert_multibody_joint(struct WorldHandle *world,
                                       struct Bool wake_up);
 
 /**
- * 设置 multibody joint 的弹簧马达（目标角度 + 刚度）。
+ * Set the spring motor of a multibody joint (target angle + stiffness).
  */
 struct Bool world_multibody_joint_set_motor(struct WorldHandle *world,
                                             uint64_t handle,
@@ -7040,25 +7100,28 @@ struct Bool world_multibody_joint_set_motor(struct WorldHandle *world,
                                             double stiffness);
 
 /**
- * 设置 multibody joint 某个轴的**力矩上限** `[N·m]` 或 **力上限** `[N]`。
+ * Set the **torque limit** `[N·m]` or **force limit** `[N]` of one axis of a multibody joint.
  *
- * 弹簧产生的广义力 `−k·(q − rest) − c·v` 在进入求解器前被 clamp 到
- * `±max_force`。这对应 impulse joint 那边 `world_joint_set_motor` 的
- * `max_force` 参数，是 multibody 路径此前缺失的能力。
+ * The generalized force produced by the spring, `−k·(q − rest) − c·v`, is clamped to
+ * `±max_force` before it reaches the solver. This corresponds to the `max_force`
+ * argument of `world_joint_set_motor` on the impulse-joint side and is a capability
+ * the multibody path was missing.
  *
- * # 为什么需要它
+ * # Why it is needed
  *
- * 真实电机的可用转矩是**转速的函数**，不是一个常数。没有这个上限，调用方
- * 只能"挑一个刚度然后祈祷"，无法表达"这台电机在这个转速下最多出这么多力"。
- * 有了它，调用方按 [`mps_formula::motors`] 的模型每步算出包络再写进来，
- * 九种电机模型就同时适用于两条关节路径。
+ * A real motor's available torque is a **function of speed**, not a constant. Without
+ * this limit a caller can only "pick a stiffness and pray", and cannot express "this
+ * motor produces at most this much force at this speed". With it, the caller computes
+ * the envelope every step from the [`mps_formula::motors`] model and writes it in, so
+ * the nine motor models apply to both joint paths at once.
  *
- * `max_force = f64::MAX` 表示不设限（默认）。`max_force = 0` 让该轴完全不
- * 出力，但保留弹簧参数——比拆掉再重建便宜。
+ * `max_force = f64::MAX` means no limit (the default). `max_force = 0` makes that axis
+ * produce no force at all while keeping the spring parameters — cheaper than removing
+ * the joint and rebuilding it.
  *
  * # Safety
  *
- * `world` 必须是 `world_create` 返回且尚未销毁的指针。
+ * `world` must be a pointer returned by `world_create` and not yet destroyed.
  */
 struct Bool world_multibody_joint_set_max_force(struct WorldHandle *world,
                                                 uint64_t handle,
@@ -7066,11 +7129,11 @@ struct Bool world_multibody_joint_set_max_force(struct WorldHandle *world,
                                                 double max_force);
 
 /**
- * `u8` 返回变体，语义同 [`world_multibody_joint_set_max_force`]。
+ * The `u8`-returning variant; semantics as in [`world_multibody_joint_set_max_force`].
  *
  * # Safety
  *
- * 同 [`world_multibody_joint_set_max_force`]。
+ * Same as [`world_multibody_joint_set_max_force`].
  */
 uint8_t world_multibody_joint_set_max_force_flag(struct WorldHandle *world,
                                                  uint64_t handle,
@@ -7078,49 +7141,54 @@ uint8_t world_multibody_joint_set_max_force_flag(struct WorldHandle *world,
                                                  double max_force);
 
 /**
- * 读 multibody joint 某个轴的力矩/力上限；失败返回 `NaN`。
+ * Read the torque/force limit of one axis of a multibody joint; returns `NaN` on failure.
  *
  * # Safety
  *
- * `world` 必须是 `world_create` 返回且尚未销毁的指针。
+ * `world` must be a pointer returned by `world_create` and not yet destroyed.
  */
 double world_multibody_joint_get_max_force(struct WorldHandle *world,
                                            uint64_t handle,
                                            uint32_t axis);
 
 /**
- * 读 multibody joint 某个轴的**广义速度** `[rad/s]` 或 `[m/s]`；失败返回 `NaN`。
+ * Read the **generalized velocity** `[rad/s]` or `[m/s]` of one axis of a multibody joint; returns `NaN` on failure.
  *
- * 这是 multibody 驱动体的**权威**速度：求解器每步用广义速度覆盖刚体的
- * `vels`，所以读刚体 `angvel` 拿到的值可能已被覆盖。要按
- * [`mps_formula::motors`] 的 `torque_at_speed(ω)` 算包络，必须从这里读 ω。
+ * This is the **authoritative** velocity of a multibody-driven body: every step the
+ * solver overwrites the body's `vels` with the generalized velocity, so the `angvel`
+ * read back from the body may already have been overwritten. To compute the envelope
+ * through `torque_at_speed(ω)` of [`mps_formula::motors`], ω must be read here.
  *
  * # Safety
  *
- * `world` 必须是 `world_create` 返回且尚未销毁的指针。
+ * `world` must be a pointer returned by `world_create` and not yet destroyed.
  */
 double world_multibody_joint_get_velocity(struct WorldHandle *world,
                                           uint64_t handle,
                                           uint32_t axis);
 
 /**
- * 设置 multibody joint 弹簧的阻尼系数（`F = −k(q − rest) − c·v`）。
+ * Set the damping coefficient of a multibody joint's spring (`F = −k(q − rest) − c·v`).
  *
- * 与 `stiffness` 相互独立。弹簧本身已经带一个隐式 `−k·dt·v` 项（backward-Euler
- * 一致性要求），所以它的阻尼被锁死在 `c = k`：刚度调高时阻尼自动跟着涨，
- * 无法单独要「高阻尼、低刚度」的刹车特性。
+ * It is independent of `stiffness`. The spring itself already carries an implicit
+ * `−k·dt·v` term (required by backward-Euler consistency), which pins its damping at
+ * `c = k`: raising the stiffness automatically raises the damping, so a "high damping,
+ * low stiffness" braking behaviour cannot be requested on its own.
  *
- * `damping = 0` 恢复改动前的行为（逐位相同）。`damping` 必须有限且 `>= 0`。
+ * `damping = 0` restores the pre-change behaviour (bit-identical). `damping` must be
+ * finite and `>= 0`.
  *
- * # 为什么这是「刹车」而不是又一个伺服
+ * # Why this is a "brake" and not just another servo
  *
- * 伺服（`k > 0`）只能把关节驱向某个目标角：松手时不写目标，弹簧就继续把
- * 关节拉回最后写入的那个角度，于是物体在目标两侧反复振荡。纯阻尼
- * （`k = 0, c > 0`）没有目标角，只消耗角速度，关节会真正停下来。
+ * A servo (`k > 0`) can only drive the joint towards a target angle: when the caller
+ * lets go without writing a target, the spring keeps pulling the joint back to the
+ * last angle written, so the body oscillates around the target. Pure damping
+ * (`k = 0, c > 0`) has no target angle and only drains angular velocity, so the joint
+ * really stops.
  *
  * # Safety
  *
- * `world` 必须是 `world_create` 返回且尚未销毁的指针。
+ * `world` must be a pointer returned by `world_create` and not yet destroyed.
  */
 struct Bool world_multibody_joint_set_spring_damping(struct WorldHandle *world,
                                                      uint64_t handle,
@@ -7128,11 +7196,11 @@ struct Bool world_multibody_joint_set_spring_damping(struct WorldHandle *world,
                                                      double damping);
 
 /**
- * `u8` 返回变体，语义同 [`world_multibody_joint_set_spring_damping`]。
+ * The `u8`-returning variant; semantics as in [`world_multibody_joint_set_spring_damping`].
  *
  * # Safety
  *
- * 同 [`world_multibody_joint_set_spring_damping`]。
+ * Same as [`world_multibody_joint_set_spring_damping`].
  */
 uint8_t world_multibody_joint_set_spring_damping_flag(struct WorldHandle *world,
                                                       uint64_t handle,
@@ -7140,17 +7208,20 @@ uint8_t world_multibody_joint_set_spring_damping_flag(struct WorldHandle *world,
                                                       double damping);
 
 /**
- * 让 multibody joint 的某个轴进入「刹车」状态：关掉位置刚度，只留阻尼。
+ * Put one axis of a multibody joint into the "brake" state: turn the position
+ * stiffness off and keep only damping.
  *
- * 等价于 `set_motor(target, 0.0)` + `set_spring_damping(damping)`，封成一个
- * 入口是因为这两步必须同时做——只关刚度不关阻尼，关节会自由漂移；只加阻尼
- * 不关刚度，弹簧仍会把关节拉回旧目标。
+ * Equivalent to `set_motor(target, 0.0)` + `set_spring_damping(damping)`; it is one
+ * entry point because both steps must happen together — turning off only the stiffness
+ * lets the joint drift freely, and adding only damping still lets the spring pull the
+ * joint back to the old target.
  *
- * `damping <= 0` 表示不刹车（恢复自由），此时刚度一并清零。
+ * `damping <= 0` means no braking (back to free), in which case the stiffness is
+ * cleared as well.
  *
  * # Safety
  *
- * `world` 必须是 `world_create` 返回且尚未销毁的指针。
+ * `world` must be a pointer returned by `world_create` and not yet destroyed.
  */
 struct Bool world_multibody_joint_brake(struct WorldHandle *world,
                                         uint64_t handle,
@@ -7158,11 +7229,11 @@ struct Bool world_multibody_joint_brake(struct WorldHandle *world,
                                         double damping);
 
 /**
- * `u8` 返回变体，语义同 [`world_multibody_joint_brake`]。
+ * The `u8`-returning variant; semantics as in [`world_multibody_joint_brake`].
  *
  * # Safety
  *
- * 同 [`world_multibody_joint_brake`]。
+ * Same as [`world_multibody_joint_brake`].
  */
 uint8_t world_multibody_joint_brake_flag(struct WorldHandle *world,
                                          uint64_t handle,
@@ -7170,38 +7241,41 @@ uint8_t world_multibody_joint_brake_flag(struct WorldHandle *world,
                                          double damping);
 
 /**
- * 读 multibody joint 在 `axis` 上的广义坐标（角度或位移）。
+ * Read the generalized coordinate (angle or displacement) of a multibody joint on `axis`.
  *
- * 挂在 multibody 上的刚体，其 `rigid_body_get_angvel` **不是**权威状态：
- * `multibody::update_velocities` 每步用求解器结果覆盖 `bodies.vels`。要观察
- * 刹车是否生效，必须读关节自己的坐标，也就是这个入口。
+ * For a body attached to a multibody, `rigid_body_get_angvel` is **not** the
+ * authoritative state: `multibody::update_velocities` overwrites `bodies.vels` with the
+ * solver result every step. To observe whether braking took effect, the joint's own
+ * coordinate has to be read — that is this entry point.
  *
- * 失败返回 `NaN`。用 `world_multibody_joint_get_coordinate` 的正常路径判断成功：
- * `f64` 返回型无法携带错误码，调用方读 `abi_last_error_code`。
+ * Returns `NaN` on failure. Success is judged the normal way for
+ * `world_multibody_joint_get_coordinate`: an `f64` return type cannot carry an error
+ * code, so the caller reads `abi_last_error_code`.
  *
  * # Safety
  *
- * `world` 必须是 `world_create` 返回且尚未销毁的指针。
+ * `world` must be a pointer returned by `world_create` and not yet destroyed.
  */
 double world_multibody_joint_get_coordinate(struct WorldHandle *world,
                                             uint64_t handle,
                                             uint32_t axis);
 
 /**
- * 移除 multibody joint。
+ * Remove a multibody joint.
  */
 struct Bool world_remove_multibody_joint(struct WorldHandle *world,
                                          uint64_t handle,
                                          struct Bool wake_up);
 
 /**
- * 由 Java 侧保留内存里的快照直接建碰撞体构建器（不挂刚体）。
+ * Builds collider builders straight from a snapshot in memory owned by Java (no rigid body attached).
  *
  * # Safety
  *
- * `data` 必须指向至少 `len` 个可读字节，且在一次调用期间保持有效。
+ * `data` must address at least `len` readable bytes and stay valid for the duration of one call.
  */
-struct ColliderBuilderHandle *terrain_collider_builder_create(const uint8_t *data, uintptr_t len);
+struct ColliderBuilderHandle *terrain_collider_builder_create(const uint8_t *data,
+                                                              uintptr_t len);
 
 /**
  * Computes the Lennard-Jones potential at `distance` for well depth `epsilon`
@@ -8285,21 +8359,22 @@ struct Bool rigid_body_is_sleeping(const struct WorldHandle *world, RigidBodyHan
 uint8_t rigid_body_is_sleeping_flag(const struct WorldHandle *world, RigidBodyHandleRaw handle);
 
 /**
- * 已分配的 rigid_body 属性个数。
+ * Number of rigid_body properties allocated so far.
  */
 uint32_t rigid_body_param_abi_version(void);
 
 /**
- * 通用 rigid-body 属性写入通道。
+ * Generic rigid-body property write channel.
  *
- * 语义同 `soft_body_set_param` / `collider_set_param`（ 三条规则）。
+ * Semantics as in `soft_body_set_param` / `collider_set_param` (the same three rules).
  *
  * # Returns
- * `Bool::TRUE` 成功；world 为 null → `ERR_NULL_POINTER`；句柄无效 →
- * `ERR_NOT_FOUND`；`param` 未分配或载荷非有限 → `ERR_INVALID_ARGUMENT`。
+ * `Bool::TRUE` on success; world null → `ERR_NULL_POINTER`; invalid handle →
+ * `ERR_NOT_FOUND`; `param` unallocated or its payload non-finite →
+ * `ERR_INVALID_ARGUMENT`.
  *
  * # Safety
- * `world` 必须有效。
+ * `world` must be valid.
  */
 struct Bool rigid_body_set_param(struct WorldHandle *world,
                                  RigidBodyHandleRaw handle,
@@ -8307,10 +8382,10 @@ struct Bool rigid_body_set_param(struct WorldHandle *world,
                                  double value);
 
 /**
- * `u8` 返回变体，语义同 [`rigid_body_set_param`]。
+ * The `u8`-returning variant; semantics as in [`rigid_body_set_param`].
  *
  * # Safety
- * 同 [`rigid_body_set_param`]。
+ * Same as [`rigid_body_set_param`].
  */
 uint8_t rigid_body_set_param_flag(struct WorldHandle *world,
                                   RigidBodyHandleRaw handle,
@@ -8318,19 +8393,20 @@ uint8_t rigid_body_set_param_flag(struct WorldHandle *world,
                                   double value);
 
 /**
- * 已分配的"向量 + 开关"属性个数。
+ * Number of "vector + flag" properties allocated so far.
  */
 uint32_t rigid_body_vec3_flag_param_abi_version(void);
 
 /**
- * 向量 + 可选唤醒通道。
+ * Vector + optional wake-up channel.
  *
  * # Returns
- * `Bool::TRUE` 成功；world 为 null → `ERR_NULL_POINTER`；句柄无效 →
- * `ERR_NOT_FOUND`；`param` 未分配或分量非有限 → `ERR_INVALID_ARGUMENT`。
+ * `Bool::TRUE` on success; world null → `ERR_NULL_POINTER`; invalid handle →
+ * `ERR_NOT_FOUND`; `param` unallocated or a component non-finite →
+ * `ERR_INVALID_ARGUMENT`.
  *
  * # Safety
- * `world` 必须有效。
+ * `world` must be valid.
  */
 struct Bool rigid_body_set_vec3_flag_param(struct WorldHandle *world,
                                            RigidBodyHandleRaw handle,
@@ -8613,7 +8689,7 @@ uint32_t soft_chain_node_handles(const struct WorldHandle *world,
  * # Parameters
  * * `voxels` — flat `size_x * size_y * size_z` array, indexing `x + size_x*(z +
  *   size_z*y)`; non-zero = solid.
- * * `size_x/y/z` — grid dimensions (each > 0, product ≤ `voxels.len()`).
+ * * `size_x/y/z` — grid dimensions (each > 0, product ≥ `voxels.len()`).
  * * `voxel_size` — world-space size of one cell edge (uniform; > 0).
  * * `origin` — world-space position of the (0,0,0) cell corner.
  * * `particle_mass` — mass of each solid-cell particle (> 0).
@@ -8686,135 +8762,146 @@ struct Bool soft_body_apply_wind(struct WorldHandle *world,
 struct Bool soft_body_clear_wind(struct WorldHandle *world, uint32_t id);
 
 /**
- * Phase 28 — 关闭内部气压（等同 `pressure = None`，气球瘪掉）。
+ * Phase 28 — disable the internal pressure (equivalent to `pressure = None`;
+ * the balloon deflates).
  *
  * # Returns
- * `Bool::TRUE` 成功；`id` 未知 / world 为 null 返回 `Bool::FALSE`。
+ * `Bool::TRUE` on success; `Bool::FALSE` when `id` is unknown / world is null.
  *
  * # Safety
- * `world` 必须有效。
+ * `world` must be valid.
  */
 struct Bool soft_body_clear_pressure(struct WorldHandle *world, uint32_t id);
 
 /**
- * Phase 28 — 关闭自碰撞（等同 `self_collision = None`，无摩擦）。
+ * Phase 28 — disable self-collision (equivalent to `self_collision = None`, no
+ * friction).
  *
  * # Returns
- * `Bool::TRUE` 成功；`id` 未知 / world 为 null 返回 `Bool::FALSE`。
+ * `Bool::TRUE` on success; `Bool::FALSE` when `id` is unknown / world is null.
  *
  * # Safety
- * `world` 必须有效。
+ * `world` must be valid.
  */
 struct Bool soft_body_clear_self_collision(struct WorldHandle *world, uint32_t id);
 
 /**
- * Phase 28 — 关闭跨体（软软）碰撞（等同 `cross_collision = None`，无摩擦）。
+ * Phase 28 — disable cross-body (soft-soft) collision (equivalent to
+ * `cross_collision = None`, no friction).
  *
  * # Returns
- * `Bool::TRUE` 成功；`id` 未知 / world 为 null 返回 `Bool::FALSE`。
+ * `Bool::TRUE` on success; `Bool::FALSE` when `id` is unknown / world is null.
  *
  * # Safety
- * `world` 必须有效。
+ * `world` must be valid.
  */
 struct Bool soft_body_clear_cross_collision(struct WorldHandle *world, uint32_t id);
 
 /**
- * Phase 28 — 关闭体积守恒约束（等同 `volume_conservation = None`，blob 可随意压缩）。
+ * Phase 28 — disable the volume-conservation constraint (equivalent to
+ * `volume_conservation = None`; the blob may be compressed freely).
  *
  * # Returns
- * `Bool::TRUE` 成功；`id` 未知 / world 为 null 返回 `Bool::FALSE`。
+ * `Bool::TRUE` on success; `Bool::FALSE` when `id` is unknown / world is null.
  *
  * # Safety
- * `world` 必须有效。
+ * `world` must be valid.
  */
-struct Bool soft_body_clear_volume_conservation(struct WorldHandle *world,
-                                                uint32_t id);
+struct Bool soft_body_clear_volume_conservation(struct WorldHandle *world, uint32_t id);
 
 /**
- * # Phase 29 — 开启四面体 corotated 线性弹性(旋转不变形状匹配)
+ * # Phase 29 — enable tetrahedral corotated linear elasticity (rotation-invariant shape matching)
  *
- * 每个 XPBD 迭代里,在体积约束之后,把每个四面体向其 rest 形状的最优旋转
- * 匹配(polar 分解 shape matching)投影,提供旋转不变的线弹性偏应变回复。
- * rest 形状在调用时刻从当前质点位置快照(在未形变网格上开启)。
- * `stiffness` 为逐迭代松弛系数,取值 `(0, 1]`。
+ * In every XPBD iteration, after the volume constraint, each tetrahedron is
+ * projected towards the best rotation of its rest shape (polar-decomposition
+ * shape matching), which provides rotation-invariant linear-elastic deviatoric
+ * strain recovery. The rest shape is snapshotted from the current particle
+ * positions at call time (enable it on an undeformed mesh).
+ * `stiffness` is the per-iteration relaxation factor, taking values in `(0, 1]`.
  *
  * # Returns
- * `Bool::TRUE` 成功开启;`id` 未知 / world 为 null / `stiffness` 非法(非有限、<=0、>1) → `Bool::FALSE`。
+ * `Bool::TRUE` when enabled; `id` unknown / world is null / `stiffness` invalid
+ * (non-finite, <=0, >1) → `Bool::FALSE`.
  *
  * # Safety
- * `world` 必须有效;`stiffness` 需为有限且 `0 < stiffness <= 1`。
+ * `world` must be valid; `stiffness` must be finite and `0 < stiffness <= 1`.
  */
-struct Bool soft_body_set_corotated(struct WorldHandle *world,
-                                    uint32_t id,
-                                    double stiffness);
+struct Bool soft_body_set_corotated(struct WorldHandle *world, uint32_t id, double stiffness);
 
 /**
- * # Phase 29 — 关闭 corotated 线性弹性
+ * # Phase 29 — disable corotated linear elasticity
  *
- * 等同 `corotated = None`;体积约束等其他特性不受影响。
+ * Equivalent to `corotated = None`; the volume constraint and the other features
+ * are unaffected.
  *
  * # Returns
- * `Bool::TRUE` 成功关闭;`id` 未知 / world 为 null → `Bool::FALSE`。
+ * `Bool::TRUE` when disabled; `id` unknown / world is null → `Bool::FALSE`.
  *
  * # Safety
- * `world` 必须有效。
+ * `world` must be valid.
  */
 struct Bool soft_body_clear_corotated(struct WorldHandle *world, uint32_t id);
 
 /**
- * # Phase 30 — 开启 Neo-Hookean 对数体积能量
+ * # Phase 30 — enable the Neo-Hookean logarithmic volume energy
  *
- * 每个 XPBD 迭代里，四面体体积约束改用非线性残差 `C = ln(V/V₀)`
- * (J 下限 1e-6 保持有限)，compliance = `stiffness/dt²`。对数形式使体积抵抗
- * 随压缩无界增长(物理正确的不可压缩性)，取代线性 `V − V₀` 的有限推回。
- * 开启时覆盖 `volume_conservation` 的 compliance;关闭后回退线性体积约束。
+ * In every XPBD iteration the tetrahedral volume constraint switches to the
+ * non-linear residual `C = ln(V/V₀)` (with the lower bound 1e-6 on J to keep it
+ * finite), compliance = `stiffness/dt²`. The logarithmic form makes the volume
+ * resistance grow without bound under compression (physically correct
+ * incompressibility) instead of the bounded push-back of the linear `V − V₀`.
+ * Enabling it overrides the compliance of `volume_conservation`; disabling it
+ * falls back to the linear volume constraint.
  *
  * # Returns
- * `Bool::TRUE` 成功开启;`id` 未知 / world 为 null / `stiffness` 非法(非有限、负数) → `Bool::FALSE`。
+ * `Bool::TRUE` when enabled; `id` unknown / world is null / `stiffness` invalid
+ * (non-finite, negative) → `Bool::FALSE`.
  *
  * # Safety
- * `world` 必须有效;`stiffness` 需为有限非负值。
+ * `world` must be valid; `stiffness` must be finite and non-negative.
  */
-struct Bool soft_body_set_neo_hookean(struct WorldHandle *world,
-                                      uint32_t id,
-                                      double stiffness);
+struct Bool soft_body_set_neo_hookean(struct WorldHandle *world, uint32_t id, double stiffness);
 
 /**
- * # Phase 30 — 关闭 Neo-Hookean 体积能量
+ * # Phase 30 — disable the Neo-Hookean volume energy
  *
- * 等同 `neo_hookean = None`;体积约束回退线性残差 + `volume_conservation` compliance。
+ * Equivalent to `neo_hookean = None`; the volume constraint falls back to the
+ * linear residual + the `volume_conservation` compliance.
  *
  * # Returns
- * `Bool::TRUE` 成功关闭;`id` 未知 / world 为 null → `Bool::FALSE`。
+ * `Bool::TRUE` when disabled; `id` unknown / world is null → `Bool::FALSE`.
  *
  * # Safety
- * `world` 必须有效。
+ * `world` must be valid.
  */
 struct Bool soft_body_clear_neo_hookean(struct WorldHandle *world, uint32_t id);
 
 /**
- * Phase 31 — 设置软体全局主动应变激活系数 γ∈[0,1]（「肌肉收缩」等级）。
+ * Phase 31 — set the global active-strain activation factor of a soft body,
+ * γ∈[0,1] (the "muscle contraction" level).
  *
- * 每条弹簧/距离约束的有效静止长度变为 `rest * (1 - γ)`，正值主动把两端拉近。
- * 非有限值被忽略（无操作）。`0` 为被动基线。
+ * The effective rest length of every spring / distance constraint becomes
+ * `rest * (1 - γ)`; a positive value actively pulls both ends together.
+ * Non-finite values are ignored (no-op). `0` is the passive baseline.
  *
  * # Returns
- * `Bool::TRUE` 总是成功（除非 world 为 null 或 id 未知返回 `Bool::FALSE`）。
+ * `Bool::TRUE` always succeeds (except that an unknown `id` or a null world
+ * returns `Bool::FALSE`).
  *
  * # Safety
- * `world` 必须有效。
+ * `world` must be valid.
  */
-struct Bool soft_body_set_activation(struct WorldHandle *world,
-                                     uint32_t id,
-                                     double gamma);
+struct Bool soft_body_set_activation(struct WorldHandle *world, uint32_t id, double gamma);
 
 /**
- * Phase 31 — 设置单条弹簧（按 `add_spring` 返回的索引）的主动应变激活系数。
+ * Phase 31 — set the active-strain activation factor of a single spring
+ * (by the index returned by `add_spring`).
  *
- * 越界 / 非有限 / 不在 [0,1] 的 `activation` 被拒绝，返回 `Bool::FALSE`。
+ * An out-of-range / non-finite `activation`, or one outside [0,1], is rejected
+ * and returns `Bool::FALSE`.
  *
  * # Safety
- * `world` 必须有效。
+ * `world` must be valid.
  */
 struct Bool soft_body_set_spring_activation(struct WorldHandle *world,
                                             uint32_t id,
@@ -8822,12 +8909,14 @@ struct Bool soft_body_set_spring_activation(struct WorldHandle *world,
                                             double activation);
 
 /**
- * Phase 31 — 设置单条距离约束（按 `add_distance_constraint` 返回的索引）的主动应变激活系数。
+ * Phase 31 — set the active-strain activation factor of a single distance
+ * constraint (by the index returned by `add_distance_constraint`).
  *
- * 越界 / 非有限 / 不在 [0,1] 的 `activation` 被拒绝，返回 `Bool::FALSE`。
+ * An out-of-range / non-finite `activation`, or one outside [0,1], is rejected
+ * and returns `Bool::FALSE`.
  *
  * # Safety
- * `world` 必须有效。
+ * `world` must be valid.
  */
 struct Bool soft_body_set_distance_constraint_activation(struct WorldHandle *world,
                                                          uint32_t id,
@@ -8835,13 +8924,15 @@ struct Bool soft_body_set_distance_constraint_activation(struct WorldHandle *wor
                                                          double activation);
 
 /**
- * Phase 32 — 设置单条距离约束（按 `add_distance_constraint` 返回的索引）的肌肉
- * 纤维走向 `dir = (dx, dy, dz)`。非零向量被归一化后作为主动收缩方向（各向异性
- * 驱动）；全零向量清除纤维（退回沿边收缩）。返回 `Bool::FALSE` 表示 `id` 未知 /
- * 索引越界 / 向量非有限。
+ * Phase 32 — set the muscle fibre direction `dir = (dx, dy, dz)` of a single
+ * distance constraint (by the index returned by `add_distance_constraint`). A
+ * non-zero vector is normalised and used as the active contraction direction
+ * (anisotropic actuation); an all-zero vector clears the fibre (falling back to
+ * contraction along the edge). `Bool::FALSE` means `id` unknown / index out of
+ * range / vector non-finite.
  *
  * # Safety
- * `world` 必须有效。
+ * `world` must be valid.
  */
 struct Bool soft_body_set_fibre_direction(struct WorldHandle *world,
                                           uint32_t id,
@@ -8851,12 +8942,13 @@ struct Bool soft_body_set_fibre_direction(struct WorldHandle *world,
                                           double dz);
 
 /**
- * Phase 32 — 设置单条弹簧（按 `add_spring` 返回的索引）的肌肉纤维走向，语义同
- * `soft_body_set_fibre_direction`。返回 `Bool::FALSE` 表示 `id` 未知 / 索引越界 /
- * 向量非有限。
+ * Phase 32 — set the muscle fibre direction of a single spring (by the index
+ * returned by `add_spring`); semantics as in
+ * `soft_body_set_fibre_direction`. `Bool::FALSE` means `id` unknown / index out
+ * of range / vector non-finite.
  *
  * # Safety
- * `world` 必须有效。
+ * `world` must be valid.
  */
 struct Bool soft_body_set_spring_fibre_direction(struct WorldHandle *world,
                                                  uint32_t id,
@@ -8866,13 +8958,14 @@ struct Bool soft_body_set_spring_fibre_direction(struct WorldHandle *world,
                                                  double dz);
 
 /**
- * Phase 28 — 关闭黏连/可撕 glue（等同 `cohesion = None`，不再互相吸附）。
+ * Phase 28 — disable cohesion / tearable glue (equivalent to `cohesion = None`;
+ * bodies no longer stick to each other).
  *
  * # Returns
- * `Bool::TRUE` 成功；`id` 未知 / world 为 null 返回 `Bool::FALSE`。
+ * `Bool::TRUE` on success; `Bool::FALSE` when `id` is unknown / world is null.
  *
  * # Safety
- * `world` 必须有效。
+ * `world` must be valid.
  */
 struct Bool soft_body_clear_cohesion(struct WorldHandle *world, uint32_t id);
 
@@ -8954,19 +9047,23 @@ double soft_body_kinetic_energy(const struct WorldHandle *world, uint32_t id);
 double soft_body_total_volume(const struct WorldHandle *world, uint32_t id);
 
 /**
- * # Phase 8 — 锚定软体任意质点到刚体
+ * # Phase 8 — anchor any soft-body particle to a rigid body
  *
- * 把 `id` 软体的第 `particle` 号质点绑定到刚体 `body`，使其刚性跟随该刚体的
- * 平移/旋转。`attach_point` 为绑点世界坐标（通常用该质点当前位置）；函数内部
- * 把它换算成刚体局部坐标存储，故跟随刚体运动时不会漂移。绑定后该质点停止本地
- * 积分，其弹簧/阻尼力改由 `SoftBodySet::write_spring_forces` 路由进刚体的
- * `force_containers`（软体拖动刚体）。
+ * Binds particle number `particle` of soft body `id` to rigid body `body` so it
+ * follows that body's translation/rotation rigidly. `attach_point` is the world
+ * position of the bind point (usually the particle's current position); the
+ * function converts it to body-local coordinates internally, so it does not
+ * drift while following the body. After binding, the particle stops integrating
+ * locally and its spring/damping forces are routed into the body's
+ * `force_containers` by `SoftBodySet::write_spring_forces` (the soft body drags
+ * the rigid body).
  *
  * # Returns
- * `Bool::TRUE` 成功；`particle` 越界 / `body` 不存在 / world 为 null 返回 `Bool::FALSE`。
+ * `Bool::TRUE` on success; `Bool::FALSE` when `particle` is out of range /
+ * `body` does not exist / world is null.
  *
  * # Safety
- * `world` 必须有效；`attach_point` 各分量需为有限值。
+ * `world` must be valid; every component of `attach_point` must be finite.
  */
 struct Bool soft_body_attach_particle(struct WorldHandle *world,
                                       uint32_t id,
@@ -8975,38 +9072,44 @@ struct Bool soft_body_attach_particle(struct WorldHandle *world,
                                       struct Vec3 attach_point);
 
 /**
- * # Phase 8 — 解除质点与刚体的锚定
+ * # Phase 8 — release a particle from its rigid-body anchor
  *
- * 把 `id` 软体的第 `particle` 号质点从任何已绑定刚体上解绑，恢复为自由（本地积分）
- * 质点。已自由则视为成功（幂等）。
+ * Unbinds particle number `particle` of soft body `id` from any bound rigid body
+ * and restores it as a free (locally integrated) particle. An already free
+ * particle counts as success (idempotent).
  *
  * # Returns
- * `Bool::TRUE` 成功（含已自由）；`particle` 越界 / world 为 null 返回 `Bool::FALSE`。
+ * `Bool::TRUE` on success (including already free); `Bool::FALSE` when
+ * `particle` is out of range / world is null.
  *
  * # Safety
- * `world` 必须有效。
+ * `world` must be valid.
  */
-struct Bool soft_body_detach_particle(struct WorldHandle *world,
-                                      uint32_t id,
-                                      uint32_t particle);
+struct Bool soft_body_detach_particle(struct WorldHandle *world, uint32_t id, uint32_t particle);
 
 /**
- * # Phase 9 — 设置撕裂阈值（应变阈值）
+ * # Phase 9 — set the tear threshold (strain threshold)
  *
- * 把 `id` 软体的撕裂阈值设为 `strain_to_break`（应变 = `(|len| − rest)/rest`，
- * 即拉伸量相对静止长度的比例）。每步 `step` 开始时，任何应变超过该阈值的**结构边**
- * （XPBD distance constraint 或 MassSpring spring）会被移除；失去任一结构边的三角形面
- * 也会被删掉，使撕裂的布料停止渲染破损面。
+ * Sets the tear threshold of soft body `id` to `strain_to_break` (strain =
+ * `(|len| − rest)/rest`, i.e. the stretch relative to the rest length). At the
+ * beginning of every `step`, any **structural edge** (XPBD distance constraint
+ * or MassSpring spring) whose strain exceeds the threshold is removed; triangle
+ * faces that lose any structural edge are deleted as well, so a torn cloth stops
+ * rendering the broken faces.
  *
- * - `enabled != 0` 且 `strain_to_break > 0`：开启撕裂（阈值 = `strain_to_break`）。
- * - `enabled == 0`：关闭撕裂（等同于 `tear_strain = None`，默认）。
- * - `strain_to_break <= 0`：视为非法，关闭撕裂（避免首步即全撕）。
+ * - `enabled != 0` and `strain_to_break > 0`: tearing on (threshold =
+ *   `strain_to_break`).
+ * - `enabled == 0`: tearing off (equivalent to `tear_strain = None`, the
+ *   default).
+ * - `strain_to_break <= 0`: treated as invalid, tearing off (so that nothing is
+ *   torn apart on the very first step).
  *
  * # Returns
- * `Bool::TRUE` 成功（含关闭）；`id` 未知 / world 为 null 返回 `Bool::FALSE`。
+ * `Bool::TRUE` on success (including disabling); `Bool::FALSE` when `id` is
+ * unknown / world is null.
  *
  * # Safety
- * `world` 必须有效；`strain_to_break` 需为有限值。
+ * `world` must be valid; `strain_to_break` must be finite.
  */
 struct Bool soft_body_set_tear_strain(struct WorldHandle *world,
                                       uint32_t id,
@@ -9014,15 +9117,18 @@ struct Bool soft_body_set_tear_strain(struct WorldHandle *world,
                                       uint8_t enabled);
 
 /**
- * # Phase 27 — 设置断裂力学撕裂准则（轴向应力阈值）
+ * # Phase 27 — set the fracture-mechanics tear criterion (axial stress threshold)
  *
- * 把 `id` 软体的撕裂准则设为 `Stress(threshold)`：任何结构边（XPBD distance
- * constraint 或 MassSpring spring）的轴向力 `|k·(len − rest)|` 超过 `threshold`
- * 时断裂。`k` = 弹簧刚度，或 `1/(compliance + ε)`（XPBD 距离约束）。
- * `enabled == 0` 或 `threshold <= 0` 关闭撕裂（等同于 `tear = None`）。
+ * Sets the tear criterion of soft body `id` to `Stress(threshold)`: any
+ * structural edge (XPBD distance constraint or MassSpring spring) breaks when its
+ * axial force `|k·(len − rest)|` exceeds `threshold`. `k` = the spring stiffness,
+ * or `1/(compliance + ε)` for an XPBD distance constraint.
+ * `enabled == 0` or `threshold <= 0` disables tearing (equivalent to
+ * `tear = None`).
  *
  * # Returns
- * `Bool::TRUE` 成功（含关闭）；`id` 未知 / world 为 null 返回 `Bool::FALSE`。
+ * `Bool::TRUE` on success (including disabling); `Bool::FALSE` when `id` is
+ * unknown / world is null.
  */
 struct Bool soft_body_set_tear_stress(struct WorldHandle *world,
                                       uint32_t id,
@@ -9030,14 +9136,17 @@ struct Bool soft_body_set_tear_stress(struct WorldHandle *world,
                                       uint8_t enabled);
 
 /**
- * # Phase 27 — 设置断裂力学撕裂准则（应变能 / 断裂韧性阈值）
+ * # Phase 27 — set the fracture-mechanics tear criterion (strain energy / fracture toughness threshold)
  *
- * 把 `id` 软体的撕裂准则设为 `Energy(threshold)`：任何结构边的弹性应变能
- * `½·k·(len − rest)²` 超过 `threshold` 时断裂（断裂韧性临界释放率代理）。
- * `enabled == 0` 或 `threshold <= 0` 关闭撕裂（等同于 `tear = None`）。
+ * Sets the tear criterion of soft body `id` to `Energy(threshold)`: any
+ * structural edge breaks when its elastic strain energy `½·k·(len − rest)²`
+ * exceeds `threshold` (a proxy for the critical fracture energy release rate).
+ * `enabled == 0` or `threshold <= 0` disables tearing (equivalent to
+ * `tear = None`).
  *
  * # Returns
- * `Bool::TRUE` 成功（含关闭）；`id` 未知 / world 为 null 返回 `Bool::FALSE`。
+ * `Bool::TRUE` on success (including disabling); `Bool::FALSE` when `id` is
+ * unknown / world is null.
  */
 struct Bool soft_body_set_tear_energy(struct WorldHandle *world,
                                       uint32_t id,
@@ -9045,15 +9154,18 @@ struct Bool soft_body_set_tear_energy(struct WorldHandle *world,
                                       uint8_t enabled);
 
 /**
- * # Phase 27 — 设置体级正交各向异性刚度轴
+ * # Phase 27 — set the body-level orthotropic stiffness axes
  *
- * `anisotropy != 0` 且 `x,y,z 有限且 >= 0` 时，开启方向相关刚度：每条边有效
- * XPBD 柔度 = `base / (nᵀ·diag(x,y,z)·n)`（n 为边单位方向），使沿 x 轴对齐的
- * 边在 `x > 1` 时更硬。传 `enabled == 0` 或 `x=y=z=0` 关闭（各边保持各向同性）。
+ * With `anisotropy != 0` and finite `x,y,z >= 0`, direction-dependent stiffness
+ * is enabled: the effective XPBD compliance of each edge becomes
+ * `base / (nᵀ·diag(x,y,z)·n)` (n is the unit edge direction), so edges aligned
+ * with the x axis get stiffer when `x > 1`. Passing `enabled == 0` or
+ * `x=y=z=0` disables it (every edge stays isotropic).
  *
  * # Returns
- * `Bool::TRUE` 成功（含关闭）；`world` 为 null / 向量含非有限值 / 含负分量
- * 返回 `Bool::FALSE`。
+ * `Bool::TRUE` on success (including disabling); `Bool::FALSE` when `world` is
+ * null / the vector contains a non-finite value / it contains a negative
+ * component.
  */
 struct Bool soft_body_set_anisotropy(struct WorldHandle *world,
                                      uint32_t id,
@@ -9063,14 +9175,17 @@ struct Bool soft_body_set_anisotropy(struct WorldHandle *world,
                                      uint8_t enabled);
 
 /**
- * # Phase 27 — 设置黏弹性（率相关）本构
+ * # Phase 27 — set the viscoelastic (rate-dependent) constitutive law
  *
- * `enabled != 0` 且 `rate_coefficient >= 0`：开启 Kelvin-Voigt 式应变率硬化——
- * 有效刚度 `k_eff = k·(1 + rate_coefficient·|d(strain)/dt|)`，快速拉伸的边比缓慢
- * 拉伸更硬（聚合物/黏弹性行为）。`enabled == 0` 或非法参数关闭（纯弹性）。
+ * With `enabled != 0` and `rate_coefficient >= 0`: Kelvin-Voigt-style strain-rate
+ * hardening is enabled — the effective stiffness is
+ * `k_eff = k·(1 + rate_coefficient·|d(strain)/dt|)`, so fast-stretched edges are
+ * stiffer than slowly stretched ones (polymer / viscoelastic behaviour).
+ * `enabled == 0` or invalid parameters disable it (pure elasticity).
  *
  * # Returns
- * `Bool::TRUE` 成功（含关闭）；非法参数返回 `Bool::FALSE`。
+ * `Bool::TRUE` on success (including disabling); invalid parameters return
+ * `Bool::FALSE`.
  */
 struct Bool soft_body_set_viscoelastic(struct WorldHandle *world,
                                        uint32_t id,
@@ -9078,14 +9193,17 @@ struct Bool soft_body_set_viscoelastic(struct WorldHandle *world,
                                        uint8_t enabled);
 
 /**
- * # Phase 27 — 设置均匀温度场（热膨胀 + 温度相关模量）
+ * # Phase 27 — set a uniform temperature field (thermal expansion + temperature-dependent modulus)
  *
- * `enabled != 0` 且参数有限、`stiffness_temp_coeff·|temp−ambient| < 1`：开启温度场——
- * 每条边静止长度按 `rest·(1 + expansion·ΔT)` 膨胀，刚度按 `k·(1 − stiffness_temp_coeff·ΔT)`
- * 软化。关闭（`enabled == 0` 或非法）回到等温。
+ * With `enabled != 0` and finite parameters satisfying
+ * `stiffness_temp_coeff·|temp−ambient| < 1`, the temperature field is enabled —
+ * the rest length of every edge grows as `rest·(1 + expansion·ΔT)` and the
+ * stiffness softens as `k·(1 − stiffness_temp_coeff·ΔT)`. Disabling
+ * (`enabled == 0` or invalid) returns to isothermal behaviour.
  *
  * # Returns
- * `Bool::TRUE` 成功（含关闭）；非法参数返回 `Bool::FALSE`。
+ * `Bool::TRUE` on success (including disabling); invalid parameters return
+ * `Bool::FALSE`.
  */
 struct Bool soft_body_set_thermal(struct WorldHandle *world,
                                   uint32_t id,
@@ -9096,21 +9214,27 @@ struct Bool soft_body_set_thermal(struct WorldHandle *world,
                                   uint8_t enabled);
 
 /**
- * # Phase 10 — 设置塑性参数（永久变形 / 像橡皮泥 / 记忆棉）
+ * # Phase 10 — set the plasticity parameters (permanent deformation / plasticine / memory foam)
  *
- * 把 `id` 软体的塑性设为 `PlasticityParams { yield_strain, creep }`：
- * - 任何结构边（XPBD distance constraint 或 MassSpring spring）的弹性应变幅度
- *   `|(|len| − rest)/rest|` 超过 `yield_strain` 时，每步把 rest_length 朝当前长度
- *   方向移动 `creep`（夹到 `[0,1]`），使变形永久"冻住"而不是回弹。
- * - `enabled != 0` 且 `yield_strain > 0`：开启塑性（threshold=yield_strain, rate=creep）。
- * - `enabled == 0`：关闭塑性（等同于 `plasticity = None`，即完全弹性，默认）。
- * - `yield_strain <= 0` 或 `creep <= 0`：视为非法，关闭塑性。
+ * Sets the plasticity of soft body `id` to
+ * `PlasticityParams { yield_strain, creep }`:
+ * - When the elastic strain magnitude `|(|len| − rest)/rest|` of any structural
+ *   edge (XPBD distance constraint or MassSpring spring) exceeds `yield_strain`,
+ *   each step moves rest_length towards the current length by `creep` (clamped to
+ *   `[0,1]`), so the deformation is permanently "frozen" instead of springing
+ *   back.
+ * - `enabled != 0` and `yield_strain > 0`: plasticity on (threshold=yield_strain,
+ *   rate=creep).
+ * - `enabled == 0`: plasticity off (equivalent to `plasticity = None`, i.e.
+ *   fully elastic, the default).
+ * - `yield_strain <= 0` or `creep <= 0`: treated as invalid, plasticity off.
  *
  * # Returns
- * `Bool::TRUE` 成功（含关闭）；`id` 未知 / world 为 null 返回 `Bool::FALSE`。
+ * `Bool::TRUE` on success (including disabling); `Bool::FALSE` when `id` is
+ * unknown / world is null.
  *
  * # Safety
- * `world` 必须有效；`yield_strain` / `creep` 需为有限值。
+ * `world` must be valid; `yield_strain` / `creep` must be finite.
  */
 struct Bool soft_body_set_plasticity(struct WorldHandle *world,
                                      uint32_t id,
@@ -9119,44 +9243,52 @@ struct Bool soft_body_set_plasticity(struct WorldHandle *world,
                                      uint8_t enabled);
 
 /**
- * Phase 28 — 手动触发一次塑性投影（把超 `yield_strain` 的结构边 rest_length 朝当前长度
- * 冻结 `creep`）。通常塑性在 `step` 内自动应用；此 FFI 让调用方在不推进时间步的情况下
- * 即时「定型」（例如绑定到 Minecraft 方块编辑一次后立刻烤出永久变形）。需先经
- * `soft_body_set_plasticity` 配置过 `PlasticityParams`，否则为 no-op。
+ * Phase 28 — trigger one plasticity projection manually (freeze the rest_length of
+ * structural edges beyond `yield_strain` towards their current length by `creep`).
+ * Plasticity normally applies automatically inside `step`; this FFI lets the caller
+ * "set the shape" immediately without advancing a time step (for example, bake a
+ * permanent deformation right after a single Minecraft block edit). It requires a
+ * `PlasticityParams` configured through `soft_body_set_plasticity`, otherwise it
+ * is a no-op.
  *
  * # Returns
- * `Bool::TRUE` 成功触发；`id` 未知 / world 为 null 返回 `Bool::FALSE`。
+ * `Bool::TRUE` when triggered; `Bool::FALSE` when `id` is unknown / world is null.
  *
  * # Safety
- * `world` 必须有效。
+ * `world` must be valid.
  */
-struct Bool soft_body_apply_plasticity(struct WorldHandle *world,
-                                       uint32_t id);
+struct Bool soft_body_apply_plasticity(struct WorldHandle *world, uint32_t id);
 
 /**
- * Phase 28 — 手动触发一次撕裂：立刻丢弃所有超过 `tear` 阈值（应变 / 轴向应力 /
- * 应变能，由 `soft_body_set_tear_*` 配置）的结构边，并连带删掉失去边支撑的三角面。
- * 通常撕裂在 `step` 顶部自动发生；此 FFI 让调用方在「不推进时间步」时也能立即撕开
- * （例如一次性加载预撕裂状态、或在联动闭环里随时展示断裂）。未配置 `tear` 阈值时
- * 为 no-op（返回 `Bool::TRUE`）。
+ * Phase 28 — trigger one tear pass manually: immediately discard every structural
+ * edge that exceeds the `tear` threshold (strain / axial stress / strain energy,
+ * as configured through `soft_body_set_tear_*`), deleting along with it the
+ * triangle faces that lose their edge support. Tearing normally happens at the top
+ * of `step`; this FFI lets the caller tear right away while "not advancing a time
+ * step" (for example, loading a pre-torn state in one shot, or showing the fracture
+ * at any moment inside an interlock loop). With no `tear` threshold configured it
+ * is a no-op (returning `Bool::TRUE`).
  *
  * # Returns
- * `Bool::TRUE` 成功触发（含 no-op）；`id` 未知 / world 为 null 返回 `Bool::FALSE`。
+ * `Bool::TRUE` when triggered (including the no-op); `Bool::FALSE` when `id` is
+ * unknown / world is null.
  *
  * # Safety
- * `world` 必须有效。
+ * `world` must be valid.
  */
-struct Bool soft_body_tear_now(struct WorldHandle *world,
-                               uint32_t id);
+struct Bool soft_body_tear_now(struct WorldHandle *world, uint32_t id);
 
 /**
- * Phase 28 — 读回每个质点累积的弹簧/阻尼合力（调试 / 可视化用）。`out_forces` 指向
- * `capacity` 个 `Vec3` 的写缓冲区；第 `i` 项为质点 `i` 的合力（按 `spring_damping_forces`
- * 计算）。缓冲区过小则截断（永不越界）；返回真实的质点数量（不受 capacity 限制）。
- * `out_forces` 为 null 或 `capacity == 0` 仅返回数量不写。
+ * Phase 28 — read back the accumulated spring/damping force of every particle (for
+ * debugging / visualisation). `out_forces` points to a writable buffer of
+ * `capacity` `Vec3`s; entry `i` is the net force on particle `i` (computed from
+ * `spring_damping_forces`). A buffer that is too small is truncated (never
+ * out-of-bounds); the real particle count is returned (independent of capacity).
+ * A null `out_forces` or `capacity == 0` only returns the count, writing nothing.
  *
  * # Safety
- * `world` 必须有效；`out_forces`（若非 null）须指向至少 `capacity` 个 `Vec3`。
+ * `world` must be valid; `out_forces` (if non-null) must point to at least
+ * `capacity` `Vec3`s.
  */
 uint32_t soft_body_read_spring_forces(const struct WorldHandle *world,
                                       uint32_t id,
@@ -9164,40 +9296,48 @@ uint32_t soft_body_read_spring_forces(const struct WorldHandle *world,
                                       uint32_t capacity);
 
 /**
- * # Phase 11 — 设置内部气压（充气 / 气球模型）
+ * # Phase 11 — set the internal pressure (inflation / balloon model)
  *
- * 把 `id` 软体的内部气压设为 `pressure`（力/面积）。每步在 `compute_forces`（MassSpring）
- * 与 `step_xpbd`（预测步）中，对每个**闭合三角网格**的自由质点沿面法向施加向外推力
- * `F = pressure · area`，把闭合壳"吹胀"。`pressure > 0` 开启；`pressure <= 0` 视为关闭
- * （等同于 `pressure = None`，默认）。
+ * Sets the internal pressure of soft body `id` to `pressure` (force/area). Every
+ * step, in `compute_forces` (MassSpring) and `step_xpbd` (the predict step), an
+ * outward push `F = pressure · area` is applied along the face normal of every
+ * free particle of each **closed triangle mesh**, inflating the closed shell.
+ * `pressure > 0` enables it; `pressure <= 0` counts as disabled (equivalent to
+ * `pressure = None`, the default).
  *
- * 纯外力，与风场同构；不引入新求解器力学。需 `self.triangles` 构成闭合流形才能像真气球，
- * 开口薄片会沿单面法向鼓起。
+ * It is a pure external force, structurally the same as the wind field; it
+ * introduces no new solver mechanics. `self.triangles` must form a closed manifold
+ * to behave like a real balloon; an open sheet bulges along the single-face normal.
  *
  * # Returns
- * `Bool::TRUE` 成功；`id` 未知 / world 为 null 返回 `Bool::FALSE`。
+ * `Bool::TRUE` on success; `Bool::FALSE` when `id` is unknown / world is null.
  *
  * # Safety
- * `world` 必须有效；`pressure` 需为有限值。
+ * `world` must be valid; `pressure` must be finite.
  */
-struct Bool soft_body_set_pressure(struct WorldHandle *world,
-                                   uint32_t id,
-                                   double pressure);
+struct Bool soft_body_set_pressure(struct WorldHandle *world, uint32_t id, double pressure);
 
 /**
- * # Phase 12 — 开启/关闭软体自碰撞(self-collision)
+ * # Phase 12 — enable/disable soft-body self-collision
  *
- * 把 `id` 软体的自碰撞设为 `radius`(粒子球半径)+ `stiffness`(XPBD 排斥约束柔度, `0`=硬)。
- * 每步求解中,任意两个自由质点中心距 `< 2*radius` 时沿连线被推开(各自视为该半径的球),
- * 但**直接结构邻居**(已有 distance_constraint 边相连的质点对)被排除,不误判为碰撞。
- * 采用均匀空间哈希做 broad-phase,在 MassSpring 与 XPBD 两条路径内逐迭代投影,纯位置约束,
- * 不引入新求解器力学。非法参数(`radius <= 0` / `stiffness < 0` / 非有限)返回 `Bool::FALSE` 且不开。
+ * Sets the self-collision of soft body `id` to `radius` (the particle sphere
+ * radius) + `stiffness` (the XPBD repulsion-constraint compliance, `0` = hard).
+ * During every step's solve, any two free particles whose centre distance is
+ * `< 2*radius` are pushed apart along the connecting line (each treated as a
+ * sphere of that radius), but **direct structural neighbours** (particle pairs
+ * already joined by a distance_constraint edge) are excluded so they are not
+ * misreported as colliding. A uniform spatial hash does the broad phase and the
+ * projection runs per iteration inside both the MassSpring and the XPBD paths —
+ * pure position constraints, no new solver mechanics. Invalid parameters
+ * (`radius <= 0` / `stiffness < 0` / non-finite) return `Bool::FALSE` and do not
+ * enable it.
  *
  * # Returns
- * `Bool::TRUE` 成功开启;`id` 未知 / world 为 null / 参数非法返回 `Bool::FALSE`。
+ * `Bool::TRUE` when enabled; `id` unknown / world is null / invalid parameters →
+ * `Bool::FALSE`.
  *
  * # Safety
- * `world` 必须有效;`radius` / `stiffness` 需为有限值。
+ * `world` must be valid; `radius` / `stiffness` must be finite.
  */
 struct Bool soft_body_set_self_collision(struct WorldHandle *world,
                                          uint32_t id,
@@ -9205,17 +9345,21 @@ struct Bool soft_body_set_self_collision(struct WorldHandle *world,
                                          double stiffness);
 
 /**
- * # Phase 13 — 运行时改单条弹簧刚度
+ * # Phase 13 — change a single spring's stiffness at runtime
  *
- * 把 `id` 软体里下标 `index`(由 `soft_body_add_spring` 返回)的弹簧刚度(Hookean `k`)改为 `stiffness`。
- * 用于构造后就地调材质异质性(例如把"骨骼"弹簧调硬、"腱"调软),无需重建拓扑。
- * `stiffness < 0` 或非有限 → 返回 `Bool::FALSE` 且不改。
+ * Changes the stiffness (Hookean `k`) of the spring at index `index` (returned by
+ * `soft_body_add_spring`) in soft body `id` to `stiffness`. It is meant for
+ * tuning material heterogeneity in place after construction (for example making
+ * the "bone" springs stiff and the "tendon" ones soft) without rebuilding the
+ * topology. `stiffness < 0` or non-finite → returns `Bool::FALSE` and changes
+ * nothing.
  *
  * # Returns
- * `Bool::TRUE` 修改成功;`id` 未知 / `index` 越界 / world 为 null / 参数非法 → `Bool::FALSE`。
+ * `Bool::TRUE` when modified; `id` unknown / `index` out of range / world is null
+ * / invalid parameters → `Bool::FALSE`.
  *
  * # Safety
- * `world` 必须有效;`stiffness` 需为有限非负值。
+ * `world` must be valid; `stiffness` must be finite and non-negative.
  */
 struct Bool soft_body_set_spring_stiffness(struct WorldHandle *world,
                                            uint32_t id,
@@ -9223,17 +9367,20 @@ struct Bool soft_body_set_spring_stiffness(struct WorldHandle *world,
                                            double stiffness);
 
 /**
- * # Phase 13 — 运行时改单条 XPBD 距离约束柔度
+ * # Phase 13 — change a single XPBD distance constraint's compliance at runtime
  *
- * 把 `id` 软体里下标 `index`(由 `soft_body_add_distance_constraint` 返回)的 XPBD 距离约束柔度
- * (compliance α)改为 `compliance`。XPBD 求解器逐约束读取各自柔度(见 `step_xpbd`),因此不同边
- * 可拥有不同刚度。`compliance < 0` 或非有限 → 返回 `Bool::FALSE` 且不改。
+ * Changes the XPBD distance-constraint compliance (compliance α) of the constraint
+ * at index `index` (returned by `soft_body_add_distance_constraint`) in soft body
+ * `id` to `compliance`. The XPBD solver reads each constraint's own compliance
+ * (see `step_xpbd`), so different edges can have different stiffnesses.
+ * `compliance < 0` or non-finite → returns `Bool::FALSE` and changes nothing.
  *
  * # Returns
- * `Bool::TRUE` 修改成功;`id` 未知 / `index` 越界 / world 为 null / 参数非法 → `Bool::FALSE`。
+ * `Bool::TRUE` when modified; `id` unknown / `index` out of range / world is null
+ * / invalid parameters → `Bool::FALSE`.
  *
  * # Safety
- * `world` 必须有效;`compliance` 需为有限非负值。
+ * `world` must be valid; `compliance` must be finite and non-negative.
  */
 struct Bool soft_body_set_distance_constraint_compliance(struct WorldHandle *world,
                                                          uint32_t id,
@@ -9241,20 +9388,27 @@ struct Bool soft_body_set_distance_constraint_compliance(struct WorldHandle *wor
                                                          double compliance);
 
 /**
- * # Phase 19 — 设置某条距离约束的「压缩」柔度(各向异性柔度)
+ * # Phase 19 — set the "compression" compliance of one distance constraint (anisotropic compliance)
  *
- * 把 `id` 软体第 `index` 条距离约束的**压缩** XPBD 柔度 `α_c` 设为 `compression`。
- * 该约束原本只有单一 `compliance`(拉伸/压缩共用,各向同性)。本函数令其独立在
- * **压缩**(`len < rest`,被压短)时采用 `compression` 柔度——布料/泡沫可「抗拉伸但易折叠」,
- * 是标准的各向异性 XPBD 行为。`stretch` 柔度仍由 `soft_body_set_distance_constraint_compliance`
- * 控制;二者相等即回到各向同性。求解器每个迭代按当前应变符号选用对应柔度。
- * 非法参数(`index` 越界 / `compression` 为负或非有限)返回 `Bool::FALSE`。
+ * Sets the **compression** XPBD compliance `α_c` of distance constraint `index` in
+ * soft body `id` to `compression`. That constraint originally had a single
+ * `compliance` (shared by stretching and compression, i.e. isotropic). This
+ * function lets it use the `compression` compliance independently when
+ * **compressed** (`len < rest`, squeezed shorter) — a cloth/foam can then "resist
+ * stretching but fold easily", which is standard anisotropic XPBD behaviour. The
+ * `stretch` compliance is still controlled by
+ * `soft_body_set_distance_constraint_compliance`; making the two equal returns to
+ * isotropic behaviour. The solver picks the matching compliance per iteration from
+ * the sign of the current strain. Invalid parameters (`index` out of range /
+ * `compression` negative or non-finite) return `Bool::FALSE`.
  *
  * # Returns
- * `Bool::TRUE` 成功;`id` 未知 / 约束 `index` 越界 / 参数非法 → `Bool::FALSE`。
+ * `Bool::TRUE` on success; `id` unknown / constraint `index` out of range /
+ * invalid parameters → `Bool::FALSE`.
  *
  * # Safety
- * `world` 必须有效;`index` 须在 `[0, 约束数)`;`compression >= 0` 且有限。
+ * `world` must be valid; `index` must be in `[0, constraint count)`;
+ * `compression >= 0` and finite.
  */
 struct Bool soft_body_set_distance_constraint_compression(struct WorldHandle *world,
                                                           uint32_t id,
@@ -9262,19 +9416,25 @@ struct Bool soft_body_set_distance_constraint_compression(struct WorldHandle *wo
                                                           double compression);
 
 /**
- * # Phase 14 — 开启/关闭软体间的软软碰撞(soft-soft / cross-body)
+ * # Phase 14 — enable/disable soft-soft collision between soft bodies (soft-soft / cross-body)
  *
- * 把 `id` 软体的软软碰撞设为 `radius`(粒子球半径)+ `stiffness`(XPBD 排斥约束柔度, `0`=硬)。
- * 世界级 step 结束后,任意两个**都**开启了软软碰撞的软体,其自由质点中心距 `< 2·min(ra,rb)`
- * 时沿连线被推开(各自视为该半径的球)。复用 Phase 12 的空间哈希 + XPBD 投影原语,但在
- * world 层遍历软体对。只排 inter-body 对(同体内自碰撞由 Phase 12 处理)。
- * 非法参数(`radius <= 0` / `stiffness < 0` / 非有限)返回 `Bool::FALSE` 且不开。
+ * Sets the soft-soft collision of soft body `id` to `radius` (the particle sphere
+ * radius) + `stiffness` (the XPBD repulsion-constraint compliance, `0` = hard).
+ * After the world-level step finishes, for any two soft bodies that **both** have
+ * soft-soft collision enabled, free particles whose centre distance is
+ * `< 2·min(ra,rb)` are pushed apart along the connecting line (each treated as a
+ * sphere of that radius). It reuses the Phase 12 spatial hash + XPBD projection
+ * primitives but walks soft-body pairs at the world level. Only inter-body pairs
+ * are resolved (self-collision inside one body is Phase 12's job). Invalid
+ * parameters (`radius <= 0` / `stiffness < 0` / non-finite) return `Bool::FALSE`
+ * and do not enable it.
  *
  * # Returns
- * `Bool::TRUE` 成功开启;`id` 未知 / world 为 null / 参数非法 → `Bool::FALSE`。
+ * `Bool::TRUE` when enabled; `id` unknown / world is null / invalid parameters →
+ * `Bool::FALSE`.
  *
  * # Safety
- * `world` 必须有效;`radius` / `stiffness` 需为有限值。
+ * `world` must be valid; `radius` / `stiffness` must be finite.
  */
 struct Bool soft_body_set_cross_collision(struct WorldHandle *world,
                                           uint32_t id,
@@ -9282,78 +9442,93 @@ struct Bool soft_body_set_cross_collision(struct WorldHandle *world,
                                           double stiffness);
 
 /**
- * # Phase 20 — 设置自碰撞接触摩擦系数 μ(0 ≤ μ ≤ 1)
+ * # Phase 20 — set the self-collision contact friction coefficient μ (0 ≤ μ ≤ 1)
  *
- * 需要先 `soft_body_set_self_collision` 开启自碰撞。μ 控制接触处切向相对速度被阻尼的比例
- * (μ=0 无摩擦, μ=1 完全消除切向滑动, Coulomb 风格)。非法参数(非有限 / 越界 / 未开启自碰撞)
- * 返回 `Bool::FALSE` 且不改动状态。
+ * Self-collision must first be enabled with `soft_body_set_self_collision`. μ
+ * controls what fraction of the tangential relative velocity at a contact is
+ * damped (μ=0 no friction, μ=1 completely removes tangential sliding,
+ * Coulomb-style). Invalid parameters (non-finite / out of range / self-collision
+ * not enabled) return `Bool::FALSE` and change no state.
  */
 struct Bool soft_body_set_self_collision_friction(struct WorldHandle *world,
                                                   uint32_t id,
                                                   double mu);
 
 /**
- * # Phase 20 — 设置软软(跨体)碰撞接触摩擦系数 μ(0 ≤ μ ≤ 1)
+ * # Phase 20 — set the soft-soft (cross-body) contact friction coefficient μ (0 ≤ μ ≤ 1)
  *
- * 需要先 `soft_body_set_cross_collision` 开启跨体碰撞。语义同自碰撞摩擦:阻尼接触切向相对
- * 速度。实际生效的 μ 为两体 `min(μ_a, μ_b)`(任一体无摩擦则该接触无摩擦)。非法参数返回
- * `Bool::FALSE`。
+ * Cross-body collision must first be enabled with
+ * `soft_body_set_cross_collision`. Semantics match self-collision friction: it
+ * damps the tangential relative velocity at a contact. The effective μ is
+ * `min(μ_a, μ_b)` of the two bodies (if either body is frictionless, the contact
+ * is frictionless). Invalid parameters return `Bool::FALSE`.
  */
 struct Bool soft_body_set_cross_collision_friction(struct WorldHandle *world,
                                                    uint32_t id,
                                                    double mu);
 
 /**
- * # Phase 16 — 开启/关闭体积守恒约束(独立柔度, 与距离求解器解耦)
+ * # Phase 16 — enable/disable the volume-conservation constraint (separate compliance, decoupled from the distance solver)
  *
- * 把 `id` 软体的四面体体积约束柔度设为 `compliance`(`0`=硬/不可压缩)。开启后 `step_xpbd`
- * 里每条四面体体积约束用 `α̃ = compliance / dt²` 求解 —— 与距离求解器的 compliance 无关,
- * 因此可以让边很软而体积保持硬(不可压 blob)。与 Phase 11 气压正交:气压是向外吹胀的力,
- * 本约束是把总体积拉回静止值。关闭(`clear`)后体积约束回退到全局求解器 compliance。
- * 非法参数(非有限 / 负数)返回 `Bool::FALSE` 且不开。
+ * Sets the tetrahedral volume-constraint compliance of soft body `id` to
+ * `compliance` (`0` = hard / incompressible). Once enabled, each tetrahedral
+ * volume constraint inside `step_xpbd` is solved with `α̃ = compliance / dt²` —
+ * independent of the distance solver's compliance, so edges can be very soft
+ * while the volume stays hard (an incompressible blob). It is orthogonal to the
+ * Phase 11 pressure: pressure is an outward inflating force, whereas this
+ * constraint pulls the total volume back to its rest value. After disabling
+ * (`clear`) the volume constraint falls back to the global solver compliance.
  *
  * # Returns
- * `Bool::TRUE` 成功开启;`id` 未知 / world 为 null / 参数非法 → `Bool::FALSE`。
+ * `Bool::TRUE` when enabled; `id` unknown / world is null / invalid parameters →
+ * `Bool::FALSE`.
  *
  * # Safety
- * `world` 必须有效;`compliance` 需为有限非负值。
+ * `world` must be valid; `compliance` must be finite and non-negative.
  */
 struct Bool soft_body_set_volume_conservation(struct WorldHandle *world,
                                               uint32_t id,
                                               double compliance);
 
 /**
- * # Phase 18 — 设置全局内部(结构)阻尼系数
+ * # Phase 18 — set the global internal (structural) damping coefficient
  *
- * 把 `id` 软体的 `damping` 设为 `d`。每个 step 里每个自由质点的速度乘以 `1 - d`
- * (jelly / slime 式能量耗散),与 Phase 0 的弹簧轴向阻尼、Phase 13 的逐约束柔度正交。
- * `d=0` 无阻尼;`d in [0,1)` 振荡收敛更快;`d>=1` 或非法(非有限/负数)返回 `Bool::FALSE`。
+ * Sets the `damping` of soft body `id` to `d`. Every step multiplies the velocity
+ * of each free particle by `1 - d` (jelly / slime style energy dissipation),
+ * orthogonal to the Phase 0 spring axial damping and the Phase 13 per-constraint
+ * compliance. `d=0` means no damping; `d in [0,1)` converges oscillations faster;
+ * `d>=1` or invalid (non-finite / negative) returns `Bool::FALSE`.
  *
  * # Returns
- * `Bool::TRUE` 成功设置;`id` 未知 / world 为 null / 参数非法 → `Bool::FALSE`。
+ * `Bool::TRUE` when set; `id` unknown / world is null / invalid parameters →
+ * `Bool::FALSE`.
  *
  * # Safety
- * `world` 必须有效;`d` 需为有限且 `0 <= d < 1`。
+ * `world` must be valid; `d` must be finite and `0 <= d < 1`.
  */
-struct Bool soft_body_set_damping(struct WorldHandle *world,
-                                  uint32_t id,
-                                  double d);
+struct Bool soft_body_set_damping(struct WorldHandle *world, uint32_t id, double d);
 
 /**
- * # Phase 17 — 开启/关闭软体间黏连(可撕黏附 glue)
+ * # Phase 17 — enable/disable cohesion between soft bodies (tearable adhesion glue)
  *
- * 把 `id` 软体的 `cohesion` 设为 `CohesionParams{radius, stiffness, break_distance}`。
- * 开启后,本软体与*其它*也开了 cohesion 的软体之间:自由质点彼此进入 `radius` 即被互相
- * 吸引到接触距离(`radius`),把两体黏在一起(Phase 9 撕裂的对偶)。bond 可破断:若某对
- * 已被拉到 `break_distance` 之外,本步不再吸引(胶水撕裂)。`break_distance=inf` 表示永久胶。
- * 关闭(`clear`)后不再黏连。非法参数(radius<=0 / stiffness<0 / break_distance<=radius /
- * 任一为 NaN)返回 `Bool::FALSE` 且不开;注意 `break_distance=inf` 合法(永久胶)。
+ * Sets the `cohesion` of soft body `id` to
+ * `CohesionParams{radius, stiffness, break_distance}`. Once enabled, between this
+ * soft body and *other* soft bodies that also enabled cohesion: free particles
+ * that come within `radius` of each other are attracted to the contact distance
+ * (`radius`), sticking the two bodies together (the dual of Phase 9 tearing). The
+ * bond can break: if a pair has been pulled beyond `break_distance`, this step no
+ * longer attracts (the glue tears). `break_distance=inf` means permanent glue.
+ * After disabling (`clear`) they no longer stick. Invalid parameters (radius<=0 /
+ * stiffness<0 / break_distance<=radius / any NaN) return `Bool::FALSE` and do not
+ * enable it; note that `break_distance=inf` is legal (permanent glue).
  *
  * # Returns
- * `Bool::TRUE` 成功开启;`id` 未知 / world 为 null / 参数非法 → `Bool::FALSE`。
+ * `Bool::TRUE` when enabled; `id` unknown / world is null / invalid parameters →
+ * `Bool::FALSE`.
  *
  * # Safety
- * `world` 必须有效;参数需为有限且符合约束。
+ * `world` must be valid; the parameters must be finite and satisfy the
+ * constraints.
  */
 struct Bool soft_body_set_cohesion(struct WorldHandle *world,
                                    uint32_t id,
@@ -9378,7 +9553,7 @@ uint32_t soft_body_create(struct WorldHandle *world, struct Vec3 gravity);
 /**
  * Clone a soft body into a new standalone body, returning the new body id.
  *
- * Deep-copies the source body verbatim — particles (position/velocity/inv_mass),
+ * Deep-copies the source body verbatim —particles (position/velocity/inv_mass),
  * springs, distance constraints, tetrahedra (+ rest volumes), triangles, solver
  * selection, gravity, sleeping, damping, substeps, and every optional field
  * (wind, pressure, tearing, plasticity, self/cross collision, volume
@@ -9400,9 +9575,9 @@ uint32_t soft_body_clone(struct WorldHandle *world, uint32_t id);
 /**
  * Add a particle to a soft body.
  *
- * * `mass` — particle mass (> 0, finite). Ignored when `pinned` is non-zero
+ * * `mass` —particle mass (> 0, finite). Ignored when `pinned` is non-zero
  *   (a pinned particle has infinite mass / `inv_mass = 0` and acts as an anchor).
- * * `x/y/z` — initial world position (finite).
+ * * `x/y/z` —initial world position (finite).
  *
  * # Returns
  * The particle index (as `u32`) on success, or `u32::MAX` on error (`ERR_*`).
@@ -9483,12 +9658,12 @@ uint32_t soft_body_subdivide_tetrahedra(struct WorldHandle *world,
                                         double max_edge_len);
 
 /**
- * Phase 6 — cloth: add a triangular face `[a, b, c]` to a soft body's shell
+ * Phase 6 —cloth: add a triangular face `[a, b, c]` to a soft body's shell
  * topology. The three structural edges are registered automatically as
  * distance constraints (rest length from current spacing); duplicate edges
  * shared with neighbouring triangles are de-duplicated inside rapier. Bending
  * is composed separately by the caller via `soft_body_add_bending` (a single
- * cross-diagonal distance constraint) — no new mechanics, fully reusing the
+ * cross-diagonal distance constraint) —no new mechanics, fully reusing the
  * existing XPBD distance solver.
  *
  * Returns `Bool::TRUE` on success. `Bool::FALSE` if the body/id is unknown, an
@@ -9505,7 +9680,7 @@ struct Bool soft_body_add_triangle(struct WorldHandle *world,
                                    uint32_t c);
 
 /**
- * Phase 6 — cloth: add a single bending edge between particles `p` and `q` as
+ * Phase 6 —cloth: add a single bending edge between particles `p` and `q` as
  * a distance constraint (rest length from current spacing). Compose bending
  * across a quad by calling this for its two diagonals, or across a fold line by
  * linking the un-shared vertices of two adjacent triangles. Reuses the existing
@@ -9610,13 +9785,13 @@ uint32_t soft_body_build_rope(struct WorldHandle *world,
  * Build a regular grid / block soft body filling the axis-aligned box
  * `[min_*, max_*]` with `nx × ny × nz` particles spaced uniformly.
  *
- * * `min_*` / `max_*` — box extents (all finite, `max_* > min_*` per axis).
- * * `nx` / `ny` / `nz` — particle counts per axis; each must be `>= 1`.
+ * * `min_*` / `max_*` —box extents (all finite, `max_* > min_*` per axis).
+ * * `nx` / `ny` / `nz` —particle counts per axis; each must be `>= 1`.
  *   Total particle count = `nx * ny * nz` (capped to avoid runaway allocation:
  *   rejects if `> 1_000_000`).
- * * `particle_mass` — mass of each (dynamic) particle (`> 0`, finite).
- * * `compliance` / `iterations` — XPBD stretch parameters for the grid edges.
- * * `pin_boundary` — when non-zero, every particle on the outer surface of the
+ * * `particle_mass` —mass of each (dynamic) particle (`> 0`, finite).
+ * * `compliance` / `iterations` —XPBD stretch parameters for the grid edges.
+ * * `pin_boundary` —when non-zero, every particle on the outer surface of the
  *   grid (any index at `0` or `n-1` on any axis) is pinned to infinite mass,
  *   so the block hangs/sits from its boundary like a fixed jelly mould.
  *
@@ -9677,7 +9852,7 @@ struct Bool soft_body_get_particle(const struct WorldHandle *world,
 /**
  * Set a single particle's linear velocity to `(vx, vy, vz)`, overwriting it.
  *
- * Pinned particles (`inv_mass == 0`) are skipped — their velocity is meaningless
+ * Pinned particles (`inv_mass == 0`) are skipped —their velocity is meaningless
  * because the integrator reseeds it from the bound rigid body every step, so this
  * returns `Bool::FALSE` for them. `Err::FALSE` is also returned for a null world,
  * an unknown body id, or an out-of-range `index`. On success the particle's `vel`
@@ -9777,7 +9952,7 @@ struct Bool soft_body_save_state(const struct WorldHandle *world,
  * body `id`. The body must already exist (created with [`soft_body_create`]); this
  * replaces its entire state. Returns `Bool::FALSE` on a null world / unknown id /
  * buffer underflow / magic-or-version mismatch (`ERR_INVALID_ARGUMENT`). A corrupt
- * blob never leaves a half-built body — the whole state is built in a temporary
+ * blob never leaves a half-built body —the whole state is built in a temporary
  * first, then swapped in via `get_mut`.
  */
 struct Bool soft_body_restore_state(struct WorldHandle *world,
@@ -9788,9 +9963,10 @@ struct Bool soft_body_restore_state(struct WorldHandle *world,
 struct Bool soft_body_destroy(struct WorldHandle *world, uint32_t id);
 
 /**
- * 批量读回粒子：位置（world-space）+ 逆质量（0 = pinned）。
- * `out_pos` 容量需 ≥ `capacity` 个 `Vec3`；`out_inv_mass` 容量需 ≥ `capacity` 个 `f64`。
- * 任一出参为 null 即跳过该通道（只写非 null 的通道），但仍返回粒子总数。
+ * Bulk read-back of particles: position (world-space) + inverse mass (0 = pinned).
+ * `out_pos` must have room for at least `capacity` `Vec3`s; `out_inv_mass` for at
+ * least `capacity` `f64`s. A null out-parameter skips that channel (only non-null
+ * channels are written), but the total particle count is still returned.
  */
 uint32_t soft_body_read_particles(const struct WorldHandle *world,
                                   uint32_t id,
@@ -9799,10 +9975,11 @@ uint32_t soft_body_read_particles(const struct WorldHandle *world,
                                   uint32_t capacity);
 
 /**
- * 批量读回边（弹簧 + 距离约束合并）。每条边是 2 个 `u32` 粒子索引。
- * `out_edges` 容量需 ≥ `capacity` 个 `u32`（即 `capacity/2` 条边）。
- * 边顺序：先所有 springs，再所有 distance_constraints（与 `soft_body_read_tetrahedra`
- * 配合可让渲染层区分软/硬边，若需要）。
+ * Bulk read-back of edges (springs + distance constraints merged). Every edge is 2
+ * `u32` particle indices. `out_edges` must have room for at least `capacity`
+ * `u32`s (i.e. `capacity/2` edges). Edge order: all springs first, then all
+ * distance_constraints (together with `soft_body_read_tetrahedra` this lets the
+ * render layer tell soft edges from hard ones, if it needs to).
  */
 uint32_t soft_body_read_edges(const struct WorldHandle *world,
                               uint32_t id,
@@ -9810,8 +9987,9 @@ uint32_t soft_body_read_edges(const struct WorldHandle *world,
                               uint32_t capacity);
 
 /**
- * 批量读回四面体（XPBD 体积约束单元）。每个四面体是 4 个 `u32` 粒子索引。
- * `out_tets` 容量需 ≥ `capacity` 个 `u32`（即 `capacity/4` 个四面体）。
+ * Bulk read-back of tetrahedra (XPBD volume-constraint cells). Every tetrahedron is
+ * 4 `u32` particle indices. `out_tets` must have room for at least `capacity`
+ * `u32`s (i.e. `capacity/4` tetrahedra).
  */
 uint32_t soft_body_read_tetrahedra(const struct WorldHandle *world,
                                    uint32_t id,
@@ -9819,9 +9997,11 @@ uint32_t soft_body_read_tetrahedra(const struct WorldHandle *world,
                                    uint32_t capacity);
 
 /**
- * Phase 6 — cloth: 批量读回三角形面（shell 拓扑）。每个三角形是 3 个 `u32`
- * 粒子索引。 `out_tris` 容量需 ≥ `capacity` 个 `u32`（即 `capacity/3` 个三角形）。
- * 与 `soft_body_read_edges` 配合可让渲染层区分结构边与弯曲边。
+ * Phase 6 — cloth: bulk read-back of triangle faces (shell topology). Every
+ * triangle is 3 `u32` particle indices. `out_tris` must have room for at least
+ * `capacity` `u32`s (i.e. `capacity/3` triangles). Together with
+ * `soft_body_read_edges` this lets the render layer tell structural edges from
+ * bending edges.
  */
 uint32_t soft_body_read_triangles(const struct WorldHandle *world,
                                   uint32_t id,
@@ -9850,11 +10030,10 @@ uint32_t soft_body_read_surface_mesh(const struct WorldHandle *world,
 uint32_t soft_body_read_surface_triangle_count(const struct WorldHandle *world, uint32_t id);
 
 /**
- * Phase 27 (B8): advances one soft body with the **implicit (backward-Euler) reference
- * integrator** instead of the world's default solver. This is a comparison path:
- * for stiff springs where `step_mass_spring` (explicit) blows up, the implicit step
- * stays bounded. See `SoftBody::step_implicit_euler` (fork) for the linear-system
- * formulation. Returns 0 on success, or an error code if `world`/`id` is invalid.
+ * Compatibility stub kept for ABI stability. Soft-body solving is unified into
+ * `world_step` (the upstream XPBD solver), so a per-body explicit or implicit
+ * step no longer exists. The entry validates `world` and `id`, then reports
+ * `ERR_UNSUPPORTED` instead of returning success without moving the body.
  */
 uint32_t soft_body_step_mass_spring(struct WorldHandle *world, uint32_t id, double dt);
 
@@ -9890,7 +10069,7 @@ uint32_t soft_body_read_stress(const struct WorldHandle *world,
  * This is a one-shot state mutation (not a per-step force): it multiplies each
  * `Spring::rest_length` and `DistanceConstraint::rest` by `factor`. It is the
  * cheap primitive behind "breathing" / "muscle contraction" / "squeeze-stretch"
- * effects — previously users had to retune every edge by hand. `factor` must be
+ * effects —previously users had to retune every edge by hand. `factor` must be
  * strictly positive; a non-positive value returns `ERR_INVALID_ARGUMENT` and
  * touches nothing.
  *
@@ -10019,8 +10198,8 @@ uint32_t soft_body_bind_skeleton(struct WorldHandle *world,
  * particle's current world position is recorded as its rest pose and converted
  * into each bone's bind-pose frame for the per-step skinning.
  *
- * * `bone_indices` — pointer to `4` `u32` bone slots (unused slots ignored).
- * * `weights` — pointer to `4` `f64` weight slots.
+ * * `bone_indices` —pointer to `4` `u32` bone slots (unused slots ignored).
+ * * `weights` —pointer to `4` `f64` weight slots.
  *
  * Returns `Bool::TRUE` on success.
  *
@@ -10034,28 +10213,33 @@ struct Bool soft_body_set_vertex_weights(struct WorldHandle *world,
                                          const double *weights);
 
 /**
- * 本切片已分配的标量属性个数。C 侧用它做前向兼容探测：
- * 旧库返回小数字，宿主据此判断哪些 `SOFT_PARAM_*` 不可用。
+ * Number of scalar properties allocated so far. The C side uses it for forward
+ * compatibility probing: an old library returns a smaller number, from which the
+ * host derives which `SOFT_PARAM_*` are unavailable.
  *
- * 这个数字**只增不减**，且**永不重复使用**已回收的值。
+ * This number **only ever grows**, and a reclaimed value is **never reused**.
  */
 uint32_t soft_body_param_abi_version(void);
 
 /**
- * 通用标量属性写入通道。
+ * Generic scalar-property write channel.
  *
- * 语义（三条，与 `docs/abi-convergence.md` 一致）：
+ * Semantics (three rules, matching `docs/abi-convergence.md`):
  *
- * 1. **失败是"不改"，不是"改成 0"** —— 任何一步校验失败，实体状态完全不变。
- * 2. **未知 `param` 返回 `ERR_INVALID_ARGUMENT`**，不 panic、不静默当作 0。
- * 3. 每个 `param` 的属性名与值域见 `docs/abi-convergence.md` 的表格。
+ * 1. **Failure means "unchanged", not "set to 0"** — if any validation step fails,
+ *    the entity state stays completely unchanged.
+ * 2. **An unknown `param` returns `ERR_INVALID_ARGUMENT`** — no panic, no silent
+ *    treatment as 0.
+ * 3. The property name and value range of each `param` are in the table of
+ *    `docs/abi-convergence.md`.
  *
  * # Returns
- * `Bool::TRUE` 成功；world 为 null → `ERR_NULL_POINTER`；`id` 未知 →
- * `ERR_NOT_FOUND`；`param` 未分配或值域非法 → `ERR_INVALID_ARGUMENT`。
+ * `Bool::TRUE` on success; world null → `ERR_NULL_POINTER`; `id` unknown →
+ * `ERR_NOT_FOUND`; `param` unallocated or its value out of range →
+ * `ERR_INVALID_ARGUMENT`.
  *
  * # Safety
- * `world` 必须有效。
+ * `world` must be valid.
  */
 struct Bool soft_body_set_param(struct WorldHandle *world,
                                 uint32_t id,
@@ -10063,10 +10247,10 @@ struct Bool soft_body_set_param(struct WorldHandle *world,
                                 double value);
 
 /**
- * `u8` 返回变体，语义同 [`soft_body_set_param`]。
+ * The `u8`-returning variant; semantics as in [`soft_body_set_param`].
  *
  * # Safety
- * 同 [`soft_body_set_param`]。
+ * Same as [`soft_body_set_param`].
  */
 uint8_t soft_body_set_param_flag(struct WorldHandle *world,
                                  uint32_t id,
@@ -10074,19 +10258,21 @@ uint8_t soft_body_set_param_flag(struct WorldHandle *world,
                                  double value);
 
 /**
- * 通用标量属性读取通道。
+ * Generic scalar-property read channel.
  *
  * # Returns
- * `Bool::TRUE` 成功并把值写进 `out`；任何失败都**不动 `out`**（语义规则 1）。
- * `out` 为 null → `ERR_NULL_POINTER`；`param` 未分配或该属性不可读 →
- * `ERR_INVALID_ARGUMENT`。
+ * `Bool::TRUE` on success, with the value written into `out`; any failure leaves
+ * **`out` untouched** (semantics rule 1). `out` null → `ERR_NULL_POINTER`; `param`
+ * unallocated or the property not readable → `ERR_INVALID_ARGUMENT`.
  *
- * 本切片里 `substeps` / `damping` / `pressure` 可读；`corotated` / `neo_hookean` /
- * `activation` 与三个"需先开启前置特性"的属性都不可读——前者没有体级标量，
- * 后者依赖 `Option` 载荷的状态，与其编一个数字不如明确报告不可读。
+ * In this slice `substeps` / `damping` / `pressure` are readable, whereas
+ * `corotated` / `neo_hookean` / `activation` and the three properties that
+ * "require a prerequisite feature first" are not — the former have no body-level
+ * scalar, and the latter depend on the state of an `Option` payload, where clearly
+ * reporting "not readable" beats inventing a number.
  *
  * # Safety
- * `world` 必须有效；`out` 必须指向至少一个可写 `f64`。
+ * `world` must be valid; `out` must point to at least one writable `f64`.
  */
 struct Bool soft_body_get_param(struct WorldHandle *world,
                                 uint32_t id,
@@ -10094,37 +10280,39 @@ struct Bool soft_body_get_param(struct WorldHandle *world,
                                 double *out);
 
 /**
- * 已分配的 clear 属性个数。与 `soft_body_param_abi_version` 独立计数，
- * 因为两个通道的属性集不重合（例如 `damping` 可设但没有 clear）。
+ * Number of clear properties allocated so far. It is counted independently of
+ * `soft_body_param_abi_version`, because the property sets of the two channels do
+ * not coincide (for example `damping` can be set but has no clear).
  */
 uint32_t soft_body_clear_param_abi_version(void);
 
 /**
- * 通用属性清除通道：把属性置回"不存在"。
+ * Generic property-clear channel: sets a property back to "absent".
  *
  * # Returns
- * `Bool::TRUE` 成功；world 为 null → `ERR_NULL_POINTER`；`id` 未知 →
- * `ERR_NOT_FOUND`；`param` 未分配 → `ERR_INVALID_ARGUMENT`。
+ * `Bool::TRUE` on success; world null → `ERR_NULL_POINTER`; `id` unknown →
+ * `ERR_NOT_FOUND`; `param` unallocated → `ERR_INVALID_ARGUMENT`.
  *
  * # Safety
- * `world` 必须有效。
+ * `world` must be valid.
  */
 struct Bool soft_body_clear_param(struct WorldHandle *world, uint32_t id, uint32_t param);
 
 /**
- * 已分配的 indexed 属性个数。
+ * Number of indexed properties allocated so far.
  */
 uint32_t soft_body_indexed_param_abi_version(void);
 
 /**
- * 逐元素属性写入通道。
+ * Per-element property write channel.
  *
  * # Returns
- * `Bool::TRUE` 成功；world 为 null → `ERR_NULL_POINTER`；`id` 未知或 `index`
- * 越界 → `ERR_NOT_FOUND`；`param` 未分配或值域非法 → `ERR_INVALID_ARGUMENT`。
+ * `Bool::TRUE` on success; world null → `ERR_NULL_POINTER`; `id` unknown or `index`
+ * out of range → `ERR_NOT_FOUND`; `param` unallocated or its value out of range →
+ * `ERR_INVALID_ARGUMENT`.
  *
  * # Safety
- * `world` 必须有效。
+ * `world` must be valid.
  */
 struct Bool soft_body_set_indexed_param(struct WorldHandle *world,
                                         uint32_t id,
@@ -11484,7 +11672,7 @@ struct Bool tyndall_optical_thickness(double sigma_ext,
 struct Bool tyndall_single_scattering_albedo(double sigma_sca, double sigma_ext, double *out);
 
 /**
- * 沿视线单次散射的累积亮度，见 `mps_formula::tyndall::inscatter_along_ray`。
+ * Accumulated single-scattering radiance along a line of sight; see `mps_formula::tyndall::inscatter_along_ray`.
  */
 struct Bool tyndall_inscatter_along_ray(double sigma_sca,
                                         double sigma_ext,
@@ -11496,7 +11684,7 @@ struct Bool tyndall_inscatter_along_ray(double sigma_sca,
                                         double *out);
 
 /**
- * 丁达尔可见度评分（`0..=1`），渲染层可直接用它调制光柱亮度。
+ * Tyndall visibility score (`0..=1`); the render layer can use it directly to modulate light-shaft brightness.
  */
 struct Bool tyndall_visibility_score(double sigma_sca,
                                      double sigma_ext,
@@ -11511,9 +11699,9 @@ struct Bool tyndall_wavelength_to_rgb(double wavelength,
                                       double *out_b);
 
 /**
- * 由单波长参数构造三通道光学参数（米氏标度 `σ ∝ λ^(-n)`）。
+ * Build three-channel optical parameters from single-wavelength parameters (Mie scaling `σ ∝ λ^(-n)`).
  *
- * `exponent` 取 `1.0~1.5` 做丁达尔光柱；取 `4.0` 是瑞利极限（强烈偏蓝）。
+ * `exponent` in `1.0~1.5` gives a Tyndall light shaft; `4.0` is the Rayleigh limit (strongly blue-shifted).
  */
 struct Bool tyndall_spectral_optics_from_monochrome(double sigma_sca,
                                                     double sigma_ext,
@@ -11524,9 +11712,9 @@ struct Bool tyndall_spectral_optics_from_monochrome(double sigma_sca,
                                                     double *out_sigma_ext);
 
 /**
- * 均匀介质的分通道散射亮度。
+ * Per-channel scattered radiance of a uniform medium.
  *
- * 六个 `sigma_*` 分别是 R/G/B 的散射与消光截面；`light_*` 是三通道入射强度。
+ * The six `sigma_*` are the R/G/B scattering and extinction cross-sections; `light_*` is the three-channel incident intensity.
  */
 struct Bool tyndall_inscatter_spectral(double sigma_sca_r,
                                        double sigma_sca_g,
@@ -11547,7 +11735,7 @@ struct Bool tyndall_inscatter_spectral(double sigma_sca_r,
                                        double *out_b);
 
 /**
- * 分通道透射率。
+ * Per-channel transmittance.
  */
 struct Bool tyndall_spectral_transmittance(double sigma_ext_r,
                                            double sigma_ext_g,
@@ -11563,10 +11751,9 @@ struct Bool tyndall_spectral_transmittance(double sigma_ext_r,
                                            double *out_b);
 
 /**
- * 多次散射的沿视线累积亮度。
+ * Accumulated radiance along a line of sight with multiple scattering.
  *
- * `orders = 1` 时与 `tyndall_inscatter_along_ray` 逐位相同；`orders > 1` 时
- * 按等比级数叠加高阶散射，修正厚介质的低估。
+ * With `orders = 1` it is bit-identical to `tyndall_inscatter_along_ray`; with `orders > 1` the higher-order scattering is summed as a geometric series, correcting the underestimate of thick media.
  */
 struct Bool tyndall_inscatter_multiple(double sigma_sca,
                                        double sigma_ext,
@@ -11580,44 +11767,40 @@ struct Bool tyndall_inscatter_multiple(double sigma_sca,
                                        double *out);
 
 /**
- * 多次散射的阶数上限（C 侧探测用）。
+ * Upper bound on the multiple-scattering order (for C-side probing).
  */
 uint32_t tyndall_max_scatter_orders(void);
 
 /**
- * 米氏散射效率的**精确解**（Riccati–Bessel 级数，）。
+ * **Exact solution** for the Mie scattering efficiency (Riccati–Bessel series).
  *
- * 比 `tyndall_mie_scattering_efficiency`（三段渐近式）准确，代价是
- * `O(n_max)` 次复数运算。`x > 1` 时已验证；`x < 0.3` 的瑞利极限有约
- * 1.52 倍偏差（见 ），需要定量精度时请用
- * `tyndall_mie_scattering_efficiency_best`。
+ * More accurate than `tyndall_mie_scattering_efficiency` (a three-branch asymptotic form), at the cost of `O(n_max)` complex operations. Verified for `x > 1`; in the Rayleigh limit `x < 0.3` it deviates by roughly a factor 1.52, so use `tyndall_mie_scattering_efficiency_best` when quantitative accuracy matters.
  */
 struct Bool tyndall_mie_scattering_efficiency_exact(double size_param,
                                                     double refractive_index,
                                                     double *out);
 
 /**
- * 米氏消光效率的精确解（满足光学定理 `Q_ext == Q_sca`，无吸收时）。
+ * Exact solution for the Mie extinction efficiency (satisfies the optical theorem `Q_ext == Q_sca` when there is no absorption).
  */
 struct Bool tyndall_mie_extinction_efficiency_exact(double size_param,
                                                     double refractive_index,
                                                     double *out);
 
 /**
- * 按尺寸参数自动选择米氏算法（`x < 0.3` 用渐近式，否则用精确解）。
+ * Pick the Mie algorithm from the size parameter automatically (`x < 0.3` uses the asymptotic form, otherwise the exact solution).
  *
- * **这是推荐入口**：它规避了精确解在瑞利极限的偏差，也避免了宿主自己
- * 判断该用哪个。
+ * **This is the recommended entry point**: it sidesteps the exact solution's deviation in the Rayleigh limit and spares the host from deciding which one to use.
  */
 struct Bool tyndall_mie_scattering_efficiency_best(double size_param,
                                                    double refractive_index,
                                                    double *out);
 
 /**
- * 复折射率下的米氏效率三元组 `(Q_ext, Q_sca, Q_abs)`。
+ * The Mie efficiency triple `(Q_ext, Q_sca, Q_abs)` for a complex refractive index.
  *
- * `refractive_index_imag` 是吸收系数 `κ`：0 = 透明颗粒，>0 = 吸光颗粒。
- * 三个输出**全部成功才写**。
+ * `refractive_index_imag` is the absorption coefficient `κ`: 0 = transparent particle, >0 = absorbing particle.
+ * All three outputs are written only when **every one succeeds**.
  */
 struct Bool tyndall_mie_efficiencies_complex(double size_param,
                                              double refractive_index_real,
@@ -11627,10 +11810,10 @@ struct Bool tyndall_mie_efficiencies_complex(double size_param,
                                              double *out_abs);
 
 /**
- * 复折射率下的单散射反照率 `ω = Q_sca / Q_ext`。
+ * Single-scattering albedo for a complex refractive index, `ω = Q_sca / Q_ext`.
  *
- * 直接对应  里 `ω` 的精确版：
- * `1` = 纯散射，`→ 0` = 强吸收。
+ * The exact counterpart of `ω` in the Mie formulas:
+ * `1` = pure scattering, `→ 0` = strong absorption.
  */
 struct Bool tyndall_single_scattering_albedo_complex(double size_param,
                                                      double refractive_index_real,
@@ -11638,16 +11821,15 @@ struct Bool tyndall_single_scattering_albedo_complex(double size_param,
                                                      double *out);
 
 /**
- * 由精确米氏散射算出三通道光谱光学参数。
+ * Compute three-channel spectral optical parameters from exact Mie scattering.
  *
- * 输入是**材料参数**（直径、复折射率、密度），输出六通道截面。
- * 与 `tyndall_spectral_optics_from_monochrome` 的区别：那里需要手调波长指数，
- * 这里逐通道解米氏方程，自动包含米氏区的振荡结构。
+ * The inputs are **material parameters** (diameter, complex refractive index, density) and the outputs are six cross-sections.
+ * The difference from `tyndall_spectral_optics_from_monochrome`: there the wavelength exponent has to be tuned by hand, whereas here the Mie equation is solved per channel, which automatically includes the oscillatory structure of the Mie regime.
  *
- * 六个 `out_*` 指针**全部成功才写**。
+ * The six `out_*` pointers are written only when **every one succeeds**.
  *
  * # Safety
- * 六个输出指针必须可写。
+ * All six output pointers must be writable.
  */
 struct Bool tyndall_spectral_optics_from_mie(double diameter,
                                              double refractive_index_real,
@@ -11661,13 +11843,13 @@ struct Bool tyndall_spectral_optics_from_mie(double diameter,
                                              double *out_ext_b);
 
 /**
- * CIE 1931 色匹配函数 `(x̄, ȳ, z̄)`。
+ * CIE 1931 colour-matching functions `(x̄, ȳ, z̄)`.
  *
- * 用 Wyman–Sloan–Shirley 解析拟合，误差约峰值 1%。`ȳ` 同时是光度函数 `V(λ)`。
- * 三个输出**全部成功才写**。
+ * Uses the Wyman–Sloan–Shirley analytic fit, with an error of about 1% of the peak. `ȳ` is also the photometric function `V(λ)`.
+ * All three outputs are written only when **every one succeeds**.
  *
  * # Safety
- * 三个输出指针必须可写。
+ * All three output pointers must be writable.
  */
 struct Bool tyndall_cie_color_matching(double wavelength_nm,
                                        double *out_x,
@@ -11675,25 +11857,24 @@ struct Bool tyndall_cie_color_matching(double wavelength_nm,
                                        double *out_z);
 
 /**
- * **连续光谱的均匀介质散射 → 线性 sRGB**。
+ * **Continuous-spectrum scattering in a uniform medium → linear sRGB**.
  *
- * 这是三离散波长版本的物理升级版：逐波长解米氏方程，再用 CIE 1931 匹配函数
- * 梯形积分。米氏区的振荡结构会被正确积分进去。
+ * This is the physical upgrade of the three-discrete-wavelength version: it solves the Mie equation per wavelength and then integrates trapezoidally with the CIE 1931 matching functions, so the oscillatory structure of the Mie regime is integrated properly.
  *
- * 输出是**线性** sRGB，显示端还需 gamma 编码（`v^(1/2.2)` 近似）。
+ * The output is **linear** sRGB; the display side still has to apply gamma encoding (approximately `v^(1/2.2)`).
  *
  * # Parameters
- * * `diameter` 颗粒直径（m）
- * * `refractive_index_real` / `refractive_index_imag` 复折射率（`κ = 0` 为透明）
- * * `number_density` 数密度（个/m³）
- * * `phase` 相函数值（丁达尔取前向 0.7~0.9 的 Henyey–Greenstein）
- * * `light_intensity` 入射光强度
- * * `ray_length` 视线长度（m）
- * * `steps` 单次散射积分的采样段数
- * * `samples` 光谱采样点数（推荐 15~31）
+ * * `diameter` particle diameter (m)
+ * * `refractive_index_real` / `refractive_index_imag` complex refractive index (`κ = 0` is transparent)
+ * * `number_density` number density (per m³)
+ * * `phase` phase-function value (a forward-scattering Henyey–Greenstein value of 0.7~0.9 for Tyndall)
+ * * `light_intensity` incident light intensity
+ * * `ray_length` line-of-sight length (m)
+ * * `steps` number of sample segments in the single-scattering integral
+ * * `samples` number of spectral sample points (15~31 recommended)
  *
  * # Safety
- * `out_r` / `out_g` / `out_b` 必须可写。
+ * `out_r` / `out_g` / `out_b` must be writable.
  */
 struct Bool tyndall_inscatter_rgb_uniform(double diameter,
                                           double refractive_index_real,
@@ -11828,6 +12009,8 @@ struct Bool material_mechanics_principal_stresses(double sx,
  * Miner's linear damage rule: D = Σ (nᵢ / N_fᵢ). `ratios` points to
  * `count` `f64` elements (each nᵢ/N_fᵢ). Writes the summed damage into `out`.
  * Returns `Bool::FALSE` on null pointers, empty/short input, or invalid data.
+ * `count` above 1 000 000 is rejected with `ERR_CAPACITY` instead of being
+ * walked.
  */
 struct Bool material_mechanics_miners_damage(const double *ratios, uint32_t count, double *out);
 
@@ -12219,21 +12402,20 @@ struct Bool trajectory_glide_integrate_step(struct TrajectoryGlideState state,
                                             struct TrajectoryGlideReport *out_report);
 
 /**
- * 已分配的粒子云来源个数。
+ * Number of particle-cloud sources allocated so far.
  */
 uint32_t tyndall_source_abi_version(void);
 
 /**
- * 收集指定来源的粒子位置到内部缓冲区并返回粒子数。
+ * Collect the particle positions of the given source into an internal buffer and return the particle count.
  *
- * 返回值是**总粒子数**（不是拷贝数）—— 与 `granular_read_particles` /
- * `soft_body_read_*` 的约定一致：调用方先用 `out == null` 探总数，再按需分配。
+ * The return value is the **total particle count** (not the number copied) — matching the convention of `granular_read_particles` / `soft_body_read_*`: the caller first probes the total with `out == null`, then allocates as needed.
  *
  * # Returns
- * 粒子总数；world 为 null / id 未知 → 0 并设置错误码。
+ * The total particle count; a null world / unknown id → 0 with an error code set.
  *
  * # Safety
- * `world` 必须有效；`out` 可为 null（只探数量）或指向至少 `capacity` 个 `Vec3`。
+ * `world` must be valid; `out` may be null (count only) or point to at least `capacity` `Vec3`s.
  */
 uint32_t tyndall_collect_particles(const struct WorldHandle *world,
                                    uint32_t source,
@@ -12242,16 +12424,15 @@ uint32_t tyndall_collect_particles(const struct WorldHandle *world,
                                    uint32_t capacity);
 
 /**
- * 沿视线穿过粒子云的单次散射累积亮度（直接读世界里的粒子）。
+ * Accumulated single-shot in-scattered radiance along a line of sight through a particle cloud (reading the world's particles directly).
  *
- * 与 [`mps_formula::tyndall_particles::inscatter_through_particles`] 同一个
- * 物理模型，区别是粒子由 `(source, id)` 从世界里取，而不是调用方传入。
+ * Same physical model as [`mps_formula::tyndall_particles::inscatter_through_particles`]; the difference is that the particles are fetched from the world by `(source, id)` instead of being passed in by the caller.
  *
  * # Returns
- * `Bool::TRUE` 成功并把亮度写进 `out`；失败不动 `out`。
+ * `Bool::TRUE` on success, with the radiance written into `out`; on failure `out` is untouched.
  *
  * # Safety
- * `world` 必须有效；`out` 必须可写。
+ * `world` must be valid; `out` must be writable.
  */
 struct Bool tyndall_inscatter_from_world(const struct WorldHandle *world,
                                          uint32_t source,
@@ -12268,12 +12449,12 @@ struct Bool tyndall_inscatter_from_world(const struct WorldHandle *world,
                                          double *out);
 
 /**
- * 在查询点估计粒子云的**数密度**（个/m³），直接读世界。
+ * Estimate the **number density** of a particle cloud (per m³) at the query point, reading the world directly.
  *
- * 渲染层可以用它做自适应采样密度：在数密度高的区域多取几个采样点。
+ * The render layer can use it for adaptive sample density: take more samples where the number density is high.
  *
  * # Safety
- * `world` 必须有效；`out` 必须可写。
+ * `world` must be valid; `out` must be writable.
  */
 struct Bool tyndall_density_from_world(const struct WorldHandle *world,
                                        uint32_t source,
@@ -12283,10 +12464,10 @@ struct Bool tyndall_density_from_world(const struct WorldHandle *world,
                                        double *out);
 
 /**
- * 粒子云的包围盒（渲染层做视锥剔除）。
+ * Bounding box of a particle cloud (for render-layer frustum culling).
  *
  * # Safety
- * `world` 必须有效；`out_min` / `out_max` 必须可写。
+ * `world` must be valid; `out_min` / `out_max` must be writable.
  */
 struct Bool tyndall_bounds_from_world(const struct WorldHandle *world,
                                       uint32_t source,
@@ -12295,15 +12476,14 @@ struct Bool tyndall_bounds_from_world(const struct WorldHandle *world,
                                       struct Vec3 *out_max);
 
 /**
- * 粒子云的分通道散射亮度：直接读世界里的粒子，输出 RGB。
+ * Per-channel scattered radiance of a particle cloud: reads the world's particles directly and outputs RGB.
  *
- * 这是"流动的烟雾里的彩色光柱"的完整入口 —— 粒子驱动 + 分通道。
+ * This is the complete entry point for "coloured light shafts in drifting smoke" — particle-driven + per-channel.
  *
- * 六个截面参数顺序固定为 `sca_r/g/b` 然后 `ext_r/g/b`，与
- * `tyndall_inscatter_spectral` 一致，便于宿主复用同一份参数表。
+ * The six cross-section parameters are always ordered `sca_r/g/b` then `ext_r/g/b`, matching `tyndall_inscatter_spectral`, so hosts can reuse one parameter table.
  *
  * # Safety
- * `world` 必须有效；`out_r` / `out_g` / `out_b` 必须可写。
+ * `world` must be valid; `out_r` / `out_g` / `out_b` must be writable.
  */
 struct Bool tyndall_spectral_from_world(const struct WorldHandle *world,
                                         uint32_t source,
@@ -12328,12 +12508,12 @@ struct Bool tyndall_spectral_from_world(const struct WorldHandle *world,
                                         double *out_b);
 
 /**
- * 加速版标量散射：用均匀网格把密度查询从 `O(N)` 降到 `O(k)`。
+ * Accelerated scalar scattering: a uniform grid brings the density query from `O(N)` down to `O(k)`.
  *
- * 粒子数少于阈值时自动退化为朴素路径，结果**逐位相同**。
+ * With fewer particles than the threshold it degrades automatically to the naive path, and the result is **bit-identical**.
  *
  * # Safety
- * `world` 必须有效；`out` 必须可写。
+ * `world` must be valid; `out` must be writable.
  */
 struct Bool tyndall_inscatter_from_world_accelerated(const struct WorldHandle *world,
                                                      uint32_t source,
@@ -12350,13 +12530,12 @@ struct Bool tyndall_inscatter_from_world_accelerated(const struct WorldHandle *w
                                                      double *out);
 
 /**
- * **完整版**：粒子驱动 + 分通道 + 多次散射 + 空间加速。
+ * **Complete version**: particle-driven + per-channel + multiple scattering + spatial acceleration.
  *
- * 把四条早先决定的能力合成一个入口。`orders = 1` 时与
- * `tyndall_spectral_from_world` 等价（只多了一次级数求和的短路）。
+ * Combines four previously decided capabilities into one entry point. With `orders = 1` it is equivalent to `tyndall_spectral_from_world` (only one short-circuit in the series sum more).
  *
  * # Safety
- * `world` 必须有效；三个 `out_*` 必须可写。
+ * `world` must be valid; all three `out_*` must be writable.
  */
 struct Bool tyndall_spectral_full_from_world(const struct WorldHandle *world,
                                              uint32_t source,
@@ -12383,19 +12562,19 @@ struct Bool tyndall_spectral_full_from_world(const struct WorldHandle *world,
                                              double *out_b);
 
 /**
- * **粒子云 + 连续光谱 + CIE 积分 → 线性 sRGB**。
+ * **Particle cloud + continuous spectrum + CIE integration → linear sRGB**.
  *
- * 这是丁达尔链条上最后一个组合入口。此前宿主只能二选一：
+ * This is the last composite entry point in the Tyndall chain. Before it, a host had to choose:
  *
- * * `tyndall_spectral_full_from_world` —— 粒子驱动，但只有三离散波长
- * * `tyndall_inscatter_rgb_uniform` —— CIE 积分，但只支持均匀介质
+ * * `tyndall_spectral_full_from_world` —— particle-driven, but only three discrete wavelengths
+ * * `tyndall_inscatter_rgb_uniform` —— CIE integration, but only a uniform medium
  *
- * 本函数两者兼有。颗粒质量从世界里读取，不用宿主提供。
+ * This function has both. The particle mass is read from the world instead of being supplied by the host.
  *
- * 输出是**线性** sRGB，显示端还需 gamma 编码。
+ * The output is **linear** sRGB; the display side still has to apply gamma encoding.
  *
  * # Safety
- * `world` 必须有效；三个 `out_*` 必须可写。
+ * `world` must be valid; all three `out_*` must be writable.
  */
 struct Bool tyndall_rgb_from_world(const struct WorldHandle *world,
                                    uint32_t source,
@@ -12825,6 +13004,10 @@ struct WorldHandle *world_create(struct Vec3 gravity);
 /**
  * Destroy a physics world created by `world_create`.  Null is a no-op.
  *
+ * The handle is validated before anything is freed, and the magic word is
+ * claimed atomically, so a second `world_destroy` on the same pointer reports
+ * `ERR_INVALID_ARGUMENT` instead of freeing an allocation twice.
+ *
  * # Safety
  * `world` must be a pointer returned by `world_create` (or null) and must not
  * be used again after this call.
@@ -12917,29 +13100,29 @@ uint32_t world_get_region_body_count(const struct WorldHandle *world,
                                      double radius);
 
 /**
- * 把刚体划入模拟域（domain 0 = 无域/默认，调用即从当前域移除并恢复活动）。
- * 域成员资格在切换时立即生效：若目标域当前 inactive，刚体立即冻结。
+ * Assigns a rigid body to a simulation domain (domain 0 = none/default; the call removes it from the current domain and re-activates it).
+ * Membership takes effect on the switch: if the target domain is inactive, the body freezes at once.
  *
  * # Safety
- * `world` 必须是 `world_create` 返回的有效指针。
+ * `world` must be a valid pointer returned by `world_create`.
  */
 struct Bool rigid_body_set_simulation_domain(struct WorldHandle *world,
                                              RigidBodyHandleRaw handle,
                                              uint32_t domain);
 
 /**
- * 设置域的活动状态。返回状态实际翻转的刚体数。
+ * Sets a domain's active state. Returns how many bodies actually flipped state.
  *
  * # Safety
- * `world` 必须是 `world_create` 返回的有效指针。
+ * `world` must be a valid pointer returned by `world_create`.
  */
 uint32_t world_set_domain_active(struct WorldHandle *world, uint32_t domain, struct Bool active);
 
 /**
- * 域成员数（含被冻结的成员）。未知域返回 -1。
+ * Member count of a domain (frozen members included). Returns -1 for an unknown domain.
  *
  * # Safety
- * `world` 必须是 `world_create` 返回的有效指针。
+ * `world` must be a valid pointer returned by `world_create`.
  */
 int32_t world_domain_body_count(const struct WorldHandle *world, uint32_t domain);
 
@@ -13164,6 +13347,20 @@ void world_destroy_shared_arena(struct WorldHandle *world);
  * `world` must be a valid world pointer (or null).
  */
 uint64_t world_get_shared_arena_address(const struct WorldHandle *world);
+
+/**
+ * Number of collision / contact-force events the shared arena dropped because
+ * the event ring was full.
+ *
+ * A full ring is reported here instead of through the error slot: world_step
+ * still succeeds, and the host decides whether to grow the ring. The counter
+ * is monotonic for the lifetime of the arena and resets when the arena is
+ * recreated.
+ *
+ * # Safety
+ * world must be a valid world pointer (or null); null yields 0.
+ */
+uint32_t world_get_shared_arena_dropped(const struct WorldHandle *world);
 
 /**
  * Get the arena size (returns 0 if no arena).

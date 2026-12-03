@@ -42,10 +42,10 @@ pub fn Volcano() -> Element {
                 p { class: "p-lead", { t!("vol-melt-lead") } }
                 div { class: "code-block",
                     pre { code {
-                        r#"dT/dt = heatExchangeRate · (T_exposure − T_body)     // 牛顿热交换
-loss  = meltRate · (T − meltPoint) / meltPoint        // 超热线性质量损失
+                        r#"dT/dt = heatExchangeRate · (T_exposure − T_body)     // Newtonian heat exchange
+loss  = meltRate · (T − meltPoint) / meltPoint        // linear mass loss above the melting point
 mass  = originalMass · massScale                      // set_additional_mass
-massScale ≤ 5%  →  set_enabled(false)，句柄写入 out_melted"#
+massScale <= 5%  ->  set_enabled(false), the handle is written to out_melted"#
                     } }
                 }
                 p { class: "p-note", { t!("vol-melt-note") } }
@@ -75,45 +75,45 @@ massScale ≤ 5%  →  set_enabled(false)，句柄写入 out_melted"#
                 p { class: "p-lead", { t!("vol-java-lead") } }
                 div { class: "code-block",
                     pre { code {
-                        r#"// Java —— RapierNative。火山每帧两步：advance → apply → worldStep
+                        r#"// Java -- RapierNative. Each frame a volcano takes two steps: advance -> apply -> worldStep
 long world = RapierNative.worldCreate(0, -9.81, 0);
-long body  = ...; // 木制小车（熔点低的可燃/可熔物体）
+long body  = ...; // a wooden cart (a flammable/meltable object with a low melting point)
 
-// 1) 注册一座火山：柱底半径 200 m、柱高 2000 m、核心上升气流 60 m/s、
-//    熔岩温度 0 → 玄武岩默认 1473.15 K（~1200 °C），每秒 3 发火山弹
+// 1) Register a volcano: base radius 200 m, column height 2000 m, core updraft 60 m/s,
+//    lava temperature 0 -> basalt default 1473.15 K (~1200 C), 3 ejecta per second
 long volcano = RapierNative.volcanoAdd(
         world,
-        0, 0, 0,           // vent x/y/z（喷口，柱轴垂直）
+        0, 0, 0,           // vent x/y/z (the vent; the column axis is vertical)
         200.0, 2000.0,     // plumeRadius (m), plumeHeight (m)
         60.0,              // maxUpdraft (m/s)
-        0.0,               // lavaTemperature (K, 0 = 默认)
-        3.0,               // ejectaRate（火山弹/秒，0 = 关闭弹射）
+        0.0,               // lavaTemperature (K, 0 = default)
+        3.0,               // ejectaRate (ejecta per second, 0 = no ejection)
         pVolcanoId);
 
-// 2) 可视化：采样烟柱流场与暴露温度
+// 2) Visualisation: sample the plume flow field and the exposure temperature
 RapierNative.volcanoSampleFlow(world, 0, 500, 0, pFlow);        // out: 3×f64
 RapierNative.volcanoSampleTemperature(world, 0, 500, 0, pTemp); // out: f64 (K)
 
-// 3) 脚本化预热（可选）：把某物体直接置为炽热状态
+// 3) Scripted preheating (optional): set an object straight to a red-hot state
 RapierNative.volcanoSetBodyTemperature(world, body, 900.0);
 
-// 4) 每帧：加热 + 熔化。木车熔点 600 K，熔化速率 1.0，交换率 0.8 (1/s)
+// 4) Every frame: heating + melting. The cart melts at 600 K, melt rate 1.0, exchange rate 0.8 (1/s)
 RapierNative.volcanoAdvance(world, dt);
 RapierNative.volcanoApply(world,
         dt,
         600.0,   // meltPoint (K)
-        1.0,     // meltRate（2 倍超热时每秒损失的比例）
+        1.0,     // meltRate (the fraction lost per second at twice the superheat)
         0.8,     // heatExchangeRate (1/s)
         1,       // wakeUp
-        pBombs,          // out: 本次火山弹数
-        pMelted, 4,      // out: 熔化句柄槽（打包句柄）+ 容量
-        pMeltedCount);   // out: 本次熔化数（"本次调用"语义）
+        pBombs,          // out: ejecta count this call
+        pMelted, 4,      // out: melted-handle slots (packed handles) + capacity
+        pMeltedCount);   // out: melted count this call (per-call semantics)
 RapierNative.worldStep(world, dt);
 
-// 5) 读取刚体温度做 UI 血条 / 冒烟特效
+// 5) Read a rigid body's temperature for a UI health bar / smoke effect
 RapierNative.volcanoBodyTemperature(world, body, pTemp);
 
-// 6) 喷发结束
+// 6) The eruption is over
 RapierNative.volcanoRemove(world, volcano);"#
                     } }
                 }

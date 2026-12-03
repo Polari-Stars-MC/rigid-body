@@ -1,66 +1,70 @@
-//! 最小复数类型与 Riccati–Bessel 函数。
+//! A minimal complex type and Riccati–Bessel functions.
 //!
-//! 为米氏散射（Mie scattering）的**精确解**提供数学基础。
+//! Provides the mathematical basis for the **exact solution** of Mie scattering.
 //!
-//! ## 为什么自己实现而不是引入 `num-complex`
+//! ## Why implement it instead of pulling in `num-complex`
 //!
-//! `mps-formula` 目前**零外部依赖**（只有 `mps-bindgen-macro` 这个本地 proc-macro）。
-//! 这是刻意的：公式层要能在任何宿主里编译，包括没有 std 的特殊场景。
+//! `mps-formula` currently has **zero external dependencies** (only the local
+//! `mps-bindgen-macro` proc-macro). That is deliberate: the formula layer must compile in any
+//! host, including special cases without std.
 //!
-//! 米氏散射需要的复数运算只有四种：加、减、乘、除。不需要 `sqrt`/`exp`/`log`/
-//! 三角函数（那些要额外的级数实现）。所以 60 行足够，不值得为它开一个依赖。
+//! Mie scattering needs only four complex operations: add, subtract, multiply, divide. It needs no
+//! `sqrt`/`exp`/`log`/trigonometry (those would need their own series implementations). So 60 lines
+//! are enough and are not worth a dependency.
 //!
-//! ## 数值稳定性
+//! ## Numerical stability
 //!
-//! 球贝塞尔函数 `j_n(x)` 的**向上**递推在 `n > x` 时发散（`j_n` 本身在 `n` 增大
-//! 时急剧减小）。标准做法是**向下递推 + 归一化**（Miller 算法），本模块采用它。
+//! **Upward** recursion of the spherical Bessel function `j_n(x)` diverges for `n > x` (`j_n`
+//! itself shrinks sharply as `n` grows). The standard remedy is **downward recursion plus
+//! normalisation** (Miller's algorithm), which is what this module uses.
 //!
-//! 米氏系数的计算用 Bohren–Huffman 的对数导数形式，避免 `psi_n` 溢出。
+//! The Mie coefficients are computed with Bohren–Huffman's logarithmic-derivative form, which
+//! avoids overflow in `psi_n`.
 //!
-//! 参考：Bohren & Huffman, *Absorption and Scattering of Light by Small
-//! Particles*, Wiley 1983, §4.4–4.5。
+//! Reference: Bohren & Huffman, *Absorption and Scattering of Light by Small Particles*,
+//! Wiley 1983, §4.4–4.5.
 
-/// 复数（`f64` 精度）。
+/// Complex number (`f64` precision).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Complex {
-    /// 实部。
+    /// Real part.
     pub re: f64,
-    /// 虚部。
+    /// Imaginary part.
     pub im: f64,
 }
 
 impl Complex {
-    /// 零。
+    /// Zero.
     pub const ZERO: Self = Self { re: 0.0, im: 0.0 };
-    /// 一。
+    /// One.
     pub const ONE: Self = Self { re: 1.0, im: 0.0 };
 
-    /// 由实部与虚部构造。
+    /// Construct from real and imaginary parts.
     pub const fn new(re: f64, im: f64) -> Self {
         Self { re, im }
     }
 
-    /// 纯实部。
+    /// Purely real.
     pub const fn from_real(re: f64) -> Self {
         Self { re, im: 0.0 }
     }
 
-    /// 模的平方。
+    /// Squared modulus.
     pub fn norm_sqr(self) -> f64 {
         self.re * self.re + self.im * self.im
     }
 
-    /// 模。
+    /// Modulus.
     pub fn abs(self) -> f64 {
         self.norm_sqr().sqrt()
     }
 
-    /// 是否两个分量都有限。
+    /// Whether both components are finite.
     pub fn is_finite(self) -> bool {
         self.re.is_finite() && self.im.is_finite()
     }
 
-    /// 倒数。
+    /// Reciprocal.
     pub fn recip(self) -> Self {
         let d = self.norm_sqr();
         Self {
@@ -121,44 +125,45 @@ impl core::ops::Neg for Complex {
     }
 }
 
-/// 米氏计算的阶数上限（防止病态参数下无限循环）。
+/// Upper bound on the Mie order (prevents an endless loop on pathological parameters).
 pub const MAX_MIE_ORDER: u32 = 2000;
 
-/// 用 Miller 向下递推计算球贝塞尔函数 `j_n(x)`（`x > 0`，实数参数）。
+/// Compute the spherical Bessel function `j_n(x)` by Miller downward recursion (`x > 0`, real argument).
 ///
-/// 返回 `j_0..j_n` 的数组，长度 `n + 1`。
+/// Returns the array `j_0..j_n`, of length `n + 1`.
 ///
-/// ## 算法
+/// ## Algorithm
 ///
-/// 向上递推 `j_{n+1} = (2n+1)/x·j_n - j_{n-1}` 在 `n > x` 时数值不稳定
-/// （误差放大）。向下递推则稳定，但起点值未知 —— Miller 算法先任意取
-/// `j_{N} = 0`、`j_{N-1} = 1` 向下递推到 `j_0`，再用解析的 `j_0 = sin(x)/x`
-/// 归一化。
+/// The upward recursion `j_{n+1} = (2n+1)/x·j_n - j_{n-1}` is numerically unstable for `n > x`
+/// (the error is amplified). Downward recursion is stable, but its starting values are unknown —
+/// Miller's algorithm picks `j_{N} = 0`, `j_{N-1} = 1` arbitrarily, recurses down to `j_0` and then
+/// normalises with the analytic `j_0 = sin(x)/x`.
 ///
-/// 起始阶 `N` 取 `max(n, ⌊x⌋) + 20`，多出的余量保证递推已经收敛。
+/// The starting order `N` is `max(n, ⌊x⌋) + 20`; the margin ensures the recursion has converged.
 ///
 /// # Returns
-/// `Some(vec)`；`x <= 0`、`n > MAX_MIE_ORDER` 或非有限时 `None`。
+/// `Some(vec)`; `None` when `x <= 0`, `n > MAX_MIE_ORDER` or a value is non-finite.
 pub fn spherical_bessel_j_series(x: f64, n: u32) -> Option<Vec<f64>> {
     if !x.is_finite() || x <= 0.0 || n > MAX_MIE_ORDER {
         return None;
     }
     let nmax = n as usize;
-    // 递推起点必须越过转折点 n = x：j_n(x) 在 n < x 时振荡，n > x 时指数衰减。
-    // Miller 算法只在衰减区起点有效，所以取 max(n + 20, ceil(x) + 30)。
+    // The recursion start must pass the turning point n = x: j_n(x) oscillates for n < x and decays
+    // exponentially for n > x. Miller's algorithm is only valid when started in the decaying region,
+    // hence max(n + 20, ceil(x) + 30).
     let start = (nmax + 20).max((x.ceil() as usize) + 30);
 
     let mut j = vec![0.0f64; start + 2];
-    // 任意起点（Miller）：j[start] = 0, j[start-1] = 1e-30（避免全零）。
+    // Arbitrary start (Miller): j[start] = 0, j[start-1] = 1e-30 (to avoid all zeros).
     j[start] = 0.0;
     j[start - 1] = 1.0e-30;
 
-    // 向下递推：j_{k-1} = (2k+1)/x · j_k - j_{k+1}
+    // Downward recursion: j_{k-1} = (2k+1)/x · j_k - j_{k+1}
     for k in (1..start).rev() {
         j[k - 1] = (2.0 * k as f64 + 1.0) / x * j[k] - j[k + 1];
     }
 
-    // 用解析的 j_0 = sin(x)/x 归一化。
+    // Normalise with the analytic j_0 = sin(x)/x.
     let j0_exact = x.sin() / x;
     if j[0].abs() < 1e-300 {
         return None;
@@ -172,12 +177,12 @@ pub fn spherical_bessel_j_series(x: f64, n: u32) -> Option<Vec<f64>> {
     Some(out)
 }
 
-/// 球诺伊曼函数 `y_n(x)`（第二类球贝塞尔），向上递推。
+/// Spherical Neumann function `y_n(x)` (spherical Bessel of the second kind), upward recursion.
 ///
-/// `y_0 = -cos(x)/x`、`y_1 = -cos(x)/x² - sin(x)/x`，然后
-/// `y_{n+1} = (2n+1)/x·y_n - y_{n-1}`。
+/// `y_0 = -cos(x)/x`, `y_1 = -cos(x)/x² - sin(x)/x`, then
+/// `y_{n+1} = (2n+1)/x·y_n - y_{n-1}`.
 ///
-/// **向上递推对 `y_n` 是稳定的**（与 `j_n` 相反），因为 `y_n` 随 `n` 增大而增大。
+/// **Upward recursion is stable for `y_n`** (unlike `j_n`), because `y_n` grows with `n`.
 pub fn spherical_neumann_y_series(x: f64, n: u32) -> Option<Vec<f64>> {
     if !x.is_finite() || x <= 0.0 || n > MAX_MIE_ORDER {
         return None;
@@ -194,23 +199,23 @@ pub fn spherical_neumann_y_series(x: f64, n: u32) -> Option<Vec<f64>> {
     Some(y)
 }
 
-/// Riccati–Bessel 函数 `psi_n(x) = x·j_n(x)`。
+/// Riccati–Bessel function `psi_n(x) = x·j_n(x)`.
 pub fn riccati_bessel_psi(x: f64, n: u32) -> Option<Vec<f64>> {
     let j = spherical_bessel_j_series(x, n)?;
     Some(j.into_iter().map(|v| x * v).collect())
 }
 
-/// Riccati–Neumann 函数 `chi_n(x) = -x·y_n(x)`。
+/// Riccati–Neumann function `chi_n(x) = -x·y_n(x)`.
 ///
-/// 注意符号：Bohren–Huffman 用的是 `chi_n = -x·y_n`（正的 `chi_0 = cos(x)`）。
+/// Mind the sign: Bohren–Huffman use `chi_n = -x·y_n` (so `chi_0 = cos(x)` is positive).
 pub fn riccati_neumann_chi(x: f64, n: u32) -> Option<Vec<f64>> {
     let y = spherical_neumann_y_series(x, n)?;
     Some(y.into_iter().map(|v| -x * v).collect())
 }
 
-/// Riccati–Bessel 函数 `xi_n(x) = psi_n(x) - i·chi_n(x)`（第一类球汉克尔乘以 x）。
+/// Riccati–Bessel function `xi_n(x) = psi_n(x) - i·chi_n(x)` (spherical Hankel of the first kind times x).
 ///
-/// `xi_n = x·h_n^(1)(x) = x·(j_n - i·y_n) = psi_n - i·chi_n`。
+/// `xi_n = x·h_n^(1)(x) = x·(j_n - i·y_n) = psi_n - i·chi_n`.
 pub fn riccati_bessel_xi(x: f64, n: u32) -> Option<Vec<Complex>> {
     let psi = riccati_bessel_psi(x, n)?;
     let chi = riccati_neumann_chi(x, n)?;
@@ -222,16 +227,16 @@ pub fn riccati_bessel_xi(x: f64, n: u32) -> Option<Vec<Complex>> {
     )
 }
 
-/// 米氏级数的截断阶数 `n_max`。
+/// Truncation order `n_max` of the Mie series.
 ///
-/// Wiscombe 的经验公式（Bohren–Huffman §4.5）：
+/// Wiscombe's empirical formula (Bohren–Huffman §4.5):
 ///
 /// ```text
 /// x < 8:   n_max = x + 4x^(1/3) + 2
 /// x >= 8:  n_max = x + 4.05·x^(1/3) + 2
 /// ```
 ///
-/// 加 1 并取整。上限 `MAX_MIE_ORDER`。
+/// Add 1 and round. The ceiling is `MAX_MIE_ORDER`.
 pub fn mie_max_order(size_parameter: f64) -> Option<u32> {
     if !size_parameter.is_finite() || size_parameter <= 0.0 {
         return None;
@@ -246,31 +251,32 @@ pub fn mie_max_order(size_parameter: f64) -> Option<u32> {
     Some((raw.ceil() as u32).clamp(1, MAX_MIE_ORDER))
 }
 
-/// 米氏参数 `z` 的**对数导数**序列 `D_n(z) = psi_n'(z)/psi_n(z)`（`n = 0..nmax`）。
+/// The **logarithmic derivative** sequence `D_n(z) = psi_n'(z)/psi_n(z)` of the Mie argument `z` (`n = 0..nmax`).
 ///
-/// ## 为什么这个函数是米氏计算的核心
+/// ## Why this function is the heart of the Mie computation
 ///
-/// 直接求 `psi_n(z)` 需要复参数球贝塞尔函数。幂级数在 `|z|` 大时精度急剧
-/// 下降（相消），所以那条路走不远。
+/// Computing `psi_n(z)` directly needs spherical Bessel functions of a complex argument. Power
+/// series lose accuracy quickly for large `|z|` (cancellation), so that route does not get far.
 ///
-/// 但米氏系数其实只需要 `D_n`，它满足**一阶递推**：
+/// But the Mie coefficients only need `D_n`, which satisfies a **first-order recursion**:
 ///
 /// ```text
 /// D_{n-1}(z) = n/z - 1/(D_n(z) + n/z)
 /// ```
 ///
-/// 这个递推**向下**（`n` 从大到小）求解时对任何 `|z|` 都数值稳定。起始条件
-/// 利用 `D_N ≈ 0` 当 `N ≫ |z|`。
+/// Solved **downward** (`n` from large to small) this recursion is numerically stable for every
+/// `|z|`. The starting condition uses `D_N ≈ 0` when `N ≫ |z|`.
 ///
-/// 参考 Bohren & Huffman §4.5，式 (4.89)。
+/// Reference: Bohren & Huffman §4.5, equation (4.89).
 ///
-/// ## 起始阶的选取
+/// ## Choosing the starting order
 ///
-/// `start = max(nmax, ⌈|z|⌉) + 25`。多出的 25 阶保证向下递推已经收敛；
-/// `⌈|z|⌉` 保证起始阶确实远大于 `|z|`（否则 `D_N ≈ 0` 不成立）。
+/// `start = max(nmax, ⌈|z|⌉) + 25`. The extra 25 orders guarantee the downward recursion has
+/// converged; `⌈|z|⌉` guarantees the start really is far above `|z|` (otherwise `D_N ≈ 0` does not
+/// hold).
 ///
 /// # Returns
-/// `Some(vec)`（长度 `nmax + 1`）；`z` 为零/非有限时 `None`。
+/// `Some(vec)` (length `nmax + 1`); `None` when `z` is zero or non-finite.
 pub fn logarithmic_derivative_series(z: Complex, nmax: u32) -> Option<Vec<Complex>> {
     if !z.is_finite() || z.norm_sqr() <= 0.0 || nmax == 0 || nmax > MAX_MIE_ORDER {
         return None;
@@ -292,9 +298,9 @@ pub fn logarithmic_derivative_series(z: Complex, nmax: u32) -> Option<Vec<Comple
     Some(d)
 }
 
-/// 米氏散射系数 `a_n`（复数）。
+/// Mie scattering coefficient `a_n` (complex).
 ///
-/// Bohren–Huffman 式 (4.88) 的对数导数形式：
+/// Bohren–Huffman equation (4.88), logarithmic-derivative form:
 ///
 /// ```text
 ///        (D_n(mx)/m + n/x)·psi_n(x) - psi_{n-1}(x)
@@ -302,22 +308,22 @@ pub fn logarithmic_derivative_series(z: Complex, nmax: u32) -> Option<Vec<Comple
 ///        (D_n(mx)/m + n/x)·xi_n(x)  - xi_{n-1}(x)
 /// ```
 ///
-/// `psi_n(x)` / `xi_n(x)` 是**实参数**的 Riccati–Bessel（用 Miller 递推，
-/// 见 [`riccati_bessel_psi`] / [`riccati_bessel_xi`]），`D_n(mx)` 是复参数的
-/// 对数导数（见 [`logarithmic_derivative_series`]）。
+/// `psi_n(x)` / `xi_n(x)` are the Riccati–Bessel functions of a **real argument** (Miller
+/// recursion, see [`riccati_bessel_psi`] / [`riccati_bessel_xi`]), and `D_n(mx)` is the
+/// logarithmic derivative of a complex argument (see [`logarithmic_derivative_series`]).
 ///
-/// ## 系数是 `1/m`，不是 `m²`
+/// ## The coefficient is `1/m`, not `m²`
 ///
-/// 原始形式用 `m²·j_n(mx)`，但 `j_n(mx) = psi_n(mx)/(mx)`，所以
-/// `m²·j_n(mx) = m·psi_n(mx)/x` —— 与分母共有的 `1/x` 约掉后只剩 `m`，
-/// 而对数导数形式里是 `D_n/m`。
+/// The original form uses `m²·j_n(mx)`, but `j_n(mx) = psi_n(mx)/(mx)`, so
+/// `m²·j_n(mx) = m·psi_n(mx)/x` — after cancelling the `1/x` shared with the denominator only `m`
+/// remains, and in the logarithmic-derivative form that is `D_n/m`.
 ///
-/// **写成 `m²` 会让瑞利极限偏大 1.52 倍**（`m = 1.33` 时）。见 。
+/// **Writing `m²` makes the Rayleigh limit 1.52× too large** (for `m = 1.33`).
 ///
 /// # Parameters
-/// * `m` 相对复折射率（颗粒/介质）
-/// * `x` 尺寸参数 `πd/λ`
-/// * `n` 阶数（`1..=n_max`）
+/// * `m` relative complex refractive index (particle/medium)
+/// * `x` size parameter `πd/λ`
+/// * `n` order (`1..=n_max`)
 pub fn mie_coefficient_a(m: Complex, x: f64, n: u32) -> Option<Complex> {
     if !m.is_finite() || !x.is_finite() || x <= 0.0 || n == 0 || n > MAX_MIE_ORDER {
         return None;
@@ -340,7 +346,7 @@ pub fn mie_coefficient_a(m: Complex, x: f64, n: u32) -> Option<Complex> {
     Some(num / den)
 }
 
-/// 米氏散射系数 `b_n`（复数）。
+/// Mie scattering coefficient `b_n` (complex).
 ///
 /// ```text
 ///        (m·D_n(mx) + n/x)·psi_n(x) - psi_{n-1}(x)
@@ -348,10 +354,10 @@ pub fn mie_coefficient_a(m: Complex, x: f64, n: u32) -> Option<Complex> {
 ///        (m·D_n(mx) + n/x)·xi_n(x)  - xi_{n-1}(x)
 /// ```
 ///
-/// 与 [`mie_coefficient_a`] 的唯一区别：`D_n/m` 换成 `m·D_n`。
+/// The only difference from [`mie_coefficient_a`]: `D_n/m` becomes `m·D_n`.
 ///
-/// **不是完全去掉 `m`** —— 去掉会让 `b_1` 从 `O(x⁵)` 错误地泄漏到 `O(x³)`，
-/// 表现为 `|b_1|/|a_1| ≈ 0.32` 而非应有的 `~x²`（见 ）。
+/// **`m` is not simply dropped** — dropping it would make `b_1` leak from `O(x⁵)` to `O(x³)`,
+/// showing up as `|b_1|/|a_1| ≈ 0.32` instead of the proper `~x²`.
 pub fn mie_coefficient_b(m: Complex, x: f64, n: u32) -> Option<Complex> {
     if !m.is_finite() || !x.is_finite() || x <= 0.0 || n == 0 || n > MAX_MIE_ORDER {
         return None;
@@ -374,22 +380,22 @@ pub fn mie_coefficient_b(m: Complex, x: f64, n: u32) -> Option<Complex> {
     Some(num / den)
 }
 
-/// 一次性算出 `1..=nmax` 全部阶的米氏系数 `a_n` / `b_n`。
+/// Compute the Mie coefficients `a_n` / `b_n` for all orders `1..=nmax` in one pass.
 ///
-/// ## 为什么需要批量版
+/// ## Why a batched version is needed
 ///
-/// [`mie_coefficient_a`] / [`mie_coefficient_b`] 每次调用都重新算
-/// `psi_n(x)` / `xi_n(x)` 的整个 Miller 递推 —— 那是 `O(start)` 的开销。
-/// 循环调用 `n = 1..=nmax` 就变成 `O(nmax²)`。
+/// [`mie_coefficient_a`] / [`mie_coefficient_b`] recompute the whole Miller recursion of
+/// `psi_n(x)` / `xi_n(x)` on every call — that is `O(start)` of work. Calling them in a loop
+/// `n = 1..=nmax` makes it `O(nmax²)`.
 ///
-/// 本函数把三个级数（`psi`、`xi`、`D_n`）各算**一次**，然后只做 `O(nmax)`
-/// 的组装。总复杂度 `O(nmax)`。
+/// This function evaluates each of the three series (`psi`, `xi`, `D_n`) **once** and then only does
+/// `O(nmax)` assembly. Total complexity `O(nmax)`.
 ///
-/// 对 `x = 10`（`nmax = 21`）差别很小；对 `x = 1000`（`nmax ≈ 1040`）
-/// 是 **1000 倍**的差距 —— 这是放开 `x > 200` 上限的前提。
+/// For `x = 10` (`nmax = 21`) the difference is small; for `x = 1000` (`nmax ≈ 1040`) it is a
+/// **1000×** difference — which is the precondition for lifting the old `x > 200` limit.
 ///
 /// # Returns
-/// `Some((a, b))`，两个 `Vec` 的长度都是 `nmax + 1`，索引 `0` 元素未使用（填零）。
+/// `Some((a, b))`, both `Vec`s of length `nmax + 1`, with index `0` unused (zero-filled).
 pub fn mie_coefficients_series(
     m: Complex,
     x: f64,
@@ -402,7 +408,7 @@ pub fn mie_coefficients_series(
     if !mx.is_finite() || mx.norm_sqr() <= 0.0 {
         return None;
     }
-    // 三个级数各算一次。
+    // Evaluate each of the three series once.
     let psi_x = riccati_bessel_psi(x, nmax)?;
     let xi_x = riccati_bessel_xi(x, nmax)?;
     let d = logarithmic_derivative_series(mx, nmax)?;
@@ -433,10 +439,10 @@ pub fn mie_coefficients_series(
     Some((a, b))
 }
 
-/// 批量版的 `(Q_ext, Q_sca, Q_abs)`。
+/// The batched `(Q_ext, Q_sca, Q_abs)`.
 ///
-/// 与逐个调用 [`mie_coefficient_a`] / [`mie_coefficient_b`] 等价，但复杂度是
-/// `O(nmax)` 而非 `O(nmax²)`。
+/// Equivalent to calling [`mie_coefficient_a`] / [`mie_coefficient_b`] one by one, but at
+/// `O(nmax)` instead of `O(nmax²)`.
 pub fn mie_efficiencies_series(m: Complex, x: f64) -> Option<(f64, f64, f64)> {
     let nmax = mie_max_order(x)?;
     let (a, b) = mie_coefficients_series(m, x, nmax)?;

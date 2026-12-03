@@ -186,16 +186,16 @@ mod tests {
         assert_eq!(error.to_string(), "mass must be positive");
     }
 
-    // ---- E1：checked 公式覆盖率 ratchet ----
+    // ---- E1: checked-formula coverage ratchet ----
     //
-    // 每个新增的 `*_checked` 公式必须在 domain.rs 里至少有一条 happy-path
-    // 断言和一条域拒绝断言。守门（`every_checked_formula_is_covered`）用
-    // source-scan 数 `pub fn *_checked` 总数，ratchet 常量钉住「已覆盖」数，
-    // 新增公式不接测试就红——比「人为记得写」可靠。
+    // Every new `*_checked` formula must have at least one happy-path
+    // assertion and one domain-rejection assertion in domain.rs. The gate (`every_checked_formula_is_covered`)
+    // source-scans the total number of `pub fn *_checked`, and a ratchet constant pins the covered count,
+    // so adding a formula without tests turns red - more reliable than remembering to add them.
 
-    /// 覆盖 ratchet：本文件必须直接调用至少这么多不同的 checked 公式。
-    /// 上调规则：新增公式接入下面的 `checked_formulas_full_coverage`
-    /// 后同步 +1；禁止下调。
+    /// Coverage ratchet: this file must directly call at least this many distinct checked formulas.
+    /// Raising rule: after wiring a new formula into `checked_formulas_full_coverage` below,
+    /// bump it by 1 at the same time; lowering it is forbidden.
     const CHECKED_COVERAGE_RATCHET: usize = 18;
 
     #[test]
@@ -212,8 +212,8 @@ mod tests {
             hohmann_transfer_checked,
         };
 
-        // 已有覆盖的 7 条（前文测试也各有一条 happy path），这里逐函数点名，
-        // 保证「这个公式在别处测过」的说法是编译期可见的引用而非注释。
+        // The 7 already covered ones (earlier tests each also have a happy path) are named function by function here,
+        // so the claim "this formula is tested elsewhere" is a compile-time-visible reference rather than a comment.
         let _ = ballistic_coefficient_checked;
         let _ = kepler_period_checked;
         let _ = tsiolkovsky_delta_v_checked;
@@ -222,7 +222,7 @@ mod tests {
         let _ = bernoulli_report_checked;
         let _ = fourier_conduction_checked;
 
-        // 新补的 11 条：每条一条 happy path + 一条域拒绝。
+        // The 11 newly added ones: one happy path + one domain rejection each.
         // hohmann
         let h = hohmann_transfer_checked(3.986e14, 7e6, 4.2e7).unwrap();
         assert!(h.delta_v1 > 0.0 && h.delta_v2 > 0.0);
@@ -261,7 +261,7 @@ mod tests {
         let tb = thermal_balance_checked(500.0, 100.0, 2.0, 0.9).unwrap();
         assert!(tb.equilibrium_temperature.is_finite());
         assert!(thermal_balance_checked(f64::INFINITY, 100.0, 2.0, 0.9).is_err());
-        // spherical harmonics：非有限位置 → NonFiniteInput（体参数取内置地球）。
+        // spherical harmonics: non-finite position → NonFiniteInput (body parameters use the built-in Earth).
         use mps_formula::celestial_data::EARTH;
         use mps_formula::ffi::Vec3;
         assert!(
@@ -289,21 +289,21 @@ mod tests {
         assert!(acc.x.is_finite() && acc.y.is_finite() && acc.z.is_finite());
     }
 
-    /// 守门：`pub fn *_checked` 源码计数不得大于 ratchet（新增必须接测试），
-    /// 也不得小于（公式被删时 ratchet 必须同步降，防止"虚高覆盖率"）。
+    /// Gate: the source count of `pub fn *_checked` must not exceed the ratchet (new ones must come with tests),
+    /// nor fall below it (when a formula is deleted the ratchet must be lowered too, preventing inflated coverage).
     #[test]
     fn every_checked_formula_is_covered_by_domain_tests() {
         let checked_count = count_checked_formulas();
         assert_eq!(
             checked_count, CHECKED_COVERAGE_RATCHET,
-            "checked 公式数 {checked_count} ≠ ratchet {CHECKED_COVERAGE_RATCHET}：\
-             新增 `*_checked` 公式必须在 domain.rs 接入覆盖测试后上调 ratchet；\
-             删除公式则下调。禁止下调 ratchet 来跳过覆盖。"
+            "checked formula count {checked_count} ≠ ratchet {CHECKED_COVERAGE_RATCHET}: \
+             a new `*_checked` formula must be wired into a coverage test in domain.rs before raising the ratchet; \
+             deleting a formula means lowering it. Lowering the ratchet to skip coverage is forbidden."
         );
     }
 
-    /// 统计 mps-formula 源码里的 `pub fn *_checked` 定义数（逐文件递归读，
-    /// 只在测试 crate 里跑，不用 build script）。
+    /// Counts `pub fn *_checked` definitions in mps-formula sources (recursive per-file read,
+    /// test-crate only, no build script).
     fn count_checked_formulas() -> usize {
         let manifest = env!("CARGO_MANIFEST_DIR");
         let formula_root = std::path::Path::new(manifest)

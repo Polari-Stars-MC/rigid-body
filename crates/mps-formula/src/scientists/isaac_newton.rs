@@ -1,12 +1,12 @@
-//! Isaac Newton —— 贡献目录与公式实现。
+//! Isaac Newton — contribution catalogue and formula implementations.
 //!
-//! 本文件收录该科学家的里程碑式贡献，并承载其名下的公式实现
-//! （从原 `mps-formula` 域模块迁移而来；实现在此，域模块仅作
-//! `pub use` 重导出以保持 FFI/ABI 不变）。不引入 Rapier / `WorldHandle`。
+//! This file collects this scientist's milestone contributions and hosts the formula implementations under their name
+//! (migrated from the original `mps-formula` domain modules; the implementations live here, and the domain modules only
+//! re-export them with `pub use` so the FFI/ABI is unchanged). It does not touch Rapier / `WorldHandle`.
 
 use super::ScientistRecord;
 
-/// 本科学家的贡献记录。
+/// Contribution record of this scientist.
 #[allow(dead_code)]
 pub const SCIENTIST: ScientistRecord = ScientistRecord {
     id: "isaac_newton",
@@ -19,15 +19,16 @@ pub const SCIENTIST: ScientistRecord = ScientistRecord {
     key_constants: "G",
 };
 
-/// 该科学家名下的公式实现（从各域模块迁移而来）。
+/// Formulas attributed to this scientist (kept here as `pub use` forwards or as the
+/// single implementation when no topical module owns the law yet).
 pub mod formulas {
     use crate::celestial_data::CelestialBody;
     use crate::ffi::*;
     use crate::math::*;
-    pub const C: f64 = 299_792_458.0;
+    pub const C: f64 = crate::constants::C;
     const C2: f64 = SPEED_OF_LIGHT * SPEED_OF_LIGHT;
-    pub const G: f64 = 6.67430e-11;
-    const SPEED_OF_LIGHT: f64 = 299_792_458.0;
+    pub const G: f64 = crate::constants::G;
+    const SPEED_OF_LIGHT: f64 = crate::constants::C;
 
     /// 1PN (first post-Newtonian) correction to Newtonian gravity.
     ///
@@ -155,182 +156,16 @@ pub mod formulas {
 
     /// Compute the osculating Keplerian orbital elements.
     ///
-    /// Returns (semi_major_axis, eccentricity, inclination, RAAN, arg_periapsis, true_anomaly)
-    /// or zeros for invalid orbits.
-    pub fn keplerian_elements(
-        position: Vec3,
-        velocity: Vec3,
-        gm: f64,
-    ) -> (f64, f64, f64, f64, f64, f64) {
-        let r = vec3_to_rapier(position);
-        let v = vec3_to_rapier(velocity);
-        let r_mag = r.length();
+    /// Forwarded to [`crate::integrators::keplerian_elements`]. This module used
+    /// to carry a byte-identical copy whose RAAN was computed as
+    /// `acos(n_vec.x) / n` and therefore returned NaN for every inclined orbit.
+    pub use crate::integrators::keplerian_elements;
 
-        if r_mag < 1e-12 {
-            return (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
-        }
-
-        let v2 = v.x * v.x + v.y * v.y + v.z * v.z;
-
-        // Specific angular momentum
-        let h_vec = r.cross(v);
-        let h = h_vec.length();
-        if h < 1e-20 {
-            return (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
-        }
-
-        // Semi-major axis from vis-viva: a = 1 / (2/r - v²/GM)
-        let a = 1.0 / (2.0 / r_mag - v2 / gm);
-        if !a.is_finite() || a <= 0.0 {
-            return (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
-        }
-
-        // Eccentricity vector: e = (v × h)/GM - r̂
-        let e_vec = (v.cross(h_vec)) / gm - r / r_mag;
-        let e = e_vec.length();
-
-        // Inclination: cos i = h_z / h
-        let inc = (h_vec.z / h).acos();
-
-        // Node vector: n = k̂ × h
-        let n_vec = crate::math::Vector3f64::new(-h_vec.y, h_vec.x, 0.0);
-        let n = n_vec.length();
-
-        // RAAN
-        let raan = if n > 1e-20 {
-            let mut om = n_vec.x.acos() / n;
-            if n_vec.y < 0.0 {
-                om = 2.0 * std::f64::consts::PI - om;
-            }
-            om
-        } else {
-            0.0
-        };
-
-        // Argument of periapsis
-        let argp = if n > 1e-20 && e > 1e-12 {
-            let mut w = (n_vec.dot(e_vec) / (n * e)).acos();
-            if e_vec.z < 0.0 {
-                w = 2.0 * std::f64::consts::PI - w;
-            }
-            w
-        } else {
-            0.0
-        };
-
-        // True anomaly
-        let nu = if e > 1e-12 {
-            let mut f = (e_vec.dot(r) / (e * r_mag)).acos();
-            if r.dot(v) < 0.0 {
-                f = 2.0 * std::f64::consts::PI - f;
-            }
-            f
-        } else {
-            // Circular orbit: use argument of latitude
-            let mut u = (n_vec.dot(r) / (n * r_mag)).acos();
-            if r.z < 0.0 {
-                u = 2.0 * std::f64::consts::PI - u;
-            }
-            u
-        };
-
-        (a, e, inc, raan, argp, nu)
-    }
-
-    /// Associated Legendre function of the first kind P̄ₙₘ (4π-normalized).
+    /// Forwarded to [`crate::scientists::carl_friedrich_gauss::formulas::normalized_legendre`].
     ///
-    /// Recurrence relation (Holmes & Featherstone 2002):
-    ///   P̄₀₀ = 1
-    ///   P̄_{n,n} = √((2n+1)/(2n)) · cos(φ) · P̄_{n-1,n-1}
-    ///   P̄_{n+1,n} = √(2n+3) · sin(φ) · P̄_{n,n}
-    ///   P̄_{n,m} = a_{n,m} · sin(φ) · P̄_{n-1,m} - b_{n,m} · P̄_{n-2,m}
-    ///
-    /// where φ is the geocentric latitude (sin φ = z/r).
-    ///
-    /// Returns a vector `pnm` indexed as pnm[n*(n+1)/2 + m] for n=0..max_degree.
-    pub fn normalized_legendre(sin_phi: f64, max_degree: u32) -> Vec<f64> {
-        let n_max = max_degree as usize;
-        let size = (n_max + 1) * (n_max + 2) / 2;
-        let mut pnm = vec![0.0; size];
-
-        pnm[0] = 1.0; // P̄₀₀
-
-        if n_max == 0 {
-            return pnm;
-        }
-
-        let cos_phi = (1.0 - sin_phi * sin_phi).sqrt().max(0.0);
-
-        // Standard Holmes & Featherstone (2002) recurrence:
-        // For each n, first compute P̄_{n,n} (sectoral), then P̄_{n,0..n-1}
-
-        for n in 1..=n_max {
-            let nf = n as f64;
-
-            // ---- Sectoral term: P̄_{n,n} ----
-            let idx_nn = n * (n + 1) / 2 + n;
-            if n == 1 {
-                // P̄₁₁ = √3 · cos φ
-                pnm[idx_nn] = (3.0_f64).sqrt() * cos_phi;
-            } else {
-                let idx_prev_nn = (n - 1) * n / 2 + (n - 1);
-                // P̄_{n,n} = √((2n+1)/(2n)) · cos φ · P̄_{n-1,n-1}
-                let factor = ((2.0 * nf + 1.0) / (2.0 * nf)).sqrt();
-                pnm[idx_nn] = factor * cos_phi * pnm[idx_prev_nn];
-            }
-
-            // ---- Tesseral terms: P̄_{n,m} for m = 0..n-1 ----
-            // P̄_{n,m} = a_{n,m} · sin φ · P̄_{n-1,m} - b_{n,m} · P̄_{n-2,m}
-            // where:
-            //   a_{n,m} = √((2n-1)(2n+1) / ((n-m)(n+m)))
-            //   b_{n,m} = √((2n+1)(n+m-1)(n-m-1) / ((2n-3)(n-m)(n+m)))
-            for m in 0..n {
-                let mf = m as f64;
-                let idx = n * (n + 1) / 2 + m;
-
-                if n == 1 {
-                    // P̄₁₀ = √3 · sin φ
-                    // index = n(n+1)/2 + m = 1 for P̄₁₀
-                    pnm[1] = (3.0_f64).sqrt() * sin_phi;
-                    continue;
-                }
-
-                let nm1_idx = (n - 1) * n / 2 + m;
-
-                // a_{n,m}
-                let a = {
-                    let denom = (nf - mf) * (nf + mf);
-                    if denom <= 0.0 {
-                        // m = n gives sectoral (already done above), m=n-1 needs near-sectoral
-                        continue;
-                    }
-                    ((2.0 * nf - 1.0) * (2.0 * nf + 1.0) / denom).sqrt()
-                };
-
-                // b_{n,m}
-                let b = if n >= 2 && m < n - 1 {
-                    let _nm2_idx = (n - 2) * (n - 1) / 2 + m;
-                    let denom = (2.0 * nf - 3.0) * (nf - mf) * (nf + mf);
-                    if denom <= 0.0 {
-                        0.0
-                    } else {
-                        ((2.0 * nf + 1.0) * (nf + mf - 1.0) * (nf - mf - 1.0) / denom).sqrt()
-                    }
-                } else {
-                    0.0
-                };
-
-                let nm2_idx = if n >= 2 { (n - 2) * (n - 1) / 2 + m } else { 0 };
-
-                pnm[idx] = a * sin_phi * pnm[nm1_idx];
-                if n >= 2 && b != 0.0 {
-                    pnm[idx] -= b * pnm[nm2_idx];
-                }
-            }
-        }
-
-        pnm
-    }
+    /// The copy previously kept here was byte-identical, so the two could only
+    /// drift apart.
+    pub use crate::scientists::carl_friedrich_gauss::formulas::normalized_legendre;
 
     /// Compute gravitational acceleration from a spherical-harmonic field.
     ///

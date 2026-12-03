@@ -11,6 +11,8 @@
 //! `Vec` index; the world steps every cloud automatically inside `world_step`,
 //! while `granular_step` remains an optional manual-tick hook.
 
+use crate::rapier::ffi::types::{world_mut, world_ref};
+
 use crate::rapier::error::{
     ERR_INVALID_ARGUMENT, ERR_NOT_FOUND, ERR_NULL_POINTER, clear_error, ffi_guard, set_error,
 };
@@ -37,7 +39,7 @@ pub extern "C" fn granular_create(
     tangential_damping: f64,
 ) -> u32 {
     ffi_guard(u32::MAX, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "granular_create: world is null");
             return u32::MAX;
         };
@@ -90,7 +92,7 @@ pub extern "C" fn granular_add_particle(
     radius: f64,
 ) -> u32 {
     ffi_guard(u32::MAX, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "granular_add_particle: world is null");
             return u32::MAX;
         };
@@ -136,7 +138,7 @@ pub extern "C" fn granular_add_particle(
 #[unsafe(no_mangle)]
 pub extern "C" fn granular_particle_count(world: *const WorldHandle, id: u32) -> u32 {
     ffi_guard(u32::MAX, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "granular_particle_count: world is null");
             return u32::MAX;
         };
@@ -167,7 +169,7 @@ pub extern "C" fn granular_read_particles(
     capacity: u32,
 ) -> u32 {
     ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "granular_read_particles: world is null");
             return 0;
         };
@@ -195,7 +197,7 @@ pub extern "C" fn granular_read_particles(
 }
 
 /// Manually advance one granular body by `dt`. `world_step` already ticks
-/// every granular body — this is for callers that want a custom substep loop.
+/// every granular body —this is for callers that want a custom substep loop.
 ///
 /// # Safety
 ///
@@ -203,7 +205,7 @@ pub extern "C" fn granular_read_particles(
 #[unsafe(no_mangle)]
 pub extern "C" fn granular_step(world: *mut WorldHandle, id: u32, dt: f64) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "granular_step: world is null");
             return Bool::FALSE;
         };
@@ -241,7 +243,7 @@ pub extern "C" fn granular_link_voxel_dig(
     grain_radius: f64,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "granular_link_voxel_dig: world is null");
             return Bool::FALSE;
         };
@@ -296,7 +298,7 @@ pub extern "C" fn granular_get_voxel_dig_link(
     out_radius: *mut f64,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(
                 ERR_NULL_POINTER,
                 "granular_get_voxel_dig_link: world is null",
@@ -323,10 +325,10 @@ pub extern "C" fn granular_get_voxel_dig_link(
 
 /// Enable/disable rigid-body collision coupling for a granular body (Phase 38,
 /// mirroring `fluid_enable_collision`): when enabled, every particle gets a
-/// dynamic proxy `RigidBody` (gravity_scale 0 — the DEM integrator applies
+/// dynamic proxy `RigidBody` (gravity_scale 0 —the DEM integrator applies
 /// gravity itself) plus a `Ball` collider of `particle_radius`. `world_step`
 /// then syncs particle poses into the proxies before the rigid step, reads the
-/// contacted poses back after it, and only then runs the DEM integrator — so
+/// contacted poses back after it, and only then runs the DEM integrator —so
 /// grains pile up on voxel terrain / rigid bodies instead of falling through.
 ///
 /// Enabling again re-syncs the proxy set to the current particle count (new
@@ -345,7 +347,7 @@ pub extern "C" fn granular_enable_collision(
 ) -> Bool {
     use rapier3d::prelude::{ColliderBuilder, RigidBodyBuilder, RigidBodyType};
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "granular_enable_collision: world is null");
             return Bool::FALSE;
         };
@@ -354,7 +356,7 @@ pub extern "C" fn granular_enable_collision(
             return Bool::FALSE;
         };
         let body_len = g.len();
-        // DEM Coulomb μ：代理 collider 必须继承它（快照后即弃借用，见下）。
+        // DEM Coulomb μ: the proxy collider must inherit it (the borrow is dropped right after the snapshot, see below).
         let dem_friction = g.params.friction;
         if particle_radius <= 0.0 || !particle_radius.is_finite() {
             set_error(
@@ -364,8 +366,8 @@ pub extern "C" fn granular_enable_collision(
             return Bool::FALSE;
         }
         // Every path that (re)installs proxies tears the previous set down
-        // first. Overwriting the table entry — which is what the rebuild path
-        // used to do — orphaned a full set of dynamic bodies + colliders per
+        // first. Overwriting the table entry —which is what the rebuild path
+        // used to do —orphaned a full set of dynamic bodies + colliders per
         // call, and granular_enable_collision is documented as the way to
         // re-sync after adding particles, so the leak grew on every append.
         let remove_proxies = |world: &mut WorldHandle| {
@@ -407,11 +409,18 @@ pub extern "C" fn granular_enable_collision(
                 .linvel(vel)
                 .build();
             let h = world.inner.bodies.insert(rb);
-            // 代理 collider 必须继承 DEM 的 Coulomb μ：开代理后 world_step
-            // 先用刚体接触解算粒子姿态再读回，堆形由刚体接触主导——摩擦
-            // 硬编码默认值会淹没 DEM μ 的差异（颗粒-地面/颗粒-颗粒经代理
-            // 的摩擦全部退化为 0.5）。这里从 `granular_create` 的参数取值，
-            // 宿主即可经 DEM friction 入口统一控制颗粒接触摩擦。
+            world
+                .inner
+                .live_bodies
+                .insert(crate::rapier::ffi::pack_rigid_body_handle(h));
+            // The proxy collider must inherit the DEM Coulomb μ: once proxies are on,
+            // world_step first solves the particle poses through rigid-body contacts and
+            // then reads them back, so piling is dominated by rigid-body contact — a
+            // hard-coded friction default would drown out the differences in DEM μ
+            // (particle-ground / particle-particle friction through the proxy all degrade
+            // to 0.5). The value comes from `granular_create`'s argument here, so the host
+            // can control granular contact friction uniformly through the DEM friction
+            // entry point.
             let col = ColliderBuilder::ball(particle_radius)
                 .density(0.0)
                 .friction(dem_friction)

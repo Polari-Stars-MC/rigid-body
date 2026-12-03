@@ -1,4 +1,4 @@
-﻿# Ideas
+# Ideas
 
 - Keep unsupported cases explicit instead of returning plausible placeholder values.
 - Define compatibility policies before changing published ABIs, generated headers, or archive formats.
@@ -12,6 +12,43 @@
 - Added the JNI signature guard for 138 native declarations across six Java fixtures, the Web i18n guard, and P3-3/P3-4/P3-5 regression coverage. Test metrics now report 1928 tests.
 - Cosmos now rejects `dt > 10s` consistently, uses the corrected attitude integrator, validates frame velocities, skips unavailable cross-root sources, preserves v4 archive compatibility, unloads only after a successful archive write, and explicitly restores missing cold-archive angular velocity as zero.
 - The affected crates and `mps-test` compile successfully; targeted tests and `git diff --check` pass. Generated headers and repository-root `rapier/` vendor changes are excluded from source repairs.
+
+## Audit 2026-12-03 (full-tree defect review)
+
+Corrections proven by reading the sources; every item carries the file that proves it.
+
+### P0 (crash or silent wrong result) — all fixed in wave 1
+
+- [x] `WorldHandle` carries `magic` but no entry point reads it: 1023 exports only null-check, so a stale, forged, or wrong-typed pointer is dereferenced (`crates/mps-core/src/rapier/ffi/types.rs`). Fixed: one `world_ref`/`world_mut` helper doing null + alignment + magic + lock; 443 of 578 handle-taking exports hold the guard, the other 135 are forwarders into a guarded entry.
+- [x] `world_destroy` frees without a magic check, so a double destroy is an immediate double free (`crates/mps-core/src/rapier/world.rs`). Fixed: pre-check, write lock, re-check under the lock, then free.
+- [x] Only 46 of 1023 exports take `query_lock`, and the lock is acquired *after* a `&mut WorldHandle` already exists; the same omission was already observed once as `STATUS_HEAP_CORRUPTION` (`crates/mps-core/src/rapier/world.rs`). Fixed: the lock lives in the handle and every entry takes it through the helper.
+- [x] `rigid_body.h` and `cosmos.h` define 15 macros with the same name; `ARENA_MAGIC`, `BODY_SLOT_STRIDE` (96 vs 256) and `CMD_SLOT_STRIDE` (32 vs 40) disagree. Fixed: `MPS_CORE_*` / `MPS_COSMOS_*`; the only shared names left are identical definitions.
+- [x] The default Cosmos integrator (`Yoshida4`) never integrates rigid-body orientation: only `set_translation`/`set_linvel` are written back, so torque and `angular_damping` have no effect (`crates/mps-cosmos/src/world.rs`). Fixed: `integrate_body_attitude` on all five explicit paths plus the arena `AddTorque` command.
+- [x] `keplerian_elements` feeds a dimensional angular-momentum component to `acos` and divides by its norm, so RAAN is `NaN` for every inclined orbit while the C entry returns `TRUE` with the slot cleared (`crates/mps-formula/src/integrators.rs`). Fixed: one implementation forwarding to `spaceflight::kepler::state_to_elements`, `clamp_unit` everywhere, `FALSE` + `ERR_INVALID_ARGUMENT` on a degenerate state.
+- [x] `domain_catch_up` ignores `step()`'s return value, so a gap above ~11.4 h performs no step at all yet reports `caught_up = true` (`crates/mps-cosmos/src/world.rs`). Fixed.
+- [x] 401 of 404 JNI `long world` arguments bypass the `wm`/`wcp` magic check; `is_valid` itself dereferences the caller's address, so a forged handle segfaults instead of erroring (`crates/mps-jni/src/lib.rs`). Fixed: all 401 go through `wm`/`wcp`.
+
+### P1 (systematic)
+
+- [x] `post_newtonian_full` computes a 1PN factor then discards it and rebuilds an `abs().clamp(1e-12, 1e-8)` term (`crates/mps-formula/src/integrators.rs`). Fixed: real test-particle 1PN; 2PN deliberately not folded in until it has a derivation.
+- [x] `forest_ruth8_coefficients` states `a = 1/(2-2^(1/7)) ≈ 1.7089` while the value is `1.1162`; the documented 15 stages and the 9-stage implementation disagree. Fixed: Yoshida (1990) Table I, 15 stages, compile-time `Σλ = 1` + palindrome assertions, measured ratio ≈2⁸.
+- [x] 62 of 74 `space_*` exports duplicate a same-named `mps-formula` implementation with ~46% identical lines. Fixed: 62 forward to the single formula implementation; the 12 that stay are `space_apply_*_to_body` wrappers that need `world_mut`/`add_force`, which a pure function layer cannot provide. No function had diverged, so there is no `// NOTE: diverged` in the tree.
+- [x] `scientists/` holds 21 groups of byte-identical function bodies and a third copy of the same laws as the topical modules. Fixed for byte-identical bodies (33 functions → `pub use`); the 26 same-name/different-formula cases need a physics decision.
+- [ ] `domain.rs` is adopted by 5 of 142 formula modules, so `ffi/convert.rs::formula_result` covers almost nothing. Partly fixed: `ffi_guard` now clears the slot on entry, so 41 entries that never cleared are correct, and 17 missing `set_error` sites were filled.
+- [x] 435 `clear_error()` calls for 1023 exports: a successful call can leave a stale error, and a successful `world_step` can leave `ERR_CAPACITY` from a dropped arena event. Fixed: entry-clear in the helper; ring drops are counted in `world_get_shared_arena_dropped`.
+- [x] `soft_body_step_mass_spring` / `soft_body_step_implicit` are documented integrators whose body is `let _ = (body, dt); clear_error(); ERR_OK`. Fixed: `ERR_UNSUPPORTED` + truthful docs.
+- [x] `minecraft::set_global_tables` reads unbounded `i32` counts from a raw pointer: `i32::MAX` allocates ~48 GB and walks out of bounds. Fixed: `MPS_MAX_GLOBAL_MATERIALS` / `MPS_MAX_GLOBAL_PALETTE`.
+- [ ] Two process-global mutable tables (`minecraft::GLOBAL_TABLES`, `cross_validate::LAST_DIVERGENCE_COUNT`) are shared by every world. `LAST_DIVERGENCE_COUNT` now lives on `PhysicsWorld`; `minecraft::GLOBAL_TABLES` is still a `static` (poison handling fixed, per-world move pending).
+- [x] `collider.rs` passes the voxel source grid through a thread-local side channel, so a build and an insert on different threads silently lose it. Fixed: the grid rides in `ColliderMemHandle`.
+- [ ] Body/collider/joint handles carry no world identity; two worlds that insert in the same order produce identical handles. Partly fixed: `live_bodies/live_colliders/live_joints` sets plus `live_body*`/`live_collider*` helpers, wired into `rigid_body.rs` (26 sites) and `collider.rs` (16); the remaining entry points still resolve a raw handle directly.
+- [x] `rigid_body.h` declares ~31 symbols that the default feature set does not build, and `cbindgen.toml` keeps a hand-maintained 341-entry export list. Fixed: cbindgen `after_includes` block lists the gated exports per feature, and the `headers-cc` step fails when that block and `mps-test/build.rs`'s `FEATURE_GATED` table disagree.
+- [x] `mps-core` is also a `cdylib`, so the same ~1000 symbols and independent thread-local error slots ship twice. Fixed: `rlib` only.
+- [x] Domain archives drop angular velocity and report success; `world_store` encodes unrepresentable celestial sources in a way its decoder rejects. Fixed: optional `angvel` segment with a version window and an `angular_velocity_lost` flag; saving an unrepresentable source now fails instead of writing an unreadable file.
+- [x] `gen-java` imports a `NativeMemory` class that does not exist and is never compiled; `mps-bindgen-macro`'s `#[jni]` family is unused and hardcodes the wrong export prefix. Fixed: helper generated, bool setter fixed, 43 classes compile in CI, `gen-java` now has a real two-pass layout solver that errors on unknown types and cycles; the dead `#[jni]` family deleted, and the surviving attribute macros validate their arguments.
+- [x] Every long-horizon numerical regression test is `#[ignore]`, so CI never runs an energy or orbit drift check. Fixed: nightly `long-run` job.
+- [x] No `--all-features` job, no `cargo audit`. Fixed: `features` job + `verify` step, `audit` job.
+- [x] No Miri/ASAN. Fixed as non-blocking nightly lanes (documented as such: Miri cannot run the vendored rapier SIMD paths yet). Benchmarks are still the `#[ignore]`d evidence tests, which the nightly `long-run` job now actually executes.
+- [ ] 12,344 lines of CJK comments against the English-only rule. A per-crate ratchet now fails on any increase. Done: `mps-jni`, `mps-ffm`, `xtask`, `mps-bindgen-macro`, `mps-core` (source **and** `rigid_body.h`) are at **0**; `mps-formula` is at **11** and `mps-test` at **8**, both being `name_zh`/frame-name data that must stay Chinese; `mps-web` is at **3** (the language switcher's own labels). `mps-cosmos` source is the last crate still being translated.
 
 ## Open Issues
 

@@ -35,44 +35,18 @@ pub extern "C" fn space_elements_to_state(
             return Bool::FALSE;
         }
 
-        let a = elements.semi_major_axis;
-        let e = elements.eccentricity;
-        let i = elements.inclination;
-        let raan = elements.raan;
-        let argp = elements.argument_of_periapsis;
-        let nu = elements.true_anomaly;
-        let p = a * (1.0 - e * e);
+        let p = elements.semi_major_axis * (1.0 - elements.eccentricity * elements.eccentricity);
         if p <= 0.0 {
             set_error(ERR_INVALID_ARGUMENT, "invalid orbital semi-latus rectum");
             return Bool::FALSE;
         }
-
-        let r = p / (1.0 + e * nu.cos());
-        let r_pf = Vector::new(r * nu.cos(), r * nu.sin(), 0.0);
-        let v_pf = Vector::new(
-            -(mu / p).sqrt() * nu.sin(),
-            (mu / p).sqrt() * (e + nu.cos()),
-            0.0,
-        );
-
-        let (so, co) = raan.sin_cos();
-        let (si, ci) = i.sin_cos();
-        let (sw, cw) = argp.sin_cos();
-        let rotate = |v: Vector| -> Vector {
-            Vector::new(
-                (co * cw - so * sw * ci) * v.x + (-co * sw - so * cw * ci) * v.y,
-                (so * cw + co * sw * ci) * v.x + (-so * sw + co * cw * ci) * v.y,
-                (sw * si) * v.x + (cw * si) * v.y,
-            )
-        };
-
-        write_out(
-            out_state,
-            StateVector {
-                position: vec3_from_rapier(rotate(r_pf)),
-                velocity: vec3_from_rapier(rotate(v_pf)),
-            },
-        )
+        match mps_formula::spaceflight::kepler::elements_to_state(elements, mu) {
+            Some(value) => write_out(out_state, value),
+            None => {
+                set_error(ERR_INVALID_ARGUMENT, "invalid orbital elements");
+                Bool::FALSE
+            }
+        }
     })
 }
 
@@ -90,22 +64,13 @@ pub extern "C" fn space_hohmann_transfer(
             set_error(ERR_INVALID_ARGUMENT, "invalid Hohmann transfer parameters");
             return Bool::FALSE;
         }
-        let transfer_a = 0.5 * (radius1 + radius2);
-        let circular1 = (mu / radius1).sqrt();
-        let circular2 = (mu / radius2).sqrt();
-        let transfer_periapsis = (mu * (2.0 / radius1 - 1.0 / transfer_a)).sqrt();
-        let transfer_apoapsis = (mu * (2.0 / radius2 - 1.0 / transfer_a)).sqrt();
-        let delta_v1 = transfer_periapsis - circular1;
-        let delta_v2 = circular2 - transfer_apoapsis;
-        write_out(
-            out_transfer,
-            HohmannTransfer {
-                delta_v1,
-                delta_v2,
-                total_delta_v: delta_v1.abs() + delta_v2.abs(),
-                transfer_time: PI * (transfer_a.powi(3) / mu).sqrt(),
-            },
-        )
+        match mps_formula::spaceflight::kepler::hohmann_transfer(mu, radius1, radius2) {
+            Some(value) => write_out(out_transfer, value),
+            None => {
+                set_error(ERR_INVALID_ARGUMENT, "invalid Hohmann transfer parameters");
+                Bool::FALSE
+            }
+        }
     })
 }
 
@@ -138,7 +103,10 @@ pub extern "C" fn space_kepler_semi_major_axis(mu: f64, period: f64) -> f64 {
             return invalid_nan("invalid Kepler semi-major-axis parameters");
         }
         clear_error();
-        (mu * (period / TAU).powi(2)).cbrt()
+        match mps_formula::spaceflight::kepler::kepler_semi_major_axis(mu, period) {
+            Some(value) => value,
+            None => invalid_nan("invalid Kepler semi-major-axis parameters"),
+        }
     })
 }
 
@@ -160,9 +128,16 @@ pub extern "C" fn space_lambert_time_elliptic(
             return invalid_nan("invalid Lambert time parameters");
         }
         clear_error();
-        let m = revolutions as f64;
-        (semi_major_axis.powi(3) / mu).sqrt()
-            * ((alpha - alpha.sin()) - (beta - beta.sin()) + TAU * m)
+        match mps_formula::spaceflight::kepler::lambert_time_elliptic(
+            mu,
+            semi_major_axis,
+            alpha,
+            beta,
+            revolutions,
+        ) {
+            Some(value) => value,
+            None => invalid_nan("invalid Lambert time parameters"),
+        }
     })
 }
 
@@ -216,71 +191,25 @@ pub extern "C" fn space_state_to_elements(
         let r_vec = vec3_to_rapier(state.position);
         let v_vec = vec3_to_rapier(state.velocity);
         let r = r_vec.length();
-        let v2 = v_vec.length_squared();
         if r <= EPS {
             set_error(ERR_INVALID_ARGUMENT, "position magnitude is zero");
             return Bool::FALSE;
         }
-
-        let h_vec = cross(r_vec, v_vec);
-        let h = h_vec.length();
-        if h <= EPS {
+        if cross(r_vec, v_vec).length() <= EPS {
             set_error(ERR_INVALID_ARGUMENT, "angular momentum magnitude is zero");
             return Bool::FALSE;
         }
-        let n_vec = cross(Vector::Z, h_vec);
-        let n = n_vec.length();
-        let e_vec = cross(v_vec, h_vec) / mu - r_vec / r;
-        let e = e_vec.length();
-        let energy = 0.5 * v2 - mu / r;
-        if energy.abs() <= EPS {
+        if (0.5 * v_vec.length_squared() - mu / r).abs() <= EPS {
             set_error(ERR_INVALID_ARGUMENT, "parabolic orbit is unsupported");
             return Bool::FALSE;
         }
-
-        let a = -mu / (2.0 * energy);
-        let inclination = clamp_unit(h_vec.z / h).acos();
-        let raan = if n > EPS {
-            n_vec.y.atan2(n_vec.x).rem_euclid(TAU)
-        } else {
-            0.0
-        };
-        let argument_of_periapsis = if n > EPS && e > EPS {
-            let mut value = clamp_unit(n_vec.dot(e_vec) / (n * e)).acos();
-            if e_vec.z < 0.0 {
-                value = TAU - value;
+        match mps_formula::spaceflight::kepler::state_to_elements(state, mu) {
+            Some(value) => write_out(out_elements, value),
+            None => {
+                set_error(ERR_INVALID_ARGUMENT, "invalid state vector");
+                Bool::FALSE
             }
-            value
-        } else {
-            0.0
-        };
-        let true_anomaly = if e > EPS {
-            let mut value = clamp_unit(e_vec.dot(r_vec) / (e * r)).acos();
-            if r_vec.dot(v_vec) < 0.0 {
-                value = TAU - value;
-            }
-            value
-        } else if n > EPS {
-            let mut value = clamp_unit(n_vec.dot(r_vec) / (n * r)).acos();
-            if r_vec.z < 0.0 {
-                value = TAU - value;
-            }
-            value
-        } else {
-            r_vec.y.atan2(r_vec.x).rem_euclid(TAU)
-        };
-
-        write_out(
-            out_elements,
-            OrbitalElements {
-                semi_major_axis: a,
-                eccentricity: e,
-                inclination,
-                raan,
-                argument_of_periapsis,
-                true_anomaly,
-            },
-        )
+        }
     })
 }
 

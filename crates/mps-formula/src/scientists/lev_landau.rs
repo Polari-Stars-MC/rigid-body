@@ -1,12 +1,12 @@
-//! Lev Landau —— 贡献目录与公式实现。
+//! Lev Landau — contribution catalogue and formula implementations.
 //!
-//! 本文件收录该科学家的里程碑式贡献，并承载其名下的公式实现
-//! （从原 `mps-formula` 域模块迁移而来；实现在此，域模块仅作
-//! `pub use` 重导出以保持 FFI/ABI 不变）。不引入 Rapier / `WorldHandle`。
+//! This file collects this scientist's milestone contributions and hosts the formula implementations under their name
+//! (migrated from the original `mps-formula` domain modules; the implementations live here, and the domain modules only
+//! re-export them with `pub use` so the FFI/ABI is unchanged). It does not touch Rapier / `WorldHandle`.
 
 use super::ScientistRecord;
 
-/// 本科学家的贡献记录。
+/// Contribution record of this scientist.
 #[allow(dead_code)]
 pub const SCIENTIST: ScientistRecord = ScientistRecord {
     id: "lev_landau",
@@ -19,7 +19,8 @@ pub const SCIENTIST: ScientistRecord = ScientistRecord {
     key_constants: "",
 };
 
-/// 该科学家名下的公式实现（从各域模块迁移而来）。
+/// Formulas attributed to this scientist (kept here as `pub use` forwards or as the
+/// single implementation when no topical module owns the law yet).
 pub mod formulas {
 
     fn finite_4(a: f64, b: f64, c: f64, d: f64) -> bool {
@@ -28,8 +29,8 @@ pub mod formulas {
 
     /// Plasma beta: β = 2μ₀·n·k·T / B²
     pub fn plasma_beta(density: f64, temperature: f64, magnetic_field: f64) -> Option<f64> {
-        let mu0 = 1.25663706212e-6;
-        let kb = 1.380649e-23;
+        let mu0 = crate::constants::MU_0;
+        let kb = crate::constants::K_B;
         if !density.is_finite()
             || density < 0.0
             || !temperature.is_finite()
@@ -159,6 +160,6 @@ pub mod formulas {
         {
             return None;
         }
-        Some((min_field / max_field).sqrt().asin())
+        Some(crate::math::clamp_unit((min_field / max_field).sqrt()).asin())
     }
 }

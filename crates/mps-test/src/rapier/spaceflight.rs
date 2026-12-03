@@ -1802,8 +1802,8 @@ mod tests {
         mps_core::rapier::world::world_destroy(world);
     }
 
-    /// `_checked` 公式迁移守门：checked 变体与 `Option` 包装对合法输入**逐位
-    /// 一致**；域违例返回携带参数名的 `FormulaError`，不再是无差别的 `None`。
+    /// `_checked` formula migration gate: for valid input the checked variants and the `Option` wrappers agree
+    /// **bit for bit**; domain violations return a `FormulaError` carrying the parameter name instead of a blanket `None`.
     #[test]
     fn checked_formula_variants_match_option_wrappers_and_report_domains() {
         use mps_formula::FormulaError;
@@ -1825,7 +1825,7 @@ mod tests {
 
         let mu = 3.986_004_418e14;
 
-        // --- 合法输入：checked 与 Option 包装逐位一致 ---
+        // --- Valid input: checked and Option wrappers agree bit for bit ---
         let (dv1, dv2) = {
             let h = hohmann_transfer(mu, 7.0e6, 4.2164e7).unwrap();
             let hc = hohmann_transfer_checked(mu, 7.0e6, 4.2164e7).unwrap();
@@ -1881,20 +1881,20 @@ mod tests {
         let dose = radiation_absorbed_dose_checked(10.0, 2.0, 1.0).unwrap();
         assert_eq!(dose, 5.0);
 
-        // --- 域违例：报错携带参数名（不是笼统 None）---
-        // Hohmann：半径非正。
+        // --- Domain violations: the error carries the parameter name (not a blanket None) ---
+        // Hohmann: non-positive radius.
         match hohmann_transfer_checked(mu, 0.0, 4.2164e7) {
             Err(FormulaError::OutOfDomain { parameter, .. }) => {
                 assert_eq!(parameter, "radius1");
             }
             other => panic!("expected OutOfDomain(radius1), got {other:?}"),
         }
-        // 双椭圆：mu 非有限。
+        // Bi-elliptic: mu is not finite.
         assert!(matches!(
             bi_elliptic_transfer_delta_v_checked(f64::NAN, 1.0, 1.0, 1.0),
             Err(FormulaError::NonFiniteInput { parameter: "mu" })
         ));
-        // 组合机动：倾角变化为负。
+        // Combined manoeuvre: negative inclination change.
         assert!(matches!(
             combined_maneuver_delta_v_checked(mu, 7.0e6, 4.2164e7, -0.1),
             Err(FormulaError::OutOfDomain {
@@ -1902,7 +1902,7 @@ mod tests {
                 ..
             })
         ));
-        // 再入 g 载：近掠入射角（sin γ < EPS）。
+        // Reentry g-load: near-grazing incidence angle (sin gamma < EPS).
         assert!(matches!(
             reentry_peak_g_load_checked(100.0, 7800.0, 1e-15, 8500.0),
             Err(FormulaError::OutOfDomain {
@@ -1910,7 +1910,7 @@ mod tests {
                 ..
             })
         ));
-        // 吸收剂量：质量非正。
+        // Absorbed dose: non-positive mass.
         assert!(matches!(
             radiation_absorbed_dose_checked(10.0, 0.0, 1.0),
             Err(FormulaError::OutOfDomain {
@@ -1918,13 +1918,13 @@ mod tests {
                 ..
             })
         ));
-        // Option 包装在这些输入下仍然返回 None（行为不变）。
+        // The Option wrappers still return None for these inputs (behaviour unchanged).
         assert!(hohmann_transfer(mu, 0.0, 4.2164e7).is_none());
         assert!(radiation_absorbed_dose(10.0, 0.0, 1.0).is_none());
     }
 
-    /// 球谐 checked 变体守门：天体内部（|r| < 1 m）显式报错而不是静默零矢量；
-    /// 轨道高度处与原函数逐位一致。
+    /// Spherical-harmonic checked gate: inside the body (|r| < 1 m) it reports an error instead of silently returning a zero vector;
+    /// at orbital altitude it matches the original function bit for bit.
     #[test]
     fn spherical_harmonics_checked_exposes_interior_silence() {
         use mps_formula::FormulaError;
@@ -1936,7 +1936,7 @@ mod tests {
 
         let earth = get_celestial_body(CelestialBodyId::Earth);
 
-        // 轨道高度：与原函数逐位一致。
+        // Orbital altitude: bit-for-bit identical to the original function.
         let p = Vec3 {
             x: 7.0e6,
             y: 0.0,
@@ -1948,7 +1948,7 @@ mod tests {
         assert_eq!(a.y, ac.y);
         assert_eq!(a.z, ac.z);
 
-        // 天体内部：checked 报 OutOfDomain，原函数仍静默返回零（行为不变）。
+        // Inside the body: checked reports OutOfDomain, the original still silently returns zero (behaviour unchanged).
         let inside = Vec3 {
             x: 0.1,
             y: 0.0,

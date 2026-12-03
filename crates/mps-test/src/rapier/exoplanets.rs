@@ -1,15 +1,15 @@
-//! `mps_formula::exoplanets` 测试 —— 系外行星数据的守门。
+//! Tests for `mps_formula::exoplanets` - the gate on exoplanet data.
 //!
-//! 五组断言：
+//! Five groups of assertions:
 //!
-//! 1. **开普勒第三定律交叉校验母恒星 GM**：用行星的 `a` 与 `T` 反推 `4π²a³/T²`，
-//!    与 `stellar_bodies` 里由质量算出的 `GM` 对比。这是**两条独立路径**互相验证
-//!    ——行星根数与恒星质量必须自洽。
-//! 2. **同一宿主的反推 GM 彼此一致**：TRAPPIST-1 的 7 颗行星各自反推，结果必须
-//!    收敛到同一个值（这检验的是「数据来自同一篇文献、彼此自洽」）。
-//! 3. **倾角接近 90°**：凌星法的观测选择效应。
-//! 4. **物理量级**：半径/质量/平衡温度/偏心率在合理范围。
-//! 5. **查询入口**与表结构一致。
+//! 1. **Kepler's third law cross-checks the host star's GM**: invert `4π²a³/T²` from the planet's `a` and `T`,
+//!    and compare it with the `GM` derived from the mass in `stellar_bodies`. This is **two independent paths** verifying each other
+//!    - the planetary orbital elements and the stellar mass must be consistent.
+//! 2. **the implied GMs of one host agree with each other**: the 7 TRAPPIST-1 planets are inverted individually and the results must
+//!    converge to one value (this checks that "the data comes from one paper and is mutually consistent").
+//! 3. **inclinations near 90°**: the observational selection effect of the transit method.
+//! 4. **physical magnitudes**: radius/mass/equilibrium temperature/eccentricity are in reasonable ranges.
+//! 5. **the query entry points** agree with the table structure.
 
 mod tests {
     use mps_formula::exoplanets::{
@@ -18,21 +18,21 @@ mod tests {
     };
     use mps_formula::stellar_bodies::stellar_body;
 
-    /// **行星根数反推的 GM** 必须与**恒星质量算出的 GM** 一致。
+    /// **The GM implied by the planetary orbital elements** must agree with **the GM computed from the stellar mass**.
     ///
-    /// 这是本模块最有价值的一条：它把两张**独立采集**的表（星表的质量、系外行星
-    /// 表的轨道）钉在一起。若哪一边的数字抄错，这里会立刻露出来。
+    /// This is the most valuable line in the module: it nails together two **independently collected** tables (the stellar catalog's masses
+    /// and the exoplanet catalog's orbits). If a number on either side is mistyped, it shows up here immediately.
     ///
-    /// 容差分档，因为数据来源的精度本来就不同：
+    /// The tolerance is tiered because the precision of the sources genuinely differs:
     ///
-    /// | 系统 | 实测残差 | 容差 | 原因 |
+    /// | System | Measured residual | Tolerance | Reason |
     /// | --- | --- | --- | --- |
-    /// | TRAPPIST-1 | 2.1e-3 – 3.0e-3 | 5e-3 | 凌星 + TTV，最精确 |
-    /// | Proxima Cen | 9e-5 – 2.2e-4 | 5e-3 | 凌星候选 + RV |
-    /// | Teegarden's Star | 3.5e-2 – 4.2e-2 | 5e-2 | **纯 RV**，质量不确定度 ~10% |
+    /// | TRAPPIST-1 | 2.1e-3 – 3.0e-3 | 5e-3 | transits + TTV, the most precise |
+    /// | Proxima Cen | 9e-5 – 2.2e-4 | 5e-3 | transit candidate + RV |
+    /// | Teegarden's Star | 3.5e-2 – 4.2e-2 | 5e-2 | **RV only**, mass uncertainty ~10% |
     ///
-    /// Teegarden's Star 的 4% 不是错误：径向速度只能给**质量下限**（`m·sin i`），
-    /// 而它的倾角未知——所以「质量」与「由开普勒定律暗示的质量」本来就不该精确相等。
+    /// Teegarden's Star's 4% is not an error: radial velocity only gives a **lower mass bound** (`m·sin i`),
+    /// and its inclination is unknown - so the "mass" and the "mass implied by Kepler's law" should not be exactly equal in the first place.
     #[test]
     fn implied_host_gm_agrees_with_the_stellar_catalogue() {
         let mut checked = 0;
@@ -46,7 +46,7 @@ mod tests {
                 );
             };
             let rel = (implied - star.gm).abs() / star.gm;
-            // Teegarden's Star 是纯 RV 系统（只有质量下限），容差放宽。
+            // Teegarden's Star is an RV-only system (mass lower bound only), so the tolerance is relaxed.
             let tol = if p.host_name == "Teegarden's Star" {
                 5e-2
             } else {
@@ -69,11 +69,11 @@ mod tests {
         );
     }
 
-    /// **同一宿主的行星反推的 GM 必须彼此一致**。
+    /// **The GMs implied by planets of one host must agree with each other**.
     ///
-    /// TRAPPIST-1 的 7 颗行星来自同一篇文献、同一个恒星质量，所以 `4π²a³/T²` 对每
-    /// 一颗都该给出同一个数。不一致说明某颗的 `a` 或 `T` 抄错了——而单看一颗是
-    /// 发现不了的（它的 `a` 与 `T` 可能**一起**错，比例自洽）。
+    /// TRAPPIST-1's 7 planets come from one paper and one stellar mass, so `4π²a³/T²` should give the same
+    /// number for each of them. Disagreement means one planet's `a` or `T` is mistyped - and looking at a single planet
+    /// cannot reveal that (its `a` and `T` may be wrong **together**, keeping the ratio consistent).
     #[test]
     fn planets_of_the_same_host_imply_the_same_stellar_mass() {
         for host in host_stars() {
@@ -84,10 +84,10 @@ mod tests {
                 continue;
             }
             let mean = gms.iter().sum::<f64>() / gms.len() as f64;
-            // 容差分档：**凌星系统**的  与 T 都来自同一套凌星计时，彼此必须
-            // 收敛到 1% 以内；而**纯径向速度系统**（Teegarden's Star）的  由
-            // T 与一个不确定度 10% 的恒星质量导出，两颗行星各用各的文献值，
-            // 相差 4% 是数据的真实状态，不是抄错。
+            // Tiered tolerance: for **transit systems** both `a` and T come from the same set of transit timings, so they must
+            // converge within 1%; while for **RV-only systems** (Teegarden's Star) `a` is derived
+            // from T and a stellar mass with 10% uncertainty, and the two planets use their own literature values,
+            // so a 4% difference is the true state of the data, not a typo.
             let tol = if host == "Teegarden's Star" {
                 5e-2
             } else {
@@ -104,14 +104,14 @@ mod tests {
                 );
             }
         }
-        // TRAPPIST-1 必须有 7 颗（这是它被收录的理由）。
+        // TRAPPIST-1 must have 7 (that is the reason it is included).
         assert_eq!(exoplanets_of("TRAPPIST-1").count(), 7);
     }
 
-    /// 倾角必须接近 90°（凌星法的观测选择效应）。
+    /// Inclinations must be near 90° (the observational selection effect of the transit method).
     ///
-    /// 这不是「行星都这样」，而是「只有这样的行星能被凌星法看到」。写数据时要清楚
-    /// 这一点：本表里的系统都是侧向的，正面朝向的系统**不在**这张表里。
+    /// This is not "all planets are like this" but "only such planets can be seen by the transit method". When writing
+    /// the data, be aware of this: every system in this table is edge-on, and face-on systems are **not** in this table.
     #[test]
     fn inclinations_reflect_the_transit_selection_effect() {
         for p in EXOPLANETS {
@@ -123,14 +123,14 @@ mod tests {
                 p.inclination_deg
             );
         }
-        // 至少有一顆是真的凌星测量（< 89.9°），不是全填 90.0 的占位值。
+        // At least one is a real transit measurement (< 89.9°) rather than every value being a 90.0 placeholder.
         assert!(
             EXOPLANETS.iter().any(|p| p.inclination_deg < 89.9),
             "some entries must carry real transit-fit inclinations, not just the 90.0 placeholder"
         );
     }
 
-    /// 物理量级合理。
+    /// Physical magnitudes are reasonable.
     #[test]
     fn physical_parameters_are_plausible() {
         for p in EXOPLANETS {
@@ -164,7 +164,7 @@ mod tests {
                     "{}: mass {m} M⊕ — all catalogued planets are terrestrial-sized",
                     p.name
                 );
-                // 质量-半径关系：类地行星大致 R ∝ M^0.3，容差宽松（不同成分差异大）。
+                // Mass-radius relation: rocky planets roughly follow R ∝ M^0.3; the tolerance is loose (composition varies a lot).
                 let expected_r = m.powf(0.3);
                 let ratio = p.radius_earth / expected_r;
                 assert!(
@@ -178,7 +178,7 @@ mod tests {
             if let Some(t) = p.equilibrium_temperature_k {
                 assert!((100.0..1000.0).contains(&t), "{}: Teq = {t} K", p.name);
             }
-            // 单位换算。
+            // Unit conversion.
             assert!((p.radius_meters() / p.radius_earth - EARTH_RADIUS_M).abs() < 1.0);
             if let Some(kg) = p.mass_kg() {
                 assert!((kg / EARTH_MASS_KG - p.mass_earth.unwrap()).abs() < 1e-9);
@@ -186,7 +186,7 @@ mod tests {
         }
     }
 
-    /// 查询入口。
+    /// Query entry points.
     #[test]
     fn lookup_and_host_grouping() {
         assert_eq!(EXOPLANETS.len(), 11);
@@ -202,10 +202,10 @@ mod tests {
             hosts,
             vec!["Proxima Centauri", "TRAPPIST-1", "Teegarden's Star"]
         );
-        // 每个宿主的行星数加起来 == 表长。
+        // The planet counts per host sum to == the table length.
         let total: usize = hosts.iter().map(|h| exoplanets_of(h).count()).sum();
         assert_eq!(total, EXOPLANETS.len());
-        // 每个宿主都在星表里（否则 `implied_host_gm` 的交叉校验做不了）。
+        // Every host is in the stellar catalog (otherwise the `implied_host_gm` cross-check cannot run).
         for h in &hosts {
             assert!(
                 stellar_body(h).is_some(),
@@ -215,13 +215,13 @@ mod tests {
         assert!(!DATA_SNAPSHOT.is_empty());
     }
 
-    /// 潮汐锁定判据（不是观测结论，是「这个量级下会锁住」的提示）。
+    /// Tidal-locking criterion (not an observational conclusion but a hint that "it would lock at this magnitude").
     #[test]
     fn tidal_locking_helper() {
-        // TRAPPIST-1 b：1.5 日、近圆 → 应当判为可能锁定。
+        // TRAPPIST-1 b: 1.5 days, nearly circular → should be judged possibly locked.
         let b = exoplanet_by_name("TRAPPIST-1 b").unwrap();
         assert!(b.likely_tidally_locked());
-        // 造一个「长周期 + 高偏心」的反例。
+        // Build a counter-example with "long period + high eccentricity".
         let mut not_locked = *b;
         not_locked.orbital_period_days = 50.0;
         not_locked.eccentricity = 0.3;

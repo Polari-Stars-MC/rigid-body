@@ -1,4 +1,6 @@
-﻿use rapier3d::control::{
+use crate::rapier::ffi::types::{world_mut, world_ref};
+
+use rapier3d::control::{
     CharacterAutostep, CharacterCollision as RapierCharacterCollision, CharacterLength,
     KinematicCharacterController,
 };
@@ -253,12 +255,11 @@ pub extern "C" fn character_controller_move_shape(
     desired_translation: Vec3,
 ) -> EffectiveCharacterMovement {
     ffi_guard(EffectiveCharacterMovement::default(), || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return EffectiveCharacterMovement::default();
         };
-        // move_shape 浼氭敼涓栫晫鍐呭垰浣撶姸鎬侊紝闇€瑕佸啓閿佷笌鏌ヨ浜掓枼
-        let _query_lock = world.inner.query_lock.write();
+        // move_shape mutates the rigid bodies inside the world, so the write lock and queries must exclude each other.
         let Some(controller) = (unsafe { controller.as_mut() }) else {
             set_error(ERR_NULL_POINTER, "character controller is null");
             return EffectiveCharacterMovement::default();
@@ -363,11 +364,10 @@ pub extern "C" fn character_controller_solve_impulses(
     character_mass: f64,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
-        let _query_lock = world.inner.query_lock.write();
         let Some(controller) = (unsafe { controller.as_mut() }) else {
             set_error(ERR_NULL_POINTER, "character controller is null");
             return Bool::FALSE;
@@ -412,7 +412,7 @@ pub extern "C" fn character_controller_solve_impulses(
 /// Like [`character_controller_move_shape`] but additionally samples the world's
 /// registered terrain gravity (polyhedron / DEM / lunar-mascon) at the character's
 /// current `translation` and folds the resulting free-fall displacement
-/// (`陆路a路dt虏`, directed along the local terrain-gravity acceleration `a`) into the
+/// (`½·a·dt²`, directed along the local terrain-gravity acceleration `a`) into the
 /// desired translation.  This lets a kinematic character fall toward and stand on an
 /// irregular small-body surface instead of floating.  When no terrain-gravity law is
 /// registered the call is identical to `character_controller_move_shape`.
@@ -427,7 +427,7 @@ pub extern "C" fn character_controller_move_shape_with_terrain(
     desired_translation: Vec3,
 ) -> EffectiveCharacterMovement {
     ffi_guard(EffectiveCharacterMovement::default(), || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return EffectiveCharacterMovement::default();
         };

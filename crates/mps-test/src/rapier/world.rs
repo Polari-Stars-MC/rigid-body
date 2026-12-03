@@ -68,8 +68,8 @@ mod tests {
         world_destroy(world);
     }
 
-    /// B1：体级模拟域。域 0 保留、成员划转立即生效、inactive 冻结体
-    /// 不被 world_step 推进（位姿逐位不变）、恢复 active 后继续推进。
+    /// B1: body-level simulation domains. Domain 0 is reserved, membership moves take effect immediately, and bodies frozen in an inactive domain
+    /// are not advanced by world_step (their poses stay bit-identical), resuming once active again.
     #[test]
     fn simulation_domain_freeze_and_thaw() {
         use mps_core::rapier::collider::{
@@ -91,7 +91,7 @@ mod tests {
             world_apply_runtime_settings(world, 4, 1, 0, 0, 0, 1),
             Bool::TRUE
         );
-        // 两个自由落体球（带 collider——无 collider 的体不进 island，不参与积分）。
+        // Two free-falling balls (with colliders - bodies without a collider never join an island and are not integrated).
         let make_body = |y: f64| {
             let builder = rigid_body_builder_create(BodyStatus::Dynamic as u32);
             rigid_body_builder_set_translation(builder, Vec3 { x: 0.0, y, z: 0.0 });
@@ -110,20 +110,20 @@ mod tests {
         assert_ne!(a, 0);
         assert_ne!(b, 0);
 
-        // 域 1：只含 a。
+        // Domain 1: contains only a.
         assert_eq!(rigid_body_set_simulation_domain(world, a, 1), Bool::TRUE);
         assert_eq!(world_domain_body_count(world, 1), 1);
-        // 域 0 保留；未知域返回 -1 并置 ERR_NOT_FOUND(3)。
+        // Domain 0 is reserved; an unknown domain returns -1 and sets ERR_NOT_FOUND(3).
         assert_eq!(world_domain_body_count(world, 0), -1);
         assert_eq!(mps_core::rapier::error::last_error_code(), 3);
 
-        // 停用域 1：a 冻结。
+        // Deactivate domain 1: a freezes.
         assert_eq!(world_set_domain_active(world, 1, Bool::FALSE), 1);
-        // 域 0 保留错误：非法。
+        // Reserving domain 0 is an error: invalid.
         assert_eq!(world_set_domain_active(world, 0, Bool::FALSE), 0);
         assert_eq!(mps_core::rapier::error::last_error_code(), 2);
 
-        // 步进 60 步：b 下落（v ≈ -9.81·1 s ≈ -9.81），a 的位姿逐位不变。
+        // Step 60 times: b falls (v ≈ -9.81 m/s after 1 s ≈ -9.81), a's pose stays bit-identical.
         for _ in 0..60 {
             world_step(world, 1.0 / 60.0);
         }
@@ -144,12 +144,12 @@ mod tests {
         };
         let a_frozen = snapshot(a);
         let b_fallen = snapshot(b);
-        // 重力在 -x：活动体 v.x ≠ 0 且 x 位姿已离开 0。
+        // Gravity along -x: active bodies have v.x ≠ 0 and their x pose has left 0.
         assert!(
             b_fallen[3] != 0 && b_fallen[0] != 0,
             "active body must have fallen: {b_fallen:?}"
         );
-        // 恢复后再步进：a 开始下落。
+        // Step again after restoring: a starts falling.
         assert_eq!(world_set_domain_active(world, 1, Bool::TRUE), 1);
         for _ in 0..60 {
             world_step(world, 1.0 / 60.0);
@@ -159,9 +159,9 @@ mod tests {
             a_thawed[3] != 0 && a_thawed[3] != a_frozen[3] && a_thawed[0] != a_frozen[0],
             "thawed body must start falling: {a_thawed:?} vs frozen {a_frozen:?}"
         );
-        // 冻结期间位姿逐位保留（恢复瞬间核对：thaw 后首步前的位姿没被检查点
-        // 重置——用「冻结期快照 vs 恢复后第一步前的期望」的关系验证太复杂，
-        // 改为冻结期连拍两次一致）。
+        // Poses are preserved bit-exactly while frozen (checked at the restore instant: the pose before the first step after
+        // thaw is not reset by a checkpoint - verifying the relation between the frozen-period snapshot and the expectation
+        // before the first step after restore is too convoluted, so instead two consecutive frozen-period snapshots must match).
         assert_eq!(world_set_domain_active(world, 1, Bool::FALSE), 1);
         let a_before = snapshot(a);
         for _ in 0..10 {
@@ -173,7 +173,7 @@ mod tests {
             "frozen body pose must be bit-identical across steps"
         );
 
-        // 划回域 0：成员表清空、体恢复活动。
+        // Move back to domain 0: the membership table clears and the body becomes active again.
         assert_eq!(rigid_body_set_simulation_domain(world, a, 0), Bool::TRUE);
         assert_eq!(world_domain_body_count(world, 1), 0);
         for _ in 0..10 {
@@ -190,12 +190,12 @@ mod tests {
         );
 
         world_destroy(world);
-        let _ = pack_rigid_body_handle; // import keepalive（句柄打包经 world_insert_rigid_body 已用）
+        let _ = pack_rigid_body_handle; // import keepalive (handle packing is already used via world_insert_rigid_body)
     }
 
-    /// B1 性能证据：2000 体世界，90% 冻结在 inactive 域，步进耗时对比
-    /// 全活动基线。docs/evidence/performance-domains-fracture.md §1 的数据源
-    /// （ 承诺冻结开销 < 全活动基线的 40%）。
+    /// B1 performance evidence: a 2000-body world with 90% frozen in an inactive domain, comparing step time against
+    /// the all-active baseline. The data source for docs/evidence/performance-domains-fracture.md §1
+    /// (the promise: frozen overhead < 40% of the all-active baseline).
     #[test]
     #[ignore = "performance evidence; run with --ignored --release"]
     fn domain_freeze_step_cost_ratio() {
@@ -246,7 +246,7 @@ mod tests {
             (world, handles)
         };
 
-        // 基线：全活动 60 步。
+        // Baseline: 60 steps, all active.
         let (world_a, _) = build();
         let t0 = Instant::now();
         for _ in 0..60 {
@@ -255,7 +255,7 @@ mod tests {
         let base = t0.elapsed().as_secs_f64();
         world_destroy(world_a);
 
-        // 冻结域：1800 体划入域 1 → 停用 → 60 步。
+        // Frozen domain: 1800 bodies moved into domain 1 → deactivated → 60 steps.
         let (world_b, handles) = build();
         for h in &handles[..FROZEN] {
             assert_eq!(rigid_body_set_simulation_domain(world_b, *h, 1), Bool::TRUE);
@@ -275,9 +275,9 @@ mod tests {
         println!(
             "base(2000 active) = {base:.4}s, frozen(200 active + 1800 frozen) = {frozen:.4}s, ratio = {ratio:.3}"
         );
-        // 早先决定承诺：冻结域自身的存在不得让步进比全活动基线慢 40% 以上
-        // （真实收益来自 broad phase/island 的工作量缩减，这里冻结体贡献
-        // 近零工作，比值主要由 200 个活动体的占比决定，预期显著 < 0.4）。
+        // The earlier promise: merely having a frozen domain must not make stepping more than 40% slower than
+        // the all-active baseline (the real gain comes from reduced broad-phase/island work; here the frozen bodies contribute
+        // almost no work, so the ratio is dominated by the 200 active bodies and is expected to be well below 0.4).
         assert!(
             ratio < 0.4,
             "frozen-domain step ratio {ratio:.3} exceeds 0.4"
@@ -285,10 +285,10 @@ mod tests {
     }
 
     // ------------------------------------------------------------------
-    // 浮动原点重定位（ §2）
+    // Floating-origin recentering (§2)
     // ------------------------------------------------------------------
 
-    /// 建一个零重力、只含一个动态刚体的最小世界，返回 `(world, handle)`。
+    /// Build a minimal zero-gravity world holding a single dynamic rigid body; returns `(world, handle)`.
     fn world_with_one_body(
         gravity: Vec3,
         at: Vec3,
@@ -405,12 +405,12 @@ mod tests {
         world_destroy(world);
     }
 
-    /// 浮动原点真正的收益：在 `1e15` 处，一个 `1/60 s`、`1 m/s` 的步进
-    /// （位移 0.0167 m）**小于该量级的 ulp（0.125 m）**，物体根本不会移动。
-    /// recenter 之后同样的步进能正常累积。
+    /// The real payoff of the floating origin: at `1e15`, one `1/60 s`, `1 m/s` step
+    /// (a displacement of 0.0167 m) is **smaller than the ulp at that magnitude (0.125 m)**, so the body does not move at all.
+    /// After recentering, the same step accumulates normally.
     ///
-    /// 这也划清了边界：recenter 让**之后**的运动可表示；它不能恢复
-    /// 已经在存储阶段坍缩掉的位（ §2C）。
+    /// This also draws the boundary: recentering makes motion **after** the call representable; it cannot recover
+    /// bits that already collapsed during storage (§2C).
     #[test]
     fn auto_recenter_makes_sub_ulp_motion_representable_again() {
         let (world, handle) = world_with_one_body(
@@ -479,5 +479,88 @@ mod tests {
             moved.x
         );
         world_destroy(world);
+    }
+    #[test]
+    fn double_destroy_is_rejected_instead_of_freeing_twice() {
+        let world = world_create(Vec3::default());
+        assert!(!world.is_null());
+        mps_core::rapier::error::last_error_clear();
+        world_destroy(world);
+        assert_eq!(
+            mps_core::rapier::error::last_error_code(),
+            mps_core::rapier::error::ERR_OK
+        );
+
+        // A second destroy on the same pointer must be rejected: the magic word
+        // is claimed atomically, so the allocation cannot be freed twice.
+        world_destroy(world);
+        assert_eq!(
+            mps_core::rapier::error::last_error_code(),
+            mps_core::rapier::error::ERR_INVALID_ARGUMENT
+        );
+        mps_core::rapier::error::last_error_clear();
+    }
+
+    #[test]
+    fn entry_points_reject_a_destroyed_handle() {
+        let world = world_create(Vec3::default());
+        let alive = world_get_gravity(world);
+        assert_eq!(alive.y, 0.0);
+        world_destroy(world);
+        mps_core::rapier::error::last_error_clear();
+
+        // The stale handle must be rejected by the magic check rather than
+        // dereferenced as a live world.
+        let stale = world_get_gravity(world);
+        assert_eq!(stale.x, 0.0);
+        assert_ne!(
+            mps_core::rapier::error::last_error_code(),
+            mps_core::rapier::error::ERR_OK,
+            "a destroyed handle must report an error, not silently succeed"
+        );
+        mps_core::rapier::error::last_error_clear();
+    }
+
+    #[test]
+    fn non_finite_gravity_is_rejected_with_an_error() {
+        let world = world_create(Vec3 {
+            x: 0.0,
+            y: -9.81,
+            z: 0.0,
+        });
+        mps_core::rapier::error::last_error_clear();
+        world_set_gravity(
+            world,
+            Vec3 {
+                x: f64::NAN,
+                y: 0.0,
+                z: 0.0,
+            },
+        );
+        assert_eq!(
+            mps_core::rapier::error::last_error_code(),
+            mps_core::rapier::error::ERR_INVALID_ARGUMENT
+        );
+        // The rejected value must not have been applied.
+        let gravity = world_get_gravity(world);
+        assert_eq!(gravity.y, -9.81);
+        world_destroy(world);
+    }
+
+    #[test]
+    fn oversized_terrain_material_table_is_rejected() {
+        // Header layout: `+0 i32 material_count`, `+4 i32 palette_len`.
+        let mut header = [0u8; 8];
+        header[0..4].copy_from_slice(&i32::MAX.to_le_bytes());
+        header[4..8].copy_from_slice(&0i32.to_le_bytes());
+        mps_core::rapier::error::last_error_clear();
+        // The counts are host-supplied and must be capped before the first read.
+        let accepted = unsafe { mps_core::rapier::minecraft::set_global_tables(header.as_ptr()) };
+        assert!(!accepted);
+        assert_eq!(
+            mps_core::rapier::error::last_error_code(),
+            mps_core::rapier::error::ERR_CAPACITY
+        );
+        mps_core::rapier::error::last_error_clear();
     }
 }

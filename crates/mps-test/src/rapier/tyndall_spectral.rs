@@ -1,7 +1,7 @@
-//! 丁达尔效应的**光谱**版本测试。
+//! Tests for the **spectral** version of the Tyndall effect.
 //!
-//! 核心断言是那条物理规律：**厚介质里蓝光先被散射掉，光柱偏红**。
-//! 这与日落同源，也是分通道版本相对标量版本的唯一视觉价值。
+//! The core assertion is that physical law: **in a thick medium blue light is scattered away first, so the shaft turns red**.
+//! This has the same origin as a sunset, and is the only visual payoff of the per-channel version over the scalar one.
 
 use mps_formula::tyndall_spectral::{
     BLUE_NM, RED_NM, SpectralLuminance, SpectralOptics, cie_color_matching,
@@ -15,7 +15,7 @@ const EPS: f64 = 1e-12;
 
 #[test]
 fn wavelength_to_rgb_covers_the_visible_spectrum() {
-    // 可见光内都有非零输出。
+    // Non-zero output across the visible band.
     for nm in [400.0, 450.0, 500.0, 550.0, 600.0, 650.0, 700.0] {
         let (r, g, b) = wavelength_to_rgb(nm * 1e-9).unwrap();
         assert!(
@@ -23,27 +23,27 @@ fn wavelength_to_rgb_covers_the_visible_spectrum() {
             "{nm} nm should produce some colour, got ({r}, {g}, {b})"
         );
     }
-    // 可见光外为全零（不是错误）。
+    // All zero outside the visible band (not an error).
     assert_eq!(wavelength_to_rgb(300e-9).unwrap(), (0.0, 0.0, 0.0));
     assert_eq!(wavelength_to_rgb(900e-9).unwrap(), (0.0, 0.0, 0.0));
-    // 非有限值才是错误。
+    // Only non-finite values are an error.
     assert!(wavelength_to_rgb(f64::NAN).is_none());
 }
 
 #[test]
 fn wavelength_to_rgb_gives_expected_primaries() {
-    // 450 nm 应以蓝为主。
+    // 450 nm should be blue-dominant.
     let (r, _, b) = wavelength_to_rgb(450e-9).unwrap();
     assert!(b > r, "450nm should be blue-dominant: r={r} b={b}");
 
-    // 550 nm 应以绿为主。
+    // 550 nm should be green-dominant.
     let (r, g, b) = wavelength_to_rgb(550e-9).unwrap();
     assert!(
         g > r && g > b,
         "550nm should be green-dominant: {r},{g},{b}"
     );
 
-    // 650 nm 应以红为主。
+    // 650 nm should be red-dominant.
     let (r, g, b) = wavelength_to_rgb(650e-9).unwrap();
     assert!(r > g && r > b, "650nm should be red-dominant: {r},{g},{b}");
 }
@@ -63,24 +63,24 @@ fn wavelength_to_rgb_stays_in_unit_range() {
     }
 }
 
-/// `from_monochrome` 的标度关系：`σ ∝ λ^(-n)`。
+/// Scaling relation of `from_monochrome`: `σ ∝ λ^(-n)`.
 #[test]
 fn monochrome_expansion_follows_the_wavelength_law() {
     let o = SpectralOptics::from_monochrome(1e-12, 1e-12, 1e-6, 550e-9, 1.0).unwrap();
     assert!(o.is_valid());
 
-    // n = 1：蓝光（450nm）截面应是红光（650nm）的 650/450 倍。
+    // n = 1: the blue (450 nm) cross-section should be 650/450 times the red (650 nm) one.
     let ratio = o.sigma_sca_b / o.sigma_sca_r;
     let expect = RED_NM / BLUE_NM;
     assert!(
         (ratio - expect).abs() / expect < 1e-9,
         "n=1 should give ratio {expect}, got {ratio}"
     );
-    // 绿光在中间。
+    // Green sits in between.
     assert!(o.sigma_sca_b > o.sigma_sca_g && o.sigma_sca_g > o.sigma_sca_r);
 }
 
-/// `n = 0` 退化为无波长依赖（三通道相同）。
+/// `n = 0` degenerates to no wavelength dependence (all three channels equal).
 #[test]
 fn zero_exponent_is_channel_flat() {
     let o = SpectralOptics::from_monochrome(1e-12, 1e-12, 1e-6, 550e-9, 0.0).unwrap();
@@ -88,7 +88,7 @@ fn zero_exponent_is_channel_flat() {
     assert!((o.sigma_sca_g - o.sigma_sca_b).abs() / o.sigma_sca_b < EPS);
 }
 
-/// `n = 4` 是瑞利极限：蓝/红比应是 (650/450)⁴ ≈ 4.35。
+/// `n = 4` is the Rayleigh limit: the blue/red ratio should be (650/450)⁴ ≈ 4.35.
 #[test]
 fn rayleigh_exponent_gives_strong_blue_bias() {
     let o = SpectralOptics::from_monochrome(1e-12, 1e-12, 1e-6, 550e-9, 4.0).unwrap();
@@ -103,27 +103,27 @@ fn rayleigh_exponent_gives_strong_blue_bias() {
 
 #[test]
 fn monochrome_expansion_rejects_invalid() {
-    // 散射 > 消光
+    // Scattering > extinction
     assert!(SpectralOptics::from_monochrome(2e-12, 1e-12, 1e-6, 550e-9, 1.0).is_none());
-    // 质量非正
+    // Non-positive mass
     assert!(SpectralOptics::from_monochrome(1e-12, 1e-12, 0.0, 550e-9, 1.0).is_none());
-    // 参考波长非正
+    // Non-positive reference wavelength
     assert!(SpectralOptics::from_monochrome(1e-12, 1e-12, 1e-6, 0.0, 1.0).is_none());
-    // 非有限
+    // Non-finite
     assert!(SpectralOptics::from_monochrome(f64::NAN, 1e-12, 1e-6, 550e-9, 1.0).is_none());
 }
 
-/// **核心物理断言**：穿过厚介质后，蓝光衰减得比红光快 → 透射光偏红。
+/// **Core physical assertion**: after passing through a thick medium blue light attenuates faster than red → the transmitted light turns red.
 #[test]
 fn blue_is_attenuated_faster_than_red() {
-    // 米氏区（n = 1）：蓝光截面略大。
+    // Mie regime (n = 1): the blue cross-section is slightly larger.
     let o = SpectralOptics::from_monochrome(1e-12, 1e-12, 1e-6, 550e-9, 1.0).unwrap();
 
-    // 稀薄：三通道都接近 1。
+    // Thin: all three channels are close to 1.
     let thin = spectral_transmittance(o, 1e10, 1.0).unwrap();
     assert!(thin.r > 0.9 && thin.b > 0.9);
 
-    // 厚：全部衰减，但蓝光衰减更多。
+    // Thick: everything attenuates, but blue attenuates more.
     let thick = spectral_transmittance(o, 1e13, 1.0).unwrap();
     assert!(
         thick.r > thick.b,
@@ -137,7 +137,7 @@ fn blue_is_attenuated_faster_than_red() {
     );
 }
 
-/// 同样条件下，**前向散射**的光柱亮度也是蓝光先饱和（消光更快）。
+/// Under the same conditions the **forward-scattered** shaft brightness also saturates first in blue (faster extinction).
 #[test]
 fn spectral_inscatter_shows_the_reddening() {
     let o = SpectralOptics::from_monochrome(1e-12, 1e-12, 1e-6, 550e-9, 1.0).unwrap();
@@ -147,7 +147,7 @@ fn spectral_inscatter_shows_the_reddening() {
         b: 1.0,
     };
 
-    // 光学厚度中等偏高：消光差异开始显著。
+    // Moderately high optical depth: the extinction difference becomes significant.
     let v = inscatter_spectral(o, 1e13, 1.0, white, 4.0, 256).unwrap();
     assert!(v.is_finite_non_negative());
 
@@ -158,7 +158,7 @@ fn spectral_inscatter_shows_the_reddening() {
     );
 }
 
-/// 无波长依赖时，三通道结果必须**完全相同**（与标量版本自洽）。
+/// With no wavelength dependence the three channels must be **exactly equal** (consistent with the scalar version).
 #[test]
 fn flat_optics_gives_identical_channels() {
     let o = SpectralOptics::from_monochrome(1e-12, 1e-12, 1e-6, 550e-9, 0.0).unwrap();
@@ -172,7 +172,7 @@ fn flat_optics_gives_identical_channels() {
     assert!((v.g - v.b).abs() / v.b.max(EPS) < 1e-12);
 }
 
-/// 单通道入射光只点亮对应通道。
+/// Single-channel incident light lights up only its own channel.
 #[test]
 fn per_channel_light_isolates_channels() {
     let o = SpectralOptics::from_monochrome(1e-12, 1e-12, 1e-6, 550e-9, 1.0).unwrap();
@@ -198,9 +198,9 @@ fn spectral_inscatter_scales_with_density_and_length() {
     let a = inscatter_spectral(o, 1e11, 1.0, white, 2.0, 128).unwrap();
     let b = inscatter_spectral(o, 1e12, 1.0, white, 2.0, 128).unwrap();
     let c = inscatter_spectral(o, 1e11, 1.0, white, 6.0, 128).unwrap();
-    // 数密度 ×10 → 亮度至少上升（消光同时增大，所以不是严格 ×10）。
+    // 10x the number density → brightness at least rises (extinction grows too, so not strictly 10x).
     assert!(b.luminance() > a.luminance());
-    // 长度 ×3 → 亮度上升。
+    // 3x the length → brightness rises.
     assert!(c.luminance() > a.luminance());
 }
 
@@ -214,16 +214,16 @@ fn spectral_inscatter_rejects_invalid() {
     };
     // steps = 0
     assert!(inscatter_spectral(o, 1e12, 1.0, white, 1.0, 0).is_none());
-    // 负长度
+    // Negative length
     assert!(inscatter_spectral(o, 1e12, 1.0, white, -1.0, 8).is_none());
-    // 负入射光
+    // Negative incident light
     let neg = SpectralLuminance {
         r: -1.0,
         g: 0.0,
         b: 0.0,
     };
     assert!(inscatter_spectral(o, 1e12, 1.0, neg, 1.0, 8).is_none());
-    // 非法光学参数
+    // Invalid optical parameters
     let bad = SpectralOptics {
         sigma_sca_r: 2e-12,
         sigma_sca_g: 1e-12,
@@ -236,23 +236,23 @@ fn spectral_inscatter_rejects_invalid() {
     assert!(inscatter_spectral(bad, 1e12, 1.0, white, 1.0, 8).is_none());
 }
 
-/// 反照率的通道差异来自**散射与吸收的指数不同**，方向需要想清楚。
+/// The channel difference in albedo comes from **different scattering and absorption exponents**; the direction needs care.
 ///
-/// 设定：`σ_sca = 1e-12`、`σ_ext = 2e-12`（即一半吸收），散射指数 1，
-/// 吸收指数 0（灰体）。那么：
+/// Setup: `σ_sca = 1e-12`, `σ_ext = 2e-12` (i.e. half absorbed), scattering exponent 1,
+/// absorption exponent 0 (grey body). Then:
 ///
 /// ```text
-/// 蓝光散射更强（λ⁻¹），但吸收部分不变  → 蓝的反照率更高
+/// blue scatters more strongly (λ⁻¹) while its absorption part is unchanged → blue has the higher albedo
 /// ```
 ///
-/// 这看起来与"光柱偏红"矛盾，其实不矛盾：**偏红来自消光更快，而不是反照率
-/// 更低**。蓝光的 σ_ext 更大 → 衰减更快 → 远处剩下的是红光。反照率描述的是
-/// "被消光的光里有多少被散射出来"，两者是不同的量。
+/// This looks like a contradiction with "the shaft turns red", but it is not: **reddening comes from faster extinction, not from a lower
+/// albedo**. Blue has the larger σ_ext → attenuates faster → what is left at a distance is red. Albedo describes
+/// "how much of the extinguished light is scattered out", which is a different quantity.
 ///
-/// 如果吸收也有强的蓝偏（`absorption_exponent > 0`），蓝的反照率才会降低。
+/// Only if absorption is also strongly blue-biased (`absorption_exponent > 0`) does blue's albedo drop.
 #[test]
 fn spectral_albedo_reflects_the_scattering_absorption_split() {
-    // 灰体吸收（n_abs = 0）：蓝光散射更强 → 反照率更高。
+    // Grey-body absorption (n_abs = 0): blue scatters more → higher albedo.
     let gray = SpectralOptics::from_monochrome(1e-12, 2e-12, 1e-6, 550e-9, 1.0).unwrap();
     let a = spectral_albedo(gray).unwrap();
     assert!((0.0..=1.0).contains(&a.r));
@@ -264,7 +264,7 @@ fn spectral_albedo_reflects_the_scattering_absorption_split() {
         a.r
     );
 
-    // 吸收也强烈偏蓝（n_abs = 1，与散射同）：反照率趋于通道平坦。
+    // Absorption is strongly blue-biased too (n_abs = 1, same as scattering): the albedo flattens across channels.
     let absorbing =
         SpectralOptics::from_monochrome_split(1e-12, 2e-12, 1e-6, 550e-9, 1.0, 1.0).unwrap();
     let b = spectral_albedo(absorbing).unwrap();
@@ -275,7 +275,7 @@ fn spectral_albedo_reflects_the_scattering_absorption_split() {
         b.r
     );
 
-    // 纯散射介质（σ_sca == σ_ext）：反照率恒为 1，与指数无关。
+    // Purely scattering medium (σ_sca == σ_ext): albedo is always 1, independent of the exponents.
     let pure = SpectralOptics::from_monochrome(1e-12, 1e-12, 1e-6, 550e-9, 4.0).unwrap();
     let c = spectral_albedo(pure).unwrap();
     assert!((c.r - 1.0).abs() < 1e-12 && (c.b - 1.0).abs() < 1e-12);
@@ -283,7 +283,7 @@ fn spectral_albedo_reflects_the_scattering_absorption_split() {
 
 #[test]
 fn luminance_uses_rec709_weights() {
-    // 纯绿应比纯红亮（0.7152 > 0.2126）。
+    // Pure green should be brighter than pure red (0.7152 > 0.2126).
     let green = SpectralLuminance {
         r: 0.0,
         g: 1.0,
@@ -295,7 +295,7 @@ fn luminance_uses_rec709_weights() {
         b: 0.0,
     };
     assert!(green.luminance() > red.luminance());
-    // 纯白 = 1。
+    // Pure white = 1.
     let white = SpectralLuminance {
         r: 1.0,
         g: 1.0,
@@ -306,7 +306,7 @@ fn luminance_uses_rec709_weights() {
 
 #[test]
 fn normalized_handles_zero_safely() {
-    // 全零不能产生 NaN。
+    // All zero must not produce NaN.
     assert_eq!(SpectralLuminance::ZERO.normalized(), (0.0, 0.0, 0.0));
     let v = SpectralLuminance {
         r: 2.0,
@@ -316,39 +316,39 @@ fn normalized_handles_zero_safely() {
     assert_eq!(v.normalized(), (1.0, 0.5, 0.25));
 }
 
-// ── 粒子驱动的光谱散射───────────────────────────────────────────
+// ── Particle-driven spectral scattering───────────────────────────────────────────
 
-/// 最关键的实现细节：**三通道的透射率必须独立累积**。
+/// The most critical implementation detail: **the three channels' transmittance must be accumulated independently**.
 ///
-/// 如果只用一个透射率标量，蓝光不会比红光衰减得快，"偏红"就消失了。这个测试
-/// 用过量的光学厚度把差异放大，若实现退化成立刻失败。
-/// 三通道的透射率必须**独立累积**，而"偏红"只在**光学厚**时出现。
+/// With a single scalar transmittance, blue would not attenuate faster than red and the "reddening" would disappear. This test
+/// amplifies the difference with an excessive optical depth, so a degraded implementation fails immediately.
+/// The three channels' transmittance must be **accumulated independently**, and the "reddening" appears only at **high optical depth**.
 ///
-/// ## 两个容易误判的物理结论
+/// ## Two physical conclusions that are easy to get wrong
 ///
-/// **1. 光学薄（τ ≪ 1）时，蓝光一直更亮。**
+/// **1. Optically thin (τ ≪ 1): blue is always brighter.**
 ///
 /// ```text
 /// L(λ) ∝ σ_sca(λ) · (1 - exp(-τ(λ))) ≈ σ_sca(λ) · τ(λ) ∝ σ_sca(λ)
 /// ```
 ///
-/// 蓝光的 `σ_sca` 更大，所以散射更多。这与直觉相反但正确。
+/// Blue has the larger `σ_sca`, so it scatters more. Counter-intuitive but correct.
 ///
-/// **2. 光学厚（τ ≫ 1）时，红光胜出。**
+/// **2. Optically thick (τ ≫ 1): red wins.**
 ///
-/// `1 - exp(-τ)` 饱和到 1，各通道的差距只剩**吸收**造成的：蓝光被吸收后不再
-/// 散射出来。所以"厚烟雾偏红"必须同时有 `σ_ext > σ_sca`（吸收）和足够的光学
-/// 厚度。
+/// `1 - exp(-τ)` saturates at 1, so the only remaining channel difference comes from **absorption**: once blue is absorbed it is no longer
+/// scattered out. So "thick smoke turns red" requires both `σ_ext > σ_sca` (absorption) and enough optical
+/// depth.
 ///
-/// ## 量级很重要
+/// ## Magnitudes matter
 ///
-/// `sample_number_density` 返回的是 Poly6 核归一化后的**真实数密度**——对
-/// 间距 0.1 m、核半径 0.8 m 的粒子云，`n ≈ 12.7`。要让 `τ = σ·n·L ≈ 1`，
-/// `σ` 必须在 `1e-3` 量级，而不是 `1e-12`（后者是**单分子**截面，差 9 个数量级）。
+/// `sample_number_density` returns the **true number density** after Poly6 kernel normalization - for a
+/// particle cloud with 0.1 m spacing and a 0.8 m kernel radius, `n ≈ 12.7`. To get `τ = σ·n·L ≈ 1`,
+/// `σ` must be of order `1e-3`, not `1e-12` (the latter is a **single-molecule** cross-section, 9 orders of magnitude off).
 #[test]
 fn particle_spectral_keeps_per_channel_transmittance() {
     let positions: Vec<[f64; 3]> = (0..60).map(|i| [i as f64 * 0.1, 0.0, 0.0]).collect();
-    // 散射指数 1（米氏区），吸收指数 4（蓝端强吸收），sigma 取 1e-2 使 tau ≫ 1。
+    // Scattering exponent 1 (Mie regime), absorption exponent 4 (strong blue-end absorption), sigma = 1e-2 so that tau ≫ 1.
     let o = SpectralOptics::from_monochrome_split(1e-2, 4e-2, 1e-6, 550e-9, 1.0, 4.0).unwrap();
     let white = SpectralLuminance {
         r: 1.0,
@@ -379,12 +379,12 @@ fn particle_spectral_keeps_per_channel_transmittance() {
     );
 }
 
-/// 同一介质在**光学薄**时必须是蓝光更强 —— 与上面形成对照，钉住"厚度决定偏色
-/// 方向"这个反直觉的结论。
+/// The same medium **optically thin** must be blue-stronger - a contrast with the above, pinning "thickness decides the direction
+/// of the colour shift", a counter-intuitive conclusion.
 #[test]
 fn optically_thin_medium_stays_blue() {
     let positions: Vec<[f64; 3]> = (0..60).map(|i| [i as f64 * 0.1, 0.0, 0.0]).collect();
-    // 同样的指数关系，但 sigma 小 100 倍 => tau ≪ 1。
+    // Same exponent relations but sigma 100x smaller => tau ≪ 1.
     let o = SpectralOptics::from_monochrome_split(1e-4, 4e-4, 1e-6, 550e-9, 1.0, 4.0).unwrap();
     let white = SpectralLuminance {
         r: 1.0,
@@ -410,8 +410,8 @@ fn optically_thin_medium_stays_blue() {
         v.b
     );
 }
-/// 对照：**纯散射**介质里蓝光一直更亮，与厚度无关 —— 这是上面那条结论的直接
-/// 验证，也防止有人"修正"实现去迎合错误直觉。
+/// Contrast: in a **purely scattering** medium blue is always brighter regardless of thickness - a direct verification
+/// of the conclusion above, and a guard against someone "fixing" the implementation to match wrong intuition.
 #[test]
 fn pure_scattering_stays_blue_regardless_of_thickness() {
     let o = SpectralOptics::from_monochrome(1e-12, 1e-12, 1e-6, 550e-9, 1.0).unwrap();
@@ -434,7 +434,7 @@ fn pure_scattering_stays_blue_regardless_of_thickness() {
             128,
         )
         .unwrap();
-        // 纯散射：蓝光更强，且比值恒为 σ_sca 比。
+        // Pure scattering: blue is stronger, and the ratio is always the σ_sca ratio.
         assert!(
             v.b > v.r,
             "pure scattering must stay blue at count={count}: r={} b={}",
@@ -444,7 +444,7 @@ fn pure_scattering_stays_blue_regardless_of_thickness() {
     }
 }
 
-/// 无波长依赖时三通道必须相同（与标量实现自洽）。
+/// With no wavelength dependence the three channels must be equal (consistent with the scalar implementation).
 #[test]
 fn particle_spectral_flat_optics_match_scalar() {
     let positions: Vec<[f64; 3]> = (0..20).map(|i| [i as f64 * 0.25, 0.0, 0.0]).collect();
@@ -468,11 +468,11 @@ fn particle_spectral_flat_optics_match_scalar() {
     )
     .unwrap();
 
-    // 三通道一致。
+    // The three channels agree.
     assert!((v.r - v.g).abs() / v.g.max(1e-30) < 1e-12);
     assert!((v.g - v.b).abs() / v.b.max(1e-30) < 1e-12);
 
-    // 与标量版本对比：同样的粒子、同样的参数，亮度应一致。
+    // Compare with the scalar version: same particles, same parameters, brightness should agree.
     use mps_formula::tyndall_particles::{ParticleOptics, inscatter_through_particles};
     let scalar = inscatter_through_particles(
         &positions,
@@ -497,7 +497,7 @@ fn particle_spectral_flat_optics_match_scalar() {
     );
 }
 
-/// 视线错过粒子云时为全零。
+/// All zero when the view ray misses the particle cloud.
 #[test]
 fn particle_spectral_is_zero_when_ray_misses() {
     let positions = vec![[0.0, 0.0, 0.0], [0.2, 0.0, 0.0]];
@@ -532,7 +532,7 @@ fn particle_spectral_rejects_bad_arguments() {
         b: 1.0,
     };
 
-    // 未归一化方向。
+    // Non-normalized direction.
     assert!(
         inscatter_spectral_through_particles(
             &positions,
@@ -562,7 +562,7 @@ fn particle_spectral_rejects_bad_arguments() {
         )
         .is_none()
     );
-    // 负长度
+    // Negative length
     assert!(
         inscatter_spectral_through_particles(
             &positions,
@@ -577,7 +577,7 @@ fn particle_spectral_rejects_bad_arguments() {
         )
         .is_none()
     );
-    // 负入射光
+    // Negative incident light
     let neg = SpectralLuminance {
         r: -1.0,
         g: 0.0,
@@ -598,9 +598,9 @@ fn particle_spectral_rejects_bad_arguments() {
         .is_none()
     );
 }
-// ── 完整版：粒子 + 光谱 + 多次散射 + 加速────────────────────────
+// ── Full version: particles + spectrum + multiple scattering + acceleration────────────────────────
 
-/// `orders = 1` 必须与单次散射版本**逐位相同**。
+/// `orders = 1` must be **bit-identical** to the single-scattering version.
 #[test]
 fn full_with_one_order_matches_single_scatter() {
     let positions: Vec<[f64; 3]> = (0..80).map(|i| [i as f64 * 0.05, 0.0, 0.0]).collect();
@@ -626,14 +626,14 @@ fn full_with_one_order_matches_single_scatter() {
     assert!((full.b - single.b).abs() <= single.b.max(1e-30) * 1e-15);
 }
 
-/// **每通道用自己的反照率** —— 这是分通道多次散射的关键。
+/// **Each channel uses its own albedo** - the crux of per-channel multiple scattering.
 ///
-/// 如果三通道共享一个 `r = ω·g`，修正倍数就会相同，"高阶散射也偏红"这一半
-/// 物理就丢了。这个测试构造三通道反照率差异明显的介质，检查修正倍数的差异。
+/// If the three channels shared one `r = ω·g`, the correction factor would be identical and half the physics
+/// ("high-order scattering is reddened too") would be lost. This test builds a medium with clearly different per-channel albedos and checks that the correction factors differ.
 #[test]
 fn full_uses_per_channel_albedo_for_the_series() {
     let positions: Vec<[f64; 3]> = (0..80).map(|i| [i as f64 * 0.05, 0.0, 0.0]).collect();
-    // 红通道：几乎纯散射（ω_r ≈ 1）；蓝通道：强吸收（ω_b 明显 < 1）。
+    // Red channel: nearly pure scattering (ω_r ≈ 1); blue channel: strong absorption (ω_b clearly < 1).
     let o = SpectralOptics {
         sigma_sca_r: 1e-2,
         sigma_sca_g: 5e-3,
@@ -663,7 +663,7 @@ fn full_uses_per_channel_albedo_for_the_series() {
     let ratio_g = full.g / single.g;
     let ratio_b = full.b / single.b;
 
-    // 红通道反照率最高 => 高阶贡献最多；蓝通道几乎全吸收 => 几乎无增益。
+    // The red channel has the highest albedo => the largest high-order contribution; the blue channel is almost fully absorbing => almost no gain.
     assert!(
         ratio_r > ratio_g,
         "red has the highest albedo, so its series gain must be largest: r={ratio_r} g={ratio_g}"
@@ -673,7 +673,7 @@ fn full_uses_per_channel_albedo_for_the_series() {
         "blue is nearly absorbing, so its gain must be smallest: g={ratio_g} b={ratio_b}"
     );
     assert!(ratio_b >= 1.0, "gain can never be below 1");
-    // 红通道 ω≈0.99、g=0.5 => r≈0.495，12 阶极限约 1.98。
+    // Red channel ω≈0.99, g=0.5 => r≈0.495, 12-order limit about 1.98.
     assert!(
         ratio_r < 2.05,
         "red gain must stay bounded for g=0.5, got {ratio_r}"
@@ -697,14 +697,14 @@ fn full_rejects_invalid_orders_and_factor() {
         )
         .is_none()
     );
-    // orders 超上限
+    // orders above the cap
     assert!(
         inscatter_spectral_full(
             &positions, o, args.0, args.1, args.2, args.3, args.4, white, 8, 99, 0.5
         )
         .is_none()
     );
-    // geometric_factor 非法
+    // Invalid geometric_factor
     assert!(
         inscatter_spectral_full(
             &positions, o, args.0, args.1, args.2, args.3, args.4, white, 8, 2, 0.0
@@ -719,7 +719,7 @@ fn full_rejects_invalid_orders_and_factor() {
     );
 }
 
-/// 完整版必须随阶数单调递增。
+/// The full version must increase monotonically with order.
 #[test]
 fn full_increases_with_order() {
     let positions: Vec<[f64; 3]> = (0..80).map(|i| [i as f64 * 0.05, 0.0, 0.0]).collect();
@@ -740,12 +740,12 @@ fn full_increases_with_order() {
     .unwrap();
     assert!(l4.luminance() > l1.luminance());
 }
-// ── 由精确米氏算光谱────────────────────────────────────────────
+// ── Spectrum from the exact Mie solution────────────────────────────────────────────
 
-/// 小颗粒（瑞利区）应**强烈偏蓝**：`σ_sca(蓝) ≫ σ_sca(红)`。
+/// Small particles (Rayleigh regime) must be **strongly blue**: `σ_sca(blue) ≫ σ_sca(red)`.
 ///
-/// 10 nm 水滴，`x = πd/λ ≈ 0.057`（蓝端）到 `0.048`（红端），深在瑞利区。
-/// 理论上 `σ ∝ λ⁻⁴`，所以蓝/红比应接近 `(650/450)⁴ ≈ 4.35`。
+/// A 10 nm water droplet: `x = πd/λ ≈ 0.057` (blue end) to `0.048` (red end), deep in the Rayleigh regime.
+/// Theoretically `σ ∝ λ⁻⁴`, so the blue/red ratio should approach `(650/450)⁴ ≈ 4.35`.
 #[test]
 fn tiny_particles_scatter_blue_far_more_than_red() {
     let o = SpectralOptics::from_mie(10e-9, 1.33, 0.0, 1000.0).unwrap();
@@ -759,22 +759,22 @@ fn tiny_particles_scatter_blue_far_more_than_red() {
     assert!(o.sigma_sca_b > o.sigma_sca_g && o.sigma_sca_g > o.sigma_sca_r);
 }
 
-/// 大颗粒（米氏/几何区）的通道差异应**远小于**瑞利区。
+/// For large particles (Mie/geometric regime) the channel difference must be **far smaller** than in the Rayleigh regime.
 ///
-/// 5 µm 水滴，`x ≈ 28`（蓝端）到 `24`（红端），已进入几何光学区。
-/// 此时 `Q → 2`，三通道趋于一致（颜色近中性）。
+/// A 5 µm water droplet: `x ≈ 28` (blue end) to `24` (red end), already in the geometric-optics regime.
+/// Here `Q → 2` and the three channels converge (colour nearly neutral).
 #[test]
 fn large_particles_are_nearly_colour_neutral() {
     let o = SpectralOptics::from_mie(5e-6, 1.33, 0.0, 1000.0).unwrap();
     let ratio = o.sigma_sca_b / o.sigma_sca_r;
-    // 与瑞利区的 4.35 相比，这里应接近 1。
+    // Compared with 4.35 in the Rayleigh regime, this should be close to 1.
     assert!(
         (ratio - 1.0).abs() < 0.35,
         "large particles should be near-neutral, got {ratio}"
     );
 }
 
-/// 透明颗粒的 `σ_ext == σ_sca`（无吸收）。
+/// Transparent particles have `σ_ext == σ_sca` (no absorption).
 #[test]
 fn transparent_particles_have_no_absorption() {
     let o = SpectralOptics::from_mie(1e-6, 1.33, 0.0, 1000.0).unwrap();
@@ -787,16 +787,16 @@ fn transparent_particles_have_no_absorption() {
     }
 }
 
-/// 吸光颗粒的 `σ_ext > σ_sca`，且蓝端吸收更强（烟灰的特征）。
+/// Absorbing particles have `σ_ext > σ_sca`, with stronger absorption at the blue end (the signature of soot).
 #[test]
 fn absorbing_particles_lose_blue_light() {
     let clean = SpectralOptics::from_mie(1e-6, 1.5, 0.0, 1800.0).unwrap();
     let soot = SpectralOptics::from_mie(1e-6, 1.5, 0.3, 1800.0).unwrap();
 
-    // 烟灰的消光更大（吸收贡献）。
+    // Soot has larger extinction (the absorption contribution).
     assert!(soot.sigma_ext_b > clean.sigma_ext_b);
 
-    // 烟灰的反照率低于透明颗粒。
+    // Soot's albedo is below that of transparent particles.
     let albedo = |o: &SpectralOptics| spectral_albedo(*o).unwrap();
     let a_clean = albedo(&clean);
     let a_soot = albedo(&soot);
@@ -808,7 +808,7 @@ fn absorbing_particles_lose_blue_light() {
     );
 }
 
-/// 质量与几何一致：`ρ·πd³/6`。
+/// Mass is consistent with the geometry: `ρ·πd³/6`.
 #[test]
 fn mass_follows_the_sphere_formula() {
     let d = 1e-6;
@@ -818,7 +818,7 @@ fn mass_follows_the_sphere_formula() {
     assert!((o.mass - expect).abs() / expect < 1e-12);
 }
 
-/// 截面必须非负，且 `σ_ext >= σ_sca`（结构约束）。
+/// Cross-sections must be non-negative and `σ_ext >= σ_sca` (a structural constraint).
 #[test]
 fn from_mie_respects_the_structural_constraints() {
     for (d, kappa) in [(10e-9, 0.0), (1e-6, 0.0), (1e-6, 0.5), (10e-6, 0.1)] {
@@ -830,9 +830,9 @@ fn from_mie_respects_the_structural_constraints() {
     }
 }
 
-/// 与幂律拟合的关系：瑞利区拟合出的指数应接近 4。
+/// Relation to the power-law fit: the exponent fitted in the Rayleigh regime should be close to 4.
 ///
-/// 用 `from_mie` 得到三点，再反解 `σ ∝ λ^(-n)` 的指数。
+/// Take three points from `from_mie` and invert the exponent of `σ ∝ λ^(-n)`.
 #[test]
 fn rayleigh_regime_recovers_the_power_law_exponent() {
     let o = SpectralOptics::from_mie(10e-9, 1.33, 0.0, 1000.0).unwrap();
@@ -854,7 +854,7 @@ fn from_mie_rejects_invalid() {
     assert!(SpectralOptics::from_mie(f64::NAN, 1.33, 0.0, 1000.0).is_none());
 }
 
-/// 端到端：水滴烟雾的光柱应接近中性，烟灰烟雾的光柱应偏暗且偏红。
+/// End to end: the shaft through water-droplet smoke should be near neutral; the shaft through soot smoke should be darker and redder.
 #[test]
 fn water_and_soot_beams_differ_as_expected() {
     let water = SpectralOptics::from_mie(1e-6, 1.33, 0.0, 1000.0).unwrap();
@@ -891,7 +891,7 @@ fn water_and_soot_beams_differ_as_expected() {
     .unwrap();
 
     assert!(lw.luminance() > 0.0 && ls.luminance() > 0.0);
-    // 烟灰的散射弱得多（大量吸收）。
+    // Soot scatters far less (lots of absorption).
     assert!(
         ls.luminance() < lw.luminance(),
         "soot beam {} should be dimmer than water {}",
@@ -899,19 +899,19 @@ fn water_and_soot_beams_differ_as_expected() {
         lw.luminance()
     );
 }
-// ── CIE 加权积分───────────────────────────────────────────────
+// ── CIE weighted integration───────────────────────────────────────────────
 
-/// 色匹配函数在已知峰值处必须对上 CIE 1931 表。
+/// The colour-matching functions must match the CIE 1931 table at its known peaks.
 ///
-/// 三个参照值（取自 CIE 1931 2° 标准观察者表）：
+/// Three reference values (from the CIE 1931 2° standard observer table):
 ///
-/// | λ (nm) | 表值 | 说明 |
+/// | λ (nm) | Table value | Note |
 /// | ---: | ---: | --- |
-/// | 600 | `x̄ = 1.0622` | `x̄` 峰值附近 |
-/// | 555 | `ȳ = 1.0000` | `ȳ` 的峰值（同时是光度函数 `V(λ)` 峰值） |
-/// | 445 | `z̄ = 1.7826` | `z̄` 的峰值 |
+/// | 600 | `x̄ = 1.0622` | near the `x̄` peak |
+/// | 555 | `ȳ = 1.0000` | the `ȳ` peak (also the peak of the luminosity function `V(λ)`) |
+/// | 445 | `z̄ = 1.7826` | the `z̄` peak |
 ///
-/// 解析拟合的误差约 1% 峰值，所以用 3% 容差。
+/// The analytic fit is off by about 1% of the peak, so a 3% tolerance is used.
 #[test]
 fn cie_color_matching_matches_known_peaks() {
     let (x, _, _) = cie_color_matching(600.0).unwrap();
@@ -924,7 +924,7 @@ fn cie_color_matching_matches_known_peaks() {
     assert!((z - 1.7826).abs() < 0.05, "z̄(445) = {z}");
 }
 
-/// 可见光外应迅速衰减到接近零。
+/// Outside the visible band it should decay quickly to near zero.
 #[test]
 fn cie_color_matching_decays_outside_the_visible_range() {
     for nm in [320.0, 820.0] {
@@ -937,20 +937,20 @@ fn cie_color_matching_decays_outside_the_visible_range() {
     assert!(cie_color_matching(f64::NAN).is_none());
 }
 
-/// D65 白点的 XYZ 必须映射到 `(1,1,1)` 线性 sRGB。
+/// The D65 white point's XYZ must map to `(1,1,1)` linear sRGB.
 #[test]
 fn xyz_to_linear_srgb_maps_d65_white_to_unity() {
     let (r, g, b) = xyz_to_linear_srgb(0.95047, 1.0, 1.08883).unwrap();
     assert!((r - 1.0).abs() < 0.01, "r = {r}");
     assert!((g - 1.0).abs() < 0.01, "g = {g}");
     assert!((b - 1.0).abs() < 0.01, "b = {b}");
-    // 钳位是**逐通道**的：负的 X 只把 r 钳到 0，g/b 仍按矩阵算。
-    // （`g = −0.9689·X`，X 为负时 g 为正，所以不是全零。）
+    // The clamp is **per channel**: a negative X only clamps r to 0, while g/b still follow the matrix.
+    // (`g = −0.9689·X`, so a negative X makes g positive, hence not all zero.)
     let (r2, g2, b2) = xyz_to_linear_srgb(-1.0, 0.0, 0.0).unwrap();
     assert_eq!(r2, 0.0, "negative X must clamp r");
     assert!((g2 - 0.9689).abs() < 1e-9, "g = {g2}");
     assert_eq!(b2, 0.0, "negative X must clamp b");
-    // 所有输出都必须非负。
+    // Every output must be non-negative.
     for (x, y, z) in [(-1.0, 0.0, 0.0), (0.0, -1.0, 0.0), (0.0, 0.0, -1.0)] {
         let (r, g, b) = xyz_to_linear_srgb(x, y, z).unwrap();
         assert!(r >= 0.0 && g >= 0.0 && b >= 0.0);
@@ -958,10 +958,10 @@ fn xyz_to_linear_srgb_maps_d65_white_to_unity() {
     assert!(xyz_to_linear_srgb(f64::NAN, 0.0, 0.0).is_none());
 }
 
-/// 平坦光谱（等能白）的亮度必须归一化到 1。
+/// A flat spectrum (equal-energy white) must be normalized to luminance 1.
 ///
-/// 这钉住 `spectral_samples_to_rgb` 的归一化约定：调用方不用管绝对标度。
-/// 等能白的 sRGB 略偏暖（因为等能白 ≠ D65），所以三个通道不严格相等。
+/// This pins the normalization convention of `spectral_samples_to_rgb`: callers need not care about absolute scale.
+/// Equal-energy white's sRGB is slightly warm (because equal-energy white ≠ D65), so the three channels are not strictly equal.
 #[test]
 fn flat_spectrum_is_normalised_to_unit_luminance() {
     let samples: Vec<(f64, f64)> = (0..31)
@@ -974,13 +974,13 @@ fn flat_spectrum_is_normalised_to_unit_luminance() {
         rgb.luminance()
     );
     assert!(rgb.r > 0.0 && rgb.g > 0.0 && rgb.b > 0.0);
-    // 三通道接近但不相等（等能白偏暖）。
+    // The three channels are close but not equal (equal-energy white is warm).
     let mx = rgb.r.max(rgb.g).max(rgb.b);
     let mn = rgb.r.min(rgb.g).min(rgb.b);
     assert!(mx / mn < 1.5, "channels too far apart: {:?}", rgb);
 }
 
-/// 窄蓝带的 RGB 必须以蓝为主；窄红带以红为主。
+/// A narrow blue band's RGB must be blue-dominant; a narrow red band red-dominant.
 #[test]
 fn narrow_bands_produce_the_expected_dominant_channel() {
     let band = |lo: f64, hi: f64| -> Vec<(f64, f64)> {
@@ -1005,20 +1005,20 @@ fn narrow_bands_produce_the_expected_dominant_channel() {
 
 #[test]
 fn spectral_samples_to_rgb_rejects_invalid() {
-    // 采样不足。
+    // Too few samples.
     assert!(spectral_samples_to_rgb(&[]).is_none());
     assert!(spectral_samples_to_rgb(&[(550.0, 1.0)]).is_none());
-    // 波长降序。
+    // Descending wavelengths.
     assert!(spectral_samples_to_rgb(&[(600.0, 1.0), (500.0, 1.0)]).is_none());
-    // 重复波长。
+    // Duplicate wavelengths.
     assert!(spectral_samples_to_rgb(&[(550.0, 1.0), (550.0, 1.0)]).is_none());
-    // 负辐亮度。
+    // Negative radiance.
     assert!(spectral_samples_to_rgb(&[(400.0, -1.0), (500.0, 1.0)]).is_none());
-    // 非有限。
+    // Non-finite.
     assert!(spectral_samples_to_rgb(&[(400.0, f64::NAN), (500.0, 1.0)]).is_none());
 }
 
-/// 光谱采样必须覆盖 380~780 nm 且升序。
+/// The spectral samples must cover 380-780 nm in ascending order.
 #[test]
 fn mie_spectral_samples_covers_the_visible_range() {
     let s = mie_spectral_samples(1e-6, 1.33, 0.0, 15).unwrap();
@@ -1028,7 +1028,7 @@ fn mie_spectral_samples_covers_the_visible_range() {
     for w in s.windows(2) {
         assert!(w[1].0 > w[0].0, "wavelengths must ascend");
     }
-    // 每个通道的 ext >= sca，且都非负。
+    // For every channel ext >= sca, and both are non-negative.
     for (nm, sca, ext) in &s {
         assert!(*sca >= 0.0 && *ext >= *sca, "bad channel at {nm} nm");
     }
@@ -1049,9 +1049,9 @@ fn mie_spectral_samples_rejects_invalid() {
     );
 }
 
-/// 端到端：小颗粒的均匀烟雾，CIE 积分后光柱必须**偏蓝**。
+/// End to end: uniform smoke of small particles must give a **blue** shaft after the CIE integration.
 ///
-/// 光学薄时 `L ∝ σ_sca ∝ λ⁻⁴`，所以蓝端显著更强。
+/// When optically thin `L ∝ σ_sca ∝ λ⁻⁴`, so the blue end is markedly stronger.
 #[test]
 fn optically_thin_fine_smoke_is_blue() {
     let rgb = inscatter_rgb_uniform(10e-9, 1.33, 0.0, 1e18, 1.0, 1.0, 10.0, 64, 15).unwrap();
@@ -1063,7 +1063,7 @@ fn optically_thin_fine_smoke_is_blue() {
     );
 }
 
-/// 端到端：大颗粒（几何光学区）的光柱必须**接近中性**。
+/// End to end: the shaft through large particles (geometric-optics regime) must be **near neutral**.
 #[test]
 fn large_particles_give_a_neutral_beam() {
     let rgb = inscatter_rgb_uniform(5e-6, 1.33, 0.0, 1e13, 1.0, 1.0, 10.0, 64, 15).unwrap();
@@ -1084,23 +1084,23 @@ fn inscatter_rgb_uniform_rejects_invalid() {
     assert!(inscatter_rgb_uniform(1e-6, 1.33, 0.0, 1e18, 1.0, 1.0, 0.0, 64, 15).is_none());
     assert!(inscatter_rgb_uniform(1e-6, 1.33, 0.0, 1e18, 1.0, 1.0, 10.0, 0, 15).is_none());
 }
-// ── 粒子云 + CIE──────────────────────────────────────────────
+// ── Particle cloud + CIE──────────────────────────────────────────────
 
-/// 沿 X 轴排一列粒子（间距 `0.02`），返回位置数组。
+/// Lay out a column of particles along the X axis (spacing `0.02`) and return the position array.
 fn cloud(count: usize, spacing: f64) -> Vec<[f64; 3]> {
     (0..count).map(|i| [i as f64 * spacing, 0.0, 0.0]).collect()
 }
 
-/// 细颗粒（瑞利区）的粒子云，CIE 积分后必须**偏蓝**。
+/// A cloud of fine particles (Rayleigh regime) must give a **blue** result after the CIE integration.
 #[test]
 fn particle_cie_rgb_fine_particles_are_blue() {
     let positions = cloud(200, 0.02);
     let rgb = inscatter_rgb_from_particles(
         &positions,
-        10e-9, // 10 nm 水滴 → x ≈ 0.06
+        10e-9, // 10 nm water droplet → x ≈ 0.06
         1.33,
         0.0,
-        1e-21, // 单颗粒质量
+        1e-21, // single-particle mass
         [-0.5, 0.0, 0.0],
         [1.0, 0.0, 0.0],
         6.0,
@@ -1111,11 +1111,14 @@ fn particle_cie_rgb_fine_particles_are_blue() {
         15,
     )
     .unwrap();
-    assert!(rgb.luminance() > 0.0, "光柱必须有亮度：{rgb:?}");
-    assert!(rgb.b > rgb.r, "细颗粒必须偏蓝：{rgb:?}");
+    assert!(
+        rgb.luminance() > 0.0,
+        "the shaft must have brightness: {rgb:?}"
+    );
+    assert!(rgb.b > rgb.r, "fine particles must skew blue: {rgb:?}");
 }
 
-/// 大颗粒（几何光学区）的粒子云必须**接近中性**。
+/// A cloud of large particles (geometric-optics regime) must be **near neutral**.
 #[test]
 fn particle_cie_rgb_large_particles_are_neutral() {
     let positions = cloud(200, 0.02);
@@ -1138,10 +1141,13 @@ fn particle_cie_rgb_large_particles_are_neutral() {
     assert!(rgb.luminance() > 0.0);
     let mx = rgb.r.max(rgb.g).max(rgb.b);
     let mn = rgb.r.min(rgb.g).min(rgb.b);
-    assert!(mx / mn.max(1e-30) < 1.8, "大颗粒应接近中性：{rgb:?}");
+    assert!(
+        mx / mn.max(1e-30) < 1.8,
+        "large particles should be near neutral: {rgb:?}"
+    );
 }
 
-/// 空粒子云 → 无散射 → 全黑。
+/// Empty particle cloud → no scattering → fully black.
 #[test]
 fn particle_cie_rgb_is_black_without_particles() {
     let rgb = inscatter_rgb_from_particles(
@@ -1163,7 +1169,7 @@ fn particle_cie_rgb_is_black_without_particles() {
     assert_eq!(rgb, SpectralLuminance::ZERO);
 }
 
-/// 吸收性颗粒（烟灰）的光柱必须比透明颗粒**暗**。
+/// The shaft through absorbing particles (soot) must be **darker** than through transparent ones.
 #[test]
 fn particle_cie_rgb_soot_is_dimmer_than_water() {
     let positions = cloud(200, 0.02);
@@ -1191,7 +1197,7 @@ fn particle_cie_rgb_soot_is_dimmer_than_water() {
     .unwrap();
     assert!(
         soot.luminance() < water.luminance(),
-        "烟灰必须比透明颗粒暗：{} vs {}",
+        "soot must be darker than transparent particles: {} vs {}",
         soot.luminance(),
         water.luminance()
     );
@@ -1212,7 +1218,7 @@ fn particle_cie_rgb_rejects_invalid() {
         1.0,
         1.0,
     );
-    // 质量非正。
+    // Non-positive mass.
     let bad = (
         base.0, base.1, base.2, 0.0, base.4, base.5, base.6, base.7, base.8, base.9,
     );
@@ -1223,7 +1229,7 @@ fn particle_cie_rgb_rejects_invalid() {
         )
         .is_none()
     );
-    // 未归一化方向。
+    // Non-normalized direction.
     let bad_dir = (
         base.0,
         base.1,
@@ -1243,7 +1249,7 @@ fn particle_cie_rgb_rejects_invalid() {
         )
         .is_none()
     );
-    // 直径非正。
+    // Non-positive diameter.
     assert!(
         inscatter_rgb_from_particles(
             &positions, 0.0, base.1, base.2, base.3, base.4, base.5, base.6, base.7, base.8,
@@ -1251,7 +1257,7 @@ fn particle_cie_rgb_rejects_invalid() {
         )
         .is_none()
     );
-    // 采样点不足。
+    // Too few sample points.
     assert!(
         inscatter_rgb_from_particles(
             &positions, base.0, base.1, base.2, base.3, base.4, base.5, base.6, base.7, base.8,

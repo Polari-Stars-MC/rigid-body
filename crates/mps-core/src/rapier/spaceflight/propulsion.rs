@@ -42,15 +42,24 @@ pub extern "C" fn space_battery_equivalent_circuit(
             );
             return Bool::FALSE;
         }
-        write_out(
-            out_battery,
-            BatteryEquivalentCircuit {
-                terminal_voltage: open_circuit_voltage - current * ohmic_resistance - rc_voltage,
-                rc_voltage_dot: -rc_voltage / (rc_resistance * rc_capacitance)
-                    + current / rc_capacitance,
-                state_of_charge_dot: -current / capacity_coulombs,
-            },
-        )
+        match mps_formula::spaceflight::propulsion::battery_equivalent_circuit(
+            open_circuit_voltage,
+            current,
+            ohmic_resistance,
+            rc_voltage,
+            rc_resistance,
+            rc_capacitance,
+            capacity_coulombs,
+        ) {
+            Some(value) => write_out(out_battery, value),
+            None => {
+                set_error(
+                    ERR_INVALID_ARGUMENT,
+                    "invalid battery equivalent-circuit parameters",
+                );
+                Bool::FALSE
+            }
+        }
     })
 }
 
@@ -80,16 +89,20 @@ pub extern "C" fn space_co2_mass_balance(
             set_error(ERR_INVALID_ARGUMENT, "invalid CO2 mass balance parameters");
             return Bool::FALSE;
         }
-        let mass_rate = generation_rate - removal_rate - leakage_rate;
-        let next_mass = (current_mass + mass_rate * dt).max(0.0);
-        write_out(
-            out_balance,
-            Co2MassBalance {
-                mass_rate,
-                next_mass,
-                concentration_rate: mass_rate / volume,
-            },
-        )
+        match mps_formula::spaceflight::propulsion::co2_mass_balance(
+            current_mass,
+            generation_rate,
+            removal_rate,
+            leakage_rate,
+            volume,
+            dt,
+        ) {
+            Some(value) => write_out(out_balance, value),
+            None => {
+                set_error(ERR_INVALID_ARGUMENT, "invalid CO2 mass balance parameters");
+                Bool::FALSE
+            }
+        }
     })
 }
 
@@ -113,17 +126,19 @@ pub extern "C" fn space_contact_force_hunt_crossley(
             set_error(ERR_INVALID_ARGUMENT, "invalid contact force parameters");
             return Bool::FALSE;
         }
-        let depth = penetration.max(0.0);
-        let normal = stiffness * depth.powf(exponent);
-        let damping_force = damping * depth.powf(exponent) * penetration_rate.max(0.0);
-        write_out(
-            out_force,
-            ContactForceModel {
-                normal_force: normal,
-                damping_force,
-                total_force: normal + damping_force,
-            },
-        )
+        match mps_formula::spaceflight::dynamics::contact_force_hunt_crossley(
+            penetration,
+            penetration_rate,
+            stiffness,
+            damping,
+            exponent,
+        ) {
+            Some(value) => write_out(out_force, value),
+            None => {
+                set_error(ERR_INVALID_ARGUMENT, "invalid contact force parameters");
+                Bool::FALSE
+            }
+        }
     })
 }
 
@@ -151,16 +166,18 @@ pub extern "C" fn space_hall_thruster_performance(
             set_error(ERR_INVALID_ARGUMENT, "invalid Hall thruster parameters");
             return Bool::FALSE;
         }
-        let thrust = mass_flow_rate * exhaust_velocity;
-        write_out(
-            out_performance,
-            HallThrusterPerformance {
-                thrust,
-                specific_impulse: exhaust_velocity / standard_gravity,
-                efficiency: 0.5 * mass_flow_rate * exhaust_velocity * exhaust_velocity
-                    / input_power,
-            },
-        )
+        match mps_formula::spaceflight::propulsion::hall_thruster_performance(
+            mass_flow_rate,
+            exhaust_velocity,
+            input_power,
+            standard_gravity,
+        ) {
+            Some(value) => write_out(out_performance, value),
+            None => {
+                set_error(ERR_INVALID_ARGUMENT, "invalid Hall thruster parameters");
+                Bool::FALSE
+            }
+        }
     })
 }
 
@@ -182,14 +199,17 @@ pub extern "C" fn space_sabatier_methane_rate(
             set_error(ERR_INVALID_ARGUMENT, "invalid Sabatier parameters");
             return Bool::FALSE;
         }
-        let methane = co2_molar_rate.min(h2_molar_rate / 4.0) * conversion;
-        write_out(
-            out_rate,
-            ChemicalReactionRate {
-                reactant_rate: methane,
-                product_rate: methane,
-            },
-        )
+        match mps_formula::spaceflight::propulsion::sabatier_methane_rate(
+            co2_molar_rate,
+            h2_molar_rate,
+            conversion,
+        ) {
+            Some(value) => write_out(out_rate, value),
+            None => {
+                set_error(ERR_INVALID_ARGUMENT, "invalid Sabatier parameters");
+                Bool::FALSE
+            }
+        }
     })
 }
 
@@ -214,14 +234,19 @@ pub extern "C" fn space_solar_panel_power(
             set_error(ERR_INVALID_ARGUMENT, "invalid solar panel parameters");
             return Bool::FALSE;
         }
-        let incident = solar_flux * area * incidence_angle.cos().max(0.0);
-        write_out(
-            out_power,
-            SolarPanelPower {
-                incident_power: incident,
-                electrical_power: incident * efficiency * degradation,
-            },
-        )
+        match mps_formula::spaceflight::propulsion::solar_panel_power(
+            solar_flux,
+            area,
+            efficiency,
+            incidence_angle,
+            degradation,
+        ) {
+            Some(value) => write_out(out_power, value),
+            None => {
+                set_error(ERR_INVALID_ARGUMENT, "invalid solar panel parameters");
+                Bool::FALSE
+            }
+        }
     })
 }
 
@@ -241,6 +266,13 @@ pub extern "C" fn space_structural_natural_frequency(
             return invalid_nan("invalid structural frequency parameters");
         }
         clear_error();
-        mode_factor * (stiffness / mass).sqrt() / TAU
+        match mps_formula::spaceflight::dynamics::structural_natural_frequency(
+            stiffness,
+            mass,
+            mode_factor,
+        ) {
+            Some(value) => value,
+            None => invalid_nan("invalid structural frequency parameters"),
+        }
     })
 }

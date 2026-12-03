@@ -1,10 +1,10 @@
-//! Jean le Rond d'Alembert —— 贡献目录与公式实现。
+//! Jean le Rond d'Alembert — contribution catalogue and formula implementations.
 //!
-//! 达朗贝尔原理与达朗贝尔佯谬为代表公式。不引入 Rapier / `WorldHandle`。
+//! d'Alembert's principle and d'Alembert's paradox are the representative formulas. It does not touch Rapier / `WorldHandle`.
 
 use super::ScientistRecord;
 
-/// 本科学家的贡献记录。
+/// Contribution record of this scientist.
 #[allow(dead_code)]
 pub const SCIENTIST: ScientistRecord = ScientistRecord {
     id: "jean_le_rond_dalembert",
@@ -17,7 +17,7 @@ pub const SCIENTIST: ScientistRecord = ScientistRecord {
     key_constants: "d'Alembert operator □",
 };
 
-/// 该科学家名下的公式实现。
+/// Formula implementations under this scientist's name.
 pub mod formulas {
     use crate::math::finite_non_negative;
 

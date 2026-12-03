@@ -1,12 +1,12 @@
-//! Ludwig Boltzmann —— 贡献目录与公式实现。
+//! Ludwig Boltzmann — contribution catalogue and formula implementations.
 //!
-//! 本文件收录该科学家的里程碑式贡献，并承载其名下的公式实现
-//! （从原 `mps-formula` 域模块迁移而来；实现在此，域模块仅作
-//! `pub use` 重导出以保持 FFI/ABI 不变）。不引入 Rapier / `WorldHandle`。
+//! This file collects this scientist's milestone contributions and hosts the formula implementations under their name
+//! (migrated from the original `mps-formula` domain modules; the implementations live here, and the domain modules only
+//! re-export them with `pub use` so the FFI/ABI is unchanged). It does not touch Rapier / `WorldHandle`.
 
 use super::ScientistRecord;
 
-/// 本科学家的贡献记录。
+/// Contribution record of this scientist.
 #[allow(dead_code)]
 pub const SCIENTIST: ScientistRecord = ScientistRecord {
     id: "ludwig_boltzmann",
@@ -19,9 +19,10 @@ pub const SCIENTIST: ScientistRecord = ScientistRecord {
     key_constants: "k_B",
 };
 
-/// 该科学家名下的公式实现（从各域模块迁移而来）。
+/// Formulas attributed to this scientist (kept here as `pub use` forwards or as the
+/// single implementation when no topical module owns the law yet).
 pub mod formulas {
-    pub const G: f64 = 6.67430e-11;
+    pub const G: f64 = crate::constants::G;
     fn finite_4(a: f64, b: f64, c: f64, d: f64) -> bool {
         a.is_finite() && b.is_finite() && c.is_finite() && d.is_finite()
     }
@@ -232,14 +233,14 @@ pub mod formulas {
         None
     }
 
-    /// Helmholtz free energy — 见上文注释（re-export 用于路径稳定）。
+    /// Helmholtz free energy — see the note above (re-exported to keep the path stable).
     pub use crate::scientists::hermann_von_helmholtz::formulas::helmholtz_free_energy;
-    /// Enthalpy / Helmholtz / Gibbs free energy — 实现迁至
-    /// `scientists::willard_gibbs::formulas` 与
-    /// `scientists::hermann_von_helmholtz::formulas`；此处 `pub use` 重导出
-    /// 以保持 `mps_formula::scientists::ludwig_boltzmann::formulas::*` 路径稳定。
+    /// Enthalpy / Helmholtz / Gibbs free energy — the implementations moved to
+    /// `scientists::willard_gibbs::formulas` and
+    /// `scientists::hermann_von_helmholtz::formulas`; they are re-exported with `pub use` here
+    /// to keep the `mps_formula::scientists::ludwig_boltzmann::formulas::*` path stable.
     pub use crate::scientists::willard_gibbs::formulas::enthalpy;
-    /// Gibbs free energy — 见上文注释（re-export 用于路径稳定）。
+    /// Gibbs free energy — see the note above (re-exported to keep the path stable).
     pub use crate::scientists::willard_gibbs::formulas::gibbs_free_energy;
 
     /// Joule-Thomson effect — implementation moved to
@@ -248,14 +249,14 @@ pub mod formulas {
     pub use crate::scientists::james_thomson::formulas::joule_thomson_coefficient;
     pub use crate::scientists::james_thomson::formulas::joule_thomson_inversion_temperature;
 
-    /// Debye heat capacity — 实现迁至 `scientists::peter_debye::formulas`，
-    /// 此处 `pub use` 重导出以保持
-    /// `mps_formula::scientists::ludwig_boltzmann::formulas::*` 路径稳定。
+    /// Debye heat capacity — the implementation moved to `scientists::peter_debye::formulas`;
+    /// it is re-exported with `pub use` here to keep
+    /// the `mps_formula::scientists::ludwig_boltzmann::formulas::*` path stable.
     pub use crate::scientists::peter_debye::formulas::debye_heat_capacity_low_t;
 
-    /// Einstein heat capacity — 实现迁至
-    /// `scientists::albert_einstein::formulas`，此处 `pub use` 重导出以保持
-    /// `mps_formula::scientists::ludwig_boltzmann::formulas::*` 路径稳定。
+    /// Einstein heat capacity — the implementation moved to
+    /// `scientists::albert_einstein::formulas`; it is re-exported with `pub use` here to keep
+    /// the `mps_formula::scientists::ludwig_boltzmann::formulas::*` path stable.
     pub use crate::scientists::albert_einstein::formulas::einstein_heat_capacity;
 
     /// Carnot refrigeration coefficient of performance: COP = Tc / (Th - Tc)

@@ -1,5 +1,8 @@
+use crate::rapier::ffi::types::world_mut;
+
 use crate::rapier::error::{
-    ERR_INVALID_ARGUMENT, ERR_NOT_FOUND, ERR_NULL_POINTER, clear_error, ffi_guard, set_error,
+    ERR_CAPACITY, ERR_INVALID_ARGUMENT, ERR_NOT_FOUND, ERR_NULL_POINTER, clear_error, ffi_guard,
+    set_error,
 };
 use crate::rapier::ffi::finite_positive;
 use crate::rapier::ffi::{
@@ -12,6 +15,13 @@ use mps_formula::disciplines::mechanics::{
     compute_fluid_forces, navier_stokes_simplified_step, sph_estimate_density, sph_estimate_forces,
     sph_poly6_kernel, sph_spiky_gradient, sph_viscosity_laplacian,
 };
+
+/// Upper bound on the particle window a single SPH query may traverse.
+///
+/// The C ABI receives a bare pointer plus a count, so this is the only defence
+/// against a mismatched count turning into an unbounded read of the caller's
+/// buffer; real SPH neighbourhoods are orders of magnitude smaller.
+const MAX_SPH_PARTICLES: u32 = 1_048_576;
 
 /// # Safety
 ///
@@ -63,7 +73,7 @@ pub extern "C" fn fluid_apply_aabb_forces(
     out_report: *mut FluidForceReport,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -229,7 +239,8 @@ pub extern "C" fn fluid_sph_viscosity_laplacian(distance: f64, smoothing_radius:
 ///
 /// `particles` must point to `particle_count` `SphParticle` values (or be
 /// null when `particle_count` is 0); `out_density` must point to writable
-/// space for one `f64`.
+/// space for one `f64`. `particle_count` above 1 048 576 is rejected with
+/// `ERR_CAPACITY` instead of being walked.
 #[unsafe(no_mangle)]
 pub extern "C" fn fluid_sph_estimate_density(
     position: Vec3,
@@ -245,6 +256,10 @@ pub extern "C" fn fluid_sph_estimate_density(
         }
         if particles.is_null() && particle_count > 0 {
             set_error(ERR_NULL_POINTER, "SPH particle pointer is null");
+            return Bool::FALSE;
+        }
+        if particle_count > MAX_SPH_PARTICLES {
+            set_error(ERR_CAPACITY, "SPH particle count is too large");
             return Bool::FALSE;
         }
         // `from_raw_parts` requires a non-null (aligned) pointer even for
@@ -273,7 +288,8 @@ pub extern "C" fn fluid_sph_estimate_density(
 ///
 /// `particles` must point to `particle_count` `SphParticle` values (or be
 /// null when `particle_count` is 0); `out_report` must point to writable
-/// space for one `SphForceReport`.
+/// space for one `SphForceReport`. `particle_count` above 1 048 576 is
+/// rejected with `ERR_CAPACITY` instead of being walked.
 #[unsafe(no_mangle)]
 pub extern "C" fn fluid_sph_estimate_forces(
     particle: SphParticle,
@@ -289,6 +305,10 @@ pub extern "C" fn fluid_sph_estimate_forces(
     ffi_guard(Bool::FALSE, || {
         if particles.is_null() && particle_count > 0 {
             set_error(ERR_NULL_POINTER, "SPH particle pointer is null");
+            return Bool::FALSE;
+        }
+        if particle_count > MAX_SPH_PARTICLES {
+            set_error(ERR_CAPACITY, "SPH particle count is too large");
             return Bool::FALSE;
         }
         // See `fluid_sph_estimate_density`: `from_raw_parts` requires a

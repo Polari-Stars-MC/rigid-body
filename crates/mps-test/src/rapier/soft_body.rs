@@ -633,7 +633,7 @@ mod tests {
         world_destroy(world);
     }
 
-    // ── Phase 5c: 生物软体（复用 Phase 3 四面体 XPBD 体积约束）────────────────
+    // ── Phase 5c: biological soft body (reuses the Phase 3 tetrahedral XPBD volume constraint)────────────────
 
     #[test]
     fn soft_body_build_tetra_mesh_xpbd_holds_volume_under_gravity() {
@@ -801,7 +801,7 @@ mod tests {
         world_destroy(world);
     }
 
-    // ── Phase 5d: 区块破坏 → 软体重建联动 ──────────────────────────────────────
+    // ── Phase 5d: block destruction → soft-body rebuild coupling ──────────────────────────────────────
 
     #[test]
     fn soft_body_voxel_dig_removes_cell_particle_and_rebuilds_map() {
@@ -925,15 +925,15 @@ mod tests {
         world_destroy(world);
     }
 
-    // ── Phase 5f: 软体-刚体碰撞 ──────────────────────────────────────────────
-    // 一个自由软体质点从地面上方下落，启用碰撞耦合后，其 proxy 球体与静态半空间
-    // 地面发生接触，质点应停在地面之上（≈粒子半径），而非穿透。禁用碰撞时则继续
-    // 自由下落穿过地面。
+    // ── Phase 5f: soft-body/rigid-body collision ──────────────────────────────────────────────
+    // A free soft-body point falls from above the ground; with collision coupling enabled its proxy sphere contacts the static half-space
+    // ground, so the point should rest above the ground (≈ the particle radius) instead of passing through. With collisions disabled it keeps
+    // falling freely through the ground.
     #[test]
     fn soft_body_collision_stops_at_ground() {
         let world = make_world();
 
-        // 静态地面：Fixed 刚体 + 法线朝上的半空间（实体在 y<0，上方为空）。
+        // Static ground: Fixed rigid body + a half-space with its normal pointing up (solid below y<0, empty above).
         let ground_builder =
             mps_core::rapier::rigid_body::rigid_body_builder_create(BodyStatus::Fixed as u32);
         let ground = mps_core::rapier::rigid_body::rigid_body_builder_build(ground_builder);
@@ -951,7 +951,7 @@ mod tests {
             ground_handle,
         );
 
-        // 单个自由质点，初始在地面上方 y=2.0，无弹簧（仅受重力）。
+        // A single free point starting at y=2.0 above the ground, with no springs (gravity only).
         let id = soft_body_create(
             world,
             Vec3 {
@@ -976,14 +976,14 @@ mod tests {
             soft_body_get_particle(world, id, 0, &mut pos as *mut Vec3, std::ptr::null_mut()),
             Bool::TRUE
         );
-        // 地面在 y=0，粒子半径 0.5 → 静止位置应约 y≈0.5，且不得穿透到 y<0.4。
+        // The ground is at y=0 and the particle radius is 0.5 → the rest position should be about y≈0.5 and must not penetrate below y<0.4.
         assert!(
             pos.y > 0.4,
             "collision-coupled particle must rest above the ground, got y={}",
             pos.y
         );
 
-        // 对比：禁用碰撞后，质点应自由穿过地面（y 继续下降）。
+        // Contrast: with collisions disabled the point should pass freely through the ground (y keeps decreasing).
         assert_eq!(
             soft_body_enable_collision(world, id, 0.5, Bool::FALSE),
             Bool::TRUE
@@ -1197,9 +1197,9 @@ mod tests {
         world_destroy(world);
     }
 
-    // ── Phase 6: 布料拓扑（三角形面 + 结构边自动注册 + 弯曲约束）─────────────────
-    // 一个 2×1 的四边形布片 = (0,0)-(1,0)-(1,1)-(0,1)：两个三角形 + 四条边。
-    // 结构边由 add_triangle 自动去重注册；弯曲约束（对角线）由 add_bending 显式添加。
+    // ── Phase 6: cloth topology (triangle faces + automatic structural-edge registration + bending constraints)─────────────────
+    // A 2x1 quad cloth sheet = (0,0)-(1,0)-(1,1)-(0,1): two triangles + four edges.
+    // Structural edges are registered and deduplicated automatically by add_triangle; the bending constraint (diagonal) is added explicitly by add_bending.
     #[test]
     fn soft_body_cloth_topology_and_bending() {
         let world = make_world();
@@ -1215,7 +1215,7 @@ mod tests {
         );
         assert_ne!(id, u32::MAX);
 
-        // 4 个布料质点（pinned[0]=固定角，其余自由）。
+        // 4 cloth points (pinned[0] = the pinned corner, the rest free).
         assert_eq!(
             soft_body_add_particle(world, id, 0.0, 0.0, 0.0, 1.0, Bool::TRUE),
             0
@@ -1233,32 +1233,32 @@ mod tests {
             3
         );
 
-        // 两个三角形组成四边形。shared edge (0,2) 由 add_triangle 去重，故
-        // 结构边 = 5（(0,1)(1,2)(2,0)(2,3)(3,0)），再加 1 条弯曲边 (1,3) = 6，
-        // 恰好是 4 顶点的全部 6 条边（K4）。
+        // The two triangles form the quad. The shared edge (0,2) is deduplicated by add_triangle, so
+        // structural edges = 5 ((0,1)(1,2)(2,0)(2,3)(3,0)), plus 1 bending edge (1,3) = 6,
+        // exactly all 6 edges of the 4 vertices (K4).
         assert_eq!(soft_body_add_triangle(world, id, 0, 1, 2), Bool::TRUE);
         assert_eq!(soft_body_add_triangle(world, id, 0, 2, 3), Bool::TRUE);
 
-        // 弯曲约束：四边形另一条对角线 (1,3)（(0,2) 已是结构共享边，无需重复）。
+        // Bending constraint: the quad's other diagonal (1,3) ((0,2) is already a shared structural edge, no need to repeat it).
         assert_eq!(soft_body_add_bending(world, id, 1, 3), Bool::TRUE);
 
         let particle_count = soft_body_particle_count(world, id);
         assert_eq!(particle_count, 4);
 
-        // ── 三角形读回：2 个面 = 6 个 u32 ──
+        // ── Triangle read-back: 2 faces = 6 u32 values ──
         let tri_count = soft_body_read_triangles(world, id, std::ptr::null_mut(), 0);
         assert_eq!(tri_count, 2, "2 triangle faces expected");
         let mut tris = vec![0u32; (tri_count as usize) * 3];
         let read_tris = soft_body_read_triangles(world, id, tris.as_mut_ptr(), tris.len() as u32);
         assert_eq!(read_tris, 2);
 
-        // ── 边读回：5 条结构边 + 1 条弯曲边 = 6 条边 ──
+        // ── Edge read-back: 5 structural edges + 1 bending edge = 6 edges ──
         let edge_count = soft_body_read_edges(world, id, std::ptr::null_mut(), 0);
         assert_eq!(edge_count, 6, "5 structural + 1 bending edge");
         let mut edges = vec![0u32; (edge_count as usize) * 2];
         let read_edges = soft_body_read_edges(world, id, edges.as_mut_ptr(), edges.len() as u32);
         assert_eq!(read_edges, 6);
-        // 归一化为无序对，验证恰好是 K4 的全部 6 条边（去重生效，无重复）。
+        // Normalize to unordered pairs and verify these are exactly all 6 edges of K4 (deduplication works, no duplicates).
         let mut pairs: std::collections::HashSet<(u32, u32)> = std::collections::HashSet::new();
         for k in 0..6usize {
             let a = edges[k * 2];
@@ -1272,7 +1272,7 @@ mod tests {
                 .collect();
         assert_eq!(pairs, expected, "edge set must equal all 6 edges of K4");
 
-        // 未知 id 返回 0，不 panic。
+        // An unknown id returns 0 without panicking.
         assert_eq!(
             soft_body_read_triangles(world, u32::MAX, std::ptr::null_mut(), 0),
             0
@@ -1281,7 +1281,7 @@ mod tests {
         world_destroy(world);
     }
 
-    // ── Phase 6: 布料在重力下的悬垂（XPBD 求解器跑通，不发散）──────────────────
+    // ── Phase 6: cloth hanging under gravity (the XPBD solver runs and does not diverge)──────────────────
     #[test]
     fn soft_body_cloth_sags_under_gravity() {
         let world = make_world();
@@ -1297,7 +1297,7 @@ mod tests {
         );
         assert_ne!(id, u32::MAX);
 
-        // 6 个质点排成 3×2 网格在 y=2 平面，pin 顶部两个角。
+        // 6 points in a 3x2 grid on the y=2 plane, pinning the two top corners.
         let _p0 = soft_body_add_particle(world, id, -1.0, 2.0, 0.0, 1.0, Bool::TRUE);
         let _p1 = soft_body_add_particle(world, id, 1.0, 2.0, 0.0, 1.0, Bool::TRUE);
         let _p2 = soft_body_add_particle(world, id, -1.0, 1.0, 0.0, 1.0, Bool::FALSE);
@@ -1305,13 +1305,13 @@ mod tests {
         let _p4 = soft_body_add_particle(world, id, -1.0, 0.0, 0.0, 1.0, Bool::FALSE);
         let _p5 = soft_body_add_particle(world, id, 1.0, 0.0, 0.0, 1.0, Bool::FALSE);
 
-        // 4 个三角面覆盖网格。
+        // 4 triangle faces covering the grid.
         assert_eq!(soft_body_add_triangle(world, id, 0, 1, 3), Bool::TRUE);
         assert_eq!(soft_body_add_triangle(world, id, 0, 3, 2), Bool::TRUE);
         assert_eq!(soft_body_add_triangle(world, id, 1, 5, 3), Bool::TRUE);
         assert_eq!(soft_body_add_triangle(world, id, 3, 5, 4), Bool::TRUE);
 
-        // 启用 XPBD 求解器（布料用距离约束保形）。
+        // Enable the XPBD solver (cloth preserves shape via distance constraints).
         assert_eq!(
             soft_body_configure_solver(world, id, 1, 20, 0.0),
             Bool::TRUE
@@ -1321,7 +1321,7 @@ mod tests {
             world_step(world, 1.0 / 60.0);
         }
 
-        // 读回质点，确认：固定角不动、自由点有限且下垂、无 NaN/发散。
+        // Read the points back and confirm: the pinned corners do not move, the free points are finite and sag, no NaN/divergence.
         let count = soft_body_particle_count(world, id);
         let mut pos = vec![Vec3::default(); count as usize];
         let read =
@@ -1333,23 +1333,23 @@ mod tests {
                 "p{i} blew up"
             );
         }
-        // 固定角仍锚在 y≈2。
+        // The pinned corners are still anchored at y≈2.
         assert!((pos[0].y - 2.0).abs() < 1e-6, "pinned corner drifted");
         assert!((pos[1].y - 2.0).abs() < 1e-6, "pinned corner drifted");
-        // 底部自由点应下垂（y 明显低于 2）。
+        // The bottom free points should sag (y clearly below 2).
         assert!(pos[4].y < 1.5, "bottom row should sag below 1.5");
         assert!(pos[5].y < 1.5, "bottom row should sag below 1.5");
 
         world_destroy(world);
     }
 
-    // ── Phase 7: 风场把固定边的布料吹向侧向（纯外力，无新力学）─────────────────
+    // ── Phase 7: wind blows edge-pinned cloth sideways (pure external force, no new mechanics)─────────────────
     #[test]
     fn soft_body_wind_blows_cloth_sideways() {
         let world = make_world();
         assert!(!world.is_null());
 
-        // 无重力，纯风：布料应被恒定 wind accel 沿 +X 推出。
+        // No gravity, wind only: the cloth should be pushed along +X by the constant wind acceleration.
         let id = soft_body_create(
             world,
             Vec3 {
@@ -1360,8 +1360,8 @@ mod tests {
         );
         assert_ne!(id, u32::MAX);
 
-        // 5 个质点：仅 pin 左上角 p0，其余自由（软边以便迎风鼓起）。
-        // p0(-1,2) 固定；p1(1,2) p2(-1,0) p3(1,0) p4(0,1) 自由。
+        // 5 points: only the top-left corner p0 is pinned, the rest are free (soft edges so the cloth can billow).
+        // p0(-1,2) pinned; p1(1,2) p2(-1,0) p3(1,0) p4(0,1) free.
         let _p0 = soft_body_add_particle(world, id, -1.0, 2.0, 0.0, 1.0, Bool::TRUE);
         let _p1 = soft_body_add_particle(world, id, 1.0, 2.0, 0.0, 1.0, Bool::FALSE);
         let _p2 = soft_body_add_particle(world, id, -1.0, 0.0, 0.0, 1.0, Bool::FALSE);
@@ -1373,13 +1373,13 @@ mod tests {
         assert_eq!(soft_body_add_triangle(world, id, 3, 2, 4), Bool::TRUE);
         assert_eq!(soft_body_add_triangle(world, id, 2, 0, 4), Bool::TRUE);
 
-        // 软边（compliance > 0）让布料可迎风鼓起；仅 pin 一个角 → 整片被风吹向 +X。
+        // Soft edges (compliance > 0) let the cloth billow; pinning only one corner → the whole sheet is blown towards +X.
         assert_eq!(
             soft_body_configure_solver(world, id, 1, 20, 1e-2),
             Bool::TRUE
         );
 
-        // 启用 +X 风（10 m/s² 恒定加速度），无 drag 以便观察确定性位移。
+        // Enable +X wind (constant acceleration 10 m/s²), no drag so the displacement is deterministic.
         assert_eq!(
             soft_body_apply_wind(
                 world,
@@ -1404,7 +1404,7 @@ mod tests {
             soft_body_read_particles(world, id, pos.as_mut_ptr(), std::ptr::null_mut(), count);
         assert_eq!(read, count);
 
-        // 固定角不动。
+        // The pinned corner does not move.
         assert!(
             (pos[0].x + 1.0).abs() < 1e-6,
             "pinned corner must stay at x=-1"
@@ -1413,8 +1413,8 @@ mod tests {
             (pos[0].y - 2.0).abs() < 1e-6,
             "pinned corner must stay at y=2"
         );
-        // 无重力纯 +X 风下，整片布以单角铰接点像旗帜一样顺风扬起：
-        // 各自由质点有限、无发散，且整片质心明显顺风（x 正方向）漂移。
+        // Under +X wind with no gravity the sheet, hinged at one corner, lifts downwind like a flag:
+        // every free point stays finite with no divergence, and the whole sheet's centroid drifts clearly downwind (+x).
         let mut finite = true;
         let mut sum_x_end = 0.0;
         for (i, p) in pos.iter().enumerate() {
@@ -1422,35 +1422,35 @@ mod tests {
                 finite = false;
             }
             if i != 0 {
-                sum_x_end += p.x; // 跳过 pinned p0
+                sum_x_end += p.x; // skip the pinned p0
             }
         }
         assert!(finite, "some particle blew up");
-        // 自由质点初始 x 之和 = p1(1)+p2(-1)+p3(1)+p4(0) = 1.0；顺风后应 > 1.0。
+        // Sum of the free points' initial x = p1(1)+p2(-1)+p3(1)+p4(0) = 1.0; after the wind it should be > 1.0.
         assert!(
             sum_x_end > 1.0 + 0.3,
             "sheet should drift downwind (+X): sum_x={}",
             sum_x_end
         );
-        // 至少存在一个自由质点明显顺风超出初始最远 x=1.0。
+        // At least one free point must clearly move downwind beyond the initial maximum x=1.0.
         let max_x = pos[1..]
             .iter()
             .map(|p| p.x)
             .fold(f64::NEG_INFINITY, f64::max);
         assert!(max_x > 1.2, "a free particle should be blown past x=1.2");
-        // 动能应为正且有限（风吹动）。
+        // Kinetic energy should be positive and finite (the wind moves it).
         let ke = soft_body_kinetic_energy(world, id);
         assert!(
             ke.is_finite() && ke > 0.0,
             "kinetic energy should be positive & finite"
         );
-        // clear_wind 后动力学仍可继续（不报错）。
+        // After clear_wind the dynamics can still continue (no error).
         assert_eq!(soft_body_clear_wind(world, id), Bool::TRUE);
 
         world_destroy(world);
     }
 
-    // ── Phase 7: 休眠跳过积分 + 诊断读数（能量/体积）────────────────────────
+    // ── Phase 7: sleep skips integration + diagnostic readouts (energy/volume)────────────────────────
     #[test]
     fn soft_body_sleep_skips_integration_and_diagnostics() {
         let world = make_world();
@@ -1466,15 +1466,15 @@ mod tests {
         );
         assert_ne!(id, u32::MAX);
 
-        // 单个自由质点，无约束。
+        // A single free point with no constraints.
         let _p0 = soft_body_add_particle(world, id, 0.0, 10.0, 0.0, 1.0, Bool::FALSE);
 
-        // 初始：清醒、动能 0（静止）、体积 0（无四面体）。
+        // Initially: awake, kinetic energy 0 (at rest), volume 0 (no tetrahedron).
         assert_eq!(soft_body_is_sleeping(world, id), Bool::FALSE);
         assert_eq!(soft_body_kinetic_energy(world, id), 0.0);
         assert_eq!(soft_body_total_volume(world, id), 0.0);
 
-        // 让质点自由下落若干步。
+        // Let the point fall freely for several steps.
         for _ in 0..30 {
             world_step(world, 1.0 / 60.0);
         }
@@ -1484,7 +1484,7 @@ mod tests {
             "falling particle should gain kinetic energy"
         );
 
-        // 休眠：之后 step 不再改变位置。
+        // Sleep: subsequent steps no longer change the position.
         assert_eq!(soft_body_sleep(world, id), Bool::TRUE);
         assert_eq!(soft_body_is_sleeping(world, id), Bool::TRUE);
         let before = {
@@ -1507,7 +1507,7 @@ mod tests {
             "sleeping body must not move under step"
         );
 
-        // 唤醒后继续下落。
+        // After waking it continues to fall.
         assert_eq!(soft_body_wake(world, id), Bool::TRUE);
         assert_eq!(soft_body_is_sleeping(world, id), Bool::FALSE);
         for _ in 0..10 {
@@ -1520,7 +1520,7 @@ mod tests {
         };
         assert!(woken.y < before.y, "woken particle should resume falling");
 
-        // 未知 id 的睡眠/诊断查询返回 False/0 而不 panic。
+        // Sleep/diagnostic queries for an unknown id return False/0 without panicking.
         assert_eq!(soft_body_is_sleeping(world, u32::MAX), Bool::FALSE);
         assert_eq!(soft_body_sleep(world, u32::MAX), Bool::FALSE);
         assert_eq!(soft_body_kinetic_energy(world, u32::MAX), 0.0);
@@ -1528,13 +1528,13 @@ mod tests {
         world_destroy(world);
     }
 
-    // ── Phase 8: 锚定软体任意质点到刚体，质点刚性跟随刚体平移──────────────────
+    // ── Phase 8: anchor any soft-body point to a rigid body so it follows the body's translation rigidly──────────────────
     #[test]
     fn soft_body_attach_particle_follows_rigid_body_translation() {
         let world = make_world();
         assert!(!world.is_null());
 
-        // 一个匀速沿 +X 移动的刚体，初位置 x=5。
+        // A rigid body moving uniformly along +X, initial position x=5.
         let builder = rigid_body_builder_create(BodyStatus::Dynamic as u32);
         rigid_body_builder_set_translation(
             builder,
@@ -1556,7 +1556,7 @@ mod tests {
         let body_h = world_insert_rigid_body(world, body);
         assert_ne!(body_h, 0u64);
 
-        // 软体：单个自由质点，初始在 (5,0,0)（与刚体同位置，作为绑点）。
+        // Soft body: a single free point initially at (5,0,0) (same position as the body, used as the anchor point).
         let id = soft_body_create(
             world,
             Vec3 {
@@ -1569,7 +1569,7 @@ mod tests {
         let p0 = soft_body_add_particle(world, id, 5.0, 0.0, 0.0, 1.0, Bool::FALSE);
         assert_eq!(p0, 0);
 
-        // 把质点 0 锚定到刚体（绑点 = 质点当前世界位置）。
+        // Anchor point 0 to the rigid body (the anchor point = the point's current world position).
         assert_eq!(
             soft_body_attach_particle(
                 world,
@@ -1585,20 +1585,20 @@ mod tests {
             Bool::TRUE
         );
 
-        // 步进若干步：刚体应沿 +X 移动，质点需刚性跟随。
+        // Step several times: the body should move along +X and the point must follow rigidly.
         for _ in 0..30 {
             world_step(world, 1.0 / 60.0);
         }
 
         let tx = rigid_body_get_translation(world, body_h);
-        // 刚体已平移：x ≈ 5 + 30/60 = 5.5。
+        // The body has translated: x ≈ 5 + 30/60 = 5.5.
         assert!(
             tx.x > 5.3 && tx.x < 5.7,
             "rigid body should have moved: tx.x={}",
             tx.x
         );
 
-        // 绑定的质点应跟随刚体（位置 ≈ 刚体翻译，有限且不发散）。
+        // The anchored point should follow the body (position ≈ the body's translation, finite and not diverging).
         let count = soft_body_particle_count(world, id);
         let mut pos = vec![Vec3::default(); count as usize];
         let read =
@@ -1618,7 +1618,7 @@ mod tests {
             tx.y
         );
 
-        // 解绑后质点恢复自由（不再强制贴合刚体）。
+        // After detaching, the point is free again (no longer forced to match the body).
         assert_eq!(soft_body_detach_particle(world, id, 0), Bool::TRUE);
         world_step(world, 1.0 / 60.0);
         let count2 = soft_body_particle_count(world, id);
@@ -1633,7 +1633,7 @@ mod tests {
         world_destroy(world);
     }
 
-    // ── Phase 8: 非法参数返回 False 而不 panic──────────────────────────────
+    // ── Phase 8: invalid parameters return False instead of panicking──────────────────────────────
     #[test]
     fn soft_body_attach_particle_rejects_invalid_args() {
         let world = make_world();
@@ -1649,7 +1649,7 @@ mod tests {
         assert_ne!(id, u32::MAX);
         let _p0 = soft_body_add_particle(world, id, 0.0, 0.0, 0.0, 1.0, Bool::FALSE);
 
-        // 不存在的 body → False。
+        // Nonexistent body → False.
         assert_eq!(
             soft_body_attach_particle(
                 world,
@@ -1664,7 +1664,7 @@ mod tests {
             ),
             Bool::FALSE
         );
-        // 越界 particle → False。
+        // Out-of-range particle → False.
         assert_eq!(
             soft_body_attach_particle(
                 world,
@@ -1679,19 +1679,19 @@ mod tests {
             ),
             Bool::FALSE
         );
-        // 越界 detach particle → False。
+        // Out-of-range detach particle → False.
         assert_eq!(soft_body_detach_particle(world, id, 99), Bool::FALSE);
 
         world_destroy(world);
     }
 
-    // ── Phase 9: 撕裂 — 应变超阈值的边被移除、破损面被删─────────────────────────
+    // ── Phase 9: tearing - edges over the strain threshold are removed and broken faces deleted─────────────────────────
     #[test]
     fn soft_body_tears_when_strain_exceeds_threshold() {
         let world = make_world();
         assert!(!world.is_null());
 
-        // 无重力，纯外力把自由点往下猛拉，确保边被过度拉伸。
+        // No gravity; a pure external force yanks the free points down hard so the edges are over-stretched.
         let id = soft_body_create(
             world,
             Vec3 {
@@ -1702,34 +1702,34 @@ mod tests {
         );
         assert_ne!(id, u32::MAX);
 
-        // 6 个质点 3×2 网格在 y=2 平面；pin 顶部两角 p0,p1，其余自由。
+        // 6 points in a 3x2 grid on the y=2 plane; pin the two top corners p0,p1, the rest free.
         let _p0 = soft_body_add_particle(world, id, -1.0, 2.0, 0.0, 1.0, Bool::TRUE);
         let _p1 = soft_body_add_particle(world, id, 1.0, 2.0, 0.0, 1.0, Bool::TRUE);
         let _p2 = soft_body_add_particle(world, id, -1.0, 1.0, 0.0, 1.0, Bool::FALSE);
         let _p3 = soft_body_add_particle(world, id, 1.0, 1.0, 0.0, 1.0, Bool::FALSE);
         let _p4 = soft_body_add_particle(world, id, -1.0, 0.0, 0.0, 1.0, Bool::FALSE);
         let _p5 = soft_body_add_particle(world, id, 1.0, 0.0, 0.0, 1.0, Bool::FALSE);
-        // 4 个三角面（边自动成为 distance constraints）。
+        // 4 triangle faces (the edges automatically become distance constraints).
         assert_eq!(soft_body_add_triangle(world, id, 0, 1, 3), Bool::TRUE);
         assert_eq!(soft_body_add_triangle(world, id, 0, 3, 2), Bool::TRUE);
         assert_eq!(soft_body_add_triangle(world, id, 1, 5, 3), Bool::TRUE);
         assert_eq!(soft_body_add_triangle(world, id, 3, 5, 4), Bool::TRUE);
-        // XPBD 求解器。
+        // XPBD solver.
         assert_eq!(
             soft_body_configure_solver(world, id, 1, 20, 0.0),
             Bool::TRUE
         );
 
-        // 开撕裂，阈值极低（1% 应变即断）。
+        // Enable tearing with a very low threshold (1% strain breaks).
         assert_eq!(soft_body_set_tear_strain(world, id, 0.01, 1), Bool::TRUE);
 
-        // 记录初始边数（springs+distance_constraints）和面数。
+        // Record the initial edge count (springs + distance_constraints) and face count.
         let edges0 = soft_body_read_edges(world, id, std::ptr::null_mut(), 1024);
         assert!(edges0 > 0);
         let tris0 = soft_body_read_triangles(world, id, std::ptr::null_mut(), 1024);
         assert!(tris0 > 0);
 
-        // 极端重力把自由点往下拽，边迅速超阈值被撕裂。
+        // Extreme gravity drags the free points down and the edges quickly exceed the threshold and tear.
         soft_body_set_gravity(
             world,
             id,
@@ -1745,7 +1745,7 @@ mod tests {
 
         let edges1 = soft_body_read_edges(world, id, std::ptr::null_mut(), 1024);
         let tris1 = soft_body_read_triangles(world, id, std::ptr::null_mut(), 1024);
-        // 撕裂后：边和面应减少（至少断开若干边）。
+        // After tearing: edges and faces should decrease (at least several edges break).
         assert!(
             edges1 < edges0,
             "tearing should remove over-stretched edges: {edges1} >= {edges0}"
@@ -1754,7 +1754,7 @@ mod tests {
             tris1 < tris0,
             "torn faces should be dropped: {tris1} >= {tris0}"
         );
-        // 质点仍在、有限。
+        // The points are still there and finite.
         let count = soft_body_particle_count(world, id);
         let mut pos = vec![Vec3::default(); count as usize];
         let read =
@@ -1767,7 +1767,7 @@ mod tests {
             );
         }
 
-        // 关闭撕裂后不应再断边（剩余边保持稳定）。
+        // With tearing off no more edges should break (the remaining edges stay stable).
         assert_eq!(soft_body_set_tear_strain(world, id, 0.0, 0), Bool::TRUE);
         let edges2 = soft_body_read_edges(world, id, std::ptr::null_mut(), 1024);
         for _ in 0..30 {
@@ -1782,7 +1782,7 @@ mod tests {
         world_destroy(world);
     }
 
-    // ── Phase 9: 撕裂非法/未知参数返回 False 而不 panic─────────────────────────
+    // ── Phase 9: tearing with invalid/unknown parameters returns False instead of panicking─────────────────────────
     #[test]
     fn soft_body_set_tear_strain_rejects_invalid_args() {
         let world = make_world();
@@ -1798,23 +1798,23 @@ mod tests {
         assert_ne!(id, u32::MAX);
         let _p = soft_body_add_particle(world, id, 0.0, 0.0, 0.0, 1.0, Bool::FALSE);
 
-        // 未知 id → False。
+        // Unknown id → False.
         assert_eq!(
             soft_body_set_tear_strain(world, u32::MAX, 0.5, 1),
             Bool::FALSE
         );
-        // 非有限阈值 → False。
+        // Non-finite threshold → False.
         assert_eq!(
             soft_body_set_tear_strain(world, id, f64::NAN, 1),
             Bool::FALSE
         );
-        // 合法调用 → True，且未 panic。
+        // A valid call → True, with no panic.
         assert_eq!(soft_body_set_tear_strain(world, id, 0.3, 1), Bool::TRUE);
 
         world_destroy(world);
     }
 
-    // ── Phase 27: 应力/能量撕裂准则（断裂力学）─────────────────────────────────
+    // ── Phase 27: stress/energy tearing criteria (fracture mechanics)─────────────────────────────────
     #[test]
     fn soft_body_tears_by_stress_and_energy_criteria() {
         let world = make_world();
@@ -1874,7 +1874,7 @@ mod tests {
         world_destroy(world);
     }
 
-    // ── Phase 27: 体级正交各向异性刚度（沿主轴更硬）────────────────────────────
+    // ── Phase 27: body-level orthotropic stiffness (stiffer along the principal axes)────────────────────────────
     #[test]
     fn soft_body_anisotropy_stiffens_along_principal_axis() {
         let world = make_world();
@@ -1956,7 +1956,7 @@ mod tests {
         world_destroy(world);
     }
 
-    // ── Phase 27: 黏弹性（率相关）本构 — 快拉比慢拉更硬、下坠更少 ──────────────────
+    // ── Phase 27: viscoelastic (rate-dependent) constitutive law - a fast pull is stiffer and sags less──────────────────
     #[test]
     fn soft_body_viscoelastic_rate_stiffening() {
         let world = make_world();
@@ -2028,7 +2028,7 @@ mod tests {
         world_destroy(world);
     }
 
-    // ── Phase 27: 温度场 — 升温使静止长度膨胀 + 刚度软化 → 同载下拉伸更多 ────────
+    // ── Phase 27: temperature field - heating expands the rest length + softens stiffness → more stretch under the same load────────
     #[test]
     fn soft_body_thermal_field_expands_and_softens() {
         let world = make_world();
@@ -2100,7 +2100,7 @@ mod tests {
         world_destroy(world);
     }
 
-    // ── Phase 27 (B7): 真表面网格读数 — 顶点数=粒子数、面数=三角面数（替代逐质点球近似）
+    // ── Phase 27 (B7): true surface-mesh readout - vertex count = particle count, face count = triangle face count (replacing the per-point sphere approximation)
     #[test]
     fn soft_body_read_surface_mesh_matches_particles_and_triangles() {
         let world = make_world();
@@ -2113,7 +2113,7 @@ mod tests {
                 z: 0.0,
             },
         );
-        // 4 粒子 + 2 三角面，构成一个软布片。
+        // 4 particles + 2 triangles forming one soft cloth sheet.
         let _p0 = soft_body_add_particle(world, id, 0.0, 0.0, 0.0, 1.0, Bool::FALSE);
         let _p1 = soft_body_add_particle(world, id, 1.0, 0.0, 0.0, 1.0, Bool::FALSE);
         let _p2 = soft_body_add_particle(world, id, 0.0, 1.0, 0.0, 1.0, Bool::FALSE);
@@ -2126,7 +2126,7 @@ mod tests {
         assert_eq!(npart, 4);
         assert_eq!(ntri, 2);
 
-        // 查询尺寸：返回顶点数；面数由独立函数给出。
+        // Query the sizes: the vertex count is returned; the face count comes from a separate function.
         let vret = soft_body_read_surface_mesh(
             world,
             id,
@@ -2142,7 +2142,7 @@ mod tests {
             "surface triangles must equal triangle count"
         );
 
-        // 读回实际顶点 + 面索引，核对数量与内容一致。
+        // Read back the actual vertices + face indices and check the counts and contents agree.
         let mut verts: Vec<f64> = vec![0.0; (npart as usize) * 3];
         let mut tris: Vec<u32> = vec![0; (ntri as usize) * 3];
         let vret2 = soft_body_read_surface_mesh(
@@ -2155,12 +2155,12 @@ mod tests {
         );
         assert_eq!(vret2, npart);
         assert_eq!(soft_body_read_surface_triangle_count(world, id), ntri);
-        // 顶点 p0=(0,0,0)：前 3 个 f64 应为 0,0,0。
+        // Vertex p0=(0,0,0): the first 3 f64 values should be 0,0,0.
         assert!((verts[0].abs() < 1e-9) && (verts[1].abs() < 1e-9) && (verts[2].abs() < 1e-9));
-        // 面索引与 add_triangle 写入一致。
+        // The face indices match what add_triangle wrote.
         assert_eq!((tris[0], tris[1], tris[2]), (0, 1, 2));
 
-        // 坏参守卫：未知 id → 0 顶点，且面数函数返回 0。
+        // Bad-argument guard: unknown id → 0 vertices, and the face-count function returns 0.
         assert_eq!(
             soft_body_read_surface_mesh(
                 world,
@@ -2176,16 +2176,16 @@ mod tests {
         world_destroy(world);
     }
 
-    // ── Phase 27 (B8): 隐式 (backward-Euler) 比较路径 — 刚弹簧下显式爆炸、隐式有界 ─────
+    // ── Phase 27 (B8): implicit (backward-Euler) comparison path - explicit explodes under stiff springs, implicit stays bounded ─────
     #[test]
     fn implicit_euler_stays_bounded_where_explicit_blows_up() {
-        // 两根高刚度弹簧把质点从固定锚点往下吊（重力下垂）。显式半隐式欧拉在
-        // k 足够大 / dt 足够大时能量发散（位置非有限或飞出），而隐式 backward-Euler
-        // 无条件稳定，应保持在锚点附近的有界区域。
+        // Two high-stiffness springs hang a point from a fixed anchor (sagging under gravity). Explicit semi-implicit Euler diverges
+        // in energy once k is large enough / dt large enough (positions become non-finite or fly off), while implicit backward-Euler
+        // is unconditionally stable and should stay in a bounded region near the anchor.
         let world = make_world();
         assert!(!world.is_null());
 
-        // 显式路径：高刚度 mass-spring 链。
+        // Explicit path: a high-stiffness mass-spring chain.
         let exp = soft_body_create(
             world,
             Vec3 {
@@ -2194,8 +2194,8 @@ mod tests {
                 z: 0.0,
             },
         );
-        let e_a = soft_body_add_particle(world, exp, 0.0, 0.0, 0.0, 1.0, Bool::FALSE); // 自由
-        let e_b = soft_body_add_particle(world, exp, 0.0, 0.0, 0.0, 0.0, Bool::TRUE); // 锚定
+        let e_a = soft_body_add_particle(world, exp, 0.0, 0.0, 0.0, 1.0, Bool::FALSE); // free
+        let e_b = soft_body_add_particle(world, exp, 0.0, 0.0, 0.0, 0.0, Bool::TRUE); // anchored
         soft_body_add_spring(world, exp, e_a, e_b, 5.0e4, 0.0);
         let exp_y0 = {
             let mut pos: Vec<Vec3> = vec![Vec3::default(); 1];
@@ -2203,7 +2203,7 @@ mod tests {
             pos[0].y
         };
 
-        // 隐式路径：同样的设置。
+        // Implicit path: the same setup.
         let imp = soft_body_create(
             world,
             Vec3 {
@@ -2232,7 +2232,7 @@ mod tests {
         let mut ipos: Vec<Vec3> = vec![Vec3::default(); 1];
         soft_body_read_particles(world, imp, ipos.as_mut_ptr(), std::ptr::null_mut(), 1);
 
-        // 隐式路径：位置有限且相对初始下垂量有界（不会飞到无穷远）。
+        // Implicit path: positions are finite and bounded relative to the initial sag (they do not fly off to infinity).
         assert!(ipos[0].y.is_finite(), "implicit position must stay finite");
         assert!(
             (ipos[0].y - imp_y0).abs() < 5.0,
@@ -2240,10 +2240,10 @@ mod tests {
             (ipos[0].y - imp_y0).abs()
         );
 
-        // 对比：显式路径在此刚度下应已发散（非有限或远超隐式），以此证明隐式比较路径的价值。
-        // 若显式恰好也稳定，则仅断言隐式有界即可（不强制显式失败）。
-        // 显式发散（NaN/inf）本身即证明隐式比较路径的必要性；若显式恰好也有限，
-        // 则断言它不会比隐式更稳定（同样刚度下隐式不应差于显式）。
+        // Contrast: the explicit path should already have diverged at this stiffness (non-finite or far beyond the implicit one), proving the value of the implicit comparison path.
+        // If the explicit path happens to be stable too, asserting only that the implicit one is bounded is enough (explicit failure is not forced).
+        // Explicit divergence (NaN/inf) is itself proof that the implicit comparison path is necessary; if the explicit path happens to be finite too,
+        // assert that it is not more stable than the implicit one (the implicit must not be worse than the explicit at the same stiffness).
         if epos[0].y.is_finite() {
             assert!(
                 (epos[0].y - exp_y0).abs() >= (ipos[0].y - imp_y0).abs() - 1e-6,
@@ -2253,14 +2253,14 @@ mod tests {
         world_destroy(world);
     }
 
-    // ── Phase 10: 塑性 — 超过屈服应变的边把形变永久冻入 rest_length─────────────
+    // ── Phase 10: plasticity - edges past the yield strain freeze their deformation into rest_length permanently─────────────
     #[test]
     fn soft_body_plasticity_freezes_deformation() {
-        // 观测方式：一个被弹簧从顶部锚点拽住的自由质点，在重力下垂。
-        //   * 弹性（无塑性）：弹簧始终拉回，节点停在靠近原长处（下坠少）。
-        //   * 塑性（creep=1, yield 很小）：弹簧一旦超屈服就永久把 rest_length 拉到
-        //     当前长度，弹簧"放弃"回拉 → 节点持续下坠得更远、更深。
-        // 两者都用 soft_body_read_particles 读位置（不依赖内部字段）。
+        // How it is observed: a free point held by a spring from a top anchor sags under gravity.
+        //   * elastic (no plasticity): the spring always pulls back, so the node stops near its rest length (little sag).
+        //   * plastic (creep=1, tiny yield): as soon as the spring exceeds the yield it permanently drags rest_length to
+        //     the current length and the spring "gives up" pulling back → the node keeps sagging farther and deeper.
+        // Both read positions with soft_body_read_particles (no reliance on internal fields).
         fn sag(plastic: bool) -> f64 {
             let world = make_world();
             assert!(!world.is_null());
@@ -2273,7 +2273,7 @@ mod tests {
                 },
             );
             assert_ne!(id, u32::MAX);
-            // 关闭世界重力，仅用软体自身重力驱动下坠。
+            // Turn world gravity off and drive the sag with the soft body's own gravity only.
             assert_eq!(
                 soft_body_set_gravity(
                     world,
@@ -2286,7 +2286,7 @@ mod tests {
                 ),
                 Bool::TRUE
             );
-            // 锚点 p0 钉在 y=10；自由质点 p1 从 y=9 出发（初始弹簧长≈1）。
+            // The anchor p0 is pinned at y=10; the free point p1 starts at y=9 (initial spring length ≈1).
             let _a = soft_body_add_particle(world, id, 0.0, 10.0, 0.0, 1.0, Bool::TRUE);
             let _b = soft_body_add_particle(world, id, 0.0, 9.0, 0.0, 1.0, Bool::FALSE);
             assert_eq!(
@@ -2313,7 +2313,7 @@ mod tests {
 
         let y_elastic = sag(false);
         let y_plastic = sag(true);
-        // 塑性让弹簧"放弃回拉"，自由节点下坠更深（y 更小）。
+        // Plasticity makes the spring "give up pulling back", so the free node sags deeper (smaller y).
         assert!(
             y_plastic < y_elastic - 0.5,
             "plasticity should let the node sag much further: plastic={y_plastic} elastic={y_elastic}"
@@ -2321,7 +2321,7 @@ mod tests {
         assert!(y_plastic.is_finite() && y_elastic.is_finite());
     }
 
-    // ── Phase 10: 塑性非法/未知参数返回 False 而不 panic─────────────────────────
+    // ── Phase 10: plasticity with invalid/unknown parameters returns False instead of panicking─────────────────────────
     #[test]
     fn soft_body_set_plasticity_rejects_invalid_args() {
         let world = make_world();
@@ -2337,12 +2337,12 @@ mod tests {
         assert_ne!(id, u32::MAX);
         let _p = soft_body_add_particle(world, id, 0.0, 0.0, 0.0, 1.0, Bool::FALSE);
 
-        // 未知 id → False。
+        // Unknown id → False.
         assert_eq!(
             soft_body_set_plasticity(world, u32::MAX, 0.1, 0.5, 1),
             Bool::FALSE
         );
-        // 非有限参数 → False。
+        // Non-finite parameters → False.
         assert_eq!(
             soft_body_set_plasticity(world, id, f64::NAN, 0.5, 1),
             Bool::FALSE
@@ -2351,12 +2351,12 @@ mod tests {
             soft_body_set_plasticity(world, id, 0.1, f64::INFINITY, 1),
             Bool::FALSE
         );
-        // 合法调用 → True，且未 panic。
+        // A valid call → True, with no panic.
         assert_eq!(
             soft_body_set_plasticity(world, id, 0.05, 1.0, 1),
             Bool::TRUE
         );
-        // 关闭（enabled=0）→ True，且不再塑性化。
+        // Disabling (enabled=0) → True, and no further plastic deformation.
         assert_eq!(
             soft_body_set_plasticity(world, id, 0.05, 1.0, 0),
             Bool::TRUE
@@ -2365,10 +2365,10 @@ mod tests {
         world_destroy(world);
     }
 
-    // ── Phase 11: 充气 — 闭合三角网格被内部气压吹胀（半径增大）─────────────────
+    // ── Phase 11: inflation - a closed triangle mesh is inflated by internal pressure (radius grows)─────────────────
     #[test]
     fn soft_body_pressure_inflates_closed_mesh() {
-        // 八面体（6 顶点、8 三角面）闭合壳，无重力，开启气压后半径应增大。
+        // A closed octahedron shell (6 vertices, 8 triangle faces), no gravity; with pressure on, the radius should grow.
         fn mean_radius(pressure: Option<f64>) -> f64 {
             let world = make_world();
             assert!(!world.is_null());
@@ -2381,7 +2381,7 @@ mod tests {
                 },
             );
             assert_ne!(id, u32::MAX);
-            // 无重力。
+            // No gravity.
             assert_eq!(
                 soft_body_set_gravity(
                     world,
@@ -2394,7 +2394,7 @@ mod tests {
                 ),
                 Bool::TRUE
             );
-            // 八面体顶点（±1,0,0）(0,±1,0) (0,0,±1)。
+            // Octahedron vertices (±1,0,0) (0,±1,0) (0,0,±1).
             let v = [
                 (1.0, 0.0, 0.0),
                 (-1.0, 0.0, 0.0),
@@ -2406,7 +2406,7 @@ mod tests {
             for (x, y, z) in v {
                 let _ = soft_body_add_particle(world, id, x, y, z, 1.0, Bool::FALSE);
             }
-            // 8 个三角面（带符号顺序使法向一致）。
+            // 8 triangle faces (ordered with signs so the normals are consistent).
             let faces = [
                 (0, 2, 4),
                 (2, 1, 4),
@@ -2430,7 +2430,7 @@ mod tests {
             let mut pos = vec![Vec3::default(); count as usize];
             let _r =
                 soft_body_read_particles(world, id, pos.as_mut_ptr(), std::ptr::null_mut(), count);
-            // 质心 + 平均半径。
+            // Centroid + mean radius.
             let mut cx = 0.0;
             let mut cy = 0.0;
             let mut cz = 0.0;
@@ -2457,14 +2457,14 @@ mod tests {
 
         let r_no_pressure = mean_radius(None);
         let r_pressurized = mean_radius(Some(2.0));
-        // 气压把闭合壳吹胀 → 半径明显大于静止（≈1.0）。
+        // Pressure inflates the closed shell → the radius is clearly larger than at rest (≈1.0).
         assert!(
             r_pressurized > r_no_pressure + 0.1,
             "pressure should inflate the mesh: pressurized={r_pressurized} baseline={r_no_pressure}"
         );
     }
 
-    // ── Phase 11: 气压非法/未知参数返回 False 而不 panic─────────────────────────
+    // ── Phase 11: pressure with invalid/unknown parameters returns False instead of panicking─────────────────────────
     #[test]
     fn soft_body_set_pressure_rejects_invalid_args() {
         let world = make_world();
@@ -2480,23 +2480,23 @@ mod tests {
         assert_ne!(id, u32::MAX);
         let _p = soft_body_add_particle(world, id, 0.0, 0.0, 0.0, 1.0, Bool::FALSE);
 
-        // 未知 id → False。
+        // Unknown id → False.
         assert_eq!(soft_body_set_pressure(world, u32::MAX, 1.0), Bool::FALSE);
-        // 非有限气压 → False。
+        // Non-finite pressure → False.
         assert_eq!(soft_body_set_pressure(world, id, f64::NAN), Bool::FALSE);
-        // 合法调用 → True，且未 panic。
+        // A valid call → True, with no panic.
         assert_eq!(soft_body_set_pressure(world, id, 1.5), Bool::TRUE);
-        // 关闭（<=0）→ True，且不再充气。
+        // Disabling (<=0) → True, and no further inflation.
         assert_eq!(soft_body_set_pressure(world, id, 0.0), Bool::TRUE);
 
         world_destroy(world);
     }
 
-    // ── Phase 12: 自碰撞 — 紧密堆叠的自由质点保持分离(不穿透)────────────────────
+    // ── Phase 12: self-collision - tightly stacked free points stay apart (no penetration)────────────────────
     #[test]
     fn soft_body_self_collision_keeps_particles_separated() {
-        // 10 个自由质点在竖直方向密集堆叠 + 重力。无自碰撞时全部塌缩到同一点;
-        // 开启自碰撞(半径 r)后任意两点最小间距应 >= ~2r。
+        // 10 free points densely stacked vertically + gravity. Without self-collision they all collapse to one point;
+        // with self-collision on (radius r) the minimum distance between any two points should be >= ~2r.
         const N: usize = 10;
         const R: f64 = 0.25;
         fn min_pair_dist(self_col: bool) -> f64 {
@@ -2512,7 +2512,7 @@ mod tests {
             );
             assert_ne!(id, u32::MAX);
             for i in 0..N {
-                // 竖直堆叠,间距 0.1 (< 2R),重力下会塌缩。
+                // Vertical stack with spacing 0.1 (< 2R), which collapses under gravity.
                 let _ =
                     soft_body_add_particle(world, id, 0.0, (i as f64) * 0.1, 0.0, 1.0, Bool::FALSE);
             }
@@ -2544,19 +2544,19 @@ mod tests {
 
         let sep_off = min_pair_dist(false);
         let sep_on = min_pair_dist(true);
-        // 无自碰撞:塌缩到几乎重合(间距远小于 2R)。
+        // No self-collision: they collapse to almost coincident (spacing far below 2R).
         assert!(
             sep_off < R,
             "no self-collision should let them collapse, got {sep_off}"
         );
-        // 有自碰撞:最小间距应被推到接近 2R 甚至更大。
+        // With self-collision: the minimum spacing should be pushed to near 2R or more.
         assert!(
             sep_on >= 2.0 * R - 1e-3,
             "self-collision should keep particles >= 2R apart: sep_on={sep_on} R={R}"
         );
     }
 
-    // ── Phase 12: 自碰撞非法/未知参数返回 False 而不 panic───────────────────────
+    // ── Phase 12: self-collision with invalid/unknown parameters returns False instead of panicking───────────────────────
     #[test]
     fn soft_body_set_self_collision_rejects_invalid_args() {
         let world = make_world();
@@ -2572,17 +2572,17 @@ mod tests {
         assert_ne!(id, u32::MAX);
         let _p = soft_body_add_particle(world, id, 0.0, 0.0, 0.0, 1.0, Bool::FALSE);
 
-        // 未知 id → False。
+        // Unknown id → False.
         assert_eq!(
             soft_body_set_self_collision(world, u32::MAX, 0.2, 0.0),
             Bool::FALSE
         );
-        // 非有限 → False。
+        // Non-finite → False.
         assert_eq!(
             soft_body_set_self_collision(world, id, f64::NAN, 0.0),
             Bool::FALSE
         );
-        // radius <= 0 → False (且保持关闭)。
+        // radius <= 0 → False (and it stays disabled).
         assert_eq!(
             soft_body_set_self_collision(world, id, 0.0, 0.0),
             Bool::FALSE
@@ -2592,7 +2592,7 @@ mod tests {
             soft_body_set_self_collision(world, id, 0.2, -1.0),
             Bool::FALSE
         );
-        // 合法 → True，且未 panic。
+        // Valid → True, with no panic.
         assert_eq!(
             soft_body_set_self_collision(world, id, 0.2, 0.0),
             Bool::TRUE
@@ -2601,11 +2601,11 @@ mod tests {
         world_destroy(world);
     }
 
-    // ── Phase 13: 运行时改弹簧刚度 → 高刚度下垂更少 ──────────────────────────────
+    // ── Phase 13: runtime spring-stiffness change → higher stiffness sags less ──────────────────────────────
     #[test]
     fn soft_body_set_spring_stiffness_reduces_sag() {
-        // MassSpring 链:固定端点 + 3 个自由点,单条弹簧(index 0)把端点连到链。
-        // 低刚度下垂多,运行时改高刚度后下垂更少。
+        // MassSpring chain: a fixed end + 3 free points, with a single spring (index 0) connecting the end to the chain.
+        // Low stiffness sags a lot; after raising the stiffness at runtime it sags less.
         fn max_sag(stiff: f64) -> f64 {
             let world = make_world();
             assert!(!world.is_null());
@@ -2622,11 +2622,11 @@ mod tests {
             for i in 1..4 {
                 let _ = soft_body_add_particle(world, id, i as f64, 5.0, 0.0, 1.0, Bool::FALSE);
             }
-            // 全链初刚度 200。
+            // Initial stiffness of the whole chain: 200.
             for i in 0..3 {
                 let _ = soft_body_add_spring(world, id, i, i + 1, 200.0, 5.0);
             }
-            // 运行时把第 0 条弹簧改为给定刚度。
+            // Change spring 0 to the given stiffness at runtime.
             assert_eq!(
                 soft_body_set_spring_stiffness(world, id, 0, stiff),
                 Bool::TRUE
@@ -2634,7 +2634,7 @@ mod tests {
             for _ in 0..200 {
                 world_step(world, 1.0 / 60.0);
             }
-            // 读自由点最低 y(锚点在 y=5,重力向下,越软越低)。
+            // Read the lowest y of the free points (anchor at y=5, gravity down, the softer the lower).
             let count = soft_body_particle_count(world, id);
             let mut pos = vec![Vec3::default(); count as usize];
             let _r =
@@ -2649,14 +2649,14 @@ mod tests {
             min_y
         }
 
-        let sag_soft = max_sag(20.0); // 软
-        let sag_stiff = max_sag(5000.0); // 硬
+        let sag_soft = max_sag(20.0); // soft
+        let sag_stiff = max_sag(5000.0); // stiff
         assert!(
             sag_stiff > sag_soft,
             "stiffer spring should hold the chain higher: soft={sag_soft} stiff={sag_stiff}"
         );
 
-        // 非法参数:未知 id / 越界 index / 负刚度 → False。
+        // Invalid parameters: unknown id / out-of-range index / negative stiffness → False.
         let world = make_world();
         assert!(!world.is_null());
         let id = soft_body_create(world, Vec3::default());
@@ -2680,12 +2680,12 @@ mod tests {
         world_destroy(world);
     }
 
-    // ── Phase 13: 运行时改 XPBD 距离约束柔度 → 高柔度拉伸更多 ───────────────────
+    // ── Phase 13: runtime XPBD distance-constraint compliance change → higher compliance stretches more ───────────────────
     #[test]
     fn soft_body_set_distance_constraint_compliance_increases_stretch() {
-        // XPBD 水平单杆:锚点 (0,0,0),自由点 (1,0,0),重力向下(-y)把杆往下拉→拉伸。
-        // compliance=0(硬)几乎不拉伸;运行时改为高柔度后明显拉伸。用 1 次迭代让柔度可见
-        // (多迭代会把约束完全收敛,抹掉柔度差异)。
+        // A single horizontal XPBD rod: anchor (0,0,0), free point (1,0,0); gravity down (-y) pulls the rod down → stretch.
+        // compliance=0 (hard) barely stretches; raising the compliance at runtime stretches it clearly. Exactly 1 iteration is used so that compliance is visible
+        // (more iterations converge the constraint completely and erase the compliance difference).
         fn rod_len(compliance: f64) -> f64 {
             let world = make_world();
             assert!(!world.is_null());
@@ -2700,13 +2700,13 @@ mod tests {
             assert_ne!(id, u32::MAX);
             let _anc = soft_body_add_particle(world, id, 0.0, 0.0, 0.0, 1.0, Bool::TRUE);
             let _free = soft_body_add_particle(world, id, 1.0, 0.0, 0.0, 1.0, Bool::FALSE);
-            // 单迭代:让 compliance 在稳态下可见。
+            // A single iteration: makes compliance visible in the steady state.
             assert_eq!(soft_body_configure_solver(world, id, 1, 1, 0.0), Bool::TRUE);
             assert_eq!(
                 soft_body_add_distance_constraint(world, id, 0, 1, 0.0),
                 Bool::TRUE
             );
-            // 运行时改柔度(初始 0 → 给定值)。
+            // Change the compliance at runtime (initial 0 → the given value).
             assert_eq!(
                 soft_body_set_distance_constraint_compliance(world, id, 0, compliance),
                 Bool::TRUE
@@ -2714,7 +2714,7 @@ mod tests {
             for _ in 0..300 {
                 world_step(world, 1.0 / 60.0);
             }
-            // 自由点相对锚点的欧氏距离 = 当前杆长。
+            // The Euclidean distance from the free point to the anchor = the current rod length.
             let count = soft_body_particle_count(world, id);
             let mut pos = vec![Vec3::default(); count as usize];
             let _r =
@@ -2734,7 +2734,7 @@ mod tests {
             "higher compliance should stretch more: rigid={len_rigid} soft={len_soft}"
         );
 
-        // 非法参数:未知 id / 越界 index / 负柔度 → False。
+        // Invalid parameters: unknown id / out-of-range index / negative compliance → False.
         let world = make_world();
         assert!(!world.is_null());
         let id = soft_body_create(world, Vec3::default());
@@ -2755,11 +2755,11 @@ mod tests {
         world_destroy(world);
     }
 
-    // ── Phase 14: 软软碰撞 — 两个软体的自由质点互相排斥,不穿透 ──────────────────
+    // ── Phase 14: soft-soft collision - free points of two soft bodies repel each other without penetrating ──────────────────
     #[test]
     fn soft_body_cross_collision_keeps_bodies_apart() {
-        // 两个软体各一个自由质点,初始间距 0.1 (< 2R=0.5),重力为 0。无软软碰撞时保持重合;
-        // 开启后它们之间的间距应被推到 >= 2R。
+        // One free point per soft body, initial spacing 0.1 (< 2R=0.5), zero gravity. Without soft-soft collision they stay coincident;
+        // once enabled their spacing should be pushed to >= 2R.
         const R: f64 = 0.25;
         fn min_inter_body_dist(enabled: bool) -> f64 {
             let world = make_world();
@@ -2827,19 +2827,19 @@ mod tests {
 
         let d_off = min_inter_body_dist(false);
         let d_on = min_inter_body_dist(true);
-        // 无碰撞:几乎重合(间距远小于 2R)。
+        // No collision: almost coincident (spacing far below 2R).
         assert!(
             d_off < R,
             "no cross-collision should let them overlap, got {d_off}"
         );
-        // 有碰撞:最小间距被推到接近 2R 甚至更大。
+        // With collision: the minimum spacing is pushed to near 2R or more.
         assert!(
             d_on >= 2.0 * R - 1e-3,
             "cross-collision should keep bodies >= 2R apart: d_on={d_on} R={R}"
         );
     }
 
-    // ── Phase 14: 软软碰撞非法/未知参数返回 False 而不 panic ──────────────────────
+    // ── Phase 14: soft-soft collision with invalid/unknown parameters returns False instead of panicking ──────────────────────
     #[test]
     fn soft_body_set_cross_collision_rejects_invalid_args() {
         let world = make_world();
@@ -2855,12 +2855,12 @@ mod tests {
         assert_ne!(id, u32::MAX);
         let _p = soft_body_add_particle(world, id, 0.0, 0.0, 0.0, 1.0, Bool::FALSE);
 
-        // 未知 id → False。
+        // Unknown id → False.
         assert_eq!(
             soft_body_set_cross_collision(world, u32::MAX, 0.2, 0.0),
             Bool::FALSE
         );
-        // 非有限 → False。
+        // Non-finite → False.
         assert_eq!(
             soft_body_set_cross_collision(world, id, f64::NAN, 0.0),
             Bool::FALSE
@@ -2875,7 +2875,7 @@ mod tests {
             soft_body_set_cross_collision(world, id, 0.2, -1.0),
             Bool::FALSE
         );
-        // 合法 → True。
+        // Valid → True.
         assert_eq!(
             soft_body_set_cross_collision(world, id, 0.2, 0.0),
             Bool::TRUE
@@ -2884,15 +2884,15 @@ mod tests {
         world_destroy(world);
     }
 
-    // ── Phase 15: 双向耦合 — 软体(经 proxy collider)撞动态刚体,刚体被反推且软体不穿透 ──
+    // ── Phase 15: two-way coupling - a soft body (via its proxy collider) hits a dynamic rigid body, which is pushed back, and the soft body does not penetrate ──
     #[test]
     fn soft_body_two_way_coupling_pushes_rigid_body() {
-        // 重动态球 R(质量 1.0)悬于 y=3.0;下方一个软体质点 P(质量 0.5, collide, 半径 0.4)从
-        // y=4.5 落下砸向 R。Phase 5f 的 proxy 是 dynamic 刚体 + 读回;Phase 15 又把 proxy
-        // collider 密度置 0,使 proxy 质量恰等于质点质量,动量传递对称。验证:
-        //  (1) R 被 P 反推而明显下移(R.y < 起始 - eps);
-        //  (2) P 没有穿透 R(P.y >= R.y - 半径和,即 P 停在 R 上方而不是穿过);
-        //  (3) P 自己下落了(P.y < 起始)。
+        // A heavy dynamic ball R (mass 1.0) hangs at y=3.0; below it a soft-body point P (mass 0.5, collide, radius 0.4) falls from
+        // y=4.5 and hits R. Phase 5f's proxy is a dynamic rigid body plus read-back; Phase 15 also sets the proxy
+        // collider density to 0 so the proxy mass equals the point mass and momentum transfer is symmetric. Verified:
+        //  (1) R is pushed down clearly by P (R.y < initial - eps);
+        //  (2) P does not penetrate R (P.y >= R.y - radius sum, i.e. P stops above R instead of passing through);
+        //  (3) P itself fell (P.y < initial).
         let world = world_create(Vec3 {
             x: 0.0,
             y: -9.81,
@@ -2900,7 +2900,7 @@ mod tests {
         });
         assert!(!world.is_null());
 
-        // 动态刚体 R:球半径 0.5,质量 1.0,置于 (0, 3.0, 0)。
+        // Dynamic rigid body R: sphere radius 0.5, mass 1.0, placed at (0, 3.0, 0).
         let rb = rigid_body_builder_create(BodyStatus::Dynamic as u32);
         assert!(!rb.is_null());
         rigid_body_builder_set_translation(
@@ -2930,7 +2930,7 @@ mod tests {
         assert!(!cbuilt.is_null());
         let _ch: ColliderHandleRaw = world_insert_collider_with_parent(world, cbuilt, rh);
 
-        // 软体 P:单自由质点,质量 0.5,半径 0.4,从 y=4.0 落下(距 R 顶端仅 0.1),开启 collide。
+        // Soft body P: a single free point, mass 0.5, radius 0.4, falling from y=4.0 (only 0.1 above R's top), with collide enabled.
         let id = soft_body_create(
             world,
             Vec3 {
@@ -2944,7 +2944,7 @@ mod tests {
             soft_body_add_particle(world, id, 0.0, 4.0, 0.0, 0.5, Bool::FALSE),
             u32::MAX
         );
-        // 软体有独立的 gravity 字段(由 world_step 复制世界重力),必须显式设定,P 才会下落。
+        // The soft body has its own gravity field (world_step copies world gravity into it) and must be set explicitly for P to fall.
         soft_body_set_gravity(
             world,
             id,
@@ -2969,23 +2969,23 @@ mod tests {
         let pc = soft_body_particle_count(world, id);
         let mut pp = vec![Vec3::default(); pc as usize];
         let _ = soft_body_read_particles(world, id, pp.as_mut_ptr(), std::ptr::null_mut(), pc);
-        // 单质点:取 y 最小者(即该粒子)。
+        // Single point: take the one with the lowest y (that particle).
         let p_y = pp.iter().map(|v| v.y).fold(f64::INFINITY, f64::min);
 
-        // (1) P 确实下落并撞上 R(p_y 明显小于起始)。
+        // (1) P really falls and hits R (p_y clearly below the initial value).
         assert!(
             p_y < p_y0 - 0.3,
             "soft particle should have fallen onto R, p_y={p_y}"
         );
-        // (2) 双向耦合:R 被 P 反推而明显下移(r_y < 起始)。
+        // (2) Two-way coupling: R is pushed down clearly by P (r_y < initial).
         assert!(
             r_pos.y < r_y0 - 0.2,
             "two-way coupling: rigid body must be pushed down by the soft body, r_y={}",
             r_pos.y
         );
-        // (3) P 停在 R 上方而不是穿透:R 球(半径 0.5)与质点球(半径 0.4)中心距应 >= 半径和。
-        //     同 x/z 时中心距 = |gap|(gap = R.y - P.y);gap 为负表示 P 在 R 上方接触。
-        //     若 P 穿透到 R 下方,则 gap 会变成明显正值(>= ~0.9)。故断言 gap 不显著为正。
+        // (3) P stops above R instead of penetrating: the centre distance between R's sphere (radius 0.5) and the point's sphere (radius 0.4) must be >= the radius sum.
+        //     With equal x/z the centre distance = |gap| (gap = R.y - P.y); a negative gap means P contacts above R.
+        //     If P penetrated below R, gap would become clearly positive (>= ~0.9). Hence the assertion that gap is not significantly positive.
         let gap = r_pos.y - p_y;
         assert!(
             gap <= (0.4 + 0.5) - 0.2,
@@ -2995,12 +2995,12 @@ mod tests {
         world_destroy(world);
     }
 
-    // ── Phase 16: 体积守恒 — 四面体软体在动态下总体积保持≈静止(硬约束) ──────────────
+    // ── Phase 16: volume conservation - a tetrahedral soft body keeps its total volume ≈ the rest volume while moving (hard constraint) ──────────────
     #[test]
     fn soft_body_volume_conservation_holds_total_volume() {
-        // 建一个四面体软体(4 质点 + 6 条距离边 + 1 个四面体),距离求解器设得很软,
-        // 开启体积守恒(compliance=0, 硬)。多步动态后总体积应仍≈静止体积;若关闭则会明显漂移。
-        // `soft_body_total_volume` 返回的是"当前体积 / 静止体积"的比值(=1.0 表示守恒)。
+        // Build a tetrahedral soft body (4 points + 6 distance edges + 1 tetrahedron) with a very soft distance solver,
+        // and enable volume conservation (compliance=0, hard). After several dynamic steps the total volume should still ≈ the rest volume; with it off it drifts clearly.
+        // `soft_body_total_volume` returns the ratio "current volume / rest volume" (=1.0 means conserved).
         const REST: f64 = 1.0;
 
         fn build_and_step(enable: bool) -> f64 {
@@ -3015,7 +3015,7 @@ mod tests {
                 },
             );
             assert_ne!(id, u32::MAX);
-            // 4 个质点, 全部自由(质量 1)。
+            // 4 points, all free (mass 1).
             assert_ne!(
                 soft_body_add_particle(world, id, 0.0, 0.0, 0.0, 1.0, Bool::FALSE),
                 u32::MAX
@@ -3032,7 +3032,7 @@ mod tests {
                 soft_body_add_particle(world, id, 0.0, 0.0, 1.0, 1.0, Bool::FALSE),
                 u32::MAX
             );
-            // 6 条距离边(顺从, compliance 0.2)。
+            // 6 distance edges (compliant, compliance 0.2).
             let edges = [[0u32, 1], [0, 2], [0, 3], [1, 2], [1, 3], [2, 3]];
             for e in edges {
                 assert_eq!(
@@ -3040,9 +3040,9 @@ mod tests {
                     Bool::TRUE
                 );
             }
-            // 1 个四面体。
+            // 1 tetrahedron.
             assert_eq!(soft_body_add_tetrahedron(world, id, 0, 1, 2, 3), Bool::TRUE);
-            // 距离求解器很软; XPBD solver, 20 迭代。
+            // Very soft distance solver; XPBD solver with 20 iterations.
             assert_eq!(
                 soft_body_configure_solver(world, id, 1, 20, 0.2),
                 Bool::TRUE
@@ -3053,7 +3053,7 @@ mod tests {
                     Bool::TRUE
                 );
             }
-            // 重力向下, 让四面体整体下落 / 受数值扰动。
+            // Gravity down, so the tetrahedron falls as a whole / is numerically perturbed.
             soft_body_set_gravity(
                 world,
                 id,
@@ -3073,12 +3073,12 @@ mod tests {
 
         let v_off = build_and_step(false);
         let v_on = build_and_step(true);
-        // 开启硬体积守恒: 体积比值与 1.0(守恒)相对偏差很小。
+        // With hard volume conservation on: the volume ratio's relative deviation from 1.0 (conserved) is tiny.
         assert!(
             (v_on - REST).abs() / REST < 0.05,
             "volume conservation ON should keep total volume ≈ rest: v_on={v_on}, rest={REST}"
         );
-        // 关闭: 体积守恒回退到软求解器; 开启不应比关闭更糟(单调性锁定)。
+        // Off: volume conservation falls back to the soft solver; on must not be worse than off (monotonicity lock).
         let drift_off = (v_off - REST).abs() / REST;
         let drift_on = (v_on - REST).abs() / REST;
         assert!(
@@ -3087,7 +3087,7 @@ mod tests {
         );
     }
 
-    // ── Phase 16: 体积守恒非法/未知参数返回 False 而不 panic ──────────────────────
+    // ── Phase 16: volume conservation with invalid/unknown parameters returns False instead of panicking ──────────────────────
     #[test]
     fn soft_body_set_volume_conservation_rejects_invalid_args() {
         let world = make_world();
@@ -3101,27 +3101,27 @@ mod tests {
             },
         );
         assert_ne!(id, u32::MAX);
-        // 未知 id → False。
+        // Unknown id → False.
         assert_eq!(
             soft_body_set_volume_conservation(world, u32::MAX, 0.0),
             Bool::FALSE
         );
-        // 负数 → False。
+        // Negative → False.
         assert_eq!(
             soft_body_set_volume_conservation(world, id, -1.0),
             Bool::FALSE
         );
-        // 非有限 → False。
+        // Non-finite → False.
         assert_eq!(
             soft_body_set_volume_conservation(world, id, f64::NAN),
             Bool::FALSE
         );
-        // 合法(硬)→ True。
+        // Valid (hard) → True.
         assert_eq!(
             soft_body_set_volume_conservation(world, id, 0.0),
             Bool::TRUE
         );
-        // 合法(软)→ True。
+        // Valid (soft) → True.
         assert_eq!(
             soft_body_set_volume_conservation(world, id, 0.05),
             Bool::TRUE
@@ -3129,14 +3129,14 @@ mod tests {
         world_destroy(world);
     }
 
-    // ── Phase 17: 黏连 — 两自由质点(分属两体)在 capture 半径内被黏住(双体胶水) ────────
+    // ── Phase 17: cohesion - two free points (from two bodies) stick within the capture radius (two-body glue) ────────
     #[test]
     fn soft_body_cohesion_glues_two_bodies_together() {
-        // 两体各一个自由质点,初始相距 0.5(cohesion radius=0.4 内)。开启黏连后引力把它们
-        // 拉到接触距离 0.4(胶水)。无 cohesion 时它们各自自由(无外力,保持原距)。
+        // One free point per body, initially 0.5 apart (within the cohesion radius of 0.4). With cohesion on, the attraction pulls them
+        // to a contact distance of 0.4 (glue). Without cohesion they stay free (no external force, original distance kept).
         const RADIUS: f64 = 0.4;
-        const SEP: f64 = 0.5; // 初始中心距,在 capture 半径内。
-        const BREAK: f64 = 2.0; // 远大于 SEP,胶水不破。
+        const SEP: f64 = 0.5; // initial centre distance, inside the capture radius.
+        const BREAK: f64 = 2.0; // far above SEP, so the glue does not break.
 
         fn build(enable: bool) -> f64 {
             let world = make_world();
@@ -3167,7 +3167,7 @@ mod tests {
                 soft_body_add_particle(world, idb, SEP, 0.0, 0.0, 1.0, Bool::FALSE),
                 u32::MAX
             );
-            // 无重力,纯考察黏连对中心距的影响。
+            // No gravity; only the effect of cohesion on the centre distance is examined.
             soft_body_set_gravity(
                 world,
                 ida,
@@ -3225,23 +3225,23 @@ mod tests {
 
         let d_off = build(false);
         let d_on = build(true);
-        // 无黏连: 无外力,中心距保持≈初始 SEP。
+        // No cohesion: no external force, so the centre distance stays ≈ the initial SEP.
         assert!(
             (d_off - SEP).abs() < 1e-3,
             "no cohesion: distance should stay {SEP}, got {d_off}"
         );
-        // 有黏连(硬 glue, compliance 0): 两质点被拉到接触距离 RADIUS。
+        // With cohesion (hard glue, compliance 0): the two points are pulled to the contact distance RADIUS.
         assert!(
             (d_on - RADIUS).abs() < 0.05,
             "cohesion: distance should snap to {RADIUS}, got {d_on}"
         );
     }
 
-    // ── Phase 17: 黏连可破断 — 初始间距 > break_distance 则本步不黏(胶水撕裂) ──────────
+    // ── Phase 17: cohesion can break - if the initial spacing > break_distance there is no sticking this step (the glue tears) ──────────
     #[test]
     fn soft_body_cohesion_breaks_when_beyond_break_distance() {
-        // 两体初始相距 1.5,cohesion radius=0.4,但 break_distance=0.6(<1.5):因为初始已超出
-        // break_distance,胶水不形成,两质点保持原距(不被吸引)。
+        // The two bodies start 1.5 apart with cohesion radius 0.4 but break_distance 0.6 (< 1.5): since they already exceed
+        // break_distance, the glue never forms and the two points keep their original distance (no attraction).
         const SEP: f64 = 1.5;
         let world = make_world();
         assert!(!world.is_null());
@@ -3320,14 +3320,14 @@ mod tests {
         );
         let dist = ((pa.x - pb.x).powi(2) + (pa.y - pb.y).powi(2) + (pa.z - pb.z).powi(2)).sqrt();
         world_destroy(world);
-        // 胶水未形成 → 保持原距(≈SEP),不被吸引。
+        // The glue never formed → the original distance is kept (≈SEP), with no attraction.
         assert!(
             (dist - SEP).abs() < 1e-2,
             "cohesion should NOT form when initial gap > break_distance: dist={dist}, SEP={SEP}"
         );
     }
 
-    // ── Phase 17: 黏连非法/未知参数返回 False 而不 panic ──────────────────────
+    // ── Phase 17: cohesion with invalid/unknown parameters returns False instead of panicking ──────────────────────
     #[test]
     fn soft_body_set_cohesion_rejects_invalid_args() {
         let world = make_world();
@@ -3341,7 +3341,7 @@ mod tests {
             },
         );
         assert_ne!(id, u32::MAX);
-        // 未知 id → False。
+        // Unknown id → False.
         assert_eq!(
             soft_body_set_cohesion(world, u32::MAX, 0.4, 0.0, 2.0),
             Bool::FALSE
@@ -3361,14 +3361,14 @@ mod tests {
             soft_body_set_cohesion(world, id, 0.4, 0.0, 0.4),
             Bool::FALSE
         );
-        // 非有限 → False。
+        // Non-finite → False.
         assert_eq!(
             soft_body_set_cohesion(world, id, 0.4, 0.0, f64::NAN),
             Bool::FALSE
         );
-        // 合法(硬胶)→ True。
+        // Valid (hard glue) → True.
         assert_eq!(soft_body_set_cohesion(world, id, 0.4, 0.0, 2.0), Bool::TRUE);
-        // 合法(软胶, inf 永久)→ True。
+        // Valid (soft glue, inf permanent) → True.
         assert_eq!(
             soft_body_set_cohesion(world, id, 0.4, 0.05, f64::INFINITY),
             Bool::TRUE
@@ -3376,11 +3376,11 @@ mod tests {
         world_destroy(world);
     }
 
-    // ── Phase 18: 内部阻尼 — 阻尼软体比无阻尼更快耗散速度(振荡收敛) ──────────────
+    // ── Phase 18: internal damping - a damped soft body dissipates velocity faster than an undamped one (oscillations converge) ──────────────
     #[test]
     fn soft_body_damping_dissipates_velocity_faster() {
-        // 两个完全相同的单自由质点软体在重力下自由落体。一个设 damping=0.5,另一个 0。
-        // 多步后,阻尼体的速度幅值应明显低于无阻尼体(能量被内部阻尼耗散)。
+        // Two identical single-free-point soft bodies in free fall under gravity. One has damping=0.5, the other 0.
+        // After several steps the damped body's velocity magnitude should be clearly below the undamped body's (energy dissipated by internal damping).
         fn speed_after(d: f64) -> f64 {
             let world = make_world();
             assert!(!world.is_null());
@@ -3430,16 +3430,16 @@ mod tests {
 
         let v_none = speed_after(0.0);
         let v_damped = speed_after(0.5);
-        // 无阻尼自由落体 1s 后速度≈9.81;阻尼体应明显更慢。
+        // After 1 s of undamped free fall the velocity is ≈9.81; the damped body should be clearly slower.
         assert!(
             v_damped < v_none * 0.7,
             "damped speed {v_damped} should be << undamped {v_none}"
         );
-        // 阻尼体确实被耗散(远小于自由落体理论值)。
+        // The damped body really is dissipated (far below the free-fall theoretical value).
         assert!(v_damped < 5.0, "damped speed should be low, got {v_damped}");
     }
 
-    // ── Phase 18: 内部阻尼非法/未知参数返回 False 而不 panic ──────────────────────
+    // ── Phase 18: internal damping with invalid/unknown parameters returns False instead of panicking ──────────────────────
     #[test]
     fn soft_body_set_damping_rejects_invalid_args() {
         let world = make_world();
@@ -3453,28 +3453,28 @@ mod tests {
             },
         );
         assert_ne!(id, u32::MAX);
-        // 未知 id → False。
+        // Unknown id → False.
         assert_eq!(soft_body_set_damping(world, u32::MAX, 0.1), Bool::FALSE);
         // d>=1 → False。
         assert_eq!(soft_body_set_damping(world, id, 1.0), Bool::FALSE);
         assert_eq!(soft_body_set_damping(world, id, 2.0), Bool::FALSE);
-        // 负数 → False。
+        // Negative → False.
         assert_eq!(soft_body_set_damping(world, id, -0.1), Bool::FALSE);
-        // 非有限 → False。
+        // Non-finite → False.
         assert_eq!(soft_body_set_damping(world, id, f64::NAN), Bool::FALSE);
-        // 合法(0)→ True。
+        // Valid (0) → True.
         assert_eq!(soft_body_set_damping(world, id, 0.0), Bool::TRUE);
-        // 合法(0.5)→ True。
+        // Valid (0.5) → True.
         assert_eq!(soft_body_set_damping(world, id, 0.5), Bool::TRUE);
         world_destroy(world);
     }
 
-    // ── Phase 19: 各向异性柔度 — 压缩侧更软时,受压质点更易被压入(穿透更深) ──────────
+    // ── Phase 19: anisotropic compliance - when the compression side is softer, a compressed point is pushed in more (deeper penetration) ──────────
     #[test]
     fn soft_body_anisotropic_compliance_compression_yields_more() {
-        // A 固定于点(0,0,0);B 自由于点(0,1,0);边 A-B rest=1.0。上拉重力把 B 拉向 A,
-        // 使边处于压缩状态(len<rest)。比较「刚性压缩柔度(α_c=0)」与「软压缩柔度(α_c=50)」:
-        // 刚性压缩把 B 顶在 ~rest;软压缩让 B 被压入更靠近 A。拉伸柔度两端都设 0(刚性)。
+        // A is fixed at (0,0,0); B is free at (0,1,0); the A-B edge has rest=1.0. Downward gravity pulls B towards A,
+        // putting the edge in compression (len<rest). Compare "rigid compression compliance (α_c=0)" with "soft compression compliance (α_c=50)":
+        // rigid compression holds B at ~rest; soft compression lets B be pushed in closer to A. Both tension compliances are 0 (rigid).
         fn min_dist_to_a(compression: f64) -> f64 {
             let world = make_world();
             assert!(!world.is_null());
@@ -3491,18 +3491,18 @@ mod tests {
             let b = soft_body_add_particle(world, id, 0.0, 1.0, 0.0, 1.0, Bool::FALSE);
             assert_ne!(a, u32::MAX);
             assert_ne!(b, u32::MAX);
-            // 切换到 XPBD 求解器,高密度迭代保证收敛。
+            // Switch to the XPBD solver; dense iterations ensure convergence.
             assert_eq!(
                 soft_body_configure_solver(world, id, 1, 30, 0.0),
                 Bool::TRUE
             );
-            // add_distance_constraint 返回 Bool(成功);本体内仅一条边,索引为 0。
+            // add_distance_constraint returns Bool (success); this body has only one edge, at index 0.
             assert_eq!(
                 soft_body_add_distance_constraint(world, id, a, b, 0.0),
                 Bool::TRUE
             );
             let e: u32 = 0;
-            // 拉伸侧刚性(α_s=0),压缩侧按参数。
+            // Rigid on the tension side (α_s=0), compression side per the parameter.
             assert_eq!(
                 soft_body_set_distance_constraint_compliance(world, id, e, 0.0),
                 Bool::TRUE
@@ -3511,7 +3511,7 @@ mod tests {
                 soft_body_set_distance_constraint_compression(world, id, e, compression),
                 Bool::TRUE
             );
-            // 下压重力 → B 向 A 压缩(len<rest,进入压缩分支)。
+            // Downward gravity → B compresses towards A (len<rest, entering the compression branch).
             assert_eq!(
                 soft_body_set_gravity(
                     world,
@@ -3558,7 +3558,7 @@ mod tests {
 
         let d_rigid = min_dist_to_a(0.0);
         let d_soft = min_dist_to_a(50.0);
-        // 刚性压缩把 B 顶在 ~rest=1.0;软压缩让 B 压入更靠近 A。
+        // Rigid compression holds B at ~rest=1.0; soft compression pushes B in closer to A.
         assert!(
             d_rigid > 0.8,
             "rigid compression should hold near rest, got {d_rigid}"
@@ -3569,7 +3569,7 @@ mod tests {
         );
     }
 
-    // ── Phase 19: 各向异性柔度非法/未知参数返回 False 而不 panic ──────────────────────
+    // ── Phase 19: anisotropic compliance with invalid/unknown parameters returns False instead of panicking ──────────────────────
     #[test]
     fn soft_body_set_distance_constraint_compression_rejects_invalid_args() {
         let world = make_world();
@@ -3596,32 +3596,32 @@ mod tests {
             Bool::TRUE
         );
         let e: u32 = 0;
-        // 未知 id → False。
+        // Unknown id → False.
         assert_eq!(
             soft_body_set_distance_constraint_compression(world, u32::MAX, e, 1.0),
             Bool::FALSE
         );
-        // 越界 index → False。
+        // Out-of-range index → False.
         assert_eq!(
             soft_body_set_distance_constraint_compression(world, id, 999, 1.0),
             Bool::FALSE
         );
-        // 负数 → False。
+        // Negative → False.
         assert_eq!(
             soft_body_set_distance_constraint_compression(world, id, e, -1.0),
             Bool::FALSE
         );
-        // 非有限 → False。
+        // Non-finite → False.
         assert_eq!(
             soft_body_set_distance_constraint_compression(world, id, e, f64::NAN),
             Bool::FALSE
         );
-        // 合法 → True。
+        // Valid → True.
         assert_eq!(
             soft_body_set_distance_constraint_compression(world, id, e, 10.0),
             Bool::TRUE
         );
-        // 合法(0)→ True(各向同性)。
+        // Valid (0) → True (isotropic).
         assert_eq!(
             soft_body_set_distance_constraint_compression(world, id, e, 0.0),
             Bool::TRUE
@@ -3629,13 +3629,13 @@ mod tests {
         world_destroy(world);
     }
 
-    // ── Phase 20: 软软(跨体)碰撞摩擦 — μ=1 比 μ=0 更快阻尼切向相对滑动 ────────
+    // ── Phase 20: soft-soft (cross-body) collision friction - μ=1 damps tangential relative sliding faster than μ=0 ────────
     #[test]
     fn soft_body_cross_collision_friction_damps_tangential_slip() {
-        // 两个独立软体,各 1 个自由质点,沿 X 相距 0.5(< 2·radius=0.6 → 接触)。
-        // 体 A 重力 0,体 B 重力沿 +Y。world_step 里 B 的质点相对 A 产生切向(沿 Y)相对滑动,
-        // 跨体碰撞的法向(X)把两者推开,摩擦(μ)阻尼切向(Y)相对速度。μ=1 应大幅削减 B 的 Y
-        // 速度,μ=0 则切向速度基本保留。比较末态 |v_y|。
+        // Two independent soft bodies, 1 free point each, 0.5 apart along X (< 2·radius=0.6 → contact).
+        // Body A has 0 gravity; body B's gravity is along +Y. In world_step, B's point slides tangentially (along Y) relative to A,
+        // the cross-body collision's normal (X) pushes them apart, and friction (μ) damps the tangential (Y) relative velocity. μ=1 should cut B's Y velocity
+        // sharply, while μ=0 largely preserves it. Compare the final |v_y|.
         fn final_tangential_speed(mu: f64) -> f64 {
             let world = make_world();
             assert!(!world.is_null());
@@ -3663,7 +3663,7 @@ mod tests {
             assert_ne!(pb, u32::MAX);
             assert_eq!(soft_body_configure_solver(world, a, 1, 10, 0.0), Bool::TRUE);
             assert_eq!(soft_body_configure_solver(world, b, 1, 10, 0.0), Bool::TRUE);
-            // 跨体碰撞 + 摩擦。
+            // Cross-body collision + friction.
             assert_eq!(
                 soft_body_set_cross_collision(world, a, 0.3, 0.0),
                 Bool::TRUE
@@ -3680,7 +3680,7 @@ mod tests {
                 soft_body_set_cross_collision_friction(world, b, mu),
                 Bool::TRUE
             );
-            // 体 A 不动,体 B 受切向(沿 Y)重力 → 相对切向滑动。
+            // Body A stays put; body B feels tangential (along Y) gravity → relative tangential sliding.
             assert_eq!(
                 soft_body_set_gravity(
                     world,
@@ -3724,14 +3724,14 @@ mod tests {
 
         let vy_none = final_tangential_speed(0.0);
         let vy_full = final_tangential_speed(1.0);
-        // 每步摩擦把切向相对速度扣掉 μ 比例;μ=1 的末态切向速度应明显小于 μ=0。
+        // Each step friction removes a fraction μ of the tangential relative velocity; the final tangential velocity with μ=1 should be clearly below μ=0.
         assert!(
             vy_full < vy_none,
             "full friction (vy={vy_full}) should leave less tangential speed than none (vy={vy_none})"
         );
     }
 
-    // ── Phase 20: 自碰撞/跨体碰撞摩擦非法或越界参数返回 False 而不 panic ──────────
+    // ── Phase 20: self/cross-body collision friction with invalid or out-of-range parameters returns False instead of panicking ──────────
     #[test]
     fn soft_body_set_collision_friction_rejects_invalid_args() {
         let world = make_world();
@@ -3745,17 +3745,17 @@ mod tests {
             },
         );
         assert_ne!(id, u32::MAX);
-        // 未开启自碰撞时设摩擦 → False。
+        // Setting friction while self-collision is off → False.
         assert_eq!(
             soft_body_set_self_collision_friction(world, id, 0.5),
             Bool::FALSE
         );
-        // 未开启跨体碰撞时设摩擦 → False。
+        // Setting friction while cross-body collision is off → False.
         assert_eq!(
             soft_body_set_cross_collision_friction(world, id, 0.5),
             Bool::FALSE
         );
-        // 开启自碰撞后再测。
+        // Test again after enabling self-collision.
         assert_eq!(
             soft_body_set_self_collision(world, id, 0.3, 0.0),
             Bool::TRUE
@@ -3764,12 +3764,12 @@ mod tests {
             soft_body_set_self_collision_friction(world, id, 0.5),
             Bool::TRUE
         );
-        // 未知 id → False。
+        // Unknown id → False.
         assert_eq!(
             soft_body_set_self_collision_friction(world, u32::MAX, 0.5),
             Bool::FALSE
         );
-        // 负数 → False。
+        // Negative → False.
         assert_eq!(
             soft_body_set_self_collision_friction(world, id, -0.1),
             Bool::FALSE
@@ -3779,17 +3779,17 @@ mod tests {
             soft_body_set_self_collision_friction(world, id, 1.5),
             Bool::FALSE
         );
-        // 非有限 → False。
+        // Non-finite → False.
         assert_eq!(
             soft_body_set_self_collision_friction(world, id, f64::NAN),
             Bool::FALSE
         );
-        // 合法边界 → True。
+        // Valid boundary → True.
         assert_eq!(
             soft_body_set_self_collision_friction(world, id, 1.0),
             Bool::TRUE
         );
-        // 开启跨体碰撞后合法 → True。
+        // Valid after enabling cross-body collision → True.
         assert_eq!(
             soft_body_set_cross_collision(world, id, 0.3, 0.0),
             Bool::TRUE
@@ -3800,7 +3800,7 @@ mod tests {
         );
         world_destroy(world);
     }
-    // ── Phase 21: 自适应四面体细分(1→4 重心细分)— 加密体积网格 ──────────────
+    // ── Phase 21: adaptive tetrahedron refinement (1→4 barycentric subdivision) - densifying the volume mesh ──────────────
     #[test]
     fn soft_body_subdivide_tetrahedra_increases_resolution_and_stays_bounded() {
         let world = make_world();
@@ -3826,7 +3826,7 @@ mod tests {
             soft_body_add_tetrahedron(world, id, p0, p1, p2, p3),
             Bool::TRUE
         );
-        // XPBD 求解器 + 刚性体积约束(compliance 0)。
+        // XPBD solver + rigid volume constraint (compliance 0).
         assert_eq!(
             soft_body_configure_solver(world, id, 1, 20, 0.0),
             Bool::TRUE
@@ -3835,7 +3835,7 @@ mod tests {
             soft_body_set_volume_conservation(world, id, 0.0),
             Bool::TRUE
         );
-        // 钉住一个顶点(与现有体积测试一致),避免自由落体翻转。
+        // Pin one vertex (consistent with the existing volume tests) so free fall does not flip it.
         unsafe {
             (*world)
                 .inner
@@ -3853,7 +3853,7 @@ mod tests {
         assert_eq!(n_particles, 4);
         assert_eq!(n_tets, 1);
 
-        // 细分(非有限阈值 → 细分全部)。
+        // Refine (non-finite threshold → refine everything).
         let split = soft_body_subdivide_tetrahedra(world, id, f64::INFINITY);
         assert_eq!(split, 1);
 
@@ -3861,15 +3861,15 @@ mod tests {
             let sb = (*world).inner.soft_bodies.get(SoftBodyId(id)).unwrap();
             (sb.particles.len(), sb.tetrahedra.len())
         };
-        // 1 个四面体 → 4 个子四面体;新增 1 个重心质点。
+        // 1 tetrahedron → 4 child tetrahedra; 1 new barycentric point is added.
         assert_eq!(n_tets2, 4, "one tet should become four");
         assert_eq!(n_particles2, 5, "one centroid particle should be added");
 
-        // total_volume 是比值之和:细分后 = 子四面体个数(各自≈1)。
+        // total_volume is the sum of ratios: after refinement = the number of child tetrahedra (each ≈1).
         let vol_after_sub = soft_body_total_volume(world, id);
         assert!((vol_after_sub - 4.0).abs() < 0.05, "4 unit-ratio sub-tets");
 
-        // 模拟若干步:位置必须有限(细分未引入爆炸),体积保持有界(不再暴涨 10^7)。
+        // Simulate several steps: positions must stay finite (refinement introduced no explosion) and the volume stays bounded (no longer blowing up to 10^7).
         for _ in 0..200 {
             world_step(world, 1.0 / 60.0);
         }
@@ -3885,7 +3885,7 @@ mod tests {
         world_destroy(world);
     }
 
-    // ── Phase 21: 细分自适应阈值 + 非法参数返回 0 ─────────────────────────────
+    // ── Phase 21: refinement adaptive threshold + invalid parameters return 0 ─────────────────────────────
     #[test]
     fn soft_body_subdivide_tetrahedra_respects_threshold_and_rejects_bad_args() {
         let world = make_world();
@@ -3908,20 +3908,20 @@ mod tests {
             Bool::TRUE
         );
 
-        // 未知 id → 返回 0。
+        // Unknown id → returns 0.
         assert_eq!(
             soft_body_subdivide_tetrahedra(world, u32::MAX, f64::INFINITY),
             0
         );
-        // 边最长 = 1.0;阈值设很大(>1)→ 不细分(0)。
+        // Longest edge = 1.0; a very large threshold (>1) → no refinement (0).
         assert_eq!(soft_body_subdivide_tetrahedra(world, id, 100.0), 0);
-        // 阈值 = 0.5(< 1)→ 细分全部(1 个源四面体)。
+        // Threshold = 0.5 (< 1) → refine everything (1 source tetrahedron).
         assert_eq!(soft_body_subdivide_tetrahedra(world, id, 0.5), 1);
-        // 重心细分保留原始边长(仍 ≈1.0),第二次阈值 0.5 仍触发 —— 4 个子四面体全部再细分,返回 4。
+        // Barycentric subdivision preserves the original edge lengths (still ≈1.0), so a second threshold of 0.5 still triggers - all 4 child tetrahedra are refined again and it returns 4.
         assert_eq!(soft_body_subdivide_tetrahedra(world, id, 0.5), 4);
         world_destroy(world);
     }
-    // ── Phase 22: 逐边应力 / 张力读数（纯只读，供渲染 / 撕裂风险 UI）──────────────
+    // ── Phase 22: per-edge stress / tension readout (pure read-only, for rendering / tear-risk UI)──────────────
     #[test]
     fn soft_body_read_stress_reflects_stretched_edge() {
         let world = make_world();
@@ -3975,7 +3975,7 @@ mod tests {
             0
         );
     }
-    // ── Phase 23a: 静止长度缩放 ───────────────────────────────────────────────
+    // ── Phase 23a: rest-length scaling ───────────────────────────────────────────────
     #[test]
     fn soft_body_scale_rest_length_scales_strain() {
         let world = make_world();
@@ -4021,7 +4021,7 @@ mod tests {
         world_destroy(world);
     }
 
-    // ── Phase 23b: 逐三角形法线回读 ─────────────────────────────────────────────
+    // ── Phase 23b: per-triangle normal read-back ─────────────────────────────────────────────
     #[test]
     fn soft_body_read_normals_computes_unit_normal() {
         let world = make_world();
@@ -4073,7 +4073,7 @@ mod tests {
             0
         );
     }
-    // ── Phase 24: XPBD substeps 暴露 ─────────────────────────────────────────────
+    // ── Phase 24: exposing XPBD substeps ─────────────────────────────────────────────
     #[test]
     fn soft_body_set_substeps_changes_convergence() {
         use std::ptr::null_mut;
@@ -4152,15 +4152,15 @@ mod tests {
         // Unknown id → 0.
         assert_eq!(soft_body_set_substeps(world, u32::MAX, 4), 0);
         world_destroy(world);
-    } // ── Phase 25 #1: 接触力回读（纯 mps-core，零 fork 改动）──────────────────────
-    // 单个自由软体质点从地面上方下落，启用碰撞耦合后停在地面之上；其 proxy 球体
-    // 与地面半空间接触产生向上的接触力。read_contact_force 在落地稳定后应回读到底
-    // 部质点沿 +y 的净接触力（地面把它顶起），禁用碰撞（无 proxy）时全 0。
+    } // ── Phase 25 #1: contact-force read-back (pure mps-core, zero fork changes)──────────────────────
+    // A single free soft-body point falls from above the ground and stops above it with collision coupling enabled; its proxy sphere
+    // contacts the ground half-space and produces an upward contact force. After landing stabilizes, read_contact_force should read back the
+    // bottom point's net contact force along +y (the ground pushes it up); with collisions disabled (no proxy) everything is 0.
     #[test]
     fn soft_body_read_contact_force_pushes_up_from_ground() {
         let world = make_world();
 
-        // 静态地面：Fixed 刚体 + 法线朝上的半空间（实体在 y<0，上方为空）。
+        // Static ground: Fixed rigid body + a half-space with its normal pointing up (solid below y<0, empty above).
         let ground_builder =
             mps_core::rapier::rigid_body::rigid_body_builder_create(BodyStatus::Fixed as u32);
         let ground = mps_core::rapier::rigid_body::rigid_body_builder_build(ground_builder);
@@ -4178,7 +4178,7 @@ mod tests {
             ground_handle,
         );
 
-        // 单个自由质点，初始在地面上方 y=2.0，无弹簧（仅受重力）。
+        // A single free point starting at y=2.0 above the ground, with no springs (gravity only).
         let id = soft_body_create(
             world,
             Vec3 {
@@ -4193,7 +4193,7 @@ mod tests {
             Bool::TRUE
         );
 
-        // 未落地前：接触力应为 0（尚无接触）。
+        // Before landing: the contact force should be 0 (no contact yet).
         let mut fx = vec![0.0f64; 1];
         let mut fy = vec![0.0f64; 1];
         let mut fz = vec![0.0f64; 1];
@@ -4213,7 +4213,7 @@ mod tests {
             fy[0]
         );
 
-        // 落地稳定：多步后停在 y≈0.5（粒子半径）之上，接触力沿 +y 把它顶起。
+        // Landing stabilizes: after several steps it rests above y≈0.5 (the particle radius), and the contact force pushes it up along +y.
         let dt = 1.0 / 60.0;
         for _ in 0..180 {
             world_step(world, dt);
@@ -4227,13 +4227,13 @@ mod tests {
             1,
         );
         assert_eq!(n, 1);
-        // 重力向下 ≈ -9.81·m（m=1/inv_mass=1），稳态接触力必须向上抵住重力 → fy>0。
+        // Gravity down ≈ -9.81·m (m=1/inv_mass=1), so the steady contact force must push up against gravity → fy>0.
         assert!(
             fy[0] > 0.0,
             "contact force on particle resting on ground must point up, got fy={}",
             fy[0]
         );
-        // 水平分量应接近 0（竖直落地）。
+        // The horizontal component should be close to 0 (vertical landing).
         assert!(
             fx[0].abs() < fy[0] * 0.2,
             "horizontal contact force should be small, fx={} fy={}",
@@ -4241,7 +4241,7 @@ mod tests {
             fy[0]
         );
 
-        // 未知 id → 0。
+        // Unknown id → 0.
         assert_eq!(
             soft_body_read_contact_force(
                 world,
@@ -4253,7 +4253,7 @@ mod tests {
             ),
             0
         );
-        // 空 world → 0。
+        // Empty world → 0.
         assert_eq!(
             soft_body_read_contact_force(
                 std::ptr::null_mut(),
@@ -4271,7 +4271,7 @@ mod tests {
 
     #[test]
     fn soft_body_read_contact_force_zero_without_collision() {
-        // 没有启用碰撞（无 proxy）的软体，read_contact_force 必须全 0，但返回质点数。
+        // For a soft body without collisions enabled (no proxy), read_contact_force must be all 0 but still return the point count.
         let world = make_world();
         let id = soft_body_create(
             world,
@@ -4302,9 +4302,9 @@ mod tests {
         assert_eq!(fy, vec![0.0, 0.0]);
         assert_eq!(fz, vec![0.0, 0.0]);
         world_destroy(world);
-    } // ── Phase 25 #2: 单粒子冲量（纯 mps-core，零 fork 改动）──────────────────────
-    // 给一个自由质点施加冲量 J，速度应变为 v += J * inv_mass；施加一步后位置也跟着动。
-    // pinned 质点（inv_mass==0）施加冲量后速度不变；越界/坏参返回 Bool::FALSE。
+    } // ── Phase 25 #2: single-particle impulse (pure mps-core, zero fork changes)──────────────────────
+    // Applying impulse J to a free point changes the velocity to v += J * inv_mass; after one step the position moves too.
+    // A pinned point (inv_mass==0) keeps its velocity after an impulse; out-of-range/bad arguments return Bool::FALSE.
     #[test]
     fn soft_body_apply_particle_impulse_changes_velocity() {
         let world = make_world();
@@ -4315,12 +4315,12 @@ mod tests {
                 y: 0.0,
                 z: 0.0,
             },
-        ); // 无重力
-        // 自由质点 inv_mass=1 (m=1)，pinned 质点 inv_mass=0。
+        ); // no gravity
+        // Free point inv_mass=1 (m=1), pinned point inv_mass=0.
         let free = soft_body_add_particle(world, id, 0.0, 0.0, 0.0, 1.0, Bool::FALSE);
         let pinned = soft_body_add_particle(world, id, 10.0, 0.0, 0.0, 1.0, Bool::TRUE);
 
-        // 自由质点：施加 (2,0,0)，inv_mass=1 → v 应为 (2,0,0)。
+        // Free point: applying (2,0,0) with inv_mass=1 → v should be (2,0,0).
         assert_eq!(
             soft_body_apply_particle_impulse(world, id, free, 2.0, 0.0, 0.0),
             Bool::TRUE
@@ -4346,7 +4346,7 @@ mod tests {
         );
         assert!((vel.y).abs() < 1e-9 && (vel.z).abs() < 1e-9);
 
-        // 再叠一次冲量 (0,3,0) → v=(2,3,0)。
+        // Add another impulse (0,3,0) → v=(2,3,0).
         assert_eq!(
             soft_body_apply_particle_impulse(world, id, free, 0.0, 3.0, 0.0),
             Bool::TRUE
@@ -4357,7 +4357,7 @@ mod tests {
         );
         assert!((vel.x - 2.0).abs() < 1e-9 && (vel.y - 3.0).abs() < 1e-9);
 
-        // 施加一步：位置应沿 v 平移（无重力、无约束）。
+        // One step: the position should translate along v (no gravity, no constraints).
         let before = pos;
         world_step(world, 1.0 / 60.0);
         assert_eq!(
@@ -4370,7 +4370,7 @@ mod tests {
         );
         assert!((pos.y - before.y - vel.y / 60.0).abs() < 1e-6);
 
-        // pinned 质点：inv_mass=0 → 冲量不产生速度变化，但仍算成功。
+        // Pinned point: inv_mass=0 → the impulse changes no velocity, yet it still counts as success.
         let mut ppos = Vec3 {
             x: 0.0,
             y: 0.0,
@@ -4395,7 +4395,7 @@ mod tests {
             pvel.x
         );
 
-        // 坏参数：越界 index / 非有限冲量 / 未知 id / 空 world。
+        // Bad arguments: out-of-range index / non-finite impulse / unknown id / empty world.
         assert_eq!(
             soft_body_apply_particle_impulse(world, id, 999, 1.0, 0.0, 0.0),
             Bool::FALSE
@@ -4418,7 +4418,7 @@ mod tests {
 
     #[test]
     fn soft_body_apply_particle_impulse_scales_with_inv_mass() {
-        // 同一冲量 J 下，重质点 (inv_mass 小) 速度变化 < 轻质点。
+        // Under the same impulse J, a heavy point (small inv_mass) gains less velocity than a light one.
         let world = make_world();
         let id = soft_body_create(
             world,
@@ -4459,8 +4459,8 @@ mod tests {
         assert!((hvel.x - 1.0).abs() < 1e-9, "heavy vx=1, got {}", hvel.x);
         assert!(hvel.x < lvel.x, "heavy should move less than light");
         world_destroy(world);
-    } // ── Phase 25 #3: AABB / 质心回读（纯 mps-core，零 fork 改动）──────────────────
-    // 四个质点摆成盒子角，read_aabb 应回 min/max 角 + 质心=均值；质心也可缺省输出。
+    } // ── Phase 25 #3: AABB / centre-of-mass read-back (pure mps-core, zero fork changes)──────────────────
+    // Four points at the corners of a box: read_aabb should return the min/max corners + the centroid (mean); the centroid output may also be omitted.
     #[test]
     fn soft_body_read_aabb_matches_particles() {
         let world = make_world();
@@ -4472,7 +4472,7 @@ mod tests {
                 z: 0.0,
             },
         );
-        // 盒子四角：(-1,-2,-3) / (1,-2,3) / (1,2,-3) / (-1,2,3) → min=(-1,-2,-3) max=(1,2,3)
+        // The four corners: (-1,-2,-3) / (1,-2,3) / (1,2,-3) / (-1,2,3) → min=(-1,-2,-3) max=(1,2,3)
         soft_body_add_particle(world, id, -1.0, -2.0, -3.0, 1.0, Bool::FALSE);
         soft_body_add_particle(world, id, 1.0, -2.0, 3.0, 1.0, Bool::FALSE);
         soft_body_add_particle(world, id, 1.0, 2.0, -3.0, 1.0, Bool::FALSE);
@@ -4507,14 +4507,14 @@ mod tests {
             "max should be (1,2,3), got {:?}",
             mx
         );
-        // 质心 = 均值 = (0,0,0)
+        // Centroid = mean = (0,0,0)
         assert!(
             (ce.x).abs() < 1e-9 && (ce.y).abs() < 1e-9 && (ce.z).abs() < 1e-9,
             "centroid should be (0,0,0), got {:?}",
             ce
         );
 
-        // 质心输出可缺省（传 null）。
+        // The centroid output can be omitted (pass null).
         let mut only_min = Vec3 {
             x: 0.0,
             y: 0.0,
@@ -4541,7 +4541,7 @@ mod tests {
 
     #[test]
     fn soft_body_read_aabb_updates_after_move() {
-        // 移动一个质点后 AABB 边界应跟着变。
+        // After moving one point the AABB bounds should follow.
         let world = make_world();
         let id = soft_body_create(
             world,
@@ -4552,7 +4552,7 @@ mod tests {
             },
         );
         let _a = soft_body_add_particle(world, id, 0.0, 0.0, 0.0, 1.0, Bool::FALSE);
-        // 最右质点 b 在 x=1：往右推它，max.x 才会超过 1。
+        // The rightmost point b is at x=1: push it right so that max.x exceeds 1.
         let b = soft_body_add_particle(world, id, 1.0, 0.0, 0.0, 1.0, Bool::FALSE);
         let mut mx = Vec3 {
             x: 0.0,
@@ -4575,7 +4575,7 @@ mod tests {
         );
         assert!((mx.x - 1.0).abs() < 1e-9, "initial max x = 1, got {}", mx.x);
 
-        // 把 b 沿 +x 推一下（冲量改速度），步进后位置右移 → max.x 应超过初始的 1。
+        // Push b along +x (an impulse changes the velocity); after a step it moves right → max.x should exceed the initial 1.
         soft_body_apply_particle_impulse(world, id, b, 5.0, 0.0, 0.0);
         world_step(world, 1.0 / 60.0);
         assert_eq!(
@@ -4593,7 +4593,7 @@ mod tests {
 
     #[test]
     fn soft_body_read_aabb_guards() {
-        // 未知 id / 空 world → Bool::FALSE；无粒子体返回 Bool::FALSE。
+        // Unknown id / empty world → Bool::FALSE; a body with no particles returns Bool::FALSE.
         let world = make_world();
         let id = soft_body_create(
             world,
@@ -4618,24 +4618,24 @@ mod tests {
             y: 0.0,
             z: 0.0,
         };
-        // 还没加粒子 → 无粒子体。
+        // No particles added yet → a body with no particles.
         assert_eq!(
             soft_body_read_aabb(world, id, &mut mn, &mut mx, &mut ce),
             Bool::FALSE
         );
-        // 未知 id。
+        // Unknown id.
         assert_eq!(
             soft_body_read_aabb(world, u32::MAX, &mut mn, &mut mx, &mut ce),
             Bool::FALSE
         );
-        // 空 world。
+        // Empty world.
         assert_eq!(
             soft_body_read_aabb(std::ptr::null_mut(), id, &mut mn, &mut mx, &mut ce),
             Bool::FALSE
         );
         world_destroy(world);
-    } // ── Phase 25 #4: 软体克隆（纯 mps-core，零 fork 改动）──────────────────────
-    // clone 深拷贝粒子 + 弹簧 + 约束到新 id；副本独立（改源不影响副本）；未知 id → u32::MAX。
+    } // ── Phase 25 #4: soft-body cloning (pure mps-core, zero fork changes)──────────────────────
+    // clone deep-copies particles + springs + constraints to a new id; the copy is independent (changing the source does not affect it); unknown id → u32::MAX.
     #[test]
     fn soft_body_clone_deep_copies_and_is_independent() {
         let world = make_world();
@@ -4647,7 +4647,7 @@ mod tests {
                 z: 0.0,
             },
         );
-        // 一根两端弹簧 + 一个约束 + 一个三角形骨架。
+        // A single two-end spring + one constraint + a one-triangle skeleton.
         let a = soft_body_add_particle(world, id, 0.0, 1.0, 0.0, 1.0, Bool::FALSE);
         let b = soft_body_add_particle(world, id, 1.0, 1.0, 0.0, 1.0, Bool::FALSE);
         soft_body_add_spring(world, id, a, b, 50.0, 0.1);
@@ -4657,10 +4657,10 @@ mod tests {
         assert!(clone != u32::MAX, "clone should return a valid new id");
         assert_ne!(clone, id, "clone must be a different id from source");
 
-        // 副本粒子数一致。
+        // The copy has the same particle count.
         assert_eq!(soft_body_particle_count(world, clone), 2);
 
-        // 副本两端位置与源相同。
+        // The copy's two end positions match the source.
         let mut sp = Vec3 {
             x: 0.0,
             y: 0.0,
@@ -4696,7 +4696,7 @@ mod tests {
             cp
         );
 
-        // 副本独立：给源质点冲量后，源动、副本不动。
+        // The copy is independent: after impulsing a source point, the source moves and the copy does not.
         soft_body_apply_particle_impulse(world, id, a, 7.0, 0.0, 0.0);
         world_step(world, 1.0 / 60.0);
         assert_eq!(
@@ -4718,17 +4718,17 @@ mod tests {
             cv.x
         );
 
-        // 源仍受重力下落：两质点 y 应下降。
+        // The source still falls under gravity: both points' y should decrease.
         assert!(sp.y < 1.0, "source should fall under gravity, y={}", sp.y);
 
-        // 未知 id → u32::MAX。
+        // Unknown id → u32::MAX.
         assert_eq!(soft_body_clone(world, u32::MAX), u32::MAX);
-        // 空 world → u32::MAX。
+        // Empty world → u32::MAX.
         assert_eq!(soft_body_clone(std::ptr::null_mut(), id), u32::MAX);
 
         world_destroy(world);
-    } // ── Phase 25 #5: 状态序列化 save/restore（纯 mps-core，零 fork 改动）───────
-    // SoftBody 不 derive Serialize，mps-core 手写 LE 二进制（de）序列化:
+    } // ── Phase 25 #5: state serialization save/restore (pure mps-core, zero fork changes)───────
+    // SoftBody does not derive Serialize, so mps-core hand-writes little-endian binary (de)serialization:
     // soft_body_state_size + soft_body_save_state + soft_body_restore_state。
     #[test]
     fn soft_body_state_save_restore_roundtrip() {
@@ -4746,7 +4746,7 @@ mod tests {
         soft_body_add_spring(world, id, a, b, 50.0, 0.1);
         soft_body_add_distance_constraint(world, id, a, b, 0.01);
 
-        // 量出字节数并分配缓冲。
+        // Measure the byte count and allocate the buffer.
         let size = soft_body_state_size(world, id);
         assert!(
             size > 0 && size != u32::MAX,
@@ -4754,7 +4754,7 @@ mod tests {
         );
         let mut buf: Vec<u8> = vec![0u8; size as usize];
 
-        // 保存前记录 a 位置（含 y，受重力应为 1.0）。
+        // Record a's position before saving (including y, which should be 1.0 under gravity).
         let mut before = Vec3 {
             x: 0.0,
             y: 0.0,
@@ -4770,19 +4770,19 @@ mod tests {
             Bool::TRUE
         );
 
-        // 保存。
+        // Save.
         assert_eq!(
             soft_body_save_state(world, id, buf.as_mut_ptr(), buf.len() as u32),
             Bool::TRUE
         );
-        // 缓冲太小 → FALSE。
+        // Buffer too small → FALSE.
         let mut tiny = [0u8; 4];
         assert_eq!(
             soft_body_save_state(world, id, tiny.as_mut_ptr(), 4),
             Bool::FALSE
         );
 
-        // 模拟状态变化：给 a 一个冲量（改速度；restore 也存速度）。
+        // Simulate a state change: give a an impulse (changing the velocity; restore stores velocities too).
         soft_body_apply_particle_impulse(world, id, a, 0.0, -3.0, 0.0);
         let mut after = Vec3 {
             x: 0.0,
@@ -4808,7 +4808,7 @@ mod tests {
             "position unchanged within one frame (only velocity changed)"
         );
 
-        // 从快照恢复 → 回到 before 状态。
+        // Restore from the snapshot → back to the "before" state.
         assert_eq!(
             soft_body_restore_state(world, id, buf.as_ptr(), buf.len() as u32),
             Bool::TRUE
@@ -4833,25 +4833,25 @@ mod tests {
             before,
             restored
         );
-        // 弹簧/约束数量应一致。
+        // The spring/constraint counts should match.
         assert_eq!(soft_body_particle_count(world, id), 2);
 
-        // 损坏 blob → FALSE（改写 magic）。
+        // Corrupt blob → FALSE (the magic is rewritten).
         let mut bad = buf.clone();
         bad[0] = b'X';
         assert_eq!(
             soft_body_restore_state(world, id, bad.as_ptr(), bad.len() as u32),
             Bool::FALSE
         );
-        // 未知 id → FALSE。
+        // Unknown id → FALSE.
         assert_eq!(
             soft_body_restore_state(world, u32::MAX, buf.as_ptr(), buf.len() as u32),
             Bool::FALSE
         );
 
         world_destroy(world);
-    } // ── Phase 25 #6: 逐粒子速度写入 setParticleVelocity（纯 mps-core，零 fork 改动）──
-    // 已有 read，本项补写: 直接覆盖 particle.vel。pinned(inv_mass==0) 与越界/未知 id 守卫。
+    } // ── Phase 25 #6: per-particle velocity write setParticleVelocity (pure mps-core, zero fork changes)──
+    // The read already exists; this item adds the write: it overwrites particle.vel directly. Guards for pinned (inv_mass==0) and out-of-range/unknown ids.
     #[test]
     fn soft_body_set_particle_velocity_writes_and_guards() {
         let world = make_world();
@@ -4866,7 +4866,7 @@ mod tests {
         let a = soft_body_add_particle(world, id, 0.0, 1.0, 0.0, 1.0, Bool::FALSE);
         let b = soft_body_add_particle(world, id, 1.0, 1.0, 0.0, 1.0, Bool::TRUE); // pinned
 
-        // 写入 a 的速度。
+        // Write a's velocity.
         assert_eq!(
             soft_body_set_particle_velocity(world, id, a, 2.0, 3.0, 4.0),
             Bool::TRUE
@@ -4891,17 +4891,17 @@ mod tests {
             vel
         );
 
-        // pinned 粒子 → FALSE。
+        // Pinned particle → FALSE.
         assert_eq!(
             soft_body_set_particle_velocity(world, id, b, 1.0, 1.0, 1.0),
             Bool::FALSE
         );
-        // 越界 index → FALSE。
+        // Out-of-range index → FALSE.
         assert_eq!(
             soft_body_set_particle_velocity(world, id, 99, 0.0, 0.0, 0.0),
             Bool::FALSE
         );
-        // 未知 id → FALSE。
+        // Unknown id → FALSE.
         assert_eq!(
             soft_body_set_particle_velocity(world, u32::MAX, a, 0.0, 0.0, 0.0),
             Bool::FALSE
@@ -4916,8 +4916,8 @@ mod tests {
     }
     // ── Phase 28: clear / manual-trigger / readback FFI ─────────────────────────
 
-    /// 5 个 `clear_*` 关闭变体对 null world / 未知 id 必须返回 `Bool::FALSE`，
-    /// 且不 panic；对有效 id 返回 `Bool::TRUE`（纯关闭，set 之后再 clear 不报错）。
+    /// The 5 `clear_*` disable variants must return `Bool::FALSE` for a null world / unknown id,
+    /// and must not panic; for a valid id they return `Bool::TRUE` (pure disable, so a clear after a set reports no error).
     #[test]
     fn soft_body_clear_variants_disable_material() {
         let world = world_create(Vec3 {
@@ -4937,7 +4937,7 @@ mod tests {
         );
         assert_ne!(id, u32::MAX);
 
-        // 先 set 几种材料（带合法参数），再 clear —— round-trip 不应报错。
+        // Set a few materials first (with valid parameters), then clear - the round trip should report no error.
         assert_eq!(soft_body_set_pressure(world, id, 1.5), Bool::TRUE);
         assert_eq!(soft_body_clear_pressure(world, id), Bool::TRUE);
 
@@ -4962,7 +4962,7 @@ mod tests {
         assert_eq!(soft_body_set_cohesion(world, id, 0.2, 0.5, 0.3), Bool::TRUE);
         assert_eq!(soft_body_clear_cohesion(world, id), Bool::TRUE);
 
-        // 非法参数守住边界：null world / 未知 id 一律 FALSE。
+        // Invalid arguments stay guarded: null world / unknown id always FALSE.
         assert_eq!(
             soft_body_clear_pressure(std::ptr::null_mut(), id),
             Bool::FALSE
@@ -4982,8 +4982,8 @@ mod tests {
         world_destroy(world);
     }
 
-    /// `soft_body_apply_plasticity` 在塑性未配置（默认纯弹性）时是安全的 no-op，
-    /// 对有效 id 返回 `Bool::TRUE`；null world / 未知 id 返回 `Bool::FALSE`。
+    /// `soft_body_apply_plasticity` is a safe no-op when plasticity is not configured (pure elastic by default),
+    /// returning `Bool::TRUE` for a valid id; a null world / unknown id returns `Bool::FALSE`.
     #[test]
     fn soft_body_apply_plasticity_noop_when_unconfigured() {
         let world = world_create(Vec3 {
@@ -5002,10 +5002,10 @@ mod tests {
         );
         assert_ne!(id, u32::MAX);
 
-        // 配置塑性 → 触发一次投影（不应 panic，返回 TRUE）。
+        // Configure plasticity → trigger one projection (must not panic, returns TRUE).
         assert_eq!(soft_body_set_plasticity(world, id, 0.1, 0.5, 1), Bool::TRUE);
         assert_eq!(soft_body_apply_plasticity(world, id), Bool::TRUE);
-        // 关闭塑性后再触发 → 仍是安全 no-op。
+        // Trigger again after disabling plasticity → still a safe no-op.
         assert_eq!(soft_body_set_plasticity(world, id, 0.0, 0.0, 0), Bool::TRUE);
         assert_eq!(soft_body_apply_plasticity(world, id), Bool::TRUE);
 
@@ -5018,8 +5018,8 @@ mod tests {
         world_destroy(world);
     }
 
-    /// `soft_body_tear_now` 手动触发撕裂：配置应变阈值后，先拉伸一条弹簧边，
-    /// 不推进时间步直接 `tear_now`，边被丢弃、质点数不变、edge 数归零。
+    /// `soft_body_tear_now` triggers tearing manually: after configuring a strain threshold, over-stretch one spring edge
+    /// and call `tear_now` without advancing time; the edge is dropped, the particle count is unchanged and the edge count drops to zero.
     #[test]
     fn soft_body_tear_now_manual_trigger() {
         let world = world_create(Vec3 {
@@ -5038,33 +5038,33 @@ mod tests {
         );
         assert_ne!(id, u32::MAX);
 
-        // 两个自由质点，间距 1，连一条弹簧。
+        // Two free points 1 apart, connected by one spring.
         let a = soft_body_add_particle(world, id, 0.0, 0.0, 0.0, 1.0, Bool::FALSE);
         let b = soft_body_add_particle(world, id, 1.0, 0.0, 0.0, 1.0, Bool::FALSE);
         assert_eq!(soft_body_add_spring(world, id, a, b, 10.0, 1.0), Bool::TRUE);
         assert_eq!(soft_body_particle_count(world, id), 2);
         assert_eq!(soft_body_read_edges(world, id, std::ptr::null_mut(), 0), 1);
 
-        // 配置应变阈值 0.5（拉伸 >50% 才断）。
+        // Configure a strain threshold of 0.5 (only breaks beyond 50% stretch).
         assert_eq!(soft_body_set_tear_strain(world, id, 0.5, 1), Bool::TRUE);
-        // 不推进时间步：直接把弹簧 rest_length 缩放为 0.3（几何距离仍为 1），
-        // 制造应变 (1-0.3)/0.3 ≈ 2.33 > 0.5，触发撕裂。
+        // Without advancing time: scale the spring's rest_length to 0.3 (the geometric distance stays 1),
+        // producing a strain of (1-0.3)/0.3 ≈ 2.33 > 0.5 that triggers tearing.
         assert!(soft_body_scale_rest_length(world, id, 0.3) > 0);
-        // 手动撕裂（不推进时间步）。
+        // Manual tear (no time step advanced).
         assert_eq!(soft_body_tear_now(world, id), Bool::TRUE);
-        // 边被丢弃；质点保留（拓扑修整只删边，不删质点）。
+        // The edge is dropped; the particles remain (topology repair deletes only edges, not particles).
         assert_eq!(soft_body_read_edges(world, id, std::ptr::null_mut(), 0), 0);
         assert_eq!(soft_body_particle_count(world, id), 2);
 
-        // 边界：null world / 未知 id。
+        // Boundary cases: null world / unknown id.
         assert_eq!(soft_body_tear_now(std::ptr::null_mut(), id), Bool::FALSE);
         assert_eq!(soft_body_tear_now(world, u32::MAX), Bool::FALSE);
 
         world_destroy(world);
     }
 
-    /// `soft_body_read_spring_forces`：返回合力数量 == 质点数；缓冲区过小则截断不越界；
-    /// 空缓冲仅返回数量。
+    /// `soft_body_read_spring_forces`: the returned count == the particle count; a too-small buffer truncates without overrunning;
+    /// an empty buffer returns only the count.
     #[test]
     fn soft_body_read_spring_forces_roundtrip() {
         let world = world_create(Vec3 {
@@ -5083,25 +5083,25 @@ mod tests {
         );
         assert_ne!(id, u32::MAX);
 
-        // 两个被弹簧相连的质点。
+        // Two points connected by a spring.
         let a = soft_body_add_particle(world, id, 0.0, 0.0, 0.0, 1.0, Bool::FALSE);
         let b = soft_body_add_particle(world, id, 1.0, 0.0, 0.0, 1.0, Bool::FALSE);
         assert_eq!(soft_body_add_spring(world, id, a, b, 10.0, 0.0), Bool::TRUE);
         assert_eq!(soft_body_particle_count(world, id), 2);
 
-        // 空缓冲：仅返回数量。
+        // Empty buffer: returns only the count.
         assert_eq!(
             soft_body_read_spring_forces(world, id, std::ptr::null_mut(), 0),
             2
         );
 
-        // 全量缓冲。
+        // Full-size buffer.
         let mut buf: [Vec3; 4] = [Vec3::default(); 4];
         let n = soft_body_read_spring_forces(world, id, buf.as_mut_ptr(), buf.len() as u32);
         assert_eq!(n, 2);
 
-        // 截断缓冲：capacity=1，仍返回真实数量 2，不越界（buf[1] 保持哨兵不变）。
-        // `Vec3`(FFI 结构体)未实现 `PartialEq`，逐字段比对哨兵。
+        // Truncated buffer: capacity=1 still returns the true count 2 without overrunning (buf[1] keeps its sentinel).
+        // `Vec3` (an FFI struct) does not implement `PartialEq`, so the sentinel is compared field by field.
         let sentinel = Vec3 {
             x: 7.0,
             y: 7.0,
@@ -5110,14 +5110,14 @@ mod tests {
         let mut buf2: [Vec3; 4] = [sentinel; 4];
         let n2 = soft_body_read_spring_forces(world, id, buf2.as_mut_ptr(), 1);
         assert_eq!(n2, 2);
-        // buf[0] 被写入（合力有限，非 NaN/inf，证明写回了真实弹簧力）。
+        // buf[0] is written (the net force is finite, not NaN/inf, proving a real spring force was written back).
         assert!(buf2[0].x.is_finite() && buf2[0].y.is_finite() && buf2[0].z.is_finite());
-        // buf[1] 未被触碰（截断保护）。
+        // buf[1] is untouched (truncation guard).
         assert_eq!(buf2[1].x, 7.0);
         assert_eq!(buf2[1].y, 7.0);
         assert_eq!(buf2[1].z, 7.0);
 
-        // 边界：null world / 未知 id 返回 0。
+        // Boundary cases: null world / unknown id return 0.
         assert_eq!(
             soft_body_read_spring_forces(std::ptr::null_mut(), id, buf.as_mut_ptr(), 4),
             0
@@ -5554,17 +5554,17 @@ mod tests {
         world_destroy(world);
     }
 
-    // ── Phase 33: 绳索 / 发丝构造器 ──────────────────────────────────────────
-    // 沿首尾方向布 N 质点 + 相邻 XPBD 距离约束；悬垂（pin_start）+ 步进而保持
-    // 有界；闭合环；弯曲约束抗折。纯组合层，对照 build_tetra_mesh 的验证风格。
+    // ── Phase 33: rope / hair builders ──────────────────────────────────────────
+    // Lay out N points along the end-to-end direction + between-neighbour XPBD distance constraints; hang (pin_start) + step and it stays
+    // bounded; a closed loop; bending constraints resist folding. A pure composition layer, verified in the style of build_tetra_mesh.
 
     #[test]
     fn soft_body_build_rope_hangs_and_stays_bounded() {
         let world = make_world();
         assert!(!world.is_null());
 
-        // 8 质点绳索，起点 (0,5,0) 固定（pin_start），终点 (0,0,0) 自由，
-        // 在重力下应下垂但仍受 XPBD 距离约束限制、整体有界（不飞出 / 不穿越无穷）。
+        // An 8-point rope with the start point (0,5,0) pinned (pin_start) and the end (0,0,0) free;
+        // under gravity it should sag but stay limited by the XPBD distance constraints and bounded overall (no flying off / no diverging to infinity).
         let id = soft_body_build_rope(
             world, 0.0, 5.0, 0.0, // start
             0.0, 0.0, 0.0, // end
@@ -5631,7 +5631,7 @@ mod tests {
         let world = make_world();
         assert!(!world.is_null());
 
-        // 闭合环（necklace）带弯曲约束：n=6 应有 6 段边 + 6 条弯曲边 = 12 约束。
+        // A closed loop (necklace) with bending constraints: for n=6 there should be 6 edge segments + 6 bending edges = 12 constraints.
         let id = soft_body_build_rope(
             world, 1.0, 0.0, 0.0, // start
             -1.0, 0.0, 0.0, // end (opposite side; closed loop wraps back)
@@ -5720,16 +5720,16 @@ mod tests {
         world_destroy(world);
     }
 
-    // ── Phase 34: 网格 / 方块软体构造器 ──────────────────────────────────────
-    // 长方体范围内 nx×ny×nz 质点网格 + 6 邻接 XPBD 距离约束；pin 边界后整体
-    // 悬挂；纯组合层，对照 rope 验证风格。
+    // ── Phase 34: grid / block soft-body builders ──────────────────────────────────────
+    // An nx x ny x nz point grid inside a box + 6-neighbour XPBD distance constraints; after pinning the boundary the whole
+    // grid hangs; a pure composition layer, verified in the style of the rope tests.
 
     #[test]
     fn soft_body_build_grid_makes_block_and_stays_bounded() {
         let world = make_world();
         assert!(!world.is_null());
 
-        // 3×3×3 网格填满 [0,2]³，质量 0.5，compliance 0（刚性网格），20 迭代。
+        // A 3x3x3 grid filling [0,2]³, mass 0.5, compliance 0 (rigid grid), 20 iterations.
         let id = soft_body_build_grid(
             world, 0.0, 0.0, 0.0, // min
             2.0, 2.0, 2.0, // max
@@ -5789,7 +5789,7 @@ mod tests {
         let world = make_world();
         assert!(!world.is_null());
 
-        // 4×4×4 网格，pin 边界 → 外表面质点 inv_mass=0，内部质点自由下垂。
+        // A 4x4x4 grid with the boundary pinned → surface points have inv_mass=0 and interior points sag freely.
         let id = soft_body_build_grid(
             world, -1.0, 0.0, -1.0, 1.0, 2.0, 1.0, 4, 4, 4, 0.3, 0.0, 15, 1, // pin_boundary
         );
@@ -6111,13 +6111,13 @@ mod tests {
         world_destroy(world);
     }
 
-    // ── 通用属性通道（ / docs/abi-convergence.md） ────────────────────
+    // ── Generic property channel ( / docs/abi-convergence.md) ────────────────────
     //
-    // 这组测试钉住三件事：
-    //   1. 枚举编号与 `soft_body_param_abi_version()` 一致（头文件是生成物，
-    //      这里做独立的数值核对）；
-    //   2. **旧专用入口与通用通道等价** —— 这是迁移能被信任的前提；
-    //   3. 三条语义规则：失败不改状态、未知 param 明确拒绝、get 失败不写 out。
+    // This group of tests pins three things:
+    //   1. the enum numbering matches `soft_body_param_abi_version()` (the header is generated,
+    //      so this does an independent numeric check);
+    //   2. **the old dedicated entry points and the generic channel are equivalent** - the precondition for trusting the migration;
+    //   3. three semantic rules: a failure does not change state, an unknown param is explicitly rejected, and a failed get does not write out.
 
     use mps_core::rapier::soft_body::{
         SOFT_PARAM_ACTIVATION, SOFT_PARAM_COROTATED, SOFT_PARAM_DAMPING, SOFT_PARAM_NEO_HOOKEAN,
@@ -6382,7 +6382,7 @@ mod tests {
         world_destroy(world);
     }
 
-    // ── 通用属性通道第二批：clear / indexed ───────────────────────
+    // ── Generic property channel, second batch: clear / indexed ───────────────────────
 
     use mps_core::rapier::soft_body::{
         SOFT_CLEAR_COHESION, SOFT_CLEAR_COROTATED, SOFT_CLEAR_CROSS_COLLISION,

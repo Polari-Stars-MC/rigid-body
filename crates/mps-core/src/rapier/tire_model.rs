@@ -19,6 +19,8 @@
 //! vehicle controller's built-in friction should keep the wheel
 //! `friction_slip` low; the forces reported here are independent of it.
 
+use crate::rapier::ffi::types::world_mut;
+
 use crate::rapier::error::{
     ERR_CAPACITY, ERR_INVALID_ARGUMENT, ERR_NOT_FOUND, ERR_NULL_POINTER, clear_error, ffi_guard,
     set_error,
@@ -160,7 +162,7 @@ pub extern "C" fn tire_model_create(
     wheel_count: u32,
 ) -> u32 {
     ffi_guard(u32::MAX, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return u32::MAX;
         };
@@ -215,7 +217,7 @@ pub extern "C" fn tire_model_set_params(
     ellipse_factor: f64,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -277,7 +279,7 @@ pub extern "C" fn tire_model_set_params(
 #[unsafe(no_mangle)]
 pub extern "C" fn tire_model_update(world: *mut WorldHandle, id: u32, dt: f64) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -425,7 +427,7 @@ pub extern "C" fn tire_model_get_forces(
     out_fy: *mut f64,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -464,7 +466,7 @@ pub extern "C" fn tire_model_get_forces(
 #[unsafe(no_mangle)]
 pub extern "C" fn tire_model_remove(world: *mut WorldHandle, id: u32) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };

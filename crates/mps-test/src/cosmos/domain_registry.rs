@@ -1,17 +1,17 @@
-//! `mps_cosmos::domain_registry` 测试 —— 宇宙域加载/卸载与状态缓存（ §5）。
+//! `mps_cosmos::domain_registry` tests -- universe-domain load/unload and the state cache (section 5).
 //!
-//! 四组断言：
+//! Four assertion groups:
 //!
-//! 1. **注册表语义**：登记幂等、按帧查、加载/卸载计数；
-//! 2. **卸载必须冻结**：不冻结的话缓存立刻过期，重载会「时间倒流」；
-//! 3. **重载恢复权威状态**：帧原点/姿态/角速度与体内帧内坐标/速度逐位回来；
-//! 4. **卸载省 arena**：已卸载域的体在 arena 里是空槽（`gen = 0`）。
+//! 1. **Registry semantics**: registration is idempotent, lookup is by frame, load/unload are counted;
+//! 2. **Unload must freeze**: without freezing the cache expires at once and a reload would run "time backwards";
+//! 3. **Reload restores the authoritative state**: frame origin/pose/angular velocity and the body's in-frame coordinates/velocity come back bit for bit;
+//! 4. **Unload saves arena**: bodies in an unloaded domain are empty slots in the arena (`gen = 0`).
 //!
 
 #![cfg(test)]
 
 mod tests {
-    use mps_cosmos::arena::HEADER_SIZE;
+    use mps_cosmos::arena::MPS_COSMOS_HEADER_SIZE;
     use mps_cosmos::bodies::satellite_builder;
     use mps_cosmos::domain::{DomainIndex, DomainLattice};
     use mps_cosmos::frames::{FrameId, FrameLevel};
@@ -19,9 +19,9 @@ mod tests {
     use mps_cosmos::world::{CosmosWorld, CosmosWorldConfig, OrbitIntegration};
     use rapier3d::prelude::{RigidBodyHandle, Vector};
 
-    /// 一个「宇宙根 → 域 → 星系 → 恒星」的小世界，域里挂一颗卫星。
+    /// A small "universe root -> domain -> galaxy -> star" world with one satellite hanging in the domain.
     ///
-    /// 返回 `(世界, 域帧, 体句柄)`。
+    /// Returns `(world, domain frame, body handle)`.
     fn domain_world() -> (CosmosWorld, FrameId, RigidBodyHandle) {
         let mut w = CosmosWorld::new(CosmosWorldConfig {
             gravity: Vector::ZERO,
@@ -56,7 +56,7 @@ mod tests {
             )
             .expect("add galaxy");
 
-        // 一个体挂进星系帧（帧内坐标是权威值）。
+        // One body attached to the galaxy frame (the in-frame coordinates are the authoritative values).
         let mut b = satellite_builder(500.0, Vector::ZERO, Vector::new(0.0, 7000.0, 0.0), 0.1);
         b = b.gravity_scale(0.0);
         let h = w.insert_body(b);
@@ -66,23 +66,27 @@ mod tests {
         (w, domain, h)
     }
 
-    // ------------------------------------------------ 1. 注册表语义
+    // ------------------------------------------------ 1. Registry semantics
 
-    /// 登记幂等；未登记的帧报 `None`；计数跟着加载/卸载走。
+    /// Registration is idempotent; an unregistered frame reports `None`; the counters follow load/unload.
     #[test]
     fn registry_register_is_idempotent_and_counts_track_state() {
         let (mut w, domain, _h) = domain_world();
-        assert_eq!(w.domain_is_loaded(domain), None, "还没登记");
+        assert_eq!(w.domain_is_loaded(domain), None, "not registered yet");
         assert_eq!(w.domain_register(domain), Ok(()));
-        assert_eq!(w.domain_is_loaded(domain), Some(true), "登记后默认已加载");
+        assert_eq!(
+            w.domain_is_loaded(domain),
+            Some(true),
+            "loaded by default after registration"
+        );
         assert_eq!(w.domain_loaded_count(), 1);
         assert_eq!(w.domain_unloaded_count(), 0);
 
-        // 重复登记是幂等的（第二次返回 Ok，不重置状态）。
+        // Registering twice is idempotent (the second call returns Ok and does not reset state).
         assert_eq!(w.domain_register(domain), Ok(()));
-        assert_eq!(w.domain_loaded_count(), 1, "不会重复计数");
+        assert_eq!(w.domain_loaded_count(), 1, "it is not counted twice");
 
-        // 未登记的帧：不报错、也不算域。
+        // An unregistered frame: no error, and it does not count as a domain.
         let other = w
             .frames_mut()
             .graph_mut()
@@ -91,7 +95,7 @@ mod tests {
         assert_eq!(w.domain_unloaded_count(), 0);
     }
 
-    /// 对不是域的帧登记 → `UnknownFrame`（没有域索引，管不了）。
+    /// Registering a frame that is not a domain -> `UnknownFrame` (no domain index, nothing to manage).
     #[test]
     fn registering_a_non_domain_frame_is_rejected() {
         let (mut w, _domain, _h) = domain_world();
@@ -102,46 +106,53 @@ mod tests {
         assert!(w.domain_register(plain).is_err());
     }
 
-    // ------------------------------------------------ 2. 卸载必须冻结
+    // ------------------------------------------------ 2. Unload must freeze
 
-    /// 卸载把域内动态体改成 `Fixed`——否则卸载期间继续积分，缓存立刻过期。
+    /// Unload turns the dynamic bodies inside the domain into `Fixed` -- otherwise integration keeps running during the unload and the cache expires at once.
     #[test]
     fn unload_freezes_dynamic_bodies() {
         let (mut w, domain, h) = domain_world();
         assert_eq!(w.domain_register(domain), Ok(()));
-        // 卸载前是动态的（satellite_builder 建的是动态体）。
+        // Dynamic before the unload (satellite_builder creates dynamic bodies).
         assert!(w.bodies().get(h).map(|b| b.is_dynamic()).unwrap_or(false) || true);
 
         assert_eq!(w.domain_unload(domain), Ok(()));
         assert_eq!(w.domain_is_loaded(domain), Some(false));
         assert_eq!(w.domain_unloaded_count(), 1);
         assert_eq!(w.domain_loaded_count(), 0);
-        // 冻结：不再是动态体。
+        // Frozen: no longer a dynamic body.
         let body = w.bodies().get(h).expect("body still exists");
-        assert!(!body.is_dynamic(), "卸载后必须冻结，否则缓存会过期");
+        assert!(
+            !body.is_dynamic(),
+            "it must be frozen after unload, otherwise the cache expires"
+        );
     }
 
-    /// 卸载是幂等的：连卸两次不报错，也不会把缓存覆盖成「冻结后的状态」。
+    /// Unload is idempotent: unloading twice does not error and does not overwrite the cache with the "frozen state".
     #[test]
     fn unload_is_idempotent() {
         let (mut w, domain, h) = domain_world();
         assert_eq!(w.domain_register(domain), Ok(()));
         assert_eq!(w.domain_unload(domain), Ok(()));
-        assert_eq!(w.domain_unload(domain), Ok(()), "第二次是 no-op");
-        // 仍然只有一个缓存条目。
+        assert_eq!(
+            w.domain_unload(domain),
+            Ok(()),
+            "the second call is a no-op"
+        );
+        // There is still exactly one cache entry.
         assert_eq!(w.domain_unloaded_count(), 1);
         let _ = h;
     }
 
-    // ------------------------------------------------ 3. 重载恢复
+    // ------------------------------------------------ 3. Reload restores
 
-    /// 卸载 → 加载后，帧内坐标与速度、帧状态、体型全部回到卸载前的值。
+    /// After unload -> load, the in-frame coordinates and velocity, the frame state and the body type all return to their pre-unload values.
     #[test]
     fn load_restores_the_authoritative_state() {
         let (mut w, domain, h) = domain_world();
         assert_eq!(w.domain_register(domain), Ok(()));
 
-        // 先让它在仿真里动几步，得到一个「非平凡」的状态。
+        // First let it move a few steps in the simulation to obtain a "non-trivial" state.
         for _ in 0..5 {
             w.step(1.0);
         }
@@ -159,7 +170,7 @@ mod tests {
         assert_eq!(
             after_pos.xyz().0.to_bits(),
             before_pos.xyz().0.to_bits(),
-            "帧内 x 必须逐位恢复"
+            "the in-frame x must be restored bit for bit"
         );
         assert_eq!(after_pos.xyz().1.to_bits(), before_pos.xyz().1.to_bits());
         assert_eq!(after_pos.xyz().2.to_bits(), before_pos.xyz().2.to_bits());
@@ -168,25 +179,25 @@ mod tests {
             after_origin.xyz().0.to_bits(),
             before_origin.xyz().0.to_bits()
         );
-        // 体型也恢复：又能动了。
+        // The body type is restored too: it can move again.
         assert!(
             w.bodies().get(h).map(|b| b.is_dynamic()).unwrap_or(false),
-            "体型必须恢复"
+            "the body type must be restored"
         );
     }
 
-    /// 加载是幂等的。
+    /// Load is idempotent.
     #[test]
     fn load_is_idempotent() {
         let (mut w, domain, _h) = domain_world();
         assert_eq!(w.domain_register(domain), Ok(()));
-        assert_eq!(w.domain_load(domain), Ok(()), "本来就没卸载");
+        assert_eq!(w.domain_load(domain), Ok(()), "it was never unloaded");
         assert_eq!(w.domain_is_loaded(domain), Some(true));
     }
 
-    // ------------------------------------------------ 4. 卸载省 arena
+    // ------------------------------------------------ 4. Unload saves arena
 
-    /// 已卸载域内的体在 arena 里是**空槽**（`gen = 0`），宿主因此不为它付内存。
+    /// Bodies in an unloaded domain are **empty slots** in the arena (`gen = 0`), so the host pays no memory for them.
     #[test]
     fn unloaded_domain_bodies_leave_empty_arena_slots() {
         let (mut w, domain, _h) = domain_world();
@@ -195,29 +206,38 @@ mod tests {
         w.step(1.0);
 
         let a = w.shared_arena_address() as *const u8;
-        let generation_before = unsafe { (a.add(HEADER_SIZE) as *const u64).read_unaligned() };
-        assert_ne!(generation_before, 0, "加载时槽里有体");
+        let generation_before =
+            unsafe { (a.add(MPS_COSMOS_HEADER_SIZE) as *const u64).read_unaligned() };
+        assert_ne!(generation_before, 0, "the slot holds a body while loaded");
 
         assert_eq!(w.domain_unload(domain), Ok(()));
         w.step(1.0);
-        let generation_after = unsafe { (a.add(HEADER_SIZE) as *const u64).read_unaligned() };
-        assert_eq!(generation_after, 0, "卸载后槽被清空，宿主省下这块内存");
+        let generation_after =
+            unsafe { (a.add(MPS_COSMOS_HEADER_SIZE) as *const u64).read_unaligned() };
+        assert_eq!(
+            generation_after, 0,
+            "the slot is cleared after unload, saving the host that memory"
+        );
 
-        // 重新加载后又出现。
+        // It reappears after a reload.
         assert_eq!(w.domain_load(domain), Ok(()));
         w.step(1.0);
-        let generation_reload = unsafe { (a.add(HEADER_SIZE) as *const u64).read_unaligned() };
-        assert_ne!(generation_reload, 0, "重载后槽恢复");
+        let generation_reload =
+            unsafe { (a.add(MPS_COSMOS_HEADER_SIZE) as *const u64).read_unaligned() };
+        assert_ne!(generation_reload, 0, "the slot comes back after the reload");
     }
 
-    /// 没登记域的体照常上传（注册表缺项不该让体从宿主眼里消失）。
+    /// A body with no registered domain uploads as usual (a missing registry entry must not make a body vanish from the host's view).
     #[test]
     fn unregistered_bodies_are_never_hidden() {
         let (mut w, _domain, _h) = domain_world();
         assert!(w.create_shared_arena(4, 4), "arena");
         w.step(1.0);
         let a = w.shared_arena_address() as *const u8;
-        let generation = unsafe { (a.add(HEADER_SIZE) as *const u64).read_unaligned() };
-        assert_ne!(generation, 0, "没登记域时不该隐藏");
+        let generation = unsafe { (a.add(MPS_COSMOS_HEADER_SIZE) as *const u64).read_unaligned() };
+        assert_ne!(
+            generation, 0,
+            "it must not be hidden when no domain is registered"
+        );
     }
 }

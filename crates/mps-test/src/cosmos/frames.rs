@@ -1,14 +1,14 @@
-//! `mps_cosmos::frames` 测试 —— 多尺度参考系图（P1，）。
+//! `mps_cosmos::frames` tests -- the multi-scale reference-frame graph (P1).
 //!
-//! 三组断言：
+//! Three assertion groups:
 //!
-//! 1. **链式变换本身不引入误差**：恒等旋转 + 2 的幂偏移时，子↔根往返逐位精确；
-//!    旋转帧只在旋转本身的舍入量级（~1 ulp）内有偏差。
-//! 2. **图的结构约束**：深度上限、跨树无公共坐标、祖先关系才允许直接相互作用。
-//! 3. **多尺度共存**（本阶段的验收命题）：`1e6 m` 的飞船与 `1e26 m` 的星系同处
-//!    一张帧图——飞船在行星帧里 60 步走出 ~450 km，而它在根帧里的 `1e26` 分量
-//!    一个位都没变（`1e26` 的 ulp 是 `2.2e10 m`）。这正是「必须按参考系存/算」
-//!    的量化理由，也是  判据 2/3 之外那条「尺度轴」的入口。
+//! 1. **The chained transform itself introduces no error**: with identity rotation and power-of-two offsets the child<->root round trip is bit-exact;
+//!    a rotating frame only deviates at the rounding scale of the rotation itself (~1 ulp).
+//! 2. **Structural constraints of the graph**: depth cap, no common coordinates across trees, and only ancestry allows direct interaction.
+//! 3. **Multi-scale coexistence** (the acceptance proposition of this stage): a `1e6 m` ship and a `1e26 m` galaxy share
+//!    one frame graph -- the ship travels ~450 km in 60 steps inside the planet frame, while its root-frame `1e26` component
+//!    does not change by a single bit (the ulp of `1e26` is `2.2e10 m`). That is the quantitative reason for "coordinates must be
+//!    stored and computed per reference frame", and the entry point of the "scale axis" beyond criteria 2 and 3.
 //!
 
 #[cfg(test)]
@@ -26,12 +26,12 @@ mod tests {
         Position::new(x, y, z)
     }
 
-    /// 圆轨道速度。
+    /// Circular-orbit speed.
     fn circular_velocity(gm: f64, r: f64) -> f64 {
         (gm / r).sqrt()
     }
 
-    /// 空世界（只留给帧作用域与天体源；重力场为零，靠 `CelestialSource` 供力）。
+    /// An empty world (leaving only the frame scope and celestial sources; the gravity field is zero and the force comes from `CelestialSource`).
     fn circle_world() -> CosmosWorld {
         CosmosWorld::new(CosmosWorldConfig {
             gravity: Vector::ZERO,
@@ -51,12 +51,12 @@ mod tests {
         ax.to_bits() == bx.to_bits() && ay.to_bits() == by.to_bits() && az.to_bits() == bz.to_bits()
     }
 
-    // -------------------------------------------------------------- 链式变换
+    // -------------------------------------------------------------- Chained transforms
 
-    /// 2 的幂偏移下，子 → 根 → 子 的往返必须逐位还原。
+    /// With power-of-two offsets the child -> root -> child round trip must be bit-exact.
     ///
-    /// 这是「多跳坐标系不引入误差」的可证形式：每跳只做一次可逆加法，
-    /// 而 2 的幂相加/相减在 f64 里精确。
+    /// This is the provable form of "a multi-hop coordinate system introduces no error": each hop is one invertible addition,
+    /// and adding or subtracting powers of two is exact in f64.
     #[test]
     fn frame_chain_roundtrip_is_bit_exact_for_dyadic_offsets() {
         let mut graph = FrameGraph::new();
@@ -83,22 +83,22 @@ mod tests {
         let got_root = graph.position_in_root(c, local).unwrap();
         assert!(
             bits_eq(got_root, expect_root),
-            "子→根 应逐位等于手算和：got {got_root:?} expect {expect_root:?}"
+            "child->root should equal the hand-computed sum bit for bit: got {got_root:?} expect {expect_root:?}"
         );
 
         let back = graph.position_in(c, got_root, root).unwrap();
         assert!(
             bits_eq(back, local),
-            "根→子 应逐位还原：got {back:?} local {local:?}"
+            "root->child should restore bit for bit: got {back:?} local {local:?}"
         );
 
-        // 同一条链上的两帧互相换算：等价于根路径的两次变换。
+        // Two frames on the same chain convert into each other: equivalent to two transforms through the root.
         let in_b = graph.position_in(b, local, c).unwrap();
         let expect_b = p(1.0, -2.0, 3.0 + 2f64.powi(40));
-        assert!(bits_eq(in_b, expect_b), "c → b 换算错误：{in_b:?}");
+        assert!(bits_eq(in_b, expect_b), "c -> b conversion wrong: {in_b:?}");
     }
 
-    /// 旋转帧的往返只在旋转舍入量级内（不是逐位，但不是「慢慢漂」）。
+    /// A rotating frame round-trips only within the rotation's rounding scale (not bit-exact, but it does not "slowly drift" either).
     #[test]
     fn rotating_frame_roundtrip_stays_within_one_ulp_of_the_chain() {
         let mut graph = FrameGraph::new();
@@ -113,7 +113,7 @@ mod tests {
 
         let local = p(3.0, -4.0, 5.0);
         let in_root = graph.position_in_root(spin, local).unwrap();
-        // 绕 +z 转 90°：(x, y) → (-y, x)，再加帧原点。
+        // 90 deg about +z: (x, y) -> (-y, x), then add the frame origin.
         let (rx, ry, rz) = in_root.xyz();
         assert!((rx - (6.371e6 + 4.0)).abs() < 1e-9, "x = {rx}");
         assert!((ry - 3.0).abs() < 1e-9, "y = {ry}");
@@ -126,9 +126,9 @@ mod tests {
         assert!(!graph.frame(root).unwrap().is_rotating());
     }
 
-    // -------------------------------------------------------------- 结构约束
+    // -------------------------------------------------------------- Structural constraints
 
-    /// 深度上限：`MAX_FRAME_DEPTH` 跳之后不能再挂子帧。
+    /// Depth cap: no child frame may be attached after `MAX_FRAME_DEPTH` hops.
     #[test]
     fn depth_limit_is_enforced() {
         let mut graph = FrameGraph::new();
@@ -142,11 +142,11 @@ mod tests {
         assert_eq!(
             graph.add_child(cur, Offset::new(1.0, 0.0, 0.0), None),
             Err(FrameError::DepthExceeded),
-            "超过 {MAX_FRAME_DEPTH} 跳必须拒绝，否则舍入无界累积"
+            "more than {MAX_FRAME_DEPTH} hops must be rejected, otherwise rounding accumulates without bound"
         );
     }
 
-    /// 非有限偏移必须拒绝：NaN 会让整棵树的坐标全部污染。
+    /// Non-finite offsets must be rejected: a NaN pollutes every coordinate in the tree.
     #[test]
     fn non_finite_frame_origin_is_rejected() {
         let mut graph = FrameGraph::new();
@@ -159,10 +159,14 @@ mod tests {
             graph.add_child(root, Offset::new(0.0, f64::INFINITY, 0.0), None),
             Err(FrameError::NonFiniteOrigin)
         );
-        assert_eq!(graph.len(), 1, "被拒绝的子帧不得占槽");
+        assert_eq!(
+            graph.len(),
+            1,
+            "a rejected child frame must not occupy a slot"
+        );
     }
 
-    /// 两棵树之间没有公共坐标：显式 `DifferentRoot`，不给「宇宙绝对坐标」。
+    /// There are no common coordinates between two trees: an explicit `DifferentRoot`, and no "universe absolute coordinates".
     #[test]
     fn separate_roots_have_no_common_coordinates() {
         let mut graph = FrameGraph::new();
@@ -178,17 +182,20 @@ mod tests {
         );
         assert!(
             !graph.can_interact(star_a, galaxy_b),
-            "跨树不允许直接相互作用"
+            "direct interaction is not allowed across trees"
         );
         assert!(
             graph.can_interact(star_a, galaxy_a),
-            "同链（祖先/后代）允许"
+            "the same chain (ancestor/descendant) is allowed"
         );
-        assert!(graph.can_interact(star_a, star_a), "同帧允许");
+        assert!(
+            graph.can_interact(star_a, star_a),
+            "the same frame is allowed"
+        );
     }
 
-    /// 兄弟分支（同一颗恒星的两位行星）在层级上不直接相互作用——
-    /// 它们的公共坐标是父帧，必须先显式换到父帧再做。
+    /// Sibling branches (two planets of the same star) do not interact directly in the hierarchy --
+    /// their common coordinate is the parent frame, so the conversion must explicitly go to the parent first.
     #[test]
     fn sibling_frames_do_not_interact_directly() {
         let mut graph = FrameGraph::new();
@@ -202,8 +209,11 @@ mod tests {
         let mars = graph
             .add_child(star, Offset::new(2.3e11, 0.0, 0.0), None)
             .unwrap();
-        assert!(!graph.can_interact(earth, mars), "兄弟帧不得直接相互作用");
-        // 但它们确实有共同坐标（父帧），换算本身是合法的。
+        assert!(
+            !graph.can_interact(earth, mars),
+            "sibling frames must not interact directly"
+        );
+        // But they do share a coordinate space (the parent frame), so the conversion itself is legal.
         let mars_in_earth = graph.position_in(earth, p(0.0, 0.0, 0.0), mars).unwrap();
         let (x, y, z) = mars_in_earth.xyz();
         assert!(
@@ -212,9 +222,9 @@ mod tests {
         );
     }
 
-    // -------------------------------------------------------- 多尺度共存（验收）
+    // -------------------------------------------------------- Multi-scale coexistence (acceptance)
 
-    /// 一步 velocity-Verlet（纯帧内坐标：行星在帧原点，故位移就是坐标）。
+    /// One velocity-Verlet step (pure in-frame coordinates: the planet is at the frame origin, so the displacement is the coordinate).
     fn verlet_step(r: Vector, v: Vector, gm: f64, dt: f64) -> (Vector, Vector) {
         let a0 = point_mass_acceleration(Offset::from_vector(r), gm);
         let v_half = v + a0 * (0.5 * dt);
@@ -223,15 +233,15 @@ mod tests {
         (r1, v_half + a1 * (0.5 * dt))
     }
 
-    /// **本阶段的验收命题**：`1e6 m` 的飞船与 `1e26 m` 的星系同处一张帧图。
+    /// **The acceptance proposition of this stage**: a `1e6 m` ship and a `1e26 m` galaxy live in one frame graph.
     ///
-    /// 三个量化断言：
-    /// - 行星帧内的 60 步运动是**活的**（~450 km），与绝对坐标无关；
-    /// - 同一个状态在根帧里的 `1e26` 分量 60 秒内**一位都没变**——该量级的 ulp
-    ///   是 `2.2e10 m`，比 450 km 大四个数量级。这就是「绝对坐标不能承载
-    ///   多尺度动力学」的直接证据；
-    /// - 帧图在**最近公共祖先**（星系帧）里给出到星系核心的位移（~`1e16`，
-    ///   误差 ~2 m）；绕根相减则退化到 `2.2e10 m` 量级——两者差 7 个数量级。
+    /// Three quantitative assertions:
+    /// - 60 steps inside the planet frame are **alive** (~450 km) regardless of the absolute coordinate;
+    /// - the root-frame `1e26` component of the same state **does not change by a single bit** within 60 seconds -- the ulp at that magnitude
+    ///   is `2.2e10 m`, four orders of magnitude above 450 km. That is direct evidence that "absolute coordinates cannot carry
+    ///   multi-scale dynamics";
+    /// - the frame graph gives the displacement to the galaxy core in the **nearest common ancestor** (the galaxy frame) (~`1e16` with
+    ///   ~2 m of error), whereas subtracting via the root degenerates to the `2.2e10 m` scale -- seven orders of magnitude worse.
     #[test]
     fn multiscale_frames_keep_local_precision_while_root_f64_goes_blind() {
         let mut graph = FrameGraph::new();
@@ -245,16 +255,16 @@ mod tests {
         let planet = graph
             .add_child(star, Offset::new(1.5e11, 0.0, 0.0), None)
             .unwrap();
-        // 另一棵树：与本地星系无关的第二个星系（跨树闸门用）。
+        // Another tree: a second galaxy unrelated to the local one (used for the cross-tree gate).
         let other_galaxy = graph.add_root();
 
         let earth = get_celestial_body(CelestialBodyId::Earth);
         let gm = earth.gm;
-        let r0 = 7.0e6; // LEO 量级
+        let r0 = 7.0e6; // LEO magnitude
         let dt = 1.0;
         let steps = 60;
 
-        // 行星帧内的初始状态：行星在帧原点，所以 ship 的帧内坐标就是相对位矢。
+        // Initial state inside the planet frame: the planet is at the frame origin, so the ship's in-frame coordinate is the relative vector.
         let mut r = Vector::new(r0, 0.0, 0.0);
         let mut v = Vector::new(0.0, circular_velocity(gm, r0), 0.0);
         let start_local = r;
@@ -266,37 +276,37 @@ mod tests {
             v = nv;
         }
 
-        // 1）行星帧内：运动是活的，量级正确（60 s × ~7.5 km/s ≈ 450 km）。
+        // 1) Inside the planet frame: the motion is alive and of the right magnitude (60 s x ~7.5 km/s ~ 450 km).
         let travelled = (r - start_local).length();
         assert!(
             (3.0e5..=6.0e5).contains(&travelled),
-            "60 步应走出约 450 km，实际 {travelled:.3e} m"
+            "60 steps should travel about 450 km, actually {travelled:.3e} m"
         );
         assert!(r.length().is_finite() && r.length() > 0.9 * r0);
 
-        // 2）根帧 f64 坐标：`1e26` 那个分量 60 秒后**逐位不变**
-        //    （ulp 2.2e10 m ≫ 450 km），位移被迫挤进低位的 y 分量。
+        // 2) The root-frame f64 coordinate: the `1e26` component is **bit-identical** after 60 seconds
+        //    (ulp 2.2e10 m >> 450 km), so the displacement is forced into the low-order y component.
         let end_root = graph.position_in_root(planet, p(r.x, r.y, r.z)).unwrap();
         let (sx, sy, sz) = start_root.xyz();
         let (ex, ey, ez) = end_root.xyz();
         assert_eq!(
             sx.to_bits(),
             ex.to_bits(),
-            "1e26 量级的 x 分量本应看不见 450 km 的位移，但它变了：{sx} → {ex}"
+            "an x component of magnitude 1e26 cannot see a 450 km displacement, yet it changed: {sx} -> {ex}"
         );
-        // 低位的 y/z 分量仍承载帧内的垂直位移：偏移只沿 x，所以根帧与行星帧
-        // 的 y/z 是同一组数，位移应逐位一致。
+        // The low-order y/z components still carry the in-frame vertical displacement: the offset is only along x, so the y/z of the root
+        // frame and of the planet frame are the same numbers and the displacement must be bit-identical.
         assert_eq!(
             (ey - sy).to_bits(),
             (r.y - start_local.y).to_bits(),
-            "y 分量位移与帧内位移不一致：root Δy={} local Δy={}",
+            "the y displacement disagrees with the in-frame displacement: root dy={} local dy={}",
             ey - sy,
             r.y - start_local.y
         );
         assert_eq!((ez - sz).to_bits(), (r.z - start_local.z).to_bits());
 
-        // 3）帧图仍给出到星系核心的位移：`separation` 在**最近公共祖先**（星系帧）
-        //    里算，误差是 `1e16` 的 ulp（~2 m），不是 `1e26` 的 ulp（~2.2e10 m）。
+        // 3) The frame graph still gives the displacement to the galaxy core: `separation` is computed in the **nearest common
+        //    ancestor** (the galaxy frame), so the error is the ulp of `1e16` (~2 m), not that of `1e26` (~2.2e10 m).
         let to_core = graph
             .separation(planet, p(r.x, r.y, r.z), galaxy, Position::ORIGIN)
             .unwrap();
@@ -304,30 +314,29 @@ mod tests {
         let expect = 1e16 + 1.5e11 + r.x;
         assert!(
             (d - expect).abs() < 1e3,
-            "到星系核心的距离 {d:.6e} 与几何值 {expect:.6e} 相差超过 1 km（链式变换漏了？）"
+            "the distance to the galaxy core {d:.6e} differs from the geometric value {expect:.6e} by more than 1 km (a missing hop?)"
         );
 
-        // 同一对点绕根相减会怎样：两个 1e26 量级的坐标相减，误差按根帧的
-        // ulp（2.2e10 m）走——比上面差 7 个数量级。这就是 `separation`
-        // 必须走最近公共祖先的理由。
+        // What subtracting via the root would do: subtracting two coordinates of order 1e26 carries the root-frame
+        // ulp (2.2e10 m) -- seven orders of magnitude worse than the above. That is why `separation` must go through the nearest common ancestor.
         let root_ship = graph.position_in_root(planet, p(r.x, r.y, r.z)).unwrap();
         let root_core = graph.position_in_root(galaxy, Position::ORIGIN).unwrap();
         let naive_err = (Offset::between(root_ship, root_core).length() - d).abs();
         assert!(
             naive_err > 1e6,
-            "绕根相减本应损失到 km 以上（实际误差 {naive_err:.3e} m），\
-              的「走最近公共祖先」结论需要重测"
+            "subtracting via the root should lose more than a kilometre (actual error {naive_err:.3e} m), \
+              so the \"go through the nearest common ancestor\" conclusion needs re-measuring"
         );
 
-        // 4）层级闸门：本地行星与本地星系是祖先关系（远场可算）；
-        //    与另一个星系跨树，必须显式桥接。
+        // 4) The hierarchy gate: the local planet and the local galaxy are in an ancestry relation (far field is computable);
+        //    another galaxy is in a different tree, so it needs an explicit bridge.
         assert!(graph.can_interact(planet, galaxy));
         assert!(!graph.can_interact(planet, other_galaxy));
     }
 
-    /// 同一个本地动力学，换一根偏移不同的根，结果**逐位相同**。
+    /// The same local dynamics with a differently offset root gives a **bit-identical** result.
     ///
-    /// 这条钉住「动力学只依赖帧内相对量」：根帧的选择不参与物理。
+    /// This pins "the dynamics depend only on relative in-frame quantities": the choice of root does not enter the physics.
     #[test]
     fn local_dynamics_are_bit_identical_under_different_root_offsets() {
         let mut a = FrameGraph::new();
@@ -359,26 +368,29 @@ mod tests {
         assert_eq!(ra.x.to_bits(), rb.x.to_bits());
         assert_eq!(va.y.to_bits(), vb.y.to_bits());
 
-        // 而两棵树各自换算出的「飞船在根帧的位置」必须不同——根不同，
-        // 绝对坐标就该不同；这正是绝对坐标不适合承载物理的原因。
+        // But the "ship's root-frame position" computed by each tree must differ -- different roots mean
+        // different absolute coordinates, which is exactly why absolute coordinates are unfit to carry physics.
         let sa = a.position_in_root(planet_a, p(ra.x, ra.y, ra.z)).unwrap();
         let sb = b.position_in_root(planet_b, p(rb.x, rb.y, rb.z)).unwrap();
-        assert!(!bits_eq(sa, sb), "换根后绝对坐标应当不同");
+        assert!(
+            !bits_eq(sa, sb),
+            "the absolute coordinates should differ after changing the root"
+        );
     }
 
     // ======================================================================
-    // 标准层级原则
+    // Standard hierarchy principle
     //
-    // 「星系 → 星域 → 多星标定点 → 恒星 → 行星 → 卫星」是 cosmos 的坐标系骨架。
-    // 这一组钉的是**原则本身**，不是某个函数：层级单调、深度预算、多恒星标定、
-    // NCA 而非绕根、彗星跨帧重挂。
+    // "galaxy -> sector -> multi-star calibration point -> star -> planet -> moon" is the coordinate skeleton of cosmos.
+    // This group pins **the principle itself**, not some function: monotone levels, a depth budget, multi-star calibration,
+    // NCA instead of routing through the root, and comet re-attachment across frames.
     // ======================================================================
 
-    /// 建一条完整的标准链，返回 `(graph, 各级 id)`。
+    /// Build one complete standard chain and return `(graph, the ids of each level)`.
     fn standard_chain() -> (FrameGraph, Vec<FrameId>) {
         let mut g = FrameGraph::new();
         let universe = g.add_root_leveled(FrameLevel::Universe);
-        //  插入的「宇宙域」一级：超星系团尺度（1e24 m）。
+        //   the "universe domain" level inserted: supercluster scale (1e24 m).
         let domain = g
             .add_child_leveled(
                 universe,
@@ -450,13 +462,13 @@ mod tests {
         )
     }
 
-    // ---------------------------------------------------- 层级必须单调
+    // ---------------------------------------------------- Levels must be monotone
 
     #[test]
     fn level_order_is_enforced() {
         let mut g = FrameGraph::new();
         let planet = g.add_root_leveled(FrameLevel::Planet);
-        // 卫星是行星的子帧 → 允许。
+        // A moon is a child of a planet -> allowed.
         assert!(
             g.add_child_leveled(
                 planet,
@@ -467,7 +479,7 @@ mod tests {
             )
             .is_ok()
         );
-        // 星系挂在行星下 → 反序，拒。
+        // A galaxy hanging under a planet -> reversed order, rejected.
         assert_eq!(
             g.add_child_leveled(
                 planet,
@@ -481,7 +493,7 @@ mod tests {
                 child: FrameLevel::Galaxy,
             })
         );
-        // 同级也不行（必须**严格**更深）。
+        // The same level is not allowed either (it must be **strictly** deeper).
         let sat = FrameId::from_index(1);
         assert_eq!(
             g.add_child_leveled(
@@ -496,7 +508,7 @@ mod tests {
                 child: FrameLevel::Satellite,
             })
         );
-        // 跳级允许：只校验顺序，不强制逐级。
+        // Skipping levels is allowed: only the order is validated, not step-by-step adjacency.
         let galaxy = g.add_root_leveled(FrameLevel::Galaxy);
         assert!(
             g.add_child_leveled(
@@ -511,7 +523,7 @@ mod tests {
         );
     }
 
-    /// 未声明层级的老帧不参与校验（没有信息可校验，拒它会破坏兼容）。
+    /// Old frames that declare no level are not validated (there is no information to validate, and rejecting them would break compatibility).
     #[test]
     fn unlevelled_frames_are_not_validated() {
         let mut g = FrameGraph::new();
@@ -530,7 +542,7 @@ mod tests {
         );
     }
 
-    // ---------------------------------------------------- 深度预算
+    // ---------------------------------------------------- Depth budget
 
     #[test]
     fn full_chain_fits_the_depth_budget() {
@@ -567,9 +579,9 @@ mod tests {
         );
     }
 
-    // ------------------------------------------------ 多恒星标定点
+    // ------------------------------------------------ Multi-star calibration point
 
-    /// 两颗恒星绕公共质心：标定点原点 = 质量加权质心（在**父帧**坐标里算）。
+    /// Two stars orbiting a common barycenter: the calibration-point origin = the mass-weighted barycenter (computed in **parent-frame** coordinates).
     #[test]
     fn barycenter_is_the_mass_weighted_centroid() {
         let mut g = FrameGraph::new();
@@ -584,7 +596,7 @@ mod tests {
             )
             .unwrap();
 
-        // 等质量双星：间距 2e11，质心在中点。
+        // Equal-mass binary: separation 2e11, barycenter at the midpoint.
         assert!(
             g.set_barycenter(
                 bary,
@@ -597,7 +609,7 @@ mod tests {
         );
         assert_eq!(g.frame(bary).unwrap().origin().xyz().0, 1.0e11);
 
-        // 3:1 质量比：质心偏向重星，距它 1/4 间距。
+        // 3:1 mass ratio: the barycenter leans toward the heavy star, 1/4 of the separation away from it.
         assert!(g.set_barycenter(
             bary,
             &[
@@ -611,7 +623,7 @@ mod tests {
             "(3·0 + 1·2e11) / 4 = 5e10"
         );
 
-        // 恒星帧挂在标定点下：两者同级，谁绕谁不必回答。
+        // The star frames hang under the calibration point: they are siblings, so who orbits whom need not be answered.
         let star_a = g
             .add_child_leveled(bary, Offset::ZERO, None, Vector::ZERO, FrameLevel::Star)
             .unwrap();
@@ -649,15 +661,15 @@ mod tests {
         );
     }
 
-    // ------------------------------------- 五级链：NCA vs 绕根（核心）
+    // ------------------------------------- Five-level chain: NCA vs via the root (the core)
 
-    /// **这条是整个层级原则的数值证据。**
+    /// **This is the numerical evidence for the whole hierarchy principle.**
     ///
-    /// 卫星帧里的探针要感受**恒星**的引力：相距 1 AU（`1.5e11 m`），而整条链挂在
-    /// `1e26 m` 处。
+    /// A probe in the moon frame must feel the **star's** gravity: 1 AU apart (`1.5e11 m`), while the whole chain hangs at
+    /// `1e26 m`.
     ///
-    /// - 绕根定位：两个 `1e26` 量级相减，ulp `1.6e10 m` → 相对误差约 10%。
-    /// - NCA 定位：在恒星这一级（`1e17` 尺度）相减，误差可忽略。
+    /// - Locating via the root: two coordinates of order `1e26` are subtracted, ulp `1.6e10 m` -> a relative error around 10%.
+    /// - Locating via the NCA: the subtraction happens at the star level (`1e17` scale), so the error is negligible.
     #[test]
     fn nca_beats_root_by_orders_of_magnitude_on_a_five_level_chain() {
         let (g, ids) = standard_chain();
@@ -665,15 +677,15 @@ mod tests {
 
         let probe = Position::ORIGIN;
         let star_pos = Position::ORIGIN;
-        // 卫星相对恒星的位移 = 行星偏移 + 卫星偏移（逐级相加）→ `1.5e11 + 7e6`。
-        // 写成减法会差 `2×7e6`；这个常数值本身就是对齐校验。
+        // The moon's offset from the star = planet offset + moon offset (added level by level) -> `1.5e11 + 7e6`.
+        // Writing it as a subtraction would be off by `2x7e6`; that constant is itself the alignment check.
         let truth = 1.5e11 + 7.0e6;
 
-        // (a) NCA：最近公共祖先口径。
+        // (a) NCA: the nearest-common-ancestor interpretation.
         let d_nca = g.separation(satellite, probe, star, star_pos).unwrap();
         let err_nca = (d_nca.xyz().0.abs() - truth).abs();
 
-        // (b) 绕根：两个根帧坐标相减（不用 NCA 时会发生的事）。
+        // (b) Via the root: subtracting two root-frame coordinates (what happens without the NCA).
         let to_root = |f: FrameId, q: Position| g.position_in_root(f, q).unwrap();
         let a = to_root(satellite, probe).to_vector();
         let b = to_root(star, star_pos).to_vector();
@@ -693,7 +705,7 @@ mod tests {
         );
     }
 
-    /// 端到端：五级链里住一个绕行星转的体，60 步内轨迹在**帧内**是活的。
+    /// End to end: a body orbiting a planet inside the five-level chain keeps its trajectory **in-frame** alive for 60 steps.
     #[test]
     fn five_level_chain_supports_live_dynamics() {
         let gm = get_celestial_body(CelestialBodyId::Earth).gm;
@@ -750,8 +762,8 @@ mod tests {
         b = b.gravity_scale(0.0);
         let ship = w.insert_body(b);
 
-        // 行星源**声明自己住在行星帧**：力评估因此走 NCA，
-        // 位移在行星这一级算，全程小量。
+        // The planet source **declares that it lives in the planet frame**: force evaluation therefore goes through the NCA
+        // and the offset is computed at the planet level, small throughout.
         let mut src = CelestialSource::new(
             get_celestial_body(CelestialBodyId::Earth),
             get_celestial_body(CelestialBodyId::Earth).max_degree,
@@ -775,9 +787,9 @@ mod tests {
         );
     }
 
-    // ------------------------------------------ 彗星捕获 / 逃逸
+    // ------------------------------------------ Comet capture / escape
 
-    /// 彗星从恒星系被行星**捕获**：跨帧重挂保持惯性位置，只换坐标系描述。
+    /// A comet is **captured** from the star system by a planet: re-attaching across frames preserves the inertial position and only changes the coordinate description.
     #[test]
     fn comet_capture_preserves_inertial_state() {
         let mut w = circle_world();
@@ -800,7 +812,7 @@ mod tests {
         let mut b = satellite_builder(1000.0, Vector::ZERO, Vector::ZERO, 0.1);
         b = b.gravity_scale(0.0);
         let comet = w.insert_body(b);
-        // 日心坐标：离行星 1e7 m（在希尔球内）。
+        // Heliocentric coordinate: 1e7 m from the planet (inside the Hill sphere).
         let helio_x = 1.5e11 + 1.0e7;
         w.assign_frame_local(comet, star, Position::new(helio_x, 0.0, 0.0))
             .expect("heliocentric");
@@ -826,7 +838,7 @@ mod tests {
             "captured coordinate must be planet-relative, got {:.6e}",
             after.position.xyz().0
         );
-        // 惯性位置不变（两级都是静止帧 → 换基精确）。
+        // The inertial position is unchanged (both levels are static frames -> the basis change is exact).
         let after_in_root = w
             .frames()
             .graph()
@@ -842,7 +854,7 @@ mod tests {
             "no rotation → velocity basis change is identity"
         );
 
-        // 捕获后能在行星帧里继续积分（这才是「被捕获」的操作意义）。
+        // After capture it can keep integrating inside the planet frame (that is the operational meaning of "captured").
         let mut src = CelestialSource::new(
             get_celestial_body(CelestialBodyId::Earth),
             get_celestial_body(CelestialBodyId::Earth).max_degree,
@@ -861,7 +873,7 @@ mod tests {
         );
     }
 
-    /// 逃逸是同一个入口的反向调用；跨根必须拒绝且**不半写**。
+    /// Escape is the reverse call of the same entry point; crossing roots must be rejected and **not half-applied**.
     #[test]
     fn comet_escape_is_the_inverse_of_capture() {
         let mut w = circle_world();
@@ -895,7 +907,7 @@ mod tests {
             "escaping restores heliocentric coordinates"
         );
 
-        // 逃逸到不同根 → 拒绝，且不改状态。
+        // Escaping to a different root -> rejected, and the state is unchanged.
         let other = w
             .frames_mut()
             .graph_mut()
@@ -912,18 +924,18 @@ mod tests {
         );
     }
 
-    // ------------------------------------------ n-body 源也必须带帧
+    // ------------------------------------------ n-body sources must carry frames too
 
-    /// 跨帧 **n-body 互引力**：探针在行星帧，引力源是一个住在**恒星帧**的刚体。
+    /// Cross-frame **n-body mutual gravity**: the probe is in the planet frame and the gravity source is a rigid body living in the **star frame**.
     ///
-    /// 这条同时给反证与正证：
+    /// This gives both counter-evidence and positive evidence:
     ///
-    /// - 根帧口径（源用 `translation` 缓存视图、探针用帧原点）在 5 级链上会把
-    ///   `1.5e11 m` 的间距打成个位数有效数字 → 加速度量级完全错。
-    /// - NCA 口径（源按自己的帧降到探针帧）给出正确的 `GM/r²`。
+    /// - The root-frame interpretation (the source uses its cached `translation` view, the probe uses the frame origin) on a 5-level chain turns the
+    ///   `1.5e11 m` separation into single-digit significant figures -> the acceleration magnitude is completely wrong.
+    /// - The NCA interpretation (the source descends from its own frame into the probe's) gives the correct `GM/r^2`.
     ///
-    /// 场景刻意让源落在行星位置（`r = 7e6 m` 时 `GM/r² ≈ 8.14 m/s²`），这样
-    /// 「量级对不对」一眼可判。
+    /// The scenario deliberately places the source at the planet's position (`GM/r^2 ~ 8.14 m/s^2` at `r = 7e6 m`), so
+    /// "is the magnitude right" is obvious at a glance.
     #[test]
     fn nbody_gravity_crosses_frames_via_nca() {
         let gm_earth = get_celestial_body(CelestialBodyId::Earth).gm;
@@ -972,7 +984,7 @@ mod tests {
         };
         let (star, planet) = planet;
 
-        // 源：固定体，住在**恒星帧**、坐标等于行星所在处（恒星帧里的 1.5e11）。
+        // Source: a fixed body living in the **star frame**, at the coordinate where the planet is (1.5e11 in the star frame).
         let mass = gm_earth / 6.674e-11;
         let mut src_b = mps_cosmos::bodies::fixed_body_builder(Vector::ZERO);
         src_b = src_b.gravity_scale(0.0);
@@ -982,14 +994,14 @@ mod tests {
         w.add_n_body(src, mass);
         w.frames_mut().set_velocity(src, Vector::ZERO);
 
-        // 探针：行星帧里离行星 7000 km。
+        // Probe: 7000 km from the planet in the planet frame.
         let mut pb = satellite_builder(1000.0, Vector::ZERO, Vector::ZERO, 0.1);
         pb = pb.gravity_scale(0.0);
         let probe = w.insert_body(pb);
         w.assign_frame_local(probe, planet, Position::new(7.0e6, 0.0, 0.0))
             .unwrap();
 
-        // 一步：读回帧内速度增量（源在 +x 方向，探针在 +x → 加速度朝 −x）。
+        // One step: read back the in-frame velocity increment (the source is at +x and the probe at +x -> the acceleration points toward -x).
         w.step(1.0);
         let st = w.frames().state(probe).unwrap();
         let expected = gm_earth / (7.0e6 * 7.0e6); // ≈ 8.14 m/s²
@@ -1005,9 +1017,9 @@ mod tests {
             st.velocity.x
         );
 
-        // 反证：把两者的**根帧缓存视图**相减（旧口径）。`1e26` 处 ulp 是 `1.6e10 m`，
-        // `7e6` 的间距连一个 ulp 都不到——根帧口径下它**整个塌成 0**，而不是
-        // 「差一点」。这才是源必须带帧的理由：位移根本没被表示出来，不是精度不够。
+        // Counter-evidence: subtract the two **root-frame cached views** (the old interpretation). The ulp at `1e26` is `1.6e10 m`,
+        // so a `7e6` separation is less than one ulp -- under the root-frame interpretation it **collapses entirely to 0**, not
+        // "is slightly off". That is exactly why a source must carry its frame: the displacement is simply not represented at all, not a precision issue.
         let graph = w.frames().graph();
         let probe_root = graph.position_in_root(planet, st.position).unwrap();
         let src_root = graph
@@ -1020,10 +1032,10 @@ mod tests {
         );
     }
 
-    /// 不带帧的 n-body 源仍走根帧口径——**不回归**，但也不是精确路径。
+    /// An n-body source without a frame still goes through the root-frame interpretation -- **no regression**, but not an exact path either.
     ///
-    /// 这条钉的是「默认路径零变化」：源不带帧时行为与改动前一致，宿主不会被这次
-    /// 改动悄悄改变数值。
+    /// This pins "the default path changes nothing": with an unframed source the behaviour matches the pre-change behaviour, so this change does
+    /// not silently alter the host's numbers.
     #[test]
     fn unframed_nbody_source_keeps_the_root_path() {
         let gm_earth = get_celestial_body(CelestialBodyId::Earth).gm;
@@ -1044,7 +1056,7 @@ mod tests {
             planet
         };
 
-        // 源不带帧：根帧坐标就在行星处（1.5e11）。
+        // The source carries no frame: its root-frame coordinate is at the planet (1.5e11).
         let mass = gm_earth / 6.674e-11;
         let mut src_b = mps_cosmos::bodies::fixed_body_builder(Vector::new(1.5e11, 0.0, 0.0));
         src_b = src_b.gravity_scale(0.0);
@@ -1067,12 +1079,12 @@ mod tests {
         );
     }
 
-    // ------------------------------------------ 星域是 i64 均匀格点
+    // ------------------------------------------ A sector is an i64 uniform lattice
 
-    /// 星域帧的原点**必须**由格点算出：`add_sector` 不接受自由偏移。
+    /// A sector frame's origin **must** be computed from the lattice: `add_sector` does not accept a free offset.
     ///
-    /// 这条钉的是「均匀格点不可绕过」：一旦允许随便给原点，`index × edge` 的
-    /// 精确性与「相邻间距恒等于边长」就都不再成立。
+    /// This pins "the uniform lattice cannot be bypassed": once an arbitrary origin were allowed, the exactness of `index x edge`
+    /// and of "adjacent spacing identically equals the edge length" would both stop holding.
     #[test]
     fn sector_frames_derive_origin_from_the_lattice() {
         let lattice = SectorLattice::new(53).unwrap();
@@ -1084,7 +1096,7 @@ mod tests {
         let f = g.frame(sector).unwrap();
         assert_eq!(f.level(), Some(FrameLevel::Sector));
         assert_eq!(f.sector(), Some((idx, 53)));
-        // 原点 = index × 2^53，逐位精确。
+        // Origin = index x 2^53, bit-exact.
         assert_eq!(
             f.origin().xyz().0.to_bits(),
             (3.0 * lattice.edge()).to_bits()
@@ -1094,7 +1106,7 @@ mod tests {
             (-2.0 * lattice.edge()).to_bits()
         );
 
-        // 层级：星域挂在星系下合法；挂在行星下不合法。
+        // Level: a sector under a galaxy is legal; under a planet it is not.
         let planet = {
             let star = g
                 .add_child_leveled(
@@ -1122,7 +1134,7 @@ mod tests {
             })
         );
 
-        // 超范围索引被拒（原点不再精确）。
+        // Out-of-range indices are rejected (the origin is no longer exact).
         assert_eq!(
             g.add_sector(
                 galaxy,
@@ -1133,13 +1145,13 @@ mod tests {
         );
     }
 
-    /// `sector_of` 与格点归属一致：把星系坐标查成索引，与帧表里的索引相同。
+    /// `sector_of` agrees with lattice attribution: querying a galactic coordinate as an index gives the same index as the frame table.
     #[test]
     fn sector_of_matches_the_lattice_assignment() {
         let lattice = SectorLattice::new(53).unwrap();
         let mut g = FrameGraph::new();
         let galaxy = g.add_root_leveled(FrameLevel::Galaxy);
-        // 先没有星域帧 → 无从谈归属。
+        // No sector frame yet -> attribution is not defined.
         assert!(
             g.sector_of(Position::ORIGIN).is_none(),
             "no lattice in the graph yet → no sector assignment"
@@ -1147,14 +1159,14 @@ mod tests {
 
         let idx = SectorIndex::new(11, -4, 2);
         g.add_sector(galaxy, lattice, idx).unwrap();
-        // 该星域**内部**的一点应查回同一索引。局部坐标语义是 `[0, edge)`——
-        // 用负数会落到相邻星域（那是正确行为，不是 bug）。
+        // A point **inside** that sector should map back to the same index. Local-coordinate semantics are `[0, edge)` --
+        // using a negative number would fall into the neighbouring sector (correct behaviour, not a bug).
         let inside = lattice
             .to_galaxy(Position::new(1.0e13, 2.0e12, 3.0e12), idx)
             .unwrap();
         assert_eq!(g.sector_of(inside), Some(idx));
 
-        // 星系原点落在 0 号星域（格点均匀铺满全空间，包括负半轴）。
+        // The galaxy origin falls in sector 0 (the lattice tiles all of space uniformly, negative half-axis included).
         assert_eq!(g.sector_of(Position::ORIGIN), Some(SectorIndex::ORIGIN));
         assert_eq!(
             g.sector_of(Position::new(-1.0, -1.0, -1.0)),
@@ -1162,7 +1174,7 @@ mod tests {
         );
     }
 
-    /// 相邻星域之间的换算逐位精确：`position_in` 只做一次加减。
+    /// Conversion between adjacent sectors is bit-exact: `position_in` does one add/subtract only.
     #[test]
     fn adjacent_sector_conversion_is_bit_exact() {
         let lattice = SectorLattice::new(53).unwrap();
@@ -1175,7 +1187,7 @@ mod tests {
             .add_sector(galaxy, lattice, SectorIndex::new(1, 0, 0))
             .unwrap();
 
-        // 星域 A 内接近右边界的一点，换到星域 B 里应当落在左边界附近。
+        // A point near the right boundary of sector A should land near the left boundary when converted into sector B.
         let edge = lattice.edge();
         let near_edge = Position::new(edge - 1.0e9, 0.0, 0.0);
         let in_b = g.position_in(b, near_edge, a).unwrap();
@@ -1184,24 +1196,24 @@ mod tests {
             "crossing the boundary subtracts exactly one edge, got {:.6e}",
             in_b.xyz().0
         );
-        // 往返逐位。
+        // The round trip is bit-exact.
         let back = g.position_in(a, in_b, b).unwrap();
         assert_eq!(back.xyz().0.to_bits(), near_edge.xyz().0.to_bits());
         assert_eq!(back.xyz().1.to_bits(), near_edge.xyz().1.to_bits());
         assert_eq!(back.xyz().2.to_bits(), near_edge.xyz().2.to_bits());
     }
-    /// `translate_all` 对**每条链只生效一次**：深度 `d` 的帧根位置不该偏移 `d × offset`。
+    /// `translate_all` takes effect **exactly once per chain**: a frame at depth `d` must not shift by `d x offset`.
     ///
-    /// `origin` 是**相对父帧**的位移，`origin_in_root` 把整条链加起来（**不含根帧**）。
-    /// 所以「给每层都加 offset」会让深度 `d` 的帧偏移 `d × offset`——这是曾经的真 bug，
-    /// 实测深度 4 的帧偏移 `-4e9` 而期望 `-1e9`。
+    /// `origin` is the displacement **relative to the parent frame**, and `origin_in_root` adds up the whole chain (**excluding the root frame**).
+    /// So "add the offset to every level" shifts a frame at depth `d` by `d x offset` -- that was a real bug,
+    /// measured as a depth-4 frame off by `-4e9` instead of `-1e9`.
     ///
-    /// 修法：只给**根帧的直接子帧**加，整条链的和才恰好变化一次 `offset`。
+    /// Fix: add it only to the **direct children of the root frame**, so the chain sum changes by exactly one `offset`.
     #[test]
     fn translate_all_shifts_each_chain_by_exactly_once() {
         let mut g = FrameGraph::new();
         let root = g.add_root();
-        // 建一条深度 4 的链：root → a → b → c → d
+        // Build a depth-4 chain: root -> a -> b -> c -> d
         let a = g.add_child(root, Offset::new(1.0, 0.0, 0.0), None).unwrap();
         let b = g.add_child(a, Offset::new(2.0, 0.0, 0.0), None).unwrap();
         let c = g.add_child(b, Offset::new(4.0, 0.0, 0.0), None).unwrap();
@@ -1229,7 +1241,7 @@ mod tests {
                  Shifting every frame's origin makes it depth × offset."
             );
         }
-        // 根帧自己的 origin 没有意义（`origin_in_root` 不含根帧），也不该被当锚点。
+        // The root frame's own origin is meaningless (`origin_in_root` excludes the root frame) and must not be used as an anchor.
         assert_eq!(
             g.origin_in_root(root).unwrap().xyz().0,
             0.0,

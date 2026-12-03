@@ -1,12 +1,12 @@
-//! Michael Faraday —— 贡献目录与公式实现。
+//! Michael Faraday — contribution catalogue and formula implementations.
 //!
-//! 本文件收录该科学家的里程碑式贡献，并承载其名下的公式实现
-//! （从原 `mps-formula` 域模块迁移而来；实现在此，域模块仅作
-//! `pub use` 重导出以保持 FFI/ABI 不变）。不引入 Rapier / `WorldHandle`。
+//! This file collects this scientist's milestone contributions and hosts the formula implementations under their name
+//! (migrated from the original `mps-formula` domain modules; the implementations live here, and the domain modules only
+//! re-export them with `pub use` so the FFI/ABI is unchanged). It does not touch Rapier / `WorldHandle`.
 
 use super::ScientistRecord;
 
-/// 本科学家的贡献记录。
+/// Contribution record of this scientist.
 #[allow(dead_code)]
 pub const SCIENTIST: ScientistRecord = ScientistRecord {
     id: "michael_faraday",
@@ -19,21 +19,15 @@ pub const SCIENTIST: ScientistRecord = ScientistRecord {
     key_constants: "farad",
 };
 
-/// 该科学家名下的公式实现（从各域模块迁移而来）。
+/// Formulas attributed to this scientist (kept here as `pub use` forwards or as the
+/// single implementation when no topical module owns the law yet).
 pub mod formulas {
 
-    /// Faraday rotation angle: θ = V · B · L
-    /// V = Verdet constant (rad/(T·m)), B = magnetic field along path (T), L = path length (m)
-    pub fn faraday_rotation(
-        verdet_constant: f64,
-        magnetic_field: f64,
-        path_length: f64,
-    ) -> Option<f64> {
-        if !verdet_constant.is_finite() || !magnetic_field.is_finite() || !path_length.is_finite() {
-            return None;
-        }
-        Some(verdet_constant * magnetic_field * path_length)
-    }
+    /// Forwarded to [`crate::scientists::james_clerk_maxwell::formulas::faraday_rotation`].
+    ///
+    /// The copy previously kept here was byte-identical, so the two could only
+    /// drift apart.
+    pub use crate::scientists::james_clerk_maxwell::formulas::faraday_rotation;
 
     /// Faraday's law of induction: EMF = -dΦ/dt
     /// For a uniform rate of flux change: |EMF| = flux_rate

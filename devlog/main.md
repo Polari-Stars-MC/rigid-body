@@ -18,6 +18,8 @@
 - [2026-12-02_12-00-00.md](logs/2026-12-02_12-00-00.md) — complete remaining contract follow-ups
 - [2026-12-02_21-21-53.md](logs/2026-12-02_21-21-53.md) — restore the `mps-cosmos` build and re-open the acceptance gate
 - [2026-12-02_22-06-20.md](logs/2026-12-02_22-06-20.md) — stop the JNI surface from faulting the JVM and fix the builder use-after-free
+- [2026-12-02_23-19-26.md](logs/2026-12-02_23-19-26.md) — bound every caller-supplied count before the first read
+- [2026-12-03_02-40-32.md](logs/2026-12-03_02-40-32.md) — validate every world handle, integrate Cosmos attitude, fix Kepler RAAN and the high-order integrators, and put the gated ABI and the dual-header contract under CI
 
 log: 2026-12-01 21:21:33 — restore the acceptance gate: Rust web audit, capability map removed, docs guards retargeted.
 log: 2026-12-01 23:08:18 — command 12 now reports ERR_UNSUPPORTED instead of applying at the centre of mass, and a link-time guard proves every header-declared symbol exists in the default build.
@@ -27,3 +29,5 @@ log: 2026-12-02 11:20:00 — continue audited-contract repairs: formula consolid
 log: 2026-12-02 12:00:00 — complete remaining contract follow-ups: Cosmos references, P3 tests, archive compatibility, and JNI coverage.
 log: 2026-12-02 21:21:53 — make `mps-cosmos` compile again by giving `AccelContext::celestial_positions` its per-source `Option` type, add the cross-root degradation test, clear the five clippy blockers, and regenerate the headers and metrics.
 log: 2026-12-02 22:06:20 — route every by-value JNI pointer argument through a null guard so a bad `long` returns `ERR_NULL_POINTER` instead of faulting the JVM, and transform the builder in place in `cosmosBuilderLockTranslations` so the Java-side handle stops dangling.
+log: 2026-12-02 23:19:26 — cap the SPH, Miner's-ratio and Voronoi-seed counts in core, reject negative JNI counts instead of casting them to `u32`, and length-check the `byte[]` voxel entries so a short array cannot be walked past its end.
+log: 2026-12-03 02:40:32 — route all 440 world-handle accesses and all 401 JNI `long world` arguments through one validated, locked entry point, make `world_destroy` refuse a second free, integrate Cosmos rigid-body attitude, persist angular velocity in a v5 domain archive while refusing to save an unreadable world archive, fix the Kepler RAAN `NaN` and the 15-stage 8th-order coefficients, replace the fabricated post-Newtonian term, unify the arena macros that made the two generated headers conflict, give `gen-java` a real `repr(C)` layout solver, document the feature-gated exports in the generated header, translate the `mps-jni`/`mps-ffm`/`xtask`/`mps-bindgen-macro`/`mps-core` comments to English behind a ratchet, and gate the feature-only ABI, the nightly drift suite, Miri and ASAN in CI.

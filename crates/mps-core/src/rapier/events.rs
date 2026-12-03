@@ -54,6 +54,8 @@
 //! ported into a loom harness; Miri can validate the `UnsafeCell` accesses
 //! under the single-threaded test suite.
 
+use crate::rapier::ffi::types::{world_mut, world_ref};
+
 use parking_lot::{Mutex, RwLock};
 use rapier3d::geometry::{CollisionEvent, CollisionEventFlags, ContactPair, SolverFlags};
 use rapier3d::prelude::{
@@ -233,14 +235,14 @@ impl CollectingEventHandler {
         count as u32
     }
 
-    /// B2 快照入口：拷贝出当前 legacy 接触力事件队列（供
-    /// `world_auto_fracture_from_contact_forces` 在持有 query_lock 时消费）。
+    /// B2 snapshot entry point: copy out the current legacy contact-force event queue
+    /// (for `world_auto_fracture_from_contact_forces` to consume while holding query_lock).
     pub(crate) fn contact_force_event_slice(&self) -> Vec<ContactForceEventRecord> {
         self.contact_force_events.lock().clone()
     }
 
-    /// B2：消费后清空 legacy 接触力事件队列（单消费者语义——由
-    /// `world_auto_fracture_from_contact_forces` 在持锁后调用）。
+    /// B2: clear the legacy contact-force event queue after consuming it (single-consumer
+    /// semantics — called by `world_auto_fracture_from_contact_forces` once it holds the lock).
     pub(crate) fn clear_contact_forces(&self) {
         self.contact_force_events.lock().clear();
     }
@@ -907,7 +909,7 @@ pub extern "C" fn world_set_coulomb_friction_law(
     law: CoulombFrictionLaw,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -918,9 +920,10 @@ pub extern "C" fn world_set_coulomb_friction_law(
 
         world.inner.events.custom_physics.write().coulomb_friction =
             if law.enabled.0 != 0 { Some(law) } else { None };
-        // P1.8: 标记 hook dirty 让 step 末端重扫 collider 的 MODIFY_SOLVER_CONTACTS bit。
-        // 状态变化发生在 FFI 外部，step 入口的 count 检测只会看到结构变化，
-        // 需此处显式标 dirty 才能捕获纯 Coulomb-enabled ↔ disabled 切换。
+        // P1.8: mark the hook dirty so the end of step rescans the collider's
+        // MODIFY_SOLVER_CONTACTS bit. The state change happens outside the FFI, so the count
+        // check at the step entry only sees structural changes; an explicit dirty flag here
+        // is needed to catch a pure Coulomb-enabled ↔ disabled flip.
         world.inner.buffers.coulomb_hook_dirty = true;
         clear_error();
         Bool::TRUE
@@ -949,11 +952,11 @@ pub extern "C" fn world_set_coulomb_friction_law_flag(
 #[unsafe(no_mangle)]
 pub extern "C" fn world_clear_coulomb_friction_law(world: *mut WorldHandle) {
     ffi_guard((), || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             return;
         };
         world.inner.events.custom_physics.write().coulomb_friction = None;
-        // P1.8: 见 world_set_coulomb_friction_law。clear 也强制下次 step 重扫。
+        // P1.8: see world_set_coulomb_friction_law. clear also forces a rescan on the next step.
         world.inner.buffers.coulomb_hook_dirty = true;
         clear_error();
     })
@@ -972,7 +975,7 @@ pub extern "C" fn world_get_coulomb_friction_law(
     out_law: *mut CoulombFrictionLaw,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -1001,7 +1004,7 @@ pub extern "C" fn world_get_coulomb_friction_law(
 #[unsafe(no_mangle)]
 pub extern "C" fn world_set_air_drag_law(world: *mut WorldHandle, law: AirDragLaw) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -1059,7 +1062,7 @@ pub extern "C" fn world_set_air_drag_law_flag(world: *mut WorldHandle, law: AirD
 #[unsafe(no_mangle)]
 pub extern "C" fn world_clear_air_drag_law(world: *mut WorldHandle) {
     ffi_guard((), || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             return;
         };
         world.inner.events.custom_physics.write().air_drag = None;
@@ -1084,7 +1087,7 @@ pub extern "C" fn world_get_air_drag_law(
     out_law: *mut AirDragLaw,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -1116,7 +1119,7 @@ pub extern "C" fn world_set_external_force_law(
     law: ExternalForceLaw,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -1154,7 +1157,7 @@ pub extern "C" fn world_set_external_force_law_flag(
 #[unsafe(no_mangle)]
 pub extern "C" fn world_clear_external_force_law(world: *mut WorldHandle) {
     ffi_guard((), || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             return;
         };
         world.inner.events.custom_physics.write().external_force = None;
@@ -1175,7 +1178,7 @@ pub extern "C" fn world_get_external_force_law(
     out_law: *mut ExternalForceLaw,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -1211,7 +1214,7 @@ pub extern "C" fn world_set_newton_gravity_law(
     law: NewtonGravityLaw,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -1292,7 +1295,7 @@ pub extern "C" fn world_register_terrain_gravity_polyhedron(
     density: f64,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -1369,7 +1372,7 @@ pub extern "C" fn world_register_terrain_gravity_dem(
     surface_density: f64,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -1420,7 +1423,7 @@ pub extern "C" fn world_register_terrain_gravity_dem(
 #[unsafe(no_mangle)]
 pub extern "C" fn world_register_terrain_gravity_mascon(world: *mut WorldHandle) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -1450,7 +1453,7 @@ pub extern "C" fn world_register_terrain_gravity_mascon(world: *mut WorldHandle)
 #[unsafe(no_mangle)]
 pub extern "C" fn world_unregister_terrain_gravity(world: *mut WorldHandle) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -1474,7 +1477,7 @@ pub extern "C" fn world_unregister_terrain_gravity(world: *mut WorldHandle) -> B
 #[unsafe(no_mangle)]
 pub extern "C" fn world_clear_newton_gravity_law(world: *mut WorldHandle) {
     ffi_guard((), || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             return;
         };
         world.inner.events.custom_physics.write().newton_gravity = None;
@@ -1495,7 +1498,7 @@ pub extern "C" fn world_get_newton_gravity_law(
     out_law: *mut NewtonGravityLaw,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -1527,7 +1530,7 @@ pub extern "C" fn world_get_custom_physics_report(
     out_report: *mut CustomPhysicsReport,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -1551,7 +1554,7 @@ pub extern "C" fn world_get_custom_physics_report(
 #[unsafe(no_mangle)]
 pub extern "C" fn world_clear_events(world: *mut WorldHandle) {
     ffi_guard((), || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             return;
         };
         world.inner.events.clear();
@@ -1567,7 +1570,7 @@ pub extern "C" fn world_clear_events(world: *mut WorldHandle) {
 #[unsafe(no_mangle)]
 pub extern "C" fn world_collision_event_count(world: *const WorldHandle) -> u32 {
     ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             return 0;
         };
         world.inner.events.collision_event_count() as u32
@@ -1586,7 +1589,7 @@ pub extern "C" fn world_get_collision_event(
     index: u32,
 ) -> CollisionEventRecord {
     ffi_guard(CollisionEventRecord::default(), || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             return CollisionEventRecord::default();
         };
         world
@@ -1611,7 +1614,7 @@ pub extern "C" fn world_get_collision_events(
     capacity: u32,
 ) -> u32 {
     ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return 0;
         };
@@ -1639,7 +1642,7 @@ pub extern "C" fn world_get_collision_events(
 #[unsafe(no_mangle)]
 pub extern "C" fn world_contact_force_event_count(world: *const WorldHandle) -> u32 {
     ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             return 0;
         };
         world.inner.events.contact_force_event_count() as u32
@@ -1658,7 +1661,7 @@ pub extern "C" fn world_get_contact_force_event(
     index: u32,
 ) -> ContactForceEventRecord {
     ffi_guard(ContactForceEventRecord::default(), || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             return ContactForceEventRecord::default();
         };
         world
@@ -1683,7 +1686,7 @@ pub extern "C" fn world_get_contact_force_events(
     capacity: u32,
 ) -> u32 {
     ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return 0;
         };
@@ -1716,7 +1719,7 @@ pub extern "C" fn world_set_contact_pair_filter_callback(
     _user_data: usize,
 ) {
     ffi_guard((), || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return;
         };
@@ -1742,7 +1745,7 @@ pub extern "C" fn world_set_intersection_pair_filter_callback(
     _user_data: usize,
 ) {
     ffi_guard((), || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return;
         };
@@ -1763,7 +1766,7 @@ pub extern "C" fn world_set_intersection_pair_filter_callback(
 #[unsafe(no_mangle)]
 pub extern "C" fn world_clear_contact_pair_filter_callback(world: *mut WorldHandle) {
     ffi_guard((), || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             return;
         };
         world.inner.hooks = CallbackPhysicsHooks::new(world.inner.events.clone());
@@ -1779,7 +1782,7 @@ pub extern "C" fn world_clear_contact_pair_filter_callback(world: *mut WorldHand
 #[unsafe(no_mangle)]
 pub extern "C" fn world_clear_intersection_pair_filter_callback(world: *mut WorldHandle) {
     ffi_guard((), || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             return;
         };
         world.inner.hooks = CallbackPhysicsHooks::new(world.inner.events.clone());
@@ -1804,7 +1807,7 @@ pub extern "C" fn world_clear_intersection_pair_filter_callback(world: *mut Worl
 #[unsafe(no_mangle)]
 pub extern "C" fn world_init_collision_event_ring(world: *mut WorldHandle, capacity: u32) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -1838,7 +1841,7 @@ pub extern "C" fn world_init_contact_force_event_ring(
     capacity: u32,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -1879,7 +1882,7 @@ pub extern "C" fn world_drain_collision_event_ring(
     capacity: u32,
 ) -> u32 {
     ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return 0;
         };
@@ -1914,7 +1917,7 @@ pub extern "C" fn world_drain_contact_force_event_ring(
     capacity: u32,
 ) -> u32 {
     ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return 0;
         };
@@ -1944,7 +1947,7 @@ pub extern "C" fn world_drain_contact_force_event_ring(
 #[unsafe(no_mangle)]
 pub extern "C" fn world_collision_event_ring_len(world: *const WorldHandle) -> u32 {
     ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             return 0;
         };
         let _drain = world.inner.events.drain_begin();
@@ -1963,7 +1966,7 @@ pub extern "C" fn world_collision_event_ring_len(world: *const WorldHandle) -> u
 #[unsafe(no_mangle)]
 pub extern "C" fn world_contact_force_event_ring_len(world: *const WorldHandle) -> u32 {
     ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             return 0;
         };
         let _drain = world.inner.events.drain_begin();
@@ -1988,7 +1991,7 @@ pub extern "C" fn world_collision_event_ring_stats(
     out_stats: *mut EventRingBufferStats,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -2019,7 +2022,7 @@ pub extern "C" fn world_contact_force_event_ring_stats(
     out_stats: *mut EventRingBufferStats,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -2048,7 +2051,7 @@ pub extern "C" fn world_contact_force_event_ring_stats(
 #[unsafe(no_mangle)]
 pub extern "C" fn world_clear_event_rings(world: *mut WorldHandle) {
     ffi_guard((), || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             return;
         };
         let _drain = world.inner.events.drain_begin();
@@ -2093,7 +2096,7 @@ pub extern "C" fn world_register_collision_callback(
     user_data: usize,
 ) -> EventCallbackHandle {
     ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return 0;
         };
@@ -2135,7 +2138,7 @@ pub extern "C" fn world_register_contact_force_callback(
     user_data: usize,
 ) -> EventCallbackHandle {
     ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return 0;
         };
@@ -2173,7 +2176,7 @@ pub extern "C" fn world_register_contact_force_callback(
 #[unsafe(no_mangle)]
 pub extern "C" fn world_unregister_callback(world: *mut WorldHandle, handle: EventCallbackHandle) {
     ffi_guard((), || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             return;
         };
         if handle == 0 {
@@ -2214,7 +2217,7 @@ pub extern "C" fn world_unregister_callback(world: *mut WorldHandle, handle: Eve
 #[unsafe(no_mangle)]
 pub extern "C" fn world_set_event_dispatch_mode(world: *mut WorldHandle, mode: u32) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -2261,7 +2264,7 @@ pub extern "C" fn world_set_solar_wind_pressure_law(
     law: SolarWindPressureLaw,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -2323,7 +2326,7 @@ pub extern "C" fn world_set_solar_wind_pressure_law_flag(
 #[unsafe(no_mangle)]
 pub extern "C" fn world_clear_solar_wind_pressure_law(world: *mut WorldHandle) {
     ffi_guard((), || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             return;
         };
         use crate::rapier::forces::ForceLawType;
@@ -2346,7 +2349,7 @@ pub extern "C" fn world_set_dynamical_friction_law(
     law: DynamicalFrictionLaw,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -2402,7 +2405,7 @@ pub extern "C" fn world_set_dynamical_friction_law_flag(
 #[unsafe(no_mangle)]
 pub extern "C" fn world_clear_dynamical_friction_law(world: *mut WorldHandle) {
     ffi_guard((), || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             return;
         };
         use crate::rapier::forces::ForceLawType;
@@ -2422,7 +2425,7 @@ pub extern "C" fn world_clear_dynamical_friction_law(world: *mut WorldHandle) {
 #[unsafe(no_mangle)]
 pub extern "C" fn world_set_mond_gravity_law(world: *mut WorldHandle, law: MonDGravityLaw) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -2480,7 +2483,7 @@ pub extern "C" fn world_set_mond_gravity_law_flag(
 #[unsafe(no_mangle)]
 pub extern "C" fn world_clear_mond_gravity_law(world: *mut WorldHandle) {
     ffi_guard((), || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             return;
         };
         use crate::rapier::forces::ForceLawType;
@@ -2504,7 +2507,7 @@ pub extern "C" fn world_set_eddington_radiation_pressure_law(
     law: EddingtonRadiationPressureLaw,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -2567,7 +2570,7 @@ pub extern "C" fn world_set_eddington_radiation_pressure_law_flag(
 #[unsafe(no_mangle)]
 pub extern "C" fn world_clear_eddington_radiation_pressure_law(world: *mut WorldHandle) {
     ffi_guard((), || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             return;
         };
         use crate::rapier::forces::ForceLawType;
@@ -2591,7 +2594,7 @@ pub extern "C" fn world_set_xray_irradiation_law(
     law: XrayIrradiationLaw,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -2655,7 +2658,7 @@ pub extern "C" fn world_set_xray_irradiation_law_flag(
 #[unsafe(no_mangle)]
 pub extern "C" fn world_clear_xray_irradiation_law(world: *mut WorldHandle) {
     ffi_guard((), || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             return;
         };
         use crate::rapier::forces::ForceLawType;
@@ -2679,7 +2682,7 @@ pub extern "C" fn world_set_pulsar_magnetic_dipole_law(
     law: PulsarMagneticDipoleLaw,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -2747,7 +2750,7 @@ pub extern "C" fn world_set_pulsar_magnetic_dipole_law_flag(
 #[unsafe(no_mangle)]
 pub extern "C" fn world_clear_pulsar_magnetic_dipole_law(world: *mut WorldHandle) {
     ffi_guard((), || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             return;
         };
         use crate::rapier::forces::ForceLawType;
@@ -2768,7 +2771,7 @@ pub extern "C" fn world_clear_pulsar_magnetic_dipole_law(world: *mut WorldHandle
 #[unsafe(no_mangle)]
 pub extern "C" fn world_set_jeans_escape_law(world: *mut WorldHandle, law: JeansEscapeLaw) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -2835,7 +2838,7 @@ pub extern "C" fn world_set_jeans_escape_law_flag(
 #[unsafe(no_mangle)]
 pub extern "C" fn world_clear_jeans_escape_law(world: *mut WorldHandle) {
     ffi_guard((), || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             return;
         };
         use crate::rapier::forces::ForceLawType;

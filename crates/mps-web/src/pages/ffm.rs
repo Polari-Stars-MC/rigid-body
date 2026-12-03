@@ -29,7 +29,7 @@ pub fn Ffm() -> Element {
             p { class: "p-lead", { t!("ffm-surface-lead") } }
             div { class: "code-block",
                 pre { code {
-                    r#"// mps-ffm/src/lib.rs — 整个 crate 就是 ABI 探测 + 版本协商
+                    r#"// mps-ffm/src/lib.rs -- the whole crate is ABI probing + version negotiation
 #[unsafe(no_mangle)]
 pub extern "C" fn abi_version() -> u32 {{ ABI_VERSION }}
 
@@ -70,7 +70,7 @@ pub extern "C" fn abi_supports_jni() -> Bool {{ Bool::FALSE }}"#
             p { class: "p-muted", { t!("ffm-layout-desc") } }
             div { class: "code-block",
                 pre { code {
-                    "// Linker.downcallHandle(\"world_create\", FunctionDescriptor.of(\n//     JAVA_LONG,                            // 返回 WorldHandle*\n//     C_DOUBLE, C_DOUBLE, C_DOUBLE          // gravity x, y, z\n// ))\nMethodHandle h = LINKER.downcallHandle(\n    lookup.find(\"world_create\"),\n    FunctionDescriptor.of(JAVA_LONG, C_DOUBLE, C_DOUBLE, C_DOUBLE)\n);\nlong world = (long) h.invokeExact(gravityX, gravityY, gravityZ);"
+                    "// Linker.downcallHandle(\"world_create\", FunctionDescriptor.of(\n//     JAVA_LONG,                            // returns WorldHandle*\n//     C_DOUBLE, C_DOUBLE, C_DOUBLE          // gravity x, y, z\n// ))\nMethodHandle h = LINKER.downcallHandle(\n    lookup.find(\"world_create\"),\n    FunctionDescriptor.of(JAVA_LONG, C_DOUBLE, C_DOUBLE, C_DOUBLE)\n);\nlong world = (long) h.invokeExact(gravityX, gravityY, gravityZ);"
                 } }
             }
         }

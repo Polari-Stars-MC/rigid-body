@@ -229,13 +229,16 @@ pub extern "C" fn electromagnetism_transmission_line_input_impedance(
     }
 }
 
-// ── 丁达尔效应 / 体积散射────────────────────────────────────────
+// ── Tyndall effect / volumetric scattering ──────────────────────────────────
 //
-// 纯计算器，不碰 WorldHandle。公式在 `mps_formula::tyndall`，这里只做 C ABI
-// 包装（与上文 em_* 同风格）。
+// Pure calculators; WorldHandle is never touched. The formulas live in
+// `mps_formula::tyndall`, and this file only wraps them as a C ABI (same style as
+// the em_* entries above).
 //
-// 这些入口给 Minecraft 侧渲染光柱用：宿主拿到散射系数、相函数值、沿视线的
-// 累积亮度，自己决定怎么画。物理层不关心渲染。
+// These entry points serve the Minecraft-side light-shaft rendering: the host gets
+// the scattering coefficients, phase-function values and accumulated radiance along
+// the line of sight, and decides by itself how to draw it. The physics layer does not
+// care about rendering.
 
 #[unsafe(no_mangle)]
 pub extern "C" fn tyndall_size_parameter(diameter: f64, wavelength: f64, out: *mut f64) -> Bool {
@@ -302,7 +305,7 @@ pub extern "C" fn tyndall_single_scattering_albedo(
     })
 }
 
-/// 沿视线单次散射的累积亮度，见 `mps_formula::tyndall::inscatter_along_ray`。
+/// Accumulated single-scattering radiance along a line of sight; see `mps_formula::tyndall::inscatter_along_ray`.
 #[unsafe(no_mangle)]
 pub extern "C" fn tyndall_inscatter_along_ray(
     sigma_sca: f64,
@@ -327,7 +330,7 @@ pub extern "C" fn tyndall_inscatter_along_ray(
     })
 }
 
-/// 丁达尔可见度评分（`0..=1`），渲染层可直接用它调制光柱亮度。
+/// Tyndall visibility score (`0..=1`); the render layer can use it directly to modulate light-shaft brightness.
 #[unsafe(no_mangle)]
 pub extern "C" fn tyndall_visibility_score(
     sigma_sca: f64,
@@ -348,12 +351,14 @@ pub extern "C" fn tyndall_visibility_score(
     })
 }
 
-// ── 丁达尔光谱版─────────────────────────────────────────────────
+// ── Spectral Tyndall ────────────────────────────────────────────────────────
 //
-// 标量版本只能让光柱"变暗"，分通道版本能让它"变暖"—— 穿过厚烟雾后蓝光先被
-// 散射掉，光柱偏红，与日落同源。
+// The scalar version can only make a light shaft "dimmer", whereas the per-channel
+// version can make it "warmer" — after passing through thick smoke the blue light is
+// scattered away first, so the shaft turns red, for the same reason a sunset does.
 //
-// 写 `out_r` / `out_g` / `out_b` 三个 `f64`，全部成功才写，避免半更新的状态。
+// It writes the three `f64`s `out_r` / `out_g` / `out_b`, and writes them only when
+// all three succeed, to avoid a half-updated state.
 
 #[unsafe(no_mangle)]
 pub extern "C" fn tyndall_wavelength_to_rgb(
@@ -389,9 +394,9 @@ pub extern "C" fn tyndall_wavelength_to_rgb(
     )
 }
 
-/// 由单波长参数构造三通道光学参数（米氏标度 `σ ∝ λ^(-n)`）。
+/// Build three-channel optical parameters from single-wavelength parameters (Mie scaling `σ ∝ λ^(-n)`).
 ///
-/// `exponent` 取 `1.0~1.5` 做丁达尔光柱；取 `4.0` 是瑞利极限（强烈偏蓝）。
+/// `exponent` in `1.0~1.5` gives a Tyndall light shaft; `4.0` is the Rayleigh limit (strongly blue-shifted).
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
 pub extern "C" fn tyndall_spectral_optics_from_monochrome(
@@ -419,7 +424,7 @@ pub extern "C" fn tyndall_spectral_optics_from_monochrome(
             exponent,
         ) {
             Some(o) => {
-                // 按 RGB 顺序写 6 个值：sca_r, sca_g, sca_b, ext_r, ext_g, ext_b。
+                // Write the 6 values in RGB order: sca_r, sca_g, sca_b, ext_r, ext_g, ext_b.
                 unsafe {
                     *out_sigma_sca = o.sigma_sca_r;
                     *out_sigma_ext = o.sigma_ext_r;
@@ -442,9 +447,9 @@ pub extern "C" fn tyndall_spectral_optics_from_monochrome(
     })
 }
 
-/// 均匀介质的分通道散射亮度。
+/// Per-channel scattered radiance of a uniform medium.
 ///
-/// 六个 `sigma_*` 分别是 R/G/B 的散射与消光截面；`light_*` 是三通道入射强度。
+/// The six `sigma_*` are the R/G/B scattering and extinction cross-sections; `light_*` is the three-channel incident intensity.
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
 pub extern "C" fn tyndall_inscatter_spectral(
@@ -513,7 +518,7 @@ pub extern "C" fn tyndall_inscatter_spectral(
     })
 }
 
-/// 分通道透射率。
+/// Per-channel transmittance.
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
 pub extern "C" fn tyndall_spectral_transmittance(
@@ -571,10 +576,9 @@ pub extern "C" fn tyndall_spectral_transmittance(
         }
     })
 }
-/// 多次散射的沿视线累积亮度。
+/// Accumulated radiance along a line of sight with multiple scattering.
 ///
-/// `orders = 1` 时与 `tyndall_inscatter_along_ray` 逐位相同；`orders > 1` 时
-/// 按等比级数叠加高阶散射，修正厚介质的低估。
+/// With `orders = 1` it is bit-identical to `tyndall_inscatter_along_ray`; with `orders > 1` the higher-order scattering is summed as a geometric series, correcting the underestimate of thick media.
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
 pub extern "C" fn tyndall_inscatter_multiple(
@@ -604,17 +608,14 @@ pub extern "C" fn tyndall_inscatter_multiple(
     })
 }
 
-/// 多次散射的阶数上限（C 侧探测用）。
+/// Upper bound on the multiple-scattering order (for C-side probing).
 #[unsafe(no_mangle)]
 pub extern "C" fn tyndall_max_scatter_orders() -> u32 {
     ffi_guard(0, || mps_formula::tyndall::MAX_SCATTER_ORDERS)
 }
-/// 米氏散射效率的**精确解**（Riccati–Bessel 级数，）。
+/// **Exact solution** for the Mie scattering efficiency (Riccati–Bessel series).
 ///
-/// 比 `tyndall_mie_scattering_efficiency`（三段渐近式）准确，代价是
-/// `O(n_max)` 次复数运算。`x > 1` 时已验证；`x < 0.3` 的瑞利极限有约
-/// 1.52 倍偏差（见 ），需要定量精度时请用
-/// `tyndall_mie_scattering_efficiency_best`。
+/// More accurate than `tyndall_mie_scattering_efficiency` (a three-branch asymptotic form), at the cost of `O(n_max)` complex operations. Verified for `x > 1`; in the Rayleigh limit `x < 0.3` it deviates by roughly a factor 1.52, so use `tyndall_mie_scattering_efficiency_best` when quantitative accuracy matters.
 #[unsafe(no_mangle)]
 pub extern "C" fn tyndall_mie_scattering_efficiency_exact(
     size_param: f64,
@@ -626,7 +627,7 @@ pub extern "C" fn tyndall_mie_scattering_efficiency_exact(
     })
 }
 
-/// 米氏消光效率的精确解（满足光学定理 `Q_ext == Q_sca`，无吸收时）。
+/// Exact solution for the Mie extinction efficiency (satisfies the optical theorem `Q_ext == Q_sca` when there is no absorption).
 #[unsafe(no_mangle)]
 pub extern "C" fn tyndall_mie_extinction_efficiency_exact(
     size_param: f64,
@@ -638,10 +639,9 @@ pub extern "C" fn tyndall_mie_extinction_efficiency_exact(
     })
 }
 
-/// 按尺寸参数自动选择米氏算法（`x < 0.3` 用渐近式，否则用精确解）。
+/// Pick the Mie algorithm from the size parameter automatically (`x < 0.3` uses the asymptotic form, otherwise the exact solution).
 ///
-/// **这是推荐入口**：它规避了精确解在瑞利极限的偏差，也避免了宿主自己
-/// 判断该用哪个。
+/// **This is the recommended entry point**: it sidesteps the exact solution's deviation in the Rayleigh limit and spares the host from deciding which one to use.
 #[unsafe(no_mangle)]
 pub extern "C" fn tyndall_mie_scattering_efficiency_best(
     size_param: f64,
@@ -652,10 +652,10 @@ pub extern "C" fn tyndall_mie_scattering_efficiency_best(
         mps_formula::tyndall::mie_scattering_efficiency_best(size_param, refractive_index)
     })
 }
-/// 复折射率下的米氏效率三元组 `(Q_ext, Q_sca, Q_abs)`。
+/// The Mie efficiency triple `(Q_ext, Q_sca, Q_abs)` for a complex refractive index.
 ///
-/// `refractive_index_imag` 是吸收系数 `κ`：0 = 透明颗粒，>0 = 吸光颗粒。
-/// 三个输出**全部成功才写**。
+/// `refractive_index_imag` is the absorption coefficient `κ`: 0 = transparent particle, >0 = absorbing particle.
+/// All three outputs are written only when **every one succeeds**.
 #[unsafe(no_mangle)]
 pub extern "C" fn tyndall_mie_efficiencies_complex(
     size_param: f64,
@@ -699,10 +699,10 @@ pub extern "C" fn tyndall_mie_efficiencies_complex(
     )
 }
 
-/// 复折射率下的单散射反照率 `ω = Q_sca / Q_ext`。
+/// Single-scattering albedo for a complex refractive index, `ω = Q_sca / Q_ext`.
 ///
-/// 直接对应  里 `ω` 的精确版：
-/// `1` = 纯散射，`→ 0` = 强吸收。
+/// The exact counterpart of `ω` in the Mie formulas:
+/// `1` = pure scattering, `→ 0` = strong absorption.
 #[unsafe(no_mangle)]
 pub extern "C" fn tyndall_single_scattering_albedo_complex(
     size_param: f64,
@@ -718,16 +718,15 @@ pub extern "C" fn tyndall_single_scattering_albedo_complex(
         )
     })
 }
-/// 由精确米氏散射算出三通道光谱光学参数。
+/// Compute three-channel spectral optical parameters from exact Mie scattering.
 ///
-/// 输入是**材料参数**（直径、复折射率、密度），输出六通道截面。
-/// 与 `tyndall_spectral_optics_from_monochrome` 的区别：那里需要手调波长指数，
-/// 这里逐通道解米氏方程，自动包含米氏区的振荡结构。
+/// The inputs are **material parameters** (diameter, complex refractive index, density) and the outputs are six cross-sections.
+/// The difference from `tyndall_spectral_optics_from_monochrome`: there the wavelength exponent has to be tuned by hand, whereas here the Mie equation is solved per channel, which automatically includes the oscillatory structure of the Mie regime.
 ///
-/// 六个 `out_*` 指针**全部成功才写**。
+/// The six `out_*` pointers are written only when **every one succeeds**.
 ///
 /// # Safety
-/// 六个输出指针必须可写。
+/// All six output pointers must be writable.
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
 pub extern "C" fn tyndall_spectral_optics_from_mie(
@@ -786,13 +785,13 @@ pub extern "C" fn tyndall_spectral_optics_from_mie(
         },
     )
 }
-/// CIE 1931 色匹配函数 `(x̄, ȳ, z̄)`。
+/// CIE 1931 colour-matching functions `(x̄, ȳ, z̄)`.
 ///
-/// 用 Wyman–Sloan–Shirley 解析拟合，误差约峰值 1%。`ȳ` 同时是光度函数 `V(λ)`。
-/// 三个输出**全部成功才写**。
+/// Uses the Wyman–Sloan–Shirley analytic fit, with an error of about 1% of the peak. `ȳ` is also the photometric function `V(λ)`.
+/// All three outputs are written only when **every one succeeds**.
 ///
 /// # Safety
-/// 三个输出指针必须可写。
+/// All three output pointers must be writable.
 #[unsafe(no_mangle)]
 pub extern "C" fn tyndall_cie_color_matching(
     wavelength_nm: f64,
@@ -827,25 +826,24 @@ pub extern "C" fn tyndall_cie_color_matching(
     )
 }
 
-/// **连续光谱的均匀介质散射 → 线性 sRGB**。
+/// **Continuous-spectrum scattering in a uniform medium → linear sRGB**.
 ///
-/// 这是三离散波长版本的物理升级版：逐波长解米氏方程，再用 CIE 1931 匹配函数
-/// 梯形积分。米氏区的振荡结构会被正确积分进去。
+/// This is the physical upgrade of the three-discrete-wavelength version: it solves the Mie equation per wavelength and then integrates trapezoidally with the CIE 1931 matching functions, so the oscillatory structure of the Mie regime is integrated properly.
 ///
-/// 输出是**线性** sRGB，显示端还需 gamma 编码（`v^(1/2.2)` 近似）。
+/// The output is **linear** sRGB; the display side still has to apply gamma encoding (approximately `v^(1/2.2)`).
 ///
 /// # Parameters
-/// * `diameter` 颗粒直径（m）
-/// * `refractive_index_real` / `refractive_index_imag` 复折射率（`κ = 0` 为透明）
-/// * `number_density` 数密度（个/m³）
-/// * `phase` 相函数值（丁达尔取前向 0.7~0.9 的 Henyey–Greenstein）
-/// * `light_intensity` 入射光强度
-/// * `ray_length` 视线长度（m）
-/// * `steps` 单次散射积分的采样段数
-/// * `samples` 光谱采样点数（推荐 15~31）
+/// * `diameter` particle diameter (m)
+/// * `refractive_index_real` / `refractive_index_imag` complex refractive index (`κ = 0` is transparent)
+/// * `number_density` number density (per m³)
+/// * `phase` phase-function value (a forward-scattering Henyey–Greenstein value of 0.7~0.9 for Tyndall)
+/// * `light_intensity` incident light intensity
+/// * `ray_length` line-of-sight length (m)
+/// * `steps` number of sample segments in the single-scattering integral
+/// * `samples` number of spectral sample points (15~31 recommended)
 ///
 /// # Safety
-/// `out_r` / `out_g` / `out_b` 必须可写。
+/// `out_r` / `out_g` / `out_b` must be writable.
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
 pub extern "C" fn tyndall_inscatter_rgb_uniform(

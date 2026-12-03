@@ -13,7 +13,7 @@ use crate::math::mul_add;
 use crate::math::{EPS_GENERAL as EPSILON, finite_many, finite_non_negative, finite_positive};
 
 const MAX_NBODY_PARTICLES: u32 = 100_000;
-const SPEED_OF_LIGHT: f64 = 299_792_458.0;
+const SPEED_OF_LIGHT: f64 = crate::constants::C;
 
 #[derive(Clone, Copy)]
 struct Bounds {
@@ -311,7 +311,7 @@ pub extern "C" fn astro_nbody_direct_accelerations(
                 return Bool::FALSE;
             }
         };
-        // G×m 对每个天体是常量，预计算一次
+        // G×m is constant per body; precompute it once.
         let gm: Vec<f64> = particles
             .iter()
             .map(|particle| particle.mass * params.gravitational_constant)
@@ -356,14 +356,14 @@ pub extern "C" fn astro_nbody_direct_accelerations(
     })
 }
 
-/// 裸牛顿引力快速路径：无软化、无参数校验、无逐对防护的 unsafe 版本。
+/// Fast path for bare Newtonian gravity: an unsafe version with no softening, no argument validation and no per-pair guards.
 ///
-/// 加速度 a = G·m_j / r³ · (p_j − p_i)，直接 O(n²)，G×m 每体预缓存。
-/// 调用方必须保证：无重叠粒子（否则除零产生 inf/NaN）、数据全为有限值。
+/// Acceleration a = G·m_j / r³ · (p_j − p_i), plain O(n²), with G×m precached per body.
+/// The caller must guarantee: no overlapping particles (otherwise a division by zero produces inf/NaN) and all-finite data.
 ///
 /// # Safety
-/// `particles` 必须指向至少 `particle_count` 个可读 `NBodyParticle`；
-/// `out_accelerations` 必须指向至少 `capacity` 个可写 `Vec3`，且 `capacity >= particle_count`。
+/// `particles` must point to at least `particle_count` readable `NBodyParticle`s;
+/// `out_accelerations` must point to at least `capacity` writable `Vec3`s with `capacity >= particle_count`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn astro_nbody_direct_accelerations_bare(
     particles: *const NBodyParticle,
@@ -396,7 +396,7 @@ pub unsafe extern "C" fn astro_nbody_direct_accelerations_bare(
             return;
         };
 
-        // G×m 对每个天体是常量，预缓存一次
+        // G×m is constant per body; precache it once.
         let gm: Vec<f64> = particles
             .iter()
             .map(|particle| particle.mass * gravitational_constant)
@@ -805,6 +805,10 @@ pub extern "C" fn astro_barnes_hut_should_open(
             || !finite_positive(distance)
             || !finite_positive(opening_angle)
         {
+            set_error(
+                ERR_INVALID_ARGUMENT,
+                "astro_barnes_hut_should_open: invalid or out-of-domain input",
+            );
             return Bool::FALSE;
         }
         Bool::from(node_width / distance >= opening_angle)
@@ -843,8 +847,8 @@ pub fn mass_luminosity_relation(mass_solar: f64, exponent: f64) -> Option<f64> {
     if !mass_solar.is_finite() || mass_solar <= 0.0 || !exponent.is_finite() || exponent <= 0.0 {
         return None;
     }
-    // `powf` 在大质量/大指数下会溢出到 `inf`。数学上「L → ∞」没错，但 ABI 契约
-    // 是「返回 TRUE 就意味着拿到了可用数字」，所以溢出必须拒绝。
+    // `powf` overflows to `inf` for large masses/exponents. "L → ∞" is mathematically fine, but the ABI
+    // contract is "returning TRUE means you got a usable number", so overflow must be rejected.
     let luminosity = mass_solar.powf(exponent);
     if !luminosity.is_finite() {
         return None;
@@ -854,8 +858,8 @@ pub fn mass_luminosity_relation(mass_solar: f64, exponent: f64) -> Option<f64> {
 
 /// Eddington luminosity: L_Edd = 4*pi*G*M*c / kappa (W)
 pub fn eddington_luminosity(mass: f64, opacity: f64) -> Option<f64> {
-    let g = 6.67430e-11;
-    let c = 299_792_458.0;
+    let g = crate::constants::G;
+    let c = crate::constants::C;
     if !mass.is_finite() || mass <= 0.0 || !opacity.is_finite() || opacity <= 0.0 {
         return None;
     }
@@ -911,8 +915,11 @@ pub fn nfw_density(radius: f64, scale_radius: f64, characteristic_density: f64) 
         return None;
     }
     let x = radius / scale_radius;
+    // rho ~ rho_0 / x diverges as x -> 0: an NFW halo has no finite central
+    // density. Returning the characteristic density here looked like a
+    // plausible value and hid the singularity; report it instead.
     if x <= 0.0 {
-        return Some(characteristic_density);
+        return None;
     }
     Some(characteristic_density / (x * (1.0 + x) * (1.0 + x)))
 }
@@ -940,9 +947,9 @@ pub fn nfw_enclosed_mass(
 
 /// Planck blackbody spectral radiance: B_lambda(T) = 2hc^2/lambda^5 * 1/(exp(hc/(lambda*kb*T))-1)
 pub fn blackbody_spectral_radiance(wavelength: f64, temperature: f64) -> Option<f64> {
-    let h = 6.62607015e-34;
-    let c = 299_792_458.0;
-    let kb = 1.380649e-23;
+    let h = crate::constants::H_PLANCK;
+    let c = crate::constants::C;
+    let kb = crate::constants::K_B;
     if !wavelength.is_finite()
         || wavelength <= 0.0
         || !temperature.is_finite()
@@ -954,8 +961,8 @@ pub fn blackbody_spectral_radiance(wavelength: f64, temperature: f64) -> Option<
     if exponent > 700.0 {
         return Some(0.0);
     }
-    // `exp(x) - 1` 在 `x` 极小时完全相消：`x < 1e-16` 时 `exp(x)` 精确等于 1.0，
-    // 分母变成 0，结果 `inf`。必须用 `exp_m1`（= exp(x) - 1 的无相消实现）。
+    // `exp(x) - 1` cancels completely for very small `x`: for `x < 1e-16`, `exp(x)` is exactly 1.0 and
+    // the denominator becomes 0, giving `inf`. `exp_m1` must be used (= exp(x) - 1 without cancellation).
     let denom = exponent.exp_m1();
     if denom <= 0.0 {
         return None;
@@ -981,8 +988,8 @@ pub fn wien_displacement(temperature: f64) -> Option<f64> {
 
 /// Jeans mass: M_J = (5*kb*T/(G*mu*mH))^(3/2) * (3/(4*pi*rho))^(1/2)
 pub fn jeans_mass(temperature: f64, density: f64, mean_molecular_weight: f64) -> Option<f64> {
-    let g = 6.67430e-11;
-    let kb = 1.380649e-23;
+    let g = crate::constants::G;
+    let kb = crate::constants::K_B;
     let mh = 1.6735575e-27;
     if !finite_many(&[temperature, density, mean_molecular_weight, 0.0])
         || temperature < 0.0
@@ -997,8 +1004,8 @@ pub fn jeans_mass(temperature: f64, density: f64, mean_molecular_weight: f64) ->
 
 /// Jeans length: lambda_J = cs * sqrt(pi / (G * rho))
 pub fn jeans_length(temperature: f64, density: f64, mean_molecular_weight: f64) -> Option<f64> {
-    let g = 6.67430e-11;
-    let kb = 1.380649e-23;
+    let g = crate::constants::G;
+    let kb = crate::constants::K_B;
     let mh = 1.6735575e-27;
     if !finite_many(&[temperature, density, mean_molecular_weight, 0.0])
         || temperature < 0.0
@@ -1042,7 +1049,7 @@ pub fn chandrasekhar_mass_limit() -> f64 {
 
 /// Binary mass function: f(m) = (m₂·sin i)³ / (m₁+m₂)² = P·K₁³/(2πG)
 pub fn mass_function(period_seconds: f64, semi_amplitude: f64) -> Option<f64> {
-    let g = 6.67430e-11;
+    let g = crate::constants::G;
     if !period_seconds.is_finite()
         || period_seconds <= 0.0
         || !semi_amplitude.is_finite()
@@ -1055,7 +1062,7 @@ pub fn mass_function(period_seconds: f64, semi_amplitude: f64) -> Option<f64> {
 
 /// Kepler's third law for binary: a³ = G·(m₁+m₂)·P²/(4π²)
 pub fn binary_semi_major_axis(total_mass: f64, period: f64) -> Option<f64> {
-    let g = 6.67430e-11;
+    let g = crate::constants::G;
     if !total_mass.is_finite() || total_mass <= 0.0 || !period.is_finite() || period <= 0.0 {
         return None;
     }
@@ -1077,8 +1084,8 @@ pub fn ss73_disk_temperature(
     radius: f64,
     inner_radius: f64,
 ) -> Option<f64> {
-    let g = 6.67430e-11;
-    let sigma = 5.670_374_419e-8;
+    let g = crate::constants::G;
+    let sigma = crate::constants::SIGMA_SB;
     if !finite_many(&[mass_kg, accretion_rate, radius, inner_radius])
         || mass_kg <= 0.0
         || accretion_rate < 0.0
@@ -1140,7 +1147,7 @@ pub fn radial_velocity_semi_amplitude(
     period: f64,
     inclination: f64,
 ) -> Option<f64> {
-    let g = 6.67430e-11;
+    let g = crate::constants::G;
     if !finite_many(&[planet_mass_kg, star_mass_kg, period, inclination])
         || planet_mass_kg <= 0.0
         || star_mass_kg <= 0.0
@@ -1245,13 +1252,18 @@ pub fn hubble_parameter_z(
         return None;
     }
     let z1 = 1.0 + redshift;
-    Some(
-        h0 * (omega_m * z1.powi(3)
-            + omega_r * z1.powi(4)
-            + omega_l
-            + (1.0 - omega_m - omega_r - omega_l) * z1 * z1)
-            .sqrt(),
-    )
+    // E²(z) = Ωm(1+z)³ + Ωr(1+z)⁴ + ΩΛ + Ωk(1+z)². In a closed universe
+    // (Ωk < 0) the curvature term drives this negative at high redshift, where
+    // H(z) has no real value: report that instead of returning `Some(NaN)`,
+    // which used to travel through the `Option` as a successful result.
+    let e2 = omega_m * z1.powi(3)
+        + omega_r * z1.powi(4)
+        + omega_l
+        + (1.0 - omega_m - omega_r - omega_l) * z1 * z1;
+    if !e2.is_finite() || e2 < 0.0 {
+        return None;
+    }
+    Some(h0 * e2.sqrt())
 }
 
 /// Comoving distance to redshift z (flat universe, matter-dominated approx for low z).

@@ -1,3 +1,5 @@
+use crate::rapier::ffi::types::world_mut;
+
 use crate::rapier::error::{
     ERR_INVALID_ARGUMENT, ERR_NOT_FOUND, ERR_NULL_POINTER, clear_error, ffi_guard, set_error,
 };
@@ -83,7 +85,7 @@ pub extern "C" fn trajectory_apply_forces_to_body(
     out_report: *mut TrajectoryForceReport,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };

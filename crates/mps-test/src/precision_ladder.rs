@@ -1,38 +1,39 @@
-//! 精度阶梯对比测试：现在的方法 vs 后续要走的路。
+//! Precision-ladder comparison test: the current method vs the road ahead.
 //!
-//! 这个文件是 、
-//! 、
-//!  的落地守门。
-//! 那三条早先决定的原始实测数据在
-//! [docs/evidence/composition-strategy.md](../../../docs/evidence/composition-strategy.md)，
-//! 本文件不复刻那些数字表——它钉**行为**，数字由 `--nocapture` 现场打印。
+//! This file is the landing guard for three earlier decisions.
+//! The original measurements behind them live in
+//! [docs/evidence/composition-strategy.md](../../../docs/evidence/composition-strategy.md);
+//! this file does not reproduce those number tables — it pins **behaviour**, and
+//! the numbers are printed live under `--nocapture`.
 //!
-//! # 比的是什么
+//! # What is compared
 //!
-//! | 档位 | 是什么 | 代表「现在」还是「以后」 |
+//! | Tier | What it is | "now" or "later" |
 //! | --- | --- | --- |
-//! | f64 | 仓库当前唯一标量 | **现在** |
-//! | `i128` | 整数坐标的精确判定 | 以后（零依赖） |
-//! | `robust` | 自适应展开精确谓词 | 以后 |
-//! | `hyperreal::Rational` | 精确有理数 | 以后（仅参考解层） |
-//! | `num_rational::BigRational` | 精确有理数（对照） | 以后 |
+//! | f64 | the only scalar the repository has today | **now** |
+//! | `i128` | exact predicate on integer coordinates | later (zero dependencies) |
+//! | `robust` | adaptive-expansion exact predicate | later |
+//! | `hyperreal::Rational` | exact rationals | later (reference tier only) |
+//! | `num_rational::BigRational` | exact rationals (control) | later |
 //!
-//! # 三个被测维度
+//! # Three measured dimensions
 //!
-//! 1. **精度**：f64 判定在什么输入上会错，精确档为什么不会。
-//! 2. **速度**：每档的 ns/op（`#[ignore]`，必须 `--release` 才有意义）。
-//! 3. **内存**：每档的 `size_of`，以及精确层的位宽随步数怎么涨——
-//!    后者才是精确算术真正的内存代价，`size_of` 只是入场费。
+//! 1. **Precision**: on which inputs the f64 predicate is wrong, and why the exact tiers are not.
+//! 2. **Speed**: ns/op per tier (`#[ignore]`; only meaningful under `--release`).
+//! 3. **Memory**: `size_of` per tier, plus how the exact tier's bit width grows with the
+//!    step count — the latter is the real memory cost of exact arithmetic, while
+//!    `size_of` is only the entry fee.
 //!
-//! # 不测什么
+//! # What is not measured
 //!
-//! 堆分配次数需要装 `#[global_allocator]`，那会影响同二进制里其余 1600+ 个测试，
-//! 不值得。要数分配用外部工具（`heaptrack` / `dhat`），不要在这里装钩子。
+//! Counting heap allocations needs a `#[global_allocator]`, and that would affect the
+//! other 1600+ tests in the same binary, so it is not worth it. Count allocations with
+//! an external tool (`heaptrack` / `dhat`) instead of installing a hook here.
 //!
-//! # 跑法
+//! # How to run
 //!
 //! ```text
-//! cargo test -p mps-test --lib precision_ladder                    # 行为守门（快）
+//! cargo test -p mps-test --lib precision_ladder                    # behaviour guard (fast)
 //! cargo test -p mps-test --release --lib -- precision_ladder --ignored --nocapture
 //! ```
 
@@ -112,16 +113,17 @@ mod tests {
         }
     }
 
-    // ---------------------------------------------------------------- 精度 1
+    // ------------------------------------------------------------ precision 1
 
-    /// **现在（f64）在这一类输入上判错，以后（`robust`）判对。**
+    /// **The present (f64) misjudges this class of input; the future (`robust`) does not.**
     ///
-    /// 构造：近共线的浮点三元组。`c` 先在实数域上落在 `a->b` 上，再舍入成
-    /// `f64`。舍入把 `c` 推离直线一个 ulp 量级，而 f64 的行列式在乘积处
-    /// 又会再舍入一次——两次误差同量级，符号就翻。
+    /// Construction: near-collinear floating-point triples. `c` first lands on `a->b`
+    /// in real arithmetic, then gets rounded to `f64`. The rounding pushes `c` off the
+    /// line by about one ulp, and the f64 determinant rounds once more at the products
+    /// — the two errors are the same size, so the sign flips.
     ///
-    /// 这不是人为的极端例子：共面接触、退化三角形、网格共线判定
-    /// 每天都在这条边界上。
+    /// These are not contrived extremes: coplanar contact, degenerate triangles and
+    /// grid collinearity tests sit on this boundary every day.
     #[test]
     fn f64_predicate_is_wrong_on_near_collinear_floats() {
         let mut rng = Rng::new(0xDEAD_BEEF_CAFE_BABE);
@@ -197,20 +199,22 @@ mod tests {
         );
     }
 
-    // ---------------------------------------------------------------- 精度 2
+    // ------------------------------------------------------------ precision 2
 
-    /// **整数网格：`i128` 永远精确，f64 在乘积超出 53 位后开始判错。**
+    /// **Integer grid: `i128` is always exact, and f64 starts misjudging once the
+    /// products exceed 53 bits.**
     ///
-    /// 这条要证明的不是「f64 一定错」，而是**阈值在哪**：
+    /// What this pins is not "f64 is always wrong" but **where the threshold is**:
     ///
-    /// - 共线中点这类对称构造下，f64 的两次舍入互相抵消，各量级都不错。
-    ///   只测这个会得出「整数坐标下 f64 没问题」的错误结论。
-    /// - 真正能触发错误的是**非对称的近共线**：用 Bezout 恒等式构造
-    ///   `det = ±1` 的三元组，此时 f64 乘积的舍入误差（~2^54 处约 ±4）
-    ///   比真值大，符号就翻。
+    /// - For symmetric constructions such as a collinear midpoint, the two f64
+    ///   roundings cancel out and no magnitude is wrong. Measuring only that yields
+    ///   the false conclusion "f64 is fine on integer coordinates".
+    /// - What actually breaks it is an **asymmetric near-collinear** triple: build a
+    ///   `det = ±1` triple with the Bezout identity, and the f64 product rounding
+    ///   error (roughly ±4 at ~2^54) exceeds the true value, so the sign flips.
     ///
-    /// `i128` 在所有这些量级下都精确，因为 `i32` 方块坐标的差值乘积
-    /// 只有 2^64 量级，而 `i128` 有 2^127。
+    /// `i128` stays exact at all these magnitudes, because the difference products
+    /// of `i32` block coordinates are only around 2^64 while `i128` offers 2^127.
     #[test]
     fn i128_predicate_is_exact_and_f64_breaks_at_scale() {
         /// Extended gcd: returns `(g, x, y)` with `a*x + b*y == g`.
@@ -345,11 +349,11 @@ mod tests {
         );
         assert_eq!(worst, 0, "midpoint of a segment must be exactly collinear");
     }
-    // ---------------------------------------------------------------- 精度 3
+    // ------------------------------------------------------------ precision 3
 
-    /// **所有精确档互相一致。** 四个实现（`i128` / `BigInt` /
-    /// `hyperreal::Rational` / `BigRational`）对同一批输入必须给出同一个符号，
-    /// 否则「精确」这个词就没有定义。
+    /// **All exact tiers agree with each other.** The four implementations (`i128` /
+    /// `BigInt` / `hyperreal::Rational` / `BigRational`) must produce the same sign
+    /// for the same inputs, otherwise the word "exact" has no definition.
     #[test]
     fn exact_tiers_agree_with_each_other() {
         let mut rng = Rng::new(0xA11C_E5EE_D000_0001);
@@ -411,14 +415,15 @@ mod tests {
         }
     }
 
-    // ---------------------------------------------------------------- 内存 1
+    // --------------------------------------------------------------- memory 1
 
-    /// **入场费：每个值占多少字节。**
+    /// **Entry fee: how many bytes one value occupies.**
     ///
-    /// 这不是精确层的全部内存代价（见下一个测试），但它决定了
-    /// 「能不能放进 arena 的槽位」这个结构性问题的答案。
-    /// `Real` 232 字节 × 1e6 个刚体槽 ≈ 232 MB，远超 arena 的
-    /// `MAX_ARENA_TOTAL_BYTES = 256 MiB` 里属于刚体状态的那部分。
+    /// This is not the exact tier's full memory cost (see the next test), but it
+    /// answers the structural question "does it fit in an arena slot at all".
+    /// `Real` at 232 bytes × 1e6 rigid-body slots ≈ 232 MB, far beyond the share of
+    /// the arena's `MAX_ARENA_TOTAL_BYTES = 256 MiB` that belongs to rigid-body
+    /// state.
     #[test]
     fn representation_footprints_are_recorded() {
         let f64_sz = std::mem::size_of::<f64>();
@@ -452,24 +457,28 @@ mod tests {
         );
     }
 
-    // ---------------------------------------------------------------- 内存 2
+    // --------------------------------------------------------------- memory 2
 
-    /// **精确层真正的内存代价：位宽随步数的增长形状。**
+    /// **The exact tier's real memory cost: how bit width grows with the step count.**
     ///
-    /// 这件事分两种动力学，结论差别巨大，必须分开测：
+    /// Two dynamics are involved and they lead to wildly different conclusions, so
+    /// they have to be measured separately:
     ///
-    /// 1. **恒定加速度**（`a` 是常数）：`v += a*dt` 与 `x += v*dt` 的分母
-    ///    都能约分，位宽几乎不涨。**只测这个会得出「精确算术能进热路径」
-    ///    的错误结论。**
-    /// 2. **位置依赖力**（`a = -GM/x²`，即真实的 N 体/弹簧闭环）：每一步的
-    ///    分母都被上一步的平方放大，实测位宽**每步 ×3**。
-    ///    第 6 步已经 4763 位，第 20 步是 3^20 量级——不可行。
+    /// 1. **Constant acceleration** (`a` is a constant): the denominators of
+    ///    `v += a*dt` and `x += v*dt` both reduce, so the bit width barely grows.
+    ///    **Measuring only this yields the false conclusion that exact arithmetic
+    ///    can enter the hot path.**
+    /// 2. **Position-dependent force** (`a = -GM/x²`, i.e. a real N-body / spring
+    ///    loop): each step's denominator is magnified by the previous step's square,
+    ///    and the measured bit width **triples per step**. Step 6 is already 4763
+    ///    bits and step 20 is on the order of 3^20 — not feasible.
     ///
-    /// 第 2 种才是物理引擎的真实形态，所以它是这里的守门对象。
-    /// 若将来上游做了延迟归一化或区间截断让位宽变有界，这里会先红。
+    /// Case 2 is what a physics engine really looks like, so that is what this guard
+    /// pins. If upstream later adds deferred normalisation or interval truncation
+    /// that makes the width bounded, this test goes red first.
     #[test]
     fn exact_accumulation_grows_without_bound() {
-        // ---- 情况 1：恒定加速度，分母有界 ----
+        // ---- case 1: constant acceleration, bounded denominator ----
         let dt = BigRational::new(BigInt::from(1), BigInt::from(60));
         let accel = BigRational::new(BigInt::from(-981), BigInt::from(100));
         let mut x = BigRational::from_integer(BigInt::from(0));
@@ -493,7 +502,7 @@ mod tests {
              if it grew, this test's premise changed and the contrast below is wrong"
         );
 
-        // ---- 情况 2：位置依赖力，位宽爆炸 ----
+        // ---- case 2: position-dependent force, bit width explodes ----
         // a = -GM/x^2 (1D). Realistic closed loop: force depends on position,
         // position on force.
         let dt = BigRational::new(BigInt::from(1), BigInt::from(1000));
@@ -539,24 +548,27 @@ mod tests {
         );
     }
 
-    // ------------------------------------------------------------ 惰性共享
+    // ---------------------------------------------------------- lazy sharing
 
-    /// **「先不算，需要时算一次，然后多线程共享读」是可行的——
-    /// 但前提是把结果发布成不可变值，而不是共享活的精确对象。**
+    /// **"Compute nothing yet, compute once on demand, then let many threads read
+    /// the result" is feasible — provided the result is published as an immutable
+    /// value instead of sharing a live exact object.**
     ///
-    /// 编译期事实（这部分只靠能不能编译来证明，写不出运行时断言）：
+    /// Compile-time facts (provable only by whether this compiles; no runtime
+    /// assertion can express them):
     ///
-    /// | 容器 | 能装 `Real` 并保持 `Sync`？ | 原因 |
+    /// | Container | Holds `Real` while staying `Sync`? | Reason |
     /// | --- | --- | --- |
-    /// | `OnceLock<Real>` | ❌ 编译失败 | `Sync` 要求 `T: Sync` |
-    /// | `RwLock<Real>` | ❌ 编译失败 | `Sync` 要求 `T: Send + Sync` |
-    /// | `Mutex<Real>` | ✅ | `Sync` 只要求 `T: Send` |
-    /// | `OnceLock<BigInt>` / `OnceLock<BigRational>` | ✅ | 提取出的不可变值本身 `Sync` |
-    /// | `OnceLock<u64>` / `AtomicU64`（`f64` 位模式） | ✅ | 纯整数，锁自由读 |
+    /// | `OnceLock<Real>` | ❌ does not compile | `Sync` requires `T: Sync` |
+    /// | `RwLock<Real>` | ❌ does not compile | `Sync` requires `T: Send + Sync` |
+    /// | `Mutex<Real>` | ✅ | `Sync` only requires `T: Send` |
+    /// | `OnceLock<BigInt>` / `OnceLock<BigRational>` | ✅ | the extracted immutable value is itself `Sync` |
+    /// | `OnceLock<u64>` / `AtomicU64` (`f64` bit pattern) | ✅ | plain integers, lock-free read |
     ///
-    /// 运行期事实（这里断言）：**八个线程抢同一个惰性槽，计算只发生一次。**
-    /// 仓库里 `shared_arena` 已经是这个形状（`f64` 位模式进 `AtomicU64` +
-    /// seqlock generation），本测试只是把同一模式钉在精度层上。
+    /// Run-time fact (asserted here): **eight threads race for the same lazy slot
+    /// and the computation happens exactly once.** The repository's `shared_arena`
+    /// already has this shape (`f64` bit pattern into `AtomicU64` + seqlock
+    /// generation); this test only pins the same pattern onto the precision tier.
     #[test]
     fn lazy_exact_value_is_computed_once_and_shared_lock_free() {
         use std::sync::OnceLock;
@@ -653,20 +665,26 @@ mod tests {
         );
     }
 
-    // ------------------------------------------------------------ 无损精度
+    // ----------------------------------------------------- lossless precision
 
-    // 这里刻意**不再**内联一份 Dd 副本：`mps_formula::math::Dd` 是产品实现，
-    // 本文件改用它，保证测试验证的是真实类型而不是影子副本。
+    // This file deliberately does **not** inline a copy of Dd:
+    // `mps_formula::math::Dd` is the product implementation, and using it here
+    // guarantees the test exercises the real type instead of a shadow copy.
     use mps_core::rapier::math::Dd;
 
-    /// **误差发生在哪个阶段，决定用哪种方法救。**
+    /// **Which stage loses the precision decides which method can recover it.**
     ///
-    /// 这是「加大精度」这个诉求最容易走错的地方：把运算升级成 double-double
-    /// **救不了在存储阶段就已经丢掉的位**。下面三个子场景把这条分开钉住：
+    /// This is where the "increase the precision" request goes wrong most often:
+    /// upgrading the operation to double-double **cannot recover bits that were
+    /// already lost at the storage stage**. The three sub-scenarios below pin that
+    /// distinction separately:
     ///
-    /// 1. 计算阶段的累加舍入 → 补偿求和能救（Kahan / Neumaier）。
-    /// 2. 存储阶段的大坐标小数 → 补偿救不了；必须 DD 存储或浮动原点。
-    /// 3. 乘加链（点积/能量）→ DD 能救，且 DD 是 `Copy` 值类型，能进热路径。
+    /// 1. Accumulation rounding in the compute stage → compensated summation
+    ///    saves it (Kahan / Neumaier).
+    /// 2. Large-coordinate fractions in the storage stage → compensation cannot
+    ///    help; DD storage or a floating origin is required.
+    /// 3. Multiply-add chains (dot product / energy) → DD saves it, and DD is a
+    ///    `Copy` value type, so it can enter the hot path.
     #[test]
     fn lossless_methods_are_matched_to_the_stage_that_loses_precision() {
         fn rel_err(got: f64, exact: f64) -> f64 {
@@ -677,7 +695,7 @@ mod tests {
             }
         }
 
-        // ---- 场景 1：把 1e-3 累加到一个 1e8 的和上（大力上叠小力）----
+        // ---- scenario 1: accumulate 1e-3 onto a 1e8 sum (small force on a large one) ----
         const N: u64 = 200_000;
         let mut big = BigRational::from_integer(BigInt::from(100_000_000));
         let mut naive = 100_000_000.0_f64;
@@ -700,9 +718,9 @@ mod tests {
 
         let naive_err = rel_err(naive, exact);
         let kahan_err = rel_err(kahan_sum, exact);
-        println!("累加 {N} 项（1e8 基底 + 1e-3 增量）:");
-        println!("  naive f64  = {naive:.17e}  相对误差 {naive_err:.3e}");
-        println!("  Kahan      = {kahan_sum:.17e}  相对误差 {kahan_err:.3e}");
+        println!("accumulating {N} terms (1e8 base + 1e-3 increments):");
+        println!("  naive f64  = {naive:.17e}  relative error {naive_err:.3e}");
+        println!("  Kahan      = {kahan_sum:.17e}  relative error {kahan_err:.3e}");
         assert!(
             naive_err > 0.0,
             "naive f64 summation should lose something here; if it did not, \
@@ -714,32 +732,34 @@ mod tests {
              compensated summation is supposed to recover the accumulation error"
         );
 
-        // ---- 场景 2：1e12 量级坐标上分辨 1 微米 ----
+        // ---- scenario 2: resolve one micrometre on 1e12-magnitude coordinates ----
         let mag = 1.0e12_f64;
         let depth = 1.0e-6_f64;
 
-        // 2a. f64 存储：差值在存储时就没了
+        // 2a. f64 storage: the difference is already gone when stored
         let a_f64 = mag;
-        let b_f64 = mag - depth; // == mag 的邻位，depth 被吞掉
+        let b_f64 = mag - depth; // the neighbour of mag; depth is swallowed
         let err_f64 = rel_err(a_f64 - b_f64, depth);
 
-        // 2b. f64 存储 + DD 相减：升级运算救不了存储损失
+        // 2b. f64 storage + DD subtraction: upgrading the operation cannot undo
+        // the storage loss
         let err_dd_on_f64 = rel_err((Dd::from_f64(a_f64) - Dd::from_f64(b_f64)).to_f64(), depth);
 
-        // 2c. DD 存储：精度从存储阶段就带着
+        // 2c. DD storage: the precision is carried from the storage stage on
         let err_dd_stored = rel_err(
             (Dd::from_parts(mag, 0.0) - Dd::from_parts(mag, -depth)).to_f64(),
             depth,
         );
 
-        // 2d. 浮动原点：坐标相对近邻原点存，零成本
+        // 2d. floating origin: coordinates stored relative to a nearby origin, at
+        // zero cost
         let err_origin = rel_err(0.0_f64 - (-depth), depth);
 
-        println!("\n1e12 量级下分辨 1 微米:");
-        println!("  f64 存 + f64 相减  误差 {err_f64:.3e}");
-        println!("  f64 存 + DD 相减   误差 {err_dd_on_f64:.3e}");
-        println!("  DD 存  + DD 相减   误差 {err_dd_stored:.3e}");
-        println!("  浮动原点           误差 {err_origin:.3e}");
+        println!("\nresolving one micrometre at 1e12 magnitude:");
+        println!("  f64 store + f64 subtract   error {err_f64:.3e}");
+        println!("  f64 store + DD subtract    error {err_dd_on_f64:.3e}");
+        println!("  DD store  + DD subtract    error {err_dd_stored:.3e}");
+        println!("  floating origin            error {err_origin:.3e}");
 
         assert!(
             err_f64 > 0.5,
@@ -761,7 +781,7 @@ mod tests {
             "storing relative to a nearby origin must reproduce the difference exactly"
         );
 
-        // ---- 场景 3：点积 / 能量的乘加链 ----
+        // ---- scenario 3: the multiply-add chain of a dot product / energy ----
         let vals: Vec<f64> = (0..2_000).map(|i| 1.0e6 + (i as f64) * 1e-3).collect();
         let mut exact_sq = BigRational::from_integer(BigInt::from(0));
         for &x in &vals {
@@ -780,26 +800,28 @@ mod tests {
         }
         let naive_dot_err = rel_err(naive_dot, exact_sq);
         let dd_dot_err = rel_err(dd_dot.to_f64(), exact_sq);
-        println!("\n|v|^2（{n} 项）:", n = vals.len());
-        println!("  naive fma  相对误差 {naive_dot_err:.3e}");
-        println!("  DD         相对误差 {dd_dot_err:.3e}");
+        println!("\n|v|^2 ({n} terms):", n = vals.len());
+        println!("  naive fma  relative error {naive_dot_err:.3e}");
+        println!("  DD         relative error {dd_dot_err:.3e}");
         assert!(
             dd_dot_err <= naive_dot_err,
             "DD dot product ({dd_dot_err:.3e}) should not be worse than naive ({naive_dot_err:.3e})"
         );
     }
 
-    // ---------------------------------------------------------------- 速度
+    // ---------------------------------------------------------------- speed
 
-    /// **速度矩阵。** `#[ignore]` 因为它需要 `--release`，而默认 `cargo test`
-    /// 是 debug 构建——在 debug 下比这几种实现的快慢毫无意义。
+    /// **Speed matrix.** `#[ignore]` because it needs `--release`, and a default
+    /// `cargo test` is a debug build — comparing the speed of these implementations
+    /// under debug is meaningless.
     ///
     /// ```text
     /// cargo test -p mps-test --release --lib -- precision_ladder --ignored --nocapture
     /// ```
     ///
-    /// 输入必须**每轮变化**：常量输入会被 LLVM 折叠成常数，
-    /// 本项目曾因此把 `i128` 测成 0.26 ns（与 f64 相同）的假象。
+    /// The inputs must **change every iteration**: constant inputs get folded into
+    /// constants by LLVM, and this project once measured `i128` at 0.26 ns (the same
+    /// as f64) because of exactly that.
     #[test]
     #[ignore = "timing matrix: needs --release, see docs/evidence/composition-strategy.md"]
     fn precision_ladder_speed_matrix() {
@@ -820,7 +842,7 @@ mod tests {
             ns
         }
 
-        println!("\n== 判定路径：同一谓词，每档的实现成本 ==\n");
+        println!("\n== predicate path: one predicate, implementation cost per tier ==\n");
 
         // Every case derives its inputs from `i` so nothing can be folded.
         let f64_cost = bench("f64 orient2d", 5_000_000, |i| {
@@ -873,15 +895,16 @@ mod tests {
             (d.numer().sign() == num_bigint::Sign::Plus) as u64
         });
 
-        println!("\n== 相对 f64 的倍数 ==\n");
+        println!("\n== multiples relative to f64 ==\n");
         println!("  i128            {:.2}x", i128_cost / f64_cost);
         println!("  robust          {:.2}x", robust_cost / f64_cost);
         println!("  BigInt          {:.1}x", bigint_cost / f64_cost);
         println!("  hyperreal Rat   {:.1}x", hyper_cost / f64_cost);
         println!("  BigRational     {:.1}x", bigrat_cost / f64_cost);
 
-        // ---- double-double（mps_formula::math::Dd，热路径可用的高精度表示）----
-        println!("\n== double-double（产品实现 mps_formula::math::Dd）==\n");
+        // ---- double-double (`mps_formula::math::Dd`, high precision usable in the
+        // hot path) ----
+        println!("\n== double-double (product implementation mps_formula::math::Dd) ==\n");
         let dd_add = bench("Dd add", 20_000_000, |i| {
             let mut s = Dd::ZERO;
             for k in 0..8 {
@@ -923,13 +946,15 @@ mod tests {
             black_box(((i & 0xff) as f64) + 1.0).sqrt().to_bits()
         });
         println!(
-            "\n  相对 f64：add {:.1}x  mul {:.1}x  div {:.1}x  sqrt {:.1}x",
+            "\n  relative to f64: add {:.1}x  mul {:.1}x  div {:.1}x  sqrt {:.1}x",
             dd_add / f64_add8,
             dd_mul / f64_mul,
             dd_div / f64_div,
             dd_sqrt / f64_sqrt
         );
-        println!("  精度约 106 位（f64 是 53 位）；对照精确有理数仍是百倍以上代价。");
+        println!(
+            "  about 106 bits of precision (f64 has 53); still hundreds of times more expensive than exact rationals."
+        );
         assert!(
             dd_add < 40.0 * f64_add8,
             "Dd add should stay within ~40x of f64 (got {:.1}x); a regression here \
@@ -941,14 +966,17 @@ mod tests {
             "Dd mul should stay within ~40x of f64 (got {:.1}x)",
             dd_mul / f64_mul
         );
-        println!("\n  注意：这些是「操作数已在内存里」的稳态成本；");
-        println!("  真实回退路径还要加构造/归一化的成本，见 composition-strategy.md §1。");
+        println!("\n  Caveat: these are steady-state costs with the operands already in memory;");
+        println!(
+            "  a real fallback path also pays construction/normalisation, see composition-strategy.md §1."
+        );
 
-        // ---- 惰性共享：算一次之后，读取有多便宜、能不能并行 ----
+        // ---- lazy sharing: once computed, how cheap is a read, and can it run in
+        // parallel ----
         use std::sync::atomic::{AtomicU64, Ordering};
         use std::sync::{Mutex, OnceLock};
 
-        println!("\n== 惰性发布后的读取（vs 每次重算）==\n");
+        println!("\n== reads after lazy publication (vs recomputing every time) ==\n");
 
         static EXACT: OnceLock<BigInt> = OnceLock::new();
         let _ = EXACT.get_or_init(|| BigInt::from(1));
@@ -973,14 +1001,14 @@ mod tests {
             guarded.lock().unwrap().is_zero() as u64
         });
 
-        println!("\n  相对「每次重算」（{hyper_cost:.0} ns）的加速：");
+        println!("\n  speedup relative to \"recompute every time\" ({hyper_cost:.0} ns):");
         println!("  OnceLock<BigInt>  {:.0}x", hyper_cost / once_read);
         println!("  OnceLock<u64>     {:.0}x", hyper_cost / bits_read);
         println!("  AtomicU64         {:.0}x", hyper_cost / atom_read);
         println!("  Mutex<Real>       {:.0}x", hyper_cost / mutex_read);
 
-        // ---- 多线程：只读发布值是否串行 ----
-        println!("\n== 多线程读取：Atomic vs Mutex ==\n");
+        // ---- multithreading: does reading a published value serialise? ----
+        println!("\n== multithreaded reads: Atomic vs Mutex ==\n");
         for &n in &[1usize, 4, 8] {
             let t = Instant::now();
             let mut sum = 0u64;
@@ -1002,7 +1030,7 @@ mod tests {
             });
             let wall = t.elapsed().as_secs_f64();
             println!(
-                "  AtomicU64 {n:>2} 线程 x 5e5: {:>6.3} s  每线程 {:>6.3} ns/次  (chk {sum})",
+                "  AtomicU64 {n:>2} threads x 5e5: {:>6.3} s  per thread {:>6.3} ns/read  (chk {sum})",
                 wall,
                 wall * 1e9 / 5e5
             );
@@ -1026,13 +1054,17 @@ mod tests {
             });
             let wall = t.elapsed().as_secs_f64();
             println!(
-                "  Mutex     {n:>2} 线程 x 2e5: {:>6.3} s  每线程 {:>6.1} ns/次  (chk {sum})",
+                "  Mutex     {n:>2} threads x 2e5: {:>6.3} s  per thread {:>6.1} ns/read  (chk {sum})",
                 wall,
                 wall * 1e9 / 2e5
             );
         }
-        println!("\n  只读的已发布值不串行；Mutex 每次都抢锁，线程越多越慢。");
-        println!("  仓库的 shared_arena 已经是这个形状（f64 位模式进 AtomicU64 + seqlock）。");
+        println!(
+            "\n  A published value that is only read does not serialise; a Mutex takes the lock every time, so more threads means slower."
+        );
+        println!(
+            "  The repository's shared_arena already has this shape (f64 bit pattern into AtomicU64 + seqlock)."
+        );
 
         // Guard the shape of the result, not the absolute numbers. If the exact
         // tiers ever became competitive on the predicate path,  would

@@ -1,3 +1,5 @@
+use crate::rapier::ffi::types::world_mut;
+
 use crate::rapier::soft_data::SoftBodyId;
 use anvilkit::core::math::Transform;
 use anvilkit::ecs::physics as ak_physics;
@@ -379,7 +381,12 @@ impl AnvilKitAppState {
                     rotation,
                 ))
                 .build();
-                let packed = pack_rigid_body_handle(world.inner.bodies.insert(body));
+                let inserted = world.inner.bodies.insert(body);
+                world
+                    .inner
+                    .live_bodies
+                    .insert(pack_rigid_body_handle(inserted));
+                let packed = pack_rigid_body_handle(inserted);
                 self.entity_to_body.insert(entity, packed);
                 self.app
                     .world
@@ -563,7 +570,7 @@ pub extern "C" fn anvilkit_app_sync_to_world(
         let Some(app) = (unsafe { app.as_mut() }) else {
             return 0;
         };
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             return 0;
         };
         app.inner.sync_to_world(world)
@@ -634,7 +641,7 @@ pub extern "C" fn anvilkit_app_spawn_soft_body(
         let Some(app) = (unsafe { app.as_mut() }) else {
             return 0;
         };
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             return 0;
         };
         let pin = pin == Bool::TRUE;
@@ -679,7 +686,7 @@ pub extern "C" fn anvilkit_app_create_constraint(
         let Some(app) = (unsafe { app.as_mut() }) else {
             return 0;
         };
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             return 0;
         };
         let Ok(entity1) = Entity::try_from_bits(entity1_bits) else {
@@ -750,7 +757,7 @@ pub extern "C" fn anvilkit_app_remove_constraint(
         let Some(app) = (unsafe { app.as_mut() }) else {
             return Bool::FALSE;
         };
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             return Bool::FALSE;
         };
         let Some((_, handle)) = app.inner.constraint_to_joint.remove(&constraint_id) else {
@@ -781,7 +788,7 @@ pub extern "C" fn anvilkit_app_apply_aero_surfaces(
         let Some(app) = (unsafe { app.as_mut() }) else {
             return Bool::FALSE;
         };
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             return Bool::FALSE;
         };
         let Ok(entity) = Entity::try_from_bits(entity_bits) else {
@@ -831,7 +838,7 @@ pub extern "C" fn anvilkit_app_apply_aero_voxel_grid(
         let Some(app) = (unsafe { app.as_mut() }) else {
             return Bool::FALSE;
         };
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             return Bool::FALSE;
         };
         let Ok(entity) = Entity::try_from_bits(entity_bits) else {
@@ -879,7 +886,7 @@ pub extern "C" fn anvilkit_app_apply_fluid_aabb_forces(
         let Some(app) = (unsafe { app.as_mut() }) else {
             return Bool::FALSE;
         };
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             return Bool::FALSE;
         };
         let Ok(entity) = Entity::try_from_bits(entity_bits) else {
@@ -918,7 +925,7 @@ pub extern "C" fn anvilkit_app_apply_trajectory_forces(
         let Some(app) = (unsafe { app.as_mut() }) else {
             return Bool::FALSE;
         };
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             return Bool::FALSE;
         };
         let Ok(entity) = Entity::try_from_bits(entity_bits) else {

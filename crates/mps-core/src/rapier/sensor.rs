@@ -8,6 +8,8 @@
 //! BVH, which — like the character controller — is only populated after a
 //! `world_step`. So the typical usage is: `world_step` → `sensor_zone_poll`.
 
+use crate::rapier::ffi::types::{world_mut, world_ref};
+
 use rapier3d::prelude::QueryFilter;
 
 use crate::rapier::error::{
@@ -56,7 +58,7 @@ pub extern "C" fn sensor_zone_create(
     translation: Vec3,
 ) -> u32 {
     ffi_guard(u32::MAX, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return u32::MAX;
         };
@@ -74,6 +76,10 @@ pub extern "C" fn sensor_zone_create(
             .translation(vec3_to_rapier(translation));
         let collider = builder.build();
         let handle = world.inner.colliders.insert(collider);
+        world
+            .inner
+            .live_colliders
+            .insert(crate::rapier::ffi::pack_collider_handle(handle));
         world.inner.sensor_zones.insert(SensorZone {
             collider: crate::rapier::ffi::pack_collider_handle(handle),
             current: std::collections::HashSet::new(),
@@ -101,7 +107,7 @@ pub extern "C" fn sensor_zone_set_shape(
     shape: ShapeDesc,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -141,7 +147,7 @@ pub extern "C" fn sensor_zone_set_shape(
 #[unsafe(no_mangle)]
 pub extern "C" fn sensor_zone_set_enabled(world: *mut WorldHandle, id: u32, enabled: Bool) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -169,7 +175,7 @@ pub extern "C" fn sensor_zone_set_enabled(world: *mut WorldHandle, id: u32, enab
 #[unsafe(no_mangle)]
 pub extern "C" fn sensor_zone_set_edge(world: *mut WorldHandle, id: u32, edge: Bool) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -197,7 +203,7 @@ pub extern "C" fn sensor_zone_set_edge(world: *mut WorldHandle, id: u32, edge: B
 #[unsafe(no_mangle)]
 pub extern "C" fn sensor_zone_poll(world: *mut WorldHandle, id: u32) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -257,7 +263,7 @@ pub extern "C" fn sensor_zone_poll(world: *mut WorldHandle, id: u32) -> Bool {
 #[unsafe(no_mangle)]
 pub extern "C" fn sensor_zone_contact_count(world: *const WorldHandle, id: u32) -> u32 {
     ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return 0;
         };
@@ -285,7 +291,7 @@ pub extern "C" fn sensor_zone_get_contacts(
     max_count: u32,
 ) -> u32 {
     ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return 0;
         };
@@ -313,7 +319,7 @@ pub extern "C" fn sensor_zone_get_contacts(
 #[unsafe(no_mangle)]
 pub extern "C" fn sensor_zone_is_triggered(world: *const WorldHandle, id: u32) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -344,7 +350,7 @@ pub extern "C" fn sensor_zone_is_triggered(world: *const WorldHandle, id: u32) -
 #[unsafe(no_mangle)]
 pub extern "C" fn sensor_zone_consume(world: *mut WorldHandle, id: u32) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -369,7 +375,7 @@ pub extern "C" fn sensor_zone_consume(world: *mut WorldHandle, id: u32) -> Bool 
 #[unsafe(no_mangle)]
 pub extern "C" fn sensor_zone_clear(world: *mut WorldHandle, id: u32) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -395,7 +401,7 @@ pub extern "C" fn sensor_zone_get_translation(
     out: *mut Vec3,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -430,7 +436,7 @@ pub extern "C" fn sensor_zone_set_translation(
     translation: Vec3,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -469,7 +475,7 @@ pub extern "C" fn sensor_zone_set_translation(
 #[unsafe(no_mangle)]
 pub extern "C" fn sensor_zone_destroy(world: *mut WorldHandle, id: u32) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };

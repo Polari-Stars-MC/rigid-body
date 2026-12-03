@@ -287,19 +287,19 @@ mod tests {
         world_destroy(world);
     }
 
-    /// Compound-baker 端到端：`voxel_bake_boxes` 输出确定性 min/max 框列表，
-    /// 且该列表经 `collider_builder_create_compound_boxes` 重建的 collider 与
-    /// 直接 `build_voxel_collider(GreedyCuboids)` 覆盖相同的体素包围盒。
-    /// 烘焙是"压体素"的缓存半边——Java 按 chunk 缓存框列表，重建走 compound
-    /// boxes 快路径，无需重传网格重跑合并。
+    /// Compound-baker end to end: `voxel_bake_boxes` outputs a deterministic list of min/max boxes,
+    /// and the collider rebuilt from that list via `collider_builder_create_compound_boxes` covers
+    /// the same voxel bounding volume as a direct `build_voxel_collider(GreedyCuboids)`.
+    /// Baking is the cache half of "compressing voxels" - Java caches the box list per chunk and rebuilding takes the compound
+    /// boxes fast path, without re-uploading the mesh or re-running the merge.
     #[test]
     fn voxel_bake_boxes_matches_greedy_collider_extent() {
-        // 4×2×3 网格：底部整层 4×3 实心 + 一个顶部孤立方块。
-        // 底层应被合并成 1 个 4×1×3 框，顶部 1 个 1×1×1 框 → 共 2 框。
+        // 4x2x3 grid: the whole bottom layer 4x3 solid + one isolated block on top.
+        // The bottom layer should merge into one 4x1x3 box, plus one 1x1x1 box on top → 2 boxes total.
         let mut voxels = vec![0u8; 4 * 2 * 3];
         for z in 0..3 {
             for x in 0..4 {
-                voxels[x + 4 * z] = 1; // y=0 层
+                voxels[x + 4 * z] = 1; // y=0 layer
             }
         }
         voxels[2 + 4 * 4] = 1; // (x=2, y=1, z=1) → idx = x + 4*(z + 3*y) = 2+16
@@ -314,7 +314,7 @@ mod tests {
             origin: Vec3::default(),
         };
 
-        // Count-only 查询（null out ptr）。
+        // Count-only query (null out ptr).
         let count = voxel_bake_boxes(
             grid.voxels.as_ptr(),
             4,
@@ -329,7 +329,7 @@ mod tests {
         );
         assert_eq!(count, 2, "flat layer + lone block bake to 2 boxes");
 
-        // 实际写出。
+        // Actual write-out.
         let mut out = [0f64; 64];
         let n = voxel_bake_boxes(
             grid.voxels.as_ptr(),
@@ -345,14 +345,14 @@ mod tests {
         );
         assert_eq!(n, 2);
 
-        // 框 0：底层 4×1×3（min 0,0,0 / max 4,1,3）。
+        // Box 0: bottom layer 4x1x3 (min 0,0,0 / max 4,1,3).
         let b0 = &out[0..6];
         assert_eq!(b0, [0.0, 0.0, 0.0, 4.0, 1.0, 3.0], "merged base layer");
-        // 框 1：孤立方块 (2,1,1)..(3,2,2)。
+        // Box 1: the isolated block (2,1,1)..(3,2,2).
         let b1 = &out[6..12];
         assert_eq!(b1, [2.0, 1.0, 1.0, 3.0, 2.0, 2.0], "lone block");
 
-        // 确定性：重跑两次逐位一致。
+        // Determinism: two reruns agree bit for bit.
         let mut out2 = [0f64; 64];
         voxel_bake_boxes(
             grid.voxels.as_ptr(),
@@ -368,7 +368,7 @@ mod tests {
         );
         assert_eq!(&out[..12], &out2[..12], "bake is deterministic");
 
-        // 缓冲过小 → ERR_CAPACITY 且不写。
+        // Buffer too small → ERR_CAPACITY and nothing is written.
         let mut small = [0f64; 5];
         let n_small = voxel_bake_boxes(
             grid.voxels.as_ptr(),
@@ -386,7 +386,7 @@ mod tests {
         assert_eq!(last_error_code(), ERR_CAPACITY, "ERR_CAPACITY reported");
         clear_error();
 
-        // 空网格 → 0 框。
+        // Empty grid → 0 boxes.
         let empty = [0u8; 8];
         let n_empty = voxel_bake_boxes(
             empty.as_ptr(),
@@ -404,7 +404,7 @@ mod tests {
         assert_eq!(last_error_code(), ERR_OK, "empty grid is not an error");
         clear_error();
 
-        // 烘焙结果走现成 compound-boxes builder 可重建等价 collider。
+        // The bake result can rebuild an equivalent collider through the existing compound-boxes builder.
         let builder = collider_builder_create_compound_boxes(out.as_ptr(), 2);
         assert!(
             !builder.is_null(),
@@ -413,8 +413,8 @@ mod tests {
         collider_builder_destroy(builder);
     }
 
-    /// FNV-1a 64 位：把 box 槽序列压成一个指纹，跨机器/跨平台比对用
-    /// （f64 位型逐位一致 → 哈希一致；哈希不一致 → 一定有平台差异）。
+    /// FNV-1a 64-bit: compress the box slot sequence into one fingerprint, used for cross-machine/cross-platform comparison
+    /// (identical f64 bit patterns → identical hash; different hash → there is definitely a platform difference).
     fn fnv1a(bits: impl Iterator<Item = u64>) -> u64 {
         let mut h: u64 = 0xcbf2_9ce4_8422_2325;
         for b in bits {
@@ -426,15 +426,15 @@ mod tests {
         h
     }
 
-    /// 跨平台确定性守门：伪随机多材质网格（LCG 生成，避免测试平台差异）
-    /// bake 三次，逐位比较输出并对照**编码进断言的指纹**。指纹由算法结构
-    /// （整数扫序 + 加减法边界）决定——只要没人改合并算法或 float 运算顺序，
-    /// 任何平台（x86/ARM、MSVC/GCC、release/debug）都必须复现同一指纹。
-    /// 平台指纹漂移 = 烘焙算法引入了非位级确定性的浮点路径 = MC 缓存失效。
+    /// Cross-platform determinism gate: a pseudo-random multi-material grid (LCG-generated to avoid test-platform differences)
+    /// is baked three times, the outputs compared bit by bit against **the fingerprint encoded in the assertion**. The fingerprint
+    /// is determined by the algorithm's structure (integer scan order + additive boundaries), so as long as nobody changes the merge
+    /// algorithm or the float operation order, every platform (x86/ARM, MSVC/GCC, release/debug) must reproduce the same fingerprint.
+    /// A platform fingerprint drift = the bake algorithm introduced a non-bit-deterministic float path = the MC cache breaks.
     #[test]
     fn compound_baker_bit_identical_across_platforms() {
-        // 12×6×12 网格，LCG 填充（约 55% 实心）——足够触发多层合并路径，
-        // 又完全可复现。
+        // 12x6x12 grid, LCG-filled (about 55% solid) - enough to trigger the multi-layer merge path
+        // while staying fully reproducible.
         let (sx, sy, sz) = (12usize, 6usize, 12usize);
         let mut voxels = vec![0u8; sx * sy * sz];
         let mut seed: u64 = 0x2026_1112;
@@ -491,7 +491,7 @@ mod tests {
         assert_eq!(a, b, "run 1 vs run 2 bit-identical");
         assert_eq!(b, c, "run 2 vs run 3 bit-identical");
 
-        // 位级指纹：非有限值（NaN 位型不唯一）直接拒绝。
+        // Bit-exact fingerprint: reject non-finite values outright (NaN bit patterns are not unique).
         for slot in &a {
             assert!(
                 slot.is_finite(),
@@ -507,15 +507,15 @@ mod tests {
         );
     }
 
-    /// MC 维度的极限高度是 4064 格（254 个 section），地形整列 = 16 × 4064 × 16 格。
-    /// 这条必须能建出碰撞体，再高一截则必须是明确失败（ERR_CAPACITY）而不是静默返回。
+    /// The MC dimension height limit is 4064 blocks (254 sections); a full terrain column = 16 x 4064 x 16 blocks.
+    /// Such a column must build a collider, and one block higher must fail explicitly (ERR_CAPACITY) instead of returning silently.
     #[test]
     fn mc_max_world_height_column_builds() {
         assert_eq!(MAX_VOXEL_CELLS, 16 * MC_MAX_WORLD_HEIGHT * 16);
 
         let size_y = MC_MAX_WORLD_HEIGHT;
         let mut voxels = vec![0u8; 16 * size_y * 16];
-        // 只铺最顶上那层，逼贪心合并在整列尺度上真的跑一遍
+        // Fill only the topmost layer, forcing the greedy merge to really run at full-column scale
         for z in 0..16 {
             for x in 0..16 {
                 voxels[(size_y - 1) * 16 * 16 + z * 16 + x] = 1;
@@ -533,10 +533,13 @@ mod tests {
             Vec3::default(),
             options(VoxelColliderMode::GreedyCuboids),
         );
-        assert!(!builder.is_null(), "4064 格高的整列必须能建体");
+        assert!(
+            !builder.is_null(),
+            "a full 4064-block-tall column must build a body"
+        );
         assert!(!collider_builder_build(builder).is_null());
 
-        // 超过 MC 上限：必须被拒，且错误码是容量类
+        // Above the MC limit: must be rejected, with a capacity-class error code
         let over_y = size_y + 16;
         let over = vec![0u8; 16 * over_y * 16];
         let too_big = collider_builder_create_voxels(
@@ -550,7 +553,117 @@ mod tests {
             Vec3::default(),
             options(VoxelColliderMode::GreedyCuboids),
         );
-        assert!(too_big.is_null(), "超过 MC 高度上限必须失败");
+        assert!(too_big.is_null(), "beyond the MC height limit must fail");
         assert_eq!(last_error_code(), ERR_CAPACITY);
+    }
+    #[test]
+    fn two_builds_then_insert_uses_the_inserted_colliders_own_grid() {
+        // Grid A is 2x2x2, grid B is 3x1x1: the dimensions tell the test which
+        // source grid ended up attached to the inserted collider.
+        let data_a = [1u8; 8];
+        let data_b = [1u8; 3];
+        let builder_a = collider_builder_create_voxels(
+            data_a.as_ptr(),
+            2,
+            2,
+            2,
+            1.0,
+            1.0,
+            1.0,
+            Vec3::default(),
+            options(VoxelColliderMode::Cuboids),
+        );
+        let builder_b = collider_builder_create_voxels(
+            data_b.as_ptr(),
+            3,
+            1,
+            1,
+            1.0,
+            1.0,
+            1.0,
+            Vec3::default(),
+            options(VoxelColliderMode::Cuboids),
+        );
+        assert!(!builder_a.is_null());
+        assert!(!builder_b.is_null());
+
+        // Two builds before a single insert: the grid must travel with the
+        // handle, so inserting A attaches A's grid and not B's.
+        let collider_a = collider_builder_build(builder_a);
+        let collider_b = collider_builder_build(builder_b);
+        assert!(!collider_a.is_null());
+        assert!(!collider_b.is_null());
+
+        let world = world_create(Vec3::default());
+        let handle = world_insert_collider(world, collider_a);
+        assert_ne!(handle, 0);
+
+        // Probe the stored grid through the C ABI. Grid A is 2x2x2, so cell
+        // (1,1,1) is solid …
+        let mut solid = 0u8;
+        assert_eq!(
+            collider_voxel_read_cell(world, handle, 1, 1, 1, &mut solid),
+            Bool::TRUE,
+            "the inserted collider must carry its own source grid"
+        );
+        assert_eq!(solid, 1);
+        // … while x = 2 is out of range for A (it would exist in B's 3x1x1
+        // grid), which proves the earlier build's grid was not attached.
+        let mut out_of_range = 1u8;
+        assert_eq!(
+            collider_voxel_read_cell(world, handle, 2, 0, 0, &mut out_of_range),
+            Bool::FALSE,
+            "the 2x2x2 grid must not have been replaced by the 3x1x1 build"
+        );
+        assert_eq!(out_of_range, 0);
+
+        world_destroy(world);
+        // `collider_b` was never inserted; releasing it is the caller's job.
+        mps_core::rapier::collider::collider_destroy_raw(collider_b);
+    }
+
+    #[test]
+    fn voxel_grid_survives_build_and_insert_on_different_threads() {
+        let data = [1u8; 8];
+        let builder = collider_builder_create_voxels(
+            data.as_ptr(),
+            2,
+            2,
+            2,
+            1.0,
+            1.0,
+            1.0,
+            Vec3::default(),
+            options(VoxelColliderMode::Cuboids),
+        );
+        let collider = collider_builder_build(builder);
+        assert!(!collider.is_null());
+
+        let world = world_create(Vec3::default());
+        let collider_addr = collider as usize;
+        let world_addr = world as usize;
+        let handle = std::thread::scope(|scope| {
+            scope
+                .spawn(move || {
+                    // The grid used to live in a thread-local slot, so building
+                    // on one thread and inserting on another silently dropped
+                    // it. It is carried by the handle now.
+                    world_insert_collider(
+                        world_addr as *mut mps_core::rapier::ffi::WorldHandle,
+                        collider_addr as *mut mps_core::rapier::ffi::ColliderMemHandle,
+                    )
+                })
+                .join()
+                .expect("insert thread panicked")
+        });
+        assert_ne!(handle, 0);
+        let mut solid = 0u8;
+        assert_eq!(
+            collider_voxel_read_cell(world, handle, 1, 1, 1, &mut solid),
+            Bool::TRUE,
+            "a cross-thread insert must still attach the build's source grid"
+        );
+        assert_eq!(solid, 1);
+        world_destroy(world);
     }
 }

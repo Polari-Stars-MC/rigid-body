@@ -1,14 +1,14 @@
-//! D2：录制重演位级守门（docs/evidence/numeric-drift.md §6 的数据源）。
+//! D2: record/replay bit-exactness gate (the data source for docs/evidence/numeric-drift.md §6).
 //!
-//! MC 宿主的核心需求：同一段操作序列（放置/挖除/物理步）必须在**两个独立
-//! 世界实例**上产出**逐位一致**的结果——这是录制重演（录制一端位流、另一端
-//! 重放验证）的前提。
+//! The MC host's core requirement: the same operation sequence (place/dig/physics step) must produce
+//! **bit-for-bit identical** results on **two independent world instances** - the precondition for
+//! record/replay (record the bit stream on one side, verify by replaying it on the other).
 //!
-//! 守门设计：
-//! - 同一构建函数造两个 world（同 seed 的操作序列：塔堆 + 挖除 + 填回）；
-//! - 20 步（可行性钉，非 ignore）+ 600 步（长程钉，release 跑）逐步读取
-//!   全体位姿/速度的**原始位**（f64::to_bits），逐位比对；
-//! - 任何一步有 1 bit 差异即失败——位级不渐进，位级就位级。
+//! Gate design:
+//! - one builder makes two worlds (same seeded operation sequence: tower stack + dig + refill);
+//! - 20 steps (feasibility nail, not ignored) + 600 steps (long-range nail, run in release) read every step's
+//!   **raw bits** of all poses/velocities (f64::to_bits) and compare bit by bit;
+//! - a 1-bit difference at any step fails - bit level is not gradual: bit level means bit level.
 
 #[cfg(test)]
 mod tests {
@@ -26,13 +26,13 @@ mod tests {
         }
     }
 
-    /// 场景状态：FFI 打包句柄表（[layer][col]）。
+    /// Scene state: FFI packed handle table ([layer][col]).
     struct Scene {
         world: World,
         layers: Vec<Vec<u64>>,
     }
 
-    /// 确定性场景构建：静态地面 + side×height 方块塔（layer 0 = 底层）。
+    /// Deterministic scene: static ground + a side x height block tower (layer 0 = bottom layer).
     fn build_scene() -> Scene {
         let world = World(world_create(Vec3 {
             x: 0.0,
@@ -72,16 +72,16 @@ mod tests {
         Scene { world, layers }
     }
 
-    /// 确定性操作序列：落定 30 步 → 挖 [0][2] → 60 步 → 填回 → 挖 [3][1] →
-    /// 30 步 → 填回。返回总步数；重演端逐字重放同一序列。
+    /// Deterministic operation sequence: settle 30 steps -> dig [0][2] -> 60 steps -> refill -> dig [3][1] ->
+    /// 30 steps -> refill. Returns the total step count; the replay side repeats the same sequence verbatim.
     const DIG_A: (usize, usize) = (0, 2);
     const DIG_B: (usize, usize) = (3, 1);
 
-    /// 逐位快照：全体 (位姿 xyz, 线速度 xyz) 的 f64 位。
+    /// Bit-exact snapshot: the f64 bits of every (pose xyz, linear velocity xyz).
     /// # Safety
-    /// world 指针必须有效。
+    /// The world pointer must be valid.
     unsafe fn bit_snapshot(world: &World) -> Vec<u64> {
-        // SAFETY: 调用契约保证 world 指针有效且独占访问。
+        // SAFETY: the calling contract guarantees the world pointer is valid and exclusively owned.
         unsafe {
             let mut bits = Vec::new();
             for (h, b) in (*world.0).inner.bodies.iter() {
@@ -103,14 +103,14 @@ mod tests {
         let mut scene = build_scene();
         let mut snapshots = Vec::new();
         let mut done = 0usize;
-        // 脚本：确定性步进与挖填交错；挖/填操作计入操作数但不产生快照。
+        // Script: deterministic stepping interleaved with dig/refill; dig/refill count as operations but produce no snapshot.
         let mut dug_a = false;
         let mut dug_b = false;
         let mut step_i = 0usize;
         while step_i < steps_total {
-            // SAFETY: scene.world 是本函数独占的有效 world 指针。
+            // SAFETY: scene.world is a valid world pointer owned exclusively by this function.
             unsafe {
-                // 落定 30 步后执行第一挖。
+                // After settling for 30 steps, perform the first dig.
                 if step_i == 30 && !dug_a {
                     let h = scene.layers[DIG_A.0][DIG_A.1];
                     assert_eq!(
@@ -119,7 +119,7 @@ mod tests {
                     );
                     dug_a = true;
                 }
-                // 90 步时填回 A（重建同位刚体）。
+                // At step 90, refill A (rebuilding the rigid body at the same pose).
                 if step_i == 90 && !dug_b {
                     let h = scene.layers[DIG_B.0][DIG_B.1];
                     assert_eq!(
@@ -158,7 +158,7 @@ mod tests {
         snapshots
     }
 
-    /// 可行性钉：20 步位级重演一致。
+    /// Feasibility nail: bit-exact replay over 20 steps.
     #[test]
     fn record_replay_20_steps_bit_identical() {
         let a = run_script(20);
@@ -169,7 +169,7 @@ mod tests {
         }
     }
 
-    /// 长程钉：600 步（含挖填）位级重演一致。
+    /// Long-range nail: bit-exact replay over 600 steps (including dig/refill).
     #[test]
     #[ignore = "release/evidence long run; run with --ignored"]
     fn record_replay_600_steps_bit_identical() {

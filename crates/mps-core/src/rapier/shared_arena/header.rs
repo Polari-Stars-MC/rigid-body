@@ -12,6 +12,11 @@ impl super::SharedPhysicsArena {
     // Header accessors
     // -----------------------------------------------------------------------
 
+    /// Events dropped because the ring was full (since arena creation).
+    pub fn dropped_events(&self) -> u32 {
+        self.dropped_events.load(Ordering::Relaxed)
+    }
+
     pub fn header_u32(&self, offset: usize) -> u32 {
         use std::sync::atomic::{AtomicU32, Ordering};
         debug_assert_eq!(offset % std::mem::align_of::<AtomicU32>(), 0);

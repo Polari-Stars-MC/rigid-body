@@ -7,12 +7,15 @@
 //! with a hand-rolled create/get/remove dance per module. This consolidates
 //! them into one type with two guarantees:
 //!
-//! * ids are monotonic and never reused (stable across a session, safe to
-//!   hold on the caller side);
-//! * allocation uses `wrapping_add` — the pre-consolidation code mixed
-//!   `+= 1` (debug-build overflow panic after ~4 billion creations) with
-//!   `wrapping_add` depending on the module; now every registry wraps.
+//! * ids are monotonic and are never reused while the registry lives: a stale
+//!   id can never resolve to a different object (stable across a session, safe
+//!   to hold on the caller side);
+//! * the id space is not wrapped. After `u32::MAX - 1` inserts the registry
+//!   reports `ERR_CAPACITY` and hands out `u32::MAX`, which is reserved as the
+//!   "allocation failed" sentinel; recycling ids after 4 billion creations
+//!   would silently retarget a caller's handle to a different object.
 
+use crate::rapier::error::{ERR_CAPACITY, set_error};
 use std::collections::HashMap;
 
 /// A `HashMap` keyed by internally allocated, monotonically increasing ids.
@@ -43,9 +46,20 @@ impl<T> IdRegistry<T> {
     }
 
     /// Inserts `value` under a fresh monotonic id and returns that id.
+    ///
+    /// Returns `u32::MAX` (and sets `ERR_CAPACITY`) when the id space is
+    /// exhausted. Ids are never recycled: reusing one would make a caller's
+    /// stale handle point at a different object.
     pub fn insert(&mut self, value: T) -> u32 {
+        let Some(next) = self.next_id.checked_add(1) else {
+            set_error(
+                ERR_CAPACITY,
+                "id registry exhausted: 2^32 - 1 ids already handed out",
+            );
+            return u32::MAX;
+        };
         let id = self.next_id;
-        self.next_id = self.next_id.wrapping_add(1);
+        self.next_id = next;
         self.map.insert(id, value);
         id
     }

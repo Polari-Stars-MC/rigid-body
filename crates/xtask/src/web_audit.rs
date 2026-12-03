@@ -17,6 +17,9 @@
 //!    `metrics::*` constant, never a hardcoded literal. This is what keeps the
 //!    published counts in step with the generated `metrics.rs`; the same failure
 //!    mode is why the markdown docs carried stale totals for months.
+//! 4. **API example symbols** — every ABI-looking identifier on the API page must
+//!    exist as an export in a generated header. The page documented a function
+//!    that never existed, and nothing compiled the examples.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -46,6 +49,10 @@ pub(crate) fn run(root: &Path) -> Result<String, String> {
         Err(mut e) => errors.append(&mut e),
     }
     match stat_num_hygiene(&sources) {
+        Ok(note) => notes.push(note),
+        Err(mut e) => errors.append(&mut e),
+    }
+    match api_example_symbols(root) {
         Ok(note) => notes.push(note),
         Err(mut e) => errors.append(&mut e),
     }
@@ -248,6 +255,108 @@ fn occurrences(source: &str, needle: &str) -> Vec<(usize, usize)> {
         from = at + needle.len();
     }
     found
+}
+
+/// ABI prefixes that make an identifier on the API page a claim about the
+/// exported C surface. Anything matching one of these must exist in a generated
+/// header, otherwise the page documents a function nobody can link.
+const ABI_PREFIXES: &[&str] = &[
+    "world_",
+    "rigid_body_",
+    "collider_",
+    "joint_",
+    "query_",
+    "soft_body_",
+    "space_",
+    "cosmos_",
+    "last_error_",
+    "error_code_",
+    "batch_",
+    "sensor_",
+    "terrain_",
+    "voxel_",
+    "scene_",
+    "debug_recording_",
+    "abi_",
+];
+
+/// Every identifier that appears immediately before a `(` in `source`.
+///
+/// Headers are ASCII, so a byte scan is sufficient and stays linear.
+fn identifiers_before_paren(source: &str) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    let bytes = source.as_bytes();
+    for (i, byte) in bytes.iter().enumerate() {
+        if *byte != b'(' {
+            continue;
+        }
+        let mut start = i;
+        while start > 0 && (bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_') {
+            start -= 1;
+        }
+        if start == i {
+            continue;
+        }
+        let name = &source[start..i];
+        if name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') {
+            out.insert(name.to_string());
+        }
+    }
+    out
+}
+
+/// **API example symbols** — every ABI-looking identifier on the API page must
+/// exist as an exported function in one of the generated headers.
+///
+/// The page used to document `rigid_body_translation_out` (the real name is
+/// `rigid_body_get_translation_out`) and `struct Vec3 { double x, y, z; }` while
+/// cbindgen emits a `typedef`. A reader copy-pasting the example got a compile
+/// error, and nothing in the build noticed because the page is only ever
+/// rendered, never compiled against the header.
+fn api_example_symbols(root: &Path) -> Result<String, Vec<String>> {
+    let page = root.join(PAGES_DIR).join("api.rs");
+    let source = std::fs::read_to_string(&page)
+        .map_err(|e| vec![format!("read {}: {e}", page.display())])?;
+
+    let mut exported = BTreeSet::new();
+    for header in [
+        "crates/mps-core/include/rigid_body.h",
+        "crates/mps-cosmos/include/cosmos.h",
+    ] {
+        let text = std::fs::read_to_string(root.join(header))
+            .map_err(|e| vec![format!("read {header}: {e}")])?;
+        exported.extend(identifiers_before_paren(&text));
+    }
+
+    let mut claims = 0usize;
+    let mut missing = Vec::new();
+    // Only identifiers used as a call (`name(`) are a claim about the ABI: the
+    // bare prefixes themselves appear in the page as table labels.
+    for name in identifiers_before_paren(&source) {
+        if !ABI_PREFIXES.iter().any(|p| name.starts_with(p)) {
+            continue;
+        }
+        claims += 1;
+        if !exported.contains(&name) {
+            missing.push(name);
+        }
+    }
+
+    if missing.is_empty() {
+        Ok(format!(
+            "api example symbols {claims} referenced, all exported"
+        ))
+    } else {
+        Err(missing
+            .into_iter()
+            .map(|name| {
+                format!(
+                    "api.rs documents `{name}`, which no generated header exports — \
+                     use the real symbol name or drop the claim"
+                )
+            })
+            .collect())
+    }
 }
 
 /// Collect characters matching `keep` starting at `from`.

@@ -1,21 +1,22 @@
-//! Peter Debye (1884–1966) —— 贡献目录与公式实现。
+//! Peter Debye (1884–1966) — contribution catalogue and formula implementations.
 //!
-//! 荷兰裔美国物理化学家，1936 年诺贝尔化学奖。固体热学代表贡献：
-//! Debye 模型（德拜温度 θ_D、T³ 低温热容定律）、Debye 屏蔽长度、
-//! Debye–Hückel 电解质理论。本文件承载其名下公式实现；原
-//! `mps-formula` 域模块（`thermodynamics.rs` / `ludwig_boltzmann.rs`）
-//! 仅 `pub use` 重导出以保持 FFI / ABI 不变。不引入 Rapier / `WorldHandle`。
+//! Dutch-American physical chemist, Nobel Prize in Chemistry 1936. Representative contributions to
+//! the thermal physics of solids: the Debye model (Debye temperature θ_D, the T³ low-temperature
+//! heat-capacity law), the Debye screening length and Debye–Hückel electrolyte theory. This file
+//! hosts the formula implementations under his name; the original `mps-formula` domain modules
+//! (`thermodynamics.rs` / `ludwig_boltzmann.rs`) only re-export them with `pub use` so the FFI /
+//! ABI is unchanged. It does not touch Rapier / `WorldHandle`.
 //!
-//! 归属性备注：`debye_heat_capacity_low_t` 之前被错挂在
-//! `ludwig_boltzmann::formulas`（玻尔兹曼与该公式无直接关联）；本轮迁至
-//! 本文件后，旧路径改 `pub use` 转发，无行为变化。Debye 屏蔽长度相关
-//! 计算（`plasma.rs` 中 `plasma_parameters` / `pl_debye_length`）目前仍是
-//! FFI 入口且与 plasma 报告结构强耦合，未随纯公式迁移——后续若拆出纯
-//! 函数版可再补入本文件。
+//! Attribution note: `debye_heat_capacity_low_t` used to be misplaced in
+//! `ludwig_boltzmann::formulas` (Boltzmann has no direct connection with that formula); after this
+//! round's move to this file the old path forwards through `pub use`, with no behavioural change.
+//! The Debye-screening-length calculations (`plasma_parameters` / `pl_debye_length` in `plasma.rs`)
+//! are still FFI entry points tightly coupled to the plasma report structure and did not move with
+//! the pure formulas — a pure-function version can be added here later if they are split out.
 
 use super::ScientistRecord;
 
-/// 本科学家的贡献记录。
+/// Contribution record of this scientist.
 #[allow(dead_code)]
 pub const SCIENTIST: ScientistRecord = ScientistRecord {
     id: "peter_debye",
@@ -28,7 +29,8 @@ pub const SCIENTIST: ScientistRecord = ScientistRecord {
     key_constants: "theta_D",
 };
 
-/// 该科学家名下的公式实现（从各域模块迁移而来）。
+/// Formulas attributed to this scientist (kept here as `pub use` forwards or as the
+/// single implementation when no topical module owns the law yet).
 pub mod formulas {
     fn finite_5(a: f64, b: f64, c: f64, d: f64, e: f64) -> bool {
         a.is_finite() && b.is_finite() && c.is_finite() && d.is_finite() && e.is_finite()

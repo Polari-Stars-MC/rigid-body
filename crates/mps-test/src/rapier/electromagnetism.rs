@@ -89,4 +89,27 @@ mod tests {
         assert_eq!(out_b[0].z, -0.5);
         assert_eq!(report.cell_count, 1);
     }
+
+    #[test]
+    fn gauss_law_flux_follows_the_sign_of_the_charge() {
+        // Φ_E = Q/ε₀. A negative enclosed charge gives a negative flux, and zero
+        // charge gives zero. The `maxwell` copy used to reject any `charge <= 0.0`,
+        // which made the sign half of Gauss's law unrepresentable.
+        use mps_formula::constants::EPS_0;
+        use mps_formula::scientists::james_clerk_maxwell::formulas::gauss_law_electric_flux;
+
+        let charge = -1.0e-9;
+        let flux = gauss_law_electric_flux(charge).expect("a negative charge is physical");
+        assert!(flux < 0.0, "flux should be negative, got {flux:e}");
+
+        let expected = charge / EPS_0;
+        assert!(
+            (flux - expected).abs() / expected.abs() < 1.0e-12,
+            "flux={flux:e}, expected={expected:e}"
+        );
+
+        assert_eq!(gauss_law_electric_flux(0.0), Some(0.0));
+        assert!(gauss_law_electric_flux(f64::NAN).is_none());
+        assert!(gauss_law_electric_flux(f64::INFINITY).is_none());
+    }
 }

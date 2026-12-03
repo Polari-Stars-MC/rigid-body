@@ -15,7 +15,7 @@ use crate::math::mul_add;
 
 use crate::math::{EPS_GENERAL as EPSILON, finite_non_negative, finite_positive};
 
-pub const SPEED_OF_LIGHT: f64 = 299_792_458.0;
+pub const SPEED_OF_LIGHT: f64 = crate::constants::C;
 
 fn write_out<T: Copy>(out: *mut T, value: T) -> Bool {
     let Some(out) = (unsafe { out.as_mut() }) else {
@@ -785,7 +785,7 @@ pub extern "C" fn rel_invariant_mass(energy: f64, px: f64, py: f64, pz: f64) -> 
 /// Kerr metric horizon radii.
 /// Returns (r_outer, r_inner) where r = GM/c^2 +- sqrt((GM/c^2)^2 - a^2)
 pub fn kerr_horizon_radii(mass: f64, spin_parameter: f64, g: f64) -> Option<(f64, f64)> {
-    let c = 299_792_458.0;
+    let c = crate::constants::C;
     if !mass.is_finite()
         || mass <= 0.0
         || !spin_parameter.is_finite()
@@ -810,7 +810,7 @@ pub fn kerr_ergosphere_radius(
     polar_angle: f64,
     g: f64,
 ) -> Option<f64> {
-    let c = 299_792_458.0;
+    let c = crate::constants::C;
     if !mass.is_finite()
         || mass <= 0.0
         || !spin_parameter.is_finite()
@@ -838,7 +838,7 @@ pub fn kerr_frame_dragging_frequency(
     theta: f64,
     g: f64,
 ) -> Option<f64> {
-    let c = 299_792_458.0;
+    let c = crate::constants::C;
     if !mass.is_finite()
         || mass <= 0.0
         || !spin_parameter.is_finite()
@@ -863,7 +863,7 @@ pub fn kerr_frame_dragging_frequency(
 
 /// Innermost Stable Circular Orbit (ISCO) for Schwarzschild: 6 M (3 R_s)
 pub fn schwarzschild_isco(mass: f64, g: f64) -> Option<f64> {
-    let c = 299_792_458.0;
+    let c = crate::constants::C;
     if !mass.is_finite() || mass <= 0.0 || !g.is_finite() || g <= 0.0 {
         return None;
     }
@@ -875,7 +875,7 @@ pub fn schwarzschild_isco(mass: f64, g: f64) -> Option<f64> {
 /// where Z1 = 1 + (1 - a^2)^(1/3) * ((1+a)^(1/3) + (1-a)^(1/3))
 /// Z2 = sqrt(3*a^2 + Z1^2)
 pub fn kerr_isco(mass: f64, spin_parameter: f64, g: f64, prograde: bool) -> Option<f64> {
-    let c = 299_792_458.0;
+    let c = crate::constants::C;
     if !mass.is_finite()
         || mass <= 0.0
         || !spin_parameter.is_finite()
@@ -910,7 +910,7 @@ pub fn kerr_isco(mass: f64, spin_parameter: f64, g: f64, prograde: bool) -> Opti
 
 /// Gravitational redshift: z = 1 / sqrt(1 - R_s / r) - 1
 pub fn gravitational_redshift(mass: f64, radius: f64, g: f64) -> Option<f64> {
-    let c = 299_792_458.0;
+    let c = crate::constants::C;
     if !mass.is_finite() || mass <= 0.0 || !radius.is_finite() || !g.is_finite() || g <= 0.0 {
         return None;
     }
@@ -927,7 +927,7 @@ pub fn gravitational_redshift(mass: f64, radius: f64, g: f64) -> Option<f64> {
 
 /// Reissner-Nordstrom horizon radii: r = m +- sqrt(m^2 - Q^2)
 pub fn reissner_nordstrom_horizons(mass: f64, charge: f64, g: f64) -> Option<(f64, f64)> {
-    let c = 299_792_458.0;
+    let c = crate::constants::C;
     let k = 8.9875517923e9;
     if !mass.is_finite()
         || mass <= 0.0
@@ -959,8 +959,8 @@ pub fn gw_strain_amplitude(
     chirp_mass_kg: f64,
     orbital_frequency: f64,
 ) -> Option<f64> {
-    let g = 6.67430e-11;
-    let c = 299_792_458.0;
+    let g = crate::constants::G;
+    let c = crate::constants::C;
     if !distance.is_finite()
         || distance <= 0.0
         || !chirp_mass_kg.is_finite()
@@ -985,8 +985,8 @@ pub fn chirp_mass(mass1: f64, mass2: f64) -> Option<f64> {
 
 /// GW frequency evolution: df/dt ∝ f^(11/3)
 pub fn gw_frequency_derivative(frequency: f64, chirp_mass_kg: f64) -> Option<f64> {
-    let g = 6.67430e-11;
-    let c = 299_792_458.0;
+    let g = crate::constants::G;
+    let c = crate::constants::C;
     if !frequency.is_finite()
         || frequency <= 0.0
         || !chirp_mass_kg.is_finite()
@@ -1009,7 +1009,7 @@ pub fn relativistic_doppler_longitudinal(
     relative_velocity: f64,
     approaching: bool,
 ) -> Option<f64> {
-    let c = 299_792_458.0;
+    let c = crate::constants::C;
     if !source_frequency.is_finite()
         || source_frequency <= 0.0
         || !relative_velocity.is_finite()
@@ -1032,7 +1032,7 @@ pub fn relativistic_doppler_transverse(
     source_frequency: f64,
     relative_velocity: f64,
 ) -> Option<f64> {
-    let c = 299_792_458.0;
+    let c = crate::constants::C;
     if !source_frequency.is_finite()
         || source_frequency <= 0.0
         || !relative_velocity.is_finite()
@@ -1052,8 +1052,8 @@ pub fn einstein_radius(
     dist_source: f64,
     dist_ls: f64,
 ) -> Option<f64> {
-    let g = 6.67430e-11;
-    let c = 299_792_458.0;
+    let g = crate::constants::G;
+    let c = crate::constants::C;
     if !mass_kg.is_finite()
         || mass_kg <= 0.0
         || !dist_lens.is_finite()
@@ -1090,8 +1090,8 @@ pub fn lense_thirring_angular_frequency(
     spin_parameter: f64,
     orbital_radius: f64,
 ) -> Option<f64> {
-    let g = 6.67430e-11;
-    let c = 299_792_458.0;
+    let g = crate::constants::G;
+    let c = crate::constants::C;
     if !mass_kg.is_finite()
         || mass_kg <= 0.0
         || !spin_parameter.is_finite()
@@ -1176,7 +1176,7 @@ pub fn gw_inspiral_snr(strain_rss: f64, f_min: f64, f_max: f64, noise_psd: f64) 
 /// Returns seconds until coalescence.  For reference, a 1.4 Msun + 1.4 Msun
 /// binary at f_gw = 100 Hz has t_c ≈ 2.2 s.
 pub fn gw_inspiral_time_to_coalescence(chirp_mass_kg: f64, f_gw_hz: f64) -> Option<f64> {
-    const G: f64 = 6.67430e-11;
+    const G: f64 = crate::constants::G;
     if !finite_positive(chirp_mass_kg) || !finite_positive(f_gw_hz) {
         set_error(ERR_INVALID_ARGUMENT, "bad GW t_c args");
         return None;
@@ -1266,8 +1266,8 @@ pub fn photon_sphere_radius(mass: f64, g: f64) -> Option<f64> {
     Some(3.0 * g * mass / (SPEED_OF_LIGHT * SPEED_OF_LIGHT))
 }
 
-const HAWKING_HBAR: f64 = 1.054_571_817e-34;
-const HAWKING_KB: f64 = 1.380_649e-23;
+const HAWKING_HBAR: f64 = crate::constants::H_BAR;
+const HAWKING_KB: f64 = crate::constants::K_B;
 
 /// Hawking temperature of a Schwarzschild black hole:
 /// T = ħ·c³ / (8·π·G·M·k_B).

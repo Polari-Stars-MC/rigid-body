@@ -732,9 +732,9 @@ mod tests {
         world_destroy(world);
     }
 
-    /// B2：接触力事件 → 自动碎裂闭环。重球砸碎裂板 →
-    /// `world_auto_fracture_from_contact_forces` 消费事件峰值力 →
-    /// 过阈自动碎裂（走手动触发同一条替换路径）。
+    /// B2: contact-force event -> automatic fracture loop. A heavy ball smashes a fracture plate ->
+    /// `world_auto_fracture_from_contact_forces` consumes the event peak force ->
+    /// above the threshold it auto-fractures (taking the same replacement path as manual triggering).
     #[test]
     fn contact_force_event_auto_fracture_loop() {
         use mps_core::rapier::rigid_body::rigid_body_builder_set_linvel;
@@ -745,7 +745,7 @@ mod tests {
             world_apply_runtime_settings(world, 4, 1, 0, 1, 0, 1),
             Bool::TRUE
         );
-        // 碎裂板（在 y=0 处静置），应力触发阈 1000（峰值力代理）。
+        // Fracture plate (resting at y=0), stress trigger threshold 1000 (peak-force proxy).
         let id = make_mesh(world);
         assert_ne!(id, u32::MAX);
         assert_eq!(
@@ -754,7 +754,7 @@ mod tests {
         );
         assert_eq!(fracture_mesh_body_is_fractured(world, id), Bool::FALSE);
 
-        // 重球：碎裂板（make_mesh 在 y=10）上方 2.5 m，向下 20 m/s 冲击。
+        // Heavy ball: 2.5 m above the fracture plate (make_mesh places it at y=10), impacting downward at 20 m/s.
         let builder = rigid_body_builder_create(BodyStatus::Dynamic as u32);
         rigid_body_builder_set_translation(builder, v3(0.0, 12.5, 0.0));
         rigid_body_builder_set_linvel(builder, v3(0.0, -20.0, 0.0));
@@ -768,7 +768,7 @@ mod tests {
         let collider = collider_builder_build(collider_builder_create_ex(shape));
         world_insert_collider_with_parent(world, collider, ball);
 
-        // 步进直到有接触力事件产生（最多 120 步）。
+        // Step until a contact-force event is produced (at most 120 steps).
         let mut steps = 0usize;
         loop {
             world_step(world, 1.0 / 60.0);
@@ -784,7 +784,7 @@ mod tests {
             "impact must produce a contact within 120 steps"
         );
 
-        // 闭环调用：消费事件峰值力 → 应力 = 峰值 × scale(1.0)。
+        // Closed-loop call: consume the event peak force -> stress = peak * scale(1.0).
         let mut ids = [0u32; 4];
         let fractured = mps_core::rapier::fracture_mesh::world_auto_fracture_from_contact_forces(
             world,
@@ -797,11 +797,11 @@ mod tests {
             assert_eq!(ids[0], id);
             assert_eq!(fracture_mesh_body_is_fractured(world, id), Bool::TRUE);
         } else {
-            // 冲击力未过阈：应力必须已写入但碎裂未发生。
+            // Impact force below the threshold: the stress must be written but no fracture may happen.
             assert_eq!(fracture_mesh_body_is_fractured(world, id), Bool::FALSE);
         }
 
-        // 消费后事件队列清空：第二次调用返回 0。
+        // The event queue drains after consumption: the second call returns 0.
         let again = mps_core::rapier::fracture_mesh::world_auto_fracture_from_contact_forces(
             world,
             1.0,
@@ -813,7 +813,7 @@ mod tests {
         world_destroy(world);
     }
 
-    /// B2 参数校验：负 scale、null world。
+    /// B2 parameter validation: negative scale, null world.
     #[test]
     fn auto_fracture_rejects_bad_input() {
         assert_eq!(

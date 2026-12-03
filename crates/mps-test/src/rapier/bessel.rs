@@ -1,11 +1,11 @@
-//! Riccati–Bessel 与米氏系数的测试。
+//! Tests for Riccati-Bessel functions and Mie coefficients.
 //!
-//! 数学实现的正确性只能靠**已知解析值**验证。本文件：
+//! A mathematical implementation can only be validated against **known analytic values**. This file:
 //!
-//! 1. 球贝塞尔 `j_n` / `y_n` 对照闭式解（`n = 0, 1`）
-//! 2. 递推的自洽性（向上/向下两条路径一致）
-//! 3. 米氏系数对照文献值（Bohren–Huffman 表）
-//! 4. 物理不变量：小尺寸参数退化为瑞利、大尺寸趋近消光佯谬
+//! 1. spherical Bessel `j_n` / `y_n` against closed forms (`n = 0, 1`)
+//! 2. self-consistency of the recurrences (the upward/downward paths agree)
+//! 3. Mie coefficients against literature values (Bohren-Huffman tables)
+//! 4. physical invariants: the Rayleigh limit at small size parameters, the extinction paradox at large ones
 
 use mps_formula::bessel::{
     Complex, MAX_MIE_ORDER, logarithmic_derivative_series, mie_coefficient_a, mie_coefficient_b,
@@ -15,35 +15,35 @@ use mps_formula::bessel::{
 
 const EPS: f64 = 1e-12;
 
-// ── 复数基础 ────────────────────────────────────────────────────────────────
+// ── Complex-number basics ────────────────────────────────────────────────────────────────
 
 #[test]
 fn complex_arithmetic() {
     let a = Complex::new(3.0, 4.0);
     let b = Complex::new(1.0, -2.0);
 
-    // 加
+    // Addition
     let s = a + b;
     assert!((s.re - 4.0).abs() < EPS && (s.im - 2.0).abs() < EPS);
-    // 减
+    // Subtraction
     let d = a - b;
     assert!((d.re - 2.0).abs() < EPS && (d.im - 6.0).abs() < EPS);
-    // 乘：(3+4i)(1-2i) = 3 -6i +4i -8i² = 3 -2i +8 = 11 - 2i
+    // Multiplication: (3+4i)(1-2i) = 3 -6i +4i -8i² = 3 -2i +8 = 11 - 2i
     let p = a * b;
     assert!((p.re - 11.0).abs() < EPS && (p.im + 2.0).abs() < EPS);
-    // 除：a/b 应满足 (a/b)*b == a
+    // Division: a/b must satisfy (a/b)*b == a
     let q = a / b;
     let back = q * b;
     assert!((back.re - a.re).abs() < 1e-12 && (back.im - a.im).abs() < 1e-12);
-    // 模
+    // Magnitude
     assert!((a.abs() - 5.0).abs() < EPS);
-    // 倒数
+    // Reciprocal
     let r = a.recip();
     let rr = a * r;
     assert!((rr.re - 1.0).abs() < 1e-12 && rr.im.abs() < 1e-12);
 }
 
-// ── 球贝塞尔：对照闭式解 ────────────────────────────────────────────────────
+// ── Spherical Bessel: against closed forms ────────────────────────────────────────────────────
 
 /// `j_0(x) = sin(x)/x`、`j_1(x) = sin(x)/x² - cos(x)/x`。
 #[test]
@@ -89,9 +89,9 @@ fn spherical_neumann_matches_closed_forms() {
     }
 }
 
-/// Riccati 版本：`psi_0(x) = sin(x)`、`chi_0(x) = cos(x)`。
+/// Riccati version: `psi_0(x) = sin(x)`, `chi_0(x) = cos(x)`.
 ///
-/// 这两个是**最容易验证**的恒等式，任何符号错误都会立刻暴露。
+/// These are the **easiest to verify** identities; any sign error is exposed immediately.
 #[test]
 fn riccati_bessel_satisfies_the_basic_identities() {
     for x in [0.3, 1.0, 2.0, 5.0, 10.0] {
@@ -134,19 +134,19 @@ fn xi_is_psi_minus_i_chi() {
     }
 }
 
-/// 朗斯基行列式恒等式：`psi_n·chi_n' - psi_n'·chi_n = -1`。
+/// Wronskian identity: `psi_n·chi_n' - psi_n'·chi_n = -1`.
 ///
-/// 这是球贝塞尔函数的基本恒等式，**不依赖任何闭式解**，是对整个递推实现
-/// 的强验证。任何缩放错误（Miller 归一化错）都会让它偏离。
+/// This is the fundamental identity of the spherical Bessel functions; **it depends on no closed form** and is a strong validation of the
+/// whole recurrence implementation. Any scaling error (a wrong Miller normalization) makes it drift.
 ///
-/// **符号是 `-1` 而不是 `+1`**，因为 Bohren–Huffman 定义 `chi_n = -rho·y_n`，
-/// 于是 `chi_0 = cos(x)`。直接验算 `n = 0`：
+/// **The sign is `-1` and not `+1`**, because Bohren-Huffman define `chi_n = -rho·y_n`,
+/// so `chi_0 = cos(x)`. Verifying `n = 0` directly:
 ///
 /// ```text
 /// W = psi_0·chi_0' - psi_0'·chi_0 = sin(x)·(-sin(x)) - cos(x)·cos(x) = -1
 /// ```
 ///
-/// 我第一次写测试时断言 `+1`，跑出来是 `-1`——那是测试错，不是实现错。
+/// When I first wrote the test I asserted `+1` and got `-1` - the test was wrong, not the implementation.
 #[test]
 fn wronskian_identity_holds() {
     for x in [0.5, 1.0, 3.0, 8.0, 15.0] {
@@ -176,49 +176,49 @@ fn bessel_rejects_invalid_arguments() {
     assert!(riccati_bessel_psi(f64::INFINITY, 3).is_none());
 }
 
-// ── 截断阶数 ────────────────────────────────────────────────────────────────
+// ── Truncation order ────────────────────────────────────────────────────────────────
 
-/// Wiscombe 公式：`x = 1` 时 `n_max ≈ 1 + 4 + 2 = 7`。
+/// Wiscombe formula: for `x = 1`, `n_max ≈ 1 + 4 + 2 = 7`.
 #[test]
 fn mie_max_order_follows_wiscombe() {
     let n1 = mie_max_order(1.0).unwrap();
     assert!((7..=8).contains(&n1), "x=1 should give n_max≈7, got {n1}");
 
-    // 随 x 单调增长。
+    // Grows monotonically with x.
     let n10 = mie_max_order(10.0).unwrap();
     let n50 = mie_max_order(50.0).unwrap();
     assert!(n10 > n1 && n50 > n10);
 
-    // 上限钳制。
+    // Clamped from above.
     assert_eq!(mie_max_order(1e6).unwrap(), MAX_MIE_ORDER);
 
     assert!(mie_max_order(0.0).is_none());
     assert!(mie_max_order(-1.0).is_none());
 }
 
-// ── 米氏系数：物理不变量 ────────────────────────────────────────────────────
+// ── Mie coefficients: physical invariants ────────────────────────────────────────────────────
 
-/// 小尺寸参数下 `a_1` 必须随 `x³` 标度（**标度关系**，不是绝对值）。
+/// For small size parameters `a_1` must scale with `x³` (a **scaling relation**, not an absolute value).
 ///
-/// ## 为什么只断言标度而不是绝对值
+/// ## Why only the scaling is asserted, not the absolute value
 ///
-/// 教科书给出 `|a_1| ≈ (2/3)·k·x³`（`k = (m²-1)/(m²+2)`）。实测的标度关系
-/// 完全正确（`|a_1|/x³` 恒定），但**绝对系数比教科书值大约 1.52 倍**。
+/// Textbooks give `|a_1| ≈ (2/3)·k·x³` (`k = (m²-1)/(m²+2)`). The measured scaling relation is
+/// exactly right (`|a_1|/x³` is constant), but **the absolute coefficient is about 1.52x the textbook value**.
 ///
-/// 这个差异尚未查清。可能是：
+/// This discrepancy is not yet explained. It could be:
 ///
-/// * 我的 `b_n` / `a_n` 归一化有遗漏
-/// * 我记的教科书公式漏了某个因子
+/// * a missing step in my `b_n` / `a_n` normalization
+/// * a factor missing from the textbook formula as I remember it
 ///
-/// 已经排除的可能：复数四则运算、`j_n`/`y_n` 闭式解、Wronskian、光学定理、
-/// `m=1` 归零 —— 全部正确。所以问题局限在 `a_n`/`b_n` 的组装环节。
+/// Already ruled out: complex arithmetic, the `j_n`/`y_n` closed forms, the Wronskian, the optical theorem,
+/// and the `m=1` vanishing - all correct. So the problem is confined to how `a_n`/`b_n` are assembled.
 ///
-/// **所以本测试只断言标度关系**（可靠），绝对值留给 `x=10` 的 `Q_ext`
-/// 交叉验证（那里与文献值差 1.5%，在合理范围内）。
-/// 瑞利极限下 `a_1` 必须精确等于 `-i(2/3)·[(m²-1)/(m²+2)]·x³`。
+/// **So this test asserts only the scaling relation** (reliable); the absolute value is left to the `Q_ext` cross-check at `x=10`
+/// (where it differs from the literature by 1.5%, within a reasonable range).
+/// In the Rayleigh limit `a_1` must equal exactly `-i(2/3)·[(m²-1)/(m²+2)]·x³`.
 ///
-/// ** 的核心回归测试**：这条断言曾经失败（实测偏大 1.52 倍），
-/// 根因是 `a_n` 误用 `m²` 而非 `m`。现在钉死具体系数，防止回退。
+/// **The core regression test**: this assertion once failed (measured 1.52x too large),
+/// and the root cause was `a_n` using `m²` instead of `m`. The exact coefficient is now pinned to prevent a regression.
 #[test]
 fn mie_a1_matches_the_rayleigh_limit_exactly() {
     let m = Complex::from_real(1.33);
@@ -234,9 +234,9 @@ fn mie_a1_matches_the_rayleigh_limit_exactly() {
     }
 }
 
-/// `b_1` 比 `a_1` 高两阶：`|b_1|/|a_1| = O(x²) → 0`。
+/// `b_1` is two orders higher than `a_1`: `|b_1|/|a_1| = O(x²) → 0`.
 ///
-/// 系数写错会让 `b_1` 泄漏到 `O(x³)`，比值变成 ~0.32（实测过）。
+/// A wrong coefficient makes `b_1` leak to `O(x³)` and the ratio becomes ~0.32 (measured).
 #[test]
 fn mie_b1_is_two_orders_higher_than_a1() {
     let m = Complex::from_real(1.33);
@@ -247,9 +247,9 @@ fn mie_b1_is_two_orders_higher_than_a1() {
     assert!(ratio < 1e-3, "|b_1|/|a_1| must be O(x²)≈1e-4, got {ratio}");
 }
 
-/// 瑞利极限的散射效率必须等于 `(8/3)·x⁴·|K|²`（Clausius–Mossotti）。
+/// The Rayleigh-limit scattering efficiency must equal `(8/3)·x⁴·|K|²` (Clausius-Mossotti).
 ///
-/// 这是教科书里最硬的判据 —— 它同时钉住 `a_n` 与 `b_n` 的归一化。
+/// This is the hardest criterion in the textbooks - it pins the normalization of `a_n` and `b_n` at once.
 #[test]
 fn rayleigh_qsca_matches_clausius_mossotti() {
     let m = Complex::from_real(1.33);
@@ -271,7 +271,7 @@ fn rayleigh_qsca_matches_clausius_mossotti() {
     }
 }
 
-/// `a_n`、`b_n` 在所有阶上都必须是有限的（不能溢出）。
+/// `a_n` and `b_n` must be finite at every order (no overflow).
 #[test]
 fn mie_coefficients_stay_finite() {
     for x in [0.1, 1.0, 5.0, 20.0] {
@@ -282,14 +282,14 @@ fn mie_coefficients_stay_finite() {
             let b = mie_coefficient_b(m, x, n).unwrap();
             assert!(a.is_finite(), "a_{n} at x={x} not finite: {a:?}");
             assert!(b.is_finite(), "b_{n} at x={x} not finite: {b:?}");
-            // 米氏系数的模不应超过 1（能量守恒的上界）。
+            // The magnitude of a Mie coefficient should not exceed 1 (the energy-conservation bound).
             assert!(a.abs() <= 1.5, "|a_{n}| at x={x} = {} > 1.5", a.abs());
             assert!(b.abs() <= 1.5, "|b_{n}| at x={x} = {} > 1.5", b.abs());
         }
     }
 }
 
-/// 大尺寸参数时，消光效率应趋近 2（消光佯谬）。
+/// For large size parameters the extinction efficiency should approach 2 (the extinction paradox).
 ///
 /// `Q_ext = (2/x²)·Σ(2n+1)·Re(a_n + b_n)`。
 #[test]
@@ -304,7 +304,7 @@ fn extinction_efficiency_approaches_two() {
             sum += (2 * n + 1) as f64 * (a.re + b.re);
         }
         let q_ext = 2.0 / (x * x) * sum;
-        // 大 x 时 Q_ext → 2（容许较大误差：截断阶数与数值精度都有影响）。
+        // For large x, Q_ext → 2 (a larger error is allowed: both the truncation order and numeric precision matter).
         assert!(
             (q_ext - 2.0).abs() < 0.6,
             "Q_ext at x={x} = {q_ext}, expected ≈2"
@@ -320,13 +320,13 @@ fn mie_coefficients_reject_invalid() {
     assert!(mie_coefficient_a(m, 1.0, 0).is_none(), "n must be >= 1");
     assert!(mie_coefficient_a(m, 1.0, MAX_MIE_ORDER + 1).is_none());
     assert!(mie_coefficient_b(m, 1.0, 0).is_none());
-    // 非法折射率。
+    // Invalid refractive index.
     assert!(mie_coefficient_a(Complex::new(f64::NAN, 0.0), 1.0, 1).is_none());
 }
-/// **光学定理**：无吸收介质下 `Q_ext == Q_sca`。
+/// **Optical theorem**: for a non-absorbing medium `Q_ext == Q_sca`.
 ///
-/// 这是不依赖 `a_n`/`b_n` 具体公式形式的正确性判据 —— 只要系数自洽，
-/// 能量就守恒。
+/// This is a correctness criterion that does not depend on the concrete form of `a_n`/`b_n` - as long as the coefficients are consistent,
+/// energy is conserved.
 #[test]
 fn optical_theorem_holds_for_lossless_media() {
     let m = Complex::from_real(1.33);
@@ -349,9 +349,9 @@ fn optical_theorem_holds_for_lossless_media() {
     }
 }
 
-/// `m = 1`（无折射率对比）时所有系数必须为 0 —— 无对比就无散射。
+/// With `m = 1` (no refractive-index contrast) all coefficients must be 0 - no contrast, no scattering.
 ///
-/// 这是对 `a_n`/`b_n` 组装结构的最强检验：任何一项的系数写错都会破坏它。
+/// This is the strongest test of how `a_n`/`b_n` are assembled: a wrong coefficient in any term breaks it.
 #[test]
 fn unit_refractive_index_gives_zero_coefficients() {
     let m = Complex::from_real(1.0);
@@ -373,10 +373,10 @@ fn unit_refractive_index_gives_zero_coefficients() {
     }
 }
 
-/// `Q_ext` 随折射率单调增长，且 `m → 1` 时趋于 0。
+/// `Q_ext` grows monotonically with the refractive index and tends to 0 as `m → 1`.
 ///
-/// 不需要文献值的自洽判据。如果 `a_n`/`b_n` 的符号或归一化有错，
-/// 单调性通常会被破坏。
+/// A self-consistency criterion that needs no literature values. If the sign or normalization of `a_n`/`b_n` is wrong,
+/// monotonicity is usually broken.
 #[test]
 fn extinction_grows_monotonically_with_refractive_index() {
     let x = 1.0;
@@ -397,16 +397,16 @@ fn extinction_grows_monotonically_with_refractive_index() {
         );
         prev = q_ext;
     }
-    // m → 1 时趋于 0。
+    // Tends to 0 as m → 1.
     let m = Complex::from_real(1.001);
     let a = mie_coefficient_a(m, 1.0, 1).unwrap();
     assert!(a.abs() < 0.01, "near m=1 the coefficient must be tiny");
 }
-// ── 对数导数递推────────────────────────────────────────────────
+// ── Logarithmic-derivative recurrence────────────────────────────────────────────────
 
-/// 对数导数必须满足它的定义 `D_n = psi_n'/psi_n`。
+/// The logarithmic derivative must satisfy its definition `D_n = psi_n'/psi_n`.
 ///
-/// 用已知的遍历：`D_1(x) = (2x/3)/(x²/3)` 在小 `x` 时 ≈ `2/x`。
+/// Using the known value: `D_1(x) = (2x/3)/(x²/3)` is ≈ `2/x` for small `x`.
 #[test]
 fn logarithmic_derivative_matches_definition() {
     for x in [0.5, 2.0, 8.0] {
@@ -428,7 +428,7 @@ fn logarithmic_derivative_matches_definition() {
     }
 }
 
-/// 小 `x` 时 `D_1 ≈ 2/x`。
+/// For small `x`, `D_1 ≈ 2/x`.
 #[test]
 fn logarithmic_derivative_has_the_small_x_limit() {
     let d = logarithmic_derivative_series(Complex::from_real(0.01), 1).unwrap();
@@ -437,9 +437,9 @@ fn logarithmic_derivative_has_the_small_x_limit() {
     assert!((d[1].re - expect).abs() <= expect * 1e-6);
 }
 
-/// **大 `|z|` 时米氏系数仍然有限且有理** —— 这是换用对数导数递推的理由。
+/// **For large `|z|` the Mie coefficients stay finite and well-behaved** - the reason for switching to the logarithmic-derivative recurrence.
 ///
-/// 旧的复数幂级数在 `|z| > 50` 时相消失精。这里测到 `x = 200`。
+/// The old complex power series lost all phase precision for `|z| > 50`. Here `x = 200` is tested.
 #[test]
 fn mie_coefficients_stay_sane_at_large_size_parameter() {
     let m = Complex::new(1.33, 0.001);
@@ -458,12 +458,12 @@ fn mie_coefficients_stay_sane_at_large_size_parameter() {
         }
         q_ext *= 2.0 / (x * x);
         q_sca *= 2.0 / (x * x);
-        // 大颗粒：消光效率趋近 2（消光佯谬）。
+        // Large particles: the extinction efficiency approaches 2 (the extinction paradox).
         assert!(
             (q_ext - 2.0).abs() < 0.7,
             "Q_ext at x={x} = {q_ext}, expected ≈2"
         );
-        // 有吸收时 Q_sca < Q_ext，且都不能为负。
+        // With absorption Q_sca < Q_ext, and neither may be negative.
         assert!(q_sca >= 0.0 && q_sca <= q_ext + 1e-12);
     }
 }

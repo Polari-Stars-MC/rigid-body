@@ -15,6 +15,8 @@
 //! strand is a chain of point masses joined by XPBD distance constraints, and
 //! collision proxies are built through the existing per-particle mechanism.
 
+use crate::rapier::ffi::types::world_mut;
+
 use rapier3d::math::Vector;
 
 use crate::rapier::error::{
@@ -98,7 +100,7 @@ pub extern "C" fn rope_knot_create(
     density: f64,
 ) -> u32 {
     ffi_guard(u32::MAX, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return u32::MAX;
         };
@@ -203,7 +205,7 @@ pub extern "C" fn rope_knot_build(
     end: Vec3,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -397,7 +399,7 @@ fn set_proxy_friction(world: &mut WorldHandle, id: u32, friction: f64) {
 #[unsafe(no_mangle)]
 pub extern "C" fn rope_knot_set_wind(world: *mut WorldHandle, id: u32, wind: Vec3) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -439,7 +441,7 @@ pub extern "C" fn rope_knot_set_wind(world: *mut WorldHandle, id: u32, wind: Vec
 #[unsafe(no_mangle)]
 pub extern "C" fn rope_knot_remove(world: *mut WorldHandle, id: u32) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -489,7 +491,7 @@ pub extern "C" fn rope_knot_strand_soft_body(
     strand_index: u32,
 ) -> u32 {
     ffi_guard(u32::MAX, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return u32::MAX;
         };

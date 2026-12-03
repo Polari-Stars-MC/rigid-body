@@ -1,10 +1,10 @@
-//! Ludwig Prandtl —— 贡献目录与公式实现。
+//! Ludwig Prandtl — contribution catalogue and formula implementations.
 //!
-//! 边界层理论、普朗特数为代表公式。不引入 Rapier / `WorldHandle`。
+//! Boundary-layer theory and the Prandtl number are the representative formulas. It does not touch Rapier / `WorldHandle`.
 
 use super::ScientistRecord;
 
-/// 本科学家的贡献记录。
+/// Contribution record of this scientist.
 #[allow(dead_code)]
 pub const SCIENTIST: ScientistRecord = ScientistRecord {
     id: "ludwig_prandtl",
@@ -17,7 +17,7 @@ pub const SCIENTIST: ScientistRecord = ScientistRecord {
     key_constants: "Prandtl number Pr = ν/α",
 };
 
-/// 该科学家名下的公式实现。
+/// Formula implementations under this scientist's name.
 pub mod formulas {
     use crate::math::finite_positive;
 
@@ -50,6 +50,9 @@ pub mod formulas {
     /// ```text
     /// Pr = nu / alpha
     /// ```
+    // NOTE: diverges from `scientists/joseph_fourier.rs` (and the identical
+    // `lord_kelvin` copy it forwards to), which uses Pr = cp·μ/k. This one is the
+    // diffusivity form Pr = ν/α. Not merged: the inputs are not the same quantity.
     pub fn prandtl_number(momentum_diffusivity: f64, thermal_diffusivity: f64) -> Option<f64> {
         if !finite_positive(momentum_diffusivity) || !finite_positive(thermal_diffusivity) {
             return None;

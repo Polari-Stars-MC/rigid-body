@@ -1,3 +1,5 @@
+use crate::rapier::ffi::types::world_mut;
+
 use std::slice;
 
 use rapier3d::prelude::{ColliderBuilder, FixedJointBuilder, RigidBodyBuilder, Vector};
@@ -303,7 +305,7 @@ pub extern "C" fn world_replace_body_with_fracture_fragments(
     out_report: *mut FractureReplaceReport,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -353,6 +355,10 @@ pub extern "C" fn world_replace_body_with_fracture_fragments(
                 .angvel(source_angvel)
                 .build();
             let body_handle = world.inner.bodies.insert(body);
+            world
+                .inner
+                .live_bodies
+                .insert(crate::rapier::ffi::pack_rigid_body_handle(body_handle));
             let collider = ColliderBuilder::cuboid(
                 fragment.half_extents.x,
                 fragment.half_extents.y,
@@ -384,6 +390,12 @@ pub extern "C" fn world_replace_body_with_fracture_fragments(
                     .inner
                     .impulse_joints
                     .insert(body1, body2, builder.build(), true);
+                // Registry insert so the joint is addressable from this world
+                // only; see `PhysicsWorld::live_joints`.
+                world
+                    .inner
+                    .live_joints
+                    .insert(pack_impulse_joint_handle(joint));
                 out_joints[i - 1] = pack_impulse_joint_handle(joint);
                 joint_count += 1;
             }

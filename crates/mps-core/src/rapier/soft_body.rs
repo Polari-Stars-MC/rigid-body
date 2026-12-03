@@ -1,10 +1,10 @@
-//! Skeletal soft-body support (Phase 1, route A) — composition layer.
+//! Skeletal soft-body support (Phase 1, route A) —composition layer.
 //!
 //! A **skeletal soft body** is a chain/tree of rigid-body "nodes" connected by
 //! spring joints. This is the cheapest soft-body formulation: it reuses the
 //! existing rigid-body solver + impulse-joint machinery unchanged, and expresses
 //! softness entirely through joint springs (`stiffness`/`damping`). No new physics
-//! is invented — we only *compose* the already-exposed FFI primitives:
+//! is invented —we only *compose* the already-exposed FFI primitives:
 //!
 //! * `rigid_body_builder_create` / `rigid_body_builder_build` / `world_insert_rigid_body`
 //! * `collider_builder_create_sphere` / `collider_builder_build` / `world_insert_collider_with_parent`
@@ -25,8 +25,10 @@
 //! Phase 2 (mass-spring) and Phase 3 (deformable mesh) layer on top of this with
 //! point-mass + `SoftBody` structures; this module is the route-A entry point.
 
+use crate::rapier::ffi::types::{world_mut, world_ref};
+
 use crate::rapier::error::{
-    ERR_CAPACITY, ERR_INTERNAL, ERR_INVALID_ARGUMENT, ERR_NOT_FOUND, ERR_NULL_POINTER, ERR_OK,
+    ERR_CAPACITY, ERR_INTERNAL, ERR_INVALID_ARGUMENT, ERR_NOT_FOUND, ERR_NULL_POINTER,
     ERR_UNSUPPORTED, clear_error, ffi_guard, set_error,
 };
 use crate::rapier::ffi::{
@@ -53,7 +55,7 @@ use std::collections::HashSet;
 #[derive(Clone)]
 // Written by `soft_body_set_vertex_weights` (and mirrored into
 // `soft_data::VertexSkin`), consumed once the LBS skinning pass in the solver
-// lands — fields intentionally retained until then.
+// lands —fields intentionally retained until then.
 #[allow(dead_code)]
 pub(crate) struct VertexSkin {
     pub bone_idx: [u32; 4],
@@ -234,7 +236,7 @@ pub extern "C" fn soft_chain_create(
     damping: f64,
 ) -> u32 {
     ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return 0;
         };
@@ -345,7 +347,7 @@ pub extern "C" fn soft_chain_node_handles(
     capacity: u32,
 ) -> u32 {
     ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return 0;
         };
@@ -370,21 +372,30 @@ pub extern "C" fn soft_chain_node_handles(
 
 // ── Phase 4: Minecraft voxel → soft-body + terrain-gravity coupling ──────────
 //
-// Phase 4 把软体接到 Minecraft 联动链路上：
-// * `soft_body_voxel_build`：把一个 `VoxelGrid`（Minecraft 区块）转成质点-弹簧软体——
-//   每个实心方块中心放一个质点，面相邻实心方块之间连弹簧（Phase 2 mass-spring 力，
-//   走 `SoftBody::add_spring`；自由质点由 `SoftBody::step` 独立积分，绑定质点走
-//   Phase 2 的 force_containers 力路由）。软体插入 `world.inner.soft_bodies`
-//   （Phase 0b 接入点），由 `world_step` 统一推进。
-// * `soft_body_set_gravity`：设置软体的每体常量加速度（地形重力耦合钩子）。调用方
-//   每步用 `terrain_gravity_acceleration` 采样后写入此处，软体即吃到行星/球体引力。
+// Phase 4 wires soft bodies into the Minecraft link-up chain:
+// * `soft_body_voxel_build`: turns a `VoxelGrid` (a Minecraft chunk) into a
+//   point-mass / spring soft body — one particle at the centre of every solid
+//   block, and a spring between face-adjacent solid blocks (Phase 2 mass-spring
+//   forces, via `SoftBody::add_spring`; free particles are integrated on their
+//   own by `SoftBody::step`, bound particles go through the Phase 2
+//   force_containers force routing). The soft body is inserted into
+//   `world.inner.soft_bodies` (the Phase 0b hook-in point) and advanced by
+//   `world_step`.
+// * `soft_body_set_gravity`: sets the per-body constant acceleration of a soft
+//   body (the terrain-gravity coupling hook). The caller samples
+//   `terrain_gravity_acceleration` every step and writes it here, so the soft
+//   body feels planetary / spherical gravity.
 //
-// 区块破坏 → 软体更新：调用方先改 `VoxelGrid` 再重建软体（或后续接 Phase 2 的删边）；
-// 本 MVP 提供从 voxel 生成软体的入口，破坏联动在 Minecraft 侧删 cell 后重建即可。
+// Chunk destruction → soft-body update: the caller first edits the `VoxelGrid`
+// and rebuilds the soft body (or later hooks up the Phase 2 edge deletion). This
+// MVP provides the voxel→soft-body entry point; the destruction interlock simply
+// rebuilds after the Minecraft side deletes the cell.
 //
-// 注意：`anvilkit` entity→SoftBody 联动（Phase 4 第三项）依赖 `anvilkit-bridge`
-// feature，而该 feature 当前 `--all-features` 下有既存编译错误，故本 MVP 不含
-// anvilkit 路径；voxel + 地形重力两条可独立验证，无需 anvilkit。
+// Note: the `anvilkit` entity→SoftBody interlock (the third Phase 4 item)
+// depends on the `anvilkit-bridge` feature, which currently has pre-existing
+// compile errors under `--all-features`, so this MVP leaves out the anvilkit
+// path; the voxel and terrain-gravity items can be verified independently,
+// without anvilkit.
 
 /// Build a mass-spring soft body from a `VoxelGrid` (Minecraft chunk).
 ///
@@ -397,7 +408,7 @@ pub extern "C" fn soft_chain_node_handles(
 /// # Parameters
 /// * `voxels` — flat `size_x * size_y * size_z` array, indexing `x + size_x*(z +
 ///   size_z*y)`; non-zero = solid.
-/// * `size_x/y/z` — grid dimensions (each > 0, product ≤ `voxels.len()`).
+/// * `size_x/y/z` — grid dimensions (each > 0, product ≥ `voxels.len()`).
 /// * `voxel_size` — world-space size of one cell edge (uniform; > 0).
 /// * `origin` — world-space position of the (0,0,0) cell corner.
 /// * `particle_mass` — mass of each solid-cell particle (> 0).
@@ -428,7 +439,7 @@ pub extern "C" fn soft_body_voxel_build(
     pin_boundary: Bool,
 ) -> u32 {
     ffi_guard(u32::MAX, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return u32::MAX;
         };
@@ -567,7 +578,7 @@ pub extern "C" fn soft_body_voxel_build(
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_set_gravity(world: *mut WorldHandle, id: u32, gravity: Vec3) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -589,9 +600,9 @@ pub extern "C" fn soft_body_set_gravity(world: *mut WorldHandle, id: u32, gravit
 // ── Phase 7: wind / air-resistance + sleeping + diagnostics ───────────────
 //
 // Shared soft-body mechanisms:
-//   * `SoftBody::apply_wind(accel, drag)` / `clear_wind()` — external force.
-//   * `SoftBodySet::sleep/wake/is_sleeping` — coarse sleep state (skips step).
-//   * `SoftBody::kinetic_energy()` / `total_volume()` — scalar diagnostics.
+//   * `SoftBody::apply_wind(accel, drag)` / `clear_wind()` —external force.
+//   * `SoftBodySet::sleep/wake/is_sleeping` —coarse sleep state (skips step).
+//   * `SoftBody::kinetic_energy()` / `total_volume()` —scalar diagnostics.
 
 /// Phase 7: enable a uniform wind / air-resistance field on a soft body.
 ///
@@ -613,7 +624,7 @@ pub extern "C" fn soft_body_apply_wind(
     drag: f64,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -642,7 +653,7 @@ pub extern "C" fn soft_body_apply_wind(
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_clear_wind(world: *mut WorldHandle, id: u32) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -659,22 +670,26 @@ pub extern "C" fn soft_body_clear_wind(world: *mut WorldHandle, id: u32) -> Bool
 
 // ── Phase 28: clear/disabling variants for the *set_* material toggles ──────
 //
-// fork 的 `SoftBody` 给每个可开/关材料行为都配了一个 `clear_*` 方法（`clear_pressure`
-// / `clear_self_collision` / `clear_cross_collision` / `clear_volume_conservation` /
-// `clear_cohesion`），但此前只导出了 `clear_wind`。本组补齐其余 5 个关闭变体：
-// 调用方不必把参数设成「0/负」去碰运气关掉，直接显式 disable，测试与联动逻辑更清楚。
+// The fork's `SoftBody` pairs every switchable material behaviour with a
+// `clear_*` method (`clear_pressure` / `clear_self_collision` /
+// `clear_cross_collision` / `clear_volume_conservation` / `clear_cohesion`), but
+// only `clear_wind` used to be exported. This group fills in the remaining 5
+// disabling variants: callers no longer have to set a parameter to "0/negative"
+// and hope the feature turns off — they disable it explicitly, which keeps the
+// tests and the interlock logic clearer.
 
-/// Phase 28 — 关闭内部气压（等同 `pressure = None`，气球瘪掉）。
+/// Phase 28 — disable the internal pressure (equivalent to `pressure = None`;
+/// the balloon deflates).
 ///
 /// # Returns
-/// `Bool::TRUE` 成功；`id` 未知 / world 为 null 返回 `Bool::FALSE`。
+/// `Bool::TRUE` on success; `Bool::FALSE` when `id` is unknown / world is null.
 ///
 /// # Safety
-/// `world` 必须有效。
+/// `world` must be valid.
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_clear_pressure(world: *mut WorldHandle, id: u32) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -689,17 +704,18 @@ pub extern "C" fn soft_body_clear_pressure(world: *mut WorldHandle, id: u32) -> 
     })
 }
 
-/// Phase 28 — 关闭自碰撞（等同 `self_collision = None`，无摩擦）。
+/// Phase 28 — disable self-collision (equivalent to `self_collision = None`, no
+/// friction).
 ///
 /// # Returns
-/// `Bool::TRUE` 成功；`id` 未知 / world 为 null 返回 `Bool::FALSE`。
+/// `Bool::TRUE` on success; `Bool::FALSE` when `id` is unknown / world is null.
 ///
 /// # Safety
-/// `world` 必须有效。
+/// `world` must be valid.
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_clear_self_collision(world: *mut WorldHandle, id: u32) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -714,17 +730,18 @@ pub extern "C" fn soft_body_clear_self_collision(world: *mut WorldHandle, id: u3
     })
 }
 
-/// Phase 28 — 关闭跨体（软软）碰撞（等同 `cross_collision = None`，无摩擦）。
+/// Phase 28 — disable cross-body (soft-soft) collision (equivalent to
+/// `cross_collision = None`, no friction).
 ///
 /// # Returns
-/// `Bool::TRUE` 成功；`id` 未知 / world 为 null 返回 `Bool::FALSE`。
+/// `Bool::TRUE` on success; `Bool::FALSE` when `id` is unknown / world is null.
 ///
 /// # Safety
-/// `world` 必须有效。
+/// `world` must be valid.
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_clear_cross_collision(world: *mut WorldHandle, id: u32) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -739,17 +756,18 @@ pub extern "C" fn soft_body_clear_cross_collision(world: *mut WorldHandle, id: u
     })
 }
 
-/// Phase 28 — 关闭体积守恒约束（等同 `volume_conservation = None`，blob 可随意压缩）。
+/// Phase 28 — disable the volume-conservation constraint (equivalent to
+/// `volume_conservation = None`; the blob may be compressed freely).
 ///
 /// # Returns
-/// `Bool::TRUE` 成功；`id` 未知 / world 为 null 返回 `Bool::FALSE`。
+/// `Bool::TRUE` on success; `Bool::FALSE` when `id` is unknown / world is null.
 ///
 /// # Safety
-/// `world` 必须有效。
+/// `world` must be valid.
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_clear_volume_conservation(world: *mut WorldHandle, id: u32) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -767,53 +785,62 @@ pub extern "C" fn soft_body_clear_volume_conservation(world: *mut WorldHandle, i
     })
 }
 
-/// # Phase 29 — 开启四面体 corotated 线性弹性(旋转不变形状匹配)
+/// # Phase 29 — enable tetrahedral corotated linear elasticity (rotation-invariant shape matching)
 ///
-/// 每个 XPBD 迭代里,在体积约束之后,把每个四面体向其 rest 形状的最优旋转
-/// 匹配(polar 分解 shape matching)投影,提供旋转不变的线弹性偏应变回复。
-/// rest 形状在调用时刻从当前质点位置快照(在未形变网格上开启)。
-/// `stiffness` 为逐迭代松弛系数,取值 `(0, 1]`。
+/// In every XPBD iteration, after the volume constraint, each tetrahedron is
+/// projected towards the best rotation of its rest shape (polar-decomposition
+/// shape matching), which provides rotation-invariant linear-elastic deviatoric
+/// strain recovery. The rest shape is snapshotted from the current particle
+/// positions at call time (enable it on an undeformed mesh).
+/// `stiffness` is the per-iteration relaxation factor, taking values in `(0, 1]`.
 ///
 /// # Returns
-/// `Bool::TRUE` 成功开启;`id` 未知 / world 为 null / `stiffness` 非法(非有限、<=0、>1) → `Bool::FALSE`。
+/// `Bool::TRUE` when enabled; `id` unknown / world is null / `stiffness` invalid
+/// (non-finite, <=0, >1) → `Bool::FALSE`.
 ///
 /// # Safety
-/// `world` 必须有效;`stiffness` 需为有限且 `0 < stiffness <= 1`。
+/// `world` must be valid; `stiffness` must be finite and `0 < stiffness <= 1`.
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_set_corotated(
     world: *mut WorldHandle,
     id: u32,
     stiffness: f64,
 ) -> Bool {
-    // Shim ( 迁移第 2 步): 转发到通用属性通道。
+    // Shim (migration step 2): forwards to the generic property channel.
     //
-    // 这个入口的**签名、失败哨兵、错误码语义都不变**，只是实现改成一行转发。
-    // 它和 `soft_body_set_param(world, id, SOFT_PARAM_COROTATED, stiffness)`
-    // 现在是同一段代码，所以"新旧等价"从测试断言变成了实现事实。
+    // The **signature, failure sentinel and error-code semantics of this entry
+    // point do not change**; only the implementation became a one-line forward.
+    // It is now the same code as
+    // `soft_body_set_param(world, id, SOFT_PARAM_COROTATED, stiffness)`, so
+    // "old and new are equivalent" turned from a test assertion into an
+    // implementation fact.
     //
-    // 校验（`0 < stiffness <= 1`）仍由 `SoftBody::set_corotated` 自己完成，
-    // 通道不重复校验 —— 否则两条路径会有两种结论。
+    // Validation (`0 < stiffness <= 1`) is still done by
+    // `SoftBody::set_corotated` itself; the channel does not validate a second
+    // time — otherwise the two paths could reach two different conclusions.
     //
-    // 外层保留 `ffi_guard`：`verify_ffi_guard` 要求每个 `extern "C"` 入口
-    // 直接包含它，而不是依赖被调用者内部的守卫。
+    // The outer `ffi_guard` is kept: `verify_ffi_guard` requires every
+    // `extern "C"` entry point to contain it directly instead of relying on a
+    // guard inside the callee.
     ffi_guard(Bool::FALSE, || {
         soft_body_set_param(world, id, SOFT_PARAM_COROTATED, stiffness)
     })
 }
 
-/// # Phase 29 — 关闭 corotated 线性弹性
+/// # Phase 29 — disable corotated linear elasticity
 ///
-/// 等同 `corotated = None`;体积约束等其他特性不受影响。
+/// Equivalent to `corotated = None`; the volume constraint and the other features
+/// are unaffected.
 ///
 /// # Returns
-/// `Bool::TRUE` 成功关闭;`id` 未知 / world 为 null → `Bool::FALSE`。
+/// `Bool::TRUE` when disabled; `id` unknown / world is null → `Bool::FALSE`.
 ///
 /// # Safety
-/// `world` 必须有效。
+/// `world` must be valid.
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_clear_corotated(world: *mut WorldHandle, id: u32) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -828,47 +855,54 @@ pub extern "C" fn soft_body_clear_corotated(world: *mut WorldHandle, id: u32) ->
     })
 }
 
-/// # Phase 30 — 开启 Neo-Hookean 对数体积能量
+/// # Phase 30 — enable the Neo-Hookean logarithmic volume energy
 ///
-/// 每个 XPBD 迭代里，四面体体积约束改用非线性残差 `C = ln(V/V₀)`
-/// (J 下限 1e-6 保持有限)，compliance = `stiffness/dt²`。对数形式使体积抵抗
-/// 随压缩无界增长(物理正确的不可压缩性)，取代线性 `V − V₀` 的有限推回。
-/// 开启时覆盖 `volume_conservation` 的 compliance;关闭后回退线性体积约束。
+/// In every XPBD iteration the tetrahedral volume constraint switches to the
+/// non-linear residual `C = ln(V/V₀)` (with the lower bound 1e-6 on J to keep it
+/// finite), compliance = `stiffness/dt²`. The logarithmic form makes the volume
+/// resistance grow without bound under compression (physically correct
+/// incompressibility) instead of the bounded push-back of the linear `V − V₀`.
+/// Enabling it overrides the compliance of `volume_conservation`; disabling it
+/// falls back to the linear volume constraint.
 ///
 /// # Returns
-/// `Bool::TRUE` 成功开启;`id` 未知 / world 为 null / `stiffness` 非法(非有限、负数) → `Bool::FALSE`。
+/// `Bool::TRUE` when enabled; `id` unknown / world is null / `stiffness` invalid
+/// (non-finite, negative) → `Bool::FALSE`.
 ///
 /// # Safety
-/// `world` 必须有效;`stiffness` 需为有限非负值。
+/// `world` must be valid; `stiffness` must be finite and non-negative.
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_set_neo_hookean(
     world: *mut WorldHandle,
     id: u32,
     stiffness: f64,
 ) -> Bool {
-    // Shim ( 迁移第 2 步): 转发到通用属性通道。签名、失败哨兵、
-    // 错误码都不变；值域校验仍由 `soft_data` 的 setter 自己完成。
+    // Shim (migration step 2): forwards to the generic property channel. The
+    // signature, the failure sentinel and the error codes are unchanged; range
+    // validation is still done by the `soft_data` setter itself.
     //
-    // 外层保留 `ffi_guard`：`verify_ffi_guard` 要求每个 `extern "C"` 入口
-    // 直接包含它，而不是依赖被调用者内部的守卫。
+    // The outer `ffi_guard` is kept: `verify_ffi_guard` requires every
+    // `extern "C"` entry point to contain it directly instead of relying on a
+    // guard inside the callee.
     ffi_guard(Bool::FALSE, || {
         soft_body_set_param(world, id, SOFT_PARAM_NEO_HOOKEAN, stiffness)
     })
 }
 
-/// # Phase 30 — 关闭 Neo-Hookean 体积能量
+/// # Phase 30 — disable the Neo-Hookean volume energy
 ///
-/// 等同 `neo_hookean = None`;体积约束回退线性残差 + `volume_conservation` compliance。
+/// Equivalent to `neo_hookean = None`; the volume constraint falls back to the
+/// linear residual + the `volume_conservation` compliance.
 ///
 /// # Returns
-/// `Bool::TRUE` 成功关闭;`id` 未知 / world 为 null → `Bool::FALSE`。
+/// `Bool::TRUE` when disabled; `id` unknown / world is null → `Bool::FALSE`.
 ///
 /// # Safety
-/// `world` 必须有效。
+/// `world` must be valid.
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_clear_neo_hookean(world: *mut WorldHandle, id: u32) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -883,34 +917,41 @@ pub extern "C" fn soft_body_clear_neo_hookean(world: *mut WorldHandle, id: u32) 
     })
 }
 
-/// Phase 31 — 设置软体全局主动应变激活系数 γ∈[0,1]（「肌肉收缩」等级）。
+/// Phase 31 — set the global active-strain activation factor of a soft body,
+/// γ∈[0,1] (the "muscle contraction" level).
 ///
-/// 每条弹簧/距离约束的有效静止长度变为 `rest * (1 - γ)`，正值主动把两端拉近。
-/// 非有限值被忽略（无操作）。`0` 为被动基线。
+/// The effective rest length of every spring / distance constraint becomes
+/// `rest * (1 - γ)`; a positive value actively pulls both ends together.
+/// Non-finite values are ignored (no-op). `0` is the passive baseline.
 ///
 /// # Returns
-/// `Bool::TRUE` 总是成功（除非 world 为 null 或 id 未知返回 `Bool::FALSE`）。
+/// `Bool::TRUE` always succeeds (except that an unknown `id` or a null world
+/// returns `Bool::FALSE`).
 ///
 /// # Safety
-/// `world` 必须有效。
+/// `world` must be valid.
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_set_activation(world: *mut WorldHandle, id: u32, gamma: f64) -> Bool {
-    // Shim ( 迁移第 2 步): 转发到通用属性通道。签名、失败哨兵、
-    // 错误码都不变；值域校验仍由 `soft_data` 的 setter 自己完成。
+    // Shim (migration step 2): forwards to the generic property channel. The
+    // signature, the failure sentinel and the error codes are unchanged; range
+    // validation is still done by the `soft_data` setter itself.
     //
-    // 外层保留 `ffi_guard`：`verify_ffi_guard` 要求每个 `extern "C"` 入口
-    // 直接包含它，而不是依赖被调用者内部的守卫。
+    // The outer `ffi_guard` is kept: `verify_ffi_guard` requires every
+    // `extern "C"` entry point to contain it directly instead of relying on a
+    // guard inside the callee.
     ffi_guard(Bool::FALSE, || {
         soft_body_set_param(world, id, SOFT_PARAM_ACTIVATION, gamma)
     })
 }
 
-/// Phase 31 — 设置单条弹簧（按 `add_spring` 返回的索引）的主动应变激活系数。
+/// Phase 31 — set the active-strain activation factor of a single spring
+/// (by the index returned by `add_spring`).
 ///
-/// 越界 / 非有限 / 不在 [0,1] 的 `activation` 被拒绝，返回 `Bool::FALSE`。
+/// An out-of-range / non-finite `activation`, or one outside [0,1], is rejected
+/// and returns `Bool::FALSE`.
 ///
 /// # Safety
-/// `world` 必须有效。
+/// `world` must be valid.
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_set_spring_activation(
     world: *mut WorldHandle,
@@ -919,7 +960,7 @@ pub extern "C" fn soft_body_set_spring_activation(
     activation: f64,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -941,12 +982,14 @@ pub extern "C" fn soft_body_set_spring_activation(
     })
 }
 
-/// Phase 31 — 设置单条距离约束（按 `add_distance_constraint` 返回的索引）的主动应变激活系数。
+/// Phase 31 — set the active-strain activation factor of a single distance
+/// constraint (by the index returned by `add_distance_constraint`).
 ///
-/// 越界 / 非有限 / 不在 [0,1] 的 `activation` 被拒绝，返回 `Bool::FALSE`。
+/// An out-of-range / non-finite `activation`, or one outside [0,1], is rejected
+/// and returns `Bool::FALSE`.
 ///
 /// # Safety
-/// `world` 必须有效。
+/// `world` must be valid.
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_set_distance_constraint_activation(
     world: *mut WorldHandle,
@@ -955,7 +998,7 @@ pub extern "C" fn soft_body_set_distance_constraint_activation(
     activation: f64,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -980,13 +1023,15 @@ pub extern "C" fn soft_body_set_distance_constraint_activation(
     })
 }
 
-/// Phase 32 — 设置单条距离约束（按 `add_distance_constraint` 返回的索引）的肌肉
-/// 纤维走向 `dir = (dx, dy, dz)`。非零向量被归一化后作为主动收缩方向（各向异性
-/// 驱动）；全零向量清除纤维（退回沿边收缩）。返回 `Bool::FALSE` 表示 `id` 未知 /
-/// 索引越界 / 向量非有限。
+/// Phase 32 — set the muscle fibre direction `dir = (dx, dy, dz)` of a single
+/// distance constraint (by the index returned by `add_distance_constraint`). A
+/// non-zero vector is normalised and used as the active contraction direction
+/// (anisotropic actuation); an all-zero vector clears the fibre (falling back to
+/// contraction along the edge). `Bool::FALSE` means `id` unknown / index out of
+/// range / vector non-finite.
 ///
 /// # Safety
-/// `world` 必须有效。
+/// `world` must be valid.
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_set_fibre_direction(
     world: *mut WorldHandle,
@@ -997,7 +1042,7 @@ pub extern "C" fn soft_body_set_fibre_direction(
     dz: f64,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -1024,12 +1069,13 @@ pub extern "C" fn soft_body_set_fibre_direction(
     })
 }
 
-/// Phase 32 — 设置单条弹簧（按 `add_spring` 返回的索引）的肌肉纤维走向，语义同
-/// `soft_body_set_fibre_direction`。返回 `Bool::FALSE` 表示 `id` 未知 / 索引越界 /
-/// 向量非有限。
+/// Phase 32 — set the muscle fibre direction of a single spring (by the index
+/// returned by `add_spring`); semantics as in
+/// `soft_body_set_fibre_direction`. `Bool::FALSE` means `id` unknown / index out
+/// of range / vector non-finite.
 ///
 /// # Safety
-/// `world` 必须有效。
+/// `world` must be valid.
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_set_spring_fibre_direction(
     world: *mut WorldHandle,
@@ -1040,7 +1086,7 @@ pub extern "C" fn soft_body_set_spring_fibre_direction(
     dz: f64,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -1070,17 +1116,18 @@ pub extern "C" fn soft_body_set_spring_fibre_direction(
     })
 }
 
-/// Phase 28 — 关闭黏连/可撕 glue（等同 `cohesion = None`，不再互相吸附）。
+/// Phase 28 — disable cohesion / tearable glue (equivalent to `cohesion = None`;
+/// bodies no longer stick to each other).
 ///
 /// # Returns
-/// `Bool::TRUE` 成功；`id` 未知 / world 为 null 返回 `Bool::FALSE`。
+/// `Bool::TRUE` on success; `Bool::FALSE` when `id` is unknown / world is null.
 ///
 /// # Safety
-/// `world` 必须有效。
+/// `world` must be valid.
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_clear_cohesion(world: *mut WorldHandle, id: u32) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -1110,7 +1157,7 @@ pub extern "C" fn soft_body_clear_cohesion(world: *mut WorldHandle, id: u32) -> 
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_set_backend(world: *mut WorldHandle, mode: u32) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "soft_body_set_backend: world is null");
             return Bool::FALSE;
         };
@@ -1145,7 +1192,7 @@ pub extern "C" fn soft_body_set_backend(world: *mut WorldHandle, mode: u32) -> B
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_sleep(world: *mut WorldHandle, id: u32) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -1170,7 +1217,7 @@ pub extern "C" fn soft_body_sleep(world: *mut WorldHandle, id: u32) -> Bool {
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_wake(world: *mut WorldHandle, id: u32) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -1195,7 +1242,7 @@ pub extern "C" fn soft_body_wake(world: *mut WorldHandle, id: u32) -> Bool {
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_is_sleeping(world: *const WorldHandle, id: u32) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -1220,7 +1267,7 @@ pub extern "C" fn soft_body_is_sleeping(world: *const WorldHandle, id: u32) -> B
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_kinetic_energy(world: *const WorldHandle, id: u32) -> f64 {
     ffi_guard(0.0, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return 0.0;
         };
@@ -1247,7 +1294,7 @@ pub extern "C" fn soft_body_kinetic_energy(world: *const WorldHandle, id: u32) -
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_total_volume(world: *const WorldHandle, id: u32) -> f64 {
     ffi_guard(0.0, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return 0.0;
         };
@@ -1261,19 +1308,23 @@ pub extern "C" fn soft_body_total_volume(world: *const WorldHandle, id: u32) -> 
     })
 }
 
-/// # Phase 8 — 锚定软体任意质点到刚体
+/// # Phase 8 — anchor any soft-body particle to a rigid body
 ///
-/// 把 `id` 软体的第 `particle` 号质点绑定到刚体 `body`，使其刚性跟随该刚体的
-/// 平移/旋转。`attach_point` 为绑点世界坐标（通常用该质点当前位置）；函数内部
-/// 把它换算成刚体局部坐标存储，故跟随刚体运动时不会漂移。绑定后该质点停止本地
-/// 积分，其弹簧/阻尼力改由 `SoftBodySet::write_spring_forces` 路由进刚体的
-/// `force_containers`（软体拖动刚体）。
+/// Binds particle number `particle` of soft body `id` to rigid body `body` so it
+/// follows that body's translation/rotation rigidly. `attach_point` is the world
+/// position of the bind point (usually the particle's current position); the
+/// function converts it to body-local coordinates internally, so it does not
+/// drift while following the body. After binding, the particle stops integrating
+/// locally and its spring/damping forces are routed into the body's
+/// `force_containers` by `SoftBodySet::write_spring_forces` (the soft body drags
+/// the rigid body).
 ///
 /// # Returns
-/// `Bool::TRUE` 成功；`particle` 越界 / `body` 不存在 / world 为 null 返回 `Bool::FALSE`。
+/// `Bool::TRUE` on success; `Bool::FALSE` when `particle` is out of range /
+/// `body` does not exist / world is null.
 ///
 /// # Safety
-/// `world` 必须有效；`attach_point` 各分量需为有限值。
+/// `world` must be valid; every component of `attach_point` must be finite.
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_attach_particle(
     world: *mut WorldHandle,
@@ -1283,7 +1334,7 @@ pub extern "C" fn soft_body_attach_particle(
     attach_point: Vec3,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -1321,16 +1372,18 @@ pub extern "C" fn soft_body_attach_particle(
     })
 }
 
-/// # Phase 8 — 解除质点与刚体的锚定
+/// # Phase 8 — release a particle from its rigid-body anchor
 ///
-/// 把 `id` 软体的第 `particle` 号质点从任何已绑定刚体上解绑，恢复为自由（本地积分）
-/// 质点。已自由则视为成功（幂等）。
+/// Unbinds particle number `particle` of soft body `id` from any bound rigid body
+/// and restores it as a free (locally integrated) particle. An already free
+/// particle counts as success (idempotent).
 ///
 /// # Returns
-/// `Bool::TRUE` 成功（含已自由）；`particle` 越界 / world 为 null 返回 `Bool::FALSE`。
+/// `Bool::TRUE` on success (including already free); `Bool::FALSE` when
+/// `particle` is out of range / world is null.
 ///
 /// # Safety
-/// `world` 必须有效。
+/// `world` must be valid.
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_detach_particle(
     world: *mut WorldHandle,
@@ -1338,7 +1391,7 @@ pub extern "C" fn soft_body_detach_particle(
     particle: u32,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -1363,22 +1416,28 @@ pub extern "C" fn soft_body_detach_particle(
     })
 }
 
-/// # Phase 9 — 设置撕裂阈值（应变阈值）
+/// # Phase 9 — set the tear threshold (strain threshold)
 ///
-/// 把 `id` 软体的撕裂阈值设为 `strain_to_break`（应变 = `(|len| − rest)/rest`，
-/// 即拉伸量相对静止长度的比例）。每步 `step` 开始时，任何应变超过该阈值的**结构边**
-/// （XPBD distance constraint 或 MassSpring spring）会被移除；失去任一结构边的三角形面
-/// 也会被删掉，使撕裂的布料停止渲染破损面。
+/// Sets the tear threshold of soft body `id` to `strain_to_break` (strain =
+/// `(|len| − rest)/rest`, i.e. the stretch relative to the rest length). At the
+/// beginning of every `step`, any **structural edge** (XPBD distance constraint
+/// or MassSpring spring) whose strain exceeds the threshold is removed; triangle
+/// faces that lose any structural edge are deleted as well, so a torn cloth stops
+/// rendering the broken faces.
 ///
-/// - `enabled != 0` 且 `strain_to_break > 0`：开启撕裂（阈值 = `strain_to_break`）。
-/// - `enabled == 0`：关闭撕裂（等同于 `tear_strain = None`，默认）。
-/// - `strain_to_break <= 0`：视为非法，关闭撕裂（避免首步即全撕）。
+/// - `enabled != 0` and `strain_to_break > 0`: tearing on (threshold =
+///   `strain_to_break`).
+/// - `enabled == 0`: tearing off (equivalent to `tear_strain = None`, the
+///   default).
+/// - `strain_to_break <= 0`: treated as invalid, tearing off (so that nothing is
+///   torn apart on the very first step).
 ///
 /// # Returns
-/// `Bool::TRUE` 成功（含关闭）；`id` 未知 / world 为 null 返回 `Bool::FALSE`。
+/// `Bool::TRUE` on success (including disabling); `Bool::FALSE` when `id` is
+/// unknown / world is null.
 ///
 /// # Safety
-/// `world` 必须有效；`strain_to_break` 需为有限值。
+/// `world` must be valid; `strain_to_break` must be finite.
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_set_tear_strain(
     world: *mut WorldHandle,
@@ -1387,7 +1446,7 @@ pub extern "C" fn soft_body_set_tear_strain(
     enabled: u8,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -1414,15 +1473,18 @@ pub extern "C" fn soft_body_set_tear_strain(
     })
 }
 
-/// # Phase 27 — 设置断裂力学撕裂准则（轴向应力阈值）
+/// # Phase 27 — set the fracture-mechanics tear criterion (axial stress threshold)
 ///
-/// 把 `id` 软体的撕裂准则设为 `Stress(threshold)`：任何结构边（XPBD distance
-/// constraint 或 MassSpring spring）的轴向力 `|k·(len − rest)|` 超过 `threshold`
-/// 时断裂。`k` = 弹簧刚度，或 `1/(compliance + ε)`（XPBD 距离约束）。
-/// `enabled == 0` 或 `threshold <= 0` 关闭撕裂（等同于 `tear = None`）。
+/// Sets the tear criterion of soft body `id` to `Stress(threshold)`: any
+/// structural edge (XPBD distance constraint or MassSpring spring) breaks when its
+/// axial force `|k·(len − rest)|` exceeds `threshold`. `k` = the spring stiffness,
+/// or `1/(compliance + ε)` for an XPBD distance constraint.
+/// `enabled == 0` or `threshold <= 0` disables tearing (equivalent to
+/// `tear = None`).
 ///
 /// # Returns
-/// `Bool::TRUE` 成功（含关闭）；`id` 未知 / world 为 null 返回 `Bool::FALSE`。
+/// `Bool::TRUE` on success (including disabling); `Bool::FALSE` when `id` is
+/// unknown / world is null.
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_set_tear_stress(
     world: *mut WorldHandle,
@@ -1431,7 +1493,7 @@ pub extern "C" fn soft_body_set_tear_stress(
     enabled: u8,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -1458,14 +1520,17 @@ pub extern "C" fn soft_body_set_tear_stress(
     })
 }
 
-/// # Phase 27 — 设置断裂力学撕裂准则（应变能 / 断裂韧性阈值）
+/// # Phase 27 — set the fracture-mechanics tear criterion (strain energy / fracture toughness threshold)
 ///
-/// 把 `id` 软体的撕裂准则设为 `Energy(threshold)`：任何结构边的弹性应变能
-/// `½·k·(len − rest)²` 超过 `threshold` 时断裂（断裂韧性临界释放率代理）。
-/// `enabled == 0` 或 `threshold <= 0` 关闭撕裂（等同于 `tear = None`）。
+/// Sets the tear criterion of soft body `id` to `Energy(threshold)`: any
+/// structural edge breaks when its elastic strain energy `½·k·(len − rest)²`
+/// exceeds `threshold` (a proxy for the critical fracture energy release rate).
+/// `enabled == 0` or `threshold <= 0` disables tearing (equivalent to
+/// `tear = None`).
 ///
 /// # Returns
-/// `Bool::TRUE` 成功（含关闭）；`id` 未知 / world 为 null 返回 `Bool::FALSE`。
+/// `Bool::TRUE` on success (including disabling); `Bool::FALSE` when `id` is
+/// unknown / world is null.
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_set_tear_energy(
     world: *mut WorldHandle,
@@ -1474,7 +1539,7 @@ pub extern "C" fn soft_body_set_tear_energy(
     enabled: u8,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -1501,15 +1566,18 @@ pub extern "C" fn soft_body_set_tear_energy(
     })
 }
 
-/// # Phase 27 — 设置体级正交各向异性刚度轴
+/// # Phase 27 — set the body-level orthotropic stiffness axes
 ///
-/// `anisotropy != 0` 且 `x,y,z 有限且 >= 0` 时，开启方向相关刚度：每条边有效
-/// XPBD 柔度 = `base / (nᵀ·diag(x,y,z)·n)`（n 为边单位方向），使沿 x 轴对齐的
-/// 边在 `x > 1` 时更硬。传 `enabled == 0` 或 `x=y=z=0` 关闭（各边保持各向同性）。
+/// With `anisotropy != 0` and finite `x,y,z >= 0`, direction-dependent stiffness
+/// is enabled: the effective XPBD compliance of each edge becomes
+/// `base / (nᵀ·diag(x,y,z)·n)` (n is the unit edge direction), so edges aligned
+/// with the x axis get stiffer when `x > 1`. Passing `enabled == 0` or
+/// `x=y=z=0` disables it (every edge stays isotropic).
 ///
 /// # Returns
-/// `Bool::TRUE` 成功（含关闭）；`world` 为 null / 向量含非有限值 / 含负分量
-/// 返回 `Bool::FALSE`。
+/// `Bool::TRUE` on success (including disabling); `Bool::FALSE` when `world` is
+/// null / the vector contains a non-finite value / it contains a negative
+/// component.
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_set_anisotropy(
     world: *mut WorldHandle,
@@ -1520,7 +1588,7 @@ pub extern "C" fn soft_body_set_anisotropy(
     enabled: u8,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -1547,14 +1615,17 @@ pub extern "C" fn soft_body_set_anisotropy(
     })
 }
 
-/// # Phase 27 — 设置黏弹性（率相关）本构
+/// # Phase 27 — set the viscoelastic (rate-dependent) constitutive law
 ///
-/// `enabled != 0` 且 `rate_coefficient >= 0`：开启 Kelvin-Voigt 式应变率硬化——
-/// 有效刚度 `k_eff = k·(1 + rate_coefficient·|d(strain)/dt|)`，快速拉伸的边比缓慢
-/// 拉伸更硬（聚合物/黏弹性行为）。`enabled == 0` 或非法参数关闭（纯弹性）。
+/// With `enabled != 0` and `rate_coefficient >= 0`: Kelvin-Voigt-style strain-rate
+/// hardening is enabled — the effective stiffness is
+/// `k_eff = k·(1 + rate_coefficient·|d(strain)/dt|)`, so fast-stretched edges are
+/// stiffer than slowly stretched ones (polymer / viscoelastic behaviour).
+/// `enabled == 0` or invalid parameters disable it (pure elasticity).
 ///
 /// # Returns
-/// `Bool::TRUE` 成功（含关闭）；非法参数返回 `Bool::FALSE`。
+/// `Bool::TRUE` on success (including disabling); invalid parameters return
+/// `Bool::FALSE`.
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_set_viscoelastic(
     world: *mut WorldHandle,
@@ -1563,7 +1634,7 @@ pub extern "C" fn soft_body_set_viscoelastic(
     enabled: u8,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -1598,14 +1669,17 @@ pub extern "C" fn soft_body_set_viscoelastic(
     })
 }
 
-/// # Phase 27 — 设置均匀温度场（热膨胀 + 温度相关模量）
+/// # Phase 27 — set a uniform temperature field (thermal expansion + temperature-dependent modulus)
 ///
-/// `enabled != 0` 且参数有限、`stiffness_temp_coeff·|temp−ambient| < 1`：开启温度场——
-/// 每条边静止长度按 `rest·(1 + expansion·ΔT)` 膨胀，刚度按 `k·(1 − stiffness_temp_coeff·ΔT)`
-/// 软化。关闭（`enabled == 0` 或非法）回到等温。
+/// With `enabled != 0` and finite parameters satisfying
+/// `stiffness_temp_coeff·|temp−ambient| < 1`, the temperature field is enabled —
+/// the rest length of every edge grows as `rest·(1 + expansion·ΔT)` and the
+/// stiffness softens as `k·(1 − stiffness_temp_coeff·ΔT)`. Disabling
+/// (`enabled == 0` or invalid) returns to isothermal behaviour.
 ///
 /// # Returns
-/// `Bool::TRUE` 成功（含关闭）；非法参数返回 `Bool::FALSE`。
+/// `Bool::TRUE` on success (including disabling); invalid parameters return
+/// `Bool::FALSE`.
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_set_thermal(
     world: *mut WorldHandle,
@@ -1617,7 +1691,7 @@ pub extern "C" fn soft_body_set_thermal(
     enabled: u8,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -1659,21 +1733,27 @@ pub extern "C" fn soft_body_set_thermal(
     })
 }
 
-/// # Phase 10 — 设置塑性参数（永久变形 / 像橡皮泥 / 记忆棉）
+/// # Phase 10 — set the plasticity parameters (permanent deformation / plasticine / memory foam)
 ///
-/// 把 `id` 软体的塑性设为 `PlasticityParams { yield_strain, creep }`：
-/// - 任何结构边（XPBD distance constraint 或 MassSpring spring）的弹性应变幅度
-///   `|(|len| − rest)/rest|` 超过 `yield_strain` 时，每步把 rest_length 朝当前长度
-///   方向移动 `creep`（夹到 `[0,1]`），使变形永久"冻住"而不是回弹。
-/// - `enabled != 0` 且 `yield_strain > 0`：开启塑性（threshold=yield_strain, rate=creep）。
-/// - `enabled == 0`：关闭塑性（等同于 `plasticity = None`，即完全弹性，默认）。
-/// - `yield_strain <= 0` 或 `creep <= 0`：视为非法，关闭塑性。
+/// Sets the plasticity of soft body `id` to
+/// `PlasticityParams { yield_strain, creep }`:
+/// - When the elastic strain magnitude `|(|len| − rest)/rest|` of any structural
+///   edge (XPBD distance constraint or MassSpring spring) exceeds `yield_strain`,
+///   each step moves rest_length towards the current length by `creep` (clamped to
+///   `[0,1]`), so the deformation is permanently "frozen" instead of springing
+///   back.
+/// - `enabled != 0` and `yield_strain > 0`: plasticity on (threshold=yield_strain,
+///   rate=creep).
+/// - `enabled == 0`: plasticity off (equivalent to `plasticity = None`, i.e.
+///   fully elastic, the default).
+/// - `yield_strain <= 0` or `creep <= 0`: treated as invalid, plasticity off.
 ///
 /// # Returns
-/// `Bool::TRUE` 成功（含关闭）；`id` 未知 / world 为 null 返回 `Bool::FALSE`。
+/// `Bool::TRUE` on success (including disabling); `Bool::FALSE` when `id` is
+/// unknown / world is null.
 ///
 /// # Safety
-/// `world` 必须有效；`yield_strain` / `creep` 需为有限值。
+/// `world` must be valid; `yield_strain` / `creep` must be finite.
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_set_plasticity(
     world: *mut WorldHandle,
@@ -1683,7 +1763,7 @@ pub extern "C" fn soft_body_set_plasticity(
     enabled: u8,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -1715,24 +1795,30 @@ pub extern "C" fn soft_body_set_plasticity(
 
 // ── Phase 28: manual-trigger behavior FFI (no new fork mechanics) ───────────
 //
-// fork 的 `SoftBody` 把塑性投影 `apply_plasticity` 与撕裂 `tear` 都放在 step 内部按
-// 配置自动跑；但外部（尤其测试 / 联动闭环）有时需要「现在就跑一次」而不推进时间步。
-// 本组暴露两个手动触发入口 + 一个弹簧力读回入口，全部纯包裹既有方法，零 fork 改动。
+// The fork's `SoftBody` runs both the plasticity projection `apply_plasticity` and
+// `tear` inside step, driven by the configuration; but the outside world
+// (especially tests / interlock loops) sometimes needs "run it once right now"
+// without advancing a time step. This group exposes two manual-trigger entry
+// points plus one spring-force read-back entry point, all of which merely wrap
+// existing methods — zero fork changes.
 
-/// Phase 28 — 手动触发一次塑性投影（把超 `yield_strain` 的结构边 rest_length 朝当前长度
-/// 冻结 `creep`）。通常塑性在 `step` 内自动应用；此 FFI 让调用方在不推进时间步的情况下
-/// 即时「定型」（例如绑定到 Minecraft 方块编辑一次后立刻烤出永久变形）。需先经
-/// `soft_body_set_plasticity` 配置过 `PlasticityParams`，否则为 no-op。
+/// Phase 28 — trigger one plasticity projection manually (freeze the rest_length of
+/// structural edges beyond `yield_strain` towards their current length by `creep`).
+/// Plasticity normally applies automatically inside `step`; this FFI lets the caller
+/// "set the shape" immediately without advancing a time step (for example, bake a
+/// permanent deformation right after a single Minecraft block edit). It requires a
+/// `PlasticityParams` configured through `soft_body_set_plasticity`, otherwise it
+/// is a no-op.
 ///
 /// # Returns
-/// `Bool::TRUE` 成功触发；`id` 未知 / world 为 null 返回 `Bool::FALSE`。
+/// `Bool::TRUE` when triggered; `Bool::FALSE` when `id` is unknown / world is null.
 ///
 /// # Safety
-/// `world` 必须有效。
+/// `world` must be valid.
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_apply_plasticity(world: *mut WorldHandle, id: u32) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -1747,21 +1833,25 @@ pub extern "C" fn soft_body_apply_plasticity(world: *mut WorldHandle, id: u32) -
     })
 }
 
-/// Phase 28 — 手动触发一次撕裂：立刻丢弃所有超过 `tear` 阈值（应变 / 轴向应力 /
-/// 应变能，由 `soft_body_set_tear_*` 配置）的结构边，并连带删掉失去边支撑的三角面。
-/// 通常撕裂在 `step` 顶部自动发生；此 FFI 让调用方在「不推进时间步」时也能立即撕开
-/// （例如一次性加载预撕裂状态、或在联动闭环里随时展示断裂）。未配置 `tear` 阈值时
-/// 为 no-op（返回 `Bool::TRUE`）。
+/// Phase 28 — trigger one tear pass manually: immediately discard every structural
+/// edge that exceeds the `tear` threshold (strain / axial stress / strain energy,
+/// as configured through `soft_body_set_tear_*`), deleting along with it the
+/// triangle faces that lose their edge support. Tearing normally happens at the top
+/// of `step`; this FFI lets the caller tear right away while "not advancing a time
+/// step" (for example, loading a pre-torn state in one shot, or showing the fracture
+/// at any moment inside an interlock loop). With no `tear` threshold configured it
+/// is a no-op (returning `Bool::TRUE`).
 ///
 /// # Returns
-/// `Bool::TRUE` 成功触发（含 no-op）；`id` 未知 / world 为 null 返回 `Bool::FALSE`。
+/// `Bool::TRUE` when triggered (including the no-op); `Bool::FALSE` when `id` is
+/// unknown / world is null.
 ///
 /// # Safety
-/// `world` 必须有效。
+/// `world` must be valid.
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_tear_now(world: *mut WorldHandle, id: u32) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -1776,13 +1866,16 @@ pub extern "C" fn soft_body_tear_now(world: *mut WorldHandle, id: u32) -> Bool {
     })
 }
 
-/// Phase 28 — 读回每个质点累积的弹簧/阻尼合力（调试 / 可视化用）。`out_forces` 指向
-/// `capacity` 个 `Vec3` 的写缓冲区；第 `i` 项为质点 `i` 的合力（按 `spring_damping_forces`
-/// 计算）。缓冲区过小则截断（永不越界）；返回真实的质点数量（不受 capacity 限制）。
-/// `out_forces` 为 null 或 `capacity == 0` 仅返回数量不写。
+/// Phase 28 — read back the accumulated spring/damping force of every particle (for
+/// debugging / visualisation). `out_forces` points to a writable buffer of
+/// `capacity` `Vec3`s; entry `i` is the net force on particle `i` (computed from
+/// `spring_damping_forces`). A buffer that is too small is truncated (never
+/// out-of-bounds); the real particle count is returned (independent of capacity).
+/// A null `out_forces` or `capacity == 0` only returns the count, writing nothing.
 ///
 /// # Safety
-/// `world` 必须有效；`out_forces`（若非 null）须指向至少 `capacity` 个 `Vec3`。
+/// `world` must be valid; `out_forces` (if non-null) must point to at least
+/// `capacity` `Vec3`s.
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_read_spring_forces(
     world: *const WorldHandle,
@@ -1791,7 +1884,7 @@ pub extern "C" fn soft_body_read_spring_forces(
     capacity: u32,
 ) -> u32 {
     ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return 0;
         };
@@ -1813,46 +1906,58 @@ pub extern "C" fn soft_body_read_spring_forces(
     })
 }
 
-/// # Phase 11 — 设置内部气压（充气 / 气球模型）
+/// # Phase 11 — set the internal pressure (inflation / balloon model)
 ///
-/// 把 `id` 软体的内部气压设为 `pressure`（力/面积）。每步在 `compute_forces`（MassSpring）
-/// 与 `step_xpbd`（预测步）中，对每个**闭合三角网格**的自由质点沿面法向施加向外推力
-/// `F = pressure · area`，把闭合壳"吹胀"。`pressure > 0` 开启；`pressure <= 0` 视为关闭
-/// （等同于 `pressure = None`，默认）。
+/// Sets the internal pressure of soft body `id` to `pressure` (force/area). Every
+/// step, in `compute_forces` (MassSpring) and `step_xpbd` (the predict step), an
+/// outward push `F = pressure · area` is applied along the face normal of every
+/// free particle of each **closed triangle mesh**, inflating the closed shell.
+/// `pressure > 0` enables it; `pressure <= 0` counts as disabled (equivalent to
+/// `pressure = None`, the default).
 ///
-/// 纯外力，与风场同构；不引入新求解器力学。需 `self.triangles` 构成闭合流形才能像真气球，
-/// 开口薄片会沿单面法向鼓起。
+/// It is a pure external force, structurally the same as the wind field; it
+/// introduces no new solver mechanics. `self.triangles` must form a closed manifold
+/// to behave like a real balloon; an open sheet bulges along the single-face normal.
 ///
 /// # Returns
-/// `Bool::TRUE` 成功；`id` 未知 / world 为 null 返回 `Bool::FALSE`。
+/// `Bool::TRUE` on success; `Bool::FALSE` when `id` is unknown / world is null.
 ///
 /// # Safety
-/// `world` 必须有效；`pressure` 需为有限值。
+/// `world` must be valid; `pressure` must be finite.
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_set_pressure(world: *mut WorldHandle, id: u32, pressure: f64) -> Bool {
-    // Shim ( 迁移第 2 步): 转发到通用属性通道。签名、失败哨兵、
-    // 错误码都不变；值域校验仍由 `soft_data` 的 setter 自己完成。
+    // Shim (migration step 2): forwards to the generic property channel. The
+    // signature, the failure sentinel and the error codes are unchanged; range
+    // validation is still done by the `soft_data` setter itself.
     //
-    // 外层保留 `ffi_guard`：`verify_ffi_guard` 要求每个 `extern "C"` 入口
-    // 直接包含它，而不是依赖被调用者内部的守卫。
+    // The outer `ffi_guard` is kept: `verify_ffi_guard` requires every
+    // `extern "C"` entry point to contain it directly instead of relying on a
+    // guard inside the callee.
     ffi_guard(Bool::FALSE, || {
         soft_body_set_param(world, id, SOFT_PARAM_PRESSURE, pressure)
     })
 }
 
-/// # Phase 12 — 开启/关闭软体自碰撞(self-collision)
+/// # Phase 12 — enable/disable soft-body self-collision
 ///
-/// 把 `id` 软体的自碰撞设为 `radius`(粒子球半径)+ `stiffness`(XPBD 排斥约束柔度, `0`=硬)。
-/// 每步求解中,任意两个自由质点中心距 `< 2*radius` 时沿连线被推开(各自视为该半径的球),
-/// 但**直接结构邻居**(已有 distance_constraint 边相连的质点对)被排除,不误判为碰撞。
-/// 采用均匀空间哈希做 broad-phase,在 MassSpring 与 XPBD 两条路径内逐迭代投影,纯位置约束,
-/// 不引入新求解器力学。非法参数(`radius <= 0` / `stiffness < 0` / 非有限)返回 `Bool::FALSE` 且不开。
+/// Sets the self-collision of soft body `id` to `radius` (the particle sphere
+/// radius) + `stiffness` (the XPBD repulsion-constraint compliance, `0` = hard).
+/// During every step's solve, any two free particles whose centre distance is
+/// `< 2*radius` are pushed apart along the connecting line (each treated as a
+/// sphere of that radius), but **direct structural neighbours** (particle pairs
+/// already joined by a distance_constraint edge) are excluded so they are not
+/// misreported as colliding. A uniform spatial hash does the broad phase and the
+/// projection runs per iteration inside both the MassSpring and the XPBD paths —
+/// pure position constraints, no new solver mechanics. Invalid parameters
+/// (`radius <= 0` / `stiffness < 0` / non-finite) return `Bool::FALSE` and do not
+/// enable it.
 ///
 /// # Returns
-/// `Bool::TRUE` 成功开启;`id` 未知 / world 为 null / 参数非法返回 `Bool::FALSE`。
+/// `Bool::TRUE` when enabled; `id` unknown / world is null / invalid parameters →
+/// `Bool::FALSE`.
 ///
 /// # Safety
-/// `world` 必须有效;`radius` / `stiffness` 需为有限值。
+/// `world` must be valid; `radius` / `stiffness` must be finite.
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_set_self_collision(
     world: *mut WorldHandle,
@@ -1861,7 +1966,7 @@ pub extern "C" fn soft_body_set_self_collision(
     stiffness: f64,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -1893,17 +1998,21 @@ pub extern "C" fn soft_body_set_self_collision(
     })
 }
 
-/// # Phase 13 — 运行时改单条弹簧刚度
+/// # Phase 13 — change a single spring's stiffness at runtime
 ///
-/// 把 `id` 软体里下标 `index`(由 `soft_body_add_spring` 返回)的弹簧刚度(Hookean `k`)改为 `stiffness`。
-/// 用于构造后就地调材质异质性(例如把"骨骼"弹簧调硬、"腱"调软),无需重建拓扑。
-/// `stiffness < 0` 或非有限 → 返回 `Bool::FALSE` 且不改。
+/// Changes the stiffness (Hookean `k`) of the spring at index `index` (returned by
+/// `soft_body_add_spring`) in soft body `id` to `stiffness`. It is meant for
+/// tuning material heterogeneity in place after construction (for example making
+/// the "bone" springs stiff and the "tendon" ones soft) without rebuilding the
+/// topology. `stiffness < 0` or non-finite → returns `Bool::FALSE` and changes
+/// nothing.
 ///
 /// # Returns
-/// `Bool::TRUE` 修改成功;`id` 未知 / `index` 越界 / world 为 null / 参数非法 → `Bool::FALSE`。
+/// `Bool::TRUE` when modified; `id` unknown / `index` out of range / world is null
+/// / invalid parameters → `Bool::FALSE`.
 ///
 /// # Safety
-/// `world` 必须有效;`stiffness` 需为有限非负值。
+/// `world` must be valid; `stiffness` must be finite and non-negative.
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_set_spring_stiffness(
     world: *mut WorldHandle,
@@ -1912,7 +2021,7 @@ pub extern "C" fn soft_body_set_spring_stiffness(
     stiffness: f64,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -1934,17 +2043,20 @@ pub extern "C" fn soft_body_set_spring_stiffness(
     })
 }
 
-/// # Phase 13 — 运行时改单条 XPBD 距离约束柔度
+/// # Phase 13 — change a single XPBD distance constraint's compliance at runtime
 ///
-/// 把 `id` 软体里下标 `index`(由 `soft_body_add_distance_constraint` 返回)的 XPBD 距离约束柔度
-/// (compliance α)改为 `compliance`。XPBD 求解器逐约束读取各自柔度(见 `step_xpbd`),因此不同边
-/// 可拥有不同刚度。`compliance < 0` 或非有限 → 返回 `Bool::FALSE` 且不改。
+/// Changes the XPBD distance-constraint compliance (compliance α) of the constraint
+/// at index `index` (returned by `soft_body_add_distance_constraint`) in soft body
+/// `id` to `compliance`. The XPBD solver reads each constraint's own compliance
+/// (see `step_xpbd`), so different edges can have different stiffnesses.
+/// `compliance < 0` or non-finite → returns `Bool::FALSE` and changes nothing.
 ///
 /// # Returns
-/// `Bool::TRUE` 修改成功;`id` 未知 / `index` 越界 / world 为 null / 参数非法 → `Bool::FALSE`。
+/// `Bool::TRUE` when modified; `id` unknown / `index` out of range / world is null
+/// / invalid parameters → `Bool::FALSE`.
 ///
 /// # Safety
-/// `world` 必须有效;`compliance` 需为有限非负值。
+/// `world` must be valid; `compliance` must be finite and non-negative.
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_set_distance_constraint_compliance(
     world: *mut WorldHandle,
@@ -1953,7 +2065,7 @@ pub extern "C" fn soft_body_set_distance_constraint_compliance(
     compliance: f64,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -1978,20 +2090,27 @@ pub extern "C" fn soft_body_set_distance_constraint_compliance(
     })
 }
 
-/// # Phase 19 — 设置某条距离约束的「压缩」柔度(各向异性柔度)
+/// # Phase 19 — set the "compression" compliance of one distance constraint (anisotropic compliance)
 ///
-/// 把 `id` 软体第 `index` 条距离约束的**压缩** XPBD 柔度 `α_c` 设为 `compression`。
-/// 该约束原本只有单一 `compliance`(拉伸/压缩共用,各向同性)。本函数令其独立在
-/// **压缩**(`len < rest`,被压短)时采用 `compression` 柔度——布料/泡沫可「抗拉伸但易折叠」,
-/// 是标准的各向异性 XPBD 行为。`stretch` 柔度仍由 `soft_body_set_distance_constraint_compliance`
-/// 控制;二者相等即回到各向同性。求解器每个迭代按当前应变符号选用对应柔度。
-/// 非法参数(`index` 越界 / `compression` 为负或非有限)返回 `Bool::FALSE`。
+/// Sets the **compression** XPBD compliance `α_c` of distance constraint `index` in
+/// soft body `id` to `compression`. That constraint originally had a single
+/// `compliance` (shared by stretching and compression, i.e. isotropic). This
+/// function lets it use the `compression` compliance independently when
+/// **compressed** (`len < rest`, squeezed shorter) — a cloth/foam can then "resist
+/// stretching but fold easily", which is standard anisotropic XPBD behaviour. The
+/// `stretch` compliance is still controlled by
+/// `soft_body_set_distance_constraint_compliance`; making the two equal returns to
+/// isotropic behaviour. The solver picks the matching compliance per iteration from
+/// the sign of the current strain. Invalid parameters (`index` out of range /
+/// `compression` negative or non-finite) return `Bool::FALSE`.
 ///
 /// # Returns
-/// `Bool::TRUE` 成功;`id` 未知 / 约束 `index` 越界 / 参数非法 → `Bool::FALSE`。
+/// `Bool::TRUE` on success; `id` unknown / constraint `index` out of range /
+/// invalid parameters → `Bool::FALSE`.
 ///
 /// # Safety
-/// `world` 必须有效;`index` 须在 `[0, 约束数)`;`compression >= 0` 且有限。
+/// `world` must be valid; `index` must be in `[0, constraint count)`;
+/// `compression >= 0` and finite.
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_set_distance_constraint_compression(
     world: *mut WorldHandle,
@@ -2000,7 +2119,7 @@ pub extern "C" fn soft_body_set_distance_constraint_compression(
     compression: f64,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -2025,19 +2144,25 @@ pub extern "C" fn soft_body_set_distance_constraint_compression(
     })
 }
 
-/// # Phase 14 — 开启/关闭软体间的软软碰撞(soft-soft / cross-body)
+/// # Phase 14 — enable/disable soft-soft collision between soft bodies (soft-soft / cross-body)
 ///
-/// 把 `id` 软体的软软碰撞设为 `radius`(粒子球半径)+ `stiffness`(XPBD 排斥约束柔度, `0`=硬)。
-/// 世界级 step 结束后,任意两个**都**开启了软软碰撞的软体,其自由质点中心距 `< 2·min(ra,rb)`
-/// 时沿连线被推开(各自视为该半径的球)。复用 Phase 12 的空间哈希 + XPBD 投影原语,但在
-/// world 层遍历软体对。只排 inter-body 对(同体内自碰撞由 Phase 12 处理)。
-/// 非法参数(`radius <= 0` / `stiffness < 0` / 非有限)返回 `Bool::FALSE` 且不开。
+/// Sets the soft-soft collision of soft body `id` to `radius` (the particle sphere
+/// radius) + `stiffness` (the XPBD repulsion-constraint compliance, `0` = hard).
+/// After the world-level step finishes, for any two soft bodies that **both** have
+/// soft-soft collision enabled, free particles whose centre distance is
+/// `< 2·min(ra,rb)` are pushed apart along the connecting line (each treated as a
+/// sphere of that radius). It reuses the Phase 12 spatial hash + XPBD projection
+/// primitives but walks soft-body pairs at the world level. Only inter-body pairs
+/// are resolved (self-collision inside one body is Phase 12's job). Invalid
+/// parameters (`radius <= 0` / `stiffness < 0` / non-finite) return `Bool::FALSE`
+/// and do not enable it.
 ///
 /// # Returns
-/// `Bool::TRUE` 成功开启;`id` 未知 / world 为 null / 参数非法 → `Bool::FALSE`。
+/// `Bool::TRUE` when enabled; `id` unknown / world is null / invalid parameters →
+/// `Bool::FALSE`.
 ///
 /// # Safety
-/// `world` 必须有效;`radius` / `stiffness` 需为有限值。
+/// `world` must be valid; `radius` / `stiffness` must be finite.
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_set_cross_collision(
     world: *mut WorldHandle,
@@ -2046,7 +2171,7 @@ pub extern "C" fn soft_body_set_cross_collision(
     stiffness: f64,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -2075,114 +2200,139 @@ pub extern "C" fn soft_body_set_cross_collision(
     })
 }
 
-/// # Phase 20 — 设置自碰撞接触摩擦系数 μ(0 ≤ μ ≤ 1)
+/// # Phase 20 — set the self-collision contact friction coefficient μ (0 ≤ μ ≤ 1)
 ///
-/// 需要先 `soft_body_set_self_collision` 开启自碰撞。μ 控制接触处切向相对速度被阻尼的比例
-/// (μ=0 无摩擦, μ=1 完全消除切向滑动, Coulomb 风格)。非法参数(非有限 / 越界 / 未开启自碰撞)
-/// 返回 `Bool::FALSE` 且不改动状态。
+/// Self-collision must first be enabled with `soft_body_set_self_collision`. μ
+/// controls what fraction of the tangential relative velocity at a contact is
+/// damped (μ=0 no friction, μ=1 completely removes tangential sliding,
+/// Coulomb-style). Invalid parameters (non-finite / out of range / self-collision
+/// not enabled) return `Bool::FALSE` and change no state.
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_set_self_collision_friction(
     world: *mut WorldHandle,
     id: u32,
     mu: f64,
 ) -> Bool {
-    // Shim ( 迁移第 2 步): 转发到通用属性通道。签名、失败哨兵、
-    // 错误码都不变；值域校验仍由 `soft_data` 的 setter 自己完成。
+    // Shim (migration step 2): forwards to the generic property channel. The
+    // signature, the failure sentinel and the error codes are unchanged; range
+    // validation is still done by the `soft_data` setter itself.
     //
-    // 外层保留 `ffi_guard`：`verify_ffi_guard` 要求每个 `extern "C"` 入口
-    // 直接包含它，而不是依赖被调用者内部的守卫。
+    // The outer `ffi_guard` is kept: `verify_ffi_guard` requires every
+    // `extern "C"` entry point to contain it directly instead of relying on a
+    // guard inside the callee.
     ffi_guard(Bool::FALSE, || {
         soft_body_set_param(world, id, SOFT_PARAM_SELF_COLLISION_FRICTION, mu)
     })
 }
 
-/// # Phase 20 — 设置软软(跨体)碰撞接触摩擦系数 μ(0 ≤ μ ≤ 1)
+/// # Phase 20 — set the soft-soft (cross-body) contact friction coefficient μ (0 ≤ μ ≤ 1)
 ///
-/// 需要先 `soft_body_set_cross_collision` 开启跨体碰撞。语义同自碰撞摩擦:阻尼接触切向相对
-/// 速度。实际生效的 μ 为两体 `min(μ_a, μ_b)`(任一体无摩擦则该接触无摩擦)。非法参数返回
-/// `Bool::FALSE`。
+/// Cross-body collision must first be enabled with
+/// `soft_body_set_cross_collision`. Semantics match self-collision friction: it
+/// damps the tangential relative velocity at a contact. The effective μ is
+/// `min(μ_a, μ_b)` of the two bodies (if either body is frictionless, the contact
+/// is frictionless). Invalid parameters return `Bool::FALSE`.
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_set_cross_collision_friction(
     world: *mut WorldHandle,
     id: u32,
     mu: f64,
 ) -> Bool {
-    // Shim ( 迁移第 2 步): 转发到通用属性通道。签名、失败哨兵、
-    // 错误码都不变；值域校验仍由 `soft_data` 的 setter 自己完成。
+    // Shim (migration step 2): forwards to the generic property channel. The
+    // signature, the failure sentinel and the error codes are unchanged; range
+    // validation is still done by the `soft_data` setter itself.
     //
-    // 外层保留 `ffi_guard`：`verify_ffi_guard` 要求每个 `extern "C"` 入口
-    // 直接包含它，而不是依赖被调用者内部的守卫。
+    // The outer `ffi_guard` is kept: `verify_ffi_guard` requires every
+    // `extern "C"` entry point to contain it directly instead of relying on a
+    // guard inside the callee.
     ffi_guard(Bool::FALSE, || {
         soft_body_set_param(world, id, SOFT_PARAM_CROSS_COLLISION_FRICTION, mu)
     })
 }
 
-/// # Phase 16 — 开启/关闭体积守恒约束(独立柔度, 与距离求解器解耦)
+/// # Phase 16 — enable/disable the volume-conservation constraint (separate compliance, decoupled from the distance solver)
 ///
-/// 把 `id` 软体的四面体体积约束柔度设为 `compliance`(`0`=硬/不可压缩)。开启后 `step_xpbd`
-/// 里每条四面体体积约束用 `α̃ = compliance / dt²` 求解 —— 与距离求解器的 compliance 无关,
-/// 因此可以让边很软而体积保持硬(不可压 blob)。与 Phase 11 气压正交:气压是向外吹胀的力,
-/// 本约束是把总体积拉回静止值。关闭(`clear`)后体积约束回退到全局求解器 compliance。
-/// 非法参数(非有限 / 负数)返回 `Bool::FALSE` 且不开。
+/// Sets the tetrahedral volume-constraint compliance of soft body `id` to
+/// `compliance` (`0` = hard / incompressible). Once enabled, each tetrahedral
+/// volume constraint inside `step_xpbd` is solved with `α̃ = compliance / dt²` —
+/// independent of the distance solver's compliance, so edges can be very soft
+/// while the volume stays hard (an incompressible blob). It is orthogonal to the
+/// Phase 11 pressure: pressure is an outward inflating force, whereas this
+/// constraint pulls the total volume back to its rest value. After disabling
+/// (`clear`) the volume constraint falls back to the global solver compliance.
 ///
 /// # Returns
-/// `Bool::TRUE` 成功开启;`id` 未知 / world 为 null / 参数非法 → `Bool::FALSE`。
+/// `Bool::TRUE` when enabled; `id` unknown / world is null / invalid parameters →
+/// `Bool::FALSE`.
 ///
 /// # Safety
-/// `world` 必须有效;`compliance` 需为有限非负值。
+/// `world` must be valid; `compliance` must be finite and non-negative.
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_set_volume_conservation(
     world: *mut WorldHandle,
     id: u32,
     compliance: f64,
 ) -> Bool {
-    // Shim ( 迁移第 2 步): 转发到通用属性通道。签名、失败哨兵、
-    // 错误码都不变；值域校验仍由 `soft_data` 的 setter 自己完成。
+    // Shim (migration step 2): forwards to the generic property channel. The
+    // signature, the failure sentinel and the error codes are unchanged; range
+    // validation is still done by the `soft_data` setter itself.
     //
-    // 外层保留 `ffi_guard`：`verify_ffi_guard` 要求每个 `extern "C"` 入口
-    // 直接包含它，而不是依赖被调用者内部的守卫。
+    // The outer `ffi_guard` is kept: `verify_ffi_guard` requires every
+    // `extern "C"` entry point to contain it directly instead of relying on a
+    // guard inside the callee.
     ffi_guard(Bool::FALSE, || {
         soft_body_set_param(world, id, SOFT_PARAM_VOLUME_CONSERVATION, compliance)
     })
 }
 
-/// # Phase 18 — 设置全局内部(结构)阻尼系数
+/// # Phase 18 — set the global internal (structural) damping coefficient
 ///
-/// 把 `id` 软体的 `damping` 设为 `d`。每个 step 里每个自由质点的速度乘以 `1 - d`
-/// (jelly / slime 式能量耗散),与 Phase 0 的弹簧轴向阻尼、Phase 13 的逐约束柔度正交。
-/// `d=0` 无阻尼;`d in [0,1)` 振荡收敛更快;`d>=1` 或非法(非有限/负数)返回 `Bool::FALSE`。
+/// Sets the `damping` of soft body `id` to `d`. Every step multiplies the velocity
+/// of each free particle by `1 - d` (jelly / slime style energy dissipation),
+/// orthogonal to the Phase 0 spring axial damping and the Phase 13 per-constraint
+/// compliance. `d=0` means no damping; `d in [0,1)` converges oscillations faster;
+/// `d>=1` or invalid (non-finite / negative) returns `Bool::FALSE`.
 ///
 /// # Returns
-/// `Bool::TRUE` 成功设置;`id` 未知 / world 为 null / 参数非法 → `Bool::FALSE`。
+/// `Bool::TRUE` when set; `id` unknown / world is null / invalid parameters →
+/// `Bool::FALSE`.
 ///
 /// # Safety
-/// `world` 必须有效;`d` 需为有限且 `0 <= d < 1`。
+/// `world` must be valid; `d` must be finite and `0 <= d < 1`.
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_set_damping(world: *mut WorldHandle, id: u32, d: f64) -> Bool {
-    // Shim ( 迁移第 2 步): 转发到通用属性通道。签名、失败哨兵、
-    // 错误码都不变；值域校验仍由 `soft_data` 的 setter 自己完成。
+    // Shim (migration step 2): forwards to the generic property channel. The
+    // signature, the failure sentinel and the error codes are unchanged; range
+    // validation is still done by the `soft_data` setter itself.
     //
-    // 外层保留 `ffi_guard`：`verify_ffi_guard` 要求每个 `extern "C"` 入口
-    // 直接包含它，而不是依赖被调用者内部的守卫。
+    // The outer `ffi_guard` is kept: `verify_ffi_guard` requires every
+    // `extern "C"` entry point to contain it directly instead of relying on a
+    // guard inside the callee.
     ffi_guard(Bool::FALSE, || {
         soft_body_set_param(world, id, SOFT_PARAM_DAMPING, d)
     })
 }
 
-/// # Phase 17 — 开启/关闭软体间黏连(可撕黏附 glue)
+/// # Phase 17 — enable/disable cohesion between soft bodies (tearable adhesion glue)
 ///
-/// 把 `id` 软体的 `cohesion` 设为 `CohesionParams{radius, stiffness, break_distance}`。
-/// 开启后,本软体与*其它*也开了 cohesion 的软体之间:自由质点彼此进入 `radius` 即被互相
-/// 吸引到接触距离(`radius`),把两体黏在一起(Phase 9 撕裂的对偶)。bond 可破断:若某对
-/// 已被拉到 `break_distance` 之外,本步不再吸引(胶水撕裂)。`break_distance=inf` 表示永久胶。
-/// 关闭(`clear`)后不再黏连。非法参数(radius<=0 / stiffness<0 / break_distance<=radius /
-/// 任一为 NaN)返回 `Bool::FALSE` 且不开;注意 `break_distance=inf` 合法(永久胶)。
+/// Sets the `cohesion` of soft body `id` to
+/// `CohesionParams{radius, stiffness, break_distance}`. Once enabled, between this
+/// soft body and *other* soft bodies that also enabled cohesion: free particles
+/// that come within `radius` of each other are attracted to the contact distance
+/// (`radius`), sticking the two bodies together (the dual of Phase 9 tearing). The
+/// bond can break: if a pair has been pulled beyond `break_distance`, this step no
+/// longer attracts (the glue tears). `break_distance=inf` means permanent glue.
+/// After disabling (`clear`) they no longer stick. Invalid parameters (radius<=0 /
+/// stiffness<0 / break_distance<=radius / any NaN) return `Bool::FALSE` and do not
+/// enable it; note that `break_distance=inf` is legal (permanent glue).
 ///
 /// # Returns
-/// `Bool::TRUE` 成功开启;`id` 未知 / world 为 null / 参数非法 → `Bool::FALSE`。
+/// `Bool::TRUE` when enabled; `id` unknown / world is null / invalid parameters →
+/// `Bool::FALSE`.
 ///
 /// # Safety
-/// `world` 必须有效;参数需为有限且符合约束。
+/// `world` must be valid; the parameters must be finite and satisfy the
+/// constraints.
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_set_cohesion(
     world: *mut WorldHandle,
@@ -2192,7 +2342,7 @@ pub extern "C" fn soft_body_set_cohesion(
     break_distance: f64,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -2214,14 +2364,18 @@ pub extern "C" fn soft_body_set_cohesion(
     })
 }
 
-// ── Phase 5a: general soft-body builder (unlock arbitrary topology) ──────────了「voxel 网格 → 软体」与「设置重力」两个高层入口，外部调用方
-// （JNI/FFM/Minecraft）无法构造任意拓扑的软体（自定义质点、弹簧、XPBD 距离约束、
-// 四面体体积元）也无法切求解器。本组 FFI 把 rapier `SoftBody` 的 `add_particle` /
-// `add_pinned` / `add_spring` / `add_distance_constraint` / `add_tetrahedron` /
-// `configure_xpbd` 暴露出来，让上层能逐点搭建软体。
+// ── Phase 5a: general soft-body builder (unlock arbitrary topology) ──────────
+// Phase 4 only exposed the two high-level entry points "voxel grid → soft body"
+// and "set gravity", so an external caller (JNI/FFM/Minecraft) could not build a
+// soft body of arbitrary topology (custom particles, springs, XPBD distance
+// constraints, tetrahedral volume elements), nor switch solvers. This group of
+// FFIs exposes rapier `SoftBody`'s `add_particle` / `add_pinned` / `add_spring` /
+// `add_distance_constraint` / `add_tetrahedron` / `configure_xpbd`, so upper
+// layers can assemble a soft body point by point.
 //
-// 惯例：成功返回真实 id / 粒子下标（可为 0，首个软体/质点下标即 0）；失败返回
-// `u32::MAX`（`add_*`/`create`）或 `Bool::FALSE`（布尔类），并置 `ERR_*`。
+// Convention: success returns the real id / particle index (0 is allowed — the
+// first soft body or particle has index 0); failure returns `u32::MAX`
+// (`add_*`/`create`) or `Bool::FALSE` (the boolean ones) and sets `ERR_*`.
 
 /// Create an empty soft body in the world and return its `SoftBodyId`.
 ///
@@ -2236,7 +2390,7 @@ pub extern "C" fn soft_body_set_cohesion(
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_create(world: *mut WorldHandle, gravity: Vec3) -> u32 {
     ffi_guard(u32::MAX, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "soft_body_create: world is null");
             return u32::MAX;
         };
@@ -2253,7 +2407,7 @@ pub extern "C" fn soft_body_create(world: *mut WorldHandle, gravity: Vec3) -> u3
 
 /// Clone a soft body into a new standalone body, returning the new body id.
 ///
-/// Deep-copies the source body verbatim — particles (position/velocity/inv_mass),
+/// Deep-copies the source body verbatim —particles (position/velocity/inv_mass),
 /// springs, distance constraints, tetrahedra (+ rest volumes), triangles, solver
 /// selection, gravity, sleeping, damping, substeps, and every optional field
 /// (wind, pressure, tearing, plasticity, self/cross collision, volume
@@ -2272,7 +2426,7 @@ pub extern "C" fn soft_body_create(world: *mut WorldHandle, gravity: Vec3) -> u3
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_clone(world: *mut WorldHandle, id: u32) -> u32 {
     ffi_guard(u32::MAX, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "soft_body_clone: world is null");
             return u32::MAX;
         };
@@ -2293,9 +2447,9 @@ pub extern "C" fn soft_body_clone(world: *mut WorldHandle, id: u32) -> u32 {
 
 /// Add a particle to a soft body.
 ///
-/// * `mass` — particle mass (> 0, finite). Ignored when `pinned` is non-zero
+/// * `mass` —particle mass (> 0, finite). Ignored when `pinned` is non-zero
 ///   (a pinned particle has infinite mass / `inv_mass = 0` and acts as an anchor).
-/// * `x/y/z` — initial world position (finite).
+/// * `x/y/z` —initial world position (finite).
 ///
 /// # Returns
 /// The particle index (as `u32`) on success, or `u32::MAX` on error (`ERR_*`).
@@ -2313,7 +2467,7 @@ pub extern "C" fn soft_body_add_particle(
     pinned: Bool,
 ) -> u32 {
     ffi_guard(u32::MAX, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "soft_body_add_particle: world is null");
             return u32::MAX;
         };
@@ -2362,7 +2516,7 @@ pub extern "C" fn soft_body_add_spring(
     damping: f64,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "soft_body_add_spring: world is null");
             return Bool::FALSE;
         };
@@ -2407,7 +2561,7 @@ pub extern "C" fn soft_body_add_distance_constraint(
     compliance: f64,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(
                 ERR_NULL_POINTER,
                 "soft_body_add_distance_constraint: world is null",
@@ -2463,7 +2617,7 @@ pub extern "C" fn soft_body_add_tetrahedron(
     d: u32,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "soft_body_add_tetrahedron: world is null");
             return Bool::FALSE;
         };
@@ -2506,7 +2660,7 @@ pub extern "C" fn soft_body_subdivide_tetrahedra(
     max_edge_len: f64,
 ) -> u32 {
     ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(
                 ERR_NULL_POINTER,
                 "soft_body_subdivide_tetrahedra: world is null",
@@ -2524,12 +2678,12 @@ pub extern "C" fn soft_body_subdivide_tetrahedra(
     })
 }
 
-/// Phase 6 — cloth: add a triangular face `[a, b, c]` to a soft body's shell
+/// Phase 6 —cloth: add a triangular face `[a, b, c]` to a soft body's shell
 /// topology. The three structural edges are registered automatically as
 /// distance constraints (rest length from current spacing); duplicate edges
 /// shared with neighbouring triangles are de-duplicated inside rapier. Bending
 /// is composed separately by the caller via `soft_body_add_bending` (a single
-/// cross-diagonal distance constraint) — no new mechanics, fully reusing the
+/// cross-diagonal distance constraint) —no new mechanics, fully reusing the
 /// existing XPBD distance solver.
 ///
 /// Returns `Bool::TRUE` on success. `Bool::FALSE` if the body/id is unknown, an
@@ -2547,7 +2701,7 @@ pub extern "C" fn soft_body_add_triangle(
     c: u32,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "soft_body_add_triangle: world is null");
             return Bool::FALSE;
         };
@@ -2572,7 +2726,7 @@ pub extern "C" fn soft_body_add_triangle(
     })
 }
 
-/// Phase 6 — cloth: add a single bending edge between particles `p` and `q` as
+/// Phase 6 —cloth: add a single bending edge between particles `p` and `q` as
 /// a distance constraint (rest length from current spacing). Compose bending
 /// across a quad by calling this for its two diagonals, or across a fold line by
 /// linking the un-shared vertices of two adjacent triangles. Reuses the existing
@@ -2586,7 +2740,7 @@ pub extern "C" fn soft_body_add_triangle(
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_add_bending(world: *mut WorldHandle, id: u32, p: u32, q: u32) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "soft_body_add_bending: world is null");
             return Bool::FALSE;
         };
@@ -2632,7 +2786,7 @@ pub extern "C" fn soft_body_configure_solver(
     compliance: f64,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(
                 ERR_NULL_POINTER,
                 "soft_body_configure_solver: world is null",
@@ -2680,13 +2834,15 @@ pub extern "C" fn soft_body_configure_solver(
     })
 }
 
-// ── Phase 5c: 生物软体（复用 Phase 3 四面体 XPBD 体积约束）──────────────────
+// ── Phase 5c: biological soft bodies (reusing the Phase 3 tetrahedral XPBD volume constraint) ──
 //
-// `soft_body_build_tetra_mesh` 一次性灌入质点 + 四面体拓扑，自动为每个四面体
-// 的 6 条边建 XPBD 距离约束（去重），并切到 Xpbd 求解器。体积约束在
-// `SoftBody::step_xpbd` 内随四面体自动激活 —— 于是得到一个「史莱姆 / 水母」式
-// 可压缩可回弹的软体生物，无需任何新物理。
-// 该函数纯包裹 rapier 既有 API，不改动 fork。
+// `soft_body_build_tetra_mesh` loads particles + tetrahedral topology in one go,
+// automatically builds an XPBD distance constraint for the 6 edges of every
+// tetrahedron (de-duplicated) and switches to the Xpbd solver. The volume
+// constraint activates automatically with the tetrahedra inside
+// `SoftBody::step_xpbd` — which yields a "slime / jellyfish" style compressible,
+// rebounding soft-body creature without any new physics.
+// The function only wraps the existing rapier API and does not change the fork.
 
 /// Build a tetrahedral-mesh soft body from raw particle positions and tetrahedra,
 /// then switch it to the XPBD solver so the volume constraints are active.
@@ -2714,7 +2870,7 @@ pub extern "C" fn soft_body_build_tetra_mesh(
     iterations: u32,
 ) -> u32 {
     ffi_guard(u32::MAX, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(
                 ERR_NULL_POINTER,
                 "soft_body_build_tetra_mesh: world is null",
@@ -2741,8 +2897,28 @@ pub extern "C" fn soft_body_build_tetra_mesh(
             );
             return u32::MAX;
         }
+        // The caller supplies bare pointers plus counts, so the counts are the
+        // only thing that can be bounded: cap them before the first read and
+        // compute the tetrahedron element count with overflow checking.
+        if particles_len as usize > MAX_TETRA_PARTICLES {
+            set_error(
+                ERR_CAPACITY,
+                "soft_body_build_tetra_mesh: particle count exceeds MAX_TETRA_PARTICLES",
+            );
+            return u32::MAX;
+        }
+        let tetra_indices = match (tets_len as usize).checked_mul(4) {
+            Some(n) if n <= MAX_TETRA_INDICES => n,
+            _ => {
+                set_error(
+                    ERR_CAPACITY,
+                    "soft_body_build_tetra_mesh: tetrahedron count exceeds MAX_TETRA_INDICES",
+                );
+                return u32::MAX;
+            }
+        };
         let plist = unsafe { std::slice::from_raw_parts(particles, particles_len as usize) };
-        let tlist = unsafe { std::slice::from_raw_parts(tets, tets_len as usize * 4) };
+        let tlist = unsafe { std::slice::from_raw_parts(tets, tetra_indices) };
 
         let mut body = SoftBody::new(vec3_to_rapier(gravity));
         // Add particles (all dynamic; caller may pin later via soft_body_add_particle
@@ -2800,12 +2976,15 @@ pub extern "C" fn soft_body_build_tetra_mesh(
     })
 }
 
-// ── Phase 33: 绳索 / 发丝软体构造器（纯组合层，零 fork 改动）─────────────────
+// ── Phase 33: rope / hair-strand soft-body builder (pure composition layer, zero fork changes) ──
 //
-// 复用 Phase 5a 原语（`soft_body_create` + `add_particle` + `add_distance_constraint`
-// + `configure_solver`），沿给定首尾方向线性布 N 个质点，相邻连 XPBD 距离约束，
-// 得到一个可悬垂 / 可摆动 / 可闭合环的绳索或发丝。弯曲约束（相邻三点的跨边
-// 距离约束）让发丝抗折、更像一束头发而非一串珠子。无任何新物理。
+// Reuses the Phase 5a primitives (`soft_body_create` + `add_particle` +
+// `add_distance_constraint` + `configure_solver`), lays out N particles linearly
+// along the given start→end direction and connects neighbours with XPBD distance
+// constraints, producing a rope or hair strand that can hang, swing or form a
+// closed loop. The bending constraints (distance constraints across adjacent
+// triples of points) make a hair strand resist folding and look more like a lock
+// of hair than a string of beads. No new physics.
 
 /// Build a rope / hair strand soft body from a start point to an end point.
 ///
@@ -2850,7 +3029,7 @@ pub extern "C" fn soft_body_build_rope(
     bending: u8,
 ) -> u32 {
     ffi_guard(u32::MAX, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "soft_body_build_rope: world is null");
             return u32::MAX;
         };
@@ -2942,23 +3121,25 @@ pub extern "C" fn soft_body_build_rope(
     })
 }
 
-// ── Phase 34: 网格 / 方块软体构造器（纯组合层，零 fork 改动）─────────────────
+// ── Phase 34: grid / block soft-body builder (pure composition layer, zero fork changes) ──
 //
-// 在长方体 `[min, max]` 范围内按 `nx × ny × nz` 分辨率布质点网格，相邻质点（6
-// 邻接：面相邻）连 XPBD 距离约束。可选 pin 整个外边界（pin_boundary != 0），
-// 得到一个可整体形变 / 可破坏 / 可下垂的果冻、橡胶块、地形体。与 rope 同构，
-// 完全复用 Phase 5a 原语，无任何新物理。
+// Lays out a particle grid at `nx × ny × nz` resolution inside the box
+// `[min, max]`, connecting adjacent (6-neighbourhood: face-adjacent) particles with
+// XPBD distance constraints. Optionally pins the whole outer boundary
+// (pin_boundary != 0), producing a globally deformable / breakable / sagging jelly,
+// rubber block or terrain body. Isomorphic to rope, it fully reuses the Phase 5a
+// primitives and adds no new physics.
 
 /// Build a regular grid / block soft body filling the axis-aligned box
 /// `[min_*, max_*]` with `nx × ny × nz` particles spaced uniformly.
 ///
-/// * `min_*` / `max_*` — box extents (all finite, `max_* > min_*` per axis).
-/// * `nx` / `ny` / `nz` — particle counts per axis; each must be `>= 1`.
+/// * `min_*` / `max_*` —box extents (all finite, `max_* > min_*` per axis).
+/// * `nx` / `ny` / `nz` —particle counts per axis; each must be `>= 1`.
 ///   Total particle count = `nx * ny * nz` (capped to avoid runaway allocation:
 ///   rejects if `> 1_000_000`).
-/// * `particle_mass` — mass of each (dynamic) particle (`> 0`, finite).
-/// * `compliance` / `iterations` — XPBD stretch parameters for the grid edges.
-/// * `pin_boundary` — when non-zero, every particle on the outer surface of the
+/// * `particle_mass` —mass of each (dynamic) particle (`> 0`, finite).
+/// * `compliance` / `iterations` —XPBD stretch parameters for the grid edges.
+/// * `pin_boundary` —when non-zero, every particle on the outer surface of the
 ///   grid (any index at `0` or `n-1` on any axis) is pinned to infinite mass,
 ///   so the block hangs/sits from its boundary like a fixed jelly mould.
 ///
@@ -2986,7 +3167,7 @@ pub extern "C" fn soft_body_build_grid(
     pin_boundary: u8,
 ) -> u32 {
     ffi_guard(u32::MAX, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "soft_body_build_grid: world is null");
             return u32::MAX;
         };
@@ -3098,10 +3279,13 @@ pub extern "C" fn soft_body_build_grid(
 
 // ── Phase 5b: query / readback / lifecycle FFI (close the loop) ──────────────
 //
-// Phase 5a 让外部能「搭」软体；本组让外部能「查 / 读 / 删 / 毁」——
-// 这是 Minecraft 联动（读回质点渲染、区块破坏删质点、实体消失毁软体）必需的闭环。
-// 返回 id 类沿用 `u32::MAX` 哨兵；布尔类沿用 `Bool::FALSE`；`SoftBodyId` 经 rapier
-// `SoftBodySet::remove` 走 tombstone，删除后其余 id 仍有效。
+// Phase 5a lets the outside world "build" a soft body; this group lets it
+// "query / read / delete / destroy" — the closed loop that the Minecraft interlock
+// needs (read particles back for rendering, delete particles on chunk destruction,
+// destroy the soft body when the entity disappears). Id-returning calls keep the
+// `u32::MAX` sentinel; boolean ones keep `Bool::FALSE`; `SoftBodyId` goes through
+// rapier `SoftBodySet::remove`, which uses a tombstone, so the remaining ids stay
+// valid after a removal.
 
 /// Number of live soft bodies in the world.
 ///
@@ -3110,7 +3294,7 @@ pub extern "C" fn soft_body_build_grid(
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_count(world: *const WorldHandle) -> u32 {
     ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "soft_body_count: world is null");
             return 0;
         };
@@ -3126,7 +3310,7 @@ pub extern "C" fn soft_body_count(world: *const WorldHandle) -> u32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_particle_count(world: *const WorldHandle, id: u32) -> u32 {
     ffi_guard(u32::MAX, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "soft_body_particle_count: world is null");
             return u32::MAX;
         };
@@ -3157,7 +3341,7 @@ pub extern "C" fn soft_body_get_particle(
     out_vel: *mut Vec3,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "soft_body_get_particle: world is null");
             return Bool::FALSE;
         };
@@ -3191,7 +3375,7 @@ pub extern "C" fn soft_body_get_particle(
 
 /// Set a single particle's linear velocity to `(vx, vy, vz)`, overwriting it.
 ///
-/// Pinned particles (`inv_mass == 0`) are skipped — their velocity is meaningless
+/// Pinned particles (`inv_mass == 0`) are skipped —their velocity is meaningless
 /// because the integrator reseeds it from the bound rigid body every step, so this
 /// returns `Bool::FALSE` for them. `Err::FALSE` is also returned for a null world,
 /// an unknown body id, or an out-of-range `index`. On success the particle's `vel`
@@ -3209,7 +3393,7 @@ pub extern "C" fn soft_body_set_particle_velocity(
     vz: f64,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(
                 ERR_NULL_POINTER,
                 "soft_body_set_particle_velocity: world is null",
@@ -3255,7 +3439,7 @@ pub extern "C" fn soft_body_set_particle_velocity(
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_remove_particle(world: *mut WorldHandle, id: u32, index: u32) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "soft_body_remove_particle: world is null");
             return Bool::FALSE;
         };
@@ -3303,7 +3487,7 @@ pub extern "C" fn soft_body_apply_particle_impulse(
     fz: f64,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(
                 ERR_NULL_POINTER,
                 "soft_body_apply_particle_impulse: world is null",
@@ -3367,7 +3551,7 @@ pub extern "C" fn soft_body_read_aabb(
     out_centroid: *mut Vec3,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "soft_body_read_aabb: world is null");
             return Bool::FALSE;
         };
@@ -3975,13 +4159,20 @@ use crate::rapier::soft_data::DistanceConstraint as SoftDistance;
 use crate::rapier::soft_data::SoftParticle;
 use crate::rapier::soft_data::Spring as SoftSpring;
 
+/// Upper bound on particles accepted by `soft_body_build_tetra_mesh` (bare
+/// pointer + count, so the count is the only checkable input).
+const MAX_TETRA_PARTICLES: usize = 1_000_000;
+/// Upper bound on tetrahedron indices (4 per tetrahedron) accepted by
+/// `soft_body_build_tetra_mesh`.
+const MAX_TETRA_INDICES: usize = 4_000_000;
+
 /// Return the exact serialized size (in bytes) of a soft body's state, or
 /// `u32::MAX` if `world` is null or `id` is unknown. Allocate a buffer of this
 /// size before calling [`soft_body_save_state`].
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_state_size(world: *const WorldHandle, id: u32) -> u32 {
     ffi_guard(u32::MAX, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "soft_body_state_size: world is null");
             return u32::MAX;
         };
@@ -4011,7 +4202,7 @@ pub extern "C" fn soft_body_save_state(
     out_capacity: u32,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "soft_body_save_state: world is null");
             return Bool::FALSE;
         };
@@ -4038,7 +4229,7 @@ pub extern "C" fn soft_body_save_state(
 /// body `id`. The body must already exist (created with [`soft_body_create`]); this
 /// replaces its entire state. Returns `Bool::FALSE` on a null world / unknown id /
 /// buffer underflow / magic-or-version mismatch (`ERR_INVALID_ARGUMENT`). A corrupt
-/// blob never leaves a half-built body — the whole state is built in a temporary
+/// blob never leaves a half-built body —the whole state is built in a temporary
 /// first, then swapped in via `get_mut`.
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_restore_state(
@@ -4048,7 +4239,7 @@ pub extern "C" fn soft_body_restore_state(
     data_len: u32,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "soft_body_restore_state: world is null");
             return Bool::FALSE;
         };
@@ -4110,7 +4301,7 @@ fn remove_soft_body_proxies(world: &mut WorldHandle, id: u32) {
 ///
 /// `soft_body_destroy` used to drop only the `SoftBodySet` slot. `world_step`
 /// skips ids that are no longer in `soft_bodies`, so the proxies stopped being
-/// driven — but they stayed in the world as dynamic colliders, i.e. a destroyed
+/// driven —but they stayed in the world as dynamic colliders, i.e. a destroyed
 /// 512×512 cloth kept ~262k invisible solid balls shoving the rest of the
 /// scene around. `skin_bindings` / `voxel_soft_meta` were never removed at all,
 /// so they leaked for the lifetime of the world.
@@ -4123,7 +4314,7 @@ fn teardown_soft_body(world: &mut WorldHandle, id: u32) {
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_destroy(world: *mut WorldHandle, id: u32) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "soft_body_destroy: world is null");
             return Bool::FALSE;
         };
@@ -4139,17 +4330,21 @@ pub extern "C" fn soft_body_destroy(world: *mut WorldHandle, id: u32) -> Bool {
     })
 }
 
-// ── Phase 5i: 拓扑读回（渲染用）────────────────────────────────────────────
+// ── Phase 5i: topology read-back (for rendering) ─────────────────────────────
 //
-// 三个 FFI 把软体的「当前状态 + 拓扑」一次性拷给调用方提供的缓冲区，供渲染层
-// （Minecraft 端）每帧拉取重建网格，无需逐个粒子调用 `soft_body_get_particle`。
-// 语义对齐 `world_dynamic_body_snapshot`：调用方先给 capacity 申请足够大的缓冲，
-// FFI 写入前 `min(count, capacity)` 个元素并返回 *真实* 元素数（capacity 不足时
-// 调用方据此扩容重试）。所有函数对越界/空指针都 idempotent 返回 0，不 panic。
+// The three FFIs copy a soft body's "current state + topology" into a
+// caller-provided buffer in one shot, so the render layer (the Minecraft side) can
+// pull and rebuild the mesh every frame without calling `soft_body_get_particle`
+// per particle. Semantics follow `world_dynamic_body_snapshot`: the caller
+// allocates a buffer large enough for `capacity`, the FFI writes the first
+// `min(count, capacity)` elements and returns the *real* element count (so the
+// caller can grow and retry when capacity was short). Every function returns 0
+// idempotently for out-of-range values / null pointers instead of panicking.
 
-/// 批量读回粒子：位置（world-space）+ 逆质量（0 = pinned）。
-/// `out_pos` 容量需 ≥ `capacity` 个 `Vec3`；`out_inv_mass` 容量需 ≥ `capacity` 个 `f64`。
-/// 任一出参为 null 即跳过该通道（只写非 null 的通道），但仍返回粒子总数。
+/// Bulk read-back of particles: position (world-space) + inverse mass (0 = pinned).
+/// `out_pos` must have room for at least `capacity` `Vec3`s; `out_inv_mass` for at
+/// least `capacity` `f64`s. A null out-parameter skips that channel (only non-null
+/// channels are written), but the total particle count is still returned.
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_read_particles(
     world: *const WorldHandle,
@@ -4159,7 +4354,7 @@ pub extern "C" fn soft_body_read_particles(
     capacity: u32,
 ) -> u32 {
     ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "soft_body_read_particles: world is null");
             return 0;
         };
@@ -4187,10 +4382,11 @@ pub extern "C" fn soft_body_read_particles(
     })
 }
 
-/// 批量读回边（弹簧 + 距离约束合并）。每条边是 2 个 `u32` 粒子索引。
-/// `out_edges` 容量需 ≥ `capacity` 个 `u32`（即 `capacity/2` 条边）。
-/// 边顺序：先所有 springs，再所有 distance_constraints（与 `soft_body_read_tetrahedra`
-/// 配合可让渲染层区分软/硬边，若需要）。
+/// Bulk read-back of edges (springs + distance constraints merged). Every edge is 2
+/// `u32` particle indices. `out_edges` must have room for at least `capacity`
+/// `u32`s (i.e. `capacity/2` edges). Edge order: all springs first, then all
+/// distance_constraints (together with `soft_body_read_tetrahedra` this lets the
+/// render layer tell soft edges from hard ones, if it needs to).
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_read_edges(
     world: *const WorldHandle,
@@ -4199,7 +4395,7 @@ pub extern "C" fn soft_body_read_edges(
     capacity: u32,
 ) -> u32 {
     ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "soft_body_read_edges: world is null");
             return 0;
         };
@@ -4235,8 +4431,9 @@ pub extern "C" fn soft_body_read_edges(
     })
 }
 
-/// 批量读回四面体（XPBD 体积约束单元）。每个四面体是 4 个 `u32` 粒子索引。
-/// `out_tets` 容量需 ≥ `capacity` 个 `u32`（即 `capacity/4` 个四面体）。
+/// Bulk read-back of tetrahedra (XPBD volume-constraint cells). Every tetrahedron is
+/// 4 `u32` particle indices. `out_tets` must have room for at least `capacity`
+/// `u32`s (i.e. `capacity/4` tetrahedra).
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_read_tetrahedra(
     world: *const WorldHandle,
@@ -4245,7 +4442,7 @@ pub extern "C" fn soft_body_read_tetrahedra(
     capacity: u32,
 ) -> u32 {
     ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "soft_body_read_tetrahedra: world is null");
             return 0;
         };
@@ -4271,9 +4468,11 @@ pub extern "C" fn soft_body_read_tetrahedra(
     })
 }
 
-/// Phase 6 — cloth: 批量读回三角形面（shell 拓扑）。每个三角形是 3 个 `u32`
-/// 粒子索引。 `out_tris` 容量需 ≥ `capacity` 个 `u32`（即 `capacity/3` 个三角形）。
-/// 与 `soft_body_read_edges` 配合可让渲染层区分结构边与弯曲边。
+/// Phase 6 — cloth: bulk read-back of triangle faces (shell topology). Every
+/// triangle is 3 `u32` particle indices. `out_tris` must have room for at least
+/// `capacity` `u32`s (i.e. `capacity/3` triangles). Together with
+/// `soft_body_read_edges` this lets the render layer tell structural edges from
+/// bending edges.
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_read_triangles(
     world: *const WorldHandle,
@@ -4282,7 +4481,7 @@ pub extern "C" fn soft_body_read_triangles(
     capacity: u32,
 ) -> u32 {
     ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "soft_body_read_triangles: world is null");
             return 0;
         };
@@ -4324,7 +4523,7 @@ pub extern "C" fn soft_body_read_surface_mesh(
     tri_cap: u32,
 ) -> u32 {
     ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(
                 ERR_NULL_POINTER,
                 "soft_body_read_surface_mesh: world is null",
@@ -4365,7 +4564,7 @@ pub extern "C" fn soft_body_read_surface_mesh(
 /// Phase 27 (B7): returns the triangle count of a soft body's surface mesh.
 pub extern "C" fn soft_body_read_surface_triangle_count(world: *const WorldHandle, id: u32) -> u32 {
     ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(
                 ERR_NULL_POINTER,
                 "soft_body_read_surface_triangle_count: world is null",
@@ -4385,15 +4584,14 @@ pub extern "C" fn soft_body_read_surface_triangle_count(world: *const WorldHandl
     })
 }
 
-/// Phase 27 (B8): advances one soft body with the **implicit (backward-Euler) reference
-/// integrator** instead of the world's default solver. This is a comparison path:
-/// for stiff springs where `step_mass_spring` (explicit) blows up, the implicit step
-/// stays bounded. See `SoftBody::step_implicit_euler` (fork) for the linear-system
-/// formulation. Returns 0 on success, or an error code if `world`/`id` is invalid.
+/// Compatibility stub kept for ABI stability. Soft-body solving is unified into
+/// `world_step` (the upstream XPBD solver), so a per-body explicit or implicit
+/// step no longer exists. The entry validates `world` and `id`, then reports
+/// `ERR_UNSUPPORTED` instead of returning success without moving the body.
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_step_mass_spring(world: *mut WorldHandle, id: u32, dt: f64) -> u32 {
     ffi_guard(ERR_INTERNAL, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(
                 ERR_NULL_POINTER,
                 "soft_body_step_mass_spring: world is null",
@@ -4405,17 +4603,21 @@ pub extern "C" fn soft_body_step_mass_spring(world: *mut WorldHandle, id: u32, d
             set_error(ERR_NOT_FOUND, "soft_body_step_mass_spring: unknown id");
             return ERR_NOT_FOUND;
         };
-        // 求解已统一交给官方软体（随 world_step 的管线一起跑），这里只校验 id。
+        // Solving is unified into world_step; report the missing per-body step
+        // explicitly instead of returning success without moving the body.
         let _ = (body, dt);
-        clear_error();
-        ERR_OK
+        set_error(
+            ERR_UNSUPPORTED,
+            "soft body solver is unified into world_step; per-body step is not supported",
+        );
+        ERR_UNSUPPORTED
     })
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_step_implicit(world: *mut WorldHandle, id: u32, dt: f64) -> u32 {
     ffi_guard(ERR_INTERNAL, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "soft_body_step_implicit: world is null");
             return ERR_NULL_POINTER;
         };
@@ -4424,20 +4626,27 @@ pub extern "C" fn soft_body_step_implicit(world: *mut WorldHandle, id: u32, dt: 
             set_error(ERR_NOT_FOUND, "soft_body_step_implicit: unknown id");
             return ERR_NOT_FOUND;
         };
-        // 求解已统一交给官方软体（隐式/显式积分不再分开），这里只校验 id。
+        // Implicit and explicit soft-body integration are both gone: the world
+        // step owns the solver, so this compatibility entry reports that.
         let _ = (body, dt);
-        clear_error();
-        ERR_OK
+        set_error(
+            ERR_UNSUPPORTED,
+            "soft body solver is unified into world_step; per-body step is not supported",
+        );
+        ERR_UNSUPPORTED
     })
 }
 
-// ── Phase 22: 逐边应力 / 张力读数（仅供渲染层 / 上层逻辑使用，不改求解器）──────
+// ── Phase 22: per-edge stress / tension read-out (for the render layer / upper logic only, does not touch the solver) ──
 //
-// 软体现在能回读位置 / 拓扑（read_particles / read_edges / read_tetrahedra /
-// read_triangles），但**没有逐边张力**——调试可视化（颜色映射应力）和"撕裂风险"
-// 逻辑只能靠自己算边长。补一个纯读数 FFI：对每个结构边（弹簧 + XPBD 距离约束）
-// 返回归一化应变 strain = (len - rest) / rest（rest==0 → 0.0）。长度从现有质点
-// 位置现算，不改 fork、不动求解器，沿用 read_edges 的 marshalling 形态。
+// Soft bodies can now read back positions / topology (read_particles / read_edges
+// / read_tetrahedra / read_triangles), but there is **no per-edge tension** — debug
+// visualisation (colour-mapping stress) and "tear risk" logic have to compute edge
+// lengths themselves. This adds a pure read-out FFI: for every structural edge
+// (springs + XPBD distance constraints) it returns the normalised strain
+// strain = (len - rest) / rest (rest==0 → 0.0). The length is computed on the fly
+// from the existing particle positions; it does not change the fork or the solver
+// and follows the marshalling shape of read_edges.
 
 /// Read per-edge normalized strain (stress proxy) for a soft body.
 ///
@@ -4463,7 +4672,7 @@ pub extern "C" fn soft_body_read_stress(
     capacity: u32,
 ) -> u32 {
     ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "soft_body_read_stress: world is null");
             return 0;
         };
@@ -4501,12 +4710,15 @@ pub extern "C" fn soft_body_read_stress(
     })
 }
 
-// ── Phase 23a: 静止长度缩放（纯状态缩放，供呼吸 / 生长 / 挤压动画）──────────────
+// ── Phase 23a: rest-length scaling (pure state scaling, for breathing / growth / squash animations) ──
 //
-// 现有 FFI 能加弹簧 / 距离约束并设刚度，但**不能整体缩放静止长度**——做"呼吸"
-// "肌肉收缩""被挤压拉长"这类动画时只能逐条改，或改不动（XPBD 距离约束 rest 是
-// 加时捕获的）。补一个纯状态缩放：把所有弹簧 rest_length 与距离约束 rest 乘
-// factor。不改 fork、不动求解器，和 Phase 22 同属"纯 mps-core 追加"。
+// The existing FFI can add springs / distance constraints and set stiffnesses, but
+// **cannot scale rest lengths globally** — animations such as "breathing", "muscle
+// contraction" or "being squeezed and stretched" could only be done one edge at a
+// time, or not at all (an XPBD distance constraint's rest is captured when it is
+// added). This adds pure state scaling: multiply every spring rest_length and every
+// distance-constraint rest by factor. It does not change the fork or the solver and,
+// like Phase 22, is a pure mps-core addition.
 
 /// Uniformly scale the rest length of every structural edge (springs + XPBD
 /// distance constraints) in a soft body by `factor`.
@@ -4514,7 +4726,7 @@ pub extern "C" fn soft_body_read_stress(
 /// This is a one-shot state mutation (not a per-step force): it multiplies each
 /// `Spring::rest_length` and `DistanceConstraint::rest` by `factor`. It is the
 /// cheap primitive behind "breathing" / "muscle contraction" / "squeeze-stretch"
-/// effects — previously users had to retune every edge by hand. `factor` must be
+/// effects —previously users had to retune every edge by hand. `factor` must be
 /// strictly positive; a non-positive value returns `ERR_INVALID_ARGUMENT` and
 /// touches nothing.
 ///
@@ -4527,7 +4739,7 @@ pub extern "C" fn soft_body_scale_rest_length(
     factor: f64,
 ) -> u32 {
     ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(
                 ERR_NULL_POINTER,
                 "soft_body_scale_rest_length: world is null",
@@ -4558,12 +4770,15 @@ pub extern "C" fn soft_body_scale_rest_length(
     })
 }
 
-// ── Phase 23b: 逐三角形法线回读（纯只读，供渲染层打光 / 调试可视化）────────────
+// ── Phase 23b: per-triangle normal read-back (pure read-only, for render-layer lighting / debug visualisation) ──
 //
-// 渲染层要正确地给软体 / 布料打光，需要逐三角形法线。现在能回读三角形拓扑
-// （read_triangles），但法线得上层自己按粒子位置算。这里补一个纯只读回读：
-// 对每个三角形现算法线（(p1-p0)×(p2-p0) 归一化）写出 3 个 f64。长度从现有粒子
-// 位置现算，不改 fork、不动求解器，与 Phase 22 应力回读同源。
+// To light soft bodies / cloth correctly the render layer needs per-triangle
+// normals. Triangle topology can already be read back (read_triangles), but the
+// normals had to be computed by the upper layer from particle positions. This adds
+// a pure read-only read-back: compute each triangle's normal on the fly
+// ((p1-p0)×(p2-p0), normalised) and write 3 f64s. The vectors are computed from the
+// existing particle positions; it does not change the fork or the solver and shares
+// its origin with the Phase 22 stress read-back.
 
 /// Read per-triangle unit normals for a soft body.
 ///
@@ -4587,7 +4802,7 @@ pub extern "C" fn soft_body_read_normals(
     capacity: u32,
 ) -> u32 {
     ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "soft_body_read_normals: world is null");
             return 0;
         };
@@ -4623,13 +4838,16 @@ pub extern "C" fn soft_body_read_normals(
     })
 }
 
-// ── Phase 25 #1: 接触力回读（纯 mps-core，零 fork 改动）────────────────────────────
+// ── Phase 25 #1: contact-force read-back (pure mps-core, zero fork changes) ──────────
 //
-// soft_body_collision 让每个自由质点有一枚 proxy 动态刚体 + Ball collider；接触力由
-// Rapier narrow-phase 在 proxy 上算。这里在每个 proxy collider 上累加
-// ContactPair::total_impulse()，写回每个质点的净接触力向量。纯只读，不改求解器，
-// 与 Phase 22 应力 / Phase 23 法线回读同源。collide==false 或没有 proxy 时全 0，
-// 返回质点数（与 read_normals 同约定：capacity 不足只写满 cap 个）。
+// soft_body_collision gives every free particle a proxy dynamic rigid body + Ball
+// collider; rapier's narrow phase computes contact forces on the proxy. Here
+// ContactPair::total_impulse() is accumulated on every proxy collider and written
+// back as each particle's net contact-force vector. Pure read-only, it does not
+// change the solver and shares its origin with the Phase 22 stress and Phase 23
+// normal read-backs. With collide==false or no proxy everything is 0, and the
+// particle count is returned (same convention as read_normals: when capacity is
+// short, only cap entries are written).
 
 /// Read the per-particle net contact force for a collision-coupled soft body.
 ///
@@ -4657,7 +4875,7 @@ pub extern "C" fn soft_body_read_contact_force(
     capacity: u32,
 ) -> u32 {
     ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(
                 ERR_NULL_POINTER,
                 "soft_body_read_contact_force: world is null",
@@ -4724,12 +4942,14 @@ pub extern "C" fn soft_body_read_contact_force(
     })
 }
 
-// ── Phase 24: XPBD/MassSpring substeps 暴露（动 fork：SoftBody.substeps 字段）──
+// ── Phase 24: expose XPBD/MassSpring substeps (touches the fork: the SoftBody.substeps field) ──
 //
-// 求解器现在 step_xpbd / step_mass_spring 只有 1 substep（frame dt 一次性投影）。
-// 暴露 substeps 后，每帧 dt 被切成 n 等份、每个子步独立投影，硬材质 / 高 compliance
-// 收敛更快、更稳。改动在 fork 的 SoftBody::step 循环 + set_substeps，mps-core 只
-// 镜像一个 FFI。n==0 拒绝（保持前值），与 fork 侧守卫一致。
+// The solver's step_xpbd / step_mass_spring currently run a single substep (the
+// frame dt is projected in one go). With substeps exposed, each frame's dt is split
+// into n equal parts and projected independently per substep, so stiff materials /
+// high compliance converge faster and more stably. The change lives in the fork's
+// SoftBody::step loop + set_substeps; mps-core only mirrors one FFI. n==0 is
+// rejected (the previous value is kept), matching the guard on the fork side.
 
 /// Set the extra solver iterations applied at end-of-step sync for a soft body.
 ///
@@ -4744,7 +4964,7 @@ pub extern "C" fn soft_body_read_contact_force(
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_set_substeps(world: *mut WorldHandle, id: u32, n: u32) -> u32 {
     ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "soft_body_set_substeps: world is null");
             return 0;
         };
@@ -4766,13 +4986,16 @@ pub extern "C" fn soft_body_set_substeps(world: *mut WorldHandle, id: u32, n: u3
     })
 }
 
-// ── Phase 5d: 区块破坏 → 软体重建联动（Minecraft 闭环）──────────────────────
+// ── Phase 5d: chunk destruction → soft-body rebuild interlock (Minecraft loop) ──
 
 //
-// 监听 voxel 地形 `set_cell` 破坏事件后，上层调用本 FFI：把被挖空的方块格
-// (cx,cy,cz) 经 `voxel_soft_meta` 映射到对应质点下标，调 `SoftBody::remove_particle`
-// 删该质点 + 其弹簧/约束，并就地重建映射（其余下标随 remove_particle 平移）。
-// 软体在新拓扑下继续仿真 —— 这就是「破坏方块 → 软体塌缩」的闭环原子操作。
+// After the voxel terrain reports a `set_cell` destruction event, the upper layer
+// calls this FFI: it maps the excavated cell (cx,cy,cz) through `voxel_soft_meta` to
+// the matching particle index, calls `SoftBody::remove_particle` to delete that
+// particle plus its springs/constraints, and rebuilds the mapping in place (the
+// remaining indices shift with remove_particle). The soft body keeps simulating on
+// the new topology — this is the atomic operation behind "break a block → the soft
+// body collapses".
 
 /// Dig out a single voxel cell of a soft body built via `soft_body_voxel_build`,
 /// removing the particle that occupies it (plus its incident springs/constraints)
@@ -4792,7 +5015,7 @@ pub extern "C" fn soft_body_voxel_dig(
     cell_z: u32,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "soft_body_voxel_dig: world is null");
             return Bool::FALSE;
         };
@@ -4903,14 +5126,18 @@ pub(crate) fn propagate_dig_to_soft_bodies(world: &mut WorldHandle, world_center
     }
 }
 
-// ── Phase 5f: 软体-刚体碰撞（proxy collider 桥接）──────────────────────────
+// ── Phase 5f: soft-body/rigid-body collision (proxy collider bridge) ─────────
 //
-// 给每个自由质点（inv_mass > 0）建一个动态 `RigidBody` + `Ball` collider（proxy，
-// `gravity_scale = 0`，质量 = 1/inv_mass）。`world_step` 在刚性步进前把质点力/位姿
-// 写入 proxy，narrow-phase/contact 自然作用于 proxy，步进后再把 proxy 受接触后的位姿
-// 读回质点 —— 软体于是被地形/实体挡住、反弹、堆叠。完全复用现有接触，不改 rapier 求解器。
-// `SoftBody.collide` 置 true 后 `SoftBody::step` 跳过自积分（位置由 proxy 驱动）。
-// pinned 质点（inv_mass == 0）不建 proxy，位置由外部固定。
+// Every free particle (inv_mass > 0) gets a dynamic `RigidBody` + `Ball` collider
+// (a proxy, `gravity_scale = 0`, mass = 1/inv_mass). Before the rigid step,
+// `world_step` writes the particle forces/pose into the proxy; the narrow
+// phase/contact then acts on the proxy naturally, and after the step the proxy's
+// post-contact pose is read back into the particle — so soft bodies are blocked,
+// bounced and stacked by terrain/entities. It fully reuses the existing contact
+// machinery and does not change the rapier solver. With `SoftBody.collide` set to
+// true, `SoftBody::step` skips self-integration (the proxy drives the position).
+// Pinned particles (inv_mass == 0) get no proxy; their position is fixed
+// externally.
 
 /// Enable or disable rigid-body collision coupling for a soft body.
 ///
@@ -4931,7 +5158,7 @@ pub extern "C" fn soft_body_enable_collision(
     enabled: Bool,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(
                 ERR_NULL_POINTER,
                 "soft_body_enable_collision: world is null",
@@ -4986,13 +5213,17 @@ pub extern "C" fn soft_body_enable_collision(
             // real dynamic body solved by the rigid solver, and there is no soft-side
             // integrator that would re-apply gravity (unlike the fluid/granular DEM
             // clouds, which integrate gravity themselves). With gravity_scale(0) the
-            // proxy — and therefore the particle read back from it — never falls.
+            // proxy —and therefore the particle read back from it —never falls.
             let rb = RigidBodyBuilder::new(RigidBodyType::Dynamic)
                 .additional_mass(mass)
                 .translation(p.pos)
                 .linvel(p.vel)
                 .build();
             let h = world.inner.bodies.insert(rb);
+            world
+                .inner
+                .live_bodies
+                .insert(crate::rapier::ffi::pack_rigid_body_handle(h));
             // Phase 15: zero the collider's own density so the proxy's mass is *exactly*
             // the particle mass (`additional_mass`) and not inflated by the ball's volume.
             // A non-zero collider mass unbalances two-way momentum transfer (a light soft
@@ -5001,8 +5232,8 @@ pub extern "C" fn soft_body_enable_collision(
             // Phase 5f (extended): per-body collision group so that particles of the
             // SAME soft body do not collide with each other (their proxy balls overlap
             // when the particle spacing is below 2·radius, which would otherwise make
-            // the body self-explode), while particles of DIFFERENT soft bodies — and
-            // rigid-body terrain — still collide through the rapier narrow-phase.
+            // the body self-explode), while particles of DIFFERENT soft bodies —and
+            // rigid-body terrain —still collide through the rapier narrow-phase.
             // We assign each body a distinct bit (bit 1..=31, cycling on id overflow);
             // membership = that bit only, filter = everything except that bit (so it
             // collides with other bodies and with group-0 rigid colliders).
@@ -5046,7 +5277,7 @@ pub extern "C" fn soft_body_bind_skeleton(
     bones: *const u64,
 ) -> u32 {
     ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "soft_body_bind_skeleton: world is null");
             return 0;
         };
@@ -5102,8 +5333,8 @@ pub extern "C" fn soft_body_bind_skeleton(
 /// particle's current world position is recorded as its rest pose and converted
 /// into each bone's bind-pose frame for the per-step skinning.
 ///
-/// * `bone_indices` — pointer to `4` `u32` bone slots (unused slots ignored).
-/// * `weights` — pointer to `4` `f64` weight slots.
+/// * `bone_indices` —pointer to `4` `u32` bone slots (unused slots ignored).
+/// * `weights` —pointer to `4` `f64` weight slots.
 ///
 /// Returns `Bool::TRUE` on success.
 ///
@@ -5118,7 +5349,7 @@ pub extern "C" fn soft_body_set_vertex_weights(
     weights: *const f64,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(
                 ERR_NULL_POINTER,
                 "soft_body_set_vertex_weights: world is null",
@@ -5227,50 +5458,56 @@ pub extern "C" fn soft_body_set_vertex_weights(
     })
 }
 
-// ── 通用属性通道（，见 docs/abi-convergence.md） ──────────────────────
+// ── Generic property channel (see docs/abi-convergence.md) ──────────────────
 //
-// 这一组入口是 ABI 收敛的第一批切片。目标：把 `soft_body_set_<prop>` 这类
-// 纯标量 setter 收进一个 `soft_body_set_param`，让新增能力只加枚举值而不动
-// 签名。
+// This group of entry points is the first slice of the ABI convergence. Goal: fold
+// the pure-scalar setters of the `soft_body_set_<prop>` kind into a single
+// `soft_body_set_param`, so new capabilities only add enum values without touching
+// the signature.
 //
-// ## 为什么不是一次全换
+// ## Why not convert everything in one go
 //
-// 949 个入口一次重构会让失败定位变得极难（现有 1374 项测试是逐步积累的）。
-// 所以先把最典型的一小块做完、验证、再问是否继续。
+// Refactoring 949 entry points at once would make failures extremely hard to
+// localise (the existing 1374 tests were accumulated step by step). So the most
+// typical small slice is done, verified, and only then the question is asked
+// whether to continue.
 //
-// ## 枚举值域分配（必须遵守）
+// ## Enum value-range allocation (must be respected)
 //
-//   `0x0000_0000..0x0000_03E7`  标量属性（本切片用这一段）
-//   `0x0000_03E8..0x0000_07CF`  向量属性（保留）
-//   `0x0000_07D0..0x0000_0BB7`  拓扑编辑（保留，见 design doc 第二批）
+//   `0x0000_0000..0x0000_03E7`  scalar properties (this slice uses this range)
+//   `0x0000_03E8..0x0000_07CF`  vector properties (reserved)
+//   `0x0000_07D0..0x0000_0BB7`  topology editing (reserved, see the design doc, second batch)
 //
-// **已分配的枚举值永不复用。** 版本不匹配时旧库会收到新枚举值，
-// `soft_body_set_param` 必须明确返回 `ERR_INVALID_ARGUMENT` 而不是当作 0 处理 ——
-// 静默当成 0 会让人以为设置成功了。
+// **An allocated enum value is never reused.** With a version mismatch an old
+// library receives a new enum value, and `soft_body_set_param` must explicitly
+// return `ERR_INVALID_ARGUMENT` instead of treating it as 0 — silently treating it
+// as 0 would make people believe the set succeeded.
 
-/// `soft_body_set_param` / `soft_body_get_param` 的属性编号。
+/// Property numbers for `soft_body_set_param` / `soft_body_get_param`.
 ///
-/// cbindgen 会把每个 `pub const u32` 导出成头文件里的 `#define SOFT_PARAM_*`，
-/// 所以 C 侧不需要手工同步。但**头文件是生成物**，数值漂移只会在 rebase 时
-/// 暴露，因此测试里仍逐个核对 Rust 常量与 `soft_body_param_abi_version()`
-/// 的一致性（见 `crates/mps-test/src/rapier/soft_body.rs`）。
+/// cbindgen exports every `pub const u32` as a `#define SOFT_PARAM_*` in the header,
+/// so the C side needs no manual synchronisation. But **the header is generated**,
+/// so a value drift only shows up on rebase; the tests therefore still check every
+/// Rust constant against `soft_body_param_abi_version()` one by one (see
+/// `crates/mps-test/src/rapier/soft_body.rs`).
 pub const SOFT_PARAM_COROTATED: u32 = 0;
 pub const SOFT_PARAM_NEO_HOOKEAN: u32 = 1;
 pub const SOFT_PARAM_PRESSURE: u32 = 2;
 pub const SOFT_PARAM_DAMPING: u32 = 3;
 pub const SOFT_PARAM_SUBSTEPS: u32 = 4;
 pub const SOFT_PARAM_ACTIVATION: u32 = 5;
-/// 自碰撞接触摩擦系数 μ（需先开启自碰撞；0 ≤ μ ≤ 1）。
+/// Self-collision contact friction coefficient μ (self-collision must be enabled first; 0 ≤ μ ≤ 1).
 pub const SOFT_PARAM_SELF_COLLISION_FRICTION: u32 = 6;
-/// 跨体碰撞接触摩擦系数 μ（需先开启跨体碰撞；0 ≤ μ ≤ 1）。
+/// Cross-body collision contact friction coefficient μ (cross-body collision must be enabled first; 0 ≤ μ ≤ 1).
 pub const SOFT_PARAM_CROSS_COLLISION_FRICTION: u32 = 7;
-/// 体积守恒约束柔度（`0` = 硬/不可压缩）。
+/// Volume-conservation constraint compliance (`0` = hard / incompressible).
 pub const SOFT_PARAM_VOLUME_CONSERVATION: u32 = 8;
 
-/// 本切片已分配的标量属性个数。C 侧用它做前向兼容探测：
-/// 旧库返回小数字，宿主据此判断哪些 `SOFT_PARAM_*` 不可用。
+/// Number of scalar properties allocated so far. The C side uses it for forward
+/// compatibility probing: an old library returns a smaller number, from which the
+/// host derives which `SOFT_PARAM_*` are unavailable.
 ///
-/// 这个数字**只增不减**，且**永不重复使用**已回收的值。
+/// This number **only ever grows**, and a reclaimed value is **never reused**.
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_param_abi_version() -> u32 {
     // Even though this body is a literal, AGENTS.md requires every `extern "C"`
@@ -5280,20 +5517,24 @@ pub extern "C" fn soft_body_param_abi_version() -> u32 {
     ffi_guard(0, || 9)
 }
 
-/// 通用标量属性写入通道。
+/// Generic scalar-property write channel.
 ///
-/// 语义（三条，与 `docs/abi-convergence.md` 一致）：
+/// Semantics (three rules, matching `docs/abi-convergence.md`):
 ///
-/// 1. **失败是"不改"，不是"改成 0"** —— 任何一步校验失败，实体状态完全不变。
-/// 2. **未知 `param` 返回 `ERR_INVALID_ARGUMENT`**，不 panic、不静默当作 0。
-/// 3. 每个 `param` 的属性名与值域见 `docs/abi-convergence.md` 的表格。
+/// 1. **Failure means "unchanged", not "set to 0"** — if any validation step fails,
+///    the entity state stays completely unchanged.
+/// 2. **An unknown `param` returns `ERR_INVALID_ARGUMENT`** — no panic, no silent
+///    treatment as 0.
+/// 3. The property name and value range of each `param` are in the table of
+///    `docs/abi-convergence.md`.
 ///
 /// # Returns
-/// `Bool::TRUE` 成功；world 为 null → `ERR_NULL_POINTER`；`id` 未知 →
-/// `ERR_NOT_FOUND`；`param` 未分配或值域非法 → `ERR_INVALID_ARGUMENT`。
+/// `Bool::TRUE` on success; world null → `ERR_NULL_POINTER`; `id` unknown →
+/// `ERR_NOT_FOUND`; `param` unallocated or its value out of range →
+/// `ERR_INVALID_ARGUMENT`.
 ///
 /// # Safety
-/// `world` 必须有效。
+/// `world` must be valid.
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_set_param(
     world: *mut WorldHandle,
@@ -5302,7 +5543,7 @@ pub extern "C" fn soft_body_set_param(
     value: f64,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "soft_body_set_param: world is null");
             return Bool::FALSE;
         };
@@ -5311,13 +5552,15 @@ pub extern "C" fn soft_body_set_param(
             set_error(ERR_NOT_FOUND, "soft_body_set_param: unknown id");
             return Bool::FALSE;
         };
-        // 每个属性自己校验值域，与对应专用入口的校验逐条一致 —— 否则同一件事
-        // 通过两条路径会有两种结论。
+        // Each property validates its own range, matching the validation of the
+        // matching dedicated entry point one for one — otherwise the same thing
+        // could reach two different conclusions through the two paths.
         //
-        // 失败时**保留该属性自己的错误消息**，而不是统一回一句泛泛的
-        // "rejected by validator"。原因：专用入口转成 shim 之后（迁移第 2 步），
-        // 错误消息是宿主唯一能看到的线索，泛化会让"刚度过大"和"id 不存在"
-        // 变得无法区分。
+        // On failure **the property's own error message is preserved** instead of
+        // replying with a generic "rejected by validator". Reason: once the
+        // dedicated entry points became shims (migration step 2), the error message
+        // is the only clue the host can see, and generalising it would make
+        // "stiffness too large" and "id does not exist" indistinguishable.
         let fail_msg = |msg: &str| {
             set_error(ERR_INVALID_ARGUMENT, msg);
             Bool::FALSE
@@ -5326,8 +5569,9 @@ pub extern "C" fn soft_body_set_param(
             SOFT_PARAM_COROTATED => sb.set_corotated(value),
             SOFT_PARAM_NEO_HOOKEAN => sb.set_neo_hookean(value),
             SOFT_PARAM_PRESSURE => {
-                // 气压没有值域限制（可正可负），但必须有限 —— 专用入口原本就
-                // 拒收 NaN/Inf，通道不能放宽。
+                // Pressure has no range restriction (it may be positive or
+                // negative) but must be finite — the dedicated entry point already
+                // rejected NaN/Inf, and the channel must not be more permissive.
                 if !value.is_finite() {
                     return fail_msg("soft_body_set_param: non-finite pressure");
                 }
@@ -5336,7 +5580,7 @@ pub extern "C" fn soft_body_set_param(
             }
             SOFT_PARAM_DAMPING => sb.set_damping(value),
             SOFT_PARAM_SUBSTEPS => {
-                // 子步是 u32 语义的标量：非整数、超过上限、或 0 都拒绝。
+                // Substeps are a u32-semantics scalar: non-integer, above the upper bound, or 0 are all rejected.
                 if !value.is_finite() || value < 1.0 || value > 64.0 || value.fract() != 0.0 {
                     return fail_msg("soft_body_set_param: substeps must be an integer in 1..=64");
                 }
@@ -5367,10 +5611,10 @@ pub extern "C" fn soft_body_set_param(
     })
 }
 
-/// `u8` 返回变体，语义同 [`soft_body_set_param`]。
+/// The `u8`-returning variant; semantics as in [`soft_body_set_param`].
 ///
 /// # Safety
-/// 同 [`soft_body_set_param`]。
+/// Same as [`soft_body_set_param`].
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_set_param_flag(
     world: *mut WorldHandle,
@@ -5381,19 +5625,21 @@ pub extern "C" fn soft_body_set_param_flag(
     ffi_guard(0, || soft_body_set_param(world, id, param, value).0)
 }
 
-/// 通用标量属性读取通道。
+/// Generic scalar-property read channel.
 ///
 /// # Returns
-/// `Bool::TRUE` 成功并把值写进 `out`；任何失败都**不动 `out`**（语义规则 1）。
-/// `out` 为 null → `ERR_NULL_POINTER`；`param` 未分配或该属性不可读 →
-/// `ERR_INVALID_ARGUMENT`。
+/// `Bool::TRUE` on success, with the value written into `out`; any failure leaves
+/// **`out` untouched** (semantics rule 1). `out` null → `ERR_NULL_POINTER`; `param`
+/// unallocated or the property not readable → `ERR_INVALID_ARGUMENT`.
 ///
-/// 本切片里 `substeps` / `damping` / `pressure` 可读；`corotated` / `neo_hookean` /
-/// `activation` 与三个"需先开启前置特性"的属性都不可读——前者没有体级标量，
-/// 后者依赖 `Option` 载荷的状态，与其编一个数字不如明确报告不可读。
+/// In this slice `substeps` / `damping` / `pressure` are readable, whereas
+/// `corotated` / `neo_hookean` / `activation` and the three properties that
+/// "require a prerequisite feature first" are not — the former have no body-level
+/// scalar, and the latter depend on the state of an `Option` payload, where clearly
+/// reporting "not readable" beats inventing a number.
 ///
 /// # Safety
-/// `world` 必须有效；`out` 必须指向至少一个可写 `f64`。
+/// `world` must be valid; `out` must point to at least one writable `f64`.
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_get_param(
     world: *mut WorldHandle,
@@ -5402,7 +5648,7 @@ pub extern "C" fn soft_body_get_param(
     out: *mut f64,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "soft_body_get_param: world is null");
             return Bool::FALSE;
         };
@@ -5425,10 +5671,12 @@ pub extern "C" fn soft_body_get_param(
             | SOFT_PARAM_SELF_COLLISION_FRICTION
             | SOFT_PARAM_CROSS_COLLISION_FRICTION
             | SOFT_PARAM_VOLUME_CONSERVATION => {
-                // corotated / neo_hookean 记录的是 rest-shape 快照 + 刚度，语义上属于
-                // "是否开启"；activation 是逐弹簧/逐约束的，没有体级标量。后三个藏在
-                // `Option<…>` 载荷里，未开启时"当前值"没有定义。与其编一个数字，
-                // 不如明确报告不可读。
+                // corotated / neo_hookean record a rest-shape snapshot + a
+                // stiffness, which semantically means "is it enabled"; activation
+                // is per-spring / per-constraint and has no body-level scalar. The
+                // latter three live inside `Option<…>` payloads, so "the current
+                // value" is undefined while they are off. Clearly reporting "not
+                // readable" beats inventing a number.
                 set_error(
                     ERR_INVALID_ARGUMENT,
                     "soft_body_get_param: that param is write-only in this ABI version",
@@ -5451,19 +5699,23 @@ pub extern "C" fn soft_body_get_param(
     })
 }
 
-// ── clear 通道（ 第二批） ────────────────────────────────────────────
+// ── clear channel (second batch) ────────────────────────────────────────────
 //
-// 8 个 `soft_body_clear_<prop>` 全部是 `(world, id) -> Bool`，清掉一个
-// `Option<…>` 载荷。合并成一个 `soft_body_clear_param(world, id, param)`。
+// The 8 `soft_body_clear_<prop>` entry points are all `(world, id) -> Bool`, clearing
+// one `Option<…>` payload. They are merged into a single
+// `soft_body_clear_param(world, id, param)`.
 //
-// 语义上 clear 等价于「把属性设为不存在」，所以它和 `set_param` 是同一族的写
-// 操作，但**不能**用 `set_param(e, PROP, 0.0)` 代替 —— `0.0` 是合法的属性值
-// （比如体积守恒柔度 0 = 硬），"关闭"和"设为 0"是两件不同的事。
+// Semantically clear means "set the property to absent", so it belongs to the same
+// family of write operations as `set_param`, but it **cannot** be replaced by
+// `set_param(e, PROP, 0.0)` — `0.0` is a legal property value (for example a
+// volume-conservation compliance of 0 = hard), and "off" and "set to 0" are two
+// different things.
 
-/// `soft_body_clear_param` 的属性编号。
+/// Property numbers for `soft_body_clear_param`.
 ///
-/// 复用 `set_param` 的编号空间：同一个属性"可设可清"时用同一个数字，
-/// 这样宿主只需记一份属性表。
+/// They reuse the number space of `set_param`: when a property can be both set and
+/// cleared, the same number is used, so the host only has to keep one property
+/// table.
 pub const SOFT_CLEAR_WIND: u32 = 0;
 pub const SOFT_CLEAR_PRESSURE: u32 = 1;
 pub const SOFT_CLEAR_SELF_COLLISION: u32 = 2;
@@ -5473,25 +5725,26 @@ pub const SOFT_CLEAR_COROTATED: u32 = 5;
 pub const SOFT_CLEAR_NEO_HOOKEAN: u32 = 6;
 pub const SOFT_CLEAR_COHESION: u32 = 7;
 
-/// 已分配的 clear 属性个数。与 `soft_body_param_abi_version` 独立计数，
-/// 因为两个通道的属性集不重合（例如 `damping` 可设但没有 clear）。
+/// Number of clear properties allocated so far. It is counted independently of
+/// `soft_body_param_abi_version`, because the property sets of the two channels do
+/// not coincide (for example `damping` can be set but has no clear).
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_clear_param_abi_version() -> u32 {
     ffi_guard(0, || 8)
 }
 
-/// 通用属性清除通道：把属性置回"不存在"。
+/// Generic property-clear channel: sets a property back to "absent".
 ///
 /// # Returns
-/// `Bool::TRUE` 成功；world 为 null → `ERR_NULL_POINTER`；`id` 未知 →
-/// `ERR_NOT_FOUND`；`param` 未分配 → `ERR_INVALID_ARGUMENT`。
+/// `Bool::TRUE` on success; world null → `ERR_NULL_POINTER`; `id` unknown →
+/// `ERR_NOT_FOUND`; `param` unallocated → `ERR_INVALID_ARGUMENT`.
 ///
 /// # Safety
-/// `world` 必须有效。
+/// `world` must be valid.
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_clear_param(world: *mut WorldHandle, id: u32, param: u32) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "soft_body_clear_param: world is null");
             return Bool::FALSE;
         };
@@ -5523,38 +5776,41 @@ pub extern "C" fn soft_body_clear_param(world: *mut WorldHandle, id: u32, param:
     })
 }
 
-// ── indexed 通道（ 第三批） ──────────────────────────────────────────
+// ── indexed channel (third batch) ───────────────────────────────────────────
 //
-// 5 个逐元素 setter 形如 `(world, id, index, value) -> Bool`：弹簧刚度、
-// 弹簧激活、距离约束柔度、距离约束激活、距离约束压缩比。它们比体级属性多一个
-// `index`，所以需要独立通道 —— 硬塞进 `set_param` 会让签名变成
-// `(world, id, param, value)` 而丢掉索引。
+// The 5 per-element setters look like `(world, id, index, value) -> Bool`: spring
+// stiffness, spring activation, distance-constraint compliance, distance-constraint
+// activation and distance-constraint compression. They carry one more `index` than
+// the body-level properties, so they need a channel of their own — cramming them
+// into `set_param` would make the signature `(world, id, param, value)` and lose the
+// index.
 //
 // `soft_body_set_fibre_direction` / `set_spring_fibre_direction` /
-// `set_particle_velocity` **不在**这一批：它们是 (index + 3 个分量)，需要向量
-// 通道，见 design doc 的向量段。
+// `set_particle_velocity` are **not** in this batch: they are (index + 3
+// components) and need a vector channel, see the vector section of the design doc.
 
-/// `soft_body_set_indexed_param` 的属性编号。
+/// Property numbers for `soft_body_set_indexed_param`.
 pub const SOFT_IDX_SPRING_STIFFNESS: u32 = 0;
 pub const SOFT_IDX_SPRING_ACTIVATION: u32 = 1;
 pub const SOFT_IDX_DISTANCE_COMPLIANCE: u32 = 2;
 pub const SOFT_IDX_DISTANCE_ACTIVATION: u32 = 3;
 pub const SOFT_IDX_DISTANCE_COMPRESSION: u32 = 4;
 
-/// 已分配的 indexed 属性个数。
+/// Number of indexed properties allocated so far.
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_indexed_param_abi_version() -> u32 {
     ffi_guard(0, || 5)
 }
 
-/// 逐元素属性写入通道。
+/// Per-element property write channel.
 ///
 /// # Returns
-/// `Bool::TRUE` 成功；world 为 null → `ERR_NULL_POINTER`；`id` 未知或 `index`
-/// 越界 → `ERR_NOT_FOUND`；`param` 未分配或值域非法 → `ERR_INVALID_ARGUMENT`。
+/// `Bool::TRUE` on success; world null → `ERR_NULL_POINTER`; `id` unknown or `index`
+/// out of range → `ERR_NOT_FOUND`; `param` unallocated or its value out of range →
+/// `ERR_INVALID_ARGUMENT`.
 ///
 /// # Safety
-/// `world` 必须有效。
+/// `world` must be valid.
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_set_indexed_param(
     world: *mut WorldHandle,
@@ -5564,7 +5820,7 @@ pub extern "C" fn soft_body_set_indexed_param(
     value: f64,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(
                 ERR_NULL_POINTER,
                 "soft_body_set_indexed_param: world is null",

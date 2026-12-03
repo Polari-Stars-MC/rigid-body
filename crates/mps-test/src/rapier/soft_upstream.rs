@@ -1,7 +1,7 @@
-//! 官方 `SoftBody` 后端的集成测试（`soft_body_set_backend`）。
+//! Integration tests for the official `SoftBody` backend (`soft_body_set_backend`).
 //!
-//! 这些测试只走 C ABI：授权接口不变，只把求解后端切到 rapier v0.36 的官方软体，
-//! 验证「同一套 API、换一个求解器」这条迁移路径能跑通。
+//! These tests go through the C ABI only: the authorization interface is unchanged and only the solver backend is switched to rapier v0.36's official soft body,
+//! verifying that the "same API, different solver" migration path works end to end.
 
 #[cfg(test)]
 mod tests {

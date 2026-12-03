@@ -1,14 +1,14 @@
-//! 轨道动力学只读诊断量（平均运动共振 / 偏心率矢量 / Kozai–Lidov 周期）。
+//! Read-only orbital-dynamics diagnostics (mean-motion resonance / eccentricity vector / Kozai-Lidov period).
 //!
-//! 全部为**纯函数**，复用 `mps_formula` 的物理原语（GM、引力常数），对给定
-//! 状态（位置 / 速度 / 半长轴 / 质量）做瞬时（osculating）诊断。**不改任何积分
-//! 路径、不写回世界态**——因此不影响现有仿真输出（满足「原方法不变」铁律），
-//! 仅作可观测性导出。
+//! Everything here is a **pure function** reusing the physical primitives of `mps_formula` (GM, gravitational constant) to compute instantaneous (osculating) diagnostics
+//! for a given state (position / velocity / semi-major axis / mass). They **change no integration
+//! path and write nothing back to the world state** - so they do not affect existing simulation output (satisfying the "original method unchanged" iron rule)
+//! and exist purely as observability exports.
 
 use mps_formula::celestial_data::G;
 use rapier3d::prelude::Vector;
 
-/// 平运动 `n = sqrt(GM / a³)`（rad/s）。`a>0` 且 `gm>0` 才有意义，否则返回 0。
+/// Mean motion `n = sqrt(GM / a³)` (rad/s). Meaningful only when `a>0` and `gm>0`, otherwise returns 0.
 #[inline]
 pub fn mean_motion(gm: f64, a: f64) -> f64 {
     if gm <= 0.0 || a <= 0.0 || !gm.is_finite() || !a.is_finite() {
@@ -17,10 +17,10 @@ pub fn mean_motion(gm: f64, a: f64) -> f64 {
     (gm / a.powi(3)).sqrt()
 }
 
-/// 两轨道平运动比 `n1/n2 = (gm1/a1³)^½ / (gm2/a2³)^½`。
+/// Ratio of the mean motions of two orbits, `n1/n2 = (gm1/a1³)^½ / (gm2/a2³)^½`.
 ///
-/// 用于**平均运动共振（MMR）**判定：若比值接近小整数比 `p:q`（如 2:1、3:2、
-/// 4:3），系统落入共振区，长周期摄动显著。任一参数非法返回 0。
+/// Used to detect **mean-motion resonance (MMR)**: if the ratio is close to a small integer ratio `p:q` (such as 2:1, 3:2,
+/// 4:3) the system sits in the resonance zone and the long-period perturbations become significant. Returns 0 if any parameter is invalid.
 #[inline]
 pub fn mean_motion_ratio(gm1: f64, a1: f64, gm2: f64, a2: f64) -> f64 {
     let n1 = mean_motion(gm1, a1);
@@ -31,11 +31,11 @@ pub fn mean_motion_ratio(gm1: f64, a1: f64, gm2: f64, a2: f64) -> f64 {
     n1 / n2
 }
 
-/// Laplace–Runge–Lenz（偏心率）矢量 `e_vec = (v × h)/GM − r̂`，其中
-/// `h = r × v` 为比角动量（specific angular momentum）。
+/// Laplace-Runge-Lenz (eccentricity) vector `e_vec = (v × h)/GM − r̂`, where
+/// `h = r × v` is the specific angular momentum.
 ///
-/// 其模长即偏心率 `e`，方向指向近心点。只读诊断，不改积分。输入非法
-/// （`r=0` / `h=0` / `gm≤0`）返回零向量。
+/// Its magnitude is the eccentricity `e` and it points towards periapsis. Read-only diagnostic, it does not change the integration. Invalid input
+/// (`r=0` / `h=0` / `gm≤0`) returns the zero vector.
 #[inline]
 pub fn eccentricity_vector(position: Vector, velocity: Vector, gm: f64) -> Vector {
     let r = position;
@@ -43,7 +43,7 @@ pub fn eccentricity_vector(position: Vector, velocity: Vector, gm: f64) -> Vecto
     if r_mag < 1e-12_f64 || gm <= 0.0 || !gm.is_finite() {
         return Vector::ZERO;
     }
-    let h = r.cross(velocity); // 比角动量
+    let h = r.cross(velocity); // specific angular momentum
     let h_mag = (h.x * h.x + h.y * h.y + h.z * h.z).sqrt();
     if h_mag < 1e-20_f64 {
         return Vector::ZERO;
@@ -53,15 +53,15 @@ pub fn eccentricity_vector(position: Vector, velocity: Vector, gm: f64) -> Vecto
     v_cross_h / gm - r_hat
 }
 
-/// Kozai–Lidov 周期（离心率振荡特征时长，秒）。标准式：
+/// Kozai-Lidov period (the characteristic timescale of the eccentricity oscillation, seconds). The standard formula:
 ///
 /// `P_KL = (2/(3π)) · ((M1+M3)/M3) · (a_out/a_in)³ · (1−e_out²)^{3/2} · P_out`
 ///
-/// 其中 `P_out = 2π·sqrt(a_out³ / (G·M3))` 为第三体绕内双星质心的周期
-/// （vis-viva 周期）。输入：内体半长轴 `a_in`、外体半长轴 `a_out`、外体离心率
-/// `e_out`（须 ∈ [0, 1)）、内主星质量 `M1`（须有限且为正）、第三体质量 `M3`。
-/// 任一参数非法返回 0（文档化的失败值）。
-/// 只读诊断，不改积分。
+/// where `P_out = 2π·sqrt(a_out³ / (G·M3))` is the period of the third body about the inner binary's barycentre
+/// (the vis-viva period). Inputs: inner semi-major axis `a_in`, outer semi-major axis `a_out`, outer eccentricity
+/// `e_out` (must be in [0, 1)), inner primary mass `M1` (must be finite and positive) and third-body mass `M3`.
+/// Returns 0 if any parameter is invalid (a documented failure value).
+/// Read-only diagnostic, it does not change the integration.
 #[inline]
 pub fn kozai_period(a_in: f64, a_out: f64, e_out: f64, m_primary: f64, m_tertiary: f64) -> f64 {
     if a_in <= 0.0

@@ -31,17 +31,21 @@ pub extern "C" fn space_debris_collision_probability(
             );
             return Bool::FALSE;
         }
-        let sigma = (sigma_radial * sigma_intrack).sqrt();
-        let probability = (combined_radius * combined_radius
-            / (2.0 * sigma_radial * sigma_intrack))
-            * (-0.5 * miss_distance * miss_distance / (sigma * sigma)).exp();
-        write_out(
-            out_probability,
-            CollisionProbability {
-                probability: probability.clamp(0.0, 1.0),
-                combined_sigma: sigma,
-            },
-        )
+        match mps_formula::spaceflight::debris::debris_collision_probability(
+            miss_distance,
+            combined_radius,
+            sigma_radial,
+            sigma_intrack,
+        ) {
+            Some(value) => write_out(out_probability, value),
+            None => {
+                set_error(
+                    ERR_INVALID_ARGUMENT,
+                    "invalid debris collision probability parameters",
+                );
+                Bool::FALSE
+            }
+        }
     })
 }
 
@@ -71,15 +75,19 @@ pub extern "C" fn space_sgp4_j2_secular_rates(
             set_error(ERR_INVALID_ARGUMENT, "invalid SGP4 secular parameters");
             return Bool::FALSE;
         }
-        let p = semi_major_axis * (1.0 - eccentricity * eccentricity);
-        let factor = 1.5 * j2 * mean_motion * (equatorial_radius / p).powi(2);
-        write_out(
-            out_rates,
-            Sgp4SecularRates {
-                mean_motion_dot: 0.0,
-                raan_dot: -factor * inclination.cos(),
-                argument_of_perigee_dot: 0.5 * factor * (5.0 * inclination.cos().powi(2) - 1.0),
-            },
-        )
+        match mps_formula::spaceflight::perturbation::sgp4_j2_secular_rates(
+            semi_major_axis,
+            eccentricity,
+            inclination,
+            mean_motion,
+            equatorial_radius,
+            j2,
+        ) {
+            Some(value) => write_out(out_rates, value),
+            None => {
+                set_error(ERR_INVALID_ARGUMENT, "invalid SGP4 secular parameters");
+                Bool::FALSE
+            }
+        }
     })
 }

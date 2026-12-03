@@ -4,12 +4,12 @@ mod tests {
     use std::f64::consts::PI;
 
     // -----------------------------------------------------------------------
-    // 有效材料/几何属性
+    // Valid material/geometry properties
     // -----------------------------------------------------------------------
 
     #[test]
     fn effective_modulus_of_identical_bodies_is_half_the_youngs_modulus() {
-        // 两个相同材料：1/E* = 2(1-ν²)/E  ⇒  E* = E / (2(1-ν²))
+        // Two identical materials: 1/E* = 2(1-ν²)/E  ⇒  E* = E / (2(1-ν²))
         let e = 200.0e9;
         let nu = 0.3;
         let e_star = effective_youngs_modulus(e, nu, e, nu).unwrap();
@@ -24,34 +24,34 @@ mod tests {
         let e_star = effective_modulus_rigid_plane(e, nu).unwrap();
         let expected = e / (1.0 - nu * nu);
         assert!((e_star - expected).abs() / expected < 1e-12);
-        // 与双体形式在 youngs2 = ∞ 时一致
+        // Agrees with the two-body form as youngs2 = ∞
         let both = effective_youngs_modulus(e, nu, f64::INFINITY, 0.0).unwrap();
         assert!((both - e_star).abs() / e_star < 1e-12);
     }
 
     #[test]
     fn effective_radius_rules() {
-        // 球-平面：R* = R
+        // Sphere-plane: R* = R
         assert_eq!(effective_radius(2.0, f64::INFINITY).unwrap(), 2.0);
-        // 两个等半径球：R* = R/2
+        // Two equal-radius spheres: R* = R/2
         assert_eq!(effective_radius(2.0, 2.0).unwrap(), 1.0);
-        // 两个平面：无定义
+        // Two planes: undefined
         assert!(effective_radius(f64::INFINITY, f64::INFINITY).is_none());
-        // 负半径/零半径非法
+        // Negative/zero radius is invalid
         assert!(effective_radius(-1.0, 1.0).is_none());
         assert!(effective_radius(0.0, 1.0).is_none());
     }
 
     #[test]
     fn poisson_ratio_outside_physical_range_is_rejected() {
-        // -1 与 0.5 是开区间端点；0.5 表示不可压缩
+        // -1 and 0.5 are the open-interval endpoints; 0.5 means incompressible
         assert!(effective_youngs_modulus(1e9, 0.5, 1e9, 0.3).is_none());
         assert!(effective_youngs_modulus(1e9, -1.0, 1e9, 0.3).is_none());
         assert!(effective_youngs_modulus(1e9, 0.49, 1e9, 0.3).is_some());
     }
 
     // -----------------------------------------------------------------------
-    // Hertz 法向
+    // Hertz normal
     // -----------------------------------------------------------------------
 
     #[test]
@@ -65,7 +65,7 @@ mod tests {
 
     #[test]
     fn hertz_force_scales_as_delta_to_the_three_halves() {
-        // 经典检验：δ 增 4 倍 ⇒ F 增 8 倍
+        // Classic check: δ x4 ⇒ F x8
         let base = hertz_force(1.0e-4, 1e9, 0.01).unwrap();
         let scaled = hertz_force(4.0e-4, 1e9, 0.01).unwrap();
         assert!((scaled / base - 8.0).abs() < 1e-9);
@@ -73,14 +73,14 @@ mod tests {
 
     #[test]
     fn hertz_is_non_adhesive_below_zero_penetration() {
-        // 分离的物体不产生拉力
+        // Separated bodies produce no tensile force
         assert_eq!(hertz_force(-1.0e-3, 1e9, 0.01).unwrap(), 0.0);
         assert_eq!(hertz_force(0.0, 1e9, 0.01).unwrap(), 0.0);
     }
 
     #[test]
     fn hertz_contact_pressure_relation() {
-        // 峰值压力是平均压力的 1.5 倍（Hertz 分布的解析结论）
+        // Peak pressure is 1.5x the mean pressure (analytic result for the Hertz distribution)
         let c = hertz_contact(1.0e-4, 1e9, 0.01).unwrap();
         assert!(c.force > 0.0 && c.contact_radius > 0.0);
         assert!(
@@ -88,7 +88,7 @@ mod tests {
             "p0/pm = {}",
             c.peak_pressure / c.mean_pressure
         );
-        // 平均压力 = F / (πa²)
+        // Mean pressure = F / (πa²)
         let area = PI * c.contact_radius * c.contact_radius;
         assert!((c.mean_pressure - c.force / area).abs() / c.mean_pressure < 1e-12);
     }
@@ -102,7 +102,7 @@ mod tests {
 
     #[test]
     fn hertz_secant_stiffness_is_consistent_with_force_derivative() {
-        // dF/dδ = 2 E* √(R* δ)：与数值差分对照
+        // dF/dδ = 2 E* √(R* δ): compare against a numerical difference
         let (e_star, r_star, delta) = (1.0e9, 0.01, 1.0e-4);
         let c = hertz_contact(delta, e_star, r_star).unwrap();
         let h = delta * 1e-6;
@@ -119,7 +119,7 @@ mod tests {
 
     #[test]
     fn hertz_linearized_stiffness_reproduces_force_at_design_point() {
-        // 线性化刚度 × 设计穿透量 == 该点的 Hertz 力
+        // Linearized stiffness x design penetration == the Hertz force at that point
         let (e_star, r_star, delta) = (1.0e9, 0.01, 2.0e-4);
         let k = hertz_linearized_stiffness(delta, e_star, r_star).unwrap();
         let f = hertz_force(delta, e_star, r_star).unwrap();
@@ -136,7 +136,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // Mindlin 切向
+    // Mindlin tangential
     // -----------------------------------------------------------------------
 
     #[test]
@@ -155,11 +155,11 @@ mod tests {
     #[test]
     fn mindlin_saturates_at_the_coulomb_cap() {
         let (g_star, a, normal, mu) = (1.0e9, 1.0e-3, 100.0, 0.5);
-        // 位移大到必然超过 μN
+        // Displacement large enough to certainly exceed μN
         let c = mindlin_contact(1.0, normal, mu, g_star, a).unwrap();
         assert!(c.sliding);
         assert!((c.force - mu * normal).abs() < 1e-12);
-        // 饱和后追加位移不再增加力
+        // After saturation, additional displacement adds no force
         assert_eq!(c.tangential_stiffness, 0.0);
     }
 
@@ -187,7 +187,7 @@ mod tests {
 
     #[test]
     fn effective_shear_modulus_matches_hand_computation() {
-        // 同材料两体：1/G* = 2(2-ν)/G
+        // Two bodies of the same material: 1/G* = 2(2-ν)/G
         let (e, nu) = (200.0e9, 0.3);
         let g = e / (2.0 * (1.0 + nu));
         let g_star = effective_shear_modulus(e, nu, e, nu).unwrap();
@@ -203,7 +203,7 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // 耗散扩展（Hertz + Hunt-Crossley）
+    // Dissipative extension (Hertz + Hunt-Crossley)
     // -----------------------------------------------------------------------
 
     #[test]
@@ -218,17 +218,17 @@ mod tests {
     fn hunt_crossley_damps_approach_only() {
         let (e_star, r_star, delta) = (1.0e9, 0.01, 1.0e-4);
         let pure = hertz_force(delta, e_star, r_star).unwrap();
-        // 接近：力变大
+        // Approaching: the force grows
         let approaching = hertz_hunt_crossley_force(delta, 1.0, e_star, r_star, 5.0).unwrap();
         assert!(approaching > pure);
-        // 分离：阻尼项不生效（不得凭空产生能量）
+        // Separating: the damping term is inactive (must not create energy from nothing)
         let separating = hertz_hunt_crossley_force(delta, -1.0, e_star, r_star, 5.0).unwrap();
         assert!((separating - pure).abs() / pure < 1e-12);
     }
 
     #[test]
     fn hunt_crossley_never_pulls() {
-        // 极大的 alpha + 高速分离：力必须被夹在 0，而不是变成吸附
+        // Huge alpha + fast separation: the force must be clamped at 0 instead of turning into adhesion
         let f = hertz_hunt_crossley_force(1.0e-4, -1.0e6, 1e9, 0.01, 1.0).unwrap();
         assert!(f >= 0.0, "force = {f}");
     }
@@ -239,12 +239,12 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // 物理量级抽查：钢球压钢板的接触半径应在 0.1 mm 量级
+    // Physical magnitude spot check: a steel ball on a steel plate should have a contact radius on the order of 0.1 mm
     // -----------------------------------------------------------------------
 
     #[test]
     fn steel_ball_on_steel_plate_contact_is_physically_plausible() {
-        // E = 210 GPa, ν = 0.3（钢），球 R = 10 mm，载荷 100 N
+        // E = 210 GPa, ν = 0.3 (steel), ball R = 10 mm, load 100 N
         let e = 210.0e9;
         let nu = 0.3;
         let r = 0.01;
@@ -252,19 +252,19 @@ mod tests {
         let e_star = effective_modulus_rigid_plane(e, nu).unwrap();
         let r_star = effective_radius_sphere_plane(r).unwrap();
 
-        // 由 F 反解 δ：δ = (3F/(4 E* √R*))^{2/3}
+        // Solve for δ from F: δ = (3F/(4 E* √R*))^{2/3}
         let delta = (3.0 * load / (4.0 * e_star * r_star.sqrt())).powf(2.0 / 3.0);
         let c = hertz_contact(delta, e_star, r_star).unwrap();
 
-        // 力自洽
+        // Force self-consistency
         assert!((c.force - load).abs() / load < 1e-9);
-        // 接触半径：a = √(Rδ)，钢球 100 N 下应在几十微米量级
+        // Contact radius: a = √(Rδ); for the steel ball at 100 N it should be tens of micrometres
         assert!(
             (1.0e-5..1.0e-3).contains(&c.contact_radius),
             "contact radius {} m outside the expected 10 µm .. 1 mm band",
             c.contact_radius
         );
-        // 峰值压力：钢的 Hertz 接触典型在 1 GPa 量级
+        // Peak pressure: Hertzian steel contacts are typically on the order of 1 GPa
         assert!(
             (1.0e8..1.0e10).contains(&c.peak_pressure),
             "peak pressure {} Pa outside the expected 0.1..10 GPa band",

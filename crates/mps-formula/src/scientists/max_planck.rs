@@ -1,12 +1,12 @@
-//! Max Planck —— 贡献目录与公式实现。
+//! Max Planck — contribution catalogue and formula implementations.
 //!
-//! 本文件收录该科学家的里程碑式贡献，并承载其名下的公式实现
-//! （从原 `mps-formula` 域模块迁移而来；实现在此，域模块仅作
-//! `pub use` 重导出以保持 FFI/ABI 不变）。不引入 Rapier / `WorldHandle`。
+//! This file collects this scientist's milestone contributions and hosts the formula implementations under their name
+//! (migrated from the original `mps-formula` domain modules; the implementations live here, and the domain modules only
+//! re-export them with `pub use` so the FFI/ABI is unchanged). It does not touch Rapier / `WorldHandle`.
 
 use super::ScientistRecord;
 
-/// 本科学家的贡献记录。
+/// Contribution record of this scientist.
 #[allow(dead_code)]
 pub const SCIENTIST: ScientistRecord = ScientistRecord {
     id: "max_planck",
@@ -19,12 +19,13 @@ pub const SCIENTIST: ScientistRecord = ScientistRecord {
     key_constants: "h",
 };
 
-/// 该科学家名下的公式实现（从各域模块迁移而来）。
+/// Formulas attributed to this scientist (kept here as `pub use` forwards or as the
+/// single implementation when no topical module owns the law yet).
 pub mod formulas {
-    const COMPTON_C: f64 = 299_792_458.0;
-    const EINSTEIN_EPS0: f64 = 8.854_187_812_8e-12;
+    const COMPTON_C: f64 = crate::constants::C;
+    const EINSTEIN_EPS0: f64 = crate::constants::EPS_0;
     const PI: f64 = std::f64::consts::PI;
-    pub const REDUCED_PLANCK: f64 = 1.054_571_817e-34;
+    pub const REDUCED_PLANCK: f64 = crate::constants::H_BAR;
 
     /// Landau energy level (non-relativistic, spinless): E_n = (n + ½)·(q·B/m)·ħ
     pub fn landau_level(
@@ -70,11 +71,11 @@ pub mod formulas {
     // ----- Planck's own core contributions (blackbody & natural units) -----
 
     /// Planck constant h = ħ·2π = 6.62607015e-34 J·s (exact SI definition since 2019).
-    const PLANCK_H: f64 = 6.626_070_15e-34;
+    const PLANCK_H: f64 = crate::constants::H_PLANCK;
     /// Boltzmann constant k_B = 1.380649e-23 J/K (exact SI).
-    const BOLTZMANN_K: f64 = 1.380_649e-23;
+    const BOLTZMANN_K: f64 = crate::constants::K_B;
     /// Newton's gravitational constant G = 6.67430e-11 m³/(kg·s²).
-    const G_NEWTON: f64 = 6.674_30e-11;
+    const G_NEWTON: f64 = crate::constants::G;
 
     /// Planck–Einstein relation for the energy of a photon (Planck's quantum
     /// hypothesis, 1900): `E = h · ν`.

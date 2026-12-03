@@ -1,7 +1,7 @@
-//! 学科目录模块镜像测试。
+//! Mirror test for the discipline catalog module.
 //!
-//! 镜像 `mps-formula/src/disciplines`：验证目录数据、查询 API 与跨模块
-//! `field_id` 对齐契约（与 `scientists` 模块一致）。
+//! Mirrors `mps-formula/src/disciplines`: verifies the catalog data, the query API and the cross-module
+//! `field_id` alignment contract (same as the `scientists` module).
 #[cfg(test)]
 mod tests {
     use mps_formula::disciplines::*;
@@ -28,7 +28,7 @@ mod tests {
 
     #[test]
     fn all_top_level_disciplines() {
-        // 11 个一级学科，均为顶级（parent_id == ""）。
+        // 11 top-level disciplines, all roots (parent_id == "").
         assert_eq!(discipline_count(), 11);
         for d in DISCIPLINES {
             assert_eq!(d.parent_id, "");

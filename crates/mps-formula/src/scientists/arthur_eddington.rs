@@ -1,10 +1,10 @@
-//! Arthur Eddington —— 贡献目录与公式实现。
+//! Arthur Eddington — contribution catalogue and formula implementations.
 //!
-//! 爱丁顿光度极限（恒星辐射上限）为代表公式。不引入 Rapier / `WorldHandle`。
+//! The Eddington luminosity limit (the upper bound on stellar radiation) is the representative formula. It does not touch Rapier / `WorldHandle`.
 
 use super::ScientistRecord;
 
-/// 本科学家的贡献记录。
+/// Contribution record of this scientist.
 #[allow(dead_code)]
 pub const SCIENTIST: ScientistRecord = ScientistRecord {
     id: "arthur_eddington",
@@ -17,14 +17,14 @@ pub const SCIENTIST: ScientistRecord = ScientistRecord {
     key_constants: "L_Edd = 4π G M m_p c / σ_T",
 };
 
-/// 该科学家名下的公式实现。
+/// Formula implementations under this scientist's name.
 pub mod formulas {
     use crate::math::finite_positive;
 
     /// Gravitational constant (m³·kg⁻¹·s⁻²).
-    pub const G: f64 = 6.674_30e-11;
+    pub const G: f64 = crate::constants::G;
     /// Speed of light (m/s).
-    pub const C: f64 = 299_792_458.0;
+    pub const C: f64 = crate::constants::C;
     /// Proton mass (kg).
     pub const PROTON_MASS: f64 = 1.672_621_9e-27;
     /// Thomson cross-section (m²).

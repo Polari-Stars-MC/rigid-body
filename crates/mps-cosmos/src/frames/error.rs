@@ -1,66 +1,65 @@
-//! 帧图操作错误。
+//! Frame-graph operation errors.
 //!
-//! 每个变体对应一个 C ABI 状态码（`COSMOS_FRAME_*`，见 `ffi::frame_error_code`）。
-//! **变体只增不改**：删改会让旧宿主的分支判断静默走错路。
+//! Every variant maps to one C ABI status code (`COSMOS_FRAME_*`, see `ffi::frame_error_code`).
+//! **Variants are only ever added, never changed**: removing or editing one silently sends an old host down the wrong branch.
 
 use super::FrameLevel;
 
-/// 参考系图的操作错误。
+/// Operation error of the frame graph.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FrameError {
-    /// `add_child` 的父帧不存在。
+    /// The parent frame passed to `add_child` does not exist.
     UnknownParent,
-    /// 查询的帧不存在（句柄伪造/已被丢弃）。
+    /// The queried frame does not exist (forged handle, or already discarded).
     UnknownFrame,
-    /// 链深度超过 [`super::MAX_FRAME_DEPTH`]。
+    /// Chain depth exceeds [`super::MAX_FRAME_DEPTH`].
     DepthExceeded,
-    /// 两个帧不在同一棵树上，没有合法的公共坐标。
+    /// The two frames are not in the same tree, so there is no legal common coordinate system.
     DifferentRoot,
-    /// 帧偏移含 `NaN`/`Inf`，或角速度非有限。
+    /// The frame offset contains `NaN`/`Inf`, or the angular velocity is not finite.
     NonFiniteOrigin,
-    /// 该帧带姿态但**角速度为零**以外的情形：本 crate 尚未实现科氏/离心项。
+    /// The frame carries an orientation and the **angular velocity is not zero**: this crate does not implement the Coriolis / centrifugal terms.
     ///
-    ///  起这条**不再由 `assign` 触发**——转动帧已经能承载动力学，
-    /// 惯性力在 `FrameScope::inertial_acceleration` 里算。保留变体是因为 C ABI
-    /// 的 `COSMOS_FRAME_ROTATING` 码要向后兼容（旧宿主可能按它做分支），
-    /// 只在帧图本身不自洽（角速度非有限）时返回。
+    ///  this path is **no longer triggered by `assign`** - a rotating frame can now carry dynamics,
+    /// and the inertial force is computed in `FrameScope::inertial_acceleration`. The variant is kept because the C ABI
+    /// code `COSMOS_FRAME_ROTATING` has to stay backward compatible (old hosts may branch on it), so it is only
+    /// returned when the frame graph itself is inconsistent (non-finite angular velocity).
     ///
     RotatingFrameNotSupported,
-    /// 当前积分模式不支持帧作用域。
+    /// The current integration mode does not support frame scopes.
     ///
-    /// `RapierForce` 路径把力交给 rapier 的 semi-implicit Euler，积分发生在
-    /// `translation`（根帧）里，帧内精度无处安放。见 [`crate::frame_scope`]
-    /// 文档第 2 条。
+    /// The `RapierForce` path hands the forces to rapier's semi-implicit Euler, so integration happens in
+    /// `translation` (the root frame) and there is nowhere to put in-frame precision. See item 2 of the
+    /// [`crate::frame_scope`] documentation.
     UnsupportedIntegrationMode,
-    /// 祖先帧也在转动：两级嵌套转动的伪力需要逐跳坐标变换，本 crate 没有实现。
+    /// An ancestor frame is also rotating: the fictitious forces of two nested rotations need a per-hop coordinate transform, which this crate does not implement.
     ///
-    /// 近似（把各级角速度直接相加）在**共轴**时恰好正确、非共轴时静默算错，
-    /// 所以显式拒绝。见 [`super::FrameGraph::check_single_level_rotation`] 与
-    /// 。
+    /// Simply adding the angular velocities is exactly right when the axes are **coaxial** and silently wrong when they are not,
+    /// so it is rejected explicitly. See [`super::FrameGraph::check_single_level_rotation`].
     NestedRotationNotSupported,
-    /// 层级反序：子帧的 [`FrameLevel`] 没有严格深于父帧。
+    /// Levels in the wrong order: the child's [`FrameLevel`] is not strictly deeper than the parent's.
     ///
-    /// 这种图数值上能换算，但会绕开应有的公共祖先，把跨尺度换算推回
-    /// 「两个 `1e26` 相减」——所以拒在建图时，而不是等某条轨迹悄悄偏了才发现。
+    /// Such a graph is numerically convertible, but it bypasses the common ancestor it should go through and pushes cross-scale conversion back to
+    /// "subtracting two `1e26` values" - so it is rejected at graph-build time instead of being discovered after some trajectory has quietly drifted.
     ///
     LevelOutOfOrder {
-        /// 父帧声明的层级。
+        /// Level declared by the parent frame.
         parent: FrameLevel,
-        /// 申请的（并不更深的）子帧层级。
+        /// The requested child level (which is not deeper).
         child: FrameLevel,
     },
-    /// 星域格点索引超出 `2^52`：原点不再精确可表示。
+    /// The sector lattice index exceeds `2^52`: the origin is no longer exactly representable.
     ///
-    /// 星域之外的空间该由星系帧直接承载，而不是硬塞进星域——一旦索引越过
-    /// `2^52`，`index as f64` 开始丢位，「相邻星域间距恒等于边长」这条精确性
-    /// 随之失效。拒绝比返回一个近似原点好。
+    /// Space outside a sector should be carried directly by the galaxy frame instead of being forced into a sector - once the index passes
+    /// `2^52`, `index as f64` starts losing bits and the exactness property "adjacent sectors are always one edge length apart"
+    /// stops holding. Rejecting is better than returning an approximate origin.
     ///
     SectorIndexOutOfRange,
-    /// 宇宙域索引超出 256 位编码范围。
+    /// The domain index exceeds the 256-bit encoding range.
     ///
-    /// `BigInt` 类型本身无界，但 arena 槽 / JNI `byte[]` / C 缓冲都是**定长**
-    /// 96 字节。超宽时**拒绝**而不是截断：截断会把「第 `2^300` 号域」静默变成
-    /// 「第 `0` 号域」，两个相距 `1e100 m` 的空间叠在一起，而数值上看不出异常。
+    /// `BigInt` itself is unbounded, but arena slots / JNI `byte[]` / C buffers are all **fixed length**,
+    /// 96 bytes. An over-wide index is **rejected** rather than truncated: truncation would silently turn "domain `2^300`" into
+    /// "domain `0`", stacking two regions `1e100 m` apart on top of each other with no numeric sign of trouble.
     ///
     DomainIndexOutOfRange,
 }

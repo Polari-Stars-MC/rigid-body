@@ -64,7 +64,7 @@ pub fn chandrasekhar_dynamical_friction(
     velocity_ms: f64,
     coulomb_log: f64,
 ) -> Option<f64> {
-    const G: f64 = 6.67430e-11;
+    const G: f64 = crate::constants::G;
     if !finite_positive(mass_kg)
         || !finite_positive(background_density_kg_m3)
         || !finite_positive(velocity_ms)
@@ -104,7 +104,7 @@ pub fn mond_acceleration(newtonian_acceleration: f64, mond_a_zero: f64) -> Optio
 /// - `density_kg_m3` — ρ in kg/m³
 ///   Returns seconds until collapse.
 pub fn free_fall_timescale(density_kg_m3: f64) -> Option<f64> {
-    const G: f64 = 6.67430e-11;
+    const G: f64 = crate::constants::G;
     if !finite_positive(density_kg_m3) {
         set_error(ERR_INVALID_ARGUMENT, "bad free-fall density");
         return None;

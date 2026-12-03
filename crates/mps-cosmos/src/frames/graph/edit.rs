@@ -1,7 +1,7 @@
-//! 改状态：位移、姿态、角速度、星域元数据、整体平移、质心标定点。
+//! State changes: origin, orientation, angular velocity, sector metadata, whole-world translation, barycentre anchoring.
 //!
-//! 这些入口的共同点是**不改拓扑**——父子关系与层级在建图时就定了，这里只改
-//! 数值状态。回放与 `recenter` 全靠这一组。
+//! What these entry points have in common is that they **do not change the topology** - parent/child relations and levels are fixed when the graph is built, only
+//! numeric state changes here. Replay and `recenter` depend entirely on this group.
 
 use super::FrameGraph;
 use crate::frames::FrameId;
@@ -10,10 +10,10 @@ use crate::sector::SectorIndex;
 use rapier3d::prelude::{Rotation, Vector};
 
 impl FrameGraph {
-    /// 设置某帧的角速度（`0` = 停止转动）。
+    /// Set the angular velocity of a frame (`0` = stop rotating).
     ///
-    /// 非有限角速度返回 `false` 且**不动**原值：一个 `NaN` 角速度会让整条链的姿态
-    /// 在下一步变成 `NaN`，而 `NaN` 姿态的帧在排查时看起来「只是没转」。
+    /// A non-finite angular velocity returns `false` and leaves the old value **untouched**: a `NaN` angular velocity would turn the orientation of the whole chain
+    /// into `NaN` on the next step, and a frame with a `NaN` orientation merely looks like "it did not rotate" while debugging.
     pub fn set_angular_velocity(&mut self, id: FrameId, angular_velocity: Vector) -> bool {
         let Some(slot) = self
             .frames
@@ -32,14 +32,14 @@ impl FrameGraph {
         true
     }
 
-    /// 设置某帧的星域区块元数据（回放用，）。
+    /// Set the sector-block metadata of a frame (used by replay).
     ///
-    /// 回放必须能还原它：区块索引是**权威元数据**（`Frame::sector()`），不是从原点
-    /// 反推出来的派生量。虽然 `origin = index × 2^k` 可逆，但「这帧是不是区块」
-    /// 这个判断在反推时没有依据——所以录制把它记下来，这里写回去。
+    /// Replay has to be able to restore it: the block index is **authoritative metadata** (`Frame::sector()`), not a
+    /// derived quantity reconstructed from the origin. `origin = index × 2^k` is invertible, but whether a frame *is* a block
+    /// cannot be decided from the inverse - so a recording stores it, and this writes it back.
     ///
-    /// 返回 `false`：帧不存在、`edge_exp > crate::sector::MAX_EDGE_EXP`、或索引超出精确半径
-    /// （`SectorIndexOutOfRange` 的同一判据，不在这里放宽）。
+    /// Returns `false`: the frame does not exist, `edge_exp > crate::sector::MAX_EDGE_EXP`, or the index exceeds the exactness radius
+    /// (the same criterion as `SectorIndexOutOfRange`; it is not relaxed here).
     ///
     pub fn set_sector(&mut self, id: FrameId, index: SectorIndex, edge_exp: u32) -> bool {
         if edge_exp > crate::sector::MAX_EDGE_EXP || !index.is_representable() {
@@ -56,15 +56,15 @@ impl FrameGraph {
         true
     }
 
-    /// 设置某帧的宇宙域格点元数据（回放用，）。
+    /// Set the domain lattice metadata of a frame (used by replay).
     ///
-    /// 返回 `false`：帧不存在、`edge_exp > crate::sector::MAX_EDGE_EXP`、或索引超 256 位编码范围。
+    /// Returns `false`: the frame does not exist, `edge_exp > crate::sector::MAX_EDGE_EXP`, or the index exceeds the 256-bit encoding range.
     ///
-    /// 清除一个帧的**宇宙域**元数据（帧保留，只是不再是域）。
+    /// Clear the **domain** metadata of a frame (the frame stays, it is just no longer a domain).
     ///
-    /// 回放需要它：v5 录制里「这一帧不是域」是一个**确定的事实**，不是「没有信息」。
-    /// 只写不清的话，目标世界原有的域归属会留下来——回放结果取决于目标是空世界
-    /// 还是已经跑过的世界，同一份录制给出两种身份。
+    /// Replay needs it: in a v5 recording "this frame is not a domain" is a **definite fact**, not "no information".
+    /// If it were only ever written and never cleared, an existing domain membership in the target world would survive - and the replay result would depend on whether the target is an empty world
+    /// or one that has already run, giving one recording two different meanings.
     pub fn clear_domain(&mut self, id: FrameId) -> bool {
         let Some(slot) = self
             .frames
@@ -77,7 +77,7 @@ impl FrameGraph {
         true
     }
 
-    /// 清除一个帧的**星域**元数据。理由同 [Self::clear_domain]。
+    /// Clear the **sector** metadata of a frame. Same reasoning as [Self::clear_domain].
     pub fn clear_sector(&mut self, id: FrameId) -> bool {
         let Some(slot) = self
             .frames
@@ -96,7 +96,7 @@ impl FrameGraph {
         index: crate::domain::DomainIndex,
         edge_exp: u32,
     ) -> bool {
-        // `DomainEntry::new` 同时做宽度检查与编码，所以这里不必再单独判一次。
+        // `DomainEntry::new` does the width check and the encoding together, so no separate check is needed here.
         let Some(entry) = crate::domain::DomainEntry::new(index, edge_exp) else {
             return false;
         };
@@ -111,12 +111,12 @@ impl FrameGraph {
         true
     }
 
-    /// 设置某帧的**可读名字**（`None` = 清空）。
+    /// Set the **human-readable name** of a frame (`None` = clear it).
     ///
-    /// 名字只服务诊断/录制/存档，不进任何计算。返回 `false` = 帧不存在。
+    /// The name only serves diagnostics, recording and archives and enters no computation. Returns `false` = no such frame.
     ///
-    /// 空串按 `None` 处理：存档里「没有名字」只有一个表示，否则「空名字」与
-    /// 「无名字」会在往返后互相冒充。
+    /// An empty string is treated as `None`: an archive has exactly one representation of "no name", otherwise "empty name" and
+    /// "no name" would impersonate each other after a round trip.
     pub fn set_name(&mut self, id: FrameId, name: Option<&str>) -> bool {
         let Some(slot) = self
             .frames
@@ -129,10 +129,10 @@ impl FrameGraph {
         true
     }
 
-    /// 设置某帧相对父帧的姿态。
+    /// Set the orientation of a frame relative to its parent.
     ///
-    /// 恒等姿态存成 `None`（而不是 `Some(IDENTITY)`）：`is_rotating()` 才能继续
-    /// 表示「这帧有没有非平凡姿态」，旋转合成也少一次无意义的四元数乘法。
+    /// The identity orientation is stored as `None` (not `Some(IDENTITY)`): only then can `is_rotating()` keep
+    /// meaning "does this frame have a non-trivial orientation", and composing rotations also saves a pointless quaternion multiply.
     pub fn set_rotation(&mut self, id: FrameId, rotation: Rotation) -> bool {
         let Some(slot) = self
             .frames
@@ -149,10 +149,10 @@ impl FrameGraph {
         true
     }
 
-    /// 设置某帧相对父帧的原点。
+    /// Set the origin of a frame relative to its parent.
     ///
-    /// 回放需要它：恢复必须是「把状态设成录制值」，不能只在帧缺失时
-    /// 新建——已存在的帧停在旧姿态上，续跑就会从错误角度出发。
+    /// Replay needs it: restoring must mean "set the state to the recorded value", not merely
+    /// creating frames that are missing - an existing frame would stay at its old pose and the continuation would start from the wrong angle.
     ///
     pub fn set_origin(&mut self, id: FrameId, origin: Offset) -> bool {
         if !origin.is_finite() {
@@ -169,15 +169,15 @@ impl FrameGraph {
         true
     }
 
-    /// 按各自角速度把**所有帧的姿态**前进 `dt`（一次 `step` 一次）。
+    /// Advance the **orientation of every frame** by `dt` at its own angular velocity (once per `step`).
     ///
-    /// 只在 `angular_velocity` 非零的帧上做，且**逐帧独立**：姿态是相对父帧的，
-    /// 父帧转动不会自动带动子帧的 `rotation`（子帧若要与父帧共转，给子帧同样的
-    /// 角速度——这让「行星固连系随行星转」与「卫星惯性系不随行星转」两种配置
-    /// 都能表达）。
+    /// Only frames with a non-zero `angular_velocity` move, and **each frame is independent**: an orientation is relative to the parent,
+    /// so the parent rotating does not automatically carry the child's `rotation` along (if a child should rotate with its parent, give the child the same
+    /// angular velocity - that makes both "a planet-fixed frame rotating with its planet" and "a satellite inertial frame that does not" expressible
+    /// configurations).
     ///
-    /// 确定性：`Rotation::from_scaled_axis(ω·dt) * r` 是纯函数，同样的 `dt` 序列
-    /// 给出逐位相同的姿态序列——重演只要复现 `dt` 就能对齐。
+    /// Determinism: `Rotation::from_scaled_axis(ω·dt) * r` is a pure function, so the same `dt` sequence
+    /// yields a bit-identical orientation sequence - reproducing `dt` is all a replay needs to line up.
     ///
     pub fn advance_rotations(&mut self, dt: f64) {
         if !dt.is_finite() || dt == 0.0 {
@@ -192,23 +192,23 @@ impl FrameGraph {
         }
     }
 
-    /// 把世界原点平移 `offset`：只动**根帧**的原点。
+    /// Translate the world origin by `offset`: only the origin of the **root frame** moves.
     ///
-    /// `CosmosWorld::recenter` 用它保持「浮动原点平移」与帧作用域自洽：帧内
-    /// 坐标是权威值、不随世界平移变动，所以平移必须落在**坐标系**上。
-    /// 帧内坐标保持不变正是本设计的要点——一次减法挪坐标系，不动动力学状态。
+    /// `CosmosWorld::recenter` uses it to keep "floating-origin translation" consistent with frame scopes: in-frame
+    /// coordinates are authoritative and do not move with the world translation, so the translation has to land on the **coordinate system**.
+    /// Keeping in-frame coordinates unchanged is the whole point - one subtraction moves the coordinate system, not the dynamic state.
     ///
-    /// # 为什么只动根帧（这里曾经是个真 bug）
+    /// # Why only the root frame moves (this used to be a real bug)
     ///
-    /// `origin` 是**相对父帧**的位移，所以 `position_in_root` 是把整条链加起来。
-    /// 如果给**每一层**都加 `offset`，深度 `d` 的帧在根坐标里的位移就成了
-    /// `d × offset`——实测一个深度 4 的帧，`recenter(1e9)` 之后 `origin_in_root`
-    /// 变了 `-4e9` 而期望 `-1e9`。
+    /// `origin` is a displacement **relative to the parent**, so `position_in_root` adds up the whole chain.
+    /// If `offset` were added to **every level**, the displacement of a frame at depth `d` in root coordinates would become
+    /// `d × offset` - measured: a frame at depth 4, after `recenter(1e9)`, had its `origin_in_root` change by
+    /// `-4e9` when `-1e9` was expected.
     ///
-    /// 只给根帧加，整条链的**和**才恰好变化 `offset`，与「刚体 translation 也加
-    /// 了 offset」对得上。
+    /// Adding it to the root frame alone makes the **sum** along the chain change by exactly `offset`, which lines up with "the rigid-body translation also got
+    /// offset added".
     pub fn translate_all(&mut self, offset: Offset) {
-        // 收集根帧集合（先读后写，避免边改边查）。
+        // Collect the set of roots first (read then write, to avoid mutating while iterating).
         let roots: Vec<FrameId> = self
             .frames
             .iter()
@@ -217,10 +217,10 @@ impl FrameGraph {
             .map(|f| f.id)
             .collect();
         for slot in self.frames.iter_mut().flatten() {
-            // 只动**根的直接子帧**：`origin` 是相对父帧的位移，而
-            // `position_in_root` 沿链求和且**不含根帧**。给每层都加会得到
-            // `d × offset`；给根帧加则完全无效（根的 origin 从不被应用）。
-            // 只有「每条链恰好加一次、且加在最浅的可移位帧上」才正确。
+            // Only move the **direct children of the root**: `origin` is a displacement relative to the parent, and
+            // `position_in_root` sums along the chain and **excludes the root frame**. Adding at every level gives
+            // `d × offset`; adding at the root does nothing at all (the root's origin is never applied).
+            // Only "exactly once per chain, on the shallowest frame that can move" is correct.
             if let Some(parent) = slot.parent
                 && roots.contains(&parent)
             {
@@ -229,20 +229,20 @@ impl FrameGraph {
         }
     }
 
-    /// 设 `id` 帧的原点为若干质量点的**质量加权质心**（多恒星标定点，）。
+    /// Set the origin of frame `id` to the **mass-weighted barycentre** of several mass points (multi-star anchoring).
     ///
-    /// `members` 是 `(`在 `id` 的父帧里表达的坐标`, 质量)`。新原点取
+    /// `members` is `(coordinates expressed in `id`'s parent frame, mass)`. The new origin is
     ///
     /// ```text
     /// origin = Σ mᵢ·rᵢ / Σ mᵢ
     /// ```
     ///
-    /// 于是「谁绕谁」不必回答：两颗恒星都相对同一个点标定。用父帧坐标而不是根帧
-    /// 坐标，是因为质心必须落在**本级尺度**上——`1e26` 处算质心会把 `1e16` 的
-    /// 间距整个抹掉（ 同一条算术）。
+    /// so "which one orbits which" never has to be answered: both stars are anchored to the same point. Parent coordinates are used instead of root
+    /// coordinates because the barycentre has to stay at **this level's scale** - computing it at `1e26` would wipe out the `1e16`
+    /// separation entirely (the same arithmetic).
     ///
-    /// 返回 `false`（且不动原点）：帧不存在、`members` 为空、任一坐标/质量非有限、
-    /// 总质量非正。
+    /// Returns `false` (and leaves the origin alone): the frame does not exist, `members` is empty, any coordinate or mass is not finite,
+    /// or the total mass is not positive.
     ///
     pub fn set_barycenter(&mut self, id: FrameId, members: &[(Vector, f64)]) -> bool {
         if members.is_empty() {
@@ -259,7 +259,7 @@ impl FrameGraph {
                 return false;
             }
             total_mass += *mass;
-            // 逐项乘加，顺序固定 → 同一组输入永远给出同一位置（确定性）。
+            // Multiplications and additions in a fixed order -> the same inputs always give the same position (determinism).
             weighted += *pos * *mass;
         }
         if !total_mass.is_finite() || total_mass <= 0.0 {

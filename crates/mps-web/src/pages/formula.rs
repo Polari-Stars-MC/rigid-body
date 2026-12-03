@@ -198,10 +198,10 @@ pub fn Formula() -> Element {
             h2 { class: "section-heading", { t!("form-support-title") } }
             p { class: "p-muted", { t!("form-support-intro") } }
             ul { class: "ul-plain",
-                li { "math.rs — finite-many / vec3 / clamp01 共享原语" }
+                li { "math.rs -- finite-many / vec3 / clamp01 shared primitives" }
                 li { "integrators.rs — Leapfrog / Yoshida 4 / Forest–Ruth 8 / Kahan / 1PN+2PN" }
-                li { "gravitational_models.rs — Legendre / 球谐 / Carlson RF·RD / 椭球 / J2 张量" }
-                li { "celestial_data.rs — JPL DE441 10 天体精密参数" }
+                li { "gravitational_models.rs -- Legendre / spherical harmonics / Carlson RF-RD / ellipsoid / J2 tensor" }
+                li { "celestial_data.rs -- JPL DE441 precise parameters for 10 bodies" }
             }
         }
 
@@ -211,7 +211,7 @@ pub fn Formula() -> Element {
             p { class: "p-muted", { t!("form-call-desc") } }
             div { class: "code-block",
                 pre { code {
-                    "// 全部公式函数经 C ABI 暴露，无 WorldHandle 依赖\n// 例：双椭球引力加速度\nVec3 a = mps_formula_ellipsoid_gravity(pos, body);\n// 例：Yoshida 4 阶辛积分器推进\nmps_formula_yoshida4_step(&mut pos, &mut vel, gm, dt);"
+                    "// every formula function is exposed through the C ABI with no WorldHandle dependency\n// example: bi-ellipsoid gravitational acceleration\nVec3 a = mps_formula_ellipsoid_gravity(pos, body);\n// example: Yoshida 4th-order symplectic integrator advance\nmps_formula_yoshida4_step(&mut pos, &mut vel, gm, dt);"
                 } }
             }
         }

@@ -18,9 +18,9 @@ use crate::math::{EPS_TIGHT as EPSILON, KahanSum, finite_non_negative, finite_po
 
 const FOUR_PI: f64 = 12.566_370_614_359_172;
 /// Planck constant (kg·m²/s)
-const PLANCK: f64 = 6.626_070_15e-34;
+const PLANCK: f64 = crate::constants::H_PLANCK;
 /// Reduced Planck constant ħ = h / 2π
-pub const HBAR: f64 = 1.054_571_817e-34;
+pub const HBAR: f64 = crate::constants::H_BAR;
 /// ⁴He mass (kg)
 pub const HELIUM_MASS: f64 = 6.646_476_4e-27;
 /// ⁴He scattering length a (m)

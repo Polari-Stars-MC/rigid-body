@@ -1,12 +1,12 @@
-//! `mps_formula::stellar_bodies` 测试 —— 恒星引力源的守门。
+//! Tests for `mps_formula::stellar_bodies` - the gate on stellar gravity sources.
 //!
-//! 五组断言：
+//! Five groups of assertions:
 //!
-//! 1. **GM 换算**与独立公式 `M·M☉·G` 一致（两条路径互校）；
-//! 2. **表面重力 `GM/R²`** 落在恒星的物理范围内（这是最强的整体校验）；
-//! 3. **半径**与太阳半径成正比且量级正确；
-//! 4. **J2..J6 全 0** 且球谐为空（「未测量」而非「测出来是 0」）；
-//! 5. **查询入口**与星表顺序对齐。
+//! 1. **GM conversion** agrees with the independent formula `M·M☉·G` (the two paths cross-check each other);
+//! 2. **surface gravity `GM/R²`** falls in the physical range for stars (the strongest overall check);
+//! 3. **radius** scales with the solar radius and has the right magnitude;
+//! 4. **J2..J6 are all 0** and the spherical harmonics are empty ("not measured" rather than "measured as 0");
+//! 5. **the query entry points** align with the catalog order.
 
 mod tests {
     use mps_formula::celestial_data::{CelestialBodyId, SUN_EQ_RADIUS, SUN_GM, get_celestial_body};
@@ -16,16 +16,16 @@ mod tests {
         stellar_body_at,
     };
 
-    /// 太阳质量（kg），IAU 标称值。
+    /// Solar mass (kg), IAU nominal value.
     const SOLAR_MASS_KG: f64 = 1.988_92e30;
-    /// 牛顿引力常数（CODATA 2018）。
+    /// Newtonian gravitational constant (CODATA 2018).
     const G: f64 = 6.674_30e-11;
 
-    /// `GM = mass_solar × SUN_GM` 必须与 `M × G` 一致。
+    /// `GM = mass_solar × SUN_GM` must agree with `M × G`.
     ///
-    /// 两条路径用的是**不同的常数**（`SUN_GM` 是观测值，`M☉`/`G` 是定义值），
-    /// 它们的残差反映的是太阳质量标定的历史版本，约 2.6e-4。容差 1e-3 足够
-    /// 抓住「把 `mass_solar` 当 kg 用」这类量级错误。
+    /// The two paths use **different constants** (`SUN_GM` is an observed value, `M☉`/`G` are defined values);
+    /// their residual reflects the historical version of the solar-mass calibration, about 2.6e-4. A tolerance of 1e-3 is enough
+    /// to catch magnitude errors like "using `mass_solar` as if it were kg".
     #[test]
     fn gm_matches_the_independent_mass_times_g_path() {
         for s in NEARBY_STARS {
@@ -43,19 +43,19 @@ mod tests {
         }
     }
 
-    /// **表面重力 `g = GM/R²`** 必须落在恒星的物理范围内。
+    /// **Surface gravity `g = GM/R²`** must fall in the physical range for stars.
     ///
-    /// 这条是整张表最强的单点校验：它同时约束 `GM`、`R` 与「这是颗恒星」三个事实。
-    /// 物理量级：
+    /// This is the strongest single-point check on the whole table: it simultaneously constrains `GM`, `R` and "this is a star".
+    /// Physical magnitudes:
     ///
-    /// | 类型 | g (m/s²) |
+    /// | Type | g (m/s²) |
     /// | --- | --- |
-    /// | 红矮星（M 型） | 1000–2500 |
-    /// | 类太阳（G 型） | 200–300 |
-    /// | 亚巨星/巨星 | 1–100 |
-    /// | 超巨星 | < 1 |
+    /// | Red dwarf (type M) | 1000–2500 |
+    /// | Solar-like (type G) | 200–300 |
+    /// | Subgiant/giant | 1–100 |
+    /// | Supergiant | < 1 |
     ///
-    /// 范围取 `0.1..=3000`：宽到能容纳超巨星，窄到能抓住「半径当质量」这类错误。
+    /// The range is `0.1..=3000`: wide enough to admit supergiants, narrow enough to catch errors like "radius used as mass".
     #[test]
     fn surface_gravity_is_within_the_stellar_range() {
         for b in stellar_bodies() {
@@ -67,7 +67,7 @@ mod tests {
                 b.name
             );
         }
-        // 抽查：太阳的 g 是 274 m/s²；类太阳恒星应当在同一量级。
+        // Spot check: the Sun's g is 274 m/s²; solar-like stars should be at the same magnitude.
         let sun_g = SUN_GM / (SUN_EQ_RADIUS * SUN_EQ_RADIUS);
         assert!(
             (250.0..=300.0).contains(&sun_g),
@@ -79,7 +79,7 @@ mod tests {
             (150.0..=300.0).contains(&g),
             "Alpha Centauri A is a G2V star very much like the Sun; got g={g:.1} m/s²"
         );
-        // 红矮星的重力比太阳高（半径小得多）。
+        // Red dwarfs have higher gravity than the Sun (much smaller radius).
         let proxima = stellar_body("Proxima Centauri").expect("Proxima");
         let g_red = proxima.gm / (proxima.equatorial_radius * proxima.equatorial_radius);
         assert!(
@@ -88,7 +88,7 @@ mod tests {
         );
     }
 
-    /// 半径与太阳半径成正比，量级正确。
+    /// Radii scale with the solar radius and have the right magnitude.
     #[test]
     fn radii_scale_with_the_solar_radius() {
         for (b, s) in stellar_bodies().iter().zip(NEARBY_STARS.iter()) {
@@ -101,12 +101,12 @@ mod tests {
             );
             assert_eq!(b.ref_radius.to_bits(), want.to_bits(), "{}", b.name);
         }
-        // 太阳半径本身是 6.957e8 m。
+        // The solar radius itself is 6.957e8 m.
         assert!(
             (6.9e8..=7.0e8).contains(&SUN_EQ_RADIUS),
             "the solar radius is 6.957e8 m; got {SUN_EQ_RADIUS:.4e}"
         );
-        // 巨星（大角星）半径应当远大于太阳。
+        // A giant (Arcturus) should have a radius far larger than the Sun.
         let arcturus = stellar_body("Arcturus").expect("Arcturus");
         assert!(
             arcturus.equatorial_radius > 20.0 * SUN_EQ_RADIUS,
@@ -115,10 +115,10 @@ mod tests {
         );
     }
 
-    /// J2..J6 与球谐全 0 = **未测量**，不是「测出来是 0」。
+    /// J2..J6 and the spherical harmonics being all 0 = **not measured**, not "measured as 0".
     ///
-    /// 这条是有意的：给恒星编一个 J2 会让「恒星扁率」变成假精度。将来真有测量
-    /// 数据时改 `body_from_star`，这条会红——那正是它的用途。
+    /// This is deliberate: inventing a J2 for a star would turn "stellar oblateness" into fake precision. When real measurements
+    /// arrive, change `body_from_star` and this line goes red - that is exactly its purpose.
     #[test]
     fn higher_moments_are_explicitly_zero() {
         for b in stellar_bodies() {
@@ -130,7 +130,7 @@ mod tests {
             assert_eq!(b.max_degree, 0, "{}: no spherical harmonics", b.name);
             assert!(b.c_coeffs.is_empty(), "{}", b.name);
             assert!(b.s_coeffs.is_empty(), "{}", b.name);
-            // 恒星没有大气/光压参数。
+            // Stars have no atmosphere/radiation-pressure parameters.
             assert_eq!(b.surface_density, 0.0, "{}", b.name);
             assert_eq!(b.scale_height, 0.0, "{}", b.name);
             assert_eq!(b.solar_pressure_constant, 0.0, "{}", b.name);
@@ -138,7 +138,7 @@ mod tests {
         }
     }
 
-    /// 自转角速度：与周期一致，非法输入返回 0 而非 NaN。
+    /// Rotation angular velocity: consistent with the period; invalid input returns 0 instead of NaN.
     #[test]
     fn rotation_rates_are_finite_and_consistent() {
         for (b, s) in stellar_bodies().iter().zip(NEARBY_STARS.iter()) {
@@ -161,7 +161,7 @@ mod tests {
                 want
             );
         }
-        // 非法周期 → 0（不是 NaN）。
+        // Invalid period → 0 (not NaN).
         assert_eq!(rotation_rate_from_period_days(0.0), 0.0);
         assert_eq!(rotation_rate_from_period_days(-1.0), 0.0);
         assert_eq!(rotation_rate_from_period_days(f64::NAN), 0.0);
@@ -169,7 +169,7 @@ mod tests {
         assert!(rotation_rate_from_period_days(1.0) > 0.0);
     }
 
-    /// 查询入口：名字大小写不敏感、下标与星表对齐、未知返回 `None`。
+    /// Query entry points: case-insensitive names, indices aligned with the catalog, unknown returns `None`.
     #[test]
     fn lookup_is_consistent_with_the_catalogue() {
         assert_eq!(stellar_bodies().len(), NEARBY_STARS.len());
@@ -187,17 +187,17 @@ mod tests {
         assert!(stellar_body("Betelgeuse").is_none());
         assert!(stellar_body_at(NEARBY_STARS.len()).is_none());
 
-        // 与太阳系天体**不冲突**：行星的 GM 走 `CelestialBodyId`，恒星走这里。
+        // **No clash** with Solar System bodies: planets' GM goes through `CelestialBodyId`, stars go through here.
         let sun = get_celestial_body(CelestialBodyId::Sun);
         assert_eq!(sun.gm, SUN_GM);
-        // 表里不该有叫 "Sun" 的条目（太阳不是「邻近恒星」，它就是原点）。
+        // The table should not contain an entry named "Sun" (the Sun is not a "nearby star"; it is the origin).
         assert!(
             stellar_body("Sun").is_none(),
             "the Sun is not in the catalogue"
         );
     }
 
-    /// GM 与太阳的比值必须等于质量倍数（避免「用 G 而不是 SUN_GM」的混用）。
+    /// The GM-to-Sun ratio must equal the mass multiple (avoiding mixing up "G" and "SUN_GM").
     #[test]
     fn gm_ratios_equal_mass_ratios() {
         for (b, s) in stellar_bodies().iter().zip(NEARBY_STARS.iter()) {

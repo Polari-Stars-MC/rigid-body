@@ -303,6 +303,10 @@ pub extern "C" fn physchem_reaction_diffusion_explicit(
             || !source.is_finite()
             || !finite_non_negative(dt)
         {
+            set_error(
+                ERR_INVALID_ARGUMENT,
+                "physchem_reaction_diffusion_explicit: invalid or out-of-domain input",
+            );
             return f64::NAN;
         }
         (concentration + dt * (diffusion_coefficient * laplacian + reaction_rate + source)).max(0.0)

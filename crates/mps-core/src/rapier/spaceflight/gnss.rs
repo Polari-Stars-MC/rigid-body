@@ -39,16 +39,20 @@ pub extern "C" fn space_friis_link(
             set_error(ERR_INVALID_ARGUMENT, "invalid Friis link parameters");
             return Bool::FALSE;
         }
-        let path_gain = (wavelength / (4.0 * PI * range)).powi(2);
-        let path_loss = 1.0 / path_gain;
-        write_out(
-            out_link,
-            FriisLink {
-                received_power: transmit_power * transmit_gain * receive_gain * path_gain
-                    / system_loss,
-                path_loss,
-            },
-        )
+        match mps_formula::spaceflight::gnss::friis_link(
+            transmit_power,
+            transmit_gain,
+            receive_gain,
+            wavelength,
+            range,
+            system_loss,
+        ) {
+            Some(value) => write_out(out_link, value),
+            None => {
+                set_error(ERR_INVALID_ARGUMENT, "invalid Friis link parameters");
+                Bool::FALSE
+            }
+        }
     })
 }
 
@@ -64,7 +68,10 @@ pub extern "C" fn space_friis_wavelength_from_frequency(frequency: f64) -> f64 {
             return invalid_nan("invalid Friis frequency");
         }
         clear_error();
-        SPEED_OF_LIGHT / frequency
+        match mps_formula::spaceflight::gnss::friis_wavelength_from_frequency(frequency) {
+            Some(value) => value,
+            None => invalid_nan("invalid Friis frequency"),
+        }
     })
 }
 
@@ -95,9 +102,17 @@ pub extern "C" fn space_gnss_double_difference_carrier_phase(
             return invalid_nan("invalid double-difference carrier phase parameters");
         }
         clear_error();
-        ((range_rover_sat_a - range_rover_sat_b) - (range_base_sat_a - range_base_sat_b))
-            / wavelength
-            + ambiguity
+        match mps_formula::spaceflight::gnss::gnss_double_difference_carrier_phase(
+            range_rover_sat_a,
+            range_rover_sat_b,
+            range_base_sat_a,
+            range_base_sat_b,
+            wavelength,
+            ambiguity,
+        ) {
+            Some(value) => value,
+            None => invalid_nan("invalid double-difference carrier phase parameters"),
+        }
     })
 }
 
@@ -126,17 +141,20 @@ pub extern "C" fn space_gnss_pseudorange(
             set_error(ERR_INVALID_ARGUMENT, "invalid GNSS pseudorange parameters");
             return Bool::FALSE;
         }
-        let range = (vec3_to_rapier(satellite) - vec3_to_rapier(receiver)).length();
-        write_out(
-            out_observation,
-            GnssObservation {
-                value: range
-                    + SPEED_OF_LIGHT * (receiver_clock_bias - satellite_clock_bias)
-                    + ionosphere_delay
-                    + troposphere_delay,
-                geometric_range: range,
-            },
-        )
+        match mps_formula::spaceflight::gnss::gnss_pseudorange(
+            receiver,
+            satellite,
+            receiver_clock_bias,
+            satellite_clock_bias,
+            ionosphere_delay,
+            troposphere_delay,
+        ) {
+            Some(value) => write_out(out_observation, value),
+            None => {
+                set_error(ERR_INVALID_ARGUMENT, "invalid GNSS pseudorange parameters");
+                Bool::FALSE
+            }
+        }
     })
 }
 
@@ -159,19 +177,24 @@ pub extern "C" fn space_radar_range_rate(
             set_error(ERR_INVALID_ARGUMENT, "invalid radar measurement parameters");
             return Bool::FALSE;
         }
+        // The formula layer rejects a zero range with a bare `None`; keep the
+        // distinct "radar range is zero" diagnostic by testing it here first.
         let line = vec3_to_rapier(target_position) - vec3_to_rapier(radar_position);
-        let range = line.length();
-        if range <= EPS {
+        if line.length() <= EPS {
             set_error(ERR_INVALID_ARGUMENT, "radar range is zero");
             return Bool::FALSE;
         }
-        let rel_v = vec3_to_rapier(target_velocity) - vec3_to_rapier(radar_velocity);
-        write_out(
-            out_measurement,
-            RadarMeasurement {
-                range,
-                range_rate: rel_v.dot(line / range),
-            },
-        )
+        match mps_formula::spaceflight::gnss::radar_range_rate(
+            radar_position,
+            target_position,
+            radar_velocity,
+            target_velocity,
+        ) {
+            Some(value) => write_out(out_measurement, value),
+            None => {
+                set_error(ERR_INVALID_ARGUMENT, "invalid radar measurement parameters");
+                Bool::FALSE
+            }
+        }
     })
 }

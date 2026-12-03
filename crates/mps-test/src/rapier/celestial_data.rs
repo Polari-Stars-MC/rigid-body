@@ -65,10 +65,61 @@ mod tests {
         assert_eq!(j2[0], EARTH_J2);
         assert_eq!(md, 8);
     }
+
+    #[test]
+    fn spherical_harmonic_tables_report_unsupported_instead_of_zero() {
+        use mps_core::rapier::error::{
+            ERR_NOT_FOUND, ERR_OK, ERR_UNSUPPORTED, last_error_clear, last_error_code,
+        };
+
+        // The Sun (id 0) ships no coefficient table: asking for it must say "not
+        // populated" instead of returning 0 with ERR_OK, which was
+        // indistinguishable from "this body has no harmonics".
+        last_error_clear();
+        assert_eq!(celestial_get_sh_coeff_count(0), 0);
+        assert_eq!(last_error_code(), ERR_UNSUPPORTED);
+
+        let mut c = [0.0_f64; 4];
+        let mut s = [0.0_f64; 4];
+        last_error_clear();
+        assert_eq!(
+            celestial_get_sh_coeffs(0, c.as_mut_ptr(), s.as_mut_ptr(), 4),
+            0
+        );
+        assert_eq!(last_error_code(), ERR_UNSUPPORTED);
+        assert!(
+            c.iter().all(|v| *v == 0.0) && s.iter().all(|v| *v == 0.0),
+            "a rejected call must not write into the caller's buffers"
+        );
+
+        // Earth (id 3) does have an EGM2008 subset, so the populated path must
+        // report ERR_OK and honour `capacity`.
+        last_error_clear();
+        let earth = celestial_get_sh_coeff_count(3);
+        assert!(
+            earth > 0,
+            "Earth should ship spherical-harmonic coefficients"
+        );
+        assert_eq!(last_error_code(), ERR_OK);
+
+        last_error_clear();
+        let written = celestial_get_sh_coeffs(3, c.as_mut_ptr(), s.as_mut_ptr(), 4);
+        assert_eq!(written, 4.min(earth), "capacity must cap the copy");
+        assert_eq!(last_error_code(), ERR_OK);
+        assert!(
+            c.iter().any(|v| *v != 0.0),
+            "the copied C coefficients should be populated"
+        );
+
+        // An unknown body id is a different failure and uses a different code.
+        last_error_clear();
+        assert_eq!(celestial_get_sh_coeff_count(999), 0);
+        assert_eq!(last_error_code(), ERR_NOT_FOUND);
+    }
 }
 
-/// 从 `mps-formula/src/celestial_data.rs` 内联的 `moon_tests` 迁入（源 crate
-/// 不得含 `#[cfg(test)]` 模块，测试统一放 mps-test 镜像）。
+/// Migrated from the inline `moon_tests` in `mps-formula/src/celestial_data.rs` (source crates
+/// must not contain `#[cfg(test)]` modules; tests live in the mps-test mirror).
 #[cfg(test)]
 mod moon_tests {
     use mps_formula::celestial_data::*;
@@ -107,6 +158,9 @@ mod moon_tests {
         }
     }
 
+    /// Every moon's tabulated period must satisfy Kepler's third law against its
+    /// parent's GM. The 12 % budget absorbs the fact that the table lists
+    /// rounded periods and that `GM_parent + GM_moon` ignores other satellites.
     #[test]
     fn moons_satisfy_kepler_third_law() {
         for m in MOONS {

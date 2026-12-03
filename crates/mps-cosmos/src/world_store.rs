@@ -1,50 +1,50 @@
-//! 世界的**整档快照**：把整个宇宙（配置 + 帧图 + 所有体 + 引力源）写进一个文件。
+//! **Whole-world snapshots**: write the entire universe (config + frame graph + all bodies + gravity sources) into one file.
 //!
-//!  §7 的 `domain_store` 存的是**一个域**：它把域子树的拓扑/状态/名字都存
-//! 了，但**不存体的定义**（质量、惯量、体型、阻尼）。所以那份档只能「同进程读回」：
-//! 宿主必须先把体用同样的参数重建一遍，档里的状态才有地方落。
+//!  §7's `domain_store` stores **one domain**: it saves the subtree's topology, state and names,
+//! but **not the bodies' definitions** (mass, inertia, body type, damping). So that archive can only be read back in the same process:
+//! the host has to rebuild the bodies with the same parameters first before the archived state has anywhere to land.
 //!
-//! 本模块补上缺口：`WorldArchive` 连**体的定义**一起存，于是
+//! This module fills that gap: `WorldArchive` stores the **body definitions** too, so that
 //!
 //! ```text
-//! 存盘 → 进程退出 → 新进程读回 → 继续 step
+//! save -> process exits -> a new process reads it back -> keep stepping
 //! ```
 //!
-//! 才真正成立（冷启动）。
+//! actually holds (a cold start).
 //!
-//! # 存什么、为什么
+//! # What is stored, and why
 //!
-//! | 内容 | 为什么必须存 |
+//! | content | why it has to be stored |
 //! | --- | --- |
-//! | 世界配置（`dt` / 积分器 / 软化 / 重力锚 / 求解迭代 / CCD） | 不存就用默认值跑，轨迹从第一步就分叉 |
-//! | 时间戳（`i64` 微秒） | 续跑要接在同一个时间轴上 |
-//! | 帧图（拓扑 / 层级 / 名字 / 原点 / 姿态 / 角速度 / 星域 / 宇宙域） | 见  |
-//! | **体的定义**：质量、主惯量、体型、`gravity_scale`、阻尼 | 这些是**输入**，不是坐标能推出来的 |
-//! | 体的状态：帧、帧内坐标、速度、姿态 | 权威状态 |
-//! | n-body 引力源（句柄 + 质量） | 少了它，天体之间不再互相吸引——而**没有任何数值会报错** |
-//! | 天体源（`CelestialSource` 的位置/帧） | 同上 |
+//! | world config (`dt` / integrator / softening / gravity anchor / solver iterations / CCD) | without it the defaults are used and the trajectory diverges from the first step |
+//! | timestamp (`i64` microseconds) | the continuation has to resume on the same timeline |
+//! | frame graph (topology / level / name / origin / orientation / angular velocity / sector / domain) | see  |
+//! | **body definitions**: mass, principal inertia, body type, `gravity_scale`, damping | these are **inputs** that coordinates cannot be derived from |
+//! | body state: frame, in-frame coordinates, velocity, orientation | authoritative state |
+//! | n-body gravity sources (handle + mass) | without them the bodies stop attracting each other - and **no number reports an error** |
+//! | celestial sources (the position / frame of a `CelestialSource`) | as above |
 //!
-//! # 刻意不存
+//! # Deliberately not stored
 //!
-//! - **碰撞体**：`mps-cosmos` 从不创建 collider（`satellite_builder` 只设惯量），所以
-//!   没有可存的几何。真要存碰撞体是 `mps-core` 世界的事。
-//! - **半径**：刚体上只留派生的惯量，半径本身读不回来。硬存半径就得反解
-//!   `I = 2/5 m r²`，而那在 `r` 很小时数值不稳。存**惯量**是精确的、也是真正被用到的量。
+//! - **Colliders**: `mps-cosmos` never creates a collider (`satellite_builder` only sets inertia), so there is
+//!   no geometry to store. Storing colliders is `mps-core`'s business.
+//! - **Radius**: only the derived inertia is kept on a rigid body, and the radius itself cannot be read back. Storing the radius would mean inverting
+//!   `I = 2/5 m r²`, which is numerically unstable for small `r`. Storing the **inertia** is exact and is the quantity actually used.
 //!
-//! # 格式（v1）
+//! # Format (v1)
 //!
-//! 与 `domain_store` 同一套原语（LEB128 varint、zigzag、FNV-1a 校验和、原子写），
-//! 所以两边的健壮性行为一致。
+//! The same primitives as `domain_store` (LEB128 varint, zigzag, FNV-1a checksum, atomic write),
+//! so both sides behave identically in terms of robustness.
 //!
 //! ```text
 //! u32 magic "MPSW" | u16 version | u8 reserved | u64 checksum
-//! varint timestamp_micros（zigzag）
-//! 配置：varint dt 位 / 3×f64 gravity / varint 迭代 / varint ccd / f64 软化 /
-//!       u8 积分器 / varint verlet 子步 / u8 有无中心天体 [+ 天体 id]
-//! varint frame_count | 每帧见下
-//! varint body_count  | 每体见下
-//! varint nbody_count | 每源 { varint idx_delta, varint gen, f64 mass }
-//! varint celestial_count | 每源 { u8 body_id, 3×f64 位置, varint frame_plus1, varint max_degree }
+//! varint timestamp_micros(zigzag)
+//! config: varint dt bits / 3×f64 gravity / varint iterations / varint ccd / f64 softening /
+//!       u8 integrator / varint verlet substeps / u8 has-central-body [+ celestial body id]
+//! varint frame_count | see below per frame
+//! varint body_count  | see below per body
+//! varint nbody_count | per source { varint idx_delta, varint gen, f64 mass }
+//! varint celestial_count | per source { u8 body_id, 3×f64 position, varint frame_plus1, varint max_degree }
 //! ```
 
 use crate::frames::{FrameId, FrameLevel};
@@ -60,19 +60,23 @@ use crate::domain_store::{
     put_varint, unzigzag_i64, zigzag_i64,
 };
 
-/// 世界快照魔数（小端写为 `MPSW`）。
+/// World snapshot magic number (written little-endian as `MPSW`).
 pub const WORLD_ARCHIVE_MAGIC: u32 = 0x5753_504D;
-/// 世界快照格式版本。
-pub const WORLD_ARCHIVE_VERSION: u16 = 5;
-/// 能读的最旧版本。
+/// World snapshot format version.
 ///
-/// 迁移策略：**新字段一律可缺省**，所以旧档能被新程序读（from_v1 只补默认值）。
-/// 反过来不成立——旧程序读新档必须拒绝，因为缺字段无法补。
+/// v6: `central_body` went from a bare solar-system id to a full identity (`CelestialIdentity`: kind + name),
+/// symmetric with the celestial-source table encoding - when a host registers a nearby star as the central body, the old encoding could only write
+/// `CELESTIAL_ID_UNKNOWN`, which is necessarily incompatible on read-back.
+pub const WORLD_ARCHIVE_VERSION: u16 = 6;
+/// Oldest version that can be read.
+///
+/// Migration policy: **new fields are always optional**, so an old archive can be read by a new program (`from_v1` only fills in defaults).
+/// The reverse does not hold - an old program must reject a new archive, because a missing field cannot be filled in.
 pub const WORLD_ARCHIVE_MIN_VERSION: u16 = 1;
-/// 世界快照扩展名。
+/// World snapshot extension.
 pub const WORLD_ARCHIVE_EXT: &str = "mpsworld";
 
-/// 帧记录里的字段存在位。
+/// Field-presence bits in a frame record.
 const F_ORIGIN: u8 = 1 << 0;
 const F_ROTATION: u8 = 1 << 1;
 const F_OMEGA: u8 = 1 << 2;
@@ -81,250 +85,262 @@ const F_SECTOR: u8 = 1 << 4;
 const F_DOMAIN: u8 = 1 << 5;
 const F_KNOWN: u8 = F_ORIGIN | F_ROTATION | F_OMEGA | F_NAME | F_SECTOR | F_DOMAIN;
 
-/// 体记录里的字段存在位。
+/// Field-presence bits in a body record.
 const B_ANGVEL: u8 = 1 << 0;
 
-/// 体带姿态四元数（v3 新增）。
+/// The body carries an orientation quaternion (added in v3).
 const B_ROTATION: u8 = 1 << 1;
 const B_KNOWN: u8 = B_ANGVEL | B_ROTATION;
 
-/// 快照里的一帧。
+/// One frame in the snapshot.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ArchivedFrame {
-    /// 帧号。
+    /// Frame id.
     pub id: FrameId,
-    /// 父帧。
+    /// Parent frame.
     pub parent: Option<FrameId>,
-    /// 层级。
+    /// Level.
     pub level: Option<FrameLevel>,
-    /// 名字。
+    /// Name.
     pub name: Option<String>,
-    /// 原点（父帧坐标）。
+    /// Origin (parent-frame coordinates).
     pub origin: Offset,
-    /// 姿态（父帧相对）。
+    /// Orientation (relative to the parent).
     pub rotation: Rotation,
-    /// 角速度。
+    /// Angular velocity.
     pub omega: Vector,
-    /// 星域格点元数据。
+    /// Sector lattice metadata.
     pub sector: Option<(SectorIndex, u32)>,
-    /// 宇宙域元数据（96 字节索引 + 边长指数）。
+    /// Domain metadata (96-byte index + edge-length exponent).
     pub domain: Option<([u8; 96], u32)>,
 }
 
-/// 快照里的一个体：**定义**（重建所需）+ **状态**（权威值）。
+/// One body in the snapshot: the **definition** (needed to rebuild) + the **state** (authoritative values).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ArchivedBody {
-    /// 句柄。
+    /// Handle.
     pub handle: RigidBodyHandle,
-    /// 体型。
+    /// Body type.
     pub body_type: RigidBodyType,
-    /// 质量（kg）。
+    /// Mass (kg).
     pub mass: f64,
-    /// 主惯量对角（kg·m²）。
+    /// Principal inertia diagonal (kg·m²).
     pub principal_inertia: Vector,
-    /// `gravity_scale`。
+    /// `gravity_scale`.
     pub gravity_scale: f64,
-    /// 线性阻尼。
+    /// Linear damping.
     pub linear_damping: f64,
-    /// 角阻尼。
+    /// Angular damping.
     pub angular_damping: f64,
-    /// 质心（局部）。
+    /// Centre of mass (local).
     pub local_com: Vector,
-    /// 所属帧；`None` = 根帧。
+    /// The frame it belongs to; `None` = the root frame.
     pub frame: Option<FrameId>,
-    /// 权威位置（帧内；无帧时是根帧坐标）。
+    /// Authoritative position (in-frame; root-frame coordinates when it has no frame).
     pub position: Position,
-    /// 权威速度。
+    /// Authoritative velocity.
     pub velocity: Vector,
-    /// 角速度。
+    /// Angular velocity.
     pub angular_velocity: Vector,
-    /// 姿态（四元数）。单位四元数表示「正立」，此时不占文件字节。
+    /// Orientation (quaternion). The identity quaternion means "upright" and occupies no file bytes in that case.
     pub rotation: Rotation,
 }
 
-/// 一个 n-body 引力源。
+/// One n-body gravity source.
 ///
-/// **不能只存质量**：`NBodySource` 还带「不规则质量分布的离散质点」与近场参数。
-/// 只存 `gm` 会让不规则源在读回后退化成单质点——引力变了，而**没有任何数值会报错**
-/// （轨迹只是慢慢分叉）。这类静默降级正是本模块最该避免的。
+/// **Storing only the mass is not enough**: `NBodySource` also carries the "discrete point masses of an irregular mass distribution" and near-field parameters.
+/// Storing only `gm` would make an irregular source degrade to a single point mass after read-back - the gravity changes and **no number reports an error**
+/// (the trajectory just slowly diverges). This kind of silent degradation is exactly what this module has to avoid.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ArchivedNBody {
-    /// 源刚体句柄。
+    /// The source rigid-body handle.
     pub handle: RigidBodyHandle,
-    /// 总引力参数 `G·mass`。
+    /// Total gravitational parameter `G·mass`.
     pub gm: f64,
-    /// 离散质点（局部坐标 + 各自 `gm`）。
+    /// Discrete point masses (local coordinates + their own `gm`).
     pub points: Vec<(Vector, f64)>,
-    /// 质点分布边界球半径；`0` = 不启用近场分支。
+    /// Bounding-sphere radius of the point distribution; `0` = the near-field branch is disabled.
     pub bounding_radius: f64,
-    /// 近场阈值倍率；`0` = 用模块默认。
+    /// Near-field threshold factor; `0` = use the module default.
     pub near_field_factor: f64,
 }
 
-/// 一个天体源。
+/// One celestial source.
 ///
-/// 存的是 `CelestialSource` 的**全部可写字段**，不只是位置：`enabled` 与预过滤的
-/// J 带谐系数都会改变力律。只存位置会让读回后的世界引力悄悄变了——轨迹只是慢慢
-/// 分叉，不会报错。
+/// What is stored is **every writable field** of `CelestialSource`, not just the position: `enabled` and the pre-filtered
+/// J zonal coefficients both change the force law. Storing only the position would quietly change the replayed world's gravity - the trajectory just slowly
+/// diverges, without an error.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ArchivedCelestial {
-    /// 天体数据 id（`CelestialBodyId` 的稳定序号）。
+    /// Celestial data id (the stable ordinal of `CelestialBodyId`).
     ///
-    /// 非太阳系天体（恒星 / 系外行星）写 `CELESTIAL_ID_UNKNOWN`，真身份在
-    /// `body_kind` + `body_name` 里。
+    /// A non-solar-system body (a star / exoplanet) is written as `CELESTIAL_ID_UNKNOWN`; the real identity is in
+    /// `body_kind` + `body_name`.
     pub body_id: u8,
-    /// 非太阳系天体的类别；`None` = 太阳系天体（用 `body_id`）。
+    /// Kind of a non-solar-system body; `None` = a solar-system body (use `body_id`).
     ///
-    /// 为 `Some` 时 `body_id` 必须是 `CELESTIAL_ID_UNKNOWN`。
+    /// When this is `Some`, `body_id` must be `CELESTIAL_ID_UNKNOWN`.
     pub body_kind: Option<CelestialBodyKind>,
-    /// 非太阳系天体的**名字**。
+    /// **Name** of a non-solar-system body.
     ///
-    /// 存名字而不是表下标：`NEARBY_STARS` / `EXOPLANETS` 重排时下标会静默指到
-    /// 另一个天体上，而名字不会。代价是每个源多几十字节——天体源通常只有个位数。
+    /// A name rather than a table index: reordering `NEARBY_STARS` / `EXOPLANETS` would make an index silently point at
+    /// a different body, while a name would not. The cost is a few dozen extra bytes per source - and there are usually only a handful of them.
     pub body_name: Option<String>,
-    /// 位置（所在帧坐标）。
+    /// Position (in the coordinates of its frame).
     pub position: Vector,
-    /// 所在帧；`None` = 根帧。
+    /// The frame it is in; `None` = the root frame.
     pub frame: Option<FrameId>,
-    /// 球谐展开阶数。
+    /// Degree of the spherical-harmonic expansion.
     pub max_sh_degree: u32,
-    /// 是否参与求力。
+    /// Whether it takes part in force evaluation.
     pub enabled: bool,
-    /// 预过滤的 J 带谐系数（有效长度见 `j_zonal_n`）。
+    /// The pre-filtered J zonal coefficients (effective length in `j_zonal_n`).
     pub j_zonal: [f64; 5],
-    /// `j_zonal` 的有效长度。
+    /// Effective length of `j_zonal`.
     pub j_zonal_n: u8,
 }
 
-/// 快照里的一个**已登记域**。
+/// One **registered domain** in the snapshot.
 ///
-/// 注册表状态是世界状态的一部分：不存它，冷启动后「已卸载的域」会消失——而那些域
-/// 里的体在快照里存的是**冻结后的 Fixed 体型**（domain_unload 会冻结它们）。
-/// 于是恢复出来的世界里，那些体永久静止，且没有任何错误。
+/// The registry state is part of the world state: without it, "unloaded domains" vanish after a cold start - and the bodies in those
+/// domains are stored in the snapshot with their **frozen Fixed body type** (`domain_unload` freezes them).
+/// The restored world would then leave those bodies permanently at rest, with no error at all.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ArchivedDomainSlot {
-    /// 域帧。
+    /// The domain frame.
     pub frame: FrameId,
-    /// 是否已加载（false = 卸载态，恢复后要重新冻回去）。
+    /// Whether it is loaded (false = unloaded, and it has to be frozen again after restoring).
     pub loaded: bool,
 }
 
-/// 整个世界的快照。
+/// The snapshot of a whole world.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WorldArchive {
-    /// 时间戳（`i64` 微秒）。
+    /// Timestamp (`i64` microseconds).
     pub timestamp: i64,
-    /// 积分步长（秒）。
+    /// Integration step (seconds).
     pub dt: f64,
-    /// 全局重力锚。
+    /// Global gravity anchor.
     pub gravity: Vector,
-    /// 约束求解迭代。
+    /// Constraint-solver iterations.
     pub solver_iterations: u32,
-    /// CCD 子步。
+    /// CCD substeps.
     pub ccd_substeps: u32,
-    /// n-body 软化平方项。
+    /// The n-body softening square term.
     pub n_body_softening_sq: f64,
-    /// 积分器编号（`OrbitIntegration` 的稳定序号）。
+    /// Integrator number (the stable ordinal of `OrbitIntegration`).
     pub integrator: u8,
-    /// Verlet 子步数。
+    /// Number of Verlet substeps.
     pub verlet_substeps: u32,
-    /// 帧表（按 id 升序）。
+    /// The frame table (ascending id).
     pub frames: Vec<ArchivedFrame>,
-    /// 体表（按句柄升序）。
+    /// The body table (ascending handle).
     pub bodies: Vec<ArchivedBody>,
-    /// n-body 引力源表。
+    /// The n-body gravity source table.
     pub n_body: Vec<ArchivedNBody>,
-    /// 天体源表。
+    /// The celestial source table.
     pub celestials: Vec<ArchivedCelestial>,
-    /// 域注册表（含各自加载态）。
+    /// The domain registry (including each domain's loaded state).
     pub domains: Vec<ArchivedDomainSlot>,
-    /// 共享 arena 的**容量**（max_bodies, max_commands）；None = 没开 arena。
+    /// The **capacity** of the shared arena (max_bodies, max_commands); None = no arena.
     ///
-    /// 只存容量不存内容：arena 是宿主映射的输出通道，不是世界状态。
+    /// Only the capacity is stored, not the contents: the arena is an output channel mapped by the host, not world state.
     pub arena: Option<(u32, u32)>,
-    /// 太阳位置（光压/太阳风的方向基准，v4）。
+    /// The Sun's position (the direction reference for radiation pressure and the solar wind, v4).
     ///
-    /// 不存的话冷启动后它回到「当前世界」的值——光压方向静默变了，而轨迹只是
-    /// 慢慢偏，不会报错。
+    /// Without it, after a cold start it reverts to the "current world" value - the radiation-pressure direction changes silently, and the trajectory just
+    /// slowly drifts without an error.
     pub sun_position: Vector,
-    /// 中心天体的稳定 id（CelestialBodyId 序号；None = 没有）。
-    pub central_body: Option<u8>,
-    /// 自适应子步开关（v4）。
+    /// Stable id of the central body (the `CelestialBodyId` ordinal; None = none).
+    ///
+    /// From v6 it is a full identity (a solar-system id, or kind + name): with a nearby star as the central body,
+    /// a bare id cannot hold it and only `CELESTIAL_ID_UNKNOWN` could be written - such an archive is necessarily incompatible on read-back.
+    pub central_body: Option<CelestialIdentity>,
+    /// Adaptive-substep switch (v4).
     pub adaptive_substeps: bool,
-    /// 自适应子步容差。
+    /// Adaptive-substep tolerance.
     pub adaptive_tolerance: f64,
-    /// 相对论修正模式的稳定序号。
+    /// Stable ordinal of the relativistic-correction mode.
     pub relativistic_correction: u8,
 }
 
-/// 写入统计。
+/// Write statistics.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WorldArchiveStats {
-    /// 落盘字节数。
+    /// Bytes written to disk.
     pub bytes: usize,
 }
 
-/// 冷启动（CosmosWorld::restore_world）的失败原因。
+/// Why a cold start (`CosmosWorld::restore_world`) failed.
 ///
-/// 每一项都是「宁可拒绝也不猜」的分支：猜错的后果是引力或体型悄悄变了，而轨迹
-/// 只是慢慢分叉，不会报错。
+/// Every variant is a "reject rather than guess" branch: guessing wrong quietly changes gravity or the body type, and the trajectory
+/// just slowly diverges without an error.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WorldStoreError {
-    /// 归档里的非太阳系天体名字在当前表里不存在（构建版本不同）。
+    /// A non-solar-system body name from the archive does not exist in the current table (a different build).
     UnknownCelestialName(String),
-    /// 档案里的积分器序号不认识（档案比本程序新）。
+    /// The integrator ordinal in the archive is unknown (the archive is newer than this program).
     UnknownIntegrator(u8),
-    /// 重建出的帧号与档案不符（拓扑不自洽）。
+    /// The rebuilt frame ids do not match the archive (the topology is inconsistent).
     FrameIdMismatch {
-        /// 档案里的帧号。
+        /// The frame id in the archive.
         expected: u32,
-        /// 重建出来的帧号。
+        /// The frame id that was rebuilt.
         got: u32,
     },
-    /// 重建出的体句柄与档案不符。
+    /// The rebuilt body handles do not match the archive.
     HandleMismatch {
-        /// 档案里的 (下标, 世代)。
+        /// The (index, generation) in the archive.
         expected: (u32, u32),
-        /// 重建出来的 (下标, 世代)。
+        /// The (index, generation) that was rebuilt.
         got: (u32, u32),
     },
-    /// 档案里有 SoftFrame 体型：宇宙世界不会产生它。
+    /// The archive contains a SoftFrame body type, which the cosmos world never produces.
     UnsupportedBodyType,
-    /// 档案里的天体 id 不认识。
+    /// The celestial body id in the archive is unknown.
     UnknownCelestial(u8),
-    /// 档案里的相对论修正序号不认识。
+    /// A celestial source (or the central body) has no stable identity.
+    ///
+    /// It is a host-constructed `CelestialBody` that lives in neither the
+    /// solar-system table nor the stellar/exoplanet tables, so the archive format
+    /// has no spelling for it. Raised **before** encoding: writing such a record
+    /// produced a file that no decoder accepts (the old encoder pushed an illegal
+    /// `0xFF` kind), so the save claimed success while the file was permanently
+    /// unreadable.
+    UnnamedCelestial,
+    /// The relativistic-correction ordinal in the archive is unknown.
     UnknownRelativistic(u8),
-    /// 帧图拒绝了重建。
+    /// The frame graph rejected the rebuild.
     Frame(crate::frames::FrameError),
-    /// arena 容量被拒（超上限或参数非法）。
+    /// The arena capacity was rejected (over the limit or an illegal parameter).
     ArenaRejected {
-        /// 档案里的 max_bodies。
+        /// The max_bodies in the archive.
         max_bodies: u32,
-        /// 档案里的 max_commands。
+        /// The max_commands in the archive.
         max_commands: u32,
     },
 }
 
-/// 反查天体数据的稳定 id（按 CelestialBody 的静态引用比对，找不到返回 0 = 太阳）。
-/// celestial_id_of 的「不认识」哨兵（`0`..=9 都是合法 id）。
+/// Sentinel meaning "this celestial has no solar-system id" (`0`..=9 are all legal
+/// ids, so `0` cannot be reused for "unknown").
 pub const CELESTIAL_ID_UNKNOWN: u8 = u8::MAX;
 
-/// 非太阳系天体的类别。
+/// Kind of a non-solar-system body.
 ///
-/// `CelestialBodyId` 是只有 10 个太阳系天体的**封闭枚举**，装不下比邻星或
-/// TRAPPIST-1 e。恒星与系外行星各有自己的 `&'static CelestialBody` 表
-/// （`mps_formula::stellar_bodies` / `crate::exoplanets`），归档用这个枚举标明
-/// 「该去哪一个表里找」。
+/// `CelestialBodyId` is a **closed enum** with only the 10 solar-system bodies; it cannot hold Proxima Centauri or
+/// TRAPPIST-1 e. Stars and exoplanets each have their own `&'static CelestialBody` table
+/// (`mps_formula::stellar_bodies` / `crate::exoplanets`), and the archive uses this enum to say
+/// which table to look in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum CelestialBodyKind {
-    /// 邻近恒星（`mps_formula::stellar_bodies`）。
+    /// A nearby star (`mps_formula::stellar_bodies`).
     Stellar,
-    /// 系外行星（`crate::exoplanets`）。
+    /// An exoplanet (`crate::exoplanets`).
     Exoplanet,
 }
 
 impl CelestialBodyKind {
-    /// 归档用的稳定编码（**不要改这些数字**：改了旧档就读不出）。
+    /// Stable encoding used by the archive (**do not change these numbers**: changing them makes old archives unreadable).
     pub const fn code(self) -> u8 {
         match self {
             Self::Stellar => 0,
@@ -332,7 +348,7 @@ impl CelestialBodyKind {
         }
     }
 
-    /// 从归档字节还原；未知编码返回 `None`。
+    /// Restore from the archive byte; returns `None` for an unknown encoding.
     pub const fn from_code(code: u8) -> Option<Self> {
         match code {
             0 => Some(Self::Stellar),
@@ -342,21 +358,21 @@ impl CelestialBodyKind {
     }
 }
 
-/// 一个天体源的**身份**：太阳系 id，或（类别 + 名字）。
+/// The **identity** of a celestial source: a solar-system id, or (kind + name).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CelestialIdentity {
-    /// 太阳系天体（`CelestialBodyId` 的稳定序号 `0..=9`）。
+    /// A solar-system body (the stable `CelestialBodyId` ordinal `0..=9`).
     Solar(u8),
-    /// 非太阳系天体。
+    /// A non-solar-system body.
     Named(CelestialBodyKind, String),
 }
 
-/// 解析一个 `&'static CelestialBody` 的身份。
+/// Resolve the identity of a `&'static CelestialBody`.
 ///
-/// 先按**地址**比对太阳系表（`get_celestial_body` 返回的都是 `&'static`），
-/// 再在恒星表与行星表里按地址找。都找不到返回 `None`——那意味着这是一个
-/// **宿主自己构造**、两张静态表里都没有的体，归档无法表达它（见
-/// [`WorldStoreError::UnnamedCelestial`]）。
+/// First the solar-system table is compared **by address** (`get_celestial_body` always returns `&'static`),
+/// then the star and planet tables are searched by address. If neither finds it, `None` is returned - which means this is a body
+/// the **host constructed itself** that is in neither static table, and the archive cannot express it (see
+/// [`WorldStoreError::UnnamedCelestial`]).
 pub fn celestial_identity(
     body: &'static mps_formula::celestial_data::CelestialBody,
 ) -> Option<CelestialIdentity> {
@@ -379,7 +395,7 @@ pub fn celestial_identity(
             return Some(CelestialIdentity::Solar(id as u8));
         }
     }
-    // 恒星表：按地址找（名字作为身份）。
+    // Star table: search by address (the name becomes the identity).
     if let Some(b) = mps_formula::stellar_bodies::stellar_bodies()
         .iter()
         .find(|b| std::ptr::eq(*b, body))
@@ -389,7 +405,7 @@ pub fn celestial_identity(
             b.name.to_owned(),
         ));
     }
-    // 系外行星表。
+    // Exoplanet table.
     if let Some(b) = crate::exoplanets::planet_bodies()
         .iter()
         .find(|b| std::ptr::eq(*b, body))
@@ -402,9 +418,9 @@ pub fn celestial_identity(
     None
 }
 
-/// 按身份取回 `&'static CelestialBody`。
+/// Fetch the `&'static CelestialBody` for an identity.
 ///
-/// 找不到返回 `None`（归档里的名字在当前表里不存在——通常是构建版本不同）。
+/// Returns `None` when it cannot be found (a name from the archive does not exist in the current table - usually a different build).
 pub fn celestial_by_identity(
     identity: &CelestialIdentity,
 ) -> Option<&'static mps_formula::celestial_data::CelestialBody> {
@@ -422,43 +438,17 @@ pub fn celestial_by_identity(
     }
 }
 
-pub(crate) fn celestial_id_of(body: &'static mps_formula::celestial_data::CelestialBody) -> u8 {
-    use mps_formula::celestial_data::{CelestialBodyId, get_celestial_body};
-    // get_celestial_body 返回的都是 &'static，所以按地址比较即可。
-    let ids = [
-        CelestialBodyId::Sun,
-        CelestialBodyId::Mercury,
-        CelestialBodyId::Venus,
-        CelestialBodyId::Earth,
-        CelestialBodyId::Moon,
-        CelestialBodyId::Mars,
-        CelestialBodyId::Jupiter,
-        CelestialBodyId::Saturn,
-        CelestialBodyId::Uranus,
-        CelestialBodyId::Neptune,
-    ];
-    for (i, id) in ids.iter().enumerate() {
-        if std::ptr::eq(get_celestial_body(*id), body) {
-            return i as u8;
-        }
-    }
-    // **不退回 0**：0 是太阳的合法 id。落空时返回一个显式的「不认识」哨兵，让
-    // 调用方决定是拒绝还是跳过——静默记成太阳会让 GM / 半径 / J2 全部换成一个
-    // 完全不同的天体，而轨迹只是慢慢偏，不会报错。
-    CELESTIAL_ID_UNKNOWN
-}
-
-/// 世界快照的读存器。
+/// The world snapshot store.
 #[derive(Clone, Debug)]
 pub struct WorldStore {
     root: PathBuf,
 }
 
-/// `OrbitIntegration` 的**稳定序号**（写进档案）。
+/// The **stable ordinal** of `OrbitIntegration` (written into the archive).
 ///
-/// 不用 `as u8`：`enum` 的默认判别值是**声明顺序**，插入一个新积分器就会让所有旧
-/// 档案读错积分器——轨迹会以错误的阶数前进，而没有任何数值会报错。显式映射把
-/// 「档案里的 2 到底指哪个积分器」变成一份可审的契约。
+/// Not `as u8`: an `enum`'s default discriminant is its **declaration order**, so inserting a new integrator would make every old
+/// archive read the wrong integrator - the trajectory would advance at the wrong order with no number reporting an error. An explicit mapping turns
+/// "what does a 2 in the archive actually mean" into a reviewable contract.
 pub fn integrator_code(i: crate::world::OrbitIntegration) -> u8 {
     use crate::world::OrbitIntegration as I;
     match i {
@@ -471,7 +461,7 @@ pub fn integrator_code(i: crate::world::OrbitIntegration) -> u8 {
     }
 }
 
-/// 稳定序号 → `OrbitIntegration`。未知序号返回 `None`（不猜默认值）。
+/// Stable ordinal -> `OrbitIntegration`. An unknown ordinal returns `None` (no guessing a default).
 pub fn integrator_from_code(code: u8) -> Option<crate::world::OrbitIntegration> {
     use crate::world::OrbitIntegration as I;
     Some(match code {
@@ -486,17 +476,17 @@ pub fn integrator_from_code(code: u8) -> Option<crate::world::OrbitIntegration> 
 }
 
 impl WorldStore {
-    /// 指定根目录。
+    /// Set the root directory.
     pub fn new(root: impl Into<PathBuf>) -> Self {
         Self { root: root.into() }
     }
 
-    /// 根目录。
+    /// Root directory.
     pub fn root(&self) -> &Path {
         &self.root
     }
 
-    /// 该世界快照的默认路径（确定性）。
+    /// The default path of this world snapshot (deterministic).
     pub fn archive_path(&self, name: &str) -> Result<PathBuf> {
         if name.is_empty()
             || name.contains(['/', '\\'])
@@ -511,38 +501,38 @@ impl WorldStore {
         Ok(self.root.join(format!("{name}.{WORLD_ARCHIVE_EXT}")))
     }
 
-    /// **写**到调用方给的**绝对路径**（目录不存在会自动创建）。
+    /// **Write** to an **absolute path** given by the caller (a missing directory is created).
     pub fn save_archive_to(
         &self,
         path: &Path,
         archive: &WorldArchive,
     ) -> Result<WorldArchiveStats> {
         crate::domain_store::DomainStore::ensure_absolute(path)?;
-        let bytes = encode_world(archive);
+        let bytes = encode_world(archive)?;
         write_atomically(path, &bytes)?;
         Ok(WorldArchiveStats { bytes: bytes.len() })
     }
 
-    /// 从**绝对路径**读回。
+    /// Read back from an **absolute path**.
     pub fn load_archive_from(&self, path: &Path) -> Result<WorldArchive> {
         crate::domain_store::DomainStore::ensure_absolute(path)?;
         decode_world(&fs::read(path)?)
     }
 
-    /// 按名字写到根目录。
+    /// Write into the root directory under a name.
     pub fn save(&self, name: &str, archive: &WorldArchive) -> Result<WorldArchiveStats> {
         let path = self.archive_path(name)?;
         self.save_archive_to(&path, archive)
     }
 
-    /// 按名字从根目录读回。
+    /// Read back from the root directory by name.
     pub fn load(&self, name: &str) -> Result<WorldArchive> {
         let path = self.archive_path(name)?;
         self.load_archive_from(&path)
     }
 }
 
-/// 原子写：同目录 `.tmp` + `rename`。
+/// Atomic write: a `.tmp` file in the same directory + `rename`.
 fn write_atomically(path: &Path, bytes: &[u8]) -> Result<()> {
     if let Some(dir) = path.parent()
         && !dir.as_os_str().is_empty()
@@ -597,11 +587,18 @@ fn put_vec3(out: &mut Vec<u8>, v: Vector) {
     put_f64(out, v.z);
 }
 
-fn encode_world(a: &WorldArchive) -> Vec<u8> {
+/// Encode a world archive.
+///
+/// Returns `InvalidData` when the archive contains a source this format cannot
+/// express (see [`WorldArchive::central_body`] and [`ArchivedCelestial`]). Writing
+/// such a file would produce bytes that **no** decoder accepts — the save would
+/// report success while the file is permanently unreadable — so the encoder
+/// refuses before a single byte reaches the disk.
+fn encode_world(a: &WorldArchive) -> Result<Vec<u8>> {
     let mut body = Vec::new();
     put_varint(&mut body, zigzag_i64(a.timestamp));
 
-    // --- 配置 ---
+    // --- config ---
     put_f64(&mut body, a.dt);
     put_vec3(&mut body, a.gravity);
     put_varint(&mut body, a.solver_iterations as u64);
@@ -610,7 +607,7 @@ fn encode_world(a: &WorldArchive) -> Vec<u8> {
     body.push(a.integrator);
     put_varint(&mut body, a.verlet_substeps as u64);
 
-    // --- 帧 ---
+    // --- frames ---
     let mut frames: Vec<&ArchivedFrame> = a.frames.iter().collect();
     frames.sort_by_key(|f| f.id.index());
     put_varint(&mut body, frames.len() as u64);
@@ -669,7 +666,7 @@ fn encode_world(a: &WorldArchive) -> Vec<u8> {
         }
     }
 
-    // --- 体 ---
+    // --- bodies ---
     let mut bodies: Vec<&ArchivedBody> = a.bodies.iter().collect();
     bodies.sort_by_key(|b| b.handle.into_raw_parts());
     put_varint(&mut body, bodies.len() as u64);
@@ -685,23 +682,23 @@ fn encode_world(a: &WorldArchive) -> Vec<u8> {
         if b.angular_velocity != Vector::ZERO {
             flags |= B_ANGVEL;
         }
-        // 姿态（v3）。单位四元数的 `w == 1`、`x == y == z == 0`，所以绝大多数体
-        // 不付这 32 字节。**必须存**：不存的话恢复出来的体一律「正立」，而刚体上
-        // 的惯量是各向异性的，J2 力矩、光压面积、指向全都从错误姿态起算——
-        // 这类错误不会让任何数值断言变红，只会让轨迹慢慢分叉。
+        // Orientation (v3). For the identity quaternion `w == 1` and `x == y == z == 0`, so the vast majority of bodies
+        // do not pay those 32 bytes. It **must** be stored: otherwise every restored body is "upright", while a rigid body's
+        // inertia is anisotropic, so the J2 torque, the illuminated area and pointing are all computed from a wrong orientation -
+        // this kind of error turns no numeric assertion red, it only makes trajectories slowly diverge.
         if b.rotation != Rotation::IDENTITY {
             flags |= B_ROTATION;
         }
         body.push(body_type_code(b.body_type));
         body.push(flags);
-        // 定义
+        // definition
         put_f64(&mut body, b.mass);
         put_vec3(&mut body, b.principal_inertia);
         put_f64(&mut body, b.gravity_scale);
         put_f64(&mut body, b.linear_damping);
         put_f64(&mut body, b.angular_damping);
         put_vec3(&mut body, b.local_com);
-        // 状态
+        // state
         put_varint(&mut body, b.frame.map_or(0, |f| f.index() as u64 + 1));
         put_vec3(&mut body, b.position.to_vector());
         put_vec3(&mut body, b.velocity);
@@ -713,7 +710,7 @@ fn encode_world(a: &WorldArchive) -> Vec<u8> {
         }
     }
 
-    // --- n-body 引力源 ---
+    // --- n-body gravity sources ---
     put_varint(&mut body, a.n_body.len() as u64);
     for n in &a.n_body {
         let (idx, generation) = n.handle.into_raw_parts();
@@ -729,27 +726,29 @@ fn encode_world(a: &WorldArchive) -> Vec<u8> {
         put_f64(&mut body, n.near_field_factor);
     }
 
-    // --- 天体源 ---
+    // --- celestial sources ---
     put_varint(&mut body, a.celestials.len() as u64);
     for c in &a.celestials {
         body.push(c.body_id);
-        // 非太阳系天体：`body_id == CELESTIAL_ID_UNKNOWN`，紧随类别 + 名字。
+        // Non-solar-system body: `body_id == CELESTIAL_ID_UNKNOWN`, immediately followed by kind + name.
         //
-        // **判据只有 `body_id` 一个**，编解码因此严格对称：解码端看到
-        // `CELESTIAL_ID_UNKNOWN` 就必须读类别 + 名字，否则一个字节都不多读。
-        // 太阳系天体的写出格式与 v4 完全一致，所以 v4 档照旧可读。
+        // **The only criterion is `body_id`**, which keeps encoding and decoding strictly symmetric: on seeing
+        // `CELESTIAL_ID_UNKNOWN` the decoder must read kind + name; otherwise it reads not one byte more.
+        // The write format for solar-system bodies is exactly that of v4, so v4 archives stay readable.
         //
-        // 缺名字的「无名天体」（宿主自己构造、两张静态表里都没有的体）写一个
-        // 非法类别 `0xFF`：解码端会明确报 `celestial_body_kind` 损坏，而不是把
-        // 后面的字节当成名字读出一堆垃圾。
+        // A "nameless body" with no name (one the host constructed itself, in neither static table) is
+        // **rejected outright** on the encoding side: previously an illegal kind `0xFF` was written, so the decoder necessarily reported
+        // a corrupt `celestial_body_kind` - `cosmos_world_save` returned success while the file could never be read
+        // back. Better to fail the save than to produce an archive that cannot be read.
         if c.body_id == CELESTIAL_ID_UNKNOWN {
-            match (&c.body_kind, &c.body_name) {
-                (Some(kind), Some(name)) => {
-                    body.push(kind.code());
-                    put_str(&mut body, name);
-                }
-                _ => body.push(0xFF),
-            }
+            let (Some(kind), Some(name)) = (&c.body_kind, &c.body_name) else {
+                return Err(unrepresentable(
+                    "a celestial source has no stable identity (unknown body id and no \
+                     kind/name); the archive format cannot express it",
+                ));
+            };
+            body.push(kind.code());
+            put_str(&mut body, name);
         }
         put_vec3(&mut body, c.position);
         put_varint(&mut body, c.frame.map_or(0, |f| f.index() as u64 + 1));
@@ -761,21 +760,28 @@ fn encode_world(a: &WorldArchive) -> Vec<u8> {
         }
     }
 
-    // --- 域注册表（含加载态）---
+    // --- domain registry (including the loaded state) ---
     put_varint(&mut body, a.domains.len() as u64);
     for d in &a.domains {
         put_varint(&mut body, d.frame.index() as u64);
         body.push(u8::from(d.loaded));
     }
 
-    // --- 物理环境配置（v4 新增段）---
+    // --- physical environment config (section added in v4) ---
     put_vec3(&mut body, a.sun_position);
-    put_varint(&mut body, a.central_body.map_or(0, |c| c as u64 + 1));
+    // Central body identity (v6): the same shape as the celestial-source table
+    // above, so both decode paths stay symmetric — `varint present_plus1`, then
+    // `u8 body_id`, with a kind byte + name only for `CELESTIAL_ID_UNKNOWN`.
+    //
+    // v4/v5 wrote a bare solar-system id here, which cannot name a nearby star or
+    // an exoplanet: those were saved with `CELESTIAL_ID_UNKNOWN` and could never
+    // be read back.
+    put_central_body(&mut body, a.central_body.as_ref())?;
     body.push(u8::from(a.adaptive_substeps));
     put_f64(&mut body, a.adaptive_tolerance);
     body.push(a.relativistic_correction);
 
-    // --- 共享 arena 容量（v2 新增段）---
+    // --- shared arena capacity (section added in v2) ---
     match a.arena {
         Some((bodies, commands)) => {
             body.push(1);
@@ -794,14 +800,50 @@ fn encode_world(a: &WorldArchive) -> Vec<u8> {
     out.extend_from_slice(&body);
     let sum = fnv1a64(&body);
     out[at..at + 8].copy_from_slice(&sum.to_le_bytes());
-    out
+    Ok(out)
+}
+
+/// The archive cannot express something the world contains.
+///
+/// `InvalidData` (not `InvalidInput`, which the path checks own): the input is a
+/// well-formed world, it is the *format* that has no encoding for it. Callers
+/// distinguish the two so the host does not go looking for a bad path.
+fn unrepresentable(what: &'static str) -> Error {
+    Error::new(ErrorKind::InvalidData, what)
+}
+
+/// Write the central-body identity in the v6 layout (`None` = one `0` byte).
+fn put_central_body(out: &mut Vec<u8>, identity: Option<&CelestialIdentity>) -> Result<()> {
+    let Some(identity) = identity else {
+        put_varint(out, 0);
+        return Ok(());
+    };
+    put_varint(out, 1);
+    match identity {
+        CelestialIdentity::Solar(id) => {
+            // A solar id that is not one of the 10 known bodies has no encoding:
+            // writing it would make the file load-fail forever (see `restore_world`).
+            if mps_formula::celestial_data::celestial_body_id_from_u32(u32::from(*id)).is_none() {
+                return Err(unrepresentable(
+                    "central body is a solar-system id outside the known body table",
+                ));
+            }
+            out.push(*id);
+        }
+        CelestialIdentity::Named(kind, name) => {
+            out.push(CELESTIAL_ID_UNKNOWN);
+            out.push(kind.code());
+            put_str(out, name);
+        }
+    }
+    Ok(())
 }
 
 fn corrupt(what: &'static str) -> Error {
     Error::new(ErrorKind::InvalidData, what)
 }
 
-/// 解码世界快照。任何结构性问题都返回 `InvalidData`（不 panic、不给半个世界）。
+/// Decode a world snapshot. Any structural problem returns `InvalidData` (no panic, no half a world).
 pub fn decode_world(bytes: &[u8]) -> Result<WorldArchive> {
     if bytes.len() < 15 {
         return Err(corrupt("world archive is truncated (header)"));
@@ -810,8 +852,8 @@ pub fn decode_world(bytes: &[u8]) -> Result<WorldArchive> {
         return Err(corrupt("not a world archive (bad magic)"));
     }
     let version = u16::from_le_bytes(bytes[4..6].try_into().unwrap());
-    // 区间而不是等值：**新程序必须能读旧档**（新字段可缺省），旧程序读新档必须拒绝
-    // （缺字段补不出来）。等值判断会让每次加字段都变成「旧档全废」。
+    // A range rather than equality: **a new program must be able to read old archives** (new fields are optional), and an old program must reject new ones
+    // (a missing field cannot be filled in). An equality check would make every added field invalidate all old archives.
     if !(WORLD_ARCHIVE_MIN_VERSION..=WORLD_ARCHIVE_VERSION).contains(&version) {
         return Err(corrupt("unsupported world archive version"));
     }
@@ -830,9 +872,9 @@ pub fn decode_world(bytes: &[u8]) -> Result<WorldArchive> {
     macro_rules! takef {
         ($what:literal) => {{
             let v = get_f64(body, &mut pos).ok_or_else(|| corrupt($what))?;
-            // **每个 f64 都必须有限**：NaN 质量会让 `MassProperties` 变成
-            // NaN，NaN 位置直接进物理。带帧体的 NaN 会被 `FrameScope` 拦
-            // 下，但**不带帧**的体走 `set_translation`，一路无阻。
+            // **Every f64 has to be finite**: a NaN mass turns `MassProperties` into
+            // NaN, and a NaN position goes straight into the physics. A NaN on an in-frame body is caught by `FrameScope`,
+            // but a body **without a frame** goes through `set_translation` unopposed.
             if !v.is_finite() {
                 return Err(corrupt($what));
             }
@@ -912,9 +954,9 @@ pub fn decode_world(bytes: &[u8]) -> Result<WorldArchive> {
             let z = get_i128(body, &mut pos).ok_or_else(|| corrupt("sector.z"))?;
             let e =
                 u32::try_from(take!("sector_edge_exp")).map_err(|_| corrupt("sector_edge_exp"))?;
-            // 语义上界在**解码期**就查，不留给 set_sector：那个 setter 会返回
-            // false，调用方若丢掉返回值就变成「静默丢身份」。在这里报
-            // InvalidData 还能把问题定位到「文件坏在哪一段」。
+            // The semantic bound is checked **at decode time**, not left to set_sector: that setter returns
+            // false, and a caller dropping the return value ends up "silently losing identity". Reporting
+            // InvalidData here also locates the problem as "which section of the file is broken".
             if e > crate::sector::MAX_EDGE_EXP {
                 return Err(corrupt("sector_edge_exp out of range"));
             }
@@ -996,8 +1038,8 @@ pub fn decode_world(bytes: &[u8]) -> Result<WorldArchive> {
         } else {
             Vector::ZERO
         };
-        // v3：姿态。旧档（v1/v2）没有这一位 → 单位四元数（正立），与当时的实际
-        // 行为一致（那时确实没存，恢复出来就是正立）。
+        // v3: orientation. Old archives (v1/v2) lack this bit -> the identity quaternion (upright), matching what actually
+        // happened then (it really was not stored, and restoring gave an upright body).
         let rotation = if flags & B_ROTATION != 0 {
             get_quat(body, &mut pos).ok_or_else(|| corrupt("rotation"))?
         } else {
@@ -1055,8 +1097,8 @@ pub fn decode_world(bytes: &[u8]) -> Result<WorldArchive> {
     for _ in 0..celestial_count {
         let body_id = *body.get(pos).ok_or_else(|| corrupt("celestial_body_id"))?;
         pos += 1;
-        // 非太阳系天体：`CELESTIAL_ID_UNKNOWN` 后面跟类别 + 名字（见编码侧）。
-        // 太阳系天体一个字节都不多读——这正是 v4 档仍可读的原因。
+        // Non-solar-system body: `CELESTIAL_ID_UNKNOWN` followed by kind + name (see the encoding side).
+        // A solar-system body reads not one byte more - which is exactly why v4 archives are still readable.
         let (body_kind, body_name) = if body_id == CELESTIAL_ID_UNKNOWN {
             let kind_code = *body
                 .get(pos)
@@ -1131,14 +1173,41 @@ pub fn decode_world(bytes: &[u8]) -> Result<WorldArchive> {
         });
     }
 
-    // --- 物理环境配置（v4+）---
-    // 只按**版本号**读，不靠「还有没有字节」：v5 会在这前后再加段，靠长度猜会猜错。
+    // --- physical environment config (v4+) ---
+    // Read by **version number** only, never by "are there bytes left": v5 adds sections around here, and guessing by length would guess wrong.
     let (sun_position, central_body, adaptive_substeps, adaptive_tolerance, relativistic) =
         if version >= 4 {
             let sun = takev3!("sun_position");
-            let cb = match take!("central_body") {
-                0 => None,
-                n => Some(u8::try_from(n - 1).map_err(|_| corrupt("central_body"))?),
+            let central = if version >= 6 {
+                // v6: full identity (see `put_central_body`).
+                match take!("central_body_present") {
+                    0 => None,
+                    1 => {
+                        let body_id = *body.get(pos).ok_or_else(|| corrupt("central_body"))?;
+                        pos += 1;
+                        if body_id == CELESTIAL_ID_UNKNOWN {
+                            let kind_code =
+                                *body.get(pos).ok_or_else(|| corrupt("central_body_kind"))?;
+                            pos += 1;
+                            let kind = CelestialBodyKind::from_code(kind_code)
+                                .ok_or_else(|| corrupt("central_body_kind"))?;
+                            let name = get_str(body, &mut pos)
+                                .ok_or_else(|| corrupt("central_body_name"))?;
+                            Some(CelestialIdentity::Named(kind, name))
+                        } else {
+                            Some(CelestialIdentity::Solar(body_id))
+                        }
+                    }
+                    _ => return Err(corrupt("central_body_present")),
+                }
+            } else {
+                // v4/v5: bare solar-system id (`0` = none, otherwise `id + 1`).
+                match take!("central_body") {
+                    0 => None,
+                    n => Some(CelestialIdentity::Solar(
+                        u8::try_from(n - 1).map_err(|_| corrupt("central_body"))?,
+                    )),
+                }
             };
             let adaptive = match body.get(pos) {
                 Some(0) => false,
@@ -1149,14 +1218,14 @@ pub fn decode_world(bytes: &[u8]) -> Result<WorldArchive> {
             let tol = takef!("adaptive_tolerance");
             let rel = *body.get(pos).ok_or_else(|| corrupt("relativistic"))?;
             pos += 1;
-            (sun, cb, adaptive, tol, rel)
+            (sun, central, adaptive, tol, rel)
         } else {
             (Vector::ZERO, None, false, 1e-9, 0u8)
         };
 
-    // --- 共享 arena 容量（v2+）---
-    // v1 档没有这一段，所以 pos 到这里正好等于 body.len()；用版本判断而不是
-    // 「还有没有字节」，是因为将来 v3 会在这后面再加一段——靠长度猜会猜错。
+    // --- shared arena capacity (v2+) ---
+    // A v1 archive has no such section, so pos equals body.len() exactly here; the version check is used rather than
+    // "are there bytes left", because a future v3 would add another section after this - guessing by length would guess wrong.
     let arena = if version >= 2 {
         match body.get(pos) {
             Some(0) => {
@@ -1203,8 +1272,8 @@ pub fn decode_world(bytes: &[u8]) -> Result<WorldArchive> {
         relativistic_correction: relativistic,
     })
 }
-/// RelativisticCorrection 的**稳定序号**（同积分器的理由：不用 `as u8，
-/// 因为 enum 判别值是声明顺序，中间插一个变体就会让旧档读成错的修正阶数）。
+/// The **stable ordinal** of RelativisticCorrection (same reason as the integrator: not `as u8,
+/// because an enum's discriminant is its declaration order, and inserting a variant in the middle would make old archives read the wrong correction order).
 pub fn relativistic_code(r: crate::world::RelativisticCorrection) -> u8 {
     use crate::world::RelativisticCorrection as R;
     match r {
@@ -1215,7 +1284,7 @@ pub fn relativistic_code(r: crate::world::RelativisticCorrection) -> u8 {
     }
 }
 
-/// 稳定序号 → RelativisticCorrection。未知返回 None（不猜默认值）。
+/// Stable ordinal -> RelativisticCorrection. Unknown returns None (no guessing a default).
 pub fn relativistic_from_code(code: u8) -> Option<crate::world::RelativisticCorrection> {
     use crate::world::RelativisticCorrection as R;
     Some(match code {

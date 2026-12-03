@@ -1,36 +1,36 @@
-//! 多恒星标定点 —— 层级 `4`，若干恒星的**公共质心**。
+//! Multi-star barycentre - level `4`, the **common centre of mass** of several stars.
 //!
-//! # 是什么
+//! # What it is
 //!
-//! 双星、三合星这类**没有单一中心**的系统里，「谁在绕谁」这个问题没有好答案：
-//! 两颗恒星都绕公共质心转。这一级就是那个质心——一个纯几何标定点，本身没有
-//! 物理实体（没有质量、没有半径、不参与引力）。
+//! In systems like binaries and triples that **have no single centre**, "who orbits whom" has no good answer:
+//! both stars orbit the common centre of mass. This level is that centre of mass - a purely geometric anchor with no
+//! physical entity of its own (no mass, no radius, no part in gravity).
 //!
-//! 各恒星帧挂在它下面，于是每颗恒星都相对**同一个点**标定，双星轨道自然落在
-//! 正确的参考系里，不必回答「A 绕 B 还是 B 绕 A」。
+//! The star frames hang beneath it, so every star is anchored to **the same point** and a binary orbit naturally lands in the
+//! right frame without answering "does A orbit B or B orbit A".
 //!
-//! 单星系统可以直接跳过这一级（允许跳级）：恒星帧挂在星域下即可。
+//! A single-star system can skip this level entirely (skipping levels is allowed): the star frame can hang directly under a sector.
 //!
-//! # 建法
+//! # How it is built
 //!
-//! [`FrameGraph::set_barycenter`](super::super::FrameGraph::set_barycenter) 用质量
-//! 加权质心算出原点：
+//! [`FrameGraph::set_barycenter`](super::super::FrameGraph::set_barycenter) computes the origin from the
+//! mass-weighted barycentre:
 //!
 //! ```text
 //! origin = Σ mᵢ·rᵢ / Σ mᵢ
 //! ```
 //!
-//! 成员坐标要用**本帧父帧**里的坐标，不能用根帧坐标：质心必须落在本级尺度上，
-//! 在 `1e26` 处算质心会把 `1e16` 的间距整个抹掉。
+//! Member coordinates must be given in the **parent frame of this frame**, not in root coordinates: the barycentre has to stay at this level's scale,
+//! and computing it at `1e26` would wipe out a `1e16` separation completely.
 //!
-//! # 尺度
+//! # Scale
 //!
-//! `1e9`–`1e13 m` 量级（紧密双星到宽双星）。它比星域（`2^53 m`）细得多，
-//! 这正是需要一个独立层级的原因。
+//! Order `1e9`-`1e13 m` (close binaries to wide binaries). It is far finer than a sector (`2^53 m`),
+//! which is exactly why a separate level is needed.
 
 use super::LevelInfo;
 
-/// 本级的表项。
+/// Table entry for this level.
 pub const INFO: LevelInfo = LevelInfo {
     rank: 4,
     name: "barycenter",

@@ -32,15 +32,22 @@ pub extern "C" fn space_airlock_depressurization(
             );
             return Bool::FALSE;
         }
-        let rate = -conductance / volume * (pressure - ambient_pressure);
-        write_out(
-            out_state,
-            AirlockDepressurization {
-                pressure: ambient_pressure
-                    + (pressure - ambient_pressure) * (-conductance * dt / volume).exp(),
-                pressure_rate: rate,
-            },
-        )
+        match mps_formula::spaceflight::debris::airlock_depressurization(
+            pressure,
+            ambient_pressure,
+            volume,
+            conductance,
+            dt,
+        ) {
+            Some(value) => write_out(out_state, value),
+            None => {
+                set_error(
+                    ERR_INVALID_ARGUMENT,
+                    "invalid airlock depressurization parameters",
+                );
+                Bool::FALSE
+            }
+        }
     })
 }
 
@@ -66,7 +73,15 @@ pub extern "C" fn space_heat_pipe_thermal_resistance(
             return invalid_nan("invalid heat pipe resistance parameters");
         }
         clear_error();
-        evaporator_resistance + vapor_resistance + condenser_resistance + wick_resistance
+        match mps_formula::spaceflight::thermal::heat_pipe_thermal_resistance(
+            evaporator_resistance,
+            vapor_resistance,
+            condenser_resistance,
+            wick_resistance,
+        ) {
+            Some(value) => value,
+            None => invalid_nan("invalid heat pipe resistance parameters"),
+        }
     })
 }
 
@@ -96,15 +111,19 @@ pub extern "C" fn space_radiator_power(
             set_error(ERR_INVALID_ARGUMENT, "invalid radiator power parameters");
             return Bool::FALSE;
         }
-        let emitted =
-            emissivity * SIGMA * area * (temperature.powi(4) - sink_temperature.powi(4)).max(0.0);
-        write_out(
-            out_power,
-            RadiatorPower {
-                emitted_power: emitted,
-                net_power: emitted - absorbed_power,
-            },
-        )
+        match mps_formula::spaceflight::thermal::radiator_power(
+            area,
+            emissivity,
+            temperature,
+            sink_temperature,
+            absorbed_power,
+        ) {
+            Some(value) => write_out(out_power, value),
+            None => {
+                set_error(ERR_INVALID_ARGUMENT, "invalid radiator power parameters");
+                Bool::FALSE
+            }
+        }
     })
 }
 
@@ -129,14 +148,21 @@ pub extern "C" fn space_single_phase_loop_heat_transfer(
             );
             return Bool::FALSE;
         }
-        write_out(
-            out_heat,
-            FluidLoopHeatTransfer {
-                heat_rate: heat_input,
-                outlet_temperature: inlet_temperature
-                    + heat_input / (mass_flow_rate * specific_heat),
-            },
-        )
+        match mps_formula::spaceflight::thermal::single_phase_loop_heat_transfer(
+            mass_flow_rate,
+            specific_heat,
+            inlet_temperature,
+            heat_input,
+        ) {
+            Some(value) => write_out(out_heat, value),
+            None => {
+                set_error(
+                    ERR_INVALID_ARGUMENT,
+                    "invalid single-phase loop heat parameters",
+                );
+                Bool::FALSE
+            }
+        }
     })
 }
 
@@ -158,15 +184,17 @@ pub extern "C" fn space_spe_oxygen_rate(
             set_error(ERR_INVALID_ARGUMENT, "invalid SPE oxygen parameters");
             return Bool::FALSE;
         }
-        let faraday = 96_485.332_12;
-        let oxygen = current * cells * faraday_efficiency / (4.0 * faraday);
-        write_out(
-            out_rate,
-            ChemicalReactionRate {
-                reactant_rate: current * cells / (2.0 * faraday),
-                product_rate: oxygen,
-            },
-        )
+        match mps_formula::spaceflight::propulsion::spe_oxygen_rate(
+            current,
+            cells,
+            faraday_efficiency,
+        ) {
+            Some(value) => write_out(out_rate, value),
+            None => {
+                set_error(ERR_INVALID_ARGUMENT, "invalid SPE oxygen parameters");
+                Bool::FALSE
+            }
+        }
     })
 }
 
@@ -188,19 +216,18 @@ pub extern "C" fn space_thermal_balance(
             set_error(ERR_INVALID_ARGUMENT, "invalid thermal balance parameters");
             return Bool::FALSE;
         }
-        let net = absorbed_power + internal_power;
-        let equilibrium_temperature = if net > 0.0 {
-            (net / (emissivity * SIGMA * emitted_area)).powf(0.25)
-        } else {
-            0.0
-        };
-        write_out(
-            out_balance,
-            ThermalBalance {
-                net_power: net,
-                equilibrium_temperature,
-            },
-        )
+        match mps_formula::spaceflight::thermal::thermal_balance(
+            absorbed_power,
+            internal_power,
+            emitted_area,
+            emissivity,
+        ) {
+            Some(value) => write_out(out_balance, value),
+            None => {
+                set_error(ERR_INVALID_ARGUMENT, "invalid thermal balance parameters");
+                Bool::FALSE
+            }
+        }
     })
 }
 
@@ -233,9 +260,15 @@ pub extern "C" fn space_whipple_critical_projectile_diameter(
             return invalid_nan("invalid Whipple shield parameters");
         }
         clear_error();
-        bumper_thickness
-            * (bumper_density / projectile_density).sqrt()
-            * (standoff / bumper_thickness).powf(1.0 / 3.0)
-            * (7_000.0 / impact_velocity).powf(2.0 / 3.0)
+        match mps_formula::spaceflight::debris::whipple_critical_projectile_diameter(
+            bumper_thickness,
+            bumper_density,
+            projectile_density,
+            impact_velocity,
+            standoff,
+        ) {
+            Some(value) => value,
+            None => invalid_nan("invalid Whipple shield parameters"),
+        }
     })
 }

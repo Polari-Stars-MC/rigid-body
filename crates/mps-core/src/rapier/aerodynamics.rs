@@ -1,3 +1,5 @@
+use crate::rapier::ffi::types::world_mut;
+
 use rapier3d::prelude::Vector;
 
 use crate::rapier::error::{
@@ -75,7 +77,7 @@ pub extern "C" fn aero_apply_surfaces(
     out_report: *mut AeroForceReport,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -170,7 +172,7 @@ pub extern "C" fn aero_apply_voxel_grid(
     out_report: *mut AeroForceReport,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };

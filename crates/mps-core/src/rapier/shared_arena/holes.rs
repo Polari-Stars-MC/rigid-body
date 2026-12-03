@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use rapier3d::prelude::RigidBodyType;
 
-use super::{BODY_SLOT_STRIDE, COLLIDER_SLOT_STRIDE, OFF_FORCE_LAW_COUNT};
+use super::{COLLIDER_SLOT_STRIDE, MPS_CORE_BODY_SLOT_STRIDE, OFF_FORCE_LAW_COUNT};
 
 impl super::SharedPhysicsArena {
     // -----------------------------------------------------------------------
@@ -21,7 +21,7 @@ impl super::SharedPhysicsArena {
     pub fn body_slot_ptr(&self, index: u32) -> *mut u8 {
         unsafe {
             self.ptr
-                .add(self.body_slots_offset + index as usize * BODY_SLOT_STRIDE as usize)
+                .add(self.body_slots_offset + index as usize * MPS_CORE_BODY_SLOT_STRIDE as usize)
         }
     }
 
@@ -98,15 +98,18 @@ impl super::SharedPhysicsArena {
     ///
     /// Called after `world_step` completes.
     ///
-    /// M3 优化（性能分析.MD §11.3）：尾部不再 `for i in index..max_bodies:
-    /// clear_body_slot(i)` 把全部 `max_bodies - index` 个空 slot 都写 gen=0。
-    /// 改为只回收 `[ curr_count .. prev_count ]` 区间——即"上次被填过、
-    /// 这次变少"的那一部分；slot `[ prev_count .. max_bodies ]` 从未被填，
-    /// 上一帧首调时已是 gen=0（`alloc_zeroed` 兜底），保留即可。
+    /// M3 optimisation (PERFORMANCE_ANALYSIS.MD §11.3): the tail no longer runs
+    /// `for i in index..max_bodies: clear_body_slot(i)` to write gen=0 into all
+    /// `max_bodies - index` empty slots. Instead only the `[ curr_count .. prev_count ]`
+    /// range is reclaimed — the part that "was filled last time and shrank this time";
+    /// slots `[ prev_count .. max_bodies ]` were never filled and were already gen=0 when
+    /// the first frame allocated them (`alloc_zeroed` covers it), so they can be left
+    /// alone.
     ///
-    /// 如此稳态（计数不变）情况下每个 slot 的 gen 写入正好等于前一次，无
-    /// 多余清零；1000 active / max_bodies=4096 这种典型 MC 拓扑，每帧把
-    /// `3096 × 8B` 的清零写带宽一次直接抹掉，约 ~24KB/tick。
+    /// That way, in the steady state (unchanged count) every slot's gen write is exactly
+    /// the same as the previous one, with no redundant zeroing: for a typical MC topology
+    /// of 1000 active / max_bodies=4096 this removes the `3096 × 8B` zeroing write
+    /// bandwidth entirely per frame, about ~24KB/tick.
     pub fn flush_all_bodies(&self, bodies: &rapier3d::prelude::RigidBodySet) {
         let mut index = 0u32;
         for (handle, body) in bodies.iter() {
@@ -145,8 +148,8 @@ impl super::SharedPhysicsArena {
         // Update body count in header
         self.set_header_u32(32, index);
 
-        // 回收 [ curr_count .. prev_count ]——仅上次被填过的缩水部分。
-        // slot [ prev_count .. max_bodies ] 已为 gen=0，不动。
+        // Reclaim [ curr_count .. prev_count ] — only the shrunken part that was filled last
+        // time. Slots [ prev_count .. max_bodies ] are already gen=0, so they are untouched.
         let prev = self.prev_body_active_count.load(Ordering::Relaxed);
         if index < prev {
             for i in index..prev {
@@ -297,11 +300,12 @@ impl super::SharedPhysicsArena {
 
     /// Flush all colliders after world_step.
     ///
-    /// L4 优化（性能分析.MD §12.4）：与 M3 同形——尾部不再
-    /// `for i in index..max_colliders: clear_collider_slot(i)`，改为只
-    /// 回收 `[ curr_count .. prev_count ]`。稳态下 collider 数稳定时无
-    /// 任何多余清零写，常见 500 active / max_colliders=4096 把每帧
-    /// ~3596 × 8B ≈ 29KB/tick 的写带宽直接抹掉。
+    /// L4 optimisation (PERFORMANCE_ANALYSIS.MD §12.4): same shape as M3 — the tail no
+    /// longer runs `for i in index..max_colliders: clear_collider_slot(i)` and instead
+    /// reclaims only `[ curr_count .. prev_count ]`. In the steady state, with a stable
+    /// collider count, there is no redundant zeroing write at all; the common case of
+    /// 500 active / max_colliders=4096 removes the ~3596 × 8B ≈ 29KB/tick of write
+    /// bandwidth per frame entirely.
     pub fn flush_all_colliders(&self, colliders: &rapier3d::prelude::ColliderSet) {
         let mut index = 0u32;
         for (_handle, collider) in colliders.iter() {
@@ -327,7 +331,7 @@ impl super::SharedPhysicsArena {
             index += 1;
         }
         self.set_header_u32(36, index);
-        // 回收 [ curr_count .. prev_count ]——仅上次被填过的缩水部分。
+        // Reclaim [ curr_count .. prev_count ] — only the shrunken part that was filled last time.
         let prev = self.prev_collider_active_count.load(Ordering::Relaxed);
         if index < prev {
             for i in index..prev {

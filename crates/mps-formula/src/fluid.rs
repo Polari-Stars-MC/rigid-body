@@ -1,6 +1,6 @@
-//! 旧域模块 —— 公式已迁移到 `crate::scientists::{leonhard_euler, daniel_bernoulli,
-//! george_stokes, claude_louis_navier}::formulas::*` 中。本文件保留为 re-export 兼容层，
-//! 现有调用路径 `mps_formula::fluid::<fn>` 解析到对应科学家公式定义。
+//! Legacy domain module — the formulas have moved to `crate::scientists::{leonhard_euler, daniel_bernoulli,
+//! george_stokes, claude_louis_navier}::formulas::*`. This file remains as a re-export compatibility layer, so
+//! the existing call path `mps_formula::fluid::<fn>` resolves to the corresponding scientist formula definition.
 
 pub use crate::scientists::daniel_bernoulli::formulas::bernoulli_pressure;
 pub use crate::scientists::daniel_bernoulli::formulas::bernoulli_report;

@@ -6,48 +6,57 @@
 //! packed handle u64 + 13 f64 (pos3 + quat4 + linvel3 + angvel3) — the same
 //! 13-lane layout as `world_body_snapshot`.
 //!
-//! **v2 event section（可选，向后兼容）**：`debug_recording_capture_events`
-//! 在 capture 之前收集本步的碰撞/接触力事件，帧尾追加一段
+//! **v2 event section (optional, backward compatible)**: `debug_recording_capture_events`
+//! collects this step's collision / contact-force events before capture and
+//! appends a section at the frame tail:
 //! `event_count u32 | per event: kind u32 + handleA u64 + handleB u64`
-//! （每事件 5 个 f64 槽，kind: 1=collision-start, 2=collision-stop,
-//! 3=contact-force）。v1 解码器按 `magic` 槽低 32 位识别版本：v1 magic
-//! `...3131`、v2 magic `...3231`（"MPSDR02"）——读到 v1 magic 的解码器
-//! 停在 body 表尾，不会误读事件段；v2 解码器读到 v1 magic 时知道帧尾
-//! 无事件段。两类旧/新查看器互不误读。
+//! (5 f64 slots per event, kind: 1=collision-start, 2=collision-stop,
+//! 3=contact-force). A v1 decoder identifies the version from the low 32 bits of
+//! the `magic` slot: v1 magic `...3131`, v2 magic `...3231` ("MPSDR02") — a
+//! decoder that reads a v1 magic stops at the end of the body table and never
+//! misreads the event section; a v2 decoder that reads a v1 magic knows the frame
+//! tail carries no event section. Neither the old nor the new viewer misreads the
+//! other.
 
-//! **v3 frame-scope section（可选，向后兼容）**：cosmos 侧从
-//!  /
-//!  起有了
-//! 「参考系 + 帧内权威坐标 + 帧转动姿态」，这些状态不在刚体的 13 lane 里，
-//! 而重演必须复现它们（否则「同一帧内坐标 + 不同帧姿态」会给出不同轨迹）。
+//! **v3 frame-scope section (optional, backward compatible)**: the cosmos side
+//! has had "reference frames + authoritative in-frame coordinates + frame
+//! rotation pose"; none of that state lives in the 13 rigid-body lanes, yet
+//! replay must reproduce it (otherwise "same in-frame coordinates + different
+//! frame pose" would give a different trajectory).
 //!
-//! 本文件属于 `mps-core`，按 [BOUNDARY.md](../../../BOUNDARY.md) 的依赖方向
-//! **不能**依赖 `mps-cosmos`。所以这里只提供**通用附加段**的容器与编解码
-//! （不 import 任何 cosmos 类型），由宇宙侧按  的布局把帧状态序列化
-//! 成 `f64` 槽喂进来。
+//! This file belongs to `mps-core` and, following the dependency direction of
+//! [BOUNDARY.md](../../../BOUNDARY.md), **cannot** depend on `mps-cosmos`. So it
+//! only provides the container and codec for a **generic extra section**
+//! (importing no cosmos type), and the universe side serialises the frame state
+//! into `f64` slots according to that layout and feeds them in.
 //!
 //! ```text
-//! scope_count  1 槽
-//! 每 scope（12 槽， 起加了 parent）：
-//!   scope_id+1   帧 id（0 保留给「无」）
-//!   parent_id+1  父帧 id（0 = 根）
-//!   origin_x/y/z 帧原点在根帧里的位置
-//!   quat_i/j/k/w 帧相对父帧的姿态（静止帧写 0,0,0,1）
-//!   omega_x/y/z  帧角速度（本帧度量）
-//! attach_count 1 槽
-//! 每 attach（8 槽）：
-//!   handle_bits  刚体 packed 句柄（`f64::from_bits`）
-//!   frame_id+1   所属帧（0 = 不带帧）
-//!   local_x/y/z  **帧内权威坐标**（不是 `translation` 的根帧缓存视图！）
-//!   vel_x/y/z    帧内速度
+//! scope_count  1 slot
+//! per scope (12 slots, plus parent in later versions):
+//!   scope_id+1   frame id (0 is reserved for "none")
+//!   parent_id+1  parent frame id (0 = root)
+//!   origin_x/y/z frame origin position in the root frame
+//!   quat_i/j/k/w frame orientation relative to the parent (a static frame writes 0,0,0,1)
+//!   omega_x/y/z  frame angular velocity (measured in this frame)
+//! attach_count 1 slot
+//! per attach (8 slots):
+//!   handle_bits  rigid body packed handle (`f64::from_bits`)
+//!   frame_id+1   owning frame (0 = no frame)
+//!   local_x/y/z  **authoritative in-frame coordinates** (not the root-frame cached view of `translation`!)
+//!   vel_x/y/z    in-frame velocity
 //! ```
 //!
-//! 为什么 attach 段必须存在：13 lane 里的 `pos` 是根帧缓存视图，在 `1e26 m`
-//! 处连 `7e6` 的偏移都存不下（ulp 是 `2.2e10 m`）。只有帧内坐标能无损重演。
+//! Why the attach section must exist: `pos` in the 13 lanes is the root-frame
+//! cached view, and at `1e26 m` it cannot even hold an offset of `7e6` (the ulp
+//! is `2.2e10 m`). Only in-frame coordinates replay losslessly.
 //!
-//! 旧解码器按 magic 版本号停在 body 表尾（v1/v2 的解读路径不变），新解码器在
-//! 读到 `MPSDR03` 时才去找 scope / attach 段——三种版本两两互不误读。
+//! An old decoder stops at the end of the body table according to the magic
+//! version (the v1/v2 interpretation path is unchanged), and a new decoder only
+//! looks for the scope / attach sections once it reads `MPSDR03` — the three
+//! versions never misread each other.
 //!
+
+use crate::rapier::ffi::types::{world_mut, world_ref};
 
 use crate::rapier::error::{
     ERR_CAPACITY, ERR_INTERNAL, ERR_INVALID_ARGUMENT, ERR_NOT_FOUND, ERR_NULL_POINTER, ERR_OK,
@@ -55,52 +64,38 @@ use crate::rapier::error::{
 };
 use crate::rapier::ffi::{Bool, MAX_OUTPUT_CAPACITY, WorldHandle, pack_rigid_body_handle};
 
-/// v1 frame magic: `MPSDR01`（版本号在低 16 位：`..01`）。
+/// v1 frame magic: `MPSDR01` (the version number is in the low 16 bits: `..01`).
 const RECORDING_MAGIC_V1: u64 = 0x4d50534452303131;
-/// v2 frame magic: `MPSDR02`（帧尾带 event section）。
+/// v2 frame magic: `MPSDR02` (the frame tail carries an event section).
 const RECORDING_MAGIC_V2: u64 = 0x4d50534452303231;
-/// v3 frame magic: `MPSDR03`（帧尾带 event section + frame-scope / attach 段）。
+/// v3 frame magic: `MPSDR03` (the frame tail carries the event section + the frame-scope / attach sections).
 const RECORDING_MAGIC_V3: u64 = 0x4d50534452303331;
-/// v4 frame magic: `MPSDR04`（scope 段扩到 16 槽，尾部 4 槽是**星域区块**元数据）。
+/// v4 frame magic: `MPSDR04` (the scope section grows to 16 slots; the last 4 slots are **star-domain sector** metadata).
 ///
-/// 单独一个版本号而不是复用 v3： 的区块索引是**权威元数据**（回放后
-/// `Frame::sector()` 必须还在），而 v3 的解码器不认识那 4 个槽——它会按 12 槽
-/// 步进，然后从第 13 个槽开始把区块数据误读成下一个 scope 的 id。版本号是唯一能
-/// 让旧解码器「明确停手」的东西。
+/// A separate version number instead of reusing v3: the sector index is **authoritative metadata** (after replay, `Frame::sector()` must still be there), and a v3 decoder does not know those 4 slots — it would step by 12 slots and then read the sector data at slot 13 as the next scope's id. The version number is the only thing that makes an old decoder stop explicitly.
 ///
 const RECORDING_MAGIC_V4: u64 = 0x4d50534452303431;
-/// v5 frame magic: `MPSDR05`（帧尾追加**宇宙域**段）。
+/// v5 frame magic: `MPSDR05` (appends a **universe-domain** section at the frame tail).
 ///
-/// 为什么必须换版本号：v5 帧比 v4 多一整段，v4 解码器读完 attach 段就以为帧结束，
-/// 多出来的槽会被当成**下一帧的 magic**。版本号是唯一能让旧解码器明确停手的东西。
+/// Why the version number must change: a v5 frame has one whole section more than v4, so a v4 decoder thinks the frame is over once it has read the attach section and takes the extra slots for **the next frame's magic**. The version number is the only thing that makes an old decoder stop explicitly.
 ///
-/// 为什么域索引**不能**塞进 f64 槽（v4 的星域走的是槽 13..16 的 `as f64`）：星域是
-/// `i128` 且限定在 `2^52` 内，`as f64` 逐位精确；而宇宙域索引是 **256 位**
-/// （96 字节补码），`as f64` 会直接丢高位。用 `f64::from_bits` 打包原始字节更糟：
-/// 负索引的补码以 `0xFF` 开头，位模式 `0xFFF8...` 正是 **NaN**，而 Java 的
-/// `double` 往返可能把它 quiet 成另一个 NaN——索引就悄悄变了。
+/// Why the domain index **cannot** go into f64 slots (v4's star domain used `as f64` on slots 13..16): the star domain is `i128` and confined to `2^52`, so `as f64` is bit-exact; a universe-domain index is **256 bits** (96 bytes of two's complement) and `as f64` would drop the high bits. Packing the raw bytes with `f64::from_bits` is worse: the two's complement of a negative index starts with `0xFF`, and the bit pattern `0xFFF8...` is exactly a **NaN**, which a Java `double` round trip may quiet into another NaN — the index would silently change.
 ///
-/// 所以 v5 用 8 个槽装一个域项，索引按 **4 个 uint64 分肢**存（转成精确可表示的
-/// 小整数，绝不产生 NaN/Inf），拼回去再解释成 96 字节大端补码。
+/// So v5 uses 8 slots per domain entry and stores the index as **4 uint64 limbs** (converted into exactly representable small integers, never producing NaN/Inf), reassembled and interpreted as 96 bytes of big-endian two's complement.
 const RECORDING_MAGIC_V5: u64 = 0x4d50534452303531;
 
-/// v5 宇宙域段每项槽数。
+/// f64 slots per universe-domain entry in the v5 section.
 ///
-/// 布局：`[0] frame_id+1, [1] edge_exp+1, [2] 是否有索引, [3..27] 24×32 位半肢`。
+/// Layout: `[0] frame_id+1, [1] edge_exp+1, [2] has-index flag, [3..27] 24 × 32-bit half-limbs`.
 ///
-/// 24 个半肢 = 96 字节（3 个分量 × 32 字节大端补码，见 `mps-cosmos::domain`）。
-/// 槽 2 单独标「有没有索引」：`DomainIndex(0,0,0)` 是**合法**的域（原点所在域），
-/// 不能和「非域帧」混成一个全零项。
+/// 24 half-limbs = 96 bytes (3 components × 32 bytes of big-endian two's complement, see `mps-cosmos::domain`). Slot 2 separately marks "has an index": `DomainIndex(0,0,0)` is a **legal** domain (the domain containing the origin) and must not be conflated with a "non-domain frame" all-zero entry.
 const DOMAIN_SLOTS: usize = 27;
 
-/// 96 字节索引 → 24 个 32 位半肢（大端，按分量顺序）。
+/// 96-byte index -> 24 32-bit half-limbs (big-endian, in component order).
 ///
-/// 为什么不用 `f64::from_bits` 直接打包字节：负索引的 32 字节补码以 `0xFF` 开头，
-/// 位模式 `0xFFF8...` 正是 **NaN**，Java 的 `double` 往返可能把它 quiet 成另一个
-/// NaN——索引会悄悄改变。
+/// Why not pack the bytes directly with `f64::from_bits`: the 32-byte two's complement of a negative index starts with `0xFF`, and the bit pattern `0xFFF8...` is exactly a **NaN**, which a Java `double` round trip may quiet into another NaN — the index would silently change.
 ///
-/// 为什么是 32 位而不是 64 位半肢：`f64` 只能精确表示 ≤ `2^53` 的整数，64 位分肢
-/// 会丢位。4 字节一组后每个值 < `2^32`，`f64` 精确，往返无损。
+/// Why 32-bit rather than 64-bit half-limbs: an `f64` can only represent integers ≤ `2^53` exactly, so 64-bit limbs would lose bits. At 4 bytes per group every value is < `2^32`, which `f64` represents exactly, so the round trip is lossless.
 fn index_halves(bytes: &[u8; 96]) -> [f64; 24] {
     let mut out = [0.0f64; 24];
     for (i, half) in out.iter_mut().enumerate() {
@@ -118,85 +113,72 @@ const LANES_PER_BODY: usize = 13;
 /// Per-event payload in f64 slots: kind + handleA + handleB.
 const SLOTS_PER_EVENT: usize = 5;
 
-/// 每个 frame-scope 条目的 f64 槽数（v4）：
+/// f64 slots per frame-scope entry (v4):
 ///
 /// ```text
 /// 0      scope_id + 1
-/// 1      parent_id + 1（0 = 根）
-/// 2..5   origin_x/y/z（父相对）
-/// 5..9   quat_i/j/k/w（父相对）
+/// 1      parent_id + 1 (0 = root)
+/// 2..5   origin_x/y/z (parent-relative)
+/// 5..9   quat_i/j/k/w (parent-relative)
 /// 9..12  omega_x/y/z
-/// 12     sector_edge_exp + 1（0 = **不是星域区块**）
-/// 13..16 sector_x/y/z（i128 格点索引；非区块时写 0）
+/// 12     sector_edge_exp + 1 (0 = **not a star-domain sector**)
+/// 13..16 sector_x/y/z (i128 lattice index; 0 when not a sector)
 /// ```
 ///
-/// # 为什么 i128 能安全地放进 f64 槽
+/// # Why an i128 fits safely into f64 slots
 ///
-/// 录制的槽是 f64。看起来 `i128` 塞不进去，但  已经规定：索引的**精确
-/// 半径**是 `2^52`（不是 `i128` 的类型范围）。`2^52` 以内的整数在 f64 里**逐位
-/// 精确**，所以合法索引 ↔ f64 是无损的。
+/// The recorded slots are f64. An `i128` looks like it cannot fit, but it is already specified that an index's **exact radius** is `2^52` (not the `i128` type range). Integers within `2^52` are **bit-exact** in f64, so a legal index ↔ f64 is lossless.
 ///
-/// 越界索引在 `add_sector` 就被拒了（`SectorIndexOutOfRange`），不可能进到录制。
-/// 因此这里不需要 16 字节编码——那是 ABI/arena 的事（[`SECTOR_INDEX_BYTES`]），
-/// 录制是**槽格式**，用 f64 更紧凑。
+/// An out-of-range index is rejected in `add_sector` (`SectorIndexOutOfRange`) and can never reach the recording. So no 16-byte encoding is needed here — that is the ABI/arena's business ([`SECTOR_INDEX_BYTES`]); the recording is a **slot format**, and f64 is more compact.
 ///
 const SCOPE_SLOTS: usize = 16;
 
-/// 每个「带帧体绑定」条目的 f64 槽数：
-/// `handle` + `frame_id` + 帧内坐标(3) + 帧内速度(3)。
+/// f64 slots per "framed-body attachment" entry:
+/// `handle` + `frame_id` + in-frame position (3) + in-frame velocity (3).
 const ATTACH_SLOTS: usize = 8;
 
-/// 事件种类（写入 kind 槽）。
+/// Event kinds (written into the kind slot).
 pub(crate) const EVENT_COLLISION_STARTED: u32 = 1;
 pub(crate) const EVENT_COLLISION_STOPPED: u32 = 2;
 pub(crate) const EVENT_CONTACT_FORCE: u32 = 3;
-/// **跨帧重挂**（彗星捕获 / 逃逸， §5）。
+/// **Cross-frame reparenting** (comet capture / escape, see §5).
 ///
-/// 槽布局复用事件段的三个语义位：`kind = 4`、`handleA` = 刚体 packed 句柄、
-/// `handleB` = **重挂后的帧 id**（`+1` 编码，与 scope 段一致）。
+/// The slot layout reuses the three semantic fields of the event section: `kind = 4`, `handleA` = the rigid body's packed handle, `handleB` = **the frame id after reparenting** (`+1` encoded, consistent with the scope section).
 ///
-/// 为什么值得单独记一种事件：捕获是**离散的状态变更**，不是连续演化的产物。
-/// 只靠逐帧位姿，查看器能看出「轨迹形状变了」，但看不出「这一刻它换了参考系」。
-/// 而回放需要后者才能解释前者。
+/// Why it deserves an event of its own: capture is a **discrete state change**, not the product of continuous evolution. From per-frame poses alone a viewer can see "the trajectory shape changed", but not "at this instant it switched reference frame" — and replay needs the latter to explain the former.
 ///
 pub(crate) const EVENT_FRAME_CHANGE: u32 = 4;
 
-/// 一帧的捕获内容。
+/// The captured content of one frame.
 ///
-/// 用具名结构体而不是元组：v1→v3 每加一段就多一个元组元素，
-/// `VecDeque<(f64, Vec<..>, Vec<..>, Vec<..>)>` 已经读不懂了（clippy 也会拒绝）。
+/// A named struct instead of a tuple: every section added from v1 to v3 would add another tuple element, and `VecDeque<(f64, Vec<..>, Vec<..>, Vec<..>)>` had already become unreadable (clippy rejects it too).
 struct CapturedFrame {
     dt: f64,
-    /// 每体 `(packed_handle, 13 lanes)`。
+    /// Per body `(packed_handle, 13 lanes)`.
     bodies: Vec<(u64, [f64; LANES_PER_BODY])>,
-    /// v2 事件段；空 = 无（帧 magic 退回 v1/v3 视 scope 而定）。
+    /// The v2 event section; empty = none (the frame magic falls back to v1/v3 depending on the scope).
     events: Vec<[f64; SLOTS_PER_EVENT]>,
-    /// v3 frame-scope 段；空 = 无。
+    /// The v3 frame-scope section; empty = none.
     scopes: Vec<[f64; SCOPE_SLOTS]>,
-    /// v3 带帧体绑定段；空 = 无。
+    /// The v3 framed-body attachment section; empty = none.
     attaches: Vec<[f64; ATTACH_SLOTS]>,
-    /// v5 宇宙域段；空 = 无。
+    /// The v5 universe-domain section; empty = none.
     ///
-    /// 与 scope 段分开：域索引是 96 字节，塞进 16 槽的 scope 会把 `SCOPE_SLOTS`
-    /// 从 ABI 上改掉（那是已经发布给宿主的常量）。独立段只让**含域帧**的录制变长。
+    /// Separate from the scope section: a domain index is 96 bytes, and cramming it into the 16 scope slots would change `SCOPE_SLOTS` in the ABI (a constant already published to hosts). A separate section only lengthens the recordings that **contain domain frames**.
     domains: Vec<[f64; DOMAIN_SLOTS]>,
 }
 
 impl CapturedFrame {
-    /// 本帧是否是 v3+（带 frame-scope 段的版本）。
+    /// Whether this frame is v3+ (a version that carries the frame-scope section).
     ///
-    /// 这个判定决定**事件段有没有计数字段**：v3+ 帧总是写事件计数（`0` 也写），
-    /// v1/v2 帧则按「空段整体省略」的旧约定。见 [`Self::event_section_slots`]。
+    /// This test decides **whether the event section has a count field**: a v3+ frame always writes the event count (even `0`), whereas v1/v2 frames follow the old convention of omitting an empty section entirely. See [`Self::event_section_slots`].
     fn is_v3_plus(&self) -> bool {
         !self.scopes.is_empty() || !self.attaches.is_empty()
     }
 
-    /// 事件段占的槽数。
+    /// Slots occupied by the event section.
     ///
-    /// **这是 v3+ 格式的一个关键澄清**：v1/v2 的空段会被整体省略（v2 靠 magic 表示
-    /// 「有事件」），但 v3+ 帧多了两段，解码器没法从槽本身反推「事件计数在不在」——
-    /// `0` 既可能是「空事件段」也可能是「scope 计数」。所以 v3+ 帧**总是**写事件
-    /// 计数字段（`0` 也写），把段边界变成可解释的。
+    /// **A key clarification of the v3+ format**: in v1/v2 an empty section is omitted entirely (v2 signals "there are events" through the magic), but a v3+ frame has two extra sections, so a decoder cannot infer from the slots themselves whether the event count is present — a `0` could mean either "an empty event section" or "the scope count". So a v3+ frame **always** writes the event-count field (even `0`), which makes the section boundary interpretable.
     fn event_section_slots(&self) -> usize {
         if self.is_v3_plus() {
             1 + self.events.len() * SLOTS_PER_EVENT
@@ -205,7 +187,7 @@ impl CapturedFrame {
         }
     }
 
-    /// 本帧导出需要的 f64 槽数（含 magic/count/dt 三槽）。
+    /// f64 slots this frame needs when exported (including the three magic/count/dt slots).
     fn f64_len(&self) -> usize {
         frame_f64_len(self.bodies.len())
             + self.event_section_slots()
@@ -214,18 +196,17 @@ impl CapturedFrame {
             + domain_section_len(self.domains.len())
     }
 
-    /// 本帧的 magic。
+    /// This frame's magic.
     ///
-    /// 判据不是「有没有区段」，而是**哪一版解码器能读懂这段槽**：
+    /// The criterion is not "does it have sections" but **which decoder version can read these slots**:
     ///
-    /// - 有宇宙域段 → v5（v4 解码器读完 attach 就以为帧结束，会把域槽当下一帧 magic）；
-    /// - 只要有一个 scope 带区块元数据（槽 12 非零）→ v4（v3 解码器会错位）；
-    /// - 否则有 scope/attach 段 → v3；
-    /// - 否则有事件段 → v2；
-    /// - 否则 v1。
+    /// - a universe-domain section → v5 (a v4 decoder thinks the frame ends after attach and would take the domain slots for the next frame's magic);
+    /// - any scope carrying sector metadata (slot 12 non-zero) → v4 (a v3 decoder would misalign);
+    /// - otherwise a scope/attach section → v3;
+    /// - otherwise an event section → v2;
+    /// - otherwise v1.
     ///
-    /// 用内容而不是另存一个 bool 作判据：标记和内容同源，不会出现「标记说 v5 但段是
-    /// 空的」这种自相矛盾。
+    /// Basing the decision on the content instead of storing another bool keeps marker and content from the same source, so "the marker says v5 but the section is empty" cannot become self-contradictory.
     fn magic(&self) -> u64 {
         if !self.domains.is_empty() {
             return RECORDING_MAGIC_V5;
@@ -243,35 +224,31 @@ impl CapturedFrame {
     }
 }
 
-/// 环形录制缓冲。容量按帧数计，溢出覆盖最旧帧（Jolt Viewer 语义：永远保留
-/// 最近 N 帧）。`frames` 里每帧是已序列化的 blob 尾部（不含 magic），避免
-/// 导出时二次拷贝。
+/// The ring recording buffer. Capacity is counted in frames; overflow overwrites the oldest frame (Jolt Viewer semantics: always keep the most recent N frames). Each entry in `frames` is the serialised tail of a frame blob (magic excluded), avoiding a second copy on export.
 #[derive(Default)]
 pub(crate) struct RecordingBuffer {
-    /// 保留的帧（`VecDeque` 便于环形丢弃最旧帧）。
+    /// The retained frames (`VecDeque` makes dropping the oldest one cheap).
     frames: std::collections::VecDeque<CapturedFrame>,
     max_frames: usize,
-    /// 累计丢弃的旧帧数（导出时写进头部，供回放器对齐）。
+    /// Total number of old frames dropped (written into the header on export so the replayer can align).
     dropped: u64,
-    /// v2 模式：调用过 `enable_events` 后置位，后续帧带 event section。
+    /// v2 mode: set after `enable_events` is called; later frames carry an event section.
     events_enabled: bool,
-    /// v3 模式：调用过 `set_frame_scopes` 后置位，后续帧带 frame-scope section。
-    /// 每帧捕获时由世界侧重新喂入（帧状态逐步变化，不能只设一次）。
+    /// v3 mode: set after `set_frame_scopes` is called; later frames carry a frame-scope section.
+    /// The world side feeds it again on every capture (frame state changes step by step, so it cannot be set once).
     scopes_enabled: bool,
-    /// 下一次 `capture` 要挂到帧尾的 frame-scope 条目（由
-    /// `debug_recording_push_frame_scope` 填）。
+    /// The frame-scope entries to append to the next `capture` frame tail (filled by
+    /// `debug_recording_push_frame_scope`).
     pending_scopes: Vec<[f64; SCOPE_SLOTS]>,
-    /// 下一次 `capture` 要挂到帧尾的带帧体绑定（由
-    /// `debug_recording_push_frame_attach` 填）。
+    /// The framed-body attachments to append to the next `capture` frame tail (filled
+    /// by `debug_recording_push_frame_attach`).
     pending_attaches: Vec<[f64; ATTACH_SLOTS]>,
-    /// 下一次 `capture` 要挂到帧尾的宇宙域条目（v5，由
-    /// `debug_recording_push_frame_domain` 填）。
+    /// The universe-domain entries to append to the next `capture` frame tail (v5,
+    /// filled by `debug_recording_push_frame_domain`).
     pending_domains: Vec<[f64; DOMAIN_SLOTS]>,
-    /// 宿主主动推入的**离散事件**（当前只有跨帧重挂），捕获时并进事件段。
+    /// **Discrete events** pushed in by the host (currently only cross-frame reparenting); merged into the event section on capture.
     ///
-    /// 与 `pending_scopes` 分开是因为语义不同：scope/attach 是**状态快照**，
-    /// 这里是**变更记录**。混在一起会让「这一帧有没有状态」和「这一帧发生过
-    /// 什么」两个问题纠缠。
+    /// Kept separate from `pending_scopes` because the semantics differ: scope/attach are **state snapshots**, whereas these are **change records**. Mixing them would entangle "does this frame have state" with "what happened during this frame".
     pending_events: Vec<[f64; SLOTS_PER_EVENT]>,
     active: bool,
 }
@@ -341,7 +318,7 @@ impl RecordingBuffer {
 #[unsafe(no_mangle)]
 pub extern "C" fn debug_recording_start(world: *mut WorldHandle, max_frames: u32) -> u32 {
     ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return 0;
         };
@@ -367,7 +344,7 @@ pub extern "C" fn debug_recording_start(world: *mut WorldHandle, max_frames: u32
 #[unsafe(no_mangle)]
 pub extern "C" fn debug_recording_capture(world: *mut WorldHandle) -> u32 {
     ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return 0;
         };
@@ -385,8 +362,8 @@ pub extern "C" fn debug_recording_capture(world: *mut WorldHandle) -> u32 {
         } else {
             Vec::new()
         };
-        // v3 段：由**世界侧**在捕获前喂入（帧状态每步变），
-        // 这里只取缓冲里暂存的那一份并消费掉（不跨帧泄漏）。
+        // v3 section: fed by the **world side** before capture (frame state changes every step);
+        // here we only take the copy stashed in the buffer and consume it (no cross-frame leakage).
         let (scopes, attaches, domains) = world
             .inner
             .debug_recording
@@ -399,11 +376,10 @@ pub extern "C" fn debug_recording_capture(world: *mut WorldHandle) -> u32 {
                 )
             })
             .unwrap_or_default();
-        // 宿主推入的离散事件（跨帧重挂）并进事件段：它们描述「这一帧发生了什么」。
-        // 顺序取「碰撞事件在前、重挂在后」——重挂改变了坐标系，理应排在碰撞之后。
+        // Discrete events pushed by the host (cross-frame reparenting) are merged into the event section: they describe "what happened during this frame".
+        // The order is "collision events first, reparenting after" — reparenting changes the coordinate system, so it belongs after the collisions.
         //
-        // **只在 `events_enabled` 时并**：没开事件段的宿主不该因为一次捕获而
-        // 悄悄拿到 v2/v3 格式。丢弃它们是刻意的取舍（要记捕获就先开事件段）。
+        // **Merged only when `events_enabled`**: a host that did not enable the event section should not silently receive the v2/v3 format because of one capture. Dropping them is a deliberate trade-off (enable the event section first if you want captures recorded).
         let mut events = events;
         if events_enabled {
             let extra = world
@@ -471,7 +447,7 @@ fn collect_frame_events(world: &crate::rapier::world::PhysicsWorld) -> Vec<[f64;
 #[unsafe(no_mangle)]
 pub extern "C" fn debug_recording_stop(world: *mut WorldHandle) -> u32 {
     ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return 0;
         };
@@ -492,7 +468,7 @@ pub extern "C" fn debug_recording_stop(world: *mut WorldHandle) -> u32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn debug_recording_drop(world: *mut WorldHandle) -> u32 {
     ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return 0;
         };
@@ -523,7 +499,7 @@ pub extern "C" fn debug_recording_export(
     out_len: u32,
 ) -> u32 {
     ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return 0;
         };
@@ -559,7 +535,7 @@ pub extern "C" fn debug_recording_export(
                 out[i + 1..i + 1 + LANES_PER_BODY].copy_from_slice(&lanes);
                 i += 1 + LANES_PER_BODY;
             }
-            // v3+ 帧总是写事件计数（0 也写）：见 CapturedFrame::event_section_slots。
+            // A v3+ frame always writes the event count (even 0): see CapturedFrame::event_section_slots.
             if frame.is_v3_plus() || !frame.events.is_empty() {
                 out[i] = frame.events.len() as f64;
                 i += 1;
@@ -613,7 +589,7 @@ pub extern "C" fn debug_recording_frame(
     out_len: u32,
 ) -> u32 {
     ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return 0;
         };
@@ -626,11 +602,7 @@ pub extern "C" fn debug_recording_frame(
             return 0;
         };
         let need = frame_f64_len(frame.bodies.len()) - 1
-            // **必须用 `event_section_slots()` 而不是 `event_section_len()`**：
-            // 后者对 0 个事件返回 0，而 v3+ 帧**总是**写一个事件计数槽（`0` 也写，
-            // 否则解码器分不清「空事件段」和「scope 计数」）。用 `_len` 会让 `need`
-            // 少 1 槽 → v3+ 且零事件的帧（最常见）在下一次写入时越界 1 槽，panic
-            // 被 `ffi_guard(0, …)` 吞成「返回 0」，而前半帧数据已经写进宿主缓冲。
+            // **Must use `event_section_slots()`, not `event_section_len()`**: the latter returns 0 for 0 events, whereas a v3+ frame **always** writes an event-count slot (even `0`, otherwise a decoder cannot tell "an empty event section" from "the scope count"). Using `_len` would leave `need` one slot short → for a v3+ frame with zero events (the most common case) the next write goes 1 slot out of bounds, the panic is swallowed by `ffi_guard(0, …)` into "return 0", and the first half of the frame has already been written into the host buffer.
             + frame.event_section_slots()
             + scope_section_len(frame.scopes.len())
             + attach_section_len(frame.attaches.len())
@@ -648,7 +620,7 @@ pub extern "C" fn debug_recording_frame(
             out[i + 1..i + 1 + LANES_PER_BODY].copy_from_slice(&lanes);
             i += 1 + LANES_PER_BODY;
         }
-        // 同导出：v3+ 帧总是写事件计数（0 也写）。
+        // Same as export: a v3+ frame always writes the event count (even 0).
         if frame.is_v3_plus() || !frame.events.is_empty() {
             out[i] = frame.events.len() as f64;
             i += 1;
@@ -736,7 +708,7 @@ fn domain_section_len(domain_count: usize) -> usize {
 #[unsafe(no_mangle)]
 pub extern "C" fn debug_recording_enable_events(world: *mut WorldHandle, enable: Bool) -> u32 {
     ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return 0;
         };
@@ -753,25 +725,24 @@ pub extern "C" fn debug_recording_enable_events(world: *mut WorldHandle, enable:
     })
 }
 
-/// 追加一个 frame-scope 条目到**下一帧**的捕获。
+/// Append one frame-scope entry to the capture of the **next** frame.
 ///
-/// 布局（每项 16 个 f64 槽，前 12 槽由本入口填，后 4 槽留给
-/// [`debug_recording_push_frame_sector`]）：
+/// Layout (16 f64 slots per item; this entry fills the first 12 and the last 4 are left to
+/// [`debug_recording_push_frame_sector`]):
 ///
 /// ```text
 ///  0      scope_id + 1
-///  1      parent_id + 1（0 = 根）
-///  2..5   origin_xyz（父相对）
-///  5..9   quat_ijKw（父相对）
+///  1      parent_id + 1 (0 = root)
+///  2..5   origin_xyz (parent-relative)
+///  5..9   quat_ijKw (parent-relative)
 ///  9..12  omega_xyz
-/// 12      sector_edge_exp + 1（0 = 不是星域区块）
-/// 13..16 sector_x/y/z（i128 格点，f64 无损）
+/// 12      sector_edge_exp + 1 (0 = not a star-domain sector)
+/// 13..16 sector_x/y/z (i128 lattice point, lossless in f64)
 /// ```
 ///
-/// `parent_id` 是给回放器重建**拓扑**用的：只靠 `origin_in_root` 可以还原动力学，
-/// 但还原不了父子关系，那样 `can_interact` / 嵌套转动检查就与原始世界不一致了。
+/// `parent_id` is what lets the replayer rebuild the **topology**: `origin_in_root` alone restores the dynamics but not the parent/child relations, and then `can_interact` / nested-rotation checks would disagree with the original world.
 ///
-/// 典型用法（每步、capture 之前）：
+/// Typical usage (every step, before capture):
 ///
 /// ```text
 /// debug_recording_clear_frame_scopes(world);
@@ -781,9 +752,8 @@ pub extern "C" fn debug_recording_enable_events(world: *mut WorldHandle, enable:
 /// debug_recording_capture(world);
 /// ```
 ///
-/// 没有区块元数据的帧打 `MPSDR03`；有的话打 `MPSDR04`（v3 解码器按 12 槽步进，
-/// 会把区块槽误读成下一个 scope 的 id，所以必须靠版本号让它停手）。
-/// 不碰帧作用域的世界仍然是 v1/v2——**格式一位不变**。
+/// A frame without sector metadata is stamped `MPSDR03`; with it, `MPSDR04` (a v3 decoder steps by 12 slots and would misread the sector slots as the next scope's id, so the version number is what makes it stop).
+/// A world that never touches frame scopes stays v1/v2 — **the format does not change by a single bit**.
 ///
 /// # Safety
 /// `world` must be a valid world pointer (or null).
@@ -804,7 +774,7 @@ pub extern "C" fn debug_recording_push_frame_scope(
     omega_z: f64,
 ) -> u32 {
     ffi_guard(ERR_INTERNAL, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return ERR_NULL_POINTER;
         };
@@ -846,16 +816,16 @@ pub extern "C" fn debug_recording_push_frame_scope(
     })
 }
 
-/// 清空本帧待写入的 frame-scope 条目（每步第一步调用）。
+/// Clear this frame's pending frame-scope entries (call it first in every step).
 ///
-/// 不清的话条目会跨步累积——帧状态每步都变，累积等于把历史串成一帧。
+/// Without clearing, entries accumulate across steps — frame state changes every step, so accumulating stitches history into one frame.
 ///
 /// # Safety
 /// `world` must be a valid world pointer (or null).
 #[unsafe(no_mangle)]
 pub extern "C" fn debug_recording_clear_frame_scopes(world: *mut WorldHandle) -> u32 {
     ffi_guard(ERR_INTERNAL, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return ERR_NULL_POINTER;
         };
@@ -870,14 +840,11 @@ pub extern "C" fn debug_recording_clear_frame_scopes(world: *mut WorldHandle) ->
     })
 }
 
-/// 追加一个**带帧体绑定**到下一帧的捕获（v3）。
+/// Append one **framed-body attachment** to the capture of the next frame (v3).
 ///
-/// 布局（每项 8 个 f64 槽）：`handle`（packed u64 走 `f64::from_bits`）+
-/// `frame_id+1` + 帧内坐标(3) + 帧内速度(3)。
+/// Layout (8 f64 slots per item): `handle` (packed u64 via `f64::from_bits`) + `frame_id+1` + in-frame position (3) + in-frame velocity (3).
 ///
-/// 这是 v3 里**最容易被略过、又最不能略过**的一段：13 lane 里的 `pos` 是根帧
-/// 缓存视图，`1e26 m` 处连 `7e6` 的偏移都存不下（ulp `2.2e10 m`）。回放器只有
-/// 拿到帧内坐标才能无损重建。
+/// This is the section that is **easiest to skip and least skippable** in v3: `pos` in the 13 lanes is the root-frame cached view, and at `1e26 m` it cannot even hold an offset of `7e6` (ulp `2.2e10 m`). Only with the in-frame coordinates can the replayer rebuild the state losslessly.
 ///
 /// # Safety
 /// `world` must be a valid world pointer (or null).
@@ -894,7 +861,7 @@ pub extern "C" fn debug_recording_push_frame_attach(
     vel_z: f64,
 ) -> u32 {
     ffi_guard(ERR_INTERNAL, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return ERR_NULL_POINTER;
         };
@@ -930,19 +897,15 @@ pub extern "C" fn debug_recording_push_frame_attach(
     })
 }
 
-/// 追加一个**宇宙域条目**到下一帧的捕获（v5）。
+/// Append one **universe-domain entry** to the capture of the next frame (v5).
 ///
-/// 布局（每项 `DOMAIN_SLOTS` = 27 个 f64 槽）：`frame_id+1` + `edge_exp+1` +
-/// 「是否有索引」+ 24×32 位半肢（96 字节索引，每 4 字节一组，大端）。
+/// Layout (`DOMAIN_SLOTS` = 27 f64 slots per item): `frame_id+1` + `edge_exp+1` + a "has index" flag + 24 × 32-bit half-limbs (the 96-byte index, 4 bytes per group, big-endian).
 ///
-/// # 为什么索引走 32 位半肢而不是 `f64::from_bits`
+/// # Why the index uses 32-bit half-limbs instead of `f64::from_bits`
 ///
-/// 负索引的 96 字节补码以 `0xFF` 开头，按 8 字节切成 `f64` 位模式时，
-/// `0xFFF8...` 正是 **NaN**。Java 的 `double` 往返可能把 signaling NaN quiet 成
-/// 另一个 NaN，索引就悄悄变了——而且不会报错。24 个 32 位整数各自 < `2^32`，
-/// `f64` 精确表示，往返无损。
+/// The 96-byte two's complement of a negative index starts with `0xFF`, and when it is sliced into `f64` bit patterns 8 bytes at a time, `0xFFF8...` is exactly a **NaN**. A Java `double` round trip may quiet a signalling NaN into another NaN and the index silently changes — with no error. Each of the 24 32-bit integers is < `2^32`, which `f64` represents exactly, so the round trip is lossless.
 ///
-/// `index_bytes` 为 null 或长度不为 96 → 该帧记为「无域索引」（非域帧）。
+/// A null `index_bytes` or a length other than 96 → that frame is recorded as "no domain index" (a non-domain frame).
 ///
 /// # Safety
 /// `index_bytes` must point to 96 readable bytes, or be null.
@@ -954,12 +917,12 @@ pub extern "C" fn debug_recording_push_frame_domain(
     index_bytes: *const u8,
 ) -> u32 {
     ffi_guard(ERR_INTERNAL, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return ERR_NULL_POINTER;
         };
         if frame_id == 0 {
-            // 0 是失败哨兵；域项必须指向真实帧。
+            // 0 is the failure sentinel; a domain entry must point to a real frame.
             set_error(ERR_INVALID_ARGUMENT, "frame id 0 is the failure sentinel");
             return ERR_INVALID_ARGUMENT;
         }
@@ -969,7 +932,7 @@ pub extern "C" fn debug_recording_push_frame_domain(
         if index_bytes.is_null() {
             slot[2] = 0.0;
         } else {
-            // SAFETY: 调用方保证 96 字节可读。
+            // SAFETY: the caller guarantees 96 readable bytes.
             let mut bytes = [0u8; 96];
             bytes.copy_from_slice(unsafe { std::slice::from_raw_parts(index_bytes, 96) });
             let halves = index_halves(&bytes);
@@ -979,7 +942,7 @@ pub extern "C" fn debug_recording_push_frame_domain(
         match world.inner.debug_recording.as_mut() {
             Some(buf) if buf.active => {
                 buf.pending_domains.push(slot);
-                // 域段是 v5 的判据，打开它让 capture 知道要写这段。
+                // The domain section is what makes this a v5 frame; enabling it tells capture to write it.
                 buf.scopes_enabled = true;
                 ERR_OK
             }
@@ -995,20 +958,20 @@ pub extern "C" fn debug_recording_push_frame_domain(
     })
 }
 
-/// 一个宇宙域条目占多少 f64 槽（`DOMAIN_SLOTS` 的 ABI 形态）。
+/// How many f64 slots one universe-domain entry occupies (the ABI form of `DOMAIN_SLOTS`).
 #[unsafe(no_mangle)]
 pub extern "C" fn debug_recording_domain_slots() -> u32 {
     ffi_guard(0, || DOMAIN_SLOTS as u32)
 }
 
-/// 本帧待写入的带帧体绑定数（诊断用）。
+/// Number of framed-body attachments pending for this frame (diagnostics).
 ///
 /// # Safety
 /// `world` must be a valid world pointer (or null).
 #[unsafe(no_mangle)]
 pub extern "C" fn debug_recording_frame_attach_count(world: *mut WorldHandle) -> u32 {
     ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return 0;
         };
@@ -1020,14 +983,14 @@ pub extern "C" fn debug_recording_frame_attach_count(world: *mut WorldHandle) ->
     })
 }
 
-/// 本帧待写入的 frame-scope 条目数（诊断用：确认宿主确实喂了）。
+/// Number of frame-scope entries pending for this frame (diagnostics: confirms the host really fed them in).
 ///
 /// # Safety
 /// `world` must be a valid world pointer (or null).
 #[unsafe(no_mangle)]
 pub extern "C" fn debug_recording_frame_scope_count(world: *mut WorldHandle) -> u32 {
     ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return 0;
         };
@@ -1039,19 +1002,13 @@ pub extern "C" fn debug_recording_frame_scope_count(world: *mut WorldHandle) -> 
     })
 }
 
-/// 给**已推入**的某个 frame-scope 补上**星域区块**元数据（v4，）。
+/// Attach **star-domain sector** metadata to a frame-scope that was **already pushed** (v4).
 ///
-/// `scope_id` 必须与刚才 `debug_recording_push_frame_scope` 收到的那个**完全相同**
-/// （含它的 `+1` 编码）——本入口按该槽精确查找。刻意不提供「按裸帧 id 查」的变体：
-/// 两套编码并存时，`frame_id = 2` 究竟指 2 号帧还是「编码 2」会在每次调用点重新
-/// 判断一次，而错一个就是**另一帧拿到区块身份**，静默且难查。
+/// `scope_id` must be **exactly** the one `debug_recording_push_frame_scope` just received (including its `+1` encoding) — this entry looks the slot up precisely. A "look up by bare frame id" variant is deliberately not provided: with two encodings coexisting, whether `frame_id = 2` means frame 2 or "encoded 2" would have to be re-decided at every call site, and getting it wrong gives **the sector identity to a different frame**, silently and hard to trace.
 ///
-/// 找不到对应帧 → 返回 `ERR_NOT_FOUND` 且不改任何槽（不静默丢弃：那会让「明明是
-/// 区块却没记下来」变成静默丢数据）。
+/// No matching frame → returns `ERR_NOT_FOUND` and changes no slot (not a silent drop: that would turn "it was a sector but was not recorded" into silent data loss).
 ///
-/// `x/y/z` 是 `i128` 格点索引。**这里用 f64 传是安全的**：索引的精确半径是
-/// `2^52`，越界索引在 `add_sector` 就被拒了，所以合法索引 ↔ f64
-/// 逐位无损。ABI/arena 那边才需要 16 字节编码（那边没有 f64 的概念）。
+/// `x/y/z` are `i128` lattice indices. **Passing them as f64 here is safe**: an index's exact radius is `2^52`, and out-of-range indices are rejected in `add_sector`, so a legal index ↔ f64 is bit-lossless. Only the ABI/arena side needs the 16-byte encoding (that side has no notion of f64).
 ///
 /// # Safety
 /// `world` must be a valid world pointer (or null).
@@ -1066,7 +1023,7 @@ pub extern "C" fn debug_recording_push_frame_sector(
     z: f64,
 ) -> u32 {
     ffi_guard(ERR_INTERNAL, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return ERR_NULL_POINTER;
         };
@@ -1108,33 +1065,25 @@ pub extern "C" fn debug_recording_push_frame_sector(
     })
 }
 
-/// 一个 frame-scope 条目占多少 f64 槽（宿主用来算导出缓冲大小）。
+/// How many f64 slots one frame-scope entry occupies (hosts size the export buffer with it).
 ///
-/// 编译期常量 `SCOPE_SLOTS` 的 ABI 形态：头文件里 cbindgen 不会导出 Rust
-/// 常量，所以宿主靠本入口问。走 `ffi_guard` 虽然它不可能 panic，但
-/// `verify_ffi_guard` 是**静态**扫描（AGENTS.md 的硬规则），白名单只留给
-/// 有三段 tail-call 理由的入口——不为一个纯常量破例。
+/// The ABI form of the compile-time constant `SCOPE_SLOTS`: cbindgen does not export Rust constants into the header, so the host asks through this entry point. It goes through `ffi_guard` even though it cannot panic, because `verify_ffi_guard` is a **static** scan (a hard rule in AGENTS.md) and the allow-list is reserved for entries with a three-way tail-call reason — a pure constant does not get an exception.
 #[unsafe(no_mangle)]
 pub extern "C" fn debug_recording_scope_slots() -> u32 {
     ffi_guard(0, || SCOPE_SLOTS as u32)
 }
 
-/// 一个带帧体绑定条目占多少 f64 槽（`ATTACH_SLOTS` 的 ABI 形态）。
+/// How many f64 slots one framed-body attachment entry occupies (the ABI form of `ATTACH_SLOTS`).
 #[unsafe(no_mangle)]
 pub extern "C" fn debug_recording_attach_slots() -> u32 {
     ffi_guard(0, || ATTACH_SLOTS as u32)
 }
 
-/// 推入一条**跨帧重挂**事件（彗星捕获 / 逃逸， §5）。
+/// Push one **cross-frame reparenting** event (comet capture / escape, see §5).
 ///
-/// 它出现在**下一帧**的事件段里：`kind = 4`、`handleA` = 刚体 packed 句柄、
-/// `handleB` = 重挂后的帧 id（`+1` 编码，与 scope 段一致）。语义是「这一帧这个
-/// 体换了参考系」——逐帧位姿能让查看器看到轨迹形状突变，但只有事件能说明
-/// **为什么**变。
+/// It appears in the event section of the **next** frame: `kind = 4`, `handleA` = the rigid body's packed handle, `handleB` = the frame id after reparenting (`+1` encoded, consistent with the scope section). The meaning is "this frame, this body changed reference frame" — per-frame poses let a viewer see the trajectory shape jump, but only the event can explain **why**.
 ///
-/// 需要先调 `debug_recording_enable_events`：没开事件段时本调用被**静默丢弃**
-/// 且返回成功，以免一次捕获就把宿主推到 v2/v3 格式（格式应由宿主显式选择）。
-/// 宿主在 `cosmos` 侧 `reparent_frame` 成功后调用它即可。
+/// `debug_recording_enable_events` must be called first: with the event section disabled this call is **silently dropped** and reports success, so that a single capture cannot push the host into the v2/v3 format (the host should choose the format explicitly). The host simply calls it after a successful `reparent_frame` on the `cosmos` side.
 ///
 /// # Safety
 /// `world` must be a valid world pointer (or null).
@@ -1146,7 +1095,7 @@ pub extern "C" fn debug_recording_push_frame_change(
     new_frame: u32,
 ) -> u32 {
     ffi_guard(ERR_INTERNAL, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return ERR_NULL_POINTER;
         };

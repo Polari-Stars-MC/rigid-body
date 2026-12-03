@@ -1,4 +1,4 @@
-//! End-to-end **character body** — a kinematic rigid body driven by a
+//! End-to-end **character body** a kinematic rigid body driven by a
 //! [`KinematicCharacterController`]. This is the "third body type" alongside the
 //! existing rigid bodies and soft bodies: a capsule/ball collider that walks,
 //! slides, autosteps and snaps to the ground, with its resolved position written
@@ -7,6 +7,8 @@
 //!
 //! This layer reuses the collision query construction already in `controller.rs`
 //! and just binds a controller to a kinematic body. No fork changes.
+
+use crate::rapier::ffi::types::{world_mut, world_ref};
 
 use rapier3d::control::{
     CharacterAutostep, CharacterCollision, CharacterLength, KinematicCharacterController,
@@ -80,7 +82,7 @@ pub extern "C" fn character_body_create(
     translation: Vec3,
 ) -> u32 {
     ffi_guard(u32::MAX, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return u32::MAX;
         };
@@ -96,6 +98,10 @@ pub extern "C" fn character_body_create(
         let mut builder = RigidBodyBuilder::new(RigidBodyType::KinematicPositionBased);
         builder = builder.translation(Vector::new(translation.x, translation.y, translation.z));
         let body = world.inner.bodies.insert(builder.build());
+        world
+            .inner
+            .live_bodies
+            .insert(crate::rapier::ffi::pack_rigid_body_handle(body));
 
         // Insert a collider parented to the kinematic body so the character
         // participates in the dynamic world (kinematic-vs-dynamic contact is
@@ -139,7 +145,7 @@ pub extern "C" fn character_body_set_shape(
     shape: ShapeDesc,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -184,7 +190,7 @@ pub extern "C" fn character_body_move(
     dt: f64,
 ) -> EffectiveCharacterMovement {
     ffi_guard(EffectiveCharacterMovement::default(), || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return EffectiveCharacterMovement::default();
         };
@@ -216,15 +222,18 @@ pub extern "C" fn character_body_move(
             return EffectiveCharacterMovement::default();
         };
         let current = body_ref.translation();
-        // B3 移动载具承载：站立（零期望位移）时，探测脚下支撑碰撞体的
-        // kinematic 父体速度，把「平台速度 × dt」并入期望位移——KCC 的
-        // move_shape 自身不带地面参照系（standing-on-moving-platform 语义），
-        // 上游 Rapier 把承载留给宿主，我们在这里做（宿主零改动）。
-        // 平台在动而角色命令为零是最常见的 MC 场景（船/矿车/升降梯）。
+        // B3 moving-platform carrying: while standing (zero desired displacement), probe
+        // the velocity of the kinematic parent body of the collider underfoot and fold
+        // "platform velocity × dt" into the desired displacement — the KCC's move_shape
+        // carries no ground reference frame of its own (standing-on-moving-platform
+        // semantics); upstream Rapier leaves the carrying to the host, and we do it here
+        // (zero host changes).
+        // A moving platform with a zero character command is the most common MC scene
+        // (boat / minecart / elevator).
         let desired = {
             let n2 = desired.x * desired.x + desired.y * desired.y + desired.z * desired.z;
             if n2 < 1.0e-12 {
-                // 站立：并入平台承载位移（kinematic 父体速度 × dt）。
+                // Standing: fold in the platform carrying displacement (kinematic parent velocity × dt).
                 let carry = ground_carry_translation(world, current, dt);
                 vec3_to_rapier(desired) + carry
             } else {
@@ -275,12 +284,14 @@ pub extern "C" fn character_body_move(
     })
 }
 
-/// B3 地面承载探测：从角色当前脚下向下做一次短程球形投射，命中碰撞体
-/// 的父体若是 kinematic（位置/速度驱动平台），返回其线速度 × dt——站立
-/// 角色应随平台移动的位移。探测距离 1.2 m（60 Hz 下覆盖 5 m/s 平台的
-/// 单步 0.083 m 位移绰绰有余）。动态父体（被推的箱子）**不**承载——
-/// 那是 solve_impulses 的语义。查不到 / 无父体 / 非 kinematic 返回 ZERO
-/// （行为与旧实现一致，原方法不变）。
+/// B3 ground-carry probe: cast a short sphere downward from under the character's feet
+/// and, if the hit collider's parent body is kinematic (a position/velocity driven
+/// platform), return its linear velocity × dt — the displacement a standing character
+/// should move with the platform. The probe distance is 1.2 m (at 60 Hz that comfortably
+/// covers the 0.083 m single-step displacement of a 5 m/s platform). A dynamic parent body
+/// (a pushed crate) does **not** carry — that is solve_impulses' concern. No hit / no
+/// parent body / not kinematic returns ZERO (same behaviour as the old implementation,
+/// which is left unchanged).
 fn ground_carry_translation(world: &WorldHandle, current: Vector, dt: f64) -> Vector {
     use rapier3d::parry::query::details::ShapeCastOptions;
     use rapier3d::prelude::{Ball, Pose};
@@ -328,7 +339,7 @@ fn ground_carry_translation(world: &WorldHandle, current: Vector, dt: f64) -> Ve
 #[unsafe(no_mangle)]
 pub extern "C" fn character_body_set_up(world: *mut WorldHandle, id: u32, up: Vec3) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -354,7 +365,7 @@ pub extern "C" fn character_body_set_offset_absolute(
     offset: f64,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -387,7 +398,7 @@ pub extern "C" fn character_body_set_offset_relative(
     offset: f64,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -424,7 +435,7 @@ pub extern "C" fn character_body_set_autostep(
     include_dynamic_bodies: Bool,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -468,7 +479,7 @@ pub extern "C" fn character_body_set_snap_to_ground(
     distance: f64,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -506,7 +517,7 @@ pub extern "C" fn character_body_set_slope_angles(
     min_slide_angle: f64,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -532,7 +543,7 @@ pub extern "C" fn character_body_set_slope_angles(
 #[unsafe(no_mangle)]
 pub extern "C" fn character_body_set_slide(world: *mut WorldHandle, id: u32, slide: Bool) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -551,7 +562,7 @@ pub extern "C" fn character_body_set_slide(world: *mut WorldHandle, id: u32, sli
 #[unsafe(no_mangle)]
 pub extern "C" fn character_body_is_grounded(world: *const WorldHandle, id: u32) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -570,7 +581,7 @@ pub extern "C" fn character_body_is_grounded(world: *const WorldHandle, id: u32)
 #[unsafe(no_mangle)]
 pub extern "C" fn character_body_is_sliding_down_slope(world: *const WorldHandle, id: u32) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -597,7 +608,7 @@ pub extern "C" fn character_body_is_sliding_down_slope(world: *const WorldHandle
 #[unsafe(no_mangle)]
 pub extern "C" fn character_body_is_on_ground(world: *const WorldHandle, id: u32) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -626,7 +637,7 @@ pub extern "C" fn character_body_is_on_ground(world: *const WorldHandle, id: u32
 #[unsafe(no_mangle)]
 pub extern "C" fn character_body_collision_count(world: *const WorldHandle, id: u32) -> u32 {
     ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return 0;
         };
@@ -652,7 +663,7 @@ pub extern "C" fn character_body_get_collision(
     index: u32,
 ) -> crate::rapier::ffi::CharacterCollision {
     ffi_guard(crate::rapier::ffi::CharacterCollision::default(), || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return crate::rapier::ffi::CharacterCollision::default();
         };
@@ -688,7 +699,7 @@ pub extern "C" fn character_body_get_collision(
 /// "pushes" crates/other rigid bodies. For each captured collision that was
 /// actually blocked (non-zero `translation_remaining`) against a dynamic body, we
 /// apply an impulse of `character_mass * remaining / dt` along the blocked
-/// direction — i.e. the momentum the character wanted to carry into the body.
+/// direction i.e. the momentum the character wanted to carry into the body.
 /// Rapier's own `solve_character_collision_impulses` only separates bodies, so the
 /// forward push is implemented here, with no fork changes. Call this after each
 /// move that reported contacts.
@@ -703,7 +714,7 @@ pub extern "C" fn character_body_solve_impulses(
     character_mass: f64,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -718,7 +729,6 @@ pub extern "C" fn character_body_solve_impulses(
             );
             return Bool::FALSE;
         }
-        let _query_lock = world.inner.query_lock.write();
         // Transfer the character's intended (blocked) momentum to the dynamic bodies
         // it is pushing into. rapier's own `solve_character_collision_impulses` only
         // applies a *separating* impulse (it zeroes any push along the contact normal
@@ -774,7 +784,7 @@ pub extern "C" fn character_body_set_apply_impulses_to_dynamic_bodies(
     enabled: Bool,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -808,7 +818,7 @@ pub extern "C" fn character_body_move_with_terrain(
     dt: f64,
 ) -> EffectiveCharacterMovement {
     ffi_guard(EffectiveCharacterMovement::default(), || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return EffectiveCharacterMovement::default();
         };
@@ -918,7 +928,7 @@ pub extern "C" fn character_body_move_with_terrain(
 #[unsafe(no_mangle)]
 pub extern "C" fn character_body_destroy(world: *mut WorldHandle, id: u32) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -957,7 +967,7 @@ pub extern "C" fn character_body_get_translation(
     out: *mut Vec3,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };

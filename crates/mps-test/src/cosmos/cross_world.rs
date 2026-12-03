@@ -1,16 +1,16 @@
-//! E2：cosmos ↔ mps-core 双世界一致性抽查。
+//! E2: cross-check of consistency between the cosmos and mps-core worlds.
 //!
-//! 两个世界共享同一套 f64 数值域，但重力语义不同：cosmos 用天体引力模型
-//! （celestial_acceleration，含椭球/J2），mps-core 用均匀重力向量
-//! （world_create 的 gravity 参数）。本文件抽查两者的**对接契约**：
+//! Both worlds share the same f64 numeric domain but differ in gravity semantics: cosmos uses the celestial gravity model
+//! (celestial_acceleration, including ellipsoid/J2) while mps-core uses a uniform gravity vector
+//! (the gravity argument of world_create). This file spot-checks the **interface contract** between them:
 //!
-//! 1. 常量一致性：cosmos 表面重力值 GM/R² 与 mps-core 宿主常配的
-//!    9.81 m/s² 在 1% 内（宿主从 cosmos 取数值或手配 9.81 都不失真）；
-//! 2. 短程轨迹一致性：同一颗球，cosmos 世界（表面自由落体）与 mps-core
-//!    世界（gravity = 解析 GM/R²）步进相同的 dt 序列，位置差在 J2/椭球
-//!    模型偏差（~0.35% 离心 + ~0.1% J2）以内；
-//! 3. dt 语义一致性：两个世界的 step(dt) 都是「整步推进 dt」，同步器
-//!    （宿主把 cosmos 卫星位置写入 mps-core 刚体）在同 dt 下不会漂移。
+//! 1. constant consistency: the cosmos surface gravity GM/R^2 stays within 1% of the 9.81 m/s^2
+//!    a host usually configures for mps-core (so taking the value from cosmos or hard-coding 9.81 both work);
+//! 2. short-range trajectory consistency: the same ball, in a cosmos world (free fall from the surface) and in an mps-core
+//!    world (gravity = the analytic GM/R^2), advances through the same dt sequence and the position difference stays inside the J2/ellipsoid
+//!    model deviation (~0.35% centrifugal + ~0.1% J2);
+//! 3. dt semantics consistency: step(dt) in both worlds means "advance the whole step by dt", so a synchroniser
+//!    (the host writing cosmos satellite positions into mps-core rigid bodies) does not drift under the same dt.
 
 #[cfg(test)]
 mod tests {
@@ -31,7 +31,7 @@ mod tests {
         }
     }
 
-    /// 断言 1：cosmos 表面重力与宿主常配 9.81 的偏差 < 1%。
+    /// Assertion 1: the cosmos surface gravity deviates from the host's usual 9.81 by < 1%.
     #[test]
     fn cosmos_surface_gravity_matches_host_constant() {
         let g = EARTH.gm / (EARTH.equatorial_radius * EARTH.equatorial_radius);
@@ -41,10 +41,10 @@ mod tests {
         );
     }
 
-    /// 断言 2：短程自由落体轨迹一致性（cosmos 引力模型 vs 均匀重力）。
+    /// Assertion 2: short-range free-fall trajectory consistency (cosmos gravity model vs uniform gravity).
     #[test]
     fn free_fall_trajectories_agree_across_worlds() {
-        // cosmos：地球表面上方 100 m 静止释放（Verlet，1 子步）。
+        // cosmos: released from rest 100 m above the Earth's surface (Verlet, 1 substep).
         let mut cosmos = CosmosWorld::new(CosmosWorldConfig {
             orbit_integration: OrbitIntegration::Verlet,
             ..Default::default()
@@ -59,8 +59,8 @@ mod tests {
             1.0,
         ));
 
-        // mps-core：均匀重力 = 解析 GM/R²（取与 cosmos 相同的量值基准，
-        // 排除模型差异后对照步进器本身）。
+        // mps-core: uniform gravity = the analytic GM/R^2 (the same magnitude basis as cosmos,
+        // so that with the model difference removed the integrator itself is compared).
         let g = EARTH.gm / (r0 * r0);
         let core = CoreWorld(world_create(Vec3 {
             x: -g,
@@ -91,22 +91,22 @@ mod tests {
             .unwrap()
             .translation();
 
-        // cosmos 沿 -x 落，core 沿 -x 落：位置 x 分量直接对照（cosmos 从
-        // r0 起步，core 从 100 起步——把 cosmos 位移折算到同一坐标）。
+        // cosmos falls along -x and core falls along -x: the x components are compared directly (cosmos starts at
+        // r0 and core at 100 -- the cosmos displacement is mapped onto the same coordinate).
         let cosmos_drop = r0 - cst.position.x;
         let core_drop = 100.0 - cpos.x;
         let rel = ((cosmos_drop - core_drop) / core_drop).abs();
-        // 5 s 落体 ~122 m；J2+椭球模型 vs 点质量偏差 ~0.5% 内。
+        // 5 s of free fall covers ~122 m; the J2+ellipsoid model deviates from point mass by less than ~0.5%.
         assert!(
             rel < 0.005,
             "cross-world free-fall disagreement {rel:.4} exceeds 0.5%: cosmos={cosmos_drop:.4} core={core_drop:.4}"
         );
     }
 
-    /// 断言 3：dt 语义一致——两个世界的 step 都是「整步推进 dt」。
+    /// Assertion 3: the dt semantics agree -- step in both worlds means "advance the whole step by dt".
     #[test]
     fn step_dt_semantics_match() {
-        // 各步进 10 步 × 0.5 s：均匀重力下位移 = ½·g·t²（解析）。
+        // Advance 10 steps of 0.5 s each: under uniform gravity the displacement is 0.5*g*t^2 (analytic).
         let g = 9.81;
         let core = CoreWorld(world_create(Vec3 {
             x: -g,
@@ -128,8 +128,8 @@ mod tests {
             .unwrap()
             .translation();
         let expected = 0.5 * g * 5.0 * 5.0;
-        // 半隐式/子步积分的离散误差在 3% 内即视为「整步推进 dt」语义成立
-        // （连续极限 ½gt²，观测 ~125.7，超调 2.5% 来自子步离散）。
+        // A discrete error under 3% from semi-implicit/substep integration counts as "advance the whole step by dt"
+        // (the continuum limit is 0.5*g*t^2, observed ~125.7; the 2.5% overshoot comes from substep discretisation).
         assert!(
             ((100.0 - pos.x).abs() - expected).abs() / expected < 0.03,
             "10x dt=0.5 steps must match 5 s free fall within 3%: {} vs {expected:.3}",

@@ -1,11 +1,11 @@
-//! Chen-Ning Yang (杨振宁) —— 贡献目录与公式实现。
+//! Chen-Ning Yang — contribution catalogue and formula implementations.
 //!
-//! 本文件收录该科学家的里程碑式贡献，并承载其名下的公式实现。
-//! 不引入 Rapier / `WorldHandle`。
+//! This file collects this scientist's milestone contributions and hosts the formula implementations under their name.
+//! It does not touch Rapier / `WorldHandle`.
 
 use super::ScientistRecord;
 
-/// 本科学家的贡献记录。
+/// Contribution record of this scientist.
 #[allow(dead_code)]
 pub const SCIENTIST: ScientistRecord = ScientistRecord {
     id: "chen_ning_yang",
@@ -18,12 +18,12 @@ pub const SCIENTIST: ScientistRecord = ScientistRecord {
     key_constants: "g",
 };
 
-/// 该科学家名下的公式实现。
+/// Formula implementations under this scientist's name.
 pub mod formulas {
 
-    /// 普朗克常数 h = 6.62607015e-34 J·s（2019 SI 精确值）。
-    pub const PLANCK: f64 = 6.626_070_15e-34;
-    /// 元电荷 e = 1.602176634e-19 C（2019 SI 精确值）。
+    /// Planck constant h = 6.62607015e-34 J·s (2019 SI exact value).
+    pub const PLANCK: f64 = crate::constants::H_PLANCK;
+    /// Elementary charge e = 1.602176634e-19 C (2019 SI exact value).
     pub const E_CHARGE: f64 = 1.602_176_634e-19;
 
     /// Yang–Mills non-Abelian gauge coupling strength `g`.

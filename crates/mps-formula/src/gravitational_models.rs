@@ -258,10 +258,11 @@ pub fn spherical_harmonics_acceleration(
     }
 }
 
-/// [`spherical_harmonics_acceleration`] 的 checked 变体：显式暴露"天体内部"
-/// 的静默截断——`|position| < 1 m`（原点母点，无物理意义）时返回
-/// [`FormulaError::OutOfDomain`] 而不是静默零矢量；球谐输入非有限或
-/// `ref_radius` 非正同样显式报错。正常轨道高度下与原函数逐位一致。
+/// Checked variant of [`spherical_harmonics_acceleration`]: it exposes explicitly the silent
+/// truncation for "inside the body" — for `|position| < 1 m` (the origin singularity, physically
+/// meaningless) it returns [`FormulaError::OutOfDomain`] instead of a silent zero vector; non-finite
+/// spherical-harmonic input or a non-positive `ref_radius` also raises an explicit error. At normal
+/// orbital altitudes it is bit-identical to the original function.
 pub fn spherical_harmonics_acceleration_checked(
     position: Vec3,
     body: &CelestialBody,

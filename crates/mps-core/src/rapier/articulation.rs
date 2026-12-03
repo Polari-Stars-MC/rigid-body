@@ -1,21 +1,21 @@
-//! Articulated bodies — kinematic chains of rigid links driven by revolute
+//! Articulated bodies kinematic chains of rigid links driven by revolute
 //! joint motors (composition layer).
 //!
 //! An **articulation body** is a serial chain of ball rigid bodies strung along
 //! a straight line, where each consecutive pair is connected by a revolute
 //! impulse joint with a position motor (`RevoluteJointBuilder::motor_position`).
 //! Like `soft_chain_create` / `cloth` / `rope` this module *composes* existing
-//! primitives — no new physics, no SoA boundary touched:
+//! primitives no new physics, no SoA boundary touched:
 //!
-//! * **Links** — dynamic rigid bodies (ball colliders, `additional_mass`),
+//! * **Links** dynamic rigid bodies (ball colliders, `additional_mass`),
 //!   laid out at `base + dir · i · spacing`.
-//! * **Joints** — revolute about `joint_axis`, anchors at the shared boundary
+//! * **Joints** revolute about `joint_axis`, anchors at the shared boundary
 //!   between neighbouring balls (`dir · spacing/2` on both local frames).
-//! * **Servo springs** — the joints are *multibody* joints (rapier's
+//! * **Servo springs** the joints are *multibody* joints (rapier's
 //!   `MultibodyJointSet`, not impulse joints); each carries an implicit
 //!   backward-Euler joint spring toward `target[i]` (`set_spring`), which is
 //!   unconditionally stable even on low-inertia links (an explicit position
-//!   motor injects energy and explodes — the fork's `Multibody` docs call this
+//!   motor injects energy and explodes —the fork's `Multibody` docs call this
 //!   out explicitly). Targets default to `0` when the caller passes fewer
 //!   entries than joints; runtime retargeting via
 //!   `articulation_body_set_joint_target` edits the spring's rest position.
@@ -23,6 +23,8 @@
 //! Everything else is inherited from the rigid-body surface: link handles
 //! (`articulation_body_link_handle`) work with the existing `rigid_body_*`,
 //! `aero_*`, `fluid_*` and force FFI exactly like any other rigid body.
+
+use crate::rapier::ffi::types::{world_mut, world_ref};
 
 use crate::rapier::error::{
     ERR_INVALID_ARGUMENT, ERR_NOT_FOUND, ERR_NULL_POINTER, clear_error, ffi_guard, set_error,
@@ -67,7 +69,7 @@ fn rollback_articulation(
 /// `dir` is the chain direction (normalised internally), `joint_axis` the
 /// local-space rotation axis of every revolute joint (must not be parallel to
 /// `dir` — a perpendicular axis gives a planar arm). `target_angles` may be
-/// null or shorter than `link_count − 1`; missing targets default to `0`.
+/// null or shorter than `link_count - 1`; missing targets default to `0`.
 ///
 /// # Safety
 ///
@@ -88,7 +90,7 @@ pub extern "C" fn articulation_body_create(
     damping: f64,
 ) -> u32 {
     ffi_guard(u32::MAX, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "articulation_body_create: world is null");
             return u32::MAX;
         };
@@ -172,6 +174,10 @@ pub extern "C" fn articulation_body_create(
                 .translation(pos)
                 .build();
             let handle = world.inner.bodies.insert(rb);
+            world
+                .inner
+                .live_bodies
+                .insert(crate::rapier::ffi::pack_rigid_body_handle(handle));
             let col = ColliderBuilder::ball(link_radius).density(0.0).build();
             world
                 .inner
@@ -248,7 +254,7 @@ pub extern "C" fn articulation_body_link_handle(
     link_index: u32,
 ) -> u64 {
     ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(
                 ERR_NULL_POINTER,
                 "articulation_body_link_handle: world is null",
@@ -283,7 +289,7 @@ pub extern "C" fn articulation_body_link_handle(
 #[unsafe(no_mangle)]
 pub extern "C" fn articulation_body_link_count(world: *const WorldHandle, id: u32) -> u32 {
     ffi_guard(u32::MAX, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(
                 ERR_NULL_POINTER,
                 "articulation_body_link_count: world is null",
@@ -315,7 +321,7 @@ pub extern "C" fn articulation_body_set_joint_target(
     target_angle: f64,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(
                 ERR_NULL_POINTER,
                 "articulation_body_set_joint_target: world is null",

@@ -11,7 +11,7 @@
 //! zonal harmonics J2–J6, and low-degree spherical-harmonic coefficients
 //! for use with [`super::gravitational_models`].
 
-use crate::error::ffi_guard;
+use crate::error::{ERR_NOT_FOUND, ERR_UNSUPPORTED, clear_error, ffi_guard, set_error};
 use crate::ffi::{Bool, Vec3};
 
 // ---------------------------------------------------------------------------
@@ -19,13 +19,13 @@ use crate::ffi::{Bool, Vec3};
 // ---------------------------------------------------------------------------
 
 /// Newtonian gravitational constant (m³·kg⁻¹·s⁻²) — CODATA 2018
-pub const G: f64 = 6.67430e-11;
+pub const G: f64 = crate::constants::G;
 
 /// Astronomical Unit (m) — IAU 2012 Resolution B2
-pub const AU: f64 = 149_597_870_700.0;
+pub const AU: f64 = crate::constants::AU;
 
 /// Speed of light (m·s⁻¹) — exact (SI 1983)
-pub const C: f64 = 299_792_458.0;
+pub const C: f64 = crate::constants::C;
 
 // ---------------------------------------------------------------------------
 // CelestialBody struct
@@ -731,12 +731,24 @@ pub extern "C" fn celestial_get_sh_coeffs(
     capacity: u32,
 ) -> u32 {
     ffi_guard(0, || {
-        let id = match celestial_body_id_from_u32(body_id) {
-            Some(id) => id,
-            None => return 0,
+        let Some(id) = celestial_body_id_from_u32(body_id) else {
+            set_error(ERR_NOT_FOUND, "celestial_get_sh_coeffs: unknown body id");
+            return 0;
         };
         let body = get_celestial_body(id);
-        let count = capacity.min(body.c_coeffs.len() as u32);
+        if body.c_coeffs.is_empty() || body.s_coeffs.is_empty() {
+            // Every body ships empty tables today. Returning 0 with ERR_OK made
+            // "no data compiled in" indistinguishable from "this body has no
+            // harmonics", and a caller cannot tell the difference.
+            set_error(
+                ERR_UNSUPPORTED,
+                "celestial_get_sh_coeffs: spherical-harmonic coefficients are not populated",
+            );
+            return 0;
+        }
+        // Both buffers are written with the same count, so it has to fit in both
+        // tables; deriving it from `c_coeffs` alone could panic in the S copy.
+        let count = capacity.min(body.c_coeffs.len().min(body.s_coeffs.len()) as u32);
         if !c_coeffs_out.is_null() {
             let Some(dst) = crate::ffi::formula_result(unsafe {
                 crate::ffi::checked_output_slice(c_coeffs_out, count as usize, "c_coeffs_out")
@@ -753,6 +765,7 @@ pub extern "C" fn celestial_get_sh_coeffs(
             };
             dst.copy_from_slice(&body.s_coeffs[..count as usize]);
         }
+        clear_error();
         count
     })
 }
@@ -766,11 +779,23 @@ pub extern "C" fn celestial_get_sh_coeffs(
 #[unsafe(no_mangle)]
 pub extern "C" fn celestial_get_sh_coeff_count(body_id: u32) -> u32 {
     ffi_guard(0, || {
-        let id = match celestial_body_id_from_u32(body_id) {
-            Some(id) => id,
-            None => return 0,
+        let Some(id) = celestial_body_id_from_u32(body_id) else {
+            set_error(
+                ERR_NOT_FOUND,
+                "celestial_get_sh_coeff_count: unknown body id",
+            );
+            return 0;
         };
-        get_celestial_body(id).c_coeffs.len() as u32
+        let coefficients = get_celestial_body(id).c_coeffs.len();
+        if coefficients == 0 {
+            set_error(
+                ERR_UNSUPPORTED,
+                "celestial_get_sh_coeff_count: spherical-harmonic coefficients are not populated",
+            );
+            return 0;
+        }
+        clear_error();
+        coefficients as u32
     })
 }
 

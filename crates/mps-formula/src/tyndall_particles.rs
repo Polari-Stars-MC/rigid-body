@@ -1,57 +1,59 @@
-// ── 粒子 → 体积散射的耦合────────────────────────────────────────
+// ── Particle → volumetric-scattering coupling ───────────────────────
 //
-// 把 SPH 流体 / 颗粒介质的**粒子分布**转成光学量，让光柱随烟雾/尘埃流动而
-// 变化，而不是静态贴图。
+// Turns the **particle distribution** of an SPH fluid / granular medium into optical quantities,
+// so a light shaft changes as the smoke/dust flows instead of being a static texture.
 //
-// ## 数据流
+// ## Data flow
 //
 // ```text
-// rapier FluidWorld.particles   (pos, mass, density)     ← SPH 求解产出
-// rapier GranularWorld.particles(pos, mass, radius)      ← DEM 求解产出
-//          ↓ 本模块
-// 沿线采样的局部数密度 n(s)
+// rapier FluidWorld.particles   (pos, mass, density)     ← produced by the SPH solve
+// rapier GranularWorld.particles(pos, mass, radius)      ← produced by the DEM solve
+//          ↓ this module
+// local number density sampled along the ray n(s)
 //          ↓ tyndall::inscatter_along_ray
-// 累积散射亮度 L
+// accumulated scattered radiance L
 // ```
 //
-// ## 为什么数密度要从粒子分布重新算
+// ## Why the number density is recomputed from the particle distribution
 //
-// `FluidParticle.density` 是 SPH 的**质量密度**（kg/m³，Poly6 核求和），而散射
-// 需要的是**数密度**（个/m³）。两者差一个单颗粒质量：
+// `FluidParticle.density` is the SPH **mass density** (kg/m³, a Poly6 kernel sum), whereas
+// scattering needs a **number density** (particles/m³). The two differ by the single-particle mass:
 //
 // ```text
 // n = ρ / m_particle
 // ```
 //
-// 但 SPH 的 `density` 是**在粒子位置上**的核加权密度，直接用它在任意点上采样
-// 会有偏（粒子之间是空的）。所以这里提供一个**按位置查询的核加权数密度**：
-// 对查询点附近的粒子做距离加权求和，权重用 Poly6 核。
+// But the SPH `density` is a kernel-weighted density **at the particle positions**, so sampling it
+// directly at an arbitrary point is biased (the space between particles is empty). So a
+// **position-queryable kernel-weighted number density** is provided here: a distance-weighted sum
+// over the particles near the query point, using the Poly6 kernel.
 //
-// ## 一个必须说清的取舍
+// ## One trade-off that must be stated
 //
-// 真实的 SPH 粒子是**离散点**，它们之间的空间是空的。如果严格按粒子算，
-// 光柱会呈现"颗粒状斑点"而不是连续光柱。
+// Real SPH particles are **discrete points** and the space between them is empty. Computed
+// strictly from the particles, a light shaft would show "grainy speckle" instead of a continuous
+// beam.
 //
-// 现实里的烟雾之所以是连续介质，是因为粒子数极多（10⁶ 以上）。渲染时通常
-// 用**核平滑**把离散粒子抹成连续密度场 —— 本模块提供 `sample_number_density`
-// 就是这个用途。
+// Real smoke looks like a continuous medium because the particle count is enormous (above 10⁶).
+// Rendering usually applies **kernel smoothing** to smear discrete particles into a continuous
+// density field — that is exactly what `sample_number_density` is for here.
 
-/// 单个粒子的光学贡献参数。
+/// The optical contribution parameters of a single particle.
 ///
-/// 把"一个粒子有多大、多能散射"集中到一处，供 [`sample_number_density`] 与
-/// [`inscatter_through_particles`] 使用。
+/// Keeps "how big a particle is and how strongly it scatters" in one place, for
+/// [`sample_number_density`] and [`inscatter_through_particles`] to use.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ParticleOptics {
-    /// 单颗粒散射截面 `σ_sca`（m²）。
+    /// Single-particle scattering cross-section `σ_sca` (m²).
     pub sigma_sca: f64,
-    /// 单颗粒消光截面 `σ_ext`（m²），必须 `>= sigma_sca`。
+    /// Single-particle extinction cross-section `σ_ext` (m²), must be `>= sigma_sca`.
     pub sigma_ext: f64,
-    /// 单颗粒质量（kg），用于把 SPH 质量密度换算成数密度。
+    /// Single-particle mass (kg), used to convert the SPH mass density into a number density.
     pub mass: f64,
 }
 
 impl ParticleOptics {
-    /// 校验：`sigma_ext >= sigma_sca >= 0`、`mass > 0`，全为有限值。
+    /// Validation: `sigma_ext >= sigma_sca >= 0`, `mass > 0`, everything finite.
     pub fn is_valid(&self) -> bool {
         self.sigma_sca.is_finite()
             && self.sigma_ext.is_finite()
@@ -62,13 +64,14 @@ impl ParticleOptics {
     }
 }
 
-/// Poly6 核函数（SPH 标准核，用于把离散粒子抹成连续密度）。
+/// Poly6 kernel (the standard SPH kernel, used to smear discrete particles into a continuous density).
 ///
-/// `W(r, h) = (315 / (64π h⁹)) · (h² - r²)³`，`r < h` 时；否则 `0`。
+/// `W(r, h) = (315 / (64π h⁹)) · (h² - r²)³` for `r < h`; otherwise `0`.
 ///
-/// 选 Poly6 是因为**项目已有同款实现**（`fluid_sph_poly6_kernel`），保持物理
-/// 口径一致比换一个更"适合渲染"的核更重要 —— 否则同一个烟雾在求解器和渲染器
-/// 里的密度分布会对不上。
+/// Poly6 is chosen because **the project already has an implementation of it**
+/// (`fluid_sph_poly6_kernel`); keeping the physical convention identical matters more than
+/// switching to a kernel that is "nicer for rendering" — otherwise the same smoke would have
+/// mismatched density distributions in the solver and in the renderer.
 pub fn poly6_kernel(distance: f64, smoothing_radius: f64) -> Option<f64> {
     if !distance.is_finite() || !smoothing_radius.is_finite() {
         return None;
@@ -86,24 +89,25 @@ pub fn poly6_kernel(distance: f64, smoothing_radius: f64) -> Option<f64> {
     Some(315.0 / (64.0 * std::f64::consts::PI * h.powi(9)) * diff.powi(3))
 }
 
-/// 在查询点处按核加权估计**数密度**（个/m³）。
+/// Kernel-weighted estimate of the **number density** (particles/m³) at the query point.
 ///
-/// 对 `positions` 里每个粒子求 `W(|p - query|, h)`，求和后乘以总粒子数：
+/// For every particle in `positions` it evaluates `W(|p - query|, h)` and sums:
 ///
 /// ```text
 /// n(query) = Σ_i W(|p_i - query|, h)
 /// ```
 ///
-/// 注意这里**不需要除以质量** —— Poly6 核已归一化，`Σ W` 直接给出"单位体积内
-/// 有多少个粒子"的估计。若用 SPH 质量密度 `ρ`，则 `n = ρ / m_particle`。
+/// Note that **no division by mass is needed** — the Poly6 kernel is already normalised, so `Σ W`
+/// directly estimates "how many particles are in a unit volume". When starting from the SPH mass
+/// density `ρ`, use `n = ρ / m_particle`.
 ///
 /// # Parameters
-/// * `positions` 粒子位置，`[(x, y, z); N]` 形式
-/// * `query` 查询点
-/// * `smoothing_radius` 核半径 `h`
+/// * `positions` particle positions, as `[(x, y, z); N]`
+/// * `query` query point
+/// * `smoothing_radius` kernel radius `h`
 ///
 /// # Returns
-/// `Some(n)`；`h <= 0` 或含非有限值时 `None`。
+/// `Some(n)`; `None` when `h <= 0` or a value is non-finite.
 pub fn sample_number_density(
     positions: &[[f64; 3]],
     query: [f64; 3],
@@ -129,18 +133,18 @@ pub fn sample_number_density(
     Some(sum)
 }
 
-/// 把 SPH 的**质量密度**换算成**数密度**。
+/// Convert the SPH **mass density** into a **number density**.
 ///
 /// ```text
 /// n = ρ / m_particle
 /// ```
 ///
-/// `FluidParticle.density` 就是 `ρ`（Poly6 核加权质量密度）。这个换算是
-/// [`sample_number_density`] 的替代路径：如果宿主直接读求解器算好的
-/// `density`，用这个函数比重新扫粒子快得多（O(1) vs O(N)）。
+/// `FluidParticle.density` is `ρ` (the Poly6 kernel-weighted mass density). This conversion is an
+/// alternative route to [`sample_number_density`]: when the host already has the solver's `density`
+/// it is far cheaper than rescanning the particles (O(1) vs O(N)).
 ///
 /// # Returns
-/// `Some(n)`；`mass <= 0` 或非有限时 `None`。
+/// `Some(n)`; `None` when `mass <= 0` or non-finite.
 pub fn number_density_from_mass_density(mass_density: f64, particle_mass: f64) -> Option<f64> {
     if !mass_density.is_finite() || !particle_mass.is_finite() {
         return None;
@@ -151,31 +155,33 @@ pub fn number_density_from_mass_density(mass_density: f64, particle_mass: f64) -
     Some(mass_density / particle_mass)
 }
 
-/// 沿视线穿过粒子云的单次散射累积亮度。
+/// Accumulated single-scattering radiance along a line of sight through a particle cloud.
 ///
-/// 在 `[origin, origin + direction·length]` 上均匀取 `steps` 个采样点，每个点用
-/// [`sample_number_density`] 求局部数密度，再按 Beer–Lambert 累积：
+/// `steps` sample points are taken uniformly over `[origin, origin + direction·length]`; each point
+/// gets its local number density from [`sample_number_density`] and Beer–Lambert accumulation is
+/// applied:
 ///
 /// ```text
 /// L = Σ_k  T(s_k) · σ_sca · n(s_k) · p(θ) · I_light · Δs
 /// T(s_k) = exp(-σ_ext · Σ_{j<k} n(s_j) · Δs)
 /// ```
 ///
-/// 这与 [`crate::tyndall::inscatter_along_ray`] 的区别：后者的数密度是**常数**，
-/// 这里每步都从粒子分布**重新采样**，所以能表现烟雾的浓淡变化。
+/// The difference from [`crate::tyndall::inscatter_along_ray`]: there the number density is
+/// **constant**, whereas here it is **resampled** from the particle distribution at every step, so
+/// the varying thickness of the smoke is reproduced.
 ///
 /// # Parameters
-/// * `positions` / `optics` 粒子云
-/// * `origin` 视线起点
-/// * `direction` 视线方向（**必须已归一化**）
-/// * `length` 视线长度
-/// * `smoothing_radius` 核半径 `h`
-/// * `phase` 相函数在该散射角的值
-/// * `light_intensity` 入射光强度
-/// * `steps` 采样段数，`>= 1`
+/// * `positions` / `optics` the particle cloud
+/// * `origin` ray origin
+/// * `direction` ray direction (**must already be normalised**)
+/// * `length` ray length
+/// * `smoothing_radius` kernel radius `h`
+/// * `phase` the phase function at that scattering angle
+/// * `light_intensity` incident light intensity
+/// * `steps` number of sample segments, `>= 1`
 ///
 /// # Returns
-/// `Some(亮度)`；参数非法时 `None`。
+/// `Some(radiance)`; `None` when the parameters are invalid.
 #[allow(clippy::too_many_arguments)]
 pub fn inscatter_through_particles(
     positions: &[[f64; 3]],
@@ -202,7 +208,7 @@ pub fn inscatter_through_particles(
     if length < 0.0 || phase < 0.0 || light_intensity < 0.0 || steps == 0 {
         return None;
     }
-    // 方向必须归一化：否则 Δs 的物理长度错了，整条积分都失真。
+    // The direction must be normalised: otherwise the physical length of Δs is wrong and the whole integral is distorted.
     let norm =
         (direction[0] * direction[0] + direction[1] * direction[1] + direction[2] * direction[2])
             .sqrt();
@@ -220,7 +226,7 @@ pub fn inscatter_through_particles(
     let mut sum = 0.0;
 
     for k in 0..steps {
-        // 段中点采样，与 `inscatter_along_ray` 的中点法一致。
+        // Sample at the segment midpoint, consistent with the midpoint method in `inscatter_along_ray`.
         let t = (k as f64 + 0.5) * ds;
         let q = [
             origin[0] + direction[0] * t,
@@ -229,11 +235,11 @@ pub fn inscatter_through_particles(
         ];
         let n = sample_number_density(positions, q, smoothing_radius)?;
 
-        // Beer–Lambert：先乘透射率再累加本段贡献。
+        // Beer–Lambert: multiply by the transmittance first, then accumulate this segment's contribution.
         sum += trans * n * scattered * ds;
-        // 本段造成的衰减。
+        // The attenuation caused by this segment.
         trans *= (-optics.sigma_ext * n * ds).exp();
-        // 完全衰减后后面的段落不再有贡献，提前退出（省 O(N·steps) 的采样）。
+        // Once everything is attenuated, later segments cannot contribute, so exit early (saving the O(N·steps) sampling).
         if trans < 1e-12 {
             break;
         }
@@ -241,10 +247,10 @@ pub fn inscatter_through_particles(
     Some(sum)
 }
 
-/// 估算粒子云的**包围盒**（渲染层做视锥剔除用）。
+/// Estimate the **bounding box** of a particle cloud (for render-layer frustum culling).
 ///
 /// # Returns
-/// `Some((min, max))`；粒子为空或含非有限值不足以构成包围盒时 `None`。
+/// `Some((min, max))`; `None` when there are no particles or non-finite values make the box meaningless.
 pub fn particle_cloud_bounds(positions: &[[f64; 3]]) -> Option<([f64; 3], [f64; 3])> {
     let mut min = [f64::INFINITY; 3];
     let mut max = [f64::NEG_INFINITY; 3];
@@ -265,52 +271,53 @@ pub fn particle_cloud_bounds(positions: &[[f64; 3]]) -> Option<([f64; 3], [f64; 
     }
     if any { Some((min, max)) } else { None }
 }
-// ── 空间加速：均匀网格───────────────────────────────────────────
+// ── Spatial acceleration: uniform grid ──────────────────────────────
 //
-// `sample_number_density` 是 O(N) 的：每个查询点扫全部粒子。在
-// `inscatter_through_particles` 里被调用 `steps` 次，总复杂度 `O(steps·N)`。
+// `sample_number_density` is O(N): every query scans all particles. Inside
+// `inscatter_through_particles` it is called `steps` times, for a total cost of `O(steps·N)`.
 //
-// 对 `steps = 128`、`N = 10⁶` 是 1.28 亿次核求值/帧，不可接受。
+// For `steps = 128` and `N = 10⁶` that is 128 million kernel evaluations per frame, which is
+// unacceptable.
 //
-// ## 为什么用均匀网格而不是 k-d tree / BVH
+// ## Why a uniform grid rather than a k-d tree / BVH
 //
-// SPH 的核半径 `h` 是**常数**，所有查询都是"固定半径邻域"。这个前提下均匀
-// 网格是最优结构：
+// The SPH kernel radius `h` is a **constant**, so every query is a "fixed-radius neighbourhood".
+// Under that premise the uniform grid is the optimal structure:
 //
-// * 建网格 `O(N)`
-// * 查询只扫所在格 + 26 个邻居
-// * k-d tree 需要 `O(N log N)` 建树且每帧重建，对固定半径反而更慢
+// * building the grid is `O(N)`
+// * a query scans only its own cell + the 26 neighbours
+// * a k-d tree needs `O(N log N)` to build and is rebuilt every frame, so it is actually slower for a fixed radius
 //
-// ## 格子尺寸的选择
+// ## Choosing the cell size
 //
-// `cell_size = h`：查询点最多跨 2 个格，所以只需扫 3×3×3 = 27 个邻居。
-// 如果 `cell_size < h`，邻居数会增加；如果 `> h`，单格粒子数会增加。`= h`
-// 是平衡点。
+// `cell_size = h`: a query point spans at most 2 cells, so only 3×3×3 = 27 neighbours are scanned.
+// With `cell_size < h` the neighbour count grows; with `> h` the particle count per cell grows.
+// `= h` is the balance point.
 
-/// 均匀网格索引。
+/// Uniform-grid index.
 ///
-/// 由 [`UniformGrid::build`] 从粒子位置构建，随后可用 [`UniformGrid::number_density`]
-/// 做 `O(k)` 查询。
+/// Built from the particle positions by [`UniformGrid::build`], after which
+/// [`UniformGrid::number_density`] gives `O(k)` queries.
 pub struct UniformGrid {
-    /// 格子边长（取核半径 `h`）。
+    /// Cell edge length (the kernel radius `h`).
     cell_size: f64,
-    /// 每个格子的粒子索引。
+    /// The particle indices of each cell.
     cells: std::collections::HashMap<(i64, i64, i64), Vec<u32>>,
-    /// 粒子位置（与索引对齐）。
+    /// Particle positions (aligned with the indices).
     positions: Vec<[f64; 3]>,
-    /// 参与建网格的有效粒子数。
+    /// Number of valid particles that went into the grid.
     count: usize,
 }
 
 impl UniformGrid {
-    /// 从粒子位置构建网格。
+    /// Build the grid from the particle positions.
     ///
-    /// `smoothing_radius` 作为格子边长。非有限位置的粒子被**跳过**（与
-    /// `sample_number_density` 的容错行为一致），但仍保留在 `positions` 里以
-    /// 保持索引对齐 —— 它们只是永远不会被查询命中。
+    /// `smoothing_radius` is used as the cell edge length. Particles with non-finite positions are
+    /// **skipped** (same tolerance as `sample_number_density`) but are kept in `positions` so the
+    /// indices stay aligned — they simply can never be hit by a query.
     ///
     /// # Returns
-    /// `Some(grid)`；`h <= 0` 或非有限时 `None`。
+    /// `Some(grid)`; `None` when `h <= 0` or non-finite.
     pub fn build(positions: &[[f64; 3]], smoothing_radius: f64) -> Option<Self> {
         if !smoothing_radius.is_finite() || smoothing_radius <= 0.0 {
             return None;
@@ -334,17 +341,17 @@ impl UniformGrid {
         })
     }
 
-    /// 有效粒子数（跳过非有限的）。
+    /// Number of valid particles (non-finite ones skipped).
     pub fn len(&self) -> usize {
         self.count
     }
 
-    /// 是否为空。
+    /// Whether the grid is empty.
     pub fn is_empty(&self) -> bool {
         self.count == 0
     }
 
-    /// 格子数（用于观察粒子分布的离散程度）。
+    /// Number of cells (useful for observing how clustered the particle distribution is).
     pub fn cell_count(&self) -> usize {
         self.cells.len()
     }
@@ -357,10 +364,11 @@ impl UniformGrid {
         )
     }
 
-    /// 在查询点处按核加权估计数密度（`O(k)`，`k` 为邻域粒子数）。
+    /// Kernel-weighted number-density estimate at the query point (`O(k)`, where `k` is the number of particles in the neighbourhood).
     ///
-    /// 与 [`sample_number_density`] **逐位相同**（同样的 Poly6 核、同样的跳过
-    /// 非有限粒子规则），只是查询范围从全部粒子缩到 27 个邻居格。
+    /// **Bit-identical** to [`sample_number_density`] (same Poly6 kernel, same rule for skipping
+    /// non-finite particles); only the search range shrinks from all particles to 27 neighbouring
+    /// cells.
     pub fn number_density(&self, query: [f64; 3], smoothing_radius: f64) -> Option<f64> {
         if !smoothing_radius.is_finite() || smoothing_radius <= 0.0 {
             return None;
@@ -368,7 +376,7 @@ impl UniformGrid {
         if !query.iter().all(|v| v.is_finite()) {
             return None;
         }
-        // 格子尺寸必须与建网格时一致，否则邻居偏移会算错。
+        // The cell size must match the one used when building the grid, otherwise the neighbour offsets are computed wrongly.
         if (smoothing_radius - self.cell_size).abs() > 1e-12 {
             return None;
         }
@@ -396,12 +404,12 @@ impl UniformGrid {
     }
 }
 
-/// 沿视线穿过粒子云的分通道/标量无关的**加速版**单次散射积分。
+/// Accelerated single-scattering integral along a line of sight through a particle cloud (channel-agnostic / scalar).
 ///
-/// 与 [`inscatter_through_particles`] 同一个物理模型，但用 [`UniformGrid`] 把
-/// 每步的密度查询从 `O(N)` 降到 `O(k)`。
+/// The same physical model as [`inscatter_through_particles`], but a [`UniformGrid`] brings each
+/// step's density query from `O(N)` down to `O(k)`.
 ///
-/// 总复杂度 `O(N + steps·k)` 而不是 `O(steps·N)`。
+/// Total cost `O(N + steps·k)` instead of `O(steps·N)`.
 #[allow(clippy::too_many_arguments)]
 pub fn inscatter_through_particles_accelerated(
     positions: &[[f64; 3]],
@@ -414,8 +422,8 @@ pub fn inscatter_through_particles_accelerated(
     light_intensity: f64,
     steps: u32,
 ) -> Option<f64> {
-    // 粒子少的时候建网格不划算（HashMap 开销 > 直接扫）。
-    // 经验阈值：单步要扫的粒子数少于 64 时直接走朴素路径。
+    // With few particles, building the grid is not worth it (HashMap overhead > a direct scan).
+    // Rule of thumb: go naive when a single step would scan fewer than 64 particles.
     const GRID_THRESHOLD: usize = 64;
     if positions.len() < GRID_THRESHOLD {
         return inscatter_through_particles(
@@ -445,8 +453,8 @@ pub fn inscatter_through_particles_accelerated(
     )
 }
 
-/// 用给定的网格做积分。抽出来让加速版与朴素版共享累积逻辑（测试里也用它验证
-/// 两条路径一致）。
+/// Integrate using the given grid. Extracted so the accelerated and naive versions share the
+/// accumulation logic (the tests also use it to verify the two paths agree).
 #[allow(clippy::too_many_arguments)]
 fn inscatter_with_sampler(
     grid: &UniformGrid,

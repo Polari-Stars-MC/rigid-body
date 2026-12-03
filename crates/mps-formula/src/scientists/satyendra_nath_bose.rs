@@ -1,12 +1,12 @@
-//! Satyendra Nath Bose —— 贡献目录与公式实现。
+//! Satyendra Nath Bose — contribution catalogue and formula implementations.
 //!
-//! 本文件收录该科学家的里程碑式贡献,并承载其名下的公式实现
-//! (从原 `mps-formula` 域模块迁移而来;实在此,域模块仅作
-//! `pub use` 重导出以保持 FFI/ABI 不变)。不引入 Rapier / `WorldHandle`。
+//! This file collects this scientist's milestone contributions and hosts the formula implementations under their name
+//! (migrated from the original `mps-formula` domain modules; the implementations live here, and the domain module only
+//! re-exports them with `pub use` so the FFI/ABI is unchanged). It does not touch Rapier / `WorldHandle`.
 
 use super::ScientistRecord;
 
-/// 本科学家的贡献记录。
+/// Contribution record of this scientist.
 #[allow(dead_code)]
 pub const SCIENTIST: ScientistRecord = ScientistRecord {
     id: "satyendra_nath_bose",
@@ -19,12 +19,12 @@ pub const SCIENTIST: ScientistRecord = ScientistRecord {
     key_constants: "n_B(E)",
 };
 
-/// 该科学家名下的公式实现 (从各域模块迁移而来)。
+/// Formula implementations under this scientist's name (migrated from the domain modules).
 pub mod formulas {
     use crate::math::*;
 
-    const BOLTZMANN_K: f64 = 1.380_649e-23;
-    const PLANCK_HBAR: f64 = 1.054_571_817e-34;
+    const BOLTZMANN_K: f64 = crate::constants::K_B;
+    const PLANCK_HBAR: f64 = crate::constants::H_BAR;
 
     /// Bose-Einstein occupation number per mode: `n_B(E) = 1 / (exp((E − μ)/kT) − 1)`.
     /// Returns `None` when `(E − μ) ≤ 0` (compressible ground-mode divergence

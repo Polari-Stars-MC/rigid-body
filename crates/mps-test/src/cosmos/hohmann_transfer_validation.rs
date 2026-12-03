@@ -1,26 +1,26 @@
-//! Hohmann 转移「真实物理」验证（LEO 6678 km → GEO 42164 km）。
+//! "Real physics" validation of a Hohmann transfer (LEO 6678 km -> GEO 42164 km).
 //!
-//! 三个钉子：
-//! 1. 解析一致性：`mps_formula::spaceflight::kepler::hohmann_transfer_checked`
-//!    的 ΔV / 转移半长轴 / 转移时间与教科书闭式解逐位（≤1e-12 相对）一致；
-//! 2. 积分闭环：CosmosWorld（纯点质量地球源 + Yoshida4Kahan）里，在近地点
-//!    通过共享 arena 命令环注入 SetVelocity（v_circ + Δv1），积分半转移周期
-//!    π√(a_t³/μ) 后到达 r2（<1%），再注入 ApplyImpulse（m·Δv2）后速度恰为
-//!    GEO 圆轨道速度且径向分量归零；
-//! 3. 转移椭圆形状：转移段逐步采样 r(t) 与开普勒方程 M = E − e·sinE 解出的
-//!    r 逐点比对（<0.1%）。
+//! Three pins:
+//! 1. analytic consistency: the delta-V / transfer semi-major axis / transfer time from `mps_formula::spaceflight::kepler::hohmann_transfer_checked`
+//!    match the textbook closed form bit for bit (<=1e-12 relative);
+//! 2. integration closed loop: in a CosmosWorld (pure point-mass Earth source + Yoshida4Kahan), inject SetVelocity at periapsis
+//!    (v_circ + dv1) through the shared arena command ring, integrate half a transfer period
+//!    pi*sqrt(a_t^3/mu) and arrive at r2 (<1%), then inject ApplyImpulse (m*dv2) so that the speed becomes exactly the
+//!    GEO circular velocity with the radial component at zero;
+//! 3. transfer-ellipse shape: sample r(t) step by step through the transfer and compare it point by point with the r solved
+//!    from the Kepler equation M = E - e*sin(E) (<0.1%).
 //!
-//! 语义说明（发现，非缺陷）：`celestial_acceleration` 在 r < 2·R_eq 时走椭球
-//! 分支、r < 100·R_eq 时走 J2..J6 带谐分支（crates/mps-cosmos/src/gravity.rs
-//! `celestial_acceleration`）。LEO 6678 km ≈ 1.047 R_eq 处于椭球分支，与
-//! Hohmann 二体点质量解析解存在 O(J2) 的系统性偏差。为做干净的两体闭环
-//! 验证，这里构造 `equatorial_radius = 0` 的退化天体（走点质量分支，
-//! `point_mass_acceleration`），μ 取 EARTH_GM。产品默认地球源在 LEO 高度的
-//! J2/椭球语义由其它测试钉住，不在此重复。
+//! Semantics note (a discovery, not a defect): `celestial_acceleration` takes the ellipsoid branch when r < 2*R_eq
+//! and the J2..J6 zonal-harmonic branch when r < 100*R_eq (crates/mps-cosmos/src/gravity.rs
+//! `celestial_acceleration`). LEO 6678 km ~ 1.047 R_eq sits in the ellipsoid branch and deviates from the
+//! two-body point-mass Hohmann analytic solution by a systematic O(J2) difference. For a clean two-body closed-loop
+//! validation this file builds a degenerate body with `equatorial_radius = 0` (which takes the point-mass branch,
+//! `point_mass_acceleration`) and uses EARTH_GM as mu. The J2/ellipsoid semantics of the product's default Earth
+//! source at LEO altitude are pinned by other tests and are not repeated here.
 
 #[cfg(test)]
 mod tests {
-    use mps_cosmos::arena::{CMD_SLOT_STRIDE, OFF_CMD_RING, OFF_CMD_WRITE};
+    use mps_cosmos::arena::{MPS_COSMOS_CMD_SLOT_STRIDE, OFF_CMD_RING, OFF_CMD_WRITE};
     use mps_cosmos::bodies::satellite_builder;
     use mps_cosmos::gravity::CelestialSource;
     use mps_cosmos::world::{CosmosWorld, CosmosWorldConfig, OrbitIntegration, StepResult};
@@ -29,13 +29,13 @@ mod tests {
     use mps_formula::spaceflight::kepler::hohmann_transfer_checked;
     use rapier3d::prelude::Vector;
 
-    // LEO 300 km 圆轨道 → GEO。
+    // LEO 300 km circular orbit -> GEO.
     const R1: f64 = 6_678_000.0;
     const R2: f64 = 42_164_000.0;
     const MU: f64 = EARTH_GM;
     const MASS: f64 = 1000.0;
 
-    /// 教科书闭式解：Δv1 = √(μ/r1)·(√(2r2/(r1+r2)) − 1)，
+    /// Textbook closed form: dv1 = sqrt(mu/r1)*(sqrt(2r2/(r1+r2)) - 1),
     /// Δv2 = √(μ/r2)·(1 − √(2r1/(r1+r2)))。
     fn textbook_hohmann(mu: f64, r1: f64, r2: f64) -> HohmannTransfer {
         let a_t = 0.5 * (r1 + r2);
@@ -49,8 +49,8 @@ mod tests {
         }
     }
 
-    /// 纯点质量地球源（equatorial_radius=0 → `celestial_acceleration` 走
-    /// 点质量分支，与二体解析解严格同模型；见文件头语义说明）。
+    /// A pure point-mass Earth source (equatorial_radius=0 -> `celestial_acceleration` takes the
+    /// point-mass branch, exactly the same model as the two-body analytic solution; see the semantics note at the top of the file).
     fn point_mass_earth() -> &'static mps_formula::celestial_data::CelestialBody {
         use mps_formula::celestial_data::CelestialBody;
         Box::leak(Box::new(CelestialBody {
@@ -85,8 +85,8 @@ mod tests {
         }
     }
 
-    /// 在共享 arena 命令环写一条命令并 bump cmd_write（Java 侧等价操作，
-    /// 与 mps-test cosmos/ffi.rs 的 write_command 同布局：5 × u64）。
+    /// Write one command into the shared arena command ring and bump cmd_write (the equivalent Java-side operation,
+    /// same layout as write_command in mps-test cosmos/ffi.rs: 5 x u64).
     unsafe fn write_command(
         base: *mut u8,
         cmd_ring_base: usize,
@@ -96,7 +96,7 @@ mod tests {
         a: [f64; 3],
     ) {
         unsafe {
-            let p = base.add(cmd_ring_base + slot * CMD_SLOT_STRIDE as usize);
+            let p = base.add(cmd_ring_base + slot * MPS_COSMOS_CMD_SLOT_STRIDE as usize);
             (p as *mut u64).write_unaligned(cmd_type);
             (p.add(8) as *mut u64).write_unaligned(body_index);
             (p.add(16) as *mut u64).write_unaligned(a[0].to_bits());
@@ -105,9 +105,9 @@ mod tests {
         }
     }
 
-    /// 闭环场景：LEO 圆轨道卫星 + 纯点质量地球。在 step 边界通过 arena
-    /// SetVelocity(cmd=2) 注入 Δv1（近地点燃烧），随后每步 (t, r) 采样。
-    /// 返回 (world, handle, samples)。命令注入点即 t=0 近地点。
+    /// Closed-loop scenario: a LEO circular satellite + a pure point-mass Earth. At the step boundary inject dv1 via the arena
+    /// SetVelocity(cmd=2) (the periapsis burn), then sample (t, r) every step.
+    /// Returns (world, handle, samples). The command injection point is periapsis at t=0.
     fn run_transfer(dt: f64, half_transfer_time: f64) -> (CosmosWorld, u64, Vec<(f64, f64)>) {
         let mut world = CosmosWorld::new(config());
         world.add_celestial(CelestialSource::new(point_mass_earth(), 0));
@@ -121,7 +121,7 @@ mod tests {
 
         let dv = textbook_hohmann(MU, R1, R2);
         let v1 = (MU / R1).sqrt();
-        // 近地点 Δv1：切向 +y。SetVelocity 直接给燃烧后的绝对速度。
+        // Periapsis dv1: tangential, +y. SetVelocity takes the absolute post-burn velocity directly.
         let addr = world.shared_arena_address();
         let base = addr as *mut u8;
         unsafe {
@@ -132,7 +132,7 @@ mod tests {
 
         let mut samples = Vec::new();
         let mut t = 0.0_f64;
-        // 多积一步留出扫描窗口（半周期点 ± 数步）。
+        // Integrate one extra step to leave a scan window (a few steps either side of the half-period point).
         let steps = (half_transfer_time / dt).ceil() as usize + 8;
         for _ in 0..steps {
             if !matches!(world.step(dt), StepResult::Stepped(_)) {
@@ -145,7 +145,7 @@ mod tests {
         (world, sat.into_raw_parts().0 as u64, samples)
     }
 
-    /// 开普勒方程 M = E − e·sinE 的牛顿解（0 < e < 0.8 收敛良好）。
+    /// Newton solution of the Kepler equation M = E - e*sin(E) (converges well for 0 < e < 0.8).
     fn kepler_eccentric_anomaly(m: f64, e: f64) -> f64 {
         let mut ecc = m;
         for _ in 0..30 {
@@ -160,7 +160,7 @@ mod tests {
         ecc
     }
 
-    /// 转移椭圆 r(t)：自近地点起 t 秒后的径向距离（二体解析解）。
+    /// Transfer-ellipse r(t): the radial distance t seconds after periapsis (the two-body analytic solution).
     fn transfer_radius_at(t: f64, a: f64, e: f64) -> f64 {
         let n = (MU / (a * a * a)).sqrt();
         let m = n * t;
@@ -169,7 +169,7 @@ mod tests {
     }
 
     // ------------------------------------------------------------------
-    // 1. 解析一致性
+    // 1. Analytic consistency
     // ------------------------------------------------------------------
     #[test]
     fn formula_matches_textbook_closed_form() {
@@ -199,14 +199,14 @@ mod tests {
             );
         }
 
-        // 教科书常识锚点：LEO→GEO 双脉冲 ~3.89 km/s（≈3.85–3.95 区间）。
+        // Textbook sanity anchor: a LEO->GEO two-impulse transfer is ~3.89 km/s (inside the 3.85-3.95 band).
         assert!(
             (engine.total_delta_v - 3890.0).abs() < 30.0,
             "Δv_total {:.3} m/s should be ~3.89 km/s",
             engine.total_delta_v
         );
 
-        // 转移半长轴与开普勒半周期公式的独立复核。
+        // An independent recheck of the transfer semi-major axis against the Kepler half-period formula.
         let a_t = 0.5 * (R1 + R2);
         let t_half = std::f64::consts::PI * (a_t * a_t * a_t / MU).sqrt();
         assert_eq!(engine.transfer_time.to_bits(), t_half.to_bits());
@@ -217,7 +217,7 @@ mod tests {
     }
 
     // ------------------------------------------------------------------
-    // 2. 积分闭环（必做）：Δv1 注入 → 半周期到达 r2 → Δv2 圆化
+    // 2. Integration closed loop (mandatory): inject dv1 -> reach r2 at half a period -> circularise with dv2
     // ------------------------------------------------------------------
     #[test]
     fn closed_loop_transfer_reaches_geo_radius() {
@@ -225,8 +225,8 @@ mod tests {
         let dt = 1.0_f64;
         let (mut world, _handle, samples) = run_transfer(dt, dv.transfer_time);
 
-        // 在转移时间附近的小窗口内取 |r − r2| 最小的采样点（允许相位落点
-        // 与半周期点相差数步）。
+        // Take the sample with the smallest |r - r2| inside a small window around the transfer time (allowing the phase
+        // to land a few steps away from the half-period point).
         let target = dv.transfer_time;
         let window = samples
             .iter()
@@ -245,8 +245,8 @@ mod tests {
             })
             .expect("non-empty window");
 
-        // 窗口内 r 单调增直到远地点顶点（近地点→远地点径向距离严格递增；
-        // 顶点附近 r 出现平台/微降属正常二阶驻点行为，到达顶点即停止检查）。
+        // Inside the window r grows monotonically up to the apoapsis vertex (the radial distance strictly increases from periapsis to apoapsis;
+        // a plateau or slight dip near the vertex is normal second-order stationary behaviour, so the check stops at the vertex).
         for w in window.windows(2) {
             assert!(
                 w[1].1 >= w[0].1 || (w[1].1 - w[0].1).abs() / R2 < 1e-3,
@@ -271,13 +271,13 @@ mod tests {
             "closed-loop transfer must reach GEO radius within 1%: rel err {rel:e}"
         );
 
-        // 远地点 Δv2 圆化：从 r 最接近 r2 的采样点继续积到「径向速度过零」
-        // （真正的远地点顶点），再 ApplyImpulse = m·Δv2（切向）。圆化后速度模
-        // 应为 GEO 圆轨道速度、径向分量 ~0。
+        // Apoapsis circularisation with dv2: from the sample whose r is closest to r2, keep integrating until "the radial velocity crosses zero"
+        // (the true apoapsis vertex), then ApplyImpulse = m*dv2 (tangential). After circularisation the speed magnitude
+        // should be the GEO circular velocity with a radial component of ~0.
         let h = rapier3d::prelude::RigidBodyHandle::from_raw_parts(_handle as u32, 0);
         let v2 = (MU / R2).sqrt();
-        // 在过零点前等待（径向速度 > 0 = 仍在上升段；样本在 T/2 附近已近顶点，
-        // 顶点最多再差数步；保险起见最多再积 60 步并检查径向速度符号翻转）。
+        // Wait for the zero crossing (radial velocity > 0 = still ascending; the sample is already near the vertex around T/2,
+        // and the vertex is at most a few steps further; to be safe integrate at most 60 more steps and check for a sign flip of the radial velocity).
         let radial0 = world.body_translation(h).expect("sat alive").normalize();
         let mut vr_prev = world.body_linvel(h).expect("sat alive").dot(radial0);
         let vr_before_burn = vr_prev;
@@ -303,13 +303,13 @@ mod tests {
         let base = addr as *mut u8;
         unsafe {
             let cmd_ring_base = (base.add(OFF_CMD_RING) as *const u64).read_unaligned() as usize;
-            // 圆化冲量大小用 v2 − |v_current|（消除积分残余切向偏差），方向沿
-            // 切向（当前速度方向）；Δv2 名义值单独打印供 evidence 对账。
+            // The circularisation impulse magnitude uses v2 - |v_current| (removing the residual tangential integration error), with the direction
+            // tangential (the current velocity direction); the nominal dv2 is printed separately for the evidence reconciliation.
             let vel = world.body_linvel(h).expect("sat alive");
-            // 圆化冲量沿**纯切向**（速度去掉径向分量后的方向），避免把远地点
-            // 前残存的径向速度分量一起放大。
+            // The circularisation impulse follows the **pure tangent** (the velocity direction with the radial component removed), avoiding
+            // any amplification of the radial velocity left over before apoapsis.
             let dir = (vel - radial * vel.dot(radial)).normalize();
-            // 可为负：积分速度略超 v2 时该冲量是减速。
+            // It can be negative: when the integrated speed slightly exceeds v2 this impulse decelerates.
             let dv2_actual = v2 - vel.length();
             println!(
                 "nominal Δv2 = {:.6} m/s, applied Δv2 = {dv2_actual:.6} m/s (v at apogee = {:.6})",
@@ -355,7 +355,7 @@ mod tests {
     }
 
     // ------------------------------------------------------------------
-    // 3. 转移椭圆形状：r(t) vs 开普勒方程逐点比对
+    // 3. Transfer-ellipse shape: compare r(t) point by point against the Kepler equation
     // ------------------------------------------------------------------
     #[test]
     fn transfer_ellipse_radius_matches_kepler_equation() {
@@ -365,7 +365,7 @@ mod tests {
         let dt = 1.0_f64;
         let (_world, _handle, samples) = run_transfer(dt, dv.transfer_time);
 
-        // 只比对到半周期（ ascending 段），每 100 步抽一个点控制输出量。
+        // Compare only up to half a period (the ascending segment), sampling one point every 100 steps to bound the output.
         let mut max_rel = 0.0_f64;
         let mut worst = (0.0, 0.0, 0.0);
         let mut checked = 0_usize;
@@ -393,7 +393,7 @@ mod tests {
             "transfer ellipse r(t) deviates {max_rel:e} (>0.1%) from Kepler solution"
         );
 
-        // 端点锚：t≈0 处 r ≈ r1（近地点），t=T/2 处 r ≈ r2（远地点）。
+        // Endpoint anchors: at t~0, r ~ r1 (periapsis); at t=T/2, r ~ r2 (apoapsis).
         let r0 = samples.first().expect("samples").1;
         assert!((r0 - R1).abs() / R1 < 1e-3, "perigee anchor r0={r0}");
     }

@@ -1,12 +1,12 @@
-//! `mps_cosmos::solar_system` 测试 —— 用预置星历搭太阳系的守门。
+//! `mps_cosmos::solar_system` tests -- guarding solar-system construction from the built-in ephemeris.
 //!
-//! 五组断言：
+//! Five assertion groups:
 //!
-//! 1. **层级正确**：Universe → Domain → Galaxy → Sector → Star → Planet，每级 rank 对；
-//! 2. **原点取自星历**：行星帧的偏移等于 J2000 日心位置（不是 0，也不是"摆一圈"）；
-//! 3. **倾角进了姿态**：地球 23.4°、天王星 97.8° 都能从帧的姿态反算出来；
-//! 4. **角速度进了 ω**：符号与恒星自转周期一致（金星/天王星为负）；
-//! 5. **时间可推进**：`days` 变了，行星原点跟着变，且与独立算的轨道一致。
+//! 1. **Correct levels**: Universe -> Domain -> Galaxy -> Sector -> Star -> Planet, with the right rank at each level;
+//! 2. **Origins come from the ephemeris**: a planet frame's offset equals the J2000 heliocentric position (not 0, and not "spread around a circle");
+//! 3. **Obliquity reaches the pose**: Earth's 23.4 deg and Uranus' 97.8 deg can be recovered from the frame pose;
+//! 4. **Angular velocity reaches omega**: the sign matches the star's rotation period (Venus and Uranus are negative);
+//! 5. **Time can advance**: when `days` changes the planet origins move with it and agree with an independently computed orbit.
 
 mod tests {
     use mps_cosmos::frames::FrameLevel;
@@ -29,7 +29,7 @@ mod tests {
         })
     }
 
-    /// 从帧的姿态四元数反算倾角（度）。绕 x 轴的旋转里 `y=z=0`。
+    /// Recover the obliquity (degrees) from a frame's pose quaternion. For a rotation about x, `y=z=0`.
     fn obliquity_from(w: &CosmosWorld, frame: mps_cosmos::frames::FrameId) -> f64 {
         let q = w.frames().graph().frame(frame).unwrap().rotation();
         // q = (sin(θ/2), 0, 0, cos(θ/2))
@@ -52,7 +52,7 @@ mod tests {
         assert_eq!(g.frame(f.sun).unwrap().level(), Some(FrameLevel::Star));
         assert_eq!(f.planets.len(), 8, "8 planets, the Sun is not a planet");
 
-        // 拓扑：每一级的 parent 必须是上一级。
+        // Topology: each level's parent must be the level above it.
         assert_eq!(g.frame(f.domain).unwrap().parent(), Some(f.universe));
         assert_eq!(g.frame(f.galaxy).unwrap().parent(), Some(f.domain));
         assert_eq!(g.frame(f.sector).unwrap().parent(), Some(f.galaxy));
@@ -62,7 +62,7 @@ mod tests {
             assert_eq!(g.frame(*p).unwrap().level(), Some(FrameLevel::Planet));
         }
 
-        // 名字都写上了（否则宿主日志里全是 id）。
+        // The names are set too (otherwise host logs would be all ids).
         assert_eq!(g.frame(f.sun).unwrap().name(), Some("Sun"));
         assert_eq!(
             g.frame(f.planet(CelestialBodyId::Mars).unwrap())
@@ -73,7 +73,7 @@ mod tests {
         assert_eq!(g.frame(f.domain).unwrap().name(), Some("本星系群"));
         assert_eq!(g.frame(f.sector).unwrap().name(), Some("猎户臂"));
 
-        // 域/星域元数据必须真的挂上（不只是建了帧）。
+        // The domain/sector metadata must really be attached (not just the frames created).
         let entry = g.frame(f.domain).unwrap().domain_entry().expect("domain");
         assert_eq!(entry.edge_exp(), 80);
         assert_eq!(
@@ -82,7 +82,7 @@ mod tests {
         );
     }
 
-    /// 行星原点必须等于星历算出的 J2000 日心位置。
+    /// A planet origin must equal the J2000 heliocentric position from the ephemeris.
     #[test]
     fn planet_origins_come_from_the_ephemeris() {
         let mut w = world();
@@ -92,7 +92,7 @@ mod tests {
             let want = heliocentric_position(body, 0.0).expect("state");
             let origin = w.frames().graph().frame(*frame).unwrap().origin();
             let (x, y, z) = origin.xyz();
-            // `Offset` 用 f64 对存，所以这里按相对误差比。
+            // `Offset` stores f64 pairs, so compare by relative error here.
             let scale = want.length().max(1.0);
             assert!(
                 (x - want.x).abs() / scale < 1e-12,
@@ -101,7 +101,7 @@ mod tests {
             );
             assert!((y - want.y).abs() / scale < 1e-12, "{id:?} y");
             assert!((z - want.z).abs() / scale < 1e-12, "{id:?} z");
-            // 距离量级检查：行星不可能在太阳中心，也不可能在 1e15 m 之外。
+            // Distance sanity: a planet cannot sit at the Sun's centre nor beyond 1e15 m.
             assert!(
                 (want.length() / AU_METERS) > 0.3 && (want.length() / AU_METERS) < 31.0,
                 "{id:?} is {} au from the Sun",
@@ -110,13 +110,13 @@ mod tests {
         }
     }
 
-    /// 倾角必须进姿态，而且是**倾角**不是轨道倾角。
+    /// The obliquity must reach the pose, and it must be the **obliquity**, not the orbital inclination.
     #[test]
     fn obliquity_reaches_the_frame_rotation() {
         let mut w = world();
         let f = build_solar_system(&mut w, 0.0).expect("build");
 
-        // 地球 23.4°：季节角。
+        // Earth 23.4 deg: the seasonal angle.
         let earth = f.planet(CelestialBodyId::Earth).unwrap();
         let got = obliquity_from(&w, earth).abs();
         assert!(
@@ -124,8 +124,8 @@ mod tests {
             "Earth's axial tilt must be 23.4°, got {got}"
         );
 
-        // 天王星 97.8°：躺着转。这条能抓住「用了轨道倾角而不是自转轴倾角」——
-        // 天王星的轨道倾角是 0.77°，差了两个数量级。
+        // Uranus 97.8 deg: it rotates on its side. This catches "used the orbital inclination instead of the spin-axis tilt" --
+        // Uranus' orbital inclination is 0.77 deg, two orders of magnitude off.
         let uranus = f.planet(CelestialBodyId::Uranus).unwrap();
         let got = obliquity_from(&w, uranus).abs();
         assert!(
@@ -134,12 +134,12 @@ mod tests {
              confusing the two is the classic mistake)"
         );
 
-        // 水星 0.034°：几乎为 0，但不是没设（四元数 w≈1）。
+        // Mercury 0.034 deg: almost zero, but not unset (the quaternion w ~ 1).
         let mercury = f.planet(CelestialBodyId::Mercury).unwrap();
         assert!(obliquity_from(&w, mercury).abs() < 0.1);
     }
 
-    /// 角速度必须等于恒星自转速率，符号与周期一致。
+    /// The angular velocity must equal the star's rotation rate, with a sign consistent with the period.
     #[test]
     fn spin_reaches_the_frame_angular_velocity() {
         let mut w = world();
@@ -162,7 +162,7 @@ mod tests {
             );
         }
 
-        // 逆向自转：金星与天王星必须是负的。
+        // Retrograde rotation: Venus and Uranus must be negative.
         for id in [CelestialBodyId::Venus, CelestialBodyId::Uranus] {
             let frame = f.planet(id).unwrap();
             assert!(
@@ -170,17 +170,17 @@ mod tests {
                 "{id:?} rotates retrograde; omega.z must be negative"
             );
         }
-        // 太阳也在转。
+        // The Sun rotates too.
         assert!(g.frame(f.sun).unwrap().angular_velocity().z > 0.0);
     }
 
-    /// 推进时间：原点跟着走，且与独立算的一致。
+    /// Advancing time: the origins move with it and agree with an independent computation.
     #[test]
     fn advancing_time_moves_the_planets() {
         let mut a = world();
         let fa = build_solar_system(&mut a, 0.0).expect("build at J2000");
         let mut b = world();
-        // 半年之后。
+        // Half a year later.
         let fb = build_solar_system(&mut b, 182.625).expect("build half a year later");
 
         let earth_a = fa.planet(CelestialBodyId::Earth).unwrap();
@@ -189,26 +189,26 @@ mod tests {
         let (bx, by, bz) = b.frames().graph().frame(earth_b).unwrap().origin().xyz();
 
         let moved = ((ax - bx).powi(2) + (ay - by).powi(2) + (az - bz).powi(2)).sqrt();
-        // 半年后地球应当走到轨道另一侧：位移约等于轨道直径 2 au。
+        // After half a year the Earth should be on the other side of its orbit: the displacement is about one diameter, 2 au.
         assert!(
             (moved / AU_METERS - 2.0).abs() < 0.15,
             "Earth must move about 2 au in half a year; got {} au",
             moved / AU_METERS
         );
 
-        // 独立复核：与星历自己算的位置一致。
+        // Independent recheck: it matches the position the ephemeris computes itself.
         let want =
             heliocentric_position(solar_system_body(CelestialBodyId::Earth).unwrap(), 182.625)
                 .unwrap();
         assert!((bx - want.x).abs() / AU_METERS < 1e-9);
     }
 
-    /// 世界能真的跑起来：建完之后 `step` 不 panic，并且帧帧状态自洽。
+    /// The world really runs: after construction `step` does not panic and every frame state is self-consistent.
     #[test]
     fn the_built_world_can_step() {
         let mut w = world();
         let f = build_solar_system(&mut w, 0.0).expect("build");
-        // 挂一个天体源，让引力真的存在。
+        // Attach a celestial source so gravity really exists.
         let mut cel = mps_cosmos::gravity::CelestialSource::new(
             mps_formula::celestial_data::get_celestial_body(CelestialBodyId::Sun),
             0,
@@ -219,16 +219,16 @@ mod tests {
         for _ in 0..10 {
             w.step(1.0);
         }
-        // 时间戳推进了。
+        // The timestamp advanced.
         assert!(w.timestamp() > 0, "the world clock must advance");
-        // 帧图仍然自洽。
+        // The frame graph is still self-consistent.
         assert_eq!(
             w.frames().graph().frame(f.sun).unwrap().level(),
             Some(FrameLevel::Star)
         );
     }
 
-    /// 追加语义：在已有世界上再建一次，两份帧树共存而不是覆盖。
+    /// Append semantics: building again on an existing world keeps both frame trees side by side instead of overwriting.
     #[test]
     fn building_twice_appends_instead_of_replacing() {
         let mut w = world();

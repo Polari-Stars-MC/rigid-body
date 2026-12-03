@@ -1,8 +1,8 @@
-//! 环境扰动力 — 大气阻力、太阳光压等空间环境作用于航天器的力。
+//! Environmental perturbation forces - the forces the space environment (atmospheric drag, solar radiation pressure, ...) exerts on a spacecraft.
 //!
-//! 复用 `mps_formula::spaceflight` 的纯计算函数，把位置/速度/引力体参数
-//! 翻译为对应扰动力（加速度 × 质量）。所有函数返回的是**力**（N），
-//! 由 `CosmosWorld::step` 在推进前注入到刚体上。
+//! Reuses the pure computation functions of `mps_formula::spaceflight` to translate position / velocity / gravitating-body parameters
+//! into the matching perturbation forces (acceleration × mass). Every function returns a **force** (N), which
+//! `CosmosWorld::step` injects into the rigid bodies before advancing.
 
 use mps_formula::celestial_data::{CelestialBody, G, SOLAR_PRESSURE_AT_1AU};
 use mps_formula::ffi::Vec3;
@@ -11,18 +11,18 @@ use mps_formula::heliophysics as hph;
 use mps_formula::spaceflight;
 use rapier3d::prelude::Vector;
 
-/// 计算大气阻力产生的力（单位 N），返回世界坐标系向量。
+/// Compute the force produced by atmospheric drag (in N); returns a world-frame vector.
 ///
-/// - `body_velocity`：航天器相对惯性系的速度（m/s）
-/// - `atmosphere_velocity`：大气在惯性系下的速度（一般为赤道自转分量，0 表示静止大气）
-/// - `density`：当地大气密度（kg/m³），可由
-///   [`spaceflight::atmospheric_density_scale_height`] 结合天体 `surface_density`/
-///   `scale_height` 算出
-/// - `drag_coefficient`：阻力系数 Cd（典型 2.2）
-/// - `area`：迎风截面积（m²）
-/// - `mass`：航天器质量（kg）
+/// - `body_velocity`: the spacecraft's velocity relative to the inertial frame (m/s)
+/// - `atmosphere_velocity`: the atmosphere's velocity in the inertial frame (usually the equatorial rotation component; 0 means a still atmosphere)
+/// - `density`: the local atmospheric density (kg/m³), obtainable by combining
+///   [`spaceflight::atmospheric_density_scale_height`] with the body's `surface_density` /
+///   `scale_height`
+/// - `drag_coefficient`: the drag coefficient Cd (2.2 typically)
+/// - `area`: the frontal cross-sectional area (m²)
+/// - `mass`: the spacecraft's mass (kg)
 ///
-/// 返回 `None` 表示输入非法（密度、面积、质量非正等）。
+/// Returns `None` when the input is invalid (non-positive density, area or mass, etc.).
 pub fn atmospheric_drag_force(
     body_velocity: Vector,
     atmosphere_velocity: Vector,
@@ -31,7 +31,7 @@ pub fn atmospheric_drag_force(
     area: f64,
     mass: f64,
 ) -> Option<Vector> {
-    // 早退：密度/面积/质量非正直接返回，避免 FFI 调用 + Vec3 装箱。
+    // Early exit: non-positive density/area/mass returns at once, avoiding an FFI call and a Vec3 boxing.
     if density <= 0.0 || area <= 0.0 || mass <= 0.0 {
         return None;
     }
@@ -46,11 +46,11 @@ pub fn atmospheric_drag_force(
     Some(scale(accel, mass))
 }
 
-/// 基于天体大气模型在给定高度采样的大气密度（kg/m³）。
+/// Atmospheric density sampled at a given height from a body's atmosphere model (kg/m³).
 ///
-/// 使用天体的 `surface_density`（参考高度处密度）与 `scale_height`，
-/// 调用 [`spaceflight::atmospheric_density_scale_height`]。若天体无大气
-///（`surface_density==0` 或 `scale_height==0`）则返回 0。
+/// Uses the body's `surface_density` (the density at the reference height) and `scale_height` and calls
+/// [`spaceflight::atmospheric_density_scale_height`]. If the body has no atmosphere
+/// (`surface_density==0` or `scale_height==0`) it returns 0.
 #[inline]
 pub fn atmosphere_density_at(body: &CelestialBody, altitude_above_surface: f64) -> f64 {
     if body.surface_density <= 0.0 || body.scale_height <= 0.0 {
@@ -59,23 +59,23 @@ pub fn atmosphere_density_at(body: &CelestialBody, altitude_above_surface: f64) 
     spaceflight::atmospheric_density_scale_height(
         body.surface_density,
         altitude_above_surface,
-        0.0, // 参考高度取表面
+        0.0, // the reference height is the surface
         body.scale_height,
     )
     .unwrap_or(0.0)
 }
 
-/// 太阳光压产生的力（N）。
+/// The force produced by solar radiation pressure (N).
 ///
-/// 模型：`F = -Cr · P · A · ŝ`，其中 `P` 是距太阳 1 AU 处的太阳光压
-/// 常数（`SOLAR_PRESSURE_AT_1AU`），按距离平方反比衰减；
-/// `ŝ` 是从航天器指向太阳的单位向量。
+/// Model: `F = -Cr · P · A · ŝ`, where `P` is the solar radiation pressure at 1 AU from the Sun
+/// (the constant `SOLAR_PRESSURE_AT_1AU`), decaying with the inverse square of the distance;
+/// `ŝ` is the unit vector pointing from the spacecraft to the Sun.
 ///
-/// - `sun_to_body`：太阳到航天器的位置向量（用于按 1/AU² 衰减）
-/// - `sun_direction`：从航天器指向太阳的单位向量
-/// - `area`：受光截面积（m²）
-/// - `reflectivity`：光压系数 Cr（吸收=1，镜面反射=2，典型 1.3）
-/// - `au`：以米为单位的 1 AU（[`mps_formula::celestial_data::AU`]）
+/// - `sun_to_body`: the position vector from the Sun to the spacecraft (used for the 1/AU² decay)
+/// - `sun_direction`: the unit vector pointing from the spacecraft to the Sun
+/// - `area`: the illuminated cross-sectional area (m²)
+/// - `reflectivity`: the radiation-pressure coefficient Cr (absorption = 1, specular reflection = 2, typically 1.3)
+/// - `au`: 1 AU in metres ([`mps_formula::celestial_data::AU`])
 pub fn solar_pressure_force(
     sun_to_body: Vector,
     sun_direction: Vector,
@@ -83,7 +83,7 @@ pub fn solar_pressure_force(
     reflectivity: f64,
     au: f64,
 ) -> Vector {
-    // 早退：area/reflectivity 无意义时直接零，避免 normalize + length 的两次 sqrt。
+    // Early exit: a meaningless area/reflectivity returns zero at once, avoiding the two sqrts of normalize + length.
     if area <= 0.0 || reflectivity <= 0.0 || au <= 0.0 {
         return Vector::ZERO;
     }
@@ -91,37 +91,37 @@ pub fn solar_pressure_force(
     if dir_len <= 1e-12 {
         return Vector::ZERO;
     }
-    // sun_direction 在上游已是 `-sun_to_body/r`，这里再 normalize 容错
-    // 非单位输入；用 length_squared 比再次 .length() 省一次 sqrt。
+    // sun_direction is already `-sun_to_body/r` upstream; normalising again here tolerates
+    // non-unit input, and using length_squared saves one sqrt compared with calling .length() again.
     let dir = sun_direction / dir_len;
     let r2 = sun_to_body.length_squared();
     if r2 < 1.0 {
         return Vector::ZERO;
     }
-    // 距离平方反比衰减：实际光压 = P · (1AU / r)²；用 r2 省一次 sqrt。
+    // Inverse-square decay: the actual pressure is P · (1AU / r)²; using r2 saves one sqrt.
     let pressure = SOLAR_PRESSURE_AT_1AU * (au * au) / r2;
     -dir * (pressure * area * reflectivity)
 }
 
-/// 太阳风等离子体动压产生的力（N），沿风向推航天器。
+/// The force produced by the dynamic pressure of the solar-wind plasma (N), pushing the spacecraft along the wind direction.
 ///
-/// 模型：`F = P_sw · A_eff · d̂`，其中 `P_sw = ρ · v_rel²` 是太阳风（质子数
-/// 密度 × m_p × 整体速度²）作用于物体的动压，由
-/// [`heliophysics::solar_wind_dynamic_pressure`] 计算（返回 nPa，本函数换算到
-/// Pa 后乘以有效面积以得 N）。`d̂` 取自太阳指向航天器的方向——即风自太阳
-/// 向外辐射的世界方向，与 `solar_pressure_force` 共用同一几何约定。
+/// Model: `F = P_sw · A_eff · d̂`, where `P_sw = ρ · v_rel²` is the dynamic pressure the solar wind (proton number
+/// density × m_p × bulk velocity²) exerts on the object, computed by
+/// [`heliophysics::solar_wind_dynamic_pressure`] (which returns nPa; this function converts to
+/// Pa and multiplies by the effective area to get N). `d̂` is taken from the Sun towards the spacecraft - i.e. the world direction
+/// in which the wind radiates outwards from the Sun, sharing one geometric convention with `solar_pressure_force`.
 ///
-/// 物体自身速度沿风向的分量被减去，得到相对风压；物体顺风而行
-///（v_rel ≤ 0）感受不到力。
+/// The component of the object's own velocity along the wind direction is subtracted to give the relative pressure; an object moving
+/// with the wind (v_rel ≤ 0) feels no force.
 ///
-/// 接入 `mps-formula` 的 [`heliophysics::solar_wind_dynamic_pressure`]。
+/// Wired to [`heliophysics::solar_wind_dynamic_pressure`] from `mps-formula`.
 ///
 /// Inputs:
-/// - `sun_to_body`        — 太阳指物体的位置向量（决定风向与距离）
-/// - `body_velocity`      — 物体在惯性系的速度（m/s）
-/// - `proton_density`     — 太阳风质子数密度（n / m³）
-/// - `solar_wind_speed`   — 太阳风整体速度（m/s，世界系）
-/// - `effective_area`     — 迎风有效面积（m²）
+/// - `sun_to_body`        - the position vector from the Sun to the object (sets the wind direction and the distance)
+/// - `body_velocity`      - the object's velocity in the inertial frame (m/s)
+/// - `proton_density`     - the solar-wind proton number density (n / m³)
+/// - `solar_wind_speed`   - the solar-wind bulk velocity (m/s, world frame)
+/// - `effective_area`     - the effective frontal area (m²)
 pub fn solar_wind_pressure_force(
     sun_to_body: Vector,
     body_velocity: Vector,
@@ -129,7 +129,7 @@ pub fn solar_wind_pressure_force(
     solar_wind_speed: f64,
     effective_area: f64,
 ) -> Option<Vector> {
-    // 早退：参数无意义时直接零。
+    // Early exit: meaningless parameters return zero at once.
     if proton_density <= 0.0 || solar_wind_speed <= 0.0 || effective_area <= 0.0 {
         return None;
     }
@@ -138,38 +138,38 @@ pub fn solar_wind_pressure_force(
         return None;
     }
     let r = r2.sqrt();
-    let dir = sun_to_body / r; // 太阳 → 物体 的单位向量（风自太阳辐射的方向）
+    let dir = sun_to_body / r; // unit vector Sun -> object (the direction the wind radiates from the Sun)
 
-    // 沿风向的相对速度：v_rel = v_sw - v_body·d̂。物体顺风而行则压为 0。
+    // Relative velocity along the wind direction: v_rel = v_sw - v_body·d̂. An object moving with the wind gives a pressure of 0.
     let v_rel = solar_wind_speed - body_velocity.dot(dir);
     if v_rel <= 0.0 || !v_rel.is_finite() {
         return None;
     }
-    // 公式要求 km/s。
+    // The formula wants km/s.
     let v_rel_kms = v_rel * 1.0e-3;
-    // nPa → Pa。
+    // nPa → Pa.
     let pressure_pa = hph::solar_wind_dynamic_pressure(proton_density, v_rel_kms)? * 1.0e-9;
     Some(dir * (pressure_pa * effective_area))
 }
 
-/// 日食（阴影锥）衰减因子，作用于光压 / 太阳风。纯几何，无状态、不依赖 `WorldHandle`。
+/// Eclipse (shadow-cone) attenuation factor, applied to radiation pressure and the solar wind. Pure geometry, stateless, independent of `WorldHandle`.
 ///
-/// 双锥模型（太阳与遮挡体均为有限半径圆盘）：
-/// - 本影（umbra）：遮挡体完全遮住太阳 → 因子 0（光压/太阳风为 0）。
-/// - 半影（penumbra）：部分遮挡 → 因子在 [0,1] 内按横向距离线性过渡。
-/// - 无遮挡 → 因子 1（等于原输出，满足「原方法不变」铁律）。
+/// Double-cone model (both the Sun and the occluder are discs of finite radius):
+/// - umbra: the occluder hides the Sun completely -> factor 0 (radiation pressure and solar wind are 0).
+/// - penumbra: partial occultation -> the factor transitions linearly within [0,1] over the transverse distance.
+/// - no occultation -> factor 1 (identical to the previous output, honouring the "original method unchanged" iron rule).
 ///
-/// 几何：光源在 `sun_pos`，遮挡体圆心在原点、半径 `occ_radius`（=`central_body` 的
-/// `equatorial_radius`），被照体在 `pos`。沿「太阳 → 遮挡体」轴投影求被照体的轴向
-/// 距离 `x`（遮挡体之后为正）与横向距离 `d_perp`；用太阳半径 `sun_radius`
-/// （=`SUN_EQ_RADIUS`）做双锥：
-/// · `r_umbra(x) = occ_radius + (occ_radius - sun_radius) * x / D`（`D` = 日-遮距离）。
-/// · `r_pen(x)   = occ_radius + (occ_radius + sun_radius) * x / D`。
-/// 当 `d_perp ≤ r_umbra` → 0；`d_perp ≤ r_pen` → `(d_perp - r_umbra) / (r_pen - r_umbra)`
-/// 夹 [0,1]；否则 1。任意阶退化（零半径 / 零距离 / NaN）返回 1。
+/// Geometry: the light source is at `sun_pos`, the occluder's centre is at the origin with radius `occ_radius` (= the `central_body`'s
+/// `equatorial_radius`), and the illuminated body is at `pos`. Projecting onto the "Sun -> occluder" axis gives the illuminated body's
+/// axial distance `x` (positive behind the occluder) and its transverse distance `d_perp`; the Sun's radius `sun_radius`
+/// (= `SUN_EQ_RADIUS`) gives the double cone:
+/// `r_umbra(x) = occ_radius + (occ_radius - sun_radius) * x / D` for the umbra (`D` = the Sun-to-occluder distance) and
+/// `r_pen(x)   = occ_radius + (occ_radius + sun_radius) * x / D` for the penumbra.
+/// When `d_perp ≤ r_umbra` -> 0; when `d_perp ≤ r_pen` -> `(d_perp - r_umbra) / (r_pen - r_umbra)`
+/// clamped to [0,1]; otherwise 1. Any degenerate case (zero radius / zero distance / NaN) returns 1.
 ///
-/// 调用方应先用 `cfg.enable_eclipse` 门控，只在开启时调用（开启即默认路径行为改变，
-/// 故必须显式 opt-in，且需 lock-down 证明终态仅日食场景变化）。
+/// The caller should gate this on `cfg.enable_eclipse` and only call it when enabled (enabling it changes the default path,
+/// so it has to be an explicit opt-in, and a lock-down proof is needed that only eclipse scenes change).
 pub fn eclipse_attenuation(pos: Vector, sun_pos: Vector, occ_radius: f64, sun_radius: f64) -> f64 {
     if occ_radius <= 0.0 || sun_radius <= 0.0 || !occ_radius.is_finite() || !sun_radius.is_finite()
     {
@@ -183,15 +183,15 @@ pub fn eclipse_attenuation(pos: Vector, sun_pos: Vector, occ_radius: f64, sun_ra
     if d_body < 1e-9 {
         return 1.0;
     }
-    // 轴方向：太阳 → 遮挡体（遮挡体在原点）→ a = -sun_pos / |sun_pos|。
+    // Axis direction: Sun -> occluder (the occluder is at the origin) -> a = -sun_pos / |sun_pos|.
     let a = -sun_pos / d_sun;
-    // 被照体相对太阳的轴向投影 s（s=0 在太阳，s=D 在遮挡体）。
+    // Axial projection s of the illuminated body relative to the Sun (s=0 at the Sun, s=D at the occluder).
     let s = (pos - sun_pos).dot(a);
-    let x = s - d_sun; // 遮挡体之后为正
+    let x = s - d_sun; // positive behind the occluder
     if x <= 0.0 {
-        return 1.0; // 在太阳与遮挡体之间 / 之前 → 无阴影
+        return 1.0; // between the Sun and the occluder / in front of it -> no shadow
     }
-    // 横向距离：被照体到轴的距离。
+    // Transverse distance: the distance from the illuminated body to the axis.
     let axis_point = sun_pos + a * s;
     let d_perp = (pos - axis_point).length();
     if !d_perp.is_finite() {
@@ -199,11 +199,11 @@ pub fn eclipse_attenuation(pos: Vector, sun_pos: Vector, occ_radius: f64, sun_ra
     }
     let r_umbra = occ_radius + (occ_radius - sun_radius) * x / d_sun;
     if d_perp <= r_umbra {
-        return 0.0; // 本影
+        return 0.0; // umbra
     }
     let r_pen = occ_radius + (occ_radius + sun_radius) * x / d_sun;
     if d_perp <= r_pen {
-        // 半影：0（内缘，恰全遮）→ 1（外缘，恰初遮）线性过渡。
+        // Penumbra: a linear transition from 0 (inner edge, fully covered) to 1 (outer edge, first contact).
         let denom = r_pen - r_umbra;
         if denom <= 0.0 {
             return 1.0;
@@ -215,22 +215,22 @@ pub fn eclipse_attenuation(pos: Vector, sun_pos: Vector, occ_radius: f64, sun_ra
     }
 }
 
-/// Hut (1981) 平衡潮自旋同步力矩（N·m），驱动卫星自转趋向轨道同步、并（在双体
-/// 均可动时）圆化轨道。
+/// Hut (1981) equilibrium-tide despinning torque (N·m), driving a satellite's spin towards synchronous rotation and (when both bodies
+/// are movable) circularising the orbit.
 ///
-/// 采用 Murray & Dermott《Solar System Dynamics》式 (4.159) 的圆形轨道主导项：
-/// `Γ = (3/2) · G·M_p²·k2 / (Q·a⁶) · R⁵ · (n − ω_∥)`，
-/// 其中 `M_p` 为伴星（潮汐施主）GM、`k2` Love 数、`Q` 潮汐品质因子、`R` 卫星半径、
-/// `a` 轨道半径、`n = sqrt(G·M_p/a³)` 平均运动、`ω_∥ = ω·û` 为卫星自旋在轨道法向
-/// `û = (r×v)/|r×v|` 上的分量。力矩沿 `û`，符号 `(n − ω_∥)`：欠同步时加速、过同步时减速。
+/// Uses the leading circular-orbit term of Murray & Dermott, Solar System Dynamics, eq. (4.159):
+/// `Γ = (3/2) · G·M_p²·k2 / (Q·a⁶) · R⁵ · (n − ω_∥)`,
+/// where `M_p` is the companion's (tide-raising body's) GM, `k2` the Love number, `Q` the tidal quality factor, `R` the satellite radius,
+/// `a` the orbital radius, `n = sqrt(G·M_p/a³)` the mean motion, and `ω_∥ = ω·û` the component of the satellite's spin along the orbital normal
+/// `û = (r×v)/|r×v|`. The torque points along `û` with the sign of `(n − ω_∥)`: it speeds up a subsynchronous spin and slows down a supersynchronous one.
 ///
-/// 物理范围与限制（诚实标注，不伪造）：本实现仅施加**卫星自旋**力矩这一自洽、物理
-/// 成立的主导项。`central_body` 在当前 `CosmosWorld` 中为静态 `CelestialBody`（无可变
-/// 态），故「轨道圆化」所需的角动量反向交换（对伴星施加等大反向力矩）未实现——那需要
-/// 伴星本身是动态 n-body 体。完整双体潮汐演化（含轨道半长轴/偏心率演化）留给后续把
-/// `central_body` 升级为动态源时再做。默认关闭 → 不影响现有输出（原方法不变）。
+/// Physical scope and limits (stated honestly, not faked): this implementation applies only the **satellite spin** torque, the self-consistent
+/// and physically valid leading term. In the current `CosmosWorld` the `central_body` is a static `CelestialBody` (with no mutable
+/// state), so the reverse angular-momentum exchange needed for "orbital circularisation" (an equal and opposite torque on the companion) is not implemented - that needs
+/// the companion itself to be a dynamic n-body body. Full two-body tidal evolution (including semi-major-axis and eccentricity evolution) is left for when
+/// `central_body` is upgraded to a dynamic source. Off by default -> existing output is unaffected (original method unchanged).
 ///
-/// 输入非法（a≤0 / R≤0 / k2≤0 / Q≤0 / 退化轨道）返回零向量。
+/// Invalid input (`a≤0` / `R≤0` / `k2≤0` / `Q≤0` / a degenerate orbit) returns the zero vector.
 pub fn tidal_torque(
     position: Vector,
     velocity: Vector,
@@ -245,39 +245,39 @@ pub fn tidal_torque(
     if a <= 1e-9 || body_radius <= 0.0 || k2 <= 0.0 || q <= 0.0 || !primary_gm.is_finite() {
         return Vector::ZERO;
     }
-    // 必须离开两体表面，避免表面内奇异。
+    // Must leave the surface of both bodies to avoid a singularity inside it.
     if a <= primary_radius + body_radius {
         return Vector::ZERO;
     }
     let h_vec = position.cross(velocity);
     let h_mag = (h_vec.x * h_vec.x + h_vec.y * h_vec.y + h_vec.z * h_vec.z).sqrt();
     if h_mag < 1e-20 {
-        return Vector::ZERO; // 退化轨道（径向），无定义法向
+        return Vector::ZERO; // degenerate (radial) orbit, the normal is undefined
     }
-    let u_hat = h_vec / h_mag; // 轨道法向
-    let n = (primary_gm / a.powi(3)).sqrt(); // 平均运动
-    let omega_par = body_spin.dot(u_hat); // 自旋沿法向分量
+    let u_hat = h_vec / h_mag; // orbital normal
+    let n = (primary_gm / a.powi(3)).sqrt(); // mean motion
+    let omega_par = body_spin.dot(u_hat); // spin component along the normal
     let a6 = a.powi(6);
     let r5 = body_radius.powi(5);
     let tau_mag = 1.5 * (G * primary_gm * primary_gm * k2 / (q * a6)) * r5 * (n - omega_par);
     u_hat * tau_mag
 }
 
-/// Chandrasekhar 动力学摩擦产生的力（N）。当一颗卫星穿过背景弥散介质（如星
-/// 系盘中的暗物质晕或星际介质）时，介质粒子的引力拖尾对卫星施加反向减速力：
-/// `F = -m_sat · a_df · v̂`，其中
-/// `a_df = 4π G² M ρ ln Λ / v²` 由
-/// [`galactic_dynamics::chandrasekhar_dynamical_friction`] 给出。
+/// The force produced by Chandrasekhar dynamical friction (N). When a satellite crosses a diffuse background medium (such as a dark-matter
+/// halo or the interstellar medium in a galactic disc), the gravitational wake of the medium's particles applies a braking force to the satellite:
+/// `F = -m_sat · a_df · v̂`, where
+/// `a_df = 4π G² M ρ ln Λ / v²` is given by
+/// [`galactic_dynamics::chandrasekhar_dynamical_friction`].
 ///
-/// 与 mps-core 的 `DynamicalFrictionForceLaw` 等价，但 cosmos 自行复用
-/// mps-formula 纯函数（不介入 mps-core 的 C ABI / 力律登记表）。
+/// Equivalent to mps-core's `DynamicalFrictionForceLaw`, but cosmos reuses
+/// the mps-formula pure functions itself (without touching mps-core's C ABI / force-law registry).
 ///
 /// Inputs:
-/// - `body_mass`          — 卫星质量（kg）；a_df 是**自身质量无关**，
-///   故力 = m·a_df，质量进入合力系数
-/// - `background_density` — 背景介质密度 ρ（kg/m³）
-/// - `velocity`           — 卫星相对背景介质的速度（m/s）
-/// - `coulomb_log`        — 库仑对数 ln Λ（典型 2–10）
+/// - `body_mass`          - the satellite's mass (kg); a_df is **independent of its own mass**,
+///   so the force is m·a_df and the mass enters the force coefficient
+/// - `background_density` - the background medium density ρ (kg/m³)
+/// - `velocity`           - the satellite's velocity relative to the background medium (m/s)
+/// - `coulomb_log`        - the Coulomb logarithm ln Λ (typically 2-10)
 pub fn dynamical_friction_force(
     body_mass: f64,
     background_density: f64,
@@ -289,12 +289,12 @@ pub fn dynamical_friction_force(
     }
     let speed = velocity.length();
     if speed <= 0.0 || !speed.is_finite() {
-        // 速度为零 / 退化时摩擦无定义（公式 1/v² 发散），返回 None。
+        // With zero velocity or a degenerate case friction is undefined (the 1/v² formula diverges), so return None.
         return None;
     }
     let a_mag =
         gd::chandrasekhar_dynamical_friction(body_mass, background_density, speed, coulomb_log)?;
-    // 反向于速度方向施加。
+    // Applied opposite to the velocity direction.
     Some(velocity / speed * (-a_mag) * body_mass)
 }
 

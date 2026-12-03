@@ -15,6 +15,12 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  # Nightly: run the long-horizon numerical regression suite (`#[ignore]`d in the
+  # default run) and the dependency advisory scan. Both are too slow to gate a PR
+  # but must not be dropped: the ignored tests are the only ones that can catch
+  # silent energy/orbit drift over 1e5–1e6 steps.
+  schedule:
+    - cron: "0 3 * * *"
   workflow_dispatch:
 
 env:
@@ -145,6 +151,27 @@ jobs:
           gcc -I. -fsyntax-only -std=c11 -Wall -Werror /tmp/hdr_core.c
           gcc -I. -fsyntax-only -std=c11 -Wall -Werror /tmp/hdr_cosmos.c
 
+      # A host that links both libraries includes both headers in one translation
+      # unit. Each header is self-contained on its own (previous step), but they
+      # used to define the same macro names with *different* values
+      # (`ARENA_MAGIC`, `BODY_SLOT_STRIDE` 96 vs 256, `CMD_SLOT_STRIDE` 32 vs 40),
+      # so the second `#include` either fails under `-Werror` or silently wins and
+      # the host walks the other arena with the wrong stride. Check the pair, not
+      # just each file in isolation.
+      - name: Both generated C headers coexist in one translation unit
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          {
+            echo '#include "crates/mps-core/include/rigid_body.h"'
+            echo '#include "crates/mps-cosmos/include/cosmos.h"'
+            echo 'int main(void) { return 0; }'
+          } > /tmp/hdr_both.c
+          gcc -I. -fsyntax-only -std=c11 -Wall -Werror /tmp/hdr_both.c
+          # C++ consumers must at least be able to include either header; the
+          # `Bool_FALSE`/`Bool_TRUE` helpers used to be C-only compound literals.
+          cp /tmp/hdr_both.c /tmp/hdr_both.cpp
+          g++ -I. -fsyntax-only -std=c++17 -Wall -Werror /tmp/hdr_both.cpp
+
       # `crates/mps-web/src/metrics.rs` carries 18 constants consumed by the docs
       # site. The in-repo guard (`verify_metrics_sync`) only recomputes 3 of them,
       # so anything else could drift unnoticed. Regenerating and diffing is the
@@ -155,6 +182,18 @@ jobs:
         run: |
           cargo run -p xtask -- dump-metrics
           git diff --exit-code -- crates/mps-web/src/metrics.rs
+
+      # The generated Java value classes are the other half of the FFM contract.
+      # They were never compiled anywhere, so the generator could (and did)
+      # reference a `NativeMemory` class that existed nowhere and emit an `int`
+      # where the setter takes a `byte` — both invisible until someone tried.
+      - name: Generate and compile the Java value classes
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          cargo run -p xtask -- gen-java
+          mkdir -p target/javagen-classes
+          find target/javagen -name '*.java' > /tmp/javagen-sources.txt
+          javac -encoding UTF-8 -nowarn -d target/javagen-classes @/tmp/javagen-sources.txt
 
   # ==========================================================================
   # Web audit: i18n key parity, anchor integrity, stat-num hygiene
@@ -173,6 +212,149 @@ jobs:
       # interpreter that can drift from the one a developer has locally.
       - name: Run web audit
         run: cargo run -p xtask -- web-audit
+
+  # ==========================================================================
+  # Feature matrix: the gated ABI surface is compiled by nothing else.
+  #
+  # Default features are `[]`, so `anvilkit-bridge` / `relative-force` /
+  # `profiler` code — including ten JNI exports and 33 symbols the ABI guard has
+  # to allowlist — was never compiled by CI. A change that broke it could sit red
+  # for months. One ubuntu job is enough: the gate is "does it compile".
+  # ==========================================================================
+
+  features:
+    name: Feature matrix (ubuntu)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Rust toolchain (stable)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Pre-fetch all locked dependencies
+        run: cargo fetch --locked
+
+      - name: Clippy (all features)
+        run: >
+          cargo clippy --all-targets --all-features -- -D warnings
+
+      - name: Test (all features)
+        run: cargo test --all-features
+
+  # ==========================================================================
+  # Long-horizon numerical regressions (nightly only).
+  #
+  # `mps-test` marks the 1e5–1e6 step drift/orbit tests `#[ignore]` because they
+  # take minutes. They are the only tests that can detect a silent energy or
+  # orbital-element drift, so they run on a schedule instead of never.
+  # ==========================================================================
+
+  long-run:
+    name: Long-horizon drift (nightly)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Rust toolchain (stable)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Pre-fetch all locked dependencies
+        run: cargo fetch --locked
+
+      - name: Run the ignored numerical evidence suite
+        run: cargo test -p mps-test --release -- --ignored --nocapture
+
+  # ==========================================================================
+  # Undefined-behaviour lanes. Both are **non-blocking** on purpose: they need
+  # nightly, they are slow, and Miri cannot execute the vendored rapier's SIMD
+  # paths yet. They still catch the class of defect that no assertion can — the
+  # raw-pointer work in `shared_arena`, `bridge` and `force_queue` — so they run
+  # as a visible lane rather than not at all. Promote to blocking once clean.
+  # ==========================================================================
+
+  miri:
+    name: Miri (nightly, non-blocking)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Rust nightly with miri
+        uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: miri
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Pre-fetch all locked dependencies
+        run: cargo fetch --locked
+
+      - name: Miri over the pointer-light formula and handle tests
+        env:
+          # Handle packing casts integers to pointers; Miri needs this to follow
+          # provenance rather than rejecting every handle round trip.
+          MIRIFLAGS: -Zmiri-permissive-provenance
+        run: >
+          cargo miri test -p mps-test --lib --
+          rapier::math rapier::integrators rapier::chaos rapier::relativity
+          rapier::registry rapier::ffi_finiteness
+
+  asan:
+    name: AddressSanitizer (nightly, non-blocking)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Rust nightly
+        uses: dtolnay/rust-toolchain@nightly
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Pre-fetch all locked dependencies
+        run: cargo fetch --locked
+
+      - name: ASAN over the whole test mirror
+        env:
+          RUSTFLAGS: -Zsanitizer=address
+          ASAN_OPTIONS: detect_leaks=0
+        run: >
+          cargo test -p mps-test --release --target x86_64-unknown-linux-gnu
+
+  # ==========================================================================
+  # Dependency advisories. Cheap, and the workspace vendors a fork of rapier plus
+  # a release-candidate `dashmap`, both of which are exactly the kind of thing an
+  # advisory lands against.
+  # ==========================================================================
+
+  audit:
+    name: cargo audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: rustsec/audit-check@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
 
   # ==========================================================================
   # Java JNI smoke: load the real cdylib from a JVM and exercise the ABI.

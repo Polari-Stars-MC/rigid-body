@@ -15,8 +15,8 @@
 //! `|a_other − a_newton| / |a_newton| ≤ tolerance`.  Any non-Newton line that
 //! fails the gate is vetoed for that frame (it still counts toward the
 //! `last_divergence` diagnostic so callers see the disagreement).  This is
-//! the user's requested 「一般情况下用牛顿力学，同时使用其他物理去验证修正,
-//! 协同计算,避免偏移太大」 mode: Newton is the spine, other formulae provide
+//! the requested "use Newtonian mechanics as the default while other physics
+//! cross-checks and corrects it, computed in parallel so the offset never grows" mode: Newton is the spine, other formulae provide
 //! bounded corrective nudges, and any formula disagreeing too violently is
 //! silenced before it can push the body off-trajectory.
 //!
@@ -28,7 +28,7 @@
 //! `par_iter` dispatches the N lines on its work-stealing thread pool, so the
 //! user-observable latency is `max(line_costs) / num_threads + join_overhead`
 //! rather than `sum(line_costs)` — which is the explicit goal of the
-//! 「分多个线并行验证」request.
+//! "validate over several parallel lines" request.
 //!
 //! ## Consistency contract
 //!
@@ -38,6 +38,8 @@
 //! offending samples are suppressed (clipped to the median across remaining
 //! lines) but the simulation does NOT panic: the divergence is reported back
 //! via `last_divergence_count` for diagnostic FFI read-back.
+
+use crate::rapier::ffi::types::{world_mut, world_ref};
 
 use rapier3d::prelude::{RigidBodyHandle, Vector};
 use rayon::prelude::*;
@@ -83,8 +85,8 @@ pub enum CrossValidateAggregation {
     /// line contributes its difference from Newton as a *bounded* additive
     /// correction (`a += correction_blend * (a_other − a_newton)`) **only**
     /// if `|a_other − a_newton| / |a_newton| ≤ tolerance` — otherwise the
-    /// line is vetoed. This is the user's requested "牛顿力学为主、其他
-    /// 公式并行做验证修正、避免偏移太大" mode and is the default.
+    /// line is vetoed. This is the requested "Newton first, other
+    /// formulae cross-check and correct in parallel, offset kept small" mode and is the default.
     #[default]
     NewtonAnchored = 0,
     /// Arithmetic mean of all surviving lines (vetoes excluded).
@@ -654,10 +656,10 @@ impl ForceLaw for CrossValidationGravityLaw {
             facade.add_force(handle, force, source);
         }
 
-        // Surface the divergence count for diagnostic readout via a
-        // thread-local cell, matching the existing mps pattern of
-        // write-through-side-state.
-        LAST_DIVERGENCE_COUNT.store(total_divergence, std::sync::atomic::Ordering::Relaxed);
+        // Surface the divergence count for diagnostic readout on this world
+        // only: the value rides out on the facade, which `world_step` copies
+        // into `PhysicsWorld::divergence_count` once the laws have run.
+        facade.divergence_count = total_divergence;
     }
 
     fn clone_box(&self) -> Box<dyn ForceLaw> {
@@ -671,16 +673,15 @@ impl ForceLaw for CrossValidationGravityLaw {
 // Side-channel diagnostic state
 // ---------------------------------------------------------------------------
 
-use std::sync::atomic::{AtomicU64, Ordering};
-
-/// Last-computed divergence pair count across all bodies for one frame.
-/// Reset at the start of each `apply()` call.  Read via FFI
-/// `world_get_cross_validate_last_divergence`.
-static LAST_DIVERGENCE_COUNT: AtomicU64 = AtomicU64::new(0);
-
-/// Reset the divergence counter at law registration time.
-pub(crate) fn reset_divergence() {
-    LAST_DIVERGENCE_COUNT.store(0, Ordering::Relaxed);
+/// Reset the divergence counter of `world` at law registration time.
+///
+/// The counter lives on the world (not in a process-wide `static`, which made
+/// two live worlds overwrite each other's diagnostic value).
+pub(crate) fn reset_divergence(world: &mut WorldHandle) {
+    world
+        .inner
+        .divergence_count
+        .store(0, std::sync::atomic::Ordering::Relaxed);
 }
 
 // ---------------------------------------------------------------------------
@@ -700,7 +701,7 @@ pub extern "C" fn world_set_cross_validate_gravity(
     config: CrossValidateGravityConfig,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -731,7 +732,7 @@ pub extern "C" fn world_set_cross_validate_gravity(
 
         let law = CrossValidationGravityLaw { config };
         world.inner.force_registry.register(Box::new(law));
-        reset_divergence();
+        reset_divergence(world);
         clear_error();
         Bool::TRUE
     })
@@ -750,7 +751,7 @@ pub extern "C" fn world_set_cross_validate_gravity_flag(
 #[unsafe(no_mangle)]
 pub extern "C" fn world_clear_cross_validate_gravity(world: *mut WorldHandle) {
     ffi_guard((), || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return;
         };
@@ -758,7 +759,7 @@ pub extern "C" fn world_clear_cross_validate_gravity(world: *mut WorldHandle) {
             .inner
             .force_registry
             .unregister_by_type(ForceLawType::NewtonianGravity);
-        reset_divergence();
+        reset_divergence(world);
         clear_error();
     })
 }
@@ -772,12 +773,14 @@ pub extern "C" fn world_clear_cross_validate_gravity(world: *mut WorldHandle) {
 #[unsafe(no_mangle)]
 pub extern "C" fn world_get_cross_validate_last_divergence(world: *const WorldHandle) -> u64 {
     ffi_guard(0, || {
-        // Touch `world` so a null pointer is reported as an error.
-        if unsafe { world.as_ref() }.is_none() {
-            set_error(ERR_NULL_POINTER, "world is null");
+        // Validates the handle (null, alignment, magic) before it is used.
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             return 0;
-        }
-        LAST_DIVERGENCE_COUNT.load(Ordering::Relaxed)
+        };
+        world
+            .inner
+            .divergence_count
+            .load(std::sync::atomic::Ordering::Relaxed)
     })
 }
 
@@ -785,7 +788,9 @@ pub extern "C" fn world_get_cross_validate_last_divergence(world: *const WorldHa
 /// call so a Java caller does not need to populate every field by hand.
 #[unsafe(no_mangle)]
 pub extern "C" fn world_cross_validate_default_config() -> CrossValidateGravityConfig {
-    CrossValidateGravityConfig::earth_default()
+    ffi_guard(CrossValidateGravityConfig::earth_default(), || {
+        CrossValidateGravityConfig::earth_default()
+    })
 }
 
 // ---------------------------------------------------------------------------

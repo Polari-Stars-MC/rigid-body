@@ -1,3 +1,5 @@
+use crate::rapier::ffi::types::world_ref;
+
 use rapier3d::math::{Pose, Rotation, Vector};
 use rapier3d::prelude::{ColliderBuilder, SharedShape};
 use smallvec::SmallVec;
@@ -196,11 +198,10 @@ fn intersect_bound_count(
     bound: Option<(Pose, SharedShape)>,
     filter: QueryFilterDesc,
 ) -> u32 {
-    let Some(world) = (unsafe { world.as_ref() }) else {
+    let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
         set_error(ERR_NULL_POINTER, "world is null");
         return 0;
     };
-    let _query_lock = world.inner.query_lock.read();
     let Some((pose, shape)) = bound else {
         if last_error_code() != ERR_UNSUPPORTED {
             set_error(ERR_INVALID_ARGUMENT, "invalid bound shape parameters");
@@ -226,11 +227,10 @@ fn intersect_bound(
     out_handles: *mut ColliderHandleRaw,
     capacity: u32,
 ) -> u32 {
-    let Some(world) = (unsafe { world.as_ref() }) else {
+    let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
         set_error(ERR_NULL_POINTER, "world is null");
         return 0;
     };
-    let _query_lock = world.inner.query_lock.read();
     if out_handles.is_null() {
         set_error(ERR_NULL_POINTER, "output handle buffer is null");
         return 0;

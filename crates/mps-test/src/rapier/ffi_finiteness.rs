@@ -1,38 +1,38 @@
-//! 零引用 C ABI 的**有限性扫描**（ROADMAP「还开着」第 6 条）。
+//! **Finiteness sweep** of the zero-reference C ABI (ROADMAP "still open" item 6).
 //!
-//! ## 为什么需要这个文件
+//! ## Why this file exists
 //!
-//! `docs/ROADMAP.md` 第 6 条写得很直白：
+//! Item 6 of `docs/ROADMAP.md` states it plainly:
 //!
-//! > **正确性没有下界。** 测试全绿只证明「没崩、没变」，不证明「算对了」……
-//! > 缺的是解析解对照、守恒律断言，以及**既无 JNI 绑定也无测试引用**的入口的
-//! > 基本有限性检查。
+//! > **Correctness has no lower bound.** All-green tests only prove "nothing crashed, nothing changed", not "the math is right"...
+//! > What is missing is analytic-solution comparisons, conservation-law assertions, and basic finiteness
+//! > checks for entry points that have **neither a JNI binding nor a test reference**.
 //!
-//! 能力地图统计出 **143 个入口**既无 JNI 绑定也无测试引用。这份文件对其中
-//! **86 个**（签名形状严格为 `Bool f(double…, double *out)`）做机械化扫描。
+//! The capability map counts **143 entry points** with neither a JNI binding nor a test reference. This file mechanistically
+//! sweeps the **86** of them whose signature shape is strictly `Bool f(double…, double *out)`.
 //!
-//! ## 检查什么
+//! ## What is checked
 //!
-//! 对每个入口喂 8 组输入向量（正常值、跨 6 个数量级、零、负数、`NaN`、
-//! `INFINITY`），断言：
+//! Each entry point is fed 8 input vectors (normal values, spanning 6 orders of magnitude, zero, negative, `NaN`,
+//! `INFINITY`), asserting:
 //!
-//! 1. **不 panic** —— `ffi_guard` 若失效会在这里炸
-//! 2. **返回 `TRUE` 时输出必须有限** —— 这是核心。`NaN`/`Inf` 输入若被静默
-//!    接受并产出非有限值，说明该入口缺少输入校验
+//! 1. **no panic** - a broken `ffi_guard` blows up here
+//! 2. **when it returns `TRUE` the output must be finite** - this is the core. If a `NaN`/`Inf` input is silently
+//!    accepted and produces a non-finite value, that entry point lacks input validation
 //!
-//! 返回 `FALSE` 是**合法**结果（输入被拒绝），不额外断言 —— 各入口的合法域不同，
-//! 统一输入不可能全部命中。
+//! Returning `FALSE` is a **legitimate** result (input rejected) and is not asserted further - the valid domains differ per
+//! entry point, so one common input cannot hit them all.
 //!
-//! ## 这不是「算对了」的证明
+//! ## This is not a proof that "the math is right"
 //!
-//! 有限性只是**下界中的下界**。它抓不到量纲错误、公式写反、系数漏乘。
-//! 那些需要解析解对照（方法见 ~0033 那一批）。
+//! Finiteness is only the **lowest of lower bounds**. It cannot catch dimensional errors, inverted formulas or a missing coefficient.
+//! Those need analytic-solution comparisons (for the method see the ~0033 batch).
 //!
-//! ## 剩下的 57 个入口
+//! ## The remaining 57 entry points
 //!
-//! 需要 `WorldHandle`、`int32_t`/`struct Bool` 参数、或多个输出指针的入口签名
-//! 不统一，无法表驱动。其中 `tyndall_*` 已有场景级测试；其余仍无覆盖，
-//! 清单见 `docs/CAPABILITY_MAP.md`。
+//! Entry points whose signatures need a `WorldHandle`, `int32_t`/`struct Bool` parameters, or several output pointers
+//! are not uniform and cannot be table-driven. The `tyndall_*` ones already have scene-level tests; the rest are still uncovered,
+//! the list is in `docs/CAPABILITY_MAP.md`.
 
 use mps_core::rapier::ffi::Bool;
 
@@ -43,40 +43,42 @@ type F3 = extern "C" fn(f64, f64, f64, *mut f64) -> Bool;
 type F4 = extern "C" fn(f64, f64, f64, f64, *mut f64) -> Bool;
 type F5 = extern "C" fn(f64, f64, f64, f64, f64, *mut f64) -> Bool;
 
-/// 输入向量池。前四组是「物理上可能合理」的量级，后四组是边界与非法值。
+/// Input vector pool. The first four groups are "physically plausible" magnitudes, the last four are boundary and invalid values.
 ///
-/// 只取前 `arity` 个分量，所以短的入口复用同一张表。
+/// Only the first `arity` components are used, so short entry points reuse the same table.
 const VECTORS: &[[f64; 6]] = &[
-    // 典型物理量级
+    // Typical physical magnitudes
     [1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
-    // 一阶/二阶混合
+    // First/second order mixed
     [0.5, 2.0, 1.0, 3.0, 1.0, 1.0],
-    // 跨 6 个数量级
+    // Spanning 6 orders of magnitude
     [1e-3, 1e3, 1.0, 1e6, 0.5, 2.0],
-    // 天文/微观量级
+    // Astronomical/microscopic magnitudes
     [1.989e30, 6.96e8, 3.0e8, 1.5e11, 5.97e24, 6.37e6],
-    // 全零（通常是非法域）
+    // All zero (usually an invalid domain)
     [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-    // 全负（通常是非法域）
+    // All negative (usually an invalid domain)
     [-1.0, -1.0, -1.0, -1.0, -1.0, -1.0],
-    // NaN 输入
+    // NaN input
     [f64::NAN, 1.0, 1.0, 1.0, 1.0, 1.0],
-    // 无穷输入
+    // Infinite input
     [f64::INFINITY, 1.0, 1.0, 1.0, 1.0, 1.0],
 ];
 
-/// 收集一条违规（不 panic，让一次运行报出全部问题）。
+/// Record one violation (no panic, so a single run reports every problem).
 fn record(violations: &mut Vec<String>, name: &str, ok: Bool, out: f64, args: &[f64]) {
     if ok == Bool::TRUE && !out.is_finite() {
-        violations.push(format!("{name} 返回 TRUE 但输出 {out}，输入 {args:?}"));
+        violations.push(format!(
+            "{name} returned TRUE but output {out}, input {args:?}"
+        ));
     }
 }
 
-/// 六个 arity 的扫描器共用的收尾断言。
+/// Shared closing assertion for the scanners of all six arities.
 fn finish(violations: Vec<String>) {
     assert!(
         violations.is_empty(),
-        "发现 {} 个入口返回 TRUE 却给出非有限输出：\n{:#?}",
+        "found {} entry points returning TRUE while producing non-finite output:\n{:#?}",
         violations.len(),
         violations
     );
@@ -157,11 +159,14 @@ fn five_arg_entries_are_finite() {
     }
     finish(v);
 }
-/// 表必须非空，否则上面六个测试会「全绿但什么也没测」。
+/// The table must be non-empty, otherwise the six tests above are "all green but test nothing".
 #[test]
 fn tables_cover_every_drivable_entry() {
     let total = A0.len() + A1.len() + A2.len() + A3.len() + A4.len() + A5.len();
-    assert_eq!(total, 86, "有限性表应覆盖 86 个可表驱动入口，实际 {total}");
+    assert_eq!(
+        total, 86,
+        "the finiteness table should cover 86 table-drivable entry points, got {total}"
+    );
 }
 const A0: &[(&str, F0)] = &[
     (

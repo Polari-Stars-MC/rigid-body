@@ -88,7 +88,7 @@ pub fn Events() -> Element {
             h2 { class: "section-heading", { t!("evt-abi-title") } }
             div { class: "code-block",
                 pre { code {
-                    "// 注册碰撞回调：safe 端 Rust 转 unsafe extern \"C\"\ntypedef void (*CollisionEventFn)\n    (const void* ctx,\n     const CollisionEventRecord* event,\n     void* user);\nworld_set_collision_callback(world, fn, user);"
+                    "// register a collision callback: safe-side Rust forwards to unsafe extern \"C\"\ntypedef void (*CollisionEventFn)\n    (const void* ctx,\n     const CollisionEventRecord* event,\n     void* user);\nworld_set_collision_callback(world, fn, user);"
                 } }
             }
         }

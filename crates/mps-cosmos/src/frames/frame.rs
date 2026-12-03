@@ -1,4 +1,4 @@
-//! 单帧记录：一个原点 + 一个可选姿态，都相对父帧。
+//! Single-frame record: one origin plus one optional orientation, both relative to the parent frame.
 
 use super::{FrameId, FrameLevel};
 use crate::domain::DomainEntry;
@@ -6,27 +6,27 @@ use crate::offset::Offset;
 use crate::sector::SectorIndex;
 use rapier3d::prelude::{Rotation, Vector};
 
-/// 参考系：一个原点 + 一个可选姿态，都相对父帧。
+/// A frame: one origin plus one optional orientation, both relative to the parent frame.
 ///
-/// 它只描述**坐标怎么换**，不描述物理。「世界坐标」只是根帧坐标的一个特例。
+/// It only describes **how coordinates convert**, never physics. "World coordinates" are just a special case of root-frame coordinates.
 ///
-/// # 旋转帧
+/// # Rotating frames
 ///
-/// `rotation` 非 `None` 时本帧相对父帧带姿态，且**随时间转动**：角速度向量
-/// `angular_velocity` 以父帧度量、方向沿转轴。带帧体的动力学因此多两项惯性力
-/// （见 [`crate::frame_scope::FrameLocalState`] 与
-/// [`crate::frame_scope::FrameScope::inertial_acceleration`]）。
+/// When `rotation` is not `None` the frame carries an orientation relative to the parent and **turns with time**: the angular velocity vector
+/// `angular_velocity` is measured in the parent frame and points along the rotation axis. The dynamics of a body in such a frame therefore gains two extra inertial forces
+/// (see [`crate::frame_scope::FrameLocalState`] and
+/// [`crate::frame_scope::FrameScope::inertial_acceleration`]).
 ///
-/// 姿态本身用 `rotation` 存**当前**值，`step` 时按 `angular_velocity · dt`
-/// 前进（[`super::FrameGraph::advance_rotations`]）。这样帧姿态与刚体位姿走同一条
-/// 时间线，重演只要复现同样的 `dt` 序列就能逐位对齐。
+/// The orientation itself stores the **current** value in `rotation` and advances by `angular_velocity · dt` on each `step`
+/// ([`super::FrameGraph::advance_rotations`]). That way the frame orientation and the rigid-body pose share one
+/// timeline, so a replay only has to reproduce the same `dt` sequence to line up bit for bit.
 ///
-/// # 字段可见性
+/// # Field visibility
 ///
-/// 字段是 `pub(crate)` 而不是模块私有：本文件拆出来之后，[`super::FrameGraph`]
-/// 的建图/改状态代码住在兄弟模块里（`graph/create.rs`、`graph/edit.rs`），需要直接
-/// 读写这两个字段。对外部 crate 仍然是完全封装的——**只有本 crate 能写**，而本
-/// crate 里只有帧图会写（没有别的构造点）。
+/// The fields are `pub(crate)` rather than module-private: after this file was split out, the graph-building and state-editing code of [`super::FrameGraph`]
+/// lives in sibling modules (`graph/create.rs`, `graph/edit.rs`) and has to read and write these two fields
+/// directly. It is still fully encapsulated towards other crates - **only this crate can write**, and inside
+/// this crate only the frame graph does (there is no other construction site).
 ///
 #[derive(Clone, Debug)]
 pub struct Frame {
@@ -36,119 +36,119 @@ pub struct Frame {
     pub(crate) rotation: Option<Rotation>,
     pub(crate) angular_velocity: Vector,
     pub(crate) level: Option<FrameLevel>,
-    /// 星域帧的**整数格点索引 + 边长指数**；非星域帧为 `None`。
+    /// **Integer lattice index + edge-length exponent** of a sector frame; `None` for non-sector frames.
     ///
-    /// 存了两件事而不是只存索引：`edge_exp` 让帧**自描述**——回放/校验时不必
-    /// 去问外部「这个星域用的是多大的格」，也不会因为换了格参数而静默错位。
+    /// Both are stored rather than just the index: `edge_exp` makes the frame **self-describing**, so replay and validation need not
+    /// ask anyone how large a lattice this sector uses, and a changed lattice parameter cannot silently shift things.
     ///
     pub(crate) sector: Option<(SectorIndex, u32)>,
-    /// 宇宙域帧的**任意精度格点索引 + 边长指数**；非域帧为 `None`。
+    /// **Arbitrary-precision lattice index + edge-length exponent** of a domain frame; `None` for non-domain frames.
     ///
-    /// 与 `sector` 分开一个字段而不是合并成「一个格点」：两者的**数值类型**不同
-    /// （`BigInt` vs `i128`）、**编码宽度**不同（96 vs 48 字节）、**精确性**也不同
-    /// （域是粗锚点，星域逐位精确）。硬塞进一个 `enum` 只会让每处使用都多一次
-    /// 分派，且看不出「域比星域粗」这件事。
+    /// A separate field from `sector` instead of one merged "lattice index": the two differ in **numeric type**
+    /// (`BigInt` vs `i128`), in **encoded width** (96 vs 48 bytes) and in **exactness**
+    /// (a domain is a coarse anchor, a sector is bit-exact). Forcing them into one `enum` would only add a
+    /// dispatch at every use site and would hide the fact that a domain is coarser than a sector.
     ///
     pub(crate) domain: Option<DomainEntry>,
-    /// 可读名字（`"银河系"` / `"太阳系"` / `"0 号星域"`…）；`None` = 未命名。
+    /// Human-readable name (the galaxy / star-system / sector names this crate writes); `None` = unnamed.
     ///
-    /// 名字**不参与任何计算**，只服务诊断、录制与文件存档——宿主靠它把一串帧号认成
-    /// 现实里的天体。用 `Option<String>` 而不是必填：程序化搭出来的合成链（测试、
-    /// 生成器）不该被迫编一个名字，而「没有名字」与「名字是空串」在这里是同义的。
+    /// The name **takes no part in any computation**, it only serves diagnostics, recording and file archives - the host uses it to recognise a list of frame ids as
+    /// real celestial bodies. `Option<String>` rather than a required field: a synthetic chain built programmatically (tests,
+    /// generators) should not be forced to invent a name, and "no name" and "the name is an empty string" mean the same thing here.
     pub(crate) name: Option<String>,
 }
 
 impl Frame {
-    /// 本帧句柄。
+    /// Handle of this frame.
     #[inline]
     pub fn id(&self) -> FrameId {
         self.id
     }
 
-    /// 父帧；根帧为 `None`。
+    /// Parent frame; `None` for a root.
     #[inline]
     pub fn parent(&self) -> Option<FrameId> {
         self.parent
     }
 
-    /// 本帧原点在父帧坐标里的位移。
+    /// Displacement of this frame's origin in parent-frame coordinates.
     #[inline]
     pub fn origin(&self) -> Offset {
         self.origin
     }
 
-    /// 本帧姿态相对父帧的旋转；`None` 等价于恒等。
+    /// Rotation of this frame's orientation relative to the parent; `None` is equivalent to identity.
     #[inline]
     pub fn rotation(&self) -> Rotation {
         self.rotation.unwrap_or(Rotation::IDENTITY)
     }
 
-    /// 是否带**显式**姿态（旋转帧，例如行星固连系）。
+    /// Whether it carries an **explicit** orientation (a rotating frame, e.g. a planet-fixed frame).
     ///
-    /// 注意：带姿态但 `angular_velocity` 为零是「转到某个角度后停住」——那是
-    /// 静态旋转帧，动力学上等价于无旋转（只是坐标轴不一样）。
+    /// Note: carrying an orientation while `angular_velocity` is zero means "turned to some angle and then stopped" - that is a
+    /// static rotated frame, dynamically equivalent to no rotation at all (only the axes differ).
     #[inline]
     pub fn is_rotating(&self) -> bool {
         self.rotation.is_some()
     }
 
-    /// 本帧相对父帧的角速度（父帧度量，rad/s）。
+    /// Angular velocity of this frame relative to the parent (measured in the parent frame, rad/s).
     ///
-    /// 只有它为**非零**时才有科氏/离心项；`rotation` 只是当前角度。
+    /// The Coriolis / centrifugal terms exist only when this is **non-zero**; `rotation` is merely the current angle.
     #[inline]
     pub fn angular_velocity(&self) -> Vector {
         self.angular_velocity
     }
 
-    /// 是否是**转动**帧（角速度非零）——这才是需要惯性力的情形。
+    /// Whether this is a **rotating** frame (non-zero angular velocity) - that is the case that needs inertial forces.
     #[inline]
     pub fn is_spinning(&self) -> bool {
         self.angular_velocity != Vector::ZERO
     }
 
-    /// 本帧的标准层级；`None` = 未标注（用 `add_child` 建的老帧）。
+    /// Standard level of this frame; `None` = unannotated (an old frame built with `add_child`).
     ///
-    /// 用 `Option` 而不是默认值：`add_child` 的调用方（测试、手工搭图）本来就没
-    /// 声明层级，硬塞一个默认值会让「有没有声明过」这件事消失——而层级校验的
-    /// 价值正在于**声明**。
+    /// `Option` rather than a default value: callers of `add_child` (tests, hand-built graphs) never declared
+    /// a level, and forcing in a default would erase the question of whether one was ever declared - while the
+    /// whole value of level validation is the **declaration**.
     #[inline]
     pub fn level(&self) -> Option<FrameLevel> {
         self.level
     }
 
-    /// 星域帧的**整数格点索引 + 边长指数**；非星域帧为 `None`。
+    /// **Integer lattice index + edge-length exponent** of a sector frame; `None` for non-sector frames.
     ///
-    /// 星域是均匀 i128 格点：索引精确、原点精确、相邻换算精确。查到索引就是查到
-    /// 了「这个点在哪个星域」的唯一答案——**没有边界抖动**，这正是用整数而不是
-    /// 浮点偏移的理由。
+    /// A sector is a uniform i128 lattice: exact index, exact origin, exact neighbour conversion. Finding the index means finding
+    /// the single answer to "which sector is this point in" - **no boundary jitter**, which is exactly why integers are used
+    /// instead of floating-point offsets.
     ///
     #[inline]
     pub fn sector(&self) -> Option<(SectorIndex, u32)> {
         self.sector
     }
 
-    /// 宇宙域帧的**任意精度格点索引 + 边长指数**；非域帧为 `None`。
+    /// **Arbitrary-precision lattice index + edge-length exponent** of a domain frame; `None` for non-domain frames.
     ///
-    /// 宇宙理论无限，所以域索引用 [`crate::domain::DomainIndex`]（`BigInt`）而不是
-    /// 定宽整数。**这一级是粗锚点**：`origin` 由 `index × 2^k` 算出，索引超过
-    /// `2^53` 之后 f64 丢位——精度靠下面的层级提供，不靠域本身。
+    /// The universe is infinite in theory, so the domain index uses [`crate::domain::DomainIndex`] (`BigInt`) rather than
+    /// a fixed-width integer. **This level is a coarse anchor**: `origin` is computed as `index × 2^k`, and once the index passes
+    /// `2^53` f64 starts losing bits - precision comes from the levels below, not from the domain itself.
     ///
     #[inline]
     pub fn domain(&self) -> Option<(&crate::domain::DomainIndex, u32)> {
         self.domain.as_ref().map(|d| (d.index(), d.edge_exp()))
     }
 
-    /// 域记录本身（含**预编码**的 96 字节）。arena 热路径要它，避免每体每步
-    /// 重新对 `BigInt` 编码（见 [`crate::domain::DomainEntry`]）。
+    /// The domain record itself (including the **pre-encoded** 96 bytes). The arena hot path needs it to avoid re-encoding
+    /// a `BigInt` for every body on every step (see [`crate::domain::DomainEntry`]).
     #[inline]
     pub fn domain_entry(&self) -> Option<&crate::domain::DomainEntry> {
         self.domain.as_ref()
     }
 
-    /// 可读名字；`None` = 未命名。
+    /// Human-readable name; `None` = unnamed.
     ///
-    /// 只用于诊断/录制/存档，**不参与任何坐标或力的计算**——名字改了不会让任何
-    /// 数值结果变化（有测试钉住这一点：改名前后 step 出的状态逐位相同）。
+    /// Used only for diagnostics, recording and archives, **never in coordinate or force computation** - renaming changes no
+    /// numeric result at all (a test pins this: the state stepped out before and after a rename is bit-identical).
     #[inline]
     pub fn name(&self) -> Option<&str> {
         self.name.as_deref()

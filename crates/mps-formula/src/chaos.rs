@@ -64,9 +64,17 @@ pub extern "C" fn chaos_lorenz_step(
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
         if !params_valid(&params) {
+            set_error(
+                ERR_INVALID_ARGUMENT,
+                "chaos_lorenz_step: invalid or out-of-domain input",
+            );
             return Bool::FALSE;
         }
         if !state_finite(state) {
+            set_error(
+                ERR_INVALID_ARGUMENT,
+                "chaos_lorenz_step: invalid or out-of-domain input",
+            );
             return Bool::FALSE;
         }
 

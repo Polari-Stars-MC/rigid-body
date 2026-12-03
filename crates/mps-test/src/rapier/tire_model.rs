@@ -261,13 +261,13 @@ mod tests {
         );
         assert_eq!(last_error_code(), ERR_NULL_POINTER);
     }
-    // ── 量纲/物理不变量（，ROADMAP 历史缺陷 #2）─────────────────────
+    // ── Dimensional/physical invariants (ROADMAP historical defect #2) ─────────────────────
 
-    /// 跑 `steps` 步稳定驱动，返回指定轮最后的 `(fx, fy)`。
+    /// Drive stably for `steps` steps and return the last `(fx, fy)` of the given wheel.
     ///
-    /// **必须多步**：滑移比是**状态量**（由 `engine_force` 逐步积分），单步下
-    /// 轮速还没养起来，力与引擎力几乎无关。这一点是写这组测试时才发现的
-    /// —— 第一版用单步，断言全部落空。
+    /// **Multiple steps are required**: the slip ratio is a **state variable** (integrated step by step from `engine_force`); in a single step
+    /// the wheel speed has not built up yet and the force is almost unrelated to the engine force. This was only discovered while writing these tests
+    /// - the first version used one step and every assertion fell through.
     fn drive_steps(mu: f64, engine_force: f64, steps: u32) -> (f64, f64) {
         let dt = 1.0 / 60.0;
         let world = make_world();
@@ -296,32 +296,35 @@ mod tests {
         (fx, fy)
     }
 
-    /// **量纲检查**：纵向力必须与 `peak_mu_long` **线性**成正比。
+    /// **Dimensional check**: the longitudinal force must be **linearly** proportional to `peak_mu_long`.
     ///
-    /// ROADMAP 记录的历史缺陷是「轮胎力量纲错误」。量纲错通常表现为某个因子的
-    /// 幂次不对 —— `μ²`、漏乘 `μ`、或把 `μ` 套进指数。
+    /// The historical defect recorded in ROADMAP is "the tyre force has the wrong dimensions". A dimensional error usually shows up as a factor with the wrong
+    /// power - `μ²`, a missing multiplication by `μ`, or `μ` put into an exponent.
     ///
-    /// 判据：`F(μ=1.4) / F(μ=0.7)` 必须精确等于 **2**。
-    /// 用 `μ²` 会得 4；漏乘 `μ` 会得 1。
+    /// Criterion: `F(μ=1.4) / F(μ=0.7)` must equal exactly **2**.
+    /// Using `μ²` gives 4; a missing `μ` gives 1.
     ///
-    /// 载荷因子与滑移在两档之间完全相同（同一场景、同一引擎力），所以唯一的
-    /// 变量就是 `μ`。
+    /// The load factor and slip are identical between the two settings (same scene, same engine force), so the only
+    /// variable is `μ`.
     #[test]
     fn tire_longitudinal_force_scales_linearly_with_peak_mu() {
         let (f_low, _) = drive_steps(0.7, 3.0e4, 30);
         let (f_high, _) = drive_steps(1.4, 3.0e4, 30);
-        assert!(f_low > 1e-6, "低 μ 下应有驱动力，实际 {f_low}");
+        assert!(
+            f_low > 1e-6,
+            "there should be drive force at low μ, got {f_low}"
+        );
         let ratio = f_high / f_low;
         assert!(
             (ratio - 2.0).abs() < 1e-9,
-            "纵向力应对 peak_mu 线性：F(1.4)/F(0.7) = {ratio}，应为 2"
+            "longitudinal force should be linear in peak_mu: F(1.4)/F(0.7) = {ratio}, expected 2"
         );
     }
 
-    /// **库仑上限**：`|Fx| ≤ μ · Fz_max`，`Fz_max = max_suspension_force = 6000 N`。
+    /// **Coulomb limit**: `|Fx| ≤ μ · Fz_max`, `Fz_max = max_suspension_force = 6000 N`.
     ///
-    /// 轮胎力不能超过「摩擦系数 × 最大法向载荷」—— 那是库仑摩擦的定义。
-    /// 这条抓「忘记封顶」：不封顶的实现会让驱动力随引擎力无限增长。
+    /// Tyre force cannot exceed "friction coefficient x maximum normal load" - that is the definition of Coulomb friction.
+    /// This catches "forgot to clamp": an unclamped implementation lets the drive force grow without bound with the engine force.
     #[test]
     fn tire_force_stays_below_the_coulomb_cap() {
         const MAX_SUSPENSION_FORCE: f64 = 6000.0;
@@ -330,50 +333,53 @@ mod tests {
             let cap = mu * MAX_SUSPENSION_FORCE;
             assert!(
                 fx.abs() <= cap * 1.000_001,
-                "μ={mu}：|Fx| = {fx:.3} N 超过库仑上限 {cap:.3} N"
+                "μ={mu}: |Fx| = {fx:.3} N exceeds the Coulomb limit {cap:.3} N"
             );
             assert!(
                 fy.abs() <= cap * 1.000_001,
-                "μ={mu}：|Fy| = {fy:.3} N 超过库仑上限 {cap:.3} N"
+                "μ={mu}: |Fy| = {fy:.3} N exceeds the Coulomb limit {cap:.3} N"
             );
         }
     }
 
-    /// **饱和**：引擎力 ×100，纵向力几乎不变。
+    /// **Saturation**: engine force x100 leaves the longitudinal force almost unchanged.
     ///
-    /// 这是 Magic Formula 与一切真实轮胎的标志性行为：进入摩擦饱和区后，
-    /// 驱动力由 `μ` 和法向载荷决定，与发动机输出**无关**。
+    /// This is the signature behaviour of the Magic Formula and of every real tyre: once in the friction-saturation regime,
+    /// the drive force is determined by `μ` and the normal load and is **independent** of the engine output.
     ///
-    /// 若实现没有封顶，力会与引擎力成正比 —— 比值接近 100。
+    /// If the implementation does not clamp, the force is proportional to the engine force - the ratio approaches 100.
     #[test]
     fn tire_force_saturates_and_becomes_independent_of_engine_force() {
         let (f_small, _) = drive_steps(1.0, 600.0, 60);
         let (f_big, _) = drive_steps(1.0, 60_000.0, 60);
-        assert!(f_small > 1e-6, "小引擎力下应有驱动力，实际 {f_small}");
+        assert!(
+            f_small > 1e-6,
+            "there should be drive force at a small engine force, got {f_small}"
+        );
 
-        // 饱和：两者接近（容许 20% 差异 —— 滑移仍在缓慢演化）。
+        // Saturation: the two are close (20% difference allowed - the slip is still evolving slowly).
         let ratio = f_big / f_small;
         assert!(
             (ratio - 1.0).abs() < 0.2,
-            "引擎力 ×100 后力应几乎不变（饱和），实际比值 {ratio}（{f_small} → {f_big}）"
+            "after x100 engine force the force should be almost unchanged (saturation), actual ratio {ratio} ({f_small} → {f_big})"
         );
     }
 
-    /// **制动使力回落到零**（静止锁死的正确行为），且过程中**从不产生正力**。
+    /// **Braking drops the force back to zero** (the correct behaviour for a locked stationary wheel), and **never produces positive force** along the way.
     ///
-    /// ## 这里验证的是一个特定（且容易误解）的物理场景
+    /// ## This verifies one specific (and easily misunderstood) physical scene
     ///
-    /// 本文件的 `make_car` 把整车悬在**自由空间**（无地板、无水平力施加到车身），
-    /// 所以车速恒为 0。此时：
+    /// This file's `make_car` suspends the whole car in **free space** (no floor, no horizontal force applied to the chassis),
+    /// so the vehicle speed is always 0. In that situation:
     ///
-    /// * 驱动 → 轮子在原地空转，`slip > 0`，产生正力
-    /// * 满刹车 → 轮速归零，`slip = 0`，力回落到 **0**
+    /// * drive → the wheel spins in place, `slip > 0`, producing positive force
+    /// * full brake → the wheel speed goes to zero, `slip = 0`, and the force falls back to **0**
     ///
-    /// **这不是 bug**：真正的「滑移制动」（车比轮快，`slip < 0`）需要车身真的在
-    /// 动，而本文件的测试脚手架不把轮胎力施加到车身（那是调用方的事，见模块文档）。
+    /// **This is not a bug**: real "slip braking" (the car faster than the wheel, `slip < 0`) needs the chassis to actually be
+    /// moving, and this file's test harness does not apply tyre forces to the chassis (that is the caller's job, see the module docs).
     ///
-    /// 所以这条测的是：制动的**符号方向**正确（力不会变正）、且最终归零。
-    /// **滑移制动区（`slip < 0`）未覆盖** —— 诚实记录。
+    /// So this line checks that braking has the correct **sign direction** (the force never turns positive) and ends at zero.
+    /// **The slip-braking regime (`slip < 0`) is not covered** - recorded honestly.
     #[test]
     fn tire_braking_returns_force_to_zero_without_going_positive() {
         const MAX_SUSPENSION_FORCE: f64 = 6000.0;
@@ -399,7 +405,7 @@ mod tests {
             fx
         };
 
-        // 驱动 30 步建立滑移。
+        // Drive for 30 steps to build up slip.
         assert_eq!(
             vehicle_controller_set_engine_force(world, vehicle, 0, 3.0e4),
             Bool::TRUE
@@ -409,9 +415,12 @@ mod tests {
             assert_eq!(tire_model_update(world, id, dt), Bool::TRUE);
         }
         let fx_drive = read_fx();
-        assert!(fx_drive > 1e-6, "驱动段应产生正力，实际 {fx_drive}");
+        assert!(
+            fx_drive > 1e-6,
+            "the drive phase should produce positive force, got {fx_drive}"
+        );
 
-        // 满刹车，再跑 60 步。
+        // Full brake, then run 60 more steps.
         assert_eq!(
             vehicle_controller_set_engine_force(world, vehicle, 0, 0.0),
             Bool::TRUE
@@ -428,15 +437,18 @@ mod tests {
             last = read_fx();
             assert!(
                 last <= 1e-9,
-                "制动第 {step} 步出现了正力 {last} —— 制动绝不应驱动车轮"
+                "braking step {step} produced positive force {last} - braking must never drive the wheel"
             );
-            assert!(last.abs() <= cap * 1.000_001, "制动力超过库仑上限");
+            assert!(
+                last.abs() <= cap * 1.000_001,
+                "braking force exceeds the Coulomb limit"
+            );
         }
 
-        // 静止锁死后力必须归零。
+        // After locking at standstill the force must return to zero.
         assert!(
             last.abs() < 1e-6,
-            "轮子锁死且车速为零时纵向力应归零，实际 {last}"
+            "with the wheel locked and vehicle speed zero the longitudinal force should be zero, got {last}"
         );
 
         world_destroy(world);

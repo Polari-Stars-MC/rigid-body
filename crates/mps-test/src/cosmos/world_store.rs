@@ -1,16 +1,16 @@
-//! `mps_cosmos::world_store` 测试 —— 世界级快照的守门。
+//! `mps_cosmos::world_store` tests -- guarding world-level snapshots.
 //!
-//! 六组断言：
+//! Six assertion groups:
 //!
-//! 1. **冷启动**：存盘 → 全新世界读回 → 继续 step，与「原世界一直跑」逐位一致；
-//! 2. **体定义完整**：质量/主惯量/体型/阻尼/`gravity_scale` 都回来（不只是坐标）；
-//! 3. **引力源完整**：n-body 的不规则质点与近场参数、天体源的 J 带谐系数都不丢；
-//! 4. **配置完整**：积分器/步长/软化/重力锚（错了会从第一步就分叉）；
-//! 5. **确定性**：同一状态写两次，字节相同；
-//! 6. **损坏检测**：魔数/版本/校验和/截断/尾部多余字节一律报错。
+//! 1. **Cold start**: save -> read back into a brand-new world -> keep stepping, bit-identical to "the original world running on";
+//! 2. **Body definition complete**: mass / principal inertia / body type / damping / `gravity_scale` all come back (not just coordinates);
+//! 3. **Gravity sources complete**: the irregular point masses and near-field parameters of an n-body source, and the J zonal coefficients of a celestial source, are not lost;
+//! 4. **Configuration complete**: integrator / step size / softening / gravity anchor (a mistake here forks the world from the very first step);
+//! 5. **Determinism**: writing the same state twice gives identical bytes;
+//! 6. **Corruption detection**: magic/version/checksum/truncation/trailing bytes all error out.
 //!
-//! 第 2、3 组是本模块存在的理由：`domain_store` 只存状态，不存定义，所以那份档
-//! 离开本进程就读不回来。
+//! Groups 2 and 3 are the reason this module exists: `domain_store` stores only state, not definitions, so that archive
+//! cannot be read back outside this process.
 
 #![cfg(test)]
 
@@ -54,8 +54,8 @@ mod tests {
         }
     }
 
-    /// 一个「什么都有」的世界：4 层帧 + 星域 + 宇宙域 + 名字 + 带帧体 + 不规则 n-body
-    /// + 天体源。
+    /// A world with "a bit of everything": 4 frame levels + sector + universe domain + names + a framed body + an irregular n-body
+    /// source + a celestial source.
     fn rich_world() -> CosmosWorld {
         let mut w = CosmosWorld::new(config());
         let universe = w
@@ -73,7 +73,7 @@ mod tests {
             .unwrap();
         w.frames_mut()
             .graph_mut()
-            .set_name(domain, Some("本星系群"));
+            .set_name(domain, Some("Local Group"));
         let galaxy = w
             .frames_mut()
             .graph_mut()
@@ -85,7 +85,9 @@ mod tests {
                 FrameLevel::Galaxy,
             )
             .unwrap();
-        w.frames_mut().graph_mut().set_name(galaxy, Some("银河系"));
+        w.frames_mut()
+            .graph_mut()
+            .set_name(galaxy, Some("Milky Way"));
         let sector = w
             .frames_mut()
             .graph_mut()
@@ -97,7 +99,7 @@ mod tests {
             .unwrap();
         w.frames_mut()
             .graph_mut()
-            .set_name(sector, Some("猎户臂 0 号星域"));
+            .set_name(sector, Some("Orion Arm Sector 0"));
         let star = w
             .frames_mut()
             .graph_mut()
@@ -109,16 +111,16 @@ mod tests {
                 FrameLevel::Star,
             )
             .unwrap();
-        w.frames_mut().graph_mut().set_name(star, Some("太阳"));
+        w.frames_mut().graph_mut().set_name(star, Some("Sun"));
 
-        // 一个带帧体。
+        // One framed body.
         let mut b = satellite_builder(1000.0, Vector::ZERO, Vector::new(0.0, 7000.0, 0.0), 2.5);
         b = b.gravity_scale(0.0);
         let h = w.insert_body(b);
         w.assign_frame_local(h, star, Position::new(7.0e6, 1.0, -2.0))
             .expect("assign");
 
-        // 一个不规则 n-body 源（带质点 + 近场参数）——只存质量会静默降级成单质点。
+        // One irregular n-body source (with point masses + near-field parameters) -- storing only the mass would silently degrade it to a single point mass.
         let mut src = satellite_builder(5.0e24, Vector::ZERO, Vector::ZERO, 6.0e6);
         src = src.gravity_scale(0.0);
         let heavy = w.insert_body(src);
@@ -138,7 +140,7 @@ mod tests {
             2.0e6,
         );
 
-        // 一个天体源。
+        // One celestial source.
         let mut cel = CelestialSource::new(
             get_celestial_body(CelestialBodyId::Earth),
             get_celestial_body(CelestialBodyId::Earth).max_degree,
@@ -149,26 +151,26 @@ mod tests {
         w
     }
 
-    /// **冷启动**：存盘 → 全新世界读回 → 继续跑，与「原世界一直跑」逐位一致。
+    /// **Cold start**: save -> read back into a brand-new world -> keep running, bit-identical to "the original world running on".
     ///
-    /// 这是本模块存在的理由。`domain_store` 那份档做不到这一步（它不存体定义）。
+    /// This is why this module exists. The `domain_store` archive cannot do this step (it stores no body definitions).
     #[test]
     fn cold_start_matches_an_uninterrupted_world() {
         let root = temp_root("cold");
         let store = WorldStore::new(&root);
 
-        // 原世界：先跑 5 步，存盘，再跑 5 步。
+        // Original world: run 5 steps, save, run 5 more.
         let mut original = rich_world();
         for _ in 0..5 {
             original.step(1.0);
         }
-        let archive = original.build_world_archive();
+        let archive = original.build_world_archive().expect("world archive");
         store.save("world", &archive).expect("save");
         for _ in 0..5 {
             original.step(1.0);
         }
 
-        // 全新世界：读档 → 再跑 5 步。
+        // Brand-new world: read the archive -> run 5 more steps.
         let loaded = store.load("world").expect("load");
         let mut restored = CosmosWorld::new(config());
         restored.restore_world(&loaded).expect("restore");
@@ -176,14 +178,18 @@ mod tests {
             restored.step(1.0);
         }
 
-        assert_eq!(original.timestamp(), restored.timestamp(), "时间戳对齐");
+        assert_eq!(
+            original.timestamp(),
+            restored.timestamp(),
+            "timestamps align"
+        );
         assert_eq!(
             original.frames().graph().len(),
             restored.frames().graph().len(),
-            "帧数一致"
+            "the frame counts agree"
         );
 
-        // 逐体逐位比较：位置、速度、质量属性。
+        // Compare body by body and bit by bit: position, velocity, mass properties.
         let mut compared = 0;
         for (h, a) in original.bodies().iter() {
             let Some(b) = restored.bodies().get(h) else {
@@ -215,15 +221,17 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// **体定义**必须回来：质量、主惯量、体型、阻尼、`gravity_scale`。
+    /// The **body definition** must come back: mass, principal inertia, body type, damping, `gravity_scale`.
     ///
-    /// 只比坐标会漏掉这些——而它们是「体还是一样重吗」的唯一依据。
+    /// Comparing only coordinates would miss these -- and they are the only basis for "is the body still the same weight".
     #[test]
     fn body_definitions_survive_the_roundtrip() {
         let root = temp_root("defs");
         let store = WorldStore::new(&root);
         let w = rich_world();
-        store.save("w", &w.build_world_archive()).expect("save");
+        store
+            .save("w", &w.build_world_archive().expect("world archive"))
+            .expect("save");
         let loaded = store.load("w").expect("load");
         let mut restored = CosmosWorld::new(config());
         restored.restore_world(&loaded).expect("restore");
@@ -249,15 +257,17 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// **引力源**必须完整回来：n-body 的质点/近场参数、天体源的 J 带谐系数。
+    /// The **gravity source** must come back complete: the point masses and near-field parameters of an n-body source, and the J zonal coefficients of a celestial source.
     ///
-    /// 只存 `gm` 会让不规则源退化成单质点——引力变了但不报错。这条就是防它。
+    /// Storing only `gm` would degrade an irregular source to a single point mass -- the gravity changes and nothing reports an error. This guards that.
     #[test]
     fn gravity_sources_survive_the_roundtrip() {
         let root = temp_root("gravity");
         let store = WorldStore::new(&root);
         let w = rich_world();
-        store.save("w", &w.build_world_archive()).expect("save");
+        store
+            .save("w", &w.build_world_archive().expect("world archive"))
+            .expect("save");
         let loaded = store.load("w").expect("load");
         let mut restored = CosmosWorld::new(config());
         restored.restore_world(&loaded).expect("restore");
@@ -299,15 +309,15 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// **配置**必须回来：积分器 / 步长 / 软化。
+    /// The **configuration** must come back: integrator / step size / softening.
     ///
-    /// 积分器错了会以错误的阶数前进——每一步都偏，而且没有任何数值会报错。
+    /// A wrong integrator advances at the wrong order -- every step is off, and no number reports an error.
     #[test]
     fn config_survives_the_roundtrip() {
         let root = temp_root("config");
         let store = WorldStore::new(&root);
-        // 世界必须**用**这些配置造出来，否则断言的是「本地变量里的值」而不是世界
-        // 的真实配置（本测试第一版就犯了那个错：断言 1e12 而世界是 0）。
+        // The world must be **built with** these settings; otherwise the assertion checks "the value in a local variable", not the world's
+        // real configuration (the first version of this test made exactly that mistake: asserting 1e12 while the world had 0).
         let mut cfg = config();
         cfg.orbit_integration = OrbitIntegration::Yoshida4;
         cfg.n_body_softening_sq = 1.0e12;
@@ -316,10 +326,10 @@ mod tests {
             CelestialBodyId::Sun,
         ));
         let mut w = CosmosWorld::new(cfg);
-        // `sun_position` 没有 config 入口（它随场景变），走 setter。
+        // `sun_position` has no config entry point (it varies per scenario), so use the setter.
         w.set_sun_position(Vector::new(1.5e11, 0.0, 0.0));
         w.set_timestamp(1_234_567);
-        let archive = w.build_world_archive();
+        let archive = w.build_world_archive().expect("world archive");
         store.save("w", &archive).expect("save");
 
         let loaded = store.load("w").expect("load");
@@ -338,9 +348,13 @@ mod tests {
         assert_eq!(restored.orbit_integration(), OrbitIntegration::Yoshida4);
         assert_eq!(restored.timestamp(), 1_234_567);
         assert_eq!(restored.n_body_softening_sq(), 1.0e12);
-        // 物理环境（v4）：这几项都会改变力律，缺一个就从第一步开始偏。
+        // Physical environment (v4): every one of these changes the force laws, and missing one forks the world from the first step.
         assert_eq!(loaded.sun_position.x, 1.5e11, "sun position archived");
-        assert_eq!(loaded.central_body, Some(0), "central body = Sun (id 0)");
+        assert_eq!(
+            loaded.central_body,
+            Some(mps_cosmos::world_store::CelestialIdentity::Solar(0)),
+            "central body = Sun (Solar(0)); v6 stores a full identity, not a bare id"
+        );
         assert_eq!(
             restored.sun_position().x,
             1.5e11,
@@ -354,15 +368,19 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// 同一状态写两次，字节完全相同。
+    /// Writing the same state twice gives identical bytes.
     #[test]
     fn archive_is_deterministic() {
         let root = temp_root("determinism");
         let store = WorldStore::new(&root);
         let w = rich_world();
-        store.save("a", &w.build_world_archive()).expect("save 1");
+        store
+            .save("a", &w.build_world_archive().expect("world archive"))
+            .expect("save 1");
         let first = std::fs::read(root.join("a.mpsworld")).unwrap();
-        store.save("a", &w.build_world_archive()).expect("save 2");
+        store
+            .save("a", &w.build_world_archive().expect("world archive"))
+            .expect("save 2");
         let second = std::fs::read(root.join("a.mpsworld")).unwrap();
         assert_eq!(
             first, second,
@@ -371,13 +389,15 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// 损坏的档案一律报错，不返回半个世界。
+    /// A corrupted archive always errors out instead of returning half a world.
     #[test]
     fn corrupt_archives_are_rejected() {
         let root = temp_root("corrupt");
         let store = WorldStore::new(&root);
         let w = rich_world();
-        store.save("a", &w.build_world_archive()).expect("save");
+        store
+            .save("a", &w.build_world_archive().expect("world archive"))
+            .expect("save");
         let good = std::fs::read(root.join("a.mpsworld")).unwrap();
 
         let mut bad = good.clone();
@@ -405,8 +425,9 @@ mod tests {
 
         assert_eq!(WORLD_ARCHIVE_MAGIC, 0x5753_504D);
         assert_eq!(
-            WORLD_ARCHIVE_VERSION, 5,
-            "v2 arena, v3 orientation, v4 physics environment, v5 named non-solar celestials"
+            WORLD_ARCHIVE_VERSION, 6,
+            "v2 arena, v3 orientation, v4 physics environment, v5 named non-solar \
+             celestials, v6 central-body identity"
         );
         assert_eq!(
             WORLD_ARCHIVE_MIN_VERSION, 1,
@@ -415,28 +436,28 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// **v1 档必须仍能读**（前向兼容：新字段可缺省）。
+    /// **A v1 archive must still be readable** (forward compatibility: new fields may default).
     ///
-    /// 迁移策略是「新字段一律可缺省」，所以 `decode_world` 接受
-    /// `MIN_VERSION..=VERSION` 而不是只认最新值。这条测试把当前档**逐段削回 v1**
-    /// （去掉 arena 段与物理环境段），断言它解码成功、`arena == None`、物理配置
-    /// 全部取默认值。
+    /// The migration strategy is "every new field defaults", so `decode_world` accepts
+    /// `MIN_VERSION..=VERSION` rather than only the latest value. This test **trims the current archive back to v1, segment
+    /// by segment** (dropping the arena segment and the physical-environment segment) and asserts that it decodes, that `arena == None`, and that the
+    /// physical configuration all takes its default values.
     ///
-    /// 反方向不成立也不该成立：旧程序读新档必须拒绝，因为缺字段补不出来。
+    /// The reverse does not hold and should not: an old program must reject a new archive because the missing fields cannot be filled in.
     #[test]
     fn v1_archives_stay_readable() {
         let root = temp_root("v1");
         let store = WorldStore::new(&root);
         let w = rich_world();
-        let archive = w.build_world_archive();
+        let archive = w.build_world_archive().expect("world archive");
         store.save("w", &archive).expect("save");
         let current = std::fs::read(root.join("w.mpsworld")).unwrap();
 
-        // 按「尾部段」逐段削回 v1，削的顺序与写入顺序相反。
-        // 布局：magic(4) version(2) reserved(1) checksum(8) body...
+        // Trim back to v1 segment by segment from the tail, in the reverse order of writing.
+        // Layout: magic(4) version(2) reserved(1) checksum(8) body...
         let mut body = current[15..].to_vec();
 
-        // 1) arena 段（v2）：rich_world 没开 arena → 一个 0 字节。
+        // 1) arena segment (v2): rich_world does not enable the arena -> zero bytes.
         assert_eq!(
             *body.last().unwrap(),
             0,
@@ -444,8 +465,8 @@ mod tests {
         );
         body.pop();
 
-        // 2) 物理环境段（v4）：3×f64 太阳位置 + varint 中心天体 + u8 自适应标志
-        //    + f64 容差 + u8 相对论序号。
+        // 2) physical-environment segment (v4): 3x f64 sun position + varint central body + u8 adaptive flag
+        //    + f64 tolerance + u8 relativity code.
         body.truncate(body.len() - (3 * 8 + 1 + 1 + 8 + 1));
 
         let mut v1 = Vec::with_capacity(body.len() + 15);
@@ -472,7 +493,7 @@ mod tests {
         assert_eq!(decoded.relativistic_correction, 0, "v1 defaults to no PN");
         assert_eq!(decoded.frames.len(), archive.frames.len(), "frames survive");
 
-        // 反过来：比当前版本更新的档必须拒绝（缺字段补不出来）。
+        // The converse: an archive newer than the current version must be rejected (the missing fields cannot be filled in).
         let mut future = current.clone();
         future[4] = 0xFF;
         future[5] = 0x00;
@@ -483,7 +504,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// arena **容量**随快照往返；内容不存（那是宿主映射的输出通道）。
+    /// The arena **capacity** round-trips with the snapshot; the contents are not stored (that is the host-mapped output channel).
     #[test]
     fn arena_capacity_survives_but_not_its_contents() {
         let root = temp_root("arena");
@@ -491,7 +512,7 @@ mod tests {
 
         let mut w = CosmosWorld::new(config());
         assert!(w.create_shared_arena(128, 32), "create arena");
-        let archive = w.build_world_archive();
+        let archive = w.build_world_archive().expect("world archive");
         assert_eq!(archive.arena, Some((128, 32)), "capacity is archived");
 
         store.save("w", &archive).expect("save");
@@ -500,31 +521,34 @@ mod tests {
             .restore_world(&store.load("w").expect("load"))
             .expect("restore");
 
-        let again = restored.build_world_archive();
+        let again = restored.build_world_archive().expect("world archive");
         assert_eq!(
             again.arena,
             Some((128, 32)),
             "the rebuilt arena keeps the same capacity"
         );
 
-        // 没有 arena 的世界：恢复后也不该凭空多出一块。
+        // A world with no arena: after a restore there should be no extra one out of nowhere.
         let plain = CosmosWorld::new(config());
         store
-            .save("plain", &plain.build_world_archive())
+            .save(
+                "plain",
+                &plain.build_world_archive().expect("world archive"),
+            )
             .expect("save");
         let mut norest = CosmosWorld::new(config());
         norest
             .restore_world(&store.load("plain").expect("load"))
             .expect("restore");
         assert_eq!(
-            norest.build_world_archive().arena,
+            norest.build_world_archive().expect("world archive").arena,
             None,
             "no arena invented"
         );
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// 路径约束：名字不能穿越目录；相对路径被拒。
+    /// Path constraint: a name must not traverse directories, and a relative path is rejected.
     #[test]
     fn archive_paths_are_contained_and_absolute() {
         let root = temp_root("paths");
@@ -540,7 +564,7 @@ mod tests {
         assert!(ok.to_string_lossy().ends_with(".mpsworld"));
 
         let w = rich_world();
-        let archive = w.build_world_archive();
+        let archive = w.build_world_archive().expect("world archive");
         assert!(
             store
                 .save_archive_to(std::path::Path::new("relative.mpsworld"), &archive)
@@ -550,22 +574,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// 帧的**身份**（名字/层级/星域/宇宙域）在快照里也要回来。
+    /// The **identity** of a frame (name / level / sector / universe domain) must come back in the snapshot too.
     #[test]
     fn frame_identity_survives_the_roundtrip() {
         let root = temp_root("frames");
         let store = WorldStore::new(&root);
         let w = rich_world();
-        store.save("w", &w.build_world_archive()).expect("save");
+        store
+            .save("w", &w.build_world_archive().expect("world archive"))
+            .expect("save");
         let loaded = store.load("w").expect("load");
         let mut restored = CosmosWorld::new(config());
         restored.restore_world(&loaded).expect("restore");
 
         let g = restored.frames().graph();
         let names: Vec<&str> = g.ids().filter_map(|id| g.frame(id)?.name()).collect();
-        assert!(names.contains(&"银河系"), "galaxy name");
-        assert!(names.contains(&"猎户臂 0 号星域"), "sector name");
-        assert!(names.contains(&"太阳"), "star name");
+        assert!(names.contains(&"Milky Way"), "galaxy name");
+        assert!(names.contains(&"Orion Arm Sector 0"), "sector name");
+        assert!(names.contains(&"Sun"), "star name");
 
         let domain = g
             .ids()
@@ -591,24 +617,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// **非法元数据必须让整次恢复失败**，不能静默丢身份。
+    /// **Invalid metadata must fail the whole restore** rather than silently dropping identity.
     ///
-    /// `set_sector` / `set_domain` 会拒绝 `edge_exp > 1023` 之类的值并返回 `false`。
-    /// 第一版 `restore_world` 丢掉了那个返回值：篡改 `edge_exp = 5000` 的快照能
-    /// **成功**恢复，只是 `Frame::sector()` 悄悄变成 `None`。世界看起来正常、动力学
-    /// 也正常，只有「按区块加载/卸载」失灵——没有数值会报错。这条守门钉住它。
+    /// `set_sector` / `set_domain` reject values such as `edge_exp > 1023` and return `false`.
+    /// The first version of `restore_world` discarded that return value: a snapshot tampered to `edge_exp = 5000` restored
+    /// **successfully**, and only `Frame::sector()` quietly became `None`. The world looked fine and the dynamics
+    /// were fine too, and only "load/unload by block" was broken -- no number reported an error. This guard pins it.
     #[test]
     fn invalid_frame_metadata_must_fail_the_restore() {
         use mps_cosmos::world_store::WorldStoreError;
 
         let mut w = rich_world();
-        let mut archive = w.build_world_archive();
+        let mut archive = w.build_world_archive().expect("world archive");
         let sector_edge = archive
             .frames
             .iter_mut()
             .find_map(|f| f.sector.as_mut())
             .expect("rich_world has a sector frame");
-        sector_edge.1 = 5000; // > 1023：set_sector 一定拒绝
+        sector_edge.1 = 5000; // > 1023: set_sector will definitely reject it
 
         let mut fresh = CosmosWorld::new(config());
         let err = fresh
@@ -621,17 +647,17 @@ mod tests {
         let _ = &mut w;
     }
 
-    /// 非法的 `edge_exp` / 不可表示的星域索引在**解码期**就被拒绝。
+    /// An invalid `edge_exp` / an unrepresentable sector index is rejected **at decode time**.
     ///
-    /// 与上一条的分工：上一条钉「恢复期不静默丢」，这条钉「文件坏了能定位到段」。
-    /// 两层都要有——解码期报错说的是「文件坏在第几段」，恢复期报错说的是「档案与
-    /// 世界模型不合」，宿主对这两件事的反应不同（重新导出 vs 升级程序）。
+    /// Division of labour with the previous case: that one pins "no silent loss at restore time", this one pins "a broken file can be
+    /// localised to a segment". Both layers are needed -- a decode-time error says "which segment the file is broken in", a restore-time error says
+    /// "the archive does not fit the world model", and the host reacts differently to those two (re-export vs upgrade the program).
     #[test]
     fn invalid_metadata_is_rejected_at_decode_time() {
         let root = temp_root("decode_bounds");
         let store = WorldStore::new(&root);
         let w = rich_world();
-        let archive = w.build_world_archive();
+        let archive = w.build_world_archive().expect("world archive");
         store.save("w", &archive).expect("save");
         let good = std::fs::read(root.join("w.mpsworld")).unwrap();
         assert!(
@@ -639,8 +665,8 @@ mod tests {
             "the untampered archive decodes"
         );
 
-        // 直接改字节是脆的（要算校验和）；这里用「改字段 → 重编码 → 解码」的路子，
-        // 通过公开的 save 走一遍真实编码。
+        // Editing bytes directly is fragile (the checksum must be recomputed); this uses the "change a field -> re-encode -> decode" route
+        // so that the real encoder runs through the public save path.
         let mut bad_edge = archive.clone();
         for f in bad_edge.frames.iter_mut() {
             if let Some((_, e)) = &mut f.sector {
@@ -656,7 +682,7 @@ mod tests {
             .expect_err("an out-of-range edge_exp must be rejected while decoding");
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidData, "got {err:?}");
 
-        // 星域索引超出精确半径（`2^52`）：同样在解码期拒绝。
+        // A sector index outside the exact radius (`2^52`): rejected at decode time as well.
         let mut bad_index = archive.clone();
         for f in bad_index.frames.iter_mut() {
             if let Some((idx, _)) = &mut f.sector {
@@ -671,16 +697,16 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// **卸载态的域必须原样恢复**：注册表状态 + 体内型 + 冻结。
+    /// **An unloaded domain must be restored as it was**: registry state + body type + freezing.
     ///
-    /// 这是本模块第一版真犯过的错：`domain_unload` 把域内动态体冻成 `Fixed`，
-    /// 而快照直接读活体的 `body_type`，于是把「冻结」当成定义存了下来。冷启动后
-    /// 注册表又是空的，没有任何人解冻——**那些体永久静止，且不报错**。
+    /// This is a mistake the first version of this module really made: `domain_unload` freezes the domain's dynamic bodies as `Fixed`,
+    /// and the snapshot read the live body's `body_type` directly, so "frozen" was stored as the definition. After a cold start the
+    /// registry is empty again and nobody unfreezes anything -- **those bodies stay still forever, with no error reported**.
     ///
-    /// 这条同时钉三件事：
-    /// 1. 快照里的体型是卸载**前**的真值（不是 `Fixed`）；
-    /// 2. 恢复后注册表里有这个域，且处于卸载态；
-    /// 3. `domain_load` 之后体恢复成原来的动态体型，能继续动。
+    /// This pins three things at once:
+    /// 1. the body type in the snapshot is the true value from **before** the unload (not `Fixed`);
+    /// 2. after the restore the registry contains this domain, in the unloaded state;
+    /// 3. after `domain_load` the body returns to its original dynamic type and can move again.
     #[test]
     fn unloaded_domains_survive_the_roundtrip() {
         use mps_cosmos::domain::{DomainIndex, DomainLattice};
@@ -712,14 +738,14 @@ mod tests {
             .unwrap();
         w.domain_register(dom).unwrap();
         w.domain_unload(dom).unwrap();
-        // 前置：活体确实被冻结了（否则这条测试测不到真东西）。
+        // Precondition: the live body really is frozen (otherwise this test would not exercise the real thing).
         assert_eq!(
             w.bodies().get(h).unwrap().body_type(),
             RigidBodyType::Fixed,
             "precondition: unload freezes dynamic bodies"
         );
 
-        let archive = w.build_world_archive();
+        let archive = w.build_world_archive().expect("world archive");
         assert_eq!(archive.domains.len(), 1, "registry entry archived");
         assert!(!archive.domains[0].loaded, "archived as unloaded");
         let archived_type = archive
@@ -752,7 +778,7 @@ mod tests {
             "an unloaded domain's bodies stay frozen after restore"
         );
 
-        // 加载之后必须能继续动——这才是「没丢定义」的真正证据。
+        // After loading it must be able to move again -- that is the real evidence that "the definition was not lost".
         restored.domain_load(dom).expect("load");
         assert_eq!(
             restored.bodies().get(h).unwrap().body_type(),
@@ -762,14 +788,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// 帧号/句柄对不上时**拒绝**，而不是产生一个混合体。
+    /// A mismatched frame index / handle must be **rejected** rather than producing a chimera.
     #[test]
     fn mismatched_ids_are_rejected() {
         use mps_cosmos::world_store::{WorldArchive, WorldStoreError};
 
         let mut w = CosmosWorld::new(config());
-        let mut archive = w.build_world_archive();
-        // 伪造一个不符的体记录：重建出的句柄必然对不上。
+        let mut archive = w.build_world_archive().expect("world archive");
+        // Forge a mismatched body record: the rebuilt handle is bound to disagree.
         archive.bodies.push(mps_cosmos::world_store::ArchivedBody {
             handle: rapier3d::prelude::RigidBodyHandle::from_raw_parts(999, 0),
             body_type: RigidBodyType::Dynamic,
@@ -791,25 +817,27 @@ mod tests {
             "a forged handle must be rejected, got {err:?}"
         );
 
-        // 未知积分器序号。
-        let mut archive: WorldArchive = CosmosWorld::new(config()).build_world_archive();
+        // An unknown integrator code.
+        let mut archive: WorldArchive = CosmosWorld::new(config())
+            .build_world_archive()
+            .expect("world archive");
         archive.integrator = 200;
         let err = w.restore_world(&archive).unwrap_err();
         assert!(matches!(err, WorldStoreError::UnknownIntegrator(200)));
         let _ = &mut w;
     }
 
-    /// **姿态必须逐位往返**，而且必须是**四元数**姿态而不是轴角。
+    /// **The pose must round-trip bit for bit**, and it must be a **quaternion** pose rather than an axis-angle one.
     ///
-    /// 这条守两个坑：
-    /// 1. 第一版 `ArchivedBody` **根本没有 rotation 字段**，恢复出来的体一律「正立」。
-    ///    惯量是各向异性的，J2 力矩 / 光压面积 / 指向都从错误姿态起算，静默偏。
-    /// 2. `RigidBodyBuilder::rotation()` 收的是**轴角向量**（`AngVector`），不是
-    ///    四元数。把四元数喂给它**不会报错**，只会得到一个完全不同的朝向。
-    ///    必须用 `pose(Pose::from_parts(_, quat))`。
+    /// This guards two traps:
+    /// 1. The first version of `ArchivedBody` had **no rotation field at all**, so every restored body came back upright.
+    ///    Inertia is anisotropic, so J2 torques / solar-pressure area / pointing all start from the wrong pose and drift silently.
+    /// 2. `RigidBodyBuilder::rotation()` takes an **axis-angle vector** (`AngVector`), not a quaternion. Feeding it a quaternion
+    ///    **does not error**, it just gives a completely different orientation.
+    ///    `pose(Pose::from_parts(_, quat))` must be used instead.
     ///
-    /// 判据用「打乱后的四元数」而不是小角度：小角度下 `rotation(q)` 和 `pose(q)`
-    /// 的结果碰巧接近，测不出混淆。
+    /// The criterion uses a **scrambled quaternion** rather than a small angle: at small angles `rotation(q)` and `pose(q)`
+    /// happen to be close, so the confusion would not show up.
     #[test]
     fn body_orientation_survives_and_is_not_axis_angle_confused() {
         use rapier3d::prelude::Rotation;
@@ -817,7 +845,7 @@ mod tests {
         let root = temp_root("rotation");
         let store = WorldStore::new(&root);
 
-        // 一个「明显不是恒等、也不是小轴角」的姿态：绕任意轴转 137°。
+        // A pose that is "clearly neither identity nor a small axis-angle": 137 deg about an arbitrary axis.
         let axis = Vector::new(0.3, -0.5, 0.81).normalize();
         let q = Rotation::from_axis_angle(axis, 137.0_f64.to_radians());
 
@@ -826,7 +854,7 @@ mod tests {
         b = b.pose(rapier3d::prelude::Pose::from_parts(Vector::ZERO, q));
         let h = w.insert_body(b);
 
-        let archive = w.build_world_archive();
+        let archive = w.build_world_archive().expect("world archive");
         let archived = archive.bodies.iter().find(|x| x.handle == h).unwrap();
         assert_eq!(
             archived.rotation.x.to_bits(),
@@ -857,26 +885,28 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(&root);
     }
-    /// **档案里的 NaN / Inf 必须在解码期拒绝**。
+    /// **A NaN / Inf inside an archive must be rejected at decode time**.
     ///
-    /// 早期解码直接 `f64::from_le_bytes` 照抄。NaN 质量会让 `MassProperties` 变成
-    /// NaN、NaN 位置直接进物理。带帧体的 NaN 会被 `FrameScope` 拦下，但**不带帧**
-    /// 的体走 `set_translation`，一路无阻——世界从此全是 NaN，而没有任何错误。
+    /// Early decoders just copied the bytes with `f64::from_le_bytes`. A NaN mass turns `MassProperties` into
+    /// NaN and a NaN position walks straight into the physics. A NaN on a framed body is caught by `FrameScope`, but an **unframed**
+    /// body goes through `set_translation` unhindered -- the world is all NaN from then on, with no error at all.
     #[test]
     fn non_finite_values_are_rejected_while_decoding() {
         let root = temp_root("nonfinite");
         let store = WorldStore::new(&root);
         let w = rich_world();
-        store.save("w", &w.build_world_archive()).expect("save");
+        store
+            .save("w", &w.build_world_archive().expect("world archive"))
+            .expect("save");
         let good = std::fs::read(root.join("w.mpsworld")).unwrap();
         assert!(
             decode_world(&good).is_ok(),
             "the untampered archive decodes"
         );
 
-        // 用「改字段 → 重编码 → 解码」的路子，走真实编码而不是手改字节。
+        // Use the "change a field -> re-encode -> decode" route, running the real encoder instead of hand-editing bytes.
         for (name, mutate) in [("mass", 0usize), ("dt", 1), ("gravity", 2)] {
-            let mut bad = w.build_world_archive();
+            let mut bad = w.build_world_archive().expect("world archive");
             match mutate {
                 0 => bad.bodies[0].mass = f64::NAN,
                 1 => bad.dt = f64::INFINITY,
@@ -898,13 +928,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// **带恒星 / 系外行星引力源的世界必须能存能读**（v5）。
+    /// **A world with star / exoplanet gravity sources must be storable and readable** (v5).
     ///
-    /// 这是「把银河系存档」的实质验收。修之前：`CelestialBodyId` 只有 10 个太阳系
-    /// 天体，别的源在归档里写成 `CELESTIAL_ID_UNKNOWN(255)`，还原时直接
-    /// `UnknownCelestial(255)` 失败——也就是说**带恒星的世界根本存不下来**。
+    /// This is the substantive acceptance of "archive the galaxy". Before the fix, `CelestialBodyId` had only the 10 solar-system
+    /// bodies, so any other source was written into the archive as `CELESTIAL_ID_UNKNOWN(255)` and restoring it failed with
+    /// `UnknownCelestial(255)` -- that is, **a world with stars simply could not be saved**.
     ///
-    /// v5 的做法是给非太阳系天体写「类别 + 名字」，还原时按名字回表。
+    /// v5 writes "category + name" for non-solar-system bodies and looks the source back up by name on restore.
     #[test]
     fn stellar_and_exoplanet_sources_survive_a_round_trip() {
         use mps_cosmos::exoplanets::{build_exoplanet_systems, register_exoplanet_gravity};
@@ -923,8 +953,8 @@ mod tests {
         assert_eq!(n_planets, 11, "every exoplanet with a measured mass");
         assert_eq!(w.celestials().len(), n_stars + n_planets);
 
-        let archive = w.build_world_archive();
-        // 身份表达正确：30 颗恒星 + 11 颗行星都带类别与名字。
+        let archive = w.build_world_archive().expect("world archive");
+        // Identity is expressed correctly: all 30 stars + 11 planets carry a category and a name.
         let named = archive
             .celestials
             .iter()
@@ -949,7 +979,7 @@ mod tests {
         w2.restore_world(&loaded)
             .expect("a world with stellar + exoplanet sources must restore");
 
-        // 每个源都回来了，且 GM 与名字完全一致。
+        // Every source came back and its GM and name match exactly.
         assert_eq!(w2.celestials().len(), n_stars + n_planets);
         for (a, b) in w.celestials().iter().zip(w2.celestials().iter()) {
             assert_eq!(
@@ -968,9 +998,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// 归档里的**名字**在当前表里找不到时必须报错，不能静默换成别的天体。
+    /// When the **name** in the archive is not in the current table, it must error rather than silently substituting another body.
     ///
-    /// 静默替换的后果是「升级后同一份存档的动力学悄悄变了」——比读档失败难查得多。
+    /// Silent substitution means "after an upgrade the same save file quietly simulates differently" -- much harder to diagnose than a failed load.
     #[test]
     fn unknown_stellar_name_is_rejected_not_silently_substituted() {
         use mps_cosmos::galaxy::{build_nearby_stars, register_stellar_gravity};
@@ -979,9 +1009,9 @@ mod tests {
         let mut w = CosmosWorld::new(CosmosWorldConfig::default());
         let stars = build_nearby_stars(&mut w, None).expect("stars");
         register_stellar_gravity(&mut w, &stars);
-        let mut archive = w.build_world_archive();
+        let mut archive = w.build_world_archive().expect("world archive");
 
-        // 把第一个恒星源改名成一个不存在的天体。
+        // Rename the first star source to a non-existent body.
         let first = archive
             .celestials
             .iter_mut()
@@ -998,16 +1028,18 @@ mod tests {
         }
     }
 
-    /// **无名天体**（宿主自己构造、两张静态表里都没有的体）必须在解码期被拒绝。
+    /// **An unnamed celestial** (host-built, in neither static table) cannot be
+    /// expressed by the archive format.
     ///
-    /// 编码侧对 `body_id == CELESTIAL_ID_UNKNOWN` 且没有名字的情形写一个非法类别
-    /// `0xFF`。走真实的 encode → decode 路径（不手改字节，那会先撞上校验和，
-    /// 测出来的就不是这件事了）。
+    /// It used to be written as an illegal kind byte `0xFF`, which the decoder
+    /// then always rejected: the save reported success while the file was
+    /// permanently unreadable. The encoder now refuses it, so the failure happens
+    /// **before** anything reaches the disk, with a reason the caller can act on.
     #[test]
-    fn unnamed_celestial_is_rejected_at_decode_time() {
+    fn unnamed_celestial_is_refused_at_encode_time() {
         use mps_cosmos::world_store::{ArchivedCelestial, CELESTIAL_ID_UNKNOWN, CelestialBodyKind};
 
-        // 类别编码的边界：合法只有 0 与 1。
+        // Category encoding bounds: only 0 and 1 are legal.
         assert_eq!(
             CelestialBodyKind::from_code(0),
             Some(CelestialBodyKind::Stellar)
@@ -1023,8 +1055,8 @@ mod tests {
         let root = temp_root("unnamed_celestial");
         let store = WorldStore::new(&root);
         let w = rich_world();
-        let mut archive = w.build_world_archive();
-        // 手动塞一个「有 id 哨兵但没有名字」的源。
+        let mut archive = w.build_world_archive().expect("world archive");
+        // Manually inject a source that has the id sentinel but no name.
         archive.celestials.push(ArchivedCelestial {
             body_id: CELESTIAL_ID_UNKNOWN,
             body_kind: None,
@@ -1036,10 +1068,12 @@ mod tests {
             j_zonal: [0.0; 5],
             j_zonal_n: 0,
         });
-        // 写出来是「忠实的 dump」（格式合法），但内容表达不了身份。
-        store.save("unnamed", &archive).expect("save");
-        let err = match store.load("unnamed") {
-            Ok(_) => panic!("an unnamed non-solar celestial must not decode"),
+        // The encoder now **refuses** such a source instead of writing an illegal
+        // kind byte `0xFF`. That old behaviour returned success from
+        // `cosmos_world_save` and produced a file no decoder would ever accept —
+        // the failure only surfaced on load, after the data it held was gone.
+        let err = match store.save("unnamed", &archive) {
+            Ok(_) => panic!("an unnamed non-solar celestial must refuse to encode"),
             Err(e) => e,
         };
         assert_eq!(
@@ -1047,6 +1081,14 @@ mod tests {
             std::io::ErrorKind::InvalidData,
             "expected InvalidData, got {err:?}"
         );
+        assert!(
+            !root.join("unnamed.mpsworld").is_file(),
+            "a refused save must not leave an unreadable file behind"
+        );
+        // Decode still rejects the illegal kind byte if it ever reaches a file
+        // (e.g. written by an older build), so a stray archive cannot be trusted
+        // into a world either.
+        assert!(CelestialBodyKind::from_code(0xFF).is_none());
         let _ = std::fs::remove_dir_all(&root);
     }
 }

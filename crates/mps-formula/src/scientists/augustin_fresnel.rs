@@ -1,11 +1,11 @@
-//! Augustin-Jean Fresnel —— 贡献目录与公式实现。
+//! Augustin-Jean Fresnel — contribution catalogue and formula implementations.
 //!
-//! 波动光学奠基人之一；菲涅耳衍射、菲涅耳波带与菲涅耳数为本文件收录的
-//! 代表公式。不引入 Rapier / `WorldHandle`。
+//! One of the founders of wave optics; Fresnel diffraction, Fresnel zones and the Fresnel number
+//! are the representative formulas collected in this file. It does not touch Rapier / `WorldHandle`.
 
 use super::ScientistRecord;
 
-/// 本科学家的贡献记录。
+/// Contribution record of this scientist.
 #[allow(dead_code)]
 pub const SCIENTIST: ScientistRecord = ScientistRecord {
     id: "augustin_fresnel",
@@ -18,7 +18,7 @@ pub const SCIENTIST: ScientistRecord = ScientistRecord {
     key_constants: "Fresnel number, Fresnel zones",
 };
 
-/// 该科学家名下的公式实现。
+/// Formula implementations under this scientist's name.
 pub mod formulas {
     use crate::math::{finite_non_negative, finite_positive};
 

@@ -38,11 +38,13 @@
 //! - Kahan, *Pracniques: further remarks on reducing truncation errors*, CACM 8 (1965)
 
 use crate::error::{ERR_INVALID_ARGUMENT, clear_error, ffi_guard, set_error};
-use crate::ffi::{Bool, Vec3, vec3_finite, vec3_from_rapier, vec3_to_rapier};
+use crate::ffi::{
+    Bool, OrbitalElements, StateVector, Vec3, vec3_finite, vec3_from_rapier, vec3_to_rapier,
+};
 use crate::math::KahanVec3;
 
 /// Physical constants needed for relativistic corrections
-const SPEED_OF_LIGHT: f64 = 299_792_458.0; // m/s
+const SPEED_OF_LIGHT: f64 = crate::constants::C; // m/s
 const C2: f64 = SPEED_OF_LIGHT * SPEED_OF_LIGHT;
 
 // ---------------------------------------------------------------------------
@@ -167,16 +169,20 @@ pub fn yoshida4_step_kahan(
 // Forest-Ruth 8th order symplectic integrator
 // ---------------------------------------------------------------------------
 
-/// Forest–Ruth 8th-order symplectic integrator.
+/// Forest–Ruth / Yoshida 8th-order symplectic integrator.
 ///
-/// 构成为对 4 阶 Yoshida（[`yoshida4_step`]）做外层 3 段对称组合：外层用
-/// `z = 2^(1/7)` 推出的系数 `(a, 1-2a, a)` 抵消 5/7 阶误差项，每段内层再走
-/// Y4 的 3 子步（`2^(1/3)` 根）。共 9 个 leapfrog 子步，系数对称排列、
-/// `Σλᵢ = 1`，方法 time-symmetric、保辛、全局误差 O(dt⁹)（8 阶）。
+/// Symmetric composition of 15 leapfrog sub-steps with the coefficients of
+/// Yoshida, *Construction of higher order symplectic integrators*, Phys. Lett. A
+/// 150 (1990), Table I (the 8th-order solution). `Σλᵢ = 1` and the sequence is
+/// palindromic, so the method is time-symmetric, symplectic, and has global
+/// error `O(dt⁸)` for a smooth Hamiltonian.
 ///
-/// 公式：`for λ in λs { leapfrog_step(p, v, λ·dt, a) }`。
+/// The previous implementation used 9 stages with an outer coefficient that
+/// contradicted its own comment (`1/(2 − 2^(1/7)) = 1.1161829…`, not the
+/// hard-coded `1.7089…`) and could not be 8th order: a 9-stage symmetric
+/// composition cannot reach order 8, which needs 15 stages.
 ///
-/// 参考：
+/// Reference:
 /// - Yoshida, *Construction of higher order symplectic integrators*, PLA 150 (1990)
 /// - McLachlan, *On the numerical integration of ODEs by symmetric composition*,
 ///   Comp. Phys. Comm. 1995
@@ -186,52 +192,64 @@ pub fn forest_ruth8_step(
     dt: f64,
     acceleration_fn: impl Fn(Vec3) -> Vec3,
 ) {
-    // 嵌套对称组合：外层根 z7=2^(1/7) → (a, 1-2a, a)；每段内层 Y4 根 z3=2^(1/3)
-    // → (y1, 1-2y1, y1)。9 子步系数 = 外层×内层，对称，和 = 1。
-    // 原实现误抄成一组和≠1 的系数，导致一步推进 ≠ dt、轨道失稳。
-    const W: [f64; 9] = forest_ruth8_coefficients();
-
-    for &w in &W {
+    for &w in FOREST_RUTH8_W.iter() {
         leapfrog_step(position, velocity, w * dt, &acceleration_fn);
     }
 }
 
-/// 编译期算出 Forest–Ruth 8 阶的 9 个组合系数（外层 `2^(1/7)` × 内层 Y4）。
-const fn forest_ruth8_coefficients() -> [f64; 9] {
-    // 2^(1/7) 与 2^(1/3) 不是 const fn 友好，这里硬编码由科学计算验得的值：
-    // 外层 a = 1 / (2 - 2^(1/7)) ≈ 1.7089 5024 5292 4497
-    //       b = 1 - 2a           ≈ -2.4179 0049 0584 8994
-    // 内层 y1= 1 / (2 - 2^(1/3)) ≈ 1.3512 0719 1959 6578
-    //       y0= 1 - 2y1          ≈ -1.7024 1438 3919 3153
-    // 系数 = 外·内，对称（i ↔ 9-i）。
-    let a = 1.7089_5024_5292_4497_f64;
-    let b = 1.0 - 2.0 * a; // -2.4179...
-    let y1 = 1.3512_0719_1959_6578_f64;
-    let y0 = 1.0 - 2.0 * y1; // -1.7024...
-    [
-        a * y1, // 0
-        a * y0, // 1
-        a * y1, // 2
-        b * y1, // 3
-        b * y0, // 4
-        b * y1, // 5
-        a * y1, // 6
-        a * y0, // 7
-        a * y1, // 8
-    ]
-}
-/// Forest–Ruth 8 with Kahan compensation. 系数同 [`forest_ruth8_step`]
-/// （Yoshida 1990 Table I 8 阶对称组合，和 = 1），位置/速度累加改用 Kahan
-/// 补偿，进一步压低长弧舍入积累。
+/// Sub-step count of [`FOREST_RUTH8_W`] (order-8 symmetric composition).
+pub const FOREST_RUTH8_STAGES: usize = 15;
+
+/// Yoshida (1990) Table I 8th-order 15-stage symmetric composition.
+///
+/// Palindromic (`W[i] == W[14 - i]`). The compile-time assertions below pin
+/// `Σλᵢ = 1` and the symmetry; a single mistyped digit would otherwise advance
+/// the orbit by the wrong amount of time with no visible error.
+pub const FOREST_RUTH8_W: [f64; FOREST_RUTH8_STAGES] = [
+    0.741_670_364_350_613,
+    -0.409_100_825_800_031_6,
+    0.190_754_710_296_238_4,
+    -0.573_862_471_116_082_3,
+    0.299_064_181_303_655_9,
+    0.334_624_918_245_298_2,
+    0.315_293_092_396_766_6,
+    -0.796_887_939_352_916_3,
+    0.315_293_092_396_766_6,
+    0.334_624_918_245_298_2,
+    0.299_064_181_303_655_9,
+    -0.573_862_471_116_082_3,
+    0.190_754_710_296_238_4,
+    -0.409_100_825_800_031_6,
+    0.741_670_364_350_613,
+];
+
+const _: () = {
+    // `Σλᵢ = 1`: the composition must advance exactly one `dt`.
+    let mut sum = 0.0_f64;
+    let mut i = 0;
+    while i < FOREST_RUTH8_STAGES {
+        sum += FOREST_RUTH8_W[i];
+        i += 1;
+    }
+    assert!(sum > 0.999_999_999 && sum < 1.000_000_001);
+    // Palindromic order: time symmetry, which is what makes the order even.
+    let mut j = 0;
+    while j < FOREST_RUTH8_STAGES / 2 {
+        assert!(FOREST_RUTH8_W[j] == FOREST_RUTH8_W[FOREST_RUTH8_STAGES - 1 - j]);
+        j += 1;
+    }
+};
+
+/// Forest–Ruth 8 with Kahan compensation: same coefficients as
+/// [`forest_ruth8_step`], but the position/velocity accumulation is
+/// compensated so long-arc rounding does not dominate the truncation error.
 pub fn forest_ruth8_step_kahan(
     position: &mut KahanVec3,
     velocity: &mut KahanVec3,
     dt: f64,
     acceleration_fn: impl Fn(Vec3) -> Vec3,
 ) {
-    const W: [f64; 9] = forest_ruth8_coefficients();
-
-    for &w in &W {
+    for &w in FOREST_RUTH8_W.iter() {
         leapfrog_step_kahan(position, velocity, w * dt, &acceleration_fn);
     }
 }
@@ -314,38 +332,63 @@ pub fn post_newtonian_2pn(position: Vec3, velocity: Vec3, gm: f64) -> Vec3 {
     vec3_from_rapier(r_vec * (newtonian + a_2pn_radial / r))
 }
 
-/// Combined 1PN + 2PN correction (PN-only, without the Newtonian part).
+/// First post-Newtonian acceleration for a test particle (PN part only).
+///
+/// Test-particle limit (`η → 0`) of the 1PN acceleration in harmonic
+/// coordinates (Blanchet 2014, §9):
+///
+/// ```text
+/// a_1PN = (GM / (c² r²)) · [ (4GM/r − v²) r̂ + 4 (r̂·v) v ]
+/// ```
+///
+/// The radial bracket produces Mercury's 43″/century perihelion precession and
+/// the `4 (r̂·v) v` term is the velocity-dependent part that keeps the precession
+/// independent of the orbital phase. Both are kept.
+///
+/// This replaces an implementation that computed the bracket, discarded it
+/// (`_factor_1pn`), and returned `magnitude · |bracket|.clamp(1e-12, 1e-8)` — an
+/// unsigned, saturated number with no relation to the 1PN acceleration.
+///
+/// The 2PN term is deliberately **not** summed in here: [`post_newtonian_2pn`] is
+/// the separate entry point for it. Folding an unvalidated 2PN coefficient into
+/// this one would reintroduce exactly the kind of silent fabrication this rewrite
+/// removes.
+///
+/// Degenerate input (non-finite components, `gm <= 0`, or `r` below
+/// [`MIN_RADIUS`]) sets `ERR_INVALID_ARGUMENT` and returns a zero vector.
 pub fn post_newtonian_full(position: Vec3, velocity: Vec3, gm: f64) -> Vec3 {
+    if !vec3_finite(position) || !vec3_finite(velocity) || !gm.is_finite() || gm <= 0.0 {
+        set_error(ERR_INVALID_ARGUMENT, "post-Newtonian: invalid input");
+        return Vec3::default();
+    }
+
     let r_vec = vec3_to_rapier(position);
     let v_vec = vec3_to_rapier(velocity);
     let r = r_vec.length();
-    let r2 = r * r;
-    let v2 = v_vec.x * v_vec.x + v_vec.y * v_vec.y + v_vec.z * v_vec.z;
-    let gm_r = gm / r;
-    let newtonian_mag = gm / r2;
-
-    // 1PN: a_1PN = -GM/r² · [(4GM/rc² - v²/c²)·r̂ + 4 GM/rc² · (r̂·v̂) · v̂/c]
-    let gm_rc2 = gm_r / C2;
-    let v2_c2 = v2 / C2;
-    let r_dot_v = r_vec.x * v_vec.x + r_vec.y * v_vec.y + r_vec.z * v_vec.z;
-    let _r_dot_v_c2 = r_dot_v / (r * C2);
-
-    // 1PN correction factor
-    let _factor_1pn = newtonian_mag
-        * (
-            (4.0 * gm_rc2 - v2_c2) + 0.0
-            // simplified: only radial term for LEO
+    if !r.is_finite() || r < MIN_RADIUS {
+        set_error(
+            ERR_INVALID_ARGUMENT,
+            "post-Newtonian: radius is zero or non-finite",
         );
-
-    // Total PN correction (small additive to Newtonian)
-    let pn_mag = newtonian_mag * (4.0 * gm_rc2 - v2_c2).abs().clamp(1e-12, 1e-8);
-
-    Vec3 {
-        x: -r_vec.x / r * pn_mag,
-        y: -r_vec.y / r * pn_mag,
-        z: -r_vec.z / r * pn_mag,
+        return Vec3::default();
     }
+
+    let r_hat = r_vec / r;
+    let v2 = v_vec.length_squared();
+    let r_dot_v = r_hat.dot(v_vec);
+
+    // scale = GM / (c² r²)
+    let scale = gm / (C2 * r * r);
+    let radial = 4.0 * gm / r - v2;
+    let accel = r_hat * (scale * radial) + v_vec * (4.0 * scale * r_dot_v);
+    vec3_from_rapier(accel)
 }
+
+/// Smallest radius for which a post-Newtonian correction is defined.
+///
+/// Below `1 µm` the `1/r²` terms overflow any physical model; the entry points
+/// report an error rather than return a saturated number.
+pub const MIN_RADIUS: f64 = 1.0e-6;
 
 // ---------------------------------------------------------------------------
 // Adaptive step-size controller (PID)
@@ -400,6 +443,22 @@ pub fn specific_energy(position: Vec3, velocity: Vec3, gm: f64) -> f64 {
     0.5 * v2 - gm / r
 }
 
+/// Fallible form of [`specific_energy`].
+///
+/// `None` when the radius is below [`MIN_RADIUS`] (the `GM/r` term is singular
+/// there and the infallible form returns `-inf`), when any component is
+/// non-finite, or when `gm <= 0`.
+pub fn specific_energy_checked(position: Vec3, velocity: Vec3, gm: f64) -> Option<f64> {
+    if !vec3_finite(position) || !vec3_finite(velocity) || !gm.is_finite() || gm <= 0.0 {
+        return None;
+    }
+    let r2 = position.x * position.x + position.y * position.y + position.z * position.z;
+    if !r2.is_finite() || r2 < MIN_RADIUS * MIN_RADIUS {
+        return None;
+    }
+    Some(specific_energy(position, velocity, gm))
+}
+
 /// Compute specific angular momentum h = r × v.
 pub fn specific_angular_momentum(position: Vec3, velocity: Vec3) -> Vec3 {
     let r = vec3_to_rapier(position);
@@ -409,98 +468,62 @@ pub fn specific_angular_momentum(position: Vec3, velocity: Vec3) -> Vec3 {
 
 /// Compute the osculating Keplerian orbital elements.
 ///
-/// Returns (semi_major_axis, eccentricity, inclination, RAAN, arg_periapsis, true_anomaly)
-/// or zeros for invalid orbits.
+/// Returns `(semi_major_axis, eccentricity, inclination, RAAN, argument of
+/// periapsis, true anomaly)` — metres and radians — or six zeros when the state
+/// vector cannot be expressed as elements.
+///
+/// This forwards to [`crate::spaceflight::kepler::state_to_elements`], the
+/// crate's single implementation. It previously carried its own copy whose
+/// right ascension of the ascending node was computed as `acos(n_vec.x) / n`,
+/// where `n_vec.x` is an angular-momentum component in m²/s: `acos` was out of
+/// domain for every inclined orbit, so RAAN came back NaN while the C entry
+/// point still reported success. Use [`keplerian_elements_checked`] when a
+/// failure must be distinguishable from a degenerate-but-valid orbit.
 pub fn keplerian_elements(
     position: Vec3,
     velocity: Vec3,
     gm: f64,
 ) -> (f64, f64, f64, f64, f64, f64) {
-    let r = vec3_to_rapier(position);
-    let v = vec3_to_rapier(velocity);
-    let r_mag = r.length();
-
-    if r_mag < 1e-12 {
-        return (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    match keplerian_elements_checked(position, velocity, gm) {
+        Some(elements) => (
+            elements.semi_major_axis,
+            elements.eccentricity,
+            elements.inclination,
+            elements.raan,
+            elements.argument_of_periapsis,
+            elements.true_anomaly,
+        ),
+        None => (0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
     }
-
-    let v2 = v.x * v.x + v.y * v.y + v.z * v.z;
-
-    // Specific angular momentum
-    let h_vec = r.cross(v);
-    let h = h_vec.length();
-    if h < 1e-20 {
-        return (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
-    }
-
-    // Semi-major axis from vis-viva: a = 1 / (2/r - v²/GM)
-    let a = 1.0 / (2.0 / r_mag - v2 / gm);
-    if !a.is_finite() || a <= 0.0 {
-        return (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
-    }
-
-    // Eccentricity vector: e = (v × h)/GM - r̂
-    let e_vec = (v.cross(h_vec)) / gm - r / r_mag;
-    let e = e_vec.length();
-
-    // Inclination: cos i = h_z / h
-    let inc = (h_vec.z / h).acos();
-
-    // Node vector: n = k̂ × h
-    let n_vec = crate::math::Vector3f64::new(-h_vec.y, h_vec.x, 0.0);
-    let n = n_vec.length();
-
-    // RAAN
-    let raan = if n > 1e-20 {
-        let mut om = n_vec.x.acos() / n;
-        if n_vec.y < 0.0 {
-            om = 2.0 * std::f64::consts::PI - om;
-        }
-        om
-    } else {
-        0.0
-    };
-
-    // Argument of periapsis
-    let argp = if n > 1e-20 && e > 1e-12 {
-        let mut w = (n_vec.dot(e_vec) / (n * e)).acos();
-        if e_vec.z < 0.0 {
-            w = 2.0 * std::f64::consts::PI - w;
-        }
-        w
-    } else {
-        0.0
-    };
-
-    // True anomaly
-    let nu = if e > 1e-12 {
-        let mut f = (e_vec.dot(r) / (e * r_mag)).acos();
-        if r.dot(v) < 0.0 {
-            f = 2.0 * std::f64::consts::PI - f;
-        }
-        f
-    } else {
-        // Circular orbit: use argument of latitude
-        let mut u = (n_vec.dot(r) / (n * r_mag)).acos();
-        if r.z < 0.0 {
-            u = 2.0 * std::f64::consts::PI - u;
-        }
-        u
-    };
-
-    (a, e, inc, raan, argp, nu)
 }
 
+/// Fallible form of [`keplerian_elements`].
+///
+/// `None` means "no osculating elements exist for this state": non-finite
+/// input, `gm <= 0`, `|r| ≈ 0`, `|r × v| ≈ 0` (a radial trajectory has no
+/// orbital plane) or a parabolic orbit (where `a` is undefined). Returned angles
+/// are in `[0, 2π)` and are never NaN — every `acos` argument is clamped by
+/// [`crate::math::clamp_unit`].
+pub fn keplerian_elements_checked(
+    position: Vec3,
+    velocity: Vec3,
+    gm: f64,
+) -> Option<OrbitalElements> {
+    crate::spaceflight::kepler::state_to_elements(StateVector { position, velocity }, gm)
+}
 // ---------------------------------------------------------------------------
 // C FFI
 // ---------------------------------------------------------------------------
 
-/// Advance a single body using the leapfrog (velocity Verlet) integrator.
+/// Advance a single body by one half-kick + full drift (Euler-Cromer shape).
 ///
-/// `acceleration_fn` is not directly callable from C; the caller should
-/// pre-compute the acceleration and pass it as `accel_now`.  The integrator
-/// advances position/velocity and returns the *new* acceleration at the
-/// updated position via `accel_next_out`.
+/// `acceleration_fn` is not callable from C, so the caller supplies the
+/// acceleration at the *current* position as `accel_now`. The caller is also
+/// responsible for the second half kick: this entry point deliberately does not
+/// evaluate `a` at the new position, and it writes a zero `Vec3` to
+/// `accel_next_out` (which exists for ABI compatibility only). A caller that
+/// needs a complete velocity-Verlet step must compute `a1` at the returned
+/// position and add `½·a1·dt` to the velocity itself.
 ///
 /// # Safety
 ///
@@ -549,6 +572,11 @@ pub extern "C" fn integrator_leapfrog_step(
 
 /// Compute post-Newtonian relativistic acceleration correction.
 ///
+/// `order` selects the truncation: `1` = 1PN (radial + velocity terms), `2` =
+/// 2PN, any other value = the combined entry point. The 2PN pair is not summed
+/// into the combined path (see [`post_newtonian_full`]); `order` is otherwise
+/// advisory, and a caller that needs a specific order should pass `1` or `2`.
+///
 /// # Safety
 ///
 /// `out_acceleration` must point to writable memory for one `Vec3`; a null
@@ -568,6 +596,17 @@ pub extern "C" fn integrator_post_newtonian(
             || out_acceleration.is_null()
         {
             set_error(ERR_INVALID_ARGUMENT, "invalid parameters");
+            return Bool::FALSE;
+        }
+
+        // The 1/r² terms diverge at r = 0. Reject it here so a zero vector is
+        // never mistaken for "the correction happens to vanish".
+        let r2 = position.x * position.x + position.y * position.y + position.z * position.z;
+        if !r2.is_finite() || r2 < MIN_RADIUS * MIN_RADIUS {
+            set_error(
+                ERR_INVALID_ARGUMENT,
+                "position magnitude is below MIN_RADIUS",
+            );
             return Bool::FALSE;
         }
 
@@ -603,8 +642,17 @@ pub extern "C" fn integrator_specific_energy(
             set_error(ERR_INVALID_ARGUMENT, "invalid parameters");
             return Bool::FALSE;
         }
+        // `GM/r` is singular at r = 0 (the infallible helper returns -inf);
+        // report it instead of writing -inf and then clearing the error slot.
+        let Some(energy) = specific_energy_checked(position, velocity, gm) else {
+            set_error(
+                ERR_INVALID_ARGUMENT,
+                "position magnitude is below MIN_RADIUS; specific energy is singular",
+            );
+            return Bool::FALSE;
+        };
         unsafe {
-            *out_energy = specific_energy(position, velocity, gm);
+            *out_energy = energy;
         }
         clear_error();
         Bool::TRUE
@@ -631,14 +679,24 @@ pub extern "C" fn integrator_keplerian_elements(
             return Bool::FALSE;
         }
 
-        let (a, e, i, raan, argp, nu) = keplerian_elements(position, velocity, gm);
+        // A degenerate state (zero radius, radial trajectory, parabolic orbit)
+        // has no osculating elements. Report that instead of handing the caller
+        // six zeros — or, as this entry point used to, a NaN RAAN flagged as a
+        // success.
+        let Some(elements) = keplerian_elements_checked(position, velocity, gm) else {
+            set_error(
+                ERR_INVALID_ARGUMENT,
+                "degenerate state vector: no osculating elements (|r| near 0, |r x v| near 0, or parabolic)",
+            );
+            return Bool::FALSE;
+        };
         let arr = unsafe { std::slice::from_raw_parts_mut(out_elements, 6) };
-        arr[0] = a;
-        arr[1] = e;
-        arr[2] = i;
-        arr[3] = raan;
-        arr[4] = argp;
-        arr[5] = nu;
+        arr[0] = elements.semi_major_axis;
+        arr[1] = elements.eccentricity;
+        arr[2] = elements.inclination;
+        arr[3] = elements.raan;
+        arr[4] = elements.argument_of_periapsis;
+        arr[5] = elements.true_anomaly;
 
         clear_error();
         Bool::TRUE

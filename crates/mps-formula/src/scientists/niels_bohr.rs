@@ -1,12 +1,12 @@
-//! Niels Bohr —— 贡献目录与公式实现。
+//! Niels Bohr — contribution catalogue and formula implementations.
 //!
-//! 本文件收录该科学家的里程碑式贡献，并承载其名下的公式实现
-//! （从原 `mps-formula` 域模块迁移而来；实现在此，域模块仅作
-//! `pub use` 重导出以保持 FFI/ABI 不变）。不引入 Rapier / `WorldHandle`。
+//! This file collects this scientist's milestone contributions and hosts the formula implementations under their name
+//! (migrated from the original `mps-formula` domain modules; the implementations live here, and the domain modules only
+//! re-export them with `pub use` so the FFI/ABI is unchanged). It does not touch Rapier / `WorldHandle`.
 
 use super::ScientistRecord;
 
-/// 本科学家的贡献记录。
+/// Contribution record of this scientist.
 #[allow(dead_code)]
 pub const SCIENTIST: ScientistRecord = ScientistRecord {
     id: "niels_bohr",
@@ -19,7 +19,8 @@ pub const SCIENTIST: ScientistRecord = ScientistRecord {
     key_constants: "",
 };
 
-/// 该科学家名下的公式实现（从各域模块迁移而来）。
+/// Formulas attributed to this scientist (kept here as `pub use` forwards or as the
+/// single implementation when no topical module owns the law yet).
 pub mod formulas {
 
     /// Bohr radius: a0 = 4*pi*eps0 * hbar^2 / (m_e * e^2)
@@ -73,7 +74,7 @@ pub mod formulas {
     pub fn bohr_magneton() -> f64 {
         const E_CHARGE: f64 = 1.602_176_634e-19;
         const E_MASS: f64 = 9.109_383_701_5e-31;
-        const HBAR: f64 = 1.054_571_817e-34;
+        const HBAR: f64 = crate::constants::H_BAR;
         E_CHARGE * HBAR / (2.0 * E_MASS)
     }
 
@@ -83,6 +84,6 @@ pub mod formulas {
         if quantum_number == 0 {
             return None;
         }
-        Some(1.054_571_817e-34 * quantum_number as f64)
+        Some(crate::constants::H_BAR * quantum_number as f64)
     }
 }

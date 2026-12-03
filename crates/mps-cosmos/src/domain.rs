@@ -1,85 +1,85 @@
-//! 宇宙域的 **BigInt 均匀格点**。
+//! The **BigInt uniform lattice** of domains.
 //!
-//!  给星系内部分了「星域」，索引是 `i128`（`1.7e38` 封顶）。那一层够用，
-//! 因为星系本身的半径只有 `1e21 m` 量级。但**宇宙域**是第一层，它的数量级由
-//! 「宇宙有多远」决定——而宇宙理论上**无限**，`i128` 的 `1.7e38` 只是「很大的
-//! 一个数」，不是「没有上界」。
+//!  splits the inside of a galaxy into "sectors" indexed by `i128` (capped at `1.7e38`). That layer is enough,
+//! because a galaxy's own radius is only of order `1e21 m`. But a **domain** is the first level, and its magnitude is set by
+//! "how far the universe reaches" - and the universe is **infinite** in theory, so `i128`'s `1.7e38` is only "a very large
+//! number", not "no upper bound".
 //!
-//! 所以这一级用 [`num_bigint::BigInt`]：索引是**任意精度整数**，`+1` 永不溢出，
-//! 第 `10^40` 号宇宙域和第 `3` 号是同一类对象。
+//! So this level uses [`num_bigint::BigInt`]: the index is an **arbitrary-precision integer**, `+1` never overflows, and
+//! domain `10^40` and domain `3` are objects of the same kind.
 //!
-//! # 「类型无限」与「编码定长」是两件事
+//! # "Unbounded type" and "fixed-width encoding" are two different things
 //!
-//! `BigInt` 在 Rust 里无界，但**任何跨语言/共享内存的表示都必须定长**——arena
-//! 槽位、JNI `byte[]`、C ABI 缓冲都是定长字节串。所以本模块把两件事分开：
+//! `BigInt` is unbounded in Rust, but **any cross-language or shared-memory representation has to be fixed width** - arena
+//! slots, JNI `byte[]` and C ABI buffers are all fixed-length byte strings. So this module separates the two:
 //!
-//! | | 是什么 | 上界 |
+//! | | what it is | upper bound |
 //! | --- | --- | --- |
-//! | **类型** | [`DomainIndex`] 的三个分量 | 无（`BigInt`） |
-//! | **编码** | [`DomainIndex::to_bytes`] 的 96 字节 | `±2^255`（256 位补码） |
+//! | **type** | the three components of [`DomainIndex`] | none (`BigInt`) |
+//! | **encoding** | the 96 bytes of [`DomainIndex::to_bytes`] | `±2^255` (256-bit two's complement) |
 //!
-//! 超宽的索引**被拒绝**（[`crate::frames::FrameError::DomainIndexOutOfRange`]），
-//! 不静默截断。截断会把「第 `2^300` 号域」悄悄变成「第 `0` 号域」——两个相距
-//! `1e100 m` 的空间叠在一起，而这种错误在数值上看不出任何异常。
+//! An over-wide index is **rejected** ([`crate::frames::FrameError::DomainIndexOutOfRange`])
+//! rather than silently truncated. Truncation would quietly turn "domain `2^300`" into "domain `0`" - two regions
+//! `1e100 m` apart stacked on top of each other, with no numeric sign of trouble at all.
 //!
-//! # 256 位够不够「理论无限」
+//! # Is 256 bits enough for "theoretically infinite"
 //!
-//! 默认边长 `2^80 m ≈ 1.21e24 m`（约 `1.28e8 ly`，超星系团尺度）。于是编码能
-//! 覆盖的最大坐标是
+//! The default edge length is `2^80 m ≈ 1.21e24 m` (about `1.28e8 ly`, supercluster scale). So the largest coordinate
+//! the encoding can cover is
 //!
 //! ```text
 //! 2^255 × 2^80 = 2^335 m ≈ 7.0e100 m ≈ 7.4e84 ly
 //! ```
 //!
-//! 可观测宇宙半径约 `4.4e26 m`，相差 **74 个数量级**。要越过它，先要解决的是
-//! 「f64 原点算不出来」（`2^335 m` 的 ulp 是 `1e85 m`）而不是索引宽度——所以
-//! 256 位是当前精度下的合理上限，不是随手取的数。真要更宽，换的是编码宽度常量，
-//! 不是索引类型。
+//! The radius of the observable universe is about `4.4e26 m`, **74 orders of magnitude** away. To go past it, the problem to solve first is
+//! "the f64 origin cannot be computed" (the ulp at `2^335 m` is `1e85 m`), not the index width - so
+//! 256 bits is a sensible upper bound at the current precision, not a number picked at random. If it ever has to be wider, what changes is the encoded-width constant,
+//! not the index type.
 //!
-//! # 精确性：这一级**故意**不追求逐位精确
+//! # Exactness: this level **deliberately** does not aim for bit-exactness
 //!
-//! 星域能保证「原点精确可表示、相邻换算逐位精确」，因为它把索引
-//! 限制在 `2^52` 内。宇宙域**做不到**：`index as f64` 在 `2^52` 之后就开始丢位。
+//! A sector can guarantee "the origin is exactly representable and neighbour conversion is bit-exact" because it keeps the index
+//! within `2^52`. A domain **cannot**: `index as f64` starts losing bits beyond `2^52`.
 //!
-//! 这不是缺陷，是分层的目的——**域只是一个粗锚点**。域内的一切（恒星、行星、
-//! 卫星）都在下面的层级里用小量表达，精度由那些层提供。跨域换算的误差是
-//! `ulp(域原点)`，而两个相距 `1e24 m` 的域之间引力是 `1e-40` 量级，本来就没有
-//! 可算的东西。
+//! That is not a defect, it is the point of the layering - **a domain is only a coarse anchor**. Everything inside a domain (stars, planets,
+//! satellites) is expressed as small quantities in the levels below, and the precision comes from those levels. The error of a cross-domain conversion is
+//! `ulp(domain origin)`, and the gravity between two domains `1e24 m` apart is of order `1e-40`, so there is nothing
+//! to compute in the first place.
 //!
 
 use crate::offset::{Offset, Position};
 use num_bigint::BigInt;
 use num_traits::{FromPrimitive, ToPrimitive};
 
-/// 每个索引分量在 FFI / JNI / arena 里占的字节数（32 = 256 位补码）。
+/// Bytes each index component occupies in FFI / JNI / the arena (32 = 256-bit two's complement).
 pub const DOMAIN_COMPONENT_BYTES: usize = 32;
 
-/// 一个完整域索引（3 个分量）的字节数。
+/// Bytes in a complete domain index (3 components).
 pub const DOMAIN_INDEX_BYTES: usize = 3 * DOMAIN_COMPONENT_BYTES;
 
-/// 编码能表示的有符号位宽（`±2^255`，补码占 256 位）。
+/// Signed width the encoding can represent (`±2^255`; two's complement uses 256 bits).
 pub const DOMAIN_INDEX_BITS: u32 = 255;
 
-/// 默认宇宙域边长指数：`edge = 2^80 m ≈ 1.21e24 m`（约 `1.28e8 ly`）。
+/// Default domain edge-length exponent: `edge = 2^80 m ≈ 1.21e24 m` (about `1.28e8 ly`).
 ///
-/// 取「超星系团」量级：域是比星系（`1e21 m`）粗三级的锚点，域内再按星系 →
-/// 星域 → …逐级细分。必须是 2 的幂，理由与星域相同（见 ）。
+/// At supercluster scale: a domain is an anchor three levels coarser than a galaxy (`1e21 m`), and inside a domain the galaxy ->
+/// sector -> ... subdivision continues. It has to be a power of two, for the same reason as sectors (see ).
 ///
 pub const DEFAULT_DOMAIN_EDGE_EXP: u32 = 80;
 
-/// 一个宇宙域的**整数格点坐标**（任意精度）。
+/// The **integer lattice coordinates** of a domain (arbitrary precision).
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
 pub struct DomainIndex {
-    /// x 格点。
+    /// x lattice coordinate.
     pub x: BigInt,
-    /// y 格点。
+    /// y lattice coordinate.
     pub y: BigInt,
-    /// z 格点。
+    /// z lattice coordinate.
     pub z: BigInt,
 }
 
 impl DomainIndex {
-    /// 构造一个格点索引（宽度检查留给 [`Self::to_bytes`] / 建图）。
+    /// Build a lattice index (the width check is left to [`Self::to_bytes`] / graph building).
     pub fn new(x: impl Into<BigInt>, y: impl Into<BigInt>, z: impl Into<BigInt>) -> Self {
         Self {
             x: x.into(),
@@ -88,23 +88,23 @@ impl DomainIndex {
         }
     }
 
-    /// 原点那个域。
+    /// The domain at the origin.
     pub fn origin() -> Self {
         Self::default()
     }
 
-    /// 三个分量元组。
+    /// The three components as a tuple.
     pub fn xyz(&self) -> (&BigInt, &BigInt, &BigInt) {
         (&self.x, &self.y, &self.z)
     }
 
-    /// 是否在 256 位补码的表示范围内（`-2^255 <= v < 2^255`）。
+    /// Whether it fits the 256-bit two's complement range (`-2^255 <= v < 2^255`).
     ///
-    /// 注意这与 `BigInt` 的类型范围无关：类型无界，编码有界。见模块文档。
+    /// Note this has nothing to do with the range of `BigInt`: the type is unbounded, the encoding is bounded. See the module docs.
     pub fn is_representable(&self) -> bool {
         fn fits(v: &BigInt) -> bool {
-            // `v.bits()` 是**幅值**位宽。要求幅值 < 2^255，且负号侧再留一位，
-            // 于是补码能落在 256 位内。
+            // `v.bits()` is the bit width of the **magnitude**. The magnitude must be < 2^255, and one more bit is kept for the sign,
+            // so that two's complement fits inside 256 bits.
             if v.bits() > DOMAIN_INDEX_BITS as u64 {
                 return false;
             }
@@ -116,9 +116,9 @@ impl DomainIndex {
         fits(&self.x) && fits(&self.y) && fits(&self.z)
     }
 
-    /// 编成 96 字节：每分量 32 字节**大端二进制补码**。超宽返回 `None`。
+    /// Encode into 96 bytes: 32 bytes of **big-endian two's complement** per component. Returns `None` when over-wide.
     ///
-    /// 与 Java `new BigInteger(byte[])` 逐字节兼容——两端不需要任何额外约定。
+    /// Byte-for-byte compatible with Java's `new BigInteger(byte[])` - the two sides need no extra convention.
     pub fn to_bytes(&self) -> Option<[u8; DOMAIN_INDEX_BYTES]> {
         if !self.is_representable() {
             return None;
@@ -127,21 +127,21 @@ impl DomainIndex {
         for (i, v) in [&self.x, &self.y, &self.z].into_iter().enumerate() {
             let raw = v.to_signed_bytes_be();
             let dst = &mut out[i * DOMAIN_COMPONENT_BYTES..(i + 1) * DOMAIN_COMPONENT_BYTES];
-            // 符号扩展填充：负数补 0xFF，非负补 0x00。
+            // Sign-extend the padding: 0xFF for negatives, 0x00 for non-negatives.
             let fill = if v.sign() == num_bigint::Sign::Minus {
                 0xFFu8
             } else {
                 0x00u8
             };
             dst.fill(fill);
-            // 右对齐贴到尾部（大端：低位在末尾）。
+            // Right-align to the tail (big-endian: low bytes at the end).
             let n = raw.len().min(DOMAIN_COMPONENT_BYTES);
             dst[DOMAIN_COMPONENT_BYTES - n..].copy_from_slice(&raw[raw.len() - n..]);
         }
         Some(out)
     }
 
-    /// 从 96 字节大端补码解回索引（[`Self::to_bytes`] 的逆）。
+    /// Decode an index from 96 bytes of big-endian two's complement (the inverse of [`Self::to_bytes`]).
     pub fn from_bytes(bytes: &[u8; DOMAIN_INDEX_BYTES]) -> Self {
         let part = |i: usize| {
             let s = &bytes[i * DOMAIN_COMPONENT_BYTES..(i + 1) * DOMAIN_COMPONENT_BYTES];
@@ -155,16 +155,16 @@ impl DomainIndex {
     }
 }
 
-/// 一个域的**已编码**记录：索引 + 边长指数 + 预编码的 96 字节。
+/// The **encoded** record of a domain: index + edge-length exponent + the pre-encoded 96 bytes.
 ///
-/// # 为什么把编码缓存进帧
+/// # Why the encoding is cached in the frame
 ///
-/// arena 每步要把**每个刚体**的所属域写进自己的槽。如果那时才
-/// `BigInt::to_signed_bytes_be()`，就是「每体每步一次堆分配」——域本身几乎不变
-/// （这正是域粒度的理由），却要为它付出热路径的分配代价。
+/// Every step the arena has to write **every rigid body**'s domain into its own slot. If that were the moment to call
+/// `BigInt::to_signed_bytes_be()`, it would be "one heap allocation per body per step" - while the domain itself barely changes
+/// (which is the whole reason for domain granularity), yet the hot path would pay an allocation for it.
 ///
-/// 所以编码在**建帧时**做一次，之后热路径只是 96 字节 `memcpy`。索引与编码存在
-/// 同一个结构里，也让「编码和索引不同步」这种错误无法表达。
+/// So the encoding is done once **when the frame is built**, and afterwards the hot path is a 96-byte `memcpy`. Keeping the index and the encoding in
+/// the same struct also makes "the encoding and the index disagree" inexpressible.
 ///
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DomainEntry {
@@ -174,7 +174,7 @@ pub struct DomainEntry {
 }
 
 impl DomainEntry {
-    /// 编码一次。`None` = 索引超 256 位（原点/编码都无法表示）。
+    /// Encode once. `None` = the index exceeds 256 bits (neither the origin nor the encoding can represent it).
     pub fn new(index: DomainIndex, edge_exp: u32) -> Option<Self> {
         if edge_exp > crate::sector::MAX_EDGE_EXP {
             return None;
@@ -187,40 +187,40 @@ impl DomainEntry {
         })
     }
 
-    /// 格点索引。
+    /// Lattice index.
     #[inline]
     pub fn index(&self) -> &DomainIndex {
         &self.index
     }
 
-    /// 边长指数。
+    /// Edge-length exponent.
     #[inline]
     pub fn edge_exp(&self) -> u32 {
         self.edge_exp
     }
 
-    /// 预编码的 96 字节（大端补码）。arena 热路径直接拷这 96 字节。
+    /// The pre-encoded 96 bytes (big-endian two's complement). The arena hot path copies exactly these 96 bytes.
     #[inline]
     pub fn encoded(&self) -> &[u8; DOMAIN_INDEX_BYTES] {
         &self.encoded
     }
 }
 
-/// **均匀**宇宙域格：所有域边长都是同一个 `2^edge_exp`。
+/// A **uniform** domain lattice: every domain has the same edge length `2^edge_exp`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DomainLattice {
     edge_exp: u32,
 }
 
 impl DomainLattice {
-    /// 用默认边长（`2^80 m`）建格。
+    /// Build a lattice with the default edge length (`2^80 m`).
     pub const fn default_domain() -> Self {
         Self {
             edge_exp: DEFAULT_DOMAIN_EDGE_EXP,
         }
     }
 
-    /// 用指定指数建格。`edge_exp > crate::sector::MAX_EDGE_EXP` 会让 `2^k` 溢出 f64（`inf`），返回 `None`。
+    /// Build a lattice with the given exponent. `edge_exp > crate::sector::MAX_EDGE_EXP` makes `2^k` overflow f64 (`inf`) and returns `None`.
     pub fn new(edge_exp: u32) -> Option<Self> {
         if edge_exp > crate::sector::MAX_EDGE_EXP {
             return None;
@@ -228,27 +228,27 @@ impl DomainLattice {
         Some(Self { edge_exp })
     }
 
-    /// 边长指数。
+    /// Edge-length exponent.
     #[inline]
     pub fn edge_exp(self) -> u32 {
         self.edge_exp
     }
 
-    /// 域边长（米）。2 的幂在 f64 里没有舍入。
+    /// Domain edge length (metres). Powers of two have no rounding in f64.
     #[inline]
     pub fn edge(self) -> f64 {
         f64::from_bits((1023 + self.edge_exp as u64) << 52)
     }
 
-    /// 一个**世界坐标**点落在哪个域。
+    /// Which domain a **world-coordinate** point falls into.
     ///
-    /// `None` = 坐标非有限。**不检查索引宽度**：调用方决定要不要建这个域，宽度
-    /// 检查在 [`DomainIndex::to_bytes`] / 建图时做——查询一个「超宽域号」是合法
-    /// 的（它只是还没被建出来），但把它编码成 96 字节不行。
+    /// `None` = the coordinate is not finite. The **index width is not checked**: the caller decides whether to build this domain, and the width
+    /// check happens in [`DomainIndex::to_bytes`] / at graph-build time - querying an "over-wide domain number" is legal
+    /// (it simply has not been built yet), but encoding it into 96 bytes is not.
     ///
-    /// 注意：`x / edge` 在 2 的幂除法下无舍入，但 `f64 → BigInt` 只保留 f64 已有
-    /// 的有效位。`2^53` 之后 `floor` 结果会落在 f64 的格子上而不是精确整数——这
-    /// 是本级「粗锚点」定位的必然结果，见模块文档。
+    /// Note: `x / edge` has no rounding for a power-of-two division, but `f64 → BigInt` keeps only the significant bits f64 already
+    /// had. Beyond `2^53` the `floor` result lands on f64's grid instead of an exact integer - that
+    /// is the inevitable consequence of this level being a "coarse anchor", see the module docs.
     pub fn index_of(self, world: Position) -> Option<DomainIndex> {
         let edge = self.edge();
         let axis = |v: f64| -> Option<BigInt> {
@@ -265,10 +265,10 @@ impl DomainLattice {
         Some(DomainIndex::new(axis(x)?, axis(y)?, axis(z)?))
     }
 
-    /// 一个域的原点在**世界坐标**里的位移。`None` = 索引超宽或换算溢出。
+    /// Displacement of a domain's origin in **world coordinates**. `None` = the index is over-wide or the conversion overflows.
     ///
-    /// **近似**：`BigInt → f64` 在超过 `2^53` 后会丢位，`× 2^k` 是精确缩放但输入
-    /// 已经不精确。这是本级的定位（粗锚点），精度由内层提供——见模块文档。
+    /// **Approximate**: `BigInt → f64` loses bits beyond `2^53`, and `× 2^k` is an exact scaling but its input
+    /// is already inexact. That is this level's role (a coarse anchor); precision comes from the inner levels - see the module docs.
     pub fn origin_of(self, index: &DomainIndex) -> Option<Offset> {
         if !index.is_representable() {
             return None;
@@ -286,13 +286,13 @@ impl DomainLattice {
         ))
     }
 
-    /// 世界坐标点在某个域里的**局部坐标** = `world − origin(index)`。
+    /// **Local coordinates** of a world-coordinate point inside a domain = `world − origin(index)`.
     pub fn local_of(self, world: Position, index: &DomainIndex) -> Option<Position> {
         let origin = self.origin_of(index)?;
         Some(world - origin)
     }
 
-    /// 把某域里的局部坐标升到世界坐标 = `origin(index) + local`。
+    /// Lift local coordinates inside a domain to world coordinates = `origin(index) + local`.
     pub fn to_world(self, local: Position, index: &DomainIndex) -> Option<Position> {
         let origin = self.origin_of(index)?;
         Some(local + origin)
@@ -305,7 +305,7 @@ impl Default for DomainLattice {
     }
 }
 
-/// 编码宽度是 ABI 可见的数：改了就要新 CHANGE_LOG 条目。
+/// The encoded width is ABI-visible: changing it requires a new CHANGE_LOG entry.
 const _: () = {
     assert!(DOMAIN_COMPONENT_BYTES == 32);
     assert!(DOMAIN_INDEX_BYTES == 96);

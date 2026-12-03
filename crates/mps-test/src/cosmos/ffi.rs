@@ -1,21 +1,21 @@
-//! `mps_cosmos::ffi` 入口测试 —— FFI 批量快照接口（性能分析.MD §11.1/§12.1，
-//! M1 + L1 落地的回归守护）。
+//! `mps_cosmos::ffi` entry tests -- the FFI batch snapshot interface (performance analysis .MD section 11.1/12.1,
+//! regression guard for the M1 + L1 landing).
 //!
-//! 此前 cosmos FFI 完全没有 batch snapshot 等价：MC mod 端要读 N 个卫星位置
-//! 必须 N 次 `cosmos_body_translation_out` 往返 JNI（N=1000 时 ~600µs/tick 的
-//! dispatch 开销 + minor GC 抖动）。新加的 `cosmos_world_dynamic_body_snapshot`
-//! 把整批合并成一次 native 调用 + 一份连续 f64[]，延迟降到 ~50µs/tick。
+//! Before this, the cosmos FFI had no batch-snapshot equivalent at all: the MC mod had to call `cosmos_body_translation_out` N times
+//! to read N satellite positions (N=1000 means ~600us/tick of dispatch overhead + minor GC churn). The new
+//! `cosmos_world_dynamic_body_snapshot`
+//! merges the whole batch into one native call + one contiguous f64[], cutting latency from ~600us to ~50us per tick.
 //!
-//! 本文件直接调 FFI 函数（同 crate 等价于 JNI 路径调 FFI），不经过 JNI 宏，
-//! 以便离 JVM 一层运行——这正是 mps-cosmos `ffi.rs` 注释里允诺的 ABI 形态。
-//! 验证要点（任一被破坏即视为 ABI 回归）：
-//! 1. count 与节点数一致；
-//! 2. handle 编码 = (idx << 32) | generation —— 与既有 cosmos per-body handle
-//!    一致，可通过 `unpack_handle` 还原；
-//! 3. pos 拍平到 `values[i*7..i*7+3]`，与 per-body `cosmos_body_translation_out`
-//!    返回值逐项相等；
-//! 4. 容量小于 N 时只填前 `capacity` 个体，其它不写超出；
-//! 5. null world / null 缓冲 / 0 容量 → 安全返回 0（不 panic / 不 UB）。
+//! This file calls the FFI functions directly (inside this crate that is equivalent to the JNI path calling FFI), without the JNI macros,
+//! so it runs one level below the JVM -- exactly the ABI shape promised in the mps-cosmos `ffi.rs` comments.
+//! Verification points (breaking any of them counts as an ABI regression):
+//! 1. count matches the number of nodes;
+//! 2. the handle encoding = (idx << 32) | generation -- the same as the existing cosmos per-body handle
+//!    and recoverable through `unpack_handle`;
+//! 3. positions flattened into `values[i*7..i*7+3]`, equal item by item to what the per-body
+//!    `cosmos_body_translation_out` returns;
+//! 4. with a capacity below N only the first `capacity` bodies are written and nothing goes past the buffer;
+//! 5. a null world / null buffer / zero capacity -> safely returns 0 (no panic, no UB).
 
 #![cfg(test)]
 
@@ -26,7 +26,7 @@ use mps_cosmos::ffi::{
 use mps_cosmos::world::{CosmosWorld, CosmosWorldConfig, OrbitIntegration, RelativisticCorrection};
 use rapier3d::prelude::Vector;
 
-/// 默认 cosmos 配置（不注册任何天体 / sun；用于快照计数 + 拍平布局的纯结构性测试）。
+/// The default cosmos configuration (no celestial / sun registered; used for pure structural tests of the snapshot count + flattened layout).
 fn empty_world() -> CosmosWorld {
     CosmosWorld::new({
         CosmosWorldConfig {
@@ -45,8 +45,8 @@ fn empty_world() -> CosmosWorld {
     })
 }
 
-/// 还原 `pack_handle = ((idx << 32) | generation) + 1`（与 mps-cosmos `ffi.rs::unpack_handle`
-/// 完全相同的位运算，含 +1 偏移）—— 测试侧独立写一份避免直接依赖 mps_cosmos::ffi 内部 fn。
+/// Recover `pack_handle = ((idx << 32) | generation) + 1` (bit-for-bit the same arithmetic as `mps-cosmos`'s `ffi.rs::unpack_handle`,
+/// including the +1 offset) -- written independently here so the test does not depend on a private fn of `mps_cosmos::ffi`.
 fn unpack_handle(packed: u64) -> (u32, u32) {
     let raw = packed.checked_sub(1).unwrap_or(u64::MAX);
     let idx = ((raw >> 32) & 0xFFFF_FFFF) as u32;
@@ -135,10 +135,10 @@ fn snapshot_rejects_misaligned_outputs_without_writing() {
 #[test]
 fn snapshot_count_matches_world_dynamic_body_count() {
     let mut world = empty_world();
-    // 起先无 body。
+    // No bodies at first.
     assert_eq!(cosmos_world_dynamic_body_snapshot_count(&world), 0);
 
-    // 插入 3 个体（前两个动态卫星 + 第三个固定体）。
+    // Insert 3 bodies (the first two dynamic satellites + a third fixed body).
     let _sat1 = world.insert_body(satellite_builder(
         1.0,
         Vector::new(1.0, 0.0, 0.0),
@@ -155,7 +155,7 @@ fn snapshot_count_matches_world_dynamic_body_count() {
         0.0, 0.0, 0.0,
     )));
 
-    // 只数动态体（fixed 不算），与 `world.dynamic_body_count()` 一致。
+    // Count only dynamic bodies (fixed does not count), matching `world.dynamic_body_count()`.
     assert_eq!(cosmos_world_dynamic_body_snapshot_count(&world), 2);
 }
 
@@ -175,26 +175,26 @@ fn snapshot_writes_pos_and_handles_in_expected_layout() {
         0.1,
     ));
 
-    // 预分配：2 体 × 7 f64 + 2 个 u64 handle。
+    // Preallocate: 2 bodies x 7 f64 + 2 u64 handles.
     let mut handles = vec![0u64; 2];
     let mut values = vec![0f64; 2 * 7];
     let n =
         cosmos_world_dynamic_body_snapshot(&world, handles.as_mut_ptr(), values.as_mut_ptr(), 2);
     assert_eq!(n, 2, "snapshot should write both bodies");
 
-    // handle 还原后应能映射回 RigidBodyHandle（与 per-body 路径一致）。
+    // The recovered handle should map back to a RigidBodyHandle (the same as the per-body path).
     let (id1, gen1) = unpack_handle(handles[0]);
     let (id2, _gen2) = unpack_handle(handles[1]);
     let (expect1, expect2) = (sat1.into_raw_parts(), sat2.into_raw_parts());
     assert_eq!((id1, gen1), expect1, "handle[0] encoding");
     assert_eq!((id2, _gen2), expect2, "handle[1] encoding");
 
-    // pos 拍平验证（values[i*7..i*7+3]），与 per-body `body_translation` 等价。
-    // bodies.iter() 按插入序输出 → sat1 在前，sat2 在后。
+    // Verify the flattened positions (values[i*7..i*7+3]), equivalent to the per-body `body_translation`.
+    // bodies.iter() yields insertion order -> sat1 first, sat2 second.
     assert_eq!(values[0..3], [10.0, 20.0, 30.0], "sat1 pos");
     assert_eq!(values[7..10], [40.0, 50.0, 60.0], "sat2 pos");
 
-    // 旋转槽 [3..7] 应为 identity (0,0,0,1)——satellite_builder 不自定义 rotation。
+    // The rotation slots [3..7] should be the identity (0,0,0,1) -- satellite_builder does not customise rotation.
     assert_eq!(values[3..7], [0.0, 0.0, 0.0, 1.0], "sat1 identity quat");
     assert_eq!(values[10..14], [0.0, 0.0, 0.0, 1.0], "sat2 identity quat");
 }
@@ -212,13 +212,13 @@ fn snapshot_truncates_to_capacity_without_overflow() {
     }
     assert_eq!(cosmos_world_dynamic_body_snapshot_count(&world), 5);
 
-    // 容量 3：只能写入 3 个体，不超出缓冲。
+    // Capacity 3: only 3 bodies may be written, never past the buffer.
     let mut handles = vec![u64::MAX; 5];
     let mut values = vec![f64::NAN; 5 * 7];
     let n =
         cosmos_world_dynamic_body_snapshot(&world, handles.as_mut_ptr(), values.as_mut_ptr(), 3);
     assert_eq!(n, 3);
-    // 未写入部分保持 sentinel（"未污染 capacity 之外"——FFI 不应越界写入）。
+    // The unwritten part keeps its sentinel ("nothing is polluted beyond capacity" -- FFI must not write out of bounds).
     assert_eq!(handles[3], u64::MAX);
     assert_eq!(handles[4], u64::MAX);
     assert!(values[3 * 7].is_nan());
@@ -230,7 +230,7 @@ fn snapshot_handles_null_world_and_buffers_safely() {
     use mps_cosmos::ffi::cosmos_world_dynamic_body_count;
     use std::ptr;
 
-    // null world → 0，且不 panic。
+    // null world -> 0, no panic.
     assert_eq!(cosmos_world_dynamic_body_snapshot_count(ptr::null()), 0);
     assert_eq!(cosmos_world_dynamic_body_count(ptr::null()), 0);
     let mut h = vec![0u64; 1];
@@ -240,7 +240,7 @@ fn snapshot_handles_null_world_and_buffers_safely() {
         0
     );
 
-    // 有效 world + null 缓冲 → 0。
+    // valid world + null buffer -> 0.
     let world = empty_world();
     assert_eq!(
         cosmos_world_dynamic_body_snapshot(&world, ptr::null_mut(), v.as_mut_ptr(), 1),
@@ -251,7 +251,7 @@ fn snapshot_handles_null_world_and_buffers_safely() {
         0
     );
 
-    // 0 容量 → 0。
+    // zero capacity -> 0.
     assert_eq!(
         cosmos_world_dynamic_body_snapshot(&world, h.as_mut_ptr(), v.as_mut_ptr(), 0),
         0
@@ -260,9 +260,9 @@ fn snapshot_handles_null_world_and_buffers_safely() {
 
 #[test]
 fn snapshot_round_trip_against_per_body_translation_out() {
-    // 验证 batch snapshot 与逐体 `cosmos_body_translation_out` 返回 pos 完全一致
-    // —— 这是 M1+L1 改动的核心契约：Java 端可以从 N 次 jni 往返迁到 1 次 batch
-    // 调用，得到完全相同的 pos 数值（这是替代 per-body 路径的前提）。
+    // Verify that the batch snapshot and the per-body `cosmos_body_translation_out` return exactly the same positions
+    // -- that is the core contract of the M1+L1 change: Java can migrate from N JNI round trips to one batch
+    // call and get exactly the same position values (the precondition for replacing the per-body path).
     use mps_cosmos::ffi::cosmos_body_translation_out;
     use mps_formula::ffi::Vec3;
 
@@ -280,7 +280,7 @@ fn snapshot_round_trip_against_per_body_translation_out() {
         0.1,
     ));
 
-    // per-body 路径：循环 N 次取 pos。
+    // The per-body path: loop N times to fetch positions.
     let mut per_body_pos = [Vec3 {
         x: 0.0,
         y: 0.0,
@@ -288,24 +288,24 @@ fn snapshot_round_trip_against_per_body_translation_out() {
     }; 2];
     let pack = |h: rapier3d::prelude::RigidBodyHandle| -> u64 {
         let (idx, generation) = h.into_raw_parts();
-        // 与 `mps_cosmos::ffi::pack_handle` 一致：结果 +1，0 只留给失败/无效
+        // Same as `mps_cosmos::ffi::pack_handle`: the result is +1, and 0 is reserved for failure/invalid.
         (((idx as u64) << 32) | (generation as u64)).wrapping_add(1)
     };
-    // FFI 签名是 `out: *mut Vec3`——这里直接传裸指针，C-ABI 入口在 panic=abort
-    // 防护下不会 UB（`world` 也是 `*const CosmosWorld`，Rust 引用强转裸指针对齐）。
+    // The FFI signature is `out: *mut Vec3` -- a raw pointer is passed straight through, and under the panic=abort guard
+    // the C-ABI entry point cannot cause UB (and `world` is `*const CosmosWorld`; a Rust reference cast to a raw pointer stays aligned).
     let _ =
         cosmos_body_translation_out(&world as *const _, pack(h1), &mut per_body_pos[0] as *mut _);
     let _ =
         cosmos_body_translation_out(&world as *const _, pack(h2), &mut per_body_pos[1] as *mut _);
 
-    // batch 路径：一次拉。
+    // The batch path: one pull.
     let mut handles = vec![0u64; 2];
     let mut values = vec![0f64; 2 * 7];
     let n =
         cosmos_world_dynamic_body_snapshot(&world, handles.as_mut_ptr(), values.as_mut_ptr(), 2);
     assert_eq!(n, 2);
 
-    // 两个 body 的 pos 必须无误差相等。
+    // The positions of the two bodies must be exactly equal.
     assert_eq!(
         values[0..3],
         [per_body_pos[0].x, per_body_pos[0].y, per_body_pos[0].z]
@@ -317,33 +317,33 @@ fn snapshot_round_trip_against_per_body_translation_out() {
 }
 
 // ===========================================================================
-// Shared arena zero-copy round-trip (Java 命令环 → Rust drain → 状态回读)
+// Shared arena zero-copy round-trip (Java command ring -> Rust drain -> state read-back)
 // ===========================================================================
 //
-// 这些测试直接对 arena 共享内存做 native-order 读写（与 Java 侧 `ByteBuffer`
-// 映射等价），验证零拷贝路径：
-//   - Java 把命令写进命令环（命令类型 + body 索引 + 3 个 f64 参数）；
-//   - Rust 在 `step` 头部 `drain_commands` 应用命令、尾部 `flush_all_bodies`
-//     把刚体状态拍平进 body 槽；
-// - 全程无一次 per-body JNI 往返。
+// These tests read and write the arena shared memory in native order (equivalent to the Java-side `ByteBuffer`
+// mapping) and verify the zero-copy path:
+//   - Java writes commands into the command ring (command type + body index + 3 f64 arguments);
+//   - at the head of `step` Rust runs `drain_commands` to apply them, and `flush_all_bodies` at the tail to
+//     flatten the rigid-body state into the body slots;
+// - with not a single per-body JNI round trip in between.
 //
-// 布局常量来自 `mps_cosmos::arena`，与 `docs/cosmos-arena.md` 一致。任一偏移
-// 被破坏即视为 ABI 回归。
+// The layout constants come from `mps_cosmos::arena` and match `docs/cosmos-arena.md`. Breaking any offset is
+// treated as an ABI regression.
 
 use mps_cosmos::arena::{
-    ARENA_MAGIC, ARENA_VERSION, BODY_SLOT_STRIDE, CMD_SLOT_STRIDE, HEADER_SIZE, OFF_BODY_COUNT,
-    OFF_CMD_RING, OFF_CMD_WRITE,
+    ARENA_VERSION, MPS_COSMOS_ARENA_MAGIC, MPS_COSMOS_BODY_SLOT_STRIDE, MPS_COSMOS_CMD_SLOT_STRIDE,
+    MPS_COSMOS_HEADER_SIZE, OFF_BODY_COUNT, OFF_CMD_RING, OFF_CMD_WRITE,
 };
 
-/// 把 arena 基地址映射成可写裸指针，便于测试侧模拟 Java 的命令写入。
+/// Map the arena base address into a writable raw pointer so the test can emulate Java's command writes.
 fn arena_mut(addr: u64) -> *mut u8 {
     addr as *mut u8
 }
 
-/// 读 body 槽的线速度（零拷贝回读），索引 `i`。
+/// Read the linear velocity of a body slot (zero-copy read-back), index `i`.
 unsafe fn read_body_linvel(base: *mut u8, i: usize) -> [f64; 3] {
     unsafe {
-        let slot = base.add(HEADER_SIZE + i * BODY_SLOT_STRIDE as usize);
+        let slot = base.add(MPS_COSMOS_HEADER_SIZE + i * MPS_COSMOS_BODY_SLOT_STRIDE as usize);
         [
             (slot.add(32) as *const f64).read_unaligned(),
             (slot.add(40) as *const f64).read_unaligned(),
@@ -352,10 +352,10 @@ unsafe fn read_body_linvel(base: *mut u8, i: usize) -> [f64; 3] {
     }
 }
 
-/// 读 body 槽的位置（零拷贝回读）。
+/// Read the position of a body slot (zero-copy read-back).
 unsafe fn read_body_pos(base: *mut u8, i: usize) -> [f64; 3] {
     unsafe {
-        let slot = base.add(HEADER_SIZE + i * BODY_SLOT_STRIDE as usize);
+        let slot = base.add(MPS_COSMOS_HEADER_SIZE + i * MPS_COSMOS_BODY_SLOT_STRIDE as usize);
         [
             (slot.add(8) as *const f64).read_unaligned(),
             (slot.add(16) as *const f64).read_unaligned(),
@@ -364,7 +364,7 @@ unsafe fn read_body_pos(base: *mut u8, i: usize) -> [f64; 3] {
     }
 }
 
-/// 在命令环写入一条命令（Java 侧等价操作），并 bump `cmd_write`。
+/// Write one command into the command ring (the equivalent Java-side operation) and bump `cmd_write`.
 unsafe fn write_command(
     base: *mut u8,
     cmd_ring_base: usize,
@@ -374,7 +374,7 @@ unsafe fn write_command(
     a: [f64; 3],
 ) {
     unsafe {
-        let p = base.add(cmd_ring_base + slot * CMD_SLOT_STRIDE as usize);
+        let p = base.add(cmd_ring_base + slot * MPS_COSMOS_CMD_SLOT_STRIDE as usize);
         (p as *mut u64).write_unaligned(cmd_type);
         (p.add(8) as *mut u64).write_unaligned(body_index);
         (p.add(16) as *mut u64).write_unaligned(a[0].to_bits());
@@ -392,17 +392,17 @@ fn arena_header_is_valid_after_create() {
     let addr = world.shared_arena_address();
     let size = world.shared_arena_size();
     assert_ne!(addr, 0);
-    assert!(size > HEADER_SIZE as u64);
+    assert!(size > MPS_COSMOS_HEADER_SIZE as u64);
 
-    // 零拷贝读 header：magic / version / body_count。
+    // Zero-copy header read: magic / version / body_count.
     unsafe {
         let base = arena_mut(addr);
         let magic = (base as *const u64).read_unaligned();
-        assert_eq!(magic, ARENA_MAGIC, "arena magic");
+        assert_eq!(magic, MPS_COSMOS_ARENA_MAGIC, "arena magic");
         let version = (base.add(8) as *const u32).read_unaligned();
         assert_eq!(version, ARENA_VERSION, "arena version");
         let body_count = (base.add(OFF_BODY_COUNT) as *const u32).read_unaligned();
-        // 还未 step，flush 未跑，body_count 仍为 0；但 layout 合法。
+        // Not stepped yet, so flush has not run and body_count is still 0; the layout is legal though.
         assert_eq!(body_count, 0);
     }
 
@@ -413,7 +413,7 @@ fn arena_header_is_valid_after_create() {
 #[test]
 fn arena_set_velocity_command_roundtrip_zero_copy() {
     let mut world = empty_world();
-    // 默认 orbit_integration = Yoshida4（显式积子路径）。
+    // Default orbit_integration = Yoshida4 (the explicit-integrator path).
     let _sat = world.insert_body(satellite_builder(
         1.0,
         Vector::new(0.0, 0.0, 0.0),
@@ -425,19 +425,19 @@ fn arena_set_velocity_command_roundtrip_zero_copy() {
     let addr = world.shared_arena_address();
     let base = arena_mut(addr);
     unsafe {
-        // 命令环基地址由 header 在 `new` 时写入（OFF_CMD_RING）。
+        // The command ring base address is written into the header at `new` time (OFF_CMD_RING).
         let cmd_ring_base = (base.add(OFF_CMD_RING) as *const u64).read_unaligned() as usize;
-        // Java 写入 SetVelocity (type=2) 给 body 0 → (1, 2, 3)。
+        // Java writes SetVelocity (type=2) for body 0 -> (1, 2, 3).
         write_command(base, cmd_ring_base, 0, 2, 0, [1.0, 2.0, 3.0]);
-        // bump cmd_write = 1（Java 写满 1 条命令）。
+        // bump cmd_write = 1 (Java wrote one full command).
         (base.add(OFF_CMD_WRITE) as *mut u32).write_unaligned(1);
     }
 
-    // Rust 侧 step：头部 drain 命令（SetVelocity）→ 尾部 flush body 槽。
+    // Rust side step: drain the commands at the head (SetVelocity) -> flush the body slots at the tail.
     world.step(0.5);
 
-    // 零拷贝回读：body 0 的 linvel 应等于命令值；位置被显式积子推进（引力为 0，
-    // 仅匀速直线运动 → 位移 = v·dt = (0.5, 1.0, 1.5)）。
+    // Zero-copy read-back: body 0's linvel should equal the commanded value; the position is advanced by the explicit
+    // integrator (gravity is 0, only straight-line motion -> displacement = v*dt = (0.5, 1.0, 1.5)).
     unsafe {
         let vel = read_body_linvel(base, 0);
         assert!(
@@ -453,10 +453,10 @@ fn arena_set_velocity_command_roundtrip_zero_copy() {
                 && (pos[2] - 1.5).abs() < 1e-9,
             "pos after SetVelocity command (v·dt): {pos:?}"
         );
-        // body_count 回读应为 1（flush 已写 1 体）。
+        // Reading body_count should give 1 (flush wrote 1 body).
         let body_count = (base.add(OFF_BODY_COUNT) as *const u32).read_unaligned();
         assert_eq!(body_count, 1, "body_count after step");
-        // 命令环已被 drain 清空（cmd_write 复位）。
+        // The command ring has been drained and cleared (cmd_write is reset).
         let cmd_write = (base.add(OFF_CMD_WRITE) as *const u32).read_unaligned();
         assert_eq!(cmd_write, 0, "cmd ring drained");
     }
@@ -467,7 +467,7 @@ fn arena_set_velocity_command_roundtrip_zero_copy() {
 #[test]
 fn arena_add_force_command_roundtrip_explicit_path() {
     let mut world = empty_world();
-    // 显式积子路径（Yoshida4）。命令力 F 应折成 a=F/m 注入半隐式欧拉修正。
+    // The explicit-integrator path (Yoshida4). A commanded force F should fold into a = F/m and be injected into the semi-implicit Euler correction.
     let _sat = world.insert_body(satellite_builder(
         2.0, // mass = 2 kg
         Vector::new(0.0, 0.0, 0.0),
@@ -480,14 +480,14 @@ fn arena_add_force_command_roundtrip_explicit_path() {
     let base = arena_mut(addr);
     unsafe {
         let cmd_ring_base = (base.add(OFF_CMD_RING) as *const u64).read_unaligned() as usize;
-        // AddForce (type=0) 给 body 0 → (4, 0, 0) N。a = F/m = (2, 0, 0)。
+        // AddForce (type=0) for body 0 -> (4, 0, 0) N. a = F/m = (2, 0, 0).
         write_command(base, cmd_ring_base, 0, 0, 0, [4.0, 0.0, 0.0]);
         (base.add(OFF_CMD_WRITE) as *mut u32).write_unaligned(1);
     }
 
     world.step(1.0); // dt = 1.0
 
-    // 零拷贝回读：Δv = a·dt = (2,0,0)；位移 ≈ ½·a·dt² = (1,0,0)（半隐式修正 + 积子）。
+    // Zero-copy read-back: dv = a*dt = (2,0,0); displacement ~ 0.5*a*dt^2 = (1,0,0) (semi-implicit correction + integrator).
     unsafe {
         let vel = read_body_linvel(base, 0);
         assert!(
@@ -506,7 +506,7 @@ fn arena_add_force_command_roundtrip_explicit_path() {
 
 #[test]
 fn arena_ffi_create_get_address_size_roundtrip() {
-    // 经 FFI 入口验证（与 JNI 路径等价）：create 返回地址/大小，get_* 读回一致。
+    // Verified through the FFI entry points (equivalent to the JNI path): create returns the address/size, get_* reads them back consistently.
     use mps_cosmos::ffi::{
         cosmos_world_create_shared_arena, cosmos_world_destroy_shared_arena,
         cosmos_world_get_shared_arena_address, cosmos_world_get_shared_arena_size,
@@ -533,25 +533,25 @@ fn arena_ffi_create_get_address_size_roundtrip() {
         out_size,
         cosmos_world_get_shared_arena_size(&world as *const _)
     );
-    assert!(out_addr != 0 && out_size > HEADER_SIZE as u64);
+    assert!(out_addr != 0 && out_size > MPS_COSMOS_HEADER_SIZE as u64);
 
     cosmos_world_destroy_shared_arena(&mut world as *mut _);
     assert_eq!(cosmos_world_get_shared_arena_address(&world as *const _), 0);
 }
 
-/// P2（2026-09 多线程适配）——并行快照分支（≥ 128 体走 rayon 保序并行计算）
-/// 与世界状态逐值一致：handle 可回解、位置与 `body.translation()` 逐位相同，
-/// 动态体计数一致（fixed 体被排除）。
+/// P2 (2026-09 multithreading adaptation) -- the parallel snapshot branch (>= 128 bodies use the order-preserving rayon parallel computation)
+/// agrees with the world state value by value: handles can be unpacked, positions are bit-identical to `body.translation()`,
+/// and the dynamic-body count matches (fixed bodies are excluded).
 #[test]
 fn snapshot_parallel_branch_matches_world_state() {
-    const N: usize = 300; // ≥ SNAPSHOT_PARALLEL_MIN(128) → rayon 并行分支
+    const N: usize = 300; // >= SNAPSHOT_PARALLEL_MIN(128) -> the rayon parallel branch
     let mut world = empty_world();
     for i in 0..N {
         let pos = Vector::new(i as f64 * 1.5, -(i as f64) * 0.75, i as f64 * 3.25);
         let vel = Vector::new(i as f64 * 0.1, i as f64, -(i as f64) * 0.2);
         world.insert_body(satellite_builder(1000.0, pos, vel, 0.1));
     }
-    // 一个 fixed 体：动态快照必须排除它。
+    // One fixed body: the dynamic snapshot must exclude it.
     let _ = world.insert_body(mps_cosmos::bodies::fixed_body_builder(Vector::new(
         9999.0, 0.0, 0.0,
     )));
@@ -577,7 +577,7 @@ fn snapshot_parallel_branch_matches_world_state() {
         assert_eq!(values[i * 7], t.x, "tx mismatch at {i}");
         assert_eq!(values[i * 7 + 1], t.y, "ty mismatch at {i}");
         assert_eq!(values[i * 7 + 2], t.z, "tz mismatch at {i}");
-        // 四元数 w 分量逐位一致（快照只读位姿，不引入任何换算）。
+        // The w component of the quaternion is bit-identical (the snapshot only reads the pose and introduces no conversion).
         assert_eq!(
             values[i * 7 + 6],
             body.rotation().w,
@@ -605,7 +605,7 @@ fn arena_add_force_survives_rapier_force_substeps() {
             relativistic_correction: RelativisticCorrection::None,
         }
     });
-    // mass = 2 kg，命令力 F = (4,0,0) N → a = 2 m/s²。dt = 30s → 3 子步 × 10s。
+    // mass = 2 kg, commanded force F = (4,0,0) N -> a = 2 m/s^2. dt = 30s -> 3 substeps of 10s.
     let _sat = world.insert_body(satellite_builder(
         2.0,
         Vector::new(0.0, 0.0, 0.0),
@@ -646,14 +646,14 @@ fn arena_add_force_survives_rapier_force_substeps() {
 }
 
 // ---------------------------------------------------------------------------
-// 参考系图 / 帧作用域的 C ABI（ / ）
+// The C ABI of the frame graph / frame scope
 //
-// 这一组钉的是**线上契约**，不是内部实现：帧 id 是 1 起（0 = 失败哨兵）、
-// 状态码是 `COSMOS_FRAME_*`、坐标通道是 3×f64。任何一条变了都是 ABI 破坏。
+// This group pins the **wire contract**, not the internal implementation: frame ids start at 1 (0 = failure sentinel),
+// the status codes are `COSMOS_FRAME_*`, and the coordinate channel is 3 x f64. Changing any of them breaks the ABI.
 // ---------------------------------------------------------------------------
 
-/// 帧 id 从 1 起：`0` 被整套 ABI 当失败哨兵（与 packed body handle 同一处理），
-/// 所以第一个根帧必须返回 1。
+/// Frame ids start at 1: `0` is the failure sentinel for the whole ABI (handled the same way as the packed body handle),
+/// so the first root frame must return 1.
 #[test]
 fn frame_ids_are_one_based_and_zero_is_the_failure_sentinel() {
     use mps_cosmos::ffi::{
@@ -664,31 +664,34 @@ fn frame_ids_are_one_based_and_zero_is_the_failure_sentinel() {
     assert_eq!(cosmos_world_frame_count(&world), 0);
 
     let root = cosmos_frame_add_root(&mut world);
-    assert_eq!(root, 1, "第一个根帧必须是 1，0 留给失败哨兵");
+    assert_eq!(
+        root, 1,
+        "the first root frame must be 1; 0 is reserved for the failure sentinel"
+    );
 
     let child = cosmos_frame_add_child(&mut world, root, 1.5e11, 0.0, 0.0);
     assert_eq!(child, 2);
     assert_eq!(cosmos_world_frame_count(&world), 2);
 
-    // 父子关系：在子帧下再建，逐级加深。
+    // Parent-child relation: add under the child frame and the depth grows level by level.
     let grand = cosmos_frame_add_child(&mut world, child, 1e9, 0.0, 0.0);
     assert_eq!(grand, 3);
-    // 深度预算 7（ +  的完整链：宇宙→**宇宙域**→星系→星域→
-    // 标定点→恒星→行星→卫星）。
-    // `grand` 已经是深度 2，再建 5 级到深度 7（id 4..=8），往下一级才超限。
+    // Depth budget 7 (the full chain: universe -> **universe domain** -> galaxy -> sector ->
+    // calibration point -> star -> planet -> moon).
+    // `grand` is already at depth 2, so 5 more levels reach depth 7 (ids 4..=8), and one more would exceed the limit.
     let mut deepest = grand;
     for expect in 4u32..=8 {
         deepest = cosmos_frame_add_child(&mut world, deepest, 1e6, 0.0, 0.0);
-        assert_eq!(deepest, expect, "深度 {expect} 必须仍可建");
+        assert_eq!(deepest, expect, "depth {expect} must still be addable");
     }
     assert_eq!(
         cosmos_frame_add_child(&mut world, deepest, 1.0, 0.0, 0.0),
         mps_cosmos::ffi::COSMOS_FRAME_DEPTH_EXCEEDED,
-        "超过 MAX_FRAME_DEPTH（7）必须返回深度错误码"
+        "exceeding MAX_FRAME_DEPTH (7) must return the depth error code"
     );
 }
 
-/// 非法输入走**状态码**而不是 panic：null world、NaN 偏移、跨图帧句柄。
+/// Invalid input goes through **status codes** rather than panics: null world, NaN offset, a frame handle from another graph.
 #[test]
 fn frame_abi_rejects_bad_input_with_status_codes() {
     use mps_cosmos::ffi::{
@@ -696,22 +699,22 @@ fn frame_abi_rejects_bad_input_with_status_codes() {
     };
     use std::ptr;
 
-    // null world：add_root 返回 0（失败哨兵）。
+    // null world: add_root returns 0 (the failure sentinel).
     assert_eq!(cosmos_frame_add_root(ptr::null_mut()), 0);
 
     let mut world = empty_world();
     let root = cosmos_frame_add_root(&mut world);
-    // NaN 偏移 → 拒绝（0）。
+    // A NaN offset -> rejected (0).
     assert_eq!(
         cosmos_frame_add_child(&mut world, root, f64::NAN, 0.0, 0.0),
         0,
-        "NaN 帧原点必须拒绝"
+        "a NaN frame origin must be rejected"
     );
-    // 伪造的父帧 id → 非 0 的失败码。
+    // A forged parent frame id -> a non-zero failure code.
     let bogus = cosmos_frame_add_child(&mut world, 9999, 1.0, 0.0, 0.0);
     assert_eq!(bogus, mps_cosmos::ffi::COSMOS_FRAME_UNKNOWN_FRAME);
 
-    // 帧内坐标 NaN → NON_FINITE。
+    // An in-frame NaN coordinate -> NON_FINITE.
     let sat = world.insert_body(satellite_builder(1000.0, Vector::ZERO, Vector::ZERO, 0.1));
     let handle = ((sat.into_raw_parts().0 as u64) << 32 | sat.into_raw_parts().1 as u64) + 1;
     assert_eq!(
@@ -720,7 +723,7 @@ fn frame_abi_rejects_bad_input_with_status_codes() {
     );
 }
 
-/// 帧内位置通道：写 3×f64，返回值区分「帧内」与「根帧」。
+/// The in-frame position channel: writes 3 x f64 and the return value distinguishes "in-frame" from "root frame".
 #[test]
 fn frame_local_out_distinguishes_frame_from_root_view() {
     use mps_cosmos::ffi::{
@@ -748,16 +751,16 @@ fn frame_local_out_distinguishes_frame_from_root_view() {
     let (idx, generation) = sat.into_raw_parts();
     let packed = ((idx as u64) << 32 | generation as u64) + 1;
 
-    // 刚插进来不带帧：`frame_local_out` 写根帧坐标、返回 0。
+    // Freshly inserted without a frame: `frame_local_out` writes the root-frame coordinate and returns 0.
     let mut out = [0.0f64; 3];
     assert_eq!(
         cosmos_body_frame_local_out(&world, packed, out.as_mut_ptr()),
         0,
-        "不带帧返回 0（写的是根帧坐标）"
+        "returns 0 without a frame (it wrote the root-frame coordinate)"
     );
     assert_eq!(cosmos_body_frame_id(&world, packed), 0);
 
-    // 划到 1e26 处的行星帧，帧内坐标 7e6。
+    // Assigned to the planet frame at 1e26, with an in-frame coordinate of 7e6.
     assert_eq!(
         cosmos_body_assign_frame_local(&mut world, packed, planet, 7.0e6, 0.0, 0.0),
         COSMOS_FRAME_OK
@@ -767,18 +770,21 @@ fn frame_local_out_distinguishes_frame_from_root_view() {
     assert_eq!(
         cosmos_body_frame_local_out(&world, packed, out.as_mut_ptr()),
         1,
-        "带帧返回 1（写的是帧内坐标）"
+        "returns 1 with a frame (it wrote the in-frame coordinate)"
     );
-    assert_eq!(out[0], 7.0e6, "帧内坐标必须逐位保持");
+    assert_eq!(
+        out[0], 7.0e6,
+        "the in-frame coordinate must be preserved bit for bit"
+    );
 
-    // 根帧视图已被吸收：1e26 处的 +7e6 在 f64 里表示不出来。
+    // The root-frame view has absorbed it: +7e6 at 1e26 cannot be represented in f64.
     assert_eq!(
         world.body_translation(sat).unwrap().x,
         1e26,
-        "根帧缓存视图吞掉了 7e6（该量级 ulp = 2.2e10 m）"
+        "the cached root-frame view swallowed the 7e6 (the ulp at that magnitude is 2.2e10 m)"
     );
 
-    // 两个带帧体之间的位移：同帧时就是帧内差值。
+    // The offset between two framed bodies: in the same frame it is just the in-frame difference.
     let sat2 = world.insert_body(satellite_builder(1000.0, Vector::ZERO, Vector::ZERO, 0.1));
     let (i2, g2) = sat2.into_raw_parts();
     let packed2 = ((i2 as u64) << 32 | g2 as u64) + 1;
@@ -791,9 +797,12 @@ fn frame_local_out_distinguishes_frame_from_root_view() {
         cosmos_separation_between_bodies(&world, packed2, packed, sep.as_mut_ptr()),
         COSMOS_FRAME_OK
     );
-    assert_eq!(sep[0], 100.0, "同帧位移就是帧内差值");
+    assert_eq!(
+        sep[0], 100.0,
+        "in the same frame the offset is the in-frame difference"
+    );
 
-    // 跨根：另一棵树上的体没有公共坐标。
+    // Across roots: a body in another tree has no common coordinate.
     let other_root = cosmos_frame_add_root(&mut world);
     let sat3 = world.insert_body(satellite_builder(1000.0, Vector::ZERO, Vector::ZERO, 0.1));
     let (i3, g3) = sat3.into_raw_parts();
@@ -805,32 +814,32 @@ fn frame_local_out_distinguishes_frame_from_root_view() {
     assert_eq!(
         cosmos_separation_between_bodies(&world, packed3, packed, sep.as_mut_ptr()),
         mps_cosmos::ffi::COSMOS_FRAME_DIFFERENT_ROOT,
-        "跨树没有公共坐标"
+        "different trees have no common coordinates"
     );
 
-    // 取消帧作用域后回到根帧路径。
+    // After detaching the frame scope it goes back to the root-frame path.
     assert_eq!(cosmos_body_detach_frame(&mut world, packed), 1);
     assert_eq!(
         cosmos_body_detach_frame(&mut world, packed),
         0,
-        "重复取消返回 0"
+        "detaching twice returns 0"
     );
     assert_eq!(cosmos_body_frame_id(&world, packed), 0);
 }
 
 // ---------------------------------------------------------------------------
-// 帧名 C ABI（ §7）
+// The frame-name C ABI
 //
-// 名字是**语义**而不是数值：它让宿主把一串帧号认成现实天体，也是域存档里
-// 「星系名/星域名」的唯一来源。这一组钉四件事：
+// A name is **semantics** rather than a number: it lets the host recognise a chain of frame ids as a real celestial body, and it is the only
+// source of "galaxy name / sector name" in a domain archive. This group pins four things:
 //
-// 1. 两段式读取（先问长度、再取字节），且**缓冲不足时一个字节都不写**；
-// 2. `null` / 空串都表示「清除」，两者在往返后不可区分；
-// 3. 非 UTF-8 被拒绝，而不是塞进一个坏字符串；
-// 4. 改名**不影响任何计算**（改名前后 step 出的状态逐位相同）。
+// 1. two-stage reading (ask the length first, then fetch the bytes), and **not a single byte is written when the buffer is too small**;
+// 2. both `null` and the empty string mean "clear", and the two are indistinguishable after a round trip;
+// 3. invalid UTF-8 is rejected rather than stuffed into a broken string;
+// 4. renaming **does not affect any computation** (the state stepped before and after renaming is bit-identical).
 // ---------------------------------------------------------------------------
 
-/// 写 → 读回 → 清除；并钉住两段式读取的「不半写」契约。
+/// Write -> read back -> clear; and pins the "never half-write" contract of the two-stage read.
 #[test]
 fn frame_name_roundtrips_and_clears() {
     use mps_cosmos::ffi::{
@@ -841,7 +850,7 @@ fn frame_name_roundtrips_and_clears() {
     let mut world = empty_world();
     let root = cosmos_frame_add_root(&mut world);
 
-    // 没设过名字：长度 0，读取写 0 字节。
+    // No name set yet: length 0, and reading writes 0 bytes.
     assert_eq!(cosmos_frame_name_len(&world, root), 0);
     let mut buf = [0u8; 64];
     assert_eq!(
@@ -849,7 +858,7 @@ fn frame_name_roundtrips_and_clears() {
         0
     );
 
-    // 设一个中文名（多字节 UTF-8）：长度按**字节**算，不是字数。
+    // A multi-byte UTF-8 name: the length counts **bytes**, not characters.
     let name = "猎户臂 0 号星域";
     assert_eq!(
         cosmos_frame_set_name(&mut world, root, name.as_ptr(), name.len() as u32),
@@ -864,29 +873,32 @@ fn frame_name_roundtrips_and_clears() {
     );
     assert_eq!(&buf[..byte_len as usize], name.as_bytes());
 
-    // **缓冲不足时一个字节都不写**：半截 UTF-8 比空缓冲更难查。
+    // **Not a single byte is written when the buffer is too small**: a half-written UTF-8 sequence is harder to find than an empty buffer.
     let mut tiny = [0xAAu8; 4];
     assert_eq!(
         cosmos_frame_name_out(&world, root, tiny.as_mut_ptr(), 4),
         byte_len,
-        "返回的仍是完整长度，供调用方扩容"
+        "it still returns the full length so the caller can grow the buffer"
     );
-    assert_eq!(tiny, [0xAA; 4], "不够就完全不写，不能留半截");
+    assert_eq!(
+        tiny, [0xAA; 4],
+        "too small means write nothing at all, never leave a half sequence"
+    );
 
-    // 空串与 null 都表示清除，且之后无法区分。
+    // Both the empty string and null mean clear, and afterwards the two cannot be told apart.
     assert_eq!(
         cosmos_frame_set_name(&mut world, root, name.as_ptr(), 0),
         COSMOS_FRAME_OK,
-        "长度 0 = 清除"
+        "length 0 = clear"
     );
     assert_eq!(cosmos_frame_name_len(&world, root), 0);
     assert_eq!(
         cosmos_frame_set_name(&mut world, root, std::ptr::null(), 0),
         COSMOS_FRAME_OK,
-        "null = 清除（幂等）"
+        "null = clear (idempotent)"
     );
 
-    // 帧不存在：长度函数返回 -1，设定函数返回 UNKNOWN_FRAME。
+    // Frame does not exist: the length function returns -1 and the setter returns UNKNOWN_FRAME.
     assert_eq!(cosmos_frame_name_len(&world, 9999), -1);
     assert_eq!(
         cosmos_frame_set_name(&mut world, 9999, b"x".as_ptr(), 1),
@@ -894,7 +906,7 @@ fn frame_name_roundtrips_and_clears() {
     );
 }
 
-/// 非 UTF-8 的名字被**拒绝**（而不是塞进一个坏字符串）。
+/// A non-UTF-8 name is **rejected** (rather than stuffed into a broken string).
 #[test]
 fn frame_name_rejects_invalid_utf8() {
     use mps_cosmos::ffi::{
@@ -904,15 +916,19 @@ fn frame_name_rejects_invalid_utf8() {
     let mut world = empty_world();
     let root = cosmos_frame_add_root(&mut world);
 
-    // 0xFF 在 UTF-8 里是非法起始字节。
+    // 0xFF is an illegal leading byte in UTF-8.
     let bad = [0xFFu8, 0xFE];
     assert_ne!(
         cosmos_frame_set_name(&mut world, root, bad.as_ptr(), bad.len() as u32),
         COSMOS_FRAME_OK
     );
-    assert_eq!(cosmos_frame_name_len(&world, root), 0, "拒绝后不留半成品");
+    assert_eq!(
+        cosmos_frame_name_len(&world, root),
+        0,
+        "a rejection leaves no half-built state"
+    );
 
-    // 合法的两字节序列（`é` = C3 A9）能过。
+    // A legal two-byte sequence (`e-acute` = C3 A9) passes.
     let good = "é";
     assert_eq!(
         cosmos_frame_set_name(&mut world, root, good.as_ptr(), good.len() as u32),
@@ -921,7 +937,7 @@ fn frame_name_rejects_invalid_utf8() {
     assert_eq!(cosmos_frame_name_len(&world, root), 2);
 }
 
-/// 改名**不参与任何计算**：名字变了，`step` 出的状态必须逐位相同。
+/// Renaming **takes no part in any computation**: the name changes, yet the state stepped afterwards must be bit-identical.
 #[test]
 fn frame_name_does_not_affect_dynamics() {
     use mps_cosmos::ffi::{
@@ -945,7 +961,7 @@ fn frame_name_does_not_affect_dynamics() {
         let root = cosmos_frame_add_root(&mut world);
         let planet = cosmos_frame_add_child(&mut world, root, 1e26, 0.0, 0.0);
         if with_name {
-            let name = "地球";
+            let name = "Earth";
             assert_eq!(
                 cosmos_frame_set_name(&mut world, planet, name.as_ptr(), name.len() as u32),
                 COSMOS_FRAME_OK
@@ -972,21 +988,21 @@ fn frame_name_does_not_affect_dynamics() {
     assert_eq!(
         a.position.xyz().0.to_bits(),
         b.position.xyz().0.to_bits(),
-        "改名不能改变动力学（x）"
+        "renaming must not change the dynamics (x)"
     );
     assert_eq!(
         a.velocity.y.to_bits(),
         b.velocity.y.to_bits(),
-        "改名不能改变动力学（v_y）"
+        "renaming must not change the dynamics (v_y)"
     );
 }
 
-/// 预置天体目录的 C ABI 面。
+/// The C ABI surface of the built-in celestial catalogue.
 ///
-/// 覆盖五个新入口，重点是两条**容易静默错**的约定：
+/// It covers five new entry points, focusing on two conventions that are **easy to get silently wrong**:
 ///
-/// 1. **帧句柄是 1-based**（`0` = 没有），与 `cosmos_frame_set_name` 一致；
-/// 2. **带帧引力源的 `position` 是帧内坐标**，根帧位置必须走
+/// 1. **Frame handles are 1-based** (`0` = none), consistent with `cosmos_frame_set_name`;
+/// 2. **the `position` of a framed gravity source is an in-frame coordinate**, and the root-frame position must go through
 ///    `cosmos_world_celestial_root_position`。
 mod astronomy_catalogue {
     use mps_cosmos::ffi::{
@@ -1010,7 +1026,7 @@ mod astronomy_catalogue {
         })
     }
 
-    /// 取一个指针的 `*mut` 视图（测试里就地借用，不跨语句保存）。
+    /// Take a `*mut` view of a pointer (borrowed in place in the test, never stored across statements).
     fn ptr(w: &mut CosmosWorld) -> *mut CosmosWorld {
         w as *mut _
     }
@@ -1020,15 +1036,15 @@ mod astronomy_catalogue {
         let mut w = world();
         let p = ptr(&mut w);
 
-        // galaxy = 0 → 自建一条 Universe → Domain → Galaxy 骨架。
+        // galaxy = 0 -> build a Universe -> Domain -> Galaxy skeleton yourself.
         let stars = cosmos_world_build_nearby_stars(p, 0);
         assert_eq!(stars, 30, "the whole catalogue becomes Star frames");
 
-        // 名字查帧：FFI 句柄 1-based。
+        // Look up a frame by name: FFI handles are 1-based.
         let name = "Proxima Centauri";
         let frame = cosmos_frame_by_name(p, name.as_ptr(), name.len() as u32);
         assert!(frame > 0, "Proxima must be found by name");
-        // 帧图内部是 0-based，名字查帧返回 (index + 1)。
+        // The frame graph is 0-based internally, and name lookup returns (index + 1).
         assert_eq!(
             w.frames()
                 .graph()
@@ -1037,7 +1053,7 @@ mod astronomy_catalogue {
             Some(frame),
             "the FFI handle is 1-based, matching cosmos_frame_set_name"
         );
-        // 空名字/未知名都不算命中。
+        // Neither an empty name nor an unknown name counts as a hit.
         assert_eq!(cosmos_frame_by_name(p, name.as_ptr(), 0), 0);
         let missing = "Nibiru";
         assert_eq!(
@@ -1045,11 +1061,11 @@ mod astronomy_catalogue {
             0
         );
 
-        // 全部注册 / 只注册最近 1 颗。
+        // All registered / only the nearest 1 registered.
         assert_eq!(cosmos_world_register_stellar_gravity(p, 0), 30);
         assert_eq!(cosmos_world_register_stellar_gravity(p, 1), 1);
 
-        // 系外行星帧 + 引力源。
+        // Exoplanet frame + gravity source.
         assert_eq!(cosmos_world_build_exoplanets(p), 11);
         assert_eq!(cosmos_world_register_exoplanet_gravity(p), 11);
 
@@ -1061,10 +1077,10 @@ mod astronomy_catalogue {
         );
     }
 
-    /// `cosmos_world_celestial_root_position` 给出**根帧**坐标。
+    /// `cosmos_world_celestial_root_position` gives the **root-frame** coordinate.
     ///
-    /// 带帧源的 `position` 是帧内坐标（这里是 0），所以直接读它只能得到 0——那是错的
-    /// 口径。这条断言钉住「必须走这个入口换算」。
+    /// The `position` of a framed source is an in-frame coordinate (0 here), so reading it directly can only give 0 -- that is the wrong
+    /// interpretation. This assertion pins "you must go through this entry point to convert".
     #[test]
     fn celestial_root_position_converts_frame_local_to_root() {
         let mut w = world();
@@ -1074,7 +1090,7 @@ mod astronomy_catalogue {
         let count = cosmos_world_celestial_count(p);
         assert_eq!(count, 30);
 
-        // 帧内 position 全是 0（恒星就在自己帧的原点）。
+        // Every in-frame position is 0 (the star sits at the origin of its own frame).
         assert!(
             w.celestials().iter().all(|c| c.position == Vector::ZERO),
             "framed sources store frame-local coordinates; a star sits at its own origin"
@@ -1099,7 +1115,7 @@ mod astronomy_catalogue {
             "catalogued stars are light-years from the origin in root coordinates"
         );
 
-        // 越界必须失败（返回非 0），而不是写垃圾。
+        // Out of bounds must fail (return non-zero) rather than write garbage.
         let mut out = [0.0f64; 3];
         assert_ne!(
             cosmos_world_celestial_root_position(p, count, out.as_mut_ptr()),
@@ -1108,12 +1124,12 @@ mod astronomy_catalogue {
         );
     }
 
-    /// `galaxy` 参数是 1-based：传一个真实帧号时复用该帧，不新建第二个银河系。
+    /// The `galaxy` argument is 1-based: passing a real frame id reuses that frame instead of creating a second Milky Way.
     #[test]
     fn galaxy_argument_is_one_based_and_reused() {
         let mut w = world();
         let p = ptr(&mut w);
-        // 先建一次（自建骨架），拿到一个 galaxy 帧。
+        // Build it once first (the self-built skeleton) to obtain a galaxy frame.
         assert_eq!(cosmos_world_build_nearby_stars(p, 0), 30);
         let galaxy_frame = w
             .frames()
@@ -1123,7 +1139,7 @@ mod astronomy_catalogue {
         let handle = u64::from(galaxy_frame.index()) + 1;
         let before = w.frames().graph().len();
 
-        // 复用：帧数只在已有的 Galaxy 下新增星域，不会多出一条 Universe/Domain/Galaxy。
+        // Reuse: the frame count only grows with new sectors under the existing Galaxy, no extra Universe/Domain/Galaxy.
         assert_eq!(cosmos_world_build_nearby_stars(p, handle), 30);
         let galax = w
             .frames()
@@ -1137,4 +1153,351 @@ mod astronomy_catalogue {
         );
         assert!(w.frames().graph().len() > before, "frames were appended");
     }
+}
+
+// ---------------------------------------------------------------------------
+// Frame-handle decoding and ABI version
+// ---------------------------------------------------------------------------
+
+/// `0` is the ABI's "no frame" encoding, while real frames are `index + 1`.
+///
+/// It used to decode to frame index 0 — the root — so a host that passed `0` by
+/// accident silently operated on the root frame instead of getting an error. It
+/// must now fall into the function's own "unknown frame" path (`-2` for
+/// `cosmos_frame_level`), with the error slot naming the real cause.
+#[test]
+fn frame_handle_zero_does_not_address_the_root() {
+    use mps_cosmos::ffi::cosmos_frame_level;
+    use mps_cosmos::frames::FrameLevel;
+
+    let mut world = empty_world();
+    let root = world
+        .frames_mut()
+        .graph_mut()
+        .add_root_leveled(FrameLevel::Universe);
+    assert_eq!(root.index(), 0, "precondition: the root is frame index 0");
+
+    mps_formula::error::clear_error();
+    assert!(
+        cosmos_frame_level(&world, 1) >= 0,
+        "frame handle 1 must resolve to the root and report its level"
+    );
+
+    mps_formula::error::clear_error();
+    assert_eq!(
+        cosmos_frame_level(&world, 0),
+        -2,
+        "handle 0 must not be decoded as frame 0"
+    );
+    assert_eq!(
+        mps_formula::error::error_code(),
+        mps_cosmos::error::ERR_INVALID_ARGUMENT,
+        "the rejection must be explained through the error slot"
+    );
+}
+
+/// The ABI version must be queryable from the library itself (a host that links
+/// only `cosmos` cannot read `mps-ffm`'s probe constant).
+#[test]
+fn abi_version_is_reported_and_non_zero() {
+    let version = mps_cosmos::ffi::cosmos_abi_version();
+    assert_ne!(version, 0, "0 would be indistinguishable from a failure");
+    assert_eq!(version, mps_cosmos::ffi::COSMOS_ABI_VERSION);
+}
+
+// -- world snapshot: refuse the inexpressible, round trip the nameable --------
+
+/// A host-built celestial body: it is in neither the solar-system table nor the
+/// stellar / exoplanet tables, so no archive can name it.
+static HOST_BODY: mps_formula::celestial_data::CelestialBody =
+    mps_formula::celestial_data::CelestialBody {
+        name: "host-built",
+        gm: 3.986_004_418e14,
+        equatorial_radius: 6.3781e6,
+        flattening: 0.0,
+        rotation_rate: 0.0,
+        j2: 0.0,
+        j3: 0.0,
+        j4: 0.0,
+        j5: 0.0,
+        j6: 0.0,
+        max_degree: 0,
+        c_coeffs: &[],
+        s_coeffs: &[],
+        ref_radius: 6.3781e6,
+        surface_density: 0.0,
+        scale_height: 0.0,
+        solar_pressure_constant: 0.0,
+    };
+
+/// An isolated temporary directory under `target/` (writable even where the
+/// system temp directory is not).
+fn snapshot_root(tag: &str) -> std::path::PathBuf {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static SEQ: AtomicU32 = AtomicU32::new(0);
+    let n = SEQ.fetch_add(1, Ordering::Relaxed);
+    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/world_snapshot_tests")
+        .join(format!("{}_{}_{}", std::process::id(), tag, n));
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
+}
+
+/// FNV-1a 64 -- the world/domain archive checksum. Reimplemented so these tests
+/// can hand-build an old archive by patching bytes and re-stamping the checksum.
+fn archive_checksum(bytes: &[u8]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for b in bytes {
+        hash ^= *b as u64;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01B3);
+    }
+    hash
+}
+
+/// `cosmos_world_save` must **refuse** a world the format cannot express.
+///
+/// The old encoder stamped an illegal kind byte `0xFF` for a source with no
+/// stable identity: the save returned success and the file could never be read
+/// back. Saving must fail instead -- a refused save loses nothing but this tick,
+/// while an unreadable file loses the whole world.
+#[test]
+fn world_save_refuses_an_unnameable_celestial_source() {
+    use mps_cosmos::ffi::{COSMOS_FRAME_WORLD_UNREPRESENTABLE, cosmos_world_save};
+    use mps_cosmos::gravity::CelestialSource;
+    use mps_formula::error::{ERR_OK, clear_error, error_code};
+
+    let root = snapshot_root("save_unnameable_source");
+    let path = root.join("w.mpsworld");
+    let mut world = empty_world();
+    world.add_celestial(CelestialSource::new(&HOST_BODY, 0));
+
+    clear_error();
+    let text = path.to_str().expect("utf-8 path");
+    let rc = cosmos_world_save(&world, text.as_ptr(), text.len() as u32);
+
+    assert_eq!(
+        rc, COSMOS_FRAME_WORLD_UNREPRESENTABLE,
+        "saving a world with an unnameable source must be refused, not written"
+    );
+    assert_ne!(
+        error_code(),
+        ERR_OK,
+        "the reason must reach the thread-local error slot"
+    );
+    assert!(
+        !path.is_file(),
+        "a refused save must not leave a file behind: it could never be read back"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The same rule for `set_central_body(Some(&HOST_BODY))`: a central body that is
+/// not in a static table has no v6 identity, so the archive cannot carry it.
+#[test]
+fn world_save_refuses_an_unnameable_central_body() {
+    use mps_cosmos::ffi::{COSMOS_FRAME_WORLD_UNREPRESENTABLE, cosmos_world_save};
+    use mps_formula::error::{ERR_OK, clear_error, error_code};
+
+    let root = snapshot_root("save_unnameable_central");
+    let path = root.join("w.mpsworld");
+    let mut world = empty_world();
+    world.set_central_body(Some(&HOST_BODY));
+
+    clear_error();
+    let text = path.to_str().expect("utf-8 path");
+    let rc = cosmos_world_save(&world, text.as_ptr(), text.len() as u32);
+
+    assert_eq!(rc, COSMOS_FRAME_WORLD_UNREPRESENTABLE);
+    assert_ne!(error_code(), ERR_OK);
+    assert!(!path.is_file(), "nothing may be written for a refused save");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A nameable source round trips: a nearby star as centre + gravity source.
+///
+/// This is the case the v6 identity (kind + name) exists for: a bare solar-system
+/// id cannot name a nearby star, so before v6 this world could be saved but never
+/// loaded.
+#[test]
+fn world_roundtrip_keeps_a_named_celestial_identity() {
+    use mps_cosmos::ffi::{cosmos_world_load, cosmos_world_save};
+    use mps_cosmos::gravity::CelestialSource;
+    use mps_formula::error::{ERR_OK, clear_error, error_code};
+
+    let star =
+        mps_formula::stellar_bodies::stellar_body_at(0).expect("the stellar table is never empty");
+
+    let root = snapshot_root("world_named_celestial");
+    let path = root.join("w.mpsworld");
+    let mut world = empty_world();
+    world.set_central_body(Some(star));
+    world.add_celestial(CelestialSource::new(star, 0));
+
+    clear_error();
+    let text = path.to_str().expect("utf-8 path");
+    let rc = cosmos_world_save(&world, text.as_ptr(), text.len() as u32);
+    assert_eq!(rc, 0, "a nameable world must save (rc={rc})");
+    assert_eq!(error_code(), ERR_OK);
+
+    let mut restored = empty_world();
+    let rc = cosmos_world_load(&mut restored, text.as_ptr(), text.len() as u32);
+    assert_eq!(rc, 0, "the archive must load back (rc={rc})");
+    assert_eq!(error_code(), ERR_OK);
+
+    assert_eq!(
+        restored.central_body().map(|b| b.name),
+        Some(star.name),
+        "the central body identity must survive: a bare id cannot name a nearby star"
+    );
+    assert_eq!(
+        restored.celestials().len(),
+        1,
+        "the source table must survive"
+    );
+    assert_eq!(
+        restored.celestials()[0].body.name,
+        star.name,
+        "the gravity source identity must survive"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// `cosmos_domain_restore_out` must expose `angular_velocity_lost`.
+///
+/// The older `cosmos_domain_restore` has no out parameter, so a host using it
+/// cannot tell "these bodies never spun" from "the archive could not say".
+#[test]
+fn domain_restore_out_exposes_angular_velocity_loss() {
+    use mps_cosmos::domain::{DomainIndex, DomainLattice};
+    use mps_cosmos::domain_store::DomainStore;
+    use mps_cosmos::ffi::{CosmosDomainRestoreReport, cosmos_domain_restore_out};
+    use mps_cosmos::frames::FrameLevel;
+    use mps_cosmos::offset::Position;
+
+    let root = snapshot_root("restore_out");
+    let store = DomainStore::new(&root);
+    let mut world = empty_world();
+    let universe = world
+        .frames_mut()
+        .graph_mut()
+        .add_root_leveled(FrameLevel::Universe);
+    let domain = world
+        .frames_mut()
+        .graph_mut()
+        .add_domain(
+            universe,
+            DomainLattice::default_domain(),
+            DomainIndex::new(7, 7, 7),
+        )
+        .expect("domain frame");
+    let spin = Vector::new(0.11, -0.23, 0.37);
+    let b = satellite_builder(900.0, Vector::ZERO, Vector::new(0.0, 7450.0, 0.0), 1.0).angvel(spin);
+    let h = world.insert_body(b);
+    world
+        .assign_frame_local(h, domain, Position::new(7.0e6, 0.0, 0.0))
+        .expect("assign frame-local position");
+    world.domain_register(domain).expect("register domain");
+
+    let archive = world.build_domain_archive(domain).expect("build archive");
+    let v5 = root.join("v5.mpsdom");
+    store.save_archive_to(&v5, &archive).expect("save v5");
+
+    // Hand-built v4 archive: same bytes with the angular-velocity tail removed.
+    // With no spinning body left the tail is exactly `[present = 1][count = 0]`.
+    let mut zeroed = archive.clone();
+    for body in &mut zeroed.bodies {
+        body.angular_velocity = Vector::ZERO;
+    }
+    let zero = root.join("zero.mpsdom");
+    store.save_archive_to(&zero, &zeroed).expect("save zeroed");
+    let bytes = std::fs::read(&zero).expect("read zeroed archive");
+    let mut v4 = bytes[..bytes.len() - 2].to_vec();
+    v4[4..6].copy_from_slice(&4u16.to_le_bytes());
+    let sum = archive_checksum(&v4[15..]);
+    v4[7..15].copy_from_slice(&sum.to_le_bytes());
+    let v4_path = root.join("v4.mpsdom");
+    std::fs::write(&v4_path, &v4).expect("write v4");
+
+    // The ABI encodes "no frame" as 0 and real frames as `index + 1`.
+    let frame_arg = domain.index() + 1;
+
+    let text = v5.to_str().expect("utf-8 path");
+    let mut report = CosmosDomainRestoreReport::default();
+    let rc = cosmos_domain_restore_out(
+        &mut world,
+        frame_arg,
+        text.as_ptr(),
+        text.len() as u32,
+        &mut report,
+    );
+    assert_eq!(rc, 0, "v5 restore must succeed");
+    assert_eq!(
+        report.angular_velocity_lost, 0,
+        "a v5 archive carries the angular-velocity section"
+    );
+    assert_eq!(
+        world.bodies().get(h).unwrap().angvel(),
+        spin,
+        "the spin must come back from a v5 archive"
+    );
+
+    let text = v4_path.to_str().expect("utf-8 path");
+    let mut report = CosmosDomainRestoreReport::default();
+    let rc = cosmos_domain_restore_out(
+        &mut world,
+        frame_arg,
+        text.as_ptr(),
+        text.len() as u32,
+        &mut report,
+    );
+    assert_eq!(rc, 0, "v4 archives stay readable");
+    assert_eq!(
+        report.angular_velocity_lost, 1,
+        "a v4 archive has no angular-velocity section and the report must say so"
+    );
+    assert_eq!(
+        world.bodies().get(h).unwrap().angvel(),
+        Vector::ZERO,
+        "the compatibility default is zero"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// `cosmos_world_insert_body*` must fail with `0`, as documented.
+///
+/// It used to return `u64::MAX`, so a host that checked `handle != 0` (the
+/// documented contract, and what `pack_handle`'s `+1` guarantees) saw a *success*
+/// value for a failed insert and then fed a bogus handle to the rest of the ABI.
+/// The builder is consumed by the call either way, which is what makes the
+/// null-world path a leak unless the callee frees it.
+#[test]
+fn insert_body_reports_zero_on_failure() {
+    use mps_cosmos::ffi::{
+        cosmos_satellite_builder, cosmos_world_insert_body,
+        cosmos_world_insert_body_as_gravity_source,
+    };
+    use std::ptr;
+
+    let b = cosmos_satellite_builder(1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0);
+    assert!(!b.is_null());
+    assert_eq!(
+        cosmos_world_insert_body(ptr::null_mut(), b),
+        0,
+        "a null world must report the documented failure value 0"
+    );
+
+    let b = cosmos_satellite_builder(1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0);
+    assert_eq!(
+        cosmos_world_insert_body_as_gravity_source(ptr::null_mut(), b, 1.0e3),
+        0,
+        "the gravity-source variant uses the same failure value"
+    );
+
+    let mut world = empty_world();
+    assert_eq!(
+        cosmos_world_insert_body(&mut world, ptr::null_mut()),
+        0,
+        "a null builder is a failure, not a silent success"
+    );
+    assert_eq!(world.bodies().len(), 0, "no body may be created");
 }

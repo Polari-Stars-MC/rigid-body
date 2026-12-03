@@ -1,9 +1,11 @@
-//! ffi_guard 覆盖守门（AGENTS.md：每个 `extern "C"` 入口用 `ffi_guard`）。
+//! ffi_guard coverage guard (AGENTS.md: every `extern "C"` entry point uses
+//! `ffi_guard`).
 //!
-//! 静态扫描 `mps-core/src/rapier/**/*.rs` 与 `mps-cosmos/src/ffi.rs`：
-//! 找出所有 `pub ... extern "C" fn` 定义，并要求函数体里出现 panic 屏障
-//! ——`ffi_guard`（完整入口）或 `ffi_scalar`（标量出口变体，`75671f7`
-//! 引入的 catch_unwind 包装，语义等价）。
+//! Statically scans `mps-core/src/rapier/**/*.rs` and `mps-cosmos/src/ffi.rs`:
+//! find every `pub ... extern "C" fn` definition and require a panic barrier in the
+//! body — `ffi_guard` (the full entry point) or `ffi_scalar` (the scalar-exit
+//! variant, the catch_unwind wrapper introduced by `75671f7`, semantically
+//! equivalent).
 
 #[cfg(test)]
 mod tests {
@@ -31,9 +33,11 @@ mod tests {
         manifest.parent().expect("crates/ parent").join(subdir)
     }
 
-    /// 扫描一个文件的 `pub extern "C"` 定义，返回 (函数名, 函数体是否含
-    /// panic 屏障（ffi_guard/ffi_scalar）, 行号)。函数体从签名行扫到下一
-    /// 个顶层 `}`（近似——对本守门足够，因为 FFI 函数体通常很短）。
+    /// Scan one file's `pub extern "C"` definitions and return (function name,
+    /// whether the body contains a panic barrier (ffi_guard/ffi_scalar), line
+    /// number). The body is scanned from the signature line to the next top-level
+    /// `}` (approximate — good enough for this guard, since FFI bodies are usually
+    /// short).
     fn scan_extern_c(path: &Path) -> Vec<(String, bool, usize)> {
         let Ok(content) = fs::read_to_string(path) else {
             return Vec::new();
@@ -56,9 +60,11 @@ mod tests {
                     })
                     .unwrap_or("<unknown>")
                     .to_string();
-                // 函数体扫描：签名行（含行尾 `{` 或后续行）把 depth 从 0
-                // 抬到 ≥1，扫到 depth 回 0 为止（闭 `}` 之后的下一行是
-                // 顶层——精确处理签名跨行 + `#[unsafe(no_mangle)]` 前缀）。
+                // Body scan: the signature line (with a trailing `{`, or a later
+                // line) lifts depth from 0 to ≥1, and the scan ends when depth
+                // returns to 0 (the line after the closing `}` is top level — this
+                // handles multi-line signatures and a `#[unsafe(no_mangle)]`
+                // prefix).
                 let mut body = String::new();
                 let mut j = i;
                 let mut depth = 0usize;
@@ -87,22 +93,26 @@ mod tests {
         results
     }
 
-    /// 刻意不带 ffi_guard/ffi_scalar 的白名单。每条必须有理由注释——审查
-    /// 者看到新白名单条目时应当质疑。
+    /// Allow-list of entries that deliberately carry no ffi_guard/ffi_scalar. Every
+    /// entry needs a reason comment — a reviewer seeing a new allow-list entry
+    /// should challenge it.
     const ALLOWLIST: &[&str] = &[
-        // 纯常量构造：返回按值 repr(C) 结构体，无指针、无分配、无 panic 路径。
-        // 套 ffi_guard 反而引入无意义的返回值语义问题（guard 需要哨兵返回值）。
+        // Pure constant construction: returns a repr(C) struct by value, with no
+        // pointer, no allocation and no panic path. Wrapping it in ffi_guard would
+        // only introduce a meaningless return-value problem (the guard needs a
+        // sentinel return value).
         "world_cross_validate_default_config",
-        // 纯转发垫片：直接 tail-call 到已套 ffi_guard 的完整入口，二次包裹
-        // 只会让错误槽语义复杂化（内层已写好错误码）。
+        // Pure forwarding shim: tail-calls straight into a full entry point that
+        // already carries ffi_guard, so wrapping it a second time only complicates
+        // the error-slot semantics (the inner layer already writes the code).
         "fracture_mesh_body_set_trigger_stress",
-        // 以下三个同样 tail-call 到内含 ffi_guard 的 set_wheel_field 垫片。
+        // The next three likewise tail-call the set_wheel_field shim, which carries
+        // ffi_guard inside.
         "vehicle_controller_set_engine_force",
         "vehicle_controller_set_brake",
         "vehicle_controller_set_steering",
-        // tail-call world_set_region_active（内含 ffi_guard）。
+        // tail-calls world_set_region_active (which contains ffi_guard).
         "world_wake_region",
-        // mps-ffm 探针 crate 的导出在 mps-ffm/src/lib.rs，不在本扫描范围。
     ];
 
     #[test]
@@ -197,4 +207,33 @@ mod tests {
     /// entry genuinely cannot take a guard; every addition needs a reason
     /// comment here, same policy as `ALLOWLIST`.
     const FORMULA_ALLOWLIST: &[&str] = &[];
+
+    /// `mps-ffm` is a shipped cdylib, and it used to sit outside every scan:
+    /// the eight probe exports were the only `extern "C"` entry points in the
+    /// workspace that nothing looked at. They now all wrap `er::ffi_guard`.
+    #[test]
+    fn every_ffm_extern_c_uses_ffi_guard() {
+        let dir = sibling_crate_dir("mps-ffm/src");
+        let mut offenders = Vec::new();
+        let mut checked = 0usize;
+        for path in collect_rs_files(&dir) {
+            for (name, guarded, line) in scan_extern_c(&path) {
+                checked += 1;
+                if !guarded {
+                    let rel = path.file_name().and_then(|s| s.to_str()).unwrap_or("?");
+                    offenders.push(format!("{rel}:{line} {name}"));
+                }
+            }
+        }
+        assert!(
+            checked >= 8,
+            "scan sanity: expected 8 extern \"C\" defs in mps-ffm, got {checked} \
+             (scan broke? fix collect path)"
+        );
+        assert!(
+            offenders.is_empty(),
+            "extern \"C\" fns in mps-ffm without ffi_guard (AGENTS.md hard rule):\n  {}",
+            offenders.join("\n  ")
+        );
+    }
 }

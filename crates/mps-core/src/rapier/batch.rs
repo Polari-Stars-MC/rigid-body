@@ -22,6 +22,8 @@
 //! sandbox physics "feel": low restitution, moderate friction, erosion margin
 //! for stable stacking, etc.
 
+use crate::rapier::ffi::types::world_mut;
+
 use rapier3d::math::Pose;
 use rapier3d::prelude::{
     ActiveEvents, ActiveHooks, ColliderBuilder, ColliderHandle, InteractionGroups, RigidBodyHandle,
@@ -553,6 +555,13 @@ impl crate::rapier::world::PhysicsWorld {
         }
 
         let handles = batch.execute(&mut self.colliders, &mut self.bodies);
+        // Register the minted handles: these colliders bypass
+        // `world_insert_collider`, and the parentless (merged static) ones have
+        // no body to be tracked through, so without this they would be rejected
+        // by every collider entry point.
+        for handle in &handles {
+            self.live_colliders.insert(pack_collider_handle(*handle));
+        }
         handles.into_iter().map(pack_collider_handle).collect()
     }
 
@@ -621,7 +630,7 @@ pub extern "C" fn world_batch_add_colliders(
     out_capacity: u32,
 ) -> u32 {
     ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return 0;
         };
@@ -677,7 +686,7 @@ pub extern "C" fn world_merge_static_shapes(
     out_capacity: u32,
 ) -> u32 {
     ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return 0;
         };

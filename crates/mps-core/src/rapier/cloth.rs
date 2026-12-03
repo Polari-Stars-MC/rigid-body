@@ -47,6 +47,8 @@
 //! carries the `ERR_*` code) and the new `SoftBodyId` otherwise, clearing the
 //! thread-local error slot.
 
+use crate::rapier::ffi::types::world_mut;
+
 use crate::rapier::error::{
     ERR_CAPACITY, ERR_INVALID_ARGUMENT, ERR_NULL_POINTER, clear_error, ffi_guard, set_error,
 };
@@ -158,7 +160,7 @@ fn is_pinned(mode: ClothPinMode, col: usize, row: usize, cols: usize, rows: usiz
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_cloth_create(world: *mut WorldHandle, desc: ClothDesc) -> u32 {
     ffi_guard(u32::MAX, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "soft_cloth_create: world is null");
             return u32::MAX;
         };

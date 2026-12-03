@@ -1,10 +1,10 @@
-//! Gottfried Wilhelm Leibniz —— 贡献目录与公式实现。
+//! Gottfried Wilhelm Leibniz — contribution catalogue and formula implementations.
 //!
-//! 微积分（莱布尼茨级数、乘积法则）为代表公式。不引入 Rapier / `WorldHandle`。
+//! Calculus (the Leibniz series, the product rule) is the representative formula. It does not touch Rapier / `WorldHandle`.
 
 use super::ScientistRecord;
 
-/// 本科学家的贡献记录。
+/// Contribution record of this scientist.
 #[allow(dead_code)]
 pub const SCIENTIST: ScientistRecord = ScientistRecord {
     id: "gottfried_leibniz",
@@ -17,7 +17,7 @@ pub const SCIENTIST: ScientistRecord = ScientistRecord {
     key_constants: "Leibniz series for π/4",
 };
 
-/// 该科学家名下的公式实现。
+/// Formula implementations under this scientist's name.
 pub mod formulas {
     /// Leibniz series approximation of π/4:
     ///

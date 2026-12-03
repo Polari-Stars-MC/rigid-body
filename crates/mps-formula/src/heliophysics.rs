@@ -90,7 +90,7 @@ pub fn jeans_escape_flux(
         set_error(ERR_INVALID_ARGUMENT, "bad Jeans escape args");
         return None;
     }
-    const BOLTZMANN: f64 = 1.380649e-23;
+    const BOLTZMANN: f64 = crate::constants::K_B;
     let v_thermal = (2.0 * BOLTZMANN * temperature / mass_kg).sqrt();
     Some(n_exo * v_thermal * (1.0 + escape_parameter) * (-escape_parameter).exp())
 }

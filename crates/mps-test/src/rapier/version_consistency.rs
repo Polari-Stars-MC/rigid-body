@@ -9,7 +9,7 @@
 //! |---------------------------------------|----------------------------------|------------------------------|
 //! | `ERR_*` (7 items)                     | mps-formula::error / rapier::error | indirect, header-only       |
 //! | `ARENA_VERSION`                       | mps_core::rapier::shared_arena   | mps-ffm                     |
-//! | `ABI_VERSION`                         | mps-ffm                          | Java-side `IllegalStateException` 防呆 |
+//! | `ABI_VERSION`                         | mps-ffm                          | Java-side `IllegalStateException` fail-safe |
 //!
 //! The two version constants (`ARENA_VERSION` and `ABI_VERSION`) are the
 //! most ABI-sensitive of all: if they drift out of the contract documented
@@ -17,7 +17,7 @@
 //!
 //! - read shifted bytes (ARENA_VERSION bumps alone → silent data corruption)
 //! - reject all increment/deserializable calls (ABI_VERSION bumps alone →
-//!   Java-side `IllegalStateException` 即使 arena layout 完全没变).
+//!   a Java-side `IllegalStateException` even when the arena layout is unchanged).
 //!
 //! This module does **not** assert `ARENA_VERSION == ABI_VERSION` — those
 //! are deliberately **distinct numbers** tracking **different concerns**:
@@ -25,9 +25,9 @@
 //! - `ARENA_VERSION = 2` pins the binary layout of the shared-memory ring
 //!   (slot strides, header size, slot capacities).
 //! - `ABI_VERSION = 2` pins the **top-level** foreign-function entry-point
-//!   surface as seen by Java via `mps-ffm::abi_version()`. v2 = v1 + 纯增量
-//!   探针符号（`abi_supports_formula_ffi` / `abi_formula_ffi_healthcheck` /
-//!   `abi_error_slot_note`，公式层 FFM 兼容性），旧符号全部保留。
+//!   surface as seen by Java via `mps-ffm::abi_version()`. v2 = v1 + purely additive
+//!   probe symbols (`abi_supports_formula_ffi` / `abi_formula_ffi_healthcheck` /
+//!   `abi_error_slot_note`, formula-layer FFM compatibility), all old symbols preserved.
 //!
 //! What this module *does* enforce:
 //!

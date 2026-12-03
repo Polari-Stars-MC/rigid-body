@@ -24,6 +24,8 @@
 //! All functions use `catch_unwind` to prevent panics across FFI boundaries.
 //! Direct buffer pointers are validated for null and capacity before use.
 
+use crate::rapier::ffi::types::world_ref;
+
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::slice;
 
@@ -266,11 +268,9 @@ pub fn bulk_body_snapshot_to_direct_buffer(
         return 0;
     };
 
-    let world = match unsafe { world.as_ref() } {
-        Some(w) => w,
-        None => return 0,
+    let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
+        return 0;
     };
-    let _query_lock = world.inner.query_lock.read();
 
     let capacity = capacity_bodies as usize;
 

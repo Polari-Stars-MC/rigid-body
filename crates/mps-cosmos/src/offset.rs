@@ -1,115 +1,115 @@
-//! 坐标与位移的类型层：**相对量才是物理量**（ P0）。
+//! Type layer for coordinates and displacements: **only relative quantities are physical** ( P0).
 //!
-//! 本模块只做一件事：让「绝对坐标」与「两状态之差」在类型上分开，使力律
-//! 无法接收绝对坐标。它不改任何数值、不改任何 ABI、不改任何存储布局——
-//! 两个类型都是 `#[repr(transparent)]` 的 `Vector` 包装，`to_vector()` /
-//! `from_vector()` 是编译期零成本的。
+//! This module does exactly one thing: separate "absolute coordinate" from "difference of two states" at the type level, so that force laws
+//! cannot accept an absolute coordinate. It changes no number, no ABI and no storage layout -
+//! both types are `#[repr(transparent)]` wrappers around `Vector`, and `to_vector()` /
+//! `from_vector()` cost nothing at compile time.
 //!
-//! # 为什么需要它
+//! # Why it is needed
 //!
-//! 力律在数学上只依赖**两个状态之差**：`a = -GM·d/|d|³` 里的 `d` 是
-//! `probe - source`，不是 `probe`。但改动前的实现把「相对位矢」藏在函数体
-//! 第一行（`let position = position - source.position;`），于是：
+//! Mathematically a force law only depends on the **difference of two states**: the `d` in `a = -GM·d/|d|³` is
+//! `probe - source`, not `probe`. But the previous implementation hid the "relative position vector" inside the function body's
+//! first line (`let position = position - source.position;`), and so:
 //!
-//! - 调用方可以传任何一个 `Vector`，编译器不会问「这是坐标还是位移」；
-//! - 想在 `1e27 m` 处算一个 `1 AU` 尺度的近场引力时，减法发生在函数体内部，
-//!   调用方看不到「这一步必须用相对量」，也就无从审查；
-//! - 浮动原点（`CosmosWorld::recenter`）的正确性依赖「全部力律只用相对量」
-//!   这条口头约定，而不是类型。
+//! - a caller could pass any `Vector` and the compiler would not ask "is this a coordinate or a displacement";
+//! - when computing a near-field force on an `1 AU` scale at `1e27 m`, the subtraction happened inside the function body and
+//!   the caller could not see that "this step must use relative quantities", so there was nothing to review;
+//! - the correctness of the floating origin (`CosmosWorld::recenter`) rested on the verbal convention "all force laws use only relative quantities"
+//!   rather than on types.
 //!
-//! 现在位移是类型：力律签名里出现 `Offset`，绝对坐标是 `Position`，
-//! `Position - Position -> Offset` 是唯一从坐标得到位移的途径。
+//! Now displacement is a type: force-law signatures mention `Offset`, an absolute coordinate is a `Position`, and
+//! `Position - Position -> Offset` is the only way to get a displacement from coordinates.
 //!
-//! # 边界（这条是刻意的，不是遗漏）
+//! # Boundaries (deliberate, not an oversight)
 //!
-//! - `Position::from_vector` / `Offset::to_vector` 是**与宿主/第三方库的边界**
-//!   （rapier 的 `translation()`、`mps_formula::ffi::Vec3`、以及 `Vec3` 形态的
-//!   积子）。它们显式、可 grep，不会被静默调用。
-//! - `Offset::from_vector` 只用于**本来就是位移**的向量（`v·dt` 的积分增量、
-//!   本体局部偏移、姿态旋转后的偏移）。不要把坐标往里塞；守门测试
-//!   `no_absolute_position_in_force_laws` 钉住力律那一侧，这一侧靠审查——
-//!   因为唯一能自动判定的信息（类型）已经用掉了。
+//! - `Position::from_vector` / `Offset::to_vector` are the **boundary with the host / third-party libraries**
+//!   (rapier's `translation()`, `mps_formula::ffi::Vec3`, and the
+//!   integrators in their `Vec3` form). They are explicit and greppable, never called silently.
+//! - `Offset::from_vector` is only for vectors that **already are displacements** (the integration increment `v·dt`,
+//!   body-local offsets, offsets after an orientation rotation). Do not stuff coordinates into it; the gate test
+//!   `no_absolute_position_in_force_laws` pins down the force-law side, and this side relies on review -
+//!   because the only automatically checkable information (the type) has already been spent.
 //!
 
 use rapier3d::prelude::{Rotation, Vector};
 
-/// 某个参考系里的**绝对坐标**（米）。
+/// An **absolute coordinate** in some frame (metres).
 ///
-/// 它只有一个有意义的运算：与另一个 `Position` 相减，得到 [`Offset`]。
-/// 把两个坐标相加、或把坐标乘上标量，在物理上没有定义——这正是本类型不
-/// 实现 `Add` / `Mul<f64>` 的原因。
+/// It has exactly one meaningful operation: subtracting another `Position` to obtain an [`Offset`].
+/// Adding two coordinates, or multiplying a coordinate by a scalar, is physically undefined - which is exactly why this type does not
+/// implement `Add` / `Mul<f64>`.
 ///
-/// 坐标属于哪个参考系由**调用方**约定（当前 cosmos 是单一世界系 + 浮动原点
-/// 重定心；多参考系是  后续阶段的事）。本类型不携带参考系标签：
-/// P0 只要求「力律不接收坐标」，不要求类型系统证明「两个坐标同系」。
+/// Which frame a coordinate belongs to is a **caller** convention (cosmos today is a single world frame with floating-origin
+/// recentring; multiple frames are a later stage). This type carries no frame tag:
+/// P0 only requires that "force laws do not accept coordinates", not that the type system proves "two coordinates are in the same frame".
 ///
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Position(Vector);
 
-/// 两个 [`Position`] 之间的**位移**（米），即 `a - b`。
+/// The **displacement** between two [`Position`]s (metres), i.e. `a - b`.
 ///
-/// 力律只接收这个类型：[`crate::gravity::celestial_acceleration`]、
-/// [`crate::gravity::point_mass_acceleration`] 及其软化变体、
-/// [`crate::gravity::n_body_acceleration`] 内部逐源形成的位移。
+/// Force laws accept only this type: [`crate::gravity::celestial_acceleration`],
+/// [`crate::gravity::point_mass_acceleration`] and its softened variants, and
+/// the per-source displacements formed inside [`crate::gravity::n_body_acceleration`].
 ///
-/// 它支持位移该有的运算（加法、取反、标量乘除、点积、模长），并且支持与
-/// [`Position`] 相加得到新坐标（`p + d` 是「沿 d 走一步」），但**不能**由
-/// 一个坐标直接构造——`Offset::between(a, b)` 是唯一从坐标得到位移的途径。
+/// It supports the operations a displacement should have (addition, negation, scalar multiply and divide, dot product, magnitude) and supports being added to
+/// a [`Position`] to get a new coordinate (`p + d` is "take one step along d"), but it **cannot** be
+/// constructed from a single coordinate - `Offset::between(a, b)` is the only way to get a displacement from coordinates.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Offset(Vector);
 
 impl Position {
-    /// 世界原点（当前单世界系下的 `(0, 0, 0)`）。
+    /// The world origin (`(0, 0, 0)` in the current single-world-frame setup).
     pub const ORIGIN: Self = Self(Vector::ZERO);
 
-    /// 由分量构造一个坐标。只应在「确实是一个位置」的地方用（测试、宿主
-    /// 输入、天体表初始化），不要用它把位移伪装成坐标。
+    /// Build a coordinate from its components. Only for places where it **really is a position** (tests, host
+    /// input, celestial-table initialisation); do not use it to disguise a displacement as a coordinate.
     #[inline]
     pub fn new(x: f64, y: f64, z: f64) -> Self {
         Self(Vector::new(x, y, z))
     }
 
-    /// 边界转换：rapier 的位姿 / 公式层 `Vec3` → 坐标。
+    /// Boundary conversion: rapier poses / formula-layer `Vec3` -> coordinate.
     ///
-    /// 零成本（`#[repr(transparent)]`）。这是「外部世界说这是位置」的唯一
-    /// 入口，调用点本身就是审查点。
+    /// Zero cost (`#[repr(transparent)]`). This is the only entrance for "the outside world says this is a position",
+    /// and the call site itself is the review point.
     #[inline]
     pub fn from_vector(v: Vector) -> Self {
         Self(v)
     }
 
-    /// 边界转换：坐标 → rapier / 公式层要的 `Vector`（写回 `translation`、
-    /// 传给只接受 `Vec3` 的积子）。
+    /// Boundary conversion: coordinate -> the `Vector` rapier / the formula layer want (writing back `translation`,
+    /// passing it to integrators that only accept `Vec3`).
     #[inline]
     pub fn to_vector(self) -> Vector {
         self.0
     }
 
-    /// 三个字段的只读访问（公式层要分量、序列化要分量时用）。
+    /// Read-only access to the three components (for the formula layer or serialisation needing components).
     #[inline]
     pub fn xyz(self) -> (f64, f64, f64) {
         (self.0.x, self.0.y, self.0.z)
     }
 
-    /// 到另一个坐标的位移 `other - self`（**从 `self` 指向 `other`**）。
+    /// Displacement to another coordinate, `other - self` (**pointing from `self` to `other`**).
     ///
-    /// 与 [`Offset::between`] 的区别只是符号约定，两处都写清了方向：
-    /// 力律要的通常是「从源指向探针」，即 `probe.separation_from(source)`。
+    /// The only difference from [`Offset::between`] is the sign convention, and both places state the direction:
+    /// a force law usually wants "from source to probe", i.e. `probe.separation_from(source)`.
     #[inline]
     pub fn separation_from(self, source: Position) -> Offset {
         Offset::between(self, source)
     }
 
-    /// 到另一个坐标的距离（米）。只返回标量，因此不破坏「坐标不能参与
-    /// 向量运算」的约束。
+    /// Distance to another coordinate (metres). It returns a scalar only, so it does not break the rule that "coordinates may not take part in
+    /// vector arithmetic".
     #[inline]
     pub fn distance_to(self, other: Position) -> f64 {
         self.separation_from(other).length()
     }
 
-    /// 是否三分量都有限。坐标来自宿主输入，`NaN/Inf` 必须在进入物理前拒绝。
+    /// Whether all three components are finite. Coordinates come from host input, so `NaN/Inf` must be rejected before entering the physics.
     #[inline]
     pub fn is_finite(self) -> bool {
         self.0.x.is_finite() && self.0.y.is_finite() && self.0.z.is_finite()
@@ -117,84 +117,84 @@ impl Position {
 }
 
 impl Offset {
-    /// 零位移。
+    /// The zero displacement.
     pub const ZERO: Self = Self(Vector::ZERO);
 
-    /// 由分量构造一个位移（测试、已知偏移、本体局部偏移）。
+    /// Build a displacement from its components (tests, known offsets, body-local offsets).
     #[inline]
     pub fn new(x: f64, y: f64, z: f64) -> Self {
         Self(Vector::new(x, y, z))
     }
 
-    /// `a - b`：从 `b` 指向 `a` 的位移。
+    /// `a - b`: the displacement pointing from `b` to `a`.
     ///
-    /// 这是**唯一**从两个坐标得到位移的途径，也是力律保持「只用相对量」的
-    /// 关键：减法发生在调用方看得见的地方，而不是被藏在力律函数体里。
+    /// This is the **only** way to get a displacement from two coordinates, and it is what keeps force laws at "only relative quantities":
+    /// the subtraction happens where the caller can see it instead of being hidden inside the force-law body.
     #[inline]
     pub fn between(a: Position, b: Position) -> Self {
         Self(a.to_vector() - b.to_vector())
     }
 
-    /// 边界转换：本来就是位移的 `Vector` → 位移。
+    /// Boundary conversion: a `Vector` that already is a displacement -> displacement.
     ///
-    /// 只用于积分增量（`v·dt`）、本体局部偏移、姿态变换后的偏移。**不要**
-    /// 把坐标塞进来；那种情况用 [`Offset::between`]。
+    /// Only for integration increments (`v·dt`), body-local offsets and offsets after an orientation transform. Do **not**
+    /// stuff coordinates in here; use [`Offset::between`] for that.
     #[inline]
     pub fn from_vector(v: Vector) -> Self {
         Self(v)
     }
 
-    /// 边界转换：位移 → `Vector`（公式层只接受 `Vec3` 时）。
+    /// Boundary conversion: displacement -> `Vector` (when the formula layer only accepts `Vec3`).
     #[inline]
     pub fn to_vector(self) -> Vector {
         self.0
     }
 
-    /// 三分量只读访问。
+    /// Read-only access to the three components.
     #[inline]
     pub fn xyz(self) -> (f64, f64, f64) {
         (self.0.x, self.0.y, self.0.z)
     }
 
-    /// 把**本体局部**位移旋转到世界系（只旋转、不平移）。
+    /// Rotate a **body-local** displacement into the world frame (rotation only, no translation).
     ///
-    /// 用于不规则质量分布的离散质点：`local_offset` 是本体局部坐标，
-    /// 乘上源的姿态即世界系位移。
+    /// For the discrete point masses of an irregular mass distribution: `local_offset` is a body-local coordinate, and
+    /// multiplying it by the source's orientation gives the world-frame displacement.
     #[inline]
     pub fn rotated(local: Vector, rotation: Rotation) -> Self {
         Self(rotation * local)
     }
 
-    /// 点积。
+    /// Dot product.
     #[inline]
     pub fn dot(self, other: Offset) -> f64 {
         self.0.dot(other.0)
     }
 
-    /// 模长平方（米²）。
+    /// Squared magnitude (m²).
     #[inline]
     pub fn length_squared(self) -> f64 {
         self.0.length_squared()
     }
 
-    /// 模长（米）。
+    /// Magnitude (metres).
     #[inline]
     pub fn length(self) -> f64 {
         self.0.length()
     }
 
-    /// 三分量是否有限。
+    /// Whether all three components are finite.
     #[inline]
     pub fn is_finite(self) -> bool {
         self.0.x.is_finite() && self.0.y.is_finite() && self.0.z.is_finite()
     }
 
-    /// 是否精确为零位移（三分量都是 `+0.0`）。
+    /// Whether this is exactly the zero displacement (all three components are `+0.0`).
     ///
-    /// **不是**风格判断：`Position + Offset::ZERO` 会把坐标里的 `-0.0` 归一成
-    /// `+0.0`（IEEE-754 的 `-0.0 + 0.0 = +0.0`）。不在乎的地方无所谓，但在
-    /// 「加了帧作用域之后，未分帧的体必须逐位不变」这条不变式上，热路径要
-    /// 用本方法短路掉这次加法。见 。
+    /// This is **not** a style judgement: `Position + Offset::ZERO` normalises `-0.0` in the coordinate to
+    /// `+0.0` (IEEE-754's `-0.0 + 0.0 = +0.0`). Wherever nobody cares that is fine, but under
+    /// the invariant "after frame scopes were added, bodies without a frame must stay bit-identical", the hot path has to
+    /// use this method to short-circuit that addition. See .
     ///
     #[inline]
     pub fn is_zero(self) -> bool {

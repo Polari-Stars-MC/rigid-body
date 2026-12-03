@@ -16,6 +16,7 @@ use crate::rapier::error::{
     ERR_CAPACITY, ERR_INVALID_ARGUMENT, ERR_NOT_FOUND, ERR_NULL_POINTER, ERR_UNSUPPORTED,
     clear_error, ffi_guard, set_error,
 };
+use crate::rapier::ffi::types::{destroy_world, world_mut, world_ref};
 use crate::rapier::ffi::{
     Bool, ColliderHandleRaw, MAX_OUTPUT_CAPACITY, Quat, RigidBodyHandleRaw, Vec3, WorldHandle,
     force_law_type_from_u32, isometry_from_parts, pack_rigid_body_handle, quat_finite,
@@ -178,7 +179,7 @@ pub extern "C" fn world_apply_runtime_settings(
             set_error(ERR_INVALID_ARGUMENT, "invalid runtime settings");
             return Bool::FALSE;
         }
-        let Some(w) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, w)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -261,15 +262,15 @@ pub(crate) struct FrameWorkBuffers {
     /// Avoids per-frame SmallVec allocation in NewtonianGravityForceLaw::apply().
     pub(crate) scratch_body_data:
         smallvec::SmallVec<[(rapier3d::prelude::RigidBodyHandle, f64, Vector); 64]>,
-    /// P1.8: Coulomb hook 同步跟踪。`true` 时 `world_step` 末尾需要对一遍 collider
-    /// 把 `MODIFY_SOLVER_CONTACTS` bit 设上；扫描完成后清零、记录当时的 collider 数量，
-    /// 下次只在数量变化（新增/移除 collider）或 Coulomb law 切换时再扫。
+    /// P1.8: Coulomb-hook sync tracking. When `true`, `world_step` walks every
+    /// collider once at the end and sets the `MODIFY_SOLVER_CONTACTS` bit; the pass is then
+    /// cleared and the collider count recorded, so the next pass only runs when that count changes (collider added/removed) or the Coulomb law is switched.
     pub(crate) coulomb_hook_dirty: bool,
-    /// P1.8: 上次完成 Coulomb hook 同步时的 `colliders.len()`，用于在 step 入口
-    /// 廉价判定是否有新插入/移除的 collider 破坏了既有 hook 状态。
+    /// P1.8: `colliders.len()` as of the last completed Coulomb-hook sync, used at the
+    /// step entry point to cheaply decide whether an insert/remove invalidated the hook state.
     pub(crate) coulomb_hook_last_collider_count: usize,
-    /// P1.9: arena handle 映射的「当前正文长度」——上一次 `arena_idx_map` rebuild
-    /// 时 `bodies.len()`。step 入口比较 `bodies.len()` 与此值，相等则跳过 clear+rebuild。
+    /// P1.9: "current body count" of the arena-handle map: `bodies.len()` at the last
+    /// `arena_idx_map` rebuild. The step entry point compares `bodies.len()` against it and skips the clear+rebuild when equal.
     pub(crate) arena_idx_map_body_count: usize,
 }
 
@@ -293,13 +294,13 @@ impl Default for FrameWorkBuffers {
 pub struct PhysicsWorld {
     body_spatial_index: parking_lot::Mutex<Option<BodySpatialIndex>>,
     pub(crate) regions: Vec<WorldRegion>,
-    /// B1 体级模拟域：domain_id → 成员刚体集合。域被 `world_set_domain_active`
-    /// 置为 inactive 时，全体成员 `set_enabled(false)`（从 broad phase/island
-    /// 撤出、状态冻结；比 region 的 sleep 更强——disabled 体不参与任何求解，
-    /// 且休眠体内能不被扰动）。重新 active 时 `set_enabled(true)` 恢复。
+    /// B1 per-body simulation domains: domain_id -> member rigid bodies. When a domain
+    /// is set inactive every member is `set_enabled(false)` (withdrawn from the broad
+    /// phase and the islands, then frozen; stronger than region sleep, because a disabled body
+    /// joins no solve phase and its internal energy is not disturbed). `set_enabled(true)` restores it.
     pub(crate) simulation_domains:
         std::collections::HashMap<u32, std::collections::HashSet<RigidBodyHandle>>,
-    /// 当前被停用的域（inactive 域的 id 集合）。
+    /// Domains currently deactivated (the id set of inactive domains).
     pub(crate) inactive_domains: std::collections::HashSet<u32>,
     pub(crate) region_tick: u64,
     pub(crate) region_version: u64,
@@ -425,7 +426,6 @@ pub struct PhysicsWorld {
     /// (`query.rs`/`controller.rs`/`joints.rs`) so a caller inspecting the world
     /// mid-frame does not race the `world_step` integration. Restored after a
     /// refactor dropped the field while leaving its (no-op) acquire sites in place.
-    pub(crate) query_lock: parking_lot::RwLock<()>,
     pub(crate) force_registry: ForceRegistry,
     /// Active terrain-gravity source (polyhedron / DEM / lunar-mascon), if any.
     /// Mirrors the registered `TerrainGravity` force law so the character
@@ -441,6 +441,24 @@ pub struct PhysicsWorld {
     /// `RigidBodyHandleRaw`. Entries for removed bodies are pruned lazily.
     pub(crate) volcano_bodies:
         std::collections::HashMap<RigidBodyHandleRaw, crate::rapier::volcano::VolcanoBody>,
+    /// Handles this world actually minted: rigid bodies and colliders, in their
+    /// raw (ABI) encoding. The raw encoding carries no world identity, so a
+    /// handle from a twin world decodes to the same slot; these registries are
+    /// the authoritative membership test that the entity entry points consult
+    /// before touching the arena. Over-registration is harmless (the arena still
+    /// rejects the handle), but a missing entry would reject a valid handle, so
+    /// every insert path registers.
+    pub(crate) live_bodies: std::collections::HashSet<RigidBodyHandleRaw>,
+    pub(crate) live_colliders: std::collections::HashSet<crate::rapier::ffi::ColliderHandleRaw>,
+    /// Live impulse-joint handles, same purpose as the two sets above: a handle
+    /// that came from another world must be rejected instead of silently
+    /// addressing whatever occupies that slot here.
+    pub(crate) live_joints: std::collections::HashSet<crate::rapier::ffi::ImpulseJointHandleRaw>,
+    /// Last gravity cross-validation divergence pair count for this world.
+    /// Previously a process-wide `static`, so two live worlds overwrote each
+    /// other's diagnostic value; it now rides out of the force laws on the
+    /// `ForceFacade` and is stored here once per `world_step`.
+    pub(crate) divergence_count: std::sync::atomic::AtomicU64,
     pub(crate) shared_arena: Option<Box<crate::rapier::shared_arena::SharedPhysicsArena>>,
     /// Per-collider voxel source grid for in-place voxel edits. Keyed by the
     /// `ColliderHandleRaw` returned at insert time; populated only for
@@ -528,12 +546,15 @@ impl PhysicsWorld {
             soft_body_proxies: std::collections::HashMap::new(),
             hooks: crate::rapier::events::CallbackPhysicsHooks::new(events.clone()),
             events,
-            query_lock: parking_lot::RwLock::new(()),
             force_registry: ForceRegistry::new(),
             terrain_gravity_source: None,
             disasters: IdRegistry::new(),
             volcanoes: IdRegistry::new(),
             volcano_bodies: std::collections::HashMap::new(),
+            live_bodies: std::collections::HashSet::new(),
+            live_colliders: std::collections::HashSet::new(),
+            live_joints: std::collections::HashSet::new(),
+            divergence_count: std::sync::atomic::AtomicU64::new(0),
             shared_arena: None,
             voxel_grids: std::collections::HashMap::new(),
             buffers: FrameWorkBuffers::default(),
@@ -577,6 +598,7 @@ pub extern "C" fn world_create(gravity: Vec3) -> *mut WorldHandle {
 
         Box::into_raw(Box::new(WorldHandle {
             magic: crate::rapier::ffi::types::WORLD_HANDLE_MAGIC,
+            lock: WorldHandle::new_lock(),
             inner: PhysicsWorld::new(gravity),
         }))
     })
@@ -584,22 +606,16 @@ pub extern "C" fn world_create(gravity: Vec3) -> *mut WorldHandle {
 
 /// Destroy a physics world created by `world_create`.  Null is a no-op.
 ///
+/// The handle is validated before anything is freed, and the magic word is
+/// claimed atomically, so a second `world_destroy` on the same pointer reports
+/// `ERR_INVALID_ARGUMENT` instead of freeing an allocation twice.
+///
 /// # Safety
 /// `world` must be a pointer returned by `world_create` (or null) and must not
 /// be used again after this call.
 #[unsafe(no_mangle)]
 pub extern "C" fn world_destroy(world: *mut WorldHandle) {
-    ffi_guard((), || {
-        if world.is_null() {
-            return;
-        }
-
-        unsafe {
-            // Zero the magic first so any stale handle is detectable afterwards.
-            (*world).magic = 0;
-            drop(Box::from_raw(world));
-        }
-    })
+    ffi_guard((), || unsafe { destroy_world(world) })
 }
 
 /// Advance the simulation by `delta_seconds`. Valid range is `(0, 1]`
@@ -620,14 +636,10 @@ pub extern "C" fn world_step(world: *mut WorldHandle, delta_seconds: f64) {
         let profile = std::env::var_os("MPS_STEP_PROFILE").is_some();
         #[cfg(feature = "profiler")]
         let profile_start = std::time::Instant::now();
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return;
         };
-        // Acquire the world write lock through a raw pointer so the guard does
-        // not hold a borrow of `world.inner`; the step mutates every subsystem.
-        let query_lock = &world.inner.query_lock as *const parking_lot::RwLock<()>;
-        let _step_world_lock = unsafe { (&*query_lock).write() };
         if !delta_seconds.is_finite() || delta_seconds <= 0.0 || delta_seconds > MAX_STEP_SECONDS {
             set_error(
                 ERR_INVALID_ARGUMENT,
@@ -803,19 +815,19 @@ pub extern "C" fn world_step(world: *mut WorldHandle, delta_seconds: f64) {
         }
 
         // --- Coulomb hook setup (P1.8: dirty flag + collider count guard) ---
-        // 稳态下整段退化为 O(1)（`coulomb_hook_dirty=false` 且 collider 数量不变
-        // 时跳过遍历），只在以下触发重扫：首帧 / Coulomb law 切换（setter 把
-        // dirty 标 true）/ collider 数量变化（新增/移除）。rebuild 完毕后清零
-        // dirty、记下当次 collider 数量，下次只在结构变化时再扫。
+        // In steady state this collapses to O(1) (skipped while `coulomb_hook_dirty=false`
+        // and the collider count is unchanged). A rescan is triggered only by the first
+        // frame, a Coulomb-law switch (the setter sets dirty) or a collider count change
+        // (insert/remove). Afterwards dirty is cleared and the count recorded, so the next pass only runs on a structural change.
         let custom = world.inner.events.custom_physics();
         let coulomb_active = custom
             .coulomb_friction
             .is_some_and(|law| law.enabled.0 != 0);
 
         if !coulomb_active {
-            // Coulomb 没启用：下次启用时强制扫一次（dirty 已是此处不再设回
-            // false）。last_collider_count 同步清 0，保证重启用时即便 collider
-            // 数量恰好与上次记下的相等，dirty 也会驱动扫描。
+            // Coulomb is not enabled: force one pass when it becomes enabled (dirty is
+            // already false here, so it is not set back). last_collider_count is cleared
+            // too, so re-enabling still scans even when the count happens to match the recorded one.
             world.inner.buffers.coulomb_hook_dirty = true;
             world.inner.buffers.coulomb_hook_last_collider_count = 0;
         } else if world.inner.buffers.coulomb_hook_dirty
@@ -844,6 +856,12 @@ pub extern "C" fn world_step(world: *mut WorldHandle, delta_seconds: f64) {
         let mut scratch_force_pairs_alt =
             std::mem::take(&mut world.inner.buffers.scratch_force_pairs_alt);
         let mut scratch_body_data = std::mem::take(&mut world.inner.buffers.scratch_body_data);
+        // Seed the side-channel scalar from the world so a step in which no
+        // cross-validation law runs keeps the last value instead of zeroing it.
+        let previous_divergence = world
+            .inner
+            .divergence_count
+            .load(std::sync::atomic::Ordering::Relaxed);
         let mut facade = ForceFacade::new(
             &mut world.inner.bodies,
             &mut world.inner.colliders,
@@ -857,6 +875,7 @@ pub extern "C" fn world_step(world: *mut WorldHandle, delta_seconds: f64) {
             &mut scratch_body_data,
         );
 
+        facade.divergence_count = previous_divergence;
         // 1. Registered ForceLaw list (from new system)
         world.inner.force_registry.apply_all(&mut facade);
 
@@ -874,6 +893,10 @@ pub extern "C" fn world_step(world: *mut WorldHandle, delta_seconds: f64) {
 
         // 4. Drain the facade frame-log into a report and write it to events
         let force_report = facade.drain_report();
+        world.inner.divergence_count.store(
+            facade.divergence_count,
+            std::sync::atomic::Ordering::Relaxed,
+        );
         // P1+P5 fix: put drained buffers back for next frame reuse
         let empty_log = std::mem::take(facade.body_log);
         world.inner.buffers.body_log = empty_log;
@@ -896,8 +919,8 @@ pub extern "C" fn world_step(world: *mut WorldHandle, delta_seconds: f64) {
         #[cfg(feature = "profiler")]
         let after_forces = profile_start.elapsed();
 
-        // 官方后端：把授权数据镜像成 rapier `SoftBody`，位姿/外力推进官方体；
-        // 真正的求解在下面的 `pipeline.step` 里完成，步进后 `collect` 写回。
+        // Upstream backend: mirror the authoritative data into a rapier `SoftBody`; pose and
+        // external force advance the upstream body, the real solve happens in `pipeline.step` below, and `collect` writes back after the step.
         crate::rapier::soft_upstream::prepare(
             &mut world.inner.soft_bodies,
             &mut world.inner.upstream_soft_bodies,
@@ -968,8 +991,8 @@ pub extern "C" fn world_step(world: *mut WorldHandle, delta_seconds: f64) {
         #[cfg(feature = "profiler")]
         let after_pipeline = profile_start.elapsed();
 
-        // 官方软体后端：求解在 `pipeline.step` 内完成，这里把解写回授权数据，
-        // 让 `soft_body_*` 的读接口（粒子/能量/体积）拿到本步结果。
+        // Upstream soft-body backend: the solve happens inside `pipeline.step`; here the
+        // solution is written back into the authoritative data so the `soft_body_*` readers (particles/energy/volume) see this step.
         crate::rapier::soft_upstream::collect(
             &mut world.inner.soft_bodies,
             &world.inner.upstream_soft_bodies,
@@ -1013,8 +1036,8 @@ pub extern "C" fn world_step(world: *mut WorldHandle, delta_seconds: f64) {
             );
         }
 
-        // 绑定粒子的“跟随刚体”由官方软体自己的 attachment 机制完成：`collect` 已把
-        // 官方解写回授权数据，这里不再需要 fork 的手动跟随。
+        // The bound particles follow the rigid body through the upstream soft body's own
+        // attachment mechanism: `collect` already wrote the upstream solution back, so the fork's manual follow-up is gone.
 
         // Fracture mesh auto impact damage: accumulate this step's solver
         // contact impulses into every enabled fracture mesh body and
@@ -1149,7 +1172,7 @@ pub extern "C" fn world_get_pipeline_timings(
     capacity: u32,
 ) -> u32 {
     ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return 0;
         };
@@ -1186,7 +1209,7 @@ pub extern "C" fn world_get_pipeline_timings(
 #[unsafe(no_mangle)]
 pub extern "C" fn world_invalidate_region_index(world: *mut WorldHandle) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -1310,7 +1333,7 @@ pub unsafe extern "C" fn world_auto_recenter(
     out_offset: *mut Vec3,
 ) -> u8 {
     ffi_guard(0u8, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return 0;
         };
@@ -1360,7 +1383,7 @@ pub extern "C" fn world_set_region_active(
     active: Bool,
 ) -> u32 {
     ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return 0;
         };
@@ -1377,8 +1400,6 @@ pub extern "C" fn world_set_region_active(
         // Taken through a raw pointer (same trick as `world_step`) so the guard
         // does not hold a borrow of `world.inner`; `apply_region_state` needs
         // `&mut world.inner`.
-        let query_lock = &world.inner.query_lock as *const parking_lot::RwLock<()>;
-        let _query_lock = unsafe { (&*query_lock).write() };
         if !vec3_finite(center) || !radius.is_finite() || radius < 0.0 {
             set_error(ERR_INVALID_ARGUMENT, "invalid region");
             return 0;
@@ -1430,11 +1451,10 @@ pub extern "C" fn world_set_region_step_interval(
     interval: u32,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
-        let _query_lock = world.inner.query_lock.write();
         if !vec3_finite(center)
             || !radius.is_finite()
             || radius < 0.0
@@ -1484,11 +1504,10 @@ pub extern "C" fn world_set_region_priority(
     priority: i32,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
-        let _lock = world.inner.query_lock.write();
         if !vec3_finite(center) || !radius.is_finite() || radius < 0.0 {
             set_error(ERR_INVALID_ARGUMENT, "invalid region");
             return Bool::FALSE;
@@ -1527,11 +1546,10 @@ pub extern "C" fn world_get_region_body_count(
     radius: f64,
 ) -> u32 {
     ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return 0;
         };
-        let _query_lock = world.inner.query_lock.read();
         if !vec3_finite(center) || !radius.is_finite() || radius < 0.0 {
             set_error(ERR_INVALID_ARGUMENT, "invalid region");
             return 0;
@@ -1549,20 +1567,20 @@ pub extern "C" fn world_get_region_body_count(
     })
 }
 
-// ---- B1 体级模拟域（per-body simulation domains）----
+// ---- B1 per-body simulation domains ----
 //
-// 语义（ADR 见 docs/adr/）：炮弹/远处结构停在模拟边界外 → 宿主把它们划入
-// 非活动域。inactive 域的成员被 `set_enabled(false)` 完全冻结（从 broad
-// phase/island 撤出、位姿与速度原样保留），active 恢复时 `set_enabled(true)`。
-// 比 region 的 sleep 更强的保证：disabled 体不参与任何求解阶段，也不能被
-// 唤醒。与 region 的分工：region 是空间谓词（每步重算），domain 是显式
-// 成员表（宿主控制成员资格，零每步查询开销）。
+// Semantics (ADR under docs/adr/): a projectile or a distant structure that parks
+// outside the simulation boundary is placed in an inactive domain by the host; its
+// members are frozen by `set_enabled(false)` (withdrawn from the broad phase and
+// islands, pose and velocity preserved) and restored by `set_enabled(true)`. This is
+// stronger than region sleep: a disabled body joins no solve phase and cannot be
+// woken. A region is a spatial predicate recomputed every step; a domain is an explicit member table the host owns, with zero per-step query cost.
 
-/// 把刚体划入模拟域（domain 0 = 无域/默认，调用即从当前域移除并恢复活动）。
-/// 域成员资格在切换时立即生效：若目标域当前 inactive，刚体立即冻结。
+/// Assigns a rigid body to a simulation domain (domain 0 = none/default; the call removes it from the current domain and re-activates it).
+/// Membership takes effect on the switch: if the target domain is inactive, the body freezes at once.
 ///
 /// # Safety
-/// `world` 必须是 `world_create` 返回的有效指针。
+/// `world` must be a valid pointer returned by `world_create`.
 #[unsafe(no_mangle)]
 pub extern "C" fn rigid_body_set_simulation_domain(
     world: *mut WorldHandle,
@@ -1570,18 +1588,17 @@ pub extern "C" fn rigid_body_set_simulation_domain(
     domain: u32,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
-        let _lock = world.inner.query_lock.write();
         let body = crate::rapier::ffi::convert::unpack_rigid_body_handle(handle);
-        // 从旧域移除。
+        // Remove from the old domain.
         for members in world.inner.simulation_domains.values_mut() {
             members.remove(&body);
         }
         if domain == 0 {
-            // 无域：确保恢复活动。
+            // No domain: make sure the body is active again.
             if let Some(b) = world.inner.bodies.get_mut(body) {
                 b.set_enabled(true);
             }
@@ -1594,7 +1611,7 @@ pub extern "C" fn rigid_body_set_simulation_domain(
             .entry(domain)
             .or_default()
             .insert(body);
-        // 目标域 inactive → 立即冻结。
+        // Target domain is inactive -> freeze it at once.
         if world.inner.inactive_domains.contains(&domain)
             && let Some(b) = world.inner.bodies.get_mut(body)
         {
@@ -1605,10 +1622,10 @@ pub extern "C" fn rigid_body_set_simulation_domain(
     })
 }
 
-/// 设置域的活动状态。返回状态实际翻转的刚体数。
+/// Sets a domain's active state. Returns how many bodies actually flipped state.
 ///
 /// # Safety
-/// `world` 必须是 `world_create` 返回的有效指针。
+/// `world` must be a valid pointer returned by `world_create`.
 #[unsafe(no_mangle)]
 pub extern "C" fn world_set_domain_active(
     world: *mut WorldHandle,
@@ -1616,11 +1633,10 @@ pub extern "C" fn world_set_domain_active(
     active: Bool,
 ) -> u32 {
     ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return 0;
         };
-        let _lock = world.inner.query_lock.write();
         if domain == 0 {
             set_error(ERR_INVALID_ARGUMENT, "domain 0 is reserved (no domain)");
             return 0;
@@ -1659,18 +1675,17 @@ pub extern "C" fn world_set_domain_active(
     })
 }
 
-/// 域成员数（含被冻结的成员）。未知域返回 -1。
+/// Member count of a domain (frozen members included). Returns -1 for an unknown domain.
 ///
 /// # Safety
-/// `world` 必须是 `world_create` 返回的有效指针。
+/// `world` must be a valid pointer returned by `world_create`.
 #[unsafe(no_mangle)]
 pub extern "C" fn world_domain_body_count(world: *const WorldHandle, domain: u32) -> i32 {
     ffi_guard(-1, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return -1;
         };
-        let _lock = world.inner.query_lock.read();
         match world.inner.simulation_domains.get(&domain) {
             Some(members) => {
                 clear_error();
@@ -1696,7 +1711,7 @@ pub extern "C" fn world_set_integration_parameters(
     ccd_substeps: u32,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return crate::rapier::ffi::Bool::FALSE;
         };
@@ -1733,7 +1748,7 @@ pub extern "C" fn world_get_integration_parameters(
     capacity: u32,
 ) -> u32 {
     ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return 0;
         };
@@ -1765,10 +1780,14 @@ pub extern "C" fn world_get_integration_parameters(
 #[unsafe(no_mangle)]
 pub extern "C" fn world_set_gravity(world: *mut WorldHandle, gravity: Vec3) {
     ffi_guard((), || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             return;
         };
         if !vec3_finite(gravity) {
+            set_error(
+                ERR_INVALID_ARGUMENT,
+                "world_set_gravity: gravity must be finite",
+            );
             return;
         }
 
@@ -1783,7 +1802,7 @@ pub extern "C" fn world_set_gravity(world: *mut WorldHandle, gravity: Vec3) {
 #[unsafe(no_mangle)]
 pub extern "C" fn world_get_gravity(world: *const WorldHandle) -> Vec3 {
     ffi_guard(Vec3::default(), || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             return Vec3::default();
         };
 
@@ -1798,10 +1817,9 @@ pub extern "C" fn world_get_gravity(world: *const WorldHandle) -> Vec3 {
 #[unsafe(no_mangle)]
 pub extern "C" fn world_get_rigid_body_set_size(world: *const WorldHandle) -> i32 {
     ffi_guard(-1, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             return -1;
         };
-        let _query_lock = world.inner.query_lock.read();
 
         world.inner.bodies.len() as i32
     })
@@ -1814,10 +1832,9 @@ pub extern "C" fn world_get_rigid_body_set_size(world: *const WorldHandle) -> i3
 #[unsafe(no_mangle)]
 pub extern "C" fn world_get_collider_set_size(world: *const WorldHandle) -> i32 {
     ffi_guard(-1, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             return -1;
         };
-        let _query_lock = world.inner.query_lock.read();
 
         world.inner.colliders.len() as i32
     })
@@ -1827,7 +1844,7 @@ pub extern "C" fn world_get_collider_set_size(world: *const WorldHandle) -> i32 
 #[unsafe(no_mangle)]
 pub extern "C" fn world_set_contact_parameters(world: *mut WorldHandle, internal_pgs: u32) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return crate::rapier::ffi::Bool::FALSE;
         };
@@ -1857,7 +1874,7 @@ pub extern "C" fn world_set_legacy_contact_style(
     prediction_distance: f64,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return crate::rapier::ffi::Bool::FALSE;
         };
@@ -1908,10 +1925,9 @@ pub extern "C" fn world_get_gravity_out(world: *const WorldHandle, out_gravity: 
 #[unsafe(no_mangle)]
 pub extern "C" fn world_dynamic_body_snapshot_count(world: *const WorldHandle) -> u32 {
     ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             return 0;
         };
-        let _query_lock = world.inner.query_lock.read();
 
         world
             .inner
@@ -1936,10 +1952,9 @@ pub extern "C" fn world_dynamic_body_snapshot(
     capacity: u32,
 ) -> u32 {
     ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             return 0;
         };
-        let _query_lock = world.inner.query_lock.read();
         if out_handles.is_null()
             || out_values.is_null()
             || capacity == 0
@@ -1987,10 +2002,9 @@ pub extern "C" fn world_dynamic_body_snapshot(
 #[unsafe(no_mangle)]
 pub extern "C" fn world_body_snapshot_count(world: *const WorldHandle) -> u32 {
     ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             return 0;
         };
-        let _query_lock = world.inner.query_lock.read();
 
         world.inner.bodies.len().min(u32::MAX as usize) as u32
     })
@@ -2011,11 +2025,10 @@ pub extern "C" fn world_body_snapshot(
     capacity: u32,
 ) -> u32 {
     ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return 0;
         };
-        let _query_lock = world.inner.query_lock.read();
         if out_handles.is_null()
             || out_values.is_null()
             || capacity == 0
@@ -2073,7 +2086,7 @@ pub extern "C" fn world_update_body_poses(
     wake_up: crate::rapier::ffi::Bool,
 ) -> u32 {
     ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return 0;
         };
@@ -2142,7 +2155,7 @@ pub extern "C" fn world_update_body_velocities(
     wake_up: crate::rapier::ffi::Bool,
 ) -> u32 {
     ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return 0;
         };
@@ -2210,7 +2223,7 @@ pub type ForceLawHandleRaw = u64;
 #[unsafe(no_mangle)]
 pub extern "C" fn world_get_force_registry_count(world: *const WorldHandle) -> u32 {
     ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             return 0;
         };
         world.inner.force_registry.len() as u32
@@ -2228,7 +2241,7 @@ pub extern "C" fn world_get_force_registry_typed_count(
     law_type: u32,
 ) -> u32 {
     ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             return 0;
         };
         let law_type = match force_law_type_from_u32(law_type) {
@@ -2280,11 +2293,10 @@ pub extern "C" fn world_create_shared_arena(
     out_size: *mut u64,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
-        let _arena_lock = world.inner.query_lock.write();
         if world.inner.shared_arena.is_some() {
             set_error(
                 ERR_INVALID_ARGUMENT,
@@ -2330,8 +2342,7 @@ pub extern "C" fn world_create_shared_arena(
 #[unsafe(no_mangle)]
 pub extern "C" fn world_destroy_shared_arena(world: *mut WorldHandle) {
     ffi_guard((), || {
-        if let Some(world) = unsafe { world.as_mut() } {
-            let _arena_lock = world.inner.query_lock.write();
+        if let Some((_world_lock, world)) = unsafe { world_mut(world) } {
             world.inner.shared_arena = None;
         }
     })
@@ -2344,11 +2355,34 @@ pub extern "C" fn world_destroy_shared_arena(world: *mut WorldHandle) {
 #[unsafe(no_mangle)]
 pub extern "C" fn world_get_shared_arena_address(world: *const WorldHandle) -> u64 {
     ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             return 0;
         };
-        let _arena_lock = world.inner.query_lock.read();
         world.inner.shared_arena.as_ref().map_or(0, |a| a.address())
+    })
+}
+
+/// Number of collision / contact-force events the shared arena dropped because
+/// the event ring was full.
+///
+/// A full ring is reported here instead of through the error slot: world_step
+/// still succeeds, and the host decides whether to grow the ring. The counter
+/// is monotonic for the lifetime of the arena and resets when the arena is
+/// recreated.
+///
+/// # Safety
+/// world must be a valid world pointer (or null); null yields 0.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_get_shared_arena_dropped(world: *const WorldHandle) -> u32 {
+    ffi_guard(0, || {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
+            return 0;
+        };
+        world
+            .inner
+            .shared_arena
+            .as_ref()
+            .map_or(0, |arena| arena.dropped_events())
     })
 }
 
@@ -2359,10 +2393,9 @@ pub extern "C" fn world_get_shared_arena_address(world: *const WorldHandle) -> u
 #[unsafe(no_mangle)]
 pub extern "C" fn world_get_shared_arena_size(world: *const WorldHandle) -> u64 {
     ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             return 0;
         };
-        let _arena_lock = world.inner.query_lock.read();
         world
             .inner
             .shared_arena
@@ -2379,10 +2412,9 @@ pub extern "C" fn world_get_shared_arena_size(world: *const WorldHandle) -> u64 
 #[unsafe(no_mangle)]
 pub extern "C" fn world_reset_shared_arena_events(world: *mut WorldHandle) {
     ffi_guard((), || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             return;
         };
-        let _arena_lock = world.inner.query_lock.write();
         if let Some(ref arena) = world.inner.shared_arena {
             arena.reset_event_ring();
         }
@@ -2404,7 +2436,7 @@ pub extern "C" fn world_set_relative_force_enabled(
     local_point: Vec3,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -2436,7 +2468,7 @@ pub extern "C" fn world_get_relative_force_enabled(
     handle: RigidBodyHandleRaw,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -2466,7 +2498,7 @@ pub extern "C" fn world_get_relative_force_local_point(
     handle: RigidBodyHandleRaw,
 ) -> Vec3 {
     ffi_guard(Vec3::default(), || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Vec3::default();
         };
@@ -2497,7 +2529,7 @@ pub extern "C" fn world_set_relative_force_local_point(
     local_point: Vec3,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -2532,7 +2564,7 @@ pub extern "C" fn world_remove_relative_force(
     handle: RigidBodyHandleRaw,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -2568,7 +2600,7 @@ pub extern "C" fn world_set_collision_enabled(
     enabled: Bool,
 ) {
     ffi_guard((), || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return;
         };

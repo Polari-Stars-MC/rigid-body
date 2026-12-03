@@ -1,15 +1,15 @@
-//! C2：central_body 切换（SOI 等效决策）的影响面文档化断言。
+//! C2: documenting assertions for the blast radius of switching `central_body` (the SOI-equivalent decision).
 //!
-//! 清点结论（docs/evidence/convergence.md 附表引用）：
-//! `central_body` 只影响三类**叠加层**——相对论修正叠加对象
-//! （celestial_segment 按 ptr 判定）、大气阻力参考、自适应子步误差代理；
-//! **不改基础引力**（每 celestial 源独立累加）。SOI 切换不引起基础引力
-//! 跳变 → 本文件把该契约钉成显式断言：
+//! Inventory conclusion (referenced by the appendix of docs/evidence/convergence.md):
+//! `central_body` only affects three **overlay layers** -- the object relativistic corrections are applied to
+//! (celestial_segment decides by ptr), the atmospheric-drag reference, and the adaptive-substep error proxy;
+//! it **does not change the base gravity** (each celestial source accumulates independently). An SOI switch causes no
+//! jump in base gravity -> this file pins that contract as explicit assertions:
 //!
-//! 1. 切换 central_body 前后，纯引力加速度逐位一致（无跳变）；
-//! 2. n 体源互引力不读 central_body（切换不影响）；
-//! 3. 相对论修正跟随 central_body 指针（这是切换唯一改变引力的通道，
-//!    且只在显式开启 1PN/2PN 时生效——默认 None 下为零差异）。
+//! 1. the pure gravitational acceleration is bit-identical before and after switching central_body (no jump);
+//! 2. n-body source mutual gravity does not read central_body (a switch does not affect it);
+//! 3. relativistic corrections follow the central_body pointer (the only channel through which a switch changes gravity,
+//!    and it applies only when 1PN/2PN is explicitly enabled -- under the default None the difference is exactly zero).
 
 #[cfg(test)]
 mod tests {
@@ -21,7 +21,7 @@ mod tests {
     use mps_formula::celestial_data::{EARTH, MOON};
     use rapier3d::prelude::Vector;
 
-    /// 断言 1：切换 central_body 不改基础引力。
+    /// Assertion 1: switching central_body does not change the base gravity.
     #[test]
     fn central_body_switch_does_not_change_base_gravity() {
         let mut world = CosmosWorld::new(CosmosWorldConfig {
@@ -38,12 +38,12 @@ mod tests {
             1.0,
         ));
 
-        // 中央天体 = 地球：步进一次记录位置。
+        // Central body = Earth: advance once and record the position.
         world.set_central_body(Some(&EARTH));
         world.step(1.0 / 60.0);
         let pos_earth_central = world.body_state(sat).expect("sat").position;
 
-        // 重置世界重跑：中央天体 = 月球。
+        // Reset the world and rerun: central body = Moon.
         let mut world2 = CosmosWorld::new(CosmosWorldConfig {
             orbit_integration: OrbitIntegration::Verlet,
             relativistic_correction: RelativisticCorrection::None,
@@ -61,15 +61,15 @@ mod tests {
         world2.step(1.0 / 60.0);
         let pos_moon_central = world2.body_state(sat2).expect("sat").position;
 
-        // SOI 切换不跳变：默认（无相对论）配置下两个世界逐位一致。
+        // No jump on an SOI switch: with the default (no relativity) configuration the two worlds are bit-identical.
         assert_eq!(
             pos_earth_central, pos_moon_central,
             "switching central_body must not change base-gravity trajectory (None relativistic)"
         );
     }
 
-    /// 断言 2：相对论修正是切换唯一改变引力的通道（1PN 时叠加对象跟随
-    /// central_body 指针——地球为中央时地球项带 1PN，月球为中央时月球项带）。
+    /// Assertion 2: relativistic corrections are the only channel through which the switch changes gravity (with 1PN the overlay
+    /// object follows the central_body pointer -- the Earth term carries 1PN when Earth is central, the Moon term when the Moon is).
     #[test]
     fn relativistic_correction_follows_central_body_pointer() {
         let make = |central: &'static mps_formula::celestial_data::CelestialBody| {
@@ -93,8 +93,8 @@ mod tests {
 
         let with_earth_1pn = make(&EARTH);
         let with_moon_1pn = make(&MOON);
-        // 1PN 修正量级 ~1e-9 相对项：切换叠加对象必然改变轨迹，但只在
-        // f64 尺度的远位（1PN 位移 ~ cm 级 @ 1 步 dt=1/60 → 差异 > 1e-12）。
+        // The 1PN correction is a ~1e-9 relative term: switching the overlay object necessarily changes the trajectory, but only at
+        // f64-scale far positions (1PN displacement ~ cm at 1 step of dt=1/60 -> a difference > 1e-12).
         let d = (with_earth_1pn - with_moon_1pn).length();
         assert!(
             d > 0.0 && d < 1.0,

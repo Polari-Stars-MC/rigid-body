@@ -1,4 +1,4 @@
-//! Fracture mesh bodies — dynamically fracturable composite rigid bodies.
+//! Fracture mesh bodies —dynamically fracturable composite rigid bodies.
 //!
 //! A **fracture mesh body** is a composite rigid body (multiple colliders under
 //! one rigid body) that can fracture into separate fragments based on stress,
@@ -6,16 +6,18 @@
 //! `fracture.rs` mechanical computations and provides a high-level body type
 //! that manages the fracture lifecycle:
 //!
-//! * **Pre-fracture state** — a single rigid body with multiple colliders
+//! * **Pre-fracture state** —a single rigid body with multiple colliders
 //!   representing the mesh geometry.
-//! * **Fracture trigger** — computed from stress intensity, Griffith criterion,
+//! * **Fracture trigger** —computed from stress intensity, Griffith criterion,
 //!   or direct API call.
-//! * **Post-fracture state** — the original body is replaced by N independent
+//! * **Post-fracture state** —the original body is replaced by N independent
 //!   dynamic bodies (fragments) connected by weak joints (which can break
 //!   further under stress).
 //!
-//! This is a pure composition layer — no new physics, just lifecycle management
+//! This is a pure composition layer —no new physics, just lifecycle management
 //! around the existing `world_replace_body_with_fracture_fragments` function.
+
+use crate::rapier::ffi::types::{world_mut, world_ref};
 
 use rapier3d::prelude::{ColliderBuilder, RigidBodyBuilder, RigidBodyHandle};
 
@@ -51,7 +53,7 @@ pub(crate) enum FractureTrigger {
 pub(crate) struct DebrisLink {
     /// Granular body index (`granular_bodies` Vec index) receiving grains.
     pub granular_id: u32,
-    /// Largest half-extent below this → fragment becomes a grain.
+    /// Largest half-extent below which a fragment becomes a grain.
     pub size_threshold: f64,
     /// Mass of each spawned grain.
     pub grain_mass: f64,
@@ -128,6 +130,10 @@ fn insert_fracture_mesh_body(
         .translation(vec3_to_rapier(translation))
         .build();
     let body_handle = world.inner.bodies.insert(body);
+    world
+        .inner
+        .live_bodies
+        .insert(crate::rapier::ffi::pack_rigid_body_handle(body_handle));
     let collider = ColliderBuilder::new(collider_shape)
         .density(material.density)
         .friction(0.5)
@@ -178,7 +184,7 @@ pub extern "C" fn fracture_mesh_body_create(
     connect_fragments: Bool,
 ) -> u32 {
     ffi_guard(u32::MAX, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return u32::MAX;
         };
@@ -218,7 +224,10 @@ pub extern "C" fn fracture_mesh_body_create(
 /// # Safety
 ///
 /// `world` must be a valid world pointer. `seeds` must point to
-/// `seed_count` valid `Vec3`s.
+/// `seed_count` valid `Vec3`s. `seed_count` is bounded by the same
+/// `MAX_FRACTURE_MESH_PARTS` limit the fragment list obeys: the seed buffer is
+/// walked before the generated fragments are checked, so an unbounded count
+/// would read past the end of the caller's allocation.
 #[unsafe(no_mangle)]
 pub extern "C" fn fracture_mesh_body_create_with_voronoi(
     world: *mut WorldHandle,
@@ -233,7 +242,7 @@ pub extern "C" fn fracture_mesh_body_create_with_voronoi(
     edge_shrink: f64,
 ) -> u32 {
     ffi_guard(u32::MAX, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return u32::MAX;
         };
@@ -241,7 +250,7 @@ pub extern "C" fn fracture_mesh_body_create_with_voronoi(
             set_error(ERR_NULL_POINTER, "seeds is null");
             return u32::MAX;
         }
-        if seed_count == 0 {
+        if seed_count == 0 || seed_count > MAX_FRACTURE_MESH_PARTS {
             set_error(ERR_CAPACITY, "invalid seed count");
             return u32::MAX;
         }
@@ -458,7 +467,7 @@ pub(crate) fn trigger_fracture_mesh(world: &mut WorldHandle, id: u32) -> Bool {
 #[unsafe(no_mangle)]
 pub extern "C" fn fracture_mesh_body_trigger(world: *mut WorldHandle, id: u32) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -486,7 +495,7 @@ pub extern "C" fn fracture_mesh_body_set_trigger(
     threshold: f64,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -551,7 +560,7 @@ pub extern "C" fn fracture_mesh_body_set_stress(
     stress: f64,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -598,7 +607,7 @@ pub extern "C" fn fracture_mesh_body_add_fatigue_damage(
     damage: f64,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -636,7 +645,7 @@ pub extern "C" fn fracture_mesh_body_add_fatigue_damage(
 #[unsafe(no_mangle)]
 pub extern "C" fn fracture_mesh_body_is_fractured(world: *mut WorldHandle, id: u32) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -662,7 +671,7 @@ pub extern "C" fn fracture_mesh_body_is_fractured(world: *mut WorldHandle, id: u
 #[unsafe(no_mangle)]
 pub extern "C" fn fracture_mesh_body_remove(world: *mut WorldHandle, id: u32) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -697,7 +706,7 @@ pub extern "C" fn fracture_mesh_body_remove(world: *mut WorldHandle, id: u32) ->
 /// `scale`, into the body's impact damage; once the accumulated damage
 /// reaches `threshold` the body auto-fractures (same path as the manual
 /// trigger: source body replaced by its fragment set). Disabling after the
-/// fact is not supported — pass a huge `threshold` to effectively neutralize.
+/// fact is not supported —pass a huge `threshold` to effectively neutralize.
 ///
 /// # Safety
 ///
@@ -710,7 +719,7 @@ pub extern "C" fn fracture_mesh_body_enable_impact_damage(
     threshold: f64,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -738,7 +747,7 @@ pub extern "C" fn fracture_mesh_body_enable_impact_damage(
 /// Read the accumulated impact damage of a fracture mesh body.
 ///
 /// Writes the current value to `out_damage` (always allowed, even after the
-/// body has fractured — the value then stays at its trigger-time level).
+/// body has fractured —the value then stays at its trigger-time level).
 ///
 /// # Safety
 ///
@@ -751,7 +760,7 @@ pub extern "C" fn fracture_mesh_body_get_impact_damage(
     out_damage: *mut f64,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -778,7 +787,7 @@ pub extern "C" fn fracture_mesh_body_get_impact_damage(
 /// O(#contact pairs + #enabled bodies × log(#enabled)) per step.
 pub(crate) fn accumulate_impact_damage(world: &mut WorldHandle) {
     // Snapshot (id, scale, threshold, body handle) for every enabled,
-    // not-yet-fractured mesh body. Most worlds have none — early out.
+    // not-yet-fractured mesh body. Most worlds have none —early out.
     let enabled: Vec<(u32, RigidBodyHandle, f64, f64)> = world
         .inner
         .fracture_mesh_bodies
@@ -857,25 +866,31 @@ pub(crate) fn accumulate_impact_damage(world: &mut WorldHandle) {
     }
 }
 
-/// B2：把本步的接触力事件转成碎裂应力并触发自动碎裂（closed loop）。
+/// B2: turn this step's contact-force events into fracture stress and trigger automatic
+/// fracture (closed loop).
 ///
-/// 与 `accumulate_impact_damage`（solver 累计冲量路径，`world_step` 内每步
-/// 自动调用）互补：本入口消费 `contact_force_events`（事件路径，以
-/// `max_force_magnitude` 为应力代理——它反映的是单接触点的峰值法向力，
-/// 更接近断裂力学的应力强度语义）。宿主在 `world_step` 之后调用一次：
+/// Complementary to `accumulate_impact_damage` (the solver's accumulated-impulse path,
+/// called automatically every step inside `world_step`): this entry point consumes
+/// `contact_force_events` (the event path, using `max_force_magnitude` as the stress
+/// proxy — it reflects the peak normal force at a single contact, which is closer to
+/// fracture mechanics' stress-intensity semantics). The host calls it once after
+/// `world_step`:
 ///
-/// 1. 收集本步所有接触力事件，按「事件端点 collider → 所属刚体 → 已注册
-///    的碎裂体」映射，对每个碎裂体取 `max_force_magnitude` 的最大值；
-/// 2. `stress = 峰值力 × scale`，写入 `current_stress_intensity`；
-/// 3. 触发模式为 StressIntensity/Griffith 且应力 ≥ 阈值的碎裂体当场碎裂
-///    （与手动 `fracture_mesh_body_set_stress` 完全同一条触发路径）。
+/// 1. collect all of this step's contact-force events and map them through "event
+///    endpoint collider → owning rigid body → registered fracture body", taking the
+///    maximum `max_force_magnitude` per fracture body;
+/// 2. `stress = peak force × scale`, written into `current_stress_intensity`;
+/// 3. fracture bodies whose trigger mode is StressIntensity/Griffith and whose stress is
+///    at or above the threshold fracture on the spot (exactly the same trigger path as
+///    the manual `fracture_mesh_body_set_stress`).
 ///
-/// 返回本调用碎裂的碎裂体个数；`out_ids` 非空时写出碎裂体 id（至多
-/// `out_cap` 个）。消费后清空 legacy 接触力事件队列（单消费者语义）。
+/// Returns the number of fracture bodies broken by this call; a non-null `out_ids`
+/// receives their ids (at most `out_cap`). After consuming, the legacy contact-force
+/// event queue is cleared (single-consumer semantics).
 ///
 /// # Safety
-/// `world` 必须是有效 world 指针；`out_ids`（若非空）必须可写 `out_cap` 个
-/// `u32`。
+/// `world` must be a valid world pointer; `out_ids` (if non-null) must be writable for
+/// `out_cap` `u32`s.
 #[unsafe(no_mangle)]
 pub extern "C" fn world_auto_fracture_from_contact_forces(
     world: *mut WorldHandle,
@@ -884,7 +899,7 @@ pub extern "C" fn world_auto_fracture_from_contact_forces(
     out_cap: u32,
 ) -> u32 {
     ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return 0;
         };
@@ -893,11 +908,9 @@ pub extern "C" fn world_auto_fracture_from_contact_forces(
             return 0;
         }
 
-        // 锁定阶段：事件 → 峰值力 → 应力写入（query_lock 全程持有）。
+        // Locked phase: events → peak force → stress write (query_lock is held throughout).
         let fractured: Vec<u32> = {
-            let _query_lock = world.inner.query_lock.write();
-
-            // body → 碎裂体 id 表（未碎裂的体）。
+            // body → fracture-body id table (bodies not yet fractured).
             let mut by_body: std::collections::HashMap<RigidBodyHandle, u32> =
                 std::collections::HashMap::with_capacity(
                     world.inner.fracture_mesh_bodies.map.len(),
@@ -913,7 +926,7 @@ pub extern "C" fn world_auto_fracture_from_contact_forces(
                 return 0;
             }
 
-            // 事件扫描：每个碎裂体保留峰值力。
+            // Event scan: keep the peak force per fracture body.
             let events = world.inner.events.contact_force_event_slice();
             let mut peak: std::collections::HashMap<u32, f64> = std::collections::HashMap::new();
             for event in events {
@@ -935,7 +948,7 @@ pub extern "C" fn world_auto_fracture_from_contact_forces(
             }
             world.inner.events.clear_contact_forces();
 
-            // 应力写入 + 过阈标记。
+            // Stress write + over-threshold marking.
             let mut marked: Vec<u32> = Vec::new();
             for (id, force) in peak {
                 let stress = force * scale;
@@ -957,7 +970,7 @@ pub extern "C" fn world_auto_fracture_from_contact_forces(
             marked
         };
 
-        // 触发阶段（query_lock 已释放；碎裂替换走同一条手动触发路径）。
+        // Trigger phase (query_lock has been released; fracture replacement goes through the same manual trigger path).
         for id in &fractured {
             let _ = trigger_fracture_mesh(world, *id);
         }
@@ -984,7 +997,7 @@ pub extern "C" fn world_auto_fracture_from_contact_forces(
 /// u32::MAX` to unlink (the remaining parameters are ignored).
 ///
 /// Grain mass/radius are caller-chosen (the link does not derive them from
-/// the fragment volume); grain spawn is best-effort — a link naming a
+/// the fragment volume); grain spawn is best-effort —a link naming a
 /// granular body destroyed before the trigger silently falls back to rigid
 /// fragments for those pieces.
 ///
@@ -1001,7 +1014,7 @@ pub extern "C" fn fracture_mesh_body_link_granular_debris(
     grain_radius: f64,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };

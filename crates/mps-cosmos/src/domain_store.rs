@@ -1,76 +1,98 @@
-//! 宇宙域的**文件存档**（读存器）：卸载时把域里的一切落到磁盘，加载时读回。
+//! **File archive** for domains (the store): write everything in a domain to disk when it is unloaded, read it back on load.
 //!
-//!  §7 的加载/卸载只把状态放在**进程内**缓存里。域多起来之后那不够：
-//! 宿主重启、进程崩溃、或者同时存在几千个域时，缓存得换出去。本模块就是那层
-//! 「换出去」的落点——一个域名下的**整棵子树**存成**一个文件**。
+//!  §7's load/unload only keeps the state in an **in-process** cache. That is not enough once there are many domains:
+//! when the host restarts, the process crashes, or thousands of domains exist at once, the cache has to be swapped out. This module is where that
+//! swap-out lands - **one whole subtree** under a domain is stored as **one file**.
 //!
-//! # 「域里的一切」包括什么
+//! # What "everything in a domain" includes
 //!
-//! 不只是坐标。存档是**自包含**的，装的东西按「宿主看到的世界」排：
+//! Not just coordinates. The archive is **self-contained** and carries what it holds in the order of "the world as the host sees it":
 //!
-//! | 内容 | 为什么必须存 |
+//! | content | why it has to be stored |
 //! | --- | --- |
-//! | 帧拓扑（父帧） | 不存就只剩一堆孤立坐标，不知道谁挂在谁下面 |
-//! | 层级（`FrameLevel`） | 「这是星系、那是恒星」是语义，从坐标推不出来 |
-//! | **名字**（星系名/星域名/恒星名…） | 宿主靠它把帧号认成现实天体；帧图里没有别的来源 |
-//! | 星域的格点元数据 | 重建时不能重新算（格参数可能已变），必须原样带回 |
-//! | 每帧的 origin/rotation/omega | 权威状态，逐位恢复 |
-//! | 每体的帧内坐标/速度 + **所属帧** + 体型 | 同上；「挂在哪个帧下」也是拓扑；v4 不含体角速度，冷恢复显式按零兼容 |
-//! | **归档时刻**（`i64` 微秒） | 否则读回来只是时间胶囊，回不到「现在」 |
+//! | frame topology (parent frame) | without it only a pile of isolated coordinates remains, with no idea what hangs under what |
+//! | level (`FrameLevel`) | "this is a galaxy, that is a star" is semantics and cannot be derived from coordinates |
+//! | **name** (galaxy / sector / star name, ...) | the host uses it to recognise a frame id as a real celestial body; the frame graph has no other source |
+//! | a sector's lattice metadata | it cannot be recomputed on rebuild (the lattice parameters may have changed), so it has to come back verbatim |
+//! | per-frame origin/rotation/omega | authoritative state, restored bit for bit |
+//! | Per-body local coordinates / velocity / **angular velocity** + owning frame + body type | Same reason; "which frame it hangs under" is topology too. Since v5 the angular velocity is archived; v4 and older archives have no such section, so a cold restore uses zero and reports it |
+//! | **archive instant** (`i64` microseconds) | otherwise reading it back is only a time capsule and cannot return to "now" |
 //!
-//! 于是恢复**不要求帧已经存在**：一个空世界也能仅凭归档把这棵子树建出来。
+//! Restoration therefore **does not require the frames to exist already**: an empty world can build this subtree from the archive alone.
 //!
-//! # 文件格式（v4）
+//! # File format (v5)
 //!
-//! 紧凑的**自定义二进制**，不用 serde：结构与世界一一对应，schema 只有一份，用
-//! JSON/MessagePack 只会换来体积和依赖。全部小端、无对齐填充。
+//! A compact **custom binary** format instead of serde: the structure maps one-to-one onto the world, there is a single schema, and using
+//! JSON/MessagePack would only buy size and dependencies. Everything is little-endian with no alignment padding.
 //!
 //! ```text
 //! u32    magic "MPSD"
-//! u16    version (4)
+//! u16    version (5)
 //! u8     reserved (0)
-//! u64    checksum（FNV-1a 64，覆盖头之后全部字节）
+//! u64    checksum (FNV-1a 64, covering every byte after the header)
 //! varint edge_exp
 //! varint domain_frame_id
-//! varint timestamp（zigzag i64 微秒）
-//! bigint index.x / index.y / index.z     （符号 1B + 长度 varint + 幅值字节）
-//! u8     flags（bit0 = 有域名）
-//! [varint 长度 + UTF-8]                   域名（可选）
+//! varint timestamp (zigzag i64 microseconds)
+//! bigint index.x / index.y / index.z     (1B sign + varint length + magnitude bytes)
+//! u8     flags (bit0 = has a domain name)
+//! [varint length + UTF-8]                   domain name (optional)
 //! varint frame_count
 //!   per frame: varint id_delta
-//!              varint parent_plus1（0 = 无父）
-//!              varint level_plus1（0 = 未声明）
-//!              u8 flags（bit0 origin / bit1 rotation / bit2 omega /
-//!                        bit3 name / bit4 sector）
+//!              varint parent_plus1 (0 = no parent)
+//!              varint level_plus1 (0 = undeclared)
+//!              u8 flags(bit0 origin / bit1 rotation / bit2 omega /
+//!                        bit3 name / bit4 sector)
 //!              [origin 3×f64] [rotation 4×f64] [omega 3×f64]
 //!              [sector: 3×i128 + varint sector_edge_exp]
-//!              [name: varint 长度 + UTF-8]
+//!              [name: varint length + UTF-8]
 //! varint body_count
 //!   per body:  varint idx_delta, varint generation, varint frame_id_plus1,
 //!              u8 body_type, position 3×f64, velocity 3×f64
+//! u8     angvel_section(1 = section present, 0 = absent)
+//!   [varint angvel_count
+//!     per entry: varint idx_delta, varint generation, angvel 3×f64]
 //! ```
 //!
-//! # 省空间靠什么（且**不丢一个位**）
+//! # Version compatibility matrix
 //!
-//! 坐标是 f64 且必须**逐位恢复**（ 的权威状态），所以量化/有损压缩一律
-//! 不用——那会让「卸载再加载」不再是恒等变换，而这正是存档唯一的正确性标准。
+//! | Archive | This program | Meaning |
+//! | --- | --- | --- |
+//! | v5 | read + write | Body angular velocity is archived (optional tail section) |
+//! | v4 | read only | No angular-velocity section: restore uses zero and sets `DomainArchive::angular_velocity_lost` |
 //!
-//! 真正省下来的是四处，全部无损：
+//! The check is a range (`DOMAIN_ARCHIVE_MIN_VERSION..=DOMAIN_ARCHIVE_VERSION`), not
+//! an equality: equality would turn "add one optional section" into "every existing
+//! archive becomes unreadable". The reverse is not offered — an archive newer than
+//! this program is rejected, because a missing section cannot be reconstructed and
+//! guessing a default silently changes the dynamics.
 //!
-//! 1. **字段省略位**：`origin == ZERO`、恒等姿态、`omega == ZERO`、无名字、无星域
-//!    元数据各占 1 位，不写字节。恒等姿态一项就是 **32 字节**。
-//! 2. **变长整数**：计数、帧 id 增量、父帧号、体句柄增量、时间戳都是 LEB128。帧 id
-//!    连续时每个只占 1 字节（而不是 4）。
-//! 3. **不做对齐填充**：没有 8 字节空洞。
-//! 4. **名字按 UTF-8 原长存**：不做定长填充（名字长度差异很大，定长只会浪费）。
+//! Why the minimum is 4 and not 1: this repository has **only ever written v4**
+//! domain archives (`git log -S "DOMAIN_ARCHIVE_VERSION"` shows the constant was 4
+//! from the day the module landed). No released code produced a v1–v3 file, so
+//! inventing a layout for them would convert "unrecognised format" into "silently
+//! loads the wrong world".
 //!
-//! 剩下的字节几乎全是 f64 本身（8 字节/个），这是无损的下界。
+//! # Where the space saving comes from (and **without losing a single bit**)
 //!
-//! # 路径
+//! Coordinates are f64 and have to be **restored bit for bit** (the authoritative state), so quantisation and lossy compression are
+//! ruled out - they would make "unload then load" no longer the identity, and that is the only correctness standard an archive has.
 //!
-//! 两种用法都存在：`save`/`load` 用库派生的确定性文件名，`save_archive_to` /
-//! `load_archive_from` 用调用方给的**绝对**路径（C ABI / JNI 走这条）。相对路径
-//! 一律拒绝——它的解析基准是进程工作目录，那是宿主随时会变的外部状态。
+//! The saving comes from four places, all lossless:
+//!
+//! 1. **Field-omission bits**: `origin == ZERO`, identity orientation, `omega == ZERO`, no name and no sector
+//!    metadata each take 1 bit and write no bytes. The identity orientation alone is **32 bytes**.
+//! 2. **Variable-length integers**: counts, frame-id deltas, parent frame numbers, body-handle deltas and the timestamp are all LEB128. When frame ids are
+//!    consecutive each one takes 1 byte (instead of 4).
+//! 3. **No alignment padding**: no 8-byte holes.
+//! 4. **Names stored at their natural UTF-8 length**: no fixed-width padding (name lengths vary widely, fixed width only wastes space).
+//!
+//! Almost all of the remaining bytes are the f64s themselves (8 bytes each), which is the lossless lower bound.
+//!
+//! # Paths
+//!
+//! Both usages exist: `save`/`load` use a deterministic file name derived by the library, while `save_archive_to` /
+//! `load_archive_from` take an **absolute** path from the caller (the C ABI / JNI go this way). Relative paths are
+//! always rejected - their resolution base is the process's working directory, external state the host may change at any time.
 //!
 
 use crate::domain::DomainIndex;
@@ -83,14 +105,28 @@ use std::fs;
 use std::io::{Error, ErrorKind, Result};
 use std::path::{Path, PathBuf};
 
-/// 归档文件魔数（小端写为 `MPSD`）。
+/// Archive file magic number (written little-endian as `MPSD`).
 pub const DOMAIN_ARCHIVE_MAGIC: u32 = 0x4453_504D;
-/// 归档格式版本。v2 起帧段带拓扑/层级/名字/星域元数据；v4 起时间戳改为 `i64` 微秒。
-pub const DOMAIN_ARCHIVE_VERSION: u16 = 4;
-/// 归档扩展名。
+/// Archive format version. v2 added frame topology / level / name / sector metadata;
+/// v4 switched the timestamp to `i64` microseconds; v5 appends an optional
+/// **angular-velocity section** after the body records.
+pub const DOMAIN_ARCHIVE_VERSION: u16 = 5;
+/// Oldest version this decoder still reads.
+///
+/// Migration policy is the same as [`crate::world_store::WORLD_ARCHIVE_MIN_VERSION`]:
+/// **every new section is optional**, so old archives stay readable by a new
+/// program, while an old program must reject a newer archive (it cannot invent
+/// the missing section).
+///
+/// The value is `4`, not `1`, because this repository has only ever written v4
+/// domain archives (see the version matrix in the module docs). Fabricating a
+/// v1–v3 layout would turn "unrecognised format" into "silently loads the wrong
+/// world".
+pub const DOMAIN_ARCHIVE_MIN_VERSION: u16 = 4;
+/// Archive file extension.
 pub const DOMAIN_ARCHIVE_EXT: &str = "mpsdom";
 
-// 帧字段存在性位。
+// Presence bits for the frame fields.
 const FLAG_ORIGIN: u8 = 1 << 0;
 const FLAG_ROTATION: u8 = 1 << 1;
 const FLAG_OMEGA: u8 = 1 << 2;
@@ -98,18 +134,22 @@ const FLAG_NAME: u8 = 1 << 3;
 const FLAG_SECTOR: u8 = 1 << 4;
 const FRAME_FLAGS_KNOWN: u8 = FLAG_ORIGIN | FLAG_ROTATION | FLAG_OMEGA | FLAG_NAME | FLAG_SECTOR;
 
-// 归档头的域名位。
+// The domain-name bit of the archive header.
 const ARCHIVE_HAS_NAME: u8 = 1 << 0;
 
-/// 存档层错误：帧图错误或文件 IO 错误。
+// Presence byte of the tail angular-velocity section (v5). `1` = section present;
+// `0` = absent (restore then uses zero and the report says so).
+const ANGVEL_SECTION_PRESENT: u8 = 1;
+
+/// Store-layer error: either a frame-graph error or a file IO error.
 ///
-/// 分成两支而不是把 io 塞进 `FrameError`：`FrameError` 是 C ABI 错误码的来源，
-/// 每个变体对应一个稳定状态码；文件 IO 不是帧图的事。
+/// Split in two rather than stuffing io into `FrameError`: `FrameError` is the source of the C ABI error codes,
+/// every variant maps to a stable status code, and file IO is not the frame graph's business.
 #[derive(Debug)]
 pub enum StoreError {
-    /// 帧图/生命周期错误（域不存在、未加载、帧缺失、拓扑对不上……）。
+    /// Frame-graph / lifecycle error (the domain does not exist, is not loaded, a frame is missing, the topology does not match, ...).
     Frame(crate::frames::FrameError),
-    /// 文件系统错误。
+    /// File-system error.
     Io(std::io::Error),
 }
 
@@ -136,118 +176,149 @@ impl std::fmt::Display for StoreError {
 
 impl std::error::Error for StoreError {}
 
-/// 归档里的**一帧**：拓扑 + 语义 + 状态，四样齐了才能重建。
+/// **One frame** in the archive: topology + semantics + state - all of it is needed to rebuild.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ArchivedFrame {
-    /// 帧号。
+    /// Frame id.
     pub id: FrameId,
-    /// 父帧；`None` = 这棵子树里没有父（域帧本身，或一个孤儿根）。
+    /// Parent frame; `None` = no parent inside this subtree (the domain frame itself, or an orphan root).
     pub parent: Option<FrameId>,
-    /// 层级；`None` = 未声明。
+    /// Level; `None` = undeclared.
     pub level: Option<FrameLevel>,
-    /// 可读名字（星系名/星域名/恒星名…）。
+    /// Human-readable name (galaxy / sector / star name, ...).
     pub name: Option<String>,
-    /// 原点（父帧坐标）。
+    /// Origin (parent-frame coordinates).
     pub origin: Offset,
-    /// 姿态（父帧相对）。
+    /// Orientation (relative to the parent).
     pub rotation: Rotation,
-    /// 角速度（父帧度量）。
+    /// Angular velocity (measured in the parent frame).
     pub omega: Vector,
-    /// 星域格点元数据（`i128` 索引 + 边长指数）。
+    /// Sector lattice metadata (`i128` index + edge-length exponent).
     pub sector: Option<(SectorIndex, u32)>,
 }
 
-/// 归档里的**一个体**：状态 + 它挂在哪个帧下（拓扑的一部分）。
+/// **One body** in the archive: state + which frame it hangs under (part of the topology).
 ///
-/// The v4 file format has no angular-velocity field; cold restore uses zero
-/// angular velocity for compatibility. A future format version may add it.
+/// `angular_velocity` is part of the state since format v5. Older (v4) archives
+/// have no such section; reading one yields zero and sets
+/// [`DomainArchive::angular_velocity_lost`], so the caller can tell "the body
+/// does not spin" from "the archive could not say".
 #[derive(Clone, Debug, PartialEq)]
 pub struct ArchivedBody {
-    /// 刚体句柄。
+    /// Rigid-body handle.
     pub handle: RigidBodyHandle,
-    /// 所属帧。
+    /// The frame it belongs to.
     pub frame: FrameId,
-    /// 帧内坐标（权威值）。
+    /// In-frame coordinates (the authoritative value).
     pub position: Position,
-    /// 帧内速度（权威值）。
+    /// In-frame velocity (the authoritative value).
     pub velocity: Vector,
-    /// 体型（卸载期间被冻结成 `Fixed`，恢复时要还原）。
+    /// Frame-local angular velocity (authoritative). Archived since v5; an older
+    /// archive decodes to zero and sets [`DomainArchive::angular_velocity_lost`].
+    pub angular_velocity: Vector,
+    /// Body type (frozen to `Fixed` while unloaded, restored on load).
     pub body_type: RigidBodyType,
 }
 
-/// 一个域的完整归档（[`DomainStore::load`] 的产物）。
+/// The complete archive of one domain (the product of [`DomainStore::load`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct DomainArchive {
-    /// 域帧。
+    /// The domain frame.
     pub frame: FrameId,
-    /// **归档时刻**（宇宙时间戳，`i64` 微秒，）。
+    /// **Archive instant** (cosmos timestamp, `i64` microseconds, ).
     ///
-    /// 用整数存：`f64` 秒在大时刻上会丢位数，而时间戳是档案的一部分，它一旦不准，
-    /// 「这个域落后了多少」就永远算不清。重载时据此算缺口，见
-    /// [`CosmosWorld::domain_restore_and_catch_up_from`](crate::world::CosmosWorld::domain_restore_and_catch_up_from)。
+    /// Stored as an integer: f64 seconds lose digits at large instants, and the timestamp is part of the archive - once it is inaccurate,
+    /// "how far behind is this domain" can never be worked out. The gap is computed from it on reload, see
+    /// [`CosmosWorld::domain_restore_and_catch_up_from`](crate::world::CosmosWorld::domain_restore_and_catch_up_from).
     ///
     pub timestamp: i64,
-    /// 格点索引。
+    /// Lattice index.
     pub index: DomainIndex,
-    /// 边长指数。
+    /// Edge-length exponent.
     pub edge_exp: u32,
-    /// 域名。
+    /// Domain name.
     pub name: Option<String>,
-    /// 域子树里的所有帧（按 id 升序）。
+    /// All frames in the domain subtree (ascending id).
     pub frames: Vec<ArchivedFrame>,
-    /// 域子树里所有带帧体。
+    /// All in-frame bodies in the domain subtree.
     pub bodies: Vec<ArchivedBody>,
+    /// **Whether this decode lost the body angular velocities** (v4 and older
+    /// archives have no such section).
+    ///
+    /// `true` means the archive carried no angular-velocity information and every
+    /// [`ArchivedBody::angular_velocity`] is zero. That is not an error (old
+    /// archives stay readable), but the host must be able to tell "these bodies
+    /// never spun" from "the archive cannot say how fast they spun": the latter
+    /// silently turns a rotating galaxy into a frozen one, and no numeric
+    /// assertion would notice. Always `false` when written: the encoder always
+    /// emits the section.
+    pub angular_velocity_lost: bool,
 }
 
-/// 一次「读档（+ 补时间）」的结果。
+/// The result of one "load the archive (+ catch up on time)".
 ///
-/// 它把「归档时刻」与「世界现在」显式摆出来，而不是让调用方去猜：一个域被卸载了
-/// 多久、这次读档补了多少，都是宿主需要知道的量。
+/// It lays out "the archive instant" and "the world's now" explicitly instead of leaving the caller to guess: how long a domain was
+/// unloaded and how much this load caught up are both quantities the host needs to know.
 ///
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DomainRestoreReport {
-    /// 归档里的时刻（`i64` 微秒）。
+    /// The instant in the archive (`i64` microseconds).
     pub archive_micros: i64,
-    /// 读档时世界的时刻（`i64` 微秒）。
+    /// The world's instant at load time (`i64` microseconds).
     pub world_micros: i64,
-    /// 两者之差（微秒）；`> 0` 表示这个域「落后了」这么多。
+    /// The difference between the two (microseconds); `> 0` means the domain is that far "behind".
     ///
-    /// 用整数差而不是浮点差：两个 `i64` 微秒相减是精确的，而 `f64` 秒在大时刻上
-    /// 相减会丢位数——那正好是「缺口」最需要精确的地方。
+    /// An integer difference rather than a float one: subtracting two `i64` microseconds is exact, while f64 seconds at large
+    /// instants lose digits - exactly where the "gap" most needs precision.
     pub gap_micros: i64,
-    /// 是否真的做了补算。
-    pub caught_up: bool,
-    /// 补算用了多少步（`0` = 没补）。
-    pub catch_up_steps: u32,
-    /// **步数是否被 MAX_CATCH_UP_STEPS 截断**（没真正追平）。
+    /// `true` only when every attempted catch-up step actually advanced the world.
     ///
-    /// caught_up == true 只说「跑了步」，不说「追平了」。一个落后 33 天的域
-    /// 在 1 秒步长下需要 280 万步，被截到 4096 步后 sub_dt 会变成几百秒——
-    /// 那是一次**大步长的粗算**，不是「追上了」。宿主据此决定是继续补算
-    /// （再调一次）还是接受这个近似。早期版本没有这个字段，两种情形无法区分。
+    /// This is *not* the same as "the backlog is fully consumed": see `truncated`.
+    /// It is also not the same as "some steps ran" — a backlog large enough that the
+    /// derived sub-step exceeds the per-step ceiling produces only rejected steps,
+    /// and reporting that as caught up would silently stop the host from
+    /// compensating (the far worse outcome).
+    pub caught_up: bool,
+    /// How many steps the catch-up took (`0` = none).
+    pub catch_up_steps: u32,
+    /// **Whether the step count was clamped by MAX_CATCH_UP_STEPS** (i.e. it did not really catch up).
+    ///
+    /// caught_up == true only says "steps were run", not "it caught up". A domain 33 days behind needs
+    /// 2.8 million steps at a 1 s step, and once clamped to 4096 steps sub_dt becomes several hundred seconds -
+    /// that is one **coarse calculation with a large step**, not "caught up". The host uses this to decide whether to keep catching up
+    /// (call again) or accept the approximation. Early versions lacked this field, so the two cases could not be told apart.
     pub truncated: bool,
-    /// 实际用的子步长（秒）。`0` = 没补。
+    /// The substep actually used (seconds). `0` = none.
     pub sub_dt: f64,
+    /// **This restore lost the body angular velocities** (the archive is v4 or
+    /// older, so it has no angular-velocity section).
+    ///
+    /// When `true`, every body in the domain had its angular velocity explicitly
+    /// reset to zero. That is the documented compatibility behaviour for old
+    /// archives, but the host has to know: a rotating galaxy comes back frozen,
+    /// and the orbit shape looks fine until torque coupling (J2, tides, solar
+    /// pressure) starts to bend the trajectory.
+    pub angular_velocity_lost: bool,
 }
 
 impl DomainRestoreReport {
-    /// 缺口换算成秒（`f64`），只为显示/物理计算，**不要**再存回时间戳。
+    /// The gap converted to seconds (f64), for display and physics only - do **not** store it back into a timestamp.
     pub fn gap_seconds(&self) -> f64 {
         crate::world::seconds_from_micros(self.gap_micros)
     }
 }
 
-/// 一次写入的统计（字节数用来验证「确实省了」）。
+/// Statistics of one write (the byte counts prove the space was really saved).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ArchiveStats {
-    /// 落盘的字节数。
+    /// Bytes written to disk.
     pub bytes: usize,
-    /// 若按「每个 f64/整数都写满固定宽度、名字定长 32 字节」的朴素布局会占多少字节。
+    /// Bytes a naive layout would take, with every f64 and integer at full fixed width and names padded to 32 bytes.
     pub naive_bytes: usize,
 }
 
 impl ArchiveStats {
-    /// 相对朴素布局省下的比例（`0.0..1.0`）。
+    /// Fraction saved relative to the naive layout (`0.0..1.0`).
     pub fn saved_ratio(&self) -> f64 {
         if self.naive_bytes == 0 {
             return 0.0;
@@ -256,31 +327,31 @@ impl ArchiveStats {
     }
 }
 
-/// 宇宙域读存器。
+/// The domain store.
 #[derive(Clone, Debug)]
 pub struct DomainStore {
     root: PathBuf,
 }
 
 impl DomainStore {
-    /// 指定根目录（只用 `save`/`load` 的派生文件名时需要）。
+    /// Set the root directory (only needed when using the derived file names of `save`/`load`).
     pub fn new(root: impl Into<PathBuf>) -> Self {
         Self { root: root.into() }
     }
 
-    /// 根目录。
+    /// Root directory.
     pub fn root(&self) -> &Path {
         &self.root
     }
 
-    /// 该域归档文件的路径（确定性，由索引推出）。
+    /// The path of this domain's archive file (deterministic, derived from the index).
     pub fn archive_path(&self, index: &DomainIndex, edge_exp: u32) -> Result<PathBuf> {
         let name = format!(
             "{}_{}_{}_{}.{}",
             edge_exp, index.x, index.y, index.z, DOMAIN_ARCHIVE_EXT
         );
-        // 索引是整数串，正常不会含分隔符；这里再挡一次，防止将来换编码时把文件
-        // 写到根目录外面（路径穿越是存档层最容易犯的错）。
+        // The index is an integer string and normally contains no separator; this blocks it once more so that a future encoding change cannot write files
+        // outside the root directory (path traversal is the easiest mistake to make in a store layer).
         if name.contains(['/', '\\']) || name.contains("..") {
             return Err(Error::new(
                 ErrorKind::InvalidInput,
@@ -290,19 +361,19 @@ impl DomainStore {
         Ok(self.root.join(name))
     }
 
-    /// 该域是否已有归档。
+    /// Whether this domain already has an archive.
     pub fn exists(&self, index: &DomainIndex, edge_exp: u32) -> bool {
         self.archive_path(index, edge_exp)
             .map(|p| p.is_file())
             .unwrap_or(false)
     }
 
-    /// 校验一个**绝对**路径。
+    /// Validate an **absolute** path.
     ///
-    /// 存档入口一律要求绝对路径：相对路径的解析基准是**进程的工作目录**，而工作
-    /// 目录是宿主随时会变的外部状态。同一个域两次卸载落到不同文件、或者写到宿主
-    /// 意想不到的目录，都是这种「隐式基准」造成的——所以显式拒绝，而不是替调用方
-    /// 猜。空路径同样拒绝（它会退化成当前目录）。
+    /// Every store entry point requires an absolute path: a relative path is resolved against the **process's working directory**, and that working
+    /// directory is external state the host may change at any time. The same domain landing in two different files on two unloads, or being written to a directory
+    /// the host never expected, both come from that "implicit base" - so it is rejected outright instead of being guessed
+    /// on the caller's behalf. An empty path is rejected too (it degrades to the current directory).
     pub fn ensure_absolute(path: &Path) -> Result<()> {
         if path.as_os_str().is_empty() {
             return Err(Error::new(
@@ -323,7 +394,7 @@ impl DomainStore {
         Ok(())
     }
 
-    /// **写**到调用方指定的**绝对文件路径**（目录不存在会自动创建）。
+    /// **Write** to an **absolute file path** given by the caller (a missing directory is created).
     pub fn save_archive_to(&self, path: &Path, archive: &DomainArchive) -> Result<ArchiveStats> {
         Self::ensure_absolute(path)?;
         let (bytes, naive) = encode_archive(archive);
@@ -334,13 +405,13 @@ impl DomainStore {
         })
     }
 
-    /// 从调用方指定的**绝对文件路径**读回。
+    /// Read back from an **absolute file path** given by the caller.
     pub fn load_archive_from(&self, path: &Path) -> Result<DomainArchive> {
         Self::ensure_absolute(path)?;
         decode_archive(&fs::read(path)?)
     }
 
-    /// 删除指定绝对路径的归档。返回是否真的删掉了。
+    /// Delete the archive at the given absolute path. Returns whether something was actually deleted.
     pub fn remove_at(&self, path: &Path) -> Result<bool> {
         Self::ensure_absolute(path)?;
         match fs::remove_file(path) {
@@ -350,28 +421,28 @@ impl DomainStore {
         }
     }
 
-    /// **写**一个域的归档，文件名由索引推出（[`Self::archive_path`]）。
+    /// **Write** a domain's archive with the file name derived from the index ([`Self::archive_path`]).
     pub fn save(&self, archive: &DomainArchive) -> Result<ArchiveStats> {
         let path = self.archive_path(&archive.index, archive.edge_exp)?;
         self.save_archive_to(&path, archive)
     }
 
-    /// **读**一个域的归档（文件名由索引推出）。文件不存在返回 `NotFound`。
+    /// **Read** a domain's archive (file name derived from the index). A missing file returns `NotFound`.
     pub fn load(&self, index: &DomainIndex, edge_exp: u32) -> Result<DomainArchive> {
         let path = self.archive_path(index, edge_exp)?;
         self.load_archive_from(&path)
     }
 
-    /// 删除该域的归档。返回是否真的删掉了。
+    /// Delete this domain's archive. Returns whether something was actually deleted.
     pub fn remove(&self, index: &DomainIndex, edge_exp: u32) -> Result<bool> {
         let path = self.archive_path(index, edge_exp)?;
         self.remove_at(&path)
     }
 }
 
-/// 原子写：先写同目录 `.tmp` 再 `rename`。
+/// Atomic write: write a `.tmp` file in the same directory first, then `rename`.
 ///
-/// 中途失败不会留下半个归档——半个归档比没有更糟，它看起来是合法的**旧**状态。
+/// A mid-way failure leaves no half-written archive - half an archive is worse than none, because it looks like a valid **old** state.
 fn write_atomically(path: &Path, bytes: &[u8]) -> Result<()> {
     if let Some(dir) = path.parent()
         && !dir.as_os_str().is_empty()
@@ -385,17 +456,17 @@ fn write_atomically(path: &Path, bytes: &[u8]) -> Result<()> {
     tmp_name.push(".tmp");
     let tmp = path.with_file_name(tmp_name);
     fs::write(&tmp, bytes)?;
-    // rename 在同一目录内是原子的（POSIX 与 Windows 的 MoveFileEx 都如此）。
+    // rename is atomic within one directory (both POSIX and Windows' MoveFileEx).
     fs::rename(&tmp, path).inspect_err(|_| {
         let _ = fs::remove_file(&tmp);
     })
 }
 
 // ---------------------------------------------------------------------------
-// 编码原语
+// Encoding primitives
 // ---------------------------------------------------------------------------
 
-/// zigzag：把有符号 `i64` 映射成无符号，负值与小正整数都只占 1 字节。
+/// zigzag: map a signed `i64` onto unsigned, so that small negatives and small positives each take 1 byte.
 pub(crate) fn zigzag_i64(v: i64) -> u64 {
     ((v << 1) ^ (v >> 63)) as u64
 }
@@ -404,7 +475,7 @@ pub(crate) fn unzigzag_i64(v: u64) -> i64 {
     ((v >> 1) as i64) ^ -((v & 1) as i64)
 }
 
-/// LEB128 无符号变长整数。
+/// LEB128 unsigned variable-length integer.
 pub(crate) fn put_varint(out: &mut Vec<u8>, mut v: u64) {
     loop {
         let mut byte = (v & 0x7F) as u8;
@@ -419,7 +490,7 @@ pub(crate) fn put_varint(out: &mut Vec<u8>, mut v: u64) {
     }
 }
 
-/// LEB128 解码；越界/超 64 位/截断返回 `None`。
+/// LEB128 decoding; returns `None` on overflow, beyond 64 bits, or truncation.
 pub(crate) fn get_varint(input: &[u8], pos: &mut usize) -> Option<u64> {
     let mut result = 0u64;
     let mut shift = 0u32;
@@ -462,7 +533,7 @@ fn get_vec3(input: &[u8], pos: &mut usize) -> Option<Vector> {
         get_f64(input, pos)?,
     ))
 }
-/// 四元数按 ijKw 存（与 JNI/arena 的槽布局同序，避免两套顺序各自漂）。
+/// Quaternions are stored as ijKw (the same order as the JNI/arena slot layout, so two orderings cannot drift apart).
 pub(crate) fn put_quat(out: &mut Vec<u8>, q: Rotation) {
     put_f64(out, q.x);
     put_f64(out, q.y);
@@ -475,8 +546,8 @@ pub(crate) fn get_quat(input: &[u8], pos: &mut usize) -> Option<Rotation> {
     let y = get_f64(input, pos)?;
     let z = get_f64(input, pos)?;
     let w = get_f64(input, pos)?;
-    // 非有限或零模长的四元数不能代表姿态。拒绝而不是归一化——归一化会把一个
-    // 损坏的值变成一个「看起来合法」的姿态，错误就被藏起来了。
+    // A non-finite or zero-norm quaternion cannot represent an orientation. Reject it rather than normalising - normalising would turn a
+    // corrupt value into an orientation that "looks valid" and the error would be hidden.
     let q = Rotation::from_xyzw(x as _, y as _, z as _, w as _);
     if !x.is_finite() || !y.is_finite() || !z.is_finite() || !w.is_finite() {
         return None;
@@ -487,7 +558,7 @@ pub(crate) fn get_quat(input: &[u8], pos: &mut usize) -> Option<Rotation> {
     Some(q)
 }
 
-/// 有符号幅值：`1 字节符号 + varint 长度 + 幅值字节（大端）`。
+/// Signed magnitude: `1 byte sign + varint length + magnitude bytes (big-endian)`.
 pub(crate) fn put_mag(out: &mut Vec<u8>, negative: bool, mag: &[u8]) {
     out.push(u8::from(negative));
     put_varint(out, mag.len() as u64);
@@ -521,11 +592,11 @@ pub(crate) fn get_bigint(input: &[u8], pos: &mut usize) -> Option<BigInt> {
     Some(BigInt::from_bytes_be(sign, &mag))
 }
 
-/// 星域索引是 `i128`：用变长（小索引只占 2 字节，定长 16 字节太浪费）。
+/// A sector index is an `i128`: variable length is used (a small index takes 2 bytes, a fixed 16 bytes would be far too wasteful).
 pub(crate) fn put_i128(out: &mut Vec<u8>, v: i128) {
     let bytes = v.to_be_bytes();
     let negative = v < 0;
-    // 去掉前导的符号扩展字节，只留有效幅值。
+    // Strip the leading sign-extension bytes, keeping only the significant magnitude.
     let mut start = 0usize;
     while start < 15 {
         let cur = bytes[start];
@@ -546,6 +617,20 @@ pub(crate) fn put_i128(out: &mut Vec<u8>, v: i128) {
 pub(crate) fn get_i128(input: &[u8], pos: &mut usize) -> Option<i128> {
     let (negative, mag) = get_mag(input, pos)?;
     if mag.len() > 16 {
+        return None;
+    }
+    // The sign bit of the first magnitude byte must agree with `negative`.
+    //
+    // Without this check a 16-byte **positive** amplitude whose top bit is 1 lands
+    // in the sign bit of `i128::from_be_bytes` and reads back negative — the file
+    // says +2^127-1 and the program sees -1 while the checksum still matches (the
+    // bytes are intact, the decoder is wrong). The negative side needs the same
+    // rule for a different reason: a "negative" magnitude whose first bit is 0 is
+    // not a form `put_i128` ever produces, so accepting it means accepting an
+    // encoding invented somewhere else.
+    if let Some(&first) = mag.first()
+        && negative != (first & 0x80 != 0)
+    {
         return None;
     }
     let mut buf = if negative { [0xFFu8; 16] } else { [0u8; 16] };
@@ -587,7 +672,7 @@ fn body_type_from(code: u8) -> Option<RigidBodyType> {
     })
 }
 
-/// FNV-1a 64：只做**损坏检测**，不是密码学校验（防截断/位翻转，不防篡改）。
+/// FNV-1a 64: **corruption detection** only, not a cryptographic check (catches truncation and bit flips, not tampering).
 fn fnv1a64(bytes: &[u8]) -> u64 {
     let mut hash = 0xcbf2_9ce4_8422_2325u64;
     for b in bytes {
@@ -597,11 +682,11 @@ fn fnv1a64(bytes: &[u8]) -> u64 {
     hash
 }
 
-/// 朴素布局字节数（用来量化「省了多少」）。
+/// Byte count of the naive layout (used to quantify "how much was saved").
 fn naive_len(a: &DomainArchive) -> usize {
-    // 头 15 + edge_exp 4 + 域帧号 4 + 时间戳 8 + 索引 3×16 + 域名标志 1 + 域名定长 32
-    // + 每帧 4(id)+4(parent)+1(level)+1(flags)+80(状态)+16(星域)+32(名字)
-    // + 每体 8(句柄)+4(帧)+1(体型)+48(状态)
+    // header 15 + edge_exp 4 + domain frame id 4 + timestamp 8 + index 3×16 + domain-name flag 1 + domain name fixed 32
+    // + per frame 4(id)+4(parent)+1(level)+1(flags)+80(state)+16(sector)+32(name)
+    // + per body 8(handle)+4(frame)+1(body type)+48(state)
     15 + 4
         + 4
         + 8
@@ -619,7 +704,7 @@ fn encode_archive(a: &DomainArchive) -> (Vec<u8>, usize) {
 
     put_varint(&mut body, a.edge_exp as u64);
     put_varint(&mut body, a.frame.index() as u64);
-    // 时间戳是 i64 微秒：zigzag 变长（负值 = 历元之前，`0` 只占 1 字节）。
+    // The timestamp is i64 microseconds: zigzag variable length (a negative value = before the epoch, `0` takes 1 byte).
     put_varint(&mut body, zigzag_i64(a.timestamp));
     put_bigint(&mut body, &a.index.x);
     put_bigint(&mut body, &a.index.y);
@@ -632,7 +717,7 @@ fn encode_archive(a: &DomainArchive) -> (Vec<u8>, usize) {
         None => body.push(0),
     }
 
-    // 帧按 id 升序：id 连续时增量全是 1（1 字节），且父帧一定先出现（重建友好）。
+    // Frames in ascending id: with consecutive ids every delta is 1 (1 byte), and a parent always appears first (rebuild-friendly).
     let mut frames: Vec<&ArchivedFrame> = a.frames.iter().collect();
     frames.sort_by_key(|f| f.id.index());
     put_varint(&mut body, frames.len() as u64);
@@ -648,7 +733,7 @@ fn encode_archive(a: &DomainArchive) -> (Vec<u8>, usize) {
         if f.origin != Offset::ZERO {
             flags |= FLAG_ORIGIN;
         }
-        // `set_rotation` 把恒等归一成 `None`，省掉恒等姿态不改变恢复结果。
+        // `set_rotation` folds the identity into `None`, and omitting the identity orientation does not change the restored result.
         if f.rotation != Rotation::IDENTITY {
             flags |= FLAG_ROTATION;
         }
@@ -685,12 +770,12 @@ fn encode_archive(a: &DomainArchive) -> (Vec<u8>, usize) {
         }
     }
 
-    // 体按 (idx, generation) 排（确定性）；句柄拆成两段变长。
+    // Bodies sorted by (idx, generation) for determinism; the handle is split into two variable-length parts.
     let mut bodies: Vec<&ArchivedBody> = a.bodies.iter().collect();
     bodies.sort_by_key(|b| b.handle.into_raw_parts());
     put_varint(&mut body, bodies.len() as u64);
     let mut prev_idx = 0u64;
-    for b in bodies {
+    for b in &bodies {
         let (idx, generation) = b.handle.into_raw_parts();
         let cur = idx as u64;
         put_varint(&mut body, cur.saturating_sub(prev_idx));
@@ -700,6 +785,31 @@ fn encode_archive(a: &DomainArchive) -> (Vec<u8>, usize) {
         body.push(body_type_code(b.body_type));
         put_vec3(&mut body, b.position.to_vector());
         put_vec3(&mut body, b.velocity);
+    }
+
+    // --- Tail: body angular-velocity section (v5) ---
+    //
+    // Kept in the tail instead of widening each body record: a v4 archive then
+    // needs not a single changed byte in its body records, and the decoder reads
+    // this section only when the version says it exists. Same pattern as the
+    // arena section in world_store.
+    //
+    // Only non-zero entries are written — nearly every body does not spin, so the
+    // whole section is usually two bytes (presence flag + zero count).
+    body.push(ANGVEL_SECTION_PRESENT);
+    let spinning: Vec<&ArchivedBody> = bodies
+        .iter()
+        .copied()
+        .filter(|b| b.angular_velocity != Vector::ZERO)
+        .collect();
+    put_varint(&mut body, spinning.len() as u64);
+    let mut prev_spin = 0u64;
+    for b in spinning {
+        let (idx, generation) = b.handle.into_raw_parts();
+        put_varint(&mut body, (idx as u64).saturating_sub(prev_spin));
+        prev_spin = idx as u64;
+        put_varint(&mut body, generation as u64);
+        put_vec3(&mut body, b.angular_velocity);
     }
 
     let mut out = Vec::with_capacity(body.len() + 15);
@@ -718,7 +828,7 @@ fn corrupt(what: &'static str) -> Error {
     Error::new(ErrorKind::InvalidData, what)
 }
 
-/// 解码归档。任何结构性问题都返回 `InvalidData`（不 panic、不返回半个世界）。
+/// Decode an archive. Any structural problem returns `InvalidData` (no panic, no half a world).
 pub fn decode_archive(bytes: &[u8]) -> Result<DomainArchive> {
     if bytes.len() < 15 {
         return Err(corrupt("domain archive is truncated (header)"));
@@ -728,9 +838,16 @@ pub fn decode_archive(bytes: &[u8]) -> Result<DomainArchive> {
         return Err(corrupt("not a domain archive (bad magic)"));
     }
     let version = u16::from_le_bytes(bytes[4..6].try_into().unwrap());
-    if version != DOMAIN_ARCHIVE_VERSION {
+    // A range, not an equality: **a new program must read old archives** (new
+    // sections are optional) and an old program must reject a newer archive (a
+    // missing section cannot be reconstructed). An equality check would turn
+    // every added section into "all existing archives are dead".
+    if !(DOMAIN_ARCHIVE_MIN_VERSION..=DOMAIN_ARCHIVE_VERSION).contains(&version) {
         return Err(corrupt("unsupported domain archive version"));
     }
+    // Since v5 the body angular velocities live in the tail; older archives have
+    // no such section.
+    let has_angvel_section = version >= 5;
     let stored_sum = u64::from_le_bytes(bytes[7..15].try_into().unwrap());
     let body = &bytes[15..];
     if fnv1a64(body) != stored_sum {
@@ -738,8 +855,8 @@ pub fn decode_archive(bytes: &[u8]) -> Result<DomainArchive> {
     }
 
     let mut pos = 0usize;
-    // 用宏而不是闭包：闭包会把 `pos` 的可变借用持续到作用域结束，后面所有
-    // `pos += 1` / `body.get(pos)` 都会撞借用检查。
+    // A macro rather than a closure: a closure would hold the mutable borrow of `pos` until the end of the scope, and every later
+    // `pos += 1` / `body.get(pos)` would hit the borrow checker.
     macro_rules! take {
         ($what:literal) => {
             get_varint(body, &mut pos).ok_or_else(|| corrupt($what))?
@@ -804,11 +921,10 @@ pub fn decode_archive(bytes: &[u8]) -> Result<DomainArchive> {
             Offset::ZERO
         };
         let rotation = if flags & FLAG_ROTATION != 0 {
-            let x = get_f64(body, &mut pos).ok_or_else(|| corrupt("rotation"))?;
-            let y = get_f64(body, &mut pos).ok_or_else(|| corrupt("rotation"))?;
-            let z = get_f64(body, &mut pos).ok_or_else(|| corrupt("rotation"))?;
-            let w = get_f64(body, &mut pos).ok_or_else(|| corrupt("rotation"))?;
-            Rotation::from_xyzw(x, y, z, w)
+            // `get_quat` instead of four bare `get_f64` calls: it rejects NaN/Inf
+            // and zero-length quaternions. A NaN pose would go straight into
+            // rapier, because `set_rotation` does not validate.
+            get_quat(body, &mut pos).ok_or_else(|| corrupt("rotation"))?
         } else {
             Rotation::IDENTITY
         };
@@ -823,8 +939,8 @@ pub fn decode_archive(bytes: &[u8]) -> Result<DomainArchive> {
             let z = get_i128(body, &mut pos).ok_or_else(|| corrupt("sector.z"))?;
             let e =
                 u32::try_from(take!("sector_edge_exp")).map_err(|_| corrupt("sector_edge_exp"))?;
-            // 与世界快照同一条规矩：语义上界在**解码期**就查。留给 set_sector
-            // 的话，它只返回 false，调用方丢掉返回值就变成「静默丢身份」。
+            // The same rule as the world snapshot: the semantic bound is checked **at decode time**. Leaving it to set_sector
+            // would mean it only returns false, and a caller dropping the return value becomes "silently losing identity".
             if e > crate::sector::MAX_EDGE_EXP {
                 return Err(corrupt("sector_edge_exp out of range"));
             }
@@ -882,11 +998,52 @@ pub fn decode_archive(bytes: &[u8]) -> Result<DomainArchive> {
             frame,
             position,
             velocity,
+            // An older archive has no angular-velocity section: zero, reported
+            // through `angular_velocity_lost`.
+            angular_velocity: Vector::ZERO,
             body_type,
         });
     }
 
-    // 尾部不允许有剩余字节：多了说明版本/布局对不上，宁可报错。
+    // --- Tail: body angular-velocity section (v5+) ---
+    //
+    // Read purely by **version number**, never by "are there bytes left": v6 will
+    // add another section behind this one, and guessing by length would misread it.
+    let mut angular_velocity_lost = !has_angvel_section;
+    if has_angvel_section {
+        let flag = *body.get(pos).ok_or_else(|| corrupt("angvel_section"))?;
+        pos += 1;
+        match flag {
+            0 => angular_velocity_lost = true,
+            ANGVEL_SECTION_PRESENT => {
+                let count =
+                    usize::try_from(take!("angvel_count")).map_err(|_| corrupt("angvel_count"))?;
+                let mut spin_idx = 0u64;
+                for _ in 0..count {
+                    spin_idx = spin_idx
+                        .checked_add(take!("angvel_idx_delta"))
+                        .ok_or_else(|| corrupt("angvel_idx_delta"))?;
+                    let generation = u32::try_from(take!("angvel_generation"))
+                        .map_err(|_| corrupt("angvel_generation"))?;
+                    let angvel = get_vec3(body, &mut pos).ok_or_else(|| corrupt("angvel"))?;
+                    // Each entry must resolve to a body read above: otherwise the
+                    // section and the body table are not the same generation.
+                    let handle = RigidBodyHandle::from_raw_parts(
+                        u32::try_from(spin_idx).map_err(|_| corrupt("angvel_idx_delta"))?,
+                        generation,
+                    );
+                    let slot = bodies
+                        .iter_mut()
+                        .find(|b| b.handle == handle)
+                        .ok_or_else(|| corrupt("angvel entry refers to an unknown body"))?;
+                    slot.angular_velocity = angvel;
+                }
+            }
+            _ => return Err(corrupt("angvel_section")),
+        }
+    }
+
+    // No trailing bytes are allowed: extra ones mean the version or layout does not match, and an error is preferable.
     if pos != body.len() {
         return Err(corrupt("trailing bytes after domain archive body"));
     }
@@ -899,34 +1056,44 @@ pub fn decode_archive(bytes: &[u8]) -> Result<DomainArchive> {
         name,
         frames,
         bodies,
+        angular_velocity_lost,
     })
 }
-/// 一次**域补算**的结果。
+/// One domain catch-up run.
 ///
-/// 与 [DomainRestoreReport] 的分工：那个是「读档 + 可选补算」的整份报告，
-/// 这个是补算本身的结果。分开是因为 domain_catch_up 也能被单独调用（不读档，
-/// 只是把一个落后域追上来）。
+/// Distinct from [DomainRestoreReport] on purpose: that one covers "restore and
+/// optionally catch up", this one is the catch-up step alone, which can also be
+/// called directly (without a restore) to bring a lagging domain forward.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct CatchUpOutcome {
-    /// 实际推进了多少步（`0` = 没补）。
+    /// How many steps were actually attempted (`0` = nothing was done).
     pub steps: u32,
-    /// 步数是否被 [crate::world::MAX_CATCH_UP_STEPS] 截断（**没追平**）。
+    /// Whether the step count was clamped by
+    /// [crate::world::MAX_CATCH_UP_STEPS] (i.e. the backlog was not consumed).
     pub truncated: bool,
-    /// 实际子步长（秒）。`0` = 没补。
+    /// Effective sub-step length in seconds (`0` = nothing was done).
     pub sub_dt: f64,
+    /// Whether every attempted step actually advanced the world.
+    ///
+    /// `false` means at least one step was rejected (for example because the
+    /// derived sub-step exceeded `MAX_STEP_DT`), so the backlog was **not**
+    /// consumed even though `steps > 0`. A host that only looked at `steps`
+    /// would wrongly conclude the domain is current.
+    pub caught_up: bool,
 }
 
 impl CatchUpOutcome {
-    /// 没做任何补算。
+    /// Nothing was done.
     pub fn none() -> Self {
         Self {
             steps: 0,
             truncated: false,
             sub_dt: 0.0,
+            caught_up: true,
         }
     }
 
-    /// 是否真的推进过。
+    /// Whether at least one step was attempted.
     pub fn moved(&self) -> bool {
         self.steps > 0
     }

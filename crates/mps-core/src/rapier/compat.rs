@@ -1,3 +1,5 @@
+use crate::rapier::ffi::types::{world_mut, world_ref};
+
 use std::slice;
 
 use hashbrown::HashSet;
@@ -49,7 +51,7 @@ pub extern "C" fn world_insert_dynamic_cuboids(
     solver_groups: InteractionGroupsDesc,
 ) -> RigidBodyHandleRaw {
     ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return 0;
         };
@@ -89,6 +91,10 @@ pub extern "C" fn world_insert_dynamic_cuboids(
             .ccd_enabled(true)
             .build();
         let body_handle = world.inner.bodies.insert(body);
+        world
+            .inner
+            .live_bodies
+            .insert(crate::rapier::ffi::pack_rigid_body_handle(body_handle));
         let collision_groups = interaction_groups_to_rapier(collision_groups);
         let solver_groups = interaction_groups_to_rapier(solver_groups);
         let mut collider_count = 0usize;
@@ -157,7 +163,7 @@ pub extern "C" fn world_insert_static_trimesh(
     restitution: f64,
 ) -> RigidBodyHandleRaw {
     ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return 0;
         };
@@ -207,6 +213,10 @@ pub extern "C" fn world_insert_static_trimesh(
 
         let body = RigidBodyBuilder::fixed().build();
         let body_handle = world.inner.bodies.insert(body);
+        world
+            .inner
+            .live_bodies
+            .insert(crate::rapier::ffi::pack_rigid_body_handle(body_handle));
         let Ok(collider) = ColliderBuilder::trimesh(vertices, triangles) else {
             world.inner.bodies.remove(
                 body_handle,
@@ -242,11 +252,10 @@ pub extern "C" fn query_intersect_aabb_rigid_body_count(
     filter: QueryFilterDesc,
 ) -> u32 {
     ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return 0;
         };
-        let _query_lock = world.inner.query_lock.read();
         if !valid_aabb(aabb) {
             set_error(ERR_INVALID_ARGUMENT, "invalid AABB");
             return 0;
@@ -293,11 +302,10 @@ pub extern "C" fn query_intersect_aabb_rigid_bodies(
     capacity: u32,
 ) -> u32 {
     ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return 0;
         };
-        let _query_lock = world.inner.query_lock.read();
         if out_handles.is_null() {
             set_error(ERR_NULL_POINTER, "output buffer is null");
             return 0;

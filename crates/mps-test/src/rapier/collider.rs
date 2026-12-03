@@ -971,12 +971,12 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // 滚动阻力（rolling resistance）
+    // Rolling resistance
     //
-    // 这一组测试钉住三件事：
-    //   1. setter 的契约（返回值 + 错误码 + get 回读）；
-    //   2. `μ_r = 0` 时行为与改动前一致（球一直滚）—— 这是"没有回归"的证据；
-    //   3. `μ_r > 0` 时球会停下 —— 这是"缺口真的补上了"的证据。
+    // This group of tests pins three things:
+    //   1. the setter contract (return value + error code + get read-back);
+    //   2. with `μ_r = 0` behaviour matches the pre-change behaviour (the ball keeps rolling) - evidence there is no regression;
+    //   3. with `μ_r > 0` the ball comes to rest - evidence the gap is really closed.
     // -----------------------------------------------------------------------
 
     fn ball_on_ground_world(rolling: f64) -> (*mut WorldHandle, u64) {
@@ -1157,7 +1157,7 @@ mod tests {
         );
     }
 
-    // ── 通用属性通道：collider 批（ 跨模块验证） ──────────────────────
+    // ── Generic property channel: collider batch (cross-module verification) ──────────────────────
 
     use mps_core::rapier::collider::{
         COLLIDER_PARAM_ACTIVE_EVENTS, COLLIDER_PARAM_ACTIVE_HOOKS,
@@ -1381,7 +1381,7 @@ mod tests {
         world_destroy(world);
     }
 
-    // ── 向量与复合载荷通道（ 第四批，设计上限验证） ──────────────────
+    // ── Vector and compound payload channel (fourth batch, design-limit verification) ──────────────────
 
     use mps_core::rapier::collider::{
         COLLIDER_QUAT_ROTATION, COLLIDER_U32X2_COLLISION_GROUPS, COLLIDER_U32X2_SOLVER_GROUPS,

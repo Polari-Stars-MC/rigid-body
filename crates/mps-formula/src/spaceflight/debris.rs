@@ -164,7 +164,7 @@ pub fn eclipse_duration_circular(
     if beta.abs() < EPS {
         return None;
     } // no eclipse possible
-    let rho = (planet_radius / semi_major_axis).asin();
+    let rho = crate::math::clamp_unit(planet_radius / semi_major_axis).asin();
     if rho >= beta {
         return None;
     }
@@ -219,8 +219,8 @@ pub fn lense_thirring_precession_rate(
     radius_m: f64,
     spin_parameter: f64,
 ) -> Option<f64> {
-    let g = 6.67430e-11;
-    let c = 299_792_458.0;
+    let g = crate::constants::G;
+    let c = crate::constants::C;
     if !finite(&[mass_kg, radius_m, spin_parameter]) || mass_kg <= 0.0 || radius_m <= 0.0 {
         return None;
     }
@@ -228,8 +228,8 @@ pub fn lense_thirring_precession_rate(
     Some(2.0 * g * j / (c * c * radius_m * radius_m * radius_m))
 }
 
-/// [`radiation_absorbed_dose`] 的 checked 变体：显式域校验（质量必须为正，
-/// 品质因子非负），结果非有限同样报错。
+/// Checked variant of [`radiation_absorbed_dose`]: explicit domain validation (mass must be positive,
+/// quality factor non-negative); a non-finite result is an error too.
 pub fn radiation_absorbed_dose_checked(
     energy_joules: f64,
     mass_kg: f64,
@@ -266,8 +266,8 @@ pub fn radiation_absorbed_dose(
 
 /// Schwarzschild ISCO: r_isco = 6GM/c² (already in relativity, keep here for convenience).
 pub fn schwarzschild_isco_radius(mass_kg: f64) -> Option<f64> {
-    let g = 6.67430e-11;
-    let c = 299_792_458.0;
+    let g = crate::constants::G;
+    let c = crate::constants::C;
     if !mass_kg.is_finite() || mass_kg <= 0.0 {
         return None;
     }

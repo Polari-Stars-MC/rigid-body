@@ -1,12 +1,12 @@
-//! Ernst Mach —— 贡献目录与公式实现。
+//! Ernst Mach — contribution catalogue and formula implementations.
 //!
-//! 本文件收录该科学家的里程碑式贡献,并承载其名下的公式实现
-//! (从原 `mps-formula` 域模块迁移而来;实现在此,域模块仅作
-//! `pub use` 重导出以保持 FFI/ABI 不变)。不引入 Rapier / `WorldHandle`。
+//! This file collects this scientist's milestone contributions and hosts the formula implementations under their name
+//! (migrated from the original `mps-formula` domain modules; the implementations live here, and the domain modules only
+//! re-export them with `pub use` so the FFI/ABI is unchanged). It does not touch Rapier / `WorldHandle`.
 
 use super::ScientistRecord;
 
-/// 本科学家的贡献记录。
+/// Contribution record of this scientist.
 #[allow(dead_code)]
 pub const SCIENTIST: ScientistRecord = ScientistRecord {
     id: "ernst_mach",
@@ -19,7 +19,7 @@ pub const SCIENTIST: ScientistRecord = ScientistRecord {
     key_constants: "Ma",
 };
 
-/// 该科学家名下的公式实现 (从各域模块迁移而来)。
+/// Formula implementations under this scientist's name (migrated from the domain modules).
 pub mod formulas {
     use crate::math::*;
 
@@ -29,7 +29,7 @@ pub mod formulas {
         if !finite_positive(mach_number) || mach_number < 1.0 {
             return None;
         }
-        Some((1.0 / mach_number).asin())
+        Some(crate::math::clamp_unit(1.0 / mach_number).asin())
     }
 
     /// Mach number (simple): Ma = v / c.
@@ -93,7 +93,7 @@ pub mod formulas {
             let c2t = (2.0 * theta).cos();
             (2.0 / theta.tan()) * (m2 * s * s - 1.0) / (m2 * (g + c2t) + 2.0) - tan_delta
         };
-        let mu = (1.0 / m).asin();
+        let mu = crate::math::clamp_unit(1.0 / m).asin();
         let mut lo = mu;
         let mut hi = std::f64::consts::FRAC_PI_2 * 0.999_999;
         let sign_lo = eval(lo).signum();

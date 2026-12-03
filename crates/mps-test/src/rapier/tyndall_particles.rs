@@ -1,13 +1,13 @@
-//! 粒子云 → 体积散射的耦合测试。
+//! Coupling tests from particle cloud to volumetric scattering.
 //!
-//! 关键断言：
+//! Key assertions:
 //!
-//! * Poly6 核归一化正确、紧支撑（`r >= h` 时为 0）
-//! * 核加权数密度随粒子聚集而升高
-//! * SPH 质量密度 → 数密度的换算自洽
-//! * 沿视线穿过粒子云的积分随粒子增多而增大、随消光而饱和
-//! * 方向必须归一化（否则积分长度失真）
-//! * 包围盒正确
+//! * the Poly6 kernel is normalized correctly and compactly supported (0 for `r >= h`)
+//! * kernel-weighted number density rises as particles cluster
+//! * the SPH mass-density → number-density conversion is self-consistent
+//! * the integral along a view ray through the cloud grows with particle count and saturates with extinction
+//! * the direction must be normalized (otherwise the integration length is distorted)
+//! * the bounding box is correct
 
 use mps_formula::tyndall_particles::{
     ParticleOptics, UniformGrid, inscatter_through_particles,
@@ -20,13 +20,13 @@ const EPS: f64 = 1e-12;
 #[test]
 fn poly6_is_compact_supported() {
     let h = 1.0;
-    // r = 0 时取最大值。
+    // Maximum at r = 0.
     let w0 = poly6_kernel(0.0, h).unwrap();
     assert!(w0 > 0.0);
-    // r 增大时单调递减。
+    // Monotonically decreasing as r grows.
     let w_half = poly6_kernel(0.5, h).unwrap();
     assert!(w0 > w_half, "kernel must decrease: {w0} vs {w_half}");
-    // r >= h 时严格为 0（紧支撑）。
+    // Exactly 0 for r >= h (compact support).
     assert_eq!(poly6_kernel(1.0, h).unwrap(), 0.0);
     assert_eq!(poly6_kernel(2.0, h).unwrap(), 0.0);
 }
@@ -52,7 +52,7 @@ fn poly6_rejects_invalid_arguments() {
     assert!(poly6_kernel(0.5, f64::INFINITY).is_none());
 }
 
-/// 数密度随粒子聚集单调升高。
+/// Number density rises monotonically as particles cluster.
 #[test]
 fn density_grows_with_particle_count() {
     let h = 1.0;
@@ -73,7 +73,7 @@ fn density_grows_with_particle_count() {
     );
 }
 
-/// 超出核半径的粒子不贡献。
+/// Particles beyond the kernel radius contribute nothing.
 #[test]
 fn density_ignores_distant_particles() {
     let h = 1.0;
@@ -92,17 +92,17 @@ fn density_rejects_invalid_input() {
     assert!(sample_number_density(&positions, [0.0, 0.0, 0.0], 0.0).is_none());
     assert!(sample_number_density(&positions, [0.0, 0.0, 0.0], -1.0).is_none());
     assert!(sample_number_density(&positions, [f64::NAN, 0.0, 0.0], 1.0).is_none());
-    // 非有限的粒子被跳过而不是整体失败。
+    // Non-finite particles are skipped instead of failing the whole call.
     let dirty = vec![[f64::NAN, 0.0, 0.0], [0.1, 0.0, 0.0]];
     assert!(sample_number_density(&dirty, [0.0, 0.0, 0.0], 1.0).is_some());
 }
 
-/// SPH 质量密度 → 数密度：`n = ρ/m`。
+/// SPH mass density → number density: `n = ρ/m`.
 #[test]
 fn mass_density_conversion() {
     let n = number_density_from_mass_density(1000.0, 0.001).unwrap();
     assert!((n - 1e6).abs() / 1e6 < EPS);
-    // 质量翻倍 → 数密度减半（同样质量密度下粒子更少）。
+    // Doubling the mass halves the number density (fewer particles at the same mass density).
     let n2 = number_density_from_mass_density(1000.0, 0.002).unwrap();
     assert!((n2 * 2.0 - n).abs() / n < EPS);
 }
@@ -115,7 +115,7 @@ fn mass_density_conversion_rejects_invalid() {
     assert!(number_density_from_mass_density(f64::NAN, 0.001).is_none());
 }
 
-/// 光学参数校验：散射不能超过消光。
+/// Optical parameter validation: scattering cannot exceed extinction.
 #[test]
 fn particle_optics_validation() {
     let good = ParticleOptics {
@@ -140,7 +140,7 @@ fn particle_optics_validation() {
     assert!(!bad_mass.is_valid());
 }
 
-/// 沿视线穿过粒子云：粒子越多，散射越强。
+/// Along a view ray through the cloud: more particles mean stronger scattering.
 #[test]
 fn inscatter_grows_with_particle_count() {
     let optics = ParticleOptics {
@@ -152,9 +152,9 @@ fn inscatter_grows_with_particle_count() {
     let direction = [1.0, 0.0, 0.0];
     let h = 0.8;
 
-    // 稀疏：沿 X 轴几个粒子。
+    // Sparse: a few particles along the X axis.
     let sparse: Vec<[f64; 3]> = (0..5).map(|i| [i as f64 * 0.5 - 1.0, 0.0, 0.0]).collect();
-    // 密集：同样的位置但每个点周围加一圈。
+    // Dense: the same positions plus a ring of particles around each one.
     let mut dense = sparse.clone();
     for i in 0..5 {
         let x = i as f64 * 0.5 - 1.0;
@@ -177,7 +177,7 @@ fn inscatter_grows_with_particle_count() {
     );
 }
 
-/// 视线不穿过粒子云时亮度为 0。
+/// Brightness is 0 when the view ray misses the cloud.
 #[test]
 fn inscatter_is_zero_when_ray_misses_the_cloud() {
     let optics = ParticleOptics {
@@ -185,7 +185,7 @@ fn inscatter_is_zero_when_ray_misses_the_cloud() {
         sigma_ext: 1e-12,
         mass: 1e-6,
     };
-    // 粒子云在原点附近，视线在 y = 100 处平行走过。
+    // The cloud sits near the origin and the view ray passes by at y = 100.
     let cloud = vec![[0.0, 0.0, 0.0], [0.2, 0.0, 0.0]];
     let l = inscatter_through_particles(
         &cloud,
@@ -202,7 +202,7 @@ fn inscatter_is_zero_when_ray_misses_the_cloud() {
     assert_eq!(l, 0.0, "a ray far from the cloud must see nothing");
 }
 
-/// 强消光下亮度饱和（远处段落被挡住）。
+/// Brightness saturates under strong extinction (far segments are blocked).
 #[test]
 fn inscatter_saturates_with_high_extinction() {
     let positions: Vec<[f64; 3]> = (0..40).map(|i| [i as f64 * 0.1, 0.0, 0.0]).collect();
@@ -226,7 +226,7 @@ fn inscatter_saturates_with_high_extinction() {
     let l_high =
         inscatter_through_particles(&positions, high, origin, direction, 6.0, 0.6, 1.0, 1.0, 128)
             .unwrap();
-    // 高消光时靠前的段落就吃掉了全部预算，总亮度不会随消光系数线性增长。
+    // With high extinction the near segments consume the whole budget, so total brightness does not grow linearly with the extinction coefficient.
     assert!(l_low > 0.0 && l_high > 0.0);
     assert!(
         l_high < l_low * 100.0,
@@ -234,7 +234,7 @@ fn inscatter_saturates_with_high_extinction() {
     );
 }
 
-/// 方向必须归一化 —— 否则物理长度错了，直接拒绝。
+/// The direction must be normalized - otherwise the physical length is wrong, so it is rejected outright.
 #[test]
 fn inscatter_rejects_unnormalised_direction() {
     let optics = ParticleOptics {
@@ -247,7 +247,7 @@ fn inscatter_rejects_unnormalised_direction() {
         &cloud,
         optics,
         [0.0, 0.0, 0.0],
-        [2.0, 0.0, 0.0], // 未归一化
+        [2.0, 0.0, 0.0], // not normalized
         1.0,
         0.5,
         1.0,
@@ -270,11 +270,11 @@ fn inscatter_rejects_invalid_arguments() {
 
     // steps = 0
     assert!(inscatter_through_particles(&cloud, optics, o, d, 1.0, 0.5, 1.0, 1.0, 0).is_none());
-    // 负长度
+    // Negative length
     assert!(inscatter_through_particles(&cloud, optics, o, d, -1.0, 0.5, 1.0, 1.0, 8).is_none());
-    // 非法 h
+    // Invalid h
     assert!(inscatter_through_particles(&cloud, optics, o, d, 1.0, 0.0, 1.0, 1.0, 8).is_none());
-    // 非法光学参数
+    // Invalid optical parameters
     let bad = ParticleOptics {
         sigma_sca: 2e-12,
         sigma_ext: 1e-12,
@@ -283,7 +283,7 @@ fn inscatter_rejects_invalid_arguments() {
     assert!(inscatter_through_particles(&cloud, bad, o, d, 1.0, 0.5, 1.0, 1.0, 8).is_none());
 }
 
-/// 空粒子云 → 亮度 0（不是错误）。
+/// Empty particle cloud → brightness 0 (not an error).
 #[test]
 fn inscatter_is_zero_for_empty_cloud() {
     let optics = ParticleOptics {
@@ -318,13 +318,13 @@ fn bounds_enclose_the_cloud() {
 fn bounds_reject_empty_or_all_invalid() {
     assert!(particle_cloud_bounds(&[]).is_none());
     assert!(particle_cloud_bounds(&[[f64::NAN, 0.0, 0.0]]).is_none());
-    // 部分有效时用有效的那些。
+    // When only some are valid, use the valid ones.
     let mixed = vec![[f64::NAN, 0.0, 0.0], [1.0, 1.0, 1.0]];
     let (min, _) = particle_cloud_bounds(&mixed).unwrap();
     assert_eq!(min, [1.0, 1.0, 1.0]);
 }
 
-// ── 场景层：从 WorldHandle 读真实粒子（tyndall_scene.rs）────────────────────
+// ── Scene layer: read real particles from a WorldHandle (tyndall_scene.rs) ────────────────────
 
 use mps_core::rapier::error::{ERR_NOT_FOUND, last_error_code};
 use mps_core::rapier::ffi::{Bool, Vec3, WorldHandle};
@@ -344,7 +344,7 @@ fn make_world() -> *mut WorldHandle {
     })
 }
 
-/// 建一个沿 X 轴排布的小烟柱。
+/// Build a small smoke column laid out along the X axis.
 fn make_smoke(world: *mut WorldHandle, count: u32) -> u32 {
     let id = fluid_create(world, 0.0, 0.0, 0.0, 0.8, 2000.0, 1000.0, 0.1, 0.0);
     assert_ne!(id, u32::MAX, "fluid_create failed");
@@ -363,26 +363,26 @@ fn source_abi_version_matches_define() {
     assert_eq!(TYNDALL_SOURCE_GRANULAR, 1);
 }
 
-/// 先探数量、再按容量读取 —— 与 `granular_read_particles` 同约定。
+/// Probe the count first, then read up to capacity - same convention as `granular_read_particles`.
 #[test]
 fn collect_particles_probes_then_reads() {
     let world = make_world();
     let id = make_smoke(world, 5);
 
-    // 探数量：out 为 null。
+    // Probe the count: out is null.
     let total = tyndall_collect_particles(world, TYNDALL_SOURCE_FLUID, id, std::ptr::null_mut(), 0);
     assert_eq!(total, 5);
 
-    // 按容量读取。
+    // Read up to capacity.
     let mut buf = vec![Vec3::default(); 5];
     let n = tyndall_collect_particles(world, TYNDALL_SOURCE_FLUID, id, buf.as_mut_ptr(), 5);
     assert_eq!(n, 5);
-    // 位置应该是 0, 0.4, 0.8, ...
+    // The positions should be 0, 0.4, 0.8, ...
     assert!((buf[0].x - 0.0).abs() < 1e-12);
     assert!((buf[1].x - 0.4).abs() < 1e-12);
     assert!((buf[4].x - 1.6).abs() < 1e-12);
 
-    // 容量不足时只写前 capacity 个，但仍返回总数。
+    // With insufficient capacity only the first capacity entries are written, but the total count is still returned.
     let mut small = vec![Vec3::default(); 2];
     let n2 = tyndall_collect_particles(world, TYNDALL_SOURCE_FLUID, id, small.as_mut_ptr(), 2);
     assert_eq!(n2, 5, "must report the total, not the copied count");
@@ -415,7 +415,7 @@ fn collect_particles_rejects_bad_source_and_id() {
     world_destroy(world);
 }
 
-/// 端到端：从真实流体粒子算出的散射亮度 > 0，且比空场景大。
+/// End to end: the scattering brightness computed from real fluid particles is > 0 and larger than for an empty scene.
 #[test]
 fn inscatter_from_world_end_to_end() {
     let world = make_world();
@@ -436,8 +436,8 @@ fn inscatter_from_world_end_to_end() {
             y: 0.0,
             z: 0.0,
         },
-        12.0,  // 长度
-        0.8,   // 核半径
+        12.0,  // length
+        0.8,   // kernel radius
         1e-12, // sigma_sca
         1e-12, // sigma_ext
         1.0,   // phase
@@ -451,7 +451,7 @@ fn inscatter_from_world_end_to_end() {
     world_destroy(world);
 }
 
-/// 方向未归一化必须被拒绝（否则积分长度失真）。
+/// A non-normalized direction must be rejected (otherwise the integration length is distorted).
 #[test]
 fn inscatter_from_world_rejects_unnormalised_direction() {
     let world = make_world();
@@ -471,7 +471,7 @@ fn inscatter_from_world_rejects_unnormalised_direction() {
             x: 3.0,
             y: 0.0,
             z: 0.0,
-        }, // 未归一化
+        }, // not normalized
         5.0,
         0.8,
         1e-12,
@@ -487,7 +487,7 @@ fn inscatter_from_world_rejects_unnormalised_direction() {
     world_destroy(world);
 }
 
-/// 数密度查询：粒子所在处的密度应高于远处。
+/// Number-density query: the density where the particles are should be higher than far away.
 #[test]
 fn density_from_world_is_higher_near_particles() {
     let world = make_world();
@@ -531,7 +531,7 @@ fn density_from_world_is_higher_near_particles() {
     world_destroy(world);
 }
 
-/// 包围盒覆盖所有粒子。
+/// The bounding box covers all particles.
 #[test]
 fn bounds_from_world_covers_the_cloud() {
     let world = make_world();
@@ -543,27 +543,27 @@ fn bounds_from_world_covers_the_cloud() {
         tyndall_bounds_from_world(world, TYNDALL_SOURCE_FLUID, id, &mut min, &mut max),
         Bool::TRUE
     );
-    // 粒子 x = 0, 0.4, 0.8, 1.2, 1.6
+    // Particles at x = 0, 0.4, 0.8, 1.2, 1.6
     assert!((min.x - 0.0).abs() < 1e-12, "min.x = {}", min.x);
     assert!((max.x - 1.6).abs() < 1e-12, "max.x = {}", max.x);
 
     world_destroy(world);
 }
-// ── 空间加速：均匀网格───────────────────────────────────────────
+// ── Spatial acceleration: uniform grid───────────────────────────────────────────
 
-/// 网格查询必须与朴素查询**逐位相同** —— 这是加速版可信的唯一前提。
+/// The grid query must be **bit-identical** to the naive query - the only premise that makes the accelerated version trustworthy.
 #[test]
 fn grid_density_matches_brute_force() {
     let h = 0.8;
-    // 造一团不均匀的粒子：一部分密集、一部分稀疏、一部分超出核半径。
+    // Build an uneven cloud: part dense, part sparse, part beyond the kernel radius.
     let mut positions: Vec<[f64; 3]> = Vec::new();
     for i in 0..30 {
-        positions.push([i as f64 * 0.05, 0.0, 0.0]); // 密集
+        positions.push([i as f64 * 0.05, 0.0, 0.0]); // dense
     }
     for i in 0..10 {
-        positions.push([i as f64 * 1.5, 5.0, 0.0]); // 稀疏
+        positions.push([i as f64 * 1.5, 5.0, 0.0]); // sparse
     }
-    positions.push([100.0, 100.0, 100.0]); // 远离
+    positions.push([100.0, 100.0, 100.0]); // far away
 
     let grid = UniformGrid::build(&positions, h).unwrap();
     assert_eq!(grid.len(), positions.len());
@@ -585,7 +585,7 @@ fn grid_density_matches_brute_force() {
     }
 }
 
-/// 加速版积分必须与朴素版**逐位相同**（同样的物理，只是查询更快）。
+/// The accelerated integral must be **bit-identical** to the naive one (same physics, just faster queries).
 #[test]
 fn accelerated_inscatter_matches_brute_force() {
     let optics = ParticleOptics {
@@ -593,7 +593,7 @@ fn accelerated_inscatter_matches_brute_force() {
         sigma_ext: 2e-2,
         mass: 1e-6,
     };
-    // 超过 GRID_THRESHOLD（64）才会走网格路径。
+    // The grid path is taken only above GRID_THRESHOLD (64).
     let positions: Vec<[f64; 3]> = (0..200).map(|i| [i as f64 * 0.03, 0.0, 0.0]).collect();
     let (o, d, l, h, ph, li, st) = ([-0.5, 0.0, 0.0], [1.0, 0.0, 0.0], 8.0, 0.8, 1.0, 1.0, 64);
 
@@ -608,7 +608,7 @@ fn accelerated_inscatter_matches_brute_force() {
     );
 }
 
-/// 粒子少时自动退化为朴素路径（结果仍一致）。
+/// With few particles it degrades to the naive path automatically (results still agree).
 #[test]
 fn accelerated_falls_back_below_threshold() {
     let optics = ParticleOptics {
@@ -626,21 +626,21 @@ fn accelerated_falls_back_below_threshold() {
 
 #[test]
 fn grid_handles_degenerate_input() {
-    // 空粒子云。
+    // Empty particle cloud.
     let g = UniformGrid::build(&[], 0.8).unwrap();
     assert!(g.is_empty());
     assert_eq!(g.len(), 0);
     assert_eq!(g.number_density([0.0; 3], 0.8).unwrap(), 0.0);
 
-    // 非法核半径。
+    // Invalid kernel radius.
     assert!(UniformGrid::build(&[[0.0; 3]], 0.0).is_none());
     assert!(UniformGrid::build(&[[0.0; 3]], -1.0).is_none());
 
-    // 非有限粒子被跳过。
+    // Non-finite particles are skipped.
     let g = UniformGrid::build(&[[f64::NAN, 0.0, 0.0], [0.1, 0.0, 0.0]], 0.8).unwrap();
     assert_eq!(g.len(), 1, "the NaN particle must be skipped");
 
-    // 查询时核半径必须与建网格时一致。
+    // The kernel radius at query time must match the one used to build the grid.
     let g = UniformGrid::build(&[[0.0; 3]], 0.8).unwrap();
     assert!(
         g.number_density([0.0; 3], 0.4).is_none(),
@@ -648,11 +648,11 @@ fn grid_handles_degenerate_input() {
     );
 }
 
-/// 网格的格子数应远小于粒子数（对一团紧凑的粒子云）。
+/// The grid's cell count should be far below the particle count (for a compact cloud).
 #[test]
 fn grid_compacts_a_dense_cloud() {
     let h = 0.5;
-    // 1000 个粒子挤在 1m³ 内 => 格子数应该是个位到几十。
+    // 1000 particles packed into 1 m³ => the cell count should be single digits to a few tens.
     let mut positions = Vec::new();
     for i in 0..10 {
         for j in 0..10 {
@@ -663,7 +663,7 @@ fn grid_compacts_a_dense_cloud() {
     }
     let grid = UniformGrid::build(&positions, h).unwrap();
     assert_eq!(grid.len(), 1000);
-    // cell_size = 0.5，1m³ 跨 2~3 格每轴 => 最多 27 格。
+    // cell_size = 0.5, so 1 m³ spans 2-3 cells per axis => at most 27 cells.
     assert!(
         grid.cell_count() <= 27,
         "dense cloud should collapse into few cells, got {}",

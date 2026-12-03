@@ -1,17 +1,17 @@
-//! `mps_cosmos::offset` 测试 —— P0「相对量才是物理量」的守门。
+//! `mps_cosmos::offset` tests -- the guard for P0, "only relative quantities are physical".
 //!
-//! 三组断言，各自钉一件事：
+//! Three assertion groups, each pinning one thing:
 //!
-//! 1. **零成本**：`Position` / `Offset` 与 `Vector` 同尺寸、同对齐
-//!    （`#[repr(transparent)]`），所以这次重构不改任何数值与内存布局。
-//! 2. **逐位一致**：`Offset::between(a, b)` 与裸 `a - b` 的位模式完全相同；
-//!    整个世界的平移（模拟浮动原点重定心）不改变力律输出。
-//! 3. **类型边界**：`mps_cosmos::gravity` 的每个加速度入口只接收
-//!    `Offset`（纯力律）或 `Position`（逐源求和的 n-body），且不接收
-//!    `Vector`；`celestial_acceleration` 的函数体里不得再出现
-//!    `source.position`（隐式减法）。
+//! 1. **Zero cost**: `Position` / `Offset` have the same size and alignment as `Vector`
+//!    (`#[repr(transparent)]`), so this refactor changes no numeric result and no memory layout.
+//! 2. **Bit-identical**: the bit pattern of `Offset::between(a, b)` is exactly that of a bare `a - b`;
+//!    translating the whole world (simulating a floating-origin recentre) changes no force-law output.
+//! 3. **Type boundary**: every acceleration entry point of `mps_cosmos::gravity` accepts only
+//!    `Offset` (pure force law) or `Position` (per-source n-body sum) and never
+//!    `Vector`; and the body of `celestial_acceleration` must no longer contain
+//!    `source.position` (an implicit subtraction).
 //!
-//! 对应  P0。
+//! Relates to P0.
 
 #[cfg(test)]
 mod tests {
@@ -24,16 +24,16 @@ mod tests {
     use std::fs;
     use std::path::PathBuf;
 
-    // ---------------------------------------------------------------- 零成本
+    // ---------------------------------------------------------------- Zero cost
 
-    /// 两个包装类型必须是 `Vector` 的透明视图：尺寸/对齐一致，P0 才可能
-    /// 「不改数值、不改布局」。
+    /// Both wrapper types must be transparent views of `Vector` (same size/alignment), which is what makes P0
+    /// "no numeric change, no layout change" possible.
     #[test]
     fn wrappers_are_layout_transparent() {
         assert_eq!(
             core::mem::size_of::<Position>(),
             core::mem::size_of::<Vector>(),
-            "Position 必须是 Vector 的透明包装"
+            "Position must be a transparent wrapper around Vector"
         );
         assert_eq!(
             core::mem::align_of::<Position>(),
@@ -49,15 +49,15 @@ mod tests {
         );
     }
 
-    // ------------------------------------------------------------ 逐位一致
+    // ------------------------------------------------------------ Bit-identical
 
-    /// `Offset::between(a, b)` 必须逐位等于 `a - b`（构造顺序、舍入都不变）。
+    /// `Offset::between(a, b)` must be bit-identical to `a - b` (same construction order, same rounding).
     #[test]
     fn offset_between_is_bit_identical_to_raw_subtraction() {
         let samples = [
             (1.0, 2.0, 3.0, 0.5, -1.5, 7.25),
             (7.0e6, -3.1e6, 1.0e-3, 1.0e6, 4.0e6, 2.0e-3),
-            // 2^40 m 平移后的同日心坐标（浮点可精确表示，差值应逐位还原）。
+            // The same heliocentric coordinate after a 2^40 m translation (exactly representable in floating point, so the difference must come back bit for bit).
             (
                 1.099_511_627_776e12 + 7.0e6,
                 1.0,
@@ -72,13 +72,13 @@ mod tests {
             let b = Position::new(bx, by, bz);
             let d = Offset::between(a, b).to_vector();
             let raw = a.to_vector() - b.to_vector();
-            assert_eq!(d.x.to_bits(), raw.x.to_bits(), "x 位不一致");
-            assert_eq!(d.y.to_bits(), raw.y.to_bits(), "y 位不一致");
-            assert_eq!(d.z.to_bits(), raw.z.to_bits(), "z 位不一致");
+            assert_eq!(d.x.to_bits(), raw.x.to_bits(), "x bits differ");
+            assert_eq!(d.y.to_bits(), raw.y.to_bits(), "y bits differ");
+            assert_eq!(d.z.to_bits(), raw.z.to_bits(), "z bits differ");
         }
     }
 
-    /// 位移的算术（加法、取反、标量乘除）与裸 `Vector` 运算逐位一致。
+    /// Offset arithmetic (add, negate, scalar multiply/divide) is bit-identical to the bare `Vector` operations.
     #[test]
     fn offset_arithmetic_is_bit_identical_to_vector_arithmetic() {
         let a = Offset::new(1.0e6, -2.0e6, 3.0e-3);
@@ -101,7 +101,7 @@ mod tests {
         assert_eq!(divided.z.to_bits(), (va / 7.0).z.to_bits());
     }
 
-    /// 坐标 round-trip 不得损失任何位（边界转换是 `self.0` / `Self(v)`）。
+    /// A coordinate round trip must not lose a single bit (the boundary conversion is `self.0` / `Self(v)`).
     #[test]
     fn position_roundtrip_preserves_bits() {
         let v = Vector::new(1.099_511_627_776e12, -3.3e-9, 7.25);
@@ -111,7 +111,7 @@ mod tests {
         assert_eq!(back.z.to_bits(), v.z.to_bits());
     }
 
-    /// 位移方向约定：`probe.separation_from(source)` = probe - source。
+    /// Offset direction convention: `probe.separation_from(source)` = probe - source.
     #[test]
     fn separation_points_from_source_to_probe() {
         let probe = Position::new(3.0, 0.0, 0.0);
@@ -119,15 +119,15 @@ mod tests {
         let d = probe.separation_from(source);
         assert_eq!(d.xyz(), (2.0, 0.0, 0.0));
         assert_eq!(probe.distance_to(source), 2.0);
-        // 反向即取负。
+        // The reverse is the negation.
         assert_eq!((-d).xyz(), (-2.0, 0.0, 0.0));
     }
 
-    /// 核心行为断言：**整个世界平移后，力律输出逐位不变**。
+    /// The core behavioural assertion: **after translating the whole world, the force-law output is bit-identical**.
     ///
-    /// 这是浮动原点（`CosmosWorld::recenter`）成立的前提。平移量取 `2^40 m`
-    /// （约 1.1e12 m，1 AU 的 7 倍）：`7e6 + 2^40` 在 f64 里仍可精确表示，
-    /// 故减法能逐位还原原始位移——这才让「逐位」这个词有意义。
+    /// That is the premise behind the floating origin (`CosmosWorld::recenter`). The translation is `2^40 m`
+    /// (~1.1e12 m, seven times 1 AU): `7e6 + 2^40` is still exactly representable in f64,
+    /// so the subtraction recovers the original offset bit for bit -- which is what makes the word "bit-identical" meaningful.
     #[test]
     fn gravity_is_bit_identical_under_world_translation() {
         let earth = get_celestial_body(CelestialBodyId::Earth);
@@ -142,12 +142,24 @@ mod tests {
         let probe = Position::from_vector(local + Vector::new(shift, -shift, 0.5 * shift));
         let a1 = celestial_acceleration(source.offset_to(probe), &source);
 
-        assert_eq!(a0.x.to_bits(), a1.x.to_bits(), "平移后 x 分量变了");
-        assert_eq!(a0.y.to_bits(), a1.y.to_bits(), "平移后 y 分量变了");
-        assert_eq!(a0.z.to_bits(), a1.z.to_bits(), "平移后 z 分量变了");
+        assert_eq!(
+            a0.x.to_bits(),
+            a1.x.to_bits(),
+            "the x component changed after the translation"
+        );
+        assert_eq!(
+            a0.y.to_bits(),
+            a1.y.to_bits(),
+            "the y component changed after the translation"
+        );
+        assert_eq!(
+            a0.z.to_bits(),
+            a1.z.to_bits(),
+            "the z component changed after the translation"
+        );
     }
 
-    /// n-body 逐源求和同样在平移下逐位不变（含不规则质量分布的近场分支）。
+    /// The per-source n-body sum is bit-identical under translation too (including the near-field branch for an irregular mass distribution).
     #[test]
     fn n_body_gravity_is_bit_identical_under_world_translation() {
         let self_h = RigidBodyHandle::from_raw_parts(u32::MAX, u32::MAX);
@@ -180,9 +192,9 @@ mod tests {
         assert_eq!(a0.z.to_bits(), a1.z.to_bits());
     }
 
-    // ------------------------------------------------------------ 类型边界
+    // ------------------------------------------------------------ Type boundary
 
-    /// 源文件定位：`crates/mps-cosmos/src/<file>`。
+    /// Source-file locator: `crates/mps-cosmos/src/<file>`.
     fn cosmos_src(file: &str) -> PathBuf {
         let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         manifest
@@ -192,7 +204,7 @@ mod tests {
             .join(file)
     }
 
-    /// 抽出 `pub fn` 的 `(名字, 签名)`——签名从 `pub fn` 扫到第一个 `{`。
+    /// Extract the `(name, signature)` of every `pub fn` -- the signature runs from `pub fn` to the first `{`.
     fn pub_fn_signatures(src: &str) -> Vec<(String, String)> {
         let mut out = Vec::new();
         let mut rest = src;
@@ -209,10 +221,10 @@ mod tests {
         out
     }
 
-    /// 签名里的**参数表**（括号配平，不含返回类型）。
+    /// The **parameter list** inside a signature (parenthesis-balanced, return type excluded).
     ///
-    /// 只看参数表：`-> Vector` 是合法的（加速度本来就是向量），要拒绝的是
-    /// 「参数里出现裸 `Vector`」。
+    /// Only the parameter list is inspected: `-> Vector` is legal (an acceleration is a vector); what must be rejected is
+    /// a bare `Vector` appearing among the parameters.
     fn params_of(sig: &str) -> &str {
         let Some(open) = sig.find('(') else {
             return "";
@@ -233,7 +245,7 @@ mod tests {
         &sig[open..]
     }
 
-    /// 抽出 `pub fn <name>` 的函数体（花括号配平）。
+    /// Extract the body of `pub fn <name>` (brace-balanced).
     fn fn_body(src: &str, name: &str) -> Option<String> {
         let start = src.find(&format!("pub fn {name}"))?;
         let after = &src[start..];
@@ -257,18 +269,18 @@ mod tests {
         None
     }
 
-    /// **力律不接收绝对坐标。**
+    /// **A force law must not accept absolute coordinates.**
     ///
-    /// 逐条钉住 `gravity.rs` 的五个加速度入口：纯力律取 `Offset`，逐源求和的
-    /// n-body 取 `Position`；任何一条签名里出现裸 `Vector` 都算退化。新增
-    /// 加速度入口时这条扫描会自动把它算进去（名字含 `acceleration`），
-    /// 所以不存在「忘了加进白名单」的漏网。
+    /// It pins the five acceleration entry points of `gravity.rs` one by one: pure force laws take `Offset`, the per-source
+    /// n-body sum takes `Position`; any bare `Vector` in a signature counts as a regression. When a new
+    /// acceleration entry point is added, this scan picks it up automatically (the name contains `acceleration`),
+    /// so there is no way to slip one past by forgetting the whitelist.
     #[test]
     fn no_absolute_position_in_force_laws() {
         let path = cosmos_src("gravity.rs");
-        let src = fs::read_to_string(&path).expect("gravity.rs 必须可读");
+        let src = fs::read_to_string(&path).expect("gravity.rs must be readable");
 
-        // 纯力律：只接收位移。
+        // Pure force law: it takes only an offset.
         for name in [
             "point_mass_acceleration",
             "point_mass_acceleration_softened",
@@ -279,62 +291,62 @@ mod tests {
                 .into_iter()
                 .find(|(n, _)| n == name)
                 .map(|(_, s)| s)
-                .unwrap_or_else(|| panic!("{name} 不存在——入口被改名了？"));
+                .unwrap_or_else(|| panic!("{name} does not exist -- was the entry point renamed?"));
             assert!(
                 sig.contains("Offset"),
-                "{name} 的第一位矢参数必须是 Offset（ P0），实际签名：{sig}"
+                "{name}'s first position argument must be an Offset (P0), actual signature: {sig}"
             );
             assert!(
                 !params_of(&sig).contains("Vector"),
-                "{name} 不得再接收裸 Vector（绝对坐标），实际签名：{sig}"
+                "{name} must not accept a bare Vector (absolute coordinate) any more, actual signature: {sig}"
             );
         }
 
-        // n-body 逐源求和：需要坐标来形成每个源的位移，但只允许 Position。
+        // The per-source n-body sum: it needs coordinates to form each source's offset, but only `Position` is allowed.
         let sig = pub_fn_signatures(&src)
             .into_iter()
             .find(|(n, _)| n == "n_body_acceleration")
             .map(|(_, s)| s)
-            .expect("n_body_acceleration 不存在——入口被改名了？");
+            .expect("n_body_acceleration does not exist -- was the entry point renamed?");
         assert!(
             sig.contains("probe: Position"),
-            "n_body_acceleration 的探针必须是 Position，实际签名：{sig}"
+            "the probe argument of n_body_acceleration must be a Position, actual signature: {sig}"
         );
         assert!(
             !params_of(&sig).contains("Vector"),
-            "n_body_acceleration 不得接收裸 Vector，实际签名：{sig}"
+            "n_body_acceleration must not accept a bare Vector, actual signature: {sig}"
         );
 
-        // 隐式减法必须不存在：相对位移由调用方显式形成。
-        let body = fn_body(&src, "celestial_acceleration").expect("函数体不配对");
+        // The implicit subtraction must be gone: the relative offset is formed explicitly by the caller.
+        let body = fn_body(&src, "celestial_acceleration").expect("unbalanced function body");
         assert!(
             !body.contains("source.position"),
-            "celestial_acceleration 函数体内不得再出现 source.position——\
-             相对位移必须由调用方的 offset_to 形成（ P0）"
+            "the body of celestial_acceleration must no longer contain source.position -- \
+             the relative offset must be formed by the caller's offset_to (P0)"
         );
 
-        // 兜底：新增的 *acceleration* 入口也不能接收裸 Vector。
+        // Fallback: a newly added *acceleration* entry point must not accept a bare Vector either.
         for (name, sig) in pub_fn_signatures(&src) {
             if !name.contains("acceleration") {
                 continue;
             }
             assert!(
                 !params_of(&sig).contains("Vector"),
-                "加速度入口 {name} 接收了裸 Vector：{sig}\n\
-                 坐标请用 Position，位移请用 Offset（ P0）"
+                "the acceleration entry point {name} accepted a bare Vector: {sig}\n\
+                 use Position for coordinates and Offset for offsets (P0)"
             );
         }
     }
 
-    /// 位移类型不得提供「坐标 → 位移」的隐式转换。
+    /// The offset type must not offer an implicit "coordinate -> offset" conversion.
     ///
-    /// `impl From<Vector> for Offset` / `From<Position> for Offset` 任意一条
-    /// 出现，就等于把 P0 的类型约束重新打开一个洞：调用方又能把坐标静默当
-    /// 位移传给力律。位移必须显式来自 `Offset::between` 或
-    /// `Offset::from_vector`（后者是文档写明、可 grep 的边界转换）。
+    /// If either `impl From<Vector> for Offset` or `From<Position> for Offset` appears, the type constraint of P0
+    /// has a fresh hole: callers could silently pass a coordinate where a force law expects an offset.
+    /// An offset must come explicitly from `Offset::between` or
+    /// `Offset::from_vector` (the documented, greppable boundary conversion).
     #[test]
     fn offset_has_no_implicit_coordinate_conversions() {
-        let src = fs::read_to_string(cosmos_src("offset.rs")).expect("offset.rs 必须可读");
+        let src = fs::read_to_string(cosmos_src("offset.rs")).expect("offset.rs must be readable");
         for forbidden in [
             "impl From<Vector> for Offset",
             "impl From<Position> for Offset",
@@ -342,7 +354,7 @@ mod tests {
         ] {
             assert!(
                 !src.contains(forbidden),
-                "offset.rs 出现了隐式转换 `{forbidden}`——这会绕过  P0 的类型约束"
+                "offset.rs contains the implicit conversion `{forbidden}` -- that bypasses the type constraint of P0"
             );
         }
     }

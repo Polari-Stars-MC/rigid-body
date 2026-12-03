@@ -1,18 +1,20 @@
-//! J. Willard Gibbs (1839–1903) —— 贡献目录与公式实现。
+//! J. Willard Gibbs (1839–1903) — contribution catalogue and formula implementations.
 //!
-//! 美国物理化学家，统计力学与化学热力学奠基人之一。以其命名 Gibbs
-//! 自由能 G = H − TS = U + PV − TS（等温-等压过程自发性判据），他 1873
-//! 起《关于热力学量之几何表示》等论文系统提出焓 H = U + PV 与吉布斯
-//! 自由能。本文件承载其名下公式实现；原 `mps-formula` 域模块
-//! （`thermodynamics.rs` / `ludwig_boltzmann.rs` 旧错挂）仅 `pub use` 重导出
-//! 以保持 FFI / ABI 不变。不引入 Rapier / `WorldHandle`。
+//! American physical chemist, one of the founders of statistical mechanics and chemical
+//! thermodynamics. The Gibbs free energy G = H − TS = U + PV − TS (the criterion for spontaneity of
+//! an isothermal-isobaric process) is named after him; from 1873 his papers such as "Graphical
+//! Methods in the Thermodynamics of Fluids" systematically introduced enthalpy H = U + PV and the
+//! Gibbs free energy. This file hosts the formula implementations under his name; the original
+//! `mps-formula` domain modules (`thermodynamics.rs` / `ludwig_boltzmann.rs`) only re-export them
+//! with `pub use`, so the FFI / ABI is unchanged. It does not touch Rapier / `WorldHandle`.
 //!
-//! 归属性备注：`gibbs_free_energy` 与 `enthalpy` 之前错挂在
-//! `ludwig_boltzmann::formulas`；本轮迁至本文件后，旧路径改 `pub use` 转发。
+//! Attribution note: `gibbs_free_energy` and `enthalpy` used to be misplaced in
+//! `ludwig_boltzmann::formulas`; after this round's move to this file the old path forwards through
+//! `pub use`.
 
 use super::ScientistRecord;
 
-/// 本科学家的贡献记录。
+/// Contribution record of this scientist.
 #[allow(dead_code)]
 pub const SCIENTIST: ScientistRecord = ScientistRecord {
     id: "willard_gibbs",
@@ -25,14 +27,15 @@ pub const SCIENTIST: ScientistRecord = ScientistRecord {
     key_constants: "G=H-TS",
 };
 
-/// 该科学家名下的公式实现（从各域模块迁移而来）。
+/// Formulas attributed to this scientist (kept here as `pub use` forwards or as the
+/// single implementation when no topical module owns the law yet).
 pub mod formulas {
     fn finite_5(a: f64, b: f64, c: f64, d: f64, e: f64) -> bool {
         a.is_finite() && b.is_finite() && c.is_finite() && d.is_finite() && e.is_finite()
     }
 
     /// Enthalpy: H = U + PV
-    /// Gibbs 1873 系统提出的等压热函；后人在 20 世纪将其命名为 "enthalpy"。
+    /// The isobaric heat function Gibbs introduced systematically in 1873; later generations named it "enthalpy" in the 20th century.
     pub fn enthalpy(internal_energy: f64, pressure: f64, volume: f64) -> Option<f64> {
         if !finite_5(internal_energy, pressure, volume, 0.0, 0.0) {
             return None;
@@ -41,7 +44,7 @@ pub mod formulas {
     }
 
     /// Gibbs free energy: G = H - TS = U + PV - TS
-    /// 等温-等压过程自发性判据；`temperature` 必须 ≥ 0。
+    /// The spontaneity criterion for an isothermal-isobaric process; `temperature` must be ≥ 0.
     pub fn gibbs_free_energy(
         internal_energy: f64,
         pressure: f64,

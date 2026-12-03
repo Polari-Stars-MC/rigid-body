@@ -1672,7 +1672,7 @@ mod tests {
         world_destroy(std::ptr::null_mut());
     }
 
-    // ── 通用属性通道：rigid_body 批（ 第三个模块） ────────────────────
+    // ── Generic property channel: rigid_body batch (third module) ────────────────────
 
     use mps_core::rapier::rigid_body::{
         RIGID_BODY_PARAM_ENABLE_CCD, RIGID_BODY_PARAM_ENABLED, RIGID_BODY_PARAM_WAKE_UP,
@@ -1790,7 +1790,7 @@ mod tests {
         world_destroy(world);
     }
 
-    // ── 向量 + 可选开关通道 ──────────────────────────────────────
+    // ── Vector + optional toggle channel ──────────────────────────────────────
 
     use mps_core::rapier::rigid_body::{
         RIGID_BODY_VEC3_ADD_FORCE, RIGID_BODY_VEC3_ADD_TORQUE, RIGID_BODY_VEC3_APPLY_IMPULSE,

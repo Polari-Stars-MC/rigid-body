@@ -1,3 +1,5 @@
+use crate::rapier::ffi::types::{world_mut, world_ref};
+
 use std::slice;
 
 use rayon::prelude::*;
@@ -16,11 +18,12 @@ use crate::rapier::ffi::{
     voxel_collider_mode_from_raw,
 };
 
-/// Minecraft 维度允许的最大高度（4064 格 = 254 个 section）。
-/// 地形体素网格是 16 × 世界高度 × 16，格子上限按世界最高取，不再按老版本的 256 格卡。
+/// Maximum height allowed by a Minecraft dimension (4064 blocks = 254 sections).
+/// The terrain voxel grid is 16 × world height × 16, so the cell cap follows the world
+/// height instead of sticking to the old 256-block limit.
 pub const MC_MAX_WORLD_HEIGHT: usize = 4064;
 pub const MAX_VOXEL_CELLS: usize = 16 * MC_MAX_WORLD_HEIGHT * 16; // 1_040_384
-/// 复合碰撞体的盒数上限：跟着世界高度一起放大（原 10 万是按 384 格世界定的）。
+/// Part-count cap for a compound collider: it scales with the world height too (the old 100k was sized for a 384-block world).
 pub const MAX_COMPOUND_PARTS: usize = 1_000_000;
 const MAX_SURFACE_VERTICES: usize = 1_000_000;
 const MAX_SURFACE_TRIANGLES: usize = 500_000;
@@ -1637,11 +1640,10 @@ pub extern "C" fn collider_voxel_cell_at_point(
     out_block: *mut VoxelCoord,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
-        let _query_lock = world.inner.query_lock.read();
         if !vec3_finite(point) {
             set_error(ERR_INVALID_ARGUMENT, "invalid point");
             return Bool::FALSE;
@@ -1717,14 +1719,13 @@ pub extern "C" fn collider_voxel_read_cell(
     out_solid: *mut u8,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             if let Some(out) = unsafe { out_solid.as_mut() } {
                 *out = 0;
             }
             return Bool::FALSE;
         };
-        let _query_lock = world.inner.query_lock.read();
 
         let Some(cache) = world.inner.voxel_grids.get(&collider) else {
             set_error(ERR_UNSUPPORTED, "collider is not a voxel collider");
@@ -1770,7 +1771,7 @@ pub extern "C" fn collider_voxel_edit(
     solid: i32,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -1838,10 +1839,9 @@ pub extern "C" fn collider_voxel_edit(
             Some(builder) => {
                 let collider_handle = unpack_collider_handle(handle);
                 if let Some(collider) = world.inner.colliders.get_mut(collider_handle) {
-                    // rapier 0.36 移除了 SharedShape::wrap(Arc<dyn Shape>)；
-                    // SharedShape::new 接受任意 impl Shape，Box<dyn Shape> 满足它。
-                    // rapier 0.36 移除了 SharedShape::wrap(Arc<dyn Shape>)：
-                    // 直接 clone 建好的 collider 自己的 SharedShape（Arc 共享，无拷贝）。
+                    // rapier 0.36 removed SharedShape::wrap(Arc<dyn Shape>);
+                    // SharedShape::new accepts any impl Shape, and Box<dyn Shape> satisfies it.
+                    // So clone the built collider's own SharedShape directly (Arc sharing, no copy).
                     collider.set_shape(builder.shape.clone());
                     Bool::TRUE
                 } else {
@@ -1898,7 +1898,7 @@ pub extern "C" fn collider_set_voxels(
     mesh_voxel_limit: u32,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
@@ -1956,10 +1956,9 @@ pub extern "C" fn collider_set_voxels(
             Some(builder) => {
                 let collider_handle = unpack_collider_handle(handle);
                 if let Some(collider) = world.inner.colliders.get_mut(collider_handle) {
-                    // rapier 0.36 移除了 SharedShape::wrap(Arc<dyn Shape>)；
-                    // SharedShape::new 接受任意 impl Shape，Box<dyn Shape> 满足它。
-                    // rapier 0.36 移除了 SharedShape::wrap(Arc<dyn Shape>)：
-                    // 直接 clone 建好的 collider 自己的 SharedShape（Arc 共享，无拷贝）。
+                    // rapier 0.36 removed SharedShape::wrap(Arc<dyn Shape>);
+                    // SharedShape::new accepts any impl Shape, and Box<dyn Shape> satisfies it.
+                    // So clone the built collider's own SharedShape directly (Arc sharing, no copy).
                     collider.set_shape(builder.shape.clone());
                     // Keep the cache in sync so later single-cell edits work.
                     world
@@ -2036,11 +2035,10 @@ pub extern "C" fn collider_voxel_ray_pick(
     out_block: *mut VoxelCoord,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
-        let _query_lock = world.inner.query_lock.read();
         if !vec3_finite(origin) || !vec3_finite(direction) || !max_toi.is_finite() || max_toi < 0.0
         {
             set_error(ERR_INVALID_ARGUMENT, "invalid ray parameters");

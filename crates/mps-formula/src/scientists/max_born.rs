@@ -1,10 +1,10 @@
-//! Max Born —— 贡献目录与公式实现。
+//! Max Born — contribution catalogue and formula implementations.
 //!
-//! 玻恩定则（波函数概率诠释）为代表公式。不引入 Rapier / `WorldHandle`。
+//! The Born rule (the probabilistic interpretation of the wavefunction) is the representative formula. It does not touch Rapier / `WorldHandle`.
 
 use super::ScientistRecord;
 
-/// 本科学家的贡献记录。
+/// Contribution record of this scientist.
 #[allow(dead_code)]
 pub const SCIENTIST: ScientistRecord = ScientistRecord {
     id: "max_born",
@@ -17,7 +17,7 @@ pub const SCIENTIST: ScientistRecord = ScientistRecord {
     key_constants: "|ψ|² probability density",
 };
 
-/// 该科学家名下的公式实现。
+/// Formula implementations under this scientist's name.
 pub mod formulas {
     use crate::math::finite;
 

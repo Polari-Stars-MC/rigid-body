@@ -1,27 +1,27 @@
-//! 大气阻力 / 终端速度物理语义测试。
+//! Atmospheric drag / terminal-velocity physics semantics test.
 //!
-//! 引擎的大气模型（`mps-cosmos::perturbation`）：
-//! - 密度：`ρ(h) = surface_density · exp(-h / scale_height)`
-//!   （`spaceflight::atmospheric_density_scale_height`，参考高度取表面）；
-//! - 阻力：**平方律** `a = -½·ρ·|v_rel|·Cd·A/m · v_rel`，`v_rel = v - ω×r`。
+//! The engine's atmosphere model (`mps-cosmos::perturbation`):
+//! - density: `rho(h) = surface_density * exp(-h / scale_height)`
+//!   (`spaceflight::atmospheric_density_scale_height`, reference altitude taken at the surface);
+//! - drag: a **quadratic law** `a = -0.5*rho*|v_rel|*Cd*A/m * v_rel` with `v_rel = v - omega x r`.
 //!
-//! 三个钉子（全部用 `Box::leak` 的自定义中心天体控制大气参数）：
-//! 1. 终端速度量级：低空（密度近似随高度缓变的层内）自由落体的稳态速度
-//!    `v_t = sqrt(2·m·g / (ρ·Cd·A))` 与世界模拟实测一致（容差 10%）；
-//! 2. 阻力加速度方向：纯阻力（无引力）下速度只衰减不反向——速率单调下降、
-//!    方向与初速度保持一致（静止大气下阻力严格反平行于速度）；
-//! 3. 衰减律：等密度层（scale_height→∞）内平方律给出
-//!    `d|v|/dt = -k·v²`，即 **1/|v| 随时间线性增长**，斜率恰为
-//!    `k = ½·ρ·Cd·A/m`（线性回归断言）。注：`ln|v|` 线性（指数律）是
-//!    *线性*阻力 `dv/dt = -k·v` 的特征；本引擎是平方律，故钉 1/v 斜率。
+//! Three pins (all use a custom central body from `Box::leak` to control the atmosphere parameters):
+//! 1. terminal-velocity magnitude: the steady-state speed of low-altitude free fall (a layer whose density varies slowly with altitude)
+//!    `v_t = sqrt(2*m*g / (rho*Cd*A))` agrees with the simulated world (10% tolerance);
+//! 2. drag acceleration direction: with pure drag (no gravity) the velocity only decays and never reverses -- the speed decreases
+//!    monotonically and the direction stays aligned with the initial velocity (in a static atmosphere drag is strictly antiparallel to velocity);
+//! 3. decay law: inside an isodensity layer (scale_height -> infinity) the quadratic law gives
+//!    `d|v|/dt = -k*v^2`, i.e. **1/|v| grows linearly with time**, with the slope exactly
+//!    `k = 0.5*rho*Cd*A/m` (a least-squares assertion). Note: a linear `ln|v|` (an exponential law) is the signature of
+//!    *linear* drag `dv/dt = -k*v`; this engine is quadratic, hence the 1/v slope pin.
 //!
-//! 复现命令：
+//! Reproduction command:
 //! ```text
 //! cargo test -p mps-test --lib -- drag_terminal_velocity
 //! ```
 //!
-//! 注意：本文件尚未挂入 `crates/mps-test/src/lib.rs`（由主会话统一接入）；
-//! 接入后上述命令即可运行。
+//! Note: this file is not yet wired into `crates/mps-test/src/lib.rs` (the main session hooks it up);
+//! once wired, the command above runs.
 
 #[cfg(test)]
 mod tests {
@@ -43,8 +43,8 @@ mod tests {
         }
     }
 
-    /// 构造一个泄漏到 'static 的自定义中心天体（引擎 API 要求 `&'static`）。
-    /// `rotation_rate = 0` → 静止大气，`v_rel = v`，排除共转项干扰。
+    /// Build a custom central body leaked to 'static (the engine API requires `&'static`).
+    /// `rotation_rate = 0` -> a static atmosphere, `v_rel = v`, excluding the co-rotation term.
     fn leaked_body(surface_density: f64, scale_height: f64) -> &'static CelestialBody {
         Box::leak(Box::new(CelestialBody {
             name: "test-atmosphere-body",
@@ -76,14 +76,14 @@ mod tests {
         }
     }
 
-    /// 钉子 1：终端速度量级。100 kg 球体、Cd=2.2、A=1 m²，从 1000 m 高度
-    /// 静止下落 15 s。平方律终端速度 `v_t = sqrt(2mg/(ρ(h)·Cd·A))`，ρ 用
-    /// 引擎自己的 `atmosphere_density_at` 在当前高度采样。落体过程中高度
-    /// 下降 → 密度上升 → v_t 缓慢下降，准稳态驰豫时间 τ = v_t/g ≈ 2.9 s
-    /// 远小于 v_t 漂移时标，实测稳态速度应贴住当前高度的 v_t（10% 容差）。
+    /// Pin 1: terminal-velocity magnitude. A 100 kg sphere with Cd=2.2 and A=1 m^2 is dropped from rest
+    /// at 1000 m altitude for 15 s. The quadratic terminal velocity is `v_t = sqrt(2mg/(rho(h)*Cd*A))`, with rho sampled from
+    /// the engine's own `atmosphere_density_at` at the current altitude. During the fall the altitude
+    /// drops -> the density rises -> v_t falls slowly; the quasi-steady relaxation time tau = v_t/g ~ 2.9 s is
+    /// far below the v_t drift timescale, so the measured steady-state speed should hug the current-altitude v_t (10% tolerance).
     #[test]
     fn terminal_velocity_matches_quadratic_drag_formula() {
-        let body = leaked_body(1.225, 8_500.0); // 地表密度与 scale height
+        let body = leaked_body(1.225, 8_500.0); // surface density and scale height
         let r_start = EARTH.equatorial_radius + 1_000.0;
         let mut world = CosmosWorld::new(config());
         world.add_celestial(mps_cosmos::gravity::CelestialSource::new(body, 0));
@@ -122,19 +122,19 @@ mod tests {
             "steady fall speed {speed:.3} m/s must match local terminal velocity \
              {v_t:.3} m/s within 10%"
         );
-        // 方向性：应朝向行星中心下落（径向分量向内）。
+        // Direction: it should fall toward the planet centre (the radial component points inward).
         let inward = st.position.normalize().dot(st.velocity);
         assert!(inward < 0.0, "must fall inward, radial speed {inward:.3}");
     }
 
-    /// 钉子 2：纯阻力（无引力源、静止大气）下速度只衰减不反向。
-    /// 阻力严格反平行于速度 → 速率每步严格单调下降，方向恒定（横向分量
-    /// 始终为 0），任何一步速率上升都是方向语义缺陷。
+    /// Pin 2: under pure drag (no gravity source, static atmosphere) the velocity only decays and never reverses.
+    /// Drag is strictly antiparallel to the velocity -> the speed decreases strictly every step and the direction stays constant (the lateral
+    /// component is always 0); any step where the speed rises is a direction-semantics defect.
     #[test]
     fn drag_only_never_accelerates_along_velocity() {
-        let body = leaked_body(1.225, 1.0e9); // scale_height→∞：全程等密度
+        let body = leaked_body(1.225, 1.0e9); // scale_height -> infinity: constant density throughout
         let mut world = CosmosWorld::new(config());
-        world.set_central_body(Some(body)); // 只设中心体取密度，不加引力源
+        world.set_central_body(Some(body)); // set the central body only to get the density, no gravity source
         let sat = world.insert_body(satellite_builder(
             100.0,
             Vector::new(body.equatorial_radius, 0.0, 0.0),
@@ -145,7 +145,7 @@ mod tests {
 
         let mut prev_speed = 300.0;
         for _ in 0..360 {
-            // 6 s：k·v0·t = 0.0135·300·6 ≈ 24 → 速度已衰减 ~90%
+            // 6 s: k*v0*t = 0.0135*300*6 ~ 24 -> the speed has already decayed by ~90%
             assert!(
                 matches!(world.step(DT), StepResult::Stepped(_)),
                 "world must step"
@@ -156,7 +156,7 @@ mod tests {
                 speed < prev_speed,
                 "pure drag must monotonically decrease speed: {prev_speed:.6} -> {speed:.6}"
             );
-            // 方向：静止大气下阻力反平行速度 → 横向分量恒为零。
+            // Direction: in a static atmosphere drag is antiparallel to velocity -> the lateral component stays zero.
             assert!(
                 st.velocity.y.abs() < 1e-9 && st.velocity.z.abs() < 1e-9,
                 "velocity must stay anti-parallel to drag (no lateral growth): {st:?}"
@@ -170,10 +170,10 @@ mod tests {
         );
     }
 
-    /// 钉子 3：等密度层内的衰减律。平方律 `d|v|/dt = -k·|v|²`，
-    /// 解析解 `1/|v| = 1/v0 + k·t`，对 1/|v| 做最小二乘线性回归，
-    /// 斜率应等于 `k = ½·ρ·Cd·A/m`（1% 容差；Verlet + 力每子步重算，
-    /// dt=1/240 时离散误差 ≪ 1%）。
+    /// Pin 3: the decay law inside an isodensity layer. The quadratic law `d|v|/dt = -k*|v|^2` has the
+    /// analytic solution `1/|v| = 1/v0 + k*t`; a least-squares linear regression on 1/|v| should give a
+    /// slope equal to `k = 0.5*rho*Cd*A/m` (1% tolerance; Verlet with the force recomputed every substep at
+    /// dt=1/240 keeps the discretisation error far below 1%).
     #[test]
     fn speed_decay_follows_quadratic_law_inverse_v_linear_in_t() {
         let body = leaked_body(1.225, 1.0e9);
@@ -204,7 +204,7 @@ mod tests {
                 samples.push((t, 1.0 / speed));
             }
         }
-        // 最小二乘斜率。
+        // least-squares slope.
         let n = samples.len() as f64;
         let (sx, sy, sxx, sxy) = samples
             .iter()

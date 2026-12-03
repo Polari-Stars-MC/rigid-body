@@ -88,9 +88,9 @@ mod tests {
         // |Gamma| >= 1 -> None
         assert_eq!(electromagnetism_vswr(1.5, &mut out), Bool::FALSE);
     }
-    // ── CIE 加权积分────────────────────────────────────────────
+    // ── CIE weighted integration────────────────────────────────────────────
 
-    /// 色匹配函数的三输出契约：成功时全部写入，失败时一个都不动。
+    /// Three-output contract of the colour-matching function: on success all are written, on failure none is touched.
     #[test]
     fn cie_color_matching_writes_three_outputs() {
         let (mut x, mut y, mut z) = (0.0f64, 0.0f64, 0.0f64);
@@ -101,13 +101,17 @@ mod tests {
         assert!((y - 1.0).abs() < 0.02, "ȳ(555) = {y}");
         assert!(x > 0.0 && z > 0.0);
 
-        // 非有限波长必须失败且不写。
+        // A non-finite wavelength must fail without writing anything.
         let (mut x2, mut y2, mut z2) = (-1.0f64, -1.0f64, -1.0f64);
         assert_eq!(
             tyndall_cie_color_matching(f64::NAN, &mut x2, &mut y2, &mut z2),
             Bool::FALSE
         );
-        assert_eq!((x2, y2, z2), (-1.0, -1.0, -1.0), "失败时不得写入");
+        assert_eq!(
+            (x2, y2, z2),
+            (-1.0, -1.0, -1.0),
+            "must not write on failure"
+        );
     }
 
     #[test]
@@ -119,13 +123,13 @@ mod tests {
         );
     }
 
-    /// 端到端 ABI：小颗粒烟雾的光柱必须是蓝主导的线性 sRGB。
+    /// End-to-end ABI: the light shaft through fine-particle smoke must be blue-dominant linear sRGB.
     #[test]
     fn inscatter_rgb_uniform_end_to_end() {
         let (mut r, mut g, mut b) = (0.0f64, 0.0f64, 0.0f64);
         let ok = tyndall_inscatter_rgb_uniform(
-            10e-9, // 10 nm 水滴 → 瑞利区
-            1.33, 0.0, 1e18, // 数密度
+            10e-9, // 10 nm water droplet → Rayleigh regime
+            1.33, 0.0, 1e18, // number density
             1.0,  // phase
             1.0,  // light
             10.0, // ray_length
@@ -135,10 +139,10 @@ mod tests {
         );
         assert_eq!(ok, Bool::TRUE);
         assert!(r >= 0.0 && g >= 0.0 && b >= 0.0);
-        assert!(r + g + b > 0.0, "光柱必须有亮度");
-        assert!(b > r, "细颗粒必须偏蓝：r={r} b={b}");
+        assert!(r + g + b > 0.0, "the shaft must have brightness");
+        assert!(b > r, "fine particles must skew blue: r={r} b={b}");
 
-        // 非法参数必须失败且不写。
+        // Invalid parameters must fail without writing anything.
         let (mut r2, mut g2, mut b2) = (-1.0f64, -1.0f64, -1.0f64);
         assert_eq!(
             tyndall_inscatter_rgb_uniform(
@@ -146,7 +150,11 @@ mod tests {
             ),
             Bool::FALSE
         );
-        assert_eq!((r2, g2, b2), (-1.0, -1.0, -1.0), "失败时不得写入");
+        assert_eq!(
+            (r2, g2, b2),
+            (-1.0, -1.0, -1.0),
+            "must not write on failure"
+        );
     }
 
     #[test]

@@ -15,6 +15,8 @@
 //! All entry points return a `u8` status code from `error.rs`
 //! (`ERR_OK = 0` on success) and never panic across the FFI boundary.
 
+use crate::rapier::ffi::types::world_mut;
+
 use mps_formula::disasters::{
     AIR_DENSITY_SEA_LEVEL, CycloneParams, ICE_DENSITY, TornadoParams, boundary_layer_height_factor,
     cyclone_tangential_speed, cyclone_wind_at, cyclostrophic_pressure_drop, hail_impulse,
@@ -224,7 +226,7 @@ fn run_add(
     out_id: *mut u32,
     build: impl FnOnce(u64) -> Result<Disaster, u8>,
 ) -> u8 {
-    let Some(world) = (unsafe { world.as_mut() }) else {
+    let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
         set_error(ERR_NULL_POINTER, "world is null");
         return ERR_NULL_POINTER as u8;
     };
@@ -415,7 +417,7 @@ pub extern "C" fn disaster_add_hail(
 #[unsafe(no_mangle)]
 pub extern "C" fn disaster_remove(world: *mut WorldHandle, id: u32) -> u8 {
     ffi_guard(ERR_INTERNAL as u8, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return ERR_NULL_POINTER as u8;
         };
@@ -437,7 +439,7 @@ pub extern "C" fn disaster_remove(world: *mut WorldHandle, id: u32) -> u8 {
 #[unsafe(no_mangle)]
 pub extern "C" fn disaster_clear(world: *mut WorldHandle) -> u8 {
     ffi_guard(ERR_INTERNAL as u8, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return ERR_NULL_POINTER as u8;
         };
@@ -457,7 +459,7 @@ pub extern "C" fn disaster_clear(world: *mut WorldHandle) -> u8 {
 #[unsafe(no_mangle)]
 pub extern "C" fn disaster_advance(world: *mut WorldHandle, dt: f64) -> u8 {
     ffi_guard(ERR_INTERNAL as u8, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return ERR_NULL_POINTER as u8;
         };
@@ -494,7 +496,7 @@ pub extern "C" fn disaster_sample_wind(
     out_wind: *mut Vec3,
 ) -> u8 {
     ffi_guard(ERR_INTERNAL as u8, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return ERR_NULL_POINTER as u8;
         };
@@ -541,7 +543,7 @@ pub extern "C" fn disaster_sample_pressure_drop(
     out_drop: *mut f64,
 ) -> u8 {
     ffi_guard(ERR_INTERNAL as u8, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return ERR_NULL_POINTER as u8;
         };
@@ -598,7 +600,7 @@ pub extern "C" fn disaster_apply_forces(
     out_impact_count: *mut u32,
 ) -> u8 {
     ffi_guard(ERR_INTERNAL as u8, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return ERR_NULL_POINTER as u8;
         };

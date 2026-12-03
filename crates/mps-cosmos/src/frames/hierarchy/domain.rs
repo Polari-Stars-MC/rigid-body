@@ -1,35 +1,35 @@
-//! 宇宙域 —— 层级 `1`，宇宙里的一块，**BigInt 格点**标识。
+//! Domain - level `1`, one block of the universe, identified by a **BigInt lattice**.
 //!
-//! # 是什么
+//! # What it is
 //!
-//! 宇宙理论上是无限的，所以「宇宙」本身不能当作一个帧来建——它没有原点，也没有
-//! 边界。能建的是**宇宙域**：宇宙里的一块，用任意精度整数格点 `(x, y, z)` 标识。
-//! 于是「第 0 号域」和「第 10^40 号域」是同一类对象，`+1` 永不溢出。
+//! The universe is infinite in theory, so "the universe" itself cannot be built as a frame - it has no origin and no
+//! boundary. What can be built is a **domain**: one block of the universe, identified by an arbitrary-precision integer lattice `(x, y, z)`.
+//! So "domain number 0" and "domain number 10^40" are objects of the same kind, and `+1` never overflows.
 //!
-//! # 为什么这一级用 `BigInt` 而不是 `i128`
+//! # Why this level uses `BigInt` instead of `i128`
 //!
-//! 星系内的星域（层级 `3`）用 `i128` 就够：星系半径 `1e21 m`，索引量级 `1e5`。
-//! 但宇宙域的索引上界由「宇宙有多远」决定，而那个答案**没有上界**。用 `i128`
-//! 等于把「无限」偷偷换成「1.7e38 以内」——这两种说法在工程上不是一个东西。
+//! For sectors inside a galaxy (level `3`) `i128` is enough: the galaxy radius is `1e21 m` and the indices are of order `1e5`.
+//! But the upper bound of a domain index is set by "how far the universe reaches", and that answer **has no upper bound**. Using `i128`
+//! would quietly replace "infinite" with "within 1.7e38" - and in engineering those are not the same statement.
 //!
-//! 细节见 [`crate::domain`]（含「类型无限 vs 编码定长」的取舍与 256 位的量级论证）。
+//! Details in [`crate::domain`] (including the "unbounded type vs fixed-width encoding" trade-off and the order-of-magnitude argument for 256 bits).
 //!
-//! # 建法
+//! # How it is built
 //!
-//! [`FrameGraph::add_domain`](super::super::FrameGraph::add_domain)：原点由格点算出，
-//! 不接受自由偏移（理由与星域相同——自由偏移会让「相邻同距」这条无声失效）。
+//! [`FrameGraph::add_domain`](super::super::FrameGraph::add_domain): the origin is computed from the lattice and
+//! a free offset is not accepted (the same reason as for sectors - a free offset silently breaks the "adjacent blocks are equidistant" property).
 //!
-//! # 尺度与「域很少改变」
+//! # Scale, and "domains rarely change"
 //!
-//! 默认边长 `2^80 m ≈ 1.21e24 m`（约 `1.28e8 ly`，超星系团量级）。域比星系粗
-//! 三级，而且是**静态**的：一个域建好之后很少动。这正是把它放在链的最外层、
-//! 并把「加载/卸载 + 状态缓存」做在域粒度上的原因——见
-//! [`crate::world::DomainRegistry`]。
+//! The default edge length is `2^80 m ≈ 1.21e24 m` (about `1.28e8 ly`, supercluster scale). A domain is three levels coarser than a galaxy
+//! and it is **static**: once built, a domain rarely moves. That is exactly why it sits at the outermost layer of the chain
+//! and why "load / unload + state caching" is done at domain granularity - see
+//! [`crate::world::DomainRegistry`].
 //!
 
 use super::LevelInfo;
 
-/// 本级的表项。
+/// Table entry for this level.
 pub const INFO: LevelInfo = LevelInfo {
     rank: 1,
     name: "domain",

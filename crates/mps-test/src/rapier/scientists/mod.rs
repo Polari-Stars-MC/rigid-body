@@ -1,4 +1,4 @@
-//! 科学家目录模块镜像测试（每科学家一个子文件 + 聚合 API）。
+//! Mirror test for the scientist catalog module (one subfile per scientist + aggregate API).
 #[cfg(test)]
 mod tests {
     use mps_formula::disciplines::discipline_by_id;
