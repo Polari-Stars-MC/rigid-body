@@ -43,6 +43,7 @@
 - [2026-12-04_14-24-02.md](logs/2026-12-04_14-24-02.md) — harden the mps-web audit to seven checks and correct the ABI the pages documented
 - [2026-12-04_16-32-19.md](logs/2026-12-04_16-32-19.md) - move the world gate into the handle, publish a lock-free pose mirror, add a force ingress, and schedule the end-of-step sinks by declared access
 - [2026-12-04_18-34-37.md](logs/2026-12-04_18-34-37.md) - give the access set a body shard dimension so disjoint shard writers can hold the scheduler at once
+- [2026-12-04_18-46-24.md](logs/2026-12-04_18-46-24.md) - bump the vendored rapier submodule to the shard split-view API so per-body work can be written per shard
 
 log: 2026-12-01 21:21:33 — restore the acceptance gate: Rust web audit, capability map removed, docs guards retargeted.
 log: 2026-12-01 23:08:18 — command 12 now reports ERR_UNSUPPORTED instead of applying at the centre of mass, and a link-time guard proves every header-declared symbol exists in the default build.
@@ -77,3 +78,4 @@ log: 2026-12-04 10:09:02 — replace the single CI with one path-filtered workfl
 log: 2026-12-04 14:24:02 — grow `xtask web-audit` from four checks to seven (sidebar `NAV` reachability, duplicate ids, unused Fluent keys, and ABI symbols across every page rather than `api.rs` alone), correct the ABI the pages documented (`rigid_body_create_dynamic` never existed and `batch.rs` pointed at a private method), remove 46 Fluent keys no page could request, and replace the home page's hand-written "300+" with a generated `FORMULA_FN_COUNT`.
 log: 2026-12-04 16:32:19 - move the world gate inline into the handle, replace the global registry read lock with a lock-free address table, add an opt-in step-end pose mirror that reads without the gate, and route the end-of-step sinks through a declarative access-set scheduler so disjoint writers can run concurrently.
 log: 2026-12-04 18:34:37 - add a body shard dimension to the scheduler's access set so two disjoint shard writers can be held at the same time, and land the matching split-view API in the vendored rapier submodule
+log: 2026-12-04 18:46:24 - bump rapier to c43f4574 for the shard split views, unblocking per-shard force analysis in the main repository
