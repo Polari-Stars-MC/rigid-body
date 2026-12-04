@@ -74,14 +74,35 @@ pub const SUBSYSTEM_COUNT: usize = 17;
 pub struct Access {
     read: u64,
     write: u64,
+    /// Body shards this job touches. Only meaningful together with the
+    /// [`Subsystem::Bodies`] bit; [`ALL_BODY_SHARDS`] means "every body", which is
+    /// the conservative default for anything that borrows the whole set.
+    shards: u64,
 }
+
+/// Shard mask meaning "all bodies". A job that does not narrow itself to a shard
+/// range conflicts with every other body job.
+pub const ALL_BODY_SHARDS: u64 = u64::MAX;
 
 impl Access {
     /// A job that touches nothing (ordering only).
-    pub const NONE: Access = Access { read: 0, write: 0 };
+    pub const NONE: Access = Access {
+        read: 0,
+        write: 0,
+        shards: 0,
+    };
 
     const fn bit(subsystem: Subsystem) -> u64 {
         1u64 << (subsystem as u32)
+    }
+
+    const fn body_bit() -> u64 {
+        1u64 << (Subsystem::Bodies as u32)
+    }
+
+    /// Normalize a shard mask: zero means "everything", never "nothing".
+    const fn shard_mask(shards: u64) -> u64 {
+        if shards == 0 { ALL_BODY_SHARDS } else { shards }
     }
 
     /// Shared access to one subsystem.
@@ -89,6 +110,7 @@ impl Access {
         Self {
             read: Self::bit(subsystem),
             write: 0,
+            shards: ALL_BODY_SHARDS,
         }
     }
 
@@ -97,6 +119,7 @@ impl Access {
         Self {
             read: 0,
             write: Self::bit(subsystem),
+            shards: ALL_BODY_SHARDS,
         }
     }
 
@@ -105,27 +128,66 @@ impl Access {
         Self {
             read: Self::bit(subsystem),
             write: Self::bit(subsystem),
+            shards: ALL_BODY_SHARDS,
+        }
+    }
+
+    /// Shared access to a slice of the body arena.
+    pub const fn read_body_shards(shards: u64) -> Self {
+        Self {
+            read: Self::body_bit(),
+            write: 0,
+            shards: Self::shard_mask(shards),
+        }
+    }
+
+    /// Exclusive access to a slice of the body arena.
+    ///
+    /// Two jobs that write disjoint shard sets do not conflict, which is what
+    /// makes per-body parallel writes possible without any lock: the exclusion is
+    /// expressed as "these two shard sets are disjoint" instead of "someone holds
+    /// the world".
+    pub const fn write_body_shards(shards: u64) -> Self {
+        Self {
+            read: 0,
+            write: Self::body_bit(),
+            shards: Self::shard_mask(shards),
         }
     }
 
     /// Combine two access sets.
+    ///
+    /// Shard masks are unioned: a job claiming shards `a` and `b` owns both, and
+    /// an `ALL_BODY_SHARDS` side keeps the pair conflicting with everything.
     pub const fn union(self, other: Self) -> Self {
         Self {
             read: self.read | other.read,
             write: self.write | other.write,
+            shards: self.shards | other.shards,
         }
     }
 
     /// Whether the two sets cannot run at the same time.
     ///
     /// Two readers never conflict; a writer conflicts with every other access to
-    /// the same subsystem, including another writer.
+    /// the same subsystem, including another writer. The one refinement: two
+    /// accesses that touch bodies only, each narrowed to a non-empty shard range,
+    /// do not conflict when those ranges are disjoint.
     pub const fn conflicts(self, other: Self) -> bool {
-        let touches = other.read | other.write;
-        if self.write & touches != 0 {
+        let body = Self::body_bit();
+        let intersects = (self.write & (other.read | other.write)) & !body != 0
+            || (other.write & (self.read | self.write)) & !body != 0;
+        if intersects {
             return true;
         }
-        other.write & (self.read | self.write) != 0
+        let bodies_touch = ((self.write & (other.read | other.write))
+            | (other.write & (self.read | self.write)))
+            & body
+            != 0;
+        if !bodies_touch {
+            return false;
+        }
+        Self::shard_mask(self.shards) & Self::shard_mask(other.shards) != 0
     }
 
     const fn read_bits(self) -> u64 {
@@ -135,98 +197,125 @@ impl Access {
     const fn write_bits(self) -> u64 {
         self.write
     }
+
+    const fn shard_bits(self) -> u64 {
+        Self::shard_mask(self.shards)
+    }
 }
 
 /// The set of accesses currently held by running jobs.
+///
+/// Four words: subsystem bits for plain access, and shard masks for the body
+/// arena. A body claim subscribes its shard mask instead of a single bit, so a
+/// claim conflicts exactly when the masks intersect — the property that lets
+/// per-body parallel writers coexist.
 #[derive(Default)]
 pub struct AccessTable {
     read: AtomicU64,
     write: AtomicU64,
+    read_shards: AtomicU64,
+    write_shards: AtomicU64,
 }
 
 impl AccessTable {
+    /// Claim one mask word for `bits`, then re-validate against the opposite word.
+    ///
+    /// The re-validation is what closes the race between two claimants that each
+    /// saw the other's word empty: whoever loses sees the winner's bits and backs
+    /// out, so conflicting claims can never both be held — the worst case is a
+    /// retry.
+    fn claim(own: &AtomicU64, other: &AtomicU64, bits: u64) -> bool {
+        if bits == 0 {
+            return true;
+        }
+        let mut current = own.load(Ordering::Acquire);
+        loop {
+            if current & bits != 0 {
+                return false;
+            }
+            match own.compare_exchange_weak(
+                current,
+                current | bits,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => break,
+                Err(observed) => current = observed,
+            }
+        }
+        if other.load(Ordering::Acquire) & bits != 0 {
+            own.fetch_and(!bits, Ordering::AcqRel);
+            return false;
+        }
+        true
+    }
+
     /// Claim `access` for one job. Returns `false` when a running job already
     /// holds a conflicting access; the caller must then defer the job.
-    ///
-    /// The two masks are claimed separately (one CAS each) and then re-validated,
-    /// which is the standard way to build a reader/writer claim without a
-    /// 128-bit CAS: a claimant that loses the race sees the other side's bit in
-    /// the re-validation and backs out. Two conflicting claims can therefore
-    /// never both be held — the worst case is a retry.
     pub fn try_claim(&self, access: Access) -> bool {
-        let write = access.write_bits();
-        let read = access.read_bits();
+        let body = 1u64 << (Subsystem::Bodies as u32);
+        let plain_read = access.read_bits() & !body;
+        let plain_write = access.write_bits() & !body;
+        let body_read = access.read_bits() & body != 0;
+        let body_write = access.write_bits() & body != 0;
+        let shards = access.shard_bits();
 
-        if write != 0 {
-            let mut current = self.write.load(Ordering::Acquire);
-            loop {
-                if current & write != 0 {
-                    return false;
-                }
-                match self.write.compare_exchange_weak(
-                    current,
-                    current | write,
-                    Ordering::AcqRel,
-                    Ordering::Acquire,
-                ) {
-                    Ok(_) => break,
-                    Err(observed) => current = observed,
-                }
-            }
-            // A reader of the same subsystem may have claimed between our load
-            // and our CAS; it re-validates too, so exactly one side backs out.
-            if self.read.load(Ordering::Acquire) & (read | write) != 0 {
-                self.write.fetch_and(!write, Ordering::AcqRel);
-                return false;
-            }
+        if !Self::claim(&self.write, &self.read, plain_write) {
+            return false;
         }
-
-        if read != 0 {
-            let mut current = self.read.load(Ordering::Acquire);
-            loop {
-                if current & read != 0 {
-                    if write != 0 {
-                        self.write.fetch_and(!write, Ordering::AcqRel);
-                    }
-                    return false;
-                }
-                match self.read.compare_exchange_weak(
-                    current,
-                    current | read,
-                    Ordering::AcqRel,
-                    Ordering::Acquire,
-                ) {
-                    Ok(_) => break,
-                    Err(observed) => current = observed,
-                }
-            }
-            if self.write.load(Ordering::Acquire) & (read | write) != 0 {
-                self.read.fetch_and(!read, Ordering::AcqRel);
-                if write != 0 {
-                    self.write.fetch_and(!write, Ordering::AcqRel);
-                }
-                return false;
-            }
+        if !Self::claim(&self.read, &self.write, plain_read) {
+            self.write.fetch_and(!plain_write, Ordering::AcqRel);
+            return false;
         }
-
+        if body_write && !Self::claim(&self.write_shards, &self.read_shards, shards) {
+            self.read.fetch_and(!plain_read, Ordering::AcqRel);
+            self.write.fetch_and(!plain_write, Ordering::AcqRel);
+            return false;
+        }
+        if body_read && !Self::claim(&self.read_shards, &self.write_shards, shards) {
+            if body_write {
+                self.write_shards.fetch_and(!shards, Ordering::AcqRel);
+            }
+            self.read.fetch_and(!plain_read, Ordering::AcqRel);
+            self.write.fetch_and(!plain_write, Ordering::AcqRel);
+            return false;
+        }
         true
     }
 
     /// Release a previously claimed access.
     pub fn release(&self, access: Access) {
-        if access.read_bits() != 0 {
-            self.read.fetch_and(!access.read_bits(), Ordering::AcqRel);
+        let body = 1u64 << (Subsystem::Bodies as u32);
+        let plain_read = access.read_bits() & !body;
+        let plain_write = access.write_bits() & !body;
+        let shards = access.shard_bits();
+        if plain_read != 0 {
+            self.read.fetch_and(!plain_read, Ordering::AcqRel);
         }
-        if access.write_bits() != 0 {
-            self.write.fetch_and(!access.write_bits(), Ordering::AcqRel);
+        if plain_write != 0 {
+            self.write.fetch_and(!plain_write, Ordering::AcqRel);
+        }
+        if access.read_bits() & body != 0 {
+            self.read_shards.fetch_and(!shards, Ordering::AcqRel);
+        }
+        if access.write_bits() & body != 0 {
+            self.write_shards.fetch_and(!shards, Ordering::AcqRel);
         }
     }
 
-    /// Access currently held, for assertions and tests.
+    /// Plain subsystem bits currently held, for assertions and tests.
     pub fn snapshot(&self) -> (u64, u64) {
         (
             self.read.load(Ordering::Acquire),
             self.write.load(Ordering::Acquire),
+        )
+    }
+
+    /// Body shard masks currently held, for assertions and tests.
+    pub fn snapshot_shards(&self) -> (u64, u64) {
+        (
+            self.read_shards.load(Ordering::Acquire),
+            self.write_shards.load(Ordering::Acquire),
         )
     }
 }

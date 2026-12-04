@@ -4,9 +4,67 @@
 //! lock, so it is pinned here — disjoint jobs must actually overlap, conflicting
 //! ones must never overlap, and a full stack must still drain completely.
 
-use mps_core::rapier::schedule::{Access, AccessTable, Job, Subsystem, run};
+use mps_core::rapier::schedule::{ALL_BODY_SHARDS, Access, AccessTable, Job, Subsystem, run};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+
+#[test]
+fn body_shards_are_the_fine_grained_access_unit() {
+    // Two writers on disjoint body shards are the whole point of sharding: they
+    // must be allowed to run at the same time, with no lock and no deferral.
+    let low = Access::write_body_shards(0b0000_1111);
+    let high = Access::write_body_shards(0b1111_0000);
+    assert!(!low.conflicts(high), "disjoint body shards must not conflict");
+    assert!(low.conflicts(low), "the same body shard must conflict");
+    assert!(
+        low.conflicts(Access::write_body_shards(0b0000_0010)),
+        "overlapping shards must conflict"
+    );
+
+    // Anything that borrows the whole body set still conflicts with a shard.
+    assert!(low.conflicts(Access::write_of(Subsystem::Bodies)));
+    assert!(low.conflicts(Access::read_of(Subsystem::Bodies)));
+    assert!(low.conflicts(Access::read_body_shards(ALL_BODY_SHARDS)));
+
+    // A shard reader is compatible with a writer on a different shard only.
+    assert!(!Access::read_body_shards(0b1).conflicts(high));
+    assert!(Access::read_body_shards(0b1).conflicts(low));
+
+    // Sharding must not leak into other subsystems.
+    assert!(!low.conflicts(Access::write_of(Subsystem::Colliders)));
+}
+
+#[test]
+fn disjoint_shard_claims_can_be_held_at_once() {
+    let table = AccessTable::default();
+    assert!(table.try_claim(Access::write_body_shards(0b0000_1111)));
+    assert!(
+        table.try_claim(Access::write_body_shards(0b1111_0000)),
+        "the second shard writer must be able to claim while the first is held"
+    );
+    assert!(
+        !table.try_claim(Access::write_body_shards(0b0001_0000)),
+        "an overlapping shard must be refused"
+    );
+    assert!(
+        !table.try_claim(Access::write_of(Subsystem::Bodies)),
+        "a whole-body writer must be refused while any shard is held"
+    );
+
+    let (read_shards, write_shards) = table.snapshot_shards();
+    assert_eq!(read_shards, 0);
+    assert_eq!(write_shards, 0b1111_1111);
+
+    table.release(Access::write_body_shards(0b0000_1111));
+    // Bit 1 was freed by the release above; bit 4 is still held by the high
+    // shard, so it must still be refused.
+    assert!(table.try_claim(Access::write_body_shards(0b0000_0010)));
+    assert!(!table.try_claim(Access::write_body_shards(0b0001_0000)));
+    table.release(Access::write_body_shards(0b0000_0010));
+    table.release(Access::write_body_shards(0b1111_0000));
+    assert_eq!(table.snapshot_shards(), (0, 0));
+    assert!(table.try_claim(Access::write_of(Subsystem::Bodies)));
+}
 
 #[test]
 fn read_and_write_conflicts_are_the_expected_matrix() {

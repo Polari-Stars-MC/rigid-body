@@ -25,11 +25,18 @@ writers safe by construction rather than by luck.
 - [x] y102 (partial) lock-free force ingress (`rapier::ingress`): the two hottest
       write entries queue a command instead of taking the gate, drained by
       `world_step` before the force laws. Remaining: the other write families.
-- [ ] y103 per-body sharding: `Subsystem::Bodies + shard` in the access set and a
-      per-shard claim over the body store. Blocked on the solver: `pipeline.step`
-      takes ten `&mut` sub-systems at once, so this needs either an access API in
-      the vendored `rapier/` submodule (cross-repository pointer bump) or
-      `UnsafeCell`-backed shard claims inside mps-core.
+- [x] y103a body shards in the access set: `Access::write_body_shards` /
+      `read_body_shards` plus shard-mask claiming in `AccessTable`, so two
+      disjoint shard writers are held at the same time. Default stays
+      `ALL_BODY_SHARDS`, so every existing job is unchanged.
+- [x] y103b split-view API in the vendored `rapier/` submodule:
+      `Arena::shards_mut` / `RigidBodySet::shards_mut` return one disjoint
+      `ArenaShard` per task, built with `split_at_mut`.
+- [ ] y103c wire `world_step`'s per-body loops (force reset, proxy
+      synchronisation) onto shard jobs. Requires the rapier commit to be pushed
+      and the submodule pointer bumped first: the main repository only records
+      the pointer, so committing code that calls `shards_mut` before that move
+      would leave the committed tree unbuildable.
 - [ ] y105 turn re-entrant FFI calls into nested jobs so the aliasing on the
       `world_mut` escape hatch disappears (~40 in-crate call sites).
 - [ ] y104 decide whether the mirror becomes the default read path (changes
