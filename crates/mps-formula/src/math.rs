@@ -607,7 +607,7 @@ fn two_prod(a: f64, b: f64) -> (f64, f64) {
 /// - `Copy + Send + Sync`, 16 bytes, no heap allocation — it can live in the
 ///   hot path and in a shared arena slot, unlike exact rationals.
 /// - Each op costs roughly 6–15× an `f64` op (measured in
-///   `crates/mps-test/src/precision_ladder.rs`), about 1/200th of exact rationals.
+///   `crates/mps-test/src/rapier/precision_ladder.rs`), about 1/200th of exact rationals.
 ///
 /// # What it does *not* fix
 ///

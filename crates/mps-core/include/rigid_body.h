@@ -601,6 +601,16 @@ typedef struct SpectralLuminance SpectralLuminance;
 
 typedef struct VoxelGrid VoxelGrid;
 
+/**
+ * The allocation a host holds as its world pointer.
+ *
+ * It is a 16-byte shell around the boxed simulation state. `world_destroy`
+ * frees the state (all of the world's memory) but never frees the shell, so a
+ * destroyed world's address is never handed out again by the allocator. That
+ * is what lets a stale pointer be rejected reliably: without it, a newer world
+ * could be allocated at the same address and the stale pointer would silently
+ * refer to it. The cost is 16 bytes per destroyed world.
+ */
 typedef struct WorldHandle WorldHandle;
 
 typedef struct Bool {
@@ -13047,8 +13057,8 @@ struct WorldHandle *world_create(struct Vec3 gravity);
 /**
  * Destroy a physics world created by `world_create`.  Null is a no-op.
  *
- * The handle is validated before anything is freed, and the magic word is
- * claimed atomically, so a second `world_destroy` on the same pointer reports
+ * The handle is checked against the live-world registry before anything is
+ * freed, so a second `world_destroy` on the same pointer reports
  * `ERR_INVALID_ARGUMENT` instead of freeing an allocation twice.
  *
  * # Safety

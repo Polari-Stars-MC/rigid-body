@@ -4,23 +4,25 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+# `mps-formula` is the bottom layer: every feature below builds on it, so it is
+# the only non-optional workspace dependency.
 mps-formula = { path = "../mps-formula" }
-mps-core = { path = "../mps-core" }
-mps-cosmos = { path = "../mps-cosmos" }
-mps-ffm = { path = "../mps-ffm" }
+mps-core = { path = "../mps-core", optional = true }
+mps-cosmos = { path = "../mps-cosmos", optional = true }
+mps-ffm = { path = "../mps-ffm", optional = true }
 # The JNI surface is a `cdylib` **and** an `rlib`, so the mirror can call the
-# generated `extern "system"` entries directly (`src/jni_null_args.rs`). Without
-# this, the null-argument guards could only be reasoned about, never executed.
-mps-jni = { path = "../mps-jni" }
-ljni = { workspace = true }
-rapier3d = { workspace = true }
+# generated `extern "system"` entries directly (`src/jni/jni_null_args.rs`).
+# Without this, the null-argument guards could only be reasoned about.
+mps-jni = { path = "../mps-jni", optional = true }
+ljni = { workspace = true, optional = true }
+rapier3d = { workspace = true, optional = true }
 smallvec = { workspace = true }
 hashbrown = { workspace = true }
 
-# 精度阶梯对比（src/precision_ladder.rs）的对照实现。
-# BOUNDARY.md 规定：精确算术标量**只允许**出现在 mps-test，且只在这里。
-# 这些都是 dev-dependency，不进 mps-core/mps-cosmos 的 cdylib。
-# 选型依据见 docs/adr/0042、0043、0044。
+# Reference implementations for the precision-ladder comparison
+# (`src/rapier/precision_ladder.rs`). BOUNDARY.md allows exact-arithmetic
+# scalars in mps-test only. They are dev-dependencies, so they never reach the
+# mps-core / mps-cosmos cdylibs. Selection rationale: docs/adr/0042, 0043, 0044.
 [dev-dependencies]
 hyperreal = "0.13.0"
 num-bigint = "0.4"
@@ -28,7 +30,26 @@ num-traits = "0.2"
 num-rational = { version = "0.4", features = ["num-bigint"] }
 robust = "1.2"
 
+# One feature per test folder, so a per-crate CI job compiles only the crates it
+# tests. A feature includes everything upstream of its crate, which is why the
+# `core` job also runs the `formula` tests. `default` turns everything on, so a
+# plain `cargo test` keeps running the whole mirror.
+#
+#   formula  src/formula/  (always compiled; mps-formula is not optional)
+#   core     src/rapier/   mps-core and the vendored rapier
+#   cosmos   src/cosmos/
+#   ffm      src/ffm/      needs core
+#   jni      src/jni/      needs core, cosmos, ffm; also builds the ABI symbol table
+#   web      src/web/      locale files only, no extra crate
+#   guards   src/guards/   whole-repository source scans
 [features]
-anvilkit-bridge = ["mps-core/anvilkit-bridge"]
-relative-force = ["mps-core/relative-force"]
-profiler = ["mps-core/profiler"]
+default = ["core", "cosmos", "ffm", "jni", "web", "guards"]
+core = ["dep:mps-core", "dep:rapier3d"]
+cosmos = ["dep:mps-cosmos", "dep:rapier3d"]
+ffm = ["core", "dep:mps-ffm"]
+jni = ["core", "cosmos", "ffm", "dep:mps-jni", "dep:ljni"]
+web = []
+guards = []
+anvilkit-bridge = ["core", "mps-core/anvilkit-bridge"]
+relative-force = ["core", "mps-core/relative-force"]
+profiler = ["core", "mps-core/profiler"]

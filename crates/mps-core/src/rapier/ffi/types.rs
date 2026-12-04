@@ -6,48 +6,96 @@ use crate::rapier::error::{ERR_INVALID_ARGUMENT, ERR_NULL_POINTER, clear_error, 
 /// can be detected instead of dereferenced (use-after-free / wild pointer).
 pub const WORLD_HANDLE_MAGIC: u64 = 0x4D50535F_57524C44; // "MPS_WRLD"
 
+/// The allocation a host holds as its world pointer.
+///
+/// It is a 16-byte shell around the boxed simulation state. `world_destroy`
+/// frees the state (all of the world's memory) but never frees the shell, so a
+/// destroyed world's address is never handed out again by the allocator. That
+/// is what lets a stale pointer be rejected reliably: without it, a newer world
+/// could be allocated at the same address and the stale pointer would silently
+/// refer to it. The cost is 16 bytes per destroyed world.
 pub struct WorldHandle {
-    /// Must equal [`WORLD_HANDLE_MAGIC`] while the handle is alive; zeroed by
-    /// `world_destroy` before the allocation is freed.
+    /// Equals [`WORLD_HANDLE_MAGIC`] while the world is alive and is zeroed by
+    /// `world_destroy`. Liveness is decided by [`LIVE_WORLDS`]; this field is a
+    /// consistency check that is safe to read, because the shell is never freed.
     pub magic: u64,
-    /// Heap-allocated so the returned guard borrows the allocation, not the
-    /// handle itself. Every entry point takes this lock, so a second thread can
-    /// never observe a half-updated `inner`.
-    pub(crate) lock: Box<parking_lot::RwLock<()>>,
-    pub inner: crate::rapier::world::PhysicsWorld,
+    /// The simulation state, boxed so the shell stays small. A plain `Box`
+    /// (rather than `Option` or a `Deref` wrapper) keeps `handle.inner.a` and
+    /// `handle.inner.b` borrowable at the same time, which about 200 call sites
+    /// rely on. After `world_destroy` this box is dangling: it has been dropped
+    /// in place and must not be touched. Only validated code reaches `inner`,
+    /// and validation rejects a destroyed handle before any access.
+    pub inner: Box<crate::rapier::world::PhysicsWorld>,
 }
 
 impl WorldHandle {
-    /// Returns `true` if `ptr` points to a live world handle (correct magic).
+    /// Returns `true` if `ptr` is a world handle that is still alive.
+    ///
+    /// The answer comes from [`LIVE_WORLDS`], so a destroyed or forged pointer
+    /// is rejected without being dereferenced. The previous check read `magic`
+    /// through the pointer, which for a destroyed handle is a read of freed
+    /// memory (AddressSanitizer: heap-use-after-free).
     ///
     /// # Safety
-    /// `ptr` must be null or a pointer previously returned by `world_create`.
+    /// Always safe to call: `ptr` is compared by address only. Kept `unsafe`
+    /// so existing callers do not change.
     pub unsafe fn is_valid(ptr: *const WorldHandle) -> bool {
-        if ptr.is_null() || !(ptr as usize).is_multiple_of(std::mem::align_of::<Self>()) {
-            return false;
-        }
-        // SAFETY: caller guarantees ptr is null or from world_create; reading the
-        // magic word of a live allocation is fine, and for a freed handle the
-        // read happens before any other deref — worst case we read freed memory
-        // once, which is why world_destroy zeroes the magic instead of relying
-        // on the allocator.
-        unsafe { (*ptr).magic == WORLD_HANDLE_MAGIC }
+        live_world_lock(ptr).is_some()
     }
+}
 
-    /// Create the heap-allocated lock of a fresh handle.
-    pub(crate) fn new_lock() -> Box<parking_lot::RwLock<()>> {
-        Box::new(parking_lot::RwLock::new(()))
-    }
+// ---------------------------------------------------------------------------
+// Live-world registry
+//
+// Maps the address of every live `WorldHandle` to that world's lock. A pointer
+// is accepted only while its address is registered, so validation never reads
+// through the pointer itself: a destroyed or forged handle is rejected before
+// any dereference.
+//
+// The registry owns each lock through an `Arc`. A caller clones the `Arc`,
+// releases the registry, then waits on the world lock. A concurrent
+// `world_destroy` cannot free that lock under the waiter, and after the wait the
+// caller re-checks the registry, so a world destroyed while it waited is
+// rejected instead of used.
+//
+// Addresses are never reused: `world_destroy` frees the world's state but keeps
+// the 16-byte `WorldHandle` shell, so no newer world can be allocated at a
+// destroyed world's address. A stale pointer therefore stays unregistered for
+// the life of the process.
+// ---------------------------------------------------------------------------
+
+type WorldLock = std::sync::Arc<parking_lot::RwLock<()>>;
+
+static LIVE_WORLDS: std::sync::LazyLock<parking_lot::RwLock<hashbrown::HashMap<usize, WorldLock>>> =
+    std::sync::LazyLock::new(|| parking_lot::RwLock::new(hashbrown::HashMap::new()));
+
+/// The lock of the live world at `ptr`, or `None` if `ptr` is not a live world.
+fn live_world_lock(ptr: *const WorldHandle) -> Option<WorldLock> {
+    LIVE_WORLDS.read().get(&(ptr as usize)).cloned()
+}
+
+/// Whether `ptr` is still registered with exactly this `lock`.
+fn still_registered(ptr: *const WorldHandle, lock: &WorldLock) -> bool {
+    LIVE_WORLDS
+        .read()
+        .get(&(ptr as usize))
+        .is_some_and(|current| std::sync::Arc::ptr_eq(current, lock))
+}
+
+/// Register a freshly allocated world. Called once by `world_create`.
+pub(crate) fn register_world(ptr: *mut WorldHandle) {
+    let lock = std::sync::Arc::new(parking_lot::RwLock::new(()));
+    LIVE_WORLDS.write().insert(ptr as usize, lock);
 }
 
 // ---------------------------------------------------------------------------
 // Validated, serialised access to a `WorldHandle`
 //
 // Every `extern "C"` entry point that takes a world pointer goes through
-// `world_mut` / `world_ref`. Both routines perform the same four checks in this
-// order — null, alignment, magic — and only then take the lock; a handle that
-// fails any check is reported through the thread-local error slot and never
-// dereferenced as a world.
+// `world_mut` / `world_ref`. Both check null, alignment and registration in
+// that order, take the world lock, then confirm the world is still registered.
+// A handle that fails any check is reported through the thread-local error
+// slot and never dereferenced.
 //
 // The lock is re-entrant per thread: a nested entry point call on the same
 // world (for example a Java event callback that sets a body pose while
@@ -66,11 +114,16 @@ fn holds_world(ptr: *const WorldHandle) -> bool {
     HELD_WORLDS.with(|held| held.borrow().contains(&key))
 }
 
+type ReadGuard = parking_lot::ArcRwLockReadGuard<parking_lot::RawRwLock, ()>;
+type WriteGuard = parking_lot::ArcRwLockWriteGuard<parking_lot::RawRwLock, ()>;
+
 /// Read-side guard: owns the shared lock unless the calling thread already
-/// holds the world (re-entrant path).
+/// holds the world (re-entrant path). The guard owns its lock through an
+/// `Arc`; the lifetime only ties it to the borrowed `&WorldHandle`.
 pub(crate) struct WorldRef<'a> {
-    _guard: Option<parking_lot::RwLockReadGuard<'a, ()>>,
+    _guard: Option<ReadGuard>,
     key: usize,
+    _world: std::marker::PhantomData<&'a WorldHandle>,
 }
 
 impl Drop for WorldRef<'_> {
@@ -89,8 +142,9 @@ impl Drop for WorldRef<'_> {
 /// Write-side guard: owns the exclusive lock unless the calling thread already
 /// holds the world (re-entrant path).
 pub(crate) struct WorldMut<'a> {
-    _guard: Option<parking_lot::RwLockWriteGuard<'a, ()>>,
+    _guard: Option<WriteGuard>,
     key: usize,
+    _world: std::marker::PhantomData<&'a mut WorldHandle>,
 }
 
 impl Drop for WorldMut<'_> {
@@ -106,13 +160,9 @@ impl Drop for WorldMut<'_> {
     }
 }
 
-/// Validate `ptr` and acquire shared access to the world.
-///
-/// # Safety
-/// `ptr` must be null or a live pointer returned by `world_create`.
-pub(crate) unsafe fn world_ref<'a>(
-    ptr: *const WorldHandle,
-) -> Option<(WorldRef<'a>, &'a WorldHandle)> {
+/// Null, alignment and registration checks shared by `world_ref` / `world_mut`.
+/// Returns the world's lock without dereferencing `ptr`.
+fn check_world(ptr: *const WorldHandle) -> Option<WorldLock> {
     if ptr.is_null() {
         set_error(ERR_NULL_POINTER, "world is null");
         return None;
@@ -121,79 +171,100 @@ pub(crate) unsafe fn world_ref<'a>(
         set_error(ERR_INVALID_ARGUMENT, "world pointer is misaligned");
         return None;
     }
-    // SAFETY: non-null and aligned, so reading `magic` is well-formed for any
-    // pointer the caller obtained from `world_create`.
-    if unsafe { (*ptr).magic } != WORLD_HANDLE_MAGIC {
+    let lock = live_world_lock(ptr);
+    if lock.is_none() {
         set_error(
             ERR_INVALID_ARGUMENT,
             "world handle is stale or was not created by world_create",
         );
-        return None;
     }
+    lock
+}
+
+/// Report a world that was destroyed while this thread waited for its lock.
+fn report_destroyed_while_waiting() {
+    set_error(
+        ERR_INVALID_ARGUMENT,
+        "world handle was destroyed while waiting for its lock",
+    );
+}
+
+/// Validate `ptr` and acquire shared access to the world.
+///
+/// # Safety
+/// `ptr` may be any value; it is dereferenced only after it is confirmed to be
+/// a live world, and the returned reference must not outlive the guard.
+pub(crate) unsafe fn world_ref<'a>(
+    ptr: *const WorldHandle,
+) -> Option<(WorldRef<'a>, &'a WorldHandle)> {
+    let lock = check_world(ptr)?;
     let key = ptr as usize;
     if holds_world(ptr) {
         // Re-entrant call on the same thread: the outer guard already owns the
         // lock, and taking it again would dead-lock on a non-reentrant lock.
+        // SAFETY: registered, and this thread's outer guard keeps it alive.
         let handle: &'a WorldHandle = unsafe { &*ptr };
         clear_error();
-        return Some((WorldRef { _guard: None, key }, handle));
+        let guard = WorldRef {
+            _guard: None,
+            key,
+            _world: std::marker::PhantomData,
+        };
+        return Some((guard, handle));
     }
-    let lock: &'a parking_lot::RwLock<()> = unsafe { &(*ptr).lock };
-    let guard = lock.read();
+    let guard = lock.read_arc();
+    if !still_registered(ptr, &lock) {
+        report_destroyed_while_waiting();
+        return None;
+    }
     HELD_WORLDS.with(|held| held.borrow_mut().push(key));
+    // SAFETY: still registered while the read lock is held, and destroy needs
+    // the write lock to unregister and free it.
     let handle: &'a WorldHandle = unsafe { &*ptr };
     clear_error();
-    Some((
-        WorldRef {
-            _guard: Some(guard),
-            key,
-        },
-        handle,
-    ))
+    let guard = WorldRef {
+        _guard: Some(guard),
+        key,
+        _world: std::marker::PhantomData,
+    };
+    Some((guard, handle))
 }
 
 /// Validate `ptr` and acquire exclusive access to the world.
 ///
 /// # Safety
-/// `ptr` must be null or a live pointer returned by `world_create`.
+/// Same contract as [`world_ref`].
 pub(crate) unsafe fn world_mut<'a>(
     ptr: *mut WorldHandle,
 ) -> Option<(WorldMut<'a>, &'a mut WorldHandle)> {
-    if ptr.is_null() {
-        set_error(ERR_NULL_POINTER, "world is null");
-        return None;
-    }
-    if !(ptr as usize).is_multiple_of(std::mem::align_of::<WorldHandle>()) {
-        set_error(ERR_INVALID_ARGUMENT, "world pointer is misaligned");
-        return None;
-    }
-    // SAFETY: non-null and aligned, so reading `magic` is well-formed for any
-    // pointer the caller obtained from `world_create`.
-    if unsafe { (*ptr).magic } != WORLD_HANDLE_MAGIC {
-        set_error(
-            ERR_INVALID_ARGUMENT,
-            "world handle is stale or was not created by world_create",
-        );
-        return None;
-    }
+    let lock = check_world(ptr)?;
     let key = ptr as usize;
     if holds_world(ptr) {
+        // SAFETY: registered, and this thread's outer guard keeps it alive.
         let handle: &'a mut WorldHandle = unsafe { &mut *ptr };
         clear_error();
-        return Some((WorldMut { _guard: None, key }, handle));
+        let guard = WorldMut {
+            _guard: None,
+            key,
+            _world: std::marker::PhantomData,
+        };
+        return Some((guard, handle));
     }
-    let lock: &'a parking_lot::RwLock<()> = unsafe { &(*ptr).lock };
-    let guard = lock.write();
+    let guard = lock.write_arc();
+    if !still_registered(ptr, &lock) {
+        report_destroyed_while_waiting();
+        return None;
+    }
     HELD_WORLDS.with(|held| held.borrow_mut().push(key));
+    // SAFETY: still registered while the write lock is held.
     let handle: &'a mut WorldHandle = unsafe { &mut *ptr };
     clear_error();
-    Some((
-        WorldMut {
-            _guard: Some(guard),
-            key,
-        },
-        handle,
-    ))
+    let guard = WorldMut {
+        _guard: Some(guard),
+        key,
+        _world: std::marker::PhantomData,
+    };
+    Some((guard, handle))
 }
 
 #[cfg(feature = "anvilkit-bridge")]
@@ -263,29 +334,48 @@ pub struct CRbTreeHandle {
     pub(crate) inner: crate::rapier::crbtree::CRbTreeIndex,
 }
 
-/// Validate `ptr`, then claim and free it exactly once.
+/// Validate `ptr`, then unregister it and free its world exactly once.
 ///
-/// The magic word is the first field of an 8-byte-aligned allocation, so it can
-/// be claimed with a compare-exchange: only one caller can move it from
-/// [`WORLD_HANDLE_MAGIC`] to zero, and every later call — a duplicate
-/// `world_destroy`, a cross-thread race, or a pointer that never came from
-/// `world_create` — reports `ERR_INVALID_ARGUMENT` instead of freeing the same
-/// allocation twice.
+/// Liveness comes from [`LIVE_WORLDS`], so a duplicate `world_destroy`, a
+/// cross-thread race, or a pointer that never came from `world_create` reports
+/// `ERR_INVALID_ARGUMENT` without reading through the pointer.
+///
+/// The world's state is freed; the 16-byte `WorldHandle` shell is kept on
+/// purpose so its address is never reused (see [`WorldHandle`]).
 ///
 /// # Safety
-/// `ptr` must be null or a pointer previously returned by `world_create`.
+/// `ptr` may be any value; its world is freed only if it is a registered world.
 pub(crate) unsafe fn destroy_world(ptr: *mut WorldHandle) {
-    if ptr.is_null() {
-        set_error(ERR_NULL_POINTER, "world is null");
+    let Some(lock) = check_world(ptr) else {
+        return;
+    };
+    if holds_world(ptr) {
+        // Destroying a world from inside one of its own entry points (for
+        // example an event callback) would free it under the outer call.
+        set_error(
+            ERR_INVALID_ARGUMENT,
+            "world cannot be destroyed from inside one of its own calls",
+        );
         return;
     }
-    if !(ptr as usize).is_multiple_of(std::mem::align_of::<WorldHandle>()) {
-        set_error(ERR_INVALID_ARGUMENT, "world pointer is misaligned");
-        return;
-    }
-    // Cheap pre-check: a handle that was already destroyed is rejected without
-    // touching the lock that lives inside the (freed) allocation.
-    if unsafe { (*ptr).magic } != WORLD_HANDLE_MAGIC {
+
+    // Wait for every in-flight entry point on this world, then unregister it.
+    // Only one caller can remove the entry, so a concurrent second destroy
+    // reports an error instead of freeing again. Callers still waiting on
+    // `lock` keep it alive through their `Arc`, see the entry gone, and back
+    // out without touching the freed world.
+    let guard = lock.write_arc();
+    let removed = {
+        let mut live = LIVE_WORLDS.write();
+        let current = live.get(&(ptr as usize));
+        if current.is_some_and(|current| std::sync::Arc::ptr_eq(current, &lock)) {
+            live.remove(&(ptr as usize));
+            true
+        } else {
+            false
+        }
+    };
+    if !removed {
         set_error(
             ERR_INVALID_ARGUMENT,
             "world handle is stale or was already destroyed",
@@ -293,23 +383,19 @@ pub(crate) unsafe fn destroy_world(ptr: *mut WorldHandle) {
         return;
     }
 
-    // Serialise destroy against every in-flight entry point. The second check
-    // inside the lock closes the race between two concurrent destroys: the
-    // loser sees magic == 0 and reports an error instead of freeing again.
-    let lock = unsafe { &(*ptr).lock };
-    let guard = lock.write();
-    if unsafe { (*ptr).magic } != WORLD_HANDLE_MAGIC {
-        set_error(
-            ERR_INVALID_ARGUMENT,
-            "world handle is stale or was already destroyed",
-        );
-        return;
+    // SAFETY: `ptr` was registered by `world_create` and is now unregistered
+    // while its write lock is held, so no other caller can reach it.
+    //
+    // `drop_in_place` frees the boxed world and everything it owned (bodies,
+    // colliders, caches, recordings). After it, `inner` is a dangling box that
+    // must never be read or dropped again, and nothing does: every entry point
+    // goes through the registry, which no longer lists this address, and the
+    // shell itself is never freed (so its own drop glue never runs). Only the
+    // 16-byte shell stays allocated, and its address is never reused.
+    unsafe {
+        (*ptr).magic = 0;
+        std::ptr::drop_in_place(std::ptr::addr_of_mut!((*ptr).inner));
     }
-    unsafe { (*ptr).magic = 0 };
-
-    // The lock lives inside the allocation that is about to be freed: releasing
-    // it would touch freed memory, so the guard is leaked deliberately.
-    std::mem::forget(guard);
-    drop(unsafe { Box::from_raw(ptr) });
+    drop(guard);
     clear_error();
 }

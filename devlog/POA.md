@@ -60,7 +60,7 @@ Corrections proven by reading the sources; every item carries the file that prov
 - [ ] Decide the feature-gated ABI contract: default stubs, feature-specific headers, or an explicit union-header contract.
 - [ ] Decide and implement Cosmos body removal, body angular velocity/torque, and flight C ABI; keep collision in design review.
 
-- [ ] ASAN reports a heap-use-after-free when a destroyed `WorldHandle` is passed back in: the stale-handle check reads `magic` (offset 22408 of the 22416-byte allocation) after `Box::from_raw` freed it. `double_destroy_is_rejected_instead_of_freeing_twice` and `entry_points_reject_a_destroyed_handle` exercise this path on purpose. A magic word inside the freed allocation cannot detect a stale handle safely; it needs a live-handle registry or a never-freed slot. The `types.rs` comment calling `magic` the first field is also wrong, because Rust reorders the fields.
+- [x] ASAN reported a heap-use-after-free when a destroyed `WorldHandle` was passed back in: the stale-handle check read `magic` (offset 22408 of the 22416-byte allocation) after `Box::from_raw` freed it. Fixed: liveness now comes from the `LIVE_WORLDS` registry, the world lock lives there behind an `Arc`, and waiters re-check registration after acquiring it. `world_destroy` frees the world in place and keeps the 16-byte handle shell, so a destroyed address is never reused and a stale pointer can never name a newer world.
 
 ### Numerical and physics
 
@@ -80,7 +80,7 @@ Corrections proven by reading the sources; every item carries the file that prov
 - [ ] Port the `wip/soft-data-move` sleep guard onto the current implementation; do not merge the stale branch.
 - [ ] Delete or archive stale branches: `pr-2`, `pr-3`, `pr-4`, and `merge/space-motor-extensions`.
 - [ ] Create the numeric-domain migration inventory and ABI compatibility plan.
-- [ ] Add Miri, ASAN/nightly, and `cargo audit` CI checks.
+- [x] Add Miri, ASAN/nightly, and `cargo audit` CI checks. Now in `sanitizers.yml` and `nightly.yml`, run nightly and on demand.
 - [ ] Decide the legacy comment-language policy, then add a non-blocking counter; do not mix bulk translation with behavior changes.
 - [ ] Complete function-level audits for the remaining core files that only received static scanning, prioritizing `from_raw_parts`, `Box::from_raw`, capacity multiplication, handle lookup, and feature gates.
 

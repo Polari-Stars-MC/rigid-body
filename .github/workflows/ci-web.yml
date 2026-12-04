@@ -1,0 +1,82 @@
+# ci-web.yml: mps-web and everything upstream of it (mps-formula, the
+# build-time helper crate, and xtask, which audits and generates its metrics).
+# Runs only when one of those paths changes. Tests: src/formula/ + src/web/ +
+# src/guards/ in mps-test, plus web-audit and an SSR smoke test. Ubuntu only.
+
+name: CI web
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'crates/mps-formula/**'
+      - 'crates/mps-web/**'
+      - 'crates/mps-bindgen-macro/**'
+      - 'crates/mps-test/**'
+      - 'crates/xtask/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/ci-web.yml'
+      - '.github/workflows/_crate.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'crates/mps-formula/**'
+      - 'crates/mps-web/**'
+      - 'crates/mps-bindgen-macro/**'
+      - 'crates/mps-test/**'
+      - 'crates/xtask/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/ci-web.yml'
+      - '.github/workflows/_crate.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  web:
+    name: web
+    uses: ./.github/workflows/_crate.yml
+    with:
+      packages: -p mps-formula -p mps-web -p mps-bindgen-macro -p xtask
+      test-features: web
+      linux-only: |
+        set -euo pipefail
+
+        # i18n key parity, anchor integrity and stat-num hygiene, in process.
+        cargo run --locked -p xtask -- web-audit
+
+        # Dioxus 0.7's SSR runtime panics when it cannot resolve a static-asset
+        # directory, and `cargo build` never stages `public/` next to the
+        # binary. Boot the server and fetch a few pages so a broken export
+        # fails here instead of in the Pages deploy.
+        cargo build --locked --release -p mps-web
+        export DIOXUS_PUBLIC_PATH="$PWD/crates/mps-web/public"
+        PORT=8123 ./target/release/mps-web &
+        SERVER_PID=$!
+        trap 'kill $SERVER_PID 2>/dev/null || true' EXIT
+        ready=1
+        for i in $(seq 1 20); do
+          if curl -sf -o /dev/null "http://127.0.0.1:8123/"; then
+            echo "SSR server answered on attempt ${i}"
+            ready=0
+            break
+          fi
+          sleep 1
+        done
+        if [ "$ready" != "0" ]; then
+          echo "::error::SSR server did not answer on http://127.0.0.1:8123/ within 20s"
+          exit 1
+        fi
+        for page in /quickstart /api /404; do
+          code=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:8123${page}" || echo 000)
+          echo "GET ${page} -> ${code}"
+          if [ "$code" != "200" ]; then
+            echo "::error::GET ${page} returned ${code}, expected 200"
+            exit 1
+          fi
+        done
+        echo "SSR smoke OK"

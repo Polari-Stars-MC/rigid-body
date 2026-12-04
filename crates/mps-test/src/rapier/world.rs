@@ -522,6 +522,109 @@ mod tests {
     }
 
     #[test]
+    fn forged_world_pointer_is_rejected_without_being_read() {
+        // An aligned address that never came from `world_create`. Reading
+        // through it would fault, so a pass proves validation does not
+        // dereference the pointer.
+        let forged = std::ptr::dangling_mut::<WorldHandle>();
+        assert!(!unsafe { WorldHandle::is_valid(forged) });
+
+        mps_core::rapier::error::last_error_clear();
+        let gravity = world_get_gravity(forged);
+        assert_eq!(gravity.x, 0.0);
+        assert_eq!(
+            mps_core::rapier::error::last_error_code(),
+            mps_core::rapier::error::ERR_INVALID_ARGUMENT
+        );
+
+        world_destroy(forged);
+        assert_eq!(
+            mps_core::rapier::error::last_error_code(),
+            mps_core::rapier::error::ERR_INVALID_ARGUMENT
+        );
+        mps_core::rapier::error::last_error_clear();
+    }
+
+    #[test]
+    fn destroyed_world_address_is_never_reused() {
+        // `world_destroy` keeps the handle shell, so no later world can be
+        // allocated at a destroyed world's address and a stale pointer can
+        // never come to name a live world.
+        let destroyed: Vec<usize> = (0..64)
+            .map(|_| {
+                let world = world_create(Vec3::default());
+                world_destroy(world);
+                world as usize
+            })
+            .collect();
+        let live: Vec<*mut WorldHandle> = (0..64).map(|_| world_create(Vec3::default())).collect();
+        for world in &live {
+            assert!(
+                !destroyed.contains(&(*world as usize)),
+                "a new world reused a destroyed world's address"
+            );
+        }
+        for addr in &destroyed {
+            assert!(!unsafe { WorldHandle::is_valid(*addr as *const WorldHandle) });
+        }
+        for world in live {
+            world_destroy(world);
+        }
+        assert_eq!(std::mem::size_of::<WorldHandle>(), 16);
+        mps_core::rapier::error::last_error_clear();
+    }
+
+    #[test]
+    fn is_valid_tracks_the_world_lifetime() {
+        let world = world_create(Vec3::default());
+        assert!(unsafe { WorldHandle::is_valid(world) });
+        world_destroy(world);
+        assert!(!unsafe { WorldHandle::is_valid(world) });
+        mps_core::rapier::error::last_error_clear();
+    }
+
+    #[test]
+    fn concurrent_calls_and_destroy_never_touch_a_freed_world() {
+        // Readers hammer one world while the main thread destroys it. Every
+        // reader call must either see the live world or be rejected; none may
+        // read the freed allocation (checked by the ASAN lane).
+        for _ in 0..20 {
+            let world = world_create(Vec3 {
+                x: 0.0,
+                y: -9.81,
+                z: 0.0,
+            });
+            let addr = world as usize;
+            let start = std::sync::Arc::new(std::sync::Barrier::new(5));
+            let readers: Vec<_> = (0..4)
+                .map(|_| {
+                    let start = std::sync::Arc::clone(&start);
+                    std::thread::spawn(move || {
+                        start.wait();
+                        let world = addr as *mut WorldHandle;
+                        for _ in 0..200 {
+                            let g = world_get_gravity(world);
+                            assert!(g.y == -9.81 || g.y == 0.0, "unexpected gravity {}", g.y);
+                        }
+                        mps_core::rapier::error::last_error_clear();
+                    })
+                })
+                .collect();
+            start.wait();
+            world_destroy(world);
+            assert_eq!(
+                mps_core::rapier::error::last_error_code(),
+                mps_core::rapier::error::ERR_OK
+            );
+            for reader in readers {
+                reader.join().expect("reader thread panicked");
+            }
+            assert!(!unsafe { WorldHandle::is_valid(world) });
+        }
+        mps_core::rapier::error::last_error_clear();
+    }
+
+    #[test]
     fn non_finite_gravity_is_rejected_with_an_error() {
         let world = world_create(Vec3 {
             x: 0.0,

@@ -39,6 +39,7 @@
 - [2026-12-03_22-45-27.md](logs/2026-12-03_22-45-27.md) — store what a body is as a declared class, archive it in format v7 and expose it through the C ABI
 - [2026-12-04_00-33-33.md](logs/2026-12-04_00-33-33.md) — bring the whole-world snapshot to format v7 with the same anchor and class sections, and converge the frame-local state onto Anchored
 - [2026-12-04_00-54-12.md](logs/2026-12-04_00-54-12.md) — make the frame-local state a single tagged coordinate so its frame and position can no longer be separated
+- [2026-12-04_10-09-02.md](logs/2026-12-04_10-09-02.md) — give every crate its own CI and test folder, and stop the world handle check from reading freed memory
 
 log: 2026-12-01 21:21:33 — restore the acceptance gate: Rust web audit, capability map removed, docs guards retargeted.
 log: 2026-12-01 23:08:18 — command 12 now reports ERR_UNSUPPORTED instead of applying at the centre of mass, and a link-time guard proves every header-declared symbol exists in the default build.
@@ -69,3 +70,4 @@ log: 2026-12-03 21:49:12 — bump the domain archive to v6 so a frame can carry 
 log: 2026-12-03 22:45:27 — add a stored BodyClass per body (authoritative over the frame, contradictions reported not enforced), archive it as domain format v7 with a lost-flag, and expose set/get through two additive C exports.
 log: 2026-12-04 00:33:33 — give the whole-world snapshot the same exact-anchor and declared-class sections as the domain archive (world format v7) and route the frame-local write path plus two hot paths through Anchored.
 log: 2026-12-04 00:54:12 — remove the frame and position fields from FrameLocalState so the pair cannot be separated, migrating 64 call sites with the compiler as the oracle and leaving the coordinate settable but not the frame.
+log: 2026-12-04 10:09:02 — replace the single CI with one path-filtered workflow per crate that reruns its upstream tests, split mps-test into one feature-gated folder per crate, and validate world handles through a live-handle registry with never-reused 16-byte shells so a destroyed or forged handle is rejected without reading freed memory.

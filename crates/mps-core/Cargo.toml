@@ -13,7 +13,9 @@ crate-type = ["rlib"]
 [dependencies]
 mps-formula = { path = "../mps-formula" }
 rapier3d = { workspace = true }
-parking_lot = { workspace = true }
+# `arc_lock`: the live-world registry hands out owned lock guards, so a world's
+# lock outlives a concurrent `world_destroy` (see `rapier/ffi/types.rs`).
+parking_lot = { workspace = true, features = ["arc_lock"] }
 hashbrown = { workspace = true }
 smallvec = { workspace = true }
 rayon = { workspace = true }

@@ -1,0 +1,118 @@
+# _crate.yml: the steps every per-crate CI shares. Not triggered by itself;
+# each ci-<crate>.yml calls it with `uses: ./.github/workflows/_crate.yml`.
+#
+# One call tests one crate together with every crate upstream of it, through
+# the matching `mps-test` feature (see crates/mps-test/Cargo.toml). Upstream
+# crates have no CI of their own: their tests run inside each downstream job.
+
+name: crate (reusable)
+
+on:
+  workflow_call:
+    inputs:
+      packages:
+        description: Space-separated `-p <name>` list for fmt, clippy and doc tests.
+        required: true
+        type: string
+      test-features:
+        description: One `mps-test` feature. It already includes every upstream crate.
+        required: true
+        type: string
+      os-matrix:
+        description: JSON array of runner labels.
+        required: false
+        type: string
+        default: '["ubuntu-latest"]'
+      linux-only:
+        description: Shell run after the tests, on the Linux runner only.
+        required: false
+        type: string
+        default: ''
+      setup-java:
+        description: Install JDK 22 before running `linux-only`.
+        required: false
+        type: boolean
+        default: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.os-matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Rust toolchain (stable)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      # One cache per calling workflow, so ci-core and ci-jni do not evict
+      # each other's target directories.
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: ${{ github.workflow }}
+
+      # `crates/mps-build-common` forces the nested `cargo metadata` call behind
+      # cbindgen into offline mode. `cargo metadata` resolves the whole
+      # workspace graph, so it needs every locked package in the local registry
+      # cache, including deps gated to targets this job never builds.
+      - name: Pre-fetch all locked dependencies
+        run: cargo fetch --locked
+
+      - name: Check formatting
+        run: cargo fmt --check ${{ inputs.packages }}
+
+      # `mps-test` takes the same features as the test step, so clippy lints
+      # exactly the folders this job runs. The other packages build with their
+      # own defaults; Cargo unifies features across the listed packages.
+      - name: Run clippy
+        run: >
+          cargo clippy --locked --all-targets ${{ inputs.packages }} -p mps-test
+          --no-default-features
+          --features mps-test/${{ inputs.test-features }},mps-test/guards
+          -- -D warnings
+
+      # Runs the folders behind the enabled feature (this crate's own tests plus
+      # the tests of every crate upstream of it) and `guards/`. The guards scan
+      # the whole repository in a few seconds, so every job runs them: a change
+      # that breaks the mirror layout or adds a CJK comment fails wherever it lands.
+      - name: Run tests
+        run: >
+          cargo test --locked -p mps-test --no-default-features
+          --features ${{ inputs.test-features }},guards
+
+      # The mirror holds the unit tests; doc tests stay with their crates.
+      - name: Run doc tests
+        run: cargo test --locked --doc ${{ inputs.packages }}
+
+      - name: Set up JDK 22
+        if: inputs.setup-java && runner.os == 'Linux'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "22"
+
+      # Crate-specific checks (generated headers, smoke tests, ...). Linux only:
+      # they compare files byte for byte or need tools only the Linux image has.
+      - name: Crate-specific checks
+        if: inputs.linux-only != '' && runner.os == 'Linux'
+        run: ${{ inputs.linux-only }}
+
+      # The test count lives in a generated file, and every per-crate job can
+      # change it, so each one regenerates and diffs it.
+      - name: Check generated metrics are up to date
+        if: runner.os == 'Linux'
+        run: |
+          cargo run --locked -p xtask -- dump-metrics
+          git diff --exit-code -- crates/mps-web/src/metrics.rs

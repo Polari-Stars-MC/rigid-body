@@ -1965,3 +1965,46 @@ mod tests {
         assert_eq!(spherical_harmonics_acceleration(inside, earth, 2).z, 0.0);
     }
 }
+
+/// FFI side of the numeric-domain contract: core C entries report a formula
+/// domain rejection through the error slot without writing output. Moved here
+/// from the formula-side `domain` mirror so that mirror depends on
+/// `mps_formula` only.
+#[cfg(test)]
+mod domain_ffi {
+    use mps_formula::error::{
+        ERR_INVALID_ARGUMENT, ERR_NULL_POINTER, ERR_OK, clear_error, error_code,
+    };
+    use mps_formula::ffi::{Bool, HeatConductionReport};
+    use mps_formula::thermodynamics::thermal_fourier_conduction;
+
+    #[test]
+    fn ffi_reports_domain_failures_without_writing_and_clears_on_success() {
+        use mps_core::rapier::fluid::fluid_bernoulli_pressure;
+        use mps_core::rapier::spaceflight::{space_kepler_period, space_tsiolkovsky_delta_v};
+        let mut out = HeatConductionReport {
+            heat_rate: 123.0,
+            ..Default::default()
+        };
+        clear_error();
+        assert_eq!(
+            thermal_fourier_conduction(400.0, 300.0, 1.0, 1.0, 0.0, &mut out),
+            Bool::FALSE
+        );
+        assert_eq!(error_code(), ERR_INVALID_ARGUMENT);
+        assert_eq!(out.heat_rate, 123.0);
+        assert_eq!(
+            thermal_fourier_conduction(400.0, 300.0, 1.0, 1.0, 1.0, std::ptr::null_mut()),
+            Bool::FALSE
+        );
+        assert_eq!(error_code(), ERR_NULL_POINTER);
+        assert!(space_kepler_period(1.0, f64::MAX).is_nan());
+        assert_eq!(error_code(), ERR_INVALID_ARGUMENT);
+        assert!(space_tsiolkovsky_delta_v(300.0, 9.81, 1000.0, 0.0).is_nan());
+        assert_eq!(error_code(), ERR_INVALID_ARGUMENT);
+        assert!(fluid_bernoulli_pressure(1.0, -1.0, 1.0, 1.0, 1.0).is_nan());
+        assert_eq!(error_code(), ERR_INVALID_ARGUMENT);
+        assert!((space_kepler_period(1.0, 1.0) - std::f64::consts::TAU).abs() < 1e-14);
+        assert_eq!(error_code(), ERR_OK);
+    }
+}

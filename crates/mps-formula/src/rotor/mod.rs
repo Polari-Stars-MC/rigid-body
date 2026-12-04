@@ -14,7 +14,7 @@
 //! re-export does not collide with the existing `aerodynamics::*` surface
 //! (`compute_surface_force`, `estimate_surface_force`, ...).  Downstream
 //! callers (`mps-core::rapier::rotor::*`, `mps-cosmos::flight::*`,
-//! `mps-test::rapier::rotor::*`) reach every function through the
+//! `mps-test::formula::rotor::*`) reach every function through the
 //! [`super`] glob without qualifier.
 //!
 //! ## Units

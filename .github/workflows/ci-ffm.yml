@@ -1,0 +1,49 @@
+# ci-ffm.yml: mps-ffm and everything upstream of it (mps-core, mps-formula,
+# the vendored rapier, the build-time helper crates). Runs only when one of
+# those paths changes. Tests: src/formula/ + src/rapier/ + src/ffm/ +
+# src/guards/ in mps-test. Ubuntu only.
+
+name: CI ffm
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'crates/mps-formula/**'
+      - 'crates/mps-core/**'
+      - 'crates/mps-ffm/**'
+      - 'crates/mps-build-common/**'
+      - 'crates/mps-bindgen-macro/**'
+      - 'crates/mps-test/**'
+      - 'rapier/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/ci-ffm.yml'
+      - '.github/workflows/_crate.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'crates/mps-formula/**'
+      - 'crates/mps-core/**'
+      - 'crates/mps-ffm/**'
+      - 'crates/mps-build-common/**'
+      - 'crates/mps-bindgen-macro/**'
+      - 'crates/mps-test/**'
+      - 'rapier/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/ci-ffm.yml'
+      - '.github/workflows/_crate.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ffm:
+    name: ffm
+    uses: ./.github/workflows/_crate.yml
+    with:
+      packages: -p mps-formula -p mps-core -p mps-ffm -p mps-build-common -p mps-bindgen-macro
+      test-features: ffm

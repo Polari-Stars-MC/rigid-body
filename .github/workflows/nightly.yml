@@ -1,0 +1,92 @@
+# nightly.yml: checks that are too slow for every push but must not be
+# dropped. Runs once a night and on demand.
+#   features  the feature-gated ABI surface, compiled by nothing else
+#   long-run  the `#[ignore]`d 1e5-1e6 step energy and orbit drift tests
+#   audit     dependency advisories (vendored rapier fork, rc `dashmap`)
+
+name: Nightly
+
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # Default features are `[]`, so `anvilkit-bridge` / `relative-force` /
+  # `profiler` code, including ten JNI exports, is compiled nowhere else.
+  features:
+    name: Feature matrix (ubuntu)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Rust toolchain (stable)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      # `--all-features` turns on `anvilkit-bridge`, which pulls `cpal` ->
+      # `alsa-sys` on Linux. Its build script needs the ALSA development
+      # headers, which the runner image does not ship.
+      - name: Install ALSA headers for the all-features audio path
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Pre-fetch all locked dependencies
+        run: cargo fetch --locked
+
+      - name: Clippy (all features)
+        run: cargo clippy --all-targets --all-features -- -D warnings
+
+      - name: Test (all features)
+        run: cargo test --all-features
+
+  # The only tests that can detect a silent energy or orbital-element drift.
+  long-run:
+    name: Long-horizon drift
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Rust toolchain (stable)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Pre-fetch all locked dependencies
+        run: cargo fetch --locked
+
+      - name: Run the ignored numerical evidence suite
+        run: cargo test -p mps-test --release -- --ignored --nocapture
+
+  audit:
+    name: cargo audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # `rustsec/audit-check` publishes the advisory list as a check run, so it
+    # needs `checks: write`; under a read-only token it fails on the
+    # permission error instead of on real advisories.
+    permissions:
+      contents: read
+      checks: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: rustsec/audit-check@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}

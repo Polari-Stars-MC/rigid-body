@@ -1,17 +1,18 @@
 //! `xtask verify` — the single acceptance gate for this workspace.
 //!
 //! Before this subcommand the definition of "done" was spread across
-//! `AGENTS.md`, `docs/CHECKPOINT_RECOVERY.md`, the four `.github/workflows/ci.yml`
-//! jobs and five guard tests — and the copies had already drifted (AGENTS.md
+//! `AGENTS.md`, `docs/CHECKPOINT_RECOVERY.md`, the CI workflow jobs and five
+//! guard tests — and the copies had already drifted (AGENTS.md
 //! told you to run `cargo fmt --all --check`, which CI explicitly forbids
 //! because `--all` reflows the vendored `rapier/` against the fork's own
 //! baseline). A human could carry the real procedure in their head; an agent
 //! could not.
 //!
-//! This module runs the CI steps in CI's order and reports one exit code.
-//! It is not a second CI: every step shells out to exactly the command
-//! `.github/workflows/ci.yml` runs, so the two cannot disagree about *how* to
-//! check — only about *where*.
+//! This module runs every CI check in one local pass and reports one exit
+//! code. It is not a second CI: each step shells out to a command the
+//! per-crate workflows (`.github/workflows/ci-*.yml`, sharing `_crate.yml`)
+//! also run. CI splits the same checks by crate and runs only the crates a
+//! change touches; this gate runs all of them, so it is the whole-workspace view.
 //!
 //! Steps, in order:
 //!
@@ -112,7 +113,7 @@ struct StepOutcome {
 /// Human-readable plan, printed by `xtask verify --list`.
 pub(crate) fn plan() -> String {
     let mut out =
-        String::from("xtask verify — acceptance gate (mirrors .github/workflows/ci.yml)\n");
+        String::from("xtask verify — acceptance gate (all checks of .github/workflows/ci-*.yml)\n");
     for (i, step) in ALL_STEPS.iter().enumerate() {
         out.push_str(&format!("  {}. {:<14} {}\n", i + 1, step, describe(step)));
         out.push_str(&format!("     {}\n", command_preview(step)));

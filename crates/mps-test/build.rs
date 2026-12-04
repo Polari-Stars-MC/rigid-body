@@ -83,6 +83,13 @@ const FEATURE_GATED: &[(&str, &str)] = &[
 ];
 
 fn main() {
+    println!("cargo:rerun-if-env-changed=CARGO_FEATURE_JNI");
+    // The table is consumed only by `src/jni/abi_symbols.rs`. Without the `jni`
+    // feature the shipped libraries are not linked into the test binary, so
+    // the extern references could not resolve; skip the generation entirely.
+    if std::env::var_os("CARGO_FEATURE_JNI").is_none() {
+        return;
+    }
     let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("manifest dir"));
 
     let mut declared = BTreeSet::new();

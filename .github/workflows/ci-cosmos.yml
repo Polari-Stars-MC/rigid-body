@@ -1,0 +1,52 @@
+# ci-cosmos.yml: mps-cosmos and everything upstream of it (mps-formula, the
+# vendored rapier, the build-time helper crates). Runs only when one of those
+# paths changes. Tests: src/formula/ + src/cosmos/ + src/guards/ in mps-test.
+
+name: CI cosmos
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'crates/mps-formula/**'
+      - 'crates/mps-cosmos/**'
+      - 'crates/mps-build-common/**'
+      - 'crates/mps-bindgen-macro/**'
+      - 'crates/mps-test/**'
+      - 'rapier/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/ci-cosmos.yml'
+      - '.github/workflows/_crate.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'crates/mps-formula/**'
+      - 'crates/mps-cosmos/**'
+      - 'crates/mps-build-common/**'
+      - 'crates/mps-bindgen-macro/**'
+      - 'crates/mps-test/**'
+      - 'rapier/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/ci-cosmos.yml'
+      - '.github/workflows/_crate.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cosmos:
+    name: cosmos
+    uses: ./.github/workflows/_crate.yml
+    with:
+      packages: -p mps-formula -p mps-cosmos -p mps-build-common -p mps-bindgen-macro
+      test-features: cosmos
+      os-matrix: '["ubuntu-latest", "windows-latest", "macos-latest"]'
+      linux-only: |
+        git diff --exit-code -- crates/mps-cosmos/include/cosmos.h
+        echo '#include "crates/mps-cosmos/include/cosmos.h"' > /tmp/hdr_cosmos.c
+        echo 'int main(void) { return 0; }' >> /tmp/hdr_cosmos.c
+        gcc -I. -fsyntax-only -std=c11 -Wall -Werror /tmp/hdr_cosmos.c

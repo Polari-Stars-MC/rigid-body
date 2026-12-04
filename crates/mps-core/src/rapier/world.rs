@@ -609,18 +609,19 @@ pub extern "C" fn world_create(gravity: Vec3) -> *mut WorldHandle {
             Vec3::default()
         };
 
-        Box::into_raw(Box::new(WorldHandle {
+        let world = Box::into_raw(Box::new(WorldHandle {
             magic: crate::rapier::ffi::types::WORLD_HANDLE_MAGIC,
-            lock: WorldHandle::new_lock(),
-            inner: PhysicsWorld::new(gravity),
-        }))
+            inner: Box::new(PhysicsWorld::new(gravity)),
+        }));
+        crate::rapier::ffi::types::register_world(world);
+        world
     })
 }
 
 /// Destroy a physics world created by `world_create`.  Null is a no-op.
 ///
-/// The handle is validated before anything is freed, and the magic word is
-/// claimed atomically, so a second `world_destroy` on the same pointer reports
+/// The handle is checked against the live-world registry before anything is
+/// freed, so a second `world_destroy` on the same pointer reports
 /// `ERR_INVALID_ARGUMENT` instead of freeing an allocation twice.
 ///
 /// # Safety

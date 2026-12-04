@@ -1,0 +1,82 @@
+# sanitizers.yml: undefined-behaviour lanes. Miri and AddressSanitizer need
+# nightly and are slow, so they run once a night and on demand instead of on
+# every push. They catch what no assertion can: the raw-pointer work in
+# `shared_arena`, `bridge`, `force_queue` and the world handle registry.
+
+name: Sanitizers
+
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  miri:
+    name: Miri
+    runs-on: ubuntu-latest
+    # Without a limit a slow interpreted test holds the job for the 6-hour
+    # default. The selected tests take seconds natively.
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Rust nightly with miri
+        uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: miri
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Pre-fetch all locked dependencies
+        run: cargo fetch --locked
+
+      - name: Miri over the pointer-light formula and handle tests
+        env:
+          # Handle packing casts integers to pointers; Miri needs this to follow
+          # provenance rather than rejecting every handle round trip.
+          MIRIFLAGS: -Zmiri-permissive-provenance
+        # The two skipped tests are pure numerical loops with no pointer work
+        # (6.7 s and 3.1 s natively in a debug build, against milliseconds for
+        # every other selected test). Under Miri the run stalled on them for
+        # almost two hours. Native `cargo test` still runs both.
+        run: >
+          cargo miri test -p mps-test --lib --
+          formula::math formula::integrators formula::chaos formula::relativity
+          rapier::registry rapier::ffi_finiteness
+          --skip formula::chaos::tests::lyapunov_rosenstein_works
+          --skip formula::chaos::tests::chaos_detect_logistic_chaotic
+
+  asan:
+    name: AddressSanitizer
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Rust nightly
+        uses: dtolnay/rust-toolchain@nightly
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Pre-fetch all locked dependencies
+        run: cargo fetch --locked
+
+      - name: ASAN over the whole test mirror
+        env:
+          RUSTFLAGS: -Zsanitizer=address
+          ASAN_OPTIONS: detect_leaks=0
+        run: >
+          cargo test -p mps-test --release --target x86_64-unknown-linux-gnu

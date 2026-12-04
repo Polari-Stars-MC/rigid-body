@@ -1,0 +1,96 @@
+# ci-jni.yml: mps-jni and everything upstream of it (mps-ffm, mps-core,
+# mps-cosmos, mps-formula, the vendored rapier, the build-time helper crates).
+# Runs only when one of those paths, the Java fixtures or the generator changes.
+# Tests: every mps-test folder except web/, plus the JVM-side checks.
+
+name: CI jni
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'crates/mps-formula/**'
+      - 'crates/mps-core/**'
+      - 'crates/mps-cosmos/**'
+      - 'crates/mps-ffm/**'
+      - 'crates/mps-jni/**'
+      - 'crates/mps-build-common/**'
+      - 'crates/mps-bindgen-macro/**'
+      - 'crates/mps-test/**'
+      - 'crates/xtask/**'
+      - 'rapier/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/ci-jni.yml'
+      - '.github/workflows/_crate.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'crates/mps-formula/**'
+      - 'crates/mps-core/**'
+      - 'crates/mps-cosmos/**'
+      - 'crates/mps-ffm/**'
+      - 'crates/mps-jni/**'
+      - 'crates/mps-build-common/**'
+      - 'crates/mps-bindgen-macro/**'
+      - 'crates/mps-test/**'
+      - 'crates/xtask/**'
+      - 'rapier/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/ci-jni.yml'
+      - '.github/workflows/_crate.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  jni:
+    name: jni
+    uses: ./.github/workflows/_crate.yml
+    with:
+      packages: >-
+        -p mps-formula -p mps-core -p mps-cosmos -p mps-ffm -p mps-jni
+        -p mps-build-common -p mps-bindgen-macro -p xtask
+      test-features: jni
+      os-matrix: '["ubuntu-latest", "windows-latest", "macos-latest"]'
+      setup-java: true
+      linux-only: |
+        set -euo pipefail
+
+        # A host that links both libraries includes both headers in one
+        # translation unit; they used to define the same macro names with
+        # different values. Check the pair in C, and C++ inclusion.
+        {
+          echo '#include "crates/mps-core/include/rigid_body.h"'
+          echo '#include "crates/mps-cosmos/include/cosmos.h"'
+          echo 'int main(void) { return 0; }'
+        } > /tmp/hdr_both.c
+        gcc -I. -fsyntax-only -std=c11 -Wall -Werror /tmp/hdr_both.c
+        cp /tmp/hdr_both.c /tmp/hdr_both.cpp
+        g++ -I. -fsyntax-only -std=c++17 -Wall -Werror /tmp/hdr_both.cpp
+
+        # The generated Java value classes are the other half of the FFM
+        # contract; compiling them catches a wrong type or a missing class.
+        cargo run --locked -p xtask -- gen-java
+        mkdir -p target/javagen-classes
+        find target/javagen -name '*.java' > /tmp/javagen-sources.txt
+        javac -encoding UTF-8 -nowarn -d target/javagen-classes @/tmp/javagen-sources.txt
+
+        # Load the real cdylib in a JVM: `cargo test` cannot show that the
+        # export table holds the `Java_org_polaris2023_mps_*` symbols or that
+        # `System.load` links it. Every fixture declares the same class name,
+        # so each gets its own output directory. `System.load` needs an
+        # absolute path; the cdylib is `libmps.so` ([lib] name = "mps").
+        cargo build --locked --release -p mps-jni
+        LIB="$PWD/target/release/libmps.so"
+        test -f "$LIB"
+        for f in collision-mode cosmos-floating-origin cosmos-reference-frame debug-recording baker-cache recording-events; do
+          javac -encoding UTF-8 -d "target/jni-smoke-classes/$f" \
+            "crates/mps-test/java/$f/org/polaris2023/mps/MPSNative.java"
+          java -cp "target/jni-smoke-classes/$f" \
+            -Djava.library.path="$(dirname "$LIB")" \
+            org.polaris2023.mps.MPSNative "$LIB"
+        done
