@@ -32,8 +32,9 @@ use crate::rapier::error::{
     ERR_UNSUPPORTED, clear_error, ffi_guard, set_error,
 };
 use crate::rapier::ffi::{
-    Bool, RigidBodyHandleRaw, Sphere, Vec3, WorldHandle, pack_rigid_body_handle,
-    unpack_rigid_body_handle, vec3_finite, vec3_from_rapier, vec3_to_rapier,
+    Bool, ColliderMemHandle, JointBuilderHandle, RigidBodyHandleRaw, Sphere, Vec3, WorldHandle,
+    pack_rigid_body_handle, unpack_rigid_body_handle, vec3_finite, vec3_from_rapier,
+    vec3_to_rapier,
 };
 use crate::rapier::soft_data::TearCriterion;
 use crate::rapier::soft_data::{
@@ -121,19 +122,15 @@ unsafe fn spawn_node(
     radius: f64,
     fixed: bool,
 ) -> RigidBodyHandleRaw {
-    let builder = rapier3d::prelude::RigidBodyBuilder::new(if fixed {
+    let built = rapier3d::prelude::RigidBodyBuilder::new(if fixed {
         rapier3d::prelude::RigidBodyType::Fixed
     } else {
         rapier3d::prelude::RigidBodyType::Dynamic
     })
     .translation(vec3_to_rapier(position))
-    .additional_mass(mass);
-
-    let body = Box::into_raw(Box::new(crate::rapier::ffi::RigidBodyMemHandle {
-        inner: builder.build(),
-    }));
-    let body_handle =
-        crate::rapier::rigid_body::world_insert_rigid_body(world as *mut WorldHandle, body);
+    .additional_mass(mass)
+    .build();
+    let body_handle = crate::rapier::rigid_body::insert_rigid_body_built(world, built);
     if body_handle == 0 {
         return 0;
     }
@@ -153,10 +150,12 @@ unsafe fn spawn_node(
     }
     let collider = crate::rapier::collider::collider_builder_build(collider_builder);
     if !collider.is_null() {
-        crate::rapier::collider::world_insert_collider_with_parent(
-            world as *mut WorldHandle,
-            collider,
-            body_handle,
+        let ColliderMemHandle { inner, voxel_source } = *unsafe { Box::from_raw(collider) };
+        crate::rapier::collider::insert_collider_built(
+            world,
+            inner,
+            voxel_source,
+            Some(body_handle),
         );
     }
     body_handle
@@ -189,13 +188,8 @@ unsafe fn link_spring(
         stiffness,
         damping,
     );
-    let _ = crate::rapier::joints::world_insert_impulse_joint(
-        world as *mut WorldHandle,
-        body1,
-        body2,
-        builder,
-        Bool::TRUE,
-    );
+    let JointBuilderHandle { inner: joint } = *unsafe { Box::from_raw(builder) };
+    let _ = crate::rapier::joints::build_and_insert(world, body1, body2, joint, true);
     Bool::TRUE
 }
 

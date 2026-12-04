@@ -427,7 +427,7 @@ pub extern "C" fn joint_builder_set_motor_position(
     })
 }
 
-fn build_and_insert(
+pub(crate) fn build_and_insert(
     world: &mut WorldHandle,
     body1: RigidBodyHandleRaw,
     body2: RigidBodyHandleRaw,

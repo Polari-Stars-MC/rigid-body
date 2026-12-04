@@ -24,6 +24,7 @@ use crate::rapier::ffi::{
 };
 use crate::rapier::forces::{BodyForceLog, ForceFacade, ForceRegistry};
 use crate::rapier::registry::IdRegistry;
+use crate::rapier::schedule::{Access, Subsystem};
 use crate::rapier::shared_arena::CommandType;
 use crate::rapier::terrain_gravity::TerrainGravitySource;
 
@@ -609,12 +610,7 @@ pub extern "C" fn world_create(gravity: Vec3) -> *mut WorldHandle {
             Vec3::default()
         };
 
-        let world = Box::into_raw(Box::new(WorldHandle {
-            magic: crate::rapier::ffi::types::WORLD_HANDLE_MAGIC,
-            inner: Box::new(PhysicsWorld::new(gravity)),
-        }));
-        crate::rapier::ffi::types::register_world(world);
-        world
+        WorldHandle::create(PhysicsWorld::new(gravity))
     })
 }
 
@@ -679,6 +675,18 @@ pub extern "C" fn world_step(world: *mut WorldHandle, delta_seconds: f64) {
         world.inner.integration_parameters.dt = delta_seconds;
         world.inner.region_tick = world.inner.region_tick.wrapping_add(1);
         let tick = world.inner.region_tick;
+
+        // Drain the lock-free force/torque ingress before any force law reads
+        // the accumulators. The entries that queued these commands never took
+        // the gate, so this drain is the only place they touch the world.
+        {
+            let ingress = &world.ingress;
+            let inner = &mut world.inner;
+            ingress.drain(|kind, handle, value| {
+                crate::rapier::rigid_body::apply_ingress_command(inner, kind, handle, value)
+            });
+        }
+
         if world.inner.region_order_version != world.inner.region_version {
             world.inner.region_order = (0..world.inner.regions.len()).collect();
             world
@@ -1120,36 +1128,69 @@ pub extern "C" fn world_step(world: *mut WorldHandle, delta_seconds: f64) {
         // harmless for the frame just simulated, but stops an unregistered law (or
         // a spent one-shot force) from acting forever.  Registered laws re-apply
         // their force each frame inside `apply_all` above, so they stay correct.
-        let spatial = world.inner.body_spatial_index.get_mut();
-        if let Some(index) = spatial {
-            index.sync(
-                &world.inner.bodies,
-                &world.inner.colliders,
-                world.inner.integration_parameters.dt,
-            );
-        }
-        for (handle, body) in world.inner.bodies.iter_mut() {
+        // 4b. Clear the persistent user force/torque on every dynamic body.
+        // Rapier's `add_force` is a *persistent* force that the step does NOT
+        // clear, so a law's force (or a one-shot FFI force) keeps acting on every
+        // subsequent frame until explicitly reset. We clear it *after* the step,
+        // once it has already been integrated into velocity.
+        for (_handle, body) in world.inner.bodies.iter_mut() {
             if body.is_dynamic() {
                 body.reset_forces(false);
             }
-            if let Some(index) = spatial {
-                index.update(
-                    handle,
-                    body,
-                    &world.inner.colliders,
-                    world.inner.integration_parameters.dt,
-                );
-            }
         }
+
+        let dt = world.inner.integration_parameters.dt;
+        let mut spatial = world.inner.body_spatial_index.get_mut().take();
+        // The end-of-step sinks below are disjoint: the spatial-index rebuild
+        // reads bodies/colliders and writes only the index, the arena flush
+        // reads the same data and writes only the arena segment, and the mirror
+        // publish writes only the mirror. Declaring that to the scheduler lets
+        // the O(n log n) index rebuild overlap the O(n) flush instead of running
+        // them back to back.
+        let mut jobs: Vec<crate::rapier::schedule::Job<'_>> = Vec::with_capacity(3);
+        if let Some(index) = spatial.as_mut() {
+            let bodies = &world.inner.bodies;
+            let colliders = &world.inner.colliders;
+            jobs.push(crate::rapier::schedule::Job::new(
+                Access::read_of(Subsystem::Bodies)
+                    .union(Access::read_of(Subsystem::Colliders))
+                    .union(Access::write_of(Subsystem::SpatialIndex)),
+                move || {
+                    index.sync(bodies, colliders, dt);
+                    for (handle, body) in bodies.iter() {
+                        index.update(handle, body, colliders, dt);
+                    }
+                    index.journal_cleared();
+                },
+            ));
+        }
+        {
+            let mirror = &world.mirror;
+            let bodies = &world.inner.bodies;
+            jobs.push(crate::rapier::schedule::Job::new(
+                Access::read_of(Subsystem::Bodies).union(Access::write_of(Subsystem::Mirror)),
+                move || mirror.publish(bodies),
+            ));
+        }
+        if let Some(arena) = world.inner.shared_arena.as_deref() {
+            let bodies = &world.inner.bodies;
+            let colliders = &world.inner.colliders;
+            jobs.push(crate::rapier::schedule::Job::new(
+                Access::read_of(Subsystem::Bodies)
+                    .union(Access::read_of(Subsystem::Colliders))
+                    .union(Access::write_of(Subsystem::SharedArena)),
+                move || {
+                    arena.flush_all_bodies(bodies);
+                    arena.flush_all_colliders(colliders);
+                },
+            ));
+        }
+        crate::rapier::schedule::run(jobs);
         world.inner.bodies.clear_spatial_changes();
-        if let Some(index) = spatial {
-            index.journal_cleared();
-        }
+        *world.inner.body_spatial_index.get_mut() = spatial;
 
         // 5. Flush shared arena body/collider state → Java zero-JNI read
         if let Some(ref arena) = world.inner.shared_arena {
-            arena.flush_all_bodies(&world.inner.bodies);
-            arena.flush_all_colliders(&world.inner.colliders);
             arena.flush_integration_params(
                 world.inner.integration_parameters.dt,
                 world.inner.integration_parameters.num_solver_iterations as u32,

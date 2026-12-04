@@ -1,6 +1,7 @@
 pub use mps_formula::ffi::types::*;
 
 use crate::rapier::error::{ERR_INVALID_ARGUMENT, ERR_NULL_POINTER, clear_error, set_error};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 /// Magic stamped into every live [`WorldHandle`] so a stale or forged `jlong`
 /// can be detected instead of dereferenced (use-after-free / wild pointer).
@@ -8,17 +9,34 @@ pub const WORLD_HANDLE_MAGIC: u64 = 0x4D50535F_57524C44; // "MPS_WRLD"
 
 /// The allocation a host holds as its world pointer.
 ///
-/// It is a 16-byte shell around the boxed simulation state. `world_destroy`
-/// frees the state (all of the world's memory) but never frees the shell, so a
-/// destroyed world's address is never handed out again by the allocator. That
-/// is what lets a stale pointer be rejected reliably: without it, a newer world
-/// could be allocated at the same address and the stale pointer would silently
-/// refer to it. The cost is 16 bytes per destroyed world.
+/// It is a shell around the boxed simulation state. `world_destroy` frees the
+/// state (all of the world's memory) but never frees the shell, so a destroyed
+/// world's address is never handed out again by the allocator. That is what
+/// lets a stale pointer be rejected reliably: without it, a newer world could
+/// be allocated at the same address and the stale pointer would silently refer
+/// to it. The cost is one shell per destroyed world.
+///
+/// The gate lives *inside* the shell rather than in the registry. An earlier
+/// version kept `Arc<RwLock<()>>` in a global `LIVE_WORLDS` map, so every FFI
+/// call paid two registry read locks, two hash lookups and two `Arc` refcount
+/// round trips (~25-35 ns of the ~40-60 ns lock layer) just to find the lock it
+/// was about to take. The shell is stable memory, so the gate can be inline and
+/// the fast path is one table probe plus one lock operation.
 pub struct WorldHandle {
     /// Equals [`WORLD_HANDLE_MAGIC`] while the world is alive and is zeroed by
-    /// `world_destroy`. Liveness is decided by [`LIVE_WORLDS`]; this field is a
+    /// `world_destroy`. Liveness is decided by the registry; this field is a
     /// consistency check that is safe to read, because the shell is never freed.
     pub magic: u64,
+    /// Access gate of this world: the shared/exclusive lock plus the liveness
+    /// bit that lets a waiter that lost the race to `world_destroy` back out.
+    pub(crate) gate: WorldGate,
+    /// Step-end published read-only pose snapshot. It lives in the shell rather
+    /// than in `inner` precisely so the lock-free mirror reads can reach it
+    /// without acquiring the gate, i.e. without waiting for a running step.
+    pub(crate) mirror: crate::rapier::mirror::BodyMirror,
+    /// Lock-free force/torque ingress. Like the mirror it lives in the shell so
+    /// the hot write entries can reach it without taking the gate.
+    pub(crate) ingress: crate::rapier::ingress::CommandIngress,
     /// The simulation state, boxed so the shell stays small. A plain `Box`
     /// (rather than `Option` or a `Deref` wrapper) keeps `handle.inner.a` and
     /// `handle.inner.b` borrowable at the same time, which about 200 call sites
@@ -29,99 +47,267 @@ pub struct WorldHandle {
 }
 
 impl WorldHandle {
+    /// Allocate a world shell and register it. Called once by `world_create`.
+    ///
+    /// Registration happens before the pointer is returned to the host, so no
+    /// caller can observe a half-initialised world.
+    pub(crate) fn create(world: crate::rapier::world::PhysicsWorld) -> *mut WorldHandle {
+        let handle = Box::into_raw(Box::new(WorldHandle {
+            magic: WORLD_HANDLE_MAGIC,
+            gate: WorldGate::new(),
+            mirror: crate::rapier::mirror::BodyMirror::new(),
+            ingress: crate::rapier::ingress::CommandIngress::new(),
+            inner: Box::new(world),
+        }));
+        register_world(handle);
+        handle
+    }
+
     /// Returns `true` if `ptr` is a world handle that is still alive.
     ///
-    /// The answer comes from [`LIVE_WORLDS`], so a destroyed or forged pointer
-    /// is rejected without being dereferenced. The previous check read `magic`
-    /// through the pointer, which for a destroyed handle is a read of freed
-    /// memory (AddressSanitizer: heap-use-after-free).
+    /// The answer comes from the registry, so a destroyed or forged pointer is
+    /// rejected without being dereferenced.
     ///
     /// # Safety
     /// Always safe to call: `ptr` is compared by address only. Kept `unsafe`
     /// so existing callers do not change.
     pub unsafe fn is_valid(ptr: *const WorldHandle) -> bool {
-        live_world_lock(ptr).is_some()
+        registry_contains(ptr as usize)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Per-world gate
+//
+// One `RwLock` per world, inline in the handle: queries take it shared, every
+// mutation and `world_step` take it exclusively. Parking is left to
+// `parking_lot` on purpose — `world_step` holds the exclusive side for a whole
+// frame (tens of microseconds to milliseconds), so a hand-rolled spinlock would
+// only burn the waiter's core for that entire window while hiding the fact that
+// there is nothing to spin on.
+//
+// `alive` is written under the exclusive side and read after a guard has been
+// acquired: a thread that waited for a `world_destroy` to finish finds it
+// cleared and reports an error instead of touching freed state.
+// ---------------------------------------------------------------------------
+
+pub(crate) struct WorldGate {
+    lock: parking_lot::RwLock<()>,
+    alive: AtomicBool,
+}
+
+impl WorldGate {
+    pub(crate) const fn new() -> Self {
+        Self {
+            lock: parking_lot::RwLock::new(()),
+            alive: AtomicBool::new(true),
+        }
+    }
+
+    /// Acquire shared access, or `None` if the world was destroyed while this
+    /// thread waited.
+    fn shared(&self) -> Option<parking_lot::RwLockReadGuard<'_, ()>> {
+        let guard = self.lock.read();
+        self.alive.load(Ordering::Acquire).then_some(guard)
+    }
+
+    /// Acquire exclusive access, or `None` if the world was destroyed while
+    /// this thread waited.
+    fn guarded_exclusive(&self) -> Option<parking_lot::RwLockWriteGuard<'_, ()>> {
+        let guard = self.lock.write();
+        self.alive.load(Ordering::Acquire).then_some(guard)
+    }
+
+    /// Acquire exclusive access for `world_destroy`, which must serialise with
+    /// a second destroy even when the liveness bit is already clear.
+    fn exclusive_for_destroy(&self) -> parking_lot::RwLockWriteGuard<'_, ()> {
+        self.lock.write()
+    }
+
+    /// Clear the liveness bit. Requires the exclusive side.
+    fn mark_dead(&self) {
+        self.alive.store(false, Ordering::Release);
     }
 }
 
 // ---------------------------------------------------------------------------
 // Live-world registry
 //
-// Maps the address of every live `WorldHandle` to that world's lock. A pointer
-// is accepted only while its address is registered, so validation never reads
-// through the pointer itself: a destroyed or forged handle is rejected before
-// any dereference.
+// A fixed-slot, lock-free open-addressing table of handle addresses. Reads are
+// a single relaxed/acquire load per probe, so validation no longer contends on
+// a process-global `RwLock` cache line — that lock was the dominant per-call
+// cost and the only part that degraded linearly with thread count.
 //
-// The registry owns each lock through an `Arc`. A caller clones the `Arc`,
-// releases the registry, then waits on the world lock. A concurrent
-// `world_destroy` cannot free that lock under the waiter, and after the wait the
-// caller re-checks the registry, so a world destroyed while it waited is
-// rejected instead of used.
+// Addresses are never reused (`world_destroy` keeps the shell), so a slot may
+// be tombstoned but never re-pointed at a different world. A destroyed world
+// therefore stays unregistered for the life of the process.
 //
-// Addresses are never reused: `world_destroy` frees the world's state but keeps
-// the 16-byte `WorldHandle` shell, so no newer world can be allocated at a
-// destroyed world's address. A stale pointer therefore stays unregistered for
-// the life of the process.
+// The table is sized for `REGISTRY_SLOTS - 1` concurrent worlds, which is far
+// beyond any host that creates its worlds through this ABI. Past that, insertion
+// degrades to a mutex-guarded `HashSet`; it is consulted only when a probe runs
+// into an empty slot (i.e. on the not-found path) and only once overflow has
+// actually happened, so the fast path never pays for it.
 // ---------------------------------------------------------------------------
 
-type WorldLock = std::sync::Arc<parking_lot::RwLock<()>>;
+const SLOT_EMPTY: usize = 0;
+const SLOT_TOMBSTONE: usize = 1;
+const REGISTRY_SLOTS: usize = 4096;
+const REGISTRY_MASK: usize = REGISTRY_SLOTS - 1;
 
-static LIVE_WORLDS: std::sync::LazyLock<parking_lot::RwLock<hashbrown::HashMap<usize, WorldLock>>> =
-    std::sync::LazyLock::new(|| parking_lot::RwLock::new(hashbrown::HashMap::new()));
+static REGISTRY: [AtomicUsize; REGISTRY_SLOTS] = [const { AtomicUsize::new(SLOT_EMPTY) }; REGISTRY_SLOTS];
+static OVERFLOW_ACTIVE: AtomicBool = AtomicBool::new(false);
+static OVERFLOW: std::sync::LazyLock<parking_lot::Mutex<hashbrown::HashSet<usize>>> =
+    std::sync::LazyLock::new(|| parking_lot::Mutex::new(hashbrown::HashSet::new()));
 
-/// The lock of the live world at `ptr`, or `None` if `ptr` is not a live world.
-fn live_world_lock(ptr: *const WorldHandle) -> Option<WorldLock> {
-    LIVE_WORLDS.read().get(&(ptr as usize)).cloned()
+/// Start index for `addr`: a 64-bit multiplicative hash (Fibonacci hashing)
+/// masked to the table size. Addresses from the allocator are 16-byte aligned,
+/// so the low bits carry no entropy and are shifted out.
+fn registry_slot(addr: usize) -> usize {
+    ((addr as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 17) as usize & REGISTRY_MASK
 }
 
-/// Whether `ptr` is still registered with exactly this `lock`.
-fn still_registered(ptr: *const WorldHandle, lock: &WorldLock) -> bool {
-    LIVE_WORLDS
-        .read()
-        .get(&(ptr as usize))
-        .is_some_and(|current| std::sync::Arc::ptr_eq(current, lock))
+fn overflow_contains(addr: usize) -> bool {
+    OVERFLOW_ACTIVE.load(Ordering::Acquire) && OVERFLOW.lock().contains(&addr)
 }
 
-/// Register a freshly allocated world. Called once by `world_create`.
-pub(crate) fn register_world(ptr: *mut WorldHandle) {
-    let lock = std::sync::Arc::new(parking_lot::RwLock::new(()));
-    LIVE_WORLDS.write().insert(ptr as usize, lock);
+/// Whether `addr` is the address of a world that is still registered.
+fn registry_contains(addr: usize) -> bool {
+    if addr <= SLOT_TOMBSTONE {
+        return false;
+    }
+    let mut slot = registry_slot(addr);
+    for _ in 0..REGISTRY_SLOTS {
+        let current = REGISTRY[slot].load(Ordering::Acquire);
+        if current == SLOT_EMPTY {
+            return overflow_contains(addr);
+        }
+        if current == addr {
+            return true;
+        }
+        slot = (slot + 1) & REGISTRY_MASK;
+    }
+    overflow_contains(addr)
+}
+
+/// Register a freshly allocated world. Called once by `WorldHandle::create`.
+fn register_world(ptr: *mut WorldHandle) {
+    let addr = ptr as usize;
+    let mut slot = registry_slot(addr);
+    let mut tombstone: Option<usize> = None;
+    for _ in 0..REGISTRY_SLOTS {
+        let current = REGISTRY[slot].load(Ordering::Acquire);
+        match current {
+            SLOT_EMPTY => {
+                let (target, expected) = match tombstone {
+                    Some(index) => (index, SLOT_TOMBSTONE),
+                    None => (slot, SLOT_EMPTY),
+                };
+                if REGISTRY[target]
+                    .compare_exchange(expected, addr, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+                {
+                    return;
+                }
+            }
+            SLOT_TOMBSTONE => {
+                tombstone.get_or_insert(slot);
+            }
+            current if current == addr => return,
+            _ => {}
+        }
+        slot = (slot + 1) & REGISTRY_MASK;
+    }
+    // The table is full of live entries: publish through the overflow set. The
+    // flag is raised before the insert so a concurrent lookup that misses the
+    // table also looks here.
+    OVERFLOW_ACTIVE.store(true, Ordering::Release);
+    OVERFLOW.lock().insert(addr);
+}
+
+/// Unregister a world. Called once by `destroy_world`, under its exclusive gate.
+fn unregister_world(addr: usize) {
+    let mut slot = registry_slot(addr);
+    for _ in 0..REGISTRY_SLOTS {
+        let current = REGISTRY[slot].load(Ordering::Acquire);
+        if current == SLOT_EMPTY {
+            break;
+        }
+        if current == addr {
+            let _ = REGISTRY[slot].compare_exchange(
+                addr,
+                SLOT_TOMBSTONE,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            );
+            return;
+        }
+        slot = (slot + 1) & REGISTRY_MASK;
+    }
+    if OVERFLOW_ACTIVE.load(Ordering::Acquire) {
+        OVERFLOW.lock().remove(&addr);
+    }
 }
 
 // ---------------------------------------------------------------------------
 // Validated, serialised access to a `WorldHandle`
 //
 // Every `extern "C"` entry point that takes a world pointer goes through
-// `world_mut` / `world_ref`. Both check null, alignment and registration in
-// that order, take the world lock, then confirm the world is still registered.
+// `world_ref` / `world_mut`. Both check null, alignment and registration in
+// that order, take the world gate, then confirm the world is still alive.
 // A handle that fails any check is reported through the thread-local error
 // slot and never dereferenced.
 //
-// The lock is re-entrant per thread: a nested entry point call on the same
-// world (for example a Java event callback that sets a body pose while
-// `world_step` is running, or a `*_flag` wrapper that forwards to the checked
-// variant) returns a guard that owns no lock instead of dead-locking on a
-// non-reentrant `RwLock`.
+// Re-entrancy: a nested call on the same world from the same thread (an event
+// callback that reads, a wrapper that forwards to a checked entry, or one of
+// the in-crate composition helpers such as `voxel`/`fracture_mesh`/`anvilkit`)
+// returns a guard that owns no lock, because the outer guard already owns it and
+// `parking_lot::RwLock` is not re-entrant.
+//
+// KNOWN HAZARD: that nested guard hands out a second `&WorldHandle` / `&mut
+// WorldHandle` while the outer one is still live, which is aliasing undefined
+// behaviour under the Rust memory model even though it is single-threaded. About
+// 40 in-crate call sites rely on it today, so removing it is not a local change.
+// The task-scheduler transition (`schedule` module) is what removes it properly:
+// a nested call becomes a nested *task* run against the same access set, so the
+// second reference is never fabricated. Until then this keeps the previous
+// deadlock-free behaviour instead of turning those call sites into errors.
 // ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HeldMode {
+    Shared,
+    Exclusive,
+}
 
 thread_local! {
     /// Worlds currently locked by this thread, innermost last.
-    static HELD_WORLDS: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
+    static HELD_WORLDS: std::cell::RefCell<Vec<(usize, HeldMode)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
 }
 
-fn holds_world(ptr: *const WorldHandle) -> bool {
+fn held_mode(ptr: *const WorldHandle) -> Option<HeldMode> {
     let key = ptr as usize;
-    HELD_WORLDS.with(|held| held.borrow().contains(&key))
+    HELD_WORLDS.with(|held| {
+        held.borrow()
+            .iter()
+            .find_map(|(k, mode)| (*k == key).then_some(*mode))
+    })
 }
 
-type ReadGuard = parking_lot::ArcRwLockReadGuard<parking_lot::RawRwLock, ()>;
-type WriteGuard = parking_lot::ArcRwLockWriteGuard<parking_lot::RawRwLock, ()>;
+fn release_held(key: usize) {
+    HELD_WORLDS.with(|held| {
+        let mut held = held.borrow_mut();
+        if let Some(pos) = held.iter().position(|(k, _)| *k == key) {
+            held.remove(pos);
+        }
+    });
+}
 
 /// Read-side guard: owns the shared lock unless the calling thread already
-/// holds the world (re-entrant path). The guard owns its lock through an
-/// `Arc`; the lifetime only ties it to the borrowed `&WorldHandle`.
+/// holds the world shared (re-entrant path). The lifetime only ties it to the
+/// borrowed `&WorldHandle`.
 pub(crate) struct WorldRef<'a> {
-    _guard: Option<ReadGuard>,
+    _guard: Option<parking_lot::RwLockReadGuard<'a, ()>>,
     key: usize,
     _world: std::marker::PhantomData<&'a WorldHandle>,
 }
@@ -129,20 +315,15 @@ pub(crate) struct WorldRef<'a> {
 impl Drop for WorldRef<'_> {
     fn drop(&mut self) {
         if self._guard.is_some() {
-            HELD_WORLDS.with(|held| {
-                let mut held = held.borrow_mut();
-                if let Some(pos) = held.iter().position(|k| *k == self.key) {
-                    held.remove(pos);
-                }
-            });
+            release_held(self.key);
         }
     }
 }
 
 /// Write-side guard: owns the exclusive lock unless the calling thread already
-/// holds the world (re-entrant path).
+/// holds the world (re-entrant path — see the hazard note above).
 pub(crate) struct WorldMut<'a> {
-    _guard: Option<WriteGuard>,
+    _guard: Option<parking_lot::RwLockWriteGuard<'a, ()>>,
     key: usize,
     _world: std::marker::PhantomData<&'a mut WorldHandle>,
 }
@@ -150,38 +331,49 @@ pub(crate) struct WorldMut<'a> {
 impl Drop for WorldMut<'_> {
     fn drop(&mut self) {
         if self._guard.is_some() {
-            HELD_WORLDS.with(|held| {
-                let mut held = held.borrow_mut();
-                if let Some(pos) = held.iter().position(|k| *k == self.key) {
-                    held.remove(pos);
-                }
-            });
+            release_held(self.key);
         }
     }
 }
 
 /// Null, alignment and registration checks shared by `world_ref` / `world_mut`.
-/// Returns the world's lock without dereferencing `ptr`.
-fn check_world(ptr: *const WorldHandle) -> Option<WorldLock> {
+/// Returns the handle address without dereferencing `ptr`.
+fn check_world(ptr: *const WorldHandle) -> Option<usize> {
     if ptr.is_null() {
         set_error(ERR_NULL_POINTER, "world is null");
         return None;
     }
-    if !(ptr as usize).is_multiple_of(std::mem::align_of::<WorldHandle>()) {
+    let addr = ptr as usize;
+    if !addr.is_multiple_of(std::mem::align_of::<WorldHandle>()) {
         set_error(ERR_INVALID_ARGUMENT, "world pointer is misaligned");
         return None;
     }
-    let lock = live_world_lock(ptr);
-    if lock.is_none() {
+    if !registry_contains(addr) {
         set_error(
             ERR_INVALID_ARGUMENT,
             "world handle is stale or was not created by world_create",
         );
+        return None;
     }
-    lock
+    Some(addr)
 }
 
-/// Report a world that was destroyed while this thread waited for its lock.
+/// Validate `ptr` and borrow the handle **without** taking the world gate.
+///
+/// Only the shell's lock-free fields (currently `mirror`) may be read through
+/// the result: `inner` is mutated by whichever thread holds the exclusive gate,
+/// so touching it here would be a data race.
+///
+/// # Safety
+/// `ptr` may be any value; it is dereferenced only after it is confirmed to be
+/// a live world, and the returned reference must not outlive the call.
+pub(crate) unsafe fn world_handle_unlocked<'a>(ptr: *const WorldHandle) -> Option<&'a WorldHandle> {
+    check_world(ptr)?;
+    // SAFETY: registered, so the shell is live memory (shells are never freed).
+    Some(unsafe { &*ptr })
+}
+
+/// Report a world that was destroyed while this thread waited for its gate.
 fn report_destroyed_while_waiting() {
     set_error(
         ERR_INVALID_ARGUMENT,
@@ -197,11 +389,10 @@ fn report_destroyed_while_waiting() {
 pub(crate) unsafe fn world_ref<'a>(
     ptr: *const WorldHandle,
 ) -> Option<(WorldRef<'a>, &'a WorldHandle)> {
-    let lock = check_world(ptr)?;
-    let key = ptr as usize;
-    if holds_world(ptr) {
-        // Re-entrant call on the same thread: the outer guard already owns the
-        // lock, and taking it again would dead-lock on a non-reentrant lock.
+    let key = check_world(ptr)?;
+    // Re-entrant call of any kind: the outer guard already owns the gate.
+    // See the hazard note in the module comment.
+    if held_mode(ptr).is_some() {
         // SAFETY: registered, and this thread's outer guard keeps it alive.
         let handle: &'a WorldHandle = unsafe { &*ptr };
         clear_error();
@@ -212,14 +403,16 @@ pub(crate) unsafe fn world_ref<'a>(
         };
         return Some((guard, handle));
     }
-    let guard = lock.read_arc();
-    if !still_registered(ptr, &lock) {
+
+    // SAFETY: registered, so the shell is live memory (shells are never freed).
+    let gate = unsafe { &(*ptr).gate };
+    let Some(guard) = gate.shared() else {
         report_destroyed_while_waiting();
         return None;
-    }
-    HELD_WORLDS.with(|held| held.borrow_mut().push(key));
-    // SAFETY: still registered while the read lock is held, and destroy needs
-    // the write lock to unregister and free it.
+    };
+    HELD_WORLDS.with(|held| held.borrow_mut().push((key, HeldMode::Shared)));
+    // SAFETY: still alive while the shared gate is held, and destroy needs the
+    // exclusive side to clear the liveness bit and free the state.
     let handle: &'a WorldHandle = unsafe { &*ptr };
     clear_error();
     let guard = WorldRef {
@@ -237,9 +430,12 @@ pub(crate) unsafe fn world_ref<'a>(
 pub(crate) unsafe fn world_mut<'a>(
     ptr: *mut WorldHandle,
 ) -> Option<(WorldMut<'a>, &'a mut WorldHandle)> {
-    let lock = check_world(ptr)?;
-    let key = ptr as usize;
-    if holds_world(ptr) {
+    let key = check_world(ptr)?;
+    if held_mode(ptr).is_some() {
+        // Re-entrant call: the outer guard already owns the gate, and taking it
+        // again would dead-lock on a non-re-entrant lock. See the hazard note in
+        // the module comment: this second reference is the pre-existing
+        // aliasing that the task scheduler removes.
         // SAFETY: registered, and this thread's outer guard keeps it alive.
         let handle: &'a mut WorldHandle = unsafe { &mut *ptr };
         clear_error();
@@ -250,13 +446,15 @@ pub(crate) unsafe fn world_mut<'a>(
         };
         return Some((guard, handle));
     }
-    let guard = lock.write_arc();
-    if !still_registered(ptr, &lock) {
+
+    // SAFETY: registered, so the shell is live memory (shells are never freed).
+    let gate = unsafe { &(*ptr).gate };
+    let Some(guard) = gate.guarded_exclusive() else {
         report_destroyed_while_waiting();
         return None;
-    }
-    HELD_WORLDS.with(|held| held.borrow_mut().push(key));
-    // SAFETY: still registered while the write lock is held.
+    };
+    HELD_WORLDS.with(|held| held.borrow_mut().push((key, HeldMode::Exclusive)));
+    // SAFETY: still alive while the exclusive gate is held.
     let handle: &'a mut WorldHandle = unsafe { &mut *ptr };
     clear_error();
     let guard = WorldMut {
@@ -336,20 +534,20 @@ pub struct CRbTreeHandle {
 
 /// Validate `ptr`, then unregister it and free its world exactly once.
 ///
-/// Liveness comes from [`LIVE_WORLDS`], so a duplicate `world_destroy`, a
+/// Liveness comes from the registry, so a duplicate `world_destroy`, a
 /// cross-thread race, or a pointer that never came from `world_create` reports
 /// `ERR_INVALID_ARGUMENT` without reading through the pointer.
 ///
-/// The world's state is freed; the 16-byte `WorldHandle` shell is kept on
-/// purpose so its address is never reused (see [`WorldHandle`]).
+/// The world's state is freed; the shell is kept on purpose so its address is
+/// never reused (see [`WorldHandle`]).
 ///
 /// # Safety
 /// `ptr` may be any value; its world is freed only if it is a registered world.
 pub(crate) unsafe fn destroy_world(ptr: *mut WorldHandle) {
-    let Some(lock) = check_world(ptr) else {
+    let Some(addr) = check_world(ptr) else {
         return;
     };
-    if holds_world(ptr) {
+    if held_mode(ptr).is_some() {
         // Destroying a world from inside one of its own entry points (for
         // example an event callback) would free it under the outer call.
         set_error(
@@ -360,38 +558,24 @@ pub(crate) unsafe fn destroy_world(ptr: *mut WorldHandle) {
     }
 
     // Wait for every in-flight entry point on this world, then unregister it.
-    // Only one caller can remove the entry, so a concurrent second destroy
-    // reports an error instead of freeing again. Callers still waiting on
-    // `lock` keep it alive through their `Arc`, see the entry gone, and back
-    // out without touching the freed world.
-    let guard = lock.write_arc();
-    let removed = {
-        let mut live = LIVE_WORLDS.write();
-        let current = live.get(&(ptr as usize));
-        if current.is_some_and(|current| std::sync::Arc::ptr_eq(current, &lock)) {
-            live.remove(&(ptr as usize));
-            true
-        } else {
-            false
-        }
-    };
-    if !removed {
-        set_error(
-            ERR_INVALID_ARGUMENT,
-            "world handle is stale or was already destroyed",
-        );
-        return;
-    }
-
+    //
+    // SAFETY: registered, so the shell is live memory (shells are never freed).
+    let gate = unsafe { &(*ptr).gate };
+    let guard = gate.exclusive_for_destroy();
+    // A second destroy racing the first finds the entry gone and reports an
+    // error instead of freeing again. Callers still blocked on the gate wake up
+    // after this guard drops, see the liveness bit cleared, and back out
+    // without touching the freed state.
+    unregister_world(addr);
+    gate.mark_dead();
     // SAFETY: `ptr` was registered by `world_create` and is now unregistered
-    // while its write lock is held, so no other caller can reach it.
+    // while its exclusive gate is held, so no other caller can reach it.
     //
     // `drop_in_place` frees the boxed world and everything it owned (bodies,
     // colliders, caches, recordings). After it, `inner` is a dangling box that
     // must never be read or dropped again, and nothing does: every entry point
     // goes through the registry, which no longer lists this address, and the
-    // shell itself is never freed (so its own drop glue never runs). Only the
-    // 16-byte shell stays allocated, and its address is never reused.
+    // shell itself is never freed (so its own drop glue never runs).
     unsafe {
         (*ptr).magic = 0;
         std::ptr::drop_in_place(std::ptr::addr_of_mut!((*ptr).inner));

@@ -1121,24 +1121,46 @@ pub extern "C" fn world_insert_collider(
         }
 
         let ColliderMemHandle {
-            inner: mut built,
+            inner: built,
             voxel_source,
         } = *unsafe { Box::from_raw(memory_handle) };
-        world.inner.runtime_settings.apply_collider(&mut built);
-        let handle = world.inner.colliders.insert(built);
+        insert_collider_built(world, built, voxel_source, None)
+    })
+}
+
+/// Insert an already-built collider into a world the caller has locked.
+///
+/// Shared by the C entry points and by in-crate code (soft-body node
+/// construction) that already holds the world guard: re-entering an entry point
+/// from there would take the same gate twice on one thread, which the gate
+/// rejects as a re-entrant write.
+pub(crate) fn insert_collider_built(
+    world: &mut WorldHandle,
+    mut built: rapier3d::prelude::Collider,
+    voxel_source: Option<crate::rapier::voxel::VoxelCache>,
+    parent: Option<RigidBodyHandleRaw>,
+) -> ColliderHandleRaw {
+    world.inner.runtime_settings.apply_collider(&mut built);
+    let handle = match parent {
+        Some(parent) => world.inner.colliders.insert_with_parent(
+            built,
+            unpack_rigid_body_handle(parent),
+            &mut world.inner.bodies,
+        ),
+        None => world.inner.colliders.insert(built),
+    };
+    crate::rapier::world::invalidate_region_index(&mut world.inner);
+    world
+        .inner
+        .live_colliders
+        .insert(pack_collider_handle(handle));
+    if let Some(cache) = voxel_source {
         world
             .inner
-            .live_colliders
-            .insert(pack_collider_handle(handle));
-        crate::rapier::world::invalidate_region_index(&mut world.inner);
-        if let Some(cache) = voxel_source {
-            world
-                .inner
-                .voxel_grids
-                .insert(pack_collider_handle(handle), cache);
-        }
-        pack_collider_handle(handle)
-    })
+            .voxel_grids
+            .insert(pack_collider_handle(handle), cache);
+    }
+    pack_collider_handle(handle)
 }
 
 /// # Safety
@@ -1163,23 +1185,10 @@ pub extern "C" fn world_insert_collider_with_parent(
         }
 
         let ColliderMemHandle {
-            inner: mut built,
+            inner: built,
             voxel_source,
         } = *unsafe { Box::from_raw(memory_handle) };
-        world.inner.runtime_settings.apply_collider(&mut built);
-        let handle = world.inner.colliders.insert_with_parent(
-            built,
-            unpack_rigid_body_handle(parent),
-            &mut world.inner.bodies,
-        );
-        crate::rapier::world::invalidate_region_index(&mut world.inner);
-        if let Some(cache) = voxel_source {
-            world
-                .inner
-                .voxel_grids
-                .insert(pack_collider_handle(handle), cache);
-        }
-        pack_collider_handle(handle)
+        insert_collider_built(world, built, voxel_source, Some(parent))
     })
 }
 

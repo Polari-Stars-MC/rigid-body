@@ -440,16 +440,53 @@ pub extern "C" fn world_insert_rigid_body(
             return 0;
         }
 
-        let mut built = unsafe { Box::from_raw(memory_handle).inner };
-        world.inner.runtime_settings.apply_body(&mut built);
-        let handle = world.inner.bodies.insert(built);
-        world
-            .inner
-            .live_bodies
-            .insert(pack_rigid_body_handle(handle));
+        let handle = insert_rigid_body_built(world, unsafe { Box::from_raw(memory_handle).inner });
         clear_error();
-        pack_rigid_body_handle(handle)
+        handle
     })
+}
+
+/// Apply one queued ingress command to the world.
+///
+/// Called by `world_step` while it holds the exclusive gate, which is the only
+/// place a queued force or torque touches the world. Returns `false` when the
+/// handle is unknown (removed or never inserted), which the ingress counts as a
+/// rejection.
+pub(crate) fn apply_ingress_command(
+    inner: &mut crate::rapier::world::PhysicsWorld,
+    kind: u64,
+    handle: RigidBodyHandleRaw,
+    value: [f64; 3],
+) -> bool {
+    let Some(body) = live_body_mut(&mut inner.bodies, &inner.live_bodies, handle) else {
+        return false;
+    };
+    let vector = rapier3d::prelude::Vector::new(value[0], value[1], value[2]);
+    if kind == crate::rapier::ingress::KIND_FORCE {
+        body.add_force(vector, true);
+    } else {
+        body.add_torque(vector, true);
+    }
+    true
+}
+
+/// Insert an already-built body into a world the caller has locked.
+///
+/// Shared by the C entry point and by in-crate code (soft-body node
+/// construction) that already holds the world guard: re-entering the entry
+/// point from there would take the same gate twice on one thread, which the
+/// gate rejects as a re-entrant write.
+pub(crate) fn insert_rigid_body_built(
+    world: &mut WorldHandle,
+    mut built: rapier3d::dynamics::RigidBody,
+) -> RigidBodyHandleRaw {
+    world.inner.runtime_settings.apply_body(&mut built);
+    let handle = world.inner.bodies.insert(built);
+    world
+        .inner
+        .live_bodies
+        .insert(pack_rigid_body_handle(handle));
+    pack_rigid_body_handle(handle)
 }
 
 /// # Safety
@@ -1078,6 +1115,19 @@ pub extern "C" fn rigid_body_add_force(
     wake_up: Bool,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
+        // Lock-free ingress first: when enabled, the command is queued and the
+        // world gate is never taken, so any number of writers can run alongside
+        // each other and alongside a running `world_step`.
+        if let Some(queued) = unsafe {
+            crate::rapier::ingress::try_queue(
+                world,
+                crate::rapier::ingress::KIND_FORCE,
+                handle,
+                [force.x, force.y, force.z],
+            )
+        } {
+            return queued;
+        }
         let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
@@ -1304,6 +1354,17 @@ pub extern "C" fn rigid_body_add_torque(
     wake_up: Bool,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
+        // See `rigid_body_add_force`: the ingress bypasses the gate entirely.
+        if let Some(queued) = unsafe {
+            crate::rapier::ingress::try_queue(
+                world,
+                crate::rapier::ingress::KIND_TORQUE,
+                handle,
+                [torque.x, torque.y, torque.z],
+            )
+        } {
+            return queued;
+        }
         let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;

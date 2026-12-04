@@ -129,10 +129,12 @@ pub mod rapier {
     // monotonicity + symmetry / conservation)
     pub mod granular_repose;
     pub mod hair;
+    pub mod ingress;
     pub mod interaction;
     pub mod joints;
     pub mod matmech;
     pub mod minecraft;
+    pub mod mirror;
     pub mod molecular;
     pub mod neural;
     pub mod nucphys;
@@ -152,6 +154,7 @@ pub mod rapier {
     pub mod rope;
     pub mod rope_knot;
     pub mod rtree;
+    pub mod schedule;
     pub mod sensor;
     pub mod servo_body;
     pub mod shared_arena;
@@ -252,6 +255,10 @@ pub mod jni {
 pub mod web {
     // mps-web locale coverage guard — kept outside source crates per repository rules.
     pub mod web_i18n_coverage;
+    // Regression coverage for the `xtask web-audit` guards: raw-string and comment
+    // hazards in the literal scanner, sidebar reachability, duplicate ids, metric
+    // card literals, ABI symbols in page examples, and unused Fluent keys.
+    pub mod web_audit_guards;
 }
 
 /// Whole-repository source scans: mirror layout, comment language, ffi_guard coverage, metrics sync, docs index, no inline `#[cfg(test)]`.

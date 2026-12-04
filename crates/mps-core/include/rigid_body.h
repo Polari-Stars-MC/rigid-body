@@ -183,6 +183,11 @@
 #define WORLD_HANDLE_MAGIC 5571044408009313348
 
 /**
+ * Upper bound on the reserved slot count. The C ABI passes a bare count.
+ */
+#define MAX_INGRESS_SLOTS (1 << 16)
+
+/**
  * Upper bound on rope particles accepted in one creation call.
  *
  * Ropes are one-dimensional; 64k particles is far past any interactive
@@ -220,6 +225,13 @@
 #define MPS_MAX_GLOBAL_PALETTE 65536
 
 /**
+ * Upper bound on the reserved body count, mirroring the arena conventions
+ * elsewhere in this crate: the C ABI carries a bare count, so it is capped
+ * before any allocation is sized from it.
+ */
+#define MAX_MIRROR_BODIES (1 << 20)
+
+/**
  * Property numbers for `rigid_body_set_param`.
  */
 #define RIGID_BODY_PARAM_ENABLE_CCD 0
@@ -252,6 +264,12 @@
 #define RIGID_BODY_VEC3_SET_ANGVEL 5
 
 #define RIGID_BODY_VEC3_SET_TRANSLATION 6
+
+/**
+ * Number of bits [`Access`] can hold. Raising it past 64 means widening the
+ * masks; the type is `u64` on purpose so a claim is one CAS.
+ */
+#define SUBSYSTEM_COUNT 17
 
 /**
  * Magic number identifying a valid arena: "MPS_AREN"
@@ -542,6 +560,11 @@ typedef enum VoxelColliderMode {
   VoxelColliderMode_SurfaceMesh = 3,
 } VoxelColliderMode;
 
+/**
+ * A set of subsystems read and written by one job.
+ */
+typedef struct Access Access;
+
 typedef struct AnvilKitAppHandle AnvilKitAppHandle;
 
 typedef struct CRbTreeHandle CRbTreeHandle;
@@ -604,12 +627,19 @@ typedef struct VoxelGrid VoxelGrid;
 /**
  * The allocation a host holds as its world pointer.
  *
- * It is a 16-byte shell around the boxed simulation state. `world_destroy`
- * frees the state (all of the world's memory) but never frees the shell, so a
- * destroyed world's address is never handed out again by the allocator. That
- * is what lets a stale pointer be rejected reliably: without it, a newer world
- * could be allocated at the same address and the stale pointer would silently
- * refer to it. The cost is 16 bytes per destroyed world.
+ * It is a shell around the boxed simulation state. `world_destroy` frees the
+ * state (all of the world's memory) but never frees the shell, so a destroyed
+ * world's address is never handed out again by the allocator. That is what
+ * lets a stale pointer be rejected reliably: without it, a newer world could
+ * be allocated at the same address and the stale pointer would silently refer
+ * to it. The cost is one shell per destroyed world.
+ *
+ * The gate lives *inside* the shell rather than in the registry. An earlier
+ * version kept `Arc<RwLock<()>>` in a global `LIVE_WORLDS` map, so every FFI
+ * call paid two registry read locks, two hash lookups and two `Arc` refcount
+ * round trips (~25-35 ns of the ~40-60 ns lock layer) just to find the lock it
+ * was about to take. The shell is stable memory, so the gate can be inline and
+ * the fast path is one table probe plus one lock operation.
  */
 typedef struct WorldHandle WorldHandle;
 
@@ -2398,6 +2428,8 @@ typedef struct TopologyOptimizationReport {
   double total_compliance;
   double max_density_change;
 } TopologyOptimizationReport;
+
+
 
 
 
@@ -6809,6 +6841,52 @@ uint32_t hair_system_strand_soft_body(struct WorldHandle *world,
                                       uint32_t strand_index);
 
 /**
+ * Enable the lock-free ingress with `capacity` slots (rounded up to a power of
+ * two).
+ *
+ * While it is enabled, `rigid_body_add_force` / `rigid_body_add_torque` no
+ * longer take the world gate: they queue a command that the next `world_step`
+ * applies. Disable it to get the immediate, gate-taking behaviour back.
+ *
+ * Returns `FALSE` for a null/stale world or a capacity outside
+ * `1..=MPS_INGRESS_MAX_SLOTS`.
+ *
+ * # Safety
+ * `world` must be a pointer returned by `world_create` or null.
+ */
+struct Bool world_ingress_enable(struct WorldHandle *world, uint32_t capacity);
+
+/**
+ * Disable the lock-free ingress. Commands already queued are still applied by
+ * the next step; further force writes take the gate again.
+ *
+ * # Safety
+ * `world` must be a valid world pointer and must not be stepped concurrently.
+ */
+struct Bool world_ingress_disable(struct WorldHandle *world);
+
+/**
+ * Ingress counters: `queued`, `applied`, `dropped` (ring full), `rejected`
+ * (bad handle or non-finite value at drain). Lock-free; reads the shell only.
+ *
+ * # Safety
+ * `world` must be a pointer returned by `world_create` or null.
+ */
+uint32_t world_ingress_stats(const struct WorldHandle *world,
+                             uint64_t *queued,
+                             uint64_t *applied,
+                             uint64_t *dropped,
+                             uint64_t *rejected);
+
+/**
+ * Commands queued but not yet applied. Lock-free.
+ *
+ * # Safety
+ * `world` must be a pointer returned by `world_create` or null.
+ */
+uint32_t world_ingress_pending(const struct WorldHandle *world);
+
+/**
  * Create a rope body along the straight span `start → end`.
  *
  * Returns the new `SoftBodyId` (as `u32`), or `u32::MAX` with the
@@ -7329,6 +7407,66 @@ struct ColliderBuilderHandle *terrain_collider_builder_create(const uint8_t *dat
 struct ColliderBuilderHandle *world_terrain_collider_builder_create(const struct WorldHandle *world,
                                                                     const uint8_t *data,
                                                                     uintptr_t len);
+
+/**
+ * Reserve the mirror buffer and enable lock-free pose reads for `world`.
+ *
+ * `capacity` is the maximum number of bodies the mirror will carry; bodies
+ * beyond it are skipped and counted in the `overflow` word of
+ * `world_mirror_stats`. Call it before the first step (it takes the world gate,
+ * so it blocks while a step runs).
+ *
+ * Returns `FALSE` for a null/stale world, a zero capacity, or a capacity above
+ * `MAX_MIRROR_BODIES`.
+ *
+ * # Safety
+ * `world` must be a pointer returned by `world_create` or null.
+ */
+struct Bool world_mirror_enable(struct WorldHandle *world, uint32_t capacity);
+
+/**
+ * Turn the mirror off. Subsequent reads report `ERR_UNSUPPORTED`; the reserved
+ * buffer stays allocated (it is never freed, see the module docs).
+ *
+ * # Safety
+ * `world` must be a valid world pointer and must not be stepped concurrently.
+ */
+struct Bool world_mirror_disable(struct WorldHandle *world);
+
+/**
+ * Read a body pose from the published mirror **without taking the world gate**,
+ * so the call returns immediately even while `world_step` is running.
+ *
+ * Writes `translation.xyz` followed by `rotation.wijk` into `out_values` and
+ * returns `7`. Returns `0` when the mirror is disabled or the body is not in the
+ * snapshot (see [`BodyMirror::read_pose`]).
+ *
+ * # Safety
+ * `world` must be a pointer returned by `world_create` or null. `out_values`
+ * must point to at least `capacity` writable `f64` values.
+ */
+uint32_t world_body_pose_mirror(const struct WorldHandle *world,
+                                uint64_t body_handle,
+                                double *out_values,
+                                uint32_t capacity);
+
+/**
+ * Tick of the last completed mirror publish, or `0` when the mirror is off.
+ * Also lock-free.
+ *
+ * # Safety
+ * `world` must be a pointer returned by `world_create` or null.
+ */
+uint64_t world_mirror_tick(const struct WorldHandle *world);
+
+/**
+ * Bodies carried by the last publish, and how many were dropped because the
+ * scene outgrew the reserved capacity. Lock-free.
+ *
+ * # Safety
+ * `world` must be a pointer returned by `world_create` or null.
+ */
+uint32_t world_mirror_stats(const struct WorldHandle *world, uint64_t *overflow);
 
 /**
  * Computes the Lennard-Jones potential at `distance` for well depth `epsilon`

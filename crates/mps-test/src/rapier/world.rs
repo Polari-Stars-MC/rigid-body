@@ -570,7 +570,10 @@ mod tests {
         for world in live {
             world_destroy(world);
         }
-        assert_eq!(std::mem::size_of::<WorldHandle>(), 16);
+        // The shell is `magic` + the inline gate + the mirror and ingress
+        // headers + the boxed state pointer. It is pinned here so a future field
+        // cannot silently grow the per-world allocation.
+        assert_eq!(std::mem::size_of::<WorldHandle>(), 160);
         mps_core::rapier::error::last_error_clear();
     }
 
