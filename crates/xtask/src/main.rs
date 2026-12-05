@@ -484,6 +484,35 @@ fn count_moons(workspace_root: &Path) -> usize {
         .count()
 }
 
+/// Count the public functions exported by `mps-formula`.
+///
+/// The home page publishes this figure, and it used to be a hand-written
+/// "300+" that drifted from reality. The count covers every `pub fn` and
+/// `pub unsafe fn` declaration in `crates/mps-formula/src`, matched at the start
+/// of a trimmed line so a `fn` mentioned inside a doc comment or a string is
+/// not counted. `pub(crate) fn` is deliberately excluded: it is not part of the
+/// surface a host can call.
+fn count_formula_fns(workspace_root: &Path) -> usize {
+    let dir = workspace_root.join("crates/mps-formula/src");
+    let mut count = 0usize;
+    for entry in WalkDir::new(&dir).into_iter().filter_map(|e| e.ok()) {
+        let path = entry.path();
+        if path.extension().and_then(|s| s.to_str()) != Some("rs") {
+            continue;
+        }
+        let Ok(content) = std::fs::read_to_string(path) else {
+            continue;
+        };
+        for line in content.lines() {
+            let t = line.trim_start();
+            if t.starts_with("pub fn ") || t.starts_with("pub unsafe fn ") {
+                count += 1;
+            }
+        }
+    }
+    count
+}
+
 fn dump_metrics(workspace_root: &Path) -> Result<String, String> {
     let tests = count_tests(workspace_root);
     let jni_methods = count_jni_methods(workspace_root);
@@ -503,6 +532,7 @@ fn dump_metrics(workspace_root: &Path) -> Result<String, String> {
         "crates/mps-formula/src/celestial_data.rs",
         "CelestialBodyId",
     );
+    let formula_fns = count_formula_fns(workspace_root);
     let gravity_models = count_gravity_models(workspace_root);
     let integrators = count_enum_variants(
         workspace_root,
@@ -552,6 +582,8 @@ fn dump_metrics(workspace_root: &Path) -> Result<String, String> {
          pub const FORMULA_MODULE_COUNT: &str = \"{formula_modules}\";\n\
          /// Number of `CelestialBodyId` variants (built-in celestial bodies).\n\
          pub const CELESTIAL_COUNT: &str = \"{celestial}\";\n\
+         /// Number of `pub fn` / `pub unsafe fn` declarations in `mps-formula`.\n\
+         pub const FORMULA_FN_COUNT: &str = \"{formula_fns}\";\n\
          /// Number of `world_set_*gravity*` C-ABI setters in mps-core (one per\n\
          /// selectable gravity model). Counted from `crates/mps-core/src/rapier`;\n\
          /// there is no `mps-core/src/gravity` directory.\n\
@@ -590,7 +622,7 @@ pub const MOON_COUNT: &str = \"{}\";\n",
     std::fs::write(&out_path, &body).map_err(|e| format!("write {}: {e}", out_path.display()))?;
 
     Ok(format!(
-        "xtask: wrote {out}\n  VERSION           = {version}\n  TEST_COUNT       = {tests}\n  JNI_METHOD_COUNT = {jni_methods}\n  CORE_FFI_COUNT   = {core_ffi}\n  FORMULA_MODULE_COUNT = {formula_modules}\n  CELESTIAL_COUNT  = {celestial}\n  GRAVITY_MODEL_COUNT = {gravity_models}\n  INTEGRATOR_COUNT = {integrators}\n  FFI_WORLD        = {ffi_world}\n  FFI_RIGID_BODY   = {ffi_rigid_body}\n  FFI_COLLIDER     = {ffi_collider}\n  FFI_QUERY        = {ffi_query}\n  FFI_SOFT_BODY    = {ffi_soft_body}\n  FFI_DISASTER     = {ffi_disaster}\n  FFI_VOLCANO      = {ffi_volcano}\n  JNI_SOFT_BODY    = {jni_soft_body}\n  TEST_SOFT_BODY   = {soft_body_tests}",
+        "xtask: wrote {out}\n  VERSION           = {version}\n  TEST_COUNT       = {tests}\n  JNI_METHOD_COUNT = {jni_methods}\n  CORE_FFI_COUNT   = {core_ffi}\n  FORMULA_MODULE_COUNT = {formula_modules}\n  FORMULA_FN_COUNT = {formula_fns}\n  CELESTIAL_COUNT  = {celestial}\n  GRAVITY_MODEL_COUNT = {gravity_models}\n  INTEGRATOR_COUNT = {integrators}\n  FFI_WORLD        = {ffi_world}\n  FFI_RIGID_BODY   = {ffi_rigid_body}\n  FFI_COLLIDER     = {ffi_collider}\n  FFI_QUERY        = {ffi_query}\n  FFI_SOFT_BODY    = {ffi_soft_body}\n  FFI_DISASTER     = {ffi_disaster}\n  FFI_VOLCANO      = {ffi_volcano}\n  JNI_SOFT_BODY    = {jni_soft_body}\n  TEST_SOFT_BODY   = {soft_body_tests}\n  MOON_COUNT       = {moon_count}",
         out = out_path.display()
     ))
 }

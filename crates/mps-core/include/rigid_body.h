@@ -232,6 +232,184 @@
 #define MAX_MIRROR_BODIES (1 << 20)
 
 /**
+ * Pair-stage traversal: one stack per particle (gather pass pushes the 27
+ * neighbourhood cell slots, force pass pops them).
+ */
+#define MPS_FLUID_STACK_MODE_PER_PARTICLE 0
+
+/**
+ * Pair-stage traversal: one parallel stack per cell (each particle is pushed
+ * once, then popped to emit its pairs).
+ */
+#define MPS_FLUID_STACK_MODE_PER_CELL 1
+
+/**
+ * GPU policy: probe a device when the build and the machine have one.
+ */
+#define MPS_FLUID_GPU_MODE_AUTO 0
+
+/**
+ * GPU policy: never load a driver, never probe, never fall back to the GPU.
+ */
+#define MPS_FLUID_GPU_MODE_OFF 1
+
+/**
+ * The last step ran on a GPU, so the `MPS_FLUID_GPU_UNAVAILABLE_*` codes do not
+ * apply.
+ */
+#define MPS_FLUID_GPU_OK 0
+
+/**
+ * GPU compute is disabled by the switch or by one of the latches.
+ */
+#define MPS_FLUID_GPU_UNAVAILABLE_DISABLED 1
+
+/**
+ * This library was built without the `gpu` cargo feature.
+ */
+#define MPS_FLUID_GPU_UNAVAILABLE_FEATURE_NOT_ENABLED 2
+
+/**
+ * No adapter matched the configured policy.
+ */
+#define MPS_FLUID_GPU_UNAVAILABLE_NO_ADAPTER 3
+
+/**
+ * The platform cannot host a compute device.
+ */
+#define MPS_FLUID_GPU_UNAVAILABLE_UNSUPPORTED_PLATFORM 4
+
+/**
+ * The `f64` build refused an `f32`-only device.
+ */
+#define MPS_FLUID_GPU_UNAVAILABLE_PRECISION_MISMATCH 5
+
+/**
+ * Adapter or device initialisation failed.
+ */
+#define MPS_FLUID_GPU_UNAVAILABLE_INIT_FAILED 6
+
+/**
+ * The device was lost, or a submission failed, after initialisation.
+ */
+#define MPS_FLUID_GPU_UNAVAILABLE_DEVICE_LOST 7
+
+/**
+ * The cloud is below the configured `min_particles_for_gpu` threshold.
+ */
+#define MPS_FLUID_GPU_UNAVAILABLE_TOO_FEW_PARTICLES 8
+
+/**
+ * The step needs more GPU working memory than the configured pair budget.
+ */
+#define MPS_FLUID_GPU_UNAVAILABLE_BUDGET_EXCEEDED 9
+
+/**
+ * Scalar CPU code, one thread.
+ */
+#define MPS_FLUID_BACKEND_CPU_SCALAR 0
+
+/**
+ * Explicitly vectorised CPU code (4- or 8-wide lanes).
+ */
+#define MPS_FLUID_BACKEND_CPU_SIMD 1
+
+/**
+ * CPU code parallelised over the worker threads.
+ */
+#define MPS_FLUID_BACKEND_CPU_PARALLEL 2
+
+/**
+ * wgpu compute on a GPU adapter.
+ */
+#define MPS_FLUID_BACKEND_GPU 3
+
+/**
+ * Vulkan.
+ */
+#define MPS_FLUID_GPU_API_VULKAN 0
+
+/**
+ * Direct3D 12.
+ */
+#define MPS_FLUID_GPU_API_DX12 1
+
+/**
+ * Metal.
+ */
+#define MPS_FLUID_GPU_API_METAL 2
+
+/**
+ * OpenGL / OpenGL ES.
+ */
+#define MPS_FLUID_GPU_API_OPENGL 3
+
+/**
+ * A discrete GPU with its own memory.
+ */
+#define MPS_FLUID_DEVICE_CLASS_DISCRETE 0
+
+/**
+ * A GPU sharing system memory.
+ */
+#define MPS_FLUID_DEVICE_CLASS_INTEGRATED 1
+
+/**
+ * A GPU exposed by a virtualisation or remote-desktop layer.
+ */
+#define MPS_FLUID_DEVICE_CLASS_VIRTUAL 2
+
+/**
+ * A CPU implementation of the graphics API (WARP, lavapipe, SwiftShader).
+ */
+#define MPS_FLUID_DEVICE_CLASS_SOFTWARE 3
+
+/**
+ * The API did not report a class.
+ */
+#define MPS_FLUID_DEVICE_CLASS_UNKNOWN 4
+
+/**
+ * The kernels run in 32-bit floats.
+ */
+#define MPS_FLUID_PRECISION_F32 0
+
+/**
+ * The kernels run in 64-bit floats (reserved: no stock WebGPU device offers it).
+ */
+#define MPS_FLUID_PRECISION_F64 1
+
+/**
+ * SoA attribute selector: world-space positions (vector).
+ */
+#define MPS_FLUID_SOA_POSITION 0
+
+/**
+ * SoA attribute selector: velocities (vector).
+ */
+#define MPS_FLUID_SOA_VELOCITY 1
+
+/**
+ * SoA attribute selector: acceleration of the last step (vector).
+ */
+#define MPS_FLUID_SOA_ACCELERATION 2
+
+/**
+ * SoA attribute selector: masses (scalar).
+ */
+#define MPS_FLUID_SOA_MASS 3
+
+/**
+ * SoA attribute selector: SPH density of the last step (scalar).
+ */
+#define MPS_FLUID_SOA_DENSITY 4
+
+/**
+ * SoA attribute selector: SPH pressure of the last step (scalar).
+ */
+#define MPS_FLUID_SOA_PRESSURE 5
+
+/**
  * Property numbers for `rigid_body_set_param`.
  */
 #define RIGID_BODY_PARAM_ENABLE_CCD 0
@@ -270,6 +448,12 @@
  * masks; the type is `u64` on purpose so a claim is one CAS.
  */
 #define SUBSYSTEM_COUNT 17
+
+/**
+ * Shard mask meaning "all bodies". A job that does not narrow itself to a shard
+ * range conflicts with every other body job.
+ */
+#define ALL_BODY_SHARDS UINT64_MAX
 
 /**
  * Magic number identifying a valid arena: "MPS_AREN"
@@ -1709,6 +1893,123 @@ typedef struct NeuralBoundsDesc {
   double output_scale;
   double padding;
 } NeuralBoundsDesc;
+
+/**
+ * What the last step of one fluid did.
+ *
+ * Every count is `u64` rather than `usize` so the layout is the same on a
+ * 32-bit and a 64-bit host.
+ */
+typedef struct FluidPipelineStats {
+  /**
+   * Particles simulated by the last step.
+   */
+  uint64_t particles;
+  /**
+   * Unordered neighbour pairs the force kernel visited.
+   */
+  uint64_t pairs;
+  /**
+   * Stack pushes of the last step.
+   */
+  uint64_t stack_pushes;
+  /**
+   * Stack pops of the last step.
+   */
+  uint64_t stack_pops;
+  /**
+   * Stack slots that spilled into the overflow stack.
+   *
+   * Reserved and always `0` in the current fork: the pop path does not spill
+   * yet, so the field exists for the ABI's forward compatibility only.
+   */
+  uint64_t stack_overflows;
+  /**
+   * Occupied grid cells.
+   */
+  uint64_t cells;
+  /**
+   * Work items the parallel queue distributed (cells or particles).
+   */
+  uint64_t work_items;
+  /**
+   * Threads (CPU) or workgroups (GPU) that participated.
+   */
+  uint64_t lanes;
+  /**
+   * Neighbour pair evaluations, i.e. kernel calls.
+   */
+  uint64_t kernel_invocations;
+  /**
+   * Backend of the last step, one of [`MPS_FLUID_BACKEND_CPU_SCALAR`],
+   * [`MPS_FLUID_BACKEND_CPU_SIMD`], [`MPS_FLUID_BACKEND_CPU_PARALLEL`] or
+   * [`MPS_FLUID_BACKEND_GPU`].
+   */
+  uint32_t backend;
+  /**
+   * `Bool::TRUE` when the last step ran on a GPU.
+   */
+  struct Bool gpu;
+} FluidPipelineStats;
+
+/**
+ * Where the last step of one fluid ran, and why it did not run on a GPU.
+ */
+typedef struct FluidBackendReport {
+  /**
+   * Backend of the last step (same values as [`FluidPipelineStats::backend`]).
+   */
+  uint32_t backend;
+  /**
+   * `Bool::TRUE` when the last step ran on a GPU.
+   */
+  struct Bool gpu;
+  /**
+   * Why it did not run on a GPU: [`MPS_FLUID_GPU_OK`] when it did,
+   * otherwise one of the `MPS_FLUID_GPU_UNAVAILABLE_*` codes.
+   */
+  uint32_t cpu_reason;
+  /**
+   * `Bool::TRUE` when a device identity is available, i.e.
+   * [`fluid_get_gpu_details`] and the two name copies succeed.
+   */
+  struct Bool has_device;
+} FluidBackendReport;
+
+/**
+ * Identity and precision of the GPU a fluid currently runs on.
+ */
+typedef struct FluidGpuDetails {
+  /**
+   * Graphics API, one of `MPS_FLUID_GPU_API_*`.
+   */
+  uint32_t api;
+  /**
+   * Adapter class, one of `MPS_FLUID_DEVICE_CLASS_*`.
+   */
+  uint32_t device_class;
+  /**
+   * PCI/USB vendor id (`0x10DE` = NVIDIA, `0x1002` = AMD, `0x8086` = Intel).
+   */
+  uint32_t vendor;
+  /**
+   * Kernel precision, [`MPS_FLUID_PRECISION_F32`] or
+   * [`MPS_FLUID_PRECISION_F64`].
+   */
+  uint32_t precision;
+  /**
+   * Compute workgroup size the kernels were compiled with.
+   */
+  uint32_t workgroup_size;
+  /**
+   * Bytes [`fluid_copy_gpu_name`] needs, including the terminating NUL.
+   */
+  uint32_t name_bytes;
+  /**
+   * Bytes [`fluid_copy_gpu_driver`] needs, including the terminating NUL.
+   */
+  uint32_t driver_bytes;
+} FluidGpuDetails;
 
 typedef struct RayHit {
   ColliderHandleRaw collider;
@@ -7672,6 +7973,504 @@ uint32_t parallel_thread_count(void);
  * No pointer parameters; safe to call from any thread.
  */
 struct Bool parallel_set_thread_count(uint32_t threads);
+
+/**
+ * Select the pair-stage traversal mode of one fluid.
+ *
+ * `mode` is [`MPS_FLUID_STACK_MODE_PER_PARTICLE`] (one stack per particle; the
+ * gather pass pushes the 27 neighbourhood cell slots and the force pass pops
+ * them) or [`MPS_FLUID_STACK_MODE_PER_CELL`] (one parallel stack per cell, each
+ * particle pushed once). Both modes produce the same physics — each pair
+ * contributes to both of its particles exactly once, in a fixed order — and
+ * differ only in which thread does the work and how often a cell list is
+ * re-read.
+ *
+ * # Safety
+ *
+ * `world` must be a valid world pointer or null.
+ */
+struct Bool fluid_set_stack_mode(struct WorldHandle *world, uint32_t id, uint32_t mode);
+
+/**
+ * Read back the pair-stage traversal mode of one fluid
+ * (`u32::MAX` for an unknown id).
+ *
+ * # Safety
+ *
+ * `world` must be a valid world pointer or null.
+ */
+uint32_t fluid_get_stack_mode(const struct WorldHandle *world, uint32_t id);
+
+/**
+ * Set every per-step kernel option of one fluid at once.
+ *
+ * * `stack_mode` — as [`fluid_set_stack_mode`].
+ * * `cpu_simd` — use the explicit 4/8-wide kernels on the CPU path (default on).
+ * * `cpu_parallel` — distribute the CPU pair stage over the worker threads
+ *   (default on); the result is bit-identical either way.
+ * * `skip_containment` — skip the per-step non-finite sweep. Only for trusted
+ *   input: with it set, a `NaN` that enters the cloud is not quarantined.
+ *
+ * # Safety
+ *
+ * `world` must be a valid world pointer or null.
+ */
+struct Bool fluid_set_step_options(struct WorldHandle *world,
+                                   uint32_t id,
+                                   uint32_t stack_mode,
+                                   struct Bool cpu_simd,
+                                   struct Bool cpu_parallel,
+                                   struct Bool skip_containment);
+
+/**
+ * Set the structural limits of one fluid's pipeline.
+ *
+ * * `max_particles` — hard cap on the cloud size (any backend); `0` means "no
+ *   cap". A step whose cloud exceeds the cap is skipped instead of allocating.
+ * * `max_cells_per_axis` — grid clamp per axis, so a single escaping particle
+ *   cannot allocate a huge grid. Must be `> 0`.
+ * * `max_cells` — total grid cell cap. Must be `> 0`.
+ * * `max_pairs` — pair-list cap of one step (one of the two GPU budget inputs).
+ *   Must be `> 0`.
+ *
+ * # Safety
+ *
+ * `world` must be a valid world pointer or null.
+ */
+struct Bool fluid_set_pipeline_limits(struct WorldHandle *world,
+                                      uint32_t id,
+                                      uint32_t max_particles,
+                                      uint32_t max_cells_per_axis,
+                                      uint32_t max_cells,
+                                      uint32_t max_pairs);
+
+/**
+ * Set the GPU policy of one fluid: `MPS_FLUID_GPU_MODE_AUTO` probes a device on
+ * the next step, `MPS_FLUID_GPU_MODE_OFF` never touches one.
+ *
+ * Switching back to `AUTO` is refused with `ERR_UNSUPPORTED` once a latch has
+ * closed the GPU path (a per-fluid `fluid_disable_gpu`, a
+ * `world_disable_fluid_gpu`, `particle_pipeline_disable_gpu_globally`, or
+ * `RAPIER_GPU`).
+ *
+ * # Safety
+ *
+ * `world` must be a valid world pointer or null.
+ */
+struct Bool fluid_set_gpu_mode(struct WorldHandle *world, uint32_t id, uint32_t mode);
+
+/**
+ * Read back the GPU policy of one fluid (`u32::MAX` for an unknown id).
+ *
+ * # Safety
+ *
+ * `world` must be a valid world pointer or null.
+ */
+uint32_t fluid_get_gpu_mode(const struct WorldHandle *world, uint32_t id);
+
+/**
+ * Set the particle count below which a fluid stays on the CPU even when a GPU is
+ * available.
+ *
+ * The test is `particles < min_particles_for_gpu`, so `0` disables the threshold
+ * (a GPU is used at any size) and a value above the cloud keeps it on the CPU.
+ * The default is 512: a dispatch plus read-back costs roughly 0.1 ms, which
+ * dominates a tiny cloud. Below the threshold the backend report names
+ * `MPS_FLUID_GPU_UNAVAILABLE_TOO_FEW_PARTICLES`.
+ *
+ * # Safety
+ *
+ * `world` must be a valid world pointer or null.
+ */
+struct Bool fluid_set_gpu_threshold(struct WorldHandle *world,
+                                    uint32_t id,
+                                    uint32_t min_particles_for_gpu);
+
+/**
+ * Set which adapters a fluid may select.
+ *
+ * * `allow_software` — accept a software rasteriser (WARP, lavapipe,
+ *   SwiftShader). Off by default: they usually lose to the CPU SIMD path.
+ * * `reject_virtual` — never select a virtualised adapter (VDI, remote
+ *   desktop). On by default: some of those drivers hang on compute dispatch.
+ * * `allow_f32_on_f64` — in an `f64` build, accept an `f32` device instead of
+ *   preferring the `f64` CPU path.
+ *
+ * # Safety
+ *
+ * `world` must be a valid world pointer or null.
+ */
+struct Bool fluid_set_gpu_adapter_policy(struct WorldHandle *world,
+                                         uint32_t id,
+                                         struct Bool allow_software,
+                                         struct Bool reject_virtual,
+                                         struct Bool allow_f32_on_f64);
+
+/**
+ * Permanently move one fluid to the CPU and release its device now.
+ *
+ * One-way: the latch is recorded on the world, so a later
+ * [`fluid_set_gpu_mode`] with `MPS_FLUID_GPU_MODE_AUTO` is refused with
+ * `ERR_UNSUPPORTED`.
+ *
+ * # Safety
+ *
+ * `world` must be a valid world pointer or null.
+ */
+struct Bool fluid_disable_gpu(struct WorldHandle *world, uint32_t id);
+
+/**
+ * Permanently move every fluid of a world to the CPU, including fluids created
+ * afterwards.
+ *
+ * One-way, like [`fluid_disable_gpu`], and it also releases any device a fluid
+ * already holds.
+ *
+ * # Safety
+ *
+ * `world` must be a valid world pointer or null.
+ */
+struct Bool world_disable_fluid_gpu(struct WorldHandle *world);
+
+/**
+ * Permanently disable GPU compute for the rest of the process.
+ *
+ * Idempotent, and there is deliberately no counterpart: a shipped simulation
+ * must be able to trust that a stray configuration call cannot resurrect the GPU
+ * path. Fluids already holding a device release it on their next step.
+ *
+ * # Safety
+ *
+ * No pointer parameters; safe to call from any thread.
+ */
+void particle_pipeline_disable_gpu_globally(void);
+
+/**
+ * `Bool::TRUE` when GPU compute has been disabled for this process.
+ *
+ * # Safety
+ *
+ * No pointer parameters; safe to call from any thread.
+ */
+struct Bool particle_pipeline_gpu_globally_disabled(void);
+
+/**
+ * Lane width of the SIMD kernels in this build (4 or 8; 1 when the target
+ * vectorises nothing).
+ *
+ * # Safety
+ *
+ * No pointer parameters; safe to call from any thread.
+ */
+uint32_t particle_pipeline_lane_width(void);
+
+/**
+ * `Bool::TRUE` when this build has the explicit SIMD kernels compiled in.
+ *
+ * # Safety
+ *
+ * No pointer parameters; safe to call from any thread.
+ */
+struct Bool particle_pipeline_simd_available(void);
+
+/**
+ * Fill `out` with the statistics of the fluid's last step.
+ *
+ * # Safety
+ *
+ * `world` must be a valid world pointer or null; `out` must point to writable
+ * space for one [`FluidPipelineStats`].
+ */
+struct Bool fluid_get_pipeline_stats(const struct WorldHandle *world,
+                                     uint32_t id,
+                                     struct FluidPipelineStats *out);
+
+/**
+ * Fill `out` with the backend of the fluid's last step and, when it was the CPU,
+ * why it was not a GPU.
+ *
+ * The statistics of a fluid that never stepped name the CPU with reason
+ * [`MPS_FLUID_GPU_OK`]: nothing has been decided yet.
+ *
+ * # Safety
+ *
+ * `world` must be a valid world pointer or null; `out` must point to writable
+ * space for one [`FluidBackendReport`].
+ */
+struct Bool fluid_get_backend(const struct WorldHandle *world,
+                              uint32_t id,
+                              struct FluidBackendReport *out);
+
+/**
+ * Fill `out` with the identity of the GPU the fluid runs on.
+ *
+ * Returns `Bool::FALSE` with `ERR_UNSUPPORTED` when the last step did not run on
+ * a GPU; the reasons are in [`fluid_get_backend`].
+ *
+ * # Safety
+ *
+ * `world` must be a valid world pointer or null; `out` must point to writable
+ * space for one [`FluidGpuDetails`].
+ */
+struct Bool fluid_get_gpu_details(const struct WorldHandle *world,
+                                  uint32_t id,
+                                  struct FluidGpuDetails *out);
+
+/**
+ * Copy the adapter name of the GPU the fluid runs on into `buf`.
+ *
+ * Returns the number of bytes the caller needs including the terminating NUL
+ * (a short buffer is truncated and still terminated), or `0` with
+ * `ERR_UNSUPPORTED` when the fluid has no device.
+ *
+ * # Safety
+ *
+ * `world` must be a valid world pointer or null; `buf` must be null or writable
+ * for `capacity` bytes.
+ */
+uint32_t fluid_copy_gpu_name(const struct WorldHandle *world,
+                             uint32_t id,
+                             char *buf,
+                             uint32_t capacity);
+
+/**
+ * Copy the driver description of the GPU the fluid runs on into `buf`, with the
+ * same contract as [`fluid_copy_gpu_name`].
+ *
+ * # Safety
+ *
+ * `world` must be a valid world pointer or null; `buf` must be null or writable
+ * for `capacity` bytes.
+ */
+uint32_t fluid_copy_gpu_driver(const struct WorldHandle *world,
+                               uint32_t id,
+                               char *buf,
+                               uint32_t capacity);
+
+/**
+ * Copy the human-readable reason of the fluid's CPU fallback into `buf`, with
+ * the same contract as [`fluid_copy_gpu_name`].
+ *
+ * The text is empty (byte count 1) when the last step ran on a GPU or has not
+ * happened yet.
+ *
+ * # Safety
+ *
+ * `world` must be a valid world pointer or null; `buf` must be null or writable
+ * for `capacity` bytes.
+ */
+uint32_t fluid_copy_cpu_reason(const struct WorldHandle *world,
+                               uint32_t id,
+                               char *buf,
+                               uint32_t capacity);
+
+/**
+ * Read the density and pressure of one particle alongside its pose.
+ *
+ * This is the same particle `fluid_get_particle` reads (the authoritative
+ * array-of-structures cloud), plus the pressure that the SoA stage computes.
+ * Any output pointer may be null to skip that value.
+ *
+ * # Safety
+ *
+ * `world` must be a valid world pointer or null; every `out_*` pointer must be
+ * null or point to writable space for its documented type.
+ */
+struct Bool fluid_read_particle_state(const struct WorldHandle *world,
+                                      uint32_t id,
+                                      uint32_t index,
+                                      struct Vec3 *out_pos,
+                                      struct Vec3 *out_vel,
+                                      double *out_density,
+                                      double *out_pressure);
+
+/**
+ * Copy one vector attribute of the SoA cloud into `out_xyz`.
+ *
+ * `attribute` selects the column: [`MPS_FLUID_SOA_POSITION`],
+ * [`MPS_FLUID_SOA_VELOCITY`] or [`MPS_FLUID_SOA_ACCELERATION`]. `out_xyz`
+ * receives `3 * n` interleaved `f64` values (`x0, y0, z0, x1, ...`) where `n` is
+ * the return value, i.e. `min(particle count, capacity)`.
+ *
+ * The SoA buffers are the pipeline's canonical storage: a host that wants the
+ * whole cloud in one linear read (the one-dimensional streaming layout) reads
+ * positions with this entry and the scalar columns with
+ * [`fluid_read_soa_scalar`].
+ *
+ * # Safety
+ *
+ * `world` must be a valid world pointer or null; `out_xyz` must be null or
+ * writable for `3 * capacity` `f64` values.
+ */
+uint32_t fluid_read_soa_vector(const struct WorldHandle *world,
+                               uint32_t id,
+                               uint32_t attribute,
+                               double *out_xyz,
+                               uint32_t capacity);
+
+/**
+ * Copy one scalar attribute of the SoA cloud into `out`.
+ *
+ * `attribute` selects the column: [`MPS_FLUID_SOA_MASS`],
+ * [`MPS_FLUID_SOA_DENSITY`] or [`MPS_FLUID_SOA_PRESSURE`]. Returns
+ * `min(particle count, capacity)`.
+ *
+ * The SoA cloud has a fourth scalar column (`neighbors`, the per-particle
+ * neighbour count) that the current fork never fills — the count lives in the
+ * pass output instead — so it has no selector here: a column that always reads
+ * zero would be a plausible placeholder, not an answer.
+ *
+ * # Safety
+ *
+ * `world` must be a valid world pointer or null; `out` must be null or writable
+ * for `capacity` `f64` values.
+ */
+uint32_t fluid_read_soa_scalar(const struct WorldHandle *world,
+                               uint32_t id,
+                               uint32_t attribute,
+                               double *out,
+                               uint32_t capacity);
+
+/**
+ * Register a uniform acceleration on one fluid (world gravity, a conveyor, a
+ * bobbing wind) and return its field id.
+ *
+ * `persistent` = `Bool::TRUE` re-applies the field every step until it is
+ * removed; `Bool::FALSE` applies it once and drops it at the end of that step
+ * (an explosion impulse, an event-driven gust).
+ *
+ * Returns `u64::MAX` on error.
+ *
+ * # Safety
+ *
+ * `world` must be a valid world pointer or null.
+ */
+uint64_t fluid_force_field_add_uniform(struct WorldHandle *world,
+                                       uint32_t id,
+                                       struct Vec3 acceleration,
+                                       struct Bool persistent);
+
+/**
+ * Register a velocity-target (wind / drag) field on one fluid and return its
+ * field id.
+ *
+ * `rate` is the first-order approach rate in `1/s` (`>= 0`, `0` disables the
+ * field). `persistent` behaves as in [`fluid_force_field_add_uniform`].
+ *
+ * Returns `u64::MAX` on error.
+ *
+ * # Safety
+ *
+ * `world` must be a valid world pointer or null.
+ */
+uint64_t fluid_force_field_add_wind(struct WorldHandle *world,
+                                    uint32_t id,
+                                    struct Vec3 velocity,
+                                    double rate,
+                                    struct Bool persistent);
+
+/**
+ * Register a point attractor on one fluid and return its field id.
+ *
+ * `strength > 0` attracts; `softening` is the radius that removes the
+ * singularity at the centre (`>= 0`, clamped to `1e-6` by the field). A negative
+ * `strength` repels. `persistent` behaves as in
+ * [`fluid_force_field_add_uniform`].
+ *
+ * Returns `u64::MAX` on error.
+ *
+ * # Safety
+ *
+ * `world` must be a valid world pointer or null.
+ */
+uint64_t fluid_force_field_add_point_gravity(struct WorldHandle *world,
+                                             uint32_t id,
+                                             struct Vec3 center,
+                                             double strength,
+                                             double softening,
+                                             struct Bool persistent);
+
+/**
+ * Register a vortex (swirl / tornado) on one fluid and return its field id.
+ *
+ * `axis` need not be normalised (a zero axis makes the field inert);
+ * `strength` is the angular rate in `1/s`. `persistent` behaves as in
+ * [`fluid_force_field_add_uniform`].
+ *
+ * Returns `u64::MAX` on error.
+ *
+ * # Safety
+ *
+ * `world` must be a valid world pointer or null.
+ */
+uint64_t fluid_force_field_add_vortex(struct WorldHandle *world,
+                                      uint32_t id,
+                                      struct Vec3 center,
+                                      struct Vec3 axis,
+                                      double strength,
+                                      struct Bool persistent);
+
+/**
+ * Remove one field from a fluid by id.
+ *
+ * # Safety
+ *
+ * `world` must be a valid world pointer or null.
+ */
+struct Bool fluid_force_field_remove(struct WorldHandle *world, uint32_t id, uint64_t field);
+
+/**
+ * Remove every field of a fluid, persistent ones included.
+ *
+ * # Safety
+ *
+ * `world` must be a valid world pointer or null.
+ */
+struct Bool fluid_force_field_clear(struct WorldHandle *world, uint32_t id);
+
+/**
+ * Number of fields currently registered on a fluid (`u32::MAX` for an unknown
+ * id).
+ *
+ * # Safety
+ *
+ * `world` must be a valid world pointer or null.
+ */
+uint32_t fluid_force_field_count(const struct WorldHandle *world, uint32_t id);
+
+/**
+ * Number of transient fields that will act on the next step
+ * (`u32::MAX` for an unknown id).
+ *
+ * # Safety
+ *
+ * `world` must be a valid world pointer or null.
+ */
+uint32_t fluid_force_field_transient_count(const struct WorldHandle *world, uint32_t id);
+
+/**
+ * Restrict a field to the particles whose bit is set in `mask`.
+ *
+ * Bit `i % 32` of word `i / 32` is particle `i`, so one call addresses 32
+ * particles; there is no multi-word mask in this ABI.
+ *
+ * # Safety
+ *
+ * `world` must be a valid world pointer or null.
+ */
+struct Bool fluid_force_field_set_mask(struct WorldHandle *world,
+                                       uint32_t id,
+                                       uint64_t field,
+                                       uint32_t mask);
+
+/**
+ * Drop the mask of a field, so it acts on every particle again.
+ *
+ * # Safety
+ *
+ * `world` must be a valid world pointer or null.
+ */
+struct Bool fluid_force_field_clear_mask(struct WorldHandle *world, uint32_t id, uint64_t field);
 
 /**
  * # Safety

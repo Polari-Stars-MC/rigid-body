@@ -53,7 +53,16 @@ fn ingress_is_off_by_default_so_forces_apply_immediately() {
     let handle = insert_body(world);
 
     assert_eq!(
-        rigid_body_add_force(world, handle, Vec3 { x: 0.0, y: 5.0, z: 0.0 }, Bool::TRUE),
+        rigid_body_add_force(
+            world,
+            handle,
+            Vec3 {
+                x: 0.0,
+                y: 5.0,
+                z: 0.0
+            },
+            Bool::TRUE
+        ),
         Bool::TRUE
     );
     // Nothing was queued: the call went through the locked path.
@@ -71,12 +80,24 @@ fn a_queued_force_is_applied_by_the_next_step() {
     assert_eq!(world_ingress_enable(world, 64), Bool::TRUE);
 
     assert_eq!(
-        rigid_body_add_force(world, handle, Vec3 { x: 0.0, y: 120.0, z: 0.0 }, Bool::TRUE),
+        rigid_body_add_force(
+            world,
+            handle,
+            Vec3 {
+                x: 0.0,
+                y: 120.0,
+                z: 0.0
+            },
+            Bool::TRUE
+        ),
         Bool::TRUE
     );
     let (queued, applied, _, _) = stats(world);
     assert_eq!(queued, 1);
-    assert_eq!(applied, 0, "a queued force must not be applied before the step");
+    assert_eq!(
+        applied, 0,
+        "a queued force must not be applied before the step"
+    );
     assert_eq!(world_ingress_pending(world), 1);
 
     world_step(world, 1.0 / 60.0);
@@ -101,7 +122,16 @@ fn a_queued_torque_is_applied_by_the_next_step() {
     let handle = insert_body(world);
     assert_eq!(world_ingress_enable(world, 64), Bool::TRUE);
     assert_eq!(
-        rigid_body_add_torque(world, handle, Vec3 { x: 0.0, y: 30.0, z: 0.0 }, Bool::TRUE),
+        rigid_body_add_torque(
+            world,
+            handle,
+            Vec3 {
+                x: 0.0,
+                y: 30.0,
+                z: 0.0
+            },
+            Bool::TRUE
+        ),
         Bool::TRUE
     );
     world_step(world, 1.0 / 60.0);
@@ -116,9 +146,19 @@ fn a_full_ring_reports_capacity_and_recovers_after_a_step() {
     let handle = insert_body(world);
     // Enabling rounds up to a power of two, so 2 slots stay 2.
     assert_eq!(world_ingress_enable(world, 2), Bool::TRUE);
-    let force = Vec3 { x: 1.0, y: 0.0, z: 0.0 };
-    assert_eq!(rigid_body_add_force(world, handle, force, Bool::TRUE), Bool::TRUE);
-    assert_eq!(rigid_body_add_force(world, handle, force, Bool::TRUE), Bool::TRUE);
+    let force = Vec3 {
+        x: 1.0,
+        y: 0.0,
+        z: 0.0,
+    };
+    assert_eq!(
+        rigid_body_add_force(world, handle, force, Bool::TRUE),
+        Bool::TRUE
+    );
+    assert_eq!(
+        rigid_body_add_force(world, handle, force, Bool::TRUE),
+        Bool::TRUE
+    );
     assert_eq!(
         rigid_body_add_force(world, handle, force, Bool::TRUE),
         Bool::FALSE,
@@ -128,7 +168,10 @@ fn a_full_ring_reports_capacity_and_recovers_after_a_step() {
     assert_eq!(dropped, 1);
 
     world_step(world, 1.0 / 60.0);
-    assert_eq!(rigid_body_add_force(world, handle, force, Bool::TRUE), Bool::TRUE);
+    assert_eq!(
+        rigid_body_add_force(world, handle, force, Bool::TRUE),
+        Bool::TRUE
+    );
     world_destroy(world);
 }
 
@@ -140,7 +183,16 @@ fn an_unknown_handle_is_counted_as_rejected() {
     // Handle validation happens at drain time: an unknown body is rejected there
     // rather than failing the call that queued the command.
     assert_eq!(
-        rigid_body_add_force(world, 999_999, Vec3 { x: 1.0, y: 0.0, z: 0.0 }, Bool::TRUE),
+        rigid_body_add_force(
+            world,
+            999_999,
+            Vec3 {
+                x: 1.0,
+                y: 0.0,
+                z: 0.0
+            },
+            Bool::TRUE
+        ),
         Bool::TRUE
     );
     world_step(world, 1.0 / 60.0);
@@ -172,7 +224,11 @@ fn concurrent_writers_never_wait_for_the_step() {
                     if rigid_body_add_force(
                         world,
                         handle,
-                        Vec3 { x: 0.0, y: 0.001, z: 0.0 },
+                        Vec3 {
+                            x: 0.0,
+                            y: 0.001,
+                            z: 0.0,
+                        },
                         Bool::TRUE,
                     ) == Bool::TRUE
                     {
@@ -203,7 +259,10 @@ fn concurrent_writers_never_wait_for_the_step() {
 fn ingress_enable_rejects_an_impossible_capacity() {
     let world = world();
     assert_eq!(world_ingress_enable(world, 0), Bool::FALSE);
-    assert_eq!(world_ingress_enable(world, MAX_INGRESS_SLOTS + 1), Bool::FALSE);
+    assert_eq!(
+        world_ingress_enable(world, MAX_INGRESS_SLOTS + 1),
+        Bool::FALSE
+    );
     // Disabling a world that never enabled the ring is a harmless no-op.
     assert_eq!(world_ingress_disable(world), Bool::TRUE);
     world_destroy(world);

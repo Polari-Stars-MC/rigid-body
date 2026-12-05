@@ -14,31 +14,9 @@ nav-events = 事件
 nav-arena = Arena
 nav-batch = 批量碰撞体
 nav-cosmos = 太空
-nav-cosmos-class = 功能分类
 nav-jni = JNI
 nav-ffm = FFM
 nav-api = API
-nav-more = 更多 ▾
-
-# ── 短标签,用于星系行星球的圆形按钮内(每球 ≈ 60px 直径,字数 2-4 最佳) ──
-nav-planet-home = 首页
-nav-planet-quickstart = 入门
-nav-planet-architecture = 架构
-nav-planet-gravity = 引力
-nav-planet-integrators = 积分
-nav-planet-formula = 公式
-nav-planet-api = API
-nav-planet-voxel = 体素
-nav-planet-events = 事件
-nav-planet-arena = Arena
-nav-planet-batch = 批量
-nav-planet-cosmos = 太空
-nav-planet-jni = JNI
-nav-planet-ffm = FFM
-
-# ---- Language switcher ----
-lang-zh = 中文
-lang-en = English
 
 # ---- Home page ----
 home-hero-tag = MPS · 刚体物理引擎
@@ -52,10 +30,6 @@ home-stat-formula-fns = 纯公式函数
 home-stat-formula-modules = 公式模块
 home-stat-celestial = 太阳系天体
 
-home-section-directory = 模块目录
-home-section-formula-modules = 公式模块 ({ $count })
-home-section-key-features = 核心特性
-home-section-architecture = 架构设计
 
 home-mod-core-title = 核心引擎
 home-mod-core-desc = World、刚体、碰撞体、关节、查询、控制器
@@ -70,20 +44,7 @@ home-mod-integration-desc = Arena 共享内存、JNI/FFM 绑定、Java 生态
 home-mod-reference-title = 参考资料
 home-mod-reference-desc = 完整 API 表、精度与性能、优化指南
 
-home-feat-gravity-title = 高精度引力
-home-feat-gravity-desc = 球谐展开 (EGM2008 8×8)、椭球引力、J2-J6 带谐、四极张量。自动根据轨道高度选择最优模型。
-home-feat-integrators-title = 辛积分器
-home-feat-integrators-desc = Leapfrog、Yoshida 4 阶、Forest-Ruth 8 阶。Kahan 补偿精度从 15 位→30 位有效数字。后牛顿 1PN+2PN 相对论修正。
-home-feat-celestial-title = 内置天体
-home-feat-celestial-desc = 太阳系 10 天体精密参数 (JPL DE441)。地球 EGM2008、月球 LP165 + 12 Mascon (GRAIL)、火星 Mars50c。
-home-feat-terrain-title = 地形引力
-home-feat-terrain-desc = 多面体引力 (Werner-Scheeres)、DEM 地形质量分布、FFT 加速。月球 Mascon 模型防止低轨坠毁。
-home-feat-registry-title = ForceRegistry
-home-feat-registry-desc = 类型化力注册表。任意力实现 ForceLaw trait 后自动调度，世界步进内自动聚合报告，无需手写分发逻辑。
-home-feat-jni-title = JNI + 共享内存
-home-feat-jni-desc = Java 21 JNI 全绑定 ({ $count } 方法)。共享内存 Arena (DirectByteBuffer) 零 JNI 读写，每帧仅 1 次 world_step 调用。
 
-home-callout = 全部公式位于独立 crate { $crate } — 纯 Rust 实现，不依赖 Rapier 或 WorldHandle。
 
 # ---- Formula mini-stat labels (home module grid) ----
 formula-cat-spaceflight = 航天
@@ -182,7 +143,6 @@ grav-auto-lead = 引擎依据当前轨道高度和参考半径自适应切换模
 grav-auto-note = 低轨 (< 200 km) 用球谐 + Mascon；中轨用 J2-J6；高轨 / 深空切回点质量。
 grav-api-title = C ABI
 grav-api-desc = 引力相关函数均经 mps-core C-ABI 暴露：
-grav-bodies-grid-title = 天体清单
 
 # ---- Integrators page ----
 int-tag = // mps-core
@@ -325,7 +285,6 @@ evt-force-newton = NewtonGravityLaw — body-body N-body 两两吸引，可缩�
 evt-force-custom = 自定义 ForceLaw trait — 任意力结构在 register() 后自动调度。
 evt-forces-note = ForceReport 含每体合力 / 力矩 / 力类型标签，可拼接到 UI 调试覆盖。
 evt-abi-title = C 回调 ABI
-evt-abi-desc = 碰撞 / 接触力回调签名均以 unsafe extern "C" 暴露：
 
 # ---- Arena page ----
 arena-tag = // mps-core
@@ -378,12 +337,6 @@ cosmos-nbody-lead = 每个 CosmosWorld 帧对全部天体两两求 GM·m/r²，O
 cosmos-nbody-note = N≤20 时直接两两法比 BH 树更快；这正是太阳系级仿真的规模。
 cosmos-bodies-title = 天体目录 ({ $count })
 cosmos-bodies-desc = JPL DE441 提供 10 个主要天体的 GM、轨道根数、相位，初始化时灌入 CosmosWorld。
-cosmos-jni-title = JNI 集成
-cosmos-jni-desc = mps-jni 暴露 cosmosWorld* 方法;批量状态读回经 cosmosWorldDynamicBodySnapshot / cosmosWorldDynamicBodySnapshotCount 走 Arena(无逐体 JNI)。
-cosmos-arena-title = 共享内存 Arena（与 core 一致）
-cosmos-arena-desc = Cosmos 自带 SharedArena（magic COSMAREN）—— 即 mps-core shared_arena 的轨道尺度孪生版。Java 通过 DirectByteBuffer 读写刚体状态，无需逐体 JNI；cosmosWorldGetArenaDirectByteBuffer 与 core 的 worldGetArenaDirectByteBuffer 平行。
-cosmos-class-title = 功能分类
-cosmos-class-lead = Cosmos 在轨道尺度复用了多个 mps-core 能力。以下每个类目把一项能力映射到其源码模块。
 cosmos-class-world-title = World 与天体
 cosmos-class-world-desc = world.rs / bodies.rs — CosmosWorld、中心体 + 太阳、10 天体 DE441 目录，以及批量插入（cosmos_world_add_n_body）。
 cosmos-class-gravity-title = 引力
@@ -641,12 +594,7 @@ api-stability-title = ABI 稳定性约定
 api-stability-cbindgen = rigid_body.h 由 cbindgen 自动生成，跳过人手编辑是硬错。
 api-stability-repr = 全部公共结构体强制 #[repr(C)]，字段顺序、对齐、填充固定。
 api-stability-version = abi_version() 是强制谈判入口，运行时不匹配调用方主动 abort。
-api-stability-redline = 公式模块只能暴露 crate-internal pub fn；只有 pub extern C fn 入 rigid_body.h。valsharkin C ABI 的红线由 cargo build -p mps-core + git diff header 守护。
-# ---- 404 page ----
-not-found-title = 页面未找到
-not-found-desc = 您访问的页面不存在。请返回首页。
-not-found-back = 返回首页
-
+api-stability-redline = 公式模块只能暴露 crate-internal pub fn；只有 pub extern C fn 入 rigid_body.h。C ABI 的红线由 cargo build -p mps-core + git diff header 守护。
 # ---- Footer ----
 footer-text = MPS Motion Physics System v{ $version }
 nav-group-overview = 概览

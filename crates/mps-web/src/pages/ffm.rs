@@ -29,7 +29,9 @@ pub fn Ffm() -> Element {
             p { class: "p-lead", { t!("ffm-surface-lead") } }
             div { class: "code-block",
                 pre { code {
-                    r#"// mps-ffm/src/lib.rs -- the whole crate is ABI probing + version negotiation
+                    r#"// mps-ffm/src/lib.rs -- ABI probing + version negotiation
+// `ABI_VERSION` is currently 3 (v3 was breaking: the Cosmos level numbers
+// and arena slot stride changed, so a host must compare before trusting them).
 #[unsafe(no_mangle)]
 pub extern "C" fn abi_version() -> u32 {{ ABI_VERSION }}
 
@@ -37,7 +39,11 @@ pub extern "C" fn abi_version() -> u32 {{ ABI_VERSION }}
 pub extern "C" fn abi_supports_ffm() -> Bool {{ Bool::TRUE }}
 
 #[unsafe(no_mangle)]
-pub extern "C" fn abi_supports_jni() -> Bool {{ Bool::FALSE }}"#
+pub extern "C" fn abi_supports_jni() -> Bool {{ Bool::FALSE }}
+
+// Added in v2: whether the formula-layer error slot is readable from here.
+#[unsafe(no_mangle)]
+pub extern "C" fn abi_supports_formula_ffi() -> Bool {{ Bool::TRUE }}"#
                 } }
             }
             p { class: "p-note", { t!("ffm-surface-note") } }

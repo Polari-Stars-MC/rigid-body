@@ -181,14 +181,10 @@ impl BodyMirror {
             let pose = body.position();
             slots[base + SLOT_GENERATION].store(generation as u64, Ordering::Relaxed);
             slots[base + SLOT_TRANSLATION].store(pose.translation.x.to_bits(), Ordering::Relaxed);
-            slots[base + SLOT_TRANSLATION + 1].store(
-                pose.translation.y.to_bits(),
-                Ordering::Relaxed,
-            );
-            slots[base + SLOT_TRANSLATION + 2].store(
-                pose.translation.z.to_bits(),
-                Ordering::Relaxed,
-            );
+            slots[base + SLOT_TRANSLATION + 1]
+                .store(pose.translation.y.to_bits(), Ordering::Relaxed);
+            slots[base + SLOT_TRANSLATION + 2]
+                .store(pose.translation.z.to_bits(), Ordering::Relaxed);
             slots[base + SLOT_ROTATION].store(pose.rotation.w.to_bits(), Ordering::Relaxed);
             slots[base + SLOT_ROTATION + 1].store(pose.rotation.x.to_bits(), Ordering::Relaxed);
             slots[base + SLOT_ROTATION + 2].store(pose.rotation.y.to_bits(), Ordering::Relaxed);
@@ -236,9 +232,8 @@ impl BodyMirror {
             let read_generation = slots[base + SLOT_GENERATION].load(Ordering::Acquire);
             let mut pose = [0.0f64; 7];
             for (offset, value) in pose.iter_mut().enumerate() {
-                *value = f64::from_bits(
-                    slots[base + SLOT_TRANSLATION + offset].load(Ordering::Relaxed),
-                );
+                *value =
+                    f64::from_bits(slots[base + SLOT_TRANSLATION + offset].load(Ordering::Relaxed));
             }
             if self.seq.load(Ordering::Acquire) != seq {
                 continue;
@@ -285,7 +280,10 @@ pub extern "C" fn world_mirror_enable(world: *mut WorldHandle, capacity: u32) ->
             return Bool::FALSE;
         }
         if !world.mirror.enable(capacity) {
-            set_error(ERR_INVALID_ARGUMENT, "world_mirror_enable: capacity rejected");
+            set_error(
+                ERR_INVALID_ARGUMENT,
+                "world_mirror_enable: capacity rejected",
+            );
             return Bool::FALSE;
         }
         clear_error();

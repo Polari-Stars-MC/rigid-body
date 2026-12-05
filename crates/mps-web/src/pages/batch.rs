@@ -214,7 +214,7 @@ pub fn Batch() -> Element {
             p { class: "p-muted", { t!("batch-ffi-lead") } }
             div { class: "code-block",
                 pre { code {
-                    "// batch-insert colliders\nuint32_t world_batch_add_colliders(\n    WorldHandle* world,\n    const ColliderRequest* requests,\n    uint32_t count,\n    Box3DPreset preset,\n    ColliderHandleRaw* out_handles,\n    uint32_t out_capacity);\n\n// merge static shapes into a single compound\nuint32_t world_merge_static_shapes(\n    WorldHandle* world,\n    const ColliderRequest* requests,\n    uint32_t count,\n    Box3DPreset preset,\n    ColliderHandleRaw* out_handles,\n    uint32_t out_capacity);\n\n// preset constructors\nBox3DPreset box3d_preset_default(void);\nBox3DPreset box3d_preset_sticky(void);\nBox3DPreset box3d_preset_bouncy(void);"
+                    "// batch-insert colliders\nuint32_t world_batch_add_colliders(\n    struct WorldHandle *world,\n    const struct ColliderRequest *requests,\n    uint32_t count,\n    struct Box3DPreset preset,\n    ColliderHandleRaw *out_handles,\n    uint32_t out_capacity);\n\n// merge static shapes into a single compound\nuint32_t world_merge_static_shapes(\n    struct WorldHandle *world,\n    const struct ColliderRequest *requests,\n    uint32_t count,\n    struct Box3DPreset preset,\n    ColliderHandleRaw *out_handles,\n    uint32_t out_capacity);\n\n// preset constructors\nstruct Box3DPreset box3d_preset_default(void);\nstruct Box3DPreset box3d_preset_sticky(void);\nstruct Box3DPreset box3d_preset_bouncy(void);"
                 } }
             }
         }
@@ -235,7 +235,18 @@ pub fn Batch() -> Element {
             p { class: "p-muted", { t!("batch-example-lead") } }
             div { class: "code-block",
                 pre { code {
-                    "// Rust side: build 3 sphere requests\nlet requests = [\n    ColliderRequest {{\n        shape: ShapeDesc {{ shape_type: 0, a: 0.5, ..Default::default() }},\n        translation: Vec3 {{ x: 0.0, y: 0.0, z: 0.0 }},\n        ..Default::default()\n    }},\n    // ... two more\n];\nlet preset = Box3DPreset::box3d_default();\nlet handles = world.inner.batch_add_colliders(&requests, &preset);\n// same material -> merged into 1 compound (3 spheres)"
+                    r#"// C side: build 3 sphere requests (shape_type 0 = ball, a = radius)
+ColliderRequest requests[3] = {{ 0 }};
+for (int i = 0; i < 3; ++i) {{
+    requests[i].shape.shape_type = 0;
+    requests[i].shape.a = 0.5;
+}}
+
+Box3DPreset preset = box3d_preset_default();
+ColliderHandleRaw handles[3];
+uint32_t n = world_batch_add_colliders(
+    world, requests, 3, preset, handles, 3);
+// same material -> merged into 1 compound (3 spheres)"#
                 } }
             }
         }

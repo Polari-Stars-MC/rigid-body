@@ -14,7 +14,10 @@ fn body_shards_are_the_fine_grained_access_unit() {
     // must be allowed to run at the same time, with no lock and no deferral.
     let low = Access::write_body_shards(0b0000_1111);
     let high = Access::write_body_shards(0b1111_0000);
-    assert!(!low.conflicts(high), "disjoint body shards must not conflict");
+    assert!(
+        !low.conflicts(high),
+        "disjoint body shards must not conflict"
+    );
     assert!(low.conflicts(low), "the same body shard must conflict");
     assert!(
         low.conflicts(Access::write_body_shards(0b0000_0010)),
@@ -72,9 +75,18 @@ fn read_and_write_conflicts_are_the_expected_matrix() {
     let write_bodies = Access::write_of(Subsystem::Bodies);
     let read_colliders = Access::read_of(Subsystem::Colliders);
 
-    assert!(!read_bodies.conflicts(read_bodies), "two readers must not conflict");
-    assert!(!read_bodies.conflicts(read_colliders), "disjoint subsystems must not conflict");
-    assert!(read_bodies.conflicts(write_bodies), "a reader conflicts with a writer");
+    assert!(
+        !read_bodies.conflicts(read_bodies),
+        "two readers must not conflict"
+    );
+    assert!(
+        !read_bodies.conflicts(read_colliders),
+        "disjoint subsystems must not conflict"
+    );
+    assert!(
+        read_bodies.conflicts(write_bodies),
+        "a reader conflicts with a writer"
+    );
     assert!(write_bodies.conflicts(read_bodies));
     assert!(write_bodies.conflicts(write_bodies), "two writers conflict");
 

@@ -150,7 +150,10 @@ unsafe fn spawn_node(
     }
     let collider = crate::rapier::collider::collider_builder_build(collider_builder);
     if !collider.is_null() {
-        let ColliderMemHandle { inner, voxel_source } = *unsafe { Box::from_raw(collider) };
+        let ColliderMemHandle {
+            inner,
+            voxel_source,
+        } = *unsafe { Box::from_raw(collider) };
         crate::rapier::collider::insert_collider_built(
             world,
             inner,

@@ -163,6 +163,9 @@ const CLIENT_JS: &str = r##"
 
     var activeSection = null;
     function markNav(id) {
+      // `spy` runs on every animation frame; without this guard the 30 sidebar
+      // links and both breadcrumb labels were rewritten on every frame even
+      // though the active section had not changed.
       if (id === activeSection) { return; }
       activeSection = id;
       var link = null;
@@ -179,6 +182,7 @@ const CLIENT_JS: &str = r##"
     }
 
     var tocSection = null;
+    var tocActive = null;
     function renderToc(entry) {
       if (!tocNav) { return; }
       tocNav.textContent = '';
@@ -189,23 +193,52 @@ const CLIENT_JS: &str = r##"
         a.textContent = h.textContent.trim();
         tocNav.appendChild(a);
       });
+      // The rail was rebuilt, so the previously highlighted link is gone.
+      tocActive = null;
     }
     function markToc(head) {
       if (!tocNav) { return; }
+      var id = head ? head.id : null;
+      // Without this guard every scroll frame re-queried the rail and toggled a
+      // class on every link, which repainted the whole rail on every frame.
+      if (id === tocActive) { return; }
+      tocActive = id;
       var links = tocNav.querySelectorAll('.toc-link');
       for (var i = 0; i < links.length; i++) {
-        links[i].classList.toggle('is-active', !!head && links[i].getAttribute('href') === '#' + head.id);
+        links[i].classList.toggle('is-active', links[i].getAttribute('href') === '#' + id);
       }
     }
 
+    // Section and heading positions are cached in document coordinates.
+    //
+    // The previous loop called `getBoundingClientRect()` on up to 30 sections
+    // plus every heading of the active one, on every animation frame. Each call
+    // forces a synchronous layout, so scrolling interleaved a layout pass with
+    // every paint. Reading `scrollY` against cached offsets needs no layout at
+    // all; the cache is rebuilt whenever the geometry can actually change.
+    var measured = false;
+    function measure() {
+      var y = window.scrollY || window.pageYOffset || 0;
+      outline.forEach(function (entry) {
+        entry.top = entry.sec.getBoundingClientRect().top + y;
+        entry.heads.forEach(function (h) {
+          h.top = h.getBoundingClientRect().top + y;
+        });
+      });
+      measured = true;
+    }
+
     function spy() {
+      if (!measured) { measure(); }
+      var y = window.scrollY || window.pageYOffset || 0;
+      var limit = y + OFFSET;
       var entry = outline[0];
       var head = null;
       for (var i = 0; i < outline.length; i++) {
-        if (outline[i].sec.getBoundingClientRect().top <= OFFSET) { entry = outline[i]; } else { break; }
+        if (outline[i].top <= limit) { entry = outline[i]; } else { break; }
       }
       for (var j = 0; j < entry.heads.length; j++) {
-        if (entry.heads[j].getBoundingClientRect().top <= OFFSET + 16) { head = entry.heads[j]; } else { break; }
+        if (entry.heads[j].top <= limit + 16) { head = entry.heads[j]; } else { break; }
       }
       if (entry.id !== tocSection) { tocSection = entry.id; renderToc(entry); }
       markNav(entry.id);
@@ -218,8 +251,19 @@ const CLIENT_JS: &str = r##"
       ticking = true;
       window.requestAnimationFrame(function () { ticking = false; spy(); });
     }
+    // Layout changes that the scroll handler cannot observe: a viewport resize,
+    // and late web-font / image loading that reflows the column.
+    function onReflow() {
+      measure();
+      onScroll();
+    }
     window.addEventListener('scroll', onScroll, { passive: true });
-    window.addEventListener('resize', onScroll);
+    window.addEventListener('resize', onReflow);
+    window.addEventListener('load', onReflow);
+    if (document.fonts && document.fonts.ready) {
+      document.fonts.ready.then(onReflow).catch(function () {});
+    }
+    measure();
     spy();
 
     var topBtn = document.getElementById('top-btn');

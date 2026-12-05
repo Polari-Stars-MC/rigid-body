@@ -54,6 +54,7 @@ pub mod mirror;
 pub mod molecular;
 pub mod neural;
 pub mod parallel;
+pub mod particle_pipeline;
 pub use mps_formula::physchem;
 pub use mps_formula::planetary_science;
 pub use mps_formula::plasma;

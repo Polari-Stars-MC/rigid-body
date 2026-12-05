@@ -98,8 +98,12 @@ impl CommandIngress {
         self.enabled.store(false, Ordering::Release);
         // One readiness word + SLOTS_PER_ENTRY payload words per slot.
         let words = capacity * (SLOTS_PER_ENTRY + 1);
-        let slots = Box::into_raw((0..words).map(|_| 0u64).collect::<Vec<_>>().into_boxed_slice())
-            as *mut u64;
+        let slots = Box::into_raw(
+            (0..words)
+                .map(|_| 0u64)
+                .collect::<Vec<_>>()
+                .into_boxed_slice(),
+        ) as *mut u64;
         self.slots.store(slots, Ordering::Release);
         self.capacity.store(capacity, Ordering::Release);
         self.enqueue.store(0, Ordering::Release);
@@ -171,7 +175,8 @@ impl CommandIngress {
         while ready.load(Ordering::Acquire) != 0 {
             std::hint::spin_loop();
         }
-        let payload = unsafe { std::slice::from_raw_parts(base.add(1).cast::<AtomicU64>(), SLOTS_PER_ENTRY) };
+        let payload =
+            unsafe { std::slice::from_raw_parts(base.add(1).cast::<AtomicU64>(), SLOTS_PER_ENTRY) };
         payload[0].store(kind, Ordering::Relaxed);
         payload[1].store(handle, Ordering::Relaxed);
         payload[2].store(a[0].to_bits(), Ordering::Relaxed);
@@ -207,8 +212,9 @@ impl CommandIngress {
             while ready.load(Ordering::Acquire) != ticket.wrapping_add(1) as u64 {
                 std::hint::spin_loop();
             }
-            let payload =
-                unsafe { std::slice::from_raw_parts(base.add(1).cast::<AtomicU64>(), SLOTS_PER_ENTRY) };
+            let payload = unsafe {
+                std::slice::from_raw_parts(base.add(1).cast::<AtomicU64>(), SLOTS_PER_ENTRY)
+            };
             let kind = payload[0].load(Ordering::Relaxed);
             let handle = payload[1].load(Ordering::Relaxed);
             let a = [
@@ -217,7 +223,8 @@ impl CommandIngress {
                 f64::from_bits(payload[4].load(Ordering::Relaxed)),
             ];
             ready.store(0, Ordering::Release);
-            self.dequeue.store(ticket.wrapping_add(1), Ordering::Release);
+            self.dequeue
+                .store(ticket.wrapping_add(1), Ordering::Release);
             if apply(kind, handle, a) {
                 self.applied.fetch_add(1, Ordering::Relaxed);
             } else {

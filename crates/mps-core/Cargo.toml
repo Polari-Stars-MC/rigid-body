@@ -29,6 +29,14 @@ default = []
 anvilkit-bridge = ["dep:anvilkit", "dep:bevy_ecs", "dep:dashmap"]
 relative-force = ["dep:dashmap"]
 profiler = ["rapier3d/profiler"]
+# Runs the particle pipeline (the SPH fluids) on a GPU through wgpu when the
+# machine has an adapter, and on the CPU otherwise. It adds `wgpu`, `pollster` and
+# `bytemuck` to the vendored fork; every CPU path is unchanged. The runtime
+# switches stay authoritative: `GpuMode::Off` (`fluid_set_gpu_mode`), the
+# per-fluid / per-world / process-wide latches and `RAPIER_GPU` keep the driver
+# untouched even in a `gpu` build, and the backend report names why the step
+# stayed on the CPU.
+gpu = ["rapier3d/gpu"]
 
 [build-dependencies]
 cbindgen = "0.29.4"

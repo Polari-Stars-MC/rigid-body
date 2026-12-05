@@ -92,7 +92,15 @@ strong { color: var(--ink); font-weight: 600; }
   -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px);
   border-right: 1px solid var(--border);
   overflow-y: auto;
+  /* The 30 links are taller than a short viewport, so the sidebar scrolls. A
+     scrollbar that appears and disappears with the content changes the usable
+     width, which re-wraps labels and reads as a flicker. `scrollbar-gutter`
+     reserves the space unconditionally; the thin bar is always present. */
+  scrollbar-gutter: stable;
   scrollbar-width: thin; scrollbar-color: rgba(148, 163, 184, 0.25) transparent;
+  /* The sidebar is its own scroll container, so a fragment jump inside it must
+     not also scroll the document. */
+  overscroll-behavior: contain;
 }
 .sidebar-brand { padding: 2px 6px 14px; border-bottom: 1px solid var(--border); }
 .sb-home { display: flex; align-items: center; gap: 11px; text-decoration: none; color: inherit; }
@@ -151,11 +159,18 @@ strong { color: var(--ink); font-weight: 600; }
   display: block; margin-left: 14px; padding: 6px 10px 6px 14px; border-radius: 8px;
   border-left: 2px solid transparent;
   color: var(--dim); font-size: 13.5px; line-height: 1.45; text-decoration: none;
+  /* The active link must not change its own metrics. `font-weight` is applied
+     through `font-synthesis`-free bold text, which widens the label; in a
+     column of 30 links inside an `overflow-y: auto` sidebar that width change
+     re-lays out the whole column and toggles the scrollbar, which is what made
+     the menu flicker while scrolling. Weight is kept constant and emphasis
+     comes from colour and the left bar only. */
+  font-weight: 400;
   transition: color 0.15s, background 0.15s, border-color 0.15s;
 }
 .nav-link:hover { color: var(--ink); background: rgba(148, 163, 184, 0.08); }
 .nav-link.is-active {
-  color: var(--ink); font-weight: 600; border-left-color: var(--accent);
+  color: var(--ink); border-left-color: var(--accent);
   background: linear-gradient(90deg, rgba(92, 200, 255, 0.18), rgba(92, 200, 255, 0));
 }
 .sidebar-foot { margin-top: 6px; padding: 12px 6px 0; border-top: 1px solid var(--border); }
@@ -241,7 +256,7 @@ strong { color: var(--ink); font-weight: 600; }
   transition: background 0.15s, color 0.15s;
 }
 .lang-item:hover { background: rgba(148, 163, 184, 0.10); color: var(--ink); }
-.lang-item.is-active { color: var(--accent); font-weight: 700; }
+.lang-item.is-active { color: var(--accent); }
 .lang-check { width: 14px; color: var(--accent); font-weight: 700; visibility: hidden; }
 .lang-item.is-active .lang-check { visibility: visible; }
 
@@ -250,7 +265,13 @@ strong { color: var(--ink); font-weight: 600; }
   position: fixed; top: var(--topbar-h); right: 0; bottom: 0; width: var(--toc-w);
   padding: 26px 22px 26px 20px; overflow-y: auto;
   border-left: 1px solid var(--border);
+  /* The rail is rebuilt per section, so its height changes as the reader moves
+     between chapters. Reserving the scrollbar gutter keeps the link column at a
+     constant width instead of shifting every time the rail gains or loses a
+     scrollbar. */
+  scrollbar-gutter: stable;
   scrollbar-width: thin; scrollbar-color: rgba(148, 163, 184, 0.25) transparent;
+  overscroll-behavior: contain;
 }
 .toc-head { margin-bottom: 14px; font: 600 10.5px/1 var(--mono); letter-spacing: 1.8px; text-transform: uppercase; color: var(--faint); }
 .toc-nav { display: flex; flex-direction: column; gap: 2px; }

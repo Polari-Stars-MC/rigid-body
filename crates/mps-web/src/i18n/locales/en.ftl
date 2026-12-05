@@ -14,31 +14,9 @@ nav-events = Events
 nav-arena = Arena
 nav-batch = Batch Colliders
 nav-cosmos = Cosmos
-nav-cosmos-class = Functionality
 nav-jni = JNI
 nav-ffm = FFM
 nav-api = API
-nav-more = More ▾
-
-# ── Short labels for galaxy planet buttons (≈60px diameter, 2-4 chars ideal) ──
-nav-planet-home = Home
-nav-planet-quickstart = Start
-nav-planet-architecture = Arch
-nav-planet-gravity = Gravity
-nav-planet-integrators = Integr
-nav-planet-formula = Formula
-nav-planet-api = API
-nav-planet-voxel = Voxel
-nav-planet-events = Events
-nav-planet-arena = Arena
-nav-planet-batch = Batch
-nav-planet-cosmos = Cosmos
-nav-planet-jni = JNI
-nav-planet-ffm = FFM
-
-# ---- Language switcher ----
-lang-zh = 中文
-lang-en = English
 
 # ---- Home page ----
 home-hero-tag = MPS · RIGID BODY PHYSICS
@@ -52,10 +30,6 @@ home-stat-formula-fns = Formula Fns
 home-stat-formula-modules = Formula Modules
 home-stat-celestial = Celestial Bodies
 
-home-section-directory = Module Directory
-home-section-formula-modules = Formula Modules ({ $count })
-home-section-key-features = Key Features
-home-section-architecture = Architecture
 
 home-mod-core-title = Core Engine
 home-mod-core-desc = World, rigid bodies, colliders, joints, queries, controllers
@@ -70,20 +44,7 @@ home-mod-integration-desc = Arena shared memory, JNI/FFM bindings, Java ecosyste
 home-mod-reference-title = Reference
 home-mod-reference-desc = Full API tables, precision & performance, optimization guide
 
-home-feat-gravity-title = High-Precision Gravity
-home-feat-gravity-desc = Spherical harmonics (EGM2008 8×8), ellipsoidal gravity, J2-J6 zonal harmonics, quadrupole tensor. Auto-selects optimal model by orbital altitude.
-home-feat-integrators-title = Symplectic Integrators
-home-feat-integrators-desc = Leapfrog, Yoshida 4th order, Forest-Ruth 8th order. Kahan compensation: 15→30 significant digits. Post-Newtonian 1PN+2PN corrections.
-home-feat-celestial-title = Built-in Celestials
-home-feat-celestial-desc = 10 solar system bodies with precision data (JPL DE441). Earth EGM2008, Moon LP165 + 12 Mascons (GRAIL), Mars Mars50c.
-home-feat-terrain-title = Terrain Gravity
-home-feat-terrain-desc = Polyhedral gravity (Werner-Scheeres), DEM terrain mass distribution, FFT acceleration. Lunar Mascon model prevents low-orbit decay.
-home-feat-registry-title = ForceRegistry
-home-feat-registry-desc = Typed force registry. Any force implementing ForceLaw trait auto-dispatches; world step auto-aggregates reports, no manual dispatch needed.
-home-feat-jni-title = JNI + Shared Memory
-home-feat-jni-desc = Java 21 JNI full binding ({ $count } methods). Shared-memory Arena (DirectByteBuffer) for zero-JNI read/write, only 1 world_step call per frame.
 
-home-callout = All formulas live in a standalone crate { $crate } — pure Rust, no Rapier or WorldHandle dependency.
 
 # ---- Formula mini-stat labels (home module grid) ----
 formula-cat-spaceflight = Spaceflight
@@ -182,7 +143,6 @@ grav-auto-lead = When enabled, the engine switches the active field model from t
 grav-auto-note = Below ~200 km it uses spherical harmonics + Mascon; mid orbit falls back to J2–J6; high / deep-space uses the point mass. The cross-validation path (world_set_cross_validate_gravity) diffs two models per step for regression checks.
 grav-api-title = C ABI
 grav-api-desc = All gravity models register through the mps-core C-ABI and share one ForceLawType::NewtonianGravity slot, so only one law is active at a time:
-grav-bodies-grid-title = Body catalogue
 
 # ---- Integrators page ----
 int-tag = // mps-core
@@ -325,7 +285,6 @@ evt-force-newton = NewtonGravityLaw — body-to-body N-body pairwise attraction 
 evt-force-custom = Custom ForceLaw trait — any force struct is scheduled automatically after register().
 evt-forces-note = ForceReport carries per-body total force / torque / type labels; handy for a debug overlay.
 evt-abi-title = C callback ABI
-evt-abi-desc = Collision / contact-force callback signatures are exposed as unsafe extern "C":
 
 # ---- Arena page ----
 arena-tag = // mps-core
@@ -378,12 +337,6 @@ cosmos-nbody-lead = Every CosmosWorld frame computes GM · m / r² pairwise acro
 cosmos-nbody-note = For N ≤ 20 the direct pairwise is faster than a BH tree; this is exactly the scale of a solar-system-level simulation.
 cosmos-bodies-title = Body catalogue ({ $count })
 cosmos-bodies-desc = JPL DE441 provides the GM, orbital elements, and phase of 10 primary bodies; injected into CosmosWorld at init.
-cosmos-jni-title = JNI integration
-cosmos-jni-desc = mps-jni exposes cosmosWorld* methods; bulk state read-back goes through cosmosWorldDynamicBodySnapshot / cosmosWorldDynamicBodySnapshotCount over the Arena (no per-body JNI).
-cosmos-arena-title = Shared-memory Arena (same as core)
-cosmos-arena-desc = Cosmos ships its own SharedArena (magic COSMAREN) — the orbital-scale twin of mps-core's shared_arena. Java reads/writes body state through a DirectByteBuffer with no per-body JNI, and cosmosWorldGetArenaDirectByteBuffer parallels worldGetArenaDirectByteBuffer.
-cosmos-class-title = Functionality by category
-cosmos-class-lead = Cosmos reuses several mps-core capabilities at orbital scale. Each group below maps a capability to its source module.
 cosmos-class-world-title = World & Bodies
 cosmos-class-world-desc = world.rs / bodies.rs — CosmosWorld, central body + sun, the 10-body DE441 catalogue, and batch insertion (cosmos_world_add_n_body).
 cosmos-class-gravity-title = Gravity
@@ -642,11 +595,6 @@ api-stability-cbindgen = rigid_body.h is cbindgen-generated; skipping hand-edits
 api-stability-repr = All public structs are #[repr(C)] with fixed field order, alignment, and padding.
 api-stability-version = abi_version() is the mandatory negotiation entry; callers must abort on runtime mismatch.
 api-stability-redline = Formula modules may only expose crate-internal pub fn; only pub extern C fn enter rigid_body.h. The C ABI red line is guarded by cargo build -p mps-core + a header git diff.
-# ---- 404 page ----
-not-found-title = Page Not Found
-not-found-desc = The page you requested does not exist. Please return to the home page.
-not-found-back = Back to Home
-
 # ---- Footer ----
 footer-text = MPS Motion Physics System v{ $version }
 nav-group-overview = Overview

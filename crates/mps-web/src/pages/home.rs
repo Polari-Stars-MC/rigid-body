@@ -54,8 +54,8 @@ fn detect_lang() -> LanguageIdentifier {
 
 use crate::layouts::{ClientScript, Footer, SearchModal, Sidebar, Styles, TocRail, TopBar};
 use crate::metrics::{
-    CELESTIAL_COUNT, CORE_FFI_COUNT, FORMULA_MODULE_COUNT, GRAVITY_MODEL_COUNT, INTEGRATOR_COUNT,
-    JNI_METHOD_COUNT, TEST_COUNT,
+    CELESTIAL_COUNT, CORE_FFI_COUNT, FORMULA_FN_COUNT, FORMULA_MODULE_COUNT, GRAVITY_MODEL_COUNT,
+    INTEGRATOR_COUNT, JNI_METHOD_COUNT, TEST_COUNT,
 };
 
 use crate::pages::api::Api;
@@ -138,7 +138,7 @@ pub fn Home() -> Element {
 
                         div { class: "metric-grid",
                             div { class: "metric-card", strong { class: "num", { TEST_COUNT } } span { class: "label", { t!("home-stat-tests") } } }
-                            div { class: "metric-card", strong { class: "num", "300+" } span { class: "label", { t!("home-stat-formula-fns") } } }
+                            div { class: "metric-card", strong { class: "num", { FORMULA_FN_COUNT } } span { class: "label", { t!("home-stat-formula-fns") } } }
                             div { class: "metric-card", strong { class: "num", { FORMULA_MODULE_COUNT } } span { class: "label", { t!("home-stat-formula-modules") } } }
                             div { class: "metric-card", strong { class: "num", { CELESTIAL_COUNT } } span { class: "label", { t!("home-stat-celestial") } } }
                         }

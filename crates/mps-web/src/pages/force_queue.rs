@@ -10,19 +10,24 @@ use dioxus_i18n::t;
 /// that legitimately contain braces — C structs, Rust `fn { ... }`, Java
 /// `if (...) { ... }` — must therefore live outside i18n.
 const FFI_SAMPLE: &str = r#"
-// Header struct (64-byte aligned, cbindgen-exported)
+// Header struct (64 bytes, 64-byte aligned). `rigid_body.h` declares it
+// OPAQUE (`typedef struct ForceQueueHeader ForceQueueHeader;`) because the
+// bitmap and payload follow the header in memory; the layout below is the
+// contract the Java producer must allocate against.
 typedef struct ForceQueueHeader {
-    uint64_t capacity;
-    uint64_t head;
-    uint64_t tail;
-    uint64_t generation;
-    uint32_t stride;
-    uint32_t flags;
-    // bitmap + payload follow in memory
+    uint64_t capacity;    // slots; power of 2, <= MAX_FORCE_QUEUE_CAPACITY
+    uint64_t head;        // producer index — Java advances
+    uint64_t tail;        // read index  — Rust advances
+    uint64_t generation;  // incremented when `head` wraps (ABA guard)
+    uint32_t stride;      // f64 per slot: 6 (force) or 7 (force + torque)
+    uint32_t flags;       // bit 0 = paused
+    // bitmap: (capacity + 63) / 64 u64 words
+    // payload: capacity * stride f64 values
 } ForceQueueHeader;
 
-// Consumer — called once per frame from world_step or directly
-uint32_t rigid_body_consume_force_queue(void* world, ForceQueueHeader* queue);"#;
+// Consumer — called once per frame, or directly
+uint32_t rigid_body_consume_force_queue(struct WorldHandle *world,
+                                        struct ForceQueueHeader *queue);"#;
 
 const JNI_SAMPLE: &str = r#"// Allocate queue (capacity must be power of 2)
 ForceQueue queue = ForceQueue.allocate(capacity, 6); // stride 6 = force only
@@ -59,21 +64,35 @@ consume.invokeExact(worldAddress, segment.address());"#;
 
 const TEST_SAMPLE: &str = r#"#[test]
 fn force_queue_integration_full_cycle() {
-    let world = world_create();
-    let body = rigid_body_create_dynamic(world, 0, 0, 0);
-    let queue = allocate_queue(1024, 6);
+    // Bodies come from the builder pair, not from a `rigid_body_create_dynamic`
+    // helper — no such export exists.
+    let world = world_create(Vec3 { x: 0.0, y: -9.81, z: 0.0 });
+    let builder = rigid_body_builder_create(BodyStatus::Dynamic as u32);
+    let body = world_insert_rigid_body(world, rigid_body_builder_build(builder));
 
-    // Java-style: write force into slot 0, set bit, advance head
-    write_force(queue, 0, body, 10.0, 0.0, 0.0);
-    set_bit(queue, 0);
-    atomic_store_release(&queue.head, 1);
+    // capacity must be a power of two; stride 6 = body_id + force[3]
+    let queue = allocate_force_queue(1024, 6);
+    let hdr = queue as *mut ForceQueueHeader;
 
-    // Native consume
-    rigid_body_consume_force_queue(world, queue);
+    // Java-style producer: write slot 0, set its bitmap bit, advance head
+    unsafe {
+        let payload = (*hdr).payload_mut();
+        payload[0] = body as f64;
+        payload[1] = 10.0; // fx
+        payload[2] = 0.0;
+        payload[3] = 0.0;
+        (*hdr).bitmap()[0].store(1, Ordering::Release);
+        atomic_store_release(&(*hdr).head, 1);
+    }
+
+    // Native consume — returns ERR_OK
+    assert_eq!(rigid_body_consume_force_queue(world, hdr), ERR_OK);
 
     // Verify force applied
     let force = rigid_body_get_force(world, body);
     assert!((force.x - 10.0).abs() < 1e-9);
+
+    world_destroy(world);
 }"#;
 
 #[component]

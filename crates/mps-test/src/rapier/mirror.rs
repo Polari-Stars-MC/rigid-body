@@ -58,11 +58,17 @@ mod tests {
             7
         );
         assert!(out[0].is_finite() && (out[0] - 1.0).abs() < 1.0e-9);
-        assert!(out[1].is_finite() && out[1] < 40.0, "gravity must have moved the body down");
+        assert!(
+            out[1].is_finite() && out[1] < 40.0,
+            "gravity must have moved the body down"
+        );
         assert!(out[2].is_finite() && (out[2] + 2.0).abs() < 1.0e-9);
         // Identity rotation stays a unit quaternion after the snapshot round trip.
         let norm = out[3] * out[3] + out[4] * out[4] + out[5] * out[5] + out[6] * out[6];
-        assert!((norm - 1.0).abs() < 1.0e-12, "rotation is not a unit quaternion: {norm}");
+        assert!(
+            (norm - 1.0).abs() < 1.0e-12,
+            "rotation is not a unit quaternion: {norm}"
+        );
         assert!(world_mirror_tick(world) >= 1);
         world_destroy(world);
     }
@@ -82,8 +88,14 @@ mod tests {
 
         let mut overflow = 0u64;
         let published = world_mirror_stats(world, &mut overflow);
-        assert!(published <= 1, "published {published} poses into a 1-slot mirror");
-        assert!(overflow >= 2, "overflow counter did not count the dropped bodies");
+        assert!(
+            published <= 1,
+            "published {published} poses into a 1-slot mirror"
+        );
+        assert!(
+            overflow >= 2,
+            "overflow counter did not count the dropped bodies"
+        );
 
         // The one mirrored body is still readable; the dropped ones are not.
         let mut out = [0.0f64; 7];
@@ -91,7 +103,10 @@ mod tests {
             world_body_pose_mirror(world, first, out.as_mut_ptr(), out.len() as u32),
             7
         );
-        assert_eq!(world_body_pose_mirror(world, 999_999, out.as_mut_ptr(), 7), 0);
+        assert_eq!(
+            world_body_pose_mirror(world, 999_999, out.as_mut_ptr(), 7),
+            0
+        );
         world_destroy(world);
     }
 

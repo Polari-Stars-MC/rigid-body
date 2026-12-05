@@ -42,6 +42,30 @@ writers safe by construction rather than by luck.
 - [ ] y104 decide whether the mirror becomes the default read path (changes
       read-after-write semantics to "last completed step").
 
+# Particle pipeline (2026-12-05)
+
+The vendored fork's `dynamics/particle_pipeline` (rapier `e669d9a6`) reached the C
+ABI in one batch. Some doors stayed shut because the fork keeps its state private.
+
+- [x] x201 bump the submodule to `e669d9a6`; `FluidWorld::step` runs on the
+      pipeline, so every existing `fluid_*` entry gains the SoA cloud, the SIMD
+      kernels and the parallel passes without an ABI change.
+- [x] x202 `rapier::particle_pipeline`: 33 additive exports for the stack mode,
+      step options, limits, the GPU switch with three one-way latches, statistics,
+      backend and device reports, SoA read-back and force fields.
+- [x] x203 `gpu` feature (`rapier3d/gpu`, wgpu 29) plus the lockfile fix that puts
+      `gpu-allocator` on `windows 0.62`, so the DX12 backend compiles again.
+- [x] x204 16 mirror tests, green with and without `gpu`.
+- [ ] x205 JNI entries and Java fixtures for the 33 exports; the C ABI is the only
+      surface today.
+- [ ] x206 a web page covering the switches and the statistics fields.
+- [ ] x207 neighbour read-back: needs the fork to publish its pair list, otherwise
+      the ABI would have to invent an ordering it cannot guarantee. The SoA
+      `neighbors` column is never filled either, so it has no selector.
+- [ ] x208 the Linux CI runner has no adapter, so `--all-features` only exercises
+      the "no adapter" branch of the GPU path; a hardware runner would cover a real
+      dispatch.
+
 # Plans
 
 ## Completed

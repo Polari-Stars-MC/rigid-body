@@ -154,7 +154,8 @@ const SLOT_TOMBSTONE: usize = 1;
 const REGISTRY_SLOTS: usize = 4096;
 const REGISTRY_MASK: usize = REGISTRY_SLOTS - 1;
 
-static REGISTRY: [AtomicUsize; REGISTRY_SLOTS] = [const { AtomicUsize::new(SLOT_EMPTY) }; REGISTRY_SLOTS];
+static REGISTRY: [AtomicUsize; REGISTRY_SLOTS] =
+    [const { AtomicUsize::new(SLOT_EMPTY) }; REGISTRY_SLOTS];
 static OVERFLOW_ACTIVE: AtomicBool = AtomicBool::new(false);
 static OVERFLOW: std::sync::LazyLock<parking_lot::Mutex<hashbrown::HashSet<usize>>> =
     std::sync::LazyLock::new(|| parking_lot::Mutex::new(hashbrown::HashSet::new()));

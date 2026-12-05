@@ -377,6 +377,14 @@ pub struct PhysicsWorld {
     /// rigid terrain/entities.
     pub(crate) fluid_proxies:
         std::collections::HashMap<u32, Vec<Option<rapier3d::prelude::RigidBodyHandle>>>,
+    /// One-way GPU latch of `world_disable_fluid_gpu`: once set, every fluid of
+    /// this world stays on the CPU, including fluids created in `fluid_create`
+    /// afterwards. `fluid_set_gpu_mode` refuses `AUTO` while it is set.
+    pub(crate) fluid_gpu_world_disabled: bool,
+    /// One-way per-fluid GPU latches of `fluid_disable_gpu`, keyed by fluid id
+    /// (the index in `fluids`; ids are never reused because no entry removes a
+    /// fluid).
+    pub(crate) fluid_gpu_latched: std::collections::HashSet<u32>,
     /// Phase 3 (skinned soft body): skeleton bindings for linear-blend skinning.
     /// Keyed by soft-body id. Each entry maps a set of bone rigid bodies to
     /// per-particle weight bindings; `world_step` applies the skinning (driving
@@ -545,6 +553,8 @@ impl PhysicsWorld {
             granular_dig_spawn: None,
             debug_recording: None,
             fluid_proxies: std::collections::HashMap::new(),
+            fluid_gpu_world_disabled: false,
+            fluid_gpu_latched: std::collections::HashSet::new(),
             skin_bindings: std::collections::HashMap::new(),
             character_bodies: IdRegistry::new(),
             sensor_zones: IdRegistry::new(),

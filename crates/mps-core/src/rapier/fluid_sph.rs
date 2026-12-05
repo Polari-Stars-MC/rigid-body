@@ -78,7 +78,14 @@ pub extern "C" fn fluid_create(
             }),
         };
         let id = world.inner.fluids.len() as u32;
-        world.inner.fluids.push(FluidWorld::new(params));
+        let mut fluid = FluidWorld::new(params);
+        // `world_disable_fluid_gpu` is a latch that also covers fluids created
+        // afterwards, so the new fluid starts on the CPU instead of probing a
+        // device on its first step.
+        if world.inner.fluid_gpu_world_disabled {
+            fluid.disable_gpu();
+        }
+        world.inner.fluids.push(fluid);
         clear_error();
         id
     })

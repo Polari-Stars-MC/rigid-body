@@ -139,6 +139,7 @@ pub mod rapier {
     pub mod neural;
     pub mod nucphys;
     pub mod parallel;
+    pub mod particle_pipeline;
     pub mod performance_matrix;
     pub mod plasma_ffi;
     // Precision-ladder comparison: precision, speed and memory of f64 / i128 / robust /
