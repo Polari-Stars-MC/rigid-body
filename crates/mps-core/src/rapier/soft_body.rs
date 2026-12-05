@@ -3618,7 +3618,11 @@ pub extern "C" fn soft_body_read_aabb(
 /// `SoftBodySet`'s `get`/`get_mut`. The fork is unchanged.
 const SB_MAGIC_0: u8 = b'S';
 const SB_MAGIC_1: u8 = b'B';
-const SB_VERSION: u8 = 2;
+/// Current blob version. Version 3 appends the body's rest pose.
+const SB_VERSION: u8 = 3;
+/// Oldest blob version this build still restores. A version-2 blob has no rest pose:
+/// its saved pose becomes the rest pose, which is the best the blob can describe.
+const SB_MIN_VERSION: u8 = 2;
 
 // ── little-endian writers ───────────────────────────────────────────────────────
 fn sb_push_u8(buf: &mut Vec<u8>, v: u8) {
@@ -3917,6 +3921,17 @@ fn sb_serialize_body(buf: &mut Vec<u8>, b: &SoftBody) {
         None => sb_push_u8(buf, 0),
     } // neo_hookean (Phase 30)
     sb_push_option_f64(buf, b.neo_hookean);
+    // rest pose (version 3): the pose the body was created in. Appended last so a
+    // version-2 reader is not affected, and so a body that never recorded one writes
+    // a zero count instead of a plausible-looking current pose.
+    if b.rest_positions.len() == b.particles.len() {
+        sb_push_u32(buf, b.particles.len() as u32);
+        for p in &b.rest_positions {
+            sb_push_vec(buf, *p);
+        }
+    } else {
+        sb_push_u32(buf, 0);
+    }
 }
 
 fn sb_deserialize_particle(c: &mut SbCursor) -> Option<SoftParticle> {
@@ -3984,7 +3999,8 @@ fn sb_deserialize_body(c: &mut SbCursor) -> Option<SoftBody> {
     if c.take_u8()? != SB_MAGIC_0 || c.take_u8()? != SB_MAGIC_1 {
         return None;
     }
-    if c.take_u8()? != SB_VERSION {
+    let version = c.take_u8()?;
+    if !(SB_MIN_VERSION..=SB_VERSION).contains(&version) {
         return None;
     }
     let np = c.take_u32()? as usize;
@@ -4116,8 +4132,25 @@ fn sb_deserialize_body(c: &mut SbCursor) -> Option<SoftBody> {
         }
     };
     let neo_hookean = c.take_option_f64()?;
+    // Rest pose (version 3). A version-2 blob stops here, so it restores with no rest
+    // pose recorded: the readers then fall back to the saved positions, which is all a
+    // version-2 blob ever described.
+    let rest_positions = if version >= 3 {
+        let nr = c.take_u32()? as usize;
+        if nr != 0 && nr != np {
+            return None;
+        }
+        let mut rest = Vec::with_capacity(nr);
+        for _ in 0..nr {
+            rest.push(c.take_vec()?);
+        }
+        rest
+    } else {
+        Vec::new()
+    };
     Some(SoftBody {
         particles,
+        rest_positions,
         springs,
         distance_constraints,
         tetrahedra,

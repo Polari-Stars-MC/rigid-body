@@ -45,6 +45,7 @@
 - [2026-12-04_18-34-37.md](logs/2026-12-04_18-34-37.md) - give the access set a body shard dimension so disjoint shard writers can hold the scheduler at once
 - [2026-12-04_18-46-24.md](logs/2026-12-04_18-46-24.md) - bump the vendored rapier submodule to the shard split-view API so per-body work can be written per shard
 - [2026-12-05_09-14-03.md](logs/2026-12-05_09-14-03.md) - bump the vendored rapier submodule for the particle pipeline and expose its switches, statistics, SoA read-back and force fields through the C ABI
+- [2026-12-06_03-44-22.md](logs/2026-12-06_03-44-22.md) - bump the vendored rapier submodule for the soft-body pipeline, expose its push/pop, strain limiter, GPU latches, force cancellation, per-step budget, statistics, SoA read-back and force registries through the C ABI, and rebuild every soft body from the rest pose it was created in
 
 log: 2026-12-01 21:21:33 — restore the acceptance gate: Rust web audit, capability map removed, docs guards retargeted.
 log: 2026-12-01 23:08:18 — command 12 now reports ERR_UNSUPPORTED instead of applying at the centre of mass, and a link-time guard proves every header-declared symbol exists in the default build.
@@ -81,3 +82,4 @@ log: 2026-12-04 16:32:19 - move the world gate inline into the handle, replace t
 log: 2026-12-04 18:34:37 - add a body shard dimension to the scheduler's access set so two disjoint shard writers can be held at the same time, and land the matching split-view API in the vendored rapier submodule
 log: 2026-12-04 18:46:24 - bump rapier to c43f4574 for the shard split views, unblocking per-shard force analysis in the main repository
 log: 2026-12-05 09:14:03 - bump rapier to e669d9a6 for the particle pipeline and expose its stack modes, SIMD/parallel switches, GPU latches, statistics, SoA read-back and force fields through 33 additive C exports covered by 16 mirror tests.
+log: 2026-12-06 03:44:22 - bump rapier to a40271a6 for the soft-body pipeline and expose its push/pop, strain limiter, GPU latches, force cancellation, per-step budget, statistics, SoA read-back and force registries through 37 additive C exports, and give every rebuilt soft body the rest pose it was created in (state blob version 3)

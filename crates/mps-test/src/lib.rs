@@ -162,6 +162,7 @@ pub mod rapier {
     pub mod sleep_wake;
     pub mod soft_body;
     pub mod soft_data;
+    pub mod soft_pipeline;
     pub mod soft_upstream;
     pub mod spaceflight;
     pub mod terrain_gravity;

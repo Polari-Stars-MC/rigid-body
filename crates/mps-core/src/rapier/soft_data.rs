@@ -247,6 +247,19 @@ pub struct Wind {
 pub struct SoftBody {
     /// Point masses. Spring endpoints / constraint indices index into this `Vec`.
     pub particles: Vec<SoftParticle>,
+    /// The pose the body was created in, in world space, one entry per particle.
+    ///
+    /// This is the shape the material pulls back toward: the rest lengths, rest angles
+    /// and rest volumes of the upstream elements are measured against it, and the
+    /// permanent set a plastic material leaves is the gap between it and the recorded
+    /// edge rest lengths. It is *not* [`SoftParticle::pos`] as soon as the body is
+    /// deformed, which is why a body that is torn, given a new edge or restored from a
+    /// blob in its deformed pose still springs back to the shape it was built with.
+    ///
+    /// Maintained by every particle add/remove, so it is either empty (a body that was
+    /// never recorded; readers fall back to the current positions) or exactly parallel
+    /// to [`Self::particles`].
+    pub rest_positions: Vec<Vector>,
     /// Springs (edges) between particles — used by the `MassSpring` solver.
     pub springs: Vec<Spring>,
     /// Distance constraints (edges) — used by the `Xpbd` solver.
@@ -496,6 +509,7 @@ impl SoftBody {
     pub fn new(gravity: Vector) -> Self {
         Self {
             particles: Vec::new(),
+            rest_positions: Vec::new(),
             springs: Vec::new(),
             distance_constraints: Vec::new(),
             tetrahedra: Vec::new(),
@@ -531,6 +545,7 @@ impl SoftBody {
     pub fn add_particle(&mut self, pos: Vector) -> usize {
         let idx = self.particles.len();
         self.particles.push(SoftParticle::new(pos));
+        self.rest_positions.push(pos);
         idx
     }
 
@@ -538,7 +553,32 @@ impl SoftBody {
     pub fn add_pinned(&mut self, pos: Vector) -> usize {
         let idx = self.particles.len();
         self.particles.push(SoftParticle::pinned(pos));
+        self.rest_positions.push(pos);
         idx
+    }
+
+    /// The pose the body was created in (`None` when it was never recorded).
+    ///
+    /// `None` means the body predates the rest-pose record or was built field by field;
+    /// callers that need a pose fall back to the current positions, and
+    /// [`Self::ensure_rest_positions`] makes that fallback permanent.
+    pub fn rest_positions(&self) -> Option<&[Vector]> {
+        if self.rest_positions.len() == self.particles.len() {
+            Some(&self.rest_positions)
+        } else {
+            None
+        }
+    }
+
+    /// Records the current positions as the rest pose, unless one is already recorded.
+    ///
+    /// Only the first call on a body without a rest pose does anything: a deformation
+    /// that happened since then must not be mistaken for the shape the body was built
+    /// with.
+    pub fn ensure_rest_positions(&mut self) {
+        if self.rest_positions.len() != self.particles.len() {
+            self.rest_positions = self.particles.iter().map(|p| p.pos).collect();
+        }
     }
 
     /// Phase 8: anchors `particle` to a rigid body `body`, so it rigidly follows
@@ -1118,6 +1158,9 @@ impl SoftBody {
                 bound_body: None,
                 bound_local: Vector::ZERO,
             });
+            // A particle created by subdivision is born where the body is now, so its
+            // rest position is that same point.
+            self.rest_positions.push(mpos);
             // Four sub-tetrahedra; each sub-rest-volume = 1/4 of the parent.
             let sub_rest = src_rests[ti] * 0.25;
             for sub in [[m, a, b, c], [m, a, b, d], [m, a, c, d], [m, b, c, d]] {
@@ -1536,6 +1579,9 @@ impl SoftBody {
             return false;
         }
         self.particles.remove(index);
+        if index < self.rest_positions.len() {
+            self.rest_positions.remove(index);
+        }
 
         // Springs: drop any touching `index`, shift the rest.
         self.springs.retain_mut(|s| {

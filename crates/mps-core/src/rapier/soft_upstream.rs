@@ -22,6 +22,18 @@
 //! the three tear criteria) are already fused into the official solve path inside
 //! rapier (`dynamics::soft_body::fork_extras`); this file only translates the mps
 //! fields into setter calls.
+//!
+//! ## The rest pose of a rebuilt body
+//!
+//! An official soft body measures its elements against the shape it was built in: edge
+//! rest lengths, dihedral rest angles and cell rest volumes all come from the built pose.
+//! For a body created straight from a builder call that is the same thing, but a rebuild
+//! (a tear, an incremental edit, a restore from a saved blob) happens at whatever pose the
+//! body has reached by then, and a body rebuilt from a deformed pose believes the
+//! deformation is its rest shape — it stops springing back and its cells carry the wrong
+//! volume. The authority data therefore records the pose each body was created in
+//! (`SoftBody::rest_positions`), and the builder is given that record; a body that never
+//! recorded one is built at rest, which is exactly the old behaviour.
 
 use std::collections::{HashMap, HashSet};
 
@@ -78,6 +90,16 @@ fn topology_signature(body: &ForkSoftBody) -> u64 {
     mix(&mut h, body.distance_constraints.len() as u64);
     mix(&mut h, body.triangles.len() as u64);
     mix(&mut h, body.tetrahedra.len() as u64);
+    // The rest pose is part of the mirror's identity: the fork measures every rest
+    // length, angle and volume against it, so a body whose rest pose changed (a restore
+    // from a blob, a recorded pose) must be rebuilt even when its topology did not.
+    if let Some(rest) = body.rest_positions() {
+        for p in rest {
+            mix(&mut h, p.x.to_bits());
+            mix(&mut h, p.y.to_bits());
+            mix(&mut h, p.z.to_bits());
+        }
+    }
     for t in &body.triangles {
         mix(&mut h, t[0] as u64);
         mix(&mut h, t[1] as u64);
@@ -174,10 +196,48 @@ fn build(
         }
     }
 
+    // The pose the body was created in, one entry per particle. `rest_positions()` only
+    // answers when the record is parallel to the particles; a body built field by field
+    // (or deserialized from a version-2 blob) is treated as built at rest.
+    let rest: Vec<Vector> = match body.rest_positions() {
+        Some(recorded) => recorded.to_vec(),
+        None => positions.clone(),
+    };
+
+    // The rest length each edge has now, in the same order as `edges` above. The active
+    // strain `γ` scales the rest length toward zero, exactly as `prepare` does every
+    // step, so a rebuild does not lose an activation.
+    let activation_scale = |activation: Real| 1.0 - activation.clamp(0.0, 1.0);
+    let edge_rest_lengths: Vec<Real> = body
+        .springs
+        .iter()
+        .map(|s| s.rest_length * activation_scale(s.activation))
+        .chain(
+            body.distance_constraints
+                .iter()
+                .map(|c| c.rest * activation_scale(c.activation)),
+        )
+        .collect();
+
+    let velocities: Vec<Vector> = body.particles.iter().map(|p| p.vel).collect();
+
     let mut builder = SoftBodyBuilder::new(positions)
         .edges(edges)
         .pinned_particles(pinned)
         .masses(masses)
+        // The pose the body was created in, when the authority data recorded one, so the
+        // elements measure their rest lengths, angles and volumes against the rest shape
+        // instead of the deformed pose a rebuild happens to find. A body that never
+        // recorded a rest pose is built at rest, exactly as before.
+        .rest_positions(rest)
+        // The rest length every edge has *now*, in the order the edges were just built
+        // (springs, then distance constraints): the permanent set a plastic material or
+        // an active-strain activation left on it. `prepare` re-syncs these every step for
+        // the parts that change without a rebuild.
+        .edge_rest_lengths(edge_rest_lengths)
+        // A rebuilt body keeps the velocity it had; without it a tear or a topology edit
+        // would stop the body dead for one step.
+        .particle_velocities(velocities)
         // Each soft body may have its own gravity: the official solver only knows world
         // gravity × gravity_scale, so it is switched off here and `prepare` converts
         // `body.gravity` into particle forces every step.
@@ -498,6 +558,57 @@ pub(crate) fn prepare(
             sim.wake_up();
         }
     }
+}
+
+/// Builds (or rebuilds) the mirror of one authority body on demand and returns its
+/// handle.
+///
+/// [`prepare`] does the same for every body once per step; this entry exists so the
+/// soft-body pipeline's registries and observers can address a body before the first
+/// `world_step` ran. It only builds: the extension terms, the per-body gravity and the
+/// edge softness are still synchronised by `prepare`, which sees a matching signature
+/// and therefore does not rebuild again.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn ensure_mirror(
+    id: u32,
+    fork: &ForkSoftBodySet,
+    set: &mut SoftBodySet,
+    slots: &mut HashMap<u32, UpstreamSlot>,
+    islands: &mut IslandManager,
+    bodies: &mut RigidBodySet,
+    colliders: &mut ColliderSet,
+    impulse_joints: &mut ImpulseJointSet,
+    multibody_joints: &mut MultibodyJointSet,
+) -> Option<SoftBodyHandle> {
+    let body = fork.get(SoftBodyId(id))?;
+    let signature = topology_signature(body);
+    if let Some(slot) = slots.get(&id)
+        && slot.topology == signature
+        && set.contains(slot.handle)
+    {
+        return Some(slot.handle);
+    }
+    if let Some(slot) = slots.get(&id).copied()
+        && set.contains(slot.handle)
+    {
+        set.remove(
+            slot.handle,
+            islands,
+            bodies,
+            colliders,
+            impulse_joints,
+            multibody_joints,
+        );
+    }
+    let handle = build(body, bodies, colliders, set);
+    slots.insert(
+        id,
+        UpstreamSlot {
+            handle,
+            topology: signature,
+        },
+    );
+    Some(handle)
 }
 
 /// After stepping: write the official body's solution back into the authority data (the C ABI read interfaces read the authority data).

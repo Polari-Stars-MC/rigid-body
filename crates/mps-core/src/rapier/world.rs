@@ -340,6 +340,17 @@ pub struct PhysicsWorld {
     /// Upstream-backend mirrors, keyed by the `SoftBodyId` slot index.
     pub(crate) soft_upstream_slots:
         std::collections::HashMap<u32, crate::rapier::soft_upstream::UpstreamSlot>,
+    /// The soft-body pipeline configuration the host asked for (`soft_pipeline_*`).
+    ///
+    /// The live configuration lives inside `pipeline.soft_pipeline`; this copy is the
+    /// durable one, so the budget gate can withhold the passes for a step and restore them
+    /// afterwards without the host having to repeat the switches.
+    pub(crate) soft_pipeline_config: rapier3d::dynamics::soft_pipeline::SoftPipelineConfig,
+    /// Per-step budget of the soft-body pipeline (`soft_pipeline_set_budget`).
+    pub(crate) soft_pipeline_budget: crate::rapier::soft_pipeline::SoftPipelineBudget,
+    /// One-way GPU latch of `soft_pipeline_disable_gpu`: once set, nothing in this world
+    /// touches a device again, and `soft_pipeline_set_gpu_mode(AUTO)` is refused.
+    pub(crate) soft_gpu_world_disabled: bool,
     /// All SPH fluid bodies (particle clouds). Stepped independently after the
     /// rigid-body pipeline, mirroring `soft_bodies`.
     pub fluids: Vec<FluidWorld>,
@@ -546,6 +557,9 @@ impl PhysicsWorld {
             upstream_soft_bodies: rapier3d::dynamics::SoftBodySet::new(),
             soft_backend: crate::rapier::soft_upstream::SoftBodyBackend::Upstream,
             soft_upstream_slots: std::collections::HashMap::new(),
+            soft_pipeline_config: rapier3d::dynamics::soft_pipeline::SoftPipelineConfig::default(),
+            soft_pipeline_budget: crate::rapier::soft_pipeline::SoftPipelineBudget::default(),
+            soft_gpu_world_disabled: false,
             fluids: Vec::new(),
             granular_bodies: Vec::new(),
             granular_proxies: std::collections::HashMap::new(),
@@ -963,6 +977,34 @@ pub extern "C" fn world_step(world: *mut WorldHandle, delta_seconds: f64) {
             &mut world.inner.impulse_joints,
             &mut world.inner.multibody_joints,
         );
+
+        // Soft-body pipeline budget gate: the SoA gather, the edge stream, the strain
+        // limiter and the cancellation pass are opt-in, and a scene larger than the
+        // configured particle/edge budget must not pay for them. The gate measures the
+        // authority data once per step and only touches the pipeline when the decision
+        // changes, so an ungated step costs two field reads.
+        {
+            let gated = world
+                .inner
+                .soft_pipeline_budget
+                .measure(&world.inner.soft_bodies);
+            if gated != world.inner.soft_pipeline_budget.gated {
+                let config = if gated {
+                    rapier3d::dynamics::soft_pipeline::SoftPipelineConfig::default()
+                } else {
+                    world.inner.soft_pipeline_config
+                };
+                world.inner.pipeline.soft_pipeline.set_config(config);
+                world.inner.soft_pipeline_budget.gated = gated;
+            }
+            if gated {
+                world.inner.soft_pipeline_budget.skipped_steps = world
+                    .inner
+                    .soft_pipeline_budget
+                    .skipped_steps
+                    .saturating_add(1);
+            }
+        }
 
         // Phase 2 (fluid SPH ↔ rigid): sync each coupled fluid's particle poses into
         // its collision proxies *before* the rigid step, so the narrow-phase sees the

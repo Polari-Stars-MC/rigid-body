@@ -592,6 +592,187 @@
 #define SOFT_SPRING_CUSTOM_ID 20546
 
 /**
+ * GPU policy: run the limiter on a device when the build and the machine have one.
+ */
+#define MPS_SOFT_PIPELINE_GPU_MODE_AUTO 0
+
+/**
+ * GPU policy: never load a driver, never probe, never fall back to the GPU.
+ */
+#define MPS_SOFT_PIPELINE_GPU_MODE_OFF 1
+
+/**
+ * The last step projected on a device, so the `MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_*`
+ * codes do not apply.
+ */
+#define MPS_SOFT_PIPELINE_GPU_OK 0
+
+/**
+ * GPU compute is disabled by the switch or by one of the latches.
+ */
+#define MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_DISABLED 1
+
+/**
+ * This library was built without the `gpu` cargo feature.
+ */
+#define MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_FEATURE_NOT_ENABLED 2
+
+/**
+ * No adapter matched the configured policy.
+ */
+#define MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_NO_ADAPTER 3
+
+/**
+ * The platform cannot host a compute device.
+ */
+#define MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_UNSUPPORTED_PLATFORM 4
+
+/**
+ * The `f64` build refused an `f32`-only device.
+ */
+#define MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_PRECISION_MISMATCH 5
+
+/**
+ * Adapter or device initialisation failed.
+ */
+#define MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_INIT_FAILED 6
+
+/**
+ * The device was lost, or a submission failed, after initialisation.
+ */
+#define MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_DEVICE_LOST 7
+
+/**
+ * The edge stream is below the configured `min_edges` threshold.
+ */
+#define MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_TOO_FEW_EDGES 8
+
+/**
+ * A dispatch or submission ran out of the working memory the policy allows.
+ */
+#define MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_BUDGET_EXCEEDED 9
+
+/**
+ * Force cancellation is off: the registries are applied as stored.
+ */
+#define MPS_SOFT_PIPELINE_CANCEL_MODE_OFF 0
+
+/**
+ * Cancellation fades what the material holds off at `rate_per_s` per second.
+ */
+#define MPS_SOFT_PIPELINE_CANCEL_MODE_GRADUAL 1
+
+/**
+ * Cancellation removes the opposed part in one step (servo-like forces).
+ */
+#define MPS_SOFT_PIPELINE_CANCEL_MODE_INSTANT 2
+
+/**
+ * Cancellable kind bit: steady thrust.
+ */
+#define MPS_SOFT_PIPELINE_CANCEL_THRUST (1 << 0)
+
+/**
+ * Cancellable kind bit: aerodynamic wind.
+ */
+#define MPS_SOFT_PIPELINE_CANCEL_WIND (1 << 1)
+
+/**
+ * Cancellable kind bit: magnetic field.
+ */
+#define MPS_SOFT_PIPELINE_CANCEL_MAGNETIC (1 << 2)
+
+/**
+ * Cancellable kind bit: legacy user forces.
+ */
+#define MPS_SOFT_PIPELINE_CANCEL_USER (1 << 3)
+
+/**
+ * Cancellable kind bit: user-defined custom kinds.
+ */
+#define MPS_SOFT_PIPELINE_CANCEL_CUSTOM (1 << 4)
+
+/**
+ * Every kind a contact is allowed to absorb (the default).
+ */
+#define MPS_SOFT_PIPELINE_CANCEL_ALL_APPLIED 31
+
+/**
+ * Registry force kind: world gravity.
+ */
+#define MPS_SOFT_PIPELINE_FORCE_GRAVITY 0
+
+/**
+ * Registry force kind: steady / pulsed thrust.
+ */
+#define MPS_SOFT_PIPELINE_FORCE_THRUST 1
+
+/**
+ * Registry force kind: magnetic / electromagnetic.
+ */
+#define MPS_SOFT_PIPELINE_FORCE_MAGNETIC 2
+
+/**
+ * Registry force kind: aerodynamic / fluid wind.
+ */
+#define MPS_SOFT_PIPELINE_FORCE_WIND 3
+
+/**
+ * Registry force kind: surface friction.
+ */
+#define MPS_SOFT_PIPELINE_FORCE_FRICTION 4
+
+/**
+ * Registry force kind: contact normal reaction.
+ */
+#define MPS_SOFT_PIPELINE_FORCE_CONTACT_REACTION 5
+
+/**
+ * Registry force kind: one-shot event force.
+ */
+#define MPS_SOFT_PIPELINE_FORCE_EVENT 6
+
+/**
+ * Registry force kind: legacy user force.
+ */
+#define MPS_SOFT_PIPELINE_FORCE_USER 7
+
+/**
+ * Registry force kind: user-defined kinds; kind value `8 + n` is `Custom(n)`.
+ */
+#define MPS_SOFT_PIPELINE_FORCE_CUSTOM_BASE 8
+
+/**
+ * SoA attribute selector: the particles' positions.
+ */
+#define MPS_SOFT_PIPELINE_SOA_POSITION 0
+
+/**
+ * SoA attribute selector: the particles' velocities.
+ */
+#define MPS_SOFT_PIPELINE_SOA_VELOCITY 1
+
+/**
+ * SoA attribute selector: the particles' accumulated force.
+ */
+#define MPS_SOFT_PIPELINE_SOA_FORCE 2
+
+/**
+ * SoA attribute selector: the rest pose the body was created in.
+ */
+#define MPS_SOFT_PIPELINE_SOA_REST 3
+
+/**
+ * SoA scalar selector: particle masses.
+ */
+#define MPS_SOFT_PIPELINE_SOA_MASS 0
+
+/**
+ * SoA scalar selector: particle inverse masses (`0` for a pinned particle).
+ */
+#define MPS_SOFT_PIPELINE_SOA_INV_MASS 1
+
+/**
  * Particle-cloud source.
  */
 #define TYNDALL_SOURCE_FLUID 0
@@ -2039,6 +2220,270 @@ typedef struct ShapeCastOptionsDesc {
   struct Bool stop_at_penetration;
   struct Bool compute_impact_geometry_on_penetration;
 } ShapeCastOptionsDesc;
+
+/**
+ * The switches the pipeline currently holds.
+ */
+typedef struct SoftPipelineConfigReport {
+  /**
+   * `Bool::TRUE` when the passes run through the push/pop engine.
+   */
+  struct Bool push_pop;
+  /**
+   * `Bool::TRUE` when a strain limit is configured.
+   */
+  struct Bool has_strain_limit;
+  /**
+   * The configured limit (a ratio: `0.05` = 5%).
+   */
+  double strain_limit;
+  /**
+   * Under-relaxation of the projection, in `[0, 1]`.
+   */
+  double strain_omega;
+  /**
+   * Projection passes per step.
+   */
+  uint32_t strain_iterations;
+  /**
+   * GPU policy, [`MPS_SOFT_PIPELINE_GPU_MODE_AUTO`] or
+   * [`MPS_SOFT_PIPELINE_GPU_MODE_OFF`].
+   */
+  uint32_t gpu_mode;
+  /**
+   * Edge count below which the device is not used.
+   */
+  uint32_t min_edges;
+  /**
+   * Cancellation mode, one of `MPS_SOFT_PIPELINE_CANCEL_MODE_*`.
+   */
+  uint32_t cancel_mode;
+  /**
+   * Gradual cancellation rate in `1/s` (`0` for the other modes).
+   */
+  double cancel_rate_per_s;
+  /**
+   * Cancellable kinds, a mask of `MPS_SOFT_PIPELINE_CANCEL_*`.
+   */
+  uint32_t cancel_kinds;
+  /**
+   * Resistances below this are ignored.
+   */
+  double cancel_min_resistance;
+  /**
+   * Speed along the force below which a body counts as blocked.
+   */
+  double cancel_blocked_speed;
+  /**
+   * Fraction of each entry that is never cancelled.
+   */
+  double cancel_residual;
+  /**
+   * Hard cap on the force one body may lose per step.
+   */
+  double cancel_max_per_step;
+  /**
+   * `Bool::TRUE` when at least one pass is enabled.
+   */
+  struct Bool enabled;
+} SoftPipelineConfigReport;
+
+/**
+ * The per-step budget gate.
+ */
+typedef struct SoftPipelineBudgetReport {
+  /**
+   * Particle cap (`0` = no cap).
+   */
+  uint64_t max_particles;
+  /**
+   * Edge cap (`0` = no cap).
+   */
+  uint64_t max_edges;
+  /**
+   * Particles the authority data held when the cap was last measured.
+   */
+  uint64_t particles;
+  /**
+   * Edges the authority data held when the cap was last measured.
+   */
+  uint64_t edges;
+  /**
+   * `Bool::TRUE` when the current step is running with the passes off.
+   */
+  struct Bool gated;
+  /**
+   * Steps the cap turned the passes off for.
+   */
+  uint64_t skipped_steps;
+} SoftPipelineBudgetReport;
+
+/**
+ * What the last step's pipeline passes saw and did.
+ *
+ * Every count is `u64` rather than `usize` so the layout is the same on a 32-bit and a
+ * 64-bit host.
+ */
+typedef struct SoftPipelineStats {
+  /**
+   * Soft bodies gathered.
+   */
+  uint64_t bodies;
+  /**
+   * Particles gathered.
+   */
+  uint64_t particles;
+  /**
+   * Edges packed into the edge stream.
+   */
+  uint64_t edges;
+  /**
+   * Particles a registry entry applied a force to.
+   */
+  uint64_t forced_particles;
+  /**
+   * Sum of the registry forces applied for the step (summed over the particles each
+   * entry acts on).
+   */
+  struct Vec3 force_applied;
+  /**
+   * Edges with `stretch > 0`.
+   */
+  uint64_t strain_stretched;
+  /**
+   * Largest `|strain|` over the stream, after the projection when one ran.
+   */
+  double strain_max;
+  /**
+   * Mean `|strain|` over the stream.
+   */
+  double strain_mean;
+  /**
+   * `Bool::TRUE` when some edge could not be evaluated (non-finite position).
+   */
+  struct Bool strain_non_finite;
+  /**
+   * Edges over the limit before the projection.
+   */
+  uint64_t limit_over;
+  /**
+   * Particles the projection moved.
+   */
+  uint64_t limit_moved;
+  /**
+   * Largest `|strain|` seen while projecting.
+   */
+  double limit_max_strain;
+  /**
+   * Bodies whose stored forces the cancellation pass examined.
+   */
+  uint64_t cancel_bodies;
+  /**
+   * Bodies that had something cancelled.
+   */
+  uint64_t cancel_cancelled_bodies;
+  /**
+   * Stored entries that lost magnitude.
+   */
+  uint64_t cancel_entries;
+  /**
+   * Sum of the resistance the material exerted on those bodies.
+   */
+  struct Vec3 cancel_resistance;
+  /**
+   * Sum of the force the resistance absorbed.
+   */
+  struct Vec3 cancel_cancelled;
+  /**
+   * `Bool::TRUE` when the passes were distributed by the push/pop engine.
+   */
+  struct Bool push_pop;
+  /**
+   * `Bool::TRUE` when the projection ran on a device.
+   */
+  struct Bool limit_on_gpu;
+} SoftPipelineStats;
+
+/**
+ * Where the limiter ran in the last step, and why it was not a device.
+ */
+typedef struct SoftPipelineBackendReport {
+  /**
+   * `Bool::TRUE` when the projection ran on a device.
+   */
+  struct Bool on_gpu;
+  /**
+   * [`MPS_SOFT_PIPELINE_GPU_OK`] when it did, otherwise one of the
+   * `MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_*` codes.
+   */
+  uint32_t cpu_reason;
+  /**
+   * `Bool::TRUE` when a device identity is available, i.e.
+   * [`soft_pipeline_get_gpu_details`] and the two name copies succeed.
+   */
+  struct Bool has_device;
+} SoftPipelineBackendReport;
+
+/**
+ * Identity and precision of the device the limiter runs on.
+ */
+typedef struct SoftPipelineGpuDetails {
+  /**
+   * Graphics API, one of `MPS_SOFT_PIPELINE_GPU_API_*` (shared numbering with the
+   * particle pipeline: Vulkan `0`, D3D12 `1`, Metal `2`, OpenGL `3`).
+   */
+  uint32_t api;
+  /**
+   * Adapter class: discrete `0`, integrated `1`, virtual `2`, software `3`, unknown `4`.
+   */
+  uint32_t device_class;
+  /**
+   * PCI/USB vendor id (`0x10DE` = NVIDIA, `0x1002` = AMD, `0x8086` = Intel).
+   */
+  uint32_t vendor;
+  /**
+   * Kernel precision: `f32` `0`, `f64` `1`.
+   */
+  uint32_t precision;
+  /**
+   * Compute workgroup size the kernels were compiled with.
+   */
+  uint32_t workgroup_size;
+  /**
+   * Bytes [`soft_pipeline_copy_gpu_name`] needs, including the terminating NUL.
+   */
+  uint32_t name_bytes;
+  /**
+   * Bytes [`soft_pipeline_copy_gpu_driver`] needs, including the terminating NUL.
+   */
+  uint32_t driver_bytes;
+} SoftPipelineGpuDetails;
+
+/**
+ * One entry of a body's persistent force registry.
+ */
+typedef struct SoftPipelineForceEntry {
+  /**
+   * Id of the entry, for [`soft_pipeline_force_remove`].
+   */
+  uint64_t id;
+  /**
+   * First particle of the range.
+   */
+  uint32_t first;
+  /**
+   * Number of particles the force applies to.
+   */
+  uint32_t count;
+  /**
+   * The force applied to each of them, every step until removed.
+   */
+  struct Vec3 force;
+  /**
+   * `Bool::TRUE` when the entry survives [`soft_pipeline_drain_transient`].
+   */
+  struct Bool persistent;
+} SoftPipelineForceEntry;
 
 typedef struct CollisionProbability {
   double probability;
@@ -11309,6 +11754,537 @@ struct Bool soft_body_set_indexed_param(struct WorldHandle *world,
                                         uint32_t param,
                                         uint32_t index,
                                         double value);
+
+/**
+ * Distribute the pipeline passes through the push/pop engine.
+ *
+ * The engine claims a batch, pushes its first index and pops it back, so the result
+ * cannot depend on the worker count: the switch trades a little bookkeeping for
+ * parallel throughput and never changes the numbers.
+ *
+ * # Safety
+ *
+ * `world` must be a valid world pointer or null.
+ */
+struct Bool soft_pipeline_set_push_pop(struct WorldHandle *world, struct Bool enabled);
+
+/**
+ * Set the Jacobi strain limiter.
+ *
+ * `limit` is a ratio (`0.05` folds edges stretched past 5% back), and it must be finite
+ * and `>= 0`; a value of `0` limits every edge to its rest length. `omega` is the
+ * under-relaxation in `[0, 1]` and `iterations` the number of projection passes per step
+ * (at least `1`). The projection only ever pulls over-stretched ends *together*, so it
+ * cannot inject stretch and cannot compress the material below what the solver decided.
+ *
+ * # Safety
+ *
+ * `world` must be a valid world pointer or null.
+ */
+struct Bool soft_pipeline_set_strain_limit(struct WorldHandle *world,
+                                           double limit,
+                                           double omega,
+                                           uint32_t iterations);
+
+/**
+ * Turn the strain limiter off, keeping the rest of the configuration.
+ *
+ * # Safety
+ *
+ * `world` must be a valid world pointer or null.
+ */
+struct Bool soft_pipeline_clear_strain_limit(struct WorldHandle *world);
+
+/**
+ * Set the force-cancellation policy.
+ *
+ * * `mode` — [`MPS_SOFT_PIPELINE_CANCEL_MODE_OFF`],
+ *   [`MPS_SOFT_PIPELINE_CANCEL_MODE_GRADUAL`] or
+ *   [`MPS_SOFT_PIPELINE_CANCEL_MODE_INSTANT`];
+ * * `rate_per_s` — fraction of the opposed force absorbed per second (gradual only,
+ *   `>= 0`; ignored by the other modes);
+ * * `kinds` — mask of the cancellable kinds (`MPS_SOFT_PIPELINE_CANCEL_*`); gravity,
+ *   friction, contact reaction and event forces are never cancellable whatever the
+ *   mask says;
+ * * `min_resistance` — resistances weaker than this are ignored (`>= 0`);
+ * * `blocked_speed` — speed along the force below which a body counts as blocked
+ *   (`>= 0`);
+ * * `residual` — fraction of each entry never cancelled, in `[0, 1)`;
+ * * `max_cancel_per_step` — hard cap on the force one body may lose per step (`>= 0`).
+ *
+ * The resistance is the material's elastic load over the body's edges (or the body's
+ * contact load when it has contacts), the soft-body counterpart of the rigid pipeline's
+ * contact resistance.
+ *
+ * # Safety
+ *
+ * `world` must be a valid world pointer or null.
+ */
+struct Bool soft_pipeline_set_cancel(struct WorldHandle *world,
+                                     uint32_t mode,
+                                     double rate_per_s,
+                                     uint32_t kinds,
+                                     double min_resistance,
+                                     double blocked_speed,
+                                     double residual,
+                                     double max_cancel_per_step);
+
+/**
+ * Turn force cancellation off, keeping the rest of the configuration.
+ *
+ * The stored registry forces are untouched: they are applied as stored again from the
+ * next step.
+ *
+ * # Safety
+ *
+ * `world` must be a valid world pointer or null.
+ */
+struct Bool soft_pipeline_clear_cancel(struct WorldHandle *world);
+
+/**
+ * Read the switches back.
+ *
+ * # Safety
+ *
+ * `world` must be a valid world pointer or null; `out` must point to writable space for
+ * one [`SoftPipelineConfigReport`].
+ */
+struct Bool soft_pipeline_get_config(const struct WorldHandle *world,
+                                     struct SoftPipelineConfigReport *out);
+
+/**
+ * Set the GPU policy: [`MPS_SOFT_PIPELINE_GPU_MODE_AUTO`] probes a device on the next
+ * step, [`MPS_SOFT_PIPELINE_GPU_MODE_OFF`] never touches one.
+ *
+ * Switching back to `AUTO` is refused with `ERR_UNSUPPORTED` once a latch has closed the
+ * GPU path (a [`soft_pipeline_disable_gpu`], a
+ * [`soft_pipeline_disable_gpu_globally`], `RAPIER_SOFT_GPU` or `RAPIER_GPU`). The
+ * limiter still needs a strain limit to have anything to project.
+ *
+ * # Safety
+ *
+ * `world` must be a valid world pointer or null.
+ */
+struct Bool soft_pipeline_set_gpu_mode(struct WorldHandle *world, uint32_t mode);
+
+/**
+ * Read back the GPU policy (`u32::MAX` on a null world).
+ *
+ * # Safety
+ *
+ * `world` must be a valid world pointer or null.
+ */
+uint32_t soft_pipeline_get_gpu_mode(const struct WorldHandle *world);
+
+/**
+ * Set the edge count below which the limiter stays on the CPU even when a device is
+ * available.
+ *
+ * The test is `edges < min_edges`, so `0` disables the threshold and a value above the
+ * edge stream keeps the projection on the CPU. The default is 8192: one dispatch plus a
+ * read-back per stage costs more than a tiny projection. Below the threshold the backend
+ * report names `MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_TOO_FEW_EDGES`.
+ *
+ * # Safety
+ *
+ * `world` must be a valid world pointer or null.
+ */
+struct Bool soft_pipeline_set_gpu_threshold(struct WorldHandle *world, uint32_t min_edges);
+
+/**
+ * Permanently move this world's pipeline to the CPU and release its device now.
+ *
+ * One-way: the latch is recorded on the world, so a later
+ * [`soft_pipeline_set_gpu_mode`] with `MPS_SOFT_PIPELINE_GPU_MODE_AUTO` is refused with
+ * `ERR_UNSUPPORTED`. The projection keeps running on the CPU reference.
+ *
+ * # Safety
+ *
+ * `world` must be a valid world pointer or null.
+ */
+struct Bool soft_pipeline_disable_gpu(struct WorldHandle *world);
+
+/**
+ * Permanently disable GPU compute for the rest of the process.
+ *
+ * Idempotent, and there is deliberately no counterpart: a shipped simulation must be
+ * able to trust that a stray configuration call cannot resurrect the GPU path. Every
+ * pipeline of the process — the particle one included — sees the latch, and a device
+ * already held is released on the next step.
+ *
+ * # Safety
+ *
+ * No pointer parameters; safe to call from any thread.
+ */
+void soft_pipeline_disable_gpu_globally(void);
+
+/**
+ * `Bool::TRUE` when GPU compute has been disabled for this process.
+ *
+ * # Safety
+ *
+ * No pointer parameters; safe to call from any thread.
+ */
+struct Bool soft_pipeline_gpu_globally_disabled(void);
+
+/**
+ * Read the GPU policy of the environment into this world's configuration.
+ *
+ * `RAPIER_SOFT_GPU=off` (or `0`, `false`, `no`, `cpu`) and `RAPIER_GPU=off` latch the
+ * process-wide switch off and leave the world on the CPU; an `on`-like value permits
+ * [`MPS_SOFT_PIPELINE_GPU_MODE_AUTO`] unless a latch is already set. An unset variable
+ * leaves the programmatic configuration alone. Only the GPU policy is taken from the
+ * environment: the strain limit, the cancellation policy and the budget stay as
+ * configured here, because those are simulation decisions, not deployment ones.
+ *
+ * # Safety
+ *
+ * `world` must be a valid world pointer or null.
+ */
+struct Bool soft_pipeline_apply_env(struct WorldHandle *world);
+
+/**
+ * Cap the work one step's pipeline passes may do.
+ *
+ * `max_particles` and `max_edges` are hard caps on the authority data (`0` = no cap). A
+ * step whose live soft bodies exceed either runs with the passes off and counts the skip
+ * in [`soft_pipeline_get_budget`]; the next step below the cap runs them again. This is
+ * the bound the fork does not have: its own thresholds (`min_edges`, `strain_iterations`)
+ * shape one pass, not the size of the scene.
+ *
+ * Persistent registry forces are not gated: they are forces the host asked for, and a
+ * gated step still applies them.
+ *
+ * # Safety
+ *
+ * `world` must be a valid world pointer or null.
+ */
+struct Bool soft_pipeline_set_budget(struct WorldHandle *world,
+                                     uint32_t max_particles,
+                                     uint32_t max_edges);
+
+/**
+ * Read the per-step budget and what the gate last decided.
+ *
+ * # Safety
+ *
+ * `world` must be a valid world pointer or null; `out` must point to writable space for
+ * one [`SoftPipelineBudgetReport`].
+ */
+struct Bool soft_pipeline_get_budget(const struct WorldHandle *world,
+                                     struct SoftPipelineBudgetReport *out);
+
+/**
+ * Lane width of the soft-body SIMD kernels in this build (4 or 8).
+ *
+ * # Safety
+ *
+ * No pointer parameters; safe to call from any thread.
+ */
+uint32_t soft_pipeline_lane_width(void);
+
+/**
+ * `Bool::TRUE` when this build has the explicit SIMD kernels compiled in, i.e. when
+ * [`soft_pipeline_lane_width`] is greater than one.
+ *
+ * # Safety
+ *
+ * No pointer parameters; safe to call from any thread.
+ */
+struct Bool soft_pipeline_simd_available(void);
+
+/**
+ * Fill `out` with the statistics of the last step's pipeline passes.
+ *
+ * The report describes the *input* of the last step (the SoA view and the edges the
+ * passes gathered before the solver ran), plus what the projection and the cancellation
+ * pass did to it. A world whose pipeline was never configured still reports the gathered
+ * counts of the last step: the SoA view and the edge stream are also what
+ * [`soft_pipeline_read_soa_vector`] reads.
+ *
+ * # Safety
+ *
+ * `world` must be a valid world pointer or null; `out` must point to writable space for
+ * one [`SoftPipelineStats`].
+ */
+struct Bool soft_pipeline_get_stats(const struct WorldHandle *world, struct SoftPipelineStats *out);
+
+/**
+ * Fill `out` with where the limiter ran in the last step and, when it was the CPU, why
+ * it was not a device.
+ *
+ * A world that never stepped names the CPU with reason [`MPS_SOFT_PIPELINE_GPU_OK`]:
+ * nothing has been decided yet.
+ *
+ * # Safety
+ *
+ * `world` must be a valid world pointer or null; `out` must point to writable space for
+ * one [`SoftPipelineBackendReport`].
+ */
+struct Bool soft_pipeline_get_backend(const struct WorldHandle *world,
+                                      struct SoftPipelineBackendReport *out);
+
+/**
+ * Fill `out` with the identity of the device the limiter runs on.
+ *
+ * Returns `Bool::FALSE` with `ERR_UNSUPPORTED` when the last step did not project on a
+ * device; the reasons are in [`soft_pipeline_get_backend`].
+ *
+ * # Safety
+ *
+ * `world` must be a valid world pointer or null; `out` must point to writable space for
+ * one [`SoftPipelineGpuDetails`].
+ */
+struct Bool soft_pipeline_get_gpu_details(const struct WorldHandle *world,
+                                          struct SoftPipelineGpuDetails *out);
+
+/**
+ * Copy the adapter name of the device the limiter runs on into `buf`.
+ *
+ * Returns the number of bytes the caller needs including the terminating NUL (a short
+ * buffer is truncated and still terminated), or `0` with `ERR_UNSUPPORTED` when the
+ * limiter has no device.
+ *
+ * # Safety
+ *
+ * `world` must be a valid world pointer or null; `buf` must be null or writable for
+ * `capacity` bytes.
+ */
+uint32_t soft_pipeline_copy_gpu_name(const struct WorldHandle *world, char *buf, uint32_t capacity);
+
+/**
+ * Copy the driver description of the device the limiter runs on into `buf`, with the
+ * same contract as [`soft_pipeline_copy_gpu_name`].
+ *
+ * # Safety
+ *
+ * `world` must be a valid world pointer or null; `buf` must be null or writable for
+ * `capacity` bytes.
+ */
+uint32_t soft_pipeline_copy_gpu_driver(const struct WorldHandle *world,
+                                       char *buf,
+                                       uint32_t capacity);
+
+/**
+ * Copy the human-readable reason the limiter stayed on the CPU into `buf`, with the same
+ * contract as [`soft_pipeline_copy_gpu_name`].
+ *
+ * The text is empty (byte count 1) when the last step projected on a device or has not
+ * happened yet.
+ *
+ * # Safety
+ *
+ * `world` must be a valid world pointer or null; `buf` must be null or writable for
+ * `capacity` bytes.
+ */
+uint32_t soft_pipeline_copy_cpu_reason(const struct WorldHandle *world,
+                                       char *buf,
+                                       uint32_t capacity);
+
+/**
+ * Report where a soft body's particles sit in the SoA view.
+ *
+ * The view is the whole world's in ascending handle order, so one body is a contiguous
+ * range. `out_first` receives the first index and `out_count` the number of particles
+ * (both `0` before the first step, or when the body has no mirror). Either output
+ * pointer may be null to skip it.
+ *
+ * # Safety
+ *
+ * `world` must be a valid world pointer or null; every `out_*` pointer must be null or
+ * point to writable `u32` space.
+ */
+struct Bool soft_pipeline_body_range(const struct WorldHandle *world,
+                                     uint32_t id,
+                                     uint32_t *out_first,
+                                     uint32_t *out_count);
+
+/**
+ * Copy one vector column of the SoA view into `out_xyz`.
+ *
+ * `attribute` selects the column: [`MPS_SOFT_PIPELINE_SOA_POSITION`],
+ * [`MPS_SOFT_PIPELINE_SOA_VELOCITY`], [`MPS_SOFT_PIPELINE_SOA_FORCE`] or
+ * [`MPS_SOFT_PIPELINE_SOA_REST`]. `out_xyz` receives `3 * n` interleaved `f64` values
+ * (`x0, y0, z0, x1, ...`) where `n` is the return value, i.e. `min(len, capacity)`.
+ *
+ * The view holds every soft body of the world, in ascending handle order: use
+ * [`soft_pipeline_body_range`] to find one body's slice.
+ *
+ * # Safety
+ *
+ * `world` must be a valid world pointer or null; `out_xyz` must be null or writable for
+ * `3 * capacity` `f64` values.
+ */
+uint32_t soft_pipeline_read_soa_vector(const struct WorldHandle *world,
+                                       uint32_t attribute,
+                                       double *out_xyz,
+                                       uint32_t capacity);
+
+/**
+ * Copy one scalar column of the SoA view into `out`.
+ *
+ * `attribute` selects the column: [`MPS_SOFT_PIPELINE_SOA_MASS`] or
+ * [`MPS_SOFT_PIPELINE_SOA_INV_MASS`]. Returns `min(len, capacity)`.
+ *
+ * # Safety
+ *
+ * `world` must be a valid world pointer or null; `out` must be null or writable for
+ * `capacity` `f64` values.
+ */
+uint32_t soft_pipeline_read_soa_scalar(const struct WorldHandle *world,
+                                       uint32_t attribute,
+                                       double *out,
+                                       uint32_t capacity);
+
+/**
+ * Copy the endpoint pair and rest length of every packed edge into the three outputs.
+ *
+ * `out_a`, `out_b` and `out_rest` each receive `n` values where `n` is the return value,
+ * i.e. `min(edge count, capacity)`; any of them may be null to skip that column. The
+ * edge stream is the whole world's, one contiguous range per body (the fork keeps the
+ * same order as [`soft_pipeline_read_soa_vector`]).
+ *
+ * # Safety
+ *
+ * `world` must be a valid world pointer or null; every output must be null or writable
+ * for `capacity` values of its type.
+ */
+uint32_t soft_pipeline_read_edges(const struct WorldHandle *world,
+                                  uint32_t *out_a,
+                                  uint32_t *out_b,
+                                  double *out_rest,
+                                  uint32_t capacity);
+
+/**
+ * Add a persistent force to `first..first + count` particles of one soft body and
+ * return the entry's id.
+ *
+ * `persistent` = `Bool::TRUE` re-applies the force every step until it is removed;
+ * `Bool::FALSE` applies it once and drops it at the end of that step. The pipeline adds
+ * the entry on top of the particle's own `force` for the step and takes it back out
+ * afterwards, so nothing double-applies.
+ *
+ * Returns `u64::MAX` on error.
+ *
+ * # Safety
+ *
+ * `world` must be a valid world pointer or null.
+ */
+uint64_t soft_pipeline_force_add(struct WorldHandle *world,
+                                 uint32_t id,
+                                 uint32_t kind,
+                                 struct Bool persistent,
+                                 uint32_t first,
+                                 uint32_t count,
+                                 struct Vec3 force);
+
+/**
+ * Add a persistent force to every particle of one soft body and return the entry's id.
+ *
+ * Returns `u64::MAX` on error.
+ *
+ * # Safety
+ *
+ * `world` must be a valid world pointer or null.
+ */
+uint64_t soft_pipeline_force_add_body(struct WorldHandle *world,
+                                      uint32_t id,
+                                      uint32_t kind,
+                                      struct Bool persistent,
+                                      struct Vec3 force);
+
+/**
+ * Remove one registry entry of a body, returning whether it was there.
+ *
+ * # Safety
+ *
+ * `world` must be a valid world pointer or null.
+ */
+struct Bool soft_pipeline_force_remove(struct WorldHandle *world,
+                                       uint32_t id,
+                                       uint32_t kind,
+                                       uint64_t entry);
+
+/**
+ * Remove every registry entry of one kind from a body.
+ *
+ * # Safety
+ *
+ * `world` must be a valid world pointer or null.
+ */
+struct Bool soft_pipeline_force_clear_kind(struct WorldHandle *world, uint32_t id, uint32_t kind);
+
+/**
+ * Remove every registry entry of a body, all kinds included.
+ *
+ * # Safety
+ *
+ * `world` must be a valid world pointer or null.
+ */
+struct Bool soft_pipeline_force_clear(struct WorldHandle *world, uint32_t id);
+
+/**
+ * Number of registry entries a body holds (`u32::MAX` for an unknown id).
+ *
+ * # Safety
+ *
+ * `world` must be a valid world pointer or null.
+ */
+uint32_t soft_pipeline_force_count(const struct WorldHandle *world, uint32_t id);
+
+/**
+ * Sum of the forces a body's registry holds into `out`.
+ *
+ * This is the per-particle sum (`Σ F` over the entries' ranges), i.e. what the pipeline
+ * adds to the body's particles for the step before cancellation.
+ *
+ * # Safety
+ *
+ * `world` must be a valid world pointer or null; `out` must point to writable space for
+ * one [`Vec3`].
+ */
+struct Bool soft_pipeline_force_total(const struct WorldHandle *world,
+                                      uint32_t id,
+                                      struct Vec3 *out);
+
+/**
+ * Read one registry entry of a body.
+ *
+ * `index` is the entry's position within its kind, in insertion order (the order
+ * [`soft_pipeline_force_add`] calls happened). Returns `Bool::FALSE` with
+ * `ERR_NOT_FOUND` for an unknown kind/index or a body without a registry.
+ *
+ * # Safety
+ *
+ * `world` must be a valid world pointer or null; `out` must point to writable space for
+ * one [`SoftPipelineForceEntry`].
+ */
+struct Bool soft_pipeline_force_entry(const struct WorldHandle *world,
+                                      uint32_t id,
+                                      uint32_t kind,
+                                      uint32_t index,
+                                      struct SoftPipelineForceEntry *out);
+
+/**
+ * Drop every transient registry entry of the world and return how many were dropped.
+ *
+ * The pipeline already drains them at the end of the step they were added in; the entry
+ * exists for a host that wants the one-shot entries gone before that step runs.
+ *
+ * # Safety
+ *
+ * `world` must be a valid world pointer or null.
+ */
+uint32_t soft_pipeline_drain_transient(struct WorldHandle *world);
+
+/**
+ * Number of soft bodies that hold a registry (`u32::MAX` on a null world).
+ *
+ * # Safety
+ *
+ * `world` must be a valid world pointer or null.
+ */
+uint32_t soft_pipeline_registry_count(const struct WorldHandle *world);
 
 /**
  * # Safety

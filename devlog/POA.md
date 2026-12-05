@@ -66,6 +66,37 @@ ABI in one batch. Some doors stayed shut because the fork keeps its state privat
       the "no adapter" branch of the GPU path; a hardware runner would cover a real
       dispatch.
 
+# Soft-body pipeline (2026-12-05)
+
+The vendored fork gained `dynamics/soft_pipeline` (rapier `39ddceb9`) and a builder that
+can describe a body which is not at rest (`a40271a6`). Our soft bodies already solve
+through the fork's `SoftBodySet`, so the pipeline was running every step with its
+"nothing enabled" default: the work is to expose it, to gate it, and to stop the adapter
+from treating a deformed pose as the rest pose when it rebuilds a mirror.
+
+- [x] x301 bump the submodule to `a40271a6`; the pointer is recorded with the code that
+      needs it (`soft_pipeline` and `SoftBodyBuilder::rest_positions`), so the committed
+      tree builds.
+- [x] x302 `crates/mps-core/src/rapier/soft_pipeline.rs`: the push/pop switch, the strain
+      limiter (limit / omega / iterations), the GPU policy with its one-way latches, the
+      force-cancellation policy, the per-step budget gate, the statistics / backend /
+      device reports, the SoA and edge read-back, and the per-body persistent force
+      registries.
+- [x] x303 `SoftBody::rest_positions`: the pose the body was created in, kept in sync by
+      every particle add/remove, so a rebuild reads its rest lengths, angles and volumes
+      from it instead of from wherever the body happens to be.
+- [x] x304 `soft_upstream::build` passes `rest_positions`, `edge_rest_lengths` (with the
+      authority data's permanent set) and the particle velocities to the fork's builder.
+- [x] x305 the soft-body state blob moves to version 3 with the rest pose appended, and a
+      version-2 blob still restores (its rest pose is the pose it was saved in).
+- [x] x306 `soft_pipeline_set_budget`: a world-level particle/edge cap. A step whose
+      authority data exceeds it runs with the passes off and counts the skip, so the cost
+      of one step is bounded by configuration rather than by the scene.
+- [x] x307 the strain limiter and force cancellation are world-wide switches (the fork's
+      policy granularity); per-body opt-in would need a mask in the fork.
+- [ ] x308 JNI entries and Java fixtures; the C ABI is the only surface, as for the
+      particle pipeline.
+
 # Plans
 
 ## Completed
