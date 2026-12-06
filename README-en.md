@@ -36,7 +36,7 @@ The numbers come from `cargo run -p xtask -- dump-metrics` (output: `crates/mps-
 | Metric | Value |
 | --- | --- |
 | Workspace crates | 10 |
-| Tests (`mps-test`, mirroring every crate) | 2136 |
+| Tests (`mps-test`, mirroring every crate) | 2138 |
 | `mps-formula` submodules (disciplines + scientists) / public functions | 147 / 938 |
 | `mps-core` C exports (`pub extern "C"`) | 1106 |
 | `mps-cosmos` C exports (`cosmos_*`) | 129 |
@@ -1155,10 +1155,46 @@ The test in this repository pins all three phases: phase one drifts 0.14%, phase
 2.24 times escape speed with a growing radius, and phase three holds its radius to 1% with a
 period on the Kepler value for 0.3 AU.
 
-**Turn it into an experiment**: change `N_SUNS` from 10 to 3 or 100 and watch the required speed
-scale with sqrt(N); shoot only five of the nine and verify the planet ends up on a new *elliptical*
-orbit instead of escaping; or skip phase three and run phase two for 1e6 s to compare the departing
-speed against the analytic `v_inf = sqrt(v^2 - v_esc^2)`.## Worked project: a dust-cloud spectrum bench
+#### Extension one: the sqrt(N) law (same radius, only the sun count changes)
+
+Make the sun count a parameter, keep the planet at the same 0.5 AU, and the circular speed has to
+follow `v = sqrt(G*N*M/r)` with a period following `1/sqrt(N)`. The tests in this repository run
+N = 1, 3 and 10 and check the speed to 2%, the radius to 5%, and the period ratios against the
+analytic values:
+
+| Suns N | circular speed at 0.5 AU | period |
+| --- | --- | --- |
+| 1 | 42.1 km/s | 129 days |
+| 3 | 73.0 km/s | 74.5 days |
+| 10 | 133.2 km/s | 40.8 days |
+
+In other words, one more sun does not mean "a bit faster": it means **sqrt(N) times faster and
+1/sqrt(N) as long**. That is also why the planet laps in 19 days under ten suns versus 61 under
+one — exactly sqrt(10).
+
+#### Extension two: shoot only some of the suns and the planet stays on an ellipse
+
+Whether the planet is still bound after the arrows depends on one ratio: **its speed divided by
+the escape speed of the surviving k suns at that radius, which is sqrt(5/k)** (the velocity
+corresponds to a circular orbit around ten suns; escape corresponds to 2k).
+
+| Suns left, k | v / v_esc = sqrt(5/k) | Outcome |
+| --- | --- | --- |
+| 10 (no arrows) | 0.71 | circular: 0.3 AU, 19 days |
+| 6 (shoot 4) | 0.91 | **bound ellipse**: a ~ 0.90 AU, e ~ 0.67, perihelion 0.3 AU, aphelion 1.5 AU, period ~127 days |
+| 5 (shoot 5) | 1.00 | **exactly parabolic** — the threshold; one more arrow and the planet is lost |
+| 1 (shoot 9) | 2.24 | hyperbolic flyout (the main lesson above) |
+
+For the k = 6 ellipse the test asserts three things: the specific energy is negative (bound), the
+semi-major axis from vis-viva is larger than the current radius, and the eccentricity lands in
+0.5..0.85 — then it runs a little further to confirm the radius is climbing toward aphelion. So
+"how many suns should Hou Yi shoot" has a physical answer: **five is the threshold, and the planet
+only has a home if six or more survive**.
+
+**Turn it into an experiment**: set `N_SUNS` to 100 and check that the required speed really is
+sqrt(100) = 10 times larger; or shoot only four and let the planet run the full 127 days, then
+verify it returns to perihelion at exactly 0.3 AU (a full ellipse is about 1.1e7 s, a million
+steps at the 10 s cap, so build with `--release` for that one).## Worked project: a dust-cloud spectrum bench
 
 Everything above glued into something that runs: one JVM program (`DustLab.java`) drives an SPH dust cloud for 600 steps under **~100k forces per step**, turns the **GPU pipeline** on, and integrates a scattering spectrum along one line of sight every 20 frames. All three pieces go through JNI — the particle pipeline and the Tyndall spectral entries are exactly the JNI mirror added in this round (`fluid*` / `particlePipeline*` / `tyndall*`, 48 entries, guarded by `crates/mps-test/src/jni/jni_pipeline_surface.rs`).
 

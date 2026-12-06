@@ -57,6 +57,7 @@
 - [2026-12-06_22-49-11.md](logs/2026-12-06_22-49-11.md) - expose the deterministic belt sampling through three JNI entries, add the three tests that pin its contracts, and add the asteroid-belt lesson to both READMEs
 - [2026-12-06_23-28-47.md](logs/2026-12-06_23-28-47.md) - add the chained-slingshot and n-star-ring-preview lessons to both READMEs with the two tests that replay them
 - [2026-12-06_23-53-34.md](logs/2026-12-06_23-53-34.md) - add the Hou Yi lesson (ten suns, nine arrows, one planet re-evolving) to both READMEs, with the test that replays its three phases
+- [2026-12-07_00-06-02.md](logs/2026-12-07_00-06-02.md) - extend the Hou Yi lesson with the sqrt(N) speed law and the sqrt(5/k) partial-shooting threshold, both asserted by two new tests
 
 log: 2026-12-01 21:21:33 — restore the acceptance gate: Rust web audit, capability map removed, docs guards retargeted.
 log: 2026-12-01 23:08:18 — command 12 now reports ERR_UNSUPPORTED instead of applying at the centre of mass, and a link-time guard proves every header-declared symbol exists in the default build.
@@ -105,3 +106,4 @@ log: 2026-12-06 22:37:18 - add two multi-star lessons (0.2 AU equal-mass binary 
 log: 2026-12-06 22:49:11 - expose cosmosBeltValidate/cosmosBeltParticle/cosmosBeltParticlesNear through JNI with three tests, and add the asteroid-belt lesson (one 112-byte description, a hundred thousand rocks derived on demand) to both READMEs.
 log: 2026-12-06 23:28:47 - add the chained-slingshot lesson (two assists in one pass through a compact triple) and the n-star ring preview (the ring's real circular speed, six crossing times, N=2 to 5) to both READMEs, with two tests that assert the quoted numbers.
 log: 2026-12-06 23:54:00 - add the Hou Yi lesson: ten suns on a ring plus a planet matched to the ten-solar-mass budget, the nine arrows modelled as a world rebuild with the planet state carried across, and the re-evolution once the disc removes 69% of the kinetic energy.
+log: 2026-12-07 00:06:02 - extend the Hou Yi lesson: the circular speed follows sqrt(N) (measured at 1, 3 and 10 suns) and whether the planet survives depends on v/v_esc = sqrt(5/k), so five surviving suns is exactly parabolic and six leaves a bound e~0.67 ellipse.
