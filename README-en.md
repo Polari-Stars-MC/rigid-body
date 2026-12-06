@@ -36,12 +36,12 @@ The numbers come from `cargo run -p xtask -- dump-metrics` (output: `crates/mps-
 | Metric | Value |
 | --- | --- |
 | Workspace crates | 10 |
-| Tests (`mps-test`, mirroring every crate) | 2130 |
+| Tests (`mps-test`, mirroring every crate) | 2133 |
 | `mps-formula` submodules (disciplines + scientists) / public functions | 147 / 938 |
 | `mps-core` C exports (`pub extern "C"`) | 1106 |
 | `mps-cosmos` C exports (`cosmos_*`) | 129 |
 | `mps-formula` C exports | 163 |
-| JNI entries (`MPSNative` methods) | 846 |
+| JNI entries (`MPSNative` methods) | 849 |
 | Built-in celestial bodies / moons | 10 / 30 |
 | Selectable gravity models / orbit integrators | 4 / 6 |
 
@@ -485,14 +485,15 @@ int written = debugRecordingExport(world, blob.address(), blobSlotsF64);
 - **Default features are empty**: `anvilkit-bridge` / `relative-force` / `gpu` symbols are absent from the default library, so code compiles and then fails at load — that is what the `headers` / `headers-cc` steps exist for.
 - **Do not hand-edit generated files**: `include/*.h` and `crates/mps-web/src/metrics.rs` are regenerated and diffed by `verify`.
 - **Archive paths must be absolute**, and an unreadable archive is refused explicitly instead of becoming a plausible-looking empty world.
-## Tutorial: four solar-system simulations (Java)
+## Tutorial: five solar-system simulations (Java)
 
-Four teaching demos built on `mps-cosmos`: **demo one** puts the eight planets into a
+Five teaching demos built on `mps-cosmos`: **demo one** puts the eight planets into a
 heliocentric world and runs one day, **demo two** builds the Earth-Moon system and uses the
 Hill radius to explain why the Moon is stable while a satellite is not, and **demos three and
 four** are a binary and a hierarchical triple star system, each with a slingshot (gravity
-assist). All four use the same handful of calls: set the central body, register gravity
-sources or n-body masses, insert bodies, advance 10 s at a time, read positions and velocities back.
+assist), and **demo five** derives a whole asteroid belt from one 112-byte description. The
+first four use the same handful of calls: set the central body, register gravity sources or
+n-body masses, insert bodies, advance 10 s at a time, read positions and velocities back.
 
 The natives both demos share (the declaring class must be exactly `org.polaris2023.mps.MPSNative`):
 
@@ -794,6 +795,91 @@ speed changes by more than 3% after one pass.
 hierarchy fail (the period ratio drops to ~10:1 and the inner pair starts being torn); send the
 probe past the outer star first and then through the inner pair for a **chained slingshot** (the
 classic gravity-assist relay); or reweight the stars 2:1:0.5 and watch the barycentre shift.
+
+### Demo five: an asteroid belt (one description, a hundred thousand rocks on demand)
+
+Four things this lesson teaches:
+
+1. **A belt is not a body list, it is an orbit family plus a seed**: `CosmosBeltSpec` is 112
+   bytes (semi-major-axis range, eccentricity range, inclination range, true-anomaly range,
+   radius range, nominal population, seed), and `cosmosBeltParticle(spec, index, out)` derives
+   one body from it. A hundred thousand rocks cost one description, not a hundred thousand rigid bodies.
+2. **The same index is always the same body**, so a save file only has to keep the description
+   and the indices line up on replay; changing `seed` gives a different belt.
+3. **The near-field query is a sample, not an enumeration**:
+   `cosmosBeltParticlesNear(spec, frame, x, y, z, radius, budget, out, capacity, outWritten)`
+   costs `budget`, not the population, and reports `COSMOS_SPEC_TRUNCATED` with `written`
+   filled to capacity instead of silently dropping hits.
+4. **Validate before deriving**: `cosmosBeltValidate` rejects `e_max >= 1` or an inverted
+   semi-major-axis range before anything is produced.
+
+```java
+// CosmosBeltSpec is a 112-byte repr(C) record: parent@0, mu@8, a_min@16, a_max@24,
+// e_min@32, e_max@40, inc_min@48, inc_max@56, phase_min@64, phase_max@72,
+// radius_min@80, radius_max@88, count@96, seed@104
+public static native int cosmosBeltValidate(long spec);
+public static native int cosmosBeltParticle(long spec, long index, long outParticle);
+public static native int cosmosBeltParticlesNear(long spec, int frame, double x, double y, double z,
+        double radius, int budget, long outParticles, int capacity, long outWritten);
+
+final double G = 6.6743e-11, M_SUN = 1.98892e30, AU = 1.495978707e11;
+
+long world = cosmosWorldCreate(10.0, 8, 1, 2 /* Yoshida4 */, 1, 0.0);
+int root = cosmosFrameAddRoot(world);                      // the frame the belt hangs under
+
+try (Arena arena = Arena.ofConfined()) {
+    MemorySegment spec = arena.allocate(112, 8);           // CosmosBeltSpec
+    spec.set(ValueLayout.JAVA_INT, 0, root);               // parent
+    spec.set(ValueLayout.JAVA_DOUBLE, 8, G * M_SUN);       // mu: the Sun
+    spec.set(ValueLayout.JAVA_DOUBLE, 16, 2.2 * AU);       // a_min: inner edge of the main belt
+    spec.set(ValueLayout.JAVA_DOUBLE, 24, 3.3 * AU);       // a_max
+    spec.set(ValueLayout.JAVA_DOUBLE, 32, 0.0);            // e_min
+    spec.set(ValueLayout.JAVA_DOUBLE, 40, 0.2);            // e_max
+    spec.set(ValueLayout.JAVA_DOUBLE, 48, 0.0);            // inc_min
+    spec.set(ValueLayout.JAVA_DOUBLE, 56, 0.2);            // inc_max
+    spec.set(ValueLayout.JAVA_DOUBLE, 64, 0.0);            // phase_min
+    spec.set(ValueLayout.JAVA_DOUBLE, 72, 2 * Math.PI);    // phase_max
+    spec.set(ValueLayout.JAVA_DOUBLE, 80, 1.0e3);          // radius_min
+    spec.set(ValueLayout.JAVA_DOUBLE, 88, 5.0e5);          // radius_max
+    spec.set(ValueLayout.JAVA_LONG, 96, 100_000L);         // count: the nominal population
+    spec.set(ValueLayout.JAVA_LONG, 104, 42L);             // seed: change it for another belt
+
+    if (cosmosBeltValidate(spec.address()) != 0)
+        throw new IllegalStateException("belt spec rejected: " + abiLastErrorCode());
+
+    // Derive body 7: its position is in the belt's parent frame, its radius in range
+    MemorySegment p = arena.allocate(40, 8);               // CosmosBeltParticle
+    cosmosBeltParticle(spec.address(), 7, p.address());
+    System.out.printf("body 7: frame=%d  (%.3e, %.3e, %.3e) m, R=%.0f m%n",
+            p.get(ValueLayout.JAVA_INT, 0),
+            p.get(ValueLayout.JAVA_DOUBLE, 8),
+            p.get(ValueLayout.JAVA_DOUBLE, 16),
+            p.get(ValueLayout.JAVA_DOUBLE, 24),
+            p.get(ValueLayout.JAVA_DOUBLE, 32));
+
+    // Near-field sample for rendering: the cost is the budget, not the population
+    MemorySegment hits = arena.allocate(40L * 64, 8);
+    MemorySegment written = arena.allocate(4);
+    int status = cosmosBeltParticlesNear(spec.address(), root,
+            2.7 * AU, 0.0, 0.0, 10.0 * AU, 20_000,
+            hits.address(), 64, written.address());
+    System.out.printf("%d hits (status=%d%s)%n",
+            written.get(ValueLayout.JAVA_INT, 0), status,
+            status != 0 ? ", truncated by capacity" : "");
+}
+cosmosWorldDestroy(world);
+```
+
+Measured by the three tests in this repository: the same `index` derives bit-identical twice,
+a different `seed` derives a different belt; 200 sampled bodies all fall inside
+`[a_min(1-e_max), a_max(1+e_max)]` with radii in the declared range; a `capacity = 16` query
+with a huge radius reports truncation and fills all 16 slots; and `e_max = 1.5` or an inverted
+range is rejected by `cosmosBeltValidate`.
+
+**Turn it into an experiment**: change `seed` from 42 to 43 and watch the same indices land on
+a different belt; raise `radius_max` to `1e6` to see how the "big rocks" spread (that is what
+size-filtered rendering keys on); set `count` from 100 000 to a million and confirm the cost
+per derived body does not move, because `count` only weights the sampling and is never iterated.
 
 ## Worked project: a dust-cloud spectrum bench
 

@@ -36,12 +36,12 @@
 | 指标 | 数值 |
 | --- | --- |
 | 工作区 crate | 10 |
-| 测试数（`mps-test`，镜像全部 crate） | 2130 |
+| 测试数（`mps-test`，镜像全部 crate） | 2133 |
 | `mps-formula` 子模块（学科 + 科学家）/ 公开函数 | 147 / 938 |
 | `mps-core` C 导出（`pub extern "C"`） | 1106 |
 | `mps-cosmos` C 导出（`cosmos_*`） | 129 |
 | `mps-formula` C 导出 | 163 |
-| JNI 入口（`MPSNative` 方法） | 846 |
+| JNI 入口（`MPSNative` 方法） | 849 |
 | 内置天体 / 卫星 | 10 / 30 |
 | 可选重力模型 / 轨道积分器 | 4 / 6 |
 
@@ -485,9 +485,9 @@ int written = debugRecordingExport(world, blob.address(), blobSlotsF64);
 - **默认 features 为空**：`anvilkit-bridge` / `relative-force` / `gpu` 的符号不在默认库里，编译能过、加载才炸；`verify` 的 `headers` / `headers-cc` 两步就是为这个存在的。
 - **生成物别手改**：`include/*.h`、`crates/mps-web/src/metrics.rs` 都会在 `verify` 里被重新生成并比对。
 - **存档要绝对路径**，且读不出来的存档会被明确拒绝，而不是还原成一个看似正常的空世界。
-## 实战教学：四个太阳系模拟（Java）
+## 实战教学：五个太阳系模拟（Java）
 
-四个用 `mps-cosmos` 做的教学示范：**示范一**把八颗行星放进日心系跑一天，**示范二**做地月系统并用 Hill 球解释"为什么月球稳、卫星不稳"，**示范三/四**是双星与三体恒星系统，并各带一次弹弓（引力助推）。四个示范只用到同一小组调用：设中央天体 → 注册引力源/登记 n 体质量 → 插入天体 → 每 10 s 推一步 → 读回位置与速度。
+五个用 `mps-cosmos` 做的教学示范：**示范一**把八颗行星放进日心系跑一天，**示范二**做地月系统并用 Hill 球解释"为什么月球稳、卫星不稳"，**示范三/四**是双星与三体恒星系统并各带一次弹弓（引力助推），**示范五**用一条 112 字节的描述派生整条小行星带。前四个示范只用到同一小组调用：设中央天体 → 注册引力源/登记 n 体质量 → 插入天体 → 每 10 s 推一步 → 读回位置与速度。
 
 两个示范共用的 native 声明（类名必须正好是 `org.polaris2023.mps.MPSNative`）：
 
@@ -738,6 +738,76 @@ cosmosWorldDestroy(world);
 实测：内双星间距与 AB–C 距离都在 5% 内保持，探测器速度在一次掠过之后变化超过 3%。
 
 **把它变成实验**：把外层从 5 AU 缩到 1.5 AU，看层级还稳不稳（内外周期比降到 ~10:1，内双星开始被撕）;让探测器先掠外层星、再掠内双星，做**连环弹弓**（经典"引力弹弓接力"）;或者把三颗星质量改成 2:1:0.5，看质心怎么偏。
+
+### 示范五：小行星带（一颗描述，按需派生十万颗岩石）
+
+要教的四件事：
+
+1. **带不是天体列表，是"轨道族 + 种子"**：`CosmosBeltSpec` 只有 112 字节（半长轴区间、偏心率区间、倾角区间、真近点角区间、半径区间、名义数量、种子），`cosmosBeltParticle(spec, index, out)` 按索引确定性派生一颗。十万颗岩石只占一份描述，不占十万个刚体。
+2. **同一个 index 永远是同一颗**：所以存档只要存这份描述，回放时 `index` 对得上；换 `seed` 就是另一条带。
+3. **近场是采样，不是枚举**：`cosmosBeltParticlesNear(spec, frame, x, y, z, radius, budget, out, capacity, outWritten)` 的代价是 `budget`，不是人口；命中数超过 `capacity` 会返回 `COSMOS_SPEC_TRUNCATED` 并把 `written` 填满——不会静默丢。
+4. **先用 `cosmosBeltValidate` 验一遍**：`e_max ≥ 1`、半长轴区间反了这类描述会在派生之前就被拒。
+
+```java
+// CosmosBeltSpec 是 112 字节的 repr(C)：parent@0, mu@8, a_min@16, a_max@24,
+// e_min@32, e_max@40, inc_min@48, inc_max@56, phase_min@64, phase_max@72,
+// radius_min@80, radius_max@88, count@96, seed@104
+public static native int cosmosBeltValidate(long spec);
+public static native int cosmosBeltParticle(long spec, long index, long outParticle);
+public static native int cosmosBeltParticlesNear(long spec, int frame, double x, double y, double z,
+        double radius, int budget, long outParticles, int capacity, long outWritten);
+
+final double G = 6.6743e-11, M_SUN = 1.98892e30, AU = 1.495978707e11;
+
+long world = cosmosWorldCreate(10.0, 8, 1, 2 /* Yoshida4 */, 1, 0.0);
+int root = cosmosFrameAddRoot(world);                      // 带挂在哪个帧下
+
+try (Arena arena = Arena.ofConfined()) {
+    MemorySegment spec = arena.allocate(112, 8);           // CosmosBeltSpec
+    spec.set(ValueLayout.JAVA_INT, 0, root);               // parent
+    spec.set(ValueLayout.JAVA_DOUBLE, 8, G * M_SUN);       // mu：太阳
+    spec.set(ValueLayout.JAVA_DOUBLE, 16, 2.2 * AU);       // a_min：主带内侧
+    spec.set(ValueLayout.JAVA_DOUBLE, 24, 3.3 * AU);       // a_max
+    spec.set(ValueLayout.JAVA_DOUBLE, 32, 0.0);            // e_min
+    spec.set(ValueLayout.JAVA_DOUBLE, 40, 0.2);            // e_max
+    spec.set(ValueLayout.JAVA_DOUBLE, 48, 0.0);            // inc_min
+    spec.set(ValueLayout.JAVA_DOUBLE, 56, 0.2);            // inc_max
+    spec.set(ValueLayout.JAVA_DOUBLE, 64, 0.0);            // phase_min
+    spec.set(ValueLayout.JAVA_DOUBLE, 72, 2 * Math.PI);    // phase_max
+    spec.set(ValueLayout.JAVA_DOUBLE, 80, 1.0e3);          // radius_min
+    spec.set(ValueLayout.JAVA_DOUBLE, 88, 5.0e5);          // radius_max
+    spec.set(ValueLayout.JAVA_LONG, 96, 100_000L);         // count：名义人口
+    spec.set(ValueLayout.JAVA_LONG, 104, 42L);             // seed：换它换一条带
+
+    if (cosmosBeltValidate(spec.address()) != 0)
+        throw new IllegalStateException("belt spec rejected: " + abiLastErrorCode());
+
+    // 派生第 7 颗：位置在带的父帧里，半径在声明区间内
+    MemorySegment p = arena.allocate(40, 8);               // CosmosBeltParticle
+    cosmosBeltParticle(spec.address(), 7, p.address());
+    System.out.printf("第 7 颗：frame=%d  (%.3e, %.3e, %.3e) m, R=%.0f m%n",
+            p.get(ValueLayout.JAVA_INT, 0),
+            p.get(ValueLayout.JAVA_DOUBLE, 8),
+            p.get(ValueLayout.JAVA_DOUBLE, 16),
+            p.get(ValueLayout.JAVA_DOUBLE, 24),
+            p.get(ValueLayout.JAVA_DOUBLE, 32));
+
+    // 近场采样：给渲染用，代价是 budget 而不是人口
+    MemorySegment hits = arena.allocate(40L * 64, 8);
+    MemorySegment written = arena.allocate(4);
+    int status = cosmosBeltParticlesNear(spec.address(), root,
+            2.7 * AU, 0.0, 0.0, 10.0 * AU, 20_000,
+            hits.address(), 64, written.address());
+    System.out.printf("命中 %d 颗（status=%d%s）%n",
+            written.get(ValueLayout.JAVA_INT, 0), status,
+            status != 0 ? "，被 capacity 截断" : "");
+}
+cosmosWorldDestroy(world);
+```
+
+实测（仓库里的三条测试）：同一个 `index` 两次派生逐位相同、换 `seed` 就变；200 个样本全部落在 `[a_min(1-e_max), a_max(1+e_max)]` 环带内且半径在声明区间；`capacity = 16` + 大半径查询返回截断并把 16 个槽填满；`e_max = 1.5` 与倒置的半长轴区间都被 `cosmosBeltValidate` 拒绝。
+
+**把它变成实验**：把 `seed` 从 42 换成 43，看同一批 `index` 整条带错位；把 `radius_max` 拉高到 `1e6`，观察"大石头"分布（这正是按尺寸筛选渲染的依据）；把 `count` 从十万改成一百万，验证派生成本不变（`count` 只影响采样的加权，不参与迭代）。
 
 ## 实战项目：尘埃云光谱台
 
