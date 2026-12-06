@@ -329,17 +329,20 @@ fn snapshot_round_trip_against_per_body_translation_out() {
 //
 // These tests read and write the arena shared memory in native order (equivalent to the Java-side `ByteBuffer`
 // mapping) and verify the zero-copy path:
-//   - Java writes commands into the command ring (command type + body index + 3 f64 arguments);
+//   - Java declares its command-protocol version in the header `flags` field, then writes commands into the command
+//     ring (command type + body index + up to seven f64 arguments, command protocol v3);
 //   - at the head of `step` Rust runs `drain_commands` to apply them, and `flush_all_bodies` at the tail to
 //     flatten the rigid-body state into the body slots;
 // - with not a single per-body JNI round trip in between.
 //
-// The layout constants come from `mps_cosmos::arena` and match `docs/cosmos-arena.md`. Breaking any offset is
-// treated as an ABI regression.
+// The layout constants come from `mps_cosmos::arena` and are the same ones mps-core's command ring uses. Breaking
+// any offset is treated as an ABI regression.
 
 use mps_cosmos::arena::{
-    ARENA_VERSION, MPS_COSMOS_ARENA_MAGIC, MPS_COSMOS_BODY_SLOT_STRIDE, MPS_COSMOS_CMD_SLOT_STRIDE,
-    MPS_COSMOS_HEADER_SIZE, OFF_BODY_COUNT, OFF_CMD_RING, OFF_CMD_WRITE,
+    ARENA_VERSION, MPS_COSMOS_ARENA_MAGIC, MPS_COSMOS_BODY_SLOT_STRIDE,
+    MPS_COSMOS_CMD_HOST_PROTOCOL_SHIFT, MPS_COSMOS_CMD_OFF_ARG0, MPS_COSMOS_CMD_OFF_BODY,
+    MPS_COSMOS_CMD_OFF_TYPE, MPS_COSMOS_CMD_PROTOCOL_VERSION, MPS_COSMOS_CMD_SLOT_STRIDE,
+    MPS_COSMOS_HEADER_SIZE, OFF_BODY_COUNT, OFF_CMD_RING, OFF_CMD_WRITE, OFF_FLAGS,
 };
 
 /// Map the arena base address into a writable raw pointer so the test can emulate Java's command writes.
@@ -371,22 +374,51 @@ unsafe fn read_body_pos(base: *mut u8, i: usize) -> [f64; 3] {
     }
 }
 
-/// Write one command into the command ring (the equivalent Java-side operation) and bump `cmd_write`.
+/// Write one command into the command ring (the equivalent Java-side operation)
+/// and bump `cmd_write`.
+///
+/// Also stamps the command-protocol version into the header `flags` field the
+/// way a real host must before its first command: without that declaration the
+/// drain rejects the whole batch with `ERR_UNSUPPORTED`.
 unsafe fn write_command(
     base: *mut u8,
     cmd_ring_base: usize,
     slot: usize,
-    cmd_type: u64,
-    body_index: u64,
+    cmd_type: u32,
+    body_index: u32,
     a: [f64; 3],
 ) {
     unsafe {
+        (base.add(OFF_FLAGS) as *mut u32)
+            .write_unaligned(MPS_COSMOS_CMD_PROTOCOL_VERSION << MPS_COSMOS_CMD_HOST_PROTOCOL_SHIFT);
         let p = base.add(cmd_ring_base + slot * MPS_COSMOS_CMD_SLOT_STRIDE as usize);
-        (p as *mut u64).write_unaligned(cmd_type);
-        (p.add(8) as *mut u64).write_unaligned(body_index);
-        (p.add(16) as *mut u64).write_unaligned(a[0].to_bits());
-        (p.add(24) as *mut u64).write_unaligned(a[1].to_bits());
-        (p.add(32) as *mut u64).write_unaligned(a[2].to_bits());
+        (p.add(MPS_COSMOS_CMD_OFF_TYPE as usize) as *mut u32).write_unaligned(cmd_type);
+        (p.add(MPS_COSMOS_CMD_OFF_BODY as usize) as *mut u32).write_unaligned(body_index);
+        (p.add(MPS_COSMOS_CMD_OFF_ARG0 as usize) as *mut f64).write_unaligned(a[0]);
+        (p.add(MPS_COSMOS_CMD_OFF_ARG0 as usize + 8) as *mut f64).write_unaligned(a[1]);
+        (p.add(MPS_COSMOS_CMD_OFF_ARG0 as usize + 16) as *mut f64).write_unaligned(a[2]);
+    }
+}
+
+/// Write a command with the full protocol-v3 argument tail (`a0..a6`).
+unsafe fn write_command_wide(
+    base: *mut u8,
+    cmd_ring_base: usize,
+    slot: usize,
+    cmd_type: u32,
+    body_index: u32,
+    a: [f64; 7],
+) {
+    unsafe {
+        (base.add(OFF_FLAGS) as *mut u32)
+            .write_unaligned(MPS_COSMOS_CMD_PROTOCOL_VERSION << MPS_COSMOS_CMD_HOST_PROTOCOL_SHIFT);
+        let p = base.add(cmd_ring_base + slot * MPS_COSMOS_CMD_SLOT_STRIDE as usize);
+        (p.add(MPS_COSMOS_CMD_OFF_TYPE as usize) as *mut u32).write_unaligned(cmd_type);
+        (p.add(MPS_COSMOS_CMD_OFF_BODY as usize) as *mut u32).write_unaligned(body_index);
+        for (index, value) in a.iter().enumerate() {
+            (p.add(MPS_COSMOS_CMD_OFF_ARG0 as usize + index * 8) as *mut f64)
+                .write_unaligned(*value);
+        }
     }
 }
 
@@ -648,6 +680,202 @@ fn arena_add_force_survives_rapier_force_substeps() {
         vel.x
     );
     assert!(vel.y.abs() < 1e-6 && vel.z.abs() < 1e-6, "{vel:?}");
+
+    world.destroy_shared_arena();
+}
+
+// ---------------------------------------------------------------------------
+// Command protocol v3 semantics
+// ---------------------------------------------------------------------------
+
+/// `SetPose` (3) carries the orientation in `a3..a6`: the command that used to
+/// set "position only" now sets the pose the host actually asked for.
+#[test]
+fn arena_set_pose_command_applies_quaternion() {
+    let mut world = empty_world();
+    world.insert_body(satellite_builder(
+        1.0,
+        Vector::new(0.0, 0.0, 0.0),
+        Vector::ZERO,
+        0.1,
+    ));
+    assert!(world.create_shared_arena(64, 64));
+
+    let base = arena_mut(world.shared_arena_address());
+    let half = std::f64::consts::FRAC_1_SQRT_2;
+    unsafe {
+        let cmd_ring_base = (base.add(OFF_CMD_RING) as *const u64).read_unaligned() as usize;
+        // position (1,2,3) + 90 deg about +z, all in one 64-byte slot.
+        write_command_wide(
+            base,
+            cmd_ring_base,
+            0,
+            3,
+            0,
+            [1.0, 2.0, 3.0, 0.0, 0.0, half, half],
+        );
+        (base.add(OFF_CMD_WRITE) as *mut u32).write_unaligned(1);
+    }
+
+    world.step(1.0 / 60.0);
+
+    let body = world
+        .bodies()
+        .iter()
+        .next()
+        .map(|(_, b)| b)
+        .expect("satellite body");
+    assert!(
+        (body.translation().x - 1.0).abs() < 1e-9,
+        "position not applied: {:?}",
+        body.translation()
+    );
+    assert!(
+        (body.rotation().w - half).abs() < 1e-9 && (body.rotation().z - half).abs() < 1e-9,
+        "pose quaternion was dropped: {:?}",
+        body.rotation()
+    );
+    assert_eq!(world.shared_arena_rejected_commands(), 0);
+
+    world.destroy_shared_arena();
+}
+
+/// `SetAngularVelocity` (14) closes the gap the ring had: before v3 there was no
+/// way to set a body's angular velocity through shared memory at all.
+#[test]
+fn arena_set_angular_velocity_command_is_applied() {
+    let mut world = empty_world();
+    world.insert_body(satellite_builder(1.0, Vector::ZERO, Vector::ZERO, 0.1));
+    assert!(world.create_shared_arena(64, 64));
+
+    let base = arena_mut(world.shared_arena_address());
+    unsafe {
+        let cmd_ring_base = (base.add(OFF_CMD_RING) as *const u64).read_unaligned() as usize;
+        write_command_wide(
+            base,
+            cmd_ring_base,
+            0,
+            14,
+            0,
+            [0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 0.0],
+        );
+        (base.add(OFF_CMD_WRITE) as *mut u32).write_unaligned(1);
+    }
+
+    world.step(1.0 / 60.0);
+
+    let body = world
+        .bodies()
+        .iter()
+        .next()
+        .map(|(_, b)| b)
+        .expect("satellite body");
+    assert!(
+        (body.angvel().z - 0.5).abs() < 1e-6,
+        "angular velocity not applied: {:?}",
+        body.angvel()
+    );
+
+    world.destroy_shared_arena();
+}
+
+/// `AddForceAtPoint` (12) is accepted and its force reaches the body: the
+/// command used to be rejected outright while the slot had no room for a point.
+#[test]
+fn arena_add_force_at_point_applies_the_force() {
+    let mut world = CosmosWorld::new(CosmosWorldConfig {
+        gravity: Vector::ZERO,
+        dt: 1.0,
+        solver_iterations: 4,
+        ccd_substeps: 0,
+        n_body_softening_sq: 0.0,
+        central_body: None,
+        orbit_integration: OrbitIntegration::RapierForce,
+        verlet_substeps: 1,
+        adaptive_substeps: false,
+        adaptive_tolerance: 1e-9,
+        relativistic_correction: RelativisticCorrection::None,
+    });
+    // mass = 2 kg, force (4,0,0) N applied at (0,1,0) -> a = 2 m/s^2.
+    world.insert_body(satellite_builder(2.0, Vector::ZERO, Vector::ZERO, 0.1));
+    assert!(world.create_shared_arena(64, 64));
+
+    let base = arena_mut(world.shared_arena_address());
+    unsafe {
+        let cmd_ring_base = (base.add(OFF_CMD_RING) as *const u64).read_unaligned() as usize;
+        write_command_wide(
+            base,
+            cmd_ring_base,
+            0,
+            12,
+            0,
+            [4.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+        );
+        (base.add(OFF_CMD_WRITE) as *mut u32).write_unaligned(1);
+    }
+
+    world.step(1.0);
+
+    let body = world
+        .bodies()
+        .iter()
+        .next()
+        .map(|(_, b)| b)
+        .expect("satellite body");
+    assert!(
+        (body.linvel().x - 2.0).abs() < 1e-6,
+        "linvel after AddForceAtPoint (a*dt): {:?}",
+        body.linvel()
+    );
+    assert_eq!(
+        world.shared_arena_rejected_commands(),
+        0,
+        "AddForceAtPoint must not be rejected any more"
+    );
+
+    world.destroy_shared_arena();
+}
+
+/// A host that never declared the command-protocol version gets its batch
+/// rejected and counted — writing v2 slots into a v3 ring would be silent
+/// misinterpretation.
+#[test]
+fn arena_undeclared_protocol_rejects_the_batch() {
+    let mut world = empty_world();
+    world.insert_body(satellite_builder(1.0, Vector::ZERO, Vector::ZERO, 0.1));
+    assert!(world.create_shared_arena(64, 64));
+
+    let base = arena_mut(world.shared_arena_address());
+    unsafe {
+        let cmd_ring_base = (base.add(OFF_CMD_RING) as *const u64).read_unaligned() as usize;
+        // Deliberately no protocol declaration in the header `flags` word.
+        let p = base.add(cmd_ring_base);
+        (p as *mut u32).write_unaligned(2); // SetVelocity
+        (p.add(4) as *mut u32).write_unaligned(0); // body_index
+        (p.add(8) as *mut f64).write_unaligned(5.0);
+        (base.add(OFF_CMD_WRITE) as *mut u32).write_unaligned(1);
+    }
+
+    world.step(1.0 / 60.0);
+
+    assert_eq!(
+        world.shared_arena_rejected_commands(),
+        1,
+        "the undeclared batch must be counted as rejected"
+    );
+    let body = world
+        .bodies()
+        .iter()
+        .next()
+        .map(|(_, b)| b)
+        .expect("satellite body");
+    assert!(
+        body.linvel().x.abs() < 1e-12,
+        "an undeclared batch was applied anyway: {:?}",
+        body.linvel()
+    );
+    let cmd_write = unsafe { (base.add(OFF_CMD_WRITE) as *const u32).read_unaligned() };
+    assert_eq!(cmd_write, 0, "the rejected batch must still be consumed");
 
     world.destroy_shared_arena();
 }
@@ -1017,21 +1245,10 @@ mod astronomy_catalogue {
         cosmos_world_celestial_count, cosmos_world_celestial_root_position,
         cosmos_world_register_exoplanet_gravity, cosmos_world_register_stellar_gravity,
     };
-    use mps_cosmos::world::{CosmosWorld, CosmosWorldConfig, OrbitIntegration};
+    use mps_cosmos::world::CosmosWorld;
     use rapier3d::prelude::Vector;
 
-    fn world() -> CosmosWorld {
-        CosmosWorld::new(CosmosWorldConfig {
-            gravity: Vector::ZERO,
-            dt: 1.0,
-            solver_iterations: 4,
-            ccd_substeps: 0,
-            n_body_softening_sq: 0.0,
-            orbit_integration: OrbitIntegration::Verlet,
-            verlet_substeps: 1,
-            ..CosmosWorldConfig::default()
-        })
-    }
+    use crate::cosmos_fixtures::world;
 
     /// Take a `*mut` view of a pointer (borrowed in place in the test, never stored across statements).
     fn ptr(w: &mut CosmosWorld) -> *mut CosmosWorld {

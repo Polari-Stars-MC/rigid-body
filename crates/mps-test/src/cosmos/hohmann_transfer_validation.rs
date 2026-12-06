@@ -20,7 +20,11 @@
 
 #[cfg(test)]
 mod tests {
-    use mps_cosmos::arena::{MPS_COSMOS_CMD_SLOT_STRIDE, OFF_CMD_RING, OFF_CMD_WRITE};
+    use mps_cosmos::arena::{
+        MPS_COSMOS_CMD_HOST_PROTOCOL_SHIFT, MPS_COSMOS_CMD_OFF_ARG0, MPS_COSMOS_CMD_OFF_BODY,
+        MPS_COSMOS_CMD_OFF_TYPE, MPS_COSMOS_CMD_PROTOCOL_VERSION, MPS_COSMOS_CMD_SLOT_STRIDE,
+        OFF_CMD_RING, OFF_CMD_WRITE, OFF_FLAGS,
+    };
     use mps_cosmos::bodies::satellite_builder;
     use mps_cosmos::gravity::CelestialSource;
     use mps_cosmos::world::{CosmosWorld, CosmosWorldConfig, OrbitIntegration, StepResult};
@@ -86,22 +90,28 @@ mod tests {
     }
 
     /// Write one command into the shared arena command ring and bump cmd_write (the equivalent Java-side operation,
-    /// same layout as write_command in mps-test cosmos/ffi.rs: 5 x u64).
+    /// same command-protocol v3 layout as write_command in mps-test cosmos/ffi.rs).
+    ///
+    /// Stamps the command-protocol version into the header `flags` field first: a host that does not declare it gets
+    /// its whole batch rejected.
     unsafe fn write_command(
         base: *mut u8,
         cmd_ring_base: usize,
         slot: usize,
-        cmd_type: u64,
-        body_index: u64,
+        cmd_type: u32,
+        body_index: u32,
         a: [f64; 3],
     ) {
         unsafe {
+            (base.add(OFF_FLAGS) as *mut u32).write_unaligned(
+                MPS_COSMOS_CMD_PROTOCOL_VERSION << MPS_COSMOS_CMD_HOST_PROTOCOL_SHIFT,
+            );
             let p = base.add(cmd_ring_base + slot * MPS_COSMOS_CMD_SLOT_STRIDE as usize);
-            (p as *mut u64).write_unaligned(cmd_type);
-            (p.add(8) as *mut u64).write_unaligned(body_index);
-            (p.add(16) as *mut u64).write_unaligned(a[0].to_bits());
-            (p.add(24) as *mut u64).write_unaligned(a[1].to_bits());
-            (p.add(32) as *mut u64).write_unaligned(a[2].to_bits());
+            (p.add(MPS_COSMOS_CMD_OFF_TYPE as usize) as *mut u32).write_unaligned(cmd_type);
+            (p.add(MPS_COSMOS_CMD_OFF_BODY as usize) as *mut u32).write_unaligned(body_index);
+            (p.add(MPS_COSMOS_CMD_OFF_ARG0 as usize) as *mut f64).write_unaligned(a[0]);
+            (p.add(MPS_COSMOS_CMD_OFF_ARG0 as usize + 8) as *mut f64).write_unaligned(a[1]);
+            (p.add(MPS_COSMOS_CMD_OFF_ARG0 as usize + 16) as *mut f64).write_unaligned(a[2]);
         }
     }
 
@@ -126,7 +136,14 @@ mod tests {
         let base = addr as *mut u8;
         unsafe {
             let cmd_ring_base = (base.add(OFF_CMD_RING) as *const u64).read_unaligned() as usize;
-            write_command(base, cmd_ring_base, 0, 2, 0, [0.0, v1 + dv.delta_v1, 0.0]);
+            write_command(
+                base,
+                cmd_ring_base,
+                0,
+                mps_cosmos::arena::CommandType::SetVelocity as u32,
+                0,
+                [0.0, v1 + dv.delta_v1, 0.0],
+            );
             (base.add(OFF_CMD_WRITE) as *mut u32).write_unaligned(1);
         }
 
@@ -320,7 +337,7 @@ mod tests {
                 base,
                 cmd_ring_base,
                 0,
-                3,
+                mps_cosmos::arena::CommandType::ApplyImpulse as u32,
                 0,
                 [
                     dir.x * MASS * dv2_actual,

@@ -13,21 +13,6 @@ pub const PLANCK: f64 = crate::constants::H_PLANCK;
 
 /// The collection of formulas shared across scientists.
 pub mod formulas {
-    use super::PLANCK;
 
-    /// de Broglie wavelength (matter waves): λ = h / (m·v).
-    ///
-    /// Proposed by de Broglie (1924), it is the central relation of wave-particle duality, shared
-    /// by Schrödinger, Dirac and several other founders of quantum mechanics, hence its place in
-    /// this shared module.
-    /// `mass` and `velocity` must be finite and positive.
-    // NOTE: diverges from `scientists/louis_de_broglie.rs`: that form takes the
-    // momentum directly; this one takes (mass, velocity). Kept as two functions
-    // because they are different signatures.
-    pub fn de_broglie_wavelength(mass: f64, velocity: f64) -> Option<f64> {
-        if !mass.is_finite() || mass <= 0.0 || !velocity.is_finite() || velocity <= 0.0 {
-            return None;
-        }
-        Some(PLANCK / (mass * velocity))
-    }
+    pub use crate::quantum::de_broglie_wavelength;
 }

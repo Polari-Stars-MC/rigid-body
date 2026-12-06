@@ -13,6 +13,7 @@
 
 #[cfg(test)]
 mod tests {
+    use crate::cosmos_fixtures::world;
     use mps_cosmos::bodies::satellite_builder;
     use mps_cosmos::frames::{
         Anchored, FrameError, FrameGraph, FrameId, FrameLevel, MAX_FRAME_DEPTH, StructureIssueKind,
@@ -20,7 +21,7 @@ mod tests {
     use mps_cosmos::gravity::{CelestialSource, point_mass_acceleration};
     use mps_cosmos::offset::{Offset, Position};
     use mps_cosmos::sector::{SectorIndex, SectorLattice};
-    use mps_cosmos::world::{CosmosWorld, CosmosWorldConfig, OrbitIntegration, StepResult};
+    use mps_cosmos::world::{CosmosWorld, CosmosWorldConfig, StepResult};
     use mps_formula::celestial_data::{CelestialBodyId, get_celestial_body};
     use rapier3d::prelude::{Rotation, Vector};
 
@@ -35,16 +36,7 @@ mod tests {
 
     /// An empty world (leaving only the frame scope and celestial sources; the gravity field is zero and the force comes from `CelestialSource`).
     fn circle_world() -> CosmosWorld {
-        CosmosWorld::new(CosmosWorldConfig {
-            gravity: Vector::ZERO,
-            dt: 1.0,
-            solver_iterations: 4,
-            ccd_substeps: 0,
-            n_body_softening_sq: 0.0,
-            orbit_integration: OrbitIntegration::Verlet,
-            verlet_substeps: 1,
-            ..CosmosWorldConfig::default()
-        })
+        world()
     }
 
     fn bits_eq(a: Position, b: Position) -> bool {

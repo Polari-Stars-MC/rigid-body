@@ -729,6 +729,27 @@ pub extern "C" fn cosmos_world_get_shared_arena_size(world: *const CosmosWorld) 
     })
 }
 
+/// Number of shared-arena commands the drain rejected since the arena was
+/// created (0 when there is no arena).
+///
+/// A command is rejected when the host declared the wrong command-protocol
+/// version, named a `cmd_type` this build does not know, targeted a body index
+/// that is not live, passed a non-finite argument, sent a quaternion that is not
+/// unit-length, or asked for a negative damping.  The first rejection of a step
+/// is also what `abiLastError*` reports; this counter covers the rest and is not
+/// cleared by a later successful step.
+///
+/// # Safety
+/// `world` must be a valid pointer produced by `cosmos_world_create`, or null.
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_world_get_shared_arena_rejected_commands(
+    world: *const CosmosWorld,
+) -> u32 {
+    ffi_guard(0, || {
+        unsafe { world.as_ref() }.map_or(0, |w| w.shared_arena_rejected_commands())
+    })
+}
+
 /// Get a rigid body's current position (3×f64). `out` points at a 24-byte native buffer (`Vec3`).
 /// Returns 1 on success / -1 for an invalid handle or a null world.
 #[unsafe(no_mangle)]

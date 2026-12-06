@@ -503,7 +503,9 @@ fn device_info_inner(pipeline: &rapier3d::prelude::soft_pipeline::SoftPipeline) 
 }
 
 #[cfg(not(feature = "gpu"))]
-fn device_info_inner(_pipeline: &rapier3d::prelude::soft_pipeline::SoftPipeline) -> Option<GpuInfo> {
+fn device_info_inner(
+    _pipeline: &rapier3d::prelude::soft_pipeline::SoftPipeline,
+) -> Option<GpuInfo> {
     None
 }
 
@@ -834,7 +836,10 @@ pub extern "C" fn soft_pipeline_set_cancel(
 pub extern "C" fn soft_pipeline_clear_cancel(world: *mut WorldHandle) -> Bool {
     ffi_guard(Bool::FALSE, || {
         let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
-            set_error(ERR_NULL_POINTER, "soft_pipeline_clear_cancel: world is null");
+            set_error(
+                ERR_NULL_POINTER,
+                "soft_pipeline_clear_cancel: world is null",
+            );
             return Bool::FALSE;
         };
         with_config(world, |config| config.cancel = ForceCancelConfig::default());
@@ -1063,9 +1068,7 @@ pub extern "C" fn soft_pipeline_apply_env(world: *mut WorldHandle) -> Bool {
         };
         let from_env = SoftPipelineConfig::from_env();
         let soft_set = std::env::var_os(rapier3d::dynamics::soft_pipeline::SOFT_GPU_ENV);
-        let shared_set = std::env::var_os(
-            rapier3d::dynamics::particle_pipeline::GPU_DISABLE_ENV,
-        );
+        let shared_set = std::env::var_os(rapier3d::dynamics::particle_pipeline::GPU_DISABLE_ENV);
         if soft_set.is_none() && shared_set.is_none() {
             // Nothing was asked for: keep whatever the programmatic switches decided.
             clear_error();
@@ -1454,28 +1457,24 @@ pub extern "C" fn soft_pipeline_body_range(
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
         let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
-            set_error(
-                ERR_NULL_POINTER,
-                "soft_pipeline_body_range: world is null",
-            );
+            set_error(ERR_NULL_POINTER, "soft_pipeline_body_range: world is null");
             return Bool::FALSE;
         };
         if world.inner.soft_bodies.get(SoftBodyId(id)).is_none() {
-            set_error(ERR_NOT_FOUND, "soft_pipeline_body_range: unknown soft-body id");
+            set_error(
+                ERR_NOT_FOUND,
+                "soft_pipeline_body_range: unknown soft-body id",
+            );
             return Bool::FALSE;
         }
-        let range = world
-            .inner
-            .soft_upstream_slots
-            .get(&id)
-            .and_then(|slot| {
-                world
-                    .inner
-                    .pipeline
-                    .soft_pipeline
-                    .soa()
-                    .range_of(slot.handle)
-            });
+        let range = world.inner.soft_upstream_slots.get(&id).and_then(|slot| {
+            world
+                .inner
+                .pipeline
+                .soft_pipeline
+                .soa()
+                .range_of(slot.handle)
+        });
         let (first, count) = match range {
             Some(range) => (range.first, range.count),
             None => (0, 0),
@@ -1873,10 +1872,7 @@ pub extern "C" fn soft_pipeline_force_clear_kind(
 pub extern "C" fn soft_pipeline_force_clear(world: *mut WorldHandle, id: u32) -> Bool {
     ffi_guard(Bool::FALSE, || {
         let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
-            set_error(
-                ERR_NULL_POINTER,
-                "soft_pipeline_force_clear: world is null",
-            );
+            set_error(ERR_NULL_POINTER, "soft_pipeline_force_clear: world is null");
             return Bool::FALSE;
         };
         let Some(handle) = mirror_handle(world, id) else {
@@ -1902,10 +1898,7 @@ pub extern "C" fn soft_pipeline_force_clear(world: *mut WorldHandle, id: u32) ->
 pub extern "C" fn soft_pipeline_force_count(world: *const WorldHandle, id: u32) -> u32 {
     ffi_guard(u32::MAX, || {
         let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
-            set_error(
-                ERR_NULL_POINTER,
-                "soft_pipeline_force_count: world is null",
-            );
+            set_error(ERR_NULL_POINTER, "soft_pipeline_force_count: world is null");
             return u32::MAX;
         };
         if world.inner.soft_bodies.get(SoftBodyId(id)).is_none() {
@@ -1936,13 +1929,14 @@ pub extern "C" fn soft_pipeline_force_count(world: *const WorldHandle, id: u32) 
 /// `world` must be a valid world pointer or null; `out` must point to writable space for
 /// one [`Vec3`].
 #[unsafe(no_mangle)]
-pub extern "C" fn soft_pipeline_force_total(world: *const WorldHandle, id: u32, out: *mut Vec3) -> Bool {
+pub extern "C" fn soft_pipeline_force_total(
+    world: *const WorldHandle,
+    id: u32,
+    out: *mut Vec3,
+) -> Bool {
     ffi_guard(Bool::FALSE, || {
         let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
-            set_error(
-                ERR_NULL_POINTER,
-                "soft_pipeline_force_total: world is null",
-            );
+            set_error(ERR_NULL_POINTER, "soft_pipeline_force_total: world is null");
             return Bool::FALSE;
         };
         let Some(out) = (unsafe { out.as_mut() }) else {
@@ -1991,10 +1985,7 @@ pub extern "C" fn soft_pipeline_force_entry(
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
         let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
-            set_error(
-                ERR_NULL_POINTER,
-                "soft_pipeline_force_entry: world is null",
-            );
+            set_error(ERR_NULL_POINTER, "soft_pipeline_force_entry: world is null");
             return Bool::FALSE;
         };
         let force_kind = force_kind_from_u32(kind);

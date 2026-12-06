@@ -11,6 +11,10 @@
 //! "celestial gravity + n-body mutual attraction + environmental perturbations" (acceleration × mass),
 //! and then hands it to `PhysicsPipeline::step` to do rapier's usual integration / constraint solving.
 
+use crate::arena::{
+    CommandType, MPS_COSMOS_CMD_PROTOCOL_VERSION, QUAT_NORM_TOLERANCE, SharedArena,
+};
+use crate::error::{ERR_INVALID_ARGUMENT, ERR_NOT_FOUND, ERR_UNSUPPORTED, set_error};
 use crate::frame_scope::FrameScope;
 use crate::frames::{Anchored, FrameError, FrameId};
 use crate::gravity::{CelestialSource, NBodySource, celestial_acceleration, gm_from_mass};
@@ -757,21 +761,47 @@ impl CosmosWorld {
         self.shared_arena.as_ref().map_or(0, |a| a.size() as u64)
     }
 
-    /// Drain the arena command ring (Java→Rust) and apply each command to its
+    /// Commands the arena drain rejected since the arena was created (0 when
+    /// there is no arena). For the FFI
+    /// `cosmos_world_get_shared_arena_rejected_commands`.
+    pub fn shared_arena_rejected_commands(&self) -> u32 {
+        self.shared_arena
+            .as_ref()
+            .map_or(0, |a| a.rejected_commands())
+    }
+
+    /// Drain the arena command ring (Java to Rust) and apply each command to its
     /// target body.  Called at the top of every `step` when an arena exists.
     ///
-    /// Rebuilds `arena_idx_map` (arena index → `RigidBodyHandle`) incrementally:
-    /// rapier preserves insertion order, so the map only changes when the body
-    /// count changes.  The command ring is SPSC (Java producer, Rust consumer);
-    /// `drain_commands` reads `[0, cmd_write)`, dispatches each slot, and resets
-    /// `cmd_write` to 0.
+    /// The wire format is command protocol v3 (see [`crate::arena::CommandType`]),
+    /// the same one mps-core speaks.  Every command is applied completely or
+    /// rejected: an unknown kind, a dead body index, a non-finite argument, a
+    /// non-unit quaternion or a negative damping writes an error code, skips that
+    /// command and bumps the arena's rejected-command counter.  Nothing is
+    /// silently approximated.
     fn drain_arena_commands(&mut self) {
         let arena = match &self.shared_arena {
             Some(a) => a,
             None => return,
         };
+        if arena.pending_command_count() == 0 {
+            return;
+        }
         let commands = arena.drain_commands();
-        if commands.is_empty() {
+
+        // Protocol handshake.  A host that did not declare command protocol v3
+        // gets its whole batch rejected: reading a v2 slot layout with v3 offsets
+        // would invent forces and poses out of whatever bytes happen to be there.
+        if arena.host_protocol() != MPS_COSMOS_CMD_PROTOCOL_VERSION {
+            for _ in 0..commands.len() {
+                arena.note_rejected_command();
+            }
+            set_error(
+                ERR_UNSUPPORTED,
+                "cosmos shared arena command protocol mismatch: the host must write its \
+                 command-protocol version into header flags bits 16..32 \
+                 (MPS_COSMOS_CMD_PROTOCOL_VERSION); the batch was not applied",
+            );
             return;
         }
 
@@ -790,123 +820,183 @@ impl CosmosWorld {
             self.arena_idx_map.push(h);
         }
         self.arena_idx_map_body_count = n_bodies;
-        let idx = &self.arena_idx_map;
 
-        for (cmd_type, body_index, a0, a1, a2) in commands {
-            // The command ring is untrusted input written across processes: the payload is always checked for finiteness, per the
-            // fields the command actually consumes (0..=8 consume a0..a2; 9..=11 consume only a0;
-            // WakeUp/Sleep (5/6) consume no payload, and unknown kinds are ignored anyway). A non-finite force /
-            // velocity / pose / damping, once injected (add_force / set_linvel / set_position / ...),
-            // would write NaN/Inf into the integration state permanently and irrecoverably, so the whole command is dropped. The command ring's header
-            // has no "drop counter" field (the layout is frozen), so it is dropped silently, just like an unknown command kind.
-            let args_finite = match cmd_type {
-                0..=8 => a0.is_finite() && a1.is_finite() && a2.is_finite(),
-                9..=11 => a0.is_finite(),
-                _ => true,
+        let mut first_rejection: Option<(u32, &'static str)> = None;
+        for command in &commands {
+            // The command ring is untrusted input written across processes, so
+            // only the arguments the command actually consumes are validated. A
+            // non-finite force / velocity / pose / damping, once injected, would
+            // poison the integration state permanently and irrecoverably.
+            let Some(kind) = command.kind() else {
+                reject_command(
+                    arena,
+                    &mut first_rejection,
+                    ERR_UNSUPPORTED,
+                    "unknown cosmos arena command type; the command was not applied",
+                );
+                continue;
             };
-            if !args_finite {
+            if command.args[..kind.arg_count()]
+                .iter()
+                .any(|value| !value.is_finite())
+            {
+                reject_command(
+                    arena,
+                    &mut first_rejection,
+                    ERR_INVALID_ARGUMENT,
+                    "cosmos arena command argument is not finite; the command was not applied",
+                );
                 continue;
             }
-            let h = match idx.get(body_index as usize) {
-                Some(&h) => h,
-                None => continue,
+            let Some(&h) = self.arena_idx_map.get(command.body_index as usize) else {
+                reject_command(
+                    arena,
+                    &mut first_rejection,
+                    ERR_NOT_FOUND,
+                    "cosmos arena command targets a body index that is not live; the command \
+                     was not applied",
+                );
+                continue;
             };
-            let body = match self.bodies.get_mut(h) {
-                Some(b) => b,
-                None => continue,
-            };
-            match cmd_type {
-                // AddForce - the RapierForce path calls add_force directly; the explicit integrator path first accumulates into
-                // `arena_cmd_forces` and `explicit_substep` folds it into an extra acceleration
-                // (rapier's user_force takes no part in the integration on the explicit path).
-                0 => {
-                    // Keyed by the rapier slot id, which is what the reader in
-                    // `explicit_substep` uses (`handle.into_raw_parts().0`).
-                    // Keying this by the *arena* index made write and read
-                    // disagree as soon as any body had been removed: the
-                    // accumulated force then landed on a different body or was
-                    // dropped via `get(...) == None`.
-                    //
-                    // Cached in BOTH paths now: the explicit integrators fold it
-                    // into an extra acceleration (`explicit_substep`), and the
-                    // RapierForce path re-applies it after every substep's
-                    // `reset_forces` — otherwise a force written through the
-                    // command ring only survived the first substep (the ring is
-                    // drained once, later substeps reset it away) and was
-                    // silently truncated to 1/N of the intended impulse under
-                    // MC time compression (`cosmosWorldStep(dt > 10s)`).
-                    let key = h.into_raw_parts().0 as usize;
-                    if key >= self.arena_cmd_forces.len() {
-                        self.arena_cmd_forces.resize_with(key + 1, || None);
-                    }
-                    let existing = self.arena_cmd_forces[key].unwrap_or(Vector::ZERO);
-                    self.arena_cmd_forces[key] = Some(existing + Vector::new(a0, a1, a2));
+
+            // Forces and torques are cached per body, keyed by the rapier slot id
+            // (which is what the explicit integrator reads), instead of applied
+            // once: the ring is drained once per frame while the frame may run
+            // several substeps, each resetting the accumulators.
+            match kind {
+                CommandType::AddForce => {
+                    cache_force(&mut self.arena_cmd_forces, h, vec3(command.vec_at(0)));
+                    continue;
                 }
-                // AddTorque — cached for the RapierForce path (same substep
-                // truncation problem as AddForce); re-applied per substep in
-                // `step_via_rapier_force`. The explicit path ignores torques
-                // (it does not integrate angular motion), so it stays unused
-                // there.
-                1 => {
-                    let key = h.into_raw_parts().0 as usize;
-                    if key >= self.arena_cmd_torques.len() {
-                        self.arena_cmd_torques.resize_with(key + 1, || None);
-                    }
-                    let existing = self.arena_cmd_torques[key].unwrap_or(Vector::ZERO);
-                    self.arena_cmd_torques[key] = Some(existing + Vector::new(a0, a1, a2));
+                CommandType::AddTorque => {
+                    cache_force(&mut self.arena_cmd_torques, h, vec3(command.vec_at(0)));
+                    continue;
                 }
-                // SetVelocity
-                2 => {
-                    body.set_linvel(Vector::new(a0, a1, a2), true);
+                CommandType::AddForceAtPoint => {
+                    let force = vec3(command.vec_at(0));
+                    let point = vec3(command.vec_at(3));
+                    // The torque about the centre of mass a point force implies.
+                    // Both halves are cached, so the explicit path and the
+                    // RapierForce path see the same wrench.
+                    let lever = match self.bodies.get(h) {
+                        Some(body) => point - (*body.position() * body.center_of_mass()),
+                        None => {
+                            reject_command(
+                                arena,
+                                &mut first_rejection,
+                                ERR_NOT_FOUND,
+                                "cosmos arena command targets a body that no longer exists; the \
+                                 command was not applied",
+                            );
+                            continue;
+                        }
+                    };
+                    cache_force(&mut self.arena_cmd_forces, h, force);
+                    cache_force(&mut self.arena_cmd_torques, h, lever.cross(force));
+                    continue;
                 }
-                // ApplyImpulse
-                3 => {
-                    body.apply_impulse(Vector::new(a0, a1, a2), true);
-                }
-                // ApplyTorqueImpulse
-                4 => {
-                    body.apply_torque_impulse(Vector::new(a0, a1, a2), true);
-                }
-                // WakeUp
-                5 => {
-                    body.wake_up(true);
-                }
-                // Sleep
-                6 => {
-                    body.sleep();
-                }
-                // SetRotation — a0..a2 = axis·angle vector (magnitude = angle rad)
-                7 => {
-                    let axis_angle = Vector::new(a0, a1, a2);
-                    let angle = axis_angle.length();
-                    if angle > 1e-12 {
-                        let unit_axis = axis_angle / angle;
-                        body.set_rotation(Rotation::from_axis_angle(unit_axis, angle), true);
-                    }
-                }
-                // SetPose — a0..a2 = position, rotation kept
-                8 => {
-                    let pos = rapier3d::prelude::Pose::from_parts(
-                        Vector::new(a0, a1, a2),
-                        *body.rotation(),
-                    );
-                    body.set_position(pos, true);
-                }
-                // SetGravityScale — a0 = scale
-                9 => {
-                    body.set_gravity_scale(a0, true);
-                }
-                // SetLinearDamping — a0 = damping
-                10 => {
-                    body.set_linear_damping(a0);
-                }
-                // SetAngularDamping — a0 = damping
-                11 => {
-                    body.set_angular_damping(a0);
-                }
-                // Unknown command type — ignore (defensive; Java only writes known types).
                 _ => {}
             }
+
+            let Some(body) = self.bodies.get_mut(h) else {
+                reject_command(
+                    arena,
+                    &mut first_rejection,
+                    ERR_NOT_FOUND,
+                    "cosmos arena command targets a body that no longer exists; the command \
+                     was not applied",
+                );
+                continue;
+            };
+
+            match kind {
+                // Handled above, before the body borrow.
+                CommandType::AddForce | CommandType::AddTorque | CommandType::AddForceAtPoint => {}
+                CommandType::SetVelocity => body.set_linvel(vec3(command.vec_at(0)), true),
+                CommandType::SetPose => {
+                    let position = vec3(command.vec_at(0));
+                    let quat = command.quat_at(3);
+                    // All-zero quaternion = keep the current rotation, the
+                    // protocol-v2 behaviour of `commandSetPose(index, x, y, z)`.
+                    let rotation = if quat == [0.0; 4] {
+                        *body.rotation()
+                    } else {
+                        match unit_quat(quat) {
+                            Ok(rotation) => rotation,
+                            Err(message) => {
+                                reject_command(
+                                    arena,
+                                    &mut first_rejection,
+                                    ERR_INVALID_ARGUMENT,
+                                    message,
+                                );
+                                continue;
+                            }
+                        }
+                    };
+                    body.set_position(Pose::from_parts(position, rotation), true);
+                }
+                CommandType::ApplyImpulse => body.apply_impulse(vec3(command.vec_at(0)), true),
+                CommandType::ApplyTorqueImpulse => {
+                    body.apply_torque_impulse(vec3(command.vec_at(0)), true)
+                }
+                CommandType::WakeUp => body.wake_up(true),
+                CommandType::Sleep => body.sleep(),
+                CommandType::SetRotation => match unit_quat(command.quat_at(0)) {
+                    Ok(rotation) => body.set_rotation(rotation, true),
+                    Err(message) => {
+                        reject_command(arena, &mut first_rejection, ERR_INVALID_ARGUMENT, message);
+                        continue;
+                    }
+                },
+                CommandType::SetGravityScale => body.set_gravity_scale(command.args[0], true),
+                CommandType::SetLinearDamping => {
+                    if command.args[0] < 0.0 {
+                        reject_command(
+                            arena,
+                            &mut first_rejection,
+                            ERR_INVALID_ARGUMENT,
+                            "linear damping must be >= 0; the command was not applied",
+                        );
+                        continue;
+                    }
+                    body.set_linear_damping(command.args[0]);
+                }
+                CommandType::SetAngularDamping => {
+                    if command.args[0] < 0.0 {
+                        reject_command(
+                            arena,
+                            &mut first_rejection,
+                            ERR_INVALID_ARGUMENT,
+                            "angular damping must be >= 0; the command was not applied",
+                        );
+                        continue;
+                    }
+                    body.set_angular_damping(command.args[0]);
+                }
+                CommandType::SetRotationAxisAngle => {
+                    let axis_angle = vec3(command.vec_at(0));
+                    let angle = axis_angle.length();
+                    // A zero-length axis means "identity", not "leave it alone":
+                    // ignoring it would keep an orientation nobody asked for.
+                    let rotation = if angle > 1e-12 {
+                        Rotation::from_axis_angle(axis_angle / angle, angle)
+                    } else {
+                        Rotation::from_xyzw(0.0, 0.0, 0.0, 1.0)
+                    };
+                    body.set_rotation(rotation, true);
+                }
+                CommandType::SetAngularVelocity => body.set_angvel(vec3(command.vec_at(0)), true),
+                CommandType::ApplyImpulseAtPoint => body.apply_impulse_at_point(
+                    vec3(command.vec_at(0)),
+                    vec3(command.vec_at(3)),
+                    true,
+                ),
+            }
+        }
+
+        if let Some((code, message)) = first_rejection {
+            set_error(code, message);
         }
     }
 
@@ -4726,4 +4816,58 @@ impl CrossR for Vector {
             self.x * o.y - self.y * o.x,
         )
     }
+}
+
+/// `a0..a2` of a drained arena command as a rapier vector.
+fn vec3(value: [f64; 3]) -> Vector {
+    Vector::new(value[0], value[1], value[2])
+}
+
+/// Decode an `(x, y, z, w)` quaternion from the command ring and require it to
+/// be unit-length.
+///
+/// Normalising instead would silently accept the protocol-v2 axis-angle form of
+/// command 8 and turn it into an unrelated orientation, so anything outside
+/// [`QUAT_NORM_TOLERANCE`] is rejected.
+fn unit_quat(value: [f64; 4]) -> Result<Rotation, &'static str> {
+    let norm_sq =
+        value[0] * value[0] + value[1] * value[1] + value[2] * value[2] + value[3] * value[3];
+    if !norm_sq.is_finite() || (norm_sq.sqrt() - 1.0).abs() > QUAT_NORM_TOLERANCE {
+        return Err(
+            "cosmos arena quaternion must be unit-length (axis-angle vectors use command 13); \
+             the command was not applied",
+        );
+    }
+    Ok(Rotation::from_xyzw(value[0], value[1], value[2], value[3]))
+}
+
+/// Count one rejected arena command and remember the first rejection of the step.
+///
+/// The error slot carries one message, so only the first rejection names a
+/// reason; the arena counter (and `cosmos_world_get_shared_arena_rejected_commands`)
+/// covers the rest.
+fn reject_command(
+    arena: &SharedArena,
+    first_rejection: &mut Option<(u32, &'static str)>,
+    code: u32,
+    message: &'static str,
+) {
+    arena.note_rejected_command();
+    if first_rejection.is_none() {
+        *first_rejection = Some((code, message));
+    }
+}
+
+/// Accumulate one drained force or torque into a per-body cache.
+///
+/// Keyed by the rapier slot id (`handle.into_raw_parts().0`), which is what the
+/// explicit integrator reads; keying it by the arena index made writer and
+/// reader disagree as soon as a body had been removed.
+fn cache_force(cache: &mut Vec<Option<Vector>>, handle: RigidBodyHandle, value: Vector) {
+    let key = handle.into_raw_parts().0 as usize;
+    if key >= cache.len() {
+        cache.resize_with(key + 1, || None);
+    }
+    let existing = cache[key].unwrap_or(Vector::ZERO);
+    cache[key] = Some(existing + value);
 }

@@ -49,7 +49,7 @@
 //! │                                                           │
 //! │ // WRITE (zero JNI):                                      │
 //! │ arena.commandAddForce(bodyIndex, fx, fy, fz);             │
-//! │ arena.commandSetPose(bodyIndex, x, y, z, qw, qx, qy, qz);│
+//! │ arena.commandSetPose(bodyIndex, x, y, z, qx, qy, qz, qw); │
 //! │                                                           │
 //! │ // COMMIT (1 JNI call):                                   │
 //! │ world.step();  // Rust drains cmds, steps, flushes state  │
@@ -69,7 +69,9 @@
 //! Offset  Size   Field
 //! 0       8      magic: 0x4D50535F4152454E ("MPS_AREN")
 //! 8       4      version (u32)
-//! 12      4      flags (u32)
+//! 12      4      flags (u32 — bits 0..16 are the crate's own flags, bits
+//!                16..32 carry the command-protocol version the host speaks;
+//!                see `MPS_CMD_PROTOCOL_VERSION`)
 //! 16      4      max_bodies (u32)
 //! 20      4      max_colliders (u32)
 //! 24      4      max_events (u32)
@@ -92,7 +94,8 @@
 //! 104     8      event_ring_offset (u64)
 //! 112     8      collider_slots_offset (u64)
 //! 120     4      force_law_count (u32, number of active ForceLawType entries)
-//! 124     4      reserved
+//! 124     4      cmd_rejected (u32 — cumulative commands the drain rejected;
+//!                written by Rust, read by the host)
 //! 128     —      body_slots[max_bodies × body_slot_stride]
 //! ...     —      collider_slots[max_colliders × collider_slot_stride]
 //! ...     —      body_handle_map[max_bodies × 8]
@@ -125,25 +128,70 @@
 //! 88      8      user_data (u64, low 64 bits of u128)
 //! ```
 //!
-//! ## CommandSlot layout (32 bytes)
+//! ## CommandSlot layout (64 bytes, command protocol v3)
 //!
 //! ```text
 //! Offset  Size   Field
-//! 0       4      cmd_type (u32: 0=AddForce, 1=AddTorque, 2=SetPose, 3=SetVelocity, 4=ApplyImpulse)
-//! 4       4      body_index (u32)
-//! 8       8      arg0 (f64) — force_x / pos_x / vel_x / impulse_x
-//! 16      8      arg1 (f64) — force_y / pos_y / vel_y / impulse_y
-//! 24      8      arg2 (f64) — force_z / pos_z / vel_z / impulse_z
+//! 0       4      cmd_type (u32, see `CommandType`)
+//! 4       4      body_index (u32, arena index — not a handle)
+//! 8       8      a0 (f64)
+//! 16      8      a1 (f64)
+//! 24      8      a2 (f64)
+//! 32      8      a3 (f64)
+//! 40      8      a4 (f64)
+//! 48      8      a5 (f64)
+//! 56      8      a6 (f64)
 //! ```
+//!
+//! v3 appended `a3..a6`; the first 32 bytes are byte-identical to v2, so a host
+//! that reads `cmd_slot_stride` from the header keeps working for the
+//! three-argument commands.
+//!
+//! ### Command table
+//!
+//! ```text
+//! #   name                  arguments
+//! 0   AddForce              a0..a2 force (centre of mass)
+//! 1   AddTorque             a0..a2 torque
+//! 2   SetVelocity           a0..a2 linear velocity
+//! 3   SetPose               a0..a2 position, a3..a6 unit quaternion (x,y,z,w)
+//!                           — an all-zero quaternion keeps the current rotation
+//! 4   ApplyImpulse          a0..a2 impulse (centre of mass)
+//! 5   ApplyTorqueImpulse    a0..a2 angular impulse
+//! 6   WakeUp                —
+//! 7   Sleep                 —
+//! 8   SetRotation           a0..a3 unit quaternion (x,y,z,w)
+//! 9   SetGravityScale       a0
+//! 10  SetLinearDamping      a0 (>= 0)
+//! 11  SetAngularDamping     a0 (>= 0)
+//! 12  AddForceAtPoint       a0..a2 force, a3..a5 world-space point
+//! 13  SetRotationAxisAngle  a0..a2 axis scaled by angle (magnitude = rad)
+//! 14  SetAngularVelocity    a0..a2 angular velocity
+//! 15  ApplyImpulseAtPoint   a0..a2 impulse, a3..a5 world-space point
+//! ```
+//!
+//! A command is either applied completely or rejected: an unknown `cmd_type`, an
+//! out-of-range `body_index`, a non-finite argument, a non-unit quaternion or a
+//! negative damping sets an error code and skips the command.  Rejections are
+//! counted in the header field `cmd_rejected` (offset 124) so a host can notice
+//! a rejected batch without inspecting the error slot after every step.
 //!
 //! ### Command ring protocol
 //!
-//! Java is the sole producer, Rust the sole consumer.  For each command,
-//! Java writes a `CommandSlot` at `cmd_ring_offset + cmd_write * 32` and then
-//! bumps `cmd_write` (header offset 44).  At the start of `world_step`, Rust
-//! drains slots `[0, min(cmd_write, max_commands))` and resets `cmd_write`
-//! to 0, so the ring never wraps within a frame and `cmd_write` doubles as
-//! the pending-command count.
+//! Java is the sole producer, Rust the sole consumer.  Before writing any
+//! command, the host must declare the protocol it speaks by writing
+//! `protocol_version << 16` into the header `flags` field (offset 12); the bit
+//! range leaves the crate's own low flags untouched.  A host that declares
+//! nothing, or declares a version this build does not speak, gets every
+//! command rejected with `ERR_UNSUPPORTED` — the alternative (writing v2 slots
+//! into a v3 ring) would be silent memory misinterpretation.
+//!
+//! For each command, Java writes a `CommandSlot` at
+//! `cmd_ring_offset + cmd_write * cmd_slot_stride` and then bumps `cmd_write`
+//! (header offset 44).  At the start of `world_step`, Rust drains slots
+//! `[0, min(cmd_write, max_commands))` and resets `cmd_write` to 0, so the ring
+//! never wraps within a frame and `cmd_write` doubles as the pending-command
+//! count.
 //!
 //! ## EventSlot layout (64 bytes)
 //!
@@ -237,7 +285,7 @@ mod holes;
 mod layout;
 mod ring;
 
-pub use layout::CommandType;
+pub use layout::{CMD_ARG_COUNT, Command, CommandType, QUAT_NORM_TOLERANCE};
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -252,7 +300,11 @@ pub const MPS_CORE_ARENA_MAGIC: u64 = 0x4D50535F4152454E;
 /// const into a C macro in `include/rigid_body.h`, and a bare `ARENA_VERSION`
 /// macro would collide with `cosmos.h`'s `ARENA_VERSION 1` when a host includes
 /// both headers. A protocol v3 (new arena layout) must still bump this value.
-pub const MPS_ARENA_VERSION: u32 = 2;
+///
+/// v3 widened the command slot from 32 to 64 bytes (see [`CommandType`]), so
+/// every host has to re-read `cmd_slot_stride` from the header instead of
+/// hard-coding 32.
+pub const MPS_ARENA_VERSION: u32 = 3;
 
 /// Backward-compatible Rust alias so in-workspace readers (mps-test version
 /// pins) keep compiling. cbindgen does not export `pub use` items, so this
@@ -264,8 +316,52 @@ pub use MPS_ARENA_VERSION as ARENA_VERSION;
 /// Strides (must match Java side exactly)
 pub const MPS_CORE_BODY_SLOT_STRIDE: u32 = 96;
 pub const COLLIDER_SLOT_STRIDE: u32 = 80;
-pub const MPS_CORE_CMD_SLOT_STRIDE: u32 = 32;
+/// Command slot stride — 64 bytes in command protocol v3 (was 32 in v2).
+pub const MPS_CORE_CMD_SLOT_STRIDE: u32 = 64;
 pub const EVENT_SLOT_STRIDE: u32 = 64;
+
+/// Byte offset of the `cmd_type` field inside a command slot.
+pub const MPS_CORE_CMD_OFF_TYPE: u32 = 0;
+/// Byte offset of the `body_index` field inside a command slot.
+pub const MPS_CORE_CMD_OFF_BODY: u32 = 4;
+/// Byte offset of `a0`, the first `f64` argument, inside a command slot.
+pub const MPS_CORE_CMD_OFF_ARG0: u32 = 8;
+/// Distance between two consecutive `f64` arguments inside a command slot.
+pub const MPS_CORE_CMD_ARG_STRIDE: u32 = 8;
+/// Number of `f64` arguments a command slot carries.
+///
+/// A literal (not `CMD_ARG_COUNT`) because cbindgen emits it as a C macro: a
+/// cross-item reference would leave `#define ... CMD_ARG_COUNT` in the header,
+/// which no C compiler can resolve. The assertion below pins the two together.
+pub const MPS_CORE_CMD_ARG_COUNT: u32 = 7;
+
+/// Command-protocol version this build speaks.
+///
+/// The host declares the version it speaks in header `flags`, shifted left by
+/// [`MPS_CMD_HOST_PROTOCOL_SHIFT`]; the drain rejects every command with
+/// `ERR_UNSUPPORTED` when the declaration is missing or differs.
+pub const MPS_CMD_PROTOCOL_VERSION: u32 = 3;
+/// Bit offset of the host's protocol declaration inside the header `flags` field.
+pub const MPS_CMD_HOST_PROTOCOL_SHIFT: u32 = 16;
+/// Header offset of the cumulative rejected-command counter.
+pub const MPS_CORE_CMD_REJECTED_OFFSET: u32 = 124;
+
+/// Header offset of the host protocol declaration (bits 16..32 of `flags`).
+pub(super) const OFF_FLAGS: usize = 12;
+/// Header offset of the cumulative rejected-command counter.
+pub(super) const OFF_CMD_REJECTED: usize = MPS_CORE_CMD_REJECTED_OFFSET as usize;
+/// Byte offsets inside a command slot, restated as `usize` for indexing.
+pub(super) const CMD_OFF_TYPE: usize = MPS_CORE_CMD_OFF_TYPE as usize;
+pub(super) const CMD_OFF_BODY: usize = MPS_CORE_CMD_OFF_BODY as usize;
+pub(super) const CMD_OFF_ARG0: usize = MPS_CORE_CMD_OFF_ARG0 as usize;
+pub(super) const CMD_ARG_STRIDE: usize = MPS_CORE_CMD_ARG_STRIDE as usize;
+
+const _: () = {
+    assert!(MPS_CORE_CMD_ARG_COUNT as usize == CMD_ARG_COUNT);
+    assert!(
+        MPS_CORE_CMD_SLOT_STRIDE as usize == MPS_CORE_CMD_OFF_ARG0 as usize + CMD_ARG_COUNT * 8
+    );
+};
 
 /// Header size in bytes
 pub const MPS_CORE_HEADER_SIZE: usize = 128;

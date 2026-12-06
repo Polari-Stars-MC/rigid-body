@@ -375,45 +375,5 @@ pub mod formulas {
         Some(0.027 / re_x.powf(1.0 / 7.0))
     }
 
-    /// Euler critical buckling load: P_cr = π² · E · I / (K·L)²
-    pub fn euler_buckling_load(
-        youngs_modulus: f64,
-        moment_of_inertia: f64,
-        effective_length_factor: f64,
-        column_length: f64,
-    ) -> Option<f64> {
-        if !youngs_modulus.is_finite()
-            || youngs_modulus <= 0.0
-            || !moment_of_inertia.is_finite()
-            || moment_of_inertia <= 0.0
-            || !effective_length_factor.is_finite()
-            || effective_length_factor <= 0.0
-            || !column_length.is_finite()
-            || column_length <= 0.0
-        {
-            return None;
-        }
-        Some(
-            PI * PI * youngs_modulus * moment_of_inertia
-                / (effective_length_factor * column_length).powi(2),
-        )
-    }
-
-    /// Slenderness ratio: λ = K·L / r (where r = sqrt(I/A) = radius of gyration)
-    pub fn slenderness_ratio(
-        effective_length_factor: f64,
-        column_length: f64,
-        radius_of_gyration: f64,
-    ) -> Option<f64> {
-        if !effective_length_factor.is_finite()
-            || effective_length_factor <= 0.0
-            || !column_length.is_finite()
-            || column_length <= 0.0
-            || !radius_of_gyration.is_finite()
-            || radius_of_gyration <= 0.0
-        {
-            return None;
-        }
-        Some(effective_length_factor * column_length / radius_of_gyration)
-    }
+    pub use crate::material_mechanics::{euler_buckling_load, slenderness_ratio};
 }

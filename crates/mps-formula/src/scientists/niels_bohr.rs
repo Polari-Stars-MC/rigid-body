@@ -28,37 +28,9 @@ pub mod formulas {
         5.29177210903e-11
     }
 
-    /// Hydrogen energy levels (Bohr model): E_n = -13.6 eV / n^2
-    pub fn hydrogen_energy_level(quantum_number: u32) -> Option<f64> {
-        if quantum_number == 0 {
-            return None;
-        }
-        Some(-13.59844 / (quantum_number as f64 * quantum_number as f64))
-    }
-
-    /// Hydrogen orbital radius (Bohr): r_n = n^2 * a0
-    pub fn hydrogen_orbital_radius(quantum_number: u32) -> Option<f64> {
-        if quantum_number == 0 {
-            return None;
-        }
-        Some(quantum_number as f64 * quantum_number as f64 * bohr_radius())
-    }
-
-    /// Hydrogen transition wavelength: 1/lambda = R * (1/n1^2 - 1/n2^2) where R = 1.097e7
-    pub fn hydrogen_transition_wavelength(n1: u32, n2: u32) -> Option<f64> {
-        if n1 == 0 || n2 == 0 || n1 >= n2 {
-            return None;
-        }
-        let rydberg = 1.0973731568160e7;
-        let n1f = n1 as f64;
-        let n2f = n2 as f64;
-        let inv_lambda = rydberg * (1.0 / (n1f * n1f) - 1.0 / (n2f * n2f));
-        if inv_lambda <= 0.0 {
-            return None;
-        }
-        Some(1.0 / inv_lambda)
-    }
-
+    pub use crate::quantum::{
+        hydrogen_energy_level, hydrogen_orbital_radius, hydrogen_transition_wavelength,
+    };
     // ----- Bohr's own core additional contributions -----
 
     /// Rydberg energy (Hartree-like): `E_R = 13.6 eV`, the ionization-energy

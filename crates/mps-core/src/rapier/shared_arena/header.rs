@@ -29,6 +29,18 @@ impl super::SharedPhysicsArena {
         unsafe { (&*(self.ptr.add(offset) as *const AtomicU32)).store(value, Ordering::Release) }
     }
 
+    /// Add `by` to a diagnostic counter in the header and return the new value.
+    ///
+    /// `Relaxed` matches the event-drop counter: these are tallies the host
+    /// reads after the step, not synchronisation edges.
+    pub(super) fn bump_header_u32(&self, offset: usize, by: u32) -> u32 {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        debug_assert_eq!(offset % std::mem::align_of::<AtomicU32>(), 0);
+        unsafe {
+            (&*(self.ptr.add(offset) as *const AtomicU32)).fetch_add(by, Ordering::Relaxed) + by
+        }
+    }
+
     pub fn header_u64(&self, offset: usize) -> u64 {
         use std::sync::atomic::{AtomicU64, Ordering};
         debug_assert_eq!(offset % std::mem::align_of::<AtomicU64>(), 0);

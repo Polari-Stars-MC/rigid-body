@@ -26,39 +26,7 @@ pub mod formulas {
     const PI: f64 = std::f64::consts::PI;
     pub const REDUCED_PLANCK: f64 = crate::constants::H_BAR;
 
-    /// Fermi's golden rule — transition rate: Γ_fi = 2π/ħ · |⟨f|H'|i⟩|² · ρ(E_f)
-    pub fn fermi_golden_rule_linear(matrix_element2: f64, density_of_states: f64) -> Option<f64> {
-        let hbar = REDUCED_PLANCK;
-        if !matrix_element2.is_finite()
-            || matrix_element2 < 0.0
-            || !density_of_states.is_finite()
-            || density_of_states < 0.0
-        {
-            return None;
-        }
-        Some(2.0 * PI / hbar * matrix_element2 * density_of_states)
-    }
-
-    /// Fermi's golden rule — emission rate into continuum (single mode).
-    pub fn fermi_golden_rule_cavity(
-        coupling_strength: f64,
-        cavity_linewidth: f64,
-        detuning: f64,
-    ) -> Option<f64> {
-        if !coupling_strength.is_finite()
-            || coupling_strength < 0.0
-            || !cavity_linewidth.is_finite()
-            || cavity_linewidth <= 0.0
-            || !detuning.is_finite()
-        {
-            return None;
-        }
-        Some(
-            coupling_strength * cavity_linewidth
-                / (detuning * detuning + 0.25 * cavity_linewidth * cavity_linewidth),
-        )
-    }
-
+    pub use crate::quantum::{fermi_golden_rule_cavity, fermi_golden_rule_linear};
     /// Decay constant from half-life: λ = ln(2) / T½
     pub fn decay_constant(half_life: f64) -> Option<f64> {
         if !half_life.is_finite() || half_life <= 0.0 {

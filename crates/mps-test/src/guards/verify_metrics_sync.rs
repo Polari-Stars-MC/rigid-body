@@ -28,35 +28,9 @@
 
 #[cfg(test)]
 mod tests {
+    use crate::fixture_paths::{collect_rs_files, sibling_crate_dir};
     use std::collections::BTreeSet;
     use std::fs;
-    use std::path::{Path, PathBuf};
-
-    /// Walk a directory recursively and return all `*.rs` file paths.
-    fn collect_rs_files(dir: &Path) -> Vec<PathBuf> {
-        let mut out = Vec::new();
-        let Ok(entries) = fs::read_dir(dir) else {
-            return out;
-        };
-        for entry in entries.flatten() {
-            let p = entry.path();
-            if p.is_dir() {
-                out.extend(collect_rs_files(&p));
-            } else if p.extension().and_then(|s| s.to_str()) == Some("rs") {
-                out.push(p);
-            }
-        }
-        out
-    }
-
-    fn sibling_crate_dir(subdir: &str) -> PathBuf {
-        let manifest = env!("CARGO_MANIFEST_DIR");
-        let manifest = PathBuf::from(manifest);
-        let crates_root = manifest
-            .parent()
-            .expect("crate root has a parent (crates/)");
-        crates_root.join(subdir)
-    }
 
     fn count_tests() -> usize {
         let dir = sibling_crate_dir("mps-test/src");

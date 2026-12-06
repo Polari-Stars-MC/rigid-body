@@ -29,6 +29,7 @@
 
 #[cfg(test)]
 mod tests {
+    use crate::fixture_paths::project_root;
     use std::fs;
     use std::path::{Path, PathBuf};
 
@@ -60,15 +61,6 @@ mod tests {
              test dependency.",
         ),
     ];
-
-    fn project_root() -> PathBuf {
-        let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        manifest
-            .parent()
-            .and_then(|p| p.parent())
-            .expect("crates/mps-test has two ancestors")
-            .to_path_buf()
-    }
 
     fn collect_rs(dir: &Path, out: &mut Vec<PathBuf>) {
         let Ok(entries) = fs::read_dir(dir) else {

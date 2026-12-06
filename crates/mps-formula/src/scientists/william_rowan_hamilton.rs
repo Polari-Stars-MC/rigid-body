@@ -51,60 +51,7 @@ pub mod formulas {
         ]
     }
 
-    /// Advance position and velocity using the leapfrog (velocity Verlet) integrator.
-    ///
-    /// Algorithm:
-    ///   1. v_{n+1/2} = v_n + 0.5 · a(r_n) · dt
-    ///   2. r_{n+1}   = r_n + v_{n+1/2} · dt
-    ///   3. a_{n+1}   = compute(r_{n+1})
-    ///   4. v_{n+1}   = v_{n+1/2} + 0.5 · a_{n+1} · dt
-    pub fn leapfrog_step(
-        position: &mut Vec3,
-        velocity: &mut Vec3,
-        dt: f64,
-        acceleration_fn: impl Fn(Vec3) -> Vec3,
-    ) {
-        let accel0 = acceleration_fn(*position);
-
-        // Half-step kick
-        velocity.x += 0.5 * accel0.x * dt;
-        velocity.y += 0.5 * accel0.y * dt;
-        velocity.z += 0.5 * accel0.z * dt;
-
-        // Full drift
-        position.x += velocity.x * dt;
-        position.y += velocity.y * dt;
-        position.z += velocity.z * dt;
-
-        // Half-step kick
-        let accel1 = acceleration_fn(*position);
-        velocity.x += 0.5 * accel1.x * dt;
-        velocity.y += 0.5 * accel1.y * dt;
-        velocity.z += 0.5 * accel1.z * dt;
-    }
-
-    /// Yoshida's 4th-order symplectic integrator.
-    ///
-    /// Composed from 3 leapfrog steps with fractional timesteps w₁, w₂, w₃:
-    ///   w₁ = w₃ = 1/(2 - 2^{1/3}) ≈ 1.3512071919596578
-    ///   w₂ = 1 - 2w₁           ≈ -1.7024143839193153
-    ///
-    /// The negative w₂ step is a feature, not a bug — it cancels the 3rd-order error term.
-    pub fn yoshida4_step(
-        position: &mut Vec3,
-        velocity: &mut Vec3,
-        dt: f64,
-        acceleration_fn: impl Fn(Vec3) -> Vec3,
-    ) {
-        let w1: f64 = 1.0 / (2.0 - 2.0_f64.cbrt()); // ≈ 1.3512
-        let w0: f64 = 1.0 - 2.0 * w1; // ≈ -1.7024
-        let ws = [w1, w0, w1];
-
-        for &w in &ws {
-            leapfrog_step(position, velocity, w * dt, &acceleration_fn);
-        }
-    }
-
+    pub use crate::integrators::{leapfrog_step, yoshida4_step};
     /// Forest–Ruth 8th-order symplectic integrator.
     ///
     /// It is built as a 3-stage symmetric composition around the 4th-order Yoshida step

@@ -10,29 +10,16 @@
 //! 6. **GM uses G, not SUN_GM** (a single conversion path).
 
 mod tests {
+    use crate::cosmos_fixtures::world;
     use mps_cosmos::exoplanets::{
         ExoplanetFrames, build_exoplanet_systems, build_exoplanet_systems_with_phase, orbit_state,
         planets_of, register_exoplanet_gravity,
     };
     use mps_cosmos::frames::FrameLevel;
     use mps_cosmos::galaxy::build_nearby_stars;
-    use mps_cosmos::world::{CosmosWorld, CosmosWorldConfig, OrbitIntegration};
     use mps_formula::ephemeris::AU_METERS;
     use mps_formula::exoplanets::{EXOPLANETS, exoplanets_of};
     use rapier3d::prelude::Vector;
-
-    fn world() -> CosmosWorld {
-        CosmosWorld::new(CosmosWorldConfig {
-            gravity: Vector::ZERO,
-            dt: 1.0,
-            solver_iterations: 4,
-            ccd_substeps: 0,
-            n_body_softening_sq: 0.0,
-            orbit_integration: OrbitIntegration::Verlet,
-            verlet_substeps: 1,
-            ..CosmosWorldConfig::default()
-        })
-    }
 
     /// At phase 0 the distance **must** equal the periapsis distance `a(1-e)`.
     ///

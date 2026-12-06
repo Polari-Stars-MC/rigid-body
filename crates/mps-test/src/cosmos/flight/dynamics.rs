@@ -10,6 +10,7 @@
 
 #[cfg(test)]
 mod tests {
+    use crate::rotor_fixtures::rotor;
     use mps_cosmos::bodies::satellite_builder;
     use mps_cosmos::flight::{
         ConstantGravity, FlightControls, SeaLevelAtmosphere, StepConfig, default_airfoil,
@@ -19,16 +20,7 @@ mod tests {
     use rapier3d::prelude::{ColliderSet, RigidBodySet, Rotation, Vector};
 
     fn main_rotor() -> RotorParams {
-        RotorParams {
-            radius: 5.4,
-            n_blades: 2,
-            chord: 0.20,
-            hinge_offset: 0.05,
-            lift_slope: 2.0 * std::f64::consts::PI,
-            zero_lift_alpha: 0.0,
-            profile_cd0: 0.012,
-            cd_k: 0.05,
-        }
+        rotor()
     }
     fn tail_rotor() -> RotorParams {
         RotorParams {

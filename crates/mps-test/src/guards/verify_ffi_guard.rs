@@ -9,29 +9,9 @@
 
 #[cfg(test)]
 mod tests {
+    use crate::fixture_paths::{collect_rs_files, sibling_crate_dir};
     use std::fs;
-    use std::path::{Path, PathBuf};
-
-    fn collect_rs_files(dir: &Path) -> Vec<PathBuf> {
-        let mut out = Vec::new();
-        let Ok(entries) = fs::read_dir(dir) else {
-            return out;
-        };
-        for entry in entries.flatten() {
-            let p = entry.path();
-            if p.is_dir() {
-                out.extend(collect_rs_files(&p));
-            } else if p.extension().and_then(|s| s.to_str()) == Some("rs") {
-                out.push(p);
-            }
-        }
-        out
-    }
-
-    fn sibling_crate_dir(subdir: &str) -> PathBuf {
-        let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        manifest.parent().expect("crates/ parent").join(subdir)
-    }
+    use std::path::Path;
 
     /// Scan one file's `pub extern "C"` definitions and return (function name,
     /// whether the body contains a panic barrier (ffi_guard/ffi_scalar), line

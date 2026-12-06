@@ -181,6 +181,10 @@ pub mod rapier {
 pub mod cosmos {
     pub mod abi_contract;
     pub mod arena;
+    // Command-protocol parity guard: compares the mps-cosmos command table,
+    // slot geometry and handshake against mps-core's, so it needs both crates.
+    #[cfg(feature = "core")]
+    pub mod arena_protocol_parity;
     pub mod belt;
     pub mod bodies;
     pub mod body_role;
@@ -283,4 +287,107 @@ pub mod guards {
     pub mod verify_metrics_sync;
     // CI guard test: cross-crate module mirror alignment (OPTIMIZATION.md §8).
     pub mod verify_module_mirror;
+}
+
+// ---------------------------------------------------------------------------
+// Shared fixtures
+//
+// The crate root is the one place the module-mirror guard does not police: every
+// folder below must mirror a production source file one-to-one, so a fixture
+// that several mirror files need has no home inside the tree. Keeping it here
+// leaves exactly one copy of each, and a config change reaches every test that
+// depends on it.
+// ---------------------------------------------------------------------------
+
+/// The empty cosmos world used by the orbit, frame, galaxy and exoplanet suites.
+#[cfg(feature = "cosmos")]
+pub(crate) mod cosmos_fixtures {
+    use mps_cosmos::world::{CosmosWorld, CosmosWorldConfig, OrbitIntegration};
+    use rapier3d::prelude::Vector;
+
+    /// A world with no gravity, a one-day step, four solver iterations, no CCD
+    /// and single-substep Verlet orbits.
+    ///
+    /// Seven mirror files built this literal themselves; the values are what the
+    /// periapsis, frame-scope and precision assertions are calibrated against, so
+    /// they must not drift apart.
+    pub(crate) fn world() -> CosmosWorld {
+        CosmosWorld::new(CosmosWorldConfig {
+            gravity: Vector::ZERO,
+            dt: 1.0,
+            solver_iterations: 4,
+            ccd_substeps: 0,
+            n_body_softening_sq: 0.0,
+            orbit_integration: OrbitIntegration::Verlet,
+            verlet_substeps: 1,
+            ..CosmosWorldConfig::default()
+        })
+    }
+}
+
+/// The uniform-pitch symmetric rotor shared by the blade-element, performance
+/// and flight-dynamics suites.
+pub(crate) mod rotor_fixtures {
+    use mps_formula::rotor::RotorParams;
+
+    /// Radius 5.4 m, two blades, 0.20 m chord, 0.05 m hinge offset, thin-airfoil
+    /// lift slope, no zero-lift angle, `Cd0` 0.012 and `k` 0.05.
+    pub(crate) fn rotor() -> RotorParams {
+        RotorParams {
+            radius: 5.4,
+            n_blades: 2,
+            chord: 0.20,
+            hinge_offset: 0.05,
+            lift_slope: 2.0 * std::f64::consts::PI,
+            zero_lift_alpha: 0.0,
+            profile_cd0: 0.012,
+            cd_k: 0.05,
+        }
+    }
+}
+
+/// Filesystem helpers shared by the repository guards.
+///
+/// Three guards needed `project_root`, three needed `collect_rs_files` and three
+/// needed the sibling-crate path; each carried its own copy of the same walk.
+#[cfg(any(feature = "guards", feature = "jni"))]
+pub(crate) mod fixture_paths {
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    /// The repository root, two levels above `crates/mps-test`.
+    pub(crate) fn project_root() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(Path::parent)
+            .expect("crates/mps-test has the crates/ and repository-root parents")
+            .to_path_buf()
+    }
+
+    /// `crates/<subdir>`: the directory (or `src` subdirectory) of a sibling crate.
+    pub(crate) fn sibling_crate_dir(subdir: &str) -> PathBuf {
+        project_root().join("crates").join(subdir)
+    }
+
+    /// Every `.rs` file under `dir`, recursively, in directory order.
+    pub(crate) fn collect_rs_files(dir: &Path) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        collect_rs_files_into(dir, &mut out);
+        out
+    }
+
+    /// Same walk as [`collect_rs_files`], appending to an existing buffer.
+    pub(crate) fn collect_rs_files_into(dir: &Path, out: &mut Vec<PathBuf>) {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                collect_rs_files_into(&p, out);
+            } else if p.extension().and_then(|s| s.to_str()) == Some("rs") {
+                out.push(p);
+            }
+        }
+    }
 }

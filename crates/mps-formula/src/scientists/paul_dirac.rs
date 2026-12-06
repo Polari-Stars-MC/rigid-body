@@ -23,7 +23,6 @@ pub const SCIENTIST: ScientistRecord = ScientistRecord {
 /// single implementation when no topical module owns the law yet).
 pub mod formulas {
     const COMPTON_C: f64 = crate::constants::C;
-    const COMPTON_M_E: f64 = 9.109_383_701_5e-31;
     pub const PLANCK: f64 = crate::constants::H_PLANCK;
 
     /// De Broglie wavelength: λ = h / p = h / (m·v).
@@ -31,24 +30,7 @@ pub mod formulas {
     /// `crate::scientists::other::formulas`.
     pub use crate::scientists::other::formulas::de_broglie_wavelength;
 
-    /// Compton wavelength shift: Δλ = (h / m_e c)·(1 − cos θ).
-    pub fn compton_wavelength_shift(scattering_angle: f64) -> Option<f64> {
-        if !scattering_angle.is_finite() {
-            return None;
-        }
-        let compton_wavelength = PLANCK / (COMPTON_M_E * COMPTON_C);
-        Some(compton_wavelength * (1.0 - scattering_angle.cos()))
-    }
-
-    /// Compton scattered wavelength: λ' = λ + Δλ.
-    pub fn compton_scattered_wavelength(lambda: f64, scattering_angle: f64) -> Option<f64> {
-        if !lambda.is_finite() || lambda < 0.0 || !scattering_angle.is_finite() {
-            return None;
-        }
-        let shift = compton_wavelength_shift(scattering_angle)?;
-        Some(lambda + shift)
-    }
-
+    pub use crate::quantum::{compton_scattered_wavelength, compton_wavelength_shift};
     /// Two-level Rabi oscillation excitation probability:
     /// P = [Ω² / (Ω² + δ²)] · sin²(½·√(Ω² + δ²)·t)
     /// where Ω is the (generalized) Rabi frequency and δ the detuning.
