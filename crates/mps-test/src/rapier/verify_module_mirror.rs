@@ -128,7 +128,6 @@ mod tests {
 
         // Test-side-only files that are NOT mirrored back into core/formula:
         //   ffi                    — mps-test has its own minimal FFI helper
-        //   arena_compat           — ABI lock-in test for shared_arena (OPT §10)
         //   error_consistency      — cross-crate ERR_* consistency test (OPT §1)
         //   verify_module_mirror   — THIS FILE (meta CI guard, OPT §8)
         //   version_consistency    — cross-crate ARENA_VERSION↔ABI_VERSION (§N6)

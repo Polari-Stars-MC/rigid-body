@@ -302,6 +302,10 @@ pub(crate) fn pairwise_gravity_accumulate(
 // Body pose snapshots (render-loop export)
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// Body pose snapshots (render-loop export)
+// ---------------------------------------------------------------------------
+
 /// 13-f64 snapshot of one body: pos3 + quat4 (+ linvel3 + angvel3 when
 /// `with_velocity`); velocity lanes are zero otherwise.
 pub(crate) fn body_snapshot13(body: &RigidBody, with_velocity: bool) -> [f64; 13] {
@@ -334,7 +338,7 @@ pub(crate) fn body_snapshot13(body: &RigidBody, with_velocity: bool) -> [f64; 13
 
 /// Compute pose (+ optional velocity) snapshots for `handles` in order,
 /// parallelised above [`PAR_MIN_ITEMS`] handles. Read-only over the body set;
-/// used by the `world_body_snapshot` / `world_dynamic_body_snapshot` FFI
+/// used by the internal debug-recording path
 /// export that runs every frame on the render thread.
 pub(crate) fn body_pose_snapshots(
     handles: &[RigidBodyHandle],
@@ -360,7 +364,7 @@ pub(crate) fn body_pose_snapshots(
 /// thread, so the output bytes are the same either way.
 ///
 /// The caller must hold exclusive access to the world for the whole call: this
-/// helper is meant for the non-locking `world_body_snapshot_after` export, where
+/// helper is meant for callers that own the world exclusively, where
 /// the host promises no concurrent `world_step`/mutation.
 pub(crate) fn write_body_snapshots(
     handles: &[RigidBodyHandle],

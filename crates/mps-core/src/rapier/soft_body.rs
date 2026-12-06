@@ -4265,7 +4265,7 @@ pub extern "C" fn soft_body_destroy(world: *mut WorldHandle, id: u32) -> Bool {
 //
 // 三个 FFI 把软体的「当前状态 + 拓扑」一次性拷给调用方提供的缓冲区，供渲染层
 // （Minecraft 端）每帧拉取重建网格，无需逐个粒子调用 `soft_body_get_particle`。
-// 语义对齐 `world_dynamic_body_snapshot`：调用方先给 capacity 申请足够大的缓冲，
+// 调用方先给 capacity 申请足够大的缓冲，
 // FFI 写入前 `min(count, capacity)` 个元素并返回 *真实* 元素数（capacity 不足时
 // 调用方据此扩容重试）。所有函数对越界/空指针都 idempotent 返回 0，不 panic。
 

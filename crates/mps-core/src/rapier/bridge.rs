@@ -27,8 +27,6 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::slice;
 
-use rayon::prelude::*;
-
 // ---------------------------------------------------------------------------
 // Direct ByteBuffer — zero-copy bulk data transfer
 // ---------------------------------------------------------------------------
@@ -174,80 +172,6 @@ pub fn write_f64_slice(slot: i64, values: &[f64], capacity: i32) -> i32 {
     let out = unsafe { slice::from_raw_parts_mut(slot as *mut f64, count) };
     out.copy_from_slice(&values[..count]);
     count as i32
-}
-
-// ---------------------------------------------------------------------------
-// Bulk body snapshot — one call, all data
-// ---------------------------------------------------------------------------
-
-/// Read a bulk body snapshot directly into a DirectDoubleBuffer.
-///
-/// This replaces the pattern:
-/// ```text
-/// for each body:
-///   JNI call → newDoubleArray(3) → get translation  (3 FFI + 1 alloc)
-///   JNI call → newDoubleArray(4) → get rotation     (3 FFI + 1 alloc)
-///   JNI call → newDoubleArray(3) → get linvel       (3 FFI + 1 alloc)
-/// ```
-///
-/// With a single call that writes all 13 f64 values per body into a
-/// pre-allocated DirectDoubleBuffer.
-///
-/// # Layout (per body, 13 doubles = 104 bytes)
-///
-/// ```text
-/// [tx, ty, tz, qi, qj, qk, qw, vx, vy, vz, wx, wy, wz]
-///  |--translation--| |----rotation----| |-linvel-| |-angvel-|
-/// ```
-pub fn bulk_body_snapshot_to_direct_buffer(
-    world: *const crate::rapier::ffi::WorldHandle,
-    out_address: i64,
-    capacity_bodies: i32,
-) -> i32 {
-    // SAFETY: `out_address` comes from a Java DirectByteBuffer that the Java
-    // caller keeps alive and exclusively hands to native for this call.
-    let Some(out) = (unsafe { direct_double_buffer_as_slice(out_address, capacity_bodies * 13) })
-    else {
-        return 0;
-    };
-
-    let world = match unsafe { world.as_ref() } {
-        Some(w) => w,
-        None => return 0,
-    };
-
-    let capacity = capacity_bodies as usize;
-
-    // Collect body handles (cheap shared read), then compute each body's
-    // 13-f64 snapshot in parallel. Bodies are read-only here and each output
-    // slot `out[i*13..i*13+13]` is disjoint, so the parallel map is race-free;
-    // the final `copy_from_slice` back into the caller-owned buffer is serial.
-    let handles: Vec<_> = world
-        .inner
-        .bodies
-        .iter()
-        .map(|(h, _)| h)
-        .take(capacity)
-        .collect();
-    let snapshots: Vec<[f64; 13]> = handles
-        .into_par_iter()
-        .map(|h| {
-            let body = &world.inner.bodies[h];
-            let t = body.translation();
-            let r = body.rotation();
-            let lv = body.linvel();
-            let av = body.angvel();
-            [
-                t.x, t.y, t.z, r.x, r.y, r.z, r.w, lv.x, lv.y, lv.z, av.x, av.y, av.z,
-            ]
-        })
-        .collect();
-
-    let written = snapshots.len().min(capacity);
-    for (i, snap) in snapshots.iter().enumerate().take(written) {
-        out[i * 13..i * 13 + 13].copy_from_slice(snap);
-    }
-    written as i32
 }
 
 // ---------------------------------------------------------------------------

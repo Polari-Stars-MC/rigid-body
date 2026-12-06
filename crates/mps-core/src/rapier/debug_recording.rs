@@ -4,7 +4,7 @@
 //! Frame layout (little-endian, matches the export blob):
 //! `MPSDR01` (8B) | body_count u32 | dt f64 | then per body:
 //! packed handle u64 + 13 f64 (pos3 + quat4 + linvel3 + angvel3) — the same
-//! 13-lane layout as `world_body_snapshot`.
+//! 13-lane body snapshot layout (`pos3 + quat4 + linvel3 + angvel3`).
 //!
 //! **v2 event section（可选，向后兼容）**：`debug_recording_capture_events`
 //! 在 capture 之前收集本步的碰撞/接触力事件，帧尾追加一段

@@ -401,54 +401,8 @@ jni!(void worldGetGravityOut(long world, long out_gravity) { wo::world_get_gravi
 jni!(int worldGetRigidBodySetSize(long world) { wo::world_get_rigid_body_set_size(cp::<WH>(world)) });
 jni!(int worldGetColliderSetSize(long world) { wo::world_get_collider_set_size(cp::<WH>(world)) });
 
-jni!(int worldDynamicBodySnapshotCount(long world) { wo::world_dynamic_body_snapshot_count(cp::<WH>(world)) as jint });
-jni!(int worldDynamicBodySnapshot(long world, long out_handles, long out_values, int capacity) { wo::world_dynamic_body_snapshot(cp::<WH>(world),pm::<RRaw>(out_handles),pm::<f64>(out_values),u32_from_jint(capacity)) as jint });
 jni!(boolean worldSetIntegrationParameters(long world, double dt, int solver_iterations, int ccd_substeps) { wo::world_set_integration_parameters(m::<WH>(world), dt, u32_from_jint(solver_iterations), u32_from_jint(ccd_substeps)).0 as jbyte });
 jni!(int worldGetIntegrationParameters(long world, long out_values, int capacity) { wo::world_get_integration_parameters(cp::<WH>(world), pm::<f64>(out_values), u32_from_jint(capacity)) as jint });
-jni!(int worldBodySnapshotCount(long world) { wo::world_body_snapshot_count(cp::<WH>(world)) as jint });
-jni!(int worldBodySnapshot(long world, long out_handles, long out_values, int capacity) { wo::world_body_snapshot(cp::<WH>(world), pm::<RRaw>(out_handles), pm::<f64>(out_values), u32_from_jint(capacity)) as jint });
-
-/// Non-locking bulk snapshot for the physics thread: 13 f64 per body
-/// (pos3 + quat4 + linvel3 + angvel3), values only, no handle lane.
-///
-/// Allocates a write-only staging buffer inside this call, lets the C ABI fill
-/// it with one fused parallel pass, then copies the whole block into a Java
-/// `double[]` with a single `SetDoubleArrayRegion` — the Java array is pure
-/// output and is never read back by native.
-///
-/// The caller MUST call this after `worldStep` returns, on the thread owning
-/// the world: the underlying `world_body_snapshot_after` deliberately takes no
-/// `query_lock`, so a concurrent step/mutation is undefined behaviour.
-#[unsafe(export_name = "Java_org_polaris2023_mps_MPSNative_worldBodySnapshotAfter")]
-#[allow(non_snake_case)]
-pub extern "system" fn worldBodySnapshotAfter(
-    env: JNIEnv,
-    _class: jclass,
-    world: jlong,
-) -> jdoubleArray {
-    catch_unwind(AssertUnwindSafe(|| {
-        let wh = world as *const WH;
-        let count = wo::world_body_snapshot_after_count(wh);
-        if count == 0 {
-            return std::ptr::null_mut();
-        }
-        let mut owned = vec![0.0f64; count as usize * 13];
-        let written =
-            wo::world_body_snapshot_after(wh, std::ptr::null_mut(), owned.as_mut_ptr(), count)
-                as usize;
-        let out = &owned[..written * 13];
-        let env_raw: *mut JNIEnv = &raw const env as *mut _;
-        let env = unsafe { &mut *env_raw };
-        let Ok(arr) = env.new_double_array(out.len() as i32) else {
-            return std::ptr::null_mut();
-        };
-        if env.set_double_array_region(&arr, 0, out).is_err() {
-            return std::ptr::null_mut();
-        }
-        arr.as_raw()
-    }))
-    .unwrap_or(std::ptr::null_mut())
-}
 
 jni!(int worldUpdateBodyPoses(long world, long handles, long values, int count, int wake_up) { wo::world_update_body_poses(m::<WH>(world), p::<RRaw>(handles), p::<f64>(values), u32_from_jint(count), jb(wake_up)) as jint });
 jni!(int worldUpdateBodyPosesBehind(long world, long handles, long values, int count, int wake_up) { wo::world_update_body_poses_behind(m::<WH>(world), p::<RRaw>(handles), p::<f64>(values), u32_from_jint(count), jb(wake_up)) as jint });
@@ -1790,10 +1744,6 @@ jni!(int crbTreeQueryAabb(long tree, double min_x, double min_y, double min_z, d
 // =========================================================================
 use mps_core::rapier::bridge as br;
 
-jni!(int bridgeBulkBodySnapshot(long world, long out_address, int capacity) {
-    br::bulk_body_snapshot_to_direct_buffer(cp::<WH>(world), out_address, capacity) as jint
-});
-
 jni!(boolean bridgeVec3ToSlot(double x, double y, double z, long slot) {
     br::write_vec3_to_slot(slot, v3(x, y, z)).into()
 });
@@ -1814,46 +1764,6 @@ jni!(int bridgeWriteF64Slice(long values, int value_count, long slot, int capaci
 jni!(long bridgeVoxelColliderFromDirectBuffer(long world, long voxel_address, int size_x, int size_y, int size_z, double voxel_size_x, double voxel_size_y, double voxel_size_z, double origin_x, double origin_y, double origin_z, int mode, int dynamic_body, int small_voxel_limit, int mesh_voxel_limit) {
     handle_or_fail(br::voxel_collider_from_direct_buffer(m::<WH>(world), voxel_address, size_x, size_y, size_z, voxel_size_x, voxel_size_y, voxel_size_z, origin_x, origin_y, origin_z, mode, dynamic_body != 0, small_voxel_limit, mesh_voxel_limit) as u64)
 });
-
-// =========================================================================
-// Shared Arena — zero-JNI physics state read/write
-// =========================================================================
-
-jni!(boolean worldCreateSharedArena(long world, int max_bodies, int max_colliders, int max_events, int max_commands, long out_address, long out_size) {
-    wo::world_create_shared_arena(m::<WH>(world), u32_from_jint(max_bodies), u32_from_jint(max_colliders), u32_from_jint(max_events), u32_from_jint(max_commands), pm::<u64>(out_address), pm::<u64>(out_size)).0 as jbyte
-});
-jni!(void worldDestroySharedArena(long world) { wo::world_destroy_shared_arena(m::<WH>(world)); });
-jni!(long worldGetSharedArenaAddress(long world) { wo::world_get_shared_arena_address(cp::<WH>(world)) as jlong });
-jni!(long worldGetSharedArenaSize(long world) { wo::world_get_shared_arena_size(cp::<WH>(world)) as jlong });
-/// Returns the arena wrapped as a Java DirectByteBuffer.
-///
-/// This uses `NewDirectByteBuffer` — a standard JNI API since Java 1.4.
-/// The returned ByteBuffer wraps the native arena memory directly, enabling
-/// zero-JNI reads/writes from pure `java.nio.ByteBuffer` / `java.nio.DoubleBuffer`.
-#[unsafe(export_name = "Java_org_polaris2023_mps_MPSNative_worldGetArenaDirectByteBuffer")]
-#[allow(non_snake_case)]
-pub extern "system" fn worldGetArenaDirectByteBuffer(
-    env: JNIEnv,
-    _class: jclass,
-    world: jlong,
-) -> ljni::sys::jobject {
-    catch_unwind(AssertUnwindSafe(|| {
-        let world = world as *mut WH;
-        let addr = wo::world_get_shared_arena_address(world);
-        let size = wo::world_get_shared_arena_size(world);
-        if addr == 0 || size == 0 {
-            return std::ptr::null_mut();
-        }
-        let env_raw: *mut JNIEnv = &raw const env as *mut _;
-        let env = unsafe { &mut *env_raw };
-        unsafe { env.new_direct_byte_buffer(addr as _, size as _) }
-            .map(|bb| bb.as_raw())
-            .unwrap_or(std::ptr::null_mut())
-    }))
-    .unwrap_or(std::ptr::null_mut())
-}
-
-// =========================================================================
 // Space flight — apply-to-body functions
 //
 // NOTE: These accept `out_accel` as a native-memory output pointer (long).

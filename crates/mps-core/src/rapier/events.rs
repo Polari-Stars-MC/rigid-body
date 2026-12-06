@@ -1577,7 +1577,7 @@ pub extern "C" fn world_collision_event_count(world: *const WorldHandle) -> u32 
 /// queue under one lock (no separate `world_collision_event_count` round trip).
 #[unsafe(no_mangle)]
 pub extern "C" fn world_collision_event_capacity() -> u32 {
-    MAX_EVENT_RECORDS as u32
+    ffi_guard(MAX_EVENT_RECORDS as u32, || MAX_EVENT_RECORDS as u32)
 }
 
 /// Read one queued collision event by index (legacy Vec queue).

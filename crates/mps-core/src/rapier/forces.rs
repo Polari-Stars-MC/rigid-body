@@ -205,7 +205,7 @@ pub(crate) const NUM_FORCE_TYPES: usize = 34;
 ///
 /// Public API (`get`, `iter`, `values`, `is_empty`, `add`) mirrors the
 /// subset of `BTreeMap` semantics the codebase actually uses, so external
-/// callers (`shared_arena::holes::flush_force_breakdown`, the legacy report
+/// callers (the legacy report
 /// converter, the unit tests) stay source-compatible.
 #[derive(Clone, Debug)]
 pub struct ForceContributionTable {
