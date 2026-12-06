@@ -36,7 +36,7 @@
 | 指标 | 数值 |
 | --- | --- |
 | 工作区 crate | 10 |
-| 测试数（`mps-test`，镜像全部 crate） | 2135 |
+| 测试数（`mps-test`，镜像全部 crate） | 2136 |
 | `mps-formula` 子模块（学科 + 科学家）/ 公开函数 | 147 / 938 |
 | `mps-core` C 导出（`pub extern "C"`） | 1106 |
 | `mps-cosmos` C 导出（`cosmos_*`） | 129 |
@@ -485,9 +485,9 @@ int written = debugRecordingExport(world, blob.address(), blobSlotsF64);
 - **默认 features 为空**：`anvilkit-bridge` / `relative-force` / `gpu` 的符号不在默认库里，编译能过、加载才炸；`verify` 的 `headers` / `headers-cc` 两步就是为这个存在的。
 - **生成物别手改**：`include/*.h`、`crates/mps-web/src/metrics.rs` 都会在 `verify` 里被重新生成并比对。
 - **存档要绝对路径**，且读不出来的存档会被明确拒绝，而不是还原成一个看似正常的空世界。
-## 实战教学：七个太阳系模拟（Java）
+## 实战教学：八个太阳系模拟（Java）
 
-七个用 `mps-cosmos` 做的教学示范：**示范一**八颗行星放进日心系跑一天，**示范二**地月系统 + Hill 球，**示范三/四**双星与三体恒星系统各带一次弹弓，**示范五**用一条 112 字节的描述派生整条小行星带，**示范六**是"一次穿越、两次助推"的连环弹弓，**示范七**是 N 颗恒星成环的预演。前六个只用到同一小组调用：设中央天体 → 注册引力源/登记 n 体质量 → 插入天体 → 每 10 s 推一步 → 读回位置与速度。
+七个用 `mps-cosmos` 做的教学示范：**示范一**八颗行星放进日心系跑一天，**示范二**地月系统 + Hill 球，**示范三/四**双星与三体恒星系统各带一次弹弓，**示范五**用一条 112 字节的描述派生整条小行星带，**示范六**是"一次穿越、两次助推"的连环弹弓，**示范七**是 N 颗恒星成环的预演，**示范八**是"后羿射日"：十个太阳、九支箭、一颗行星重新演化。前七个只用到同一小组调用：设中央天体 → 注册引力源/登记 n 体质量 → 插入天体 → 每 10 s 推一步 → 读回位置与速度。
 
 两个示范共用的 native 声明（类名必须正好是 `org.polaris2023.mps.MPSNative`）：
 
@@ -943,7 +943,101 @@ System.out.printf("N=2 %.1f%%   N=3 %.1f%%   N=5 %.1f%%%n",
 
 **把它变成实验**：把 N 一路加到 7、10，看偏差怎么抬；把 R 拉大一倍（穿越时间变长、软化相对变小）看同样的 N 会不会更稳；给每颗星 10% 的质量扰动，验证"对称一破，环立刻塌"（这时偏差曲线会指数抬头，而不是慢慢涨）。
 
-## 实战项目：尘埃云光谱台## 实战项目：尘埃云光谱台
+### 示范八：后羿射日（十个太阳、九支箭、一颗行星重新演化）
+
+这是把前面所有零件拼起来的一课，也是唯一一课"物理和神话有分歧"的示范。
+
+**神话**：十日并出，焦禾稼，杀草木；后羿射落九日，留一日，天下安宁。
+**物理**：行星的速度是按**十个太阳的总质量**匹配的。射掉九个之后，引力场瞬间只剩 1/10，而行星的速度没变——它不再被束缚，会**直接飞走**。所以"天下安宁"这件事，物理上必须有第二种作用把多余动能拿走（尘埃盘阻力、或者后羿再补一箭）。
+
+要教的六件事：
+
+1. **十日怎么摆**：一颗太阳在质心原点，另外九颗在 0.05 AU 的环上。环速度不能拍脑袋，要用"中心星的引力 + 环邻星的合力"：
+   `v = sqrt(G·M/R + G·m/(4R) · Σ_{k=1..8} csc(πk/9)) ≈ 277 km/s`。
+2. **行星相对推演**：行星放在 0.3 AU，按十颗太阳的总质量给圆速度 `v = sqrt(G·10M/r) = 172 km/s`，周期 `2πr/v ≈ 19 天`。
+3. **"射日"在 ABI 上是一次世界重建**：`mps-cosmos` 没有"删除天体"和"设置速度"的入口（已发布的 C ABI 只做加法）。所以九支箭的写法是：**读出行星状态 → 销毁旧世界 → 用一颗太阳重建世界 → 把状态原样搬过去**。状态连续、世界不连续，恰好就是神话里的那个断点。
+4. **射完之后行星立刻不服从**：同一位置、同一速度，逃逸速度只有 `sqrt(2GM/r) = 77 km/s`，而它带着 172 km/s——**超逃逸 2.24 倍**。跑 5e4 s，半径从 4.488e10 m 涨到 4.557e10 m。
+5. **行星重新演化**：把速度按比例降到新圆轨道速度 `sqrt(GM/r) = 54 km/s`（相当于拿走 69% 的动能，这就是"尘埃盘/第二箭"），同一半径上重新跑：半径只漂 1%，周期 `2πr/v = 61 天`——正好是原来的 √10 倍（19 × √10 ≈ 60）。
+6. **温度也一起算**：辐照 ∝ 太阳数 / r²。十日时 10 单位，一日时 1 单位，**同一半径上直接暗 10 倍**——这就是"天下安宁"的量化版。
+
+```java
+final double G = 6.6743e-11, M_SUN = 1.98892e30, AU = 1.495978707e11;
+final int N_SUNS = 10;
+final double RING_R = 0.05 * AU, PLANET_R = 0.3 * AU, PLANET_MASS = 5.972e24;
+
+// 环上的正确圆速度：中心星 + 环邻星合力
+static double ringSpeed(int ring, double radius) {
+    double sum = 0.0;
+    for (int k = 1; k < ring; k++) sum += 1.0 / Math.sin(Math.PI * k / ring);
+    double central = 6.6743e-11 * 1.98892e30 / radius;
+    double neighbours = 6.6743e-11 * 1.98892e30 / (4.0 * radius) * sum;
+    return Math.sqrt(central + neighbours);
+}
+
+static long sun(long world, double mass, double px, double py, double pz,
+                double vx, double vy, double vz) {
+    long b = cosmosWorldInsertBody(world,
+            cosmosSatelliteBuilder(mass, px, py, pz, vx, vy, vz, 7.0e8));
+    cosmosWorldAddNBody(world, b, mass);           // 每颗太阳都要登记质量
+    return b;
+}
+
+// ── 相一：十日 ──
+long w1 = cosmosWorldCreate(10.0, 1 /* solver */, 0 /* ccd */, 2 /* Yoshida4 */, 1, (2.0e9) * (2.0e9));
+sun(w1, M_SUN, 0, 0, 0, 0, 0, 0);                  // 中央太阳
+double vRing = ringSpeed(N_SUNS - 1, RING_R);
+for (int i = 0; i < N_SUNS - 1; i++) {
+    double th = 2.0 * Math.PI * i / (N_SUNS - 1);
+    sun(w1, M_SUN, RING_R * Math.cos(th), RING_R * Math.sin(th), 0,
+            -vRing * Math.sin(th), vRing * Math.cos(th), 0);
+}
+double v10 = Math.sqrt(G * N_SUNS * M_SUN / PLANET_R);   // 172 km/s
+long planet = cosmosWorldInsertBody(w1, cosmosSatelliteBuilder(
+        PLANET_MASS, PLANET_R, 0, 0, 0, v10, 0, 7.0e7));
+
+for (int s = 0; s < 5000; s++) cosmosWorldStep(w1, 10.0);   // 5e4 s
+double[] state = readState(w1, planet);                     // {x,y,z,vx,vy,vz}
+cosmosWorldDestroy(w1);
+
+// ── 九支箭：状态搬进"只剩一个太阳"的新世界 ──
+long w2 = cosmosWorldCreate(10.0, 1, 0, 2, 1, (2.0e9) * (2.0e9));
+sun(w2, M_SUN, 0, 0, 0, 0, 0, 0);
+long survivor = cosmosWorldInsertBody(w2, cosmosSatelliteBuilder(PLANET_MASS,
+        state[0], state[1], state[2], state[3], state[4], state[5], 7.0e7));
+
+double r0 = Math.hypot(state[0], state[1]);
+double v0 = Math.hypot(state[3], state[4]);
+System.out.printf("射日后：v = %.1f km/s，逃逸速度 = %.1f km/s（超 %.2f 倍）%n",
+        v0 / 1e3, Math.sqrt(2 * G * M_SUN / r0) / 1e3, v0 / Math.sqrt(2 * G * M_SUN / r0));
+
+for (int s = 0; s < 5000; s++) cosmosWorldStep(w2, 10.0);
+double[] drifting = readState(w2, survivor);
+System.out.printf("5e4 s 后半径 %.4e → %.4e m（在往外跑）%n",
+        r0, Math.hypot(drifting[0], drifting[1]));
+cosmosWorldDestroy(w2);
+
+// ── 相三：耗散（尘埃盘 / 第二箭）把多余动能拿走，行星重新成轨 ──
+long w3 = cosmosWorldCreate(10.0, 1, 0, 2, 1, (2.0e9) * (2.0e9));
+sun(w3, M_SUN, 0, 0, 0, 0, 0, 0);
+double r3 = Math.hypot(drifting[0], drifting[1]);
+double vCirc = Math.sqrt(G * M_SUN / r3);
+double k = vCirc / Math.hypot(drifting[3], drifting[4]);   // ≈ 0.314
+long settled = cosmosWorldInsertBody(w3, cosmosSatelliteBuilder(PLANET_MASS,
+        drifting[0], drifting[1], drifting[2],
+        drifting[3] * k, drifting[4] * k, drifting[5] * k, 7.0e7));
+
+for (int s = 0; s < 5000; s++) cosmosWorldStep(w3, 10.0);
+double[] after = readState(w3, settled);
+System.out.printf("相三：半径 %.4e → %.4e m，周期 %.1f 天（开普勒 0.3 AU ≈ 61 天）%n",
+        r3, Math.hypot(after[0], after[1]), 2 * Math.PI * r3 / vCirc / 86400.0);
+cosmosWorldDestroy(w3);
+```
+
+`readState(world, body)` 就是 `cosmosBodyTranslationOut` + `cosmosBodyLinvelOut` 各读一次、拼成 6 个 `double`——两个示范都用同一个写法。
+
+仓库里的测试把上面三段的数字都钉住了：相一半径漂 0.14%、相二速度是逃逸速度的 2.24 倍且半径在涨、相三半径漂 1% 内且周期落在 0.3 AU 的开普勒值上。
+
+**把它变成实验**：把太阳数从 10 改成 3 或 100（`N_SUNS` 一个常数），看行星需要的速度怎么按 `√N` 变；把九支箭改成"只射掉 5 个"，验证行星会进入一条新的椭圆轨道而不是逃逸（这时 `e < 1`）；或者不给相三做耗散，直接把相二跑 1e6 s，看行星以什么速度离开（对照 `v∞ = sqrt(v² − v_esc²)` 的解析值）。## 实战项目：尘埃云光谱台## 实战项目：尘埃云光谱台
 
 把前面几块拼成一个能跑的东西：一个 JVM 程序（`DustLab.java`）在**每步十万条力**的负载下推进 SPH 尘云 600 步，**开 GPU 管线**，并且每 20 帧对一条视线算一次散射光谱。三块能力全部走 JNI —— 粒子管线与 tyndall 光谱面就是这一轮补上的 JNI 镜像（`fluid*` / `particlePipeline*` / `tyndall*`，48 个入口，守卫测试在 `crates/mps-test/src/jni/jni_pipeline_surface.rs`）。
 

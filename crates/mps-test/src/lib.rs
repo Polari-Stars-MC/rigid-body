@@ -257,6 +257,7 @@ pub mod jni {
     // Deterministic belt sampling: one description instead of 100 000 bodies.
     pub mod jni_cosmos_belt;
     pub mod jni_cosmos_chain;
+    pub mod jni_cosmos_houyi;
     pub mod jni_cosmos_solar;
     pub mod jni_cosmos_stars;
     // The SPH particle pipeline and the Tyndall spectral read-out: the JNI mirror of

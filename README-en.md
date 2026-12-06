@@ -36,7 +36,7 @@ The numbers come from `cargo run -p xtask -- dump-metrics` (output: `crates/mps-
 | Metric | Value |
 | --- | --- |
 | Workspace crates | 10 |
-| Tests (`mps-test`, mirroring every crate) | 2135 |
+| Tests (`mps-test`, mirroring every crate) | 2136 |
 | `mps-formula` submodules (disciplines + scientists) / public functions | 147 / 938 |
 | `mps-core` C exports (`pub extern "C"`) | 1106 |
 | `mps-cosmos` C exports (`cosmos_*`) | 129 |
@@ -485,15 +485,16 @@ int written = debugRecordingExport(world, blob.address(), blobSlotsF64);
 - **Default features are empty**: `anvilkit-bridge` / `relative-force` / `gpu` symbols are absent from the default library, so code compiles and then fails at load — that is what the `headers` / `headers-cc` steps exist for.
 - **Do not hand-edit generated files**: `include/*.h` and `crates/mps-web/src/metrics.rs` are regenerated and diffed by `verify`.
 - **Archive paths must be absolute**, and an unreadable archive is refused explicitly instead of becoming a plausible-looking empty world.
-## Tutorial: seven solar-system simulations (Java)
+## Tutorial: eight solar-system simulations (Java)
 
-Seven teaching demos built on `mps-cosmos`: **demo one** puts the eight planets into a
+Eight teaching demos built on `mps-cosmos`: **demo one** puts the eight planets into a
 heliocentric world and runs one day, **demo two** builds the Earth-Moon system and uses the
 Hill radius to explain why the Moon is stable while a satellite is not, and **demos three and
 four** are a binary and a hierarchical triple star system, each with a slingshot (gravity
 assist), **demo five** derives a whole asteroid belt from one 112-byte description, **demo six**
-chains two assists in one pass, and **demo seven** previews a ring of N stars. The first six
-use the same handful of calls: set the central body, register gravity sources or n-body
+chains two assists in one pass, **demo seven** previews a ring of N stars, and **demo eight** is
+Hou Yi shooting nine of ten suns and letting the planet re-evolve. The first seven use the same
+handful of calls: set the central body, register gravity sources or n-body
 masses, insert bodies, advance 10 s at a time, read positions and velocities back.
 
 The natives both demos share (the declaring class must be exactly `org.polaris2023.mps.MPSNative`):
@@ -1037,7 +1038,127 @@ System.out.printf("N=2 %.1f%%   N=3 %.1f%%   N=5 %.1f%%%n",
 **Turn it into an experiment**: push N to 7 and 10 and watch the deviation climb; double R (a
 longer crossing time, a relatively smaller softening) and see whether the same N gets steadier;
 or perturb each mass by 10% and verify that breaking the symmetry collapses the ring — the
-deviation curve turns exponential instead of creeping.## Worked project: a dust-cloud spectrum bench
+deviation curve turns exponential instead of creeping.
+
+### Demo eight: Hou Yi shoots nine suns (ten suns, nine arrows, one planet re-evolving)
+
+This is the lesson that puts every earlier piece together, and the only one where the physics and
+the myth disagree.
+
+**The myth**: ten suns rose at once, scorching the crops and the forests; Hou Yi shot down nine,
+one remained, and the world calmed.
+**The physics**: the planet's speed was matched to the **total mass of ten suns**. Shoot nine and
+the field drops to a tenth while the planet's velocity is unchanged — it is no longer bound and
+simply leaves. So "the world calmed down" needs a second effect to take that energy away (a dust
+disc's drag, or one more arrow).
+
+Six things this lesson teaches:
+
+1. **How to place ten suns**: one at the barycentre, nine on a 0.05 AU ring. The ring speed is
+   not a guess — it is the centre's pull plus the neighbours':
+   `v = sqrt(G*M/R + G*m/(4R) * sum csc(pi k/9))`, about 277 km/s here.
+2. **The planet, relative to the suns**: at 0.3 AU with the circular speed for ten solar masses,
+   `v = sqrt(G*10M/r) = 172 km/s`, a period of `2*pi*r/v` around 19 days.
+3. **"Shooting" is a world rebuild in the ABI**: `mps-cosmos` has no "remove body" and no "set
+   velocity" entry (the published C ABI is additive and frozen). So the nine arrows are written
+   as: **read the planet's state, destroy the world, rebuild it with one sun, carry the state
+   across unchanged**. The state is continuous, the world is not — which is exactly the break the
+   myth describes.
+4. **Right after the arrows the planet stops obeying**: same position, same speed, but the escape
+   speed is only `sqrt(2GM/r) = 77 km/s` while it carries 172 km/s — **2.24 times escape**.
+   After 5e4 s its radius grows from 4.488e10 m to 4.557e10 m.
+5. **The planet re-evolves**: scale the speed down to the new circular value
+   `sqrt(GM/r) = 54 km/s` (that is 69% of the kinetic energy gone, i.e. the disc or the second
+   arrow), and at the same radius the orbit now holds to 1% with a period of 61 days — exactly
+   sqrt(10) times the old one (19 x sqrt(10) ~ 60).
+6. **Temperature goes with it**: irradiance scales as (number of suns)/r^2, so ten suns put ten
+   units on the planet and one sun puts one — a tenfold drop at the same radius. That is the
+   quantitative version of "the world calmed down".
+
+```java
+final double G = 6.6743e-11, M_SUN = 1.98892e30, AU = 1.495978707e11;
+final int N_SUNS = 10;
+final double RING_R = 0.05 * AU, PLANET_R = 0.3 * AU, PLANET_MASS = 5.972e24;
+
+// The correct ring speed: the centre's pull plus the ring neighbours'
+static double ringSpeed(int ring, double radius) {
+    double sum = 0.0;
+    for (int k = 1; k < ring; k++) sum += 1.0 / Math.sin(Math.PI * k / ring);
+    double central = 6.6743e-11 * 1.98892e30 / radius;
+    double neighbours = 6.6743e-11 * 1.98892e30 / (4.0 * radius) * sum;
+    return Math.sqrt(central + neighbours);
+}
+
+static long sun(long world, double mass, double px, double py, double pz,
+                double vx, double vy, double vz) {
+    long b = cosmosWorldInsertBody(world,
+            cosmosSatelliteBuilder(mass, px, py, pz, vx, vy, vz, 7.0e8));
+    cosmosWorldAddNBody(world, b, mass);           // every sun needs its n-body mass
+    return b;
+}
+
+// ── Phase one: ten suns ──
+long w1 = cosmosWorldCreate(10.0, 1 /* solver */, 0 /* ccd */, 2 /* Yoshida4 */, 1, (2.0e9) * (2.0e9));
+sun(w1, M_SUN, 0, 0, 0, 0, 0, 0);                  // the sun at the barycentre
+double vRing = ringSpeed(N_SUNS - 1, RING_R);
+for (int i = 0; i < N_SUNS - 1; i++) {
+    double th = 2.0 * Math.PI * i / (N_SUNS - 1);
+    sun(w1, M_SUN, RING_R * Math.cos(th), RING_R * Math.sin(th), 0,
+            -vRing * Math.sin(th), vRing * Math.cos(th), 0);
+}
+double v10 = Math.sqrt(G * N_SUNS * M_SUN / PLANET_R);   // 172 km/s
+long planet = cosmosWorldInsertBody(w1, cosmosSatelliteBuilder(
+        PLANET_MASS, PLANET_R, 0, 0, 0, v10, 0, 7.0e7));
+
+for (int s = 0; s < 5000; s++) cosmosWorldStep(w1, 10.0);   // 5e4 s
+double[] state = readState(w1, planet);                     // {x, y, z, vx, vy, vz}
+cosmosWorldDestroy(w1);
+
+// ── The nine arrows: carry the state into a world that only has one sun ──
+long w2 = cosmosWorldCreate(10.0, 1, 0, 2, 1, (2.0e9) * (2.0e9));
+sun(w2, M_SUN, 0, 0, 0, 0, 0, 0);
+long survivor = cosmosWorldInsertBody(w2, cosmosSatelliteBuilder(PLANET_MASS,
+        state[0], state[1], state[2], state[3], state[4], state[5], 7.0e7));
+
+double r0 = Math.hypot(state[0], state[1]);
+double v0 = Math.hypot(state[3], state[4]);
+System.out.printf("after the arrows: v = %.1f km/s, escape = %.1f km/s (%.2fx)%n",
+        v0 / 1e3, Math.sqrt(2 * G * M_SUN / r0) / 1e3, v0 / Math.sqrt(2 * G * M_SUN / r0));
+
+for (int s = 0; s < 5000; s++) cosmosWorldStep(w2, 10.0);
+double[] drifting = readState(w2, survivor);
+System.out.printf("after 5e4 s: radius %.4e -> %.4e m (leaving)%n",
+        r0, Math.hypot(drifting[0], drifting[1]));
+cosmosWorldDestroy(w2);
+
+// ── Phase three: the disc (or one more arrow) takes the excess energy away ──
+long w3 = cosmosWorldCreate(10.0, 1, 0, 2, 1, (2.0e9) * (2.0e9));
+sun(w3, M_SUN, 0, 0, 0, 0, 0, 0);
+double r3 = Math.hypot(drifting[0], drifting[1]);
+double vCirc = Math.sqrt(G * M_SUN / r3);
+double k = vCirc / Math.hypot(drifting[3], drifting[4]);   // ~0.314
+long settled = cosmosWorldInsertBody(w3, cosmosSatelliteBuilder(PLANET_MASS,
+        drifting[0], drifting[1], drifting[2],
+        drifting[3] * k, drifting[4] * k, drifting[5] * k, 7.0e7));
+
+for (int s = 0; s < 5000; s++) cosmosWorldStep(w3, 10.0);
+double[] after = readState(w3, settled);
+System.out.printf("phase three: radius %.4e -> %.4e m, period %.1f days (Kepler at 0.3 AU ~ 61)%n",
+        r3, Math.hypot(after[0], after[1]), 2 * Math.PI * r3 / vCirc / 86400.0);
+cosmosWorldDestroy(w3);
+```
+
+`readState(world, body)` is just `cosmosBodyTranslationOut` plus `cosmosBodyLinvelOut`, read into
+six doubles — the same helper the earlier lessons use.
+
+The test in this repository pins all three phases: phase one drifts 0.14%, phase two leaves at
+2.24 times escape speed with a growing radius, and phase three holds its radius to 1% with a
+period on the Kepler value for 0.3 AU.
+
+**Turn it into an experiment**: change `N_SUNS` from 10 to 3 or 100 and watch the required speed
+scale with sqrt(N); shoot only five of the nine and verify the planet ends up on a new *elliptical*
+orbit instead of escaping; or skip phase three and run phase two for 1e6 s to compare the departing
+speed against the analytic `v_inf = sqrt(v^2 - v_esc^2)`.## Worked project: a dust-cloud spectrum bench
 
 Everything above glued into something that runs: one JVM program (`DustLab.java`) drives an SPH dust cloud for 600 steps under **~100k forces per step**, turns the **GPU pipeline** on, and integrates a scattering spectrum along one line of sight every 20 frames. All three pieces go through JNI — the particle pipeline and the Tyndall spectral entries are exactly the JNI mirror added in this round (`fluid*` / `particlePipeline*` / `tyndall*`, 48 entries, guarded by `crates/mps-test/src/jni/jni_pipeline_surface.rs`).
 
