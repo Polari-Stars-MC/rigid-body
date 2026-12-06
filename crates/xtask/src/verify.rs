@@ -355,6 +355,10 @@ fn step_headers(root: &Path) -> Result<String, String> {
 /// same macro names with different values (`ARENA_MAGIC`, `BODY_SLOT_STRIDE`
 /// 96 vs 256, `CMD_SLOT_STRIDE` 32 vs 40), so the second `#include` either fails
 /// under `-Werror` or silently wins and the host walks the wrong arena layout.
+/// The command slot is now one shared protocol (`MPS_CORE_CMD_SLOT_STRIDE` and
+/// `MPS_COSMOS_CMD_SLOT_STRIDE` are both 64 with identical field offsets); the
+/// body slot still differs by design (96 vs 256), which is why the macros keep
+/// their crate prefixes and a host must read the strides from each header.
 ///
 /// The step also owns the *link* half of that contract, which no compiler can
 /// check: `rigid_body.h` declares 31 exports that the default build does not

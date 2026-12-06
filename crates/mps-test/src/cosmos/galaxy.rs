@@ -9,25 +9,13 @@
 //! 5. **No planets**: `known_planets` in the catalogue is only a number, and the frame tree has no `Planet` child frame.
 
 mod tests {
+    use crate::cosmos_fixtures::world;
     use mps_cosmos::frames::FrameLevel;
     use mps_cosmos::galaxy::{StellarFrames, build_nearby_stars};
     use mps_cosmos::solar_system::build_solar_system;
-    use mps_cosmos::world::{CosmosWorld, CosmosWorldConfig, OrbitIntegration};
+    use mps_cosmos::world::CosmosWorld;
     use mps_formula::galaxy_data::{NEARBY_STARS, distinct_sectors, star_by_name};
     use rapier3d::prelude::Vector;
-
-    fn world() -> CosmosWorld {
-        CosmosWorld::new(CosmosWorldConfig {
-            gravity: Vector::ZERO,
-            dt: 1.0,
-            solver_iterations: 4,
-            ccd_substeps: 0,
-            n_body_softening_sq: 0.0,
-            orbit_integration: OrbitIntegration::Verlet,
-            verlet_substeps: 1,
-            ..CosmosWorldConfig::default()
-        })
-    }
 
     #[test]
     fn builds_one_sector_per_distinct_index() {

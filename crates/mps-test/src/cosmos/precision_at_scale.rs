@@ -17,28 +17,16 @@
 //!
 
 mod tests {
+    use crate::cosmos_fixtures::world;
     use mps_cosmos::bodies::satellite_builder;
     use mps_cosmos::frames::{FrameId, FrameLevel};
     use mps_cosmos::galaxy::build_nearby_stars;
     use mps_cosmos::gravity::CelestialSource;
     use mps_cosmos::offset::{Offset, Position};
-    use mps_cosmos::world::{CosmosWorld, CosmosWorldConfig, OrbitIntegration};
+    use mps_cosmos::world::CosmosWorld;
     use mps_formula::celestial_data::{CelestialBodyId, get_celestial_body};
     use mps_formula::ephemeris::AU_METERS;
     use rapier3d::prelude::{RigidBodyHandle, Vector};
-
-    fn world() -> CosmosWorld {
-        CosmosWorld::new(CosmosWorldConfig {
-            gravity: Vector::ZERO,
-            dt: 1.0,
-            solver_iterations: 4,
-            ccd_substeps: 0,
-            n_body_softening_sq: 0.0,
-            orbit_integration: OrbitIntegration::Verlet,
-            verlet_substeps: 1,
-            ..CosmosWorldConfig::default()
-        })
-    }
 
     /// The ulp of `f64` at magnitude `x` (the gap between adjacent representable numbers).
     fn ulp_at(x: f64) -> f64 {

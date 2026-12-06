@@ -7,6 +7,7 @@
 
 #[cfg(test)]
 mod tests {
+    use crate::fixture_paths::project_root;
     use std::fs;
     use std::path::{Path, PathBuf};
 
@@ -23,14 +24,6 @@ mod tests {
     /// explicit makes a future exception reviewable instead of hiding it in a
     /// fuzzy name conversion.
     const NAMING_ALLOWLIST: &[(&str, &str)] = &[];
-
-    fn project_root() -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .and_then(Path::parent)
-            .expect("mps-test has crates/ and project-root parents")
-            .to_path_buf()
-    }
 
     fn collect_fixture_files(dir: &Path, out: &mut Vec<PathBuf>) {
         let Ok(entries) = fs::read_dir(dir) else {

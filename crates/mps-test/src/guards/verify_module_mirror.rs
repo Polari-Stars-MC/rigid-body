@@ -43,6 +43,7 @@
 
 #[cfg(test)]
 mod tests {
+    use crate::fixture_paths::{collect_rs_files_into, sibling_crate_dir as sibling_crate_src};
     use std::collections::BTreeMap;
     use std::fs;
     use std::path::PathBuf;
@@ -78,21 +79,6 @@ mod tests {
             // Non-`.rs` files (e.g. README) are ignored.
         }
         out
-    }
-
-    /// Resolve a sibling crate directory relative to this crate.
-    ///
-    /// Uses `CARGO_MANIFEST_DIR` (which points at `crates/mpd-test/` for this
-    /// crate) and steps up two levels to reach the workspace root, then down
-    /// into the requested sibling crate.
-    fn sibling_crate_src(subdir: &str) -> PathBuf {
-        let manifest = env!("CARGO_MANIFEST_DIR");
-        // crates/mpd-test -> crates/<sibling>
-        let manifest = PathBuf::from(manifest);
-        let crates_root = manifest
-            .parent()
-            .expect("crate root has a parent (crates/)");
-        crates_root.join(subdir)
     }
 
     /// Compare one test folder against one production source directory.
@@ -242,6 +228,10 @@ mod tests {
             "precision_at_scale",
             // C ABI parameter application contract: gravity_scale / lock / damping / step_n.
             "abi_contract",
+            // Command-protocol parity guard: it compares the mps-cosmos command
+            // table against mps-core's, so it mirrors a *cross-crate* contract
+            // rather than one cosmos source module.
+            "arena_protocol_parity",
         ]
         .into_iter()
         .collect();
@@ -288,7 +278,7 @@ mod tests {
     fn every_test_file_is_wired_into_the_module_tree() {
         let src_root = sibling_crate_src("mps-test/src");
         let mut files: Vec<PathBuf> = Vec::new();
-        collect_rs_files(&src_root, &mut files);
+        collect_rs_files_into(&src_root, &mut files);
 
         let sources: Vec<(String, String)> = files
             .iter()
@@ -348,20 +338,5 @@ mod tests {
              Fix by adding the `pub mod` line to the enclosing module, or delete the \
              file. Do not silence this test."
         );
-    }
-
-    /// Recursively collect every `*.rs` file under `dir`.
-    fn collect_rs_files(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
-        let Ok(entries) = fs::read_dir(dir) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                collect_rs_files(&path, out);
-            } else if path.extension().and_then(|s| s.to_str()) == Some("rs") {
-                out.push(path);
-            }
-        }
     }
 }

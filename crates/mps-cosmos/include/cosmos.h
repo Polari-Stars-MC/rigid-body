@@ -22,8 +22,13 @@
  * no longer clashes with the same-named macro in mps-core's `rigid_body.h` (that side was renamed to `MPS_ARENA_VERSION`), so
  * a host can include both headers without triggering a macro redefinition. The Rust-side constant name stays
  * `ARENA_VERSION` as it was (existing users such as mps-test are unaffected).
+ *
+ * v4 unified the command ring with mps-core's command protocol v3: the command
+ * slot widened from 40 to 64 bytes and `body_index` moved from offset 8 to 4,
+ * so a command written by the same host code means the same thing in either
+ * arena.
  */
-#define COSMOS_ARENA_VERSION 3
+#define COSMOS_ARENA_VERSION 4
 
 /**
  * Body slot stride (must match Java side exactly).
@@ -71,9 +76,49 @@
 #define MPS_COSMOS_BODY_SLOT_STRIDE 256
 
 /**
- * Command slot stride — 5 × u64 (cmd_type, body_index, a0, a1, a2).
+ * Command slot stride — command protocol v3: 64 bytes, the same field offsets
+ * as mps-core's command ring (`cmd_type@0`, `body_index@4`, `a0..a6@8..64`).
  */
-#define MPS_COSMOS_CMD_SLOT_STRIDE 40
+#define MPS_COSMOS_CMD_SLOT_STRIDE 64
+
+/**
+ * Byte offset of the `cmd_type` field inside a command slot.
+ */
+#define MPS_COSMOS_CMD_OFF_TYPE 0
+
+/**
+ * Byte offset of the `body_index` field inside a command slot.
+ */
+#define MPS_COSMOS_CMD_OFF_BODY 4
+
+/**
+ * Byte offset of `a0`, the first `f64` argument, inside a command slot.
+ */
+#define MPS_COSMOS_CMD_OFF_ARG0 8
+
+/**
+ * Distance between two consecutive `f64` arguments inside a command slot.
+ */
+#define MPS_COSMOS_CMD_ARG_STRIDE 8
+
+/**
+ * Number of `f64` arguments a command slot carries.
+ */
+#define MPS_COSMOS_CMD_ARG_COUNT 7
+
+/**
+ * Command-protocol version this build speaks (shared with mps-core).
+ *
+ * The host declares the version it speaks in header `flags`, shifted left by
+ * [`MPS_COSMOS_CMD_HOST_PROTOCOL_SHIFT`]; the drain rejects every command with
+ * `ERR_UNSUPPORTED` when the declaration is missing or differs.
+ */
+#define MPS_COSMOS_CMD_PROTOCOL_VERSION 3
+
+/**
+ * Bit offset of the host's protocol declaration inside the header `flags` field.
+ */
+#define MPS_COSMOS_CMD_HOST_PROTOCOL_SHIFT 16
 
 /**
  * Header size in bytes.
@@ -106,6 +151,18 @@
 #define OFF_CMD_RING 96
 
 /**
+ * Header offset of `flags`: bits 0..16 are the arena's own flags, bits 16..32
+ * carry the command-protocol version declared by the host.
+ */
+#define OFF_FLAGS 12
+
+/**
+ * Header offset of the cumulative rejected-command counter (u32, written by
+ * Rust, read by the host).
+ */
+#define OFF_CMD_REJECTED 124
+
+/**
  * Body-slot offset of the sector-chunk index (48 bytes: 3 × 16 BE two's complement).
  */
 #define OFF_BODY_SECTOR_INDEX 96
@@ -134,6 +191,21 @@
  * Sentinel for [`OFF_BODY_DOMAIN_EDGE_EXP`]: the body is not inside any universe domain.
  */
 #define DOMAIN_EDGE_EXP_NONE UINT32_MAX
+
+/**
+ * Tolerance on `|‖q‖ − 1|` for a quaternion received over the command ring.
+ *
+ * The ring is untrusted cross-process input, so a quaternion that is not
+ * already unit-length is rejected instead of normalised: normalising would
+ * silently accept the protocol-v2 axis-angle form of command 8 (and turn it
+ * into an unrelated orientation).
+ */
+#define QUAT_NORM_TOLERANCE 1e-3
+
+/**
+ * Highest command number this build understands.
+ */
+#define CommandType_MAX (uint32_t)ApplyImpulseAtPoint
 
 /**
  * Archive file magic number (written little-endian as `MPSD`).
@@ -586,6 +658,94 @@
  * Copper's temperature coefficient of resistance, per kelvin.
  */
 #define RareEarthMotor_COPPER_TEMP_COEFF 3.93e-3
+
+/**
+ * Command types understood by the cosmos arena command ring.
+ *
+ * This is mps-core's [`mps_core::rapier::shared_arena::CommandType`] numbering,
+ * command for command — the two crates cannot share a definition (`mps-cosmos`
+ * must not depend on `mps-core`), so `mps-test`'s `arena_protocol_parity` guard
+ * pins every discriminant, the slot stride and the field offsets instead.
+ */
+enum CommandType
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : uint32_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+  /**
+   * `a0..a2` = force (N) at the centre of mass.
+   */
+  AddForce = 0,
+  /**
+   * `a0..a2` = torque (N·m).
+   */
+  AddTorque = 1,
+  /**
+   * `a0..a2` = linear velocity (m/s).
+   */
+  SetVelocity = 2,
+  /**
+   * `a0..a2` = position, `a3..a6` = unit quaternion `(x, y, z, w)`.  An
+   * all-zero quaternion keeps the current rotation (the v2 behaviour).
+   */
+  SetPose = 3,
+  /**
+   * `a0..a2` = impulse (N·s) at the centre of mass.
+   */
+  ApplyImpulse = 4,
+  /**
+   * `a0..a2` = angular impulse (N·m·s).
+   */
+  ApplyTorqueImpulse = 5,
+  /**
+   * Wake the body.  No arguments.
+   */
+  WakeUp = 6,
+  /**
+   * Put the body to sleep.  No arguments.
+   */
+  Sleep = 7,
+  /**
+   * `a0..a3` = unit quaternion `(x, y, z, w)`.
+   */
+  SetRotation = 8,
+  /**
+   * `a0` = gravity scale.
+   */
+  SetGravityScale = 9,
+  /**
+   * `a0` = linear damping (>= 0).
+   */
+  SetLinearDamping = 10,
+  /**
+   * `a0` = angular damping (>= 0).
+   */
+  SetAngularDamping = 11,
+  /**
+   * `a0..a2` = force (N), `a3..a5` = world-space application point.
+   */
+  AddForceAtPoint = 12,
+  /**
+   * `a0..a2` = axis scaled by the angle (magnitude = rad); a zero-length
+   * vector sets the identity rotation.
+   */
+  SetRotationAxisAngle = 13,
+  /**
+   * `a0..a2` = angular velocity (rad/s).
+   */
+  SetAngularVelocity = 14,
+  /**
+   * `a0..a2` = impulse (N·s), `a3..a5` = world-space application point.
+   */
+  ApplyImpulseAtPoint = 15,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum CommandType CommandType;
+#else
+typedef uint32_t CommandType;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
 
 /**
  * The standard hierarchy: descend this chain one scale at a time.
@@ -1174,6 +1334,22 @@ uint64_t cosmos_world_get_shared_arena_address(const struct CosmosWorld *world);
  * `world` must be a valid pointer produced by `cosmos_world_create`, or null.
  */
 uint64_t cosmos_world_get_shared_arena_size(const struct CosmosWorld *world);
+
+/**
+ * Number of shared-arena commands the drain rejected since the arena was
+ * created (0 when there is no arena).
+ *
+ * A command is rejected when the host declared the wrong command-protocol
+ * version, named a `cmd_type` this build does not know, targeted a body index
+ * that is not live, passed a non-finite argument, sent a quaternion that is not
+ * unit-length, or asked for a negative damping.  The first rejection of a step
+ * is also what `abiLastError*` reports; this counter covers the rest and is not
+ * cleared by a later successful step.
+ *
+ * # Safety
+ * `world` must be a valid pointer produced by `cosmos_world_create`, or null.
+ */
+uint32_t cosmos_world_get_shared_arena_rejected_commands(const struct CosmosWorld *world);
 
 /**
  * Get a rigid body's current position (3×f64). `out` points at a 24-byte native buffer (`Vec3`).

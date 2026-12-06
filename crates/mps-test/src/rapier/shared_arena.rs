@@ -1,12 +1,11 @@
 #[cfg(test)]
 mod tests {
-    use mps_core::rapier::error::{
-        ERR_UNSUPPORTED, last_error_clear, last_error_code, last_error_message,
-    };
+    use mps_core::rapier::error::{ERR_UNSUPPORTED, last_error_clear, last_error_code};
     use mps_core::rapier::ffi::*;
     use mps_core::rapier::shared_arena::*;
 
     // Header offsets (bytes) — must match the layout doc in shared_arena.rs
+    const OFF_FLAGS: usize = 12;
     const OFF_BODY_COUNT: usize = 32;
     const OFF_EVENT_COUNT: usize = 40;
     const OFF_CMD_WRITE: usize = 44;
@@ -17,6 +16,7 @@ mod tests {
     const OFF_CMD_RING: usize = 96;
     const OFF_EVENT_RING: usize = 104;
     const OFF_COLLIDER_SLOTS: usize = 112;
+    const OFF_CMD_REJECTED: usize = 124;
 
     #[test]
     fn arena_create_and_drop() {
@@ -112,10 +112,11 @@ mod tests {
         let cmd_ring = arena.header_u64(OFF_CMD_RING) as usize;
 
         // Java side: write a SetVelocity command into slot 0, then bump the
-        // write index at header offset 44.
+        // write index at header offset 44.  Protocol v3 slot layout:
+        // cmd_type@0, body_index@4, a0@8, a1@16, a2@24.
         unsafe {
             let slot = arena.as_ptr().cast_mut().add(cmd_ring);
-            (slot as *mut u32).write_unaligned(3); // SetVelocity
+            (slot as *mut u32).write_unaligned(2); // SetVelocity
             (slot.add(4) as *mut u32).write_unaligned(0); // body_index
             (slot.add(8) as *mut f64).write_unaligned(5.0);
             (slot.add(16) as *mut f64).write_unaligned(6.0);
@@ -125,11 +126,38 @@ mod tests {
 
         let cmds = arena.drain_commands();
         assert_eq!(cmds.len(), 1);
-        assert_eq!(cmds[0], (3, 0, 5.0, 6.0, 7.0));
+        assert_eq!(cmds[0].cmd_type, 2);
+        assert_eq!(cmds[0].body_index, 0);
+        assert_eq!(cmds[0].args[..3], [5.0, 6.0, 7.0]);
+        assert_eq!(cmds[0].kind(), Some(CommandType::SetVelocity));
 
         // Write index is reset after draining; the ring is empty again.
         assert_eq!(arena.header_u32(OFF_CMD_WRITE), 0);
         assert!(arena.drain_commands().is_empty());
+    }
+
+    /// The optional `a3..a6` tail of the 64-byte slot must be read: without it
+    /// neither a pose quaternion nor a point force could survive the round trip.
+    #[test]
+    fn command_drain_reads_the_wide_argument_tail() {
+        let arena = SharedPhysicsArena::new(8, 8, 8, 16).expect("arena creation failed");
+        let cmd_ring = arena.header_u64(OFF_CMD_RING) as usize;
+        unsafe {
+            let slot = arena.as_ptr().cast_mut().add(cmd_ring);
+            (slot as *mut u32).write_unaligned(12); // AddForceAtPoint
+            (slot.add(4) as *mut u32).write_unaligned(3); // body_index
+            for (index, value) in [1.0f64, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0].iter().enumerate() {
+                (slot.add(8 + index * 8) as *mut f64).write_unaligned(*value);
+            }
+            (arena.as_ptr().cast_mut().add(OFF_CMD_WRITE) as *mut u32).write_unaligned(1);
+        }
+
+        let cmds = arena.drain_commands();
+        assert_eq!(cmds.len(), 1);
+        assert_eq!(cmds[0].args, [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]);
+        assert_eq!(cmds[0].vec_at(0), [1.0, 2.0, 3.0]);
+        assert_eq!(cmds[0].vec_at(3), [4.0, 5.0, 6.0]);
+        assert_eq!(cmds[0].quat_at(3), [4.0, 5.0, 6.0, 7.0]);
     }
 
     /// `flush_integration_params` / `flush_force_report` must write into their
@@ -236,14 +264,18 @@ mod tests {
     // World-level integration: arena + world_step
     // -----------------------------------------------------------------------
 
+    use mps_core::rapier::collider::{
+        collider_builder_build, collider_builder_create_sphere, world_insert_collider_with_parent,
+    };
+    use mps_core::rapier::ffi::Sphere;
     use mps_core::rapier::rigid_body::{
         rigid_body_builder_build, rigid_body_builder_create,
         rigid_body_builder_set_additional_mass, rigid_body_builder_set_translation,
-        world_insert_rigid_body, world_remove_rigid_body,
+        rigid_body_get_rotation, world_insert_rigid_body, world_remove_rigid_body,
     };
     use mps_core::rapier::world::{
         world_create, world_create_shared_arena, world_destroy, world_destroy_shared_arena,
-        world_step,
+        world_get_shared_arena_rejected_commands, world_step,
     };
 
     struct ArenaView {
@@ -269,6 +301,26 @@ mod tests {
         /// Byte offset of body slot `index`.
         fn body_slot(&self, index: usize) -> usize {
             MPS_CORE_HEADER_SIZE + index * MPS_CORE_BODY_SLOT_STRIDE as usize
+        }
+        /// Declare the command-protocol version the way a host must before it
+        /// writes any command (header `flags`, bits 16..32).
+        fn declare_protocol(&self, version: u32) {
+            self.write_u32(OFF_FLAGS, version << MPS_CMD_HOST_PROTOCOL_SHIFT);
+        }
+        /// Write one command slot (protocol v3 layout) and bump the write index.
+        fn write_command(&self, slot: usize, cmd_type: u32, body_index: u32, args: &[f64]) {
+            let base =
+                self.u64_at(OFF_CMD_RING) as usize + slot * MPS_CORE_CMD_SLOT_STRIDE as usize;
+            self.write_u32(base + MPS_CORE_CMD_OFF_TYPE as usize, cmd_type);
+            self.write_u32(base + MPS_CORE_CMD_OFF_BODY as usize, body_index);
+            for (index, value) in args.iter().enumerate() {
+                self.write_f64(
+                    base + MPS_CORE_CMD_OFF_ARG0 as usize
+                        + index * MPS_CORE_CMD_ARG_STRIDE as usize,
+                    *value,
+                );
+            }
+            self.write_u32(OFF_CMD_WRITE, (slot + 1) as u32);
         }
     }
 
@@ -393,15 +445,10 @@ mod tests {
         let body = rigid_body_builder_build(builder);
         assert_ne!(world_insert_rigid_body(world, body), 0);
 
-        // Java side: write a SetVelocity(5, 6, 7) command for body 0 and bump
-        // the write index at header offset 44.
-        let cmd_ring = arena.u64_at(OFF_CMD_RING) as usize;
-        arena.write_u32(cmd_ring, 3); // SetVelocity
-        arena.write_u32(cmd_ring + 4, 0); // body_index
-        arena.write_f64(cmd_ring + 8, 5.0);
-        arena.write_f64(cmd_ring + 16, 6.0);
-        arena.write_f64(cmd_ring + 24, 7.0);
-        arena.write_u32(OFF_CMD_WRITE, 1);
+        // Java side: declare command protocol v3, then write a
+        // SetVelocity(5, 6, 7) command for body 0 and bump the write index.
+        arena.declare_protocol(MPS_CMD_PROTOCOL_VERSION);
+        arena.write_command(0, CommandType::SetVelocity as u32, 0, &[5.0, 6.0, 7.0]);
 
         world_step(world, 1.0 / 60.0);
 
@@ -425,71 +472,415 @@ mod tests {
         world_destroy(world);
     }
 
-    /// Command 12 (`AddForceAtPoint`) cannot carry its application point in a
-    /// 32-byte slot. It used to be applied at the centre of mass, which is a
-    /// silently wrong result: the host asked for a force *and* a torque and got
-    /// a pure force. The drain loop must reject it with `ERR_UNSUPPORTED` and
-    /// apply nothing, so the host can see the failure instead of trusting it.
-    #[test]
-    fn world_step_rejects_add_force_at_point_command() {
-        let world = world_create(Vec3 {
-            x: 0.0,
-            y: 0.0,
-            z: 0.0,
-        });
-        assert!(!world.is_null());
+    // -----------------------------------------------------------------------
+    // Command protocol v3: every command is applied completely, or rejected
+    // -----------------------------------------------------------------------
 
+    /// Insert a dynamic body with a real mass *and* a real inertia tensor.
+    ///
+    /// The mass comes from `set_additional_mass`; the inertia tensor comes from a
+    /// sphere collider. A collider-less body has no inertia in this fork (the
+    /// builder's `additional_mass_properties` are only merged by a collider
+    /// recompute), so a torque could never show up in its angular velocity.
+    fn insert_dynamic_body_with_inertia(world: *mut WorldHandle, x: f64, y: f64, z: f64) -> u64 {
+        let builder = rigid_body_builder_create(BodyStatus::Dynamic as u32);
+        rigid_body_builder_set_translation(builder, Vec3 { x, y, z });
+        rigid_body_builder_set_additional_mass(builder, 1.0);
+        let body = rigid_body_builder_build(builder);
+        let handle = world_insert_rigid_body(world, body);
+        assert_ne!(handle, 0);
+        let sphere_builder = collider_builder_create_sphere(Sphere {
+            center: Vec3::default(),
+            radius: 0.5,
+        });
+        assert!(!sphere_builder.is_null());
+        let collider = collider_builder_build(sphere_builder);
+        assert!(!collider.is_null());
+        assert_ne!(
+            world_insert_collider_with_parent(world, collider, handle),
+            0,
+            "the body needs a collider for a non-zero inertia"
+        );
+        handle
+    }
+
+    /// World + arena for the command tests; the arena capacity is small on
+    /// purpose, nothing here writes more than a handful of commands.
+    fn world_with_arena() -> (*mut WorldHandle, ArenaView) {
+        let world = world_create(Vec3::default());
+        assert!(!world.is_null());
         let mut addr = 0u64;
         let mut size = 0u64;
         assert_eq!(
-            world_create_shared_arena(world, 8, 8, 64, 64, &mut addr, &mut size),
+            world_create_shared_arena(world, 8, 8, 32, 32, &mut addr, &mut size),
             Bool::TRUE
         );
         let arena = ArenaView {
             ptr: addr as *mut u8,
         };
+        arena.declare_protocol(MPS_CMD_PROTOCOL_VERSION);
+        (world, arena)
+    }
 
-        let builder = rigid_body_builder_create(BodyStatus::Dynamic as u32);
-        rigid_body_builder_set_additional_mass(builder, 1.0);
-        let body = rigid_body_builder_build(builder);
-        assert_ne!(world_insert_rigid_body(world, body), 0);
+    /// `SetPose` now carries the orientation: `a3..a6` is the quaternion, so a
+    /// host asking for a pose gets that pose, not just its translation.
+    #[test]
+    fn world_step_applies_pose_quaternion() {
+        let (world, arena) = world_with_arena();
+        let body = insert_dynamic_body_with_inertia(world, 0.0, 0.0, 0.0);
+        assert_ne!(body, 0);
 
-        // Java side: write an AddForceAtPoint(100, 0, 0) command for body 0.
-        let cmd_ring = arena.u64_at(OFF_CMD_RING) as usize;
-        arena.write_u32(cmd_ring, 12); // AddForceAtPoint
-        arena.write_u32(cmd_ring + 4, 0); // body_index
-        arena.write_f64(cmd_ring + 8, 100.0);
-        arena.write_f64(cmd_ring + 16, 0.0);
-        arena.write_f64(cmd_ring + 24, 0.0);
-        arena.write_u32(OFF_CMD_WRITE, 1);
-
+        // 90 degrees about +z, plus a translation.
+        let half = std::f64::consts::FRAC_1_SQRT_2;
+        arena.write_command(
+            0,
+            CommandType::SetPose as u32,
+            0,
+            &[1.0, 2.0, 3.0, 0.0, 0.0, half, half],
+        );
         last_error_clear();
         world_step(world, 1.0 / 60.0);
 
-        // Consumed like any other command ...
-        assert_eq!(arena.u32_at(OFF_CMD_WRITE), 0, "command not consumed");
-        // ... but reported as unsupported ...
-        assert_eq!(
-            last_error_code(),
-            ERR_UNSUPPORTED,
-            "command 12 must report ERR_UNSUPPORTED"
-        );
-        let raw = last_error_message();
-        assert!(!raw.is_null(), "ERR_UNSUPPORTED must carry a message");
-        let message = unsafe { std::ffi::CStr::from_ptr(raw) }
-            .to_string_lossy()
-            .into_owned();
+        assert_eq!(last_error_code(), mps_core::rapier::error::ERR_OK);
+        let slot = arena.body_slot(0);
+        assert!((arena.f64_at(slot + 8) - 1.0).abs() < 1e-9, "pos_x");
+        assert!((arena.f64_at(slot + 16) - 2.0).abs() < 1e-9, "pos_y");
+        assert!((arena.f64_at(slot + 24) - 3.0).abs() < 1e-9, "pos_z");
+
+        let rotation = rigid_body_get_rotation(world, body);
         assert!(
-            message.contains("AddForceAtPoint"),
-            "error message must name the rejected command, got {message:?}"
+            (rotation.w - half).abs() < 1e-9,
+            "rotation.w = {} — the pose quaternion was dropped",
+            rotation.w
         );
-        // ... and nothing may have been applied: a silent centre-of-mass force
-        // would have moved the body at 100 m/s^2 for one step.
+        assert!(
+            (rotation.k - half).abs() < 1e-9,
+            "rotation.k = {} — the pose quaternion was dropped",
+            rotation.k
+        );
+
+        world_destroy_shared_arena(world);
+        world_destroy(world);
+    }
+
+    /// The all-zero quaternion is the v2-compatible "keep the current
+    /// rotation" sentinel: a host that never wrote an orientation keeps working.
+    #[test]
+    fn world_step_set_pose_with_zero_quaternion_keeps_rotation() {
+        let (world, arena) = world_with_arena();
+        let body = insert_dynamic_body_with_inertia(world, 0.0, 0.0, 0.0);
+
+        let half = std::f64::consts::FRAC_1_SQRT_2;
+        arena.write_command(
+            0,
+            CommandType::SetRotation as u32,
+            0,
+            &[0.0, 0.0, half, half],
+        );
+        world_step(world, 1.0 / 60.0);
+        let rotation = rigid_body_get_rotation(world, body);
+        assert!((rotation.k - half).abs() < 1e-9);
+
+        arena.write_command(
+            1,
+            CommandType::SetPose as u32,
+            0,
+            &[4.0, 5.0, 6.0, 0.0, 0.0, 0.0, 0.0],
+        );
+        last_error_clear();
+        world_step(world, 1.0 / 60.0);
+        assert_eq!(last_error_code(), mps_core::rapier::error::ERR_OK);
+        let rotation = rigid_body_get_rotation(world, body);
+        assert!(
+            (rotation.k - half).abs() < 1e-9,
+            "an all-zero quaternion must keep the current rotation"
+        );
+        let slot = arena.body_slot(0);
+        assert!(
+            (arena.f64_at(slot + 8) - 4.0).abs() < 1e-9,
+            "position not applied"
+        );
+
+        world_destroy_shared_arena(world);
+        world_destroy(world);
+    }
+
+    /// `SetRotation` (8) is a quaternion in protocol v3.
+    #[test]
+    fn world_step_applies_quaternion_rotation_command() {
+        let (world, arena) = world_with_arena();
+        let body = insert_dynamic_body_with_inertia(world, 0.0, 0.0, 0.0);
+        let half = std::f64::consts::FRAC_1_SQRT_2;
+        arena.write_command(
+            0,
+            CommandType::SetRotation as u32,
+            0,
+            &[half, 0.0, 0.0, half],
+        );
+        last_error_clear();
+        world_step(world, 1.0 / 60.0);
+        assert_eq!(last_error_code(), mps_core::rapier::error::ERR_OK);
+        let rotation = rigid_body_get_rotation(world, body);
+        assert!(
+            (rotation.i - half).abs() < 1e-9,
+            "rotation.i = {}",
+            rotation.i
+        );
+        assert!(
+            (rotation.w - half).abs() < 1e-9,
+            "rotation.w = {}",
+            rotation.w
+        );
+
+        world_destroy_shared_arena(world);
+        world_destroy(world);
+    }
+
+    /// The protocol-v2 axis-angle form moved to its own number (13) instead of
+    /// being reinterpreted as a quaternion.
+    #[test]
+    fn world_step_applies_axis_angle_rotation_command() {
+        let (world, arena) = world_with_arena();
+        let body = insert_dynamic_body_with_inertia(world, 0.0, 0.0, 0.0);
+        let quarter = std::f64::consts::FRAC_PI_2;
+        arena.write_command(
+            0,
+            CommandType::SetRotationAxisAngle as u32,
+            0,
+            &[0.0, 0.0, quarter],
+        );
+        last_error_clear();
+        world_step(world, 1.0 / 60.0);
+        assert_eq!(last_error_code(), mps_core::rapier::error::ERR_OK);
+        let rotation = rigid_body_get_rotation(world, body);
+        assert!(
+            (rotation.k - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-9,
+            "rotation.k = {}",
+            rotation.k
+        );
+
+        world_destroy_shared_arena(world);
+        world_destroy(world);
+    }
+
+    /// A point force is applied as a force *and* the torque it implies — the
+    /// whole reason command 12 was rejected while the slot was 32 bytes wide.
+    #[test]
+    fn world_step_applies_force_at_point() {
+        let (world, arena) = world_with_arena();
+        insert_dynamic_body_with_inertia(world, 0.0, 0.0, 0.0);
+
+        // force (0, 10, 0) applied at (1, 0, 0): torque_z = r_x * F_y = 10.
+        arena.write_command(
+            0,
+            CommandType::AddForceAtPoint as u32,
+            0,
+            &[0.0, 10.0, 0.0, 1.0, 0.0, 0.0],
+        );
+        last_error_clear();
+        world_step(world, 1.0 / 60.0);
+
+        assert_eq!(last_error_code(), mps_core::rapier::error::ERR_OK);
+        let slot = arena.body_slot(0);
+        // vel_y picks up the force ...
+        assert!(
+            arena.f64_at(slot + 40) > 1e-6,
+            "vel_y = {} — the force was not applied",
+            arena.f64_at(slot + 40)
+        );
+        // ... and angvel_z picks up the torque about the centre of mass.
+        assert!(
+            arena.f64_at(slot + 72) > 1e-6,
+            "angvel_z = {} — the application point was ignored",
+            arena.f64_at(slot + 72)
+        );
+
+        world_destroy_shared_arena(world);
+        world_destroy(world);
+    }
+
+    /// Same for the impulse form (15).
+    #[test]
+    fn world_step_applies_impulse_at_point() {
+        let (world, arena) = world_with_arena();
+        insert_dynamic_body_with_inertia(world, 0.0, 0.0, 0.0);
+
+        arena.write_command(
+            0,
+            CommandType::ApplyImpulseAtPoint as u32,
+            0,
+            &[0.0, 1.0, 0.0, 1.0, 0.0, 0.0],
+        );
+        last_error_clear();
+        world_step(world, 1.0 / 60.0);
+
+        assert_eq!(last_error_code(), mps_core::rapier::error::ERR_OK);
+        let slot = arena.body_slot(0);
+        // The impulse pushes the body along +y ...
+        assert!(
+            arena.f64_at(slot + 40) > 1e-6,
+            "vel_y = {} — the impulse was not applied",
+            arena.f64_at(slot + 40)
+        );
+        // ... and its application point turns it about +z.
+        assert!(
+            arena.f64_at(slot + 72) > 1e-6,
+            "angvel_z = {} — the application point was ignored",
+            arena.f64_at(slot + 72)
+        );
+
+        world_destroy_shared_arena(world);
+        world_destroy(world);
+    }
+
+    /// A host that never declared the protocol version gets nothing applied,
+    /// and is told why: writing v2 slots into a v3 ring would be silent
+    /// misinterpretation, not a compatibility win.
+    #[test]
+    fn world_step_rejects_undeclared_command_protocol() {
+        let world = world_create(Vec3::default());
+        assert!(!world.is_null());
+        let mut addr = 0u64;
+        let mut size = 0u64;
+        assert_eq!(
+            world_create_shared_arena(world, 8, 8, 32, 32, &mut addr, &mut size),
+            Bool::TRUE
+        );
+        let arena = ArenaView {
+            ptr: addr as *mut u8,
+        };
+        insert_dynamic_body_with_inertia(world, 0.0, 0.0, 0.0);
+
+        // No declaration: `flags` bits 16..32 stay 0.
+        arena.write_command(0, CommandType::SetVelocity as u32, 0, &[5.0, 0.0, 0.0]);
+        last_error_clear();
+        world_step(world, 1.0 / 60.0);
+
+        assert_eq!(last_error_code(), ERR_UNSUPPORTED);
+        assert_eq!(arena.u32_at(OFF_CMD_WRITE), 0, "the batch must be consumed");
+        assert_eq!(arena.u32_at(OFF_CMD_REJECTED), 1, "rejection not counted");
         let slot = arena.body_slot(0);
         assert!(
             arena.f64_at(slot + 32).abs() < 1e-12,
-            "velocity x = {} — the rejected force was applied anyway",
+            "vel_x = {} — an undeclared batch was applied anyway",
             arena.f64_at(slot + 32)
+        );
+
+        // Declaring v3 makes the very same command work.
+        arena.declare_protocol(MPS_CMD_PROTOCOL_VERSION);
+        arena.write_command(0, CommandType::SetVelocity as u32, 0, &[5.0, 0.0, 0.0]);
+        last_error_clear();
+        world_step(world, 1.0 / 60.0);
+        assert_eq!(last_error_code(), mps_core::rapier::error::ERR_OK);
+        assert!(
+            (arena.f64_at(slot + 32) - 5.0).abs() < 1e-9,
+            "vel_x not applied"
+        );
+
+        world_destroy_shared_arena(world);
+        world_destroy(world);
+    }
+
+    /// Unknown command numbers are reported instead of silently dropped.
+    #[test]
+    fn world_step_rejects_unknown_command_type() {
+        let (world, arena) = world_with_arena();
+        insert_dynamic_body_with_inertia(world, 0.0, 0.0, 0.0);
+        arena.write_command(0, 99, 0, &[1.0, 2.0, 3.0]);
+        last_error_clear();
+        world_step(world, 1.0 / 60.0);
+
+        assert_eq!(last_error_code(), ERR_UNSUPPORTED);
+        assert_eq!(arena.u32_at(OFF_CMD_REJECTED), 1);
+
+        world_destroy_shared_arena(world);
+        world_destroy(world);
+    }
+
+    /// A non-finite argument would poison the integration state permanently, so
+    /// the command is rejected rather than injected.
+    #[test]
+    fn world_step_rejects_non_finite_argument() {
+        let (world, arena) = world_with_arena();
+        insert_dynamic_body_with_inertia(world, 0.0, 0.0, 0.0);
+        arena.write_command(0, CommandType::SetVelocity as u32, 0, &[f64::NAN, 0.0, 0.0]);
+        last_error_clear();
+        world_step(world, 1.0 / 60.0);
+
+        assert_eq!(
+            last_error_code(),
+            mps_core::rapier::error::ERR_INVALID_ARGUMENT
+        );
+        assert_eq!(arena.u32_at(OFF_CMD_REJECTED), 1);
+        let slot = arena.body_slot(0);
+        assert!(arena.f64_at(slot + 32).is_finite(), "NaN reached the body");
+
+        world_destroy_shared_arena(world);
+        world_destroy(world);
+    }
+
+    /// A quaternion that is not unit-length cannot be an orientation, and an
+    /// axis-angle vector is the exact input this rule protects against.
+    #[test]
+    fn world_step_rejects_non_unit_quaternion() {
+        let (world, arena) = world_with_arena();
+        let body = insert_dynamic_body_with_inertia(world, 0.0, 0.0, 0.0);
+        // A protocol-v2 host that still writes an axis-angle vector (1.5 rad about
+        // +z) into command 8: its length is neither 0 nor 1, so it cannot be a
+        // quaternion, and normalising it would silently pick a different rotation.
+        arena.write_command(0, CommandType::SetRotation as u32, 0, &[0.0, 0.0, 1.5, 0.0]);
+        last_error_clear();
+        world_step(world, 1.0 / 60.0);
+
+        assert_eq!(
+            last_error_code(),
+            mps_core::rapier::error::ERR_INVALID_ARGUMENT
+        );
+        assert_eq!(arena.u32_at(OFF_CMD_REJECTED), 1);
+        let rotation = rigid_body_get_rotation(world, body);
+        assert!((rotation.w - 1.0).abs() < 1e-12, "rotation changed anyway");
+
+        world_destroy_shared_arena(world);
+        world_destroy(world);
+    }
+
+    /// A dead arena index is reported, not applied to whoever now sits there.
+    #[test]
+    fn world_step_rejects_command_for_dead_body_index() {
+        let (world, arena) = world_with_arena();
+        insert_dynamic_body_with_inertia(world, 0.0, 0.0, 0.0);
+        arena.write_command(0, CommandType::SetVelocity as u32, 7, &[5.0, 0.0, 0.0]);
+        last_error_clear();
+        world_step(world, 1.0 / 60.0);
+
+        assert_eq!(last_error_code(), mps_core::rapier::error::ERR_NOT_FOUND);
+        assert_eq!(arena.u32_at(OFF_CMD_REJECTED), 1);
+        let slot = arena.body_slot(0);
+        assert!(
+            arena.f64_at(slot + 32).abs() < 1e-12,
+            "wrong body was written"
+        );
+
+        world_destroy_shared_arena(world);
+        world_destroy(world);
+    }
+
+    /// The rejection counter is reachable through the C ABI, so a host can watch
+    /// it without inspecting the error slot after every step.
+    #[test]
+    fn rejected_command_counter_is_exposed_through_the_abi() {
+        let (world, arena) = world_with_arena();
+        insert_dynamic_body_with_inertia(world, 0.0, 0.0, 0.0);
+        assert_eq!(world_get_shared_arena_rejected_commands(world), 0);
+
+        arena.write_command(0, 99, 0, &[0.0, 0.0, 0.0]);
+        arena.write_command(1, 98, 0, &[0.0, 0.0, 0.0]);
+        world_step(world, 1.0 / 60.0);
+
+        assert_eq!(
+            world_get_shared_arena_rejected_commands(world),
+            2,
+            "both unknown commands must be counted"
         );
 
         world_destroy_shared_arena(world);

@@ -100,6 +100,132 @@ from treating a deformed pose as the rest pose when it rebuilds a mirror.
       split by crate, then by purpose, then by domain, and the crate root re-exports every
       leaf so `mps::<entry>` keeps resolving while the exported symbols stay untouched.
 
+# Shared-arena command protocol v3 (landed 2026-12-06)
+
+One command ring, one numbering, one slot layout, and no silent drops. Before
+this change the two arenas disagreed: `mps-core` numbered
+`SetPose=2 / SetVelocity=3 / SetRotation=8` with a 32-byte slot
+(`cmd@0 u32, body@4 u32, a0..a2@8/16/24`), `mps-cosmos` numbered
+`SetVelocity=2 / SetPose=8 / SetRotation=7` with a 40-byte slot
+(`cmd@0, body@8, a0..a2@16/24/32`), while the cosmos doc claimed it "matched the
+mps-core subset". A host that wrote one arena's commands into the other executed
+a different command in silence. On top of that, every command was limited to
+three `f64`, so `SetPose` kept the old rotation, `SetRotation` reinterpreted a
+quaternion as axis-angle, and `AddForceAtPoint` had to be rejected outright.
+
+Decisions (2026-12-06, all as recommended):
+
+- [x] D-A strict host handshake: `flags@12` bits 16..32 must carry the
+      command-protocol version, otherwise the whole batch is rejected as
+      `ERR_UNSUPPORTED`. A stale host now fails loudly instead of writing garbage.
+- [x] D-B a rejected command never changes the step's return value: `world_step`
+      still reports `TRUE` (the step did run) and the rejections are counted in
+      the header word at offset 124, readable through
+      `world_get_shared_arena_rejected_commands` /
+      `cosmos_world_get_shared_arena_rejected_commands`.
+- [x] D-C command 8 is the quaternion; the protocol-v2 axis-angle meaning moved to
+      command 13, so a v2 writer is rejected with a message naming 13 instead of
+      being reinterpreted.
+- [x] D-D `SetAngularVelocity` (14) and `ApplyImpulseAtPoint` (15) landed in the
+      same version, so there is no second bump.
+- [x] D-E the canonical enum stays duplicated (one copy per crate) with
+      `mps-test/src/cosmos/arena_protocol_parity.rs` as the guard: `mps-cosmos`
+      must not depend on `mps-core`, and `mps-formula` must not carry an arena
+      protocol.
+
+
+## Target wire format (command protocol v3)
+
+Slot = 64 bytes; the first 32 bytes are byte-identical to core v2, so a host that
+reads `cmd_slot_stride` from the header keeps working for the vec3 commands:
+
+```text
+ 0  4  cmd_type   (u32)
+ 4  4  body_index (u32)
+ 8  8  a0 (f64)
+16  8  a1 (f64)
+24  8  a2 (f64)
+32  8  a3 (f64)
+40  8  a4 (f64)
+48  8  a5 (f64)
+56  8  a6 (f64)
+```
+
+| cmd | name | args | notes |
+| --- | --- | --- | --- |
+| 0 | AddForce | a0..a2 force (COM) | unchanged |
+| 1 | AddTorque | a0..a2 torque | unchanged |
+| 2 | SetVelocity | a0..a2 linvel | unchanged number (cosmos 2 was SetPose) |
+| 3 | SetPose | a0..a2 pos, a3..a6 quat (x,y,z,w) | all-zero quat = keep rotation (v2 behaviour) |
+| 4 | ApplyImpulse | a0..a2 (COM) | unchanged |
+| 5 | ApplyTorqueImpulse | a0..a2 | unchanged |
+| 6 | WakeUp | - | unchanged |
+| 7 | Sleep | - | unchanged |
+| 8 | SetRotation | a0..a3 unit quat | v2 core meaning was axis-angle, now a hard error pointing at 13 |
+| 9 | SetGravityScale | a0 | unchanged |
+| 10 | SetLinearDamping | a0 | unchanged |
+| 11 | SetAngularDamping | a0 | unchanged |
+| 12 | AddForceAtPoint | a0..a2 force, a3..a5 point (world) | supported again |
+| 13 | SetRotationAxisAngle | a0..a2 axis*angle | old core 8 / cosmos 7 semantics, magnitude ~ 0 = identity |
+| 14 | SetAngularVelocity | a0..a2 angvel | fills the missing angular-velocity ingress |
+
+Error discipline: unknown `cmd_type`, out-of-range or stale `body_index`, non-finite
+arg, non-unit quaternion (except the command-3 "keep" sentinel) and negative damping
+all set an error and skip the command; nothing is applied silently. One rejected
+command per step is named in the error slot, all of them are counted.
+
+## Phases (each independently buildable, committable and revertible)
+
+- [x] P0 docs only, no ABI change: `shared_arena/mod.rs` header block (the
+      `commandSetPose(bodyIndex, x, y, z, qw, qx, qy, qz)` example promised seven
+      `f64` that the 32-byte slot could not carry), the `CommandSlot` layout block,
+      `world.rs`'s false "rest packed into user_data" comment, cosmos's
+      "matches the mps-core subset" claim, `xtask/verify.rs`'s 32-vs-40 note, and
+      the dead `docs/cosmos-arena.md` reference in `arena.rs`.
+- [x] P1 the breaking version: core slot 32 -> 64 plus `MPS_ARENA_VERSION` 2 -> 3,
+      cosmos slot 40 -> 64 with `body_index` moving 8 -> 4 plus `ARENA_VERSION`
+      3 -> 4, unified `CommandType`, `mps-ffm::ABI_VERSION` 3 -> 4, one drain shape
+      in both crates, `AddForceAtPoint` implemented, `SetPose`/`SetRotation`
+      carrying quaternions, and the cross-crate parity guard in `mps-test`.
+- [x] P2 error discipline: the reserved header word `u32@124` is now the rejected
+      -command counter, `world_get_shared_arena_rejected_commands` and
+      `cosmos_world_get_shared_arena_rejected_commands` expose it, and every silent
+      path (unknown kind, dead index, non-finite argument, non-unit quaternion,
+      negative damping) sets an error code instead.
+- [x] P3 additive commands 14 (`SetAngularVelocity`) and 15
+      (`ApplyImpulseAtPoint`) landed inside the same version.
+- [x] P4 host contract section: the module docs state the slot geometry, the
+      handshake, the offsets a host must read from the header and the rejection
+      rules; the change record carries the same contract.
+- [ ] Residual: JNI entries for the two new counters (the C ABI is the only
+      surface today, as for the pipeline exports), and a web page subsection — the
+      page is `.rs` + Fluent text, and the repository file-format rule forbids
+      editing `.ftl` without an explicit exception.
+
+
+## Files touched
+
+- `crates/mps-core/src/rapier/shared_arena/{layout,mod,ring}.rs`, `rapier/world.rs`
+- `crates/mps-cosmos/src/{arena,world}.rs`
+- `crates/mps-ffm/src/lib.rs` (`ABI_VERSION`)
+- `crates/mps-test/src/{rapier/shared_arena,cosmos/arena,cosmos/ffi,cosmos/hohmann_transfer_validation,ffm/arena_compat,ffm/version_consistency}.rs`
+- generated: `crates/mps-core/include/rigid_body.h`, `crates/mps-cosmos/include/cosmos.h`,
+  `crates/mps-web/src/metrics.rs` (via `cargo xtask verify headers` / `dump-metrics`,
+  never by hand)
+
+## Risks
+
+- Ring memory doubles: 1e6 commands x 64 B = 64 MiB against the existing 256 MiB
+  total cap; the cap already refuses the largest combinations, so the docs and the
+  capacity examples have to state the per-slot cost.
+- A host that hard-codes the stride or the old numbering is a real break. The
+  version field, the `flags@12` handshake and a loud `ERR_UNSUPPORTED` are the only
+  honest answer; silent reinterpretation is not.
+- `SetRotation` (8) is a semantic change, not only a layout change; hosts get
+  `ERR_INVALID_ARGUMENT` with a pointer to 13.
+- Test count changes, so `dump-metrics` must run and be committed.
+- No overlap with y103c (rapier submodule), so the two can land in either order.
+
 # Plans
 
 ## Completed

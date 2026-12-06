@@ -1,0 +1,160 @@
+//! Command-protocol parity between the two shared arenas.
+//!
+//! `mps-cosmos` must not depend on `mps-core` (strict one-way dependency), and
+//! `mps-formula` must not carry an arena protocol, so the command table exists
+//! twice: once in `mps-core`'s `shared_arena::layout`, once in `mps-cosmos`'s
+//! `arena`. This module is the guard that keeps the two definitions identical.
+//!
+//! The reason it has to be a guard and not just documentation: the same host
+//! writer is supposed to drive either arena. Two numberings that drift apart do
+//! not fail — they execute a *different* command, silently. That is exactly how
+//! the pre-v3 state behaved (`SetPose` = 2 in mps-core, `SetVelocity` = 2 in
+//! mps-cosmos).
+
+#![cfg(test)]
+
+use mps_core::rapier::shared_arena as core;
+use mps_cosmos::arena as cos;
+
+/// Every command number, by name, in both crates.
+#[test]
+fn command_numbering_matches() {
+    macro_rules! same {
+        ($($variant:ident),* $(,)?) => {$(
+            assert_eq!(
+                core::CommandType::$variant as u32,
+                cos::CommandType::$variant as u32,
+                concat!(
+                    "command ", stringify!($variant),
+                    " has a different number in mps-core and mps-cosmos; one host writer \
+                     would then execute a different command depending on the arena"
+                )
+            );
+        )*};
+    }
+    same!(
+        AddForce,
+        AddTorque,
+        SetVelocity,
+        SetPose,
+        ApplyImpulse,
+        ApplyTorqueImpulse,
+        WakeUp,
+        Sleep,
+        SetRotation,
+        SetGravityScale,
+        SetLinearDamping,
+        SetAngularDamping,
+        AddForceAtPoint,
+        SetRotationAxisAngle,
+        SetAngularVelocity,
+        ApplyImpulseAtPoint,
+    );
+    assert_eq!(core::CommandType::MAX, cos::CommandType::MAX);
+    assert_eq!(core::CommandType::MAX, 15);
+}
+
+/// Slot geometry: the bytes a host writes must land on the same field in both
+/// arenas, otherwise a v3 slot written for one ring is misead by the other.
+#[test]
+fn slot_geometry_matches() {
+    assert_eq!(
+        core::MPS_CORE_CMD_SLOT_STRIDE,
+        cos::MPS_COSMOS_CMD_SLOT_STRIDE
+    );
+    assert_eq!(core::MPS_CORE_CMD_SLOT_STRIDE, 64);
+    assert_eq!(core::MPS_CORE_CMD_OFF_TYPE, cos::MPS_COSMOS_CMD_OFF_TYPE);
+    assert_eq!(core::MPS_CORE_CMD_OFF_BODY, cos::MPS_COSMOS_CMD_OFF_BODY);
+    assert_eq!(core::MPS_CORE_CMD_OFF_ARG0, cos::MPS_COSMOS_CMD_OFF_ARG0);
+    assert_eq!(
+        core::MPS_CORE_CMD_ARG_STRIDE,
+        cos::MPS_COSMOS_CMD_ARG_STRIDE
+    );
+    assert_eq!(core::MPS_CORE_CMD_ARG_COUNT, cos::MPS_COSMOS_CMD_ARG_COUNT);
+    // The header record is 128 bytes in both arenas, so an offset-only
+    // difference would be a silent ABI split as well.
+    assert_eq!(core::MPS_CORE_HEADER_SIZE, cos::MPS_COSMOS_HEADER_SIZE);
+}
+
+/// The handshake a host performs before writing its first command.
+#[test]
+fn protocol_declaration_matches() {
+    assert_eq!(
+        core::MPS_CMD_PROTOCOL_VERSION,
+        cos::MPS_COSMOS_CMD_PROTOCOL_VERSION
+    );
+    assert_eq!(
+        core::MPS_CMD_HOST_PROTOCOL_SHIFT,
+        cos::MPS_COSMOS_CMD_HOST_PROTOCOL_SHIFT
+    );
+    assert_eq!(core::MPS_CMD_PROTOCOL_VERSION, 3);
+    // Both headers keep the declaration in the `flags` word at offset 12 and the
+    // rejected-command counter at offset 124.
+    assert_eq!(core::MPS_CORE_CMD_REJECTED_OFFSET, 124);
+    assert_eq!(cos::OFF_CMD_REJECTED, 124);
+    assert_eq!(cos::OFF_FLAGS, 12);
+}
+
+/// Argument arity per command, so "carries a quaternion" cannot drift apart.
+#[test]
+fn argument_arities_match() {
+    macro_rules! arity {
+        ($($variant:ident => $count:expr),* $(,)?) => {$(
+            assert_eq!(
+                core::CommandType::$variant.arg_count(),
+                cos::CommandType::$variant.arg_count(),
+                concat!("argument count mismatch for ", stringify!($variant))
+            );
+            assert_eq!(
+                core::CommandType::$variant.arg_count(),
+                $count,
+                concat!("pinned argument count changed for ", stringify!($variant))
+            );
+        )*};
+    }
+    arity!(
+        AddForce => 3,
+        AddTorque => 3,
+        SetVelocity => 3,
+        SetPose => 7,
+        ApplyImpulse => 3,
+        ApplyTorqueImpulse => 3,
+        WakeUp => 0,
+        Sleep => 0,
+        SetRotation => 4,
+        SetGravityScale => 1,
+        SetLinearDamping => 1,
+        SetAngularDamping => 1,
+        AddForceAtPoint => 6,
+        SetRotationAxisAngle => 3,
+        SetAngularVelocity => 3,
+        ApplyImpulseAtPoint => 6,
+    );
+}
+
+/// The command table is closed: an unknown number is decodable as `None` in both
+/// crates, which is what turns "unknown command" into an error instead of a
+/// silent `_ => {}`.
+#[test]
+fn the_command_table_is_closed() {
+    for value in 0..=core::CommandType::MAX {
+        assert!(
+            core::CommandType::from_wire(value).is_some(),
+            "mps-core is missing command {value}"
+        );
+        assert!(
+            cos::CommandType::from_wire(value).is_some(),
+            "mps-cosmos is missing command {value}"
+        );
+    }
+    let beyond = core::CommandType::MAX + 1;
+    assert!(core::CommandType::from_wire(beyond).is_none());
+    assert!(cos::CommandType::from_wire(beyond).is_none());
+}
+
+/// The quaternion tolerance is the boundary between "a rotation" and "an
+/// axis-angle vector someone wrote into the rotation slot"; it must not differ.
+#[test]
+fn quaternion_tolerance_matches() {
+    assert_eq!(core::QUAT_NORM_TOLERANCE, cos::QUAT_NORM_TOLERANCE);
+}

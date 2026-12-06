@@ -594,8 +594,6 @@ impl WorldStore {
     }
 }
 
-/// Atomic write: a `.tmp` file in the same directory + `rename`.
-
 /// Encode a world archive.
 ///
 /// Returns `InvalidData` when the archive contains a source this format cannot

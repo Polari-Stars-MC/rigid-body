@@ -22,35 +22,7 @@ pub const SCIENTIST: ScientistRecord = ScientistRecord {
 /// Formulas attributed to this scientist (kept here as `pub use` forwards or as the
 /// single implementation when no topical module owns the law yet).
 pub mod formulas {
-    /// PID step-size controller for adaptive integration.
-    ///
-    /// Based on the Gustafsson/Söderlind algorithm used in ODE solvers like
-    /// DOPRI8 and CVODE.
-    ///
-    /// Given the current step size `dt`, the local error estimate `err`,
-    /// and the desired tolerance `tol`, returns a recommended `dt_next`.
-    ///
-    /// The PID gains `kI`, `kP`, `kD` are pre-tuned for orbital mechanics:
-    ///   kI = 0.3/order, kP = 0.6/order, kD = 0.0/order
-    pub fn adaptive_step_size(dt: f64, err: f64, tolerance: f64, order: u32) -> f64 {
-        if err <= 0.0 || tolerance <= 0.0 {
-            return dt;
-        }
-
-        // Safety factors
-        let safety = 0.9;
-        let min_scale = 0.2;
-        let max_scale = 5.0;
-
-        let ord = order as f64;
-
-        // Classic step-size controller: dt_new = safety · dt · (tol/err)^{1/(order+1)}
-        let scale = safety * (tolerance / err).powf(1.0 / (ord + 1.0));
-        let scale = scale.clamp(min_scale, max_scale);
-
-        dt * scale
-    }
-
+    pub use crate::integrators::adaptive_step_size;
     /// Check if the current step size is adequate for the error tolerance.
     ///
     /// Returns `true` if the step should be accepted.

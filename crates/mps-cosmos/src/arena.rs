@@ -45,7 +45,12 @@ pub const MPS_COSMOS_ARENA_MAGIC: u64 = 0x434F534D_4152454E;
 /// no longer clashes with the same-named macro in mps-core's `rigid_body.h` (that side was renamed to `MPS_ARENA_VERSION`), so
 /// a host can include both headers without triggering a macro redefinition. The Rust-side constant name stays
 /// `ARENA_VERSION` as it was (existing users such as mps-test are unaffected).
-pub const ARENA_VERSION: u32 = 3;
+///
+/// v4 unified the command ring with mps-core's command protocol v3: the command
+/// slot widened from 40 to 64 bytes and `body_index` moved from offset 8 to 4,
+/// so a command written by the same host code means the same thing in either
+/// arena.
+pub const ARENA_VERSION: u32 = 4;
 
 /// The **two-level block** a rigid body belongs to (sector + domain), written into the body slot in one go by
 /// [`SharedArena::flush_all_bodies_with_chunks`].
@@ -114,8 +119,29 @@ impl ChunkRef<'_> {
 /// planet frame (far deeper than a sector), so what is recorded here is the **nearest** ancestor of that level, not its own frame.
 ///
 pub const MPS_COSMOS_BODY_SLOT_STRIDE: u32 = 256;
-/// Command slot stride — 5 × u64 (cmd_type, body_index, a0, a1, a2).
-pub const MPS_COSMOS_CMD_SLOT_STRIDE: u32 = 40;
+/// Command slot stride — command protocol v3: 64 bytes, the same field offsets
+/// as mps-core's command ring (`cmd_type@0`, `body_index@4`, `a0..a6@8..64`).
+pub const MPS_COSMOS_CMD_SLOT_STRIDE: u32 = 64;
+
+/// Byte offset of the `cmd_type` field inside a command slot.
+pub const MPS_COSMOS_CMD_OFF_TYPE: u32 = 0;
+/// Byte offset of the `body_index` field inside a command slot.
+pub const MPS_COSMOS_CMD_OFF_BODY: u32 = 4;
+/// Byte offset of `a0`, the first `f64` argument, inside a command slot.
+pub const MPS_COSMOS_CMD_OFF_ARG0: u32 = 8;
+/// Distance between two consecutive `f64` arguments inside a command slot.
+pub const MPS_COSMOS_CMD_ARG_STRIDE: u32 = 8;
+/// Number of `f64` arguments a command slot carries.
+pub const MPS_COSMOS_CMD_ARG_COUNT: u32 = 7;
+
+/// Command-protocol version this build speaks (shared with mps-core).
+///
+/// The host declares the version it speaks in header `flags`, shifted left by
+/// [`MPS_COSMOS_CMD_HOST_PROTOCOL_SHIFT`]; the drain rejects every command with
+/// `ERR_UNSUPPORTED` when the declaration is missing or differs.
+pub const MPS_COSMOS_CMD_PROTOCOL_VERSION: u32 = 3;
+/// Bit offset of the host's protocol declaration inside the header `flags` field.
+pub const MPS_COSMOS_CMD_HOST_PROTOCOL_SHIFT: u32 = 16;
 
 /// Header size in bytes.
 pub const MPS_COSMOS_HEADER_SIZE: usize = 128;
@@ -130,13 +156,21 @@ pub const MPS_COSMOS_MAX_ARENA_TOTAL_BYTES: usize = 256 * 1024 * 1024;
 // Header offset table (bytes) — stable ABI, mirrored by the Java side and the
 // round-trip tests in `mps-test`.  The full map (including the placeholder
 // collider/event fields this arena deliberately keeps at zero) is written down
-// in `docs/cosmos-arena.md`.
+// in this module's header comment and in `mps-core`'s `shared_arena` module
+// docs, which describe the same 128-byte header.
 pub const OFF_BODY_COUNT: usize = 32; // u32: bodies flushed last step
 pub const OFF_CMD_WRITE: usize = 44; // u32: SPSC ring write index (Java → Rust)
 pub const OFF_BODY_SLOT_BASE: usize = MPS_COSMOS_HEADER_SIZE; // body slots start here
 /// Header offset (u64) storing the command-ring base offset (dynamic: depends on
 /// max_bodies).  Read this at map time instead of recomputing the layout.
 pub const OFF_CMD_RING: usize = 96;
+
+/// Header offset of `flags`: bits 0..16 are the arena's own flags, bits 16..32
+/// carry the command-protocol version declared by the host.
+pub const OFF_FLAGS: usize = 12;
+/// Header offset of the cumulative rejected-command counter (u32, written by
+/// Rust, read by the host).
+pub const OFF_CMD_REJECTED: usize = 124;
 
 // Internal offsets (private to the module).
 pub(super) const OFF_BODY_HANDLE_MAP: usize = 64;
@@ -300,6 +334,44 @@ impl SharedArena {
     pub(super) fn set_header_u32(&self, offset: usize, value: u32) {
         debug_assert_eq!(offset % std::mem::align_of::<AtomicU32>(), 0);
         unsafe { (&*(self.ptr.add(offset) as *const AtomicU32)).store(value, Ordering::Release) }
+    }
+
+    /// Add `by` to a diagnostic counter in the header and return the new value.
+    ///
+    /// `Relaxed` matches the event-drop style tallies: the host reads this after
+    /// the step, it is not a synchronisation edge.
+    pub(super) fn bump_header_u32(&self, offset: usize, by: u32) -> u32 {
+        debug_assert_eq!(offset % std::mem::align_of::<AtomicU32>(), 0);
+        unsafe {
+            (&*(self.ptr.add(offset) as *const AtomicU32)).fetch_add(by, Ordering::Relaxed) + by
+        }
+    }
+
+    /// The command-protocol version the host declared in header `flags`.
+    ///
+    /// `0` means "the host never declared one".  See
+    /// [`MPS_COSMOS_CMD_PROTOCOL_VERSION`].
+    pub fn host_protocol(&self) -> u32 {
+        self.header_u32(OFF_FLAGS) >> MPS_COSMOS_CMD_HOST_PROTOCOL_SHIFT
+    }
+
+    /// Commands the drain rejected since the arena was created.
+    ///
+    /// A rejected command is also reported through the error slot, but only the
+    /// first one of a step names a message; this counter covers the rest and is
+    /// not cleared by a later successful step.
+    pub fn rejected_commands(&self) -> u32 {
+        self.header_u32(OFF_CMD_REJECTED)
+    }
+
+    /// Number of commands the host has written and not yet had drained.
+    pub fn pending_command_count(&self) -> u32 {
+        self.header_u32(OFF_CMD_WRITE)
+    }
+
+    /// Account for one rejected command.
+    pub(super) fn note_rejected_command(&self) {
+        self.bump_header_u32(OFF_CMD_REJECTED, 1);
     }
 
     /// Pointer to a body slot.
@@ -552,24 +624,39 @@ impl SharedArena {
 
     /// Drain all pending commands from the command ring.
     ///
-    /// Returns `Vec<(cmd_type, body_index, arg0, arg1, arg2)>`.  Called at the
-    /// top of `step`.  Clamps to `max_commands` so a broken producer cannot
-    /// read past the ring; resets `cmd_write` to 0 after draining.
-    pub fn drain_commands(&self) -> Vec<(u32, u32, f64, f64, f64)> {
+    /// Returns the decoded [`Command`] list.  Called at the top of `step`.
+    /// Clamps to `max_commands` so a broken producer cannot read past the ring;
+    /// resets `cmd_write` to 0 after draining.
+    pub fn drain_commands(&self) -> Vec<Command> {
         let mut commands = Vec::new();
-        let write = self.header_u32(44).min(self.max_commands);
+        let write = self.header_u32(OFF_CMD_WRITE).min(self.max_commands);
         for read in 0..write {
             let slot = self.cmd_slot_ptr(read);
-            // Command slot layout (identical to `write_command` / the Java side): 5 × u64 -
-            // [cmd_type@0, body_index@8, a0@16, a1@24, a2@32].
-            let cmd_type = unsafe { (slot as *const u32).read_unaligned() };
-            let body_index = unsafe { (slot.add(8) as *const u32).read_unaligned() };
-            let arg0 = unsafe { (slot.add(16) as *const f64).read_unaligned() };
-            let arg1 = unsafe { (slot.add(24) as *const f64).read_unaligned() };
-            let arg2 = unsafe { (slot.add(32) as *const f64).read_unaligned() };
-            commands.push((cmd_type, body_index, arg0, arg1, arg2));
+            // Command slot layout (command protocol v3, shared with mps-core):
+            // [cmd_type@0 u32, body_index@4 u32, a0..a6@8..64 f64].
+            let cmd_type = unsafe {
+                (slot.add(MPS_COSMOS_CMD_OFF_TYPE as usize) as *const u32).read_unaligned()
+            };
+            let body_index = unsafe {
+                (slot.add(MPS_COSMOS_CMD_OFF_BODY as usize) as *const u32).read_unaligned()
+            };
+            let mut args = [0.0f64; MPS_COSMOS_CMD_ARG_COUNT as usize];
+            for (index, arg) in args.iter_mut().enumerate() {
+                *arg = unsafe {
+                    (slot.add(
+                        MPS_COSMOS_CMD_OFF_ARG0 as usize
+                            + index * MPS_COSMOS_CMD_ARG_STRIDE as usize,
+                    ) as *const f64)
+                        .read_unaligned()
+                };
+            }
+            commands.push(Command {
+                cmd_type,
+                body_index,
+                args,
+            });
         }
-        self.set_header_u32(44, 0);
+        self.set_header_u32(OFF_CMD_WRITE, 0);
         commands
     }
 }
@@ -587,34 +674,139 @@ impl Drop for SharedArena {
     }
 }
 
-/// Command types understood by the cosmos arena command ring.  Matches the
-/// mps-core `CommandType` subset that makes sense for the space sim (forces,
-/// torques, velocities, poses, impulses — no collider/event commands).
+/// One drained command from the cosmos command ring.
+///
+/// The wire format is mps-core's command protocol v3: the same 64-byte slot, the
+/// same numbering and the same argument layout, so one host writer works against
+/// either arena.  `mps-test`'s parity guard fails when the two definitions drift.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Command {
+    /// Raw `cmd_type` field; kept raw so an unknown command can be reported
+    /// instead of being swallowed by a `match` with a catch-all arm.
+    pub cmd_type: u32,
+    /// Arena index of the target body.
+    pub body_index: u32,
+    /// `a0..a6` in wire order.
+    pub args: [f64; MPS_COSMOS_CMD_ARG_COUNT as usize],
+}
+
+impl Command {
+    /// `a<offset>..a<offset+2>` as a vector.
+    pub fn vec_at(&self, offset: usize) -> [f64; 3] {
+        [
+            self.args[offset],
+            self.args[offset + 1],
+            self.args[offset + 2],
+        ]
+    }
+
+    /// `a<offset>..a<offset+3>` as `(x, y, z, w)`.
+    pub fn quat_at(&self, offset: usize) -> [f64; 4] {
+        [
+            self.args[offset],
+            self.args[offset + 1],
+            self.args[offset + 2],
+            self.args[offset + 3],
+        ]
+    }
+
+    /// Decode the command type, or `None` for a number this build does not know.
+    pub fn kind(&self) -> Option<CommandType> {
+        CommandType::from_wire(self.cmd_type)
+    }
+}
+
+/// Command types understood by the cosmos arena command ring.
+///
+/// This is mps-core's [`mps_core::rapier::shared_arena::CommandType`] numbering,
+/// command for command — the two crates cannot share a definition (`mps-cosmos`
+/// must not depend on `mps-core`), so `mps-test`'s `arena_protocol_parity` guard
+/// pins every discriminant, the slot stride and the field offsets instead.
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CommandType {
-    /// `a0..a2` = force (N) at COM.
+    /// `a0..a2` = force (N) at the centre of mass.
     AddForce = 0,
     /// `a0..a2` = torque (N·m).
     AddTorque = 1,
     /// `a0..a2` = linear velocity (m/s).
     SetVelocity = 2,
-    /// `a0..a2` = impulse (N·s) at COM.
-    ApplyImpulse = 3,
+    /// `a0..a2` = position, `a3..a6` = unit quaternion `(x, y, z, w)`.  An
+    /// all-zero quaternion keeps the current rotation (the v2 behaviour).
+    SetPose = 3,
+    /// `a0..a2` = impulse (N·s) at the centre of mass.
+    ApplyImpulse = 4,
     /// `a0..a2` = angular impulse (N·m·s).
-    ApplyTorqueImpulse = 4,
-    /// wake the body.
-    WakeUp = 5,
-    /// put the body to sleep.
-    Sleep = 6,
-    /// `a0..a2` = axis·angle vector (magnitude = angle rad).
-    SetRotation = 7,
-    /// `a0..a2` = position; rotation kept.
-    SetPose = 8,
+    ApplyTorqueImpulse = 5,
+    /// Wake the body.  No arguments.
+    WakeUp = 6,
+    /// Put the body to sleep.  No arguments.
+    Sleep = 7,
+    /// `a0..a3` = unit quaternion `(x, y, z, w)`.
+    SetRotation = 8,
     /// `a0` = gravity scale.
     SetGravityScale = 9,
-    /// `a0` = linear damping.
+    /// `a0` = linear damping (>= 0).
     SetLinearDamping = 10,
-    /// `a0` = angular damping.
+    /// `a0` = angular damping (>= 0).
     SetAngularDamping = 11,
+    /// `a0..a2` = force (N), `a3..a5` = world-space application point.
+    AddForceAtPoint = 12,
+    /// `a0..a2` = axis scaled by the angle (magnitude = rad); a zero-length
+    /// vector sets the identity rotation.
+    SetRotationAxisAngle = 13,
+    /// `a0..a2` = angular velocity (rad/s).
+    SetAngularVelocity = 14,
+    /// `a0..a2` = impulse (N·s), `a3..a5` = world-space application point.
+    ApplyImpulseAtPoint = 15,
 }
+
+impl CommandType {
+    /// Highest command number this build understands.
+    pub const MAX: u32 = CommandType::ApplyImpulseAtPoint as u32;
+
+    /// Decode a raw `cmd_type` field.
+    pub const fn from_wire(value: u32) -> Option<Self> {
+        Some(match value {
+            0 => CommandType::AddForce,
+            1 => CommandType::AddTorque,
+            2 => CommandType::SetVelocity,
+            3 => CommandType::SetPose,
+            4 => CommandType::ApplyImpulse,
+            5 => CommandType::ApplyTorqueImpulse,
+            6 => CommandType::WakeUp,
+            7 => CommandType::Sleep,
+            8 => CommandType::SetRotation,
+            9 => CommandType::SetGravityScale,
+            10 => CommandType::SetLinearDamping,
+            11 => CommandType::SetAngularDamping,
+            12 => CommandType::AddForceAtPoint,
+            13 => CommandType::SetRotationAxisAngle,
+            14 => CommandType::SetAngularVelocity,
+            15 => CommandType::ApplyImpulseAtPoint,
+            _ => return None,
+        })
+    }
+
+    /// Number of `f64` arguments this command consumes.
+    pub const fn arg_count(self) -> usize {
+        match self {
+            CommandType::WakeUp | CommandType::Sleep => 0,
+            CommandType::SetGravityScale
+            | CommandType::SetLinearDamping
+            | CommandType::SetAngularDamping => 1,
+            CommandType::SetRotation => 4,
+            CommandType::SetPose => 7,
+            CommandType::AddForceAtPoint | CommandType::ApplyImpulseAtPoint => 6,
+            _ => 3,
+        }
+    }
+}
+
+/// Tolerance on `|‖q‖ − 1|` for a quaternion received over the command ring.
+///
+/// The ring is untrusted cross-process input, so a quaternion that is not
+/// already unit-length is rejected instead of normalised: normalising would
+/// silently accept the protocol-v2 axis-angle form of command 8 (and turn it
+/// into an unrelated orientation).
+pub const QUAT_NORM_TOLERANCE: f64 = 1e-3;

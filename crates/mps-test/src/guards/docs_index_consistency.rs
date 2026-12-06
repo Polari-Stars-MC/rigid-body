@@ -43,6 +43,7 @@
 
 #[cfg(test)]
 mod tests {
+    use crate::fixture_paths::project_root;
     use std::collections::{BTreeMap, BTreeSet, VecDeque};
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -53,16 +54,6 @@ mod tests {
     const DOC_ROOT: &str = "devlog";
     /// The index every other page must be reachable from.
     const DOC_ENTRY: &str = "devlog/main.md";
-
-    /// Project root, resolved from `crates/mps-test`.
-    fn project_root() -> PathBuf {
-        let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        manifest
-            .parent()
-            .and_then(|p| p.parent())
-            .expect("crates/mps-test has two ancestors")
-            .to_path_buf()
-    }
 
     /// Collect every `*.md` under `dir`, recursively.
     fn collect_md(dir: &Path, out: &mut Vec<PathBuf>) {

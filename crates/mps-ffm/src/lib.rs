@@ -39,7 +39,14 @@ use mps_core::rapier::ffi::Bool;
 ///   from 6 to 7, and the Cosmos arena slot stride went from 160 to 256. A host
 ///   that hard-codes the old level numbers or slot offsets must be rebuilt —
 ///   which is exactly what the version bump is for.
-pub const ABI_VERSION: u32 = 3;
+/// - **v4** **breaking**: command protocol v3. The shared command ring of both
+///   arenas widened its slot from 32 (core) / 40 (cosmos) bytes to a single
+///   64-byte layout with `body_index` at offset 4 and `a0..a6` at 8..64, the
+///   command numbering was unified, `SetPose`/`SetRotation` carry a quaternion,
+///   `AddForceAtPoint` is applied instead of rejected, and a host must declare
+///   the protocol version in header `flags` bits 16..32 or every command is
+///   rejected.
+pub const ABI_VERSION: u32 = 4;
 
 #[unsafe(no_mangle)]
 pub extern "C" fn abi_version() -> u32 {

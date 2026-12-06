@@ -23,46 +23,10 @@ pub const SCIENTIST: ScientistRecord = ScientistRecord {
 /// single implementation when no topical module owns the law yet).
 pub mod formulas {
     const COMPTON_C: f64 = crate::constants::C;
-    const EINSTEIN_EPS0: f64 = crate::constants::EPS_0;
     const PI: f64 = std::f64::consts::PI;
     pub const REDUCED_PLANCK: f64 = crate::constants::H_BAR;
 
-    /// Landau energy level (non-relativistic, spinless): E_n = (n + ½)·(q·B/m)·ħ
-    pub fn landau_level(
-        quantum_number: i32,
-        magnetic_field: f64,
-        charge: f64,
-        mass: f64,
-    ) -> Option<f64> {
-        if quantum_number < 0
-            || !magnetic_field.is_finite()
-            || !charge.is_finite()
-            || !mass.is_finite()
-            || mass <= 0.0
-        {
-            return None;
-        }
-        let n = quantum_number as f64;
-        Some((n + 0.5) * (charge * magnetic_field / mass) * REDUCED_PLANCK)
-    }
-
-    /// Einstein A (spontaneous emission) coefficient for an electric-dipole
-    /// transition: A = ω³·|d|² / (3·π·ε₀·ħ·c³), with ω = 2π·f.
-    pub fn einstein_a_coefficient(transition_frequency: f64, dipole_moment: f64) -> Option<f64> {
-        if !transition_frequency.is_finite()
-            || transition_frequency < 0.0
-            || !dipole_moment.is_finite()
-            || dipole_moment < 0.0
-        {
-            return None;
-        }
-        let omega = 2.0 * PI * transition_frequency;
-        Some(
-            omega.powi(3) * dipole_moment * dipole_moment
-                / (3.0 * PI * EINSTEIN_EPS0 * REDUCED_PLANCK * COMPTON_C.powi(3)),
-        )
-    }
-
+    pub use crate::quantum::{einstein_a_coefficient, landau_level};
     /// Fine structure constant: α ≈ 1/137.036
     pub fn fine_structure_constant() -> f64 {
         1.0 / 137.035_999_084

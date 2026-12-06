@@ -31,8 +31,9 @@ fn arena_layout_constants_are_self_consistent() {
     // v2 adds a 48-byte domain index (3 x i128 big-endian two's complement) + edge_exp(u32)
     // + alignment padding -> 160.
     assert_eq!(MPS_COSMOS_BODY_SLOT_STRIDE, 256, "body slot stride");
-    // Command slot = 5 x u64 (cmd_type, body_index, a0, a1, a2) = 40.
-    assert_eq!(MPS_COSMOS_CMD_SLOT_STRIDE, 40, "cmd slot stride");
+    // Command slot = command protocol v3: 64 bytes, the same field offsets as
+    // mps-core's ring (cmd_type@0, body_index@4, a0..a6@8..64).
+    assert_eq!(MPS_COSMOS_CMD_SLOT_STRIDE, 64, "cmd slot stride");
 
     // Every header offset-table entry stays inside the 128B header.
     assert!(OFF_BODY_COUNT < MPS_COSMOS_HEADER_SIZE);
@@ -46,7 +47,9 @@ fn arena_layout_constants_are_self_consistent() {
     // magic / version are non-zero and stable identifiers.
     assert_ne!(MPS_COSMOS_ARENA_MAGIC, 0);
     // v3: the body slot gains the universe-domain index (96B + edge_exp); the layout changed, so the version does.
-    assert_eq!(ARENA_VERSION, 3);
+    // v4: the command slot widens from 40 to 64 bytes and adopts mps-core's
+    // command-protocol v3 field offsets.
+    assert_eq!(ARENA_VERSION, 4);
     // The domain-block fields must sit inside the slot and must not overlap the others.
     assert!(OFF_BODY_SECTOR_INDEX + SECTOR_INDEX_BYTES <= OFF_BODY_SECTOR_EDGE_EXP);
     assert!(OFF_BODY_SECTOR_EDGE_EXP + 4 <= MPS_COSMOS_BODY_SLOT_STRIDE as usize);
@@ -307,8 +310,8 @@ fn command_ring_spsc_batches_reset_without_loss() {
                 };
                 unsafe {
                     (slot as *mut u32).write_unaligned(2);
-                    (slot.add(8) as *mut u32).write_unaligned(index);
-                    (slot.add(16) as *mut f64).write_unaligned(batch as f64);
+                    (slot.add(4) as *mut u32).write_unaligned(index);
+                    (slot.add(8) as *mut f64).write_unaligned(batch as f64);
                 }
             }
             unsafe {
@@ -338,9 +341,13 @@ fn command_ring_spsc_batches_reset_without_loss() {
             let commands = arena.drain_commands();
             assert!(!commands.is_empty());
             assert_eq!(commands.len(), CAPACITY as usize);
-            let observed = commands[0].2 as usize;
+            let observed = commands[0].args[0] as usize;
             assert!(observed < BATCHES as usize);
-            assert!(commands.iter().all(|command| command.2 == observed as f64));
+            assert!(
+                commands
+                    .iter()
+                    .all(|command| command.args[0] == observed as f64)
+            );
             assert!(!seen[observed], "batch {observed} drained twice");
             seen[observed] = true;
             break;

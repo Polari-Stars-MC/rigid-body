@@ -25,14 +25,7 @@ pub mod formulas {
 
     pub const REDUCED_PLANCK: f64 = crate::constants::H_BAR;
 
-    /// Heisenberg uncertainty principle check: Delta_x * Delta_p >= hbar/2
-    pub fn heisenberg_uncertainty_satisfied(delta_x: f64, delta_p: f64) -> Option<bool> {
-        if !delta_x.is_finite() || delta_x < 0.0 || !delta_p.is_finite() || delta_p < 0.0 {
-            return None;
-        }
-        Some(delta_x * delta_p >= REDUCED_PLANCK / 2.0 - 1.0e-15)
-    }
-
+    pub use crate::quantum::heisenberg_uncertainty_satisfied;
     /// Minimum uncertainty product: hbar/2
     pub fn minimum_uncertainty_product() -> f64 {
         REDUCED_PLANCK / 2.0

@@ -467,8 +467,12 @@
  * const into a C macro in `include/rigid_body.h`, and a bare `ARENA_VERSION`
  * macro would collide with `cosmos.h`'s `ARENA_VERSION 1` when a host includes
  * both headers. A protocol v3 (new arena layout) must still bump this value.
+ *
+ * v3 widened the command slot from 32 to 64 bytes (see [`CommandType`]), so
+ * every host has to re-read `cmd_slot_stride` from the header instead of
+ * hard-coding 32.
  */
-#define MPS_ARENA_VERSION 2
+#define MPS_ARENA_VERSION 3
 
 /**
  * Strides (must match Java side exactly)
@@ -477,9 +481,60 @@
 
 #define COLLIDER_SLOT_STRIDE 80
 
-#define MPS_CORE_CMD_SLOT_STRIDE 32
+/**
+ * Command slot stride — 64 bytes in command protocol v3 (was 32 in v2).
+ */
+#define MPS_CORE_CMD_SLOT_STRIDE 64
 
 #define EVENT_SLOT_STRIDE 64
+
+/**
+ * Byte offset of the `cmd_type` field inside a command slot.
+ */
+#define MPS_CORE_CMD_OFF_TYPE 0
+
+/**
+ * Byte offset of the `body_index` field inside a command slot.
+ */
+#define MPS_CORE_CMD_OFF_BODY 4
+
+/**
+ * Byte offset of `a0`, the first `f64` argument, inside a command slot.
+ */
+#define MPS_CORE_CMD_OFF_ARG0 8
+
+/**
+ * Distance between two consecutive `f64` arguments inside a command slot.
+ */
+#define MPS_CORE_CMD_ARG_STRIDE 8
+
+/**
+ * Number of `f64` arguments a command slot carries.
+ *
+ * A literal (not `CMD_ARG_COUNT`) because cbindgen emits it as a C macro: a
+ * cross-item reference would leave `#define ... CMD_ARG_COUNT` in the header,
+ * which no C compiler can resolve. The assertion below pins the two together.
+ */
+#define MPS_CORE_CMD_ARG_COUNT 7
+
+/**
+ * Command-protocol version this build speaks.
+ *
+ * The host declares the version it speaks in header `flags`, shifted left by
+ * [`MPS_CMD_HOST_PROTOCOL_SHIFT`]; the drain rejects every command with
+ * `ERR_UNSUPPORTED` when the declaration is missing or differs.
+ */
+#define MPS_CMD_PROTOCOL_VERSION 3
+
+/**
+ * Bit offset of the host's protocol declaration inside the header `flags` field.
+ */
+#define MPS_CMD_HOST_PROTOCOL_SHIFT 16
+
+/**
+ * Header offset of the cumulative rejected-command counter.
+ */
+#define MPS_CORE_CMD_REJECTED_OFFSET 124
 
 /**
  * Header size in bytes
@@ -511,6 +566,26 @@
  * Force summary region: max_reynolds(8) + external force(24) + drag force(24) + counts(8)
  */
 #define FORCE_SUMMARY_SIZE 64
+
+/**
+ * Number of `f64` arguments carried by one command slot.
+ */
+#define CMD_ARG_COUNT 7
+
+/**
+ * Tolerance on `|‖q‖ − 1|` for a quaternion received over the command ring.
+ *
+ * The ring is untrusted cross-process input, so a quaternion that is not
+ * already unit-length is rejected instead of being normalised: normalising
+ * would silently accept an axis-angle vector (the protocol-v2 meaning of
+ * `SetRotation`) and turn it into a completely different orientation.
+ */
+#define QUAT_NORM_TOLERANCE 1e-3
+
+/**
+ * Highest command number this build understands.
+ */
+#define CommandType_MAX (uint32_t)CommandType_ApplyImpulseAtPoint
 
 /**
  * Property numbers for `soft_body_set_param` / `soft_body_get_param`.
@@ -828,6 +903,111 @@ enum CrossValidateAggregation
 typedef enum CrossValidateAggregation CrossValidateAggregation;
 #else
 typedef uint8_t CrossValidateAggregation;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+/**
+ * Commands the shared command ring understands (protocol v3).
+ *
+ * The same numbering and the same argument layout are used by `mps-cosmos`'s
+ * arena; `mps-test`'s parity guard fails when the two drift apart.
+ *
+ * Every command takes the target body as `body_index` (an arena index) and
+ * wakes the body on apply.  A command whose `body_index` is out of range, or
+ * whose arguments are non-finite, is rejected with `ERR_NOT_FOUND` /
+ * `ERR_INVALID_ARGUMENT` and counted; it is never approximated.
+ */
+enum CommandType
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : uint32_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+  /**
+   * `a0..a2` = force (N) applied at the centre of mass.
+   */
+  CommandType_AddForce = 0,
+  /**
+   * `a0..a2` = torque (N·m).
+   */
+  CommandType_AddTorque = 1,
+  /**
+   * `a0..a2` = linear velocity (m/s).
+   */
+  CommandType_SetVelocity = 2,
+  /**
+   * `a0..a2` = position, `a3..a6` = rotation as a unit quaternion
+   * `(x, y, z, w)`.
+   *
+   * An all-zero quaternion is the v2-compatible sentinel for "keep the
+   * current rotation"; any other value must be unit-length within
+   * [`QUAT_NORM_TOLERANCE`] or the command is rejected.
+   */
+  CommandType_SetPose = 3,
+  /**
+   * `a0..a2` = impulse (N·s) applied at the centre of mass.
+   */
+  CommandType_ApplyImpulse = 4,
+  /**
+   * `a0..a2` = angular impulse (N·m·s).
+   */
+  CommandType_ApplyTorqueImpulse = 5,
+  /**
+   * Wake the body.  No arguments.
+   */
+  CommandType_WakeUp = 6,
+  /**
+   * Put the body to sleep.  No arguments.
+   */
+  CommandType_Sleep = 7,
+  /**
+   * `a0..a3` = rotation as a unit quaternion `(x, y, z, w)`.
+   *
+   * Protocol v2 read these three arguments as an axis-angle vector; that
+   * form now has its own number ([`CommandType::SetRotationAxisAngle`]), so a
+   * host still writing axis-angle here is rejected instead of being
+   * reinterpreted.
+   */
+  CommandType_SetRotation = 8,
+  /**
+   * `a0` = gravity scale.  Finite; negative values (inverted gravity) are
+   * allowed.
+   */
+  CommandType_SetGravityScale = 9,
+  /**
+   * `a0` = linear damping.  Must be finite and non-negative.
+   */
+  CommandType_SetLinearDamping = 10,
+  /**
+   * `a0` = angular damping.  Must be finite and non-negative.
+   */
+  CommandType_SetAngularDamping = 11,
+  /**
+   * `a0..a2` = force (N), `a3..a5` = application point in world
+   * coordinates.  The torque about the centre of mass is derived by the
+   * engine, exactly like `rigid_body_add_force_at_point`.
+   */
+  CommandType_AddForceAtPoint = 12,
+  /**
+   * `a0..a2` = rotation axis scaled by the angle in radians (magnitude =
+   * angle).  A vector of magnitude ~0 sets the identity rotation; it is not
+   * a no-op.
+   */
+  CommandType_SetRotationAxisAngle = 13,
+  /**
+   * `a0..a2` = angular velocity (rad/s).
+   */
+  CommandType_SetAngularVelocity = 14,
+  /**
+   * `a0..a2` = impulse (N·s), `a3..a5` = application point in world
+   * coordinates.
+   */
+  CommandType_ApplyImpulseAtPoint = 15,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum CommandType CommandType;
+#else
+typedef uint32_t CommandType;
 #endif // __STDC_VERSION__ >= 202311L
 #endif // __cplusplus
 
@@ -15334,6 +15514,22 @@ uint64_t world_get_shared_arena_address(const struct WorldHandle *world);
  * world must be a valid world pointer (or null); null yields 0.
  */
 uint32_t world_get_shared_arena_dropped(const struct WorldHandle *world);
+
+/**
+ * Number of shared-arena commands the drain rejected since the arena was
+ * created.
+ *
+ * A command is rejected when the host declared the wrong command-protocol
+ * version, named a `cmd_type` this build does not know, targeted a body index
+ * that is not live, passed a non-finite argument, sent a quaternion that is not
+ * unit-length, or asked for a negative damping.  The first rejection of a step
+ * is also what `last_error_*` reports; this counter covers the rest and is not
+ * cleared by a later successful step.
+ *
+ * # Safety
+ * world must be a valid world pointer (or null); null yields 0.
+ */
+uint32_t world_get_shared_arena_rejected_commands(const struct WorldHandle *world);
 
 /**
  * Get the arena size (returns 0 if no arena).

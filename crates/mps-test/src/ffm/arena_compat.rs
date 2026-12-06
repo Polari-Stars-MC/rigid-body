@@ -16,9 +16,9 @@
 /// `version_consistency.rs::CURRENT_*` are asserted equal to these in a
 /// third cross-test, so bumping one side without the other fails CI visibly.
 #[cfg(test)]
-pub const ARENA_VERSION_PIN: u32 = 2;
+pub const ARENA_VERSION_PIN: u32 = 3;
 #[cfg(test)]
-pub const ABI_VERSION_PIN: u32 = 3;
+pub const ABI_VERSION_PIN: u32 = 4;
 
 #[cfg(test)]
 mod tests {
@@ -51,8 +51,24 @@ mod tests {
             "MPS_CORE_BODY_SLOT_STRIDE drifted: shared_arena ABI changed — bump mps-ffm::ABI_VERSION"
         );
         assert_eq!(
-            MPS_CORE_CMD_SLOT_STRIDE, 32,
+            MPS_CORE_CMD_SLOT_STRIDE, 64,
             "MPS_CORE_CMD_SLOT_STRIDE drifted: shared_arena ABI changed — bump mps-ffm::ABI_VERSION"
+        );
+        assert_eq!(
+            MPS_CORE_CMD_OFF_BODY, 4,
+            "command-protocol field offsets drifted: the body index must stay at offset 4"
+        );
+        assert_eq!(
+            MPS_CORE_CMD_OFF_ARG0, 8,
+            "command-protocol field offsets drifted: a0 must stay at offset 8"
+        );
+        assert_eq!(
+            MPS_CORE_CMD_ARG_COUNT, 7,
+            "a command slot must carry seven f64 arguments (protocol v3)"
+        );
+        assert_eq!(
+            MPS_CMD_PROTOCOL_VERSION, 3,
+            "command-protocol version drifted: hosts declare this in header flags bits 16..32"
         );
         assert_eq!(
             COLLIDER_SLOT_STRIDE, 80,

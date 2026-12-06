@@ -25,7 +25,6 @@ use crate::rapier::ffi::{
 use crate::rapier::forces::{BodyForceLog, ForceFacade, ForceRegistry};
 use crate::rapier::registry::IdRegistry;
 use crate::rapier::schedule::{Access, Subsystem};
-use crate::rapier::shared_arena::CommandType;
 use crate::rapier::terrain_gravity::TerrainGravitySource;
 
 const MAX_STEP_SECONDS: f64 = 1.0;
@@ -730,134 +729,43 @@ pub extern "C" fn world_step(world: *mut WorldHandle, delta_seconds: f64) {
 
         // --- Arena: drain Java commands before applying forces ---
         // Java writes forces/set-poses/impulses via shared memory, Rust reads them here.
-        if let Some(ref arena) = world.inner.shared_arena {
-            let commands = arena.drain_commands();
-            if !commands.is_empty() {
-                // Rebuild the arena-index → handle map on every drain.
-                //
-                // This used to be incremental, keyed off `bodies.len()`: the
-                // map was reused whenever the count was unchanged, on the
-                // theory that "same count ⇒ same iteration order". That does
-                // not hold. Rapier's body set is a slot arena, so a
-                // remove-then-insert pair between two steps leaves the length
-                // identical while shifting which handle sits at which arena
-                // index. The stale map then pointed every command at a dead
-                // handle, `bodies.get_mut` returned `None`, and the command
-                // was dropped in silence — no error code, no log, just a
-                // force that never arrived.
-                //
-                // Rebuilding is O(n) and only runs when the arena actually
-                // delivered commands, so the steady-state cost is one push per
-                // body per draining frame — negligible next to a physics step,
-                // and correctness beats the micro-optimisation.
-                let n_bodies = world.inner.bodies.len();
-                {
-                    let idx = &mut world.inner.buffers.arena_idx_map;
-                    idx.clear();
-                    idx.reserve(n_bodies);
-                    for (h, _) in world.inner.bodies.iter() {
-                        idx.push(Some(h));
-                    }
-                }
-                world.inner.buffers.arena_idx_map_body_count = n_bodies;
-                let idx = &world.inner.buffers.arena_idx_map;
-                for (cmd_type, body_idx, a0, a1, a2) in commands {
-                    // Command 12 (`AddForceAtPoint`) has no room for the point
-                    // it is named after: the 32-byte slot carries the force
-                    // only. It used to be applied at the centre of mass, which
-                    // silently dropped the torque the host asked for, so it is
-                    // now rejected rather than approximated. Hosts that need a
-                    // point force call `rigid_body_add_force_at_point`, which
-                    // does carry one; putting the point into shared memory is a
-                    // command-protocol v3 change (wider slot), not a patch.
-                    if cmd_type == CommandType::AddForceAtPoint as u32 {
-                        set_error(
-                            ERR_UNSUPPORTED,
-                            "command 12 (AddForceAtPoint) has no application point in the \
-                             32-byte command slot; call rigid_body_add_force_at_point instead",
-                        );
-                        continue;
-                    }
-                    if let Some(Some(h)) = idx.get(body_idx as usize)
-                        && let Some(body) = world.inner.bodies.get_mut(*h)
-                    {
-                        match cmd_type {
-                            0 => {
-                                // AddForce
-                                body.add_force(rapier3d::prelude::Vector::new(a0, a1, a2), true);
-                            }
-                            1 => {
-                                // AddTorque
-                                body.add_torque(rapier3d::prelude::Vector::new(a0, a1, a2), true);
-                            }
-                            2 => {
-                                // SetPose
-                                // a0..a2 = position, rest packed into user_data via cmd encoding
-                                let pos = rapier3d::prelude::Pose::from_parts(
-                                    rapier3d::prelude::Vector::new(a0, a1, a2),
-                                    *body.rotation(),
-                                );
-                                body.set_position(pos, true);
-                            }
-                            3 => {
-                                // SetVelocity
-                                body.set_linvel(rapier3d::prelude::Vector::new(a0, a1, a2), true);
-                            }
-                            4 => {
-                                // ApplyImpulse
-                                body.apply_impulse(
-                                    rapier3d::prelude::Vector::new(a0, a1, a2),
-                                    true,
-                                );
-                            }
-                            5 => {
-                                // ApplyTorqueImpulse
-                                body.apply_torque_impulse(
-                                    rapier3d::prelude::Vector::new(a0, a1, a2),
-                                    true,
-                                );
-                            }
-                            6 => {
-                                // WakeUp
-                                body.wake_up(true);
-                            }
-                            7 => {
-                                // Sleep
-                                body.sleep();
-                            }
-                            8 => {
-                                // SetRotation — a0..a2 = rotation vector (axis-angle)
-                                let axis_angle = rapier3d::prelude::Vector::new(a0, a1, a2);
-                                let angle = axis_angle.length();
-                                if angle > 1e-12 {
-                                    let unit_axis = axis_angle / angle;
-                                    body.set_rotation(
-                                        rapier3d::prelude::Rotation::from_axis_angle(
-                                            unit_axis, angle,
-                                        ),
-                                        true,
-                                    );
-                                }
-                            }
-                            9 => {
-                                // SetGravityScale — a0 = scale
-                                body.set_gravity_scale(a0, true);
-                            }
-                            10 => {
-                                // SetLinearDamping — a0 = damping
-                                body.set_linear_damping(a0);
-                            }
-                            11 => {
-                                // SetAngularDamping — a0 = damping
-                                body.set_angular_damping(a0);
-                            }
-                            // 12 (`AddForceAtPoint`) is rejected before this
-                            // match; it never reaches here.
-                            _ => {}
-                        }
-                    }
+        if let Some(ref arena) = world.inner.shared_arena
+            && arena.pending_command_count() != 0
+        {
+            // Rebuild the arena-index → handle map on every drain.
+            //
+            // This used to be incremental, keyed off `bodies.len()`: the
+            // map was reused whenever the count was unchanged, on the
+            // theory that "same count ⇒ same iteration order". That does
+            // not hold. Rapier's body set is a slot arena, so a
+            // remove-then-insert pair between two steps leaves the length
+            // identical while shifting which handle sits at which arena
+            // index. The stale map then pointed every command at a dead
+            // handle, `bodies.get_mut` returned `None`, and the command
+            // was dropped in silence — no error code, no log, just a
+            // force that never arrived.
+            //
+            // Rebuilding is O(n) and only runs when the arena actually
+            // delivered commands, so the steady-state cost is one push per
+            // body per draining frame — negligible next to a physics step,
+            // and correctness beats the micro-optimisation.
+            let n_bodies = world.inner.bodies.len();
+            {
+                let idx = &mut world.inner.buffers.arena_idx_map;
+                idx.clear();
+                idx.reserve(n_bodies);
+                for (h, _) in world.inner.bodies.iter() {
+                    idx.push(Some(h));
                 }
             }
+            world.inner.buffers.arena_idx_map_body_count = n_bodies;
+            // Protocol v3: the arena validates the host's declared protocol,
+            // applies every command completely or rejects it, and counts the
+            // rejections (see `shared_arena::ring::apply_pending_commands`).
+            arena.apply_pending_commands(
+                &mut world.inner.bodies,
+                &world.inner.buffers.arena_idx_map,
+            );
         }
 
         // --- Coulomb hook setup (P1.8: dirty flag + collider count guard) ---
@@ -2491,6 +2399,32 @@ pub extern "C" fn world_get_shared_arena_dropped(world: *const WorldHandle) -> u
             .shared_arena
             .as_ref()
             .map_or(0, |arena| arena.dropped_events())
+    })
+}
+
+/// Number of shared-arena commands the drain rejected since the arena was
+/// created.
+///
+/// A command is rejected when the host declared the wrong command-protocol
+/// version, named a `cmd_type` this build does not know, targeted a body index
+/// that is not live, passed a non-finite argument, sent a quaternion that is not
+/// unit-length, or asked for a negative damping.  The first rejection of a step
+/// is also what `last_error_*` reports; this counter covers the rest and is not
+/// cleared by a later successful step.
+///
+/// # Safety
+/// world must be a valid world pointer (or null); null yields 0.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_get_shared_arena_rejected_commands(world: *const WorldHandle) -> u32 {
+    ffi_guard(0, || {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
+            return 0;
+        };
+        world
+            .inner
+            .shared_arena
+            .as_ref()
+            .map_or(0, |arena| arena.rejected_commands())
     })
 }
 
