@@ -48,6 +48,7 @@ pub use self::anvilkit::state::*;
 pub use self::cosmos::lifecycle::builder::*;
 pub use self::cosmos::lifecycle::orbit::*;
 pub use self::cosmos::lifecycle::world::*;
+pub use self::cosmos::query::world::*;
 pub use self::cosmos::readback::domain::*;
 pub use self::cosmos::readback::sector::*;
 pub use self::cosmos::readback::world::*;

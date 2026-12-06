@@ -1,4 +1,4 @@
-//! `cosmos` / `lifecycle` / `world`: 25 JNI entries.
+//! `cosmos` / `lifecycle` / `world`: 26 JNI entries.
 //!
 //! Purpose: creating, rebuilding and destroying the entities, builders and bodies.
 //! Domain: the MPS module the entries drive.
@@ -19,6 +19,12 @@ jni_space!(int cosmosWorldAddCelestial(long world, int celestial_id, int max_sh_
     let Some(body) = celestial_by_id(celestial_id) else { return -1; };
     let src = CelestialSource::new(body, u32_from_jint(max_sh_degree));
     w.add_celestial(src) as jint
+});
+
+// Register a natural-satellite (moon) gravity source, looked up by index in
+// `mps-formula`'s MOON table (0 = the Moon). Returns the source index (>=0) or -1.
+jni_space!(int cosmosWorldAddMoon(long world, int moon_index) {
+    mps_cosmos::ffi::cosmos_world_add_moon(world as isize as *mut CosmosWorld, moon_index) as jint
 });
 
 // Register an already inserted rigid body as an n-body mutual-gravity point-mass source (given mass in kg).

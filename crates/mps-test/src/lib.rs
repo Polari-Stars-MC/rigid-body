@@ -252,6 +252,9 @@ pub mod jni {
     // `long` buffer must report ERR_NULL_POINTER instead of faulting the JVM, and the
     // builder handle must survive `cosmosBuilderLockTranslations`.
     pub mod jni_null_args;
+    // The two solar-system lessons the README teaches: a moon gravity source and the
+    // Hill radius, plus a miniature replay of both demos.
+    pub mod jni_cosmos_solar;
     // The SPH particle pipeline and the Tyndall spectral read-out: the JNI mirror of
     // `fluid_sph` / `particle_pipeline` / `tyndall_scene`, which used to be C-ABI only.
     pub mod jni_pipeline_surface;

@@ -36,12 +36,12 @@
 | 指标 | 数值 |
 | --- | --- |
 | 工作区 crate | 10 |
-| 测试数（`mps-test`，镜像全部 crate） | 2115 |
+| 测试数（`mps-test`，镜像全部 crate） | 2128 |
 | `mps-formula` 子模块（学科 + 科学家）/ 公开函数 | 147 / 938 |
-| `mps-core` C 导出（`pub extern "C"`） | 1097 |
-| `mps-cosmos` C 导出（`cosmos_*`） | 121 |
+| `mps-core` C 导出（`pub extern "C"`） | 1106 |
+| `mps-cosmos` C 导出（`cosmos_*`） | 129 |
 | `mps-formula` C 导出 | 163 |
-| JNI 入口（`MPSNative` 方法） | 828 |
+| JNI 入口（`MPSNative` 方法） | 846 |
 | 内置天体 / 卫星 | 10 / 30 |
 | 可选重力模型 / 轨道积分器 | 4 / 6 |
 
