@@ -183,7 +183,7 @@ fn count_tests(workspace_root: &Path) -> usize {
     count
 }
 
-/// Count JNI entry points in `crates/mps-jni/src/lib.rs`.
+/// Count JNI entry points in `crates/mps-jni/src/**/*.rs`.
 ///
 /// An entry is a line that starts a `jni!(`, `jni_e_c!(` or `jni_space!(`
 /// invocation. Three classes of line must not be counted:
@@ -201,25 +201,31 @@ fn count_tests(workspace_root: &Path) -> usize {
 /// - the 8 macro-helper lines above *were* counted, so it simultaneously
 ///   over-reported by 8. Net effect: 638 reported → 673 real.
 fn count_jni_methods(workspace_root: &Path) -> usize {
-    let lib = workspace_root.join("crates/mps-jni/src/lib.rs");
-    let Ok(content) = std::fs::read_to_string(&lib) else {
-        return 0;
-    };
+    let dir = workspace_root.join("crates/mps-jni/src");
     let mut count = 0;
-    for line in content.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with("//") {
+    for entry in WalkDir::new(&dir).into_iter().filter_map(|e| e.ok()) {
+        let path = entry.path();
+        if path.extension().and_then(|s| s.to_str()) != Some("rs") {
             continue;
         }
-        // Macro helper arms and macro body signatures are not entries.
-        if trimmed.contains("jni!(@") || trimmed.contains("jni_e_c!(@") {
+        let Ok(content) = std::fs::read_to_string(path) else {
             continue;
-        }
-        if trimmed.contains("jni!(")
-            || trimmed.contains("jni_e_c!(")
-            || trimmed.starts_with("jni_space!(")
-        {
-            count += 1;
+        };
+        for line in content.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with("//") {
+                continue;
+            }
+            // Macro helper arms and macro body signatures are not entries.
+            if trimmed.contains("jni!(@") || trimmed.contains("jni_e_c!(@") {
+                continue;
+            }
+            if trimmed.contains("jni!(")
+                || trimmed.contains("jni_e_c!(")
+                || trimmed.starts_with("jni_space!(")
+            {
+                count += 1;
+            }
         }
     }
     count
@@ -424,24 +430,34 @@ fn count_core_ffi_prefix(workspace_root: &Path, prefix: &str) -> usize {
 
 /// Generate `crates/mps-web/src/metrics.rs` from the latest counts.
 /// Count `jni!`/`jni_e_c!`/`jni_space!` entries whose method name starts with
-/// `softBody` in `crates/mps-jni/src/lib.rs`. Mirrors `count_jni_methods` but
-/// scoped to soft body.
+/// `softBody` across `crates/mps-jni/src/**/*.rs`. Mirrors `count_jni_methods`
+/// but scoped to soft body.
 fn count_soft_body_jni(workspace_root: &Path) -> usize {
-    let lib = workspace_root.join("crates/mps-jni/src/lib.rs");
-    let Ok(content) = std::fs::read_to_string(&lib) else {
-        return 0;
-    };
-    content
-        .lines()
-        .filter(|line| {
-            let t = line.trim();
-            if t.starts_with("//") || t.contains("jni!(@") || t.contains("jni_e_c!(@") {
-                return false;
-            }
-            t.contains("softBody")
-                && (t.contains("jni!(") || t.contains("jni_e_c!(") || t.starts_with("jni_space!("))
-        })
-        .count()
+    let dir = workspace_root.join("crates/mps-jni/src");
+    let mut count = 0;
+    for entry in WalkDir::new(&dir).into_iter().filter_map(|e| e.ok()) {
+        let path = entry.path();
+        if path.extension().and_then(|s| s.to_str()) != Some("rs") {
+            continue;
+        }
+        let Ok(content) = std::fs::read_to_string(path) else {
+            continue;
+        };
+        count += content
+            .lines()
+            .filter(|line| {
+                let t = line.trim();
+                if t.starts_with("//") || t.contains("jni!(@") || t.contains("jni_e_c!(@") {
+                    return false;
+                }
+                t.contains("softBody")
+                    && (t.contains("jni!(")
+                        || t.contains("jni_e_c!(")
+                        || t.starts_with("jni_space!("))
+            })
+            .count();
+    }
+    count
 }
 
 /// Count `#[test]` functions whose test name contains `soft_body` in `mps-test`.
@@ -558,7 +574,7 @@ fn dump_metrics(workspace_root: &Path) -> Result<String, String> {
          // Source of truth:\n\
          //   TEST_COUNT       = `grep -rh '#[test]' crates/mps-test/src/ | wc -l`\n\
          //   JNI_METHOD_COUNT= one line each for `jni!(`, `jni_e_c!(` or a line-leading\n\
-         //                      `jni_space!(` in crates/mps-jni/src/lib.rs, EXCLUDING comment\n\
+         //                      `jni_space!(` in crates/mps-jni/src/**/*.rs, EXCLUDING comment\n\
          //                      lines and macro-helper arms (`jni!(@ty ..)`, `jni_e_c!(@..)`)\n\
          //                      which look like calls but generate no method. A plain\n\
          //                      `grep -cE 'jni!\\(|jni_e_c!\\('` is therefore NOT equivalent:\n\

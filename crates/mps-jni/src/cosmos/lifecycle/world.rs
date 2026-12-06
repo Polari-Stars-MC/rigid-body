@@ -1,0 +1,243 @@
+//! `cosmos` / `lifecycle` / `world`: 25 JNI entries.
+//!
+//! Purpose: creating, rebuilding and destroying the entities, builders and bodies.
+//! Domain: the MPS module the entries drive.
+
+use crate::cosmos::support::*;
+use crate::prelude::*;
+
+jni_space!(void cosmosWorldDestroy(long world) {
+    if world != 0 { drop(unsafe { Box::from_raw(world as *mut CosmosWorld) }); }
+});
+
+// Register a celestial gravity source. See `cosmosWorldSetCentralBody` for `celestial_id`;
+// `max_sh_degree` caps the highest order of the spherical-harmonic expansion (bounded by `body.max_degree`).
+// Returns the index of the source registered in the world (>=0 success; -1 bad argument).
+jni_space!(int cosmosWorldAddCelestial(long world, int celestial_id, int max_sh_degree) {
+    let w = unsafe { (world as *mut CosmosWorld).as_mut() };
+    let Some(w) = w else { return -1; };
+    let Some(body) = celestial_by_id(celestial_id) else { return -1; };
+    let src = CelestialSource::new(body, u32_from_jint(max_sh_degree));
+    w.add_celestial(src) as jint
+});
+
+// Register an already inserted rigid body as an n-body mutual-gravity point-mass source (given mass in kg).
+jni_space!(boolean cosmosWorldAddNBody(long world, long body, double mass) {
+    let w = unsafe { (world as *mut CosmosWorld).as_mut() };
+    let Some(w) = w else { return Bool::FALSE.0 as jbyte; };
+    w.add_n_body(unpack_handle(body), mass);
+    Bool::TRUE.0 as jbyte
+});
+
+// Register a reflecting body (planet/star): `body` is the packed rigid-body handle, `radius` in metres.
+jni_space!(boolean cosmosWorldRadioAddReflector(long world, long body, double radius) {
+    mps_cosmos::ffi::cosmos_world_radio_add_reflector(
+        world as isize as *mut CosmosWorld,
+        body as u64,
+        radius,
+    ) as jbyte
+});
+
+// Remove a reflecting body.
+jni_space!(void cosmosWorldRadioRemoveReflector(long world, long body) {
+    mps_cosmos::ffi::cosmos_world_radio_remove_reflector(
+        world as isize as *mut CosmosWorld,
+        body as u64,
+    );
+});
+
+// Unregister a single transceiver node. `nodeId` is a numeric id (not a bit-pattern encoding) -- matching
+// how the `id` slot is written in `cosmosWorldRadioSubmitNodes`.
+// The C ABI returns `void` while the Java side declares `boolean`, so this always returns 1 meaning "handled".
+jni_space!(boolean cosmosWorldRadioRemoveNode(long world, long nodeId) {
+    mps_cosmos::ffi::cosmos_world_radio_unregister_node(
+        world as isize as *mut CosmosWorld,
+        nodeId as f64,
+    );
+    1
+});
+
+// =========================================================================
+// Cosmos reference-frame graph / frame scopes
+//
+// Multi-scale coexistence: every body lives in a reference frame and the authoritative coordinates are the **small in-frame coordinates**;
+// `translation` is only a cached view in the root frame. Frame ids are `u32` (starting at 1, 0 = failure).
+// Status codes are the `COSMOS_FRAME_*` of `mps_cosmos::ffi` (0 = success).
+// =========================================================================
+// Create a root frame and return its frame id (>= 1; 0 = failure).
+jni_space!(int cosmosFrameAddRoot(long world) {
+    mps_cosmos::ffi::cosmos_frame_add_root(world as isize as *mut CosmosWorld) as jint
+});
+
+// Create a child frame under parent, with the origin offset (dx,dy,dz) metres from the parent frame; returns the child frame id.
+jni_space!(int cosmosFrameAddChild(long world, int parent, double dx, double dy, double dz) {
+    mps_cosmos::ffi::cosmos_frame_add_child(
+        world as isize as *mut CosmosWorld, parent as u32, dx, dy, dz,
+    ) as jint
+});
+
+// Create a **spinning** frame under parent (planet-fixed frame): angular velocity (wx,wy,wz) rad/s.
+// Bodies living in such a frame pick up Coriolis + centrifugal terms.
+jni_space!(int cosmosFrameAddChildSpinning(long world, int parent, double dx, double dy, double dz,
+        double wx, double wy, double wz) {
+    mps_cosmos::ffi::cosmos_frame_add_child_spinning(
+        world as isize as *mut CosmosWorld, parent as u32, dx, dy, dz, wx, wy, wz,
+    ) as jint
+});
+
+// ── Standard hierarchy ──────────────────────────────────────────────
+// Universe 0 -> galaxy 1 -> star domain 2 -> multi-star barycenter 3 -> star 4 -> planet 5 -> moon 6.
+// Create child frames by hierarchy level; returns COSMOS_FRAME_LEVEL_OUT_OF_ORDER when the child level is not strictly deeper.
+jni_space!(int cosmosFrameAddChildLeveled(long world, int parent,
+        double dx, double dy, double dz, int level) {
+    mps_cosmos::ffi::cosmos_frame_add_child_leveled(
+        world as isize as *mut CosmosWorld, parent as u32, dx, dy, dz, level as u32,
+    ) as jint
+});
+
+// ── Star-domain i64/i128 uniform lattice ────────────────────────────
+// The index is `i128` and the ABI/JNI always uses **48 bytes** (3 components × 16 bytes big-endian two's complement):
+// the Java side can read it directly with `new BigInteger(byte[16])`, no custom decoding needed.
+jni_e_c!(int cosmosFrameAddSector(env _env, class _class, long world, int galaxy, int edge_exp,
+        byte_array index_bytes) {
+    let Some(bytes) = jbytearray_to_array(&_env, index_bytes) else {
+        return -1;
+    };
+    mps_cosmos::ffi::cosmos_frame_add_sector(
+        world as isize as *mut CosmosWorld, galaxy as u32, edge_exp as u32, bytes.as_ptr(),
+    ) as jint
+});
+
+// ── Universe domain: BigInt lattice + lifecycle ─────────────────────
+// The index is `num_bigint::BigInt` (unbounded) and crosses the language boundary as **96 bytes** (3 × 32 bytes big-endian
+// two's complement). The Java side reads it directly with `new BigInteger(byte[32])`.
+jni_e_c!(int cosmosFrameAddDomain(env _env, class _class, long world, int universe,
+        int edge_exp, byte_array index_bytes) {
+    let Some(bytes) = jbytearray_to_array(&_env, index_bytes) else {
+        return -1;
+    };
+    mps_cosmos::ffi::cosmos_frame_add_domain(
+        world as isize as *mut CosmosWorld, universe as u32, edge_exp as u32, bytes.as_ptr(),
+    ) as jint
+});
+
+jni_space!(int cosmosDomainLoad(long world, int frame) {
+    mps_cosmos::ffi::cosmos_domain_load(world as isize as *mut CosmosWorld, frame as u32) as jint
+});
+
+jni_e_c!(int cosmosWorldLoad(env _env, class _class, long world, byte_array path) {
+    let Some(bytes) = jbytearray_to_array(&_env, path) else {
+        return -1;
+    };
+    mps_cosmos::ffi::cosmos_world_load(
+        world as isize as *mut CosmosWorld, bytes.as_ptr(), bytes.len() as u32,
+    ) as jint
+});
+
+jni_e_c!(int cosmosDomainRestore(env _env, class _class, long world, int frame, byte_array path) {
+    let Some(bytes) = jbytearray_to_array(&_env, path) else {
+        return -1;
+    };
+    mps_cosmos::ffi::cosmos_domain_restore(
+        world as isize as *mut CosmosWorld, frame as u32, bytes.as_ptr(), bytes.len() as u32,
+    ) as jint
+});
+
+// Preset celestial catalogue: nearby stars and exoplanets.
+//
+// The four entries return **how many were built/registered**; failure returns an `ERR_*` (codes >= 100 cannot be confused with counts,
+// since the maximum count is the catalogue length 30 / the planet count 11). The `galaxy` argument of `cosmosWorldBuildNearbyStars`
+// being 0 means "there is none, build a Milky Way skeleton yourself".
+jni_space!(int cosmosWorldBuildNearbyStars(long world, long galaxy) {
+    mps_cosmos::ffi::cosmos_world_build_nearby_stars(
+        world as isize as *mut CosmosWorld,
+        galaxy as u64,
+    ) as jint
+});
+
+jni_space!(int cosmosWorldBuildExoplanets(long world) {
+    mps_cosmos::ffi::cosmos_world_build_exoplanets(world as isize as *mut CosmosWorld) as jint
+});
+
+// Restore from an archive + catch up to the world's present. out_steps / out_gap are optional output buffers (pass 0 to skip writing).
+jni_e_c!(int cosmosDomainRestoreCatchUp(env _env, class _class, long world, int frame,
+        byte_array path, long out_steps, long out_gap) {
+    let Some(bytes) = jbytearray_to_array(&_env, path) else {
+        return -1;
+    };
+    mps_cosmos::ffi::cosmos_domain_restore_catch_up(
+        world as isize as *mut CosmosWorld, frame as u32, bytes.as_ptr(), bytes.len() as u32,
+        pm::<u32>(out_steps), pm::<i64>(out_gap),
+    ) as jint
+});
+
+// Detach a rigid body's frame scope. Returns 1 = detached, 0 = it had none.
+jni_space!(int cosmosBodyDetachFrame(long world, long body) {
+    mps_cosmos::ffi::cosmos_body_detach_frame(world as isize as *mut CosmosWorld, body as u64) as jint
+});
+
+jni_space!(int cosmosFrameAttachSlots() {
+    mps_cosmos::ffi::cosmos_frame_attach_slots() as jint
+});
+
+// Restore frame scopes from the two slot segments (resume after loading). Returns 0 = success.
+// The semantics are "set to the recorded values": existing frames are overwritten (including orientation/angular velocity), missing ones are rebuilt from the topology.
+// Restore a frame's universe-domain membership from a bare domain segment (the patch for the v5 shortcut path, see §7).
+// Not calling it raises no error -- the replayed world merely loses domain membership; dynamics stay bit-identical.
+// **Full path**: decode and apply a whole recording blob (including the domain segment and cross-frame reparenting).
+// This is the only entry that gets all the information at once -- the bare-slot path needs three composed calls to be equivalent.
+jni_space!(int cosmosWorldRestoreRecording(long world, long blob, int items) {
+    mps_cosmos::ffi::cosmos_world_restore_recording(
+        world as isize as *mut CosmosWorld,
+        pm::<f64>(blob), items as u32,
+    ) as jint
+});
+
+jni_space!(int cosmosWorldRestoreFrameDomains(long world, long domains, int items) {
+    mps_cosmos::ffi::cosmos_world_restore_frame_domains(
+        world as isize as *mut CosmosWorld,
+        pm::<f64>(domains), items as u32,
+    ) as jint
+});
+
+jni_space!(int cosmosWorldRestoreFrameSlots(long world, long scopes, int scope_items,
+        long attaches, int attach_items) {
+    mps_cosmos::ffi::cosmos_world_restore_frame_slots(
+        world as isize as *mut CosmosWorld,
+        pm::<f64>(scopes), scope_items as u32,
+        pm::<f64>(attaches), attach_items as u32,
+    ) as jint
+});
+
+// =========================================================================
+// Cosmos Shared Arena — zero-JNI physics state read/write
+//
+// Parallel to mps-core's `world*SharedArena`: it exposes the cosmos world's shared-memory arena
+// to Java so it can use a native-order `ByteBuffer` for command-ring writes + zero-copy body-slot
+// read-back. It calls `mps_cosmos::ffi::cosmos_world_*` underneath (matching the C ABI of
+// `crates/mps-cosmos/include/cosmos.h`). The layout contract lives in the `mps_cosmos::arena` constants
+// (HEADER_SIZE / BODY_SLOT_STRIDE / CMD_SLOT_STRIDE / OFF_*).
+//
+// Handle conventions match the cosmos world: `long world` = `*mut CosmosWorld` (returned by
+// `cosmosWorldCreate`). `out_address` / `out_size` are 8-byte native pointers allocated on the Java side with
+// `Unsafe.allocateMemory` or `ByteBuffer.allocateDirect`
+// and receive the arena base address / total byte size.
+// =========================================================================
+// Create the shared arena. Passing 0 (null) for `out_address` / `out_size` skips that output.
+// Returns 1 = created; 0 = already exists / invalid capacity / world is null (the reason is in
+// `abiLastErrorCode`).
+jni_space!(boolean cosmosWorldCreateSharedArena(long world, int max_bodies, int max_commands, long out_address, long out_size) {
+    mps_cosmos::ffi::cosmos_world_create_shared_arena(
+        world as isize as *mut CosmosWorld,
+        u32_from_jint(max_bodies),
+        u32_from_jint(max_commands),
+        pm::<u64>(out_address),
+        pm::<u64>(out_size),
+    ) as jbyte
+});
+
+// Destroy the shared arena (if any). A null world is a no-op. Before destroying it, Java must have released the
+// `ByteBuffer` mapped onto the arena, otherwise this is a use-after-free.
+jni_space!(void cosmosWorldDestroySharedArena(long world) {
+    mps_cosmos::ffi::cosmos_world_destroy_shared_arena(world as isize as *mut CosmosWorld);
+});

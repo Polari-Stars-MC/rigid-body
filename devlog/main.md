@@ -46,6 +46,8 @@
 - [2026-12-04_18-46-24.md](logs/2026-12-04_18-46-24.md) - bump the vendored rapier submodule to the shard split-view API so per-body work can be written per shard
 - [2026-12-05_09-14-03.md](logs/2026-12-05_09-14-03.md) - bump the vendored rapier submodule for the particle pipeline and expose its switches, statistics, SoA read-back and force fields through the C ABI
 - [2026-12-06_03-44-22.md](logs/2026-12-06_03-44-22.md) - bump the vendored rapier submodule for the soft-body pipeline, expose its push/pop, strain limiter, GPU latches, force cancellation, per-step budget, statistics, SoA read-back and force registries through the C ABI, and rebuild every soft body from the rest pose it was created in
+- [2026-12-06_10-43-22.md](logs/2026-12-06_10-43-22.md) - expose the soft-body pipeline through 37 JNI entries, fix the JNI dense-id mapping that turned soft-body id 0 into -1, and add a Java fixture that exercises the new surface end to end
+- [2026-12-06_12-24-55.md](logs/2026-12-06_12-24-55.md) - split the 3,858-line JNI surface into a crate / purpose / domain tree, keep every entry verbatim and the crate-root re-exports, and teach the JNI counters and guards to walk the tree
 
 log: 2026-12-01 21:21:33 — restore the acceptance gate: Rust web audit, capability map removed, docs guards retargeted.
 log: 2026-12-01 23:08:18 — command 12 now reports ERR_UNSUPPORTED instead of applying at the centre of mass, and a link-time guard proves every header-declared symbol exists in the default build.
@@ -84,3 +86,4 @@ log: 2026-12-04 18:46:24 - bump rapier to c43f4574 for the shard split views, un
 log: 2026-12-05 09:14:03 - bump rapier to e669d9a6 for the particle pipeline and expose its stack modes, SIMD/parallel switches, GPU latches, statistics, SoA read-back and force fields through 33 additive C exports covered by 16 mirror tests.
 log: 2026-12-06 03:44:22 - bump rapier to a40271a6 for the soft-body pipeline and expose its push/pop, strain limiter, GPU latches, force cancellation, per-step budget, statistics, SoA read-back and force registries through 37 additive C exports, and give every rebuilt soft body the rest pose it was created in (state blob version 3)
 log: 2026-12-06 10:43:22 - expose the soft-body pipeline through 37 JNI entries, fix the JNI dense-id mapping that turned soft-body id 0 into -1, and add a Java fixture that exercises the new surface end to end
+log: 2026-12-06 12:24:55 - split the 3,858-line JNI surface into a crate / purpose / domain tree of 119 files while keeping every entry verbatim and the crate-root re-exports flat, and teach the JNI counters and guards to walk the tree.

@@ -25,7 +25,7 @@ pub fn Jni() -> Element {
             p { class: "p-muted", { t!("jni-codegen-body") } }
             div { class: "code-block",
                 pre { code {
-                    r#"// mps-jni/src/lib.rs
+                    r#"// mps-jni/src/rapier/lifecycle/soft_body.rs
 jni!(long worldCreate(double gravityX, double gravityY, double gravityZ) {{
     to_jlong(wo::world_create(v3(gravityX, gravityY, gravityZ)))
 }});

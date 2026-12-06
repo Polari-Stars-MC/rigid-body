@@ -5,7 +5,7 @@
 // Source of truth:
 //   TEST_COUNT       = `grep -rh '#[test]' crates/mps-test/src/ | wc -l`
 //   JNI_METHOD_COUNT= one line each for `jni!(`, `jni_e_c!(` or a line-leading
-//                      `jni_space!(` in crates/mps-jni/src/lib.rs, EXCLUDING comment
+//                      `jni_space!(` in crates/mps-jni/src/**/*.rs, EXCLUDING comment
 //                      lines and macro-helper arms (`jni!(@ty ..)`, `jni_e_c!(@..)`)
 //                      which look like calls but generate no method. A plain
 //                      `grep -cE 'jni!\(|jni_e_c!\('` is therefore NOT equivalent:

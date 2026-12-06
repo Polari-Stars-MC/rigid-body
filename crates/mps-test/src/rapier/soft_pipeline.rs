@@ -23,16 +23,15 @@ mod tests {
     use mps_core::rapier::soft_pipeline::{
         MPS_SOFT_PIPELINE_CANCEL_MODE_GRADUAL, MPS_SOFT_PIPELINE_CANCEL_MODE_OFF,
         MPS_SOFT_PIPELINE_CANCEL_THRUST, MPS_SOFT_PIPELINE_FORCE_THRUST,
-        MPS_SOFT_PIPELINE_GPU_MODE_AUTO, MPS_SOFT_PIPELINE_GPU_MODE_OFF,
-        MPS_SOFT_PIPELINE_GPU_OK, MPS_SOFT_PIPELINE_SOA_INV_MASS, MPS_SOFT_PIPELINE_SOA_MASS,
-        MPS_SOFT_PIPELINE_SOA_POSITION, MPS_SOFT_PIPELINE_SOA_REST, SoftPipelineBackendReport,
-        SoftPipelineBudgetReport, SoftPipelineConfigReport, SoftPipelineForceEntry,
-        SoftPipelineGpuDetails, SoftPipelineStats, soft_pipeline_body_range,
-        soft_pipeline_clear_cancel,
-        soft_pipeline_clear_strain_limit, soft_pipeline_disable_gpu, soft_pipeline_drain_transient,
-        soft_pipeline_force_add, soft_pipeline_force_add_body, soft_pipeline_force_clear,
-        soft_pipeline_force_count, soft_pipeline_force_entry, soft_pipeline_force_remove,
-        soft_pipeline_force_total, soft_pipeline_apply_env, soft_pipeline_get_backend,
+        MPS_SOFT_PIPELINE_GPU_MODE_AUTO, MPS_SOFT_PIPELINE_GPU_MODE_OFF, MPS_SOFT_PIPELINE_GPU_OK,
+        MPS_SOFT_PIPELINE_SOA_INV_MASS, MPS_SOFT_PIPELINE_SOA_MASS, MPS_SOFT_PIPELINE_SOA_POSITION,
+        MPS_SOFT_PIPELINE_SOA_REST, SoftPipelineBackendReport, SoftPipelineBudgetReport,
+        SoftPipelineConfigReport, SoftPipelineForceEntry, SoftPipelineGpuDetails,
+        SoftPipelineStats, soft_pipeline_apply_env, soft_pipeline_body_range,
+        soft_pipeline_clear_cancel, soft_pipeline_clear_strain_limit, soft_pipeline_disable_gpu,
+        soft_pipeline_drain_transient, soft_pipeline_force_add, soft_pipeline_force_add_body,
+        soft_pipeline_force_clear, soft_pipeline_force_count, soft_pipeline_force_entry,
+        soft_pipeline_force_remove, soft_pipeline_force_total, soft_pipeline_get_backend,
         soft_pipeline_get_budget, soft_pipeline_get_config, soft_pipeline_get_gpu_mode,
         soft_pipeline_get_stats, soft_pipeline_gpu_globally_disabled, soft_pipeline_lane_width,
         soft_pipeline_read_edges, soft_pipeline_read_soa_scalar, soft_pipeline_read_soa_vector,
@@ -63,7 +62,21 @@ mod tests {
     /// gravity: at rest it is a straight line, and any deviation is the solver's.
     fn new_rope(world: *mut WorldHandle) -> u32 {
         let id = soft_body_build_rope(
-            world, 0.0, 0.0, 0.0, 0.0, 3.0, 0.0, ROPE_PARTICLES as u32, 1.0, 1.0e-6, 8, 1, 1, 0, 0,
+            world,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            3.0,
+            0.0,
+            ROPE_PARTICLES as u32,
+            1.0,
+            1.0e-6,
+            8,
+            1,
+            1,
+            0,
+            0,
         );
         assert_ne!(id, u32::MAX, "rope creation failed");
         id
@@ -93,7 +106,10 @@ mod tests {
             inv_masses.as_mut_ptr(),
             count as u32,
         );
-        assert_eq!(written as usize, count, "the body must report its particles");
+        assert_eq!(
+            written as usize, count,
+            "the body must report its particles"
+        );
         out
     }
 
@@ -123,8 +139,12 @@ mod tests {
             ])
         };
         for start in 0..blob.len().saturating_sub(3) {
-            let count = u32::from_le_bytes([blob[start], blob[start + 1], blob[start + 2], blob[start + 3]])
-                as usize;
+            let count = u32::from_le_bytes([
+                blob[start],
+                blob[start + 1],
+                blob[start + 2],
+                blob[start + 3],
+            ]) as usize;
             if start + 4 + count * 24 != blob.len() {
                 continue;
             }
@@ -537,13 +557,7 @@ mod tests {
 
         let mut described = SoftPipelineForceEntry::default();
         assert_eq!(
-            soft_pipeline_force_entry(
-                world,
-                id,
-                MPS_SOFT_PIPELINE_FORCE_THRUST,
-                1,
-                &mut described,
-            ),
+            soft_pipeline_force_entry(world, id, MPS_SOFT_PIPELINE_FORCE_THRUST, 1, &mut described,),
             Bool::TRUE
         );
         assert_eq!(described.first, 1);
@@ -878,7 +892,10 @@ mod tests {
         );
 
         // Setting a cap measures at once, so the report is honest before the next step.
-        assert_eq!(soft_pipeline_set_budget(world, ROPE_PARTICLES as u32 - 1, 0), Bool::TRUE);
+        assert_eq!(
+            soft_pipeline_set_budget(world, ROPE_PARTICLES as u32 - 1, 0),
+            Bool::TRUE
+        );
         assert_eq!(soft_pipeline_get_budget(world, &mut report), Bool::TRUE);
         assert_eq!(
             (report.max_particles, report.particles, report.edges),

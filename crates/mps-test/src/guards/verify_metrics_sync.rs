@@ -14,7 +14,7 @@
 //!
 //! The actual scan logic is iso with xtask: count `#[test]` line-by-line in
 //! `crates/mps-test/src/**/*.rs`, count `jni!(`/`jni_e_c!(` lines in
-//! `crates/mps-jni/src/lib.rs`, and count `^pub ... extern "C" fn` lines in
+//! `crates/mps-jni/src/**`, and count `^pub ... extern "C" fn` lines in
 //! `crates/mps-core/src/rapier/**/*.rs`.
 //!
 //! This module deliberately **duplicates the scan logic** rather than
@@ -77,25 +77,30 @@ mod tests {
     ///
     /// Counts `jni!`, `jni_e_c!` and `jni_space!` invocations, excluding
     /// comment lines and macro-definition helper arms (`jni!(@ty ..)`), which
-    /// look like invocations but generate no method.
+    /// look like invocations but generate no method. The surface is split over
+    /// `mps-jni/src/**`, so every file is scanned.
     fn count_jni_methods() -> usize {
-        let lib = sibling_crate_dir("mps-jni/src/lib.rs");
-        let Ok(content) = fs::read_to_string(&lib) else {
-            return 0;
-        };
-        content
-            .lines()
-            .filter(|line| {
-                let t = line.trim();
-                if t.starts_with("//") {
-                    return false;
-                }
-                if t.contains("jni!(@") || t.contains("jni_e_c!(@") {
-                    return false;
-                }
-                t.contains("jni!(") || t.contains("jni_e_c!(") || t.starts_with("jni_space!(")
-            })
-            .count()
+        let dir = sibling_crate_dir("mps-jni/src");
+        let mut count = 0;
+        for path in collect_rs_files(&dir) {
+            let Ok(content) = fs::read_to_string(&path) else {
+                continue;
+            };
+            count += content
+                .lines()
+                .filter(|line| {
+                    let t = line.trim();
+                    if t.starts_with("//") {
+                        return false;
+                    }
+                    if t.contains("jni!(@") || t.contains("jni_e_c!(@") {
+                        return false;
+                    }
+                    t.contains("jni!(") || t.contains("jni_e_c!(") || t.starts_with("jni_space!(")
+                })
+                .count();
+        }
+        count
     }
 
     fn count_core_ffi() -> usize {

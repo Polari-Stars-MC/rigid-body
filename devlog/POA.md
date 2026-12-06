@@ -96,6 +96,9 @@ from treating a deformed pose as the rest pose when it rebuilds a mirror.
       policy granularity); per-body opt-in would need a mask in the fork.
 - [x] x308 JNI entries and Java fixtures; the C ABI is the only surface, as for the
       particle pipeline.
+- [x] x309 the JNI surface leaves its single `lib.rs` (3,858 lines, 783 entries): it is
+      split by crate, then by purpose, then by domain, and the crate root re-exports every
+      leaf so `mps::<entry>` keeps resolving while the exported symbols stay untouched.
 
 # Plans
 

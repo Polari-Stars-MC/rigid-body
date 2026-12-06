@@ -1,0 +1,35 @@
+//! `rapier` entries whose purpose is `lifecycle`: creating, rebuilding and destroying the entities, builders and bodies.
+
+pub mod articulation;
+pub mod balloon;
+pub mod bounds;
+pub mod character_body;
+pub mod cloth;
+pub mod collider;
+pub mod collision_mode;
+pub mod compat;
+pub mod controller;
+pub mod crbtree;
+pub mod disasters;
+pub mod dop;
+pub mod events;
+pub mod fracture;
+pub mod fracture_mesh;
+pub mod granular;
+pub mod hair;
+pub mod joints;
+pub mod matmech;
+pub mod minecraft;
+pub mod neural;
+pub mod rigid_body;
+pub mod rope;
+pub mod rope_knot;
+pub mod rtree;
+pub mod servo_body;
+pub mod soft_body;
+pub mod soft_pipeline;
+pub mod tire_model;
+pub mod vehicle;
+pub mod volcano;
+pub mod voxel;
+pub mod world;

@@ -1,0 +1,39 @@
+//! `cosmos` / `lifecycle` / `orbit`: 1 JNI entry.
+//!
+//! Purpose: creating, rebuilding and destroying the entities, builders and bodies.
+//! Domain: the MPS module the entries drive.
+
+use crate::cosmos::support::*;
+use crate::prelude::*;
+
+// Create a `CosmosWorld`.
+//
+// Parameters:
+// - `dt`: integration step (seconds), valid range `0 < dt <= 30`;
+// - `solver_iterations`, `ccd_substeps`: rapier solver parameters;
+// - `orbit_integration`: 0 = `RapierForce` (default), 1 = `Verlet`,
+//   2 = `Yoshida4`, 3 = `Yoshida4Kahan`, 4 = `ForestRuth8`, 5 = `ForestRuth8Kahan`;
+// - `verlet_substeps`: internal substep count of the Verlet path (>=1, only effective in `Verlet` mode);
+// - `n_body_softening_sq`: n-body mutual-gravity softening term squared (m^2), 0 means no softening.
+jni_space!(long cosmosWorldCreate(double dt, int solver_iterations, int ccd_substeps, int orbit_integration, int verlet_substeps, double n_body_softening_sq) {
+    let orbit_integration = match u32_from_jint(orbit_integration) {
+        1 => OrbitIntegration::Verlet,
+        2 => OrbitIntegration::Yoshida4,
+        3 => OrbitIntegration::Yoshida4Kahan,
+        4 => OrbitIntegration::ForestRuth8,
+        5 => OrbitIntegration::ForestRuth8Kahan,
+        _ => OrbitIntegration::RapierForce,
+    };
+    let cfg = CosmosWorldConfig {
+        gravity: Vector::ZERO,
+        dt,
+        solver_iterations: u32_from_jint(solver_iterations),
+        ccd_substeps: u32_from_jint(ccd_substeps),
+        n_body_softening_sq,
+        central_body: None,
+        orbit_integration,
+        verlet_substeps: u32_from_jint(verlet_substeps).max(1),
+        ..CosmosWorldConfig::default()
+    };
+    ptr_or_fail(Box::into_raw(Box::new(CosmosWorld::new(cfg))))
+});

@@ -1,7 +1,7 @@
 //! Static JNI signature guard for the six Java smoke fixtures.
 //!
 //! The guard intentionally compares only exact method names and the small DSL
-//! type vocabulary used by `mps-jni/src/lib.rs`. It does not infer relationships
+//! type vocabulary used by `mps-jni/src/**`. It does not infer relationships
 //! from prefixes or camel-case fragments, because that would turn unrelated
 //! APIs into false positives.
 
@@ -41,6 +41,24 @@ mod tests {
             if path.is_dir() {
                 collect_fixture_files(&path, out);
             } else if path.file_name().and_then(|name| name.to_str()) == Some("MPSNative.java") {
+                out.push(path);
+            }
+        }
+    }
+
+    /// Collect every `*.rs` file of the JNI crate, sorted for a stable order.
+    ///
+    /// The surface is split over `crates/mps-jni/src/<crate>/<purpose>/<domain>.rs`,
+    /// so the signature scan has to read the whole tree instead of one file.
+    fn collect_jni_sources(dir: &Path, out: &mut Vec<PathBuf>) {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                collect_jni_sources(&path, out);
+            } else if path.extension().and_then(|ext| ext.to_str()) == Some("rs") {
                 out.push(path);
             }
         }
@@ -237,7 +255,7 @@ mod tests {
             }
             i += 1;
         }
-        panic!("unbalanced macro invocation in mps-jni/src/lib.rs")
+        panic!("unbalanced macro invocation in mps-jni/src")
     }
 
     fn parse_rust_methods(source: &str) -> Vec<Method> {
@@ -336,8 +354,14 @@ mod tests {
         files.sort();
         assert_eq!(files.len(), 7, "expected the seven MPSNative.java fixtures");
 
-        let rust_source = fs::read_to_string(project_root().join("crates/mps-jni/src/lib.rs"))
-            .expect("read mps-jni/src/lib.rs");
+        let mut jni_sources = Vec::new();
+        collect_jni_sources(&project_root().join("crates/mps-jni/src"), &mut jni_sources);
+        jni_sources.sort();
+        let mut rust_source = String::new();
+        for path in &jni_sources {
+            rust_source.push_str(&fs::read_to_string(path).expect("read a mps-jni source file"));
+            rust_source.push('\n');
+        }
         let exports = parse_rust_methods(&rust_source);
         assert!(
             exports.len() > 600,

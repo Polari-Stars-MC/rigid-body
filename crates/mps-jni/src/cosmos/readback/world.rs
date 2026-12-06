@@ -1,0 +1,164 @@
+//! `cosmos` / `readback` / `world`: 14 JNI entries.
+//!
+//! Purpose: reading the native side back into Java: buffers, arrays, snapshots, state blobs.
+//! Domain: the MPS module the entries drive.
+
+use crate::cosmos::support::*;
+use crate::prelude::*;
+
+// Read the body's current position (3×f64). `out_translation` points to a 24-byte native buffer.
+// Returns 1 = written; 0 = invalid handle or world is null.
+jni_space!(int cosmosBodyTranslationOut(long world, long body, long out_translation) {
+    let w = unsafe { (world as *const CosmosWorld).as_ref() };
+    let Some(w) = w else { return 0; };
+    let Some(p) = w.body_translation(unpack_handle(body)) else { return -1; };
+    if let Some(out) = unsafe { pm::<Vec3>(out_translation).as_mut() } {
+        out.x = p.x; out.y = p.y; out.z = p.z;
+    }
+    1
+});
+
+// Read the body's current linear velocity (3×f64). Returns 1 = written; 0 = failure.
+jni_space!(int cosmosBodyLinvelOut(long world, long body, long out_linvel) {
+    let w = unsafe { (world as *const CosmosWorld).as_ref() };
+    let Some(w) = w else { return 0; };
+    let Some(v) = w.body_linvel(unpack_handle(body)) else { return -1; };
+    if let Some(out) = unsafe { pm::<Vec3>(out_linvel).as_mut() } {
+        out.x = v.x; out.y = v.y; out.z = v.z;
+    }
+    1
+});
+
+// Number of dynamic rigid bodies (for sizing cosmosWorldDynamicBodySnapshot: obtain N first,
+// then allocate `long[N]` and `double[N * 7]` direct buffers on the Java side). Parallel to the mps-core
+// `worldDynamicBodySnapshotCount` ABI (see PERFORMANCE_ANALYSIS.MD §11.1/§12.1,
+// the M1 + L1 landing baseline).
+jni_space!(int cosmosWorldDynamicBodySnapshotCount(long world) {
+    let w = unsafe { (world as *const CosmosWorld).as_ref() };
+    let Some(w) = w else { return 0; };
+    w.dynamic_body_count() as jint
+});
+
+// Bulk-snapshot dynamic body handles + poses (7 f64 per body: pos3 + quat4). See
+// the `cosmos_world_dynamic_body_snapshot` docs of mps-cosmos.
+//
+// **Signature parallels mps-core `worldDynamicBodySnapshot`**: `long world, long
+// out_handles, long out_values, int capacity` -- `out_handles` / `out_values`
+// are allocated on the Java side with `Unsafe.allocateMemory` / `ByteBuffer.allocateDirect`
+// as **native direct-memory pointers** (not jbyteArray / jdoubleArray). That gives:
+//   - 0 JNI env copies, 1 contiguous native memcpy;
+//   - 0 short-lived Java heap objects, 0 minor-GC pressure (the §11.2 / M2 requirement of PERFORMANCE_ANALYSIS.MD
+//     is satisfied automatically by this shape);
+//   - the Java side can map it to `MappedByteBuffer` or `MemorySegment` (Java 22+ FFM
+//     path), sharing one code template with the mps-core path.
+//
+// Recommended Java-side usage (replaces N round trips of cosmosBodyTranslationOut):
+//   int n = cosmosWorldDynamicBodySnapshotCount(world);
+//   long handlesPtr = Unsafe.allocateMemory(n * 8L);
+//   long valuesPtr  = Unsafe.allocateMemory(n * 7L * 8);
+//   int written = cosmosWorldDynamicBodySnapshot(world, handlesPtr, valuesPtr, n);
+//   // values[i*7..i*7+3] = pos, values[i*7+3..i*7+7] = quat(i,j,k,w)
+//
+// Returns 0 when the capacity is invalid / world is null; the failure reason is reported by abiLastErrorCode().
+jni_space!(int cosmosWorldDynamicBodySnapshot(
+        long world,
+        long out_handles,
+        long out_values,
+        int capacity
+    ) {
+    mps_cosmos::ffi::cosmos_world_dynamic_body_snapshot(
+        world as isize as *const CosmosWorld,
+        out_handles as isize as *mut u64,
+        out_values as isize as *mut f64,
+        u32_from_jint(capacity),
+    ) as jint
+});
+
+// Read the frame angular velocity (3×f64). Returns 1 = written, 0 = frame not found.
+jni_space!(int cosmosFrameAngularVelocityOut(long world, int frame, long out_xyz) {
+    mps_cosmos::ffi::cosmos_frame_angular_velocity_out(
+        world as isize as *const CosmosWorld, frame as u32, pm::<f64>(out_xyz),
+    ) as jint
+});
+
+// Byte count per index component (16) and of the full index (48).
+jni_space!(int cosmosSectorComponentBytes() {
+    mps_cosmos::ffi::cosmos_sector_component_bytes() as jint
+});
+
+jni_space!(int cosmosSectorIndexBytes() {
+    mps_cosmos::ffi::cosmos_sector_index_bytes() as jint
+});
+
+jni_space!(int cosmosDomainComponentBytes() {
+    mps_cosmos::ffi::cosmos_domain_component_bytes() as jint
+});
+
+jni_space!(int cosmosDomainIndexBytes() {
+    mps_cosmos::ffi::cosmos_domain_index_bytes() as jint
+});
+
+// World-level snapshot: save / cold start. path is an **absolute path** (UTF-8 byte string).
+jni_e_c!(int cosmosWorldSave(env _env, class _class, long world, byte_array path) {
+    let Some(bytes) = jbytearray_to_array(&_env, path) else {
+        return -1;
+    };
+    mps_cosmos::ffi::cosmos_world_save(
+        world as isize as *const CosmosWorld, bytes.as_ptr(), bytes.len() as u32,
+    ) as jint
+});
+
+// Read the body's in-frame position (3×f64). Returns 1 = in-frame coordinates, 0 = root-frame coordinates (the body carries no frame).
+jni_space!(int cosmosBodyFrameLocalOut(long world, long body, long out_xyz) {
+    mps_cosmos::ffi::cosmos_body_frame_local_out(
+        world as isize as *const CosmosWorld, body as u64, pm::<f64>(out_xyz),
+    ) as jint
+});
+
+// Export the frame state as the two slot segments of a v3 recording. Capacity query: pass out = 0 -> returns
+// (scope entry count << 16 | attach entry count). Either segment alone can be exported (pass 0 for the other).
+jni_space!(int cosmosWorldExportFrameSlots(long world, long out_scopes, int out_scope_items,
+        long out_attaches, int out_attach_items) {
+    mps_cosmos::ffi::cosmos_world_export_frame_slots(
+        world as isize as *const CosmosWorld,
+        pm::<f64>(out_scopes), out_scope_items as u32,
+        pm::<f64>(out_attaches), out_attach_items as u32,
+    ) as jint
+});
+
+// Export the **universe-domain segment** of the frame scopes (v5). out = 0 -> query only, returns the entry count.
+// Not exporting this segment means the recorded frames lose domain membership -- dynamics stay bit-identical, so nothing goes red.
+jni_space!(int cosmosWorldExportFrameDomains(long world, long out_domains, int out_items) {
+    mps_cosmos::ffi::cosmos_world_export_frame_domains(
+        world as isize as *const CosmosWorld,
+        pm::<f64>(out_domains), out_items as u32,
+    ) as jint
+});
+
+/// Returns the cosmos arena wrapped as a Java DirectByteBuffer.
+///
+/// Parallel to the core `worldGetArenaDirectByteBuffer`, but pointing only at the cosmos world's arena.
+/// Uses the standard JNI `NewDirectByteBuffer`: the returned `ByteBuffer` wraps the native arena
+/// memory directly, so the Java side can do JNI-free reads/writes with `ByteBuffer` / `DoubleBuffer`.
+#[unsafe(export_name = "Java_org_polaris2023_mps_MPSNative_cosmosWorldGetArenaDirectByteBuffer")]
+#[allow(non_snake_case)]
+pub extern "system" fn cosmosWorldGetArenaDirectByteBuffer(
+    env: JNIEnv,
+    _class: jclass,
+    world: jlong,
+) -> ljni::sys::jobject {
+    catch_unwind(AssertUnwindSafe(|| {
+        let world = world as isize as *mut CosmosWorld;
+        let addr = mps_cosmos::ffi::cosmos_world_get_shared_arena_address(world);
+        let size = mps_cosmos::ffi::cosmos_world_get_shared_arena_size(world);
+        if addr == 0 || size == 0 {
+            return std::ptr::null_mut();
+        }
+        let env_raw: *mut JNIEnv = &raw const env as *mut _;
+        let env = unsafe { &mut *env_raw };
+        unsafe { env.new_direct_byte_buffer(addr as _, size as _) }
+            .map(|bb| bb.as_raw())
+            .unwrap_or(std::ptr::null_mut())
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
