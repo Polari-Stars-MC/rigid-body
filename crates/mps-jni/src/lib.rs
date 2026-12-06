@@ -2889,3 +2889,9 @@ jni!(int worldWakeRegion(long world, double x, double y, double z, double radius
 #[unsafe(export_name = "Java_org_polaris2023_mps_collision_rapier_RapierConnect_RustMemoryFree")]
 #[allow(non_snake_case)]
 pub extern "system" fn RustMemoryFree(_env: JNIEnv, _class: jclass, _handle: jlong) {}
+
+jni!(boolean worldDoubleBufferCreate(long world, long bytes) { wo::world_double_buffer_create(m::<WH>(world), bytes as u64).0 as jbyte });
+jni!(long worldDoubleBufferSize(long world) { wo::world_double_buffer_size(cp::<WH>(world)) as jlong });
+jni!(long worldDoubleBufferReadAddress(long world) { wo::world_double_buffer_read_address(cp::<WH>(world)) as jlong });
+jni!(long worldDoubleBufferWriteAddress(long world) { wo::world_double_buffer_write_address(cp::<WH>(world)) as jlong });
+jni!(boolean worldDoubleBufferSwap(long world) { wo::world_double_buffer_swap(m::<WH>(world)).0 as jbyte });

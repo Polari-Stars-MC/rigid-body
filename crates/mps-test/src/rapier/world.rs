@@ -441,4 +441,32 @@ mod tests {
         );
         world_destroy(torque_clear);
     }
+
+    #[test]
+    fn double_buffer_allocates_and_swaps_two_regions() {
+        let world = world_create(Vec3::default());
+        assert!(!world.is_null());
+        assert_eq!(world_double_buffer_create(world, 4096), Bool::TRUE);
+        assert_eq!(world_double_buffer_size(world), 4096);
+
+        let read = world_double_buffer_read_address(world);
+        let write = world_double_buffer_write_address(world);
+        assert_ne!(read, 0);
+        assert_ne!(write, 0);
+        assert_ne!(read, write);
+
+        // Both regions are writable, zeroed, and 64-byte aligned.
+        for address in [read, write] {
+            assert_eq!(address % 64, 0);
+            let byte = unsafe { (address as *const u8).read_unaligned() };
+            assert_eq!(byte, 0);
+            unsafe { (address as *mut u8).write_unaligned(0xAB) };
+        }
+
+        assert_eq!(world_double_buffer_swap(world), Bool::TRUE);
+        assert_eq!(world_double_buffer_read_address(world), write);
+        assert_eq!(world_double_buffer_write_address(world), read);
+
+        world_destroy(world);
+    }
 }

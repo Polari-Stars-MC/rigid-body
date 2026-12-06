@@ -11855,6 +11855,55 @@ struct Bool world_set_clear_user_torque_after_step(struct WorldHandle *world, st
  */
 struct Bool world_get_clear_user_torque_after_step(const struct WorldHandle *world);
 
+/**
+ * Allocate the world's two native bridge regions (`read` and `write`).
+ *
+ * The regions are zeroed, 64-byte aligned and owned by the world. The physics
+ * thread writes into the write region; readers consume the read region; call
+ * [`world_double_buffer_swap`] after publishing a frame to flip them.
+ *
+ * # Safety
+ *
+ * `world` must be a valid pointer returned by `world_create`.
+ */
+struct Bool world_double_buffer_create(struct WorldHandle *world, uint64_t bytes);
+
+/**
+ * Size in bytes of each bridge region, or 0 when none was created.
+ *
+ * # Safety
+ *
+ * `world` must be a valid pointer returned by `world_create` (or null).
+ */
+uint64_t world_double_buffer_size(const struct WorldHandle *world);
+
+/**
+ * Address of the current reader region, or 0 when none was created.
+ *
+ * # Safety
+ *
+ * `world` must be a valid pointer returned by `world_create` (or null).
+ */
+uint64_t world_double_buffer_read_address(const struct WorldHandle *world);
+
+/**
+ * Address of the current writer region, or 0 when none was created.
+ *
+ * # Safety
+ *
+ * `world` must be a valid pointer returned by `world_create` (or null).
+ */
+uint64_t world_double_buffer_write_address(const struct WorldHandle *world);
+
+/**
+ * Publish the writer region and make it the new reader region.
+ *
+ * # Safety
+ *
+ * `world` must be a valid pointer returned by `world_create`.
+ */
+struct Bool world_double_buffer_swap(struct WorldHandle *world);
+
 #ifdef __cplusplus
 }  // extern "C"
 #endif  // __cplusplus

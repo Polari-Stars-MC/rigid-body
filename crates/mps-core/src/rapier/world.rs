@@ -289,6 +289,73 @@ impl Default for FrameWorkBuffers {
     }
 }
 
+/// Two fixed-size native regions owned by a world: the physics thread writes
+/// into `write`, readers consume `read`, and [`Self::swap`] publishes the frame.
+pub(crate) struct WorldDoubleBuffer {
+    read: *mut u8,
+    write: *mut u8,
+    size: usize,
+}
+
+impl WorldDoubleBuffer {
+    const ALIGN: usize = 64;
+    const MAX_BYTES: usize = 256 * 1024 * 1024;
+
+    fn new(size: usize) -> Option<Self> {
+        if size == 0 || size > Self::MAX_BYTES {
+            return None;
+        }
+        let layout = std::alloc::Layout::from_size_align(size, Self::ALIGN).ok()?;
+        // SAFETY: nonzero layout; both allocations are freed in `Drop`.
+        let read = unsafe { std::alloc::alloc_zeroed(layout) };
+        let write = unsafe { std::alloc::alloc_zeroed(layout) };
+        if read.is_null() || write.is_null() {
+            if !read.is_null() {
+                unsafe { std::alloc::dealloc(read, layout) };
+            }
+            if !write.is_null() {
+                unsafe { std::alloc::dealloc(write, layout) };
+            }
+            return None;
+        }
+        Some(Self { read, write, size })
+    }
+
+    pub(crate) fn size(&self) -> usize {
+        self.size
+    }
+
+    pub(crate) fn read_address(&self) -> u64 {
+        self.read as u64
+    }
+
+    pub(crate) fn write_address(&self) -> u64 {
+        self.write as u64
+    }
+
+    pub(crate) fn swap(&mut self) {
+        std::mem::swap(&mut self.read, &mut self.write);
+    }
+}
+
+impl Drop for WorldDoubleBuffer {
+    fn drop(&mut self) {
+        let Ok(layout) = std::alloc::Layout::from_size_align(self.size, Self::ALIGN) else {
+            return;
+        };
+        // SAFETY: both pointers came from `alloc_zeroed` with this layout.
+        unsafe {
+            std::alloc::dealloc(self.read, layout);
+            std::alloc::dealloc(self.write, layout);
+        }
+    }
+}
+
+// SAFETY: the regions are plain owned allocations; callers only receive their
+// addresses and must obey the single-writer/single-reader contract.
+unsafe impl Send for WorldDoubleBuffer {}
+unsafe impl Sync for WorldDoubleBuffer {}
+
 pub struct PhysicsWorld {
     body_spatial_index: parking_lot::Mutex<Option<BodySpatialIndex>>,
     pub(crate) regions: Vec<WorldRegion>,
@@ -452,6 +519,9 @@ pub struct PhysicsWorld {
     /// Default `false` (historical: torques are only cleared by the explicit
     /// `rigid_body_reset_torque`-style entry points).
     pub(crate) clear_user_torque_after_step: bool,
+    /// Optional two-region bridge: physics writes `write`, readers consume
+    /// `read`, and the host swaps them after publishing a frame.
+    pub(crate) double_buffer: Option<WorldDoubleBuffer>,
     /// Relative force feature: per-body enabled state and local attachment point.
     #[cfg(feature = "relative-force")]
     pub(crate) relative_force: DashMap<RigidBodyHandleRaw, (bool, Vec3)>,
@@ -536,6 +606,7 @@ impl PhysicsWorld {
             buffers: FrameWorkBuffers::default(),
             clear_user_force_after_step: true,
             clear_user_torque_after_step: false,
+            double_buffer: None,
             #[cfg(feature = "relative-force")]
             relative_force: DashMap::new(),
         }
@@ -2049,5 +2120,114 @@ pub extern "C" fn world_get_clear_user_torque_after_step(world: *const WorldHand
             return Bool::FALSE;
         };
         Bool::from(world.inner.clear_user_torque_after_step)
+    })
+}
+
+/// Allocate the world's two native bridge regions (`read` and `write`).
+///
+/// The regions are zeroed, 64-byte aligned and owned by the world. The physics
+/// thread writes into the write region; readers consume the read region; call
+/// [`world_double_buffer_swap`] after publishing a frame to flip them.
+///
+/// # Safety
+///
+/// `world` must be a valid pointer returned by `world_create`.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_double_buffer_create(world: *mut WorldHandle, bytes: u64) -> Bool {
+    ffi_guard(Bool::FALSE, || {
+        let Some(world) = (unsafe { world.as_mut() }) else {
+            set_error(ERR_NULL_POINTER, "world is null");
+            return Bool::FALSE;
+        };
+        let Ok(size) = usize::try_from(bytes) else {
+            set_error(ERR_CAPACITY, "double buffer size does not fit usize");
+            return Bool::FALSE;
+        };
+        let Some(buffer) = WorldDoubleBuffer::new(size) else {
+            set_error(ERR_CAPACITY, "invalid double buffer size");
+            return Bool::FALSE;
+        };
+        world.inner.double_buffer = Some(buffer);
+        clear_error();
+        Bool::TRUE
+    })
+}
+
+/// Size in bytes of each bridge region, or 0 when none was created.
+///
+/// # Safety
+///
+/// `world` must be a valid pointer returned by `world_create` (or null).
+#[unsafe(no_mangle)]
+pub extern "C" fn world_double_buffer_size(world: *const WorldHandle) -> u64 {
+    ffi_guard(0, || {
+        let Some(world) = (unsafe { world.as_ref() }) else {
+            return 0;
+        };
+        world
+            .inner
+            .double_buffer
+            .as_ref()
+            .map_or(0, |buffer| buffer.size() as u64)
+    })
+}
+
+/// Address of the current reader region, or 0 when none was created.
+///
+/// # Safety
+///
+/// `world` must be a valid pointer returned by `world_create` (or null).
+#[unsafe(no_mangle)]
+pub extern "C" fn world_double_buffer_read_address(world: *const WorldHandle) -> u64 {
+    ffi_guard(0, || {
+        let Some(world) = (unsafe { world.as_ref() }) else {
+            return 0;
+        };
+        world
+            .inner
+            .double_buffer
+            .as_ref()
+            .map_or(0, WorldDoubleBuffer::read_address)
+    })
+}
+
+/// Address of the current writer region, or 0 when none was created.
+///
+/// # Safety
+///
+/// `world` must be a valid pointer returned by `world_create` (or null).
+#[unsafe(no_mangle)]
+pub extern "C" fn world_double_buffer_write_address(world: *const WorldHandle) -> u64 {
+    ffi_guard(0, || {
+        let Some(world) = (unsafe { world.as_ref() }) else {
+            return 0;
+        };
+        world
+            .inner
+            .double_buffer
+            .as_ref()
+            .map_or(0, WorldDoubleBuffer::write_address)
+    })
+}
+
+/// Publish the writer region and make it the new reader region.
+///
+/// # Safety
+///
+/// `world` must be a valid pointer returned by `world_create`.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_double_buffer_swap(world: *mut WorldHandle) -> Bool {
+    ffi_guard(Bool::FALSE, || {
+        let Some(world) = (unsafe { world.as_mut() }) else {
+            set_error(ERR_NULL_POINTER, "world is null");
+            return Bool::FALSE;
+        };
+        let Some(buffer) = world.inner.double_buffer.as_mut() else {
+            set_error(ERR_INVALID_ARGUMENT, "double buffer was not created");
+            return Bool::FALSE;
+        };
+        buffer.swap();
+        clear_error();
+        Bool::TRUE
     })
 }
