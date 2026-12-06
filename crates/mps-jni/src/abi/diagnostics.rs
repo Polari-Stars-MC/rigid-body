@@ -1,7 +1,11 @@
-//! `abi` / `diagnostics` / `abi`: 6 JNI entries.
+//! `abi` / `diagnostics` / `abi`: 7 JNI entries.
 //!
 //! Purpose: error, ABI, version and capability reporting.
 //! Domain: the MPS module the entries drive.
+//!
+//! `tyndallSourceAbiVersion` is a *sub-surface* version: the scattering entries
+//! take a parameter list whose meaning is fixed by that number, so a host reads
+//! it before it trusts the spectral call it is about to make.
 
 use crate::prelude::*;
 
@@ -14,6 +18,9 @@ jni!(boolean abiSupportsJni() { abi::abi_supports_jni().0 as jbyte });
 jni!(int abiLastErrorCode() { er::last_error_code() as jint });
 
 jni!(void abiClearLastError() { er::last_error_clear(); });
+
+// Version of the `tyndall_*` parameter contract (currently 2).
+jni!(int tyndallSourceAbiVersion() { ts::tyndall_source_abi_version() as jint });
 
 #[unsafe(export_name = "Java_org_polaris2023_mps_MPSNative_abiLastErrorMessage")]
 #[allow(non_snake_case)]

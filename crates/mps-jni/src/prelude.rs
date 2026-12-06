@@ -50,7 +50,13 @@ pub(crate) use mps_core::rapier::aerodynamics as aero_jni;
 pub(crate) use mps_core::rapier::bridge as br;
 pub(crate) use mps_core::rapier::ffi::RigidBodyMemHandle as RB;
 pub(crate) use mps_core::rapier::fluid as fluid_jni;
+// SPH fluid creation / particle access, the particle pipeline switches and the
+// Tyndall spectral read-out. These three modules were C-ABI only until the
+// pipeline and spectral surfaces gained a JNI mirror.
+pub(crate) use mps_core::rapier::fluid_sph as fs;
+pub(crate) use mps_core::rapier::particle_pipeline as pp;
 pub(crate) use mps_core::rapier::trajectory as traj_jni;
+pub(crate) use mps_core::rapier::tyndall_scene as ts;
 pub(crate) use mps_ffm as abi;
 pub(crate) use std::panic::{AssertUnwindSafe, catch_unwind};
 

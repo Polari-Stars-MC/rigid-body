@@ -1,4 +1,4 @@
-//! `rapier` / `simulate` / `fluid`: 1 JNI entry.
+//! `rapier` / `simulate` / `fluid`: 2 JNI entries.
 //!
 //! Purpose: advancing, syncing and applying forces to a live world.
 //! Domain: the MPS module the entries drive.
@@ -13,4 +13,14 @@ jni!(boolean fluidApplyAabbForces(long world, long body, double center_x, double
         FluidVolume { center: v3(center_x, center_y, center_z), half_extents: v3(half_x, half_y, half_z), density, linear_drag, quadratic_drag, angular_drag, flow_velocity: v3(flow_x, flow_y, flow_z), gravity: v3(gravity_x, gravity_y, gravity_z) },
         v3(body_half_x, body_half_y, body_half_z), body_volume, jb(wake_up),
         pm::<FluidForceReport>(out_report)).0 as jbyte
+});
+
+// =========================================================================
+// SPH particle pipeline — one step of the fluid world
+// =========================================================================
+// The force fields registered through `fluidForceFieldAdd*` are applied here,
+// so a host that pushes forces every frame calls `worldStep` for the rigid
+// bodies and `fluidStep` for the cloud, in that order.
+jni!(boolean fluidStep(long world, int id, double dt) {
+    fs::fluid_step(wm(world), id_from_jint(id), dt).0 as jbyte
 });

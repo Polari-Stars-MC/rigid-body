@@ -7,6 +7,7 @@ pub mod collision_mode;
 pub mod controller;
 pub mod crbtree;
 pub mod events;
+pub mod fluid_pipeline;
 pub mod granular;
 pub mod hair;
 pub mod joints;

@@ -252,6 +252,9 @@ pub mod jni {
     // `long` buffer must report ERR_NULL_POINTER instead of faulting the JVM, and the
     // builder handle must survive `cosmosBuilderLockTranslations`.
     pub mod jni_null_args;
+    // The SPH particle pipeline and the Tyndall spectral read-out: the JNI mirror of
+    // `fluid_sph` / `particle_pipeline` / `tyndall_scene`, which used to be C-ABI only.
+    pub mod jni_pipeline_surface;
     // Java fixture declarations must remain exact matches for JNI macro exports.
     pub mod jni_signature_consistency;
 }

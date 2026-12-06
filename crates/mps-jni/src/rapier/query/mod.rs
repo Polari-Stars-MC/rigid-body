@@ -10,5 +10,6 @@ pub mod neural;
 pub mod query;
 pub mod rtree;
 pub mod spaceflight;
+pub mod tyndall;
 pub mod volcano;
 pub mod voxel;

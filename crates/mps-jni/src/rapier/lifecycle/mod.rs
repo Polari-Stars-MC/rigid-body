@@ -13,6 +13,7 @@ pub mod crbtree;
 pub mod disasters;
 pub mod dop;
 pub mod events;
+pub mod fluid;
 pub mod fracture;
 pub mod fracture_mesh;
 pub mod granular;

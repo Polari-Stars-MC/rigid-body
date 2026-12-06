@@ -56,8 +56,15 @@ ABI in one batch. Some doors stayed shut because the fork keeps its state privat
 - [x] x203 `gpu` feature (`rapier3d/gpu`, wgpu 29) plus the lockfile fix that puts
       `gpu-allocator` on `windows 0.62`, so the DX12 backend compiles again.
 - [x] x204 16 mirror tests, green with and without `gpu`.
-- [ ] x205 JNI entries and Java fixtures for the 33 exports; the C ABI is the only
-      surface today.
+- [x] x205 JNI entries for the particle pipeline and the Tyndall spectral surface:
+      48 new entries across `lifecycle/fluid`, `state/fluid_pipeline`,
+      `readback/fluid_pipeline`, `query/tyndall`, `diagnostics/fluid_pipeline`
+      plus `fluidStep` and `tyndallSourceAbiVersion`, guarded by
+      `mps-test/src/jni/jni_pipeline_surface.rs`. The Java smoke fixture for the
+      new surface is still open (x209).
+- [ ] x209 a Java fixture (`crates/mps-test/java/fluid-pipeline/`) that drives the
+      particle pipeline and one spectral read-out through `System.load`, so the
+      `ci-jni` job proves the new export names, not just their Rust bodies.
 - [ ] x206 a web page covering the switches and the statistics fields.
 - [ ] x207 neighbour read-back: needs the fork to publish its pair list, otherwise
       the ABI would have to invent an ordering it cannot guarantee. The SoA

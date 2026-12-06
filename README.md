@@ -36,12 +36,12 @@
 | 指标 | 数值 |
 | --- | --- |
 | 工作区 crate | 10 |
-| 测试数（`mps-test`，镜像全部 crate） | 2086 |
+| 测试数（`mps-test`，镜像全部 crate） | 2115 |
 | `mps-formula` 子模块（学科 + 科学家）/ 公开函数 | 147 / 938 |
 | `mps-core` C 导出（`pub extern "C"`） | 1097 |
 | `mps-cosmos` C 导出（`cosmos_*`） | 121 |
 | `mps-formula` C 导出 | 163 |
-| JNI 入口（`MPSNative` 方法） | 780 |
+| JNI 入口（`MPSNative` 方法） | 828 |
 | 内置天体 / 卫星 | 10 / 30 |
 | 可选重力模型 / 轨道积分器 | 4 / 6 |
 
@@ -66,7 +66,6 @@ Universe → Domain → Galaxy → Sector → Barycenter → StellarSystem → P
 - 顶级 ABI 版本在 `mps-ffm::ABI_VERSION`（当前 **4**），宿主加载后先比对再工作。
 - 默认 features 为空；`anvilkit-bridge` / `relative-force` / `gpu` 门控的导出在头文件顶部有单独清单，并和测试侧白名单互相校验。
 - 存档与快照都带版本号；读不出的存档会被明确拒绝，而不是给一个看似正常的空世界。
-
 ## 实战示例
 
 下面都是照着当前头文件与 JNI 面写的，改 ABI 时这些片段要一起动（`xtask verify` 的 `headers-cc` 会先拦住不一致的头文件）。
@@ -185,49 +184,54 @@ do {
 
 常用命令号：`0` AddForce、`2` SetVelocity、`3` SetPose（位置 + 单位四元数）、`4` ApplyImpulse、`6` WakeUp、`12` AddForceAtPoint、`15` ApplyImpulseAtPoint。同一个编号和布局在 `mps-core` 与 `mps-cosmos` 两个竞技场里完全一致，`mps-test` 有值守测试盯着这条一致性。
 
-### 3. 太空侧：卫星绕地球飞一圈（C ABI / `cosmos.h`）
+### 3. 太空侧：卫星绕地球飞一圈（Java / JNI）
 
-```c
-#include <stdio.h>
-#include <stdint.h>
-#include <string.h>
-#include "cosmos.h"
+```java
+public static native long cosmosWorldCreate(double dt, int solverIterations, int ccdSubsteps,
+        int orbitIntegration, int verletSubsteps, double nBodySofteningSq);
+public static native boolean cosmosWorldSetCentralBody(long world, int celestialId);
+public static native int cosmosWorldAddCelestial(long world, int celestialId, int maxShDegree);
+public static native long cosmosSatelliteBuilder(double mass, double px, double py, double pz,
+        double vx, double vy, double vz, double radius);
+public static native long cosmosWorldInsertBody(long world, long builder);
+public static native int cosmosWorldStep(long world, double dt);
+public static native int cosmosBodyTranslationOut(long world, long body, long outTranslation);
+public static native int cosmosWorldSave(long world, byte[] path);
+public static native void cosmosWorldDestroy(long world);
 
-int main(void) {
-    /* dt = 1 s，8 次求解迭代，1 个 CCD 子步，2 = Yoshida4，1 个 Verlet 子步，无 n 体软化 */
-    struct CosmosWorld *w = cosmos_world_create(1.0, 8, 1, 2, 1, 0.0);
-    if (!w) return 1;
+// dt = 1 s，8 次求解迭代，1 个 CCD 子步，2 = Yoshida4，1 个 Verlet 子步，无 n 体软化
+long world = cosmosWorldCreate(1.0, 8, 1, 2, 1, 0.0);
+if (world == 0) throw new IllegalStateException("cosmos world: " + abiLastErrorCode());
 
-    cosmos_world_set_central_body(w, 3);       /* 0 = 太阳 … 3 = 地球 … 9 = 海王星；中央天体在世界原点 */
-    cosmos_world_add_celestial(w, 3, 4);       /* 地球引力场，球谐展开 4 阶 */
+cosmosWorldSetCentralBody(world, 3);       // 0 = 太阳 … 3 = 地球 … 9 = 海王星；中央天体在世界原点
+cosmosWorldAddCelestial(world, 3, 4);      // 地球引力场，球谐展开 4 阶
 
-    /* 1 t、7 000 km 圆轨道（约 7.546 km/s）、半径 1 m */
-    struct CosmosRigidBodyBuilder *b =
-        cosmos_satellite_builder(1000.0, 7.0e6, 0.0, 0.0, 0.0, 7.546e3, 0.0, 1.0);
-    uint64_t sat = cosmos_world_insert_body(w, b);   /* 0 = 失败；builder 所有权转移 */
-    if (!sat) { cosmos_world_destroy(w); return 1; }
+// 1 t、7 000 km 圆轨道（约 7.546 km/s）、半径 1 m
+long satellite = cosmosWorldInsertBody(world,
+        cosmosSatelliteBuilder(1000.0, 7.0e6, 0.0, 0.0, 0.0, 7.546e3, 0.0, 1.0));
+if (satellite < 0) throw new IllegalStateException("insert: " + abiLastErrorCode());
 
-    for (int i = 0; i < 5827; ++i) {                 /* 约一圈（T ≈ 5827 s） */
-        int32_t r = cosmos_world_step(w, 1.0);        /* 0 = 正常；负数 = 这一步被跳过 */
-        if (r != 0) { printf("step %d skipped (%d)\n", i, r); break; }
+try (Arena arena = Arena.ofConfined()) {
+    MemorySegment p = arena.allocate(24);
+    for (int i = 0; i < 5827; i++) {                  // 约一圈（T ≈ 5827 s）
+        int r = cosmosWorldStep(world, 1.0);           // 0 = 正常；负数 = 这一步被跳过
+        if (r != 0) { System.out.println("step " + i + " skipped (" + r + ")"); break; }
     }
-
-    struct Vec3 p;
-    if (cosmos_body_translation_out(w, sat, &p) == 1) {
-        printf("satellite %.1f %.1f %.1f m, hill %.0f m\n",
-               p.x, p.y, p.z, cosmos_hill_radius_for(w, sat, 7.0e6, 0.0));
-    }
-
-    const char *path = "/var/tmp/mission.mps";        /* 必须绝对路径 */
-    uint32_t rc = cosmos_world_save(w, (const uint8_t *)path, (uint32_t)strlen(path));
-    if (rc != 0) printf("save refused: %u\n", rc);    /* 1013 非绝对路径 / 1015 表达不了 */
-
-    cosmos_world_destroy(w);
-    return 0;
+    cosmosBodyTranslationOut(world, satellite, p.address());
+    System.out.printf("satellite %.1f %.1f %.1f m%n",
+            p.get(ValueLayout.JAVA_DOUBLE, 0),
+            p.get(ValueLayout.JAVA_DOUBLE, 8),
+            p.get(ValueLayout.JAVA_DOUBLE, 16));
 }
+
+byte[] path = "/var/tmp/mission.mps".getBytes(java.nio.charset.StandardCharsets.UTF_8);  // 必须绝对路径
+int rc = cosmosWorldSave(world, path);              // 1013 非绝对路径 / 1015 表达不了
+if (rc != 0) System.out.println("save refused: " + rc);
+
+cosmosWorldDestroy(world);
 ```
 
-步进返回码是有语义的：`0` 成功，`-3` dt ≤ 0，`-4` dt 超过 10 s 上限，`i32::MIN` 是 panic 兜底哨兵（此时错误槽已经写了 `ERR_INTERNAL`）。Java 侧方法名是同一套的驼峰版（`cosmosWorldCreate`、`cosmosWorldInsertBody`、`cosmosWorldStep`、`cosmosBodyTranslationOut`……）。
+步进返回码是有语义的：`0` 成功，`-3` dt ≤ 0，`-4` dt 超过 10 s 上限，`i32::MIN` 是 panic 兜底哨兵（此时错误槽已经写了 `ERR_INTERNAL`）。`cosmos_hill_radius_for` 目前只有 C ABI（JNI 面还没铺），要算 Hill 球就先走 C。
 
 ### 4. 只要公式：Rust 侧离线算（`mps-formula`）
 
@@ -248,7 +252,7 @@ println!("LEO 周期 {:.1} min，改倾角 28.5° 需要 {:.0} m/s", period / 60
 
 同一批公式还有 163 个 `extern "C"` 入口，JVM 可以只装 `mps-ffm` 用 FFM 直接调，不经过世界 API；那几个入口的错误就从 `mps-ffm` 的错误槽读。
 
-### 5. 软体与粒子管线：先开关，再建体（Java）
+### 5. 管线：先开关，再建体（Java）
 
 ```java
 softPipelineSetPushPop(world, 1);
@@ -263,17 +267,400 @@ long rope = softBodyBuildRope(world,
 worldStep(world, 1.0 / 60.0);
 ```
 
-一旦某一步的权威数据超过预算，这一步会关掉管线并计数跳过——单步成本由配置封顶，而不是由场景决定。软体管线已有 JNI 面（`softPipeline*` 一组入口，`crates/mps-test/java/soft-pipeline/` 有真机 fixture）；粒子管线目前只有 C ABI（`fluid_*` 自动走管线，拿到 SoA 云、SIMD 内核和并行 pass），JNI 面还在铺（见 `devlog/POA.md` 的未勾选项）。
+一旦某一步的权威数据超过预算，这一步会关掉管线并计数跳过——单步成本由配置封顶，而不是由场景决定。软体与粒子管线现在都有完整的 JNI 面（`softPipeline*`、`fluid*` / `particlePipeline*`），下面的实战项目就是用它做的。
+### 6. 查询：向下打射线找地面（并排除自己）
 
-### 6. 实战清单（容易被这些绊住）
+`RayHit` 是 48 字节的 `repr(C)`：`collider@0`（u64）、`time_of_impact@8`（f64）、`normal@16`（3×f64）、`feature@40`（u32）。滤波器里最常用的是"排除自己所在的刚体"，否则射线第一下就打在自己身上。
+
+```java
+public static native long queryCastRay(long world, double ox, double oy, double oz,
+        double dx, double dy, double dz, double max_toi, int solid,
+        int flags, int memberships, int filter, int use_groups,
+        long exclude_collider, int use_exclude_collider,
+        long exclude_rigid_body, int use_exclude_rigid_body, long out_hit);
+
+MemorySegment hit = arena.allocate(48);                 // RayHit
+long collider = queryCastRay(world,
+        0, 2, 0,  0, -1, 0, 100,                        // 从 (0,2,0) 向下打 100 m
+        1,                                              // solid = 1
+        0, 0, 0, 0,                                     // flags = 0，groups 忽略
+        0, 0,                                           // 不排除碰撞体
+        myBody, 1,                                      // 排除自己所在刚体
+        hit.address());
+
+if (collider > 0) {
+    double toi = hit.get(ValueLayout.JAVA_DOUBLE, 8);   // 命中距离（m）
+    System.out.printf("地面在 y = %.3f，碰撞体 %d%n", 2 - toi, collider);
+}
+```
+
+`flags` 是 rapier 的 `QueryFilterFlags` 位集（排固定体 / 运动学 / 动态体 / 传感器等），`memberships`/`filter` 是碰撞组，`use_groups` 关掉时两者被忽略。同一套滤波参数在 `queryCastRay`、`queryCastShape`、`queryProjectPoint`、`queryIntersect*` 上通用。
+
+### 7. 角色：第三人称可控角色（自动上台阶、贴地、受限坡度）
+
+角色体是第三种体类型，**用密集 id 而不是 handle**：`characterBodyCreate` 返回的 `long` 就是那个 id，后面所有调用都按 `int id` 传。
+
+```java
+long id = characterBodyCreate(world,
+        2 /* CapsuleY */, 0.9 /* half_height */, 0.35 /* radius */, 0, 0,
+        0, 1, 0);                                        // 出生点
+int cid = (int) id;
+
+characterBodySetAutostep(world, cid, 1, 0.35, 0.2, 0);            // 台阶高 0.35 m
+characterBodySetSnapToGround(world, cid, 1, 0.5);                 // 下坡不飘
+characterBodySetSlopeAngles(world, cid, Math.toRadians(50), Math.toRadians(40)); // 爬 / 滑
+characterBodySetSlide(world, cid, 1);
+
+MemorySegment mv = arena.allocate(32);               // EffectiveCharacterMovement
+boolean grounded = characterBodyMove(world, cid, dx, dy, dz, dt, mv.address());
+if (grounded && jumpPressed) characterBodyMove(world, cid, 0, 0.45, 0, dt, mv.address());
+```
+
+`characterBodyMove` 的返回值就是"当前是否接地"，出参里带本次实际位移和是否正在沿坡下滑。角色移动**不走 solver**：需要推动别的刚体时，再调 `characterBodySolveImpulses(world, cid, dt, characterMass)`。
+
+### 8. 载具：射线车（4 轮 + 悬挂 + 发动机）
+
+```java
+long car = vehicleControllerCreate(world,
+        1 /* Cuboid */, 1.0, 0.3, 2.0, 0,                // 底盘半长
+        0, 20, 0);                                       // 出生点
+int vid = (int) car;
+
+for (double x : new double[] {-0.9, 0.9})
+    for (double z : new double[] {-1.5, 1.5})
+        vehicleControllerAddWheel(world, vid,
+                x, 0, z,          // 悬挂连接点（底盘局部坐标）
+                0, -1, 0,         // 悬挂方向（向下）
+                0, 0, -1,         // 轮轴方向
+                0.3,              // 悬挂剩余长度
+                0.4,              // 轮半径
+                24.0, 0.8, 0.8,   // 刚度 / 压缩阻尼 / 回弹阻尼
+                1.5,              // 侧向摩擦
+                0.3,              // 悬挂最大行程
+                6000.0,           // 悬挂最大力
+                0.5);             // 侧向刚度
+
+vehicleControllerSetEngineForce(world, vid, 0, 1200);  // 每轮单独控制
+vehicleControllerSetSteering(world, vid, 0, Math.toRadians(6));
+vehicleControllerUpdate(world, vid, dt);               // 每帧注入悬挂/轮胎力
+worldStep(world, dt);
+```
+
+`vehicleControllerUpdate` 只负责把力注入世界，真正的积分还是 `worldStep`。这套车是**射线车**：轮子靠向下打射线找地面，所以需要真实重力（不能 `gravity_scale = 0`）和真实地形碰撞体，空中会走静态载荷回退。
+
+### 9. 触发区：门口的一次性事件
+
+```java
+long zone = sensorZoneCreate(world,
+        1 /* Cuboid */, 1.5, 1.0, 0.2, 0,                // 一块门形区域
+        0, 1, 0);
+int zid = (int) zone;
+
+sensorZoneSetEdge(world, zid, 1);        // 只在"刚进入"的那一次触发
+
+// 每帧
+worldStep(world, dt);
+if (sensorZonePoll(world, zid) && sensorZoneIsTriggered(world, zid)) {
+    int n = sensorZoneContactCount(world, zid);
+    sensorZoneGetContacts(world, zid, contacts.address(), n);   // ColliderHandleRaw 数组
+    sensorZoneConsume(world, zid);       // 消费掉这次事件，避免重复处理
+}
+```
+
+边沿模式 + `consume` 是唯一可靠的一次性用法：不消费的话同一次进入会在后续 poll 里继续可见。
+
+### 10. 破碎：Voronoi 预切块 + 接触力自动崩解
+
+```java
+// 破碎体：一个立方体按 Voronoi 种子切成碎块
+MemorySegment seeds = arena.allocate(24L * seedCount);            // Vec3 数组
+MemorySegment material = arena.allocate(40);                      // FractureMaterial
+material.set(ValueLayout.JAVA_DOUBLE, 0, 50e9);                   // youngs_modulus
+material.set(ValueLayout.JAVA_DOUBLE, 8, 0.25);                   // poisson_ratio
+material.set(ValueLayout.JAVA_DOUBLE, 16, 1.2e6);                 // fracture_toughness
+material.set(ValueLayout.JAVA_DOUBLE, 24, 120.0);                 // surface_energy
+material.set(ValueLayout.JAVA_DOUBLE, 32, 2500.0);                // density
+
+long glass = fractureMeshBodyCreateWithVoronoi(world,
+        1 /* Cuboid */, 0.5, 1.0, 0.02, 0, 0, 5, 0,                 // 一块玻璃
+        -0.5, -1.0, -0.02, 0.5, 1.0, 0.02,                          // 破碎包围盒
+        seeds.address(), seedCount,
+        material.address(),
+        1 /* connect_fragments */, 0.0 /* edge_shrink */);
+
+fractureMeshBodySetTrigger(world, (int) glass, 1 /* 应力强度 */, 1.0e6);
+
+// 每帧落完步之后：谁被打碎了自己会碎，返回碎掉的 id
+int broken = worldAutoFractureFromContactForces(world, 1.0, idsBuffer.address(), 64);
+```
+
+触发模式：`0` 手动（`fractureMeshBodyTrigger`）、`1` 应力强度、`2` Griffith 能量判据、`3` 疲劳（累计损伤到 1.0）。自动崩解会读接触力队列 —— 单消费者语义，读完即清空。
+
+### 11. 体素地形：`byte[]` 区块 → 静态碰撞体
+
+```java
+byte[] chunk = new byte[16 * 16 * 16];     // 0 = 空，非 0 = 实体
+long cb = colliderBuilderCreateVoxelBytes(chunk,
+        16, 16, 16,                        // 三轴格数
+        0.5, 0.5, 0.5,                     // 单格尺寸（m）
+        ox, oy, oz,                        // 区块原点
+        0 /* mode */, 0 /* dynamic_body */, 0, 0);
+long ground = worldInsertCollider(world, colliderBuilderBuild(cb));   // 静态：不挂父体
+```
+
+`byte[]` 会按 `size_x * size_y * size_z` 做长度校验：短数组直接拒绝（`ERR_INVALID_ARGUMENT`），不会被越界走。软体要挖块用 `softBodyVoxelDig`，粒子和地形的联动用 `softGranularLinkVoxelDig`。
+
+### 12. 事件流：碰撞与接触力（环形缓冲批量取）
+
+```java
+worldInitCollisionEventRing(world, 4096);
+worldInitContactForceEventRing(world, 1024);
+
+// 每帧
+worldStep(world, dt);
+
+MemorySegment ev = arena.allocate(32L * 256);                     // CollisionEventRecord = 32 B
+int n = worldDrainCollisionEventRing(world, ev.address(), 256);
+for (int i = 0; i < n; i++) {
+    long base = i * 32L;
+    boolean started = ev.get(ValueLayout.JAVA_BYTE, base) != 0;    // started / stopped
+    long c1 = ev.get(ValueLayout.JAVA_LONG, base + 8);
+    long c2 = ev.get(ValueLayout.JAVA_LONG, base + 16);
+    boolean sensor = ev.get(ValueLayout.JAVA_BYTE, base + 24) != 0;
+}
+```
+
+`CollisionEventRecord` 32 字节：`started@0`(u8)、`collider1@8`、`collider2@16`、`sensor@24`、`removed@25`。接触力事件是 80 字节一条，除了两个碰撞体还带合力、合力大小、最大力方向和最大力大小——做"砸坏了没有"这类判定就用它。门槛可以先在 `colliderBuilderSetContactForceEventThreshold` 里设好，别把每一帧的接触都灌到 Java 里。
+
+### 13. 存档与回放：录帧、导出、冷启动
+
+```java
+debugRecordingStart(world, 600);       // 环形缓冲，满了丢最老的帧
+// 每帧落完步之后:
+debugRecordingCapture(world);          // 没在录制时是 no-op，可以无条件调用
+debugRecordingStop(world);             // 返回保留的帧数
+
+MemorySegment blob = arena.allocate(8L * blobSlotsF64);
+int written = debugRecordingExport(world, blob.address(), blobSlotsF64);
+// blob 头两个槽是 [frame_count, f64_per_frame_max]，逐帧带 MPSDR01 魔数
+```
+
+`cosmos_world_save` / `cosmos_world_load` 是另一条路，而且语义是"**成为那个世界**"，不是合并：读档会清掉现有的帧图、体和引力源，句柄不会和旧世界混在一起。`mps-core` 这一侧只有内存快照（`world_body_snapshot` / `world_dynamic_body_snapshot`）加录帧回放，文件归档在 `mps-cosmos`。录帧适合做确定性复现，归档适合做关卡和任务存档。
+
+### 14. 实战清单（容易被这些绊住）
 
 - **`world_step` 没有返回值**：被拒的步进只看错误槽。`mps-core` 的 `dt` 必须 `0 < dt ≤ 1 s`，`mps-cosmos` 是 `0 < dt ≤ 10 s`。
 - **`cosmos` 的中央天体假定在世界原点**：大气阻力、太阳辐射压和后牛顿项都建立在这个前提上；太阳方向另外用 `cosmos_world_set_sun_position` 给。
 - **handle 不跨世界**：句柄带活表校验，另一个世界铸造的句柄会被拒绝，而不是读到已释放内存；竞技场里用的是**索引**，不是句柄。
+- **两套 id 别混**：刚体/碰撞体用 handle（u64），角色体、载具、触发区、破碎体、软体、流体一律用密集 id（int）；把 handle 当 id 传只会得到 `ERR_NOT_FOUND`。
+- **`shape_type` 是整数编码**：`0` Ball(a=半径)、`1` Cuboid(a,b,c=半长)、`2` CapsuleY(a=半高,b=半径)、`3/4` CapsuleX/Z、`5` Cylinder、`6` RoundCylinder、`7` Cone、`8` RoundCone、`9` RoundCuboid(第四个参数是圆角)。
 - **四元数**：`SetPose` 里的全零四元数是"保持当前旋转"的哨兵；非单位四元数、非有限参数一律拒绝，不会被悄悄归一化。
+- **事件环形缓冲要先 init**：没调 `worldInit*EventRing` 就 drain，拿到的是 0 条，而且不是错误。
 - **默认 features 为空**：`anvilkit-bridge` / `relative-force` / `gpu` 的符号不在默认库里，编译能过、加载才炸；`verify` 的 `headers` / `headers-cc` 两步就是为这个存在的。
 - **生成物别手改**：`include/*.h`、`crates/mps-web/src/metrics.rs` 都会在 `verify` 里被重新生成并比对。
 - **存档要绝对路径**，且读不出来的存档会被明确拒绝，而不是还原成一个看似正常的空世界。
+## 实战项目：尘埃云光谱台
+
+把前面几块拼成一个能跑的东西：一个 JVM 程序（`DustLab.java`）在**每步十万条力**的负载下推进 SPH 尘云 600 步，**开 GPU 管线**，并且每 20 帧对一条视线算一次散射光谱。三块能力全部走 JNI —— 粒子管线与 tyndall 光谱面就是这一轮补上的 JNI 镜像（`fluid*` / `particlePipeline*` / `tyndall*`，48 个入口，守卫测试在 `crates/mps-test/src/jni/jni_pipeline_surface.rs`）。
+
+```text
+dust_lab/
+  src/org/polaris2023/mps/MPSNative.java    native 声明（类名必须正好是这个）
+  src/org/polaris2023/mps/DustLab.java      主程序
+```
+
+```powershell
+cargo build --release -p mps-jni --features gpu     # GPU 后端随 feature 进来；不开就是纯 CPU
+javac -d out src/org/polaris2023/mps/*.java
+java -cp out org.polaris2023.mps.DustLab "$PWD/target/release/libmps.so"
+```
+
+### 1. 场景：一个世界 + 一池 SPH + 四个力场
+
+```java
+long world = worldCreate(0, -9.81, 0);
+
+int fluid = (int) fluidCreate(world, 0, -9.81, 0,
+        0.25,            // 光滑半径 h
+        2000.0,          // 状态方程刚度 k
+        1000.0,          // 静止密度
+        0.01,            // 粘度
+        0.02);           // 表面张力
+if (fluid < 0) throw new IllegalStateException("fluidCreate: " + abiLastErrorCode());
+
+// 10 万粒子：80 × 80 × 16 的方块，一颗粒子 1 g（一次性建场，不是每帧）
+for (int i = 0; i < 80; i++)
+    for (int j = 0; j < 80; j++)
+        for (int k = 0; k < 16; k++)
+            fluidAddParticle(world, fluid,
+                    i * 0.1, 5.0 + k * 0.1, j * 0.1,
+                    0, 0, 0, 1.0e-3);
+
+// 力场：一次调用，整池粒子都吃，不需要逐粒子循环
+fluidForceFieldAddUniform(world, fluid, 0, -9.81, 0, 1);
+fluidForceFieldAddWind(world, fluid, 6, 0, 0, 0.5, 1);
+fluidForceFieldAddPointGravity(world, fluid, 4, 5, 4, 2.0, 0.5, 1);
+fluidForceFieldAddVortex(world, fluid, 4, 5, 4, 0, 1, 0, 1.5, 1);
+```
+
+四个 `fluidForceFieldAdd*` 返回 `long` 的场 id（失败是 `-1`），后续用 `fluidForceFieldSetMask` / `fluidForceFieldRemove` / `fluidForceFieldCount` 管理；`persistent = 0` 的瞬时场只活一步。
+
+### 2. 巨量力：力队列（Java 侧共享内存）
+
+力队列是"超级多"的正解：Java 做唯一生产者，把 N 条力写进一块共享内存，Rust 一次调用全部消化。
+
+```java
+private static final int  QUEUE_CAP    = 1 << 16;   // 必须是 2 的幂，上限 1 << 20
+private static final int  QUEUE_STRIDE = 7;         // body_id + force(3) + torque(3)
+private static final long Q_HEADER  = 64;           // capacity@0 head@8 tail@16 gen@24 stride@32 flags@36
+private static final long Q_BITMAP  = ((QUEUE_CAP + 63) / 64) * 8;
+private static final long Q_PAYLOAD = Q_HEADER + Q_BITMAP;
+private static final VarHandle LONG = ValueLayout.JAVA_LONG.varHandle();
+
+MemorySegment queue = arena.allocate(Q_PAYLOAD + (long) QUEUE_CAP * QUEUE_STRIDE * 8, 64);
+queue.set(ValueLayout.JAVA_LONG, 0, QUEUE_CAP);      // capacity：2 的幂，Rust 用它算掩码
+queue.set(ValueLayout.JAVA_INT, 32, QUEUE_STRIDE);   // stride：6 或 7
+```
+
+每帧填满并发布：
+
+```java
+long head = (long) LONG.getAcquire(queue, 8L);
+for (int s = 0; s < QUEUE_CAP; s++) {
+    int  idx  = (int) ((head + s) & (QUEUE_CAP - 1));
+    long slot = Q_PAYLOAD + (long) idx * QUEUE_STRIDE * 8;
+
+    // 槽是一段 f64：handle 也按数值写（Rust 侧是 slot[0] as u64），不能按位写
+    queue.set(ValueLayout.JAVA_DOUBLE, slot,      (double) handles[s]);
+    queue.set(ValueLayout.JAVA_DOUBLE, slot + 8,  fx);
+    queue.set(ValueLayout.JAVA_DOUBLE, slot + 16, fy);
+    queue.set(ValueLayout.JAVA_DOUBLE, slot + 24, fz);
+    queue.set(ValueLayout.JAVA_DOUBLE, slot + 32, tx);   // stride = 6 时省略力矩
+    queue.set(ValueLayout.JAVA_DOUBLE, slot + 40, ty);
+    queue.set(ValueLayout.JAVA_DOUBLE, slot + 48, tz);
+
+    long word = Q_HEADER + ((long) idx >>> 6) * 8;       // 位图：1 bit 一个槽
+    LONG.setRelease(queue, word, (long) LONG.get(queue, word) | (1L << (idx & 63)));
+}
+LONG.setRelease(queue, 8L, head + QUEUE_CAP);            // 发布 head
+
+rigidBodyConsumeForceQueue(world, queue.address());       // 消费并清位，必须在 worldStep 之前
+worldStep(world, 1.0 / 60.0);
+```
+
+队列的硬约束：`capacity` 必须是 2 的幂且 `≤ 1 << 20`；`stride` 只能是 6 或 7；负载里出现任何 `NaN/Inf`（连 body_id 一起查）会让**整次调用**失败并报 `ERR_INVALID_ARGUMENT`；`flags` 的 bit 0 是暂停开关；生产者在 Rust 消费期间不能让 `head - tail > capacity`。
+
+### 3. 打开 GPU
+
+```java
+fluidSetStackMode(world, fluid, 1);                       // per-cell：GPU 友好的栈布局
+fluidSetStepOptions(world, fluid, 1, 1, 1, 0);            // SIMD / 并行 / 不跳过非有限扫描
+fluidSetPipelineLimits(world, fluid,
+        200_000 /* 粒子上限 */, 256 /* 每轴 cell 上限 */, 1 << 20 /* cell 上限 */, 1 << 22 /* pair 上限 */);
+
+fluidSetGpuMode(world, fluid, 0);                         // 0 = AUTO：下一步探测设备
+fluidSetGpuThreshold(world, fluid, 4096);                 // 少于 4096 粒子仍然走 CPU（默认 512）
+fluidSetGpuAdapterPolicy(world, fluid, 0, 1, 1);          // 不允许软件适配器 / 拒绝虚拟 GPU / 允许 f32 设备跑 f64 数据
+
+fluidStep(world, fluid, 1.0 / 60.0);
+
+// 真上 GPU 了吗？别猜，读报告（FluidBackendReport 16 字节）
+MemorySegment backend = arena.allocate(16);
+if (fluidGetBackend(world, fluid, backend.address())) {
+    int     code      = backend.get(ValueLayout.JAVA_INT, 0);
+    boolean onGpu     = backend.get(ValueLayout.JAVA_BYTE, 4) != 0;
+    int     reason    = backend.get(ValueLayout.JAVA_INT, 8);
+    boolean hasDevice = backend.get(ValueLayout.JAVA_BYTE, 12) != 0;
+    System.out.printf("backend=%d gpu=%b reason=%d device=%b%n", code, onGpu, reason, hasDevice);
+}
+```
+
+`reason` 就是"为什么没用上 GPU"，别把它当错误吞掉：
+
+| 码 | 含义 |
+| --- | --- |
+| 0 | 真的跑在 GPU 上 |
+| 1 | 被显式关掉（`fluidDisableGpu` / `worldDisableFluidGpu` / `particlePipelineDisableGpuGlobally`） |
+| 2 | 编译时没有 `gpu` feature |
+| 3 | 没有可用适配器 |
+| 4 | 平台不支持 |
+| 5 | 精度不匹配（f64 数据 + 只支持 f32 的设备） |
+| 6 | 初始化失败 |
+| 7 | 设备丢失 |
+| 8 | 粒子数低于阈值 |
+| 9 | 超出每步预算（`max_pairs` / `max_particles`） |
+
+**latch 是单向的**：`fluidDisableGpu`（单池）、`worldDisableFluidGpu`（整世界）、`particlePipelineDisableGpuGlobally`（进程级）、以及环境变量 `RAPIER_GPU=off` 任一触发后，再调 `fluidSetGpuMode(world, fluid, 0)` 会被 `ERR_UNSUPPORTED` 拒绝。软体管线是同一套语义：`softPipelineSetGpuMode` / `softPipelineSetGpuThreshold`，环境变量 `RAPIER_SOFT_GPU`。
+
+CI 的 Linux runner 没有 adapter，所以 `--all-features` 只覆盖"无设备"分支：那边拿到 `reason = 3` 是**正常结论**，不是回归。
+
+### 4. 主循环：力 + 步进 + 光谱
+
+```java
+MemorySegment rgb = arena.allocate(24);                   // 三个 f64：r / g / b
+
+for (int f = 0; f < 600; f++) {
+    pushForceBatch(queue, handles);                       // 第 2 步那段写入 + 发布
+    rigidBodyConsumeForceQueue(world, queue.address());
+    worldStep(world, 1.0 / 60.0);                         // 刚体
+    fluidStep(world, fluid, 1.0 / 60.0);                   // 粒子云（力场在这里生效）
+
+    if (f % 20 != 0) continue;
+
+    boolean ok = tyndallSpectralFullFromWorld(world,
+            0 /* TYNDALL_SOURCE_FLUID */, fluid,          // 从世界的粒子云里直接取粒子
+            0, 8, -6,                                     // 视线起点
+            0, -0.35, 1,                                  // 视线方向
+            12.0,                                         // 视线长度
+            0.25,                                         // 光滑半径，和 SPH 的 h 一致
+            0.9, 2.2, 5.4,                                // σ_sca r/g/b —— 蓝端散射更强 = 烟偏蓝
+            1.0, 2.5, 6.0,                                // σ_ext r/g/b
+            0.6,                                          // Henyey-Greenstein 各向异性 g
+            1.0, 1.0, 1.0,                                // 光源 rgb
+            32,                                           // 每段采样步数
+            3,                                            // 多重散射阶数，1 = 单次散射
+            0.5,                                          // geometric_factor
+            rgb.address(), rgb.address() + 8, rgb.address() + 16);
+
+    if (ok) {
+        System.out.printf("frame %3d  rgb %.4f %.4f %.4f%n", f,
+                rgb.get(ValueLayout.JAVA_DOUBLE, 0),
+                rgb.get(ValueLayout.JAVA_DOUBLE, 8),
+                rgb.get(ValueLayout.JAVA_DOUBLE, 16));
+    }
+}
+```
+
+顺序很关键：**先 `fluidStep` 再算散射**，否则读到的是上一帧的粒子。`tyndallSourceAbiVersion()` 当前是 2，换版本时先读它再决定参数；只要单次散射可以用 `tyndallSpectralFromWorld`，标量亮度用 `tyndallInscatterFromWorld`（加速版 `tyndallInscatterFromWorldAccelerated` 结果逐位一致）。
+
+### 5. 真正的光谱曲线（Rust 侧）
+
+JNI 侧的 tyndall 入口给的是三通道 + 多重散射亮度；要"波长 → 散射系数"的谱曲线，用公式层：
+
+```rust
+use mps_formula::tyndall_spectral::{mie_spectral_samples, spectral_samples_to_rgb};
+
+// 120 nm 尘粒、折射率 1.33 + 0.001i，在 380~780 nm 上取 81 个点
+let samples = mie_spectral_samples(120e-9, 1.33, 0.001, 81).expect("Mie 参数合法");
+// samples: Vec<(λ_nm, σ_sca, σ_ext)>，升序
+
+let spectrum: Vec<(f64, f64)> = samples.iter().map(|&(l, s, _)| (l, s)).collect();
+print_spectrum(&spectrum);                        // 你自己的画图/落盘
+
+if let Some(rgb) = spectral_samples_to_rgb(&spectrum) {
+    // 按 ȳ 积分归一化过的线性 sRGB：一条平谱 = 单位亮度
+    println!("色度 ≈ ({:.3}, {:.3}, {:.3})", rgb.r, rgb.g, rgb.b);
+}
+```
+
+这条谱曲线的物理含义正好解释了第 4 步为什么把 `σ_sca` 的蓝端调大：`σ ∝ λ^-n`，短波散射更强，厚介质就偏蓝、逆光就偏红。想要"更厚更红"的多重散射效果，把 `orders` 从 3 提到 5~8，代价是线性增长。
+
+### 6. 这个项目的四个坑
+
+- **力只活一步**：`rigidBodyConsumeForceQueue` 必须在 `worldStep` 之前；反之写入的力下一帧就没了。
+- **队列是共享内存，不是消息队列**：容量 2 的幂、`stride` 只能是 6/7、槽是 f64 所以 handle 要按数值写、非有限值整批失败、`head - tail` 不能超过容量。
+- **GPU 开关不是"打开"，是"允许"**：`AUTO` 只是允许探测，最终要看 `reason`；latch 一旦闭合只能重启进程。
+- **光谱读的是世界里的粒子**：`TYNDALL_SOURCE_FLUID` + 流体 id，先步进后算；空云会明确报错而不是返回 0 亮度。
 
 ## 构建与验收
 
@@ -316,4 +703,4 @@ cargo run -p xtask -- verify --keep-going --skip web-audit
 ## 当前状态
 
 - 十步门禁在本地跑通，最近一次结果与原因记在 `devlog/main.md`。
-- 已知未完成：粒子管线的 JNI 面、`world_step` 的按体分片并行、镜像是否成为默认读路径等，详见 `devlog/POA.md` 的未勾选项。
+- 粒子管线与 tyndall 光谱面已有 JNI 镜像（48 个入口，守卫测试覆盖密集 id 契约、力场注册、GPU 策略与本机报告、SoA 读回和散射读数）；`world_step` 的按体分片并行、镜像是否成为默认读路径、`cosmos_hill_radius_for` 的 JNI 面仍在 `devlog/POA.md` 的未勾选项里。

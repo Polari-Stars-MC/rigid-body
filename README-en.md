@@ -36,12 +36,12 @@ The numbers come from `cargo run -p xtask -- dump-metrics` (output: `crates/mps-
 | Metric | Value |
 | --- | --- |
 | Workspace crates | 10 |
-| Tests (`mps-test`, mirroring every crate) | 2086 |
+| Tests (`mps-test`, mirroring every crate) | 2115 |
 | `mps-formula` submodules (disciplines + scientists) / public functions | 147 / 938 |
 | `mps-core` C exports (`pub extern "C"`) | 1097 |
 | `mps-cosmos` C exports (`cosmos_*`) | 121 |
 | `mps-formula` C exports | 163 |
-| JNI entries (`MPSNative` methods) | 780 |
+| JNI entries (`MPSNative` methods) | 828 |
 | Built-in celestial bodies / moons | 10 / 30 |
 | Selectable gravity models / orbit integrators | 4 / 6 |
 
@@ -66,7 +66,6 @@ Universe → Domain → Galaxy → Sector → Barycenter → StellarSystem → P
 - The top-level ABI version lives in `mps-ffm::ABI_VERSION` (currently **4**); a host compares it right after loading.
 - Default features are empty; the `anvilkit-bridge` / `relative-force` / `gpu` exports are listed separately at the top of the headers and cross-checked against the test-side allowlist.
 - Archives and snapshots carry a version; an unreadable archive is refused explicitly rather than turned into a plausible-looking empty world.
-
 ## Working examples
 
 These are written against the current headers and the current JNI surface; an ABI change has to move them too (the `headers-cc` step of `xtask verify` catches a header that disagrees first).
@@ -150,7 +149,7 @@ long size = outSize.get(ValueLayout.JAVA_LONG, 0);
 
 // Read region offsets from the header (never recompute them from capacities):
 //   12 flags, 44 cmd_write, 48 body_slot_stride, 56 cmd_slot_stride,
-//   96 cmd_ring_offset, 124 cmd_rejected, body_slots start at 128
+//   96 cmd_ring_offset, 124 cmd_rejected, 128 onward is body_slots
 MemorySegment a = MemorySegment.ofAddress(addr).reinterpret(size);
 a.set(ValueLayout.JAVA_INT, 12, 3 << 16);              // handshake: protocol v3
 
@@ -185,49 +184,54 @@ do {
 
 Command numbers: `0` AddForce, `2` SetVelocity, `3` SetPose (position + unit quaternion), `4` ApplyImpulse, `6` WakeUp, `12` AddForceAtPoint, `15` ApplyImpulseAtPoint. The numbering and layout are identical in the `mps-core` and `mps-cosmos` arenas, and a `mps-test` guard keeps them that way.
 
-### 3. Space side: one orbit around Earth (C ABI / `cosmos.h`)
+### 3. Space side: one orbit around Earth (Java / JNI)
 
-```c
-#include <stdio.h>
-#include <stdint.h>
-#include <string.h>
-#include "cosmos.h"
+```java
+public static native long cosmosWorldCreate(double dt, int solverIterations, int ccdSubsteps,
+        int orbitIntegration, int verletSubsteps, double nBodySofteningSq);
+public static native boolean cosmosWorldSetCentralBody(long world, int celestialId);
+public static native int cosmosWorldAddCelestial(long world, int celestialId, int maxShDegree);
+public static native long cosmosSatelliteBuilder(double mass, double px, double py, double pz,
+        double vx, double vy, double vz, double radius);
+public static native long cosmosWorldInsertBody(long world, long builder);
+public static native int cosmosWorldStep(long world, double dt);
+public static native int cosmosBodyTranslationOut(long world, long body, long outTranslation);
+public static native int cosmosWorldSave(long world, byte[] path);
+public static native void cosmosWorldDestroy(long world);
 
-int main(void) {
-    /* dt = 1 s, 8 solver iterations, 1 CCD substep, 2 = Yoshida4, 1 Verlet substep, no n-body softening */
-    struct CosmosWorld *w = cosmos_world_create(1.0, 8, 1, 2, 1, 0.0);
-    if (!w) return 1;
+// dt = 1 s, 8 solver iterations, 1 CCD substep, 2 = Yoshida4, 1 Verlet substep, no n-body softening
+long world = cosmosWorldCreate(1.0, 8, 1, 2, 1, 0.0);
+if (world == 0) throw new IllegalStateException("cosmos world: " + abiLastErrorCode());
 
-    cosmos_world_set_central_body(w, 3);       /* 0 = Sun ... 3 = Earth ... 9 = Neptune; the central body sits at the world origin */
-    cosmos_world_add_celestial(w, 3, 4);       /* Earth gravity field, spherical harmonics to degree 4 */
+cosmosWorldSetCentralBody(world, 3);       // 0 = Sun ... 3 = Earth ... 9 = Neptune; the central body sits at the origin
+cosmosWorldAddCelestial(world, 3, 4);      // Earth gravity field, spherical harmonics to degree 4
 
-    /* 1 t in a 7,000 km circular orbit (~7.546 km/s), radius 1 m */
-    struct CosmosRigidBodyBuilder *b =
-        cosmos_satellite_builder(1000.0, 7.0e6, 0.0, 0.0, 0.0, 7.546e3, 0.0, 1.0);
-    uint64_t sat = cosmos_world_insert_body(w, b);   /* 0 = failure; builder ownership transfers */
-    if (!sat) { cosmos_world_destroy(w); return 1; }
+// 1 t in a 7,000 km circular orbit (~7.546 km/s), radius 1 m
+long satellite = cosmosWorldInsertBody(world,
+        cosmosSatelliteBuilder(1000.0, 7.0e6, 0.0, 0.0, 0.0, 7.546e3, 0.0, 1.0));
+if (satellite < 0) throw new IllegalStateException("insert: " + abiLastErrorCode());
 
-    for (int i = 0; i < 5827; ++i) {                 /* about one orbit (T ≈ 5827 s) */
-        int32_t r = cosmos_world_step(w, 1.0);        /* 0 = fine; negative = this step was skipped */
-        if (r != 0) { printf("step %d skipped (%d)\n", i, r); break; }
+try (Arena arena = Arena.ofConfined()) {
+    MemorySegment p = arena.allocate(24);
+    for (int i = 0; i < 5827; i++) {                  // about one orbit (T ~ 5827 s)
+        int r = cosmosWorldStep(world, 1.0);           // 0 = fine; negative = this step was skipped
+        if (r != 0) { System.out.println("step " + i + " skipped (" + r + ")"); break; }
     }
-
-    struct Vec3 p;
-    if (cosmos_body_translation_out(w, sat, &p) == 1) {
-        printf("satellite %.1f %.1f %.1f m, hill %.0f m\n",
-               p.x, p.y, p.z, cosmos_hill_radius_for(w, sat, 7.0e6, 0.0));
-    }
-
-    const char *path = "/var/tmp/mission.mps";        /* must be absolute */
-    uint32_t rc = cosmos_world_save(w, (const uint8_t *)path, (uint32_t)strlen(path));
-    if (rc != 0) printf("save refused: %u\n", rc);    /* 1013 not absolute / 1015 not representable */
-
-    cosmos_world_destroy(w);
-    return 0;
+    cosmosBodyTranslationOut(world, satellite, p.address());
+    System.out.printf("satellite %.1f %.1f %.1f m%n",
+            p.get(ValueLayout.JAVA_DOUBLE, 0),
+            p.get(ValueLayout.JAVA_DOUBLE, 8),
+            p.get(ValueLayout.JAVA_DOUBLE, 16));
 }
+
+byte[] path = "/var/tmp/mission.mps".getBytes(java.nio.charset.StandardCharsets.UTF_8);  // must be absolute
+int rc = cosmosWorldSave(world, path);              // 1013 not absolute / 1015 not representable
+if (rc != 0) System.out.println("save refused: " + rc);
+
+cosmosWorldDestroy(world);
 ```
 
-The step return codes carry meaning: `0` success, `-3` dt ≤ 0, `-4` dt above the 10 s cap, `i32::MIN` the panic fallback sentinel (the error slot already holds `ERR_INTERNAL`). The Java names are the camel-case spelling of the same surface (`cosmosWorldCreate`, `cosmosWorldInsertBody`, `cosmosWorldStep`, `cosmosBodyTranslationOut`, ...).
+The step return codes carry meaning: `0` success, `-3` dt <= 0, `-4` dt above the 10 s cap, `i32::MIN` the panic fallback sentinel (the error slot already holds `ERR_INTERNAL`). `cosmos_hill_radius_for` is still C-ABI only (no JNI entry yet); compute Hill spheres from C for now.
 
 ### 4. Formulas only: offline maths in Rust (`mps-formula`)
 
@@ -248,7 +252,7 @@ println!("LEO period {:.1} min, 28.5 deg plane change {:.0} m/s", period / 60.0,
 
 The same formulas also export 163 `extern "C"` entry points, so a JVM can load `mps-ffm` alone and call them through FFM without the world API; their errors are read from the `mps-ffm` error slot.
 
-### 5. Soft-body and particle pipelines: switches before bodies (Java)
+### 5. Pipelines: switches before bodies (Java)
 
 ```java
 softPipelineSetPushPop(world, 1);
@@ -263,17 +267,400 @@ long rope = softBodyBuildRope(world,
 worldStep(world, 1.0 / 60.0);
 ```
 
-When one step's authoritative data exceeds the budget, that step runs with the passes off and counts the skip — step cost is capped by configuration rather than by the scene. The soft-body pipeline already has a JNI surface (the `softPipeline*` entries, with a real-JVM fixture under `crates/mps-test/java/soft-pipeline/`); the particle pipeline is C ABI only for now (`fluid_*` runs on it and gains the SoA cloud, SIMD kernels and parallel passes) and its JNI surface is still being laid down (see the unchecked items in `devlog/POA.md`).
+When one step's authoritative data exceeds the budget, that step runs with the passes off and counts the skip — step cost is capped by configuration rather than by the scene. Both pipelines now have a complete JNI surface (`softPipeline*`, `fluid*` / `particlePipeline*`); the worked project below is built on it.
+### 6. Queries: cast down to find the ground (and exclude yourself)
 
-### 6. Field notes (the things that bite)
+`RayHit` is a 48-byte `repr(C)` record: `collider@0` (u64), `time_of_impact@8` (f64), `normal@16` (3 x f64), `feature@40` (u32). The filter you need most often is "exclude the body this ray starts inside", or the first hit is yourself.
 
-- **`world_step` has no return value**: a rejected step is only visible in the error slot. `mps-core` requires `0 < dt ≤ 1 s`; `mps-cosmos` allows `0 < dt ≤ 10 s`.
+```java
+public static native long queryCastRay(long world, double ox, double oy, double oz,
+        double dx, double dy, double dz, double max_toi, int solid,
+        int flags, int memberships, int filter, int use_groups,
+        long exclude_collider, int use_exclude_collider,
+        long exclude_rigid_body, int use_exclude_rigid_body, long out_hit);
+
+MemorySegment hit = arena.allocate(48);                 // RayHit
+long collider = queryCastRay(world,
+        0, 2, 0,  0, -1, 0, 100,                        // from (0,2,0) 100 m straight down
+        1,                                              // solid = 1
+        0, 0, 0, 0,                                     // flags = 0, groups ignored
+        0, 0,                                           // no collider exclusion
+        myBody, 1,                                      // exclude my own rigid body
+        hit.address());
+
+if (collider > 0) {
+    double toi = hit.get(ValueLayout.JAVA_DOUBLE, 8);   // distance to impact (m)
+    System.out.printf("ground at y = %.3f, collider %d%n", 2 - toi, collider);
+}
+```
+
+`flags` is rapier's `QueryFilterFlags` bit set (exclude fixed / kinematic / dynamic bodies, sensors, ...); `memberships`/`filter` are the collision groups and are ignored while `use_groups` is 0. The same filter arguments work on `queryCastRay`, `queryCastShape`, `queryProjectPoint` and the `queryIntersect*` family.
+
+### 7. Characters: a third-person controllable body (auto-step, ground snap, slope limits)
+
+A character body is the third body type and it is addressed by **dense id, not a handle**: the `long` returned by `characterBodyCreate` *is* that id, and every later call takes an `int id`.
+
+```java
+long id = characterBodyCreate(world,
+        2 /* CapsuleY */, 0.9 /* half_height */, 0.35 /* radius */, 0, 0,
+        0, 1, 0);                                        // spawn point
+int cid = (int) id;
+
+characterBodySetAutostep(world, cid, 1, 0.35, 0.2, 0);            // 0.35 m steps
+characterBodySetSnapToGround(world, cid, 1, 0.5);                 // no floating downhill
+characterBodySetSlopeAngles(world, cid, Math.toRadians(50), Math.toRadians(40)); // climb / slide
+characterBodySetSlide(world, cid, 1);
+
+MemorySegment mv = arena.allocate(32);               // EffectiveCharacterMovement
+boolean grounded = characterBodyMove(world, cid, dx, dy, dz, dt, mv.address());
+if (grounded && jumpPressed) characterBodyMove(world, cid, 0, 0.45, 0, dt, mv.address());
+```
+
+The return value of `characterBodyMove` *is* "grounded right now"; the out record carries the movement actually applied and whether the body is sliding down a slope. Character motion does not go through the solver: when it has to push other bodies, call `characterBodySolveImpulses(world, cid, dt, characterMass)` afterwards.
+
+### 8. Vehicles: ray-cast car (4 wheels, suspension, engine)
+
+```java
+long car = vehicleControllerCreate(world,
+        1 /* Cuboid */, 1.0, 0.3, 2.0, 0,                // chassis half-extents
+        0, 20, 0);                                       // spawn point
+int vid = (int) car;
+
+for (double x : new double[] {-0.9, 0.9})
+    for (double z : new double[] {-1.5, 1.5})
+        vehicleControllerAddWheel(world, vid,
+                x, 0, z,          // suspension anchor in chassis space
+                0, -1, 0,         // suspension direction (down)
+                0, 0, -1,         // axle direction
+                0.3,              // suspension rest length
+                0.4,              // wheel radius
+                24.0, 0.8, 0.8,   // stiffness / compression damping / relaxation damping
+                1.5,              // side friction slip
+                0.3,              // max suspension travel
+                6000.0,           // max suspension force
+                0.5);             // side friction stiffness
+
+vehicleControllerSetEngineForce(world, vid, 0, 1200);  // per wheel
+vehicleControllerSetSteering(world, vid, 0, Math.toRadians(6));
+vehicleControllerUpdate(world, vid, dt);               // inject suspension/tyre forces
+worldStep(world, dt);
+```
+
+`vehicleControllerUpdate` only injects forces; integration is still `worldStep`. It is a **ray-cast** vehicle: the wheels cast rays down to find ground, so it needs real gravity (not `gravity_scale = 0`) and real terrain colliders — in mid-air it falls back to the static-load tyre model.
+
+### 9. Trigger zones: a one-shot "player entered the room"
+
+```java
+long zone = sensorZoneCreate(world,
+        1 /* Cuboid */, 1.5, 1.0, 0.2, 0,                // a door-shaped volume
+        0, 1, 0);
+int zid = (int) zone;
+
+sensorZoneSetEdge(world, zid, 1);        // fire only on the rising edge
+
+// each frame
+worldStep(world, dt);
+if (sensorZonePoll(world, zid) && sensorZoneIsTriggered(world, zid)) {
+    int n = sensorZoneContactCount(world, zid);
+    sensorZoneGetContacts(world, zid, contacts.address(), n);   // array of ColliderHandleRaw
+    sensorZoneConsume(world, zid);       // consume it so it cannot fire twice
+}
+```
+
+Edge mode plus `consume` is the only reliable one-shot pattern: without the consume, the same entry stays visible to later polls.
+
+### 10. Fracture: Voronoi pre-cut pieces + contact-force auto-break
+
+```java
+// A fracturable body: one cuboid cut by Voronoi seeds
+MemorySegment seeds = arena.allocate(24L * seedCount);            // array of Vec3
+MemorySegment material = arena.allocate(40);                      // FractureMaterial
+material.set(ValueLayout.JAVA_DOUBLE, 0, 50e9);                   // youngs_modulus
+material.set(ValueLayout.JAVA_DOUBLE, 8, 0.25);                   // poisson_ratio
+material.set(ValueLayout.JAVA_DOUBLE, 16, 1.2e6);                 // fracture_toughness
+material.set(ValueLayout.JAVA_DOUBLE, 24, 120.0);                 // surface_energy
+material.set(ValueLayout.JAVA_DOUBLE, 32, 2500.0);                // density
+
+long glass = fractureMeshBodyCreateWithVoronoi(world,
+        1 /* Cuboid */, 0.5, 1.0, 0.02, 0, 0, 5, 0,                 // a pane of glass
+        -0.5, -1.0, -0.02, 0.5, 1.0, 0.02,                          // fracture bounds
+        seeds.address(), seedCount,
+        material.address(),
+        1 /* connect_fragments */, 0.0 /* edge_shrink */);
+
+fractureMeshBodySetTrigger(world, (int) glass, 1 /* stress intensity */, 1.0e6);
+
+// after each step: whatever got hit hard enough breaks itself, returns the ids
+int broken = worldAutoFractureFromContactForces(world, 1.0, idsBuffer.address(), 64);
+```
+
+Trigger modes: `0` manual (`fractureMeshBodyTrigger`), `1` stress intensity, `2` Griffith energy criterion, `3` fatigue (accumulated damage reaches 1.0). Auto-break reads the contact-force queue, which is single-consumer: reading it clears it.
+
+### 11. Voxel terrain: a `byte[]` chunk becomes a static collider
+
+```java
+byte[] chunk = new byte[16 * 16 * 16];     // 0 = empty, non-zero = solid
+long cb = colliderBuilderCreateVoxelBytes(chunk,
+        16, 16, 16,                        // grid size on each axis
+        0.5, 0.5, 0.5,                     // cell size (m)
+        ox, oy, oz,                        // chunk origin
+        0 /* mode */, 0 /* dynamic_body */, 0, 0);
+long ground = worldInsertCollider(world, colliderBuilderBuild(cb));   // static: no parent body
+```
+
+The `byte[]` is length-checked against `size_x * size_y * size_z`: a short array is rejected (`ERR_INVALID_ARGUMENT`) instead of being walked past its end. To dig a soft body into voxels use `softBodyVoxelDig`; the granular/voxel link is `softGranularLinkVoxelDig`.
+
+### 12. Event streams: collisions and contact forces (batched ring drain)
+
+```java
+worldInitCollisionEventRing(world, 4096);
+worldInitContactForceEventRing(world, 1024);
+
+// each frame
+worldStep(world, dt);
+
+MemorySegment ev = arena.allocate(32L * 256);                     // CollisionEventRecord = 32 B
+int n = worldDrainCollisionEventRing(world, ev.address(), 256);
+for (int i = 0; i < n; i++) {
+    long base = i * 32L;
+    boolean started = ev.get(ValueLayout.JAVA_BYTE, base) != 0;    // started / stopped
+    long c1 = ev.get(ValueLayout.JAVA_LONG, base + 8);
+    long c2 = ev.get(ValueLayout.JAVA_LONG, base + 16);
+    boolean sensor = ev.get(ValueLayout.JAVA_BYTE, base + 24) != 0;
+}
+```
+
+`CollisionEventRecord` is 32 bytes: `started@0` (u8), `collider1@8`, `collider2@16`, `sensor@24`, `removed@25`. A contact-force record is 80 bytes and, besides the two colliders, carries the total force, its magnitude, the direction and magnitude of the peak force — that is the one to use for "did this hit hard enough to break something". Set the threshold with `colliderBuilderSetContactForceEventThreshold` first so you do not shovel every contact into the JVM.
+
+### 13. Recording and replay: capture, export, cold start
+
+```java
+debugRecordingStart(world, 600);       // ring buffer; the oldest frame is dropped when full
+// after each step:
+debugRecordingCapture(world);          // no-op when not recording, so call it unconditionally
+debugRecordingStop(world);             // returns the number of retained frames
+
+MemorySegment blob = arena.allocate(8L * blobSlotsF64);
+int written = debugRecordingExport(world, blob.address(), blobSlotsF64);
+// the first two slots are [frame_count, f64_per_frame_max]; each frame starts with the MPSDR01 magic
+```
+
+`cosmos_world_save` / `cosmos_world_load` are the other route, and their semantics are "**become that world**", not merge: loading clears the existing frame graph, bodies and gravity sources, so handles never mix with the old world. On the `mps-core` side there are only in-memory snapshots (`world_body_snapshot` / `world_dynamic_body_snapshot`) plus the recording; file archives live in `mps-cosmos`. Recording is for deterministic reproduction, archiving for levels and mission saves.
+
+### 14. Field notes (the things that bite)
+
+- **`world_step` has no return value**: a rejected step is only visible in the error slot. `mps-core` requires `0 < dt <= 1 s`; `mps-cosmos` allows `0 < dt <= 10 s`.
 - **The `cosmos` central body is assumed to sit at the world origin**: drag, solar radiation pressure and the post-Newtonian term all build on that; the Sun direction is supplied separately through `cosmos_world_set_sun_position`.
 - **Handles do not cross worlds**: a handle is checked against a live table, so a handle minted by another world is refused instead of reading freed memory; the arena uses **indices**, not handles.
+- **Two id spaces — do not mix them**: rigid bodies and colliders use handles (u64); character bodies, vehicles, trigger zones, fracture bodies, soft bodies and fluids use dense ids (int). Passing a handle where an id is expected only yields `ERR_NOT_FOUND`.
+- **`shape_type` is an integer code**: `0` Ball(a = radius), `1` Cuboid(a,b,c = half-extents), `2` CapsuleY(a = half-height, b = radius), `3/4` CapsuleX/Z, `5` Cylinder, `6` RoundCylinder, `7` Cone, `8` RoundCone, `9` RoundCuboid (the fourth argument is the border radius).
 - **Quaternions**: an all-zero quaternion in `SetPose` is the "keep the current rotation" sentinel; a non-unit quaternion or a non-finite argument is rejected, never silently normalised.
+- **Event rings must be initialised first**: draining without `worldInit*EventRing` returns 0 events, and that is not an error.
 - **Default features are empty**: `anvilkit-bridge` / `relative-force` / `gpu` symbols are absent from the default library, so code compiles and then fails at load — that is what the `headers` / `headers-cc` steps exist for.
 - **Do not hand-edit generated files**: `include/*.h` and `crates/mps-web/src/metrics.rs` are regenerated and diffed by `verify`.
 - **Archive paths must be absolute**, and an unreadable archive is refused explicitly instead of becoming a plausible-looking empty world.
+## Worked project: a dust-cloud spectrum bench
+
+Everything above glued into something that runs: one JVM program (`DustLab.java`) drives an SPH dust cloud for 600 steps under **~100k forces per step**, turns the **GPU pipeline** on, and integrates a scattering spectrum along one line of sight every 20 frames. All three pieces go through JNI — the particle pipeline and the Tyndall spectral entries are exactly the JNI mirror added in this round (`fluid*` / `particlePipeline*` / `tyndall*`, 48 entries, guarded by `crates/mps-test/src/jni/jni_pipeline_surface.rs`).
+
+```text
+dust_lab/
+  src/org/polaris2023/mps/MPSNative.java    native declarations (the class name must be exactly this)
+  src/org/polaris2023/mps/DustLab.java      the program
+```
+
+```powershell
+cargo build --release -p mps-jni --features gpu     # the GPU backend comes with the feature; without it you get pure CPU
+javac -d out src/org/polaris2023/mps/*.java
+java -cp out org.polaris2023.mps.DustLab "$PWD/target/release/libmps.so"
+```
+
+### 1. Scene: one world + one SPH pool + four force fields
+
+```java
+long world = worldCreate(0, -9.81, 0);
+
+int fluid = (int) fluidCreate(world, 0, -9.81, 0,
+        0.25,            // smoothing radius h
+        2000.0,          // equation-of-state stiffness k
+        1000.0,          // rest density
+        0.01,            // viscosity
+        0.02);           // surface tension
+if (fluid < 0) throw new IllegalStateException("fluidCreate: " + abiLastErrorCode());
+
+// 100k particles: an 80 x 80 x 16 block, 1 g each (built once, not per frame)
+for (int i = 0; i < 80; i++)
+    for (int j = 0; j < 80; j++)
+        for (int k = 0; k < 16; k++)
+            fluidAddParticle(world, fluid,
+                    i * 0.1, 5.0 + k * 0.1, j * 0.1,
+                    0, 0, 0, 1.0e-3);
+
+// Force fields: one call each, applied to the whole pool, no per-particle loop
+fluidForceFieldAddUniform(world, fluid, 0, -9.81, 0, 1);
+fluidForceFieldAddWind(world, fluid, 6, 0, 0, 0.5, 1);
+fluidForceFieldAddPointGravity(world, fluid, 4, 5, 4, 2.0, 0.5, 1);
+fluidForceFieldAddVortex(world, fluid, 4, 5, 4, 0, 1, 0, 1.5, 1);
+```
+
+Each `fluidForceFieldAdd*` returns a `long` field id (`-1` on failure), managed later with `fluidForceFieldSetMask` / `fluidForceFieldRemove` / `fluidForceFieldCount`; a `persistent = 0` field lives one step.
+
+### 2. Huge force volume: the force queue (host-side shared memory)
+
+The force queue is the real answer for "a huge number": Java is the sole producer writing N forces into one block of memory, and Rust consumes the whole batch in one call.
+
+```java
+private static final int  QUEUE_CAP    = 1 << 16;   // must be a power of two, capped at 1 << 20
+private static final int  QUEUE_STRIDE = 7;         // body_id + force(3) + torque(3)
+private static final long Q_HEADER  = 64;           // capacity@0 head@8 tail@16 gen@24 stride@32 flags@36
+private static final long Q_BITMAP  = ((QUEUE_CAP + 63) / 64) * 8;
+private static final long Q_PAYLOAD = Q_HEADER + Q_BITMAP;
+private static final VarHandle LONG = ValueLayout.JAVA_LONG.varHandle();
+
+MemorySegment queue = arena.allocate(Q_PAYLOAD + (long) QUEUE_CAP * QUEUE_STRIDE * 8, 64);
+queue.set(ValueLayout.JAVA_LONG, 0, QUEUE_CAP);      // capacity: a power of two, Rust derives the mask from it
+queue.set(ValueLayout.JAVA_INT, 32, QUEUE_STRIDE);   // stride: 6 or 7
+```
+
+Each frame, fill and publish:
+
+```java
+long head = (long) LONG.getAcquire(queue, 8L);
+for (int s = 0; s < QUEUE_CAP; s++) {
+    int  idx  = (int) ((head + s) & (QUEUE_CAP - 1));
+    long slot = Q_PAYLOAD + (long) idx * QUEUE_STRIDE * 8;
+
+    // The slot is an f64 array: the handle is written as a number (Rust casts slot[0] to u64), never bit-wise
+    queue.set(ValueLayout.JAVA_DOUBLE, slot,      (double) handles[s]);
+    queue.set(ValueLayout.JAVA_DOUBLE, slot + 8,  fx);
+    queue.set(ValueLayout.JAVA_DOUBLE, slot + 16, fy);
+    queue.set(ValueLayout.JAVA_DOUBLE, slot + 24, fz);
+    queue.set(ValueLayout.JAVA_DOUBLE, slot + 32, tx);   // torque is omitted when stride = 6
+    queue.set(ValueLayout.JAVA_DOUBLE, slot + 40, ty);
+    queue.set(ValueLayout.JAVA_DOUBLE, slot + 48, tz);
+
+    long word = Q_HEADER + ((long) idx >>> 6) * 8;       // bitmap: one bit per slot
+    LONG.setRelease(queue, word, (long) LONG.get(queue, word) | (1L << (idx & 63)));
+}
+LONG.setRelease(queue, 8L, head + QUEUE_CAP);            // publish head
+
+rigidBodyConsumeForceQueue(world, queue.address());       // consume and clear the bits, before worldStep
+worldStep(world, 1.0 / 60.0);
+```
+
+Hard rules of the queue: `capacity` must be a power of two and `<= 1 << 20`; `stride` is only 6 or 7; any `NaN/Inf` in a payload (the body id included) fails the **whole call** with `ERR_INVALID_ARGUMENT`; `flags` bit 0 pauses consumption; the producer must never let `head - tail > capacity` while Rust is consuming.
+
+### 3. Turning the GPU on
+
+```java
+fluidSetStackMode(world, fluid, 1);                       // per-cell: the GPU-friendly stack layout
+fluidSetStepOptions(world, fluid, 1, 1, 1, 0);            // SIMD / parallel / do not skip the non-finite sweep
+fluidSetPipelineLimits(world, fluid,
+        200_000 /* particle cap */, 256 /* cells per axis */, 1 << 20 /* cell cap */, 1 << 22 /* pair cap */);
+
+fluidSetGpuMode(world, fluid, 0);                         // 0 = AUTO: probe a device on the next step
+fluidSetGpuThreshold(world, fluid, 4096);                 // below 4096 particles stay on the CPU (default 512)
+fluidSetGpuAdapterPolicy(world, fluid, 0, 1, 1);          // no software adapters / reject virtual GPUs / allow f32 devices on f64 data
+
+fluidStep(world, fluid, 1.0 / 60.0);
+
+// Did it really run on a GPU? Read the report instead of guessing (FluidBackendReport, 16 bytes)
+MemorySegment backend = arena.allocate(16);
+if (fluidGetBackend(world, fluid, backend.address())) {
+    int     code      = backend.get(ValueLayout.JAVA_INT, 0);
+    boolean onGpu     = backend.get(ValueLayout.JAVA_BYTE, 4) != 0;
+    int     reason    = backend.get(ValueLayout.JAVA_INT, 8);
+    boolean hasDevice = backend.get(ValueLayout.JAVA_BYTE, 12) != 0;
+    System.out.printf("backend=%d gpu=%b reason=%d device=%b%n", code, onGpu, reason, hasDevice);
+}
+```
+
+`reason` is *why* the GPU was not used — never swallow it:
+
+| Code | Meaning |
+| --- | --- |
+| 0 | It really ran on the GPU |
+| 1 | Explicitly disabled (`fluidDisableGpu` / `worldDisableFluidGpu` / `particlePipelineDisableGpuGlobally`) |
+| 2 | Built without the `gpu` feature |
+| 3 | No usable adapter |
+| 4 | Unsupported platform |
+| 5 | Precision mismatch (f64 data, f32-only device) |
+| 6 | Initialisation failed |
+| 7 | Device lost |
+| 8 | Particle count below the threshold |
+| 9 | Per-step budget exceeded (`max_pairs` / `max_particles`) |
+
+**The latches are one-way**: once `fluidDisableGpu` (one pool), `worldDisableFluidGpu` (one world), `particlePipelineDisableGpuGlobally` (process) or the `RAPIER_GPU=off` environment variable fires, asking for `fluidSetGpuMode(world, fluid, 0)` again is refused with `ERR_UNSUPPORTED`. The soft-body pipeline has the same semantics: `softPipelineSetGpuMode` / `softPipelineSetGpuThreshold`, environment variable `RAPIER_SOFT_GPU`.
+
+The Linux CI runner has no adapter, so `--all-features` only covers the "no device" branch there: `reason = 3` is the **expected conclusion**, not a regression.
+
+### 4. Main loop: forces + stepping + spectrum
+
+```java
+MemorySegment rgb = arena.allocate(24);                   // three f64: r / g / b
+
+for (int f = 0; f < 600; f++) {
+    pushForceBatch(queue, handles);                       // the write + publish loop from step 2
+    rigidBodyConsumeForceQueue(world, queue.address());
+    worldStep(world, 1.0 / 60.0);                         // rigid bodies
+    fluidStep(world, fluid, 1.0 / 60.0);                   // particle cloud (force fields apply here)
+
+    if (f % 20 != 0) continue;
+
+    boolean ok = tyndallSpectralFullFromWorld(world,
+            0 /* TYNDALL_SOURCE_FLUID */, fluid,          // read the particles straight out of the world
+            0, 8, -6,                                     // ray origin
+            0, -0.35, 1,                                  // ray direction
+            12.0,                                         // ray length
+            0.25,                                         // smoothing radius, match the SPH h
+            0.9, 2.2, 5.4,                                // sigma_sca r/g/b - stronger at blue = bluish smoke
+            1.0, 2.5, 6.0,                                // sigma_ext r/g/b
+            0.6,                                          // Henyey-Greenstein anisotropy g
+            1.0, 1.0, 1.0,                                // light rgb
+            32,                                           // samples per segment
+            3,                                            // multiple-scattering orders; 1 = single scattering
+            0.5,                                          // geometric_factor
+            rgb.address(), rgb.address() + 8, rgb.address() + 16);
+
+    if (ok) {
+        System.out.printf("frame %3d  rgb %.4f %.4f %.4f%n", f,
+                rgb.get(ValueLayout.JAVA_DOUBLE, 0),
+                rgb.get(ValueLayout.JAVA_DOUBLE, 8),
+                rgb.get(ValueLayout.JAVA_DOUBLE, 16));
+    }
+}
+```
+
+Order matters: **`fluidStep` first, then scatter**, or you integrate last frame's cloud. `tyndallSourceAbiVersion()` is currently 2 — read it before trusting the parameter list. For single scattering only, `tyndallSpectralFromWorld` is the same call with `orders = 1`; the scalar form is `tyndallInscatterFromWorld` (the accelerated variant `tyndallInscatterFromWorldAccelerated` is bit-identical).
+
+### 5. A real spectrum curve (Rust side)
+
+The JNI Tyndall entries give three channels plus multiple scattering; for a "wavelength -> cross-section" curve, use the formula layer:
+
+```rust
+use mps_formula::tyndall_spectral::{mie_spectral_samples, spectral_samples_to_rgb};
+
+// 120 nm dust, refractive index 1.33 + 0.001i, 81 samples across 380-780 nm
+let samples = mie_spectral_samples(120e-9, 1.33, 0.001, 81).expect("valid Mie parameters");
+// samples: Vec<(lambda_nm, sigma_sca, sigma_ext)>, ascending
+
+let spectrum: Vec<(f64, f64)> = samples.iter().map(|&(l, s, _)| (l, s)).collect();
+print_spectrum(&spectrum);                        // your plot / dump
+
+if let Some(rgb) = spectral_samples_to_rgb(&spectrum) {
+    // linear sRGB, normalised by the y-bar integral: a flat spectrum is unit radiance
+    println!("chromaticity ~= ({:.3}, {:.3}, {:.3})", rgb.r, rgb.g, rgb.b);
+}
+```
+
+That curve is also why step 4 weights `sigma_sca` towards blue: `sigma ~ lambda^-n`, so short wavelengths scatter harder — thick media go blue, backlit ones go red. For a stronger "thick media redden" effect raise `orders` from 3 to 5-8; the cost grows linearly.
+
+### 6. The four traps in this project
+
+- **A force lives one step**: `rigidBodyConsumeForceQueue` must run before `worldStep`; a force written for the next frame is simply gone.
+- **The queue is shared memory, not a message queue**: power-of-two capacity, `stride` 6 or 7, f64 slots so the handle is written as a number, one bad value fails the whole batch, and `head - tail` must not exceed the capacity.
+- **The GPU switch is a permission, not a guarantee**: `AUTO` only allows a probe; the answer is `reason`. A closed latch lasts until the process restarts.
+- **The spectrum reads the world's particles**: `TYNDALL_SOURCE_FLUID` plus the fluid id, after the step; an empty cloud reports an error instead of returning zero radiance.
 
 ## Build and acceptance
 
@@ -316,4 +703,4 @@ The artifact steps run after the builds on purpose: a stale header only becomes 
 ## Current state
 
 - The ten-step gate passes locally; the latest run and its reasons are recorded in `devlog/main.md`.
-- Known gaps: the JNI surface for the particle pipeline, shard-parallel `world_step`, and whether the pose mirror becomes the default read path — see the unchecked items in `devlog/POA.md`.
+- The particle pipeline and the Tyndall spectral surface now have a JNI mirror (48 entries; the guard tests cover the dense-id contract, force-field registration, the GPU policy and backend report, SoA read-back and the scattering read-out). Shard-parallel `world_step`, whether the pose mirror becomes the default read path, and a JNI entry for `cosmos_hill_radius_for` are still unchecked in `devlog/POA.md`.
