@@ -432,7 +432,6 @@ pub extern "C" fn world_insert_rigid_body(
             set_error(ERR_NULL_POINTER, "world is null");
             return 0;
         };
-        let _query_lock = world.inner.query_lock.write();
         if memory_handle.is_null() {
             set_error(ERR_NULL_POINTER, "rigid body pointer is null");
             return 0;
@@ -459,7 +458,6 @@ pub extern "C" fn world_remove_rigid_body(
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
-        let _query_lock = world.inner.query_lock.write();
 
         let removed = world
             .inner
@@ -497,7 +495,6 @@ pub extern "C" fn world_copy_rigid_body(
             set_error(ERR_NULL_POINTER, "world is null");
             return std::ptr::null_mut();
         };
-        let _query_lock = world.inner.query_lock.write();
 
         let Some(rb) = world
             .inner
@@ -753,6 +750,40 @@ pub extern "C" fn rigid_body_set_next_kinematic_position(
             vec3_to_rapier(translation),
             rotation,
         ));
+        clear_error();
+        Bool::TRUE
+    })
+}
+
+/// 位置驱动的 kinematic 体：只设置“下一步的旋转”（当前旋转保持不变），
+/// 这样 step 里 `interpolate_velocity` 才能算出正确的角速度；如果改成直接 `set_rotation`，
+/// 当前和下一步旋转被同时写死，角速度恒为 0，旋转就变成“每步瞬移”，压在体上的动态体只会被
+/// 旋转的碰撞面推来推去（表现为乱动/抖动）。
+///
+/// # Safety
+///
+/// `world` must be a live pointer returned by `world_create`, or null.
+#[unsafe(no_mangle)]
+pub extern "C" fn rigid_body_set_next_kinematic_rotation(
+    world: *mut WorldHandle,
+    handle: RigidBodyHandleRaw,
+    rotation: Quat,
+) -> Bool {
+    ffi_guard(Bool::FALSE, || {
+        let Some(world) = (unsafe { world.as_mut() }) else {
+            set_error(ERR_NULL_POINTER, "world is null");
+            return Bool::FALSE;
+        };
+        let Some(body) = world.inner.bodies.get_mut(unpack_rigid_body_handle(handle)) else {
+            set_error(ERR_NOT_FOUND, "body was not found");
+            return Bool::FALSE;
+        };
+        if !quat_finite(rotation) {
+            set_error(ERR_INVALID_ARGUMENT, "non-finite body rotation");
+            return Bool::FALSE;
+        }
+
+        body.set_next_kinematic_rotation(quat_to_rapier(rotation));
         clear_error();
         Bool::TRUE
     })

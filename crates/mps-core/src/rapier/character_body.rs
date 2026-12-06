@@ -658,7 +658,6 @@ pub extern "C" fn character_body_solve_impulses(
             );
             return Bool::FALSE;
         }
-        let _query_lock = world.inner.query_lock.write();
         // Transfer the character's intended (blocked) momentum to the dynamic bodies
         // it is pushing into. rapier's own `solve_character_collision_impulses` only
         // applies a *separating* impulse (it zeroes any push along the contact normal

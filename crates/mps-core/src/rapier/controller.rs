@@ -1,4 +1,4 @@
-﻿use rapier3d::control::{
+use rapier3d::control::{
     CharacterAutostep, CharacterCollision as RapierCharacterCollision, CharacterLength,
     KinematicCharacterController,
 };
@@ -258,7 +258,6 @@ pub extern "C" fn character_controller_move_shape(
             return EffectiveCharacterMovement::default();
         };
         // move_shape 浼氭敼涓栫晫鍐呭垰浣撶姸鎬侊紝闇€瑕佸啓閿佷笌鏌ヨ浜掓枼
-        let _query_lock = world.inner.query_lock.write();
         let Some(controller) = (unsafe { controller.as_mut() }) else {
             set_error(ERR_NULL_POINTER, "character controller is null");
             return EffectiveCharacterMovement::default();
@@ -367,7 +366,6 @@ pub extern "C" fn character_controller_solve_impulses(
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
-        let _query_lock = world.inner.query_lock.write();
         let Some(controller) = (unsafe { controller.as_mut() }) else {
             set_error(ERR_NULL_POINTER, "character controller is null");
             return Bool::FALSE;

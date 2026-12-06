@@ -1543,6 +1543,17 @@ pub extern "C" fn world_clear_events(world: *mut WorldHandle) {
             return;
         };
         world.inner.events.clear();
+        // Also reset the optional SPSC rings so `clearEvents` means "all event
+        // channels", not just the legacy Vec queues.
+        let _drain = world.inner.events.drain_begin();
+        // SAFETY: clear is atomic on the ring; safe even if Java is draining.
+        let pc = unsafe { &*world.inner.events.producer_cache.get() };
+        if let Some(ref ring) = pc.collisions {
+            ring.clear();
+        }
+        if let Some(ref ring) = pc.contact_forces {
+            ring.clear();
+        }
     })
 }
 
@@ -1560,6 +1571,15 @@ pub extern "C" fn world_collision_event_count(world: *const WorldHandle) -> u32 
         };
         world.inner.events.collision_event_count() as u32
     })
+}
+
+/// Maximum number of collision events the legacy queue can retain.
+///
+/// A single `world_get_collision_events` call with this capacity copies the whole
+/// queue under one lock (no separate `world_collision_event_count` round trip).
+#[unsafe(no_mangle)]
+pub extern "C" fn world_collision_event_capacity() -> u32 {
+    MAX_EVENT_RECORDS as u32
 }
 
 /// Read one queued collision event by index (legacy Vec queue).

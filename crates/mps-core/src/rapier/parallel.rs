@@ -65,7 +65,10 @@ use rayon::prelude::*;
 use crate::rapier::error::{
     ERR_INVALID_ARGUMENT, ERR_UNSUPPORTED, clear_error, ffi_guard, set_error,
 };
-use crate::rapier::ffi::{Bool, Vec3, quat_from_rapier, vec3_from_rapier};
+use crate::rapier::ffi::{
+    Bool, Quat, RigidBodyHandleRaw, Vec3, isometry_from_parts, pack_rigid_body_handle, quat_finite,
+    quat_from_rapier, unpack_rigid_body_handle, vec3_finite, vec3_from_rapier,
+};
 
 /// Default minimum number of bodies before a per-body fill switches from the
 /// calling thread to the rayon pool. Per-body law math is tens of nanoseconds;
@@ -301,7 +304,7 @@ pub(crate) fn pairwise_gravity_accumulate(
 
 /// 13-f64 snapshot of one body: pos3 + quat4 (+ linvel3 + angvel3 when
 /// `with_velocity`); velocity lanes are zero otherwise.
-fn body_snapshot13(body: &RigidBody, with_velocity: bool) -> [f64; 13] {
+pub(crate) fn body_snapshot13(body: &RigidBody, with_velocity: bool) -> [f64; 13] {
     let translation = vec3_from_rapier(body.translation());
     let rotation = quat_from_rapier(*body.rotation());
     let (linvel, angvel) = if with_velocity {
@@ -341,6 +344,192 @@ pub(crate) fn body_pose_snapshots(
     par_map_bodies(handles, bodies, PAR_MIN_ITEMS, |_, body| {
         body_snapshot13(body, with_velocity)
     })
+}
+
+/// Fused compute + write pass: computes each body's 13-lane snapshot and writes
+/// it straight into the caller's buffers, without an intermediate `Vec`.
+///
+/// `out_handles` is optional (the value-only export passes `None`); when present
+/// `out_handles[i]` receives the packed handle and `out_values[i*13..i*13+13]`
+/// the snapshot. The output buffers must be disjoint from each other and have
+/// room for at least `handles.len()` entries / `handles.len() * 13` f64 values.
+///
+/// Above [`PAR_MIN_ITEMS`] the writes are fanned across the rayon pool; every
+/// worker owns disjoint chunks, so no locking is needed. Below the threshold (or
+/// with a single worker) the identical per-body arithmetic runs on the calling
+/// thread, so the output bytes are the same either way.
+///
+/// The caller must hold exclusive access to the world for the whole call: this
+/// helper is meant for the non-locking `world_body_snapshot_after` export, where
+/// the host promises no concurrent `world_step`/mutation.
+pub(crate) fn write_body_snapshots(
+    handles: &[RigidBodyHandle],
+    bodies: &RigidBodySet,
+    out_handles: Option<&mut [RigidBodyHandleRaw]>,
+    out_values: &mut [f64],
+    with_velocity: bool,
+) {
+    let n = handles.len();
+    debug_assert!(out_values.len() >= n * 13);
+    if n == 0 {
+        return;
+    }
+
+    ensure_pool_configured();
+    let parallel = n >= PAR_MIN_ITEMS.max(2) && rayon::current_num_threads() > 1;
+
+    if !parallel {
+        let mut out_handles = out_handles;
+        for (i, &h) in handles.iter().enumerate() {
+            if let Some(hs) = out_handles.as_deref_mut() {
+                hs[i] = pack_rigid_body_handle(h);
+            }
+            out_values[i * 13..i * 13 + 13]
+                .copy_from_slice(&body_snapshot13(&bodies[h], with_velocity));
+        }
+        return;
+    }
+
+    match out_handles {
+        Some(hs) => {
+            hs[..n]
+                .par_iter_mut()
+                .zip(out_values.par_chunks_mut(13))
+                .zip(handles.par_iter())
+                .for_each(|((h_out, v_out), &h)| {
+                    *h_out = pack_rigid_body_handle(h);
+                    v_out.copy_from_slice(&body_snapshot13(&bodies[h], with_velocity));
+                });
+        }
+        None => {
+            out_values
+                .par_chunks_mut(13)
+                .zip(handles.par_iter())
+                .for_each(|(v_out, &h)| {
+                    v_out.copy_from_slice(&body_snapshot13(&bodies[h], with_velocity));
+                });
+        }
+    }
+}
+
+/// Parallel, non-locking batch write of body poses (7 f64 per body:
+/// pos3 + quat4) — the write-side counterpart of [`write_body_snapshots`].
+///
+/// Below [`PAR_MIN_ITEMS`] (or on a single worker) this is a plain serial loop
+/// with the same semantics as `world_update_body_poses`. Above it the call is
+/// split into two phases:
+///
+/// 1. a **serial** pass validates entries, resolves handles, registers each
+///    valid body in the world's modification journal through
+///    [`RigidBodySet::get_mut`] (the next step needs that to push the new pose
+///    to the body's colliders), and partitions the entries by arena id;
+/// 2. the `set_position` calls run on the rayon pool, one task per partition.
+///
+/// Partitioning uses `arena_id % chunk_count`, so two handles for the same body
+/// always land in the same task (duplicates are applied in input order, last
+/// wins) while different tasks own disjoint bodies.
+///
+/// The caller must hold exclusive access to the world for the whole call: this
+/// helper backs the non-locking `world_update_body_poses_behind` export, where
+/// the host promises no concurrent `world_step`/mutation.
+pub(crate) fn write_body_poses(
+    bodies: &mut RigidBodySet,
+    handles: &[RigidBodyHandleRaw],
+    values: &[f64],
+    wake_up: bool,
+) -> u32 {
+    let n = handles.len();
+    debug_assert!(values.len() >= n * 7);
+
+    ensure_pool_configured();
+    let parallel = n >= PAR_MIN_ITEMS.max(2) && rayon::current_num_threads() > 1;
+
+    if !parallel {
+        let mut updated = 0u32;
+        for i in 0..n {
+            let Some((translation, rotation)) = read_pose(values, i) else {
+                continue;
+            };
+            if let Some(body) = bodies.get_mut(unpack_rigid_body_handle(handles[i])) {
+                body.set_position(isometry_from_parts(translation, rotation), wake_up);
+                updated += 1;
+            }
+        }
+        return updated;
+    }
+
+    // Phase 1 (serial): validation, handle resolution and modification tracking.
+    // `get_mut` is the only public entry point that pushes a body into
+    // `modified_bodies`; the actual write happens in phase 2. Arena ids are
+    // collected so phase 2 can split the bodies into **contiguous** id ranges
+    // (locality) instead of interleaving them across workers.
+    let mut entries: Vec<(usize, RigidBodyHandle)> = Vec::with_capacity(n);
+    let mut max_id = 0usize;
+    for i in 0..n {
+        if read_pose(values, i).is_none() {
+            continue;
+        }
+        let handle = unpack_rigid_body_handle(handles[i]);
+        if bodies.get_mut(handle).is_some() {
+            let arena_id = handle.into_raw_parts().0 as usize;
+            max_id = max_id.max(arena_id);
+            entries.push((i, handle));
+        }
+    }
+    if entries.is_empty() {
+        return 0;
+    }
+    let updated = entries.len() as u32;
+
+    // Phase 2 (parallel): split into contiguous arena-id ranges. Two handles for
+    // the same body always share the id, hence the same range, so duplicates are
+    // replayed in input order (last wins) and no two workers touch the same body.
+    let chunk_count = (rayon::current_num_threads() * 4).clamp(1, 256);
+    let chunk_size = (max_id + 1).div_ceil(chunk_count).max(1);
+    let mut chunks: Vec<Vec<(usize, RigidBodyHandle)>> = vec![Vec::new(); chunk_count];
+    for entry in entries {
+        let arena_id = entry.1.into_raw_parts().0 as usize;
+        let index = (arena_id / chunk_size).min(chunk_count - 1);
+        chunks[index].push(entry);
+    }
+
+    let bodies_ptr = std::sync::atomic::AtomicPtr::new(bodies as *mut RigidBodySet);
+    chunks.into_par_iter().for_each(|chunk| {
+        if chunk.is_empty() {
+            return;
+        }
+        // SAFETY: each chunk covers a disjoint contiguous arena-id range, so the
+        // chunks own disjoint bodies; the world is not stepped or structurally
+        // modified during this call (the `_behind` contract).
+        let bodies = unsafe { &mut *bodies_ptr.load(std::sync::atomic::Ordering::Relaxed) };
+        for (i, handle) in chunk {
+            let Some((translation, rotation)) = read_pose(values, i) else {
+                continue;
+            };
+            if let Some(body) = bodies.get_mut_internal(handle) {
+                body.set_position(isometry_from_parts(translation, rotation), wake_up);
+            }
+        }
+    });
+    updated
+}
+
+/// Decode one 7-f64 pose record, rejecting non-finite translation/quaternion.
+#[inline]
+fn read_pose(values: &[f64], index: usize) -> Option<(Vec3, Quat)> {
+    let offset = index * 7;
+    let translation = Vec3 {
+        x: values[offset],
+        y: values[offset + 1],
+        z: values[offset + 2],
+    };
+    let rotation = Quat {
+        i: values[offset + 3],
+        j: values[offset + 4],
+        k: values[offset + 5],
+        w: values[offset + 6],
+    };
+    (vec3_finite(translation) && quat_finite(rotation)).then_some((translation, rotation))
 }
 
 // ---------------------------------------------------------------------------

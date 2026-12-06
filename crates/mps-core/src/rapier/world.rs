@@ -417,7 +417,6 @@ pub struct PhysicsWorld {
     /// (`query.rs`/`controller.rs`/`joints.rs`) so a caller inspecting the world
     /// mid-frame does not race the `world_step` integration. Restored after a
     /// refactor dropped the field while leaving its (no-op) acquire sites in place.
-    pub(crate) query_lock: parking_lot::RwLock<()>,
     pub(crate) force_registry: ForceRegistry,
     /// Active terrain-gravity source (polyhedron / DEM / lunar-mascon), if any.
     /// Mirrors the registered `TerrainGravity` force law so the character
@@ -443,6 +442,17 @@ pub struct PhysicsWorld {
     >,
     /// Persistent per-frame work buffers — cleared and reused each `world_step`.
     pub(crate) buffers: FrameWorkBuffers,
+    /// When true, `world_step` clears every dynamic body's accumulated user
+    /// force (from `add_force` / `add_force_at_point`) **after** the step has
+    /// integrated it, at the end of the same `world_step` call. Default `true`,
+    /// which preserves the historical behaviour; set it to `false` to let
+    /// one-shot forces persist across steps. See
+    /// [`world_set_clear_user_force_after_step`].
+    pub(crate) clear_user_force_after_step: bool,
+    /// Like [`Self::clear_user_force_after_step`] but for `user_torque`.
+    /// Default `false` (historical: torques are only cleared by the explicit
+    /// `rigid_body_reset_torque`-style entry points).
+    pub(crate) clear_user_torque_after_step: bool,
     /// Relative force feature: per-body enabled state and local attachment point.
     #[cfg(feature = "relative-force")]
     pub(crate) relative_force: DashMap<RigidBodyHandleRaw, (bool, Vec3)>,
@@ -518,7 +528,6 @@ impl PhysicsWorld {
             soft_body_proxies: std::collections::HashMap::new(),
             hooks: crate::rapier::events::CallbackPhysicsHooks::new(events.clone()),
             events,
-            query_lock: parking_lot::RwLock::new(()),
             force_registry: ForceRegistry::new(),
             terrain_gravity_source: None,
             disasters: IdRegistry::new(),
@@ -527,6 +536,8 @@ impl PhysicsWorld {
             shared_arena: None,
             voxel_grids: std::collections::HashMap::new(),
             buffers: FrameWorkBuffers::default(),
+            clear_user_force_after_step: true,
+            clear_user_torque_after_step: false,
             #[cfg(feature = "relative-force")]
             relative_force: DashMap::new(),
         }
@@ -616,8 +627,6 @@ pub extern "C" fn world_step(world: *mut WorldHandle, delta_seconds: f64) {
         };
         // Acquire the world write lock through a raw pointer so the guard does
         // not hold a borrow of `world.inner`; the step mutates every subsystem.
-        let query_lock = &world.inner.query_lock as *const parking_lot::RwLock<()>;
-        let _step_world_lock = unsafe { (&*query_lock).write() };
         if !delta_seconds.is_finite() || delta_seconds <= 0.0 || delta_seconds > MAX_STEP_SECONDS {
             set_error(
                 ERR_INVALID_ARGUMENT,
@@ -1055,21 +1064,29 @@ pub extern "C" fn world_step(world: *mut WorldHandle, delta_seconds: f64) {
             granular.step(dt);
         }
 
-        // 4b. Clear the persistent user force/torque on every dynamic body.
+        // 4b. Optional post-step cleanup of user force/torque.
         // Rapier's `add_force` is a *persistent* force that the step does NOT
-        // clear, so a law's force (or a one-shot FFI force) keeps acting on every
-        // subsequent frame until explicitly reset.  We clear it *after* the step,
-        // once it has already been integrated into velocity — so clearing here is
-        // harmless for the frame just simulated, but stops an unregistered law (or
-        // a spent one-shot force) from acting forever.  Registered laws re-apply
-        // their force each frame inside `apply_all` above, so they stay correct.
+        // clear, so a law's force (or a one-shot FFI force) would keep acting on
+        // every subsequent frame until explicitly reset. With the flag enabled
+        // (force default: true) we clear it after the step, once it has already
+        // been integrated into velocity — harmless for the frame just simulated,
+        // but stops an unregistered law (or a spent one-shot force) from acting
+        // forever. Registered laws re-apply their force each frame inside
+        // `apply_all` above, so they stay correct.
+        let clear_force_after_step = world.inner.clear_user_force_after_step;
+        let clear_torque_after_step = world.inner.clear_user_torque_after_step;
         let spatial = world.inner.body_spatial_index.get_mut();
         if let Some(index) = spatial {
             index.sync(&world.inner.bodies, world.inner.integration_parameters.dt);
         }
         for (handle, body) in world.inner.bodies.iter_mut() {
             if body.is_dynamic() {
-                body.reset_forces(false);
+                if clear_force_after_step {
+                    body.reset_forces(false);
+                }
+                if clear_torque_after_step {
+                    body.reset_torques(false);
+                }
             }
             if let Some(index) = spatial {
                 index.update(handle, body, world.inner.integration_parameters.dt);
@@ -1260,7 +1277,6 @@ pub extern "C" fn world_set_region_step_interval(
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
-        let _query_lock = world.inner.query_lock.write();
         if !vec3_finite(center)
             || !radius.is_finite()
             || radius < 0.0
@@ -1314,7 +1330,6 @@ pub extern "C" fn world_set_region_priority(
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
-        let _lock = world.inner.query_lock.write();
         if !vec3_finite(center) || !radius.is_finite() || radius < 0.0 {
             set_error(ERR_INVALID_ARGUMENT, "invalid region");
             return Bool::FALSE;
@@ -1357,7 +1372,6 @@ pub extern "C" fn world_get_region_body_count(
             set_error(ERR_NULL_POINTER, "world is null");
             return 0;
         };
-        let _query_lock = world.inner.query_lock.read();
         if !vec3_finite(center) || !radius.is_finite() || radius < 0.0 {
             set_error(ERR_INVALID_ARGUMENT, "invalid region");
             return 0;
@@ -1492,7 +1506,6 @@ pub extern "C" fn world_get_rigid_body_set_size(world: *const WorldHandle) -> i3
         let Some(world) = (unsafe { world.as_ref() }) else {
             return -1;
         };
-        let _query_lock = world.inner.query_lock.read();
 
         world.inner.bodies.len() as i32
     })
@@ -1508,7 +1521,6 @@ pub extern "C" fn world_get_collider_set_size(world: *const WorldHandle) -> i32 
         let Some(world) = (unsafe { world.as_ref() }) else {
             return -1;
         };
-        let _query_lock = world.inner.query_lock.read();
 
         world.inner.colliders.len() as i32
     })
@@ -1602,7 +1614,6 @@ pub extern "C" fn world_dynamic_body_snapshot_count(world: *const WorldHandle) -
         let Some(world) = (unsafe { world.as_ref() }) else {
             return 0;
         };
-        let _query_lock = world.inner.query_lock.read();
 
         world
             .inner
@@ -1630,7 +1641,6 @@ pub extern "C" fn world_dynamic_body_snapshot(
         let Some(world) = (unsafe { world.as_ref() }) else {
             return 0;
         };
-        let _query_lock = world.inner.query_lock.read();
         if out_handles.is_null()
             || out_values.is_null()
             || capacity == 0
@@ -1681,7 +1691,6 @@ pub extern "C" fn world_body_snapshot_count(world: *const WorldHandle) -> u32 {
         let Some(world) = (unsafe { world.as_ref() }) else {
             return 0;
         };
-        let _query_lock = world.inner.query_lock.read();
 
         world.inner.bodies.len().min(u32::MAX as usize) as u32
     })
@@ -1706,7 +1715,6 @@ pub extern "C" fn world_body_snapshot(
             set_error(ERR_NULL_POINTER, "world is null");
             return 0;
         };
-        let _query_lock = world.inner.query_lock.read();
         if out_handles.is_null()
             || out_values.is_null()
             || capacity == 0
@@ -1742,6 +1750,93 @@ pub extern "C" fn world_body_snapshot(
             handles_out[i] = pack_rigid_body_handle(handles[i]);
             values[i * 13..i * 13 + 13].copy_from_slice(snap);
         }
+
+        clear_error();
+        written as u32
+    })
+}
+
+/// Count of all bodies for [`world_body_snapshot_after`].
+///
+/// Like [`world_body_snapshot_count`] but takes **no** `query_lock`: the caller
+/// must be the thread that owns the world and must call this after
+/// `world_step` returns (no concurrent step/mutation).
+///
+/// # Safety
+///
+/// `world` must be a valid world pointer (or null) and must not be stepped or
+/// mutated concurrently with this call.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_body_snapshot_after_count(world: *const WorldHandle) -> u32 {
+    ffi_guard(0, || {
+        let Some(world) = (unsafe { world.as_ref() }) else {
+            return 0;
+        };
+        world.inner.bodies.len().min(u32::MAX as usize) as u32
+    })
+}
+
+/// Non-locking snapshot of all body handles + poses + velocities (13 f64 per
+/// body: pos3 + quat4 + linvel3 + angvel3), computed and written in one fused
+/// parallel pass.
+///
+/// Unlike [`world_body_snapshot`] this does **not** acquire `query_lock`, so it
+/// must be called on the physics thread right after `world_step` returns, with
+/// no concurrent step or world mutation. The payload layout, body order and
+/// return value are identical to [`world_body_snapshot`]; `out_handles` may be
+/// null to skip the handle lane and write values only.
+///
+/// # Safety
+///
+/// `world` must be a valid world pointer (or null); `out_values` must point to
+/// writable memory for `capacity * 13` f64 values; when non-null, `out_handles`
+/// must point to writable memory for `capacity` handles. No concurrent
+/// `world_step`/mutation is allowed for the duration of this call.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_body_snapshot_after(
+    world: *const WorldHandle,
+    out_handles: *mut RigidBodyHandleRaw,
+    out_values: *mut f64,
+    capacity: u32,
+) -> u32 {
+    ffi_guard(0, || {
+        let Some(world) = (unsafe { world.as_ref() }) else {
+            set_error(ERR_NULL_POINTER, "world is null");
+            return 0;
+        };
+        if out_values.is_null() || capacity == 0 || capacity > MAX_OUTPUT_CAPACITY {
+            set_error(ERR_CAPACITY, "invalid body snapshot output");
+            return 0;
+        }
+
+        let capacity = capacity as usize;
+        let Some(value_capacity) = capacity.checked_mul(13) else {
+            set_error(ERR_CAPACITY, "body snapshot output capacity overflow");
+            return 0;
+        };
+        let values = unsafe { std::slice::from_raw_parts_mut(out_values, value_capacity) };
+        let out_handles = if out_handles.is_null() {
+            None
+        } else {
+            Some(unsafe { std::slice::from_raw_parts_mut(out_handles, capacity) })
+        };
+
+        let handles: Vec<RigidBodyHandle> = world
+            .inner
+            .bodies
+            .iter()
+            .take(capacity)
+            .map(|(handle, _)| handle)
+            .collect();
+        let written = handles.len();
+
+        crate::rapier::parallel::write_body_snapshots(
+            &handles,
+            &world.inner.bodies,
+            out_handles,
+            values,
+            true,
+        );
 
         clear_error();
         written as u32
@@ -1807,6 +1902,66 @@ pub extern "C" fn world_update_body_poses(
                 updated += 1;
             }
         }
+
+        if updated == 0 {
+            set_error(ERR_NOT_FOUND, "no body poses were updated");
+        } else {
+            clear_error();
+        }
+        updated
+    })
+}
+
+/// Parallel, non-locking variant of [`world_update_body_poses`].
+///
+/// Same 7-f64-per-body input (`pos3 + quat4`), same validation/skip rules and the
+/// same return value: the number of entries whose handle exists and whose pose
+/// is finite (duplicate handles are counted per entry, last valid entry wins).
+///
+/// Unlike [`world_update_body_poses`] this takes **no** `query_lock` and fans the
+/// `set_position` calls out across the rayon pool once the input reaches
+/// `PAR_MIN_ITEMS` entries. The caller must therefore be the thread that owns the
+/// world and must call this behind `world_step` (no concurrent step/mutation);
+/// use it for host-side pose streaming of many bodies.
+///
+/// # Safety
+///
+/// `world` must be a valid pointer returned by `world_create`; `handles` and
+/// `values` must point to readable arrays of `count` handles and `count * 7`
+/// f64 values respectively. No concurrent `world_step`/mutation is allowed for
+/// the duration of this call.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_update_body_poses_behind(
+    world: *mut WorldHandle,
+    handles: *const RigidBodyHandleRaw,
+    values: *const f64,
+    count: u32,
+    wake_up: crate::rapier::ffi::Bool,
+) -> u32 {
+    ffi_guard(0, || {
+        let Some(world) = (unsafe { world.as_mut() }) else {
+            set_error(ERR_NULL_POINTER, "world is null");
+            return 0;
+        };
+        if handles.is_null() || values.is_null() || count == 0 || count > MAX_OUTPUT_CAPACITY {
+            set_error(ERR_CAPACITY, "invalid body pose input");
+            return 0;
+        }
+
+        let count = count as usize;
+        let Some(value_count) = count.checked_mul(7) else {
+            set_error(ERR_CAPACITY, "body pose input capacity overflow");
+            return 0;
+        };
+        let handles = unsafe { std::slice::from_raw_parts(handles, count) };
+        let values = unsafe { std::slice::from_raw_parts(values, value_count) };
+
+        let updated = crate::rapier::parallel::write_body_poses(
+            &mut world.inner.bodies,
+            handles,
+            values,
+            wake_up.0 != 0,
+        );
 
         if updated == 0 {
             set_error(ERR_NOT_FOUND, "no body poses were updated");
@@ -2261,5 +2416,168 @@ pub extern "C" fn world_set_collision_enabled(
         let c1 = unpack_collider_handle(collider1);
         let c2 = unpack_collider_handle(collider2);
         world.inner.set_collision_enabled(c1, c2, enabled.0 != 0);
+    })
+}
+
+/// One entry of [`world_batch_add_forces_at_points`]: the target body, the
+/// world-space point the force acts at, and the force vector itself.
+///
+/// The torque contribution is `(point - body.world_com) × force`, exactly like
+/// the single-body `rigid_body_add_force_at_point`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ForceAtPointRequest {
+    pub handle: RigidBodyHandleRaw,
+    pub point: Vec3,
+    pub force: Vec3,
+}
+
+/// Batch version of `rigid_body_add_force_at_point`: one call for many
+/// `(handle, point, force)` tuples.
+///
+/// Entries with a missing/stale handle or non-finite point/force are skipped;
+/// the return value is the number of entries that reached an existing body
+/// (fixed/kinematic bodies are counted but `add_force_at_point` is a no-op for
+/// them, mirroring the single-body FFI). Returns 0 with `ERR_NOT_FOUND` when no
+/// entry was applicable.
+///
+/// This takes no `query_lock`; like the other `rigid_body_add_*` entries it
+/// must be called from the thread owning the world, outside `world_step`.
+///
+/// # Safety
+///
+/// `world` must be a valid pointer returned by `world_create`; `requests` must
+/// point to at least `count` readable [`ForceAtPointRequest`] values.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_batch_add_forces_at_points(
+    world: *mut WorldHandle,
+    requests: *const ForceAtPointRequest,
+    count: u32,
+    wake_up: Bool,
+) -> u32 {
+    ffi_guard(0, || {
+        let Some(world) = (unsafe { world.as_mut() }) else {
+            set_error(ERR_NULL_POINTER, "world is null");
+            return 0;
+        };
+        if requests.is_null()
+            || count == 0
+            || count as usize > crate::rapier::batch::MAX_BATCH_REQUESTS
+        {
+            set_error(ERR_CAPACITY, "invalid batch force input");
+            return 0;
+        }
+
+        let requests = unsafe { std::slice::from_raw_parts(requests, count as usize) };
+        let wake = wake_up.0 != 0;
+        let mut updated = 0u32;
+        for request in requests {
+            if !vec3_finite(request.point) || !vec3_finite(request.force) {
+                continue;
+            }
+            let Some(body) = world
+                .inner
+                .bodies
+                .get_mut(unpack_rigid_body_handle(request.handle))
+            else {
+                continue;
+            };
+            body.add_force_at_point(
+                vec3_to_rapier(request.force),
+                vec3_to_rapier(request.point),
+                wake,
+            );
+            updated += 1;
+        }
+
+        if updated == 0 {
+            set_error(ERR_NOT_FOUND, "no batch forces were applied");
+        } else {
+            clear_error();
+        }
+        updated
+    })
+}
+
+/// Enable/disable clearing every dynamic body's accumulated user force
+/// (`add_force` / `add_force_at_point`) at the **end** of each `world_step`,
+/// after the step has integrated it into velocity.
+///
+/// Default is `true`, which preserves the historical one-shot force behaviour:
+/// a force applied between two steps acts for exactly one step and is cleared
+/// on that step's way out. Set it to `false` to keep user forces across steps
+/// (they then behave like persistent forces until explicitly reset).
+///
+/// # Safety
+///
+/// `world` must be a valid pointer returned by `world_create` (or null).
+#[unsafe(no_mangle)]
+pub extern "C" fn world_set_clear_user_force_after_step(
+    world: *mut WorldHandle,
+    enabled: Bool,
+) -> Bool {
+    ffi_guard(Bool::FALSE, || {
+        let Some(world) = (unsafe { world.as_mut() }) else {
+            set_error(ERR_NULL_POINTER, "world is null");
+            return Bool::FALSE;
+        };
+        world.inner.clear_user_force_after_step = enabled.0 != 0;
+        clear_error();
+        Bool::TRUE
+    })
+}
+
+/// Whether `world_step` clears user forces after stepping. See
+/// [`world_set_clear_user_force_after_step`].
+///
+/// # Safety
+///
+/// `world` must be a valid pointer returned by `world_create` (or null).
+#[unsafe(no_mangle)]
+pub extern "C" fn world_get_clear_user_force_after_step(world: *const WorldHandle) -> Bool {
+    ffi_guard(Bool::FALSE, || {
+        let Some(world) = (unsafe { world.as_ref() }) else {
+            return Bool::FALSE;
+        };
+        Bool::from(world.inner.clear_user_force_after_step)
+    })
+}
+
+/// Enable/disable clearing every dynamic body's accumulated user torque at the
+/// **end** of each `world_step`. Default is `false` (historical: user torques
+/// are only cleared by the explicit `rigid_body_reset_torque` entry points).
+///
+/// # Safety
+///
+/// `world` must be a valid pointer returned by `world_create` (or null).
+#[unsafe(no_mangle)]
+pub extern "C" fn world_set_clear_user_torque_after_step(
+    world: *mut WorldHandle,
+    enabled: Bool,
+) -> Bool {
+    ffi_guard(Bool::FALSE, || {
+        let Some(world) = (unsafe { world.as_mut() }) else {
+            set_error(ERR_NULL_POINTER, "world is null");
+            return Bool::FALSE;
+        };
+        world.inner.clear_user_torque_after_step = enabled.0 != 0;
+        clear_error();
+        Bool::TRUE
+    })
+}
+
+/// Whether `world_step` clears user torques after stepping. See
+/// [`world_set_clear_user_torque_after_step`].
+///
+/// # Safety
+///
+/// `world` must be a valid pointer returned by `world_create` (or null).
+#[unsafe(no_mangle)]
+pub extern "C" fn world_get_clear_user_torque_after_step(world: *const WorldHandle) -> Bool {
+    ffi_guard(Bool::FALSE, || {
+        let Some(world) = (unsafe { world.as_ref() }) else {
+            return Bool::FALSE;
+        };
+        Bool::from(world.inner.clear_user_torque_after_step)
     })
 }

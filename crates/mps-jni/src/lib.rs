@@ -407,8 +407,54 @@ jni!(boolean worldSetIntegrationParameters(long world, double dt, int solver_ite
 jni!(int worldGetIntegrationParameters(long world, long out_values, int capacity) { wo::world_get_integration_parameters(cp::<WH>(world), pm::<f64>(out_values), u32_from_jint(capacity)) as jint });
 jni!(int worldBodySnapshotCount(long world) { wo::world_body_snapshot_count(cp::<WH>(world)) as jint });
 jni!(int worldBodySnapshot(long world, long out_handles, long out_values, int capacity) { wo::world_body_snapshot(cp::<WH>(world), pm::<RRaw>(out_handles), pm::<f64>(out_values), u32_from_jint(capacity)) as jint });
+
+/// Non-locking bulk snapshot for the physics thread: 13 f64 per body
+/// (pos3 + quat4 + linvel3 + angvel3), values only, no handle lane.
+///
+/// Allocates a write-only staging buffer inside this call, lets the C ABI fill
+/// it with one fused parallel pass, then copies the whole block into a Java
+/// `double[]` with a single `SetDoubleArrayRegion` — the Java array is pure
+/// output and is never read back by native.
+///
+/// The caller MUST call this after `worldStep` returns, on the thread owning
+/// the world: the underlying `world_body_snapshot_after` deliberately takes no
+/// `query_lock`, so a concurrent step/mutation is undefined behaviour.
+#[unsafe(export_name = "Java_org_polaris2023_mps_MPSNative_worldBodySnapshotAfter")]
+#[allow(non_snake_case)]
+pub extern "system" fn worldBodySnapshotAfter(
+    env: JNIEnv,
+    _class: jclass,
+    world: jlong,
+) -> jdoubleArray {
+    catch_unwind(AssertUnwindSafe(|| {
+        let wh = world as *const WH;
+        let count = wo::world_body_snapshot_after_count(wh);
+        if count == 0 {
+            return std::ptr::null_mut();
+        }
+        let mut owned = vec![0.0f64; count as usize * 13];
+        let written =
+            wo::world_body_snapshot_after(wh, std::ptr::null_mut(), owned.as_mut_ptr(), count)
+                as usize;
+        let out = &owned[..written * 13];
+        let env_raw: *mut JNIEnv = &raw const env as *mut _;
+        let env = unsafe { &mut *env_raw };
+        let Ok(arr) = env.new_double_array(out.len() as i32) else {
+            return std::ptr::null_mut();
+        };
+        if env.set_double_array_region(&arr, 0, out).is_err() {
+            return std::ptr::null_mut();
+        }
+        arr.as_raw()
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
 jni!(int worldUpdateBodyPoses(long world, long handles, long values, int count, int wake_up) { wo::world_update_body_poses(m::<WH>(world), p::<RRaw>(handles), p::<f64>(values), u32_from_jint(count), jb(wake_up)) as jint });
+jni!(int worldUpdateBodyPosesBehind(long world, long handles, long values, int count, int wake_up) { wo::world_update_body_poses_behind(m::<WH>(world), p::<RRaw>(handles), p::<f64>(values), u32_from_jint(count), jb(wake_up)) as jint });
 jni!(int worldUpdateBodyVelocities(long world, long handles, long values, int count, int wake_up) { wo::world_update_body_velocities(m::<WH>(world), p::<RRaw>(handles), p::<f64>(values), u32_from_jint(count), jb(wake_up)) as jint });
+jni!(boolean worldSetClearUserForceAfterStep(long world, boolean enabled) { wo::world_set_clear_user_force_after_step(m::<WH>(world), Bool::from(enabled != 0)).0 as jbyte });
+jni!(boolean worldGetClearUserForceAfterStep(long world) { wo::world_get_clear_user_force_after_step(cp::<WH>(world)).0 as jbyte });
 
 #[cfg(feature = "relative-force")]
 jni!(boolean worldSetRelativeForceEnabled(long world, long handle, int enabled, double lx, double ly, double lz) { wo::world_set_relative_force_enabled(m::<WH>(world), handle as RRaw, jb(enabled), v3(lx, ly, lz)).0 as jbyte });
@@ -680,6 +726,7 @@ jni!(void rigidBodyGetRotationOut(long world, long body, long out_rotation) { rb
 jni!(boolean rigidBodySetPose(long world, long body, double x, double y, double z, double qi, double qj, double qk, double qw, int wake_up) { rb::rigid_body_set_pose(m::<WH>(world), body as RRaw, v3(x, y, z), qt(qi, qj, qk, qw), jb(wake_up)).0 as jbyte });
 jni!(boolean rigidBodySetTranslation(long world, long body, double x, double y, double z, int wake_up) { rb::rigid_body_set_translation(m::<WH>(world), body as RRaw, v3(x, y, z), jb(wake_up)).0 as jbyte });
 jni!(boolean rigidBodySetNextKinematicPosition(long world, long body, double x, double y, double z) { rb::rigid_body_set_next_kinematic_position(m::<WH>(world), body as RRaw, v3(x, y, z)).0 as jbyte });
+jni!(boolean rigidBodySetNextKinematicRotation(long world, long body, double qi, double qj, double qk, double qw) { rb::rigid_body_set_next_kinematic_rotation(m::<WH>(world), body as RRaw, qt(qi, qj, qk, qw)).0 as jbyte });
 jni!(boolean rigidBodySetRotation(long world, long body, double qi, double qj, double qk, double qw, int wake_up) { rb::rigid_body_set_rotation(m::<WH>(world), body as RRaw, qt(qi, qj, qk, qw), jb(wake_up)).0 as jbyte });
 jni!(double rigidBodyGetMass(long world, long body) { rb::rigid_body_get_mass(m::<WH>(world), body as RRaw) });
 jni_e_c!(double_array rigidBodyGetForce(env _env, class _class, long world, long body) { vec3_to_j_double_array(_env, rb::rigid_body_get_force(cp::<WH>(world), body as RRaw)) });
@@ -1320,6 +1367,7 @@ jni!(boolean tireModelRemove(long world, int id) {
 
 jni!(void worldClearEvents(long world) { ev::world_clear_events(m::<WH>(world)); });
 jni!(int worldCollisionEventCount(long world) { ev::world_collision_event_count(cp::<WH>(world)) as jint });
+jni!(int worldCollisionEventCapacity(long world) { ev::world_collision_event_capacity() as jint });
 jni!(long worldGetCollisionEvent(long world, int index, long out_event) {
     let event = ev::world_get_collision_event(cp::<WH>(world), u32_from_jint(index));
     if let Some(out) = unsafe { pm::<CER>(out_event).as_mut() } { *out = event; }
