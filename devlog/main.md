@@ -55,6 +55,7 @@
 - [2026-12-06_22-22-53.md](logs/2026-12-06_22-22-53.md) - add the two solar-system lessons to both READMEs with the moon gravity source and Hill-radius JNI they need, plus four tests that replay the demos, and correct the step return-code description
 - [2026-12-06_22-37-18.md](logs/2026-12-06_22-37-18.md) - add the binary-system and hierarchical-triple lessons with their slingshot simulations to both READMEs, and the two tests that replay them through the JNI surface
 - [2026-12-06_22-49-11.md](logs/2026-12-06_22-49-11.md) - expose the deterministic belt sampling through three JNI entries, add the three tests that pin its contracts, and add the asteroid-belt lesson to both READMEs
+- [2026-12-06_23-28-47.md](logs/2026-12-06_23-28-47.md) - add the chained-slingshot and n-star-ring-preview lessons to both READMEs with the two tests that replay them
 
 log: 2026-12-01 21:21:33 — restore the acceptance gate: Rust web audit, capability map removed, docs guards retargeted.
 log: 2026-12-01 23:08:18 — command 12 now reports ERR_UNSUPPORTED instead of applying at the centre of mass, and a link-time guard proves every header-declared symbol exists in the default build.
@@ -101,3 +102,4 @@ log: 2026-12-06 22:07:07 - split both shared-memory arenas into host-mappable 1 
 log: 2026-12-06 22:22:53 - add the two solar-system lessons (heliocentric planets and the Earth-Moon system with its Hill radius) to both READMEs, expose the moon gravity source and the Hill radius through two additive JNI entries with four replay tests, and document that cosmosWorldStep returns the advanced milliseconds rather than zero.
 log: 2026-12-06 22:37:18 - add two multi-star lessons (0.2 AU equal-mass binary with a circumbinary planet, and a hierarchical triple with a 5 AU third star) each with a slingshot flyby to both READMEs, plus two tests that assert the quoted invariants through the JNI surface without adding any new entry.
 log: 2026-12-06 22:49:11 - expose cosmosBeltValidate/cosmosBeltParticle/cosmosBeltParticlesNear through JNI with three tests, and add the asteroid-belt lesson (one 112-byte description, a hundred thousand rocks derived on demand) to both READMEs.
+log: 2026-12-06 23:28:47 - add the chained-slingshot lesson (two assists in one pass through a compact triple) and the n-star ring preview (the ring's real circular speed, six crossing times, N=2 to 5) to both READMEs, with two tests that assert the quoted numbers.

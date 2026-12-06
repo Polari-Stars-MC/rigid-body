@@ -36,7 +36,7 @@
 | 指标 | 数值 |
 | --- | --- |
 | 工作区 crate | 10 |
-| 测试数（`mps-test`，镜像全部 crate） | 2133 |
+| 测试数（`mps-test`，镜像全部 crate） | 2135 |
 | `mps-formula` 子模块（学科 + 科学家）/ 公开函数 | 147 / 938 |
 | `mps-core` C 导出（`pub extern "C"`） | 1106 |
 | `mps-cosmos` C 导出（`cosmos_*`） | 129 |
@@ -485,9 +485,9 @@ int written = debugRecordingExport(world, blob.address(), blobSlotsF64);
 - **默认 features 为空**：`anvilkit-bridge` / `relative-force` / `gpu` 的符号不在默认库里，编译能过、加载才炸；`verify` 的 `headers` / `headers-cc` 两步就是为这个存在的。
 - **生成物别手改**：`include/*.h`、`crates/mps-web/src/metrics.rs` 都会在 `verify` 里被重新生成并比对。
 - **存档要绝对路径**，且读不出来的存档会被明确拒绝，而不是还原成一个看似正常的空世界。
-## 实战教学：五个太阳系模拟（Java）
+## 实战教学：七个太阳系模拟（Java）
 
-五个用 `mps-cosmos` 做的教学示范：**示范一**把八颗行星放进日心系跑一天，**示范二**做地月系统并用 Hill 球解释"为什么月球稳、卫星不稳"，**示范三/四**是双星与三体恒星系统并各带一次弹弓（引力助推），**示范五**用一条 112 字节的描述派生整条小行星带。前四个示范只用到同一小组调用：设中央天体 → 注册引力源/登记 n 体质量 → 插入天体 → 每 10 s 推一步 → 读回位置与速度。
+七个用 `mps-cosmos` 做的教学示范：**示范一**八颗行星放进日心系跑一天，**示范二**地月系统 + Hill 球，**示范三/四**双星与三体恒星系统各带一次弹弓，**示范五**用一条 112 字节的描述派生整条小行星带，**示范六**是"一次穿越、两次助推"的连环弹弓，**示范七**是 N 颗恒星成环的预演。前六个只用到同一小组调用：设中央天体 → 注册引力源/登记 n 体质量 → 插入天体 → 每 10 s 推一步 → 读回位置与速度。
 
 两个示范共用的 native 声明（类名必须正好是 `org.polaris2023.mps.MPSNative`）：
 
@@ -809,7 +809,141 @@ cosmosWorldDestroy(world);
 
 **把它变成实验**：把 `seed` 从 42 换成 43，看同一批 `index` 整条带错位；把 `radius_max` 拉高到 `1e6`，观察"大石头"分布（这正是按尺寸筛选渲染的依据）；把 `count` 从十万改成一百万，验证派生成本不变（`count` 只影响采样的加权，不参与迭代）。
 
-## 实战项目：尘埃云光谱台
+### 示范六：连环弹弓（一次穿越，两次助推）
+
+要教的五件事：
+
+1. **把系统做紧凑**：内双星 0.05 AU、外层星 0.3 AU。层级还算成立，但一次穿越只要几天——10 s 的步长上限才跑得动。
+2. **连环不是"算两次瞄准"，而是一次瞄准 + 第一次偏折把轨道送进第二个靶区**：从外层星外侧沿 `−x` 直着打进来，但在 `y` 方向留 `8e9 m` 偏置；引力把它朝内侧掰，于是它自然指向内双星。
+3. **实测**：外层星最近 `0.82e9 m`，掠过时速度 200 → **385 km/s**；随后进入内双星 `10e9 m` 以内，最终 **290 km/s（+45%）**。
+4. **第二次可能加也可能减**：助推方向取决于内双星此刻的相位与掠过的几何。"连环"给的是两次相遇的机会，不是两次都送能量——把偏置改到 `12e9` / `14e9`，第二次就变成 `20e9 m` 开外，净效果掉到 `+2%` / `−13%`。
+5. **判失败看 `r < 0`**：`cosmosWorldStep` 成功返回的是毫秒数。
+
+```java
+final double G = 6.6743e-11, M_SUN = 1.98892e30, AU = 1.495978707e11;
+
+// 紧凑层级三体：内双星 0.05 AU，外层星 0.3 AU（摆法与示范四相同）
+double dIn = 0.05 * AU, rIn = dIn / 2.0;
+double vIn = Math.sqrt(G * M_SUN / (2.0 * dIn));
+double dOut = 0.3 * AU, mTot = 3.0 * M_SUN;
+double vRel = Math.sqrt(G * mTot / dOut);
+double vAB = vRel * (M_SUN / mTot), vC = vRel * (2.0 * M_SUN / mTot);
+double ab0 = -dOut * (M_SUN / mTot), c0 = dOut * (2.0 * M_SUN / mTot);
+
+long world = cosmosWorldCreate(10.0, 8, 1, 2 /* Yoshida4 */, 1, (2.0e9) * (2.0e9));
+long starA = cosmosWorldInsertBody(world, cosmosSatelliteBuilder(
+        M_SUN, ab0 - rIn, 0, 0, 0, vAB - vIn, 0, 7.0e8));
+long starB = cosmosWorldInsertBody(world, cosmosSatelliteBuilder(
+        M_SUN, ab0 + rIn, 0, 0, 0, vAB + vIn, 0, 7.0e8));
+long starC = cosmosWorldInsertBody(world, cosmosSatelliteBuilder(
+        M_SUN, c0, 0, 0, 0, vC, 0, 7.0e8));
+cosmosWorldAddNBody(world, starA, M_SUN);
+cosmosWorldAddNBody(world, starB, M_SUN);
+cosmosWorldAddNBody(world, starC, M_SUN);
+
+// 探测器：从外层星外侧 3e10 m 处沿 -x 打进来，y 方向留 8e9 m 偏置
+long probe = cosmosWorldInsertBody(world, cosmosSatelliteBuilder(
+        1000.0, c0 + 3.0e10, 8.0e9, 0, -2.0e5, 0, 0, 10.0));
+
+try (Arena arena = Arena.ofConfined()) {
+    MemorySegment p = arena.allocate(24), v = arena.allocate(24);
+    cosmosBodyLinvelOut(world, probe, v.address());
+    double v0 = Math.hypot(v.get(ValueLayout.JAVA_DOUBLE, 0), v.get(ValueLayout.JAVA_DOUBLE, 8));
+
+    double minC = Double.POSITIVE_INFINITY, minAB = Double.POSITIVE_INFINITY;
+    for (int s = 0; s < 30000; s++) {                      // 3e5 s，一次 10 s
+        if (cosmosWorldStep(world, 10.0) < 0) break;
+
+        cosmosBodyTranslationOut(world, probe, p.address());
+        double px = p.get(ValueLayout.JAVA_DOUBLE, 0), py = p.get(ValueLayout.JAVA_DOUBLE, 8);
+        cosmosBodyTranslationOut(world, starC, p.address());
+        minC = Math.min(minC, Math.hypot(px - p.get(ValueLayout.JAVA_DOUBLE, 0), py - p.get(ValueLayout.JAVA_DOUBLE, 8)));
+
+        cosmosBodyTranslationOut(world, starA, p.address());
+        double ax = p.get(ValueLayout.JAVA_DOUBLE, 0), ay = p.get(ValueLayout.JAVA_DOUBLE, 8);
+        cosmosBodyTranslationOut(world, starB, p.address());
+        double bx = p.get(ValueLayout.JAVA_DOUBLE, 0), by = p.get(ValueLayout.JAVA_DOUBLE, 8);
+        minAB = Math.min(minAB, Math.hypot(px - (ax + bx) / 2.0, py - (ay + by) / 2.0));
+    }
+
+    cosmosBodyLinvelOut(world, probe, v.address());
+    double v1 = Math.hypot(v.get(ValueLayout.JAVA_DOUBLE, 0), v.get(ValueLayout.JAVA_DOUBLE, 8));
+
+    System.out.printf("掠过外层星 %.2e m；再进内双星 %.2e m%n", minC, minAB);
+    System.out.printf("速度 %.1f → %.1f km/s（%+.0f%%）%n", v0 / 1e3, v1 / 1e3, (v1 / v0 - 1.0) * 100.0);
+}
+cosmosWorldDestroy(world);
+```
+
+测试里的断言就是上面三条：外层星掠近距离 < `2e9 m`、随后到内双星质心 < `1.5e10 m`、第一跳速度 > 1.5 倍初速、终速相对初速变化 > 20%。
+
+**把它变成实验**：偏置 `8e9 → 12e9 / 14e9`，看第二次相遇距离怎么退到 `20e9+`、净增益怎么翻负；把内双星间距从 0.05 AU 改成 0.02 AU，看第二次助推变强还是变弱；或者把外层星换成 0.5 M☉，验证"轻的第一跳更少、但后续更容易被内双星捕获"。
+
+### 示范七：N 颗恒星的预演（把"能不能成环"交给模拟）
+
+要教的五件事：
+
+1. **环速度必须用真实的环上合力**：`v = sqrt(G·m/(4R) · Σ_{k=1..N-1} csc(πk/N))`。用"包住质量"近似（`sqrt(G·N·M/2R)`）会得到错误初速——实测那样三元环抖得比五元环还厉害，那是速度给错了，不是物理。
+2. **预演 = 跑若干个穿越时间 + 记录最大半径偏差**，穿越时间 `t_cross = sqrt(R³/(G·N·M))`。
+3. **实测（R = 0.02 AU、6 个穿越时间）**：N=2 → 1.6%，N=3 → 2.6%，N=4 → 3.7%，N=5 → 4.9%——单调增长，二元最稳。
+4. **N ≥ 4 的环在更长时间尺度上不稳定**（Maxwell 判据）：跑 8 个穿越时间偏差会继续翻倍，跑到几十个就会散开。这就是预演的价值：**别猜，跑一遍看偏差曲线**。
+5. **同一组参数必须复现**：`seed` 不参与这里（没有随机），同一初值跑两次偏差逐位相同——所以它可以进回归测试。
+
+```java
+// 环速度：N 颗等质量恒星的正确圆周速度
+static double ringSpeed(int n, double radius) {
+    double sum = 0.0;
+    for (int k = 1; k < n; k++) sum += 1.0 / Math.sin(Math.PI * k / n);
+    return Math.sqrt(6.6743e-11 * 1.98892e30 * sum / (4.0 * radius));
+}
+
+// 跑 crossings 个穿越时间，返回最大半径偏差
+static double preview(int n, double radius, double crossings) {
+    final double M_SUN = 1.98892e30;
+    long world = cosmosWorldCreate(10.0, 8, 1, 2 /* Yoshida4 */, 1, (5.0e8) * (5.0e8));
+    double v = ringSpeed(n, radius);
+
+    long[] stars = new long[n];
+    for (int i = 0; i < n; i++) {
+        double th = 2.0 * Math.PI * i / n;
+        stars[i] = cosmosWorldInsertBody(world, cosmosSatelliteBuilder(
+                M_SUN, radius * Math.cos(th), radius * Math.sin(th), 0,
+                -v * Math.sin(th), v * Math.cos(th), 0, 7.0e8));
+    }
+    for (long s : stars) cosmosWorldAddNBody(world, s, M_SUN);
+
+    double tCross = Math.sqrt(radius * radius * radius / (6.6743e-11 * n * M_SUN));
+    int steps = (int) (crossings * tCross / 10.0);
+    double worst = 0.0;
+
+    try (Arena arena = Arena.ofConfined()) {
+        MemorySegment p = arena.allocate(24);
+        for (int s = 0; s < steps; s++) {
+            if (cosmosWorldStep(world, 10.0) < 0) break;
+            if (s % 50 != 0) continue;
+            for (long star : stars) {
+                cosmosBodyTranslationOut(world, star, p.address());
+                double r = Math.hypot(p.get(ValueLayout.JAVA_DOUBLE, 0),
+                                      p.get(ValueLayout.JAVA_DOUBLE, 8));
+                worst = Math.max(worst, Math.abs(r - radius) / radius);
+            }
+        }
+    }
+    cosmosWorldDestroy(world);
+    return worst;
+}
+
+// 预演三种配置
+double radius = 0.02 * 1.495978707e11;
+System.out.printf("N=2 %.1f%%   N=3 %.1f%%   N=5 %.1f%%%n",
+        preview(2, radius, 6) * 100.0,
+        preview(3, radius, 6) * 100.0,
+        preview(5, radius, 6) * 100.0);
+```
+
+**把它变成实验**：把 N 一路加到 7、10，看偏差怎么抬；把 R 拉大一倍（穿越时间变长、软化相对变小）看同样的 N 会不会更稳；给每颗星 10% 的质量扰动，验证"对称一破，环立刻塌"（这时偏差曲线会指数抬头，而不是慢慢涨）。
+
+## 实战项目：尘埃云光谱台## 实战项目：尘埃云光谱台
 
 把前面几块拼成一个能跑的东西：一个 JVM 程序（`DustLab.java`）在**每步十万条力**的负载下推进 SPH 尘云 600 步，**开 GPU 管线**，并且每 20 帧对一条视线算一次散射光谱。三块能力全部走 JNI —— 粒子管线与 tyndall 光谱面就是这一轮补上的 JNI 镜像（`fluid*` / `particlePipeline*` / `tyndall*`，48 个入口，守卫测试在 `crates/mps-test/src/jni/jni_pipeline_surface.rs`）。
 

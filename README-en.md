@@ -36,7 +36,7 @@ The numbers come from `cargo run -p xtask -- dump-metrics` (output: `crates/mps-
 | Metric | Value |
 | --- | --- |
 | Workspace crates | 10 |
-| Tests (`mps-test`, mirroring every crate) | 2133 |
+| Tests (`mps-test`, mirroring every crate) | 2135 |
 | `mps-formula` submodules (disciplines + scientists) / public functions | 147 / 938 |
 | `mps-core` C exports (`pub extern "C"`) | 1106 |
 | `mps-cosmos` C exports (`cosmos_*`) | 129 |
@@ -485,15 +485,16 @@ int written = debugRecordingExport(world, blob.address(), blobSlotsF64);
 - **Default features are empty**: `anvilkit-bridge` / `relative-force` / `gpu` symbols are absent from the default library, so code compiles and then fails at load — that is what the `headers` / `headers-cc` steps exist for.
 - **Do not hand-edit generated files**: `include/*.h` and `crates/mps-web/src/metrics.rs` are regenerated and diffed by `verify`.
 - **Archive paths must be absolute**, and an unreadable archive is refused explicitly instead of becoming a plausible-looking empty world.
-## Tutorial: five solar-system simulations (Java)
+## Tutorial: seven solar-system simulations (Java)
 
-Five teaching demos built on `mps-cosmos`: **demo one** puts the eight planets into a
+Seven teaching demos built on `mps-cosmos`: **demo one** puts the eight planets into a
 heliocentric world and runs one day, **demo two** builds the Earth-Moon system and uses the
 Hill radius to explain why the Moon is stable while a satellite is not, and **demos three and
 four** are a binary and a hierarchical triple star system, each with a slingshot (gravity
-assist), and **demo five** derives a whole asteroid belt from one 112-byte description. The
-first four use the same handful of calls: set the central body, register gravity sources or
-n-body masses, insert bodies, advance 10 s at a time, read positions and velocities back.
+assist), **demo five** derives a whole asteroid belt from one 112-byte description, **demo six**
+chains two assists in one pass, and **demo seven** previews a ring of N stars. The first six
+use the same handful of calls: set the central body, register gravity sources or n-body
+masses, insert bodies, advance 10 s at a time, read positions and velocities back.
 
 The natives both demos share (the declaring class must be exactly `org.polaris2023.mps.MPSNative`):
 
@@ -881,7 +882,162 @@ a different belt; raise `radius_max` to `1e6` to see how the "big rocks" spread 
 size-filtered rendering keys on); set `count` from 100 000 to a million and confirm the cost
 per derived body does not move, because `count` only weights the sampling and is never iterated.
 
-## Worked project: a dust-cloud spectrum bench
+### Demo six: a chained slingshot (two assists in one pass)
+
+Five things this lesson teaches:
+
+1. **Keep the system compact**: a 0.05 AU inner binary and a 0.3 AU outer star. The hierarchy
+   still roughly holds, but one crossing takes days, which is what the 10 s step cap can afford.
+2. **A chain is not two aims, it is one aim plus the first deflection steering the probe into
+   the second target**: come in along `-x` from outside the outer star with an `8e9 m` offset in
+   `y`; gravity bends the probe inward, so it points at the inner pair by itself.
+3. **Measured**: closest approach to the outer star `0.82e9 m`, speed 200 -> **385 km/s** on the
+   way out of that pass; then within `10e9 m` of the inner pair, final speed **290 km/s (+45%)**.
+4. **The second pass can add or subtract**: the kick depends on the inner pair's phase and the
+   flyby geometry. A chain buys two encounters, not two gifts — move the offset to `12e9` /
+   `14e9` and the second approach falls to `20e9+` with the net dropping to `+2%` / `-13%`.
+5. **Test failures with `r < 0`**: `cosmosWorldStep` returns milliseconds on success.
+
+```java
+final double G = 6.6743e-11, M_SUN = 1.98892e30, AU = 1.495978707e11;
+
+// Compact hierarchical triple: 0.05 AU inner binary, 0.3 AU outer star (placed as in demo four)
+double dIn = 0.05 * AU, rIn = dIn / 2.0;
+double vIn = Math.sqrt(G * M_SUN / (2.0 * dIn));
+double dOut = 0.3 * AU, mTot = 3.0 * M_SUN;
+double vRel = Math.sqrt(G * mTot / dOut);
+double vAB = vRel * (M_SUN / mTot), vC = vRel * (2.0 * M_SUN / mTot);
+double ab0 = -dOut * (M_SUN / mTot), c0 = dOut * (2.0 * M_SUN / mTot);
+
+long world = cosmosWorldCreate(10.0, 8, 1, 2 /* Yoshida4 */, 1, (2.0e9) * (2.0e9));
+long starA = cosmosWorldInsertBody(world, cosmosSatelliteBuilder(
+        M_SUN, ab0 - rIn, 0, 0, 0, vAB - vIn, 0, 7.0e8));
+long starB = cosmosWorldInsertBody(world, cosmosSatelliteBuilder(
+        M_SUN, ab0 + rIn, 0, 0, 0, vAB + vIn, 0, 7.0e8));
+long starC = cosmosWorldInsertBody(world, cosmosSatelliteBuilder(
+        M_SUN, c0, 0, 0, 0, vC, 0, 7.0e8));
+cosmosWorldAddNBody(world, starA, M_SUN);
+cosmosWorldAddNBody(world, starB, M_SUN);
+cosmosWorldAddNBody(world, starC, M_SUN);
+
+// The probe: 3e10 m outside the outer star, along -x, with an 8e9 m offset in y
+long probe = cosmosWorldInsertBody(world, cosmosSatelliteBuilder(
+        1000.0, c0 + 3.0e10, 8.0e9, 0, -2.0e5, 0, 0, 10.0));
+
+try (Arena arena = Arena.ofConfined()) {
+    MemorySegment p = arena.allocate(24), v = arena.allocate(24);
+    cosmosBodyLinvelOut(world, probe, v.address());
+    double v0 = Math.hypot(v.get(ValueLayout.JAVA_DOUBLE, 0), v.get(ValueLayout.JAVA_DOUBLE, 8));
+
+    double minC = Double.POSITIVE_INFINITY, minAB = Double.POSITIVE_INFINITY;
+    for (int s = 0; s < 30000; s++) {                      // 3e5 s, 10 s per step
+        if (cosmosWorldStep(world, 10.0) < 0) break;
+
+        cosmosBodyTranslationOut(world, probe, p.address());
+        double px = p.get(ValueLayout.JAVA_DOUBLE, 0), py = p.get(ValueLayout.JAVA_DOUBLE, 8);
+        cosmosBodyTranslationOut(world, starC, p.address());
+        minC = Math.min(minC, Math.hypot(px - p.get(ValueLayout.JAVA_DOUBLE, 0),
+                                         py - p.get(ValueLayout.JAVA_DOUBLE, 8)));
+
+        cosmosBodyTranslationOut(world, starA, p.address());
+        double ax = p.get(ValueLayout.JAVA_DOUBLE, 0), ay = p.get(ValueLayout.JAVA_DOUBLE, 8);
+        cosmosBodyTranslationOut(world, starB, p.address());
+        double bx = p.get(ValueLayout.JAVA_DOUBLE, 0), by = p.get(ValueLayout.JAVA_DOUBLE, 8);
+        minAB = Math.min(minAB, Math.hypot(px - (ax + bx) / 2.0, py - (ay + by) / 2.0));
+    }
+
+    cosmosBodyLinvelOut(world, probe, v.address());
+    double v1 = Math.hypot(v.get(ValueLayout.JAVA_DOUBLE, 0), v.get(ValueLayout.JAVA_DOUBLE, 8));
+
+    System.out.printf("outer star pass %.2e m; then inner pair %.2e m%n", minC, minAB);
+    System.out.printf("speed %.1f -> %.1f km/s (%+.0f%%)%n", v0 / 1e3, v1 / 1e3, (v1 / v0 - 1.0) * 100.0);
+}
+cosmosWorldDestroy(world);
+```
+
+The test asserts exactly those three numbers: the outer pass inside `2e9 m`, the inner approach
+inside `1.5e10 m`, the first kick above 1.5x the entry speed, and the final speed more than 20%
+away from it.
+
+**Turn it into an experiment**: move the offset from `8e9` to `12e9` / `14e9` and watch the
+second approach retreat past `20e9 m` while the net flips negative; tighten the inner binary
+from 0.05 to 0.02 AU to see whether the second kick gets stronger; or lighten the outer star to
+0.5 M_sun and check that the first kick shrinks while the inner pair gets easier to hit.
+
+### Demo seven: previewing a ring of N stars
+
+Five things this lesson teaches:
+
+1. **The ring speed has to come from the real ring force**:
+   `v = sqrt(G*m/(4R) * sum_{k=1..N-1} csc(pi*k/N))`. The enclosed-mass shortcut
+   (`sqrt(G*N*M/2R)`) gives the wrong initial speed — measured that way a three-star ring
+   wobbles *more* than a five-star one, which is your speed being wrong, not the physics.
+2. **A preview is "run a few crossing times and record the worst radius deviation"**, with
+   `t_cross = sqrt(R^3/(G*N*M))`.
+3. **Measured (R = 0.02 AU, six crossing times)**: N=2 -> 1.6%, N=3 -> 2.6%, N=4 -> 3.7%,
+   N=5 -> 4.9%: monotone, and the binary is the steadiest.
+4. **Rings with N >= 4 are unstable on longer timescales** (Maxwell's criterion): at eight
+   crossings the deviation roughly doubles, and after a few dozen the ring tears apart. That is
+   the value of a preview: measure the deviation curve instead of guessing.
+5. **The same inputs must reproduce**: there is no randomness here, so two runs of the same
+   parameters agree bit for bit — which is why the preview can live in a regression test.
+
+```java
+// The correct circular speed for n equal stars on a ring
+static double ringSpeed(int n, double radius) {
+    double sum = 0.0;
+    for (int k = 1; k < n; k++) sum += 1.0 / Math.sin(Math.PI * k / n);
+    return Math.sqrt(6.6743e-11 * 1.98892e30 * sum / (4.0 * radius));
+}
+
+// Run `crossings` crossing times and return the worst relative radius deviation
+static double preview(int n, double radius, double crossings) {
+    final double M_SUN = 1.98892e30;
+    long world = cosmosWorldCreate(10.0, 8, 1, 2 /* Yoshida4 */, 1, (5.0e8) * (5.0e8));
+    double v = ringSpeed(n, radius);
+
+    long[] stars = new long[n];
+    for (int i = 0; i < n; i++) {
+        double th = 2.0 * Math.PI * i / n;
+        stars[i] = cosmosWorldInsertBody(world, cosmosSatelliteBuilder(
+                M_SUN, radius * Math.cos(th), radius * Math.sin(th), 0,
+                -v * Math.sin(th), v * Math.cos(th), 0, 7.0e8));
+    }
+    for (long s : stars) cosmosWorldAddNBody(world, s, M_SUN);
+
+    double tCross = Math.sqrt(radius * radius * radius / (6.6743e-11 * n * M_SUN));
+    int steps = (int) (crossings * tCross / 10.0);
+    double worst = 0.0;
+
+    try (Arena arena = Arena.ofConfined()) {
+        MemorySegment p = arena.allocate(24);
+        for (int s = 0; s < steps; s++) {
+            if (cosmosWorldStep(world, 10.0) < 0) break;
+            if (s % 50 != 0) continue;
+            for (long star : stars) {
+                cosmosBodyTranslationOut(world, star, p.address());
+                double r = Math.hypot(p.get(ValueLayout.JAVA_DOUBLE, 0),
+                                      p.get(ValueLayout.JAVA_DOUBLE, 8));
+                worst = Math.max(worst, Math.abs(r - radius) / radius);
+            }
+        }
+    }
+    cosmosWorldDestroy(world);
+    return worst;
+}
+
+// Preview three configurations
+double radius = 0.02 * 1.495978707e11;
+System.out.printf("N=2 %.1f%%   N=3 %.1f%%   N=5 %.1f%%%n",
+        preview(2, radius, 6) * 100.0,
+        preview(3, radius, 6) * 100.0,
+        preview(5, radius, 6) * 100.0);
+```
+
+**Turn it into an experiment**: push N to 7 and 10 and watch the deviation climb; double R (a
+longer crossing time, a relatively smaller softening) and see whether the same N gets steadier;
+or perturb each mass by 10% and verify that breaking the symmetry collapses the ring — the
+deviation curve turns exponential instead of creeping.## Worked project: a dust-cloud spectrum bench
 
 Everything above glued into something that runs: one JVM program (`DustLab.java`) drives an SPH dust cloud for 600 steps under **~100k forces per step**, turns the **GPU pipeline** on, and integrates a scattering spectrum along one line of sight every 20 frames. All three pieces go through JNI — the particle pipeline and the Tyndall spectral entries are exactly the JNI mirror added in this round (`fluid*` / `particlePipeline*` / `tyndall*`, 48 entries, guarded by `crates/mps-test/src/jni/jni_pipeline_surface.rs`).
 
