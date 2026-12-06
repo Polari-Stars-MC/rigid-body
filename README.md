@@ -184,6 +184,32 @@ do {
 
 常用命令号：`0` AddForce、`2` SetVelocity、`3` SetPose（位置 + 单位四元数）、`4` ApplyImpulse、`6` WakeUp、`12` AddForceAtPoint、`15` ApplyImpulseAtPoint。同一个编号和布局在 `mps-core` 与 `mps-cosmos` 两个竞技场里完全一致，`mps-test` 有值守测试盯着这条一致性。
 
+### 2b. 超过一次映射的 arena（分段映射）
+
+`java.nio.ByteBuffer` 用 `int` 做下标，所以单次映射永远不可能超过 2 GiB —— 这是 JDK 的性质，不是引擎的上限。需要更大的 arena 就是**一个逻辑 arena 切成若干个 1 GiB 的段**，宿主逐段映射。逻辑布局一点没动：header 偏移、槽位步长、命令协议全都保持不变；只要 arena 装得进一段，`worldGetArenaDirectByteBuffer` 拿到的仍然是整块。
+
+```java
+public static native long worldGetArenaSegmentCount(long world);
+public static native long worldGetArenaSegmentAddress(long world, int index);
+public static native long worldGetArenaSegmentSize(long world, int index);          // <= MPS_CORE_ARENA_SEGMENT_BYTES
+public static native long worldGetArenaSegmentLogicalStart(long world, int index);
+public static native long worldGetArenaSegmentBodyBase(long world, int index);      // 该段首个 body 槽
+public static native long worldGetArenaSegmentBodyCapacity(long world, int index);
+public static native long worldGetArenaSegmentHandleBase(long world, int index);
+public static native long worldGetArenaSegmentHandleCapacity(long world, int index);
+
+long count = worldGetArenaSegmentCount(world);
+MemorySegment[] segments = new MemorySegment[(int) count];
+long[] logicalStart = new long[(int) count];
+for (int i = 0; i < count; i++) {
+    segments[i] = MemorySegment.ofAddress(worldGetArenaSegmentAddress(world, i))
+            .reinterpret(worldGetArenaSegmentSize(world, i));
+    logicalStart[i] = worldGetArenaSegmentLogicalStart(world, i);   // 它在逻辑布局里的起点
+}
+```
+
+每个访问单元都完整地落在一段之内：切点只落在区域边界或该区域步长的整数倍上，因此 body 槽、命令槽、碰撞体槽、事件槽、handle 表项都不会被切成两半。`worldGetArenaSegmentBodyBase` / `..._BodyCapacity` 直接把每段的 body 区间交给宿主，宿主不需要自己重算这套算术。header `flags` 的第 0 位（`MPS_CORE_ARENA_FLAG_SEGMENTED`）标记"需要多段映射"；`MPS_CORE_ARENA_SEGMENT_BYTES`（1 GiB）与 `MPS_CORE_ARENA_MAX_SEGMENTS`（1024）界定上限，各容量上限为 1e8 槽，`MPS_CORE_MAX_ARENA_TOTAL_BYTES` 也从 256 MiB 的硬顶变成 1 TiB 的总量。cosmos arena 完全对齐（`cosmos_world_get_shared_arena_segment_*` / `cosmosWorldGetSharedArenaSegment*`）。
+
 ### 3. 太空侧：卫星绕地球飞一圈（Java / JNI）
 
 ```java
@@ -214,8 +240,8 @@ if (satellite < 0) throw new IllegalStateException("insert: " + abiLastErrorCode
 try (Arena arena = Arena.ofConfined()) {
     MemorySegment p = arena.allocate(24);
     for (int i = 0; i < 5827; i++) {                  // 约一圈（T ≈ 5827 s）
-        int r = cosmosWorldStep(world, 1.0);           // 0 = 正常；负数 = 这一步被跳过
-        if (r != 0) { System.out.println("step " + i + " skipped (" + r + ")"); break; }
+        int r = cosmosWorldStep(world, 1.0);           // >0 = 推进的毫秒数（1 s → 1000）；<0 = 这一步被跳过
+        if (r < 0) { System.out.println("step " + i + " skipped (" + r + ")"); break; }
     }
     cosmosBodyTranslationOut(world, satellite, p.address());
     System.out.printf("satellite %.1f %.1f %.1f m%n",
@@ -231,7 +257,7 @@ if (rc != 0) System.out.println("save refused: " + rc);
 cosmosWorldDestroy(world);
 ```
 
-步进返回码是有语义的：`0` 成功，`-3` dt ≤ 0，`-4` dt 超过 10 s 上限，`i32::MIN` 是 panic 兜底哨兵（此时错误槽已经写了 `ERR_INTERNAL`）。`cosmos_hill_radius_for` 目前只有 C ABI（JNI 面还没铺），要算 Hill 球就先走 C。
+步进返回码有语义，而且**成功不是 0**：正数 = 这一步实际推进的**毫秒数**（`dt = 1 s` → `1000`，`dt = 10 s` → `10000`），`-1` = 被拆成多个子步，`-2` = dt 非有限，`-3` = dt ≤ 0，`-4` = dt 超过 10 s 硬上限，`i32::MIN` 是 panic 兜底哨兵（此时错误槽已经写了 `ERR_INTERNAL`）。所以判失败要写 `r < 0`，不要写 `r != 0`。
 
 ### 4. 只要公式：Rust 侧离线算（`mps-formula`）
 
@@ -449,7 +475,7 @@ int written = debugRecordingExport(world, blob.address(), blobSlotsF64);
 
 ### 14. 实战清单（容易被这些绊住）
 
-- **`world_step` 没有返回值**：被拒的步进只看错误槽。`mps-core` 的 `dt` 必须 `0 < dt ≤ 1 s`，`mps-cosmos` 是 `0 < dt ≤ 10 s`。
+- **`world_step` 没有返回值**：被拒的步进只看错误槽。`mps-core` 的 `dt` 必须 `0 < dt ≤ 1 s`，`mps-cosmos` 是 `0 < dt ≤ 10 s`；`cosmosWorldStep` 成功返回**毫秒数**（不是 0），失败才是负数。
 - **`cosmos` 的中央天体假定在世界原点**：大气阻力、太阳辐射压和后牛顿项都建立在这个前提上；太阳方向另外用 `cosmos_world_set_sun_position` 给。
 - **handle 不跨世界**：句柄带活表校验，另一个世界铸造的句柄会被拒绝，而不是读到已释放内存；竞技场里用的是**索引**，不是句柄。
 - **两套 id 别混**：刚体/碰撞体用 handle（u64），角色体、载具、触发区、破碎体、软体、流体一律用密集 id（int）；把 handle 当 id 传只会得到 `ERR_NOT_FOUND`。
@@ -459,6 +485,138 @@ int written = debugRecordingExport(world, blob.address(), blobSlotsF64);
 - **默认 features 为空**：`anvilkit-bridge` / `relative-force` / `gpu` 的符号不在默认库里，编译能过、加载才炸；`verify` 的 `headers` / `headers-cc` 两步就是为这个存在的。
 - **生成物别手改**：`include/*.h`、`crates/mps-web/src/metrics.rs` 都会在 `verify` 里被重新生成并比对。
 - **存档要绝对路径**，且读不出来的存档会被明确拒绝，而不是还原成一个看似正常的空世界。
+## 实战教学：两个太阳系模拟（Java）
+
+两个用 `mps-cosmos` 做的教学示范：**示范一**把八颗行星放进日心系跑一天，**示范二**做地月系统并用 Hill 球解释"为什么月球稳、卫星不稳"。两个示范只用到同一小组调用：设中央天体 → 注册引力源 → 插入天体 → 每 10 s 推一步 → 读回位置。
+
+两个示范共用的 native 声明（类名必须正好是 `org.polaris2023.mps.MPSNative`）：
+
+```java
+public static native long cosmosWorldCreate(double dt, int solverIterations, int ccdSubsteps,
+        int orbitIntegration, int verletSubsteps, double nBodySofteningSq);
+public static native void cosmosWorldDestroy(long world);
+public static native int cosmosWorldStep(long world, double dt);
+public static native boolean cosmosWorldSetCentralBody(long world, int celestialId);
+public static native int cosmosWorldAddCelestial(long world, int celestialId, int maxShDegree);
+public static native int cosmosWorldAddMoon(long world, int moonIndex);
+public static native long cosmosSatelliteBuilder(double mass, double px, double py, double pz,
+        double vx, double vy, double vz, double radius);
+public static native long cosmosWorldInsertBody(long world, long builder);
+public static native int cosmosBodyTranslationOut(long world, long body, long outTranslation);
+public static native double cosmosHillRadiusFor(long world, long body, double semiMajorAxis, double eccentricity);
+public static native int abiLastErrorCode();
+```
+
+### 示范一：日心系八行星，一天一帧
+
+要教的四件事：
+
+1. **中央天体放原点**：`cosmosWorldSetCentralBody(world, 0)` 把太阳放在原点，`cosmosWorldAddCelestial(world, 0, 0)` 注册太阳引力场（球谐 0 阶 = 只取 GM）。行星就绕着原点转，坐标不会因为日心距离大而损失精度。
+2. **用近日点初始条件插入**：给定半长轴 `a` 和偏心率 `e`，近日点距离 `r_p = a(1-e)`，近日点速度由 vis-viva 给出 `v_p = sqrt(GM(1+e)/r_p)`。这是最省事的"把真实轨道数据变成初值"的办法。
+3. **一步最多 10 s**：`dt` 硬上限 10 s，所以"一天"就是 8640 次调用。想省 Java 侧循环可以用 `cosmosWorldStepN(world, 10.0, 8640)`，但注意它的返回约定不同：**0 = 成功，1/2/3 = 非有限 / ≤0 / 超上限**。
+4. **成功返回毫秒数**：`cosmosWorldStep` 成功返回 `10000`（10 s），不是 0；只有 `< 0` 才是被跳过。
+
+```java
+final double GM_SUN = 1.32712440018e20;          // m³/s²
+double[][] planets = {                            // a (m), e, mass (kg), radius (m)
+    {5.7909e10, 0.2056, 3.301e23, 2.44e6},        // 水星
+    {1.08209e11, 0.0068, 4.867e24, 6.05e6},       // 金星
+    {1.49598e11, 0.0167, 5.972e24, 6.37e6},       // 地球
+    {2.27939e11, 0.0934, 6.417e23, 3.39e6},       // 火星
+    {7.7857e11, 0.0489, 1.898e27, 7.00e7},        // 木星
+    {1.43353e12, 0.0565, 5.683e26, 5.82e7},       // 土星
+    {2.87246e12, 0.0457, 8.681e25, 2.54e7},       // 天王星
+    {4.49506e12, 0.0113, 1.024e26, 2.46e7},       // 海王星
+};
+
+long world = cosmosWorldCreate(10.0, 8, 1, 2 /* Yoshida4 */, 1, 0.0);
+cosmosWorldSetCentralBody(world, 0);
+cosmosWorldAddCelestial(world, 0, 0);
+
+long[] bodies = new long[planets.length];
+for (int i = 0; i < planets.length; i++) {
+    double a = planets[i][0], e = planets[i][1];
+    double rp = a * (1.0 - e);                      // 近日点距离
+    double vp = Math.sqrt(GM_SUN * (1.0 + e) / rp); // 近日点速度
+    bodies[i] = cosmosWorldInsertBody(world, cosmosSatelliteBuilder(
+            planets[i][2], rp, 0, 0, 0, vp, 0, planets[i][3]));
+}
+
+long advancedMs = 0;
+for (int s = 0; s < 8640; s++) {                    // 一天 = 86400 s / 10 s
+    int r = cosmosWorldStep(world, 10.0);
+    if (r < 0) {                                    // 被跳过：看错误槽
+        System.out.println("skipped: " + r + " err=" + abiLastErrorCode());
+        break;
+    }
+    advancedMs += r;                                // 成功时返回毫秒数
+}
+System.out.printf("推进了 %.2f 小时%n", advancedMs / 3.6e6);
+
+String[] names = {"水星", "金星", "地球", "火星", "木星", "土星", "天王星", "海王星"};
+try (Arena arena = Arena.ofConfined()) {
+    MemorySegment p = arena.allocate(24);           // Vec3
+    for (int i = 0; i < bodies.length; i++) {
+        cosmosBodyTranslationOut(world, bodies[i], p.address());
+        double x = p.get(ValueLayout.JAVA_DOUBLE, 0);
+        double y = p.get(ValueLayout.JAVA_DOUBLE, 8);
+        System.out.printf("%-4s 经度 %6.2f°   r = %.3e m%n",
+                names[i], Math.toDegrees(Math.atan2(y, x)), Math.hypot(x, y));
+    }
+}
+cosmosWorldDestroy(world);
+```
+
+对照理论值：一天转过 `v·t/r`，水星 ≈ 4.1°、金星 ≈ 1.6°、地球 ≈ 1.0°、海王星 ≈ 0.006°。打印出来的经度就是仿真值，差多少就是这一天的数值误差——这正是下一步做对比实验的入口。
+
+**把它变成实验**：把 `cosmosWorldCreate` 的第 4 个参数从 `2`（Yoshida4）换成 `0`（RapierForce，一阶半隐式）或 `4`（ForestRuth8），再跑一天比较经度误差；或者把第 5 个参数（`verlet_substeps`）从 1 调到 8，看误差怎么降。
+
+### 示范二：地月系统 + Hill 球
+
+要教的四件事：
+
+1. **换中央天体**：`cosmosWorldSetCentralBody(world, 3)` 把地球放在原点；`cosmosWorldAddCelestial(world, 3, 4)` 打开地球的球谐 4 阶场（J2 项就来自这里）。
+2. **多体引力源**：`cosmosWorldAddMoon(world, 0)` 把月球也登记成引力源，索引是内置卫星表里的位置（0 = 月球），越界返回 `-1` 而不是被夹到表尾。
+3. **Hill 球**：`cosmosHillRadiusFor(world, body, a, e)` 算 `r_H = a(1-e)·(m/3M)^(1/3)`，告诉你"这颗卫星能稳住多远"。没设中央天体、或者给了不存在的天体句柄时返回 `NaN`；偏心率会被夹到 `0..=1`。
+4. **同一天，量级差很远的两个轨道**：月球（3.844e8 m）一天走 13.2°，GEO 卫星（4.2164e7 m）一天走一圈多。
+
+```java
+final double GM_EARTH = 3.986004418e14;             // m³/s²
+
+long world = cosmosWorldCreate(10.0, 8, 1, 2 /* Yoshida4 */, 1, 0.0);
+cosmosWorldSetCentralBody(world, 3);                // 地球在原点
+cosmosWorldAddCelestial(world, 3, 4);               // 地球场，球谐 4 阶
+if (cosmosWorldAddMoon(world, 0) < 0)               // 月球登记为引力源
+    throw new IllegalStateException("moon source: " + abiLastErrorCode());
+
+long moon = cosmosWorldInsertBody(world, cosmosSatelliteBuilder(
+        7.342e22, 3.844e8, 0, 0, 0, 1022.0, 0, 1.7374e6));   // 384 400 km，1.022 km/s
+long geo = cosmosWorldInsertBody(world, cosmosSatelliteBuilder(
+        1000.0, 4.2164e7, 0, 0, 0, 3074.7, 0, 10.0));        // 42 164 km，3.0747 km/s
+
+for (int s = 0; s < 8640; s++) {                    // 一天
+    if (cosmosWorldStep(world, 10.0) < 0) { System.out.println("skipped"); break; }
+}
+
+try (Arena arena = Arena.ofConfined()) {
+    MemorySegment p = arena.allocate(24);
+    cosmosBodyTranslationOut(world, moon, p.address());
+    double mx = p.get(ValueLayout.JAVA_DOUBLE, 0);
+    double my = p.get(ValueLayout.JAVA_DOUBLE, 8);
+    System.out.printf("月球 r = %.4e m，相位 %6.2f°%n",
+            Math.hypot(mx, my), Math.toDegrees(Math.atan2(my, mx)));
+
+    // Hill 球：同样的公式，质量比不同，结果差五个数量级
+    System.out.printf("月球   Hill = %.3e m%n", cosmosHillRadiusFor(world, moon, 3.844e8, 0.0549));
+    System.out.printf("GEO    Hill = %.3e m%n", cosmosHillRadiusFor(world, geo, 4.2164e7, 0.0));
+}
+cosmosWorldDestroy(world);
+```
+
+对照理论值：月球相位一天 ≈ 13.2°（360°/27.3 d）；月球 Hill 球 ≈ 6.2e7 m（约轨道半径的六分之一，所以月球很稳）；而一颗 1 t 的 GEO 卫星 Hill 球只有 ~1.6 m——卫星靠的是测控，不是自身引力。地球绕太阳的 Hill 球则是熟知的 ≈1.5e9 m，和月球的差正好是质量比的立方根。
+
+**把它变成实验**：把月球换成火星的 Phobos（a = 9.376e6 m、v = 2138 m/s、m = 1.06e16 kg）再算 Hill 球，看它为什么正在往火星上掉；或者把 `cosmosWorldAddMoon(world, 0)` 换成 `(world, 1)`（其他卫星）对比引力源索引。
+
 ## 实战项目：尘埃云光谱台
 
 把前面几块拼成一个能跑的东西：一个 JVM 程序（`DustLab.java`）在**每步十万条力**的负载下推进 SPH 尘云 600 步，**开 GPU 管线**，并且每 20 帧对一条视线算一次散射光谱。三块能力全部走 JNI —— 粒子管线与 tyndall 光谱面就是这一轮补上的 JNI 镜像（`fluid*` / `particlePipeline*` / `tyndall*`，48 个入口，守卫测试在 `crates/mps-test/src/jni/jni_pipeline_surface.rs`）。

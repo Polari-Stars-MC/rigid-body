@@ -1,0 +1,528 @@
+//! `shared_arena::segments` submodule — the segmented (multi-mapping) arena.
+//!
+//! # Why segments
+//!
+//! A single arena allocation is exposed to the host as one `java.nio.ByteBuffer`
+//! (JNI `NewDirectByteBuffer`) or one `MemorySegment` (FFM).  A `ByteBuffer`
+//! indexes with an `int`, so one mapping can never exceed `Integer::MAX_VALUE`
+//! (2 GiB).  An arena that needs more than that is therefore **one logical
+//! arena split over several physical allocations**, each of which the host maps
+//! separately.
+//!
+//! # What stays the same
+//!
+//! The logical layout does not move: the header is still at offset 0, body slots
+//! still start at [`super::MPS_CORE_HEADER_SIZE`], and every region offset and
+//! slot stride published in the header keeps its meaning.  `address()` and
+//! `size()` still describe the arena, so a host that only ever maps one buffer
+//! keeps working exactly as before as long as the arena fits in one segment
+//! (which is the case for every configuration that was legal before segmentation
+//! existed).  A host maps the rest through the `segment_*` accessors.
+//!
+//! # The one structural rule
+//!
+//! **A segment cut may never split an access unit.**  Cuts happen either at a
+//! region boundary or, inside a region, at a whole multiple of that region's
+//! stride (measured from the region's own start).  Every body slot, collider
+//! slot, command slot, event slot and handle-map entry therefore lives entirely
+//! inside one segment, so the host never has to stitch two mappings together to
+//! read or write one value.
+//!
+//! # Determinism
+//!
+//! The plan is a pure function of `(region list, segment bytes, max segments)`.
+//! Since the region list is itself a pure function of the arena capacities, a
+//! world archive that records only `(max_bodies, max_commands)` rebuilds exactly
+//! the same segment shape on restore — the archive format does not change.
+
+use std::alloc::{Layout, alloc_zeroed, dealloc};
+
+use super::{
+    COLLIDER_SLOT_STRIDE, EVENT_SLOT_STRIDE, FORCE_SUMMARY_SIZE, INTEGRATION_PARAMS_SIZE,
+    MPS_CORE_BODY_SLOT_STRIDE, MPS_CORE_CMD_SLOT_STRIDE, MPS_CORE_HEADER_SIZE,
+};
+
+/// Alignment every segment allocation uses (matches the pre-segmentation arena).
+const SEGMENT_ALIGN: usize = 64;
+
+/// One contiguous, access-unit-aligned region of the logical arena layout.
+///
+/// `stride` is the size of the smallest unit the host (or Rust) reads or writes
+/// as one value: a slot stride for the slot arrays, the whole region length for
+/// the small fixed regions (so they are never split at all).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Region {
+    /// Logical byte offset from the arena base.
+    offset: usize,
+    /// Region length in bytes (a whole number of `stride` units).
+    len: usize,
+    /// Access-unit size: cuts inside this region must be a multiple of it.
+    stride: usize,
+}
+
+/// One physical allocation backing a slice of the logical arena.
+pub(super) struct Segment {
+    /// Base address of the allocation.
+    pub(super) ptr: *mut u8,
+    /// Logical byte offset this segment starts at.
+    pub(super) start: usize,
+    /// Allocated length in bytes.
+    pub(super) len: usize,
+}
+
+// SAFETY: a `Segment` is a plain ownership record for one allocation; the
+// address is only dereferenced through the arena's `at()`, which the arena's
+// `Send`/`Sync` impls already cover.
+unsafe impl Send for Segment {}
+unsafe impl Sync for Segment {}
+
+impl Drop for Segment {
+    fn drop(&mut self) {
+        if self.ptr.is_null() {
+            return;
+        }
+        let layout = Layout::from_size_align(self.len, SEGMENT_ALIGN)
+            .expect("a segment layout was valid when it was allocated");
+        unsafe { dealloc(self.ptr, layout) };
+        self.ptr = std::ptr::null_mut();
+    }
+}
+
+/// One segment of the arena, described the way a host maps it.
+///
+/// `logical_start` + `size` locate the segment inside the layout the header
+/// describes; `body_base` + `body_capacity` and `handle_base` + `handle_capacity`
+/// say which body slots and handle-map entries it holds.  A segment that holds
+/// no body slot reports `body_base == u32::MAX` and `body_capacity == 0`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SegmentDescriptor {
+    /// Logical arena offset this segment starts at.
+    pub logical_start: u64,
+    /// Segment length in bytes.
+    pub size: u64,
+    /// First body slot (arena index) held by this segment, or `u32::MAX`.
+    pub body_base: u32,
+    /// Number of body slots held by this segment.
+    pub body_capacity: u32,
+    /// First body whose handle-map entry this segment holds, or `u32::MAX`.
+    pub handle_base: u32,
+    /// Number of handle-map entries held by this segment.
+    pub handle_capacity: u32,
+}
+
+/// The logical layout of the arena, expressed in access-unit-aligned regions.
+///
+/// One place computes the offsets, so the allocator, the segment plan, the
+/// descriptor table and the tests cannot drift apart.
+pub(super) struct LayoutSpec {
+    pub body_slots_offset: usize,
+    pub body_slots_size: usize,
+    pub collider_slots_offset: usize,
+    pub collider_slots_size: usize,
+    pub body_handle_map_offset: usize,
+    pub body_handle_map_size: usize,
+    pub force_report_offset: usize,
+    pub integration_params_offset: usize,
+    pub force_summary_offset: usize,
+    pub cmd_ring_offset: usize,
+    pub cmd_ring_size: usize,
+    pub event_ring_offset: usize,
+    pub event_ring_size: usize,
+    pub total: usize,
+}
+
+impl LayoutSpec {
+    /// The access-unit-aligned region list the segment plan is cut against.
+    fn regions(&self) -> [Region; 9] {
+        [
+            // The header mixes u32 and u64 fields, all 8-byte aligned: an
+            // 8-byte access unit is the smallest thing that may never be split.
+            Region {
+                offset: 0,
+                len: MPS_CORE_HEADER_SIZE,
+                stride: 8,
+            },
+            Region {
+                offset: self.body_slots_offset,
+                len: self.body_slots_size,
+                stride: MPS_CORE_BODY_SLOT_STRIDE as usize,
+            },
+            Region {
+                offset: self.collider_slots_offset,
+                len: self.collider_slots_size,
+                stride: COLLIDER_SLOT_STRIDE as usize,
+            },
+            Region {
+                offset: self.body_handle_map_offset,
+                len: self.body_handle_map_size,
+                stride: 8,
+            },
+            Region {
+                offset: self.force_report_offset,
+                len: 32 * 32,
+                stride: 32,
+            },
+            Region {
+                offset: self.integration_params_offset,
+                len: INTEGRATION_PARAMS_SIZE,
+                stride: INTEGRATION_PARAMS_SIZE,
+            },
+            Region {
+                offset: self.force_summary_offset,
+                len: FORCE_SUMMARY_SIZE,
+                stride: FORCE_SUMMARY_SIZE,
+            },
+            Region {
+                offset: self.cmd_ring_offset,
+                len: self.cmd_ring_size,
+                stride: MPS_CORE_CMD_SLOT_STRIDE as usize,
+            },
+            Region {
+                offset: self.event_ring_offset,
+                len: self.event_ring_size,
+                stride: EVENT_SLOT_STRIDE as usize,
+            },
+        ]
+    }
+}
+
+/// Lay the arena out for a set of capacities.
+///
+/// Pure arithmetic: the capacity caps keep every product far inside `usize`, so
+/// this cannot overflow on a 64-bit target.
+pub(super) fn layout_spec(
+    max_bodies: u32,
+    max_colliders: u32,
+    max_events: u32,
+    max_commands: u32,
+) -> LayoutSpec {
+    let body_slots_size = max_bodies as usize * MPS_CORE_BODY_SLOT_STRIDE as usize;
+    let collider_slots_size = max_colliders as usize * COLLIDER_SLOT_STRIDE as usize;
+    let body_handle_map_size = max_bodies as usize * 8; // u64 per body
+    let force_report_size = 32 * 32; // 32 slots x 32 bytes (ForceLawType 0..31)
+    let cmd_ring_size = max_commands as usize * MPS_CORE_CMD_SLOT_STRIDE as usize;
+    let event_ring_size = max_events as usize * EVENT_SLOT_STRIDE as usize;
+
+    let body_slots_offset = MPS_CORE_HEADER_SIZE;
+    let collider_slots_offset = body_slots_offset + body_slots_size;
+    let body_handle_map_offset = collider_slots_offset + collider_slots_size;
+    let force_report_offset = body_handle_map_offset + body_handle_map_size;
+    let integration_params_offset = force_report_offset + force_report_size;
+    let force_summary_offset = integration_params_offset + INTEGRATION_PARAMS_SIZE;
+    let cmd_ring_offset = force_summary_offset + FORCE_SUMMARY_SIZE;
+    let event_ring_offset = cmd_ring_offset + cmd_ring_size;
+    let total = event_ring_offset + event_ring_size;
+
+    LayoutSpec {
+        body_slots_offset,
+        body_slots_size,
+        collider_slots_offset,
+        collider_slots_size,
+        body_handle_map_offset,
+        body_handle_map_size,
+        force_report_offset,
+        integration_params_offset,
+        force_summary_offset,
+        cmd_ring_offset,
+        cmd_ring_size,
+        event_ring_offset,
+        event_ring_size,
+        total,
+    }
+}
+
+/// The segmentation plan: where each segment starts inside the logical arena.
+struct SegmentPlan {
+    /// Logical start offset of every segment, ascending. The end of segment `i`
+    /// is `starts[i + 1]`, or `total` for the last one.
+    starts: Vec<usize>,
+    /// Total logical size of the arena.
+    total: usize,
+}
+
+impl SegmentPlan {
+    /// Build the plan for a contiguous, ordered region list.
+    ///
+    /// Returns `None` when the plan would need more than `max_segments`
+    /// segments (the caller reports that as a rejected request), or when a
+    /// region cannot be laid out at all (a stride larger than a whole segment —
+    /// impossible with the shipped constants, kept as an explicit failure rather
+    /// than a silently empty segment).
+    fn plan(regions: &[Region], segment_bytes: usize, max_segments: usize) -> Option<Self> {
+        debug_assert!(segment_bytes >= 4096);
+        debug_assert!(max_segments >= 1);
+
+        let mut total = 0usize;
+        for region in regions {
+            debug_assert_eq!(
+                region.offset, total,
+                "regions must be contiguous and ordered",
+            );
+            debug_assert!(region.stride > 0, "a region stride must be positive");
+            debug_assert_eq!(
+                region.len % region.stride,
+                0,
+                "a region must be a whole number of access units",
+            );
+            total = region.offset.checked_add(region.len)?;
+        }
+
+        let mut starts = vec![0usize];
+        for region in regions {
+            let mut filled = 0usize;
+            while filled < region.len {
+                let absolute = region.offset + filled;
+                let segment_start = *starts.last().expect("starts is never empty");
+                let used = absolute - segment_start;
+
+                if used >= segment_bytes {
+                    // The current segment is exactly full on an access-unit
+                    // boundary (either a region boundary or a stride multiple).
+                    starts.push(absolute);
+                    if starts.len() > max_segments {
+                        return None;
+                    }
+                    continue;
+                }
+
+                let available = segment_bytes - used;
+                let remaining = region.len - filled;
+                if remaining <= available {
+                    break;
+                }
+
+                let units = available / region.stride;
+                if units == 0 {
+                    // Not even one access unit fits in what is left, so the
+                    // segment has to be closed at the region boundary instead.
+                    // `used == 0` here would mean a segment cannot hold a single
+                    // unit at all; refuse instead of looping on an empty segment.
+                    if used == 0 {
+                        return None;
+                    }
+                    starts.push(absolute);
+                    if starts.len() > max_segments {
+                        return None;
+                    }
+                    continue;
+                }
+
+                filled += units * region.stride;
+                starts.push(region.offset + filled);
+                if starts.len() > max_segments {
+                    return None;
+                }
+            }
+        }
+
+        Some(Self { starts, total })
+    }
+
+    /// Number of segments.
+    fn count(&self) -> usize {
+        self.starts.len()
+    }
+
+    /// Logical start offset of segment `index`.
+    fn start(&self, index: usize) -> usize {
+        self.starts[index]
+    }
+
+    /// Length in bytes of segment `index`.
+    fn len(&self, index: usize) -> usize {
+        let end = self.starts.get(index + 1).copied().unwrap_or(self.total);
+        end - self.starts[index]
+    }
+
+    /// The `[base, count)` unit range of `[region_offset, region_offset + region_len)`
+    /// that segment `index` holds, or `None` when it holds none of it.
+    fn unit_range(
+        &self,
+        index: usize,
+        region_offset: usize,
+        region_len: usize,
+        stride: usize,
+    ) -> Option<(u32, u32)> {
+        if index >= self.count() || region_len == 0 {
+            return None;
+        }
+        let segment_start = self.start(index);
+        let segment_end = segment_start + self.len(index);
+        let region_end = region_offset + region_len;
+        let low = segment_start.max(region_offset);
+        let high = segment_end.min(region_end);
+        if low >= high {
+            return None;
+        }
+        let inside = low - region_offset;
+        debug_assert_eq!(
+            inside % stride,
+            0,
+            "a segment cut must fall on an access-unit boundary",
+        );
+        Some((
+            u32::try_from(inside / stride).ok()?,
+            u32::try_from((high - low) / stride).ok()?,
+        ))
+    }
+}
+
+/// Plan the segments of a layout, or `None` when it does not fit the limits.
+///
+/// This is the single source of truth: `SharedPhysicsArena::new` cuts the real
+/// allocation with it, and the public wrappers in `mod.rs` hand the same answer
+/// to a host (or a test) without allocating anything.
+pub(super) fn descriptors(
+    spec: &LayoutSpec,
+    segment_bytes: usize,
+    max_segments: usize,
+) -> Option<Vec<SegmentDescriptor>> {
+    let plan = SegmentPlan::plan(&spec.regions(), segment_bytes, max_segments)?;
+    let body_stride = MPS_CORE_BODY_SLOT_STRIDE as usize;
+    let mut out = Vec::with_capacity(plan.count());
+    for index in 0..plan.count() {
+        let body = plan.unit_range(
+            index,
+            spec.body_slots_offset,
+            spec.body_slots_size,
+            body_stride,
+        );
+        let handle = plan.unit_range(
+            index,
+            spec.body_handle_map_offset,
+            spec.body_handle_map_size,
+            8,
+        );
+        out.push(SegmentDescriptor {
+            logical_start: plan.start(index) as u64,
+            size: plan.len(index) as u64,
+            body_base: body.map_or(u32::MAX, |(base, _)| base),
+            body_capacity: body.map_or(0, |(_, count)| count),
+            handle_base: handle.map_or(u32::MAX, |(base, _)| base),
+            handle_capacity: handle.map_or(0, |(_, count)| count),
+        });
+    }
+    Some(out)
+}
+
+/// Allocate one zeroed block per segment, following the same plan.
+///
+/// Returns `None` when any allocation fails; the segments allocated so far are
+/// released by their own `Drop`, so a failed arena creation leaks nothing.
+pub(super) fn allocate(
+    spec: &LayoutSpec,
+    segment_bytes: usize,
+    max_segments: usize,
+) -> Option<Vec<Segment>> {
+    let plan = SegmentPlan::plan(&spec.regions(), segment_bytes, max_segments)?;
+    let mut segments: Vec<Segment> = Vec::with_capacity(plan.count());
+    for index in 0..plan.count() {
+        let len = plan.len(index);
+        let layout = Layout::from_size_align(len, SEGMENT_ALIGN).ok()?;
+        let ptr = unsafe { alloc_zeroed(layout) };
+        if ptr.is_null() {
+            return None;
+        }
+        segments.push(Segment {
+            ptr,
+            start: plan.start(index),
+            len,
+        });
+    }
+    Some(segments)
+}
+
+impl super::SharedPhysicsArena {
+    /// Translate a logical offset into a pointer inside the owning segment.
+    ///
+    /// Single-segment arenas (every configuration that fitted in one mapping
+    /// before segmentation existed) take the direct path, so the hot loops keep
+    /// the exact cost they had.
+    pub(super) fn at(&self, offset: usize) -> *mut u8 {
+        if let [only] = self.segments.as_slice() {
+            debug_assert!(offset < only.len, "logical offset outside the arena");
+            return unsafe { only.ptr.add(offset) };
+        }
+        let index = self
+            .segments
+            .partition_point(|segment| segment.start <= offset)
+            - 1;
+        let segment = &self.segments[index];
+        debug_assert!(
+            offset - segment.start < segment.len,
+            "logical offset outside the arena",
+        );
+        unsafe { segment.ptr.add(offset - segment.start) }
+    }
+
+    /// Describe every segment of this arena (one entry per host mapping).
+    pub fn segment_descriptors(&self) -> Vec<SegmentDescriptor> {
+        self.descriptors.clone()
+    }
+
+    /// Number of physical segments backing this arena.
+    ///
+    /// `1` for every arena small enough to fit in one host mapping. The host
+    /// maps each segment separately; a single-mapping host is correct only when
+    /// this returns `1` (or when it accepts that it sees just segment 0).
+    pub fn segment_count(&self) -> u32 {
+        self.descriptors.len() as u32
+    }
+
+    /// Address of segment `index` (0 when the index is out of range).
+    pub fn segment_address(&self, index: u32) -> u64 {
+        self.segments
+            .get(index as usize)
+            .map_or(0, |segment| segment.ptr as u64)
+    }
+
+    /// Size in bytes of segment `index` (0 when the index is out of range).
+    pub fn segment_size(&self, index: u32) -> u64 {
+        self.descriptors
+            .get(index as usize)
+            .map_or(0, |descriptor| descriptor.size)
+    }
+
+    /// Logical arena offset segment `index` starts at (0 when out of range).
+    ///
+    /// `segment_size` and `segment_logical_start` together tell the host where
+    /// the segment sits in the layout the header describes, so a host helper can
+    /// resolve any logical offset to `(segment, local offset)`.
+    pub fn segment_logical_start(&self, index: u32) -> u64 {
+        self.descriptors
+            .get(index as usize)
+            .map_or(0, |descriptor| descriptor.logical_start)
+    }
+
+    /// First body slot (arena index) that segment `index` holds.
+    ///
+    /// [`u32::MAX`] when the segment holds no body slot at all — a segment made
+    /// of, say, the collision-event ring only.
+    pub fn segment_body_base(&self, index: u32) -> u32 {
+        self.descriptors
+            .get(index as usize)
+            .map_or(u32::MAX, |descriptor| descriptor.body_base)
+    }
+
+    /// Number of body slots segment `index` holds (0 when it holds none).
+    pub fn segment_body_capacity(&self, index: u32) -> u32 {
+        self.descriptors
+            .get(index as usize)
+            .map_or(0, |descriptor| descriptor.body_capacity)
+    }
+
+    /// First body whose handle-map entry segment `index` holds
+    /// ([`u32::MAX`] when it holds none, or when the map is disabled).
+    pub fn segment_handle_base(&self, index: u32) -> u32 {
+        self.descriptors
+            .get(index as usize)
+            .map_or(u32::MAX, |descriptor| descriptor.handle_base)
+    }
+
+    /// Number of handle-map entries segment `index` holds (0 when none).
+    pub fn segment_handle_capacity(&self, index: u32) -> u32 {
+        self.descriptors
+            .get(index as usize)
+            .map_or(0, |descriptor| descriptor.handle_capacity)
+    }
+}

@@ -32,10 +32,7 @@ impl super::SharedPhysicsArena {
 
     fn cmd_slot_ptr(&self, index: u32) -> *mut u8 {
         let wrapped = index % self.max_commands;
-        unsafe {
-            self.ptr
-                .add(self.cmd_ring_offset + wrapped as usize * MPS_CORE_CMD_SLOT_STRIDE as usize)
-        }
+        self.at(self.cmd_ring_offset + wrapped as usize * MPS_CORE_CMD_SLOT_STRIDE as usize)
     }
 
     /// The command-protocol version the host declared in header `flags`.
@@ -175,10 +172,7 @@ impl super::SharedPhysicsArena {
 
     fn event_slot_ptr(&self, index: u32) -> *mut u8 {
         let wrapped = index % self.max_events;
-        unsafe {
-            self.ptr
-                .add(self.event_ring_offset + wrapped as usize * EVENT_SLOT_STRIDE as usize)
-        }
+        self.at(self.event_ring_offset + wrapped as usize * EVENT_SLOT_STRIDE as usize)
     }
 
     /// Push a collision event to the event ring.

@@ -1167,4 +1167,179 @@ mod tests {
         world_destroy_shared_arena(world);
         world_destroy(world);
     }
+
+    // -----------------------------------------------------------------------
+    // Segmented arena (host-mappable 1 GiB chunks)
+    // -----------------------------------------------------------------------
+
+    /// The segment plan is what the host maps, so it must be a pure function of
+    /// the capacities: a restore that rebuilds the arena from the recorded
+    /// capacities has to land on the exact same mapping layout.
+    #[test]
+    fn arena_segment_plan_is_a_pure_function_of_the_capacities() {
+        let first = SharedPhysicsArena::segment_plan(4096, 4096, 256, 64).expect("plan");
+        let second = SharedPhysicsArena::segment_plan(4096, 4096, 256, 64).expect("plan");
+        assert_eq!(
+            first, second,
+            "the plan must not depend on anything but the capacities"
+        );
+        assert_eq!(first.len(), 1, "a small arena must stay a single mapping");
+        let descriptor = first[0];
+        assert_eq!(
+            descriptor.logical_start, 0,
+            "segment 0 starts at the header"
+        );
+        assert_eq!(descriptor.body_base, 0);
+        assert_eq!(descriptor.body_capacity, 4096);
+        assert_eq!(descriptor.handle_base, 0);
+        assert_eq!(descriptor.handle_capacity, 4096);
+    }
+
+    /// A host reads one value through one mapping: a segment cut may never split
+    /// a body slot, a handle-map entry, or any other access unit.
+    #[test]
+    fn arena_segment_cuts_never_split_an_access_unit() {
+        let segment_bytes = 4096u64;
+        let (bodies, colliders, events, commands) = (1000u32, 8u32, 4u32, 32u32);
+        let plan = SharedPhysicsArena::segment_plan_with(
+            bodies,
+            colliders,
+            events,
+            commands,
+            segment_bytes,
+            64,
+        )
+        .expect("plan");
+
+        let body_offset = MPS_CORE_HEADER_SIZE as u64;
+        let handle_offset = body_offset
+            + bodies as u64 * MPS_CORE_BODY_SLOT_STRIDE as u64
+            + colliders as u64 * COLLIDER_SLOT_STRIDE as u64;
+        let expected_total = handle_offset
+            + bodies as u64 * 8
+            + 32 * 32
+            + INTEGRATION_PARAMS_SIZE as u64
+            + FORCE_SUMMARY_SIZE as u64
+            + commands as u64 * MPS_CORE_CMD_SLOT_STRIDE as u64
+            + events as u64 * EVENT_SLOT_STRIDE as u64;
+
+        let mut cursor = 0u64;
+        let mut bodies_seen = 0u32;
+        let mut handles_seen = 0u32;
+        for descriptor in &plan {
+            assert_eq!(
+                descriptor.logical_start, cursor,
+                "segments must tile the logical layout without gaps"
+            );
+            assert!(descriptor.size > 0, "a segment must hold something");
+            assert!(
+                descriptor.size <= segment_bytes,
+                "segment size {} exceeds the requested {segment_bytes}",
+                descriptor.size
+            );
+            assert!(
+                descriptor.size <= i32::MAX as u64,
+                "one mapping must still fit an int-sized ByteBuffer"
+            );
+
+            let start = descriptor.logical_start;
+            let end = start + descriptor.size;
+
+            if descriptor.body_capacity > 0 {
+                assert_eq!(
+                    descriptor.body_base, bodies_seen,
+                    "body ranges must be contiguous across segments"
+                );
+                let first =
+                    body_offset + descriptor.body_base as u64 * MPS_CORE_BODY_SLOT_STRIDE as u64;
+                let last_end =
+                    first + descriptor.body_capacity as u64 * MPS_CORE_BODY_SLOT_STRIDE as u64;
+                assert!(
+                    first >= start && last_end <= end,
+                    "a body slot straddles a segment cut"
+                );
+                bodies_seen += descriptor.body_capacity;
+            } else {
+                assert_eq!(descriptor.body_base, u32::MAX);
+            }
+
+            if descriptor.handle_capacity > 0 {
+                assert_eq!(descriptor.handle_base, handles_seen);
+                let first = handle_offset + descriptor.handle_base as u64 * 8;
+                let last_end = first + descriptor.handle_capacity as u64 * 8;
+                assert!(
+                    first >= start && last_end <= end,
+                    "a handle entry straddles a segment cut"
+                );
+                handles_seen += descriptor.handle_capacity;
+            }
+
+            cursor += descriptor.size;
+        }
+        assert_eq!(cursor, expected_total, "the segments must cover the layout");
+        assert_eq!(bodies_seen, bodies, "every body slot must be reachable");
+        assert_eq!(handles_seen, bodies, "every handle entry must be reachable");
+    }
+
+    /// The capacity caps must still be expressible after segmentation: the
+    /// largest legal arena needs several 1 GiB segments, and a one-segment plan
+    /// is refused instead of silently truncated.
+    #[test]
+    fn arena_segment_plan_scales_to_the_capacity_caps() {
+        let plan = SharedPhysicsArena::segment_plan(
+            MPS_CORE_MAX_ARENA_BODIES,
+            MPS_CORE_MAX_ARENA_COLLIDERS,
+            MPS_CORE_MAX_ARENA_EVENTS,
+            MPS_CORE_MAX_ARENA_COMMANDS,
+        )
+        .expect("the capacity caps must stay expressible");
+        assert!(plan.len() > 1, "1e8 body slots cannot fit one mapping");
+        for descriptor in &plan {
+            assert!(descriptor.size <= MPS_CORE_ARENA_SEGMENT_BYTES as u64);
+            assert!(descriptor.size <= i32::MAX as u64);
+        }
+        assert!(
+            SharedPhysicsArena::segment_plan_with(
+                MPS_CORE_MAX_ARENA_BODIES,
+                MPS_CORE_MAX_ARENA_COLLIDERS,
+                MPS_CORE_MAX_ARENA_EVENTS,
+                MPS_CORE_MAX_ARENA_COMMANDS,
+                MPS_CORE_ARENA_SEGMENT_BYTES as u64,
+                1,
+            )
+            .is_none(),
+            "a single segment must be refused for the largest capacity"
+        );
+        assert!(
+            SharedPhysicsArena::segment_plan(MPS_CORE_MAX_ARENA_BODIES + 1, 0, 0, 0).is_none(),
+            "a capacity above the cap must be refused"
+        );
+    }
+
+    /// Every arena that was legal before segmentation is still exactly one
+    /// mapping, unchanged: `address()` + `size()` describe it, and the segmented
+    /// flag stays clear so a single-buffer host is still correct.
+    #[test]
+    fn arena_small_arena_reports_one_segment() {
+        let arena = SharedPhysicsArena::new(1024, 1024, 256, 64).expect("arena creation failed");
+        assert_eq!(arena.segment_count(), 1);
+        assert_eq!(arena.segment_address(0), arena.address());
+        assert_eq!(arena.segment_size(0), arena.size() as u64);
+        assert_eq!(arena.segment_logical_start(0), 0);
+        assert_eq!(arena.segment_body_base(0), 0);
+        assert_eq!(arena.segment_body_capacity(0), 1024);
+        assert_eq!(arena.segment_handle_base(0), 0);
+        assert_eq!(arena.segment_handle_capacity(0), 1024);
+        assert_eq!(arena.segment_descriptors().len(), 1);
+        assert_eq!(
+            arena.header_u32(OFF_FLAGS) & MPS_CORE_ARENA_FLAG_SEGMENTED,
+            0,
+            "a single-segment arena must not claim to be segmented"
+        );
+        // Out-of-range indices answer with the documented sentinels.
+        assert_eq!(arena.segment_address(1), 0);
+        assert_eq!(arena.segment_size(1), 0);
+        assert_eq!(arena.segment_body_base(1), u32::MAX);
+        assert_eq!(arena.segment_body_capacity(1), 0);
+    }
 }

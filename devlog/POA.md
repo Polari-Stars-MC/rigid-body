@@ -324,6 +324,27 @@ Corrections proven by reading the sources; every item carries the file that prov
 - [x] Complete the chapter-by-chapter editorial pass in both Fluent catalogs. Editing `.ftl` requires an exception to the repository's file-format rule. The exception was granted for this pass: 46 keys that no page could request were removed from both catalogs (1023 → 977 per locale), three comment headers left empty by the removals were dropped, and a stray `valsharkin` token that corrupted a `zh-CN` sentence was corrected against the English side.
 - [x] Run package formatting, Clippy, web-audit and the mirror locale guard. Capture in-memory headless screenshots at 1440, 1024 and 390 px and exercise search, language deep links and the mobile drawer. The final SSR build rendered both languages at all three widths with document width equal to viewport width in all six cases.
 
+## Segmented arenas (landed 2026-12-06)
+
+The 256 MiB arena cap was never a layout requirement: it existed to stay far
+away from `java.nio.ByteBuffer`'s `int` index, which caps one host mapping at
+2 GiB. Both arenas now span several mappings of at most 1 GiB each.
+
+- [x] One logical layout, N physical segments; a cut never splits an access unit
+      (cuts land on a region boundary, or on a stride multiple inside a region).
+- [x] Eight additive accessors per crate (C ABI + JNI) describing each segment
+      and its body / handle range; `address` + `size` keep meaning segment 0.
+- [x] Header `flags` bit 0 marks a multi-mapping arena, so a pre-segmentation
+      host stays correct for every arena it could have created.
+- [x] Capacity caps 1e6 -> 1e8, total cap 256 MiB -> 1 TiB, `ABI_VERSION` 4 -> 5.
+      `ARENA_VERSION` stays 3: the logical layout did not move.
+- [x] The plan is a pure function of the capacities, so `world_store` rebuilds
+      the same segment shape on restore without an archive change.
+- [ ] mps-web: document segmentation once the `.ftl` write exception is granted
+      again; the two READMEs carry the "2b" section for now.
+- [ ] Optional follow-ups: one host helper that resolves a logical offset to
+      `(segment, local offset)`, and huge-page-backed segments.
+
 ## Next steps
 
 1. Resolve the vendor baseline and restore the full acceptance gate.

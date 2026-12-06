@@ -46,7 +46,14 @@ use mps_core::rapier::ffi::Bool;
 ///   `AddForceAtPoint` is applied instead of rejected, and a host must declare
 ///   the protocol version in header `flags` bits 16..32 or every command is
 ///   rejected.
-pub const ABI_VERSION: u32 = 4;
+/// - **v5** **breaking**: segmented arenas. Both arenas may now span several
+///   host mappings (1 GiB per segment), so the capacity caps rose from 1e6 to
+///   1e8, `MPS_*_MAX_ARENA_TOTAL_BYTES` became a 1 TiB total instead of a
+///   256 MiB ceiling, header `flags` bit 0 marks a segmented arena, and eight
+///   `*_segment_*` accessors were added per crate. The logical layout, slot
+///   strides and command protocol are unchanged, so a host that only reads
+///   `address` + `size` keeps working while the arena fits in one segment.
+pub const ABI_VERSION: u32 = 5;
 
 #[unsafe(no_mangle)]
 pub extern "C" fn abi_version() -> u32 {

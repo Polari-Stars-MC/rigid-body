@@ -770,6 +770,69 @@ impl CosmosWorld {
             .map_or(0, |a| a.rejected_commands())
     }
 
+    /// Number of physical segments the arena is split into (0 without an arena).
+    /// For the FFI `cosmos_world_get_shared_arena_segment_count`.
+    pub fn shared_arena_segment_count(&self) -> u32 {
+        self.shared_arena.as_ref().map_or(0, |a| a.segment_count())
+    }
+
+    /// Address of arena segment `index` (0 without an arena / out of range).
+    /// For the FFI `cosmos_world_get_shared_arena_segment_address`.
+    pub fn shared_arena_segment_address(&self, index: u32) -> u64 {
+        self.shared_arena
+            .as_ref()
+            .map_or(0, |a| a.segment_address(index))
+    }
+
+    /// Size in bytes of arena segment `index` (0 without an arena / out of
+    /// range). For the FFI `cosmos_world_get_shared_arena_segment_size`.
+    pub fn shared_arena_segment_size(&self, index: u32) -> u64 {
+        self.shared_arena
+            .as_ref()
+            .map_or(0, |a| a.segment_size(index))
+    }
+
+    /// Logical arena offset segment `index` starts at (0 out of range). For the
+    /// FFI `cosmos_world_get_shared_arena_segment_logical_start`.
+    pub fn shared_arena_segment_logical_start(&self, index: u32) -> u64 {
+        self.shared_arena
+            .as_ref()
+            .map_or(0, |a| a.segment_logical_start(index))
+    }
+
+    /// First body slot held by segment `index` (`u32::MAX` when none). For the
+    /// FFI `cosmos_world_get_shared_arena_segment_body_base`.
+    pub fn shared_arena_segment_body_base(&self, index: u32) -> u32 {
+        self.shared_arena
+            .as_ref()
+            .map_or(u32::MAX, |a| a.segment_body_base(index))
+    }
+
+    /// Number of body slots segment `index` holds. For the FFI
+    /// `cosmos_world_get_shared_arena_segment_body_capacity`.
+    pub fn shared_arena_segment_body_capacity(&self, index: u32) -> u32 {
+        self.shared_arena
+            .as_ref()
+            .map_or(0, |a| a.segment_body_capacity(index))
+    }
+
+    /// First body whose handle-map entry segment `index` holds (`u32::MAX` when
+    /// none). For the FFI
+    /// `cosmos_world_get_shared_arena_segment_handle_base`.
+    pub fn shared_arena_segment_handle_base(&self, index: u32) -> u32 {
+        self.shared_arena
+            .as_ref()
+            .map_or(u32::MAX, |a| a.segment_handle_base(index))
+    }
+
+    /// Number of handle-map entries segment `index` holds. For the FFI
+    /// `cosmos_world_get_shared_arena_segment_handle_capacity`.
+    pub fn shared_arena_segment_handle_capacity(&self, index: u32) -> u32 {
+        self.shared_arena
+            .as_ref()
+            .map_or(0, |a| a.segment_handle_capacity(index))
+    }
+
     /// Drain the arena command ring (Java to Rust) and apply each command to its
     /// target body.  Called at the top of every `step` when an arena exists.
     ///

@@ -2446,6 +2446,193 @@ pub extern "C" fn world_get_shared_arena_size(world: *const WorldHandle) -> u64 
     })
 }
 
+/// Number of physical segments the shared arena is split into (0 without an
+/// arena).
+///
+/// `1` for every arena that fits in one host mapping, which is every
+/// configuration that was legal before segmentation existed: such a host keeps
+/// mapping `world_get_shared_arena_address` + `world_get_shared_arena_size` as
+/// one buffer. A larger arena raises header `flags` bit
+/// `MPS_CORE_ARENA_FLAG_SEGMENTED` and the host maps segment `0..count` through
+/// the `world_get_shared_arena_segment_*` accessors.
+///
+/// # Safety
+/// `world` must be a valid world pointer (or null); null yields 0.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_get_shared_arena_segment_count(world: *const WorldHandle) -> u32 {
+    ffi_guard(0, || {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
+            return 0;
+        };
+        world
+            .inner
+            .shared_arena
+            .as_ref()
+            .map_or(0, |a| a.segment_count())
+    })
+}
+
+/// Address of arena segment `index` (0 when there is no arena, or the index is
+/// out of range).
+///
+/// # Safety
+/// `world` must be a valid world pointer (or null); null yields 0.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_get_shared_arena_segment_address(
+    world: *const WorldHandle,
+    index: u32,
+) -> u64 {
+    ffi_guard(0, || {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
+            return 0;
+        };
+        world
+            .inner
+            .shared_arena
+            .as_ref()
+            .map_or(0, |a| a.segment_address(index))
+    })
+}
+
+/// Size in bytes of arena segment `index` (0 when there is no arena, or the
+/// index is out of range). Never exceeds
+/// `MPS_CORE_ARENA_SEGMENT_BYTES`, so it always fits a `ByteBuffer.capacity()`.
+///
+/// # Safety
+/// `world` must be a valid world pointer (or null); null yields 0.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_get_shared_arena_segment_size(
+    world: *const WorldHandle,
+    index: u32,
+) -> u64 {
+    ffi_guard(0, || {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
+            return 0;
+        };
+        world
+            .inner
+            .shared_arena
+            .as_ref()
+            .map_or(0, |a| a.segment_size(index))
+    })
+}
+
+/// Logical arena offset segment `index` starts at (0 when out of range).
+///
+/// With the per-segment `size`, this lets a host resolve any logical offset
+/// (a body slot, a command slot, a ring position) to its segment without
+/// hard-coding the layout: the offsets and strides in the header stay
+/// authoritative.
+///
+/// # Safety
+/// `world` must be a valid world pointer (or null); null yields 0.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_get_shared_arena_segment_logical_start(
+    world: *const WorldHandle,
+    index: u32,
+) -> u64 {
+    ffi_guard(0, || {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
+            return 0;
+        };
+        world
+            .inner
+            .shared_arena
+            .as_ref()
+            .map_or(0, |a| a.segment_logical_start(index))
+    })
+}
+
+/// First body slot (arena index) held by segment `index`, or `u32::MAX` when
+/// the segment holds no body slot.
+///
+/// # Safety
+/// `world` must be a valid world pointer (or null); null yields `u32::MAX`.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_get_shared_arena_segment_body_base(
+    world: *const WorldHandle,
+    index: u32,
+) -> u32 {
+    ffi_guard(u32::MAX, || {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
+            return u32::MAX;
+        };
+        world
+            .inner
+            .shared_arena
+            .as_ref()
+            .map_or(u32::MAX, |a| a.segment_body_base(index))
+    })
+}
+
+/// Number of body slots segment `index` holds (0 when it holds none).
+///
+/// This is the per-segment body capacity: a host that maps segments instead of
+/// the whole arena reads body `i` from the segment whose
+/// `[body_base, body_base + body_capacity)` range contains `i`.
+///
+/// # Safety
+/// `world` must be a valid world pointer (or null); null yields 0.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_get_shared_arena_segment_body_capacity(
+    world: *const WorldHandle,
+    index: u32,
+) -> u32 {
+    ffi_guard(0, || {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
+            return 0;
+        };
+        world
+            .inner
+            .shared_arena
+            .as_ref()
+            .map_or(0, |a| a.segment_body_capacity(index))
+    })
+}
+
+/// First body whose handle-map entry segment `index` holds (`u32::MAX` when it
+/// holds none, or when the handle map is disabled).
+///
+/// # Safety
+/// `world` must be a valid world pointer (or null); null yields `u32::MAX`.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_get_shared_arena_segment_handle_base(
+    world: *const WorldHandle,
+    index: u32,
+) -> u32 {
+    ffi_guard(u32::MAX, || {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
+            return u32::MAX;
+        };
+        world
+            .inner
+            .shared_arena
+            .as_ref()
+            .map_or(u32::MAX, |a| a.segment_handle_base(index))
+    })
+}
+
+/// Number of handle-map entries segment `index` holds (0 when none).
+///
+/// # Safety
+/// `world` must be a valid world pointer (or null); null yields 0.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_get_shared_arena_segment_handle_capacity(
+    world: *const WorldHandle,
+    index: u32,
+) -> u32 {
+    ffi_guard(0, || {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
+            return 0;
+        };
+        world
+            .inner
+            .shared_arena
+            .as_ref()
+            .map_or(0, |a| a.segment_handle_capacity(index))
+    })
+}
+
 /// Reset the event ring (Java calls this after draining events).
 ///
 /// # Safety

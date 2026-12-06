@@ -28,6 +28,19 @@
 //! Payload words are stored as atomic integer bit patterns. Java readers must
 //! use Acquire/volatile reads for payload words between the two generation
 //! reads, preserving the byte layout while preventing torn `f64` values.
+//!
+//! ## Segmentation
+//!
+//! The logical layout above is unchanged, but it may be backed by several
+//! physical allocations ("segments") of at most
+//! [`MPS_COSMOS_ARENA_SEGMENT_BYTES`] each, because a host mapping indexes with
+//! an `int` and can never exceed `i32::MAX` bytes.  A segment cut never splits
+//! an access unit: cuts fall on region boundaries or on a whole multiple of the
+//! region's stride, so every body slot, handle-map entry and command slot lies
+//! inside exactly one segment.  `segment_count()` / `segment_address()` /
+//! `segment_size()` / `segment_logical_start()` / `segment_body_base()` /
+//! `segment_body_capacity()` are what the host maps; `address()` + `size()` keep
+//! their meaning for the single-segment case.
 
 use std::alloc::{Layout, alloc_zeroed, dealloc};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -147,11 +160,25 @@ pub const MPS_COSMOS_CMD_HOST_PROTOCOL_SHIFT: u32 = 16;
 pub const MPS_COSMOS_HEADER_SIZE: usize = 128;
 
 /// Upper bounds for arena capacities — defense against absurd FFI requests.
-pub const MPS_COSMOS_MAX_ARENA_BODIES: u32 = 1_000_000;
-pub const MPS_COSMOS_MAX_ARENA_COMMANDS: u32 = 1_000_000;
-/// Hard cap on the total arena allocation (256 MiB) — also the Java
-/// `ByteBuffer.capacity()` 2 GiB ceiling.  Keep ≤ `i32::MAX`.
-pub const MPS_COSMOS_MAX_ARENA_TOTAL_BYTES: usize = 256 * 1024 * 1024;
+pub const MPS_COSMOS_MAX_ARENA_BODIES: u32 = 100_000_000;
+pub const MPS_COSMOS_MAX_ARENA_COMMANDS: u32 = 100_000_000;
+/// Fixed logical block size of one arena segment (1 GiB).
+///
+/// One host mapping indexes with an `int`, so it can never exceed `i32::MAX`
+/// bytes.  A larger arena is split into segments of at most this size.
+pub const MPS_COSMOS_ARENA_SEGMENT_BYTES: usize = 1024 * 1024 * 1024;
+/// Hard cap on how many segments an arena may be split into (1024 x 1 GiB).
+pub const MPS_COSMOS_ARENA_MAX_SEGMENTS: u32 = 1024;
+/// Header `flags` bit 0: the arena spans more than one mapping, so the host must
+/// use the `cosmos_world_get_shared_arena_segment_*` accessors instead of
+/// mapping `address()` + `size()` as one buffer.
+pub const MPS_COSMOS_ARENA_FLAG_SEGMENTED: u32 = 1;
+/// Hard cap on the total arena allocation, summed over every segment
+/// (1024 segments x 1 GiB = 1 TiB).
+///
+/// Segmentation removed the old fixed 256 MiB ceiling: the real limit is now the
+/// segment count times the segment size, and beyond that the allocator itself.
+pub const MPS_COSMOS_MAX_ARENA_TOTAL_BYTES: usize = 1024 * 1024 * 1024 * 1024;
 
 // Header offset table (bytes) — stable ABI, mirrored by the Java side and the
 // round-trip tests in `mps-test`.  The full map (including the placeholder
@@ -189,13 +216,249 @@ pub const OFF_BODY_DOMAIN_EDGE_EXP: usize = 148;
 pub const DOMAIN_EDGE_EXP_NONE: u32 = u32::MAX;
 
 // ---------------------------------------------------------------------------
+// Segmentation (one logical layout, several host mappings)
+// ---------------------------------------------------------------------------
+
+/// Alignment used for every segment allocation.
+const SEGMENT_ALIGN: usize = 64;
+
+/// One contiguous, access-unit-aligned region of the logical arena layout.
+///
+/// `stride` is the size of the smallest unit read or written as one value: a
+/// slot stride for the slot arrays, the whole region length for the header, so
+/// a segment cut never splits a value the host reads in one go.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Region {
+    offset: usize,
+    len: usize,
+    stride: usize,
+}
+
+/// One physical allocation backing a slice of the logical arena.
+struct Segment {
+    ptr: *mut u8,
+    start: usize,
+    len: usize,
+}
+
+// SAFETY: a `Segment` is a plain ownership record; the address is only
+// dereferenced through `SharedArena::at`, under the arena's own `Send`/`Sync`.
+unsafe impl Send for Segment {}
+unsafe impl Sync for Segment {}
+
+impl Drop for Segment {
+    fn drop(&mut self) {
+        if self.ptr.is_null() {
+            return;
+        }
+        let layout = Layout::from_size_align(self.len, SEGMENT_ALIGN)
+            .expect("a segment layout was valid when it was allocated");
+        unsafe { dealloc(self.ptr, layout) };
+        self.ptr = std::ptr::null_mut();
+    }
+}
+
+/// The segmentation plan: where each segment starts in the logical arena.
+///
+/// `mps-cosmos` must not depend on `mps-core`, so this mirrors
+/// `mps-core`'s `shared_arena::segments::SegmentPlan` instead of importing it;
+/// `mps-test` asserts both cut on access-unit boundaries and never exceed one
+/// segment size.
+struct SegmentPlan {
+    starts: Vec<usize>,
+    total: usize,
+}
+
+impl SegmentPlan {
+    /// Build the plan for a contiguous, ordered region list.
+    ///
+    /// `None` when the plan would need more than `max_segments` segments, or a
+    /// region cannot be laid out at all (a stride larger than a whole segment).
+    fn plan(regions: &[Region], segment_bytes: usize, max_segments: usize) -> Option<Self> {
+        debug_assert!(segment_bytes >= 4096);
+        let mut total = 0usize;
+        for region in regions {
+            debug_assert_eq!(region.offset, total, "regions must be contiguous");
+            debug_assert!(region.stride > 0);
+            total = region.offset.checked_add(region.len)?;
+        }
+
+        let mut starts = vec![0usize];
+        for region in regions {
+            let mut filled = 0usize;
+            while filled < region.len {
+                let absolute = region.offset + filled;
+                let segment_start = *starts.last().expect("starts is never empty");
+                let used = absolute - segment_start;
+
+                if used >= segment_bytes {
+                    starts.push(absolute);
+                    if starts.len() > max_segments {
+                        return None;
+                    }
+                    continue;
+                }
+
+                let available = segment_bytes - used;
+                let remaining = region.len - filled;
+                if remaining <= available {
+                    break;
+                }
+
+                let units = available / region.stride;
+                if units == 0 {
+                    if used == 0 {
+                        return None;
+                    }
+                    starts.push(absolute);
+                    if starts.len() > max_segments {
+                        return None;
+                    }
+                    continue;
+                }
+
+                filled += units * region.stride;
+                starts.push(region.offset + filled);
+                if starts.len() > max_segments {
+                    return None;
+                }
+            }
+        }
+
+        Some(Self { starts, total })
+    }
+
+    fn count(&self) -> usize {
+        self.starts.len()
+    }
+
+    fn start(&self, index: usize) -> usize {
+        self.starts[index]
+    }
+
+    fn len(&self, index: usize) -> usize {
+        let end = self.starts.get(index + 1).copied().unwrap_or(self.total);
+        end - self.starts[index]
+    }
+
+    /// The `[base, count)` unit range of `[region_offset, region_offset + region_len)`
+    /// that segment `index` holds, or `None` when it holds none of it.
+    fn unit_range(
+        &self,
+        index: usize,
+        region_offset: usize,
+        region_len: usize,
+        stride: usize,
+    ) -> Option<(u32, u32)> {
+        if index >= self.count() || region_len == 0 {
+            return None;
+        }
+        let segment_start = self.start(index);
+        let segment_end = segment_start + self.len(index);
+        let region_end = region_offset + region_len;
+        let low = segment_start.max(region_offset);
+        let high = segment_end.min(region_end);
+        if low >= high {
+            return None;
+        }
+        let inside = low - region_offset;
+        debug_assert_eq!(
+            inside % stride,
+            0,
+            "a segment cut must fall on an access-unit boundary",
+        );
+        Some((
+            u32::try_from(inside / stride).ok()?,
+            u32::try_from((high - low) / stride).ok()?,
+        ))
+    }
+}
+
+/// One segment of the arena, described the way a host maps it.
+///
+/// `logical_start` + `size` locate the segment inside the layout the header
+/// describes; `body_base` + `body_capacity` and `handle_base` + `handle_capacity`
+/// say which body slots and handle-map entries it holds.  A segment with no body
+/// slot reports `body_base == u32::MAX` and `body_capacity == 0`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SegmentDescriptor {
+    /// Logical arena offset this segment starts at.
+    pub logical_start: u64,
+    /// Segment length in bytes.
+    pub size: u64,
+    /// First body slot (arena index) held by this segment, or `u32::MAX`.
+    pub body_base: u32,
+    /// Number of body slots held by this segment.
+    pub body_capacity: u32,
+    /// First body whose handle-map entry this segment holds, or `u32::MAX`.
+    pub handle_base: u32,
+    /// Number of handle-map entries held by this segment.
+    pub handle_capacity: u32,
+}
+
+/// Plan the segments of the arena described by `regions` (single source of truth).
+fn descriptors(
+    regions: &[Region],
+    body_slots_offset: usize,
+    body_slots_size: usize,
+    handle_offset: usize,
+    handle_size: usize,
+    segment_bytes: usize,
+    max_segments: usize,
+) -> Option<Vec<SegmentDescriptor>> {
+    let plan = SegmentPlan::plan(regions, segment_bytes, max_segments)?;
+    let body_stride = MPS_COSMOS_BODY_SLOT_STRIDE as usize;
+    let mut out = Vec::with_capacity(plan.count());
+    for index in 0..plan.count() {
+        let body = plan.unit_range(index, body_slots_offset, body_slots_size, body_stride);
+        let handle = plan.unit_range(index, handle_offset, handle_size, 8);
+        out.push(SegmentDescriptor {
+            logical_start: plan.start(index) as u64,
+            size: plan.len(index) as u64,
+            body_base: body.map_or(u32::MAX, |(base, _)| base),
+            body_capacity: body.map_or(0, |(_, count)| count),
+            handle_base: handle.map_or(u32::MAX, |(base, _)| base),
+            handle_capacity: handle.map_or(0, |(_, count)| count),
+        });
+    }
+    Some(out)
+}
+
+/// Allocate one zeroed block per segment, following the same plan.
+fn allocate_segments(
+    regions: &[Region],
+    segment_bytes: usize,
+    max_segments: usize,
+) -> Option<Vec<Segment>> {
+    let plan = SegmentPlan::plan(regions, segment_bytes, max_segments)?;
+    let mut segments: Vec<Segment> = Vec::with_capacity(plan.count());
+    for index in 0..plan.count() {
+        let len = plan.len(index);
+        let layout = Layout::from_size_align(len, SEGMENT_ALIGN).ok()?;
+        let ptr = unsafe { alloc_zeroed(layout) };
+        if ptr.is_null() {
+            return None;
+        }
+        segments.push(Segment {
+            ptr,
+            start: plan.start(index),
+            len,
+        });
+    }
+    Some(segments)
+}
+// ---------------------------------------------------------------------------
 // Arena struct
 // ---------------------------------------------------------------------------
 
 /// A shared-memory arena that maps cosmos physics state for zero-copy access.
 pub struct SharedArena {
-    /// Raw pointer to the allocation.
-    pub(super) ptr: *mut u8,
+    /// The physical allocations backing the logical arena.
+    segments: Vec<Segment>,
+    /// One descriptor per segment: where it sits in the logical layout and which
+    /// body slots / handle-map entries it holds. Built from the same plan as
+    /// segments, and what the segment_* accessors report to the host.
+    descriptors: Vec<SegmentDescriptor>,
     /// Total size in bytes.
     pub(super) size: usize,
     /// Offset of body slots from ptr.
@@ -255,17 +518,9 @@ impl SharedArena {
 
         let total_size =
             MPS_COSMOS_HEADER_SIZE + body_slots_size + body_handle_map_size + cmd_ring_size;
-        // Arena is exposed to Java as a `ByteBuffer` whose `capacity()` is `int`,
-        // so the total size MUST stay ≤ `Integer.MAX_VALUE` (2 GiB).  The 256 MiB
-        // cap already guarantees this, but we assert it explicitly so a future cap
-        // bump cannot silently break the Java consumer.
-        if total_size > MPS_COSMOS_MAX_ARENA_TOTAL_BYTES || total_size > (i32::MAX as usize) {
-            return None;
-        }
-
-        let layout = Layout::from_size_align(total_size, 64).ok()?;
-        let ptr = unsafe { alloc_zeroed(layout) };
-        if ptr.is_null() {
+        // No mapping may exceed `Integer.MAX_VALUE`, and the plan below keeps
+        // every segment at or below `MPS_COSMOS_ARENA_SEGMENT_BYTES`.
+        if total_size > MPS_COSMOS_MAX_ARENA_TOTAL_BYTES {
             return None;
         }
 
@@ -273,31 +528,48 @@ impl SharedArena {
         let body_handle_map_offset = body_slots_offset + body_slots_size;
         let cmd_ring_offset = body_handle_map_offset + body_handle_map_size;
 
-        unsafe {
-            (ptr as *mut u64).write_unaligned(MPS_COSMOS_ARENA_MAGIC);
-            (ptr.add(8) as *mut u32).write_unaligned(ARENA_VERSION);
-            (ptr.add(12) as *mut u32).write_unaligned(0); // flags
-            (ptr.add(16) as *mut u32).write_unaligned(max_bodies);
-            (ptr.add(20) as *mut u32).write_unaligned(0); // max_colliders (unused)
-            (ptr.add(24) as *mut u32).write_unaligned(0); // max_events (unused)
-            (ptr.add(28) as *mut u32).write_unaligned(max_commands);
-            (ptr.add(32) as *mut u32).write_unaligned(0); // body_count (live)
-            (ptr.add(36) as *mut u32).write_unaligned(0); // collider_count (unused)
-            (ptr.add(40) as *mut u32).write_unaligned(0); // event_count (unused)
-            (ptr.add(44) as *mut u32).write_unaligned(0); // cmd_write (pending count)
-            (ptr.add(48) as *mut u32).write_unaligned(MPS_COSMOS_BODY_SLOT_STRIDE);
-            (ptr.add(52) as *mut u32).write_unaligned(0); // collider_slot_stride (unused)
-            (ptr.add(56) as *mut u32).write_unaligned(MPS_COSMOS_CMD_SLOT_STRIDE);
-            (ptr.add(60) as *mut u32).write_unaligned(0); // event_slot_stride (unused)
-            // Region offsets (Java reads these instead of recomputing).
-            (ptr.add(OFF_BODY_HANDLE_MAP) as *mut u64)
-                .write_unaligned(body_handle_map_offset as u64);
-            (ptr.add(OFF_CMD_RING) as *mut u64).write_unaligned(cmd_ring_offset as u64);
-            // `body_slots_offset` is always MPS_COSMOS_HEADER_SIZE (128); no header slot for it.
-        }
+        // Slice the logical layout into host-mappable segments. The plan is a
+        // pure function of the capacities, so a restore rebuilds the same shape.
+        let regions = [
+            Region {
+                offset: 0,
+                len: MPS_COSMOS_HEADER_SIZE,
+                stride: 8,
+            },
+            Region {
+                offset: body_slots_offset,
+                len: body_slots_size,
+                stride: MPS_COSMOS_BODY_SLOT_STRIDE as usize,
+            },
+            Region {
+                offset: body_handle_map_offset,
+                len: body_handle_map_size,
+                stride: 8,
+            },
+            Region {
+                offset: cmd_ring_offset,
+                len: cmd_ring_size,
+                stride: MPS_COSMOS_CMD_SLOT_STRIDE as usize,
+            },
+        ];
+        let descriptors = descriptors(
+            &regions,
+            body_slots_offset,
+            body_slots_size,
+            body_handle_map_offset,
+            body_handle_map_size,
+            MPS_COSMOS_ARENA_SEGMENT_BYTES,
+            MPS_COSMOS_ARENA_MAX_SEGMENTS as usize,
+        )?;
+        let segments = allocate_segments(
+            &regions,
+            MPS_COSMOS_ARENA_SEGMENT_BYTES,
+            MPS_COSMOS_ARENA_MAX_SEGMENTS as usize,
+        )?;
 
-        Some(Self {
-            ptr,
+        let arena = Self {
+            segments,
+            descriptors,
             size: total_size,
             body_slots_offset,
             body_handle_map_offset,
@@ -305,12 +577,200 @@ impl SharedArena {
             max_bodies,
             max_commands,
             prev_body_active_count: AtomicU32::new(0),
-        })
+        };
+        arena.init_header();
+        if arena.segment_count() > 1 {
+            let flags = arena.header_u32(OFF_FLAGS);
+            arena.set_header_u32(OFF_FLAGS, flags | MPS_COSMOS_ARENA_FLAG_SEGMENTED);
+        }
+        Some(arena)
     }
 
-    /// Get the raw pointer for passing to Java.
+    /// Compute the segment plan for a pair of capacities without allocating.
+    ///
+    /// Each entry is `(logical_start, size)` of one segment, in order. Mirrors
+    /// `mps_core::rapier::shared_arena::SharedPhysicsArena::segment_plan`; the
+    /// two crates cut on the same rule (never split an access unit, never exceed
+    /// one segment size) without depending on each other.
+    pub fn segment_plan(max_bodies: u32, max_commands: u32) -> Option<Vec<SegmentDescriptor>> {
+        Self::segment_plan_with(
+            max_bodies,
+            max_commands,
+            MPS_COSMOS_ARENA_SEGMENT_BYTES as u64,
+            MPS_COSMOS_ARENA_MAX_SEGMENTS,
+        )
+    }
+
+    /// [`Self::segment_plan`] with an explicit segment size, in bytes.
+    ///
+    /// The size is a parameter (instead of only the shipped 1 GiB constant) so
+    /// the plan can be exercised at a size that fits a test, and so a host that
+    /// needs a different mapping granularity gets the same rule. `segment_bytes`
+    /// below 4096 is rejected.
+    pub fn segment_plan_with(
+        max_bodies: u32,
+        max_commands: u32,
+        segment_bytes: u64,
+        max_segments: u32,
+    ) -> Option<Vec<SegmentDescriptor>> {
+        if max_bodies == 0
+            || max_commands == 0
+            || max_bodies > MPS_COSMOS_MAX_ARENA_BODIES
+            || max_commands > MPS_COSMOS_MAX_ARENA_COMMANDS
+            || segment_bytes < 4096
+            || segment_bytes > i32::MAX as u64
+            || max_segments == 0
+        {
+            return None;
+        }
+        let body_slots_size = max_bodies as usize * MPS_COSMOS_BODY_SLOT_STRIDE as usize;
+        let body_handle_map_size = max_bodies as usize * 8;
+        let cmd_ring_size = max_commands as usize * MPS_COSMOS_CMD_SLOT_STRIDE as usize;
+        let body_slots_offset = MPS_COSMOS_HEADER_SIZE;
+        let body_handle_map_offset = body_slots_offset + body_slots_size;
+        let cmd_ring_offset = body_handle_map_offset + body_handle_map_size;
+        let regions = [
+            Region {
+                offset: 0,
+                len: MPS_COSMOS_HEADER_SIZE,
+                stride: 8,
+            },
+            Region {
+                offset: body_slots_offset,
+                len: body_slots_size,
+                stride: MPS_COSMOS_BODY_SLOT_STRIDE as usize,
+            },
+            Region {
+                offset: body_handle_map_offset,
+                len: body_handle_map_size,
+                stride: 8,
+            },
+            Region {
+                offset: cmd_ring_offset,
+                len: cmd_ring_size,
+                stride: MPS_COSMOS_CMD_SLOT_STRIDE as usize,
+            },
+        ];
+        descriptors(
+            &regions,
+            body_slots_offset,
+            body_slots_size,
+            body_handle_map_offset,
+            body_handle_map_size,
+            segment_bytes as usize,
+            max_segments as usize,
+        )
+    }
+    /// Translate a logical offset into a pointer inside the owning segment.
+    ///
+    /// Single-segment arenas take the direct path, so the hot loops keep the
+    /// cost they had before segmentation existed.
+    fn at(&self, offset: usize) -> *mut u8 {
+        if let [only] = self.segments.as_slice() {
+            debug_assert!(offset < only.len, "logical offset outside the arena");
+            return unsafe { only.ptr.add(offset) };
+        }
+        let index = self
+            .segments
+            .partition_point(|segment| segment.start <= offset)
+            - 1;
+        let segment = &self.segments[index];
+        debug_assert!(
+            offset - segment.start < segment.len,
+            "logical offset outside the arena",
+        );
+        unsafe { segment.ptr.add(offset - segment.start) }
+    }
+
+    /// Write the static header on a freshly zeroed arena.
+    fn init_header(&self) {
+        unsafe {
+            (self.at(0) as *mut u64).write_unaligned(MPS_COSMOS_ARENA_MAGIC);
+            (self.at(8) as *mut u32).write_unaligned(ARENA_VERSION);
+            (self.at(12) as *mut u32).write_unaligned(0); // flags
+            (self.at(16) as *mut u32).write_unaligned(self.max_bodies);
+            (self.at(20) as *mut u32).write_unaligned(0); // max_colliders (unused)
+            (self.at(24) as *mut u32).write_unaligned(0); // max_events (unused)
+            (self.at(28) as *mut u32).write_unaligned(self.max_commands);
+            (self.at(32) as *mut u32).write_unaligned(0); // body_count (live)
+            (self.at(36) as *mut u32).write_unaligned(0); // collider_count (unused)
+            (self.at(40) as *mut u32).write_unaligned(0); // event_count (unused)
+            (self.at(44) as *mut u32).write_unaligned(0); // cmd_write (pending count)
+            (self.at(48) as *mut u32).write_unaligned(MPS_COSMOS_BODY_SLOT_STRIDE);
+            (self.at(52) as *mut u32).write_unaligned(0); // collider_slot_stride (unused)
+            (self.at(56) as *mut u32).write_unaligned(MPS_COSMOS_CMD_SLOT_STRIDE);
+            (self.at(60) as *mut u32).write_unaligned(0); // event_slot_stride (unused)
+            // Region offsets (Java reads these instead of recomputing).
+            (self.at(OFF_BODY_HANDLE_MAP) as *mut u64)
+                .write_unaligned(self.body_handle_map_offset as u64);
+            (self.at(OFF_CMD_RING) as *mut u64).write_unaligned(self.cmd_ring_offset as u64);
+            // `body_slots_offset` is always MPS_COSMOS_HEADER_SIZE (128); no header slot for it.
+        }
+    }
+
+    /// Describe every segment of this arena (one entry per host mapping).
+    pub fn segment_descriptors(&self) -> Vec<SegmentDescriptor> {
+        self.descriptors.clone()
+    }
+
+    /// Number of physical segments backing this arena.
+    pub fn segment_count(&self) -> u32 {
+        self.descriptors.len() as u32
+    }
+
+    /// Address of segment `index` (0 when out of range).
+    pub fn segment_address(&self, index: u32) -> u64 {
+        self.segments
+            .get(index as usize)
+            .map_or(0, |segment| segment.ptr as u64)
+    }
+
+    /// Size in bytes of segment `index` (0 when out of range).
+    pub fn segment_size(&self, index: u32) -> u64 {
+        self.descriptors
+            .get(index as usize)
+            .map_or(0, |descriptor| descriptor.size)
+    }
+
+    /// Logical arena offset segment `index` starts at (0 when out of range).
+    pub fn segment_logical_start(&self, index: u32) -> u64 {
+        self.descriptors
+            .get(index as usize)
+            .map_or(0, |descriptor| descriptor.logical_start)
+    }
+
+    /// First body slot (arena index) segment `index` holds, or `u32::MAX`.
+    pub fn segment_body_base(&self, index: u32) -> u32 {
+        self.descriptors
+            .get(index as usize)
+            .map_or(u32::MAX, |descriptor| descriptor.body_base)
+    }
+
+    /// Number of body slots segment `index` holds (0 when it holds none).
+    pub fn segment_body_capacity(&self, index: u32) -> u32 {
+        self.descriptors
+            .get(index as usize)
+            .map_or(0, |descriptor| descriptor.body_capacity)
+    }
+
+    /// First body whose handle-map entry segment `index` holds, or `u32::MAX`.
+    pub fn segment_handle_base(&self, index: u32) -> u32 {
+        self.descriptors
+            .get(index as usize)
+            .map_or(u32::MAX, |descriptor| descriptor.handle_base)
+    }
+
+    /// Number of handle-map entries segment `index` holds (0 when none).
+    pub fn segment_handle_capacity(&self, index: u32) -> u32 {
+        self.descriptors
+            .get(index as usize)
+            .map_or(0, |descriptor| descriptor.handle_capacity)
+    }
+    /// Get segment 0's raw pointer (the whole arena when it is not segmented).
     pub fn as_ptr(&self) -> *const u8 {
-        self.ptr
+        self.segments
+            .first()
+            .map_or(std::ptr::null(), |segment| segment.ptr)
     }
 
     /// Get the total size in bytes.
@@ -318,9 +778,16 @@ impl SharedArena {
         self.size
     }
 
-    /// Get the base address as a u64 (for `MemorySegment.ofAddress` in Java).
+    /// Get segment 0's base address as a u64 (for `MemorySegment.ofAddress`).
+    ///
+    /// Equal to the whole arena whenever [`Self::segment_count`] is 1. A
+    /// segmented arena raises header `flags` bit
+    /// [`MPS_COSMOS_ARENA_FLAG_SEGMENTED`] and the host maps every segment
+    /// through the `segment_*` accessors instead.
     pub fn address(&self) -> u64 {
-        self.ptr as u64
+        self.segments
+            .first()
+            .map_or(0, |segment| segment.ptr as u64)
     }
 
     /// Header u32 accessor. Header fields are shared with Java, so even
@@ -328,12 +795,12 @@ impl SharedArena {
     /// producer's `cmd_write` publication.
     pub(super) fn header_u32(&self, offset: usize) -> u32 {
         debug_assert_eq!(offset % std::mem::align_of::<AtomicU32>(), 0);
-        unsafe { (&*(self.ptr.add(offset) as *const AtomicU32)).load(Ordering::Acquire) }
+        unsafe { (&*(self.at(offset) as *const AtomicU32)).load(Ordering::Acquire) }
     }
 
     pub(super) fn set_header_u32(&self, offset: usize, value: u32) {
         debug_assert_eq!(offset % std::mem::align_of::<AtomicU32>(), 0);
-        unsafe { (&*(self.ptr.add(offset) as *const AtomicU32)).store(value, Ordering::Release) }
+        unsafe { (&*(self.at(offset) as *const AtomicU32)).store(value, Ordering::Release) }
     }
 
     /// Add `by` to a diagnostic counter in the header and return the new value.
@@ -342,9 +809,7 @@ impl SharedArena {
     /// the step, it is not a synchronisation edge.
     pub(super) fn bump_header_u32(&self, offset: usize, by: u32) -> u32 {
         debug_assert_eq!(offset % std::mem::align_of::<AtomicU32>(), 0);
-        unsafe {
-            (&*(self.ptr.add(offset) as *const AtomicU32)).fetch_add(by, Ordering::Relaxed) + by
-        }
+        unsafe { (&*(self.at(offset) as *const AtomicU32)).fetch_add(by, Ordering::Relaxed) + by }
     }
 
     /// The command-protocol version the host declared in header `flags`.
@@ -376,10 +841,7 @@ impl SharedArena {
 
     /// Pointer to a body slot.
     pub(super) fn body_slot_ptr(&self, index: u32) -> *mut u8 {
-        unsafe {
-            self.ptr
-                .add(self.body_slots_offset + index as usize * MPS_COSMOS_BODY_SLOT_STRIDE as usize)
-        }
+        self.at(self.body_slots_offset + index as usize * MPS_COSMOS_BODY_SLOT_STRIDE as usize)
     }
 
     /// Flush a single body's state into its arena slot (seqlock generation).
@@ -476,9 +938,7 @@ impl SharedArena {
             return;
         }
         unsafe {
-            let slot = self
-                .ptr
-                .add(self.body_handle_map_offset + index as usize * 8);
+            let slot = self.at(self.body_handle_map_offset + index as usize * 8);
             (&*(slot as *const AtomicU64)).store(handle_raw, Ordering::Relaxed);
         }
     }
@@ -616,10 +1076,7 @@ impl SharedArena {
 
     fn cmd_slot_ptr(&self, index: u32) -> *mut u8 {
         let wrapped = index % self.max_commands;
-        unsafe {
-            self.ptr
-                .add(self.cmd_ring_offset + wrapped as usize * MPS_COSMOS_CMD_SLOT_STRIDE as usize)
-        }
+        self.at(self.cmd_ring_offset + wrapped as usize * MPS_COSMOS_CMD_SLOT_STRIDE as usize)
     }
 
     /// Drain all pending commands from the command ring.
@@ -661,18 +1118,8 @@ impl SharedArena {
     }
 }
 
-impl Drop for SharedArena {
-    fn drop(&mut self) {
-        if !self.ptr.is_null() {
-            let layout =
-                Layout::from_size_align(self.size, 64).expect("arena layout must be valid");
-            unsafe {
-                dealloc(self.ptr, layout);
-            }
-            self.ptr = std::ptr::null_mut();
-        }
-    }
-}
+// No manual `Drop`: every segment owns (and releases) its own allocation, so
+// dropping the `Vec` returns the whole arena, however many segments it spans.
 
 /// One drained command from the cosmos command ring.
 ///

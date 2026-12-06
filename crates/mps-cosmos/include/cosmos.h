@@ -128,15 +128,38 @@
 /**
  * Upper bounds for arena capacities — defense against absurd FFI requests.
  */
-#define MPS_COSMOS_MAX_ARENA_BODIES 1000000
+#define MPS_COSMOS_MAX_ARENA_BODIES 100000000
 
-#define MPS_COSMOS_MAX_ARENA_COMMANDS 1000000
+#define MPS_COSMOS_MAX_ARENA_COMMANDS 100000000
 
 /**
- * Hard cap on the total arena allocation (256 MiB) — also the Java
- * `ByteBuffer.capacity()` 2 GiB ceiling.  Keep ≤ `i32::MAX`.
+ * Fixed logical block size of one arena segment (1 GiB).
+ *
+ * One host mapping indexes with an `int`, so it can never exceed `i32::MAX`
+ * bytes.  A larger arena is split into segments of at most this size.
  */
-#define MPS_COSMOS_MAX_ARENA_TOTAL_BYTES ((256 * 1024) * 1024)
+#define MPS_COSMOS_ARENA_SEGMENT_BYTES ((1024 * 1024) * 1024)
+
+/**
+ * Hard cap on how many segments an arena may be split into (1024 x 1 GiB).
+ */
+#define MPS_COSMOS_ARENA_MAX_SEGMENTS 1024
+
+/**
+ * Header `flags` bit 0: the arena spans more than one mapping, so the host must
+ * use the `cosmos_world_get_shared_arena_segment_*` accessors instead of
+ * mapping `address()` + `size()` as one buffer.
+ */
+#define MPS_COSMOS_ARENA_FLAG_SEGMENTED 1
+
+/**
+ * Hard cap on the total arena allocation, summed over every segment
+ * (1024 segments x 1 GiB = 1 TiB).
+ *
+ * Segmentation removed the old fixed 256 MiB ceiling: the real limit is now the
+ * segment count times the segment size, and beyond that the allocator itself.
+ */
+#define MPS_COSMOS_MAX_ARENA_TOTAL_BYTES (((1024 * 1024) * 1024) * 1024)
 
 #define OFF_BODY_COUNT 32
 
@@ -1350,6 +1373,91 @@ uint64_t cosmos_world_get_shared_arena_size(const struct CosmosWorld *world);
  * `world` must be a valid pointer produced by `cosmos_world_create`, or null.
  */
 uint32_t cosmos_world_get_shared_arena_rejected_commands(const struct CosmosWorld *world);
+
+/**
+ * Number of physical segments the shared arena is split into (0 when there is
+ * no arena).
+ *
+ * `1` for every arena small enough to fit in one host mapping, which is every
+ * configuration that was legal before segmentation existed: such a host keeps
+ * mapping `cosmos_world_get_shared_arena_address` + `..._size` as one buffer. A
+ * larger arena raises header `flags` bit `MPS_COSMOS_ARENA_FLAG_SEGMENTED` and
+ * the host maps segment `0..count` through the `..._segment_*` accessors.
+ *
+ * # Safety
+ * `world` must be a valid pointer produced by `cosmos_world_create`, or null.
+ */
+uint32_t cosmos_world_get_shared_arena_segment_count(const struct CosmosWorld *world);
+
+/**
+ * Address of arena segment `index` (0 without an arena, or out of range).
+ *
+ * # Safety
+ * `world` must be a valid pointer produced by `cosmos_world_create`, or null.
+ */
+uint64_t cosmos_world_get_shared_arena_segment_address(const struct CosmosWorld *world,
+                                                       uint32_t index);
+
+/**
+ * Size in bytes of arena segment `index` (0 without an arena, or out of range).
+ * Never exceeds `MPS_COSMOS_ARENA_SEGMENT_BYTES`.
+ *
+ * # Safety
+ * `world` must be a valid pointer produced by `cosmos_world_create`, or null.
+ */
+uint64_t cosmos_world_get_shared_arena_segment_size(const struct CosmosWorld *world,
+                                                    uint32_t index);
+
+/**
+ * Logical arena offset segment `index` starts at (0 when out of range).
+ *
+ * With the per-segment size this resolves any logical offset to its segment;
+ * the region offsets and strides in the header stay authoritative.
+ *
+ * # Safety
+ * `world` must be a valid pointer produced by `cosmos_world_create`, or null.
+ */
+uint64_t cosmos_world_get_shared_arena_segment_logical_start(const struct CosmosWorld *world,
+                                                             uint32_t index);
+
+/**
+ * First body slot (arena index) held by segment `index`, or `u32::MAX`.
+ *
+ * # Safety
+ * `world` must be a valid pointer produced by `cosmos_world_create`, or null.
+ */
+uint32_t cosmos_world_get_shared_arena_segment_body_base(const struct CosmosWorld *world,
+                                                         uint32_t index);
+
+/**
+ * Number of body slots segment `index` holds (0 when it holds none). A host
+ * that maps segments reads body `i` from the segment whose
+ * `[body_base, body_base + body_capacity)` range contains `i`.
+ *
+ * # Safety
+ * `world` must be a valid pointer produced by `cosmos_world_create`, or null.
+ */
+uint32_t cosmos_world_get_shared_arena_segment_body_capacity(const struct CosmosWorld *world,
+                                                             uint32_t index);
+
+/**
+ * First body whose handle-map entry segment `index` holds (`u32::MAX` when it
+ * holds none).
+ *
+ * # Safety
+ * `world` must be a valid pointer produced by `cosmos_world_create`, or null.
+ */
+uint32_t cosmos_world_get_shared_arena_segment_handle_base(const struct CosmosWorld *world,
+                                                           uint32_t index);
+
+/**
+ * Number of handle-map entries segment `index` holds (0 when none).
+ *
+ * # Safety
+ * `world` must be a valid pointer produced by `cosmos_world_create`, or null.
+ */
+uint32_t cosmos_world_get_shared_arena_segment_handle_capacity(const struct CosmosWorld *world,
+                                                               uint32_t index);
 
 /**
  * Get a rigid body's current position (3×f64). `out` points at a 24-byte native buffer (`Vec3`).

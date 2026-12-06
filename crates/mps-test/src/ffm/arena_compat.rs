@@ -18,7 +18,7 @@
 #[cfg(test)]
 pub const ARENA_VERSION_PIN: u32 = 3;
 #[cfg(test)]
-pub const ABI_VERSION_PIN: u32 = 4;
+pub const ABI_VERSION_PIN: u32 = 5;
 
 #[cfg(test)]
 mod tests {
@@ -83,25 +83,44 @@ mod tests {
             "MPS_CORE_HEADER_SIZE drifted: shared_arena ABI changed — bump mps-ffm::ABI_VERSION"
         );
         assert_eq!(
-            MPS_CORE_MAX_ARENA_BODIES, 1_000_000,
+            MPS_CORE_MAX_ARENA_BODIES, 100_000_000,
             "MPS_CORE_MAX_ARENA_BODIES drifted: shared_arena ABI changed — bump mps-ffm::ABI_VERSION"
         );
         assert_eq!(
-            MPS_CORE_MAX_ARENA_COLLIDERS, 1_000_000,
+            MPS_CORE_MAX_ARENA_COLLIDERS, 100_000_000,
             "MPS_CORE_MAX_ARENA_COLLIDERS drifted: shared_arena ABI changed — bump mps-ffm::ABI_VERSION"
         );
         assert_eq!(
-            MPS_CORE_MAX_ARENA_COMMANDS, 1_000_000,
+            MPS_CORE_MAX_ARENA_COMMANDS, 100_000_000,
             "MPS_CORE_MAX_ARENA_COMMANDS drifted: shared_arena ABI changed — bump mps-ffm::ABI_VERSION"
         );
         assert_eq!(
-            MPS_CORE_MAX_ARENA_EVENTS, 1_000_000,
+            MPS_CORE_MAX_ARENA_EVENTS, 100_000_000,
             "MPS_CORE_MAX_ARENA_EVENTS drifted: shared_arena ABI changed — bump mps-ffm::ABI_VERSION"
         );
         assert_eq!(
             MPS_CORE_MAX_ARENA_TOTAL_BYTES,
-            256 * 1024 * 1024,
+            1024 * 1024 * 1024 * 1024,
             "MPS_CORE_MAX_ARENA_TOTAL_BYTES drifted: shared_arena ABI changed — bump mps-ffm::ABI_VERSION"
+        );
+        // Segmentation must stay inside one host mapping: a `ByteBuffer`
+        // indexes with an `int`, so no segment may ever exceed `i32::MAX`.
+        assert_eq!(
+            MPS_CORE_ARENA_SEGMENT_BYTES,
+            1024 * 1024 * 1024,
+            "MPS_CORE_ARENA_SEGMENT_BYTES drifted: the host mapping size changed"
+        );
+        assert!(
+            MPS_CORE_ARENA_SEGMENT_BYTES <= i32::MAX as usize,
+            "one segment must still fit a `java.nio.ByteBuffer` (int capacity)"
+        );
+        assert_eq!(
+            MPS_CORE_ARENA_MAX_SEGMENTS, 1024,
+            "MPS_CORE_ARENA_MAX_SEGMENTS drifted: the total arena cap changed"
+        );
+        assert_eq!(
+            MPS_CORE_ARENA_FLAG_SEGMENTED, 1,
+            "MPS_CORE_ARENA_FLAG_SEGMENTED drifted: it is header `flags` bit 0"
         );
 
         // Companion version lock (same direction as ARENA_VERSION):

@@ -140,6 +140,12 @@ jni_space!(int cosmosWorldExportFrameDomains(long world, long out_domains, int o
 /// Parallel to the core `worldGetArenaDirectByteBuffer`, but pointing only at the cosmos world's arena.
 /// Uses the standard JNI `NewDirectByteBuffer`: the returned `ByteBuffer` wraps the native arena
 /// memory directly, so the Java side can do JNI-free reads/writes with `ByteBuffer` / `DoubleBuffer`.
+///
+/// The buffer covers **segment 0 only**. A single `ByteBuffer` cannot describe a
+/// larger arena (`java.nio.Buffer` indexes with an `int`), so a segmented arena
+/// raises header `flags` bit `MPS_COSMOS_ARENA_FLAG_SEGMENTED` and the host maps
+/// every segment through `cosmosWorldGetSharedArenaSegmentAddress` /
+/// `..._SegmentSize` instead.
 #[unsafe(export_name = "Java_org_polaris2023_mps_MPSNative_cosmosWorldGetArenaDirectByteBuffer")]
 #[allow(non_snake_case)]
 pub extern "system" fn cosmosWorldGetArenaDirectByteBuffer(
@@ -152,6 +158,17 @@ pub extern "system" fn cosmosWorldGetArenaDirectByteBuffer(
         let addr = mps_cosmos::ffi::cosmos_world_get_shared_arena_address(world);
         let size = mps_cosmos::ffi::cosmos_world_get_shared_arena_size(world);
         if addr == 0 || size == 0 {
+            return std::ptr::null_mut();
+        }
+        // Refuse loudly instead of letting `NewDirectByteBuffer` fail on a
+        // capacity that does not fit its `int`: the host would only see `null`.
+        if size > i32::MAX as u64 {
+            er::set_error(
+                er::ERR_UNSUPPORTED,
+                "cosmos arena is larger than one ByteBuffer: map the segments reported by \
+                 cosmosWorldGetSharedArenaSegmentCount / ..._SegmentAddress / ..._SegmentSize \
+                 instead",
+            );
             return std::ptr::null_mut();
         }
         let env_raw: *mut JNIEnv = &raw const env as *mut _;

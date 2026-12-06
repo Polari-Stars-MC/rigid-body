@@ -750,6 +750,129 @@ pub extern "C" fn cosmos_world_get_shared_arena_rejected_commands(
     })
 }
 
+/// Number of physical segments the shared arena is split into (0 when there is
+/// no arena).
+///
+/// `1` for every arena small enough to fit in one host mapping, which is every
+/// configuration that was legal before segmentation existed: such a host keeps
+/// mapping `cosmos_world_get_shared_arena_address` + `..._size` as one buffer. A
+/// larger arena raises header `flags` bit `MPS_COSMOS_ARENA_FLAG_SEGMENTED` and
+/// the host maps segment `0..count` through the `..._segment_*` accessors.
+///
+/// # Safety
+/// `world` must be a valid pointer produced by `cosmos_world_create`, or null.
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_world_get_shared_arena_segment_count(world: *const CosmosWorld) -> u32 {
+    ffi_guard(0, || {
+        unsafe { world.as_ref() }.map_or(0, |w| w.shared_arena_segment_count())
+    })
+}
+
+/// Address of arena segment `index` (0 without an arena, or out of range).
+///
+/// # Safety
+/// `world` must be a valid pointer produced by `cosmos_world_create`, or null.
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_world_get_shared_arena_segment_address(
+    world: *const CosmosWorld,
+    index: u32,
+) -> u64 {
+    ffi_guard(0, || {
+        unsafe { world.as_ref() }.map_or(0, |w| w.shared_arena_segment_address(index))
+    })
+}
+
+/// Size in bytes of arena segment `index` (0 without an arena, or out of range).
+/// Never exceeds `MPS_COSMOS_ARENA_SEGMENT_BYTES`.
+///
+/// # Safety
+/// `world` must be a valid pointer produced by `cosmos_world_create`, or null.
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_world_get_shared_arena_segment_size(
+    world: *const CosmosWorld,
+    index: u32,
+) -> u64 {
+    ffi_guard(0, || {
+        unsafe { world.as_ref() }.map_or(0, |w| w.shared_arena_segment_size(index))
+    })
+}
+
+/// Logical arena offset segment `index` starts at (0 when out of range).
+///
+/// With the per-segment size this resolves any logical offset to its segment;
+/// the region offsets and strides in the header stay authoritative.
+///
+/// # Safety
+/// `world` must be a valid pointer produced by `cosmos_world_create`, or null.
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_world_get_shared_arena_segment_logical_start(
+    world: *const CosmosWorld,
+    index: u32,
+) -> u64 {
+    ffi_guard(0, || {
+        unsafe { world.as_ref() }.map_or(0, |w| w.shared_arena_segment_logical_start(index))
+    })
+}
+
+/// First body slot (arena index) held by segment `index`, or `u32::MAX`.
+///
+/// # Safety
+/// `world` must be a valid pointer produced by `cosmos_world_create`, or null.
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_world_get_shared_arena_segment_body_base(
+    world: *const CosmosWorld,
+    index: u32,
+) -> u32 {
+    ffi_guard(u32::MAX, || {
+        unsafe { world.as_ref() }.map_or(u32::MAX, |w| w.shared_arena_segment_body_base(index))
+    })
+}
+
+/// Number of body slots segment `index` holds (0 when it holds none). A host
+/// that maps segments reads body `i` from the segment whose
+/// `[body_base, body_base + body_capacity)` range contains `i`.
+///
+/// # Safety
+/// `world` must be a valid pointer produced by `cosmos_world_create`, or null.
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_world_get_shared_arena_segment_body_capacity(
+    world: *const CosmosWorld,
+    index: u32,
+) -> u32 {
+    ffi_guard(0, || {
+        unsafe { world.as_ref() }.map_or(0, |w| w.shared_arena_segment_body_capacity(index))
+    })
+}
+
+/// First body whose handle-map entry segment `index` holds (`u32::MAX` when it
+/// holds none).
+///
+/// # Safety
+/// `world` must be a valid pointer produced by `cosmos_world_create`, or null.
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_world_get_shared_arena_segment_handle_base(
+    world: *const CosmosWorld,
+    index: u32,
+) -> u32 {
+    ffi_guard(u32::MAX, || {
+        unsafe { world.as_ref() }.map_or(u32::MAX, |w| w.shared_arena_segment_handle_base(index))
+    })
+}
+
+/// Number of handle-map entries segment `index` holds (0 when none).
+///
+/// # Safety
+/// `world` must be a valid pointer produced by `cosmos_world_create`, or null.
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_world_get_shared_arena_segment_handle_capacity(
+    world: *const CosmosWorld,
+    index: u32,
+) -> u32 {
+    ffi_guard(0, || {
+        unsafe { world.as_ref() }.map_or(0, |w| w.shared_arena_segment_handle_capacity(index))
+    })
+}
+
 /// Get a rigid body's current position (3×f64). `out` points at a 24-byte native buffer (`Vec3`).
 /// Returns 1 on success / -1 for an invalid handle or a null world.
 #[unsafe(no_mangle)]

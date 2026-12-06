@@ -347,3 +347,57 @@ jni_space!(long cosmosWorldGetSharedArenaAddress(long world) {
 jni_space!(long cosmosWorldGetSharedArenaSize(long world) {
     mps_cosmos::ffi::cosmos_world_get_shared_arena_size(world as isize as *const CosmosWorld) as jlong
 });
+
+// Number of physical segments the arena is split into (0 without an arena).
+jni_space!(long cosmosWorldGetSharedArenaSegmentCount(long world) {
+    mps_cosmos::ffi::cosmos_world_get_shared_arena_segment_count(world as isize as *const CosmosWorld) as jlong
+});
+
+// Address of arena segment `index` (0 when out of range). Map one buffer per segment.
+jni_space!(long cosmosWorldGetSharedArenaSegmentAddress(long world, int index) {
+    mps_cosmos::ffi::cosmos_world_get_shared_arena_segment_address(
+        world as isize as *const CosmosWorld, index as u32,
+    ) as jlong
+});
+
+// Size in bytes of arena segment `index` (never above MPS_COSMOS_ARENA_SEGMENT_BYTES).
+jni_space!(long cosmosWorldGetSharedArenaSegmentSize(long world, int index) {
+    mps_cosmos::ffi::cosmos_world_get_shared_arena_segment_size(
+        world as isize as *const CosmosWorld, index as u32,
+    ) as jlong
+});
+
+// Logical arena offset segment `index` starts at: resolves any logical offset to its segment.
+jni_space!(long cosmosWorldGetSharedArenaSegmentLogicalStart(long world, int index) {
+    mps_cosmos::ffi::cosmos_world_get_shared_arena_segment_logical_start(
+        world as isize as *const CosmosWorld, index as u32,
+    ) as jlong
+});
+
+// First body slot held by segment `index` (4294967295 = the segment holds no body slot).
+jni_space!(long cosmosWorldGetSharedArenaSegmentBodyBase(long world, int index) {
+    mps_cosmos::ffi::cosmos_world_get_shared_arena_segment_body_base(
+        world as isize as *const CosmosWorld, index as u32,
+    ) as jlong
+});
+
+// Number of body slots segment `index` holds.
+jni_space!(long cosmosWorldGetSharedArenaSegmentBodyCapacity(long world, int index) {
+    mps_cosmos::ffi::cosmos_world_get_shared_arena_segment_body_capacity(
+        world as isize as *const CosmosWorld, index as u32,
+    ) as jlong
+});
+
+// First body whose handle-map entry segment `index` holds (4294967295 = none).
+jni_space!(long cosmosWorldGetSharedArenaSegmentHandleBase(long world, int index) {
+    mps_cosmos::ffi::cosmos_world_get_shared_arena_segment_handle_base(
+        world as isize as *const CosmosWorld, index as u32,
+    ) as jlong
+});
+
+// Number of handle-map entries segment `index` holds.
+jni_space!(long cosmosWorldGetSharedArenaSegmentHandleCapacity(long world, int index) {
+    mps_cosmos::ffi::cosmos_world_get_shared_arena_segment_handle_capacity(
+        world as isize as *const CosmosWorld, index as u32,
+    ) as jlong
+});

@@ -19,10 +19,7 @@ impl super::SharedPhysicsArena {
 
     /// Get pointer to a body slot.
     pub fn body_slot_ptr(&self, index: u32) -> *mut u8 {
-        unsafe {
-            self.ptr
-                .add(self.body_slots_offset + index as usize * MPS_CORE_BODY_SLOT_STRIDE as usize)
-        }
+        self.at(self.body_slots_offset + index as usize * MPS_CORE_BODY_SLOT_STRIDE as usize)
     }
 
     /// Flush a single body's state to its arena slot.
@@ -165,9 +162,7 @@ impl super::SharedPhysicsArena {
             return;
         }
         unsafe {
-            let slot = self
-                .ptr
-                .add(self.body_handle_map_offset + index as usize * 8);
+            let slot = self.at(self.body_handle_map_offset + index as usize * 8);
             use std::sync::atomic::{AtomicU64, Ordering};
             (&*(slot as *const AtomicU64)).store(handle_raw, Ordering::Relaxed);
         }
@@ -195,16 +190,15 @@ impl super::SharedPhysicsArena {
             let offset = self.force_report_offset + count as usize * 32;
             unsafe {
                 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-                (&*(self.ptr.add(offset) as *const AtomicU64))
+                (&*(self.at(offset) as *const AtomicU64))
                     .store(contrib.total_force.x.to_bits(), Ordering::Relaxed);
-                (&*(self.ptr.add(offset + 8) as *const AtomicU64))
+                (&*(self.at(offset + 8) as *const AtomicU64))
                     .store(contrib.total_force.y.to_bits(), Ordering::Relaxed);
-                (&*(self.ptr.add(offset + 16) as *const AtomicU64))
+                (&*(self.at(offset + 16) as *const AtomicU64))
                     .store(contrib.total_force.z.to_bits(), Ordering::Relaxed);
-                (&*(self.ptr.add(offset + 24) as *const AtomicU32))
+                (&*(self.at(offset + 24) as *const AtomicU32))
                     .store(contrib.body_count, Ordering::Relaxed);
-                (&*(self.ptr.add(offset + 28) as *const AtomicU32))
-                    .store(type_tag, Ordering::Relaxed);
+                (&*(self.at(offset + 28) as *const AtomicU32)).store(type_tag, Ordering::Relaxed);
             }
             count += 1;
         }
@@ -216,10 +210,10 @@ impl super::SharedPhysicsArena {
         for i in count..32 {
             let offset = self.force_report_offset + i as usize * 32;
             unsafe {
-                (self.ptr.add(offset) as *mut f64).write_unaligned(0.0);
-                (self.ptr.add(offset + 8) as *mut f64).write_unaligned(0.0);
-                (self.ptr.add(offset + 16) as *mut f64).write_unaligned(0.0);
-                (self.ptr.add(offset + 24) as *mut u32).write_unaligned(0);
+                (self.at(offset) as *mut f64).write_unaligned(0.0);
+                (self.at(offset + 8) as *mut f64).write_unaligned(0.0);
+                (self.at(offset + 16) as *mut f64).write_unaligned(0.0);
+                (self.at(offset + 24) as *mut u32).write_unaligned(0);
             }
         }
     }
@@ -229,10 +223,7 @@ impl super::SharedPhysicsArena {
     // -----------------------------------------------------------------------
 
     fn collider_slot_ptr(&self, index: u32) -> *mut u8 {
-        unsafe {
-            self.ptr
-                .add(self.collider_slots_offset + index as usize * COLLIDER_SLOT_STRIDE as usize)
-        }
+        self.at(self.collider_slots_offset + index as usize * COLLIDER_SLOT_STRIDE as usize)
     }
 
     /// Flush a single collider's state.  Layout (80 bytes):

@@ -184,6 +184,32 @@ do {
 
 Command numbers: `0` AddForce, `2` SetVelocity, `3` SetPose (position + unit quaternion), `4` ApplyImpulse, `6` WakeUp, `12` AddForceAtPoint, `15` ApplyImpulseAtPoint. The numbering and layout are identical in the `mps-core` and `mps-cosmos` arenas, and a `mps-test` guard keeps them that way.
 
+### 2b. Arenas larger than one mapping (segmented arenas)
+
+A `java.nio.ByteBuffer` indexes with an `int`, so one mapping can never exceed 2 GiB — that is a JDK property, not an engine limit. An arena that needs more is **one logical arena split into 1 GiB segments**, each mapped separately. The layout does not move: header offsets, slot strides and the command protocol are unchanged, and while the arena fits in one segment `worldGetArenaDirectByteBuffer` is still the whole thing.
+
+```java
+public static native long worldGetArenaSegmentCount(long world);
+public static native long worldGetArenaSegmentAddress(long world, int index);
+public static native long worldGetArenaSegmentSize(long world, int index);          // <= MPS_CORE_ARENA_SEGMENT_BYTES
+public static native long worldGetArenaSegmentLogicalStart(long world, int index);
+public static native long worldGetArenaSegmentBodyBase(long world, int index);      // first body slot in it
+public static native long worldGetArenaSegmentBodyCapacity(long world, int index);
+public static native long worldGetArenaSegmentHandleBase(long world, int index);
+public static native long worldGetArenaSegmentHandleCapacity(long world, int index);
+
+long count = worldGetArenaSegmentCount(world);
+MemorySegment[] segments = new MemorySegment[(int) count];
+long[] logicalStart = new long[(int) count];
+for (int i = 0; i < count; i++) {
+    segments[i] = MemorySegment.ofAddress(worldGetArenaSegmentAddress(world, i))
+            .reinterpret(worldGetArenaSegmentSize(world, i));
+    logicalStart[i] = worldGetArenaSegmentLogicalStart(world, i);   // where it sits in the layout
+}
+```
+
+Every access unit stays wholly inside one segment: cut points land on region boundaries or on a whole multiple of the region's stride, so a body slot, a command slot, a collider slot, an event slot or a handle-map entry is never split across two mappings. `worldGetArenaSegmentBodyBase` / `..._BodyCapacity` hand a host each segment's body range directly, so it never has to replay that arithmetic. Header `flags` bit 0 (`MPS_CORE_ARENA_FLAG_SEGMENTED`) marks a multi-mapping arena, `MPS_CORE_ARENA_SEGMENT_BYTES` (1 GiB) and `MPS_CORE_ARENA_MAX_SEGMENTS` (1024) bound it, the capacity caps are 1e8 slots per array, and `MPS_CORE_MAX_ARENA_TOTAL_BYTES` is now a 1 TiB total instead of a 256 MiB ceiling. The cosmos arena mirrors all of it (`cosmos_world_get_shared_arena_segment_*` / `cosmosWorldGetSharedArenaSegment*`).
+
 ### 3. Space side: one orbit around Earth (Java / JNI)
 
 ```java
@@ -214,8 +240,8 @@ if (satellite < 0) throw new IllegalStateException("insert: " + abiLastErrorCode
 try (Arena arena = Arena.ofConfined()) {
     MemorySegment p = arena.allocate(24);
     for (int i = 0; i < 5827; i++) {                  // about one orbit (T ~ 5827 s)
-        int r = cosmosWorldStep(world, 1.0);           // 0 = fine; negative = this step was skipped
-        if (r != 0) { System.out.println("step " + i + " skipped (" + r + ")"); break; }
+        int r = cosmosWorldStep(world, 1.0);           // >0 = advanced milliseconds (1 s -> 1000); <0 = skipped
+        if (r < 0) { System.out.println("step " + i + " skipped (" + r + ")"); break; }
     }
     cosmosBodyTranslationOut(world, satellite, p.address());
     System.out.printf("satellite %.1f %.1f %.1f m%n",
@@ -231,7 +257,7 @@ if (rc != 0) System.out.println("save refused: " + rc);
 cosmosWorldDestroy(world);
 ```
 
-The step return codes carry meaning: `0` success, `-3` dt <= 0, `-4` dt above the 10 s cap, `i32::MIN` the panic fallback sentinel (the error slot already holds `ERR_INTERNAL`). `cosmos_hill_radius_for` is still C-ABI only (no JNI entry yet); compute Hill spheres from C for now.
+The step return codes carry meaning, and **success is not 0**: a positive value is the **milliseconds actually advanced** (`dt = 1 s` gives `1000`, `dt = 10 s` gives `10000`), `-1` means the step was split into substeps, `-2` dt not finite, `-3` dt <= 0, `-4` dt above the hard 10 s cap, and `i32::MIN` is the panic fallback sentinel (the error slot already holds `ERR_INTERNAL`). So test `r < 0`, never `r != 0`.
 
 ### 4. Formulas only: offline maths in Rust (`mps-formula`)
 
@@ -449,7 +475,7 @@ int written = debugRecordingExport(world, blob.address(), blobSlotsF64);
 
 ### 14. Field notes (the things that bite)
 
-- **`world_step` has no return value**: a rejected step is only visible in the error slot. `mps-core` requires `0 < dt <= 1 s`; `mps-cosmos` allows `0 < dt <= 10 s`.
+- **`world_step` has no return value**: a rejected step is only visible in the error slot. `mps-core` requires `0 < dt <= 1 s`; `mps-cosmos` allows `0 < dt <= 10 s`, and `cosmosWorldStep` returns the **advanced milliseconds** on success (not 0) with negatives for failures.
 - **The `cosmos` central body is assumed to sit at the world origin**: drag, solar radiation pressure and the post-Newtonian term all build on that; the Sun direction is supplied separately through `cosmos_world_set_sun_position`.
 - **Handles do not cross worlds**: a handle is checked against a live table, so a handle minted by another world is refused instead of reading freed memory; the arena uses **indices**, not handles.
 - **Two id spaces — do not mix them**: rigid bodies and colliders use handles (u64); character bodies, vehicles, trigger zones, fracture bodies, soft bodies and fluids use dense ids (int). Passing a handle where an id is expected only yields `ERR_NOT_FOUND`.
@@ -459,6 +485,168 @@ int written = debugRecordingExport(world, blob.address(), blobSlotsF64);
 - **Default features are empty**: `anvilkit-bridge` / `relative-force` / `gpu` symbols are absent from the default library, so code compiles and then fails at load — that is what the `headers` / `headers-cc` steps exist for.
 - **Do not hand-edit generated files**: `include/*.h` and `crates/mps-web/src/metrics.rs` are regenerated and diffed by `verify`.
 - **Archive paths must be absolute**, and an unreadable archive is refused explicitly instead of becoming a plausible-looking empty world.
+## Tutorial: two solar-system simulations (Java)
+
+Two teaching demos built on `mps-cosmos`: **demo one** puts the eight planets into a
+heliocentric world and runs one day, **demo two** builds the Earth-Moon system and uses
+the Hill radius to explain why the Moon is stable while a satellite is not. Both use the
+same handful of calls: set the central body, register gravity sources, insert bodies,
+advance 10 s at a time, read the positions back.
+
+The natives both demos share (the declaring class must be exactly `org.polaris2023.mps.MPSNative`):
+
+```java
+public static native long cosmosWorldCreate(double dt, int solverIterations, int ccdSubsteps,
+        int orbitIntegration, int verletSubsteps, double nBodySofteningSq);
+public static native void cosmosWorldDestroy(long world);
+public static native int cosmosWorldStep(long world, double dt);
+public static native boolean cosmosWorldSetCentralBody(long world, int celestialId);
+public static native int cosmosWorldAddCelestial(long world, int celestialId, int maxShDegree);
+public static native int cosmosWorldAddMoon(long world, int moonIndex);
+public static native long cosmosSatelliteBuilder(double mass, double px, double py, double pz,
+        double vx, double vy, double vz, double radius);
+public static native long cosmosWorldInsertBody(long world, long builder);
+public static native int cosmosBodyTranslationOut(long world, long body, long outTranslation);
+public static native double cosmosHillRadiusFor(long world, long body, double semiMajorAxis, double eccentricity);
+public static native int abiLastErrorCode();
+```
+
+### Demo one: eight planets, one day per run
+
+Four things this lesson teaches:
+
+1. **The central body sits at the origin**: `cosmosWorldSetCentralBody(world, 0)` puts the Sun
+   there and `cosmosWorldAddCelestial(world, 0, 0)` registers its gravity field (harmonic
+   degree 0 = GM only). The planets orbit the origin, so heliocentric distances cost no f64
+   precision.
+2. **Insert from perihelion conditions**: given a semi-major axis `a` and eccentricity `e`,
+   the perihelion distance is `r_p = a(1-e)` and vis-viva gives the perihelion speed
+   `v_p = sqrt(GM(1+e)/r_p)` — the cheapest way to turn real orbital data into an initial state.
+3. **One step is at most 10 s**: the hard cap is 10 s, so "a day" is 8640 calls. To move the loop
+   to the native side use `cosmosWorldStepN(world, 10.0, 8640)`, but note its different convention:
+   **0 = success, 1/2/3 = not finite / <= 0 / over the cap**.
+4. **Success returns milliseconds**: `cosmosWorldStep` returns `10000` for a 10 s step, not 0;
+   only `< 0` means the step was skipped.
+
+```java
+final double GM_SUN = 1.32712440018e20;          // m^3/s^2
+double[][] planets = {                            // a (m), e, mass (kg), radius (m)
+    {5.7909e10, 0.2056, 3.301e23, 2.44e6},        // Mercury
+    {1.08209e11, 0.0068, 4.867e24, 6.05e6},       // Venus
+    {1.49598e11, 0.0167, 5.972e24, 6.37e6},       // Earth
+    {2.27939e11, 0.0934, 6.417e23, 3.39e6},       // Mars
+    {7.7857e11, 0.0489, 1.898e27, 7.00e7},        // Jupiter
+    {1.43353e12, 0.0565, 5.683e26, 5.82e7},       // Saturn
+    {2.87246e12, 0.0457, 8.681e25, 2.54e7},       // Uranus
+    {4.49506e12, 0.0113, 1.024e26, 2.46e7},       // Neptune
+};
+
+long world = cosmosWorldCreate(10.0, 8, 1, 2 /* Yoshida4 */, 1, 0.0);
+cosmosWorldSetCentralBody(world, 0);
+cosmosWorldAddCelestial(world, 0, 0);
+
+long[] bodies = new long[planets.length];
+for (int i = 0; i < planets.length; i++) {
+    double a = planets[i][0], e = planets[i][1];
+    double rp = a * (1.0 - e);                      // perihelion distance
+    double vp = Math.sqrt(GM_SUN * (1.0 + e) / rp); // perihelion speed
+    bodies[i] = cosmosWorldInsertBody(world, cosmosSatelliteBuilder(
+            planets[i][2], rp, 0, 0, 0, vp, 0, planets[i][3]));
+}
+
+long advancedMs = 0;
+for (int s = 0; s < 8640; s++) {                    // one day = 86400 s / 10 s
+    int r = cosmosWorldStep(world, 10.0);
+    if (r < 0) {                                    // skipped: ask the error slot
+        System.out.println("skipped: " + r + " err=" + abiLastErrorCode());
+        break;
+    }
+    advancedMs += r;                                // success reports milliseconds
+}
+System.out.printf("advanced %.2f hours%n", advancedMs / 3.6e6);
+
+String[] names = {"Mercury", "Venus", "Earth", "Mars", "Jupiter", "Saturn", "Uranus", "Neptune"};
+try (Arena arena = Arena.ofConfined()) {
+    MemorySegment p = arena.allocate(24);           // Vec3
+    for (int i = 0; i < bodies.length; i++) {
+        cosmosBodyTranslationOut(world, bodies[i], p.address());
+        double x = p.get(ValueLayout.JAVA_DOUBLE, 0);
+        double y = p.get(ValueLayout.JAVA_DOUBLE, 8);
+        System.out.printf("%-8s longitude %6.2f deg   r = %.3e m%n",
+                names[i], Math.toDegrees(Math.atan2(y, x)), Math.hypot(x, y));
+    }
+}
+cosmosWorldDestroy(world);
+```
+
+Compare against theory: a day sweeps `v*t/r`, so Mercury ~4.1 deg, Venus ~1.6 deg, Earth
+~1.0 deg, Neptune ~0.006 deg. The printed longitudes are the simulated values, and the gap
+is that day's numerical error — which is the entry point for the next experiment.
+
+**Turn it into an experiment**: switch argument 4 of `cosmosWorldCreate` from `2` (Yoshida4)
+to `0` (RapierForce, first-order semi-implicit) or `4` (ForestRuth8) and compare the day's
+longitude error, or raise argument 5 (`verlet_substeps`) from 1 to 8 and watch the error fall.
+
+### Demo two: the Earth-Moon system and the Hill radius
+
+Four things this lesson teaches:
+
+1. **Change the central body**: `cosmosWorldSetCentralBody(world, 3)` puts Earth at the origin
+   and `cosmosWorldAddCelestial(world, 3, 4)` enables its degree-4 spherical-harmonic field
+   (the J2 term lives there).
+2. **Several gravity sources**: `cosmosWorldAddMoon(world, 0)` registers the Moon as a source
+   too; the index is the position in the built-in moon table (0 = the Moon) and an
+   out-of-range index returns `-1` instead of being clamped.
+3. **The Hill radius**: `cosmosHillRadiusFor(world, body, a, e)` evaluates
+   `r_H = a(1-e)*(m/3M)^(1/3)` — how far a satellite can hold its own gravity. It returns
+   `NaN` with no central body or an unknown body handle, and clamps the eccentricity to
+   `0..=1`.
+4. **Same day, orbits many orders of magnitude apart**: the Moon (3.844e8 m) sweeps 13.2 deg
+   a day, a GEO satellite (4.2164e7 m) goes round more than once.
+
+```java
+final double GM_EARTH = 3.986004418e14;             // m^3/s^2
+
+long world = cosmosWorldCreate(10.0, 8, 1, 2 /* Yoshida4 */, 1, 0.0);
+cosmosWorldSetCentralBody(world, 3);                // Earth at the origin
+cosmosWorldAddCelestial(world, 3, 4);               // Earth's field, degree 4
+if (cosmosWorldAddMoon(world, 0) < 0)               // the Moon as a gravity source
+    throw new IllegalStateException("moon source: " + abiLastErrorCode());
+
+long moon = cosmosWorldInsertBody(world, cosmosSatelliteBuilder(
+        7.342e22, 3.844e8, 0, 0, 0, 1022.0, 0, 1.7374e6));   // 384 400 km, 1.022 km/s
+long geo = cosmosWorldInsertBody(world, cosmosSatelliteBuilder(
+        1000.0, 4.2164e7, 0, 0, 0, 3074.7, 0, 10.0));        // 42 164 km, 3.0747 km/s
+
+for (int s = 0; s < 8640; s++) {                    // one day
+    if (cosmosWorldStep(world, 10.0) < 0) { System.out.println("skipped"); break; }
+}
+
+try (Arena arena = Arena.ofConfined()) {
+    MemorySegment p = arena.allocate(24);
+    cosmosBodyTranslationOut(world, moon, p.address());
+    double mx = p.get(ValueLayout.JAVA_DOUBLE, 0);
+    double my = p.get(ValueLayout.JAVA_DOUBLE, 8);
+    System.out.printf("moon r = %.4e m, phase %6.2f deg%n",
+            Math.hypot(mx, my), Math.toDegrees(Math.atan2(my, mx)));
+
+    // Same formula, mass ratios five orders of magnitude apart
+    System.out.printf("moon   Hill = %.3e m%n", cosmosHillRadiusFor(world, moon, 3.844e8, 0.0549));
+    System.out.printf("GEO    Hill = %.3e m%n", cosmosHillRadiusFor(world, geo, 4.2164e7, 0.0));
+}
+cosmosWorldDestroy(world);
+```
+
+Compare against theory: the Moon's phase advances about 13.2 deg a day (360/27.3 d); its Hill
+radius is ~6.2e7 m — roughly a sixth of its orbital radius, which is why it stays bound —
+while a 1 t GEO satellite has a Hill radius of only ~1.6 m: satellites are held by station
+keeping, not by their own gravity. Earth's own Hill sphere around the Sun is the familiar
+~1.5e9 m, and the two differ by exactly the cube root of the mass ratio.
+
+**Turn it into an experiment**: swap the Moon for Mars' Phobos (a = 9.376e6 m, v = 2138 m/s,
+m = 1.06e16 kg) and recompute the Hill radius to see why it is falling onto Mars, or change
+`cosmosWorldAddMoon(world, 0)` to `(world, 1)` (a different moon) and compare the source index.
+
 ## Worked project: a dust-cloud spectrum bench
 
 Everything above glued into something that runs: one JVM program (`DustLab.java`) drives an SPH dust cloud for 600 steps under **~100k forces per step**, turns the **GPU pipeline** on, and integrates a scattering spectrum along one line of sight every 20 frames. All three pieces go through JNI — the particle pipeline and the Tyndall spectral entries are exactly the JNI mirror added in this round (`fluid*` / `particlePipeline*` / `tyndall*`, 48 entries, guarded by `crates/mps-test/src/jni/jni_pipeline_surface.rs`).

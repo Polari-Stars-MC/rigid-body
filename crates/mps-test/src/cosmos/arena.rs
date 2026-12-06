@@ -13,11 +13,12 @@
 #![cfg(test)]
 
 use mps_cosmos::arena::{
-    ARENA_VERSION, MPS_COSMOS_ARENA_MAGIC, MPS_COSMOS_BODY_SLOT_STRIDE, MPS_COSMOS_CMD_SLOT_STRIDE,
+    ARENA_VERSION, MPS_COSMOS_ARENA_MAGIC, MPS_COSMOS_ARENA_MAX_SEGMENTS,
+    MPS_COSMOS_ARENA_SEGMENT_BYTES, MPS_COSMOS_BODY_SLOT_STRIDE, MPS_COSMOS_CMD_SLOT_STRIDE,
     MPS_COSMOS_HEADER_SIZE, MPS_COSMOS_MAX_ARENA_BODIES, MPS_COSMOS_MAX_ARENA_COMMANDS,
     MPS_COSMOS_MAX_ARENA_TOTAL_BYTES, OFF_BODY_COUNT, OFF_BODY_DOMAIN_EDGE_EXP,
     OFF_BODY_DOMAIN_INDEX, OFF_BODY_SECTOR_EDGE_EXP, OFF_BODY_SECTOR_INDEX, OFF_BODY_SLOT_BASE,
-    OFF_CMD_RING, OFF_CMD_WRITE,
+    OFF_CMD_RING, OFF_CMD_WRITE, SharedArena,
 };
 use mps_cosmos::domain::DOMAIN_INDEX_BYTES;
 use mps_cosmos::sector::{SECTOR_INDEX_BYTES, SectorIndex};
@@ -71,8 +72,189 @@ fn arena_layout_constants_are_self_consistent() {
 fn arena_capacity_bounds_are_sane() {
     assert!(MPS_COSMOS_MAX_ARENA_BODIES > 0);
     assert!(MPS_COSMOS_MAX_ARENA_COMMANDS > 0);
-    // The 256 MiB cap must be <= i32::MAX (Java `ByteBuffer.capacity()` is an int).
-    assert!(MPS_COSMOS_MAX_ARENA_TOTAL_BYTES <= i32::MAX as usize);
+    // A single host mapping must fit `java.nio.ByteBuffer` (int capacity), so the
+    // *segment* is the bounded unit; the total may span many of them.
+    assert!(MPS_COSMOS_ARENA_SEGMENT_BYTES <= i32::MAX as usize);
+    assert!(
+        MPS_COSMOS_MAX_ARENA_TOTAL_BYTES
+            <= MPS_COSMOS_ARENA_MAX_SEGMENTS as usize * MPS_COSMOS_ARENA_SEGMENT_BYTES
+    );
+}
+
+/// The segment plan is what the host maps, so it must be a pure function of the
+/// capacities: a restore that rebuilds the arena from the recorded capacities
+/// has to land on the exact same mapping layout.
+#[test]
+fn cosmos_arena_segment_plan_is_a_pure_function_of_the_capacities() {
+    let first = SharedArena::segment_plan(1024, 64).expect("plan");
+    let second = SharedArena::segment_plan(1024, 64).expect("plan");
+    assert_eq!(
+        first, second,
+        "the plan must not depend on anything but the capacities",
+    );
+    assert_eq!(first.len(), 1, "a small arena must stay a single mapping");
+    let descriptor = first[0];
+    assert_eq!(descriptor.logical_start, 0);
+    assert_eq!(descriptor.body_base, 0);
+    assert_eq!(descriptor.body_capacity, 1024);
+    assert_eq!(descriptor.handle_base, 0);
+    assert_eq!(descriptor.handle_capacity, 1024);
+}
+
+/// A host reads one value through one mapping: a segment cut may never split a
+/// body slot, a handle-map entry or the header.
+#[test]
+fn cosmos_arena_segment_cuts_never_split_an_access_unit() {
+    let segment_bytes = 4096u64;
+    let (bodies, commands) = (1000u32, 32u32);
+    let plan = SharedArena::segment_plan_with(bodies, commands, segment_bytes, 4096).expect("plan");
+
+    let body_offset = MPS_COSMOS_HEADER_SIZE as u64;
+    let handle_offset = body_offset + bodies as u64 * MPS_COSMOS_BODY_SLOT_STRIDE as u64;
+    let expected_total =
+        handle_offset + bodies as u64 * 8 + commands as u64 * MPS_COSMOS_CMD_SLOT_STRIDE as u64;
+
+    let mut cursor = 0u64;
+    let mut bodies_seen = 0u32;
+    let mut handles_seen = 0u32;
+    for descriptor in &plan {
+        assert_eq!(
+            descriptor.logical_start, cursor,
+            "segments must tile the logical layout without gaps",
+        );
+        assert!(descriptor.size > 0, "a segment must hold something");
+        assert!(
+            descriptor.size <= segment_bytes,
+            "segment size {} exceeds the requested {segment_bytes}",
+            descriptor.size,
+        );
+        assert!(
+            descriptor.size <= i32::MAX as u64,
+            "one mapping must still fit an int-sized ByteBuffer",
+        );
+        let start = descriptor.logical_start;
+        let end = start + descriptor.size;
+
+        if descriptor.body_capacity > 0 {
+            assert_eq!(
+                descriptor.body_base, bodies_seen,
+                "body ranges must be contiguous across segments",
+            );
+            let first =
+                body_offset + descriptor.body_base as u64 * MPS_COSMOS_BODY_SLOT_STRIDE as u64;
+            let last_end =
+                first + descriptor.body_capacity as u64 * MPS_COSMOS_BODY_SLOT_STRIDE as u64;
+            assert!(
+                first >= start && last_end <= end,
+                "a body slot straddles a segment cut",
+            );
+            bodies_seen += descriptor.body_capacity;
+        } else {
+            assert_eq!(descriptor.body_base, u32::MAX);
+        }
+
+        if descriptor.handle_capacity > 0 {
+            assert_eq!(descriptor.handle_base, handles_seen);
+            let first = handle_offset + descriptor.handle_base as u64 * 8;
+            let last_end = first + descriptor.handle_capacity as u64 * 8;
+            assert!(
+                first >= start && last_end <= end,
+                "a handle entry straddles a segment cut",
+            );
+            handles_seen += descriptor.handle_capacity;
+        }
+
+        cursor += descriptor.size;
+    }
+    assert_eq!(cursor, expected_total, "the segments must cover the layout");
+    assert_eq!(bodies_seen, bodies, "every body slot must be reachable");
+    assert_eq!(handles_seen, bodies, "every handle entry must be reachable");
+}
+
+/// The capacity caps must still be expressible after segmentation: 1e8 bodies
+/// need several 1 GiB segments, and one segment is (correctly) refused.
+#[test]
+fn cosmos_arena_segment_plan_scales_to_the_capacity_caps() {
+    let plan =
+        SharedArena::segment_plan(MPS_COSMOS_MAX_ARENA_BODIES, MPS_COSMOS_MAX_ARENA_COMMANDS)
+            .expect("the capacity caps must stay expressible");
+    assert!(plan.len() > 1, "1e8 body slots cannot fit one mapping");
+    for descriptor in &plan {
+        assert!(descriptor.size <= MPS_COSMOS_ARENA_SEGMENT_BYTES as u64);
+        assert!(descriptor.size <= i32::MAX as u64);
+    }
+    assert!(
+        SharedArena::segment_plan_with(
+            MPS_COSMOS_MAX_ARENA_BODIES,
+            MPS_COSMOS_MAX_ARENA_COMMANDS,
+            1024 * 1024 * 1024,
+            1,
+        )
+        .is_none(),
+        "a single segment must be refused for the largest capacity",
+    );
+    assert!(
+        SharedArena::segment_plan(MPS_COSMOS_MAX_ARENA_BODIES + 1, 8).is_none(),
+        "a capacity above the cap must be refused",
+    );
+}
+
+/// Both crates cut the arena on the same rule without depending on each other:
+/// `mps-cosmos` mirrors `mps-core`'s planner, so the two must agree on the
+/// invariants (one mapping never exceeds the segment size, cuts land on
+/// access-unit boundaries, and every body slot is reachable exactly once).
+#[test]
+fn cosmos_and_core_segment_rules_agree() {
+    for bodies in [1u32, 43, 512, 1000, 4096] {
+        let core = mps_core::rapier::shared_arena::SharedPhysicsArena::segment_plan_with(
+            bodies, 0, 0, 0, 4096, 4096,
+        )
+        .expect("core plan");
+        let cosmos = SharedArena::segment_plan_with(bodies, 1, 4096, 4096).expect("cosmos plan");
+        // The two crates define their own `SegmentDescriptor` (they must not
+        // depend on each other), so the shared rule is checked on plain tuples.
+        let core_rules: Vec<(u64, u64, u32, u32)> = core
+            .iter()
+            .map(|d| (d.logical_start, d.size, d.body_base, d.body_capacity))
+            .collect();
+        let cosmos_rules: Vec<(u64, u64, u32, u32)> = cosmos
+            .iter()
+            .map(|d| (d.logical_start, d.size, d.body_base, d.body_capacity))
+            .collect();
+        for plan in [&core_rules, &cosmos_rules] {
+            let mut covered = 0u32;
+            let mut cursor = 0u64;
+            for &(logical_start, size, body_base, body_capacity) in plan {
+                assert_eq!(logical_start, cursor);
+                assert!(size <= 4096);
+                cursor += size;
+                if body_capacity > 0 {
+                    assert_eq!(body_base, covered);
+                    covered += body_capacity;
+                }
+            }
+            assert_eq!(covered, bodies, "every body slot must be reachable once");
+        }
+    }
+}
+
+#[test]
+fn cosmos_small_arena_reports_one_segment() {
+    let arena = SharedArena::new(1024, 64).expect("arena alloc");
+    assert_eq!(arena.segment_count(), 1);
+    assert_eq!(arena.segment_address(0), arena.address());
+    assert_eq!(arena.segment_size(0), arena.size() as u64);
+    assert_eq!(arena.segment_logical_start(0), 0);
+    assert_eq!(arena.segment_body_base(0), 0);
+    assert_eq!(arena.segment_body_capacity(0), 1024);
+    assert_eq!(arena.segment_handle_base(0), 0);
+    assert_eq!(arena.segment_handle_capacity(0), 1024);
+    assert_eq!(arena.segment_descriptors().len(), 1);
+    // Out-of-range indices answer with the documented sentinels.
+    assert_eq!(arena.segment_address(1), 0);
+    assert_eq!(arena.segment_size(1), 0);
+    assert_eq!(arena.segment_body_base(1), u32::MAX);
+    assert_eq!(arena.segment_body_capacity(1), 0);
 }
 
 #[test]

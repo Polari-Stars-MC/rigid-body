@@ -543,19 +543,51 @@
 
 /**
  * Upper bounds for arena capacities — defense against absurd FFI requests.
+ *
+ * `1e8` is the largest capacity the segmented layout can describe: every slot
+ * index stays a `u32`, and the total allocation stays inside
+ * [`MPS_CORE_MAX_ARENA_TOTAL_BYTES`]. It is *not* a memory recommendation —
+ * 1e8 body slots alone are 10 GB of host RSS.
  */
-#define MPS_CORE_MAX_ARENA_BODIES 1000000
+#define MPS_CORE_MAX_ARENA_BODIES 100000000
 
-#define MPS_CORE_MAX_ARENA_COLLIDERS 1000000
+#define MPS_CORE_MAX_ARENA_COLLIDERS 100000000
 
-#define MPS_CORE_MAX_ARENA_EVENTS 1000000
+#define MPS_CORE_MAX_ARENA_EVENTS 100000000
 
-#define MPS_CORE_MAX_ARENA_COMMANDS 1000000
+#define MPS_CORE_MAX_ARENA_COMMANDS 100000000
 
 /**
- * Hard cap on the total arena allocation (256 MiB).
+ * Fixed logical block size of one arena segment (1 GiB).
+ *
+ * The arena is one logical address space split over several allocations of at
+ * most this many bytes each, because a host mapping (`java.nio.ByteBuffer`,
+ * FFM `MemorySegment` created from a `jint`-capacity buffer) is limited to
+ * `i32::MAX` bytes per mapping. 1 GiB leaves the `int` index arithmetic four
+ * doublings of headroom.
  */
-#define MPS_CORE_MAX_ARENA_TOTAL_BYTES ((256 * 1024) * 1024)
+#define MPS_CORE_ARENA_SEGMENT_BYTES ((1024 * 1024) * 1024)
+
+/**
+ * Hard cap on how many segments an arena may be split into (1024 × 1 GiB).
+ */
+#define MPS_CORE_ARENA_MAX_SEGMENTS 1024
+
+/**
+ * Header `flags` bit 0: the arena spans more than one mapping, so the host must
+ * use the `world_get_shared_arena_segment_*` accessors instead of mapping
+ * `address()` + `size()` as one buffer.
+ */
+#define MPS_CORE_ARENA_FLAG_SEGMENTED 1
+
+/**
+ * Hard cap on the total arena allocation, summed over every segment
+ * (1024 segments × 1 GiB = 1 TiB).
+ *
+ * Segmentation removed the old fixed 256 MiB ceiling: the real limit is now the
+ * segment count times the segment size, and beyond that the allocator itself.
+ */
+#define MPS_CORE_MAX_ARENA_TOTAL_BYTES (((1024 * 1024) * 1024) * 1024)
 
 /**
  * Integration params region: dt(8) + solver_iterations(4) + ccd_substeps(4) + gravity(24)
@@ -15538,6 +15570,96 @@ uint32_t world_get_shared_arena_rejected_commands(const struct WorldHandle *worl
  * `world` must be a valid world pointer (or null).
  */
 uint64_t world_get_shared_arena_size(const struct WorldHandle *world);
+
+/**
+ * Number of physical segments the shared arena is split into (0 without an
+ * arena).
+ *
+ * `1` for every arena that fits in one host mapping, which is every
+ * configuration that was legal before segmentation existed: such a host keeps
+ * mapping `world_get_shared_arena_address` + `world_get_shared_arena_size` as
+ * one buffer. A larger arena raises header `flags` bit
+ * `MPS_CORE_ARENA_FLAG_SEGMENTED` and the host maps segment `0..count` through
+ * the `world_get_shared_arena_segment_*` accessors.
+ *
+ * # Safety
+ * `world` must be a valid world pointer (or null); null yields 0.
+ */
+uint32_t world_get_shared_arena_segment_count(const struct WorldHandle *world);
+
+/**
+ * Address of arena segment `index` (0 when there is no arena, or the index is
+ * out of range).
+ *
+ * # Safety
+ * `world` must be a valid world pointer (or null); null yields 0.
+ */
+uint64_t world_get_shared_arena_segment_address(const struct WorldHandle *world, uint32_t index);
+
+/**
+ * Size in bytes of arena segment `index` (0 when there is no arena, or the
+ * index is out of range). Never exceeds
+ * `MPS_CORE_ARENA_SEGMENT_BYTES`, so it always fits a `ByteBuffer.capacity()`.
+ *
+ * # Safety
+ * `world` must be a valid world pointer (or null); null yields 0.
+ */
+uint64_t world_get_shared_arena_segment_size(const struct WorldHandle *world, uint32_t index);
+
+/**
+ * Logical arena offset segment `index` starts at (0 when out of range).
+ *
+ * With the per-segment `size`, this lets a host resolve any logical offset
+ * (a body slot, a command slot, a ring position) to its segment without
+ * hard-coding the layout: the offsets and strides in the header stay
+ * authoritative.
+ *
+ * # Safety
+ * `world` must be a valid world pointer (or null); null yields 0.
+ */
+uint64_t world_get_shared_arena_segment_logical_start(const struct WorldHandle *world,
+                                                      uint32_t index);
+
+/**
+ * First body slot (arena index) held by segment `index`, or `u32::MAX` when
+ * the segment holds no body slot.
+ *
+ * # Safety
+ * `world` must be a valid world pointer (or null); null yields `u32::MAX`.
+ */
+uint32_t world_get_shared_arena_segment_body_base(const struct WorldHandle *world, uint32_t index);
+
+/**
+ * Number of body slots segment `index` holds (0 when it holds none).
+ *
+ * This is the per-segment body capacity: a host that maps segments instead of
+ * the whole arena reads body `i` from the segment whose
+ * `[body_base, body_base + body_capacity)` range contains `i`.
+ *
+ * # Safety
+ * `world` must be a valid world pointer (or null); null yields 0.
+ */
+uint32_t world_get_shared_arena_segment_body_capacity(const struct WorldHandle *world,
+                                                      uint32_t index);
+
+/**
+ * First body whose handle-map entry segment `index` holds (`u32::MAX` when it
+ * holds none, or when the handle map is disabled).
+ *
+ * # Safety
+ * `world` must be a valid world pointer (or null); null yields `u32::MAX`.
+ */
+uint32_t world_get_shared_arena_segment_handle_base(const struct WorldHandle *world,
+                                                    uint32_t index);
+
+/**
+ * Number of handle-map entries segment `index` holds (0 when none).
+ *
+ * # Safety
+ * `world` must be a valid world pointer (or null); null yields 0.
+ */
+uint32_t world_get_shared_arena_segment_handle_capacity(const struct WorldHandle *world,
+                                                        uint32_t index);
 
 /**
  * Reset the event ring (Java calls this after draining events).
