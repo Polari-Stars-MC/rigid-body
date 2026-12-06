@@ -4284,7 +4284,7 @@ pub extern "C" fn soft_body_restore_state(
         }
         let src = unsafe { std::slice::from_raw_parts(data, data_len as usize) };
         let mut cursor = SbCursor::new(src);
-        let restored = match sb_deserialize_body(&mut cursor) {
+        let mut restored = match sb_deserialize_body(&mut cursor) {
             Some(b) => b,
             None => {
                 set_error(
@@ -4297,6 +4297,11 @@ pub extern "C" fn soft_body_restore_state(
         // Swap the whole rebuilt body in. `collide` is preserved from the blob; if
         // the body was collision-coupled its proxy table is keyed by id and still
         // valid, so this is consistent.
+        // A version-2 blob carries no rest pose. Its saved pose is the only shape the
+        // blob describes, so record it as the rest pose now: the alternative is to
+        // leave the record empty and let the first rebuild adopt whatever pose the body
+        // has reached by then, which is strictly worse information.
+        restored.ensure_rest_positions();
         let target = world.inner.soft_bodies.get_mut(sid).unwrap();
         *target = restored;
         clear_error();

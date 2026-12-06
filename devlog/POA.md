@@ -94,7 +94,7 @@ from treating a deformed pose as the rest pose when it rebuilds a mirror.
       of one step is bounded by configuration rather than by the scene.
 - [x] x307 the strain limiter and force cancellation are world-wide switches (the fork's
       policy granularity); per-body opt-in would need a mask in the fork.
-- [ ] x308 JNI entries and Java fixtures; the C ABI is the only surface, as for the
+- [x] x308 JNI entries and Java fixtures; the C ABI is the only surface, as for the
       particle pipeline.
 
 # Plans
@@ -163,7 +163,7 @@ Corrections proven by reading the sources; every item carries the file that prov
 
 ### JNI, tooling, and Web
 
-- [ ] Extend JNI signature checks to dynamic-library symbols and feature-specific exports; the current guard checks source DSL against six Java fixtures.
+- [ ] Extend JNI signature checks to dynamic-library symbols and feature-specific exports; the current guard checks source DSL against seven Java fixtures.
 - [x] Validate every Web API example against generated headers, rendered anchors, duplicate IDs, and derived metrics. `xtask web-audit` now runs seven checks: i18n parity, anchor integrity, sidebar `NAV` reachability, duplicate ids, metric-card literals, ABI symbols across every page, and unused Fluent keys. The symbol check reads the two generated headers plus the `mps-ffm` probe cdylib, which publishes no header. The pages documented `rigid_body_create_dynamic` (never existed) and the private `PhysicsWorld::batch_add_colliders` instead of `world_batch_add_colliders`; both are corrected. `crates/mps-test/src/web/web_audit_guards.rs` pins the same invariants from outside the binary crate.
 - [ ] Make `gen-java` fail on unknown types, enum parsing, nested layouts, and unsupported arrays, or generate those types correctly; compile generated Java in CI.
 - [x] Finish remaining Web content checks, language-cookie validation, and sidebar reachability checks. The sidebar check parses `const NAV` in `layouts/mod.rs`, whose entries never appear as a `t!("…")` or `href: "#…"` literal, and requires every `sec-*` section to be reachable and every label key to exist in both locales.

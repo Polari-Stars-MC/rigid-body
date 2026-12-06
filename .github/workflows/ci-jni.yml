@@ -87,7 +87,7 @@ jobs:
         cargo build --locked --release -p mps-jni
         LIB="$PWD/target/release/libmps.so"
         test -f "$LIB"
-        for f in collision-mode cosmos-floating-origin cosmos-reference-frame debug-recording baker-cache recording-events; do
+        for f in collision-mode cosmos-floating-origin cosmos-reference-frame debug-recording baker-cache recording-events soft-pipeline; do
           javac -encoding UTF-8 -d "target/jni-smoke-classes/$f" \
             "crates/mps-test/java/$f/org/polaris2023/mps/MPSNative.java"
           java -cp "target/jni-smoke-classes/$f" \

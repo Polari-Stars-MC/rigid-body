@@ -334,7 +334,7 @@ mod tests {
         let mut files = Vec::new();
         collect_fixture_files(&java_root, &mut files);
         files.sort();
-        assert_eq!(files.len(), 6, "expected the six MPSNative.java fixtures");
+        assert_eq!(files.len(), 7, "expected the seven MPSNative.java fixtures");
 
         let rust_source = fs::read_to_string(project_root().join("crates/mps-jni/src/lib.rs"))
             .expect("read mps-jni/src/lib.rs");

@@ -27,16 +27,18 @@ mod tests {
         MPS_SOFT_PIPELINE_GPU_OK, MPS_SOFT_PIPELINE_SOA_INV_MASS, MPS_SOFT_PIPELINE_SOA_MASS,
         MPS_SOFT_PIPELINE_SOA_POSITION, MPS_SOFT_PIPELINE_SOA_REST, SoftPipelineBackendReport,
         SoftPipelineBudgetReport, SoftPipelineConfigReport, SoftPipelineForceEntry,
-        SoftPipelineStats, soft_pipeline_body_range, soft_pipeline_clear_cancel,
+        SoftPipelineGpuDetails, SoftPipelineStats, soft_pipeline_body_range,
+        soft_pipeline_clear_cancel,
         soft_pipeline_clear_strain_limit, soft_pipeline_disable_gpu, soft_pipeline_drain_transient,
         soft_pipeline_force_add, soft_pipeline_force_add_body, soft_pipeline_force_clear,
         soft_pipeline_force_count, soft_pipeline_force_entry, soft_pipeline_force_remove,
-        soft_pipeline_force_total, soft_pipeline_get_backend, soft_pipeline_get_budget,
-        soft_pipeline_get_config, soft_pipeline_get_gpu_mode, soft_pipeline_get_stats,
-        soft_pipeline_lane_width, soft_pipeline_read_edges, soft_pipeline_read_soa_scalar,
-        soft_pipeline_read_soa_vector, soft_pipeline_registry_count, soft_pipeline_set_budget,
-        soft_pipeline_set_cancel, soft_pipeline_set_gpu_mode, soft_pipeline_set_gpu_threshold,
-        soft_pipeline_set_push_pop, soft_pipeline_set_strain_limit, soft_pipeline_simd_available,
+        soft_pipeline_force_total, soft_pipeline_apply_env, soft_pipeline_get_backend,
+        soft_pipeline_get_budget, soft_pipeline_get_config, soft_pipeline_get_gpu_mode,
+        soft_pipeline_get_stats, soft_pipeline_gpu_globally_disabled, soft_pipeline_lane_width,
+        soft_pipeline_read_edges, soft_pipeline_read_soa_scalar, soft_pipeline_read_soa_vector,
+        soft_pipeline_registry_count, soft_pipeline_set_budget, soft_pipeline_set_cancel,
+        soft_pipeline_set_gpu_mode, soft_pipeline_set_gpu_threshold, soft_pipeline_set_push_pop,
+        soft_pipeline_set_strain_limit, soft_pipeline_simd_available,
     };
     use mps_core::rapier::world::{world_create, world_destroy, world_step};
 
@@ -102,6 +104,42 @@ mod tests {
         let written = soft_pipeline_read_soa_vector(world, attribute, out.as_mut_ptr(), count);
         assert_eq!(written, count, "the whole gathered view must be read");
         out
+    }
+
+    /// The rest pose a version-3 blob ends with: a `u32` count, then one absolute position
+    /// per particle, `24` bytes each. The section is found from the end, so the test does
+    /// not have to mirror the rest of the record layout.
+    fn read_rest_section(blob: &[u8]) -> Vec<Vec3> {
+        let f64_at = |at: usize| {
+            f64::from_le_bytes([
+                blob[at],
+                blob[at + 1],
+                blob[at + 2],
+                blob[at + 3],
+                blob[at + 4],
+                blob[at + 5],
+                blob[at + 6],
+                blob[at + 7],
+            ])
+        };
+        for start in 0..blob.len().saturating_sub(3) {
+            let count = u32::from_le_bytes([blob[start], blob[start + 1], blob[start + 2], blob[start + 3]])
+                as usize;
+            if start + 4 + count * 24 != blob.len() {
+                continue;
+            }
+            let mut out = Vec::with_capacity(count);
+            for index in 0..count {
+                let at = start + 4 + index * 24;
+                out.push(Vec3 {
+                    x: f64_at(at),
+                    y: f64_at(at + 8),
+                    z: f64_at(at + 16),
+                });
+            }
+            return out;
+        }
+        panic!("the blob does not end with a rest-pose section");
     }
 
     fn stats(world: *const WorldHandle) -> SoftPipelineStats {
@@ -675,6 +713,78 @@ mod tests {
         world_destroy(world);
     }
 
+    /// A version-2 blob carries no rest pose. The pose it does carry is the only shape it
+    /// describes, so a restore records it as the rest pose: otherwise the record stays
+    /// empty and the first rebuild adopts whatever pose the body has reached by then, and
+    /// the body forgets the shape it was saved in.
+    ///
+    /// The check reads the record back out through a re-saved version-3 blob, i.e. through
+    /// the authority data, so no solver pass can shift it (plasticity relaxes the mirror's
+    /// rest positions while it steps).
+    #[test]
+    fn a_version_two_blob_keeps_the_pose_it_was_saved_in() {
+        let world = new_world();
+        let id = new_rope(world);
+        bend(world, id);
+        let saved = positions(world, id);
+
+        let size = soft_body_state_size(world, id);
+        assert!(size > 0 && size != u32::MAX);
+        let mut blob = vec![0u8; size as usize];
+        assert_eq!(
+            soft_body_save_state(world, id, blob.as_mut_ptr(), size),
+            Bool::TRUE
+        );
+        // Version 3 appended the rest pose as the last section (`u32` count + one `Vec3`
+        // per particle), so a version-2 blob is the same record cut short before it.
+        let rest_section = 4 + ROPE_PARTICLES * 3 * 8;
+        assert!(blob.len() > rest_section);
+        let mut v2 = blob[..blob.len() - rest_section].to_vec();
+        v2[2] = 2; // magic, magic, version
+
+        let restored_world = new_world();
+        let restored = soft_body_create(restored_world, zero_gravity());
+        assert_ne!(restored, u32::MAX);
+        assert_eq!(
+            soft_body_restore_state(restored_world, restored, v2.as_ptr(), v2.len() as u32),
+            Bool::TRUE
+        );
+        // The restore keeps the deformed pose; the rest pose it records must be that same
+        // deformed pose, because that is the shape the blob was saved in.
+        let restored_positions = positions(restored_world, restored);
+        assert!(
+            restored_positions[4].z.abs() > 0.05,
+            "the restored body must keep the deformed pose"
+        );
+
+        let resaved_size = soft_body_state_size(restored_world, restored);
+        let mut resaved = vec![0u8; resaved_size as usize];
+        assert_eq!(
+            soft_body_save_state(restored_world, restored, resaved.as_mut_ptr(), resaved_size),
+            Bool::TRUE
+        );
+        let rest = read_rest_section(&resaved);
+        assert_eq!(rest.len(), ROPE_PARTICLES);
+        for (index, recorded) in rest.iter().enumerate() {
+            assert!(
+                (recorded.x - saved[index].x).abs() < 1.0e-12
+                    && (recorded.y - saved[index].y).abs() < 1.0e-12
+                    && (recorded.z - saved[index].z).abs() < 1.0e-12,
+                "particle {index} of the recorded rest pose must be the saved pose, got \
+                 ({}, {}, {}) instead of ({}, {}, {})",
+                recorded.x,
+                recorded.y,
+                recorded.z,
+                saved[index].x,
+                saved[index].y,
+                saved[index].z
+            );
+        }
+
+        world_destroy(restored_world);
+        world_destroy(world);
+    }
+
     /// Removing a body drops its registry with it, so a host cannot leak forces into a
     /// dead id, and the mirror is reclaimed by the next step.
     #[test]
@@ -701,6 +811,122 @@ mod tests {
         assert_eq!(soft_pipeline_registry_count(world), 0);
         assert_eq!(soft_pipeline_force_count(world, id), u32::MAX);
         assert_eq!(last_error_code(), ERR_NOT_FOUND);
+        world_destroy(world);
+    }
+
+    /// The Java smoke fixture (`crates/mps-test/java/soft-pipeline`) reads these fields
+    /// through their byte offsets, because it receives the reports as native addresses.
+    /// Keep the two halves in step: a report whose layout moves must move the fixture too.
+    #[test]
+    fn report_offsets_match_the_java_fixture() {
+        use std::mem::{offset_of, size_of};
+        // The buffers the fixture allocates for one report. An undersized buffer is a
+        // buffer overflow in native code, so the two sizes are pinned together.
+        assert_eq!(size_of::<SoftPipelineStats>(), 192);
+        assert_eq!(size_of::<SoftPipelineConfigReport>(), 96);
+        assert_eq!(size_of::<SoftPipelineBudgetReport>(), 48);
+        assert_eq!(size_of::<SoftPipelineForceEntry>(), 48);
+        assert_eq!(size_of::<SoftPipelineBackendReport>(), 12);
+        assert_eq!(size_of::<SoftPipelineGpuDetails>(), 28);
+
+        assert_eq!(offset_of!(SoftPipelineConfigReport, push_pop), 0);
+        assert_eq!(offset_of!(SoftPipelineConfigReport, has_strain_limit), 1);
+        assert_eq!(offset_of!(SoftPipelineConfigReport, strain_limit), 8);
+        assert_eq!(offset_of!(SoftPipelineConfigReport, gpu_mode), 28);
+
+        assert_eq!(offset_of!(SoftPipelineStats, bodies), 0);
+        assert_eq!(offset_of!(SoftPipelineStats, particles), 8);
+        assert_eq!(offset_of!(SoftPipelineStats, edges), 16);
+        assert_eq!(offset_of!(SoftPipelineStats, forced_particles), 24);
+
+        assert_eq!(offset_of!(SoftPipelineBudgetReport, max_particles), 0);
+        assert_eq!(offset_of!(SoftPipelineBudgetReport, max_edges), 8);
+        assert_eq!(offset_of!(SoftPipelineBudgetReport, particles), 16);
+        assert_eq!(offset_of!(SoftPipelineBudgetReport, edges), 24);
+        assert_eq!(offset_of!(SoftPipelineBudgetReport, gated), 32);
+        assert_eq!(offset_of!(SoftPipelineBudgetReport, skipped_steps), 40);
+
+        assert_eq!(offset_of!(SoftPipelineForceEntry, id), 0);
+        assert_eq!(offset_of!(SoftPipelineForceEntry, first), 8);
+        assert_eq!(offset_of!(SoftPipelineForceEntry, count), 12);
+        assert_eq!(offset_of!(SoftPipelineForceEntry, force), 16);
+        assert_eq!(offset_of!(SoftPipelineForceEntry, persistent), 40);
+
+        assert_eq!(offset_of!(SoftPipelineBackendReport, on_gpu), 0);
+        assert_eq!(offset_of!(SoftPipelineBackendReport, cpu_reason), 4);
+        assert_eq!(offset_of!(SoftPipelineBackendReport, has_device), 8);
+    }
+
+    /// The budget is measured only while a cap is configured: an uncapped world must not
+    /// walk its soft bodies every step, so its report keeps the counts at zero.
+    #[test]
+    fn an_uncapped_world_never_measures_the_budget() {
+        let world = new_world();
+        let _id = new_rope(world);
+        // The passes are opt-in, so enable them: the gate is observed through them.
+        assert_eq!(soft_pipeline_set_push_pop(world, Bool::TRUE), Bool::TRUE);
+        world_step(world, 1.0 / 60.0);
+
+        let mut report = SoftPipelineBudgetReport::default();
+        assert_eq!(soft_pipeline_get_budget(world, &mut report), Bool::TRUE);
+        assert_eq!((report.max_particles, report.max_edges), (0, 0));
+        assert_eq!(report.gated, Bool::FALSE);
+        assert_eq!(
+            (report.particles, report.edges, report.skipped_steps),
+            (0, 0, 0),
+            "an uncapped world must not count the data it does not bound"
+        );
+
+        // Setting a cap measures at once, so the report is honest before the next step.
+        assert_eq!(soft_pipeline_set_budget(world, ROPE_PARTICLES as u32 - 1, 0), Bool::TRUE);
+        assert_eq!(soft_pipeline_get_budget(world, &mut report), Bool::TRUE);
+        assert_eq!(
+            (report.max_particles, report.particles, report.edges),
+            (ROPE_PARTICLES as u64 - 1, ROPE_PARTICLES as u64, 7)
+        );
+        assert_eq!(report.gated, Bool::TRUE);
+        assert_eq!(report.skipped_steps, 0);
+
+        // One gated step is counted, whatever the cap then decides.
+        world_step(world, 1.0 / 60.0);
+        assert_eq!(soft_pipeline_get_budget(world, &mut report), Bool::TRUE);
+        assert_eq!(report.skipped_steps, 1);
+
+        // Lifting the cap stops the counting and releases the passes on the next step.
+        assert_eq!(soft_pipeline_set_budget(world, 0, 0), Bool::TRUE);
+        assert_eq!(soft_pipeline_get_budget(world, &mut report), Bool::TRUE);
+        assert_eq!(report.gated, Bool::FALSE);
+        assert_eq!(report.skipped_steps, 1, "history must survive the lift");
+        world_step(world, 1.0 / 60.0);
+        assert_eq!(stats(world).bodies, 1, "the passes must run again");
+
+        world_destroy(world);
+    }
+
+    /// The environment is one of two GPU switches, and saying nothing about the device
+    /// must not replace what the programmatic switch asked for.
+    #[test]
+    fn applying_an_unset_environment_keeps_the_configured_policy() {
+        // The subject here *is* the environment, so a machine that sets either variable
+        // cannot run this deterministically.
+        if std::env::var_os("RAPIER_SOFT_GPU").is_some()
+            || std::env::var_os("RAPIER_GPU").is_some()
+            || soft_pipeline_gpu_globally_disabled() == Bool::TRUE
+        {
+            return;
+        }
+        let world = new_world();
+        assert_eq!(
+            soft_pipeline_set_gpu_mode(world, MPS_SOFT_PIPELINE_GPU_MODE_AUTO),
+            Bool::TRUE
+        );
+        assert_eq!(soft_pipeline_apply_env(world), Bool::TRUE);
+        assert_eq!(
+            soft_pipeline_get_gpu_mode(world),
+            MPS_SOFT_PIPELINE_GPU_MODE_AUTO,
+            "an environment that says nothing must leave the policy alone"
+        );
+
         world_destroy(world);
     }
 }

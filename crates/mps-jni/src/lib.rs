@@ -31,8 +31,8 @@ use mps_core::rapier::{
     error as er, events as ev, fracture as fr, fracture_mesh as fm, granular as gr, hair as hr,
     joints as jo, matmech as mm, minecraft as mc, molecular as mol, neural as neu, query as qu,
     rigid_body as rb, rope as rp, rope_knot as rk, rtree as rt, sensor as sz, servo_body as sv,
-    soft_body as sb, spaceflight as sf, thermo as th, tire_model as tm, vehicle as vc,
-    volcano as vol, voxel as vx, world as wo,
+    soft_body as sb, soft_pipeline as sp, spaceflight as sf, thermo as th, tire_model as tm,
+    vehicle as vc, volcano as vol, voxel as vx, world as wo,
 };
 // `ColliderMemHandle` (not rapier's `Collider`) is the opaque built-collider
 // type the FFI surface uses — `world_insert_collider` / `collider_destroy_raw` /
@@ -149,6 +149,16 @@ fn handle_or_fail(value: u64) -> jlong {
 /// Same as [`handle_or_fail`], for `*mut T`.
 fn ptr_or_fail<T>(value: *mut T) -> jlong {
     if value.is_null() { -1 } else { to_jlong(value) }
+}
+
+/// Failure contract for the *dense id* family (soft body, balloon, granular, articulation):
+/// ids start at 0, so only the `u32::MAX` sentinel means failure and maps to -1.
+///
+/// [`handle_or_fail`] is the wrong helper here: it treats 0 as failure, which is correct
+/// for rapier handles (an `Index` is never 0) but would report the first soft body of a
+/// world as a failure that never happened.
+fn id_or_fail(value: u32) -> jlong {
+    if value == u32::MAX { -1 } else { value as jlong }
 }
 
 fn u32_from_jint(value: jint) -> u32 {
@@ -3064,15 +3074,12 @@ pub extern "system" fn cosmosWorldGetArenaDirectByteBuffer(
 
 // Phase 5a: generic soft-body construction (any topology: particles / springs / XPBD distance constraints / tetrahedra)
 jni!(long softBodyCreate(long world, double gravity_x, double gravity_y, double gravity_z) {
-    // 0 is a legal id; failure uses u32::MAX -> -1
-    let id = sb::soft_body_create(wm(world), v3(gravity_x, gravity_y, gravity_z));
-    if id == u32::MAX { -1i64 } else { id as i64 }
+    id_or_fail(sb::soft_body_create(wm(world), v3(gravity_x, gravity_y, gravity_z)))
 });
-jni!(long softBodyClone(long world, int id) { handle_or_fail(sb::soft_body_clone(wm(world), id as u32) as u64) });
+jni!(long softBodyClone(long world, int id) { id_or_fail(sb::soft_body_clone(wm(world), id as u32)) });
 jni!(long softBodyAddParticle(long world, int id, double x, double y, double z, double mass, int pinned) {
     // 0 is a legal particle index; failure uses u32::MAX -> -1
-    let i = sb::soft_body_add_particle(wm(world), id as u32, x, y, z, mass, jb(pinned));
-    if i == u32::MAX { -1i64 } else { i as i64 }
+    id_or_fail(sb::soft_body_add_particle(wm(world), id as u32, x, y, z, mass, jb(pinned)))
 });
 jni!(boolean softBodyAddSpring(long world, int id, int a, int b, double stiffness, double damping) { sb::soft_body_add_spring(wm(world), id as u32, a as u32, b as u32, stiffness, damping).0 as jbyte });
 jni!(boolean softBodyAddDistanceConstraint(long world, int id, int a, int b, double compliance) { sb::soft_body_add_distance_constraint(wm(world), id as u32, a as u32, b as u32, compliance).0 as jbyte });
@@ -3082,19 +3089,18 @@ jni!(int softBodySubdivideTetrahedra(long world, int id, double maxEdgeLen) { sb
 jni!(boolean softBodyAddTriangle(long world, int id, int a, int b, int c) { sb::soft_body_add_triangle(wm(world), id as u32, a as u32, b as u32, c as u32).0 as jbyte });
 jni!(boolean softBodyAddBending(long world, int id, int p, int q) { sb::soft_body_add_bending(wm(world), id as u32, p as u32, q as u32).0 as jbyte });
 jni!(boolean softBodyConfigureSolver(long world, int id, int solver_mode, int iterations, double compliance) { sb::soft_body_configure_solver(wm(world), id as u32, solver_mode as u32, iterations as u32, compliance).0 as jbyte });
-jni!(long softBodyBuildTetraMesh(long world, double gravity_x, double gravity_y, double gravity_z, long particles, int particles_len, long tets, int tets_len, double particle_mass, double compliance, int iterations) { handle_or_fail(sb::soft_body_build_tetra_mesh(wm(world), v3(gravity_x, gravity_y, gravity_z), p::<Vec3>(particles), particles_len as u32, p::<u32>(tets), tets_len as u32, particle_mass, compliance, iterations as u32) as u64) });
+jni!(long softBodyBuildTetraMesh(long world, double gravity_x, double gravity_y, double gravity_z, long particles, int particles_len, long tets, int tets_len, double particle_mass, double compliance, int iterations) { id_or_fail(sb::soft_body_build_tetra_mesh(wm(world), v3(gravity_x, gravity_y, gravity_z), p::<Vec3>(particles), particles_len as u32, p::<u32>(tets), tets_len as u32, particle_mass, compliance, iterations as u32)) });
 
 // Phase 33: rope / hair soft-body builders
-jni!(long softBodyBuildRope(long world, double start_x, double start_y, double start_z, double end_x, double end_y, double end_z, int n, double particle_mass, double compliance, int iterations, int pin_start, int pin_end, int closed, int bending) { handle_or_fail(sb::soft_body_build_rope(wm(world), start_x, start_y, start_z, end_x, end_y, end_z, n as u32, particle_mass, compliance, iterations as u32, pin_start as u8, pin_end as u8, closed as u8, bending as u8) as u64) });
+jni!(long softBodyBuildRope(long world, double start_x, double start_y, double start_z, double end_x, double end_y, double end_z, int n, double particle_mass, double compliance, int iterations, int pin_start, int pin_end, int closed, int bending) { id_or_fail(sb::soft_body_build_rope(wm(world), start_x, start_y, start_z, end_x, end_y, end_z, n as u32, particle_mass, compliance, iterations as u32, pin_start as u8, pin_end as u8, closed as u8, bending as u8)) });
 
 // Phase 34: grid / block soft-body builders
-jni!(long softBodyBuildGrid(long world, double min_x, double min_y, double min_z, double max_x, double max_y, double max_z, int nx, int ny, int nz, double particle_mass, double compliance, int iterations, int pin_boundary) { handle_or_fail(sb::soft_body_build_grid(wm(world), min_x, min_y, min_z, max_x, max_y, max_z, nx as u32, ny as u32, nz as u32, particle_mass, compliance, iterations as u32, pin_boundary as u8) as u64) });
+jni!(long softBodyBuildGrid(long world, double min_x, double min_y, double min_z, double max_x, double max_y, double max_z, int nx, int ny, int nz, double particle_mass, double compliance, int iterations, int pin_boundary) { id_or_fail(sb::soft_body_build_grid(wm(world), min_x, min_y, min_z, max_x, max_y, max_z, nx as u32, ny as u32, nz as u32, particle_mass, compliance, iterations as u32, pin_boundary as u8)) });
 
 // Phase 4 + 5d: voxel-grid soft-body construction + destruction interlock
 jni!(long softBodyVoxelBuild(long world, long voxels, int voxels_len, int size_x, int size_y, int size_z, double voxel_size, double origin_x, double origin_y, double origin_z, double particle_mass, double stiffness, double damping, int pin_boundary) {
-    // Note: 0 is a legal id, so handle_or_fail cannot be used; failure uses u32::MAX -> -1
-    let id = sb::soft_body_voxel_build(wm(world), voxels as *const u8, u32_from_jint(voxels_len), u32_from_jint(size_x), u32_from_jint(size_y), u32_from_jint(size_z), voxel_size, v3(origin_x, origin_y, origin_z), particle_mass, stiffness, damping, jb(pin_boundary));
-    if id == u32::MAX { -1i64 } else { id as i64 }
+    // 0 is a legal id; failure uses u32::MAX -> -1
+    id_or_fail(sb::soft_body_voxel_build(wm(world), voxels as *const u8, u32_from_jint(voxels_len), u32_from_jint(size_x), u32_from_jint(size_y), u32_from_jint(size_z), voxel_size, v3(origin_x, origin_y, origin_z), particle_mass, stiffness, damping, jb(pin_boundary)))
 });
 jni!(boolean softBodyVoxelDig(long world, int id, int cell_x, int cell_y, int cell_z) { sb::soft_body_voxel_dig(wm(world), id as u32, cell_x as u32, cell_y as u32, cell_z as u32).0 as jbyte });
 
@@ -3258,10 +3264,193 @@ jni!(long softRopeCreate(long world, int segments, double sx, double sy, double 
         },
     ) as u64)
 });
+// ── Soft-body pipeline (soft_pipeline.rs) ──────────────────────────────────────
+// The pipeline runs inside `world_step`; these entries configure it, read back what the
+// last step gathered and did, expose the SoA view and the packed edge stream, and manage
+// the per-body persistent force registries. Struct outputs and buffers are native
+// addresses passed as `long`, exactly like the soft-body read-back above; the two
+// `long`-returning registry entries use the same `-1` failure contract as the handles.
+jni!(boolean softPipelineSetPushPop(long world, int enabled) {
+    sp::soft_pipeline_set_push_pop(wm(world), jb(enabled)).0 as jbyte
+});
+jni!(boolean softPipelineSetStrainLimit(long world, double limit, double omega, int iterations) {
+    sp::soft_pipeline_set_strain_limit(wm(world), limit, omega, iterations as u32).0 as jbyte
+});
+jni!(boolean softPipelineClearStrainLimit(long world) {
+    sp::soft_pipeline_clear_strain_limit(wm(world)).0 as jbyte
+});
+jni!(boolean softPipelineSetCancel(long world, int mode, double rate_per_s, int kinds, double min_resistance, double blocked_speed, double residual, double max_cancel_per_step) {
+    sp::soft_pipeline_set_cancel(
+        wm(world),
+        mode as u32,
+        rate_per_s,
+        kinds as u32,
+        min_resistance,
+        blocked_speed,
+        residual,
+        max_cancel_per_step,
+    )
+    .0 as jbyte
+});
+jni!(boolean softPipelineClearCancel(long world) {
+    sp::soft_pipeline_clear_cancel(wm(world)).0 as jbyte
+});
+jni!(boolean softPipelineGetConfig(long world, long out) {
+    sp::soft_pipeline_get_config(wcp(world), pm::<sp::SoftPipelineConfigReport>(out)).0 as jbyte
+});
+jni!(boolean softPipelineSetGpuMode(long world, int mode) {
+    sp::soft_pipeline_set_gpu_mode(wm(world), mode as u32).0 as jbyte
+});
+jni!(int softPipelineGetGpuMode(long world) {
+    sp::soft_pipeline_get_gpu_mode(wcp(world)) as jint
+});
+jni!(boolean softPipelineSetGpuThreshold(long world, int min_edges) {
+    sp::soft_pipeline_set_gpu_threshold(wm(world), min_edges as u32).0 as jbyte
+});
+jni!(boolean softPipelineDisableGpu(long world) {
+    sp::soft_pipeline_disable_gpu(wm(world)).0 as jbyte
+});
+jni!(void softPipelineDisableGpuGlobally() {
+    sp::soft_pipeline_disable_gpu_globally();
+});
+jni!(boolean softPipelineGpuGloballyDisabled() {
+    sp::soft_pipeline_gpu_globally_disabled().0 as jbyte
+});
+jni!(boolean softPipelineApplyEnv(long world) {
+    sp::soft_pipeline_apply_env(wm(world)).0 as jbyte
+});
+jni!(boolean softPipelineSetBudget(long world, int max_particles, int max_edges) {
+    sp::soft_pipeline_set_budget(wm(world), max_particles as u32, max_edges as u32).0 as jbyte
+});
+jni!(boolean softPipelineGetBudget(long world, long out) {
+    sp::soft_pipeline_get_budget(wcp(world), pm::<sp::SoftPipelineBudgetReport>(out)).0 as jbyte
+});
+jni!(int softPipelineLaneWidth() {
+    sp::soft_pipeline_lane_width() as jint
+});
+jni!(boolean softPipelineSimdAvailable() {
+    sp::soft_pipeline_simd_available().0 as jbyte
+});
+jni!(boolean softPipelineGetStats(long world, long out) {
+    sp::soft_pipeline_get_stats(wcp(world), pm::<sp::SoftPipelineStats>(out)).0 as jbyte
+});
+jni!(boolean softPipelineGetBackend(long world, long out) {
+    sp::soft_pipeline_get_backend(wcp(world), pm::<sp::SoftPipelineBackendReport>(out)).0 as jbyte
+});
+jni!(boolean softPipelineGetGpuDetails(long world, long out) {
+    sp::soft_pipeline_get_gpu_details(wcp(world), pm::<sp::SoftPipelineGpuDetails>(out)).0 as jbyte
+});
+jni!(int softPipelineCopyGpuName(long world, long buf, int capacity) {
+    sp::soft_pipeline_copy_gpu_name(
+        wcp(world),
+        pm::<std::os::raw::c_char>(buf),
+        capacity as u32,
+    ) as jint
+});
+jni!(int softPipelineCopyGpuDriver(long world, long buf, int capacity) {
+    sp::soft_pipeline_copy_gpu_driver(
+        wcp(world),
+        pm::<std::os::raw::c_char>(buf),
+        capacity as u32,
+    ) as jint
+});
+jni!(int softPipelineCopyCpuReason(long world, long buf, int capacity) {
+    sp::soft_pipeline_copy_cpu_reason(
+        wcp(world),
+        pm::<std::os::raw::c_char>(buf),
+        capacity as u32,
+    ) as jint
+});
+jni!(boolean softPipelineBodyRange(long world, int id, long out_first, long out_count) {
+    sp::soft_pipeline_body_range(
+        wcp(world),
+        id as u32,
+        pm::<u32>(out_first),
+        pm::<u32>(out_count),
+    )
+    .0 as jbyte
+});
+jni!(int softPipelineReadSoaVector(long world, int attribute, long out_xyz, int capacity) {
+    sp::soft_pipeline_read_soa_vector(
+        wcp(world),
+        attribute as u32,
+        pm::<f64>(out_xyz),
+        capacity as u32,
+    ) as jint
+});
+jni!(int softPipelineReadSoaScalar(long world, int attribute, long out, int capacity) {
+    sp::soft_pipeline_read_soa_scalar(
+        wcp(world),
+        attribute as u32,
+        pm::<f64>(out),
+        capacity as u32,
+    ) as jint
+});
+jni!(int softPipelineReadEdges(long world, long out_a, long out_b, long out_rest, int capacity) {
+    sp::soft_pipeline_read_edges(
+        wcp(world),
+        pm::<u32>(out_a),
+        pm::<u32>(out_b),
+        pm::<f64>(out_rest),
+        capacity as u32,
+    ) as jint
+});
+jni!(long softPipelineForceAdd(long world, int id, int kind, int persistent, int first, int count, double fx, double fy, double fz) {
+    sp::soft_pipeline_force_add(
+        wm(world),
+        id as u32,
+        kind as u32,
+        jb(persistent),
+        first as u32,
+        count as u32,
+        v3(fx, fy, fz),
+    ) as jlong
+});
+jni!(long softPipelineForceAddBody(long world, int id, int kind, int persistent, double fx, double fy, double fz) {
+    sp::soft_pipeline_force_add_body(
+        wm(world),
+        id as u32,
+        kind as u32,
+        jb(persistent),
+        v3(fx, fy, fz),
+    ) as jlong
+});
+jni!(boolean softPipelineForceRemove(long world, int id, int kind, long entry) {
+    sp::soft_pipeline_force_remove(wm(world), id as u32, kind as u32, entry as u64).0 as jbyte
+});
+jni!(boolean softPipelineForceClearKind(long world, int id, int kind) {
+    sp::soft_pipeline_force_clear_kind(wm(world), id as u32, kind as u32).0 as jbyte
+});
+jni!(boolean softPipelineForceClear(long world, int id) {
+    sp::soft_pipeline_force_clear(wm(world), id as u32).0 as jbyte
+});
+jni!(int softPipelineForceCount(long world, int id) {
+    sp::soft_pipeline_force_count(wcp(world), id as u32) as jint
+});
+jni!(boolean softPipelineForceTotal(long world, int id, long out) {
+    sp::soft_pipeline_force_total(wcp(world), id as u32, pm::<Vec3>(out)).0 as jbyte
+});
+jni!(boolean softPipelineForceEntry(long world, int id, int kind, int index, long out) {
+    sp::soft_pipeline_force_entry(
+        wcp(world),
+        id as u32,
+        kind as u32,
+        index as u32,
+        pm::<sp::SoftPipelineForceEntry>(out),
+    )
+    .0 as jbyte
+});
+jni!(int softPipelineDrainTransient(long world) {
+    sp::soft_pipeline_drain_transient(wm(world)) as jint
+});
+jni!(int softPipelineRegistryCount(long world) {
+    sp::soft_pipeline_registry_count(wcp(world)) as jint
+});
+
 // Balloon body (balloon.rs): closed UV sphere shell + the Phase 11 pressure model (applied in the XPBD predict step).
 // Inflation/deflation reuse softBodySetPressure; wind / anchoring / read-back reuse the softBody* series.
 jni!(long softBalloonCreate(long world, int rings, int segments, double cx, double cy, double cz, double radius, double particle_mass, double edge_compliance, double pressure, int iterations) {
-    handle_or_fail(bl::soft_balloon_create(
+    id_or_fail(bl::soft_balloon_create(
         wm(world),
         bl::BalloonDesc {
             rings: rings as u32,
@@ -3273,15 +3462,15 @@ jni!(long softBalloonCreate(long world, int rings, int segments, double cx, doub
             pressure,
             iterations: iterations as u32,
         },
-    ) as u64)
+    ))
 });
 // Granular body (granular.rs): a DEM particle cloud (radial spring-damper repulsion + Coulomb friction).
 // world_step advances every granular body automatically; softGranularStep is the optional manual substep hook.
 jni!(long softGranularCreate(long world, double gx, double gy, double gz, double particle_radius, double normal_stiffness, double normal_damping, double friction, double tangential_damping) {
-    handle_or_fail(gr::granular_create(wm(world), v3(gx, gy, gz), particle_radius, normal_stiffness, normal_damping, friction, tangential_damping) as u64)
+    id_or_fail(gr::granular_create(wm(world), v3(gx, gy, gz), particle_radius, normal_stiffness, normal_damping, friction, tangential_damping))
 });
 jni!(long softGranularAddParticle(long world, int id, double x, double y, double z, double vx, double vy, double vz, double mass, double radius) {
-    handle_or_fail(gr::granular_add_particle(wm(world), id as u32, x, y, z, vx, vy, vz, mass, radius) as u64)
+    id_or_fail(gr::granular_add_particle(wm(world), id as u32, x, y, z, vx, vy, vz, mass, radius))
 });
 jni!(long softGranularParticleCount(long world, int id) {
     gr::granular_particle_count(wcp(world), id as u32) as jlong
@@ -3307,7 +3496,7 @@ jni!(boolean softGranularEnableCollision(long world, int id, double particle_rad
 // Articulation body (articulation.rs): a chain of spherical rigid bodies + multibody revolute implicit spring-servo joints.
 // Link handles interoperate with the existing rigid_body_*/force FFIs; changing the target at runtime relocates the spring rest.
 jni!(long softArticulationCreate(long world, double bx, double by, double bz, double dx, double dy, double dz, double ax, double ay, double az, int link_count, double link_radius, double link_mass, long target_angles, int targets_len, double stiffness) {
-    handle_or_fail(ar::articulation_body_create(
+    id_or_fail(ar::articulation_body_create(
         wm(world),
         v3(bx, by, bz),
         v3(dx, dy, dz),
@@ -3319,7 +3508,7 @@ jni!(long softArticulationCreate(long world, double bx, double by, double bz, do
         targets_len as u32,
         stiffness,
         0.0,
-    ) as u64)
+    ))
 });
 jni!(long softArticulationLinkHandle(long world, int id, int link_index) {
     handle_or_fail(ar::articulation_body_link_handle(wcp(world), id as u32, link_index as u32) as u64)

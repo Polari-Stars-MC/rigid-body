@@ -226,8 +226,9 @@ pub struct SoftPipelineBackendReport {
     /// [`MPS_SOFT_PIPELINE_GPU_OK`] when it did, otherwise one of the
     /// `MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_*` codes.
     pub cpu_reason: u32,
-    /// `Bool::TRUE` when a device identity is available, i.e.
-    /// [`soft_pipeline_get_gpu_details`] and the two name copies succeed.
+    /// `Bool::TRUE` when this pipeline holds a device, i.e. exactly when
+    /// [`soft_pipeline_get_gpu_details`] and the two name copies can succeed. A device
+    /// may be held while the projection is off, so this is not `on_gpu`.
     pub has_device: Bool,
 }
 
@@ -331,8 +332,14 @@ pub struct SoftPipelineForceEntry {
 /// The fork has no size cap of its own (only the device threshold and the iteration
 /// count), so the bound on what one step costs is kept here, on the authority data: a
 /// step whose soft bodies exceed `max_particles` or `max_edges` runs with the passes off
-/// and counts the skip. Persistent registry forces are *not* disabled by the gate — they
-/// are forces the host asked for, not a performance feature.
+/// and counts the skip.
+///
+/// "Off" means the projection, the cancellation pass and the per-edge strain work: what the
+/// switches configure. Persistent registry forces are *not* disabled by the gate — they are
+/// forces the host asked for, not a performance feature — and the fork gathers a body that
+/// still holds a registry, empty or not, because the gather is what applies those forces.
+/// A gated world whose bodies have registries therefore still pays for the SoA view; a
+/// world that never used the registries pays nothing.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SoftPipelineBudget {
     /// Particle cap (`0` = no cap).
@@ -353,8 +360,12 @@ impl SoftPipelineBudget {
     /// Measures the authority data and returns whether the budget is exceeded.
     ///
     /// "Edge" is what the pipeline packs: every spring and every distance constraint, in
-    /// the order the authority data holds them. The count is a single pass over the live
-    /// bodies, so it costs the number of bodies, not the number of particles.
+    /// the order the authority data holds them. The pass visits every live body and every
+    /// particle once, so it costs one walk of the soft-body data.
+    ///
+    /// Callers skip the call entirely when no cap is set (see `world_step`), so an
+    /// uncapped world never pays for the count and its `particles`/`edges` fields stay at
+    /// the last measured value.
     pub fn measure(&mut self, set: &SoftBodySet) -> bool {
         let mut particles = 0usize;
         let mut edges = 0usize;
@@ -366,6 +377,12 @@ impl SoftPipelineBudget {
         self.edges = edges;
         (self.max_particles != 0 && particles > self.max_particles)
             || (self.max_edges != 0 && edges > self.max_edges)
+    }
+
+    /// `true` when a cap is configured, i.e. when [`Self::measure`] has to run.
+    #[inline]
+    pub fn is_capped(&self) -> bool {
+        self.max_particles != 0 || self.max_edges != 0
     }
 }
 
@@ -1028,9 +1045,10 @@ pub extern "C" fn soft_pipeline_gpu_globally_disabled() -> Bool {
 ///
 /// `RAPIER_SOFT_GPU=off` (or `0`, `false`, `no`, `cpu`) and `RAPIER_GPU=off` latch the
 /// process-wide switch off and leave the world on the CPU; an `on`-like value permits
-/// [`MPS_SOFT_PIPELINE_GPU_MODE_AUTO`] unless a latch is already set. An unset variable
-/// leaves the programmatic configuration alone. Only the GPU policy is taken from the
-/// environment: the strain limit, the cancellation policy and the budget stay as
+/// [`MPS_SOFT_PIPELINE_GPU_MODE_AUTO`] unless a latch is already set. When neither
+/// variable is set nothing changes, so a deployment that says nothing about the device
+/// keeps the policy the programmatic switches configured. Only the GPU policy is taken
+/// from the environment: the strain limit, the cancellation policy and the budget stay as
 /// configured here, because those are simulation decisions, not deployment ones.
 ///
 /// # Safety
@@ -1044,6 +1062,15 @@ pub extern "C" fn soft_pipeline_apply_env(world: *mut WorldHandle) -> Bool {
             return Bool::FALSE;
         };
         let from_env = SoftPipelineConfig::from_env();
+        let soft_set = std::env::var_os(rapier3d::dynamics::soft_pipeline::SOFT_GPU_ENV);
+        let shared_set = std::env::var_os(
+            rapier3d::dynamics::particle_pipeline::GPU_DISABLE_ENV,
+        );
+        if soft_set.is_none() && shared_set.is_none() {
+            // Nothing was asked for: keep whatever the programmatic switches decided.
+            clear_error();
+            return Bool::TRUE;
+        }
         if from_env.gpu == GpuMode::Auto && gpu_latched(world) {
             set_error(
                 ERR_UNSUPPORTED,
@@ -1068,7 +1095,8 @@ pub extern "C" fn soft_pipeline_apply_env(world: *mut WorldHandle) -> Bool {
 /// shape one pass, not the size of the scene.
 ///
 /// Persistent registry forces are not gated: they are forces the host asked for, and a
-/// gated step still applies them.
+/// gated step still applies them — which also means it still gathers the bodies that hold a
+/// registry. A world that never used the registries pays nothing when the cap fires.
 ///
 /// # Safety
 ///
@@ -1087,11 +1115,16 @@ pub extern "C" fn soft_pipeline_set_budget(
         world.inner.soft_pipeline_budget.max_particles = max_particles as usize;
         world.inner.soft_pipeline_budget.max_edges = max_edges as usize;
         // Apply the new cap now, so a host that never steps again still sees the honest
-        // report, and so the gate matches the caps from the first step on.
-        let gated = world
-            .inner
-            .soft_pipeline_budget
-            .measure(&world.inner.soft_bodies);
+        // report, and so the gate matches the caps from the first step on. Lifting every
+        // cap skips the count: an uncapped world must not pay for a walk it does not use.
+        let gated = if world.inner.soft_pipeline_budget.is_capped() {
+            world
+                .inner
+                .soft_pipeline_budget
+                .measure(&world.inner.soft_bodies)
+        } else {
+            false
+        };
         if gated != world.inner.soft_pipeline_budget.gated {
             world.inner.soft_pipeline_budget.gated = gated;
             let config = if gated {
@@ -1107,6 +1140,11 @@ pub extern "C" fn soft_pipeline_set_budget(
 }
 
 /// Read the per-step budget and what the gate last decided.
+///
+/// `particles` and `edges` describe the authority data as it was when the cap was last
+/// measured, i.e. since the last capped `world_step` or `soft_pipeline_set_budget`. A world
+/// with both caps at `0` never measures, so those two fields stay at `0` until a cap is
+/// set.
 ///
 /// # Safety
 ///
@@ -1167,9 +1205,8 @@ pub extern "C" fn soft_pipeline_simd_available() -> Bool {
 ///
 /// The report describes the *input* of the last step (the SoA view and the edges the
 /// passes gathered before the solver ran), plus what the projection and the cancellation
-/// pass did to it. A world whose pipeline was never configured still reports the gathered
-/// counts of the last step: the SoA view and the edge stream are also what
-/// [`soft_pipeline_read_soa_vector`] reads.
+/// pass did to it. A step that gathered nothing — the default configuration with no
+/// registry forces, or a step the budget gate withheld — reports zero everywhere.
 ///
 /// # Safety
 ///
@@ -1232,9 +1269,10 @@ pub extern "C" fn soft_pipeline_get_backend(
         *out = SoftPipelineBackendReport {
             on_gpu: bool_to_ffi(stats.limit_on_gpu),
             cpu_reason: reason.unwrap_or(MPS_SOFT_PIPELINE_GPU_OK),
-            has_device: bool_to_ffi(
-                device_info_inner(pipeline).is_some() && stats.limit_on_gpu,
-            ),
+            // The same test `soft_pipeline_get_gpu_details` and the two name copies use,
+            // so `has_device` answers exactly whether they can succeed: a device may
+            // exist while the limiter is off, and then it is probeable but unused.
+            has_device: bool_to_ffi(device_info_inner(pipeline).is_some()),
         };
         clear_error();
         Bool::TRUE

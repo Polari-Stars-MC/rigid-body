@@ -2418,8 +2418,9 @@ typedef struct SoftPipelineBackendReport {
    */
   uint32_t cpu_reason;
   /**
-   * `Bool::TRUE` when a device identity is available, i.e.
-   * [`soft_pipeline_get_gpu_details`] and the two name copies succeed.
+   * `Bool::TRUE` when this pipeline holds a device, i.e. exactly when
+   * [`soft_pipeline_get_gpu_details`] and the two name copies can succeed. A device
+   * may be held while the projection is off, so this is not `on_gpu`.
    */
   struct Bool has_device;
 } SoftPipelineBackendReport;
@@ -11932,9 +11933,10 @@ struct Bool soft_pipeline_gpu_globally_disabled(void);
  *
  * `RAPIER_SOFT_GPU=off` (or `0`, `false`, `no`, `cpu`) and `RAPIER_GPU=off` latch the
  * process-wide switch off and leave the world on the CPU; an `on`-like value permits
- * [`MPS_SOFT_PIPELINE_GPU_MODE_AUTO`] unless a latch is already set. An unset variable
- * leaves the programmatic configuration alone. Only the GPU policy is taken from the
- * environment: the strain limit, the cancellation policy and the budget stay as
+ * [`MPS_SOFT_PIPELINE_GPU_MODE_AUTO`] unless a latch is already set. When neither
+ * variable is set nothing changes, so a deployment that says nothing about the device
+ * keeps the policy the programmatic switches configured. Only the GPU policy is taken
+ * from the environment: the strain limit, the cancellation policy and the budget stay as
  * configured here, because those are simulation decisions, not deployment ones.
  *
  * # Safety
@@ -11953,7 +11955,8 @@ struct Bool soft_pipeline_apply_env(struct WorldHandle *world);
  * shape one pass, not the size of the scene.
  *
  * Persistent registry forces are not gated: they are forces the host asked for, and a
- * gated step still applies them.
+ * gated step still applies them — which also means it still gathers the bodies that hold a
+ * registry. A world that never used the registries pays nothing when the cap fires.
  *
  * # Safety
  *
@@ -11965,6 +11968,11 @@ struct Bool soft_pipeline_set_budget(struct WorldHandle *world,
 
 /**
  * Read the per-step budget and what the gate last decided.
+ *
+ * `particles` and `edges` describe the authority data as it was when the cap was last
+ * measured, i.e. since the last capped `world_step` or `soft_pipeline_set_budget`. A world
+ * with both caps at `0` never measures, so those two fields stay at `0` until a cap is
+ * set.
  *
  * # Safety
  *
@@ -11998,9 +12006,8 @@ struct Bool soft_pipeline_simd_available(void);
  *
  * The report describes the *input* of the last step (the SoA view and the edges the
  * passes gathered before the solver ran), plus what the projection and the cancellation
- * pass did to it. A world whose pipeline was never configured still reports the gathered
- * counts of the last step: the SoA view and the edge stream are also what
- * [`soft_pipeline_read_soa_vector`] reads.
+ * pass did to it. A step that gathered nothing — the default configuration with no
+ * registry forces, or a step the budget gate withheld — reports zero everywhere.
  *
  * # Safety
  *

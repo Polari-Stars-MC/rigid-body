@@ -982,8 +982,9 @@ pub extern "C" fn world_step(world: *mut WorldHandle, delta_seconds: f64) {
         // limiter and the cancellation pass are opt-in, and a scene larger than the
         // configured particle/edge budget must not pay for them. The gate measures the
         // authority data once per step and only touches the pipeline when the decision
-        // changes, so an ungated step costs two field reads.
-        {
+        // changes; a world with no cap set is skipped entirely, so the default costs one
+        // branch.
+        if world.inner.soft_pipeline_budget.is_capped() {
             let gated = world
                 .inner
                 .soft_pipeline_budget
