@@ -117,6 +117,36 @@
 #define MAX_VOXEL_CELLS ((16 * MC_MAX_WORLD_HEIGHT) * 16)
 
 /**
+ * Bytes per rigid-body record in each bridge region.
+ */
+#define MPS_DOUBLE_BUFFER_BODY_RECORD_BYTES 128
+
+/**
+ * Bytes per collider record in each bridge region.
+ */
+#define MPS_DOUBLE_BUFFER_COLLIDER_RECORD_BYTES 80
+
+/**
+ * Bytes per joint record in each bridge region.
+ */
+#define MPS_DOUBLE_BUFFER_JOINT_RECORD_BYTES 64
+
+/**
+ * Minimum rigid-body record capacity.
+ */
+#define MPS_DOUBLE_BUFFER_MIN_BODIES 8
+
+/**
+ * Minimum collider record capacity.
+ */
+#define MPS_DOUBLE_BUFFER_MIN_COLLIDERS 8
+
+/**
+ * Minimum joint record capacity.
+ */
+#define MPS_DOUBLE_BUFFER_MIN_JOINTS 4
+
+/**
  * Aggregation policy applied to per-line accelerations after the
  * cross-consistency check.
  */
@@ -11866,7 +11896,7 @@ struct Bool world_get_clear_user_torque_after_step(const struct WorldHandle *wor
  *
  * `world` must be a valid pointer returned by `world_create`.
  */
-struct Bool world_double_buffer_create(struct WorldHandle *world, uint64_t bytes);
+struct Bool world_double_buffer_create(struct WorldHandle *world, uint64_t ring_bytes);
 
 /**
  * Size in bytes of each bridge region, or 0 when none was created.
@@ -11903,6 +11933,46 @@ uint64_t world_double_buffer_write_address(const struct WorldHandle *world);
  * `world` must be a valid pointer returned by `world_create`.
  */
 struct Bool world_double_buffer_swap(struct WorldHandle *world);
+
+/**
+ * Record-data size of each bridge region, excluding the trailing ring buffer.
+ */
+uint64_t world_double_buffer_data_size(const struct WorldHandle *world);
+
+/**
+ * Ring-buffer size appended to each bridge region.
+ */
+uint64_t world_double_buffer_ring_size(const struct WorldHandle *world);
+
+/**
+ * Body record capacity of each bridge region.
+ */
+uint32_t world_double_buffer_body_capacity(const struct WorldHandle *world);
+
+/**
+ * Collider record capacity of each bridge region.
+ */
+uint32_t world_double_buffer_collider_capacity(const struct WorldHandle *world);
+
+/**
+ * Joint record capacity of each bridge region.
+ */
+uint32_t world_double_buffer_joint_capacity(const struct WorldHandle *world);
+
+/**
+ * Byte offset of the collider records inside each region.
+ */
+uint64_t world_double_buffer_collider_offset(const struct WorldHandle *world);
+
+/**
+ * Byte offset of the joint records inside each region.
+ */
+uint64_t world_double_buffer_joint_offset(const struct WorldHandle *world);
+
+/**
+ * Byte offset of the trailing ring buffer inside each region.
+ */
+uint64_t world_double_buffer_ring_offset(const struct WorldHandle *world);
 
 #ifdef __cplusplus
 }  // extern "C"

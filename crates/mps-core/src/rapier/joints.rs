@@ -506,7 +506,9 @@ pub extern "C" fn world_insert_impulse_joint(
 
         let builder = unsafe { Box::from_raw(builder) };
         let JointBuilderHandle { inner: joint } = *builder;
-        pack_impulse_joint_handle(build_and_insert(world, body1, body2, joint, wake_up.0 != 0))
+        let handle = build_and_insert(world, body1, body2, joint, wake_up.0 != 0);
+        world.inner.ensure_double_buffer_layout();
+        pack_impulse_joint_handle(handle)
     })
 }
 
@@ -526,12 +528,15 @@ pub extern "C" fn world_remove_impulse_joint(
             return Bool::FALSE;
         };
 
-        world
+        let removed = world
             .inner
             .impulse_joints
             .remove(unpack_impulse_joint_handle(handle), wake_up.0 != 0)
-            .is_some()
-            .into()
+            .is_some();
+        if removed {
+            world.inner.ensure_double_buffer_layout();
+        }
+        removed.into()
     })
 }
 
@@ -712,6 +717,7 @@ pub extern "C" fn world_insert_generic_joint(
                 .inner
                 .impulse_joints
                 .insert(b1, b2, builder.inner.build(), wake_up.0 != 0);
+        world.inner.ensure_double_buffer_layout();
         pack_impulse_joint_handle(handle)
     })
 }
@@ -1077,6 +1083,7 @@ pub extern "C" fn world_insert_multibody_joint(
             wake_up.0 != 0,
         ) {
             Some(handle) => {
+                world.inner.ensure_double_buffer_layout();
                 clear_error();
                 pack_multibody_joint_handle(handle)
             }
@@ -1136,6 +1143,7 @@ pub extern "C" fn world_remove_multibody_joint(
         };
         let jh = unpack_multibody_joint_handle(handle);
         world.inner.multibody_joints.remove(jh, wake_up.0 != 0);
+        world.inner.ensure_double_buffer_layout();
         clear_error();
         Bool::TRUE
     })

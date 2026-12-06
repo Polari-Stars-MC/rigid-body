@@ -439,8 +439,10 @@ pub extern "C" fn world_insert_rigid_body(
 
         let mut built = unsafe { Box::from_raw(memory_handle).inner };
         world.inner.runtime_settings.apply_body(&mut built);
+        let handle = pack_rigid_body_handle(world.inner.bodies.insert(built));
+        world.inner.ensure_double_buffer_layout();
         clear_error();
-        pack_rigid_body_handle(world.inner.bodies.insert(built))
+        handle
     })
 }
 
@@ -476,6 +478,7 @@ pub extern "C" fn world_remove_rigid_body(
             set_error(ERR_NOT_FOUND, "body was not found");
             return Bool::FALSE;
         }
+        world.inner.ensure_double_buffer_layout();
         clear_error();
         Bool::TRUE
     })

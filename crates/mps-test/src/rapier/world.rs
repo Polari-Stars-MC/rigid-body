@@ -444,10 +444,19 @@ mod tests {
 
     #[test]
     fn double_buffer_allocates_and_swaps_two_regions() {
+        const MIN_DATA: u64 = 8 * 128 + 8 * 80 + 4 * 64;
         let world = world_create(Vec3::default());
         assert!(!world.is_null());
         assert_eq!(world_double_buffer_create(world, 4096), Bool::TRUE);
-        assert_eq!(world_double_buffer_size(world), 4096);
+        assert_eq!(world_double_buffer_size(world), MIN_DATA + 4096);
+        assert_eq!(world_double_buffer_data_size(world), MIN_DATA);
+        assert_eq!(world_double_buffer_ring_size(world), 4096);
+        assert_eq!(world_double_buffer_body_capacity(world), 8);
+        assert_eq!(world_double_buffer_collider_capacity(world), 8);
+        assert_eq!(world_double_buffer_joint_capacity(world), 4);
+        assert_eq!(world_double_buffer_collider_offset(world), 8 * 128);
+        assert_eq!(world_double_buffer_joint_offset(world), 8 * 128 + 8 * 80);
+        assert_eq!(world_double_buffer_ring_offset(world), MIN_DATA);
 
         let read = world_double_buffer_read_address(world);
         let write = world_double_buffer_write_address(world);
@@ -466,6 +475,33 @@ mod tests {
         assert_eq!(world_double_buffer_swap(world), Bool::TRUE);
         assert_eq!(world_double_buffer_read_address(world), write);
         assert_eq!(world_double_buffer_write_address(world), read);
+
+        // Adding bodies grows capacity by powers of two and keeps the ring.
+        let mut handles = Vec::new();
+        for _ in 0..17 {
+            let builder =
+                mps_core::rapier::rigid_body::rigid_body_builder_create(BodyStatus::Dynamic as u32);
+            let body = mps_core::rapier::rigid_body::rigid_body_builder_build(builder);
+            handles.push(mps_core::rapier::rigid_body::world_insert_rigid_body(
+                world, body,
+            ));
+        }
+        assert_eq!(world_double_buffer_body_capacity(world), 32);
+        assert_eq!(world_double_buffer_ring_size(world), 4096);
+        assert_eq!(
+            world_double_buffer_size(world),
+            32 * 128 + 8 * 80 + 4 * 64 + 4096
+        );
+
+        // Removing bodies halves the data region once the target is at most half.
+        for handle in handles.drain(..9) {
+            assert_eq!(
+                mps_core::rapier::rigid_body::world_remove_rigid_body(world, handle, Bool::TRUE),
+                Bool::TRUE
+            );
+        }
+        assert_eq!(world_double_buffer_body_capacity(world), 8);
+        assert_eq!(world_double_buffer_size(world), MIN_DATA + 4096);
 
         world_destroy(world);
     }

@@ -289,20 +289,67 @@ impl Default for FrameWorkBuffers {
     }
 }
 
+/// Bytes per rigid-body record in each bridge region.
+pub const MPS_DOUBLE_BUFFER_BODY_RECORD_BYTES: u32 = 128;
+/// Bytes per collider record in each bridge region.
+pub const MPS_DOUBLE_BUFFER_COLLIDER_RECORD_BYTES: u32 = 80;
+/// Bytes per joint record in each bridge region.
+pub const MPS_DOUBLE_BUFFER_JOINT_RECORD_BYTES: u32 = 64;
+/// Minimum rigid-body record capacity.
+pub const MPS_DOUBLE_BUFFER_MIN_BODIES: u32 = 8;
+/// Minimum collider record capacity.
+pub const MPS_DOUBLE_BUFFER_MIN_COLLIDERS: u32 = 8;
+/// Minimum joint record capacity.
+pub const MPS_DOUBLE_BUFFER_MIN_JOINTS: u32 = 4;
+
+const DOUBLE_BUFFER_BODY_RECORD: usize = MPS_DOUBLE_BUFFER_BODY_RECORD_BYTES as usize;
+const DOUBLE_BUFFER_COLLIDER_RECORD: usize = MPS_DOUBLE_BUFFER_COLLIDER_RECORD_BYTES as usize;
+const DOUBLE_BUFFER_JOINT_RECORD: usize = MPS_DOUBLE_BUFFER_JOINT_RECORD_BYTES as usize;
+const DOUBLE_BUFFER_MIN_BODIES: usize = MPS_DOUBLE_BUFFER_MIN_BODIES as usize;
+const DOUBLE_BUFFER_MIN_COLLIDERS: usize = MPS_DOUBLE_BUFFER_MIN_COLLIDERS as usize;
+const DOUBLE_BUFFER_MIN_JOINTS: usize = MPS_DOUBLE_BUFFER_MIN_JOINTS as usize;
+const DOUBLE_BUFFER_MAX_BYTES: usize = 256 * 1024 * 1024;
+
 /// Two fixed-size native regions owned by a world: the physics thread writes
 /// into `write`, readers consume `read`, and [`Self::swap`] publishes the frame.
+///
+/// Each region is laid out as:
+///
+/// ```text
+/// body records      body_capacity     * 128 B
+/// collider records  collider_capacity *  80 B
+/// joint records     joint_capacity    *  64 B
+/// ring buffer       ring_size bytes
+/// ```
 pub(crate) struct WorldDoubleBuffer {
     read: *mut u8,
     write: *mut u8,
+    body_capacity: usize,
+    collider_capacity: usize,
+    joint_capacity: usize,
+    data_size: usize,
+    ring_size: usize,
     size: usize,
 }
 
 impl WorldDoubleBuffer {
     const ALIGN: usize = 64;
-    const MAX_BYTES: usize = 256 * 1024 * 1024;
 
-    fn new(size: usize) -> Option<Self> {
-        if size == 0 || size > Self::MAX_BYTES {
+    fn data_size_for(body: usize, collider: usize, joint: usize) -> usize {
+        body * DOUBLE_BUFFER_BODY_RECORD
+            + collider * DOUBLE_BUFFER_COLLIDER_RECORD
+            + joint * DOUBLE_BUFFER_JOINT_RECORD
+    }
+
+    fn new(
+        ring_size: usize,
+        body_capacity: usize,
+        collider_capacity: usize,
+        joint_capacity: usize,
+    ) -> Option<Self> {
+        let data_size = Self::data_size_for(body_capacity, collider_capacity, joint_capacity);
+        let size = data_size.checked_add(ring_size)?;
+        if size == 0 || size > DOUBLE_BUFFER_MAX_BYTES {
             return None;
         }
         let layout = std::alloc::Layout::from_size_align(size, Self::ALIGN).ok()?;
@@ -318,11 +365,110 @@ impl WorldDoubleBuffer {
             }
             return None;
         }
-        Some(Self { read, write, size })
+        Some(Self {
+            read,
+            write,
+            body_capacity,
+            collider_capacity,
+            joint_capacity,
+            data_size,
+            ring_size,
+            size,
+        })
+    }
+
+    fn target_capacity(count: usize, minimum: usize) -> usize {
+        count.max(minimum).next_power_of_two()
+    }
+
+    fn grow_capacity(count: usize, current: usize, minimum: usize) -> usize {
+        count
+            .max(minimum)
+            .next_power_of_two()
+            .max(current.saturating_mul(2))
+            .max(minimum)
+    }
+
+    /// Resize both regions when add/remove changes the required record counts.
+    /// Growing doubles (or jumps to the next power of two if one add needs
+    /// more); shrinking halves when the target is at most half the current size.
+    pub(crate) fn ensure_layout(&mut self, bodies: usize, colliders: usize, joints: usize) -> bool {
+        let mut new_bodies = self.body_capacity;
+        let mut new_colliders = self.collider_capacity;
+        let mut new_joints = self.joint_capacity;
+
+        let grow = bodies > new_bodies || colliders > new_colliders || joints > new_joints;
+        if grow {
+            if bodies > new_bodies {
+                new_bodies = Self::grow_capacity(bodies, new_bodies, DOUBLE_BUFFER_MIN_BODIES);
+            }
+            if colliders > new_colliders {
+                new_colliders =
+                    Self::grow_capacity(colliders, new_colliders, DOUBLE_BUFFER_MIN_COLLIDERS);
+            }
+            if joints > new_joints {
+                new_joints = Self::grow_capacity(joints, new_joints, DOUBLE_BUFFER_MIN_JOINTS);
+            }
+        } else {
+            let target_bodies = Self::target_capacity(bodies, DOUBLE_BUFFER_MIN_BODIES);
+            let target_colliders = Self::target_capacity(colliders, DOUBLE_BUFFER_MIN_COLLIDERS);
+            let target_joints = Self::target_capacity(joints, DOUBLE_BUFFER_MIN_JOINTS);
+            let target_data = Self::data_size_for(target_bodies, target_colliders, target_joints);
+            if self.data_size > target_data && self.data_size - target_data >= self.data_size / 2 {
+                new_bodies = target_bodies;
+                new_colliders = target_colliders;
+                new_joints = target_joints;
+            }
+        }
+
+        if new_bodies == self.body_capacity
+            && new_colliders == self.collider_capacity
+            && new_joints == self.joint_capacity
+        {
+            return false;
+        }
+
+        let Some(new) = Self::new(self.ring_size, new_bodies, new_colliders, new_joints) else {
+            return false;
+        };
+        *self = new;
+        true
     }
 
     pub(crate) fn size(&self) -> usize {
         self.size
+    }
+
+    pub(crate) fn data_size(&self) -> usize {
+        self.data_size
+    }
+
+    pub(crate) fn ring_size(&self) -> usize {
+        self.ring_size
+    }
+
+    pub(crate) fn body_capacity(&self) -> usize {
+        self.body_capacity
+    }
+
+    pub(crate) fn collider_capacity(&self) -> usize {
+        self.collider_capacity
+    }
+
+    pub(crate) fn joint_capacity(&self) -> usize {
+        self.joint_capacity
+    }
+
+    pub(crate) fn collider_offset(&self) -> usize {
+        self.body_capacity * DOUBLE_BUFFER_BODY_RECORD
+    }
+
+    pub(crate) fn joint_offset(&self) -> usize {
+        self.collider_offset() + self.collider_capacity * DOUBLE_BUFFER_COLLIDER_RECORD
+    }
+
+    pub(crate) fn ring_offset(&self) -> usize {
+        self.data_size
     }
 
     pub(crate) fn read_address(&self) -> u64 {
@@ -536,6 +682,19 @@ impl PhysicsWorld {
         index.query(center, radius, dt)
     }
 
+    /// Resize the two bridge regions to the current body/collider/joint counts.
+    /// Returns `true` when the regions were reallocated.
+    pub(crate) fn ensure_double_buffer_layout(&mut self) -> bool {
+        if self.double_buffer.is_none() {
+            return false;
+        }
+        let bodies = self.bodies.len();
+        let colliders = self.colliders.len();
+        let joints = self.impulse_joints.len() + self.multibody_joints.iter().count();
+        self.double_buffer
+            .as_mut()
+            .is_some_and(|buffer| buffer.ensure_layout(bodies, colliders, joints))
+    }
     pub(crate) fn new(gravity: Vec3) -> Self {
         let integration_parameters = IntegrationParameters {
             dt: 1.0 / 60.0,
@@ -2133,17 +2292,29 @@ pub extern "C" fn world_get_clear_user_torque_after_step(world: *const WorldHand
 ///
 /// `world` must be a valid pointer returned by `world_create`.
 #[unsafe(no_mangle)]
-pub extern "C" fn world_double_buffer_create(world: *mut WorldHandle, bytes: u64) -> Bool {
+pub extern "C" fn world_double_buffer_create(world: *mut WorldHandle, ring_bytes: u64) -> Bool {
     ffi_guard(Bool::FALSE, || {
         let Some(world) = (unsafe { world.as_mut() }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
-        let Ok(size) = usize::try_from(bytes) else {
-            set_error(ERR_CAPACITY, "double buffer size does not fit usize");
+        let Ok(ring_size) = usize::try_from(ring_bytes) else {
+            set_error(ERR_CAPACITY, "ring size does not fit usize");
             return Bool::FALSE;
         };
-        let Some(buffer) = WorldDoubleBuffer::new(size) else {
+        let body_capacity =
+            WorldDoubleBuffer::target_capacity(world.inner.bodies.len(), DOUBLE_BUFFER_MIN_BODIES);
+        let collider_capacity = WorldDoubleBuffer::target_capacity(
+            world.inner.colliders.len(),
+            DOUBLE_BUFFER_MIN_COLLIDERS,
+        );
+        let joint_capacity = WorldDoubleBuffer::target_capacity(
+            world.inner.impulse_joints.len() + world.inner.multibody_joints.iter().count(),
+            DOUBLE_BUFFER_MIN_JOINTS,
+        );
+        let Some(buffer) =
+            WorldDoubleBuffer::new(ring_size, body_capacity, collider_capacity, joint_capacity)
+        else {
             set_error(ERR_CAPACITY, "invalid double buffer size");
             return Bool::FALSE;
         };
@@ -2229,5 +2400,119 @@ pub extern "C" fn world_double_buffer_swap(world: *mut WorldHandle) -> Bool {
         buffer.swap();
         clear_error();
         Bool::TRUE
+    })
+}
+
+/// Record-data size of each bridge region, excluding the trailing ring buffer.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_double_buffer_data_size(world: *const WorldHandle) -> u64 {
+    ffi_guard(0, || {
+        let Some(world) = (unsafe { world.as_ref() }) else {
+            return 0;
+        };
+        world
+            .inner
+            .double_buffer
+            .as_ref()
+            .map_or(0, |buffer| buffer.data_size() as u64)
+    })
+}
+
+/// Ring-buffer size appended to each bridge region.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_double_buffer_ring_size(world: *const WorldHandle) -> u64 {
+    ffi_guard(0, || {
+        let Some(world) = (unsafe { world.as_ref() }) else {
+            return 0;
+        };
+        world
+            .inner
+            .double_buffer
+            .as_ref()
+            .map_or(0, |buffer| buffer.ring_size() as u64)
+    })
+}
+
+/// Body record capacity of each bridge region.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_double_buffer_body_capacity(world: *const WorldHandle) -> u32 {
+    ffi_guard(0, || {
+        let Some(world) = (unsafe { world.as_ref() }) else {
+            return 0;
+        };
+        world.inner.double_buffer.as_ref().map_or(0, |buffer| {
+            buffer.body_capacity().min(u32::MAX as usize) as u32
+        })
+    })
+}
+
+/// Collider record capacity of each bridge region.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_double_buffer_collider_capacity(world: *const WorldHandle) -> u32 {
+    ffi_guard(0, || {
+        let Some(world) = (unsafe { world.as_ref() }) else {
+            return 0;
+        };
+        world.inner.double_buffer.as_ref().map_or(0, |buffer| {
+            buffer.collider_capacity().min(u32::MAX as usize) as u32
+        })
+    })
+}
+
+/// Joint record capacity of each bridge region.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_double_buffer_joint_capacity(world: *const WorldHandle) -> u32 {
+    ffi_guard(0, || {
+        let Some(world) = (unsafe { world.as_ref() }) else {
+            return 0;
+        };
+        world.inner.double_buffer.as_ref().map_or(0, |buffer| {
+            buffer.joint_capacity().min(u32::MAX as usize) as u32
+        })
+    })
+}
+
+/// Byte offset of the collider records inside each region.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_double_buffer_collider_offset(world: *const WorldHandle) -> u64 {
+    ffi_guard(0, || {
+        let Some(world) = (unsafe { world.as_ref() }) else {
+            return 0;
+        };
+        world
+            .inner
+            .double_buffer
+            .as_ref()
+            .map_or(0, |buffer| buffer.collider_offset() as u64)
+    })
+}
+
+/// Byte offset of the joint records inside each region.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_double_buffer_joint_offset(world: *const WorldHandle) -> u64 {
+    ffi_guard(0, || {
+        let Some(world) = (unsafe { world.as_ref() }) else {
+            return 0;
+        };
+        world
+            .inner
+            .double_buffer
+            .as_ref()
+            .map_or(0, |buffer| buffer.joint_offset() as u64)
+    })
+}
+
+/// Byte offset of the trailing ring buffer inside each region.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_double_buffer_ring_offset(world: *const WorldHandle) -> u64 {
+    ffi_guard(0, || {
+        let Some(world) = (unsafe { world.as_ref() }) else {
+            return 0;
+        };
+        world
+            .inner
+            .double_buffer
+            .as_ref()
+            .map_or(0, |buffer| buffer.ring_offset() as u64)
     })
 }

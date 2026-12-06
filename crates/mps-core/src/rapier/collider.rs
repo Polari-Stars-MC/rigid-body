@@ -1125,6 +1125,7 @@ pub extern "C" fn world_insert_collider(
         let mut built = unsafe { Box::from_raw(memory_handle).inner };
         world.inner.runtime_settings.apply_collider(&mut built);
         let handle = world.inner.colliders.insert(built);
+        world.inner.ensure_double_buffer_layout();
         crate::rapier::world::invalidate_region_index(&mut world.inner);
         if let Some(cache) = PENDING_VOXEL_CACHE.with(|slot| slot.borrow_mut().take()) {
             world
@@ -1164,6 +1165,7 @@ pub extern "C" fn world_insert_collider_with_parent(
             unpack_rigid_body_handle(parent),
             &mut world.inner.bodies,
         );
+        world.inner.ensure_double_buffer_layout();
         crate::rapier::world::invalidate_region_index(&mut world.inner);
         if let Some(cache) = PENDING_VOXEL_CACHE.with(|slot| slot.borrow_mut().take()) {
             world
@@ -1210,6 +1212,7 @@ pub extern "C" fn world_remove_collider(
             );
             // Drop any stored voxel source grid for the removed collider.
             world.inner.voxel_grids.remove(&handle);
+            world.inner.ensure_double_buffer_layout();
         }
         removed.into()
     })

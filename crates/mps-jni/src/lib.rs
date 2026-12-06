@@ -2895,3 +2895,12 @@ jni!(long worldDoubleBufferSize(long world) { wo::world_double_buffer_size(cp::<
 jni!(long worldDoubleBufferReadAddress(long world) { wo::world_double_buffer_read_address(cp::<WH>(world)) as jlong });
 jni!(long worldDoubleBufferWriteAddress(long world) { wo::world_double_buffer_write_address(cp::<WH>(world)) as jlong });
 jni!(boolean worldDoubleBufferSwap(long world) { wo::world_double_buffer_swap(m::<WH>(world)).0 as jbyte });
+
+jni!(long worldDoubleBufferDataSize(long world) { wo::world_double_buffer_data_size(cp::<WH>(world)) as jlong });
+jni!(long worldDoubleBufferRingSize(long world) { wo::world_double_buffer_ring_size(cp::<WH>(world)) as jlong });
+jni!(int worldDoubleBufferBodyCapacity(long world) { wo::world_double_buffer_body_capacity(cp::<WH>(world)) as jint });
+jni!(int worldDoubleBufferColliderCapacity(long world) { wo::world_double_buffer_collider_capacity(cp::<WH>(world)) as jint });
+jni!(int worldDoubleBufferJointCapacity(long world) { wo::world_double_buffer_joint_capacity(cp::<WH>(world)) as jint });
+jni!(long worldDoubleBufferColliderOffset(long world) { wo::world_double_buffer_collider_offset(cp::<WH>(world)) as jlong });
+jni!(long worldDoubleBufferJointOffset(long world) { wo::world_double_buffer_joint_offset(cp::<WH>(world)) as jlong });
+jni!(long worldDoubleBufferRingOffset(long world) { wo::world_double_buffer_ring_offset(cp::<WH>(world)) as jlong });
