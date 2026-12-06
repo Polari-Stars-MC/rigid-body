@@ -16,19 +16,17 @@
 //!
 //! ## Callback re-entrancy contract (read before registering any callback)
 //!
-//! Event callbacks are dispatched **inside `pipeline.step`, while the physics
-//! thread holds `world.inner.query_lock` in write mode**. Therefore a callback
-//! MUST NOT call back into any FFI entry that acquires `query_lock` (every
-//! `query_*` entry takes the read lock; `world_step`, `rigid_body_set_*`,
-//! `world_insert_*`, `joints`, `controller`, `character_body` take the write
-//! lock). `parking_lot::RwLock` is not re-entrant, so doing so **deadlocks
-//! the physics thread** (and for the write-lock entries it is also an
-//! aliasing UB on `&mut WorldHandle`). Safe callback behaviour is limited to:
-//! recording the event (e.g. into a Java-side buffer via JNI — do not call
-//! back into mps), or pushing into an application-owned queue that is drained
-//! *after* `world_step` returns. Ring drains (`world_drain_*_event_ring`,
-//! `*_ring_len`, `*_ring_stats`) are safe from callbacks because they only
-//! take the drain counter, never `query_lock`.
+//! Event callbacks are dispatched **inside `pipeline.step`, on the physics
+//! thread, while the world is being mutated**. Therefore a callback MUST NOT
+//! call back into any FFI entry that re-enters, reads or mutates this world
+//! (`query_*`, `world_step`, `rigid_body_set_*`, `world_insert_*`, joints,
+//! controller, character_body, snapshots). Doing so aliases the active
+//! `&mut WorldHandle` and is undefined behaviour. Safe callback behaviour is
+//! limited to recording the event (e.g. into a Java-side buffer via JNI — do
+//! not call back into mps), or pushing into an application-owned queue that is
+//! drained *after* `world_step` returns. Ring drains
+//! (`world_drain_*_event_ring`, `*_ring_len`, `*_ring_stats`) only touch the
+//! drain counter and do not enter the world.
 //!
 //! Init-time-only operations (ring (re-)init, callback registration, dispatch
 //! mode changes) take `&mut` to the `UnsafeCell` producer cache and therefore
@@ -2089,9 +2087,9 @@ pub extern "C" fn world_clear_event_rings(world: *mut WorldHandle) {
 ///
 /// # Callback re-entrancy
 ///
-/// The callback is invoked from inside `pipeline.step` while the physics
-/// thread holds `query_lock` in write mode. The callback MUST NOT call any
-/// `query_*` / `world_step` / mutation FFI on this world (deadlock / UB) —
+/// The callback is invoked from inside `pipeline.step` on the physics
+/// thread, while the world is being mutated. The callback MUST NOT call
+/// any `query_*` / `world_step` / mutation FFI on this world (UB) —
 /// record the event and process it after `world_step` returns. See the
 /// `events` module docs ("Callback re-entrancy contract") for the full list.
 #[unsafe(no_mangle)]

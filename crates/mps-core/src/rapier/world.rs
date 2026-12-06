@@ -1758,7 +1758,7 @@ pub extern "C" fn world_body_snapshot(
 
 /// Count of all bodies for [`world_body_snapshot_after`].
 ///
-/// Like [`world_body_snapshot_count`] but takes **no** `query_lock`: the caller
+/// Like [`world_body_snapshot_count`] but does not take a lock: the caller
 /// must be the thread that owns the world and must call this after
 /// `world_step` returns (no concurrent step/mutation).
 ///
@@ -1780,7 +1780,7 @@ pub extern "C" fn world_body_snapshot_after_count(world: *const WorldHandle) -> 
 /// body: pos3 + quat4 + linvel3 + angvel3), computed and written in one fused
 /// parallel pass.
 ///
-/// Unlike [`world_body_snapshot`] this does **not** acquire `query_lock`, so it
+/// Unlike [`world_body_snapshot`] this does **not** acquire a lock, so it
 /// must be called on the physics thread right after `world_step` returns, with
 /// no concurrent step or world mutation. The payload layout, body order and
 /// return value are identical to [`world_body_snapshot`]; `out_handles` may be
@@ -1918,7 +1918,7 @@ pub extern "C" fn world_update_body_poses(
 /// same return value: the number of entries whose handle exists and whose pose
 /// is finite (duplicate handles are counted per entry, last valid entry wins).
 ///
-/// Unlike [`world_update_body_poses`] this takes **no** `query_lock` and fans the
+/// Unlike [`world_update_body_poses`] this takes no lock and fans the
 /// `set_position` calls out across the rayon pool once the input reaches
 /// `PAR_MIN_ITEMS` entries. The caller must therefore be the thread that owns the
 /// world and must call this behind `world_step` (no concurrent step/mutation);
@@ -2441,7 +2441,7 @@ pub struct ForceAtPointRequest {
 /// them, mirroring the single-body FFI). Returns 0 with `ERR_NOT_FOUND` when no
 /// entry was applicable.
 ///
-/// This takes no `query_lock`; like the other `rigid_body_add_*` entries it
+/// This takes no lock; like the other `rigid_body_add_*` entries it
 /// must be called from the thread owning the world, outside `world_step`.
 ///
 /// # Safety
