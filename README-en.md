@@ -36,7 +36,7 @@ The numbers come from `cargo run -p xtask -- dump-metrics` (output: `crates/mps-
 | Metric | Value |
 | --- | --- |
 | Workspace crates | 10 |
-| Tests (`mps-test`, mirroring every crate) | 2128 |
+| Tests (`mps-test`, mirroring every crate) | 2130 |
 | `mps-formula` submodules (disciplines + scientists) / public functions | 147 / 938 |
 | `mps-core` C exports (`pub extern "C"`) | 1106 |
 | `mps-cosmos` C exports (`cosmos_*`) | 129 |
@@ -485,13 +485,14 @@ int written = debugRecordingExport(world, blob.address(), blobSlotsF64);
 - **Default features are empty**: `anvilkit-bridge` / `relative-force` / `gpu` symbols are absent from the default library, so code compiles and then fails at load — that is what the `headers` / `headers-cc` steps exist for.
 - **Do not hand-edit generated files**: `include/*.h` and `crates/mps-web/src/metrics.rs` are regenerated and diffed by `verify`.
 - **Archive paths must be absolute**, and an unreadable archive is refused explicitly instead of becoming a plausible-looking empty world.
-## Tutorial: two solar-system simulations (Java)
+## Tutorial: four solar-system simulations (Java)
 
-Two teaching demos built on `mps-cosmos`: **demo one** puts the eight planets into a
-heliocentric world and runs one day, **demo two** builds the Earth-Moon system and uses
-the Hill radius to explain why the Moon is stable while a satellite is not. Both use the
-same handful of calls: set the central body, register gravity sources, insert bodies,
-advance 10 s at a time, read the positions back.
+Four teaching demos built on `mps-cosmos`: **demo one** puts the eight planets into a
+heliocentric world and runs one day, **demo two** builds the Earth-Moon system and uses the
+Hill radius to explain why the Moon is stable while a satellite is not, and **demos three and
+four** are a binary and a hierarchical triple star system, each with a slingshot (gravity
+assist). All four use the same handful of calls: set the central body, register gravity
+sources or n-body masses, insert bodies, advance 10 s at a time, read positions and velocities back.
 
 The natives both demos share (the declaring class must be exactly `org.polaris2023.mps.MPSNative`):
 
@@ -507,6 +508,8 @@ public static native long cosmosSatelliteBuilder(double mass, double px, double 
         double vx, double vy, double vz, double radius);
 public static native long cosmosWorldInsertBody(long world, long builder);
 public static native int cosmosBodyTranslationOut(long world, long body, long outTranslation);
+public static native int cosmosBodyLinvelOut(long world, long body, long outVelocity);
+public static native boolean cosmosWorldAddNBody(long world, long body, double mass);
 public static native double cosmosHillRadiusFor(long world, long body, double semiMajorAxis, double eccentricity);
 public static native int abiLastErrorCode();
 ```
@@ -646,6 +649,151 @@ keeping, not by their own gravity. Earth's own Hill sphere around the Sun is the
 **Turn it into an experiment**: swap the Moon for Mars' Phobos (a = 9.376e6 m, v = 2138 m/s,
 m = 1.06e16 kg) and recompute the Hill radius to see why it is falling onto Mars, or change
 `cosmosWorldAddMoon(world, 0)` to `(world, 1)` (a different moon) and compare the source index.
+
+### Demo three: a binary system (circumbinary planet + slingshot)
+
+Five things this lesson teaches:
+
+1. **Multi-star needs no new API**: insert each star as an ordinary dynamic body and call
+   `cosmosWorldAddNBody(world, body, mass)` once per star; the world then applies Newtonian
+   pairwise attraction between **every** dynamic body. The last argument of `cosmosWorldCreate`
+   is the squared softening length (`(5e9)^2` here), which keeps a close pass from going singular.
+2. **The binary orbit**: two equal 1 M_sun stars, `d = 0.2 AU` apart, circular. Each sits `d/2`
+   from the barycentre at `v = sqrt(G*M/(2d)) = 47.1 km/s`, period ~23 days.
+3. **A P-type (circumbinary) planet**: at `1 AU`, five binary separations out (the stable zone
+   is usually >= 2.5-3), moving as if the pair were one 2 M_sun star: `v = sqrt(2GM/r) = 42.1 km/s`.
+4. **A slingshot is aimed at where the star will be**: the star moves, so aiming at its current
+   position misses. On a circular orbit `theta = v*t/r`, so aim at the point it reaches after
+   `t` and add an **impact parameter** — that offset is the flyby distance.
+5. **Where the energy comes from**: the probe is 1000 kg and the star 2e30 kg, 27 orders of
+   magnitude apart, so the star barely changes speed while the probe takes part of the star's
+   orbital energy (+27% measured here).
+
+```java
+final double G = 6.6743e-11, M_SUN = 1.98892e30, AU = 1.495978707e11;
+
+double d = 0.2 * AU, r = d / 2.0;
+double vStar = Math.sqrt(G * M_SUN / (2.0 * d));          // 47.1 km/s
+
+long world = cosmosWorldCreate(10.0, 8, 1, 2 /* Yoshida4 */, 1, (5.0e9) * (5.0e9));
+long starA = cosmosWorldInsertBody(world, cosmosSatelliteBuilder(
+        M_SUN, -r, 0, 0, 0, -vStar, 0, 7.0e8));
+long starB = cosmosWorldInsertBody(world, cosmosSatelliteBuilder(
+        M_SUN,  r, 0, 0, 0,  vStar, 0, 7.0e8));
+cosmosWorldAddNBody(world, starA, M_SUN);                  // pairwise attraction: one missing and it is not a binary
+cosmosWorldAddNBody(world, starB, M_SUN);
+
+// P-type planet: 1 AU, orbiting the barycentre as one 2 M_sun star
+double rp = 1.0 * AU, vp = Math.sqrt(G * 2.0 * M_SUN / rp);
+long planet = cosmosWorldInsertBody(world, cosmosSatelliteBuilder(
+        3.0e24, rp, 0, 0, 0, vp, 0, 7.0e7));
+
+// Slingshot: aim where starB will be after tEnc, plus a 4e9 m impact parameter
+double tEnc = 2.0e5;                                       // about 2.3 days
+double theta = vStar * tEnc / r;                           // angle the star sweeps
+double bx = r * Math.cos(theta), by = r * Math.sin(theta);
+double sx = bx + 3.0e10, sy = by - 3.0e10;                 // launch point
+double ax = bx + 4.0e9,  ay = by + 4.0e9;                  // aim point
+long probe = cosmosWorldInsertBody(world, cosmosSatelliteBuilder(
+        1000.0, sx, sy, 0, (ax - sx) / tEnc, (ay - sy) / tEnc, 0, 10.0));
+
+try (Arena arena = Arena.ofConfined()) {
+    MemorySegment v = arena.allocate(24), p = arena.allocate(24);
+    cosmosBodyLinvelOut(world, probe, v.address());
+    double v0 = Math.hypot(v.get(ValueLayout.JAVA_DOUBLE, 0), v.get(ValueLayout.JAVA_DOUBLE, 8));
+
+    for (int s = 0; s < 20000; s++) {                      // 2e5 s, 10 s per step
+        if (cosmosWorldStep(world, 10.0) < 0) break;
+    }
+
+    cosmosBodyLinvelOut(world, probe, v.address());
+    double v1 = Math.hypot(v.get(ValueLayout.JAVA_DOUBLE, 0), v.get(ValueLayout.JAVA_DOUBLE, 8));
+
+    cosmosBodyTranslationOut(world, starA, p.address());
+    double ax2 = p.get(ValueLayout.JAVA_DOUBLE, 0), ay2 = p.get(ValueLayout.JAVA_DOUBLE, 8);
+    cosmosBodyTranslationOut(world, starB, p.address());
+    double bx2 = p.get(ValueLayout.JAVA_DOUBLE, 0), by2 = p.get(ValueLayout.JAVA_DOUBLE, 8);
+
+    System.out.printf("probe %.1f -> %.1f km/s (%+.1f%%)%n",
+            v0 / 1e3, v1 / 1e3, (v1 / v0 - 1.0) * 100.0);
+    System.out.printf("binary separation %.4f AU (started at %.4f AU)%n",
+            Math.hypot(bx2 - ax2, by2 - ay2) / AU, d / AU);
+}
+cosmosWorldDestroy(world);
+```
+
+Measured (and asserted by the test in this repository): the probe goes from **214 km/s to
+271 km/s (+27%)**, the binary separation holds to 0.2 AU +/- 0.8%, the circumbinary planet's
+radius drifts less than 5%, and the total four-body momentum is conserved to within `1e-6`.
+
+**Turn it into an experiment**: move the impact parameter from `4e9` to `1e9` and `1e10` to see
+that a smaller offset buys more speed but is harder to aim; lower the softening from `(5e9)^2`
+to `(1e9)^2` and watch the close-pass accuracy change; or launch a twin probe in the opposite
+direction to verify that meeting a star head-on slows you down while trailing it speeds you up.
+
+### Demo four: a three-star system (hierarchical triple + slingshot)
+
+Four things this lesson teaches:
+
+1. **How to place a hierarchical triple**: an inner 0.2 AU binary plus a third star at 5 AU.
+   The outer star does not orbit "the inner pair": the whole system orbits the **total**
+   barycentre, with `v_rel = sqrt(G*3M/d_out)`, the AB pair taking `d_out/3` (it is the 2M side)
+   and C taking `2*d_out/3`. That way the initial momentum is zero and the system does not drift.
+2. **All three need registering**: three calls to `cosmosWorldAddNBody`. Skip one and that star
+   stops pulling on anything.
+3. **Second slingshot**: the outer star moves at only ~15 km/s, so over the encounter it has
+   barely moved and aiming at its position plus an offset is enough — no prediction needed.
+4. **Why the hierarchy is stable**: the outer-to-inner period ratio is far above one (~90:1
+   here), so the inner pair behaves like a single 2 M_sun point under the third star's tide —
+   which is exactly why P-type planets exist.
+
+```java
+final double G = 6.6743e-11, M_SUN = 1.98892e30, AU = 1.495978707e11;
+
+// inner binary: 0.2 AU, 1 M_sun + 1 M_sun
+double dIn = 0.2 * AU, rIn = dIn / 2.0;
+double vIn = Math.sqrt(G * M_SUN / (2.0 * dIn));
+
+// outer: a third 1 M_sun star at 5 AU; the whole system orbits the barycentre with zero net momentum
+double dOut = 5.0 * AU, mTot = 3.0 * M_SUN;
+double vRel = Math.sqrt(G * mTot / dOut);
+double vAB = vRel * (M_SUN / mTot);            // the AB pair (2M) moves slower
+double vC  = vRel * (2.0 * M_SUN / mTot);
+double ab0 = -dOut * (M_SUN / mTot);           // where the AB barycentre sits
+double c0  =  dOut * (2.0 * M_SUN / mTot);     // where C sits
+
+long world = cosmosWorldCreate(10.0, 8, 1, 2 /* Yoshida4 */, 1, (5.0e9) * (5.0e9));
+long starA = cosmosWorldInsertBody(world, cosmosSatelliteBuilder(
+        M_SUN, ab0 - rIn, 0, 0, 0, vAB - vIn, 0, 7.0e8));
+long starB = cosmosWorldInsertBody(world, cosmosSatelliteBuilder(
+        M_SUN, ab0 + rIn, 0, 0, 0, vAB + vIn, 0, 7.0e8));
+long starC = cosmosWorldInsertBody(world, cosmosSatelliteBuilder(
+        M_SUN, c0, 0, 0, 0, vC, 0, 7.0e8));
+cosmosWorldAddNBody(world, starA, M_SUN);
+cosmosWorldAddNBody(world, starB, M_SUN);
+cosmosWorldAddNBody(world, starC, M_SUN);       // without this one the third star is decoration
+
+// Slingshot: the outer star is slow, so aim at its position 1.6e5 s out plus a 3.5e9 m offset
+double tEnc = 1.6e5;
+double cx = c0, cy = vC * tEnc;
+double sx = cx + 3.0e10, sy = cy - 3.0e10;
+double ax = cx + 3.5e9,  ay = cy + 3.5e9;
+long probe = cosmosWorldInsertBody(world, cosmosSatelliteBuilder(
+        1000.0, sx, sy, 0, (ax - sx) / tEnc, (ay - sy) / tEnc, 0, 10.0));
+
+for (int s = 0; s < 16000; s++) {
+    if (cosmosWorldStep(world, 10.0) < 0) break;
+}
+cosmosWorldDestroy(world);
+```
+
+Measured: both the inner separation and the AB-C distance hold to within 5%, and the probe's
+speed changes by more than 3% after one pass.
+
+**Turn it into an experiment**: shrink the outer orbit from 5 AU to 1.5 AU and watch the
+hierarchy fail (the period ratio drops to ~10:1 and the inner pair starts being torn); send the
+probe past the outer star first and then through the inner pair for a **chained slingshot** (the
+classic gravity-assist relay); or reweight the stars 2:1:0.5 and watch the barycentre shift.
 
 ## Worked project: a dust-cloud spectrum bench
 

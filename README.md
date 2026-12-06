@@ -36,7 +36,7 @@
 | 指标 | 数值 |
 | --- | --- |
 | 工作区 crate | 10 |
-| 测试数（`mps-test`，镜像全部 crate） | 2128 |
+| 测试数（`mps-test`，镜像全部 crate） | 2130 |
 | `mps-formula` 子模块（学科 + 科学家）/ 公开函数 | 147 / 938 |
 | `mps-core` C 导出（`pub extern "C"`） | 1106 |
 | `mps-cosmos` C 导出（`cosmos_*`） | 129 |
@@ -485,9 +485,9 @@ int written = debugRecordingExport(world, blob.address(), blobSlotsF64);
 - **默认 features 为空**：`anvilkit-bridge` / `relative-force` / `gpu` 的符号不在默认库里，编译能过、加载才炸；`verify` 的 `headers` / `headers-cc` 两步就是为这个存在的。
 - **生成物别手改**：`include/*.h`、`crates/mps-web/src/metrics.rs` 都会在 `verify` 里被重新生成并比对。
 - **存档要绝对路径**，且读不出来的存档会被明确拒绝，而不是还原成一个看似正常的空世界。
-## 实战教学：两个太阳系模拟（Java）
+## 实战教学：四个太阳系模拟（Java）
 
-两个用 `mps-cosmos` 做的教学示范：**示范一**把八颗行星放进日心系跑一天，**示范二**做地月系统并用 Hill 球解释"为什么月球稳、卫星不稳"。两个示范只用到同一小组调用：设中央天体 → 注册引力源 → 插入天体 → 每 10 s 推一步 → 读回位置。
+四个用 `mps-cosmos` 做的教学示范：**示范一**把八颗行星放进日心系跑一天，**示范二**做地月系统并用 Hill 球解释"为什么月球稳、卫星不稳"，**示范三/四**是双星与三体恒星系统，并各带一次弹弓（引力助推）。四个示范只用到同一小组调用：设中央天体 → 注册引力源/登记 n 体质量 → 插入天体 → 每 10 s 推一步 → 读回位置与速度。
 
 两个示范共用的 native 声明（类名必须正好是 `org.polaris2023.mps.MPSNative`）：
 
@@ -503,6 +503,8 @@ public static native long cosmosSatelliteBuilder(double mass, double px, double 
         double vx, double vy, double vz, double radius);
 public static native long cosmosWorldInsertBody(long world, long builder);
 public static native int cosmosBodyTranslationOut(long world, long body, long outTranslation);
+public static native int cosmosBodyLinvelOut(long world, long body, long outVelocity);
+public static native boolean cosmosWorldAddNBody(long world, long body, double mass);
 public static native double cosmosHillRadiusFor(long world, long body, double semiMajorAxis, double eccentricity);
 public static native int abiLastErrorCode();
 ```
@@ -616,6 +618,126 @@ cosmosWorldDestroy(world);
 对照理论值：月球相位一天 ≈ 13.2°（360°/27.3 d）；月球 Hill 球 ≈ 6.2e7 m（约轨道半径的六分之一，所以月球很稳）；而一颗 1 t 的 GEO 卫星 Hill 球只有 ~1.6 m——卫星靠的是测控，不是自身引力。地球绕太阳的 Hill 球则是熟知的 ≈1.5e9 m，和月球的差正好是质量比的立方根。
 
 **把它变成实验**：把月球换成火星的 Phobos（a = 9.376e6 m、v = 2138 m/s、m = 1.06e16 kg）再算 Hill 球，看它为什么正在往火星上掉；或者把 `cosmosWorldAddMoon(world, 0)` 换成 `(world, 1)`（其他卫星）对比引力源索引。
+
+### 示范三：双星系统（circumbinary 行星 + 弹弓效应）
+
+要教的五件事：
+
+1. **不需要新 API 就能跑多恒星**：把每颗恒星当普通动态天体插入，再对每颗调一次 `cosmosWorldAddNBody(world, body, mass)`，世界就会在**所有动态天体之间**做牛顿两两吸引。`cosmosWorldCreate` 的最后一个参数是软化长度的平方（这里 `(5e9)²`），避免近距离接触时出现奇点。
+2. **双星轨道**：等质量 1 M☉、间距 `d = 0.2 AU`、圆轨道。两颗各绕共同质心 `d/2`，速度 `v = sqrt(G·M/(2d)) = 47.1 km/s`，周期 ≈ 23 天。
+3. **P 型（circumbinary）行星**：放在 `1 AU`，也就是 5 倍双星间距之外（稳定区通常要 ≥ 2.5–3 倍），速度按"一颗 2 M☉ 恒星"算：`v = sqrt(2GM/r) = 42.1 km/s`。
+4. **弹弓要瞄准恒星的将来位置**：恒星在动，直着瞄当前位置只会打空。圆轨道上 `θ = v·t/r`，瞄 `t` 之后的落点，再加一个**瞄准偏置**（impact parameter）——偏置就是弹弓的"擦过距离"。
+5. **能量从哪来**：探测器 1000 kg，恒星 2e30 kg，差 27 个数量级，所以恒星几乎不变速，探测器却拿到了恒星轨道运动的一部分能量（实测 +27%）。
+
+```java
+final double G = 6.6743e-11, M_SUN = 1.98892e30, AU = 1.495978707e11;
+
+double d = 0.2 * AU, r = d / 2.0;
+double vStar = Math.sqrt(G * M_SUN / (2.0 * d));          // 47.1 km/s
+
+long world = cosmosWorldCreate(10.0, 8, 1, 2 /* Yoshida4 */, 1, (5.0e9) * (5.0e9));
+long starA = cosmosWorldInsertBody(world, cosmosSatelliteBuilder(
+        M_SUN, -r, 0, 0, 0, -vStar, 0, 7.0e8));
+long starB = cosmosWorldInsertBody(world, cosmosSatelliteBuilder(
+        M_SUN,  r, 0, 0, 0,  vStar, 0, 7.0e8));
+cosmosWorldAddNBody(world, starA, M_SUN);                  // 两两吸引，缺一颗就不是双星
+cosmosWorldAddNBody(world, starB, M_SUN);
+
+// P 型行星：1 AU，绕质心当"一颗 2 M☉ 恒星"
+double rp = 1.0 * AU, vp = Math.sqrt(G * 2.0 * M_SUN / rp);
+long planet = cosmosWorldInsertBody(world, cosmosSatelliteBuilder(
+        3.0e24, rp, 0, 0, 0, vp, 0, 7.0e7));
+
+// 弹弓：瞄 starB 在 tEnc 之后的位置，再加 4e9 m 的瞄准偏置
+double tEnc = 2.0e5;                                       // 约 2.3 天
+double theta = vStar * tEnc / r;                           // 恒星转过的角度
+double bx = r * Math.cos(theta), by = r * Math.sin(theta);
+double sx = bx + 3.0e10, sy = by - 3.0e10;                 // 出发点
+double ax = bx + 4.0e9,  ay = by + 4.0e9;                  // 瞄准点
+long probe = cosmosWorldInsertBody(world, cosmosSatelliteBuilder(
+        1000.0, sx, sy, 0, (ax - sx) / tEnc, (ay - sy) / tEnc, 0, 10.0));
+
+try (Arena arena = Arena.ofConfined()) {
+    MemorySegment v = arena.allocate(24), p = arena.allocate(24);
+    cosmosBodyLinvelOut(world, probe, v.address());
+    double v0 = Math.hypot(v.get(ValueLayout.JAVA_DOUBLE, 0), v.get(ValueLayout.JAVA_DOUBLE, 8));
+
+    for (int s = 0; s < 20000; s++) {                      // 2e5 s，一次 10 s
+        if (cosmosWorldStep(world, 10.0) < 0) break;
+    }
+
+    cosmosBodyLinvelOut(world, probe, v.address());
+    double v1 = Math.hypot(v.get(ValueLayout.JAVA_DOUBLE, 0), v.get(ValueLayout.JAVA_DOUBLE, 8));
+
+    cosmosBodyTranslationOut(world, starA, p.address());
+    double ax2 = p.get(ValueLayout.JAVA_DOUBLE, 0), ay2 = p.get(ValueLayout.JAVA_DOUBLE, 8);
+    cosmosBodyTranslationOut(world, starB, p.address());
+    double bx2 = p.get(ValueLayout.JAVA_DOUBLE, 0), by2 = p.get(ValueLayout.JAVA_DOUBLE, 8);
+
+    System.out.printf("探测器 %.1f → %.1f km/s（%+.1f%%）%n",
+            v0 / 1e3, v1 / 1e3, (v1 / v0 - 1.0) * 100.0);
+    System.out.printf("双星间距 %.4f AU（初始 %.4f AU）%n",
+            Math.hypot(bx2 - ax2, by2 - ay2) / AU, d / AU);
+}
+cosmosWorldDestroy(world);
+```
+
+实测（也是仓库里那条测试的断言）：探测器从 **214 km/s 提到 271 km/s（+27%）**，双星间距保持在 0.2 AU ± 0.8%，circumbinary 行星的轨道半径漂移 < 5%，四体总动量守恒到 `1e-6` 以内。
+
+**把它变成实验**：把瞄准偏置从 `4e9` 分别改成 `1e9` / `1e10`，看偏置越小增益越大、但姿态越难；把 `cosmosWorldCreate` 的最后一个参数（软化）从 `(5e9)²` 降到 `(1e9)²`，看近距离掠过的精度变化；或者给探测器加一个初速反向的兄弟，验证"迎着恒星来会减速、跟着恒星走会加速"。
+
+### 示范四：三体恒星系统（层级三体 + 弹弓）
+
+要教的四件事：
+
+1. **层级三体怎么摆**：内双星（0.2 AU）+ 外层第三颗星（5 AU）。外层不是"绕内双星转"，而是整个系统绕**总质心**转：`v_rel = sqrt(G·3M/d_out)`，AB 对分到 `d_out/3`（质量 2M 的那一边），C 分到 `2·d_out/3`。这样初始总动量为零，系统不会整体漂走。
+2. **三颗都要登记**：`cosmosWorldAddNBody` 三发；少一颗，那颗就不参与两两吸引。
+3. **弹弓第二次用**：外层星速度只有 ~15 km/s，`t` 之后几乎没动，瞄它的位置 + 偏置即可，射线一样的直线瞄准就够用。
+4. **为什么层级能稳**：内外周期比远大于 1（这里约 90:1），所以内双星在外星潮汐下能被当成"一个 2 M☉ 点"——这正是 P 型行星能存在的理由。
+
+```java
+final double G = 6.6743e-11, M_SUN = 1.98892e30, AU = 1.495978707e11;
+
+// 内双星：0.2 AU，1 M☉ + 1 M☉
+double dIn = 0.2 * AU, rIn = dIn / 2.0;
+double vIn = Math.sqrt(G * M_SUN / (2.0 * dIn));
+
+// 外层：第三颗 1 M☉ 在 5 AU；整套系统绕总质心，初始总动量为零
+double dOut = 5.0 * AU, mTot = 3.0 * M_SUN;
+double vRel = Math.sqrt(G * mTot / dOut);
+double vAB = vRel * (M_SUN / mTot);            // AB 对（2M）走慢一点
+double vC  = vRel * (2.0 * M_SUN / mTot);
+double ab0 = -dOut * (M_SUN / mTot);           // AB 质心的位置
+double c0  =  dOut * (2.0 * M_SUN / mTot);     // C 的位置
+
+long world = cosmosWorldCreate(10.0, 8, 1, 2 /* Yoshida4 */, 1, (5.0e9) * (5.0e9));
+long starA = cosmosWorldInsertBody(world, cosmosSatelliteBuilder(
+        M_SUN, ab0 - rIn, 0, 0, 0, vAB - vIn, 0, 7.0e8));
+long starB = cosmosWorldInsertBody(world, cosmosSatelliteBuilder(
+        M_SUN, ab0 + rIn, 0, 0, 0, vAB + vIn, 0, 7.0e8));
+long starC = cosmosWorldInsertBody(world, cosmosSatelliteBuilder(
+        M_SUN, c0, 0, 0, 0, vC, 0, 7.0e8));
+cosmosWorldAddNBody(world, starA, M_SUN);
+cosmosWorldAddNBody(world, starB, M_SUN);
+cosmosWorldAddNBody(world, starC, M_SUN);       // 少这一发，第三颗星就成了摆设
+
+// 弹弓：外层星慢，瞄 1.6e5 s 后的位置 + 3.5e9 m 偏置
+double tEnc = 1.6e5;
+double cx = c0, cy = vC * tEnc;
+double sx = cx + 3.0e10, sy = cy - 3.0e10;
+double ax = cx + 3.5e9,  ay = cy + 3.5e9;
+long probe = cosmosWorldInsertBody(world, cosmosSatelliteBuilder(
+        1000.0, sx, sy, 0, (ax - sx) / tEnc, (ay - sy) / tEnc, 0, 10.0));
+
+for (int s = 0; s < 16000; s++) {
+    if (cosmosWorldStep(world, 10.0) < 0) break;
+}
+cosmosWorldDestroy(world);
+```
+
+实测：内双星间距与 AB–C 距离都在 5% 内保持，探测器速度在一次掠过之后变化超过 3%。
+
+**把它变成实验**：把外层从 5 AU 缩到 1.5 AU，看层级还稳不稳（内外周期比降到 ~10:1，内双星开始被撕）;让探测器先掠外层星、再掠内双星，做**连环弹弓**（经典"引力弹弓接力"）;或者把三颗星质量改成 2:1:0.5，看质心怎么偏。
 
 ## 实战项目：尘埃云光谱台
 
