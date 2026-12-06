@@ -31,15 +31,7 @@ pub const BOLTZMANN: f64 = crate::constants::K_B;
 // Helpers
 // ---------------------------------------------------------------------------
 
-fn write_out<T: Copy>(out: *mut T, value: T) -> Bool {
-    let Some(out) = (unsafe { out.as_mut() }) else {
-        set_error(ERR_NULL_POINTER, "output pointer is null");
-        return Bool::FALSE;
-    };
-    *out = value;
-    clear_error();
-    Bool::TRUE
-}
+use crate::math::write_out;
 
 fn pic_particle_valid(p: &PicParticle) -> bool {
     p.x.is_finite()

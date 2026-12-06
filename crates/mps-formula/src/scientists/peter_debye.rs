@@ -32,9 +32,7 @@ pub const SCIENTIST: ScientistRecord = ScientistRecord {
 /// Formulas attributed to this scientist (kept here as `pub use` forwards or as the
 /// single implementation when no topical module owns the law yet).
 pub mod formulas {
-    fn finite_5(a: f64, b: f64, c: f64, d: f64, e: f64) -> bool {
-        a.is_finite() && b.is_finite() && c.is_finite() && d.is_finite() && e.is_finite()
-    }
+    use crate::math::finite_5;
 
     /// Debye heat capacity: C_V = 9Nk_B (T/θ_D)³ ∫₀^{θ_D/T} x⁴ eˣ/(eˣ-1)² dx
     /// Simplified low-T limit: C_V ≈ 12π⁴/5 Nk_B (T/θ_D)³

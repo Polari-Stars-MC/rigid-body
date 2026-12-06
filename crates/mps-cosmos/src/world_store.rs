@@ -78,8 +78,9 @@ use std::io::{Error, ErrorKind, Result};
 use std::path::{Path, PathBuf};
 
 use crate::domain_store::{
-    get_f64, get_i128, get_quat, get_str, get_varint, put_f64, put_i128, put_quat, put_str,
-    put_varint, unzigzag_i64, zigzag_i64,
+    body_type_code, body_type_from, fnv1a64, get_f64, get_i128, get_quat, get_str, get_varint,
+    put_f64, put_i128, put_quat, put_str, put_varint, put_vec3, unzigzag_i64, write_atomically,
+    zigzag_i64,
 };
 
 /// World snapshot magic number (written little-endian as `MPSW`).
@@ -594,59 +595,6 @@ impl WorldStore {
 }
 
 /// Atomic write: a `.tmp` file in the same directory + `rename`.
-fn write_atomically(path: &Path, bytes: &[u8]) -> Result<()> {
-    if let Some(dir) = path.parent()
-        && !dir.as_os_str().is_empty()
-    {
-        fs::create_dir_all(dir)?;
-    }
-    let mut tmp_name = path
-        .file_name()
-        .map(|n| n.to_os_string())
-        .unwrap_or_default();
-    tmp_name.push(".tmp");
-    let tmp = path.with_file_name(tmp_name);
-    fs::write(&tmp, bytes)?;
-    fs::rename(&tmp, path).inspect_err(|_| {
-        let _ = fs::remove_file(&tmp);
-    })
-}
-
-fn fnv1a64(bytes: &[u8]) -> u64 {
-    let mut hash = 0xcbf2_9ce4_8422_2325u64;
-    for b in bytes {
-        hash ^= *b as u64;
-        hash = hash.wrapping_mul(0x0000_0100_0000_01B3);
-    }
-    hash
-}
-
-fn body_type_code(t: RigidBodyType) -> u8 {
-    match t {
-        RigidBodyType::Dynamic => 0,
-        RigidBodyType::Fixed => 1,
-        RigidBodyType::KinematicVelocityBased => 2,
-        RigidBodyType::KinematicPositionBased => 3,
-        RigidBodyType::SoftFrame => 4,
-    }
-}
-
-fn body_type_from(code: u8) -> Option<RigidBodyType> {
-    Some(match code {
-        0 => RigidBodyType::Dynamic,
-        1 => RigidBodyType::Fixed,
-        2 => RigidBodyType::KinematicVelocityBased,
-        3 => RigidBodyType::KinematicPositionBased,
-        4 => RigidBodyType::SoftFrame,
-        _ => return None,
-    })
-}
-
-fn put_vec3(out: &mut Vec<u8>, v: Vector) {
-    put_f64(out, v.x);
-    put_f64(out, v.y);
-    put_f64(out, v.z);
-}
 
 /// Encode a world archive.
 ///

@@ -491,7 +491,7 @@ impl DomainStore {
 /// Atomic write: write a `.tmp` file in the same directory first, then `rename`.
 ///
 /// A mid-way failure leaves no half-written archive - half an archive is worse than none, because it looks like a valid **old** state.
-fn write_atomically(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> Result<()> {
     if let Some(dir) = path.parent()
         && !dir.as_os_str().is_empty()
     {
@@ -568,7 +568,7 @@ pub(crate) fn get_f64(input: &[u8], pos: &mut usize) -> Option<f64> {
     Some(f64::from_le_bytes(buf))
 }
 
-fn put_vec3(out: &mut Vec<u8>, v: Vector) {
+pub(crate) fn put_vec3(out: &mut Vec<u8>, v: Vector) {
     put_f64(out, v.x);
     put_f64(out, v.y);
     put_f64(out, v.z);
@@ -699,7 +699,7 @@ pub(crate) fn get_str(input: &[u8], pos: &mut usize) -> Option<String> {
     Some(s)
 }
 
-fn body_type_code(t: RigidBodyType) -> u8 {
+pub(crate) fn body_type_code(t: RigidBodyType) -> u8 {
     match t {
         RigidBodyType::Dynamic => 0,
         RigidBodyType::Fixed => 1,
@@ -709,7 +709,7 @@ fn body_type_code(t: RigidBodyType) -> u8 {
     }
 }
 
-fn body_type_from(code: u8) -> Option<RigidBodyType> {
+pub(crate) fn body_type_from(code: u8) -> Option<RigidBodyType> {
     Some(match code {
         0 => RigidBodyType::Dynamic,
         1 => RigidBodyType::Fixed,
@@ -721,7 +721,7 @@ fn body_type_from(code: u8) -> Option<RigidBodyType> {
 }
 
 /// FNV-1a 64: **corruption detection** only, not a cryptographic check (catches truncation and bit flips, not tampering).
-fn fnv1a64(bytes: &[u8]) -> u64 {
+pub(crate) fn fnv1a64(bytes: &[u8]) -> u64 {
     let mut hash = 0xcbf2_9ce4_8422_2325u64;
     for b in bytes {
         hash ^= *b as u64;

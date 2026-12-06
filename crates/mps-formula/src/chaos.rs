@@ -26,15 +26,7 @@ const DIST_EPSILON: f64 = 1.0e-16;
 // Helpers
 // ---------------------------------------------------------------------------
 
-fn write_out<T: Copy>(out: *mut T, value: T) -> Bool {
-    let Some(out) = (unsafe { out.as_mut() }) else {
-        set_error(ERR_NULL_POINTER, "output pointer is null");
-        return Bool::FALSE;
-    };
-    *out = value;
-    clear_error();
-    Bool::TRUE
-}
+use crate::math::write_out;
 
 // ===========================================================================
 // A. Lorenz attractor

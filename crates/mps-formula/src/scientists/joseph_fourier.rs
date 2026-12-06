@@ -23,12 +23,7 @@ pub const SCIENTIST: ScientistRecord = ScientistRecord {
 /// single implementation when no topical module owns the law yet).
 pub mod formulas {
     pub const C: f64 = crate::constants::C;
-    fn finite_4(a: f64, b: f64, c: f64, d: f64) -> bool {
-        a.is_finite() && b.is_finite() && c.is_finite() && d.is_finite()
-    }
-    fn finite_5(a: f64, b: f64, c: f64, d: f64, e: f64) -> bool {
-        a.is_finite() && b.is_finite() && c.is_finite() && d.is_finite() && e.is_finite()
-    }
+    use crate::math::{finite_4, finite_5};
 
     /// Newton's law of cooling: Q = h * A * (T_surface - T_fluid)
     pub fn convective_heat_flux(h: f64, area: f64, t_surface: f64, t_fluid: f64) -> Option<f64> {

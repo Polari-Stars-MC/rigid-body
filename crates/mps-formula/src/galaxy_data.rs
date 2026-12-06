@@ -40,7 +40,7 @@
 //! [a59]: ../../../devlog/CHANGE_LOG.md
 
 /// Light year (m), IAU definition `c × Julian year`, **exact**.
-pub const LIGHT_YEAR_METERS: f64 = 9_460_730_472_580_800.0;
+pub const LIGHT_YEAR_METERS: f64 = crate::constants::LY;
 
 /// Star-domain edge exponent (`2^53 m ≈ 0.952 light years`, matching the `cosmos` default).
 pub const SECTOR_EDGE_EXP: u32 = 53;

@@ -22,23 +22,7 @@ pub const SCIENTIST: ScientistRecord = ScientistRecord {
 /// Formulas attributed to this scientist (kept here as `pub use` forwards or as the
 /// single implementation when no topical module owns the law yet).
 pub mod formulas {
-    fn finite_3(a: f64, b: f64, c: f64) -> bool {
-        a.is_finite() && b.is_finite() && c.is_finite()
-    }
-    fn finite_4(a: f64, b: f64, c: f64, d: f64) -> bool {
-        a.is_finite() && b.is_finite() && c.is_finite() && d.is_finite()
-    }
-    fn finite_5(a: f64, b: f64, c: f64, d: f64, e: f64) -> bool {
-        a.is_finite() && b.is_finite() && c.is_finite() && d.is_finite() && e.is_finite()
-    }
-    fn finite_6(a: f64, b: f64, c: f64, d: f64, e: f64, f: f64) -> bool {
-        a.is_finite()
-            && b.is_finite()
-            && c.is_finite()
-            && d.is_finite()
-            && e.is_finite()
-            && f.is_finite()
-    }
+    use crate::math::{finite_3, finite_4, finite_5, finite_6};
 
     /// Active sonar equation: SL - 2·TL + TS = NL - DI + DT
     /// Returns the received echo level (dB).

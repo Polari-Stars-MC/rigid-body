@@ -69,7 +69,7 @@ use crate::spaceflight::kepler::elements_to_state;
 pub const AU_METERS: f64 = crate::constants::AU;
 
 /// Light year (m), IAU definition `c × Julian year`, **exact**.
-pub const LIGHT_YEAR_METERS: f64 = 9_460_730_472_580_800.0;
+pub const LIGHT_YEAR_METERS: f64 = crate::constants::LY;
 
 /// Julian day of the J2000.0 epoch (2000-01-01 12:00 TT). The reference time of the orbital elements.
 pub const J2000_JULIAN_DAY: f64 = 2_451_545.0;

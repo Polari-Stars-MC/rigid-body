@@ -4,9 +4,7 @@
 //! All functions are FFI-exported with C-compatible types, following the
 //! error-handling conventions of the mps_rigid_body physics engine.
 
-use crate::error::{
-    ERR_INVALID_ARGUMENT, ERR_NULL_POINTER, ERR_UNSUPPORTED, clear_error, ffi_guard, set_error,
-};
+use crate::error::{ERR_INVALID_ARGUMENT, ERR_UNSUPPORTED, clear_error, ffi_guard, set_error};
 use crate::ffi::{
     Bool, GravitationalTimeDilation, LengthContraction, LorentzBoost, LorentzTransformedFrame,
     RelativisticParticle, SchwarzschildMetric, Vec3, vec3_finite, vec3_from_rapier, vec3_to_rapier,
@@ -17,15 +15,7 @@ use crate::math::{EPS_GENERAL as EPSILON, finite_non_negative, finite_positive};
 
 pub const SPEED_OF_LIGHT: f64 = crate::constants::C;
 
-fn write_out<T: Copy>(out: *mut T, value: T) -> Bool {
-    let Some(out) = (unsafe { out.as_mut() }) else {
-        set_error(ERR_NULL_POINTER, "output pointer is null");
-        return Bool::FALSE;
-    };
-    *out = value;
-    clear_error();
-    Bool::TRUE
-}
+use crate::math::write_out;
 
 // ---------------------------------------------------------------------------
 // A. Lorentz factor and kinematics

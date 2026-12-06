@@ -23,12 +23,7 @@ pub const SCIENTIST: ScientistRecord = ScientistRecord {
 /// single implementation when no topical module owns the law yet).
 pub mod formulas {
     pub const G: f64 = crate::constants::G;
-    fn finite_4(a: f64, b: f64, c: f64, d: f64) -> bool {
-        a.is_finite() && b.is_finite() && c.is_finite() && d.is_finite()
-    }
-    fn finite_5(a: f64, b: f64, c: f64, d: f64, e: f64) -> bool {
-        a.is_finite() && b.is_finite() && c.is_finite() && d.is_finite() && e.is_finite()
-    }
+    use crate::math::{finite_4, finite_5};
 
     /// Ideal gas law: PV = nRT. Returns pressure (Pa).
     pub fn ideal_gas_pressure(volume: f64, moles: f64, temperature: f64) -> Option<f64> {

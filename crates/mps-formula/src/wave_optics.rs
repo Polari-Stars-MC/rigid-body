@@ -27,15 +27,7 @@ const TWO_PI: f64 = 2.0 * PI;
 // Helpers
 // ---------------------------------------------------------------------------
 
-fn write_out<T: Copy>(out: *mut T, value: T) -> Bool {
-    let Some(out) = (unsafe { out.as_mut() }) else {
-        set_error(ERR_NULL_POINTER, "output pointer is null");
-        return Bool::FALSE;
-    };
-    *out = value;
-    clear_error();
-    Bool::TRUE
-}
+use crate::math::write_out;
 
 fn complex_from_polar(amplitude: f64, phase: f64) -> ComplexAmplitude {
     let real = amplitude * phase.cos();

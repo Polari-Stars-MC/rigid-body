@@ -30,15 +30,7 @@ const HELIUM_SCATTERING_LENGTH: f64 = 2.2e-10;
 // Helpers
 // ---------------------------------------------------------------------------
 
-fn write_out<T: Copy>(out: *mut T, value: T) -> Bool {
-    let Some(out) = (unsafe { out.as_mut() }) else {
-        set_error(ERR_NULL_POINTER, "output pointer is null");
-        return Bool::FALSE;
-    };
-    *out = value;
-    clear_error();
-    Bool::TRUE
-}
+use crate::math::write_out;
 
 fn vec3_length_sq(v: Vec3) -> f64 {
     v.x * v.x + v.y * v.y + v.z * v.z

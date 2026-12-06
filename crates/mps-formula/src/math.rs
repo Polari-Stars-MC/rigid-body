@@ -339,12 +339,40 @@ pub fn finite_non_negative(value: f64) -> bool {
 
 /// Returns true when every scalar in `values` is finite.
 ///
-/// Replaces the per-module `finite_3` / `finite_4` / `finite_5` / `finite_6`
-/// copies — callers pass `&[a, b, c, d, e]` (or a `&[f64; N]` array directly,
-/// which coerces to a slice).  Allocates nothing.
+/// Dynamic-arity form of `finite_2` .. `finite_7` below: callers pass
+/// `&[a, b, c, d, e]` (or a `&[f64; N]` array directly, which coerces to a
+/// slice). Allocates nothing.
 #[inline]
 pub fn finite_many(values: &[f64]) -> bool {
     values.iter().all(|v| v.is_finite())
+}
+
+/// Generate the fixed-arity finite guards `finite_2` .. `finite_7`.
+///
+/// The numeric modules (`thermodynamics`, and every `scientists::*::formulas`
+/// module) used to carry their own copies of `finite_3` / `finite_4` /
+/// `finite_5` / `finite_6`; a copy that dropped one term silently accepted a
+/// NaN argument, and no test could see the difference because every copy was
+/// private. They are generated here once, keeping the call sites unchanged.
+macro_rules! finite_arity {
+    ($($name:ident : $($arg:ident),+ ;)+) => {
+        $(
+            /// Returns true when every argument is finite.
+            #[inline]
+            pub(crate) fn $name($($arg: f64),+) -> bool {
+                true $(&& $arg.is_finite())+
+            }
+        )+
+    };
+}
+
+finite_arity! {
+    finite_2: a, b;
+    finite_3: a, b, c;
+    finite_4: a, b, c, d;
+    finite_5: a, b, c, d, e;
+    finite_6: a, b, c, d, e, f;
+    finite_7: a, b, c, d, e, f, g;
 }
 
 /// Returns true when all three components of `v` are finite.

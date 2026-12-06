@@ -713,13 +713,7 @@ pub fn entropy_change_constant_pressure(moles: f64, cp: f64, t1: f64, t2: f64) -
     Some(moles * cp * (t2 / t1).ln())
 }
 
-fn finite_4(a: f64, b: f64, c: f64, d: f64) -> bool {
-    a.is_finite() && b.is_finite() && c.is_finite() && d.is_finite()
-}
-
-fn finite_5(a: f64, b: f64, c: f64, d: f64, e: f64) -> bool {
-    a.is_finite() && b.is_finite() && c.is_finite() && d.is_finite() && e.is_finite()
-}
+use crate::math::{finite_4, finite_5};
 
 // ---------------------------------------------------------------------------
 // Van der Waals equation of state

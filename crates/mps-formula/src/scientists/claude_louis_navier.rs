@@ -23,9 +23,7 @@ pub const SCIENTIST: ScientistRecord = ScientistRecord {
 /// single implementation when no topical module owns the law yet).
 pub mod formulas {
 
-    fn finite_5(a: f64, b: f64, c: f64, d: f64, e: f64) -> bool {
-        a.is_finite() && b.is_finite() && c.is_finite() && d.is_finite() && e.is_finite()
-    }
+    use crate::math::finite_5;
 
     /// KH instability growth rate for two inviscid fluids with velocity shear.
     pub fn kelvin_helmholtz_growth_rate(

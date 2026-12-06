@@ -23,9 +23,7 @@ pub const SCIENTIST: ScientistRecord = ScientistRecord {
 /// single implementation when no topical module owns the law yet).
 pub mod formulas {
 
-    fn finite_4(a: f64, b: f64, c: f64, d: f64) -> bool {
-        a.is_finite() && b.is_finite() && c.is_finite() && d.is_finite()
-    }
+    use crate::math::finite_4;
 
     /// Plasma beta: β = 2μ₀·n·k·T / B²
     pub fn plasma_beta(density: f64, temperature: f64, magnetic_field: f64) -> Option<f64> {

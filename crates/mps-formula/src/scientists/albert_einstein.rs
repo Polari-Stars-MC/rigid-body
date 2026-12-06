@@ -587,9 +587,7 @@ pub mod formulas {
         Some(hubble_constant * distance_mpc)
     }
 
-    fn finite_5(a: f64, b: f64, c: f64, d: f64, e: f64) -> bool {
-        a.is_finite() && b.is_finite() && c.is_finite() && d.is_finite() && e.is_finite()
-    }
+    use crate::math::finite_5;
 
     /// Einstein heat capacity: C_V = 3Nk_B (θ_E/T)² e^{θ_E/T} / (e^{θ_E/T} - 1)²
     pub fn einstein_heat_capacity(
