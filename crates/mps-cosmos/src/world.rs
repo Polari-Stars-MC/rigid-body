@@ -4715,7 +4715,7 @@ impl CosmosWorld {
                         {
                             let altitude = pos.length() - central.equatorial_radius;
                             let density =
-                                crate::perturbation::atmosphere_density_at(central, altitude);
+                                crate::perturbation::atmosphere_density_at_model(central, altitude);
                             if density > 0.0 {
                                 let atmosphere_vel = angular_velocity_of(central).cross3(pos);
                                 if let Some(f) = atmospheric_drag_force(

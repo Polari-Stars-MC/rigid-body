@@ -2198,8 +2198,265 @@ mod domain_ffi {
     }
 }
 
-/// Independent, unit-level physics ledger behind the launch-to-orbit story.
+/// The US Standard Atmosphere 1976 model of
+/// `mps_formula::spaceflight::perturbation` and the C entry that exposes it.
 ///
+/// The engine used to have exactly one atmosphere, the single exponential
+/// `rho = rho0*exp(-h/H0)`. That model is 3x too thick at 50 km, 17x too thick at
+/// 100 km and numerically dead above 300 km (7.4e-11 kg/m^3 at 200 km), so the
+/// maximum-dynamic-pressure drag loss was over-estimated and orbital drag was
+/// simply absent. The terrestrial profile is now the real standard atmosphere;
+/// these two tests pin it against the values the standard publishes, pin the
+/// qualitative contract (monotone, finite, non-negative, domain rejections), and
+/// pin the C export to the Rust function bit for bit.
+///
+/// The exponential model itself is *not* removed - it is still the model for
+/// every non-terrestrial body - and it is still pinned, but as a function, in
+/// `launch_ledger::exponential_atmosphere_matches_its_scale_height_and_stays_physical`.
+#[cfg(test)]
+mod standard_atmosphere {
+    use mps_core::rapier::error::{
+        ERR_INVALID_ARGUMENT, ERR_NULL_POINTER, ERR_OK, clear_error, last_error_code,
+    };
+    use mps_core::rapier::ffi::Bool;
+    use mps_core::rapier::spaceflight::space_standard_atmosphere_density;
+    use mps_formula::spaceflight::perturbation::standard_atmosphere_density;
+
+    /// Earth radius the US76 barometric layers are defined on (m). Needed here
+    /// because of the altitude convention, see [`PUBLISHED_LAYER_BASES`].
+    const R0: f64 = 6_356_766.0;
+
+    /// The US76 **analytic layer bases**, `(geopotential altitude km, published
+    /// density kg/m^3, tolerance)`.
+    ///
+    /// The standard defines its eight layers on *geopotential* altitude `H`, and
+    /// the densities it publishes for the bases 0/11/20/32/47/51/71 km are the
+    /// barometric values at exactly those `H`. The engine's function consumes
+    /// *geometric* altitude, so each base has to be converted with the same
+    /// `h = R0*H/(R0-H)` the model uses before comparing (11 km -> 11 019 m,
+    /// 71 km -> 71 802 m). Comparing the published numbers against the raw
+    /// geometric altitude instead is a **convention** error worth 0.24 % at
+    /// 11 km and 12 % at 71 km (both printed below), which is not a model error
+    /// and must not be mistaken for one.
+    const PUBLISHED_LAYER_BASES: [(f64, f64, f64); 7] = [
+        (0.0, 1.225_0, 0.01),
+        (11.0, 0.363_92, 0.01),
+        (20.0, 0.088_035, 0.01),
+        (32.0, 0.013_225, 0.01),
+        (47.0, 1.4275e-3, 0.01),
+        (51.0, 8.6169e-4, 0.01),
+        (71.0, 6.4211e-5, 0.01),
+    ];
+
+    /// The US76 **tabulated upper region**, `(geometric altitude km, published
+    /// density kg/m^3, tolerance)`, which the standard publishes against
+    /// geometric altitude already.
+    ///
+    /// A 5 % band is what log-linear interpolation between the 10-100 km spaced
+    /// table entries can honestly hold; the tabulated points themselves come back
+    /// to better than 0.005 % (the 86 km point deviates by 0.0027 %, the seam
+    /// anchor of `standard_atmosphere_density`).
+    const PUBLISHED_UPPER_TABLE: [(f64, f64, f64); 5] = [
+        (86.0, 6.958e-6, 0.01),
+        (100.0, 5.604e-7, 0.05),
+        (200.0, 2.541e-10, 0.05),
+        (400.0, 4.628e-12, 0.05),
+        (1_000.0, 3.561e-15, 0.05),
+    ];
+
+    /// Geometric altitude (km) at a given geopotential altitude (km): the
+    /// conversion `h = R0*H/(R0 - H)` the model itself performs.
+    fn geometric_km(geopotential_km: f64) -> f64 {
+        let h = geopotential_km * 1_000.0;
+        R0 * h / (R0 - h) / 1_000.0
+    }
+
+    /// Relative error against `want`, floored so a zero reference cannot turn
+    /// the ratio into a NaN.
+    fn rel(got: f64, want: f64) -> f64 {
+        (got - want).abs() / want.abs().max(1.0e-30)
+    }
+
+    #[test]
+    fn standard_atmosphere_matches_the_published_table() {
+        let mut previous = f64::INFINITY;
+        // Layer bases: published per geopotential altitude, sampled at the
+        // geometric altitude the model's own conversion maps them to.
+        for (geopotential_km, published, tolerance) in PUBLISHED_LAYER_BASES {
+            let altitude_km = geometric_km(geopotential_km);
+            let altitude = altitude_km * 1_000.0;
+            let density =
+                standard_atmosphere_density(altitude).expect("a valid standard-atmosphere input");
+            let error = rel(density, published);
+            println!(
+                "[us76] H' = {geopotential_km:>6.1} km (h = {altitude_km:>7.1} km geometric): rho \
+                 = {density:.9e} kg/m3, published {published:.9e} kg/m3 (error {:.4} %)",
+                error * 100.0
+            );
+            assert!(
+                error < tolerance,
+                "{geopotential_km} km geopotential ({altitude_km:.1} km geometric): density \
+                 {density:.9e} kg/m3 is off the published {published:.9e} kg/m3 by {:.4} % (limit \
+                 {:.1} %)",
+                error * 100.0,
+                tolerance * 100.0
+            );
+            assert!(
+                density < previous,
+                "{geopotential_km} km: density {density:.9e} did not decrease (previous \
+                 {previous:.9e})"
+            );
+            previous = density;
+
+            // What the convention would cost if it were ignored: the published
+            // value read against the raw geometric altitude of the same number.
+            let naive = rel(
+                standard_atmosphere_density(geopotential_km * 1_000.0).expect("in range"),
+                published,
+            );
+            println!(
+                "[us76]   same value against the raw geometric {geopotential_km:>5.1} km: \
+                 {:.4} % (altitude convention, not a model error)",
+                naive * 100.0
+            );
+        }
+        // Upper region: the standard tabulates these against geometric altitude.
+        for (altitude_km, published, tolerance) in PUBLISHED_UPPER_TABLE {
+            let altitude = altitude_km * 1_000.0;
+            let density =
+                standard_atmosphere_density(altitude).expect("a valid standard-atmosphere input");
+            let error = rel(density, published);
+            println!(
+                "[us76] h = {altitude_km:>7.1} km: rho = {density:.9e} kg/m3, published \
+                 {published:.9e} kg/m3 (error {:.4} %)",
+                error * 100.0
+            );
+            assert!(
+                error < tolerance,
+                "{altitude_km} km: density {density:.9e} kg/m3 is off the published \
+                 {published:.9e} kg/m3 by {:.4} % (limit {:.1} %)",
+                error * 100.0,
+                tolerance * 100.0
+            );
+            assert!(
+                density < previous,
+                "{altitude_km} km: density {density:.9e} did not decrease (previous {previous:.9e})"
+            );
+            previous = density;
+        }
+
+        // The old exponential, for the record: the whole point of the change.
+        let exponential = |altitude: f64| 1.225 * (-altitude / 8_500.0).exp();
+        for km in [0.0_f64, 50.0, 100.0, 200.0] {
+            println!(
+                "[us76] h = {km:>5.0} km: exponential {:.9e} kg/m3 -> standard {:.9e} kg/m3",
+                exponential(km * 1_000.0),
+                standard_atmosphere_density(km * 1_000.0).expect("valid")
+            );
+        }
+    }
+
+    #[test]
+    fn standard_atmosphere_is_monotone_and_finite() {
+        // 20 000 samples over [-5 km, 2000 km], i.e. 100 m apart: dense enough
+        // that a step or a seam in the profile cannot hide between samples.
+        const SAMPLES: usize = 20_000;
+        let floor = -5_000.0;
+        let ceiling = 2_000_000.0;
+        let mut previous = f64::INFINITY;
+        let mut lowest = f64::INFINITY;
+        for index in 0..SAMPLES {
+            let fraction = index as f64 / (SAMPLES - 1) as f64;
+            let altitude = floor + (ceiling - floor) * fraction;
+            let density = standard_atmosphere_density(altitude)
+                .unwrap_or_else(|| panic!("{altitude} m must be a valid input"));
+            assert!(
+                density.is_finite() && density >= 0.0,
+                "{altitude} m: density {density:e} is not physical"
+            );
+            assert!(
+                density <= previous,
+                "{altitude} m: density {density:e} rose above the density below it ({previous:e})"
+            );
+            previous = density;
+            lowest = lowest.min(density);
+        }
+        println!(
+            "[us76] 20 000 samples over [-5 km, 2000 km]: monotone non-increasing, all finite, \
+             lowest density {lowest:e} kg/m3"
+        );
+        // The profile must actually span the standard's range, not sit at zero.
+        assert!(
+            lowest > 0.0 && lowest < 1.0e-18,
+            "the ceiling density {lowest:e} kg/m3 must stay positive and tiny"
+        );
+        assert!(
+            standard_atmosphere_density(0.0).expect("sea level") > 1.0,
+            "sea-level density must be ~1.225 kg/m3"
+        );
+
+        // Domain rejections: non-finite input and the sub -5 km range.
+        for altitude in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -5_000.1, -1.0e6] {
+            assert!(
+                standard_atmosphere_density(altitude).is_none(),
+                "{altitude} m must be rejected"
+            );
+        }
+        assert!(
+            standard_atmosphere_density(-5_000.0).is_some(),
+            "the documented floor itself must be accepted"
+        );
+
+        // The C entry must agree with the Rust function bit for bit.
+        clear_error();
+        let mut out = 0.0_f64;
+        assert_eq!(
+            space_standard_atmosphere_density(f64::NAN, &mut out),
+            Bool::FALSE,
+            "a NaN altitude must be rejected by the C entry"
+        );
+        assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+        assert_eq!(out, 0.0, "a rejected call must not write the output");
+        assert_eq!(
+            space_standard_atmosphere_density(-5_000.5, &mut out),
+            Bool::FALSE,
+            "an altitude below the model floor must be rejected by the C entry"
+        );
+        assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+        assert_eq!(
+            space_standard_atmosphere_density(0.0, std::ptr::null_mut()),
+            Bool::FALSE,
+            "a null output pointer must be rejected"
+        );
+        assert_eq!(last_error_code(), ERR_NULL_POINTER);
+
+        for index in 0..20 {
+            let altitude = -5_000.0 + 100_000.0 * index as f64;
+            let expected = standard_atmosphere_density(altitude).expect("valid altitude");
+            let mut out = f64::NAN;
+            assert_eq!(
+                space_standard_atmosphere_density(altitude, &mut out),
+                Bool::TRUE,
+                "{altitude} m must be accepted by the C entry"
+            );
+            assert_eq!(
+                last_error_code(),
+                ERR_OK,
+                "an accepted call must leave the error slot clean"
+            );
+            assert_eq!(
+                out.to_bits(),
+                expected.to_bits(),
+                "the C entry and the Rust function must agree bit for bit at {altitude} m"
+            );
+        }
+        println!(
+            "[us76] space_standard_atmosphere_density matches the Rust function on 20 altitudes"
+        );
+    }
+}
+
+/// Independent, unit-level physics ledger behind the launch-to-orbit story.
 /// The three-stage launch simulation (`cosmos::rocket`) reports its own numbers;
 /// the four tests below re-derive the same quantities from first principles
 /// instead of trusting that path — RK4 integration of the variable-mass point,
@@ -2217,6 +2474,11 @@ mod launch_ledger {
     /// The hand-integrators and the formula layer must agree on it, otherwise a
     /// comparison would drift for a reason unrelated to what is being pinned.
     const G0: f64 = 9.806_65;
+
+    /// Sea-level density of the US Standard Atmosphere 1976 (kg/m³): the value
+    /// the Earth row carries and the anchor the engine's standard profile is
+    /// scaled against.
+    const STANDARD_ATMOSPHERE_SEA_LEVEL: f64 = 1.225;
 
     /// Relative error against `want`, floored so a zero reference cannot turn
     /// the ratio into a NaN.
@@ -2401,23 +2663,37 @@ mod launch_ledger {
         }
     }
 
-    /// Pins the atmospheric model and the Earth data that feeds it.
+    /// Pins the exponential atmosphere model **in isolation**, and the Earth row
+    /// that feeds the engine's terrestrial path.
     ///
-    /// `atmospheric_density_scale_height` is a single-layer exponential,
-    /// `rho(h) = rho0*exp(-(h - h0)/H)`, so one scale height of altitude must
-    /// divide the density by exactly `e`; the Earth row must carry the standard
-    /// sea-level density (1.225 kg/m³, within a factor of two is the check) and a
-    /// non-zero scale height, otherwise `mps_cosmos::perturbation::
-    /// atmosphere_density_at` silently returns 0 and every drag number in the
-    /// simulation becomes a no-op. The last part asserts that the cosmos wrapper
-    /// is the same exact function of the same Earth data (bit for bit), so the
-    /// two layers cannot drift apart unnoticed.
+    /// `atmospheric_density_scale_height` is the single-layer exponential,
+    /// `rho(h) = rho0*exp(-(h - h0)/H)`, kept unchanged for every non-terrestrial
+    /// body, so one scale height of altitude must divide the density by exactly
+    /// `e`; the Earth row must carry the standard sea-level density
+    /// (1.225 kg/m³, within a factor of two is the check) and a non-zero scale
+    /// height, otherwise a body's density collapses to 0 and every drag number in
+    /// the simulation becomes a no-op.
+    ///
+    /// The engine's **Earth** path is no longer this function: Earth now goes
+    /// through the US Standard Atmosphere 1976 profile
+    /// (`standard_atmosphere_density`, pinned against the published table in
+    /// `super::standard_atmosphere`), so this test no longer claims the two
+    /// layers are the same function at Earth altitudes. It splits what used to be
+    /// one claim into the two it conflated: the exponential is checked against
+    /// itself (its own e-folding and monotonicity), the standard model against
+    /// the standard's sea-level density and monotonicity, and the cosmos wrappers
+    /// are checked to be *exactly* the model each altitude range is supposed to
+    /// use - `atmosphere_density_at` (exponential) bit for bit against the
+    /// formula layer, `atmosphere_density_at_model` (Earth) bit for bit against
+    /// the standard profile. No coverage was dropped.
     #[test]
     fn exponential_atmosphere_matches_its_scale_height_and_stays_physical() {
         use mps_formula::celestial_data::{
             CelestialBodyId, EARTH_SCALE_HEIGHT, EARTH_SURFACE_DENSITY, get_celestial_body,
         };
-        use mps_formula::spaceflight::perturbation::atmospheric_density_scale_height;
+        use mps_formula::spaceflight::perturbation::{
+            atmospheric_density_scale_height, standard_atmosphere_density,
+        };
 
         let earth = get_celestial_body(CelestialBodyId::Earth);
         // The Earth row must actually carry an atmosphere, or drag is dead code.
@@ -2440,7 +2716,7 @@ mod launch_ledger {
         };
 
         let sea_level = rho(0.0);
-        let standard_sea_level = 1.225;
+        let standard_sea_level = STANDARD_ATMOSPHERE_SEA_LEVEL;
         let sea_level_ratio = sea_level / standard_sea_level;
         assert!(
             (0.5..=2.0).contains(&sea_level_ratio),
@@ -2477,26 +2753,58 @@ mod launch_ledger {
             earth.surface_density, earth.scale_height
         );
         println!(
-            "[atmosphere] rho(0) = {sea_level:.12e} kg/m3 (ratio to 1.225 = \
+            "[atmosphere] exponential rho(0) = {sea_level:.12e} kg/m3 (ratio to 1.225 = \
              {sea_level_ratio:.9})"
         );
-        println!("[atmosphere] rho(one scale height) = {one_scale_height_above:.12e} kg/m3");
+        println!("[atmosphere] exponential rho(one scale height) = {one_scale_height_above:.12e}");
         println!(
             "[atmosphere] sea level / one scale height = {e_fold:.9} (e = {:.9})",
             std::f64::consts::E
         );
-        for km in [50.0_f64, 100.0, 200.0, 400.0, 1_000.0] {
+
+        // ── The other model: the US76 profile the engine now uses for Earth. ──
+        // Same row, same altitudes: the standard's own sea-level density is the
+        // row's `surface_density` to machine precision (1.225 kg/m³ is the US76
+        // sea-level value), which is what makes the scale factor in
+        // `atmosphere_density_at_model` exactly 1.0 for the shipped Earth data.
+        let us76_sea_level = standard_atmosphere_density(0.0).expect("sea level is in range");
+        assert!(
+            rel(us76_sea_level, earth.surface_density) < 1.0e-6,
+            "the US76 sea-level density {us76_sea_level:.12e} kg/m3 must be the Earth row's \
+             {} kg/m3 (101325 Pa / (287.053 * 288.15 K) lands 4.4e-7 below the rounded 1.225)",
+            earth.surface_density
+        );
+        let mut previous_standard = f64::INFINITY;
+        for km in 0..=1_000 {
+            let density = standard_atmosphere_density(km as f64 * 1_000.0).expect("in range");
+            assert!(
+                density.is_finite() && density >= 0.0,
+                "{km} km: standard density {density:e} is not physical"
+            );
+            assert!(
+                density < previous_standard,
+                "{km} km: standard density {density:e} did not decrease (previous \
+                 {previous_standard:e})"
+            );
+            previous_standard = density;
+        }
+        for km in [
+            0.0_f64, 11.0, 20.0, 32.0, 47.0, 71.0, 86.0, 100.0, 200.0, 400.0, 1_000.0,
+        ] {
+            let altitude = km * 1_000.0;
             println!(
-                "[atmosphere] rho({km:>6.0} km) = {:.9e} kg/m3",
-                rho(km * 1_000.0)
+                "[atmosphere] rho({km:>6.0} km): exponential {:.6e} -> US76 {:.6e} kg/m3",
+                rho(altitude),
+                standard_atmosphere_density(altitude).expect("in range")
             );
         }
 
-        // The cosmos wrapper must be this same function of this same row.
         #[cfg(feature = "cosmos")]
         {
-            use mps_cosmos::perturbation::atmosphere_density_at;
+            use mps_cosmos::perturbation::{atmosphere_density_at, atmosphere_density_at_model};
 
+            // The exponential path is still reachable and still this exact
+            // function of this exact row (bit for bit).
             assert_eq!(
                 atmosphere_density_at(earth, 0.0),
                 sea_level,
@@ -2507,14 +2815,27 @@ mod launch_ledger {
                 assert_eq!(
                     atmosphere_density_at(earth, altitude),
                     rho(altitude),
-                    "the two atmosphere layers disagree at {km} km"
+                    "the cosmos exponential wrapper disagrees at {km} km"
                 );
             }
-            // A body with no atmosphere must report zero, not a fake density.
+            // The engine path: Earth's density is the standard profile, unscaled
+            // because the row's sea-level density is the US76 one.
+            for km in [0.0_f64, 8.5, 50.0, 100.0, 200.0, 400.0, 1_000.0] {
+                let altitude = km * 1_000.0;
+                assert_eq!(
+                    atmosphere_density_at_model(earth, altitude),
+                    standard_atmosphere_density(altitude).expect("in range"),
+                    "Earth's model density disagrees with the US76 profile at {km} km"
+                );
+            }
+            // A body with no atmosphere must report zero from both paths, not a
+            // fake density.
             let moon = get_celestial_body(CelestialBodyId::Moon);
             assert_eq!(atmosphere_density_at(moon, 0.0), 0.0);
+            assert_eq!(atmosphere_density_at_model(moon, 0.0), 0.0);
             println!(
-                "[atmosphere] mps_cosmos::perturbation::atmosphere_density_at matches: 0..1000 km"
+                "[atmosphere] atmosphere_density_at == exponential and \
+                 atmosphere_density_at_model(Earth) == US76: 0..1000 km"
             );
         }
     }

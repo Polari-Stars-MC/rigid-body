@@ -55,7 +55,7 @@
 //! burnout and 257 t / 707 t = 0.363 at S-II burnout, i.e. the real drag loss is up
 //! to 3.6x what the ascent pays, and largest exactly where aerodynamic forces still
 //! matter. That bias is a *fraction of a loss that is itself small*: the whole drag
-//! loss of this ascent is 18.3 m/s, so a factor-3.6 understatement is worth ~48 m/s
+//! loss of this ascent is 15.3 m/s, so a factor-3.6 understatement is worth ~55 m/s
 //! and sits well inside the ledger tolerances below. The drag loss the test prints is
 //! the engine's own force (`perturbation::atmospheric_drag_force`, the exact function
 //! the stepper calls, with the same constant `m0`), so what it reports is what the
@@ -63,17 +63,30 @@
 //!
 //! # Atmosphere fidelity (state it loudly, do not fake it)
 //!
-//! The built-in Earth **does** carry an atmosphere: `surface_density = 1.225 kg/m³`
-//! and `scale_height = 8 500 m`, i.e. `rho(h) = 1.225*exp(-h/8500)`, referenced at
-//! altitude 0. That is a single-exponential model, so it is thin high up and *fat*
-//! low down: `rho(200 km) = 7.4e-11 kg/m³` (drag at insertion is 1e-4 m/s of Δv, so
-//! no assertion leans on it), while against a standard atmosphere the model is about
-//! 3.3x too dense at 50 km and 17x too dense at 100 km. **The max-Q drag loss is
-//! therefore over-estimated** (18.3 m/s here versus a few m/s of true loss), which is
-//! why the ledger assertion allows a documented margin instead of a tight equality on
-//! the drag term. The atmosphere is really there and really acting: the test asserts a
+//! The built-in Earth row carries `surface_density = 1.225 kg/m³` and
+//! `scale_height = 8 500 m`. Those two numbers are now the *anchor and the fallback*
+//! rather than the whole model: the engine's terrestrial path
+//! (`perturbation::atmosphere_density_at_model`) resolves Earth to the **US Standard
+//! Atmosphere 1976** (`mps_formula::spaceflight::standard_atmosphere_density`,
+//! scaled by `surface_density/1.225`, which is 1.0 for this row), and keeps the
+//! single exponential `1.225*exp(-h/8500)` only for non-terrestrial bodies. The
+//! change is what makes the numbers below physical: the exponential was **3.3x too
+//! thick at 50 km** (3.42e-3 vs 1.03e-3 kg/m³) and **17x too thick at 100 km**
+//! (9.52e-6 vs 5.60e-7 kg/m³) - i.e. it exaggerated max-Q and then died: 7.4e-11
+//! kg/m³ at 200 km against the standard's 2.54e-10, so orbital drag was
+//! unrepresentable in *both* directions. With US76 the ascent's drag loss fell from
+//! 18.3 to 15.3 m/s (the exponential was fatter above 20 km but *thinner* below
+//! 15 km, where the vehicle is at max-Q, so the two nearly cancel in the integral —
+//! the honest statement is "the profile changed a lot, the integrated loss less
+//! so"). The atmosphere is really there and really acting: the test asserts a
 //! positive drag loss, the ledger test pins `surface_density`/`scale_height`, and
 //! `jni/jni_rocket.rs` proves the drag switch changes a trajectory.
+//!
+//! Both perturbation paths the engine has must see that same density: the explicit
+//! integrator (which flies this ascent) calls it from `integrator.rs`, the
+//! `RapierForce` injection path from `world.rs`, and
+//! `cosmos::perturbation::both_integration_paths_see_the_same_drag_density` fails if
+//! one is switched without the other.
 //!
 //! # Guidance
 //!
@@ -105,15 +118,24 @@
 //!
 //! # What the ascent measures (the numbers the README quotes)
 //!
+//! Measured with the US Standard Atmosphere 1976 on Earth (the exponential figure
+//! in brackets is what the same code produced before the model upgrade, for the
+//! re-baselining diff):
+//!
 //! ```text
-//! S-IC   burns 160.730 s, delivers 3281.189 m/s, gravity loss  496.268, drag 17.668
-//! S-II   burns 371.574 s, delivers 4177.955 m/s, gravity loss  407.862, drag  0.658
-//! S-IVB  burns 332.500 s, delivers 1914.989 m/s, gravity loss   -1.517, drag  0.000
-//! cutoff at t = 864.804 s, 185.839 km: 7798.459 m/s against 7792.655 m/s circular
-//! orbit 185.720 x 205.549 km, e = 0.001508, a = 6573.771 km
-//! ledger: ideal 10189.800 >= delivered 9374.132 >= required 8254.298
-//!         (7333.358 speed + 902.613 gravity + 18.327 drag), steering shortfall 1119.834
-//! coast: one revolution of 5304.358 s, |h| drift 1.827e-7 relative, energy kept negative
+//! mdot      13376.505455 / 1211.064386 / 242.212877 kg/s (unchanged: T/(Isp*g0))
+//! full burn   160.729572 /  371.573969 / 433.502963 s   (unchanged: propellant/mdot)
+//!
+//! S-IC   burns 160.730 s, delivers 3281.189 m/s, gravity loss  496.198, drag 15.159
+//! S-II   burns 371.574 s, delivers 4177.955 m/s, gravity loss  409.491, drag  0.166
+//! S-IVB  burns 332.000 s, delivers 1911.326 m/s, gravity loss    0.205, drag  0.000
+//!        (exponential era: 496.268 / 407.862 / -1.517 gravity, 17.668 / 0.658 / 0.000 drag,
+//!         S-IVB 332.500 s and 1914.989 m/s)
+//! cutoff at t = 864.304 s, 187.953 km: 7795.516 m/s against 7791.400 m/s circular (+0.053 %)
+//! orbit 186.425 x 203.372 km, e = 0.001289, a = 6573.035 km
+//! ledger: ideal 10189.800 >= delivered 9370.470 >= required 8251.634
+//!         (7330.415 speed + 905.894 gravity + 15.325 drag), steering shortfall 1118.836
+//! coast: one revolution of 5303.467 s, |h| drift 4.397e-7 relative, energy kept negative
 //! ```
 //!
 //! Reproduction:
@@ -131,7 +153,9 @@ use mps_cosmos::arena::{
 use mps_cosmos::bodies::satellite_builder;
 use mps_cosmos::gravity::{CelestialSource, celestial_acceleration};
 use mps_cosmos::offset::Position;
-use mps_cosmos::perturbation::{atmosphere_density_at, atmospheric_drag_force};
+use mps_cosmos::perturbation::{
+    atmosphere_density_at, atmosphere_density_at_model, atmospheric_drag_force,
+};
 use mps_cosmos::world::{CosmosWorld, CosmosWorldConfig, OrbitIntegration, PerturbationConfig};
 use mps_formula::celestial_data::{CelestialBody, CelestialBodyId, get_celestial_body};
 use mps_formula::ffi::StateVector;
@@ -527,12 +551,13 @@ fn gravity_acceleration(world: &CosmosWorld, position: Vector) -> Vector {
 
 /// The engine's own atmospheric drag deceleration magnitude at `state` (m/s²).
 ///
-/// Calls the same `atmospheric_drag_force` the stepper calls, with the same constant
-/// body mass, so this is the acceleration the trajectory really felt (see the module
-/// header's drag-bias note).
+/// Calls the same `atmospheric_density_at_model` (Earth -> US Standard Atmosphere
+/// 1976) and the same `atmospheric_drag_force` the stepper calls, with the same
+/// constant body mass, so this is the acceleration the trajectory really felt
+/// (see the module header's drag-bias note).
 fn drag_deceleration(state: &State, mass: f64) -> f64 {
     let earth = earth();
-    let density = atmosphere_density_at(earth, state.altitude());
+    let density = atmosphere_density_at_model(earth, state.altitude());
     if density <= 0.0 {
         return 0.0;
     }
@@ -1101,13 +1126,20 @@ fn staging_bookkeeping_reproduces_the_mass_ledger() {
     );
     // Surface density the launch actually starts in, and the density drag really sees
     // at insertion: the atmosphere is real, and it is thin exactly where it should be.
+    // Both models are printed: the exponential is the one the row still documents for
+    // every non-terrestrial body, the standard profile is the one Earth flies.
     println!(
-        "atmosphere: rho(0 km) = {:.6} kg/m3, rho(50 km) = {:.6e}, rho(100 km) = {:.6e}, \
-         rho(200 km) = {:.6e} kg/m3",
+        "atmosphere (exponential | US76): rho(0 km) = {:.6} | {:.6} kg/m3, \
+         rho(50 km) = {:.6e} | {:.6e}, rho(100 km) = {:.6e} | {:.6e}, \
+         rho(200 km) = {:.6e} | {:.6e} kg/m3",
         atmosphere_density_at(earth, 0.0),
+        atmosphere_density_at_model(earth, 0.0),
         atmosphere_density_at(earth, 50_000.0),
+        atmosphere_density_at_model(earth, 50_000.0),
         atmosphere_density_at(earth, 100_000.0),
+        atmosphere_density_at_model(earth, 100_000.0),
         atmosphere_density_at(earth, TARGET_ALTITUDE),
+        atmosphere_density_at_model(earth, TARGET_ALTITUDE),
     );
 
     // The pitch program is a documented constant table: 90° (vertical) on the pad,

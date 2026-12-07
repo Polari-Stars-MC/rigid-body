@@ -50,7 +50,7 @@ The numbers come from `cargo run -p xtask -- dump-metrics` (output: `crates/mps-
 | Metric | Value |
 | --- | --- |
 | Workspace crates | 16 |
-| Tests (`mps-test`, mirroring every crate) | 2183 |
+| Tests (`mps-test`, mirroring every crate) | 2187 |
 | `mps-formula` submodules (disciplines + scientists) / public functions | 147 / 938 |
 | `mps-core` C exports (`pub extern "C"`) | 1110 |
 | `mps-cosmos` C exports (`cosmos_*`) | 129 |
@@ -1304,25 +1304,25 @@ the two separations and the closed-loop stage-3 cutoff) is
 
 | phase | burn | delivered Δv | gravity loss | drag loss | altitude at cutoff |
 | --- | --- | --- | --- | --- | --- |
-| stage 1 | 160.730 s (322 steps) | 3 281.189 m/s | 496.268 m/s | 17.668 m/s | 59.928 km |
-| stage 2 | 371.574 s (744 steps) | 4 177.955 m/s | 407.862 m/s | 0.658 m/s | 188.440 km |
-| stage 3 | 332.500 s of 433.503 s (665 steps) | 1 914.989 m/s | −1.517 m/s | 0.0001 m/s | 185.839 km |
+| stage 1 | 160.730 s (322 steps) | 3 281.189 m/s | 496.198 m/s | 15.159 m/s | 59.957 km |
+| stage 2 | 371.574 s (744 steps) | 4 177.955 m/s | 409.491 m/s | 0.166 m/s | 189.280 km |
+| stage 3 | 332.000 s of 433.503 s (664 steps) | 1 911.326 m/s | 0.205 m/s | 0.0002 m/s | 187.953 km |
 
-Cutoff at **t = 864.804 s**: altitude **185.839 km**, speed **7 798.459 m/s** against a local
-circular speed of 7 792.655 m/s (**+0.074 %**). The osculating orbit is
-**185.720 x 205.549 km**, `e = 0.001508`, `a = 6 573.771 km`, and it holds for one full
-revolution: 5 304.358 s, 10 609 steps, specific angular momentum drifting by
-`1.827e-7` relative, specific energy `-3.03175e7 J/kg` (negative — bound).
+Cutoff at **t = 864.304 s**: altitude **187.953 km**, speed **7 795.516 m/s** against a local
+circular speed of 7 791.400 m/s (**+0.053 %**). The osculating orbit is
+**186.425 x 203.372 km**, `e = 0.001289`, `a = 6 573.035 km`, and it holds for one full
+revolution: 5 303.467 s, 10 607 steps, specific angular momentum drifting by
+`4.397e-7` relative, specific energy `-3.0320915e7 J/kg` (negative — bound).
 
 The Δv ledger, which is the point of the test:
 
 ```text
 ideal     10 189.800 m/s   (3 281.195 + 4 177.955 + 2 730.650, Tsiolkovsky per stage)
-delivered  9 374.132 m/s   (3 281.189 + 4 177.955 + 1 914.989, integral of T/m(t) over the burn)
-required   8 254.298 m/s   (7 333.358 speed + 902.613 gravity + 18.327 drag)
+delivered  9 370.470 m/s   (3 281.189 + 4 177.955 + 1 911.326, integral of T/m(t) over the burn)
+required   8 251.634 m/s   (7 330.415 speed + 905.894 gravity + 15.325 drag)
 ```
 
-`ideal >= delivered >= required` is asserted, and so is the residual: **1 119.834 m/s of steering
+`ideal >= delivered >= required` is asserted, and so is the residual: **1 118.836 m/s of steering
 gap** is what this guidance table costs, which is the honest way to say "a real vehicle spends its
 margin on steering, not on reaching the number".
 
@@ -1343,21 +1343,32 @@ margin on steering, not on reaching the number".
    the smallest program that closes the orbit, and it is verified on a grid of neighbours so the
    test is not sitting on a cutoff cliff.
 5. **A closed-loop cutoff is not a fuel-limited cutoff.** Stage 3 shuts down when the osculating
-   apogee reaches 200 km, which leaves **24 464 kg of its 105 000 kg (23.30 %)** unburned. Asserting
+   apogee reaches 200 km, which leaves **24 585 kg of its 105 000 kg (23.41 %)** unburned. Asserting
    "every stage burns dry" would have been a false statement about a real launch profile; the test
    asserts what is true (stages 1 and 2 burn dry to `1e-9`, stage 3 is guided).
-6. **The atmosphere is one exponential with `H = 8.5 km`** (sea level 1.225 kg/m³): 3.4e-3 at
-   50 km, 9.5e-6 at 100 km, 7.4e-11 at 200 km. So drag is a launch-only term — the whole ascent
-   spends 18.3 m/s on it, and above 300 km the model is numerically zero (a known limit of the
-   simplified atmosphere, not a bug: it is ~3x too thick at 50 km and ~17x too thick at 100 km,
-   which is why the drag line in the ledger is an over-estimate).
+6. **One exponential was not an atmosphere.** The model is now the US Standard Atmosphere 1976 —
+   seven analytic layers to 86 km, then the standard's own tabulated densities log-interpolated to
+   1000 km — and the interesting part is that the old curve was wrong in *both* directions: below
+   about 15 km a single `H = 8.5 km` exponential is **thinner** than reality (8 % low at 11 km),
+   above that it is far **thicker** (1.31x at 20 km, 2.09x at 32 km, 3.33x at 50 km, 4.01x at
+   71 km, 17.0x at 100 km), and in orbit it collapsed to nothing (3.4x too thin at 200 km, nine
+   orders of magnitude at 400 km). So the launch drag line only moved 16 % (18.3 → 15.3 m/s) —
+   the low-altitude deficit and the high-altitude excess partly cancel — while the *orbit* is where
+   the upgrade lands: 200 km went from `7.40e-11` to `2.54e-10 kg/m³` and 400 km from `4.47e-21` to
+   `4.63e-12`, which is the difference between `enable_drag` being dead code in LEO and being a real
+   force. The engine had **two** perturbation paths (the force injection behind
+   `OrbitIntegration::RapierForce` and the explicit/Verlet/Yoshida integrator); this upgrade had to
+   move both, and a guard test now fails if they stop sharing one density entry point. One subtlety
+   worth knowing: the eight analytic layer bases are *geopotential* altitudes, so comparing them
+   against published densities quoted at the same *geometric* height shows a 0.2–12 % disagreement
+   that is a unit convention, not a model error.
 
 ### Turning it into an experiment
 
 Add a fourth stage and see how much the payload grows for the same 10.19 km/s of ideal Δv; or
 raise the target apogee to 400 km and watch the stage-3 residual propellant shrink toward zero;
-or set `enable_drag = 0` and confirm the ledger loses exactly the 18.3 m/s drag line while the
-orbit barely moves.
+or set `enable_drag = 0` and confirm the ledger loses exactly the 15.3 m/s drag line while the
+orbit barely moves — then raise the target orbit to 300 km and watch that stop being true.
 
 ## Worked project: a dust-cloud spectrum bench
 

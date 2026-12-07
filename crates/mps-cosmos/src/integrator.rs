@@ -445,7 +445,14 @@ fn add_perturbation_segment(
             && let Some(central) = central_body
         {
             let altitude = position.length() - central.equatorial_radius;
-            let density = crate::perturbation::atmosphere_density_at(central, altitude);
+            // The model-selecting density, the same call the RapierForce injection
+            // path makes: Earth flies the US Standard Atmosphere 1976, every other
+            // body keeps the exponential. The two paths *must* agree - the explicit
+            // integrator and the force injection are two implementations of one
+            // force law, and `cosmos::world::
+            // rapier_force_parallel_inject_matches_analytic_reference` fails if they
+            // ever drift apart.
+            let density = crate::perturbation::atmosphere_density_at_model(central, altitude);
             if density > 0.0 {
                 let atmosphere_vel = angular_velocity_of(central).cross(position);
                 if let Some(f) = crate::perturbation::atmospheric_drag_force(

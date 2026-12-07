@@ -3,6 +3,19 @@
 //! Reuses the pure computation functions of `mps_formula::spaceflight` to translate position / velocity / gravitating-body parameters
 //! into the matching perturbation forces (acceleration × mass). Every function returns a **force** (N), which
 //! `CosmosWorld::step` injects into the rigid bodies before advancing.
+//!
+//! # One atmospheric density entry point
+//!
+//! Drag is evaluated on two independent paths - `OrbitIntegration::RapierForce`
+//! (`world::inject_forces_from_collected_tasks`, forces injected into rapier) and the
+//! explicit integrators (`integrator::add_perturbation_segment`, the perturbation term of
+//! `total_acceleration`). **Both call [`atmosphere_density_at_model`]; change one call site
+//! and the other must change with it**, otherwise the engine runs two different airs and a
+//! trajectory silently depends on which integrator it happened to use.
+//!
+//! [`atmosphere_density_at_model`] is the model selector: the US Standard Atmosphere 1976
+//! for Earth, the single exponential for everything else. [`atmosphere_density_at`] stays
+//! public and unchanged as that exponential (the non-terrestrial model).
 
 use mps_formula::celestial_data::{CelestialBody, G, SOLAR_PRESSURE_AT_1AU};
 use mps_formula::ffi::Vec3;
@@ -15,9 +28,8 @@ use rapier3d::prelude::Vector;
 ///
 /// - `body_velocity`: the spacecraft's velocity relative to the inertial frame (m/s)
 /// - `atmosphere_velocity`: the atmosphere's velocity in the inertial frame (usually the equatorial rotation component; 0 means a still atmosphere)
-/// - `density`: the local atmospheric density (kg/m³), obtainable by combining
-///   [`spaceflight::atmospheric_density_scale_height`] with the body's `surface_density` /
-///   `scale_height`
+/// - `density`: the local atmospheric density (kg/m³), usually
+///   [`atmosphere_density_at_model`] for the central body and this altitude
 /// - `drag_coefficient`: the drag coefficient Cd (2.2 typically)
 /// - `area`: the frontal cross-sectional area (m²)
 /// - `mass`: the spacecraft's mass (kg)
@@ -46,11 +58,16 @@ pub fn atmospheric_drag_force(
     Some(scale(accel, mass))
 }
 
-/// Atmospheric density sampled at a given height from a body's atmosphere model (kg/m³).
+/// Atmospheric density sampled at a given height from a body's **exponential**
+/// atmosphere model (kg/m³).
 ///
 /// Uses the body's `surface_density` (the density at the reference height) and `scale_height` and calls
-/// [`spaceflight::atmospheric_density_scale_height`]. If the body has no atmosphere
-/// (`surface_density==0` or `scale_height==0`) it returns 0.
+/// [`spaceflight::atmospheric_density_scale_height`], i.e. `rho(h) = surface_density*exp(-h/scale_height)`.
+/// If the body has no atmosphere (`surface_density==0` or `scale_height==0`) it returns 0.
+///
+/// This is kept **unchanged** as the documented single-exponential model: it is
+/// the model [`atmosphere_density_at_model`] falls back to for every body that
+/// has no standard table, and it is what the atmosphere tests pin directly.
 #[inline]
 pub fn atmosphere_density_at(body: &CelestialBody, altitude_above_surface: f64) -> f64 {
     if body.surface_density <= 0.0 || body.scale_height <= 0.0 {
@@ -63,6 +80,53 @@ pub fn atmosphere_density_at(body: &CelestialBody, altitude_above_surface: f64) 
         body.scale_height,
     )
     .unwrap_or(0.0)
+}
+
+/// Name of the one body whose atmosphere has a real published standard table.
+const TERRESTRIAL_BODY_NAME: &str = "Earth";
+
+/// Sea-level density the US Standard Atmosphere 1976 is anchored at (kg/m³).
+/// A body's own `surface_density` is scaled against it, so the shipped Earth row
+/// (`surface_density = 1.225`) uses the standard profile unscaled.
+const STANDARD_ATMOSPHERE_SEA_LEVEL_DENSITY: f64 =
+    mps_formula::spaceflight::perturbation::STANDARD_ATMOSPHERE_SEA_LEVEL_DENSITY;
+
+/// Atmospheric density sampled at a given height from the body's **best
+/// available** atmosphere model (kg/m³).
+///
+/// * No atmosphere (`surface_density <= 0` or `scale_height <= 0`) -> `0.0`.
+/// * Earth (`body.name == "Earth"`, the terrestrial body) -> the US Standard
+///   Atmosphere 1976 profile from
+///   [`spaceflight::standard_atmosphere_density`], scaled by
+///   `body.surface_density / 1.225`. The scaling keeps the model anchored to the
+///   body's own sea-level row: it is exactly `1.0` for the shipped Earth data
+///   (`surface_density = EARTH_SURFACE_DENSITY = 1.225`), and it lets a scene
+///   that deliberately fattened or thinned the Earth row keep that intent.
+///   `altitude_above_surface` is the geometric altitude the standard expects
+///   (the engine's datum is `|r| - equatorial_radius`). Above the standard's
+///   ceiling, or below its -5 km floor, the model has no answer and this returns
+///   `0.0`.
+/// * Every other body -> the exponential [`atmosphere_density_at`]. A published
+///   standard table (Mars-GRAM style, Titan, the Venus descent profiles) is a
+///   POA item per body; until then the row's `surface_density`/`scale_height`
+///   pair is the whole model.
+///
+/// The exponential function itself is untouched: callers that want the old
+/// single-exponential answer for Earth can still call [`atmosphere_density_at`].
+#[inline]
+pub fn atmosphere_density_at_model(body: &CelestialBody, altitude_above_surface: f64) -> f64 {
+    if body.surface_density <= 0.0 || body.scale_height <= 0.0 {
+        return 0.0;
+    }
+    if body.name == TERRESTRIAL_BODY_NAME {
+        return match spaceflight::standard_atmosphere_density(altitude_above_surface) {
+            Some(density) => {
+                density * (body.surface_density / STANDARD_ATMOSPHERE_SEA_LEVEL_DENSITY)
+            }
+            None => 0.0,
+        };
+    }
+    atmosphere_density_at(body, altitude_above_surface)
 }
 
 /// The force produced by solar radiation pressure (N).

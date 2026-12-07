@@ -13160,6 +13160,26 @@ struct Bool space_solar_radiation_pressure_acceleration(struct Vec3 sun_directio
                                                         struct Vec3 *out_acceleration);
 
 /**
+ * Computes the density of the US Standard Atmosphere 1976.
+ *
+ * `altitude_m` is a **geometric** altitude above mean sea level, in metres; the
+ * result is the density in kg/m^3. The model is the analytic layer chain up to
+ * 84 852 m geopotential (86 km geometric), the standard's tabulated densities
+ * log-linearly interpolated from 86 km to 1000 km, and a documented
+ * extrapolation above that. Altitudes below `-5 000 m` and non-finite altitudes
+ * are rejected: they return `Bool::FALSE`, leave `out` untouched and set the
+ * error slot to `ERR_INVALID_ARGUMENT`.
+ *
+ * This is the terrestrial model. Non-terrestrial bodies keep the exponential
+ * `space_atmospheric_density_scale_height`, which is unchanged.
+ *
+ * # Safety
+ * `out` must be null or point to a valid, writable `f64`. A null `out` is
+ * rejected with `Bool::FALSE` and `ERR_NULL_POINTER`.
+ */
+struct Bool space_standard_atmosphere_density(double altitude_m, double *out);
+
+/**
  * # Safety
  * `out_battery` must be null or point to a valid, writable `BatteryEquivalentCircuit`.
  */
