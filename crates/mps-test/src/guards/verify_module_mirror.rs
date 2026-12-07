@@ -1,4 +1,5 @@
-//! Module-mirror CI guard for mps-test against mps-formula, mps-core and mps-cosmos.
+//! Module-mirror CI guard for mps-test against mps-formula, mps-arena, mps-core
+//! and mps-cosmos.
 //!
 //! DESIGN.md mandates that whenever a `mpd-core::rapier::*` submodule is added
 //! or renamed, the corresponding `mpd-test/src/rapier/<name>.rs` file must
@@ -14,9 +15,25 @@
 //!
 //! ```text
 //! formula/ == files(mps-formula/src) - names also in mps-core/src/rapier
+//! arena/   == files(mps-arena/src)   - {lib.rs} + test-only extras
 //! rapier/  == files(mps-core/src/rapier) + test-only extras
 //! cosmos/  == files(mps-cosmos/src) - {ffi} + test-only extras
 //! ```
+//!
+//! For arena the rule is the plain 1:1 mirror of `crates/mps-arena/src/` minus
+//! the crate root:
+//!
+//! ```text
+//! let test_arena = files("mps-test/src/arena/")
+//! let arena_src  = files("mps-arena/src/")
+//! let extra_ok   = {}  // no test-only adapters expected
+//! assert!(test_arena == arena_src - {lib.rs})
+//! ```
+//!
+//! `mps-arena` is the shared-arena protocol crate both arena implementations
+//! build on, so its mirror is what pins the wire format itself (header offsets,
+//! command numbering, ring behaviour, segment arithmetic) instead of pinning one
+//! implementation of it.
 //!
 //! For cosmos the rule is simpler (1:1 mirror of `crates/mpd-cosmos/src/`
 //! minus `lib.rs`/`ffi.rs`):
@@ -152,6 +169,16 @@ mod tests {
         // it is not a module and is covered by the `ephemeris` mirror.
         skip.push("solar_system_data");
         check_mirror("mps-test/src/formula", "mps-formula/src", &[], &skip);
+    }
+
+    /// `mps-test/src/arena/` mirrors `mps-arena/src/` (1:1, minus the crate
+    /// root).
+    ///
+    /// No names are skipped and no test-only extras exist: one file per
+    /// protocol module, so a new wire-format module cannot land untested.
+    #[test]
+    fn arena_submodules_mirror_arena_src() {
+        check_mirror("mps-test/src/arena", "mps-arena/src", &[], &[]);
     }
 
     /// `mps-test/src/rapier/` mirrors `mps-core/src/rapier/`.

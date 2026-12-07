@@ -2,7 +2,7 @@
 
 **mps** is both metres per second and Motion Physics System: a Rust workspace physics engine that runs double-precision rigid-body simulation and puts the world, bodies, collision, queries, events and the whole space domain behind a stable **C ABI**. A JVM host reaches it through the JNI cdylib (`libmps`) or through FFM; Rapier types never cross the boundary.
 
-- Version **0.1.4**, edition 2024, **16 crates**, roughly 200k lines of Rust.
+- Version **0.1.4**, edition 2024, **17 crates**, roughly 200k lines of Rust.
 - Exactly two public surfaces: the generated C headers (`rigid_body.h`, `cosmos.h`) and the Java class `org.polaris2023.mps.MPSNative`.
 - `rapier/` is a vendored Rapier fork with its own workspace, pulled in as a path dependency.
 
@@ -17,6 +17,7 @@ In long orbits, spaceflight and n-body work, f32 drift is not acceptable. Precis
 | Crate | What it does | What it does not do |
 | --- | --- | --- |
 | `mps-formula` | Pure formulas: numbers in, numbers out (classical mechanics, continua, optics, quantum, astrophysics, spaceflight, ...) | No Rapier, no handles, no arena, no physics world |
+| `mps-arena` | The shared-memory arena protocol on its own: header, command ring, segmented layout, hole bookkeeping, command wire format | No physics, no Rapier, no handle types — a payload is described by an `ArenaSpec`, not by this crate |
 | `mps-core` | General rigid-body world + the `mps_*` C ABI (soft bodies, particles, fluids, fracture, articulation, queries, events, shared-memory arena) | Never sends solver types across the ABI |
 | `mps-cosmos` | Standalone space world + the `cosmos_*` C ABI (eight-level frames, celestial gravity, orbits, flight, domain/sector lattices) | Must not depend on `mps-core` |
 | `mps-jni` | The cdylib a JVM loads (`[lib] name = "mps"`), exporting `Java_org_polaris2023_mps_*` | No physics logic |
@@ -41,7 +42,7 @@ engine on the CPU.
 | `mps-cann` | The Ascend NPU backend through CANN / AscendCL | No rapier types, no f64 |
 | `mps-opencl` | The OpenCL 1.2+ backend (legacy drivers, Kirin / Maleoon GPUs) | No rapier types, no f64 |
 
-Dependencies are strictly one-way: `mps-formula` ← `mps-core` / `mps-cosmos` ← `mps-jni` / `mps-ffm` / `mps-test` / `mps-web`. `mps-cosmos` must never depend on `mps-core`.
+Dependencies are strictly one-way: `mps-formula` / `mps-arena` ← `mps-core` / `mps-cosmos` ← `mps-jni` / `mps-ffm` / `mps-test` / `mps-web`. `mps-cosmos` must never depend on `mps-core`; the arena protocol belongs to neither, which is why it lives in `mps-arena`.
 
 ## Scale (current snapshot)
 
@@ -49,10 +50,10 @@ The numbers come from `cargo run -p xtask -- dump-metrics` (output: `crates/mps-
 
 | Metric | Value |
 | --- | --- |
-| Workspace crates | 16 |
-| Tests (`mps-test`, mirroring every crate) | 2195 |
+| Workspace crates | 17 |
+| Tests (`mps-test`, mirroring every crate) | 2227 |
 | `mps-formula` submodules (disciplines + scientists) / public functions | 147 / 939 |
-| `mps-core` C exports (`pub extern "C"`) | 1119 |
+| `mps-core` C exports (`pub extern "C"`) | 1120 |
 | `mps-cosmos` C exports (`cosmos_*`) | 131 |
 | `mps-formula` C exports | 163 |
 | JNI entries (`MPSNative` methods) | 854 |

@@ -3868,6 +3868,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "mps-arena"
+version = "0.1.4"
+
+[[package]]
 name = "mps-bindgen-macro"
 version = "0.1.4"
 dependencies = [
@@ -3901,6 +3905,7 @@ dependencies = [
  "dashmap 7.0.0-rc2",
  "hashbrown 0.17.2",
  "libloading 0.8.9",
+ "mps-arena",
  "mps-bindgen-macro",
  "mps-build-common",
  "mps-formula",
@@ -3990,6 +3995,7 @@ dependencies = [
  "hashbrown 0.17.2",
  "hyperreal",
  "jni 0.21.1",
+ "mps-arena",
  "mps-core",
  "mps-cosmos",
  "mps-ffm",

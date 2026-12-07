@@ -54,7 +54,7 @@ jobs:
     name: core
     uses: ./.github/workflows/_crate.yml
     with:
-      packages: -p mps-formula -p mps-core -p mps-build-common -p mps-bindgen-macro
+      packages: -p mps-formula -p mps-arena -p mps-core -p mps-build-common -p mps-bindgen-macro
       test-features: core
       os-matrix: '["ubuntu-latest", "windows-latest", "macos-latest"]'
       # cbindgen is pinned in Cargo.lock, so the header the build regenerated

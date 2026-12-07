@@ -1,5 +1,27 @@
 //! Shared-memory physics arena — zero-JNI data access from Java.
 //!
+//! This module is the **adapter**: the arena protocol itself (header wire
+//! format, command ring, segmented layout, slot bookkeeping) lives in
+//! [`mps_arena`], because the workspace ships two arenas that speak one
+//! protocol.  What stays here is everything that is rapier-typed: the payload
+//! writers that read `RigidBodySet` / `ColliderSet` / `ForceReport`, and the
+//! `world_*arena*` C entries in [`crate::rapier::world`] that publish it.
+//!
+//! ```text
+//! mps_arena::Arena            protocol: header, command ring, event ring,
+//!   │                         segments, body/collider slot writers
+//!   └── SharedPhysicsArena     this module: `new` + the rapier payload
+//!         │                    (`Deref` forwards the protocol methods, so
+//!         │                    every existing call site is unchanged)
+//!         └── world.inner.shared_arena
+//! ```
+//!
+//! `c_abi` holds the *declaration* half: cbindgen reads source text and does
+//! not follow a re-export out of another crate, so the items that appear in the
+//! published `rigid_body.h` (`CommandType`, `CMD_ARG_COUNT`,
+//! `QUAT_NORM_TOLERANCE`) are declared there and pinned to `mps-arena`'s
+//! canonical table by compile-time assertions.
+//!
 //! ## Motivation
 //!
 //! Traditional JNI/FFM physics requires one native call per read (get position,
@@ -53,7 +75,7 @@
 //! │                                                           │
 //! │ // COMMIT (1 JNI call):                                   │
 //! │ world.step();  // Rust drains cmds, steps, flushes state  │
-//! └──────────────────────────────────────────────────────────┘
+//! └───────────────────────────────────────────────────────────┘
 //! ```
 //!
 //! ## Synchronization protocol
@@ -259,35 +281,25 @@
 //!
 //! ## Submodule layout
 //!
-//! Originally a single 1028-line `shared_arena.rs`.  Split per OPTIMIZATION.md
-//! §N5 into 5 files grouped by cohesion; `SharedPhysicsArena` stays a single
-//! type — each submodule extends its `impl` block.  Fields below are
-//! `pub(super)` so impls in sibling files can read/write them directly.
-//!
-//! - [`layout`] — `CommandType` enum (no struct here—struct lives below in
-//!   this `mod.rs` so submodules can construct it via `Self { ... }`).
-//! - [`header`] — header accessors (`header_u32`/`set_header_u32`/`header_u64`)
-//!   + flag manipulation + integration params + force summary writes.
-//! - [`holes`] — body slot & collider slot writers (the "holes" region of
-//!   the arena) + body handle map + force breakdown + `flush_all_bodies`/
-//!   `flush_all_colliders` aggregates.
-//! - [`ring`] — SPSC command ring (Java→Rust) and event ring (Rust→Java)
-//!   plus `flush_events_from_handler` bridge from `CollectingEventHandler`.
+//! - `c_abi` — the declarations that appear in `include/rigid_body.h`
+//!   (`CommandType`, `CMD_ARG_COUNT`, `QUAT_NORM_TOLERANCE`), pinned to
+//!   `mps-arena`'s canonical table at compile time.
+//! - `payload` — the rapier-typed half: command application, the body and
+//!   collider flush loops, the force report and the event-handler bridge.
 
-use std::sync::atomic::AtomicU32;
+use std::ops::Deref;
 
-use segments::{Segment, SegmentDescriptor};
+use mps_arena::{ArenaSpec, SegmentDescriptor};
 
-// Re-exported so submodules see them via `use super::*;`.  Using `pub(crate)`
-// keeps the symbols visible to every impl-block file without polluting the
-// crate root.
-mod header;
-mod holes;
-mod layout;
-mod ring;
-mod segments;
+use crate::rapier::error::{ERR_CAPACITY, set_error};
 
-pub use layout::{CMD_ARG_COUNT, Command, CommandType, QUAT_NORM_TOLERANCE};
+// The wire format is owned by `mps-arena`; these paths are the ones this crate
+// published before the extraction, so nothing else in `mps-core` (or in the
+// `mps-test` mirror) has to change.
+pub use mps_arena::layout::{CMD_ARG_COUNT, Command, CommandType, QUAT_NORM_TOLERANCE};
+
+mod c_abi;
+mod payload;
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -348,23 +360,6 @@ pub const MPS_CMD_HOST_PROTOCOL_SHIFT: u32 = 16;
 /// Header offset of the cumulative rejected-command counter.
 pub const MPS_CORE_CMD_REJECTED_OFFSET: u32 = 124;
 
-/// Header offset of the host protocol declaration (bits 16..32 of `flags`).
-pub(super) const OFF_FLAGS: usize = 12;
-/// Header offset of the cumulative rejected-command counter.
-pub(super) const OFF_CMD_REJECTED: usize = MPS_CORE_CMD_REJECTED_OFFSET as usize;
-/// Byte offsets inside a command slot, restated as `usize` for indexing.
-pub(super) const CMD_OFF_TYPE: usize = MPS_CORE_CMD_OFF_TYPE as usize;
-pub(super) const CMD_OFF_BODY: usize = MPS_CORE_CMD_OFF_BODY as usize;
-pub(super) const CMD_OFF_ARG0: usize = MPS_CORE_CMD_OFF_ARG0 as usize;
-pub(super) const CMD_ARG_STRIDE: usize = MPS_CORE_CMD_ARG_STRIDE as usize;
-
-const _: () = {
-    assert!(MPS_CORE_CMD_ARG_COUNT as usize == CMD_ARG_COUNT);
-    assert!(
-        MPS_CORE_CMD_SLOT_STRIDE as usize == MPS_CORE_CMD_OFF_ARG0 as usize + CMD_ARG_COUNT * 8
-    );
-};
-
 /// Header size in bytes
 pub const MPS_CORE_HEADER_SIZE: usize = 128;
 
@@ -404,18 +399,55 @@ pub const INTEGRATION_PARAMS_SIZE: usize = 40;
 /// Force summary region: max_reynolds(8) + external force(24) + drag force(24) + counts(8)
 pub const FORCE_SUMMARY_SIZE: usize = 64;
 
-// Header offsets (bytes) — see the layout doc at the top of this file.
-// `pub(super)` so the `header` / `ring` / `holes` submodules can address
-// fields without restating magic numbers.
-pub(super) const OFF_CMD_WRITE: usize = 44;
-pub(super) const OFF_BODY_HANDLE_MAP: usize = 64;
-pub(super) const OFF_FORCE_REPORT: usize = 72;
-pub(super) const OFF_INTEGRATION_PARAMS: usize = 80;
-pub(super) const OFF_FORCE_SUMMARY: usize = 88;
-pub(super) const OFF_CMD_RING: usize = 96;
-pub(super) const OFF_EVENT_RING: usize = 104;
-pub(super) const OFF_COLLIDER_SLOTS: usize = 112;
-pub(super) const OFF_FORCE_LAW_COUNT: usize = 120;
+const _: () = {
+    // The numbers above are published ABI (they become C macros), so they stay
+    // literal here; every one of them is also pinned to the value `mps-arena`
+    // actually uses, and a mismatch fails the build instead of shipping a
+    // header that disagrees with the machinery behind it.
+    assert!(MPS_CORE_CMD_ARG_COUNT as usize == CMD_ARG_COUNT);
+    assert!(
+        MPS_CORE_CMD_SLOT_STRIDE as usize == MPS_CORE_CMD_OFF_ARG0 as usize + CMD_ARG_COUNT * 8
+    );
+    assert!(MPS_CORE_CMD_OFF_TYPE as usize == mps_arena::layout::CMD_OFF_TYPE);
+    assert!(MPS_CORE_CMD_OFF_BODY as usize == mps_arena::layout::CMD_OFF_BODY);
+    assert!(MPS_CORE_CMD_OFF_ARG0 as usize == mps_arena::layout::CMD_OFF_ARG0);
+    assert!(MPS_CORE_CMD_ARG_STRIDE as usize == mps_arena::layout::CMD_ARG_STRIDE);
+    assert!(MPS_CMD_PROTOCOL_VERSION == mps_arena::header::CMD_PROTOCOL_VERSION);
+    assert!(MPS_CMD_HOST_PROTOCOL_SHIFT == mps_arena::header::CMD_HOST_PROTOCOL_SHIFT);
+    assert!(MPS_CORE_CMD_REJECTED_OFFSET as usize == mps_arena::header::OFF_CMD_REJECTED);
+    assert!(INTEGRATION_PARAMS_SIZE == mps_arena::header::INTEGRATION_PARAMS_SIZE);
+    assert!(FORCE_SUMMARY_SIZE == mps_arena::header::FORCE_SUMMARY_SIZE);
+    assert!(MPS_CORE_ARENA_SEGMENT_BYTES <= i32::MAX as usize);
+};
+
+// ---------------------------------------------------------------------------
+// The per-arena parameters
+// ---------------------------------------------------------------------------
+
+/// The values `mps-core` publishes to its own C header, in the form the shared
+/// machinery consumes.
+///
+/// `mps-cosmos` supplies its own: a 256-byte body slot, a different magic and
+/// layout version, no collider slots and no event ring.
+fn arena_spec() -> ArenaSpec {
+    ArenaSpec {
+        magic: MPS_CORE_ARENA_MAGIC,
+        version: MPS_ARENA_VERSION,
+        header_size: MPS_CORE_HEADER_SIZE as u32,
+        body_slot_stride: MPS_CORE_BODY_SLOT_STRIDE,
+        collider_slot_stride: COLLIDER_SLOT_STRIDE,
+        cmd_slot_stride: MPS_CORE_CMD_SLOT_STRIDE,
+        event_slot_stride: EVENT_SLOT_STRIDE,
+        max_bodies: MPS_CORE_MAX_ARENA_BODIES,
+        max_colliders: MPS_CORE_MAX_ARENA_COLLIDERS,
+        max_events: MPS_CORE_MAX_ARENA_EVENTS,
+        max_commands: MPS_CORE_MAX_ARENA_COMMANDS,
+        segment_bytes: MPS_CORE_ARENA_SEGMENT_BYTES as u32,
+        max_segments: MPS_CORE_ARENA_MAX_SEGMENTS,
+        max_total_bytes: MPS_CORE_MAX_ARENA_TOTAL_BYTES,
+        flag_segmented: MPS_CORE_ARENA_FLAG_SEGMENTED,
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Arena struct
@@ -426,79 +458,28 @@ pub(super) const OFF_FORCE_LAW_COUNT: usize = 120;
 /// The arena is a single contiguous allocation.  The header is at offset 0,
 /// followed by body slots, command ring, and event ring.
 ///
+/// The protocol lives in [`mps_arena::Arena`], which this type wraps.  The
+/// forwarding is a `Deref`, so `arena.header_u32(..)`, `arena.flush_body(..)`
+/// and every other protocol method keep their old call shape, while the
+/// rapier-typed payload methods are inherent here (see the `payload` submodule).
+///
 /// # Safety
 ///
 /// The arena pointer is shared with Java via `DirectByteBuffer`.  Java reads
 /// and writes to it concurrently.  All cross-thread access uses atomic
 /// operations and the generation-counter protocol.
 pub struct SharedPhysicsArena {
-    /// The physical allocations backing the logical arena.
-    ///
-    /// One segment for every arena that fits in a single host mapping; several
-    /// when the logical size exceeds [`MPS_CORE_ARENA_SEGMENT_BYTES`]. All
-    /// addressing goes through [`Self::at`].
-    segments: Vec<Segment>,
-    /// One descriptor per segment: where it sits in the logical layout and
-    /// which body slots / handle-map entries it holds. Built from the same plan
-    /// as `segments`, and what the `segment_*` accessors report to the host.
-    descriptors: Vec<SegmentDescriptor>,
-    /// Total logical size in bytes (the sum of every segment's length)
-    pub(super) size: usize,
-    /// Offset of body slots from ptr
-    pub(super) body_slots_offset: usize,
-    /// Offset of collider slots from ptr
-    pub(super) collider_slots_offset: usize,
-    /// Offset of body handle map from ptr (0 = disabled)
-    pub(super) body_handle_map_offset: usize,
-    /// Offset of force report (per-ForceLawType breakdown) from ptr (0 = disabled)
-    pub(super) force_report_offset: usize,
-    /// Offset of integration params region from ptr
-    pub(super) integration_params_offset: usize,
-    /// Offset of force summary region from ptr
-    pub(super) force_summary_offset: usize,
-    /// Offset of command ring from ptr
-    pub(super) cmd_ring_offset: usize,
-    /// Offset of event ring from ptr
-    pub(super) event_ring_offset: usize,
-    /// Max bodies
-    pub(super) max_bodies: u32,
-    /// Max colliders
-    pub(super) max_colliders: u32,
-    /// Max commands
-    pub(super) max_commands: u32,
-    /// Max events
-    pub(super) max_events: u32,
-    /// Event ring write index (Rust writes to this)
-    pub(super) event_write: AtomicU32,
-    /// Event ring read index (Java reads from this)
-    pub(super) event_read: AtomicU32,
-    /// The number of bodies the previous frame's `flush_all_bodies` actually wrote (i.e.
-    /// the "previous active_count"). Used by the M3 optimisation: if the next frame's
-    /// active_count shrinks to at most this number, only the
-    /// `[ curr_count .. prev_count ]` range is zeroed once, replacing the old
-    /// `for i in curr_count..max_bodies { clear_body_slot(i); }` per-slot zeroing
-    /// (PERFORMANCE_ANALYSIS.MD §11.3, M3 landing).
-    /// Starts at 0 — `alloc_zeroed` already guarantees generation=0 for every body slot.
-    /// It is an `AtomicU32` rather than a plain `u32` because `flush_all_bodies` takes
-    /// `&self` (the arena is also read by Java across threads, and the struct is `Sync`
-    /// as a whole), and it uses `Relaxed` load/store like the existing `event_write` /
-    /// `event_read`.
-    pub(super) prev_body_active_count: AtomicU32,
-    /// Events dropped because the ring was full. Read by
-    /// world_get_shared_arena_dropped; the step path never reports a full
-    /// ring through the thread-local error slot, because a successful
-    /// world_step must not leave a stale ERR_CAPACITY behind.
-    pub(super) dropped_events: AtomicU32,
-    /// The number of colliders the previous frame's `flush_all_colliders` actually wrote
-    /// — the same semantics as the body-side prev_body_active_count (L4: the collider-side
-    /// tail-zeroing optimisation).
-    pub(super) prev_collider_active_count: AtomicU32,
+    /// The protocol half: header, rings, segments and slot writers.
+    arena: mps_arena::Arena,
 }
 
-// SAFETY: The arena owns its allocation.  Java accesses it via memory-mapped
-// IO, which is safe as long as the Java side follows the protocol.
-unsafe impl Send for SharedPhysicsArena {}
-unsafe impl Sync for SharedPhysicsArena {}
+impl Deref for SharedPhysicsArena {
+    type Target = mps_arena::Arena;
+
+    fn deref(&self) -> &Self::Target {
+        &self.arena
+    }
+}
 
 impl SharedPhysicsArena {
     /// Create a new arena with the given capacities.
@@ -512,62 +493,14 @@ impl SharedPhysicsArena {
         max_events: u32,
         max_commands: u32,
     ) -> Option<Self> {
-        if max_bodies > MPS_CORE_MAX_ARENA_BODIES
-            || max_colliders > MPS_CORE_MAX_ARENA_COLLIDERS
-            || max_events > MPS_CORE_MAX_ARENA_EVENTS
-            || max_commands > MPS_CORE_MAX_ARENA_COMMANDS
-        {
-            return None;
-        }
-
-        let spec = segments::layout_spec(max_bodies, max_colliders, max_events, max_commands);
-        if spec.total > MPS_CORE_MAX_ARENA_TOTAL_BYTES {
-            return None;
-        }
-
-        // Slice the logical layout into host-mappable segments. The plan is a
-        // pure function of the capacities, so a restore rebuilds the same shape.
-        let descriptors = segments::descriptors(
-            &spec,
-            MPS_CORE_ARENA_SEGMENT_BYTES,
-            MPS_CORE_ARENA_MAX_SEGMENTS as usize,
-        )?;
-        let segments = segments::allocate(
-            &spec,
-            MPS_CORE_ARENA_SEGMENT_BYTES,
-            MPS_CORE_ARENA_MAX_SEGMENTS as usize,
-        )?;
-
-        let arena = Self {
-            dropped_events: AtomicU32::new(0),
-            segments,
-            descriptors,
-            size: spec.total,
-            body_slots_offset: spec.body_slots_offset,
-            collider_slots_offset: spec.collider_slots_offset,
-            body_handle_map_offset: spec.body_handle_map_offset,
-            force_report_offset: spec.force_report_offset,
-            integration_params_offset: spec.integration_params_offset,
-            force_summary_offset: spec.force_summary_offset,
-            cmd_ring_offset: spec.cmd_ring_offset,
-            event_ring_offset: spec.event_ring_offset,
+        mps_arena::Arena::new(
+            arena_spec(),
             max_bodies,
             max_colliders,
-            max_commands,
             max_events,
-            event_write: AtomicU32::new(0),
-            event_read: AtomicU32::new(0),
-            prev_body_active_count: AtomicU32::new(0),
-            prev_collider_active_count: AtomicU32::new(0),
-        };
-        arena.init_header();
-        // A host that maps `address()` + `size()` as one buffer is only correct
-        // while the arena fits in one segment: raise the flag so a segmented
-        // arena cannot be mistaken for a single mapping.
-        if arena.segment_count() > 1 {
-            arena.set_flags(MPS_CORE_ARENA_FLAG_SEGMENTED);
-        }
-        Some(arena)
+            max_commands,
+        )
+        .map(|arena| Self { arena })
     }
 
     /// Plan the segments for a set of capacities without allocating.
@@ -583,13 +516,12 @@ impl SharedPhysicsArena {
         max_events: u32,
         max_commands: u32,
     ) -> Option<Vec<SegmentDescriptor>> {
-        Self::segment_plan_with(
+        mps_arena::Arena::segment_plan(
+            &arena_spec(),
             max_bodies,
             max_colliders,
             max_events,
             max_commands,
-            MPS_CORE_ARENA_SEGMENT_BYTES as u64,
-            MPS_CORE_ARENA_MAX_SEGMENTS,
         )
     }
 
@@ -607,47 +539,33 @@ impl SharedPhysicsArena {
         segment_bytes: u64,
         max_segments: u32,
     ) -> Option<Vec<SegmentDescriptor>> {
-        if max_bodies > MPS_CORE_MAX_ARENA_BODIES
-            || max_colliders > MPS_CORE_MAX_ARENA_COLLIDERS
-            || max_events > MPS_CORE_MAX_ARENA_EVENTS
-            || max_commands > MPS_CORE_MAX_ARENA_COMMANDS
-            || segment_bytes < 4096
-            || segment_bytes > i32::MAX as u64
-            || max_segments == 0
-        {
-            return None;
-        }
-        let spec = segments::layout_spec(max_bodies, max_colliders, max_events, max_commands);
-        if spec.total > MPS_CORE_MAX_ARENA_TOTAL_BYTES {
-            return None;
-        }
-        segments::descriptors(&spec, segment_bytes as usize, max_segments as usize)
+        mps_arena::Arena::segment_plan_with(
+            &arena_spec(),
+            max_bodies,
+            max_colliders,
+            max_events,
+            max_commands,
+            segment_bytes,
+            max_segments,
+        )
     }
 
-    /// Get segment 0's raw pointer (the whole arena when it is not segmented).
-    pub fn as_ptr(&self) -> *const u8 {
-        self.segments
-            .first()
-            .map_or(std::ptr::null(), |segment| segment.ptr)
-    }
-
-    /// Get the total logical size in bytes, summed over every segment.
-    pub fn size(&self) -> usize {
-        self.size
-    }
-
-    /// Get segment 0's base address as a u64 for C FFI.
+    /// Drain all pending commands from the command ring.
     ///
-    /// Equal to the whole arena whenever [`Self::segment_count`] is 1. A
-    /// segmented arena reports header `flags` bit
-    /// [`MPS_CORE_ARENA_FLAG_SEGMENTED`] and the host has to map every segment
-    /// through the `segment_*` accessors instead.
-    pub fn address(&self) -> u64 {
-        self.segments
-            .first()
-            .map_or(0, |segment| segment.ptr as u64)
+    /// Same contract as [`mps_arena::Arena::drain_commands`], plus the one
+    /// `mps-core`-specific side effect: a write index past the ring capacity is
+    /// reported through the thread-local error slot, so a host that overflows
+    /// the ring sees `ERR_CAPACITY` rather than silently losing commands.
+    ///
+    /// Called at the beginning of `world_step`; the caller validates and applies
+    /// each [`Command`].
+    pub fn drain_commands(&self) -> Vec<Command> {
+        if self.arena.command_ring_overflow() {
+            set_error(
+                ERR_CAPACITY,
+                "shared arena command ring overflow; excess commands were discarded",
+            );
+        }
+        self.arena.drain_commands()
     }
 }
-
-// No manual `Drop`: every segment owns (and releases) its own allocation, so
-// dropping the `Vec` returns the whole arena, however many segments it spans.

@@ -3,6 +3,7 @@
 // One folder per crate, each behind the Cargo feature of the same name so a
 // per-crate CI job compiles only what it tests (see Cargo.toml):
 //   formula/  mps-formula      (always on)
+//   arena/    mps-arena         feature `arena`
 //   rapier/   mps-core          feature `core`; named after `mps_core::rapier`
 //   cosmos/   mps-cosmos        feature `cosmos`
 //   ffm/      mps-ffm           feature `ffm`
@@ -79,6 +80,21 @@ pub mod formula {
     pub mod tyndall_spectral;
     pub mod voronoi;
     pub mod wave_optics;
+}
+
+/// Mirrors `mps-arena/src`.
+///
+/// The shared-arena protocol both arena crates speak: header wire format, SPSC
+/// command ring, segmented layout and slot bookkeeping. It depends on neither
+/// `mps-core` nor `mps-cosmos`, so these tests pin the protocol itself rather
+/// than one implementation of it.
+#[cfg(feature = "arena")]
+pub mod arena {
+    pub mod header;
+    pub mod holes;
+    pub mod layout;
+    pub mod ring;
+    pub mod segments;
 }
 
 /// Mirrors `mps-core/src/rapier`.

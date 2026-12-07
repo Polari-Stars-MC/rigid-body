@@ -12,6 +12,10 @@ crate-type = ["rlib"]
 
 [dependencies]
 mps-formula = { path = "../mps-formula" }
+# The shared-arena protocol (header wire format, command ring, segmented
+# layout). Rapier-typed payload code stays here; `rapier::shared_arena` is the
+# adapter that re-exports this crate's items and keeps the C entries.
+mps-arena = { path = "../mps-arena" }
 rapier3d = { workspace = true }
 # `arc_lock`: the live-world registry hands out owned lock guards, so a world's
 # lock outlives a concurrent `world_destroy` (see `rapier/ffi/types.rs`).

@@ -15729,6 +15729,39 @@ uint32_t world_update_body_poses(struct WorldHandle *world,
                                  struct Bool wake_up);
 
 /**
+ * Parallel variant of [`world_update_body_poses`] that fans the writes out over
+ * the shared rayon pool instead of applying them one by one.
+ *
+ * Input, validation, skip rules and return value are identical to
+ * [`world_update_body_poses`]: 7 f64 per body (`pos3 + quat4`), entries whose
+ * handle does not resolve or whose record holds a non-finite lane are skipped,
+ * duplicate handles are counted once per entry with the last valid entry
+ * winning, and the return value is the number of entries actually applied.
+ *
+ * This entry deliberately takes **no lock of its own** (no per-body mutex, no
+ * lock around the body set): after the world gate it performs a serial
+ * validation/journal pass and then writes through disjoint body-arena shards on
+ * rayon worker threads. The caller must therefore **own the world** for the
+ * whole call and must not run it concurrently with `world_step` or any other
+ * mutation — nothing inside the call serialises those writers against the
+ * fan-out. It exists for host-side pose streaming of many bodies per frame; the
+ * locked, strictly serial [`world_update_body_poses`] remains the default and
+ * the safe one.
+ *
+ * # Safety
+ *
+ * `world` must be a valid pointer returned by `world_create`; `handles` and
+ * `values` must point to readable arrays of `count` handles and `count * 7`
+ * f64 values respectively. The caller must not step or otherwise mutate the
+ * world concurrently with this call.
+ */
+uint32_t world_update_body_poses_behind(struct WorldHandle *world,
+                                        const RigidBodyHandleRaw *handles,
+                                        const double *values,
+                                        uint32_t count,
+                                        struct Bool wake_up);
+
+/**
  * Batch-update body velocities (6 f64 per body: linvel3 + angvel3).  Returns
  * the number of bodies actually updated.
  *

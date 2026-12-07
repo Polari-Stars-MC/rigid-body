@@ -795,3 +795,288 @@ fn thread_pool_ffi_reports_usable_count() {
         "zero thread count must be rejected"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Pose streaming — the parallel write-behind entry vs the serial pose entries
+// ---------------------------------------------------------------------------
+
+/// Bodies in the streaming fixture. Far above `PAR_MIN_ITEMS` (128), so
+/// `world_update_body_poses_behind` takes its parallel path.
+const STREAM_N: u32 = 2_000;
+
+/// splitmix64 step mapped to `[-1, 1)`. A fixed seed makes the pose stream a
+/// reproducible reference shared by every write path under test.
+fn next_unit(state: &mut u64) -> f64 {
+    *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^= z >> 31;
+    ((z >> 11) as f64) / ((1u64 << 53) as f64) * 2.0 - 1.0
+}
+
+/// One 7-lane pose record (`pos3 + quat4`): a position in +-1 km and a unit
+/// quaternion built from a random axis and a random angle.
+fn next_pose(state: &mut u64) -> [f64; 7] {
+    let ax = next_unit(state);
+    let ay = next_unit(state);
+    let az = next_unit(state);
+    let half_angle = (next_unit(state) * 0.5 + 0.5) * std::f64::consts::PI;
+    let axis_scale = half_angle.sin() / (ax * ax + ay * ay + az * az).sqrt().max(1.0e-9);
+    [
+        next_unit(state) * 1.0e3,
+        next_unit(state) * 1.0e3,
+        next_unit(state) * 1.0e3,
+        ax * axis_scale,
+        ay * axis_scale,
+        az * axis_scale,
+        half_angle.cos(),
+    ]
+}
+
+/// Zero-gravity world of `STREAM_N` ABI-minted dynamic bodies. No colliders: the
+/// pose stream never steps the world, so mass plays no role here and skipping the
+/// colliders keeps the fixture cheap. The bodies must be minted through
+/// `world_insert_rigid_body` because the single-body pose setters (the serial
+/// reference side) resolve handles through the world's mint registry.
+fn streaming_world() -> *mut WorldHandle {
+    use mps_core::rapier::ffi::BodyStatus;
+    use mps_core::rapier::rigid_body::{
+        rigid_body_builder_build, rigid_body_builder_create, rigid_body_builder_set_translation,
+        world_insert_rigid_body,
+    };
+    let world = mps_core::rapier::world::world_create(Vec3::default());
+    assert!(!world.is_null());
+    for i in 0..STREAM_N {
+        let builder = rigid_body_builder_create(BodyStatus::Dynamic as u32);
+        rigid_body_builder_set_translation(
+            builder,
+            Vec3 {
+                x: (i % 50) as f64 * 2.0,
+                y: (i / 50) as f64 * 2.0,
+                z: 0.0,
+            },
+        );
+        let handle = world_insert_rigid_body(world, rigid_body_builder_build(builder));
+        assert_ne!(handle, 0, "body {i} was not inserted");
+    }
+    world
+}
+
+/// Packed handles of every body in the world, in arena order.
+fn streamed_handles(world: *mut WorldHandle) -> Vec<u64> {
+    let inner = unsafe { &(*world).inner };
+    inner
+        .bodies
+        .iter()
+        .map(|(handle, _)| mps_core::rapier::ffi::pack_rigid_body_handle(handle))
+        .collect()
+}
+
+/// Read one body's pose back through the public getters, as 7 lanes.
+fn read_pose_lanes(world: *mut WorldHandle, handle: u64) -> [f64; 7] {
+    let translation =
+        mps_core::rapier::rigid_body::rigid_body_get_translation(world.cast_const(), handle);
+    let rotation =
+        mps_core::rapier::rigid_body::rigid_body_get_rotation(world.cast_const(), handle);
+    [
+        translation.x,
+        translation.y,
+        translation.z,
+        rotation.i,
+        rotation.j,
+        rotation.k,
+        rotation.w,
+    ]
+}
+
+/// Compare two pose records bit for bit, so a single-ulp difference fails.
+fn assert_pose_bits_eq(actual: [f64; 7], expected: [f64; 7], context: &str) {
+    assert_eq!(
+        actual.map(f64::to_bits),
+        expected.map(f64::to_bits),
+        "{context}: got {actual:?}, expected {expected:?}"
+    );
+}
+
+/// Lanes `index` of a flat pose stream as one record.
+fn lanes_at(values: &[f64], index: usize) -> [f64; 7] {
+    values[index * 7..index * 7 + 7]
+        .try_into()
+        .expect("7 pose lanes")
+}
+
+#[test]
+fn body_pose_update_behind_matches_serial() {
+    use mps_core::rapier::rigid_body::{rigid_body_set_rotation, rigid_body_set_translation};
+    use mps_core::rapier::world::{world_destroy, world_update_body_poses_behind};
+
+    let world_par = streaming_world();
+    let world_ser = streaming_world();
+
+    // Both worlds were built the same way, so they mint bit-equal handles.
+    let handles = streamed_handles(world_par);
+    assert_eq!(handles.len(), STREAM_N as usize);
+    assert_eq!(handles, streamed_handles(world_ser));
+
+    // Pseudo-random pose stream: one 7-lane record per body.
+    let mut state = 0x1234_5678_9ABC_DEF0u64;
+    let mut values = Vec::with_capacity(handles.len() * 7);
+    for _ in 0..handles.len() {
+        values.extend_from_slice(&next_pose(&mut state));
+    }
+
+    // A: the parallel write-behind entry.
+    let updated = world_update_body_poses_behind(
+        world_par,
+        handles.as_ptr(),
+        values.as_ptr(),
+        handles.len() as u32,
+        Bool::TRUE,
+    );
+    assert_eq!(
+        updated,
+        handles.len() as u32,
+        "every entry names a live body, so every entry must be applied"
+    );
+
+    // B: the serial entry points, one body at a time.
+    for (i, handle) in handles.iter().enumerate() {
+        let lanes = lanes_at(&values, i);
+        assert_eq!(
+            rigid_body_set_translation(
+                world_ser,
+                *handle,
+                Vec3 {
+                    x: lanes[0],
+                    y: lanes[1],
+                    z: lanes[2],
+                },
+                Bool::TRUE,
+            ),
+            Bool::TRUE
+        );
+        assert_eq!(
+            rigid_body_set_rotation(
+                world_ser,
+                *handle,
+                mps_core::rapier::ffi::Quat {
+                    i: lanes[3],
+                    j: lanes[4],
+                    k: lanes[5],
+                    w: lanes[6],
+                },
+                Bool::TRUE,
+            ),
+            Bool::TRUE
+        );
+    }
+
+    // Every body reads back exactly the record it was given, on both paths, and
+    // the two worlds agree bit for bit.
+    for (i, handle) in handles.iter().enumerate() {
+        let expected = lanes_at(&values, i);
+        let read_par = read_pose_lanes(world_par, *handle);
+        let read_ser = read_pose_lanes(world_ser, *handle);
+        assert_pose_bits_eq(read_par, expected, &format!("write-behind body {i}"));
+        assert_pose_bits_eq(read_ser, expected, &format!("serial entries body {i}"));
+        assert_pose_bits_eq(read_par, read_ser, &format!("parallel vs serial body {i}"));
+    }
+
+    // --- duplicate handles: counted per entry, last valid entry wins ---
+    // Each body appears twice in one above-threshold batch and the two
+    // occurrences carry different poses, so this is exactly the case a racing
+    // fan-out would corrupt.
+    let mut dup_handles = Vec::with_capacity(handles.len() * 2);
+    dup_handles.extend_from_slice(&handles);
+    dup_handles.extend_from_slice(&handles);
+    let mut dup_values = Vec::with_capacity(dup_handles.len() * 7);
+    for _ in 0..dup_handles.len() {
+        dup_values.extend_from_slice(&next_pose(&mut state));
+    }
+    let updated = world_update_body_poses_behind(
+        world_par,
+        dup_handles.as_ptr(),
+        dup_values.as_ptr(),
+        dup_handles.len() as u32,
+        Bool::TRUE,
+    );
+    assert_eq!(
+        updated,
+        dup_handles.len() as u32,
+        "a duplicate handle is counted once per entry"
+    );
+    for (i, handle) in handles.iter().enumerate() {
+        // The second occurrence wins.
+        let winning = lanes_at(&dup_values, handles.len() + i);
+        assert_pose_bits_eq(
+            read_pose_lanes(world_par, *handle),
+            winning,
+            &format!("duplicate handle body {i}"),
+        );
+    }
+
+    // --- a non-finite record is skipped without failing the call ---
+    let mut dirty_values = Vec::with_capacity(handles.len() * 7);
+    let mut skipped = 0u32;
+    for i in 0..handles.len() {
+        let mut lanes = next_pose(&mut state);
+        if i % 97 == 0 {
+            lanes[4] = f64::NAN;
+            skipped += 1;
+        }
+        dirty_values.extend_from_slice(&lanes);
+    }
+    let updated = world_update_body_poses_behind(
+        world_par,
+        handles.as_ptr(),
+        dirty_values.as_ptr(),
+        handles.len() as u32,
+        Bool::TRUE,
+    );
+    assert_eq!(
+        updated,
+        handles.len() as u32 - skipped,
+        "a non-finite record must be skipped, not applied"
+    );
+    for (i, handle) in handles.iter().enumerate() {
+        // Skipped records leave the pose from the duplicate batch in place.
+        let expected = if i % 97 == 0 {
+            lanes_at(&dup_values, handles.len() + i)
+        } else {
+            lanes_at(&dirty_values, i)
+        };
+        assert_pose_bits_eq(
+            read_pose_lanes(world_par, *handle),
+            expected,
+            &format!("non-finite record body {i}"),
+        );
+    }
+
+    // --- below the parallel threshold the helper takes its serial path ---
+    let small = &handles[..3];
+    let mut small_values = Vec::with_capacity(small.len() * 7);
+    for _ in 0..small.len() {
+        small_values.extend_from_slice(&next_pose(&mut state));
+    }
+    assert_eq!(
+        world_update_body_poses_behind(
+            world_par,
+            small.as_ptr(),
+            small_values.as_ptr(),
+            small.len() as u32,
+            Bool::TRUE,
+        ),
+        small.len() as u32
+    );
+    for (i, handle) in small.iter().enumerate() {
+        assert_pose_bits_eq(
+            read_pose_lanes(world_par, *handle),
+            lanes_at(&small_values, i),
+            &format!("sub-threshold batch body {i}"),
+        );
+    }
+
+    world_destroy(world_par);
+    world_destroy(world_ser);
+}

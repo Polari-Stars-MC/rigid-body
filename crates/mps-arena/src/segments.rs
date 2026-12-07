@@ -1,4 +1,4 @@
-//! `shared_arena::segments` submodule — the segmented (multi-mapping) arena.
+//! `mps_arena::segments` — the segmented (multi-mapping) arena.
 //!
 //! # Why segments
 //!
@@ -12,12 +12,13 @@
 //! # What stays the same
 //!
 //! The logical layout does not move: the header is still at offset 0, body slots
-//! still start at [`super::MPS_CORE_HEADER_SIZE`], and every region offset and
-//! slot stride published in the header keeps its meaning.  `address()` and
-//! `size()` still describe the arena, so a host that only ever maps one buffer
-//! keeps working exactly as before as long as the arena fits in one segment
-//! (which is the case for every configuration that was legal before segmentation
-//! existed).  A host maps the rest through the `segment_*` accessors.
+//! still start right after it, and every region offset and slot stride published
+//! in the header keeps its meaning.  `address()` and `size()` still describe the
+//! arena, so a host that only ever maps one buffer keeps working exactly as
+//! before as long as the arena fits in one segment (which is the case for every
+//! configuration that was legal before segmentation existed).  A host maps the
+//! rest through the `segment_*` accessors, and [`Arena::segment_for_offset`]
+//! resolves a logical offset to `(segment, local offset)`.
 //!
 //! # The one structural rule
 //!
@@ -31,25 +32,31 @@
 //! # Determinism
 //!
 //! The plan is a pure function of `(region list, segment bytes, max segments)`.
-//! Since the region list is itself a pure function of the arena capacities, a
-//! world archive that records only `(max_bodies, max_commands)` rebuilds exactly
-//! the same segment shape on restore — the archive format does not change.
+//! Since the region list is itself a pure function of the arena capacities and
+//! the [`ArenaSpec`] strides, a world archive that records only the capacities
+//! rebuilds exactly the same segment shape on restore — the archive format does
+//! not change.
 
 use std::alloc::{Layout, alloc_zeroed, dealloc};
 
-use super::{
-    COLLIDER_SLOT_STRIDE, EVENT_SLOT_STRIDE, FORCE_SUMMARY_SIZE, INTEGRATION_PARAMS_SIZE,
-    MPS_CORE_BODY_SLOT_STRIDE, MPS_CORE_CMD_SLOT_STRIDE, MPS_CORE_HEADER_SIZE,
+use crate::Arena;
+use crate::header::{
+    FORCE_REPORT_SLOT_SIZE, FORCE_REPORT_SLOTS, FORCE_SUMMARY_SIZE, INTEGRATION_PARAMS_SIZE,
 };
+use crate::layout::ArenaSpec;
 
 /// Alignment every segment allocation uses (matches the pre-segmentation arena).
 const SEGMENT_ALIGN: usize = 64;
 
+/// Size of one body handle-map entry: the owning crate's handle, packed as a
+/// `u64`.
+pub(crate) const HANDLE_ENTRY_BYTES: usize = 8;
+
 /// One contiguous, access-unit-aligned region of the logical arena layout.
 ///
-/// `stride` is the size of the smallest unit the host (or Rust) reads or writes
-/// as one value: a slot stride for the slot arrays, the whole region length for
-/// the small fixed regions (so they are never split at all).
+/// `stride` is the size of the smallest unit the host (or the engine) reads or
+/// writes as one value: a slot stride for the slot arrays, the whole region
+/// length for the small fixed regions (so they are never split at all).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Region {
     /// Logical byte offset from the arena base.
@@ -61,13 +68,13 @@ struct Region {
 }
 
 /// One physical allocation backing a slice of the logical arena.
-pub(super) struct Segment {
+pub(crate) struct Segment {
     /// Base address of the allocation.
-    pub(super) ptr: *mut u8,
+    pub(crate) ptr: *mut u8,
     /// Logical byte offset this segment starts at.
-    pub(super) start: usize,
+    pub(crate) start: usize,
     /// Allocated length in bytes.
-    pub(super) len: usize,
+    pub(crate) len: usize,
 }
 
 // SAFETY: a `Segment` is a plain ownership record for one allocation; the
@@ -113,25 +120,91 @@ pub struct SegmentDescriptor {
 /// The logical layout of the arena, expressed in access-unit-aligned regions.
 ///
 /// One place computes the offsets, so the allocator, the segment plan, the
-/// descriptor table and the tests cannot drift apart.
-pub(super) struct LayoutSpec {
+/// descriptor table and the tests cannot drift apart.  The per-arena numbers
+/// (header size, strides) come from the [`ArenaSpec`]; the capacities are the
+/// ones the arena is being created with.
+pub struct LayoutSpec {
+    /// The per-arena parameters this layout was computed from.
+    pub spec: ArenaSpec,
+    /// Byte offset of the body-slot array.
     pub body_slots_offset: usize,
+    /// Length of the body-slot array in bytes.
     pub body_slots_size: usize,
+    /// Byte offset of the collider-slot array.
     pub collider_slots_offset: usize,
+    /// Length of the collider-slot array in bytes.
     pub collider_slots_size: usize,
+    /// Byte offset of the body handle map.
     pub body_handle_map_offset: usize,
+    /// Length of the body handle map in bytes.
     pub body_handle_map_size: usize,
+    /// Byte offset of the per-force-type report region.
     pub force_report_offset: usize,
+    /// Byte offset of the integration-params region.
     pub integration_params_offset: usize,
+    /// Byte offset of the force-summary region.
     pub force_summary_offset: usize,
+    /// Byte offset of the command ring.
     pub cmd_ring_offset: usize,
+    /// Length of the command ring in bytes.
     pub cmd_ring_size: usize,
+    /// Byte offset of the event ring.
     pub event_ring_offset: usize,
+    /// Length of the event ring in bytes.
     pub event_ring_size: usize,
+    /// Total logical size of the arena in bytes.
     pub total: usize,
 }
 
 impl LayoutSpec {
+    /// Lay the arena out for a set of capacities.
+    ///
+    /// Pure arithmetic: the spec's capacity caps are checked before this is
+    /// called, so every product stays far inside `usize` on a 64-bit target.
+    pub fn new(
+        spec: ArenaSpec,
+        max_bodies: u32,
+        max_colliders: u32,
+        max_events: u32,
+        max_commands: u32,
+    ) -> Self {
+        let header_size = spec.header_size as usize;
+        let body_slots_size = max_bodies as usize * spec.body_slot_stride as usize;
+        let collider_slots_size = max_colliders as usize * spec.collider_slot_stride as usize;
+        let body_handle_map_size = max_bodies as usize * HANDLE_ENTRY_BYTES;
+        let force_report_size = FORCE_REPORT_SLOTS * FORCE_REPORT_SLOT_SIZE;
+        let cmd_ring_size = max_commands as usize * spec.cmd_slot_stride as usize;
+        let event_ring_size = max_events as usize * spec.event_slot_stride as usize;
+
+        let body_slots_offset = header_size;
+        let collider_slots_offset = body_slots_offset + body_slots_size;
+        let body_handle_map_offset = collider_slots_offset + collider_slots_size;
+        let force_report_offset = body_handle_map_offset + body_handle_map_size;
+        let integration_params_offset = force_report_offset + force_report_size;
+        let force_summary_offset = integration_params_offset + INTEGRATION_PARAMS_SIZE;
+        let cmd_ring_offset = force_summary_offset + FORCE_SUMMARY_SIZE;
+        let event_ring_offset = cmd_ring_offset + cmd_ring_size;
+        let total = event_ring_offset + event_ring_size;
+
+        Self {
+            spec,
+            body_slots_offset,
+            body_slots_size,
+            collider_slots_offset,
+            collider_slots_size,
+            body_handle_map_offset,
+            body_handle_map_size,
+            force_report_offset,
+            integration_params_offset,
+            force_summary_offset,
+            cmd_ring_offset,
+            cmd_ring_size,
+            event_ring_offset,
+            event_ring_size,
+            total,
+        }
+    }
+
     /// The access-unit-aligned region list the segment plan is cut against.
     fn regions(&self) -> [Region; 9] {
         [
@@ -139,28 +212,28 @@ impl LayoutSpec {
             // 8-byte access unit is the smallest thing that may never be split.
             Region {
                 offset: 0,
-                len: MPS_CORE_HEADER_SIZE,
+                len: self.spec.header_size as usize,
                 stride: 8,
             },
             Region {
                 offset: self.body_slots_offset,
                 len: self.body_slots_size,
-                stride: MPS_CORE_BODY_SLOT_STRIDE as usize,
+                stride: self.spec.body_slot_stride as usize,
             },
             Region {
                 offset: self.collider_slots_offset,
                 len: self.collider_slots_size,
-                stride: COLLIDER_SLOT_STRIDE as usize,
+                stride: self.spec.collider_slot_stride as usize,
             },
             Region {
                 offset: self.body_handle_map_offset,
                 len: self.body_handle_map_size,
-                stride: 8,
+                stride: HANDLE_ENTRY_BYTES,
             },
             Region {
                 offset: self.force_report_offset,
-                len: 32 * 32,
-                stride: 32,
+                len: FORCE_REPORT_SLOTS * FORCE_REPORT_SLOT_SIZE,
+                stride: FORCE_REPORT_SLOT_SIZE,
             },
             Region {
                 offset: self.integration_params_offset,
@@ -175,59 +248,14 @@ impl LayoutSpec {
             Region {
                 offset: self.cmd_ring_offset,
                 len: self.cmd_ring_size,
-                stride: MPS_CORE_CMD_SLOT_STRIDE as usize,
+                stride: self.spec.cmd_slot_stride as usize,
             },
             Region {
                 offset: self.event_ring_offset,
                 len: self.event_ring_size,
-                stride: EVENT_SLOT_STRIDE as usize,
+                stride: self.spec.event_slot_stride as usize,
             },
         ]
-    }
-}
-
-/// Lay the arena out for a set of capacities.
-///
-/// Pure arithmetic: the capacity caps keep every product far inside `usize`, so
-/// this cannot overflow on a 64-bit target.
-pub(super) fn layout_spec(
-    max_bodies: u32,
-    max_colliders: u32,
-    max_events: u32,
-    max_commands: u32,
-) -> LayoutSpec {
-    let body_slots_size = max_bodies as usize * MPS_CORE_BODY_SLOT_STRIDE as usize;
-    let collider_slots_size = max_colliders as usize * COLLIDER_SLOT_STRIDE as usize;
-    let body_handle_map_size = max_bodies as usize * 8; // u64 per body
-    let force_report_size = 32 * 32; // 32 slots x 32 bytes (ForceLawType 0..31)
-    let cmd_ring_size = max_commands as usize * MPS_CORE_CMD_SLOT_STRIDE as usize;
-    let event_ring_size = max_events as usize * EVENT_SLOT_STRIDE as usize;
-
-    let body_slots_offset = MPS_CORE_HEADER_SIZE;
-    let collider_slots_offset = body_slots_offset + body_slots_size;
-    let body_handle_map_offset = collider_slots_offset + collider_slots_size;
-    let force_report_offset = body_handle_map_offset + body_handle_map_size;
-    let integration_params_offset = force_report_offset + force_report_size;
-    let force_summary_offset = integration_params_offset + INTEGRATION_PARAMS_SIZE;
-    let cmd_ring_offset = force_summary_offset + FORCE_SUMMARY_SIZE;
-    let event_ring_offset = cmd_ring_offset + cmd_ring_size;
-    let total = event_ring_offset + event_ring_size;
-
-    LayoutSpec {
-        body_slots_offset,
-        body_slots_size,
-        collider_slots_offset,
-        collider_slots_size,
-        body_handle_map_offset,
-        body_handle_map_size,
-        force_report_offset,
-        integration_params_offset,
-        force_summary_offset,
-        cmd_ring_offset,
-        cmd_ring_size,
-        event_ring_offset,
-        event_ring_size,
-        total,
     }
 }
 
@@ -246,7 +274,7 @@ impl SegmentPlan {
     /// Returns `None` when the plan would need more than `max_segments`
     /// segments (the caller reports that as a rejected request), or when a
     /// region cannot be laid out at all (a stride larger than a whole segment —
-    /// impossible with the shipped constants, kept as an explicit failure rather
+    /// impossible with the shipped numbers, kept as an explicit failure rather
     /// than a silently empty segment).
     fn plan(regions: &[Region], segment_bytes: usize, max_segments: usize) -> Option<Self> {
         debug_assert!(segment_bytes >= 4096);
@@ -369,29 +397,29 @@ impl SegmentPlan {
 
 /// Plan the segments of a layout, or `None` when it does not fit the limits.
 ///
-/// This is the single source of truth: `SharedPhysicsArena::new` cuts the real
-/// allocation with it, and the public wrappers in `mod.rs` hand the same answer
-/// to a host (or a test) without allocating anything.
-pub(super) fn descriptors(
-    spec: &LayoutSpec,
+/// This is the single source of truth: [`Arena::new`] cuts the real allocation
+/// with it, and a public wrapper hands the same answer to a host (or a test)
+/// without allocating anything.
+pub(crate) fn descriptors(
+    layout: &LayoutSpec,
     segment_bytes: usize,
     max_segments: usize,
 ) -> Option<Vec<SegmentDescriptor>> {
-    let plan = SegmentPlan::plan(&spec.regions(), segment_bytes, max_segments)?;
-    let body_stride = MPS_CORE_BODY_SLOT_STRIDE as usize;
+    let plan = SegmentPlan::plan(&layout.regions(), segment_bytes, max_segments)?;
+    let body_stride = layout.spec.body_slot_stride as usize;
     let mut out = Vec::with_capacity(plan.count());
     for index in 0..plan.count() {
         let body = plan.unit_range(
             index,
-            spec.body_slots_offset,
-            spec.body_slots_size,
+            layout.body_slots_offset,
+            layout.body_slots_size,
             body_stride,
         );
         let handle = plan.unit_range(
             index,
-            spec.body_handle_map_offset,
-            spec.body_handle_map_size,
-            8,
+            layout.body_handle_map_offset,
+            layout.body_handle_map_size,
+            HANDLE_ENTRY_BYTES,
         );
         out.push(SegmentDescriptor {
             logical_start: plan.start(index) as u64,
@@ -409,12 +437,12 @@ pub(super) fn descriptors(
 ///
 /// Returns `None` when any allocation fails; the segments allocated so far are
 /// released by their own `Drop`, so a failed arena creation leaks nothing.
-pub(super) fn allocate(
-    spec: &LayoutSpec,
+pub(crate) fn allocate(
+    layout: &LayoutSpec,
     segment_bytes: usize,
     max_segments: usize,
 ) -> Option<Vec<Segment>> {
-    let plan = SegmentPlan::plan(&spec.regions(), segment_bytes, max_segments)?;
+    let plan = SegmentPlan::plan(&layout.regions(), segment_bytes, max_segments)?;
     let mut segments: Vec<Segment> = Vec::with_capacity(plan.count());
     for index in 0..plan.count() {
         let len = plan.len(index);
@@ -432,13 +460,13 @@ pub(super) fn allocate(
     Some(segments)
 }
 
-impl super::SharedPhysicsArena {
+impl Arena {
     /// Translate a logical offset into a pointer inside the owning segment.
     ///
     /// Single-segment arenas (every configuration that fitted in one mapping
     /// before segmentation existed) take the direct path, so the hot loops keep
     /// the exact cost they had.
-    pub(super) fn at(&self, offset: usize) -> *mut u8 {
+    pub(crate) fn at(&self, offset: usize) -> *mut u8 {
         if let [only] = self.segments.as_slice() {
             debug_assert!(offset < only.len, "logical offset outside the arena");
             return unsafe { only.ptr.add(offset) };
@@ -453,6 +481,23 @@ impl super::SharedPhysicsArena {
             "logical offset outside the arena",
         );
         unsafe { segment.ptr.add(offset - segment.start) }
+    }
+
+    /// Resolve a logical arena offset to `(segment index, local offset)`.
+    ///
+    /// A host that maps every segment needs this to turn an offset it read from
+    /// the header into an address inside one mapping; `None` when the offset
+    /// lies outside the arena.
+    pub fn segment_for_offset(&self, offset: usize) -> Option<(u32, usize)> {
+        if offset >= self.size {
+            return None;
+        }
+        let index = self
+            .segments
+            .partition_point(|segment| segment.start <= offset)
+            - 1;
+        let segment = &self.segments[index];
+        Some((index as u32, offset - segment.start))
     }
 
     /// Describe every segment of this arena (one entry per host mapping).

@@ -785,7 +785,7 @@ pub extern "C" fn world_step(world: *mut WorldHandle, delta_seconds: f64) {
             world.inner.buffers.arena_idx_map_body_count = n_bodies;
             // Protocol v3: the arena validates the host's declared protocol,
             // applies every command completely or rejects it, and counts the
-            // rejections (see `shared_arena::ring::apply_pending_commands`).
+            // rejections (see `shared_arena::payload::apply_pending_commands`).
             arena.apply_pending_commands(
                 &mut world.inner.bodies,
                 &world.inner.buffers.arena_idx_map,
@@ -2185,6 +2185,73 @@ pub extern "C" fn world_update_body_poses(
                 updated += 1;
             }
         }
+
+        if updated == 0 {
+            set_error(ERR_NOT_FOUND, "no body poses were updated");
+        } else {
+            clear_error();
+        }
+        updated
+    })
+}
+
+/// Parallel variant of [`world_update_body_poses`] that fans the writes out over
+/// the shared rayon pool instead of applying them one by one.
+///
+/// Input, validation, skip rules and return value are identical to
+/// [`world_update_body_poses`]: 7 f64 per body (`pos3 + quat4`), entries whose
+/// handle does not resolve or whose record holds a non-finite lane are skipped,
+/// duplicate handles are counted once per entry with the last valid entry
+/// winning, and the return value is the number of entries actually applied.
+///
+/// This entry deliberately takes **no lock of its own** (no per-body mutex, no
+/// lock around the body set): after the world gate it performs a serial
+/// validation/journal pass and then writes through disjoint body-arena shards on
+/// rayon worker threads. The caller must therefore **own the world** for the
+/// whole call and must not run it concurrently with `world_step` or any other
+/// mutation — nothing inside the call serialises those writers against the
+/// fan-out. It exists for host-side pose streaming of many bodies per frame; the
+/// locked, strictly serial [`world_update_body_poses`] remains the default and
+/// the safe one.
+///
+/// # Safety
+///
+/// `world` must be a valid pointer returned by `world_create`; `handles` and
+/// `values` must point to readable arrays of `count` handles and `count * 7`
+/// f64 values respectively. The caller must not step or otherwise mutate the
+/// world concurrently with this call.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_update_body_poses_behind(
+    world: *mut WorldHandle,
+    handles: *const RigidBodyHandleRaw,
+    values: *const f64,
+    count: u32,
+    wake_up: Bool,
+) -> u32 {
+    ffi_guard(0, || {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
+            set_error(ERR_NULL_POINTER, "world is null");
+            return 0;
+        };
+        if handles.is_null() || values.is_null() || count == 0 || count > MAX_OUTPUT_CAPACITY {
+            set_error(ERR_CAPACITY, "invalid body pose input");
+            return 0;
+        }
+
+        let count = count as usize;
+        let Some(value_count) = count.checked_mul(7) else {
+            set_error(ERR_CAPACITY, "body pose input capacity overflow");
+            return 0;
+        };
+        let handles = unsafe { std::slice::from_raw_parts(handles, count) };
+        let values = unsafe { std::slice::from_raw_parts(values, value_count) };
+
+        let updated = crate::rapier::parallel::write_body_poses(
+            &mut world.inner.bodies,
+            handles,
+            values,
+            wake_up.0 != 0,
+        );
 
         if updated == 0 {
             set_error(ERR_NOT_FOUND, "no body poses were updated");

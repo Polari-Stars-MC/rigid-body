@@ -851,3 +851,46 @@ The branch forked 165 commits ago with seven commits. A real merge is not an opt
       test is wrong on its own terms (17 f64 for an entry that reads 18 and a `RadioNode`
       carrying `rx_beam_angle`). No action for us; it is evidence the branch is behind.
 
+# Shared-arena extraction into `mps-arena` (2026-12-08)
+
+The workspace ships two shared-memory arenas that speak one protocol over two
+payloads: `mps-core`'s (bodies, colliders, commands, events, force report) and
+`mps-cosmos`'s (body slots carrying a coordinate index, commands). Each carried
+its own copy of the header wire format, the SPSC ring, the command table and the
+segment plan — which is how the command ring silently diverged once already: the
+same host write meant `SetPose` in one arena and `SetVelocity` in the other. A
+third copy was about to be written for a `sun.misc.Unsafe` accessor.
+
+- [x] a601 new crate `crates/mps-arena`: `std` plus atomics and no workspace
+      dependency (the `mps-gpu-abi` rule), so an accessor can describe or drive an
+      arena without linking a physics engine. Modules `layout`, `header`,
+      `segments`, `ring`, `holes` — the names and the split `mps-core` already
+      used, so the move is reviewable file by file.
+- [x] a602 the per-crate numbers left the machinery for `layout::ArenaSpec`
+      (magic, layout version, header size, the four strides, the four capacity
+      caps, segment size / count / total and the segmented flag). `mps-core`
+      supplies its own; `mps-cosmos` supplies its 256-byte body stride and
+      version 4 in the next round.
+- [x] a603 `rapier::shared_arena` became the adapter: a `SharedPhysicsArena`
+      newtype over `mps_arena::Arena` with `Deref` for the protocol methods, plus
+      the rapier-typed payload (`apply_pending_commands`, the flush loops, the
+      force report, the event-handler bridge). Every path the module exported
+      before still resolves, so no other file in `mps-core` changed.
+- [x] a604 the published `rigid_body.h` is byte-identical. cbindgen does not
+      follow a re-export out of another crate, so `shared_arena/c_abi.rs`
+      restates the three C-visible wire declarations (`CommandType`,
+      `CMD_ARG_COUNT`, `QUAT_NORM_TOLERANCE`) and pins each to the canonical
+      `mps-arena` value in a compile-time assertion: a renumbering there fails the
+      build instead of shipping a header that disagrees with the machinery.
+- [x] a605 mirror `crates/mps-test/src/arena/` (one file per protocol module)
+      behind a new `arena` feature, plus the `arena` rule in
+      `guards/verify_module_mirror`. The tests pin the command table
+      (encode/decode per variant), the SPSC ring (write/drain/reset, overflow
+      clamp, rejection counter), the segment arithmetic across boundaries, the
+      hole / tail-reclaim rule and a header round trip.
+- [x] a606 CI: `-p mps-arena` joins the `core` job's package list, so fmt,
+      clippy and doc tests cover it without a new workflow.
+- [ ] a607 follow-up round: `mps-cosmos` drops its copy of the ring, the command
+      table and the segment plan and depends on `mps-arena` with its own
+      `ArenaSpec`. The cross-crate parity guard stays until then.
+

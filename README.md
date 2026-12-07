@@ -17,6 +17,7 @@
 | crate | 做什么 | 不做什么 |
 | --- | --- | --- |
 | `mps-formula` | 纯公式层：数值进、数值出（经典力学、连续介质、光学、量子、天体、航天……） | 不碰 Rapier、不碰 handle/arena、不持有物理世界 |
+| `mps-arena` | 共享内存仲裁协议本身：头部、命令环、分段布局、空洞簿记、命令线格式 | 不含物理、不含 Rapier、不含 handle 类型 —— payload 由 `ArenaSpec` 描述，不由这个 crate 描述 |
 | `mps-core` | 通用刚体世界 + `mps_*` C ABI（软体、粒子、流体、破碎、铰接、查询、事件、共享内存仲裁） | 不把求解器类型送过 ABI |
 | `mps-cosmos` | 独立太空世界 + `cosmos_*` C ABI（八级框架、天体引力、轨道、飞行、域/星区格点） | 不依赖 `mps-core` |
 | `mps-jni` | JVM 装载的 cdylib（`[lib] name = "mps"`），导出 `Java_org_polaris2023_mps_*` | 不含物理逻辑 |
@@ -38,7 +39,7 @@
 | `mps-cann` | 昇腾 NPU 后端，走 CANN / AscendCL | 不碰 rapier 类型，不用 f64 |
 | `mps-opencl` | OpenCL 1.2+ 后端（老驱动、Kirin / Maleoon GPU） | 不碰 rapier 类型，不用 f64 |
 
-依赖严格单向：`mps-formula` ← `mps-core` / `mps-cosmos` ← `mps-jni` / `mps-ffm` / `mps-test` / `mps-web`。`mps-cosmos` 不得依赖 `mps-core`。
+依赖严格单向：`mps-formula` / `mps-arena` ← `mps-core` / `mps-cosmos` ← `mps-jni` / `mps-ffm` / `mps-test` / `mps-web`。`mps-cosmos` 不得依赖 `mps-core`；仲裁协议两边都不拥有，所以它单独放在 `mps-arena`。
 
 ## 规模（当前快照）
 
@@ -46,10 +47,10 @@
 
 | 指标 | 数值 |
 | --- | --- |
-| 工作区 crate | 16 |
-| 测试数（`mps-test`，镜像全部 crate） | 2195 |
+| 工作区 crate | 17 |
+| 测试数（`mps-test`，镜像全部 crate） | 2227 |
 | `mps-formula` 子模块（学科 + 科学家）/ 公开函数 | 147 / 939 |
-| `mps-core` C 导出（`pub extern "C"`） | 1119 |
+| `mps-core` C 导出（`pub extern "C"`） | 1120 |
 | `mps-cosmos` C 导出（`cosmos_*`） | 131 |
 | `mps-formula` C 导出 | 163 |
 | JNI 入口（`MPSNative` 方法） | 854 |

@@ -65,7 +65,10 @@ use rayon::prelude::*;
 use crate::rapier::error::{
     ERR_INVALID_ARGUMENT, ERR_NOT_FOUND, ERR_UNSUPPORTED, clear_error, ffi_guard, set_error,
 };
-use crate::rapier::ffi::{Bool, Vec3, quat_from_rapier, vec3_from_rapier};
+use crate::rapier::ffi::{
+    Bool, Quat, RigidBodyHandleRaw, Vec3, isometry_from_parts, quat_finite, quat_from_rapier,
+    unpack_rigid_body_handle, vec3_finite, vec3_from_rapier,
+};
 
 /// Default minimum number of bodies before a per-body fill switches from the
 /// calling thread to the rayon pool. Per-body law math is tens of nanoseconds;
@@ -364,6 +367,156 @@ pub(crate) fn body_pose_snapshots(
     par_map_bodies(handles, bodies, PAR_MIN_ITEMS, |_, body| {
         body_snapshot13(body, with_velocity)
     })
+}
+
+// ---------------------------------------------------------------------------
+// Body pose streaming — the write-side counterpart of the snapshot export
+// ---------------------------------------------------------------------------
+
+/// Decode one 7-f64 pose record (`pos3 + quat4` — the lane layout
+/// [`body_snapshot13`] exports, so a host may feed a snapshot straight back in),
+/// rejecting non-finite translation or quaternion lanes.
+///
+/// A record that fails the finiteness check is skipped by [`write_body_poses`] on
+/// purpose: a NaN pose written into a body propagates through the solver into its
+/// whole island within one step, which is far worse than dropping the record.
+#[inline]
+pub(crate) fn read_pose(values: &[f64], index: usize) -> Option<(Vec3, Quat)> {
+    let offset = index * 7;
+    let translation = Vec3 {
+        x: values[offset],
+        y: values[offset + 1],
+        z: values[offset + 2],
+    };
+    let rotation = Quat {
+        i: values[offset + 3],
+        j: values[offset + 4],
+        k: values[offset + 5],
+        w: values[offset + 6],
+    };
+    (vec3_finite(translation) && quat_finite(rotation)).then_some((translation, rotation))
+}
+
+/// Batch-write body poses (7 f64 per body: `pos3 + quat4`) — the write-side
+/// counterpart of [`body_pose_snapshots`].
+///
+/// The observable semantics are exactly those of the serial
+/// `world_update_body_poses` entry: an entry whose handle does not resolve, or
+/// whose record holds a non-finite lane, is skipped; a duplicate handle is
+/// counted once per entry and the **last valid** entry for that body wins; the
+/// return value is the number of entries actually applied (duplicates included).
+///
+/// ## Why a duplicate handle makes the parallel path hazardous
+///
+/// A per-entry fan-out would let two tasks call `set_position` on the *same*
+/// body concurrently. That is not only a lost update: the body arena would hand
+/// out two `&mut RigidBody` aliasing the same memory, which is undefined
+/// behaviour even though the payload is three f64 lanes. This writer therefore
+/// **serialises duplicates instead of racing them**: a serial pre-pass collapses
+/// every entry naming the same body to its last valid pose, so each body is
+/// handed to exactly one task. The serial "last entry wins" rule is thus
+/// preserved exactly rather than approximated.
+///
+/// ## Parallel / serial equivalence
+///
+/// Below [`PAR_MIN_ITEMS`] entries (or on a single worker) the writer runs the
+/// plain serial loop on the calling thread. Above the threshold it runs in two
+/// phases:
+///
+/// 1. **serial** — validate the records, resolve the packed handles against the
+///    body set (a stale handle is skipped, never indexed), collapse duplicates to
+///    the last valid record, and register each winning body in the modification
+///    journal through [`RigidBodySet::get_mut`], the only public path that does
+///    so. Registering here is what keeps the next step's pose → collider push
+///    working, exactly as in the serial entry.
+/// 2. **parallel** — the `set_position` calls run over
+///    [`RigidBodySet::shards_mut`], one task per disjoint contiguous slot range,
+///    so no two tasks can reach the same body. Shards carry the write alone and
+///    deliberately skip journal bookkeeping (that already happened in phase 1).
+///
+/// Every body therefore receives exactly one `set_position` carrying exactly the
+/// same value on both paths, so the resulting state is bit-identical for distinct
+/// handles; duplicate handles converge on the same last-valid pose on both paths
+/// as well. The only observable difference is the *order* in which bodies are
+/// recorded in the modification journal (arena-slot order instead of input
+/// order), which no consumer depends on.
+///
+/// The caller must own the world for the whole call; see the
+/// `world_update_body_poses_behind` export.
+pub(crate) fn write_body_poses(
+    bodies: &mut RigidBodySet,
+    handles: &[RigidBodyHandleRaw],
+    values: &[f64],
+    wake_up: bool,
+) -> u32 {
+    // The caller passes exactly `handles.len() * 7` lanes. Clamp instead of
+    // indexing past the end so a short slice (defensive; not expected) can only
+    // drop trailing entries, never panic.
+    let n = handles.len().min(values.len() / 7);
+    ensure_pool_configured();
+
+    if n < PAR_MIN_ITEMS.max(2) || rayon::current_num_threads() <= 1 {
+        let mut updated = 0u32;
+        for (i, raw) in handles.iter().take(n).enumerate() {
+            let Some((translation, rotation)) = read_pose(values, i) else {
+                continue;
+            };
+            let handle = unpack_rigid_body_handle(*raw);
+            if let Some(body) = bodies.get_mut(handle) {
+                body.set_position(isometry_from_parts(translation, rotation), wake_up);
+                updated += 1;
+            }
+        }
+        return updated;
+    }
+
+    // Phase 1 (serial): validate, resolve, collapse duplicates, register the
+    // journal entries. Keyed by arena slot so the winners come out sorted, which
+    // is what lets phase 2 slice them per shard with two binary searches.
+    let mut updated = 0u32;
+    let mut winners: std::collections::BTreeMap<u32, (RigidBodyHandle, Vec3, Quat)> =
+        std::collections::BTreeMap::new();
+    for (i, raw) in handles.iter().take(n).enumerate() {
+        let Some((translation, rotation)) = read_pose(values, i) else {
+            continue;
+        };
+        let handle = unpack_rigid_body_handle(*raw);
+        if bodies.get(handle).is_none() {
+            continue;
+        }
+        updated += 1;
+        // Same slot (hence same body) twice: the last valid entry overwrites the
+        // earlier one, which is what "last valid entry wins" means.
+        winners.insert(handle.into_raw_parts().0, (handle, translation, rotation));
+    }
+    if winners.is_empty() {
+        return updated;
+    }
+
+    for (handle, _, _) in winners.values() {
+        // Journal registration only; the write itself happens in phase 2.
+        let _ = bodies.get_mut(*handle);
+    }
+    let slots: Vec<u32> = winners.keys().copied().collect();
+    let entries: Vec<(RigidBodyHandle, Vec3, Quat)> = winners.into_values().collect();
+
+    // Phase 2 (parallel): one task per disjoint slot range. `slots` is sorted, so
+    // the winners owned by a shard are one contiguous run of `entries`.
+    let shard_count = rayon::current_num_threads().clamp(1, 64);
+    let shards = bodies.shards_mut(shard_count);
+    shards.into_par_iter().for_each(|mut shard| {
+        let range = shard.slot_range();
+        let start = slots.partition_point(|&slot| (slot as usize) < range.start);
+        let end = slots.partition_point(|&slot| (slot as usize) < range.end);
+        for (handle, translation, rotation) in &entries[start..end] {
+            // The shard re-checks the generation, so a body removed or replaced
+            // between phase 1 and phase 2 is skipped instead of written blind.
+            if let Some(body) = shard.get_mut(*handle) {
+                body.set_position(isometry_from_parts(*translation, *rotation), wake_up);
+            }
+        }
+    });
+    updated
 }
 
 // ---------------------------------------------------------------------------

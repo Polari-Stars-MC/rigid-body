@@ -1,8 +1,4 @@
-//! `shared_arena::layout` submodule — the command-ring wire format.
-//!
-//! Split out of the original 1028-line `shared_arena.rs` per OPTIMIZATION.md
-//! §N5.  The `SharedPhysicsArena` struct itself lives in [`super`] so every
-//! sibling impl-block file can construct / destructure it directly.
+//! `mps_arena::layout` — the command-ring wire format and the per-arena parameters.
 //!
 //! # Command protocol v3
 //!
@@ -32,6 +28,16 @@
 //! on each [`CommandType`] variant.  Anything that cannot be applied is
 //! rejected with an error code: nothing is silently approximated, and nothing
 //! is silently dropped.
+//!
+//! # Two payloads, one protocol
+//!
+//! The arena protocol is shared by every crate that publishes a shared-memory
+//! arena, but the *layout numbers* are not: `mps-core` publishes a 96-byte body
+//! slot, `mps-cosmos` a 256-byte one, each crate writes its own magic and layout
+//! version into the header, and each one keeps its own capacity caps.  Those
+//! differences are not hard-coded here — [`ArenaSpec`] carries them, so the same
+//! machinery serves both arenas and a host that speaks the command protocol can
+//! drive either one.
 
 /// One drained command from the shared command ring.
 ///
@@ -79,10 +85,27 @@ impl Command {
 /// Number of `f64` arguments carried by one command slot.
 pub const CMD_ARG_COUNT: usize = 7;
 
+/// Byte offset of the `cmd_type` field inside a command slot.
+pub const CMD_OFF_TYPE: usize = 0;
+/// Byte offset of the `body_index` field inside a command slot.
+pub const CMD_OFF_BODY: usize = 4;
+/// Byte offset of `a0`, the first `f64` argument, inside a command slot.
+pub const CMD_OFF_ARG0: usize = 8;
+/// Distance between two consecutive `f64` arguments inside a command slot.
+pub const CMD_ARG_STRIDE: usize = 8;
+
+const _: () = {
+    // A command slot has to be wide enough for the header words plus every
+    // argument: `CMD_ARG_COUNT` and the offsets above are one wire format, so a
+    // change to either has to be a change to the slot stride in the spec too.
+    assert!(CMD_OFF_ARG0 + CMD_ARG_COUNT * CMD_ARG_STRIDE == 64);
+};
+
 /// Commands the shared command ring understands (protocol v3).
 ///
-/// The same numbering and the same argument layout are used by `mps-cosmos`'s
-/// arena; `mps-test`'s parity guard fails when the two drift apart.
+/// The same numbering and the same argument layout are used by every arena that
+/// implements this protocol (`mps-core`, `mps-cosmos`, and any later accessor);
+/// `mps-test`'s parity guard fails when two implementations drift apart.
 ///
 /// Every command takes the target body as `body_index` (an arena index) and
 /// wakes the body on apply.  A command whose `body_index` is out of range, or
@@ -190,3 +213,54 @@ impl CommandType {
 /// would silently accept an axis-angle vector (the protocol-v2 meaning of
 /// `SetRotation`) and turn it into a completely different orientation.
 pub const QUAT_NORM_TOLERANCE: f64 = 1e-3;
+
+// ---------------------------------------------------------------------------
+// Per-arena parameters
+// ---------------------------------------------------------------------------
+
+/// The wire-format parameters one arena crate supplies.
+///
+/// Everything the machinery in this crate needs to describe *a particular
+/// arena's* layout lives here, so the same code drives an arena whose stops are
+/// 96-byte body slots (a rigid-body physics world) and one whose slots carry a
+/// 256-byte coordinate index (a space simulator) without either crate
+/// hard-coding the other's numbers.
+///
+/// The values are the ones the arena crate already publishes to its own C
+/// header: the magic and version words identify which arena a host mapped, the
+/// strides and capacities size it, and `segment_bytes` / `max_segments` /
+/// `max_total_bytes` bound what may be allocated.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ArenaSpec {
+    /// Header magic identifying this arena flavour ("MPS_AREN", "COSMAREN", ...).
+    pub magic: u64,
+    /// Layout version written into the header; bump on any layout change.
+    pub version: u32,
+    /// Size of the header record in bytes (the first payload byte follows it).
+    pub header_size: u32,
+    /// Stride of one body slot in bytes.
+    pub body_slot_stride: u32,
+    /// Stride of one collider slot in bytes (0 when the arena has no colliders).
+    pub collider_slot_stride: u32,
+    /// Stride of one command slot in bytes.
+    pub cmd_slot_stride: u32,
+    /// Stride of one event slot in bytes (0 when the arena has no event ring).
+    pub event_slot_stride: u32,
+    /// Largest accepted body capacity.
+    pub max_bodies: u32,
+    /// Largest accepted collider capacity.
+    pub max_colliders: u32,
+    /// Largest accepted event capacity.
+    pub max_events: u32,
+    /// Largest accepted command capacity.
+    pub max_commands: u32,
+    /// Fixed logical block size of one physical segment.
+    pub segment_bytes: u32,
+    /// Hard cap on how many segments an arena may be split into.
+    pub max_segments: u32,
+    /// Hard cap on the total allocation, summed over every segment.
+    pub max_total_bytes: usize,
+    /// Header `flags` bit meaning "more than one mapping; use the segment
+    /// accessors".
+    pub flag_segmented: u32,
+}

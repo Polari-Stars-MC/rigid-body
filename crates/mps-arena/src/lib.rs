@@ -1,0 +1,333 @@
+//! `mps-arena` — the shared-memory arena protocol, without a payload.
+//!
+//! # Why this crate exists
+//!
+//! The workspace ships two shared-memory arenas. `mps-core`'s
+//! (`rapier::shared_arena`) maps rigid-body state — body slots, collider slots,
+//! a command ring, an event ring and the force-report regions — and
+//! `mps-cosmos`'s (`cosmos::arena`) maps the body slots and command ring of the
+//! space simulator. They are the same protocol over two different payloads:
+//!
+//! ```text
+//! one protocol                      two payloads
+//! ─────────────────────────────     ───────────────────────────────────────
+//! header wire format (magic,        mps-core    96-byte body slot, collider
+//!   version, field offsets,                       slots, event ring, force
+//!   protocol handshake)                           report regions
+//! SPSC command ring (cmd_write,     mps-cosmos  256-byte body slot carrying a
+//!   drain, reset, rejection                       coordinate index, no
+//!   counter, overflow behaviour)                  colliders, no event ring
+//! command enum + encode/decode
+//! segmented layout (1 GiB
+//!   segments, up to 1024)
+//! ```
+//!
+//! Historically each crate carried its own copy of all of it. That is how the
+//! command ring silently diverged once already: the same host write meant
+//! `SetPose` in one arena and `SetVelocity` in the other, so a host driving both
+//! executed a different command without an error. Copying the protocol a third
+//! time for a third accessor (a `sun.misc.Unsafe` reader) would repeat the
+//! mistake with a longer delay.
+//!
+//! So the machinery lives here, with no physics in it, and each arena crate
+//! keeps only its payload: the typed slot writers that read rapier (or cosmos)
+//! state, and the `extern "C"` entry points that publish it. A wire-format fix —
+//! a new flag bit, a stricter quaternion rule, a different ring-full policy — is
+//! one edit in one file, and every arena inherits it.
+//!
+//! # Dependency direction
+//!
+//! This crate depends on nothing in the workspace: pure `std` plus atomics, the
+//! same rule `mps-gpu-abi` follows. `mps-core` depends on it; `mps-cosmos` will
+//! in the next round; and a crate that only needs to *describe* or *drive* an
+//! arena can depend on it without linking a physics engine.
+//!
+//! # Per-crate numbers
+//!
+//! Nothing here hard-codes another crate's layout. The magic, version, strides,
+//! capacity caps and segment limits are supplied by the arena crate as an
+//! [`ArenaSpec`], because those numbers are published ABI for that crate
+//! (`rigid_body.h`, `cosmos.h`) and differ between arenas.
+//!
+//! # Modules
+//!
+//! - [`layout`] — the command ring wire format: [`Command`], [`CommandType`]
+//!   (numbering, arity, quaternion tolerance), the command-slot field offsets
+//!   and the [`ArenaSpec`] parameter block.
+//! - [`header`] — the header wire format: field offsets, flag bits, the
+//!   command-protocol handshake, and the small fixed regions a host reads
+//!   zero-JNI (integration parameters, force summary).
+//! - [`segments`] — the segmented (multi-mapping) physical layout: 1 GiB
+//!   segments, up to 1024 of them, the segment table and the accessors a host
+//!   maps.
+//! - [`ring`] — the SPSC command ring (drain, reset, overflow, rejections) and
+//!   the event ring.
+//! - [`holes`] — the per-body and per-collider slot writers, the handle map that
+//!   translates an arena index into the owning crate's handle, and the
+//!   per-force-type report.
+
+pub mod header;
+pub mod holes;
+pub mod layout;
+pub mod ring;
+pub mod segments;
+
+use std::sync::atomic::AtomicU32;
+
+pub use layout::{ArenaSpec, CMD_ARG_COUNT, Command, CommandType, QUAT_NORM_TOLERANCE};
+pub use segments::{LayoutSpec, SegmentDescriptor};
+
+use segments::{Segment, descriptors};
+
+/// A shared-memory arena: one logical address space, several host mappings.
+///
+/// The header is at offset 0, followed by the body slots, the collider slots,
+/// the handle map, the force-report regions and finally the command and event
+/// rings. Every offset is published in the header, so a host reads them instead
+/// of recomputing the layout from capacities.
+///
+/// # Safety
+///
+/// The arena pointer is shared with the host (a `DirectByteBuffer`, an FFM
+/// `MemorySegment`, or an `Unsafe` accessor). The host reads and writes it
+/// concurrently, so all cross-thread access uses atomics and the generation
+/// counter protocol; a host that violates the protocol can observe torn data,
+/// which is exactly what the generation counters exist to detect.
+pub struct Arena {
+    /// The wire-format parameters this arena was created with.
+    pub(crate) spec: ArenaSpec,
+    /// The physical allocations backing the logical arena.
+    ///
+    /// One segment for every arena that fits in a single host mapping; several
+    /// when the logical size exceeds [`ArenaSpec::segment_bytes`]. All
+    /// addressing goes through [`Self::at`].
+    segments: Vec<Segment>,
+    /// One descriptor per segment: where it sits in the logical layout and
+    /// which body slots / handle-map entries it holds. Built from the same plan
+    /// as `segments`, and what the `segment_*` accessors report to the host.
+    descriptors: Vec<SegmentDescriptor>,
+    /// Total logical size in bytes (the sum of every segment's length)
+    pub(crate) size: usize,
+    /// Offset of the body slots from the arena base
+    pub(crate) body_slots_offset: usize,
+    /// Offset of the collider slots from the arena base
+    pub(crate) collider_slots_offset: usize,
+    /// Offset of the body handle map from the arena base (0 = disabled)
+    pub(crate) body_handle_map_offset: usize,
+    /// Offset of the force report from the arena base (0 = disabled)
+    pub(crate) force_report_offset: usize,
+    /// Offset of the integration params region from the arena base
+    pub(crate) integration_params_offset: usize,
+    /// Offset of the force summary region from the arena base
+    pub(crate) force_summary_offset: usize,
+    /// Offset of the command ring from the arena base
+    pub(crate) cmd_ring_offset: usize,
+    /// Offset of the event ring from the arena base
+    pub(crate) event_ring_offset: usize,
+    /// Max bodies
+    pub(crate) max_bodies: u32,
+    /// Max colliders
+    pub(crate) max_colliders: u32,
+    /// Max commands
+    pub(crate) max_commands: u32,
+    /// Max events
+    pub(crate) max_events: u32,
+    /// Event ring write index (the engine writes to this)
+    pub(crate) event_write: AtomicU32,
+    /// Event ring read index (the host reads from this)
+    pub(crate) event_read: AtomicU32,
+    /// The number of bodies the previous body flush actually wrote (the
+    /// "previous active count").  Used to reclaim only `[active .. previous]`
+    /// instead of zeroing every slot up to `max_bodies`: see
+    /// [`Arena::finish_body_flush`].
+    pub(crate) prev_body_active_count: AtomicU32,
+    /// Events dropped because the ring was full.  A full ring is a throughput
+    /// signal, so it is counted here rather than reported through the error
+    /// slot: a successful step must not leave a stale `ERR_CAPACITY` behind.
+    pub(crate) dropped_events: AtomicU32,
+    /// The number of colliders the previous collider flush actually wrote — the
+    /// collider-side counterpart of `prev_body_active_count`.
+    pub(crate) prev_collider_active_count: AtomicU32,
+}
+
+// SAFETY: The arena owns its allocations. The host accesses them through
+// memory-mapped IO, which is safe as long as the host follows the protocol.
+unsafe impl Send for Arena {}
+unsafe impl Sync for Arena {}
+
+impl Arena {
+    /// Create a new arena with the given capacities.
+    ///
+    /// Returns `None` when a capacity exceeds the spec's cap, the total size
+    /// exceeds [`ArenaSpec::max_total_bytes`], the plan would need more than
+    /// [`ArenaSpec::max_segments`] segments, or the allocation fails.
+    pub fn new(
+        spec: ArenaSpec,
+        max_bodies: u32,
+        max_colliders: u32,
+        max_events: u32,
+        max_commands: u32,
+    ) -> Option<Self> {
+        if max_bodies > spec.max_bodies
+            || max_colliders > spec.max_colliders
+            || max_events > spec.max_events
+            || max_commands > spec.max_commands
+        {
+            return None;
+        }
+
+        let layout = LayoutSpec::new(spec, max_bodies, max_colliders, max_events, max_commands);
+        if layout.total > spec.max_total_bytes {
+            return None;
+        }
+
+        // Slice the logical layout into host-mappable segments. The plan is a
+        // pure function of the capacities and the spec, so a restore rebuilds
+        // the same shape.
+        let segment_bytes = spec.segment_bytes as usize;
+        let max_segments = spec.max_segments as usize;
+        let descriptors = descriptors(&layout, segment_bytes, max_segments)?;
+        let segments = segments::allocate(&layout, segment_bytes, max_segments)?;
+
+        let arena = Self {
+            spec,
+            segments,
+            descriptors,
+            size: layout.total,
+            body_slots_offset: layout.body_slots_offset,
+            collider_slots_offset: layout.collider_slots_offset,
+            body_handle_map_offset: layout.body_handle_map_offset,
+            force_report_offset: layout.force_report_offset,
+            integration_params_offset: layout.integration_params_offset,
+            force_summary_offset: layout.force_summary_offset,
+            cmd_ring_offset: layout.cmd_ring_offset,
+            event_ring_offset: layout.event_ring_offset,
+            max_bodies,
+            max_colliders,
+            max_commands,
+            max_events,
+            event_write: AtomicU32::new(0),
+            event_read: AtomicU32::new(0),
+            prev_body_active_count: AtomicU32::new(0),
+            prev_collider_active_count: AtomicU32::new(0),
+            dropped_events: AtomicU32::new(0),
+        };
+        arena.init_header();
+        // A host that maps `address()` + `size()` as one buffer is only correct
+        // while the arena fits in one segment: raise the flag so a segmented
+        // arena cannot be mistaken for a single mapping.
+        if arena.segment_count() > 1 {
+            arena.set_flags(spec.flag_segmented);
+        }
+        Some(arena)
+    }
+
+    /// Plan the segments for a set of capacities without allocating.
+    ///
+    /// A host calls this to learn the shape of the arena it is about to create
+    /// (and may use it to pre-size its mappings); the tests use it to pin the
+    /// plan. `None` when a capacity is out of range, the layout is larger than
+    /// [`ArenaSpec::max_total_bytes`], or it would need more than
+    /// [`ArenaSpec::max_segments`] segments.
+    pub fn segment_plan(
+        spec: &ArenaSpec,
+        max_bodies: u32,
+        max_colliders: u32,
+        max_events: u32,
+        max_commands: u32,
+    ) -> Option<Vec<SegmentDescriptor>> {
+        Self::segment_plan_with(
+            spec,
+            max_bodies,
+            max_colliders,
+            max_events,
+            max_commands,
+            spec.segment_bytes as u64,
+            spec.max_segments,
+        )
+    }
+
+    /// [`Self::segment_plan`] with an explicit segment size, in bytes.
+    ///
+    /// The segment size is a parameter (instead of only the shipped 1 GiB
+    /// value) so the plan can be exercised at a size that fits a test, and so a
+    /// host that needs a different mapping granularity gets the same rule.
+    /// `segment_bytes` below 4096 is rejected.
+    pub fn segment_plan_with(
+        spec: &ArenaSpec,
+        max_bodies: u32,
+        max_colliders: u32,
+        max_events: u32,
+        max_commands: u32,
+        segment_bytes: u64,
+        max_segments: u32,
+    ) -> Option<Vec<SegmentDescriptor>> {
+        if max_bodies > spec.max_bodies
+            || max_colliders > spec.max_colliders
+            || max_events > spec.max_events
+            || max_commands > spec.max_commands
+            || segment_bytes < 4096
+            || segment_bytes > i32::MAX as u64
+            || max_segments == 0
+        {
+            return None;
+        }
+        let layout = LayoutSpec::new(*spec, max_bodies, max_colliders, max_events, max_commands);
+        if layout.total > spec.max_total_bytes {
+            return None;
+        }
+        descriptors(&layout, segment_bytes as usize, max_segments as usize)
+    }
+
+    /// The wire-format parameters this arena was created with.
+    pub fn spec(&self) -> ArenaSpec {
+        self.spec
+    }
+
+    /// Number of body slots this arena holds.
+    pub fn max_bodies(&self) -> u32 {
+        self.max_bodies
+    }
+
+    /// Number of collider slots this arena holds.
+    pub fn max_colliders(&self) -> u32 {
+        self.max_colliders
+    }
+
+    /// Number of event slots in the event ring.
+    pub fn max_events(&self) -> u32 {
+        self.max_events
+    }
+
+    /// Number of command slots in the command ring.
+    pub fn max_commands(&self) -> u32 {
+        self.max_commands
+    }
+
+    /// Get segment 0's raw pointer (the whole arena when it is not segmented).
+    pub fn as_ptr(&self) -> *const u8 {
+        self.segments
+            .first()
+            .map_or(std::ptr::null(), |segment| segment.ptr)
+    }
+
+    /// Get the total logical size in bytes, summed over every segment.
+    pub fn size(&self) -> usize {
+        self.size
+    }
+
+    /// Get segment 0's base address as a u64 for C FFI.
+    ///
+    /// Equal to the whole arena whenever [`Self::segment_count`] is 1. A
+    /// segmented arena reports header `flags` bit
+    /// [`ArenaSpec::flag_segmented`] and the host has to map every segment
+    /// through the `segment_*` accessors instead.
+    pub fn address(&self) -> u64 {
+        self.segments
+            .first()
+            .map_or(0, |segment| segment.ptr as u64)
+    }
+}
+
+// No manual `Drop`: every segment owns (and releases) its own allocation, so
+// dropping the `Vec` returns the whole arena, however many segments it spans.

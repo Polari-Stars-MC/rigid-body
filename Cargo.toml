@@ -1,6 +1,9 @@
 [workspace]
 members = [
     "crates/mps-formula",
+    # The shared-memory arena protocol: header wire format, command ring and
+    # segmented layout with no payload and no dependency (see the crate docs).
+    "crates/mps-arena",
     "crates/mps-core",
     "crates/mps-cosmos",
     "crates/mps-jni",
