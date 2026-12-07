@@ -2,9 +2,15 @@
 mod tests {
     use mps_core::rapier::batch::*;
     use mps_core::rapier::collider::collider_get_shape_count;
-    use mps_core::rapier::error::{ERR_CAPACITY, ERR_INVALID_ARGUMENT, last_error_code};
+    use mps_core::rapier::error::{
+        ERR_CAPACITY, ERR_INVALID_ARGUMENT, ERR_NOT_FOUND, ERR_NULL_POINTER, ERR_OK,
+        last_error_code,
+    };
     use mps_core::rapier::ffi::*;
-    use mps_core::rapier::world::{world_create, world_destroy, world_get_collider_set_size};
+    use mps_core::rapier::world::{
+        world_batch_add_forces_at_points, world_create, world_destroy, world_get_collider_set_size,
+        world_step,
+    };
 
     /// Helper: a ball collider request at the given position.
     fn ball_request(x: f64, y: f64, z: f64, radius: f64) -> ColliderRequest {
@@ -431,13 +437,227 @@ mod tests {
         assert_eq!(count, 2);
 
         // Step the world — should not panic.
-        use mps_core::rapier::world::world_step;
         world_step(world, 1.0 / 60.0);
         world_step(world, 1.0 / 60.0);
 
         // Verify error slot is clean after step.
         // (world_step may set error for unrelated reasons but should not panic.)
         let _ = last_error_code();
+
+        world_destroy(world);
+    }
+
+    // ---- Batch force-at-point ingress ----
+
+    /// A dynamic body of the given mass. It has no collider, so it has no
+    /// inertia and the only acceleration it can pick up is a linear one.
+    fn dynamic_body_with_mass(world: *mut mps_core::rapier::ffi::WorldHandle, mass: f64) -> u64 {
+        let builder =
+            mps_core::rapier::rigid_body::rigid_body_builder_create(BodyStatus::Dynamic as u32);
+        mps_core::rapier::rigid_body::rigid_body_builder_set_additional_mass(builder, mass);
+        let body = mps_core::rapier::rigid_body::rigid_body_builder_build(builder);
+        let handle = mps_core::rapier::rigid_body::world_insert_rigid_body(world, body);
+        assert_ne!(handle, 0);
+        handle
+    }
+
+    fn assert_velocity_component(actual: f64, expected: f64, axis: &str) {
+        assert!(
+            (actual - expected).abs() < 1e-9,
+            "velocity on {axis} must be force * dt / mass = {expected}, got {actual}"
+        );
+    }
+
+    /// Three dynamic bodies get four requests between them (one body receives two
+    /// requests), and one step must integrate the *summed* force. Skipped entries
+    /// (non-finite force/point, unknown handle) must not fail the whole call, and
+    /// the return value must be the number of entries that were applied.
+    #[test]
+    fn batch_add_forces_at_points_accumulates() {
+        let dt = 1.0 / 60.0;
+        // Gravity-free: the only acceleration is the batch force.
+        let world = world_create(Vec3::default());
+        assert!(!world.is_null());
+
+        let mass_a = 2.0;
+        let mass_b = 1.0;
+        let mass_c = 4.0;
+        let a = dynamic_body_with_mass(world, mass_a);
+        let b = dynamic_body_with_mass(world, mass_b);
+        let c = dynamic_body_with_mass(world, mass_c);
+        let origin = Vec3::default();
+
+        // Body `a` gets two requests, so its velocity must reflect both.
+        let requests = [
+            ForceAtPointRequest {
+                handle: a,
+                point: origin,
+                force: Vec3 {
+                    x: 2.0,
+                    y: 0.0,
+                    z: 0.0,
+                },
+            },
+            ForceAtPointRequest {
+                handle: a,
+                point: origin,
+                force: Vec3 {
+                    x: 0.0,
+                    y: 1.0,
+                    z: 0.0,
+                },
+            },
+            ForceAtPointRequest {
+                handle: b,
+                point: origin,
+                force: Vec3 {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 3.0,
+                },
+            },
+            ForceAtPointRequest {
+                handle: c,
+                point: origin,
+                force: Vec3 {
+                    x: -4.0,
+                    y: 0.0,
+                    z: 0.0,
+                },
+            },
+        ];
+        let applied = world_batch_add_forces_at_points(
+            world,
+            requests.as_ptr(),
+            requests.len() as u32,
+            Bool::TRUE,
+        );
+        assert_eq!(applied, 4, "every request targets a live body");
+        assert_eq!(last_error_code(), ERR_OK);
+
+        world_step(world, dt);
+
+        let vel_a = mps_core::rapier::rigid_body::rigid_body_get_linvel(world, a);
+        let vel_b = mps_core::rapier::rigid_body::rigid_body_get_linvel(world, b);
+        let vel_c = mps_core::rapier::rigid_body::rigid_body_get_linvel(world, c);
+        assert_velocity_component(vel_a.x, 2.0 * dt / mass_a, "a.x");
+        assert_velocity_component(vel_a.y, 1.0 * dt / mass_a, "a.y");
+        assert_velocity_component(vel_a.z, 0.0, "a.z");
+        assert_velocity_component(vel_b.x, 0.0, "b.x");
+        assert_velocity_component(vel_b.y, 0.0, "b.y");
+        assert_velocity_component(vel_b.z, 3.0 * dt / mass_b, "b.z");
+        assert_velocity_component(vel_c.x, -4.0 * dt / mass_c, "c.x");
+        assert_velocity_component(vel_c.y, 0.0, "c.y");
+        assert_velocity_component(vel_c.z, 0.0, "c.z");
+
+        // --- Per-entry skips do not fail the call. ---
+        let partly_bad = [
+            // Non-finite force.
+            ForceAtPointRequest {
+                handle: b,
+                point: origin,
+                force: Vec3 {
+                    x: f64::NAN,
+                    y: 0.0,
+                    z: 0.0,
+                },
+            },
+            // A handle this world never minted.
+            ForceAtPointRequest {
+                handle: 0xFFFF_FFFF,
+                point: origin,
+                force: Vec3 {
+                    x: 1.0,
+                    y: 0.0,
+                    z: 0.0,
+                },
+            },
+            // Non-finite point.
+            ForceAtPointRequest {
+                handle: c,
+                point: Vec3 {
+                    x: f64::INFINITY,
+                    y: 0.0,
+                    z: 0.0,
+                },
+                force: Vec3 {
+                    x: 1.0,
+                    y: 0.0,
+                    z: 0.0,
+                },
+            },
+            // The only valid entry.
+            ForceAtPointRequest {
+                handle: c,
+                point: origin,
+                force: Vec3 {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 1.0,
+                },
+            },
+        ];
+        assert_eq!(
+            world_batch_add_forces_at_points(
+                world,
+                partly_bad.as_ptr(),
+                partly_bad.len() as u32,
+                Bool::TRUE
+            ),
+            1,
+            "only the one finite request on a live body may be applied"
+        );
+        assert_eq!(last_error_code(), ERR_OK);
+
+        // Nothing applicable at all: reported as not found.
+        let all_stale = [ForceAtPointRequest {
+            handle: 0xFFFF_FFFF,
+            point: origin,
+            force: Vec3 {
+                x: 1.0,
+                y: 0.0,
+                z: 0.0,
+            },
+        }];
+        assert_eq!(
+            world_batch_add_forces_at_points(world, all_stale.as_ptr(), 1, Bool::TRUE),
+            0
+        );
+        assert_eq!(last_error_code(), ERR_NOT_FOUND);
+
+        // --- Invalid batch shapes are rejected up front. ---
+        assert_eq!(
+            world_batch_add_forces_at_points(world, requests.as_ptr(), 0, Bool::TRUE),
+            0
+        );
+        assert_eq!(last_error_code(), ERR_CAPACITY);
+        assert_eq!(
+            world_batch_add_forces_at_points(world, std::ptr::null(), 4, Bool::TRUE),
+            0
+        );
+        assert_eq!(last_error_code(), ERR_CAPACITY);
+        // The cap is checked before the first read, so an oversized count is safe
+        // even though the array is shorter than the count.
+        assert_eq!(
+            world_batch_add_forces_at_points(
+                world,
+                requests.as_ptr(),
+                MAX_BATCH_REQUESTS as u32 + 1,
+                Bool::TRUE
+            ),
+            0
+        );
+        assert_eq!(last_error_code(), ERR_CAPACITY);
+        assert_eq!(
+            world_batch_add_forces_at_points(
+                std::ptr::null_mut(),
+                requests.as_ptr(),
+                4,
+                Bool::TRUE
+            ),
+            0
+        );
+        assert_eq!(last_error_code(), ERR_NULL_POINTER);
 
         world_destroy(world);
     }

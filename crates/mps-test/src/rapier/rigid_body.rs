@@ -1,7 +1,7 @@
 #[cfg(test)]
 mod tests {
     use mps_core::rapier::error::{
-        ERR_INVALID_ARGUMENT, ERR_NOT_FOUND, ERR_NULL_POINTER, last_error_code,
+        ERR_INVALID_ARGUMENT, ERR_NOT_FOUND, ERR_NULL_POINTER, ERR_OK, last_error_code,
     };
     use mps_core::rapier::ffi::*;
     use mps_core::rapier::rigid_body::*;
@@ -2051,6 +2051,121 @@ mod tests {
                 0.0,
                 0.0,
                 1
+            ),
+            Bool::FALSE
+        );
+        assert_eq!(last_error_code(), ERR_NOT_FOUND);
+
+        world_destroy(world);
+    }
+
+    // ---- next kinematic rotation ----
+
+    /// A position-driven kinematic body derives its angular velocity from the
+    /// difference between its current and its *next* rotation. This pins both
+    /// ways of driving the rotation: the dedicated
+    /// `rigid_body_set_next_kinematic_rotation` entry derives a real angular
+    /// velocity, while writing the current rotation with the plain
+    /// `rigid_body_set_rotation` setter pins both frames and derives none (the
+    /// pitfall the new entry exists to avoid).
+    #[test]
+    fn next_kinematic_rotation_derives_an_angular_velocity() {
+        let dt = 1.0 / 60.0;
+        // A quarter turn about +Y as a unit quaternion.
+        let quarter_turn = Quat {
+            i: 0.0,
+            j: std::f64::consts::FRAC_1_SQRT_2,
+            k: 0.0,
+            w: std::f64::consts::FRAC_1_SQRT_2,
+        };
+
+        // 1. Publish the next rotation.
+        let world = world_create(Vec3::default());
+        let builder = rigid_body_builder_create(BodyStatus::KinematicPositionBased as u32);
+        let body = rigid_body_builder_build(builder);
+        let handle = world_insert_rigid_body(world, body);
+        assert_ne!(handle, 0);
+        assert_eq!(
+            rigid_body_set_next_kinematic_rotation(world, handle, quarter_turn),
+            Bool::TRUE
+        );
+        assert_eq!(last_error_code(), ERR_OK);
+        world_step(world, dt);
+        let derived = rigid_body_get_angvel(world, handle);
+        // The magnitude is left loose on purpose (solver details may scale it),
+        // but the direction and the fact that it is far from zero are not.
+        assert!(
+            derived.y > 1.0,
+            "a published next rotation must derive an angular velocity, got y={}",
+            derived.y
+        );
+        assert!(
+            derived.x.abs() < 1e-9 && derived.z.abs() < 1e-9,
+            "the derived angular velocity must be about +Y, got x={} z={}",
+            derived.x,
+            derived.z
+        );
+        // The body actually reached the target orientation.
+        let reached = rigid_body_get_rotation(world, handle);
+        assert!((reached.w - quarter_turn.w).abs() < 1e-9);
+        world_destroy(world);
+
+        // 2. Write the current rotation instead: both frames get pinned, so the
+        // derived angular velocity stays zero even though the pose changed.
+        let world = world_create(Vec3::default());
+        let builder = rigid_body_builder_create(BodyStatus::KinematicPositionBased as u32);
+        let body = rigid_body_builder_build(builder);
+        let handle = world_insert_rigid_body(world, body);
+        assert_ne!(handle, 0);
+        assert_eq!(
+            rigid_body_set_rotation(world, handle, quarter_turn, Bool::TRUE),
+            Bool::TRUE
+        );
+        world_step(world, dt);
+        let pinned = rigid_body_get_angvel(world, handle);
+        assert!(
+            pinned.x.abs() < 1e-9 && pinned.y.abs() < 1e-9 && pinned.z.abs() < 1e-9,
+            "writing the current rotation must leave the angular velocity at zero, got y={}",
+            pinned.y
+        );
+        let unchanged = rigid_body_get_rotation(world, handle);
+        assert!(
+            (unchanged.w - quarter_turn.w).abs() < 1e-9,
+            "the pose was rotated in both cases; only the derived velocity differs"
+        );
+        world_destroy(world);
+    }
+
+    #[test]
+    fn next_kinematic_rotation_rejects_non_finite_and_unknown_handles() {
+        let world = world_create(Vec3::default());
+        let builder = rigid_body_builder_create(BodyStatus::KinematicPositionBased as u32);
+        let body = rigid_body_builder_build(builder);
+        let handle = world_insert_rigid_body(world, body);
+        assert_ne!(handle, 0);
+
+        let nan_quat = Quat {
+            i: 0.0,
+            j: f64::NAN,
+            k: 0.0,
+            w: 1.0,
+        };
+        assert_eq!(
+            rigid_body_set_next_kinematic_rotation(world, handle, nan_quat),
+            Bool::FALSE
+        );
+        assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+
+        assert_eq!(
+            rigid_body_set_next_kinematic_rotation(
+                world,
+                0xDEAD_BEEF,
+                Quat {
+                    i: 0.0,
+                    j: 0.0,
+                    k: 0.0,
+                    w: 1.0,
+                }
             ),
             Bool::FALSE
         );

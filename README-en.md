@@ -50,9 +50,9 @@ The numbers come from `cargo run -p xtask -- dump-metrics` (output: `crates/mps-
 | Metric | Value |
 | --- | --- |
 | Workspace crates | 16 |
-| Tests (`mps-test`, mirroring every crate) | 2189 |
+| Tests (`mps-test`, mirroring every crate) | 2195 |
 | `mps-formula` submodules (disciplines + scientists) / public functions | 147 / 939 |
-| `mps-core` C exports (`pub extern "C"`) | 1112 |
+| `mps-core` C exports (`pub extern "C"`) | 1119 |
 | `mps-cosmos` C exports (`cosmos_*`) | 131 |
 | `mps-formula` C exports | 163 |
 | JNI entries (`MPSNative` methods) | 854 |

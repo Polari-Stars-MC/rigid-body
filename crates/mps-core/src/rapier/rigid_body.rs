@@ -820,6 +820,61 @@ pub extern "C" fn rigid_body_set_next_kinematic_position(
     })
 }
 
+/// Publish the **next** rotation of a position-driven kinematic body.
+///
+/// A `KinematicPositionBased` body is driven by its target pose: during the step
+/// the engine derives both the linear and the angular velocity from the
+/// difference between the current pose and the next one. Publishing only a
+/// translation (see [`rigid_body_set_next_kinematic_position`]) leaves the next
+/// rotation equal to the current one, so the derived angular velocity is zero no
+/// matter how fast the body is supposed to spin.
+///
+/// Writing the *current* rotation instead
+/// ([`rigid_body_set_rotation`]) is worse, because that setter pins both frames
+/// at once: current and next become equal, the derived angular velocity stays
+/// zero, and the body appears to teleport from one orientation to the next on
+/// every step. A body resting on that surface keeps being shoved by a rotating
+/// contact face that never carries a real angular velocity, which is what shakes
+/// stacks apart.
+///
+/// This is why the entry exists next to the `position` variant: it is the
+/// rotation counterpart that keeps the derived angular velocity - and therefore
+/// the contact response - physically consistent.
+///
+/// A non-finite quaternion is rejected with `ERR_INVALID_ARGUMENT`, an unknown
+/// handle with `ERR_NOT_FOUND`. The body keeps its current rotation: only the
+/// target rotation changes.
+///
+/// # Safety
+///
+/// `world` must be a live pointer returned by `world_create`, or null.
+#[unsafe(no_mangle)]
+pub extern "C" fn rigid_body_set_next_kinematic_rotation(
+    world: *mut WorldHandle,
+    handle: RigidBodyHandleRaw,
+    rotation: Quat,
+) -> Bool {
+    ffi_guard(Bool::FALSE, || {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
+            set_error(ERR_NULL_POINTER, "world is null");
+            return Bool::FALSE;
+        };
+        let Some(body) = live_body_mut(&mut world.inner.bodies, &world.inner.live_bodies, handle)
+        else {
+            set_error(ERR_NOT_FOUND, "body was not found");
+            return Bool::FALSE;
+        };
+        if !quat_finite(rotation) {
+            set_error(ERR_INVALID_ARGUMENT, "non-finite body rotation");
+            return Bool::FALSE;
+        }
+
+        body.set_next_kinematic_rotation(quat_to_rapier(rotation));
+        clear_error();
+        Bool::TRUE
+    })
+}
+
 /// # Safety
 ///
 /// `world` must be a live pointer returned by `world_create`, or null.

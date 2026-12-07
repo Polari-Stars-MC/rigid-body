@@ -3040,6 +3040,27 @@ typedef struct VoxelCoord {
   double nz;
 } VoxelCoord;
 
+/**
+ * One entry of `world_batch_add_forces_at_points`: the target body, the
+ * world-space point the force is applied at, and the force vector itself.
+ *
+ * The torque contribution is `(point - body.world_com) x force`, exactly like
+ * the single-body `rigid_body_add_force_at_point`; the linear part is simply
+ * `force`.
+ *
+ * `handle` is the packed opaque handle returned by the body insert entries
+ * (ABI encoding, generation included), **not** an arena index: decoding it as
+ * a bare slot index would address whatever body later reused that slot.
+ *
+ * Flat `#[repr(C)]`, so a host can pass a contiguous array plus a count to
+ * `world_batch_add_forces_at_points`.
+ */
+typedef struct ForceAtPointRequest {
+  RigidBodyHandleRaw handle;
+  struct Vec3 point;
+  struct Vec3 force;
+} ForceAtPointRequest;
+
 typedef struct AcousticContactDesc {
   double normal_force;
   double normal_velocity;
@@ -6616,6 +6637,19 @@ void world_clear_events(struct WorldHandle *world);
 uint32_t world_collision_event_count(const struct WorldHandle *world);
 
 /**
+ * Maximum number of collision events the legacy queue can retain, i.e. the
+ * capacity a host needs to drain it in a single call.
+ *
+ * A host that sizes its `CollisionEventRecord` buffer to this value can call
+ * [`world_get_collision_events`] once and get the whole queue back, without a
+ * separate [`world_collision_event_count`] round trip (an extra world-gate
+ * acquisition) and without a second drain for the events that arrived while the
+ * buffer was being sized. The queue never holds more than this, so the capacity
+ * is a constant and needs no world pointer at all.
+ */
+uint32_t world_collision_event_capacity(void);
+
+/**
  * Read one queued collision event by index (legacy Vec queue).
  *
  * # Safety
@@ -9808,6 +9842,40 @@ struct Bool rigid_body_set_translation(struct WorldHandle *world,
 struct Bool rigid_body_set_next_kinematic_position(struct WorldHandle *world,
                                                    RigidBodyHandleRaw handle,
                                                    struct Vec3 translation);
+
+/**
+ * Publish the **next** rotation of a position-driven kinematic body.
+ *
+ * A `KinematicPositionBased` body is driven by its target pose: during the step
+ * the engine derives both the linear and the angular velocity from the
+ * difference between the current pose and the next one. Publishing only a
+ * translation (see [`rigid_body_set_next_kinematic_position`]) leaves the next
+ * rotation equal to the current one, so the derived angular velocity is zero no
+ * matter how fast the body is supposed to spin.
+ *
+ * Writing the *current* rotation instead
+ * ([`rigid_body_set_rotation`]) is worse, because that setter pins both frames
+ * at once: current and next become equal, the derived angular velocity stays
+ * zero, and the body appears to teleport from one orientation to the next on
+ * every step. A body resting on that surface keeps being shoved by a rotating
+ * contact face that never carries a real angular velocity, which is what shakes
+ * stacks apart.
+ *
+ * This is why the entry exists next to the `position` variant: it is the
+ * rotation counterpart that keeps the derived angular velocity - and therefore
+ * the contact response - physically consistent.
+ *
+ * A non-finite quaternion is rejected with `ERR_INVALID_ARGUMENT`, an unknown
+ * handle with `ERR_NOT_FOUND`. The body keeps its current rotation: only the
+ * target rotation changes.
+ *
+ * # Safety
+ *
+ * `world` must be a live pointer returned by `world_create`, or null.
+ */
+struct Bool rigid_body_set_next_kinematic_rotation(struct WorldHandle *world,
+                                                   RigidBodyHandleRaw handle,
+                                                   struct Quat rotation);
 
 /**
  * # Safety
@@ -15691,6 +15759,93 @@ uint32_t world_get_force_registry_count(const struct WorldHandle *world);
  * `world` must be a valid world pointer (or null).
  */
 uint32_t world_get_force_registry_typed_count(const struct WorldHandle *world, uint32_t law_type);
+
+/**
+ * Apply one force-at-point per request to many bodies in a single call.
+ *
+ * The semantics of each entry mirror
+ * [`rigid_body_add_force_at_point`](crate::rapier::rigid_body::rigid_body_add_force_at_point):
+ * the linear contribution is `force`, the torque contribution is
+ * `(point - body.world_com) x force`.
+ *
+ * Entries are skipped individually, never failing the whole call: a non-finite
+ * `point` or `force`, or a `handle` that does not resolve to a body this world
+ * minted, is dropped and the remaining entries are still applied. The return
+ * value is the number of entries that reached a body.
+ *
+ * A null `requests`, `count == 0`, or a `count` above `MAX_BATCH_REQUESTS` is
+ * rejected with `ERR_CAPACITY` and returns 0, the same cap the other batch
+ * entries use. When no entry was applicable the error slot reports
+ * `ERR_NOT_FOUND`; otherwise it is cleared.
+ *
+ * Like the other `rigid_body_add_*` entries this takes the world gate and must
+ * be called from the thread that owns the world, outside `world_step`.
+ *
+ * # Safety
+ * `world` must be a live pointer returned by `world_create`; `requests` must
+ * point to at least `count` readable [`ForceAtPointRequest`] values.
+ */
+uint32_t world_batch_add_forces_at_points(struct WorldHandle *world,
+                                          const struct ForceAtPointRequest *requests,
+                                          uint32_t count,
+                                          struct Bool wake_up);
+
+/**
+ * Enable or disable clearing every dynamic body's accumulated user force
+ * (`add_force` / `add_force_at_point`) at the **end** of each `world_step`,
+ * after the step has integrated it into velocity.
+ *
+ * Default is `true`, which reproduces the historical behaviour: a force applied
+ * between two steps acts for exactly one step and is cleared on the way out.
+ * Setting it to `false` turns what the host used to get as a one-shot force
+ * into a **persistent** one: it keeps acting on every later step until the
+ * host resets it with `rigid_body_reset_force`, or a force law overwrites it.
+ *
+ * Force defaults to cleared while torque defaults to *not* cleared because the
+ * two reset entries have always differed: `world_step` has always dropped the
+ * accumulated user force after integrating it, whereas nothing clears a user
+ * torque implicitly, so a torque survives until `rigid_body_reset_torque` is
+ * called. The asymmetry is preserved so that existing hosts see no behaviour
+ * change; flip either flag to get the other semantics.
+ *
+ * # Safety
+ * `world` must be a live pointer returned by `world_create`, or null.
+ */
+struct Bool world_set_clear_user_force_after_step(struct WorldHandle *world, struct Bool enabled);
+
+/**
+ * Whether `world_step` clears the accumulated user force after stepping.
+ * See [`world_set_clear_user_force_after_step`].
+ *
+ * # Safety
+ * `world` must be a live pointer returned by `world_create`, or null.
+ */
+struct Bool world_get_clear_user_force_after_step(const struct WorldHandle *world);
+
+/**
+ * Enable or disable clearing every dynamic body's accumulated user torque
+ * (`add_torque`) at the **end** of each `world_step`, after the step has
+ * integrated it into angular velocity.
+ *
+ * Default is `false`, which reproduces the historical behaviour: a user torque
+ * is only cleared by the explicit `rigid_body_reset_torque` entry, so it keeps
+ * acting across steps. Set it to `true` to make a torque one-shot, matching how
+ * [`world_set_clear_user_force_after_step`] already treats forces (see that
+ * entry for why the two defaults differ).
+ *
+ * # Safety
+ * `world` must be a live pointer returned by `world_create`, or null.
+ */
+struct Bool world_set_clear_user_torque_after_step(struct WorldHandle *world, struct Bool enabled);
+
+/**
+ * Whether `world_step` clears the accumulated user torque after stepping.
+ * See [`world_set_clear_user_torque_after_step`].
+ *
+ * # Safety
+ * `world` must be a live pointer returned by `world_create`, or null.
+ */
+struct Bool world_get_clear_user_torque_after_step(const struct WorldHandle *world);
 
 /**
  * Create a shared-memory physics arena.

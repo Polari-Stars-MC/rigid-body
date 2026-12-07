@@ -818,3 +818,36 @@ while the silent-loss and wrong-number items were.
       so a host asking for degree 2 at 200 km silently gets J2-from-flattening only.
       Worth saying so in the header rather than only in a test comment.
 
+## `origin/fast-interaction` merge decisions (2026-12-07, human)
+
+The branch forked 165 commits ago with seven commits. A real merge is not an option: a
+`merge-tree` trial reports 244 conflict hunks across 40 files, `AGENTS.md` among them
+(human-only), and the two lines disagree about the core data path.
+
+- [x] Taken (2026-12-07, `b-1` round): `world_batch_add_forces_at_points` +
+      `ForceAtPointRequest`, the four `clear_user_{force,torque}_after_step` switches,
+      `rigid_body_set_next_kinematic_rotation`, `world_collision_event_capacity`, plus six
+      mirror tests. Ported onto our own handle guards, not their raw pointer casts.
+- [ ] Not taken, pending: `world_update_body_poses_behind` (lock-free rayon pose streaming).
+      It needs `parallel::write_body_poses`, which we also do not have, so it is its own
+      round (batch B).
+- [x] Already ours by another route, nothing to merge: `query_lock` removal (we replaced it
+      with the world gate plus the live-body registry), and their radio / bodies / voxel /
+      minecraft / JNI work (strict subsets of ours: identical function sets, identical test
+      names, plus one extra `take_results_limited` we have and they do not).
+- [ ] Deliberately unmerged: everything `shared_arena`-related, including their double
+      buffer. Their side deletes the arena and adds two `read`/`write` bridge regions; ours
+      extends the arena (command protocol v3, 1 GiB segments up to 1 TiB, collider slots,
+      per-slot seqlock, ~1200 lines of tests, and the launch test's thrust injection).
+      Their replacement is not ready either: nothing writes a record into the regions, there
+      is no generation/epoch, `ensure_layout` is never called and the trailer ring has no
+      reader. Two capabilities their design would have given us are worth stealing later,
+      on our own mechanism: publishing **joint** slots (we publish body and collider slots
+      only) and a **frame generation** so a reader can get one consistent frame across
+      slots instead of a per-slot seqlock.
+- [x] Not merged by instruction: `AGENTS.md`; the `rapier` submodule pointer (both lines
+      moved it).
+- [ ] Where to record that the branch's `radio_buffers_accept_documented_seventeen_field_layout`
+      test is wrong on its own terms (17 f64 for an entry that reads 18 and a `RadioNode`
+      carrying `rx_beam_angle`). No action for us; it is evidence the branch is behind.
+

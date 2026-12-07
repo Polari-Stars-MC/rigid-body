@@ -686,4 +686,187 @@ mod tests {
         );
         mps_core::rapier::error::last_error_clear();
     }
+
+    // ------------------------------------------------------------------
+    // End-of-step user force/torque clear policy
+    // ------------------------------------------------------------------
+
+    /// Build a gravity-free world holding one dynamic body with a `0.5`
+    /// half-extent cuboid collider. Density defaults to 1, so the body has mass
+    /// 1 and a non-zero angular inertia - both are needed to observe a force and
+    /// a torque, and a collider-less body has zero inertia.
+    fn world_with_one_box() -> (*mut mps_core::rapier::ffi::WorldHandle, u64) {
+        let world = world_create(Vec3::default());
+        assert!(!world.is_null());
+        let builder =
+            mps_core::rapier::rigid_body::rigid_body_builder_create(BodyStatus::Dynamic as u32);
+        let body = mps_core::rapier::rigid_body::rigid_body_builder_build(builder);
+        let handle = mps_core::rapier::rigid_body::world_insert_rigid_body(world, body);
+        assert_ne!(handle, 0);
+        let collider_builder = mps_core::rapier::collider::collider_builder_create_ex(ShapeDesc {
+            shape_type: 1, // Cuboid
+            a: 0.5,
+            b: 0.5,
+            c: 0.5,
+            d: 0.0,
+        });
+        let collider = mps_core::rapier::collider::collider_builder_build(collider_builder);
+        mps_core::rapier::collider::world_insert_collider_with_parent(world, collider, handle);
+        (world, handle)
+    }
+
+    #[test]
+    fn after_step_force_torque_clear_flags() {
+        let dt = 1.0 / 60.0;
+        let force = Vec3 {
+            x: 6.0,
+            y: 0.0,
+            z: 0.0,
+        };
+        let torque = Vec3 {
+            x: 0.0,
+            y: 5.0,
+            z: 0.0,
+        };
+
+        // --- Defaults: force is cleared after the step, torque is not. ---
+        let (world, handle) = world_with_one_box();
+        assert_eq!(
+            world_get_clear_user_force_after_step(world),
+            Bool::TRUE,
+            "the default must reproduce the historical one-shot force"
+        );
+        assert_eq!(
+            world_get_clear_user_torque_after_step(world),
+            Bool::FALSE,
+            "the default must reproduce the historical persistent torque"
+        );
+
+        // A force applied once moves the body for exactly one step.
+        assert_eq!(
+            mps_core::rapier::rigid_body::rigid_body_add_force(world, handle, force, Bool::TRUE),
+            Bool::TRUE
+        );
+        world_step(world, dt);
+        let mass = mps_core::rapier::rigid_body::rigid_body_get_mass(world, handle);
+        assert!(mass > 0.0, "the test body must have a positive mass");
+        let v1 = mps_core::rapier::rigid_body::rigid_body_get_linvel(world, handle);
+        let expected = force.x * dt / mass;
+        assert!(
+            (v1.x - expected).abs() < 1e-9,
+            "one step of force must give force * dt / mass = {expected}, got {}",
+            v1.x
+        );
+        world_step(world, dt);
+        let v2 = mps_core::rapier::rigid_body::rigid_body_get_linvel(world, handle);
+        assert!(
+            (v2.x - v1.x).abs() < 1e-12,
+            "with the default flag the force must be spent after one step: {} -> {}",
+            v1.x,
+            v2.x
+        );
+
+        // A torque applied once keeps acting across two steps.
+        assert_eq!(
+            mps_core::rapier::rigid_body::rigid_body_add_torque(world, handle, torque, Bool::TRUE),
+            Bool::TRUE
+        );
+        world_step(world, dt);
+        let w1 = mps_core::rapier::rigid_body::rigid_body_get_angvel(world, handle);
+        assert!(
+            w1.y > 0.0,
+            "the applied torque must spin the body up, got y={}",
+            w1.y
+        );
+        world_step(world, dt);
+        let w2 = mps_core::rapier::rigid_body::rigid_body_get_angvel(world, handle);
+        assert!(
+            (w2.y - 2.0 * w1.y).abs() < 1e-9,
+            "with the default flag the torque must keep acting: {} -> {}",
+            w1.y,
+            w2.y
+        );
+        world_destroy(world);
+
+        // --- Flipped: force persists, torque becomes one-shot. ---
+        let (world, handle) = world_with_one_box();
+        assert_eq!(
+            world_set_clear_user_force_after_step(world, Bool::FALSE),
+            Bool::TRUE
+        );
+        assert_eq!(world_get_clear_user_force_after_step(world), Bool::FALSE);
+        assert_eq!(
+            world_set_clear_user_torque_after_step(world, Bool::TRUE),
+            Bool::TRUE
+        );
+        assert_eq!(world_get_clear_user_torque_after_step(world), Bool::TRUE);
+
+        assert_eq!(
+            mps_core::rapier::rigid_body::rigid_body_add_force(world, handle, force, Bool::TRUE),
+            Bool::TRUE
+        );
+        world_step(world, dt);
+        let v1 = mps_core::rapier::rigid_body::rigid_body_get_linvel(world, handle);
+        world_step(world, dt);
+        let v2 = mps_core::rapier::rigid_body::rigid_body_get_linvel(world, handle);
+        assert!(
+            (v2.x - 2.0 * v1.x).abs() < 1e-9,
+            "with the flag off the force must persist: {} -> {}",
+            v1.x,
+            v2.x
+        );
+
+        assert_eq!(
+            mps_core::rapier::rigid_body::rigid_body_add_torque(world, handle, torque, Bool::TRUE),
+            Bool::TRUE
+        );
+        world_step(world, dt);
+        let w1 = mps_core::rapier::rigid_body::rigid_body_get_angvel(world, handle);
+        assert!(w1.y > 0.0);
+        world_step(world, dt);
+        let w2 = mps_core::rapier::rigid_body::rigid_body_get_angvel(world, handle);
+        assert!(
+            (w2.y - w1.y).abs() < 1e-12,
+            "with the flag on the torque must be spent after one step: {} -> {}",
+            w1.y,
+            w2.y
+        );
+        world_destroy(world);
+    }
+
+    #[test]
+    fn clear_flag_entries_reject_a_null_world() {
+        assert_eq!(
+            world_set_clear_user_force_after_step(std::ptr::null_mut(), Bool::TRUE),
+            Bool::FALSE
+        );
+        assert_eq!(
+            mps_core::rapier::error::last_error_code(),
+            mps_core::rapier::error::ERR_NULL_POINTER
+        );
+        assert_eq!(
+            world_get_clear_user_force_after_step(std::ptr::null()),
+            Bool::FALSE
+        );
+        assert_eq!(
+            mps_core::rapier::error::last_error_code(),
+            mps_core::rapier::error::ERR_NULL_POINTER
+        );
+        assert_eq!(
+            world_set_clear_user_torque_after_step(std::ptr::null_mut(), Bool::TRUE),
+            Bool::FALSE
+        );
+        assert_eq!(
+            mps_core::rapier::error::last_error_code(),
+            mps_core::rapier::error::ERR_NULL_POINTER
+        );
+        assert_eq!(
+            world_get_clear_user_torque_after_step(std::ptr::null()),
+            Bool::FALSE
+        );
+        assert_eq!(
+            mps_core::rapier::error::last_error_code(),
+            mps_core::rapier::error::ERR_NULL_POINTER
+        );
+    }
 }

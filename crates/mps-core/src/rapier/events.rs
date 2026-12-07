@@ -1584,6 +1584,20 @@ pub extern "C" fn world_collision_event_count(world: *const WorldHandle) -> u32 
     })
 }
 
+/// Maximum number of collision events the legacy queue can retain, i.e. the
+/// capacity a host needs to drain it in a single call.
+///
+/// A host that sizes its `CollisionEventRecord` buffer to this value can call
+/// [`world_get_collision_events`] once and get the whole queue back, without a
+/// separate [`world_collision_event_count`] round trip (an extra world-gate
+/// acquisition) and without a second drain for the events that arrived while the
+/// buffer was being sized. The queue never holds more than this, so the capacity
+/// is a constant and needs no world pointer at all.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_collision_event_capacity() -> u32 {
+    ffi_guard(MAX_EVENT_RECORDS as u32, || MAX_EVENT_RECORDS as u32)
+}
+
 /// Read one queued collision event by index (legacy Vec queue).
 ///
 /// # Safety

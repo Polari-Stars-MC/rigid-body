@@ -12,15 +12,17 @@ use std::sync::Arc;
 #[cfg(feature = "relative-force")]
 use dashmap::DashMap;
 
+use crate::rapier::batch::MAX_BATCH_REQUESTS;
 use crate::rapier::error::{
     ERR_CAPACITY, ERR_INVALID_ARGUMENT, ERR_NOT_FOUND, ERR_NULL_POINTER, ERR_UNSUPPORTED,
     clear_error, ffi_guard, set_error,
 };
 use crate::rapier::ffi::types::{destroy_world, world_mut, world_ref};
 use crate::rapier::ffi::{
-    Bool, ColliderHandleRaw, MAX_OUTPUT_CAPACITY, Quat, RigidBodyHandleRaw, Vec3, WorldHandle,
-    force_law_type_from_u32, isometry_from_parts, pack_rigid_body_handle, quat_finite,
-    unpack_collider_handle, unpack_rigid_body_handle, vec3_finite, vec3_to_rapier,
+    Bool, ColliderHandleRaw, ForceAtPointRequest, MAX_OUTPUT_CAPACITY, Quat, RigidBodyHandleRaw,
+    Vec3, WorldHandle, force_law_type_from_u32, isometry_from_parts, live_body_mut,
+    pack_rigid_body_handle, quat_finite, unpack_collider_handle, unpack_rigid_body_handle,
+    vec3_finite, vec3_to_rapier,
 };
 use crate::rapier::forces::{BodyForceLog, ForceFacade, ForceRegistry};
 use crate::rapier::registry::IdRegistry;
@@ -450,6 +452,14 @@ pub struct PhysicsWorld {
     /// Mirrors the registered `TerrainGravity` force law so the character
     /// controller can sample local gravity per-frame without re-parsing the law.
     pub(crate) terrain_gravity_source: Option<TerrainGravitySource>,
+    /// Whether `world_step` clears every dynamic body's accumulated user force
+    /// (`add_force` / `add_force_at_point`) once the step has integrated it into
+    /// velocity. See [`world_set_clear_user_force_after_step`].
+    pub(crate) clear_user_force_after_step: bool,
+    /// Whether `world_step` clears every dynamic body's accumulated user torque
+    /// once the step has integrated it into angular velocity. See
+    /// [`world_set_clear_user_torque_after_step`].
+    pub(crate) clear_user_torque_after_step: bool,
     /// Natural-disaster sources (typhoon / tornado / hailstorm) driving the
     /// `disaster_*` FFI. Keyed by a stable id assigned at creation.
     pub(crate) disasters: IdRegistry<crate::rapier::disasters::Disaster>,
@@ -583,6 +593,10 @@ impl PhysicsWorld {
             events,
             force_registry: ForceRegistry::new(),
             terrain_gravity_source: None,
+            // Historical behaviour: a user force acts for exactly one step, a
+            // user torque keeps acting until an explicit reset entry is called.
+            clear_user_force_after_step: true,
+            clear_user_torque_after_step: false,
             disasters: IdRegistry::new(),
             volcanoes: IdRegistry::new(),
             volcano_bodies: std::collections::HashMap::new(),
@@ -1091,22 +1105,38 @@ pub extern "C" fn world_step(world: *mut WorldHandle, delta_seconds: f64) {
             granular.step(dt);
         }
 
-        // 4b. Clear the persistent user force/torque on every dynamic body.
-        // Rapier's `add_force` is a *persistent* force that the step does NOT
-        // clear, so a law's force (or a one-shot FFI force) keeps acting on every
-        // subsequent frame until explicitly reset.  We clear it *after* the step,
-        // once it has already been integrated into velocity — so clearing here is
-        // harmless for the frame just simulated, but stops an unregistered law (or
-        // a spent one-shot force) from acting forever.  Registered laws re-apply
-        // their force each frame inside `apply_all` above, so they stay correct.
-        // 4b. Clear the persistent user force/torque on every dynamic body.
-        // Rapier's `add_force` is a *persistent* force that the step does NOT
-        // clear, so a law's force (or a one-shot FFI force) keeps acting on every
-        // subsequent frame until explicitly reset. We clear it *after* the step,
-        // once it has already been integrated into velocity.
-        for (_handle, body) in world.inner.bodies.iter_mut() {
-            if body.is_dynamic() {
-                body.reset_forces(false);
+        // 4b. Optional end-of-step cleanup of the accumulated user force/torque.
+        //
+        // Rapier's `add_force` / `add_torque` are *persistent*: the step does not
+        // clear them (the vendored fork's `PhysicsPipeline::step` leaves the
+        // accumulators alone), so a law's force, or a one-shot FFI force, keeps
+        // acting on every subsequent frame until something resets it. This loop
+        // is therefore the *only* place in the engine that clears them, which is
+        // what makes the two `clear_user_*_after_step` switches effective; no
+        // fork change is involved.
+        //
+        // Clearing happens after the step, once the value has already been
+        // integrated into velocity: harmless for the frame just simulated, but it
+        // stops an unregistered law (or a spent one-shot force) from acting
+        // forever. Registered laws re-apply their force each frame inside
+        // `apply_all` above, so they stay correct.
+        //
+        // Defaults reproduce the historical behaviour exactly: forces are cleared
+        // (a force acts for one step unless the host opts out), torques are not
+        // (they are only cleared by the explicit reset entries). The torque reset
+        // is skipped by default, so the default path pays nothing for it.
+        let clear_force_after_step = world.inner.clear_user_force_after_step;
+        let clear_torque_after_step = world.inner.clear_user_torque_after_step;
+        if clear_force_after_step || clear_torque_after_step {
+            for (_handle, body) in world.inner.bodies.iter_mut() {
+                if body.is_dynamic() {
+                    if clear_force_after_step {
+                        body.reset_forces(false);
+                    }
+                    if clear_torque_after_step {
+                        body.reset_torques(false);
+                    }
+                }
             }
         }
 
@@ -2275,6 +2305,178 @@ pub extern "C" fn world_get_force_registry_typed_count(
             None => return 0,
         };
         world.inner.force_registry.find_by_type(law_type).len() as u32
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Batched force-at-point ingress and the end-of-step clear policy
+// ---------------------------------------------------------------------------
+
+/// Apply one force-at-point per request to many bodies in a single call.
+///
+/// The semantics of each entry mirror
+/// [`rigid_body_add_force_at_point`](crate::rapier::rigid_body::rigid_body_add_force_at_point):
+/// the linear contribution is `force`, the torque contribution is
+/// `(point - body.world_com) x force`.
+///
+/// Entries are skipped individually, never failing the whole call: a non-finite
+/// `point` or `force`, or a `handle` that does not resolve to a body this world
+/// minted, is dropped and the remaining entries are still applied. The return
+/// value is the number of entries that reached a body.
+///
+/// A null `requests`, `count == 0`, or a `count` above `MAX_BATCH_REQUESTS` is
+/// rejected with `ERR_CAPACITY` and returns 0, the same cap the other batch
+/// entries use. When no entry was applicable the error slot reports
+/// `ERR_NOT_FOUND`; otherwise it is cleared.
+///
+/// Like the other `rigid_body_add_*` entries this takes the world gate and must
+/// be called from the thread that owns the world, outside `world_step`.
+///
+/// # Safety
+/// `world` must be a live pointer returned by `world_create`; `requests` must
+/// point to at least `count` readable [`ForceAtPointRequest`] values.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_batch_add_forces_at_points(
+    world: *mut WorldHandle,
+    requests: *const ForceAtPointRequest,
+    count: u32,
+    wake_up: Bool,
+) -> u32 {
+    ffi_guard(0, || {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
+            set_error(ERR_NULL_POINTER, "world is null");
+            return 0;
+        };
+        if requests.is_null() || count == 0 || count as usize > MAX_BATCH_REQUESTS {
+            set_error(ERR_CAPACITY, "invalid batch force input");
+            return 0;
+        }
+
+        // SAFETY: `requests` is non-null and the caller guarantees `count`
+        // readable entries; `count` is bounded by `MAX_BATCH_REQUESTS`.
+        let requests = unsafe { std::slice::from_raw_parts(requests, count as usize) };
+        let wake = wake_up.0 != 0;
+        let mut applied = 0u32;
+        for request in requests {
+            if !vec3_finite(request.point) || !vec3_finite(request.force) {
+                continue;
+            }
+            let Some(body) = live_body_mut(
+                &mut world.inner.bodies,
+                &world.inner.live_bodies,
+                request.handle,
+            ) else {
+                continue;
+            };
+            body.add_force_at_point(
+                vec3_to_rapier(request.force),
+                vec3_to_rapier(request.point),
+                wake,
+            );
+            applied += 1;
+        }
+
+        if applied == 0 {
+            set_error(ERR_NOT_FOUND, "no batch force reached a body");
+        } else {
+            clear_error();
+        }
+        applied
+    })
+}
+
+/// Enable or disable clearing every dynamic body's accumulated user force
+/// (`add_force` / `add_force_at_point`) at the **end** of each `world_step`,
+/// after the step has integrated it into velocity.
+///
+/// Default is `true`, which reproduces the historical behaviour: a force applied
+/// between two steps acts for exactly one step and is cleared on the way out.
+/// Setting it to `false` turns what the host used to get as a one-shot force
+/// into a **persistent** one: it keeps acting on every later step until the
+/// host resets it with `rigid_body_reset_force`, or a force law overwrites it.
+///
+/// Force defaults to cleared while torque defaults to *not* cleared because the
+/// two reset entries have always differed: `world_step` has always dropped the
+/// accumulated user force after integrating it, whereas nothing clears a user
+/// torque implicitly, so a torque survives until `rigid_body_reset_torque` is
+/// called. The asymmetry is preserved so that existing hosts see no behaviour
+/// change; flip either flag to get the other semantics.
+///
+/// # Safety
+/// `world` must be a live pointer returned by `world_create`, or null.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_set_clear_user_force_after_step(
+    world: *mut WorldHandle,
+    enabled: Bool,
+) -> Bool {
+    ffi_guard(Bool::FALSE, || {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
+            set_error(ERR_NULL_POINTER, "world is null");
+            return Bool::FALSE;
+        };
+        world.inner.clear_user_force_after_step = enabled.0 != 0;
+        clear_error();
+        Bool::TRUE
+    })
+}
+
+/// Whether `world_step` clears the accumulated user force after stepping.
+/// See [`world_set_clear_user_force_after_step`].
+///
+/// # Safety
+/// `world` must be a live pointer returned by `world_create`, or null.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_get_clear_user_force_after_step(world: *const WorldHandle) -> Bool {
+    ffi_guard(Bool::FALSE, || {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
+            set_error(ERR_NULL_POINTER, "world is null");
+            return Bool::FALSE;
+        };
+        Bool::from(world.inner.clear_user_force_after_step)
+    })
+}
+
+/// Enable or disable clearing every dynamic body's accumulated user torque
+/// (`add_torque`) at the **end** of each `world_step`, after the step has
+/// integrated it into angular velocity.
+///
+/// Default is `false`, which reproduces the historical behaviour: a user torque
+/// is only cleared by the explicit `rigid_body_reset_torque` entry, so it keeps
+/// acting across steps. Set it to `true` to make a torque one-shot, matching how
+/// [`world_set_clear_user_force_after_step`] already treats forces (see that
+/// entry for why the two defaults differ).
+///
+/// # Safety
+/// `world` must be a live pointer returned by `world_create`, or null.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_set_clear_user_torque_after_step(
+    world: *mut WorldHandle,
+    enabled: Bool,
+) -> Bool {
+    ffi_guard(Bool::FALSE, || {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
+            set_error(ERR_NULL_POINTER, "world is null");
+            return Bool::FALSE;
+        };
+        world.inner.clear_user_torque_after_step = enabled.0 != 0;
+        clear_error();
+        Bool::TRUE
+    })
+}
+
+/// Whether `world_step` clears the accumulated user torque after stepping.
+/// See [`world_set_clear_user_torque_after_step`].
+///
+/// # Safety
+/// `world` must be a live pointer returned by `world_create`, or null.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_get_clear_user_torque_after_step(world: *const WorldHandle) -> Bool {
+    ffi_guard(Bool::FALSE, || {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
+            set_error(ERR_NULL_POINTER, "world is null");
+            return Bool::FALSE;
+        };
+        Bool::from(world.inner.clear_user_torque_after_step)
     })
 }
 

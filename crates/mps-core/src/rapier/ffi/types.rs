@@ -457,6 +457,31 @@ pub(crate) unsafe fn world_mut<'a>(
     Some((guard, handle))
 }
 
+// ---------------------------------------------------------------------------
+// Batch request records
+// ---------------------------------------------------------------------------
+
+/// One entry of `world_batch_add_forces_at_points`: the target body, the
+/// world-space point the force is applied at, and the force vector itself.
+///
+/// The torque contribution is `(point - body.world_com) x force`, exactly like
+/// the single-body `rigid_body_add_force_at_point`; the linear part is simply
+/// `force`.
+///
+/// `handle` is the packed opaque handle returned by the body insert entries
+/// (ABI encoding, generation included), **not** an arena index: decoding it as
+/// a bare slot index would address whatever body later reused that slot.
+///
+/// Flat `#[repr(C)]`, so a host can pass a contiguous array plus a count to
+/// `world_batch_add_forces_at_points`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ForceAtPointRequest {
+    pub handle: RigidBodyHandleRaw,
+    pub point: Vec3,
+    pub force: Vec3,
+}
+
 #[cfg(feature = "anvilkit-bridge")]
 pub struct AnvilKitAppHandle {
     pub(crate) inner: crate::rapier::anvilkit::AnvilKitAppState,

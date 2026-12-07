@@ -1717,3 +1717,94 @@ fn reinit_during_concurrent_drain_fails_cleanly() {
     );
     mps_core::rapier::world::world_destroy(world);
 }
+
+/// The capacity reported by `world_collision_event_capacity` must be what a
+/// single `world_get_collision_events` call accepts: a host that sizes its
+/// buffer from it drains the whole legacy queue in one call, without first
+/// asking `world_collision_event_count` and without a second drain for the
+/// events that arrived in between.
+#[test]
+fn collision_event_capacity_matches_the_drain_capacity() {
+    use mps_core::rapier::events::{
+        world_collision_event_capacity, world_collision_event_count, world_get_collision_events,
+    };
+    use mps_core::rapier::ffi::{BodyStatus, CollisionEventRecord, ShapeDesc, Vec3};
+
+    let capacity = world_collision_event_capacity();
+    // The legacy queue retains at most MAX_EVENT_RECORDS events; pin the
+    // published constant so a change to the queue cap cannot silently
+    // outgrow what hosts already allocate.
+    assert_eq!(capacity, 16_384);
+    assert!(capacity <= 1_000_000, "must stay below MAX_OUTPUT_CAPACITY");
+
+    let world = mps_core::rapier::world::world_create(Vec3::default());
+
+    // Two colliding bodies, with collision events enabled on both colliders.
+    let ground = mps_core::rapier::rigid_body::rigid_body_builder_build(
+        mps_core::rapier::rigid_body::rigid_body_builder_create(BodyStatus::Fixed as u32),
+    );
+    let ground_handle = mps_core::rapier::rigid_body::world_insert_rigid_body(world, ground);
+    let ground_collider = mps_core::rapier::collider::collider_builder_create_ex(ShapeDesc {
+        shape_type: 1,
+        a: 2.0,
+        b: 0.25,
+        c: 2.0,
+        d: 0.0,
+    });
+    mps_core::rapier::collider::collider_builder_set_active_events(ground_collider, 1);
+    let ground_collider = mps_core::rapier::collider::collider_builder_build(ground_collider);
+    mps_core::rapier::collider::world_insert_collider_with_parent(
+        world,
+        ground_collider,
+        ground_handle,
+    );
+
+    let body = mps_core::rapier::rigid_body::rigid_body_builder_create(BodyStatus::Dynamic as u32);
+    mps_core::rapier::rigid_body::rigid_body_builder_set_translation(
+        body,
+        Vec3 {
+            x: 0.0,
+            y: 0.5,
+            z: 0.0,
+        },
+    );
+    mps_core::rapier::rigid_body::rigid_body_builder_set_additional_mass(body, 1.0);
+    let body = mps_core::rapier::rigid_body::rigid_body_builder_build(body);
+    let body_handle = mps_core::rapier::rigid_body::world_insert_rigid_body(world, body);
+    let collider = mps_core::rapier::collider::collider_builder_create_ex(ShapeDesc {
+        shape_type: 1,
+        a: 0.25,
+        b: 0.25,
+        c: 0.25,
+        d: 0.0,
+    });
+    mps_core::rapier::collider::collider_builder_set_active_events(collider, 1);
+    let collider = mps_core::rapier::collider::collider_builder_build(collider);
+    mps_core::rapier::collider::world_insert_collider_with_parent(world, collider, body_handle);
+
+    // Step a few times so the queue holds at least one contact event.
+    for _ in 0..3 {
+        mps_core::rapier::world::world_step(world, 1.0 / 60.0);
+    }
+
+    let queued = world_collision_event_count(world);
+    assert!(queued > 0, "the setup must queue collision events");
+    assert!(
+        queued <= capacity,
+        "the queue must never hold more than the reported capacity ({queued} > {capacity})"
+    );
+
+    // One drain, sized from the reported capacity, takes the whole queue.
+    let mut out = vec![CollisionEventRecord::default(); capacity as usize];
+    let drained = world_get_collision_events(world, out.as_mut_ptr(), capacity);
+    assert_eq!(
+        drained, queued,
+        "a single drain at the reported capacity must return every queued event"
+    );
+    assert_ne!(
+        out[0].collider1, 0,
+        "the drained record must be a real event"
+    );
+
+    mps_core::rapier::world::world_destroy(world);
+}
