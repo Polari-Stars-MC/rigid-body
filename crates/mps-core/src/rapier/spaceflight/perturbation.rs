@@ -579,6 +579,64 @@ pub extern "C" fn space_solar_radiation_pressure_acceleration(
     })
 }
 
+/// Computes the solar-activity (F10.7) correction of an atmospheric density.
+///
+/// Model: `density = base_density * exp(alpha * (f107 - f107_ref))`, i.e.
+/// [`mps_formula::spaceflight::perturbation::solar_activity_density_correction`].
+/// `alpha` is the density sensitivity in `1/sfu`; the documented default is
+/// `mps_formula::spaceflight::perturbation::SOLAR_ACTIVITY_ALPHA_PER_SFU`
+/// (`0.018`, a crude single-alpha proxy calibrated at 400 km). `alpha == 0.0` is
+/// legal and returns `base_density` exactly, so a caller can switch the
+/// modulation off without changing the value.
+///
+/// Non-finite arguments, or a negative `base_density`, return `Bool::FALSE`,
+/// leave `out` untouched and set the error slot to `ERR_INVALID_ARGUMENT`.
+///
+/// # Safety
+/// `out` must be null or point to a valid, writable `f64`. A null `out` is
+/// rejected with `Bool::FALSE` and `ERR_NULL_POINTER`.
+#[unsafe(no_mangle)]
+pub extern "C" fn space_solar_activity_density_correction(
+    base_density: f64,
+    f107: f64,
+    f107_ref: f64,
+    alpha: f64,
+    out: *mut f64,
+) -> Bool {
+    ffi_guard(Bool::FALSE, || {
+        let Some(out) = (unsafe { out.as_mut() }) else {
+            set_error(ERR_NULL_POINTER, "out is null");
+            return Bool::FALSE;
+        };
+        if !finite(&[base_density, f107, f107_ref, alpha]) || base_density < 0.0 {
+            set_error(
+                ERR_INVALID_ARGUMENT,
+                "invalid solar-activity density correction parameters",
+            );
+            return Bool::FALSE;
+        }
+        match mps_formula::spaceflight::perturbation::solar_activity_density_correction(
+            base_density,
+            f107,
+            f107_ref,
+            alpha,
+        ) {
+            Some(density) => {
+                *out = density;
+                clear_error();
+                Bool::TRUE
+            }
+            None => {
+                set_error(
+                    ERR_INVALID_ARGUMENT,
+                    "invalid solar-activity density correction parameters",
+                );
+                Bool::FALSE
+            }
+        }
+    })
+}
+
 /// Computes the density of the US Standard Atmosphere 1976.
 ///
 /// `altitude_m` is a **geometric** altitude above mean sea level, in metres; the

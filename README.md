@@ -47,12 +47,12 @@
 | 指标 | 数值 |
 | --- | --- |
 | 工作区 crate | 16 |
-| 测试数（`mps-test`，镜像全部 crate） | 2187 |
-| `mps-formula` 子模块（学科 + 科学家）/ 公开函数 | 147 / 938 |
-| `mps-core` C 导出（`pub extern "C"`） | 1110 |
-| `mps-cosmos` C 导出（`cosmos_*`） | 129 |
+| 测试数（`mps-test`，镜像全部 crate） | 2189 |
+| `mps-formula` 子模块（学科 + 科学家）/ 公开函数 | 147 / 939 |
+| `mps-core` C 导出（`pub extern "C"`） | 1112 |
+| `mps-cosmos` C 导出（`cosmos_*`） | 131 |
 | `mps-formula` C 导出 | 163 |
-| JNI 入口（`MPSNative` 方法） | 853 |
+| JNI 入口（`MPSNative` 方法） | 854 |
 | 内置天体 / 卫星 | 10 / 30 |
 | 可选重力模型 / 轨道积分器 | 4 / 6 |
 
@@ -1180,6 +1180,16 @@ required   8 251.634 m/s   （7 330.415 速度项 + 905.894 重力 + 15.325 阻�
 
 断言的是 `ideal >= delivered >= required`，以及那个残差：**1 118.836 m/s 的转向缺口**就是这张俯仰表
 的代价 —— 说"真实火箭的余量花在转向而不是花在凑数字上"，这才是诚实的说法。
+
+### 太空天气是一个开关，而且默认关着
+
+大气默认是静态的：静日和太阳活动峰年的密度一样。`cosmosWorldSetSpaceWeather(world, f107, f107Ref, alpha)`
+打开 F10.7 代理模型（`密度 *= exp(alpha × (f10.7 − f10.7Ref))`；只要纯函数的宿主可以直接用
+`space_solar_activity_density_correction`）。取 `alpha = 0.018 /sfu` 时，70 → 200 sfu 会把密度乘上
+**10.38** —— 也就是 400 km 卫星的衰减会差一个量级，而同一个开关对 50 km 的阻力加速度用同样的倍数。
+两条诚实的限度：单一 `alpha` 与高度无关（真实热层在 400 km 的响应远大于 120 km）；并且这个设置是
+场景参数、不进存档 —— `cosmosWorldSpaceWeatherOut` 读回，`restore` 会清掉，存盘的世界回来时它是关的。
+默认路径与上一版逐位相同：开关不动时，上面那组发射数字不会变。
 
 ### 这一课教六件事
 

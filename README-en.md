@@ -50,12 +50,12 @@ The numbers come from `cargo run -p xtask -- dump-metrics` (output: `crates/mps-
 | Metric | Value |
 | --- | --- |
 | Workspace crates | 16 |
-| Tests (`mps-test`, mirroring every crate) | 2187 |
-| `mps-formula` submodules (disciplines + scientists) / public functions | 147 / 938 |
-| `mps-core` C exports (`pub extern "C"`) | 1110 |
-| `mps-cosmos` C exports (`cosmos_*`) | 129 |
+| Tests (`mps-test`, mirroring every crate) | 2189 |
+| `mps-formula` submodules (disciplines + scientists) / public functions | 147 / 939 |
+| `mps-core` C exports (`pub extern "C"`) | 1112 |
+| `mps-cosmos` C exports (`cosmos_*`) | 131 |
 | `mps-formula` C exports | 163 |
-| JNI entries (`MPSNative` methods) | 853 |
+| JNI entries (`MPSNative` methods) | 854 |
 | Built-in celestial bodies / moons | 10 / 30 |
 | Selectable gravity models / orbit integrators | 4 / 6 |
 
@@ -1325,6 +1325,20 @@ required   8 251.634 m/s   (7 330.415 speed + 905.894 gravity + 15.325 drag)
 `ideal >= delivered >= required` is asserted, and so is the residual: **1 118.836 m/s of steering
 gap** is what this guidance table costs, which is the honest way to say "a real vehicle spends its
 margin on steering, not on reaching the number".
+
+### Space weather is a switch, and it is off by default
+
+The atmosphere is static unless you say otherwise: a quiet day and a solar maximum give the same
+density. `cosmosWorldSetSpaceWeather(world, f107, f107Ref, alpha)` turns on the F10.7 proxy
+(`density *= exp(alpha * (f10.7 - f10.7Ref))`; a host that wants the primitive alone can call
+`space_solar_activity_density_correction`). With `alpha = 0.018` per sfu a 70 → 200 sfu swing
+multiplies the density by **10.38**, so a 400 km satellite's decay changes by an order of magnitude
+— and the same switch moves the 50 km drag acceleration by the same factor. Two limits worth
+knowing: one `alpha` is height-independent (the real thermosphere responds far more at 400 km than
+at 120 km), and the setting is a scenario parameter rather than archived state —
+`cosmosWorldSpaceWeatherOut` reads it back, `restore` clears it, and a saved world comes back with
+it off. The default path is bit-identical to the previous release: the launch test's numbers above
+are unchanged with the switch unturned.
 
 ### Six things this lesson teaches
 

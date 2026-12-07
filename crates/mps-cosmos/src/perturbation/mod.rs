@@ -9,13 +9,18 @@
 //! Drag is evaluated on two independent paths - `OrbitIntegration::RapierForce`
 //! (`world::inject_forces_from_collected_tasks`, forces injected into rapier) and the
 //! explicit integrators (`integrator::add_perturbation_segment`, the perturbation term of
-//! `total_acceleration`). **Both call [`atmosphere_density_at_model`]; change one call site
-//! and the other must change with it**, otherwise the engine runs two different airs and a
-//! trajectory silently depends on which integrator it happened to use.
+//! `total_acceleration`). **Both call [`atmosphere_density_at_model_with`]; change one call
+//! site and the other must change with it**, otherwise the engine runs two different airs and
+//! a trajectory silently depends on which integrator it happened to use.
 //!
-//! [`atmosphere_density_at_model`] is the model selector: the US Standard Atmosphere 1976
-//! for Earth, the single exponential for everything else. [`atmosphere_density_at`] stays
-//! public and unchanged as that exponential (the non-terrestrial model).
+//! [`atmosphere_density_at_model_with`] is the model selector: the US Standard Atmosphere 1976
+//! for Earth, the single exponential for everything else, and - only when the caller passes a
+//! [`SpaceWeather`] - the optional F10.7 solar-activity modulation on top. Both engine paths
+//! pass the world's `space_weather` slot, which is `None` unless the host enabled it, so the
+//! default density is bit-for-bit the one the engine produced before space weather existed.
+//! [`atmosphere_density_at_model`] stays public and unchanged as that same selector with
+//! `weather = None`. [`atmosphere_density_at`] stays public and unchanged as the exponential
+//! (the non-terrestrial model).
 
 use mps_formula::celestial_data::{CelestialBody, G, SOLAR_PRESSURE_AT_1AU};
 use mps_formula::ffi::Vec3;
@@ -29,7 +34,8 @@ use rapier3d::prelude::Vector;
 /// - `body_velocity`: the spacecraft's velocity relative to the inertial frame (m/s)
 /// - `atmosphere_velocity`: the atmosphere's velocity in the inertial frame (usually the equatorial rotation component; 0 means a still atmosphere)
 /// - `density`: the local atmospheric density (kg/m³), usually
-///   [`atmosphere_density_at_model`] for the central body and this altitude
+///   [`atmosphere_density_at_model_with`] for the central body, this altitude and the
+///   world's `space_weather` setting
 /// - `drag_coefficient`: the drag coefficient Cd (2.2 typically)
 /// - `area`: the frontal cross-sectional area (m²)
 /// - `mass`: the spacecraft's mass (kg)
@@ -91,6 +97,52 @@ const TERRESTRIAL_BODY_NAME: &str = "Earth";
 const STANDARD_ATMOSPHERE_SEA_LEVEL_DENSITY: f64 =
     mps_formula::spaceflight::perturbation::STANDARD_ATMOSPHERE_SEA_LEVEL_DENSITY;
 
+/// Solar-activity state that modulates an atmospheric density (F10.7 proxy).
+///
+/// The density a satellite actually flies through on a given day is up to an
+/// order of magnitude above (active Sun) or below (quiet Sun) the mean profile,
+/// which is exactly the spread a mean model like the US Standard Atmosphere 1976
+/// cannot carry. This is the optional, **off by default** switch that feeds that
+/// dependence into the drag path:
+///
+/// * `f107` - today's F10.7 solar flux (sfu);
+/// * `f107_ref` - the reference flux the underlying mean profile is tabulated at
+///   (70 sfu, the quiet-Sun value, is
+///   [`mps_formula::spaceflight::perturbation::SOLAR_ACTIVITY_QUIET_F107`]);
+/// * `alpha` - the density sensitivity in `1/sfu`. The documented default is
+///   [`mps_formula::spaceflight::perturbation::SOLAR_ACTIVITY_ALPHA_PER_SFU`],
+///   a crude single-alpha proxy calibrated at 400 km. `0.0` is legal and means
+///   "no modulation" (the factor is exactly `1.0`).
+///
+/// The correction itself is
+/// [`spaceflight::solar_activity_density_correction`]:
+/// `rho = rho_base * exp(alpha * (f107 - f107_ref))`. It is a *uniform* factor
+/// over altitude, while the real (Jacchia/DTM) response grows with altitude; a
+/// caller that wants that can pass an altitude-weighted `alpha`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SpaceWeather {
+    /// The current F10.7 solar flux (sfu).
+    pub f107: f64,
+    /// The flux the underlying mean density model is tabulated at (sfu).
+    pub f107_ref: f64,
+    /// The density sensitivity (1/sfu); `0.0` disables the modulation.
+    pub alpha: f64,
+}
+
+impl SpaceWeather {
+    /// The quiet-Sun, "no variation modelled today" setting: `f107 == f107_ref`
+    /// at the quiet-Sun flux, with the documented default alpha. Its correction
+    /// factor is exactly `1.0`, so it can be used as the neutral value of a scene
+    /// that wants the shape of the struct without any modulation.
+    pub const fn default_reference() -> Self {
+        Self {
+            f107: mps_formula::spaceflight::perturbation::SOLAR_ACTIVITY_QUIET_F107,
+            f107_ref: mps_formula::spaceflight::perturbation::SOLAR_ACTIVITY_QUIET_F107,
+            alpha: mps_formula::spaceflight::perturbation::SOLAR_ACTIVITY_ALPHA_PER_SFU,
+        }
+    }
+}
+
 /// Atmospheric density sampled at a given height from the body's **best
 /// available** atmosphere model (kg/m³).
 ///
@@ -113,20 +165,62 @@ const STANDARD_ATMOSPHERE_SEA_LEVEL_DENSITY: f64 =
 ///
 /// The exponential function itself is untouched: callers that want the old
 /// single-exponential answer for Earth can still call [`atmosphere_density_at`].
+///
+/// This is [`atmosphere_density_at_model_with`] with no solar-activity
+/// modulation (`weather = None`), which is bit-for-bit the same density the
+/// engine produced before space weather existed.
 #[inline]
 pub fn atmosphere_density_at_model(body: &CelestialBody, altitude_above_surface: f64) -> f64 {
-    if body.surface_density <= 0.0 || body.scale_height <= 0.0 {
-        return 0.0;
-    }
-    if body.name == TERRESTRIAL_BODY_NAME {
-        return match spaceflight::standard_atmosphere_density(altitude_above_surface) {
+    atmosphere_density_at_model_with(body, altitude_above_surface, None)
+}
+
+/// [`atmosphere_density_at_model`] with the optional solar-activity (F10.7)
+/// modulation of [`SpaceWeather`].
+///
+/// The mean model is selected first, exactly as
+/// [`atmosphere_density_at_model`] does; then, **only when `weather` is `Some`**,
+/// the density is multiplied by `exp(alpha * (f107 - f107_ref))` through
+/// [`spaceflight::solar_activity_density_correction`].
+///
+/// `None` returns the mean model's value **exactly** (no multiplication at all),
+/// so the default drag path is unchanged; `Some` with `alpha == 0.0` multiplies
+/// by exactly `1.0` and is unchanged too. A body/model with no atmosphere stays
+/// at `0.0` (a vacuum cannot be made denser by the Sun), and a non-finite or
+/// otherwise rejected correction falls back to the mean value rather than
+/// poisoning the trajectory with a NaN.
+#[inline]
+pub fn atmosphere_density_at_model_with(
+    body: &CelestialBody,
+    altitude_above_surface: f64,
+    weather: Option<SpaceWeather>,
+) -> f64 {
+    let base_density = if body.surface_density <= 0.0 || body.scale_height <= 0.0 {
+        0.0
+    } else if body.name == TERRESTRIAL_BODY_NAME {
+        match spaceflight::standard_atmosphere_density(altitude_above_surface) {
             Some(density) => {
                 density * (body.surface_density / STANDARD_ATMOSPHERE_SEA_LEVEL_DENSITY)
             }
             None => 0.0,
-        };
+        }
+    } else {
+        atmosphere_density_at(body, altitude_above_surface)
+    };
+    let Some(weather) = weather else {
+        return base_density;
+    };
+    if base_density <= 0.0 {
+        return base_density;
     }
-    atmosphere_density_at(body, altitude_above_surface)
+    match spaceflight::solar_activity_density_correction(
+        base_density,
+        weather.f107,
+        weather.f107_ref,
+        weather.alpha,
+    ) {
+        Some(density) if density.is_finite() => density,
+        _ => base_density,
+    }
 }
 
 /// The force produced by solar radiation pressure (N).

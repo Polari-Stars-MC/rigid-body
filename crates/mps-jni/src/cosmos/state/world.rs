@@ -1,4 +1,4 @@
-//! `cosmos` / `state` / `world`: 42 JNI entries.
+//! `cosmos` / `state` / `world`: 43 JNI entries.
 //!
 //! Purpose: the setters and getters of an entity or world property (mass, transform, mode, flags).
 //! Domain: the MPS module the entries drive.
@@ -87,6 +87,18 @@ jni_space!(boolean cosmosWorldSetPerturbationExt(
         tidal_radius: 0.0,
     });
     Bool::TRUE.0 as jbyte
+});
+
+// Enable the optional solar-activity (F10.7) modulation of the atmospheric density the drag path
+// uses: rho * exp(alpha * (f107 - f107Ref)). Applies to both integration paths (they read the same
+// world slot) and is off by default - a world that never calls this keeps the mean density, bit for
+// bit. `alpha == 0` is legal and means "no modulation"; a non-finite argument, or a factor that
+// would not stay finite and positive, is refused with ERR_INVALID_ARGUMENT and returns false,
+// exactly like the C entry - delegate to it instead of re-implementing the guard.
+jni_space!(boolean cosmosWorldSetSpaceWeather(long world, double f107, double f107Ref, double alpha) {
+    mps_cosmos::ffi::cosmos_world_set_space_weather(
+        world as isize as *mut CosmosWorld, f107, f107Ref, alpha,
+    ) as jbyte
 });
 
 // Read the body mass (kg). `NaN` means an invalid handle.

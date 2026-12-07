@@ -69,6 +69,7 @@ fn verlet_circle_orbit_closes_tight() {
         frame_origin: Offset::ZERO,
         frame_angular_velocity: Vector::ZERO,
         celestial_positions: None,
+        space_weather: None,
     };
 
     let mut a = total_acceleration(
@@ -196,6 +197,7 @@ fn inner_m_loop_ordered_parallel_bit_identical() {
             frame_origin: Offset::ZERO,
             frame_angular_velocity: Vector::ZERO,
             celestial_positions: None,
+            space_weather: None,
         };
         for &pos in &probe_positions {
             let serial = total_acceleration(
@@ -255,6 +257,7 @@ fn inner_m_loop_ordered_parallel_bit_identical() {
                 frame_origin: Offset::ZERO,
                 frame_angular_velocity: Vector::ZERO,
                 celestial_positions: None,
+                space_weather: None,
             };
             // Place the satellite inside near_src's near-field threshold (dist < 8e4) to fire the points sum branch.
             let probe_irr = near_pos + Vector::new(1.0e3, 0.0, 0.0);
@@ -348,6 +351,7 @@ fn far_field_simd_bit_identical_with_serial_scalar_loop() {
             frame_origin: Offset::ZERO,
             frame_angular_velocity: Vector::ZERO,
             celestial_positions: None,
+            space_weather: None,
         };
         for &pos in &probe_positions {
             let serial = total_acceleration(
@@ -404,6 +408,7 @@ fn far_field_simd_bit_identical_with_serial_scalar_loop() {
                 frame_origin: Offset::ZERO,
                 frame_angular_velocity: Vector::ZERO,
                 celestial_positions: None,
+                space_weather: None,
             };
             let probe_irr = near_pos + Vector::new(1.0e3, 0.0, 0.0);
             let serial = total_acceleration(
@@ -485,6 +490,7 @@ fn far_field_simd_env_gate_routes_bit_identical() {
         frame_origin: Offset::ZERO,
         frame_angular_velocity: Vector::ZERO,
         celestial_positions: None,
+        space_weather: None,
     };
     let ctx_simd = AccelContext {
         celestials: &[],
@@ -502,6 +508,7 @@ fn far_field_simd_env_gate_routes_bit_identical() {
         frame_origin: Offset::ZERO,
         frame_angular_velocity: Vector::ZERO,
         celestial_positions: None,
+        space_weather: None,
     };
     let probe = Vector::new(7.0e6, -2.0e6, 3.5e6);
 
@@ -572,6 +579,7 @@ fn far_field_simd_close_body_no_nan_bit_identical() {
         frame_origin: Offset::ZERO,
         frame_angular_velocity: Vector::ZERO,
         celestial_positions: None,
+        space_weather: None,
     };
     let probe = Vector::new(10.0, 0.0, 0.0); // coincident with idx1/idx2, 0.3 from idx3
     let serial = total_acceleration(
@@ -652,6 +660,7 @@ fn bench_far_field_simd_speedup_ignore() {
             frame_origin: Offset::ZERO,
             frame_angular_velocity: Vector::ZERO,
             celestial_positions: None,
+            space_weather: None,
         };
         let ctx_simd = mk(true);
         let ctx_serial = mk(false);
@@ -767,6 +776,7 @@ fn nb_parallel_routing_bit_identical() {
         frame_origin: Offset::ZERO,
         frame_angular_velocity: Vector::ZERO,
         celestial_positions: None,
+        space_weather: None,
     };
     let ctx_serial = make_ctx(false);
     let ctx_parallel = make_ctx(true);

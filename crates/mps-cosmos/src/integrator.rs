@@ -123,6 +123,15 @@ pub struct AccelContext<'a> {
     /// distance of `1.5e11 m` keeps only one significant digit when the subtraction is
     /// done around the root, and the gravitational direction comes out wrong.
     pub celestial_positions: Option<&'a [Option<Vector>]>,
+    /// The optional solar-activity (F10.7) modulation the drag term applies to the
+    /// atmospheric density, see [`crate::perturbation::SpaceWeather`].
+    ///
+    /// `None` - the value every scene has until the host calls
+    /// `CosmosWorld::set_space_weather` - makes the drag path bit-for-bit identical to
+    /// the density the engine produced before space weather existed (the modulation is
+    /// then never evaluated at all, not multiplied by 1.0). The `RapierForce` injection
+    /// path reads the same world slot, so both paths are modulated together or not at all.
+    pub space_weather: Option<crate::perturbation::SpaceWeather>,
 }
 
 impl AccelContext<'_> {
@@ -432,6 +441,7 @@ fn add_perturbation_segment(
     let AccelContext {
         central_body,
         sun_position,
+        space_weather,
         ..
     } = *ctx;
     // Perturbations are position-dependent scalar forces (atmospheric scale height, radiation-pressure direction). The position vector is explicitly
@@ -447,12 +457,17 @@ fn add_perturbation_segment(
             let altitude = position.length() - central.equatorial_radius;
             // The model-selecting density, the same call the RapierForce injection
             // path makes: Earth flies the US Standard Atmosphere 1976, every other
-            // body keeps the exponential. The two paths *must* agree - the explicit
-            // integrator and the force injection are two implementations of one
-            // force law, and `cosmos::world::
+            // body keeps the exponential, and both apply the world's optional
+            // space-weather modulation (none unless the host enabled it). The two
+            // paths *must* agree - the explicit integrator and the force injection
+            // are two implementations of one force law, and `cosmos::world::
             // rapier_force_parallel_inject_matches_analytic_reference` fails if they
             // ever drift apart.
-            let density = crate::perturbation::atmosphere_density_at_model(central, altitude);
+            let density = crate::perturbation::atmosphere_density_at_model_with(
+                central,
+                altitude,
+                space_weather,
+            );
             if density > 0.0 {
                 let atmosphere_vel = angular_velocity_of(central).cross(position);
                 if let Some(f) = crate::perturbation::atmospheric_drag_force(

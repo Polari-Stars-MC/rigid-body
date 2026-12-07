@@ -2456,6 +2456,199 @@ mod standard_atmosphere {
     }
 }
 
+/// Solar-activity (F10.7) density correction: one function, one C export.
+///
+/// `solar_activity_density_correction(base, f107, f107_ref, alpha)` is
+/// `base * exp(alpha * (f107 - f107_ref))`, and the drag path in `mps-cosmos`
+/// reached it through nothing at all before this test existed - a high-flux day
+/// and a quiet day produced the same decay. What is pinned here is the arithmetic
+/// contract a caller can build on:
+///
+/// 1. **the C export and the Rust function are one thing**: over a grid of base
+///    densities, fluxes and alphas they agree bit for bit (a re-derivation in the
+///    FFI layer would drift on the last ulp and nobody would notice);
+/// 2. **`f107 == f107_ref` (and `alpha == 0`) is exactly the base density**: bit
+///    for bit, not "within a tolerance" - that is what makes the modulation safe
+///    to leave switched on;
+/// 3. **the documented default alpha reproduces the 400 km response**:
+///    `SOLAR_ACTIVITY_ALPHA_PER_SFU` against a 70 -> 200 sfu swing gives
+///    `exp(alpha*130) = 10.4`, inside the 5..20 band an order-of-magnitude
+///    behaviour needs to be in, to 1e-12 of the formula;
+/// 4. **NaN is rejected by both paths**, with the error slot set and the output
+///    pointer untouched, so a non-finite flux can never reach a trajectory.
+#[cfg(test)]
+mod solar_activity {
+    use mps_core::rapier::error::{
+        ERR_INVALID_ARGUMENT, ERR_NULL_POINTER, ERR_OK, clear_error, last_error_code,
+    };
+    use mps_core::rapier::ffi::Bool;
+    use mps_core::rapier::spaceflight::space_solar_activity_density_correction;
+    use mps_formula::spaceflight::perturbation::{
+        SOLAR_ACTIVITY_ALPHA_PER_SFU, SOLAR_ACTIVITY_QUIET_F107, solar_activity_density_correction,
+    };
+
+    /// The US76 density at 400 km (kg/m^3): the altitude the default alpha is
+    /// calibrated at, so the numbers below are the ones a real LEO satellite sees.
+    const DENSITY_AT_400_KM: f64 = 4.628e-12;
+
+    /// Call the C export and map it to the `Option` shape of the Rust function, so
+    /// the two can be compared as values rather than through `Bool` bookkeeping.
+    fn via_c(base: f64, f107: f64, f107_ref: f64, alpha: f64) -> Option<f64> {
+        let mut out = f64::NAN;
+        match space_solar_activity_density_correction(base, f107, f107_ref, alpha, &mut out) {
+            Bool::TRUE => Some(out),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn solar_activity_correction_scales_density_as_documented() {
+        // 1. The C export and the pure function agree bit for bit.
+        let mut compared = 0;
+        for base in [0.0_f64, 1.0e-15, DENSITY_AT_400_KM, 2.541e-10, 1.225] {
+            for f107 in [70.0_f64, 120.0, 200.0, 250.0] {
+                for alpha in [0.0_f64, SOLAR_ACTIVITY_ALPHA_PER_SFU, 0.05] {
+                    let expected = solar_activity_density_correction(
+                        base,
+                        f107,
+                        SOLAR_ACTIVITY_QUIET_F107,
+                        alpha,
+                    )
+                    .expect("finite, non-negative input");
+                    clear_error();
+                    let got = via_c(base, f107, SOLAR_ACTIVITY_QUIET_F107, alpha)
+                        .expect("the C entry must accept the same input");
+                    assert_eq!(
+                        last_error_code(),
+                        ERR_OK,
+                        "an accepted call must leave the error slot clean"
+                    );
+                    assert_eq!(
+                        got.to_bits(),
+                        expected.to_bits(),
+                        "C export {got:e} vs Rust {expected:e} at base={base:e}, f107={f107}, \
+                         alpha={alpha}"
+                    );
+                    compared += 1;
+                }
+            }
+        }
+
+        // 2. A zero flux swing (and alpha == 0) is exactly the base density.
+        for base in [0.0_f64, DENSITY_AT_400_KM, 2.541e-10, 1.225] {
+            let no_swing =
+                solar_activity_density_correction(base, 150.0, 150.0, SOLAR_ACTIVITY_ALPHA_PER_SFU)
+                    .expect("valid input");
+            assert_eq!(
+                no_swing.to_bits(),
+                base.to_bits(),
+                "f107 == f107_ref must return the base density exactly, got {no_swing:e} for \
+                 {base:e}"
+            );
+            let zero_alpha =
+                solar_activity_density_correction(base, 250.0, 70.0, 0.0).expect("valid input");
+            assert_eq!(
+                zero_alpha.to_bits(),
+                base.to_bits(),
+                "alpha == 0 must be a no-op, got {zero_alpha:e} for {base:e}"
+            );
+            assert_eq!(
+                via_c(base, 250.0, 70.0, 0.0)
+                    .expect("valid input")
+                    .to_bits(),
+                base.to_bits(),
+                "the C entry must agree that alpha == 0 is a no-op"
+            );
+        }
+
+        // 3. The documented default alpha: 70 -> 200 sfu multiplies the 400 km
+        // density by exp(alpha*130), which has to be an order of magnitude (the
+        // point of the whole exercise) and inside a physically sane band.
+        let factor = via_c(
+            DENSITY_AT_400_KM,
+            200.0,
+            SOLAR_ACTIVITY_QUIET_F107,
+            SOLAR_ACTIVITY_ALPHA_PER_SFU,
+        )
+        .expect("valid input")
+            / DENSITY_AT_400_KM;
+        let expected_factor = (SOLAR_ACTIVITY_ALPHA_PER_SFU * 130.0).exp();
+        assert!(
+            (factor - expected_factor).abs() <= 1.0e-12 * expected_factor,
+            "the 70 -> 200 sfu factor must be exp(alpha*130) = {expected_factor:.12}, got \
+             {factor:.12}"
+        );
+        assert!(
+            (5.0..20.0).contains(&factor),
+            "a quiet -> active swing must be a ~10x density change at 400 km, got {factor:.6}x"
+        );
+        println!(
+            "[solar] 70 -> 200 sfu: 400 km density x{factor:.6} (exp({SOLAR_ACTIVITY_ALPHA_PER_SFU}\
+             *130) = {expected_factor:.6}), {compared} C/Rust grid points agree bit for bit"
+        );
+
+        // 4. NaN is rejected by both paths, and the output is not written.
+        let mut out = -1.0_f64;
+        clear_error();
+        assert_eq!(
+            space_solar_activity_density_correction(f64::NAN, 200.0, 70.0, 0.018, &mut out),
+            Bool::FALSE,
+            "a NaN base density must be rejected"
+        );
+        assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+        assert_eq!(out, -1.0, "a rejected call must leave the output untouched");
+
+        for (bad_f107, bad_ref, bad_alpha) in [
+            (f64::NAN, 70.0_f64, 0.018_f64),
+            (200.0, f64::NAN, 0.018),
+            (200.0, 70.0, f64::NAN),
+            (f64::INFINITY, 70.0, 0.018),
+        ] {
+            clear_error();
+            assert_eq!(
+                space_solar_activity_density_correction(
+                    DENSITY_AT_400_KM,
+                    bad_f107,
+                    bad_ref,
+                    bad_alpha,
+                    &mut out
+                ),
+                Bool::FALSE,
+                "non-finite ({bad_f107}, {bad_ref}, {bad_alpha}) must be rejected"
+            );
+            assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+            assert_eq!(out, -1.0);
+            assert!(
+                solar_activity_density_correction(DENSITY_AT_400_KM, bad_f107, bad_ref, bad_alpha)
+                    .is_none(),
+                "the Rust function must reject the same input"
+            );
+        }
+
+        // A negative base density is not a density; and a null out pointer is
+        // caller error, reported as such instead of being written through.
+        clear_error();
+        assert_eq!(
+            space_solar_activity_density_correction(-1.0, 200.0, 70.0, 0.018, &mut out),
+            Bool::FALSE
+        );
+        assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+        clear_error();
+        assert_eq!(
+            space_solar_activity_density_correction(
+                DENSITY_AT_400_KM,
+                200.0,
+                70.0,
+                0.018,
+                std::ptr::null_mut()
+            ),
+            Bool::FALSE
+        );
+        assert_eq!(last_error_code(), ERR_NULL_POINTER);
+        println!("[solar] NaN / Inf / negative / null-out are rejected with the error slot set");
+    }
+}
+
 /// Independent, unit-level physics ledger behind the launch-to-orbit story.
 /// The three-stage launch simulation (`cosmos::rocket`) reports its own numbers;
 /// the four tests below re-derive the same quantities from first principles

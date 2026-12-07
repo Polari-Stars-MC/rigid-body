@@ -13160,6 +13160,30 @@ struct Bool space_solar_radiation_pressure_acceleration(struct Vec3 sun_directio
                                                         struct Vec3 *out_acceleration);
 
 /**
+ * Computes the solar-activity (F10.7) correction of an atmospheric density.
+ *
+ * Model: `density = base_density * exp(alpha * (f107 - f107_ref))`, i.e.
+ * [`mps_formula::spaceflight::perturbation::solar_activity_density_correction`].
+ * `alpha` is the density sensitivity in `1/sfu`; the documented default is
+ * `mps_formula::spaceflight::perturbation::SOLAR_ACTIVITY_ALPHA_PER_SFU`
+ * (`0.018`, a crude single-alpha proxy calibrated at 400 km). `alpha == 0.0` is
+ * legal and returns `base_density` exactly, so a caller can switch the
+ * modulation off without changing the value.
+ *
+ * Non-finite arguments, or a negative `base_density`, return `Bool::FALSE`,
+ * leave `out` untouched and set the error slot to `ERR_INVALID_ARGUMENT`.
+ *
+ * # Safety
+ * `out` must be null or point to a valid, writable `f64`. A null `out` is
+ * rejected with `Bool::FALSE` and `ERR_NULL_POINTER`.
+ */
+struct Bool space_solar_activity_density_correction(double base_density,
+                                                    double f107,
+                                                    double f107_ref,
+                                                    double alpha,
+                                                    double *out);
+
+/**
  * Computes the density of the US Standard Atmosphere 1976.
  *
  * `altitude_m` is a **geometric** altitude above mean sea level, in metres; the

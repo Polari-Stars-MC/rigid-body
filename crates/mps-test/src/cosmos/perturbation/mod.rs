@@ -4,17 +4,24 @@
 //! Standard Atmosphere 1976 (`atmosphere_density_at_model`), every other body
 //! keeps the single exponential (`atmosphere_density_at`). Both perturbation
 //! paths the engine has - the parameter-free explicit integrators and the
-//! `RapierForce` force injection - must share the *same* density entry point;
-//! changing one call site requires changing the other, which is what
+//! `RapierForce` force injection - must share the *same* density entry point
+//! (`atmosphere_density_at_model_with`, which is `atmosphere_density_at_model`
+//! plus the optional solar-activity modulation); changing one call site requires
+//! changing the other, which is what
 //! `both_integration_paths_see_the_same_drag_density` enforces.
 
 #[cfg(test)]
 use mps_cosmos::perturbation::{
-    atmosphere_density_at, atmosphere_density_at_model, atmospheric_drag_force,
-    eclipse_attenuation, solar_pressure_force, tidal_torque,
+    SpaceWeather, atmosphere_density_at, atmosphere_density_at_model,
+    atmosphere_density_at_model_with, atmospheric_drag_force, eclipse_attenuation,
+    solar_pressure_force, tidal_torque,
 };
 #[cfg(test)]
 use mps_formula::celestial_data::{AU, CelestialBodyId, SUN_EQ_RADIUS, get_celestial_body};
+#[cfg(test)]
+use mps_formula::spaceflight::perturbation::{
+    SOLAR_ACTIVITY_ALPHA_PER_SFU, SOLAR_ACTIVITY_QUIET_F107,
+};
 #[cfg(test)]
 use rapier3d::prelude::Vector;
 
@@ -115,6 +122,139 @@ fn earth_uses_the_standard_atmosphere_and_other_bodies_keep_the_exponential() {
     }
 }
 
+/// **Solar activity is off by default and scales the drag when it is set.**
+///
+/// `mps_formula::spaceflight::perturbation::solar_activity_density_correction`
+/// (`rho = base * exp(alpha*(f107 - f107_ref))`) existed with nothing feeding it
+/// into the drag path, so a 200 sfu day and a quiet 70 sfu day produced identical
+/// decay. This is the wiring test, in three parts:
+///
+/// (a) **off is a no-op, bit for bit**: `atmosphere_density_at_model_with(body, h,
+///     None)` is exactly `atmosphere_density_at_model(body, h)` (same bits, not a
+///     tolerance) at 20 altitudes from 0 to 500 km. That is what keeps every
+///     existing trajectory - the launch test above all - on its old numbers;
+/// (b) **on scales the way the formula says**: at 400 km the density factor is
+///     `exp(alpha*130)` to 1e-12 with the documented default alpha, the drag force
+///     (linear in density) moves by the same factor, and the factor is in the
+///     5..20 band; at 200 km the same single alpha applies the same factor,
+///     because one scalar cannot be altitude-dependent - which is why the same
+///     machinery given an altitude-weighted alpha (the caller-side taper the
+///     constant's documentation points at) must show **much less** movement at
+///     200 km than at 400 km, the actual physical point.
+#[test]
+fn space_weather_is_off_by_default_and_scales_drag_when_set() {
+    let earth = get_celestial_body(CelestialBodyId::Earth);
+
+    // ── (a) Off is a no-op, bit for bit. ────────────────────────────────────
+    let mut sampled = 0;
+    for step in 0..20 {
+        let altitude = 500_000.0 * step as f64 / 19.0;
+        let modulated = atmosphere_density_at_model_with(earth, altitude, None);
+        let plain = atmosphere_density_at_model(earth, altitude);
+        assert_eq!(
+            modulated.to_bits(),
+            plain.to_bits(),
+            "with no space weather set the density at {altitude} m must be bit-identical \
+             ({modulated:e} vs {plain:e} kg/m3)"
+        );
+        assert!(
+            plain.is_finite() && plain >= 0.0,
+            "the sampled mean density at {altitude} m must be a real density, got {plain:e}"
+        );
+        sampled += 1;
+    }
+    println!("[space-weather] off: {sampled} altitudes 0..=500 km bit-identical to the mean model");
+
+    // ── (b) On scales the density (and therefore the drag) by the formula. ──
+    let active_sun = SpaceWeather {
+        f107: 200.0,
+        f107_ref: SOLAR_ACTIVITY_QUIET_F107,
+        alpha: SOLAR_ACTIVITY_ALPHA_PER_SFU,
+    };
+    let expected_factor = (SOLAR_ACTIVITY_ALPHA_PER_SFU * 130.0).exp();
+
+    let rho_400 = atmosphere_density_at_model(earth, 400_000.0);
+    let rho_400_active = atmosphere_density_at_model_with(earth, 400_000.0, Some(active_sun));
+    let factor_400 = rho_400_active / rho_400;
+    assert!(
+        (factor_400 - expected_factor).abs() <= 1.0e-12 * expected_factor,
+        "the 400 km factor must be exp(alpha*130) = {expected_factor:.15}, got {factor_400:.15}"
+    );
+    assert!(
+        (5.0..20.0).contains(&factor_400),
+        "a quiet -> active Sun must be a ~10x density change at 400 km, got {factor_400:.6}x"
+    );
+
+    // Drag is linear in the density, so the same factor reaches the force (and
+    // hence the decay): this is the "identical decay on a quiet and an active day"
+    // the wiring removes.
+    let velocity = Vector::new(0.0, 7_800.0, 0.0);
+    let drag_force = |density: f64| {
+        atmospheric_drag_force(velocity, Vector::ZERO, density, 2.2, 10.0, 1_000.0)
+            .expect("valid drag input")
+    };
+    let drag_400 = drag_force(rho_400);
+    let drag_400_active = drag_force(rho_400_active);
+    let drag_factor = drag_400_active.length() / drag_400.length();
+    assert!(
+        (drag_factor - expected_factor).abs() <= 1.0e-12 * expected_factor,
+        "the drag force must scale with the density: {drag_factor:.15} vs {expected_factor:.15}"
+    );
+
+    let rho_200 = atmosphere_density_at_model(earth, 200_000.0);
+    let rho_200_active = atmosphere_density_at_model_with(earth, 200_000.0, Some(active_sun));
+    let factor_200 = rho_200_active / rho_200;
+    assert!(
+        (factor_200 - factor_400).abs() <= 1.0e-12 * factor_400,
+        "a single alpha is altitude-uniform by construction: 200 km {factor_200:.15} vs 400 km \
+         {factor_400:.15}"
+    );
+
+    // The physical point: the real response grows with altitude, so an
+    // altitude-weighted alpha (alpha*h/400 km - the caller-side taper the constant
+    // documents) must move the 200 km density far less than the 400 km one.
+    let tapered = |altitude: f64| SpaceWeather {
+        alpha: SOLAR_ACTIVITY_ALPHA_PER_SFU * altitude / 400_000.0,
+        ..active_sun
+    };
+    let factor_400_tapered =
+        atmosphere_density_at_model_with(earth, 400_000.0, Some(tapered(400_000.0))) / rho_400;
+    let factor_200_tapered =
+        atmosphere_density_at_model_with(earth, 200_000.0, Some(tapered(200_000.0))) / rho_200;
+    assert!(
+        (factor_400_tapered - expected_factor).abs() <= 1.0e-12 * expected_factor,
+        "the taper must be calibrated at 400 km (factor {factor_400_tapered:.15} vs \
+         {expected_factor:.15})"
+    );
+    assert!(
+        factor_200_tapered < 0.5 * factor_400_tapered,
+        "at 200 km the density must move much less than at 400 km: tapered 200 km \
+         {factor_200_tapered:.6}x vs 400 km {factor_400_tapered:.6}x"
+    );
+
+    println!(
+        "[space-weather] 70 -> 200 sfu: 400 km density x{factor_400:.6} \
+         ({rho_400:.6e} -> {rho_400_active:.6e} kg/m3), drag force x{drag_factor:.6} \
+         ({:.6e} -> {:.6e} N); 200 km x{factor_200:.6} uniform, x{factor_200_tapered:.6} with the \
+         altitude-weighted alpha (vs x{factor_400_tapered:.6} at 400 km)",
+        drag_400.length(),
+        drag_400_active.length()
+    );
+
+    // `alpha == 0.0` is legal and is exactly "no modulation", so a scene can keep
+    // the wiring in place and still fly the mean profile.
+    let neutral = SpaceWeather {
+        f107: 250.0,
+        f107_ref: SOLAR_ACTIVITY_QUIET_F107,
+        alpha: 0.0,
+    };
+    assert_eq!(
+        atmosphere_density_at_model_with(earth, 400_000.0, Some(neutral)).to_bits(),
+        rho_400.to_bits(),
+        "alpha == 0 must be a bit-identical no-op"
+    );
+}
+
 /// **One density entry point for both perturbation paths.**
 ///
 /// `mps-cosmos` computes drag on two independent paths, and they have to see the
@@ -126,27 +266,33 @@ fn earth_uses_the_standard_atmosphere_and_other_bodies_keep_the_exponential() {
 ///   `integrator.rs::add_perturbation_segment`, the perturbation term of
 ///   `total_acceleration`.
 ///
-/// **Both must call `perturbation::atmosphere_density_at_model`.** Change one and
-/// the other together: during the standard-atmosphere upgrade the two paths did
-/// drift for one step of the work - the force-injection path flew US76 while the
-/// explicit path (the one the launch test actually uses) still flew the old
+/// **Both must call `perturbation::atmosphere_density_at_model_with`** (the model
+/// selector plus the optional solar-activity modulation; with `space_weather` at
+/// its default `None` this is `atmosphere_density_at_model` exactly). Change one
+/// and the other together: during the standard-atmosphere upgrade the two paths
+/// did drift for one step of the work - the force-injection path flew US76 while
+/// the explicit path (the one the launch test actually uses) still flew the old
 /// exponential - and the symptom was *silent*: every ascent number stayed
 /// identical, only the reported drag loss moved. `cosmos::world::
 /// rapier_force_parallel_inject_matches_analytic_reference` catches that
 /// divergence (it compares the injected step against `total_acceleration`), and
 /// this test pins the density each path feeds that comparison.
 ///
-/// Three layers, strongest first:
+/// Four layers, strongest first:
 /// 1. **explicit path, runtime**: the drag term of `total_acceleration` (with
 ///    perturbation minus without) must reproduce `atmospheric_drag_force`
-///    evaluated at `atmosphere_density_at_model`, and must *not* reproduce the
-///    exponential value - so the integrator really uses the model selector's
+///    evaluated at `atmosphere_density_at_model_with`, and must *not* reproduce
+///    the exponential value - so the integrator really uses the model selector's
 ///    density rather than a copy of the old formula;
 /// 2. **RapierForce path, runtime**: the velocity delta of one `world.step` with
 ///    drag enabled, minus the same step with drag disabled, is the same drag
 ///    acceleration - so the injection path agrees;
-/// 3. **source guard**: both call sites literally read
-///    `atmosphere_density_at_model(`, so a later edit cannot bypass the single
+/// 3. **both of the above twice, with space weather off *and* on** (an active 200
+///    sfu day against the quiet 70 sfu reference): the new `space_weather` slot
+///    has to reach both paths or it has to reach neither, and a field only one of
+///    them read would show up here as a factor-10 disagreement;
+/// 4. **source guard**: both call sites literally read
+///    `atmosphere_density_at_model`, so a later edit cannot bypass the single
 ///    entry point behind the runtime checks' back.
 #[test]
 fn both_integration_paths_see_the_same_drag_density() {
@@ -203,104 +349,133 @@ fn both_integration_paths_see_the_same_drag_density() {
         ..PerturbationConfig::default()
     };
 
-    // ── 1. The explicit-integration path: total_acceleration's drag term. ──
+    // The two settings both paths are compared under: the mean (US76) density the
+    // engine has always flown, and an active-Sun 200 sfu day measured against the
+    // quiet 70 sfu reference. The comparison runs **with the solar-activity
+    // modulation off and on**, so the new `space_weather` slot cannot be read by
+    // one path and ignored by the other - that drift would silently split the
+    // engine's one air, which is exactly what this test exists to prevent.
+    let active_sun = SpaceWeather {
+        f107: 200.0,
+        f107_ref: SOLAR_ACTIVITY_QUIET_F107,
+        alpha: SOLAR_ACTIVITY_ALPHA_PER_SFU,
+    };
+
+    // The explicit-integration path's environment. Only `space_weather` differs
+    // between the two iterations.
     let no_celestials: Vec<mps_cosmos::gravity::CelestialSource> = Vec::new();
     let no_n_body: Vec<mps_cosmos::gravity::NBodySource> = Vec::new();
     let no_positions: Vec<Vector> = Vec::new();
     let no_rotations: Vec<Rotation> = Vec::new();
     let no_pos_gm: Vec<(Vector, f64)> = Vec::new();
-    let ctx = AccelContext {
-        celestials: &no_celestials,
-        n_body_sources: &no_n_body,
-        source_positions: &no_positions,
-        source_rotations: &no_rotations,
-        source_pos_gm: &no_pos_gm,
-        softening_sq: 0.0,
-        central_body: Some(earth),
-        sun_position: Vector::ZERO,
-        relativistic: RelativisticCorrection::None,
-        has_irregular_sources: false,
-        nb_parallel: false,
-        ff_simd: mps_cosmos::integrator::ff_simd_enabled(),
-        frame_origin: mps_cosmos::offset::Offset::ZERO,
-        frame_angular_velocity: Vector::ZERO,
-        celestial_positions: None,
-    };
     // The handle is only read by the n-body self-skip, which this ctx has none of;
     // a real handle from a world keeps the call site honest anyway.
     let probe = Position::from_vector(position);
-    let with_drag = total_acceleration(
-        probe,
-        velocity,
-        MASS,
-        RigidBodyHandle::from_raw_parts(0, 0),
-        &ctx,
-        Some(&perturbation),
-    );
-    let without_drag = total_acceleration(
-        probe,
-        velocity,
-        MASS,
-        RigidBodyHandle::from_raw_parts(0, 0),
-        &ctx,
-        None,
-    );
-    let explicit_drag = with_drag - without_drag;
-    let explicit_error = (explicit_drag - expected_model).length() / expected_model.length();
-    println!(
-        "[paths] explicit integrator drag = {:.9e} m/s2 (US76 {:.9e}, exponential {:.9e})",
-        explicit_drag.length(),
-        expected_model.length(),
-        expected_exponential.length()
-    );
-    assert!(
-        explicit_error < 1.0e-9,
-        "the explicit integrator's drag {explicit_drag:?} must be the US76 one {expected_model:?} \
-         (relative error {explicit_error:e})"
-    );
+    let handle = RigidBodyHandle::from_raw_parts(0, 0);
 
-    // ── 2. The RapierForce injection path: one step, drag on minus drag off. ──
-    let step_velocity = |enable_drag: bool| {
-        let mut world = CosmosWorld::new(CosmosWorldConfig {
-            gravity: Vector::ZERO,
-            dt: DT,
+    for weather in [None, Some(active_sun)] {
+        let label = if weather.is_some() { "on" } else { "off" };
+        let ctx = AccelContext {
+            celestials: &no_celestials,
+            n_body_sources: &no_n_body,
+            source_positions: &no_positions,
+            source_rotations: &no_rotations,
+            source_pos_gm: &no_pos_gm,
+            softening_sq: 0.0,
             central_body: Some(earth),
-            orbit_integration: OrbitIntegration::RapierForce,
-            ..CosmosWorldConfig::default()
-        });
-        let body = world.insert_body(
-            satellite_builder(MASS, position, velocity, 1.0)
-                .linear_damping(0.0)
-                .angular_damping(0.0),
+            sun_position: Vector::ZERO,
+            relativistic: RelativisticCorrection::None,
+            has_irregular_sources: false,
+            nb_parallel: false,
+            ff_simd: mps_cosmos::integrator::ff_simd_enabled(),
+            frame_origin: mps_cosmos::offset::Offset::ZERO,
+            frame_angular_velocity: Vector::ZERO,
+            celestial_positions: None,
+            space_weather: weather,
+        };
+        // The density both paths must see under this setting.
+        let rho = atmosphere_density_at_model_with(earth, ALTITUDE, weather);
+        let expected = drag_acceleration(rho);
+
+        // ── 1. The explicit-integration path: total_acceleration's drag term. ──
+        let with_drag =
+            total_acceleration(probe, velocity, MASS, handle, &ctx, Some(&perturbation));
+        let without_drag = total_acceleration(probe, velocity, MASS, handle, &ctx, None);
+        let explicit_drag = with_drag - without_drag;
+        let explicit_error = (explicit_drag - expected).length() / expected.length();
+        println!(
+            "[paths] space weather {label}: explicit integrator drag = {:.9e} m/s2 (density \
+             {rho:.9e} kg/m3)",
+            explicit_drag.length()
         );
-        world.set_perturbation(
-            body,
-            PerturbationConfig {
-                enable_drag,
-                ..perturbation
-            },
+        assert!(
+            explicit_error < 1.0e-9,
+            "the explicit integrator's drag {explicit_drag:?} must be the {label}-weather drag \
+             {expected:?} (relative error {explicit_error:e})"
         );
-        world.step(DT);
-        world.body_linvel(body).expect("live body")
-    };
-    let injected_drag = (step_velocity(true) - step_velocity(false)) / DT;
-    let injection_error = (injected_drag - expected_model).length() / expected_model.length();
-    println!(
-        "[paths] RapierForce inject drag = {:.9e} m/s2 (US76 {:.9e}, exponential {:.9e})",
-        injected_drag.length(),
-        expected_model.length(),
-        expected_exponential.length()
-    );
-    assert!(
-        injection_error < 1.0e-6,
-        "the injection path's drag {injected_drag:?} must be the US76 one {expected_model:?} \
-         (relative error {injection_error:e})"
-    );
-    assert!(
-        (explicit_drag - injected_drag).length() <= 1.0e-6 * expected_model.length().max(1.0e-30),
-        "the two paths must see the same density: explicit {explicit_drag:?} vs injected \
-         {injected_drag:?}"
-    );
+
+        // ── 2. The RapierForce injection path: one step, drag on minus drag off. ──
+        let step_velocity = |enable_drag: bool| {
+            let mut world = CosmosWorld::new(CosmosWorldConfig {
+                gravity: Vector::ZERO,
+                dt: DT,
+                central_body: Some(earth),
+                orbit_integration: OrbitIntegration::RapierForce,
+                ..CosmosWorldConfig::default()
+            });
+            if let Some(weather) = weather {
+                assert!(
+                    world.set_space_weather(weather.f107, weather.f107_ref, weather.alpha),
+                    "the world must accept a finite space-weather setting"
+                );
+            }
+            let body = world.insert_body(
+                satellite_builder(MASS, position, velocity, 1.0)
+                    .linear_damping(0.0)
+                    .angular_damping(0.0),
+            );
+            world.set_perturbation(
+                body,
+                PerturbationConfig {
+                    enable_drag,
+                    ..perturbation
+                },
+            );
+            world.step(DT);
+            world.body_linvel(body).expect("live body")
+        };
+        let injected_drag = (step_velocity(true) - step_velocity(false)) / DT;
+        let injection_error = (injected_drag - expected).length() / expected.length();
+        println!(
+            "[paths] space weather {label}: RapierForce inject drag = {:.9e} m/s2 (density \
+             {rho:.9e} kg/m3)",
+            injected_drag.length()
+        );
+        assert!(
+            injection_error < 1.0e-6,
+            "the injection path's drag {injected_drag:?} must be the {label}-weather drag \
+             {expected:?} (relative error {injection_error:e})"
+        );
+        assert!(
+            (explicit_drag - injected_drag).length() <= 1.0e-6 * expected.length().max(1.0e-30),
+            "the two paths must see the same density with space weather {label}: explicit \
+             {explicit_drag:?} vs injected {injected_drag:?}"
+        );
+        if weather.is_some() {
+            // Sanity: the setting really did reach the drag (a silently ignored field
+            // would still pass the agreement checks above, both paths flying the mean).
+            assert!(
+                rho > 5.0 * rho_model,
+                "an active-Sun setting must thicken the 50 km density, got {rho:e} vs {rho_model:e}"
+            );
+        } else {
+            assert_eq!(
+                rho.to_bits(),
+                rho_model.to_bits(),
+                "with no space weather the density must be the mean one, bit for bit"
+            );
+        }
+    }
 
     // ── 3. Source guard: the single density entry point, in both call sites. ──
     let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -311,9 +486,9 @@ fn both_integration_paths_see_the_same_drag_density() {
         let body = std::fs::read_to_string(src.join(file))
             .unwrap_or_else(|e| panic!("{} must be readable: {e}", src.join(file).display()));
         assert!(
-            body.contains("crate::perturbation::atmosphere_density_at_model("),
-            "{file} must obtain its drag density from atmosphere_density_at_model (the single \
-             entry point every perturbation path shares)"
+            body.contains("crate::perturbation::atmosphere_density_at_model"),
+            "{file} must obtain its drag density from atmosphere_density_at_model(_with) (the \
+             single entry point every perturbation path shares)"
         );
         assert!(
             !body.contains("crate::perturbation::atmosphere_density_at("),
@@ -321,7 +496,10 @@ fn both_integration_paths_see_the_same_drag_density() {
              atmosphere is the US76 model"
         );
     }
-    println!("[paths] world.rs and integrator.rs both read atmosphere_density_at_model");
+    println!(
+        "[paths] world.rs and integrator.rs both read atmosphere_density_at_model_with, with the \
+         modulation off and on"
+    );
 }
 
 #[test]

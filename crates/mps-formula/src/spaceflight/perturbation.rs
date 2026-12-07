@@ -555,8 +555,40 @@ pub fn sgp4_j2_secular_rates(
     })
 }
 
+/// Default solar-activity sensitivity of the atmospheric density, per sfu (solar
+/// flux unit): the default `alpha` of [`solar_activity_density_correction`].
+///
+/// What it reproduces: a swing from a quiet 70 sfu
+/// ([`SOLAR_ACTIVITY_QUIET_F107`]) to an active 200 sfu multiplies the density by
+/// `exp(0.018 * 130) = 10.4`, which is the order of the density response a
+/// Jacchia-style model gives at 400 km. It is a **crude single-alpha proxy** for
+/// such a model, not one: the real response grows with altitude (a Jacchia/DTM
+/// profile moves a few tens of percent at 200 km and about an order of magnitude
+/// at 400 km), while one scalar alpha applies the *same* factor at every
+/// altitude. The value is therefore calibrated at 400 km and over-predicts the
+/// response below it.
+///
+/// It is only a default: a caller may override it - with an altitude-weighted
+/// alpha, a per-scene fit, or `0.0` for "no solar modulation" - instead of
+/// editing this constant.
+pub const SOLAR_ACTIVITY_ALPHA_PER_SFU: f64 = 0.018;
+
+/// Quiet-Sun reference solar flux (sfu) the default alpha of
+/// [`SOLAR_ACTIVITY_ALPHA_PER_SFU`] is calibrated against.
+///
+/// 70 sfu is the conventional quiet-Sun value (F10.7 runs from roughly 65 sfu at
+/// solar minimum to roughly 250 sfu at solar maximum), so a scene that only cares
+/// about "how active is the Sun today" can call
+/// [`solar_activity_density_correction`] with `f107_ref = SOLAR_ACTIVITY_QUIET_F107`.
+pub const SOLAR_ACTIVITY_QUIET_F107: f64 = 70.0;
+
 /// Atmospheric density correction for solar activity (F10.7 proxy).
 /// Simplified: density = rho_0 * exp(alpha * (F10.7 - F10.7_ref))
+///
+/// `alpha` is the density sensitivity in `1/sfu`;
+/// [`SOLAR_ACTIVITY_ALPHA_PER_SFU`] is the documented default. `alpha == 0.0` (or
+/// `f107 == f107_ref`) returns the base density exactly, and non-finite input is
+/// rejected with `None`.
 pub fn solar_activity_density_correction(
     base_density: f64,
     f107: f64,

@@ -1316,6 +1316,51 @@ uint8_t cosmos_world_set_perturbation(struct CosmosWorld *world,
                                       int32_t enable_dynamical_friction);
 
 /**
+ * Enable the optional solar-activity (F10.7) modulation of the atmospheric density the drag path
+ * uses. Returns 1 / 0.
+ *
+ * - `f107` - today's F10.7 solar flux (sfu);
+ * - `f107_ref` - the reference flux the mean density model is tabulated at (sfu, typically the
+ *   quiet-Sun 70 sfu);
+ * - `alpha` - the density sensitivity in `1/sfu`
+ *   (`mps_formula::spaceflight::perturbation::SOLAR_ACTIVITY_ALPHA_PER_SFU` is the documented
+ *   default). `alpha == 0.0` is legal and means "no modulation" (the factor is exactly 1.0).
+ *
+ * The density is corrected as `rho * exp(alpha * (f107 - f107_ref))` by **both** drag paths (the
+ * explicit integrators and the `RapierForce` force injection), because they read the same world
+ * slot. **Off by default**: a world that never calls this entry produces exactly the density,
+ * the drag force and the trajectory it produced before this entry existed.
+ *
+ * Every argument must be finite and the resulting factor must stay finite and positive;
+ * otherwise the call returns 0 with `ERR_INVALID_ARGUMENT` and leaves the setting untouched. A
+ * null `world` returns 0 with `ERR_NULL_POINTER` in the error slot.
+ */
+uint8_t cosmos_world_set_space_weather(struct CosmosWorld *world,
+                                       double f107,
+                                       double f107_ref,
+                                       double alpha);
+
+/**
+ * Report whether a solar-activity (F10.7) density modulation is active, and its parameters.
+ * Returns 1 when a setting is active, 0 when it is not.
+ *
+ * Out-pointer contract (the same shape as `cosmos_body_translation_out`): each of `out_f107`,
+ * `out_f107_ref` and `out_alpha` points at a writable `f64` and is only written on a `1` return -
+ * `f107`, `f107_ref` and `alpha` respectively. Any of them may be null, and a null one is simply
+ * not written (the others still are), so a caller that only wants "is it on?" can pass three
+ * nulls. On a `0` return **nothing is written**: the outputs keep whatever the caller had, so a
+ * stale value can never be mistaken for the current setting.
+ *
+ * A `0` return with `ERR_OK` in the error slot means "no setting is active" (a freshly created
+ * world, one that was cleared, or one restored from an archive); a `0` return with
+ * `ERR_NULL_POINTER` means `world` was null.
+ */
+uint8_t cosmos_world_space_weather_out(const struct CosmosWorld *world,
+                                       double *out_f107,
+                                       double *out_f107_ref,
+                                       double *out_alpha);
+
+/**
  * Advance one step and return an `int`-encoded `StepResult`:
  * - `>0`: `Stepped(n)` - the seconds actually advanced ×1000;
  * - `-1`: `Substepped` (the substeps finished);

@@ -805,9 +805,14 @@ while the silent-loss and wrong-number items were.
       model-selecting entry (`atmosphere_density_at_model`) and a guard test fails if they
       diverge. Remaining: every non-terrestrial body still uses the exponential, and there is
       no table for the gas giants or Titan yet; above 1000 km is an extrapolation.
-- [ ] Time-varying atmosphere: the model is static. Solar activity (F10.7) already has a
-      multiplier in `solar_activity_density_correction`, but nothing feeds it into the drag
-      path, so a high-flux day and a quiet day produce identical decay.
+- [x] Time-varying atmosphere: done 2026-12-07. `cosmos_world_set_space_weather` feeds the
+      F10.7 proxy into the drag path (off by default, bit-identical when unset, 10.38x density
+      for a 70 -> 200 sfu swing), it survives neither the archive nor a world restore by design,
+      and both perturbation paths take it from one `AccelContext` field.
+- [ ] Per-height solar-activity response: one `alpha` is height-independent, so the real
+      thermospheric behaviour (a far stronger response at 400 km than at 120 km) is left to the
+      caller as `alpha * h / 400 km` instead of being in the model. A per-height alpha table, or
+      a Jacchia-style fit, is the next step.
 - [ ] `orbit_integration` / `max_sh_degree` semantics: at LEO radii the engine selects
       the closed-form ellipsoid model and `max_sh_degree` only takes effect above `2 Re`,
       so a host asking for degree 2 at 200 km silently gets J2-from-flattening only.

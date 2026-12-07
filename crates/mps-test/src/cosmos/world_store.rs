@@ -1296,6 +1296,12 @@ mod tests {
     /// observed from here (`kahan_state_debug` reports the default zero state for an empty slot),
     /// so this test pins the radio half, which is the one with an observable handle: the node and
     /// reflector counts.
+    ///
+    /// **Space weather is cleared there too**, for exactly the same reason: it is the previous
+    /// world's Sun, not part of the archive, and a reused slot that kept it would fly the new
+    /// scene's drag through the old scene's F10.7 - a silently wrong density and decay rate (the
+    /// 2026-12-07 radio bug's class). Unlike the kahan half it *is* observable from here, through
+    /// the world's own report accessor.
     #[test]
     fn restore_world_drops_the_previous_worlds_radio_state() {
         let mut world = CosmosWorld::new(config());
@@ -1326,6 +1332,19 @@ mod tests {
         );
         assert_eq!(world.radio_node_count(), 1);
         assert_eq!(world.radio_reflector_count(), 1);
+        // A solar-activity setting belongs to the world that configured it.
+        assert!(
+            world.set_space_weather(
+                200.0,
+                mps_formula::spaceflight::perturbation::SOLAR_ACTIVITY_QUIET_F107,
+                mps_formula::spaceflight::perturbation::SOLAR_ACTIVITY_ALPHA_PER_SFU,
+            ),
+            "a finite space-weather setting must be accepted"
+        );
+        assert!(
+            world.space_weather().is_some(),
+            "the setting must be reported back before the restore"
+        );
 
         // Restore a *different* world (an empty one) into this same handle.
         let archive = CosmosWorld::new(config())
@@ -1346,6 +1365,11 @@ mod tests {
         assert!(
             !world.radio_enabled(),
             "the radio sub-world is reset to the state a freshly created world has"
+        );
+        assert!(
+            world.space_weather().is_none(),
+            "the previous world's solar activity must not survive the restore: a reused slot \
+             would fly this scene's drag through the old scene's F10.7"
         );
     }
 }

@@ -505,6 +505,19 @@ pub struct CosmosWorld {
     /// The optional interstellar radio propagation sub-world. Advanced automatically at the tail of `step` (reading this world's rigid-body positions directly).
     radio: Option<crate::radio::RadioWorld>,
 
+    /// The optional solar-activity (F10.7) modulation of the atmospheric density
+    /// every drag evaluation uses (see [`crate::perturbation::SpaceWeather`]).
+    ///
+    /// **Off by default** (`None`), and `None` means "the modulation is never
+    /// evaluated", not "multiplied by 1.0": a world that never calls
+    /// [`CosmosWorld::set_space_weather`] produces exactly the density, the drag
+    /// force and the trajectory it produced before space weather existed. It is
+    /// scene configuration (like the central body), so it is copied by
+    /// `clone` / `clone_shallow`, but it is **cleared** by
+    /// `restore_world_in_place`: a reused world slot must not inherit the
+    /// previous world's Sun, and it is not part of the archive either.
+    space_weather: Option<crate::perturbation::SpaceWeather>,
+
     /// Frame scopes:
     /// the frame graph plus every body's authoritative in-frame state. **Zero cost when empty** - while `is_active() == false`
     /// every hot path below takes the branch that is bit-identical to before the change.
@@ -629,6 +642,7 @@ impl CosmosWorld {
             arena_cmd_forces: Vec::new(),
             arena_cmd_torques: Vec::new(),
             radio: None,
+            space_weather: None,
             frames: FrameScope::new(),
             timestamp_micros: 0,
             domains: crate::domain_registry::DomainRegistry::new(),
@@ -707,6 +721,9 @@ impl CosmosWorld {
             arena_cmd_forces: Vec::new(),
             arena_cmd_torques: Vec::new(),
             radio: None,
+            // Space weather is a scene parameter (the Sun the scene was configured for), like the
+            // central body and the Sun position copied above, so a shallow clone keeps it.
+            space_weather: self.space_weather,
             // Frame scopes are bound to rigid-body handles, while clone_shallow explicitly drops all rigid-body state -
             // keeping in-frame coordinates that point at non-existent bodies would only make the next frame read ghost state.
             frames: FrameScope::new(),
@@ -1194,6 +1211,58 @@ impl CosmosWorld {
             self.perturbations.resize(idx + 1, None);
         }
         self.perturbations[idx] = Some(cfg);
+    }
+
+    /// Enable the optional solar-activity (F10.7) modulation of the atmospheric
+    /// density used by every drag evaluation.
+    ///
+    /// - `f107`: today's F10.7 solar flux (sfu);
+    /// - `f107_ref`: the reference flux the mean density model is tabulated at (sfu,
+    ///   typically the quiet-Sun 70 sfu);
+    /// - `alpha`: the density sensitivity in `1/sfu`
+    ///   (`mps_formula::spaceflight::perturbation::SOLAR_ACTIVITY_ALPHA_PER_SFU`
+    ///   is the documented default). `alpha == 0.0` is **legal** and means "no
+    ///   modulation": the factor is exactly `1.0`, so a scene can keep the setting
+    ///   wired while flying the mean profile.
+    ///
+    /// The two drag paths (the explicit integrators' perturbation term and the
+    /// `RapierForce` force injection) read this one slot, so both are modulated
+    /// together. Returns `false` and leaves the setting untouched when any
+    /// argument is not finite, or when the resulting factor would not be a finite
+    /// positive number - a NaN/Inf flux would otherwise be multiplied straight
+    /// into the density and pollute the integration state. A world that never
+    /// calls this stays at `None`, i.e. exactly the pre-space-weather numbers.
+    pub fn set_space_weather(&mut self, f107: f64, f107_ref: f64, alpha: f64) -> bool {
+        if !f107.is_finite() || !f107_ref.is_finite() || !alpha.is_finite() {
+            return false;
+        }
+        // The correction must stay a finite, positive multiplier: `exp(alpha*df)` overflowing to
+        // +Inf with a zero density would give NaN, and an underflow to 0 would silently open a
+        // vacuum in the atmosphere. Reject the setting instead of poisoning a trajectory.
+        let factor = (alpha * (f107 - f107_ref)).exp();
+        if !factor.is_finite() || factor <= 0.0 {
+            return false;
+        }
+        self.space_weather = Some(crate::perturbation::SpaceWeather {
+            f107,
+            f107_ref,
+            alpha,
+        });
+        true
+    }
+
+    /// Switch the solar-activity density modulation back off (the default state:
+    /// the drag path returns to the mean model, bit-for-bit as before the
+    /// setting existed).
+    pub fn clear_space_weather(&mut self) {
+        self.space_weather = None;
+    }
+
+    /// The active solar-activity setting, or `None` when the modulation is off.
+    /// This is the report accessor (there is no cost to reading it: the slot is a
+    /// `Copy` triple).
+    pub fn space_weather(&self) -> Option<crate::perturbation::SpaceWeather> {
+        self.space_weather
     }
 
     /// Insert a configured rigid-body builder and return its handle.
@@ -2905,6 +2974,13 @@ impl CosmosWorld {
         // them here a reused index starts from the previous world's compensated sum for a *different* body - a
         // silent, tiny, permanent drift with no error anywhere.
         self.kahan_state.clear();
+        // Space weather belongs to the **previous** world's Sun as well: it is not part of the
+        // archive, and a reused slot that kept it would fly the new scene's drag through the old
+        // scene's F10.7 - a silently wrong density and a wrong decay rate with no error anywhere
+        // (the same class of bug the radio sub-world above had). Reset it to the state a freshly
+        // created world has; the host re-sets it after the restore, exactly as it does after
+        // `cosmos_world_create`.
+        self.space_weather = None;
 
         // --- frame graph: ascending id (parent before child) ---
         for af in &archive.frames {
@@ -3970,6 +4046,9 @@ impl CosmosWorld {
             frame_angular_velocity: Vector::ZERO,
             // A root-frame probe needs no pre-localised table: the sources are already in root-frame coordinates, so the subtraction holds directly.
             celestial_positions: None,
+            // The optional solar-activity modulation of the drag density: `None` (the default)
+            // makes this path bit-identical to the pre-space-weather engine.
+            space_weather: self.space_weather,
         };
 
         // 3.5 Precompute each body's initial acceleration `a0 = total_acceleration(pos, vel, ...)` in parallel.
@@ -4288,6 +4367,8 @@ impl CosmosWorld {
                 frame_origin: Offset::ZERO,
                 frame_angular_velocity: omega,
                 celestial_positions: Some(&self.scratch_celestial_local),
+                // Same slot as the root-frame path above: one world setting, both integrators.
+                space_weather: self.space_weather,
             };
             let a0 = crate::integrator::total_acceleration(
                 state.position(),
@@ -4621,6 +4702,7 @@ impl CosmosWorld {
                 n_body_softening_sq,
                 central_body,
                 sun_position,
+                space_weather,
                 bodies,
                 scratch_tasks,
                 ..
@@ -4634,6 +4716,10 @@ impl CosmosWorld {
             let softening_sq = *n_body_softening_sq;
             let sun_position = *sun_position;
             let central_body = *central_body;
+            // The world's optional solar-activity modulation of the drag density: the explicit
+            // integrator path reads this same slot through `AccelContext::space_weather`, so the
+            // two paths are always modulated together or (by default) not at all.
+            let space_weather = *space_weather;
             // Downgrade the only mutable field to a raw pointer address (usize, hence `Send`/`Sync`) and
             // re-borrow it as `&mut` on demand inside the closure. The slots do not overlap, so concurrent dereference writes are safe.
             let bodies_addr = std::ptr::from_mut(&mut *bodies) as usize;
@@ -4714,8 +4800,11 @@ impl CosmosWorld {
                             && let Some(central) = central_body
                         {
                             let altitude = pos.length() - central.equatorial_radius;
-                            let density =
-                                crate::perturbation::atmosphere_density_at_model(central, altitude);
+                            let density = crate::perturbation::atmosphere_density_at_model_with(
+                                central,
+                                altitude,
+                                space_weather,
+                            );
                             if density > 0.0 {
                                 let atmosphere_vel = angular_velocity_of(central).cross3(pos);
                                 if let Some(f) = atmospheric_drag_force(
@@ -4897,6 +4986,9 @@ impl Clone for CosmosWorld {
             arena_cmd_forces: Vec::new(),
             arena_cmd_torques: Vec::new(),
             radio: None,
+            // A deep copy is the *same* scene, so it keeps the Sun the scene was configured for
+            // (space weather is a scene parameter, not per-body runtime state, unlike `radio`).
+            space_weather: self.space_weather,
             // A deep copy keeps the frame graph and the in-frame state: the clone has an identical rigid-body set, so the in-frame coordinates
             // remain valid (unlike `clone_shallow`, where the bodies are dropped).
             frames: self.frames.clone(),
