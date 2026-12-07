@@ -64,7 +64,7 @@ Universe → Domain → Galaxy → Sector → Barycenter → StellarSystem → P
 - Every `extern "C"` is wrapped in `ffi_guard`: a panic becomes an `ERR_*` code at the boundary instead of killing the host (which is why `panic = "unwind"` is a hard requirement).
 - Published symbol names and parameters do not change; extensions arrive as new symbols or `_with` variants.
 - The top-level ABI version lives in `mps-ffm::ABI_VERSION` (currently **4**); a host compares it right after loading.
-- Default features are empty; the `anvilkit-bridge` / `relative-force` / `gpu` exports are listed separately at the top of the headers and cross-checked against the test-side allowlist.
+- Default features are empty; the `anvilkit-bridge` / `relative-force` exports are listed separately at the top of the headers and cross-checked against the test-side allowlist.
 - Archives and snapshots carry a version; an unreadable archive is refused explicitly rather than turned into a plausible-looking empty world.
 ## Working examples
 
@@ -482,7 +482,7 @@ int written = debugRecordingExport(world, blob.address(), blobSlotsF64);
 - **`shape_type` is an integer code**: `0` Ball(a = radius), `1` Cuboid(a,b,c = half-extents), `2` CapsuleY(a = half-height, b = radius), `3/4` CapsuleX/Z, `5` Cylinder, `6` RoundCylinder, `7` Cone, `8` RoundCone, `9` RoundCuboid (the fourth argument is the border radius).
 - **Quaternions**: an all-zero quaternion in `SetPose` is the "keep the current rotation" sentinel; a non-unit quaternion or a non-finite argument is rejected, never silently normalised.
 - **Event rings must be initialised first**: draining without `worldInit*EventRing` returns 0 events, and that is not an error.
-- **Default features are empty**: `anvilkit-bridge` / `relative-force` / `gpu` symbols are absent from the default library, so code compiles and then fails at load — that is what the `headers` / `headers-cc` steps exist for.
+- **Default features are empty**: `anvilkit-bridge` / `relative-force` symbols are absent from the default library, so code compiles and then fails at load — that is what the `headers` / `headers-cc` steps exist for.
 - **Do not hand-edit generated files**: `include/*.h` and `crates/mps-web/src/metrics.rs` are regenerated and diffed by `verify`.
 - **Archive paths must be absolute**, and an unreadable archive is refused explicitly instead of becoming a plausible-looking empty world.
 ## Tutorial: eight solar-system simulations (Java)
@@ -1205,7 +1205,8 @@ dust_lab/
 ```
 
 ```powershell
-cargo build --release -p mps-jni --features gpu     # the GPU backend comes with the feature; without it you get pure CPU
+cargo build --release -p mps-jni                        # the host library is always pure CPU
+cargo build --release -p mps-gpu -p mps-wgpu -p mps-cuda # three dlls; put them next to it and they load on demand
 javac -d out src/org/polaris2023/mps/*.java
 java -cp out org.polaris2023.mps.DustLab "$PWD/target/release/libmps.so"
 ```
@@ -1316,18 +1317,31 @@ if (fluidGetBackend(world, fluid, backend.address())) {
 | --- | --- |
 | 0 | It really ran on the GPU |
 | 1 | Explicitly disabled (`fluidDisableGpu` / `worldDisableFluidGpu` / `particlePipelineDisableGpuGlobally`) |
-| 2 | Built without the `gpu` feature |
+| 2 | Reserved: built without GPU support (no longer produced) |
 | 3 | No usable adapter |
-| 4 | Unsupported platform |
+| 4 | Reserved: unsupported platform (no longer produced) |
 | 5 | Precision mismatch (f64 data, f32-only device) |
 | 6 | Initialisation failed |
 | 7 | Device lost |
 | 8 | Particle count below the threshold |
 | 9 | Per-step budget exceeded (`max_pairs` / `max_particles`) |
+| 10 | **No GPU library loaded** (missing, unloadable, or an ABI version mismatch) |
+| 11 | A GPU library is loaded but this backend cannot run here (no driver, no CUDA runtime) |
+
+The GPU itself is a loadable library, not a build-time feature: `mps` links no
+graphics stack at all. `mps-gpu` is the dispatcher, and it opens `mps-wgpu` (Vulkan
+/ DX12 / Metal / GL through wgpu) or `mps-cuda` on demand, in that order, from the
+directory next to the engine or from `MPS_GPU_LIB`. Put the libraries there and a
+step can use the device; leave them out and every step stays on the CPU with
+`reason = 10` — the same binary, no rebuild. A JVM that keeps the libraries
+somewhere else registers them with `gpuRegisterLibrary(path)` (or
+`gpuRegisterLibraryBytes(bytes, name)`), and `gpuCopyBackendName` says which one
+won. The reasons above are the whole point of the design: "not compiled in" is no
+longer an answer, so a missing library has to name itself.
 
 **The latches are one-way**: once `fluidDisableGpu` (one pool), `worldDisableFluidGpu` (one world), `particlePipelineDisableGpuGlobally` (process) or the `RAPIER_GPU=off` environment variable fires, asking for `fluidSetGpuMode(world, fluid, 0)` again is refused with `ERR_UNSUPPORTED`. The soft-body pipeline has the same semantics: `softPipelineSetGpuMode` / `softPipelineSetGpuThreshold`, environment variable `RAPIER_SOFT_GPU`.
 
-The Linux CI runner has no adapter, so `--all-features` only covers the "no device" branch there: `reason = 3` is the **expected conclusion**, not a regression.
+The Linux CI runner has no adapter, so `--all-features` only covers the "no device" branch there: `reason = 3` (or `10` when no library is shipped with the test binary) is the **expected conclusion**, not a regression.
 
 ### 4. Main loop: forces + stepping + spectrum
 

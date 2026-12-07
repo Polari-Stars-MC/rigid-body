@@ -3892,9 +3892,11 @@ dependencies = [
  "cbindgen",
  "dashmap 7.0.0-rc2",
  "hashbrown 0.17.2",
+ "libloading 0.8.9",
  "mps-bindgen-macro",
  "mps-build-common",
  "mps-formula",
+ "mps-gpu-abi",
  "parking_lot",
  "rapier3d-f64",
  "rayon",
@@ -3916,6 +3918,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "mps-cuda"
+version = "0.1.4"
+dependencies = [
+ "libloading 0.8.9",
+ "mps-gpu-abi",
+]
+
+[[package]]
 name = "mps-ffm"
 version = "0.1.4"
 dependencies = [
@@ -3928,6 +3938,21 @@ name = "mps-formula"
 version = "0.1.4"
 dependencies = [
  "mps-bindgen-macro",
+]
+
+[[package]]
+name = "mps-gpu"
+version = "0.1.4"
+dependencies = [
+ "libloading 0.8.9",
+ "mps-gpu-abi",
+]
+
+[[package]]
+name = "mps-gpu-abi"
+version = "0.1.4"
+dependencies = [
+ "bytemuck",
 ]
 
 [[package]]
@@ -3953,6 +3978,7 @@ dependencies = [
  "mps-cosmos",
  "mps-ffm",
  "mps-formula",
+ "mps-gpu-abi",
  "mps-jni",
  "num-bigint",
  "num-rational",
@@ -3971,6 +3997,16 @@ dependencies = [
  "fluent 0.16.1",
  "mps-formula",
  "unic-langid",
+]
+
+[[package]]
+name = "mps-wgpu"
+version = "0.1.4"
+dependencies = [
+ "bytemuck",
+ "mps-gpu-abi",
+ "pollster 0.4.0",
+ "wgpu 29.0.4",
 ]
 
 [[package]]
@@ -5114,14 +5150,12 @@ dependencies = [
  "approx",
  "arrayvec",
  "bitflags 2.13.2",
- "bytemuck",
  "glamx",
  "log",
  "matrixmultiply",
  "nalgebra 0.35.0",
  "num-traits",
  "parry3d-f64",
- "pollster 0.4.0",
  "profiling",
  "rayon",
  "serde",
@@ -5129,7 +5163,6 @@ dependencies = [
  "static_assertions",
  "thiserror 2.0.21",
  "web-time",
- "wgpu 29.0.4",
 ]
 
 [[package]]

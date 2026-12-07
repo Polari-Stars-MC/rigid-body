@@ -14,6 +14,9 @@ mps-ffm = { path = "../mps-ffm", optional = true }
 # generated `extern "system"` entries directly (`src/jni/jni_null_args.rs`).
 # Without this, the null-argument guards could only be reasoned about.
 mps-jni = { path = "../mps-jni", optional = true }
+# The loadable GPU contract, so the mirror can pin the numbers a backend and the
+# host agree on without ever sharing a type.
+mps-gpu-abi = { path = "../mps-gpu-abi", optional = true }
 ljni = { workspace = true, optional = true }
 rapier3d = { workspace = true, optional = true }
 smallvec = { workspace = true }
@@ -43,7 +46,7 @@ robust = "1.2"
 #   web      src/web/      locale files only, no extra crate
 #   guards   src/guards/   whole-repository source scans
 [features]
-default = ["core", "cosmos", "ffm", "jni", "web", "guards"]
+default = ["core", "cosmos", "ffm", "jni", "web", "guards", "gpu"]
 core = ["dep:mps-core", "dep:rapier3d"]
 cosmos = ["dep:mps-cosmos", "dep:rapier3d"]
 ffm = ["core", "dep:mps-ffm"]
@@ -53,7 +56,7 @@ guards = []
 anvilkit-bridge = ["core", "mps-core/anvilkit-bridge"]
 relative-force = ["core", "mps-core/relative-force"]
 profiler = ["core", "mps-core/profiler"]
-# The GPU backend of the particle pipeline (wgpu). Off by default so a test run
-# never needs a driver; the pipeline tests assert the CPU path and the truthful
-# "no gpu" reporting, and this feature only changes what a step can pick.
-gpu = ["core", "mps-core/gpu"]
+# The loadable GPU stack: the host-side loader, the reason-code reporting and the
+# backend contract. Off by default so a test run never needs a driver; the folder
+# asserts the `no library` path plus whatever a fake backend can exercise.
+gpu = ["core", "dep:mps-gpu-abi"]

@@ -1,0 +1,15 @@
+[package]
+name = "mps-gpu"
+version.workspace = true
+edition.workspace = true
+description = "GPU dispatcher: opens mps-wgpu / mps-cuda at run time and forwards the ABI."
+
+[lib]
+# `cdylib` only. The host never links this crate; it opens the shared library and
+# resolves `mps_gpu_*_v1` by name. That is the whole point of the extraction:
+# `mps` stays free of every graphics dependency.
+crate-type = ["cdylib"]
+
+[dependencies]
+mps-gpu-abi = { path = "../mps-gpu-abi" }
+libloading = { workspace = true }

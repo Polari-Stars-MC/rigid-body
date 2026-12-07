@@ -1,4 +1,4 @@
-# ci-jni.yml: mps-jni and everything upstream of it (mps-ffm, mps-core,
+﻿# ci-jni.yml: mps-jni and everything upstream of it (mps-ffm, mps-core,
 # mps-cosmos, mps-formula, the vendored rapier, the build-time helper crates).
 # Runs only when one of those paths, the Java fixtures or the generator changes.
 # Tests: every mps-test folder except web/, plus the JVM-side checks.
@@ -17,6 +17,10 @@ on:
       - 'crates/mps-build-common/**'
       - 'crates/mps-bindgen-macro/**'
       - 'crates/mps-test/**'
+      - 'crates/mps-gpu-abi/**'
+      - 'crates/mps-gpu/**'
+      - 'crates/mps-wgpu/**'
+      - 'crates/mps-cuda/**'
       - 'crates/xtask/**'
       - 'rapier/**'
       - 'Cargo.toml'
@@ -34,6 +38,10 @@ on:
       - 'crates/mps-build-common/**'
       - 'crates/mps-bindgen-macro/**'
       - 'crates/mps-test/**'
+      - 'crates/mps-gpu-abi/**'
+      - 'crates/mps-gpu/**'
+      - 'crates/mps-wgpu/**'
+      - 'crates/mps-cuda/**'
       - 'crates/xtask/**'
       - 'rapier/**'
       - 'Cargo.toml'
@@ -54,6 +62,7 @@ jobs:
       packages: >-
         -p mps-formula -p mps-core -p mps-cosmos -p mps-ffm -p mps-jni
         -p mps-build-common -p mps-bindgen-macro -p xtask
+        -p mps-gpu-abi -p mps-gpu -p mps-wgpu -p mps-cuda
       test-features: jni
       os-matrix: '["ubuntu-latest", "windows-latest", "macos-latest"]'
       setup-java: true
@@ -94,3 +103,5 @@ jobs:
             -Djava.library.path="$(dirname "$LIB")" \
             org.polaris2023.mps.MPSNative "$LIB"
         done
+
+

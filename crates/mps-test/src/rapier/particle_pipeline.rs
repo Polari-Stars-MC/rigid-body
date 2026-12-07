@@ -446,17 +446,12 @@ mod tests {
             );
         } else {
             assert_ne!(report.cpu_reason, MPS_FLUID_GPU_OK);
-            if cfg!(feature = "gpu") {
-                assert_ne!(
-                    report.cpu_reason, MPS_FLUID_GPU_UNAVAILABLE_FEATURE_NOT_ENABLED,
-                    "a gpu build must fail with a real device reason, not the feature one"
-                );
-            } else {
-                assert_eq!(
-                    report.cpu_reason,
-                    MPS_FLUID_GPU_UNAVAILABLE_FEATURE_NOT_ENABLED
-                );
-            }
+            // With no GPU library loaded the reason is the loader's; with one it
+            // must be a real device reason, never the retired feature code.
+            assert_ne!(
+                report.cpu_reason,
+                MPS_FLUID_GPU_UNAVAILABLE_FEATURE_NOT_ENABLED
+            );
         }
         let mut details = FluidGpuDetails::default();
         let details_ok = fluid_get_gpu_details(world, id, &mut details);
@@ -538,17 +533,10 @@ mod tests {
         assert_eq!(fluid_set_gpu_threshold(world, id, 0), Bool::TRUE);
         assert_eq!(fluid_step(world, id, 1.0 / 60.0), Bool::TRUE);
         assert_eq!(fluid_get_backend(world, id, &mut report), Bool::TRUE);
-        if cfg!(feature = "gpu") {
-            assert_ne!(
-                report.cpu_reason, MPS_FLUID_GPU_UNAVAILABLE_TOO_FEW_PARTICLES,
-                "the threshold no longer applies"
-            );
-        } else {
-            assert_eq!(
-                report.cpu_reason,
-                MPS_FLUID_GPU_UNAVAILABLE_FEATURE_NOT_ENABLED
-            );
-        }
+        assert_ne!(
+            report.cpu_reason, MPS_FLUID_GPU_UNAVAILABLE_TOO_FEW_PARTICLES,
+            "the threshold no longer applies"
+        );
         world_destroy(world);
     }
 

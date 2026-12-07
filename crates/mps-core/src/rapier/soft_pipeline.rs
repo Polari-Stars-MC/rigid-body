@@ -113,6 +113,10 @@ pub const MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_DEVICE_LOST: u32 = 7;
 pub const MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_TOO_FEW_EDGES: u32 = 8;
 /// A dispatch or submission ran out of the working memory the policy allows.
 pub const MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_BUDGET_EXCEEDED: u32 = 9;
+/// No GPU library is loaded: absent, unloadable, or rejected by the loader.
+pub const MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_LIBRARY_MISSING: u32 = 10;
+/// A GPU library is loaded but this backend cannot run here.
+pub const MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_BACKEND_UNAVAILABLE: u32 = 11;
 
 /// Force cancellation is off: the registries are applied as stored.
 pub const MPS_SOFT_PIPELINE_CANCEL_MODE_OFF: u32 = 0;
@@ -480,9 +484,8 @@ fn gpu_unavailable_to_u32(reason: &GpuUnavailable) -> u32 {
         GpuUnavailable::Disabled => MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_DISABLED,
         GpuUnavailable::FeatureNotEnabled => MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_FEATURE_NOT_ENABLED,
         GpuUnavailable::NoAdapter => MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_NO_ADAPTER,
-        GpuUnavailable::UnsupportedPlatform => {
-            MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_UNSUPPORTED_PLATFORM
-        }
+        GpuUnavailable::LibraryMissing => MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_LIBRARY_MISSING,
+        GpuUnavailable::BackendUnavailable => MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_BACKEND_UNAVAILABLE,
         GpuUnavailable::PrecisionMismatch => MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_PRECISION_MISMATCH,
         GpuUnavailable::InitFailed(_) => MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_INIT_FAILED,
         GpuUnavailable::DeviceLost(_) => MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_DEVICE_LOST,
@@ -497,16 +500,8 @@ fn device_info(world: &WorldHandle) -> Option<GpuInfo> {
     device_info_inner(&world.inner.pipeline.soft_pipeline)
 }
 
-#[cfg(feature = "gpu")]
 fn device_info_inner(pipeline: &rapier3d::prelude::soft_pipeline::SoftPipeline) -> Option<GpuInfo> {
     pipeline.gpu_info().cloned()
-}
-
-#[cfg(not(feature = "gpu"))]
-fn device_info_inner(
-    _pipeline: &rapier3d::prelude::soft_pipeline::SoftPipeline,
-) -> Option<GpuInfo> {
-    None
 }
 
 /// The upstream mirror handle of a soft body, building the mirror when it does not exist
@@ -592,6 +587,7 @@ fn gpu_api_to_u32(api: GpuBackend) -> u32 {
         GpuBackend::Dx12 => 1,
         GpuBackend::Metal => 2,
         GpuBackend::Gl => 3,
+        GpuBackend::Cuda => 4,
     }
 }
 

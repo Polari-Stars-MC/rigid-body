@@ -1,4 +1,4 @@
-# ci-cosmos.yml: mps-cosmos and everything upstream of it (mps-formula, the
+﻿# ci-cosmos.yml: mps-cosmos and everything upstream of it (mps-formula, the
 # vendored rapier, the build-time helper crates). Runs only when one of those
 # paths changes. Tests: src/formula/ + src/cosmos/ + src/guards/ in mps-test.
 
@@ -13,6 +13,10 @@ on:
       - 'crates/mps-build-common/**'
       - 'crates/mps-bindgen-macro/**'
       - 'crates/mps-test/**'
+      - 'crates/mps-gpu-abi/**'
+      - 'crates/mps-gpu/**'
+      - 'crates/mps-wgpu/**'
+      - 'crates/mps-cuda/**'
       - 'rapier/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
@@ -26,6 +30,10 @@ on:
       - 'crates/mps-build-common/**'
       - 'crates/mps-bindgen-macro/**'
       - 'crates/mps-test/**'
+      - 'crates/mps-gpu-abi/**'
+      - 'crates/mps-gpu/**'
+      - 'crates/mps-wgpu/**'
+      - 'crates/mps-cuda/**'
       - 'rapier/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
@@ -50,3 +58,4 @@ jobs:
         echo '#include "crates/mps-cosmos/include/cosmos.h"' > /tmp/hdr_cosmos.c
         echo 'int main(void) { return 0; }' >> /tmp/hdr_cosmos.c
         gcc -I. -fsyntax-only -std=c11 -Wall -Werror /tmp/hdr_cosmos.c
+

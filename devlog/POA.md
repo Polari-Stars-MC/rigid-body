@@ -450,6 +450,253 @@ away from `java.nio.ByteBuffer`'s `int` index, which caps one host mapping at
 - [ ] Optional follow-ups: one host helper that resolves a logical offset to
       `(segment, local offset)`, and huge-page-backed segments.
 
+## GPU extraction into loadable libraries (2026-12-07)
+
+Decision: every GPU path leaves the host build. The three device implementations
+- the fluid SPH pair stage (`particle_pipeline/gpu`, 1 446 lines), the soft-body
+strain limiter (`soft_pipeline/gpu.rs`, 572) and the rigid contact relaxation
+(`rigid_gpu/gpu.rs` + `gpu_kernel.rs`, 617) - move out of the vendored
+`rapier/` submodule into cdylibs that the host only opens at run time. A build
+with no GPU library is a pure-CPU engine that still reports truthfully why a
+step stayed on the CPU.
+
+Why: `wgpu` + `pollster` + `bytemuck` are linked into `mps.dll` today through
+`mps-core/gpu -> <fork>/gpu`, so the JVM library carries a graphics stack it
+usually never uses, and the decision is frozen at build time. A loadable
+library makes the choice a deployment decision, keeps one host binary for every
+machine, and lets a second vendor (CUDA) exist without touching the host.
+
+### Crate graph
+
+```text
+mps-core (rlib, host)
+  |  dlopen("mps-gpu")  <- MPS_GPU_LIB, else next to the host library
+  v
+mps-gpu.dll   dispatcher: backend order, policy translation, GpuInfo
+  |            aggregation, process-wide report
+  |-- dlopen("mps-wgpu") --> mps-wgpu.dll   wgpu 29 compute backend
+  `-- dlopen("mps-cuda") --> mps-cuda.dll   CUDA backend
+```
+
+- `crates/mps-gpu-abi` (rlib, no dependencies): the contract only -
+  `#[repr(C)]` structs, the symbol table, `MPS_GPU_ABI_VERSION`, the error
+  codes, one panic barrier. Statically linked into the host and every backend.
+- `crates/mps-gpu` (cdylib): the dispatcher. Owns backend order
+  (`MPS_GPU_BACKEND`, default `cuda` then `wgpu`), policy translation, and the
+  aggregate report. Opens backends lazily from its own directory.
+- `crates/mps-wgpu` (cdylib): the three device objects ported from the fork;
+  the WGSL kernels are unchanged.
+- `crates/mps-cuda` (cdylib): the same operations in CUDA. Kernels are embedded
+  CUDA C compiled by NVRTC at run time through `cudarc`'s dynamic loading, so
+  the crate builds without a CUDA toolkit and answers `BackendUnavailable` when
+  `libcuda`/`libnvrtc` are missing.
+- `crates/mps-core` (rlib): the dlopen + per-symbol `dlsym` loader, the `dyn`
+  device implementation the fork's pipelines call into, reason code 10, and the
+  C ABI / JNI registration entries.
+
+Boundary rule: a backend may not name a rapier or mps-core type. It sees only
+`mps-gpu-abi` structs plus raw pointers to the caller's `f32`/`u32`/`f64`
+arrays, so every precision conversion, every determinism-relevant ordering
+decision and all statistics bookkeeping stay host-side, where they are today.
+
+### Contract (`mps-gpu-abi`)
+
+One exported symbol per operation, resolved by name (no vtable):
+
+- `mps_gpu_abi_version_v1() -> u32` - mandatory first lookup; the loader
+  refuses a library that does not match, before any other symbol is used.
+- `mps_gpu_probe_v1(&config, &mut info, &mut handle) -> i32` - adapter
+  discovery, device creation, pipeline construction (was `Runtime::probe` plus
+  `Pipelines::new` and `create`).
+- `mps_gpu_retain_v1(handle) -> handle` / `mps_gpu_release_v1(handle)` -
+  refcount, so a cloned pipeline keeps sharing one device as it does today.
+- `mps_gpu_info_v1(handle, &mut info) -> i32`.
+- `mps_gpu_fluid_step_v1(handle, &input, &output) -> i32` - the whole
+  `run_step`: bucket-budget check, uploads, the three dispatches in order
+  (`gather -> density -> force`), read-back, unpack into caller buffers.
+- `mps_gpu_soft_project_v1(handle, &input, &output) -> i32` - the strain
+  limiter's two dispatches.
+- `mps_gpu_rigid_relax_v1(handle, &input, &output) -> i32` - the contact
+  relaxation's iterations.
+- `mps_gpu_healthy_v1(handle) -> i32` and
+  `mps_gpu_last_error_v1(handle, &mut error) -> i32` (kind + copied message,
+  two-call length protocol), so the host owns the latch and the report.
+- Layout queries (`mps_gpu_cells_stride_v1`, `mps_gpu_out_stride_v1`,
+  `mps_gpu_workgroup_size_v1`, `mps_gpu_neighbor_cells_v1`,
+  `mps_gpu_kernel_params_size_v1`), so no stride is ever hard-coded twice.
+
+Inputs are flattened views of data the host already owns: for the fluid step
+`pos_mass` (`n * 4 f32`, x/y/z/mass), `vel` (`n * 4 f32`), `cells` (`n * 28
+u32`, 27 neighbour slots with `u32::MAX` for an empty cell), `offsets` (`n + 1
+u32` bucket prefix sum), `cell_starts` (`table_size + 1 u32`) and one
+`KernelParams` uniform (48 B, byte-identical to today's `#[repr(C)]` struct).
+Outputs are caller-allocated `f32` buffers for density, pressure, the three
+force vectors and the neighbour counts. `plan_buckets` stays in the fork: it is
+pure CPU work over `Grid` + `SoaParticles`, and keeping it there leaves the
+library a kernel runner with no access to rapier's layout rules.
+
+The determinism contract of the current implementation must be restated in the
+ABI documentation, because the library can no longer enforce it: the cloud
+arrives in cell-slot order, `offsets` is an exact per-particle reservation (no
+atomics in the gather), buckets are insertion-sorted by neighbour slot so the
+accumulation order matches the CPU, one particle per invocation, and
+`bucket_len` is re-zeroed every step. Bit-exactness with the CPU is still not
+claimed (FMA contraction); the tolerance stays `1e-4` relative over
+`max(1.0)`.
+
+Error kinds mirror `GpuUnavailable`: `Disabled`, `NoAdapter`,
+`PrecisionMismatch`, `InitFailed`, `DeviceLost`, `TooFewParticles`,
+`BudgetExceeded`, plus `LibraryMissing` and `BackendUnavailable`. The two new
+kinds exist because "the feature was not compiled in" no longer describes the
+failure mode.
+
+### Host side (`mps-core`)
+
+- `rapier/gpu/loader.rs`: one `OnceLock`-cached handle. Search order is
+  `MPS_GPU_LIB`, then the directory of the host library (`mps.dll` /
+  `libmps.so`), then nothing. Every required symbol is resolved up front; a
+  single missing name rejects the whole library, so a partially upgraded
+  backend cannot be used by accident. Loaded handles are never unloaded: the
+  backend hands out `&'static` rodata (vendor names) that outlives the call.
+- `rapier/gpu/device.rs`: the `dyn` device implementation that the fork calls.
+  It marshals `SoaParticles`/`Grid`/`SoftSoa`/`EdgePack`/`BodyPack`/
+  `ContactPack` into the flat ABI views, widens `f32 -> Real`, and maps error
+  kinds back onto `GpuUnavailable`.
+- Registration, so a JVM can point at a library the engine would not find:
+  `gpu_register_library(path)` and `gpu_register_library_bytes(bytes, len,
+  name)` (the byte form writes a temp file first, because no supported platform
+  loads a library from memory). Both are process-wide, both are refused once a
+  GPU latch has closed, and both keep the previous library if the new one fails
+  to load.
+
+### Fork changes (`rapier/` submodule)
+
+- Delete `gpu = ["dep:wgpu", "dep:pollster", "dep:bytemuck", "std"]` and the
+  three dependency lines. The fork keeps no graphics stack at all.
+- `particle_pipeline/gpu/`, `soft_pipeline/gpu.rs` and `rigid_gpu/gpu.rs` are
+  replaced by device proxies that keep everything the host owns today: the
+  policy checks (`gpu_allowed`, `adapter_allowed`, thresholds), the two
+  latches (`gpu_failed`, `GPU_FORCED_OFF`), the "why not GPU" report, the CPU
+  planner (`plan_buckets`) and the epilogue. Only the device work crosses.
+- New injection point (`rapier/src/dynamics/gpu_host.rs`): `trait
+  GpuParticleDevice`, `GpuSoftDevice`, `GpuRigidDevice`, a `GpuHost` struct of
+  three factories, and `install_gpu_host(...)`. With no host installed the
+  proxies answer `GpuUnavailable::LibraryMissing`, which is exactly today's
+  `FeatureNotEnabled` branch with a truer name.
+- `GpuUnavailable` gains `LibraryMissing`; `UnsupportedPlatform`,
+  `GpuConfig::max_particles`, `PairAccumulation` and `SoaParticles::pack_gpu`
+  are dead today (no consumer anywhere) - they are dropped in the same pass
+  rather than frozen into the new ABI. This is a deliberate public-API cleanup
+  of the vendored fork, recorded here because it is a break.
+
+### Published ABI additions
+
+Additive only; nothing existing is renamed or repurposed.
+
+- `MPS_FLUID_GPU_UNAVAILABLE_LIBRARY_MISSING = 10` and
+  `MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_LIBRARY_MISSING = 10`. Code 2 stays
+  defined with its old meaning and is simply never produced again.
+- C ABI: `gpu_register_library`, `gpu_register_library_bytes`, `gpu_available`,
+  `gpu_copy_backend_name` (+ the `world`-level report entries that already
+  exist keep their numbers).
+- JNI mirror of the same four entries under the existing
+  `org.polaris2023.mps.MPSNative` prefix, declared in the Java fixture.
+- No new generated header: the `mps-gpu-abi` contract is a private library
+  ABI, not part of `rigid_body.h` / `cosmos.h`, so the `headers` and
+  `headers-cc` steps must stay byte-identical.
+
+### Tests
+
+- New `crates/mps-test/src/gpu/` folder behind a new `gpu` feature of
+  `mps-test` (no `#[cfg(test)]` in any source crate, including the three new
+  ones):
+  - loader contract: absent library -> reason 10 and a text report; wrong ABI
+    version -> rejected, previous library kept; missing symbol -> whole
+    library rejected; registration by path and by bytes; register-after-latch
+    refused.
+  - a fake backend cdylib built from a fixture crate, so the loader is tested
+    against a real `dlopen` instead of a mock.
+  - parity tests that run only when a real backend is present (environment
+    gated, like the current `RAPIER_GPU` guards): a GPU step must reproduce the
+    CPU step, then reproduce it again on the second step.
+  - the fork's own GPU tests (`rapier/crates/*/tests/rigid_gpu*.rs`, the
+    in-source `#[cfg(test)]` modules of the three device files) move here,
+    because their subject moved.
+- `verify_ffi_guard` is extended to the new crates: every `extern "C"` in them
+  goes through the panic barrier, exactly like the host entries.
+- `dump-metrics` after the test-count change; both READMEs get the new
+  "loadable GPU" section.
+
+### Phases
+
+- [x] g301 contract crate + host loader + reason 10 + registration entries +
+      mirror tests; the host stays pure CPU, `xtask verify` green. `crates/mps-gpu-abi`
+      holds the structs, the status codes and the symbol table; `mps-core::rapier::gpu`
+      holds the loader (`MPS_GPU_LIB` -> executable directory -> working directory,
+      version check, all-or-nothing symbol resolution, never unloaded), the
+      `dyn GpuDevice` adapter, the four new C entries and `ensure_installed()`
+      wired into `world_create`.
+- [x] g302 `mps-gpu` dispatcher + `mps-wgpu` fluid backend; port
+      `particle_pipeline/gpu` and delete it from the fork; `ParticlePipeline`
+      goes through the injection point. The dispatcher tries CUDA then wgpu
+      (`MPS_GPU_BACKEND` reorders, an explicit selection never falls back) and
+      forwards the same `mps_gpu_*_v1` names. The fluid half keeps `plan_buckets`,
+      the packing into flat arrays and the unpacking host-side, so the device
+      runs the three passes over caller-provided buffers.
+- [x] g303 `mps-wgpu` soft + rigid backends; port and delete the other two
+      modules. Both keep their dispatch loops device-side and their packing
+      host-side; `BodyPack::set`, the soft projector and the relaxer now go
+      through the seam, and the three copies of `Buffer`/`WORKGROUP_SIZE` collapsed
+      into one `device` module.
+- [x] g304 `mps-cuda` with all three operations (NVRTC at run time, stub
+      answers when the driver stack is absent). Verified live on this machine:
+      `nvcuda.dll` loads, `cuInit` succeeds, one device, primary context current,
+      and the probe answers `11` naming the missing NVRTC library.
+- [x] g305 delete the host `gpu` features, update both READMEs and the POA,
+      write the devlog entry, run `xtask verify`.
+
+### What the extraction actually removed
+
+- `wgpu`, `pollster` and `bytemuck` leave the fork entirely: the `gpu` cargo
+  feature, the three device modules and their dependencies are gone, so `mps`
+  links no graphics stack and no driver is even searched for unless the host
+  opens a GPU library.
+- Dead policy surface went with it: `GpuUnavailable::UnsupportedPlatform`,
+  `GpuConfig::max_particles`, `PairAccumulation` and `SoaParticles::pack_gpu`
+  had no consumer anywhere, so they were dropped instead of being frozen into
+  the new ABI. `GpuUnavailable` gained `LibraryMissing` and
+  `BackendUnavailable`, and `GpuBackend` gained `Cuda`.
+
+### Follow-ups this round could not finish
+
+- [ ] A fixture backend `cdylib` built from `mps-gpu-abi` alone, so the mirror
+      can drive a real `dlopen` success, a version-mismatch refusal and a
+      missing-symbol refusal end to end instead of only the failure paths.
+- [ ] Backend/CPU parity tests for the three stages (fluid within `1e-4`, rigid
+      within `2e-3`, soft bit-identical when no device ran) need a machine with
+      a driver; they run on the `mps-wgpu` side of this workstation but not in CI.
+- [ ] The CUDA kernels have never been compiled: no `nvcc`, no NVRTC and no C
+      compiler for CUDA C exist here, so `sqrtf` availability, the prelude's
+      self-declared vector types and `cuModuleLoadDataEx` accepting the PTX are
+      unverified until a CUDA machine runs them.
+- [ ] A JNI-side fixture that loads a real backend in a JVM (`System.load` plus
+      `gpuRegisterLibrary`) and asserts the report switches from `10` to a
+      device reason.
+
+### Risks
+
+- CUDA cannot be built or verified on this machine (no `nvcc`, no CUDA
+  toolkit); the NVRTC-at-run-time design is what keeps it honest here, and the
+  first real verification has to happen on a machine with the toolkit.
+- The parity tests need a device. An NVIDIA GTX 1060 (and an Intel UHD 630) is
+  present here, so the wgpu backend can be exercised for real; CI runners
+  without a GPU only cover the "no adapter" branch.
+- One extra `dlsym` indirection costs nothing per step: the call count stays
+  one call per stage with bulk pointers, never per particle.
+- ABI drift is the real hazard of a per-symbol contract. The version symbol
+  plus the up-front resolution of every name is the mitigation; a silently
+  stale backend is not loadable.
+
 ## Next steps
 
 1. Resolve the vendor baseline and restore the full acceptance gate.

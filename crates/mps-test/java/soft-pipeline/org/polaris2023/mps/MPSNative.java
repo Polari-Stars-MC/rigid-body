@@ -42,6 +42,12 @@ public final class MPSNative {
     public static native void softPipelineDisableGpuGlobally();
     public static native boolean softPipelineGpuGloballyDisabled();
     public static native boolean softPipelineApplyEnv(long world);
+    // The process-wide GPU library. A host that ships it outside the loader search order passes
+    // the path; an embedder that cannot hand out a real file passes the image. Loading is one-way.
+    public static native boolean gpuAvailable();
+    public static native boolean gpuRegisterLibrary(String path);
+    public static native boolean gpuRegisterLibraryBytes(byte[] bytes, String name);
+    public static native int gpuCopyBackendName(long buf, int capacity);
     // The per-step budget gate.
     public static native boolean softPipelineSetBudget(long world, int max_particles, int max_edges);
     public static native boolean softPipelineGetBudget(long world, long out);

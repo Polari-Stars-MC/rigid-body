@@ -1,0 +1,359 @@
+//! The wgpu backend: one shared library that runs the fluid pair stage, the
+//! soft-body strain limiter and the rigid contact relaxation.
+//!
+//! # What lives here
+//!
+//! Only device work. The host builds the grid and plans the buckets, packs the
+//! edges and the contact CSR, owns the latches and every threshold, and unpacks
+//! the results. What crosses is a flat description of already-packed `f32`/`u32`
+//! arrays, so this library needs no rapier type and no `f64` type: it sees the
+//! same data structs the dispatcher and the host compile against.
+//!
+//! # One device, three stages
+//!
+//! [`mps_gpu_probe_v1`] opens the adapter once, describes it, and builds the fluid
+//! pipelines, because that is the stage almost every deployment uses. The soft and
+//! rigid stages are built on their first step with the policy the probe was given,
+//! so a session that never relaxes contacts never compiles those shaders.
+//!
+//! # Failure policy
+//!
+//! Every failure is a status plus a message: no adapter, a driver that refuses the
+//! device, a lost device, a mismatched stride. The host turns that into its own
+//! one-way latch, which is why this library keeps the message but no latch of its
+//! own.
+
+mod device;
+mod fluid;
+mod rigid;
+mod soft;
+
+mod fluid_kernel;
+mod rigid_kernel;
+mod soft_kernel;
+
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+use mps_gpu_abi as abi;
+
+/// The backend's own display name.
+const NAME: &str = "wgpu";
+
+/// The handle the host holds: the policy it asked for, the described adapter, and
+/// whichever stages have been built.
+struct WgpuDevice {
+    /// The policy, kept so a stage built later gets the same adapter rules.
+    policy: abi::MpsGpuPolicyV1,
+    /// The described adapter.
+    info: abi::MpsGpuInfoV1,
+    /// The shared-memory stage, built by the probe.
+    fluid: fluid::FluidDevice,
+    /// The soft-body stage, built on first use.
+    soft: Option<soft::SoftDevice>,
+    /// The contact stage, built on first use.
+    rigid: Option<rigid::RigidDevice>,
+    /// The last failure's message, for [`mps_gpu_last_error_v1`].
+    last_error: Mutex<String>,
+    /// `false` once a device failure has been seen.
+    healthy: AtomicBool,
+    /// Reference count, because the host shares one device across pipeline clones.
+    refs: AtomicUsize,
+}
+
+// The host serialises access to a device behind its own lock; the only shared
+// state here is the reference count and the health flag.
+unsafe impl Send for WgpuDevice {}
+unsafe impl Sync for WgpuDevice {}
+
+impl WgpuDevice {
+    /// Record a failure: keep the message and latch the health flag.
+    fn fail(&self, status: i32, message: String) -> i32 {
+        if let Ok(mut slot) = self.last_error.lock() {
+            *slot = message;
+        }
+        if status == abi::STATUS_DEVICE_LOST || status == abi::STATUS_INTERNAL {
+            self.healthy.store(false, Ordering::Relaxed);
+        }
+        status
+    }
+}
+
+/// Borrow the device behind a handle.
+///
+/// # Safety
+///
+/// `handle` must be a live handle this library produced.
+unsafe fn device<'a>(handle: abi::DeviceHandle) -> Option<&'a WgpuDevice> {
+    if handle.is_null() {
+        return None;
+    }
+    Some(unsafe { &*(handle as *const WgpuDevice) })
+}
+
+/// Borrow the device mutably, for a step.
+///
+/// # Safety
+///
+/// `handle` must be a live handle this library produced, and the caller must hold
+/// it exclusively for the call - which the host guarantees by running every step
+/// behind its own lock.
+unsafe fn device_mut<'a>(handle: abi::DeviceHandle) -> Option<&'a mut WgpuDevice> {
+    if handle.is_null() {
+        return None;
+    }
+    Some(unsafe { &mut *(handle as *mut WgpuDevice) })
+}
+
+/// The ABI version this library was built against.
+#[unsafe(no_mangle)]
+pub extern "C" fn mps_gpu_abi_version_v1() -> u32 {
+    abi::ABI_VERSION
+}
+
+/// Open a device and describe it.
+///
+/// # Safety
+///
+/// `policy` must be readable, `info` writable, and `out` a writable handle slot.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mps_gpu_probe_v1(
+    policy: *const abi::MpsGpuPolicyV1,
+    info: *mut abi::MpsGpuInfoV1,
+    out: *mut abi::DeviceHandle,
+) -> i32 {
+    abi::guard_status(|| {
+        if policy.is_null() || info.is_null() || out.is_null() {
+            return abi::STATUS_INVALID_ARGUMENT;
+        }
+        let policy = unsafe { *policy };
+        let runtime = match device::probe(&policy) {
+            Ok(runtime) => runtime,
+            Err((status, _message)) => return status,
+        };
+        let described = runtime.info;
+        let fluid = fluid::FluidDevice::with_runtime(runtime);
+        let handle = Box::new(WgpuDevice {
+            policy,
+            info: described,
+            fluid,
+            soft: None,
+            rigid: None,
+            last_error: Mutex::new(String::new()),
+            healthy: AtomicBool::new(true),
+            refs: AtomicUsize::new(1),
+        });
+        unsafe { *info = described };
+        unsafe { *out = Box::into_raw(handle) as abi::DeviceHandle };
+        abi::STATUS_OK
+    })
+}
+
+/// Bump the reference count.
+///
+/// # Safety
+///
+/// `handle` must be a live handle this library produced.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mps_gpu_retain_v1(handle: abi::DeviceHandle) -> abi::DeviceHandle {
+    if let Some(device) = unsafe { device(handle) } {
+        device.refs.fetch_add(1, Ordering::AcqRel);
+    }
+    handle
+}
+
+/// Drop one reference, destroying the device at zero.
+///
+/// # Safety
+///
+/// `handle` must be a handle this library produced with one reference owned by
+/// the caller.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mps_gpu_release_v1(handle: abi::DeviceHandle) {
+    let Some(device) = (unsafe { device(handle) }) else {
+        return;
+    };
+    if device.refs.fetch_sub(1, Ordering::AcqRel) == 1 {
+        unsafe { drop(Box::from_raw(handle as *mut WgpuDevice)) };
+    }
+}
+
+/// Describe the device again.
+///
+/// # Safety
+///
+/// `handle` must be live and `info` writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mps_gpu_info_v1(
+    handle: *const std::ffi::c_void,
+    info: *mut abi::MpsGpuInfoV1,
+) -> i32 {
+    abi::guard_status(|| {
+        let Some(device) = (unsafe { device(handle as abi::DeviceHandle) }) else {
+            return abi::STATUS_INVALID_ARGUMENT;
+        };
+        if info.is_null() {
+            return abi::STATUS_INVALID_ARGUMENT;
+        }
+        unsafe { *info = device.info };
+        abi::STATUS_OK
+    })
+}
+
+/// `1` while no device failure has been seen, `0` afterwards.
+///
+/// # Safety
+///
+/// `handle` must be live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mps_gpu_healthy_v1(handle: *const std::ffi::c_void) -> i32 {
+    match unsafe { device(handle as abi::DeviceHandle) } {
+        Some(device) => i32::from(device.healthy.load(Ordering::Relaxed)),
+        None => 0,
+    }
+}
+
+/// Copy the last failure message (two-call protocol: `cap == 0` reports the size).
+///
+/// # Safety
+///
+/// `handle` must be live; `buf`/`cap` must describe a writable region.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mps_gpu_last_error_v1(
+    handle: *const std::ffi::c_void,
+    buf: *mut u8,
+    cap: usize,
+) -> i64 {
+    abi::guard_len(|| {
+        let message = match unsafe { device(handle as abi::DeviceHandle) } {
+            Some(device) => device
+                .last_error
+                .lock()
+                .map(|slot| slot.clone())
+                .unwrap_or_default(),
+            None => String::new(),
+        };
+        abi::copy_message(&message, buf, cap)
+    })
+}
+
+/// The library's own name.
+///
+/// # Safety
+///
+/// `buf`/`cap` must describe a writable region.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mps_gpu_backend_name_v1(buf: *mut u8, cap: usize) -> i64 {
+    abi::guard_len(|| abi::copy_message(NAME, buf, cap))
+}
+
+/// A single-backend library offers one candidate.
+#[unsafe(no_mangle)]
+pub extern "C" fn mps_gpu_backend_count_v1() -> u32 {
+    1
+}
+
+/// Run the fluid pair stage.
+///
+/// # Safety
+///
+/// `handle` must be live, and `step`/`out` must be pointer-valid with the buffers
+/// they describe for the duration of the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mps_gpu_fluid_step_v1(
+    handle: abi::DeviceHandle,
+    step: *const abi::MpsFluidStepV1,
+    out: *mut abi::MpsFluidOutV1,
+) -> i32 {
+    abi::guard_status(|| {
+        let Some(device) = (unsafe { device_mut(handle) }) else {
+            return abi::STATUS_INVALID_ARGUMENT;
+        };
+        if step.is_null() || out.is_null() {
+            return abi::STATUS_INVALID_ARGUMENT;
+        }
+        let step = unsafe { *step };
+        let out = unsafe { *out };
+        let result = unsafe { device.fluid.step(&step, &out) };
+        match result {
+            Ok(()) => abi::STATUS_OK,
+            Err((status, message)) => device.fail(status, message),
+        }
+    })
+}
+
+/// Run the soft strain limiter.
+///
+/// # Safety
+///
+/// `handle` must be live, and `step`/`out` must be pointer-valid with the buffers
+/// they describe for the duration of the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mps_gpu_soft_step_v1(
+    handle: abi::DeviceHandle,
+    step: *const abi::MpsSoftStepV1,
+    out: *mut abi::MpsSoftOutV1,
+) -> i32 {
+    abi::guard_status(|| {
+        let Some(device) = (unsafe { device_mut(handle) }) else {
+            return abi::STATUS_INVALID_ARGUMENT;
+        };
+        if step.is_null() || out.is_null() {
+            return abi::STATUS_INVALID_ARGUMENT;
+        }
+        if device.soft.is_none() {
+            match soft::SoftDevice::create(&device.policy) {
+                Ok(stage) => device.soft = Some(stage),
+                Err((status, message)) => return device.fail(status, message),
+            }
+        }
+        let step = unsafe { *step };
+        let out = unsafe { *out };
+        let Some(stage) = device.soft.as_mut() else {
+            return abi::STATUS_INTERNAL;
+        };
+        let result = unsafe { stage.step(&step, &out) };
+        match result {
+            Ok(()) => abi::STATUS_OK,
+            Err((status, message)) => device.fail(status, message),
+        }
+    })
+}
+
+/// Run the rigid contact relaxation.
+///
+/// # Safety
+///
+/// `handle` must be live, and `step`/`out` must be pointer-valid with the buffers
+/// they describe for the duration of the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mps_gpu_rigid_step_v1(
+    handle: abi::DeviceHandle,
+    step: *const abi::MpsRigidStepV1,
+    out: *mut abi::MpsRigidOutV1,
+) -> i32 {
+    abi::guard_status(|| {
+        let Some(device) = (unsafe { device_mut(handle) }) else {
+            return abi::STATUS_INVALID_ARGUMENT;
+        };
+        if step.is_null() || out.is_null() {
+            return abi::STATUS_INVALID_ARGUMENT;
+        }
+        if device.rigid.is_none() {
+            match rigid::RigidDevice::create(&device.policy) {
+                Ok(stage) => device.rigid = Some(stage),
+                Err((status, message)) => return device.fail(status, message),
+            }
+        }
+        let step = unsafe { *step };
+        let out = unsafe { *out };
+        let Some(stage) = device.rigid.as_mut() else {
+            return abi::STATUS_INTERNAL;
+        };
+        let result = unsafe { stage.step(&step, &out) };
+        match result {
+            Ok(()) => abi::STATUS_OK,
+            Err((status, message)) => device.fail(status, message),
+        }
+    })
+}

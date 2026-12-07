@@ -125,6 +125,8 @@ pub mod rapier {
     // cone + bounce speed ratio + static-friction hold)
     pub mod friction_restitution_energy;
     pub mod granular;
+    // The loadable GPU stack: loader, device adapter and registration entries.
+    pub mod gpu;
     // Real-physics validation series: granular angle of repose (friction
     // monotonicity + symmetry / conservation)
     pub mod granular_repose;
@@ -266,6 +268,10 @@ pub mod jni {
     // Java fixture declarations must remain exact matches for JNI macro exports.
     pub mod jni_signature_consistency;
 }
+
+/// The loadable GPU stack: the C contract, the loader and the registration entries.
+#[cfg(feature = "gpu")]
+pub mod gpu;
 
 /// mps-web locale coverage.
 #[cfg(feature = "web")]

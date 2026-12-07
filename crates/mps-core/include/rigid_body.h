@@ -305,6 +305,19 @@
 #define MPS_FLUID_GPU_UNAVAILABLE_BUDGET_EXCEEDED 9
 
 /**
+ * No GPU library is loaded: absent, unloadable, or rejected by the loader. This is
+ * what a build without a GPU deployment reports; 2 keeps its old meaning (`no GPU
+ * support compiled in`) and is never produced any more.
+ */
+#define MPS_FLUID_GPU_UNAVAILABLE_LIBRARY_MISSING 10
+
+/**
+ * A GPU library is loaded but this backend cannot run here: no driver, no CUDA
+ * runtime, an unsupported device.
+ */
+#define MPS_FLUID_GPU_UNAVAILABLE_BACKEND_UNAVAILABLE 11
+
+/**
  * Scalar CPU code, one thread.
  */
 #define MPS_FLUID_BACKEND_CPU_SCALAR 0
@@ -343,6 +356,11 @@
  * OpenGL / OpenGL ES.
  */
 #define MPS_FLUID_GPU_API_OPENGL 3
+
+/**
+ * CUDA, through the `mps-cuda` library.
+ */
+#define MPS_FLUID_GPU_API_CUDA 4
 
 /**
  * A discrete GPU with its own memory.
@@ -758,6 +776,16 @@
  * A dispatch or submission ran out of the working memory the policy allows.
  */
 #define MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_BUDGET_EXCEEDED 9
+
+/**
+ * No GPU library is loaded: absent, unloadable, or rejected by the loader.
+ */
+#define MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_LIBRARY_MISSING 10
+
+/**
+ * A GPU library is loaded but this backend cannot run here.
+ */
+#define MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_BACKEND_UNAVAILABLE 11
 
 /**
  * Force cancellation is off: the registries are applied as stored.
@@ -7599,6 +7627,73 @@ struct Bool fracture_mesh_body_link_granular_debris(struct WorldHandle *world,
                                                     double size_threshold,
                                                     double grain_mass,
                                                     double grain_radius);
+
+/**
+ * Whether a GPU library is loaded and answered the ABI version check.
+ *
+ * Returns `Bool::TRUE` when a device can be created at all, `Bool::FALSE`
+ * otherwise; the reasons are in [`last_failure`] and in the error slot
+ * (`ERR_UNSUPPORTED`).
+ */
+struct Bool gpu_available(void);
+
+/**
+ * Register a GPU library the search order would miss.
+ *
+ * `path` is UTF-8 path bytes and is **not** NUL terminated; `len` is their
+ * length. The library is opened, verified (ABI version, then every symbol of the
+ * contract) and made the preferred one. A registration that fails leaves a
+ * library that is already loaded and working untouched, so this is safe to call
+ * with a path a host is not sure about.
+ *
+ * Returns `Bool::TRUE` on success, `Bool::FALSE` with the error slot set
+ * otherwise: `ERR_NULL_POINTER` for a null path, `ERR_INVALID_ARGUMENT` for an
+ * empty or non-UTF-8 one, `ERR_NOT_FOUND` for a path that is not a file, and
+ * `ERR_UNSUPPORTED` for a file that cannot be loaded or is refused.
+ *
+ * # Safety
+ *
+ * `path` must be null or readable for `len` bytes.
+ */
+struct Bool gpu_register_library(const uint8_t *path, uintptr_t len);
+
+/**
+ * Register a GPU library from an image held in memory.
+ *
+ * `bytes`/`len` is the image and `name`/`name_len` a UTF-8 name used only to make
+ * the temporary file recognisable (it is sanitised, so it cannot steer the path).
+ * The image is written to a uniquely named file under the system temporary
+ * directory - a shared library can only be mapped from a file - and that file is
+ * deliberately left in place, because it stays mapped for the rest of the
+ * process. See [`loader::register_library_bytes`].
+ *
+ * Returns `Bool::TRUE` on success, `Bool::FALSE` with the error slot set
+ * otherwise, with the same codes as [`gpu_register_library`].
+ *
+ * # Safety
+ *
+ * `bytes` must be null or readable for `len` bytes; `name` must be null or
+ * readable for `name_len` bytes.
+ */
+struct Bool gpu_register_library_bytes(const uint8_t *bytes,
+                                       uintptr_t len,
+                                       const uint8_t *name,
+                                       uintptr_t name_len);
+
+/**
+ * Copy the loaded library's own display name into `buf`.
+ *
+ * The contract is the one every `*_copy_*` entry of this crate uses: the return
+ * value is the number of bytes the caller needs **including** the terminating
+ * NUL, a `capacity` of `0` only reports that length, and a short buffer is
+ * truncated and still terminated. `0` with `ERR_UNSUPPORTED` means no GPU library
+ * is loaded.
+ *
+ * # Safety
+ *
+ * `buf` must be null or writable for `capacity` bytes.
+ */
+int32_t gpu_copy_backend_name(uint8_t *buf, uint32_t capacity);
 
 /**
  * Create a DEM granular body and return its id (the `Vec` index in

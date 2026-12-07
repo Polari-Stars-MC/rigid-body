@@ -4,6 +4,7 @@
 
 pub mod diagnostics;
 pub mod events;
+pub mod gpu;
 pub mod lifecycle;
 pub mod query;
 pub mod readback;

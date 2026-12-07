@@ -1,0 +1,147 @@
+//! The numbers the host and a backend agree on without sharing a type.
+//!
+//! Every one of these is load-bearing: a stride that differs by one word makes a
+//! backend read the neighbour table as positions, and a status code that differs
+//! by one turns "the device was lost" into "no adapter" in a user's report. They
+//! are pinned here so a change is a test failure instead of a silent mismatch
+//! that only shows up on a machine with a GPU.
+
+use mps_core::rapier::particle_pipeline::{
+    MPS_FLUID_GPU_OK, MPS_FLUID_GPU_UNAVAILABLE_BACKEND_UNAVAILABLE,
+    MPS_FLUID_GPU_UNAVAILABLE_BUDGET_EXCEEDED, MPS_FLUID_GPU_UNAVAILABLE_DEVICE_LOST,
+    MPS_FLUID_GPU_UNAVAILABLE_DISABLED, MPS_FLUID_GPU_UNAVAILABLE_FEATURE_NOT_ENABLED,
+    MPS_FLUID_GPU_UNAVAILABLE_INIT_FAILED, MPS_FLUID_GPU_UNAVAILABLE_LIBRARY_MISSING,
+    MPS_FLUID_GPU_UNAVAILABLE_NO_ADAPTER, MPS_FLUID_GPU_UNAVAILABLE_PRECISION_MISMATCH,
+    MPS_FLUID_GPU_UNAVAILABLE_TOO_FEW_PARTICLES,
+};
+use mps_core::rapier::soft_pipeline::{
+    MPS_SOFT_PIPELINE_GPU_OK, MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_LIBRARY_MISSING,
+    MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_NO_ADAPTER,
+};
+use mps_gpu_abi as abi;
+
+/// The uniform block a backend uploads must stay 48 bytes: that is the size the
+/// shaders are laid out for, in both the wgpu and the CUDA translation.
+#[test]
+fn the_kernel_parameter_block_keeps_its_device_layout() {
+    assert_eq!(core::mem::size_of::<abi::MpsKernelParamsV1>(), 48);
+}
+
+/// The strides a backend indexes with, pinned to the values the kernels use.
+#[test]
+fn the_flat_layout_constants_are_the_kernel_strides() {
+    assert_eq!(abi::NEIGHBOR_CELLS, 27);
+    // The 27 neighbour slots plus one pad word per particle.
+    assert_eq!(abi::CELLS_STRIDE, abi::NEIGHBOR_CELLS + 1);
+    assert_eq!(abi::CELLS_STRIDE, 28);
+    // Three `vec4` lanes per particle: pressure force with the neighbour count,
+    // viscosity, centroid.
+    assert_eq!(abi::FLUID_OUT_REALS, 12);
+    assert_eq!(abi::FLUID_RHO_REALS, 4);
+    assert_eq!(abi::SOFT_POSITION_REALS, 4);
+    assert_eq!(abi::RIGID_BODY_ROWS, 6);
+    assert_eq!(abi::RIGID_POINT_ROWS, 4);
+    assert_eq!(abi::WORKGROUP_SIZE, 64);
+}
+
+/// The ABI's status codes are the published reason codes: the host maps one onto
+/// the other by a cast, so a mismatch here would mislabel every failure.
+#[test]
+fn the_abi_status_codes_are_the_published_reason_codes() {
+    assert_eq!(abi::STATUS_OK, MPS_FLUID_GPU_OK as i32);
+    assert_eq!(
+        abi::STATUS_DISABLED,
+        MPS_FLUID_GPU_UNAVAILABLE_DISABLED as i32
+    );
+    assert_eq!(
+        abi::STATUS_FEATURE_NOT_ENABLED,
+        MPS_FLUID_GPU_UNAVAILABLE_FEATURE_NOT_ENABLED as i32
+    );
+    assert_eq!(
+        abi::STATUS_NO_ADAPTER,
+        MPS_FLUID_GPU_UNAVAILABLE_NO_ADAPTER as i32
+    );
+    assert_eq!(
+        abi::STATUS_PRECISION_MISMATCH,
+        MPS_FLUID_GPU_UNAVAILABLE_PRECISION_MISMATCH as i32
+    );
+    assert_eq!(
+        abi::STATUS_INIT_FAILED,
+        MPS_FLUID_GPU_UNAVAILABLE_INIT_FAILED as i32
+    );
+    assert_eq!(
+        abi::STATUS_DEVICE_LOST,
+        MPS_FLUID_GPU_UNAVAILABLE_DEVICE_LOST as i32
+    );
+    assert_eq!(
+        abi::STATUS_TOO_FEW,
+        MPS_FLUID_GPU_UNAVAILABLE_TOO_FEW_PARTICLES as i32
+    );
+    assert_eq!(
+        abi::STATUS_BUDGET_EXCEEDED,
+        MPS_FLUID_GPU_UNAVAILABLE_BUDGET_EXCEEDED as i32
+    );
+    // The two codes the loadable-library design added.
+    assert_eq!(abi::STATUS_LIBRARY_MISSING, 10);
+    assert_eq!(
+        abi::STATUS_LIBRARY_MISSING,
+        MPS_FLUID_GPU_UNAVAILABLE_LIBRARY_MISSING as i32
+    );
+    assert_eq!(abi::STATUS_BACKEND_UNAVAILABLE, 11);
+    assert_eq!(
+        abi::STATUS_BACKEND_UNAVAILABLE,
+        MPS_FLUID_GPU_UNAVAILABLE_BACKEND_UNAVAILABLE as i32
+    );
+    // The soft pipeline publishes the same numbering, so one loader serves both.
+    assert_eq!(abi::STATUS_OK, MPS_SOFT_PIPELINE_GPU_OK as i32);
+    assert_eq!(
+        abi::STATUS_NO_ADAPTER,
+        MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_NO_ADAPTER as i32
+    );
+    assert_eq!(
+        abi::STATUS_LIBRARY_MISSING,
+        MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_LIBRARY_MISSING as i32
+    );
+}
+
+/// Text crosses as a fixed, `NUL`-terminated buffer; a backend that overran it
+/// would corrupt the host's struct.
+#[test]
+fn the_text_fields_truncate_and_stay_terminated() {
+    let mut field = [0xAA_u8; 8];
+    abi::write_text(&mut field, "abcdefghij");
+    assert_eq!(field[7], 0, "the last byte is always the terminator");
+    assert_eq!(abi::read_text(&field), "abcdefg");
+
+    let mut small = [0_u8; 4];
+    abi::write_text(&mut small, "ab");
+    assert_eq!(abi::read_text(&small), "ab");
+
+    // A buffer of one byte can only hold the terminator, and that is valid.
+    let mut single = [0xAA_u8; 1];
+    abi::write_text(&mut single, "x");
+    assert_eq!(single[0], 0);
+}
+
+/// The two-call message protocol: a zero capacity asks for the length, a real
+/// one copies, and a null buffer with a real capacity is refused rather than
+/// dereferenced.
+#[test]
+fn the_message_copy_follows_the_two_call_protocol() {
+    let message = "the gpu library is not there";
+    let needed = abi::copy_message(message, core::ptr::null_mut(), 0);
+    assert_eq!(needed as usize, message.len() + 1);
+
+    let mut buf = vec![0_u8; needed as usize];
+    assert_eq!(
+        abi::copy_message(message, buf.as_mut_ptr(), buf.len()),
+        needed
+    );
+    assert_eq!(abi::read_text(&buf), message);
+
+    assert_eq!(
+        abi::copy_message(message, core::ptr::null_mut(), 16),
+        -1,
+        "a null buffer with room is a caller bug, not a silent success"
+    );
+}

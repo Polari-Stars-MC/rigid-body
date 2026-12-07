@@ -1,0 +1,17 @@
+[package]
+name = "mps-gpu-abi"
+version.workspace = true
+edition.workspace = true
+description = "The C contract between the mps host library and the loadable GPU backends."
+
+[lib]
+# `rlib` only: this crate is the type-only contract that the host and every
+# backend link statically. It carries no device code, no dependency, and no
+# `#[no_mangle]` symbol of its own, so linking it twice costs nothing.
+crate-type = ["rlib"]
+
+[dependencies]
+# `bytemuck` only marks the uniform parameter block as plain old data, so a
+# backend can hand it to `wgpu`/`cuMemcpy` without a cast. It is `no_std`, has no
+# build script, and pulls in nothing else.
+bytemuck = { workspace = true }

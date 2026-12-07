@@ -10,7 +10,6 @@ crate-type = ["cdylib", "rlib"]
 [features]
 anvilkit-bridge = ["mps-core/anvilkit-bridge"]
 relative-force = ["mps-core/relative-force"]
-gpu = ["mps-core/gpu"]
 
 [dependencies]
 mps-formula = { path = "../mps-formula" }

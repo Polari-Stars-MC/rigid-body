@@ -87,6 +87,13 @@ pub const MPS_FLUID_GPU_UNAVAILABLE_DEVICE_LOST: u32 = 7;
 pub const MPS_FLUID_GPU_UNAVAILABLE_TOO_FEW_PARTICLES: u32 = 8;
 /// The step needs more GPU working memory than the configured pair budget.
 pub const MPS_FLUID_GPU_UNAVAILABLE_BUDGET_EXCEEDED: u32 = 9;
+/// No GPU library is loaded: absent, unloadable, or rejected by the loader. This is
+/// what a build without a GPU deployment reports; 2 keeps its old meaning (`no GPU
+/// support compiled in`) and is never produced any more.
+pub const MPS_FLUID_GPU_UNAVAILABLE_LIBRARY_MISSING: u32 = 10;
+/// A GPU library is loaded but this backend cannot run here: no driver, no CUDA
+/// runtime, an unsupported device.
+pub const MPS_FLUID_GPU_UNAVAILABLE_BACKEND_UNAVAILABLE: u32 = 11;
 
 /// Scalar CPU code, one thread.
 pub const MPS_FLUID_BACKEND_CPU_SCALAR: u32 = 0;
@@ -105,6 +112,8 @@ pub const MPS_FLUID_GPU_API_DX12: u32 = 1;
 pub const MPS_FLUID_GPU_API_METAL: u32 = 2;
 /// OpenGL / OpenGL ES.
 pub const MPS_FLUID_GPU_API_OPENGL: u32 = 3;
+/// CUDA, through the `mps-cuda` library.
+pub const MPS_FLUID_GPU_API_CUDA: u32 = 4;
 
 /// A discrete GPU with its own memory.
 pub const MPS_FLUID_DEVICE_CLASS_DISCRETE: u32 = 0;
@@ -282,7 +291,8 @@ fn gpu_unavailable_to_u32(reason: &GpuUnavailable) -> u32 {
         GpuUnavailable::Disabled => MPS_FLUID_GPU_UNAVAILABLE_DISABLED,
         GpuUnavailable::FeatureNotEnabled => MPS_FLUID_GPU_UNAVAILABLE_FEATURE_NOT_ENABLED,
         GpuUnavailable::NoAdapter => MPS_FLUID_GPU_UNAVAILABLE_NO_ADAPTER,
-        GpuUnavailable::UnsupportedPlatform => MPS_FLUID_GPU_UNAVAILABLE_UNSUPPORTED_PLATFORM,
+        GpuUnavailable::LibraryMissing => MPS_FLUID_GPU_UNAVAILABLE_LIBRARY_MISSING,
+        GpuUnavailable::BackendUnavailable => MPS_FLUID_GPU_UNAVAILABLE_BACKEND_UNAVAILABLE,
         GpuUnavailable::PrecisionMismatch => MPS_FLUID_GPU_UNAVAILABLE_PRECISION_MISMATCH,
         GpuUnavailable::InitFailed(_) => MPS_FLUID_GPU_UNAVAILABLE_INIT_FAILED,
         GpuUnavailable::DeviceLost(_) => MPS_FLUID_GPU_UNAVAILABLE_DEVICE_LOST,
@@ -297,6 +307,7 @@ fn gpu_api_to_u32(api: GpuBackend) -> u32 {
         GpuBackend::Dx12 => MPS_FLUID_GPU_API_DX12,
         GpuBackend::Metal => MPS_FLUID_GPU_API_METAL,
         GpuBackend::Gl => MPS_FLUID_GPU_API_OPENGL,
+        GpuBackend::Cuda => MPS_FLUID_GPU_API_CUDA,
     }
 }
 

@@ -633,6 +633,11 @@ pub extern "C" fn world_create(gravity: Vec3) -> *mut WorldHandle {
             Vec3::default()
         };
 
+        // Install the GPU device factory once per process. Every world creation
+        // passes here, which is the earliest point that is guaranteed to run before
+        // the first step; without it a deployment that ships a GPU library but never
+        // calls a gpu* entry would report a missing library it actually has.
+        crate::rapier::gpu::ensure_installed();
         WorldHandle::create(PhysicsWorld::new(gravity))
     })
 }

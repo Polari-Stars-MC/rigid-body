@@ -36,6 +36,9 @@ pub mod fluid_sph;
 pub mod forces;
 pub mod fracture;
 pub mod fracture_mesh;
+/// The loadable GPU stack: the library loader, the device adapter and the
+/// registration entries that let an embedder point at a backend by path.
+pub mod gpu;
 pub mod granular;
 pub mod hair;
 pub mod ingress;
