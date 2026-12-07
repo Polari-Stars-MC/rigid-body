@@ -2850,6 +2850,124 @@ pub extern "C" fn soft_body_configure_solver(
 /// across shared edges). Finally the body is configured with `iterations`/`compliance`.
 ///
 /// Returns the new `SoftBodyId` (as `u32`) or `u32::MAX` on error.
+pub(crate) fn soft_body_build_tetra_mesh_impl(
+    world: &mut crate::rapier::world::PhysicsWorld,
+    gravity: Vec3,
+    particles: *const Vec3,
+    particles_len: u32,
+    tets: *const u32,
+    tets_len: u32,
+    particle_mass: f64,
+    compliance: f64,
+    iterations: u32,
+) -> u32 {
+    if particles.is_null() || particles_len == 0 || tets.is_null() || tets_len == 0 {
+        set_error(
+            ERR_INVALID_ARGUMENT,
+            "soft_body_build_tetra_mesh: empty input",
+        );
+        return u32::MAX;
+    }
+    if !vec3_finite(gravity)
+        || !particle_mass.is_finite()
+        || particle_mass <= 0.0
+        || !compliance.is_finite()
+        || compliance < 0.0
+        || iterations == 0
+    {
+        set_error(
+            ERR_INVALID_ARGUMENT,
+            "soft_body_build_tetra_mesh: bad gravity/mass/compliance/iterations",
+        );
+        return u32::MAX;
+    }
+    // The caller supplies bare pointers plus counts, so the counts are the
+    // only thing that can be bounded: cap them before the first read and
+    // compute the tetrahedron element count with overflow checking.
+    if particles_len as usize > MAX_TETRA_PARTICLES {
+        set_error(
+            ERR_CAPACITY,
+            "soft_body_build_tetra_mesh: particle count exceeds MAX_TETRA_PARTICLES",
+        );
+        return u32::MAX;
+    }
+    let tetra_indices = match (tets_len as usize).checked_mul(4) {
+        Some(n) if n <= MAX_TETRA_INDICES => n,
+        _ => {
+            set_error(
+                ERR_CAPACITY,
+                "soft_body_build_tetra_mesh: tetrahedron count exceeds MAX_TETRA_INDICES",
+            );
+            return u32::MAX;
+        }
+    };
+    let plist = unsafe { std::slice::from_raw_parts(particles, particles_len as usize) };
+    let tlist = unsafe { std::slice::from_raw_parts(tets, tetra_indices) };
+
+    let mut body = SoftBody::new(vec3_to_rapier(gravity));
+    // Add particles (all dynamic; caller may pin later via soft_body_add_particle
+    // is not applicable to existing particles, so pins are added up-front by the
+    // caller through a separate pinned-particle path if needed).
+    for p in plist {
+        if !vec3_finite(*p) {
+            set_error(
+                ERR_INVALID_ARGUMENT,
+                "soft_body_build_tetra_mesh: non-finite particle",
+            );
+            return u32::MAX;
+        }
+        let i = body.add_particle(vec3_to_rapier(*p));
+        body.particles[i].inv_mass = 1.0 / particle_mass;
+    }
+
+    // Add tetrahedra + their 6 edges as XPBD distance constraints (dedup edges).
+    let mut edges: HashSet<(u32, u32)> = HashSet::new();
+    let mut tet_fail = false;
+    for t in tlist.as_chunks::<4>().0 {
+        let tet = [t[0], t[1], t[2], t[3]];
+        if body.add_tetrahedron(tet).is_none() {
+            tet_fail = true;
+            break;
+        }
+        for (a, b) in [
+            (tet[0], tet[1]),
+            (tet[0], tet[2]),
+            (tet[0], tet[3]),
+            (tet[1], tet[2]),
+            (tet[1], tet[3]),
+            (tet[2], tet[3]),
+        ] {
+            let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+            edges.insert((lo, hi));
+        }
+    }
+    if tet_fail {
+        set_error(
+            ERR_INVALID_ARGUMENT,
+            "soft_body_build_tetra_mesh: bad tetrahedron indices",
+        );
+        return u32::MAX;
+    }
+    for (lo, hi) in edges {
+        // compliance propagates to edges too; rest length captured from geometry.
+        body.add_distance_constraint(lo as usize, hi as usize, compliance);
+    }
+
+    body.configure_xpbd(iterations, compliance);
+    let id = world.soft_bodies.insert(body);
+    clear_error();
+    id.0
+}
+
+/// Build a tetrahedral-mesh soft body from raw particle positions and tetrahedra,
+/// then switch it to the XPBD solver so the volume constraints are active.
+///
+/// `particles` is a `particles_len`-long array of `Vec3`; `tets` is a flat array
+/// of `tets_len * 4` `u32` vertex indices (`[a,b,c,d, a,b,c,d, ...]`). For every
+/// tetrahedron, its 6 edges are added as XPBD distance constraints (deduplicated
+/// across shared edges). Finally the body is configured with `iterations`/`compliance`.
+///
+/// Returns the new `SoftBodyId` (as `u32`) or `u32::MAX` on error.
 ///
 /// # Safety
 /// `world` must be a valid world pointer. `particles`/`tets` must point to arrays
@@ -2874,102 +2992,18 @@ pub extern "C" fn soft_body_build_tetra_mesh(
             );
             return u32::MAX;
         };
-        if particles.is_null() || particles_len == 0 || tets.is_null() || tets_len == 0 {
-            set_error(
-                ERR_INVALID_ARGUMENT,
-                "soft_body_build_tetra_mesh: empty input",
-            );
-            return u32::MAX;
-        }
-        if !vec3_finite(gravity)
-            || !particle_mass.is_finite()
-            || particle_mass <= 0.0
-            || !compliance.is_finite()
-            || compliance < 0.0
-            || iterations == 0
-        {
-            set_error(
-                ERR_INVALID_ARGUMENT,
-                "soft_body_build_tetra_mesh: bad gravity/mass/compliance/iterations",
-            );
-            return u32::MAX;
-        }
-        // The caller supplies bare pointers plus counts, so the counts are the
-        // only thing that can be bounded: cap them before the first read and
-        // compute the tetrahedron element count with overflow checking.
-        if particles_len as usize > MAX_TETRA_PARTICLES {
-            set_error(
-                ERR_CAPACITY,
-                "soft_body_build_tetra_mesh: particle count exceeds MAX_TETRA_PARTICLES",
-            );
-            return u32::MAX;
-        }
-        let tetra_indices = match (tets_len as usize).checked_mul(4) {
-            Some(n) if n <= MAX_TETRA_INDICES => n,
-            _ => {
-                set_error(
-                    ERR_CAPACITY,
-                    "soft_body_build_tetra_mesh: tetrahedron count exceeds MAX_TETRA_INDICES",
-                );
-                return u32::MAX;
-            }
-        };
-        let plist = unsafe { std::slice::from_raw_parts(particles, particles_len as usize) };
-        let tlist = unsafe { std::slice::from_raw_parts(tets, tetra_indices) };
 
-        let mut body = SoftBody::new(vec3_to_rapier(gravity));
-        // Add particles (all dynamic; caller may pin later via soft_body_add_particle
-        // is not applicable to existing particles, so pins are added up-front by the
-        // caller through a separate pinned-particle path if needed).
-        for p in plist {
-            if !vec3_finite(*p) {
-                set_error(
-                    ERR_INVALID_ARGUMENT,
-                    "soft_body_build_tetra_mesh: non-finite particle",
-                );
-                return u32::MAX;
-            }
-            let i = body.add_particle(vec3_to_rapier(*p));
-            body.particles[i].inv_mass = 1.0 / particle_mass;
-        }
-
-        // Add tetrahedra + their 6 edges as XPBD distance constraints (dedup edges).
-        let mut edges: HashSet<(u32, u32)> = HashSet::new();
-        let mut tet_fail = false;
-        for t in tlist.as_chunks::<4>().0 {
-            let tet = [t[0], t[1], t[2], t[3]];
-            if body.add_tetrahedron(tet).is_none() {
-                tet_fail = true;
-                break;
-            }
-            for (a, b) in [
-                (tet[0], tet[1]),
-                (tet[0], tet[2]),
-                (tet[0], tet[3]),
-                (tet[1], tet[2]),
-                (tet[1], tet[3]),
-                (tet[2], tet[3]),
-            ] {
-                let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
-                edges.insert((lo, hi));
-            }
-        }
-        if tet_fail {
-            set_error(
-                ERR_INVALID_ARGUMENT,
-                "soft_body_build_tetra_mesh: bad tetrahedron indices",
-            );
-            return u32::MAX;
-        }
-        for (lo, hi) in edges {
-            // compliance propagates to edges too; rest length captured from geometry.
-            body.add_distance_constraint(lo as usize, hi as usize, compliance);
-        }
-
-        body.configure_xpbd(iterations, compliance);
-        let id = world.inner.soft_bodies.insert(body);
-        clear_error();
-        id.0
+        soft_body_build_tetra_mesh_impl(
+            &mut world.inner,
+            gravity,
+            particles,
+            particles_len,
+            tets,
+            tets_len,
+            particle_mass,
+            compliance,
+            iterations,
+        )
     })
 }
 
@@ -5176,6 +5210,110 @@ pub(crate) fn propagate_dig_to_soft_bodies(world: &mut WorldHandle, world_center
 
 /// Enable or disable rigid-body collision coupling for a soft body.
 ///
+/// Borrow-taking implementation behind `soft_body_enable_collision`, so an
+/// in-crate caller that already holds the world gate (for example the rope-knot
+/// builder) can enable coupling without re-entering the FFI.
+///
+/// Returns `Bool::TRUE` on success.
+pub(crate) fn soft_body_enable_collision_impl(
+    world: &mut WorldHandle,
+    id: u32,
+    particle_radius: f64,
+    enabled: Bool,
+) -> Bool {
+    let sid = SoftBodyId(id);
+    // Validate up front, and without holding a `&mut` into `soft_bodies`:
+    // the proxy teardown below mutates `bodies`/`colliders`, and a live
+    // field borrow of `soft_bodies` would make that a double borrow.
+    let particle_count = match world.inner.soft_bodies.get(sid) {
+        Some(body) => body.particles.len(),
+        None => {
+            set_error(ERR_NOT_FOUND, "soft_body_enable_collision: unknown id");
+            return Bool::FALSE;
+        }
+    };
+    if particle_radius <= 0.0 || !particle_radius.is_finite() {
+        set_error(
+            ERR_INVALID_ARGUMENT,
+            "soft_body_enable_collision: bad particle_radius",
+        );
+        return Bool::FALSE;
+    }
+    // Both branches tear the previous proxy set down first. Re-enabling
+    // must not leak it: the old code overwrote the table entry directly, so
+    // every repeated `enable_collision(true)` (the documented way to
+    // re-sync after adding particles) orphaned a full set of dynamic
+    // bodies + colliders that stayed in the world and kept colliding.
+    remove_soft_body_proxies(world, id);
+    if enabled == Bool::FALSE {
+        if let Some(body) = world.inner.soft_bodies.get_mut(sid) {
+            body.collide = false;
+        }
+        clear_error();
+        return Bool::TRUE;
+    }
+    let Some(body) = world.inner.soft_bodies.get_mut(sid) else {
+        set_error(ERR_NOT_FOUND, "soft_body_enable_collision: unknown id");
+        return Bool::FALSE;
+    };
+    body.collide = true;
+    body.particle_radius = particle_radius;
+    let mut proxies: Vec<Option<RigidBodyHandle>> = Vec::with_capacity(particle_count);
+    for p in &body.particles {
+        if p.inv_mass == 0.0 {
+            proxies.push(None); // pinned: no proxy
+            continue;
+        }
+        let mass = 1.0 / p.inv_mass;
+        // NOTE: gravity_scale must stay at the world default (1.0): the proxy is a
+        // real dynamic body solved by the rigid solver, and there is no soft-side
+        // integrator that would re-apply gravity (unlike the fluid/granular DEM
+        // clouds, which integrate gravity themselves). With gravity_scale(0) the
+        // proxy —and therefore the particle read back from it —never falls.
+        let rb = RigidBodyBuilder::new(RigidBodyType::Dynamic)
+            .additional_mass(mass)
+            .translation(p.pos)
+            .linvel(p.vel)
+            .build();
+        let h = world.inner.bodies.insert(rb);
+        world
+            .inner
+            .live_bodies
+            .insert(crate::rapier::ffi::pack_rigid_body_handle(h));
+        // Phase 15: zero the collider's own density so the proxy's mass is *exactly*
+        // the particle mass (`additional_mass`) and not inflated by the ball's volume.
+        // A non-zero collider mass unbalances two-way momentum transfer (a light soft
+        // particle would drive an over-heavy proxy that cannot cleanly push dynamic
+        // rigid bodies). Density 0 keeps the reaction physically symmetric.
+        // Phase 5f (extended): per-body collision group so that particles of the
+        // SAME soft body do not collide with each other (their proxy balls overlap
+        // when the particle spacing is below 2·radius, which would otherwise make
+        // the body self-explode), while particles of DIFFERENT soft bodies —and
+        // rigid-body terrain —still collide through the rapier narrow-phase.
+        // We assign each body a distinct bit (bit 1..=31, cycling on id overflow);
+        // membership = that bit only, filter = everything except that bit (so it
+        // collides with other bodies and with group-0 rigid colliders).
+        let group_bit = 1u32 << ((id % 31) + 1);
+        let groups = InteractionGroups::all()
+            .with_memberships(Group::from_bits_truncate(group_bit))
+            .with_filter(Group::from_bits_truncate(!group_bit));
+        let col = ColliderBuilder::ball(particle_radius)
+            .density(0.0)
+            .collision_groups(groups)
+            .build();
+        world
+            .inner
+            .colliders
+            .insert_with_parent(col, h, &mut world.inner.bodies);
+        proxies.push(Some(h));
+    }
+    world.inner.soft_body_proxies.insert(id, proxies);
+    clear_error();
+    Bool::TRUE
+}
+
+/// Enable or disable rigid-body collision coupling for a soft body.
+///
 /// When `enabled` is `Bool::TRUE`, one dynamic `Ball` collider (radius `particle_radius`)
 /// is created per free particle and registered in the world's collision-proxy table; the
 /// body's `collide` flag is set so the integration layer drives its particles from the
@@ -5200,95 +5338,8 @@ pub extern "C" fn soft_body_enable_collision(
             );
             return Bool::FALSE;
         };
-        let sid = SoftBodyId(id);
-        // Validate up front, and without holding a `&mut` into `soft_bodies`:
-        // the proxy teardown below mutates `bodies`/`colliders`, and a live
-        // field borrow of `soft_bodies` would make that a double borrow.
-        let particle_count = match world.inner.soft_bodies.get(sid) {
-            Some(body) => body.particles.len(),
-            None => {
-                set_error(ERR_NOT_FOUND, "soft_body_enable_collision: unknown id");
-                return Bool::FALSE;
-            }
-        };
-        if particle_radius <= 0.0 || !particle_radius.is_finite() {
-            set_error(
-                ERR_INVALID_ARGUMENT,
-                "soft_body_enable_collision: bad particle_radius",
-            );
-            return Bool::FALSE;
-        }
-        // Both branches tear the previous proxy set down first. Re-enabling
-        // must not leak it: the old code overwrote the table entry directly, so
-        // every repeated `enable_collision(true)` (the documented way to
-        // re-sync after adding particles) orphaned a full set of dynamic
-        // bodies + colliders that stayed in the world and kept colliding.
-        remove_soft_body_proxies(world, id);
-        if enabled == Bool::FALSE {
-            if let Some(body) = world.inner.soft_bodies.get_mut(sid) {
-                body.collide = false;
-            }
-            clear_error();
-            return Bool::TRUE;
-        }
-        let Some(body) = world.inner.soft_bodies.get_mut(sid) else {
-            set_error(ERR_NOT_FOUND, "soft_body_enable_collision: unknown id");
-            return Bool::FALSE;
-        };
-        body.collide = true;
-        body.particle_radius = particle_radius;
-        let mut proxies: Vec<Option<RigidBodyHandle>> = Vec::with_capacity(particle_count);
-        for p in &body.particles {
-            if p.inv_mass == 0.0 {
-                proxies.push(None); // pinned: no proxy
-                continue;
-            }
-            let mass = 1.0 / p.inv_mass;
-            // NOTE: gravity_scale must stay at the world default (1.0): the proxy is a
-            // real dynamic body solved by the rigid solver, and there is no soft-side
-            // integrator that would re-apply gravity (unlike the fluid/granular DEM
-            // clouds, which integrate gravity themselves). With gravity_scale(0) the
-            // proxy —and therefore the particle read back from it —never falls.
-            let rb = RigidBodyBuilder::new(RigidBodyType::Dynamic)
-                .additional_mass(mass)
-                .translation(p.pos)
-                .linvel(p.vel)
-                .build();
-            let h = world.inner.bodies.insert(rb);
-            world
-                .inner
-                .live_bodies
-                .insert(crate::rapier::ffi::pack_rigid_body_handle(h));
-            // Phase 15: zero the collider's own density so the proxy's mass is *exactly*
-            // the particle mass (`additional_mass`) and not inflated by the ball's volume.
-            // A non-zero collider mass unbalances two-way momentum transfer (a light soft
-            // particle would drive an over-heavy proxy that cannot cleanly push dynamic
-            // rigid bodies). Density 0 keeps the reaction physically symmetric.
-            // Phase 5f (extended): per-body collision group so that particles of the
-            // SAME soft body do not collide with each other (their proxy balls overlap
-            // when the particle spacing is below 2·radius, which would otherwise make
-            // the body self-explode), while particles of DIFFERENT soft bodies —and
-            // rigid-body terrain —still collide through the rapier narrow-phase.
-            // We assign each body a distinct bit (bit 1..=31, cycling on id overflow);
-            // membership = that bit only, filter = everything except that bit (so it
-            // collides with other bodies and with group-0 rigid colliders).
-            let group_bit = 1u32 << ((id % 31) + 1);
-            let groups = InteractionGroups::all()
-                .with_memberships(Group::from_bits_truncate(group_bit))
-                .with_filter(Group::from_bits_truncate(!group_bit));
-            let col = ColliderBuilder::ball(particle_radius)
-                .density(0.0)
-                .collision_groups(groups)
-                .build();
-            world
-                .inner
-                .colliders
-                .insert_with_parent(col, h, &mut world.inner.bodies);
-            proxies.push(Some(h));
-        }
-        world.inner.soft_body_proxies.insert(id, proxies);
-        clear_error();
-        Bool::TRUE
+
+        soft_body_enable_collision_impl(world, id, particle_radius, enabled)
     })
 }
 

@@ -17,18 +17,25 @@
 //! ## Callback re-entrancy contract (read before registering any callback)
 //!
 //! Event callbacks are dispatched **inside `pipeline.step`, while the physics
-//! thread holds `world.inner.query_lock` in write mode**. Therefore a callback
-//! MUST NOT call back into any FFI entry that acquires `query_lock` (every
-//! `query_*` entry takes the read lock; `world_step`, `rigid_body_set_*`,
-//! `world_insert_*`, `joints`, `controller`, `character_body` take the write
-//! lock). `parking_lot::RwLock` is not re-entrant, so doing so **deadlocks
-//! the physics thread** (and for the write-lock entries it is also an
-//! aliasing UB on `&mut WorldHandle`). Safe callback behaviour is limited to:
-//! recording the event (e.g. into a Java-side buffer via JNI — do not call
-//! back into mps), or pushing into an application-owned queue that is drained
-//! *after* `world_step` returns. Ring drains (`world_drain_*_event_ring`,
-//! `*_ring_len`, `*_ring_stats`) are safe from callbacks because they only
-//! take the drain counter, never `query_lock`.
+//! thread holds the exclusive side of the world gate** (the `RwLock` in
+//! `WorldGate`, see `ffi/types.rs`). Therefore a callback MUST NOT call back
+//! into any FFI entry that takes the gate: every `query_*` entry takes the
+//! shared side, while `world_step`, `rigid_body_set_*`, `world_insert_*`,
+//! `joints`, `controller`, `character_body` take the exclusive side.
+//!
+//! This contract is **enforced, not merely documented**: a nested call on the
+//! same world from the thread that already owns the gate is refused with
+//! `ERR_UNSUPPORTED` before any lock is taken and before any reference is
+//! fabricated. `parking_lot::RwLock` is not re-entrant, so the shared side would
+//! block the physics thread behind a queued writer, and the exclusive side would
+//! alias the step's live `&mut PhysicsWorld`. Enforced refusal replaced an older
+//! "best effort" re-entrancy table that silently produced that aliasing.
+//!
+//! Safe callback behaviour is limited to: recording the event (e.g. into a
+//! Java-side buffer via JNI — do not call back into mps), or pushing into an
+//! application-owned queue that is drained *after* `world_step` returns. Ring
+//! drains (`world_drain_*_event_ring`, `*_ring_len`, `*_ring_stats`) are safe
+//! from callbacks because they only take the drain counter, never the gate.
 //!
 //! Init-time-only operations (ring (re-)init, callback registration, dispatch
 //! mode changes) take `&mut` to the `UnsafeCell` producer cache and therefore
@@ -236,7 +243,7 @@ impl CollectingEventHandler {
     }
 
     /// B2 snapshot entry point: copy out the current legacy contact-force event queue
-    /// (for `world_auto_fracture_from_contact_forces` to consume while holding query_lock).
+    /// (for `world_auto_fracture_from_contact_forces` to consume while holding the gate).
     pub(crate) fn contact_force_event_slice(&self) -> Vec<ContactForceEventRecord> {
         self.contact_force_events.lock().clone()
     }
@@ -2085,10 +2092,11 @@ pub extern "C" fn world_clear_event_rings(world: *mut WorldHandle) {
 /// # Callback re-entrancy
 ///
 /// The callback is invoked from inside `pipeline.step` while the physics
-/// thread holds `query_lock` in write mode. The callback MUST NOT call any
-/// `query_*` / `world_step` / mutation FFI on this world (deadlock / UB) —
-/// record the event and process it after `world_step` returns. See the
-/// `events` module docs ("Callback re-entrancy contract") for the full list.
+/// thread holds the exclusive side of the world gate. The callback MUST NOT
+/// call any `query_*` / `world_step` / mutation FFI on this world: the call is
+/// refused with `ERR_UNSUPPORTED` — record the event and process it after
+/// `world_step` returns. See the `events` module docs ("Callback re-entrancy
+/// contract") for the full list.
 #[unsafe(no_mangle)]
 pub extern "C" fn world_register_collision_callback(
     world: *mut WorldHandle,

@@ -109,4 +109,92 @@ mod tests {
         anvilkit_app_destroy(app);
         world_destroy(world);
     }
+
+    /// Every constraint creation used to free the joint builder twice: the
+    /// insert consumes the pointer (`Box::from_raw`) and the entry then called
+    /// `joint_builder_destroy` on the same address. Churning the allocator with
+    /// many create/remove cycles is what makes that visible (a double free of an
+    /// identical block corrupts the next allocation instead of failing loudly).
+    #[test]
+    fn anvilkit_constraint_create_does_not_double_free_the_builder() {
+        let app = anvilkit_app_create();
+        assert!(!app.is_null());
+        let world = world_create(Vec3 {
+            x: 0.0,
+            y: -9.81,
+            z: 0.0,
+        });
+        assert!(!world.is_null());
+
+        let unit_rotation = Quat {
+            i: 0.0,
+            j: 0.0,
+            k: 0.0,
+            w: 1.0,
+        };
+        let a = anvilkit_app_spawn_body(
+            app,
+            Vec3 {
+                x: 0.0,
+                y: 5.0,
+                z: 0.0,
+            },
+            unit_rotation,
+            0,
+        );
+        let b = anvilkit_app_spawn_body(
+            app,
+            Vec3 {
+                x: 0.0,
+                y: 4.0,
+                z: 0.0,
+            },
+            unit_rotation,
+            0,
+        );
+        assert_ne!(a, 0, "first entity should spawn");
+        assert_ne!(b, 0, "second entity should spawn");
+        assert_eq!(
+            anvilkit_app_sync_to_world(app, world),
+            2,
+            "both entities reach the world"
+        );
+
+        for round in 0..8 {
+            let constraint = anvilkit_app_create_constraint(
+                app,
+                world,
+                a,
+                b,
+                0, // fixed
+                Vec3 {
+                    x: 0.0,
+                    y: 1.0,
+                    z: 0.0,
+                },
+                0.0,
+                0.0,
+                Bool::TRUE,
+            );
+            assert_ne!(constraint, 0, "round {round}: constraint should be created");
+            assert_ne!(
+                anvilkit_app_constraint_to_joint(app, constraint),
+                0,
+                "round {round}: constraint resolves to a joint"
+            );
+            assert_eq!(
+                anvilkit_app_remove_constraint(app, world, constraint, Bool::TRUE),
+                Bool::TRUE,
+                "round {round}: constraint should be removed"
+            );
+            assert_eq!(
+                anvilkit_app_constraint_to_joint(app, constraint),
+                0,
+                "round {round}: removed constraint no longer resolves"
+            );
+        }
+
+        anvilkit_app_destroy(app);
+        world_destroy(world);
+    }
 }

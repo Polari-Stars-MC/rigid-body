@@ -350,7 +350,7 @@ pub extern "C" fn rope_knot_build(
                 .collect();
         }
         for sid in strand_ids {
-            crate::rapier::soft_body::soft_body_enable_collision(
+            crate::rapier::soft_body::soft_body_enable_collision_impl(
                 world,
                 sid,
                 desc.radius,

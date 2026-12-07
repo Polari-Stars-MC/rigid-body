@@ -303,6 +303,11 @@ pub extern "C" fn fracture_mesh_body_create_with_voronoi(
 /// Core trigger path shared by the manual FFI entry and the automatic
 /// impact-damage trigger inside `world_step`.
 ///
+/// It is the borrow-taking implementation behind `fracture_mesh_body_trigger`,
+/// so every in-crate trigger (stress / fatigue / impact / contact-force paths)
+/// calls this function with the borrow it already holds instead of re-entering
+/// the FFI entry.
+///
 /// Fragments linked to a granular body (see
 /// `fracture_mesh_body_link_granular_debris`) whose largest half-extent is
 /// below the link's size threshold become DEM grains spawned at the
@@ -429,8 +434,8 @@ pub(crate) fn trigger_fracture_mesh(world: &mut WorldHandle, id: u32) -> Bool {
         None
     };
 
-    let result = crate::rapier::fracture::world_replace_body_with_fracture_fragments(
-        world,
+    let result = crate::rapier::fracture::world_replace_body_with_fracture_fragments_impl(
+        &mut world.inner,
         source_raw,
         fragment_descs.as_ptr(),
         fragment_descs.len() as u32,
@@ -584,7 +589,7 @@ pub extern "C" fn fracture_mesh_body_set_stress(
             }
         };
         if over_threshold {
-            return fracture_mesh_body_trigger(world, id);
+            return trigger_fracture_mesh(world, id);
         }
 
         clear_error();
@@ -629,7 +634,7 @@ pub extern "C" fn fracture_mesh_body_add_fatigue_damage(
             && mesh_body.fatigue_damage >= 1.0
             && !mesh_body.fractured
         {
-            let _ = fracture_mesh_body_trigger(world, id);
+            let _ = trigger_fracture_mesh(world, id);
         }
 
         clear_error();
@@ -908,7 +913,7 @@ pub extern "C" fn world_auto_fracture_from_contact_forces(
             return 0;
         }
 
-        // Locked phase: events → peak force → stress write (query_lock is held throughout).
+        // Locked phase: events → peak force → stress write (the world gate is held throughout).
         let fractured: Vec<u32> = {
             // body → fracture-body id table (bodies not yet fractured).
             let mut by_body: std::collections::HashMap<RigidBodyHandle, u32> =
@@ -970,7 +975,7 @@ pub extern "C" fn world_auto_fracture_from_contact_forces(
             marked
         };
 
-        // Trigger phase (query_lock has been released; fracture replacement goes through the same manual trigger path).
+        // Trigger phase (the gate is still held; fracture replacement goes through the same manual trigger path).
         for id in &fractured {
             let _ = trigger_fracture_mesh(world, *id);
         }

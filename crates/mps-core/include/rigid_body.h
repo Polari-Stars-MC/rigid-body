@@ -6761,10 +6761,11 @@ void world_clear_event_rings(struct WorldHandle *world);
  * # Callback re-entrancy
  *
  * The callback is invoked from inside `pipeline.step` while the physics
- * thread holds `query_lock` in write mode. The callback MUST NOT call any
- * `query_*` / `world_step` / mutation FFI on this world (deadlock / UB) —
- * record the event and process it after `world_step` returns. See the
- * `events` module docs ("Callback re-entrancy contract") for the full list.
+ * thread holds the exclusive side of the world gate. The callback MUST NOT
+ * call any `query_*` / `world_step` / mutation FFI on this world: the call is
+ * refused with `ERR_UNSUPPORTED` — record the event and process it after
+ * `world_step` returns. See the `events` module docs ("Callback re-entrancy
+ * contract") for the full list.
  */
 EventCallbackHandle world_register_collision_callback(struct WorldHandle *world,
                                                       uintptr_t callback,
@@ -8015,8 +8016,9 @@ void joint_builder_set_motor_position(struct JointBuilderHandle *builder,
  * # Safety
  *
  * `world` must be a valid world pointer. `builder` must be a pointer returned by
- * `joint_builder_create`; on success its ownership is consumed by this call and it
- * must not be used afterwards.
+ * `joint_builder_create`; its ownership is consumed by this call even when the
+ * insert itself fails (a null pointer is the only input left alone), so the
+ * caller must not destroy it afterwards.
  */
 ImpulseJointHandleRaw world_insert_impulse_joint(struct WorldHandle *world,
                                                  RigidBodyHandleRaw body1,

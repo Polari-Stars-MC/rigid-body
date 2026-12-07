@@ -489,11 +489,34 @@ pub(crate) fn build_and_insert(
     handle
 }
 
+/// Insert `builder` between `body1` and `body2`, consuming the builder.
+///
+/// Borrow-taking implementation behind `world_insert_impulse_joint`, so an
+/// in-crate caller that already holds the world gate (for example the anvilkit
+/// constraint entry) can insert a joint without re-entering the FFI.
+pub(crate) fn world_insert_impulse_joint_impl(
+    world: &mut WorldHandle,
+    body1: RigidBodyHandleRaw,
+    body2: RigidBodyHandleRaw,
+    builder: *mut JointBuilderHandle,
+    wake_up: Bool,
+) -> ImpulseJointHandleRaw {
+    if builder.is_null() {
+        set_error(ERR_NULL_POINTER, "joint builder is null");
+        return 0;
+    }
+
+    let builder = unsafe { Box::from_raw(builder) };
+    let JointBuilderHandle { inner: joint } = *builder;
+    pack_impulse_joint_handle(build_and_insert(world, body1, body2, joint, wake_up.0 != 0))
+}
+
 /// # Safety
 ///
 /// `world` must be a valid world pointer. `builder` must be a pointer returned by
-/// `joint_builder_create`; on success its ownership is consumed by this call and it
-/// must not be used afterwards.
+/// `joint_builder_create`; its ownership is consumed by this call even when the
+/// insert itself fails (a null pointer is the only input left alone), so the
+/// caller must not destroy it afterwards.
 #[unsafe(no_mangle)]
 pub extern "C" fn world_insert_impulse_joint(
     world: *mut WorldHandle,
@@ -507,17 +530,30 @@ pub extern "C" fn world_insert_impulse_joint(
             set_error(ERR_NULL_POINTER, "world is null");
             return 0;
         };
-        // Take the lock through a raw pointer: that keeps the lock guard's borrow
-        // from conflicting with the `&mut WorldHandle` below.
-        if builder.is_null() {
-            set_error(ERR_NULL_POINTER, "joint builder is null");
-            return 0;
-        }
 
-        let builder = unsafe { Box::from_raw(builder) };
-        let JointBuilderHandle { inner: joint } = *builder;
-        pack_impulse_joint_handle(build_and_insert(world, body1, body2, joint, wake_up.0 != 0))
+        world_insert_impulse_joint_impl(world, body1, body2, builder, wake_up)
     })
+}
+
+/// Remove an impulse joint from the world.
+///
+/// Borrow-taking implementation behind `world_remove_impulse_joint`, so an
+/// in-crate caller that already holds the world gate can remove a joint without
+/// re-entering the FFI.
+pub(crate) fn world_remove_impulse_joint_impl(
+    world: &mut WorldHandle,
+    handle: ImpulseJointHandleRaw,
+    wake_up: Bool,
+) -> Bool {
+    world
+        .inner
+        .impulse_joints
+        .remove(
+            unpack_live_impulse_joint(&world.inner.live_joints, handle),
+            wake_up.0 != 0,
+        )
+        .is_some()
+        .into()
 }
 
 /// # Safety
@@ -536,15 +572,7 @@ pub extern "C" fn world_remove_impulse_joint(
             return Bool::FALSE;
         };
 
-        world
-            .inner
-            .impulse_joints
-            .remove(
-                unpack_live_impulse_joint(&world.inner.live_joints, handle),
-                wake_up.0 != 0,
-            )
-            .is_some()
-            .into()
+        world_remove_impulse_joint_impl(world, handle, wake_up)
     })
 }
 

@@ -70,6 +70,44 @@ fn identity_rotation() -> crate::rapier::ffi::Quat {
     }
 }
 
+/// Cast one ray against the world's query pipeline.
+///
+/// Borrow-taking implementation shared by `query_cast_ray` and
+/// `query_cast_rays`, so the batch entry — which already holds the world
+/// gate — never has to re-enter the FFI to cast a single ray.
+pub(crate) fn query_cast_ray_impl(
+    world: &crate::rapier::world::PhysicsWorld,
+    origin: Vec3,
+    direction: Vec3,
+    max_toi: f64,
+    solid: Bool,
+    filter: QueryFilterDesc,
+) -> RayHit {
+    if !vec3_finite(origin) || !vec3_finite(direction) || !max_toi.is_finite() || max_toi < 0.0 {
+        set_error(ERR_INVALID_ARGUMENT, "invalid ray parameters");
+        return RayHit::default();
+    }
+
+    let query = world.broad_phase.as_query_pipeline(
+        world.narrow_phase.query_dispatcher(),
+        &world.bodies,
+        &world.colliders,
+        query_filter_from_desc(filter),
+    );
+    let ray = Ray::new(vec3_to_rapier(origin), vec3_to_rapier(direction));
+
+    clear_error();
+    query
+        .cast_ray_and_get_normal(&ray, max_toi, solid.0 != 0)
+        .map(|(handle, hit)| RayHit {
+            collider: pack_collider_handle(handle),
+            time_of_impact: hit.time_of_impact,
+            normal: vec3_from_rapier(hit.normal),
+            feature: feature_id_to_u32(hit.feature),
+        })
+        .unwrap_or_default()
+}
+
 /// # Safety
 ///
 /// `world` must be a valid world handle.
@@ -87,30 +125,8 @@ pub extern "C" fn query_cast_ray(
             set_error(ERR_NULL_POINTER, "world is null");
             return RayHit::default();
         };
-        if !vec3_finite(origin) || !vec3_finite(direction) || !max_toi.is_finite() || max_toi < 0.0
-        {
-            set_error(ERR_INVALID_ARGUMENT, "invalid ray parameters");
-            return RayHit::default();
-        }
 
-        let query = world.inner.broad_phase.as_query_pipeline(
-            world.inner.narrow_phase.query_dispatcher(),
-            &world.inner.bodies,
-            &world.inner.colliders,
-            query_filter_from_desc(filter),
-        );
-        let ray = Ray::new(vec3_to_rapier(origin), vec3_to_rapier(direction));
-
-        clear_error();
-        query
-            .cast_ray_and_get_normal(&ray, max_toi, solid.0 != 0)
-            .map(|(handle, hit)| RayHit {
-                collider: pack_collider_handle(handle),
-                time_of_impact: hit.time_of_impact,
-                normal: vec3_from_rapier(hit.normal),
-                feature: feature_id_to_u32(hit.feature),
-            })
-            .unwrap_or_default()
+        query_cast_ray_impl(&world.inner, origin, direction, max_toi, solid, filter)
     })
 }
 
@@ -175,8 +191,8 @@ pub extern "C" fn query_cast_rays(
         let mut written = 0usize;
         for (index, hit) in hits.iter_mut().enumerate().take(ray_count as usize) {
             let offset = index * 6;
-            *hit = query_cast_ray(
-                world,
+            *hit = query_cast_ray_impl(
+                &world.inner,
                 Vec3 {
                     x: rays[offset],
                     y: rays[offset + 1],

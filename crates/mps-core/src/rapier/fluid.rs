@@ -58,6 +58,49 @@ pub extern "C" fn fluid_estimate_aabb_forces(
     })
 }
 
+/// Apply buoyancy / drag forces from a fluid volume to a rigid body.
+///
+/// Borrow-taking implementation behind `fluid_apply_aabb_forces`, so an in-crate
+/// caller that already holds the world gate can apply the forces without
+/// re-entering the FFI.
+pub(crate) fn fluid_apply_aabb_forces_impl(
+    world: &mut crate::rapier::world::PhysicsWorld,
+    body_handle: RigidBodyHandleRaw,
+    fluid: FluidVolume,
+    body_half_extents: Vec3,
+    body_volume: f64,
+    wake_up: Bool,
+    out_report: *mut FluidForceReport,
+) -> Bool {
+    let Some(body) = world.bodies.get_mut(unpack_rigid_body_handle(body_handle)) else {
+        set_error(ERR_NOT_FOUND, "body was not found");
+        return Bool::FALSE;
+    };
+
+    let body_center = vec3_from_rapier(body.center_of_mass());
+    let body_linvel = vec3_from_rapier(body.linvel());
+    let body_angvel = vec3_from_rapier(body.angvel());
+    let Some(report) = compute_fluid_forces(
+        fluid,
+        body_center,
+        body_half_extents,
+        body_volume,
+        body_linvel,
+        body_angvel,
+    ) else {
+        set_error(ERR_INVALID_ARGUMENT, "invalid fluid force parameters");
+        return Bool::FALSE;
+    };
+
+    body.add_force(vec3_to_rapier(report.total_force), wake_up.0 != 0);
+    body.add_torque(vec3_to_rapier(report.total_torque), wake_up.0 != 0);
+    if let Some(out_report) = unsafe { out_report.as_mut() } {
+        *out_report = report;
+    }
+    clear_error();
+    Bool::TRUE
+}
+
 /// # Safety
 ///
 /// `world` must be a valid world handle; `out_report` may be null or must
@@ -77,37 +120,16 @@ pub extern "C" fn fluid_apply_aabb_forces(
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
-        let Some(body) = world
-            .inner
-            .bodies
-            .get_mut(unpack_rigid_body_handle(body_handle))
-        else {
-            set_error(ERR_NOT_FOUND, "body was not found");
-            return Bool::FALSE;
-        };
 
-        let body_center = vec3_from_rapier(body.center_of_mass());
-        let body_linvel = vec3_from_rapier(body.linvel());
-        let body_angvel = vec3_from_rapier(body.angvel());
-        let Some(report) = compute_fluid_forces(
+        fluid_apply_aabb_forces_impl(
+            &mut world.inner,
+            body_handle,
             fluid,
-            body_center,
             body_half_extents,
             body_volume,
-            body_linvel,
-            body_angvel,
-        ) else {
-            set_error(ERR_INVALID_ARGUMENT, "invalid fluid force parameters");
-            return Bool::FALSE;
-        };
-
-        body.add_force(vec3_to_rapier(report.total_force), wake_up.0 != 0);
-        body.add_torque(vec3_to_rapier(report.total_torque), wake_up.0 != 0);
-        if let Some(out_report) = unsafe { out_report.as_mut() } {
-            *out_report = report;
-        }
-        clear_error();
-        Bool::TRUE
+            wake_up,
+            out_report,
+        )
     })
 }
 

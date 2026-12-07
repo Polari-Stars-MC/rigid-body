@@ -18,7 +18,7 @@ use crate::rapier::ffi::{
     vec3_finite,
 };
 use crate::rapier::fluid;
-use crate::rapier::soft_body::soft_body_build_tetra_mesh;
+use crate::rapier::soft_body::soft_body_build_tetra_mesh_impl;
 use crate::rapier::trajectory;
 
 const EPSILON: f64 = 1.0e-12;
@@ -231,8 +231,8 @@ impl AnvilKitAppState {
             })
             .collect();
         let g = world.inner.gravity;
-        let id = soft_body_build_tetra_mesh(
-            world,
+        let id = soft_body_build_tetra_mesh_impl(
+            &mut world.inner,
             Vec3 {
                 x: g.x,
                 y: g.y,
@@ -707,10 +707,12 @@ pub extern "C" fn anvilkit_app_create_constraint(
         if builder.is_null() {
             return 0;
         }
-        let handle = crate::rapier::joints::world_insert_impulse_joint(
+        let handle = crate::rapier::joints::world_insert_impulse_joint_impl(
             world, body1, body2, builder, wake_up,
         );
-        crate::rapier::joints::joint_builder_destroy(builder);
+        // Ownership of `builder` moved into the call above — it consumes the
+        // pointer with `Box::from_raw` — so destroying it here would free the
+        // same allocation twice.
         if handle == 0 {
             return 0;
         }
@@ -763,7 +765,7 @@ pub extern "C" fn anvilkit_app_remove_constraint(
         let Some((_, handle)) = app.inner.constraint_to_joint.remove(&constraint_id) else {
             return Bool::FALSE;
         };
-        crate::rapier::joints::world_remove_impulse_joint(world, handle, wake_up)
+        crate::rapier::joints::world_remove_impulse_joint_impl(world, handle, wake_up)
     })
 }
 
@@ -798,8 +800,8 @@ pub extern "C" fn anvilkit_app_apply_aero_surfaces(
             return Bool::FALSE;
         };
 
-        aerodynamics::aero_apply_surfaces(
-            world,
+        aerodynamics::aero_apply_surfaces_impl(
+            &mut world.inner,
             handle,
             wind_velocity,
             air_density,
@@ -848,8 +850,8 @@ pub extern "C" fn anvilkit_app_apply_aero_voxel_grid(
             return Bool::FALSE;
         };
 
-        aerodynamics::aero_apply_voxel_grid(
-            world,
+        aerodynamics::aero_apply_voxel_grid_impl(
+            &mut world.inner,
             handle,
             wind_velocity,
             air_density,
@@ -896,8 +898,8 @@ pub extern "C" fn anvilkit_app_apply_fluid_aabb_forces(
             return Bool::FALSE;
         };
 
-        fluid::fluid_apply_aabb_forces(
-            world,
+        fluid::fluid_apply_aabb_forces_impl(
+            &mut world.inner,
             handle,
             fluid_volume,
             body_half_extents,
@@ -935,7 +937,13 @@ pub extern "C" fn anvilkit_app_apply_trajectory_forces(
             return Bool::FALSE;
         };
 
-        trajectory::trajectory_apply_forces_to_body(world, handle, environment, wake_up, out_report)
+        trajectory::trajectory_apply_forces_to_body_impl(
+            &mut world.inner,
+            handle,
+            environment,
+            wake_up,
+            out_report,
+        )
     })
 }
 

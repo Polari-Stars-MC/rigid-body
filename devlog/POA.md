@@ -42,6 +42,111 @@ writers safe by construction rather than by luck.
 - [ ] y104 decide whether the mirror becomes the default read path (changes
       read-after-write semantics to "last completed step").
 
+# Deleting the world gate (2026-12-07)
+
+Decision on the table: remove `WorldGate` outright instead of shrinking its use.
+The term "stack" below is `rapier::schedule` — the push-stack, wave-drained job
+scheduler that already replaces the frame lock for the end-of-step sinks.
+
+## Inventory at HEAD 63f2530
+
+- Acquisition sites: 3. `ffi/types.rs:410` (shared), `:453` (exclusive),
+  `:565` (`world_destroy`). Everything else funnels through them.
+- Call sites that depend on the gate: 521. `world_ref` 166, `world_mut` 355,
+  `world_handle_unlocked` 6. Largest write families by site count: `soft_body`
+  86, `events` 55, `world` 49, `soft_pipeline` 33, `rigid_body` 30,
+  `particle_pipeline` 29, `collider` 23, `character_body` 20.
+- Re-entrancy escape hatch: thread-local `HELD_WORLDS` (`types.rs:283`) with two
+  raw `&mut *ptr` derivations (`:441`, `:459`). The gate is what makes those
+  derivations sound, so it cannot go before this does.
+- Re-entrancy inventory, measured 2026-12-07 over all 1410 `extern "C"`
+  definitions (617 of 1406 distinct names take the gate, directly or by
+  forwarding) plus all 1851 functions in `mps-core`: **13** sites act while the
+  gate is already held and then call a gate-taking entry — the earlier "~40"
+  estimate was wrong, and the first pass that saw only 11 missed the
+  helper-function class. Of the 13, 11 are `extern "C"` entries and 2 are
+  `pub(crate)` helpers (`anvilkit::spawn_soft_body`,
+  `fracture_mesh::trigger_fracture_mesh`). Only 24 functions in the whole crate
+  take a `&WorldHandle` / `&mut WorldHandle`, so that class is exhaustively
+  covered. The full list lives in the p301 item below.
+- The other 114 gate-to-gate edges are pure forwarders (`*_flag` / `*_out` shims)
+  that never acquire the gate themselves, so they are not re-entrancy at all.
+- The remaining re-entrancy is **runtime only**: an event / hook / pair-filter
+  callback fired inside `pipeline.step`, on the physics thread that already holds
+  the exclusive side. `events.rs:17-33` documents that such a callback must not
+  call a gate-taking entry; `HELD_WORLDS` silently tolerates the violation, which
+  converts a documented contract breach into aliasing UB instead of an error.
+- Quiescence for `world_destroy` comes from the `alive` bit written under the
+  exclusive side (`types.rs:565-584`). Deleting the gate deletes the only point
+  at which a drop is provably unobserved.
+- Lock-free surface that already exists: `mirror` (seqlock poses),
+  `ingress` (force/torque queue, one producer site), shared arena flushes, the
+  address-table registry.
+
+## Soundness gate (must be satisfied before any deletion)
+
+`WorldHandle::inner` is `Box<PhysicsWorld>` — plain owned state, not
+`UnsafeCell`-wrapped, not internally synchronized. Two simultaneous `&mut`, or a
+`&` beside a `&mut`, is undefined behaviour regardless of how the provenance was
+obtained. A scheduler claim proves disjointness at the *subsystem/shard* level and
+is therefore a valid replacement for the gate **only** if the borrow handed to the
+job is derived from the claimed region. That is exactly what `y103c` (shard views
+from `shards_mut`) exists for. Any entry that still reaches `inner` outside a
+claim turns the removal into the `STATUS_HEAP_CORRUPTION` class of defect, this
+time by construction.
+
+## Decisions (2026-12-07, human)
+
+- Staged removal p301 → p305, never a single commit that deletes the gate while
+  call sites still rely on it.
+- Read semantics must stay read-your-writes: the 166 `world_ref` sites get
+  per-family claims. Downgrading them to the step-end mirror is **rejected**.
+- `x301` (mirror as the default read path) therefore stays an idea, not a plan.
+- The `p303` blocker is already gone: the vendored fork's `a40271a6` is
+  `origin/master` of the submodule and the main repository already records it as
+  the pointer, so `shards_mut` is buildable for every clone.
+
+#Ideas
+- x301 lock-free read path as the default: reads answer from the step-end
+  snapshot, so read-after-write means "last completed step". (Rejected for the
+  166 query sites; kept for the mirror-only entries.)
+- x302 epoch/RC reclamation of a world so `world_destroy` needs no quiescence
+  point; a hazard-pointer or `Arc` grace period replaces the `alive` bit.
+
+# Plans
+Blocking order — each step is a prerequisite of the next; the last line is the
+only one that deletes the gate.
+- [x] p301 `y105`: no FFI entry may re-enter the gate. Shape (decided with the
+      human): the 13 real nesting sites (11 entries + 2 helper-class functions)
+      call borrow-taking `*_impl` functions instead of re-entering the FFI, and a
+      nested call is **refused** with `ERR_UNSUPPORTED` rather than served by a
+      fabricated reference. The thread-local table survives only as a nesting
+      *detector*; the two `&mut *ptr` derivations are gone. Callback re-entry is
+      therefore an enforced error, which is what `events.rs` always documented.
+      No ABI change. Done in `logs/2026-12-07_02-06-24.md`.
+      Rejected alternatives: lending a `&PhysicsWorld` at the dispatch boundary
+      (unsound — the callback runs while `pipeline.step` holds the `&mut`),
+      deferred end-of-step dispatch, and snapshot-served callback reads.
+- [x] p301b (new, separate defect): `anvilkit_app_create_constraint` freed the
+      joint builder twice — `world_insert_impulse_joint_impl` consumes it with
+      `Box::from_raw` and the entry then called `joint_builder_destroy` on the
+      same pointer. Fixed in the same commit, with a regression test that dies of
+      `STATUS_HEAP_CORRUPTION` when the call is put back.
+- [ ] p302 `y102`: remaining write families move to the `ingress` queue (or to
+      claims), starting with `soft_body` / `events` / `world`, the three largest.
+- [ ] p303 `y103c`: `world_step` per-body loops onto shard jobs. **Requires the
+      vendored rapier commit `a40271a6` to be pushed and the submodule pointer
+      bumped first** — the main repository only records the pointer, so a tree
+      that calls `shards_mut` before that push does not build for anyone else.
+- [ ] p304 `x302`: reclamation without the exclusive side.
+- [ ] p305 delete `WorldGate`: the 3 acquisition sites, the `alive` bit, and the
+      re-entrancy table; `world_ref` / `world_mut` degrade to `check_world` plus a
+      claim.
+
+Acceptance for every step: `mps-test` mirror green (no `#[cfg(test)]` in source
+crates), every `extern "C"` still behind `ffi_guard`, no published C symbol or
+parameter touched, `dump-metrics` re-run if the test count moves.
+
 # Particle pipeline (2026-12-05)
 
 The vendored fork's `dynamics/particle_pipeline` (rapier `e669d9a6`) reached the C

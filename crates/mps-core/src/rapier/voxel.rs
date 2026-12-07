@@ -2045,8 +2045,8 @@ pub extern "C" fn collider_voxel_ray_pick(
             return Bool::FALSE;
         }
 
-        let hit = crate::rapier::query::query_cast_ray(
-            world,
+        let hit = crate::rapier::query::query_cast_ray_impl(
+            &world.inner,
             origin,
             direction,
             max_toi,

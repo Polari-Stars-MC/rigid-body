@@ -1,6 +1,8 @@
 pub use mps_formula::ffi::types::*;
 
-use crate::rapier::error::{ERR_INVALID_ARGUMENT, ERR_NULL_POINTER, clear_error, set_error};
+use crate::rapier::error::{
+    ERR_INVALID_ARGUMENT, ERR_NULL_POINTER, ERR_UNSUPPORTED, clear_error, set_error,
+};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 /// Magic stamped into every live [`WorldHandle`] so a stale or forged `jlong`
@@ -258,20 +260,19 @@ fn unregister_world(addr: usize) {
 // A handle that fails any check is reported through the thread-local error
 // slot and never dereferenced.
 //
-// Re-entrancy: a nested call on the same world from the same thread (an event
-// callback that reads, a wrapper that forwards to a checked entry, or one of
-// the in-crate composition helpers such as `voxel`/`fracture_mesh`/`anvilkit`)
-// returns a guard that owns no lock, because the outer guard already owns it and
-// `parking_lot::RwLock` is not re-entrant.
+// Re-entrancy is a caller error, not a supported path: a thread that already owns
+// this world's gate must not take it again. `parking_lot::RwLock` is not
+// re-entrant, so a nested shared acquisition blocks forever behind a queued
+// writer, and a nested exclusive one aliases the outer `&mut` — undefined
+// behaviour under the Rust memory model even though it is single-threaded.
 //
-// KNOWN HAZARD: that nested guard hands out a second `&WorldHandle` / `&mut
-// WorldHandle` while the outer one is still live, which is aliasing undefined
-// behaviour under the Rust memory model even though it is single-threaded. About
-// 40 in-crate call sites rely on it today, so removing it is not a local change.
-// The task-scheduler transition (`schedule` module) is what removes it properly:
-// a nested call becomes a nested *task* run against the same access set, so the
-// second reference is never fabricated. Until then this keeps the previous
-// deadlock-free behaviour instead of turning those call sites into errors.
+// Every in-crate nesting was removed when the composition helpers (`voxel`,
+// `fracture_mesh`, `anvilkit`, `query`, `rope_knot`) started calling the
+// borrow-taking `*_impl` functions instead of re-entering the FFI. A nested call
+// is therefore refused through the error slot. This is what makes the documented
+// callback contract in `events` an enforced rule instead of a silently violated
+// one: an event / hook / pair-filter callback that calls back into a gate-taking
+// entry now gets `ERR_UNSUPPORTED` rather than a fabricated second reference.
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -304,36 +305,30 @@ fn release_held(key: usize) {
     });
 }
 
-/// Read-side guard: owns the shared lock unless the calling thread already
-/// holds the world shared (re-entrant path). The lifetime only ties it to the
-/// borrowed `&WorldHandle`.
+/// Read-side guard: owns the shared side of the gate for as long as it lives.
+/// The lifetime only ties it to the borrowed `&WorldHandle`.
 pub(crate) struct WorldRef<'a> {
-    _guard: Option<parking_lot::RwLockReadGuard<'a, ()>>,
+    _guard: parking_lot::RwLockReadGuard<'a, ()>,
     key: usize,
     _world: std::marker::PhantomData<&'a WorldHandle>,
 }
 
 impl Drop for WorldRef<'_> {
     fn drop(&mut self) {
-        if self._guard.is_some() {
-            release_held(self.key);
-        }
+        release_held(self.key);
     }
 }
 
-/// Write-side guard: owns the exclusive lock unless the calling thread already
-/// holds the world (re-entrant path — see the hazard note above).
+/// Write-side guard: owns the exclusive side of the gate for as long as it lives.
 pub(crate) struct WorldMut<'a> {
-    _guard: Option<parking_lot::RwLockWriteGuard<'a, ()>>,
+    _guard: parking_lot::RwLockWriteGuard<'a, ()>,
     key: usize,
     _world: std::marker::PhantomData<&'a mut WorldHandle>,
 }
 
 impl Drop for WorldMut<'_> {
     fn drop(&mut self) {
-        if self._guard.is_some() {
-            release_held(self.key);
-        }
+        release_held(self.key);
     }
 }
 
@@ -382,6 +377,18 @@ fn report_destroyed_while_waiting() {
     );
 }
 
+/// Report a nested call on a world this thread is already inside.
+///
+/// Taking the gate twice on one thread is never correct: the shared side can
+/// block forever behind a queued writer, and the exclusive side would alias the
+/// outer `&mut`. Callers inside the crate use the `*_impl` functions instead.
+fn report_nested_call() {
+    set_error(
+        ERR_UNSUPPORTED,
+        "world cannot be re-entered from inside one of its own calls",
+    );
+}
+
 /// Validate `ptr` and acquire shared access to the world.
 ///
 /// # Safety
@@ -391,18 +398,11 @@ pub(crate) unsafe fn world_ref<'a>(
     ptr: *const WorldHandle,
 ) -> Option<(WorldRef<'a>, &'a WorldHandle)> {
     let key = check_world(ptr)?;
-    // Re-entrant call of any kind: the outer guard already owns the gate.
-    // See the hazard note in the module comment.
+    // Nested call of any kind: the outer guard already owns the gate. See the
+    // re-entrancy note in the module comment.
     if held_mode(ptr).is_some() {
-        // SAFETY: registered, and this thread's outer guard keeps it alive.
-        let handle: &'a WorldHandle = unsafe { &*ptr };
-        clear_error();
-        let guard = WorldRef {
-            _guard: None,
-            key,
-            _world: std::marker::PhantomData,
-        };
-        return Some((guard, handle));
+        report_nested_call();
+        return None;
     }
 
     // SAFETY: registered, so the shell is live memory (shells are never freed).
@@ -417,7 +417,7 @@ pub(crate) unsafe fn world_ref<'a>(
     let handle: &'a WorldHandle = unsafe { &*ptr };
     clear_error();
     let guard = WorldRef {
-        _guard: Some(guard),
+        _guard: guard,
         key,
         _world: std::marker::PhantomData,
     };
@@ -433,19 +433,10 @@ pub(crate) unsafe fn world_mut<'a>(
 ) -> Option<(WorldMut<'a>, &'a mut WorldHandle)> {
     let key = check_world(ptr)?;
     if held_mode(ptr).is_some() {
-        // Re-entrant call: the outer guard already owns the gate, and taking it
-        // again would dead-lock on a non-re-entrant lock. See the hazard note in
-        // the module comment: this second reference is the pre-existing
-        // aliasing that the task scheduler removes.
-        // SAFETY: registered, and this thread's outer guard keeps it alive.
-        let handle: &'a mut WorldHandle = unsafe { &mut *ptr };
-        clear_error();
-        let guard = WorldMut {
-            _guard: None,
-            key,
-            _world: std::marker::PhantomData,
-        };
-        return Some((guard, handle));
+        // Nested call: taking the exclusive side again would hand out a second
+        // `&mut` while the outer one is live. Refused, not tolerated.
+        report_nested_call();
+        return None;
     }
 
     // SAFETY: registered, so the shell is live memory (shells are never freed).
@@ -459,7 +450,7 @@ pub(crate) unsafe fn world_mut<'a>(
     let handle: &'a mut WorldHandle = unsafe { &mut *ptr };
     clear_error();
     let guard = WorldMut {
-        _guard: Some(guard),
+        _guard: guard,
         key,
         _world: std::marker::PhantomData,
     };

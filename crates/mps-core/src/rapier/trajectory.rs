@@ -72,6 +72,43 @@ pub extern "C" fn trajectory_integrate_step(
 
 /// Apply trajectory forces to a rigid body in the world.
 ///
+/// Borrow-taking implementation behind `trajectory_apply_forces_to_body`, so an
+/// in-crate caller that already holds the world gate can apply the forces
+/// without re-entering the FFI.
+pub(crate) fn trajectory_apply_forces_to_body_impl(
+    world: &mut crate::rapier::world::PhysicsWorld,
+    body_handle: RigidBodyHandleRaw,
+    env: TrajectoryEnvironment,
+    wake_up: Bool,
+    out_report: *mut TrajectoryForceReport,
+) -> Bool {
+    let Some(body) = world.bodies.get_mut(unpack_rigid_body_handle(body_handle)) else {
+        set_error(ERR_NOT_FOUND, "body was not found");
+        return Bool::FALSE;
+    };
+
+    let state = TrajectoryState {
+        position: vec3_from_rapier(body.translation()),
+        velocity: vec3_from_rapier(body.linvel()),
+    };
+    let Some(report) = mps_formula::trajectory::compute_forces(&state, &env) else {
+        set_error(
+            ERR_INVALID_ARGUMENT,
+            "invalid trajectory body force parameters",
+        );
+        return Bool::FALSE;
+    };
+
+    body.add_force(vec3_to_rapier(report.total_force), wake_up.0 != 0);
+    if let Some(out_report) = unsafe { out_report.as_mut() } {
+        *out_report = report;
+    }
+    clear_error();
+    Bool::TRUE
+}
+
+/// Apply trajectory forces to a rigid body in the world.
+///
 /// # Safety
 ///
 /// `world` must be a valid, live world pointer; `out_report`, when non-null,
@@ -89,33 +126,14 @@ pub extern "C" fn trajectory_apply_forces_to_body(
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
-        let Some(body) = world
-            .inner
-            .bodies
-            .get_mut(unpack_rigid_body_handle(body_handle))
-        else {
-            set_error(ERR_NOT_FOUND, "body was not found");
-            return Bool::FALSE;
-        };
 
-        let state = TrajectoryState {
-            position: vec3_from_rapier(body.translation()),
-            velocity: vec3_from_rapier(body.linvel()),
-        };
-        let Some(report) = mps_formula::trajectory::compute_forces(&state, &env) else {
-            set_error(
-                ERR_INVALID_ARGUMENT,
-                "invalid trajectory body force parameters",
-            );
-            return Bool::FALSE;
-        };
-
-        body.add_force(vec3_to_rapier(report.total_force), wake_up.0 != 0);
-        if let Some(out_report) = unsafe { out_report.as_mut() } {
-            *out_report = report;
-        }
-        clear_error();
-        Bool::TRUE
+        trajectory_apply_forces_to_body_impl(
+            &mut world.inner,
+            body_handle,
+            env,
+            wake_up,
+            out_report,
+        )
     })
 }
 

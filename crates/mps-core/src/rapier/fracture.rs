@@ -283,6 +283,128 @@ pub extern "C" fn fracture_mode_from_stress(
     })
 }
 
+/// Replace `source_body` by the given fragments.
+///
+/// Borrow-taking implementation behind
+/// `world_replace_body_with_fracture_fragments`, so the fracture-mesh trigger
+/// path — which already holds the world gate — can replace a body without
+/// re-entering the FFI.
+pub(crate) fn world_replace_body_with_fracture_fragments_impl(
+    world: &mut crate::rapier::world::PhysicsWorld,
+    source_body: RigidBodyHandleRaw,
+    fragments: *const FractureFragmentDesc,
+    fragment_count: u32,
+    connect_fragments: Bool,
+    remove_source: Bool,
+    out_body_handles: *mut RigidBodyHandleRaw,
+    out_joint_handles: *mut ImpulseJointHandleRaw,
+    capacity: u32,
+    out_report: *mut FractureReplaceReport,
+) -> Bool {
+    if fragment_count == 0 || fragment_count > MAX_FRAGMENTS || capacity < fragment_count {
+        set_error(ERR_CAPACITY, "invalid fracture fragment capacity");
+        return Bool::FALSE;
+    }
+    if fragments.is_null() || out_body_handles.is_null() {
+        set_error(ERR_NULL_POINTER, "fracture fragment pointers are null");
+        return Bool::FALSE;
+    }
+    if connect_fragments.0 != 0 && out_joint_handles.is_null() {
+        set_error(ERR_NULL_POINTER, "fracture joint output is null");
+        return Bool::FALSE;
+    }
+    let Some(source) = world.bodies.get(unpack_rigid_body_handle(source_body)) else {
+        set_error(ERR_NOT_FOUND, "source body was not found");
+        return Bool::FALSE;
+    };
+    let source_pos = *source.position();
+    let source_linvel = source.linvel();
+    let source_angvel = source.angvel();
+    let fragments = unsafe { slice::from_raw_parts(fragments, fragment_count as usize) };
+    let out_bodies = unsafe { slice::from_raw_parts_mut(out_body_handles, capacity as usize) };
+    let out_joints = if connect_fragments.0 != 0 {
+        Some(unsafe { slice::from_raw_parts_mut(out_joint_handles, capacity as usize) })
+    } else {
+        None
+    };
+
+    let mut created_bodies = Vec::with_capacity(fragment_count as usize);
+    for (index, fragment) in fragments.iter().copied().enumerate() {
+        if !fragment_valid(fragment) {
+            set_error(ERR_INVALID_ARGUMENT, "invalid fracture fragment");
+            return Bool::FALSE;
+        }
+        let local = vec3_to_rapier(fragment.local_center);
+        let world_center = source_pos * local;
+        let body = RigidBodyBuilder::dynamic()
+            .translation(world_center)
+            .rotation(source_pos.rotation.to_scaled_axis())
+            .linvel(source_linvel + vec3_to_rapier(fragment.initial_velocity))
+            .angvel(source_angvel)
+            .build();
+        let body_handle = world.bodies.insert(body);
+        world
+            .live_bodies
+            .insert(crate::rapier::ffi::pack_rigid_body_handle(body_handle));
+        let collider = ColliderBuilder::cuboid(
+            fragment.half_extents.x,
+            fragment.half_extents.y,
+            fragment.half_extents.z,
+        )
+        .density(fragment.density)
+        .friction(fragment.friction.max(0.0))
+        .restitution(fragment.restitution.max(0.0))
+        .build();
+        world
+            .colliders
+            .insert_with_parent(collider, body_handle, &mut world.bodies);
+        let packed = pack_rigid_body_handle(body_handle);
+        out_bodies[index] = packed;
+        created_bodies.push((body_handle, local));
+    }
+
+    let mut joint_count = 0u32;
+    if let Some(out_joints) = out_joints {
+        for i in 1..created_bodies.len() {
+            let (body1, local1) = created_bodies[i - 1];
+            let (body2, local2) = created_bodies[i];
+            let builder = FixedJointBuilder::new()
+                .local_anchor1(Vector::ZERO)
+                .local_anchor2(local1 - local2);
+            let joint = world
+                .impulse_joints
+                .insert(body1, body2, builder.build(), true);
+            // Registry insert so the joint is addressable from this world
+            // only; see `PhysicsWorld::live_joints`.
+            world.live_joints.insert(pack_impulse_joint_handle(joint));
+            out_joints[i - 1] = pack_impulse_joint_handle(joint);
+            joint_count += 1;
+        }
+    }
+
+    if remove_source.0 != 0 {
+        world.bodies.remove(
+            unpack_rigid_body_handle(source_body),
+            &mut world.islands,
+            &mut world.colliders,
+            &mut world.impulse_joints,
+            &mut world.multibody_joints,
+            &mut world.upstream_soft_bodies,
+            true,
+        );
+    }
+
+    if let Some(out_report) = unsafe { out_report.as_mut() } {
+        *out_report = FractureReplaceReport {
+            fragment_count,
+            joint_count,
+            removed_source: remove_source,
+        };
+    }
+    clear_error();
+    Bool::TRUE
+}
+
 /// # Safety
 ///
 /// `world` must be a valid world handle; `fragments` must point to
@@ -309,118 +431,18 @@ pub extern "C" fn world_replace_body_with_fracture_fragments(
             set_error(ERR_NULL_POINTER, "world is null");
             return Bool::FALSE;
         };
-        if fragment_count == 0 || fragment_count > MAX_FRAGMENTS || capacity < fragment_count {
-            set_error(ERR_CAPACITY, "invalid fracture fragment capacity");
-            return Bool::FALSE;
-        }
-        if fragments.is_null() || out_body_handles.is_null() {
-            set_error(ERR_NULL_POINTER, "fracture fragment pointers are null");
-            return Bool::FALSE;
-        }
-        if connect_fragments.0 != 0 && out_joint_handles.is_null() {
-            set_error(ERR_NULL_POINTER, "fracture joint output is null");
-            return Bool::FALSE;
-        }
-        let Some(source) = world
-            .inner
-            .bodies
-            .get(unpack_rigid_body_handle(source_body))
-        else {
-            set_error(ERR_NOT_FOUND, "source body was not found");
-            return Bool::FALSE;
-        };
-        let source_pos = *source.position();
-        let source_linvel = source.linvel();
-        let source_angvel = source.angvel();
-        let fragments = unsafe { slice::from_raw_parts(fragments, fragment_count as usize) };
-        let out_bodies = unsafe { slice::from_raw_parts_mut(out_body_handles, capacity as usize) };
-        let out_joints = if connect_fragments.0 != 0 {
-            Some(unsafe { slice::from_raw_parts_mut(out_joint_handles, capacity as usize) })
-        } else {
-            None
-        };
 
-        let mut created_bodies = Vec::with_capacity(fragment_count as usize);
-        for (index, fragment) in fragments.iter().copied().enumerate() {
-            if !fragment_valid(fragment) {
-                set_error(ERR_INVALID_ARGUMENT, "invalid fracture fragment");
-                return Bool::FALSE;
-            }
-            let local = vec3_to_rapier(fragment.local_center);
-            let world_center = source_pos * local;
-            let body = RigidBodyBuilder::dynamic()
-                .translation(world_center)
-                .rotation(source_pos.rotation.to_scaled_axis())
-                .linvel(source_linvel + vec3_to_rapier(fragment.initial_velocity))
-                .angvel(source_angvel)
-                .build();
-            let body_handle = world.inner.bodies.insert(body);
-            world
-                .inner
-                .live_bodies
-                .insert(crate::rapier::ffi::pack_rigid_body_handle(body_handle));
-            let collider = ColliderBuilder::cuboid(
-                fragment.half_extents.x,
-                fragment.half_extents.y,
-                fragment.half_extents.z,
-            )
-            .density(fragment.density)
-            .friction(fragment.friction.max(0.0))
-            .restitution(fragment.restitution.max(0.0))
-            .build();
-            world.inner.colliders.insert_with_parent(
-                collider,
-                body_handle,
-                &mut world.inner.bodies,
-            );
-            let packed = pack_rigid_body_handle(body_handle);
-            out_bodies[index] = packed;
-            created_bodies.push((body_handle, local));
-        }
-
-        let mut joint_count = 0u32;
-        if let Some(out_joints) = out_joints {
-            for i in 1..created_bodies.len() {
-                let (body1, local1) = created_bodies[i - 1];
-                let (body2, local2) = created_bodies[i];
-                let builder = FixedJointBuilder::new()
-                    .local_anchor1(Vector::ZERO)
-                    .local_anchor2(local1 - local2);
-                let joint = world
-                    .inner
-                    .impulse_joints
-                    .insert(body1, body2, builder.build(), true);
-                // Registry insert so the joint is addressable from this world
-                // only; see `PhysicsWorld::live_joints`.
-                world
-                    .inner
-                    .live_joints
-                    .insert(pack_impulse_joint_handle(joint));
-                out_joints[i - 1] = pack_impulse_joint_handle(joint);
-                joint_count += 1;
-            }
-        }
-
-        if remove_source.0 != 0 {
-            world.inner.bodies.remove(
-                unpack_rigid_body_handle(source_body),
-                &mut world.inner.islands,
-                &mut world.inner.colliders,
-                &mut world.inner.impulse_joints,
-                &mut world.inner.multibody_joints,
-                &mut world.inner.upstream_soft_bodies,
-                true,
-            );
-        }
-
-        if let Some(out_report) = unsafe { out_report.as_mut() } {
-            *out_report = FractureReplaceReport {
-                fragment_count,
-                joint_count,
-                removed_source: remove_source,
-            };
-        }
-        clear_error();
-        Bool::TRUE
+        world_replace_body_with_fracture_fragments_impl(
+            &mut world.inner,
+            source_body,
+            fragments,
+            fragment_count,
+            connect_fragments,
+            remove_source,
+            out_body_handles,
+            out_joint_handles,
+            capacity,
+            out_report,
+        )
     })
 }
