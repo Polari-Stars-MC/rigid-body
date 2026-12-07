@@ -230,6 +230,25 @@ pub const QUAT_NORM_TOLERANCE: f64 = 1e-3;
 /// header: the magic and version words identify which arena a host mapped, the
 /// strides and capacities size it, and `segment_bytes` / `max_segments` /
 /// `max_total_bytes` bound what may be allocated.
+///
+/// # Required and optional regions
+///
+/// Three regions are **required**: the header, the body slots and the command
+/// ring. Every other region — collider slots, the event ring, the force report,
+/// the integration-parameters block and the force-summary block — is
+/// **optional**, and "not there" is expressed the way this struct already
+/// describes a stride: as zero.
+///
+/// A region whose capacity is 0 (and, for a slot array, whose stride is 0)
+/// occupies **no bytes at all** and publishes **offset 0** in the header, which
+/// is what a host reads as "this arena does not have that region". No stride of
+/// an absent region is ever used as a divisor: the layout skips the region
+/// instead of laying out empty slots for it, so an arena that has no colliders
+/// does not have to publish a fake stride to be legal.
+///
+/// The two fixed regions a payload may or may not publish (force report,
+/// integration parameters, force summary) belong to the rigid-body force-law
+/// diagnostics, so they follow [`ArenaSpec::has_force_regions`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ArenaSpec {
     /// Header magic identifying this arena flavour ("MPS_AREN", "COSMAREN", ...).
@@ -240,17 +259,20 @@ pub struct ArenaSpec {
     pub header_size: u32,
     /// Stride of one body slot in bytes.
     pub body_slot_stride: u32,
-    /// Stride of one collider slot in bytes (0 when the arena has no colliders).
+    /// Stride of one collider slot in bytes (0 when the arena has no collider
+    /// slots at all: no bytes are reserved and the header publishes offset 0).
     pub collider_slot_stride: u32,
-    /// Stride of one command slot in bytes.
+    /// Stride of one command slot in bytes (required: always positive).
     pub cmd_slot_stride: u32,
-    /// Stride of one event slot in bytes (0 when the arena has no event ring).
+    /// Stride of one event slot in bytes (0 when the arena has no event ring: no
+    /// bytes are reserved and the header publishes offset 0).
     pub event_slot_stride: u32,
     /// Largest accepted body capacity.
     pub max_bodies: u32,
-    /// Largest accepted collider capacity.
+    /// Largest accepted collider capacity (0 when this arena flavour has no
+    /// collider slots, see [`ArenaSpec::has_force_regions`]).
     pub max_colliders: u32,
-    /// Largest accepted event capacity.
+    /// Largest accepted event capacity (0 when this arena has no event ring).
     pub max_events: u32,
     /// Largest accepted command capacity.
     pub max_commands: u32,
@@ -263,4 +285,32 @@ pub struct ArenaSpec {
     /// Header `flags` bit meaning "more than one mapping; use the segment
     /// accessors".
     pub flag_segmented: u32,
+}
+
+impl ArenaSpec {
+    /// Whether this arena publishes the rigid-body force-law diagnostics: the
+    /// force-report, integration-parameters and force-summary regions.
+    ///
+    /// Those three fixed regions are written by the collider/force flush loops,
+    /// so they belong to the payload of an arena that has colliders at all. An
+    /// arena flavour whose collider capacity cap and collider slot stride are
+    /// both 0 (`mps-cosmos`'s) cannot have a collider, has no force-law payload
+    /// and therefore reserves none of the three: they occupy no bytes and the
+    /// header publishes offset 0 for each of them, exactly like a slot array
+    /// whose capacity is 0.
+    pub const fn has_force_regions(&self) -> bool {
+        self.max_colliders != 0 && self.collider_slot_stride != 0
+    }
+
+    /// Whether the three **required** regions can be described at all: a header
+    /// of at least one byte, a positive body slot stride and a positive command
+    /// slot stride.
+    ///
+    /// The optional regions may be switched off by a zero capacity, but these
+    /// three may not: an arena whose required region has no stride is not a
+    /// legal layout, and creating it is refused (`None`) instead of laying out
+    /// slots whose stride the segment plan could not cut on.
+    pub const fn is_layout_describable(&self) -> bool {
+        self.header_size != 0 && self.body_slot_stride != 0 && self.cmd_slot_stride != 0
+    }
 }

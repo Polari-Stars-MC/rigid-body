@@ -7,6 +7,11 @@ edition.workspace = true
 crate-type = ["rlib"]
 
 [dependencies]
+# The shared-arena protocol (header wire format, SPSC command ring, segmented
+# layout, slot bookkeeping). `mps-cosmos` supplies only its own numbers
+# (`arena::SharedArena::new` -> `ArenaSpec`) and its own payload; it must never
+# depend on `mps-core`.
+mps-arena = { path = "../mps-arena" }
 mps-formula = { path = "../mps-formula" }
 rapier3d = { workspace = true }
 rayon = { workspace = true }

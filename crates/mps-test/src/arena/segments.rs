@@ -9,7 +9,11 @@
 
 #[cfg(test)]
 mod tests {
-    use mps_arena::header::{OFF_CMD_RING, OFF_CMD_SLOT_STRIDE, OFF_FLAGS};
+    use mps_arena::header::{
+        FORCE_REPORT_SLOT_SIZE, FORCE_REPORT_SLOTS, FORCE_SUMMARY_SIZE, INTEGRATION_PARAMS_SIZE,
+        OFF_CMD_RING, OFF_CMD_SLOT_STRIDE, OFF_COLLIDER_SLOTS, OFF_EVENT_RING, OFF_FLAGS,
+        OFF_FORCE_REPORT, OFF_FORCE_SUMMARY, OFF_INTEGRATION_PARAMS,
+    };
     use mps_arena::{Arena, ArenaSpec, LayoutSpec};
 
     /// The wire parameters `mps-core` supplies today.
@@ -38,6 +42,19 @@ mod tests {
     fn small_segments() -> ArenaSpec {
         let mut spec = spec();
         spec.segment_bytes = 4096;
+        spec
+    }
+
+    /// A payload that has **none** of the optional regions: no collider slots, no
+    /// event ring and — because the three fixed force-law regions follow the
+    /// collider side — no force report, integration params or force summary.
+    /// This is the shape `mps-cosmos` publishes.
+    fn minimal_spec() -> ArenaSpec {
+        let mut spec = spec();
+        spec.max_colliders = 0;
+        spec.collider_slot_stride = 0;
+        spec.max_events = 0;
+        spec.event_slot_stride = 0;
         spec
     }
 
@@ -228,5 +245,322 @@ mod tests {
         assert_eq!(arena.segment_body_capacity(1), 0);
         assert_eq!(arena.segment_handle_base(1), u32::MAX);
         assert_eq!(arena.segment_handle_capacity(1), 0);
+    }
+
+    // -----------------------------------------------------------------------
+    // Optional regions: a region with capacity 0 (and stride 0) does not exist
+    // -----------------------------------------------------------------------
+
+    /// "None" is expressed by capacity 0, not by a fake stride: a region the
+    /// arena does not have occupies **no bytes**, publishes **offset 0** in the
+    /// header, and nothing in the layout reserves space for it.
+    #[test]
+    fn a_zero_capacity_region_occupies_no_bytes_and_reports_offset_zero() {
+        let body_slots = 8 * spec().body_slot_stride as usize;
+        let handle_map = 8 * 8;
+        let ring = 8 * spec().cmd_slot_stride as usize;
+
+        // A payload with none of the optional regions at all.
+        let layout = LayoutSpec::new(minimal_spec(), 8, 0, 0, 8);
+        assert_eq!(layout.collider_slots_offset, 0, "no collider slots");
+        assert_eq!(layout.collider_slots_size, 0);
+        assert_eq!(layout.event_ring_offset, 0, "no event ring");
+        assert_eq!(layout.event_ring_size, 0);
+        assert_eq!(layout.force_report_offset, 0, "no force report");
+        assert_eq!(layout.integration_params_offset, 0, "no integration params");
+        assert_eq!(layout.force_summary_offset, 0, "no force summary");
+        assert_eq!(
+            layout.total,
+            spec().header_size as usize + body_slots + handle_map + ring,
+            "the layout is header + body slots + handle map + ring, nothing else"
+        );
+
+        // The arena (and therefore the header a host reads) agrees.
+        let arena = Arena::new(minimal_spec(), 8, 0, 0, 8).expect("arena creation failed");
+        assert_eq!(arena.size(), layout.total);
+        for offset in [
+            OFF_COLLIDER_SLOTS,
+            OFF_EVENT_RING,
+            OFF_FORCE_REPORT,
+            OFF_INTEGRATION_PARAMS,
+            OFF_FORCE_SUMMARY,
+        ] {
+            assert_eq!(
+                arena.header_u64(offset),
+                0,
+                "a region the arena does not have publishes offset 0 (header word {offset})"
+            );
+        }
+        // The required regions are still there and still in order.
+        assert_eq!(
+            arena.header_u64(OFF_CMD_RING) as usize,
+            spec().header_size as usize + body_slots + handle_map
+        );
+
+        // A collider-capable flavour asked for zero colliders reserves nothing
+        // for them either, and its force-law regions (which belong to the
+        // collider side) stay where they are.
+        let without_colliders = LayoutSpec::new(spec(), 8, 0, 0, 8);
+        assert_eq!(without_colliders.collider_slots_offset, 0);
+        assert_eq!(without_colliders.collider_slots_size, 0);
+        assert_eq!(without_colliders.event_ring_offset, 0);
+        assert!(without_colliders.force_report_offset > 0);
+        assert_eq!(
+            without_colliders.total,
+            spec().header_size as usize
+                + body_slots
+                + handle_map
+                + FORCE_REPORT_SLOTS * FORCE_REPORT_SLOT_SIZE
+                + INTEGRATION_PARAMS_SIZE
+                + FORCE_SUMMARY_SIZE
+                + ring
+        );
+    }
+
+    /// The event ring is optional: switching it off removes its bytes, leaves
+    /// every region before it (including the command ring) where it was, and
+    /// turns the pushes into counted drops instead of writes into a region that
+    /// does not exist.
+    #[test]
+    fn an_arena_without_an_event_ring_reserves_no_bytes_for_it() {
+        let events = 16u32;
+        let event_bytes = events as usize * spec().event_slot_stride as usize;
+        let with_ring = LayoutSpec::new(spec(), 8, 4, events, 8);
+        let without_ring = LayoutSpec::new(spec(), 8, 4, 0, 8);
+
+        assert_eq!(without_ring.event_ring_offset, 0);
+        assert_eq!(without_ring.event_ring_size, 0);
+        assert_eq!(with_ring.event_ring_size, event_bytes);
+        assert_eq!(
+            with_ring.total,
+            without_ring.total + event_bytes,
+            "the event ring adds exactly its own size"
+        );
+        assert_eq!(
+            with_ring.cmd_ring_offset, without_ring.cmd_ring_offset,
+            "the event ring sits after the command ring, so switching it off moves nothing"
+        );
+        assert_eq!(
+            with_ring.event_ring_offset,
+            without_ring.cmd_ring_offset + without_ring.cmd_ring_size,
+            "the ring starts right after the command ring when it exists"
+        );
+
+        let arena = Arena::new(spec(), 8, 4, 0, 8).expect("arena creation failed");
+        assert_eq!(arena.size(), without_ring.total);
+        assert_eq!(arena.header_u64(OFF_EVENT_RING), 0);
+        // No ring: an event is dropped and counted, exactly like a full ring.
+        arena.push_collision_event(true, 1, 2, false, false);
+        arena.push_contact_force_event(1, 2, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        assert_eq!(arena.dropped_events(), 2);
+        assert_eq!(arena.header_u32(mps_arena::header::OFF_EVENT_COUNT), 0);
+    }
+
+    /// Turning an optional region on adds exactly that region's size and shifts
+    /// only the regions that come after it — never the ones before.
+    #[test]
+    fn each_optional_region_adds_its_own_size_and_shifts_only_what_follows() {
+        let base = LayoutSpec::new(spec(), 8, 0, 0, 8);
+
+        // Collider slots sit between the body slots and the handle map, so they
+        // shift the handle map, the force-law regions, the command ring and the
+        // total — but not the body slots.
+        let colliders = 4u32;
+        let collider_bytes = colliders as usize * spec().collider_slot_stride as usize;
+        let with_colliders = LayoutSpec::new(spec(), 8, colliders, 0, 8);
+        assert_eq!(
+            with_colliders.collider_slots_offset, base.body_handle_map_offset,
+            "collider slots start where the handle map used to start"
+        );
+        assert_eq!(with_colliders.collider_slots_size, collider_bytes);
+        assert_eq!(
+            with_colliders.body_handle_map_offset,
+            base.body_handle_map_offset + collider_bytes
+        );
+        assert_eq!(
+            with_colliders.force_report_offset,
+            base.force_report_offset + collider_bytes
+        );
+        assert_eq!(
+            with_colliders.cmd_ring_offset,
+            base.cmd_ring_offset + collider_bytes
+        );
+        assert_eq!(with_colliders.total, base.total + collider_bytes);
+        assert_eq!(
+            with_colliders.body_slots_offset, base.body_slots_offset,
+            "the body slots do not move"
+        );
+
+        // The event ring sits after the command ring, so it shifts nothing but
+        // the total.
+        let events = 16u32;
+        let event_bytes = events as usize * spec().event_slot_stride as usize;
+        let with_events = LayoutSpec::new(spec(), 8, 0, events, 8);
+        assert_eq!(with_events.cmd_ring_offset, base.cmd_ring_offset);
+        assert_eq!(
+            with_events.event_ring_offset,
+            base.cmd_ring_offset + base.cmd_ring_size
+        );
+        assert_eq!(with_events.total, base.total + event_bytes);
+
+        // The three fixed force-law regions sit between the handle map and the
+        // command ring: 1 024 + 40 + 64 = 1 128 bytes in total. Switching them
+        // off (`minimal_spec`, the collider-less flavour) removes exactly that
+        // and pulls the command ring back by it.
+        let force_bytes = FORCE_REPORT_SLOTS * FORCE_REPORT_SLOT_SIZE
+            + INTEGRATION_PARAMS_SIZE
+            + FORCE_SUMMARY_SIZE;
+        assert_eq!(force_bytes, 1128, "the force-law diagnostics are 1 128 B");
+        let without_force = LayoutSpec::new(minimal_spec(), 8, 0, 0, 8);
+        assert_eq!(base.force_report_offset, without_force.cmd_ring_offset);
+        assert_eq!(
+            base.integration_params_offset,
+            base.force_report_offset + FORCE_REPORT_SLOTS * FORCE_REPORT_SLOT_SIZE
+        );
+        assert_eq!(
+            base.force_summary_offset,
+            base.integration_params_offset + INTEGRATION_PARAMS_SIZE
+        );
+        assert_eq!(
+            base.cmd_ring_offset,
+            without_force.cmd_ring_offset + force_bytes
+        );
+        assert_eq!(base.total, without_force.total + force_bytes);
+        assert_eq!(
+            base.body_handle_map_offset, without_force.body_handle_map_offset,
+            "the handle map does not move when the force regions appear after it"
+        );
+    }
+
+    /// `mps-core` asks for **every** region, so making the optional ones
+    /// skippable must not have moved a single byte of its layout: the offsets and
+    /// the total below are exactly the ones it published before (the
+    /// `rapier::shared_arena` mirror pins the same numbers from the other side,
+    /// through the arena that crate really allocates).
+    #[test]
+    fn the_core_layout_is_byte_identical_to_the_all_regions_layout() {
+        let (bodies, colliders, events, commands) = (16u32, 32u32, 64u32, 128u32);
+        let layout = LayoutSpec::new(spec(), bodies, colliders, events, commands);
+
+        let body_slots = bodies as usize * spec().body_slot_stride as usize;
+        let colliders_size = colliders as usize * spec().collider_slot_stride as usize;
+        let handle_map = bodies as usize * 8;
+        let force_report = FORCE_REPORT_SLOTS * FORCE_REPORT_SLOT_SIZE;
+        let ring = commands as usize * spec().cmd_slot_stride as usize;
+        let event_ring = events as usize * spec().event_slot_stride as usize;
+
+        assert_eq!(layout.body_slots_offset, 128);
+        assert_eq!(layout.collider_slots_offset, 128 + body_slots);
+        assert_eq!(
+            layout.body_handle_map_offset,
+            128 + body_slots + colliders_size
+        );
+        assert_eq!(
+            layout.force_report_offset,
+            128 + body_slots + colliders_size + handle_map
+        );
+        assert_eq!(
+            layout.integration_params_offset,
+            layout.force_report_offset + force_report
+        );
+        assert_eq!(
+            layout.force_summary_offset,
+            layout.integration_params_offset + INTEGRATION_PARAMS_SIZE
+        );
+        assert_eq!(
+            layout.cmd_ring_offset,
+            layout.force_summary_offset + FORCE_SUMMARY_SIZE
+        );
+        assert_eq!(layout.event_ring_offset, layout.cmd_ring_offset + ring);
+        assert_eq!(layout.event_ring_offset + event_ring, layout.total);
+
+        // The published numbers for 16 bodies / 32 colliders / 64 events / 128
+        // commands, unchanged: 17 768 bytes, the ring at 5 480.
+        assert_eq!(layout.cmd_ring_offset, 5480);
+        assert_eq!(layout.event_ring_offset, 13_672);
+        assert_eq!(layout.total, 17_768);
+
+        let arena =
+            Arena::new(spec(), bodies, colliders, events, commands).expect("arena creation failed");
+        assert_eq!(arena.size(), 17_768);
+        assert_eq!(arena.header_u64(OFF_CMD_RING) as usize, 5480);
+        assert_eq!(arena.header_u64(OFF_EVENT_RING) as usize, 13_672);
+        assert_eq!(
+            arena.header_u64(OFF_COLLIDER_SLOTS) as usize,
+            128 + body_slots
+        );
+        assert_eq!(arena.header_u64(OFF_FORCE_REPORT) as usize, 4352);
+        assert_eq!(arena.header_u64(OFF_INTEGRATION_PARAMS) as usize, 5376);
+        assert_eq!(arena.header_u64(OFF_FORCE_SUMMARY) as usize, 5416);
+    }
+
+    /// The three required regions (header, body slots, command ring) stay
+    /// contiguous with no gaps whatever the optional capacities are, and the
+    /// segment plan tiles exactly the size the creator allocates.
+    #[test]
+    fn the_required_regions_stay_contiguous_without_gaps() {
+        for (bodies, colliders, events, commands) in [
+            (8u32, 0u32, 0u32, 8u32),
+            (8, 4, 16, 8),
+            (1, 1, 1, 1),
+            (0, 0, 0, 0),
+        ] {
+            let layout = LayoutSpec::new(spec(), bodies, colliders, events, commands);
+            let mut cursor = 0usize;
+
+            // Header, then the body slots, then every region that exists, in the
+            // documented order, with each one starting exactly where the
+            // previous one ended.
+            assert_eq!(layout.body_slots_offset, spec().header_size as usize);
+            cursor += spec().header_size as usize;
+            // The body slots are required: their offset is published even when
+            // the arena has no body capacity, and they occupy `body_slots_size`.
+            cursor += layout.body_slots_size;
+            if layout.collider_slots_size > 0 {
+                assert_eq!(layout.collider_slots_offset, cursor);
+                cursor += layout.collider_slots_size;
+            } else {
+                assert_eq!(layout.collider_slots_offset, 0);
+            }
+            assert_eq!(layout.body_handle_map_offset, cursor);
+            cursor += layout.body_handle_map_size;
+            if layout.force_report_offset > 0 {
+                assert_eq!(layout.force_report_offset, cursor);
+                cursor += FORCE_REPORT_SLOTS * FORCE_REPORT_SLOT_SIZE;
+                assert_eq!(layout.integration_params_offset, cursor);
+                cursor += INTEGRATION_PARAMS_SIZE;
+                assert_eq!(layout.force_summary_offset, cursor);
+                cursor += FORCE_SUMMARY_SIZE;
+            } else {
+                assert_eq!(layout.integration_params_offset, 0);
+                assert_eq!(layout.force_summary_offset, 0);
+            }
+            assert_eq!(
+                layout.cmd_ring_offset, cursor,
+                "the command ring follows the regions before it with no gap"
+            );
+            cursor += layout.cmd_ring_size;
+            if layout.event_ring_size > 0 {
+                assert_eq!(layout.event_ring_offset, cursor);
+                cursor += layout.event_ring_size;
+            } else {
+                assert_eq!(layout.event_ring_offset, 0);
+            }
+            assert_eq!(cursor, layout.total, "every byte belongs to a region");
+
+            // The plan and the allocation agree with that arithmetic.
+            let plan =
+                Arena::segment_plan_with(&spec(), bodies, colliders, events, commands, 4096, 1024)
+                    .expect("plan");
+            let mut tiled = 0u64;
+            for descriptor in &plan {
+                assert_eq!(descriptor.logical_start, tiled);
+                tiled += descriptor.size;
+            }
+            assert_eq!(tiled as usize, layout.total);
+            let arena = Arena::new(spec(), bodies, colliders, events, commands)
+                .expect("arena creation failed");
+            assert_eq!(arena.size(), layout.total);
+        }
     }
 }

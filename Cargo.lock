@@ -3921,6 +3921,7 @@ name = "mps-cosmos"
 version = "0.1.4"
 dependencies = [
  "cbindgen",
+ "mps-arena",
  "mps-build-common",
  "mps-formula",
  "num-bigint",

@@ -20,6 +20,16 @@
 //! rest through the `segment_*` accessors, and [`Arena::segment_for_offset`]
 //! resolves a logical offset to `(segment, local offset)`.
 //!
+//! # Optional regions
+//!
+//! Only the header, the body slots and the command ring are required.  Every
+//! other region — collider slots, the event ring, the force report, the
+//! integration-parameters block, the force-summary block — exists only when the
+//! arena asks for it: a region whose capacity is 0 (and, for a slot array, whose
+//! stride is 0) is **not laid out at all**.  It contributes no bytes, its offset
+//! is 0, and it is absent from the region list below, so a zero stride never
+//! reaches the planner's cut arithmetic: the region is skipped, not divided by.
+//!
 //! # The one structural rule
 //!
 //! **A segment cut may never split an access unit.**  Cuts happen either at a
@@ -123,34 +133,38 @@ pub struct SegmentDescriptor {
 /// descriptor table and the tests cannot drift apart.  The per-arena numbers
 /// (header size, strides) come from the [`ArenaSpec`]; the capacities are the
 /// ones the arena is being created with.
+///
+/// An offset of 0 means "this region does not exist" (only the header itself
+/// legitimately starts at 0), and such a region also has size 0 and contributes
+/// no bytes to [`LayoutSpec::total`].
 pub struct LayoutSpec {
     /// The per-arena parameters this layout was computed from.
     pub spec: ArenaSpec,
-    /// Byte offset of the body-slot array.
+    /// Byte offset of the body-slot array (required region).
     pub body_slots_offset: usize,
     /// Length of the body-slot array in bytes.
     pub body_slots_size: usize,
-    /// Byte offset of the collider-slot array.
+    /// Byte offset of the collider-slot array (0 = the arena has none).
     pub collider_slots_offset: usize,
-    /// Length of the collider-slot array in bytes.
+    /// Length of the collider-slot array in bytes (0 when there is none).
     pub collider_slots_size: usize,
     /// Byte offset of the body handle map.
     pub body_handle_map_offset: usize,
     /// Length of the body handle map in bytes.
     pub body_handle_map_size: usize,
-    /// Byte offset of the per-force-type report region.
+    /// Byte offset of the per-force-type report region (0 = absent).
     pub force_report_offset: usize,
-    /// Byte offset of the integration-params region.
+    /// Byte offset of the integration-params region (0 = absent).
     pub integration_params_offset: usize,
-    /// Byte offset of the force-summary region.
+    /// Byte offset of the force-summary region (0 = absent).
     pub force_summary_offset: usize,
-    /// Byte offset of the command ring.
+    /// Byte offset of the command ring (required region).
     pub cmd_ring_offset: usize,
     /// Length of the command ring in bytes.
     pub cmd_ring_size: usize,
-    /// Byte offset of the event ring.
+    /// Byte offset of the event ring (0 = the arena has none).
     pub event_ring_offset: usize,
-    /// Length of the event ring in bytes.
+    /// Length of the event ring in bytes (0 when there is none).
     pub event_ring_size: usize,
     /// Total logical size of the arena in bytes.
     pub total: usize,
@@ -161,6 +175,12 @@ impl LayoutSpec {
     ///
     /// Pure arithmetic: the spec's capacity caps are checked before this is
     /// called, so every product stays far inside `usize` on a 64-bit target.
+    ///
+    /// The order is fixed — header, body slots, collider slots, handle map,
+    /// force report, integration params, force summary, command ring, event ring
+    /// — and a region that does not exist is simply left out of that sequence,
+    /// so the regions around it close up instead of leaving a gap of zero-byte
+    /// slots behind.
     pub fn new(
         spec: ArenaSpec,
         max_bodies: u32,
@@ -172,19 +192,41 @@ impl LayoutSpec {
         let body_slots_size = max_bodies as usize * spec.body_slot_stride as usize;
         let collider_slots_size = max_colliders as usize * spec.collider_slot_stride as usize;
         let body_handle_map_size = max_bodies as usize * HANDLE_ENTRY_BYTES;
-        let force_report_size = FORCE_REPORT_SLOTS * FORCE_REPORT_SLOT_SIZE;
         let cmd_ring_size = max_commands as usize * spec.cmd_slot_stride as usize;
         let event_ring_size = max_events as usize * spec.event_slot_stride as usize;
 
+        // Required regions, laid out back to back from offset 0.  Their offsets
+        // are always published, even when one of them holds nothing (an arena
+        // created with no body capacity still has a body-slot region, of zero
+        // bytes, right after the header).
         let body_slots_offset = header_size;
-        let collider_slots_offset = body_slots_offset + body_slots_size;
-        let body_handle_map_offset = collider_slots_offset + collider_slots_size;
-        let force_report_offset = body_handle_map_offset + body_handle_map_size;
-        let integration_params_offset = force_report_offset + force_report_size;
-        let force_summary_offset = integration_params_offset + INTEGRATION_PARAMS_SIZE;
-        let cmd_ring_offset = force_summary_offset + FORCE_SUMMARY_SIZE;
-        let event_ring_offset = cmd_ring_offset + cmd_ring_size;
-        let total = event_ring_offset + event_ring_size;
+        let mut cursor = body_slots_offset + body_slots_size;
+
+        // Optional regions: present only when they occupy bytes.  A region that
+        // does not exist reports offset 0 and consumes no layout space.
+        let collider_slots_offset = take_region(&mut cursor, collider_slots_size);
+
+        let body_handle_map_offset = cursor;
+        cursor += body_handle_map_size;
+
+        // The three fixed force-law regions sit between the handle map and the
+        // command ring, and only an arena with a collider side publishes them.
+        let (force_report_offset, integration_params_offset, force_summary_offset) =
+            if spec.has_force_regions() {
+                let force_report =
+                    take_region(&mut cursor, FORCE_REPORT_SLOTS * FORCE_REPORT_SLOT_SIZE);
+                let integration = take_region(&mut cursor, INTEGRATION_PARAMS_SIZE);
+                let summary = take_region(&mut cursor, FORCE_SUMMARY_SIZE);
+                (force_report, integration, summary)
+            } else {
+                (0, 0, 0)
+            };
+
+        let cmd_ring_offset = cursor;
+        cursor += cmd_ring_size;
+
+        let event_ring_offset = take_region(&mut cursor, event_ring_size);
+        let total = cursor;
 
         Self {
             spec,
@@ -206,57 +248,98 @@ impl LayoutSpec {
     }
 
     /// The access-unit-aligned region list the segment plan is cut against.
-    fn regions(&self) -> [Region; 9] {
-        [
-            // The header mixes u32 and u64 fields, all 8-byte aligned: an
-            // 8-byte access unit is the smallest thing that may never be split.
-            Region {
-                offset: 0,
-                len: self.spec.header_size as usize,
-                stride: 8,
-            },
-            Region {
-                offset: self.body_slots_offset,
-                len: self.body_slots_size,
-                stride: self.spec.body_slot_stride as usize,
-            },
-            Region {
-                offset: self.collider_slots_offset,
-                len: self.collider_slots_size,
-                stride: self.spec.collider_slot_stride as usize,
-            },
-            Region {
-                offset: self.body_handle_map_offset,
-                len: self.body_handle_map_size,
-                stride: HANDLE_ENTRY_BYTES,
-            },
-            Region {
-                offset: self.force_report_offset,
-                len: FORCE_REPORT_SLOTS * FORCE_REPORT_SLOT_SIZE,
-                stride: FORCE_REPORT_SLOT_SIZE,
-            },
-            Region {
-                offset: self.integration_params_offset,
-                len: INTEGRATION_PARAMS_SIZE,
-                stride: INTEGRATION_PARAMS_SIZE,
-            },
-            Region {
-                offset: self.force_summary_offset,
-                len: FORCE_SUMMARY_SIZE,
-                stride: FORCE_SUMMARY_SIZE,
-            },
-            Region {
-                offset: self.cmd_ring_offset,
-                len: self.cmd_ring_size,
-                stride: self.spec.cmd_slot_stride as usize,
-            },
-            Region {
-                offset: self.event_ring_offset,
-                len: self.event_ring_size,
-                stride: self.spec.event_slot_stride as usize,
-            },
-        ]
+    ///
+    /// Only regions that occupy bytes are listed.  A region that does not exist
+    /// is skipped here rather than given a zero stride, so the planner never
+    /// divides by the stride of a region the arena does not have, and the cuts
+    /// stay on the boundaries of the regions that do exist.
+    fn regions(&self) -> Vec<Region> {
+        let mut regions = Vec::with_capacity(9);
+        // The header mixes u32 and u64 fields, all 8-byte aligned: an 8-byte
+        // access unit is the smallest thing that may never be split.
+        push_region(&mut regions, 0, self.spec.header_size as usize, 8);
+        push_region(
+            &mut regions,
+            self.body_slots_offset,
+            self.body_slots_size,
+            self.spec.body_slot_stride as usize,
+        );
+        push_region(
+            &mut regions,
+            self.collider_slots_offset,
+            self.collider_slots_size,
+            self.spec.collider_slot_stride as usize,
+        );
+        push_region(
+            &mut regions,
+            self.body_handle_map_offset,
+            self.body_handle_map_size,
+            HANDLE_ENTRY_BYTES,
+        );
+        if self.spec.has_force_regions() {
+            push_region(
+                &mut regions,
+                self.force_report_offset,
+                FORCE_REPORT_SLOTS * FORCE_REPORT_SLOT_SIZE,
+                FORCE_REPORT_SLOT_SIZE,
+            );
+            push_region(
+                &mut regions,
+                self.integration_params_offset,
+                INTEGRATION_PARAMS_SIZE,
+                INTEGRATION_PARAMS_SIZE,
+            );
+            push_region(
+                &mut regions,
+                self.force_summary_offset,
+                FORCE_SUMMARY_SIZE,
+                FORCE_SUMMARY_SIZE,
+            );
+        }
+        push_region(
+            &mut regions,
+            self.cmd_ring_offset,
+            self.cmd_ring_size,
+            self.spec.cmd_slot_stride as usize,
+        );
+        push_region(
+            &mut regions,
+            self.event_ring_offset,
+            self.event_ring_size,
+            self.spec.event_slot_stride as usize,
+        );
+        regions
     }
+}
+
+/// Add one region to the running layout cursor and report where it landed.
+///
+/// A region that occupies no bytes does not exist: it gets offset 0 and the
+/// cursor does not move, so the next region starts where this one would have.
+fn take_region(cursor: &mut usize, len: usize) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    let offset = *cursor;
+    *cursor += len;
+    offset
+}
+
+/// Push one region onto the plan's region list, unless it occupies no bytes.
+///
+/// The skip is what keeps a zero stride out of [`SegmentPlan::plan`]: a region
+/// the arena does not have has no access unit to align a cut to, so it must not
+/// appear in the list at all.
+fn push_region(regions: &mut Vec<Region>, offset: usize, len: usize, stride: usize) {
+    if len == 0 {
+        return;
+    }
+    debug_assert!(stride > 0, "a region that occupies bytes has a stride");
+    regions.push(Region {
+        offset,
+        len,
+        stride,
+    });
 }
 
 /// The segmentation plan: where each segment starts inside the logical arena.
@@ -270,6 +353,11 @@ struct SegmentPlan {
 
 impl SegmentPlan {
     /// Build the plan for a contiguous, ordered region list.
+    ///
+    /// The list never contains a region that occupies no bytes (see
+    /// [`LayoutSpec::regions`]): an arena that does not have a region does not
+    /// get a stride for it either, so the access-unit arithmetic below only ever
+    /// sees regions that exist.
     ///
     /// Returns `None` when the plan would need more than `max_segments`
     /// segments (the caller reports that as a rejected request), or when a
@@ -405,7 +493,8 @@ pub(crate) fn descriptors(
     segment_bytes: usize,
     max_segments: usize,
 ) -> Option<Vec<SegmentDescriptor>> {
-    let plan = SegmentPlan::plan(&layout.regions(), segment_bytes, max_segments)?;
+    let regions = layout.regions();
+    let plan = SegmentPlan::plan(&regions, segment_bytes, max_segments)?;
     let body_stride = layout.spec.body_slot_stride as usize;
     let mut out = Vec::with_capacity(plan.count());
     for index in 0..plan.count() {
@@ -442,7 +531,8 @@ pub(crate) fn allocate(
     segment_bytes: usize,
     max_segments: usize,
 ) -> Option<Vec<Segment>> {
-    let plan = SegmentPlan::plan(&layout.regions(), segment_bytes, max_segments)?;
+    let regions = layout.regions();
+    let plan = SegmentPlan::plan(&regions, segment_bytes, max_segments)?;
     let mut segments: Vec<Segment> = Vec::with_capacity(plan.count());
     for index in 0..plan.count() {
         let len = plan.len(index);

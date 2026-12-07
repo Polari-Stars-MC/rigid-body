@@ -1,9 +1,11 @@
 //! Command-protocol parity between the two shared arenas.
 //!
-//! `mps-cosmos` must not depend on `mps-core` (strict one-way dependency), and
-//! `mps-formula` must not carry an arena protocol, so the command table exists
-//! twice: once in `mps-core`'s `shared_arena::layout`, once in `mps-cosmos`'s
-//! `arena`. This module is the guard that keeps the two definitions identical.
+//! The command table has exactly one definition: `mps-arena`'s. `mps-core` and
+//! `mps-cosmos` each *re-export* it (they may not depend on each other, but both
+//! depend on the shared crate), so there are no two copies of the protocol to
+//! keep in step any more — what is left to guard is the numbers each crate
+//! *publishes* to its own C header, which `mps-cosmos` still restates in a
+//! private `c_abi` module because cbindgen cannot follow a re-export.
 //!
 //! The reason it has to be a guard and not just documentation: the same host
 //! writer is supposed to drive either arena. Two numberings that drift apart do

@@ -890,7 +890,87 @@ third copy was about to be written for a `sun.misc.Unsafe` accessor.
       hole / tail-reclaim rule and a header round trip.
 - [x] a606 CI: `-p mps-arena` joins the `core` job's package list, so fmt,
       clippy and doc tests cover it without a new workflow.
-- [ ] a607 follow-up round: `mps-cosmos` drops its copy of the ring, the command
-      table and the segment plan and depends on `mps-arena` with its own
-      `ArenaSpec`. The cross-crate parity guard stays until then.
+- [x] a607 `mps-cosmos`'s arena is an adapter too: `cosmos::arena::SharedArena`
+      is now a newtype over `mps_arena::Arena` with `Deref`, so the header, the
+      SPSC command ring, the command table, the rejection counters and the whole
+      segmented plan (region list, cut rule, descriptor table, allocation,
+      `segment_*` accessors) are the shared crate's. **Shared now:** those five
+      pieces plus the "push, drain a batch, reset the index" ring contract and
+      the tail-reclaim rule (`finish_body_flush`). **Still cosmos-owned:** the
+      `ArenaSpec` numbers ("COSMAREN" magic, layout version 4, 128-byte header,
+      256-byte body slot, 1 GiB x 1024 segments, the capacity caps,
+      `flag_segmented`); the body-slot payload that names a place - the
+      big-endian two's-complement sector and universe-domain index blocks, their
+      `edge_exp` sentinels, and the seqlock writer that has to cover the whole
+      256-byte record in one window; and the two flush loops that read
+      `RigidBodySet` and the frame graph (`ChunkRef`). The command table and the
+      quaternion tolerance stay *declared* in a private `c_abi` module - cbindgen
+      does not follow a re-export out of another crate - with every published
+      number pinned to `mps-arena`'s canonical value by a compile-time
+      assertion, the shape `mps-core`'s adapter already uses. `include/cosmos.h`
+      is byte-identical and no `cosmos_*arena*` entry changed; `world.rs` and
+      `ffi.rs` needed no call-site edit (`Deref` covers them, and only
+      `drain_commands` keeps an inherent wrapper so a ring overrun still lands in
+      the rejected-command counter). `mps-test`'s cross-crate parity guard passes
+      unchanged. Two layout facts a reader should know: the logical layout now
+      also reserves the protocol's three fixed regions (force report 1 024 B,
+      integration params 40 B, force summary 64 B) between the handle map and the
+      command ring, so the command-ring offset moves and `size()` grows by
+      1 128 B - hosts read both from the header and from the arena-size entry,
+      the header now also carries the offsets of the two regions this arena
+      leaves empty (collider slots, event ring), and the published layout
+      version stays 4 because `cosmos.h` may not change; and the two slot
+      regions cosmos does not have (colliders, events) still need a positive
+      stride, because `mps-arena`'s segment planner divides by it, so they
+      publish the command-slot stride at capacity 0. Two mirror tests
+      in `cosmos/arena.rs` were rewritten to state those invariants
+      layout-agnostically (the ring is the last region; the segment plan tiles
+      the size the creator allocates) instead of hard-coding the old offsets.
 
+
+- [x] a608 optional regions are genuinely optional (supersedes the two layout
+      workarounds a607 had to use). `mps-arena`'s `ArenaSpec` documented "0 =
+      that region does not exist" while the planner unconditionally reserved the
+      force report (1 024 B), the integration params (40 B) and the force summary
+      (64 B) - 1 128 B - and `debug_assert`ed a positive stride plus a modulo, so
+      a payload without collider slots or without an event ring could not say
+      "none": it had to publish a fake stride (64) at capacity 0. Fixed: only the
+      header, the body slots and the command ring are required; collider slots,
+      the event ring, the force report, the integration params and the force
+      summary are laid out **only when the arena asks for them**. A region with
+      capacity 0 (and, for a slot array, stride 0) reserves no bytes, publishes
+      offset 0 in the header, and is left out of the region list altogether, so
+      no zero stride ever reaches the plan's cut arithmetic (the region is
+      skipped, not divided by). Touched: `LayoutSpec::new` / `LayoutSpec::regions`
+      (new `take_region` / `push_region` helpers), the header writers for the two
+      fixed blocks (inert at offset 0), the collider writers and the event pushes
+      (`has_collider_slots` / `has_event_ring` turn them into no-ops / counted
+      drops instead of writes into the header at offset 0), `Arena::new` and
+      `segment_plan_with` (refuse a spec whose *required* regions have no stride,
+      `ArenaSpec::is_layout_describable`), and
+      `ArenaSpec::has_force_regions` - the three fixed force-law regions belong
+      to the collider side, so an arena flavour that cannot have a collider
+      (capacity cap and stride both 0) publishes none of them. `mps-core` asks
+      for every region, so its layout is byte-identical: 16/32/64/128 bodies,
+      colliders, events, commands still give collider slots @1664, handle map
+      @4224, force report @4352, integration params @5376, force summary @5416,
+      command ring @5480, event ring @13672 and `size()` = 17 768 B (pinned by
+      `the_core_layout_is_byte_identical_to_the_all_regions_layout`). `mps-cosmos`
+      now expresses the five absent regions by capacity 0 / stride 0 instead of
+      the fake command-slot stride, so its layout returned to the pre-migration
+      one: header + body slots + handle map + command ring, `cmd_ring_offset`
+      back to 2 240 and `size()` back to 2 752 B for 8 bodies / 8 commands, with
+      the collider-slots, event-ring and force-region header words all 0 again
+      (mirror test `the_absent_regions_publish_offset_zero`, plus the restored
+      exact pin in `arena_ring_base_follows_body_slots_contiguously`). Two stale
+      doc comments corrected: the `c_abi` mirror block in `cosmos/src/arena.rs`
+      and the module doc of `cosmos/arena_protocol_parity.rs` both still claimed
+      the command table exists twice because the crates cannot share a
+      definition - both read `mps-arena`'s one definition now (the `c_abi` copy is
+      a cbindgen-visible declaration only). `cosmos.h` changed in those comment
+      lines only. New mirror tests in `arena/segments.rs`: offset 0 + no bytes at
+      capacity 0, the event ring adding exactly its own size, each optional
+      region adding its own size and shifting only what follows, the required
+      regions staying contiguous with no gaps, and the `mps-core` layout pin
+      above. Metrics: `TEST_COUNT` 2 227 -> 2 233 (six new tests); `metrics.rs`
+      itself is untouched, so `dump-metrics` still has to run before the commit.

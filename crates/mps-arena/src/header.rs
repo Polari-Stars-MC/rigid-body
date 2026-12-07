@@ -39,6 +39,10 @@
 //!
 //! Region offsets are written into the header when the arena is created; a host
 //! must read them from the header instead of recomputing them from capacities.
+//! An offset of **0** means the arena does not have that region at all (it
+//! occupies no bytes): that is how an arena with no collider slots, no event
+//! ring and no force-law diagnostics says "none" — see
+//! [`crate::layout::ArenaSpec`] and [`crate::segments::LayoutSpec`].
 //!
 //! # Why the offsets are constants and the strides are not
 //!
@@ -222,6 +226,10 @@ impl Arena {
     // -----------------------------------------------------------------------
 
     /// Flush integration parameters into the integration_params region.
+    ///
+    /// An arena that does not publish the region (offset 0, see
+    /// [`crate::layout::ArenaSpec::has_force_regions`]) drops the write instead
+    /// of storing into the header at offset 0.
     pub fn write_integration_params(
         &self,
         dt: f64,
@@ -230,6 +238,9 @@ impl Arena {
         gravity: [f64; 3],
     ) {
         let base = self.integration_params_offset;
+        if base == 0 {
+            return;
+        }
         unsafe {
             (&*(self.at(base) as *const AtomicU64)).store(dt.to_bits(), Ordering::Relaxed);
             (&*(self.at(base + 8) as *const AtomicU32)).store(solver_iterations, Ordering::Relaxed);
@@ -244,6 +255,9 @@ impl Arena {
     }
 
     /// Flush the aggregate force summary into the force_summary region.
+    ///
+    /// Same rule as [`Arena::write_integration_params`]: an arena without the
+    /// region (offset 0) drops the write.
     pub fn write_force_summary(
         &self,
         max_reynolds: f64,
@@ -253,6 +267,9 @@ impl Arena {
         ext_force_body_count: u32,
     ) {
         let base = self.force_summary_offset;
+        if base == 0 {
+            return;
+        }
         unsafe {
             (&*(self.at(base) as *const AtomicU64))
                 .store(max_reynolds.to_bits(), Ordering::Relaxed);

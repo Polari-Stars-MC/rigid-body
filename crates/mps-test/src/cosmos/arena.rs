@@ -111,8 +111,20 @@ fn cosmos_arena_segment_cuts_never_split_an_access_unit() {
 
     let body_offset = MPS_COSMOS_HEADER_SIZE as u64;
     let handle_offset = body_offset + bodies as u64 * MPS_COSMOS_BODY_SLOT_STRIDE as u64;
+    // The plan has to tile exactly the arena the creator allocates for the same
+    // capacities. This arena has no optional regions at all (no collider slots,
+    // no event ring, no force report / integration params / force summary), so
+    // its layout is header + body slots + body handle map + command ring and
+    // nothing else — the same layout it allocated before the protocol moved into
+    // `mps-arena`.
+    let arena = SharedArena::new(bodies, commands).expect("arena alloc");
     let expected_total =
         handle_offset + bodies as u64 * 8 + commands as u64 * MPS_COSMOS_CMD_SLOT_STRIDE as u64;
+    assert_eq!(
+        arena.size() as u64,
+        expected_total,
+        "an arena with no optional regions allocates no bytes for them",
+    );
 
     let mut cursor = 0u64;
     let mut bodies_seen = 0u32;
@@ -259,15 +271,82 @@ fn cosmos_small_arena_reports_one_segment() {
 
 #[test]
 fn arena_ring_base_follows_body_slots_contiguously() {
-    // Build an arena and check that the command ring base = end of body_slots + body_handle_map (8B/body).
+    // The command ring follows the body slots and the body handle map (8 B per
+    // body) directly: this arena has none of the optional regions, so nothing
+    // sits between them. The pinned numbers below are the pre-`mps-arena` ones,
+    // which is the point — reserving an optional region would move the ring.
     let arena = mps_cosmos::arena::SharedArena::new(8, 8).expect("arena alloc");
     let addr = arena.address();
+    let after_handle_map =
+        MPS_COSMOS_HEADER_SIZE + 8 * MPS_COSMOS_BODY_SLOT_STRIDE as usize + 8 * 8;
     unsafe {
         let base = addr as *const u8;
         let cmd_ring_base = (base.add(OFF_CMD_RING) as *const u64).read_unaligned() as usize;
-        let expected = MPS_COSMOS_HEADER_SIZE + 8 * MPS_COSMOS_BODY_SLOT_STRIDE as usize + 8 * 8;
-        assert_eq!(cmd_ring_base, expected, "cmd ring base offset");
+        assert_eq!(
+            cmd_ring_base, after_handle_map,
+            "the command ring starts right after the body slots and the handle map",
+        );
+        assert_eq!(
+            cmd_ring_base + 8 * MPS_COSMOS_CMD_SLOT_STRIDE as usize,
+            arena.size(),
+            "the command ring is the last region of the layout",
+        );
     }
+    // The layout is exactly header + body slots + handle map + command ring:
+    // 128 + 8 x 256 + 8 x 8 + 8 x 64 = 2 752 bytes, the size this arena
+    // allocated before the protocol moved into `mps-arena`.
+    assert_eq!(arena.size(), 2752);
+}
+
+/// The five optional regions this arena does not have are absent, not empty: the
+/// header publishes offset 0 for each of them (a host reads 0 as "this arena has
+/// no such region"), and none of them contributes a byte to `size()`.
+#[test]
+fn the_absent_regions_publish_offset_zero() {
+    use mps_arena::header::{
+        OFF_BODY_HANDLE_MAP, OFF_COLLIDER_SLOTS, OFF_EVENT_RING, OFF_FORCE_REPORT,
+        OFF_FORCE_SUMMARY, OFF_INTEGRATION_PARAMS,
+    };
+
+    let arena = SharedArena::new(16, 4).expect("arena alloc");
+    let header = |offset: usize| -> usize { arena.header_u64(offset) as usize };
+
+    // What this arena does have: the body slots (right after the header), the
+    // handle map and the command ring, laid out back to back with no gaps.
+    assert_eq!(
+        header(OFF_BODY_HANDLE_MAP),
+        MPS_COSMOS_HEADER_SIZE + 16 * 256
+    );
+    assert_eq!(
+        header(OFF_CMD_RING),
+        MPS_COSMOS_HEADER_SIZE + 16 * 256 + 16 * 8
+    );
+
+    // What it does not: collider slots, the event ring and the three fixed
+    // force-law regions. All five are capacity 0, so they occupy no bytes and
+    // report offset 0.
+    assert_eq!(header(OFF_COLLIDER_SLOTS), 0, "no collider slots");
+    assert_eq!(header(OFF_EVENT_RING), 0, "no event ring");
+    assert_eq!(header(OFF_FORCE_REPORT), 0, "no force report");
+    assert_eq!(header(OFF_INTEGRATION_PARAMS), 0, "no integration params");
+    assert_eq!(header(OFF_FORCE_SUMMARY), 0, "no force summary");
+    assert_eq!(
+        arena.size(),
+        MPS_COSMOS_HEADER_SIZE + 16 * 256 + 16 * 8 + 4 * MPS_COSMOS_CMD_SLOT_STRIDE as usize,
+        "only the body slots, the handle map and the command ring take space",
+    );
+
+    // The writers for those regions are inert rather than writing into the
+    // header at offset 0 (the arena has no force-law payload and no colliders).
+    let magic_before = arena.header_u64(0);
+    arena.write_integration_params(1.0 / 60.0, 4, 2, [0.0, -9.81, 0.0]);
+    arena.write_force_summary(1.5, [1.0, 2.0, 3.0], [4.0, 5.0, 6.0], 1, 1);
+    arena.write_force_contribution(0, [1.0, 2.0, 3.0], 1, 1);
+    arena.finish_force_report(1);
+    arena.flush_collider(0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0);
+    arena.clear_collider_slot(0);
+    assert_eq!(arena.header_u64(0), magic_before, "the header is untouched");
+    assert_eq!(arena.header_u32(mps_arena::header::OFF_FORCE_LAW_COUNT), 0);
 }
 
 /// P2 (2026-09 multithreading adaptation) -- the parallel branch of `flush_all_bodies` (>= 512 bodies) matches the serial

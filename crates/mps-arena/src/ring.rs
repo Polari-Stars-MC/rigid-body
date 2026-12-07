@@ -33,8 +33,14 @@
 //!
 //! The engine is the sole producer here, the host the consumer.  A full ring is
 //! a throughput signal, not a failed step: the event is dropped and counted in
-//! [`Arena::dropped_events`] instead of reporting an error, because a successful
-//! step must not leave a stale `ERR_CAPACITY` behind.
+//! [`Arena::dropped_events`](crate::Arena::dropped_events) instead of reporting
+//! an error, because a successful step must not leave a stale `ERR_CAPACITY`
+//! behind.
+//!
+//! The ring is optional: an arena with an event capacity of 0 (or a zero event
+//! slot stride in its [`ArenaSpec`](crate::ArenaSpec)) has no event region at
+//! all, and an event pushed into it is dropped and counted by the same rule —
+//! there is no index to wrap and no slot to write.
 
 use std::sync::atomic::Ordering;
 
@@ -148,6 +154,7 @@ impl Arena {
     // Event ring (the engine writes, the host reads)
     // -----------------------------------------------------------------------
 
+    /// Pointer to event slot `index` (only called when the ring exists).
     fn event_slot_ptr(&self, index: u32) -> *mut u8 {
         let wrapped = index % self.max_events;
         self.at(self.event_ring_offset + wrapped as usize * self.spec.event_slot_stride as usize)
@@ -167,6 +174,13 @@ impl Arena {
         sensor: bool,
         removed: bool,
     ) {
+        if !self.has_event_ring() {
+            // No event ring at all (`mps-cosmos` has none): there is no slot to
+            // wrap an index into, so the event is dropped and counted instead of
+            // addressing a region that does not exist.
+            self.dropped_events.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
         let write = self.event_write.load(Ordering::Relaxed);
         let read = self.event_read.load(Ordering::Acquire);
 
@@ -218,6 +232,12 @@ impl Arena {
         max_force_y: f64,
         _max_force_z: f64,
     ) {
+        if !self.has_event_ring() {
+            // Same rule as `push_collision_event`: without a ring the event is
+            // dropped and counted, never written into a nonexistent region.
+            self.dropped_events.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
         let write = self.event_write.load(Ordering::Relaxed);
         let read = self.event_read.load(Ordering::Acquire);
 

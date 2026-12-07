@@ -696,10 +696,13 @@
 /**
  * Command types understood by the cosmos arena command ring.
  *
- * This is mps-core's [`mps_core::rapier::shared_arena::CommandType`] numbering,
- * command for command — the two crates cannot share a definition (`mps-cosmos`
- * must not depend on `mps-core`), so `mps-test`'s `arena_protocol_parity` guard
- * pins every discriminant, the slot stride and the field offsets instead.
+ * The numbering is [`mps_arena::CommandType`]'s — the one shared definition
+ * both `mps-core` and `mps-cosmos` re-export, so the two crates do not keep
+ * one copy each any more. This enum is only a *declaration* of that table
+ * for cbindgen, which cannot follow a re-export out of another crate; the
+ * assertions at the end of this module pin every discriminant, the slot
+ * stride and the field offsets to the shared values, and `mps-test`'s
+ * `arena_protocol_parity` guard re-checks them at run time.
  */
 enum CommandType
 #if defined(__cplusplus) || __STDC_VERSION__ >= 202311L

@@ -21,6 +21,14 @@
 //! `gen_before == gen_after && even` means "consistent".  A cleared slot has
 //! generation 0.
 //!
+//! # Optional regions
+//!
+//! Collider slots, the body handle map and the force report are optional: an
+//! arena that has none of them publishes offset 0 for the region and reserves no
+//! bytes for it (see [`crate::segments::LayoutSpec`]).  The writers below are
+//! inert in that case — they return instead of writing into the header at offset
+//! 0 — so a payload crate never has to ask whether a region exists.
+//!
 //! # Body slot layout
 //!
 //! ```text
@@ -255,7 +263,7 @@ impl Arena {
         collision_groups_memberships: u32,
         collision_groups_filter: u32,
     ) {
-        if index >= self.max_colliders {
+        if !self.has_collider_slots() || index >= self.max_colliders {
             return;
         }
         let slot = self.collider_slot_ptr(index);
@@ -284,7 +292,7 @@ impl Arena {
 
     /// Mark a collider slot as empty.
     pub fn clear_collider_slot(&self, index: u32) {
-        if index >= self.max_colliders {
+        if !self.has_collider_slots() || index >= self.max_colliders {
             return;
         }
         let slot = self.collider_slot_ptr(index);

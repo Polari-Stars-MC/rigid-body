@@ -38,9 +38,9 @@
 //! # Dependency direction
 //!
 //! This crate depends on nothing in the workspace: pure `std` plus atomics, the
-//! same rule `mps-gpu-abi` follows. `mps-core` depends on it; `mps-cosmos` will
-//! in the next round; and a crate that only needs to *describe* or *drive* an
-//! arena can depend on it without linking a physics engine.
+//! same rule `mps-gpu-abi` follows. `mps-core` and `mps-cosmos` both depend on
+//! it; and a crate that only needs to *describe* or *drive* an arena can depend
+//! on it without linking a physics engine.
 //!
 //! # Per-crate numbers
 //!
@@ -84,7 +84,9 @@ use segments::{Segment, descriptors};
 /// The header is at offset 0, followed by the body slots, the collider slots,
 /// the handle map, the force-report regions and finally the command and event
 /// rings. Every offset is published in the header, so a host reads them instead
-/// of recomputing the layout from capacities.
+/// of recomputing the layout from capacities. A region the arena does not have
+/// (no collider slots, no event ring, no force-law diagnostics) occupies no
+/// bytes and reports offset 0, which is how a host tells "absent" from "empty".
 ///
 /// # Safety
 ///
@@ -110,19 +112,21 @@ pub struct Arena {
     pub(crate) size: usize,
     /// Offset of the body slots from the arena base
     pub(crate) body_slots_offset: usize,
-    /// Offset of the collider slots from the arena base
+    /// Offset of the collider slots from the arena base (0 = the arena has no
+    /// collider slots)
     pub(crate) collider_slots_offset: usize,
     /// Offset of the body handle map from the arena base (0 = disabled)
     pub(crate) body_handle_map_offset: usize,
-    /// Offset of the force report from the arena base (0 = disabled)
+    /// Offset of the force report from the arena base (0 = absent)
     pub(crate) force_report_offset: usize,
-    /// Offset of the integration params region from the arena base
+    /// Offset of the integration params region from the arena base (0 = absent)
     pub(crate) integration_params_offset: usize,
-    /// Offset of the force summary region from the arena base
+    /// Offset of the force summary region from the arena base (0 = absent)
     pub(crate) force_summary_offset: usize,
     /// Offset of the command ring from the arena base
     pub(crate) cmd_ring_offset: usize,
-    /// Offset of the event ring from the arena base
+    /// Offset of the event ring from the arena base (0 = the arena has no event
+    /// ring)
     pub(crate) event_ring_offset: usize,
     /// Max bodies
     pub(crate) max_bodies: u32,
@@ -158,9 +162,12 @@ unsafe impl Sync for Arena {}
 impl Arena {
     /// Create a new arena with the given capacities.
     ///
-    /// Returns `None` when a capacity exceeds the spec's cap, the total size
-    /// exceeds [`ArenaSpec::max_total_bytes`], the plan would need more than
-    /// [`ArenaSpec::max_segments`] segments, or the allocation fails.
+    /// Returns `None` when the spec's required regions are not describable (a
+    /// zero header size, body slot stride or command slot stride — see
+    /// [`ArenaSpec::is_layout_describable`]), when a capacity exceeds the spec's
+    /// cap, the total size exceeds [`ArenaSpec::max_total_bytes`], the plan would
+    /// need more than [`ArenaSpec::max_segments`] segments, or the allocation
+    /// fails.
     pub fn new(
         spec: ArenaSpec,
         max_bodies: u32,
@@ -168,6 +175,9 @@ impl Arena {
         max_events: u32,
         max_commands: u32,
     ) -> Option<Self> {
+        if !spec.is_layout_describable() {
+            return None;
+        }
         if max_bodies > spec.max_bodies
             || max_colliders > spec.max_colliders
             || max_events > spec.max_events
@@ -262,7 +272,8 @@ impl Arena {
         segment_bytes: u64,
         max_segments: u32,
     ) -> Option<Vec<SegmentDescriptor>> {
-        if max_bodies > spec.max_bodies
+        if !spec.is_layout_describable()
+            || max_bodies > spec.max_bodies
             || max_colliders > spec.max_colliders
             || max_events > spec.max_events
             || max_commands > spec.max_commands
@@ -302,6 +313,25 @@ impl Arena {
     /// Number of command slots in the command ring.
     pub fn max_commands(&self) -> u32 {
         self.max_commands
+    }
+
+    /// Whether this arena has collider slots at all.
+    ///
+    /// A capacity of 0 (or a zero collider slot stride in the spec) means the
+    /// arena has none: the region occupies no bytes, the header publishes offset
+    /// 0 for it, and the collider writers are inert.
+    pub(crate) fn has_collider_slots(&self) -> bool {
+        self.max_colliders != 0 && self.spec.collider_slot_stride != 0
+    }
+
+    /// Whether this arena has an event ring at all.
+    ///
+    /// A capacity of 0 (or a zero event slot stride in the spec) means it has
+    /// none: an event pushed into such an arena is dropped and counted, exactly
+    /// like an event pushed into a full ring, instead of addressing a region
+    /// that does not exist.
+    pub(crate) fn has_event_ring(&self) -> bool {
+        self.max_events != 0 && self.spec.event_slot_stride != 0
     }
 
     /// Get segment 0's raw pointer (the whole arena when it is not segmented).
