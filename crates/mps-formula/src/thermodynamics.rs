@@ -506,13 +506,18 @@ pub fn ideal_gas_pressure(volume: f64, moles: f64, temperature: f64) -> Option<f
     {
         return None;
     }
-    Some(moles * 8.314462618 * temperature / volume)
+    Some(moles * crate::constants::R_GAS * temperature / volume)
 }
 
-/// Returns volume from ideal gas law.
+/// Returns volume from ideal gas law: `V = n·R·T / P` (m³).
+///
+/// `pressure` must be strictly positive: `P = 0` is not a solvable state and
+/// would return `Some(inf)`, which the ABI contract ("`TRUE` means the caller
+/// received a usable number") forbids. Non-finite results are rejected for the
+/// same reason (see `mass_luminosity_relation` in `astrophysics.rs`).
 pub fn ideal_gas_volume(pressure: f64, moles: f64, temperature: f64) -> Option<f64> {
     if !pressure.is_finite()
-        || pressure < 0.0
+        || pressure <= 0.0
         || !moles.is_finite()
         || moles < 0.0
         || !temperature.is_finite()
@@ -520,7 +525,11 @@ pub fn ideal_gas_volume(pressure: f64, moles: f64, temperature: f64) -> Option<f
     {
         return None;
     }
-    Some(moles * 8.314462618 * temperature / pressure)
+    let volume = moles * crate::constants::R_GAS * temperature / pressure;
+    if !volume.is_finite() {
+        return None;
+    }
+    Some(volume)
 }
 
 /// Returns temperature from ideal gas law.
@@ -534,7 +543,7 @@ pub fn ideal_gas_temperature(pressure: f64, volume: f64, moles: f64) -> Option<f
     {
         return None;
     }
-    Some(pressure * volume / (moles * 8.314462618))
+    Some(pressure * volume / (moles * crate::constants::R_GAS))
 }
 
 // ---------------------------------------------------------------------------
@@ -579,7 +588,15 @@ pub fn convective_heat_flux(h: f64, area: f64, t_surface: f64, t_fluid: f64) -> 
     Some(h * area * (t_surface - t_fluid))
 }
 
-/// Reynolds number: Re = rho * v * L / mu
+/// Reynolds number: `Re = ρ·v·L / μ` (dimensionless).
+///
+/// Generic variant: `density` in kg/m³, `velocity` in m/s, `char_length` is any
+/// consistent length scale in m, and `viscosity` is the **dynamic** viscosity
+/// (Pa·s). Two other Reynolds numbers live in this crate and take different
+/// arguments: `scientists::osborne_reynolds::formulas::reynolds_number_pipe`
+/// (pipe diameter, same dynamic viscosity) and
+/// `scientists::george_stokes::formulas::turbulent_reynolds` (`k²/(νε)`, i.e.
+/// *kinematic* viscosity with turbulent kinetic energy and dissipation).
 pub fn reynolds_number(
     density: f64,
     velocity: f64,
@@ -692,7 +709,7 @@ pub fn clausius_clapeyron_pressure(p1: f64, t1: f64, t2: f64, latent_heat: f64) 
     {
         return None;
     }
-    Some(p1 * (-latent_heat / 8.314462618 * (1.0 / t2 - 1.0 / t1)).exp())
+    Some(p1 * (-latent_heat / crate::constants::R_GAS * (1.0 / t2 - 1.0 / t1)).exp())
 }
 
 // ---------------------------------------------------------------------------
@@ -730,7 +747,7 @@ pub fn van_der_waals_pressure(temperature: f64, molar_volume: f64, a: f64, b: f6
     {
         return None;
     }
-    let r = 8.314462618;
+    let r = crate::constants::R_GAS;
     Some(r * temperature / (molar_volume - b) - a / (molar_volume * molar_volume))
 }
 
@@ -739,7 +756,7 @@ pub fn van_der_waals_critical_point(a: f64, b: f64) -> Option<(f64, f64, f64)> {
     if !finite_5(a, b, 0.0, 0.0, 0.0) || a <= 0.0 || b <= 0.0 {
         return None;
     }
-    let r = 8.314462618;
+    let r = crate::constants::R_GAS;
     let tc = 8.0 * a / (27.0 * r * b);
     let pc = a / (27.0 * b * b);
     let vc = 3.0 * b;
@@ -944,8 +961,8 @@ pub fn virial_second_coefficient(temperature: f64, sigma: f64, epsilon: f64) -> 
     {
         return None;
     }
-    let r = 8.314462618;
-    let avogadro = 6.022_140_76e23;
+    let r = crate::constants::R_GAS;
+    let avogadro = crate::constants::N_A;
     let b0 = 2.0 * std::f64::consts::PI * avogadro * sigma.powi(3) / 3.0;
     let a0 = 2.0 * std::f64::consts::PI * avogadro * avogadro * epsilon * sigma.powi(3);
     Some(b0 - a0 / (r * temperature))

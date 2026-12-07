@@ -144,7 +144,17 @@ pub mod formulas {
         Some(cmu.powf(0.75) * tke.powf(1.5) / dissipation)
     }
 
-    /// Turbulent Reynolds number: Re_t = k^2 / (nu * epsilon)
+    /// Turbulent Reynolds number: Re_t = k² / (ν · ε).
+    ///
+    /// This is the *turbulence* variant: `tke` is the turbulent kinetic energy
+    /// per unit mass (m²/s²), `dissipation` the dissipation rate ε (m²/s³) and
+    /// `kinematic_viscosity` ν (m²/s) — note that ν is the *kinematic* viscosity,
+    /// not the dynamic one. The other Reynolds entries are
+    /// `thermodynamics::reynolds_number(density, velocity, char_length, viscosity)`
+    /// (dynamic viscosity, generic length scale) and
+    /// `scientists::osborne_reynolds::formulas::reynolds_number_pipe(
+    /// density, velocity, diameter, dynamic_viscosity)` (pipe diameter). Same
+    /// symbol, three different parameter sets.
     pub fn turbulent_reynolds(tke: f64, dissipation: f64, kinematic_viscosity: f64) -> Option<f64> {
         if !tke.is_finite()
             || tke < 0.0

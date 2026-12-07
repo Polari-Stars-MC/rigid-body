@@ -650,6 +650,23 @@ mod tests {
         // The rejected value must not have been applied.
         let gravity = world_get_gravity(world);
         assert_eq!(gravity.y, -9.81);
+
+        // `world_create` must reject it the same way instead of silently
+        // substituting zero gravity (a world that looks valid but never falls).
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            mps_core::rapier::error::last_error_clear();
+            let rejected = world_create(Vec3 {
+                x: bad,
+                y: 0.0,
+                z: 0.0,
+            });
+            assert!(rejected.is_null(), "gravity {bad} must be rejected");
+            assert_eq!(
+                mps_core::rapier::error::last_error_code(),
+                mps_core::rapier::error::ERR_INVALID_ARGUMENT
+            );
+        }
+
         world_destroy(world);
     }
 

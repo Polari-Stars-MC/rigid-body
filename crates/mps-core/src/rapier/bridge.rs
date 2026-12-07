@@ -24,6 +24,7 @@
 //! All functions use `catch_unwind` to prevent panics across FFI boundaries.
 //! Direct buffer pointers are validated for null and capacity before use.
 
+use crate::rapier::error::{ERR_CAPACITY, set_error};
 use crate::rapier::ffi::types::world_ref;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -210,6 +211,11 @@ pub(crate) fn write_quat_to_slot_checked(
 
 /// Write multiple f64 values into a pre-allocated buffer.
 /// Returns the number of elements written.
+///
+/// When `values` does not fit into `capacity`, only `capacity` elements are
+/// written and the truncation is reported through the error slot as
+/// `ERR_CAPACITY` — a short count on its own is indistinguishable from "the
+/// caller asked for fewer values".
 /// # Safety
 /// `slot` must point to writable space for `capacity` f64 values.
 pub unsafe fn write_f64_slice(slot: i64, values: &[f64], capacity: i32) -> i32 {
@@ -217,6 +223,16 @@ pub unsafe fn write_f64_slice(slot: i64, values: &[f64], capacity: i32) -> i32 {
         return 0;
     }
     let count = values.len().min(capacity as usize);
+    if count < values.len() {
+        set_error(
+            ERR_CAPACITY,
+            &format!(
+                "write_f64_slice: {} values do not fit the capacity of {}",
+                values.len(),
+                capacity
+            ),
+        );
+    }
     if !(slot as usize).is_multiple_of(std::mem::align_of::<f64>()) {
         return 0;
     }

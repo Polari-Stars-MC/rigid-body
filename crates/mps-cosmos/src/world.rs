@@ -724,7 +724,11 @@ impl CosmosWorld {
     ///
     /// A world has at most one arena; if one exists it is kept as it is (returns `false`). The arena capacity
     /// must be >0 and no more than [`crate::arena::MPS_COSMOS_MAX_ARENA_BODIES`] /
-    /// [`crate::arena::MPS_COSMOS_MAX_ARENA_COMMANDS`], and the total allocation may not exceed 256 MiB. `step` will
+    /// [`crate::arena::MPS_COSMOS_MAX_ARENA_COMMANDS`], and the total allocation must fit the segmented budget:
+    /// at most [`crate::arena::MPS_COSMOS_ARENA_MAX_SEGMENTS`] segments of
+    /// [`crate::arena::MPS_COSMOS_ARENA_SEGMENT_BYTES`] each (1 GiB x 1024 = 1 TiB; the old fixed 256 MiB
+    /// ceiling no longer applies). A segmented arena raises the `MPS_COSMOS_ARENA_FLAG_SEGMENTED` header bit and
+    /// must be mapped segment by segment. `step` will
     /// drain the commands Java writes automatically and flush the body slots at the tail for Java's zero-copy reads.
     ///
     /// Returns `true` when creation succeeded (`self.shared_arena` is now `Some`).
@@ -2888,6 +2892,19 @@ impl CosmosWorld {
         // The perturbation configuration stored by arena index does not belong to the new world either: without clearing it, body 3 inherits
         // the drag / radiation-pressure / tide configuration of body 3 from the previous world, while it is not the same satellite at all.
         self.perturbations.clear();
+        // The radio sub-world is per-world state, not configuration: its node table, its active signals and its
+        // reflector handles all belong to the **previous** world. Left in place, a reused slot inherits "my ship is
+        // at this antenna id" from a world that no longer exists, and the very next `radio_step` validates those old
+        // handles against the new body set (see `radio_step` above) - the reflectors silently drop out while the
+        // nodes and signals keep propagating. Reset it to the state a freshly created world has (`None`, the same
+        // value `CosmosWorld::new` and `clone_shallow` set); the host re-enables it and re-submits its antenna
+        // table, exactly as it does after `cosmos_world_create`.
+        self.radio = None;
+        // The Kahan accumulators are per-body numeric state, not configuration either. They are initialised lazily
+        // on a body's first appearance (`explicit_substep` only fills a slot when it is `None`), so without clearing
+        // them here a reused index starts from the previous world's compensated sum for a *different* body - a
+        // silent, tiny, permanent drift with no error anywhere.
+        self.kahan_state.clear();
 
         // --- frame graph: ascending id (parent before child) ---
         for af in &archive.frames {
@@ -4216,6 +4233,13 @@ impl CosmosWorld {
         // First pass: read-only snapshot -> compute each body's new in-frame coordinates / velocity. Nothing is written.
         let mut updates: Vec<(RigidBodyHandle, FrameId, Position, Vector)> =
             Vec::with_capacity(handles.len());
+        // `prepare_frame_view` localises four tables (celestial sources / n-body positions / n-body SOA / the Sun)
+        // into the probe frame. It used to be called inside the per-body loop, so a frame holding N bodies rebuilt
+        // the same four tables N times per step. It is a pure function of the probe frame (nothing mutates during
+        // this read-only pass), so remembering which frame the tables currently hold and recomputing only when the
+        // next body lives in a different frame is exactly the old result: one build per step for the common
+        // single-frame case, and still one build per frame (never per body) when several frames are in play.
+        let mut view_frame: Option<FrameId> = None;
         for h in handles {
             let Some(state) = self.frames.state(h) else {
                 continue;
@@ -4241,7 +4265,12 @@ impl CosmosWorld {
             // **All four tables are localised in one go** (celestial sources / n-body positions / n-body SOA / the Sun),
             // so `frame_origin` can be zero: the sources are already in this frame's coordinates, and subtracting again would be
             // double localisation (two orders of magnitude wrong outright at `1e26`).
-            self.prepare_frame_view(state.frame());
+            //
+            // Hoisted out of the per-body loop: see `view_frame` above (built once per frame, not once per body).
+            if view_frame != Some(state.frame()) {
+                self.prepare_frame_view(state.frame());
+                view_frame = Some(state.frame());
+            }
             let ctx = crate::integrator::AccelContext {
                 celestials: &self.celestials,
                 n_body_sources: &self.n_body_sources,
@@ -4308,6 +4337,27 @@ impl CosmosWorld {
         // otherwise the arena read-back and host queries would see "moving in-frame, motionless in the world" and every diagnostic would be wrong.
         // Only the position is needed, so `translation` is unaffected by this term.
         for (h, _frame, r1, v1) in updates {
+            let slot = h.into_raw_parts().0 as usize;
+            // Arena command force (`AddForce` / `AddForceAtPoint`), applied exactly like the root path
+            // (`explicit_substep`): a semi-implicit Euler correction layered on top of the integrator, with `F`
+            // treated as constant within this step. This path used to read only `arena_cmd_torques`, so an arena
+            // force on an in-frame body was drained, cached and then never consumed - the body simply ignored it,
+            // while the same body in the root frame accelerated.
+            //
+            // It is applied to the **in-frame** state, not to `translation` / `linvel`: those two are the cached
+            // root-frame view, rebuilt from the in-frame values a few lines below, so a correction written there
+            // would be overwritten at once and lost on the next step. A translation does not change a
+            // displacement vector, so `a` is the same in both frames.
+            let (mut r1, mut v1) = (r1, v1);
+            let mass = self.bodies.get(h).map_or(0.0, |b| b.mass());
+            if mass > 0.0
+                && let Some(force) = self.arena_cmd_forces.get(slot).copied().flatten()
+            {
+                let a_cmd = force / mass;
+                v1 += a_cmd * dt;
+                r1 = Position::from_vector(r1.to_vector() + a_cmd * (0.5 * dt * dt));
+            }
+
             self.frames.set_local_position(h, r1);
             self.frames.set_velocity(h, v1);
             let Some(state) = self.frames.state(h) else {
@@ -4317,7 +4367,6 @@ impl CosmosWorld {
                 continue;
             };
             let v_root = self.frames.root_velocity(state);
-            let slot = h.into_raw_parts().0 as usize;
             let torque = self.arena_cmd_torques.get(slot).copied().flatten();
             if let Some(b) = self.bodies.get_mut(h) {
                 b.set_translation(root.to_vector(), false);

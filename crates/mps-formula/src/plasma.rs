@@ -23,7 +23,10 @@ pub const PI: f64 = std::f64::consts::PI;
 const VACUUM_PERMITTIVITY: f64 = crate::constants::EPS_0;
 const VACUUM_PERMEABILITY: f64 = crate::constants::MU_0;
 pub const SPEED_OF_LIGHT: f64 = crate::constants::C;
-pub const ELECTRON_MASS: f64 = 9.109_383_56e-31;
+/// Electron rest mass (kg), CODATA 2018 via [`crate::constants::M_ELECTRON`].
+/// This module used to carry the CODATA 2014 value `9.109 383 56e-31`, which
+/// disagreed with the 2018 value used elsewhere in the crate.
+pub const ELECTRON_MASS: f64 = crate::constants::M_ELECTRON;
 pub const ELECTRON_CHARGE: f64 = 1.602_176_634e-19;
 pub const BOLTZMANN: f64 = crate::constants::K_B;
 

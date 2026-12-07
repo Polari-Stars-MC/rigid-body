@@ -2741,9 +2741,25 @@ typedef struct CollisionProbability {
   double combined_sigma;
 } CollisionProbability;
 
+/**
+ * Secular (J2-only) rates of the SGP4-adjacent element set, from
+ * `spaceflight::perturbation::sgp4_j2_secular_rates` (rad/s).
+ */
 typedef struct Sgp4SecularRates {
+  /**
+   * **Always `0.0` — currently not modelled.** The J2 secular drift of the
+   * mean motion (`dn/dt`) is not computed; the field exists only to keep the
+   * struct layout (and therefore the C ABI) stable. A caller must not treat
+   * `0.0` as "measured to be zero".
+   */
   double mean_motion_dot;
+  /**
+   * Secular drift of the right ascension of the ascending node (rad/s).
+   */
   double raan_dot;
+  /**
+   * Secular drift of the argument of perigee (rad/s).
+   */
   double argument_of_perigee_dot;
 } Sgp4SecularRates;
 
@@ -3237,10 +3253,32 @@ typedef struct NBodyParticle {
   double mass;
 } NBodyParticle;
 
+/**
+ * Solver parameters for the N-body tree code.
+ */
 typedef struct NBodySolverParams {
+  /**
+   * Gravitational constant `G` (m³·kg⁻¹·s⁻²); must be strictly positive.
+   */
   double gravitational_constant;
+  /**
+   * Plummer softening length (m); must be non-negative, `0` means "no
+   * softening".
+   */
   double softening;
+  /**
+   * Barnes-Hut opening angle θ (dimensionless, must be strictly positive).
+   * A node is accepted as a single centre-of-mass source when
+   * `node_width / distance < θ`, so a larger θ is faster and less accurate.
+   */
   double opening_angle;
+  /**
+   * **Reserved — currently not modelled.** The multipole expansion order is
+   * declared so the struct layout is stable, but no code path reads it:
+   * every value produces the same plain monopole (centre-of-mass) tree sum.
+   * Set it to `0`. Selecting quadrupole or higher terms would be a behaviour
+   * change on a published ABI field and needs an explicit decision.
+   */
   uint32_t multipole_order;
 } NBodySolverParams;
 
@@ -3872,6 +3910,11 @@ uint32_t soft_balloon_create(struct WorldHandle *world, struct BalloonDesc desc)
  * Creates a [`ColliderBatch`] internally, pushes all requests, executes the
  * merge + insert pipeline, and writes the resulting collider handles into
  * `out_handles`.  Returns the number of handles written.
+ *
+ * `out_capacity` must be at least `count`: each request yields at most one
+ * handle (a merged compound yields one for the whole group, a parented request
+ * yields its own). A smaller buffer is rejected with `ERR_CAPACITY` before any
+ * collider is inserted, so every inserted collider is always reported back.
  *
  * The Box3D feel preset is passed by value; use [`Box3DPreset::default`] for
  * zero-initialised fields, or [`Box3DPreset::box3d_default`] via the FFI
@@ -4966,7 +5009,9 @@ struct Bool collider_set_u32x2_param(struct WorldHandle *world,
 
 /**
  * Creates a world with a default collider policy (0=None, 1=Simple, 2=Compound, 3=Adaptive).
- * Invalid mode returns null. Gravity follows `world_create` semantics.
+ * Invalid mode returns null. Gravity follows `world_create` semantics: a
+ * non-finite component is rejected with `ERR_INVALID_ARGUMENT` and null is
+ * returned.
  */
 struct WorldHandle *world_create_with_collision_mode(struct Vec3 gravity, uint32_t mode);
 
@@ -9509,6 +9554,9 @@ ColliderHandleRaw query_cast_shape_out(const struct WorldHandle *world,
 /**
  * Creates a rigid body builder for the given body status.
  *
+ * An unknown `status` tag is rejected with `ERR_INVALID_ARGUMENT` and null is
+ * returned (it used to be read as `Fixed`).
+ *
  * # Safety
  *
  * Takes no pointers. The returned pointer is owned by the caller and must be released with
@@ -11706,9 +11754,10 @@ struct Bool soft_body_save_state(const struct WorldHandle *world,
  * Restore a soft body's full state from `data` (length `data_len` bytes) into the
  * body `id`. The body must already exist (created with [`soft_body_create`]); this
  * replaces its entire state. Returns `Bool::FALSE` on a null world / unknown id /
- * buffer underflow / magic-or-version mismatch (`ERR_INVALID_ARGUMENT`). A corrupt
- * blob never leaves a half-built body —the whole state is built in a temporary
- * first, then swapped in via `get_mut`.
+ * buffer underflow / magic-or-version mismatch / a topology index outside the
+ * particle array (`ERR_INVALID_ARGUMENT`). A corrupt blob never leaves a
+ * half-built body —the whole state is built in a temporary first, then swapped
+ * in via `get_mut`.
  */
 struct Bool soft_body_restore_state(struct WorldHandle *world,
                                     uint32_t id,
@@ -11841,7 +11890,10 @@ uint32_t soft_body_scale_rest_length(struct WorldHandle *world, uint32_t id, dou
  * `(p1 - p0) × (p2 - p0)` normalized into `out_normals[3*k .. 3*k+3]`. Returns
  * the triangle count (so the caller can size its buffer); when `out_normals` is
  * null or `capacity` is 0 the count is returned without writing. Degenerate
- * triangles yield a zero normal.
+ * triangles yield a zero normal, and so does a triangle whose vertex indices
+ * fall outside the body's particle array: that case also reports `ERR_INTERNAL`
+ * (inconsistent topology) and still returns the triangle count, so every slot
+ * the caller may read has been written instead of panicking.
  *
  * Pure read-out for rendering / debug visualisation; does not affect the solver.
  *
@@ -15283,7 +15335,13 @@ struct Bool world_apply_runtime_settings(struct WorldHandle *world,
                                          uint32_t enable_sleeping);
 
 /**
- * Create a new physics world.  Non-finite gravity components fall back to zero.
+ * Create a new physics world.
+ *
+ * Gravity must be finite: a non-finite component is rejected with
+ * `ERR_INVALID_ARGUMENT` and null is returned, exactly like
+ * `world_set_gravity` rejects it. Substituting zero gravity instead hid a
+ * caller bug for the whole lifetime of the world — the result looked like a
+ * valid world that simply never falls.
  *
  * The returned pointer is owned by Rust; release it with `world_destroy`.
  *

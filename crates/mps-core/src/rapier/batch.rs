@@ -381,8 +381,10 @@ impl ColliderBatch {
 
     /// Execute the batch: merge compatible requests, insert into the world.
     ///
-    /// Returns the number of colliders actually inserted (which may be less
-    /// than `self.len()` if merge happened).
+    /// Returns the handles of the colliders actually inserted: one per merged
+    /// (parentless) group, and one per request for parented (dynamic) shapes,
+    /// which are never merged. The count therefore equals `self.len()` unless
+    /// static merging happened.
     ///
     /// The batch is consumed (emptied) after execution — call again with fresh
     /// requests to continue.
@@ -446,8 +448,8 @@ impl ColliderBatch {
             groups.push(current_group);
         }
 
-        let mut handles = Vec::with_capacity(groups.len());
         let entries = std::mem::take(&mut self.entries);
+        let mut handles = Vec::with_capacity(entries.len());
 
         for group in groups {
             if group.is_empty() {
@@ -457,8 +459,8 @@ impl ColliderBatch {
             let first = &entries[group[0]];
             let has_parent = first.body_parent.is_some();
 
-            if group.len() == 1 || has_parent {
-                // Single entry or parented shape: insert directly (no merge).
+            if group.len() == 1 {
+                // Single entry: insert directly (no merge).
                 let entry = &entries[group[0]];
                 let builder = Self::build_collider(entry);
                 let collider = builder.build();
@@ -468,10 +470,39 @@ impl ColliderBatch {
                     colliders.insert(collider)
                 };
                 handles.push(handle);
+            } else if has_parent {
+                // Parented shapes cannot be merged into a compound: a compound has
+                // one origin, so packing sibling shapes into it would move every
+                // part but the first. Insert one collider per entry instead — one
+                // handle per request, so no request is silently dropped.
+                for &idx in &group {
+                    let entry = &entries[idx];
+                    let builder = Self::build_collider(entry);
+                    let collider = builder.build();
+                    let handle = if let Some(parent) = entry.body_parent {
+                        colliders.insert_with_parent(collider, parent, bodies)
+                    } else {
+                        colliders.insert(collider)
+                    };
+                    handles.push(handle);
+                }
             } else {
                 // Merge: build a compound from all parts in this group.
                 let mut parts: Vec<(Pose, SharedShape)> =
                     Vec::with_capacity(group.len().min(MAX_COMPOUND_PARTS));
+                if group.len() > MAX_COMPOUND_PARTS {
+                    // The compound cap cannot hold this whole group, so the parts
+                    // beyond it are dropped by the loop below. Report that instead
+                    // of losing those colliders silently.
+                    set_error(
+                        ERR_CAPACITY,
+                        &format!(
+                            "batch merge group has {} parts, above the {} part compound cap",
+                            group.len(),
+                            MAX_COMPOUND_PARTS
+                        ),
+                    );
+                }
                 for &idx in &group {
                     if parts.len() >= MAX_COMPOUND_PARTS {
                         break;
@@ -610,6 +641,11 @@ impl crate::rapier::world::PhysicsWorld {
 /// merge + insert pipeline, and writes the resulting collider handles into
 /// `out_handles`.  Returns the number of handles written.
 ///
+/// `out_capacity` must be at least `count`: each request yields at most one
+/// handle (a merged compound yields one for the whole group, a parented request
+/// yields its own). A smaller buffer is rejected with `ERR_CAPACITY` before any
+/// collider is inserted, so every inserted collider is always reported back.
+///
 /// The Box3D feel preset is passed by value; use [`Box3DPreset::default`] for
 /// zero-initialised fields, or [`Box3DPreset::box3d_default`] via the FFI
 /// convenience function [`box3d_preset_default`].
@@ -646,6 +682,18 @@ pub extern "C" fn world_batch_add_colliders(
             set_error(ERR_CAPACITY, "output buffer is null or zero capacity");
             return 0;
         }
+        // One request can produce at most one handle (merging only ever
+        // reduces the count), so `count` is the exact upper bound. Rejecting a
+        // short buffer here keeps the guarantee that every inserted collider is
+        // reported: writing `min(handles, out_capacity)` handles would insert
+        // colliders the caller can never reference.
+        if (out_capacity as usize) < count as usize {
+            set_error(
+                ERR_CAPACITY,
+                "output buffer is smaller than the request count",
+            );
+            return 0;
+        }
 
         let Some(requests_slice) =
             (unsafe { crate::rapier::ffi::convert::checked_input_slice(requests, count as usize) })
@@ -655,14 +703,14 @@ pub extern "C" fn world_batch_add_colliders(
         };
         let handles = world.inner.batch_add_colliders(requests_slice, &preset);
 
-        let written = handles.len().min(out_capacity as usize);
-        let Some(out) = (unsafe {
-            crate::rapier::ffi::convert::checked_output_slice(out_handles, out_capacity as usize)
-        }) else {
+        let written = handles.len();
+        let Some(out) =
+            (unsafe { crate::rapier::ffi::convert::checked_output_slice(out_handles, written) })
+        else {
             set_error(ERR_INVALID_ARGUMENT, "invalid output slice");
             return 0;
         };
-        out[..written].copy_from_slice(&handles[..written]);
+        out.copy_from_slice(&handles);
 
         written as u32
     })
@@ -698,6 +746,16 @@ pub extern "C" fn world_merge_static_shapes(
             set_error(ERR_CAPACITY, "output buffer is null or zero capacity");
             return 0;
         }
+        // Upper bound for the handle count of a static merge is the request
+        // count (one compound per material group, never more than one per
+        // request). A shorter buffer is rejected before anything is inserted.
+        if (out_capacity as usize) < count as usize {
+            set_error(
+                ERR_CAPACITY,
+                "output buffer is smaller than the request count",
+            );
+            return 0;
+        }
 
         let Some(requests_slice) =
             (unsafe { crate::rapier::ffi::convert::checked_input_slice(requests, count as usize) })
@@ -707,14 +765,14 @@ pub extern "C" fn world_merge_static_shapes(
         };
         let handles = world.inner.merge_static_shapes(requests_slice, &preset);
 
-        let written = handles.len().min(out_capacity as usize);
-        let Some(out) = (unsafe {
-            crate::rapier::ffi::convert::checked_output_slice(out_handles, out_capacity as usize)
-        }) else {
+        let written = handles.len();
+        let Some(out) =
+            (unsafe { crate::rapier::ffi::convert::checked_output_slice(out_handles, written) })
+        else {
             set_error(ERR_INVALID_ARGUMENT, "invalid output slice");
             return 0;
         };
-        out[..written].copy_from_slice(&handles[..written]);
+        out.copy_from_slice(&handles);
 
         written as u32
     })

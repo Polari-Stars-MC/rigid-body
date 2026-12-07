@@ -617,7 +617,13 @@ impl PhysicsWorld {
     }
 }
 
-/// Create a new physics world.  Non-finite gravity components fall back to zero.
+/// Create a new physics world.
+///
+/// Gravity must be finite: a non-finite component is rejected with
+/// `ERR_INVALID_ARGUMENT` and null is returned, exactly like
+/// `world_set_gravity` rejects it. Substituting zero gravity instead hid a
+/// caller bug for the whole lifetime of the world — the result looked like a
+/// valid world that simply never falls.
 ///
 /// The returned pointer is owned by Rust; release it with `world_destroy`.
 ///
@@ -627,11 +633,10 @@ impl PhysicsWorld {
 #[unsafe(no_mangle)]
 pub extern "C" fn world_create(gravity: Vec3) -> *mut WorldHandle {
     ffi_guard(std::ptr::null_mut(), || {
-        let gravity = if vec3_finite(gravity) {
-            gravity
-        } else {
-            Vec3::default()
-        };
+        if !vec3_finite(gravity) {
+            set_error(ERR_INVALID_ARGUMENT, "gravity must be finite");
+            return std::ptr::null_mut();
+        }
 
         // Install the GPU device factory once per process. Every world creation
         // passes here, which is the earliest point that is guaranteed to run before

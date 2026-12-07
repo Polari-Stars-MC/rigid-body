@@ -54,4 +54,35 @@ mod tests {
         assert!((k::LY - 9.460_730_472e15).abs() < 1.0e9, "light year");
         assert!((k::PARSEC - 3.085_677_581e16).abs() < 1.0e9, "parsec");
     }
+
+    /// The constants consolidated out of inline literals: each must still be the
+    /// CODATA-2018 / SI-2019 value, and `K_COULOMB` must be the *derived*
+    /// `1/(4πε₀)` rather than a stale copy of it.
+    #[test]
+    fn consolidated_constants_match_their_defining_values() {
+        assert_eq!(k::K_COULOMB, 1.0 / (4.0 * std::f64::consts::PI * k::EPS_0));
+        // CODATA 2018: k_e = 8.987 551 792 3e9 N·m²·C⁻².
+        assert!(
+            (k::K_COULOMB - 8.987_551_792_3e9).abs() / 8.987_551_792_3e9 < 1.0e-11,
+            "k_e={}",
+            k::K_COULOMB
+        );
+        assert_eq!(k::M_ELECTRON, 9.109_383_701_5e-31, "CODATA 2018 m_e");
+        assert_eq!(k::M_PROTON, 1.672_621_923_69e-27, "CODATA 2018 m_p");
+        assert_eq!(k::R_GAS, 8.314_462_618, "molar gas constant, exact");
+        assert_eq!(k::N_A, 6.022_140_76e23, "Avogadro constant, exact");
+        assert_eq!(k::M_SUN, 1.988_47e30, "solar mass");
+        assert_eq!(k::L_SUN, 3.828e26, "IAU 2015 nominal solar luminosity");
+    }
+
+    /// No module may reintroduce its own copy of a consolidated constant: the
+    /// public re-exported names must *be* the constant, not a second literal.
+    #[test]
+    fn module_level_constants_are_the_shared_ones() {
+        use mps_formula::plasma::ELECTRON_MASS;
+        use mps_formula::scientists::arthur_eddington::formulas::PROTON_MASS;
+
+        assert_eq!(ELECTRON_MASS, k::M_ELECTRON);
+        assert_eq!(PROTON_MASS, k::M_PROTON);
+    }
 }

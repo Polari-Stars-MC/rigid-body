@@ -42,7 +42,7 @@ pub fn solar_wind_parker_angle_au(radius_au: f64, v_sw: f64) -> Option<f64> {
 /// `rho` is given in protons/m³ (= ρ / m_p) and `v_sw` in km/s.
 /// Returns pressure in nPa (1 nPa = 1e-9 Pa).
 pub fn solar_wind_dynamic_pressure(proton_density: f64, v_sw: f64) -> Option<f64> {
-    const M_PROTON: f64 = 1.6726219e-27; // kg
+    const M_PROTON: f64 = crate::constants::M_PROTON; // kg, CODATA 2018
     if !finite_positive(proton_density) || !finite_positive(v_sw) {
         set_error(ERR_INVALID_ARGUMENT, "bad solar wind pressure args");
         return None;

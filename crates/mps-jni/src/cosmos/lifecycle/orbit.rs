@@ -9,7 +9,8 @@ use crate::prelude::*;
 // Create a `CosmosWorld`.
 //
 // Parameters:
-// - `dt`: integration step (seconds), valid range `0 < dt <= 30`;
+// - `dt`: integration step (seconds), valid range `0 < dt <= 10` (`MAX_STEP_DT` in `mps_cosmos::world`); a larger
+//   dt is rejected by `cosmosWorldStep` with `-4`;
 // - `solver_iterations`, `ccd_substeps`: rapier solver parameters;
 // - `orbit_integration`: 0 = `RapierForce` (default), 1 = `Verlet`,
 //   2 = `Yoshida4`, 3 = `Yoshida4Kahan`, 4 = `ForestRuth8`, 5 = `ForestRuth8Kahan`;

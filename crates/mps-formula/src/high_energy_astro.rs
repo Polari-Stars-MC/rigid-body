@@ -90,10 +90,10 @@ pub fn pulsar_surface_b_field(
         set_error(ERR_INVALID_ARGUMENT, "bad pulsar B-field args");
         return None;
     }
-    const MU0: f64 = 4.0e-7 * core::f64::consts::PI; // vacuum permeability [N/A²]
+    let mu0 = crate::constants::MU_0; // vacuum permeability [N/A²]
     let p_s = period_ms * 1.0e-3;
     let r6 = radius_m.powi(6);
-    let b_sq = 3.0 * MU0 * SPEED_OF_LIGHT.powi(3) * moment_of_inertia * p_s * period_derivative
+    let b_sq = 3.0 * mu0 * SPEED_OF_LIGHT.powi(3) * moment_of_inertia * p_s * period_derivative
         / (32.0 * core::f64::consts::PI.powi(3) * r6);
     Some(b_sq.sqrt())
 }
@@ -107,6 +107,13 @@ pub fn pulsar_surface_b_field(
 /// - `mass_kg`    — accretor mass in kg (e.g. 10 Msun = 1.99e31 kg)
 /// - `opacity`    — opacity κ in m²/kg (electron scattering ≈ 0.034 m²/kg
 ///   for fully ionised H; 0.034·(1+X) for general composition)
+///
+/// Duplicate-API note: `astrophysics::eddington_luminosity(mass, opacity)` is the
+/// same law with the same units (kg, m²/kg, W), and
+/// `scientists::arthur_eddington::formulas::eddington_luminosity(mass)` is the
+/// electron-scattering special case. They agree numerically but are three
+/// separate entry points; this one belongs to the high-energy (accretion)
+/// module.
 pub fn eddington_limited_luminosity(mass_kg: f64, opacity: f64) -> Option<f64> {
     if !finite_positive(mass_kg) || !finite_positive(opacity) {
         set_error(ERR_INVALID_ARGUMENT, "bad Eddington luminosity args");
@@ -141,7 +148,7 @@ pub fn xray_disc_bolometric_luminosity(
 ) -> Option<f64> {
     const KEV_TO_K: f64 = 1.160451812e7; // 1 keV/k_B in K
     const SIGMA_SB: f64 = crate::constants::SIGMA_SB;
-    const L_SUN: f64 = 3.828e26;
+    const L_SUN: f64 = crate::constants::L_SUN;
     if !finite_positive(k_t_eff_kev)
         || !finite_positive(r_in_km)
         || !finite_positive(spectral_hardening)

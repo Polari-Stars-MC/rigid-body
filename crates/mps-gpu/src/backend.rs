@@ -330,6 +330,22 @@ fn read_name(name: abi::BackendNameFn, fallback: &str) -> String {
 /// returned table is used, which the caller guarantees by keeping the
 /// `Library` alive next to it.
 unsafe fn resolve(library: &libloading::Library) -> Result<EntryPoints, String> {
+    // The presence check comes first and runs over `abi::DEVICE_SYMBOLS` itself, so the contract
+    // is the list and not the nine names this table happens to store: `retain` and
+    // `backend_count` are part of the ABI even though no stage consumes them yet, and a name the
+    // ABI adds is covered before this module learns to call it. This is the same loop the
+    // host-side loader (`mps-core::rapier::gpu::loader`) runs; without it `resolve` accepted a
+    // library that was missing a third of the documented contract, and the doc above ("a library
+    // missing even one name is rejected as a unit") was simply not true.
+    for name in abi::DEVICE_SYMBOLS {
+        if unsafe { library.get::<unsafe extern "C" fn()>(name.as_bytes()) }.is_err() {
+            return Err(format!(
+                "{name}: the backend does not export it (a backend must export every name in \
+                 mps_gpu_abi::DEVICE_SYMBOLS)"
+            ));
+        }
+    }
+
     macro_rules! required {
         ($ty:ty, $name:expr) => {{
             // The library stays mapped for the process, so copying the function

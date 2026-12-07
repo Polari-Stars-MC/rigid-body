@@ -11,9 +11,9 @@ use crate::rapier::error::{
 };
 use crate::rapier::ffi::{
     Bool, ImpulseJointHandleRaw, JointAxisDesc, JointBuilderHandle, JointTypeDesc,
-    RigidBodyHandleRaw, Vec3, WorldHandle, joint_axis_from_raw, joint_axis_to_rapier,
-    joint_type_from_raw, pack_impulse_joint_handle, unpack_live_impulse_joint,
-    unpack_rigid_body_handle, vec3_finite, vec3_to_rapier,
+    RigidBodyHandleRaw, Vec3, WorldHandle, joint_axis_or_error, joint_axis_rapier_or_error,
+    joint_axis_to_rapier, joint_type_from_raw, pack_impulse_joint_handle,
+    unpack_live_impulse_joint, unpack_rigid_body_handle, vec3_finite, vec3_to_rapier,
 };
 use rapier3d::dynamics::MultibodyJointHandle as RapierMultibodyJointHandle;
 use rapier3d::math::{Pose, Rotation};
@@ -205,7 +205,13 @@ pub extern "C" fn joint_builder_create(
             );
             return std::ptr::null_mut();
         }
-        let joint_type = joint_type_from_raw(joint_type);
+        let Some(joint_type) = joint_type_from_raw(joint_type) else {
+            set_error(
+                ERR_INVALID_ARGUMENT,
+                &format!("joint_type: unknown joint type {joint_type}"),
+            );
+            return std::ptr::null_mut();
+        };
         let inner = match joint_type {
             JointTypeDesc::Fixed => JointBuilderKind::Fixed(FixedJointBuilder::new()),
             JointTypeDesc::Revolute => {
@@ -357,9 +363,10 @@ pub extern "C" fn joint_builder_set_limits(
             );
             return;
         }
-        builder
-            .inner
-            .set_limits(joint_axis_from_raw(axis), min, max);
+        let Some(axis) = joint_axis_or_error(axis, "axis") else {
+            return;
+        };
+        builder.inner.set_limits(axis, min, max);
     })
 }
 
@@ -386,9 +393,10 @@ pub extern "C" fn joint_builder_set_motor_velocity(
             );
             return;
         }
-        builder
-            .inner
-            .set_motor_velocity(joint_axis_from_raw(axis), target_vel, factor);
+        let Some(axis) = joint_axis_or_error(axis, "axis") else {
+            return;
+        };
+        builder.inner.set_motor_velocity(axis, target_vel, factor);
     })
 }
 
@@ -421,9 +429,12 @@ pub extern "C" fn joint_builder_set_motor_position(
             );
             return;
         }
+        let Some(axis) = joint_axis_or_error(axis, "axis") else {
+            return;
+        };
         builder
             .inner
-            .set_motor_position(joint_axis_from_raw(axis), target_pos, stiffness, damping);
+            .set_motor_position(axis, target_pos, stiffness, damping);
     })
 }
 
@@ -667,7 +678,9 @@ pub extern "C" fn generic_joint_builder_set_limits(
             );
             return;
         }
-        let rapier_axis = joint_axis_to_rapier(joint_axis_from_raw(axis));
+        let Some(rapier_axis) = joint_axis_rapier_or_error(axis, "axis") else {
+            return;
+        };
         builder.inner = builder.inner.limits(rapier_axis, [min, max]);
     })
 }
@@ -696,7 +709,9 @@ pub extern "C" fn generic_joint_builder_set_motor_position(
             set_error(ERR_INVALID_ARGUMENT, "invalid motor position parameters");
             return;
         }
-        let axis = joint_axis_to_rapier(joint_axis_from_raw(axis));
+        let Some(axis) = joint_axis_rapier_or_error(axis, "axis") else {
+            return;
+        };
         builder.inner = builder
             .inner
             .motor_position(axis, target_pos, stiffness, damping)
@@ -722,9 +737,10 @@ pub extern "C" fn generic_joint_builder_set_motor_max_force(
             );
             return;
         }
-        builder.inner = builder
-            .inner
-            .motor_max_force(joint_axis_to_rapier(joint_axis_from_raw(axis)), max_force);
+        let Some(axis) = joint_axis_rapier_or_error(axis, "axis") else {
+            return;
+        };
+        builder.inner = builder.inner.motor_max_force(axis, max_force);
     })
 }
 
@@ -789,7 +805,9 @@ pub extern "C" fn world_joint_axis_state(
             set_error(ERR_NOT_FOUND, "joint bodies not found");
             return crate::rapier::ffi::Bool::FALSE;
         };
-        let rapier_axis = joint_axis_to_rapier(joint_axis_from_raw(axis));
+        let Some(rapier_axis) = joint_axis_rapier_or_error(axis, "axis") else {
+            return crate::rapier::ffi::Bool::FALSE;
+        };
         let value = ij.data.position(b1, b2)[rapier_axis as usize];
         unsafe {
             *out_angle = value;
@@ -831,7 +849,9 @@ pub extern "C" fn world_joint_set_motor(
             set_error(ERR_NOT_FOUND, "impulse joint not found");
             return crate::rapier::ffi::Bool::FALSE;
         };
-        let rapier_axis = joint_axis_to_rapier(joint_axis_from_raw(axis));
+        let Some(rapier_axis) = joint_axis_rapier_or_error(axis, "axis") else {
+            return crate::rapier::ffi::Bool::FALSE;
+        };
         let i = rapier_axis as usize;
         ij.data.motors[i].model = MotorModel::ForceBased;
         ij.data.motors[i].target_pos = target;
@@ -893,7 +913,9 @@ pub extern "C" fn world_batch_set_motor(
             let Some(ij) = world.inner.impulse_joints.get_mut(handle, true) else {
                 return Bool::FALSE;
             };
-            let rapier_axis = joint_axis_to_rapier(joint_axis_from_raw(axes[i]));
+            let Some(rapier_axis) = joint_axis_rapier_or_error(axes[i], "axes") else {
+                return Bool::FALSE;
+            };
             let idx = rapier_axis as usize;
             ij.data.motors[idx].model = MotorModel::ForceBased;
             ij.data.motors[idx].target_pos = targets[i];
@@ -937,7 +959,9 @@ pub extern "C" fn world_batch_joint_axis_state(
             let Some(b2) = world.inner.bodies.get(ij.body2()) else {
                 return Bool::FALSE;
             };
-            let rapier_axis = joint_axis_to_rapier(joint_axis_from_raw(axes[i]));
+            let Some(rapier_axis) = joint_axis_rapier_or_error(axes[i], "axes") else {
+                return Bool::FALSE;
+            };
             out[i] = ij.data.position(b1, b2)[rapier_axis as usize];
         }
         Bool::TRUE
@@ -981,7 +1005,6 @@ pub extern "C" fn world_joint_step_to_capped(
         let h1;
         let h2;
         let current;
-        let rapier_axis;
         let anchor_world;
         let axis_world;
         {
@@ -991,7 +1014,9 @@ pub extern "C" fn world_joint_step_to_capped(
             };
             h1 = ij.body1();
             h2 = ij.body2();
-            rapier_axis = joint_axis_to_rapier(joint_axis_from_raw(axis));
+            let Some(rapier_axis) = joint_axis_rapier_or_error(axis, "axis") else {
+                return Bool::FALSE;
+            };
             let (Some(b1), Some(b2)) = (world.inner.bodies.get(h1), world.inner.bodies.get(h2))
             else {
                 set_error(ERR_NOT_FOUND, "joint bodies not found");
@@ -1191,7 +1216,10 @@ pub extern "C" fn world_multibody_joint_set_motor(
             set_error(ERR_NOT_FOUND, "multibody link not found");
             return Bool::FALSE;
         };
-        let dof = joint_axis_to_rapier(joint_axis_from_raw(axis)) as usize;
+        let Some(rapier_axis) = joint_axis_rapier_or_error(axis, "axis") else {
+            return Bool::FALSE;
+        };
+        let dof = rapier_axis as usize;
         link.joint.set_spring(dof, stiffness, target);
         clear_error();
         Bool::TRUE
@@ -1244,7 +1272,10 @@ pub extern "C" fn world_multibody_joint_set_max_force(
             set_error(ERR_NOT_FOUND, "multibody joint not found");
             return Bool::FALSE;
         };
-        let dof = joint_axis_to_rapier(joint_axis_from_raw(axis)) as usize;
+        let Some(rapier_axis) = joint_axis_rapier_or_error(axis, "axis") else {
+            return Bool::FALSE;
+        };
+        let dof = rapier_axis as usize;
         if !mb.set_joint_max_force(link_id, dof, max_force) {
             set_error(ERR_INVALID_ARGUMENT, "cannot cap that joint axis");
             return Bool::FALSE;
@@ -1292,7 +1323,10 @@ pub extern "C" fn world_multibody_joint_get_max_force(
             set_error(ERR_NOT_FOUND, "multibody joint not found");
             return f64::NAN;
         };
-        let dof = joint_axis_to_rapier(joint_axis_from_raw(axis)) as usize;
+        let Some(rapier_axis) = joint_axis_rapier_or_error(axis, "axis") else {
+            return f64::NAN;
+        };
+        let dof = rapier_axis as usize;
         let Some(cap) = mb.joint_max_force(link_id, dof) else {
             set_error(ERR_NOT_FOUND, "multibody link or axis not found");
             return f64::NAN;
@@ -1328,7 +1362,10 @@ pub extern "C" fn world_multibody_joint_get_velocity(
             set_error(ERR_NOT_FOUND, "multibody joint not found");
             return f64::NAN;
         };
-        let dof = joint_axis_to_rapier(joint_axis_from_raw(axis)) as usize;
+        let Some(rapier_axis) = joint_axis_rapier_or_error(axis, "axis") else {
+            return f64::NAN;
+        };
+        let dof = rapier_axis as usize;
         let Some(v) = mb.joint_axis_velocity(link_id, dof) else {
             set_error(ERR_NOT_FOUND, "multibody link or axis not found");
             return f64::NAN;
@@ -1387,7 +1424,10 @@ pub extern "C" fn world_multibody_joint_set_spring_damping(
             set_error(ERR_NOT_FOUND, "multibody link not found");
             return Bool::FALSE;
         };
-        let dof = joint_axis_to_rapier(joint_axis_from_raw(axis)) as usize;
+        let Some(rapier_axis) = joint_axis_rapier_or_error(axis, "axis") else {
+            return Bool::FALSE;
+        };
+        let dof = rapier_axis as usize;
         link.joint.set_spring_damping(dof, damping);
         clear_error();
         Bool::TRUE
@@ -1449,7 +1489,10 @@ pub extern "C" fn world_multibody_joint_brake(
             set_error(ERR_NOT_FOUND, "multibody joint not found");
             return Bool::FALSE;
         };
-        let dof = joint_axis_to_rapier(joint_axis_from_raw(axis)) as usize;
+        let Some(rapier_axis) = joint_axis_rapier_or_error(axis, "axis") else {
+            return Bool::FALSE;
+        };
+        let dof = rapier_axis as usize;
         // Turn the position stiffness off: rest is anchored to the current angle, so even a residual k produces no restoring force.
         let current = match mb.link(link_id) {
             Some(link) => link.joint.coordinate(dof),
@@ -1530,7 +1573,10 @@ pub extern "C" fn world_multibody_joint_get_coordinate(
             set_error(ERR_NOT_FOUND, "multibody link not found");
             return f64::NAN;
         };
-        let dof = joint_axis_to_rapier(joint_axis_from_raw(axis)) as usize;
+        let Some(rapier_axis) = joint_axis_rapier_or_error(axis, "axis") else {
+            return f64::NAN;
+        };
+        let dof = rapier_axis as usize;
         clear_error();
         link.joint.coordinate(dof)
     })

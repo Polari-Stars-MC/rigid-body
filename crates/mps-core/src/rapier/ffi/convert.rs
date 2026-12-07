@@ -12,6 +12,7 @@ use super::types::{
     JointTypeDesc, NeuralActivation, Quat, QueryFilterDesc, RigidBodyHandleRaw,
     ShapeCastOptionsDesc, ShapeDesc, ShapeType, Vec3, VoxelColliderMode,
 };
+use crate::rapier::error::{ERR_INVALID_ARGUMENT, set_error};
 use crate::rapier::forces::ForceLawType;
 
 pub(crate) const MAX_OUTPUT_CAPACITY: u32 = 1_000_000;
@@ -237,13 +238,18 @@ pub(crate) fn body_status_to_rapier(status: BodyStatus) -> rapier3d::prelude::Ri
     }
 }
 
-pub(crate) fn body_status_from_raw(value: u32) -> BodyStatus {
+/// Decode a body-status tag (`0..=3`).
+///
+/// Returns `None` for an out-of-range tag. A default here used to turn a typo in
+/// the host's enum into a silently valid body type, so every caller now reports
+/// the tag instead of guessing.
+pub(crate) fn body_status_from_raw(value: u32) -> Option<BodyStatus> {
     match value {
-        0 => BodyStatus::Dynamic,
-        1 => BodyStatus::Fixed,
-        2 => BodyStatus::KinematicPositionBased,
-        3 => BodyStatus::KinematicVelocityBased,
-        _ => BodyStatus::Fixed,
+        0 => Some(BodyStatus::Dynamic),
+        1 => Some(BodyStatus::Fixed),
+        2 => Some(BodyStatus::KinematicPositionBased),
+        3 => Some(BodyStatus::KinematicVelocityBased),
+        _ => None,
     }
 }
 
@@ -268,23 +274,34 @@ pub(crate) fn body_status_to_raw(status: BodyStatus) -> u32 {
     status as u32
 }
 
-pub(crate) fn shape_type_from_raw(value: u32) -> ShapeType {
+/// Decode a shape-type tag (`0..=9`, `ShapeType_Ball = 0`).
+///
+/// Returns `None` for an out-of-range tag: an unknown shape type must not be
+/// silently read as a ball, which is what made a host-side enum mismatch produce
+/// a plausible-but-wrong collider.
+pub(crate) fn shape_type_from_raw(value: u32) -> Option<ShapeType> {
     match value {
-        1 => ShapeType::Cuboid,
-        2 => ShapeType::CapsuleY,
-        3 => ShapeType::CapsuleX,
-        4 => ShapeType::CapsuleZ,
-        5 => ShapeType::Cylinder,
-        6 => ShapeType::RoundCylinder,
-        7 => ShapeType::Cone,
-        8 => ShapeType::RoundCone,
-        9 => ShapeType::RoundCuboid,
-        _ => ShapeType::Ball,
+        0 => Some(ShapeType::Ball),
+        1 => Some(ShapeType::Cuboid),
+        2 => Some(ShapeType::CapsuleY),
+        3 => Some(ShapeType::CapsuleX),
+        4 => Some(ShapeType::CapsuleZ),
+        5 => Some(ShapeType::Cylinder),
+        6 => Some(ShapeType::RoundCylinder),
+        7 => Some(ShapeType::Cone),
+        8 => Some(ShapeType::RoundCone),
+        9 => Some(ShapeType::RoundCuboid),
+        _ => None,
     }
 }
 
+/// Build a shape from a descriptor.
+///
+/// The descriptor must already have passed [`shape_desc_valid`], which rejects
+/// unknown shape tags; the ball arm is only the tolerant fallback for a caller
+/// that skipped validation (it cannot be reached through any FFI entry).
 pub(crate) fn shape_from_desc(desc: ShapeDesc) -> SharedShape {
-    match shape_type_from_raw(desc.shape_type) {
+    match shape_type_from_raw(desc.shape_type).unwrap_or(ShapeType::Ball) {
         ShapeType::Ball => SharedShape::ball(desc.a),
         ShapeType::Cuboid => SharedShape::cuboid(desc.a, desc.b, desc.c),
         ShapeType::CapsuleY => SharedShape::capsule_y(desc.a, desc.b),
@@ -298,12 +315,24 @@ pub(crate) fn shape_from_desc(desc: ShapeDesc) -> SharedShape {
     }
 }
 
+/// Validate a shape descriptor.
+///
+/// An unknown `shape_type` tag is rejected with `ERR_INVALID_ARGUMENT` naming the
+/// tag. The value cases stay message-free here because most callers combine this
+/// check with their own conditions and report one message for the whole group.
 pub(crate) fn shape_desc_valid(desc: ShapeDesc) -> bool {
+    let Some(shape_type) = shape_type_from_raw(desc.shape_type) else {
+        set_error(
+            ERR_INVALID_ARGUMENT,
+            &format!("shape: unknown shape type {}", desc.shape_type),
+        );
+        return false;
+    };
     if !desc.a.is_finite() || !desc.b.is_finite() || !desc.c.is_finite() || !desc.d.is_finite() {
         return false;
     }
 
-    match shape_type_from_raw(desc.shape_type) {
+    match shape_type {
         ShapeType::Ball => desc.a > 0.0,
         ShapeType::Cuboid => desc.a > 0.0 && desc.b > 0.0 && desc.c > 0.0,
         ShapeType::CapsuleY | ShapeType::CapsuleX | ShapeType::CapsuleZ => {
@@ -326,34 +355,42 @@ pub(crate) fn voxel_collider_mode_from_raw(value: u32) -> VoxelColliderMode {
     }
 }
 
-pub(crate) fn neural_activation_from_raw(value: u32) -> NeuralActivation {
+/// Decode a neural activation tag (`0..=3`, `NeuralActivation_Relu = 0`), or
+/// `None` for an unknown tag.
+pub(crate) fn neural_activation_from_raw(value: u32) -> Option<NeuralActivation> {
     match value {
-        1 => NeuralActivation::Tanh,
-        2 => NeuralActivation::Sin,
-        3 => NeuralActivation::Linear,
-        _ => NeuralActivation::Relu,
+        0 => Some(NeuralActivation::Relu),
+        1 => Some(NeuralActivation::Tanh),
+        2 => Some(NeuralActivation::Sin),
+        3 => Some(NeuralActivation::Linear),
+        _ => None,
     }
 }
 
-pub(crate) fn kdop_preset_from_raw(value: u32) -> rapier3d::geometry::KdopPreset {
+/// Decode a k-DOP preset tag (`6`/`14`/`18`/`26`), or `None` for an unknown tag.
+pub(crate) fn kdop_preset_from_raw(value: u32) -> Option<rapier3d::geometry::KdopPreset> {
     use rapier3d::geometry::KdopPreset::*;
     match value {
-        14 => K14,
-        18 => K18,
-        26 => K26,
-        _ => K6,
+        6 => Some(K6),
+        14 => Some(K14),
+        18 => Some(K18),
+        26 => Some(K26),
+        _ => None,
     }
 }
 
-pub(crate) fn joint_type_from_raw(value: u32) -> JointTypeDesc {
+/// Decode an impulse-joint type tag (`0..=6`, `JointTypeDesc_Fixed = 0`), or
+/// `None` for an unknown tag.
+pub(crate) fn joint_type_from_raw(value: u32) -> Option<JointTypeDesc> {
     match value {
-        1 => JointTypeDesc::Revolute,
-        2 => JointTypeDesc::Prismatic,
-        3 => JointTypeDesc::Rope,
-        4 => JointTypeDesc::Spring,
-        5 => JointTypeDesc::Spherical,
-        6 => JointTypeDesc::Wheel,
-        _ => JointTypeDesc::Fixed,
+        0 => Some(JointTypeDesc::Fixed),
+        1 => Some(JointTypeDesc::Revolute),
+        2 => Some(JointTypeDesc::Prismatic),
+        3 => Some(JointTypeDesc::Rope),
+        4 => Some(JointTypeDesc::Spring),
+        5 => Some(JointTypeDesc::Spherical),
+        6 => Some(JointTypeDesc::Wheel),
+        _ => None,
     }
 }
 
@@ -410,15 +447,42 @@ pub(crate) fn joint_axis_to_rapier(axis: JointAxisDesc) -> JointAxis {
     }
 }
 
-pub(crate) fn joint_axis_from_raw(value: u32) -> JointAxisDesc {
+/// Decode a joint-axis tag (`0..=5`), or `None` for an unknown tag.
+pub(crate) fn joint_axis_from_raw(value: u32) -> Option<JointAxisDesc> {
     match value {
-        1 => JointAxisDesc::LinY,
-        2 => JointAxisDesc::LinZ,
-        3 => JointAxisDesc::AngX,
-        4 => JointAxisDesc::AngY,
-        5 => JointAxisDesc::AngZ,
-        _ => JointAxisDesc::LinX,
+        0 => Some(JointAxisDesc::LinX),
+        1 => Some(JointAxisDesc::LinY),
+        2 => Some(JointAxisDesc::LinZ),
+        3 => Some(JointAxisDesc::AngX),
+        4 => Some(JointAxisDesc::AngY),
+        5 => Some(JointAxisDesc::AngZ),
+        _ => None,
     }
+}
+
+/// Decode a joint-axis tag into [`JointAxisDesc`], reporting an unknown tag.
+///
+/// Every joint entry point takes the axis as an untrusted `u32`. Decoding it
+/// through this helper keeps the shared failure mode in one place: an unknown tag
+/// sets `ERR_INVALID_ARGUMENT` ("<field>: unknown joint axis <tag>") and the
+/// caller returns its own failure value, instead of the axis silently becoming
+/// `LinX` and driving a different degree of freedom.
+pub(crate) fn joint_axis_or_error(value: u32, field: &str) -> Option<JointAxisDesc> {
+    match joint_axis_from_raw(value) {
+        Some(axis) => Some(axis),
+        None => {
+            set_error(
+                ERR_INVALID_ARGUMENT,
+                &format!("{field}: unknown joint axis {value}"),
+            );
+            None
+        }
+    }
+}
+
+/// [`joint_axis_or_error`] in rapier's own [`JointAxis`] space.
+pub(crate) fn joint_axis_rapier_or_error(value: u32, field: &str) -> Option<JointAxis> {
+    joint_axis_or_error(value, field).map(joint_axis_to_rapier)
 }
 
 // ---------------------------------------------------------------------------

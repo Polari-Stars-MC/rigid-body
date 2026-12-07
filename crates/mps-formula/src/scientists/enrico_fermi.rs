@@ -248,7 +248,7 @@ pub mod formulas {
         {
             return None;
         }
-        let avogadro = 6.022_140_76e23;
+        let avogadro = crate::constants::N_A;
         Some(decay_constant * avogadro / mass_number)
     }
 

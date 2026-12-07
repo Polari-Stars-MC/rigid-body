@@ -98,19 +98,24 @@ fn eval_network(direction: Vector, desc: NeuralBoundsDesc, weights: &[f64]) -> O
     }
 
     let mut reader = NeuralWeights::new(weights);
+    // An unknown activation tag is rejected here rather than silently becoming
+    // `Relu`: the collider this function feeds would otherwise be a plausible
+    // shape generated from the wrong network.
+    let Some(activation) = neural_activation_from_raw(desc.activation) else {
+        set_error(
+            ERR_INVALID_ARGUMENT,
+            &format!("activation: unknown neural activation {}", desc.activation),
+        );
+        return None;
+    };
     let mut layer = eval_layer(
         &mut reader,
         &[direction.x, direction.y, direction.z],
         hidden_width,
-        neural_activation_from_raw(desc.activation),
+        activation,
     )?;
     for _ in 1..hidden_layers {
-        layer = eval_layer(
-            &mut reader,
-            &layer,
-            hidden_width,
-            neural_activation_from_raw(desc.activation),
-        )?;
+        layer = eval_layer(&mut reader, &layer, hidden_width, activation)?;
     }
 
     let mut raw = 0.0;

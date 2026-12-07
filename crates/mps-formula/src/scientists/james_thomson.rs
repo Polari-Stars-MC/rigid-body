@@ -39,7 +39,7 @@ pub mod formulas {
         if !finite_5(cp, temperature, a, b, 0.0) || cp <= 0.0 || temperature <= 0.0 {
             return None;
         }
-        let r = 8.314462618;
+        let r = crate::constants::R_GAS;
         Some((2.0 * a / (r * temperature) - b) / cp)
     }
 
@@ -48,7 +48,7 @@ pub mod formulas {
         if !finite_5(a, b, 0.0, 0.0, 0.0) || a <= 0.0 || b <= 0.0 {
             return None;
         }
-        let r = 8.314462618;
+        let r = crate::constants::R_GAS;
         Some(2.0 * a / (r * b))
     }
 

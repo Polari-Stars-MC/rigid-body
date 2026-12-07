@@ -1966,6 +1966,195 @@ mod tests {
     }
 }
 
+/// The pure-formula zonal-harmonic accelerations of `mps_formula::spaceflight::perturbation`.
+///
+/// `j3_acceleration` used to carry an extra `Re/r` factor and polynomials that
+/// did not match the gradient of `U3 = -mu*J3*Re^3*r^-4*P3(z/r)`, while the J2
+/// and J4 terms in the same file did. The first test pins the corrected J3
+/// components against hand-computed values at two geometries; the second
+/// verifies the convention itself by comparing all three functions against a
+/// central-difference gradient of their own potentials, so a sign or shape slip
+/// in any of them fails here.
+#[cfg(test)]
+mod zonal_harmonics {
+    use mps_formula::ffi::Vec3;
+    use mps_formula::spaceflight::perturbation::{
+        j2_acceleration, j2_j3_j4_acceleration, j3_acceleration, j4_acceleration,
+    };
+
+    /// Earth-approximate values used by the hand-computed references below.
+    const MU: f64 = 3.986_004_418e14;
+    const RE: f64 = 6_378_137.0;
+    const J3: f64 = -2.532e-6;
+
+    fn rel(got: f64, want: f64) -> f64 {
+        (got - want).abs() / want.abs().max(1.0e-30)
+    }
+
+    #[test]
+    fn j3_acceleration_matches_hand_computed_reference() {
+        let r = 6_778_000.0_f64;
+
+        // s = z/r = 0.5: x = r·√3/2, y = 0, z = r/2.
+        // factor = 0.5·J3·mu·Re³/r⁵ = -9.1526148945958642e-06
+        // a_x = factor·(x/r)·s·(35s²-15) = factor·(√3/2)·0.5·(-6.25) = 2.4769990655549533e-05
+        // a_z = factor·(3 - 30s² + 35s⁴)  = factor·(-2.3125)          = 2.1165421943752936e-05
+        let a = j3_acceleration(
+            Vec3 {
+                x: r * 0.866_025_403_784_438_6,
+                y: 0.0,
+                z: r * 0.5,
+            },
+            MU,
+            RE,
+            J3,
+        )
+        .expect("valid J3 geometry");
+        assert!(
+            rel(a.x, 2.476_999_065_554_953_3e-5) < 1.0e-9,
+            "ax={:e}",
+            a.x
+        );
+        assert!(a.y.abs() < 1.0e-20, "ay={:e}", a.y);
+        assert!(
+            rel(a.z, 2.116_542_194_375_293_6e-5) < 1.0e-9,
+            "az={:e}",
+            a.z
+        );
+
+        // s = 0 (equatorial point): the horizontal components vanish and
+        // a_z = 3·factor = -2.7457844683787594e-05. A negative (southward) pull
+        // is the physical answer for Earth's negative J3 at the equator.
+        let b = j3_acceleration(
+            Vec3 {
+                x: r,
+                y: 0.0,
+                z: 0.0,
+            },
+            MU,
+            RE,
+            J3,
+        )
+        .expect("valid J3 geometry");
+        assert!(b.x.abs() < 1.0e-20, "bx={:e}", b.x);
+        assert!(b.y.abs() < 1.0e-20, "by={:e}", b.y);
+        assert!(
+            rel(b.z, -2.745_784_468_378_759_4e-5) < 1.0e-9,
+            "bz={:e}",
+            b.z
+        );
+        assert!(b.z < 0.0, "Earth's negative J3 must pull southward");
+    }
+
+    /// `a = grad(U)` with `U = mu/r - mu·Σ J_n·Re^n·P_n(s)/r^(n+1)`:
+    /// the convention `j2_acceleration` and `j4_acceleration` already used.
+    /// If any of the three terms disagrees in sign or shape, the finite
+    /// difference below fails.
+    #[test]
+    fn zonal_harmonic_accelerations_are_the_gradient_of_their_potential() {
+        fn p2(s: f64) -> f64 {
+            (3.0 * s * s - 1.0) / 2.0
+        }
+        fn p3(s: f64) -> f64 {
+            (5.0 * s * s * s - 3.0 * s) / 2.0
+        }
+        fn p4(s: f64) -> f64 {
+            (35.0 * s * s * s * s - 30.0 * s * s + 3.0) / 8.0
+        }
+        // The perturbation only: the central `-mu/r` term is not modelled by
+        // these three functions.
+        fn potential(p: Vec3, j2: f64, j3: f64, j4: f64) -> f64 {
+            let r = (p.x * p.x + p.y * p.y + p.z * p.z).sqrt();
+            let s = p.z / r;
+            -MU * j2 * RE.powi(2) * p2(s) / r.powi(3)
+                - MU * j3 * RE.powi(3) * p3(s) / r.powi(4)
+                - MU * j4 * RE.powi(4) * p4(s) / r.powi(5)
+        }
+        let point = Vec3 {
+            x: 4_100_000.0,
+            y: -2_300_000.0,
+            z: 4_600_000.0,
+        };
+        let (j2, j3, j4) = (1.082_626_68e-3, -2.532e-6, -1.619_897e-6);
+        let h = 1.0;
+        let grad = |axis: usize| {
+            let mut plus = point;
+            let mut minus = point;
+            match axis {
+                0 => {
+                    plus.x += h;
+                    minus.x -= h;
+                }
+                1 => {
+                    plus.y += h;
+                    minus.y -= h;
+                }
+                _ => {
+                    plus.z += h;
+                    minus.z -= h;
+                }
+            }
+            (potential(plus, j2, j3, j4) - potential(minus, j2, j3, j4)) / (2.0 * h)
+        };
+        let numeric = [grad(0), grad(1), grad(2)];
+
+        // Sum of the single-term gradients, each computed with only its own J.
+        let only = |j2: f64, j3: f64, j4: f64| {
+            let mut acc = Vec3::default();
+            let mut add = |v: Vec3| {
+                acc.x += v.x;
+                acc.y += v.y;
+                acc.z += v.z;
+            };
+            if j2 != 0.0 {
+                add(j2_acceleration(point, MU, RE, j2).unwrap());
+            }
+            if j3 != 0.0 {
+                add(j3_acceleration(point, MU, RE, j3).unwrap());
+            }
+            if j4 != 0.0 {
+                add(j4_acceleration(point, MU, RE, j4).unwrap());
+            }
+            acc
+        };
+        let total = j2_j3_j4_acceleration(point, MU, RE, j2, j3, j4).unwrap();
+        let parts = only(j2, j3, j4);
+        assert_eq!(total.x, parts.x);
+        assert_eq!(total.y, parts.y);
+        assert_eq!(total.z, parts.z);
+
+        // Central differences of the summed potential against the summed formula.
+        let scale = numeric[0].abs().max(numeric[1].abs()).max(numeric[2].abs());
+        for (k, want) in numeric.iter().enumerate() {
+            let got = [total.x, total.y, total.z][k];
+            assert!(
+                (got - want).abs() / scale < 1.0e-6,
+                "component {k}: formula {got:e} vs grad(U) {want:e}"
+            );
+        }
+    }
+
+    #[test]
+    fn j2_j3_j4_acceleration_is_the_exact_sum_of_its_parts() {
+        let point = Vec3 {
+            x: 5_000_000.0,
+            y: -1_200_000.0,
+            z: 3_400_000.0,
+        };
+        let (j2, j3, j4) = (1.082_626_68e-3, -2.532e-6, -1.619_897e-6);
+        let a2 = j2_acceleration(point, MU, RE, j2).unwrap();
+        let a3 = j3_acceleration(point, MU, RE, j3).unwrap();
+        let a4 = j4_acceleration(point, MU, RE, j4).unwrap();
+        let sum = j2_j3_j4_acceleration(point, MU, RE, j2, j3, j4).unwrap();
+        assert_eq!(sum.x, a2.x + a3.x + a4.x);
+        assert_eq!(sum.y, a2.y + a3.y + a4.y);
+        assert_eq!(sum.z, a2.z + a3.z + a4.z);
+
+        // J3 must be a real contributor, not a silently zeroed term.
+        assert!(a3.z.abs() > 1.0e-7, "a3.z={:e}", a3.z);
+    }
+}
+
 /// FFI side of the numeric-domain contract: core C entries report a formula
 /// domain rejection through the error slot without writing output. Moved here
 /// from the formula-side `domain` mirror so that mirror depends on

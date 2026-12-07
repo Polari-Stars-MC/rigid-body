@@ -9,8 +9,8 @@ use crate::error::{ERR_INVALID_ARGUMENT, set_error};
 use crate::math::{finite, finite_positive};
 
 /// Gravitational constant `G` in galactic units: (km/s)² pc / Msun.
-/// SI: G = 6.67430e-11 m³ kg^-1 s^-2.
-/// Convert: 1 pc = 3.0856775814913673e16 m, 1 Msun = 1.98847e30 kg,
+/// SI: G = 6.67430e-11 m³ kg^-1 s^-2 (`crate::constants::G`).
+/// Convert: 1 pc = `crate::constants::PARSEC`, 1 Msun = `crate::constants::M_SUN`,
 /// 1 km/s = 1000 m/s.  ⇒ G_units = G · Msun / (pc · (km/s)²) ≈ 4.302e-3.
 const G_UNITS: f64 = 4.302e-3;
 

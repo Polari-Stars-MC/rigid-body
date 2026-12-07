@@ -283,8 +283,8 @@ pub fn free_particle_wave_function(
     {
         return (0.0, 0.0);
     }
-    let energy =
-        REDUCED_PLANCK * REDUCED_PLANCK * wave_number * wave_number / (2.0 * 9.1093837e-31);
+    let energy = REDUCED_PLANCK * REDUCED_PLANCK * wave_number * wave_number
+        / (2.0 * crate::constants::M_ELECTRON);
     let phase = wave_number * x - energy * time / REDUCED_PLANCK;
     (amplitude * phase.cos(), amplitude * phase.sin())
 }
@@ -520,7 +520,17 @@ pub fn fermi_golden_rule_cavity(
 // Spin-orbit coupling
 // ---------------------------------------------------------------------------
 
-/// Spin-orbit coupling energy for hydrogen-like atoms: E_SO = (Z·α)² · E_n / (2n) · [j(j+1)-l(l+1)-s(s+1)] / [l(l+1/2)(l+1)]
+/// Spin-orbit coupling energy for hydrogen-like atoms, in eV:
+///
+/// ```text
+/// E_SO = (Z·α)² · E_n / (2n) · [j(j+1) - l(l+1) - s(s+1)] / [l(l+½)(l+1)]
+/// ```
+///
+/// `E_n = -13.605693·Z²/n²` eV is the unperturbed level, `s = ½` so
+/// `s(s+1) = 3/4`, and `n`, `l`, `j` are in units of `ħ`. The `1/(2n)` factor is
+/// the standard fine-structure denominator (it pairs with the `α²` from the
+/// relativistic expansion and the `E_n` that already carries `1/n²`); dividing
+/// by `n` alone would double every splitting.
 pub fn spin_orbit_energy(n: f64, l: f64, j: f64, atomic_number: f64) -> Option<f64> {
     if !n.is_finite() || !l.is_finite() || !j.is_finite() || !atomic_number.is_finite() {
         return None;
@@ -535,7 +545,7 @@ pub fn spin_orbit_energy(n: f64, l: f64, j: f64, atomic_number: f64) -> Option<f
     if denominator <= 0.0 {
         return None;
     }
-    Some((atomic_number * alpha).powi(2) * e_n / n * numerator / denominator)
+    Some((atomic_number * alpha).powi(2) * e_n / (2.0 * n) * numerator / denominator)
 }
 
 /// Fine structure constant: α ≈ 1/137.036
@@ -583,7 +593,7 @@ pub fn born_yukawa_cross_section(
 /// For hydrogen with trial wavefunction exp(-αr): E(α) = ħ²α²/(2m) - ke²α
 pub fn variational_hydrogen_energy(alpha: f64) -> Option<f64> {
     let hbar = REDUCED_PLANCK;
-    let mass_e = 9.109_383_701_5e-31;
+    let mass_e = crate::constants::M_ELECTRON;
     let e_charge = 1.602_176_634e-19;
     let epsilon0 = crate::constants::EPS_0;
     if !alpha.is_finite() || alpha <= 0.0 {
@@ -597,7 +607,7 @@ pub fn variational_hydrogen_energy(alpha: f64) -> Option<f64> {
 /// Optimal variational parameter for hydrogen: α_opt = m e² / (4π ε₀ ħ²) = 1/a₀
 pub fn variational_hydrogen_optimal_alpha() -> f64 {
     let hbar = REDUCED_PLANCK;
-    let mass_e = 9.109_383_701_5e-31;
+    let mass_e = crate::constants::M_ELECTRON;
     let e_charge = 1.602_176_634e-19;
     let epsilon0 = crate::constants::EPS_0;
     mass_e * e_charge * e_charge / (4.0 * PI * epsilon0 * hbar * hbar)
@@ -732,7 +742,7 @@ pub fn photoelectric_max_kinetic(frequency: f64, work_function: f64) -> Option<f
 // ---------------------------------------------------------------------------
 
 const COMPTON_C: f64 = crate::constants::C;
-const COMPTON_M_E: f64 = 9.109_383_701_5e-31;
+const COMPTON_M_E: f64 = crate::constants::M_ELECTRON;
 
 /// Compton wavelength shift: Δλ = (h / m_e c)·(1 − cos θ).
 pub fn compton_wavelength_shift(scattering_angle: f64) -> Option<f64> {

@@ -674,36 +674,36 @@ in the candidate list, not a rebuild of the engine. This round spends that: Huaw
 hardware gets two backends, because "Huawei GPU" and "Huawei NPU" are two
 completely different stacks.
 
-- [ ] h401 `crates/mps-cann`: Ascend NPU through CANN / AscendCL. `libruntime.so`
+- [x] h401 `crates/mps-cann`: Ascend NPU through CANN / AscendCL. `libruntime.so`
       / `libascendcl.so` are opened at run time and the driver is bound by name
       (`aclInit`, `aclrtGetDeviceCount`, `aclrtCreateContext`, `aclrtMalloc`,
       `aclrtMemcpy`, `aclrtCreateStream`, `aclrtBinaryLoadFromData`,
       `aclrtBinaryGetFunction`, `aclrtLaunchKernel`), so a CANN version that lacks
       a symbol answers "this backend cannot run here" instead of crashing.
-- [ ] h402 `crates/mps-cann` kernel delivery, because Ascend has no runtime
+- [x] h402 `crates/mps-cann` kernel delivery, because Ascend has no runtime
       compiler: prefer a precompiled binary directory named by `MPS_CANN_KERNEL`,
       else compile `kernels/*.c` with `ccec`/`bisheng` in `build.rs` when the
       toolkit is present, else answer `STATUS_BACKEND_UNAVAILABLE` with the text
       that says which of the two is missing. The crate must build and load on a
       machine with no CANN at all, which is the only state testable here.
-- [ ] h403 `crates/mps-opencl`: Kirin / Maleoon GPUs through OpenCL 1.2+. The
+- [x] h403 `crates/mps-opencl`: Kirin / Maleoon GPUs through OpenCL 1.2+. The
       loader (`OpenCL.dll`, `libOpenCL.so.1`,
       `/System/Library/Frameworks/OpenCL.framework/OpenCL`) is opened at run time
       and the kernels are OpenCL C compiled with `clBuildProgram`, so this backend
       needs no SDK at build time. Device selection prefers a GPU over a CPU over
       an accelerator, and refuses a device whose workgroup limit is below ours.
-- [ ] h404 both crates implement the same twelve exports and the same three
+- [x] h404 both crates implement the same twelve exports and the same three
       stages as `mps-wgpu` and `mps-cuda`, in `f32` only, with the precision gate
       (`allow_f32_on_f64`) and the grow-only buffer policy. Ascend has no `f64`
       at all, so the gate is not optional there.
-- [ ] h405 dispatcher: the candidate order gains both names -
+- [x] h405 dispatcher: the candidate order gains both names -
       `cann` -> `cuda` -> `wgpu` -> `opencl` - so a dedicated accelerator wins over
       the portability layer, and OpenCL stays the last resort because its
       determinism story is the weakest of the four.
-- [ ] h406 published ABI: `MPS_FLUID_GPU_API_CANN = 5` and
+- [x] h406 published ABI: `MPS_FLUID_GPU_API_CANN = 5` and
       `MPS_FLUID_GPU_API_OPENCL = 6`, plus `GpuBackend::{Cann, OpenCl}` in the
       fork. Additive; no existing code changes meaning.
-- [ ] h407 mirror tests: the ABI contract pins the API codes against the
+- [x] h407 mirror tests: the ABI contract pins the API codes against the
       published constants and the five library name stems, so a rename cannot
       silently break the dispatcher's file-name derivation.
 - [ ] h408 what cannot be verified here: no Ascend hardware, no CANN toolkit and
@@ -753,3 +753,46 @@ completely different stacks.
 3. Harden the generator, dynamic ABI/JNI export checks, and Web example validation.
 4. Complete J3/PN/Lambert numerical work using reference data.
 5. Finish stale-branch cleanup, numeric-domain migration, CI safety checks, and the legacy comment policy.
+
+## Open items after the 2026-12-07 correctness round
+
+The three-way audit behind the 2026-12-07 fix round left these undecided. Each is a
+design question rather than a defect to patch quietly, which is why it was not touched
+while the silent-loss and wrong-number items were.
+
+- [ ] `tire_model_update` computes the tyre forces and documents that the host reads them
+      back with `tire_model_get_forces`, but nothing in the engine applies them: the
+      vehicle loop has no last leg.
+- [ ] `soft_upstream`: `set_cohesion_glue` is handed `None` every step, so
+      `soft_body_set_cohesion` has no effect on the solve; and the fragments a tear
+      produces are reclaimed as orphans each step, so `soft_body_set_tear` breaks edges
+      without leaving pieces to read.
+- [ ] The world archive does not persist perturbation settings: a saved world comes back
+      with drag / radiation pressure / solar wind / dynamic friction off.
+- [ ] `ingress` publishes `capacity`, `slots` and `enabled` as three independent atomics
+      while `push` reads them independently. Pack the capacity with the slot pointer into
+      one word (or add an epoch CAS) before the queue is relied on.
+- [ ] The feature-gated ABI contract (28 header declarations behind `relative-force` /
+      `anvilkit-bridge`, both non-default) is still the open decision at `:394`.
+- [ ] GPU report surface: `MpsGpuInfoV1` (vendor, driver, device class, precision) is
+      filled by every backend and never read, and `retain` / `backend_count` / `info` /
+      `healthy` have no consumer. Decide whether the host report grows a device identity
+      and a health latch, or whether those symbols leave the contract.
+- [ ] Declared capability with no exit: `flight/**` (~44 kB), `orbit_diagnostics`, the
+      `orbit.rs` diagnostic helpers, nested rotating frames, the tidal/eclipse switches
+      that no host can turn on, the `frame_scope` cross-frame collision hook, and
+      `mps-gpu`'s unused backend-selection symbols.
+- [ ] ABI fields declared but never modelled: `NBodySolverParams.multipole_order` and
+      `Sgp4SecularRates.mean_motion_dot`. Their docs now say so; implement them or retire
+      them with the next breaking version.
+- [ ] `gpu_register_library_bytes` writes one uniquely named temporary file per call and
+      never removes it, because the image stays mapped. Decide on a content-addressed
+      cache or on documenting the leak.
+- [ ] The `mps-test` finiteness sweep covers 86 of the 143 entries that have neither a JNI
+      binding nor a test reference. The `thermodynamics_*` / `matmech_*` scalar wrappers
+      are still outside it - one of them returned `TRUE` plus `inf` until this round, so
+      they belong in the table.
+- [ ] `mps-core`: the enum-decoder hardening and the `ERR_CAPACITY` paths were added
+      without a negative test each (the reachable ones are covered by the existing
+      suites); a table-driven "unknown tag is rejected" sweep would pin them.
+

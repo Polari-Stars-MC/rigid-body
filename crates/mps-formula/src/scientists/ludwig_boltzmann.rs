@@ -48,7 +48,7 @@ pub mod formulas {
         {
             return None;
         }
-        let r = 8.314462618;
+        let r = crate::constants::R_GAS;
         Some(r * temperature / (molar_volume - b) - a / (molar_volume * molar_volume))
     }
 

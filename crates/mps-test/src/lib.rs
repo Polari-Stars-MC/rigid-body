@@ -260,6 +260,9 @@ pub mod jni {
     pub mod jni_cosmos_belt;
     pub mod jni_cosmos_chain;
     pub mod jni_cosmos_houyi;
+    // The radio id encoding (`f64::from_bits` / `to_bits`) and the input hardening of the bulk
+    // radio entries, driven through the real JNI surface.
+    pub mod jni_cosmos_radio;
     pub mod jni_cosmos_solar;
     pub mod jni_cosmos_stars;
     // The SPH particle pipeline and the Tyndall spectral read-out: the JNI mirror of

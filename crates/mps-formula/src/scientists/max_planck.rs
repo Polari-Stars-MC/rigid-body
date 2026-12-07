@@ -73,7 +73,13 @@ pub mod formulas {
 
     /// Planck's blackbody spectral radiance density (energy per unit volume per
     /// unit frequency) at frequency ν and temperature T:
-    /// `u(ν, T) = 8π·h·ν³ / c³ / (exp(h·ν / (k_B·T)) - 1)`.
+    /// `u(ν, T) = 8π·h·ν³ / c³ / (exp(h·ν / (k_B·T)) - 1)` in J·s·m⁻³.
+    ///
+    /// This is the **frequency** form (`u_ν`, plain `exp() - 1`). The other
+    /// blackbody spectrum in the crate is the wavelength radiance
+    /// `astrophysics::blackbody_spectral_radiance(lambda, T)`: λ in metres,
+    /// W·m⁻²·sr⁻¹·m⁻¹, and computed with `exp_m1` so its Rayleigh-Jeans tail
+    /// stays finite. The two are not interchangeable.
     ///
     /// Both `frequency` and `temperature` must be finite and non-negative.
     /// Returns `None` for invalid inputs or for the limiting special-case

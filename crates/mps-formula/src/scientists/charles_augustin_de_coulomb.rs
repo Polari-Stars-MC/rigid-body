@@ -23,7 +23,10 @@ pub const SCIENTIST: ScientistRecord = ScientistRecord {
 pub mod formulas {
     use crate::math::*;
 
-    const COULOMB_K: f64 = 8.987_551_787_368_176e9;
+    /// `k_e = 1/(4πε₀)` (N·m²·C⁻²). CODATA 2018 via
+    /// [`crate::constants::K_COULOMB`]; this site used to carry the CODATA 2014
+    /// value `8.987 551 787 368 176e9`.
+    const COULOMB_K: f64 = crate::constants::K_COULOMB;
 
     /// Coulomb force between two point charges q1 and q2 separated by `r`:
     /// `F = k_e · q1 · q2 / r²`. Sign encodes attraction/repulsion: same sign

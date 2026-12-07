@@ -2,7 +2,7 @@
 
 **mps** is both metres per second and Motion Physics System: a Rust workspace physics engine that runs double-precision rigid-body simulation and puts the world, bodies, collision, queries, events and the whole space domain behind a stable **C ABI**. A JVM host reaches it through the JNI cdylib (`libmps`) or through FFM; Rapier types never cross the boundary.
 
-- Version **0.1.4**, edition 2024, **10 crates**, roughly 200k lines of Rust.
+- Version **0.1.4**, edition 2024, **16 crates**, roughly 200k lines of Rust.
 - Exactly two public surfaces: the generated C headers (`rigid_body.h`, `cosmos.h`) and the Java class `org.polaris2023.mps.MPSNative`.
 - `rapier/` is a vendored Rapier fork with its own workspace, pulled in as a path dependency.
 
@@ -27,6 +27,20 @@ In long orbits, spaceflight and n-body work, f32 drift is not acceptable. Precis
 | `mps-bindgen-macro` | `#[java_struct]` / `#[java_enum]` markers that `gen-java` scans | Generates no runtime code |
 | `xtask` | The acceptance gate and generators (`verify` / `dump-metrics` / `gen-java` / `web-audit`) | — |
 
+The loadable GPU stack: one type-only contract, one dispatcher and four device backends. None of
+these is a dependency of the shipped libraries — they are built next to them and opened at run time
+(`mps-core` → `mps-gpu` → a device backend), so a machine without a usable GPU still runs the whole
+engine on the CPU.
+
+| Crate | What it does | What it does not do |
+| --- | --- | --- |
+| `mps-gpu-abi` | The C contract of that stack: symbol names, the versioned structs, the device-symbol list | No device code, no dispatcher |
+| `mps-gpu` | The dispatcher: the one library the host opens, forwarding to whichever backend exists | Does no device work itself |
+| `mps-wgpu` | The wgpu backend (Vulkan / DX12 / Metal / GLES) | No rapier types, no f64 |
+| `mps-cuda` | The CUDA backend (NVIDIA); links no CUDA runtime, it loads the driver | No rapier types, no f64 |
+| `mps-cann` | The Ascend NPU backend through CANN / AscendCL | No rapier types, no f64 |
+| `mps-opencl` | The OpenCL 1.2+ backend (legacy drivers, Kirin / Maleoon GPUs) | No rapier types, no f64 |
+
 Dependencies are strictly one-way: `mps-formula` ← `mps-core` / `mps-cosmos` ← `mps-jni` / `mps-ffm` / `mps-test` / `mps-web`. `mps-cosmos` must never depend on `mps-core`.
 
 ## Scale (current snapshot)
@@ -35,13 +49,13 @@ The numbers come from `cargo run -p xtask -- dump-metrics` (output: `crates/mps-
 
 | Metric | Value |
 | --- | --- |
-| Workspace crates | 10 |
-| Tests (`mps-test`, mirroring every crate) | 2138 |
+| Workspace crates | 16 |
+| Tests (`mps-test`, mirroring every crate) | 2175 |
 | `mps-formula` submodules (disciplines + scientists) / public functions | 147 / 938 |
-| `mps-core` C exports (`pub extern "C"`) | 1106 |
+| `mps-core` C exports (`pub extern "C"`) | 1110 |
 | `mps-cosmos` C exports (`cosmos_*`) | 129 |
 | `mps-formula` C exports | 163 |
-| JNI entries (`MPSNative` methods) | 849 |
+| JNI entries (`MPSNative` methods) | 853 |
 | Built-in celestial bodies / moons | 10 / 30 |
 | Selectable gravity models / orbit integrators | 4 / 6 |
 
@@ -63,7 +77,7 @@ Universe → Domain → Galaxy → Sector → Barycenter → StellarSystem → P
 - **The generated headers are the only authority**: `crates/mps-core/include/rigid_body.h` and `crates/mps-cosmos/include/cosmos.h` come from cbindgen, never from an editor.
 - Every `extern "C"` is wrapped in `ffi_guard`: a panic becomes an `ERR_*` code at the boundary instead of killing the host (which is why `panic = "unwind"` is a hard requirement).
 - Published symbol names and parameters do not change; extensions arrive as new symbols or `_with` variants.
-- The top-level ABI version lives in `mps-ffm::ABI_VERSION` (currently **4**); a host compares it right after loading.
+- The top-level ABI version lives in `mps-ffm::ABI_VERSION` (currently **5**); a host compares it right after loading.
 - Default features are empty; the `anvilkit-bridge` / `relative-force` exports are listed separately at the top of the headers and cross-checked against the test-side allowlist.
 - Archives and snapshots carry a version; an unreadable archive is refused explicitly rather than turned into a plausible-looking empty world.
 ## Working examples
@@ -1425,7 +1439,7 @@ cargo run -p xtask -- verify --keep-going --skip web-audit
 
 | Step | What it does |
 | --- | --- |
-| `fmt` | rustfmt over the 10 workspace members only (**never `--all`**: the vendored fork has its own baseline) |
+| `fmt` | rustfmt over the 16 workspace members only (**never `--all`**: the vendored fork has its own baseline) |
 | `clippy` | `--all-targets -D warnings` |
 | `features` | `--all-features -D warnings` (the only build that compiles the gated ABI surface) |
 | `test` | The full default-feature suite |

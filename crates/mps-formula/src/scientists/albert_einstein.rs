@@ -153,6 +153,14 @@ pub mod formulas {
     use crate::math::finite_5;
 
     /// Einstein heat capacity: C_V = 3Nk_B (θ_E/T)² e^{θ_E/T} / (e^{θ_E/T} - 1)²
+    ///
+    /// `n_atoms` is an **atom count**, so the multiplier is Boltzmann's
+    /// constant ([`crate::constants::K_B`]), not the molar gas constant
+    /// ([`crate::constants::R_GAS`]): using `R` would report the *molar* heat
+    /// capacity under an atom-count name, off by `N_A`. This matches
+    /// [`crate::scientists::peter_debye::debye_low_t_heat_capacity`], which
+    /// takes the same atom-count argument and the same decision. Multiply the
+    /// result by `N_A` if a molar heat capacity is wanted.
     pub fn einstein_heat_capacity(
         temperature: f64,
         einstein_temperature: f64,
@@ -165,13 +173,13 @@ pub mod formulas {
         {
             return None;
         }
-        let r = 8.314462618;
+        let k_b = crate::constants::K_B;
         let x = einstein_temperature / temperature;
         let ex = x.exp();
         if ex <= 1.0 {
             return None;
         }
-        Some(3.0 * n_atoms * r * x * x * ex / (ex - 1.0).powi(2))
+        Some(3.0 * n_atoms * k_b * x * x * ex / (ex - 1.0).powi(2))
     }
 
     const ALBERT_PLANCK_H: f64 = crate::constants::H_PLANCK;

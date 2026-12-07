@@ -24,6 +24,12 @@ pub mod formulas {
     use crate::math::*;
 
     /// Reynolds number for pipe flow: Re = ρ · v · D / μ.
+    ///
+    /// Pipe variant: `diameter` is the pipe bore (m) and `dynamic_viscosity` is
+    /// the **dynamic** viscosity μ (Pa·s). For an arbitrary length scale use
+    /// `thermodynamics::reynolds_number(density, velocity, char_length,
+    /// viscosity)`; for turbulent kinetic energy use
+    /// `scientists::george_stokes::formulas::turbulent_reynolds`.
     #[allow(dead_code)]
     pub fn reynolds_number_pipe(
         density: f64,

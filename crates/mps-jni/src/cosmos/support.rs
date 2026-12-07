@@ -3,8 +3,11 @@
 use crate::prelude::*;
 
 pub(crate) use mps_cosmos::gravity::CelestialSource;
+// `StepResult` is deliberately absent: `cosmosWorldStep` delegates to `cosmos_world_step`, which
+// owns the `StepResult` -> `int` mapping (and its panic sentinel), so nothing in this crate inspects
+// the enum any more. `StepSkipReason` is still matched by `cosmosWorldStepN`.
 pub(crate) use mps_cosmos::world::{
-    CosmosWorld, CosmosWorldConfig, OrbitIntegration, StepResult, StepSkipReason,
+    CosmosWorld, CosmosWorldConfig, OrbitIntegration, StepSkipReason,
 };
 pub(crate) use mps_cosmos::{RigidBodyBuilder, RigidBodyHandle, Vector};
 

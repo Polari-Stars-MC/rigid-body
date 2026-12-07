@@ -10,10 +10,12 @@
 //!
 //! All values are SI, taken from **CODATA 2018** (the 2019 SI redefinition)
 //! unless another authority is named on the item. The following are *exact* by
-//! definition: `C`, `K_B`, `H_PLANCK`, `G0`, `AU`. `SIGMA_SB`, `H_BAR` and `LY`
-//! are exact derivatives of exact constants. `G` is the least precise constant
-//! here (relative uncertainty `2.2e-5`), and it bounds the accuracy of every
-//! quantity derived from a mass rather than from a `GM` product.
+//! definition: `C`, `K_B`, `H_PLANCK`, `G0`, `AU`, `R_GAS`, `N_A`.
+//! `SIGMA_SB`, `H_BAR`, `LY`, `K_COULOMB` and `PARSEC` are exact derivatives of
+//! exact constants. `G`, `M_ELECTRON`, `M_PROTON`, `M_SUN` and `L_SUN` are
+//! measured values; `G` is the least precise constant here (relative
+//! uncertainty `2.2e-5`), and it bounds the accuracy of every quantity derived
+//! from a mass rather than from a `GM` product.
 //!
 //! No function in this crate silently assumes AU, km, g/cm³ or degrees; a caller
 //! working in astronomical units converts explicitly.
@@ -55,6 +57,49 @@ pub const EPS_0: f64 = 8.854_187_812_8e-12;
 /// `scientists` modules used to carry the 2014 literal, which made the single
 /// source of truth a lie.
 pub const MU_0: f64 = 1.256_637_062_12e-6;
+
+/// Coulomb constant `k_e = 1/(4πε₀)` (N·m²·C⁻²).
+///
+/// *Defined* from [`EPS_0`] rather than restated, so it can never drift from
+/// the permittivity it is derived from. CODATA 2018 gives `8.987 551 792 3e9`;
+/// `molecular` and `relativity` already carried that value to 11 digits, while
+/// `charles_augustin_de_coulomb` still had the CODATA 2014 figure
+/// `8.987 551 787 368 176e9` (differing in the 10th digit).
+pub const K_COULOMB: f64 = 1.0 / (4.0 * std::f64::consts::PI * EPS_0);
+
+/// Electron rest mass `m_e` (kg) — CODATA 2018.
+///
+/// `plasma` used to ship the CODATA 2014 value `9.109 383 56e-31` while
+/// `quantum` carried the 2018 one, so the same electron had two masses in the
+/// same crate.
+pub const M_ELECTRON: f64 = 9.109_383_701_5e-31;
+
+/// Proton rest mass `m_p` (kg) — CODATA 2018.
+///
+/// Replaces the truncated `1.672 621 9e-27` literals in `heliophysics` and
+/// `arthur_eddington` (both CODATA 2014 to 8 digits).
+pub const M_PROTON: f64 = 1.672_621_923_69e-27;
+
+/// Molar gas constant `R` (J·mol⁻¹·K⁻¹) — exact by definition.
+///
+/// Twelve call sites in `thermodynamics`, `albert_einstein`, `james_thomson`,
+/// `ludwig_boltzmann` and `peter_debye` wrote `8.314462618` inline. Only the
+/// `peter_debye` site was wrong (it needed `K_B`), but all of them were a
+/// silent second definition of the same constant.
+pub const R_GAS: f64 = 8.314_462_618;
+
+/// Avogadro constant `N_A` (mol⁻¹) — exact by definition.
+pub const N_A: f64 = 6.022_140_76e23;
+
+/// Solar mass `M_sun` (kg): the mass implied by the DE441 solar `GM` and [`G`].
+///
+/// Used by `astrophysics` and named in `galactic_dynamics`; because it is
+/// `GM/G`, its accuracy is bounded by `G` (see the module note), unlike
+/// [`crate::celestial_data::SUN_GM`].
+pub const M_SUN: f64 = 1.988_47e30;
+
+/// Solar luminosity `L_sun` (W), IAU 2015 nominal value.
+pub const L_SUN: f64 = 3.828e26;
 
 /// Standard gravity `g₀` (m·s⁻²) — exact by definition.
 pub const G0: f64 = 9.806_65;

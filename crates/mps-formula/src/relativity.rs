@@ -918,7 +918,7 @@ pub fn gravitational_redshift(mass: f64, radius: f64, g: f64) -> Option<f64> {
 /// Reissner-Nordstrom horizon radii: r = m +- sqrt(m^2 - Q^2)
 pub fn reissner_nordstrom_horizons(mass: f64, charge: f64, g: f64) -> Option<(f64, f64)> {
     let c = crate::constants::C;
-    let k = 8.9875517923e9;
+    let k = crate::constants::K_COULOMB;
     if !mass.is_finite()
         || mass <= 0.0
         || !charge.is_finite()
@@ -1275,7 +1275,14 @@ pub fn hawking_temperature(mass: f64, g: f64) -> Option<f64> {
 // H. Cosmological kinematics
 // ---------------------------------------------------------------------------
 
-/// Hubble-law recession velocity: v = H₀·d.
+/// Hubble-law recession velocity: `v = H₀·d`.
+///
+/// Parameter order is **`(distance, hubble_constant)`** — the *reverse* of
+/// `astrophysics::hubble_velocity(hubble_constant, distance)` and of
+/// `scientists::edwin_hubble::formulas::hubble_velocity(hubble_constant,
+/// distance)`. Units are whatever the caller supplies consistently (no
+/// conversion is applied): e.g. `hubble_constant` in 1/s and `distance` in m
+/// gives m/s.
 pub fn hubble_recession_velocity(distance: f64, hubble_constant: f64) -> Option<f64> {
     if !distance.is_finite()
         || distance < 0.0

@@ -2,7 +2,7 @@
 
 **mps** 既是米每秒，也是 Motion Physics System：一个 Rust workspace 物理引擎，用 **f64** 做刚体仿真，把世界、刚体、碰撞、查询、事件以及整个太空域收在一个稳定的 **C ABI** 后面。JVM 侧通过 JNI cdylib（`libmps`）或 FFM 直接调用它，Rapier 的类型从不跨越边界。
 
-- 版本 **0.1.4**，edition 2024，**10 个 crate**，约 20 万行 Rust。
+- 版本 **0.1.4**，edition 2024，**16 个 crate**，约 20 万行 Rust。
 - 对外只有两种界面：生成的 C 头文件（`rigid_body.h`、`cosmos.h`）和 Java 类 `org.polaris2023.mps.MPSNative`。
 - `rapier/` 是 vendored 的 Rapier fork，自己是独立 workspace，经 path 依赖进来。
 
@@ -27,6 +27,17 @@
 | `mps-bindgen-macro` | `#[java_struct]` / `#[java_enum]` 标记，供 `gen-java` 扫描 | 不生成任何运行时代码 |
 | `xtask` | 验收门禁与生成器（`verify` / `dump-metrics` / `gen-java` / `web-audit`） | — |
 
+可装载的 GPU 栈：一份纯类型契约、一个分发器、四个设备后端。它们都不是交付库的依赖——和交付库并列编译，运行时才打开（`mps-core` → `mps-gpu` → 某个设备后端），所以没有可用 GPU 的机器照样整机跑 CPU。
+
+| crate | 做什么 | 不做什么 |
+| --- | --- | --- |
+| `mps-gpu-abi` | 这一栈的 C 契约：符号名、带版本的结构体、设备符号清单 | 不含设备代码，不做分发 |
+| `mps-gpu` | 分发器：宿主只打开这一个库，再转发给实际存在的后端 | 自己不干设备活 |
+| `mps-wgpu` | wgpu 后端（Vulkan / DX12 / Metal / GLES） | 不碰 rapier 类型，不用 f64 |
+| `mps-cuda` | CUDA 后端（NVIDIA）；不链接 CUDA 运行时，自己加载驱动 | 不碰 rapier 类型，不用 f64 |
+| `mps-cann` | 昇腾 NPU 后端，走 CANN / AscendCL | 不碰 rapier 类型，不用 f64 |
+| `mps-opencl` | OpenCL 1.2+ 后端（老驱动、Kirin / Maleoon GPU） | 不碰 rapier 类型，不用 f64 |
+
 依赖严格单向：`mps-formula` ← `mps-core` / `mps-cosmos` ← `mps-jni` / `mps-ffm` / `mps-test` / `mps-web`。`mps-cosmos` 不得依赖 `mps-core`。
 
 ## 规模（当前快照）
@@ -35,13 +46,13 @@
 
 | 指标 | 数值 |
 | --- | --- |
-| 工作区 crate | 10 |
-| 测试数（`mps-test`，镜像全部 crate） | 2138 |
+| 工作区 crate | 16 |
+| 测试数（`mps-test`，镜像全部 crate） | 2175 |
 | `mps-formula` 子模块（学科 + 科学家）/ 公开函数 | 147 / 938 |
-| `mps-core` C 导出（`pub extern "C"`） | 1106 |
+| `mps-core` C 导出（`pub extern "C"`） | 1110 |
 | `mps-cosmos` C 导出（`cosmos_*`） | 129 |
 | `mps-formula` C 导出 | 163 |
-| JNI 入口（`MPSNative` 方法） | 849 |
+| JNI 入口（`MPSNative` 方法） | 853 |
 | 内置天体 / 卫星 | 10 / 30 |
 | 可选重力模型 / 轨道积分器 | 4 / 6 |
 
@@ -63,7 +74,7 @@ Universe → Domain → Galaxy → Sector → Barycenter → StellarSystem → P
 - **生成的头文件是唯一权威**：`crates/mps-core/include/rigid_body.h`、`crates/mps-cosmos/include/cosmos.h`，由 cbindgen 从源码生成，不要手改。
 - 每个 `extern "C"` 都套 `ffi_guard`：panic 在边界收成 `ERR_*` 错误码，不会打死宿主进程（因此 `panic = "unwind"` 是硬约束）。
 - 已发布的符号名与参数不改；需要扩展时加新符号或 `_with` 变体，不改老签名。
-- 顶级 ABI 版本在 `mps-ffm::ABI_VERSION`（当前 **4**），宿主加载后先比对再工作。
+- 顶级 ABI 版本在 `mps-ffm::ABI_VERSION`（当前 **5**），宿主加载后先比对再工作。
 - 默认 features 为空；`anvilkit-bridge` / `relative-force` 门控的导出在头文件顶部有单独清单，并和测试侧白名单互相校验。
 - 存档与快照都带版本号；读不出的存档会被明确拒绝，而不是给一个看似正常的空世界。
 ## 实战示例
@@ -1281,7 +1292,7 @@ cargo run -p xtask -- verify --keep-going --skip web-audit
 
 | 步骤 | 内容 |
 | --- | --- |
-| `fmt` | rustfmt，只覆盖 10 个工作区成员（**绝不用 `--all`**：vendored fork 有自己的基线） |
+| `fmt` | rustfmt，只覆盖 16 个工作区成员（**绝不用 `--all`**：vendored fork 有自己的基线） |
 | `clippy` | `--all-targets -D warnings` |
 | `features` | `--all-features -D warnings`（门控 ABI 面只有这一步会编译） |
 | `test` | 默认 feature 全量测试 |

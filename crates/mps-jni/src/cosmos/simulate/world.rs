@@ -12,19 +12,17 @@ use crate::prelude::*;
 //   use `cosmosWorldStepDetailed` for details);
 // - `-2`: `Skipped(NonFinite)` (dt is NaN/Inf);
 // - `-3`: `Skipped(NonPositive)` (dt <= 0);
-// - `-4`: `Skipped(TooLarge)` (dt exceeds the hard cap of 30s).
+// - `-4`: `Skipped(TooLarge)` (dt exceeds the hard cap of 10 s, `MAX_STEP_DT` in `mps_cosmos::world`);
+// - `i32::MIN`: the panic fallback sentinel (`cosmos::ffi::STEP_PANIC_SENTINEL`) - impossible to confuse with any
+//   legal result; the error slot already holds ERR_INTERNAL.
 //
 // The "pack into a single int" design keeps the common Java-side `if (r > 0)` check simple.
+//
+// This delegates to the C entry so the JNI and C answers cannot drift apart. The local copy used to fall back to
+// `-1` on a panic (the macro default for `int`), which is the *legal* "substepped" answer: a panic inside a step
+// was reported to the host as a successful substep.
 jni_space!(int cosmosWorldStep(long world, double dt) {
-    let w = unsafe { (world as *mut CosmosWorld).as_mut() };
-    let Some(w) = w else { return -2; };
-    match w.step(dt) {
-        StepResult::Stepped(n) => ((n * 1000.0).round() as i64).max(1) as jint,
-        StepResult::Substepped { .. } => -1,
-        StepResult::Skipped(StepSkipReason::NonFinite) => -2,
-        StepResult::Skipped(StepSkipReason::NonPositive) => -3,
-        StepResult::Skipped(StepSkipReason::TooLarge) => -4,
-    }
+    mps_cosmos::ffi::cosmos_world_step(world as isize as *mut CosmosWorld, dt) as jint
 });
 
 // `step_n`: advance `dt` `n` times in a loop; if any step is invalid the whole batch is rejected.
@@ -41,9 +39,14 @@ jni_space!(int cosmosWorldStepN(long world, double dt, int n) {
 });
 
 // cosmos floating origin: manual recenter. Takes (px,py,pz) as the new origin and translates all rigid bodies and gravity sources
-// together; `out_offset` receives `-(px,py,pz)`. Returns 1 = performed.
+// together; `out_offset` receives `-(px,py,pz)`. Returns 1 = performed, 0 = not performed.
 // Unlike the core `worldAutoRecenter`, a cosmos world holds only rigid bodies + celestial sources,
 // so it can translate unconditionally (there are no soft bodies/fluids/granular bodies to move along).
+//
+// "Not performed" is a real answer: `CosmosWorld::recenter` returns a **zero** offset (it did nothing) when the
+// frame graph is non-empty or the pivot is not finite. The hand-written copy used to return 1 unconditionally, so
+// a host was told the world had been re-centred while its coordinates were untouched. `out_offset` is still
+// written (with that zero) so the caller can clear its own pending delta.
 jni_space!(int cosmosWorldRecenter(long world, double px, double py, double pz, long out_offset) {
     let w = unsafe { (world as *mut CosmosWorld).as_mut() };
     let Some(w) = w else { return 0; };
@@ -51,7 +54,7 @@ jni_space!(int cosmosWorldRecenter(long world, double px, double py, double pz, 
     if let Some(out) = unsafe { pm::<Vec3>(out_offset).as_mut() } {
         out.x = offset.x; out.y = offset.y; out.z = offset.z;
     }
-    1
+    if offset == Vector::ZERO { 0 } else { 1 }
 });
 
 // cosmos floating origin: auto recenter. Performed only when the pivot body is more than `threshold` metres from the origin.

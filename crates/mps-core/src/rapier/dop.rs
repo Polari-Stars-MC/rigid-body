@@ -98,9 +98,16 @@ pub extern "C" fn collider_builder_create_kdop(
         let Some(points) = builder_from_raw_points(points_xyz, point_count) else {
             return std::ptr::null_mut();
         };
+        let Some(preset) = kdop_preset_from_raw(preset) else {
+            set_error(
+                ERR_INVALID_ARGUMENT,
+                &format!("preset: unknown k-dop preset {preset}"),
+            );
+            return std::ptr::null_mut();
+        };
 
         let hull = KdopHull {
-            directions: kdop_directions(kdop_preset_from_raw(preset)),
+            directions: kdop_directions(preset),
         };
         let Some(builder) = hull.build(&points) else {
             set_error(ERR_INVALID_ARGUMENT, "failed to build k-DOP hull");

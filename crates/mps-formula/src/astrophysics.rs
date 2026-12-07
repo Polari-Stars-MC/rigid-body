@@ -856,7 +856,16 @@ pub fn mass_luminosity_relation(mass_solar: f64, exponent: f64) -> Option<f64> {
     Some(luminosity)
 }
 
-/// Eddington luminosity: L_Edd = 4*pi*G*M*c / kappa (W)
+/// Eddington luminosity: L_Edd = 4*pi*G*M*c / kappa (W).
+///
+/// *Opacity-parameterised* variant: `mass` is in **kg** and `opacity` (`kappa`)
+/// in m²·kg⁻¹, and the answer is in **watts**. Two other Eddington entries
+/// exist and they are not interchangeable:
+/// - `scientists::arthur_eddington::formulas::eddington_luminosity(mass)` — the
+///   electron-scattering special case, `mass` in kg, `kappa = sigma_T/m_p`
+///   fixed internally, watts;
+/// - `high_energy_astro::eddington_limited_luminosity(mass_kg, opacity)` — the
+///   same law again, also watts.
 pub fn eddington_luminosity(mass: f64, opacity: f64) -> Option<f64> {
     let g = crate::constants::G;
     let c = crate::constants::C;
@@ -866,10 +875,16 @@ pub fn eddington_luminosity(mass: f64, opacity: f64) -> Option<f64> {
     Some(4.0 * PI * g * mass * c / opacity)
 }
 
-/// Eddington luminosity in solar units (L/L_sun).
+/// Eddington luminosity in solar units (L/L_sun), from a mass in solar masses.
+///
+/// This is the *opacity-parameterised* form (`kappa`, m²·kg⁻¹); the
+/// electron-scattering variant that takes only a mass lives in
+/// `scientists::arthur_eddington::formulas::eddington_luminosity`, and
+/// `high_energy_astro::eddington_limited_luminosity` is the same law written
+/// with an explicit `mass_kg` argument. All three return watts.
 pub fn eddington_luminosity_solar(mass_solar: f64, opacity: f64) -> Option<f64> {
-    let l_sun = 3.828e26;
-    let m = mass_solar * 1.98847e30;
+    let l_sun = crate::constants::L_SUN;
+    let m = mass_solar * crate::constants::M_SUN;
     let l = eddington_luminosity(m, opacity)?;
     Some(l / l_sun)
 }
@@ -878,7 +893,14 @@ pub fn eddington_luminosity_solar(mass_solar: f64, opacity: f64) -> Option<f64> 
 // Hubble's law and cosmology
 // ---------------------------------------------------------------------------
 
-/// Hubble's law: v = H0 * d
+/// Hubble's law: v = H0 * d.
+///
+/// Parameter order is **`(hubble_constant, distance)`**, and the result carries
+/// whatever units the caller used (e.g. km/s for `H0` in km/s/Mpc and `distance`
+/// in Mpc). The same law appears with the two arguments *reversed* in
+/// `relativity::hubble_recession_velocity(distance, hubble_constant)` and as
+/// `scientists::edwin_hubble::formulas::hubble_velocity(hubble_constant,
+/// distance)`; they are not interchangeable by position.
 pub fn hubble_velocity(hubble_constant: f64, distance: f64) -> Option<f64> {
     if !hubble_constant.is_finite()
         || hubble_constant <= 0.0
@@ -945,7 +967,16 @@ pub fn nfw_enclosed_mass(
 // Blackbody radiation
 // ---------------------------------------------------------------------------
 
-/// Planck blackbody spectral radiance: B_lambda(T) = 2hc^2/lambda^5 * 1/(exp(hc/(lambda*kb*T))-1)
+/// Planck blackbody spectral radiance per unit **wavelength**:
+/// `B_lambda(T) = 2hc²/λ⁵ · 1/(exp(hc/(λ·k_B·T)) - 1)` in W·m⁻²·sr⁻¹·m⁻¹.
+///
+/// This is the `B_λ` form (per metre, `λ` in metres). It uses `exp_m1` for the
+/// denominator so the Rayleigh-Jeans tail stays finite. The other blackbody
+/// spectrum in this crate, `scientists::max_planck::formulas::
+/// planck_radiation_spectral_density`, is the **frequency** form `u_ν` (energy
+/// density, J·s·m⁻³, per hertz, plain `exp() - 1`); the two differ by the
+/// per-unit conversion and by a factor of `c`/`4π`, so do not substitute one
+/// for the other.
 pub fn blackbody_spectral_radiance(wavelength: f64, temperature: f64) -> Option<f64> {
     let h = crate::constants::H_PLANCK;
     let c = crate::constants::C;
@@ -1228,7 +1259,11 @@ pub fn cmb_temperature(redshift: f64) -> Option<f64> {
     Some(2.725 * (1.0 + redshift))
 }
 
-/// Sound horizon at recombination (simplified): r_s ≈ 150 Mpc
+/// Sound horizon at recombination — a **fixed approximation**, not an integral.
+///
+/// Returns the constant `150` Mpc (Planck-2018 ΛCDM gives ≈147 Mpc). It takes no
+/// cosmological parameter, so it must not be used where a computed `r_s(z)` is
+/// required; the value is kept only for ABI/API stability.
 pub fn sound_horizon_at_recombination() -> f64 {
     150.0
 }

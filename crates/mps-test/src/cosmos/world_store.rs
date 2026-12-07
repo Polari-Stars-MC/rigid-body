@@ -1283,4 +1283,69 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    /// **A reused world slot must not inherit the previous world's radio sub-world.**
+    ///
+    /// `restore_world_in_place` cleared frames / bodies / sources / domains / perturbations but not
+    /// `radio`, so after "become that other world" the node table, the active signals and the
+    /// **reflector handles** of the world that was just replaced were still there. Those handles
+    /// point at rigid bodies that no longer exist, which is why `radio_step` silently dropped them
+    /// on the next step instead of reporting anything.
+    ///
+    /// The Kahan accumulators are reset in the same place for the same reason; they cannot be
+    /// observed from here (`kahan_state_debug` reports the default zero state for an empty slot),
+    /// so this test pins the radio half, which is the one with an observable handle: the node and
+    /// reflector counts.
+    #[test]
+    fn restore_world_drops_the_previous_worlds_radio_state() {
+        let mut world = CosmosWorld::new(config());
+        let body = world.insert_body(satellite_builder(
+            1.0,
+            Vector::new(1.0e6, 0.0, 0.0),
+            Vector::ZERO,
+            0.1,
+        ));
+        world.enable_radio();
+        world.radio_register_node(mps_cosmos::radio::RadioNode {
+            id: 0x0123_4567_89AB_CDEF,
+            pos: Vector::new(1.0e6, 0.0, 0.0),
+            vel: Vector::ZERO,
+            dir: Vector::Z,
+            frequency: 1.0e9,
+            power: 100.0,
+            sensitivity: 1.0e-12,
+            rx_gain: 1.0,
+            tx_gain: 1.0,
+            beam_angle: std::f64::consts::PI,
+            rx_beam_angle: std::f64::consts::PI,
+            owner_body: None,
+        });
+        assert!(
+            world.radio_add_reflector(body, 1.0e5),
+            "a live body can reflect"
+        );
+        assert_eq!(world.radio_node_count(), 1);
+        assert_eq!(world.radio_reflector_count(), 1);
+
+        // Restore a *different* world (an empty one) into this same handle.
+        let archive = CosmosWorld::new(config())
+            .build_world_archive()
+            .expect("world archive");
+        world.restore_world(&archive).expect("restore");
+
+        assert_eq!(
+            world.radio_node_count(),
+            0,
+            "the previous world's transceiver table must not survive the restore"
+        );
+        assert_eq!(
+            world.radio_reflector_count(),
+            0,
+            "the previous world's reflector handles point at bodies that no longer exist"
+        );
+        assert!(
+            !world.radio_enabled(),
+            "the radio sub-world is reset to the state a freshly created world has"
+        );
+    }
 }

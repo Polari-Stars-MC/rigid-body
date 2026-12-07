@@ -34,8 +34,21 @@ pub const SCIENTIST: ScientistRecord = ScientistRecord {
 pub mod formulas {
     use crate::math::finite_5;
 
-    /// Debye heat capacity: C_V = 9Nk_B (T/θ_D)³ ∫₀^{θ_D/T} x⁴ eˣ/(eˣ-1)² dx
-    /// Simplified low-T limit: C_V ≈ 12π⁴/5 Nk_B (T/θ_D)³
+    /// Debye heat capacity in the low-temperature limit.
+    ///
+    /// Exact Debye model: `C_V = 9·N·k_B·(T/θ_D)³·∫₀^{θ_D/T} x⁴·eˣ/(eˣ-1)² dx`.
+    /// For `T << θ_D` the upper limit goes to infinity and the integral tends to
+    /// `4π⁴/15`, so
+    ///
+    /// ```text
+    /// C_V ≈ (12π⁴/5)·N·k_B·(T/θ_D)³
+    /// ```
+    ///
+    /// `n_atoms` is the *number of atoms* in the sample, not an amount in
+    /// moles: the prefactor multiplies `k_B` (J·K⁻¹ per atom), not the gas
+    /// constant `R` (J·K⁻¹·mol⁻¹). Passing a mole count instead of an atom
+    /// count (or vice versa) is a factor of `N_A` error and cannot be caught
+    /// here.
     pub fn debye_heat_capacity_low_t(
         temperature: f64,
         debye_temperature: f64,
@@ -48,9 +61,9 @@ pub mod formulas {
         {
             return None;
         }
-        let r = 8.314462618;
+        let k_b = crate::constants::K_B;
         let ratio = temperature / debye_temperature;
-        Some(12.0 * std::f64::consts::PI.powi(4) / 5.0 * n_atoms * r * ratio.powi(3))
+        Some(12.0 * std::f64::consts::PI.powi(4) / 5.0 * n_atoms * k_b * ratio.powi(3))
     }
 
     /// Debye shielding length: λ_D = √(ε₀ k_B T / (n e²))

@@ -21,7 +21,8 @@ use crate::rapier::error::{
 ///
 /// Behaviour is identical to the hand-written expansion previously duplicated
 /// across every scalar FFI function (see `matmech.rs` / `thermo.rs`):
-/// null `out` → `FALSE` without writing; `None` → `FALSE` without writing.
+/// null `out` → `FALSE` without writing; `None` → `FALSE` without writing;
+/// a non-finite `Some(v)` → `FALSE` without writing (see below).
 ///
 /// Every rejection also reports through the thread-local error slot. Without
 /// this the ~180 scalar wrappers returned `FALSE` while leaving
@@ -29,6 +30,11 @@ use crate::rapier::error::{
 /// earlier call), so a host could not tell a rejected input from a bug.
 /// A specific reason already written by the formula layer is preserved; the
 /// generic message is only used when the slot is still clean.
+///
+/// A produced value that is not finite (`inf` / `NaN`) is rejected as well: such
+/// a value is always a domain bug in the formula layer (e.g. the ideal-gas
+/// volume at `p == 0`), and returning `TRUE` with it would hand a non-number
+/// across the C ABI labelled as success.
 pub(crate) fn ffi_scalar<F>(out: *mut f64, f: F) -> Bool
 where
     F: FnOnce() -> Option<f64>,
@@ -42,10 +48,17 @@ where
     // layer would unwind across the C ABI and abort the host JVM. Report
     // ERR_INTERNAL and leave the caller's buffer untouched instead.
     match catch_unwind(AssertUnwindSafe(f)) {
-        Ok(Some(v)) => {
+        Ok(Some(v)) if v.is_finite() => {
             unsafe { *out = v };
             clear_error();
             Bool::TRUE
+        }
+        Ok(Some(_)) => {
+            set_error(
+                ERR_INVALID_ARGUMENT,
+                "the formula produced a non-finite value (undefined for this input)",
+            );
+            Bool::FALSE
         }
         Ok(None) => {
             if mps_formula::error::error_code() == ERR_OK {

@@ -4223,6 +4223,45 @@ use crate::rapier::soft_data::DistanceConstraint as SoftDistance;
 use crate::rapier::soft_data::SoftParticle;
 use crate::rapier::soft_data::Spring as SoftSpring;
 
+/// Check every topology index of a deserialized body against its particle count.
+///
+/// The solver indexes `particles[a]` directly (`soft_data.rs`), so a blob whose
+/// spring / distance-constraint / tetrahedron / triangle indices point outside
+/// the particle array would panic on every following `world_step` — one bad blob
+/// would leave the world permanently unusable behind `ERR_INTERNAL`. The deserializer
+/// therefore rejects such a blob instead of installing it, and names the first
+/// offending element so the caller can tell a corrupt blob from a truncated one.
+fn sb_topology_error(body: &SoftBody) -> Option<String> {
+    let n = body.particles.len();
+    for (i, s) in body.springs.iter().enumerate() {
+        if s.a >= n || s.b >= n {
+            return Some(format!(
+                "spring {i} references particle {} of {n}",
+                s.a.max(s.b)
+            ));
+        }
+    }
+    for (i, d) in body.distance_constraints.iter().enumerate() {
+        if d.a >= n || d.b >= n {
+            return Some(format!(
+                "distance constraint {i} references particle {} of {n}",
+                d.a.max(d.b)
+            ));
+        }
+    }
+    for (i, t) in body.tetrahedra.iter().enumerate() {
+        if let Some(&v) = t.iter().find(|&&v| v as usize >= n) {
+            return Some(format!("tetrahedron {i} references particle {v} of {n}"));
+        }
+    }
+    for (i, t) in body.triangles.iter().enumerate() {
+        if let Some(&v) = t.iter().find(|&&v| v as usize >= n) {
+            return Some(format!("triangle {i} references particle {v} of {n}"));
+        }
+    }
+    None
+}
+
 /// Upper bound on particles accepted by `soft_body_build_tetra_mesh` (bare
 /// pointer + count, so the count is the only checkable input).
 const MAX_TETRA_PARTICLES: usize = 1_000_000;
@@ -4292,9 +4331,10 @@ pub extern "C" fn soft_body_save_state(
 /// Restore a soft body's full state from `data` (length `data_len` bytes) into the
 /// body `id`. The body must already exist (created with [`soft_body_create`]); this
 /// replaces its entire state. Returns `Bool::FALSE` on a null world / unknown id /
-/// buffer underflow / magic-or-version mismatch (`ERR_INVALID_ARGUMENT`). A corrupt
-/// blob never leaves a half-built body —the whole state is built in a temporary
-/// first, then swapped in via `get_mut`.
+/// buffer underflow / magic-or-version mismatch / a topology index outside the
+/// particle array (`ERR_INVALID_ARGUMENT`). A corrupt blob never leaves a
+/// half-built body —the whole state is built in a temporary first, then swapped
+/// in via `get_mut`.
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_restore_state(
     world: *mut WorldHandle,
@@ -4328,6 +4368,16 @@ pub extern "C" fn soft_body_restore_state(
                 return Bool::FALSE;
             }
         };
+        // Structural check before the blob is installed: an index outside the
+        // particle array is not a "slightly wrong" body, it is one the solver
+        // panics on every frame.
+        if let Some(reason) = sb_topology_error(&restored) {
+            set_error(
+                ERR_INVALID_ARGUMENT,
+                &format!("soft_body_restore_state: corrupt blob, {reason}"),
+            );
+            return Bool::FALSE;
+        }
         // Swap the whole rebuilt body in. `collide` is preserved from the blob; if
         // the body was collision-coupled its proxy table is keyed by id and still
         // valid, so this is consistent.
@@ -4856,7 +4906,10 @@ pub extern "C" fn soft_body_scale_rest_length(
 /// `(p1 - p0) × (p2 - p0)` normalized into `out_normals[3*k .. 3*k+3]`. Returns
 /// the triangle count (so the caller can size its buffer); when `out_normals` is
 /// null or `capacity` is 0 the count is returned without writing. Degenerate
-/// triangles yield a zero normal.
+/// triangles yield a zero normal, and so does a triangle whose vertex indices
+/// fall outside the body's particle array: that case also reports `ERR_INTERNAL`
+/// (inconsistent topology) and still returns the triangle count, so every slot
+/// the caller may read has been written instead of panicking.
 ///
 /// Pure read-out for rendering / debug visualisation; does not affect the solver.
 ///
@@ -4884,11 +4937,27 @@ pub extern "C" fn soft_body_read_normals(
         let cap = capacity as usize;
         if !out_normals.is_null() && cap > 0 {
             let slice = unsafe { std::slice::from_raw_parts_mut(out_normals, cap) };
+            let mut out_of_range = 0usize;
             for (k, t) in body.triangles.iter().enumerate().take(cap / 3) {
                 let base = k * 3;
-                let p0 = body.particles[t[0] as usize].pos;
-                let p1 = body.particles[t[1] as usize].pos;
-                let p2 = body.particles[t[2] as usize].pos;
+                // Index through `get`: a triangle whose vertex index falls outside
+                // the particle array means the body's topology and its particle list
+                // disagree. Direct indexing would panic inside the FFI call, so the
+                // triangle is reported and yields a zero normal (the same value a
+                // degenerate triangle gets), keeping the written count equal to the
+                // returned count.
+                let (Some(p0), Some(p1), Some(p2)) = (
+                    body.particles.get(t[0] as usize),
+                    body.particles.get(t[1] as usize),
+                    body.particles.get(t[2] as usize),
+                ) else {
+                    out_of_range += 1;
+                    slice[base] = 0.0;
+                    slice[base + 1] = 0.0;
+                    slice[base + 2] = 0.0;
+                    continue;
+                };
+                let (p0, p1, p2) = (p0.pos, p1.pos, p2.pos);
                 let nrm = (p1 - p0).cross(p2 - p0);
                 let len = nrm.length();
                 let (nx, ny, nz) = if len > 1e-12 {
@@ -4900,6 +4969,15 @@ pub extern "C" fn soft_body_read_normals(
                 slice[base] = nx;
                 slice[base + 1] = ny;
                 slice[base + 2] = nz;
+            }
+            if out_of_range > 0 {
+                set_error(
+                    ERR_INTERNAL,
+                    &format!(
+                        "soft_body_read_normals: {out_of_range} triangle(s) reference particles outside the body"
+                    ),
+                );
+                return n as u32;
             }
         }
         clear_error();

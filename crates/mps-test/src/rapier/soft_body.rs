@@ -4850,6 +4850,92 @@ mod tests {
         );
 
         world_destroy(world);
+    }
+
+    /// Offset of the `b` index of the single spring record in a serialized blob.
+    ///
+    /// Layout of a spring record: `a u32 | b u32 | rest_length f64 | stiffness f64 |
+    /// damping f64 | activation f64 | fibre Option<Vec3>`. The test writes a spring
+    /// with `a = 0`, `b = 1` and `stiffness = 50.0`, so `[a][b]` followed two
+    /// doubles later by that stiffness identifies the record unambiguously.
+    fn spring_b_offset(blob: &[u8]) -> Option<usize> {
+        let stiffness = 50.0f64.to_le_bytes();
+        (0..blob.len().saturating_sub(24))
+            .find(|&p| {
+                blob[p..p + 4] == [0u8; 4]
+                    && blob[p + 4..p + 8] == [1u8, 0, 0, 0]
+                    && blob[p + 16..p + 24] == stiffness
+            })
+            .map(|p| p + 4)
+    }
+
+    /// A deserialized index outside the particle array must be rejected: the solver
+    /// indexes `particles[a]` directly, so a blob with a dangling spring would make
+    /// every following `world_step` panic (surfacing as `ERR_INTERNAL`) and leave the
+    /// world permanently unusable.
+    #[test]
+    fn soft_body_restore_state_rejects_out_of_range_topology_index() {
+        let world = make_world();
+        let id = soft_body_create(
+            world,
+            Vec3 {
+                x: 0.0,
+                y: -9.81,
+                z: 0.0,
+            },
+        );
+        let a = soft_body_add_particle(world, id, 0.0, 1.0, 0.0, 1.0, Bool::FALSE);
+        let b = soft_body_add_particle(world, id, 1.0, 1.0, 0.0, 1.0, Bool::FALSE);
+        soft_body_add_spring(world, id, a, b, 50.0, 0.1);
+
+        let size = soft_body_state_size(world, id);
+        assert!(size > 0 && size != u32::MAX);
+        let mut blob = vec![0u8; size as usize];
+        assert_eq!(
+            soft_body_save_state(world, id, blob.as_mut_ptr(), size),
+            Bool::TRUE
+        );
+
+        // The unpatched blob is accepted, so the rejection below comes from the
+        // index alone.
+        assert_eq!(
+            soft_body_restore_state(world, id, blob.as_ptr(), blob.len() as u32),
+            Bool::TRUE
+        );
+
+        // Point the spring's second endpoint at particle 5 of a 2-particle body.
+        let at = spring_b_offset(&blob).expect("the spring record should be in the blob");
+        let mut bad = blob.clone();
+        bad[at..at + 4].copy_from_slice(&5u32.to_le_bytes());
+        assert_eq!(
+            soft_body_restore_state(world, id, bad.as_ptr(), bad.len() as u32),
+            Bool::FALSE
+        );
+        assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+
+        // Nothing was installed: the good state is still there, every edge still
+        // addresses an existing particle, and the world keeps stepping.
+        assert_eq!(soft_body_particle_count(world, id), 2);
+        let mut edges = [u32::MAX; 4];
+        assert_eq!(soft_body_read_edges(world, id, edges.as_mut_ptr(), 4), 1);
+        assert!(
+            edges[0] < 2 && edges[1] < 2,
+            "edges must address existing particles, got {edges:?}"
+        );
+        world_step(world, 1.0 / 60.0);
+        world_step(world, 1.0 / 60.0);
+        let mut pos = Vec3::default();
+        let mut vel = Vec3::default();
+        assert_eq!(
+            soft_body_get_particle(world, id, a, &mut pos, &mut vel),
+            Bool::TRUE
+        );
+        assert!(
+            pos.x.is_finite() && pos.y.is_finite() && pos.z.is_finite(),
+            "the body must still simulate, got {pos:?}"
+        );
+
+        world_destroy(world);
     } // ── Phase 25 #6: per-particle velocity write setParticleVelocity (pure mps-core, zero fork changes)──
     // The read already exists; this item adds the write: it overwrites particle.vel directly. Guards for pinned (inv_mass==0) and out-of-range/unknown ids.
     #[test]

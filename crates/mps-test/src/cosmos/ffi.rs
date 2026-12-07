@@ -2053,3 +2053,80 @@ fn body_class_round_trips_through_the_c_abi() {
         ERR_INVALID_ARGUMENT
     );
 }
+
+// ===========================================================================
+// Arena `AddForce` on a framed body
+// ===========================================================================
+
+/// A body living in a frame must consume the arena `AddForce` command exactly like a body in the
+/// root frame.
+///
+/// The framed path (`advance_framed_bodies`) reads only `arena_cmd_torques`, so an `AddForce` (and
+/// the force half of `AddForceAtPoint`) targeted at an in-frame body was drained, cached, and then
+/// never applied: the body silently ignored the command while the same body in the root frame
+/// accelerated. Both halves are written by the same drain, so the only correct fix is for both
+/// paths to consume them the same way.
+#[test]
+fn arena_add_force_moves_a_framed_body_like_a_root_body() {
+    use mps_cosmos::offset::Position;
+
+    let mut world = empty_world();
+    let frame = world.frames_mut().graph_mut().add_root();
+    let root_body = world.insert_body(satellite_builder(
+        2.0,
+        Vector::new(1.0e6, 0.0, 0.0),
+        Vector::ZERO,
+        0.1,
+    ));
+    let framed_body = world.insert_body(satellite_builder(
+        2.0,
+        Vector::new(1.0e6, 0.0, 0.0),
+        Vector::ZERO,
+        0.1,
+    ));
+    world
+        .assign_frame_local(framed_body, frame, Position::new(1.0e6, 0.0, 0.0))
+        .expect("a body can live in the root frame");
+
+    assert!(world.create_shared_arena(64, 64), "arena create");
+    let base = arena_mut(world.shared_arena_address());
+    let (force_x, dt) = (10.0_f64, 0.5_f64);
+    unsafe {
+        let cmd_ring_base = (base.add(OFF_CMD_RING) as *const u64).read_unaligned() as usize;
+        // The same command for both bodies (arena indices 0 and 1, i.e. insertion order).
+        write_command(base, cmd_ring_base, 0, 0, 0, [force_x, 0.0, 0.0]);
+        write_command(base, cmd_ring_base, 1, 0, 1, [force_x, 0.0, 0.0]);
+        (base.add(OFF_CMD_WRITE) as *mut u32).write_unaligned(2);
+    }
+
+    world.step(dt);
+
+    let root_pos = world.body_translation(root_body).expect("root body");
+    let root_vel = world.body_linvel(root_body).expect("root body");
+    let framed_pos = world.body_translation(framed_body).expect("framed body");
+    let framed_vel = world.body_linvel(framed_body).expect("framed body");
+
+    // Semi-implicit Euler correction, F/m * dt on the velocity and F/m * dt^2 / 2 on the position.
+    let accel = force_x / 2.0;
+    assert!(
+        (root_vel.x - accel * dt).abs() < 1e-9,
+        "the root body must take the command force: {:?}",
+        root_vel
+    );
+    assert!(
+        (framed_vel.x - accel * dt).abs() < 1e-9,
+        "the framed body must take the same command force: {:?}",
+        framed_vel
+    );
+    let expected = 1.0e6 + accel * 0.5 * dt * dt;
+    assert!(
+        (framed_pos.x - expected).abs() < 1e-6,
+        "the framed body must also *move*: expected x ≈ {expected}, got {:?}",
+        framed_pos
+    );
+    // Same force, same mass, same dt -> the same state on both paths.
+    assert!((root_vel.x - framed_vel.x).abs() < 1e-9);
+    assert!((root_pos.x - framed_pos.x).abs() < 1e-6);
+    assert_eq!(root_vel.y, framed_vel.y);
+    assert_eq!(root_vel.z, framed_vel.z);
+}

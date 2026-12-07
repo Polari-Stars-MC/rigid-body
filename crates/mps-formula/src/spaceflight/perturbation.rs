@@ -180,6 +180,25 @@ pub fn j2_j3_j4_acceleration(
     })
 }
 
+/// Third zonal harmonic (pear-shape) perturbation of the two-body acceleration.
+///
+/// With `s = z/r`, `r = |r|` and `Re = equatorial_radius`, the J3 term of the
+/// geopotential is `U3 = -mu*J3*Re^3*r^-4*P3(s)` with `P3(s) = (5s^3 - 3s)/2`.
+/// The acceleration is `grad(U3)`, the same convention `j2_acceleration` and
+/// `j4_acceleration` use in this file (a finite-difference check of
+/// `grad(U2)`/`grad(U3)`/`grad(U4)` against these three functions is the
+/// reference; the J2 and J4 terms reproduce the standard textbook forms).
+///
+/// ```text
+/// factor = 0.5 * J3 * mu * Re^3 / r^5
+/// a_x    = factor * (x/r) * s * (35 s^2 - 15)
+/// a_y    = factor * (y/r) * s * (35 s^2 - 15)
+/// a_z    = factor * (3 - 30 s^2 + 35 s^4)
+/// ```
+///
+/// `J3` keeps the caller's sign: Earth's `J3` is negative, and a negative `J3`
+/// must pull a northern test mass towards the (more massive) southern
+/// hemisphere, which the `a_z` form above does at `s = 1`.
 pub fn j3_acceleration(position: Vec3, mu: f64, equatorial_radius: f64, j3: f64) -> Option<Vec3> {
     if !vec3_finite(position)
         || !finite(&[mu, equatorial_radius, j3])
@@ -193,13 +212,13 @@ pub fn j3_acceleration(position: Vec3, mu: f64, equatorial_radius: f64, j3: f64)
     if radius <= EPS {
         return None;
     }
-    let z_r = r.z / radius;
-    let re_r = equatorial_radius / radius;
-    let factor = 0.5 * j3 * mu * re_r.powi(4) / (radius * radius);
+    let s = r.z / radius;
+    let s2 = s * s;
+    let factor = 0.5 * j3 * mu * equatorial_radius.powi(3) / radius.powi(5);
     Some(Vec3 {
-        x: factor * r.x / radius * z_r * (7.5 * z_r * z_r - 1.5),
-        y: factor * r.y / radius * z_r * (7.5 * z_r * z_r - 1.5),
-        z: factor * (3.0 - z_r * z_r * 5.0 * (7.0 - 3.5 * z_r * z_r)),
+        x: factor * (r.x / radius) * s * (35.0 * s2 - 15.0),
+        y: factor * (r.y / radius) * s * (35.0 * s2 - 15.0),
+        z: factor * (3.0 - 30.0 * s2 + 35.0 * s2 * s2),
     })
 }
 
@@ -233,6 +252,13 @@ pub fn sagnac_phase_rate(area: f64, angular_rate: f64, wavelength: f64) -> Optio
     Some(8.0 * PI * area * angular_rate / (wavelength * SPEED_OF_LIGHT))
 }
 
+/// Secular J2 rates of the node and the argument of perigee (rad/s):
+/// `raan_dot = -1.5·J2·n·(Re/p)²·cos i` and
+/// `argp_dot = 0.75·J2·n·(Re/p)²·(5cos²i - 1)`, with `p = a(1 - e²)`.
+///
+/// `mean_motion_dot` is **always returned as `0.0`**: the J2 secular drift of
+/// the mean motion is not modelled here (it is a reserved ABI report field, see
+/// `ffi::types::physics::Sgp4SecularRates`).
 pub fn sgp4_j2_secular_rates(
     semi_major_axis: f64,
     eccentricity: f64,

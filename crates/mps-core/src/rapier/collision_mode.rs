@@ -42,7 +42,9 @@ impl WorldCollisionMode {
 }
 
 /// Creates a world with a default collider policy (0=None, 1=Simple, 2=Compound, 3=Adaptive).
-/// Invalid mode returns null. Gravity follows `world_create` semantics.
+/// Invalid mode returns null. Gravity follows `world_create` semantics: a
+/// non-finite component is rejected with `ERR_INVALID_ARGUMENT` and null is
+/// returned.
 #[unsafe(no_mangle)]
 pub extern "C" fn world_create_with_collision_mode(gravity: Vec3, mode: u32) -> *mut WorldHandle {
     ffi_guard(std::ptr::null_mut(), || {
@@ -51,6 +53,11 @@ pub extern "C" fn world_create_with_collision_mode(gravity: Vec3, mode: u32) -> 
             return std::ptr::null_mut();
         };
         let world = super::world::world_create(gravity);
+        // `world_create` already reported why it rejected the gravity; taking the
+        // gate on a null handle would overwrite that reason with "world is null".
+        if world.is_null() {
+            return std::ptr::null_mut();
+        }
         if let Some((_world_lock, w)) = unsafe { world_mut(world) } {
             w.inner.default_collision_mode = mode;
             clear_error();

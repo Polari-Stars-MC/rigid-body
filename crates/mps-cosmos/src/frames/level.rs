@@ -105,7 +105,7 @@ impl FrameLevel {
     /// One-to-one with the enum; a compile-time assertion in `hierarchy::LEVELS` pins that down.
     #[inline]
     pub fn info(self) -> &'static hierarchy::LevelInfo {
-        // The index is always inside `0..LEVELS.len()`: the enum has 7 variants and the table has exactly 7 entries,
+        // The index is always inside `0..LEVELS.len()`: the enum has 8 variants and the table has exactly 8 entries,
         // and the const assertion in `hierarchy` requires rank == index for every entry.
         &hierarchy::LEVELS[self.rank() as usize]
     }

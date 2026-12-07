@@ -54,6 +54,27 @@ mod tests {
         assert!(boltzmann::maxwell_relation_1(300.0, 1.0, 1.0, 1.0).is_none());
     }
 
+    /// `V = nRT/P` is singular at `P = 0`: the old guard only rejected negative
+    /// pressures, so a zero pressure returned `Some(inf)` through an entry point
+    /// whose contract is "TRUE means a usable number".
+    #[test]
+    fn ideal_gas_volume_rejects_zero_and_keeps_results_finite() {
+        assert!(ideal_gas_volume(0.0, 1.0, 300.0).is_none(), "P = 0 → inf");
+        assert!(ideal_gas_volume(-1.0, 1.0, 300.0).is_none(), "negative P");
+        assert!(ideal_gas_volume(f64::NAN, 1.0, 300.0).is_none());
+        assert!(ideal_gas_volume(f64::INFINITY, 1.0, 300.0).is_none());
+        // An overflow to `inf` (huge T, denormal P) is rejected as well.
+        assert!(ideal_gas_volume(1.0e-300, 1.0e300, 1.0e300).is_none());
+
+        // Valid input still round-trips through the pressure form.
+        let p = ideal_gas_pressure(0.024, 1.0, 300.0).unwrap();
+        let v = ideal_gas_volume(p, 1.0, 300.0).unwrap();
+        assert!((v - 0.024).abs() < 1.0e-15, "v={v}");
+        // Small but strictly positive pressure is a real, finite answer.
+        let big = ideal_gas_volume(1.0e-6, 1.0, 300.0).unwrap();
+        assert!(big.is_finite() && big > 0.0, "big={big:e}");
+    }
+
     #[test]
     fn fem_heat_diffusion_moves_heat_between_nodes() {
         let nodes = [

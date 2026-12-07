@@ -52,13 +52,16 @@ jni_space!(void cosmosWorldRadioRemoveReflector(long world, long body) {
     );
 });
 
-// Unregister a single transceiver node. `nodeId` is a numeric id (not a bit-pattern encoding) -- matching
-// how the `id` slot is written in `cosmosWorldRadioSubmitNodes`.
+// Unregister a single transceiver node. `nodeId` follows the same encoding as the `id` slot of
+// `cosmosWorldRadioSubmitNodes`: **the u64 id bit pattern** (`Double.longBitsToDouble` on the Java side), which
+// is what the C entry decodes with `to_bits()` (`cosmos_world_radio_unregister_node`). Passing a numeric
+// `nodeId as f64` instead would hand the C side the bits of the *number*, so it would unregister an id nobody
+// ever registered.
 // The C ABI returns `void` while the Java side declares `boolean`, so this always returns 1 meaning "handled".
 jni_space!(boolean cosmosWorldRadioRemoveNode(long world, long nodeId) {
     mps_cosmos::ffi::cosmos_world_radio_unregister_node(
         world as isize as *mut CosmosWorld,
-        nodeId as f64,
+        f64::from_bits(nodeId as u64),
     );
     1
 });
@@ -92,7 +95,8 @@ jni_space!(int cosmosFrameAddChildSpinning(long world, int parent, double dx, do
 });
 
 // ── Standard hierarchy ──────────────────────────────────────────────
-// Universe 0 -> galaxy 1 -> star domain 2 -> multi-star barycenter 3 -> star 4 -> planet 5 -> moon 6.
+// Eight levels, ranks 0..=7 (`mps_cosmos::frames::hierarchy::LEVELS`):
+// universe 0 -> domain 1 -> galaxy 2 -> sector 3 -> multi-star barycenter 4 -> star 5 -> planet 6 -> satellite 7.
 // Create child frames by hierarchy level; returns COSMOS_FRAME_LEVEL_OUT_OF_ORDER when the child level is not strictly deeper.
 jni_space!(int cosmosFrameAddChildLeveled(long world, int parent,
         double dx, double dy, double dz, int level) {

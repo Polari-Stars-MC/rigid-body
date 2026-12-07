@@ -8,7 +8,8 @@ use crate::ffi::{
 };
 use crate::math::{EPS_GENERAL as EPSILON, finite_non_negative, finite_positive};
 
-const VACUUM_COULOMB_CONSTANT: f64 = 8.987_551_792_3e9;
+/// `k_e = 1/(4πε₀)`, from the crate's single source of truth.
+const VACUUM_COULOMB_CONSTANT: f64 = crate::constants::K_COULOMB;
 
 fn particle_valid(particle: MolecularParticle) -> bool {
     vec3_finite(particle.position)

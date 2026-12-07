@@ -63,7 +63,7 @@ use rapier3d::prelude::{RigidBody, RigidBodyHandle, RigidBodySet};
 use rayon::prelude::*;
 
 use crate::rapier::error::{
-    ERR_INVALID_ARGUMENT, ERR_UNSUPPORTED, clear_error, ffi_guard, set_error,
+    ERR_INVALID_ARGUMENT, ERR_NOT_FOUND, ERR_UNSUPPORTED, clear_error, ffi_guard, set_error,
 };
 use crate::rapier::ffi::{Bool, Vec3, quat_from_rapier, vec3_from_rapier};
 
@@ -142,6 +142,14 @@ pub fn set_thread_count(n: u32) -> bool {
 ///
 /// Callers replay the returned values through `ForceFacade::add_force` (or
 /// push them into a scratch buffer) on the calling thread.
+///
+/// A handle that no longer resolves is **skipped** rather than indexed: a stale
+/// handle used to panic on `bodies[handle]` inside a step, which aborts the whole
+/// frame (and, through `ffi_guard`, only surfaces as `ERR_INTERNAL`). Skipping
+/// keeps the surviving results in `handles` order, so the replay stays
+/// deterministic; the drop is reported once through the error slot. Every current
+/// caller collects the handles by iterating `bodies`, so nothing is skipped in
+/// practice.
 pub(crate) fn par_map_bodies<R, F>(
     handles: &[RigidBodyHandle],
     bodies: &RigidBodySet,
@@ -153,13 +161,28 @@ where
     F: Fn(RigidBodyHandle, &RigidBody) -> R + Sync,
 {
     ensure_pool_configured();
-    if handles.len() < min_items.max(2) || rayon::current_num_threads() <= 1 {
-        return handles.iter().map(|&h| compute(h, &bodies[h])).collect();
+    let mut live: Vec<RigidBodyHandle> = Vec::with_capacity(handles.len());
+    let mut missing = 0usize;
+    for &handle in handles {
+        if bodies.get(handle).is_some() {
+            live.push(handle);
+        } else {
+            missing += 1;
+        }
     }
-    handles
-        .par_iter()
-        .map(|&h| compute(h, &bodies[h]))
-        .collect()
+    if missing > 0 {
+        set_error(
+            ERR_NOT_FOUND,
+            &format!(
+                "per-body map: {missing} of {} handles are not in the body set and were skipped",
+                handles.len()
+            ),
+        );
+    }
+    if live.len() < min_items.max(2) || rayon::current_num_threads() <= 1 {
+        return live.iter().map(|&h| compute(h, &bodies[h])).collect();
+    }
+    live.par_iter().map(|&h| compute(h, &bodies[h])).collect()
 }
 
 // ---------------------------------------------------------------------------

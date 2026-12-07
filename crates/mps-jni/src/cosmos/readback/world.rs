@@ -7,10 +7,11 @@ use crate::cosmos::support::*;
 use crate::prelude::*;
 
 // Read the body's current position (3×f64). `out_translation` points to a 24-byte native buffer.
-// Returns 1 = written; 0 = invalid handle or world is null.
+// Returns 1 = written; -1 = invalid handle or world is null (the same contract as the C entry
+// `cosmos_body_translation_out`, which the hand-written copy used to answer with 0 for a null world).
 jni_space!(int cosmosBodyTranslationOut(long world, long body, long out_translation) {
     let w = unsafe { (world as *const CosmosWorld).as_ref() };
-    let Some(w) = w else { return 0; };
+    let Some(w) = w else { return -1; };
     let Some(p) = w.body_translation(unpack_handle(body)) else { return -1; };
     if let Some(out) = unsafe { pm::<Vec3>(out_translation).as_mut() } {
         out.x = p.x; out.y = p.y; out.z = p.z;
@@ -18,10 +19,11 @@ jni_space!(int cosmosBodyTranslationOut(long world, long body, long out_translat
     1
 });
 
-// Read the body's current linear velocity (3×f64). Returns 1 = written; 0 = failure.
+// Read the body's current linear velocity (3×f64). Returns 1 = written; -1 = invalid handle or world is null
+// (same contract as `cosmos_body_linvel_out`).
 jni_space!(int cosmosBodyLinvelOut(long world, long body, long out_linvel) {
     let w = unsafe { (world as *const CosmosWorld).as_ref() };
-    let Some(w) = w else { return 0; };
+    let Some(w) = w else { return -1; };
     let Some(v) = w.body_linvel(unpack_handle(body)) else { return -1; };
     if let Some(out) = unsafe { pm::<Vec3>(out_linvel).as_mut() } {
         out.x = v.x; out.y = v.y; out.z = v.z;

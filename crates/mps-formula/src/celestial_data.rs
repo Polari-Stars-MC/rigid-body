@@ -285,7 +285,14 @@ static MOON_S: &[f64] = &[
 
 pub const MOON_GM: f64 = 4.902_800_118e12;
 pub const MOON_EQ_RADIUS: f64 = 1_737_400.0;
-pub const MOON_FLATTENING: f64 = 1.0 / 400.0; // approximately
+/// Lunar polar flattening `(a - c)/a ≈ 1/724`.
+///
+/// The Moon is nearly spherical (the topographic flattening measured by
+/// laser altimetry is `≈ 0.0014`, i.e. a polar radius near 1735.0 km against
+/// the 1737.4 km equatorial radius). The previous `1/400` placeholder gave a
+/// polar radius 1.9 km too small, which `polar_radius()` and
+/// `radius_at_latitude()` inherited directly.
+pub const MOON_FLATTENING: f64 = 1.0 / 724.0;
 pub const MOON_ROTATION_RATE: f64 = 2.661_699_5e-6; // rad/s
 pub const MOON_J2: f64 = 2.033_0e-4;
 pub const MOON_J3: f64 = -1.00e-5;

@@ -22,6 +22,37 @@ mod tests {
         assert!(!m.c_coeffs.is_empty());
     }
 
+    /// The lunar flattening was a `1/400` placeholder next to real data, which
+    /// made `polar_radius()` ~1.94 km too small. Laser altimetry puts the
+    /// topographic flattening near `1/724` (1737.4 km equatorial against a
+    /// ~1735.0 km polar radius).
+    #[test]
+    fn moon_flattening_matches_the_measured_polar_radius() {
+        assert!(
+            (MOON_FLATTENING - 1.0 / 724.0).abs() < 1.0e-15,
+            "MOON_FLATTENING={MOON_FLATTENING}"
+        );
+        let polar = MOON.polar_radius();
+        // 1737400 · (1 - 1/724) = 1735000.276243094 m
+        assert!(
+            (polar - 1_735_000.276_243_094).abs() < 1.0e-6,
+            "polar_radius={polar}"
+        );
+        // The old 1/400 value would have produced 1733056.5 m.
+        assert!(polar > 1_734_000.0, "the placeholder value is back");
+
+        // At the pole the ellipsoid radius must agree with `polar_radius()`
+        // (radius_at_latitude uses sqrt(1 - e²) = 1 - f).
+        let at_pole = MOON.radius_at_latitude(std::f64::consts::FRAC_PI_2);
+        assert!((at_pole - polar).abs() < 1.0e-6, "at_pole={at_pole}");
+        // The equator is the equatorial radius, and the mid-latitude radius
+        // lies between the two.
+        assert!((MOON.radius_at_latitude(0.0) - MOON_EQ_RADIUS).abs() < 1.0e-9);
+        let mid = MOON.radius_at_latitude(std::f64::consts::FRAC_PI_4);
+        assert!(mid > polar && mid < MOON_EQ_RADIUS, "mid={mid}");
+        assert!((mid - 1_736_200.552_724_772_8).abs() < 1.0e-6, "mid={mid}");
+    }
+
     #[test]
     fn mars_j2_larger_than_earth() {
         // Mars J2 is ~2× Earth's because Mars is less spherical

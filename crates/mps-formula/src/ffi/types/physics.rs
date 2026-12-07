@@ -940,12 +940,24 @@ pub struct NBodyParticle {
     pub mass: f64,
 }
 
+/// Solver parameters for the N-body tree code.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NBodySolverParams {
+    /// Gravitational constant `G` (m³·kg⁻¹·s⁻²); must be strictly positive.
     pub gravitational_constant: f64,
+    /// Plummer softening length (m); must be non-negative, `0` means "no
+    /// softening".
     pub softening: f64,
+    /// Barnes-Hut opening angle θ (dimensionless, must be strictly positive).
+    /// A node is accepted as a single centre-of-mass source when
+    /// `node_width / distance < θ`, so a larger θ is faster and less accurate.
     pub opening_angle: f64,
+    /// **Reserved — currently not modelled.** The multipole expansion order is
+    /// declared so the struct layout is stable, but no code path reads it:
+    /// every value produces the same plain monopole (centre-of-mass) tree sum.
+    /// Set it to `0`. Selecting quadrupole or higher terms would be a behaviour
+    /// change on a published ABI field and needs an explicit decision.
     pub multipole_order: u32,
 }
 
@@ -1290,11 +1302,19 @@ pub struct CmgRobustInverse {
     pub damping: f64,
 }
 
+/// Secular (J2-only) rates of the SGP4-adjacent element set, from
+/// `spaceflight::perturbation::sgp4_j2_secular_rates` (rad/s).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Sgp4SecularRates {
+    /// **Always `0.0` — currently not modelled.** The J2 secular drift of the
+    /// mean motion (`dn/dt`) is not computed; the field exists only to keep the
+    /// struct layout (and therefore the C ABI) stable. A caller must not treat
+    /// `0.0` as "measured to be zero".
     pub mean_motion_dot: f64,
+    /// Secular drift of the right ascension of the ascending node (rad/s).
     pub raan_dot: f64,
+    /// Secular drift of the argument of perigee (rad/s).
     pub argument_of_perigee_dot: f64,
 }
 

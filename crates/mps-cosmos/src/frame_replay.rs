@@ -876,7 +876,7 @@ pub fn restore_from_slots<T: ReplayTarget>(
     if !attach_slots.len().is_multiple_of(ATTACH_SLOTS) {
         return Err(ReplayError::CorruptSlot { section: "attach" });
     }
-    // Split into fixed-length arrays: `as_chunks` guarantees "one entry = 12 slots" in the type,
+    // Split into fixed-length arrays: `as_chunks` guarantees "one entry = 16 slots" in the type,
     // removing `chunks_exact`'s run-time length check (a ragged split was already rejected above).
     let (scope_chunks, _) = scope_slots.as_chunks::<SCOPE_SLOTS>();
     let (attach_chunks, _) = attach_slots.as_chunks::<ATTACH_SLOTS>();

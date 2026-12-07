@@ -45,6 +45,11 @@
 //!   active Rust target, those steps fail on `ring` and the gate reports it.
 //!   That is a real "CI would fail here" signal for a dev box, not a false
 //!   positive — the fix is the toolchain, not skipping the step.
+//! - `headers-cc` needs `cc`/`gcc`/`clang` and `javagen` needs `javac`. Both used to report a
+//!   **pass** when the tool was missing, which made the gate green for a reason that had nothing
+//!   to do with the code. A missing toolchain is now a failure that names the tool; the deliberate
+//!   escape hatch is `--skip <step>`, which stays visible in the summary as "skipped (--skip)"
+//!   instead of masquerading as a check that ran.
 //!
 //! `web-audit` used to shell out to a Python script, which made the gate depend
 //! on an interpreter the Rust toolchain does not ship. It now runs in process
@@ -72,7 +77,7 @@ pub(crate) const ALL_STEPS: &[&str] = &[
 fn describe(step: &str) -> &'static str {
     match step {
         "fmt" => {
-            "rustfmt over the 10 workspace members only (never `--all`: the vendored rapier fork has its own baseline)"
+            "rustfmt over the 16 workspace members only (never `--all`: the vendored rapier fork has its own baseline)"
         }
         "clippy" => "clippy over all targets with -D warnings",
         "features" => {
@@ -464,8 +469,16 @@ fn syntax_check_headers(root: &Path) -> Result<String, String> {
             Err(_) => missing.push(compiler),
         }
     }
-    Ok(format!(
-        "compilation skipped (no C compiler on PATH; tried {})",
+    // No compiler at all is a **failure**, not a skip. This gate exists to answer "would CI be
+    // green?"; silently dropping a check makes the answer "green" for a reason unrelated to the
+    // code (the same argument the module header makes for `ring`: the fix is the toolchain, not
+    // skipping the step). The deliberate escape hatch is `--skip headers-cc`, which is visible in
+    // the summary instead of looking like a pass.
+    Err(format!(
+        "no C compiler on PATH (tried {}), so the two generated headers were NOT syntax-checked \
+         and this step proves nothing.\n\
+         Install a C toolchain (or put `cc`, `gcc` or `clang` on PATH), or pass `--skip headers-cc` \
+         to leave the check out of this run deliberately.",
         missing.join(", ")
     ))
 }
@@ -729,8 +742,15 @@ fn step_javagen(root: &Path) -> Result<String, String> {
                 40
             )
         )),
-        Err(_) => Ok(format!(
-            "generated {} classes; compile skipped (javac not on PATH)",
+        // A missing `javac` is a **failure**, not a skip: the step's whole job is "the generated
+        // value classes compile", and reporting success without compiling anything would make the
+        // gate green for a reason that has nothing to do with the code. `--skip javagen` is the
+        // deliberate way to leave it out (visible in the summary, unlike a quiet pass).
+        Err(_) => Err(format!(
+            "javac is not on PATH, so the {} generated classes were NOT compiled and this step \
+             proves nothing.\n\
+             Install a JDK (or put `javac` on PATH), or pass `--skip javagen` to leave the check \
+             out of this run deliberately.",
             sources.len()
         )),
     }

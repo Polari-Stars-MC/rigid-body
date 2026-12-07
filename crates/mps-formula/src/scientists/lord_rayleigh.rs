@@ -19,7 +19,7 @@ pub const SCIENTIST: ScientistRecord = ScientistRecord {
 
 /// Formula implementations under this scientist's name.
 pub mod formulas {
-    use crate::math::{finite_non_negative, finite_positive};
+    use crate::math::finite_positive;
 
     /// Relative Rayleigh scattering intensity at wavelength `lambda`
     /// normalised to a reference wavelength `lambda_ref`:
@@ -39,13 +39,18 @@ pub mod formulas {
     /// Rayleigh quotient of a symmetric 2×2 matrix `A` w.r.t. vector `x`:
     ///
     /// ```text
-    /// λ = (xᵀ A x) / (xᵀ x)
+    /// λ = (xᵀ A x) / (xᵀ x) = (a11·x1² + 2·a12·x1·x2 + a22·x2²) / (x1² + x2²)
     /// ```
     ///
-    /// Equals the eigenvalue for an eigenvector `x`; bounds the spectrum otherwise.
+    /// Equals the eigenvalue for an eigenvector `x`; bounds the spectrum
+    /// otherwise. `A` need not be positive definite: the quotient is the
+    /// standard variational functional for *any* symmetric matrix, so a
+    /// negative-definite `A` — a potential-energy Hessian with negative
+    /// curvature everywhere, e.g. a concave landscape — is a legitimate input.
+    /// Only finiteness is validated; a negative `a11` or `a22` must not be
+    /// rejected.
     pub fn rayleigh_quotient(a11: f64, a12: f64, a22: f64, x1: f64, x2: f64) -> Option<f64> {
-        if !finite_non_negative(a11)
-            || !a11.is_finite()
+        if !a11.is_finite()
             || !a12.is_finite()
             || !a22.is_finite()
             || !x1.is_finite()

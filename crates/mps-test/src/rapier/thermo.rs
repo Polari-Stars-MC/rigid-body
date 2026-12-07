@@ -3,6 +3,7 @@
 //! Mirrors the `thermo` core module.
 #[cfg(test)]
 mod tests {
+    use mps_core::rapier::error::{ERR_INVALID_ARGUMENT, last_error_code};
     use mps_core::rapier::ffi::Bool;
     use mps_core::rapier::thermo::*;
     use std::ptr;
@@ -91,5 +92,24 @@ mod tests {
             thermodynamics_ideal_gas_pressure(1.0, 1.0, 300.0, ptr::null_mut()),
             Bool::FALSE
         );
+    }
+
+    /// A result that is not finite must not cross the C ABI labelled as success.
+    ///
+    /// `p1 * (v1/v2)^gamma` overflows to `+inf` for large-but-finite inputs, so the
+    /// scalar FFI helper must report `FALSE` and leave the caller's buffer untouched
+    /// instead of writing the infinity and returning `TRUE`.
+    #[test]
+    fn non_finite_result_is_rejected_without_writing() {
+        let mut out = f64::NAN;
+        assert_eq!(
+            thermodynamics_polytropic_pressure(1.0e308, 10.0, 1.0, 2.0, &mut out as *mut f64),
+            Bool::FALSE
+        );
+        assert!(
+            out.is_nan(),
+            "the caller's buffer must stay untouched, got {out}"
+        );
+        assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
     }
 }

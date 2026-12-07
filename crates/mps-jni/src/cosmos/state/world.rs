@@ -6,19 +6,36 @@
 use crate::cosmos::support::*;
 use crate::prelude::*;
 
-// Set the sun position (reference for the light-pressure direction).
+// Set the sun position (reference for the light-pressure direction). A non-finite position is refused with
+// ERR_INVALID_ARGUMENT, exactly like the C entry - delegate to it instead of re-implementing the guard.
 jni_space!(void cosmosWorldSetSunPosition(long world, double x, double y, double z) {
-    if let Some(w) = unsafe { (world as *mut CosmosWorld).as_mut() } {
-        w.set_sun_position(Vector::new(x, y, z));
-    }
+    mps_cosmos::ffi::cosmos_world_set_sun_position(world as isize as *mut CosmosWorld, v3(x, y, z));
 });
 
 // Set the n-body central body (by integer id: 0=Sun,1=Mercury,2=Venus,3=Earth,4=Moon,
-// 5=Mars,6=Jupiter,7=Saturn,8=Uranus,9=Neptune). `id < 0` clears the central body.
+// 5=Mars,6=Jupiter,7=Saturn,8=Uranus,9=Neptune). **A negative id clears the central body** - that is the
+// only "clear" sentinel; any other id that names no body (e.g. 42) is refused with ERR_INVALID_ARGUMENT
+// and the entry returns false, instead of being folded into "clear" while reporting success.
 jni_space!(boolean cosmosWorldSetCentralBody(long world, int id) {
     let w = unsafe { (world as *mut CosmosWorld).as_mut() };
-    let Some(w) = w else { return Bool::FALSE.0 as jbyte; };
-    let body = if id < 0 { None } else { celestial_by_id(id) };
+    let Some(w) = w else {
+        er::set_error(er::ERR_NULL_POINTER, "cosmos world is null");
+        return Bool::FALSE.0 as jbyte;
+    };
+    let body = if id < 0 {
+        None
+    } else {
+        match celestial_by_id(id) {
+            Some(body) => Some(body),
+            None => {
+                er::set_error(
+                    er::ERR_INVALID_ARGUMENT,
+                    "central body id names no celestial body (a negative id clears it)",
+                );
+                return Bool::FALSE.0 as jbyte;
+            }
+        }
+    };
     w.set_central_body(body);
     Bool::TRUE.0 as jbyte
 });
@@ -321,7 +338,8 @@ jni_space!(int cosmosSeparationBetweenBodies(long world, long a, long b, long ou
 });
 
 // ── Frame-state export / replay ─────────────────────────────────────
-// How many slots one scope entry occupies (12) and how many one attach entry occupies (8).
+// How many slots one scope entry occupies (16, `SCOPE_SLOTS` in `mps_cosmos::frame_replay`: from v4 the
+// last 4 slots carry the sector block metadata) and how many one attach entry occupies (8).
 jni_space!(int cosmosFrameScopeSlots() {
     mps_cosmos::ffi::cosmos_frame_scope_slots() as jint
 });

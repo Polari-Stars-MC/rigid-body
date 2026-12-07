@@ -231,6 +231,17 @@
 #define CommandType_MAX (uint32_t)ApplyImpulseAtPoint
 
 /**
+ * Hard cap on the candidate budget of one near-field query.
+ *
+ * The budget arrives from the C ABI as a `u32` and every candidate costs one full particle
+ * derivation plus one offset subtraction, so an uncapped request is a request that never
+ * returns: `0xFFFF_FFFF` candidates is ~4.3e9 derivations. 65536 draws is already a few
+ * milliseconds, far above the few hundred any caller asks for, and it keeps the per-query
+ * allocation (`HashSet` + result vector) bounded.
+ */
+#define MPS_COSMOS_MAX_NEAR_BUDGET 65536
+
+/**
  * Archive file magic number (written little-endian as `MPSD`).
  */
 #define DOMAIN_ARCHIVE_MAGIC 1146310733
@@ -1206,14 +1217,23 @@ void cosmos_world_destroy(struct CosmosWorld *world);
 
 /**
  * Set the Sun's position (the direction reference for radiation pressure).
+ *
+ * A non-finite position is rejected with `ERR_INVALID_ARGUMENT` and nothing is written: the
+ * neighbouring perturbation setters refuse NaN/Inf the same way, and a NaN Sun would poison the
+ * light-pressure direction of every body that enables it.
  */
 void cosmos_world_set_sun_position(struct CosmosWorld *world, struct Vec3 pos);
 
 /**
- * Set or change the n-body central body (by integer id: 0=Sun..9=Neptune). `id < 0` clears it.
- * Returns 1 on success / 0 on failure (a null world).
+ * Set or change the n-body central body (by integer id: 0=Sun..9=Neptune). A **negative** id clears it.
+ * Returns 1 on success / 0 on failure (a null world, or an id that names no body).
+ *
+ * The negative id is the only "clear" sentinel. An id outside `0..=9` (e.g. 42) is rejected with
+ * `ERR_INVALID_ARGUMENT` rather than folded into "clear": the two are different intentions, and the
+ * old code made an unusable id indistinguishable from a deliberate clear while still returning success.
  */
-uint8_t cosmos_world_set_central_body(struct CosmosWorld *world, int32_t id);
+uint8_t cosmos_world_set_central_body(struct CosmosWorld *world,
+                                      int32_t id);
 
 /**
  * Register a celestial gravity source. For `celestial_id` see `cosmos_world_set_central_body`;
@@ -1305,13 +1325,18 @@ uint8_t cosmos_world_set_perturbation(struct CosmosWorld *world,
  * - [`i32::MIN`]: the **panic fallback sentinel** ([`STEP_PANIC_SENTINEL`]) - impossible to confuse with
  *   any legal return; in that case `set_error(ERR_INTERNAL, "internal panic")` has already run and the
  *   host can tell it apart with `abiLastErrorCode`.
+ *
+ * A null `world` returns `-2` (the only "nothing was advanced" code this entry has) **and** writes
+ * `ERR_NULL_POINTER` into the error slot, exactly like [`cosmos_world_step_n`]: without the error slot a
+ * null pointer and a non-finite `dt` were bit-for-bit the same answer to the host.
  */
 int32_t cosmos_world_step(struct CosmosWorld *world,
                           double dt);
 
 /**
  * Loop ` times advancing `dt`; any illegal step rejects the whole batch.
- * Returns 0 = success; 1 = NonFinite; 2 = NonPositive; 3 = TooLarge.
+ * Returns 0 = success; 1 = NonFinite; 2 = NonPositive; 3 = TooLarge. A null `world` returns 1 with
+ * `ERR_NULL_POINTER` in the error slot, so "no world" is distinguishable from "dt is not finite".
  */
 int32_t cosmos_world_step_n(struct CosmosWorld *world, double dt, uint32_t n);
 
@@ -1320,7 +1345,10 @@ int32_t cosmos_world_step_n(struct CosmosWorld *world, double dt, uint32_t n);
  *
  * Writes `out_address` / `out_size` (passing ` skips the corresponding output); the returned `*mut CosmosWorld`
  * is unchanged. A world has at most one arena; if one already exists it is kept as it is and `false` is returned. The capacity must be >0 and
- * no more than the limit, with a total allocation ≤ 256 MiB. Java uses `out_address`/`out_size` to map this memory
+ * no more than the limit, and the total allocation must fit the segmented budget: one segment is at most
+ * 1 GiB and an arena may span at most 1024 of them (1 TiB in total, `arena::MPS_COSMOS_ARENA_MAX_SEGMENTS`).
+ * A larger arena raises the `MPS_COSMOS_ARENA_FLAG_SEGMENTED` header bit, so the host has to map every segment
+ * through `cosmos_world_get_shared_arena_segment_*` instead of one buffer. Java uses `out_address`/`out_size` to map this memory
  * as a native-order `ByteBuffer`; command-ring writes and zero-copy body-slot reads both go through it.
  *
  * # Safety
@@ -2407,6 +2435,10 @@ uint32_t cosmos_belt_particle(const struct CosmosBeltSpec *spec,
  * This is a sample, not an enumeration: the cost is `budget`, not the population. Writes at
  * most `capacity` entries and stores how many were written in `written`; returns
  * [`COSMOS_SPEC_TRUNCATED`] when there were more hits than `capacity`.
+ *
+ * `budget` is clamped to [`crate::belt::MPS_COSMOS_MAX_NEAR_BUDGET`] (65536) and to the belt's population
+ * before anything is derived, and every index is drawn at most once per call: a `u32::MAX`
+ * budget is a bounded amount of work, not a hang, and the returned entries are distinct bodies.
  */
 uint32_t cosmos_belt_particles_near(const struct CosmosBeltSpec *spec,
                                     uint32_t frame,

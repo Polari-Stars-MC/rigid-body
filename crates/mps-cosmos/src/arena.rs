@@ -824,7 +824,9 @@ impl SharedArena {
     ///
     /// A rejected command is also reported through the error slot, but only the
     /// first one of a step names a message; this counter covers the rest and is
-    /// not cleared by a later successful step.
+    /// not cleared by a later successful step. It also covers a producer that
+    /// publishes more commands than the ring holds: those entries are unreachable
+    /// (the ring wrapped) and are counted here as rejected instead of vanishing.
     pub fn rejected_commands(&self) -> u32 {
         self.header_u32(OFF_CMD_REJECTED)
     }
@@ -1086,7 +1088,16 @@ impl SharedArena {
     /// resets `cmd_write` to 0 after draining.
     pub fn drain_commands(&self) -> Vec<Command> {
         let mut commands = Vec::new();
-        let write = self.header_u32(OFF_CMD_WRITE).min(self.max_commands);
+        let published = self.header_u32(OFF_CMD_WRITE);
+        let write = published.min(self.max_commands);
+        // A producer that published more than `max_commands` has overrun the ring: the extra
+        // entries were already overwritten (the ring wraps), so they cannot be read and the
+        // reset below discards them for good. They used to disappear without a trace - the
+        // host saw an unchanged `rejected_commands()` while its own commands were being lost -
+        // so count them through the same counter every other rejection goes through.
+        if published > write {
+            self.bump_header_u32(OFF_CMD_REJECTED, published - write);
+        }
         for read in 0..write {
             let slot = self.cmd_slot_ptr(read);
             // Command slot layout (command protocol v3, shared with mps-core):

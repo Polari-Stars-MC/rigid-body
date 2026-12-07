@@ -2,7 +2,7 @@
 mod tests {
     use mps_core::rapier::batch::*;
     use mps_core::rapier::collider::collider_get_shape_count;
-    use mps_core::rapier::error::{ERR_INVALID_ARGUMENT, last_error_code};
+    use mps_core::rapier::error::{ERR_CAPACITY, ERR_INVALID_ARGUMENT, last_error_code};
     use mps_core::rapier::ffi::*;
     use mps_core::rapier::world::{world_create, world_destroy, world_get_collider_set_size};
 
@@ -172,6 +172,35 @@ mod tests {
         world_destroy(world);
     }
 
+    /// A too-small output buffer must be rejected *before* inserting: writing only
+    /// `min(handles, capacity)` handles used to leave inserted colliders the caller
+    /// could never reference, with no error.
+    #[test]
+    fn batch_add_colliders_rejects_short_output_buffer() {
+        let world = world_create(Vec3::default());
+        assert!(!world.is_null());
+
+        let preset = Box3DPreset::box3d_default();
+        // Different friction values so no merging can shrink the handle count.
+        let mut requests = [
+            cuboid_request(0.0, 0.0, 0.0, 0.5, 0.5, 0.5),
+            cuboid_request(2.0, 0.0, 0.0, 0.5, 0.5, 0.5),
+        ];
+        requests[1].friction = 0.9;
+        let mut handles = [0u64; 1];
+        let count =
+            world_batch_add_colliders(world, requests.as_ptr(), 2, preset, handles.as_mut_ptr(), 1);
+        assert_eq!(count, 0);
+        assert_eq!(last_error_code(), ERR_CAPACITY);
+        assert_eq!(
+            world_get_collider_set_size(world),
+            0,
+            "a rejected batch must not insert anything"
+        );
+
+        world_destroy(world);
+    }
+
     #[test]
     fn batch_add_colliders_applies_preset_defaults() {
         let world = world_create(Vec3::default());
@@ -327,6 +356,54 @@ mod tests {
 
         let size = world_get_collider_set_size(world);
         assert_eq!(size, 2);
+
+        world_destroy(world);
+    }
+
+    /// Several requests that share one parent land in a single merge group (the
+    /// merge key includes `body_parent`). Every one of them must still become its
+    /// own collider: a compound pivots around one origin, so packing siblings into
+    /// it would move them, and the group used to insert only its first entry,
+    /// silently dropping the other N-1 (no handle, no error).
+    #[test]
+    fn batch_add_colliders_with_shared_parent_returns_one_handle_per_request() {
+        let world = world_create(Vec3::default());
+        assert!(!world.is_null());
+
+        // One dynamic body that owns every collider part below.
+        let builder = mps_core::rapier::rigid_body::rigid_body_builder_create(0);
+        let built = mps_core::rapier::rigid_body::rigid_body_builder_build(builder);
+        assert!(!built.is_null());
+        let parent = mps_core::rapier::rigid_body::world_insert_rigid_body(world, built);
+        assert_ne!(parent, 0);
+
+        let preset = Box3DPreset::box3d_default();
+        let mut requests = [
+            cuboid_request(0.0, 0.0, 0.0, 0.5, 0.5, 0.5),
+            cuboid_request(0.0, 1.0, 0.0, 0.5, 0.5, 0.5),
+            cuboid_request(0.0, 2.0, 0.0, 0.5, 0.5, 0.5),
+        ];
+        for request in requests.iter_mut() {
+            request.body_parent = parent;
+        }
+
+        let mut handles = [0u64; 3];
+        let count =
+            world_batch_add_colliders(world, requests.as_ptr(), 3, preset, handles.as_mut_ptr(), 3);
+
+        assert_eq!(count, 3, "one handle per parented request");
+        assert_ne!(handles[0], 0);
+        assert_ne!(handles[1], 0);
+        assert_ne!(handles[2], 0);
+        assert_ne!(handles[0], handles[1], "handles must be distinct");
+        assert_ne!(handles[1], handles[2], "handles must be distinct");
+        assert_ne!(handles[0], handles[2], "handles must be distinct");
+        // Each one is a single shape, i.e. three separate colliders rather than
+        // one compound holding all three parts.
+        for handle in handles {
+            assert_eq!(collider_get_shape_count(world, handle), 1);
+        }
+        assert_eq!(world_get_collider_set_size(world), 3);
 
         world_destroy(world);
     }

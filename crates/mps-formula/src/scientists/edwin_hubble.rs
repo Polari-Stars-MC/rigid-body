@@ -22,11 +22,15 @@ pub mod formulas {
     use crate::math::{finite_non_negative, finite_positive};
 
     /// Recessional velocity from Hubble's law, given the Hubble constant `h0`
-    /// (km/s/Mpc) and proper distance `d`:
+    /// (km/s/Mpc) and proper distance `d` (Mpc):
     ///
     /// ```text
-    /// v = H₀ · d
+    /// v = H₀ · d   (km/s)
     /// ```
+    ///
+    /// Parameter order is **`(hubble_constant, distance)`**, the same as
+    /// `astrophysics::hubble_velocity` and the reverse of
+    /// `relativity::hubble_recession_velocity(distance, hubble_constant)`.
     pub fn hubble_velocity(hubble_constant: f64, distance: f64) -> Option<f64> {
         if !finite_non_negative(hubble_constant) || !finite_non_negative(distance) {
             return None;

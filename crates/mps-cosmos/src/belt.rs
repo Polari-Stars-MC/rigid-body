@@ -25,6 +25,16 @@ use crate::frames::{Anchored, FrameId};
 use crate::offset::{Offset, Position};
 use mps_formula::ffi::{OrbitalElements, StateVector};
 use mps_formula::spaceflight::kepler::elements_to_state;
+use std::collections::HashSet;
+
+/// Hard cap on the candidate budget of one near-field query.
+///
+/// The budget arrives from the C ABI as a `u32` and every candidate costs one full particle
+/// derivation plus one offset subtraction, so an uncapped request is a request that never
+/// returns: `0xFFFF_FFFF` candidates is ~4.3e9 derivations. 65536 draws is already a few
+/// milliseconds, far above the few hundred any caller asks for, and it keeps the per-query
+/// allocation (`HashSet` + result vector) bounded.
+pub const MPS_COSMOS_MAX_NEAR_BUDGET: usize = 65_536;
 
 /// Why a belt description was rejected.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,6 +73,13 @@ pub struct BeltSpec {
     radius_m: (f64, f64),
     count: u64,
     seed: u64,
+    /// How many near-field queries this description has answered.
+    ///
+    /// [`BeltSpec::particles_near`] mixes it into the candidate seed so that a repeated query
+    /// samples a *different* slice of the belt instead of returning the same bodies forever
+    /// (the doc of that method promises exactly this). It is deliberately **not** part of the
+    /// belt's identity: the seed is what a saved description keeps, while this is call history.
+    query_counter: std::cell::Cell<u64>,
 }
 
 impl BeltSpec {
@@ -114,6 +131,7 @@ impl BeltSpec {
             radius_m,
             count,
             seed,
+            query_counter: std::cell::Cell::new(0),
         })
     }
 
@@ -178,6 +196,11 @@ impl BeltSpec {
     /// candidate indices are drawn from `(seed, query counter)` where the counter advances
     /// per call, so two calls with the same arguments agree on the region but not on the
     /// exact sample - callers that need stability must cache the result.
+    ///
+    /// Three bounds the caller cannot control from the outside: the budget is clamped to
+    /// [`MPS_COSMOS_MAX_NEAR_BUDGET`] and to the population, and an index is drawn **at most once** per
+    /// call, so the result holds distinct bodies (the old loop let `% count` repeat an index and
+    /// then reported that one body twice).
     pub fn particles_near(
         &self,
         at: Anchored,
@@ -190,11 +213,30 @@ impl BeltSpec {
         if !(radius_m.is_finite() && radius_m > 0.0) || budget == 0 {
             return Ok(Vec::new());
         }
+        // The budget reaches this method unchanged from the C ABI (`budget: u32`), so a host
+        // that passes `0xFFFF_FFFF` asks for 4.3e9 particle derivations - a call that never
+        // returns. Clamp it, and clamp it again to the population: a distinct sample cannot
+        // hold more bodies than the belt has.
+        let budget = budget
+            .min(MPS_COSMOS_MAX_NEAR_BUDGET)
+            .min(usize::try_from(self.count).unwrap_or(usize::MAX));
         let centre = at.local();
         let mut out = Vec::new();
-        let mut h = mix(self.seed ^ (budget as u64) << 32);
+        // The seed really is `(seed, query counter)` as documented: the counter advances per
+        // call, so a repeated query explores a different slice instead of returning the same
+        // bodies forever.
+        let query = self.query_counter.get();
+        self.query_counter.set(query.wrapping_add(1));
+        let mut h = mix(mix(self.seed ^ query) ^ (budget as u64).rotate_left(32));
+        let mut drawn: HashSet<u64> = HashSet::with_capacity(budget.min(1024));
         for _ in 0..budget {
             let index = mix(next(&mut h)) % self.count;
+            if !drawn.insert(index) {
+                // The ring wrapped onto an index already sampled in this call. Skipping it is
+                // what keeps the result free of duplicates; the draw is simply wasted, which
+                // the "count scatters around budget × fraction" contract already allows.
+                continue;
+            }
             let particle = self.particle(index);
             let d = Offset::between(centre, particle.anchored.local()).length();
             if d.is_finite() && d <= radius_m {

@@ -169,4 +169,36 @@ mod tests {
         // matrix itself.
         assert_ne!(pauli_sigma_x((2.0, 3.0)), ((0.0, 1.0), (1.0, 0.0)));
     }
+
+    #[test]
+    fn spin_orbit_energy_reproduces_the_hydrogen_2p_splitting() {
+        // E_SO = (Z·α)²·E_n/(2n)·[j(j+1)-l(l+1)-3/4]/[l(l+½)(l+1)], with
+        // α = 1/137.036 and E_2 = -13.605693/4 eV. For 2p (n=2, l=1) the
+        // bracket is -2 (j=1/2) and +1 (j=3/2) over a denominator of 3:
+        //   E(2p₃/₂) = -1.5094199411525508e-05 eV
+        //   E(2p₁/₂) = +3.0188398823051017e-05 eV
+        //   ΔE       = -4.5282598234576525e-05 eV  (≈ 10.95 GHz)
+        // The old code divided by `n` instead of `(2n)`, i.e. it reported
+        // exactly twice every one of these numbers.
+        let e32 = spin_orbit_energy(2.0, 1.0, 1.5, 1.0).unwrap();
+        let e12 = spin_orbit_energy(2.0, 1.0, 0.5, 1.0).unwrap();
+        assert!(
+            (e32 - (-1.509_419_941_152_550_8e-5)).abs() / 1.509_419_941_152_550_8e-5 < 1.0e-9,
+            "E(2p3/2)={e32:e}"
+        );
+        assert!(
+            (e12 - 3.018_839_882_305_101_7e-5).abs() / 3.018_839_882_305_101_7e-5 < 1.0e-9,
+            "E(2p1/2)={e12:e}"
+        );
+        let splitting = e32 - e12;
+        assert!(
+            (splitting - (-4.528_259_823_457_652_5e-5)).abs() / 4.528_259_823_457_652_5e-5 < 1.0e-9,
+            "splitting={splitting:e}"
+        );
+        // The j = ½ and j = 3/2 numerators (-2 and +1) fix the ratio at -2,
+        // independent of n, l and Z.
+        assert!((e12 / e32 + 2.0).abs() < 1.0e-15, "ratio={}", e12 / e32);
+        // l = 0 has no spin-orbit term (denominator l(l+½)(l+1) = 0).
+        assert!(spin_orbit_energy(2.0, 0.0, 0.5, 1.0).is_none());
+    }
 }

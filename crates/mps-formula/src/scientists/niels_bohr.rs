@@ -42,10 +42,10 @@ pub mod formulas {
     /// Bohr magneton (atomic unit of magnetic moment):
     /// `μ_B = e·ħ / (2·m_e) = 9.2740100783e-24 J/T`.
     /// Electron charge e = 1.602176634e-19 C (exact SI), reduced Planck ħ,
-    /// electron rest mass m_e = 9.1093837015e-31 kg.
+    /// electron rest mass m_e from [`crate::constants::M_ELECTRON`].
     pub fn bohr_magneton() -> f64 {
         const E_CHARGE: f64 = 1.602_176_634e-19;
-        const E_MASS: f64 = 9.109_383_701_5e-31;
+        const E_MASS: f64 = crate::constants::M_ELECTRON;
         const HBAR: f64 = crate::constants::H_BAR;
         E_CHARGE * HBAR / (2.0 * E_MASS)
     }

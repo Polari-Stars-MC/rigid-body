@@ -27,6 +27,9 @@ fn builder_from_status(status: BodyStatus) -> RigidBodyBuilder {
 
 /// Creates a rigid body builder for the given body status.
 ///
+/// An unknown `status` tag is rejected with `ERR_INVALID_ARGUMENT` and null is
+/// returned (it used to be read as `Fixed`).
+///
 /// # Safety
 ///
 /// Takes no pointers. The returned pointer is owned by the caller and must be released with
@@ -34,9 +37,16 @@ fn builder_from_status(status: BodyStatus) -> RigidBodyBuilder {
 #[unsafe(no_mangle)]
 pub extern "C" fn rigid_body_builder_create(status: u32) -> *mut RigidBodyBuilderHandle {
     ffi_guard(std::ptr::null_mut(), || {
+        let Some(status) = body_status_from_raw(status) else {
+            set_error(
+                ERR_INVALID_ARGUMENT,
+                &format!("status: unknown body status {status}"),
+            );
+            return std::ptr::null_mut();
+        };
         clear_error();
         Box::into_raw(Box::new(RigidBodyBuilderHandle {
-            inner: builder_from_status(body_status_from_raw(status)),
+            inner: builder_from_status(status),
         }))
     })
 }
@@ -616,10 +626,15 @@ pub extern "C" fn rigid_body_set_status(
             return Bool::FALSE;
         };
 
-        body.set_body_type(
-            body_status_to_rapier(body_status_from_raw(status)),
-            wake_up.0 != 0,
-        );
+        let Some(status) = body_status_from_raw(status) else {
+            set_error(
+                ERR_INVALID_ARGUMENT,
+                &format!("status: unknown body status {status}"),
+            );
+            return Bool::FALSE;
+        };
+
+        body.set_body_type(body_status_to_rapier(status), wake_up.0 != 0);
         clear_error();
         Bool::TRUE
     })
