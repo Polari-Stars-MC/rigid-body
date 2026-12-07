@@ -3884,6 +3884,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "mps-cann"
+version = "0.1.4"
+dependencies = [
+ "libloading 0.8.9",
+ "mps-gpu-abi",
+]
+
+[[package]]
 name = "mps-core"
 version = "0.1.4"
 dependencies = [
@@ -3965,6 +3973,14 @@ dependencies = [
  "mps-cosmos",
  "mps-ffm",
  "mps-formula",
+]
+
+[[package]]
+name = "mps-opencl"
+version = "0.1.4"
+dependencies = [
+ "libloading 0.8.9",
+ "mps-gpu-abi",
 ]
 
 [[package]]

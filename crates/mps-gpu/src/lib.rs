@@ -26,7 +26,7 @@
 //! 1. An explicit selection (`mps_gpu_select_backend_v1`) wins: a candidate name
 //!    or a path to one library.
 //! 2. Otherwise `MPS_GPU_BACKEND` (names, comma separated) orders the
-//!    candidates, then CUDA and wgpu in their default order.
+//!    candidates, then the default order: CANN, CUDA, wgpu, OpenCL.
 //! 3. Each candidate is tried in turn; a library that will not load, or a probe
 //!    that reports no usable adapter, moves on to the next one.
 //!

@@ -145,3 +145,33 @@ fn the_message_copy_follows_the_two_call_protocol() {
         "a null buffer with room is a caller bug, not a silent success"
     );
 }
+
+/// The API codes a backend reports in `MpsGpuInfoV1::backend` are the published
+/// `MPS_FLUID_GPU_API_*` values: a report that disagreed with the host's own
+/// `GpuBackend` would name the wrong API to a user.
+#[test]
+fn the_api_codes_are_the_published_api_constants() {
+    use mps_core::rapier::particle_pipeline as pp;
+    assert_eq!(abi::API_VULKAN, pp::MPS_FLUID_GPU_API_VULKAN);
+    assert_eq!(abi::API_DX12, pp::MPS_FLUID_GPU_API_DX12);
+    assert_eq!(abi::API_METAL, pp::MPS_FLUID_GPU_API_METAL);
+    assert_eq!(abi::API_GL, pp::MPS_FLUID_GPU_API_OPENGL);
+    assert_eq!(abi::API_CUDA, pp::MPS_FLUID_GPU_API_CUDA);
+    assert_eq!(abi::API_CANN, pp::MPS_FLUID_GPU_API_CANN);
+    assert_eq!(abi::API_OPENCL, pp::MPS_FLUID_GPU_API_OPENCL);
+    // The two accelerator stacks are distinct codes, and neither is the
+    // portability layer's.
+    assert_ne!(abi::API_CANN, abi::API_VULKAN);
+    assert_ne!(abi::API_OPENCL, abi::API_CUDA);
+}
+
+/// The library name stems are the contract with the dispatcher: it builds the
+/// platform file name from them, so a rename has to be a decision, not a typo.
+#[test]
+fn the_backend_library_stems_are_stable() {
+    assert_eq!(abi::NAME_DISPATCHER, "mps-gpu");
+    assert_eq!(abi::NAME_WGPU, "mps-wgpu");
+    assert_eq!(abi::NAME_CUDA, "mps-cuda");
+    assert_eq!(abi::NAME_CANN, "mps-cann");
+    assert_eq!(abi::NAME_OPENCL, "mps-opencl");
+}

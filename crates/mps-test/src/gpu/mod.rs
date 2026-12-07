@@ -19,4 +19,6 @@
 //! as the follow-up that needs one.
 
 pub mod abi_contract;
+// End to end through the dispatcher, when a backend library is present.
+pub mod device_parity;
 pub mod loader_contract;

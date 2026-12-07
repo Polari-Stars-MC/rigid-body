@@ -588,6 +588,8 @@ fn gpu_api_to_u32(api: GpuBackend) -> u32 {
         GpuBackend::Metal => 2,
         GpuBackend::Gl => 3,
         GpuBackend::Cuda => 4,
+        GpuBackend::Cann => 5,
+        GpuBackend::OpenCl => 6,
     }
 }
 

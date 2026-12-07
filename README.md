@@ -1074,7 +1074,7 @@ dust_lab/
 
 ```powershell
 cargo build --release -p mps-jni                        # 宿主永远是纯 CPU 库
-cargo build --release -p mps-gpu -p mps-wgpu -p mps-cuda # 三个 dll，和它放到同一个目录即可按需加载
+cargo build --release -p mps-gpu -p mps-wgpu -p mps-cuda -p mps-cann -p mps-opencl  # 各后端 dll，和它放到同一个目录
 javac -d out src/org/polaris2023/mps/*.java
 java -cp out org.polaris2023.mps.DustLab "$PWD/target/release/libmps.so"
 ```
@@ -1196,7 +1196,7 @@ if (fluidGetBackend(world, fluid, backend.address())) {
 | 10 | **没加载到 GPU 库**（找不到、加载失败、或 ABI 版本不符） |
 | 11 | 库加载了，但这个后端在这台机器上跑不起来（没驱动、没 CUDA 运行时） |
 
-GPU 现在是**可加载的库**，不是编译期开关：`mps` 自己一个图形栈都不链。`mps-gpu` 负责调度，按需打开 `mps-wgpu`（wgpu 走 Vulkan / DX12 / Metal / GL）或 `mps-cuda`，顺序是先 CUDA 后 wgpu，库放在引擎同目录或由 `MPS_GPU_LIB` 指定。放上库，这一步就能用设备；不放，每一步都留在 CPU 上并报 `reason = 10` —— 同一个二进制，不用重编。库放在别处的 JVM 用 `gpuRegisterLibrary(path)`（或 `gpuRegisterLibraryBytes(bytes, name)`）注册，`gpuCopyBackendName` 告诉你生效的是哪个。上面那张表就是这个设计的要点：既然"没编进去"不再是答案，缺库就必须自己说出来。
+GPU 现在是**可加载的库**，不是编译期开关：`mps` 自己一个图形栈都不链。`mps-gpu` 负责调度，按需打开四个后端之一：`mps-cann`（华为 Ascend NPU，走 CANN/AscendCL）、`mps-cuda`（NVIDIA）、`mps-wgpu`（wgpu 走 Vulkan / DX12 / Metal / GL）、`mps-opencl`（Kirin / Maleoon 等 OpenCL 1.2+ 设备），顺序就是列出的顺序，库放在引擎同目录或由 `MPS_GPU_LIB` 指定；`MPS_GPU_BACKEND` 可以改顺序或限定，而一旦显式指定就不会回退到别的后端。放上库，这一步就能用设备；不放，每一步都留在 CPU 上并报 `reason = 10` —— 同一个二进制，不用重编。库放在别处的 JVM 用 `gpuRegisterLibrary(path)`（或 `gpuRegisterLibraryBytes(bytes, name)`）注册，`gpuCopyBackendName` 告诉你生效的是哪个。上面那张表就是这个设计的要点：既然"没编进去"不再是答案，缺库就必须自己说出来。
 
 **latch 是单向的**：`fluidDisableGpu`（单池）、`worldDisableFluidGpu`（整世界）、`particlePipelineDisableGpuGlobally`（进程级）、以及环境变量 `RAPIER_GPU=off` 任一触发后，再调 `fluidSetGpuMode(world, fluid, 0)` 会被 `ERR_UNSUPPORTED` 拒绝。软体管线是同一套语义：`softPipelineSetGpuMode` / `softPipelineSetGpuThreshold`，环境变量 `RAPIER_SOFT_GPU`。
 

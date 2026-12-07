@@ -160,9 +160,19 @@ fn state() -> MutexGuard<'static, State> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// The platform's library file name for the dispatcher.
-fn library_file_name() -> String {
-    format!("{}{STEM}{}", platform_prefix(), platform_suffix())
+/// The platform library file names for the dispatcher, best first.
+///
+/// Two spellings are accepted: the hyphenated stem a curated deployment ships
+/// (`mps-gpu.dll`) and the underscore form `cargo` actually emits (`mps_gpu.dll`).
+/// Refusing the second one would make "build it and copy the dll next to the
+/// engine" - the obvious first attempt - silently find nothing.
+fn library_file_names() -> [String; 2] {
+    let prefix = platform_prefix();
+    let suffix = platform_suffix();
+    [
+        format!("{prefix}{STEM}{suffix}"),
+        format!("{prefix}{}{suffix}", STEM.replace('-', "_")),
+    ]
 }
 
 /// The decoration the platform's loader expects before the stem.
@@ -191,23 +201,29 @@ fn platform_suffix() -> &'static str {
 /// an entry that does not exist is simply skipped, so a stale variable cannot
 /// hide the copy next to the executable.
 fn candidate_paths() -> Vec<PathBuf> {
-    let file = library_file_name();
+    let files = library_file_names();
     let mut paths: Vec<PathBuf> = Vec::new();
     if let Some(spec) = std::env::var_os(ENV_LIB) {
         let path = PathBuf::from(spec);
         if path.is_file() {
             paths.push(path);
         } else if path.is_dir() {
-            paths.push(path.join(&file));
+            for file in &files {
+                paths.push(path.join(file));
+            }
         }
     }
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
     {
-        paths.push(dir.join(&file));
+        for file in &files {
+            paths.push(dir.join(file));
+        }
     }
     if let Ok(cwd) = std::env::current_dir() {
-        paths.push(cwd.join(&file));
+        for file in &files {
+            paths.push(cwd.join(file));
+        }
     }
     paths.dedup();
     paths
@@ -294,9 +310,10 @@ fn search() -> Result<Arc<Library>, String> {
         }
     }
     if failures.is_empty() {
+        let names = library_file_names();
         Err(format!(
             "{} was not found in MPS_GPU_LIB, next to the executable, or in the working directory",
-            library_file_name()
+            names.join(" or ")
         ))
     } else {
         Err(failures.join("; "))

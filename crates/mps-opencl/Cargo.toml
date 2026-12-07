@@ -1,0 +1,13 @@
+﻿[package]
+name = "mps-opencl"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+# `cdylib` only: the host opens this library at run time, and nothing links it
+# statically.
+crate-type = ["cdylib"]
+
+[dependencies]
+mps-gpu-abi = { path = "../mps-gpu-abi" }
+libloading = { workspace = true }

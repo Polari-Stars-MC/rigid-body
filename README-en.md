@@ -1206,7 +1206,7 @@ dust_lab/
 
 ```powershell
 cargo build --release -p mps-jni                        # the host library is always pure CPU
-cargo build --release -p mps-gpu -p mps-wgpu -p mps-cuda # three dlls; put them next to it and they load on demand
+cargo build --release -p mps-gpu -p mps-wgpu -p mps-cuda -p mps-cann -p mps-opencl  # the backends; put them next to it
 javac -d out src/org/polaris2023/mps/*.java
 java -cp out org.polaris2023.mps.DustLab "$PWD/target/release/libmps.so"
 ```
@@ -1329,11 +1329,14 @@ if (fluidGetBackend(world, fluid, backend.address())) {
 | 11 | A GPU library is loaded but this backend cannot run here (no driver, no CUDA runtime) |
 
 The GPU itself is a loadable library, not a build-time feature: `mps` links no
-graphics stack at all. `mps-gpu` is the dispatcher, and it opens `mps-wgpu` (Vulkan
-/ DX12 / Metal / GL through wgpu) or `mps-cuda` on demand, in that order, from the
-directory next to the engine or from `MPS_GPU_LIB`. Put the libraries there and a
-step can use the device; leave them out and every step stays on the CPU with
-`reason = 10` — the same binary, no rebuild. A JVM that keeps the libraries
+graphics stack at all. `mps-gpu` is the dispatcher, and it opens one of four
+backends on demand — `mps-cann` (Huawei Ascend NPU through CANN/AscendCL),
+`mps-cuda` (NVIDIA), `mps-wgpu` (Vulkan / DX12 / Metal / GL through wgpu) and
+`mps-opencl` (Kirin and Maleoon GPUs, and any other OpenCL 1.2+ device) — in that
+order, from the directory next to the engine or from `MPS_GPU_LIB`. `MPS_GPU_BACKEND`
+reorders or restricts them, and an explicit selection never falls back to another
+backend. Put the libraries there and a step can use the device; leave them out and
+every step stays on the CPU with `reason = 10` — the same binary, no rebuild. A JVM that keeps the libraries
 somewhere else registers them with `gpuRegisterLibrary(path)` (or
 `gpuRegisterLibraryBytes(bytes, name)`), and `gpuCopyBackendName` says which one
 won. The reasons above are the whole point of the design: "not compiled in" is no

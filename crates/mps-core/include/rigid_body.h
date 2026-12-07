@@ -363,6 +363,16 @@
 #define MPS_FLUID_GPU_API_CUDA 4
 
 /**
+ * CANN, through the `mps-cann` library (Ascend NPU).
+ */
+#define MPS_FLUID_GPU_API_CANN 5
+
+/**
+ * OpenCL, through the `mps-opencl` library.
+ */
+#define MPS_FLUID_GPU_API_OPENCL 6
+
+/**
  * A discrete GPU with its own memory.
  */
 #define MPS_FLUID_DEVICE_CLASS_DISCRETE 0

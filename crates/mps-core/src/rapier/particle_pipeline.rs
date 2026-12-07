@@ -114,6 +114,10 @@ pub const MPS_FLUID_GPU_API_METAL: u32 = 2;
 pub const MPS_FLUID_GPU_API_OPENGL: u32 = 3;
 /// CUDA, through the `mps-cuda` library.
 pub const MPS_FLUID_GPU_API_CUDA: u32 = 4;
+/// CANN, through the `mps-cann` library (Ascend NPU).
+pub const MPS_FLUID_GPU_API_CANN: u32 = 5;
+/// OpenCL, through the `mps-opencl` library.
+pub const MPS_FLUID_GPU_API_OPENCL: u32 = 6;
 
 /// A discrete GPU with its own memory.
 pub const MPS_FLUID_DEVICE_CLASS_DISCRETE: u32 = 0;
@@ -308,6 +312,8 @@ fn gpu_api_to_u32(api: GpuBackend) -> u32 {
         GpuBackend::Metal => MPS_FLUID_GPU_API_METAL,
         GpuBackend::Gl => MPS_FLUID_GPU_API_OPENGL,
         GpuBackend::Cuda => MPS_FLUID_GPU_API_CUDA,
+        GpuBackend::Cann => MPS_FLUID_GPU_API_CANN,
+        GpuBackend::OpenCl => MPS_FLUID_GPU_API_OPENCL,
     }
 }
 

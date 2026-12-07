@@ -42,11 +42,26 @@ pub const ENV_BACKEND_ORDER: &str = "MPS_GPU_BACKEND";
 
 /// The candidates in default preference order, as `(short name, library stem)`.
 ///
-/// CUDA first, because when a machine has both a working CUDA driver and a wgpu
-/// adapter the dedicated path is the one that was asked for; the order is only a
-/// preference, and the environment variable or an explicit selection overrides
-/// it.
-pub const CANDIDATES: [(&str, &str); 2] = [("cuda", abi::NAME_CUDA), ("wgpu", abi::NAME_WGPU)];
+/// A dedicated accelerator before the portability layer, because when a machine
+/// has the vendor stack for one of these that path is the one the user meant, and
+/// it carries the strongest precision and determinism story of the four. OpenCL is
+/// last: it is what reaches hardware nobody else does (Kirin and Maleoon GPUs, old
+/// drivers), but it promises the least about float contraction.
+///
+/// The order is only a preference; the environment variable or an explicit
+/// selection overrides it.
+pub const CANDIDATES: [(&str, &str); 4] = [
+    // A dedicated accelerator first: when a machine has the vendor stack for one of
+    // these, that path is the one the user meant.
+    ("cann", abi::NAME_CANN),
+    ("cuda", abi::NAME_CUDA),
+    // Then the portability layer, which covers every GPU the vendor stacks do not:
+    // AMD on Windows, Intel, Apple.
+    ("wgpu", abi::NAME_WGPU),
+    // OpenCL last: the legacy fallback that covers Kirin/Maleoon and old drivers,
+    // at the cost of the weakest determinism story of the four.
+    ("opencl", abi::NAME_OPENCL),
+];
 
 /// Every function pointer a backend offers, resolved up front.
 struct EntryPoints {
@@ -179,15 +194,27 @@ impl Backend {
     }
 }
 
-/// The platform's library file name for a stem.
-pub fn library_file_name(stem: &str) -> String {
-    if cfg!(target_os = "windows") {
-        format!("{stem}.dll")
-    } else if cfg!(target_os = "macos") || cfg!(target_os = "ios") {
-        format!("lib{stem}.dylib")
+/// The platform's library file names for a stem, best first.
+///
+/// Two spellings are accepted: the hyphenated stem a curated deployment ships
+/// (`mps-opencl.dll`) and the underscore form `cargo` emits (`mps_opencl.dll`).
+pub fn library_file_names(stem: &str) -> [String; 2] {
+    let prefix = if cfg!(target_os = "windows") {
+        ""
     } else {
-        format!("lib{stem}.so")
-    }
+        "lib"
+    };
+    let suffix = if cfg!(target_os = "windows") {
+        ".dll"
+    } else if cfg!(target_os = "macos") || cfg!(target_os = "ios") {
+        ".dylib"
+    } else {
+        ".so"
+    };
+    [
+        format!("{prefix}{stem}{suffix}"),
+        format!("{prefix}{}{suffix}", stem.replace('-', "_")),
+    ]
 }
 
 /// The directories a backend may be found in, in search order.
@@ -212,26 +239,21 @@ fn search_dirs() -> Vec<PathBuf> {
 
 /// The path a candidate should be loaded from, if one exists.
 fn locate(stem: &str) -> Option<PathBuf> {
+    let files = library_file_names(stem);
     // A pinned library wins outright: `MPS_GPU_BACKEND_LIB` may name the file
     // itself, and then the stem is irrelevant.
     if let Some(spec) = std::env::var_os(ENV_BACKEND_LIB) {
         let path = PathBuf::from(spec);
         if path.is_file() {
-            let wants = library_file_name(stem);
-            if path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| name == wants || name == stem)
-            {
-                return Some(path);
-            }
+            return Some(path);
         }
     }
-    let file = library_file_name(stem);
     for dir in search_dirs() {
-        let path = dir.join(&file);
-        if path.is_file() {
-            return Some(path);
+        for file in &files {
+            let path = dir.join(file);
+            if path.is_file() {
+                return Some(path);
+            }
         }
     }
     None
@@ -384,9 +406,12 @@ pub fn open_candidate(name: &str, stem: &str) -> Result<Arc<Backend>, String> {
         return Ok(Arc::clone(backend));
     }
 
-    let file = library_file_name(stem);
+    let files = library_file_names(stem);
     let path = locate(stem).ok_or_else(|| {
-        format!("{file} is neither next to the engine nor in the working directory")
+        format!(
+            "{} is neither next to the engine nor in the working directory",
+            files.join(" or ")
+        )
     })?;
     let mut backend = unsafe { open(&path)? };
     backend.name = name.to_string();

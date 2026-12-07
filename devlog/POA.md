@@ -667,7 +667,56 @@ Additive only; nothing existing is renamed or repurposed.
   the new ABI. `GpuUnavailable` gained `LibraryMissing` and
   `BackendUnavailable`, and `GpuBackend` gained `Cuda`.
 
-### Follow-ups this round could not finish
+## Ascend NPU and Kirin GPU backends (2026-12-07)
+
+The loadable-library design was built so a new vendor costs one crate and one name
+in the candidate list, not a rebuild of the engine. This round spends that: Huawei
+hardware gets two backends, because "Huawei GPU" and "Huawei NPU" are two
+completely different stacks.
+
+- [ ] h401 `crates/mps-cann`: Ascend NPU through CANN / AscendCL. `libruntime.so`
+      / `libascendcl.so` are opened at run time and the driver is bound by name
+      (`aclInit`, `aclrtGetDeviceCount`, `aclrtCreateContext`, `aclrtMalloc`,
+      `aclrtMemcpy`, `aclrtCreateStream`, `aclrtBinaryLoadFromData`,
+      `aclrtBinaryGetFunction`, `aclrtLaunchKernel`), so a CANN version that lacks
+      a symbol answers "this backend cannot run here" instead of crashing.
+- [ ] h402 `crates/mps-cann` kernel delivery, because Ascend has no runtime
+      compiler: prefer a precompiled binary directory named by `MPS_CANN_KERNEL`,
+      else compile `kernels/*.c` with `ccec`/`bisheng` in `build.rs` when the
+      toolkit is present, else answer `STATUS_BACKEND_UNAVAILABLE` with the text
+      that says which of the two is missing. The crate must build and load on a
+      machine with no CANN at all, which is the only state testable here.
+- [ ] h403 `crates/mps-opencl`: Kirin / Maleoon GPUs through OpenCL 1.2+. The
+      loader (`OpenCL.dll`, `libOpenCL.so.1`,
+      `/System/Library/Frameworks/OpenCL.framework/OpenCL`) is opened at run time
+      and the kernels are OpenCL C compiled with `clBuildProgram`, so this backend
+      needs no SDK at build time. Device selection prefers a GPU over a CPU over
+      an accelerator, and refuses a device whose workgroup limit is below ours.
+- [ ] h404 both crates implement the same twelve exports and the same three
+      stages as `mps-wgpu` and `mps-cuda`, in `f32` only, with the precision gate
+      (`allow_f32_on_f64`) and the grow-only buffer policy. Ascend has no `f64`
+      at all, so the gate is not optional there.
+- [ ] h405 dispatcher: the candidate order gains both names -
+      `cann` -> `cuda` -> `wgpu` -> `opencl` - so a dedicated accelerator wins over
+      the portability layer, and OpenCL stays the last resort because its
+      determinism story is the weakest of the four.
+- [ ] h406 published ABI: `MPS_FLUID_GPU_API_CANN = 5` and
+      `MPS_FLUID_GPU_API_OPENCL = 6`, plus `GpuBackend::{Cann, OpenCl}` in the
+      fork. Additive; no existing code changes meaning.
+- [ ] h407 mirror tests: the ABI contract pins the API codes against the
+      published constants and the five library name stems, so a rename cannot
+      silently break the dispatcher's file-name derivation.
+- [ ] h408 what cannot be verified here: no Ascend hardware, no CANN toolkit and
+      no Ascend C compiler exist on this machine, so the `mps-cann` kernels have
+      never been compiled and only the "backend unavailable" path is exercised.
+      OpenCL may or may not have a loader here, and no Huawei device does. The
+      parity numbers for both backends (fluid `1e-4` relative, rigid `2e-3`, soft
+      bit-identical when no device ran) need hardware; the exact steps are in the
+      devlog entry for this round.
+
+### Follow-ups the GPU rounds could not finish
+
+
 
 - [ ] A fixture backend `cdylib` built from `mps-gpu-abi` alone, so the mirror
       can drive a real `dlopen` success, a version-mismatch refusal and a

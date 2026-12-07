@@ -16,6 +16,8 @@ members = [
     "crates/mps-gpu",
     "crates/mps-wgpu",
     "crates/mps-cuda",
+    "crates/mps-cann",
+    "crates/mps-opencl",
     "crates/xtask"
 ]
 # The vendored `rapier/` folder is its own Cargo workspace (the user's local

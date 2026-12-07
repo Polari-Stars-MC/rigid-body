@@ -1,4 +1,4 @@
-﻿# ci-cosmos.yml: mps-cosmos and everything upstream of it (mps-formula, the
+# ci-cosmos.yml: mps-cosmos and everything upstream of it (mps-formula, the
 # vendored rapier, the build-time helper crates). Runs only when one of those
 # paths changes. Tests: src/formula/ + src/cosmos/ + src/guards/ in mps-test.
 
@@ -17,6 +17,8 @@ on:
       - 'crates/mps-gpu/**'
       - 'crates/mps-wgpu/**'
       - 'crates/mps-cuda/**'
+      - 'crates/mps-cann/**'
+      - 'crates/mps-opencl/**'
       - 'rapier/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
@@ -34,6 +36,8 @@ on:
       - 'crates/mps-gpu/**'
       - 'crates/mps-wgpu/**'
       - 'crates/mps-cuda/**'
+      - 'crates/mps-cann/**'
+      - 'crates/mps-opencl/**'
       - 'rapier/**'
       - 'Cargo.toml'
       - 'Cargo.lock'

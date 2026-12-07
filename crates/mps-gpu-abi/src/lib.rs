@@ -50,6 +50,11 @@ pub const NAME_DISPATCHER: &str = "mps-gpu";
 pub const NAME_WGPU: &str = "mps-wgpu";
 /// The CUDA backend's library name stem.
 pub const NAME_CUDA: &str = "mps-cuda";
+/// The Ascend NPU backend's library name stem (CANN / AscendCL).
+pub const NAME_CANN: &str = "mps-cann";
+/// The OpenCL backend's library name stem (Kirin and Maleoon GPUs, and any other
+/// OpenCL 1.2+ device).
+pub const NAME_OPENCL: &str = "mps-opencl";
 
 // 鈹€鈹€ Status codes 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
 //
@@ -89,6 +94,26 @@ pub const STATUS_INVALID_ARGUMENT: i32 = 12;
 pub const STATUS_INTERNAL: i32 = 13;
 
 // 鈹€鈹€ Layout constants 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
+
+// ── Graphics API codes ──────────────────────────────────────────────────────
+//
+// `MpsGpuInfoV1::backend` answers with one of these, so a report and the host's
+// own `GpuBackend` agree on what "which API" means without sharing a type.
+
+/// Vulkan.
+pub const API_VULKAN: u32 = 0;
+/// Direct3D 12.
+pub const API_DX12: u32 = 1;
+/// Metal.
+pub const API_METAL: u32 = 2;
+/// OpenGL or OpenGL ES.
+pub const API_GL: u32 = 3;
+/// CUDA.
+pub const API_CUDA: u32 = 4;
+/// CANN, i.e. an Ascend NPU reached through AscendCL.
+pub const API_CANN: u32 = 5;
+/// OpenCL.
+pub const API_OPENCL: u32 = 6;
 
 /// Neighbour cells a particle can touch (`3 x 3 x 3`).
 pub const NEIGHBOR_CELLS: u32 = 27;

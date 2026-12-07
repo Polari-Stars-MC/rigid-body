@@ -50,6 +50,7 @@
 - [2026-12-07_00-18-12.md](logs/2026-12-07_00-18-12.md) — deprecate the audit-repair logs and compact this index
 - [2026-12-07_02-06-24.md](logs/2026-12-07_02-06-24.md) — refuse re-entrant world calls and move 13 nesting sites onto borrows
 - [2026-12-07_11-37-49.md](logs/2026-12-07_11-37-49.md) - move every GPU stage into four loadable libraries opened by dlopen, add reason 10 and the JNI registration entries, drop the gpu cargo feature
+- [2026-12-07_14-30-39.md](logs/2026-12-07_14-30-39.md) - add the Huawei backends: mps-cann (Ascend NPU through CANN, kernels from MPS_CANN_KERNEL or built with ccec) and mps-opencl (Kirin/Maleoon and any OpenCL 1.2+ device), wire both into the dispatcher and prove the whole loadable stack with a device/CPU parity test
 
 # Deprecated logs
 
@@ -137,3 +138,4 @@ log: 2026-12-07 00:06:02 — extend the Hou Yi lesson with the sqrt(N) circular-
 log: 2026-12-07 00:18:12 — mark the nine 2026-12-01 to 2026-12-02 audit-repair logs DEPRECATED behind one written summary and compact the index to one link plus one short title per log, cutting this file from 22.4 kB to 14.8 kB.
 log: 2026-12-07 02:06:24 — refuse a nested call on a world gate the thread already holds with ERR_UNSUPPORTED, move all 13 re-entering call sites onto borrow-taking implementations, and stop anvilkit constraint creation from freeing the joint builder twice, no ABI change.
 log: 2026-12-07 11:37:49 - move every GPU stage out of the engine into four loadable libraries (mps-gpu-abi contract, mps-gpu dispatcher, mps-wgpu and mps-cuda backends) opened by dlopen at run time, add reason code 10 for a missing library plus the JNI registration entries, and drop the gpu cargo feature from the host and the fork.
+log: 2026-12-07 14:30:39 - add the Huawei backends (mps-cann for Ascend NPUs through CANN, mps-opencl for Kirin and any OpenCL device), put both in the dispatcher's candidate order with CANN=5 and OpenCL=6 API codes, and add a device/CPU parity test that proves the whole loadable stack on real hardware.

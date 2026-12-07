@@ -1,4 +1,4 @@
-﻿# ci-ffm.yml: mps-ffm and everything upstream of it (mps-core, mps-formula,
+# ci-ffm.yml: mps-ffm and everything upstream of it (mps-core, mps-formula,
 # the vendored rapier, the build-time helper crates). Runs only when one of
 # those paths changes. Tests: src/formula/ + src/rapier/ + src/ffm/ +
 # src/guards/ in mps-test. Ubuntu only.
@@ -19,6 +19,8 @@ on:
       - 'crates/mps-gpu/**'
       - 'crates/mps-wgpu/**'
       - 'crates/mps-cuda/**'
+      - 'crates/mps-cann/**'
+      - 'crates/mps-opencl/**'
       - 'rapier/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
@@ -37,6 +39,8 @@ on:
       - 'crates/mps-gpu/**'
       - 'crates/mps-wgpu/**'
       - 'crates/mps-cuda/**'
+      - 'crates/mps-cann/**'
+      - 'crates/mps-opencl/**'
       - 'rapier/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
