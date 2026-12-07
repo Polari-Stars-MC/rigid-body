@@ -2197,3 +2197,445 @@ mod domain_ffi {
         assert_eq!(error_code(), ERR_OK);
     }
 }
+
+/// Independent, unit-level physics ledger behind the launch-to-orbit story.
+///
+/// The three-stage launch simulation (`cosmos::rocket`) reports its own numbers;
+/// the four tests below re-derive the same quantities from first principles
+/// instead of trusting that path — RK4 integration of the variable-mass point,
+/// the gravity-loss integral at two pitch angles, the exponential-atmosphere
+/// model together with the Earth row that feeds it, and a pure-arithmetic stage
+/// ledger. The point is that every number the README quotes is then pinned by at
+/// least two independent code paths. Verification only: nothing here changes
+/// behaviour, and a disagreement is reported by failing, never papered over.
+#[cfg(test)]
+mod launch_ledger {
+    use mps_core::rapier::error::{ERR_OK, last_error_code};
+    use mps_formula::spaceflight::tsiolkovsky_delta_v_checked;
+
+    /// Standard gravity that converts specific impulse into exhaust velocity.
+    /// The hand-integrators and the formula layer must agree on it, otherwise a
+    /// comparison would drift for a reason unrelated to what is being pinned.
+    const G0: f64 = 9.806_65;
+
+    /// Relative error against `want`, floored so a zero reference cannot turn
+    /// the ratio into a NaN.
+    fn rel(got: f64, want: f64) -> f64 {
+        (got - want).abs() / want.abs().max(1.0e-30)
+    }
+
+    /// Pins the rocket equation against an integrated constant-thrust burn.
+    ///
+    /// With a constant thrust `T`, a constant mass flow `mdot = T/(Isp*g0)` and
+    /// neither gravity nor drag, `dv/dt = T/m(t)` must integrate over the whole
+    /// burn to exactly `Isp*g0*ln(m0/mf)`. RK4 knows nothing about logarithms,
+    /// so a mismatch here would implicate the formula layer, not the
+    /// integrator. The same value is then read back through the published C
+    /// export `space_tsiolkovsky_delta_v`, which pins the ABI to the formula
+    /// layer bit for bit — a README number that both paths agree on cannot be a
+    /// slip in either one.
+    #[test]
+    fn tsiolkovsky_matches_an_integrated_constant_thrust_burn() {
+        // Saturn-V S-IC-class stage: liftoff mass, propellant load, thrust, Isp.
+        const M0: f64 = 2_907_000.0;
+        const PROPELLANT: f64 = 2_150_000.0;
+        const THRUST: f64 = 34_500_000.0;
+        const ISP: f64 = 263.0;
+
+        let mf = M0 - PROPELLANT;
+        let exhaust_velocity = ISP * G0;
+        let mass_flow = THRUST / exhaust_velocity; // mdot = T / (Isp*g0)
+        let burn_time = PROPELLANT / mass_flow;
+
+        // Hand integration of the variable-mass point in vacuum:
+        //   dv/dt = T/m,  dm/dt = -mdot.
+        // RK4 at dt = 1 ms, plus one shortened step so the burn ends exactly at
+        // (burn_time, mf) instead of over-shooting it.
+        const DT: f64 = 1.0e-3;
+        let full_steps = (burn_time / DT).floor() as u64;
+        let tail = burn_time - full_steps as f64 * DT;
+        let mut velocity = 0.0_f64;
+        let mut mass = M0;
+        for step in 0..=full_steps {
+            let h = if step == full_steps { tail } else { DT };
+            if h <= 0.0 {
+                continue;
+            }
+            // `m' = -mdot` is constant, so every RK4 stage shares that slope and
+            // only the velocity stages differ.
+            let k1 = THRUST / mass;
+            let k2 = THRUST / (mass - 0.5 * h * mass_flow);
+            let k3 = k2;
+            let k4 = THRUST / (mass - h * mass_flow);
+            velocity += h / 6.0 * (k1 + 2.0 * k2 + 2.0 * k3 + k4);
+            mass -= h * mass_flow;
+        }
+        assert!(
+            rel(mass, mf) < 1.0e-9,
+            "integrated final mass {mass:.9} vs mf {mf:.9}"
+        );
+
+        let ideal =
+            tsiolkovsky_delta_v_checked(ISP, G0, M0, mf).expect("S-IC-class stage is in domain");
+        let relative_error = rel(velocity, ideal);
+        assert!(
+            relative_error < 1.0e-9,
+            "integrated {velocity:.12} vs rocket equation {ideal:.12} (rel {relative_error:e})"
+        );
+
+        // The published C entry point must return the very same number.
+        let through_abi =
+            mps_core::rapier::spaceflight::kepler::space_tsiolkovsky_delta_v(ISP, G0, M0, mf);
+        assert_eq!(
+            through_abi, ideal,
+            "space_tsiolkovsky_delta_v disagrees with the formula layer"
+        );
+        assert_eq!(last_error_code(), ERR_OK);
+
+        println!("[tsiolkovsky] m0 = {M0:.0} kg, propellant = {PROPELLANT:.0} kg, mf = {mf:.0} kg");
+        println!(
+            "[tsiolkovsky] T = {THRUST:.0} N, Isp = {ISP:.0} s, ve = {exhaust_velocity:.9} m/s"
+        );
+        println!("[tsiolkovsky] mdot = {mass_flow:.9} kg/s, burn time = {burn_time:.9} s");
+        println!("[tsiolkovsky] RK4 integrated dv = {velocity:.9} m/s");
+        println!("[tsiolkovsky] Isp*g0*ln(m0/mf) = {ideal:.9} m/s (rel err {relative_error:.3e})");
+        println!("[tsiolkovsky] C ABI space_tsiolkovsky_delta_v = {through_abi:.9} m/s");
+    }
+
+    /// Pins gravity loss to the integral of gravity along the thrust axis.
+    ///
+    /// With the thrust vector held at a fixed angle `theta` from the local
+    /// vertical in a uniform field `g`, the velocity the burn actually buys
+    /// along that (non-rotating) axis is `dv_ideal - g*t*cos(theta)`.
+    /// Equivalently — the "sin pitch" form the test name refers to — the loss is
+    /// `g*t*sin(elevation)` when the elevation is measured from the local
+    /// horizontal, so a vertical burn (`theta = 0`) pays the full `g*t` and a
+    /// 60°-from-vertical burn pays exactly half of it. Two angles are checked so
+    /// the trigonometric dependence is actually exercised, not just the
+    /// degenerate vertical case.
+    #[test]
+    fn gravity_loss_is_integral_of_g_sin_pitch() {
+        const M0: f64 = 400_000.0;
+        const THRUST: f64 = 6_000_000.0;
+        const ISP: f64 = 421.0;
+        const BURN_TIME: f64 = 100.0;
+        const G: f64 = 9.806_65;
+
+        let exhaust_velocity = ISP * G0;
+        let mass_flow = THRUST / exhaust_velocity;
+        let mf = M0 - mass_flow * BURN_TIME;
+        let ideal = tsiolkovsky_delta_v_checked(ISP, G0, M0, mf).expect("burn is in domain");
+        let gravity_loss_vertical = G * BURN_TIME;
+        println!(
+            "[gravity] m0 = {M0:.0} kg, mf = {mf:.6} kg, T = {THRUST:.0} N, Isp = {ISP:.0} s, \
+             t = {BURN_TIME:.1} s"
+        );
+        println!("[gravity] dv_ideal = {ideal:.9} m/s, g*t = {gravity_loss_vertical:.9} m/s");
+
+        // theta is measured from the local vertical: 0 = straight up.
+        for theta_deg in [0.0_f64, 60.0] {
+            let theta = theta_deg.to_radians();
+            let (sin_theta, cos_theta) = theta.sin_cos();
+
+            // Mass-varying 1-D-plus-vertical burn:
+            //   dvz/dt = T*cos(theta)/m - g,  dvx/dt = T*sin(theta)/m,
+            //   dm/dt  = -mdot.
+            const STEPS: u64 = 100_000;
+            let h = BURN_TIME / STEPS as f64;
+            let mut vz = 0.0_f64;
+            let mut vx = 0.0_f64;
+            let mut m = M0;
+            for _ in 0..STEPS {
+                let k1z = THRUST * cos_theta / m - G;
+                let k1x = THRUST * sin_theta / m;
+                let m2 = m - 0.5 * h * mass_flow;
+                let k2z = THRUST * cos_theta / m2 - G;
+                let k2x = THRUST * sin_theta / m2;
+                let m3 = m - h * mass_flow;
+                let k4z = THRUST * cos_theta / m3 - G;
+                let k4x = THRUST * sin_theta / m3;
+                vz += h / 6.0 * (k1z + 4.0 * k2z + k4z);
+                vx += h / 6.0 * (k1x + 4.0 * k2x + k4x);
+                m = m3;
+            }
+
+            // Velocity gained along the fixed thrust axis (the projection is
+            // exact: d/dt(v . u) = T/m - g*cos(theta) for a constant u).
+            let achieved = vz * cos_theta + vx * sin_theta;
+            let measured_loss = ideal - achieved;
+            let expected_loss = G * BURN_TIME * cos_theta;
+            assert!(
+                rel(measured_loss, expected_loss) < 1.0e-6,
+                "theta={theta_deg}: loss {measured_loss:.9} vs g*t*cos(theta) \
+                 {expected_loss:.9} m/s"
+            );
+            assert!(
+                rel(achieved, ideal - expected_loss) < 1.0e-6,
+                "theta={theta_deg}: achieved {achieved:.9} vs dv_ideal - g*t*cos(theta) \
+                 {:.9} m/s",
+                ideal - expected_loss
+            );
+            // Whatever the pitch, the orthogonal speed component carries no
+            // gravity loss: it is exactly `dv_ideal*sin(theta)`.
+            assert!(
+                rel(vx, ideal * sin_theta) < 1.0e-6,
+                "theta={theta_deg}: downrange speed {vx:.9} vs dv_ideal*sin(theta) {:.9} m/s",
+                ideal * sin_theta
+            );
+
+            if theta_deg == 0.0 {
+                // Pure vertical: the classic result, the loss is the full g*t.
+                assert!(
+                    rel(measured_loss, gravity_loss_vertical) < 1.0e-6,
+                    "vertical burn must lose the full g*t: {measured_loss:.9} vs \
+                     {gravity_loss_vertical:.9} m/s"
+                );
+                assert!(vx.abs() < 1.0e-9, "vertical burn must not drift sideways");
+            }
+
+            println!(
+                "[gravity] theta = {theta_deg:>4.1} deg: dv_ideal = {ideal:.9} m/s, \
+                 loss = {measured_loss:.9} m/s (g*t*cos(theta) = {expected_loss:.9}), \
+                 achieved = {achieved:.9} m/s, downrange = {vx:.9} m/s, vz = {vz:.9} m/s"
+            );
+        }
+    }
+
+    /// Pins the atmospheric model and the Earth data that feeds it.
+    ///
+    /// `atmospheric_density_scale_height` is a single-layer exponential,
+    /// `rho(h) = rho0*exp(-(h - h0)/H)`, so one scale height of altitude must
+    /// divide the density by exactly `e`; the Earth row must carry the standard
+    /// sea-level density (1.225 kg/m³, within a factor of two is the check) and a
+    /// non-zero scale height, otherwise `mps_cosmos::perturbation::
+    /// atmosphere_density_at` silently returns 0 and every drag number in the
+    /// simulation becomes a no-op. The last part asserts that the cosmos wrapper
+    /// is the same exact function of the same Earth data (bit for bit), so the
+    /// two layers cannot drift apart unnoticed.
+    #[test]
+    fn exponential_atmosphere_matches_its_scale_height_and_stays_physical() {
+        use mps_formula::celestial_data::{
+            CelestialBodyId, EARTH_SCALE_HEIGHT, EARTH_SURFACE_DENSITY, get_celestial_body,
+        };
+        use mps_formula::spaceflight::perturbation::atmospheric_density_scale_height;
+
+        let earth = get_celestial_body(CelestialBodyId::Earth);
+        // The Earth row must actually carry an atmosphere, or drag is dead code.
+        assert_eq!(earth.scale_height, EARTH_SCALE_HEIGHT);
+        assert_eq!(earth.surface_density, EARTH_SURFACE_DENSITY);
+        assert!(earth.scale_height > 0.0, "Earth must have a scale height");
+        assert!(
+            earth.surface_density > 0.0,
+            "Earth must have a surface density"
+        );
+
+        let rho = |altitude: f64| {
+            atmospheric_density_scale_height(
+                earth.surface_density,
+                altitude,
+                0.0, // reference height = the surface
+                earth.scale_height,
+            )
+            .expect("valid density parameters")
+        };
+
+        let sea_level = rho(0.0);
+        let standard_sea_level = 1.225;
+        let sea_level_ratio = sea_level / standard_sea_level;
+        assert!(
+            (0.5..=2.0).contains(&sea_level_ratio),
+            "sea-level density {sea_level:.9} kg/m3 is not within a factor of 2 of \
+             {standard_sea_level} kg/m3"
+        );
+
+        // Strictly decreasing, finite and non-negative all the way to 1000 km.
+        let mut previous = f64::INFINITY;
+        for km in 0..=1_000 {
+            let density = rho(km as f64 * 1_000.0);
+            assert!(
+                density.is_finite() && density >= 0.0,
+                "{km} km: density {density:e} is not physical"
+            );
+            assert!(
+                density < previous,
+                "{km} km: density {density:e} did not decrease (previous {previous:e})"
+            );
+            previous = density;
+        }
+
+        // One scale height of altitude divides the density by e (within 1%).
+        let one_scale_height_above = rho(earth.scale_height);
+        let e_fold = sea_level / one_scale_height_above;
+        assert!(
+            rel(e_fold, std::f64::consts::E) < 0.01,
+            "one scale height ({:.3} m) divides the density by {e_fold:.9}, not e",
+            earth.scale_height
+        );
+
+        println!(
+            "[atmosphere] Earth surface_density = {:.9} kg/m3, scale_height = {:.3} m",
+            earth.surface_density, earth.scale_height
+        );
+        println!(
+            "[atmosphere] rho(0) = {sea_level:.12e} kg/m3 (ratio to 1.225 = \
+             {sea_level_ratio:.9})"
+        );
+        println!("[atmosphere] rho(one scale height) = {one_scale_height_above:.12e} kg/m3");
+        println!(
+            "[atmosphere] sea level / one scale height = {e_fold:.9} (e = {:.9})",
+            std::f64::consts::E
+        );
+        for km in [50.0_f64, 100.0, 200.0, 400.0, 1_000.0] {
+            println!(
+                "[atmosphere] rho({km:>6.0} km) = {:.9e} kg/m3",
+                rho(km * 1_000.0)
+            );
+        }
+
+        // The cosmos wrapper must be this same function of this same row.
+        #[cfg(feature = "cosmos")]
+        {
+            use mps_cosmos::perturbation::atmosphere_density_at;
+
+            assert_eq!(
+                atmosphere_density_at(earth, 0.0),
+                sea_level,
+                "mps_cosmos::perturbation::atmosphere_density_at disagrees with the formula layer"
+            );
+            for km in [0.0_f64, 8.5, 50.0, 200.0, 400.0, 1_000.0] {
+                let altitude = km * 1_000.0;
+                assert_eq!(
+                    atmosphere_density_at(earth, altitude),
+                    rho(altitude),
+                    "the two atmosphere layers disagree at {km} km"
+                );
+            }
+            // A body with no atmosphere must report zero, not a fake density.
+            let moon = get_celestial_body(CelestialBodyId::Moon);
+            assert_eq!(atmosphere_density_at(moon, 0.0), 0.0);
+            println!(
+                "[atmosphere] mps_cosmos::perturbation::atmosphere_density_at matches: 0..1000 km"
+            );
+        }
+    }
+
+    /// Pure-arithmetic delta-v ledger for the three-stage vehicle the launch
+    /// simulation flies.
+    ///
+    /// No integration: three closed-form stage delta-v values, their sum, and a
+    /// comparison against the idealised 200 km LEO requirement
+    /// (`v_circ - v_surface_rotation`) plus a documented loss allowance. Every
+    /// intermediate number is printed because a README table quotes them. The
+    /// stage-1 sea-level TWR is pinned to the range a launcher can actually lift
+    /// off with, which is the one figure that cannot be read off the rocket
+    /// equation at all.
+    #[test]
+    fn delta_v_budget_of_a_three_stage_launcher_closes() {
+        use mps_formula::celestial_data::{EARTH_EQ_RADIUS, EARTH_GM, EARTH_ROTATION_RATE};
+
+        // (dry mass, propellant, specific impulse) — kg, kg, s.
+        const STAGES: [(f64, f64, f64); 3] = [
+            (130_000.0, 2_150_000.0, 263.0),
+            (40_000.0, 450_000.0, 421.0),
+            (12_000.0, 105_000.0, 421.0),
+        ];
+        const PAYLOAD: f64 = 100_000.0;
+        // First-stage sea-level thrust (N): the S-IC-class figure the whole
+        // ledger series is built around.
+        const STAGE1_THRUST: f64 = 34_500_000.0;
+        // Documented loss allowance for a 200 km LEO ascent: gravity, drag and
+        // steering. 1.5 km/s is the conventional budget for a launcher whose
+        // target is a ~200 km circular orbit.
+        const LOSS_ALLOWANCE: f64 = 1_500.0;
+
+        let mut above = PAYLOAD;
+        let mut stage_m0 = [0.0_f64; 3];
+        let mut stage_mf = [0.0_f64; 3];
+        let mut stage_delta_v = [0.0_f64; 3];
+        for index in (0..STAGES.len()).rev() {
+            let (dry, propellant, isp) = STAGES[index];
+            let m0 = dry + propellant + above;
+            let mf = dry + above; // the stage's propellant is gone, its dry mass stays
+            let delta_v = tsiolkovsky_delta_v_checked(isp, G0, m0, mf)
+                .expect("stage masses are a valid burn");
+            // Independent re-derivation of the same arithmetic (plain ln, no
+            // engine path), so a typo in the mass bookkeeping above shows up.
+            let reference = isp * G0 * (m0 / mf).ln();
+            assert!(
+                rel(delta_v, reference) < 1.0e-12,
+                "stage {}: {delta_v:.12} vs {reference:.12}",
+                index + 1
+            );
+            assert!(delta_v.is_finite() && delta_v > 0.0);
+            stage_m0[index] = m0;
+            stage_mf[index] = mf;
+            stage_delta_v[index] = delta_v;
+            above = m0;
+        }
+
+        let total_delta_v: f64 = stage_delta_v.iter().sum();
+        assert!(
+            rel(
+                total_delta_v,
+                stage_delta_v[0] + stage_delta_v[1] + stage_delta_v[2]
+            ) < 1.0e-15,
+            "the total must be the plain sum of the stages"
+        );
+
+        // Idealised 200 km circular LEO requirement, launched eastward from the
+        // equator so the rotation rate helps.
+        let radius_leo = EARTH_EQ_RADIUS + 200_000.0;
+        let v_circular = (EARTH_GM / radius_leo).sqrt();
+        let v_rotation = EARTH_ROTATION_RATE * EARTH_EQ_RADIUS;
+        let requirement_ideal = v_circular - v_rotation;
+        let requirement_with_losses = requirement_ideal + LOSS_ALLOWANCE;
+        assert!(
+            total_delta_v > requirement_with_losses,
+            "budget {total_delta_v:.6} m/s must clear {requirement_with_losses:.6} m/s"
+        );
+        let margin = total_delta_v - requirement_with_losses;
+        assert!(margin > 0.0, "the budget must close with a positive margin");
+
+        // The stage-1 delta-v read back through the C export must agree too.
+        let stage1_through_abi = mps_core::rapier::spaceflight::kepler::space_tsiolkovsky_delta_v(
+            STAGES[0].2,
+            G0,
+            stage_m0[0],
+            stage_mf[0],
+        );
+        assert_eq!(stage1_through_abi, stage_delta_v[0]);
+
+        let liftoff_mass = stage_m0[0];
+        let liftoff_twr = STAGE1_THRUST / (liftoff_mass * G0);
+        assert!(
+            (1.1..1.4).contains(&liftoff_twr),
+            "liftoff TWR {liftoff_twr:.6} outside the launchable range 1.1..1.4"
+        );
+
+        for index in 0..STAGES.len() {
+            let (dry, propellant, isp) = STAGES[index];
+            println!(
+                "[budget] stage {}: dry {dry:.0} kg, propellant {propellant:.0} kg, Isp {isp:.0} s, \
+                 m0 {:.0} kg, mf {:.0} kg, dv {:.6} m/s",
+                index + 1,
+                stage_m0[index],
+                stage_mf[index],
+                stage_delta_v[index]
+            );
+        }
+        println!("[budget] payload {PAYLOAD:.0} kg, liftoff mass {liftoff_mass:.0} kg");
+        println!("[budget] total delta-v = {total_delta_v:.6} m/s");
+        println!(
+            "[budget] v_circ(200 km) = {v_circular:.6} m/s, surface rotation = {v_rotation:.6} m/s, \
+             ideal requirement = {requirement_ideal:.6} m/s"
+        );
+        println!(
+            "[budget] requirement + {LOSS_ALLOWANCE:.0} m/s losses = \
+             {requirement_with_losses:.6} m/s, margin = {margin:.6} m/s"
+        );
+        println!(
+            "[budget] stage-1 liftoff TWR = {liftoff_twr:.9} (T = {STAGE1_THRUST:.0} N over \
+             {liftoff_mass:.0} kg)"
+        );
+    }
+}

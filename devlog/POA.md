@@ -795,4 +795,14 @@ while the silent-loss and wrong-number items were.
 - [ ] `mps-core`: the enum-decoder hardening and the `ERR_CAPACITY` paths were added
       without a negative test each (the reachable ones are covered by the existing
       suites); a table-driven "unknown tag is rejected" sweep would pin them.
+- [ ] The atmosphere is a single exponential with `H = 8.5 km` (`EARTH_SCALE_HEIGHT`),
+      which the 2026-12-07 launch test measured against standard tables: ~3x too thick
+      at 50 km, ~17x too thick at 100 km, and numerically zero above 300 km. So the
+      maximum-dynamic-pressure drag loss is over-estimated while orbital drag is
+      unrepresentable (`enable_drag` is dead code in LEO). A piecewise or tabulated
+      density model - or at least a documented validity ceiling - is the fix.
+- [ ] `orbit_integration` / `max_sh_degree` semantics: at LEO radii the engine selects
+      the closed-form ellipsoid model and `max_sh_degree` only takes effect above `2 Re`,
+      so a host asking for degree 2 at 200 km silently gets J2-from-flattening only.
+      Worth saying so in the header rather than only in a test comment.
 

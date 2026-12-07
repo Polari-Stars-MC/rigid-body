@@ -232,6 +232,11 @@ mod tests {
             // table against mps-core's, so it mirrors a *cross-crate* contract
             // rather than one cosmos source module.
             "arena_protocol_parity",
+            // End-to-end three-stage launch-to-orbit ascent: it drives `world`
+            // (staging as new-world + state transfer), `gravity`, `perturbation`
+            // (drag) and `arena` (thrust commands) together, so there is no single
+            // cosmos source module to mirror — same category as `drift_matrix`.
+            "rocket",
         ]
         .into_iter()
         .collect();

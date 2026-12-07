@@ -50,7 +50,7 @@ The numbers come from `cargo run -p xtask -- dump-metrics` (output: `crates/mps-
 | Metric | Value |
 | --- | --- |
 | Workspace crates | 16 |
-| Tests (`mps-test`, mirroring every crate) | 2175 |
+| Tests (`mps-test`, mirroring every crate) | 2183 |
 | `mps-formula` submodules (disciplines + scientists) / public functions | 147 / 938 |
 | `mps-core` C exports (`pub extern "C"`) | 1110 |
 | `mps-cosmos` C exports (`cosmos_*`) | 129 |
@@ -1208,7 +1208,159 @@ only has a home if six or more survive**.
 **Turn it into an experiment**: set `N_SUNS` to 100 and check that the required speed really is
 sqrt(100) = 10 times larger; or shoot only four and let the planet run the full 127 days, then
 verify it returns to perihelion at exactly 0.3 AU (a full ellipse is about 1.1e7 s, a million
-steps at the 10 s cap, so build with `--release` for that one).## Worked project: a dust-cloud spectrum bench
+steps at the 10 s cap, so build with `--release` for that one).
+
+## Practical test: a three-stage rocket reaches orbit (Java)
+
+This is the one demo that is a **practical test** rather than a lesson. A Saturn-V-class
+three-stage launcher lifts off from the equator, follows a fixed pitch program, separates twice,
+and has to be in a stable 200 km orbit 865 s later. The ascent is integrated by the real engine —
+`mps-cosmos` supplies Earth's zonal field, the exponential atmosphere and the shared-memory
+command ring — and every number below is asserted on every run by
+`crates/mps-test/src/cosmos/rocket.rs`, mirrored through the JNI surface by
+`crates/mps-test/src/jni/jni_rocket.rs`.
+
+### The vehicle (real-order, Saturn-V class)
+
+| stage | dry mass | propellant | thrust | Isp | mass flow | full burn | ideal Δv |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 (S-IC-like) | 130 000 kg | 2 150 000 kg | 34.5 MN | 263 s | 13 376.505 kg/s | 160.730 s | 3 281.195 m/s |
+| 2 (S-II-like) | 40 000 kg | 450 000 kg | 5.0 MN | 421 s | 1 211.064 kg/s | 371.574 s | 4 177.955 m/s |
+| 3 (S-IVB-like) | 12 000 kg | 105 000 kg | 1.0 MN | 421 s | 242.213 kg/s | 433.503 s | 2 730.650 m/s |
+| payload | 100 000 kg | — | — | — | — | — | — |
+
+Liftoff mass **2 987 000 kg**, stage-1 thrust-to-weight **1.1778**, total ideal Δv
+**10 189.800 m/s**. Stacked mass at each ignition is the mass of everything above that stage plus
+the stage itself, which is what makes the three Tsiolkovsky terms add up.
+
+### Three ABI facts that shape the design
+
+1. **Mass is build-time only.** `rigid_body_builder_set_additional_mass` is the only writer, so a
+   body cannot lose propellant while it burns. The workaround is not to pretend: the stage keeps
+   its ignition mass `m0` and the *thrust force* is scaled by `m0/m(t)`, so the acceleration the
+   body actually feels is `T/m(t)` — exactly the variable-mass answer. The one term that stays
+   wrong is drag, which the engine divides by the constant `m0`; that under-estimates the drag
+   loss by at most 3.6x (at S-IC cutoff `837/2987 = 0.28`), about **48 m/s** of ledger
+   uncertainty — small enough to be inside the tolerance, and stated rather than hidden.
+2. **There is no "remove body" entry**, so a staging event is *read the state, destroy the world,
+   build the next stage's world, carry the state across* — the same trick the Hou Yi demo uses for
+   its arrows. Three stages means three worlds, and the third one survives to fly the coast.
+3. **There is no "add force" C entry either.** Thrust goes through the shared-memory arena
+   (`CommandType 0 = AddForce`), one command per step, so the loop looks like the arena example:
+   write a force, commit, step, read the state back.
+
+### The program
+
+```java
+// MPSNative declares the natives; this file is the program.
+static final int    EARTH = 3;                       // 0 = Sun .. 9 = Neptune
+static final double MU = 3.9860044147e14;            // m^3/s^2
+static final double RE = 6_378_136.3e0;              // m — the engine's altitude basis
+static final double G0 = 9.80665, DT = 0.5;
+
+// dry, propellant, thrust, Isp per stage (bottom first)
+static final double[][] ST = {
+    {130_000, 2_150_000, 34_500_000, 263},
+    { 40_000,   450_000,  5_000_000, 421},
+    { 12_000,   105_000,  1_000_000, 421},
+};
+static final double PAYLOAD = 100_000;
+
+// (time since liftoff [s], elevation above the local horizon [deg]) — a constant table,
+// not a tuned feedback loop; see lesson 4 for why holding one angle cannot work.
+static final double[][] PITCH = {{10, 90}, {153, 31.6}, {599, 19.6}, {1134, 3.5}};
+
+static double stackedMass(int stage) {               // mass at this stage's ignition
+    double m = PAYLOAD;
+    for (int i = stage; i < ST.length; i++) m += ST[i][0] + ST[i][1];
+    return m;
+}
+
+static double elevation(double t) {
+    for (int i = PITCH.length - 1; i >= 0; i--)
+        if (t >= PITCH[i][0]) return Math.toRadians(PITCH[i][1]);
+    return Math.toRadians(PITCH[0][1]);
+}
+
+/** One stage: a fresh world, Earth with J2 + atmosphere, the body, and an arena for thrust. */
+static long launch(int stage, double[] state, double[] speedSum) { ... }
+
+// per step, inside the burn:
+double m        = m0 - mdot * t;                     // what the mass WOULD be
+double thrust   = ST[stage][2] * m0 / m;             // so a = F/m0 = T/m  (fact 1)
+double el       = elevation(t);
+double fx = thrust * Math.cos(el) * east.x, ... ;    // along-track + local vertical
+writeCommand(arena, 0 /*AddForce*/, 0 /*body index*/, fx, fy, fz);
+commit(arena);
+int r = cosmosWorldStep(world, DT);                  // drain -> integrate -> publish
+```
+
+The full program (world creation, the arena header at offsets 44/56/96/124, the pose seqlock,
+the two separations and the closed-loop stage-3 cutoff) is
+`crates/mps-test/src/cosmos/rocket.rs`; the Java side is the same sequence of calls, and
+`crates/mps-test/src/jni/jni_rocket.rs` proves the wiring from the JNI surface.
+
+### What one run produces
+
+| phase | burn | delivered Δv | gravity loss | drag loss | altitude at cutoff |
+| --- | --- | --- | --- | --- | --- |
+| stage 1 | 160.730 s (322 steps) | 3 281.189 m/s | 496.268 m/s | 17.668 m/s | 59.928 km |
+| stage 2 | 371.574 s (744 steps) | 4 177.955 m/s | 407.862 m/s | 0.658 m/s | 188.440 km |
+| stage 3 | 332.500 s of 433.503 s (665 steps) | 1 914.989 m/s | −1.517 m/s | 0.0001 m/s | 185.839 km |
+
+Cutoff at **t = 864.804 s**: altitude **185.839 km**, speed **7 798.459 m/s** against a local
+circular speed of 7 792.655 m/s (**+0.074 %**). The osculating orbit is
+**185.720 x 205.549 km**, `e = 0.001508`, `a = 6 573.771 km`, and it holds for one full
+revolution: 5 304.358 s, 10 609 steps, specific angular momentum drifting by
+`1.827e-7` relative, specific energy `-3.03175e7 J/kg` (negative — bound).
+
+The Δv ledger, which is the point of the test:
+
+```text
+ideal     10 189.800 m/s   (3 281.195 + 4 177.955 + 2 730.650, Tsiolkovsky per stage)
+delivered  9 374.132 m/s   (3 281.189 + 4 177.955 + 1 914.989, integral of T/m(t) over the burn)
+required   8 254.298 m/s   (7 333.358 speed + 902.613 gravity + 18.327 drag)
+```
+
+`ideal >= delivered >= required` is asserted, and so is the residual: **1 119.834 m/s of steering
+gap** is what this guidance table costs, which is the honest way to say "a real vehicle spends its
+margin on steering, not on reaching the number".
+
+### Six things this lesson teaches
+
+1. **Staging is a world rebuild**, because the published ABI is additive and has no removal
+   entry. The state is continuous across the seam; the world is not.
+2. **A constant-mass body plus scaled thrust reproduces variable-mass Δv exactly** — 3 281.189
+   delivered against 3 281.195 ideal, a relative error of `2e-6` — and it is worth knowing exactly
+   which term the trick does *not* fix (drag) instead of pretending the whole model is exact.
+3. **Sample the force at the step midpoint.** The engine treats one `AddForce` as constant over
+   the step, so sampling at the step start loses about **0.45 %** of the delivered Δv
+   (a left-endpoint quadrature bias, not a physics error). Midpoint sampling brings the first two
+   stages within `2e-6`.
+4. **A single pitch angle cannot fly this vehicle.** Holding 85–90° from vertical for stages 2–3
+   puts stage 2 at a thrust-to-weight of 0.72 with almost no vertical thrust, which loses to an
+   8.4 m/s² gravity field; the trajectory re-enters within one burn. The four-point table above is
+   the smallest program that closes the orbit, and it is verified on a grid of neighbours so the
+   test is not sitting on a cutoff cliff.
+5. **A closed-loop cutoff is not a fuel-limited cutoff.** Stage 3 shuts down when the osculating
+   apogee reaches 200 km, which leaves **24 464 kg of its 105 000 kg (23.30 %)** unburned. Asserting
+   "every stage burns dry" would have been a false statement about a real launch profile; the test
+   asserts what is true (stages 1 and 2 burn dry to `1e-9`, stage 3 is guided).
+6. **The atmosphere is one exponential with `H = 8.5 km`** (sea level 1.225 kg/m³): 3.4e-3 at
+   50 km, 9.5e-6 at 100 km, 7.4e-11 at 200 km. So drag is a launch-only term — the whole ascent
+   spends 18.3 m/s on it, and above 300 km the model is numerically zero (a known limit of the
+   simplified atmosphere, not a bug: it is ~3x too thick at 50 km and ~17x too thick at 100 km,
+   which is why the drag line in the ledger is an over-estimate).
+
+### Turning it into an experiment
+
+Add a fourth stage and see how much the payload grows for the same 10.19 km/s of ideal Δv; or
+raise the target apogee to 400 km and watch the stage-3 residual propellant shrink toward zero;
+or set `enable_drag = 0` and confirm the ledger loses exactly the 18.3 m/s drag line while the
+orbit barely moves.
+
+## Worked project: a dust-cloud spectrum bench
+
 
 Everything above glued into something that runs: one JVM program (`DustLab.java`) drives an SPH dust cloud for 600 steps under **~100k forces per step**, turns the **GPU pipeline** on, and integrates a scattering spectrum along one line of sight every 20 frames. All three pieces go through JNI — the particle pipeline and the Tyndall spectral entries are exactly the JNI mirror added in this round (`fluid*` / `particlePipeline*` / `tyndall*`, 48 entries, guarded by `crates/mps-test/src/jni/jni_pipeline_surface.rs`).
 

@@ -220,6 +220,10 @@ pub mod cosmos {
     pub mod perturbation;
     pub mod precision_at_scale;
     pub mod radio;
+    // Three-stage launch-to-orbit ascent on the real engine: the Δv ledger a
+    // README table quotes (mass is a build-time property, so staging is one
+    // world per stage; thrust only exists through the arena command ring).
+    pub mod rocket;
     pub mod sector;
     pub mod solar_system;
     pub mod star_system;
@@ -268,6 +272,10 @@ pub mod jni {
     // The SPH particle pipeline and the Tyndall spectral read-out: the JNI mirror of
     // `fluid_sph` / `particle_pipeline` / `tyndall_scene`, which used to be C-ABI only.
     pub mod jni_pipeline_surface;
+    // The launching pad from Java: create the world, register Earth, enable drag,
+    // create the arena, push one `AddForce` and step — the wiring `cosmos::rocket`
+    // flies natively.
+    pub mod jni_rocket;
     // Java fixture declarations must remain exact matches for JNI macro exports.
     pub mod jni_signature_consistency;
 }
