@@ -1444,7 +1444,6 @@ pub extern "C" fn world_step(world: *mut WorldHandle, delta_seconds: f64) {
         if let Some(index) = spatial {
             index.journal_cleared();
         }
-        world.inner.write_double_buffer_frame();
     })
 }
 
@@ -2787,5 +2786,25 @@ pub extern "C" fn world_double_buffer_collider_cold_offset(world: *const WorldHa
             .double_buffer
             .as_ref()
             .map_or(0, |buffer| buffer.collider_cold_offset() as u64)
+    })
+}
+
+/// Write one frame into the write region and publish it (swap).
+///
+/// Call explicitly from the thread that owns the world, after `world_step`.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_double_buffer_write_frame(world: *mut WorldHandle) -> Bool {
+    ffi_guard(Bool::FALSE, || {
+        let Some(world) = (unsafe { world.as_mut() }) else {
+            set_error(ERR_NULL_POINTER, "world is null");
+            return Bool::FALSE;
+        };
+        if world.inner.double_buffer.is_none() {
+            set_error(ERR_INVALID_ARGUMENT, "double buffer was not created");
+            return Bool::FALSE;
+        }
+        world.inner.write_double_buffer_frame();
+        clear_error();
+        Bool::TRUE
     })
 }

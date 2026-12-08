@@ -2914,3 +2914,13 @@ jni!(long worldGetReadBuffer(long world) { wo::world_double_buffer_read_address(
 
 jni!(long worldDoubleBufferBodyColdOffset(long world) { wo::world_double_buffer_body_cold_offset(cp::<WH>(world)) as jlong });
 jni!(long worldDoubleBufferColliderColdOffset(long world) { wo::world_double_buffer_collider_cold_offset(cp::<WH>(world)) as jlong });
+
+/// Trigger one frame write into the double buffer and return the read pointer.
+///
+/// Java calls this after `worldStep`, passing the world handle. Native writes
+/// the current state into the write region, swaps the regions, and returns the
+/// address of the freshly published read region.
+jni!(long worldReadData(long world) {
+    wo::world_double_buffer_write_frame(m::<WH>(world));
+    wo::world_double_buffer_read_address(cp::<WH>(world)) as jlong
+});

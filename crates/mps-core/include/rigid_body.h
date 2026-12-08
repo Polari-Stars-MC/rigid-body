@@ -12009,6 +12009,13 @@ uint64_t world_double_buffer_body_cold_offset(const struct WorldHandle *world);
  */
 uint64_t world_double_buffer_collider_cold_offset(const struct WorldHandle *world);
 
+/**
+ * Write one frame into the write region and publish it (swap).
+ *
+ * Call explicitly from the thread that owns the world, after `world_step`.
+ */
+struct Bool world_double_buffer_write_frame(struct WorldHandle *world);
+
 #ifdef __cplusplus
 }  // extern "C"
 #endif  // __cplusplus

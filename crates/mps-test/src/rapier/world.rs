@@ -530,6 +530,7 @@ mod tests {
         assert_ne!(handle, 0);
 
         world_step(world, 1.0 / 60.0);
+        assert_eq!(world_double_buffer_write_frame(world), Bool::TRUE);
         let read = world_double_buffer_read_address(world) as *const u8;
         assert_ne!(read as u64, 0);
         // Body hot starts at region offset 0: x, y, z.
@@ -549,6 +550,7 @@ mod tests {
 
         // Nothing cold changed: the next frame must clear the update flag.
         world_step(world, 1.0 / 60.0);
+        assert_eq!(world_double_buffer_write_frame(world), Bool::TRUE);
         let read = world_double_buffer_read_address(world) as *const u8;
         let updated = unsafe { *read.add(body_cold) };
         assert_eq!(updated, 0, "unchanged cold data must not be marked updated");
