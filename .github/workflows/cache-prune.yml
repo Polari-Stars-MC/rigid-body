@@ -57,11 +57,15 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
+          # `ref` arrives as "refs/heads/main" from the REST API and as "main" from some
+          # `gh` versions, so matching only the long form would delete the default
+          # branch's caches - the opposite of the intent. Accept both spellings and
+          # anything else that ends in the default branch name.
           gh cache list --limit 100 --json id,ref \
-            --jq '.[] | select(.ref != "refs/heads/main") | .id' \
+            --jq '.[] | select((((.ref == "main") or (.ref == "refs/heads/main") or (.ref | endswith("/main")))) | not) | .id' \
             | while read -r id; do
                 [ -n "$id" ] || continue
-                echo "deleting cache ${id} (not on main)"
+                echo "deleting cache ${id} (not on the default branch)"
                 gh cache delete "$id"
               done
 

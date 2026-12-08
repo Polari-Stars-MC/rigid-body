@@ -62,6 +62,7 @@
 - [2026-12-08_12-19-26.md](logs/2026-12-08_12-19-26.md) - publish joint records and a frame generation inside the existing arena (a 160-byte core header, version 4, a 128-byte seqlock joint slot appended last so no old offset moves), and publish the body-slot base at offset 152 so a host never hardcodes a header size again
 - [2026-12-08_13-30-24.md](logs/2026-12-08_13-30-24.md) - stop the GitHub Actions cache from filling the 10 GB quota: every rust-cache step becomes registry-only and saves on the default branch alone, the five crate workflows share one entry, and a scheduled cache-prune job deletes pull-request and week-old entries
 - [2026-12-08_14-59-13.md](logs/2026-12-08_14-59-13.md) - sync the field design from the fast-interaction branch's new frame writer: the body slot carries the rotation it never published, the rarely-read per-body fields move to an optional 64-byte cold region, and the header grows to 176 bytes at arena version 5
+- [2026-12-08_15-29-58.md](logs/2026-12-08_15-29-58.md) - fix the cache-prune filter so it cannot delete the default branch's caches, because gh renders the ref as main on some versions and the old comparison only knew the REST spelling
 
 # Deprecated logs
 
@@ -161,3 +162,4 @@ log: 2026-12-08 02:45:36 - add mps-unsafe (the sun.misc.Unsafe metadata surface,
 log: 2026-12-08 12:19:26 - add joint slot publication and a cross-slot frame generation to the shared arena, publish the body-slot base in the header so hosts stop hardcoding 128, and pin the Java accessor's arena magic and version to the Rust constants.
 log: 2026-12-08 13:30:24 - switch every workflow cache to registry-only with a main-branch save gate (no target directories, one shared entry for the five crate workflows) and add a scheduled cache-prune job, because per-branch target caching had filled the 10 GB quota.
 log: 2026-12-08 14:59:13 - publish body rotation in the hot slot and move the rarely-read per-body fields into an optional cold region (arena version 5, 176-byte header), adopting the field split the fast-interaction branch's new frame writer proved out while keeping our seqlock and frame-generation mechanism.
+log: 2026-12-08 15:29:58 - make the cache-prune ref filter accept both spellings of the default branch so a scheduled run cannot delete the caches it exists to keep.
