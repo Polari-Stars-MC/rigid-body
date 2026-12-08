@@ -2904,3 +2904,10 @@ jni!(int worldDoubleBufferJointCapacity(long world) { wo::world_double_buffer_jo
 jni!(long worldDoubleBufferColliderOffset(long world) { wo::world_double_buffer_collider_offset(cp::<WH>(world)) as jlong });
 jni!(long worldDoubleBufferJointOffset(long world) { wo::world_double_buffer_joint_offset(cp::<WH>(world)) as jlong });
 jni!(long worldDoubleBufferRingOffset(long world) { wo::world_double_buffer_ring_offset(cp::<WH>(world)) as jlong });
+
+/// Return the native address of the current read region.
+///
+/// Intended to be called right after `worldStep` on the physics thread; the
+/// returned memory is owned by the world and becomes the write region on the
+/// next `worldDoubleBufferSwap`.
+jni!(long worldGetReadBuffer(long world) { wo::world_double_buffer_read_address(cp::<WH>(world)) as jlong });
