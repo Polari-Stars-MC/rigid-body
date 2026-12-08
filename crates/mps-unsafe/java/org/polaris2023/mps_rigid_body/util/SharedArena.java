@@ -42,6 +42,17 @@ package org.polaris2023.mps_rigid_body.util;
  *       seqlock protocol.</li>
  * </ol>
  *
+ * <h2>Per-frame change detection</h2>
+ *
+ * <p>A hot slot ends with a flags word whose bit0 is
+ * {@link #BODY_SLOT_FLAG_CHANGED}: "the payload I publish differs from the
+ * payload the previous published frame carried". {@link #poseChanged(int)} reads
+ * it under the seqlock, so a host can skip the GPU upload of every body that
+ * reports {@code false}. Read it as "differs from the frame published before the
+ * one I am reading", never as "changed at all" and never as "the body moved"; the
+ * cold record carries the same answer as {@link #COLD_FLAG_CHANGED} in its
+ * existing flags word, which {@link #coldChanged(int)} reads.
+ *
  * <h2>Segmented arenas</h2>
  *
  * <p>An arena larger than one host mapping is split into segments of at most
@@ -238,34 +249,54 @@ public final class SharedArena {
     public static final int COLD_FLAG_CCD_ENABLED = 1;
     /** Cold-record {@code flags} bit 1: the body is enabled. */
     public static final int COLD_FLAG_ENABLED = 2;
+    /** Cold-record {@code flags} bit 2: the payload differs from the previous frame. */
+    public static final int COLD_FLAG_CHANGED = 4;
     /** Bytes per cold record of a rigid-body arena (the published stride). */
     public static final int COLD_STRIDE_CORE = 64;
+
+    /**
+     * Hot-slot {@code flags} bit 0: the payload in the slot differs from the
+     * payload the <em>previous</em> published frame carried.
+     *
+     * <p>The engine compares the bytes the slot already holds (which are the
+     * previous frame's payload -- one arena, one region, one writer) with the
+     * payload it is about to publish, and releases both under the same seqlock
+     * window. So the bit means "differs from the frame published before the one
+     * I am reading": not "changed at all", and not "the body moved". Reading it
+     * to skip the upload of an unchanged body is exactly what it is for.
+     */
+    public static final int BODY_SLOT_FLAG_CHANGED = 1;
 
     /** Magic of a rigid-body arena: the ASCII bytes {@code MPS_AREN}. */
     private static final long MAGIC_RIGID_BODY = 0x4D50535F4152454EL;
     /** Magic of a cosmos arena: the ASCII bytes {@code COSMAREN}. */
     private static final long MAGIC_COSMOS = 0x434F534D4152454EL;
     /** Layout version of the rigid-body arena this class understands. */
-    private static final int VERSION_RIGID_BODY = 5;
+    private static final int VERSION_RIGID_BODY = 6;
     /** Layout version of the cosmos arena this class understands. */
     private static final int VERSION_COSMOS = 4;
 
     /**
      * Body-slot field offsets of a rigid-body arena, in the order
-     * {@code generation, pose, quat, linvel, angvel, extra}.
+     * {@code generation, pose, quat, linvel, angvel, extra, flags}.
      *
      * <p>{@code quat} is 96: arena version 5 appended the rotation after
      * {@code user_data}, so every earlier offset kept its number and the slot
-     * grew from 96 to 128 bytes.
+     * grew from 96 to 128 bytes. {@code flags} is 128: arena version 6 appended
+     * the flags word (and 12 zero reserved bytes) after the rotation, so the slot
+     * is 144 bytes and again no earlier offset moved.
      */
-    private static final int[] CORE_BODY_SLOT = {0, 8, 96, 32, 56, 80};
+    private static final int[] CORE_BODY_SLOT = {0, 8, 96, 32, 56, 80, 128};
     /**
      * Body-slot field offsets of a cosmos arena, same order.
      *
      * <p>{@code quat} stays {@link #BODY_SLOT_NO_FIELD}: a cosmos slot carries
-     * the sector and domain index in its tail instead of a rotation.
+     * the sector and domain index in its tail instead of a rotation. It
+     * publishes no flags word either, so that field is absent as well.
      */
-    private static final int[] COSMOS_BODY_SLOT = {0, 8, BODY_SLOT_NO_FIELD, 32, 56, 96};
+    private static final int[] COSMOS_BODY_SLOT = {
+        0, 8, BODY_SLOT_NO_FIELD, 32, 56, 96, BODY_SLOT_NO_FIELD
+    };
 
     /** Attempts {@link #readPose(int, double[])} makes before giving up. */
     private static final int MAX_READ_ATTEMPTS = 1024;
@@ -477,7 +508,7 @@ public final class SharedArena {
         return headerInt(OFF_FORCE_LAW_COUNT);
     }
 
-    /** Body-slot stride in bytes (96 for a rigid-body arena, 256 for cosmos). */
+    /** Body-slot stride in bytes (144 for a rigid-body arena, 256 for cosmos). */
     public int bodySlotStride() {
         return headerInt(OFF_BODY_SLOT_STRIDE);
     }
@@ -631,16 +662,118 @@ public final class SharedArena {
 
     /**
      * The body-slot field offsets of the mapped flavour, in the order
-     * {@code generation, pose, quat, linvel, angvel, extra}.
+     * {@code generation, pose, quat, linvel, angvel, extra, flags}.
      *
      * <p>{@code quat} is 96 for a rigid-body arena: the hot slot carries the
-     * orientation at {@code +96..+128}, appended after {@code user_data}, so a
-     * per-frame loop reads 128 bytes per body and gets the rotation for free. It
-     * is {@link #BODY_SLOT_NO_FIELD} for a cosmos arena, whose tail is the sector
-     * and domain index instead.
+     * orientation at {@code +96..+128}, appended after {@code user_data}, and
+     * the flags word at {@code +128}, appended after the orientation, so a
+     * per-frame loop reads 144 bytes per body and gets both for free. It is
+     * {@link #BODY_SLOT_NO_FIELD} for a cosmos arena, whose tail is the sector
+     * and domain index instead; the flags offset is absent there for the same
+     * reason.
      */
     public int[] bodySlotLayout() {
         return (flavour == FLAVOUR_COSMOS ? COSMOS_BODY_SLOT : CORE_BODY_SLOT).clone();
+    }
+
+    /**
+     * Whether the payload in body {@code bodyIndex}'s hot slot differs from the
+     * payload the <em>previous</em> published frame carried.
+     *
+     * <p>This reads {@link #BODY_SLOT_FLAG_CHANGED} out of the slot's flags
+     * word (the published {@code bodySlotLayout()} flags offset, {@code +128} for
+     * a rigid-body arena) between the two volatile generation reads, so the bit
+     * and the payload it describes are always read as one consistent pair. A host
+     * that keeps its own copy of a body's state can therefore skip the GPU upload
+     * of the bodies this reports {@code false} for: nothing in the slot changed
+     * since the frame it already has.
+     *
+     * <p><b>What it does not mean:</b> the bit is "differs from the frame
+     * published before the one this slot holds now", not "changed at all" and not
+     * "the body moved". A body that moved and moved back to the same bytes
+     * reports {@code false}, and a body whose {@code user_data} or sleeping word
+     * changed reports {@code true} without having moved.
+     *
+     * @param bodyIndex the arena index of the body
+     * @return {@code true} when the payload differs from the previous published
+     *         frame; {@code false} when it is byte-for-byte identical, or when
+     *         the slot is empty (generation 0 -- an unused slot, or a body whose
+     *         containing domain is unloaded)
+     * @throws IllegalStateException    if the flavour publishes no flags word in
+     *                                  its body slot (a cosmos arena), or the slot
+     *                                  never became stable
+     * @throws IllegalArgumentException if {@code bodyIndex} is negative
+     */
+    public boolean poseChanged(int bodyIndex) {
+        int[] layout = bodySlotLayout();
+        int flagsOffset = layout[6];
+        if (flagsOffset < 0) {
+            throw new IllegalStateException(
+                    "this arena flavour publishes no flags word in its body slot; the slot carries "
+                            + "the payload's own tail instead (see bodySlotLayout())");
+        }
+        NativeMemory slot = bodySlot(bodyIndex);
+        int generationOffset = layout[0];
+        for (int attempt = 0; attempt < MAX_READ_ATTEMPTS; attempt++) {
+            long before = slot.getLongVolatile(generationOffset);
+            if (before != 0L && (before & 1L) == 0L) {
+                int flags = slot.getIntVolatile(flagsOffset);
+                long after = slot.getLongVolatile(generationOffset);
+                if (after == before && (after & 1L) == 0L) {
+                    return (flags & BODY_SLOT_FLAG_CHANGED) != 0;
+                }
+            } else if (before == 0L) {
+                // Generation 0 is the documented "this slot holds no body"
+                // marker: an empty slot is never "changed".
+                return false;
+            }
+            backoff(attempt);
+        }
+        throw new IllegalStateException(
+                "body slot " + bodyIndex + " did not become stable in " + MAX_READ_ATTEMPTS
+                        + " attempts; the writer is stuck or the arena is not being written by "
+                        + "an engine this accessor understands");
+    }
+
+    /**
+     * Whether body {@code bodyIndex}'s cold record differs from the one the
+     * <em>previous</em> published frame carried.
+     *
+     * <p>The cold twin of {@link #poseChanged(int)}: it reads
+     * {@link #COLD_FLAG_CHANGED} (bit 2) out of the record's {@link
+     * #COLD_FLAGS_OFFSET flags word} under the same seqlock rule, through the
+     * header's published cold base and stride. Note that the comparison the
+     * engine makes excludes the flags word itself, so flipping
+     * {@link #COLD_FLAG_CCD_ENABLED} or {@link #COLD_FLAG_ENABLED} alone does not
+     * set it -- compare those two bits yourself if they matter.
+     *
+     * @param bodyIndex the arena index of the body
+     * @return {@code true} when the cold payload differs from the previous
+     *         published frame; {@code false} when it is byte-for-byte identical,
+     *         or when the record is empty (generation 0)
+     * @throws IllegalStateException    if the arena publishes no cold region, or
+     *                                  the record never became stable
+     * @throws IllegalArgumentException if {@code bodyIndex} is negative
+     */
+    public boolean coldChanged(int bodyIndex) {
+        NativeMemory record = coldSlot(bodyIndex);
+        for (int attempt = 0; attempt < MAX_READ_ATTEMPTS; attempt++) {
+            long before = record.getLongVolatile(COLD_GENERATION_OFFSET);
+            if (before != 0L && (before & 1L) == 0L) {
+                int flags = record.getIntVolatile(COLD_FLAGS_OFFSET);
+                long after = record.getLongVolatile(COLD_GENERATION_OFFSET);
+                if (after == before && (after & 1L) == 0L) {
+                    return (flags & COLD_FLAG_CHANGED) != 0;
+                }
+            } else if (before == 0L) {
+                return false;
+            }
+            backoff(attempt);
+        }
+        throw new IllegalStateException(
+                "body cold record " + bodyIndex + " did not become stable in " + MAX_READ_ATTEMPTS
+                        + " attempts; the writer is stuck or the arena is not being written by "
+                        + "an engine this accessor understands");
     }
 
     /**
@@ -893,7 +1026,7 @@ public final class SharedArena {
 
     /**
      * Read one body's orientation into {@code out4} as {@code {qx, qy, qz, qw}}
-     * -- one 128-byte hot slot, no FFI call -- using the seqlock protocol the
+     * -- one 144-byte hot slot, no FFI call -- using the seqlock protocol the
      * engine writes under.
      *
      * <p>The quaternion offset is the published one ({@link #bodySlotLayout()}

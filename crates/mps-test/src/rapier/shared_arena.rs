@@ -9,7 +9,7 @@ mod tests {
     const OFF_BODY_COUNT: usize = 32;
     const OFF_EVENT_COUNT: usize = 40;
     const OFF_CMD_WRITE: usize = 44;
-    /// The published body-slot stride (128 in v5, 96 before it).
+    /// The published body-slot stride (144 in v6, 128 in v5, 96 before it).
     const OFF_BODY_SLOT_STRIDE: usize = 48;
     const OFF_BODY_HANDLE_MAP: usize = 64;
     const OFF_FORCE_REPORT: usize = 72;
@@ -40,6 +40,9 @@ mod tests {
     const OFF_COLD_RECORD_GRAVITY_SCALE: usize = 48;
     const OFF_COLD_RECORD_LOCKED_AXES: usize = 56;
     const OFF_COLD_RECORD_FLAGS: usize = 60;
+    /// Hot-slot field offsets (144-byte record, see the module docs): the flags
+    /// word v6 appended after the rotation.
+    const OFF_HOT_SLOT_FLAGS: usize = 128;
     /// Joint-record field offsets (128-byte record, see the module docs).
     const OFF_JOINT_RECORD_GENERATION: usize = 0;
     const OFF_JOINT_RECORD_HANDLE: usize = 8;
@@ -76,8 +79,8 @@ mod tests {
         );
         assert_eq!(
             arena.size(),
-            2_116_504,
-            "the published size for 16/32/64/128: 176-byte header, 128-byte body \
+            2_116_760,
+            "the published size for 16/32/64/128: 176-byte header, 144-byte body \
              slots, the joint region and the body cold region"
         );
 
@@ -87,7 +90,7 @@ mod tests {
 
         let version = arena.header_u32(8);
         assert_eq!(version, ARENA_VERSION);
-        assert_eq!(version, 5, "the layout version a host must check");
+        assert_eq!(version, 6, "the layout version a host must check");
 
         // Region offsets are written into the header, strictly ordered, and
         // all body data starts only after the 176-byte header.
@@ -205,7 +208,7 @@ mod tests {
         let base = arena.header_u64(OFF_BODY_SLOTS) as usize;
         let stride = MPS_CORE_BODY_SLOT_STRIDE as usize;
         assert_eq!(base, MPS_CORE_HEADER_SIZE);
-        assert_eq!(stride, 128, "the published body-slot stride");
+        assert_eq!(stride, 144, "the published body-slot stride");
 
         // SAFETY: the base and the stride came out of the header, slot 0 is
         // inside the 8-body capacity, and every read is an unaligned read of a
@@ -1670,7 +1673,7 @@ mod tests {
 
     /// After one step the hot slot carries the body's orientation, bit for bit,
     /// and the cold record carries its mass and inverse mass — no FFI call per
-    /// field, one 128-byte slot for the per-frame loop and a second lookup only
+    /// field, one 144-byte slot for the per-frame loop and a second lookup only
     /// for the cold fields.
     ///
     /// The comparison is `f64::to_bits`, not an epsilon: the arena is supposed to
@@ -1769,14 +1772,143 @@ mod tests {
         let flags = arena.u32_at(cold_base + OFF_COLD_RECORD_FLAGS);
         assert_eq!(flags & 2, 2, "a body inserted enabled reports enabled");
         assert_eq!(flags & 1, 0, "ccd is off unless it was switched on");
+        assert_eq!(
+            flags & 4,
+            4,
+            "the first frame's cold payload differs from the empty record it replaced"
+        );
 
-        // The per-frame half stays 128 bytes wide: the cold record is a second
+        // The per-frame half stays one record wide: the cold record is a second
         // lookup, not part of the hot slot.
         assert_eq!(
             arena.u32_at(OFF_BODY_SLOT_STRIDE) as usize,
             MPS_CORE_BODY_SLOT_STRIDE as usize
         );
-        assert_eq!(MPS_CORE_BODY_SLOT_STRIDE, 128);
+        assert_eq!(MPS_CORE_BODY_SLOT_STRIDE, 144);
+
+        world_destroy_shared_arena(world);
+        world_destroy(world);
+    }
+
+    // -----------------------------------------------------------------------
+    // v6: per-body change detection, read straight out of the arena
+    // -----------------------------------------------------------------------
+
+    /// The changed bit answers "does this body's payload differ from the one the
+    /// previous frame published?" — end to end, through `world_step`.
+    ///
+    /// In a gravity-free world the still body's payload repeats bit for bit, so
+    /// its bit clears on the second step, while the body that actually moves sets
+    /// it again every frame. Both are read at the published offsets only: the
+    /// body-slot base from the header, `MPS_CORE_BODY_SLOT_STRIDE` for the step,
+    /// and the flags word at `+128` of the slot.
+    #[test]
+    fn world_step_reports_a_still_body_as_unchanged_and_a_moving_one_as_changed() {
+        // `world_with_arena` builds the world with the default (zero) gravity, so
+        // nothing accelerates: a body at rest stays at rest exactly.
+        let (world, arena) = world_with_arena();
+        let still = insert_dynamic_body_with_inertia(world, 1.0, 2.0, 3.0);
+        let moving = insert_dynamic_body_with_inertia(world, -1.0, 0.0, 0.0);
+        assert_ne!(still, 0);
+        assert_ne!(moving, 0);
+        // A velocity, written the way a host writes it, makes body 1 move every
+        // step; body 0 is left alone.
+        arena.write_command(0, CommandType::SetVelocity as u32, 1, &[1.0, 0.0, 0.0]);
+
+        let base = arena.u64_at(OFF_BODY_SLOTS) as usize;
+        let stride = MPS_CORE_BODY_SLOT_STRIDE as usize;
+        let flags_of = |index: usize| arena.u32_at(base + index * stride + OFF_HOT_SLOT_FLAGS);
+        let pos_of = |index: usize| arena.f64_at(base + index * stride + 8);
+
+        world_step(world, 1.0 / 60.0);
+        // First publication: both payloads differ from the zeroed slots.
+        for index in 0..2 {
+            assert_eq!(
+                flags_of(index) & mps_arena::header::BODY_SLOT_FLAG_CHANGED,
+                mps_arena::header::BODY_SLOT_FLAG_CHANGED,
+                "body {index}: the first frame differs from the empty slot"
+            );
+        }
+        let still_x = pos_of(0);
+        let moving_x = pos_of(1);
+
+        world_step(world, 1.0 / 60.0);
+
+        // The still body's payload is byte-for-byte what it published before, so
+        // the bit is clear: its host copy is already up to date.
+        assert_eq!(
+            pos_of(0).to_bits(),
+            still_x.to_bits(),
+            "a gravity-free body at rest must not move"
+        );
+        assert_eq!(
+            flags_of(0) & mps_arena::header::BODY_SLOT_FLAG_CHANGED,
+            0,
+            "an unchanged payload must report changed == false to the host"
+        );
+        // The moving body's payload did change.
+        assert!(pos_of(1) > moving_x, "the moving body has to move along +x");
+        assert_eq!(
+            flags_of(1) & mps_arena::header::BODY_SLOT_FLAG_CHANGED,
+            mps_arena::header::BODY_SLOT_FLAG_CHANGED,
+            "a moving body must report changed == true"
+        );
+
+        // The reserved bytes behind the flags word are zero, so a host that reads
+        // the whole record sees no leftovers there.
+        let reserved = base + stride + OFF_HOT_SLOT_FLAGS + 4;
+        for offset in (reserved..base + 2 * stride).step_by(4) {
+            assert_eq!(
+                arena.u32_at(offset),
+                0,
+                "reserved byte {offset} of body slot 1 is not zero"
+            );
+        }
+
+        world_destroy_shared_arena(world);
+        world_destroy(world);
+    }
+
+    /// A slot the arena hands to a different body must never let a host mistake
+    /// the new tenant for the old one: the payload the slot publishes changes, so
+    /// the changed bit is set even for a body that has not moved yet.
+    #[test]
+    fn a_new_body_in_a_reused_slot_reports_changed() {
+        let (world, arena) = world_with_arena();
+        let first = insert_dynamic_body_with_inertia(world, 2.0, 0.0, 0.0);
+        assert_ne!(first, 0);
+
+        let base = arena.u64_at(OFF_BODY_SLOTS) as usize;
+        let stride = MPS_CORE_BODY_SLOT_STRIDE as usize;
+        let flags_of = |index: usize| arena.u32_at(base + index * stride + OFF_HOT_SLOT_FLAGS);
+        let pos_of = |index: usize| arena.f64_at(base + index * stride + 8);
+
+        // Settle the slot: the second frame publishes the same payload again.
+        world_step(world, 1.0 / 60.0);
+        world_step(world, 1.0 / 60.0);
+        assert_eq!(
+            flags_of(0) & mps_arena::header::BODY_SLOT_FLAG_CHANGED,
+            0,
+            "the first body's payload has settled"
+        );
+        let old_x = pos_of(0);
+
+        // Replace the tenant of slot 0 with a different body and step again.
+        world_remove_rigid_body(world, first, Bool::TRUE);
+        let second = insert_dynamic_body_with_inertia(world, 7.0, 0.0, 0.0);
+        assert_ne!(second, 0);
+        world_step(world, 1.0 / 60.0);
+
+        assert_ne!(
+            pos_of(0).to_bits(),
+            old_x.to_bits(),
+            "slot 0 now carries the new body"
+        );
+        assert_eq!(
+            flags_of(0) & mps_arena::header::BODY_SLOT_FLAG_CHANGED,
+            mps_arena::header::BODY_SLOT_FLAG_CHANGED,
+            "a reader must be able to tell the new tenant from the old one"
+        );
 
         world_destroy_shared_arena(world);
         world_destroy(world);

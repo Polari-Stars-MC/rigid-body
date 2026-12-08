@@ -191,7 +191,7 @@
 //! Region offsets are written into the header by `new()`; Java must read
 //! them from the header instead of recomputing them from capacities.
 //!
-//! ## BodySlot layout (128 bytes, 8-byte aligned)
+//! ## BodySlot layout (144 bytes, 8-byte aligned)
 //!
 //! ```text
 //! Offset  Size   Field
@@ -209,12 +209,32 @@
 //! 84      4      sleeping (u32: 0=awake, 1=sleeping)
 //! 88      8      user_data (u64, low 64 bits of u128)
 //! 96      32     quat x, y, z, w (4 × f64, unit quaternion in (x, y, z, w) order)
+//! 128     4      flags (u32: bit0 = changed, bits 1..31 reserved and zero)
+//! 132     12     reserved (always zero)
 //! ```
 //!
-//! The rotation was **appended**: v5 widened the slot from 96 to 128 bytes, so
-//! every field above it kept the offset it had, and a host that reads a pose
-//! reads one slot of 128 bytes per body per frame — no FFI call and no second
-//! lookup.
+//! The rotation and then the flags word were **appended**: v5 widened the slot
+//! from 96 to 128 bytes and v6 from 128 to 144, so every field above kept the
+//! offset it had, and a host that reads a pose reads one slot of 144 bytes per
+//! body per frame — no FFI call and no second lookup.
+//!
+//! ### The changed bit
+//!
+//! `flags` bit0 (`mps_arena::header::BODY_SLOT_FLAG_CHANGED`) is set when the
+//! payload this frame publishes differs from the payload the **previous** frame
+//! published, and cleared when it is byte-for-byte identical. The arena holds one
+//! region, so the slot's current bytes *are* the previous frame's payload: the
+//! writer reads them into a stack buffer, compares them with the payload it is
+//! about to write, and then takes the seqlock (generation to odd), writes payload
+//! plus bit, and releases. A host reads the bit **inside** the same generation
+//! window as the payload, and must interpret it as "differs from the frame
+//! published before the one I am reading" — not as "changed at all", and not as
+//! "the body moved". A host that uses it to skip a re-upload of an unchanged body
+//! is using it exactly as intended.
+//!
+//! The cold record's flags word carries the same answer as bit2
+//! (`mps_arena::header::BODY_COLD_FLAG_CHANGED`), computed the same way against
+//! the cold record's own bytes.
 //!
 //! ## BodyColdSlot layout (64 bytes, seqlock-guarded like a body slot)
 //!
@@ -235,7 +255,8 @@
 //! 40      8      angular_damping (f64)
 //! 48      8      gravity_scale (f64)
 //! 56      4      locked_axes (u32, `LockedAxes::bits()`)
-//! 60      4      flags (u32: bit0 = ccd_enabled, bit1 = enabled)
+//! 60      4      flags (u32: bit0 = ccd_enabled, bit1 = enabled,
+//!                bit2 = changed)
 //! ```
 //!
 //! The cold region is optional exactly like the other regions: stride 0 means no
@@ -423,7 +444,15 @@ pub const MPS_CORE_ARENA_MAGIC: u64 = 0x4D50535F4152454E;
 /// region. A host must re-read `MPS_CORE_BODY_SLOT_STRIDE`,
 /// `MPS_CORE_HEADER_SIZE` and the `body_cold_*` words instead of keeping the old
 /// 96 / 160 anywhere.
-pub const MPS_ARENA_VERSION: u32 = 5;
+///
+/// v6 widened the body slot from 128 to 144 bytes again — the `flags` word at
+/// offset 128 (bit0 = "this payload differs from the one the previous published
+/// frame carried") and its 12 zero reserved bytes were **appended**, so every
+/// field a host already reads kept its offset, the header stayed 176 bytes and
+/// no header word was added. A host must re-read `MPS_CORE_BODY_SLOT_STRIDE`
+/// (and, on the cold side, bit2 of the existing flags word) instead of keeping
+/// the old 128.
+pub const MPS_ARENA_VERSION: u32 = 6;
 
 /// Backward-compatible Rust alias so in-workspace readers (mps-test version
 /// pins) keep compiling. cbindgen does not export `pub use` items, so this
@@ -434,10 +463,12 @@ pub use MPS_ARENA_VERSION as ARENA_VERSION;
 
 /// Strides (must match Java side exactly)
 ///
-/// 128 bytes: the 96-byte record every arena shares up to `user_data`, plus the
-/// body's orientation as four `f64` at 96..128. The rotation was appended, so
-/// every offset a host already reads kept its number.
-pub const MPS_CORE_BODY_SLOT_STRIDE: u32 = 128;
+/// 144 bytes: the 96-byte record every arena shares up to `user_data`, the
+/// body's orientation as four `f64` at 96..128, and then the appended `flags`
+/// word at 128 (`mps_arena::header::BODY_SLOT_FLAG_CHANGED`) plus 12 reserved
+/// bytes that are always zero. Both were appended, so every offset a host
+/// already reads kept its number.
+pub const MPS_CORE_BODY_SLOT_STRIDE: u32 = 144;
 /// Body cold record stride — one 64-byte record per body slot, in the optional
 /// cold region laid out last (see the module docs for the field table).
 pub const MPS_CORE_BODY_COLD_SLOT_STRIDE: u32 = 64;
@@ -589,11 +620,12 @@ const _: () = {
     // A joint record is one access unit and the flavour asks for the region, so
     // the segment planner can cut on it.
     assert!(MPS_CORE_MAX_JOINTS != 0);
-    // The body slot is the hot record plus the appended rotation, and the cold
-    // record is the one the shared writer stores: both are published strides, so
-    // a mismatch here fails the build instead of shipping a header that
-    // disagrees with the writers.
-    assert!(MPS_CORE_BODY_SLOT_STRIDE == 128);
+    // The body slot is the hot record plus the appended rotation and the
+    // appended flags word, and the cold record is the one the shared writer
+    // stores: both are published strides, so a mismatch here fails the build
+    // instead of shipping a header that disagrees with the writers.
+    assert!(MPS_CORE_BODY_SLOT_STRIDE as usize == mps_arena::header::BODY_SLOT_BYTES);
+    assert!(MPS_CORE_BODY_SLOT_STRIDE == 144);
     assert!(MPS_CORE_BODY_SLOT_STRIDE.is_multiple_of(8));
     assert!(MPS_CORE_BODY_COLD_SLOT_STRIDE as usize == mps_arena::header::BODY_COLD_SLOT_BYTES);
     assert!(MPS_CORE_BODY_COLD_SLOT_STRIDE.is_multiple_of(8));

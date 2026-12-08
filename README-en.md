@@ -52,7 +52,7 @@ The numbers come from `cargo run -p xtask -- dump-metrics` (output: `crates/mps-
 | Metric | Value |
 | --- | --- |
 | Workspace crates | 18 |
-| Tests (`mps-test`, mirroring every crate) | 2260 |
+| Tests (`mps-test`, mirroring every crate) | 2265 |
 | `mps-formula` submodules (disciplines + scientists) / public functions | 147 / 939 |
 | `mps-core` C exports (`pub extern "C"`) | 1120 |
 | `mps-cosmos` C exports (`cosmos_*`) | 131 |
@@ -200,16 +200,18 @@ do {
 
 The body-slot base is published at offset `152` (`u64`, `176` for `mps-core`) so a host never hardcodes a header size — a legacy 128-byte-header arena (the cosmos one) publishes no such word, and for it the field is absent and the base is `128`.
 
-A body slot is now **128 bytes**: after `user_data` at `+88` the orientation quaternion is **appended** at `+96..+128` (`x, y, z, w`, four `f64`s), and not one existing field moved. So the loop above reads 128 bytes per body per frame and gets the position, both velocities, the angular velocity and the orientation together — still with no FFI call:
+A body slot is **144 bytes** (layout version 6): after `user_data` at `+88` the orientation quaternion is **appended** at `+96..+128` (`x, y, z, w`, four `f64`s), and after the rotation a **flags** word is appended at `+128` (`u32`) followed by 12 reserved bytes that are always zero. Not one existing field moved in either step. So the loop above reads one slot per body per frame and gets the position, both velocities, the angular velocity, the orientation and the change bit together — still with no FFI call:
 
 ```java
 double qx = a.get(ValueLayout.JAVA_DOUBLE, base + 96);
 double qy = a.get(ValueLayout.JAVA_DOUBLE, base + 104);
 double qz = a.get(ValueLayout.JAVA_DOUBLE, base + 112);
 double qw = a.get(ValueLayout.JAVA_DOUBLE, base + 120);
+int  flags      = a.get(ValueLayout.JAVA_INT, base + 128);   // bit0 = changed
+boolean changed = (flags & BODY_SLOT_FLAG_CHANGED) != 0;
 ```
 
-The per-body fields a host needs only occasionally (mass, inverse mass, linear/angular damping, gravity scale, locked-axes bits, the CCD and enabled flags) do not live in that hot slot: they sit in a separate **cold region**, one 64-byte record per body, laid out last of all (after the joint region). Its base is published in the header's `body_cold_slots` (offset `160`, `u64`) and its record stride in `body_cold_slot_stride` (offset `168`, `u32`, `64` for `mps-core`). A per-frame loop therefore touches 128 bytes per body, and a cold field costs a second lookup only when a host actually wants it:
+The per-body fields a host needs only occasionally (mass, inverse mass, linear/angular damping, gravity scale, locked-axes bits, the CCD and enabled flags) do not live in that hot slot: they sit in a separate **cold region**, one 64-byte record per body, laid out last of all (after the joint region). Its base is published in the header's `body_cold_slots` (offset `160`, `u64`) and its record stride in `body_cold_slot_stride` (offset `168`, `u32`, `64` for `mps-core`). A per-frame loop therefore touches 144 bytes per body, and a cold field costs a second lookup only when a host actually wants it:
 
 ```java
 long coldBase   = a.get(ValueLayout.JAVA_LONG, 160);   // 0 = this arena has no cold region
@@ -217,10 +219,22 @@ int  coldStride = a.get(ValueLayout.JAVA_INT, 168);
 long cold       = coldBase + (long) bodyIndex * coldStride;
 // cold + 0  generation(u64)  +8  handle(u64)      +16 mass            +24 inv_mass
 //      +32 linear_damping     +40 angular_damping  +48 gravity_scale  +56 locked_axes(u32)
-//      +60 flags(u32: bit0 ccd_enabled, bit1 enabled)
+//      +60 flags(u32: bit0 ccd_enabled, bit1 enabled, bit2 changed)
 ```
 
-Read the slot stride and the cold stride out of the header every time (offsets `48` / `168`) instead of hardcoding them: layout version 5 widened the body slot from 96 to 128 and the header from 160 to 176, and an old literal silently reads the wrong bytes.
+### 2a. Per-body change detection: "did this body's payload change since the last frame?"
+
+`flags` bit0 (`BODY_SLOT_FLAG_CHANGED`, value `1`) says whether the payload this frame publishes differs from the one the **previous published frame** carried: set when any payload byte differs, cleared when the payload is byte-for-byte identical. Bits 1..31 are reserved and published as zero, and the 12 bytes behind the word are zero too.
+
+How it is computed, and why it costs no memory: the arena holds **one** region, so the bytes sitting in a slot *are* the payload the previous frame published. The writer therefore (1) reads the slot's current payload back into a small stack buffer, (2) compares it with the payload it is about to write, and (3) takes the seqlock (generation to odd), writes the payload plus the computed bit, and releases it. The bit is always published inside the same generation window as the payload it describes, so a host that reads it between its two generation reads sees a pair that belongs together.
+
+The exact semantics, because the natural reading is the wrong one: the bit means "differs from the frame published before the one I am reading". **A host must not interpret bit0 as "the body moved", or as "changed at all".** The comparison covers every payload byte, so a body that moved and came back to the same bits reads `0`, and a body whose `user_data`, `body_type` or sleeping word changed reads `1` without moving. A body reports `0` for as long as its payload repeats, which is what makes the bit useful.
+
+The host-side benefit is the whole point: a renderer, a physics debug view or a GPU uploader can **skip the upload of every body whose bit is `0`**, because the bytes it already holds are exactly the bytes in the slot — no re-upload, no diffing on the host side, no extra copy in the arena.
+
+The body cold record carries the same answer in the flags word it already had, as bit2 (`BODY_COLD_FLAG_CHANGED`, value `4`; bit0 is `ccd_enabled`, bit1 `enabled`). It needs no new field and no new bytes, and it is computed the same way against the cold record's own bytes. Because the comparison excludes the flags word itself, flipping `ccd_enabled` or `enabled` alone does **not** set it — compare those two bits yourself when they matter.
+
+Read the slot stride and the cold stride out of the header every time (offsets `48` / `168`) instead of hardcoding them: layout version 5 widened the body slot from 96 to 128 and the header from 160 to 176, layout version 6 widened the body slot again from 128 to 144 (the flags word), and an old literal silently reads the wrong bytes.
 
 Command numbers: `0` AddForce, `2` SetVelocity, `3` SetPose (position + unit quaternion), `4` ApplyImpulse, `6` WakeUp, `12` AddForceAtPoint, `15` ApplyImpulseAtPoint. The numbering and layout are identical in the `mps-core` and `mps-cosmos` arenas, and a `mps-test` guard keeps them that way.
 

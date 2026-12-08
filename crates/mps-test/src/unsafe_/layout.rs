@@ -428,11 +428,13 @@ mod tests {
     /// table describes the writer.
     ///
     /// The tail is checked too, and it is where the two flavours differ: the
-    /// rigid-body slot ends with `body_type`/`sleeping`/`user_data` **and the
-    /// rotation**, which was appended at +96 when the slot grew from 96 to 128
-    /// bytes; the cosmos slot ends with the sector and domain index blocks and
-    /// publishes no rotation at all. Either way the tail lengths add up to the
-    /// stride exactly, so neither record has an unpublished hole.
+    /// rigid-body slot ends with `body_type`/`sleeping`/`user_data`, **the
+    /// rotation** (appended at +96 when the slot grew from 96 to 128 bytes) and
+    /// **the flags word** (appended at +128 when it grew to 144, with 12 zero
+    /// reserved bytes behind it); the cosmos slot ends with the sector and domain
+    /// index blocks and publishes neither a rotation nor a flags word. Either way
+    /// the tail lengths add up to the stride exactly, so neither record has an
+    /// unpublished hole.
     #[test]
     fn the_published_body_slot_layouts_match_the_real_writers() {
         assert_eq!(
@@ -441,9 +443,41 @@ mod tests {
             "the rigid-body slot publishes the appended rotation at +96",
         );
         assert_eq!(
+            layout::CORE_BODY_SLOT.flags,
+            128,
+            "the rigid-body slot publishes the appended flags word at +128",
+        );
+        assert_eq!(
             layout::COSMOS_BODY_SLOT.quat,
             layout::BODY_SLOT_NO_FIELD,
             "the cosmos slot publishes no rotation",
+        );
+        assert_eq!(
+            layout::COSMOS_BODY_SLOT.flags,
+            layout::BODY_SLOT_NO_FIELD,
+            "the cosmos slot publishes no flags word",
+        );
+        // The change bits the two records carry, pinned to the crate that owns the
+        // wire format: a host that hardcodes either reads the wrong bit.
+        assert_eq!(
+            layout::BODY_SLOT_FLAG_CHANGED,
+            mps_arena::header::BODY_SLOT_FLAG_CHANGED,
+            "the hot slot's changed bit must be the one the writer sets",
+        );
+        assert_eq!(
+            layout::BODY_COLD_FLAG_CHANGED,
+            mps_arena::header::BODY_COLD_FLAG_CHANGED,
+            "the cold record's changed bit must be the one the writer sets",
+        );
+        assert_eq!(
+            layout::CORE_BODY_SLOT.flags as usize,
+            mps_arena::header::BODY_SLOT_FLAGS_OFFSET,
+            "the published flags offset must be the one the writer stores at",
+        );
+        assert_eq!(
+            layout::CORE_BODY_SLOT.stride as usize,
+            mps_arena::header::BODY_SLOT_BYTES,
+            "the published stride must be the record the writer stores",
         );
         // The shared prefix: a host that reads a pose works on either flavour.
         assert_eq!(
@@ -574,8 +608,8 @@ mod tests {
             assert_eq!(read_f64(slot, layout::CORE_BODY_SLOT.angvel + 16), 0.25);
 
             // The tail: body_type(4) + sleeping(4) + user_data(8) + the rotation
-            // (4 x f64), exactly the 48 bytes the table claims and nothing after
-            // it.
+            // (4 x f64) + the flags word (4) + 12 reserved bytes, exactly the 64
+            // bytes the table claims and nothing after it.
             assert_eq!(
                 read_u32(slot, layout::CORE_BODY_SLOT.extra),
                 0,
@@ -620,9 +654,26 @@ mod tests {
             assert_eq!(read_f64(slot, layout::CORE_BODY_SLOT.quat + 8), 0.0);
             assert_eq!(
                 layout::CORE_BODY_SLOT.quat + 32,
-                layout::CORE_BODY_SLOT.stride,
-                "the rotation ends the slot: nothing is published past it",
+                layout::CORE_BODY_SLOT.flags,
+                "the flags word follows the rotation",
             );
+            // The first flush into a zeroed slot publishes a payload that differs
+            // from it, so the changed bit is set; the 12 reserved bytes behind the
+            // word stay zero.
+            assert_eq!(
+                read_u32(slot, layout::CORE_BODY_SLOT.flags) & layout::BODY_SLOT_FLAG_CHANGED,
+                layout::BODY_SLOT_FLAG_CHANGED,
+                "a first publication differs from the empty slot",
+            );
+            for offset in
+                (layout::CORE_BODY_SLOT.flags + 4..layout::CORE_BODY_SLOT.stride).step_by(4)
+            {
+                assert_eq!(
+                    read_u32(slot, offset),
+                    0,
+                    "reserved byte {offset} of the hot slot is not zero",
+                );
+            }
             assert_eq!(
                 layout::CORE_BODY_SLOT.extra + layout::CORE_BODY_SLOT_TAIL_BYTES,
                 layout::CORE_BODY_SLOT.stride,

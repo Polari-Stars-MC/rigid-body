@@ -512,17 +512,27 @@
  * region. A host must re-read `MPS_CORE_BODY_SLOT_STRIDE`,
  * `MPS_CORE_HEADER_SIZE` and the `body_cold_*` words instead of keeping the old
  * 96 / 160 anywhere.
+ *
+ * v6 widened the body slot from 128 to 144 bytes again — the `flags` word at
+ * offset 128 (bit0 = "this payload differs from the one the previous published
+ * frame carried") and its 12 zero reserved bytes were **appended**, so every
+ * field a host already reads kept its offset, the header stayed 176 bytes and
+ * no header word was added. A host must re-read `MPS_CORE_BODY_SLOT_STRIDE`
+ * (and, on the cold side, bit2 of the existing flags word) instead of keeping
+ * the old 128.
  */
-#define MPS_ARENA_VERSION 5
+#define MPS_ARENA_VERSION 6
 
 /**
  * Strides (must match Java side exactly)
  *
- * 128 bytes: the 96-byte record every arena shares up to `user_data`, plus the
- * body's orientation as four `f64` at 96..128. The rotation was appended, so
- * every offset a host already reads kept its number.
+ * 144 bytes: the 96-byte record every arena shares up to `user_data`, the
+ * body's orientation as four `f64` at 96..128, and then the appended `flags`
+ * word at 128 (`mps_arena::header::BODY_SLOT_FLAG_CHANGED`) plus 12 reserved
+ * bytes that are always zero. Both were appended, so every offset a host
+ * already reads kept its number.
  */
-#define MPS_CORE_BODY_SLOT_STRIDE 128
+#define MPS_CORE_BODY_SLOT_STRIDE 144
 
 /**
  * Body cold record stride — one 64-byte record per body slot, in the optional

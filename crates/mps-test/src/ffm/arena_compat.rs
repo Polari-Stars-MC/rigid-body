@@ -16,7 +16,7 @@
 /// `version_consistency.rs::CURRENT_*` are asserted equal to these in a
 /// third cross-test, so bumping one side without the other fails CI visibly.
 #[cfg(test)]
-pub const ARENA_VERSION_PIN: u32 = 5;
+pub const ARENA_VERSION_PIN: u32 = 6;
 #[cfg(test)]
 pub const ABI_VERSION_PIN: u32 = 5;
 
@@ -47,7 +47,7 @@ mod tests {
              to trigger the Java-side IllegalStateException fail-safe"
         );
         assert_eq!(
-            MPS_CORE_BODY_SLOT_STRIDE, 128,
+            MPS_CORE_BODY_SLOT_STRIDE, 144,
             "MPS_CORE_BODY_SLOT_STRIDE drifted: shared_arena ABI changed — bump mps-ffm::ABI_VERSION"
         );
         assert_eq!(
@@ -91,6 +91,30 @@ mod tests {
             MPS_CORE_BODY_COLD_SLOT_STRIDE, 64,
             "MPS_CORE_BODY_COLD_SLOT_STRIDE drifted: the body cold record changed — bump \
              mps-ffm::ABI_VERSION"
+        );
+        // v6: the per-body change bits. They live inside the records (bit0 of the
+        // hot slot's flags word, bit2 of the cold record's), so no header word and
+        // no record field was added — but a foreign caller reads them by value, so
+        // they are pinned like every other published number.
+        assert_eq!(
+            mps_arena::header::BODY_SLOT_FLAGS_OFFSET,
+            128,
+            "the hot slot's flags word moved: a host reads it at the published offset"
+        );
+        assert_eq!(
+            mps_arena::header::BODY_SLOT_FLAG_CHANGED,
+            1,
+            "the hot slot's changed bit moved: it is bit0 of the flags word"
+        );
+        assert_eq!(
+            mps_arena::header::BODY_COLD_FLAG_CHANGED,
+            4,
+            "the cold record's changed bit moved: it is bit2 of the existing flags word"
+        );
+        assert_eq!(
+            mps_core::rapier::shared_arena::MPS_CORE_BODY_SLOT_STRIDE as usize,
+            mps_arena::header::BODY_SLOT_BYTES,
+            "the published body slot stride must be the record the shared writer stores"
         );
         assert_eq!(
             MPS_CORE_MAX_JOINTS, 16_384,

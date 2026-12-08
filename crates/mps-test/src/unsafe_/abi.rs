@@ -45,6 +45,7 @@ mod tests {
             linvel: 0,
             angvel: 0,
             extra: 0,
+            flags: 0,
         };
         assert_eq!(
             unsafe { abi::mps_unsafe_body_slot_layout(layout::FLAVOUR_CORE, &mut reported) },

@@ -435,10 +435,29 @@
 #define FLAVOUR_COSMOS 1
 
 /**
- * Bytes of `mps-core`'s body-slot tail: `body_type(4) + sleeping(4) +
- * user_data(8) + quat(32)`.
+ * Body-slot `flags` bit 0: the payload in the slot differs from the payload the
+ * **previous** published frame carried.
+ *
+ * The writer computes it by comparing the bytes the slot already holds (which
+ * *are* the previous frame's payload — one arena, one region, one writer) with
+ * the payload it is about to publish, then releasing both under the same
+ * seqlock window. A host must therefore read it as "differs from the frame
+ * published before the one I am reading": not "changed at all", and not "the
+ * body moved". A host that skips the re-upload of an unchanged body is using it
+ * as intended.
  */
-#define CORE_BODY_SLOT_TAIL_BYTES 48
+#define BODY_SLOT_FLAG_CHANGED 1
+
+/**
+ * Bytes of `mps-core`'s body-slot tail: `body_type(4) + sleeping(4) +
+ * user_data(8) + quat(32) + flags(4) + reserved(12)`.
+ *
+ * Derived from the published numbers, not restated: the tail starts at
+ * [`CORE_BODY_SLOT`]'s `extra` (80) and runs to its `stride` (144), so the
+ * number is `144 - 80 = 64` — it grew from 48 by exactly the 4-byte flags word
+ * plus its 12 reserved bytes.
+ */
+#define CORE_BODY_SLOT_TAIL_BYTES 64
 
 /**
  * Bytes of `mps-cosmos`'s body-slot tail: the sector index (48) + its
@@ -508,6 +527,19 @@
 #define BODY_COLD_FLAG_ENABLED 2
 
 /**
+ * Body-cold-record `flags` bit 2: the record's payload differs from the payload
+ * the **previous** published frame carried.
+ *
+ * The cold-record twin of [`BODY_SLOT_FLAG_CHANGED`], computed the same way
+ * against the cold record's own bytes, published in the existing flags word —
+ * so the cold record needed no new field and no new bytes. Because the
+ * comparison excludes the flags word itself, flipping `ccd_enabled` or
+ * `enabled` alone does not set it; the two body-flag bits sit beside it for a
+ * host to compare itself.
+ */
+#define BODY_COLD_FLAG_CHANGED 4
+
+/**
  * The offsets and stride of one arena flavour's body slot.
  *
  * Every field is a byte offset inside the slot except [`Self::stride`], which
@@ -555,6 +587,19 @@ typedef struct BodySlotLayout {
    * [`Self::tail_bytes`] is `stride - extra`.
    */
   uint32_t extra;
+  /**
+   * Offset of the slot's `flags` word (`u32`), or [`BODY_SLOT_NO_FIELD`] when
+   * the flavour publishes none.
+   *
+   * `mps-core` publishes one at +128 (arena version 6, appended after the
+   * rotation): bit0 is [`BODY_SLOT_FLAG_CHANGED`], "the payload in this slot
+   * differs from the payload the previous published frame carried", and bits
+   * 1..31 are zero. The twelve bytes behind it are reserved and always zero.
+   * `mps-cosmos` has no flags word, so the field holds
+   * [`BODY_SLOT_NO_FIELD`] there rather than an offset pointing into its
+   * coordinate index.
+   */
+  uint32_t flags;
 } BodySlotLayout;
 
 #ifdef __cplusplus

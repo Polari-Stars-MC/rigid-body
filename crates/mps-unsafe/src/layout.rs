@@ -43,7 +43,7 @@
 //! tail at [`extra`](BodySlotLayout::extra):
 //!
 //! ```text
-//! mps-core, 128-byte slot          mps-cosmos, 256-byte slot
+//! mps-core, 144-byte slot          mps-cosmos, 256-byte slot
 //! ────────────────────────         ─────────────────────────────────────
 //! +0   generation (u64)            +0   generation (u64)
 //! +8   pos x/y/z (3 x f64)         +8   pos x/y/z (3 x f64)
@@ -53,19 +53,20 @@
 //! +84  sleeping (u32)              +84  sleeping (u32)
 //! +88  user_data (u64)             +88  user_data (u64)
 //! +96  quat x/y/z/w (4 x f64)      +96  sector index, 3 x 16 bytes BE
-//!      (tail = 48 bytes)           +144 sector edge_exp (u32)
-//!                                  +148 domain edge_exp (u32)
-//!                                  +152 reserved (8, alignment)
+//! +128 flags (u32)                 +144 sector edge_exp (u32)
+//! +132 reserved (12, always zero)  +148 domain edge_exp (u32)
+//!      (tail = 64 bytes)           +152 reserved (8, alignment)
 //!                                  +160 domain index, 3 x 32 bytes BE
 //!                                       (tail = 160 bytes)
 //! ```
 //!
-//! **`mps-core` publishes the rotation** at +96..+128 (arena version 5): the
-//! quaternion was appended after `user_data`, so every field above kept the
-//! offset it had when the slot was 96 bytes, and [`BodySlotLayout::quat`] holds
-//! the offset. **`mps-cosmos` does not**: its tail is the coordinate index, so
-//! [`BodySlotLayout::quat`] holds [`BODY_SLOT_NO_FIELD`] there rather than a
-//! plausible-looking offset pointing at the sector block.
+//! **`mps-core` publishes the rotation** at +96..+128 (arena version 5) and the
+//! `flags` word at +128 (arena version 6): the quaternion was appended after
+//! `user_data` and the flags word after the quaternion, so every field above kept
+//! the offset it had when the slot was 96 bytes, and [`BodySlotLayout::quat`] /
+//! [`BodySlotLayout::flags`] hold those two offsets. **`mps-cosmos` does not**:
+//! its tail is the coordinate index, so both fields hold [`BODY_SLOT_NO_FIELD`]
+//! there rather than plausible-looking offsets pointing at the sector block.
 //!
 //! # The body cold record
 //!
@@ -73,7 +74,7 @@
 //! record: the per-body fields a per-frame loop almost never reads (mass, both
 //! dampings, gravity scale, locked axes, the enable/CCD flags). They live in
 //! their own region, laid out last in the arena and reached through the header's
-//! published `body_cold_slots` base, so a per-frame read touches one 128-byte hot
+//! published `body_cold_slots` base, so a per-frame read touches one 144-byte hot
 //! slot per body and a cold field costs a second lookup only when a host wants
 //! it. [`CORE_BODY_COLD`] is that table; `mps-cosmos` has no cold region at all,
 //! which [`body_cold_slot_layout`] reports as `None`.
@@ -380,6 +381,17 @@ pub struct BodySlotLayout {
     /// every flavour shares. The tail always runs to the end of the slot, so
     /// [`Self::tail_bytes`] is `stride - extra`.
     pub extra: u32,
+    /// Offset of the slot's `flags` word (`u32`), or [`BODY_SLOT_NO_FIELD`] when
+    /// the flavour publishes none.
+    ///
+    /// `mps-core` publishes one at +128 (arena version 6, appended after the
+    /// rotation): bit0 is [`BODY_SLOT_FLAG_CHANGED`], "the payload in this slot
+    /// differs from the payload the previous published frame carried", and bits
+    /// 1..31 are zero. The twelve bytes behind it are reserved and always zero.
+    /// `mps-cosmos` has no flags word, so the field holds
+    /// [`BODY_SLOT_NO_FIELD`] there rather than an offset pointing into its
+    /// coordinate index.
+    pub flags: u32,
 }
 
 impl BodySlotLayout {
@@ -396,32 +408,57 @@ impl BodySlotLayout {
     pub const fn has_quat(self) -> bool {
         self.quat != BODY_SLOT_NO_FIELD
     }
+
+    /// Whether this flavour publishes a `flags` word at [`Self::flags`].
+    pub const fn has_flags(self) -> bool {
+        self.flags != BODY_SLOT_NO_FIELD
+    }
 }
 
+/// Body-slot `flags` bit 0: the payload in the slot differs from the payload the
+/// **previous** published frame carried.
+///
+/// The writer computes it by comparing the bytes the slot already holds (which
+/// *are* the previous frame's payload — one arena, one region, one writer) with
+/// the payload it is about to publish, then releasing both under the same
+/// seqlock window. A host must therefore read it as "differs from the frame
+/// published before the one I am reading": not "changed at all", and not "the
+/// body moved". A host that skips the re-upload of an unchanged body is using it
+/// as intended.
+pub const BODY_SLOT_FLAG_CHANGED: u32 = 1;
+
 /// Bytes of `mps-core`'s body-slot tail: `body_type(4) + sleeping(4) +
-/// user_data(8) + quat(32)`.
-pub const CORE_BODY_SLOT_TAIL_BYTES: u32 = 48;
+/// user_data(8) + quat(32) + flags(4) + reserved(12)`.
+///
+/// Derived from the published numbers, not restated: the tail starts at
+/// [`CORE_BODY_SLOT`]'s `extra` (80) and runs to its `stride` (144), so the
+/// number is `144 - 80 = 64` — it grew from 48 by exactly the 4-byte flags word
+/// plus its 12 reserved bytes.
+pub const CORE_BODY_SLOT_TAIL_BYTES: u32 = 64;
 /// Bytes of `mps-cosmos`'s body-slot tail: the sector index (48) + its
 /// `edge_exp` (4) + the domain `edge_exp` (4) + alignment (8) + the domain index
 /// (96).
 pub const COSMOS_BODY_SLOT_TAIL_BYTES: u32 = 160;
 
-/// The 128-byte body slot `mps-core` writes.
+/// The 144-byte body slot `mps-core` writes.
 ///
 /// Tail layout (see [`Self::extra`], which is offset 80):
 /// `+0` `body_type` (`u32`: 0 dynamic, 1 fixed, 2 kinematic-velocity,
 /// 3 kinematic-position), `+4` `sleeping` (`u32`), `+8` `user_data` (`u64`, low
 /// 64 bits of the engine's `u128`), `+16` the rotation as a unit quaternion
-/// (`f64` x 4, `x, y, z, w`). The rotation was **appended** when the slot grew
-/// from 96 to 128 bytes, so no earlier offset moved.
+/// (`f64` x 4, `x, y, z, w`), `+48` the `flags` word (`u32`, bit0 =
+/// [`BODY_SLOT_FLAG_CHANGED`]) and `+52` twelve reserved bytes that are always
+/// zero. The rotation was **appended** when the slot grew from 96 to 128 bytes
+/// and the flags word when it grew to 144, so no earlier offset moved.
 pub const CORE_BODY_SLOT: BodySlotLayout = BodySlotLayout {
-    stride: 128,
+    stride: 144,
     generation: 0,
     pose_x: 8,
     quat: 96,
     linvel: 32,
     angvel: 56,
     extra: 80,
+    flags: 128,
 };
 
 /// The 256-byte body slot `mps-cosmos` writes.
@@ -432,7 +469,7 @@ pub const CORE_BODY_SLOT: BodySlotLayout = BodySlotLayout {
 /// big-endian two's complement), its `edge_exp` at `+48` (`u32`, `u32::MAX` =
 /// not inside any sector), the domain `edge_exp` at `+52`, alignment at `+56`,
 /// and the universe-domain index at `+64` (3 x 32 bytes of big-endian two's
-/// complement).
+/// complement). This flavour publishes no `flags` word.
 pub const COSMOS_BODY_SLOT: BodySlotLayout = BodySlotLayout {
     stride: 256,
     generation: 0,
@@ -441,6 +478,7 @@ pub const COSMOS_BODY_SLOT: BodySlotLayout = BodySlotLayout {
     linvel: 32,
     angvel: 56,
     extra: 96,
+    flags: BODY_SLOT_NO_FIELD,
 };
 
 /// The body-slot layout of one flavour id, or `None` for an id this build does
@@ -485,6 +523,16 @@ pub const CORE_BODY_COLD_FLAGS_OFFSET: u32 = 60;
 pub const BODY_COLD_FLAG_CCD_ENABLED: u32 = 1;
 /// Body-cold-record `flags` bit 1: the body is enabled.
 pub const BODY_COLD_FLAG_ENABLED: u32 = 2;
+/// Body-cold-record `flags` bit 2: the record's payload differs from the payload
+/// the **previous** published frame carried.
+///
+/// The cold-record twin of [`BODY_SLOT_FLAG_CHANGED`], computed the same way
+/// against the cold record's own bytes, published in the existing flags word —
+/// so the cold record needed no new field and no new bytes. Because the
+/// comparison excludes the flags word itself, flipping `ccd_enabled` or
+/// `enabled` alone does not set it; the two body-flag bits sit beside it for a
+/// host to compare itself.
+pub const BODY_COLD_FLAG_CHANGED: u32 = 4;
 
 /// The field offsets and stride of one arena flavour's body cold record.
 ///
@@ -521,7 +569,7 @@ pub struct BodyColdSlotLayout {
     /// numbering).
     pub locked_axes: u32,
     /// Offset of the flags word (`u32`: bit 0 = CCD enabled, bit 1 = the body is
-    /// enabled).
+    /// enabled, bit 2 = [`BODY_COLD_FLAG_CHANGED`]).
     pub flags: u32,
 }
 
@@ -684,15 +732,32 @@ const _: () = {
     assert!(CORE_BODY_SLOT.pose_x == COSMOS_BODY_SLOT.pose_x);
     assert!(CORE_BODY_SLOT.linvel == COSMOS_BODY_SLOT.linvel);
     assert!(CORE_BODY_SLOT.angvel == COSMOS_BODY_SLOT.angvel);
-    // Only the rigid-body flavour publishes the rotation, and it is the last word
-    // of its tail, so the tail still reaches the stride exactly.
+    // Only the rigid-body flavour publishes the rotation, and it is the word
+    // before the flags word, so the tail still reaches the stride exactly.
     assert!(CORE_BODY_SLOT.quat == 96);
-    assert!(CORE_BODY_SLOT.quat + 32 == CORE_BODY_SLOT.stride);
+    assert!(CORE_BODY_SLOT.quat + 32 == CORE_BODY_SLOT.flags);
     assert!(CORE_BODY_SLOT.tail_bytes() == CORE_BODY_SLOT_TAIL_BYTES);
+    assert!(CORE_BODY_SLOT.stride == 144);
+    assert!(CORE_BODY_SLOT_TAIL_BYTES == 144 - 80);
     assert!(COSMOS_BODY_SLOT.quat == BODY_SLOT_NO_FIELD);
     assert!(!COSMOS_BODY_SLOT.has_quat());
     assert!(CORE_BODY_SLOT.has_quat());
     assert!(COSMOS_BODY_SLOT.tail_bytes() == COSMOS_BODY_SLOT_TAIL_BYTES);
+    // The flags word is the appended tail of the vocabulary: published by the
+    // rigid-body flavour at +128 (4 bytes, with 12 zero reserved bytes behind it),
+    // absent from the cosmos one.
+    assert!(CORE_BODY_SLOT.has_flags());
+    assert!(CORE_BODY_SLOT.flags == 128);
+    assert!(CORE_BODY_SLOT.flags + 4 <= CORE_BODY_SLOT.stride);
+    assert!(CORE_BODY_SLOT.flags as usize == mps_arena::header::BODY_SLOT_FLAGS_OFFSET);
+    assert!(CORE_BODY_SLOT.stride as usize == mps_arena::header::BODY_SLOT_BYTES);
+    assert!(!COSMOS_BODY_SLOT.has_flags());
+    assert!(BODY_SLOT_FLAG_CHANGED == mps_arena::header::BODY_SLOT_FLAG_CHANGED);
+    // A flag bit per record, and the changed bit is a bit of its own inside the
+    // cold word: an overlap would make "the record changed" indistinguishable
+    // from "ccd is on".
+    assert!(BODY_COLD_FLAG_CHANGED == mps_arena::header::BODY_COLD_FLAG_CHANGED);
+    assert!(BODY_COLD_FLAG_CHANGED & (BODY_COLD_FLAG_CCD_ENABLED | BODY_COLD_FLAG_ENABLED) == 0);
     assert!(
         CORE_BODY_SLOT.generation == 0,
         "the seqlock word comes first"

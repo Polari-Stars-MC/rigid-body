@@ -21,9 +21,9 @@ mod tests {
     fn spec() -> ArenaSpec {
         ArenaSpec {
             magic: 0x4D50535F4152454E,
-            version: 5,
+            version: 6,
             header_size: 176,
-            body_slot_stride: 128,
+            body_slot_stride: 144,
             collider_slot_stride: 80,
             cmd_slot_stride: 64,
             event_slot_stride: 64,
@@ -463,7 +463,8 @@ mod tests {
     /// are exactly the ones it publishes: the numbers a host reads. They moved
     /// with the frame-bearing header (+48 bytes over the regional one, of which
     /// 32 are the cold words and the rest is the 8-byte padding), grew by the
-    /// wider body slot (16 × 128 instead of 16 × 96), by the joint region
+    /// wider body slot (16 × 144 instead of 16 × 96: the rotation in v5 and the
+    /// flags word in v6 were both appended), by the joint region
     /// (16 384 × 128 = 2 097 152 bytes) and by the body cold region
     /// (16 × 64 = 1 024 bytes). Both appended regions are last, so nothing before
     /// them moved by more than the header did.
@@ -516,29 +517,30 @@ mod tests {
         assert_eq!(layout.body_cold_slots_offset + cold, layout.total);
 
         // The published numbers for 16 bodies / 32 colliders / 64 events / 128
-        // commands: 2 116 504 bytes in total, the command ring at 6 040, the
-        // event ring at 14 232, the joint region at 18 328 and the body cold
-        // region at 2 115 480.
-        assert_eq!(layout.cmd_ring_offset, 6040);
-        assert_eq!(layout.event_ring_offset, 14_232);
-        assert_eq!(layout.joint_slots_offset, 18_328);
-        assert_eq!(layout.body_cold_slots_offset, 2_115_480);
-        assert_eq!(layout.total, 2_116_504);
+        // commands: 2 116 760 bytes in total, the command ring at 6 296, the
+        // event ring at 14 488, the joint region at 18 584 and the body cold
+        // region at 2 115 736. (Each of them is 256 bytes further along than the
+        // 128-byte-slot layout: 16 bodies × 16 extra bytes.)
+        assert_eq!(layout.cmd_ring_offset, 6296);
+        assert_eq!(layout.event_ring_offset, 14_488);
+        assert_eq!(layout.joint_slots_offset, 18_584);
+        assert_eq!(layout.body_cold_slots_offset, 2_115_736);
+        assert_eq!(layout.total, 2_116_760);
 
         let arena =
             Arena::new(spec(), bodies, colliders, events, commands).expect("arena creation failed");
-        assert_eq!(arena.size(), 2_116_504);
-        assert_eq!(arena.header_u64(OFF_CMD_RING) as usize, 6040);
-        assert_eq!(arena.header_u64(OFF_EVENT_RING) as usize, 14_232);
+        assert_eq!(arena.size(), 2_116_760);
+        assert_eq!(arena.header_u64(OFF_CMD_RING) as usize, 6296);
+        assert_eq!(arena.header_u64(OFF_EVENT_RING) as usize, 14_488);
         assert_eq!(
             arena.header_u64(OFF_COLLIDER_SLOTS) as usize,
             176 + body_slots
         );
-        assert_eq!(arena.header_u64(OFF_FORCE_REPORT) as usize, 4912);
-        assert_eq!(arena.header_u64(OFF_INTEGRATION_PARAMS) as usize, 5936);
-        assert_eq!(arena.header_u64(OFF_FORCE_SUMMARY) as usize, 5976);
-        assert_eq!(arena.header_u64(OFF_JOINT_SLOTS) as usize, 18_328);
-        assert_eq!(arena.header_u64(OFF_BODY_COLD_SLOTS) as usize, 2_115_480);
+        assert_eq!(arena.header_u64(OFF_FORCE_REPORT) as usize, 5168);
+        assert_eq!(arena.header_u64(OFF_INTEGRATION_PARAMS) as usize, 6192);
+        assert_eq!(arena.header_u64(OFF_FORCE_SUMMARY) as usize, 6232);
+        assert_eq!(arena.header_u64(OFF_JOINT_SLOTS) as usize, 18_584);
+        assert_eq!(arena.header_u64(OFF_BODY_COLD_SLOTS) as usize, 2_115_736);
         assert_eq!(arena.joint_slot_stride(), 128);
         assert_eq!(arena.max_joints(), 16_384);
         assert_eq!(
@@ -548,8 +550,8 @@ mod tests {
         );
         assert_eq!(
             arena.header_u32(mps_arena::header::OFF_BODY_SLOT_STRIDE),
-            128,
-            "the core-shaped spec publishes a 128-byte hot stride"
+            144,
+            "the core-shaped spec publishes a 144-byte hot stride"
         );
     }
 

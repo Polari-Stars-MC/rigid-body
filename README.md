@@ -49,7 +49,7 @@
 | 指标 | 数值 |
 | --- | --- |
 | 工作区 crate | 18 |
-| 测试数（`mps-test`，镜像全部 crate） | 2260 |
+| 测试数（`mps-test`，镜像全部 crate） | 2265 |
 | `mps-formula` 子模块（学科 + 科学家）/ 公开函数 | 147 / 939 |
 | `mps-core` C 导出（`pub extern "C"`） | 1120 |
 | `mps-cosmos` C 导出（`cosmos_*`） | 131 |
@@ -197,16 +197,18 @@ do {
 
 body 槽基址公布在偏移 `152`（`u64`，`mps-core` 为 `176`），所以宿主永远不要硬编码 header 大小；沿用 128 字节 header 的旧式 arena（cosmos 那个）不公布这个字段，对它来说字段不存在，基址隐含为 `128`。
 
-body 槽现在是 **128 字节**：`+88` 的 `user_data` 之后**追加**了朝向四元数 `+96..+128`（`x, y, z, w` 四个 `f64`），原有字段的偏移一个都没动。所以上面那段循环每帧每个 body 只读 128 字节，就把位置、两个速度、角速度和朝向一起读到了，仍然不需要任何 FFI 调用：
+body 槽是 **144 字节**（布局版本 6）：`+88` 的 `user_data` 之后**追加**了朝向四元数 `+96..+128`（`x, y, z, w` 四个 `f64`），四元数之后又**追加**了一个 **flags** 字 `+128`（`u32`），其后再跟 12 字节恒为零的保留区。两步追加都没有移动任何已有字段。所以上面那段循环每帧每个 body 只读一个槽，就把位置、两个速度、角速度、朝向和变更位一起读到了，仍然不需要任何 FFI 调用：
 
 ```java
 double qx = a.get(ValueLayout.JAVA_DOUBLE, base + 96);
 double qy = a.get(ValueLayout.JAVA_DOUBLE, base + 104);
 double qz = a.get(ValueLayout.JAVA_DOUBLE, base + 112);
 double qw = a.get(ValueLayout.JAVA_DOUBLE, base + 120);
+int  flags      = a.get(ValueLayout.JAVA_INT, base + 128);   // bit0 = 变更位
+boolean changed = (flags & BODY_SLOT_FLAG_CHANGED) != 0;
 ```
 
-需要但不常读的逐 body 字段（质量、逆质量、线性/角阻尼、重力倍率、锁定轴位、CCD 与 enabled 标志）不占这个热槽：它们放在一个独立的 **cold 区**，每条记录 64 字节，排在布局最末尾（joint 区之后），基址由 header 的 `body_cold_slots`（偏移 `160`，`u64`）公布，记录步长由 `body_cold_slot_stride`（偏移 `168`，`u32`，`mps-core` 为 `64`）公布。因此每帧的循环只碰 128 字节的 body 槽，只有当宿主真的想要某个冷字段时才付第二次寻址的代价：
+需要但不常读的逐 body 字段（质量、逆质量、线性/角阻尼、重力倍率、锁定轴位、CCD 与 enabled 标志）不占这个热槽：它们放在一个独立的 **cold 区**，每条记录 64 字节，排在布局最末尾（joint 区之后），基址由 header 的 `body_cold_slots`（偏移 `160`，`u64`）公布，记录步长由 `body_cold_slot_stride`（偏移 `168`，`u32`，`mps-core` 为 `64`）公布。因此每帧的循环只碰 144 字节的 body 槽，只有当宿主真的想要某个冷字段时才付第二次寻址的代价：
 
 ```java
 long coldBase   = a.get(ValueLayout.JAVA_LONG, 160);   // 0 = 这个 arena 没有 cold 区
@@ -214,10 +216,22 @@ int  coldStride = a.get(ValueLayout.JAVA_INT, 168);
 long cold       = coldBase + (long) bodyIndex * coldStride;
 // cold + 0  generation(u64)  +8  handle(u64)      +16 mass            +24 inv_mass
 //      +32 linear_damping     +40 angular_damping  +48 gravity_scale  +56 locked_axes(u32)
-//      +60 flags(u32: bit0 ccd_enabled, bit1 enabled)
+//      +60 flags(u32: bit0 ccd_enabled, bit1 enabled, bit2 changed)
 ```
 
-槽步长与 cold 步长每次从 header 读（偏移 `48` / `168`），不要写死：布局版本 5 把 body 槽从 96 加宽到 128、header 从 160 加宽到 176，硬编码旧数字只会静默读到错位的字节。
+### 2a. 逐 body 变更检测：这个 body 的载荷相对上一帧变了吗？
+
+`flags` 的 bit0（`BODY_SLOT_FLAG_CHANGED`，取值 `1`）表示本帧发布的载荷是否与**上一个已发布帧**携带的载荷不同：只要有任何载荷字节不同就置 1，逐字节完全相同就清 0。bit1..bit31 保留，恒为 0，flags 字之后的 12 字节也恒为 0。
+
+它是怎么算出来的，以及为什么不多占一块内存：arena 只有**一块**区域，槽里现有的字节**就是**上一帧发布出去的载荷。所以写者在 (1) 把槽当前的载荷读进一个小的栈上缓冲区，(2) 与它即将写入的载荷比较，(3) 再进 seqlock（generation 置为奇数）、写入载荷与算出的这一位、退出。这一位永远和它所描述的载荷在同一个 generation 窗口内发布，宿主在自己两次 generation 读之间读到的那一位和那份载荷必然属于同一帧。
+
+语义必须说清，因为最自然的读法是错的：这一位的意思是"与我正在读的这一帧的**前一帧**不同"。**宿主绝不能把 bit0 理解成"这个 body 动过"，也不能理解成"变过"。** 比较覆盖每一个载荷字节，所以一个动过又回到相同比特的 body 会读到 `0`，而一个 `user_data`、`body_type` 或 sleeping 字变了但没动过的 body 会读到 `1`。只要载荷在重复，这个 body 就一直报 `0` —— 这正是这一位有用的原因。
+
+宿主侧的好处就是全部意义所在：渲染器、物理调试视图或 GPU 上传器可以**跳过所有这一位为 `0` 的 body 的上传**，因为它手里已有的字节就是槽里的字节 —— 不用重传、不用在宿主侧做 diff、arena 里也不用多存一份。
+
+body cold 记录用它本来就有的 flags 字承载同一个答案，作为 bit2（`BODY_COLD_FLAG_CHANGED`，取值 `4`；bit0 是 `ccd_enabled`，bit1 是 `enabled`）。既不需要新字段也不需要新字节，算法也完全相同，只是针对 cold 记录自己的字节。因为比较本身排除了 flags 字，所以单独翻转 `ccd_enabled` 或 `enabled` **不会**置这一位 —— 需要时请自行比较这两个位。
+
+槽步长与 cold 步长每次从 header 读（偏移 `48` / `168`），不要写死：布局版本 5 把 body 槽从 96 加宽到 128、header 从 160 加宽到 176，布局版本 6 又把 body 槽从 128 加宽到 144（那个 flags 字），硬编码旧数字只会静默读到错位的字节。
 
 常用命令号：`0` AddForce、`2` SetVelocity、`3` SetPose（位置 + 单位四元数）、`4` ApplyImpulse、`6` WakeUp、`12` AddForceAtPoint、`15` ApplyImpulseAtPoint。同一个编号和布局在 `mps-core` 与 `mps-cosmos` 两个竞技场里完全一致，`mps-test` 有值守测试盯着这条一致性。
 

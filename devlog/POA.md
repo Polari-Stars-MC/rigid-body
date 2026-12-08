@@ -1218,3 +1218,21 @@ a single offset a host already reads.
       tells a reader whether a slot changed, without a second mechanism.
 - [ ] a726 their branch still has no command ring, no event ring, no force report and a 256 MiB
       ceiling. If any of those is ever wanted there, it has to come from our side, not theirs.
+
+## Per-body change detection (2026-12-08)
+
+- [x] a731 the hot body slot carries a flags word at +128 (u32, bit0 `BODY_SLOT_FLAG_CHANGED`)
+      and the cold record reuses bit2 of the flags it already had (`BODY_COLD_FLAG_CHANGED`).
+      Arena version 6, body slot 128 -> 144, header unchanged at 176 with no new word.
+- [x] a732 the bit is computed by comparing the payload this flush publishes with the payload the
+      slot already holds, which in a single-buffer arena *is* the previous published frame. No
+      shadow copy, no second region: one stack buffer serves as both the comparison source and
+      the write source, so the two can never drift.
+- [x] a733 semantics, documented in the header, `flush_body` and both READMEs: "differs from the
+      frame published immediately before this one". Returning to a payload an older frame carried
+      is still a change; a reader must not treat the bit as "the body moved".
+- [ ] a734 the same information for collider slots is not published yet. A collider record has no
+      flags word, and adding one moves the collider stride again; wait until a host actually asks.
+- [ ] a735 the joint record could carry it too, in its `flags` word (bit2 is free). Not done:
+      joints are published through the same frame window, so a host can already compare its own
+      copy per frame, and the joint record is the one place where the field budget is tight.

@@ -193,9 +193,15 @@ const _: () = {
     assert!(mps_arena::header::JOINT_FLAG_ENABLED == 1);
     assert!(mps_arena::header::JOINT_FLAG_VALID == 2);
     // v5 added the rotation at the tail of the hot body slot and a separate
-    // 64-byte cold record. Both are published strides a host multiplies by a body
-    // index, so both are pinned here, field by field, against the shared writer.
-    assert!(super::MPS_CORE_BODY_SLOT_STRIDE == 128);
+    // 64-byte cold record. v6 appended the flag word (and its zero reserved tail)
+    // to the hot slot, which is why the published stride is 144 now. Both are
+    // published strides a host multiplies by a body index, so both are pinned
+    // here, field by field, against the shared writer.
+    assert!(super::MPS_CORE_BODY_SLOT_STRIDE as usize == mps_arena::header::BODY_SLOT_BYTES);
+    assert!(super::MPS_CORE_BODY_SLOT_STRIDE == 144);
+    assert!(mps_arena::header::BODY_SLOT_FLAGS_OFFSET == 128);
+    assert!(mps_arena::header::BODY_SLOT_FLAG_CHANGED == 1);
+    assert!(mps_arena::header::BODY_COLD_FLAG_CHANGED == 4);
     assert!(mps_arena::header::BODY_COLD_SLOT_BYTES == 64);
     assert!(super::MPS_CORE_BODY_COLD_SLOT_STRIDE as usize == 64);
     assert!(mps_arena::header::OFF_BODY_COLD_GENERATION == 0);
@@ -212,6 +218,8 @@ const _: () = {
     assert!(mps_arena::header::BODY_COLD_FLAG_ENABLED == 2);
     // The arena version has to say that the header grew and the hot slot widened:
     // a v4 host reading a v5 arena with its old 96/160 expectations would misplace
-    // every slot and every offset behind them.
-    assert!(super::MPS_ARENA_VERSION == 5);
+    // every slot and every offset behind them, and a v5 host reading a v6 arena
+    // with its old 128 would read the next body's generation word as this body's
+    // flags.
+    assert!(super::MPS_ARENA_VERSION == 6);
 };

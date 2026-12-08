@@ -47,6 +47,10 @@ include = [
   "BODY_SLOT_NO_FIELD",
   "CORE_BODY_SLOT_TAIL_BYTES",
   "COSMOS_BODY_SLOT_TAIL_BYTES",
+  # The per-body change bits: bit0 of the hot slot's flags word and bit2 of the
+  # cold record's, i.e. "this payload differs from the previous published frame".
+  "BODY_SLOT_FLAG_CHANGED",
+  "BODY_COLD_FLAG_CHANGED",
   # The body cold record: its stride, its field offsets and its flag bits.
   "CORE_BODY_COLD_STRIDE",
   "CORE_BODY_COLD_GENERATION_OFFSET",

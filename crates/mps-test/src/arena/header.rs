@@ -25,9 +25,9 @@ mod tests {
     fn spec() -> ArenaSpec {
         ArenaSpec {
             magic: 0x4D50535F4152454E,
-            version: 5,
+            version: 6,
             header_size: 176,
-            body_slot_stride: 128,
+            body_slot_stride: 144,
             collider_slot_stride: 80,
             cmd_slot_stride: 64,
             event_slot_stride: 64,
@@ -85,7 +85,7 @@ mod tests {
         assert_eq!(FRAME_HEADER_BYTES, 176);
         assert_eq!(JOINT_SLOT_BYTES, 128);
         assert_eq!(spec().header_size as usize, 176);
-        assert_eq!(spec().version, 5);
+        assert_eq!(spec().version, 6);
         assert_eq!(CMD_PROTOCOL_VERSION, 3);
         assert_eq!(CMD_HOST_PROTOCOL_SHIFT, 16);
         assert_eq!(INTEGRATION_PARAMS_SIZE, 40);
@@ -358,13 +358,13 @@ mod tests {
         assert_eq!(OFF_BODY_SLOTS + 8, OFF_BODY_COLD_SLOTS);
         assert_eq!(OFF_BODY_COLD_SLOTS + 8, OFF_BODY_COLD_SLOT_STRIDE);
 
-        // A core-shaped spec: the hot slot is 128 bytes and the cold record 64.
+        // A core-shaped spec: the hot slot is 144 bytes and the cold record 64.
         let wide = Arena::new(spec(), 4, 0, 0, 0).expect("arena creation failed");
         let layout = LayoutSpec::new(spec(), 4, 0, 0, 0);
         assert_eq!(
             wide.header_u32(OFF_BODY_SLOT_STRIDE),
-            128,
-            "the core-shaped spec publishes a 128-byte hot stride"
+            144,
+            "the core-shaped spec publishes a 144-byte hot stride"
         );
         assert_eq!(wide.header_u32(OFF_BODY_COLD_SLOT_STRIDE), 64);
         assert_eq!(

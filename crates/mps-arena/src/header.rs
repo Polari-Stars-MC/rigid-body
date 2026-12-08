@@ -258,11 +258,57 @@ pub const JOINT_FLAG_ENABLED: u32 = 1 << 0;
 /// slot has generation 0 instead, so a host can use either as "empty".
 pub const JOINT_FLAG_VALID: u32 = 1 << 1;
 
+/// Bytes per body hot slot in the rigid-body flavour (arena version 6).
+///
+/// ```text
+/// Offset  Size   Field
+///  0      8      generation (u64) — even = stable, odd = writing, 0 = empty
+///  8      8      pos_x (f64)
+/// 16      8      pos_y (f64)
+/// 24      8      pos_z (f64)
+/// 32      8      linvel_x (f64)
+/// 40      8      linvel_y (f64)
+/// 48      8      linvel_z (f64)
+/// 56      8      angvel_x (f64)
+/// 64      8      angvel_y (f64)
+/// 72      8      angvel_z (f64)
+/// 80      4      body_type (u32)
+/// 84      4      sleeping (u32)
+/// 88      8      user_data (u64)
+/// 96      32     quat x, y, z, w (4 × f64)
+/// 128     4      flags (u32: bit0 = [`BODY_SLOT_FLAG_CHANGED`], bits 1..31
+///                reserved and published as zero)
+/// 132     12     reserved (published as zero)
+/// ```
+///
+/// Version 6 **appended** the flags word and its reserved tail to the 128-byte
+/// record version 5 published, so every field a host already reads keeps its
+/// offset. The flags word is where a body says "the payload I carry differs from
+/// the one the previous published frame carried", which is what lets a host skip
+/// re-uploading a body that did not move.
+pub const BODY_SLOT_BYTES: usize = 144;
+
+/// Body-slot offset of the `flags` word (`u32`).
+pub const BODY_SLOT_FLAGS_OFFSET: usize = 128;
+
+/// Body-slot `flags` bit 0: the payload in this slot differs from the payload
+/// the **previous** published frame carried.
+///
+/// The writer computes it by reading the slot's current payload bytes — which
+/// *are* the previous frame's, because one arena holds one region and one writer
+/// owns it — comparing them with the payload it is about to write, and publishing
+/// the answer in the same seqlock window as that payload. So a reader must treat
+/// the bit as "differs from the frame published before the one I am reading",
+/// **not** as "the body changed at all" and not as "the body moved": a body whose
+/// pose is unchanged but whose `user_data` or sleeping word changed also sets it,
+/// and a body that moved and moved back to the same bits clears it.
+pub const BODY_SLOT_FLAG_CHANGED: u32 = 1 << 0;
+
 /// Bytes per body cold record (the cold-record stride of every arena that
 /// publishes the body cold region).
 ///
 /// The cold region carries the per-body fields a per-frame loop almost never
-/// needs, one record per body slot, so the hot body slot stays 128 bytes:
+/// needs, one record per body slot, so the hot body slot stays a single record:
 ///
 /// ```text
 /// Offset  Size   Field
@@ -274,7 +320,8 @@ pub const JOINT_FLAG_VALID: u32 = 1 << 1;
 /// 40      8      angular_damping (f64)
 /// 48      8      gravity_scale (f64)
 /// 56      4      locked_axes (u32, the payload crate's own bit numbering)
-/// 60      4      flags (u32: bit0 = ccd_enabled, bit1 = enabled)
+/// 60      4      flags (u32: bit0 = ccd_enabled, bit1 = enabled,
+///                bit2 = [`BODY_COLD_FLAG_CHANGED`])
 /// ```
 ///
 /// It is guarded by the same seqlock as every other slot in this arena: the
@@ -306,6 +353,30 @@ pub const BODY_COLD_FLAG_CCD_ENABLED: u32 = 1 << 0;
 /// Body-cold-record `flags` bit 1: the body is enabled (not disabled by the
 /// application).
 pub const BODY_COLD_FLAG_ENABLED: u32 = 1 << 1;
+/// Body-cold-record `flags` bit 2: the record's payload differs from the payload
+/// the **previous** published frame carried — the cold-record twin of
+/// [`BODY_SLOT_FLAG_CHANGED`], computed the same way against the cold record's
+/// current bytes.
+///
+/// The bit lives in the existing flags word, so the cold record needs no new
+/// field and no new bytes. The comparison deliberately excludes the flags word
+/// itself, which is why flipping `ccd_enabled` or `enabled` alone does **not**
+/// set it: the bit answers "did the measurable payload change", and the two flag
+/// bits are published beside it for a host to compare itself.
+pub const BODY_COLD_FLAG_CHANGED: u32 = 1 << 2;
+
+const _: () = {
+    // The hot body slot: the flags word is the appended tail of the payload, and
+    // the reserved bytes after it are exactly what is left of the record. A field
+    // that moved has to move the stride too.
+    assert!(BODY_SLOT_FLAGS_OFFSET == 128);
+    assert!(BODY_SLOT_FLAGS_OFFSET + 4 <= BODY_SLOT_BYTES);
+    assert!(BODY_SLOT_BYTES - BODY_SLOT_FLAGS_OFFSET == 16);
+    assert!(BODY_SLOT_BYTES.is_multiple_of(8));
+    // The flags word follows the 128-byte payload version 5 published, and the
+    // changed bit is the only bit the writer may set.
+    assert!(BODY_SLOT_FLAG_CHANGED == 1);
+};
 
 const _: () = {
     // One record, one stride: the table above and `BODY_COLD_SLOT_BYTES` are the
@@ -321,6 +392,10 @@ const _: () = {
     assert!(OFF_BODY_COLD_FLAGS == 60);
     assert!(OFF_BODY_COLD_FLAGS + 4 == BODY_COLD_SLOT_BYTES);
     assert!(BODY_COLD_SLOT_BYTES.is_multiple_of(8));
+    // The changed bit shares the word with the two body flags, so it has to be a
+    // bit of its own: an overlap would make "the record changed" indistinguish-
+    // able from "ccd is on".
+    assert!(BODY_COLD_FLAG_CHANGED & (BODY_COLD_FLAG_CCD_ENABLED | BODY_COLD_FLAG_ENABLED) == 0);
 };
 
 const _: () = {

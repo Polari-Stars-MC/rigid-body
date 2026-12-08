@@ -10,7 +10,8 @@
 #[cfg(test)]
 mod tests {
     use mps_arena::header::{
-        BODY_COLD_FLAG_CCD_ENABLED, BODY_COLD_FLAG_ENABLED, BODY_COLD_SLOT_BYTES,
+        BODY_COLD_FLAG_CCD_ENABLED, BODY_COLD_FLAG_CHANGED, BODY_COLD_FLAG_ENABLED,
+        BODY_COLD_SLOT_BYTES, BODY_SLOT_BYTES, BODY_SLOT_FLAG_CHANGED, BODY_SLOT_FLAGS_OFFSET,
         FORCE_REPORT_SLOT_SIZE, FORCE_REPORT_SLOTS, JOINT_FLAG_ENABLED, JOINT_FLAG_VALID,
         JOINT_SLOT_BYTES, OFF_BODY_COLD_ANGULAR_DAMPING, OFF_BODY_COLD_FLAGS,
         OFF_BODY_COLD_GENERATION, OFF_BODY_COLD_GRAVITY_SCALE, OFF_BODY_COLD_HANDLE,
@@ -27,9 +28,9 @@ mod tests {
     fn spec() -> ArenaSpec {
         ArenaSpec {
             magic: 0x4D50535F4152454E,
-            version: 5,
+            version: 6,
             header_size: 176,
-            body_slot_stride: 128,
+            body_slot_stride: 144,
             collider_slot_stride: 80,
             cmd_slot_stride: 64,
             event_slot_stride: 64,
@@ -155,21 +156,214 @@ mod tests {
                     "quat component {index} at 96 + {index} * 8"
                 );
             }
-            // And it is the last thing in a 128-byte slot: nothing is published
-            // past 128, and the next slot starts exactly there.
+            // The rotation is the appended tail of the 128-byte payload, and the
+            // flags word was appended after it: the slot is 144 bytes and the next
+            // slot starts exactly there.
             assert_eq!(
                 spec().body_slot_stride,
-                128,
-                "the hot slot is 128 bytes: 96 of pose block plus 32 of rotation"
+                144,
+                "the hot slot is 144 bytes: 96 of pose block, 32 of rotation, the flags word and 12 reserved"
             );
+            assert_eq!(BODY_SLOT_BYTES, 144);
+            assert_eq!(BODY_SLOT_FLAGS_OFFSET, 128);
             assert_eq!(
-                (slot.add(128) as *const u64).read_unaligned(),
+                (slot.add(BODY_SLOT_FLAGS_OFFSET) as *const u32).read_unaligned(),
+                BODY_SLOT_FLAG_CHANGED,
+                "a first flush into the zeroed slot publishes a payload that differs from it"
+            );
+            // The 12 reserved bytes behind the flags word are zero, always.
+            for offset in (BODY_SLOT_FLAGS_OFFSET + 4..BODY_SLOT_BYTES).step_by(4) {
+                assert_eq!(
+                    (slot.add(offset) as *const u32).read_unaligned(),
+                    0,
+                    "reserved byte {offset} of the hot slot is not zero"
+                );
+            }
+            assert_eq!(
+                (slot.add(BODY_SLOT_BYTES) as *const u64).read_unaligned(),
                 0,
-                "byte 128 belongs to the next slot, which was never written"
+                "byte 144 belongs to the next slot, which was never written"
             );
             let second = arena.body_slot_ptr(1);
-            assert_eq!(second, slot.add(128), "slots are one stride apart");
+            assert_eq!(
+                second,
+                slot.add(BODY_SLOT_BYTES),
+                "slots are one stride apart"
+            );
         }
+    }
+
+    /// The flags word is what lets a host skip re-uploading a body that did not
+    /// change: it is set when the payload differs from the one the previous
+    /// published frame carried and cleared when the payload is byte-for-byte the
+    /// same.
+    ///
+    /// The arena holds one region, so the slot's own bytes are the previous
+    /// frame's payload; that is why the writer can answer the question without a
+    /// second copy. The generation stays even after every flush, so the bit is
+    /// always published inside a closed seqlock window.
+    #[test]
+    fn the_changed_bit_tracks_the_previous_published_payload() {
+        let arena = Arena::new(spec(), 2, 0, 0, 0).expect("arena creation failed");
+        let slot = arena.body_slot_ptr(0);
+        let flags = |slot: *mut u8| unsafe {
+            (slot.add(BODY_SLOT_FLAGS_OFFSET) as *const u32).read_unaligned()
+        };
+
+        // First frame: the slot was zeroed, the payload is not, so it differs.
+        arena.flush_body(
+            0, 1.0, 2.0, 3.0, 0.5, 0.25, 0.125, 0.0, 0.0, 0.0, 0, 0, 7, 0.0, 0.0, 0.0, 1.0,
+        );
+        assert_eq!(generation(slot) % 2, 0);
+        assert_eq!(
+            flags(slot),
+            BODY_SLOT_FLAG_CHANGED,
+            "the first payload differs from the zeroed slot it replaced"
+        );
+
+        // Second frame, byte-for-byte the same payload: the bit clears, because
+        // nothing in the slot changed since the frame the host already has.
+        arena.flush_body(
+            0, 1.0, 2.0, 3.0, 0.5, 0.25, 0.125, 0.0, 0.0, 0.0, 0, 0, 7, 0.0, 0.0, 0.0, 1.0,
+        );
+        assert_eq!(generation(slot) % 2, 0, "still an even generation");
+        assert_eq!(
+            flags(slot),
+            0,
+            "an identical payload must clear the changed bit"
+        );
+
+        // One different word — and it is not movement, it is `user_data` — sets
+        // it again: the comparison covers every payload byte, not the pose.
+        arena.flush_body(
+            0, 1.0, 2.0, 3.0, 0.5, 0.25, 0.125, 0.0, 0.0, 0.0, 0, 0, 8, 0.0, 0.0, 0.0, 1.0,
+        );
+        assert_eq!(flags(slot), BODY_SLOT_FLAG_CHANGED);
+
+        // A one-bit change deep in the rotation tail is enough as well.
+        arena.flush_body(
+            0, 1.0, 2.0, 3.0, 0.5, 0.25, 0.125, 0.0, 0.0, 0.0, 0, 0, 8, 0.0, 0.0, 0.0, 1.5,
+        );
+        assert_eq!(flags(slot), BODY_SLOT_FLAG_CHANGED);
+
+        // Going back to an older payload still counts as a change, because the
+        // comparison is against the frame published immediately before this one
+        // (which carried 1.5), not against any earlier frame. A host that skipped
+        // that write would keep showing the 1.5 orientation.
+        arena.flush_body(
+            0, 1.0, 2.0, 3.0, 0.5, 0.25, 0.125, 0.0, 0.0, 0.0, 0, 0, 8, 0.0, 0.0, 0.0, 1.0,
+        );
+        assert_eq!(
+            flags(slot),
+            BODY_SLOT_FLAG_CHANGED,
+            "a payload that differs from the immediately previous frame is a change, \
+             even when an older frame carried the same bytes"
+        );
+
+        // Repeating that payload clears it: the bit is recomputed from scratch on
+        // every flush, never latched.
+        arena.flush_body(
+            0, 1.0, 2.0, 3.0, 0.5, 0.25, 0.125, 0.0, 0.0, 0.0, 0, 0, 8, 0.0, 0.0, 0.0, 1.0,
+        );
+        assert_eq!(flags(slot), 0);
+
+        // The reserved bytes behind the flags word are part of the record and
+        // stay zero through every one of those flushes.
+        unsafe {
+            for offset in (BODY_SLOT_FLAGS_OFFSET + 4..BODY_SLOT_BYTES).step_by(4) {
+                assert_eq!(
+                    (slot.add(offset) as *const u32).read_unaligned(),
+                    0,
+                    "reserved byte {offset} of the hot slot is not zero"
+                );
+            }
+        }
+    }
+
+    /// A slot the arena handed to a different body must never let a reader
+    /// mistake the new tenant for the old one: replacing the body changes the
+    /// payload the slot carries, so the changed bit is set.
+    #[test]
+    fn a_reused_slot_reports_the_new_tenant_as_changed() {
+        let arena = Arena::new(spec(), 4, 0, 0, 0).expect("arena creation failed");
+        let slot = arena.body_slot_ptr(2);
+        let flags = |slot: *mut u8| unsafe {
+            (slot.add(BODY_SLOT_FLAGS_OFFSET) as *const u32).read_unaligned()
+        };
+
+        // The old tenant, published twice so the slot is in its settled state:
+        // the second frame reports "unchanged".
+        for _ in 0..2 {
+            arena.flush_body(
+                2, 4.0, 5.0, 6.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0xAA, 0.0, 0.0, 0.0, 1.0,
+            );
+        }
+        assert_eq!(flags(slot), 0, "the old tenant settled to unchanged");
+
+        // The slot is freed and reused by a different body.
+        arena.clear_body_slot(2);
+        assert_eq!(generation(slot), 0, "a freed slot is generation 0");
+        arena.flush_body(
+            2, 9.0, 9.0, 9.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0xBB, 0.0, 0.0, 0.0, 1.0,
+        );
+        assert_eq!(
+            flags(slot),
+            BODY_SLOT_FLAG_CHANGED,
+            "a new tenant's payload differs from the one the slot last published, so a reader \
+             can never mistake it for the old body"
+        );
+    }
+
+    /// The cold record answers the same question with the flags word it already
+    /// had: bit2 is "differs from the previous published frame", computed the
+    /// same way against the record's own bytes, so the cold region needs no new
+    /// field and no new bytes.
+    #[test]
+    fn the_cold_changed_bit_tracks_the_previous_published_payload() {
+        let arena = Arena::new(spec(), 2, 0, 0, 0).expect("arena creation failed");
+        let record = arena.body_cold_slot_ptr(0);
+        let flags = |record: *mut u8| unsafe {
+            (record.add(OFF_BODY_COLD_FLAGS) as *const u32).read_unaligned()
+        };
+
+        arena.flush_body_cold(0, 0x11, 2.0, 0.5, 0.0, 0.0, 1.0, 0, false, true);
+        assert_eq!(generation(record) % 2, 0);
+        assert_eq!(
+            flags(record),
+            BODY_COLD_FLAG_ENABLED | BODY_COLD_FLAG_CHANGED,
+            "the first record differs from the zeroed slot it replaced"
+        );
+
+        // Identical payload: the body flags survive, the changed bit clears.
+        arena.flush_body_cold(0, 0x11, 2.0, 0.5, 0.0, 0.0, 1.0, 0, false, true);
+        assert_eq!(generation(record) % 2, 0);
+        assert_eq!(
+            flags(record),
+            BODY_COLD_FLAG_ENABLED,
+            "an identical cold payload must clear the changed bit"
+        );
+
+        // One payload word moves: mass, damping and locked axes are all covered.
+        arena.flush_body_cold(0, 0x11, 3.0, 0.5, 0.0, 0.0, 1.0, 0, false, true);
+        assert_eq!(
+            flags(record),
+            BODY_COLD_FLAG_ENABLED | BODY_COLD_FLAG_CHANGED
+        );
+        arena.flush_body_cold(0, 0x11, 3.0, 0.5, 0.0, 0.0, 1.0, 0b10, false, true);
+        assert_eq!(
+            flags(record),
+            BODY_COLD_FLAG_ENABLED | BODY_COLD_FLAG_CHANGED,
+            "locked_axes is part of the compared payload"
+        );
+
+        // The two body-flag bits live in the same word but are *not* part of the
+        // comparison: flipping only those does not claim the payload changed.
+        arena.flush_body_cold(0, 0x11, 3.0, 0.5, 0.0, 0.0, 1.0, 0b10, true, true);
+        assert_eq!(
+            flags(record),
+            BODY_COLD_FLAG_CCD_ENABLED | BODY_COLD_FLAG_ENABLED,
+            "the changed bit compares the payload, and the flags word is not part of it"
+        );
     }
 
     /// Clearing a slot is what tells the host the body is gone (generation 0).
