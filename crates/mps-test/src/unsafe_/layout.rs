@@ -168,6 +168,40 @@ mod tests {
             layout::HEADER_COUNTER_WIDTH,
             mps_arena::header::OFF_CMD_REJECTED,
         ),
+        // v4: the frame-bearing words. An arena that publishes the regional
+        // header has none of them — they exist only from `FRAME_HEADER_BYTES`
+        // upwards. The last of them is the body-slot base, the word that stops a
+        // host from deriving the base out of a header size.
+        (
+            "frame_generation",
+            layout::HEADER_FRAME_GENERATION_OFFSET,
+            layout::HEADER_MAGIC_WIDTH,
+            mps_arena::header::OFF_FRAME_GENERATION,
+        ),
+        (
+            "joint_count",
+            layout::HEADER_JOINT_COUNT_OFFSET,
+            layout::HEADER_COUNTER_WIDTH,
+            mps_arena::header::OFF_JOINT_COUNT,
+        ),
+        (
+            "joint_slot_stride",
+            layout::HEADER_JOINT_SLOT_STRIDE_OFFSET,
+            layout::HEADER_STRIDE_WIDTH,
+            mps_arena::header::OFF_JOINT_SLOT_STRIDE,
+        ),
+        (
+            "joint_slots",
+            layout::HEADER_JOINT_SLOTS_OFFSET,
+            layout::HEADER_REGION_OFFSET_WIDTH,
+            mps_arena::header::OFF_JOINT_SLOTS,
+        ),
+        (
+            "body_slots",
+            layout::HEADER_BODY_SLOTS_OFFSET,
+            layout::HEADER_REGION_OFFSET_WIDTH,
+            mps_arena::header::OFF_BODY_SLOTS,
+        ),
     ];
 
     /// Every header offset the accessor publishes is the one `mps-arena` writes,
@@ -200,10 +234,10 @@ mod tests {
                 "header word `{name}`: offset {offset} is not aligned for a {width}-byte word",
             );
             assert!(
-                offset + width <= layout::HEADER_BYTES,
+                offset + width <= layout::CORE_HEADER_BYTES,
                 "header word `{name}` ends at {} , past the {}-byte header",
                 offset + width,
-                layout::HEADER_BYTES,
+                layout::CORE_HEADER_BYTES,
             );
         }
 
@@ -300,6 +334,54 @@ mod tests {
         }
     }
 
+    /// The published body-slot base: the table's new row is the word `mps-arena`
+    /// writes, the frame-bearing header ends where that word ends, and a real
+    /// rigid-body arena publishes its header size there.
+    ///
+    /// The word exists because the opposite happened: every host derived the base
+    /// from a header size, the header grew from 128 to 160, and every slot read
+    /// moved with it in silence.
+    #[test]
+    fn the_published_body_slot_base_matches_the_arena() {
+        assert_eq!(layout::HEADER_BODY_SLOTS_OFFSET, 152);
+        assert_eq!(
+            layout::HEADER_BODY_SLOTS_OFFSET as usize,
+            mps_arena::header::OFF_BODY_SLOTS,
+        );
+        assert_eq!(
+            layout::FRAME_HEADER_BYTES as usize,
+            mps_arena::header::FRAME_HEADER_BYTES,
+            "the frame-bearing header ends where the shared crate says it does",
+        );
+        assert_eq!(layout::FRAME_HEADER_BYTES, 160);
+        assert_eq!(
+            layout::FRAME_HEADER_BYTES,
+            layout::CORE_HEADER_BYTES,
+            "the rigid-body base is the whole frame-bearing header",
+        );
+        assert_eq!(
+            layout::HEADER_BODY_SLOTS_OFFSET + layout::HEADER_REGION_OFFSET_WIDTH,
+            layout::FRAME_HEADER_BYTES,
+            "the body-slot base is the last word of the header record",
+        );
+        // The table lists the word, with the width the arena stores: a `u64`.
+        let (offset, width) = layout::HEADER_WORDS[layout::HEADER_WORDS.len() - 1];
+        assert_eq!(offset, layout::HEADER_BODY_SLOTS_OFFSET);
+        assert_eq!(width, layout::HEADER_REGION_OFFSET_WIDTH);
+
+        #[cfg(feature = "core")]
+        {
+            let arena = mps_core::rapier::shared_arena::SharedPhysicsArena::new(4, 0, 0, 8)
+                .expect("a 4-body arena must fit");
+            assert_eq!(
+                arena.header_u64(layout::HEADER_BODY_SLOTS_OFFSET as usize),
+                layout::CORE_HEADER_BYTES as u64,
+                "a rigid-body arena publishes its body-slot base",
+            );
+            assert_eq!(arena.body_slots(), layout::CORE_HEADER_BYTES as u64);
+        }
+    }
+
     /// The two published body-slot layouts are what the real writers write.
     ///
     /// For each arena flavour: create an arena, put one body in a
@@ -382,9 +464,19 @@ mod tests {
             mps_core::rapier::shared_arena::MPS_CORE_BODY_SLOT_STRIDE,
         );
         assert_eq!(
-            layout::HEADER_BYTES as usize,
+            layout::CORE_HEADER_BYTES as usize,
             mps_core::rapier::shared_arena::MPS_CORE_HEADER_SIZE,
             "the body slots start at the header size",
+        );
+        assert_eq!(
+            layout::FRAME_HEADER_BYTES as usize,
+            mps_arena::header::FRAME_HEADER_BYTES,
+            "the frame-bearing header ends where the shared crate says it does",
+        );
+        assert_eq!(
+            layout::CORE_HEADER_BYTES - layout::HEADER_BYTES,
+            32,
+            "the regional header is the narrower of the two shipped sizes",
         );
 
         let slot = arena.body_slot_ptr(0);
@@ -616,6 +708,10 @@ mod tests {
             max_colliders: 1024,
             max_events: 1024,
             max_commands: 1024,
+            // This arena mirrors `mps-cosmos`'s shape: no joint region, so no
+            // frame-bearing header words either.
+            max_joints: 0,
+            joint_slot_stride: 0,
             segment_bytes: layout::SEGMENT_BYTES as u32,
             max_segments: layout::MAX_SEGMENTS,
             max_total_bytes: 1024 * 1024 * 1024,
@@ -711,5 +807,76 @@ mod tests {
     /// `slot` must point to at least `offset + 8` readable bytes.
     unsafe fn read_f64(slot: *const u8, offset: u32) -> f64 {
         unsafe { (slot.add(offset as usize) as *const f64).read_unaligned() }
+    }
+
+    /// Parse a `private static final int <name> = <value>;` line out of the Java class.
+    fn java_int_constant(source: &str, name: &str) -> u64 {
+        let needle = format!("static final int {name} = ");
+        let start = source
+            .find(&needle)
+            .unwrap_or_else(|| panic!("SharedArena.java no longer declares {name}"));
+        let rest = &source[start + needle.len()..];
+        let end = rest
+            .find(';')
+            .unwrap_or_else(|| panic!("{name} has no terminator"));
+        rest[..end]
+            .trim()
+            .parse()
+            .unwrap_or_else(|err| panic!("{name} is not a decimal literal: {err}"))
+    }
+
+    /// Parse a `private static final long <name> = 0x...L;` line out of the Java class.
+    fn java_hex_constant(source: &str, name: &str) -> u64 {
+        let needle = format!("static final long {name} = ");
+        let start = source
+            .find(&needle)
+            .unwrap_or_else(|| panic!("SharedArena.java no longer declares {name}"));
+        let rest = &source[start + needle.len()..];
+        let end = rest
+            .find(';')
+            .unwrap_or_else(|| panic!("{name} has no terminator"));
+        let literal = rest[..end].trim().trim_end_matches(['L', 'l']);
+        let hex = literal
+            .strip_prefix("0x")
+            .or_else(|| literal.strip_prefix("0X"))
+            .unwrap_or_else(|| panic!("{name} is not a hex literal"));
+        u64::from_str_radix(hex, 16).unwrap_or_else(|err| panic!("{name} is not hex: {err}"))
+    }
+
+    /// The generated Java accessor hardcodes the magic and layout version of the two
+    /// arenas, because a JVM cannot read a Rust `const`. Nothing else ties those two
+    /// copies together, and a stale one fails as a *runtime* rejection of a perfectly
+    /// good arena -- `SharedArena.map` throws before a single byte is read twice.
+    ///
+    /// This test is that tie: it parses the Java literals and compares them with the
+    /// crates that own them, so bumping `MPS_ARENA_VERSION` without touching the Java
+    /// class fails here, in the bumping commit.
+    #[test]
+    fn the_java_accessor_knows_the_arena_magic_and_version() {
+        let path = crate::fixture_paths::project_root()
+            .join("crates/mps-unsafe/java/org/polaris2023/mps_rigid_body/util/SharedArena.java");
+        let source = std::fs::read_to_string(&path)
+            .unwrap_or_else(|err| panic!("cannot read {}: {err}", path.display()));
+
+        assert_eq!(
+            java_hex_constant(&source, "MAGIC_RIGID_BODY"),
+            mps_core::rapier::shared_arena::MPS_CORE_ARENA_MAGIC,
+            "the Java class describes a different rigid-body arena magic"
+        );
+        assert_eq!(
+            java_int_constant(&source, "VERSION_RIGID_BODY"),
+            u64::from(mps_core::rapier::shared_arena::MPS_ARENA_VERSION),
+            "the Java class describes a stale rigid-body arena version"
+        );
+        assert_eq!(
+            java_hex_constant(&source, "MAGIC_COSMOS"),
+            mps_cosmos::arena::MPS_COSMOS_ARENA_MAGIC,
+            "the Java class describes a different cosmos arena magic"
+        );
+        assert_eq!(
+            java_int_constant(&source, "VERSION_COSMOS"),
+            u64::from(mps_cosmos::arena::ARENA_VERSION),
+            "the Java class describes a stale cosmos arena version"
+        );
     }
 }

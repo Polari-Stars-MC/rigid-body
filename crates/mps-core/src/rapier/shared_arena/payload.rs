@@ -22,7 +22,9 @@ use mps_arena::{Command, CommandType, QUAT_NORM_TOLERANCE};
 use super::SharedPhysicsArena;
 use crate::rapier::error::{ERR_INVALID_ARGUMENT, ERR_NOT_FOUND, ERR_UNSUPPORTED, set_error};
 use crate::rapier::events::CollectingEventHandler;
-use crate::rapier::ffi::{Quat, force_law_type_tag, pack_rigid_body_handle, quat_to_rapier};
+use crate::rapier::ffi::{
+    Quat, force_law_type_tag, pack_impulse_joint_handle, pack_rigid_body_handle, quat_to_rapier,
+};
 
 /// A rejected command: the error code to report and the message that names it.
 type Rejection = (u32, &'static str);
@@ -153,8 +155,107 @@ impl SharedPhysicsArena {
         self.finish_collider_flush(index);
     }
 
-    /// Flush the per-frame ForceReport to the arena's force_report region.
+    /// Flush every impulse joint into the arena's joint region, one 128-byte
+    /// record per joint (the field table is in [`super`]'s module docs).
     ///
+    /// Records are published in `ImpulseJointSet::iter()` order; the count goes
+    /// into header `joint_count` and only the shrunken tail is reclaimed, the
+    /// same rule the body and collider flushes follow. The flush stops at the
+    /// arena's joint capacity, so the published count can never point past the
+    /// region.
+    ///
+    /// # What is published
+    ///
+    /// - `handle`: [`pack_impulse_joint_handle`], i.e. the same packing the body
+    ///   handle map uses for a body handle.
+    /// - `kind`: the joint kind, on the published `JointTypeDesc` numbering (the
+    ///   numbers `joint_builder_create` accepts, so a host reads one table for
+    ///   both directions). It is derived from the joint's locked-axes mask:
+    ///
+    ///   ```text
+    ///   kind  joint      locked-axes mask
+    ///   0     Fixed      LIN_X|LIN_Y|LIN_Z|ANG_X|ANG_Y|ANG_Z
+    ///   1     Revolute   LIN_X|LIN_Y|LIN_Z|ANG_Y|ANG_Z
+    ///   2     Prismatic  LIN_Y|LIN_Z|ANG_X|ANG_Y|ANG_Z
+    ///   3     Rope       (none)
+    ///   5     Spherical  LIN_X|LIN_Y|LIN_Z
+    ///   6     Wheel      LIN_X|LIN_Z|ANG_Z
+    ///   7     Generic    any other mask (a `generic_joint_builder_*` joint)
+    ///   ```
+    ///
+    ///   `4` (Spring) is **never** published: a spring joint is built on the same
+    ///   empty locked-axes mask as a rope joint, so the two are indistinguishable
+    ///   from a record and both report `3`. The record is a summary, not the
+    ///   joint: use the joint FFI getters when the exact identity matters.
+    /// - `flags` bit 0: the joint is enabled (`JointEnabled::Enabled`); bit 1 is
+    ///   added by the shared writer.
+    /// - `body1` / `body2`: [`pack_rigid_body_handle`] — the arena-handle
+    ///   encoding the existing body handle map publishes — or `0` for a side
+    ///   attached to the world.
+    /// - `anchor1` / `anchor2`: the joint frames' translations in body-local
+    ///   space (`local_frame1/2.translation`).
+    /// - `impulse`: the **linear-axis** part of the impulse the fork's solver
+    ///   wrote back for this step, `joint.impulses[0..3]` in the fork's axis
+    ///   order (`LIN_X, LIN_Y, LIN_Z`). This fork stores a joint's impulses as
+    ///   one `SpatialVector` per axis — a six-element array in 3D — of which the
+    ///   last three (`ANG_X, ANG_Y, ANG_Z`) are **not** published: the approved
+    ///   record has room for a single 3-vector. Nothing is invented here: an axis
+    ///   the solver left alone is whatever the fork stored for it, which is zero
+    ///   for a joint that did not act along that axis this step. Read the angular
+    ///   components through the FFI joint getters (or a later record version).
+    /// - `dof_count`: the degrees of freedom the joint leaves **free**, derived
+    ///   from the same mask as `6 - popcount(locked_axes)`:
+    ///
+    ///   ```text
+    ///   kind      dof_count
+    ///   Fixed     0
+    ///   Revolute  1
+    ///   Prismatic 1
+    ///   Spherical 3
+    ///   Wheel     3   (LIN_Y and ANG_X are free, LIN_Y is coupled to the
+    ///                  suspension motor — see the note below)
+    ///   Rope      6   (empty mask; the rope's distance coupling is not
+    ///                  subtracted)
+    ///   Generic   6 - popcount(mask)
+    ///   ```
+    ///
+    ///   Coupled axes are **not** subtracted, so a rope/spring or wheel joint can
+    ///   report one more than its effective mobility. The number is a
+    ///   mask-derived summary, not a mobility solver answer.
+    pub fn flush_all_joints(&self, joints: &rapier3d::prelude::ImpulseJointSet) {
+        let mut index = 0u32;
+        for (handle, joint) in joints.iter() {
+            if index >= self.max_joints() {
+                break;
+            }
+            let data = &joint.data;
+            let frame1 = data.local_frame1.translation;
+            let frame2 = data.local_frame2.translation;
+            self.flush_joint(
+                index,
+                pack_impulse_joint_handle(handle),
+                joint_kind_tag(data),
+                if matches!(data.enabled, rapier3d::prelude::JointEnabled::Enabled) {
+                    mps_arena::header::JOINT_FLAG_ENABLED
+                } else {
+                    0
+                },
+                pack_rigid_body_handle(joint.body1()),
+                pack_rigid_body_handle(joint.body2()),
+                [frame1.x, frame1.y, frame1.z],
+                [frame2.x, frame2.y, frame2.z],
+                // Linear-axis components only; see the doc comment above.
+                [joint.impulses[0], joint.impulses[1], joint.impulses[2]],
+                joint_dof_count(data),
+            );
+            index += 1;
+        }
+
+        // Publish the count and reclaim the records this flush did not fill.
+        self.finish_joint_flush(index);
+    }
+
+    /// Flush the per-frame ForceReport to the arena's force_report region.    ///
     /// Writes up to [`FORCE_REPORT_SLOTS`] ForceLawType contributions so Java can
     /// read which force types are active and how much force each contributed.
     pub fn flush_force_breakdown(&self, report: &crate::rapier::forces::ForceReport) {
@@ -262,6 +363,50 @@ impl SharedPhysicsArena {
         // hid dropped events.
         self.sync_event_count();
     }
+}
+
+// ---------------------------------------------------------------------------
+// Joint records: kind tag and degree-of-freedom count
+// ---------------------------------------------------------------------------
+
+/// The published kind tag of a joint, derived from its locked-axes mask.
+///
+/// The numbers are `JointTypeDesc`'s (0 Fixed, 1 Revolute, 2 Prismatic, 3 Rope,
+/// 4 Spring, 5 Spherical, 6 Wheel), the same table `joint_builder_create` takes,
+/// so a host reads and writes one numbering. `7` is "generic": a joint built from
+/// an arbitrary mask (`generic_joint_builder_*`). `4` is never produced — a
+/// spring joint shares the rope joint's empty mask — see [`
+/// super::SharedPhysicsArena::flush_all_joints`].
+fn joint_kind_tag(data: &rapier3d::prelude::GenericJoint) -> u32 {
+    use rapier3d::prelude::JointAxesMask;
+    // A wheel joint is the one kind of the published table that has no `as_*`
+    // conversion in the fork, so it is recognized by its locked-axes mask.
+    let wheel_axes = JointAxesMask::LIN_X | JointAxesMask::LIN_Z | JointAxesMask::ANG_Z;
+    if data.as_fixed().is_some() {
+        0
+    } else if data.as_revolute().is_some() {
+        1
+    } else if data.as_prismatic().is_some() {
+        2
+    } else if data.as_rope().is_some() {
+        3
+    } else if data.as_spherical().is_some() {
+        5
+    } else if data.locked_axes == wheel_axes {
+        6
+    } else {
+        7
+    }
+}
+
+/// Degrees of freedom a joint leaves free: `6 - popcount(locked_axes)` in 3D.
+///
+/// Derived from the mask, not from an analytical mobility, so coupled axes are
+/// not subtracted (a rope/spring joint reports 6, a wheel joint 3). See
+/// [`super::SharedPhysicsArena::flush_all_joints`] for the per-kind table.
+fn joint_dof_count(data: &rapier3d::prelude::GenericJoint) -> u32 {
+    const SPATIAL_DOF: u32 = 6;
+    SPATIAL_DOF.saturating_sub(data.locked_axes.bits().count_ones())
 }
 
 // ---------------------------------------------------------------------------

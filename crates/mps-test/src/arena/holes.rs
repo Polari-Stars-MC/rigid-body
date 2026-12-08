@@ -1,5 +1,5 @@
-//! Mirror of `mps-arena/src/holes.rs` — body/collider slots, the handle map and
-//! the force-report breakdown.
+//! Mirror of `mps-arena/src/holes.rs` — body/collider/joint slots, the handle map
+//! and the force-report breakdown.
 //!
 //! The interesting rules here are the ones a refactor can silently break: the
 //! seqlock generation counter around a slot write, the handle map that
@@ -10,8 +10,12 @@
 #[cfg(test)]
 mod tests {
     use mps_arena::header::{
-        FORCE_REPORT_SLOT_SIZE, FORCE_REPORT_SLOTS, OFF_BODY_COUNT, OFF_BODY_HANDLE_MAP,
-        OFF_COLLIDER_COUNT, OFF_COLLIDER_SLOTS, OFF_FORCE_LAW_COUNT, OFF_FORCE_REPORT,
+        FORCE_REPORT_SLOT_SIZE, FORCE_REPORT_SLOTS, JOINT_FLAG_ENABLED, JOINT_FLAG_VALID,
+        JOINT_SLOT_BYTES, OFF_BODY_COUNT, OFF_BODY_HANDLE_MAP, OFF_COLLIDER_COUNT,
+        OFF_COLLIDER_SLOTS, OFF_FORCE_LAW_COUNT, OFF_FORCE_REPORT, OFF_JOINT_ANCHOR1,
+        OFF_JOINT_ANCHOR2, OFF_JOINT_BODY1, OFF_JOINT_BODY2, OFF_JOINT_COUNT, OFF_JOINT_DOF_COUNT,
+        OFF_JOINT_FLAGS, OFF_JOINT_HANDLE, OFF_JOINT_IMPULSE, OFF_JOINT_KIND, OFF_JOINT_RESERVED,
+        OFF_JOINT_SLOTS,
     };
     use mps_arena::{Arena, ArenaSpec};
 
@@ -19,8 +23,8 @@ mod tests {
     fn spec() -> ArenaSpec {
         ArenaSpec {
             magic: 0x4D50535F4152454E,
-            version: 3,
-            header_size: 128,
+            version: 4,
+            header_size: 160,
             body_slot_stride: 96,
             collider_slot_stride: 80,
             cmd_slot_stride: 64,
@@ -29,6 +33,8 @@ mod tests {
             max_colliders: 100_000_000,
             max_events: 100_000_000,
             max_commands: 100_000_000,
+            max_joints: 16_384,
+            joint_slot_stride: 128,
             segment_bytes: 1024 * 1024 * 1024,
             max_segments: 1024,
             max_total_bytes: 1024 * 1024 * 1024 * 1024,
@@ -239,5 +245,187 @@ mod tests {
 
         // Out-of-range slots are ignored instead of running past the region.
         arena.write_force_contribution(FORCE_REPORT_SLOTS as u32, [9.0, 9.0, 9.0], 1, 1);
+    }
+
+    // -----------------------------------------------------------------------
+    // Joint records: 128 bytes, seqlock-guarded like a body slot
+    // -----------------------------------------------------------------------
+
+    /// The wire parameters with a small joint region, so the tests can address
+    /// individual records.
+    fn joints_spec(capacity: u32) -> ArenaSpec {
+        let mut spec = spec();
+        spec.max_joints = capacity;
+        spec
+    }
+
+    /// Write one joint record through the shared writer, then read the raw bytes
+    /// back at the offsets the published table claims. A moved field would make
+    /// exactly one of these reads return its neighbour's value.
+    #[test]
+    fn a_joint_record_lands_on_the_published_offsets() {
+        assert_eq!(JOINT_SLOT_BYTES, 128);
+        let arena = Arena::new(joints_spec(4), 0, 0, 0, 0).expect("arena creation failed");
+        assert!(arena.header_u64(OFF_JOINT_SLOTS) > 0);
+
+        arena.flush_joint(
+            0,
+            0xDEAD_BEEF_0000_0001,
+            1,
+            JOINT_FLAG_ENABLED,
+            0x11,
+            0x22,
+            [1.5, 2.5, 3.5],
+            [-1.5, -2.5, -3.5],
+            [0.25, 0.5, 0.75],
+            1,
+        );
+
+        let slot = arena.joint_slot_ptr(0);
+        let generation = unsafe { (slot as *const u64).read_unaligned() };
+        assert_eq!(
+            generation % 2,
+            0,
+            "a finished write leaves an even generation"
+        );
+        assert!(generation > 0, "a published record is not generation 0");
+        unsafe {
+            assert_eq!(
+                (slot.add(OFF_JOINT_HANDLE) as *const u64).read_unaligned(),
+                0xDEAD_BEEF_0000_0001
+            );
+            assert_eq!((slot.add(OFF_JOINT_KIND) as *const u32).read_unaligned(), 1);
+            let flags = (slot.add(OFF_JOINT_FLAGS) as *const u32).read_unaligned();
+            assert_eq!(flags & JOINT_FLAG_ENABLED, JOINT_FLAG_ENABLED);
+            assert_eq!(
+                flags & JOINT_FLAG_VALID,
+                JOINT_FLAG_VALID,
+                "the writer marks a published record valid"
+            );
+            assert_eq!(
+                (slot.add(OFF_JOINT_BODY1) as *const u64).read_unaligned(),
+                0x11
+            );
+            assert_eq!(
+                (slot.add(OFF_JOINT_BODY2) as *const u64).read_unaligned(),
+                0x22
+            );
+            for (axis, expected) in [1.5f64, 2.5, 3.5].iter().enumerate() {
+                let value = (slot.add(OFF_JOINT_ANCHOR1 + axis * 8) as *const f64).read_unaligned();
+                assert!((value - expected).abs() < 1e-12, "anchor1 axis {axis}");
+            }
+            for (axis, expected) in [-1.5f64, -2.5, -3.5].iter().enumerate() {
+                let value = (slot.add(OFF_JOINT_ANCHOR2 + axis * 8) as *const f64).read_unaligned();
+                assert!((value - expected).abs() < 1e-12, "anchor2 axis {axis}");
+            }
+            for (axis, expected) in [0.25f64, 0.5, 0.75].iter().enumerate() {
+                let value = (slot.add(OFF_JOINT_IMPULSE + axis * 8) as *const f64).read_unaligned();
+                assert!((value - expected).abs() < 1e-12, "impulse axis {axis}");
+            }
+            assert_eq!(
+                (slot.add(OFF_JOINT_DOF_COUNT) as *const u32).read_unaligned(),
+                1
+            );
+            // The reserved tail is zero, always: it is not free scratch space for
+            // a later field without a new layout version.
+            for offset in (OFF_JOINT_RESERVED..JOINT_SLOT_BYTES).step_by(4) {
+                assert_eq!(
+                    (slot.add(offset) as *const u32).read_unaligned(),
+                    0,
+                    "reserved byte {offset} is not zero"
+                );
+            }
+        }
+
+        // The next write advances the seqlock and overwrites in place.
+        arena.flush_joint(
+            0,
+            0xDEAD_BEEF_0000_0002,
+            0,
+            0,
+            0x33,
+            0x44,
+            [0.0; 3],
+            [0.0; 3],
+            [0.0; 3],
+            0,
+        );
+        let next = unsafe { (slot as *const u64).read_unaligned() };
+        assert!(next > generation, "the generation advances on every write");
+        assert_eq!(next % 2, 0);
+        unsafe {
+            assert_eq!(
+                (slot.add(OFF_JOINT_HANDLE) as *const u64).read_unaligned(),
+                0xDEAD_BEEF_0000_0002
+            );
+            let flags = (slot.add(OFF_JOINT_FLAGS) as *const u32).read_unaligned();
+            assert_eq!(flags & JOINT_FLAG_ENABLED, 0, "a disabled joint says so");
+        }
+
+        // Out-of-range indices and a region-less arena are inert, never a write
+        // past the region or into the header.
+        arena.flush_joint(9, 1, 1, 0, 0, 0, [0.0; 3], [0.0; 3], [0.0; 3], 0);
+        let mut no_joints = spec();
+        no_joints.max_joints = 0;
+        no_joints.joint_slot_stride = 0;
+        let bare = Arena::new(no_joints, 0, 0, 0, 0).expect("arena creation failed");
+        bare.flush_joint(0, 1, 1, 0, 0, 0, [0.0; 3], [0.0; 3], [0.0; 3], 0);
+        assert_eq!(bare.header_u64(OFF_JOINT_SLOTS), 0);
+        assert_eq!(bare.joint_count(), 0);
+    }
+
+    /// Clearing a record is generation 0, and the tail reclaim only touches the
+    /// records a shorter flush stopped filling.
+    #[test]
+    fn the_joint_tail_reclaim_only_touches_the_shrunken_range() {
+        let arena = Arena::new(joints_spec(4), 0, 0, 0, 0).expect("arena creation failed");
+        for index in 0..3u32 {
+            arena.flush_joint(
+                index,
+                u64::from(index),
+                1,
+                JOINT_FLAG_ENABLED,
+                0,
+                0,
+                [0.0; 3],
+                [0.0; 3],
+                [0.0; 3],
+                1,
+            );
+        }
+        arena.finish_joint_flush(3);
+        assert_eq!(arena.header_u32(OFF_JOINT_COUNT), 3);
+        assert_eq!(arena.joint_count(), 3);
+
+        let kept = unsafe { (arena.joint_slot_ptr(0) as *const u64).read_unaligned() };
+        arena.finish_joint_flush(1);
+        assert_eq!(arena.joint_count(), 1);
+        assert_eq!(
+            unsafe { (arena.joint_slot_ptr(0) as *const u64).read_unaligned() },
+            kept,
+            "a record that is still published is not rewritten"
+        );
+        for index in 1..3 {
+            assert_eq!(
+                unsafe { (arena.joint_slot_ptr(index) as *const u64).read_unaligned() },
+                0,
+                "record {index} should have been reclaimed to generation 0"
+            );
+        }
+        assert_eq!(
+            unsafe { (arena.joint_slot_ptr(3) as *const u64).read_unaligned() },
+            0,
+            "a record that was never filled stays empty"
+        );
+
+        // Explicit clearing is the same sentinel, and out of range stays a no-op.
+        arena.flush_joint(1, 7, 1, 0, 0, 0, [0.0; 3], [0.0; 3], [0.0; 3], 1);
+        assert!(unsafe { (arena.joint_slot_ptr(1) as *const u64).read_unaligned() } > 0);
+        arena.clear_joint_slot(1);
+        assert_eq!(
+            unsafe { (arena.joint_slot_ptr(1) as *const u64).read_unaligned() },
+            0
+        );
+        arena.clear_joint_slot(9);
     }
 }

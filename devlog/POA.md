@@ -1013,3 +1013,97 @@ third copy was about to be written for a `sun.misc.Unsafe` accessor.
       `TEST_COUNT` 2 233 -> 2 240 (six new tests plus the mirror rule);
       `metrics.rs` is untouched, so `dump-metrics` still has to run before the
       commit and `guards::verify_metrics_sync` fails until it does.
+
+# Shared-arena joint publication and frame generation (2026-12-09)
+
+Two capabilities the arena was missing: a host could read bodies and colliders
+but not the joints that constrain them, and nothing told a reader whether the
+slots it had just read belonged to the *same* step. Both land additively.
+
+- [x] a701 the frame-bearing header. `mps-core` publishes 160 bytes (`v3` -> `v4`)
+  where it published 128: `frame_generation` (`u64` @128), `joint_count`
+  (`u32` @136), `joint_slot_stride` (`u32` @140) and `joint_slots`
+  (`u64` @144), i.e. a 152-byte frame-bearing header plus 8 padding bytes so the
+  body-slot base stays 8-byte aligned. The first 128 bytes are unchanged and are
+  named `REGION_HEADER_BYTES`: the regional header every flavour shares.
+  Existence is a *predicate* (`ArenaSpec::has_frame_generation()` =
+  `header_size >= FRAME_HEADER_BYTES`), never a write past the header — a
+  128-byte-header arena has no such words, and every accessor returns before it
+  stores (`begin_frame`/`end_frame`/`joint_count`/`joint_slot_stride`/
+  `joint_slots` all check it), so `mps-cosmos` cannot have its body slot 0
+  overwritten by a frame counter.
+- [x] a702 the joint region is **last**: `LayoutSpec::new` appends it after the
+  event ring with the same `take_region`/`push_region` rule the other optional
+  regions use, so a payload that starts publishing joints moves no offset a host
+  already reads, and a capacity of 0 (with stride 0) reserves no bytes and
+  reports offset 0. `mps-cosmos` opts out exactly that way: `max_joints: 0`,
+  `joint_slot_stride: 0`, `cosmos.h` zero diff.
+- [x] a703 the joint record: 128 bytes, seqlock-guarded like a body slot
+  (`generation` odd while writing, even when stable) —
+  `0 generation, 8 handle, 16 kind, 20 flags (bit0 enabled, bit1 valid),
+  24 body1, 32 body2, 40 anchor1, 64 anchor2, 88 impulse, 112 dof_count,
+  116 reserved (zero)`. `flush_joint` / `clear_joint_slot` /
+  `finish_joint_flush` take plain numbers only: `mps-arena` still does not know
+  what a joint is, and the kind tag, the handle packing and the meaning of the
+  impulse stay in the payload crate.
+- [x] a704 `flush_all_joints` (mps-core): one record per `ImpulseJointSet::iter()`
+  entry — handle (`pack_impulse_joint_handle`), kind (the published
+  `JointTypeDesc` numbering, derived from the locked-axes mask: 0 Fixed,
+  1 Revolute, 2 Prismatic, 3 Rope, 5 Spherical, 6 Wheel, 7 Generic; `4` Spring is
+  never published because a spring joint shares the rope joint's empty mask),
+  flags (bit0 `JointEnabled::Enabled`, bit1 added by the writer), body1/body2
+  (`pack_rigid_body_handle`, 0 for a world-attached side), the two local joint
+  frames as anchors, and `dof_count = 6 - popcount(locked_axes)`. The `impulse`
+  field carries the **linear-axis** components only (`impulses[0..3]`; this fork
+  stores a joint's impulses as one six-element `SpatialVector` array in 3D, not
+  as a `{lin, ang}` struct): the angular-axis components are not published,
+  because the approved record has room for one 3-vector. Nothing is invented —
+  an axis the solver left alone is whatever the fork stored (zero), and the
+  angular half is documented as "not here", not as "zero".
+- [x] a705 frame discipline: `world_step`'s arena job now wraps the whole slot
+  set in `begin_frame()` / `end_frame()` (odd before the first write, even after
+  the last, `Release` stores / `Acquire` loads), so a reader that samples the
+  counter, reads its slots and re-reads the same value can never mix two steps.
+  The per-slot seqlocks are untouched: the frame counter is the cross-slot
+  contract on top, not a replacement.
+- [x] a706 tests: the joint region's geometry (last, optional, exactly
+  `count * stride`), the 128-byte record's field offsets read back through the
+  real writer, the seqlock's even/non-zero idle state and its tail reclaim, the
+  frame counter (even when idle, odd while open, strictly increasing, and a
+  documented reader loop that cannot observe a torn frame), and a core
+  end-to-end `world_step` publishing one revolute joint with the handle, kind,
+  bodies and anchors the joint set itself reports. Every expectation the +32-byte
+  header and the new region invalidate was updated (`arena_create_and_drop`'s
+  `expected_size` and offsets, the `mps-core` layout pin 17 768 -> 2 114 952,
+  the four ABI pins in `ffm::arena_compat` / `ffm::version_consistency` /
+  `mps-unsafe`'s header table / `unsafe_::layout`), and
+  `arena_protocol_parity` now asserts the *shared* words instead of "both
+  headers are 128 bytes", which is the one place where the two flavours
+  deliberately part company.
+  Metrics: `TEST_COUNT` 2 240 -> 2 249 (nine new tests);
+  `metrics.rs` is untouched, so `dump-metrics` still has to run before the commit
+  and `guards::verify_metrics_sync` fails until it does. `mps-ffm::ABI_VERSION`
+  is **not** bumped: the layout change is signalled by `MPS_ARENA_VERSION`
+  3 -> 4, and every C addition here is additive.
+- [x] a707 the body-slot base is **published**: `mps-arena` writes
+  `body_slots_offset` (`OFF_BODY_SLOTS = 152`, width `u64`) in the frame-bearing
+  header, so `FRAME_HEADER_BYTES` is 160 (it was 152: a header that carries the
+  frame words carries this too). `Arena::body_slots()` reads it and is inert (0)
+  wherever the header is too small to hold it, exactly like the frame and joint
+  words; `mps-core`'s `MPS_CORE_HEADER_SIZE` stays 160 and now *is* the value the
+  header publishes, and `mps-cosmos` publishes nothing (a cosmos host keeps the
+  legacy `base = 128`). `mps-unsafe` gained the `HEADER_BODY_SLOTS_OFFSET` row
+  (152/8) and `FRAME_HEADER_BYTES = 160`; `SharedArena.java` reads the published
+  base in `bodySlotsOffset()` (falling back to the renamed
+  `LEGACY_HEADER_BYTES` for a legacy-header arena, a mapping too short to hold
+  the word, or a published 0) and `bodySlot(i)` uses it; both READMEs now show
+  `a.get(ValueLayout.JAVA_LONG, 152)` instead of the literal 128. The hazard this
+  removes: every host derived the base from a hardcoded 128, so a core arena read
+  each body slot 32 bytes early with no error at all.
+  Tests: the field exists only on a frame-bearing header while offset 152 of a
+  128-byte-header arena is still body slot 0's `pos_z`; a core arena publishes
+  160 and its first body slot is read back through the published base only; the
+  `mps-unsafe` table row matches `OFF_BODY_SLOTS` and `FRAME_HEADER_BYTES`.
+  Metrics: `TEST_COUNT` 2 249 -> 2 252 (three new tests); `metrics.rs` is
+  untouched, so `dump-metrics` still has to run before the commit and
+  `guards::verify_metrics_sync` fails until it does.

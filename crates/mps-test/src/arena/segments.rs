@@ -12,7 +12,7 @@ mod tests {
     use mps_arena::header::{
         FORCE_REPORT_SLOT_SIZE, FORCE_REPORT_SLOTS, FORCE_SUMMARY_SIZE, INTEGRATION_PARAMS_SIZE,
         OFF_CMD_RING, OFF_CMD_SLOT_STRIDE, OFF_COLLIDER_SLOTS, OFF_EVENT_RING, OFF_FLAGS,
-        OFF_FORCE_REPORT, OFF_FORCE_SUMMARY, OFF_INTEGRATION_PARAMS,
+        OFF_FORCE_REPORT, OFF_FORCE_SUMMARY, OFF_INTEGRATION_PARAMS, OFF_JOINT_SLOTS,
     };
     use mps_arena::{Arena, ArenaSpec, LayoutSpec};
 
@@ -20,8 +20,8 @@ mod tests {
     fn spec() -> ArenaSpec {
         ArenaSpec {
             magic: 0x4D50535F4152454E,
-            version: 3,
-            header_size: 128,
+            version: 4,
+            header_size: 160,
             body_slot_stride: 96,
             collider_slot_stride: 80,
             cmd_slot_stride: 64,
@@ -30,6 +30,8 @@ mod tests {
             max_colliders: 100_000_000,
             max_events: 100_000_000,
             max_commands: 100_000_000,
+            max_joints: 16_384,
+            joint_slot_stride: 128,
             segment_bytes: 1024 * 1024 * 1024,
             max_segments: 1024,
             max_total_bytes: 1024 * 1024 * 1024 * 1024,
@@ -49,12 +51,18 @@ mod tests {
     /// event ring and — because the three fixed force-law regions follow the
     /// collider side — no force report, integration params or force summary.
     /// This is the shape `mps-cosmos` publishes.
+    ///
+    /// The joint region is switched off the same way (`max_joints` and
+    /// `joint_slot_stride` both 0), which is what a 128-byte-header flavour is
+    /// limited to anyway.
     fn minimal_spec() -> ArenaSpec {
         let mut spec = spec();
         spec.max_colliders = 0;
         spec.collider_slot_stride = 0;
         spec.max_events = 0;
         spec.event_slot_stride = 0;
+        spec.max_joints = 0;
+        spec.joint_slot_stride = 0;
         spec
     }
 
@@ -314,6 +322,7 @@ mod tests {
                 + INTEGRATION_PARAMS_SIZE
                 + FORCE_SUMMARY_SIZE
                 + ring
+                + spec().max_joints as usize * spec().joint_slot_stride as usize
         );
     }
 
@@ -405,13 +414,16 @@ mod tests {
 
         // The three fixed force-law regions sit between the handle map and the
         // command ring: 1 024 + 40 + 64 = 1 128 bytes in total. Switching them
-        // off (`minimal_spec`, the collider-less flavour) removes exactly that
+        // off (a collider-less flavour, same joint region) removes exactly that
         // and pulls the command ring back by it.
         let force_bytes = FORCE_REPORT_SLOTS * FORCE_REPORT_SLOT_SIZE
             + INTEGRATION_PARAMS_SIZE
             + FORCE_SUMMARY_SIZE;
         assert_eq!(force_bytes, 1128, "the force-law diagnostics are 1 128 B");
-        let without_force = LayoutSpec::new(minimal_spec(), 8, 0, 0, 8);
+        let mut no_colliders = spec();
+        no_colliders.max_colliders = 0;
+        no_colliders.collider_slot_stride = 0;
+        let without_force = LayoutSpec::new(no_colliders, 8, 0, 0, 8);
         assert_eq!(base.force_report_offset, without_force.cmd_ring_offset);
         assert_eq!(
             base.integration_params_offset,
@@ -432,11 +444,11 @@ mod tests {
         );
     }
 
-    /// `mps-core` asks for **every** region, so making the optional ones
-    /// skippable must not have moved a single byte of its layout: the offsets and
-    /// the total below are exactly the ones it published before (the
-    /// `rapier::shared_arena` mirror pins the same numbers from the other side,
-    /// through the arena that crate really allocates).
+    /// `mps-core` asks for **every** region, so the offsets and the total below
+    /// are exactly the ones it publishes: the numbers a host reads. They moved
+    /// with the frame-bearing header (+32 bytes) and grew by the joint region
+    /// (16 384 × 128 = 2 097 152 bytes) — the joint region is last, so nothing
+    /// before it moved by more than the header did.
     #[test]
     fn the_core_layout_is_byte_identical_to_the_all_regions_layout() {
         let (bodies, colliders, events, commands) = (16u32, 32u32, 64u32, 128u32);
@@ -448,16 +460,17 @@ mod tests {
         let force_report = FORCE_REPORT_SLOTS * FORCE_REPORT_SLOT_SIZE;
         let ring = commands as usize * spec().cmd_slot_stride as usize;
         let event_ring = events as usize * spec().event_slot_stride as usize;
+        let joints = spec().max_joints as usize * spec().joint_slot_stride as usize;
 
-        assert_eq!(layout.body_slots_offset, 128);
-        assert_eq!(layout.collider_slots_offset, 128 + body_slots);
+        assert_eq!(layout.body_slots_offset, 160);
+        assert_eq!(layout.collider_slots_offset, 160 + body_slots);
         assert_eq!(
             layout.body_handle_map_offset,
-            128 + body_slots + colliders_size
+            160 + body_slots + colliders_size
         );
         assert_eq!(
             layout.force_report_offset,
-            128 + body_slots + colliders_size + handle_map
+            160 + body_slots + colliders_size + handle_map
         );
         assert_eq!(
             layout.integration_params_offset,
@@ -472,26 +485,36 @@ mod tests {
             layout.force_summary_offset + FORCE_SUMMARY_SIZE
         );
         assert_eq!(layout.event_ring_offset, layout.cmd_ring_offset + ring);
-        assert_eq!(layout.event_ring_offset + event_ring, layout.total);
+        assert_eq!(
+            layout.joint_slots_offset,
+            layout.event_ring_offset + event_ring
+        );
+        assert_eq!(layout.joint_slots_offset + joints, layout.total);
 
         // The published numbers for 16 bodies / 32 colliders / 64 events / 128
-        // commands, unchanged: 17 768 bytes, the ring at 5 480.
-        assert_eq!(layout.cmd_ring_offset, 5480);
-        assert_eq!(layout.event_ring_offset, 13_672);
-        assert_eq!(layout.total, 17_768);
+        // commands: 2 114 952 bytes in total, the command ring at 5 512 and the
+        // event ring at 13 704 (the +32 of the frame-bearing header), the joint
+        // region at 17 800.
+        assert_eq!(layout.cmd_ring_offset, 5512);
+        assert_eq!(layout.event_ring_offset, 13_704);
+        assert_eq!(layout.joint_slots_offset, 17_800);
+        assert_eq!(layout.total, 2_114_952);
 
         let arena =
             Arena::new(spec(), bodies, colliders, events, commands).expect("arena creation failed");
-        assert_eq!(arena.size(), 17_768);
-        assert_eq!(arena.header_u64(OFF_CMD_RING) as usize, 5480);
-        assert_eq!(arena.header_u64(OFF_EVENT_RING) as usize, 13_672);
+        assert_eq!(arena.size(), 2_114_952);
+        assert_eq!(arena.header_u64(OFF_CMD_RING) as usize, 5512);
+        assert_eq!(arena.header_u64(OFF_EVENT_RING) as usize, 13_704);
         assert_eq!(
             arena.header_u64(OFF_COLLIDER_SLOTS) as usize,
-            128 + body_slots
+            160 + body_slots
         );
-        assert_eq!(arena.header_u64(OFF_FORCE_REPORT) as usize, 4352);
-        assert_eq!(arena.header_u64(OFF_INTEGRATION_PARAMS) as usize, 5376);
-        assert_eq!(arena.header_u64(OFF_FORCE_SUMMARY) as usize, 5416);
+        assert_eq!(arena.header_u64(OFF_FORCE_REPORT) as usize, 4384);
+        assert_eq!(arena.header_u64(OFF_INTEGRATION_PARAMS) as usize, 5408);
+        assert_eq!(arena.header_u64(OFF_FORCE_SUMMARY) as usize, 5448);
+        assert_eq!(arena.header_u64(OFF_JOINT_SLOTS) as usize, 17_800);
+        assert_eq!(arena.joint_slot_stride(), 128);
+        assert_eq!(arena.max_joints(), 16_384);
     }
 
     /// The three required regions (header, body slots, command ring) stay
@@ -546,6 +569,14 @@ mod tests {
             } else {
                 assert_eq!(layout.event_ring_offset, 0);
             }
+            // The joint region is the last one: it starts exactly where the
+            // event ring (or the command ring, without one) ended.
+            if layout.joint_slots_size > 0 {
+                assert_eq!(layout.joint_slots_offset, cursor);
+                cursor += layout.joint_slots_size;
+            } else {
+                assert_eq!(layout.joint_slots_offset, 0);
+            }
             assert_eq!(cursor, layout.total, "every byte belongs to a region");
 
             // The plan and the allocation agree with that arithmetic.
@@ -562,5 +593,121 @@ mod tests {
                 .expect("arena creation failed");
             assert_eq!(arena.size(), layout.total);
         }
+    }
+
+    // -----------------------------------------------------------------------
+    // Joint region: last in the layout, optional, sized `count * stride`
+    // -----------------------------------------------------------------------
+
+    /// The joint region sits **after the event ring**, so switching it on moves
+    /// no offset a host already reads, and switching it off (capacity 0, stride
+    /// 0 — the shape a 128-byte-header flavour is limited to) reserves no bytes
+    /// and publishes offset 0.
+    #[test]
+    fn the_joint_region_is_last_and_optional() {
+        let with_joints = LayoutSpec::new(spec(), 8, 4, 16, 8);
+        let mut no_joints_spec = spec();
+        no_joints_spec.max_joints = 0;
+        no_joints_spec.joint_slot_stride = 0;
+        let without_joints = LayoutSpec::new(no_joints_spec, 8, 4, 16, 8);
+
+        // Absent: offset 0, no bytes, nothing before it moved.
+        assert_eq!(without_joints.joint_slots_offset, 0);
+        assert_eq!(without_joints.joint_slots_size, 0);
+        assert_eq!(
+            without_joints.total,
+            with_joints.total - with_joints.joint_slots_size,
+            "an absent joint region contributes no bytes"
+        );
+
+        // Present: it starts exactly where the event ring ends — every region
+        // before it keeps its offset.
+        assert_eq!(
+            with_joints.joint_slots_offset,
+            with_joints.event_ring_offset + with_joints.event_ring_size,
+            "the joint region is laid out last, after the event ring"
+        );
+        assert_eq!(
+            with_joints.joint_slots_offset + with_joints.joint_slots_size,
+            with_joints.total
+        );
+        for (present, absent) in [
+            (
+                with_joints.body_slots_offset,
+                without_joints.body_slots_offset,
+            ),
+            (
+                with_joints.collider_slots_offset,
+                without_joints.collider_slots_offset,
+            ),
+            (
+                with_joints.body_handle_map_offset,
+                without_joints.body_handle_map_offset,
+            ),
+            (
+                with_joints.force_report_offset,
+                without_joints.force_report_offset,
+            ),
+            (with_joints.cmd_ring_offset, without_joints.cmd_ring_offset),
+            (
+                with_joints.event_ring_offset,
+                without_joints.event_ring_offset,
+            ),
+        ] {
+            assert_eq!(present, absent, "an earlier region moved");
+        }
+
+        // The arena publishes the same words the layout computed.
+        let arena = Arena::new(spec(), 8, 4, 16, 8).expect("arena creation failed");
+        assert_eq!(
+            arena.header_u64(OFF_JOINT_SLOTS) as usize,
+            with_joints.joint_slots_offset
+        );
+        assert_eq!(arena.joint_slot_stride(), 128);
+        let bare = Arena::new(no_joints_spec, 8, 4, 16, 8).expect("arena creation failed");
+        assert_eq!(bare.header_u64(OFF_JOINT_SLOTS), 0);
+        assert_eq!(bare.joint_slot_stride(), 0);
+        assert_eq!(bare.size(), without_joints.total);
+    }
+
+    /// A populated joint region adds exactly `count * stride` bytes — no
+    /// rounding, no hidden header, and the stride the header publishes is the
+    /// one the region is cut on.
+    #[test]
+    fn a_populated_joint_region_adds_exactly_count_times_stride() {
+        let mut small_spec = spec();
+        small_spec.max_joints = 5;
+        let five = LayoutSpec::new(small_spec, 8, 4, 16, 8);
+        small_spec.max_joints = 11;
+        let eleven = LayoutSpec::new(small_spec, 8, 4, 16, 8);
+
+        let stride = spec().joint_slot_stride as usize;
+        assert_eq!(stride, 128, "one joint record is 128 bytes");
+        assert_eq!(five.joint_slots_size, 5 * stride);
+        assert_eq!(eleven.joint_slots_size, 11 * stride);
+        assert_eq!(
+            eleven.total,
+            five.total + 6 * stride,
+            "six more records add exactly six strides"
+        );
+        assert_eq!(
+            eleven.joint_slots_offset, five.joint_slots_offset,
+            "the region start does not depend on its own capacity"
+        );
+
+        // The plan cuts the region on the record stride, never inside a record.
+        let plan = Arena::segment_plan_with(&small_spec, 8, 4, 16, 8, 4096, 4096)
+            .expect("a joint-publishing arena must stay plannable");
+        let mut cursor = 0u64;
+        for descriptor in &plan {
+            assert_eq!(descriptor.logical_start, cursor);
+            cursor += descriptor.size;
+        }
+        assert_eq!(cursor as usize, eleven.total);
+
+        let arena = Arena::new(small_spec, 8, 4, 16, 8).expect("arena creation failed");
+        assert_eq!(arena.size(), eleven.total);
+        assert_eq!(arena.max_joints(), 11);
+        assert_eq!(arena.joint_slot_stride() as usize, stride);
     }
 }

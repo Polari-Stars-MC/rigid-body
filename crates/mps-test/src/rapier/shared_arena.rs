@@ -17,6 +17,25 @@ mod tests {
     const OFF_EVENT_RING: usize = 104;
     const OFF_COLLIDER_SLOTS: usize = 112;
     const OFF_CMD_REJECTED: usize = 124;
+    // The frame-bearing header (v4): a counter for the whole slot set, plus the
+    // three words that describe the joint region.
+    const OFF_FRAME_GENERATION: usize = 128;
+    const OFF_JOINT_COUNT: usize = 136;
+    const OFF_JOINT_SLOT_STRIDE: usize = 140;
+    const OFF_JOINT_SLOTS: usize = 144;
+    /// The published body-slot base (v4): the byte offset of the first body slot.
+    const OFF_BODY_SLOTS: usize = 152;
+    /// Joint-record field offsets (128-byte record, see the module docs).
+    const OFF_JOINT_RECORD_GENERATION: usize = 0;
+    const OFF_JOINT_RECORD_HANDLE: usize = 8;
+    const OFF_JOINT_RECORD_KIND: usize = 16;
+    const OFF_JOINT_RECORD_FLAGS: usize = 20;
+    const OFF_JOINT_RECORD_BODY1: usize = 24;
+    const OFF_JOINT_RECORD_BODY2: usize = 32;
+    const OFF_JOINT_RECORD_ANCHOR1: usize = 40;
+    const OFF_JOINT_RECORD_ANCHOR2: usize = 64;
+    const OFF_JOINT_RECORD_IMPULSE: usize = 88;
+    const OFF_JOINT_RECORD_DOF_COUNT: usize = 112;
 
     #[test]
     fn arena_create_and_drop() {
@@ -30,13 +49,19 @@ mod tests {
             + INTEGRATION_PARAMS_SIZE
             + FORCE_SUMMARY_SIZE
             + 128 * MPS_CORE_CMD_SLOT_STRIDE as usize
-            + 64 * EVENT_SLOT_STRIDE as usize;
+            + 64 * EVENT_SLOT_STRIDE as usize
+            + MPS_CORE_MAX_JOINTS as usize * MPS_CORE_JOINT_SLOT_STRIDE as usize;
         assert_eq!(
             arena.size(),
             expected_size,
             "expected {} got {}",
             expected_size,
             arena.size()
+        );
+        assert_eq!(
+            arena.size(),
+            2_114_952,
+            "the published size for 16/32/64/128: 160-byte header + the joint region"
         );
 
         // Check header magic
@@ -45,9 +70,10 @@ mod tests {
 
         let version = arena.header_u32(8);
         assert_eq!(version, ARENA_VERSION);
+        assert_eq!(version, 4, "the layout version a host must check");
 
         // Region offsets are written into the header, strictly ordered, and
-        // all body data starts only after the 128-byte header.
+        // all body data starts only after the 160-byte header.
         let handle_map = arena.header_u64(OFF_BODY_HANDLE_MAP) as usize;
         let force_report = arena.header_u64(OFF_FORCE_REPORT) as usize;
         let integration = arena.header_u64(OFF_INTEGRATION_PARAMS) as usize;
@@ -55,6 +81,7 @@ mod tests {
         let cmd_ring = arena.header_u64(OFF_CMD_RING) as usize;
         let event_ring = arena.header_u64(OFF_EVENT_RING) as usize;
         let collider_slots = arena.header_u64(OFF_COLLIDER_SLOTS) as usize;
+        let joint_slots = arena.header_u64(OFF_JOINT_SLOTS) as usize;
 
         assert_eq!(
             collider_slots,
@@ -67,7 +94,24 @@ mod tests {
         assert_eq!(integration + INTEGRATION_PARAMS_SIZE, summary);
         assert_eq!(summary + FORCE_SUMMARY_SIZE, cmd_ring);
         assert!(cmd_ring < event_ring);
-        assert_eq!(event_ring + 64 * EVENT_SLOT_STRIDE as usize, arena.size());
+        assert_eq!(
+            event_ring + 64 * EVENT_SLOT_STRIDE as usize,
+            joint_slots,
+            "the joint region is the last one, right after the event ring"
+        );
+        assert_eq!(
+            joint_slots + MPS_CORE_MAX_JOINTS as usize * MPS_CORE_JOINT_SLOT_STRIDE as usize,
+            arena.size()
+        );
+        // The header publishes the joint geometry a host indexes with.
+        assert_eq!(
+            arena.header_u32(OFF_JOINT_SLOT_STRIDE) as usize,
+            MPS_CORE_JOINT_SLOT_STRIDE as usize
+        );
+        assert_eq!(arena.header_u32(OFF_JOINT_COUNT), 0, "no step yet");
+        assert_eq!(arena.frame_generation(), 0, "no frame yet");
+        // The frame-bearing words are inside the published header.
+        assert_eq!(MPS_CORE_HEADER_SIZE - OFF_JOINT_SLOTS, 16);
     }
 
     #[test]
@@ -94,6 +138,62 @@ mod tests {
 
             let pos_x = (slot.add(8) as *const f64).read_unaligned();
             assert!((pos_x - 1.0).abs() < 1e-10);
+        }
+    }
+
+    /// The body-slot base is a published header field, so a host reads it
+    /// instead of hardcoding a header size — and the first body slot really
+    /// starts there.
+    ///
+    /// This is the `mps-core` half of the 128 -> 160 header hazard: a host that
+    /// kept `base = 128` would read the joint words as slot 0 and every body 32
+    /// bytes early. The slot is therefore located **only** through the published
+    /// base here, with no header size anywhere in the arithmetic.
+    #[test]
+    fn the_published_body_slot_base_locates_the_first_body_slot() {
+        let arena = SharedPhysicsArena::new(8, 0, 0, 8).expect("arena creation failed");
+
+        // Offset 152 reads 160: the base is the byte right after the header
+        // record, and it is the number `mps-core` publishes as its header size.
+        assert_eq!(arena.header_u64(OFF_BODY_SLOTS), 160);
+        assert_eq!(
+            arena.header_u64(OFF_BODY_SLOTS) as usize,
+            MPS_CORE_HEADER_SIZE
+        );
+        assert_eq!(
+            arena.body_slots(),
+            arena.header_u64(OFF_BODY_SLOTS),
+            "the accessor reports the published word",
+        );
+
+        arena.flush_body(0, 1.5, -2.5, 3.5, 0.25, -0.5, 0.75, 1.0, -1.0, 2.0, 0, 0, 7);
+
+        let base = arena.header_u64(OFF_BODY_SLOTS) as usize;
+        let stride = MPS_CORE_BODY_SLOT_STRIDE as usize;
+        assert_eq!(base, MPS_CORE_HEADER_SIZE);
+        assert_eq!(stride, 96, "the published body-slot stride");
+
+        // SAFETY: the base and the stride came out of the header, slot 0 is
+        // inside the 8-body capacity, and every read is an unaligned read of a
+        // word the flush above wrote.
+        unsafe {
+            let slot = arena.as_ptr().add(base);
+            let generation = (slot as *const u64).read_unaligned();
+            assert!(generation > 0, "slot 0 holds the body the flush wrote");
+            assert_eq!(generation % 2, 0, "a flushed slot is stable");
+            assert_eq!((slot.add(8) as *const f64).read_unaligned(), 1.5);
+            assert_eq!((slot.add(16) as *const f64).read_unaligned(), -2.5);
+            assert_eq!((slot.add(24) as *const f64).read_unaligned(), 3.5);
+            assert_eq!((slot.add(88) as *const u64).read_unaligned(), 7);
+
+            // The next slot starts at base + stride, so the base is where the
+            // array begins and not one slot into it.
+            let second = arena.as_ptr().add(base + stride);
+            assert_eq!(
+                (second as *const u64).read_unaligned(),
+                0,
+                "the second body slot was not written",
+            );
         }
     }
 
@@ -1201,13 +1301,15 @@ mod tests {
     fn arena_segment_cuts_never_split_an_access_unit() {
         let segment_bytes = 4096u64;
         let (bodies, colliders, events, commands) = (1000u32, 8u32, 4u32, 32u32);
+        // The joint region is 2 MiB of 128-byte records, i.e. 512 more 4 KiB
+        // segments on its own: the cap has to allow for it.
         let plan = SharedPhysicsArena::segment_plan_with(
             bodies,
             colliders,
             events,
             commands,
             segment_bytes,
-            64,
+            4096,
         )
         .expect("plan");
 
@@ -1221,7 +1323,8 @@ mod tests {
             + INTEGRATION_PARAMS_SIZE as u64
             + FORCE_SUMMARY_SIZE as u64
             + commands as u64 * MPS_CORE_CMD_SLOT_STRIDE as u64
-            + events as u64 * EVENT_SLOT_STRIDE as u64;
+            + events as u64 * EVENT_SLOT_STRIDE as u64
+            + MPS_CORE_MAX_JOINTS as u64 * MPS_CORE_JOINT_SLOT_STRIDE as u64;
 
         let mut cursor = 0u64;
         let mut bodies_seen = 0u32;
@@ -1341,5 +1444,185 @@ mod tests {
         assert_eq!(arena.segment_size(1), 0);
         assert_eq!(arena.segment_body_base(1), u32::MAX);
         assert_eq!(arena.segment_body_capacity(1), 0);
+    }
+
+    // -----------------------------------------------------------------------
+    // Joint publication and the frame window, end to end through world_step
+    // -----------------------------------------------------------------------
+
+    /// Two bodies joined by a revolute joint publish **one** joint record, and
+    /// every field of it is what the joint set itself says: handle, kind, both
+    /// body handles, both local anchors and the number of free degrees of
+    /// freedom.
+    #[test]
+    fn world_step_publishes_a_revolute_joint() {
+        use mps_core::rapier::joints::{
+            joint_builder_create, joint_builder_set_local_anchor1, joint_builder_set_local_anchor2,
+            world_insert_impulse_joint,
+        };
+
+        let world = world_create(Vec3::default());
+        assert!(!world.is_null());
+        let mut addr = 0u64;
+        let mut size = 0u64;
+        assert_eq!(
+            world_create_shared_arena(world, 8, 8, 32, 32, &mut addr, &mut size),
+            Bool::TRUE
+        );
+        let arena = ArenaView {
+            ptr: addr as *mut u8,
+        };
+
+        let body1 = insert_dynamic_body_at(world, 0.0, 0.0, 0.0);
+        let body2 = insert_dynamic_body_at(world, 1.0, 0.0, 0.0);
+        assert_ne!(body1, 0);
+        assert_ne!(body2, 0);
+
+        // JointTypeDesc::Revolute = 1, about +z.
+        let builder = joint_builder_create(
+            1,
+            Vec3 {
+                x: 0.0,
+                y: 0.0,
+                z: 1.0,
+            },
+            0.0,
+            0.0,
+        );
+        assert!(!builder.is_null());
+        joint_builder_set_local_anchor1(
+            builder,
+            Vec3 {
+                x: 0.5,
+                y: 0.0,
+                z: 0.0,
+            },
+        );
+        joint_builder_set_local_anchor2(
+            builder,
+            Vec3 {
+                x: -0.5,
+                y: 0.0,
+                z: 0.0,
+            },
+        );
+        let joint = world_insert_impulse_joint(world, body1, body2, builder, Bool::TRUE);
+        assert_ne!(joint, 0, "the joint must exist before it can be published");
+
+        world_step(world, 1.0 / 60.0);
+
+        assert_eq!(arena.u32_at(OFF_JOINT_COUNT), 1, "one joint, one record");
+        let record = arena.u64_at(OFF_JOINT_SLOTS) as usize;
+        assert!(record > 0, "the joint region offset is published");
+        assert_eq!(
+            arena.u32_at(OFF_JOINT_SLOT_STRIDE) as usize,
+            MPS_CORE_JOINT_SLOT_STRIDE as usize
+        );
+
+        let generation = arena.u64_at(record + OFF_JOINT_RECORD_GENERATION);
+        assert!(
+            generation > 0 && generation & 1 == 0,
+            "record generation {generation} is not a stable seqlock value"
+        );
+        assert_eq!(
+            arena.u64_at(record + OFF_JOINT_RECORD_HANDLE),
+            joint,
+            "the record carries the joint handle the insert returned"
+        );
+        assert_eq!(
+            arena.u32_at(record + OFF_JOINT_RECORD_KIND),
+            1,
+            "a revolute joint publishes kind 1"
+        );
+        assert_eq!(
+            arena.u32_at(record + OFF_JOINT_RECORD_FLAGS) & 1,
+            1,
+            "the joint is enabled"
+        );
+        assert_eq!(arena.u64_at(record + OFF_JOINT_RECORD_BODY1), body1);
+        assert_eq!(arena.u64_at(record + OFF_JOINT_RECORD_BODY2), body2);
+        assert!(
+            (arena.f64_at(record + OFF_JOINT_RECORD_ANCHOR1) - 0.5).abs() < 1e-9,
+            "anchor1.x = {}",
+            arena.f64_at(record + OFF_JOINT_RECORD_ANCHOR1)
+        );
+        assert!((arena.f64_at(record + OFF_JOINT_RECORD_ANCHOR1 + 8)).abs() < 1e-9);
+        assert!(
+            (arena.f64_at(record + OFF_JOINT_RECORD_ANCHOR2) + 0.5).abs() < 1e-9,
+            "anchor2.x = {}",
+            arena.f64_at(record + OFF_JOINT_RECORD_ANCHOR2)
+        );
+        assert_eq!(
+            arena.u32_at(record + OFF_JOINT_RECORD_DOF_COUNT),
+            1,
+            "a revolute joint leaves exactly one rotation free"
+        );
+        // The impulse field holds the linear-axis components the solver wrote
+        // back; it is solver state, so only its shape is asserted here.
+        assert!(
+            arena.f64_at(record + OFF_JOINT_RECORD_IMPULSE).is_finite()
+                && arena
+                    .f64_at(record + OFF_JOINT_RECORD_IMPULSE + 8)
+                    .is_finite()
+                && arena
+                    .f64_at(record + OFF_JOINT_RECORD_IMPULSE + 16)
+                    .is_finite(),
+            "the published impulse must be a finite 3-vector"
+        );
+        // The reserved tail is zero, whatever the solver did this step.
+        for offset in 116..128 {
+            assert_eq!(
+                unsafe { (arena.ptr.add(record + offset) as *const u8).read() },
+                0,
+                "reserved byte {offset} of the joint record is not zero"
+            );
+        }
+
+        world_destroy_shared_arena(world);
+        world_destroy(world);
+    }
+
+    /// One `world_step` publishes exactly one frame: the counter is even after
+    /// the step, strictly increasing across steps, and it never stays odd (an
+    /// odd value would mean a frame was left open).
+    #[test]
+    fn world_step_publishes_one_frame_per_step() {
+        let world = world_create(Vec3::default());
+        assert!(!world.is_null());
+        let mut addr = 0u64;
+        let mut size = 0u64;
+        assert_eq!(
+            world_create_shared_arena(world, 8, 8, 32, 32, &mut addr, &mut size),
+            Bool::TRUE
+        );
+        let arena = ArenaView {
+            ptr: addr as *mut u8,
+        };
+        assert_eq!(arena.u64_at(OFF_FRAME_GENERATION), 0, "nothing stepped yet");
+        insert_dynamic_body_at(world, 0.0, 5.0, 0.0);
+
+        let mut previous = 0u64;
+        for step in 1..=3 {
+            world_step(world, 1.0 / 60.0);
+            let generation = arena.u64_at(OFF_FRAME_GENERATION);
+            assert_eq!(
+                generation % 2,
+                0,
+                "step {step} left the frame counter odd ({generation})"
+            );
+            assert!(
+                generation > previous,
+                "step {step}: the counter must strictly increase"
+            );
+            assert_eq!(
+                generation,
+                previous + 2,
+                "step {step}: one begin/end pair is one frame"
+            );
+            previous = generation;
+        }
+
+        world_destroy_shared_arena(world);
+        world_destroy(world);
     }
 }

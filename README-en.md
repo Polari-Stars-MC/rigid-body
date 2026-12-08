@@ -52,7 +52,7 @@ The numbers come from `cargo run -p xtask -- dump-metrics` (output: `crates/mps-
 | Metric | Value |
 | --- | --- |
 | Workspace crates | 18 |
-| Tests (`mps-test`, mirroring every crate) | 2240 |
+| Tests (`mps-test`, mirroring every crate) | 2253 |
 | `mps-formula` submodules (disciplines + scientists) / public functions | 147 / 939 |
 | `mps-core` C exports (`pub extern "C"`) | 1120 |
 | `mps-cosmos` C exports (`cosmos_*`) | 131 |
@@ -165,7 +165,7 @@ long size = outSize.get(ValueLayout.JAVA_LONG, 0);
 
 // Read region offsets from the header (never recompute them from capacities):
 //   12 flags, 44 cmd_write, 48 body_slot_stride, 56 cmd_slot_stride,
-//   96 cmd_ring_offset, 124 cmd_rejected, 128 onward is body_slots
+//   96 cmd_ring_offset, 124 cmd_rejected, 152 body_slots base
 MemorySegment a = MemorySegment.ofAddress(addr).reinterpret(size);
 a.set(ValueLayout.JAVA_INT, 12, 3 << 16);              // handshake: protocol v3
 
@@ -186,7 +186,7 @@ int rejected = a.get(ValueLayout.JAVA_INT, 124);        // cumulative rejects; d
 State is published through a generation seqlock (even = stable); position sits at `+8/+16/+24` inside the slot:
 
 ```java
-long base = 128 + (long) bodyIndex * a.get(ValueLayout.JAVA_INT, 48);
+long base = a.get(ValueLayout.JAVA_LONG, 152) + (long) bodyIndex * a.get(ValueLayout.JAVA_INT, 48);
 long g1, g2;
 double x, y, z;
 do {
@@ -197,6 +197,8 @@ do {
     g2 = a.get(ValueLayout.JAVA_LONG, base);
 } while (g1 != g2 || (g1 & 1) != 0);
 ```
+
+The body-slot base is published at offset `152` (`u64`, `160` for `mps-core`) so a host never hardcodes a header size — a legacy 128-byte-header arena (the cosmos one) publishes no such word, and for it the field is absent and the base is `128`.
 
 Command numbers: `0` AddForce, `2` SetVelocity, `3` SetPose (position + unit quaternion), `4` ApplyImpulse, `6` WakeUp, `12` AddForceAtPoint, `15` ApplyImpulseAtPoint. The numbering and layout are identical in the `mps-core` and `mps-cosmos` arenas, and a `mps-test` guard keeps them that way.
 

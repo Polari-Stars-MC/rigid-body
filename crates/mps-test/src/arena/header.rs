@@ -9,12 +9,14 @@
 #[cfg(test)]
 mod tests {
     use mps_arena::header::{
-        CMD_HOST_PROTOCOL_SHIFT, CMD_PROTOCOL_VERSION, FORCE_SUMMARY_SIZE, INTEGRATION_PARAMS_SIZE,
-        OFF_BODY_COUNT, OFF_BODY_HANDLE_MAP, OFF_BODY_SLOT_STRIDE, OFF_CMD_REJECTED, OFF_CMD_RING,
-        OFF_CMD_SLOT_STRIDE, OFF_CMD_WRITE, OFF_COLLIDER_SLOT_STRIDE, OFF_COLLIDER_SLOTS,
-        OFF_EVENT_COUNT, OFF_EVENT_RING, OFF_EVENT_SLOT_STRIDE, OFF_FLAGS, OFF_FORCE_LAW_COUNT,
-        OFF_FORCE_REPORT, OFF_FORCE_SUMMARY, OFF_INTEGRATION_PARAMS, OFF_MAGIC, OFF_MAX_BODIES,
-        OFF_MAX_COLLIDERS, OFF_MAX_COMMANDS, OFF_MAX_EVENTS, OFF_VERSION,
+        CMD_HOST_PROTOCOL_SHIFT, CMD_PROTOCOL_VERSION, FORCE_SUMMARY_SIZE, FRAME_HEADER_BYTES,
+        INTEGRATION_PARAMS_SIZE, JOINT_SLOT_BYTES, OFF_BODY_COUNT, OFF_BODY_HANDLE_MAP,
+        OFF_BODY_SLOT_STRIDE, OFF_BODY_SLOTS, OFF_CMD_REJECTED, OFF_CMD_RING, OFF_CMD_SLOT_STRIDE,
+        OFF_CMD_WRITE, OFF_COLLIDER_SLOT_STRIDE, OFF_COLLIDER_SLOTS, OFF_EVENT_COUNT,
+        OFF_EVENT_RING, OFF_EVENT_SLOT_STRIDE, OFF_FLAGS, OFF_FORCE_LAW_COUNT, OFF_FORCE_REPORT,
+        OFF_FORCE_SUMMARY, OFF_FRAME_GENERATION, OFF_INTEGRATION_PARAMS, OFF_JOINT_COUNT,
+        OFF_JOINT_SLOT_STRIDE, OFF_JOINT_SLOTS, OFF_MAGIC, OFF_MAX_BODIES, OFF_MAX_COLLIDERS,
+        OFF_MAX_COMMANDS, OFF_MAX_EVENTS, OFF_VERSION, REGION_HEADER_BYTES,
     };
     use mps_arena::{Arena, ArenaSpec, LayoutSpec};
 
@@ -22,8 +24,8 @@ mod tests {
     fn spec() -> ArenaSpec {
         ArenaSpec {
             magic: 0x4D50535F4152454E,
-            version: 3,
-            header_size: 128,
+            version: 4,
+            header_size: 160,
             body_slot_stride: 96,
             collider_slot_stride: 80,
             cmd_slot_stride: 64,
@@ -32,6 +34,8 @@ mod tests {
             max_colliders: 100_000_000,
             max_events: 100_000_000,
             max_commands: 100_000_000,
+            max_joints: 16_384,
+            joint_slot_stride: 128,
             segment_bytes: 1024 * 1024 * 1024,
             max_segments: 1024,
             max_total_bytes: 1024 * 1024 * 1024 * 1024,
@@ -66,7 +70,17 @@ mod tests {
         assert_eq!(OFF_COLLIDER_SLOTS, 112);
         assert_eq!(OFF_FORCE_LAW_COUNT, 120);
         assert_eq!(OFF_CMD_REJECTED, 124);
-        assert_eq!(spec().header_size as usize, 128);
+        // The frame-bearing words, and the two header widths they define.
+        assert_eq!(REGION_HEADER_BYTES, 128);
+        assert_eq!(OFF_FRAME_GENERATION, 128);
+        assert_eq!(OFF_JOINT_COUNT, 136);
+        assert_eq!(OFF_JOINT_SLOT_STRIDE, 140);
+        assert_eq!(OFF_JOINT_SLOTS, 144);
+        assert_eq!(OFF_BODY_SLOTS, 152);
+        assert_eq!(FRAME_HEADER_BYTES, 160);
+        assert_eq!(JOINT_SLOT_BYTES, 128);
+        assert_eq!(spec().header_size as usize, 160);
+        assert_eq!(spec().version, 4);
         assert_eq!(CMD_PROTOCOL_VERSION, 3);
         assert_eq!(CMD_HOST_PROTOCOL_SHIFT, 16);
         assert_eq!(INTEGRATION_PARAMS_SIZE, 40);
@@ -140,6 +154,10 @@ mod tests {
             arena.header_u64(OFF_COLLIDER_SLOTS) as usize,
             layout.collider_slots_offset
         );
+        assert_eq!(
+            arena.header_u64(OFF_JOINT_SLOTS) as usize,
+            layout.joint_slots_offset
+        );
 
         // The documented region order, and the total size the host maps.
         assert_eq!(layout.body_slots_offset, spec().header_size as usize);
@@ -158,6 +176,11 @@ mod tests {
         assert!(layout.cmd_ring_offset < layout.event_ring_offset);
         assert_eq!(
             layout.event_ring_offset + max_events as usize * spec().event_slot_stride as usize,
+            layout.joint_slots_offset,
+            "the joint region is laid out last, right after the event ring"
+        );
+        assert_eq!(
+            layout.joint_slots_offset + spec().max_joints as usize * JOINT_SLOT_BYTES,
             arena.size()
         );
         assert!(!arena.as_ptr().is_null());
@@ -233,5 +256,184 @@ mod tests {
             Arena::new(tiny, 4096, 0, 0, 0).is_none(),
             "the total-size cap must be enforced per arena, not per segment"
         );
+    }
+
+    // -----------------------------------------------------------------------
+    // Frame-bearing header: one counter for the whole slot set
+    // -----------------------------------------------------------------------
+
+    /// A spec with the 128-byte regional header: no frame counter, no joint
+    /// region. This is the shape `mps-cosmos` publishes.
+    fn regional_only_spec() -> ArenaSpec {
+        let mut spec = spec();
+        spec.header_size = REGION_HEADER_BYTES as u32;
+        spec.max_joints = 0;
+        spec.joint_slot_stride = 0;
+        spec
+    }
+
+    /// The frame words exist only when the header is wide enough to hold them:
+    /// with a 128-byte header the bytes at offset 128 are body slot 0, and none
+    /// of the frame/joint accessors may touch them.
+    #[test]
+    fn the_frame_words_exist_only_past_the_regional_header() {
+        assert_eq!(FRAME_HEADER_BYTES, REGION_HEADER_BYTES + 32);
+        assert_eq!(OFF_BODY_SLOTS + 8, FRAME_HEADER_BYTES);
+        assert!(!regional_only_spec().has_frame_generation());
+        assert!(!regional_only_spec().has_joints());
+        assert!(spec().has_frame_generation());
+        assert!(spec().has_joints());
+
+        let regional = Arena::new(regional_only_spec(), 4, 0, 0, 0).expect("arena creation failed");
+        regional.flush_body(0, 1.0, 2.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0);
+        let slot_generation = unsafe { (regional.body_slot_ptr(0) as *const u64).read_unaligned() };
+
+        // The frame protocol and the joint words are inert there: storing them
+        // would overwrite body slot 0's first word.
+        regional.begin_frame();
+        regional.end_frame();
+        regional.set_joint_count(7);
+        assert_eq!(regional.frame_generation(), 0);
+        assert_eq!(regional.joint_count(), 0);
+        assert_eq!(regional.joint_slot_stride(), 0);
+        assert_eq!(regional.joint_slots(), 0);
+        assert_eq!(
+            unsafe { (regional.body_slot_ptr(0) as *const u64).read_unaligned() },
+            slot_generation,
+            "a 128-byte-header arena must never have offset 128 written"
+        );
+
+        // The wide header has all of it, and publishes the joint region.
+        let wide = Arena::new(spec(), 4, 0, 0, 0).expect("arena creation failed");
+        assert_eq!(wide.frame_generation(), 0);
+        assert_eq!(wide.joint_count(), 0);
+        assert_eq!(wide.joint_slot_stride(), JOINT_SLOT_BYTES as u32);
+        assert!(wide.joint_slots() > 0);
+    }
+
+    /// The body-slot base is a published field, not something a host derives.
+    ///
+    /// Deriving it is exactly how the 128 -> 160 header growth became a
+    /// silent-corruption hazard: the slots moved and nothing failed. So the field
+    /// has to exist where the header can hold it and name the byte right after
+    /// the header record, and it has to be **inert** where it cannot: a
+    /// 128-byte-header arena keeps body slot 0 at offset 128, so the word at
+    /// offset 152 there belongs to that slot (`pos_z`) and is neither a base nor
+    /// writable by anything header-shaped.
+    #[test]
+    fn the_body_slot_base_is_published_only_by_a_frame_bearing_header() {
+        assert_eq!(OFF_BODY_SLOTS, 152);
+        assert_eq!(OFF_BODY_SLOTS + 8, FRAME_HEADER_BYTES);
+
+        // A frame-bearing (core-shaped) header publishes the base, and the base
+        // is the header size: the first body slot starts right after the record.
+        let wide = Arena::new(spec(), 4, 0, 0, 0).expect("arena creation failed");
+        assert!(wide.has_frame_header());
+        assert_eq!(
+            wide.body_slots(),
+            spec().header_size as u64,
+            "a frame-bearing header publishes the body-slot base",
+        );
+        assert_eq!(wide.header_u64(OFF_BODY_SLOTS), spec().header_size as u64);
+
+        // A legacy 128-byte header has no such field: the accessor is inert ...
+        let legacy = Arena::new(regional_only_spec(), 4, 0, 0, 0).expect("arena creation failed");
+        assert!(!legacy.has_frame_header());
+        legacy.flush_body(0, 1.0, 2.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0);
+        assert_eq!(
+            legacy.body_slots(),
+            0,
+            "a legacy header publishes no body-slot base (0 = absent)",
+        );
+        // ... and the bytes at that offset are body slot 0's `pos_z`, untouched by
+        // the header: reading them as a body-slot field is what a host does, and
+        // reading them as a base is what it must not do.
+        assert_eq!(
+            unsafe { (legacy.as_ptr().add(OFF_BODY_SLOTS) as *const u64).read_unaligned() },
+            3.0_f64.to_bits(),
+            "offset 152 of a 128-byte-header arena is body slot 0's pos_z",
+        );
+    }
+
+    /// The counter is even (and non-zero) after a frame closes, odd while one is
+    /// open, and strictly increasing across frames.
+    #[test]
+    fn the_frame_generation_is_even_when_idle_and_odd_while_open() {
+        let arena = Arena::new(spec(), 2, 0, 0, 0).expect("arena creation failed");
+        assert_eq!(
+            arena.frame_generation() % 2,
+            0,
+            "a fresh arena has no frame open"
+        );
+
+        for round in 1..=3u64 {
+            let before = arena.frame_generation();
+            arena.begin_frame();
+            let open = arena.frame_generation();
+            assert_eq!(open % 2, 1, "an open frame is odd");
+            assert!(open > before, "opening a frame advances the counter");
+            arena.flush_body(
+                0,
+                round as f64,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0,
+                0,
+                0,
+            );
+            arena.end_frame();
+            let closed = arena.frame_generation();
+            assert_eq!(closed % 2, 0, "a closed frame is even");
+            assert_eq!(closed, before + 2, "one frame advances the counter by two");
+            assert!(closed > before, "the counter strictly increases");
+        }
+        assert_eq!(arena.frame_generation(), 6);
+    }
+
+    /// The documented reader loop cannot observe a torn frame: read an even
+    /// counter, read the slots, read the same value again — and a frame that was
+    /// opened in between is caught instead of being mixed in.
+    #[test]
+    fn a_reader_following_the_documented_loop_cannot_observe_a_torn_frame() {
+        let arena = Arena::new(spec(), 2, 0, 0, 0).expect("arena creation failed");
+
+        // Exactly one whole frame is published per `begin/end` pair, and the
+        // recorded generation is the even one the reader would have taken.
+        arena.begin_frame();
+        arena.flush_body(0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0);
+        arena.flush_body(1, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0);
+        arena.end_frame();
+
+        // A reader that starts and ends outside a frame sees one consistent pair.
+        let before = arena.frame_generation();
+        assert_eq!(before % 2, 0);
+        let pos0 = unsafe {
+            ((arena.body_slot_ptr(0) as *const u8).add(8) as *const f64).read_unaligned()
+        };
+        let pos1 = unsafe {
+            ((arena.body_slot_ptr(1) as *const u8).add(8) as *const f64).read_unaligned()
+        };
+        let after = arena.frame_generation();
+        assert_eq!(after, before, "the frame closed between the two reads");
+        assert!((pos0 - 1.0).abs() < 1e-12 && (pos1 - 2.0).abs() < 1e-12);
+
+        // A reader that spans the next frame sees a *different* generation, so
+        // the loop retries instead of returning a mixture of two steps.
+        let before = arena.frame_generation();
+        arena.begin_frame();
+        arena.flush_body(0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0);
+        let while_open = arena.frame_generation();
+        arena.flush_body(1, 4.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0);
+        arena.end_frame();
+        let after = arena.frame_generation();
+        assert_ne!(after, while_open, "an open frame is never a valid snapshot");
+        assert_ne!(after, before, "the retry criterion fires on a stale read");
+        assert_eq!(after % 2, 0);
     }
 }

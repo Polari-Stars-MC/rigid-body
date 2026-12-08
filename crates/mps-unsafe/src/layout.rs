@@ -141,16 +141,55 @@ pub const HEADER_FORCE_LAW_COUNT_OFFSET: u32 = 120;
 /// Header offset of `cmd_rejected` (`u32`): cumulative commands the drain threw
 /// away, written by the engine and read by the host.
 pub const HEADER_CMD_REJECTED_OFFSET: u32 = 124;
-
-/// Bytes of header before the first body slot.
+/// Header offset of `frame_generation` (`u64`): odd while a frame is being
+/// published, even when it is closed. Only an arena that publishes the
+/// frame-bearing header has this word (see [`FRAME_HEADER_BYTES`]); the same
+/// offset is the first body slot of an arena that stops at
+/// [`HEADER_BYTES`].
+pub const HEADER_FRAME_GENERATION_OFFSET: u32 = 128;
+/// Header offset of `joint_count` (`u32`): joint records the last flush wrote.
+pub const HEADER_JOINT_COUNT_OFFSET: u32 = 136;
+/// Header offset of `joint_slot_stride` (`u32`): bytes per joint record.
+pub const HEADER_JOINT_SLOT_STRIDE_OFFSET: u32 = 140;
+/// Header offset of `joint_slots` (`u64`; 0 = the arena has no joint region).
+pub const HEADER_JOINT_SLOTS_OFFSET: u32 = 144;
+/// Header offset of `body_slots` (`u64`): the byte offset of the first body slot
+/// from the arena base.
 ///
-/// This is the one region offset the header does *not* carry: the body slots
-/// always start immediately after the header record, so a host derives their
-/// base from the header size it already knows. Both shipped flavours write a
-/// 128-byte header, which is why this is a constant and not a per-flavour
-/// lookup — `mps-test` pins it against `MPS_CORE_HEADER_SIZE` /
-/// `MPS_COSMOS_HEADER_SIZE` so the two cannot diverge silently.
+/// A host reads the body-slot base here instead of deriving it from a header
+/// size it remembers. That derivation is exactly what broke when the
+/// rigid-body header grew from 128 to 160 bytes: the base moved, the host kept
+/// its literal, and every slot was read 32 bytes off with no error anywhere.
+///
+/// Only an arena that publishes the frame-bearing header has this word; a legacy
+/// 128-byte-header arena ([`HEADER_BYTES`]) publishes none, and its body slots
+/// start right after its header.
+pub const HEADER_BODY_SLOTS_OFFSET: u32 = 152;
+
+/// Bytes of the **regional** header: every word a host needs to find the rings
+/// and the rejected-command counter, and the header size of the narrower shipped
+/// flavour (`mps-cosmos`).
+///
+/// This is only the *legacy* body-slot base: an arena that publishes the
+/// frame-bearing header states its base at [`HEADER_BODY_SLOTS_OFFSET`] instead,
+/// because "the slots start at the header size" stopped being derivable once the
+/// two shipped headers stopped being the same width.
 pub const HEADER_BYTES: u32 = 128;
+
+/// Bytes of the **frame-bearing** header: the regional header plus
+/// `frame_generation`, `joint_count`, `joint_slot_stride`, `joint_slots` and
+/// `body_slots` — the published body-slot base.
+///
+/// A word at an offset `>=` the arena's own header size does not exist, so a
+/// host that mapped a 128-byte-header arena must not read past
+/// [`HEADER_BYTES`]. An arena that publishes this header publishes its
+/// body-slot base too, and that base is this number.
+pub const FRAME_HEADER_BYTES: u32 = 160;
+
+/// Bytes of header before the first body slot in the rigid-body flavour
+/// (`mps-core`, arena version 4): the 160-byte frame-bearing header, which is the
+/// same number the header publishes at [`HEADER_BODY_SLOTS_OFFSET`].
+pub const CORE_HEADER_BYTES: u32 = 160;
 
 /// The header table in layout order, as `(offset, width)` pairs.
 ///
@@ -158,7 +197,7 @@ pub const HEADER_BYTES: u32 = 128;
 /// and never overlap; keeping the list here (instead of re-deriving it in the
 /// test) means a new header word cannot be added without appearing in it. It is
 /// deliberately not exported to C: a C host reads the individual macros.
-pub const HEADER_WORDS: [(u32, u32); 24] = [
+pub const HEADER_WORDS: [(u32, u32); 29] = [
     (HEADER_MAGIC_OFFSET, HEADER_MAGIC_WIDTH),
     (HEADER_VERSION_OFFSET, HEADER_VERSION_WIDTH),
     (HEADER_FLAGS_OFFSET, HEADER_FLAGS_WIDTH),
@@ -183,6 +222,11 @@ pub const HEADER_WORDS: [(u32, u32); 24] = [
     (HEADER_COLLIDER_SLOTS_OFFSET, HEADER_REGION_OFFSET_WIDTH),
     (HEADER_FORCE_LAW_COUNT_OFFSET, HEADER_COUNTER_WIDTH),
     (HEADER_CMD_REJECTED_OFFSET, HEADER_COUNTER_WIDTH),
+    (HEADER_FRAME_GENERATION_OFFSET, HEADER_MAGIC_WIDTH),
+    (HEADER_JOINT_COUNT_OFFSET, HEADER_COUNTER_WIDTH),
+    (HEADER_JOINT_SLOT_STRIDE_OFFSET, HEADER_STRIDE_WIDTH),
+    (HEADER_JOINT_SLOTS_OFFSET, HEADER_REGION_OFFSET_WIDTH),
+    (HEADER_BODY_SLOTS_OFFSET, HEADER_REGION_OFFSET_WIDTH),
 ];
 
 // ---------------------------------------------------------------------------
@@ -412,6 +456,26 @@ const _: () = {
     assert!(HEADER_COLLIDER_SLOTS_OFFSET as usize == mps_arena::header::OFF_COLLIDER_SLOTS);
     assert!(HEADER_FORCE_LAW_COUNT_OFFSET as usize == mps_arena::header::OFF_FORCE_LAW_COUNT);
     assert!(HEADER_CMD_REJECTED_OFFSET as usize == mps_arena::header::OFF_CMD_REJECTED);
+    // The frame-bearing words: published offsets, the two header widths they
+    // define, and the rule that a word past the arena's own header size does not
+    // exist (so the narrower flavour must stop at the regional header).
+    assert!(HEADER_FRAME_GENERATION_OFFSET as usize == mps_arena::header::OFF_FRAME_GENERATION);
+    assert!(HEADER_JOINT_COUNT_OFFSET as usize == mps_arena::header::OFF_JOINT_COUNT);
+    assert!(HEADER_JOINT_SLOT_STRIDE_OFFSET as usize == mps_arena::header::OFF_JOINT_SLOT_STRIDE);
+    assert!(HEADER_JOINT_SLOTS_OFFSET as usize == mps_arena::header::OFF_JOINT_SLOTS);
+    assert!(HEADER_BODY_SLOTS_OFFSET as usize == mps_arena::header::OFF_BODY_SLOTS);
+    assert!(HEADER_BYTES as usize == mps_arena::header::REGION_HEADER_BYTES);
+    assert!(FRAME_HEADER_BYTES as usize == mps_arena::header::FRAME_HEADER_BYTES);
+    assert!(HEADER_FRAME_GENERATION_OFFSET == HEADER_BYTES);
+    assert!(HEADER_JOINT_SLOTS_OFFSET + 8 == HEADER_BODY_SLOTS_OFFSET);
+    assert!(HEADER_BODY_SLOTS_OFFSET + 8 == FRAME_HEADER_BYTES);
+    // The published base is the whole record: an arena that publishes it does not
+    // pad after it, and it is 8-byte aligned so the body slots are too.
+    assert!(CORE_HEADER_BYTES == FRAME_HEADER_BYTES);
+    assert!(
+        CORE_HEADER_BYTES.is_multiple_of(8),
+        "the body slots stay 8-byte aligned"
+    );
 
     // A width is the size of the word it describes, not a second opinion.
     assert!(HEADER_MAGIC_WIDTH as usize == core::mem::size_of::<u64>());
@@ -451,14 +515,18 @@ const _: () = {
 
     // The header table must describe a header a host can walk forward through:
     // strictly increasing offsets, no overlap, each word naturally aligned for
-    // its own width, and the last word inside `HEADER_BYTES`.
+    // its own width, and the last word inside the widest header a flavour
+    // publishes (`CORE_HEADER_BYTES`; the frame-bearing header ends earlier).
     let mut index = 0;
     while index < HEADER_WORDS.len() {
         let (offset, width) = HEADER_WORDS[index];
         assert!(width == 4 || width == 8);
-        assert!(offset % width == 0, "a header word is naturally aligned");
         assert!(
-            offset + width <= HEADER_BYTES,
+            offset.is_multiple_of(width),
+            "a header word is naturally aligned"
+        );
+        assert!(
+            offset + width <= CORE_HEADER_BYTES,
             "a header word is in the header"
         );
         if index + 1 < HEADER_WORDS.len() {

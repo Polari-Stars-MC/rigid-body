@@ -24,11 +24,16 @@
 //!
 //! Only the header, the body slots and the command ring are required.  Every
 //! other region — collider slots, the event ring, the force report, the
-//! integration-parameters block, the force-summary block — exists only when the
-//! arena asks for it: a region whose capacity is 0 (and, for a slot array, whose
-//! stride is 0) is **not laid out at all**.  It contributes no bytes, its offset
-//! is 0, and it is absent from the region list below, so a zero stride never
-//! reaches the planner's cut arithmetic: the region is skipped, not divided by.
+//! integration-parameters block, the force-summary block, the joint region —
+//! exists only when the arena asks for it: a region whose capacity is 0 (and,
+//! for a slot array, whose stride is 0) is **not laid out at all**.  It
+//! contributes no bytes, its offset is 0, and it is absent from the region list
+//! below, so a zero stride never reaches the planner's cut arithmetic: the
+//! region is skipped, not divided by.
+//!
+//! The joint region is always the **last** one, after the event ring, so a
+//! payload that starts publishing joints appends bytes instead of moving an
+//! offset a host already reads.
 //!
 //! # The one structural rule
 //!
@@ -166,6 +171,14 @@ pub struct LayoutSpec {
     pub event_ring_offset: usize,
     /// Length of the event ring in bytes (0 when there is none).
     pub event_ring_size: usize,
+    /// Byte offset of the joint region (0 = the arena has none).
+    ///
+    /// The joint region is laid out **last**, after the event ring, so a payload
+    /// that switches joints on moves no existing region offset: everything a
+    /// host already reads keeps its number.
+    pub joint_slots_offset: usize,
+    /// Length of the joint region in bytes (0 when there is none).
+    pub joint_slots_size: usize,
     /// Total logical size of the arena in bytes.
     pub total: usize,
 }
@@ -177,10 +190,13 @@ impl LayoutSpec {
     /// called, so every product stays far inside `usize` on a 64-bit target.
     ///
     /// The order is fixed — header, body slots, collider slots, handle map,
-    /// force report, integration params, force summary, command ring, event ring
-    /// — and a region that does not exist is simply left out of that sequence,
-    /// so the regions around it close up instead of leaving a gap of zero-byte
-    /// slots behind.
+    /// force report, integration params, force summary, command ring, event ring,
+    /// joint region — and a region that does not exist is simply left out of
+    /// that sequence, so the regions around it close up instead of leaving a gap
+    /// of zero-byte slots behind.
+    ///
+    /// The joint region is the **last** one, which is what keeps every offset a
+    /// host already reads stable when a payload starts publishing joints.
     pub fn new(
         spec: ArenaSpec,
         max_bodies: u32,
@@ -194,6 +210,15 @@ impl LayoutSpec {
         let body_handle_map_size = max_bodies as usize * HANDLE_ENTRY_BYTES;
         let cmd_ring_size = max_commands as usize * spec.cmd_slot_stride as usize;
         let event_ring_size = max_events as usize * spec.event_slot_stride as usize;
+        // The joint capacity comes from the spec (see
+        // [`ArenaSpec::max_joints`]), so the region exists for every arena of a
+        // joint-publishing flavour and for no arena of a flavour that sets it to
+        // 0.
+        let joint_slots_size = if spec.has_joints() {
+            spec.max_joints as usize * spec.joint_slot_stride as usize
+        } else {
+            0
+        };
 
         // Required regions, laid out back to back from offset 0.  Their offsets
         // are always published, even when one of them holds nothing (an arena
@@ -226,6 +251,12 @@ impl LayoutSpec {
         cursor += cmd_ring_size;
 
         let event_ring_offset = take_region(&mut cursor, event_ring_size);
+
+        // The joint region is last on purpose: a payload that starts publishing
+        // joints adds bytes at the end of the layout and moves no offset a host
+        // already reads.
+        let joint_slots_offset = take_region(&mut cursor, joint_slots_size);
+
         let total = cursor;
 
         Self {
@@ -243,6 +274,8 @@ impl LayoutSpec {
             cmd_ring_size,
             event_ring_offset,
             event_ring_size,
+            joint_slots_offset,
+            joint_slots_size,
             total,
         }
     }
@@ -254,7 +287,7 @@ impl LayoutSpec {
     /// divides by the stride of a region the arena does not have, and the cuts
     /// stay on the boundaries of the regions that do exist.
     fn regions(&self) -> Vec<Region> {
-        let mut regions = Vec::with_capacity(9);
+        let mut regions = Vec::with_capacity(10);
         // The header mixes u32 and u64 fields, all 8-byte aligned: an 8-byte
         // access unit is the smallest thing that may never be split.
         push_region(&mut regions, 0, self.spec.header_size as usize, 8);
@@ -307,6 +340,12 @@ impl LayoutSpec {
             self.event_ring_offset,
             self.event_ring_size,
             self.spec.event_slot_stride as usize,
+        );
+        push_region(
+            &mut regions,
+            self.joint_slots_offset,
+            self.joint_slots_size,
+            self.spec.joint_slot_stride as usize,
         );
         regions
     }

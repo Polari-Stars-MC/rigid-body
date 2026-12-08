@@ -146,4 +146,43 @@ const _: () = {
     assert!(CommandType::MAX == mps_arena::CommandType::MAX);
     assert!(CMD_ARG_COUNT == mps_arena::CMD_ARG_COUNT);
     assert!(QUAT_NORM_TOLERANCE == mps_arena::QUAT_NORM_TOLERANCE);
+
+    // The arena header: every published width and offset is pinned to the
+    // canonical `mps-arena` value here, so the generated `rigid_body.h` can never
+    // disagree with the writer behind it. The frame-bearing words exist only
+    // because the header is wide enough to hold them, and the last of them is the
+    // published body-slot base — the word that replaced the "the host knows the
+    // header is 128" assumption.
+    assert!(super::MPS_CORE_HEADER_SIZE == mps_arena::header::FRAME_HEADER_BYTES);
+    assert!(super::MPS_CORE_HEADER_SIZE >= mps_arena::header::REGION_HEADER_BYTES);
+    assert!(mps_arena::header::OFF_FRAME_GENERATION == mps_arena::header::REGION_HEADER_BYTES);
+    assert!(mps_arena::header::OFF_JOINT_COUNT == 136);
+    assert!(mps_arena::header::OFF_JOINT_SLOT_STRIDE == 140);
+    assert!(mps_arena::header::OFF_JOINT_SLOTS == 144);
+    assert!(mps_arena::header::OFF_BODY_SLOTS == 152);
+    assert!(mps_arena::header::OFF_JOINT_SLOTS + 8 == mps_arena::header::OFF_BODY_SLOTS);
+    assert!(mps_arena::header::OFF_BODY_SLOTS + 8 == mps_arena::header::FRAME_HEADER_BYTES);
+    assert!(super::MPS_CORE_HEADER_SIZE == mps_arena::header::OFF_BODY_SLOTS + 8);
+    // The joint record is one published stride, and its field table is frozen:
+    // a record that no longer adds up would make a host read the next record's
+    // first word as this record's reserved tail.
+    assert!(super::MPS_CORE_JOINT_SLOT_STRIDE as usize == mps_arena::header::JOINT_SLOT_BYTES);
+    assert!(mps_arena::header::JOINT_SLOT_BYTES == 128);
+    assert!(mps_arena::header::OFF_JOINT_GENERATION == 0);
+    assert!(mps_arena::header::OFF_JOINT_HANDLE == 8);
+    assert!(mps_arena::header::OFF_JOINT_KIND == 16);
+    assert!(mps_arena::header::OFF_JOINT_FLAGS == 20);
+    assert!(mps_arena::header::OFF_JOINT_BODY1 == 24);
+    assert!(mps_arena::header::OFF_JOINT_BODY2 == 32);
+    assert!(mps_arena::header::OFF_JOINT_ANCHOR1 == 40);
+    assert!(mps_arena::header::OFF_JOINT_ANCHOR2 == 64);
+    assert!(mps_arena::header::OFF_JOINT_IMPULSE == 88);
+    assert!(mps_arena::header::OFF_JOINT_DOF_COUNT == 112);
+    assert!(mps_arena::header::OFF_JOINT_RESERVED == 116);
+    assert!(mps_arena::header::OFF_JOINT_RESERVED + 12 == mps_arena::header::JOINT_SLOT_BYTES);
+    assert!(mps_arena::header::JOINT_FLAG_ENABLED == 1);
+    assert!(mps_arena::header::JOINT_FLAG_VALID == 2);
+    // The arena version has to say that the header grew: a v3 host reading a v4
+    // arena with its old 128-byte header expectation would misplace every slot.
+    assert!(super::MPS_ARENA_VERSION == 4);
 };

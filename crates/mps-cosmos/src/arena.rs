@@ -271,6 +271,12 @@ const fn arena_spec() -> ArenaSpec {
         max_colliders: 0,
         max_events: 0,
         max_commands: MPS_COSMOS_MAX_ARENA_COMMANDS,
+        // A cosmos arena publishes no joints and no frame counter: its header is
+        // the 128-byte regional header, so the frame-bearing words do not exist
+        // and the joint region reserves no bytes (`has_frame_generation` and
+        // `has_joints` are both false, and the header publishes offset 0).
+        max_joints: 0,
+        joint_slot_stride: 0,
         segment_bytes: MPS_COSMOS_ARENA_SEGMENT_BYTES as u32,
         max_segments: MPS_COSMOS_ARENA_MAX_SEGMENTS,
         max_total_bytes: MPS_COSMOS_MAX_ARENA_TOTAL_BYTES,

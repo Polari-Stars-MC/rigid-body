@@ -218,16 +218,74 @@
 #define HEADER_CMD_REJECTED_OFFSET 124
 
 /**
- * Bytes of header before the first body slot.
+ * Header offset of `frame_generation` (`u64`): odd while a frame is being
+ * published, even when it is closed. Only an arena that publishes the
+ * frame-bearing header has this word (see [`FRAME_HEADER_BYTES`]); the same
+ * offset is the first body slot of an arena that stops at
+ * [`HEADER_BYTES`].
+ */
+#define HEADER_FRAME_GENERATION_OFFSET 128
+
+/**
+ * Header offset of `joint_count` (`u32`): joint records the last flush wrote.
+ */
+#define HEADER_JOINT_COUNT_OFFSET 136
+
+/**
+ * Header offset of `joint_slot_stride` (`u32`): bytes per joint record.
+ */
+#define HEADER_JOINT_SLOT_STRIDE_OFFSET 140
+
+/**
+ * Header offset of `joint_slots` (`u64`; 0 = the arena has no joint region).
+ */
+#define HEADER_JOINT_SLOTS_OFFSET 144
+
+/**
+ * Header offset of `body_slots` (`u64`): the byte offset of the first body slot
+ * from the arena base.
  *
- * This is the one region offset the header does *not* carry: the body slots
- * always start immediately after the header record, so a host derives their
- * base from the header size it already knows. Both shipped flavours write a
- * 128-byte header, which is why this is a constant and not a per-flavour
- * lookup — `mps-test` pins it against `MPS_CORE_HEADER_SIZE` /
- * `MPS_COSMOS_HEADER_SIZE` so the two cannot diverge silently.
+ * A host reads the body-slot base here instead of deriving it from a header
+ * size it remembers. That derivation is exactly what broke when the
+ * rigid-body header grew from 128 to 160 bytes: the base moved, the host kept
+ * its literal, and every slot was read 32 bytes off with no error anywhere.
+ *
+ * Only an arena that publishes the frame-bearing header has this word; a legacy
+ * 128-byte-header arena ([`HEADER_BYTES`]) publishes none, and its body slots
+ * start right after its header.
+ */
+#define HEADER_BODY_SLOTS_OFFSET 152
+
+/**
+ * Bytes of the **regional** header: every word a host needs to find the rings
+ * and the rejected-command counter, and the header size of the narrower shipped
+ * flavour (`mps-cosmos`).
+ *
+ * This is only the *legacy* body-slot base: an arena that publishes the
+ * frame-bearing header states its base at [`HEADER_BODY_SLOTS_OFFSET`] instead,
+ * because "the slots start at the header size" stopped being derivable once the
+ * two shipped headers stopped being the same width.
  */
 #define HEADER_BYTES 128
+
+/**
+ * Bytes of the **frame-bearing** header: the regional header plus
+ * `frame_generation`, `joint_count`, `joint_slot_stride`, `joint_slots` and
+ * `body_slots` — the published body-slot base.
+ *
+ * A word at an offset `>=` the arena's own header size does not exist, so a
+ * host that mapped a 128-byte-header arena must not read past
+ * [`HEADER_BYTES`]. An arena that publishes this header publishes its
+ * body-slot base too, and that base is this number.
+ */
+#define FRAME_HEADER_BYTES 160
+
+/**
+ * Bytes of header before the first body slot in the rigid-body flavour
+ * (`mps-core`, arena version 4): the 160-byte frame-bearing header, which is the
+ * same number the header publishes at [`HEADER_BODY_SLOTS_OFFSET`].
+ */
+#define CORE_HEADER_BYTES 160
 
 /**
  * Command-protocol version a host must speak (protocol v3).

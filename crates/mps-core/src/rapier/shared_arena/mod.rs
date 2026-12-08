@@ -118,7 +118,14 @@
 //! 120     4      force_law_count (u32, number of active ForceLawType entries)
 //! 124     4      cmd_rejected (u32 — cumulative commands the drain rejected;
 //!                written by Rust, read by the host)
-//! 128     —      body_slots[max_bodies × body_slot_stride]
+//! 128     8      frame_generation (u64 — odd while a frame is open, even when
+//!                it is closed; see "Frame generation" below)
+//! 136     4      joint_count (u32, joints published by the last flush)
+//! 140     4      joint_slot_stride (u32, bytes per joint record)
+//! 144     8      joint_slots_offset (u64, 0 = the arena has no joint region)
+//! 152     8      body_slots_offset (u64, byte offset of the first body slot;
+//!                published so a host never derives it from a header size)
+//! 160     —      body_slots[max_bodies × body_slot_stride]
 //! ...     —      collider_slots[max_colliders × collider_slot_stride]
 //! ...     —      body_handle_map[max_bodies × 8]
 //! ...     —      force_report[32 × 32]             (per-ForceLawType contributions)
@@ -126,8 +133,53 @@
 //! ...     —      force_summary[64]
 //! ...     —      cmd_ring[max_commands × cmd_slot_stride]
 //! ...     —      event_ring[max_events × event_slot_stride]
+//! ...     —      joint_slots[max_joints × joint_slot_stride]  (last region)
 //! ```
 //!
+//! The joint region is **last**, after the event ring, so enabling joints moved
+//! no offset a host already read.  The 32 bytes between the 128-byte regional
+//! header and the 160-byte record are the frame-bearing words
+//! (`frame_generation`, `joint_count`, `joint_slot_stride`, `joint_slots` and
+//! `body_slots_offset`, the published base of the body slots): an arena flavour
+//! that keeps a 128-byte header (`mps-cosmos`) publishes none of them and gets
+//! neither the frame counter, the joint region nor a published body-slot base.
+//!
+//! ## Frame generation
+//!
+//! `frame_generation` (offset 128) is the **cross-slot** consistency contract, on
+//! top of the per-slot seqlocks described above.  A per-slot generation says "this
+//! one slot is stable"; it says nothing about whether the slots a reader read
+//! belong to the same step.  So the arena flushes with:
+//!
+//! ```text
+//! world_step:  frame_generation++ (odd)  → write every body/collider/joint slot
+//!              frame_generation++ (even)
+//! Java:        g0 = frame_generation(); if g0 is odd, retry
+//!              read the slots
+//!              g1 = frame_generation(); consistent iff g1 == g0
+//! ```
+//!
+//! Both increments are `Release` stores and the host's loads are `Acquire`, so a
+//! torn frame is observable (and therefore retryable), never silently accepted.
+//!
+//! ## Joint record layout (128 bytes, seqlock-guarded like a body slot)
+//!
+//! ```text
+//! Offset  Size   Field
+//! 0       8      generation (u64) — even = stable, odd = writing
+//! 8       8      handle (u64, the Rapier impulse-joint handle packed like a body
+//!                handle)
+//! 16      4      kind (u32, see the joint-kind table below)
+//! 20      4      flags (u32: bit0 = enabled, bit1 = valid)
+//! 24      8      body1 (u64, packed Rapier body handle; 0 = attached to nothing)
+//! 32      8      body2 (u64)
+//! 40      24     anchor1 (3 × f64, body1-local joint frame translation)
+//! 64      24     anchor2 (3 × f64, body2-local joint frame translation)
+//! 88      24     impulse (3 × f64, the linear-axis components of this step's
+//!                joint impulse — see `flush_all_joints`)
+//! 112     4      dof_count (u32, degrees of freedom the joint leaves free)
+//! 116     12     reserved (zero)
+//! ```
 //! Region offsets are written into the header by `new()`; Java must read
 //! them from the header instead of recomputing them from capacities.
 //!
@@ -318,7 +370,13 @@ pub const MPS_CORE_ARENA_MAGIC: u64 = 0x4D50535F4152454E;
 /// v3 widened the command slot from 32 to 64 bytes (see [`CommandType`]), so
 /// every host has to re-read `cmd_slot_stride` from the header instead of
 /// hard-coding 32.
-pub const MPS_ARENA_VERSION: u32 = 3;
+///
+/// v4 widened the header from 128 to 160 bytes (the frame counter and the three
+/// joint-region words, plus alignment padding) and appended the joint region
+/// after the event ring, so a host has to re-read `body_slots_offset`-implied
+/// numbers — in practice `MPS_CORE_HEADER_SIZE` and the `joint_*` words — and
+/// must not keep the old 128 anywhere.
+pub const MPS_ARENA_VERSION: u32 = 4;
 
 /// Backward-compatible Rust alias so in-workspace readers (mps-test version
 /// pins) keep compiling. cbindgen does not export `pub use` items, so this
@@ -333,6 +391,9 @@ pub const COLLIDER_SLOT_STRIDE: u32 = 80;
 /// Command slot stride — 64 bytes in command protocol v3 (was 32 in v2).
 pub const MPS_CORE_CMD_SLOT_STRIDE: u32 = 64;
 pub const EVENT_SLOT_STRIDE: u32 = 64;
+/// Joint record stride — one 128-byte record per joint (see the module docs for
+/// the field table).
+pub const MPS_CORE_JOINT_SLOT_STRIDE: u32 = 128;
 
 /// Byte offset of the `cmd_type` field inside a command slot.
 pub const MPS_CORE_CMD_OFF_TYPE: u32 = 0;
@@ -360,8 +421,14 @@ pub const MPS_CMD_HOST_PROTOCOL_SHIFT: u32 = 16;
 /// Header offset of the cumulative rejected-command counter.
 pub const MPS_CORE_CMD_REJECTED_OFFSET: u32 = 124;
 
-/// Header size in bytes
-pub const MPS_CORE_HEADER_SIZE: usize = 128;
+/// Header size in bytes.
+///
+/// 160 = the frame-bearing header, which carries the frame counter, the three
+/// joint-region words and `body_slots_offset` (offset 152, value 160 — the base
+/// of the body slots, published so a host never derives it from a header size).
+/// 128 is the *regional* header every arena flavour shares; the 32 extra bytes
+/// hold the frame words, the joint words and that base.
+pub const MPS_CORE_HEADER_SIZE: usize = 160;
 
 /// Upper bounds for arena capacities — defense against absurd FFI requests.
 ///
@@ -373,6 +440,20 @@ pub const MPS_CORE_MAX_ARENA_BODIES: u32 = 100_000_000;
 pub const MPS_CORE_MAX_ARENA_COLLIDERS: u32 = 100_000_000;
 pub const MPS_CORE_MAX_ARENA_EVENTS: u32 = 100_000_000;
 pub const MPS_CORE_MAX_ARENA_COMMANDS: u32 = 100_000_000;
+
+/// Number of joint records every `mps-core` arena reserves.
+///
+/// Unlike the body, collider, event and command capacities — which the host
+/// chooses per arena — the joint capacity is fixed here, because
+/// `world_create_shared_arena`'s parameter list is published ABI and may not
+/// grow a parameter. Every core arena therefore reserves this many 128-byte
+/// records, i.e. 2 MiB, whatever its body capacity is: a joint needs two bodies,
+/// but a scene can easily hold more joints than bodies (a ragdoll, a chain), so
+/// deriving the capacity from `max_bodies` would silently truncate real scenes.
+/// A scene with more joints than this publishes the first `MPS_CORE_MAX_JOINTS`
+/// records and `joint_count` stops there — it never reports a count the region
+/// cannot hold.
+pub const MPS_CORE_MAX_JOINTS: u32 = 16_384;
 /// Fixed logical block size of one arena segment (1 GiB).
 ///
 /// The arena is one logical address space split over several allocations of at
@@ -418,6 +499,32 @@ const _: () = {
     assert!(INTEGRATION_PARAMS_SIZE == mps_arena::header::INTEGRATION_PARAMS_SIZE);
     assert!(FORCE_SUMMARY_SIZE == mps_arena::header::FORCE_SUMMARY_SIZE);
     assert!(MPS_CORE_ARENA_SEGMENT_BYTES <= i32::MAX as usize);
+    // The published header has to be wide enough to carry the frame counter, the
+    // joint-region words and the body-slot base, and the joint stride has to be
+    // the record size the shared writer stores. Both are numbers a host reads, so
+    // a mismatch fails the build instead of shipping a header that disagrees with
+    // the arena.
+    assert!(MPS_CORE_HEADER_SIZE == mps_arena::header::FRAME_HEADER_BYTES);
+    assert!(MPS_CORE_HEADER_SIZE >= mps_arena::header::REGION_HEADER_BYTES);
+    assert!(
+        MPS_CORE_HEADER_SIZE.is_multiple_of(8),
+        "the body slots stay 8-byte aligned"
+    );
+    assert!(MPS_CORE_JOINT_SLOT_STRIDE as usize == mps_arena::header::JOINT_SLOT_BYTES);
+    assert!(MPS_CORE_JOINT_SLOT_STRIDE.is_multiple_of(8));
+    // The frame-bearing words are the last 32 bytes of the regional header's
+    // successor, the joint region offset is the word after the joint words, and
+    // the published body-slot base closes the record: it *is* the header size.
+    assert!(mps_arena::header::OFF_FRAME_GENERATION + 8 == mps_arena::header::OFF_JOINT_COUNT);
+    assert!(mps_arena::header::OFF_JOINT_COUNT + 4 == mps_arena::header::OFF_JOINT_SLOT_STRIDE);
+    assert!(mps_arena::header::OFF_JOINT_SLOT_STRIDE + 4 == mps_arena::header::OFF_JOINT_SLOTS);
+    assert!(mps_arena::header::OFF_JOINT_SLOTS + 8 == mps_arena::header::OFF_BODY_SLOTS);
+    assert!(mps_arena::header::OFF_BODY_SLOTS == 152);
+    assert!(mps_arena::header::OFF_BODY_SLOTS + 8 == mps_arena::header::FRAME_HEADER_BYTES);
+    assert!(MPS_CORE_HEADER_SIZE == mps_arena::header::OFF_BODY_SLOTS + 8);
+    // A joint record is one access unit and the flavour asks for the region, so
+    // the segment planner can cut on it.
+    assert!(MPS_CORE_MAX_JOINTS != 0);
 };
 
 // ---------------------------------------------------------------------------
@@ -438,6 +545,8 @@ fn arena_spec() -> ArenaSpec {
         collider_slot_stride: COLLIDER_SLOT_STRIDE,
         cmd_slot_stride: MPS_CORE_CMD_SLOT_STRIDE,
         event_slot_stride: EVENT_SLOT_STRIDE,
+        max_joints: MPS_CORE_MAX_JOINTS,
+        joint_slot_stride: MPS_CORE_JOINT_SLOT_STRIDE,
         max_bodies: MPS_CORE_MAX_ARENA_BODIES,
         max_colliders: MPS_CORE_MAX_ARENA_COLLIDERS,
         max_events: MPS_CORE_MAX_ARENA_EVENTS,

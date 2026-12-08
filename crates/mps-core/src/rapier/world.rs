@@ -1176,13 +1176,24 @@ pub extern "C" fn world_step(world: *mut WorldHandle, delta_seconds: f64) {
         if let Some(arena) = world.inner.shared_arena.as_deref() {
             let bodies = &world.inner.bodies;
             let colliders = &world.inner.colliders;
+            let joints = &world.inner.impulse_joints;
             jobs.push(crate::rapier::schedule::Job::new(
                 Access::read_of(Subsystem::Bodies)
                     .union(Access::read_of(Subsystem::Colliders))
+                    .union(Access::read_of(Subsystem::Joints))
                     .union(Access::write_of(Subsystem::SharedArena)),
                 move || {
+                    // One frame, one generation window: the counter goes odd
+                    // before the first slot write and even again after the last
+                    // one, so a host that reads it before and after its slot
+                    // reads can tell a whole frame from a mixture of two. The
+                    // per-slot seqlocks inside each flush stay exactly as they
+                    // are; this is the cross-slot contract on top of them.
+                    arena.begin_frame();
                     arena.flush_all_bodies(bodies);
                     arena.flush_all_colliders(colliders);
+                    arena.flush_all_joints(joints);
+                    arena.end_frame();
                 },
             ));
         }

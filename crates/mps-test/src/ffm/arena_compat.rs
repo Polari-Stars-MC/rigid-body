@@ -16,7 +16,7 @@
 /// `version_consistency.rs::CURRENT_*` are asserted equal to these in a
 /// third cross-test, so bumping one side without the other fails CI visibly.
 #[cfg(test)]
-pub const ARENA_VERSION_PIN: u32 = 3;
+pub const ARENA_VERSION_PIN: u32 = 4;
 #[cfg(test)]
 pub const ABI_VERSION_PIN: u32 = 5;
 
@@ -79,8 +79,18 @@ mod tests {
             "EVENT_SLOT_STRIDE drifted: shared_arena ABI changed — bump mps-ffm::ABI_VERSION"
         );
         assert_eq!(
-            MPS_CORE_HEADER_SIZE, 128,
+            MPS_CORE_HEADER_SIZE, 160,
             "MPS_CORE_HEADER_SIZE drifted: shared_arena ABI changed — bump mps-ffm::ABI_VERSION"
+        );
+        assert_eq!(
+            MPS_CORE_JOINT_SLOT_STRIDE, 128,
+            "MPS_CORE_JOINT_SLOT_STRIDE drifted: the joint record changed — bump \
+             mps-ffm::ABI_VERSION"
+        );
+        assert_eq!(
+            MPS_CORE_MAX_JOINTS, 16_384,
+            "MPS_CORE_MAX_JOINTS drifted: the joint region size changed — bump \
+             mps-ffm::ABI_VERSION"
         );
         assert_eq!(
             MPS_CORE_MAX_ARENA_BODIES, 100_000_000,

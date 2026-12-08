@@ -53,6 +53,15 @@ package org.polaris2023.mps_rigid_body.util;
  * through them. The header flag {@link #segmented()} reports whether the arena
  * needed more than one.
  *
+ * <h2>The body-slot base is published, never hardcoded</h2>
+ *
+ * <p>The base of the body-slot array is a header field ({@link #OFF_BODY_SLOTS}),
+ * read by {@link #bodySlotsOffset()}. A host must <em>not</em> derive it from a
+ * header size it remembers: the rigid-body header grew from 128 to 160 bytes and
+ * a hardcoded 128 addresses the wrong bytes without raising anything. A legacy
+ * 128-byte-header arena ({@code mps-cosmos}) publishes no such field, and for it
+ * the base is {@link #LEGACY_HEADER_BYTES}.
+ *
  * <h2>Threads</h2>
  *
  * <p>One host thread may write commands while the engine step runs on another:
@@ -121,14 +130,27 @@ public final class SharedArena {
     public static final int OFF_FORCE_LAW_COUNT = 120;
     /** Offset of {@code cmd_rejected}: cumulative rejected commands. */
     public static final int OFF_CMD_REJECTED = 124;
+    /**
+     * Offset of {@code body_slots}: the byte offset of the first body slot, as a
+     * {@code u64}.
+     *
+     * <p>The arena publishes this base so that no host derives it from a header
+     * size it remembers; see {@link #bodySlotsOffset()}.
+     */
+    public static final int OFF_BODY_SLOTS = 152;
 
     /**
-     * Bytes of header before the first body slot.
+     * Bytes of the <em>legacy</em> (regional) header: the header size of an arena
+     * whose record stops after the words every flavour shares, which is what
+     * {@code mps-cosmos} publishes.
      *
-     * The body slots start immediately after the header record, so their base is
-     * the header size, which the header itself does not carry.
+     * <p>This is <b>not</b> the body-slot base. The rigid-body header grew from
+     * 128 to 160 bytes, and a host that kept 128 as the base read every slot 32
+     * bytes too early -- plausible-looking garbage, no error. The base comes from
+     * {@link #bodySlotsOffset()}; 128 is only the number a legacy-header arena
+     * implies, and the smallest mapping that can hold an arena header at all.
      */
-    public static final int HEADER_BYTES = 128;
+    public static final int LEGACY_HEADER_BYTES = 128;
 
     // -----------------------------------------------------------------------
     // Command protocol (v3)
@@ -177,7 +199,7 @@ public final class SharedArena {
     /** Magic of a cosmos arena: the ASCII bytes {@code COSMAREN}. */
     private static final long MAGIC_COSMOS = 0x434F534D4152454EL;
     /** Layout version of the rigid-body arena this class understands. */
-    private static final int VERSION_RIGID_BODY = 3;
+    private static final int VERSION_RIGID_BODY = 4;
     /** Layout version of the cosmos arena this class understands. */
     private static final int VERSION_COSMOS = 4;
 
@@ -255,10 +277,11 @@ public final class SharedArena {
             if (mapping == null) {
                 throw new IllegalArgumentException("mapping " + index + " is null");
             }
-            if (mapping.byteSize() < HEADER_BYTES) {
+            if (mapping.byteSize() < LEGACY_HEADER_BYTES) {
                 throw new IllegalArgumentException(
                         "mapping " + index + " is " + mapping.byteSize()
-                                + " bytes, smaller than the " + HEADER_BYTES + "-byte arena header");
+                                + " bytes, smaller than the " + LEGACY_HEADER_BYTES
+                                + "-byte regional arena header");
             }
             copy[index] = mapping;
             starts[index] = size;
@@ -473,6 +496,38 @@ public final class SharedArena {
         return headerLong(OFF_COLLIDER_SLOTS);
     }
 
+    /**
+     * Logical offset of the first body slot: the base every {@link #bodySlot(int)}
+     * view is computed from.
+     *
+     * <p>The arena publishes it in the header word at {@link #OFF_BODY_SLOTS}, so
+     * a host reads it instead of deriving it from a header size it remembers.
+     * Deriving it is how a host silently corrupts every pose read: the
+     * rigid-body header grew from 128 to 160 bytes, so a host that kept
+     * {@code base = 128} addresses the joint words as slot 0 and then reads each
+     * body 32 bytes early -- the seqlock adds and all, so nothing throws.
+     *
+     * <p>The word exists only in a header wide enough to carry it. A legacy
+     * 128-byte-header arena (such as {@code mps-cosmos}) has no field there --
+     * the bytes at that offset are its body slot 0 -- so for it the body slots
+     * start immediately after the {@link #LEGACY_HEADER_BYTES legacy} header. The
+     * same fallback covers a mapping too short to hold the word, and a published
+     * value of 0 (which no real arena produces, since a header occupies bytes).
+     *
+     * @return the logical arena offset of body slot 0
+     */
+    public long bodySlotsOffset() {
+        // Only the rigid-body flavour publishes the frame-bearing header, and the
+        // word has to be inside the mapping the header lives in.
+        if (flavour == FLAVOUR_CORE && mappings[0].byteSize() >= OFF_BODY_SLOTS + 8L) {
+            long published = headerLong(OFF_BODY_SLOTS);
+            if (published > 0L) {
+                return published;
+            }
+        }
+        return LEGACY_HEADER_BYTES;
+    }
+
     // -----------------------------------------------------------------------
     // Slots
     // -----------------------------------------------------------------------
@@ -494,8 +549,10 @@ public final class SharedArena {
      * A view over body slot {@code bodyIndex}, {@link #bodySlotStride()} bytes
      * long.
      *
-     * <p>The view is a second address and length over the mapping; nothing is
-     * copied. The slot stays valid as long as the arena does.
+     * <p>The slot is addressed from the base the header publishes
+     * ({@link #bodySlotsOffset()}), never from a header size this class
+     * remembers. The view is a second address and length over the mapping;
+     * nothing is copied. The slot stays valid as long as the arena does.
      */
     public NativeMemory bodySlot(int bodyIndex) {
         if (bodyIndex < 0) {
@@ -505,7 +562,7 @@ public final class SharedArena {
         if (stride <= 0) {
             throw new IllegalStateException("the arena publishes a body slot stride of " + stride);
         }
-        return view(HEADER_BYTES + (long) bodyIndex * stride, stride);
+        return view(bodySlotsOffset() + (long) bodyIndex * stride, stride);
     }
 
     /**

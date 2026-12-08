@@ -1,9 +1,10 @@
-//! `mps_arena::holes` — body slots, collider slots, the body handle map and the
-//! per-force-type breakdown.
+//! `mps_arena::holes` — body slots, collider slots, joint records, the body
+//! handle map and the per-force-type breakdown.
 //!
-//! The "holes" naming: the body and collider slot arrays are the
-//! variably-populated "holes" inside the arena's contiguous layout, written by
-//! the engine after each step and read by the host with no FFI call at all.
+//! The "holes" naming: the body and collider slot arrays and the joint-record
+//! array are the variably-populated "holes" inside the arena's contiguous
+//! layout, written by the engine after each step and read by the host with no
+//! FFI call at all.
 //!
 //! # Slot writers are wire-format code, not physics
 //!
@@ -23,11 +24,12 @@
 //!
 //! # Optional regions
 //!
-//! Collider slots, the body handle map and the force report are optional: an
-//! arena that has none of them publishes offset 0 for the region and reserves no
-//! bytes for it (see [`crate::segments::LayoutSpec`]).  The writers below are
-//! inert in that case — they return instead of writing into the header at offset
-//! 0 — so a payload crate never has to ask whether a region exists.
+//! Collider slots, the body handle map, the force report and the joint region
+//! are optional: an arena that has none of them publishes offset 0 for the
+//! region and reserves no bytes for it (see [`crate::segments::LayoutSpec`]).
+//! The writers below are inert in that case — they return instead of writing
+//! into the header at offset 0 — so a payload crate never has to ask whether a
+//! region exists.
 //!
 //! # Body slot layout
 //!
@@ -52,8 +54,10 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use crate::Arena;
 use crate::header::{
-    FORCE_REPORT_SLOT_SIZE, FORCE_REPORT_SLOTS, OFF_BODY_COUNT, OFF_COLLIDER_COUNT,
-    OFF_FORCE_LAW_COUNT,
+    FORCE_REPORT_SLOT_SIZE, FORCE_REPORT_SLOTS, JOINT_FLAG_VALID, JOINT_SLOT_BYTES, OFF_BODY_COUNT,
+    OFF_COLLIDER_COUNT, OFF_FORCE_LAW_COUNT, OFF_JOINT_ANCHOR1, OFF_JOINT_ANCHOR2, OFF_JOINT_BODY1,
+    OFF_JOINT_BODY2, OFF_JOINT_DOF_COUNT, OFF_JOINT_FLAGS, OFF_JOINT_HANDLE, OFF_JOINT_IMPULSE,
+    OFF_JOINT_KIND, OFF_JOINT_RESERVED,
 };
 use crate::segments::HANDLE_ENTRY_BYTES;
 
@@ -316,6 +320,111 @@ impl Arena {
             }
         }
         self.prev_collider_active_count
+            .store(active, Ordering::Relaxed);
+    }
+
+    // -----------------------------------------------------------------------
+    // Joint records — arena index → one 128-byte record per joint
+    // -----------------------------------------------------------------------
+
+    /// Get a pointer to a joint record (the caller guarantees `index` is in
+    /// range).
+    pub fn joint_slot_ptr(&self, index: u32) -> *mut u8 {
+        self.at(self.joint_slots_offset + index as usize * self.spec.joint_slot_stride as usize)
+    }
+
+    /// Flush one joint record, seqlock-guarded exactly like a body slot.
+    ///
+    /// The record is [`JOINT_SLOT_BYTES`] bytes; the field table is in
+    /// [`crate::header`].  Everything here is a plain number, and that is on
+    /// purpose: what a joint *is* — how its kind is tagged, how its handle is
+    /// packed, what its impulse means — belongs to the payload crate, so this
+    /// crate never learns what a joint is.
+    ///
+    /// `flags` carries the payload's own bits (bit 0 is "enabled"); this writer
+    /// adds [`JOINT_FLAG_VALID`] so a published record says so without the
+    /// payload having to remember.  The reserved tail is written as zero, so a
+    /// host never reads a previous record's leftovers there.
+    #[allow(clippy::too_many_arguments)] // layout-frozen record writer
+    pub fn flush_joint(
+        &self,
+        index: u32,
+        handle: u64,
+        kind: u32,
+        flags: u32,
+        body1: u64,
+        body2: u64,
+        anchor1: [f64; 3],
+        anchor2: [f64; 3],
+        impulse: [f64; 3],
+        dof_count: u32,
+    ) {
+        if !self.has_joint_slots() || index >= self.spec.max_joints {
+            return;
+        }
+        let slot = self.joint_slot_ptr(index);
+        unsafe {
+            let gen_ptr = &*(slot as *const AtomicU64);
+            let current_gen = gen_ptr.load(Ordering::Relaxed);
+            gen_ptr.store(current_gen.wrapping_add(1) | 1, Ordering::Release);
+
+            (&*(slot.add(OFF_JOINT_HANDLE) as *const AtomicU64)).store(handle, Ordering::Relaxed);
+            (&*(slot.add(OFF_JOINT_KIND) as *const AtomicU32)).store(kind, Ordering::Relaxed);
+            (&*(slot.add(OFF_JOINT_FLAGS) as *const AtomicU32))
+                .store(flags | JOINT_FLAG_VALID, Ordering::Relaxed);
+            (&*(slot.add(OFF_JOINT_BODY1) as *const AtomicU64)).store(body1, Ordering::Relaxed);
+            (&*(slot.add(OFF_JOINT_BODY2) as *const AtomicU64)).store(body2, Ordering::Relaxed);
+            for (axis, value) in anchor1.iter().enumerate() {
+                (&*(slot.add(OFF_JOINT_ANCHOR1 + axis * 8) as *const AtomicU64))
+                    .store(value.to_bits(), Ordering::Relaxed);
+            }
+            for (axis, value) in anchor2.iter().enumerate() {
+                (&*(slot.add(OFF_JOINT_ANCHOR2 + axis * 8) as *const AtomicU64))
+                    .store(value.to_bits(), Ordering::Relaxed);
+            }
+            for (axis, value) in impulse.iter().enumerate() {
+                (&*(slot.add(OFF_JOINT_IMPULSE + axis * 8) as *const AtomicU64))
+                    .store(value.to_bits(), Ordering::Relaxed);
+            }
+            (&*(slot.add(OFF_JOINT_DOF_COUNT) as *const AtomicU32))
+                .store(dof_count, Ordering::Relaxed);
+            for offset in (OFF_JOINT_RESERVED..JOINT_SLOT_BYTES).step_by(4) {
+                (&*(slot.add(offset) as *const AtomicU32)).store(0, Ordering::Relaxed);
+            }
+
+            gen_ptr.store(current_gen.wrapping_add(2), Ordering::Release);
+        }
+    }
+
+    /// Mark a joint record as empty (generation 0, which is what a host treats
+    /// as "no joint in this slot").
+    pub fn clear_joint_slot(&self, index: u32) {
+        if !self.has_joint_slots() || index >= self.spec.max_joints {
+            return;
+        }
+        let slot = self.joint_slot_ptr(index);
+        unsafe {
+            (&*(slot as *const AtomicU64)).store(0, Ordering::Release);
+        }
+    }
+
+    /// Publish the number of joints the caller just flushed and reclaim the
+    /// records the previous flush filled but this one did not.
+    ///
+    /// Same shape as [`Arena::finish_body_flush`]: only `[active .. previous]` is
+    /// cleared, so a stable joint count costs no write bandwidth at all.
+    pub fn finish_joint_flush(&self, active: u32) {
+        if !self.has_joint_slots() {
+            return;
+        }
+        self.set_joint_count(active);
+        let prev = self.prev_joint_active_count.load(Ordering::Relaxed);
+        if active < prev {
+            for i in active..prev {
+                self.clear_joint_slot(i);
+            }
+        }
+        self.prev_joint_active_count
             .store(active, Ordering::Relaxed);
     }
 }

@@ -49,7 +49,7 @@
 | 指标 | 数值 |
 | --- | --- |
 | 工作区 crate | 18 |
-| 测试数（`mps-test`，镜像全部 crate） | 2240 |
+| 测试数（`mps-test`，镜像全部 crate） | 2253 |
 | `mps-formula` 子模块（学科 + 科学家）/ 公开函数 | 147 / 939 |
 | `mps-core` C 导出（`pub extern "C"`） | 1120 |
 | `mps-cosmos` C 导出（`cosmos_*`） | 131 |
@@ -162,7 +162,7 @@ long size = outSize.get(ValueLayout.JAVA_LONG, 0);
 
 // 从 header 读区域偏移（不要自己按容量推算）：
 //   12 flags, 44 cmd_write, 48 body_slot_stride, 56 cmd_slot_stride,
-//   96 cmd_ring_offset, 124 cmd_rejected, 128 起是 body_slots
+//   96 cmd_ring_offset, 124 cmd_rejected, 152 是 body_slots 基址
 MemorySegment a = MemorySegment.ofAddress(addr).reinterpret(size);
 a.set(ValueLayout.JAVA_INT, 12, 3 << 16);              // 握手：协议版本 3
 
@@ -183,7 +183,7 @@ int rejected = a.get(ValueLayout.JAVA_INT, 124);        // 被拒命令累计数
 状态回写用 generation 序列锁（偶数为稳定），位置在槽内 `+8/+16/+24`：
 
 ```java
-long base = 128 + (long) bodyIndex * a.get(ValueLayout.JAVA_INT, 48);
+long base = a.get(ValueLayout.JAVA_LONG, 152) + (long) bodyIndex * a.get(ValueLayout.JAVA_INT, 48);
 long g1, g2;
 double x, y, z;
 do {
@@ -194,6 +194,8 @@ do {
     g2 = a.get(ValueLayout.JAVA_LONG, base);
 } while (g1 != g2 || (g1 & 1) != 0);
 ```
+
+body 槽基址公布在偏移 `152`（`u64`，`mps-core` 为 `160`），所以宿主永远不要硬编码 header 大小；沿用 128 字节 header 的旧式 arena（cosmos 那个）不公布这个字段，对它来说字段不存在，基址隐含为 `128`。
 
 常用命令号：`0` AddForce、`2` SetVelocity、`3` SetPose（位置 + 单位四元数）、`4` ApplyImpulse、`6` WakeUp、`12` AddForceAtPoint、`15` ApplyImpulseAtPoint。同一个编号和布局在 `mps-core` 与 `mps-cosmos` 两个竞技场里完全一致，`mps-test` 有值守测试盯着这条一致性。
 

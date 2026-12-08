@@ -35,6 +35,13 @@
 //! 120     4      force_law_count (u32, number of active force-type entries)
 //! 124     4      cmd_rejected (u32 — cumulative commands the drain rejected;
 //!                written by the engine, read by the host)
+//! 128     8      frame_generation (u64 — odd while a frame is open, even when
+//!                closed; see [`FRAME_HEADER_BYTES`])
+//! 136     4      joint_count (u32, joints published by the last flush)
+//! 140     4      joint_slot_stride (u32, bytes per joint record)
+//! 144     8      joint_slots_offset (u64)
+//! 152     8      body_slots_offset (u64 — byte offset of the first body slot;
+//!                published so a host never derives it from a header size)
 //! ```
 //!
 //! Region offsets are written into the header when the arena is created; a host
@@ -43,6 +50,28 @@
 //! occupies no bytes): that is how an arena with no collider slots, no event
 //! ring and no force-law diagnostics says "none" — see
 //! [`crate::layout::ArenaSpec`] and [`crate::segments::LayoutSpec`].
+//!
+//! # Two header widths: the regional header and the frame-bearing header
+//!
+//! The first [`REGION_HEADER_BYTES`] bytes are the **regional header**: magic,
+//! version, capacities, counts, strides and the region offsets. Every arena that
+//! speaks this protocol has them.
+//!
+//! The words at [`OFF_FRAME_GENERATION`] and above are the **frame-bearing
+//! header**, which ends at [`FRAME_HEADER_BYTES`]. An arena flavour whose
+//! `header_size` is smaller than that simply does not have them — the fields do
+//! not exist, the bytes at those offsets are the first payload byte, and
+//! **nothing may touch them**. That is what [`crate::layout::ArenaSpec::has_frame_generation`]
+//! decides, and every accessor below checks it before it stores anything, so an
+//! arena that publishes a 128-byte header (such as `mps-cosmos`) cannot have its
+//! body slots overwritten by a frame counter, a joint count or a body-slot base.
+//!
+//! A flavour that publishes the bigger header (such as `mps-core`, 160 bytes)
+//! gets the extra words: the frame counter, the joint-region words and
+//! [`OFF_BODY_SLOTS`], the base of the body-slot array. The base is *published*
+//! rather than implied on purpose — a host that derived it from a header size it
+//! remembered read the wrong bytes in silence when the header grew from 128 to
+//! 160.
 //!
 //! # Why the offsets are constants and the strides are not
 //!
@@ -106,6 +135,116 @@ pub const OFF_FORCE_LAW_COUNT: usize = 120;
 /// Header offset of the cumulative rejected-command counter (`u32`).
 pub const OFF_CMD_REJECTED: usize = 124;
 
+/// Bytes of the **regional header**: magic, version, capacities, counts, strides
+/// and the region offsets of the collider slots, the handle map, the force-law
+/// blocks, the command ring and the event ring.
+///
+/// This is the header an arena that publishes neither frame nor joint state has,
+/// and it is the part every arena flavour shares byte for byte.
+pub const REGION_HEADER_BYTES: usize = 128;
+
+/// Header offset of `frame_generation` (`u64`).
+///
+/// Odd while a frame is being written, even when it is closed. See
+/// [`Arena::begin_frame`] for the protocol; the field does not exist in an arena
+/// whose `header_size` is below [`FRAME_HEADER_BYTES`].
+pub const OFF_FRAME_GENERATION: usize = 128;
+/// Header offset of `joint_count` (`u32`): joints published by the last flush.
+pub const OFF_JOINT_COUNT: usize = 136;
+/// Header offset of `joint_slot_stride` (`u32`): bytes per joint record.
+pub const OFF_JOINT_SLOT_STRIDE: usize = 140;
+/// Header offset of `joint_slots_offset` (`u64`, 0 = the arena has no joint
+/// region).
+pub const OFF_JOINT_SLOTS: usize = 144;
+/// Header offset of `body_slots_offset` (`u64`): the byte offset of the first
+/// body slot from the arena base.
+///
+/// Published so that no host derives the body-slot base from a header size it
+/// remembers: the rigid-body header grew from 128 to 160 bytes, and a host that
+/// kept the old number addresses the wrong bytes without any error at all.
+///
+/// The field follows the same rule as the frame and joint words — an arena whose
+/// `header_size` stops below [`FRAME_HEADER_BYTES`] does not have it, the bytes
+/// at this offset are a body slot there, and nothing may read or write it. Such
+/// a host keeps the legacy rule: the body slots start right after its own
+/// header.
+pub const OFF_BODY_SLOTS: usize = 152;
+
+/// Bytes of the **frame-bearing header**: the regional header plus
+/// `frame_generation`, `joint_count`, `joint_slot_stride`, `joint_slots_offset`
+/// and `body_slots_offset`.
+///
+/// A field at an offset `>=` the arena's own `header_size` does not exist and
+/// must not be touched. Because the body-slot base belongs to this header, an
+/// arena that publishes it states where its body slots start instead of leaving
+/// the host to infer it; an arena that stops at [`REGION_HEADER_BYTES`] carries
+/// neither the frame words nor the base.
+pub const FRAME_HEADER_BYTES: usize = 160;
+
+/// Bytes per joint record (the joint slot stride of every arena that publishes
+/// joints).
+///
+/// ```text
+/// Offset  Size   Field
+/// 0       8      generation (u64) — even = stable, odd = writing
+/// 8       8      handle (u64, the payload crate's impulse-joint handle)
+/// 16      4      kind (u32, see the payload crate's joint-kind table)
+/// 20      4      flags (u32: bit0 = enabled, bit1 = valid)
+/// 24      8      body1 (u64, the payload crate's body handle, 0 = none)
+/// 32      8      body2 (u64)
+/// 40      24     anchor1 (3 × f64, body1-local)
+/// 64      24     anchor2 (3 × f64, body2-local)
+/// 88      24     impulse (3 × f64)
+/// 112     4      dof_count (u32)
+/// 116     12     reserved (zero)
+/// ```
+pub const JOINT_SLOT_BYTES: usize = 128;
+
+/// Joint-record offset of the seqlock generation (`u64`).
+pub const OFF_JOINT_GENERATION: usize = 0;
+/// Joint-record offset of the impulse-joint handle (`u64`).
+pub const OFF_JOINT_HANDLE: usize = 8;
+/// Joint-record offset of the joint kind (`u32`).
+pub const OFF_JOINT_KIND: usize = 16;
+/// Joint-record offset of the flags word (`u32`).
+pub const OFF_JOINT_FLAGS: usize = 20;
+/// Joint-record offset of `body1` (`u64`).
+pub const OFF_JOINT_BODY1: usize = 24;
+/// Joint-record offset of `body2` (`u64`).
+pub const OFF_JOINT_BODY2: usize = 32;
+/// Joint-record offset of `anchor1` (3 × `f64`).
+pub const OFF_JOINT_ANCHOR1: usize = 40;
+/// Joint-record offset of `anchor2` (3 × `f64`).
+pub const OFF_JOINT_ANCHOR2: usize = 64;
+/// Joint-record offset of `impulse` (3 × `f64`).
+pub const OFF_JOINT_IMPULSE: usize = 88;
+/// Joint-record offset of `dof_count` (`u32`).
+pub const OFF_JOINT_DOF_COUNT: usize = 112;
+/// Joint-record offset of the reserved tail (12 bytes, always zero).
+pub const OFF_JOINT_RESERVED: usize = 116;
+
+/// Joint-record `flags` bit 0: the joint is enabled.
+pub const JOINT_FLAG_ENABLED: u32 = 1 << 0;
+/// Joint-record `flags` bit 1: the record holds a published joint. A cleared
+/// slot has generation 0 instead, so a host can use either as "empty".
+pub const JOINT_FLAG_VALID: u32 = 1 << 1;
+
+const _: () = {
+    // One record, one stride: the table above and `JOINT_SLOT_BYTES` are the
+    // same wire format, and the reserved tail is exactly what is left.
+    assert!(OFF_JOINT_RESERVED + 12 == JOINT_SLOT_BYTES);
+    assert!(OFF_JOINT_DOF_COUNT + 4 == OFF_JOINT_RESERVED);
+    assert!(OFF_JOINT_IMPULSE + 24 == OFF_JOINT_DOF_COUNT);
+    assert!(OFF_JOINT_ANCHOR2 + 24 == OFF_JOINT_IMPULSE);
+    assert!(OFF_JOINT_HANDLE == 8 && OFF_JOINT_FLAGS == 20 && OFF_JOINT_BODY1 == 24);
+    // The frame-bearing fields live past the regional header, inside the
+    // frame-bearing header, and `mps-core`'s published size must be able to hold
+    // them.
+    assert!(OFF_FRAME_GENERATION == REGION_HEADER_BYTES);
+    assert!(OFF_JOINT_SLOTS + 8 == OFF_BODY_SLOTS);
+    assert!(OFF_BODY_SLOTS + 8 == FRAME_HEADER_BYTES);
+};
+
 /// Command-protocol version this crate speaks.
 ///
 /// The host declares the version it speaks in header `flags`, shifted left by
@@ -165,6 +304,22 @@ impl Arena {
             (self.at(OFF_EVENT_RING) as *mut u64).write_unaligned(self.event_ring_offset as u64);
             (self.at(OFF_COLLIDER_SLOTS) as *mut u64)
                 .write_unaligned(self.collider_slots_offset as u64);
+            // The frame-bearing words exist only when the published header is
+            // wide enough to hold them. An arena whose `header_size` stops at
+            // the regional header must not have these offsets written at all:
+            // they are the first payload bytes there.
+            if spec.has_frame_generation() {
+                (self.at(OFF_FRAME_GENERATION) as *mut u64).write_unaligned(0);
+                (self.at(OFF_JOINT_COUNT) as *mut u32).write_unaligned(0);
+                (self.at(OFF_JOINT_SLOT_STRIDE) as *mut u32)
+                    .write_unaligned(spec.joint_slot_stride);
+                (self.at(OFF_JOINT_SLOTS) as *mut u64)
+                    .write_unaligned(self.joint_slots_offset as u64);
+                // The body-slot base, published once and never rewritten: a host
+                // reads it instead of deriving it from a header size.
+                (self.at(OFF_BODY_SLOTS) as *mut u64)
+                    .write_unaligned(self.body_slots_offset as u64);
+            }
         }
     }
 
@@ -199,6 +354,16 @@ impl Arena {
         unsafe { (&*(self.at(offset) as *const AtomicU64)).load(Ordering::Acquire) }
     }
 
+    /// Write a header word as an atomic `u64`.
+    ///
+    /// `Release`, the counterpart of [`Self::header_u64`]'s `Acquire`: the words
+    /// stored this way (`frame_generation` above all) are the ones a host polls
+    /// to decide whether what it just read is a whole frame.
+    pub fn set_header_u64(&self, offset: usize, value: u64) {
+        debug_assert_eq!(offset % std::mem::align_of::<AtomicU64>(), 0);
+        unsafe { (&*(self.at(offset) as *const AtomicU64)).store(value, Ordering::Release) }
+    }
+
     /// Set flags in the header atomically.
     pub fn set_flags(&self, flags: u32) {
         let ptr = self.at(OFF_FLAGS) as *mut AtomicU32;
@@ -219,6 +384,83 @@ impl Arena {
     /// protocol declaration.
     pub fn flags(&self) -> u32 {
         self.header_u32(OFF_FLAGS)
+    }
+
+    // -----------------------------------------------------------------------
+    // Frame, joint and body-slot-base words (absent below `FRAME_HEADER_BYTES`)
+    // -----------------------------------------------------------------------
+
+    /// Whether this arena's header is wide enough to carry `frame_generation`,
+    /// `joint_count`, `joint_slot_stride`, `joint_slots_offset` and
+    /// `body_slots_offset`.
+    ///
+    /// Every accessor below is inert when this is false: the words at those
+    /// offsets are the first payload byte of a smaller-header arena, so storing
+    /// into them would overwrite a body slot.
+    pub fn has_frame_header(&self) -> bool {
+        self.spec.has_frame_generation()
+    }
+
+    /// `joint_count`: the number of joints the last flush published.
+    ///
+    /// 0 for an arena that has no frame-bearing header or no joint region — both
+    /// mean "there are no joint records to read", so the count and the region
+    /// offset agree.
+    pub fn joint_count(&self) -> u32 {
+        if !self.has_frame_header() {
+            return 0;
+        }
+        self.header_u32(OFF_JOINT_COUNT)
+    }
+
+    /// Publish the number of joints the caller just flushed.
+    ///
+    /// Captured in [`Arena::finish_joint_flush`], which also reclaims the slots
+    /// a previous, longer flush filled.
+    pub fn set_joint_count(&self, count: u32) {
+        if !self.has_frame_header() {
+            return;
+        }
+        self.set_header_u32(OFF_JOINT_COUNT, count);
+    }
+
+    /// `joint_slot_stride`: bytes per joint record (0 = no joint region).
+    pub fn joint_slot_stride(&self) -> u32 {
+        if !self.has_frame_header() {
+            return 0;
+        }
+        self.header_u32(OFF_JOINT_SLOT_STRIDE)
+    }
+
+    /// `joint_slots_offset`: byte offset of the joint region from the arena base
+    /// (0 = the arena has no joint region).
+    ///
+    /// Read the region from here rather than recomputing it: it is laid out
+    /// last, after the event ring, so every older region keeps its offset.
+    pub fn joint_slots(&self) -> u64 {
+        if !self.has_frame_header() {
+            return 0;
+        }
+        self.header_u64(OFF_JOINT_SLOTS)
+    }
+
+    /// `body_slots_offset`: byte offset of the first body slot from the arena
+    /// base.
+    ///
+    /// The base is written once by [`Arena::new`], before any host can see the
+    /// header, and never rewritten, so no special ordering is involved in
+    /// reading it: this is the same `Acquire` load as every other header word.
+    ///
+    /// 0 for an arena whose header stops below [`FRAME_HEADER_BYTES`] (such as
+    /// `mps-cosmos`, 128 bytes): the word does not exist there — the bytes at
+    /// [`OFF_BODY_SLOTS`] are a body slot — so it is never read as a base and a
+    /// host of such an arena keeps the legacy rule (the body slots start right
+    /// after its own header).
+    pub fn body_slots(&self) -> u64 {
+        if !self.has_frame_header() {
+            return 0;
+        }
+        self.header_u64(OFF_BODY_SLOTS)
     }
 
     // -----------------------------------------------------------------------

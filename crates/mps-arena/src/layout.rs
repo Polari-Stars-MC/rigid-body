@@ -235,9 +235,9 @@ pub const QUAT_NORM_TOLERANCE: f64 = 1e-3;
 ///
 /// Three regions are **required**: the header, the body slots and the command
 /// ring. Every other region — collider slots, the event ring, the force report,
-/// the integration-parameters block and the force-summary block — is
-/// **optional**, and "not there" is expressed the way this struct already
-/// describes a stride: as zero.
+/// the integration-parameters block, the force-summary block and the joint
+/// region — is **optional**, and "not there" is expressed the way this struct
+/// already describes a stride: as zero.
 ///
 /// A region whose capacity is 0 (and, for a slot array, whose stride is 0)
 /// occupies **no bytes at all** and publishes **offset 0** in the header, which
@@ -267,6 +267,17 @@ pub struct ArenaSpec {
     /// Stride of one event slot in bytes (0 when the arena has no event ring: no
     /// bytes are reserved and the header publishes offset 0).
     pub event_slot_stride: u32,
+    /// Number of joint records the arena reserves (0 when it has no joint
+    /// region: no bytes are reserved and the header publishes offset 0).
+    ///
+    /// Unlike the body, collider, event and command capacities, the joint
+    /// capacity is **not** a per-arena creation parameter: the C entry point's
+    /// parameter list is frozen, so the flavour carries it here and every arena
+    /// of that flavour reserves exactly this many joint records.
+    pub max_joints: u32,
+    /// Stride of one joint record in bytes (0 when the arena has no joint
+    /// region).
+    pub joint_slot_stride: u32,
     /// Largest accepted body capacity.
     pub max_bodies: u32,
     /// Largest accepted collider capacity (0 when this arena flavour has no
@@ -300,6 +311,34 @@ impl ArenaSpec {
     /// whose capacity is 0.
     pub const fn has_force_regions(&self) -> bool {
         self.max_colliders != 0 && self.collider_slot_stride != 0
+    }
+
+    /// Whether the published header is wide enough to carry the frame counter
+    /// (`frame_generation`), the joint-region words and the published body-slot
+    /// base (`body_slots_offset`).
+    ///
+    /// This is a property of the *header width*, not of a capacity: the words at
+    /// [`crate::header::OFF_FRAME_GENERATION`] and above do not exist in an
+    /// arena whose `header_size` stops at
+    /// [`crate::header::REGION_HEADER_BYTES`]. A flavour that publishes the
+    /// smaller header therefore gets neither the frame counter, the joint region
+    /// nor a published body-slot base: its host keeps the legacy rule (the body
+    /// slots start right after the header), and nothing may write past its header
+    /// record.
+    pub const fn has_frame_generation(&self) -> bool {
+        self.header_size as usize >= crate::header::FRAME_HEADER_BYTES
+    }
+
+    /// Whether the arena reserves a joint region at all.
+    ///
+    /// A capacity of 0 (or a zero joint slot stride) means it has none: the
+    /// region occupies no bytes and the header publishes offset 0 for it, the
+    /// same way a zero body capacity describes an arena with no body slots. The
+    /// region also needs the frame-bearing header, because the words that
+    /// describe it (`joint_slots`, `joint_slot_stride`, `joint_count`) live
+    /// there.
+    pub const fn has_joints(&self) -> bool {
+        self.max_joints != 0 && self.joint_slot_stride != 0 && self.has_frame_generation()
     }
 
     /// Whether the three **required** regions can be described at all: a header

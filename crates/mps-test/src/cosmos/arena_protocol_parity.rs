@@ -73,9 +73,33 @@ fn slot_geometry_matches() {
         cos::MPS_COSMOS_CMD_ARG_STRIDE
     );
     assert_eq!(core::MPS_CORE_CMD_ARG_COUNT, cos::MPS_COSMOS_CMD_ARG_COUNT);
-    // The header record is 128 bytes in both arenas, so an offset-only
-    // difference would be a silent ABI split as well.
-    assert_eq!(core::MPS_CORE_HEADER_SIZE, cos::MPS_COSMOS_HEADER_SIZE);
+    // Both arenas share the 128-byte *regional* header — the words a host reads
+    // to find the body slots, the command ring and the rejected-command counter.
+    // They deliberately do **not** share the header *size* any more: `mps-core`
+    // publishes 160 bytes, the 32 extra ones carrying the frame counter, the
+    // joint-region words and the published body-slot base, and `mps-cosmos` keeps
+    // 128 and publishes none of them (its joint capacity and stride are 0, so the
+    // region occupies no bytes, and its host keeps the legacy `base = 128`).
+    const REGIONAL_HEADER_BYTES: usize = 128;
+    assert_eq!(cos::MPS_COSMOS_HEADER_SIZE, REGIONAL_HEADER_BYTES);
+    assert_eq!(
+        core::MPS_CORE_HEADER_SIZE,
+        REGIONAL_HEADER_BYTES + 32,
+        "the core header grew by the frame-bearing words (v4)"
+    );
+    // Every word below the regional header is at the same offset in both.
+    for (core_offset, cosmos_offset) in [
+        (mps_arena::header::OFF_CMD_REJECTED, cos::OFF_CMD_REJECTED),
+        (mps_arena::header::OFF_FLAGS, cos::OFF_FLAGS),
+        (mps_arena::header::OFF_BODY_COUNT, cos::OFF_BODY_COUNT),
+        (mps_arena::header::OFF_CMD_WRITE, cos::OFF_CMD_WRITE),
+        (mps_arena::header::OFF_CMD_RING, cos::OFF_CMD_RING),
+    ] {
+        assert_eq!(
+            core_offset, cosmos_offset,
+            "a shared header word must sit at the same offset in both arenas"
+        );
+    }
 }
 
 /// The handshake a host performs before writing its first command.

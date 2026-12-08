@@ -499,8 +499,14 @@
  * v3 widened the command slot from 32 to 64 bytes (see [`CommandType`]), so
  * every host has to re-read `cmd_slot_stride` from the header instead of
  * hard-coding 32.
+ *
+ * v4 widened the header from 128 to 160 bytes (the frame counter and the three
+ * joint-region words, plus alignment padding) and appended the joint region
+ * after the event ring, so a host has to re-read `body_slots_offset`-implied
+ * numbers — in practice `MPS_CORE_HEADER_SIZE` and the `joint_*` words — and
+ * must not keep the old 128 anywhere.
  */
-#define MPS_ARENA_VERSION 3
+#define MPS_ARENA_VERSION 4
 
 /**
  * Strides (must match Java side exactly)
@@ -515,6 +521,12 @@
 #define MPS_CORE_CMD_SLOT_STRIDE 64
 
 #define EVENT_SLOT_STRIDE 64
+
+/**
+ * Joint record stride — one 128-byte record per joint (see the module docs for
+ * the field table).
+ */
+#define MPS_CORE_JOINT_SLOT_STRIDE 128
 
 /**
  * Byte offset of the `cmd_type` field inside a command slot.
@@ -565,9 +577,15 @@
 #define MPS_CORE_CMD_REJECTED_OFFSET 124
 
 /**
- * Header size in bytes
+ * Header size in bytes.
+ *
+ * 160 = the frame-bearing header, which carries the frame counter, the three
+ * joint-region words and `body_slots_offset` (offset 152, value 160 — the base
+ * of the body slots, published so a host never derives it from a header size).
+ * 128 is the *regional* header every arena flavour shares; the 32 extra bytes
+ * hold the frame words, the joint words and that base.
  */
-#define MPS_CORE_HEADER_SIZE 128
+#define MPS_CORE_HEADER_SIZE 160
 
 /**
  * Upper bounds for arena capacities — defense against absurd FFI requests.
@@ -584,6 +602,22 @@
 #define MPS_CORE_MAX_ARENA_EVENTS 100000000
 
 #define MPS_CORE_MAX_ARENA_COMMANDS 100000000
+
+/**
+ * Number of joint records every `mps-core` arena reserves.
+ *
+ * Unlike the body, collider, event and command capacities — which the host
+ * chooses per arena — the joint capacity is fixed here, because
+ * `world_create_shared_arena`'s parameter list is published ABI and may not
+ * grow a parameter. Every core arena therefore reserves this many 128-byte
+ * records, i.e. 2 MiB, whatever its body capacity is: a joint needs two bodies,
+ * but a scene can easily hold more joints than bodies (a ragdoll, a chain), so
+ * deriving the capacity from `max_bodies` would silently truncate real scenes.
+ * A scene with more joints than this publishes the first `MPS_CORE_MAX_JOINTS`
+ * records and `joint_count` stops there — it never reports a count the region
+ * cannot hold.
+ */
+#define MPS_CORE_MAX_JOINTS 16384
 
 /**
  * Fixed logical block size of one arena segment (1 GiB).

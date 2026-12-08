@@ -72,7 +72,7 @@ pub mod layout;
 pub mod ring;
 pub mod segments;
 
-use std::sync::atomic::AtomicU32;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 pub use layout::{ArenaSpec, CMD_ARG_COUNT, Command, CommandType, QUAT_NORM_TOLERANCE};
 pub use segments::{LayoutSpec, SegmentDescriptor};
@@ -82,11 +82,16 @@ use segments::{Segment, descriptors};
 /// A shared-memory arena: one logical address space, several host mappings.
 ///
 /// The header is at offset 0, followed by the body slots, the collider slots,
-/// the handle map, the force-report regions and finally the command and event
-/// rings. Every offset is published in the header, so a host reads them instead
-/// of recomputing the layout from capacities. A region the arena does not have
-/// (no collider slots, no event ring, no force-law diagnostics) occupies no
-/// bytes and reports offset 0, which is how a host tells "absent" from "empty".
+/// the handle map, the force-report regions, the command and event rings and
+/// finally the joint region. Every offset is published in the header, so a host
+/// reads them instead of recomputing the layout from capacities. A region the
+/// arena does not have (no collider slots, no event ring, no joint region, no
+/// force-law diagnostics) occupies no bytes and reports offset 0, which is how a
+/// host tells "absent" from "empty".
+///
+/// The joint region is laid out **last** on purpose: a payload that starts
+/// publishing joints appends bytes at the end of the layout and moves no offset
+/// a host already reads.
 ///
 /// # Safety
 ///
@@ -128,6 +133,9 @@ pub struct Arena {
     /// Offset of the event ring from the arena base (0 = the arena has no event
     /// ring)
     pub(crate) event_ring_offset: usize,
+    /// Offset of the joint region from the arena base (0 = the arena has no
+    /// joint region). The joint region is laid out last, after the event ring.
+    pub(crate) joint_slots_offset: usize,
     /// Max bodies
     pub(crate) max_bodies: u32,
     /// Max colliders
@@ -152,6 +160,9 @@ pub struct Arena {
     /// The number of colliders the previous collider flush actually wrote — the
     /// collider-side counterpart of `prev_body_active_count`.
     pub(crate) prev_collider_active_count: AtomicU32,
+    /// The number of joints the previous joint flush actually wrote — the
+    /// joint-side counterpart of `prev_body_active_count`.
+    pub(crate) prev_joint_active_count: AtomicU32,
 }
 
 // SAFETY: The arena owns its allocations. The host accesses them through
@@ -212,6 +223,7 @@ impl Arena {
             force_summary_offset: layout.force_summary_offset,
             cmd_ring_offset: layout.cmd_ring_offset,
             event_ring_offset: layout.event_ring_offset,
+            joint_slots_offset: layout.joint_slots_offset,
             max_bodies,
             max_colliders,
             max_commands,
@@ -220,6 +232,7 @@ impl Arena {
             event_read: AtomicU32::new(0),
             prev_body_active_count: AtomicU32::new(0),
             prev_collider_active_count: AtomicU32::new(0),
+            prev_joint_active_count: AtomicU32::new(0),
             dropped_events: AtomicU32::new(0),
         };
         arena.init_header();
@@ -332,6 +345,91 @@ impl Arena {
     /// that does not exist.
     pub(crate) fn has_event_ring(&self) -> bool {
         self.max_events != 0 && self.spec.event_slot_stride != 0
+    }
+
+    /// Number of joint records this arena reserves (0 = no joint region).
+    ///
+    /// The joint capacity is a property of the flavour, not of the creation call
+    /// — see [`ArenaSpec::max_joints`].
+    pub fn max_joints(&self) -> u32 {
+        self.spec.max_joints
+    }
+
+    /// Whether this arena has a joint region at all.
+    ///
+    /// A capacity of 0 (or a zero joint slot stride, or a header too small to
+    /// carry the words that describe the region) means it has none: the region
+    /// occupies no bytes, the header publishes offset 0 for it, and the joint
+    /// writers are inert.
+    pub(crate) fn has_joint_slots(&self) -> bool {
+        self.spec.has_joints() && self.joint_slots_offset != 0
+    }
+
+    // -----------------------------------------------------------------------
+    // Frame generation: one counter for the whole slot set
+    // -----------------------------------------------------------------------
+
+    /// Open a frame: bump `frame_generation` to **odd** before the first slot
+    /// write of the frame.
+    ///
+    /// # The cross-slot contract
+    ///
+    /// Each slot keeps its own seqlock generation, which tells a reader that
+    /// *that slot* is stable. It cannot tell a reader whether the slots it read
+    /// belong to the same step: a reader that chases per-slot generations across
+    /// a write can end up with slot 3 from step N and slot 7 from step N+1, both
+    /// individually consistent.
+    ///
+    /// `frame_generation` is the contract on top: the writer makes it odd for
+    /// the time it takes to publish every slot of the frame and even again
+    /// afterwards, so a reader that
+    ///
+    /// ```text
+    /// before = frame_generation();   // must be even and non-zero
+    /// read every slot it needs;
+    /// after = frame_generation();    // must equal `before`
+    /// ```
+    ///
+    /// and re-reads on a mismatch (or when `before` was odd) can never mix two
+    /// frames. The stores are `Release` and the loads `Acquire`, so the slot
+    /// writes cannot become visible before the odd marker or after the even one.
+    ///
+    /// Both this and [`Self::end_frame`] are no-ops on an arena whose header is
+    /// too small to carry the counter — such an arena keeps the per-slot
+    /// seqlocks it always had.
+    pub fn begin_frame(&self) {
+        if !self.has_frame_header() {
+            return;
+        }
+        let ptr = self.at(header::OFF_FRAME_GENERATION) as *const AtomicU64;
+        // `fetch_add` makes the counter odd when it was even, which is the state
+        // a correct writer always leaves behind (see `end_frame`).
+        unsafe { (*ptr).fetch_add(1, Ordering::Release) };
+    }
+
+    /// Close a frame: bump `frame_generation` to **even** after the last slot
+    /// write of the frame.
+    ///
+    /// See [`Self::begin_frame`] for the protocol; the pair of calls is the
+    /// cross-slot contract, the per-slot generations stay exactly as they were.
+    pub fn end_frame(&self) {
+        if !self.has_frame_header() {
+            return;
+        }
+        let ptr = self.at(header::OFF_FRAME_GENERATION) as *const AtomicU64;
+        unsafe { (*ptr).fetch_add(1, Ordering::Release) };
+    }
+
+    /// The current value of `frame_generation`.
+    ///
+    /// Even means "no frame is open"; odd means a writer is in the middle of
+    /// publishing slots. 0 for an arena without the counter (nothing ever
+    /// publishes a frame there).
+    pub fn frame_generation(&self) -> u64 {
+        if !self.has_frame_header() {
+            return 0;
+        }
+        self.header_u64(header::OFF_FRAME_GENERATION)
     }
 
     /// Get segment 0's raw pointer (the whole arena when it is not segmented).
