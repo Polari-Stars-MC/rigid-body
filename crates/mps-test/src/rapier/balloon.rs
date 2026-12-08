@@ -6,8 +6,10 @@ mod tests {
     };
     use mps_core::rapier::ffi::{Bool, Vec3, WorldHandle};
     use mps_core::rapier::soft_body::{
-        soft_body_particle_count, soft_body_read_particles, soft_body_read_surface_triangle_count,
-        soft_body_set_damping, soft_body_set_pressure,
+        soft_body_particle_count, soft_body_read_edges, soft_body_read_particles,
+        soft_body_read_surface_triangle_count, soft_body_set_cross_collision,
+        soft_body_set_damping, soft_body_set_particle_velocity, soft_body_set_pressure,
+        soft_body_set_tear_strain,
     };
     use mps_core::rapier::world::{world_create, world_destroy, world_step};
 
@@ -241,5 +243,189 @@ mod tests {
         assert_eq!(soft_balloon_create(world, d), SENTINEL);
         assert_eq!(last_error_code(), ERR_CAPACITY);
         world_destroy(world);
+    }
+
+    /// Two large, very brittle balloons driven into each other.
+    ///
+    /// Manual experiment (roughly 3 minutes in debug): run with
+    /// `cargo test -p mps-test two_brittle_balloons_collide -- --ignored --nocapture`.
+    #[ignore = "manual balloon collision experiment"]
+    #[test]
+    fn two_brittle_balloons_collide() {
+        struct Experiment {
+            label: &'static str,
+            edges_before: u32,
+            edges_after: u32,
+            triangles_before: u32,
+            triangles_after: u32,
+            min_distance: f64,
+            center_distance: f64,
+        }
+
+        fn run(
+            label: &'static str,
+            pressure: f64,
+            edge_compliance: f64,
+            tear_strain: f64,
+            speed: f64,
+        ) -> Experiment {
+            let world = world_create(Vec3::default());
+            assert!(!world.is_null());
+
+            let make = |x: f64| BalloonDesc {
+                rings: 10,
+                segments: 20,
+                center: Vec3 { x, y: 0.0, z: 0.0 },
+                radius: 2.0,
+                particle_mass: 0.02,
+                edge_compliance,
+                pressure,
+                iterations: 8,
+            };
+            let a = soft_balloon_create(world, make(-3.0));
+            let b = soft_balloon_create(world, make(3.0));
+            assert_ne!(a, SENTINEL);
+            assert_ne!(b, SENTINEL);
+
+            assert_eq!(
+                soft_body_set_tear_strain(world, a, tear_strain, 1),
+                Bool::TRUE
+            );
+            assert_eq!(
+                soft_body_set_tear_strain(world, b, tear_strain, 1),
+                Bool::TRUE
+            );
+            assert_eq!(
+                soft_body_set_cross_collision(world, a, 0.25, 0.0),
+                Bool::TRUE
+            );
+            assert_eq!(
+                soft_body_set_cross_collision(world, b, 0.25, 0.0),
+                Bool::TRUE
+            );
+
+            for (id, vx) in [(a, speed), (b, -speed)] {
+                let n = soft_body_particle_count(world, id);
+                assert_ne!(n, SENTINEL);
+                for i in 0..n {
+                    assert_eq!(
+                        soft_body_set_particle_velocity(world, id, i, vx, 0.0, 0.0),
+                        Bool::TRUE
+                    );
+                }
+            }
+
+            let edges_before = soft_body_read_edges(world, a, std::ptr::null_mut(), 0)
+                + soft_body_read_edges(world, b, std::ptr::null_mut(), 0);
+            let triangles_before = soft_body_read_surface_triangle_count(world, a)
+                + soft_body_read_surface_triangle_count(world, b);
+
+            let mut min_distance = f64::MAX;
+            let mut ca = [0.0f64; 3];
+            let mut cb = [0.0f64; 3];
+            for frame in 0..180 {
+                world_step(world, 1.0 / 120.0);
+                if frame % 4 != 0 && frame + 1 != 180 {
+                    continue;
+                }
+                let na = soft_body_particle_count(world, a) as usize;
+                let nb = soft_body_particle_count(world, b) as usize;
+                let mut pa = vec![Vec3::default(); na];
+                let mut pb = vec![Vec3::default(); nb];
+                assert_eq!(
+                    soft_body_read_particles(
+                        world,
+                        a,
+                        pa.as_mut_ptr(),
+                        std::ptr::null_mut(),
+                        na as u32
+                    ),
+                    na as u32
+                );
+                assert_eq!(
+                    soft_body_read_particles(
+                        world,
+                        b,
+                        pb.as_mut_ptr(),
+                        std::ptr::null_mut(),
+                        nb as u32
+                    ),
+                    nb as u32
+                );
+
+                ca = [0.0; 3];
+                cb = [0.0; 3];
+                for p in &pa {
+                    ca[0] += p.x;
+                    ca[1] += p.y;
+                    ca[2] += p.z;
+                }
+                for p in &pb {
+                    cb[0] += p.x;
+                    cb[1] += p.y;
+                    cb[2] += p.z;
+                }
+                for c in [&mut ca, &mut cb] {
+                    c[0] /= na as f64;
+                    c[1] /= na as f64;
+                    c[2] /= na as f64;
+                }
+                for p in &pa {
+                    assert!(p.x.is_finite() && p.y.is_finite() && p.z.is_finite());
+                    for q in &pb {
+                        let dx = p.x - q.x;
+                        let dy = p.y - q.y;
+                        let dz = p.z - q.z;
+                        min_distance = min_distance.min((dx * dx + dy * dy + dz * dz).sqrt());
+                    }
+                }
+            }
+
+            let edges_after = soft_body_read_edges(world, a, std::ptr::null_mut(), 0)
+                + soft_body_read_edges(world, b, std::ptr::null_mut(), 0);
+            let triangles_after = soft_body_read_surface_triangle_count(world, a)
+                + soft_body_read_surface_triangle_count(world, b);
+            let center_distance =
+                ((ca[0] - cb[0]).powi(2) + (ca[1] - cb[1]).powi(2) + (ca[2] - cb[2]).powi(2))
+                    .sqrt();
+            world_destroy(world);
+
+            Experiment {
+                label,
+                edges_before,
+                edges_after,
+                triangles_before,
+                triangles_after,
+                min_distance,
+                center_distance,
+            }
+        }
+
+        let cases = [
+            run("soft", 0.0, 1.0e-3, 10.0, 6.0),
+            run("brittle", 0.0, 1.0e-3, 0.01, 6.0),
+            run("pressurized-brittle", 100.0, 1.0e-4, 0.02, 6.0),
+        ];
+
+        for r in &cases {
+            println!(
+                "[{}] edges {}->{} triangles {}->{} min_dist={:.4} center_dist={:.3} torn={}",
+                r.label,
+                r.edges_before,
+                r.edges_after,
+                r.triangles_before,
+                r.triangles_after,
+                r.min_distance,
+                r.center_distance,
+                r.edges_after < r.edges_before || r.triangles_after < r.triangles_before,
+            );
+        }
+
+        assert!(
+            cases
+                .iter()
+                .all(|r| r.edges_after <= r.edges_before && r.triangles_after <= r.triangles_before),
+            "tearing must never add topology"
+        );
     }
 }
