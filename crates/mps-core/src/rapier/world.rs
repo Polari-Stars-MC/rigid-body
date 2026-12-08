@@ -354,9 +354,11 @@ unsafe fn db_write_u128(base: *mut u8, offset: usize, value: u128) {
 /// Compare a newly built cold record against the old bytes already in the read
 /// region, set its leading updated byte, then copy it into place.
 #[inline]
-unsafe fn db_finish_cold_stack(out: *mut u8, offset: usize, cold: &mut [u8]) {
+unsafe fn db_finish_cold_stack(out: *mut u8, offset: usize, cold: &mut [u8], force_dirty: bool) {
     let len = cold.len();
-    if len > 1 {
+    if force_dirty {
+        cold[0] = 1;
+    } else if len > 1 {
         let old = unsafe { std::slice::from_raw_parts(out.add(offset + 1), len - 1) };
         cold[0] = if old == &cold[1..] { 0 } else { 1 };
     } else {
@@ -610,7 +612,7 @@ impl WorldDoubleBuffer {
                 db_write_u8(c, 60, body.is_ccd_enabled() as u8);
                 db_write_u8(c, 61, body.is_enabled() as u8);
                 db_write_u128(c, 64, body.user_data);
-                db_finish_cold_stack(out, offset, &mut cold);
+                db_finish_cold_stack(out, offset, &mut cold, body.cold_dirty);
             }
         }
 
@@ -666,7 +668,7 @@ impl WorldDoubleBuffer {
                 db_write_f64(c, 80, collider.contact_skin());
                 db_write_f64(c, 88, collider.contact_force_event_threshold());
                 db_write_u128(c, 96, collider.user_data);
-                db_finish_cold_stack(out, offset, &mut cold);
+                db_finish_cold_stack(out, offset, &mut cold, collider.cold_dirty);
             }
         }
 
@@ -698,7 +700,7 @@ impl WorldDoubleBuffer {
                 let flags = (joint.data.is_enabled() as u32)
                     | ((joint.data.contacts_enabled() as u32) << 1);
                 db_write_u32(c, 132, flags);
-                db_finish_cold_stack(out, offset, &mut cold);
+                db_finish_cold_stack(out, offset, &mut cold, false);
             }
         }
     }
@@ -912,6 +914,8 @@ impl PhysicsWorld {
             return;
         };
         buffer.write_read_frame(&self.bodies, &self.colliders, &self.impulse_joints);
+        self.bodies.clear_all_cold_dirty();
+        self.colliders.clear_all_cold_dirty();
     }
 
     pub(crate) fn new(gravity: Vec3) -> Self {
