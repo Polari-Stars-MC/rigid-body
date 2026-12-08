@@ -16,7 +16,7 @@
 /// `version_consistency.rs::CURRENT_*` are asserted equal to these in a
 /// third cross-test, so bumping one side without the other fails CI visibly.
 #[cfg(test)]
-pub const ARENA_VERSION_PIN: u32 = 6;
+pub const ARENA_VERSION_PIN: u32 = 7;
 #[cfg(test)]
 pub const ABI_VERSION_PIN: u32 = 5;
 
@@ -71,8 +71,13 @@ mod tests {
             "command-protocol version drifted: hosts declare this in header flags bits 16..32"
         );
         assert_eq!(
-            COLLIDER_SLOT_STRIDE, 80,
+            COLLIDER_SLOT_STRIDE, 96,
             "COLLIDER_SLOT_STRIDE drifted: shared_arena ABI changed — bump mps-ffm::ABI_VERSION"
+        );
+        assert_eq!(
+            MPS_CORE_COLLIDER_SLOT_STRIDE, 96,
+            "MPS_CORE_COLLIDER_SLOT_STRIDE drifted: the collider record changed — bump \
+             mps-ffm::ABI_VERSION"
         );
         assert_eq!(
             EVENT_SLOT_STRIDE, 64,
@@ -110,6 +115,30 @@ mod tests {
             mps_arena::header::BODY_COLD_FLAG_CHANGED,
             4,
             "the cold record's changed bit moved: it is bit2 of the existing flags word"
+        );
+        // v7: the collider slot's flags word (bit0, appended at +80 of a 96-byte
+        // record) and the joint record's changed bit (bit2 of the word it already
+        // had). No header word moved, but a foreign caller reads both by value, so
+        // they are pinned like every other published number.
+        assert_eq!(
+            mps_arena::header::COLLIDER_SLOT_FLAGS_OFFSET,
+            80,
+            "the collider slot's flags word moved: a host reads it at the published offset"
+        );
+        assert_eq!(
+            mps_arena::header::COLLIDER_SLOT_FLAG_CHANGED,
+            1,
+            "the collider slot's changed bit moved: it is bit0 of its flags word"
+        );
+        assert_eq!(
+            mps_arena::header::JOINT_FLAG_CHANGED,
+            4,
+            "the joint record's changed bit moved: it is bit2 of the existing flags word"
+        );
+        assert_eq!(
+            mps_core::rapier::shared_arena::MPS_CORE_COLLIDER_SLOT_STRIDE as usize,
+            mps_arena::header::COLLIDER_SLOT_BYTES,
+            "the published collider stride must be the record the shared writer stores"
         );
         assert_eq!(
             mps_core::rapier::shared_arena::MPS_CORE_BODY_SLOT_STRIDE as usize,

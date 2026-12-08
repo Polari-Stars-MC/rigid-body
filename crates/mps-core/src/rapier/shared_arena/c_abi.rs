@@ -220,6 +220,16 @@ const _: () = {
     // a v4 host reading a v5 arena with its old 96/160 expectations would misplace
     // every slot and every offset behind them, and a v5 host reading a v6 arena
     // with its old 128 would read the next body's generation word as this body's
-    // flags.
-    assert!(super::MPS_ARENA_VERSION == 6);
+    // flags. v7 appended the collider slot's flags word (80 -> 96 bytes) and gave
+    // the joint record's existing flags word a changed bit, so a v6 host would
+    // read the next collider's generation word as this collider's friction.
+    assert!(super::MPS_ARENA_VERSION == 7);
+    assert!(super::MPS_CORE_COLLIDER_SLOT_STRIDE == 96);
+    assert!(super::COLLIDER_SLOT_STRIDE == super::MPS_CORE_COLLIDER_SLOT_STRIDE);
+    assert!(
+        super::MPS_CORE_COLLIDER_SLOT_STRIDE as usize == mps_arena::header::COLLIDER_SLOT_BYTES
+    );
+    assert!(mps_arena::header::COLLIDER_SLOT_FLAGS_OFFSET == 80);
+    assert!(mps_arena::header::COLLIDER_SLOT_FLAG_CHANGED == 1);
+    assert!(mps_arena::header::JOINT_FLAG_CHANGED == 4);
 };

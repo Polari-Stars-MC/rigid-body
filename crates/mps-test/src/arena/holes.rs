@@ -12,8 +12,9 @@ mod tests {
     use mps_arena::header::{
         BODY_COLD_FLAG_CCD_ENABLED, BODY_COLD_FLAG_CHANGED, BODY_COLD_FLAG_ENABLED,
         BODY_COLD_SLOT_BYTES, BODY_SLOT_BYTES, BODY_SLOT_FLAG_CHANGED, BODY_SLOT_FLAGS_OFFSET,
-        FORCE_REPORT_SLOT_SIZE, FORCE_REPORT_SLOTS, JOINT_FLAG_ENABLED, JOINT_FLAG_VALID,
-        JOINT_SLOT_BYTES, OFF_BODY_COLD_ANGULAR_DAMPING, OFF_BODY_COLD_FLAGS,
+        COLLIDER_SLOT_BYTES, COLLIDER_SLOT_FLAG_CHANGED, COLLIDER_SLOT_FLAGS_OFFSET,
+        FORCE_REPORT_SLOT_SIZE, FORCE_REPORT_SLOTS, JOINT_FLAG_CHANGED, JOINT_FLAG_ENABLED,
+        JOINT_FLAG_VALID, JOINT_SLOT_BYTES, OFF_BODY_COLD_ANGULAR_DAMPING, OFF_BODY_COLD_FLAGS,
         OFF_BODY_COLD_GENERATION, OFF_BODY_COLD_GRAVITY_SCALE, OFF_BODY_COLD_HANDLE,
         OFF_BODY_COLD_INV_MASS, OFF_BODY_COLD_LINEAR_DAMPING, OFF_BODY_COLD_LOCKED_AXES,
         OFF_BODY_COLD_MASS, OFF_BODY_COLD_SLOTS, OFF_BODY_COUNT, OFF_BODY_HANDLE_MAP,
@@ -28,14 +29,15 @@ mod tests {
     fn spec() -> ArenaSpec {
         ArenaSpec {
             magic: 0x4D50535F4152454E,
-            version: 6,
+            version: 7,
             header_size: 176,
             body_slot_stride: 144,
-            collider_slot_stride: 80,
+            collider_slot_stride: 96,
             cmd_slot_stride: 64,
             event_slot_stride: 64,
             max_bodies: 100_000_000,
             max_colliders: 100_000_000,
+            collider_side: true,
             max_events: 100_000_000,
             max_commands: 100_000_000,
             max_joints: 16_384,
@@ -680,6 +682,84 @@ mod tests {
         assert_eq!(arena.header_u32(OFF_COLLIDER_COUNT), 1);
     }
 
+    /// The collider slot answers the same question as the body slot with the
+    /// flags word arena version 7 appended at `+80`: set when the payload differs
+    /// from the one the previous published frame carried, cleared when the payload
+    /// is byte-for-byte the same.
+    ///
+    /// The reserved twelve bytes behind the word stay zero through every flush,
+    /// and the record is 96 bytes, so the next collider starts exactly there.
+    #[test]
+    fn the_collider_changed_bit_tracks_the_previous_published_payload() {
+        assert_eq!(COLLIDER_SLOT_BYTES, 96);
+        assert_eq!(COLLIDER_SLOT_FLAGS_OFFSET, 80);
+        assert_eq!(spec().collider_slot_stride as usize, COLLIDER_SLOT_BYTES);
+
+        let arena = Arena::new(spec(), 0, 2, 0, 0).expect("arena creation failed");
+        let base = arena.header_u64(OFF_COLLIDER_SLOTS) as usize;
+        assert!(base > 0, "the collider region offset is published");
+        let slot = arena.as_ptr().cast_mut().wrapping_add(base);
+        let flags = |slot: *mut u8| unsafe {
+            (slot.add(COLLIDER_SLOT_FLAGS_OFFSET) as *const u32).read_unaligned()
+        };
+
+        // First frame: the slot was zeroed, the payload is not, so it differs.
+        arena.flush_collider(0, 3, 1.0, 2.0, 3.0, 0.5, 0.25, 1.5, 1, 8, 4, 2);
+        assert_eq!(generation(slot) % 2, 0, "a finished write is stable");
+        assert_eq!(
+            flags(slot),
+            COLLIDER_SLOT_FLAG_CHANGED,
+            "the first payload differs from the zeroed slot it replaced"
+        );
+
+        // Second frame, byte-for-byte the same payload: the bit clears, because
+        // the host's copy of this collider is already up to date.
+        arena.flush_collider(0, 3, 1.0, 2.0, 3.0, 0.5, 0.25, 1.5, 1, 8, 4, 2);
+        assert_eq!(
+            flags(slot),
+            0,
+            "an identical payload must clear the collider's changed bit"
+        );
+
+        // A word that is not movement — the collision-group filter — sets it
+        // again: the comparison covers every payload word, not the position.
+        arena.flush_collider(0, 3, 1.0, 2.0, 3.0, 0.5, 0.25, 1.5, 1, 8, 4, 3);
+        assert_eq!(flags(slot), COLLIDER_SLOT_FLAG_CHANGED);
+
+        // A moved collider sets it too, and the parent index is part of the
+        // compared payload as well.
+        arena.flush_collider(0, 3, 9.0, 2.0, 3.0, 0.5, 0.25, 1.5, 1, 8, 4, 3);
+        assert_eq!(flags(slot), COLLIDER_SLOT_FLAG_CHANGED);
+        arena.flush_collider(0, 4, 9.0, 2.0, 3.0, 0.5, 0.25, 1.5, 1, 8, 4, 3);
+        assert_eq!(flags(slot), COLLIDER_SLOT_FLAG_CHANGED);
+
+        // Repeating the payload clears it: the bit is recomputed from scratch,
+        // never latched.
+        arena.flush_collider(0, 4, 9.0, 2.0, 3.0, 0.5, 0.25, 1.5, 1, 8, 4, 3);
+        assert_eq!(flags(slot), 0);
+
+        // The reserved bytes behind the flags word are zero through every one of
+        // those flushes, and the record is one 96-byte access unit.
+        unsafe {
+            for offset in (COLLIDER_SLOT_FLAGS_OFFSET + 4..COLLIDER_SLOT_BYTES).step_by(4) {
+                assert_eq!(
+                    (slot.add(offset) as *const u32).read_unaligned(),
+                    0,
+                    "reserved byte {offset} of the collider slot is not zero"
+                );
+            }
+        }
+        let second = arena
+            .as_ptr()
+            .cast_mut()
+            .wrapping_add(base + COLLIDER_SLOT_BYTES);
+        assert_eq!(
+            generation(second),
+            0,
+            "byte 96 belongs to the next collider, which was never written"
+        );
+    }
+
     /// The force breakdown publishes a count and zeroes the slots that the
     /// current step did not fill, so a stale contribution cannot be read.
     #[test]
@@ -903,5 +983,100 @@ mod tests {
             0
         );
         arena.clear_joint_slot(9);
+    }
+
+    /// The joint record answers the same question in the flags word it already
+    /// had: bit2 is "differs from the previous published frame", computed the same
+    /// way against the record's own bytes.
+    ///
+    /// The two bits the payload owns — enabled (bit0) and valid (bit1, added by
+    /// the writer) — survive every flush untouched: the changed bit is a bit of its
+    /// own, and the record keeps its 128 bytes with a zero reserved tail.
+    #[test]
+    fn the_joint_changed_bit_tracks_the_previous_published_payload() {
+        assert_eq!(JOINT_SLOT_BYTES, 128);
+        let arena = Arena::new(joints_spec(2), 0, 0, 0, 0).expect("arena creation failed");
+        let slot = arena.joint_slot_ptr(0);
+        let flags =
+            |slot: *mut u8| unsafe { (slot.add(OFF_JOINT_FLAGS) as *const u32).read_unaligned() };
+        let flush = |flags_word: u32, impulse: [f64; 3]| {
+            arena.flush_joint(
+                0,
+                0xDEAD_BEEF_0000_0001,
+                1,
+                flags_word,
+                0x11,
+                0x22,
+                [0.5, 0.0, 0.0],
+                [-0.5, 0.0, 0.0],
+                impulse,
+                1,
+            );
+        };
+
+        // First record: the slot was zeroed, the payload is not, so it differs.
+        flush(JOINT_FLAG_ENABLED, [0.0; 3]);
+        assert_eq!(generation(slot) % 2, 0, "a finished write is stable");
+        assert_eq!(
+            flags(slot) & JOINT_FLAG_CHANGED,
+            JOINT_FLAG_CHANGED,
+            "the first payload differs from the zeroed record it replaced"
+        );
+        assert_eq!(
+            flags(slot) & JOINT_FLAG_ENABLED,
+            JOINT_FLAG_ENABLED,
+            "the payload's enabled bit survives"
+        );
+        assert_eq!(
+            flags(slot) & JOINT_FLAG_VALID,
+            JOINT_FLAG_VALID,
+            "the writer marks a published record valid"
+        );
+        assert_eq!(
+            flags(slot),
+            JOINT_FLAG_ENABLED | JOINT_FLAG_VALID | JOINT_FLAG_CHANGED,
+            "a record publishes exactly the three defined bits"
+        );
+
+        // Byte-for-byte the same payload: the changed bit clears and the other
+        // two are untouched.
+        flush(JOINT_FLAG_ENABLED, [0.0; 3]);
+        assert_eq!(
+            flags(slot) & JOINT_FLAG_CHANGED,
+            0,
+            "an identical payload must clear the joint's changed bit"
+        );
+        assert_eq!(
+            flags(slot),
+            JOINT_FLAG_ENABLED | JOINT_FLAG_VALID,
+            "clearing the bit must not disturb enabled or valid"
+        );
+
+        // A solver impulse that moved is a payload change like any other.
+        flush(JOINT_FLAG_ENABLED, [1.0, 0.0, 0.0]);
+        assert_eq!(
+            flags(slot),
+            JOINT_FLAG_ENABLED | JOINT_FLAG_VALID | JOINT_FLAG_CHANGED,
+            "a changed impulse sets the bit and leaves bits 0 and 1 alone"
+        );
+
+        // The flags word itself is not part of the compared payload, exactly like
+        // the cold record: disabling the joint publishes the new flag word without
+        // claiming the payload changed.
+        flush(0, [1.0, 0.0, 0.0]);
+        assert_eq!(
+            flags(slot),
+            JOINT_FLAG_VALID,
+            "flipping only `enabled` is a flags-word change, not a payload change"
+        );
+
+        // The reserved tail is zero after all of it.
+        for offset in (OFF_JOINT_RESERVED..JOINT_SLOT_BYTES).step_by(4) {
+            assert_eq!(
+                unsafe { (slot.add(offset) as *const u32).read_unaligned() },
+                0,
+                "reserved byte {offset} of the joint record is not zero"
+            );
+        }
     }
 }

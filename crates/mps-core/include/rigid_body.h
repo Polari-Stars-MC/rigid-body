@@ -520,8 +520,17 @@
  * no header word was added. A host must re-read `MPS_CORE_BODY_SLOT_STRIDE`
  * (and, on the cold side, bit2 of the existing flags word) instead of keeping
  * the old 128.
+ *
+ * v7 gives the collider slot a `flags` word too: the 80-byte record grew to 96
+ * bytes with `flags` at 80 (bit0 = the same "differs from the previous published
+ * frame" answer) and 12 zero reserved bytes behind it, so no existing collider
+ * field moved but `COLLIDER_SLOT_STRIDE` /
+ * [`MPS_CORE_COLLIDER_SLOT_STRIDE`] did. The joint record keeps its 128 bytes:
+ * its existing flags word gained bit2 with that same meaning. No header word was
+ * added or moved, and a host must re-read the collider stride (offset 52)
+ * instead of keeping the old 80.
  */
-#define MPS_ARENA_VERSION 6
+#define MPS_ARENA_VERSION 7
 
 /**
  * Strides (must match Java side exactly)
@@ -540,7 +549,21 @@
  */
 #define MPS_CORE_BODY_COLD_SLOT_STRIDE 64
 
-#define COLLIDER_SLOT_STRIDE 80
+/**
+ * Collider slot stride — 96 bytes since arena version 7: the 80-byte record
+ * every earlier version published, then the appended `flags` word at 80
+ * (`mps_arena::header::COLLIDER_SLOT_FLAG_CHANGED`) and 12 reserved bytes that
+ * are always zero. Both were appended, so every collider field a host already
+ * reads kept its offset.
+ */
+#define MPS_CORE_COLLIDER_SLOT_STRIDE 96
+
+/**
+ * The stride under the name this crate has always published it with. Kept as
+ * one more spelling of the same published number rather than a second value:
+ * the two are pinned to each other below.
+ */
+#define COLLIDER_SLOT_STRIDE 96
 
 /**
  * Command slot stride — 64 bytes in command protocol v3 (was 32 in v2).

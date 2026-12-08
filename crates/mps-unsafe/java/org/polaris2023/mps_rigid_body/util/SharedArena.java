@@ -51,7 +51,12 @@ package org.polaris2023.mps_rigid_body.util;
  * reports {@code false}. Read it as "differs from the frame published before the
  * one I am reading", never as "changed at all" and never as "the body moved"; the
  * cold record carries the same answer as {@link #COLD_FLAG_CHANGED} in its
- * existing flags word, which {@link #coldChanged(int)} reads.
+ * existing flags word, which {@link #coldChanged(int)} reads, a collider slot
+ * carries it as {@link #COLLIDER_FLAG_CHANGED} out of the flags word arena
+ * version 7 appended at {@code +80} ({@link #colliderChanged(int)}), and a joint
+ * record as {@link #JOINT_FLAG_CHANGED} (bit2 of the flags word it already had).
+ * All of them are one definition, not four similar ones: "differs from the frame
+ * published immediately before the one you are reading".
  *
  * <h2>Segmented arenas</h2>
  *
@@ -255,6 +260,56 @@ public final class SharedArena {
     public static final int COLD_STRIDE_CORE = 64;
 
     /**
+     * Bytes per collider slot of a rigid-body arena (arena version 7).
+     *
+     * <p>The 80-byte record every earlier version published, plus the appended
+     * {@code flags} word at {@link #COLLIDER_FLAGS_OFFSET} and twelve reserved
+     * bytes that are always zero. Read the stride out of the header
+     * ({@link #colliderSlotStride()}, offset 52) instead of using this number: it
+     * is what today's record is, not what an arbitrary arena publishes.
+     */
+    public static final int COLLIDER_STRIDE_CORE = 96;
+    /**
+     * Collider-slot offset of the {@code flags} word ({@code u32}).
+     *
+     * <p>A version-6 collider record is 80 bytes and has no flags word, so a host
+     * that reads this offset out of an old record reads the next collider's
+     * generation word. {@link #colliderChanged(int)} checks the published stride
+     * before it reads it.
+     */
+    public static final int COLLIDER_FLAGS_OFFSET = 80;
+    /**
+     * Collider-slot {@code flags} bit 0: the payload in the slot differs from the
+     * payload the <em>previous</em> published frame carried.
+     *
+     * <p>The collider-side twin of {@link #BODY_SLOT_FLAG_CHANGED}, and the same
+     * definition as {@link #COLD_FLAG_CHANGED} and {@link #JOINT_FLAG_CHANGED}:
+     * "differs from the frame published immediately before the one you are
+     * reading" -- never "changed at all", never "moved".
+     */
+    public static final int COLLIDER_FLAG_CHANGED = 1;
+
+    /** Bytes per joint record of a rigid-body arena (the published stride). */
+    public static final int JOINT_SLOT_STRIDE = 128;
+    /** Joint-record offset of the {@code flags} word ({@code u32}). */
+    public static final int JOINT_FLAGS_OFFSET = 20;
+    /** Joint-record {@code flags} bit 0: the joint is enabled. */
+    public static final int JOINT_FLAG_ENABLED = 1;
+    /** Joint-record {@code flags} bit 1: the record holds a published joint. */
+    public static final int JOINT_FLAG_VALID = 2;
+    /**
+     * Joint-record {@code flags} bit 2: the payload in the record differs from
+     * the payload the <em>previous</em> published frame carried.
+     *
+     * <p>The joint-record twin of {@link #BODY_SLOT_FLAG_CHANGED}, computed the
+     * same way against the record's own bytes. It lives in the flags word the
+     * record already had (bit0 enabled, bit1 valid), so version 7 added no field
+     * and no byte: the record stays {@link #JOINT_SLOT_STRIDE} bytes and the
+     * reserved tail stays zero.
+     */
+    public static final int JOINT_FLAG_CHANGED = 4;
+
+    /**
      * Hot-slot {@code flags} bit 0: the payload in the slot differs from the
      * payload the <em>previous</em> published frame carried.
      *
@@ -272,7 +327,7 @@ public final class SharedArena {
     /** Magic of a cosmos arena: the ASCII bytes {@code COSMAREN}. */
     private static final long MAGIC_COSMOS = 0x434F534D4152454EL;
     /** Layout version of the rigid-body arena this class understands. */
-    private static final int VERSION_RIGID_BODY = 6;
+    private static final int VERSION_RIGID_BODY = 7;
     /** Layout version of the cosmos arena this class understands. */
     private static final int VERSION_COSMOS = 4;
 
@@ -772,6 +827,69 @@ public final class SharedArena {
         }
         throw new IllegalStateException(
                 "body cold record " + bodyIndex + " did not become stable in " + MAX_READ_ATTEMPTS
+                        + " attempts; the writer is stuck or the arena is not being written by "
+                        + "an engine this accessor understands");
+    }
+
+    /**
+     * Whether collider {@code colliderIndex}'s slot differs from the payload the
+     * <em>previous</em> published frame carried.
+     *
+     * <p>The collider twin of {@link #poseChanged(int)}: it reads
+     * {@link #COLLIDER_FLAG_CHANGED} (bit0) out of the slot's flags word at
+     * {@link #COLLIDER_FLAGS_OFFSET} under the same seqlock rule, through the
+     * header's published collider base and slot stride. Both come from the header
+     * ({@link #colliderSlotsOffset()}, {@link #colliderSlotStride()}), so a host
+     * never derives a collider address from a header size or from the record width
+     * of today -- arena version 7 appended the flags word and grew the record from
+     * 80 to 96 bytes.
+     *
+     * @param colliderIndex the arena index of the collider
+     * @return {@code true} when the payload differs from the previous published
+     *         frame; {@code false} when it is byte-for-byte identical, or when the
+     *         slot is empty (generation 0)
+     * @throws IllegalStateException    if the arena publishes no collider slots,
+     *                                  the published stride is too narrow to hold
+     *                                  the flags word (a version-6 record), or the
+     *                                  slot never became stable
+     * @throws IllegalArgumentException if {@code colliderIndex} is negative
+     */
+    public boolean colliderChanged(int colliderIndex) {
+        if (colliderIndex < 0) {
+            throw new IllegalArgumentException(
+                    "colliderIndex must be non-negative, got " + colliderIndex);
+        }
+        long base = colliderSlotsOffset();
+        int stride = colliderSlotStride();
+        if (base <= 0L || stride <= 0) {
+            throw new IllegalStateException(
+                    "the arena publishes no collider slots (offset " + base + ", stride "
+                            + stride + ")");
+        }
+        if (stride < COLLIDER_FLAGS_OFFSET + 4) {
+            throw new IllegalStateException(
+                    "the arena publishes a " + stride + "-byte collider slot, too narrow for the"
+                            + " flags word at " + COLLIDER_FLAGS_OFFSET
+                            + "; a record of that width has no change bit");
+        }
+        NativeMemory slot = view(base + (long) colliderIndex * stride, stride);
+        for (int attempt = 0; attempt < MAX_READ_ATTEMPTS; attempt++) {
+            long before = slot.getLongVolatile(0L);
+            if (before != 0L && (before & 1L) == 0L) {
+                int flags = slot.getIntVolatile(COLLIDER_FLAGS_OFFSET);
+                long after = slot.getLongVolatile(0L);
+                if (after == before && (after & 1L) == 0L) {
+                    return (flags & COLLIDER_FLAG_CHANGED) != 0;
+                }
+            } else if (before == 0L) {
+                // Generation 0 is the documented "this slot holds no collider"
+                // marker: an empty slot is never "changed".
+                return false;
+            }
+            backoff(attempt);
+        }
+        throw new IllegalStateException(
+                "collider slot " + colliderIndex + " did not become stable in " + MAX_READ_ATTEMPTS
                         + " attempts; the writer is stuck or the arena is not being written by "
                         + "an engine this accessor understands");
     }

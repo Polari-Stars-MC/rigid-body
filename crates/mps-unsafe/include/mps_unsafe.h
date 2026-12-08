@@ -540,6 +540,69 @@
 #define BODY_COLD_FLAG_CHANGED 4
 
 /**
+ * Bytes per collider slot in the rigid-body flavour (arena version 7).
+ *
+ * The 80-byte record every earlier version published, plus the appended
+ * `flags` word at [`COLLIDER_FLAGS_OFFSET`] and twelve reserved bytes that are
+ * always zero. Both were appended, so no collider field a host already reads
+ * moved. Read the stride out of the header (`collider_slot_stride`, offset 52)
+ * instead of using this number: it is what today's record is, not what an
+ * arbitrary arena publishes.
+ */
+#define COLLIDER_STRIDE_CORE 96
+
+/**
+ * Collider-slot offset of the `flags` word (`u32`).
+ */
+#define COLLIDER_FLAGS_OFFSET 80
+
+/**
+ * Collider-slot `flags` bit 0: the payload in this slot differs from the payload
+ * the **previous** published frame carried.
+ *
+ * The collider-side twin of [`BODY_SLOT_FLAG_CHANGED`], and the same definition
+ * as [`BODY_COLD_FLAG_CHANGED`] and [`JOINT_FLAG_CHANGED`]: *differs from the
+ * frame published immediately before the one you are reading* — never "changed
+ * at all", never "moved". A collider whose position is unchanged but whose
+ * friction or collision-group word changed sets it; one that moved and moved
+ * back to the same bits clears it.
+ */
+#define COLLIDER_FLAG_CHANGED 1
+
+/**
+ * Bytes per joint record (the stride the rigid-body arena publishes at header
+ * offset 140).
+ */
+#define JOINT_SLOT_STRIDE 128
+
+/**
+ * Joint-record offset of the `flags` word (`u32`).
+ */
+#define JOINT_FLAGS_OFFSET 20
+
+/**
+ * Joint-record `flags` bit 0: the joint is enabled.
+ */
+#define JOINT_FLAG_ENABLED 1
+
+/**
+ * Joint-record `flags` bit 1: the record holds a published joint. A cleared
+ * slot has generation 0 instead, so a host can use either as "empty".
+ */
+#define JOINT_FLAG_VALID 2
+
+/**
+ * Joint-record `flags` bit 2: the payload in this record differs from the
+ * payload the **previous** published frame carried.
+ *
+ * The joint-record twin of [`BODY_SLOT_FLAG_CHANGED`], computed exactly the same
+ * way against the record's own bytes. It lives in the flags word the record
+ * already had (bit0 is enabled, bit1 valid), so no field and no byte was added:
+ * the record stays [`JOINT_SLOT_STRIDE`] bytes and the reserved tail stays zero.
+ */
+#define JOINT_FLAG_CHANGED 4
+
+/**
  * The offsets and stride of one arena flavour's body slot.
  *
  * Every field is a byte offset inside the slot except [`Self::stride`], which

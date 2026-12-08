@@ -21,14 +21,15 @@ mod tests {
     fn spec() -> ArenaSpec {
         ArenaSpec {
             magic: 0x4D50535F4152454E,
-            version: 6,
+            version: 7,
             header_size: 176,
             body_slot_stride: 144,
-            collider_slot_stride: 80,
+            collider_slot_stride: 96,
             cmd_slot_stride: 64,
             event_slot_stride: 64,
             max_bodies: 100_000_000,
             max_colliders: 100_000_000,
+            collider_side: true,
             max_events: 100_000_000,
             max_commands: 100_000_000,
             max_joints: 16_384,

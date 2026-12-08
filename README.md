@@ -49,7 +49,7 @@
 | 指标 | 数值 |
 | --- | --- |
 | 工作区 crate | 18 |
-| 测试数（`mps-test`，镜像全部 crate） | 2265 |
+| 测试数（`mps-test`，镜像全部 crate） | 2273 |
 | `mps-formula` 子模块（学科 + 科学家）/ 公开函数 | 147 / 939 |
 | `mps-core` C 导出（`pub extern "C"`） | 1120 |
 | `mps-cosmos` C 导出（`cosmos_*`） | 131 |
@@ -230,6 +230,10 @@ long cold       = coldBase + (long) bodyIndex * coldStride;
 宿主侧的好处就是全部意义所在：渲染器、物理调试视图或 GPU 上传器可以**跳过所有这一位为 `0` 的 body 的上传**，因为它手里已有的字节就是槽里的字节 —— 不用重传、不用在宿主侧做 diff、arena 里也不用多存一份。
 
 body cold 记录用它本来就有的 flags 字承载同一个答案，作为 bit2（`BODY_COLD_FLAG_CHANGED`，取值 `4`；bit0 是 `ccd_enabled`，bit1 是 `enabled`）。既不需要新字段也不需要新字节，算法也完全相同，只是针对 cold 记录自己的字节。因为比较本身排除了 flags 字，所以单独翻转 `ccd_enabled` 或 `enabled` **不会**置这一位 —— 需要时请自行比较这两个位。
+
+碰撞体槽现在也有同样的位（布局版本 7）：每条碰撞体记录 **96 字节**，原来的 80 字节字段一个都没动，`+80` 处**追加**了 flags 字（bit0 = `COLLIDER_SLOT_FLAG_CHANGED`），其后 12 字节保留区恒为 0；槽步长同样从 header 偏移 `52` 读，不要写死 80。joint 记录没有变长，仍是 128 字节：它本来就有 flags 字，这次在里面追加了 bit2（`JOINT_FLAG_CHANGED`），含义与 body 槽的 bit0 完全相同。
+
+body 槽的 bit0、碰撞体槽的 bit0、joint 记录的 bit2 这三个 change 位（cold 记录的 bit2 也是同一条）共用同一条定义：**与"你正在读的这一帧的前一帧"不同** —— 既不是"曾经变过"，也不是"动过"。
 
 槽步长与 cold 步长每次从 header 读（偏移 `48` / `168`），不要写死：布局版本 5 把 body 槽从 96 加宽到 128、header 从 160 加宽到 176，布局版本 6 又把 body 槽从 128 加宽到 144（那个 flags 字），硬编码旧数字只会静默读到错位的字节。
 

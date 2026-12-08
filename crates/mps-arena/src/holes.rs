@@ -69,6 +69,18 @@
 //! bit itself: it means "differs from the frame published before the one I am
 //! reading", not "changed at all".
 //!
+//! Every record in this arena answers the same question the same way, through
+//! the one [`SlotPayload`] plan and the one `publish_slot` writer: the collider
+//! slot's flags word carries
+//! [`COLLIDER_SLOT_FLAG_CHANGED`](crate::header::COLLIDER_SLOT_FLAG_CHANGED),
+//! the joint record's carries
+//! [`JOINT_FLAG_CHANGED`](crate::header::JOINT_FLAG_CHANGED), and the body cold
+//! record's carries
+//! [`BODY_COLD_FLAG_CHANGED`](crate::header::BODY_COLD_FLAG_CHANGED). They are
+//! one definition — "differs from the frame published immediately before the one
+//! you are reading" — not three similar ones, so a host can use any of them to
+//! skip the re-upload of a record it already holds.
+//!
 //! # Body cold record layout
 //!
 //! A per-body field a per-frame loop almost never reads does not belong in the
@@ -101,11 +113,10 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use crate::Arena;
 use crate::header::{
     BODY_COLD_SLOT_BYTES, BODY_SLOT_BYTES, BODY_SLOT_FLAG_CHANGED, BODY_SLOT_FLAGS_OFFSET,
-    FORCE_REPORT_SLOT_SIZE, FORCE_REPORT_SLOTS, JOINT_FLAG_VALID, JOINT_SLOT_BYTES,
-    OFF_BODY_COLD_FLAGS, OFF_BODY_COLD_GENERATION, OFF_BODY_COLD_HANDLE, OFF_BODY_COUNT,
-    OFF_COLLIDER_COUNT, OFF_FORCE_LAW_COUNT, OFF_JOINT_ANCHOR1, OFF_JOINT_ANCHOR2, OFF_JOINT_BODY1,
-    OFF_JOINT_BODY2, OFF_JOINT_DOF_COUNT, OFF_JOINT_FLAGS, OFF_JOINT_HANDLE, OFF_JOINT_IMPULSE,
-    OFF_JOINT_KIND, OFF_JOINT_RESERVED,
+    COLLIDER_SLOT_BYTES, COLLIDER_SLOT_FLAG_CHANGED, COLLIDER_SLOT_FLAGS_OFFSET,
+    FORCE_REPORT_SLOT_SIZE, FORCE_REPORT_SLOTS, JOINT_FLAG_CHANGED, JOINT_FLAG_VALID,
+    JOINT_SLOT_BYTES, OFF_BODY_COLD_FLAGS, OFF_BODY_COUNT, OFF_COLLIDER_COUNT, OFF_FORCE_LAW_COUNT,
+    OFF_JOINT_FLAGS,
 };
 use crate::segments::HANDLE_ENTRY_BYTES;
 
@@ -113,30 +124,155 @@ use crate::segments::HANDLE_ENTRY_BYTES;
 /// generation and before the flags word is one contiguous payload block.
 const BODY_SLOT_PAYLOAD: usize = 8;
 
-/// Words of a `u32` payload block: the payload itself, then the reserved tail
-/// behind the flags word. `(128 - 8) / 4 + (144 - 128 - 4) / 4 = 30 + 3 = 33`.
-const BODY_SLOT_PAYLOAD_WORDS: usize = (BODY_SLOT_FLAGS_OFFSET - BODY_SLOT_PAYLOAD) / 4
-    + (BODY_SLOT_BYTES - BODY_SLOT_FLAGS_OFFSET - 4) / 4;
+/// Collider-slot offset of the first payload word: everything after the seqlock
+/// generation.
+const COLLIDER_SLOT_PAYLOAD: usize = 8;
 
-/// Number of payload words in front of the flags word.
-const BODY_SLOT_BEFORE_FLAGS_WORDS: usize = (BODY_SLOT_FLAGS_OFFSET - BODY_SLOT_PAYLOAD) / 4;
+/// Joint-record offset of the first payload word: everything after the seqlock
+/// generation.
+const JOINT_SLOT_PAYLOAD: usize = 8;
 
-/// Words of a `u32` payload block in the body cold record: everything except
-/// the generation word and the flags word. `(60 - 8) / 4 = 13`.
-const BODY_COLD_PAYLOAD_WORDS: usize = (OFF_BODY_COLD_FLAGS - 8) / 4;
+/// Body-cold-record offset of the first payload word.
+const BODY_COLD_SLOT_PAYLOAD: usize = 8;
 
-/// Slot byte offset of compared payload word `index`.
+/// One slot's payload plan: where its compared payload starts, where the flags
+/// word that carries the change bit sits, and how wide the whole record is.
 ///
-/// The comparison covers "everything except the generation word and the flags
-/// word itself": the payload block `8..128` and the reserved tail `132..144`.
-/// The tail is published as zero on every flush, so it can never carry a stale
-/// previous record; including it in the comparison costs nothing and keeps the
-/// rule honest if a later field takes one of those bytes.
-const fn body_payload_word_offset(index: usize) -> usize {
-    if index < BODY_SLOT_BEFORE_FLAGS_WORDS {
-        BODY_SLOT_PAYLOAD + index * 4
+/// The comparison a slot writer makes covers "everything except the generation
+/// word and the flags word itself": the payload block in front of the flags word
+/// plus the reserved tail behind it. Every record in this arena has that same
+/// shape, so one plan type describes all of them and the writers below share the
+/// comparison instead of each growing its own copy.
+#[derive(Clone, Copy)]
+struct SlotPayload {
+    /// Byte offset of the first compared payload word.
+    start: usize,
+    /// Byte offset of the `flags` word, which the comparison excludes.
+    flags: usize,
+    /// Whole record size in bytes. The tail behind the flags word is compared
+    /// too, so the plan covers every payload byte.
+    bytes: usize,
+}
+
+impl SlotPayload {
+    /// Describe one record: payload start, flags-word offset and record size.
+    const fn new(start: usize, flags: usize, bytes: usize) -> Self {
+        Self {
+            start,
+            flags,
+            bytes,
+        }
+    }
+
+    /// Number of compared payload words in front of the flags word.
+    const fn before_flags_words(self) -> usize {
+        (self.flags - self.start) / 4
+    }
+
+    /// Number of compared payload words: the block before the flags word, then
+    /// the reserved tail behind it.
+    const fn words(self) -> usize {
+        self.before_flags_words() + (self.bytes - self.flags - 4) / 4
+    }
+
+    /// Slot byte offset of compared payload word `index`.
+    ///
+    /// The buffer the writer builds and the buffer it compares are walked with
+    /// this one function, so the comparison can never disagree with the write.
+    const fn word_offset(self, index: usize) -> usize {
+        if index < self.before_flags_words() {
+            self.start + index * 4
+        } else {
+            self.flags + 4 + (index - self.before_flags_words()) * 4
+        }
+    }
+}
+
+/// The hot body slot's plan: payload `8..128`, flags word at 128, twelve zero
+/// reserved bytes behind it.
+const BODY_SLOT: SlotPayload =
+    SlotPayload::new(BODY_SLOT_PAYLOAD, BODY_SLOT_FLAGS_OFFSET, BODY_SLOT_BYTES);
+
+/// The body cold record's plan: payload `8..60`, flags word at 60, no tail.
+const BODY_COLD_SLOT: SlotPayload = SlotPayload::new(
+    BODY_COLD_SLOT_PAYLOAD,
+    OFF_BODY_COLD_FLAGS,
+    BODY_COLD_SLOT_BYTES,
+);
+
+/// The collider slot's plan: payload `8..80`, flags word at 80, twelve zero
+/// reserved bytes behind it.
+const COLLIDER_SLOT: SlotPayload = SlotPayload::new(
+    COLLIDER_SLOT_PAYLOAD,
+    COLLIDER_SLOT_FLAGS_OFFSET,
+    COLLIDER_SLOT_BYTES,
+);
+
+/// The joint record's plan: payload `8..20`, flags word at 20, then the bodies,
+/// the anchors, the impulse, `dof_count` and the twelve reserved bytes.
+const JOINT_SLOT: SlotPayload =
+    SlotPayload::new(JOINT_SLOT_PAYLOAD, OFF_JOINT_FLAGS, JOINT_SLOT_BYTES);
+
+/// Report whether the payload the slot publishes right now differs from `next`,
+/// word for word.
+///
+/// This is the read half of the change bit, and it is the *only* implementation
+/// of it: the arena holds one region, so the bytes in the slot are the payload
+/// the previous published frame carried and no second copy is needed. The read is
+/// safe without the seqlock because the writer is the only writer: between two
+/// flushes nobody else touches the slot, so its bytes cannot tear against
+/// themselves. A caller that flushed one arena from two threads would have to
+/// serialise those calls — the seqlock does not make the comparison atomic.
+fn payload_differs(slot: *mut u8, plan: SlotPayload, next: &[u32]) -> bool {
+    debug_assert_eq!(
+        next.len(),
+        plan.words(),
+        "the payload buffer has to be the words the plan describes",
+    );
+    next.iter().enumerate().any(|(word, expected)| {
+        let previous = unsafe {
+            (&*(slot.add(plan.word_offset(word)) as *const AtomicU32)).load(Ordering::Relaxed)
+        };
+        previous != *expected
+    })
+}
+
+/// Publish `next` in the slot, together with the flags word the change bit
+/// belongs to.
+///
+/// The order is the one the module documents: compare first (outside the seqlock
+/// window), then take the seqlock (generation to odd), write the payload and the
+/// computed bit, and release it (generation back to even). The bit is therefore
+/// always published *inside* the window that describes the payload it belongs to.
+///
+/// `flags` is the word the record publishes besides the change bit (a body slot
+/// publishes zero there, a cold record its CCD/enabled bits, a joint its
+/// enabled/valid bits); `changed_bit` is OR-ed in when the comparison found a
+/// difference. That single call is what makes "differs from the previous
+/// published frame" literally one rule for the body slot, the cold record, the
+/// collider slot and the joint record.
+fn publish_slot(slot: *mut u8, plan: SlotPayload, next: &[u32], flags: u32, changed_bit: u32) {
+    let changed = if payload_differs(slot, plan, next) {
+        changed_bit
     } else {
-        BODY_SLOT_FLAGS_OFFSET + 4 + (index - BODY_SLOT_BEFORE_FLAGS_WORDS) * 4
+        0
+    };
+    unsafe {
+        // Increment generation to odd (writing).
+        let gen_ptr = &*(slot as *const AtomicU64);
+        let current_gen = gen_ptr.load(Ordering::Relaxed);
+        gen_ptr.store(current_gen.wrapping_add(1) | 1, Ordering::Release);
+
+        // Write data (atomic stores, so the seqlock payload is not a Rust data
+        // race on weakly-ordered targets) plus the bit that describes it.
+        for (word, value) in next.iter().enumerate() {
+            (&*(slot.add(plan.word_offset(word)) as *const AtomicU32))
+                .store(*value, Ordering::Relaxed);
+        }
+        (&*(slot.add(plan.flags) as *const AtomicU32)).store(flags | changed, Ordering::Relaxed);
+
+        // Increment generation to even (done writing).
+        gen_ptr.store(current_gen.wrapping_add(2), Ordering::Release);
     }
 }
 
@@ -266,7 +402,7 @@ impl Arena {
         // the slot's own word widths. One place states the field order, and the
         // buffer is both what is compared and what is written, so the comparison
         // can never disagree with the write.
-        let mut next = [0u32; BODY_SLOT_PAYLOAD_WORDS];
+        let mut next = [0u32; BODY_SLOT.words()];
         let mut cursor = 0usize;
         for component in [
             pos_x, pos_y, pos_z, vel_x, vel_y, vel_z, angvel_x, angvel_y, angvel_z,
@@ -279,46 +415,18 @@ impl Arena {
         for component in [quat_x, quat_y, quat_z, quat_w] {
             push_wide(&mut next, &mut cursor, component.to_bits());
         }
-        debug_assert_eq!(cursor, BODY_SLOT_BEFORE_FLAGS_WORDS);
+        debug_assert_eq!(cursor, BODY_SLOT.before_flags_words());
         // The reserved tail is published as zero on every flush, so a host never
         // reads a previous record's leftovers there.
-        while cursor < BODY_SLOT_PAYLOAD_WORDS {
+        while cursor < next.len() {
             push_narrow(&mut next, &mut cursor, 0);
         }
 
-        // Step 1: the payload the slot publishes right now — which is the payload
-        // the previous frame published, because this writer owns the slot.
-        let mut previous = [0u32; BODY_SLOT_PAYLOAD_WORDS];
-        unsafe {
-            for (word, value) in previous.iter_mut().enumerate() {
-                *value = (&*(slot.add(body_payload_word_offset(word)) as *const AtomicU32))
-                    .load(Ordering::Relaxed);
-            }
-        }
-        let flags = if previous == next {
-            0
-        } else {
-            BODY_SLOT_FLAG_CHANGED
-        };
-
-        unsafe {
-            // Step 3: increment generation to odd (writing).
-            let gen_ptr = &*(slot as *const AtomicU64);
-            let current_gen = gen_ptr.load(Ordering::Relaxed);
-            gen_ptr.store(current_gen.wrapping_add(1) | 1, Ordering::Release);
-
-            // Write data (atomic stores, so the seqlock payload is not a Rust
-            // data race on weakly-ordered targets) plus the bit that describes it.
-            for (word, value) in next.iter().enumerate() {
-                (&*(slot.add(body_payload_word_offset(word)) as *const AtomicU32))
-                    .store(*value, Ordering::Relaxed);
-            }
-            (&*(slot.add(BODY_SLOT_FLAGS_OFFSET) as *const AtomicU32))
-                .store(flags, Ordering::Relaxed);
-
-            // Increment generation to even (done writing).
-            gen_ptr.store(current_gen.wrapping_add(2), Ordering::Release);
-        }
+        // Steps 1 and 3: compare the payload the slot publishes right now — which
+        // is the payload the previous frame published, because this writer owns
+        // the slot — then publish the payload and the computed bit inside one
+        // seqlock window. See `publish_slot` for the shared implementation.
+        publish_slot(slot, BODY_SLOT, &next, 0, BODY_SLOT_FLAG_CHANGED);
     }
 
     /// Mark a body slot as empty (no longer in use).
@@ -443,7 +551,7 @@ impl Arena {
         let slot = self.body_cold_slot_ptr(index);
 
         // The payload this flush publishes, in the record's own word widths.
-        let mut next = [0u32; BODY_COLD_PAYLOAD_WORDS];
+        let mut next = [0u32; BODY_COLD_SLOT.words()];
         let mut cursor = 0usize;
         for component in [
             handle,
@@ -456,34 +564,18 @@ impl Arena {
             push_wide(&mut next, &mut cursor, component);
         }
         push_narrow(&mut next, &mut cursor, locked_axes);
-        debug_assert_eq!(cursor, BODY_COLD_PAYLOAD_WORDS);
+        debug_assert_eq!(cursor, BODY_COLD_SLOT.words());
 
-        // The payload the record publishes right now — the previous frame's, for
-        // the same one-region reason as the hot slot.
-        let mut previous = [0u32; BODY_COLD_PAYLOAD_WORDS];
-        unsafe {
-            for (word, value) in previous.iter_mut().enumerate() {
-                *value = (&*(slot.add(OFF_BODY_COLD_HANDLE + word * 4) as *const AtomicU32))
-                    .load(Ordering::Relaxed);
-            }
-        }
-        if previous != next {
-            flags |= crate::header::BODY_COLD_FLAG_CHANGED;
-        }
-
-        unsafe {
-            let gen_ptr = &*(slot.add(OFF_BODY_COLD_GENERATION) as *const AtomicU64);
-            let current_gen = gen_ptr.load(Ordering::Relaxed);
-            gen_ptr.store(current_gen.wrapping_add(1) | 1, Ordering::Release);
-
-            for (word, value) in next.iter().enumerate() {
-                (&*(slot.add(OFF_BODY_COLD_HANDLE + word * 4) as *const AtomicU32))
-                    .store(*value, Ordering::Relaxed);
-            }
-            (&*(slot.add(OFF_BODY_COLD_FLAGS) as *const AtomicU32)).store(flags, Ordering::Relaxed);
-
-            gen_ptr.store(current_gen.wrapping_add(2), Ordering::Release);
-        }
+        // Compare against the record's current bytes (the previous frame's, for
+        // the same one-region reason as the hot slot), then publish the payload
+        // and the bit in one seqlock window.
+        publish_slot(
+            slot,
+            BODY_COLD_SLOT,
+            &next,
+            flags,
+            crate::header::BODY_COLD_FLAG_CHANGED,
+        );
     }
 
     /// Mark a body cold record as empty (generation 0, which is what a host
@@ -581,15 +673,30 @@ impl Arena {
         )
     }
 
-    /// Flush a single collider's state.  Layout (80 bytes):
+    /// Flush a single collider's state.  Layout (96 bytes, arena version 7):
     ///   offset 0 : generation (u64)
-    ///   offset 8 : parent_body_index (u32) + padding (4)
+    ///   offset 8 : parent_body_index (u32) + reserved (4, always zero)
     ///   offset 16: pos_x, pos_y, pos_z (3 × f64)
     ///   offset 40: friction (f64)
     ///   offset 48: restitution (f64)
     ///   offset 56: density (f64)
     ///   offset 64: sensor (u32), active_events (u32)
     ///   offset 72: collision_groups_memberships (u32), filter (u32)
+    ///   offset 80: flags (u32: bit0 = `COLLIDER_SLOT_FLAG_CHANGED`)
+    ///   offset 84: reserved (12, always zero)
+    ///
+    /// # The changed bit
+    ///
+    /// The flags word carries
+    /// [`COLLIDER_SLOT_FLAG_CHANGED`](crate::header::COLLIDER_SLOT_FLAG_CHANGED),
+    /// the collider-side twin of the hot body slot's changed bit: it is computed
+    /// by the same helper, from the slot's own bytes — the payload this flush is
+    /// about to publish is built in a stack buffer, compared word for word with
+    /// what the slot holds now (which *is* the previous published frame, one
+    /// arena, one region, one writer), and then published together with the
+    /// payload inside one seqlock window. The same consequence holds: the bit
+    /// means "differs from the frame published before the one this slot holds
+    /// now", not "changed at all" and not "the collider moved".
     #[allow(clippy::too_many_arguments)] // layout-frozen slot writer
     pub fn flush_collider(
         &self,
@@ -609,28 +716,34 @@ impl Arena {
         if !self.has_collider_slots() || index >= self.max_colliders {
             return;
         }
+        debug_assert!(
+            self.spec.collider_slot_stride as usize >= COLLIDER_SLOT_BYTES,
+            "the collider slot stride has to hold at least one whole record",
+        );
         let slot = self.collider_slot_ptr(index);
-        unsafe {
-            let gen_ptr = &*(slot as *const AtomicU64);
-            let current_gen = gen_ptr.load(Ordering::Relaxed);
-            gen_ptr.store(current_gen.wrapping_add(1) | 1, Ordering::Release);
 
-            (&*(slot.add(8) as *const AtomicU32)).store(parent_body_index, Ordering::Relaxed);
-            (&*(slot.add(16) as *const AtomicU64)).store(pos_x.to_bits(), Ordering::Relaxed);
-            (&*(slot.add(24) as *const AtomicU64)).store(pos_y.to_bits(), Ordering::Relaxed);
-            (&*(slot.add(32) as *const AtomicU64)).store(pos_z.to_bits(), Ordering::Relaxed);
-            (&*(slot.add(40) as *const AtomicU64)).store(friction.to_bits(), Ordering::Relaxed);
-            (&*(slot.add(48) as *const AtomicU64)).store(restitution.to_bits(), Ordering::Relaxed);
-            (&*(slot.add(56) as *const AtomicU64)).store(density.to_bits(), Ordering::Relaxed);
-            (&*(slot.add(64) as *const AtomicU32)).store(sensor, Ordering::Relaxed);
-            (&*(slot.add(68) as *const AtomicU32)).store(active_events, Ordering::Relaxed);
-            (&*(slot.add(72) as *const AtomicU32))
-                .store(collision_groups_memberships, Ordering::Relaxed);
-            (&*(slot.add(76) as *const AtomicU32))
-                .store(collision_groups_filter, Ordering::Relaxed);
-
-            gen_ptr.store(current_gen.wrapping_add(2), Ordering::Release);
+        // The payload this flush publishes, in the record's own word widths. The
+        // four padding bytes behind `parent_body_index` are part of the compared
+        // payload, so they are published as zero on every flush instead of being
+        // left to whatever the allocation happened to hold.
+        let mut next = [0u32; COLLIDER_SLOT.words()];
+        let mut cursor = 0usize;
+        push_narrow(&mut next, &mut cursor, parent_body_index);
+        push_narrow(&mut next, &mut cursor, 0);
+        for component in [pos_x, pos_y, pos_z, friction, restitution, density] {
+            push_wide(&mut next, &mut cursor, component.to_bits());
         }
+        push_narrow(&mut next, &mut cursor, sensor);
+        push_narrow(&mut next, &mut cursor, active_events);
+        push_narrow(&mut next, &mut cursor, collision_groups_memberships);
+        push_narrow(&mut next, &mut cursor, collision_groups_filter);
+        debug_assert_eq!(cursor, COLLIDER_SLOT.before_flags_words());
+        // The reserved tail behind the flags word is zero on every flush.
+        while cursor < next.len() {
+            push_narrow(&mut next, &mut cursor, 0);
+        }
+
+        publish_slot(slot, COLLIDER_SLOT, &next, 0, COLLIDER_SLOT_FLAG_CHANGED);
     }
 
     /// Mark a collider slot as empty.
@@ -682,8 +795,15 @@ impl Arena {
     ///
     /// `flags` carries the payload's own bits (bit 0 is "enabled"); this writer
     /// adds [`JOINT_FLAG_VALID`] so a published record says so without the
-    /// payload having to remember.  The reserved tail is written as zero, so a
-    /// host never reads a previous record's leftovers there.
+    /// payload having to remember, and
+    /// [`JOINT_FLAG_CHANGED`](crate::header::JOINT_FLAG_CHANGED) when the payload
+    /// differs from the one the previous published frame carried. That bit lives
+    /// in the flags word the record already had, so the record keeps its 128
+    /// bytes and its reserved tail stays zero. The comparison is the shared
+    /// `publish_slot` rule: build the payload this flush publishes, compare it
+    /// word for word with the record's current bytes (the previous frame's — one
+    /// arena, one region, one writer), then publish the payload and the flags
+    /// word inside one seqlock window.
     #[allow(clippy::too_many_arguments)] // layout-frozen record writer
     pub fn flush_joint(
         &self,
@@ -702,37 +822,39 @@ impl Arena {
             return;
         }
         let slot = self.joint_slot_ptr(index);
-        unsafe {
-            let gen_ptr = &*(slot as *const AtomicU64);
-            let current_gen = gen_ptr.load(Ordering::Relaxed);
-            gen_ptr.store(current_gen.wrapping_add(1) | 1, Ordering::Release);
 
-            (&*(slot.add(OFF_JOINT_HANDLE) as *const AtomicU64)).store(handle, Ordering::Relaxed);
-            (&*(slot.add(OFF_JOINT_KIND) as *const AtomicU32)).store(kind, Ordering::Relaxed);
-            (&*(slot.add(OFF_JOINT_FLAGS) as *const AtomicU32))
-                .store(flags | JOINT_FLAG_VALID, Ordering::Relaxed);
-            (&*(slot.add(OFF_JOINT_BODY1) as *const AtomicU64)).store(body1, Ordering::Relaxed);
-            (&*(slot.add(OFF_JOINT_BODY2) as *const AtomicU64)).store(body2, Ordering::Relaxed);
-            for (axis, value) in anchor1.iter().enumerate() {
-                (&*(slot.add(OFF_JOINT_ANCHOR1 + axis * 8) as *const AtomicU64))
-                    .store(value.to_bits(), Ordering::Relaxed);
-            }
-            for (axis, value) in anchor2.iter().enumerate() {
-                (&*(slot.add(OFF_JOINT_ANCHOR2 + axis * 8) as *const AtomicU64))
-                    .store(value.to_bits(), Ordering::Relaxed);
-            }
-            for (axis, value) in impulse.iter().enumerate() {
-                (&*(slot.add(OFF_JOINT_IMPULSE + axis * 8) as *const AtomicU64))
-                    .store(value.to_bits(), Ordering::Relaxed);
-            }
-            (&*(slot.add(OFF_JOINT_DOF_COUNT) as *const AtomicU32))
-                .store(dof_count, Ordering::Relaxed);
-            for offset in (OFF_JOINT_RESERVED..JOINT_SLOT_BYTES).step_by(4) {
-                (&*(slot.add(offset) as *const AtomicU32)).store(0, Ordering::Relaxed);
-            }
-
-            gen_ptr.store(current_gen.wrapping_add(2), Ordering::Release);
+        // The payload this flush publishes, in the record's own word widths: the
+        // shared prefix in front of the flags word, then everything behind it.
+        let mut next = [0u32; JOINT_SLOT.words()];
+        let mut cursor = 0usize;
+        push_wide(&mut next, &mut cursor, handle);
+        push_narrow(&mut next, &mut cursor, kind);
+        debug_assert_eq!(cursor, JOINT_SLOT.before_flags_words());
+        push_wide(&mut next, &mut cursor, body1);
+        push_wide(&mut next, &mut cursor, body2);
+        for value in anchor1 {
+            push_wide(&mut next, &mut cursor, value.to_bits());
         }
+        for value in anchor2 {
+            push_wide(&mut next, &mut cursor, value.to_bits());
+        }
+        for value in impulse {
+            push_wide(&mut next, &mut cursor, value.to_bits());
+        }
+        push_narrow(&mut next, &mut cursor, dof_count);
+        // The reserved tail is published as zero, so a host never reads a
+        // previous record's leftovers there.
+        while cursor < next.len() {
+            push_narrow(&mut next, &mut cursor, 0);
+        }
+
+        publish_slot(
+            slot,
+            JOINT_SLOT,
+            &next,
+            flags | JOINT_FLAG_VALID,
+            JOINT_FLAG_CHANGED,
+        );
     }
 
     /// Mark a joint record as empty (generation 0, which is what a host treats

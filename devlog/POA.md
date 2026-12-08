@@ -1231,8 +1231,42 @@ a single offset a host already reads.
 - [x] a733 semantics, documented in the header, `flush_body` and both READMEs: "differs from the
       frame published immediately before this one". Returning to a payload an older frame carried
       is still a change; a reader must not treat the bit as "the body moved".
-- [ ] a734 the same information for collider slots is not published yet. A collider record has no
+- [x] a734 the same information for collider slots is not published yet. A collider record has no
       flags word, and adding one moves the collider stride again; wait until a host actually asks.
-- [ ] a735 the joint record could carry it too, in its `flags` word (bit2 is free). Not done:
+      Closed by b801 (arena version 7).
+- [x] a735 the joint record could carry it too, in its `flags` word (bit2 is free). Not done:
       joints are published through the same frame window, so a host can already compare its own
       copy per frame, and the joint record is the one place where the field budget is tight.
+      Closed by b802: bit2 of the existing word, no new bytes.
+
+## Collider and joint change detection, and the explicit collider side (2026-12-08)
+
+Arena version 7. The body side has had a change bit since v6; this round finishes the story for
+the other two record families and makes the one implicit layout rule explicit.
+
+- [x] b801 the collider slot gets a `flags` word. `COLLIDER_SLOT_STRIDE` 80 -> 96, `flags` at
+      `80..84` (`COLLIDER_SLOT_FLAG_CHANGED`, bit0), reserved `84..96` published as zero on every
+      flush. Every pre-existing collider field keeps its offset. `mps-core` publishes
+      `MPS_CORE_COLLIDER_SLOT_STRIDE = 96` (and keeps `COLLIDER_SLOT_STRIDE` as the same value).
+- [x] b802 the joint record gets bit2 (`JOINT_FLAG_CHANGED`) in the flags word it already had, so
+      the record stays 128 bytes and its reserved tail stays zero.
+- [x] b803 the comparison is not a second implementation. `mps-arena`'s `holes` module now has one
+      `SlotPayload` plan (payload start, flags offset, record size), one `payload_differs` and one
+      `publish_slot`; the body hot slot, the body cold record, the collider slot and the joint
+      record are four instances of it, and the body path's helpers kept their call shape.
+- [x] b804 `ArenaSpec::collider_side` states explicitly whether a flavour has a collider side, and
+      `has_force_regions()` reads it instead of deriving the answer from
+      `max_colliders != 0 && collider_slot_stride != 0`. Core passes `true`, cosmos `false`, and
+      the region sets stay identical to before for both. The two cases the derivation could not
+      express are now testable: a spec with a non-zero collider cap but no collider side lays out
+      no force regions, and a flavour with the side but zero creation colliders still lays them out.
+- [x] b805 metadata: `mps-unsafe` publishes the collider stride / flags offset / changed bit and
+      the joint flags word (enabled, valid, changed), pinned to `mps-arena` in a `const` block and
+      to `mps-core` in the mirror. The crate publishes no collider-record *table* (no
+      `ColliderSlotLayout`), and this round did not invent one. `SharedArena.java` moved to
+      `VERSION_RIGID_BODY = 7` and gained `colliderChanged(int)`.
+- [x] b806 version: `MPS_ARENA_VERSION` 6 -> 7 and every pin that tracks it. Cosmos's
+      `ARENA_VERSION` stays 4 and `cosmos.h` stays byte-identical — that flavour has no collider
+      side, so none of its strides moved.
+- [ ] b807 open: a host that wants to skip collider re-upload pays one seqlock read per collider
+      per frame; there is no "any collider changed" aggregate word yet.

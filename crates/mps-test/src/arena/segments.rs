@@ -21,14 +21,15 @@ mod tests {
     fn spec() -> ArenaSpec {
         ArenaSpec {
             magic: 0x4D50535F4152454E,
-            version: 6,
+            version: 7,
             header_size: 176,
             body_slot_stride: 144,
-            collider_slot_stride: 80,
+            collider_slot_stride: 96,
             cmd_slot_stride: 64,
             event_slot_stride: 64,
             max_bodies: 100_000_000,
             max_colliders: 100_000_000,
+            collider_side: true,
             max_events: 100_000_000,
             max_commands: 100_000_000,
             max_joints: 16_384,
@@ -61,6 +62,10 @@ mod tests {
         let mut spec = spec();
         spec.max_colliders = 0;
         spec.collider_slot_stride = 0;
+        // "This flavour has no collider side" is now an explicit field, so the
+        // collider-less shape has to say so instead of letting the capacity
+        // imply it.
+        spec.collider_side = false;
         spec.max_events = 0;
         spec.event_slot_stride = 0;
         spec.max_joints = 0;
@@ -380,6 +385,82 @@ mod tests {
         assert_eq!(arena.header_u32(mps_arena::header::OFF_EVENT_COUNT), 0);
     }
 
+    /// `has_force_regions()` reads the explicit `collider_side` field, not a
+    /// derivation from `max_colliders` / `collider_slot_stride`.
+    ///
+    /// The two cases the old derivation could not express:
+    ///
+    /// - a flavour with **no** collider side but a non-zero collider capacity
+    ///   lays out no force regions at all;
+    /// - a flavour **with** the side but a zero creation capacity still lays the
+    ///   three regions out — exactly what `mps-core` does today, because its
+    ///   `max_colliders` is the flavour's cap, not the creation capacity.
+    #[test]
+    fn the_force_regions_follow_the_explicit_collider_side_flag() {
+        let force_bytes = FORCE_REPORT_SLOTS * FORCE_REPORT_SLOT_SIZE
+            + INTEGRATION_PARAMS_SIZE
+            + FORCE_SUMMARY_SIZE;
+
+        // The field is the whole answer.
+        assert!(spec().collider_side, "the core shape has a collider side");
+        assert_eq!(
+            spec().has_force_regions(),
+            spec().collider_side,
+            "has_force_regions() must read the field instead of deriving it"
+        );
+
+        // Flag false with non-zero collider capacities: no force region at all.
+        let mut no_side = spec();
+        no_side.collider_side = false;
+        assert_ne!(no_side.max_colliders, 0);
+        assert_ne!(no_side.collider_slot_stride, 0);
+        assert!(!no_side.has_force_regions());
+        let without = LayoutSpec::new(no_side, 8, 4, 16, 8);
+        assert_eq!(without.force_report_offset, 0, "no force report");
+        assert_eq!(
+            without.integration_params_offset, 0,
+            "no integration params"
+        );
+        assert_eq!(without.force_summary_offset, 0, "no force summary");
+        assert_eq!(
+            without.cmd_ring_offset,
+            without.body_handle_map_offset + without.body_handle_map_size,
+            "with no force regions the command ring follows the handle map"
+        );
+        let arena = Arena::new(no_side, 8, 4, 16, 8).expect("arena creation failed");
+        assert_eq!(arena.header_u64(OFF_FORCE_REPORT), 0);
+        assert_eq!(arena.header_u64(OFF_INTEGRATION_PARAMS), 0);
+        assert_eq!(arena.header_u64(OFF_FORCE_SUMMARY), 0);
+        assert!(
+            arena.header_u64(OFF_COLLIDER_SLOTS) > 0,
+            "the collider slots themselves are a capacity question and are still laid out"
+        );
+
+        // Flag true with zero colliders: the regions are still reserved, which is
+        // today's core behaviour.
+        let mut side_without_colliders = spec();
+        side_without_colliders.max_colliders = 0;
+        side_without_colliders.collider_slot_stride = 0;
+        assert!(side_without_colliders.collider_side);
+        assert!(side_without_colliders.has_force_regions());
+        let with = LayoutSpec::new(side_without_colliders, 8, 0, 16, 8);
+        assert_eq!(with.collider_slots_offset, 0, "no collider bytes");
+        assert_eq!(
+            with.force_report_offset,
+            with.body_handle_map_offset + with.body_handle_map_size,
+            "the force regions start right after the handle map"
+        );
+        assert_eq!(
+            with.force_report_offset + force_bytes,
+            with.cmd_ring_offset,
+            "all three force regions are still reserved"
+        );
+        let arena = Arena::new(side_without_colliders, 8, 0, 16, 8).expect("arena creation failed");
+        assert!(arena.header_u64(OFF_FORCE_REPORT) > 0);
+        assert!(arena.header_u64(OFF_INTEGRATION_PARAMS) > 0);
+        assert!(arena.header_u64(OFF_FORCE_SUMMARY) > 0);
+    }
+
     /// Turning an optional region on adds exactly that region's size and shifts
     /// only the regions that come after it — never the ones before.
     #[test]
@@ -438,6 +519,7 @@ mod tests {
         let mut no_colliders = spec();
         no_colliders.max_colliders = 0;
         no_colliders.collider_slot_stride = 0;
+        no_colliders.collider_side = false;
         let without_force = LayoutSpec::new(no_colliders, 8, 0, 0, 8);
         assert_eq!(base.force_report_offset, without_force.cmd_ring_offset);
         assert_eq!(
@@ -464,10 +546,11 @@ mod tests {
     /// with the frame-bearing header (+48 bytes over the regional one, of which
     /// 32 are the cold words and the rest is the 8-byte padding), grew by the
     /// wider body slot (16 × 144 instead of 16 × 96: the rotation in v5 and the
-    /// flags word in v6 were both appended), by the joint region
+    /// flags word in v6 were both appended), by the wider collider slot (32 × 96
+    /// instead of 32 × 80: the flags word v7 appended), by the joint region
     /// (16 384 × 128 = 2 097 152 bytes) and by the body cold region
-    /// (16 × 64 = 1 024 bytes). Both appended regions are last, so nothing before
-    /// them moved by more than the header did.
+    /// (16 × 64 = 1 024 bytes). The appended regions are last, so nothing before
+    /// them moved by more than the records in front of it did.
     #[test]
     fn the_core_layout_is_byte_identical_to_the_all_regions_layout() {
         let (bodies, colliders, events, commands) = (16u32, 32u32, 64u32, 128u32);
@@ -484,6 +567,18 @@ mod tests {
 
         assert_eq!(layout.body_slots_offset, 176);
         assert_eq!(layout.collider_slots_offset, 176 + body_slots);
+        // v7: the collider record grew from 80 to 96 bytes, and its region is
+        // still the one between the body slots and the handle map.
+        assert_eq!(
+            spec().collider_slot_stride,
+            96,
+            "the core-shaped spec publishes a 96-byte collider slot"
+        );
+        assert_eq!(layout.collider_slots_size, colliders as usize * 96);
+        assert!(
+            layout.collider_slots_offset < layout.body_handle_map_offset,
+            "the collider region still comes before the handle map"
+        );
         assert_eq!(
             layout.body_handle_map_offset,
             176 + body_slots + colliders_size
@@ -517,30 +612,31 @@ mod tests {
         assert_eq!(layout.body_cold_slots_offset + cold, layout.total);
 
         // The published numbers for 16 bodies / 32 colliders / 64 events / 128
-        // commands: 2 116 760 bytes in total, the command ring at 6 296, the
-        // event ring at 14 488, the joint region at 18 584 and the body cold
-        // region at 2 115 736. (Each of them is 256 bytes further along than the
-        // 128-byte-slot layout: 16 bodies × 16 extra bytes.)
-        assert_eq!(layout.cmd_ring_offset, 6296);
-        assert_eq!(layout.event_ring_offset, 14_488);
-        assert_eq!(layout.joint_slots_offset, 18_584);
-        assert_eq!(layout.body_cold_slots_offset, 2_115_736);
-        assert_eq!(layout.total, 2_116_760);
+        // commands: 2 117 272 bytes in total, the command ring at 6 808, the
+        // event ring at 15 000, the joint region at 19 096 and the body cold
+        // region at 2 116 248. Every offset after the collider array is 512 bytes
+        // further along than the version-6 layout: 32 colliders × the 16 appended
+        // bytes (the flags word plus its reserved tail).
+        assert_eq!(layout.cmd_ring_offset, 6_808);
+        assert_eq!(layout.event_ring_offset, 15_000);
+        assert_eq!(layout.joint_slots_offset, 19_096);
+        assert_eq!(layout.body_cold_slots_offset, 2_116_248);
+        assert_eq!(layout.total, 2_117_272);
 
         let arena =
             Arena::new(spec(), bodies, colliders, events, commands).expect("arena creation failed");
-        assert_eq!(arena.size(), 2_116_760);
-        assert_eq!(arena.header_u64(OFF_CMD_RING) as usize, 6296);
-        assert_eq!(arena.header_u64(OFF_EVENT_RING) as usize, 14_488);
+        assert_eq!(arena.size(), 2_117_272);
+        assert_eq!(arena.header_u64(OFF_CMD_RING) as usize, 6_808);
+        assert_eq!(arena.header_u64(OFF_EVENT_RING) as usize, 15_000);
         assert_eq!(
             arena.header_u64(OFF_COLLIDER_SLOTS) as usize,
             176 + body_slots
         );
-        assert_eq!(arena.header_u64(OFF_FORCE_REPORT) as usize, 5168);
-        assert_eq!(arena.header_u64(OFF_INTEGRATION_PARAMS) as usize, 6192);
-        assert_eq!(arena.header_u64(OFF_FORCE_SUMMARY) as usize, 6232);
-        assert_eq!(arena.header_u64(OFF_JOINT_SLOTS) as usize, 18_584);
-        assert_eq!(arena.header_u64(OFF_BODY_COLD_SLOTS) as usize, 2_115_736);
+        assert_eq!(arena.header_u64(OFF_FORCE_REPORT) as usize, 5_680);
+        assert_eq!(arena.header_u64(OFF_INTEGRATION_PARAMS) as usize, 6_704);
+        assert_eq!(arena.header_u64(OFF_FORCE_SUMMARY) as usize, 6_744);
+        assert_eq!(arena.header_u64(OFF_JOINT_SLOTS) as usize, 19_096);
+        assert_eq!(arena.header_u64(OFF_BODY_COLD_SLOTS) as usize, 2_116_248);
         assert_eq!(arena.joint_slot_stride(), 128);
         assert_eq!(arena.max_joints(), 16_384);
         assert_eq!(

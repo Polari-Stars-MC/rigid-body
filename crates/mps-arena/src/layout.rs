@@ -291,8 +291,21 @@ pub struct ArenaSpec {
     /// Largest accepted body capacity.
     pub max_bodies: u32,
     /// Largest accepted collider capacity (0 when this arena flavour has no
-    /// collider slots, see [`ArenaSpec::has_force_regions`]).
+    /// collider slots, see [`ArenaSpec::collider_side`]).
     pub max_colliders: u32,
+    /// Whether this arena flavour publishes a **collider side** at all: collider
+    /// slots and the three force-law diagnostics regions written by the
+    /// collider/force flush loops.
+    ///
+    /// This is a flavour property, stated explicitly rather than derived from
+    /// `max_colliders != 0 && collider_slot_stride != 0`. The derivation was
+    /// implicit, and it conflated two different questions: "may a caller create
+    /// this arena with colliders?" (a capacity) and "does this flavour have a
+    /// collider side at all?" (a payload property). `mps-core` sets this to
+    /// `true` and `mps-cosmos` to `false`; an arena whose flavour has the side
+    /// but whose *creation call* asked for zero colliders still reserves the
+    /// force-law regions, exactly as it did before.
+    pub collider_side: bool,
     /// Largest accepted event capacity (0 when this arena has no event ring).
     pub max_events: u32,
     /// Largest accepted command capacity.
@@ -313,14 +326,16 @@ impl ArenaSpec {
     /// force-report, integration-parameters and force-summary regions.
     ///
     /// Those three fixed regions are written by the collider/force flush loops,
-    /// so they belong to the payload of an arena that has colliders at all. An
-    /// arena flavour whose collider capacity cap and collider slot stride are
-    /// both 0 (`mps-cosmos`'s) cannot have a collider, has no force-law payload
-    /// and therefore reserves none of the three: they occupy no bytes and the
-    /// header publishes offset 0 for each of them, exactly like a slot array
-    /// whose capacity is 0.
+    /// so they belong to the payload of a flavour that has a collider side at
+    /// all. The answer is the explicit [`ArenaSpec::collider_side`] field — not
+    /// a derivation from `max_colliders` and `collider_slot_stride`, which
+    /// answered "does this *call* create colliders?" and left the actual rule
+    /// implicit. `mps-core` sets the field to `true`, `mps-cosmos` to `false`;
+    /// neither's reserved regions move because of this, and an arena whose
+    /// flavour has the side but whose creation call asked for zero colliders
+    /// still reserves the three regions.
     pub const fn has_force_regions(&self) -> bool {
-        self.max_colliders != 0 && self.collider_slot_stride != 0
+        self.collider_side
     }
 
     /// Whether the published header is wide enough to carry the frame counter

@@ -25,14 +25,15 @@ mod tests {
     fn spec() -> ArenaSpec {
         ArenaSpec {
             magic: 0x4D50535F4152454E,
-            version: 6,
+            version: 7,
             header_size: 176,
             body_slot_stride: 144,
-            collider_slot_stride: 80,
+            collider_slot_stride: 96,
             cmd_slot_stride: 64,
             event_slot_stride: 64,
             max_bodies: 100_000_000,
             max_colliders: 100_000_000,
+            collider_side: true,
             max_events: 100_000_000,
             max_commands: 100_000_000,
             max_joints: 16_384,
@@ -85,7 +86,8 @@ mod tests {
         assert_eq!(FRAME_HEADER_BYTES, 176);
         assert_eq!(JOINT_SLOT_BYTES, 128);
         assert_eq!(spec().header_size as usize, 176);
-        assert_eq!(spec().version, 6);
+        assert_eq!(spec().version, 7);
+        assert_eq!(spec().collider_slot_stride, 96);
         assert_eq!(CMD_PROTOCOL_VERSION, 3);
         assert_eq!(CMD_HOST_PROTOCOL_SHIFT, 16);
         assert_eq!(INTEGRATION_PARAMS_SIZE, 40);
@@ -176,6 +178,15 @@ mod tests {
         assert_eq!(layout.body_slots_offset, spec().header_size as usize);
         assert!(layout.body_slots_offset < layout.collider_slots_offset);
         assert!(layout.collider_slots_offset < layout.body_handle_map_offset);
+        // v7: the collider record is 96 bytes (the flags word and its reserved
+        // tail were appended), so the region is `max_colliders * 96` and it still
+        // sits between the body slots and the handle map.
+        assert_eq!(
+            layout.collider_slots_size,
+            max_colliders as usize * 96,
+            "the core-shaped spec publishes a 96-byte collider slot",
+        );
+        assert_eq!(arena.header_u32(OFF_COLLIDER_SLOT_STRIDE), 96);
         assert!(layout.body_handle_map_offset < layout.force_report_offset);
         assert!(layout.force_report_offset < layout.integration_params_offset);
         assert_eq!(
@@ -204,6 +215,41 @@ mod tests {
         );
         assert!(!arena.as_ptr().is_null());
         assert_eq!(arena.address(), arena.as_ptr() as u64);
+    }
+
+    /// The three force-law regions are published as absent when the **flavour**
+    /// has no collider side, even if the spec still names a collider capacity:
+    /// `has_force_regions()` reads the explicit `collider_side` field instead of
+    /// deriving the answer from `max_colliders` / `collider_slot_stride`.
+    ///
+    /// The mirror case is the one `mps-core` actually ships: the flavour has the
+    /// side, the creation call asked for zero colliders, and the three regions are
+    /// still reserved (offset non-zero), because a capacity is not a flavour
+    /// property.
+    #[test]
+    fn the_force_region_words_follow_the_explicit_collider_side() {
+        // No collider side, non-zero collider capacity: all three words read 0.
+        let mut no_side = spec();
+        no_side.collider_side = false;
+        assert_ne!(no_side.max_colliders, 0);
+        assert!(!no_side.has_force_regions());
+        let arena = Arena::new(no_side, 1, 1, 1, 1).expect("arena creation failed");
+        assert_eq!(arena.header_u64(OFF_FORCE_REPORT), 0);
+        assert_eq!(arena.header_u64(OFF_INTEGRATION_PARAMS), 0);
+        assert_eq!(arena.header_u64(OFF_FORCE_SUMMARY), 0);
+        assert!(
+            arena.header_u64(OFF_COLLIDER_SLOTS) > 0,
+            "the collider slot region is a capacity question and still exists",
+        );
+
+        // Collider side, zero creation capacity: the three words stay non-zero.
+        let side_without_colliders = spec();
+        assert!(side_without_colliders.collider_side);
+        let arena = Arena::new(side_without_colliders, 1, 0, 1, 1).expect("arena creation failed");
+        assert_eq!(arena.header_u64(OFF_COLLIDER_SLOTS), 0, "no collider bytes");
+        assert!(arena.header_u64(OFF_FORCE_REPORT) > 0);
+        assert!(arena.header_u64(OFF_INTEGRATION_PARAMS) > 0);
+        assert!(arena.header_u64(OFF_FORCE_SUMMARY) > 0);
     }
 
     /// Flags: the arena's own bits are set and cleared without touching the

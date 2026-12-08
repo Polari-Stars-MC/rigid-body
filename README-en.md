@@ -52,7 +52,7 @@ The numbers come from `cargo run -p xtask -- dump-metrics` (output: `crates/mps-
 | Metric | Value |
 | --- | --- |
 | Workspace crates | 18 |
-| Tests (`mps-test`, mirroring every crate) | 2265 |
+| Tests (`mps-test`, mirroring every crate) | 2273 |
 | `mps-formula` submodules (disciplines + scientists) / public functions | 147 / 939 |
 | `mps-core` C exports (`pub extern "C"`) | 1120 |
 | `mps-cosmos` C exports (`cosmos_*`) | 131 |
@@ -233,6 +233,10 @@ The exact semantics, because the natural reading is the wrong one: the bit means
 The host-side benefit is the whole point: a renderer, a physics debug view or a GPU uploader can **skip the upload of every body whose bit is `0`**, because the bytes it already holds are exactly the bytes in the slot — no re-upload, no diffing on the host side, no extra copy in the arena.
 
 The body cold record carries the same answer in the flags word it already had, as bit2 (`BODY_COLD_FLAG_CHANGED`, value `4`; bit0 is `ccd_enabled`, bit1 `enabled`). It needs no new field and no new bytes, and it is computed the same way against the cold record's own bytes. Because the comparison excludes the flags word itself, flipping `ccd_enabled` or `enabled` alone does **not** set it — compare those two bits yourself when they matter.
+
+A collider slot now carries the same bit too (layout version 7): a collider record is **96 bytes**, every one of its previous 80 bytes keeps its offset, a `flags` word is **appended** at `+80` (bit0 = `COLLIDER_SLOT_FLAG_CHANGED`), and the twelve bytes behind it are reserved and always zero. Read the slot stride out of the header (offset `52`) instead of hardcoding 80. The joint record did not grow — it stays 128 bytes: it already had a flags word, and version 7 added bit2 (`JOINT_FLAG_CHANGED`) to it, with exactly the meaning of the body slot's bit0.
+
+The three changed bits — bit0 of a body slot, bit0 of a collider slot and bit2 of a joint record (the cold record's bit2 is the same rule) — share one definition: **differs from the frame published immediately before the one you are reading** — never "changed at all", never "moved".
 
 Read the slot stride and the cold stride out of the header every time (offsets `48` / `168`) instead of hardcoding them: layout version 5 widened the body slot from 96 to 128 and the header from 160 to 176, layout version 6 widened the body slot again from 128 to 144 (the flags word), and an old literal silently reads the wrong bytes.
 

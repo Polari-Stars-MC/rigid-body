@@ -178,7 +178,7 @@
 //! 8       8      handle (u64, the Rapier impulse-joint handle packed like a body
 //!                handle)
 //! 16      4      kind (u32, see the joint-kind table below)
-//! 20      4      flags (u32: bit0 = enabled, bit1 = valid)
+//! 20      4      flags (u32: bit0 = enabled, bit1 = valid, bit2 = changed)
 //! 24      8      body1 (u64, packed Rapier body handle; 0 = attached to nothing)
 //! 32      8      body2 (u64)
 //! 40      24     anchor1 (3 × f64, body1-local joint frame translation)
@@ -234,7 +234,11 @@
 //!
 //! The cold record's flags word carries the same answer as bit2
 //! (`mps_arena::header::BODY_COLD_FLAG_CHANGED`), computed the same way against
-//! the cold record's own bytes.
+//! the cold record's own bytes. So do the collider slot's flags word (bit0,
+//! `mps_arena::header::COLLIDER_SLOT_FLAG_CHANGED`, arena version 7) and the
+//! joint record's (bit2, `mps_arena::header::JOINT_FLAG_CHANGED`, also version 7):
+//! one definition — "differs from the frame published immediately before the one
+//! you are reading" — and one writer rule behind all of them.
 //!
 //! ## BodyColdSlot layout (64 bytes, seqlock-guarded like a body slot)
 //!
@@ -262,6 +266,32 @@
 //! The cold region is optional exactly like the other regions: stride 0 means no
 //! bytes and a published offset of 0. Its capacity is `max_bodies` — one record
 //! per hot slot — so it needs no capacity word of its own.
+//!
+//! ## ColliderSlot layout (96 bytes, seqlock-guarded like a body slot)
+//!
+//! ```text
+//! Offset  Size   Field
+//! 0       8      generation (u64) — even = stable, odd = writing, 0 = empty
+//! 8       4      parent_body_index (u32, arena index; u32::MAX = no parent)
+//! 12      4      reserved (zero)
+//! 16      24     pos x, y, z (3 × f64)
+//! 40      8      friction (f64)
+//! 48      8      restitution (f64)
+//! 56      8      density (f64)
+//! 64      4      sensor (u32)
+//! 68      4      active_events (u32, the collider's own bit set)
+//! 72      4      collision_groups memberships (u32)
+//! 76      4      collision_groups filter (u32)
+//! 80      4      flags (u32: bit0 = changed, bits 1..31 reserved and zero)
+//! 84      12     reserved (always zero)
+//! ```
+//!
+//! Version 7 **appended** the flags word and its reserved tail to the 80-byte
+//! record every earlier version published, so no collider field a host already
+//! reads moved — but the published stride (header offset `52`) grew from 80 to
+//! 96, which is exactly why a host must read it instead of keeping a literal.
+//! `flags` bit0 (`mps_arena::header::COLLIDER_SLOT_FLAG_CHANGED`) carries the same
+//! answer as the body slot's bit0, computed by the same writer rule.
 //!
 //! ## CommandSlot layout (64 bytes, command protocol v3)
 //!
@@ -452,7 +482,16 @@ pub const MPS_CORE_ARENA_MAGIC: u64 = 0x4D50535F4152454E;
 /// no header word was added. A host must re-read `MPS_CORE_BODY_SLOT_STRIDE`
 /// (and, on the cold side, bit2 of the existing flags word) instead of keeping
 /// the old 128.
-pub const MPS_ARENA_VERSION: u32 = 6;
+///
+/// v7 gives the collider slot a `flags` word too: the 80-byte record grew to 96
+/// bytes with `flags` at 80 (bit0 = the same "differs from the previous published
+/// frame" answer) and 12 zero reserved bytes behind it, so no existing collider
+/// field moved but `COLLIDER_SLOT_STRIDE` /
+/// [`MPS_CORE_COLLIDER_SLOT_STRIDE`] did. The joint record keeps its 128 bytes:
+/// its existing flags word gained bit2 with that same meaning. No header word was
+/// added or moved, and a host must re-read the collider stride (offset 52)
+/// instead of keeping the old 80.
+pub const MPS_ARENA_VERSION: u32 = 7;
 
 /// Backward-compatible Rust alias so in-workspace readers (mps-test version
 /// pins) keep compiling. cbindgen does not export `pub use` items, so this
@@ -472,7 +511,16 @@ pub const MPS_CORE_BODY_SLOT_STRIDE: u32 = 144;
 /// Body cold record stride — one 64-byte record per body slot, in the optional
 /// cold region laid out last (see the module docs for the field table).
 pub const MPS_CORE_BODY_COLD_SLOT_STRIDE: u32 = 64;
-pub const COLLIDER_SLOT_STRIDE: u32 = 80;
+/// Collider slot stride — 96 bytes since arena version 7: the 80-byte record
+/// every earlier version published, then the appended `flags` word at 80
+/// (`mps_arena::header::COLLIDER_SLOT_FLAG_CHANGED`) and 12 reserved bytes that
+/// are always zero. Both were appended, so every collider field a host already
+/// reads kept its offset.
+pub const MPS_CORE_COLLIDER_SLOT_STRIDE: u32 = 96;
+/// The stride under the name this crate has always published it with. Kept as
+/// one more spelling of the same published number rather than a second value:
+/// the two are pinned to each other below.
+pub const COLLIDER_SLOT_STRIDE: u32 = 96;
 /// Command slot stride — 64 bytes in command protocol v3 (was 32 in v2).
 pub const MPS_CORE_CMD_SLOT_STRIDE: u32 = 64;
 pub const EVENT_SLOT_STRIDE: u32 = 64;
@@ -629,6 +677,19 @@ const _: () = {
     assert!(MPS_CORE_BODY_SLOT_STRIDE.is_multiple_of(8));
     assert!(MPS_CORE_BODY_COLD_SLOT_STRIDE as usize == mps_arena::header::BODY_COLD_SLOT_BYTES);
     assert!(MPS_CORE_BODY_COLD_SLOT_STRIDE.is_multiple_of(8));
+    // The collider record is the one the shared writer stores, and its new
+    // `flags` word sits where the shared header publishes it: v7 appended it to
+    // the 80-byte record, so the stride is 96 and no earlier field moved.
+    assert!(MPS_CORE_COLLIDER_SLOT_STRIDE as usize == mps_arena::header::COLLIDER_SLOT_BYTES);
+    assert!(MPS_CORE_COLLIDER_SLOT_STRIDE == 96);
+    assert!(MPS_CORE_COLLIDER_SLOT_STRIDE == COLLIDER_SLOT_STRIDE);
+    assert!(MPS_CORE_COLLIDER_SLOT_STRIDE.is_multiple_of(8));
+    assert!(mps_arena::header::COLLIDER_SLOT_FLAGS_OFFSET < MPS_CORE_COLLIDER_SLOT_STRIDE as usize);
+    // A v6 host reading a v7 arena with its old 80 would read the next collider's
+    // generation word as this collider's friction.
+    assert!(mps_arena::header::COLLIDER_SLOT_FLAGS_OFFSET == 80);
+    assert!(mps_arena::header::COLLIDER_SLOT_FLAG_CHANGED == 1);
+    assert!(mps_arena::header::JOINT_FLAG_CHANGED == 4);
     // The cold region holds one record per body slot, and it is published by the
     // flavour, so the layout can size it without a second capacity word.
     assert!(mps_arena::header::BODY_COLD_SLOT_BYTES == 64);
@@ -657,6 +718,11 @@ fn arena_spec() -> ArenaSpec {
         body_cold_slot_stride: MPS_CORE_BODY_COLD_SLOT_STRIDE,
         max_bodies: MPS_CORE_MAX_ARENA_BODIES,
         max_colliders: MPS_CORE_MAX_ARENA_COLLIDERS,
+        // A rigid-body world has a collider side: the collider slots and the
+        // three force-law diagnostics regions always belong to this flavour,
+        // whatever collider capacity a given `world_create_shared_arena` call
+        // asks for.
+        collider_side: true,
         max_events: MPS_CORE_MAX_ARENA_EVENTS,
         max_commands: MPS_CORE_MAX_ARENA_COMMANDS,
         segment_bytes: MPS_CORE_ARENA_SEGMENT_BYTES as u32,

@@ -43,6 +43,12 @@ mod tests {
     /// Hot-slot field offsets (144-byte record, see the module docs): the flags
     /// word v6 appended after the rotation.
     const OFF_HOT_SLOT_FLAGS: usize = 128;
+    /// Header offset of `collider_count`.
+    const OFF_COLLIDER_COUNT: usize = 36;
+    /// Collider-slot field offsets (96-byte record, see the module docs): the
+    /// flags word v7 appended after the collision groups, followed by 12 zero
+    /// reserved bytes.
+    const OFF_COLLIDER_SLOT_FLAGS: usize = 80;
     /// Joint-record field offsets (128-byte record, see the module docs).
     const OFF_JOINT_RECORD_GENERATION: usize = 0;
     const OFF_JOINT_RECORD_HANDLE: usize = 8;
@@ -79,9 +85,9 @@ mod tests {
         );
         assert_eq!(
             arena.size(),
-            2_116_760,
+            2_117_272,
             "the published size for 16/32/64/128: 176-byte header, 144-byte body \
-             slots, the joint region and the body cold region"
+             slots, 96-byte collider slots, the joint region and the body cold region"
         );
 
         // Check header magic
@@ -90,7 +96,7 @@ mod tests {
 
         let version = arena.header_u32(8);
         assert_eq!(version, ARENA_VERSION);
-        assert_eq!(version, 6, "the layout version a host must check");
+        assert_eq!(version, 7, "the layout version a host must check");
 
         // Region offsets are written into the header, strictly ordered, and
         // all body data starts only after the 176-byte header.
@@ -1257,8 +1263,6 @@ mod tests {
 
         // collider slot 3 / 4 location is per the OFF_COLLIDER_SLOTS layout.
         let collider_slots = arena.u64_at(OFF_COLLIDER_SLOTS) as usize;
-        // collider count header at offset 36
-        const OFF_COLLIDER_COUNT: usize = 36;
         assert_eq!(arena.u32_at(OFF_COLLIDER_COUNT), 3);
 
         let slot3 = collider_slots + 3 * COLLIDER_SLOT_STRIDE as usize;
@@ -1908,6 +1912,199 @@ mod tests {
             flags_of(0) & mps_arena::header::BODY_SLOT_FLAG_CHANGED,
             mps_arena::header::BODY_SLOT_FLAG_CHANGED,
             "a reader must be able to tell the new tenant from the old one"
+        );
+
+        world_destroy_shared_arena(world);
+        world_destroy(world);
+    }
+
+    // -----------------------------------------------------------------------
+    // v7: per-collider and per-joint change detection, read out of the arena
+    // -----------------------------------------------------------------------
+
+    /// The collider twin of
+    /// [`world_step_reports_a_still_body_as_unchanged_and_a_moving_one_as_changed`]:
+    /// after one step a collider that was not moved reports `changed == 0`, and a
+    /// collider that was moved reports `1`.
+    ///
+    /// The bit is read at the published offsets only — the region base from
+    /// header offset 112, the slot stride from header offset 52, the flags word at
+    /// `+80` of the record — so a wrong published stride or a wrong flags offset
+    /// fails here. The colliders have no parent body, so `collider_set_translation`
+    /// moves the collider itself instead of a parent's copy of the pose.
+    #[test]
+    fn world_step_reports_a_still_collider_as_unchanged_and_a_moving_one_as_changed() {
+        use mps_core::rapier::collider::collider_set_translation;
+
+        // `world_with_arena` builds a gravity-free world, so nothing accelerates.
+        let (world, arena) = world_with_arena();
+        let still = insert_ball_collider(world);
+        let moving = insert_ball_collider(world);
+        assert_ne!(still, 0);
+        assert_ne!(moving, 0);
+
+        let base = arena.u64_at(OFF_COLLIDER_SLOTS) as usize;
+        assert!(base > 0, "the collider region offset is published");
+        assert_eq!(
+            arena.u32_at(52) as usize,
+            COLLIDER_SLOT_STRIDE as usize,
+            "the published collider stride is the record the writer stores"
+        );
+        let stride = COLLIDER_SLOT_STRIDE as usize;
+        let flags_of = |index: usize| arena.u32_at(base + index * stride + OFF_COLLIDER_SLOT_FLAGS);
+        let pos_of = |index: usize| arena.f64_at(base + index * stride + 16);
+
+        world_step(world, 1.0 / 60.0);
+        assert_eq!(
+            arena.u32_at(OFF_COLLIDER_COUNT),
+            2,
+            "two colliders published"
+        );
+        for index in 0..2 {
+            assert_eq!(
+                flags_of(index) & mps_arena::header::COLLIDER_SLOT_FLAG_CHANGED,
+                mps_arena::header::COLLIDER_SLOT_FLAG_CHANGED,
+                "collider {index}: the first frame differs from the empty slot"
+            );
+        }
+        let still_x = pos_of(0);
+
+        // Move exactly one of them, the way a host does.
+        assert_eq!(
+            collider_set_translation(
+                world,
+                moving,
+                Vec3 {
+                    x: 2.0,
+                    y: 0.0,
+                    z: 0.0
+                }
+            ),
+            Bool::TRUE
+        );
+        world_step(world, 1.0 / 60.0);
+
+        // The untouched collider published the same bytes again: its host copy is
+        // already current.
+        assert_eq!(
+            pos_of(0).to_bits(),
+            still_x.to_bits(),
+            "a collider with no parent must not move on its own"
+        );
+        assert_eq!(
+            flags_of(0) & mps_arena::header::COLLIDER_SLOT_FLAG_CHANGED,
+            0,
+            "an unchanged collider payload must report changed == false"
+        );
+        // The moved one did change, at the position field the record publishes.
+        assert!(
+            (pos_of(1) - 2.0).abs() < 1e-12,
+            "collider 1 should have moved to x = 2, got {}",
+            pos_of(1)
+        );
+        assert_eq!(
+            flags_of(1) & mps_arena::header::COLLIDER_SLOT_FLAG_CHANGED,
+            mps_arena::header::COLLIDER_SLOT_FLAG_CHANGED,
+            "a moved collider must report changed == true"
+        );
+
+        // The reserved bytes behind the flags word are zero, so a host that reads
+        // the whole 96-byte record sees no leftovers there.
+        for offset in (OFF_COLLIDER_SLOT_FLAGS + 4..stride).step_by(4) {
+            assert_eq!(
+                arena.u32_at(base + stride + offset),
+                0,
+                "reserved byte {offset} of collider slot 1 is not zero"
+            );
+        }
+
+        world_destroy_shared_arena(world);
+        world_destroy(world);
+    }
+
+    /// A joint whose payload repeats bit for bit must report `unchanged`: the
+    /// changed bit lives in the record's existing flags word (bit2) and is
+    /// recomputed every step, never latched.
+    ///
+    /// The scene is two dynamic bodies whose joint anchors coincide exactly, so
+    /// there is nothing for the solver to correct: the record's payload (handles,
+    /// anchors, impulse, `dof_count`) repeats across steps.
+    #[test]
+    fn world_step_clears_the_joint_changed_bit_when_the_record_stops_changing() {
+        use mps_core::rapier::joints::{
+            joint_builder_create, joint_builder_set_local_anchor1, joint_builder_set_local_anchor2,
+            world_insert_impulse_joint,
+        };
+
+        let (world, arena) = world_with_arena();
+        let body1 = insert_dynamic_body_at(world, 0.0, 0.0, 0.0);
+        let body2 = insert_dynamic_body_at(world, 1.0, 0.0, 0.0);
+        assert_ne!(body1, 0);
+        assert_ne!(body2, 0);
+        let builder = joint_builder_create(
+            1,
+            Vec3 {
+                x: 0.0,
+                y: 0.0,
+                z: 1.0,
+            },
+            0.0,
+            0.0,
+        );
+        assert!(!builder.is_null());
+        joint_builder_set_local_anchor1(
+            builder,
+            Vec3 {
+                x: 0.5,
+                y: 0.0,
+                z: 0.0,
+            },
+        );
+        joint_builder_set_local_anchor2(
+            builder,
+            Vec3 {
+                x: -0.5,
+                y: 0.0,
+                z: 0.0,
+            },
+        );
+        assert_ne!(
+            world_insert_impulse_joint(world, body1, body2, builder, Bool::TRUE),
+            0
+        );
+
+        let record = arena.u64_at(OFF_JOINT_SLOTS) as usize;
+        assert!(record > 0, "the joint region offset is published");
+        let flags = |arena: &ArenaView| arena.u32_at(record + OFF_JOINT_RECORD_FLAGS);
+
+        world_step(world, 1.0 / 60.0);
+        assert_eq!(arena.u32_at(OFF_JOINT_COUNT), 1, "one joint, one record");
+        assert_eq!(
+            flags(&arena) & mps_arena::header::JOINT_FLAG_CHANGED,
+            mps_arena::header::JOINT_FLAG_CHANGED,
+            "the first record differs from the empty slot it replaced"
+        );
+        assert_eq!(
+            flags(&arena) & mps_arena::header::JOINT_FLAG_ENABLED,
+            mps_arena::header::JOINT_FLAG_ENABLED,
+            "the joint is enabled"
+        );
+
+        world_step(world, 1.0 / 60.0);
+        assert_eq!(
+            flags(&arena) & mps_arena::header::JOINT_FLAG_CHANGED,
+            0,
+            "a joint whose payload repeats must report changed == false"
+        );
+        assert_eq!(
+            flags(&arena) & mps_arena::header::JOINT_FLAG_ENABLED,
+            mps_arena::header::JOINT_FLAG_ENABLED,
+            "clearing the changed bit must not disturb `enabled`"
+        );
+        assert_eq!(
+            flags(&arena) & mps_arena::header::JOINT_FLAG_VALID,
+            mps_arena::header::JOINT_FLAG_VALID,
+            "the record is still marked valid"
         );
 
         world_destroy_shared_arena(world);

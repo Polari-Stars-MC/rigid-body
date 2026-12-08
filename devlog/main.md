@@ -64,6 +64,7 @@
 - [2026-12-08_14-59-13.md](logs/2026-12-08_14-59-13.md) - sync the field design from the fast-interaction branch's new frame writer: the body slot carries the rotation it never published, the rarely-read per-body fields move to an optional 64-byte cold region, and the header grows to 176 bytes at arena version 5
 - [2026-12-08_15-29-58.md](logs/2026-12-08_15-29-58.md) - fix the cache-prune filter so it cannot delete the default branch's caches, because gh renders the ref as main on some versions and the old comparison only knew the REST spelling
 - [2026-12-08_16-57-35.md](logs/2026-12-08_16-57-35.md) - add per-body change detection to the shared arena (a flags word at +128, arena version 6, body slot 144 bytes) so a host can skip re-uploading bodies whose published payload is byte-identical to the previous frame, on both the hot slot and the existing cold flags word
+- [2026-12-08_20-22-28.md](logs/2026-12-08_20-22-28.md) - finish change detection for the other two record families (collider slot 80 to 96 bytes with a flags word, joint record reusing bit2 of the word it already had) and replace the inferred force-region rule with an explicit ArenaSpec collider_side flag, all on one shared compare-then-publish helper (arena version 7)
 
 # Deprecated logs
 
@@ -165,3 +166,4 @@ log: 2026-12-08 13:30:24 - switch every workflow cache to registry-only with a m
 log: 2026-12-08 14:59:13 - publish body rotation in the hot slot and move the rarely-read per-body fields into an optional cold region (arena version 5, 176-byte header), adopting the field split the fast-interaction branch's new frame writer proved out while keeping our seqlock and frame-generation mechanism.
 log: 2026-12-08 15:29:58 - make the cache-prune ref filter accept both spellings of the default branch so a scheduled run cannot delete the caches it exists to keep.
 log: 2026-12-08 16:57:35 - publish a per-body changed bit inside the hot slot and the cold record (arena version 6, 144-byte body slot) so a host can skip the bodies whose payload the previous frame already carried.
+log: 2026-12-08 20:22:28 - give collider slots and joint records the same changed bit the body slot already had (arena version 7, collider stride 80 to 96, no new joint bytes) and make ArenaSpec state the collider side explicitly instead of inferring it.

@@ -187,3 +187,70 @@ fn the_command_table_is_closed() {
 fn quaternion_tolerance_matches() {
     assert_eq!(core::QUAT_NORM_TOLERANCE, cos::QUAT_NORM_TOLERANCE);
 }
+
+/// Arena version 7's collider side exists in `mps-core` only, and the cosmos
+/// flavour says so explicitly: no collider slots, no collider flags word, no
+/// force-law diagnostics. The words the two flavours do share keep their offsets,
+/// and the collider/joint writers are inert here instead of writing into offset 0.
+///
+/// This is the "say it out loud" half of the explicit `ArenaSpec::collider_side`
+/// field: `mps-cosmos` passes `false`, so `has_force_regions()` is false without
+/// the capacity/stride derivation the field replaced.
+#[test]
+fn cosmos_publishes_no_collider_slots_and_no_collider_flags() {
+    // The shared regional header words are still the same words at the same
+    // offsets in both flavours (the full table is asserted by
+    // `slot_geometry_matches`).
+    assert_eq!(cos::OFF_FLAGS, mps_arena::header::OFF_FLAGS);
+    assert_eq!(cos::OFF_BODY_COUNT, mps_arena::header::OFF_BODY_COUNT);
+    assert_eq!(cos::OFF_CMD_WRITE, mps_arena::header::OFF_CMD_WRITE);
+    assert_eq!(cos::OFF_CMD_RING, mps_arena::header::OFF_CMD_RING);
+    assert_eq!(cos::OFF_CMD_REJECTED, mps_arena::header::OFF_CMD_REJECTED);
+
+    let arena = cos::SharedArena::new(4, 8).expect("a 4-body arena must fit");
+    // No collider side: the region offsets are 0 ("absent") and the capacity and
+    // stride are 0, so a collider slot does not exist and has no flags word.
+    assert_eq!(arena.max_colliders(), 0);
+    assert_eq!(
+        arena.header_u32(mps_arena::header::OFF_COLLIDER_SLOT_STRIDE),
+        0
+    );
+    assert_eq!(arena.header_u64(mps_arena::header::OFF_COLLIDER_SLOTS), 0);
+    assert_eq!(
+        arena.header_u32(mps_arena::header::OFF_BODY_SLOT_STRIDE),
+        cos::MPS_COSMOS_BODY_SLOT_STRIDE,
+        "the cosmos body slot is still its own 256-byte record"
+    );
+    // No force-law diagnostics either: the explicit flag is false.
+    assert_eq!(arena.header_u64(mps_arena::header::OFF_FORCE_REPORT), 0);
+    assert_eq!(
+        arena.header_u64(mps_arena::header::OFF_INTEGRATION_PARAMS),
+        0
+    );
+    assert_eq!(arena.header_u64(mps_arena::header::OFF_FORCE_SUMMARY), 0);
+    // No joint region and no cold region: the header is the 128-byte regional one,
+    // so those words do not exist and the accessors report 0.
+    assert_eq!(arena.joint_slots(), 0);
+    assert_eq!(arena.joint_count(), 0);
+    assert_eq!(arena.body_cold_slots(), 0);
+
+    // The collider and joint writers are inert: flushing into a region this arena
+    // does not have must not touch the header (offset 0) or a body slot.
+    let magic = arena.header_u64(mps_arena::header::OFF_MAGIC);
+    let version = arena.header_u32(mps_arena::header::OFF_VERSION);
+    arena.flush_collider(0, 0, 1.0, 2.0, 3.0, 0.5, 0.25, 1.0, 0, 0, 0, 0);
+    arena.flush_joint(0, 1, 1, 0, 0, 0, [0.0; 3], [0.0; 3], [0.0; 3], 0);
+    assert_eq!(arena.header_u64(mps_arena::header::OFF_MAGIC), magic);
+    assert_eq!(arena.header_u32(mps_arena::header::OFF_VERSION), version);
+    assert_eq!(arena.header_u64(mps_arena::header::OFF_COLLIDER_SLOTS), 0);
+    assert_eq!(arena.header_u32(mps_arena::header::OFF_COLLIDER_COUNT), 0);
+    assert_eq!(arena.joint_slots(), 0);
+    assert_eq!(arena.joint_count(), 0);
+    // Nothing wrote into a body slot either: slot 0 is still generation 0
+    // ("empty"), which is what an inert collider/joint flush must leave behind.
+    assert_eq!(
+        unsafe { (arena.body_slot_ptr(0) as *const u64).read_unaligned() },
+        0,
+        "an inert collider/joint flush must not write into the body slots"
+    );
+}

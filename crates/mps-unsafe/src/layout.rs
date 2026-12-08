@@ -78,6 +78,18 @@
 //! slot per body and a cold field costs a second lookup only when a host wants
 //! it. [`CORE_BODY_COLD`] is that table; `mps-cosmos` has no cold region at all,
 //! which [`body_cold_slot_layout`] reports as `None`.
+//!
+//! # Three "changed" bits, one definition
+//!
+//! [`BODY_SLOT_FLAG_CHANGED`] (bit0 of a body slot's flags word),
+//! [`BODY_COLD_FLAG_CHANGED`] (bit2 of a cold record's), [`COLLIDER_FLAG_CHANGED`]
+//! (bit0 of a collider slot's, arena version 7) and [`JOINT_FLAG_CHANGED`] (bit2
+//! of a joint record's, also version 7) all mean exactly one thing: *this
+//! record's payload differs from the payload the frame published immediately
+//! before the one you are reading*. They are computed by one writer rule, not by
+//! four similar ones, so a host may use any of them to skip the re-upload of a
+//! record it already holds. None of them means "changed at all", and none of them
+//! means "moved".
 
 // ---------------------------------------------------------------------------
 // Header wire format
@@ -602,6 +614,63 @@ pub const fn body_cold_slot_layout(flavour: u32) -> Option<BodyColdSlotLayout> {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Collider slots
+// ---------------------------------------------------------------------------
+//
+// This crate publishes **no collider-record table**: there is no
+// `ColliderSlotLayout` equivalent of [`BodySlotLayout`], and this round did not
+// invent one, because the payload offsets of a collider record are not something
+// a host asks the metadata contract for (the record is a fixed table the arena
+// documents, and a second copy here would be a definition nothing checks). What
+// a host does need in order to read the slot's change bit is published: the
+// record stride, the offset of the flags word and the bit itself.
+
+/// Bytes per collider slot in the rigid-body flavour (arena version 7).
+///
+/// The 80-byte record every earlier version published, plus the appended
+/// `flags` word at [`COLLIDER_FLAGS_OFFSET`] and twelve reserved bytes that are
+/// always zero. Both were appended, so no collider field a host already reads
+/// moved. Read the stride out of the header (`collider_slot_stride`, offset 52)
+/// instead of using this number: it is what today's record is, not what an
+/// arbitrary arena publishes.
+pub const COLLIDER_STRIDE_CORE: u32 = 96;
+/// Collider-slot offset of the `flags` word (`u32`).
+pub const COLLIDER_FLAGS_OFFSET: u32 = 80;
+/// Collider-slot `flags` bit 0: the payload in this slot differs from the payload
+/// the **previous** published frame carried.
+///
+/// The collider-side twin of [`BODY_SLOT_FLAG_CHANGED`], and the same definition
+/// as [`BODY_COLD_FLAG_CHANGED`] and [`JOINT_FLAG_CHANGED`]: *differs from the
+/// frame published immediately before the one you are reading* — never "changed
+/// at all", never "moved". A collider whose position is unchanged but whose
+/// friction or collision-group word changed sets it; one that moved and moved
+/// back to the same bits clears it.
+pub const COLLIDER_FLAG_CHANGED: u32 = 1;
+
+// ---------------------------------------------------------------------------
+// Joint records
+// ---------------------------------------------------------------------------
+
+/// Bytes per joint record (the stride the rigid-body arena publishes at header
+/// offset 140).
+pub const JOINT_SLOT_STRIDE: u32 = 128;
+/// Joint-record offset of the `flags` word (`u32`).
+pub const JOINT_FLAGS_OFFSET: u32 = 20;
+/// Joint-record `flags` bit 0: the joint is enabled.
+pub const JOINT_FLAG_ENABLED: u32 = 1;
+/// Joint-record `flags` bit 1: the record holds a published joint. A cleared
+/// slot has generation 0 instead, so a host can use either as "empty".
+pub const JOINT_FLAG_VALID: u32 = 2;
+/// Joint-record `flags` bit 2: the payload in this record differs from the
+/// payload the **previous** published frame carried.
+///
+/// The joint-record twin of [`BODY_SLOT_FLAG_CHANGED`], computed exactly the same
+/// way against the record's own bytes. It lives in the flags word the record
+/// already had (bit0 is enabled, bit1 valid), so no field and no byte was added:
+/// the record stays [`JOINT_SLOT_STRIDE`] bytes and the reserved tail stays zero.
+pub const JOINT_FLAG_CHANGED: u32 = 4;
+
 const _: () = {
     // Mechanism 1: the numbers `mps-arena` owns are pinned to its values, so a
     // wire-format change in that crate fails this build rather than letting a
@@ -806,4 +875,26 @@ const _: () = {
     // A cold record is one access unit: the segment planner cuts on its stride,
     // so the stride has to be a whole number of 8-byte words.
     assert!(CORE_BODY_COLD.stride.is_multiple_of(8));
+
+    // v7: the collider slot's flags word and the joint record's changed bit.
+    // This crate publishes no collider-record table (see the "Collider slots"
+    // section), so the three numbers a host needs in order to read the bit are
+    // pinned one by one — a change in `mps-arena` fails this build in the commit
+    // that made it, exactly like the body-slot offsets above.
+    assert!(COLLIDER_STRIDE_CORE as usize == mps_arena::header::COLLIDER_SLOT_BYTES);
+    assert!(COLLIDER_STRIDE_CORE == 96);
+    assert!(COLLIDER_FLAGS_OFFSET as usize == mps_arena::header::COLLIDER_SLOT_FLAGS_OFFSET);
+    assert!(COLLIDER_FLAG_CHANGED == mps_arena::header::COLLIDER_SLOT_FLAG_CHANGED);
+    assert!(COLLIDER_FLAG_CHANGED != 0);
+    assert!(COLLIDER_FLAGS_OFFSET + 4 <= COLLIDER_STRIDE_CORE);
+    assert!(JOINT_SLOT_STRIDE as usize == mps_arena::header::JOINT_SLOT_BYTES);
+    assert!(JOINT_FLAGS_OFFSET as usize == mps_arena::header::OFF_JOINT_FLAGS);
+    assert!(JOINT_FLAG_ENABLED == mps_arena::header::JOINT_FLAG_ENABLED);
+    assert!(JOINT_FLAG_VALID == mps_arena::header::JOINT_FLAG_VALID);
+    assert!(JOINT_FLAG_CHANGED == mps_arena::header::JOINT_FLAG_CHANGED);
+    // The three changed bits share the word with other bits, so each one has to
+    // be a bit of its own: an overlap would make "the record changed"
+    // indistinguishable from "the joint is enabled".
+    assert!(JOINT_FLAG_CHANGED & (JOINT_FLAG_ENABLED | JOINT_FLAG_VALID) == 0);
+    assert!(JOINT_FLAG_CHANGED != 0);
 };

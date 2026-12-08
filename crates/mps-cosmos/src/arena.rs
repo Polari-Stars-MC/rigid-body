@@ -269,6 +269,11 @@ const fn arena_spec() -> ArenaSpec {
         event_slot_stride: 0,
         max_bodies: MPS_COSMOS_MAX_ARENA_BODIES,
         max_colliders: 0,
+        // This flavour has no collider side at all, and it says so explicitly:
+        // the collider slots and the three force-law diagnostics regions are
+        // absent, so `has_force_regions()` is false and none of them reserves a
+        // byte.
+        collider_side: false,
         max_events: 0,
         max_commands: MPS_COSMOS_MAX_ARENA_COMMANDS,
         // A cosmos arena publishes no joints and no frame counter: its header is
@@ -338,6 +343,7 @@ const _: () = {
     // does not have — the offset and the size would both lie about it.
     assert!(spec.max_colliders == 0);
     assert!(spec.collider_slot_stride == 0);
+    assert!(!spec.collider_side);
     assert!(spec.max_events == 0);
     assert!(spec.event_slot_stride == 0);
     assert!(!spec.has_force_regions());

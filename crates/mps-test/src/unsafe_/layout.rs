@@ -516,6 +516,124 @@ mod tests {
         cosmos_arena_writes_the_published_layout();
     }
 
+    /// Arena version 7's collider flags word and joint changed bit: the numbers
+    /// this crate publishes must be the ones `mps-arena` writes and `mps-core`
+    /// advertises in its header.
+    ///
+    /// This crate publishes no collider-record *table* (see the "Collider slots"
+    /// section of `layout.rs`), so the stride, the flags offset and the bit are
+    /// pinned one by one — and the real writer is asked to prove them: one
+    /// collider flushed through `mps-core`'s own slot writer must land its changed
+    /// bit at the published offset of the published stride.
+    #[test]
+    fn the_published_collider_and_joint_bits_match_the_arena() {
+        assert_eq!(
+            layout::COLLIDER_STRIDE_CORE as usize,
+            mps_arena::header::COLLIDER_SLOT_BYTES,
+            "the published collider stride must be the record the shared writer stores",
+        );
+        assert_eq!(
+            layout::COLLIDER_FLAGS_OFFSET as usize,
+            mps_arena::header::COLLIDER_SLOT_FLAGS_OFFSET,
+            "the published collider flags offset must be the writer's",
+        );
+        assert_eq!(
+            layout::COLLIDER_FLAG_CHANGED,
+            mps_arena::header::COLLIDER_SLOT_FLAG_CHANGED,
+            "the collider's changed bit must be the one the writer sets",
+        );
+        assert_eq!(
+            layout::JOINT_SLOT_STRIDE as usize,
+            mps_arena::header::JOINT_SLOT_BYTES,
+            "the published joint stride must be the record the shared writer stores",
+        );
+        assert_eq!(
+            layout::JOINT_FLAGS_OFFSET as usize,
+            mps_arena::header::OFF_JOINT_FLAGS,
+            "the published joint flags offset must be the writer's",
+        );
+        assert_eq!(
+            layout::JOINT_FLAG_ENABLED,
+            mps_arena::header::JOINT_FLAG_ENABLED,
+            "the joint's enabled bit must be the one the writer reads",
+        );
+        assert_eq!(
+            layout::JOINT_FLAG_VALID,
+            mps_arena::header::JOINT_FLAG_VALID,
+            "the joint's valid bit must be the one the writer adds",
+        );
+        assert_eq!(
+            layout::JOINT_FLAG_CHANGED,
+            mps_arena::header::JOINT_FLAG_CHANGED,
+            "the joint's changed bit must be the one the writer sets",
+        );
+        // The three changed bits are one definition, so no two of them share a
+        // word with a bit the payload already uses.
+        assert_eq!(
+            layout::JOINT_FLAG_CHANGED & (layout::JOINT_FLAG_ENABLED | layout::JOINT_FLAG_VALID),
+            0,
+            "the joint's changed bit must not collide with enabled or valid",
+        );
+
+        #[cfg(feature = "core")]
+        {
+            use mps_core::rapier::shared_arena::{
+                COLLIDER_SLOT_STRIDE, MPS_CORE_COLLIDER_SLOT_STRIDE,
+            };
+            assert_eq!(layout::COLLIDER_STRIDE_CORE, MPS_CORE_COLLIDER_SLOT_STRIDE);
+            assert_eq!(layout::COLLIDER_STRIDE_CORE, COLLIDER_SLOT_STRIDE);
+
+            let arena = mps_core::rapier::shared_arena::SharedPhysicsArena::new(1, 4, 0, 8)
+                .expect("a 1-body, 4-collider arena must fit");
+            assert_eq!(
+                arena.header_u32(layout::HEADER_COLLIDER_SLOT_STRIDE_OFFSET as usize),
+                layout::COLLIDER_STRIDE_CORE,
+                "a rigid-body arena publishes its collider stride",
+            );
+            let base = arena.header_u64(layout::HEADER_COLLIDER_SLOTS_OFFSET as usize) as usize;
+            assert!(base > 0, "a 4-collider arena publishes a collider region");
+            arena.flush_collider(0, u32::MAX, 1.5, -2.5, 3.5, 0.5, 0.25, 1.0, 0, 0, 0, 0);
+
+            // SAFETY: the arena owns the slot for its lifetime, index 0 is inside
+            // the 4-collider capacity, and the two reads are unaligned reads of a
+            // word the flush above wrote.
+            unsafe {
+                let slot = arena.as_ptr().cast_mut().wrapping_add(base);
+                let generation = (slot as *const u64).read_unaligned();
+                assert_eq!(generation % 2, 0, "a flushed collider slot is stable");
+                assert!(
+                    generation > 0,
+                    "a published collider slot is not generation 0"
+                );
+                let flags = (slot.add(layout::COLLIDER_FLAGS_OFFSET as usize) as *const u32)
+                    .read_unaligned();
+                assert_eq!(
+                    flags & layout::COLLIDER_FLAG_CHANGED,
+                    layout::COLLIDER_FLAG_CHANGED,
+                    "a first publication differs from the empty slot, and the bit lands at the \
+                     published offset of the published stride",
+                );
+                // The reserved tail behind the word is zero, and the next record
+                // starts exactly one published stride later.
+                for offset in
+                    (layout::COLLIDER_FLAGS_OFFSET + 4..layout::COLLIDER_STRIDE_CORE).step_by(4)
+                {
+                    assert_eq!(
+                        (slot.add(offset as usize) as *const u32).read_unaligned(),
+                        0,
+                        "reserved byte {offset} of the collider slot is not zero",
+                    );
+                }
+                let second = slot.add(layout::COLLIDER_STRIDE_CORE as usize);
+                assert_eq!(
+                    (second as *const u64).read_unaligned(),
+                    0,
+                    "the second collider slot was never written",
+                );
+            }
+        }
+    }
+
     /// The `mps-core` half of
     /// [`the_published_body_slot_layouts_match_the_real_writers`].
     #[cfg(feature = "core")]
@@ -974,11 +1092,16 @@ mod tests {
             version: 3,
             header_size: layout::HEADER_BYTES,
             body_slot_stride: layout::CORE_BODY_SLOT.stride,
-            collider_slot_stride: 80,
+            collider_slot_stride: layout::COLLIDER_STRIDE_CORE,
             cmd_slot_stride: layout::COMMAND_SLOT_STRIDE,
             event_slot_stride: 64,
             max_bodies: 1024,
             max_colliders: 1024,
+            // This arena mirrors `mps-cosmos`'s *header* shape (no joint region and
+            // no body cold region, so no frame-bearing header words either), but
+            // it keeps a collider side so the force-law regions stay where they
+            // were for this command test.
+            collider_side: true,
             max_events: 1024,
             max_commands: 1024,
             // This arena mirrors `mps-cosmos`'s shape: no joint region and no

@@ -22,9 +22,9 @@
 //! This module does **not** assert `ARENA_VERSION == ABI_VERSION` — those
 //! are deliberately **distinct numbers** tracking **different concerns**:
 //!
-//! - `ARENA_VERSION = 2` pins the binary layout of the shared-memory ring
+//! - `ARENA_VERSION = 7` pins the binary layout of the shared-memory ring
 //!   (slot strides, header size, slot capacities).
-//! - `ABI_VERSION = 2` pins the **top-level** foreign-function entry-point
+//! - `ABI_VERSION = 5` pins the **top-level** foreign-function entry-point
 //!   surface as seen by Java via `mps-ffm::abi_version()`. v2 = v1 + purely additive
 //!   probe symbols (`abi_supports_formula_ffi` / `abi_formula_ffi_healthcheck` /
 //!   `abi_error_slot_note`, formula-layer FFM compatibility), all old symbols preserved.
@@ -45,7 +45,7 @@
 /// canonical "current" value (OPTIMIZATION.md §N6). Mirror of the same-named
 /// constant in `arena_compat.rs`; the cross-test below asserts they stay equal.
 #[cfg(test)]
-pub const CURRENT_ARENA_VERSION: u32 = 6;
+pub const CURRENT_ARENA_VERSION: u32 = 7;
 #[cfg(test)]
 pub const CURRENT_ABI_VERSION: u32 = 5;
 

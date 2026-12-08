@@ -257,6 +257,17 @@ pub const JOINT_FLAG_ENABLED: u32 = 1 << 0;
 /// Joint-record `flags` bit 1: the record holds a published joint. A cleared
 /// slot has generation 0 instead, so a host can use either as "empty".
 pub const JOINT_FLAG_VALID: u32 = 1 << 1;
+/// Joint-record `flags` bit 2: the payload in this record differs from the
+/// payload the **previous** published frame carried.
+///
+/// The joint-record twin of [`BODY_SLOT_FLAG_CHANGED`], computed exactly the
+/// same way: the writer reads the record's current payload back (one arena, one
+/// region, one writer, so those bytes *are* the previous frame's), compares it
+/// with the payload it is about to write, and publishes the answer in the same
+/// seqlock window. The bit lives in the flags word the record already had — bit0
+/// is "enabled" and bit1 is "valid" — so version 7 added **no field and no
+/// byte**: the record stays 128 bytes and the reserved tail stays zero.
+pub const JOINT_FLAG_CHANGED: u32 = 1 << 2;
 
 /// Bytes per body hot slot in the rigid-body flavour (arena version 6).
 ///
@@ -364,6 +375,60 @@ pub const BODY_COLD_FLAG_ENABLED: u32 = 1 << 1;
 /// set it: the bit answers "did the measurable payload change", and the two flag
 /// bits are published beside it for a host to compare itself.
 pub const BODY_COLD_FLAG_CHANGED: u32 = 1 << 2;
+
+/// Bytes per collider slot in the rigid-body flavour (arena version 7).
+///
+/// ```text
+/// Offset  Size   Field
+///  0      8      generation (u64) — even = stable, odd = writing, 0 = empty
+///  8      4      parent_body_index (u32, arena index; u32::MAX = no parent)
+/// 12      4      reserved (published as zero)
+/// 16      24     pos x, y, z (3 × f64)
+/// 40      8      friction (f64)
+/// 48      8      restitution (f64)
+/// 56      8      density (f64)
+/// 64      4      sensor (u32)
+/// 68      4      active_events (u32, the payload's own bit set)
+/// 72      4      collision_groups memberships (u32)
+/// 76      4      collision_groups filter (u32)
+/// 80      4      flags (u32: bit0 = [`COLLIDER_SLOT_FLAG_CHANGED`], bits 1..31
+///                reserved and published as zero)
+/// 84      12     reserved (published as zero)
+/// ```
+///
+/// Version 7 **appended** the flags word and its reserved tail to the 80-byte
+/// record version 6 published, so every field a host already reads keeps its
+/// offset. The flags word is where a collider says "the payload I carry differs
+/// from the one the previous published frame carried", which is what lets a host
+/// skip re-uploading a collider that did not move.
+pub const COLLIDER_SLOT_BYTES: usize = 96;
+
+/// Collider-slot offset of the `flags` word (`u32`).
+pub const COLLIDER_SLOT_FLAGS_OFFSET: usize = 80;
+
+/// Collider-slot `flags` bit 0: the payload in this slot differs from the payload
+/// the **previous** published frame carried.
+///
+/// This is the collider-side twin of [`BODY_SLOT_FLAG_CHANGED`] and shares its
+/// one definition: *differs from the frame published immediately before the one
+/// you are reading* — never "changed at all", never "moved". A collider whose
+/// position is unchanged but whose friction or collision-group word changed sets
+/// it, and one that moved and moved back to the same bits clears it.
+pub const COLLIDER_SLOT_FLAG_CHANGED: u32 = 1 << 0;
+
+const _: () = {
+    // The collider record: the flags word is the appended tail of the payload,
+    // and the reserved bytes after it are exactly what is left of the record.
+    assert!(COLLIDER_SLOT_FLAGS_OFFSET == 80);
+    assert!(COLLIDER_SLOT_FLAGS_OFFSET + 4 <= COLLIDER_SLOT_BYTES);
+    assert!(COLLIDER_SLOT_BYTES - COLLIDER_SLOT_FLAGS_OFFSET == 16);
+    assert!(COLLIDER_SLOT_BYTES.is_multiple_of(8));
+    assert!(COLLIDER_SLOT_FLAG_CHANGED == 1);
+    // The joint's changed bit shares the word with "enabled" and "valid", so it
+    // has to be a bit of its own: an overlap would make "the record changed"
+    // indistinguishable from "the joint is enabled".
+    assert!(JOINT_FLAG_CHANGED & (JOINT_FLAG_ENABLED | JOINT_FLAG_VALID) == 0);
+};
 
 const _: () = {
     // The hot body slot: the flags word is the appended tail of the payload, and
