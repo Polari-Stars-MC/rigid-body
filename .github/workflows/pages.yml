@@ -31,8 +31,14 @@ jobs:
       - name: Install Rust toolchain (stable)
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Cache Cargo artifacts
+      # Registry only (see `_crate.yml` for the reasoning): the 10 GB cache quota
+      # cannot hold a `target/` per job, and this workflow already runs only on the
+      # default branch, so `save-if` costs nothing here and keeps the key honest.
+      - name: Cache Cargo registry
         uses: Swatinem/rust-cache@v2
+        with:
+          cache-targets: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Setup Pages
         id: configure-pages

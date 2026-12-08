@@ -34,8 +34,13 @@ jobs:
         with:
           components: miri
 
-      - name: Cache Cargo artifacts
+      # Registry only (see _crate.yml for the reasoning): the 10 GB cache quota
+      # cannot hold a 	arget/ per job, and a pull request must not mint one.
+      - name: Cache Cargo registry
         uses: Swatinem/rust-cache@v2
+        with:
+          cache-targets: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Pre-fetch all locked dependencies
         run: cargo fetch --locked
@@ -68,8 +73,13 @@ jobs:
       - name: Install Rust nightly
         uses: dtolnay/rust-toolchain@nightly
 
-      - name: Cache Cargo artifacts
+      # Registry only (see _crate.yml for the reasoning): the 10 GB cache quota
+      # cannot hold a 	arget/ per job, and a pull request must not mint one.
+      - name: Cache Cargo registry
         uses: Swatinem/rust-cache@v2
+        with:
+          cache-targets: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Pre-fetch all locked dependencies
         run: cargo fetch --locked

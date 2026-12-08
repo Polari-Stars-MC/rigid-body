@@ -56,12 +56,23 @@ jobs:
         with:
           components: clippy, rustfmt
 
-      # One cache per calling workflow, so ci-core and ci-jni do not evict
-      # each other's target directories.
-      - name: Cache Cargo artifacts
+      # Registry cache only, and one entry shared by every caller.
+      #
+      # The repository cache quota is 10 GB and this workspace's `target/` is
+      # ~60 GB before `rust-cache` trims it, so caching build artifacts is what
+      # used to fill the quota: five calling workflows, two jobs each, one
+      # `target/` per entry, multiplied again by every pull-request branch
+      # because a save was never gated. Downloading the locked crates from the
+      # registry is the part that actually saves wall-clock time and it is two
+      # orders of magnitude smaller, so that is the only thing cached now.
+      # `save-if` keeps pull requests from minting entries that are dead the
+      # moment they merge.
+      - name: Cache Cargo registry
         uses: Swatinem/rust-cache@v2
         with:
-          prefix-key: ${{ github.workflow }}
+          cache-targets: false
+          shared-key: cargo-registry
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # `crates/mps-build-common` forces the nested `cargo metadata` call behind
       # cbindgen into offline mode. `cargo metadata` resolves the whole

@@ -41,8 +41,13 @@ jobs:
       - name: Install ALSA headers for the all-features audio path
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev
 
-      - name: Cache Cargo artifacts
+      # Registry only (see _crate.yml for the reasoning): the 10 GB cache quota
+      # cannot hold a 	arget/ per job, and a pull request must not mint one.
+      - name: Cache Cargo registry
         uses: Swatinem/rust-cache@v2
+        with:
+          cache-targets: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Pre-fetch all locked dependencies
         run: cargo fetch --locked
@@ -66,8 +71,13 @@ jobs:
       - name: Install Rust toolchain (stable)
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Cache Cargo artifacts
+      # Registry only (see _crate.yml for the reasoning): the 10 GB cache quota
+      # cannot hold a 	arget/ per job, and a pull request must not mint one.
+      - name: Cache Cargo registry
         uses: Swatinem/rust-cache@v2
+        with:
+          cache-targets: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Pre-fetch all locked dependencies
         run: cargo fetch --locked

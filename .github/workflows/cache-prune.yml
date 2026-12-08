@@ -1,0 +1,92 @@
+# Reclaim GitHub Actions cache quota.
+#
+# The repository cache quota is 10 GB and it is shared by every workflow. Cache
+# entries are only evicted on a least-recently-used basis once the quota is
+# exceeded, so a repository that mints more than it uses sits permanently at the
+# ceiling: new saves evict old ones, nothing is ever warm, and every run pays the
+# download twice.
+#
+# Every workflow now caches the cargo registry only (`cache-targets: false`) and
+# saves on the default branch alone (`save-if`), which removes the source of the
+# growth. This workflow cleans up after the fact:
+#
+#   1. every entry that belongs to a branch other than `main` -- those are
+#      pull-request caches, dead the moment the pull request merges;
+#   2. default-branch entries older than seven days, because a lockfile change
+#      makes the previous key unreachable and only the freshest one can hit.
+#
+# Run it by hand once after changing the cache strategy: `gh workflow run
+# cache-prune.yml`, or locally with `gh cache delete --all`.
+
+name: cache-prune
+
+on:
+  schedule:
+    # Mondays, 04:17 UTC. Off the hour so it does not queue behind everyone
+    # else's cron at :00.
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: cache-prune
+  cancel-in-progress: false
+
+jobs:
+  prune:
+    name: prune stale cache entries
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Report the quota before pruning
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          count=$(gh cache list --limit 100 --json sizeInBytes --jq 'length')
+          total=$(gh cache list --limit 100 --json sizeInBytes --jq 'map(.sizeInBytes) | add // 0')
+          echo "cache entries: ${count}, total: $((total / 1024 / 1024)) MiB"
+
+      - name: Delete every entry that is not on the default branch
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh cache list --limit 100 --json id,ref \
+            --jq '.[] | select(.ref != "refs/heads/main") | .id' \
+            | while read -r id; do
+                [ -n "$id" ] || continue
+                echo "deleting cache ${id} (not on main)"
+                gh cache delete "$id"
+              done
+
+      - name: Delete default-branch entries older than seven days
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          cutoff=$(date -u -d '7 days ago' +%Y-%m-%dT%H:%M:%SZ)
+          echo "cutoff: ${cutoff}"
+          gh cache list --limit 100 --json id,createdAt \
+            --jq ".[] | select(.createdAt < \"${cutoff}\") | .id" \
+            | while read -r id; do
+                [ -n "$id" ] || continue
+                echo "deleting cache ${id} (older than the cutoff)"
+                gh cache delete "$id"
+              done
+
+      - name: Report the quota after pruning
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          count=$(gh cache list --limit 100 --json sizeInBytes --jq 'length')
+          total=$(gh cache list --limit 100 --json sizeInBytes --jq 'map(.sizeInBytes) | add // 0')
+          echo "cache entries: ${count}, total: $((total / 1024 / 1024)) MiB"

@@ -1107,3 +1107,25 @@ slots it had just read belonged to the *same* step. Both land additively.
   Metrics: `TEST_COUNT` 2 249 -> 2 252 (three new tests); `metrics.rs` is
   untouched, so `dump-metrics` still has to run before the commit and
   `guards::verify_metrics_sync` fails until it does.
+
+## CI cache strategy (2026-12-08, 10 GB quota)
+
+- [x] a711 every `Swatinem/rust-cache` step is registry-only (`cache-targets: false`).
+      Caching `target/` is what filled the quota: this workspace `target/debug` is 60.7 GB
+      before the action trims it, and one cache step per job across six workflow files made
+      more entries than 10 GB can hold. `~/.cargo/registry` is toolchain-independent and two
+      orders of magnitude smaller, and fetching it is the part that saves real time.
+- [x] a712 the save is gated on the default branch. Pull-request branches used to mint a full
+      set of entries that were dead the moment the pull request merged; that was the actual
+      leak, not the entry count.
+- [x] a713 `_crate.yml` drops `prefix-key` (its only justification was keeping five copies of
+      `target/` from evicting each other) and adds `shared-key: cargo-registry`, so the five
+      crate workflows share one entry. The nightly and sanitizer jobs deliberately keep separate
+      entries: they run a nightly toolchain and a shared key would let one restore the other
+      toolchain state.
+- [x] a714 `.github/workflows/cache-prune.yml`: weekly plus manual, deletes every entry whose ref
+      is not `refs/heads/main` and every default-branch entry older than seven days, printing the
+      entry count and total size before and after. Needs only `actions: write`.
+- [ ] a715 one-time purge of the entries that already exist: dispatch `cache-prune.yml` once, or
+      run `gh cache delete --all` from a checkout with `gh` installed. Until that happens the
+      repository is still at the ceiling even though nothing grows it any more.
