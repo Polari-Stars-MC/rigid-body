@@ -2911,3 +2911,6 @@ jni!(long worldDoubleBufferRingOffset(long world) { wo::world_double_buffer_ring
 /// returned memory is owned by the world and becomes the write region on the
 /// next `worldDoubleBufferSwap`.
 jni!(long worldGetReadBuffer(long world) { wo::world_double_buffer_read_address(cp::<WH>(world)) as jlong });
+
+jni!(long worldDoubleBufferBodyColdOffset(long world) { wo::world_double_buffer_body_cold_offset(cp::<WH>(world)) as jlong });
+jni!(long worldDoubleBufferColliderColdOffset(long world) { wo::world_double_buffer_collider_cold_offset(cp::<WH>(world)) as jlong });

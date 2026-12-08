@@ -119,17 +119,42 @@
 /**
  * Bytes per rigid-body record in each bridge region.
  */
-#define MPS_DOUBLE_BUFFER_BODY_RECORD_BYTES 128
+#define MPS_DOUBLE_BUFFER_BODY_RECORD_BYTES 192
 
 /**
  * Bytes per collider record in each bridge region.
  */
-#define MPS_DOUBLE_BUFFER_COLLIDER_RECORD_BYTES 80
+#define MPS_DOUBLE_BUFFER_COLLIDER_RECORD_BYTES 176
 
 /**
  * Bytes per joint record in each bridge region.
  */
-#define MPS_DOUBLE_BUFFER_JOINT_RECORD_BYTES 64
+#define MPS_DOUBLE_BUFFER_JOINT_RECORD_BYTES 160
+
+/**
+ * Bytes of hot rigid-body data per body.
+ */
+#define MPS_DOUBLE_BUFFER_BODY_HOT_BYTES 112
+
+/**
+ * Bytes of cold rigid-body data per body.
+ */
+#define MPS_DOUBLE_BUFFER_BODY_COLD_BYTES 80
+
+/**
+ * Bytes of hot collider data per collider.
+ */
+#define MPS_DOUBLE_BUFFER_COLLIDER_HOT_BYTES 64
+
+/**
+ * Bytes of cold collider data per collider.
+ */
+#define MPS_DOUBLE_BUFFER_COLLIDER_COLD_BYTES 112
+
+/**
+ * Bytes of cold joint data per joint.
+ */
+#define MPS_DOUBLE_BUFFER_JOINT_COLD_BYTES 160
 
 /**
  * Minimum rigid-body record capacity.
@@ -11973,6 +11998,16 @@ uint64_t world_double_buffer_joint_offset(const struct WorldHandle *world);
  * Byte offset of the trailing ring buffer inside each region.
  */
 uint64_t world_double_buffer_ring_offset(const struct WorldHandle *world);
+
+/**
+ * Byte offset of the body cold records inside each region.
+ */
+uint64_t world_double_buffer_body_cold_offset(const struct WorldHandle *world);
+
+/**
+ * Byte offset of the collider cold records inside each region.
+ */
+uint64_t world_double_buffer_collider_cold_offset(const struct WorldHandle *world);
 
 #ifdef __cplusplus
 }  // extern "C"

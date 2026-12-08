@@ -444,7 +444,7 @@ mod tests {
 
     #[test]
     fn double_buffer_allocates_and_swaps_two_regions() {
-        const MIN_DATA: u64 = 8 * 128 + 8 * 80 + 4 * 64;
+        const MIN_DATA: u64 = 8 * 192 + 8 * 176 + 4 * 160;
         let world = world_create(Vec3::default());
         assert!(!world.is_null());
         assert_eq!(world_double_buffer_create(world, 4096), Bool::TRUE);
@@ -454,8 +454,11 @@ mod tests {
         assert_eq!(world_double_buffer_body_capacity(world), 8);
         assert_eq!(world_double_buffer_collider_capacity(world), 8);
         assert_eq!(world_double_buffer_joint_capacity(world), 4);
-        assert_eq!(world_double_buffer_collider_offset(world), 8 * 128);
-        assert_eq!(world_double_buffer_joint_offset(world), 8 * 128 + 8 * 80);
+        assert_eq!(world_double_buffer_collider_offset(world), 8 * 112);
+        assert_eq!(
+            world_double_buffer_joint_offset(world),
+            8 * 112 + 8 * 64 + 8 * 80 + 8 * 112
+        );
         assert_eq!(world_double_buffer_ring_offset(world), MIN_DATA);
 
         let read = world_double_buffer_read_address(world);
@@ -490,7 +493,7 @@ mod tests {
         assert_eq!(world_double_buffer_ring_size(world), 4096);
         assert_eq!(
             world_double_buffer_size(world),
-            32 * 128 + 8 * 80 + 4 * 64 + 4096
+            32 * 192 + 8 * 176 + 4 * 160 + 4096
         );
 
         // Removing bodies halves the data region once the target is at most half.
@@ -502,6 +505,53 @@ mod tests {
         }
         assert_eq!(world_double_buffer_body_capacity(world), 8);
         assert_eq!(world_double_buffer_size(world), MIN_DATA + 4096);
+
+        world_destroy(world);
+    }
+
+    #[test]
+    fn double_buffer_writes_hot_and_cold_after_step() {
+        let world = world_create(Vec3::default());
+        assert!(!world.is_null());
+        assert_eq!(world_double_buffer_create(world, 256), Bool::TRUE);
+
+        let builder =
+            mps_core::rapier::rigid_body::rigid_body_builder_create(BodyStatus::Dynamic as u32);
+        mps_core::rapier::rigid_body::rigid_body_builder_set_translation(
+            builder,
+            Vec3 {
+                x: 5.0,
+                y: 6.0,
+                z: 7.0,
+            },
+        );
+        let body = mps_core::rapier::rigid_body::rigid_body_builder_build(builder);
+        let handle = mps_core::rapier::rigid_body::world_insert_rigid_body(world, body);
+        assert_ne!(handle, 0);
+
+        world_step(world, 1.0 / 60.0);
+        let read = world_double_buffer_read_address(world) as *const u8;
+        assert_ne!(read as u64, 0);
+        // Body hot starts at region offset 0: x, y, z.
+        let x = unsafe { read.cast::<f64>().read_unaligned() };
+        let y = unsafe { read.add(8).cast::<f64>().read_unaligned() };
+        let z = unsafe { read.add(16).cast::<f64>().read_unaligned() };
+        assert!((x - 5.0).abs() < 1e-12);
+        assert!((y - 6.0).abs() < 1e-12);
+        assert!((z - 7.0).abs() < 1e-12);
+
+        // Cold body section: body_hot(8*112) + collider_hot(8*64).
+        let body_cold = 8 * 112 + 8 * 64;
+        let updated = unsafe { *read.add(body_cold) };
+        assert_eq!(updated, 1, "first frame must mark cold data updated");
+        let cold_handle = unsafe { read.add(body_cold + 8).cast::<u64>().read_unaligned() };
+        assert_eq!(cold_handle, handle);
+
+        // Nothing cold changed: the next frame must clear the update flag.
+        world_step(world, 1.0 / 60.0);
+        let read = world_double_buffer_read_address(world) as *const u8;
+        let updated = unsafe { *read.add(body_cold) };
+        assert_eq!(updated, 0, "unchanged cold data must not be marked updated");
 
         world_destroy(world);
     }
