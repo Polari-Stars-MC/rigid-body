@@ -4003,12 +4003,22 @@ dependencies = [
  "mps-formula",
  "mps-gpu-abi",
  "mps-jni",
+ "mps-unsafe",
  "num-bigint",
  "num-rational",
  "num-traits",
  "rapier3d-f64",
  "robust",
  "smallvec",
+]
+
+[[package]]
+name = "mps-unsafe"
+version = "0.1.4"
+dependencies = [
+ "cbindgen",
+ "mps-arena",
+ "mps-build-common",
 ]
 
 [[package]]

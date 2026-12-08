@@ -2,8 +2,8 @@
 
 **mps** 既是米每秒，也是 Motion Physics System：一个 Rust workspace 物理引擎，用 **f64** 做刚体仿真，把世界、刚体、碰撞、查询、事件以及整个太空域收在一个稳定的 **C ABI** 后面。JVM 侧通过 JNI cdylib（`libmps`）或 FFM 直接调用它，Rapier 的类型从不跨越边界。
 
-- 版本 **0.1.4**，edition 2024，**16 个 crate**，约 20 万行 Rust。
-- 对外只有两种界面：生成的 C 头文件（`rigid_body.h`、`cosmos.h`）和 Java 类 `org.polaris2023.mps.MPSNative`。
+- 版本 **0.1.4**，edition 2024，**18 个 crate**，约 20 万行 Rust。
+- 对外只有两种界面：生成的 C 头文件（`rigid_body.h`、`cosmos.h`，以及给"用 `sun.misc.Unsafe` 直接读仲裁区"的宿主准备的 `mps_unsafe.h`）和 Java 类 `org.polaris2023.mps.MPSNative`。
 - `rapier/` 是 vendored 的 Rapier fork，自己是独立 workspace，经 path 依赖进来。
 
 英文版见 [README-en.md](README-en.md)。
@@ -20,11 +20,12 @@
 | `mps-arena` | 共享内存仲裁协议本身：头部、命令环、分段布局、空洞簿记、命令线格式 | 不含物理、不含 Rapier、不含 handle 类型 —— payload 由 `ArenaSpec` 描述，不由这个 crate 描述 |
 | `mps-core` | 通用刚体世界 + `mps_*` C ABI（软体、粒子、流体、破碎、铰接、查询、事件、共享内存仲裁） | 不把求解器类型送过 ABI |
 | `mps-cosmos` | 独立太空世界 + `cosmos_*` C ABI（八级框架、天体引力、轨道、飞行、域/星区格点） | 不依赖 `mps-core` |
+| `mps-unsafe` | 给"用 `sun.misc.Unsafe` 直接读仲裁区"的宿主准备的元数据面 + 生成的 Java 访问类（JDK 8 / Android，不用 FFM、不走 downcall） | 不含物理、不含 JNI、自己没有仲裁区 —— 只发布偏移和一对 Java 类 |
 | `mps-jni` | JVM 装载的 cdylib（`[lib] name = "mps"`），导出 `Java_org_polaris2023_mps_*` | 不含物理逻辑 |
 | `mps-ffm` | ABI 版本探针 + 公式层错误通道 | 不导出 JNI 符号 |
 | `mps-test` | 全仓库测试镜像，一个 crate 一个 feature 目录 | 生产代码里不写测试 |
 | `mps-web` | Dioxus SSR 文档站（zh-CN / en） | — |
-| `mps-build-common` | 两个头文件共用的 cbindgen 调用 | — |
+| `mps-build-common` | 三个对外头文件共用的 cbindgen 调用 | — |
 | `mps-bindgen-macro` | `#[java_struct]` / `#[java_enum]` 标记，供 `gen-java` 扫描 | 不生成任何运行时代码 |
 | `xtask` | 验收门禁与生成器（`verify` / `dump-metrics` / `gen-java` / `web-audit`） | — |
 
@@ -47,8 +48,8 @@
 
 | 指标 | 数值 |
 | --- | --- |
-| 工作区 crate | 17 |
-| 测试数（`mps-test`，镜像全部 crate） | 2233 |
+| 工作区 crate | 18 |
+| 测试数（`mps-test`，镜像全部 crate） | 2240 |
 | `mps-formula` 子模块（学科 + 科学家）/ 公开函数 | 147 / 939 |
 | `mps-core` C 导出（`pub extern "C"`） | 1120 |
 | `mps-cosmos` C 导出（`cosmos_*`） | 131 |

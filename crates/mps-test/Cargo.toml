@@ -3,6 +3,17 @@ name = "mps-test"
 version.workspace = true
 edition.workspace = true
 
+# Every dependency below is named only from `#[cfg(test)]` code (see the comment
+# at the top of `src/lib.rs`: this crate *is* its tests, and its lib target is
+# empty in a non-test build). Cargo's unused-dependency lint looks at one target
+# at a time, so `cargo check -p mps-test` — without `--all-targets` — reports the
+# dependencies of a build that has no code in it. The warnings are noise, not a
+# finding, and `cargo check --all-targets` has none of them; allowing the lint
+# here is the manifest-level twin of the `#![cfg_attr(not(test), allow(..))]`
+# in `src/lib.rs`, instead of adding a fake `use` per dependency.
+[lints.cargo]
+unused_dependencies = "allow"
+
 [dependencies]
 # `mps-formula` is the bottom layer: every feature below builds on it, so it is
 # the only non-optional workspace dependency.
@@ -10,6 +21,10 @@ mps-formula = { path = "../mps-formula" }
 # The shared-arena protocol, so the mirror can pin the wire format both arenas
 # speak without going through either one of them.
 mps-arena = { path = "../mps-arena", optional = true }
+# The `sun.misc.Unsafe` accessor's metadata surface. Optional for the same
+# reason as `mps-arena`: it is a *third* way to read an arena, so a job that
+# tests only the other two does not compile it.
+mps-unsafe = { path = "../mps-unsafe", optional = true }
 mps-core = { path = "../mps-core", optional = true }
 mps-cosmos = { path = "../mps-cosmos", optional = true }
 mps-ffm = { path = "../mps-ffm", optional = true }
@@ -43,6 +58,8 @@ robust = "1.2"
 #
 #   formula  src/formula/  (always compiled; mps-formula is not optional)
 #   arena    src/arena/    mps-arena, the shared-arena protocol both arenas speak
+#   unsafe_  src/unsafe_/  mps-unsafe, the `sun.misc.Unsafe` metadata surface and
+#                          the body-slot layouts of both payload crates
 #   core     src/rapier/   mps-core and the vendored rapier
 #   cosmos   src/cosmos/
 #   ffm      src/ffm/      needs core
@@ -50,8 +67,12 @@ robust = "1.2"
 #   web      src/web/      locale files only, no extra crate
 #   guards   src/guards/   whole-repository source scans
 [features]
-default = ["arena", "core", "cosmos", "ffm", "jni", "web", "guards", "gpu"]
+default = ["arena", "unsafe_", "core", "cosmos", "ffm", "jni", "web", "guards", "gpu"]
 arena = ["dep:mps-arena"]
+# The trailing underscore keeps the feature out of the Rust keyword namespace;
+# the folder is `src/unsafe_/` for the same reason (a module cannot be named
+# `unsafe`). It needs `arena` because the tables it pins are `mps-arena`'s.
+unsafe_ = ["arena", "dep:mps-unsafe"]
 core = ["arena", "dep:mps-core", "dep:rapier3d"]
 cosmos = ["dep:mps-cosmos", "dep:rapier3d"]
 ffm = ["core", "dep:mps-ffm"]

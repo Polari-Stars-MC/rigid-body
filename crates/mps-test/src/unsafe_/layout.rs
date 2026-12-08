@@ -1,0 +1,715 @@
+//! Mirror of `mps-unsafe/src/layout.rs` — the metadata tables of the shared
+//! arena wire format.
+//!
+//! Two questions, one file:
+//!
+//! 1. Does every number `mps-unsafe` publishes still describe `mps-arena`?
+//!    (`the_metadata_matches_mps_arena`.) That crate owns the header, the command
+//!    slot and the flag split, so a wire-format change has to fail here in the
+//!    commit that made it, not in a host three releases later.
+//! 2. Do the *payload* numbers — the ones `mps-arena` deliberately does not own —
+//!    still describe what the two arena crates actually write?
+//!    (`the_published_body_slot_layouts_match_the_real_writers`.) This is the
+//!    assertion neither `mps-core` nor `mps-cosmos` can make about itself, and
+//!    the only reason `mps-unsafe` has a mirror at all: it may not depend on
+//!    them, so it cannot check them on its own.
+
+#[cfg(test)]
+mod tests {
+    use mps_unsafe::layout;
+
+    /// Every header word, in the order the module documents them, as
+    /// `(name, published offset, published width, mps-arena's offset)`.
+    ///
+    /// Written out rather than derived so a header word that is dropped from the
+    /// table is caught here as well as by the crate's own `const` assertion.
+    const HEADER_TABLE: &[(&str, u32, u32, usize)] = &[
+        (
+            "magic",
+            layout::HEADER_MAGIC_OFFSET,
+            layout::HEADER_MAGIC_WIDTH,
+            mps_arena::header::OFF_MAGIC,
+        ),
+        (
+            "version",
+            layout::HEADER_VERSION_OFFSET,
+            layout::HEADER_VERSION_WIDTH,
+            mps_arena::header::OFF_VERSION,
+        ),
+        (
+            "flags",
+            layout::HEADER_FLAGS_OFFSET,
+            layout::HEADER_FLAGS_WIDTH,
+            mps_arena::header::OFF_FLAGS,
+        ),
+        (
+            "max_bodies",
+            layout::HEADER_MAX_BODIES_OFFSET,
+            layout::HEADER_CAPACITY_WIDTH,
+            mps_arena::header::OFF_MAX_BODIES,
+        ),
+        (
+            "max_colliders",
+            layout::HEADER_MAX_COLLIDERS_OFFSET,
+            layout::HEADER_CAPACITY_WIDTH,
+            mps_arena::header::OFF_MAX_COLLIDERS,
+        ),
+        (
+            "max_events",
+            layout::HEADER_MAX_EVENTS_OFFSET,
+            layout::HEADER_CAPACITY_WIDTH,
+            mps_arena::header::OFF_MAX_EVENTS,
+        ),
+        (
+            "max_commands",
+            layout::HEADER_MAX_COMMANDS_OFFSET,
+            layout::HEADER_CAPACITY_WIDTH,
+            mps_arena::header::OFF_MAX_COMMANDS,
+        ),
+        (
+            "body_count",
+            layout::HEADER_BODY_COUNT_OFFSET,
+            layout::HEADER_COUNTER_WIDTH,
+            mps_arena::header::OFF_BODY_COUNT,
+        ),
+        (
+            "collider_count",
+            layout::HEADER_COLLIDER_COUNT_OFFSET,
+            layout::HEADER_COUNTER_WIDTH,
+            mps_arena::header::OFF_COLLIDER_COUNT,
+        ),
+        (
+            "event_count",
+            layout::HEADER_EVENT_COUNT_OFFSET,
+            layout::HEADER_COUNTER_WIDTH,
+            mps_arena::header::OFF_EVENT_COUNT,
+        ),
+        (
+            "cmd_write",
+            layout::HEADER_CMD_WRITE_OFFSET,
+            layout::HEADER_COUNTER_WIDTH,
+            mps_arena::header::OFF_CMD_WRITE,
+        ),
+        (
+            "body_slot_stride",
+            layout::HEADER_BODY_SLOT_STRIDE_OFFSET,
+            layout::HEADER_STRIDE_WIDTH,
+            mps_arena::header::OFF_BODY_SLOT_STRIDE,
+        ),
+        (
+            "collider_slot_stride",
+            layout::HEADER_COLLIDER_SLOT_STRIDE_OFFSET,
+            layout::HEADER_STRIDE_WIDTH,
+            mps_arena::header::OFF_COLLIDER_SLOT_STRIDE,
+        ),
+        (
+            "cmd_slot_stride",
+            layout::HEADER_CMD_SLOT_STRIDE_OFFSET,
+            layout::HEADER_STRIDE_WIDTH,
+            mps_arena::header::OFF_CMD_SLOT_STRIDE,
+        ),
+        (
+            "event_slot_stride",
+            layout::HEADER_EVENT_SLOT_STRIDE_OFFSET,
+            layout::HEADER_STRIDE_WIDTH,
+            mps_arena::header::OFF_EVENT_SLOT_STRIDE,
+        ),
+        (
+            "body_handle_map",
+            layout::HEADER_BODY_HANDLE_MAP_OFFSET,
+            layout::HEADER_REGION_OFFSET_WIDTH,
+            mps_arena::header::OFF_BODY_HANDLE_MAP,
+        ),
+        (
+            "force_report",
+            layout::HEADER_FORCE_REPORT_OFFSET,
+            layout::HEADER_REGION_OFFSET_WIDTH,
+            mps_arena::header::OFF_FORCE_REPORT,
+        ),
+        (
+            "integration_params",
+            layout::HEADER_INTEGRATION_PARAMS_OFFSET,
+            layout::HEADER_REGION_OFFSET_WIDTH,
+            mps_arena::header::OFF_INTEGRATION_PARAMS,
+        ),
+        (
+            "force_summary",
+            layout::HEADER_FORCE_SUMMARY_OFFSET,
+            layout::HEADER_REGION_OFFSET_WIDTH,
+            mps_arena::header::OFF_FORCE_SUMMARY,
+        ),
+        (
+            "cmd_ring",
+            layout::HEADER_CMD_RING_OFFSET,
+            layout::HEADER_REGION_OFFSET_WIDTH,
+            mps_arena::header::OFF_CMD_RING,
+        ),
+        (
+            "event_ring",
+            layout::HEADER_EVENT_RING_OFFSET,
+            layout::HEADER_REGION_OFFSET_WIDTH,
+            mps_arena::header::OFF_EVENT_RING,
+        ),
+        (
+            "collider_slots",
+            layout::HEADER_COLLIDER_SLOTS_OFFSET,
+            layout::HEADER_REGION_OFFSET_WIDTH,
+            mps_arena::header::OFF_COLLIDER_SLOTS,
+        ),
+        (
+            "force_law_count",
+            layout::HEADER_FORCE_LAW_COUNT_OFFSET,
+            layout::HEADER_COUNTER_WIDTH,
+            mps_arena::header::OFF_FORCE_LAW_COUNT,
+        ),
+        (
+            "cmd_rejected",
+            layout::HEADER_CMD_REJECTED_OFFSET,
+            layout::HEADER_COUNTER_WIDTH,
+            mps_arena::header::OFF_CMD_REJECTED,
+        ),
+    ];
+
+    /// Every header offset the accessor publishes is the one `mps-arena` writes,
+    /// the widths are the size of the words they describe, and the table walks
+    /// forward with no overlap and nothing hanging outside the header.
+    ///
+    /// The last point is what a host depends on: the offset table doubles as the
+    /// map of the record, so an offset that lands inside its predecessor's word
+    /// would mean two fields share four bytes.
+    #[test]
+    fn the_metadata_matches_mps_arena() {
+        assert_eq!(
+            HEADER_TABLE.len(),
+            layout::HEADER_WORDS.len(),
+            "the mirror table and the published table must list the same words",
+        );
+
+        for (name, offset, width, canonical) in HEADER_TABLE {
+            assert_eq!(
+                *offset as usize, *canonical,
+                "header word `{name}`: published offset disagrees with mps-arena",
+            );
+            assert!(
+                *width == 4 || *width == 8,
+                "header word `{name}`: a width is 4 or 8 bytes, got {width}",
+            );
+            assert_eq!(
+                *offset % *width,
+                0,
+                "header word `{name}`: offset {offset} is not aligned for a {width}-byte word",
+            );
+            assert!(
+                offset + width <= layout::HEADER_BYTES,
+                "header word `{name}` ends at {} , past the {}-byte header",
+                offset + width,
+                layout::HEADER_BYTES,
+            );
+        }
+
+        // Strictly increasing, non-overlapping.
+        for pair in HEADER_TABLE.windows(2) {
+            let (previous, next) = (&pair[0], &pair[1]);
+            assert!(
+                next.1 > previous.1,
+                "header offsets must increase: `{}` at {} then `{}` at {}",
+                previous.0,
+                previous.1,
+                next.0,
+                next.1,
+            );
+            assert!(
+                next.1 >= previous.1 + previous.2,
+                "header words overlap: `{}` covers {}..{} and `{}` starts at {}",
+                previous.0,
+                previous.1,
+                previous.1 + previous.2,
+                next.0,
+                next.1,
+            );
+        }
+
+        // The two tables are literally the same table.
+        for (index, (offset, width)) in layout::HEADER_WORDS.iter().enumerate() {
+            assert_eq!(
+                (*offset, *width),
+                (HEADER_TABLE[index].1, HEADER_TABLE[index].2)
+            );
+        }
+
+        // Command-protocol handshake and flag split.
+        assert_eq!(
+            layout::PROTOCOL_VERSION,
+            mps_arena::header::CMD_PROTOCOL_VERSION,
+            "the protocol version a host declares must be the one the drain speaks",
+        );
+        assert_eq!(
+            layout::PROTOCOL_SHIFT,
+            mps_arena::header::CMD_HOST_PROTOCOL_SHIFT,
+        );
+        assert_eq!(
+            layout::FLAGS_HANDSHAKE,
+            mps_arena::header::CMD_PROTOCOL_VERSION << mps_arena::header::CMD_HOST_PROTOCOL_SHIFT,
+            "the handshake word must be the declaration the drain reads",
+        );
+        assert_eq!(
+            layout::FLAGS_ARENA_BITS & layout::FLAGS_HANDSHAKE,
+            0,
+            "the handshake must not touch the arena's own flag bits",
+        );
+
+        // Command slot geometry.
+        assert_eq!(
+            layout::COMMAND_TYPE_OFFSET as usize,
+            mps_arena::layout::CMD_OFF_TYPE
+        );
+        assert_eq!(
+            layout::COMMAND_BODY_OFFSET as usize,
+            mps_arena::layout::CMD_OFF_BODY
+        );
+        assert_eq!(
+            layout::COMMAND_ARG_BASE as usize,
+            mps_arena::layout::CMD_OFF_ARG0
+        );
+        assert_eq!(
+            layout::COMMAND_ARG_STRIDE as usize,
+            mps_arena::layout::CMD_ARG_STRIDE
+        );
+        assert_eq!(layout::COMMAND_ARG_COUNT as usize, mps_arena::CMD_ARG_COUNT);
+        assert_eq!(
+            layout::COMMAND_SLOT_STRIDE as usize,
+            mps_arena::layout::CMD_OFF_ARG0
+                + mps_arena::CMD_ARG_COUNT * mps_arena::layout::CMD_ARG_STRIDE,
+            "one command slot is the header words plus every argument",
+        );
+        assert_eq!(
+            layout::COMMAND_ADD_FORCE,
+            mps_arena::CommandType::AddForce as u32,
+        );
+        assert_eq!(layout::COMMAND_TYPE_MAX, mps_arena::CommandType::MAX);
+
+        // Segment geometry is not `mps-arena`'s to own (it arrives as an
+        // `ArenaSpec` field), so only its own consistency is checkable here; the
+        // values are pinned against `mps-core` / `mps-cosmos` below. The rules
+        // are compile-time facts, so they live in a `const` block instead of a
+        // run-time assertion.
+        const {
+            assert!(layout::SEGMENT_BYTES >= layout::MIN_SEGMENT_BYTES);
+            assert!(layout::SEGMENT_BYTES == 1024 * 1024 * 1024);
+            assert!(layout::MAX_SEGMENTS == 1024);
+        }
+    }
+
+    /// The two published body-slot layouts are what the real writers write.
+    ///
+    /// For each arena flavour: create an arena, put one body in a
+    /// `RigidBodySet`, run that crate's **own** flush path, and read the raw
+    /// bytes back at the offsets `CORE_BODY_SLOT` / `COSMOS_BODY_SLOT` publish.
+    /// A wrong offset cannot survive this: the values are distinct per field, so
+    /// reading the right value at the published offset can only happen if the
+    /// table describes the writer.
+    ///
+    /// The tail is checked too, and it is where the two flavours differ: the
+    /// rigid-body slot ends with `body_type`/`sleeping`/`user_data`, the cosmos
+    /// slot with the sector and domain index blocks. Neither ends with a
+    /// rotation, which is why `quat` is `BODY_SLOT_NO_FIELD` and why the tail
+    /// lengths have to add up to the stride exactly.
+    #[test]
+    fn the_published_body_slot_layouts_match_the_real_writers() {
+        assert_eq!(
+            layout::CORE_BODY_SLOT.quat,
+            layout::BODY_SLOT_NO_FIELD,
+            "the rigid-body slot publishes no rotation",
+        );
+        assert_eq!(
+            layout::COSMOS_BODY_SLOT.quat,
+            layout::BODY_SLOT_NO_FIELD,
+            "the cosmos slot publishes no rotation",
+        );
+        // The shared prefix: a host that reads a pose works on either flavour.
+        assert_eq!(
+            layout::CORE_BODY_SLOT.generation,
+            layout::COSMOS_BODY_SLOT.generation
+        );
+        assert_eq!(
+            layout::CORE_BODY_SLOT.pose_x,
+            layout::COSMOS_BODY_SLOT.pose_x
+        );
+        assert_eq!(
+            layout::CORE_BODY_SLOT.linvel,
+            layout::COSMOS_BODY_SLOT.linvel
+        );
+        assert_eq!(
+            layout::CORE_BODY_SLOT.angvel,
+            layout::COSMOS_BODY_SLOT.angvel
+        );
+
+        #[cfg(feature = "core")]
+        rigid_body_arena_writes_the_published_layout();
+        #[cfg(feature = "cosmos")]
+        cosmos_arena_writes_the_published_layout();
+    }
+
+    /// The `mps-core` half of
+    /// [`the_published_body_slot_layouts_match_the_real_writers`].
+    #[cfg(feature = "core")]
+    fn rigid_body_arena_writes_the_published_layout() {
+        use rapier3d::prelude::{RigidBodyBuilder, RigidBodySet, Vector};
+
+        let arena = mps_core::rapier::shared_arena::SharedPhysicsArena::new(4, 0, 0, 8)
+            .expect("a 4-body arena must fit");
+        let mut bodies = RigidBodySet::new();
+        let user_data = 0x0123_4567_89AB_CDEF_u128;
+        bodies.insert(
+            RigidBodyBuilder::dynamic()
+                .translation(Vector::new(1.5, -2.25, 3.75))
+                .linvel(Vector::new(0.5, -0.125, 7.0))
+                .angvel(Vector::new(8.0, -9.5, 0.25))
+                .user_data(user_data)
+                .build(),
+        );
+        arena.flush_all_bodies(&bodies);
+
+        // The header publishes the stride the layout table claims.
+        let published_stride = arena.header_u32(layout::HEADER_BODY_SLOT_STRIDE_OFFSET as usize);
+        assert_eq!(
+            published_stride,
+            layout::CORE_BODY_SLOT.stride,
+            "the body-slot stride in the header must be the one the table publishes",
+        );
+        assert_eq!(
+            published_stride,
+            mps_core::rapier::shared_arena::MPS_CORE_BODY_SLOT_STRIDE,
+        );
+        assert_eq!(
+            layout::HEADER_BYTES as usize,
+            mps_core::rapier::shared_arena::MPS_CORE_HEADER_SIZE,
+            "the body slots start at the header size",
+        );
+
+        let slot = arena.body_slot_ptr(0);
+        // SAFETY: the arena owns this slot for its lifetime, index 0 is inside
+        // the 4-body capacity, and every read below is an unaligned read of a
+        // field the writer just wrote.
+        unsafe {
+            let generation = read_u64(slot, layout::CORE_BODY_SLOT.generation);
+            assert_eq!(
+                generation % 2,
+                0,
+                "after a flush the seqlock generation is even (stable)",
+            );
+            assert!(
+                generation > 0,
+                "a written slot is not generation 0 (which means empty)",
+            );
+            assert_eq!(
+                read_f64(slot, layout::CORE_BODY_SLOT.pose_x),
+                1.5,
+                "pos_x lands at the published offset",
+            );
+            assert_eq!(read_f64(slot, layout::CORE_BODY_SLOT.pose_x + 8), -2.25);
+            assert_eq!(read_f64(slot, layout::CORE_BODY_SLOT.pose_x + 16), 3.75);
+            assert_eq!(
+                read_f64(slot, layout::CORE_BODY_SLOT.linvel),
+                0.5,
+                "vel_x lands at the published offset",
+            );
+            assert_eq!(read_f64(slot, layout::CORE_BODY_SLOT.linvel + 8), -0.125);
+            assert_eq!(read_f64(slot, layout::CORE_BODY_SLOT.linvel + 16), 7.0);
+            assert_eq!(
+                read_f64(slot, layout::CORE_BODY_SLOT.angvel),
+                8.0,
+                "angvel_x lands at the published offset",
+            );
+            assert_eq!(read_f64(slot, layout::CORE_BODY_SLOT.angvel + 8), -9.5);
+            assert_eq!(read_f64(slot, layout::CORE_BODY_SLOT.angvel + 16), 0.25);
+
+            // The tail: body_type(4) + sleeping(4) + user_data(8), exactly the
+            // 16 bytes the table claims and nothing after it.
+            assert_eq!(
+                read_u32(slot, layout::CORE_BODY_SLOT.extra),
+                0,
+                "a dynamic body reports body_type 0 at the tail offset",
+            );
+            assert_eq!(
+                read_u32(slot, layout::CORE_BODY_SLOT.extra + 4),
+                0,
+                "a freshly inserted body is awake, and sleeping is the tail's second word",
+            );
+            assert_eq!(
+                read_u64(slot, layout::CORE_BODY_SLOT.extra + 8),
+                user_data as u64,
+                "user_data is the tail's third word",
+            );
+            assert_eq!(
+                layout::CORE_BODY_SLOT.extra + layout::CORE_BODY_SLOT_TAIL_BYTES,
+                layout::CORE_BODY_SLOT.stride,
+                "the tail has to reach the end of the slot: there is no room for a \
+                 quaternion and no unpublished gap",
+            );
+        }
+    }
+
+    /// The `mps-cosmos` half of
+    /// [`the_published_body_slot_layouts_match_the_real_writers`].
+    #[cfg(feature = "cosmos")]
+    fn cosmos_arena_writes_the_published_layout() {
+        use mps_cosmos::arena::{
+            DOMAIN_EDGE_EXP_NONE, MPS_COSMOS_BODY_SLOT_STRIDE, MPS_COSMOS_HEADER_SIZE,
+            OFF_BODY_DOMAIN_EDGE_EXP, OFF_BODY_DOMAIN_INDEX, OFF_BODY_SECTOR_EDGE_EXP,
+            OFF_BODY_SECTOR_INDEX, SECTOR_EDGE_EXP_NONE, SharedArena,
+        };
+        use mps_cosmos::domain::DOMAIN_INDEX_BYTES;
+        use mps_cosmos::sector::SECTOR_INDEX_BYTES;
+        use rapier3d::prelude::{RigidBodyBuilder, RigidBodySet, Vector};
+
+        let arena = SharedArena::new(4, 8).expect("a 4-body arena must fit");
+        let mut bodies = RigidBodySet::new();
+        let user_data = 0x0FED_CBA9_8765_4321_u128;
+        bodies.insert(
+            RigidBodyBuilder::dynamic()
+                .translation(Vector::new(-1.5, 2.25, -3.75))
+                .linvel(Vector::new(-0.5, 0.125, -7.0))
+                .angvel(Vector::new(-8.0, 9.5, -0.25))
+                .user_data(user_data)
+                .build(),
+        );
+        // The default flush path: no containing block, i.e. the sector and
+        // domain slots carry their "not inside any block" sentinels.
+        arena.flush_all_bodies(&bodies);
+
+        assert_eq!(
+            arena.header_u32(layout::HEADER_BODY_SLOT_STRIDE_OFFSET as usize),
+            layout::COSMOS_BODY_SLOT.stride,
+            "the body-slot stride in the header must be the one the table publishes",
+        );
+        assert_eq!(layout::COSMOS_BODY_SLOT.stride, MPS_COSMOS_BODY_SLOT_STRIDE);
+        assert_eq!(
+            layout::HEADER_BYTES as usize,
+            MPS_COSMOS_HEADER_SIZE,
+            "the body slots start at the header size",
+        );
+        // The tail is where the two flavours part company, so its offsets are
+        // the payload crate's own constants.
+        assert_eq!(
+            layout::COSMOS_BODY_SLOT.extra as usize,
+            OFF_BODY_SECTOR_INDEX,
+            "the tail starts at the sector index",
+        );
+        assert_eq!(
+            layout::COSMOS_BODY_SLOT.extra as usize + SECTOR_INDEX_BYTES,
+            OFF_BODY_SECTOR_EDGE_EXP,
+        );
+        assert_eq!(
+            layout::COSMOS_BODY_SLOT.extra as usize + SECTOR_INDEX_BYTES + 4,
+            OFF_BODY_DOMAIN_EDGE_EXP,
+        );
+        assert_eq!(
+            layout::COSMOS_BODY_SLOT.extra as usize + 64,
+            OFF_BODY_DOMAIN_INDEX,
+            "the domain index follows the sector block and its two exponents",
+        );
+        assert_eq!(
+            layout::COSMOS_BODY_SLOT.extra + layout::COSMOS_BODY_SLOT_TAIL_BYTES,
+            layout::COSMOS_BODY_SLOT.stride,
+            "the tail has to reach the end of the slot",
+        );
+        assert_eq!(
+            layout::COSMOS_BODY_SLOT_TAIL_BYTES as usize,
+            SECTOR_INDEX_BYTES + 8 + 8 + DOMAIN_INDEX_BYTES,
+            "tail = sector block + its two exponents + padding + domain block",
+        );
+
+        let slot = arena.body_slot_ptr(0);
+        // SAFETY: same contract as the rigid-body half: the arena owns the slot,
+        // index 0 is inside the capacity, and every read is an unaligned read of
+        // a field the writer just wrote.
+        unsafe {
+            let generation = read_u64(slot, layout::COSMOS_BODY_SLOT.generation);
+            assert_eq!(generation % 2, 0, "after a flush the generation is even");
+            assert!(generation > 0, "a written slot is not generation 0");
+            assert_eq!(
+                read_f64(slot, layout::COSMOS_BODY_SLOT.pose_x),
+                -1.5,
+                "pos_x lands at the published offset",
+            );
+            assert_eq!(read_f64(slot, layout::COSMOS_BODY_SLOT.pose_x + 8), 2.25);
+            assert_eq!(read_f64(slot, layout::COSMOS_BODY_SLOT.pose_x + 16), -3.75);
+            assert_eq!(read_f64(slot, layout::COSMOS_BODY_SLOT.linvel), -0.5);
+            assert_eq!(read_f64(slot, layout::COSMOS_BODY_SLOT.linvel + 8), 0.125);
+            assert_eq!(read_f64(slot, layout::COSMOS_BODY_SLOT.linvel + 16), -7.0);
+            assert_eq!(read_f64(slot, layout::COSMOS_BODY_SLOT.angvel), -8.0);
+            assert_eq!(read_f64(slot, layout::COSMOS_BODY_SLOT.angvel + 8), 9.5);
+            assert_eq!(read_f64(slot, layout::COSMOS_BODY_SLOT.angvel + 16), -0.25);
+
+            // The cosmos tail: a body in no block carries sentinels, so the two
+            // exponents at the published offsets are the "none" values and the
+            // two index blocks are all zero. Reading them at the published
+            // offsets is the assertion; a shifted tail would read a pose word.
+            assert_eq!(
+                read_u32(
+                    slot,
+                    layout::COSMOS_BODY_SLOT.extra + SECTOR_INDEX_BYTES as u32
+                ),
+                SECTOR_EDGE_EXP_NONE,
+                "no containing sector publishes the sector sentinel",
+            );
+            assert_eq!(
+                read_u32(
+                    slot,
+                    layout::COSMOS_BODY_SLOT.extra + SECTOR_INDEX_BYTES as u32 + 4
+                ),
+                DOMAIN_EDGE_EXP_NONE,
+                "no containing domain publishes the domain sentinel",
+            );
+            for index in 0..SECTOR_INDEX_BYTES {
+                assert_eq!(
+                    slot.add(layout::COSMOS_BODY_SLOT.extra as usize + index)
+                        .read_unaligned(),
+                    0,
+                    "the sector index block is zero when the body is in no sector",
+                );
+            }
+            for index in 0..DOMAIN_INDEX_BYTES {
+                assert_eq!(
+                    slot.add(layout::COSMOS_BODY_SLOT.extra as usize + 64 + index)
+                        .read_unaligned(),
+                    0,
+                    "the domain index block is zero when the body is in no domain",
+                );
+            }
+            // The shared tail words have the same meaning here as in the
+            // rigid-body slot.
+            assert_eq!(read_u32(slot, layout::COSMOS_BODY_SLOT.extra - 16), 0);
+            assert_eq!(read_u32(slot, layout::COSMOS_BODY_SLOT.extra - 12), 0);
+            assert_eq!(
+                read_u64(slot, layout::COSMOS_BODY_SLOT.extra - 8),
+                user_data as u64,
+            );
+        }
+    }
+
+    /// A command written with only the published geometry drains back through
+    /// `mps-arena` unchanged.
+    ///
+    /// This is the Java-side contract of `SharedArena.pushForceCommand` without
+    /// a JVM: write one `AddForce` slot at
+    /// `cmd_ring_offset + 0 * cmd_slot_stride`, using the published field
+    /// offsets, and publish `cmd_write` the way the Java class does
+    /// (`mps-arena`'s release store). The drain has to hand back exactly that
+    /// command with exactly those arguments — if the table named the wrong word
+    /// for `body_index` or `a0`, the engine would apply a force to another body
+    /// or no force at all.
+    #[test]
+    fn a_command_written_at_the_published_offsets_drains_through_mps_arena() {
+        use mps_arena::Arena;
+
+        let spec = mps_arena::ArenaSpec {
+            magic: 0x4D50535F4152454E,
+            version: 3,
+            header_size: layout::HEADER_BYTES,
+            body_slot_stride: layout::CORE_BODY_SLOT.stride,
+            collider_slot_stride: 80,
+            cmd_slot_stride: layout::COMMAND_SLOT_STRIDE,
+            event_slot_stride: 64,
+            max_bodies: 1024,
+            max_colliders: 1024,
+            max_events: 1024,
+            max_commands: 1024,
+            segment_bytes: layout::SEGMENT_BYTES as u32,
+            max_segments: layout::MAX_SEGMENTS,
+            max_total_bytes: 1024 * 1024 * 1024,
+            flag_segmented: layout::SEGMENTED_FLAG,
+        };
+        let arena = Arena::new(spec, 4, 0, 0, 8).expect("a small arena must fit");
+
+        // The geometry the host reads out of the header is the geometry the
+        // table publishes.
+        assert_eq!(
+            arena.header_u32(layout::HEADER_CMD_SLOT_STRIDE_OFFSET as usize),
+            layout::COMMAND_SLOT_STRIDE,
+        );
+        assert_eq!(
+            arena.header_u32(layout::HEADER_BODY_SLOT_STRIDE_OFFSET as usize),
+            layout::CORE_BODY_SLOT.stride,
+        );
+
+        // The handshake `mps_unsafe_flags_handshake` reports is the declaration
+        // the drain acknowledges.
+        arena.set_header_u32(
+            layout::HEADER_FLAGS_OFFSET as usize,
+            arena.flags() | layout::FLAGS_HANDSHAKE,
+        );
+        assert_eq!(arena.host_protocol(), layout::PROTOCOL_VERSION);
+
+        let ring = arena.header_u64(layout::HEADER_CMD_RING_OFFSET as usize) as usize;
+        let slot = arena.as_ptr().cast_mut().wrapping_add(ring);
+        let args = [1.5_f64, -2.25, 3.75];
+        // SAFETY: the ring offset came out of the header, slot 0 is inside the
+        // 8-command capacity, and each write is an unaligned store into a slot
+        // this test owns (nothing else is draining it).
+        unsafe {
+            (slot.add(layout::COMMAND_TYPE_OFFSET as usize) as *mut u32)
+                .write_unaligned(layout::COMMAND_ADD_FORCE);
+            (slot.add(layout::COMMAND_BODY_OFFSET as usize) as *mut u32).write_unaligned(2);
+            for (index, value) in args.iter().enumerate() {
+                (slot.add(
+                    layout::COMMAND_ARG_BASE as usize + index * layout::COMMAND_ARG_STRIDE as usize,
+                ) as *mut f64)
+                    .write_unaligned(*value);
+            }
+        }
+        // Commit: bump the write index the way `SharedArena.pushForceCommand`
+        // does, i.e. after the slot is written.
+        arena.set_header_u32(layout::HEADER_CMD_WRITE_OFFSET as usize, 1);
+
+        let drained = arena.drain_commands();
+        assert_eq!(drained.len(), 1, "exactly the one command was pending");
+        let command = drained[0];
+        assert_eq!(command.cmd_type, layout::COMMAND_ADD_FORCE);
+        assert_eq!(command.kind(), Some(mps_arena::CommandType::AddForce));
+        assert_eq!(
+            command.body_index, 2,
+            "body_index lands at the published offset"
+        );
+        assert_eq!(
+            command.vec_at(0),
+            args,
+            "a0..a2 land at the published offsets",
+        );
+        assert_eq!(
+            command.args[3..],
+            [0.0; 4],
+            "the arguments the command does not use are left as the host wrote them",
+        );
+        // The drain reset the index, so the next frame starts empty.
+        assert_eq!(arena.pending_command_count(), 0);
+    }
+
+    /// Read a `u64` at `offset` bytes into `slot`.
+    ///
+    /// # Safety
+    ///
+    /// `slot` must point to at least `offset + 8` readable bytes.
+    unsafe fn read_u64(slot: *const u8, offset: u32) -> u64 {
+        unsafe { (slot.add(offset as usize) as *const u64).read_unaligned() }
+    }
+
+    /// Read a `u32` at `offset` bytes into `slot`.
+    ///
+    /// # Safety
+    ///
+    /// `slot` must point to at least `offset + 4` readable bytes.
+    unsafe fn read_u32(slot: *const u8, offset: u32) -> u32 {
+        unsafe { (slot.add(offset as usize) as *const u32).read_unaligned() }
+    }
+
+    /// Read an `f64` at `offset` bytes into `slot`.
+    ///
+    /// # Safety
+    ///
+    /// `slot` must point to at least `offset + 8` readable bytes.
+    unsafe fn read_f64(slot: *const u8, offset: u32) -> f64 {
+        unsafe { (slot.add(offset as usize) as *const f64).read_unaligned() }
+    }
+}

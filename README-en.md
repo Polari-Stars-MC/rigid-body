@@ -2,8 +2,8 @@
 
 **mps** is both metres per second and Motion Physics System: a Rust workspace physics engine that runs double-precision rigid-body simulation and puts the world, bodies, collision, queries, events and the whole space domain behind a stable **C ABI**. A JVM host reaches it through the JNI cdylib (`libmps`) or through FFM; Rapier types never cross the boundary.
 
-- Version **0.1.4**, edition 2024, **17 crates**, roughly 200k lines of Rust.
-- Exactly two public surfaces: the generated C headers (`rigid_body.h`, `cosmos.h`) and the Java class `org.polaris2023.mps.MPSNative`.
+- Version **0.1.4**, edition 2024, **18 crates**, roughly 200k lines of Rust.
+- Exactly two public surfaces: the generated C headers (`rigid_body.h`, `cosmos.h`, plus the optional `mps_unsafe.h` for a host that reaches the arenas through `sun.misc.Unsafe`) and the Java class `org.polaris2023.mps.MPSNative`.
 - `rapier/` is a vendored Rapier fork with its own workspace, pulled in as a path dependency.
 
 Chinese version: [README.md](README.md).
@@ -20,11 +20,12 @@ In long orbits, spaceflight and n-body work, f32 drift is not acceptable. Precis
 | `mps-arena` | The shared-memory arena protocol on its own: header, command ring, segmented layout, hole bookkeeping, command wire format | No physics, no Rapier, no handle types — a payload is described by an `ArenaSpec`, not by this crate |
 | `mps-core` | General rigid-body world + the `mps_*` C ABI (soft bodies, particles, fluids, fracture, articulation, queries, events, shared-memory arena) | Never sends solver types across the ABI |
 | `mps-cosmos` | Standalone space world + the `cosmos_*` C ABI (eight-level frames, celestial gravity, orbits, flight, domain/sector lattices) | Must not depend on `mps-core` |
+| `mps-unsafe` | The metadata surface and the generated Java accessor for hosts that read the arenas through `sun.misc.Unsafe` (JDK 8 / Android; no FFM, no downcall) | No physics, no JNI, no arena of its own — it publishes offsets and one Java class pair |
 | `mps-jni` | The cdylib a JVM loads (`[lib] name = "mps"`), exporting `Java_org_polaris2023_mps_*` | No physics logic |
 | `mps-ffm` | ABI version probe + the formula-layer error channel | No JNI symbols |
 | `mps-test` | Test mirror for the whole repo, one feature-gated folder per crate | Production crates carry no tests |
 | `mps-web` | Dioxus SSR documentation site (zh-CN / en) | — |
-| `mps-build-common` | The cbindgen invocation both headers share | — |
+| `mps-build-common` | The cbindgen invocation the three published headers share | — |
 | `mps-bindgen-macro` | `#[java_struct]` / `#[java_enum]` markers that `gen-java` scans | Generates no runtime code |
 | `xtask` | The acceptance gate and generators (`verify` / `dump-metrics` / `gen-java` / `web-audit`) | — |
 
@@ -50,8 +51,8 @@ The numbers come from `cargo run -p xtask -- dump-metrics` (output: `crates/mps-
 
 | Metric | Value |
 | --- | --- |
-| Workspace crates | 17 |
-| Tests (`mps-test`, mirroring every crate) | 2233 |
+| Workspace crates | 18 |
+| Tests (`mps-test`, mirroring every crate) | 2240 |
 | `mps-formula` submodules (disciplines + scientists) / public functions | 147 / 939 |
 | `mps-core` C exports (`pub extern "C"`) | 1120 |
 | `mps-cosmos` C exports (`cosmos_*`) | 131 |

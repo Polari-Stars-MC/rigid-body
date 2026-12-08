@@ -1,5 +1,6 @@
 //! Shared cbindgen invocation for crates that publish a C header
-//! (`mps-core`'s `rigid_body.h` and `mps-cosmos`' `cosmos.h`).
+//! (`mps-core`'s `rigid_body.h`, `mps-cosmos`' `cosmos.h` and `mps-unsafe`'s
+//! `mps_unsafe.h`).
 //!
 //! Before §7 each crate carried its own `build.rs` that differed only by a
 //! single `header_path` literal and by the `cbindgen.toml` filename, which
@@ -59,13 +60,20 @@ const SHARED_TYPE_NOTE: &str = r#"/* Declared by both published headers (`rigid_
 
 /// Wraps each [`SHARED_TYPES`] definition in `include/<header>` with its guard.
 ///
+/// `guard_shared` is false for a header that declares none of them (see
+/// [`run_cbindgen_standalone`]); the header is then written exactly as cbindgen
+/// rendered it.
+///
 /// # Panics
 ///
 /// Panics when a listed type is not emitted as a plain `typedef struct <name>`
 /// block any more. That means the Rust type or the cbindgen configuration
 /// changed shape, and silently writing a header without the guard would restore
 /// the redefinition bug this function exists to prevent.
-fn guard_shared_types(header: &mut String, header_name: &str) {
+fn guard_shared_types(header: &mut String, header_name: &str, guard_shared: bool) {
+    if !guard_shared {
+        return;
+    }
     for (type_name, guard) in SHARED_TYPES {
         let open = format!("typedef struct {type_name} {{");
         let start = header.find(&open).unwrap_or_else(|| {
@@ -105,6 +113,27 @@ fn guard_shared_types(header: &mut String, header_name: &str) {
 /// failures are part of the build script contract, and silence would hide
 /// header-generation regressions from the CI gate.
 pub fn run_cbindgen(crate_dir: &Path, header_name: &str) {
+    generate(crate_dir, header_name, true);
+}
+
+/// [`run_cbindgen`] for a header that declares none of [`SHARED_TYPES`].
+///
+/// The shared-type guard is not a general-purpose step: it *panics* when a
+/// listed type is absent from the header, because for `rigid_body.h` and
+/// `cosmos.h` a missing `Vec3` means cbindgen lost a definition that every host
+/// links against. `mps-unsafe`'s `mps_unsafe.h` publishes no value struct at
+/// all — integers, one `#[repr(C)]` table and five function declarations — so
+/// it would trip that panic on the type it never had. This variant produces the
+/// same cbindgen output without the guard, and shares the rest of the
+/// invocation (config discovery, the offline `cargo metadata`, the contextual
+/// panic messages, the write to `include/<header_name>`) so a fix in one place
+/// still reaches all three headers.
+pub fn run_cbindgen_standalone(crate_dir: &Path, header_name: &str) {
+    generate(crate_dir, header_name, false);
+}
+
+/// The one cbindgen invocation; `guard_shared` selects the shared-type guard.
+fn generate(crate_dir: &Path, header_name: &str, guard_shared: bool) {
     let include_dir = crate_dir.join("include");
     std::fs::create_dir_all(&include_dir).unwrap_or_else(|err| {
         panic!(
@@ -172,7 +201,7 @@ pub fn run_cbindgen(crate_dir: &Path, header_name: &str) {
     let mut header = String::from_utf8(bytes).unwrap_or_else(|err| {
         panic!("mps-build-common: cbindgen output for {header_name} is not UTF-8: {err}")
     });
-    guard_shared_types(&mut header, header_name);
+    guard_shared_types(&mut header, header_name, guard_shared);
     std::fs::write(&header_path, header.as_bytes()).unwrap_or_else(|err| {
         panic!(
             "mps-build-common: failed to write {}: {err}",

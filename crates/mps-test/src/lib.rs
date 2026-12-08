@@ -4,6 +4,7 @@
 // per-crate CI job compiles only what it tests (see Cargo.toml):
 //   formula/  mps-formula      (always on)
 //   arena/    mps-arena         feature `arena`
+//   unsafe_/  mps-unsafe        feature `unsafe_`
 //   rapier/   mps-core          feature `core`; named after `mps_core::rapier`
 //   cosmos/   mps-cosmos        feature `cosmos`
 //   ffm/      mps-ffm           feature `ffm`
@@ -95,6 +96,20 @@ pub mod arena {
     pub mod layout;
     pub mod ring;
     pub mod segments;
+}
+
+/// Mirrors `mps-unsafe/src`.
+///
+/// The `sun.misc.Unsafe` accessor: the metadata surface that describes an arena
+/// to a host which cannot use `java.lang.foreign`, and the C entries a native
+/// host reads it from. Two of the six tests here are cross-checks the two arena
+/// crates cannot make about themselves - they write one body through each crate's
+/// real flush path and read the bytes back at the offsets `mps-unsafe` publishes;
+/// see the file docs.
+#[cfg(feature = "unsafe_")]
+pub mod unsafe_ {
+    pub mod abi;
+    pub mod layout;
 }
 
 /// Mirrors `mps-core/src/rapier`.

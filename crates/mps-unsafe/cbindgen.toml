@@ -1,0 +1,106 @@
+# cbindgen configuration for `include/mps_unsafe.h`.
+#
+# Same shape as `mps-core/cbindgen.toml` and `mps-cosmos/cbindgen.toml` (C
+# language, pragma once, doc comments carried over, C++ friendly header), with
+# two differences that follow from what this crate publishes:
+#
+# - no `[parse] parse_deps`: this crate depends on `mps-arena` only, and none of
+#   its types appear in a signature here (`BodySlotLayout` is this crate's own),
+#   so there is nothing to pull in from a dependency. Emitting `mps-arena`'s
+#   internals into a host header would publish a layout the host must not poke
+#   at; the wire format is published as numbers instead.
+# - an explicit `[export] include` list. Every exported name here is part of the
+#   accessor's contract, so the list is written out rather than "everything
+#   public": the metadata *table* (`HEADER_WORDS`) is a Rust-side iteration aid,
+#   not a C constant. `[export] exclude` drops the two `BodySlotLayout`
+#   instances, which cbindgen would otherwise render as C99 compound literals
+#   (`#define CORE_BODY_SLOT (BodySlotLayout){ ... }`) that a C++ host cannot
+#   parse: a C host asks `mps_unsafe_body_slot_layout` for them instead, which
+#   is exactly what that entry is for.
+
+language = "C"
+pragma_once = true
+include_version = true
+cpp_compat = true
+documentation = true
+include_guard = "MPS_UNSAFE_H"
+
+[export]
+exclude = ["CORE_BODY_SLOT", "COSMOS_BODY_SLOT", "HEADER_WORDS"]
+include = [
+  # The body-slot table and the flavour ids that select it.
+  "BodySlotLayout",
+  "FLAVOUR_CORE",
+  "FLAVOUR_COSMOS",
+  "BODY_SLOT_NO_FIELD",
+  "CORE_BODY_SLOT_TAIL_BYTES",
+  "COSMOS_BODY_SLOT_TAIL_BYTES",
+  # The metadata contract version and the return codes.
+  "ABI_VERSION",
+  "ERR_OK",
+  "ERR_NULL_POINTER",
+  "ERR_INVALID_ARGUMENT",
+  "ERR_NOT_FOUND",
+  "ERR_CAPACITY",
+  "ERR_UNSUPPORTED",
+  "ERR_INTERNAL",
+  # The C entries themselves.
+  "mps_unsafe_abi_version",
+  "mps_unsafe_flags_handshake",
+  "mps_unsafe_body_slot_layout",
+  "mps_unsafe_command_slot_geometry",
+  "mps_unsafe_segment_geometry",
+  # Header wire format: field offsets and widths.
+  "HEADER_BYTES",
+  "HEADER_MAGIC_OFFSET",
+  "HEADER_MAGIC_WIDTH",
+  "HEADER_VERSION_OFFSET",
+  "HEADER_VERSION_WIDTH",
+  "HEADER_FLAGS_OFFSET",
+  "HEADER_FLAGS_WIDTH",
+  "HEADER_MAX_BODIES_OFFSET",
+  "HEADER_MAX_COLLIDERS_OFFSET",
+  "HEADER_MAX_EVENTS_OFFSET",
+  "HEADER_MAX_COMMANDS_OFFSET",
+  "HEADER_CAPACITY_WIDTH",
+  "HEADER_BODY_COUNT_OFFSET",
+  "HEADER_COLLIDER_COUNT_OFFSET",
+  "HEADER_EVENT_COUNT_OFFSET",
+  "HEADER_CMD_WRITE_OFFSET",
+  "HEADER_COUNTER_WIDTH",
+  "HEADER_BODY_SLOT_STRIDE_OFFSET",
+  "HEADER_COLLIDER_SLOT_STRIDE_OFFSET",
+  "HEADER_CMD_SLOT_STRIDE_OFFSET",
+  "HEADER_EVENT_SLOT_STRIDE_OFFSET",
+  "HEADER_STRIDE_WIDTH",
+  "HEADER_BODY_HANDLE_MAP_OFFSET",
+  "HEADER_FORCE_REPORT_OFFSET",
+  "HEADER_INTEGRATION_PARAMS_OFFSET",
+  "HEADER_FORCE_SUMMARY_OFFSET",
+  "HEADER_CMD_RING_OFFSET",
+  "HEADER_EVENT_RING_OFFSET",
+  "HEADER_COLLIDER_SLOTS_OFFSET",
+  "HEADER_FORCE_LAW_COUNT_OFFSET",
+  "HEADER_CMD_REJECTED_OFFSET",
+  "HEADER_REGION_OFFSET_WIDTH",
+  # Command-protocol handshake and flag bits.
+  "PROTOCOL_VERSION",
+  "PROTOCOL_SHIFT",
+  "FLAGS_HANDSHAKE",
+  "FLAGS_ARENA_BITS",
+  "FLAGS_PROTOCOL_BITS",
+  "SEGMENTED_FLAG",
+  # Command slot geometry.
+  "COMMAND_TYPE_OFFSET",
+  "COMMAND_BODY_OFFSET",
+  "COMMAND_ARG_BASE",
+  "COMMAND_ARG_STRIDE",
+  "COMMAND_ARG_COUNT",
+  "COMMAND_SLOT_STRIDE",
+  "COMMAND_ADD_FORCE",
+  "COMMAND_TYPE_MAX",
+  # Segment geometry.
+  "SEGMENT_BYTES",
+  "MAX_SEGMENTS",
+  "MIN_SEGMENT_BYTES",
+]

@@ -1,0 +1,23 @@
+[package]
+name = "mps-unsafe"
+version.workspace = true
+edition.workspace = true
+description = "The sun.misc.Unsafe accessor for the shared arenas: a metadata surface plus the C entries a JVM host reads it from."
+
+[lib]
+# `rlib` only. The C entries in `src/abi.rs` are compiled into whichever host
+# links this crate (the `mps-jni` cdylib, or a host that only wants the
+# metadata), so this crate never ships a shared library of its own.
+crate-type = ["rlib"]
+
+[dependencies]
+# The wire format lives there. This crate must not depend on `mps-core` or
+# `mps-cosmos`: it exists for a host that maps an arena without linking a
+# physics engine, and the two payload numbers it does publish (the body-slot
+# layouts) are cross-checked by `mps-test` against the real writers instead of
+# by linking them.
+mps-arena = { path = "../mps-arena" }
+
+[build-dependencies]
+cbindgen = "0.29.4"
+mps-build-common = { path = "../mps-build-common" }

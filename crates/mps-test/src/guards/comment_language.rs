@@ -32,6 +32,8 @@ mod tests {
     const BASELINE: &[(&str, usize)] = &[
         ("crates/mps-core/src", 0),
         ("crates/mps-cosmos/src", 6),
+        ("crates/mps-arena/src", 0),
+        ("crates/mps-unsafe/src", 0),
         ("crates/mps-formula/src", 11),
         ("crates/mps-jni/src", 0),
         ("crates/mps-ffm/src", 0),
@@ -41,6 +43,7 @@ mod tests {
         ("crates/xtask/src", 0),
         ("crates/mps-core/include/rigid_body.h", 0),
         ("crates/mps-cosmos/include/cosmos.h", 0),
+        ("crates/mps-unsafe/include/mps_unsafe.h", 0),
     ];
 
     fn workspace_root() -> PathBuf {

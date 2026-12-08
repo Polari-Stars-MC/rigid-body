@@ -974,3 +974,42 @@ third copy was about to be written for a `sun.misc.Unsafe` accessor.
       regions staying contiguous with no gaps, and the `mps-core` layout pin
       above. Metrics: `TEST_COUNT` 2 227 -> 2 233 (six new tests); `metrics.rs`
       itself is untouched, so `dump-metrics` still has to run before the commit.
+- [x] a609 the third arena accessor: `mps-unsafe`, the `sun.misc.Unsafe`
+      surface for hosts that cannot or will not use `java.lang.foreign` (JDK 8,
+      Android, or a host that wants no downcall per value). New crate
+      `crates/mps-unsafe/`: `src/layout.rs` (the metadata tables - header
+      offsets/widths, flag bits, protocol version and shift, command slot
+      geometry, segment geometry, and the two body-slot layouts), `src/abi.rs`
+      (the five `mps_unsafe_*` entries, each inside a local `guard_status`
+      panic barrier modelled on `mps-gpu-abi`, because `mps-arena` is
+      dependency-free and has no `ffi_guard`, and this crate must not gain a
+      `mps-core` dependency to get one), `build.rs` -> `include/mps_unsafe.h`,
+      and the two hand-written Java classes
+      `java/org/polaris2023/mps_rigid_body/util/{NativeMemory,SharedArena}.java`.
+      `NativeMemory` **moved** out of `xtask/src/gen_java.rs` (it was an inline
+      `NATIVE_MEMORY_SOURCE` string nothing ever compiled) and `gen-java` now
+      emits both classes with `include_str!`; package and file name are
+      unchanged, so the generated value classes keep compiling. `mps-build-common`
+      gained `run_cbindgen_standalone` (the existing `run_cbindgen` panics when a
+      `SHARED_TYPES` entry is missing, so a header without `Vec3` cannot use it);
+      the rest of the invocation is shared. One number, one definition: every
+      number `mps-arena` owns is a literal pinned by a `const` assertion in
+      `layout.rs` (cbindgen cannot render a cross-crate path into a C macro, the
+      same reason `mps-core`'s `c_abi` mirror restates its three), and the two
+      payload numbers (`mps-arena` does not own them - they arrive as
+      `ArenaSpec` fields) are pinned by `mps-test` instead. Neither body slot
+      publishes a rotation, so `BodySlotLayout::quat` is `BODY_SLOT_NO_FIELD` for
+      both flavours and each tail adds up to the stride exactly. New mirror
+      `crates/mps-test/src/unsafe_/` (`layout.rs`: the tables against
+      `mps-arena`, the two body-slot layouts against the real writers - one
+      arena per flavour, one body through that crate's own flush path, bytes read
+      back at the published offsets, tail sentinels included - and a command
+      written at the published offsets draining back through `mps-arena`;
+      `abi.rs`: the entries against the tables, an unknown flavour refused, a
+      null out-pointer skipped, and the restated status codes pinned to
+      `mps-core`'s). Wiring: root `Cargo.toml` member, `mps-test` feature
+      `unsafe_` (in `default`), a mirror rule, `-p mps-unsafe` plus the
+      `mps_unsafe.h` regenerate-and-diff step in `ci-core.yml`. Metrics:
+      `TEST_COUNT` 2 233 -> 2 240 (six new tests plus the mirror rule);
+      `metrics.rs` is untouched, so `dump-metrics` still has to run before the
+      commit and `guards::verify_metrics_sync` fails until it does.

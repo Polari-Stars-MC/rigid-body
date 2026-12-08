@@ -1,5 +1,5 @@
-//! Module-mirror CI guard for mps-test against mps-formula, mps-arena, mps-core
-//! and mps-cosmos.
+//! Module-mirror CI guard for mps-test against mps-formula, mps-arena,
+//! mps-unsafe, mps-core and mps-cosmos.
 //!
 //! DESIGN.md mandates that whenever a `mpd-core::rapier::*` submodule is added
 //! or renamed, the corresponding `mpd-test/src/rapier/<name>.rs` file must
@@ -16,6 +16,7 @@
 //! ```text
 //! formula/ == files(mps-formula/src) - names also in mps-core/src/rapier
 //! arena/   == files(mps-arena/src)   - {lib.rs} + test-only extras
+//! unsafe_/ == files(mps-unsafe/src)  - {lib.rs}
 //! rapier/  == files(mps-core/src/rapier) + test-only extras
 //! cosmos/  == files(mps-cosmos/src) - {ffi} + test-only extras
 //! ```
@@ -179,6 +180,20 @@ mod tests {
     #[test]
     fn arena_submodules_mirror_arena_src() {
         check_mirror("mps-test/src/arena", "mps-arena/src", &[], &[]);
+    }
+
+    /// `mps-test/src/unsafe_/` mirrors `mps-unsafe/src/` (1:1, minus the crate
+    /// root).
+    ///
+    /// The crate has two modules with content — `layout` (the metadata tables)
+    /// and `abi` (the C entries) — and both are mirrored: the tables are pinned
+    /// against `mps-arena` and against the two payload crates' real writers, and
+    /// the entries are pinned against the tables. A module added to the crate
+    /// without a mirror file here would be a surface nobody checks, which is the
+    /// whole reason this crate has a mirror at all.
+    #[test]
+    fn unsafe_submodules_mirror_unsafe_src() {
+        check_mirror("mps-test/src/unsafe_", "mps-unsafe/src", &[], &[]);
     }
 
     /// `mps-test/src/rapier/` mirrors `mps-core/src/rapier/`.

@@ -1,6 +1,7 @@
-# ci-core.yml: mps-core and everything upstream of it (mps-formula, the
-# vendored rapier, the build-time helper crates). Runs only when one of those
-# paths changes. Tests: src/formula/ + src/rapier/ + src/guards/ in mps-test.
+# ci-core.yml: mps-core and everything upstream of it (mps-formula, mps-arena,
+# mps-unsafe, the vendored rapier, the build-time helper crates). Runs only
+# when one of those paths changes. Tests: src/formula/ + src/rapier/ +
+# src/guards/ + src/unsafe_/ in mps-test.
 
 name: CI core
 
@@ -9,6 +10,8 @@ on:
     branches: [main]
     paths:
       - 'crates/mps-formula/**'
+      - 'crates/mps-arena/**'
+      - 'crates/mps-unsafe/**'
       - 'crates/mps-core/**'
       - 'crates/mps-build-common/**'
       - 'crates/mps-bindgen-macro/**'
@@ -28,6 +31,8 @@ on:
     branches: [main]
     paths:
       - 'crates/mps-formula/**'
+      - 'crates/mps-arena/**'
+      - 'crates/mps-unsafe/**'
       - 'crates/mps-core/**'
       - 'crates/mps-build-common/**'
       - 'crates/mps-bindgen-macro/**'
@@ -54,7 +59,7 @@ jobs:
     name: core
     uses: ./.github/workflows/_crate.yml
     with:
-      packages: -p mps-formula -p mps-arena -p mps-core -p mps-build-common -p mps-bindgen-macro
+      packages: -p mps-formula -p mps-arena -p mps-unsafe -p mps-core -p mps-build-common -p mps-bindgen-macro
       test-features: core
       os-matrix: '["ubuntu-latest", "windows-latest", "macos-latest"]'
       # cbindgen is pinned in Cargo.lock, so the header the build regenerated
@@ -64,4 +69,11 @@ jobs:
         echo '#include "crates/mps-core/include/rigid_body.h"' > /tmp/hdr_core.c
         echo 'int main(void) { return 0; }' >> /tmp/hdr_core.c
         gcc -I. -fsyntax-only -std=c11 -Wall -Werror /tmp/hdr_core.c
+        # The Unsafe accessor's header is generated the same way, so it is
+        # regenerated-and-diffed the same way, and it must compile as C11 on its
+        # own: it publishes the offsets a C host reads instead of recomputing.
+        git diff --exit-code -- crates/mps-unsafe/include/mps_unsafe.h
+        echo '#include "crates/mps-unsafe/include/mps_unsafe.h"' > /tmp/hdr_unsafe.c
+        echo 'int main(void) { return 0; }' >> /tmp/hdr_unsafe.c
+        gcc -I. -fsyntax-only -std=c11 -Wall -Werror /tmp/hdr_unsafe.c
 

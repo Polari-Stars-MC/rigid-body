@@ -4,6 +4,11 @@ members = [
     # The shared-memory arena protocol: header wire format, command ring and
     # segmented layout with no payload and no dependency (see the crate docs).
     "crates/mps-arena",
+    # The `sun.misc.Unsafe` accessor: the wire-format metadata surface
+    # (`mps_unsafe.h`) plus the hand-written Java classes a JVM host that cannot
+    # use `java.lang.foreign` reads an arena through. Depends on `mps-arena`
+    # only.
+    "crates/mps-unsafe",
     "crates/mps-core",
     "crates/mps-cosmos",
     "crates/mps-jni",

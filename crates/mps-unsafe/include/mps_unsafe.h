@@ -1,0 +1,521 @@
+#ifndef MPS_UNSAFE_H
+#define MPS_UNSAFE_H
+
+#pragma once
+
+/* Generated with cbindgen:0.29.4 */
+
+#include <stdarg.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdlib.h>
+
+/**
+ * Version of this metadata contract (the symbol set and the out-parameter
+ * shapes).
+ *
+ * Distinct from the *command* protocol version
+ * ([`layout::PROTOCOL_VERSION`]): this one changes when the entries below
+ * change, that one when the command ring changes. A host that reads a
+ * different number than it was built against is talking to a stale library and
+ * should refuse it rather than guess.
+ */
+#define ABI_VERSION 1
+
+/**
+ * The call succeeded.
+ */
+#define ERR_OK 0
+
+/**
+ * A required out-pointer was null.
+ */
+#define ERR_NULL_POINTER 1
+
+/**
+ * An argument is outside the domain this build accepts (here: an unknown body
+ * slot flavour id).
+ */
+#define ERR_INVALID_ARGUMENT 2
+
+/**
+ * A lookup named something that does not exist.
+ */
+#define ERR_NOT_FOUND 3
+
+/**
+ * A capacity was exceeded.
+ */
+#define ERR_CAPACITY 4
+
+/**
+ * A feature or protocol version this build does not speak.
+ */
+#define ERR_UNSUPPORTED 5
+
+/**
+ * A panic was caught at the boundary and turned into a status.
+ */
+#define ERR_INTERNAL 6
+
+/**
+ * Header offset of the arena magic (`u64`) — identifies the flavour.
+ */
+#define HEADER_MAGIC_OFFSET 0
+
+/**
+ * Width of the magic word (`u64`).
+ */
+#define HEADER_MAGIC_WIDTH 8
+
+/**
+ * Header offset of the layout version (`u32`).
+ */
+#define HEADER_VERSION_OFFSET 8
+
+/**
+ * Width of the layout version (`u32`).
+ */
+#define HEADER_VERSION_WIDTH 4
+
+/**
+ * Header offset of `flags`: bits 0..16 are the arena's own flags, bits 16..32
+ * carry the command-protocol version the host declares.
+ */
+#define HEADER_FLAGS_OFFSET 12
+
+/**
+ * Width of the `flags` word (`u32`).
+ */
+#define HEADER_FLAGS_WIDTH 4
+
+/**
+ * Header offset of `max_bodies` (`u32`).
+ */
+#define HEADER_MAX_BODIES_OFFSET 16
+
+/**
+ * Header offset of `max_colliders` (`u32`).
+ */
+#define HEADER_MAX_COLLIDERS_OFFSET 20
+
+/**
+ * Header offset of `max_events` (`u32`).
+ */
+#define HEADER_MAX_EVENTS_OFFSET 24
+
+/**
+ * Header offset of `max_commands` (`u32`).
+ */
+#define HEADER_MAX_COMMANDS_OFFSET 28
+
+/**
+ * Width of a capacity word (`u32`).
+ */
+#define HEADER_CAPACITY_WIDTH 4
+
+/**
+ * Header offset of `body_count` (`u32`, bodies the last flush wrote).
+ */
+#define HEADER_BODY_COUNT_OFFSET 32
+
+/**
+ * Header offset of `collider_count` (`u32`).
+ */
+#define HEADER_COLLIDER_COUNT_OFFSET 36
+
+/**
+ * Header offset of `event_count` (`u32`, events pending in the event ring).
+ */
+#define HEADER_EVENT_COUNT_OFFSET 40
+
+/**
+ * Header offset of `cmd_write` (`u32`): the command-ring write index, which
+ * doubles as the pending-command count. A host bumps it after writing a slot
+ * with a release-ordered store; the engine resets it to 0 after draining.
+ */
+#define HEADER_CMD_WRITE_OFFSET 44
+
+/**
+ * Width of a counter word (`body_count`, `cmd_write`, ...).
+ */
+#define HEADER_COUNTER_WIDTH 4
+
+/**
+ * Header offset of `body_slot_stride` (`u32`).
+ */
+#define HEADER_BODY_SLOT_STRIDE_OFFSET 48
+
+/**
+ * Header offset of `collider_slot_stride` (`u32`).
+ */
+#define HEADER_COLLIDER_SLOT_STRIDE_OFFSET 52
+
+/**
+ * Header offset of `cmd_slot_stride` (`u32`).
+ */
+#define HEADER_CMD_SLOT_STRIDE_OFFSET 56
+
+/**
+ * Header offset of `event_slot_stride` (`u32`).
+ */
+#define HEADER_EVENT_SLOT_STRIDE_OFFSET 60
+
+/**
+ * Width of a stride word (`u32`).
+ */
+#define HEADER_STRIDE_WIDTH 4
+
+/**
+ * Header offset of `body_handle_map_offset` (`u64`; 0 = the arena has none).
+ */
+#define HEADER_BODY_HANDLE_MAP_OFFSET 64
+
+/**
+ * Width of a region-offset word (`u64`).
+ */
+#define HEADER_REGION_OFFSET_WIDTH 8
+
+/**
+ * Header offset of `force_report_offset` (`u64`; 0 = absent).
+ */
+#define HEADER_FORCE_REPORT_OFFSET 72
+
+/**
+ * Header offset of `integration_params_offset` (`u64`; 0 = absent).
+ */
+#define HEADER_INTEGRATION_PARAMS_OFFSET 80
+
+/**
+ * Header offset of `force_summary_offset` (`u64`; 0 = absent).
+ */
+#define HEADER_FORCE_SUMMARY_OFFSET 88
+
+/**
+ * Header offset of `cmd_ring_offset` (`u64`).
+ */
+#define HEADER_CMD_RING_OFFSET 96
+
+/**
+ * Header offset of `event_ring_offset` (`u64`; 0 = the arena has none).
+ */
+#define HEADER_EVENT_RING_OFFSET 104
+
+/**
+ * Header offset of `collider_slots_offset` (`u64`; 0 = the arena has none).
+ */
+#define HEADER_COLLIDER_SLOTS_OFFSET 112
+
+/**
+ * Header offset of `force_law_count` (`u32`).
+ */
+#define HEADER_FORCE_LAW_COUNT_OFFSET 120
+
+/**
+ * Header offset of `cmd_rejected` (`u32`): cumulative commands the drain threw
+ * away, written by the engine and read by the host.
+ */
+#define HEADER_CMD_REJECTED_OFFSET 124
+
+/**
+ * Bytes of header before the first body slot.
+ *
+ * This is the one region offset the header does *not* carry: the body slots
+ * always start immediately after the header record, so a host derives their
+ * base from the header size it already knows. Both shipped flavours write a
+ * 128-byte header, which is why this is a constant and not a per-flavour
+ * lookup — `mps-test` pins it against `MPS_CORE_HEADER_SIZE` /
+ * `MPS_COSMOS_HEADER_SIZE` so the two cannot diverge silently.
+ */
+#define HEADER_BYTES 128
+
+/**
+ * Command-protocol version a host must speak (protocol v3).
+ */
+#define PROTOCOL_VERSION 3
+
+/**
+ * Bit offset of the host's protocol declaration inside the header `flags` word.
+ */
+#define PROTOCOL_SHIFT 16
+
+/**
+ * The word a host ORs into header `flags` before its first command.
+ *
+ * The drain rejects the whole batch when this declaration is missing or names
+ * another version, so it is not an optimisation: it is the handshake.
+ */
+#define FLAGS_HANDSHAKE (PROTOCOL_VERSION << PROTOCOL_SHIFT)
+
+/**
+ * Mask of the arena's own flag bits inside `flags` (bits 0..16).
+ */
+#define FLAGS_ARENA_BITS 65535
+
+/**
+ * Mask of the host's protocol declaration inside `flags` (bits 16..32).
+ */
+#define FLAGS_PROTOCOL_BITS 4294901760
+
+/**
+ * `flags` bit set when the arena spans more than one host mapping.
+ *
+ * A host that sees this must map every segment through the `segment_*`
+ * accessors instead of mapping `address()` + `size()` as one buffer. Both
+ * shipped flavours use bit 0 (the bit is an `ArenaSpec` field, so it is
+ * per-arena, and `mps-test` pins the two against each other).
+ */
+#define SEGMENTED_FLAG 1
+
+/**
+ * Byte offset of `cmd_type` (`u32`) inside a command slot.
+ */
+#define COMMAND_TYPE_OFFSET 0
+
+/**
+ * Byte offset of `body_index` (`u32`) inside a command slot. This is an arena
+ * index, not a handle.
+ */
+#define COMMAND_BODY_OFFSET 4
+
+/**
+ * Byte offset of `a0`, the first `f64` argument, inside a command slot.
+ */
+#define COMMAND_ARG_BASE 8
+
+/**
+ * Distance between two consecutive `f64` arguments.
+ */
+#define COMMAND_ARG_STRIDE 8
+
+/**
+ * Number of `f64` arguments one command slot carries.
+ */
+#define COMMAND_ARG_COUNT 7
+
+/**
+ * Stride of one command slot in bytes (64 for protocol v3).
+ *
+ * The same arithmetic `mps-arena` asserts (`arg base + arg count * arg stride`)
+ * rather than a second copy of the number it produces.
+ */
+#define COMMAND_SLOT_STRIDE (COMMAND_ARG_BASE + (COMMAND_ARG_COUNT * COMMAND_ARG_STRIDE))
+
+/**
+ * Wire number of `AddForce` (arguments: `a0..a2` force at the centre of mass).
+ */
+#define COMMAND_ADD_FORCE 0
+
+/**
+ * Highest command number this build understands.
+ */
+#define COMMAND_TYPE_MAX 15
+
+/**
+ * Fixed logical block size of one physical segment (1 GiB).
+ *
+ * A host mapping indexes with an `int`, so one mapping can never exceed
+ * `i32::MAX` bytes; a larger arena is one logical address space split over
+ * several allocations of at most this many bytes each. Written as the decimal
+ * value (not `1024 * 1024 * 1024`) so the C macro needs no integer-width
+ * reasoning.
+ */
+#define SEGMENT_BYTES 1073741824
+
+/**
+ * Hard cap on how many segments one arena may be split into (1024 x 1 GiB).
+ */
+#define MAX_SEGMENTS 1024
+
+/**
+ * Smallest segment size the planner accepts.
+ *
+ * Below one page a segment cannot hold a single access unit, so a plan asking
+ * for it is refused rather than producing an empty mapping.
+ */
+#define MIN_SEGMENT_BYTES 4096
+
+/**
+ * A body slot field the flavour does not publish.
+ *
+ * `u32::MAX` matches the sentinel the arena crates already use for "no such
+ * index" (`SegmentDescriptor::body_base`, `SECTOR_EDGE_EXP_NONE`), so a host
+ * can test for it without a second convention.
+ */
+#define BODY_SLOT_NO_FIELD UINT32_MAX
+
+/**
+ * Body-slot flavour id of `mps-core` (a rigid-body world).
+ */
+#define FLAVOUR_CORE 0
+
+/**
+ * Body-slot flavour id of `mps-cosmos` (the space simulator).
+ */
+#define FLAVOUR_COSMOS 1
+
+/**
+ * Bytes of `mps-core`'s body-slot tail: `body_type(4) + sleeping(4) +
+ * user_data(8)`.
+ */
+#define CORE_BODY_SLOT_TAIL_BYTES 16
+
+/**
+ * Bytes of `mps-cosmos`'s body-slot tail: the sector index (48) + its
+ * `edge_exp` (4) + the domain `edge_exp` (4) + alignment (8) + the domain index
+ * (96).
+ */
+#define COSMOS_BODY_SLOT_TAIL_BYTES 160
+
+/**
+ * The offsets and stride of one arena flavour's body slot.
+ *
+ * Every field is a byte offset inside the slot except [`Self::stride`], which
+ * is the distance between two slots. All fields are `u32` (never `usize`) so
+ * the struct has one layout in every host language and a C host can read it
+ * through a pointer without a translation step.
+ */
+typedef struct BodySlotLayout {
+  /**
+   * Distance between two consecutive slots, in bytes.
+   */
+  uint32_t stride;
+  /**
+   * Offset of the seqlock generation counter (`u64`): even = stable,
+   * odd = a writer is inside the slot, 0 = the slot is empty.
+   */
+  uint32_t generation;
+  /**
+   * Offset of `pos_x` (`f64`); `pos_y` and `pos_z` follow at +8 and +16.
+   */
+  uint32_t pose_x;
+  /**
+   * Offset of the pose quaternion (`f64` x 4), or [`BODY_SLOT_NO_FIELD`]
+   * when the flavour publishes no rotation at all — which is the case for
+   * both shipped flavours: the slot carries position and velocity only, and
+   * the orientation travels host to engine inside `SetPose` / `SetRotation`.
+   *
+   * The field stays in the table so a future slot that does publish a
+   * rotation has one place to say so, and so a host that reads it gets "no
+   * such field" instead of a plausible offset pointing at the linear
+   * velocity.
+   */
+  uint32_t quat;
+  /**
+   * Offset of `vel_x` (`f64`); `vel_y` and `vel_z` follow at +8 and +16.
+   */
+  uint32_t linvel;
+  /**
+   * Offset of `angvel_x` (`f64`); the other two components follow at +8/+16.
+   */
+  uint32_t angvel;
+  /**
+   * Offset of the flavour's own tail, i.e. everything after the eight words
+   * every flavour shares. The tail always runs to the end of the slot, so
+   * [`Self::tail_bytes`] is `stride - extra`.
+   */
+  uint32_t extra;
+} BodySlotLayout;
+
+#ifdef __cplusplus
+extern "C" {
+#endif // __cplusplus
+
+/**
+ * Report the version of this metadata contract.
+ *
+ * The first symbol a host should call: a mismatched [`ABI_VERSION`] means the
+ * rest of the symbol set cannot be trusted, so a host refuses the library
+ * instead of probing it.
+ */
+uint32_t mps_unsafe_abi_version(void);
+
+/**
+ * Report the word a host must OR into the header `flags` field (offset
+ * [`layout::HEADER_FLAGS_OFFSET`]) before it writes its first command.
+ *
+ * The value is `PROTOCOL_VERSION << PROTOCOL_SHIFT`, i.e. the command-protocol
+ * declaration in bits 16..32; the arena's own flag bits (0..16) are untouched
+ * by the OR. The engine's drain rejects the whole batch when the declaration is
+ * missing or names another version, so this is a handshake and not a hint.
+ *
+ * Call it once, after mapping and before the first `cmd_write` bump; repeating
+ * it is harmless (the OR is idempotent).
+ */
+uint32_t mps_unsafe_flags_handshake(void);
+
+/**
+ * Fill a [`BodySlotLayout`] for a body-slot flavour id.
+ *
+ * `flavour` is [`layout::FLAVOUR_CORE`] (0, a rigid-body arena) or
+ * [`layout::FLAVOUR_COSMOS`] (1, the space simulator). Any other value is
+ * refused with [`ERR_INVALID_ARGUMENT`] rather than defaulted: guessing a slot
+ * layout would make a host read the wrong words with no diagnostic.
+ *
+ * A host learns which flavour it mapped from the header `magic` word
+ * ([`layout::HEADER_MAGIC_OFFSET`]), not from this call.
+ *
+ * # Safety
+ *
+ * `out` must be null or point to a writable [`BodySlotLayout`] valid for the
+ * duration of the call. A null `out` is reported as [`ERR_NULL_POINTER`]: the
+ * entry has exactly one answer, so a caller asking for nothing is a bug.
+ */
+uint32_t mps_unsafe_body_slot_layout(uint32_t flavour, struct BodySlotLayout *out);
+
+/**
+ * Report the geometry of one command slot (command protocol v3).
+ *
+ * All six values come from [`crate::layout`]; each out-pointer may be null, and
+ * the values a host passes null for are simply not written:
+ *
+ * - `out_type` — byte offset of `cmd_type` (`u32`);
+ * - `out_body` — byte offset of `body_index` (`u32`, an arena index);
+ * - `out_arg_base` — byte offset of `a0`, the first `f64` argument;
+ * - `out_arg_stride` — distance between two consecutive arguments;
+ * - `out_arg_count` — number of `f64` arguments in the slot;
+ * - `out_slot_stride` — distance between two slots.
+ *
+ * The slot a host writes is at
+ * `cmd_ring_offset + index * slot_stride`, where `cmd_ring_offset` is read from
+ * the header ([`layout::HEADER_CMD_RING_OFFSET`]) and `index` is the value the
+ * host is about to publish as `cmd_write`.
+ *
+ * # Safety
+ *
+ * Every `out` pointer must be null or point to a writable `u32` valid for the
+ * duration of the call.
+ */
+uint32_t mps_unsafe_command_slot_geometry(uint32_t *out_type,
+                                          uint32_t *out_body,
+                                          uint32_t *out_arg_base,
+                                          uint32_t *out_arg_stride,
+                                          uint32_t *out_arg_count,
+                                          uint32_t *out_slot_stride);
+
+/**
+ * Report how an arena is cut into host mappings.
+ *
+ * - `out_segment_bytes` — the fixed logical size of one segment (`u64`);
+ * - `out_max_segments` — the hard cap on how many segments an arena may span;
+ * - `out_segmented_flag` — the header `flags` bit
+ *   ([`layout::HEADER_FLAGS_OFFSET`]) that says the arena needs more than one
+ *   mapping, i.e. that the host must map every segment instead of mapping
+ *   `address()` + `size()` as one buffer.
+ *
+ * Each out-pointer may be null and is then skipped.
+ *
+ * # Safety
+ *
+ * Every `out` pointer must be null or point to a writable value of the type it
+ * names (`u64`, `u32`, `u32`) valid for the duration of the call.
+ */
+uint32_t mps_unsafe_segment_geometry(uint64_t *out_segment_bytes,
+                                     uint32_t *out_max_segments,
+                                     uint32_t *out_segmented_flag);
+
+#ifdef __cplusplus
+}  // extern "C"
+#endif  // __cplusplus
+
+#endif  /* MPS_UNSAFE_H */
