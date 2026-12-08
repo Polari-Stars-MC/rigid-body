@@ -65,6 +65,27 @@
 //! - [`holes`] — the per-body and per-collider slot writers, the joint and body
 //!   cold record writers, the handle map that translates an arena index into the
 //!   owning crate's handle, and the per-force-type report.
+//!
+//! # The access-mode bundle entry
+//!
+//! A deployment may ship this crate as a **shared library next to the host**: the
+//! `cdylib` target exports one symbol, [`mps_arena_mode_descriptor_v1`], and a
+//! host that finds the file reports "arena mode available". It is the same source
+//! as the `rlib` the two payload crates link — nothing is gated on `crate-type`
+//! and nothing is feature-gated — so the descriptor always describes the protocol
+//! that was compiled in.
+//!
+//! The symbol is named after the mode rather than after the bundle because two
+//! mode libraries must be linkable into one binary: `mps-arena` and `mps-unsafe`
+//! both contribute an `rlib` to `mps-test`, and a shared global name would make
+//! that a multiple definition (`LNK2005`). `mps-unsafe` exports
+//! `mps_unsafe_mode_descriptor_v1`, so the two never collide, and the name a host
+//! resolved already says which library answered.
+//!
+//! A host never needs to load this library to use the arena: `mps-core` and
+//! `mps-cosmos` link the `rlib` statically. The optional library is what tells a
+//! host *which* access path the deployment installed, which is the question the
+//! bundle model answers (see `mps-mode-abi`).
 
 pub mod header;
 pub mod holes;
@@ -480,3 +501,67 @@ impl Arena {
 
 // No manual `Drop`: every segment owns (and releases) its own allocation, so
 // dropping the `Vec` returns the whole arena, however many segments it spans.
+
+// ---------------------------------------------------------------------------
+// The access-mode bundle entry
+// ---------------------------------------------------------------------------
+
+/// Version of the symbols published behind [`mps_arena_mode_descriptor_v1`].
+///
+/// Independent of [`header::CMD_PROTOCOL_VERSION`]: that one numbers the command
+/// ring (an arena-to-host wire format), this one numbers the access-mode handshake
+/// (a host-to-library contract, `mps-mode-abi`'s
+/// [`mps_mode_abi::MODE_ABI_VERSION`] being the outer envelope around it).
+pub const MODE_CONTRACT_VERSION: u32 = 1;
+
+/// The descriptor this library publishes when a host probes it as arena mode.
+///
+/// A `static`, so every call of [`mps_arena_mode_descriptor_v1`] (and of
+/// [`mode_descriptor`], its typed Rust twin) hands out the same address and a
+/// host may cache it for the process lifetime.
+pub static MODE_DESCRIPTOR: mps_mode_abi::ModeDescriptor = mps_mode_abi::descriptor(
+    mps_mode_abi::MODE_ARENA,
+    MODE_CONTRACT_VERSION,
+    mps_mode_abi::MODE_SYMBOLS,
+    "arena",
+);
+
+/// The address of [`MODE_DESCRIPTOR`], as a plain Rust function.
+///
+/// The typed accessor for a Rust caller: it is what the exported
+/// [`mps_arena_mode_descriptor_v1`] calls, and it answers with the identical
+/// pointer, so a test that cannot name a `#[no_mangle]` symbol still reads the
+/// descriptor the shipped library would hand out.
+pub fn mode_descriptor() -> *const mps_mode_abi::ModeDescriptor {
+    &MODE_DESCRIPTOR as *const mps_mode_abi::ModeDescriptor
+}
+
+/// The access-mode descriptor: the one symbol this library exports.
+///
+/// `fn() -> *const ModeDescriptor`, the name recorded in
+/// [`mps_mode_abi::ARENA_DESCRIPTOR_SYMBOL`] (and returned by
+/// [`mps_mode_abi::descriptor_symbol`] for [`mps_mode_abi::MODE_ARENA`]). A host
+/// resolves it, hands the result to [`mps_mode_abi::check_descriptor`] with
+/// [`mps_mode_abi::MODE_ARENA`] as the expected mode, and only then believes the
+/// library is an arena-mode bundle entry. The pointer is `static` data, so it
+/// never dangles and there is no release counterpart.
+///
+/// The name carries the mode because two mode libraries must be linkable into
+/// one binary: this crate and `mps-unsafe` are both linked by `mps-test`, and one
+/// shared global name would be a multiple definition. See `mps-mode-abi` for the
+/// per-mode symbol table.
+///
+/// # Why there is no `ffi_guard` here
+///
+/// The repository rule is that an `extern "C"` entry may not let a panic cross the
+/// boundary, and every entry that does work is wrapped in `ffi_guard` for it.
+/// This one cannot panic: its body is the address of a `static` that contains no
+/// pointer, no allocation and no arithmetic, so the compiler folds it to a single
+/// load of a constant — there is no unwind edge to catch, and a `catch_unwind`
+/// frame here would only pretend the function does work it does not. That is the
+/// documented exemption, not an oversight: the day this entry grows a body, it
+/// grows a barrier with it.
+#[unsafe(no_mangle)]
+pub extern "C" fn mps_arena_mode_descriptor_v1() -> *const mps_mode_abi::ModeDescriptor {
+    mode_descriptor()
+}

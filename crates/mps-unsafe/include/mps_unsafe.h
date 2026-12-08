@@ -11,6 +11,15 @@
 #include <stdlib.h>
 
 /**
+ * Version of the symbols published behind [`mps_unsafe_mode_descriptor_v1`].
+ *
+ * Independent of [`abi::ABI_VERSION`] (the `mps_unsafe_*` metadata contract):
+ * that one numbers the C entries a mapped-arena host calls, this one numbers the
+ * access-mode handshake described by `mps-mode-abi`.
+ */
+#define MODE_CONTRACT_VERSION 1
+
+/**
  * Version of this metadata contract (the symbol set and the out-parameter
  * shapes).
  *

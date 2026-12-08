@@ -33,6 +33,7 @@ mod tests {
         ("crates/mps-core/src", 0),
         ("crates/mps-cosmos/src", 6),
         ("crates/mps-arena/src", 0),
+        ("crates/mps-mode-abi/src", 0),
         ("crates/mps-unsafe/src", 0),
         ("crates/mps-formula/src", 11),
         ("crates/mps-jni/src", 0),

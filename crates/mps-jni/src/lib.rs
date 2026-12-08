@@ -31,6 +31,10 @@ pub(crate) use mps_core::rapier::error as er;
 pub mod abi;
 pub mod anvilkit;
 pub mod cosmos;
+// The access-mode bundle probe: which optional mode libraries (`mps-arena`,
+// `mps-unsafe`) this deployment ships next to the host, and the three
+// `MPSNative` methods that report it.
+pub mod modes;
 pub mod rapier;
 
 // -- abi --

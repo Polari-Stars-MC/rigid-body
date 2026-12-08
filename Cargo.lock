@@ -3870,6 +3870,9 @@ dependencies = [
 [[package]]
 name = "mps-arena"
 version = "0.1.4"
+dependencies = [
+ "mps-mode-abi",
+]
 
 [[package]]
 name = "mps-bindgen-macro"
@@ -3974,12 +3977,18 @@ name = "mps-jni"
 version = "0.1.4"
 dependencies = [
  "jni 0.21.1",
+ "libloading 0.8.9",
  "mps-bindgen-macro",
  "mps-core",
  "mps-cosmos",
  "mps-ffm",
  "mps-formula",
+ "mps-mode-abi",
 ]
+
+[[package]]
+name = "mps-mode-abi"
+version = "0.1.4"
 
 [[package]]
 name = "mps-opencl"
@@ -4003,6 +4012,7 @@ dependencies = [
  "mps-formula",
  "mps-gpu-abi",
  "mps-jni",
+ "mps-mode-abi",
  "mps-unsafe",
  "num-bigint",
  "num-rational",
@@ -4019,6 +4029,7 @@ dependencies = [
  "cbindgen",
  "mps-arena",
  "mps-build-common",
+ "mps-mode-abi",
 ]
 
 [[package]]

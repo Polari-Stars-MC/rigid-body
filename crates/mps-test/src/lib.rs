@@ -98,6 +98,21 @@ pub mod arena {
     pub mod segments;
 }
 
+/// Mirrors `mps-mode-abi/src`: the access-mode bundle contract.
+///
+/// The type-only contract the host library and the optional mode libraries
+/// (`mps-arena`, `mps-unsafe`) share: the descriptor a mode library publishes,
+/// the magic and ABI version that make a stale one refusable, and the status
+/// codes the host reports. The crate is one file, so the mirror is one module;
+/// it also checks the descriptors the two optional libraries actually publish,
+/// which is the half of the handshake no single crate can test about itself.
+#[cfg(feature = "mode_abi")]
+pub mod mode_abi {
+    // The descriptor contract: the status codes `check_descriptor` answers with,
+    // the name helper, and the two libraries' published descriptors.
+    pub mod contract;
+}
+
 /// Mirrors `mps-unsafe/src`.
 ///
 /// The `sun.misc.Unsafe` accessor: the metadata surface that describes an arena
@@ -309,6 +324,9 @@ pub mod jni {
     pub mod jni_rocket;
     // Java fixture declarations must remain exact matches for JNI macro exports.
     pub mod jni_signature_consistency;
+    // The access-mode probe (`mps::modes`): candidate file names, the "no library
+    // in this directory" path, and the bit mask the Java surface answers with.
+    pub mod mode_probe;
 }
 
 /// The loadable GPU stack: the C contract, the loader and the registration entries.

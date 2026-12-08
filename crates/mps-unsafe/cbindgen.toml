@@ -38,6 +38,15 @@ exclude = [
   # describe a value a C host could never obtain.
   "CORE_BODY_COLD",
   "BodyColdSlotLayout",
+  # The access-mode handshake. It answers `*const mps_mode_abi::ModeDescriptor`,
+  # a type from another crate that cbindgen cannot name, so emitting it would
+  # declare `const ModeDescriptor *mps_unsafe_mode_descriptor_v1(void)` with the
+  # struct declared nowhere — a header that stops compiling as C11. A host never
+  # calls it directly: it is resolved by name from the loader (`dlsym` /
+  # `GetProcAddress`) after `dlopen`, so the header does not need it. The
+  # `MODE_CONTRACT_VERSION` define below stays, because that is the number a host
+  # reads out of the descriptor this symbol returns.
+  "mps_unsafe_mode_descriptor_v1",
 ]
 include = [
   # The body-slot table and the flavour ids that select it.

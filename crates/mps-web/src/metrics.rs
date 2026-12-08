@@ -19,9 +19,9 @@
 /// Workspace version (from root Cargo.toml), for the footer / brand.
 pub const VERSION: &str = "0.1.4";
 /// Total number of `#[test]` items in `mps-test`.
-pub const TEST_COUNT: &str = "2273";
+pub const TEST_COUNT: &str = "2290";
 /// Total number of `jni!(`/`jni_e_c!(` method entries in `mps-jni`.
-pub const JNI_METHOD_COUNT: &str = "854";
+pub const JNI_METHOD_COUNT: &str = "857";
 /// Total number of `pub extern "C" fn` declarations in `mps-core/rapier`.
 pub const CORE_FFI_COUNT: &str = "1120";
 /// Number of `pub mod` formula submodules under mps-formula scientists+disciplines.

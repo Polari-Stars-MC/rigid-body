@@ -182,6 +182,24 @@ mod tests {
         check_mirror("mps-test/src/arena", "mps-arena/src", &[], &[]);
     }
 
+    /// `mps-test/src/mode_abi/` mirrors `mps-mode-abi/src/` (1:1, minus the
+    /// crate root).
+    ///
+    /// `mps-mode-abi` is a single-file crate — the access-mode bundle contract —
+    /// so its mirror has no module to pair with and carries the tests itself.
+    /// `contract` is the one test-only module: it pins the descriptor check and
+    /// then asks both optional libraries (`mps-arena`, `mps-unsafe`) for the
+    /// descriptor they publish, which is the half of the handshake no crate can
+    /// test about itself. The folder exists so that a second module in the
+    /// contract crate gets a mirror file instead of slipping in untested.
+    #[test]
+    fn mode_abi_submodules_mirror_mode_abi_src() {
+        // Test-only: the contract crate is one `lib.rs`, so every mirror module
+        // here is an extra rather than a counterpart.
+        const EXTRAS: &[&str] = &["contract"];
+        check_mirror("mps-test/src/mode_abi", "mps-mode-abi/src", EXTRAS, &[]);
+    }
+
     /// `mps-test/src/unsafe_/` mirrors `mps-unsafe/src/` (1:1, minus the crate
     /// root).
     ///

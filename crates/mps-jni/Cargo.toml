@@ -18,3 +18,10 @@ mps-core = { path = "../mps-core" }
 mps-ffm = { path = "../mps-ffm" }
 mps-cosmos = { path = "../mps-cosmos" }
 mps-bindgen-macro = { path = "../mps-bindgen-macro" }
+# The access-mode bundle contract: the descriptor the optional `mps-arena` /
+# `mps-unsafe` libraries publish and the check this crate's probe runs on it. It
+# is dependency-free, so linking it into the host costs nothing.
+mps-mode-abi = { path = "../mps-mode-abi" }
+# The probe opens the optional libraries at run time (the GPU stack does the same
+# in `mps-gpu`), because which ones exist is a property of the deployment.
+libloading = { workspace = true }

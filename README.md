@@ -2,7 +2,7 @@
 
 **mps** 既是米每秒，也是 Motion Physics System：一个 Rust workspace 物理引擎，用 **f64** 做刚体仿真，把世界、刚体、碰撞、查询、事件以及整个太空域收在一个稳定的 **C ABI** 后面。JVM 侧通过 JNI cdylib（`libmps`）或 FFM 直接调用它，Rapier 的类型从不跨越边界。
 
-- 版本 **0.1.4**，edition 2024，**18 个 crate**，约 20 万行 Rust。
+- 版本 **0.1.4**，edition 2024，**19 个 crate**，约 20 万行 Rust。
 - 对外只有两种界面：生成的 C 头文件（`rigid_body.h`、`cosmos.h`，以及给"用 `sun.misc.Unsafe` 直接读仲裁区"的宿主准备的 `mps_unsafe.h`）和 Java 类 `org.polaris2023.mps.MPSNative`。
 - `rapier/` 是 vendored 的 Rapier fork，自己是独立 workspace，经 path 依赖进来。
 
@@ -18,6 +18,7 @@
 | --- | --- | --- |
 | `mps-formula` | 纯公式层：数值进、数值出（经典力学、连续介质、光学、量子、天体、航天……） | 不碰 Rapier、不碰 handle/arena、不持有物理世界 |
 | `mps-arena` | 共享内存仲裁协议本身：头部、命令环、分段布局、空洞簿记、命令线格式 | 不含物理、不含 Rapier、不含 handle 类型 —— payload 由 `ArenaSpec` 描述，不由这个 crate 描述 |
+| `mps-mode-abi` | 访问模式 bundle 契约：可选模式库发布的描述符（magic、ABI 版本、模式 id、名字、契约版本）以及宿主拒绝它时用的状态码 | 没有行为、没有依赖、自己没有符号 —— 纯类型契约 |
 | `mps-core` | 通用刚体世界 + `mps_*` C ABI（软体、粒子、流体、破碎、铰接、查询、事件、共享内存仲裁） | 不把求解器类型送过 ABI |
 | `mps-cosmos` | 独立太空世界 + `cosmos_*` C ABI（八级框架、天体引力、轨道、飞行、域/星区格点） | 不依赖 `mps-core` |
 | `mps-unsafe` | 给"用 `sun.misc.Unsafe` 直接读仲裁区"的宿主准备的元数据面 + 生成的 Java 访问类（JDK 8 / Android，不用 FFM、不走 downcall） | 不含物理、不含 JNI、自己没有仲裁区 —— 只发布偏移和一对 Java 类 |
@@ -40,7 +41,7 @@
 | `mps-cann` | 昇腾 NPU 后端，走 CANN / AscendCL | 不碰 rapier 类型，不用 f64 |
 | `mps-opencl` | OpenCL 1.2+ 后端（老驱动、Kirin / Maleoon GPU） | 不碰 rapier 类型，不用 f64 |
 
-依赖严格单向：`mps-formula` / `mps-arena` ← `mps-core` / `mps-cosmos` ← `mps-jni` / `mps-ffm` / `mps-test` / `mps-web`。`mps-cosmos` 不得依赖 `mps-core`；仲裁协议两边都不拥有，所以它单独放在 `mps-arena`。
+依赖严格单向：`mps-formula` / `mps-mode-abi` / `mps-arena` ← `mps-core` / `mps-cosmos` ← `mps-jni` / `mps-ffm` / `mps-test` / `mps-web`。`mps-cosmos` 不得依赖 `mps-core`；仲裁协议两边都不拥有，所以它单独放在 `mps-arena`。
 
 ## 规模（当前快照）
 
@@ -48,13 +49,13 @@
 
 | 指标 | 数值 |
 | --- | --- |
-| 工作区 crate | 18 |
-| 测试数（`mps-test`，镜像全部 crate） | 2273 |
+| 工作区 crate | 19 |
+| 测试数（`mps-test`，镜像全部 crate） | 2290 |
 | `mps-formula` 子模块（学科 + 科学家）/ 公开函数 | 147 / 939 |
 | `mps-core` C 导出（`pub extern "C"`） | 1120 |
 | `mps-cosmos` C 导出（`cosmos_*`） | 131 |
 | `mps-formula` C 导出 | 163 |
-| JNI 入口（`MPSNative` 方法） | 854 |
+| JNI 入口（`MPSNative` 方法） | 857 |
 | 内置天体 / 卫星 | 10 / 30 |
 | 可选重力模型 / 轨道积分器 | 4 / 6 |
 
@@ -264,6 +265,39 @@ for (int i = 0; i < count; i++) {
 ```
 
 每个访问单元都完整地落在一段之内：切点只落在区域边界或该区域步长的整数倍上，因此 body 槽、命令槽、碰撞体槽、事件槽、handle 表项都不会被切成两半。`worldGetArenaSegmentBodyBase` / `..._BodyCapacity` 直接把每段的 body 区间交给宿主，宿主不需要自己重算这套算术。header `flags` 的第 0 位（`MPS_CORE_ARENA_FLAG_SEGMENTED`）标记"需要多段映射"；`MPS_CORE_ARENA_SEGMENT_BYTES`（1 GiB）与 `MPS_CORE_ARENA_MAX_SEGMENTS`（1024）界定上限，各容量上限为 1e8 槽，`MPS_CORE_MAX_ARENA_TOTAL_BYTES` 也从 256 MiB 的硬顶变成 1 TiB 的总量。cosmos arena 完全对齐（`cosmos_world_get_shared_arena_segment_*` / `cosmosWorldGetSharedArenaSegment*`）。
+
+### 2c. 装的是哪种访问模式？（可选的 bundle 库）
+
+宿主库在编译期不做任何取舍。一次部署 = `mps` 加上（可选的）一到两个**模式库**，放在宿主库旁边，宿主在运行期去问它 —— 和 GPU 那套完全同构：
+
+| 宿主旁边放了什么 | 宿主可以走哪条路 |
+| --- | --- |
+| 只有 `mps` | 经典 FFI 回读：每个值一次 JNI 调用。完备，处处可用 |
+| `mps` + `mps-arena` | **arena 模式**：每个 world 映射一块缓冲区，整帧从缓冲里读 |
+| `mps` + `mps-unsafe` | **Unsafe 模式**：同一块 arena，走 `sun.misc.Unsafe`（不需要 `java.lang.foreign`） |
+| `mps` + 两者 | 两种模式都可用；它们是叠加关系，不是二选一 |
+
+```java
+public static native int modesEnabled();          // 位掩码：1 << modeId，0 = 只有经典 FFI
+public static native boolean modeAvailable(int mode);
+public static native int modeContractVersion(int mode);   // 不可用时返回 0
+
+int ARENA  = 1;
+int UNSAFE = 2;
+
+int modes = modesEnabled();
+if ((modes & (1 << ARENA)) != 0 && modeContractVersion(ARENA) == 1) {
+    // 走共享内存 arena：每帧一次调用，所有值从缓冲区读。
+} else if ((modes & (1 << UNSAFE)) != 0) {
+    // 同一块 arena，用 sun.misc.Unsafe 读（JDK 8 / Android）。
+} else {
+    // 经典 FFI 回读。永远正确，也是最慢的一条。
+}
+```
+
+探测顺序：先在**宿主库自己所在的目录**里找 `mps-arena.dll` / `mps_arena.dll`（`mps-unsafe` 同理），也就是说 Windows 上用 `GetModuleHandleExW`、unix 上用 `dladdr` —— 不是 `current_exe()`，那拿到的是 JVM 自己；然后在 `MPS_MODE_PATH` 列出的目录里按顺序找；到此为止。它绝不会把裸文件名交给加载器：裸名会走操作系统的搜索路径，可能把宿主和另一个版本的引擎配到一起。只有在导出了该模式自己的描述符符号（arena 是 `mps_arena_mode_descriptor_v1`，unsafe 是 `mps_unsafe_mode_descriptor_v1`，两个名字不同所以两个库可以链进同一个二进制）、并且该描述符通过了版本/模式/名称检查（`mps-mode-abi`）时，库才会被接受；其余情况一律拒绝并报告，不猜。找不到文件不是错误：那意味着这次部署走经典路径，`lastErrorCode()` 不会被动过。
+
+加载是纯增量：描述符里的契约版本就是宿主在信任其后的符号之前要比对的东西；宿主会把库一直保持加载到进程结束，所以它交出去的指针永远不会比代码活得久。线格式、状态码和 bundle 模型本身写在 `mps-mode-abi` 的文档里。
 
 ### 3. 太空侧：卫星绕地球飞一圈（Java / JNI）
 

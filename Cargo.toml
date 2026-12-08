@@ -1,6 +1,10 @@
 [workspace]
 members = [
     "crates/mps-formula",
+    # The access-mode bundle contract: the descriptor every optional mode library
+    # (`mps-arena`, `mps-unsafe`) publishes and the check the host runs before it
+    # trusts one. Dependency-free for the same reason `mps-gpu-abi` is.
+    "crates/mps-mode-abi",
     # The shared-memory arena protocol: header wire format, command ring and
     # segmented layout with no payload and no dependency (see the crate docs).
     "crates/mps-arena",

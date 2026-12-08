@@ -1,0 +1,19 @@
+[package]
+name = "mps-mode-abi"
+version.workspace = true
+edition.workspace = true
+description = "The C contract between the mps host library and the optional access-mode libraries."
+
+[lib]
+# `rlib` only. This is the type-only contract, statically linked into the host and
+# into every mode library; it exports no `#[no_mangle]` symbol of its own, so
+# linking it into three libraries costs nothing. Each mode library exports the one
+# symbol the contract names.
+crate-type = ["rlib"]
+
+[dependencies]
+# Deliberately empty, exactly like `mps-gpu-abi`: plain `#[repr(C)]` data, integer
+# constants and three helpers. It must stay dependency-free so the host and both
+# optional libraries can share it without dragging anything along, and it must not
+# depend on `mps-arena` / `mps-unsafe` for the same reason those two must not name
+# each other's world.

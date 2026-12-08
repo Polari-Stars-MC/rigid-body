@@ -18,6 +18,7 @@ In long orbits, spaceflight and n-body work, f32 drift is not acceptable. Precis
 | --- | --- | --- |
 | `mps-formula` | Pure formulas: numbers in, numbers out (classical mechanics, continua, optics, quantum, astrophysics, spaceflight, ...) | No Rapier, no handles, no arena, no physics world |
 | `mps-arena` | The shared-memory arena protocol on its own: header, command ring, segmented layout, hole bookkeeping, command wire format | No physics, no Rapier, no handle types — a payload is described by an `ArenaSpec`, not by this crate |
+| `mps-mode-abi` | The access-mode bundle contract: the descriptor an optional mode library publishes (magic, ABI version, mode id, name, contract version) and the status codes the host refuses one with | No behaviour, no dependency, no symbol of its own — a type-only contract |
 | `mps-core` | General rigid-body world + the `mps_*` C ABI (soft bodies, particles, fluids, fracture, articulation, queries, events, shared-memory arena) | Never sends solver types across the ABI |
 | `mps-cosmos` | Standalone space world + the `cosmos_*` C ABI (eight-level frames, celestial gravity, orbits, flight, domain/sector lattices) | Must not depend on `mps-core` |
 | `mps-unsafe` | The metadata surface and the generated Java accessor for hosts that read the arenas through `sun.misc.Unsafe` (JDK 8 / Android; no FFM, no downcall) | No physics, no JNI, no arena of its own — it publishes offsets and one Java class pair |
@@ -43,7 +44,7 @@ engine on the CPU.
 | `mps-cann` | The Ascend NPU backend through CANN / AscendCL | No rapier types, no f64 |
 | `mps-opencl` | The OpenCL 1.2+ backend (legacy drivers, Kirin / Maleoon GPUs) | No rapier types, no f64 |
 
-Dependencies are strictly one-way: `mps-formula` / `mps-arena` ← `mps-core` / `mps-cosmos` ← `mps-jni` / `mps-ffm` / `mps-test` / `mps-web`. `mps-cosmos` must never depend on `mps-core`; the arena protocol belongs to neither, which is why it lives in `mps-arena`.
+Dependencies are strictly one-way: `mps-formula` / `mps-mode-abi` / `mps-arena` ← `mps-core` / `mps-cosmos` ← `mps-jni` / `mps-ffm` / `mps-test` / `mps-web`. `mps-cosmos` must never depend on `mps-core`; the arena protocol belongs to neither, which is why it lives in `mps-arena`.
 
 ## Scale (current snapshot)
 
@@ -51,13 +52,13 @@ The numbers come from `cargo run -p xtask -- dump-metrics` (output: `crates/mps-
 
 | Metric | Value |
 | --- | --- |
-| Workspace crates | 18 |
-| Tests (`mps-test`, mirroring every crate) | 2273 |
+| Workspace crates | 19 |
+| Tests (`mps-test`, mirroring every crate) | 2290 |
 | `mps-formula` submodules (disciplines + scientists) / public functions | 147 / 939 |
 | `mps-core` C exports (`pub extern "C"`) | 1120 |
 | `mps-cosmos` C exports (`cosmos_*`) | 131 |
 | `mps-formula` C exports | 163 |
-| JNI entries (`MPSNative` methods) | 854 |
+| JNI entries (`MPSNative` methods) | 857 |
 | Built-in celestial bodies / moons | 10 / 30 |
 | Selectable gravity models / orbit integrators | 4 / 6 |
 
@@ -267,6 +268,39 @@ for (int i = 0; i < count; i++) {
 ```
 
 Every access unit stays wholly inside one segment: cut points land on region boundaries or on a whole multiple of the region's stride, so a body slot, a command slot, a collider slot, an event slot or a handle-map entry is never split across two mappings. `worldGetArenaSegmentBodyBase` / `..._BodyCapacity` hand a host each segment's body range directly, so it never has to replay that arithmetic. Header `flags` bit 0 (`MPS_CORE_ARENA_FLAG_SEGMENTED`) marks a multi-mapping arena, `MPS_CORE_ARENA_SEGMENT_BYTES` (1 GiB) and `MPS_CORE_ARENA_MAX_SEGMENTS` (1024) bound it, the capacity caps are 1e8 slots per array, and `MPS_CORE_MAX_ARENA_TOTAL_BYTES` is now a 1 TiB total instead of a 256 MiB ceiling. The cosmos arena mirrors all of it (`cosmos_world_get_shared_arena_segment_*` / `cosmosWorldGetSharedArenaSegment*`).
+
+### 2c. Which access mode is installed? (the optional bundle libraries)
+
+The host library decides nothing at build time. A deployment ships `mps` plus, optionally, one or two **mode libraries** next to it, and the host asks them at run time — the same shape the GPU stack uses:
+
+| Shipped next to the host | What the host may do |
+| --- | --- |
+| `mps` alone | Classic FFI read-back: one JNI call per value. Complete, works everywhere |
+| `mps` + `mps-arena` | **Arena mode**: map one buffer per world and read whole frames out of it |
+| `mps` + `mps-unsafe` | **Unsafe mode**: the same arena through `sun.misc.Unsafe` (no `java.lang.foreign`) |
+| `mps` + both | Both modes; they are additive, not alternatives |
+
+```java
+public static native int modesEnabled();          // bitmask: 1 << modeId, 0 = classic FFI only
+public static native boolean modeAvailable(int mode);
+public static native int modeContractVersion(int mode);   // 0 when the mode is unavailable
+
+int ARENA  = 1;
+int UNSAFE = 2;
+
+int modes = modesEnabled();
+if ((modes & (1 << ARENA)) != 0 && modeContractVersion(ARENA) == 1) {
+    // Drive the shared-memory arena: one call per frame, all values from the buffer.
+} else if ((modes & (1 << UNSAFE)) != 0) {
+    // Same arena, read through sun.misc.Unsafe (JDK 8 / Android).
+} else {
+    // Classic FFI read-back. Always correct, and slowest.
+}
+```
+
+What the probe does, in order: look for `mps-arena.dll` / `mps_arena.dll` (and the `mps-unsafe` pair) in **the directory of the host library itself** (`GetModuleHandleExW` on Windows, `dladdr` on unix — not `current_exe()`, which is the JVM), then in every directory listed in `MPS_MODE_PATH`, and nowhere else. It never passes a bare file name to the loader, because a bare name follows the OS search path and can pair the host with a different build of the engine. A library is accepted only if it exports its own mode's descriptor symbol (`mps_arena_mode_descriptor_v1` for the arena library, `mps_unsafe_mode_descriptor_v1` for the Unsafe one — two names, so both libraries can be linked into one binary) and that descriptor passes the version/mode/name check (`mps-mode-abi`); anything else is refused and reported, not guessed. A missing file is not an error: it means the deployment took the classic path, and `lastErrorCode()` stays untouched.
+
+Loading a mode library is additive to a running process: the descriptor's contract version is what a host compares before it trusts a symbol beyond it, and the host keeps the library loaded for the life of the process, so a pointer it handed out can never outlive its code. `mps-mode-abi` documents the wire layout, the status codes and the bundle model itself.
 
 ### 3. Space side: one orbit around Earth (Java / JNI)
 

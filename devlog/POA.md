@@ -1270,3 +1270,74 @@ the other two record families and makes the one implicit layout rule explicit.
       side, so none of its strides moved.
 - [ ] b807 open: a host that wants to skip collider re-upload pays one seqlock read per collider
       per frame; there is no "any collider changed" aggregate word yet.
+
+## Access-mode bundle: optional libraries next to the host (2026-12-08)
+
+A deployment now extends the host library by *shipping files next to it*, the way the GPU stack
+loads backends: `mps` alone is the classic FFI read-back, `mps` + `mps-arena` is arena mode,
+`mps` + `mps-unsafe` is Unsafe mode. The host probes, refuses mismatches and reports one state per
+mode instead of choosing at build time.
+
+- [x] c901 the contract crate `mps-mode-abi` (zero dependencies, like `mps-gpu-abi`): one
+      `#[repr(C)] ModeDescriptor` (48 bytes), the `MPS_MODE` magic, mode ids 1/2 with 3.. reserved,
+      the `mps_mode_descriptor_v1` symbol name, five `DESCRIPTOR_*` status codes and one pure
+      `check_descriptor`. A descriptor whose `abi_version` is newer than `MODE_ABI_VERSION` is
+      refused, never reinterpreted.
+- [x] c902 both optional libraries export the handshake and nothing else: `mps-arena` and
+      `mps-unsafe` publish a `static` descriptor (`arena`, `unsafe`, contract version 1) behind
+      `mps_mode_descriptor_v1`. Both became `["rlib", "cdylib"]`; nothing is gated on `crate-type`.
+- [x] c903 the probe lives in `mps-jni::modes`: candidate names in both spellings, host-library
+      directory first (`GetModuleHandleExW` / `dladdr`, not `current_exe`), then `MPS_MODE_PATH`,
+      then nothing. Loaded libraries are held in the report's `OnceLock` for the process lifetime,
+      because a host holds a pointer into them.
+- [x] c904 the Java surface is additive: `modesEnabled()`, `modeAvailable(int)`,
+      `modeContractVersion(int)`. `metrics.rs`'s `JNI_METHOD_COUNT` moves 854 -> 857.
+- [x] c905 one global symbol cannot be defined twice in one link unit: two `rlib`s that both
+      export `mps_mode_descriptor_v1` fail to link, and `mps-test` links both mode crates. The
+      export is therefore behind an on-by-default `mode-bundle` feature (a shipped `cdylib` always
+      has it), `mps-test` consumes `mps-unsafe` with `default-features = false`, and reads the same
+      descriptor through `mode_descriptor()`. Nothing is conditional on `crate-type`.
+- [x] c906 `mps-unsafe`'s export returns `*const c_void` rather than `*const ModeDescriptor`,
+      because cbindgen emits every `no_mangle` function into `mps_unsafe.h` and cannot see a type
+      from another crate: the typed spelling would publish a declaration whose type is declared
+      nowhere, and CI compiles that header as C11. Same ABI; `mps-arena` keeps the typed signature
+      (it generates no header). Restoring the typed signature needs one `export.exclude` entry in
+      `crates/mps-unsafe/cbindgen.toml`, which this round was not allowed to touch.
+- [ ] c907 open: `cargo test --workspace` unifies features across the selected packages, so
+      `mps-unsafe`'s export comes back on and the test binary hits the duplicate symbol. CI and the
+      documented workflow use `cargo test -p mps-test`, which does not. Fixing it needs either a
+      per-target export or the symbols to differ per mode.
+- [ ] c908 open: the probe's positive path is verified by building the two `cdylib`s and running
+      the report against them; no `mps-test` assertion requires a real mode library to be present,
+      because a test that shipped its own fixture would test the fixture.
+
+## Access-mode bundle, second pass: one descriptor symbol per mode (2026-12-08)
+
+The bundle's single global symbol was a design compromise: two mode libraries that both define it
+cannot be linked into one binary (`LNK2005`), so the export had to hide behind a Cargo feature, and
+that feature broke `cargo test --workspace` through feature unification. Each mode now names its own
+symbol, which removes the collision instead of hiding it.
+
+- [x] d001 `mps-mode-abi`: `DESCRIPTOR_SYMBOL` is replaced by `ARENA_DESCRIPTOR_SYMBOL`
+      (`mps_arena_mode_descriptor_v1`) and `UNSAFE_DESCRIPTOR_SYMBOL`
+      (`mps_unsafe_mode_descriptor_v1`), plus `descriptor_symbol(mode)`, which returns `None` for an
+      unknown mode id. Supersedes c901's single name.
+- [x] d002 both crates export their own name unconditionally: the `mode-bundle` feature and its
+      `#[cfg]` gate are gone. `mps-unsafe`'s export is typed `*const ModeDescriptor` again, and
+      `mps_unsafe.h` loses the `const void *mps_mode_descriptor_v1(void);` declaration through one
+      `[export] exclude` entry (cbindgen cannot name another crate's type). Closes c902, c905, c906.
+- [x] d003 the probe resolves `descriptor_symbol(mode)` for the mode it is probing; the search
+      order, the `GetModuleHandleExW` / `dladdr` anchors, the `OnceLock` and the Java surface are
+      unchanged.
+- [x] d004 `mps-test` drops `default-features = false` and calls both exported functions; one new
+      assertion pins that the two symbol names are distinct and that neither names the other mode.
+      Closes c907: `cargo test --workspace --exclude mps-web --lib` now links and runs.
+- [ ] d005 open: `mps_unsafe.dll` also exports `mps_arena_mode_descriptor_v1`, because a Rust
+      `cdylib` exports the `no_mangle` items of the `rlib`s it links and `mps-unsafe` links
+      `mps-arena`. Harmless for the probe (each file is asked only for its own mode's symbol, and
+      `check_descriptor` refuses a mismatched mode), but a copy of `mps-unsafe.dll` renamed to
+      `mps-arena.dll` would be accepted as arena mode by its descriptor. Hiding one symbol from one
+      cdylib needs a per-target export list, which stable Rust does not have.
+- [ ] d006 open: `metrics.rs` is stale for this whole bundle (`TEST_COUNT` 2273 -> 2290,
+      `JNI_METHOD_COUNT` 854 -> 857); the coordinator regenerates it with `cargo run -p xtask --
+      dump-metrics`.

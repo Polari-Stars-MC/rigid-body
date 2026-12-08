@@ -5,10 +5,16 @@ edition.workspace = true
 description = "The sun.misc.Unsafe accessor for the shared arenas: a metadata surface plus the C entries a JVM host reads it from."
 
 [lib]
-# `rlib` only. The C entries in `src/abi.rs` are compiled into whichever host
-# links this crate (the `mps-jni` cdylib, or a host that only wants the
-# metadata), so this crate never ships a shared library of its own.
-crate-type = ["rlib"]
+# `rlib` + `cdylib`. The rlib is what a host that only wants the metadata links,
+# and the cdylib is the *optional* access-mode library a deployment ships next to
+# the host: it exports exactly one symbol, `mps_unsafe_mode_descriptor_v1` (see
+# `mps-mode-abi`). The C entries in `src/abi.rs` stay available either way, and
+# nothing is gated on `crate-type`.
+#
+# The export is unconditional: both mode libraries name their own symbol, so this
+# rlib and `mps-arena`'s can be linked into one binary without a multiple
+# definition and without a build flag to hide either one.
+crate-type = ["rlib", "cdylib"]
 
 [dependencies]
 # The wire format lives there. This crate must not depend on `mps-core` or
@@ -16,7 +22,13 @@ crate-type = ["rlib"]
 # physics engine, and the two payload numbers it does publish (the body-slot
 # layouts) are cross-checked by `mps-test` against the real writers instead of
 # by linking them.
+#
+# `mps-arena` exports its own handshake symbol (`mps_arena_mode_descriptor_v1`)
+# and this crate exports `mps_unsafe_mode_descriptor_v1`, so the two can be
+# linked into one binary — which `mps-test` does — with no feature to turn off.
 mps-arena = { path = "../mps-arena" }
+# The access-mode bundle contract: the descriptor type this crate publishes.
+mps-mode-abi = { path = "../mps-mode-abi" }
 
 [build-dependencies]
 cbindgen = "0.29.4"

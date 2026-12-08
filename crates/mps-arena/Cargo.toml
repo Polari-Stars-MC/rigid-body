@@ -5,13 +5,26 @@ edition.workspace = true
 description = "The shared-memory arena protocol: header wire format, SPSC command ring and segmented layout."
 
 [lib]
-# `rlib` only. This crate carries a wire format, not an ABI of its own: it
-# exports no `#[no_mangle]` symbol and every entry point it publishes is an
-# `extern "C"`-free Rust item, so linking it into two hosts costs nothing.
-crate-type = ["rlib"]
+# `rlib` + `cdylib`. The rlib is what `mps-core`, `mps-cosmos` and `mps-unsafe`
+# link, and the cdylib is the *optional* library a deployment ships next to the
+# host library: it exports exactly one symbol, `mps_arena_mode_descriptor_v1`, the
+# access-mode bundle's handshake (see `mps-mode-abi`). Everything else this crate
+# publishes stays an `extern "C"`-free Rust item, so linking the rlib costs
+# nothing, and nothing is gated on `crate-type`: both targets compile the same
+# source.
+#
+# The export is unconditional. Each mode library names its own symbol
+# (`mps_arena_mode_descriptor_v1`, `mps_unsafe_mode_descriptor_v1`), so this rlib
+# and `mps-unsafe`'s can be linked into one binary — which is what `mps-test` does
+# — without a multiple definition, and without a build flag to hide either one.
+crate-type = ["rlib", "cdylib"]
 
 [dependencies]
-# Deliberately empty: `mps-arena` is the bottom of the dependency graph (pure
-# `std` plus atomics, like `mps-gpu-abi`). It must never depend on `mps-core` or
-# `mps-cosmos`, otherwise the third accessor crate this exists for could not use
-# it without dragging a physics engine along.
+# The bundle contract: the descriptor type and the status codes this crate's one
+# exported symbol answers with. Dependency-free and behaviour-free, so it adds no
+# weight to the rlib the physics crates link.
+#
+# Still no physics: this crate must never depend on `mps-core` or `mps-cosmos`,
+# otherwise the third accessor crate this exists for could not use it without
+# dragging a physics engine along.
+mps-mode-abi = { path = "../mps-mode-abi" }
