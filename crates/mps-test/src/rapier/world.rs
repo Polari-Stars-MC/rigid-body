@@ -443,7 +443,7 @@ mod tests {
     }
 
     #[test]
-    fn double_buffer_allocates_and_swaps_two_regions() {
+    fn double_buffer_allocates_read_region() {
         const MIN_DATA: u64 = 8 * 192 + 8 * 176 + 4 * 160;
         let world = world_create(Vec3::default());
         assert!(!world.is_null());
@@ -462,22 +462,11 @@ mod tests {
         assert_eq!(world_double_buffer_ring_offset(world), MIN_DATA);
 
         let read = world_double_buffer_read_address(world);
-        let write = world_double_buffer_write_address(world);
         assert_ne!(read, 0);
-        assert_ne!(write, 0);
-        assert_ne!(read, write);
-
-        // Both regions are writable, zeroed, and 64-byte aligned.
-        for address in [read, write] {
-            assert_eq!(address % 64, 0);
-            let byte = unsafe { (address as *const u8).read_unaligned() };
-            assert_eq!(byte, 0);
-            unsafe { (address as *mut u8).write_unaligned(0xAB) };
-        }
-
-        assert_eq!(world_double_buffer_swap(world), Bool::TRUE);
-        assert_eq!(world_double_buffer_read_address(world), write);
-        assert_eq!(world_double_buffer_write_address(world), read);
+        assert_eq!(read % 64, 0);
+        let byte = unsafe { (read as *const u8).read_unaligned() };
+        assert_eq!(byte, 0);
+        unsafe { (read as *mut u8).write_unaligned(0xAB) };
 
         // Adding bodies grows capacity by powers of two and keeps the ring.
         let mut handles = Vec::new();
@@ -530,7 +519,7 @@ mod tests {
         assert_ne!(handle, 0);
 
         world_step(world, 1.0 / 60.0);
-        assert_eq!(world_double_buffer_write_frame(world), Bool::TRUE);
+        assert_eq!(world_double_buffer_refresh_read(world), Bool::TRUE);
         let read = world_double_buffer_read_address(world) as *const u8;
         assert_ne!(read as u64, 0);
         // Body hot starts at region offset 0: x, y, z.
@@ -550,7 +539,7 @@ mod tests {
 
         // Nothing cold changed: the next frame must clear the update flag.
         world_step(world, 1.0 / 60.0);
-        assert_eq!(world_double_buffer_write_frame(world), Bool::TRUE);
+        assert_eq!(world_double_buffer_refresh_read(world), Bool::TRUE);
         let read = world_double_buffer_read_address(world) as *const u8;
         let updated = unsafe { *read.add(body_cold) };
         assert_eq!(updated, 0, "unchanged cold data must not be marked updated");

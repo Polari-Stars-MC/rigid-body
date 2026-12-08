@@ -11913,9 +11913,8 @@ struct Bool world_get_clear_user_torque_after_step(const struct WorldHandle *wor
 /**
  * Allocate the world's two native bridge regions (`read` and `write`).
  *
- * The regions are zeroed, 64-byte aligned and owned by the world. The physics
- * thread writes into the write region; readers consume the read region; call
- * [`world_double_buffer_swap`] after publishing a frame to flip them.
+ * The regions are zeroed, 64-byte aligned and owned by the world. Native data
+ * is written into `read`; `write` is reserved for the Java command queue.
  *
  * # Safety
  *
@@ -11940,24 +11939,6 @@ uint64_t world_double_buffer_size(const struct WorldHandle *world);
  * `world` must be a valid pointer returned by `world_create` (or null).
  */
 uint64_t world_double_buffer_read_address(const struct WorldHandle *world);
-
-/**
- * Address of the current writer region, or 0 when none was created.
- *
- * # Safety
- *
- * `world` must be a valid pointer returned by `world_create` (or null).
- */
-uint64_t world_double_buffer_write_address(const struct WorldHandle *world);
-
-/**
- * Publish the writer region and make it the new reader region.
- *
- * # Safety
- *
- * `world` must be a valid pointer returned by `world_create`.
- */
-struct Bool world_double_buffer_swap(struct WorldHandle *world);
 
 /**
  * Record-data size of each bridge region, excluding the trailing ring buffer.
@@ -12010,11 +11991,11 @@ uint64_t world_double_buffer_body_cold_offset(const struct WorldHandle *world);
 uint64_t world_double_buffer_collider_cold_offset(const struct WorldHandle *world);
 
 /**
- * Write one frame into the write region and publish it (swap).
+ * Refresh the read region with one frame of world data.
  *
  * Call explicitly from the thread that owns the world, after `world_step`.
  */
-struct Bool world_double_buffer_write_frame(struct WorldHandle *world);
+struct Bool world_double_buffer_refresh_read(struct WorldHandle *world);
 
 #ifdef __cplusplus
 }  // extern "C"

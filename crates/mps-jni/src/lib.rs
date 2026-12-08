@@ -2893,8 +2893,6 @@ pub extern "system" fn RustMemoryFree(_env: JNIEnv, _class: jclass, _handle: jlo
 jni!(boolean worldDoubleBufferCreate(long world, long bytes) { wo::world_double_buffer_create(m::<WH>(world), bytes as u64).0 as jbyte });
 jni!(long worldDoubleBufferSize(long world) { wo::world_double_buffer_size(cp::<WH>(world)) as jlong });
 jni!(long worldDoubleBufferReadAddress(long world) { wo::world_double_buffer_read_address(cp::<WH>(world)) as jlong });
-jni!(long worldDoubleBufferWriteAddress(long world) { wo::world_double_buffer_write_address(cp::<WH>(world)) as jlong });
-jni!(boolean worldDoubleBufferSwap(long world) { wo::world_double_buffer_swap(m::<WH>(world)).0 as jbyte });
 
 jni!(long worldDoubleBufferDataSize(long world) { wo::world_double_buffer_data_size(cp::<WH>(world)) as jlong });
 jni!(long worldDoubleBufferRingSize(long world) { wo::world_double_buffer_ring_size(cp::<WH>(world)) as jlong });
@@ -2908,8 +2906,7 @@ jni!(long worldDoubleBufferRingOffset(long world) { wo::world_double_buffer_ring
 /// Return the native address of the current read region.
 ///
 /// Intended to be called right after `worldStep` on the physics thread; the
-/// returned memory is owned by the world and becomes the write region on the
-/// next `worldDoubleBufferSwap`.
+/// returned memory is owned by the world.
 jni!(long worldGetReadBuffer(long world) { wo::world_double_buffer_read_address(cp::<WH>(world)) as jlong });
 
 jni!(long worldDoubleBufferBodyColdOffset(long world) { wo::world_double_buffer_body_cold_offset(cp::<WH>(world)) as jlong });
@@ -2918,9 +2915,9 @@ jni!(long worldDoubleBufferColliderColdOffset(long world) { wo::world_double_buf
 /// Trigger one frame write into the double buffer and return the read pointer.
 ///
 /// Java calls this after `worldStep`, passing the world handle. Native writes
-/// the current state into the write region, swaps the regions, and returns the
-/// address of the freshly published read region.
+/// the current state into the read region and returns the
+/// address of the refreshed read region.
 jni!(long worldReadData(long world) {
-    wo::world_double_buffer_write_frame(m::<WH>(world));
+    wo::world_double_buffer_refresh_read(m::<WH>(world));
     wo::world_double_buffer_read_address(cp::<WH>(world)) as jlong
 });

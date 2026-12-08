@@ -351,25 +351,22 @@ unsafe fn db_write_u128(base: *mut u8, offset: usize, value: u128) {
     unsafe { base.add(offset).cast::<u128>().write_unaligned(value) };
 }
 
-/// Set the leading cold-updated byte by comparing the newly built cold record
-/// against last frame's read region. The handle is part of the cold record, so
-/// index reuse is detected as an update.
+/// Compare a newly built cold record against the old bytes already in the read
+/// region, set its leading updated byte, then copy it into place.
 #[inline]
-unsafe fn db_finish_cold(write: *mut u8, read: *const u8, offset: usize, len: usize) -> u8 {
-    let mut updated = 1u8;
-    if !read.is_null() && len > 1 {
-        let old = unsafe { std::slice::from_raw_parts(read.add(offset + 1), len - 1) };
-        let new = unsafe { std::slice::from_raw_parts(write.add(offset + 1), len - 1) };
-        if old == new {
-            updated = 0;
-        }
+unsafe fn db_finish_cold_stack(out: *mut u8, offset: usize, cold: &mut [u8]) {
+    let len = cold.len();
+    if len > 1 {
+        let old = unsafe { std::slice::from_raw_parts(out.add(offset + 1), len - 1) };
+        cold[0] = if old == &cold[1..] { 0 } else { 1 };
+    } else {
+        cold[0] = 1;
     }
-    unsafe { db_write_u8(write, offset, updated) };
-    updated
+    unsafe { std::ptr::copy_nonoverlapping(cold.as_ptr(), out.add(offset), len) };
 }
 
 /// Two fixed-size native regions owned by a world: the physics thread writes
-/// into `write`, readers consume `read`, and [`Self::swap`] publishes the frame.
+/// into `read`; `write` is reserved for the Java command queue.
 ///
 /// Each region is laid out as:
 ///
@@ -547,25 +544,23 @@ impl WorldDoubleBuffer {
         self.read as u64
     }
 
-    pub(crate) fn write_address(&self) -> u64 {
-        self.write as u64
-    }
-
-    /// Write one frame into the write region and flip the two regions.
+    /// Write one frame into the read region in place.
     ///
     /// Section order follows Rapier's collection order:
     ///
     /// ```text
     /// body hot | collider hot | body cold | collider cold | joint cold
     /// ```
-    pub(crate) fn write_frame(
+    ///
+    /// Cold records are built on the stack first so the old read-region bytes
+    /// can still be compared to produce the leading updated flag.
+    pub(crate) fn write_read_frame(
         &mut self,
         bodies: &RigidBodySet,
         colliders: &ColliderSet,
         impulse_joints: &ImpulseJointSet,
     ) {
-        let write = self.write;
-        let read = self.read as *const u8;
+        let out = self.read;
         let body_hot = self.body_hot_offset();
         let collider_hot = self.collider_hot_offset();
         let body_cold = self.body_cold_offset();
@@ -573,7 +568,7 @@ impl WorldDoubleBuffer {
         let joint_cold = self.joint_cold_offset();
 
         for (i, (handle, body)) in bodies.iter().enumerate().take(self.body_capacity) {
-            let base = unsafe { write.add(body_hot + i * DOUBLE_BUFFER_BODY_HOT) };
+            let base = unsafe { out.add(body_hot + i * DOUBLE_BUFFER_BODY_HOT) };
             let t = body.translation();
             let r = body.rotation();
             let lv = body.linvel();
@@ -601,25 +596,26 @@ impl WorldDoubleBuffer {
             }
 
             let offset = body_cold + i * DOUBLE_BUFFER_BODY_COLD;
-            let cold = unsafe { write.add(offset) };
+            let mut cold = [0u8; DOUBLE_BUFFER_BODY_COLD];
+            let c = cold.as_mut_ptr();
             let mass = body.mass();
             unsafe {
-                db_write_u64(cold, 8, pack_rigid_body_handle(handle));
-                db_write_f64(cold, 16, mass);
-                db_write_f64(cold, 24, if mass > 0.0 { 1.0 / mass } else { 0.0 });
-                db_write_f64(cold, 32, body.linear_damping());
-                db_write_f64(cold, 40, body.angular_damping());
-                db_write_f64(cold, 48, body.gravity_scale());
-                db_write_u32(cold, 56, body.locked_axes().bits() as u32);
-                db_write_u8(cold, 60, body.is_ccd_enabled() as u8);
-                db_write_u8(cold, 61, body.is_enabled() as u8);
-                db_write_u128(cold, 64, body.user_data);
-                db_finish_cold(write, read, offset, DOUBLE_BUFFER_BODY_COLD);
+                db_write_u64(c, 8, pack_rigid_body_handle(handle));
+                db_write_f64(c, 16, mass);
+                db_write_f64(c, 24, if mass > 0.0 { 1.0 / mass } else { 0.0 });
+                db_write_f64(c, 32, body.linear_damping());
+                db_write_f64(c, 40, body.angular_damping());
+                db_write_f64(c, 48, body.gravity_scale());
+                db_write_u32(c, 56, body.locked_axes().bits() as u32);
+                db_write_u8(c, 60, body.is_ccd_enabled() as u8);
+                db_write_u8(c, 61, body.is_enabled() as u8);
+                db_write_u128(c, 64, body.user_data);
+                db_finish_cold_stack(out, offset, &mut cold);
             }
         }
 
         for (i, (handle, collider)) in colliders.iter().enumerate().take(self.collider_capacity) {
-            let base = unsafe { write.add(collider_hot + i * DOUBLE_BUFFER_COLLIDER_HOT) };
+            let base = unsafe { out.add(collider_hot + i * DOUBLE_BUFFER_COLLIDER_HOT) };
             let t = collider.translation();
             let r = collider.rotation();
             unsafe {
@@ -634,95 +630,76 @@ impl WorldDoubleBuffer {
             }
 
             let offset = collider_cold + i * DOUBLE_BUFFER_COLLIDER_COLD;
-            let cold = unsafe { write.add(offset) };
+            let mut cold = [0u8; DOUBLE_BUFFER_COLLIDER_COLD];
+            let c = cold.as_mut_ptr();
             let collision_groups = collider.collision_groups();
             let solver_groups = collider.solver_groups();
             unsafe {
                 db_write_u64(
-                    cold,
+                    c,
                     8,
                     collider
                         .parent()
                         .map_or(0, |parent| pack_rigid_body_handle(parent)),
                 );
-                db_write_f64(cold, 16, collider.friction());
-                db_write_f64(cold, 24, collider.restitution());
-                db_write_f64(cold, 32, collider.density());
-                db_write_f64(cold, 40, collider.mass());
+                db_write_f64(c, 16, collider.friction());
+                db_write_f64(c, 24, collider.restitution());
+                db_write_f64(c, 32, collider.density());
+                db_write_f64(c, 40, collider.mass());
                 db_write_u64(
-                    cold,
+                    c,
                     48,
                     ((collision_groups.memberships.bits() as u64) << 32)
                         | collision_groups.filter.bits() as u64,
                 );
                 db_write_u64(
-                    cold,
+                    c,
                     56,
                     ((solver_groups.memberships.bits() as u64) << 32)
                         | solver_groups.filter.bits() as u64,
                 );
                 let flags = (collider.is_sensor() as u32) | ((collider.is_enabled() as u32) << 1);
-                db_write_u32(cold, 64, flags);
-                db_write_u32(cold, 68, collider.active_events().bits());
-                db_write_u32(cold, 72, collider.active_hooks().bits());
-                db_write_u32(cold, 76, collider.active_collision_types().bits() as u32);
-                db_write_f64(cold, 80, collider.contact_skin());
-                db_write_f64(cold, 88, collider.contact_force_event_threshold());
-                db_write_u128(cold, 96, collider.user_data);
-                db_finish_cold(write, read, offset, DOUBLE_BUFFER_COLLIDER_COLD);
+                db_write_u32(c, 64, flags);
+                db_write_u32(c, 68, collider.active_events().bits());
+                db_write_u32(c, 72, collider.active_hooks().bits());
+                db_write_u32(c, 76, collider.active_collision_types().bits() as u32);
+                db_write_f64(c, 80, collider.contact_skin());
+                db_write_f64(c, 88, collider.contact_force_event_threshold());
+                db_write_u128(c, 96, collider.user_data);
+                db_finish_cold_stack(out, offset, &mut cold);
             }
         }
 
         for (i, (handle, joint)) in impulse_joints.iter().enumerate().take(self.joint_capacity) {
             let offset = joint_cold + i * DOUBLE_BUFFER_JOINT_COLD;
-            let cold = unsafe { write.add(offset) };
             let anchor1 = joint.data.local_anchor1();
             let anchor2 = joint.data.local_anchor2();
             let axis1 = joint.data.local_axis1();
             let axis2 = joint.data.local_axis2();
+            let mut cold = [0u8; DOUBLE_BUFFER_JOINT_COLD];
+            let c = cold.as_mut_ptr();
             unsafe {
-                db_write_u64(cold, 8, pack_impulse_joint_handle(handle));
-                db_write_u64(cold, 16, pack_rigid_body_handle(joint.body1()));
-                db_write_u64(cold, 24, pack_rigid_body_handle(joint.body2()));
-                db_write_f64(cold, 32, anchor1.x);
-                db_write_f64(cold, 40, anchor1.y);
-                db_write_f64(cold, 48, anchor1.z);
-                db_write_f64(cold, 56, anchor2.x);
-                db_write_f64(cold, 64, anchor2.y);
-                db_write_f64(cold, 72, anchor2.z);
-                db_write_f64(cold, 80, axis1.x);
-                db_write_f64(cold, 88, axis1.y);
-                db_write_f64(cold, 96, axis1.z);
-                db_write_f64(cold, 104, axis2.x);
-                db_write_f64(cold, 112, axis2.y);
-                db_write_f64(cold, 120, axis2.z);
-                // The locked-axis mask and flags live in the tail; only 160 B
-                // records have room, so keep them past the axis block.
-                db_write_u32(cold, 128, joint.data.locked_axes.bits() as u32);
+                db_write_u64(c, 8, pack_impulse_joint_handle(handle));
+                db_write_u64(c, 16, pack_rigid_body_handle(joint.body1()));
+                db_write_u64(c, 24, pack_rigid_body_handle(joint.body2()));
+                db_write_f64(c, 32, anchor1.x);
+                db_write_f64(c, 40, anchor1.y);
+                db_write_f64(c, 48, anchor1.z);
+                db_write_f64(c, 56, anchor2.x);
+                db_write_f64(c, 64, anchor2.y);
+                db_write_f64(c, 72, anchor2.z);
+                db_write_f64(c, 80, axis1.x);
+                db_write_f64(c, 88, axis1.y);
+                db_write_f64(c, 96, axis1.z);
+                db_write_f64(c, 104, axis2.x);
+                db_write_f64(c, 112, axis2.y);
+                db_write_f64(c, 120, axis2.z);
+                db_write_u32(c, 128, joint.data.locked_axes.bits() as u32);
                 let flags = (joint.data.is_enabled() as u32)
                     | ((joint.data.contacts_enabled() as u32) << 1);
-                db_write_u32(cold, 132, flags);
-                db_finish_cold(write, read, offset, DOUBLE_BUFFER_JOINT_COLD);
+                db_write_u32(c, 132, flags);
+                db_finish_cold_stack(out, offset, &mut cold);
             }
-        }
-
-        self.swap();
-    }
-
-    pub(crate) fn swap(&mut self) {
-        std::mem::swap(&mut self.read, &mut self.write);
-    }
-}
-
-impl Drop for WorldDoubleBuffer {
-    fn drop(&mut self) {
-        let Ok(layout) = std::alloc::Layout::from_size_align(self.size, Self::ALIGN) else {
-            return;
-        };
-        // SAFETY: both pointers came from `alloc_zeroed` with this layout.
-        unsafe {
-            std::alloc::dealloc(self.read, layout);
-            std::alloc::dealloc(self.write, layout);
         }
     }
 }
@@ -895,8 +872,8 @@ pub struct PhysicsWorld {
     /// Default `false` (historical: torques are only cleared by the explicit
     /// `rigid_body_reset_torque`-style entry points).
     pub(crate) clear_user_torque_after_step: bool,
-    /// Optional two-region bridge: physics writes `write`, readers consume
-    /// `read`, and the host swaps them after publishing a frame.
+    /// Optional two-region bridge: native data is written into `read`;
+    /// `write` is reserved for the Java command queue.
     pub(crate) double_buffer: Option<WorldDoubleBuffer>,
     /// Relative force feature: per-body enabled state and local attachment point.
     #[cfg(feature = "relative-force")]
@@ -925,8 +902,8 @@ impl PhysicsWorld {
             .as_mut()
             .is_some_and(|buffer| buffer.ensure_layout(bodies, colliders, joints))
     }
-    /// Write the current world state into the write region and publish it.
-    pub(crate) fn write_double_buffer_frame(&mut self) {
+    /// Write the current world state into the read region.
+    pub(crate) fn refresh_double_buffer_read(&mut self) {
         if self.double_buffer.is_none() {
             return;
         }
@@ -934,7 +911,7 @@ impl PhysicsWorld {
         let Some(buffer) = self.double_buffer.as_mut() else {
             return;
         };
-        buffer.write_frame(&self.bodies, &self.colliders, &self.impulse_joints);
+        buffer.write_read_frame(&self.bodies, &self.colliders, &self.impulse_joints);
     }
 
     pub(crate) fn new(gravity: Vec3) -> Self {
@@ -2526,9 +2503,8 @@ pub extern "C" fn world_get_clear_user_torque_after_step(world: *const WorldHand
 
 /// Allocate the world's two native bridge regions (`read` and `write`).
 ///
-/// The regions are zeroed, 64-byte aligned and owned by the world. The physics
-/// thread writes into the write region; readers consume the read region; call
-/// [`world_double_buffer_swap`] after publishing a frame to flip them.
+/// The regions are zeroed, 64-byte aligned and owned by the world. Native data
+/// is written into `read`; `write` is reserved for the Java command queue.
 ///
 /// # Safety
 ///
@@ -2601,47 +2577,6 @@ pub extern "C" fn world_double_buffer_read_address(world: *const WorldHandle) ->
             .double_buffer
             .as_ref()
             .map_or(0, WorldDoubleBuffer::read_address)
-    })
-}
-
-/// Address of the current writer region, or 0 when none was created.
-///
-/// # Safety
-///
-/// `world` must be a valid pointer returned by `world_create` (or null).
-#[unsafe(no_mangle)]
-pub extern "C" fn world_double_buffer_write_address(world: *const WorldHandle) -> u64 {
-    ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_ref() }) else {
-            return 0;
-        };
-        world
-            .inner
-            .double_buffer
-            .as_ref()
-            .map_or(0, WorldDoubleBuffer::write_address)
-    })
-}
-
-/// Publish the writer region and make it the new reader region.
-///
-/// # Safety
-///
-/// `world` must be a valid pointer returned by `world_create`.
-#[unsafe(no_mangle)]
-pub extern "C" fn world_double_buffer_swap(world: *mut WorldHandle) -> Bool {
-    ffi_guard(Bool::FALSE, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
-            set_error(ERR_NULL_POINTER, "world is null");
-            return Bool::FALSE;
-        };
-        let Some(buffer) = world.inner.double_buffer.as_mut() else {
-            set_error(ERR_INVALID_ARGUMENT, "double buffer was not created");
-            return Bool::FALSE;
-        };
-        buffer.swap();
-        clear_error();
-        Bool::TRUE
     })
 }
 
@@ -2789,11 +2724,11 @@ pub extern "C" fn world_double_buffer_collider_cold_offset(world: *const WorldHa
     })
 }
 
-/// Write one frame into the write region and publish it (swap).
+/// Refresh the read region with one frame of world data.
 ///
 /// Call explicitly from the thread that owns the world, after `world_step`.
 #[unsafe(no_mangle)]
-pub extern "C" fn world_double_buffer_write_frame(world: *mut WorldHandle) -> Bool {
+pub extern "C" fn world_double_buffer_refresh_read(world: *mut WorldHandle) -> Bool {
     ffi_guard(Bool::FALSE, || {
         let Some(world) = (unsafe { world.as_mut() }) else {
             set_error(ERR_NULL_POINTER, "world is null");
@@ -2803,7 +2738,7 @@ pub extern "C" fn world_double_buffer_write_frame(world: *mut WorldHandle) -> Bo
             set_error(ERR_INVALID_ARGUMENT, "double buffer was not created");
             return Bool::FALSE;
         }
-        world.inner.write_double_buffer_frame();
+        world.inner.refresh_double_buffer_read();
         clear_error();
         Bool::TRUE
     })
