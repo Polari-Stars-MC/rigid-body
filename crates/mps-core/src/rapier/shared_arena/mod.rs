@@ -125,7 +125,11 @@
 //! 144     8      joint_slots_offset (u64, 0 = the arena has no joint region)
 //! 152     8      body_slots_offset (u64, byte offset of the first body slot;
 //!                published so a host never derives it from a header size)
-//! 160     —      body_slots[max_bodies × body_slot_stride]
+//! 160     8      body_cold_slots_offset (u64, byte offset of the body cold
+//!                region, 0 = the arena has no cold region)
+//! 168     4      body_cold_slot_stride (u32, bytes per body cold record)
+//! 172     4      (alignment padding to 176)
+//! 176     —      body_slots[max_bodies × body_slot_stride]
 //! ...     —      collider_slots[max_colliders × collider_slot_stride]
 //! ...     —      body_handle_map[max_bodies × 8]
 //! ...     —      force_report[32 × 32]             (per-ForceLawType contributions)
@@ -133,16 +137,20 @@
 //! ...     —      force_summary[64]
 //! ...     —      cmd_ring[max_commands × cmd_slot_stride]
 //! ...     —      event_ring[max_events × event_slot_stride]
-//! ...     —      joint_slots[max_joints × joint_slot_stride]  (last region)
+//! ...     —      joint_slots[max_joints × joint_slot_stride]
+//! ...     —      body_cold_slots[max_bodies × body_cold_slot_stride]  (last region)
 //! ```
 //!
-//! The joint region is **last**, after the event ring, so enabling joints moved
-//! no offset a host already read.  The 32 bytes between the 128-byte regional
-//! header and the 160-byte record are the frame-bearing words
-//! (`frame_generation`, `joint_count`, `joint_slot_stride`, `joint_slots` and
-//! `body_slots_offset`, the published base of the body slots): an arena flavour
-//! that keeps a 128-byte header (`mps-cosmos`) publishes none of them and gets
-//! neither the frame counter, the joint region nor a published body-slot base.
+//! The joint region and then the body cold region are **last**, after the event
+//! ring, so enabling joints and later the cold region moved no offset a host
+//! already read. The 48 bytes between the 128-byte regional header and the
+//! 176-byte record are the frame-bearing words (`frame_generation`,
+//! `joint_count`, `joint_slot_stride`, `joint_slots`, `body_slots_offset` — the
+//! published base of the body slots — and the two cold words:
+//! `body_cold_slots`, `body_cold_slot_stride`): an arena flavour that keeps a
+//! 128-byte header (`mps-cosmos`) publishes none of them and gets neither the
+//! frame counter, the joint region, a published body-slot base nor a cold
+//! region.
 //!
 //! ## Frame generation
 //!
@@ -183,7 +191,7 @@
 //! Region offsets are written into the header by `new()`; Java must read
 //! them from the header instead of recomputing them from capacities.
 //!
-//! ## BodySlot layout (96 bytes, 8-byte aligned)
+//! ## BodySlot layout (128 bytes, 8-byte aligned)
 //!
 //! ```text
 //! Offset  Size   Field
@@ -200,7 +208,39 @@
 //! 80      4      body_type (u32: 0=Dynamic, 1=Fixed, 2=KinematicVelocity, 3=KinematicPosition)
 //! 84      4      sleeping (u32: 0=awake, 1=sleeping)
 //! 88      8      user_data (u64, low 64 bits of u128)
+//! 96      32     quat x, y, z, w (4 × f64, unit quaternion in (x, y, z, w) order)
 //! ```
+//!
+//! The rotation was **appended**: v5 widened the slot from 96 to 128 bytes, so
+//! every field above it kept the offset it had, and a host that reads a pose
+//! reads one slot of 128 bytes per body per frame — no FFI call and no second
+//! lookup.
+//!
+//! ## BodyColdSlot layout (64 bytes, seqlock-guarded like a body slot)
+//!
+//! The per-body fields a per-frame loop almost never needs live in a **separate,
+//! optional** region — one cold record per body slot, laid out last — so reading
+//! a pose never pays for them. A host reaches one through the header's published
+//! `body_cold_slots` offset, which is why a cold field costs a second lookup only
+//! when a host actually wants it:
+//!
+//! ```text
+//! Offset  Size   Field
+//! 0       8      generation (u64) — even = stable, odd = writing, 0 = empty
+//! 8       8      handle (u64, packed RigidBodyHandle, the same packing the
+//!                body handle map uses)
+//! 16      8      mass (f64, `RigidBody::mass()`; 0 for a fixed body)
+//! 24      8      inv_mass (f64, `1 / mass`, or 0 when the mass is 0)
+//! 32      8      linear_damping (f64)
+//! 40      8      angular_damping (f64)
+//! 48      8      gravity_scale (f64)
+//! 56      4      locked_axes (u32, `LockedAxes::bits()`)
+//! 60      4      flags (u32: bit0 = ccd_enabled, bit1 = enabled)
+//! ```
+//!
+//! The cold region is optional exactly like the other regions: stride 0 means no
+//! bytes and a published offset of 0. Its capacity is `max_bodies` — one record
+//! per hot slot — so it needs no capacity word of its own.
 //!
 //! ## CommandSlot layout (64 bytes, command protocol v3)
 //!
@@ -376,7 +416,14 @@ pub const MPS_CORE_ARENA_MAGIC: u64 = 0x4D50535F4152454E;
 /// after the event ring, so a host has to re-read `body_slots_offset`-implied
 /// numbers — in practice `MPS_CORE_HEADER_SIZE` and the `joint_*` words — and
 /// must not keep the old 128 anywhere.
-pub const MPS_ARENA_VERSION: u32 = 4;
+///
+/// v5 widened the body slot from 96 to 128 bytes (the rotation was **appended**,
+/// so no existing field moved), grew the header from 160 to 176 bytes (the two
+/// body-cold words) and appended an optional body cold region after the joint
+/// region. A host must re-read `MPS_CORE_BODY_SLOT_STRIDE`,
+/// `MPS_CORE_HEADER_SIZE` and the `body_cold_*` words instead of keeping the old
+/// 96 / 160 anywhere.
+pub const MPS_ARENA_VERSION: u32 = 5;
 
 /// Backward-compatible Rust alias so in-workspace readers (mps-test version
 /// pins) keep compiling. cbindgen does not export `pub use` items, so this
@@ -386,7 +433,14 @@ pub const MPS_ARENA_VERSION: u32 = 4;
 pub use MPS_ARENA_VERSION as ARENA_VERSION;
 
 /// Strides (must match Java side exactly)
-pub const MPS_CORE_BODY_SLOT_STRIDE: u32 = 96;
+///
+/// 128 bytes: the 96-byte record every arena shares up to `user_data`, plus the
+/// body's orientation as four `f64` at 96..128. The rotation was appended, so
+/// every offset a host already reads kept its number.
+pub const MPS_CORE_BODY_SLOT_STRIDE: u32 = 128;
+/// Body cold record stride — one 64-byte record per body slot, in the optional
+/// cold region laid out last (see the module docs for the field table).
+pub const MPS_CORE_BODY_COLD_SLOT_STRIDE: u32 = 64;
 pub const COLLIDER_SLOT_STRIDE: u32 = 80;
 /// Command slot stride — 64 bytes in command protocol v3 (was 32 in v2).
 pub const MPS_CORE_CMD_SLOT_STRIDE: u32 = 64;
@@ -423,12 +477,13 @@ pub const MPS_CORE_CMD_REJECTED_OFFSET: u32 = 124;
 
 /// Header size in bytes.
 ///
-/// 160 = the frame-bearing header, which carries the frame counter, the three
-/// joint-region words and `body_slots_offset` (offset 152, value 160 — the base
-/// of the body slots, published so a host never derives it from a header size).
-/// 128 is the *regional* header every arena flavour shares; the 32 extra bytes
-/// hold the frame words, the joint words and that base.
-pub const MPS_CORE_HEADER_SIZE: usize = 160;
+/// 176 = the frame-bearing header, which carries the frame counter, the three
+/// joint-region words, `body_slots_offset` (offset 152, value 176 — the base of
+/// the body slots, published so a host never derives it from a header size) and
+/// the two body-cold words (`body_cold_slots` at 160, `body_cold_slot_stride` at
+/// 168). 128 is the *regional* header every arena flavour shares; the 48 extra
+/// bytes hold the frame words, the joint words, that base and the cold words.
+pub const MPS_CORE_HEADER_SIZE: usize = 176;
 
 /// Upper bounds for arena capacities — defense against absurd FFI requests.
 ///
@@ -512,19 +567,39 @@ const _: () = {
     );
     assert!(MPS_CORE_JOINT_SLOT_STRIDE as usize == mps_arena::header::JOINT_SLOT_BYTES);
     assert!(MPS_CORE_JOINT_SLOT_STRIDE.is_multiple_of(8));
-    // The frame-bearing words are the last 32 bytes of the regional header's
-    // successor, the joint region offset is the word after the joint words, and
-    // the published body-slot base closes the record: it *is* the header size.
+    // The frame-bearing words are the 48 bytes after the regional header: the
+    // joint region offset follows the joint words, the published body-slot base
+    // closes the slot words, and the two body-cold words close the record.
     assert!(mps_arena::header::OFF_FRAME_GENERATION + 8 == mps_arena::header::OFF_JOINT_COUNT);
     assert!(mps_arena::header::OFF_JOINT_COUNT + 4 == mps_arena::header::OFF_JOINT_SLOT_STRIDE);
     assert!(mps_arena::header::OFF_JOINT_SLOT_STRIDE + 4 == mps_arena::header::OFF_JOINT_SLOTS);
     assert!(mps_arena::header::OFF_JOINT_SLOTS + 8 == mps_arena::header::OFF_BODY_SLOTS);
     assert!(mps_arena::header::OFF_BODY_SLOTS == 152);
-    assert!(mps_arena::header::OFF_BODY_SLOTS + 8 == mps_arena::header::FRAME_HEADER_BYTES);
-    assert!(MPS_CORE_HEADER_SIZE == mps_arena::header::OFF_BODY_SLOTS + 8);
+    assert!(mps_arena::header::OFF_BODY_SLOTS + 8 == mps_arena::header::OFF_BODY_COLD_SLOTS);
+    assert!(
+        mps_arena::header::OFF_BODY_COLD_SLOTS + 8 == mps_arena::header::OFF_BODY_COLD_SLOT_STRIDE
+    );
+    assert!(mps_arena::header::OFF_BODY_COLD_SLOTS == 160);
+    assert!(mps_arena::header::OFF_BODY_COLD_SLOT_STRIDE == 168);
+    assert!(
+        mps_arena::header::OFF_BODY_COLD_SLOT_STRIDE + 4 <= mps_arena::header::FRAME_HEADER_BYTES
+    );
+    assert!(MPS_CORE_HEADER_SIZE == mps_arena::header::FRAME_HEADER_BYTES);
+    assert!(MPS_CORE_HEADER_SIZE == 176);
     // A joint record is one access unit and the flavour asks for the region, so
     // the segment planner can cut on it.
     assert!(MPS_CORE_MAX_JOINTS != 0);
+    // The body slot is the hot record plus the appended rotation, and the cold
+    // record is the one the shared writer stores: both are published strides, so
+    // a mismatch here fails the build instead of shipping a header that
+    // disagrees with the writers.
+    assert!(MPS_CORE_BODY_SLOT_STRIDE == 128);
+    assert!(MPS_CORE_BODY_SLOT_STRIDE.is_multiple_of(8));
+    assert!(MPS_CORE_BODY_COLD_SLOT_STRIDE as usize == mps_arena::header::BODY_COLD_SLOT_BYTES);
+    assert!(MPS_CORE_BODY_COLD_SLOT_STRIDE.is_multiple_of(8));
+    // The cold region holds one record per body slot, and it is published by the
+    // flavour, so the layout can size it without a second capacity word.
+    assert!(mps_arena::header::BODY_COLD_SLOT_BYTES == 64);
 };
 
 // ---------------------------------------------------------------------------
@@ -547,6 +622,7 @@ fn arena_spec() -> ArenaSpec {
         event_slot_stride: EVENT_SLOT_STRIDE,
         max_joints: MPS_CORE_MAX_JOINTS,
         joint_slot_stride: MPS_CORE_JOINT_SLOT_STRIDE,
+        body_cold_slot_stride: MPS_CORE_BODY_COLD_SLOT_STRIDE,
         max_bodies: MPS_CORE_MAX_ARENA_BODIES,
         max_colliders: MPS_CORE_MAX_ARENA_COLLIDERS,
         max_events: MPS_CORE_MAX_ARENA_EVENTS,

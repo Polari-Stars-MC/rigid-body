@@ -247,14 +247,35 @@
  *
  * A host reads the body-slot base here instead of deriving it from a header
  * size it remembers. That derivation is exactly what broke when the
- * rigid-body header grew from 128 to 160 bytes: the base moved, the host kept
- * its literal, and every slot was read 32 bytes off with no error anywhere.
+ * rigid-body header grew from 128 to 160 bytes (and again to 176): the base
+ * moved, the host kept its literal, and every slot was read 32 bytes off with no
+ * error anywhere.
  *
  * Only an arena that publishes the frame-bearing header has this word; a legacy
  * 128-byte-header arena ([`HEADER_BYTES`]) publishes none, and its body slots
  * start right after its header.
  */
 #define HEADER_BODY_SLOTS_OFFSET 152
+
+/**
+ * Header offset of `body_cold_slots` (`u64`): the byte offset of the body cold
+ * region from the arena base (0 = the arena has no cold region).
+ *
+ * The cold region is laid out **last** (after the joint region), one record per
+ * body slot, and holds the per-body fields a per-frame loop almost never reads.
+ * A host reaches body `i`'s cold record as
+ * `body_cold_slots + i * body_cold_slot_stride`.
+ */
+#define HEADER_BODY_COLD_SLOTS_OFFSET 160
+
+/**
+ * Header offset of `body_cold_slot_stride` (`u32`): bytes per body cold record.
+ *
+ * Read it instead of assuming [`CORE_BODY_COLD_STRIDE`]: the cold record is a
+ * wire format of its own, and a host that hard-codes its width reads the next
+ * body's record as a field of this one when it grows.
+ */
+#define HEADER_BODY_COLD_SLOT_STRIDE_OFFSET 168
 
 /**
  * Bytes of the **regional** header: every word a host needs to find the rings
@@ -270,22 +291,23 @@
 
 /**
  * Bytes of the **frame-bearing** header: the regional header plus
- * `frame_generation`, `joint_count`, `joint_slot_stride`, `joint_slots` and
- * `body_slots` — the published body-slot base.
+ * `frame_generation`, `joint_count`, `joint_slot_stride`, `joint_slots`,
+ * `body_slots` — the published body-slot base — and the two body-cold words
+ * (`body_cold_slots`, `body_cold_slot_stride`).
  *
  * A word at an offset `>=` the arena's own header size does not exist, so a
  * host that mapped a 128-byte-header arena must not read past
  * [`HEADER_BYTES`]. An arena that publishes this header publishes its
  * body-slot base too, and that base is this number.
  */
-#define FRAME_HEADER_BYTES 160
+#define FRAME_HEADER_BYTES 176
 
 /**
  * Bytes of header before the first body slot in the rigid-body flavour
- * (`mps-core`, arena version 4): the 160-byte frame-bearing header, which is the
+ * (`mps-core`, arena version 5): the 176-byte frame-bearing header, which is the
  * same number the header publishes at [`HEADER_BODY_SLOTS_OFFSET`].
  */
-#define CORE_HEADER_BYTES 160
+#define CORE_HEADER_BYTES 176
 
 /**
  * Command-protocol version a host must speak (protocol v3).
@@ -414,9 +436,9 @@
 
 /**
  * Bytes of `mps-core`'s body-slot tail: `body_type(4) + sleeping(4) +
- * user_data(8)`.
+ * user_data(8) + quat(32)`.
  */
-#define CORE_BODY_SLOT_TAIL_BYTES 16
+#define CORE_BODY_SLOT_TAIL_BYTES 48
 
 /**
  * Bytes of `mps-cosmos`'s body-slot tail: the sector index (48) + its
@@ -424,6 +446,66 @@
  * (96).
  */
 #define COSMOS_BODY_SLOT_TAIL_BYTES 160
+
+/**
+ * Bytes per body cold record (`mps-core`, arena version 5).
+ */
+#define CORE_BODY_COLD_STRIDE 64
+
+/**
+ * Body-cold-record offset of the seqlock generation (`u64`).
+ */
+#define CORE_BODY_COLD_GENERATION_OFFSET 0
+
+/**
+ * Body-cold-record offset of the payload's body handle (`u64`).
+ */
+#define CORE_BODY_COLD_HANDLE_OFFSET 8
+
+/**
+ * Body-cold-record offset of `mass` (`f64`).
+ */
+#define CORE_BODY_COLD_MASS_OFFSET 16
+
+/**
+ * Body-cold-record offset of `inv_mass` (`f64`).
+ */
+#define CORE_BODY_COLD_INV_MASS_OFFSET 24
+
+/**
+ * Body-cold-record offset of `linear_damping` (`f64`).
+ */
+#define CORE_BODY_COLD_LINEAR_DAMPING_OFFSET 32
+
+/**
+ * Body-cold-record offset of `angular_damping` (`f64`).
+ */
+#define CORE_BODY_COLD_ANGULAR_DAMPING_OFFSET 40
+
+/**
+ * Body-cold-record offset of `gravity_scale` (`f64`).
+ */
+#define CORE_BODY_COLD_GRAVITY_SCALE_OFFSET 48
+
+/**
+ * Body-cold-record offset of the locked-axes bits (`u32`).
+ */
+#define CORE_BODY_COLD_LOCKED_AXES_OFFSET 56
+
+/**
+ * Body-cold-record offset of the flags word (`u32`).
+ */
+#define CORE_BODY_COLD_FLAGS_OFFSET 60
+
+/**
+ * Body-cold-record `flags` bit 0: continuous collision detection is on.
+ */
+#define BODY_COLD_FLAG_CCD_ENABLED 1
+
+/**
+ * Body-cold-record `flags` bit 1: the body is enabled.
+ */
+#define BODY_COLD_FLAG_ENABLED 2
 
 /**
  * The offsets and stride of one arena flavour's body slot.
@@ -448,15 +530,15 @@ typedef struct BodySlotLayout {
    */
   uint32_t pose_x;
   /**
-   * Offset of the pose quaternion (`f64` x 4), or [`BODY_SLOT_NO_FIELD`]
-   * when the flavour publishes no rotation at all — which is the case for
-   * both shipped flavours: the slot carries position and velocity only, and
-   * the orientation travels host to engine inside `SetPose` / `SetRotation`.
+   * Offset of the pose quaternion (`f64` x 4) as `x, y, z, w`, or
+   * [`BODY_SLOT_NO_FIELD`] when the flavour publishes no rotation at all.
    *
-   * The field stays in the table so a future slot that does publish a
-   * rotation has one place to say so, and so a host that reads it gets "no
-   * such field" instead of a plausible offset pointing at the linear
-   * velocity.
+   * `mps-core` publishes one at +96 (arena version 5, appended after
+   * `user_data`): a host reads a body's orientation straight out of the hot
+   * slot instead of asking the engine for it. `mps-cosmos` still does not —
+   * its tail is the coordinate index — so the field holds
+   * [`BODY_SLOT_NO_FIELD`] there, and a host that reads it gets "no such
+   * field" instead of a plausible offset pointing at the sector block.
    */
   uint32_t quat;
   /**

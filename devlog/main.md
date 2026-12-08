@@ -61,6 +61,7 @@
 - [2026-12-08_02-45-36.md](logs/2026-12-08_02-45-36.md) - add mps-unsafe, the metadata surface and generated Java accessor that let a JDK 8 or Android host read and drive the shared arenas through sun.misc.Unsafe (a new generated mps_unsafe.h, two hand-written Java classes including the command-ring and seqlock paths, and cross-crate tests pinning the published body-slot layout to the real writers)
 - [2026-12-08_12-19-26.md](logs/2026-12-08_12-19-26.md) - publish joint records and a frame generation inside the existing arena (a 160-byte core header, version 4, a 128-byte seqlock joint slot appended last so no old offset moves), and publish the body-slot base at offset 152 so a host never hardcodes a header size again
 - [2026-12-08_13-30-24.md](logs/2026-12-08_13-30-24.md) - stop the GitHub Actions cache from filling the 10 GB quota: every rust-cache step becomes registry-only and saves on the default branch alone, the five crate workflows share one entry, and a scheduled cache-prune job deletes pull-request and week-old entries
+- [2026-12-08_14-59-13.md](logs/2026-12-08_14-59-13.md) - sync the field design from the fast-interaction branch's new frame writer: the body slot carries the rotation it never published, the rarely-read per-body fields move to an optional 64-byte cold region, and the header grows to 176 bytes at arena version 5
 
 # Deprecated logs
 
@@ -159,3 +160,4 @@ log: 2026-12-08 01:58:31 - move mps-cosmos onto mps-arena so the arena protocol 
 log: 2026-12-08 02:45:36 - add mps-unsafe (the sun.misc.Unsafe metadata surface, a new generated mps_unsafe.h and two Java accessor classes that read poses and write the command ring) and move the generated NativeMemory class out of xtask into it.
 log: 2026-12-08 12:19:26 - add joint slot publication and a cross-slot frame generation to the shared arena, publish the body-slot base in the header so hosts stop hardcoding 128, and pin the Java accessor's arena magic and version to the Rust constants.
 log: 2026-12-08 13:30:24 - switch every workflow cache to registry-only with a main-branch save gate (no target directories, one shared entry for the five crate workflows) and add a scheduled cache-prune job, because per-branch target caching had filled the 10 GB quota.
+log: 2026-12-08 14:59:13 - publish body rotation in the hot slot and move the rarely-read per-body fields into an optional cold region (arena version 5, 176-byte header), adopting the field split the fast-interaction branch's new frame writer proved out while keeping our seqlock and frame-generation mechanism.

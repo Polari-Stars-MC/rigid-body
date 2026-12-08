@@ -16,7 +16,7 @@
 /// `version_consistency.rs::CURRENT_*` are asserted equal to these in a
 /// third cross-test, so bumping one side without the other fails CI visibly.
 #[cfg(test)]
-pub const ARENA_VERSION_PIN: u32 = 4;
+pub const ARENA_VERSION_PIN: u32 = 5;
 #[cfg(test)]
 pub const ABI_VERSION_PIN: u32 = 5;
 
@@ -47,7 +47,7 @@ mod tests {
              to trigger the Java-side IllegalStateException fail-safe"
         );
         assert_eq!(
-            MPS_CORE_BODY_SLOT_STRIDE, 96,
+            MPS_CORE_BODY_SLOT_STRIDE, 128,
             "MPS_CORE_BODY_SLOT_STRIDE drifted: shared_arena ABI changed — bump mps-ffm::ABI_VERSION"
         );
         assert_eq!(
@@ -79,12 +79,17 @@ mod tests {
             "EVENT_SLOT_STRIDE drifted: shared_arena ABI changed — bump mps-ffm::ABI_VERSION"
         );
         assert_eq!(
-            MPS_CORE_HEADER_SIZE, 160,
+            MPS_CORE_HEADER_SIZE, 176,
             "MPS_CORE_HEADER_SIZE drifted: shared_arena ABI changed — bump mps-ffm::ABI_VERSION"
         );
         assert_eq!(
             MPS_CORE_JOINT_SLOT_STRIDE, 128,
             "MPS_CORE_JOINT_SLOT_STRIDE drifted: the joint record changed — bump \
+             mps-ffm::ABI_VERSION"
+        );
+        assert_eq!(
+            MPS_CORE_BODY_COLD_SLOT_STRIDE, 64,
+            "MPS_CORE_BODY_COLD_SLOT_STRIDE drifted: the body cold record changed — bump \
              mps-ffm::ABI_VERSION"
         );
         assert_eq!(

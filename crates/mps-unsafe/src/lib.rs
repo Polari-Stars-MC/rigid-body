@@ -30,9 +30,10 @@
 //!                and shift, command
 //!                slot geometry,        java/.../SharedArena.java
 //!                segment geometry,       the arena itself: header accessors by
-//!                body-slot layouts       name, `bodySlot(i)`, `commandSlot(i)`,
-//!                                        `pushForceCommand(..)`, `segment(i)`,
-//!                                        `readPose(i, out7)` (seqlock loop)
+//!                body-slot layouts       name, `bodySlot(i)`, `coldSlot(i)`,
+//!                                        `commandSlot(i)`, `pushForceCommand(..)`,
+//!                                        `segment(i)`, `readPose(i, out7)` and
+//!                                        `rotationOf(i, out4)` (seqlock loops)
 //! src/abi.rs     the `mps_unsafe_*`
 //!                C entries that
 //!                report the same
@@ -57,18 +58,22 @@
 //! arena.
 //!
 //! What is genuinely not in `mps-arena` is the **payload** — the body-slot
-//! layouts `mps-core` and `mps-cosmos` actually write, and the shipped segment
-//! geometry each of them passes in as an `ArenaSpec`. Those are literals here
-//! (this crate must not link a physics engine to publish them), and the mirror
-//! test `the_published_body_slot_layouts_match_the_real_writers` is what keeps
-//! them honest: it builds one real arena of each flavour, writes one body
-//! through that crate's own flush path and reads the bytes back at the offsets
-//! published by [`layout::CORE_BODY_SLOT`] / [`layout::COSMOS_BODY_SLOT`].
+//! layouts `mps-core` and `mps-cosmos` actually write, the body cold record
+//! `mps-core` appends, and the shipped segment geometry each of them passes in as
+//! an `ArenaSpec`. Those are literals here (this crate must not link a physics
+//! engine to publish them), and the mirror test
+//! `the_published_body_slot_layouts_match_the_real_writers` is what keeps them
+//! honest: it builds one real arena of each flavour, writes one body through that
+//! crate's own flush path and reads the bytes back at the offsets published by
+//! [`layout::CORE_BODY_SLOT`] / [`layout::COSMOS_BODY_SLOT`] (and, for the cold
+//! record, at the offsets of [`layout::CORE_BODY_COLD`]).
 //!
 //! # Modules
 //!
 //! - [`layout`] — the metadata tables, all `pub const`, plus
-//!   [`layout::BodySlotLayout`] and its two instances.
+//!   [`layout::BodySlotLayout`] / [`layout::BodyColdSlotLayout`] and their
+//!   instances (the 128-byte hot slot with the rotation, and the 64-byte cold
+//!   record that carries the rarely-read per-body fields).
 //! - [`abi`] — the `mps_unsafe_*` `extern "C"` entries, each inside the local
 //!   panic barrier (`mps-arena` is dependency-free and ships no `ffi_guard`, so
 //!   this crate carries the `catch_unwind` equivalent of
@@ -79,4 +84,6 @@ pub mod abi;
 pub mod layout;
 
 pub use abi::ABI_VERSION;
-pub use layout::{BodySlotLayout, CORE_BODY_SLOT, COSMOS_BODY_SLOT};
+pub use layout::{
+    BodyColdSlotLayout, BodySlotLayout, CORE_BODY_COLD, CORE_BODY_SLOT, COSMOS_BODY_SLOT,
+};

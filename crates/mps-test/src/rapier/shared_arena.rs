@@ -9,6 +9,8 @@ mod tests {
     const OFF_BODY_COUNT: usize = 32;
     const OFF_EVENT_COUNT: usize = 40;
     const OFF_CMD_WRITE: usize = 44;
+    /// The published body-slot stride (128 in v5, 96 before it).
+    const OFF_BODY_SLOT_STRIDE: usize = 48;
     const OFF_BODY_HANDLE_MAP: usize = 64;
     const OFF_FORCE_REPORT: usize = 72;
     const OFF_INTEGRATION_PARAMS: usize = 80;
@@ -25,6 +27,19 @@ mod tests {
     const OFF_JOINT_SLOTS: usize = 144;
     /// The published body-slot base (v4): the byte offset of the first body slot.
     const OFF_BODY_SLOTS: usize = 152;
+    /// The published body cold region (v5): its base and its record stride.
+    const OFF_BODY_COLD_SLOTS: usize = 160;
+    const OFF_BODY_COLD_SLOT_STRIDE: usize = 168;
+    /// Body-cold-record field offsets (64-byte record, see the module docs).
+    const OFF_COLD_RECORD_GENERATION: usize = 0;
+    const OFF_COLD_RECORD_HANDLE: usize = 8;
+    const OFF_COLD_RECORD_MASS: usize = 16;
+    const OFF_COLD_RECORD_INV_MASS: usize = 24;
+    const OFF_COLD_RECORD_LINEAR_DAMPING: usize = 32;
+    const OFF_COLD_RECORD_ANGULAR_DAMPING: usize = 40;
+    const OFF_COLD_RECORD_GRAVITY_SCALE: usize = 48;
+    const OFF_COLD_RECORD_LOCKED_AXES: usize = 56;
+    const OFF_COLD_RECORD_FLAGS: usize = 60;
     /// Joint-record field offsets (128-byte record, see the module docs).
     const OFF_JOINT_RECORD_GENERATION: usize = 0;
     const OFF_JOINT_RECORD_HANDLE: usize = 8;
@@ -50,7 +65,8 @@ mod tests {
             + FORCE_SUMMARY_SIZE
             + 128 * MPS_CORE_CMD_SLOT_STRIDE as usize
             + 64 * EVENT_SLOT_STRIDE as usize
-            + MPS_CORE_MAX_JOINTS as usize * MPS_CORE_JOINT_SLOT_STRIDE as usize;
+            + MPS_CORE_MAX_JOINTS as usize * MPS_CORE_JOINT_SLOT_STRIDE as usize
+            + 16 * MPS_CORE_BODY_COLD_SLOT_STRIDE as usize;
         assert_eq!(
             arena.size(),
             expected_size,
@@ -60,8 +76,9 @@ mod tests {
         );
         assert_eq!(
             arena.size(),
-            2_114_952,
-            "the published size for 16/32/64/128: 160-byte header + the joint region"
+            2_116_504,
+            "the published size for 16/32/64/128: 176-byte header, 128-byte body \
+             slots, the joint region and the body cold region"
         );
 
         // Check header magic
@@ -70,10 +87,10 @@ mod tests {
 
         let version = arena.header_u32(8);
         assert_eq!(version, ARENA_VERSION);
-        assert_eq!(version, 4, "the layout version a host must check");
+        assert_eq!(version, 5, "the layout version a host must check");
 
         // Region offsets are written into the header, strictly ordered, and
-        // all body data starts only after the 160-byte header.
+        // all body data starts only after the 176-byte header.
         let handle_map = arena.header_u64(OFF_BODY_HANDLE_MAP) as usize;
         let force_report = arena.header_u64(OFF_FORCE_REPORT) as usize;
         let integration = arena.header_u64(OFF_INTEGRATION_PARAMS) as usize;
@@ -82,6 +99,7 @@ mod tests {
         let event_ring = arena.header_u64(OFF_EVENT_RING) as usize;
         let collider_slots = arena.header_u64(OFF_COLLIDER_SLOTS) as usize;
         let joint_slots = arena.header_u64(OFF_JOINT_SLOTS) as usize;
+        let cold_slots = arena.header_u64(OFF_BODY_COLD_SLOTS) as usize;
 
         assert_eq!(
             collider_slots,
@@ -97,21 +115,33 @@ mod tests {
         assert_eq!(
             event_ring + 64 * EVENT_SLOT_STRIDE as usize,
             joint_slots,
-            "the joint region is the last one, right after the event ring"
+            "the joint region follows the event ring"
         );
         assert_eq!(
             joint_slots + MPS_CORE_MAX_JOINTS as usize * MPS_CORE_JOINT_SLOT_STRIDE as usize,
+            cold_slots,
+            "the body cold region follows the joint region: it is the last one"
+        );
+        assert_eq!(
+            cold_slots + 16 * MPS_CORE_BODY_COLD_SLOT_STRIDE as usize,
             arena.size()
         );
-        // The header publishes the joint geometry a host indexes with.
+        // The header publishes the joint and cold geometry a host indexes with.
         assert_eq!(
             arena.header_u32(OFF_JOINT_SLOT_STRIDE) as usize,
             MPS_CORE_JOINT_SLOT_STRIDE as usize
         );
+        assert_eq!(
+            arena.header_u32(OFF_BODY_COLD_SLOT_STRIDE) as usize,
+            MPS_CORE_BODY_COLD_SLOT_STRIDE as usize
+        );
         assert_eq!(arena.header_u32(OFF_JOINT_COUNT), 0, "no step yet");
         assert_eq!(arena.frame_generation(), 0, "no frame yet");
-        // The frame-bearing words are inside the published header.
-        assert_eq!(MPS_CORE_HEADER_SIZE - OFF_JOINT_SLOTS, 16);
+        // The frame-bearing words are inside the published header, and the two
+        // cold words are the last of them.
+        assert_eq!(MPS_CORE_HEADER_SIZE - OFF_JOINT_SLOTS, 32);
+        assert_eq!(OFF_BODY_COLD_SLOTS + 8, OFF_BODY_COLD_SLOT_STRIDE);
+        assert_eq!(OFF_BODY_COLD_SLOT_STRIDE + 4, MPS_CORE_HEADER_SIZE - 4);
     }
 
     #[test]
@@ -127,7 +157,9 @@ mod tests {
     fn body_flush_and_readback() {
         let arena = SharedPhysicsArena::new(8, 0, 0, 0).expect("arena creation failed");
 
-        arena.flush_body(0, 1.0, 2.0, 3.0, 0.1, 0.2, 0.3, 0.01, 0.02, 0.03, 0, 0, 42);
+        arena.flush_body(
+            0, 1.0, 2.0, 3.0, 0.1, 0.2, 0.3, 0.01, 0.02, 0.03, 0, 0, 42, 0.0, 0.0, 0.0, 1.0,
+        );
 
         // Read back from the slot
         let slot = arena.body_slot_ptr(0);
@@ -153,9 +185,9 @@ mod tests {
     fn the_published_body_slot_base_locates_the_first_body_slot() {
         let arena = SharedPhysicsArena::new(8, 0, 0, 8).expect("arena creation failed");
 
-        // Offset 152 reads 160: the base is the byte right after the header
+        // Offset 152 reads 176: the base is the byte right after the header
         // record, and it is the number `mps-core` publishes as its header size.
-        assert_eq!(arena.header_u64(OFF_BODY_SLOTS), 160);
+        assert_eq!(arena.header_u64(OFF_BODY_SLOTS), 176);
         assert_eq!(
             arena.header_u64(OFF_BODY_SLOTS) as usize,
             MPS_CORE_HEADER_SIZE
@@ -166,12 +198,14 @@ mod tests {
             "the accessor reports the published word",
         );
 
-        arena.flush_body(0, 1.5, -2.5, 3.5, 0.25, -0.5, 0.75, 1.0, -1.0, 2.0, 0, 0, 7);
+        arena.flush_body(
+            0, 1.5, -2.5, 3.5, 0.25, -0.5, 0.75, 1.0, -1.0, 2.0, 0, 0, 7, 0.0, 0.0, 0.0, 1.0,
+        );
 
         let base = arena.header_u64(OFF_BODY_SLOTS) as usize;
         let stride = MPS_CORE_BODY_SLOT_STRIDE as usize;
         assert_eq!(base, MPS_CORE_HEADER_SIZE);
-        assert_eq!(stride, 96, "the published body-slot stride");
+        assert_eq!(stride, 128, "the published body-slot stride");
 
         // SAFETY: the base and the stride came out of the header, slot 0 is
         // inside the 8-body capacity, and every read is an unaligned read of a
@@ -271,7 +305,9 @@ mod tests {
         let force_report_before = arena.header_u64(OFF_FORCE_REPORT);
 
         // Populate body slot 0 with known data.
-        arena.flush_body(0, 1.0, 2.0, 3.0, 0.1, 0.2, 0.3, 0.01, 0.02, 0.03, 0, 0, 42);
+        arena.flush_body(
+            0, 1.0, 2.0, 3.0, 0.1, 0.2, 0.3, 0.01, 0.02, 0.03, 0, 0, 42, 0.0, 0.0, 0.0, 1.0,
+        );
         let gen_before = unsafe { (arena.body_slot_ptr(0) as *const u64).read_unaligned() };
 
         let gravity = rapier3d::prelude::Vector::new(0.0, -9.81, 0.0);
@@ -1324,7 +1360,8 @@ mod tests {
             + FORCE_SUMMARY_SIZE as u64
             + commands as u64 * MPS_CORE_CMD_SLOT_STRIDE as u64
             + events as u64 * EVENT_SLOT_STRIDE as u64
-            + MPS_CORE_MAX_JOINTS as u64 * MPS_CORE_JOINT_SLOT_STRIDE as u64;
+            + MPS_CORE_MAX_JOINTS as u64 * MPS_CORE_JOINT_SLOT_STRIDE as u64
+            + bodies as u64 * MPS_CORE_BODY_COLD_SLOT_STRIDE as u64;
 
         let mut cursor = 0u64;
         let mut bodies_seen = 0u32;
@@ -1621,6 +1658,125 @@ mod tests {
             );
             previous = generation;
         }
+
+        world_destroy_shared_arena(world);
+        world_destroy(world);
+    }
+
+    // -----------------------------------------------------------------------
+    // v5: the rotation in the hot slot and the rarely-read fields in the cold
+    // region, both read straight out of the arena
+    // -----------------------------------------------------------------------
+
+    /// After one step the hot slot carries the body's orientation, bit for bit,
+    /// and the cold record carries its mass and inverse mass — no FFI call per
+    /// field, one 128-byte slot for the per-frame loop and a second lookup only
+    /// for the cold fields.
+    ///
+    /// The comparison is `f64::to_bits`, not an epsilon: the arena is supposed to
+    /// be a *copy* of the body's state, so anything short of the same bit pattern
+    /// means the writer read a different value (or a different field).
+    #[test]
+    fn world_step_publishes_the_rotation_and_the_cold_record() {
+        let (world, arena) = world_with_arena();
+        let body = insert_dynamic_body_with_inertia(world, 0.0, 0.0, 0.0);
+        assert_ne!(body, 0);
+
+        // 90 degrees about +z, so the quaternion has two non-trivial components
+        // and two exact zeros.
+        let half = std::f64::consts::FRAC_1_SQRT_2;
+        arena.write_command(
+            0,
+            CommandType::SetRotation as u32,
+            0,
+            &[0.0, 0.0, half, half],
+        );
+        last_error_clear();
+        world_step(world, 1.0 / 60.0);
+        assert_eq!(last_error_code(), mps_core::rapier::error::ERR_OK);
+
+        // The hot slot: the rotation lives at +96..+128 of the published slot.
+        let rotation = rigid_body_get_rotation(world, body);
+        let slot = arena.body_slot(0);
+        assert_eq!(
+            arena.f64_at(slot + 96).to_bits(),
+            rotation.i.to_bits(),
+            "slot quat.x must be the body's rotation.x bit for bit"
+        );
+        assert_eq!(
+            arena.f64_at(slot + 104).to_bits(),
+            rotation.j.to_bits(),
+            "slot quat.y"
+        );
+        assert_eq!(
+            arena.f64_at(slot + 112).to_bits(),
+            rotation.k.to_bits(),
+            "slot quat.z"
+        );
+        assert_eq!(
+            arena.f64_at(slot + 120).to_bits(),
+            rotation.w.to_bits(),
+            "slot quat.w"
+        );
+        // The two untouched axes are exactly zero, so the quaternion was not
+        // written shifted by one component.
+        assert_eq!(arena.f64_at(slot + 96).to_bits(), 0.0f64.to_bits());
+        assert_eq!(arena.f64_at(slot + 104).to_bits(), 0.0f64.to_bits());
+        assert!((arena.f64_at(slot + 112) - half).abs() < 1e-12);
+
+        // The cold record: published base + published stride, seqlock-guarded.
+        let cold_base = arena.u64_at(OFF_BODY_COLD_SLOTS) as usize;
+        assert!(cold_base > 0, "the cold region offset is published");
+        assert_eq!(
+            arena.u32_at(OFF_BODY_COLD_SLOT_STRIDE) as usize,
+            MPS_CORE_BODY_COLD_SLOT_STRIDE as usize,
+            "the published cold stride is the record size"
+        );
+        let generation = arena.u64_at(cold_base + OFF_COLD_RECORD_GENERATION);
+        assert!(
+            generation > 0 && generation & 1 == 0,
+            "cold generation {generation} is not a stable seqlock value"
+        );
+        let handle_map_base = arena.u64_at(OFF_BODY_HANDLE_MAP) as usize;
+        assert!(handle_map_base > 0, "the handle map offset is published");
+        assert_eq!(
+            arena.u64_at(cold_base + OFF_COLD_RECORD_HANDLE),
+            arena.u64_at(handle_map_base),
+            "the cold record names the same body the handle map does"
+        );
+        let mass = arena.f64_at(cold_base + OFF_COLD_RECORD_MASS);
+        assert_eq!(
+            mass.to_bits(),
+            mps_core::rapier::rigid_body::rigid_body_get_mass(world, body).to_bits(),
+            "the cold record's mass is the body's mass"
+        );
+        assert!(mass > 0.0, "the body was given a real mass");
+        assert_eq!(
+            arena.f64_at(cold_base + OFF_COLD_RECORD_INV_MASS).to_bits(),
+            (1.0 / mass).to_bits(),
+            "inv_mass is 1 / mass"
+        );
+        assert_eq!(
+            arena.f64_at(cold_base + OFF_COLD_RECORD_LINEAR_DAMPING),
+            0.0
+        );
+        assert_eq!(
+            arena.f64_at(cold_base + OFF_COLD_RECORD_ANGULAR_DAMPING),
+            0.0
+        );
+        assert_eq!(arena.f64_at(cold_base + OFF_COLD_RECORD_GRAVITY_SCALE), 1.0);
+        assert_eq!(arena.u32_at(cold_base + OFF_COLD_RECORD_LOCKED_AXES), 0);
+        let flags = arena.u32_at(cold_base + OFF_COLD_RECORD_FLAGS);
+        assert_eq!(flags & 2, 2, "a body inserted enabled reports enabled");
+        assert_eq!(flags & 1, 0, "ccd is off unless it was switched on");
+
+        // The per-frame half stays 128 bytes wide: the cold record is a second
+        // lookup, not part of the hot slot.
+        assert_eq!(
+            arena.u32_at(OFF_BODY_SLOT_STRIDE) as usize,
+            MPS_CORE_BODY_SLOT_STRIDE as usize
+        );
+        assert_eq!(MPS_CORE_BODY_SLOT_STRIDE, 128);
 
         world_destroy_shared_arena(world);
         world_destroy(world);

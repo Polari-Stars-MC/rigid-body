@@ -42,6 +42,9 @@
 //! 144     8      joint_slots_offset (u64)
 //! 152     8      body_slots_offset (u64 — byte offset of the first body slot;
 //!                published so a host never derives it from a header size)
+//! 160     8      body_cold_slots_offset (u64 — byte offset of the body cold
+//!                region, 0 = the arena has none)
+//! 168     4      body_cold_slot_stride (u32, bytes per cold record)
 //! ```
 //!
 //! Region offsets are written into the header when the arena is created; a host
@@ -66,12 +69,14 @@
 //! arena that publishes a 128-byte header (such as `mps-cosmos`) cannot have its
 //! body slots overwritten by a frame counter, a joint count or a body-slot base.
 //!
-//! A flavour that publishes the bigger header (such as `mps-core`, 160 bytes)
-//! gets the extra words: the frame counter, the joint-region words and
-//! [`OFF_BODY_SLOTS`], the base of the body-slot array. The base is *published*
-//! rather than implied on purpose — a host that derived it from a header size it
-//! remembered read the wrong bytes in silence when the header grew from 128 to
-//! 160.
+//! A flavour that publishes the bigger header (such as `mps-core`, 176 bytes)
+//! gets the extra words: the frame counter, the joint-region words,
+//! [`OFF_BODY_SLOTS`] (the base of the body-slot array) and the two words that
+//! describe the body cold region ([`OFF_BODY_COLD_SLOTS`],
+//! [`OFF_BODY_COLD_SLOT_STRIDE`]). The base is *published* rather than implied on
+//! purpose — a host that derived it from a header size it remembered read the
+//! wrong bytes in silence when the header grew from 128 to 160, and again when it
+//! grew from 160 to 176.
 //!
 //! # Why the offsets are constants and the strides are not
 //!
@@ -160,8 +165,9 @@ pub const OFF_JOINT_SLOTS: usize = 144;
 /// body slot from the arena base.
 ///
 /// Published so that no host derives the body-slot base from a header size it
-/// remembers: the rigid-body header grew from 128 to 160 bytes, and a host that
-/// kept the old number addresses the wrong bytes without any error at all.
+/// remembers: the rigid-body header grew from 128 to 160 bytes (and later to
+/// 176), and a host that kept the old number addresses the wrong bytes without
+/// any error at all.
 ///
 /// The field follows the same rule as the frame and joint words — an arena whose
 /// `header_size` stops below [`FRAME_HEADER_BYTES`] does not have it, the bytes
@@ -170,16 +176,39 @@ pub const OFF_JOINT_SLOTS: usize = 144;
 /// header.
 pub const OFF_BODY_SLOTS: usize = 152;
 
+/// Header offset of `body_cold_slots_offset` (`u64`): the byte offset of the
+/// body cold region from the arena base (0 = the arena has no cold region).
+///
+/// The cold region holds one [`BODY_COLD_SLOT_BYTES`]-byte record per body slot
+/// — the fields a host needs only occasionally (mass, damping, gravity scale,
+/// locked axes, the enable/CCD flags). It is laid out **last** in the arena, so
+/// switching it on moves no offset a host already reads, and it is optional the
+/// same way every other region is: capacity 0 means no bytes and offset 0.
+///
+/// Like [`OFF_BODY_SLOTS`] it exists only in the frame-bearing header.
+pub const OFF_BODY_COLD_SLOTS: usize = 160;
+
+/// Header offset of `body_cold_slot_stride` (`u32`): bytes per body cold
+/// record.
+///
+/// A host multiplies this by the body index and adds the published
+/// [`OFF_BODY_COLD_SLOTS`] base; it must never assume the 64 of today's record,
+/// for the same reason it must not assume a header size.
+pub const OFF_BODY_COLD_SLOT_STRIDE: usize = 168;
+
 /// Bytes of the **frame-bearing header**: the regional header plus
-/// `frame_generation`, `joint_count`, `joint_slot_stride`, `joint_slots_offset`
-/// and `body_slots_offset`.
+/// `frame_generation`, `joint_count`, `joint_slot_stride`, `joint_slots_offset`,
+/// `body_slots_offset`, `body_cold_slots_offset` and `body_cold_slot_stride`.
 ///
 /// A field at an offset `>=` the arena's own `header_size` does not exist and
 /// must not be touched. Because the body-slot base belongs to this header, an
 /// arena that publishes it states where its body slots start instead of leaving
 /// the host to infer it; an arena that stops at [`REGION_HEADER_BYTES`] carries
 /// neither the frame words nor the base.
-pub const FRAME_HEADER_BYTES: usize = 160;
+///
+/// 176 is a whole number of 8-byte words: the last word ends at 172 and the
+/// record is padded to keep the first body slot 8-byte aligned.
+pub const FRAME_HEADER_BYTES: usize = 176;
 
 /// Bytes per joint record (the joint slot stride of every arena that publishes
 /// joints).
@@ -229,6 +258,71 @@ pub const JOINT_FLAG_ENABLED: u32 = 1 << 0;
 /// slot has generation 0 instead, so a host can use either as "empty".
 pub const JOINT_FLAG_VALID: u32 = 1 << 1;
 
+/// Bytes per body cold record (the cold-record stride of every arena that
+/// publishes the body cold region).
+///
+/// The cold region carries the per-body fields a per-frame loop almost never
+/// needs, one record per body slot, so the hot body slot stays 128 bytes:
+///
+/// ```text
+/// Offset  Size   Field
+/// 0       8      generation (u64) — even = stable, odd = writing, 0 = empty
+/// 8       8      handle (u64, the payload crate's body handle)
+/// 16      8      mass (f64)
+/// 24      8      inv_mass (f64)
+/// 32      8      linear_damping (f64)
+/// 40      8      angular_damping (f64)
+/// 48      8      gravity_scale (f64)
+/// 56      4      locked_axes (u32, the payload crate's own bit numbering)
+/// 60      4      flags (u32: bit0 = ccd_enabled, bit1 = enabled)
+/// ```
+///
+/// It is guarded by the same seqlock as every other slot in this arena: the
+/// generation goes odd before the payload and even after it, and a cleared
+/// record has generation 0.
+pub const BODY_COLD_SLOT_BYTES: usize = 64;
+
+/// Body-cold-record offset of the seqlock generation (`u64`).
+pub const OFF_BODY_COLD_GENERATION: usize = 0;
+/// Body-cold-record offset of the payload's body handle (`u64`).
+pub const OFF_BODY_COLD_HANDLE: usize = 8;
+/// Body-cold-record offset of `mass` (`f64`).
+pub const OFF_BODY_COLD_MASS: usize = 16;
+/// Body-cold-record offset of `inv_mass` (`f64`).
+pub const OFF_BODY_COLD_INV_MASS: usize = 24;
+/// Body-cold-record offset of `linear_damping` (`f64`).
+pub const OFF_BODY_COLD_LINEAR_DAMPING: usize = 32;
+/// Body-cold-record offset of `angular_damping` (`f64`).
+pub const OFF_BODY_COLD_ANGULAR_DAMPING: usize = 40;
+/// Body-cold-record offset of `gravity_scale` (`f64`).
+pub const OFF_BODY_COLD_GRAVITY_SCALE: usize = 48;
+/// Body-cold-record offset of the locked-axes bits (`u32`).
+pub const OFF_BODY_COLD_LOCKED_AXES: usize = 56;
+/// Body-cold-record offset of the flags word (`u32`).
+pub const OFF_BODY_COLD_FLAGS: usize = 60;
+
+/// Body-cold-record `flags` bit 0: continuous collision detection is on.
+pub const BODY_COLD_FLAG_CCD_ENABLED: u32 = 1 << 0;
+/// Body-cold-record `flags` bit 1: the body is enabled (not disabled by the
+/// application).
+pub const BODY_COLD_FLAG_ENABLED: u32 = 1 << 1;
+
+const _: () = {
+    // One record, one stride: the table above and `BODY_COLD_SLOT_BYTES` are the
+    // same wire format, so a field that moved has to move the stride too.
+    assert!(OFF_BODY_COLD_GENERATION == 0);
+    assert!(OFF_BODY_COLD_HANDLE == 8);
+    assert!(OFF_BODY_COLD_MASS == 16);
+    assert!(OFF_BODY_COLD_INV_MASS == 24);
+    assert!(OFF_BODY_COLD_LINEAR_DAMPING == 32);
+    assert!(OFF_BODY_COLD_ANGULAR_DAMPING == 40);
+    assert!(OFF_BODY_COLD_GRAVITY_SCALE == 48);
+    assert!(OFF_BODY_COLD_LOCKED_AXES == 56);
+    assert!(OFF_BODY_COLD_FLAGS == 60);
+    assert!(OFF_BODY_COLD_FLAGS + 4 == BODY_COLD_SLOT_BYTES);
+    assert!(BODY_COLD_SLOT_BYTES.is_multiple_of(8));
+};
+
 const _: () = {
     // One record, one stride: the table above and `JOINT_SLOT_BYTES` are the
     // same wire format, and the reserved tail is exactly what is left.
@@ -242,7 +336,13 @@ const _: () = {
     // them.
     assert!(OFF_FRAME_GENERATION == REGION_HEADER_BYTES);
     assert!(OFF_JOINT_SLOTS + 8 == OFF_BODY_SLOTS);
-    assert!(OFF_BODY_SLOTS + 8 == FRAME_HEADER_BYTES);
+    assert!(OFF_BODY_SLOTS + 8 == OFF_BODY_COLD_SLOTS);
+    assert!(OFF_BODY_COLD_SLOTS + 8 == OFF_BODY_COLD_SLOT_STRIDE);
+    // The cold words end before the header record does: the record is padded to
+    // a whole 8-byte word so the first body slot stays aligned.
+    assert!(OFF_BODY_COLD_SLOT_STRIDE + 4 <= FRAME_HEADER_BYTES);
+    assert!(FRAME_HEADER_BYTES == 176);
+    assert!(FRAME_HEADER_BYTES.is_multiple_of(8));
 };
 
 /// Command-protocol version this crate speaks.
@@ -319,6 +419,14 @@ impl Arena {
                 // reads it instead of deriving it from a header size.
                 (self.at(OFF_BODY_SLOTS) as *mut u64)
                     .write_unaligned(self.body_slots_offset as u64);
+                // The body cold region: its base and the record stride it is cut
+                // on. Both are 0 for an arena that publishes no cold region, and
+                // the region is laid out last, so publishing it moved no offset a
+                // host already reads.
+                (self.at(OFF_BODY_COLD_SLOTS) as *mut u64)
+                    .write_unaligned(self.body_cold_slots_offset as u64);
+                (self.at(OFF_BODY_COLD_SLOT_STRIDE) as *mut u32)
+                    .write_unaligned(spec.body_cold_slot_stride);
             }
         }
     }
@@ -387,12 +495,14 @@ impl Arena {
     }
 
     // -----------------------------------------------------------------------
-    // Frame, joint and body-slot-base words (absent below `FRAME_HEADER_BYTES`)
+    // Frame, joint, body-slot-base and body-cold words (absent below
+    // `FRAME_HEADER_BYTES`)
     // -----------------------------------------------------------------------
 
     /// Whether this arena's header is wide enough to carry `frame_generation`,
-    /// `joint_count`, `joint_slot_stride`, `joint_slots_offset` and
-    /// `body_slots_offset`.
+    /// `joint_count`, `joint_slot_stride`, `joint_slots_offset`,
+    /// `body_slots_offset`, `body_cold_slots_offset` and
+    /// `body_cold_slot_stride`.
     ///
     /// Every accessor below is inert when this is false: the words at those
     /// offsets are the first payload byte of a smaller-header arena, so storing
@@ -461,6 +571,38 @@ impl Arena {
             return 0;
         }
         self.header_u64(OFF_BODY_SLOTS)
+    }
+
+    /// `body_cold_slots_offset`: byte offset of the body cold region from the
+    /// arena base (0 = the arena has no cold region).
+    ///
+    /// The cold region is laid out **last** — after the event ring and after the
+    /// joint region — so it is the one region a payload can start publishing
+    /// without moving anything a host already reads. A host reaches a body's cold
+    /// record as `body_cold_slots() + index * body_cold_slot_stride()` and reads
+    /// it under the same seqlock rule as a hot slot; that second lookup is why the
+    /// per-frame loop never has to touch these bytes.
+    ///
+    /// 0 for an arena whose header stops below [`FRAME_HEADER_BYTES`] (such as
+    /// `mps-cosmos`, 128 bytes): the word does not exist there — the bytes at
+    /// [`OFF_BODY_COLD_SLOTS`] are payload — so it is never read as a base.
+    pub fn body_cold_slots(&self) -> u64 {
+        if !self.has_frame_header() {
+            return 0;
+        }
+        self.header_u64(OFF_BODY_COLD_SLOTS)
+    }
+
+    /// `body_cold_slot_stride`: bytes per body cold record (0 = no cold region).
+    ///
+    /// Read this instead of assuming [`BODY_COLD_SLOT_BYTES`]: the record is a
+    /// wire format of its own, and a host that hard-codes its width reads the next
+    /// body's record as a field of this one when it grows.
+    pub fn body_cold_slot_stride(&self) -> u32 {
+        if !self.has_frame_header() {
+            return 0;
+        }
+        self.header_u32(OFF_BODY_COLD_SLOT_STRIDE)
     }
 
     // -----------------------------------------------------------------------

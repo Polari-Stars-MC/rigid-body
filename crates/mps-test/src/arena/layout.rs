@@ -20,9 +20,9 @@ mod tests {
     fn spec() -> ArenaSpec {
         ArenaSpec {
             magic: 0x4D50535F4152454E,
-            version: 4,
-            header_size: 160,
-            body_slot_stride: 96,
+            version: 5,
+            header_size: 176,
+            body_slot_stride: 128,
             collider_slot_stride: 80,
             cmd_slot_stride: 64,
             event_slot_stride: 64,
@@ -32,6 +32,7 @@ mod tests {
             max_commands: 100_000_000,
             max_joints: 16_384,
             joint_slot_stride: 128,
+            body_cold_slot_stride: 64,
             segment_bytes: 1024 * 1024 * 1024,
             max_segments: 1024,
             max_total_bytes: 1024 * 1024 * 1024 * 1024,
@@ -201,12 +202,12 @@ mod tests {
         assert_eq!(arena.header_u64(0), 0x434F534D_4152454E);
         assert_eq!(arena.header_u32(8), 5);
         assert_eq!(arena.header_u32(48), 256);
-        // 160-byte header + 4 body slots + 4 handle entries + the force-law
+        // 176-byte header + 4 body slots + 4 handle entries + the force-law
         // block (32×32 + 40 + 64) + the 4-slot command ring + the joint region
-        // (16 384 records × 128 bytes).
+        // (16 384 records × 128 bytes) + the body cold region (4 records × 64).
         assert_eq!(
             arena.size(),
-            160 + 4 * 256 + 4 * 8 + 32 * 32 + 40 + 64 + 4 * 64 + 16_384 * 128
+            176 + 4 * 256 + 4 * 8 + 32 * 32 + 40 + 64 + 4 * 64 + 16_384 * 128 + 4 * 64
         );
         assert_eq!(arena.spec(), other);
     }

@@ -150,9 +150,9 @@ const _: () = {
     // The arena header: every published width and offset is pinned to the
     // canonical `mps-arena` value here, so the generated `rigid_body.h` can never
     // disagree with the writer behind it. The frame-bearing words exist only
-    // because the header is wide enough to hold them, and the last of them is the
-    // published body-slot base — the word that replaced the "the host knows the
-    // header is 128" assumption.
+    // because the header is wide enough to hold them — the published body-slot
+    // base is the word that replaced the "the host knows the header is 128"
+    // assumption, and v5 appended the two body-cold words after it.
     assert!(super::MPS_CORE_HEADER_SIZE == mps_arena::header::FRAME_HEADER_BYTES);
     assert!(super::MPS_CORE_HEADER_SIZE >= mps_arena::header::REGION_HEADER_BYTES);
     assert!(mps_arena::header::OFF_FRAME_GENERATION == mps_arena::header::REGION_HEADER_BYTES);
@@ -161,8 +161,18 @@ const _: () = {
     assert!(mps_arena::header::OFF_JOINT_SLOTS == 144);
     assert!(mps_arena::header::OFF_BODY_SLOTS == 152);
     assert!(mps_arena::header::OFF_JOINT_SLOTS + 8 == mps_arena::header::OFF_BODY_SLOTS);
-    assert!(mps_arena::header::OFF_BODY_SLOTS + 8 == mps_arena::header::FRAME_HEADER_BYTES);
-    assert!(super::MPS_CORE_HEADER_SIZE == mps_arena::header::OFF_BODY_SLOTS + 8);
+    // v5: the two body-cold words close the record, and the record is 176 bytes.
+    assert!(mps_arena::header::OFF_BODY_SLOTS + 8 == mps_arena::header::OFF_BODY_COLD_SLOTS);
+    assert!(
+        mps_arena::header::OFF_BODY_COLD_SLOTS + 8 == mps_arena::header::OFF_BODY_COLD_SLOT_STRIDE
+    );
+    assert!(mps_arena::header::OFF_BODY_COLD_SLOTS == 160);
+    assert!(mps_arena::header::OFF_BODY_COLD_SLOT_STRIDE == 168);
+    assert!(
+        mps_arena::header::OFF_BODY_COLD_SLOT_STRIDE + 4 <= mps_arena::header::FRAME_HEADER_BYTES
+    );
+    assert!(mps_arena::header::FRAME_HEADER_BYTES == 176);
+    assert!(super::MPS_CORE_HEADER_SIZE == 176);
     // The joint record is one published stride, and its field table is frozen:
     // a record that no longer adds up would make a host read the next record's
     // first word as this record's reserved tail.
@@ -182,7 +192,26 @@ const _: () = {
     assert!(mps_arena::header::OFF_JOINT_RESERVED + 12 == mps_arena::header::JOINT_SLOT_BYTES);
     assert!(mps_arena::header::JOINT_FLAG_ENABLED == 1);
     assert!(mps_arena::header::JOINT_FLAG_VALID == 2);
-    // The arena version has to say that the header grew: a v3 host reading a v4
-    // arena with its old 128-byte header expectation would misplace every slot.
-    assert!(super::MPS_ARENA_VERSION == 4);
+    // v5 added the rotation at the tail of the hot body slot and a separate
+    // 64-byte cold record. Both are published strides a host multiplies by a body
+    // index, so both are pinned here, field by field, against the shared writer.
+    assert!(super::MPS_CORE_BODY_SLOT_STRIDE == 128);
+    assert!(mps_arena::header::BODY_COLD_SLOT_BYTES == 64);
+    assert!(super::MPS_CORE_BODY_COLD_SLOT_STRIDE as usize == 64);
+    assert!(mps_arena::header::OFF_BODY_COLD_GENERATION == 0);
+    assert!(mps_arena::header::OFF_BODY_COLD_HANDLE == 8);
+    assert!(mps_arena::header::OFF_BODY_COLD_MASS == 16);
+    assert!(mps_arena::header::OFF_BODY_COLD_INV_MASS == 24);
+    assert!(mps_arena::header::OFF_BODY_COLD_LINEAR_DAMPING == 32);
+    assert!(mps_arena::header::OFF_BODY_COLD_ANGULAR_DAMPING == 40);
+    assert!(mps_arena::header::OFF_BODY_COLD_GRAVITY_SCALE == 48);
+    assert!(mps_arena::header::OFF_BODY_COLD_LOCKED_AXES == 56);
+    assert!(mps_arena::header::OFF_BODY_COLD_FLAGS == 60);
+    assert!(mps_arena::header::OFF_BODY_COLD_FLAGS + 4 == mps_arena::header::BODY_COLD_SLOT_BYTES);
+    assert!(mps_arena::header::BODY_COLD_FLAG_CCD_ENABLED == 1);
+    assert!(mps_arena::header::BODY_COLD_FLAG_ENABLED == 2);
+    // The arena version has to say that the header grew and the hot slot widened:
+    // a v4 host reading a v5 arena with its old 96/160 expectations would misplace
+    // every slot and every offset behind them.
+    assert!(super::MPS_ARENA_VERSION == 5);
 };

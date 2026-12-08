@@ -45,7 +45,7 @@
 /// canonical "current" value (OPTIMIZATION.md §N6). Mirror of the same-named
 /// constant in `arena_compat.rs`; the cross-test below asserts they stay equal.
 #[cfg(test)]
-pub const CURRENT_ARENA_VERSION: u32 = 4;
+pub const CURRENT_ARENA_VERSION: u32 = 5;
 #[cfg(test)]
 pub const CURRENT_ABI_VERSION: u32 = 5;
 

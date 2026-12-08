@@ -277,6 +277,9 @@ const fn arena_spec() -> ArenaSpec {
         // `has_joints` are both false, and the header publishes offset 0).
         max_joints: 0,
         joint_slot_stride: 0,
+        // No per-body cold region either: this arena publishes the pose block
+        // only, so the cold writers are inert and the header stays 128 bytes.
+        body_cold_slot_stride: 0,
         segment_bytes: MPS_COSMOS_ARENA_SEGMENT_BYTES as u32,
         max_segments: MPS_COSMOS_ARENA_MAX_SEGMENTS,
         max_total_bytes: MPS_COSMOS_MAX_ARENA_TOTAL_BYTES,

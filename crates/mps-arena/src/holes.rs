@@ -48,13 +48,47 @@
 //! 80      4      body_type (u32: 0=Dynamic, 1=Fixed, 2=KinematicVelocity, 3=KinematicPosition)
 //! 84      4      sleeping (u32: 0=awake, 1=sleeping)
 //! 88      8      user_data (u64, low 64 bits of u128)
+//! 96      32     quat x, y, z, w (4 × f64, unit quaternion in (x, y, z, w) order)
 //! ```
+//!
+//! The hot slot is 128 bytes; every field up to `user_data` keeps the offset it
+//! had when the slot was 96 bytes, so the rotation was appended rather than
+//! squeezed in.
+//!
+//! # Body cold record layout
+//!
+//! A per-body field a per-frame loop almost never reads does not belong in the
+//! hot slot: every body would pay for it on every frame. Those fields live in a
+//! separate, optional cold region holding one record per body slot, laid out
+//! **last** in the arena (after the joint region), so switching it on moves no
+//! offset a host already reads:
+//!
+//! ```text
+//! Offset  Size   Field
+//! 0       8      generation (u64) — even = stable, odd = writing, 0 = empty
+//! 8       8      handle (u64, the payload crate's body handle)
+//! 16      8      mass (f64)
+//! 24      8      inv_mass (f64)
+//! 32      8      linear_damping (f64)
+//! 40      8      angular_damping (f64)
+//! 48      8      gravity_scale (f64)
+//! 56      4      locked_axes (u32, the payload crate's own bit numbering)
+//! 60      4      flags (u32: bit0 = ccd_enabled, bit1 = enabled)
+//! ```
+//!
+//! A cold record is seqlock-guarded exactly like a hot slot, so a host reads it
+//! with the same `generation → payload → generation` loop. It is reached through
+//! the header's published `body_cold_slots` base, which is why a host that wants
+//! one of these fields pays a second lookup **only** when it actually wants it.
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use crate::Arena;
 use crate::header::{
-    FORCE_REPORT_SLOT_SIZE, FORCE_REPORT_SLOTS, JOINT_FLAG_VALID, JOINT_SLOT_BYTES, OFF_BODY_COUNT,
+    BODY_COLD_SLOT_BYTES, FORCE_REPORT_SLOT_SIZE, FORCE_REPORT_SLOTS, JOINT_FLAG_VALID,
+    JOINT_SLOT_BYTES, OFF_BODY_COLD_ANGULAR_DAMPING, OFF_BODY_COLD_FLAGS, OFF_BODY_COLD_GENERATION,
+    OFF_BODY_COLD_GRAVITY_SCALE, OFF_BODY_COLD_HANDLE, OFF_BODY_COLD_INV_MASS,
+    OFF_BODY_COLD_LINEAR_DAMPING, OFF_BODY_COLD_LOCKED_AXES, OFF_BODY_COLD_MASS, OFF_BODY_COUNT,
     OFF_COLLIDER_COUNT, OFF_FORCE_LAW_COUNT, OFF_JOINT_ANCHOR1, OFF_JOINT_ANCHOR2, OFF_JOINT_BODY1,
     OFF_JOINT_BODY2, OFF_JOINT_DOF_COUNT, OFF_JOINT_FLAGS, OFF_JOINT_HANDLE, OFF_JOINT_IMPULSE,
     OFF_JOINT_KIND, OFF_JOINT_RESERVED,
@@ -75,7 +109,11 @@ impl Arena {
     ///
     /// `body_type` and `sleeping` are the wire encoding the header documents
     /// (see the module docs); the payload crate maps its own body kinds onto
-    /// them.
+    /// them. The four `quat_*` components are the body's orientation as a unit
+    /// quaternion in `(x, y, z, w)` order — the order every quaternion in this
+    /// ABI uses — and they are appended **after** every pre-existing field, so
+    /// widening the slot from 96 to 128 bytes moved no offset a host already
+    /// reads.
     #[allow(clippy::too_many_arguments)] // layout-frozen slot writer
     pub fn flush_body(
         &self,
@@ -92,6 +130,10 @@ impl Arena {
         body_type: u32,
         sleeping: u32,
         user_data: u64,
+        quat_x: f64,
+        quat_y: f64,
+        quat_z: f64,
+        quat_w: f64,
     ) {
         if index >= self.max_bodies {
             return;
@@ -119,6 +161,12 @@ impl Arena {
             (&*(slot.add(80) as *const AtomicU32)).store(body_type, Ordering::Relaxed);
             (&*(slot.add(84) as *const AtomicU32)).store(sleeping, Ordering::Relaxed);
             (&*(slot.add(88) as *const AtomicU64)).store(user_data, Ordering::Relaxed);
+            // The rotation is the appended tail: 32 bytes that start where the
+            // 96-byte slot used to end.
+            (&*(slot.add(96) as *const AtomicU64)).store(quat_x.to_bits(), Ordering::Relaxed);
+            (&*(slot.add(104) as *const AtomicU64)).store(quat_y.to_bits(), Ordering::Relaxed);
+            (&*(slot.add(112) as *const AtomicU64)).store(quat_z.to_bits(), Ordering::Relaxed);
+            (&*(slot.add(120) as *const AtomicU64)).store(quat_w.to_bits(), Ordering::Relaxed);
 
             // Increment generation to even (done writing)
             gen_ptr.store(current_gen.wrapping_add(2), Ordering::Release);
@@ -178,9 +226,117 @@ impl Arena {
     }
 
     // -----------------------------------------------------------------------
-    // Force report — per-force-type contributions
+    // Body cold records — one record per body slot, in the last region
     // -----------------------------------------------------------------------
 
+    /// Get a pointer to a body cold record (the caller guarantees `index` is in
+    /// range).
+    pub fn body_cold_slot_ptr(&self, index: u32) -> *mut u8 {
+        self.at(
+            self.body_cold_slots_offset + index as usize * self.spec.body_cold_slot_stride as usize
+        )
+    }
+
+    /// Flush one body's cold record, seqlock-guarded exactly like the hot slot.
+    ///
+    /// The record is [`BODY_COLD_SLOT_BYTES`] bytes; the field table is in
+    /// [`crate::header`]. These are the per-body fields a per-frame loop almost
+    /// never reads, so they live in their own region and cost the hot path
+    /// nothing: a host pays for this second lookup only when it actually wants
+    /// one of these values.
+    ///
+    /// `ccd_enabled` and `enabled` are the payload's own body flags; this writer
+    /// turns them into [`crate::header::BODY_COLD_FLAG_CCD_ENABLED`] and
+    /// [`crate::header::BODY_COLD_FLAG_ENABLED`], so the bit numbering stays in
+    /// one place and the payload never has to remember it.
+    #[allow(clippy::too_many_arguments)] // layout-frozen record writer
+    pub fn flush_body_cold(
+        &self,
+        index: u32,
+        handle: u64,
+        mass: f64,
+        inv_mass: f64,
+        linear_damping: f64,
+        angular_damping: f64,
+        gravity_scale: f64,
+        locked_axes: u32,
+        ccd_enabled: bool,
+        enabled: bool,
+    ) {
+        if !self.has_body_cold() || index >= self.max_bodies {
+            return;
+        }
+        debug_assert!(
+            self.spec.body_cold_slot_stride as usize >= BODY_COLD_SLOT_BYTES,
+            "the cold stride has to hold at least one whole record",
+        );
+        let mut flags = 0u32;
+        if ccd_enabled {
+            flags |= crate::header::BODY_COLD_FLAG_CCD_ENABLED;
+        }
+        if enabled {
+            flags |= crate::header::BODY_COLD_FLAG_ENABLED;
+        }
+        let slot = self.body_cold_slot_ptr(index);
+        unsafe {
+            let gen_ptr = &*(slot.add(OFF_BODY_COLD_GENERATION) as *const AtomicU64);
+            let current_gen = gen_ptr.load(Ordering::Relaxed);
+            gen_ptr.store(current_gen.wrapping_add(1) | 1, Ordering::Release);
+
+            (&*(slot.add(OFF_BODY_COLD_HANDLE) as *const AtomicU64))
+                .store(handle, Ordering::Relaxed);
+            (&*(slot.add(OFF_BODY_COLD_MASS) as *const AtomicU64))
+                .store(mass.to_bits(), Ordering::Relaxed);
+            (&*(slot.add(OFF_BODY_COLD_INV_MASS) as *const AtomicU64))
+                .store(inv_mass.to_bits(), Ordering::Relaxed);
+            (&*(slot.add(OFF_BODY_COLD_LINEAR_DAMPING) as *const AtomicU64))
+                .store(linear_damping.to_bits(), Ordering::Relaxed);
+            (&*(slot.add(OFF_BODY_COLD_ANGULAR_DAMPING) as *const AtomicU64))
+                .store(angular_damping.to_bits(), Ordering::Relaxed);
+            (&*(slot.add(OFF_BODY_COLD_GRAVITY_SCALE) as *const AtomicU64))
+                .store(gravity_scale.to_bits(), Ordering::Relaxed);
+            (&*(slot.add(OFF_BODY_COLD_LOCKED_AXES) as *const AtomicU32))
+                .store(locked_axes, Ordering::Relaxed);
+            (&*(slot.add(OFF_BODY_COLD_FLAGS) as *const AtomicU32)).store(flags, Ordering::Relaxed);
+
+            gen_ptr.store(current_gen.wrapping_add(2), Ordering::Release);
+        }
+    }
+
+    /// Mark a body cold record as empty (generation 0, which is what a host
+    /// treats as "no cold record in this slot").
+    pub fn clear_body_cold_slot(&self, index: u32) {
+        if !self.has_body_cold() || index >= self.max_bodies {
+            return;
+        }
+        let slot = self.body_cold_slot_ptr(index);
+        unsafe {
+            (&*(slot as *const AtomicU64)).store(0, Ordering::Release);
+        }
+    }
+
+    /// Publish the number of cold records the caller just flushed and reclaim the
+    /// records the previous flush filled but this one did not.
+    ///
+    /// Same shape as [`Arena::finish_body_flush`]: only `[active .. previous]` is
+    /// cleared, so a stable body count costs no write bandwidth at all.
+    pub fn finish_body_cold_flush(&self, active: u32) {
+        if !self.has_body_cold() {
+            return;
+        }
+        let prev = self.prev_body_cold_active_count.load(Ordering::Relaxed);
+        if active < prev {
+            for i in active..prev {
+                self.clear_body_cold_slot(i);
+            }
+        }
+        self.prev_body_cold_active_count
+            .store(active, Ordering::Relaxed);
+    }
+
+    // -----------------------------------------------------------------------
+    // Force report — per-force-type contributions
+    // -----------------------------------------------------------------------
     /// Write one force-report contribution slot.
     ///
     /// `type_tag` is the payload crate's own force-type tag; this crate only

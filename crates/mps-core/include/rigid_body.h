@@ -505,13 +505,30 @@
  * after the event ring, so a host has to re-read `body_slots_offset`-implied
  * numbers — in practice `MPS_CORE_HEADER_SIZE` and the `joint_*` words — and
  * must not keep the old 128 anywhere.
+ *
+ * v5 widened the body slot from 96 to 128 bytes (the rotation was **appended**,
+ * so no existing field moved), grew the header from 160 to 176 bytes (the two
+ * body-cold words) and appended an optional body cold region after the joint
+ * region. A host must re-read `MPS_CORE_BODY_SLOT_STRIDE`,
+ * `MPS_CORE_HEADER_SIZE` and the `body_cold_*` words instead of keeping the old
+ * 96 / 160 anywhere.
  */
-#define MPS_ARENA_VERSION 4
+#define MPS_ARENA_VERSION 5
 
 /**
  * Strides (must match Java side exactly)
+ *
+ * 128 bytes: the 96-byte record every arena shares up to `user_data`, plus the
+ * body's orientation as four `f64` at 96..128. The rotation was appended, so
+ * every offset a host already reads kept its number.
  */
-#define MPS_CORE_BODY_SLOT_STRIDE 96
+#define MPS_CORE_BODY_SLOT_STRIDE 128
+
+/**
+ * Body cold record stride — one 64-byte record per body slot, in the optional
+ * cold region laid out last (see the module docs for the field table).
+ */
+#define MPS_CORE_BODY_COLD_SLOT_STRIDE 64
 
 #define COLLIDER_SLOT_STRIDE 80
 
@@ -579,13 +596,14 @@
 /**
  * Header size in bytes.
  *
- * 160 = the frame-bearing header, which carries the frame counter, the three
- * joint-region words and `body_slots_offset` (offset 152, value 160 — the base
- * of the body slots, published so a host never derives it from a header size).
- * 128 is the *regional* header every arena flavour shares; the 32 extra bytes
- * hold the frame words, the joint words and that base.
+ * 176 = the frame-bearing header, which carries the frame counter, the three
+ * joint-region words, `body_slots_offset` (offset 152, value 176 — the base of
+ * the body slots, published so a host never derives it from a header size) and
+ * the two body-cold words (`body_cold_slots` at 160, `body_cold_slot_stride` at
+ * 168). 128 is the *regional* header every arena flavour shares; the 48 extra
+ * bytes hold the frame words, the joint words, that base and the cold words.
  */
-#define MPS_CORE_HEADER_SIZE 160
+#define MPS_CORE_HEADER_SIZE 176
 
 /**
  * Upper bounds for arena capacities — defense against absurd FFI requests.

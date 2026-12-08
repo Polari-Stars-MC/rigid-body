@@ -76,16 +76,19 @@ fn slot_geometry_matches() {
     // Both arenas share the 128-byte *regional* header — the words a host reads
     // to find the body slots, the command ring and the rejected-command counter.
     // They deliberately do **not** share the header *size* any more: `mps-core`
-    // publishes 160 bytes, the 32 extra ones carrying the frame counter, the
-    // joint-region words and the published body-slot base, and `mps-cosmos` keeps
-    // 128 and publishes none of them (its joint capacity and stride are 0, so the
-    // region occupies no bytes, and its host keeps the legacy `base = 128`).
+    // publishes 176 bytes, and `mps-cosmos` keeps 128 and publishes none of the
+    // extra words (its joint and body-cold capacities and strides are 0, so those
+    // regions occupy no bytes, and its host keeps the legacy `base = 128`).
+    //
+    // The 48 extra bytes are 128 + 32 (v4: frame_generation, joint_count,
+    // joint_slot_stride, joint_slots, body_slots) + 12 (v5: body_cold_slots and
+    // body_cold_slot_stride) rounded up to 176.
     const REGIONAL_HEADER_BYTES: usize = 128;
     assert_eq!(cos::MPS_COSMOS_HEADER_SIZE, REGIONAL_HEADER_BYTES);
     assert_eq!(
         core::MPS_CORE_HEADER_SIZE,
-        REGIONAL_HEADER_BYTES + 32,
-        "the core header grew by the frame-bearing words (v4)"
+        REGIONAL_HEADER_BYTES + 48,
+        "the core header grew by the v4 frame-bearing words and the v5 body-cold words"
     );
     // Every word below the regional header is at the same offset in both.
     for (core_offset, cosmos_offset) in [

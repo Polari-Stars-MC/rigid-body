@@ -11,15 +11,15 @@
 //! ```text
 //! one protocol                      two payloads
 //! ─────────────────────────────     ───────────────────────────────────────
-//! header wire format (magic,        mps-core    96-byte body slot, collider
-//!   version, field offsets,                       slots, event ring, force
-//!   protocol handshake)                           report regions
-//! SPSC command ring (cmd_write,     mps-cosmos  256-byte body slot carrying a
-//!   drain, reset, rejection                       coordinate index, no
-//!   counter, overflow behaviour)                  colliders, no event ring
-//! command enum + encode/decode
-//! segmented layout (1 GiB
-//!   segments, up to 1024)
+//! header wire format (magic,        mps-core    128-byte body slot carrying
+//!   version, field offsets,                       the rotation, plus a
+//!   protocol handshake)                           separate body cold region,
+//! SPSC command ring (cmd_write,                   collider slots, event ring,
+//!   drain, reset, rejection                       force report regions
+//!   counter, overflow behaviour)    mps-cosmos  256-byte body slot carrying a
+//! command enum + encode/decode                    coordinate index, no
+//! segmented layout (1 GiB                         colliders, no event ring,
+//!   segments, up to 1024)                         no cold region
 //! ```
 //!
 //! Historically each crate carried its own copy of all of it. That is how the
@@ -62,9 +62,9 @@
 //!   maps.
 //! - [`ring`] — the SPSC command ring (drain, reset, overflow, rejections) and
 //!   the event ring.
-//! - [`holes`] — the per-body and per-collider slot writers, the handle map that
-//!   translates an arena index into the owning crate's handle, and the
-//!   per-force-type report.
+//! - [`holes`] — the per-body and per-collider slot writers, the joint and body
+//!   cold record writers, the handle map that translates an arena index into the
+//!   owning crate's handle, and the per-force-type report.
 
 pub mod header;
 pub mod holes;
@@ -82,16 +82,18 @@ use segments::{Segment, descriptors};
 /// A shared-memory arena: one logical address space, several host mappings.
 ///
 /// The header is at offset 0, followed by the body slots, the collider slots,
-/// the handle map, the force-report regions, the command and event rings and
-/// finally the joint region. Every offset is published in the header, so a host
-/// reads them instead of recomputing the layout from capacities. A region the
-/// arena does not have (no collider slots, no event ring, no joint region, no
-/// force-law diagnostics) occupies no bytes and reports offset 0, which is how a
-/// host tells "absent" from "empty".
+/// the handle map, the force-report regions, the command and event rings, the
+/// joint region and finally the body cold region. Every offset is published in
+/// the header, so a host reads them instead of recomputing the layout from
+/// capacities. A region the arena does not have (no collider slots, no event
+/// ring, no joint region, no body cold region, no force-law diagnostics) occupies
+/// no bytes and reports offset 0, which is how a host tells "absent" from
+/// "empty".
 ///
-/// The joint region is laid out **last** on purpose: a payload that starts
-/// publishing joints appends bytes at the end of the layout and moves no offset
-/// a host already reads.
+/// The joint region and then the body cold region are laid out **last** on
+/// purpose: a payload that starts publishing joints or the rarely-read per-body
+/// fields appends bytes at the end of the layout and moves no offset a host
+/// already reads.
 ///
 /// # Safety
 ///
@@ -136,6 +138,10 @@ pub struct Arena {
     /// Offset of the joint region from the arena base (0 = the arena has no
     /// joint region). The joint region is laid out last, after the event ring.
     pub(crate) joint_slots_offset: usize,
+    /// Offset of the body cold region from the arena base (0 = the arena has no
+    /// cold region). The cold region is laid out last of all, after the joint
+    /// region.
+    pub(crate) body_cold_slots_offset: usize,
     /// Max bodies
     pub(crate) max_bodies: u32,
     /// Max colliders
@@ -163,6 +169,9 @@ pub struct Arena {
     /// The number of joints the previous joint flush actually wrote — the
     /// joint-side counterpart of `prev_body_active_count`.
     pub(crate) prev_joint_active_count: AtomicU32,
+    /// The number of body cold records the previous cold flush actually wrote —
+    /// the cold-side counterpart of `prev_body_active_count`.
+    pub(crate) prev_body_cold_active_count: AtomicU32,
 }
 
 // SAFETY: The arena owns its allocations. The host accesses them through
@@ -224,6 +233,7 @@ impl Arena {
             cmd_ring_offset: layout.cmd_ring_offset,
             event_ring_offset: layout.event_ring_offset,
             joint_slots_offset: layout.joint_slots_offset,
+            body_cold_slots_offset: layout.body_cold_slots_offset,
             max_bodies,
             max_colliders,
             max_commands,
@@ -233,6 +243,7 @@ impl Arena {
             prev_body_active_count: AtomicU32::new(0),
             prev_collider_active_count: AtomicU32::new(0),
             prev_joint_active_count: AtomicU32::new(0),
+            prev_body_cold_active_count: AtomicU32::new(0),
             dropped_events: AtomicU32::new(0),
         };
         arena.init_header();
@@ -363,6 +374,16 @@ impl Arena {
     /// writers are inert.
     pub(crate) fn has_joint_slots(&self) -> bool {
         self.spec.has_joints() && self.joint_slots_offset != 0
+    }
+
+    /// Whether this arena has a body cold region at all.
+    ///
+    /// A zero cold stride (or a header too small to carry the words that
+    /// describe the region, or a zero body capacity — one cold record belongs to
+    /// one body slot) means it has none: the region occupies no bytes, the header
+    /// publishes offset 0 for it, and the cold writers are inert.
+    pub(crate) fn has_body_cold(&self) -> bool {
+        self.spec.has_body_cold() && self.body_cold_slots_offset != 0
     }
 
     // -----------------------------------------------------------------------

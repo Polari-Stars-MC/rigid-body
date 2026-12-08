@@ -10,12 +10,16 @@
 #[cfg(test)]
 mod tests {
     use mps_arena::header::{
+        BODY_COLD_FLAG_CCD_ENABLED, BODY_COLD_FLAG_ENABLED, BODY_COLD_SLOT_BYTES,
         FORCE_REPORT_SLOT_SIZE, FORCE_REPORT_SLOTS, JOINT_FLAG_ENABLED, JOINT_FLAG_VALID,
-        JOINT_SLOT_BYTES, OFF_BODY_COUNT, OFF_BODY_HANDLE_MAP, OFF_COLLIDER_COUNT,
-        OFF_COLLIDER_SLOTS, OFF_FORCE_LAW_COUNT, OFF_FORCE_REPORT, OFF_JOINT_ANCHOR1,
-        OFF_JOINT_ANCHOR2, OFF_JOINT_BODY1, OFF_JOINT_BODY2, OFF_JOINT_COUNT, OFF_JOINT_DOF_COUNT,
-        OFF_JOINT_FLAGS, OFF_JOINT_HANDLE, OFF_JOINT_IMPULSE, OFF_JOINT_KIND, OFF_JOINT_RESERVED,
-        OFF_JOINT_SLOTS,
+        JOINT_SLOT_BYTES, OFF_BODY_COLD_ANGULAR_DAMPING, OFF_BODY_COLD_FLAGS,
+        OFF_BODY_COLD_GENERATION, OFF_BODY_COLD_GRAVITY_SCALE, OFF_BODY_COLD_HANDLE,
+        OFF_BODY_COLD_INV_MASS, OFF_BODY_COLD_LINEAR_DAMPING, OFF_BODY_COLD_LOCKED_AXES,
+        OFF_BODY_COLD_MASS, OFF_BODY_COLD_SLOTS, OFF_BODY_COUNT, OFF_BODY_HANDLE_MAP,
+        OFF_COLLIDER_COUNT, OFF_COLLIDER_SLOTS, OFF_FORCE_LAW_COUNT, OFF_FORCE_REPORT,
+        OFF_JOINT_ANCHOR1, OFF_JOINT_ANCHOR2, OFF_JOINT_BODY1, OFF_JOINT_BODY2, OFF_JOINT_COUNT,
+        OFF_JOINT_DOF_COUNT, OFF_JOINT_FLAGS, OFF_JOINT_HANDLE, OFF_JOINT_IMPULSE, OFF_JOINT_KIND,
+        OFF_JOINT_RESERVED, OFF_JOINT_SLOTS,
     };
     use mps_arena::{Arena, ArenaSpec};
 
@@ -23,9 +27,9 @@ mod tests {
     fn spec() -> ArenaSpec {
         ArenaSpec {
             magic: 0x4D50535F4152454E,
-            version: 4,
-            header_size: 160,
-            body_slot_stride: 96,
+            version: 5,
+            header_size: 176,
+            body_slot_stride: 128,
             collider_slot_stride: 80,
             cmd_slot_stride: 64,
             event_slot_stride: 64,
@@ -35,6 +39,7 @@ mod tests {
             max_commands: 100_000_000,
             max_joints: 16_384,
             joint_slot_stride: 128,
+            body_cold_slot_stride: 64,
             segment_bytes: 1024 * 1024 * 1024,
             max_segments: 1024,
             max_total_bytes: 1024 * 1024 * 1024 * 1024,
@@ -54,7 +59,9 @@ mod tests {
         let slot = arena.body_slot_ptr(0);
         assert_eq!(generation(slot), 0, "a fresh arena starts with empty slots");
 
-        arena.flush_body(0, 1.0, 2.0, 3.0, 0.1, 0.2, 0.3, 0.01, 0.02, 0.03, 2, 1, 42);
+        arena.flush_body(
+            0, 1.0, 2.0, 3.0, 0.1, 0.2, 0.3, 0.01, 0.02, 0.03, 2, 1, 42, 0.0, 0.0, 0.0, 1.0,
+        );
         let after_first = generation(slot);
         assert_eq!(
             after_first % 2,
@@ -73,7 +80,9 @@ mod tests {
             assert_eq!((slot.add(88) as *const u64).read_unaligned(), 42);
         }
 
-        arena.flush_body(0, 9.0, 8.0, 7.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0);
+        arena.flush_body(
+            0, 9.0, 8.0, 7.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0.0, 0.0, 0.0, 1.0,
+        );
         assert!(
             generation(slot) > after_first,
             "the generation advances on every write"
@@ -81,14 +90,95 @@ mod tests {
         assert_eq!(generation(slot) % 2, 0);
 
         // An out-of-range index is ignored instead of writing past the array.
-        arena.flush_body(7, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0);
+        arena.flush_body(
+            7, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0.0, 0.0, 0.0, 1.0,
+        );
+    }
+
+    /// The rotation is the **appended** tail of the hot slot: it lands at
+    /// 96..128 and every pre-existing field kept the offset it had when the slot
+    /// was 96 bytes wide.
+    ///
+    /// This is the whole point of the widening — a host that read a pose before
+    /// keeps reading it at the same offset, and only has to learn that the slot
+    /// is now 32 bytes longer and ends with four `f64`.
+    #[test]
+    fn the_body_rotation_lands_at_96_and_nothing_else_moved() {
+        let arena = Arena::new(spec(), 2, 0, 0, 0).expect("arena creation failed");
+        // A quaternion whose four components are all distinct, so a shifted read
+        // cannot produce a matching tuple.
+        let quat = [0.25, -0.5, 0.75, 0.5];
+        arena.flush_body(
+            0,
+            1.0,
+            2.0,
+            3.0,
+            4.0,
+            5.0,
+            6.0,
+            7.0,
+            8.0,
+            9.0,
+            2,
+            1,
+            0xDEAD_BEEF,
+            quat[0],
+            quat[1],
+            quat[2],
+            quat[3],
+        );
+
+        let slot = arena.body_slot_ptr(0);
+        unsafe {
+            // The pre-existing fields, at the offsets they always had.
+            assert_eq!((slot.add(8) as *const f64).read_unaligned(), 1.0);
+            assert_eq!((slot.add(16) as *const f64).read_unaligned(), 2.0);
+            assert_eq!((slot.add(24) as *const f64).read_unaligned(), 3.0);
+            assert_eq!((slot.add(32) as *const f64).read_unaligned(), 4.0);
+            assert_eq!((slot.add(40) as *const f64).read_unaligned(), 5.0);
+            assert_eq!((slot.add(48) as *const f64).read_unaligned(), 6.0);
+            assert_eq!((slot.add(56) as *const f64).read_unaligned(), 7.0);
+            assert_eq!((slot.add(64) as *const f64).read_unaligned(), 8.0);
+            assert_eq!((slot.add(72) as *const f64).read_unaligned(), 9.0);
+            assert_eq!((slot.add(80) as *const u32).read_unaligned(), 2);
+            assert_eq!((slot.add(84) as *const u32).read_unaligned(), 1);
+            assert_eq!(
+                (slot.add(88) as *const u64).read_unaligned(),
+                0xDEAD_BEEF,
+                "user_data kept offset 88"
+            );
+            // The appended rotation.
+            for (index, expected) in quat.iter().enumerate() {
+                let value = (slot.add(96 + index * 8) as *const f64).read_unaligned();
+                assert_eq!(
+                    value, *expected,
+                    "quat component {index} at 96 + {index} * 8"
+                );
+            }
+            // And it is the last thing in a 128-byte slot: nothing is published
+            // past 128, and the next slot starts exactly there.
+            assert_eq!(
+                spec().body_slot_stride,
+                128,
+                "the hot slot is 128 bytes: 96 of pose block plus 32 of rotation"
+            );
+            assert_eq!(
+                (slot.add(128) as *const u64).read_unaligned(),
+                0,
+                "byte 128 belongs to the next slot, which was never written"
+            );
+            let second = arena.body_slot_ptr(1);
+            assert_eq!(second, slot.add(128), "slots are one stride apart");
+        }
     }
 
     /// Clearing a slot is what tells the host the body is gone (generation 0).
     #[test]
     fn clearing_a_slot_resets_its_generation() {
         let arena = Arena::new(spec(), 2, 0, 0, 0).expect("arena creation failed");
-        arena.flush_body(1, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0);
+        arena.flush_body(
+            1, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0.0, 0.0, 0.0, 1.0,
+        );
         assert!(generation(arena.body_slot_ptr(1)) > 0);
 
         arena.clear_body_slot(1);
@@ -118,6 +208,10 @@ mod tests {
                 0,
                 0,
                 0,
+                0.0,
+                0.0,
+                0.0,
+                1.0,
             );
         }
         arena.finish_body_flush(3);
@@ -134,11 +228,199 @@ mod tests {
         assert_eq!(generation(arena.body_slot_ptr(3)), 0);
 
         // The freed slots are reusable: a later flush simply writes them again.
-        arena.flush_body(1, 5.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0);
+        arena.flush_body(
+            1, 5.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0.0, 0.0, 0.0, 1.0,
+        );
         arena.finish_body_flush(2);
         let reused = generation(arena.body_slot_ptr(1));
         assert!(reused > 0 && reused.is_multiple_of(2));
         assert_eq!(arena.header_u32(OFF_BODY_COUNT), 2);
+    }
+
+    // -----------------------------------------------------------------------
+    // Body cold records: 64 bytes per body, seqlock-guarded, last region
+    // -----------------------------------------------------------------------
+
+    /// Every cold field lands on the offset the published table claims, and the
+    /// record is bracketed by its own even generation counter — the same seqlock
+    /// rule the hot slot follows, so a host can read one cold field without
+    /// tearing against the next step's flush.
+    ///
+    /// The values are distinct per field, so a record shifted by one field would
+    /// read its neighbour's number instead of its own.
+    #[test]
+    fn a_body_cold_record_lands_on_the_published_offsets() {
+        assert_eq!(BODY_COLD_SLOT_BYTES, 64);
+        assert_eq!(
+            OFF_BODY_COLD_GENERATION, 0,
+            "the seqlock word comes first in a cold record"
+        );
+        let arena = Arena::new(spec(), 4, 0, 0, 0).expect("arena creation failed");
+        let base = arena.header_u64(OFF_BODY_COLD_SLOTS) as usize;
+        assert!(base > 0, "the cold region offset is published");
+
+        // A freshly created arena: the record exists (it is inside the region)
+        // but holds no body, so its generation is the "idle" even value 0.
+        let fresh = arena.body_cold_slot_ptr(0);
+        assert_eq!(generation(fresh), 0, "an unwritten record is idle");
+        assert_eq!(
+            generation(fresh) % 2,
+            0,
+            "the idle generation is even, so a reader can accept it as stable"
+        );
+
+        arena.flush_body_cold(
+            0,
+            0xDEAD_BEEF_0000_0001,
+            2.5,
+            0.4,
+            0.125,
+            0.25,
+            -9.81,
+            0b101,
+            true,
+            false,
+        );
+
+        let record = arena.body_cold_slot_ptr(0);
+        assert_eq!(
+            record,
+            arena.as_ptr().cast_mut().wrapping_add(base),
+            "cold record 0 starts at the published base"
+        );
+        let written = generation(record);
+        assert_eq!(written % 2, 0, "a finished write leaves an even generation");
+        assert!(written > 0, "a published record is not generation 0");
+        unsafe {
+            assert_eq!(
+                (record.add(OFF_BODY_COLD_HANDLE) as *const u64).read_unaligned(),
+                0xDEAD_BEEF_0000_0001
+            );
+            assert_eq!(
+                (record.add(OFF_BODY_COLD_MASS) as *const f64).read_unaligned(),
+                2.5
+            );
+            assert_eq!(
+                (record.add(OFF_BODY_COLD_INV_MASS) as *const f64).read_unaligned(),
+                0.4
+            );
+            assert_eq!(
+                (record.add(OFF_BODY_COLD_LINEAR_DAMPING) as *const f64).read_unaligned(),
+                0.125
+            );
+            assert_eq!(
+                (record.add(OFF_BODY_COLD_ANGULAR_DAMPING) as *const f64).read_unaligned(),
+                0.25
+            );
+            assert_eq!(
+                (record.add(OFF_BODY_COLD_GRAVITY_SCALE) as *const f64).read_unaligned(),
+                -9.81
+            );
+            assert_eq!(
+                (record.add(OFF_BODY_COLD_LOCKED_AXES) as *const u32).read_unaligned(),
+                0b101
+            );
+            let flags = (record.add(OFF_BODY_COLD_FLAGS) as *const u32).read_unaligned();
+            assert_eq!(
+                flags & BODY_COLD_FLAG_CCD_ENABLED,
+                BODY_COLD_FLAG_CCD_ENABLED,
+                "ccd_enabled is flag bit 0"
+            );
+            assert_eq!(
+                flags & BODY_COLD_FLAG_ENABLED,
+                0,
+                "a disabled body says so: enabled is flag bit 1"
+            );
+            // The record is 64 bytes and the next one starts exactly there.
+            assert_eq!(BODY_COLD_SLOT_BYTES, spec().body_cold_slot_stride as usize);
+            assert_eq!(
+                arena.body_cold_slot_ptr(1),
+                record.add(BODY_COLD_SLOT_BYTES),
+                "cold records are one stride apart"
+            );
+        }
+
+        // The next write advances the seqlock and overwrites in place.
+        arena.flush_body_cold(
+            0,
+            0xDEAD_BEEF_0000_0002,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            1.0,
+            0,
+            false,
+            true,
+        );
+        let next = generation(record);
+        assert!(next > written, "the generation advances on every write");
+        assert_eq!(next % 2, 0);
+        unsafe {
+            let flags = (record.add(OFF_BODY_COLD_FLAGS) as *const u32).read_unaligned();
+            assert_eq!(flags & BODY_COLD_FLAG_CCD_ENABLED, 0);
+            assert_eq!(flags & BODY_COLD_FLAG_ENABLED, BODY_COLD_FLAG_ENABLED);
+        }
+
+        // Out-of-range indices and a region-less arena are inert: never a write
+        // past the region, never a write into the header.
+        arena.flush_body_cold(9, 1, 1.0, 1.0, 0.0, 0.0, 1.0, 0, false, true);
+        let mut no_cold = spec();
+        no_cold.body_cold_slot_stride = 0;
+        let bare = Arena::new(no_cold, 4, 0, 0, 0).expect("arena creation failed");
+        bare.flush_body_cold(0, 1, 1.0, 1.0, 0.0, 0.0, 1.0, 0, false, true);
+        assert_eq!(bare.header_u64(OFF_BODY_COLD_SLOTS), 0);
+        assert_eq!(bare.body_cold_slot_stride(), 0);
+        bare.finish_body_cold_flush(2);
+    }
+
+    /// The cold tail reclaim only touches the records a shorter flush stopped
+    /// filling, exactly like the hot slots: a stable body count costs no write.
+    #[test]
+    fn the_body_cold_tail_reclaim_only_touches_the_shrunken_range() {
+        let arena = Arena::new(spec(), 4, 0, 0, 0).expect("arena creation failed");
+        for index in 0..3u32 {
+            arena.flush_body_cold(
+                index,
+                u64::from(index),
+                f64::from(index) + 1.0,
+                1.0,
+                0.0,
+                0.0,
+                1.0,
+                0,
+                false,
+                true,
+            );
+        }
+        arena.finish_body_cold_flush(3);
+        let kept = generation(arena.body_cold_slot_ptr(0));
+
+        arena.finish_body_cold_flush(1);
+        assert_eq!(
+            generation(arena.body_cold_slot_ptr(0)),
+            kept,
+            "a record that is still published is not rewritten"
+        );
+        for index in 1..3 {
+            assert_eq!(
+                generation(arena.body_cold_slot_ptr(index)),
+                0,
+                "record {index} should have been reclaimed to generation 0"
+            );
+        }
+        assert_eq!(
+            generation(arena.body_cold_slot_ptr(3)),
+            0,
+            "a record that was never filled stays empty"
+        );
+
+        // Explicit clearing is the same sentinel, and out of range stays a no-op.
+        arena.flush_body_cold(1, 7, 1.0, 1.0, 0.0, 0.0, 1.0, 0, false, true);
+        assert!(generation(arena.body_cold_slot_ptr(1)) > 0);
+        arena.clear_body_cold_slot(1);
+        assert_eq!(generation(arena.body_cold_slot_ptr(1)), 0);
+        arena.clear_body_cold_slot(9);
     }
 
     /// The handle map stores the payload crate's handle as an opaque `u64`

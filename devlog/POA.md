@@ -1129,3 +1129,92 @@ slots it had just read belonged to the *same* step. Both land additively.
 - [ ] a715 one-time purge of the entries that already exist: dispatch `cache-prune.yml` once, or
       run `gh cache delete --all` from a checkout with `gh` installed. Until that happens the
       repository is still at the ceiling even though nothing grows it any more.
+
+## Body rotation + body cold region (2026-12-09, arena v5)
+
+A host that wanted a body's orientation had to call back into the engine: the
+slot carried position and both velocities and nothing else. And the per-body
+fields a per-frame loop almost never reads (mass, damping, gravity scale, locked
+axes, the enable/CCD flags) had no home at all. This round appends the rotation
+to the hot slot and gives the rarely-read fields their own region, without moving
+a single offset a host already reads.
+
+- [x] a801 hot body slot 96 -> 128 bytes: `0 generation, 8 pos xyz, 32 linvel,
+  56 angvel, 80 body_type, 84 sleeping, 88 user_data, 96 quat xyzw`. The
+  quaternion was **appended**, so every pre-existing offset kept its number and a
+  per-frame loop reads 128 bytes per body instead of 96 + one FFI call.
+  `flush_body` gained the four components at the end of its parameter list (no
+  existing parameter reordered), and `MPS_CORE_BODY_SLOT_STRIDE` is 128.
+- [x] a802 the body **cold** region: one 64-byte record per body slot —
+  `0 generation, 8 handle, 16 mass, 24 inv_mass, 32 linear_damping,
+  40 angular_damping, 48 gravity_scale, 56 locked_axes (u32), 60 flags (bit0
+  ccd_enabled, bit1 enabled)` — seqlock-guarded like every other slot.
+  `ArenaSpec::body_cold_slot_stride` (0 = absent) plus `has_body_cold()`,
+  `LayoutSpec` appends it **last** (after the joint region), `flush_body_cold` /
+  `clear_body_cold_slot` / `finish_body_cold_flush` mirror `flush_joint`, and its
+  capacity is `max_bodies` rather than a second capacity word. `mps-cosmos` opts
+  out with `body_cold_slot_stride: 0`, `cosmos.h` zero diff.
+- [x] a803 header 160 -> 176 and `MPS_ARENA_VERSION` 4 -> 5: the two new words
+  are `body_cold_slots` (`u64` @160) and `body_cold_slot_stride` (`u32` @168),
+  with 4 bytes of padding so the first body slot stays 8-byte aligned. Both new
+  accessors are inert when the header is too small to hold them, so a
+  128-byte-header arena (`mps-cosmos`) is untouched and keeps publishing 0.
+- [x] a804 `flush_all_bodies` (mps-core) publishes the rotation plus the cold
+  fields, all read off the body: `rotation()` (x, y, z, w), `mass()`,
+  `1 / mass` (0 for a body without mass — the fork exposes no inverse mass),
+  `linear_damping()`, `angular_damping()`, `gravity_scale()`,
+  `locked_axes().bits()`, `is_ccd_enabled()`, `is_enabled()`. Nothing is
+  invented; the only derived value is the inverse mass, which is arithmetic on
+  `mass()` and is documented as such.
+- [x] a805 `mps-unsafe`: `HEADER_WORDS` 29 -> 31 rows, `FRAME_HEADER_BYTES` /
+  `CORE_HEADER_BYTES` 176, `CORE_BODY_SLOT` `quat = 96` / `stride = 128` /
+  tail 48, and a new `CORE_BODY_COLD` table (`BodyColdSlotLayout`) with its
+  `const _: () = assert!(...)` pinning, exported to C as the
+  `CORE_BODY_COLD_*` / `BODY_COLD_FLAG_*` macros. `SharedArena.java` gains
+  `rotationOf(int, double[])` and `coldSlot(int)` (both reading the published
+  offsets, never a header size) and `VERSION_RIGID_BODY = 5`.
+- [x] a806 tests: the quaternion at 96..128 with nothing else moved, the cold
+  record's field offsets + even idle generation + out-of-range inertness, the
+  cold region last / capacity 0 free / exactly `max_bodies * 64`, the two header
+  words present only on a frame-bearing header, an end-to-end `world_step`
+  comparing the published rotation bit-exactly (`f64::to_bits`) with the
+  `RigidBodySet`'s and the cold `mass` / `inv_mass` with `body.mass()` /
+  `1 / mass`, and the `mps-unsafe` hot/cold tables re-checked against the real
+  writers.
+  Old expectations moved: `MPS_ARENA_VERSION` 4 -> 5, `MPS_CORE_HEADER_SIZE`
+  160 -> 176, `MPS_CORE_BODY_SLOT_STRIDE` 96 -> 128, the 16/32/64/128 arena size
+  2 114 952 -> 2 116 504 (cmd ring 5 512 -> 6 040, event ring 13 704 -> 14 232,
+  joint region 17 800 -> 18 328, cold region at 2 115 480),
+  `CORE_BODY_SLOT_TAIL_BYTES` 16 -> 48, `FRAME_HEADER_BYTES` 160 -> 176 in
+  `mps-unsafe`, and the four `ffm::*` pins.
+  Metrics: `TEST_COUNT` 2 253 -> 2 262-ish (nine new tests); `metrics.rs` is
+  untouched, so `dump-metrics` still has to run before the commit and
+  `guards::verify_metrics_sync` fails until it does. `mps-ffm::ABI_VERSION` is
+  **not** bumped here (the file is out of scope for this round): the layout
+  change is signalled by `MPS_ARENA_VERSION` 4 -> 5.
+- [ ] a807 known follow-up outside this round's file scope:
+  `mps-test/src/cosmos/arena_protocol_parity.rs` still pins
+  `MPS_CORE_HEADER_SIZE == REGIONAL_HEADER_BYTES + 32`; with the v5 header it is
+  `+ 48` (128 + 32 frame/cold words + 8 padding), so that single assertion has to
+  be updated by whoever owns that file.
+
+## Fields synced from the fast-interaction frame writer (2026-12-08)
+
+- [x] a721 the branch wrote the half we had judged missing (`7651fd7` + `ae40a69`):
+      `WorldDoubleBuffer::write_frame` fills its regions every frame, Java triggers the publish
+      through `worldReadData`, and every record is split into a hot part read per frame and a cold
+      part read rarely. Their body hot record is 112 B with the quaternion; ours published none.
+- [x] a722 taken: the hot/cold field split. Body hot slot 96 -> 128 B with the quaternion appended
+      at 96..128 (nothing else moved), plus an optional 64 B cold record per body carrying handle,
+      mass, inv_mass, damping, gravity scale, locked axes and the ccd/enabled flags. Arena version
+      5, header 176 B, cold region appended last so no earlier offset moves.
+- [x] a723 `inv_mass` is the one derived value: the fork exposes `mass()` but no inverse-mass
+      accessor, so it is `1 / mass` and a massless body gets 0 rather than infinity. Documented in
+      `flush_all_bodies` and pinned from both sides.
+- [x] a724 not taken: the double buffer itself. Their publish is host-triggered and their regions
+      reallocate when capacity grows, so a host must re-query the address every frame; ours cannot
+      be forgotten (it happens inside `world_step`) and publishes stable segment offsets.
+- [x] a725 not taken: their per-record `updated` byte. Our per-slot seqlock generation already
+      tells a reader whether a slot changed, without a second mechanism.
+- [ ] a726 their branch still has no command ring, no event ring, no force report and a 256 MiB
+      ceiling. If any of those is ever wanted there, it has to come from our side, not theirs.

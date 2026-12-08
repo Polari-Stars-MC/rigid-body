@@ -49,7 +49,7 @@
 | 指标 | 数值 |
 | --- | --- |
 | 工作区 crate | 18 |
-| 测试数（`mps-test`，镜像全部 crate） | 2253 |
+| 测试数（`mps-test`，镜像全部 crate） | 2260 |
 | `mps-formula` 子模块（学科 + 科学家）/ 公开函数 | 147 / 939 |
 | `mps-core` C 导出（`pub extern "C"`） | 1120 |
 | `mps-cosmos` C 导出（`cosmos_*`） | 131 |
@@ -195,7 +195,29 @@ do {
 } while (g1 != g2 || (g1 & 1) != 0);
 ```
 
-body 槽基址公布在偏移 `152`（`u64`，`mps-core` 为 `160`），所以宿主永远不要硬编码 header 大小；沿用 128 字节 header 的旧式 arena（cosmos 那个）不公布这个字段，对它来说字段不存在，基址隐含为 `128`。
+body 槽基址公布在偏移 `152`（`u64`，`mps-core` 为 `176`），所以宿主永远不要硬编码 header 大小；沿用 128 字节 header 的旧式 arena（cosmos 那个）不公布这个字段，对它来说字段不存在，基址隐含为 `128`。
+
+body 槽现在是 **128 字节**：`+88` 的 `user_data` 之后**追加**了朝向四元数 `+96..+128`（`x, y, z, w` 四个 `f64`），原有字段的偏移一个都没动。所以上面那段循环每帧每个 body 只读 128 字节，就把位置、两个速度、角速度和朝向一起读到了，仍然不需要任何 FFI 调用：
+
+```java
+double qx = a.get(ValueLayout.JAVA_DOUBLE, base + 96);
+double qy = a.get(ValueLayout.JAVA_DOUBLE, base + 104);
+double qz = a.get(ValueLayout.JAVA_DOUBLE, base + 112);
+double qw = a.get(ValueLayout.JAVA_DOUBLE, base + 120);
+```
+
+需要但不常读的逐 body 字段（质量、逆质量、线性/角阻尼、重力倍率、锁定轴位、CCD 与 enabled 标志）不占这个热槽：它们放在一个独立的 **cold 区**，每条记录 64 字节，排在布局最末尾（joint 区之后），基址由 header 的 `body_cold_slots`（偏移 `160`，`u64`）公布，记录步长由 `body_cold_slot_stride`（偏移 `168`，`u32`，`mps-core` 为 `64`）公布。因此每帧的循环只碰 128 字节的 body 槽，只有当宿主真的想要某个冷字段时才付第二次寻址的代价：
+
+```java
+long coldBase   = a.get(ValueLayout.JAVA_LONG, 160);   // 0 = 这个 arena 没有 cold 区
+int  coldStride = a.get(ValueLayout.JAVA_INT, 168);
+long cold       = coldBase + (long) bodyIndex * coldStride;
+// cold + 0  generation(u64)  +8  handle(u64)      +16 mass            +24 inv_mass
+//      +32 linear_damping     +40 angular_damping  +48 gravity_scale  +56 locked_axes(u32)
+//      +60 flags(u32: bit0 ccd_enabled, bit1 enabled)
+```
+
+槽步长与 cold 步长每次从 header 读（偏移 `48` / `168`），不要写死：布局版本 5 把 body 槽从 96 加宽到 128、header 从 160 加宽到 176，硬编码旧数字只会静默读到错位的字节。
 
 常用命令号：`0` AddForce、`2` SetVelocity、`3` SetPose（位置 + 单位四元数）、`4` ApplyImpulse、`6` WakeUp、`12` AddForceAtPoint、`15` ApplyImpulseAtPoint。同一个编号和布局在 `mps-core` 与 `mps-cosmos` 两个竞技场里完全一致，`mps-test` 有值守测试盯着这条一致性。
 

@@ -85,6 +85,20 @@ impl SharedPhysicsArena {
     /// Called after `world_step` completes.  The body handle map is written in
     /// the same pass, so a host can correlate the body it inserted with the slot
     /// it reads.
+    ///
+    /// Each body writes two records:
+    ///
+    /// - the **hot slot** (`MPS_CORE_BODY_SLOT_STRIDE`, 128 bytes): generation,
+    ///   pose, both velocities, the body kind/sleeping words, `user_data` and the
+    ///   orientation quaternion at 96..128. This is the record a per-frame loop
+    ///   reads, and the rotation is appended after every pre-existing field, so
+    ///   widening the slot moved no offset a host already reads.
+    /// - the **cold record** (`MPS_CORE_BODY_COLD_SLOT_STRIDE`, 64 bytes, in the
+    ///   optional region laid out last): mass, inverse mass, both dampings, the
+    ///   gravity scale, the locked-axes bits and the CCD/enabled flags. Every one
+    ///   of them is read off the body itself — nothing is invented here — and
+    ///   `inv_mass` is `1 / mass` (`0` for a body with no mass, such as a fixed
+    ///   body) because the fork exposes no inverse-mass accessor.
     pub fn flush_all_bodies(&self, bodies: &rapier3d::prelude::RigidBodySet) {
         let mut index = 0u32;
         for (handle, body) in bodies.iter() {
@@ -92,12 +106,16 @@ impl SharedPhysicsArena {
                 break;
             }
 
-            // Write body handle map (arena index → Rapier handle)
-            self.write_body_handle(index, pack_rigid_body_handle(handle));
+            // Write body handle map (arena index → Rapier handle). The same
+            // packing is published in the cold record, so a host can tell which
+            // body the cold fields belong to without walking the hot slot.
+            let handle_raw = pack_rigid_body_handle(handle);
+            self.write_body_handle(index, handle_raw);
 
             let pos = body.translation();
             let vel = body.linvel();
             let angvel = body.angvel();
+            let rotation = body.rotation();
 
             let body_type = match body.body_type() {
                 rapier3d::prelude::RigidBodyType::Dynamic => 0u32,
@@ -114,7 +132,24 @@ impl SharedPhysicsArena {
 
             self.flush_body(
                 index, pos.x, pos.y, pos.z, vel.x, vel.y, vel.z, angvel.x, angvel.y, angvel.z,
-                body_type, sleeping, user_data,
+                body_type, sleeping, user_data, rotation.x, rotation.y, rotation.z, rotation.w,
+            );
+
+            // The rarely-read half. `mass()` is the collider-derived mass the
+            // solver uses (0 for a fixed body), so the published inverse mass
+            // follows from it instead of from a second engine call.
+            let mass = body.mass();
+            self.flush_body_cold(
+                index,
+                handle_raw,
+                mass,
+                if mass > 0.0 { 1.0 / mass } else { 0.0 },
+                body.linear_damping(),
+                body.angular_damping(),
+                body.gravity_scale(),
+                u32::from(body.locked_axes().bits()),
+                body.is_ccd_enabled(),
+                body.is_enabled(),
             );
 
             index += 1;
@@ -122,6 +157,7 @@ impl SharedPhysicsArena {
 
         // Publish the count and reclaim the slots this flush did not fill.
         self.finish_body_flush(index);
+        self.finish_body_cold_flush(index);
     }
 
     /// Flush all colliders after world_step.

@@ -43,7 +43,7 @@
 //! tail at [`extra`](BodySlotLayout::extra):
 //!
 //! ```text
-//! mps-core, 96-byte slot           mps-cosmos, 256-byte slot
+//! mps-core, 128-byte slot          mps-cosmos, 256-byte slot
 //! ────────────────────────         ─────────────────────────────────────
 //! +0   generation (u64)            +0   generation (u64)
 //! +8   pos x/y/z (3 x f64)         +8   pos x/y/z (3 x f64)
@@ -52,20 +52,31 @@
 //! +80  body_type (u32)             +80  body_type (u32)
 //! +84  sleeping (u32)              +84  sleeping (u32)
 //! +88  user_data (u64)             +88  user_data (u64)
-//!      (tail = 16 bytes)           +96  sector index, 3 x 16 bytes BE
-//!                                  +144 sector edge_exp (u32)
+//! +96  quat x/y/z/w (4 x f64)      +96  sector index, 3 x 16 bytes BE
+//!      (tail = 48 bytes)           +144 sector edge_exp (u32)
 //!                                  +148 domain edge_exp (u32)
 //!                                  +152 reserved (8, alignment)
 //!                                  +160 domain index, 3 x 32 bytes BE
 //!                                       (tail = 160 bytes)
 //! ```
 //!
-//! **Neither slot publishes a rotation.** The quaternion only travels host to
-//! engine, inside a `SetPose` / `SetRotation` command; the engine never writes
-//! one back into the slot. [`BodySlotLayout::quat`] therefore holds
-//! [`BODY_SLOT_NO_FIELD`] for both flavours instead of a plausible-looking
-//! offset, and each tail reaches the stride exactly — there is no gap in the
-//! record where a quaternion could be hiding.
+//! **`mps-core` publishes the rotation** at +96..+128 (arena version 5): the
+//! quaternion was appended after `user_data`, so every field above kept the
+//! offset it had when the slot was 96 bytes, and [`BodySlotLayout::quat`] holds
+//! the offset. **`mps-cosmos` does not**: its tail is the coordinate index, so
+//! [`BodySlotLayout::quat`] holds [`BODY_SLOT_NO_FIELD`] there rather than a
+//! plausible-looking offset pointing at the sector block.
+//!
+//! # The body cold record
+//!
+//! `mps-core` also publishes a second, optional record per body — the **cold**
+//! record: the per-body fields a per-frame loop almost never reads (mass, both
+//! dampings, gravity scale, locked axes, the enable/CCD flags). They live in
+//! their own region, laid out last in the arena and reached through the header's
+//! published `body_cold_slots` base, so a per-frame read touches one 128-byte hot
+//! slot per body and a cold field costs a second lookup only when a host wants
+//! it. [`CORE_BODY_COLD`] is that table; `mps-cosmos` has no cold region at all,
+//! which [`body_cold_slot_layout`] reports as `None`.
 
 // ---------------------------------------------------------------------------
 // Header wire format
@@ -158,13 +169,28 @@ pub const HEADER_JOINT_SLOTS_OFFSET: u32 = 144;
 ///
 /// A host reads the body-slot base here instead of deriving it from a header
 /// size it remembers. That derivation is exactly what broke when the
-/// rigid-body header grew from 128 to 160 bytes: the base moved, the host kept
-/// its literal, and every slot was read 32 bytes off with no error anywhere.
+/// rigid-body header grew from 128 to 160 bytes (and again to 176): the base
+/// moved, the host kept its literal, and every slot was read 32 bytes off with no
+/// error anywhere.
 ///
 /// Only an arena that publishes the frame-bearing header has this word; a legacy
 /// 128-byte-header arena ([`HEADER_BYTES`]) publishes none, and its body slots
 /// start right after its header.
 pub const HEADER_BODY_SLOTS_OFFSET: u32 = 152;
+/// Header offset of `body_cold_slots` (`u64`): the byte offset of the body cold
+/// region from the arena base (0 = the arena has no cold region).
+///
+/// The cold region is laid out **last** (after the joint region), one record per
+/// body slot, and holds the per-body fields a per-frame loop almost never reads.
+/// A host reaches body `i`'s cold record as
+/// `body_cold_slots + i * body_cold_slot_stride`.
+pub const HEADER_BODY_COLD_SLOTS_OFFSET: u32 = 160;
+/// Header offset of `body_cold_slot_stride` (`u32`): bytes per body cold record.
+///
+/// Read it instead of assuming [`CORE_BODY_COLD_STRIDE`]: the cold record is a
+/// wire format of its own, and a host that hard-codes its width reads the next
+/// body's record as a field of this one when it grows.
+pub const HEADER_BODY_COLD_SLOT_STRIDE_OFFSET: u32 = 168;
 
 /// Bytes of the **regional** header: every word a host needs to find the rings
 /// and the rejected-command counter, and the header size of the narrower shipped
@@ -177,19 +203,20 @@ pub const HEADER_BODY_SLOTS_OFFSET: u32 = 152;
 pub const HEADER_BYTES: u32 = 128;
 
 /// Bytes of the **frame-bearing** header: the regional header plus
-/// `frame_generation`, `joint_count`, `joint_slot_stride`, `joint_slots` and
-/// `body_slots` — the published body-slot base.
+/// `frame_generation`, `joint_count`, `joint_slot_stride`, `joint_slots`,
+/// `body_slots` — the published body-slot base — and the two body-cold words
+/// (`body_cold_slots`, `body_cold_slot_stride`).
 ///
 /// A word at an offset `>=` the arena's own header size does not exist, so a
 /// host that mapped a 128-byte-header arena must not read past
 /// [`HEADER_BYTES`]. An arena that publishes this header publishes its
 /// body-slot base too, and that base is this number.
-pub const FRAME_HEADER_BYTES: u32 = 160;
+pub const FRAME_HEADER_BYTES: u32 = 176;
 
 /// Bytes of header before the first body slot in the rigid-body flavour
-/// (`mps-core`, arena version 4): the 160-byte frame-bearing header, which is the
+/// (`mps-core`, arena version 5): the 176-byte frame-bearing header, which is the
 /// same number the header publishes at [`HEADER_BODY_SLOTS_OFFSET`].
-pub const CORE_HEADER_BYTES: u32 = 160;
+pub const CORE_HEADER_BYTES: u32 = 176;
 
 /// The header table in layout order, as `(offset, width)` pairs.
 ///
@@ -197,7 +224,7 @@ pub const CORE_HEADER_BYTES: u32 = 160;
 /// and never overlap; keeping the list here (instead of re-deriving it in the
 /// test) means a new header word cannot be added without appearing in it. It is
 /// deliberately not exported to C: a C host reads the individual macros.
-pub const HEADER_WORDS: [(u32, u32); 29] = [
+pub const HEADER_WORDS: [(u32, u32); 31] = [
     (HEADER_MAGIC_OFFSET, HEADER_MAGIC_WIDTH),
     (HEADER_VERSION_OFFSET, HEADER_VERSION_WIDTH),
     (HEADER_FLAGS_OFFSET, HEADER_FLAGS_WIDTH),
@@ -227,6 +254,8 @@ pub const HEADER_WORDS: [(u32, u32); 29] = [
     (HEADER_JOINT_SLOT_STRIDE_OFFSET, HEADER_STRIDE_WIDTH),
     (HEADER_JOINT_SLOTS_OFFSET, HEADER_REGION_OFFSET_WIDTH),
     (HEADER_BODY_SLOTS_OFFSET, HEADER_REGION_OFFSET_WIDTH),
+    (HEADER_BODY_COLD_SLOTS_OFFSET, HEADER_REGION_OFFSET_WIDTH),
+    (HEADER_BODY_COLD_SLOT_STRIDE_OFFSET, HEADER_STRIDE_WIDTH),
 ];
 
 // ---------------------------------------------------------------------------
@@ -333,15 +362,15 @@ pub struct BodySlotLayout {
     pub generation: u32,
     /// Offset of `pos_x` (`f64`); `pos_y` and `pos_z` follow at +8 and +16.
     pub pose_x: u32,
-    /// Offset of the pose quaternion (`f64` x 4), or [`BODY_SLOT_NO_FIELD`]
-    /// when the flavour publishes no rotation at all — which is the case for
-    /// both shipped flavours: the slot carries position and velocity only, and
-    /// the orientation travels host to engine inside `SetPose` / `SetRotation`.
+    /// Offset of the pose quaternion (`f64` x 4) as `x, y, z, w`, or
+    /// [`BODY_SLOT_NO_FIELD`] when the flavour publishes no rotation at all.
     ///
-    /// The field stays in the table so a future slot that does publish a
-    /// rotation has one place to say so, and so a host that reads it gets "no
-    /// such field" instead of a plausible offset pointing at the linear
-    /// velocity.
+    /// `mps-core` publishes one at +96 (arena version 5, appended after
+    /// `user_data`): a host reads a body's orientation straight out of the hot
+    /// slot instead of asking the engine for it. `mps-cosmos` still does not —
+    /// its tail is the coordinate index — so the field holds
+    /// [`BODY_SLOT_NO_FIELD`] there, and a host that reads it gets "no such
+    /// field" instead of a plausible offset pointing at the sector block.
     pub quat: u32,
     /// Offset of `vel_x` (`f64`); `vel_y` and `vel_z` follow at +8 and +16.
     pub linvel: u32,
@@ -370,25 +399,26 @@ impl BodySlotLayout {
 }
 
 /// Bytes of `mps-core`'s body-slot tail: `body_type(4) + sleeping(4) +
-/// user_data(8)`.
-pub const CORE_BODY_SLOT_TAIL_BYTES: u32 = 16;
+/// user_data(8) + quat(32)`.
+pub const CORE_BODY_SLOT_TAIL_BYTES: u32 = 48;
 /// Bytes of `mps-cosmos`'s body-slot tail: the sector index (48) + its
 /// `edge_exp` (4) + the domain `edge_exp` (4) + alignment (8) + the domain index
 /// (96).
 pub const COSMOS_BODY_SLOT_TAIL_BYTES: u32 = 160;
 
-/// The 96-byte body slot `mps-core` writes.
+/// The 128-byte body slot `mps-core` writes.
 ///
 /// Tail layout (see [`Self::extra`], which is offset 80):
 /// `+0` `body_type` (`u32`: 0 dynamic, 1 fixed, 2 kinematic-velocity,
 /// 3 kinematic-position), `+4` `sleeping` (`u32`), `+8` `user_data` (`u64`, low
-/// 64 bits of the engine's `u128`).
+/// 64 bits of the engine's `u128`), `+16` the rotation as a unit quaternion
+/// (`f64` x 4, `x, y, z, w`). The rotation was **appended** when the slot grew
+/// from 96 to 128 bytes, so no earlier offset moved.
 pub const CORE_BODY_SLOT: BodySlotLayout = BodySlotLayout {
-    stride: 96,
+    stride: 128,
     generation: 0,
     pose_x: 8,
-    // No rotation word exists in this record; see `BodySlotLayout::quat`.
-    quat: BODY_SLOT_NO_FIELD,
+    quat: 96,
     linvel: 32,
     angvel: 56,
     extra: 80,
@@ -422,6 +452,104 @@ pub const fn body_slot_layout(flavour: u32) -> Option<BodySlotLayout> {
     match flavour {
         FLAVOUR_CORE => Some(CORE_BODY_SLOT),
         FLAVOUR_COSMOS => Some(COSMOS_BODY_SLOT),
+        _ => None,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Body cold records
+// ---------------------------------------------------------------------------
+
+/// Bytes per body cold record (`mps-core`, arena version 5).
+pub const CORE_BODY_COLD_STRIDE: u32 = 64;
+/// Body-cold-record offset of the seqlock generation (`u64`).
+pub const CORE_BODY_COLD_GENERATION_OFFSET: u32 = 0;
+/// Body-cold-record offset of the payload's body handle (`u64`).
+pub const CORE_BODY_COLD_HANDLE_OFFSET: u32 = 8;
+/// Body-cold-record offset of `mass` (`f64`).
+pub const CORE_BODY_COLD_MASS_OFFSET: u32 = 16;
+/// Body-cold-record offset of `inv_mass` (`f64`).
+pub const CORE_BODY_COLD_INV_MASS_OFFSET: u32 = 24;
+/// Body-cold-record offset of `linear_damping` (`f64`).
+pub const CORE_BODY_COLD_LINEAR_DAMPING_OFFSET: u32 = 32;
+/// Body-cold-record offset of `angular_damping` (`f64`).
+pub const CORE_BODY_COLD_ANGULAR_DAMPING_OFFSET: u32 = 40;
+/// Body-cold-record offset of `gravity_scale` (`f64`).
+pub const CORE_BODY_COLD_GRAVITY_SCALE_OFFSET: u32 = 48;
+/// Body-cold-record offset of the locked-axes bits (`u32`).
+pub const CORE_BODY_COLD_LOCKED_AXES_OFFSET: u32 = 56;
+/// Body-cold-record offset of the flags word (`u32`).
+pub const CORE_BODY_COLD_FLAGS_OFFSET: u32 = 60;
+
+/// Body-cold-record `flags` bit 0: continuous collision detection is on.
+pub const BODY_COLD_FLAG_CCD_ENABLED: u32 = 1;
+/// Body-cold-record `flags` bit 1: the body is enabled.
+pub const BODY_COLD_FLAG_ENABLED: u32 = 2;
+
+/// The field offsets and stride of one arena flavour's body cold record.
+///
+/// A cold record is seqlock-guarded exactly like a hot slot — the generation goes
+/// odd before the payload and even after it — and it is reached through the
+/// header's published `body_cold_slots` base plus `index * stride`, which is why
+/// a host that never wants one of these fields never reads these bytes at all.
+///
+/// Every field is a byte offset inside the record except [`Self::stride`], which
+/// is the distance between two records, and all of them are `u32` so the struct
+/// has one layout in every host language.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BodyColdSlotLayout {
+    /// Distance between two consecutive cold records, in bytes.
+    pub stride: u32,
+    /// Offset of the seqlock generation counter (`u64`): even = stable,
+    /// odd = a writer is inside the record, 0 = the record is empty.
+    pub generation: u32,
+    /// Offset of `handle` (`u64`, the payload crate's body handle, packed the
+    /// way the body handle map packs it).
+    pub handle: u32,
+    /// Offset of `mass` (`f64`, kilograms; 0 for a fixed body).
+    pub mass: u32,
+    /// Offset of `inv_mass` (`f64`, `1 / mass`, 0 when the mass is 0).
+    pub inv_mass: u32,
+    /// Offset of `linear_damping` (`f64`).
+    pub linear_damping: u32,
+    /// Offset of `angular_damping` (`f64`).
+    pub angular_damping: u32,
+    /// Offset of `gravity_scale` (`f64`).
+    pub gravity_scale: u32,
+    /// Offset of the locked-axes bits (`u32`, the payload's own bit
+    /// numbering).
+    pub locked_axes: u32,
+    /// Offset of the flags word (`u32`: bit 0 = CCD enabled, bit 1 = the body is
+    /// enabled).
+    pub flags: u32,
+}
+
+/// The 64-byte body cold record `mps-core` writes.
+///
+/// `mps-cosmos` publishes no cold region at all, which is why
+/// [`body_cold_slot_layout`] answers `None` for it instead of a table of zeros.
+pub const CORE_BODY_COLD: BodyColdSlotLayout = BodyColdSlotLayout {
+    stride: CORE_BODY_COLD_STRIDE,
+    generation: CORE_BODY_COLD_GENERATION_OFFSET,
+    handle: CORE_BODY_COLD_HANDLE_OFFSET,
+    mass: CORE_BODY_COLD_MASS_OFFSET,
+    inv_mass: CORE_BODY_COLD_INV_MASS_OFFSET,
+    linear_damping: CORE_BODY_COLD_LINEAR_DAMPING_OFFSET,
+    angular_damping: CORE_BODY_COLD_ANGULAR_DAMPING_OFFSET,
+    gravity_scale: CORE_BODY_COLD_GRAVITY_SCALE_OFFSET,
+    locked_axes: CORE_BODY_COLD_LOCKED_AXES_OFFSET,
+    flags: CORE_BODY_COLD_FLAGS_OFFSET,
+};
+
+/// The body-cold-record layout of one flavour id, or `None` for a flavour with
+/// no cold region (or an id this build does not know).
+///
+/// `mps-core` answers [`CORE_BODY_COLD`]; `mps-cosmos` publishes its pose block
+/// only, so it has no cold record to describe.
+pub const fn body_cold_slot_layout(flavour: u32) -> Option<BodyColdSlotLayout> {
+    match flavour {
+        FLAVOUR_CORE => Some(CORE_BODY_COLD),
         _ => None,
     }
 }
@@ -464,14 +592,24 @@ const _: () = {
     assert!(HEADER_JOINT_SLOT_STRIDE_OFFSET as usize == mps_arena::header::OFF_JOINT_SLOT_STRIDE);
     assert!(HEADER_JOINT_SLOTS_OFFSET as usize == mps_arena::header::OFF_JOINT_SLOTS);
     assert!(HEADER_BODY_SLOTS_OFFSET as usize == mps_arena::header::OFF_BODY_SLOTS);
+    assert!(HEADER_BODY_COLD_SLOTS_OFFSET as usize == mps_arena::header::OFF_BODY_COLD_SLOTS);
+    assert!(
+        HEADER_BODY_COLD_SLOT_STRIDE_OFFSET as usize
+            == mps_arena::header::OFF_BODY_COLD_SLOT_STRIDE
+    );
     assert!(HEADER_BYTES as usize == mps_arena::header::REGION_HEADER_BYTES);
     assert!(FRAME_HEADER_BYTES as usize == mps_arena::header::FRAME_HEADER_BYTES);
     assert!(HEADER_FRAME_GENERATION_OFFSET == HEADER_BYTES);
     assert!(HEADER_JOINT_SLOTS_OFFSET + 8 == HEADER_BODY_SLOTS_OFFSET);
-    assert!(HEADER_BODY_SLOTS_OFFSET + 8 == FRAME_HEADER_BYTES);
+    assert!(HEADER_BODY_SLOTS_OFFSET + 8 == HEADER_BODY_COLD_SLOTS_OFFSET);
+    assert!(HEADER_BODY_COLD_SLOTS_OFFSET + 8 == HEADER_BODY_COLD_SLOT_STRIDE_OFFSET);
+    // The cold words end before the record does: the header is padded to a whole
+    // 8-byte word so the first body slot stays aligned.
+    assert!(HEADER_BODY_COLD_SLOT_STRIDE_OFFSET + 4 <= FRAME_HEADER_BYTES);
     // The published base is the whole record: an arena that publishes it does not
     // pad after it, and it is 8-byte aligned so the body slots are too.
     assert!(CORE_HEADER_BYTES == FRAME_HEADER_BYTES);
+    assert!(FRAME_HEADER_BYTES == 176);
     assert!(
         CORE_HEADER_BYTES.is_multiple_of(8),
         "the body slots stay 8-byte aligned"
@@ -546,9 +684,14 @@ const _: () = {
     assert!(CORE_BODY_SLOT.pose_x == COSMOS_BODY_SLOT.pose_x);
     assert!(CORE_BODY_SLOT.linvel == COSMOS_BODY_SLOT.linvel);
     assert!(CORE_BODY_SLOT.angvel == COSMOS_BODY_SLOT.angvel);
-    assert!(CORE_BODY_SLOT.quat == BODY_SLOT_NO_FIELD);
-    assert!(COSMOS_BODY_SLOT.quat == BODY_SLOT_NO_FIELD);
+    // Only the rigid-body flavour publishes the rotation, and it is the last word
+    // of its tail, so the tail still reaches the stride exactly.
+    assert!(CORE_BODY_SLOT.quat == 96);
+    assert!(CORE_BODY_SLOT.quat + 32 == CORE_BODY_SLOT.stride);
     assert!(CORE_BODY_SLOT.tail_bytes() == CORE_BODY_SLOT_TAIL_BYTES);
+    assert!(COSMOS_BODY_SLOT.quat == BODY_SLOT_NO_FIELD);
+    assert!(!COSMOS_BODY_SLOT.has_quat());
+    assert!(CORE_BODY_SLOT.has_quat());
     assert!(COSMOS_BODY_SLOT.tail_bytes() == COSMOS_BODY_SLOT_TAIL_BYTES);
     assert!(
         CORE_BODY_SLOT.generation == 0,
@@ -558,4 +701,44 @@ const _: () = {
     assert!(CORE_BODY_SLOT.linvel == CORE_BODY_SLOT.pose_x + 24);
     assert!(CORE_BODY_SLOT.angvel == CORE_BODY_SLOT.linvel + 24);
     assert!(CORE_BODY_SLOT.extra == CORE_BODY_SLOT.angvel + 24);
+    // The rotation is appended after the shared tail words, not squeezed between
+    // them: body_type at +80, sleeping at +84, user_data at +88, quat at +96.
+    assert!(CORE_BODY_SLOT.quat == CORE_BODY_SLOT.extra + 16);
+
+    // Body cold records: the same one-table-one-stride rule as a hot slot, and
+    // every field pinned to the shared writer's offsets.
+    assert!(CORE_BODY_COLD.stride == CORE_BODY_COLD_STRIDE);
+    assert!(CORE_BODY_COLD.stride as usize == mps_arena::header::BODY_COLD_SLOT_BYTES);
+    assert!(CORE_BODY_COLD.generation as usize == mps_arena::header::OFF_BODY_COLD_GENERATION);
+    assert!(CORE_BODY_COLD.handle as usize == mps_arena::header::OFF_BODY_COLD_HANDLE);
+    assert!(CORE_BODY_COLD.mass as usize == mps_arena::header::OFF_BODY_COLD_MASS);
+    assert!(CORE_BODY_COLD.inv_mass as usize == mps_arena::header::OFF_BODY_COLD_INV_MASS);
+    assert!(
+        CORE_BODY_COLD.linear_damping as usize == mps_arena::header::OFF_BODY_COLD_LINEAR_DAMPING
+    );
+    assert!(
+        CORE_BODY_COLD.angular_damping as usize == mps_arena::header::OFF_BODY_COLD_ANGULAR_DAMPING
+    );
+    assert!(
+        CORE_BODY_COLD.gravity_scale as usize == mps_arena::header::OFF_BODY_COLD_GRAVITY_SCALE
+    );
+    assert!(CORE_BODY_COLD.locked_axes as usize == mps_arena::header::OFF_BODY_COLD_LOCKED_AXES);
+    assert!(CORE_BODY_COLD.flags as usize == mps_arena::header::OFF_BODY_COLD_FLAGS);
+    assert!(BODY_COLD_FLAG_CCD_ENABLED == mps_arena::header::BODY_COLD_FLAG_CCD_ENABLED);
+    assert!(BODY_COLD_FLAG_ENABLED == mps_arena::header::BODY_COLD_FLAG_ENABLED);
+    // The record walks forward: generation, handle, then five f64, then the two
+    // u32 words, and the last one reaches the stride exactly.
+    assert!(CORE_BODY_COLD.generation == 0);
+    assert!(CORE_BODY_COLD.handle == CORE_BODY_COLD.generation + 8);
+    assert!(CORE_BODY_COLD.mass == CORE_BODY_COLD.handle + 8);
+    assert!(CORE_BODY_COLD.inv_mass == CORE_BODY_COLD.mass + 8);
+    assert!(CORE_BODY_COLD.linear_damping == CORE_BODY_COLD.inv_mass + 8);
+    assert!(CORE_BODY_COLD.angular_damping == CORE_BODY_COLD.linear_damping + 8);
+    assert!(CORE_BODY_COLD.gravity_scale == CORE_BODY_COLD.angular_damping + 8);
+    assert!(CORE_BODY_COLD.locked_axes == CORE_BODY_COLD.gravity_scale + 8);
+    assert!(CORE_BODY_COLD.flags == CORE_BODY_COLD.locked_axes + 4);
+    assert!(CORE_BODY_COLD.flags + 4 == CORE_BODY_COLD.stride);
+    // A cold record is one access unit: the segment planner cuts on its stride,
+    // so the stride has to be a whole number of 8-byte words.
+    assert!(CORE_BODY_COLD.stride.is_multiple_of(8));
 };

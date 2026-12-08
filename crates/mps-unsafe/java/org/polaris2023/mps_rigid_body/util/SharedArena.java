@@ -57,10 +57,13 @@ package org.polaris2023.mps_rigid_body.util;
  *
  * <p>The base of the body-slot array is a header field ({@link #OFF_BODY_SLOTS}),
  * read by {@link #bodySlotsOffset()}. A host must <em>not</em> derive it from a
- * header size it remembers: the rigid-body header grew from 128 to 160 bytes and
- * a hardcoded 128 addresses the wrong bytes without raising anything. A legacy
- * 128-byte-header arena ({@code mps-cosmos}) publishes no such field, and for it
- * the base is {@link #LEGACY_HEADER_BYTES}.
+ * header size it remembers: the rigid-body header grew from 128 to 160 and then
+ * to 176 bytes and a hardcoded 128 addresses the wrong bytes without raising
+ * anything. A legacy 128-byte-header arena ({@code mps-cosmos}) publishes no such
+ * field, and for it the base is {@link #LEGACY_HEADER_BYTES}. The body cold
+ * region follows the same rule: its base and its record stride are read from
+ * {@link #OFF_BODY_COLD_SLOTS} and {@link #OFF_BODY_COLD_SLOT_STRIDE}, never
+ * derived from a header size or from the record width of today.
  *
  * <h2>Threads</h2>
  *
@@ -138,6 +141,25 @@ public final class SharedArena {
      * size it remembers; see {@link #bodySlotsOffset()}.
      */
     public static final int OFF_BODY_SLOTS = 152;
+    /**
+     * Offset of {@code body_cold_slots}: the byte offset of the body cold
+     * region, as a {@code u64} (0 = the arena has no cold region).
+     *
+     * <p>The cold region holds the per-body fields a per-frame loop almost never
+     * reads (mass, damping, gravity scale, locked axes, the enable/CCD flags),
+     * one record per body slot, laid out last in the arena. A host reaches body
+     * {@code i}'s record as {@code body_cold_slots + i * body_cold_slot_stride};
+     * see {@link #coldSlot(int)}.
+     */
+    public static final int OFF_BODY_COLD_SLOTS = 160;
+    /**
+     * Offset of {@code body_cold_slot_stride}: bytes per body cold record, as a
+     * {@code u32}.
+     *
+     * <p>Read it rather than assuming {@link #COLD_STRIDE_CORE}: a record is a
+     * wire format of its own, exactly like the body slot.
+     */
+    public static final int OFF_BODY_COLD_SLOT_STRIDE = 168;
 
     /**
      * Bytes of the <em>legacy</em> (regional) header: the header size of an arena
@@ -194,21 +216,55 @@ public final class SharedArena {
      */
     public static final int BODY_SLOT_NO_FIELD = -1;
 
+    /** Byte offset of the seqlock generation ({@code u64}) inside a cold record. */
+    public static final int COLD_GENERATION_OFFSET = 0;
+    /** Byte offset of the body handle ({@code u64}) inside a cold record. */
+    public static final int COLD_HANDLE_OFFSET = 8;
+    /** Byte offset of {@code mass} ({@code f64}) inside a cold record. */
+    public static final int COLD_MASS_OFFSET = 16;
+    /** Byte offset of {@code inv_mass} ({@code f64}) inside a cold record. */
+    public static final int COLD_INV_MASS_OFFSET = 24;
+    /** Byte offset of {@code linear_damping} ({@code f64}) inside a cold record. */
+    public static final int COLD_LINEAR_DAMPING_OFFSET = 32;
+    /** Byte offset of {@code angular_damping} ({@code f64}) inside a cold record. */
+    public static final int COLD_ANGULAR_DAMPING_OFFSET = 40;
+    /** Byte offset of {@code gravity_scale} ({@code f64}) inside a cold record. */
+    public static final int COLD_GRAVITY_SCALE_OFFSET = 48;
+    /** Byte offset of the locked-axes bits ({@code u32}) inside a cold record. */
+    public static final int COLD_LOCKED_AXES_OFFSET = 56;
+    /** Byte offset of the flags word ({@code u32}) inside a cold record. */
+    public static final int COLD_FLAGS_OFFSET = 60;
+    /** Cold-record {@code flags} bit 0: continuous collision detection is on. */
+    public static final int COLD_FLAG_CCD_ENABLED = 1;
+    /** Cold-record {@code flags} bit 1: the body is enabled. */
+    public static final int COLD_FLAG_ENABLED = 2;
+    /** Bytes per cold record of a rigid-body arena (the published stride). */
+    public static final int COLD_STRIDE_CORE = 64;
+
     /** Magic of a rigid-body arena: the ASCII bytes {@code MPS_AREN}. */
     private static final long MAGIC_RIGID_BODY = 0x4D50535F4152454EL;
     /** Magic of a cosmos arena: the ASCII bytes {@code COSMAREN}. */
     private static final long MAGIC_COSMOS = 0x434F534D4152454EL;
     /** Layout version of the rigid-body arena this class understands. */
-    private static final int VERSION_RIGID_BODY = 4;
+    private static final int VERSION_RIGID_BODY = 5;
     /** Layout version of the cosmos arena this class understands. */
     private static final int VERSION_COSMOS = 4;
 
     /**
      * Body-slot field offsets of a rigid-body arena, in the order
      * {@code generation, pose, quat, linvel, angvel, extra}.
+     *
+     * <p>{@code quat} is 96: arena version 5 appended the rotation after
+     * {@code user_data}, so every earlier offset kept its number and the slot
+     * grew from 96 to 128 bytes.
      */
-    private static final int[] CORE_BODY_SLOT = {0, 8, BODY_SLOT_NO_FIELD, 32, 56, 80};
-    /** Body-slot field offsets of a cosmos arena, same order. */
+    private static final int[] CORE_BODY_SLOT = {0, 8, 96, 32, 56, 80};
+    /**
+     * Body-slot field offsets of a cosmos arena, same order.
+     *
+     * <p>{@code quat} stays {@link #BODY_SLOT_NO_FIELD}: a cosmos slot carries
+     * the sector and domain index in its tail instead of a rotation.
+     */
     private static final int[] COSMOS_BODY_SLOT = {0, 8, BODY_SLOT_NO_FIELD, 32, 56, 96};
 
     /** Attempts {@link #readPose(int, double[])} makes before giving up. */
@@ -503,9 +559,10 @@ public final class SharedArena {
      * <p>The arena publishes it in the header word at {@link #OFF_BODY_SLOTS}, so
      * a host reads it instead of deriving it from a header size it remembers.
      * Deriving it is how a host silently corrupts every pose read: the
-     * rigid-body header grew from 128 to 160 bytes, so a host that kept
-     * {@code base = 128} addresses the joint words as slot 0 and then reads each
-     * body 32 bytes early -- the seqlock adds and all, so nothing throws.
+     * rigid-body header grew from 128 to 160 and then to 176 bytes, so a host
+     * that kept {@code base = 128} addresses the joint words as slot 0 and then
+     * reads each body 32 bytes early -- the seqlock adds and all, so nothing
+     * throws.
      *
      * <p>The word exists only in a header wide enough to carry it. A legacy
      * 128-byte-header arena (such as {@code mps-cosmos}) has no field there --
@@ -517,15 +574,55 @@ public final class SharedArena {
      * @return the logical arena offset of body slot 0
      */
     public long bodySlotsOffset() {
-        // Only the rigid-body flavour publishes the frame-bearing header, and the
-        // word has to be inside the mapping the header lives in.
-        if (flavour == FLAVOUR_CORE && mappings[0].byteSize() >= OFF_BODY_SLOTS + 8L) {
+        // Only the rigid-body flavour publishes the frame-bearing header, and
+        // every word this class reads out of it has to be inside the mapping the
+        // header lives in: the last one is the cold stride at 168..172.
+        if (flavour == FLAVOUR_CORE && mappings[0].byteSize() >= OFF_BODY_COLD_SLOT_STRIDE + 4L) {
             long published = headerLong(OFF_BODY_SLOTS);
             if (published > 0L) {
                 return published;
             }
         }
         return LEGACY_HEADER_BYTES;
+    }
+
+    /**
+     * Logical offset of the first body cold record (0 = the arena publishes no
+     * cold region).
+     *
+     * <p>Published by the header at {@link #OFF_BODY_COLD_SLOTS}. The word exists
+     * only in a header wide enough to carry it: a legacy 128-byte-header arena
+     * (such as {@code mps-cosmos}) has payload there, so it is never read as a
+     * base and this method answers 0 -- "older bytes, there is no cold region"
+     * rather than a plausible-looking offset into the first body slot.
+     *
+     * @return the logical arena offset of cold record 0, or 0 when absent
+     */
+    public long bodyColdSlotsOffset() {
+        if (flavour == FLAVOUR_CORE && mappings[0].byteSize() >= OFF_BODY_COLD_SLOT_STRIDE + 4L) {
+            long published = headerLong(OFF_BODY_COLD_SLOTS);
+            if (published > 0L) {
+                return published;
+            }
+        }
+        return 0L;
+    }
+
+    /**
+     * Bytes per body cold record, read from the header word at
+     * {@link #OFF_BODY_COLD_SLOT_STRIDE} (0 = the arena publishes no cold
+     * region).
+     *
+     * <p>Read it instead of using {@link #COLD_STRIDE_CORE}: that constant is what
+     * today's record is, the header word is what this arena actually uses.
+     *
+     * @return the published cold-record stride, or 0 when absent
+     */
+    public int bodyColdSlotStride() {
+        if (flavour == FLAVOUR_CORE && mappings[0].byteSize() >= OFF_BODY_COLD_SLOT_STRIDE + 4L) {
+            return headerInt(OFF_BODY_COLD_SLOT_STRIDE);
+        }
+        return 0;
     }
 
     // -----------------------------------------------------------------------
@@ -536,13 +633,43 @@ public final class SharedArena {
      * The body-slot field offsets of the mapped flavour, in the order
      * {@code generation, pose, quat, linvel, angvel, extra}.
      *
-     * <p>{@code quat} is {@link #BODY_SLOT_NO_FIELD} for both shipped flavours:
-     * the slot carries the position and the two velocities, and never the
-     * orientation. A host that needs the rotation asks the engine for it (the
-     * command ring carries rotations host to engine only).
+     * <p>{@code quat} is 96 for a rigid-body arena: the hot slot carries the
+     * orientation at {@code +96..+128}, appended after {@code user_data}, so a
+     * per-frame loop reads 128 bytes per body and gets the rotation for free. It
+     * is {@link #BODY_SLOT_NO_FIELD} for a cosmos arena, whose tail is the sector
+     * and domain index instead.
      */
     public int[] bodySlotLayout() {
         return (flavour == FLAVOUR_COSMOS ? COSMOS_BODY_SLOT : CORE_BODY_SLOT).clone();
+    }
+
+    /**
+     * A view over body {@code bodyIndex}'s cold record, {@link #bodyColdSlotStride()}
+     * bytes long: mass, inverse mass, both dampings, gravity scale, locked axes
+     * and the CCD/enabled flags, under the same seqlock rule as a hot slot.
+     *
+     * <p>Both the base and the stride come out of the header
+     * ({@link #bodyColdSlotsOffset()}, {@link #bodyColdSlotStride()}), never from
+     * a header size this class remembers and never from {@link #COLD_STRIDE_CORE}.
+     * The view is a second address and length over the mapping; nothing is
+     * copied.
+     *
+     * @throws IndexOutOfBoundsException if {@code bodyIndex} is negative
+     * @throws IllegalStateException     if the arena publishes no cold region
+     *                                   (offset 0 or stride 0)
+     */
+    public NativeMemory coldSlot(int bodyIndex) {
+        if (bodyIndex < 0) {
+            throw new IllegalArgumentException("bodyIndex must be non-negative, got " + bodyIndex);
+        }
+        long base = bodyColdSlotsOffset();
+        int stride = bodyColdSlotStride();
+        if (base <= 0L || stride <= 0) {
+            throw new IllegalStateException(
+                    "the arena publishes no body cold region (offset " + base + ", stride "
+                            + stride + ")");
+        }
+        return view(base + (long) bodyIndex * stride, stride);
     }
 
     /**
@@ -698,10 +825,11 @@ public final class SharedArena {
      *       odd. Otherwise the values read in step 3 are consistent.</li>
      * </ol>
      *
-     * <p>{@code out7[3..7]} is the identity quaternion, because neither slot
-     * publishes a rotation (see {@link #bodySlotLayout()}). The position is the
-     * authoritative in-frame translation; the orientation lives inside the
-     * engine and travels the other way, in a {@code SetPose} command.
+     * <p>{@code out7[3..7]} is the orientation read from the hot slot's published
+     * quaternion offset, for a flavour that publishes one (a rigid-body arena,
+     * {@code +96..+128}); for a flavour that does not (a cosmos arena) it is the
+     * identity quaternion, because there is no such word in the slot. The
+     * position is the authoritative in-frame translation.
      *
      * @param bodyIndex the arena index of the body
      * @param out7      a buffer of at least seven doubles
@@ -753,6 +881,68 @@ public final class SharedArena {
                 // Generation 0 is the documented "this slot holds no body"
                 // marker: an unused slot, a cleared one, or a cosmos body whose
                 // containing domain is unloaded. It is not a torn read.
+                return false;
+            }
+            backoff(attempt);
+        }
+        throw new IllegalStateException(
+                "body slot " + bodyIndex + " did not become stable in " + MAX_READ_ATTEMPTS
+                        + " attempts; the writer is stuck or the arena is not being written by "
+                        + "an engine this accessor understands");
+    }
+
+    /**
+     * Read one body's orientation into {@code out4} as {@code {qx, qy, qz, qw}}
+     * -- one 128-byte hot slot, no FFI call -- using the seqlock protocol the
+     * engine writes under.
+     *
+     * <p>The quaternion offset is the published one ({@link #bodySlotLayout()}
+     * index 2, {@code +96} for a rigid-body arena): a host that hardcodes an
+     * offset reads the linear velocity as an orientation the first time the slot
+     * changes shape. The four words are read between the two volatile generation
+     * reads, exactly like {@link #readPose(int, double[])} does for the pose, so a
+     * writer landing mid-read is retried instead of being mixed in.
+     *
+     * @param bodyIndex the arena index of the body
+     * @param out4      a buffer of at least four doubles
+     * @return {@code true} when the slot holds a body and {@code out4} was
+     *         filled; {@code false} when the slot is empty (generation 0), in
+     *         which case {@code out4} is untouched
+     * @throws IllegalArgumentException if {@code out4} is too short
+     * @throws IllegalStateException    if this arena flavour publishes no
+     *                                 rotation in its body slot (a cosmos
+     *                                 arena), or the slot never became stable
+     */
+    public boolean rotationOf(int bodyIndex, double[] out4) {
+        if (out4 == null || out4.length < 4) {
+            throw new IllegalArgumentException("out4 must hold 4 doubles (qx, qy, qz, qw)");
+        }
+        int[] layout = bodySlotLayout();
+        int generationOffset = layout[0];
+        int quatOffset = layout[2];
+        if (quatOffset < 0) {
+            throw new IllegalStateException(
+                    "this arena flavour publishes no rotation in its body slot; the slot carries "
+                            + "the payload's own tail instead (see bodySlotLayout())");
+        }
+        NativeMemory slot = bodySlot(bodyIndex);
+        for (int attempt = 0; attempt < MAX_READ_ATTEMPTS; attempt++) {
+            long before = slot.getLongVolatile(generationOffset);
+            if (before != 0L && (before & 1L) == 0L) {
+                double qx = slot.getDouble(quatOffset);
+                double qy = slot.getDouble(quatOffset + 8L);
+                double qz = slot.getDouble(quatOffset + 16L);
+                double qw = slot.getDouble(quatOffset + 24L);
+                long after = slot.getLongVolatile(generationOffset);
+                if (after == before && (after & 1L) == 0L) {
+                    out4[0] = qx;
+                    out4[1] = qy;
+                    out4[2] = qz;
+                    out4[3] = qw;
+                    return true;
+                }
+            } else if (before == 0L) {
+                // Generation 0 is the documented "this slot holds no body" marker.
                 return false;
             }
             backoff(attempt);

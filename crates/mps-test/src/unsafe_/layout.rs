@@ -202,6 +202,21 @@ mod tests {
             layout::HEADER_REGION_OFFSET_WIDTH,
             mps_arena::header::OFF_BODY_SLOTS,
         ),
+        // v5: the body cold region. Its base and its record stride are the last
+        // two words of the frame-bearing header, so a host that wants one of the
+        // rarely-read per-body fields finds them without a header-size guess.
+        (
+            "body_cold_slots",
+            layout::HEADER_BODY_COLD_SLOTS_OFFSET,
+            layout::HEADER_REGION_OFFSET_WIDTH,
+            mps_arena::header::OFF_BODY_COLD_SLOTS,
+        ),
+        (
+            "body_cold_slot_stride",
+            layout::HEADER_BODY_COLD_SLOT_STRIDE_OFFSET,
+            layout::HEADER_STRIDE_WIDTH,
+            mps_arena::header::OFF_BODY_COLD_SLOT_STRIDE,
+        ),
     ];
 
     /// Every header offset the accessor publishes is the one `mps-arena` writes,
@@ -334,13 +349,13 @@ mod tests {
         }
     }
 
-    /// The published body-slot base: the table's new row is the word `mps-arena`
-    /// writes, the frame-bearing header ends where that word ends, and a real
-    /// rigid-body arena publishes its header size there.
+    /// The published body-slot base: the table's row is the word `mps-arena`
+    /// writes, the frame-bearing header carries it, and a real rigid-body arena
+    /// publishes its header size there.
     ///
     /// The word exists because the opposite happened: every host derived the base
-    /// from a header size, the header grew from 128 to 160, and every slot read
-    /// moved with it in silence.
+    /// from a header size, the header grew first from 128 to 160 and then to 176,
+    /// and every slot read moved with it in silence.
     #[test]
     fn the_published_body_slot_base_matches_the_arena() {
         assert_eq!(layout::HEADER_BODY_SLOTS_OFFSET, 152);
@@ -353,7 +368,7 @@ mod tests {
             mps_arena::header::FRAME_HEADER_BYTES,
             "the frame-bearing header ends where the shared crate says it does",
         );
-        assert_eq!(layout::FRAME_HEADER_BYTES, 160);
+        assert_eq!(layout::FRAME_HEADER_BYTES, 176);
         assert_eq!(
             layout::FRAME_HEADER_BYTES,
             layout::CORE_HEADER_BYTES,
@@ -361,13 +376,23 @@ mod tests {
         );
         assert_eq!(
             layout::HEADER_BODY_SLOTS_OFFSET + layout::HEADER_REGION_OFFSET_WIDTH,
-            layout::FRAME_HEADER_BYTES,
-            "the body-slot base is the last word of the header record",
+            layout::HEADER_BODY_COLD_SLOTS_OFFSET,
+            "the body-slot base is followed by the two cold words",
         );
-        // The table lists the word, with the width the arena stores: a `u64`.
-        let (offset, width) = layout::HEADER_WORDS[layout::HEADER_WORDS.len() - 1];
-        assert_eq!(offset, layout::HEADER_BODY_SLOTS_OFFSET);
-        assert_eq!(width, layout::HEADER_REGION_OFFSET_WIDTH);
+        // The table lists the cold words last, with the widths the arena stores.
+        let words = layout::HEADER_WORDS;
+        let (cold_base, cold_base_width) = words[words.len() - 2];
+        assert_eq!(cold_base, layout::HEADER_BODY_COLD_SLOTS_OFFSET);
+        assert_eq!(cold_base_width, layout::HEADER_REGION_OFFSET_WIDTH);
+        let (cold_stride, cold_stride_width) = words[words.len() - 1];
+        assert_eq!(cold_stride, layout::HEADER_BODY_COLD_SLOT_STRIDE_OFFSET);
+        assert_eq!(cold_stride_width, layout::HEADER_STRIDE_WIDTH);
+        // The cold words end before the record does: the header is padded to a
+        // whole 8-byte word, which is what keeps the first body slot aligned.
+        assert_eq!(
+            cold_stride + cold_stride_width,
+            layout::FRAME_HEADER_BYTES - 4
+        );
 
         #[cfg(feature = "core")]
         {
@@ -379,10 +404,21 @@ mod tests {
                 "a rigid-body arena publishes its body-slot base",
             );
             assert_eq!(arena.body_slots(), layout::CORE_HEADER_BYTES as u64);
+            // ... and the cold region's base and stride, at the published offsets.
+            assert_eq!(
+                arena.header_u32(layout::HEADER_BODY_COLD_SLOT_STRIDE_OFFSET as usize),
+                layout::CORE_BODY_COLD_STRIDE,
+                "a rigid-body arena publishes its cold-record stride",
+            );
+            assert!(
+                arena.header_u64(layout::HEADER_BODY_COLD_SLOTS_OFFSET as usize) > 0,
+                "a rigid-body arena has a body cold region",
+            );
         }
     }
 
-    /// The two published body-slot layouts are what the real writers write.
+    /// The two published body-slot layouts are what the real writers write, and
+    /// the cold table is what the real cold writer writes.
     ///
     /// For each arena flavour: create an arena, put one body in a
     /// `RigidBodySet`, run that crate's **own** flush path, and read the raw
@@ -392,16 +428,17 @@ mod tests {
     /// table describes the writer.
     ///
     /// The tail is checked too, and it is where the two flavours differ: the
-    /// rigid-body slot ends with `body_type`/`sleeping`/`user_data`, the cosmos
-    /// slot with the sector and domain index blocks. Neither ends with a
-    /// rotation, which is why `quat` is `BODY_SLOT_NO_FIELD` and why the tail
-    /// lengths have to add up to the stride exactly.
+    /// rigid-body slot ends with `body_type`/`sleeping`/`user_data` **and the
+    /// rotation**, which was appended at +96 when the slot grew from 96 to 128
+    /// bytes; the cosmos slot ends with the sector and domain index blocks and
+    /// publishes no rotation at all. Either way the tail lengths add up to the
+    /// stride exactly, so neither record has an unpublished hole.
     #[test]
     fn the_published_body_slot_layouts_match_the_real_writers() {
         assert_eq!(
             layout::CORE_BODY_SLOT.quat,
-            layout::BODY_SLOT_NO_FIELD,
-            "the rigid-body slot publishes no rotation",
+            96,
+            "the rigid-body slot publishes the appended rotation at +96",
         );
         assert_eq!(
             layout::COSMOS_BODY_SLOT.quat,
@@ -425,9 +462,22 @@ mod tests {
             layout::CORE_BODY_SLOT.angvel,
             layout::COSMOS_BODY_SLOT.angvel
         );
+        // The cold table describes the rigid-body flavour only.
+        assert_eq!(
+            layout::body_cold_slot_layout(layout::FLAVOUR_CORE),
+            Some(layout::CORE_BODY_COLD)
+        );
+        assert_eq!(
+            layout::body_cold_slot_layout(layout::FLAVOUR_COSMOS),
+            None,
+            "a cosmos arena has no cold region to describe",
+        );
 
         #[cfg(feature = "core")]
-        rigid_body_arena_writes_the_published_layout();
+        {
+            rigid_body_arena_writes_the_published_layout();
+            rigid_body_arena_writes_the_published_cold_layout();
+        }
         #[cfg(feature = "cosmos")]
         cosmos_arena_writes_the_published_layout();
     }
@@ -436,15 +486,22 @@ mod tests {
     /// [`the_published_body_slot_layouts_match_the_real_writers`].
     #[cfg(feature = "core")]
     fn rigid_body_arena_writes_the_published_layout() {
-        use rapier3d::prelude::{RigidBodyBuilder, RigidBodySet, Vector};
+        use rapier3d::prelude::{Pose, RigidBodyBuilder, RigidBodySet, Rotation, Vector};
 
         let arena = mps_core::rapier::shared_arena::SharedPhysicsArena::new(4, 0, 0, 8)
             .expect("a 4-body arena must fit");
         let mut bodies = RigidBodySet::new();
         let user_data = 0x0123_4567_89AB_CDEF_u128;
-        bodies.insert(
+        // 90 degrees about +z: two components are exactly zero and two are
+        // non-zero, so a rotation read one component off would show up as a
+        // mismatch rather than as a plausible quaternion.
+        let half = std::f64::consts::FRAC_1_SQRT_2;
+        let handle = bodies.insert(
             RigidBodyBuilder::dynamic()
-                .translation(Vector::new(1.5, -2.25, 3.75))
+                .pose(Pose::from_parts(
+                    Vector::new(1.5, -2.25, 3.75),
+                    Rotation::from_xyzw(0.0, 0.0, half, half),
+                ))
                 .linvel(Vector::new(0.5, -0.125, 7.0))
                 .angvel(Vector::new(8.0, -9.5, 0.25))
                 .user_data(user_data)
@@ -475,7 +532,7 @@ mod tests {
         );
         assert_eq!(
             layout::CORE_HEADER_BYTES - layout::HEADER_BYTES,
-            32,
+            48,
             "the regional header is the narrower of the two shipped sizes",
         );
 
@@ -516,8 +573,9 @@ mod tests {
             assert_eq!(read_f64(slot, layout::CORE_BODY_SLOT.angvel + 8), -9.5);
             assert_eq!(read_f64(slot, layout::CORE_BODY_SLOT.angvel + 16), 0.25);
 
-            // The tail: body_type(4) + sleeping(4) + user_data(8), exactly the
-            // 16 bytes the table claims and nothing after it.
+            // The tail: body_type(4) + sleeping(4) + user_data(8) + the rotation
+            // (4 x f64), exactly the 48 bytes the table claims and nothing after
+            // it.
             assert_eq!(
                 read_u32(slot, layout::CORE_BODY_SLOT.extra),
                 0,
@@ -533,11 +591,175 @@ mod tests {
                 user_data as u64,
                 "user_data is the tail's third word",
             );
+            // The appended rotation: the four components the `RigidBodySet`
+            // reports, at the published offset, bit for bit.
+            let rotation = *bodies
+                .get(handle)
+                .expect("the body is in the set")
+                .rotation();
+            assert_eq!(
+                read_f64(slot, layout::CORE_BODY_SLOT.quat).to_bits(),
+                rotation.x.to_bits(),
+                "the rotation's x lands at the published quat offset",
+            );
+            assert_eq!(
+                read_f64(slot, layout::CORE_BODY_SLOT.quat + 8).to_bits(),
+                rotation.y.to_bits(),
+            );
+            assert_eq!(
+                read_f64(slot, layout::CORE_BODY_SLOT.quat + 16).to_bits(),
+                rotation.z.to_bits(),
+            );
+            assert_eq!(
+                read_f64(slot, layout::CORE_BODY_SLOT.quat + 24).to_bits(),
+                rotation.w.to_bits(),
+            );
+            // Two components are exactly zero here, so a rotation written one
+            // word off cannot pass as the right quaternion.
+            assert_eq!(read_f64(slot, layout::CORE_BODY_SLOT.quat), 0.0);
+            assert_eq!(read_f64(slot, layout::CORE_BODY_SLOT.quat + 8), 0.0);
+            assert_eq!(
+                layout::CORE_BODY_SLOT.quat + 32,
+                layout::CORE_BODY_SLOT.stride,
+                "the rotation ends the slot: nothing is published past it",
+            );
             assert_eq!(
                 layout::CORE_BODY_SLOT.extra + layout::CORE_BODY_SLOT_TAIL_BYTES,
                 layout::CORE_BODY_SLOT.stride,
-                "the tail has to reach the end of the slot: there is no room for a \
-                 quaternion and no unpublished gap",
+                "the tail has to reach the end of the slot: no unpublished gap",
+            );
+        }
+    }
+
+    /// The `mps-core` half of the **cold** table
+    /// [`layout::CORE_BODY_COLD`]: one body through `flush_all_bodies`, then read
+    /// the cold record back at the offsets the table publishes — and compare the
+    /// published values with the ones the `RigidBodySet` itself reports.
+    ///
+    /// The cold region is reached the way a host reaches it: the header's
+    /// `body_cold_slots` base plus `index * body_cold_slot_stride`. No offset in
+    /// this function comes from anywhere else.
+    #[cfg(feature = "core")]
+    fn rigid_body_arena_writes_the_published_cold_layout() {
+        use rapier3d::prelude::{Pose, RigidBodyBuilder, RigidBodySet, Rotation, Vector};
+
+        let arena = mps_core::rapier::shared_arena::SharedPhysicsArena::new(4, 0, 0, 8)
+            .expect("a 4-body arena must fit");
+        assert_eq!(
+            arena.header_u32(layout::HEADER_BODY_COLD_SLOT_STRIDE_OFFSET as usize),
+            layout::CORE_BODY_COLD.stride,
+            "the cold stride in the header must be the one the table publishes",
+        );
+        assert_eq!(
+            layout::CORE_BODY_COLD.stride,
+            mps_core::rapier::shared_arena::MPS_CORE_BODY_COLD_SLOT_STRIDE,
+        );
+
+        let mut bodies = RigidBodySet::new();
+        let handle = bodies.insert(
+            RigidBodyBuilder::dynamic()
+                .pose(Pose::from_parts(
+                    Vector::new(4.0, 5.0, 6.0),
+                    Rotation::from_xyzw(0.0, 0.0, 0.0, 1.0),
+                ))
+                .additional_mass(3.0)
+                .linear_damping(0.25)
+                .angular_damping(0.5)
+                .gravity_scale(0.75)
+                .ccd_enabled(true)
+                .user_data(0x1111_2222_3333_4444)
+                .build(),
+        );
+        arena.flush_all_bodies(&bodies);
+        let body = bodies.get(handle).expect("the body is in the set");
+
+        // The cold record, located only through the published words.
+        let base = arena.header_u64(layout::HEADER_BODY_COLD_SLOTS_OFFSET as usize) as usize;
+        let stride =
+            arena.header_u32(layout::HEADER_BODY_COLD_SLOT_STRIDE_OFFSET as usize) as usize;
+        assert!(base > 0, "a rigid-body arena publishes a cold region");
+        assert_eq!(stride, layout::CORE_BODY_COLD.stride as usize);
+        let record = arena.as_ptr().cast_mut().wrapping_add(base);
+        let map_base = arena.header_u64(layout::HEADER_BODY_HANDLE_MAP_OFFSET as usize) as usize;
+        // SAFETY: `base` and `map_base` came out of the header, slot 0 is inside
+        // the 4-body capacity, and every read below is an unaligned read of a
+        // field the flush above wrote.
+        unsafe {
+            let generation = read_u64(record, layout::CORE_BODY_COLD.generation);
+            assert_eq!(
+                generation % 2,
+                0,
+                "a cold record is stable after a flush (even generation)",
+            );
+            assert!(
+                generation > 0,
+                "a published cold record is not generation 0"
+            );
+            assert_eq!(
+                read_u64(record, layout::CORE_BODY_COLD.handle),
+                (arena.as_ptr().add(map_base) as *const u64).read_unaligned(),
+                "the published handle is the one the body handle map publishes",
+            );
+            assert_eq!(
+                read_f64(record, layout::CORE_BODY_COLD.mass).to_bits(),
+                body.mass().to_bits(),
+                "mass is the body's own mass",
+            );
+            // A collider-less body has no mass in this fork, so the published
+            // inverse mass is 0 -- never an infinity. The positive-mass path is
+            // pinned by `rapier::shared_arena`'s rotation/cold test, which builds
+            // a body with a real collider.
+            let expected_inv_mass = if body.mass() > 0.0 {
+                1.0 / body.mass()
+            } else {
+                0.0
+            };
+            assert_eq!(
+                read_f64(record, layout::CORE_BODY_COLD.inv_mass).to_bits(),
+                expected_inv_mass.to_bits(),
+                "inv_mass is 1 / mass, and 0 for a body without mass",
+            );
+            assert_eq!(
+                read_f64(record, layout::CORE_BODY_COLD.linear_damping).to_bits(),
+                body.linear_damping().to_bits(),
+                "linear_damping is the body's own",
+            );
+            assert_eq!(
+                read_f64(record, layout::CORE_BODY_COLD.angular_damping).to_bits(),
+                body.angular_damping().to_bits(),
+                "angular_damping is the body's own",
+            );
+            assert_eq!(
+                read_f64(record, layout::CORE_BODY_COLD.gravity_scale).to_bits(),
+                body.gravity_scale().to_bits(),
+                "gravity_scale is the body's own",
+            );
+            assert_eq!(
+                read_u32(record, layout::CORE_BODY_COLD.locked_axes),
+                body.locked_axes().bits() as u32,
+                "locked_axes is the body's own mask",
+            );
+            let flags = read_u32(record, layout::CORE_BODY_COLD.flags);
+            assert_eq!(
+                flags & layout::BODY_COLD_FLAG_CCD_ENABLED != 0,
+                body.is_ccd_enabled(),
+                "the ccd flag mirrors the body",
+            );
+            assert_eq!(
+                flags & layout::BODY_COLD_FLAG_ENABLED != 0,
+                body.is_enabled(),
+                "the enabled flag mirrors the body",
+            );
+            assert!(
+                flags & layout::BODY_COLD_FLAG_CCD_ENABLED != 0,
+                "ccd was on"
+            );
+            // The record is one access unit of the published stride: slot 1
+            // starts exactly there and holds nothing.
+            assert_eq!(
+                read_u64(record.add(stride), layout::CORE_BODY_COLD.generation),
+                0,
+                "the second cold record was never written",
             );
         }
     }
@@ -708,10 +930,11 @@ mod tests {
             max_colliders: 1024,
             max_events: 1024,
             max_commands: 1024,
-            // This arena mirrors `mps-cosmos`'s shape: no joint region, so no
-            // frame-bearing header words either.
+            // This arena mirrors `mps-cosmos`'s shape: no joint region and no
+            // body cold region, so no frame-bearing header words either.
             max_joints: 0,
             joint_slot_stride: 0,
+            body_cold_slot_stride: 0,
             segment_bytes: layout::SEGMENT_BYTES as u32,
             max_segments: layout::MAX_SEGMENTS,
             max_total_bytes: 1024 * 1024 * 1024,

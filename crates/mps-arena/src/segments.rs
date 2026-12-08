@@ -24,16 +24,16 @@
 //!
 //! Only the header, the body slots and the command ring are required.  Every
 //! other region — collider slots, the event ring, the force report, the
-//! integration-parameters block, the force-summary block, the joint region —
-//! exists only when the arena asks for it: a region whose capacity is 0 (and,
-//! for a slot array, whose stride is 0) is **not laid out at all**.  It
-//! contributes no bytes, its offset is 0, and it is absent from the region list
-//! below, so a zero stride never reaches the planner's cut arithmetic: the
-//! region is skipped, not divided by.
+//! integration-parameters block, the force-summary block, the joint region, the
+//! body cold region — exists only when the arena asks for it: a region whose
+//! capacity is 0 (and, for a slot array, whose stride is 0) is **not laid out at
+//! all**.  It contributes no bytes, its offset is 0, and it is absent from the
+//! region list below, so a zero stride never reaches the planner's cut
+//! arithmetic: the region is skipped, not divided by.
 //!
-//! The joint region is always the **last** one, after the event ring, so a
-//! payload that starts publishing joints appends bytes instead of moving an
-//! offset a host already reads.
+//! The joint region and, after it, the body cold region are always the **last**
+//! ones, so a payload that starts publishing joints or cold records appends bytes
+//! instead of moving an offset a host already reads.
 //!
 //! # The one structural rule
 //!
@@ -179,6 +179,15 @@ pub struct LayoutSpec {
     pub joint_slots_offset: usize,
     /// Length of the joint region in bytes (0 when there is none).
     pub joint_slots_size: usize,
+    /// Byte offset of the body cold region (0 = the arena has none).
+    ///
+    /// The cold region is laid out **last of all**, after the joint region, for
+    /// the same reason the joint region follows the event ring: a payload that
+    /// starts publishing the rarely-read per-body fields appends bytes at the end
+    /// of the layout and moves no offset a host already reads.
+    pub body_cold_slots_offset: usize,
+    /// Length of the body cold region in bytes (0 when there is none).
+    pub body_cold_slots_size: usize,
     /// Total logical size of the arena in bytes.
     pub total: usize,
 }
@@ -191,12 +200,13 @@ impl LayoutSpec {
     ///
     /// The order is fixed — header, body slots, collider slots, handle map,
     /// force report, integration params, force summary, command ring, event ring,
-    /// joint region — and a region that does not exist is simply left out of
-    /// that sequence, so the regions around it close up instead of leaving a gap
-    /// of zero-byte slots behind.
+    /// joint region, body cold region — and a region that does not exist is
+    /// simply left out of that sequence, so the regions around it close up
+    /// instead of leaving a gap of zero-byte slots behind.
     ///
-    /// The joint region is the **last** one, which is what keeps every offset a
-    /// host already reads stable when a payload starts publishing joints.
+    /// The joint region and then the body cold region are the **last** ones,
+    /// which is what keeps every offset a host already reads stable when a
+    /// payload starts publishing joints or cold records.
     pub fn new(
         spec: ArenaSpec,
         max_bodies: u32,
@@ -216,6 +226,15 @@ impl LayoutSpec {
         // 0.
         let joint_slots_size = if spec.has_joints() {
             spec.max_joints as usize * spec.joint_slot_stride as usize
+        } else {
+            0
+        };
+        // The body cold region holds one record per **body slot**, so its
+        // capacity is the body capacity and it needs no capacity word of its own:
+        // a zero body capacity (or a flavour with no cold stride) means no bytes
+        // and a published offset of 0.
+        let body_cold_slots_size = if spec.has_body_cold() {
+            max_bodies as usize * spec.body_cold_slot_stride as usize
         } else {
             0
         };
@@ -257,6 +276,11 @@ impl LayoutSpec {
         // already reads.
         let joint_slots_offset = take_region(&mut cursor, joint_slots_size);
 
+        // The body cold region follows the joint region, i.e. it is the very last
+        // region of the layout: the rarely-read per-body fields cost a per-frame
+        // loop nothing, and switching them on moves no offset either.
+        let body_cold_slots_offset = take_region(&mut cursor, body_cold_slots_size);
+
         let total = cursor;
 
         Self {
@@ -276,6 +300,8 @@ impl LayoutSpec {
             event_ring_size,
             joint_slots_offset,
             joint_slots_size,
+            body_cold_slots_offset,
+            body_cold_slots_size,
             total,
         }
     }
@@ -287,7 +313,7 @@ impl LayoutSpec {
     /// divides by the stride of a region the arena does not have, and the cuts
     /// stay on the boundaries of the regions that do exist.
     fn regions(&self) -> Vec<Region> {
-        let mut regions = Vec::with_capacity(10);
+        let mut regions = Vec::with_capacity(11);
         // The header mixes u32 and u64 fields, all 8-byte aligned: an 8-byte
         // access unit is the smallest thing that may never be split.
         push_region(&mut regions, 0, self.spec.header_size as usize, 8);
@@ -346,6 +372,12 @@ impl LayoutSpec {
             self.joint_slots_offset,
             self.joint_slots_size,
             self.spec.joint_slot_stride as usize,
+        );
+        push_region(
+            &mut regions,
+            self.body_cold_slots_offset,
+            self.body_cold_slots_size,
+            self.spec.body_cold_slot_stride as usize,
         );
         regions
     }

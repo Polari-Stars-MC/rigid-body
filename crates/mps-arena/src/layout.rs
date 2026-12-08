@@ -32,7 +32,7 @@
 //! # Two payloads, one protocol
 //!
 //! The arena protocol is shared by every crate that publishes a shared-memory
-//! arena, but the *layout numbers* are not: `mps-core` publishes a 96-byte body
+//! arena, but the *layout numbers* are not: `mps-core` publishes a 128-byte body
 //! slot, `mps-cosmos` a 256-byte one, each crate writes its own magic and layout
 //! version into the header, and each one keeps its own capacity caps.  Those
 //! differences are not hard-coded here — [`ArenaSpec`] carries them, so the same
@@ -222,9 +222,10 @@ pub const QUAT_NORM_TOLERANCE: f64 = 1e-3;
 ///
 /// Everything the machinery in this crate needs to describe *a particular
 /// arena's* layout lives here, so the same code drives an arena whose stops are
-/// 96-byte body slots (a rigid-body physics world) and one whose slots carry a
-/// 256-byte coordinate index (a space simulator) without either crate
-/// hard-coding the other's numbers.
+/// 128-byte body slots carrying a pose, both velocities and a rotation (a
+/// rigid-body physics world) and one whose slots carry a 256-byte coordinate
+/// index (a space simulator) without either crate hard-coding the other's
+/// numbers.
 ///
 /// The values are the ones the arena crate already publishes to its own C
 /// header: the magic and version words identify which arena a host mapped, the
@@ -235,9 +236,9 @@ pub const QUAT_NORM_TOLERANCE: f64 = 1e-3;
 ///
 /// Three regions are **required**: the header, the body slots and the command
 /// ring. Every other region — collider slots, the event ring, the force report,
-/// the integration-parameters block, the force-summary block and the joint
-/// region — is **optional**, and "not there" is expressed the way this struct
-/// already describes a stride: as zero.
+/// the integration-parameters block, the force-summary block, the joint region
+/// and the body cold region — is **optional**, and "not there" is expressed the
+/// way this struct already describes a stride: as zero.
 ///
 /// A region whose capacity is 0 (and, for a slot array, whose stride is 0)
 /// occupies **no bytes at all** and publishes **offset 0** in the header, which
@@ -278,6 +279,15 @@ pub struct ArenaSpec {
     /// Stride of one joint record in bytes (0 when the arena has no joint
     /// region).
     pub joint_slot_stride: u32,
+    /// Stride of one body cold record in bytes (0 when the arena has no body
+    /// cold region: no bytes are reserved and the header publishes offset 0).
+    ///
+    /// The cold region holds one record per **body slot** — its capacity is the
+    /// body capacity, not a separate word — and carries the per-body fields a
+    /// per-frame loop almost never reads (mass, damping, gravity scale, locked
+    /// axes, the enable/CCD flags). Keeping them out of the hot slot is what lets
+    /// a per-frame read touch one 128-byte slot per body instead of two.
+    pub body_cold_slot_stride: u32,
     /// Largest accepted body capacity.
     pub max_bodies: u32,
     /// Largest accepted collider capacity (0 when this arena flavour has no
@@ -339,6 +349,21 @@ impl ArenaSpec {
     /// there.
     pub const fn has_joints(&self) -> bool {
         self.max_joints != 0 && self.joint_slot_stride != 0 && self.has_frame_generation()
+    }
+
+    /// Whether the arena reserves a body cold region at all.
+    ///
+    /// A zero stride means it has none: the region occupies no bytes and the
+    /// header publishes offset 0 for it, exactly like a zero body capacity
+    /// describes an arena with no body slots. The region also needs the
+    /// frame-bearing header, because the words that describe it
+    /// (`body_cold_slots`, `body_cold_slot_stride`) live there.
+    ///
+    /// Unlike the joint region it carries no capacity word of its own: one cold
+    /// record belongs to one body slot, so the region is `max_bodies` records
+    /// long and a zero body capacity already switches it off.
+    pub const fn has_body_cold(&self) -> bool {
+        self.body_cold_slot_stride != 0 && self.has_frame_generation()
     }
 
     /// Whether the three **required** regions can be described at all: a header

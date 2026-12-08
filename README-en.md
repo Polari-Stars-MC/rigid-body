@@ -52,7 +52,7 @@ The numbers come from `cargo run -p xtask -- dump-metrics` (output: `crates/mps-
 | Metric | Value |
 | --- | --- |
 | Workspace crates | 18 |
-| Tests (`mps-test`, mirroring every crate) | 2253 |
+| Tests (`mps-test`, mirroring every crate) | 2260 |
 | `mps-formula` submodules (disciplines + scientists) / public functions | 147 / 939 |
 | `mps-core` C exports (`pub extern "C"`) | 1120 |
 | `mps-cosmos` C exports (`cosmos_*`) | 131 |
@@ -198,7 +198,29 @@ do {
 } while (g1 != g2 || (g1 & 1) != 0);
 ```
 
-The body-slot base is published at offset `152` (`u64`, `160` for `mps-core`) so a host never hardcodes a header size — a legacy 128-byte-header arena (the cosmos one) publishes no such word, and for it the field is absent and the base is `128`.
+The body-slot base is published at offset `152` (`u64`, `176` for `mps-core`) so a host never hardcodes a header size — a legacy 128-byte-header arena (the cosmos one) publishes no such word, and for it the field is absent and the base is `128`.
+
+A body slot is now **128 bytes**: after `user_data` at `+88` the orientation quaternion is **appended** at `+96..+128` (`x, y, z, w`, four `f64`s), and not one existing field moved. So the loop above reads 128 bytes per body per frame and gets the position, both velocities, the angular velocity and the orientation together — still with no FFI call:
+
+```java
+double qx = a.get(ValueLayout.JAVA_DOUBLE, base + 96);
+double qy = a.get(ValueLayout.JAVA_DOUBLE, base + 104);
+double qz = a.get(ValueLayout.JAVA_DOUBLE, base + 112);
+double qw = a.get(ValueLayout.JAVA_DOUBLE, base + 120);
+```
+
+The per-body fields a host needs only occasionally (mass, inverse mass, linear/angular damping, gravity scale, locked-axes bits, the CCD and enabled flags) do not live in that hot slot: they sit in a separate **cold region**, one 64-byte record per body, laid out last of all (after the joint region). Its base is published in the header's `body_cold_slots` (offset `160`, `u64`) and its record stride in `body_cold_slot_stride` (offset `168`, `u32`, `64` for `mps-core`). A per-frame loop therefore touches 128 bytes per body, and a cold field costs a second lookup only when a host actually wants it:
+
+```java
+long coldBase   = a.get(ValueLayout.JAVA_LONG, 160);   // 0 = this arena has no cold region
+int  coldStride = a.get(ValueLayout.JAVA_INT, 168);
+long cold       = coldBase + (long) bodyIndex * coldStride;
+// cold + 0  generation(u64)  +8  handle(u64)      +16 mass            +24 inv_mass
+//      +32 linear_damping     +40 angular_damping  +48 gravity_scale  +56 locked_axes(u32)
+//      +60 flags(u32: bit0 ccd_enabled, bit1 enabled)
+```
+
+Read the slot stride and the cold stride out of the header every time (offsets `48` / `168`) instead of hardcoding them: layout version 5 widened the body slot from 96 to 128 and the header from 160 to 176, and an old literal silently reads the wrong bytes.
 
 Command numbers: `0` AddForce, `2` SetVelocity, `3` SetPose (position + unit quaternion), `4` ApplyImpulse, `6` WakeUp, `12` AddForceAtPoint, `15` ApplyImpulseAtPoint. The numbering and layout are identical in the `mps-core` and `mps-cosmos` arenas, and a `mps-test` guard keeps them that way.
 

@@ -16,7 +16,8 @@
 #   instances, which cbindgen would otherwise render as C99 compound literals
 #   (`#define CORE_BODY_SLOT (BodySlotLayout){ ... }`) that a C++ host cannot
 #   parse: a C host asks `mps_unsafe_body_slot_layout` for them instead, which
-#   is exactly what that entry is for.
+#   is exactly what that entry is for. The body cold table is excluded for the
+#   same reason, and its numbers reach C as the `CORE_BODY_COLD_*` macros.
 
 language = "C"
 pragma_once = true
@@ -26,7 +27,18 @@ documentation = true
 include_guard = "MPS_UNSAFE_H"
 
 [export]
-exclude = ["CORE_BODY_SLOT", "COSMOS_BODY_SLOT", "HEADER_WORDS"]
+exclude = [
+  "CORE_BODY_SLOT",
+  "COSMOS_BODY_SLOT",
+  "HEADER_WORDS",
+  # The body cold table, for the same reason as `HEADER_WORDS`: a C host reads
+  # the individual `CORE_BODY_COLD_*` macros (exported below), and the struct
+  # instance would be rendered as a C99 compound literal a C++ host cannot
+  # parse. `BodyColdSlotLayout` has no C entry point yet, so its typedef would
+  # describe a value a C host could never obtain.
+  "CORE_BODY_COLD",
+  "BodyColdSlotLayout",
+]
 include = [
   # The body-slot table and the flavour ids that select it.
   "BodySlotLayout",
@@ -35,6 +47,19 @@ include = [
   "BODY_SLOT_NO_FIELD",
   "CORE_BODY_SLOT_TAIL_BYTES",
   "COSMOS_BODY_SLOT_TAIL_BYTES",
+  # The body cold record: its stride, its field offsets and its flag bits.
+  "CORE_BODY_COLD_STRIDE",
+  "CORE_BODY_COLD_GENERATION_OFFSET",
+  "CORE_BODY_COLD_HANDLE_OFFSET",
+  "CORE_BODY_COLD_MASS_OFFSET",
+  "CORE_BODY_COLD_INV_MASS_OFFSET",
+  "CORE_BODY_COLD_LINEAR_DAMPING_OFFSET",
+  "CORE_BODY_COLD_ANGULAR_DAMPING_OFFSET",
+  "CORE_BODY_COLD_GRAVITY_SCALE_OFFSET",
+  "CORE_BODY_COLD_LOCKED_AXES_OFFSET",
+  "CORE_BODY_COLD_FLAGS_OFFSET",
+  "BODY_COLD_FLAG_CCD_ENABLED",
+  "BODY_COLD_FLAG_ENABLED",
   # The metadata contract version and the return codes.
   "ABI_VERSION",
   "ERR_OK",
