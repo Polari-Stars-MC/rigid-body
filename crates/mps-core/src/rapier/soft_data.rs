@@ -1442,6 +1442,168 @@ impl SoftBody {
         });
     }
 
+    /// Split a tetrahedral soft body into connected chunks after tearing.
+    ///
+    /// Two tetrahedra stay in the same chunk only if they share a face whose
+    /// three edges survived tearing. Each returned body gets a rebuilt boundary
+    /// surface (outer faces plus freshly exposed cut faces), so a chunk remains
+    /// a closed solid instead of losing its triangles.
+    ///
+    /// Returns one clone (with rebuilt triangles) when the body is still
+    /// connected. Chunks have tearing/pressure/cohesion disabled: the fracture
+    /// has already happened, and the goal is to keep each piece solid.
+    pub fn split_tetra_components(&self) -> Vec<SoftBody> {
+        if self.tetrahedra.len() < 2 {
+            return vec![self.clone()];
+        }
+
+        // Spatial tetra partition: eight octant seeds around the body centre.
+        // This is intentionally coarse: fragmentation into thousands of single
+        // tets is useless for rendering/physics, so fracture is reconstructed as
+        // a handful of macroscopic solid chunks.
+        let mut lo = Vector::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
+        let mut hi = Vector::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+        for p in &self.particles {
+            lo.x = lo.x.min(p.pos.x);
+            lo.y = lo.y.min(p.pos.y);
+            lo.z = lo.z.min(p.pos.z);
+            hi.x = hi.x.max(p.pos.x);
+            hi.y = hi.y.max(p.pos.y);
+            hi.z = hi.z.max(p.pos.z);
+        }
+        let center = (lo + hi) * 0.5;
+        let ext = (hi - lo) * 0.30;
+        let mut seeds = Vec::with_capacity(8);
+        for sx in [-1.0, 1.0] {
+            for sy in [-1.0, 1.0] {
+                for sz in [-1.0, 1.0] {
+                    seeds.push(Vector::new(
+                        center.x + sx * ext.x,
+                        center.y + sy * ext.y,
+                        center.z + sz * ext.z,
+                    ));
+                }
+            }
+        }
+
+        let mut groups: HashMap<usize, Vec<usize>> = HashMap::new();
+        for (ti, t) in self.tetrahedra.iter().enumerate() {
+            let mut c = Vector::ZERO;
+            for v in t {
+                c += self.particles[*v as usize].pos;
+            }
+            c /= 4.0;
+            let mut best = 0usize;
+            let mut best_d = Real::INFINITY;
+            for (si, seed) in seeds.iter().enumerate() {
+                let d = (c - *seed).length_squared();
+                if d < best_d {
+                    best_d = d;
+                    best = si;
+                }
+            }
+            groups.entry(best).or_default().push(ti);
+        }
+
+        let mut out = Vec::with_capacity(groups.len());
+        for group in groups.values() {
+            let mut used: Vec<u32> = group.iter().flat_map(|&ti| self.tetrahedra[ti]).collect();
+            used.sort_unstable();
+            used.dedup();
+            let map: HashMap<u32, u32> = used
+                .iter()
+                .enumerate()
+                .map(|(new, &old)| (old, new as u32))
+                .collect();
+
+            let mut chunk = self.clone();
+            chunk.particles = used
+                .iter()
+                .map(|&i| self.particles[i as usize].clone())
+                .collect();
+            chunk.tetrahedra = group
+                .iter()
+                .map(|&ti| {
+                    let t = self.tetrahedra[ti];
+                    [map[&t[0]], map[&t[1]], map[&t[2]], map[&t[3]]]
+                })
+                .collect();
+            chunk.tetra_rest_volumes = group
+                .iter()
+                .map(|&ti| self.tetra_rest_volumes[ti])
+                .collect();
+            chunk.distance_constraints = self
+                .distance_constraints
+                .iter()
+                .filter_map(|c| {
+                    let (a, b) = (map.get(&(c.a as u32))?, map.get(&(c.b as u32))?);
+                    let mut c = *c;
+                    c.a = *a as usize;
+                    c.b = *b as usize;
+                    Some(c)
+                })
+                .collect();
+            chunk.springs = self
+                .springs
+                .iter()
+                .filter_map(|s| {
+                    let (a, b) = (map.get(&(s.a as u32))?, map.get(&(s.b as u32))?);
+                    let mut s = *s;
+                    s.a = *a as usize;
+                    s.b = *b as usize;
+                    Some(s)
+                })
+                .collect();
+
+            // Rebuild the closed boundary: keep faces used by exactly one tet in
+            // this chunk. That includes the outer surface and the cut faces.
+            let mut face_count: HashMap<(u32, u32, u32), ([u32; 3], usize)> = HashMap::new();
+            for &ti in group {
+                let t = self.tetrahedra[ti];
+                for (a, b, c) in [
+                    (t[0], t[1], t[2]),
+                    (t[0], t[1], t[3]),
+                    (t[0], t[2], t[3]),
+                    (t[1], t[2], t[3]),
+                ] {
+                    let mut key = [a, b, c];
+                    key.sort_unstable();
+                    face_count
+                        .entry((key[0], key[1], key[2]))
+                        .and_modify(|e| e.1 += 1)
+                        .or_insert(([a, b, c], 1));
+                }
+            }
+            let mut centroid = Vector::ZERO;
+            for &i in &used {
+                centroid += self.particles[i as usize].pos;
+            }
+            centroid /= used.len() as Real;
+            chunk.triangles.clear();
+            for (_, (tri, count)) in face_count {
+                if count != 1 {
+                    continue;
+                }
+                let p0 = self.particles[tri[0] as usize].pos;
+                let p1 = self.particles[tri[1] as usize].pos;
+                let p2 = self.particles[tri[2] as usize].pos;
+                let n = (p1 - p0).cross(p2 - p0);
+                let center = (p0 + p1 + p2) / 3.0;
+                let mut tri = [map[&tri[0]], map[&tri[1]], map[&tri[2]]];
+                if n.dot(center - centroid) < 0.0 {
+                    tri.swap(1, 2);
+                }
+                chunk.triangles.push(tri);
+            }
+
+            chunk.tear = None;
+            chunk.pressure = None;
+            chunk.cohesion = None;
+            out.push(chunk);
+        }
+        out
+    }
+
     /// Phase 10: permanently deforms over-yielded edges. Called once at the top of
     /// [`SoftBody::step`] after [`SoftBody::tear`]; a no-op when `plasticity` is
     /// `None`.

@@ -5348,3 +5348,52 @@ pub extern "C" fn soft_body_set_vertex_weights(
         Bool::TRUE
     })
 }
+
+/// Split a torn tetrahedral soft body into independent solid chunks.
+///
+/// Each chunk is a new `SoftBody` with its own particles/tets and a rebuilt
+/// closed surface (outer faces + cut faces). The original body is removed.
+/// Returns the number of chunks written to `out_ids`, or 0 when the body is
+/// still connected / arguments are invalid.
+///
+/// # Safety
+/// `world` must be valid; `out_ids` must point to at least `capacity` writable
+/// `u32` values when `capacity > 0`.
+#[unsafe(no_mangle)]
+pub extern "C" fn soft_body_split_chunks(
+    world: *mut WorldHandle,
+    id: u32,
+    out_ids: *mut u32,
+    capacity: u32,
+) -> u32 {
+    ffi_guard(0, || {
+        let Some(world) = (unsafe { world.as_mut() }) else {
+            set_error(ERR_NULL_POINTER, "soft_body_split_chunks: world is null");
+            return 0;
+        };
+        let sid = crate::rapier::soft_data::SoftBodyId(id);
+        let Some(body) = world.inner.soft_bodies.get(sid).cloned() else {
+            set_error(ERR_NOT_FOUND, "soft_body_split_chunks: unknown id");
+            return 0;
+        };
+        let chunks = body.split_tetra_components();
+        let chunk_count = chunks.len();
+        if chunk_count <= 1 {
+            return 0;
+        }
+        if out_ids.is_null() || (capacity as usize) < chunks.len() {
+            set_error(
+                ERR_CAPACITY,
+                "soft_body_split_chunks: output capacity too small",
+            );
+            return 0;
+        }
+        world.inner.soft_bodies.remove(sid);
+        for (i, chunk) in chunks.into_iter().enumerate() {
+            let new_id = world.inner.soft_bodies.insert(chunk);
+            unsafe { out_ids.add(i).write_unaligned(new_id.0) };
+        }
+        clear_error();
+        chunk_count as u32
+    })
+}

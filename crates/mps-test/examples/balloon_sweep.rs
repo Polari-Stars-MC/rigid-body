@@ -33,8 +33,14 @@ fn run(tear: f64, speed: f64, pressure: f64) -> (u32, [u32; 6], u32) {
     assert_ne!(b, u32::MAX);
     assert_eq!(soft_body_set_tear_strain(world, a, tear, 1), Bool::TRUE);
     assert_eq!(soft_body_set_tear_strain(world, b, tear, 1), Bool::TRUE);
-    assert_eq!(soft_body_set_cross_collision(world, a, 0.25, 0.0), Bool::TRUE);
-    assert_eq!(soft_body_set_cross_collision(world, b, 0.25, 0.0), Bool::TRUE);
+    assert_eq!(
+        soft_body_set_cross_collision(world, a, 0.25, 0.0),
+        Bool::TRUE
+    );
+    assert_eq!(
+        soft_body_set_cross_collision(world, b, 0.25, 0.0),
+        Bool::TRUE
+    );
     for (id, vx) in [(a, speed), (b, -speed)] {
         for i in 0..soft_body_particle_count(world, id) {
             let _ = soft_body_set_particle_velocity(world, id, i, vx, 0.0, 0.0);
