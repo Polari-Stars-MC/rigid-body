@@ -714,8 +714,7 @@ mod tests {
         for (i, xyz) in [(0usize, [1.0, 2.0, 3.0]), (1, [4.0, 5.0, 6.0])] {
             let slot = i * 64;
             unsafe {
-                write.add(slot).cast::<u16>().write_unaligned(17);
-                write.add(slot + 2).cast::<u16>().write_unaligned(1);
+                write.add(slot).cast::<u32>().write_unaligned(17);
                 write
                     .add(slot + 4)
                     .cast::<u64>()

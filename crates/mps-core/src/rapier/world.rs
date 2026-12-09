@@ -2801,36 +2801,36 @@ pub extern "C" fn world_command_ring_bytes() -> u32 {
     ffi_guard(0, || MPS_COMMAND_RING_BYTES)
 }
 
-const CMD_BODY_SET_STATUS: u16 = 14;
-const CMD_BODY_SET_POSE: u16 = 15;
-const CMD_BODY_SET_NEXT_KINEMATIC_POSITION: u16 = 16;
-const CMD_BODY_SET_TRANSLATION: u16 = 17;
-const CMD_BODY_SET_ROTATION: u16 = 18;
-const CMD_BODY_SET_LINVEL: u16 = 19;
-const CMD_BODY_SET_ANGVEL: u16 = 20;
-const CMD_BODY_ADD_FORCE: u16 = 21;
-const CMD_BODY_ADD_FORCE_AT_POINT: u16 = 22;
-const CMD_BODY_RESET_FORCE: u16 = 23;
-const CMD_BODY_ADD_TORQUE: u16 = 24;
-const CMD_BODY_RESET_TORQUE: u16 = 25;
-const CMD_BODY_APPLY_IMPULSE: u16 = 26;
-const CMD_BODY_APPLY_TORQUE_IMPULSE: u16 = 27;
-const CMD_BODY_SET_ENABLE_CCD: u16 = 28;
-const CMD_BODY_SET_SLEEP: u16 = 29;
-const CMD_BODY_SET_WAKE_UP: u16 = 30;
-const CMD_COLLIDER_SET_TRANSLATION: u16 = 31;
-const CMD_COLLIDER_SET_ROTATION: u16 = 32;
-const CMD_COLLIDER_SET_POSE: u16 = 33;
-const CMD_COLLIDER_SET_SENSOR: u16 = 34;
-const CMD_COLLIDER_SET_FRICTION: u16 = 35;
-const CMD_COLLIDER_SET_FRICTION_COMBINE_RULE: u16 = 36;
-const CMD_COLLIDER_SET_RESTITUTION: u16 = 37;
-const CMD_COLLIDER_SET_RESTITUTION_COMBINE_RULE: u16 = 38;
-const CMD_COLLIDER_SET_COLLISION_GROUPS: u16 = 39;
-const CMD_COLLIDER_SET_SOLVER_GROUPS: u16 = 40;
-const CMD_COLLIDER_SET_ACTIVE_EVENTS: u16 = 41;
-const CMD_COLLIDER_SET_ACTIVE_HOOKS: u16 = 42;
-const CMD_COLLIDER_SET_CONTACT_FORCE_EVENT_THRESHOLD: u16 = 43;
+const CMD_BODY_SET_STATUS: u32 = 14;
+const CMD_BODY_SET_POSE: u32 = 15;
+const CMD_BODY_SET_NEXT_KINEMATIC_POSITION: u32 = 16;
+const CMD_BODY_SET_TRANSLATION: u32 = 17;
+const CMD_BODY_SET_ROTATION: u32 = 18;
+const CMD_BODY_SET_LINVEL: u32 = 19;
+const CMD_BODY_SET_ANGVEL: u32 = 20;
+const CMD_BODY_ADD_FORCE: u32 = 21;
+const CMD_BODY_ADD_FORCE_AT_POINT: u32 = 22;
+const CMD_BODY_RESET_FORCE: u32 = 23;
+const CMD_BODY_ADD_TORQUE: u32 = 24;
+const CMD_BODY_RESET_TORQUE: u32 = 25;
+const CMD_BODY_APPLY_IMPULSE: u32 = 26;
+const CMD_BODY_APPLY_TORQUE_IMPULSE: u32 = 27;
+const CMD_BODY_SET_ENABLE_CCD: u32 = 28;
+const CMD_BODY_SET_SLEEP: u32 = 29;
+const CMD_BODY_SET_WAKE_UP: u32 = 30;
+const CMD_COLLIDER_SET_TRANSLATION: u32 = 31;
+const CMD_COLLIDER_SET_ROTATION: u32 = 32;
+const CMD_COLLIDER_SET_POSE: u32 = 33;
+const CMD_COLLIDER_SET_SENSOR: u32 = 34;
+const CMD_COLLIDER_SET_FRICTION: u32 = 35;
+const CMD_COLLIDER_SET_FRICTION_COMBINE_RULE: u32 = 36;
+const CMD_COLLIDER_SET_RESTITUTION: u32 = 37;
+const CMD_COLLIDER_SET_RESTITUTION_COMBINE_RULE: u32 = 38;
+const CMD_COLLIDER_SET_COLLISION_GROUPS: u32 = 39;
+const CMD_COLLIDER_SET_SOLVER_GROUPS: u32 = 40;
+const CMD_COLLIDER_SET_ACTIVE_EVENTS: u32 = 41;
+const CMD_COLLIDER_SET_ACTIVE_HOOKS: u32 = 42;
+const CMD_COLLIDER_SET_CONTACT_FORCE_EVENT_THRESHOLD: u32 = 43;
 
 #[inline]
 unsafe fn cmd_u8(base: *const u8, off: usize) -> u8 {
@@ -2871,13 +2871,22 @@ fn cmd_bool(value: bool) -> Bool {
 }
 
 /// Apply one serial command slot. `payload` points at slot + 4 (60 bytes).
-unsafe fn apply_command(
-    world: *mut WorldHandle,
-    kind: u16,
-    flags: u16,
-    payload: *const u8,
-) -> bool {
-    let wake = cmd_bool(flags & 1 != 0);
+unsafe fn apply_command(world: *mut WorldHandle, kind: u32, payload: *const u8) -> bool {
+    let wake = cmd_bool(match kind {
+        CMD_BODY_SET_STATUS => (unsafe { cmd_u32(payload, 12) } != 0),
+        CMD_BODY_SET_POSE => ((unsafe { cmd_u32(payload, 56) }) & 1 != 0),
+        CMD_BODY_SET_TRANSLATION
+        | CMD_BODY_SET_LINVEL
+        | CMD_BODY_SET_ANGVEL
+        | CMD_BODY_ADD_FORCE
+        | CMD_BODY_ADD_TORQUE
+        | CMD_BODY_APPLY_IMPULSE
+        | CMD_BODY_APPLY_TORQUE_IMPULSE => (unsafe { cmd_u32(payload, 32) } != 0),
+        CMD_BODY_SET_ROTATION => (unsafe { cmd_u32(payload, 40) } != 0),
+        CMD_BODY_ADD_FORCE_AT_POINT => (unsafe { cmd_u32(payload, 56) } != 0),
+        CMD_BODY_RESET_FORCE | CMD_BODY_RESET_TORQUE => (unsafe { cmd_u32(payload, 8) } != 0),
+        _ => false,
+    });
     let handle = unsafe { cmd_u64(payload, 0) };
     match kind {
         CMD_BODY_SET_STATUS => unsafe {
@@ -2896,7 +2905,7 @@ unsafe fn apply_command(
             let z = cmd_f64(payload, 48);
             let w2 = 1.0 - x * x - y * y - z * z;
             let mut w = w2.max(0.0).sqrt();
-            if flags & 2 != 0 {
+            if (unsafe { cmd_u32(payload, 56) } & 2) != 0 {
                 w = -w;
             }
             let q = Quat {
@@ -3037,7 +3046,7 @@ unsafe fn apply_command(
             let z = cmd_f64(payload, 48);
             let w2 = 1.0 - x * x - y * y - z * z;
             let mut w = w2.max(0.0).sqrt();
-            if flags & 2 != 0 {
+            if (unsafe { cmd_u32(payload, 56) } & 2) != 0 {
                 w = -w;
             }
             crate::rapier::collider::collider_set_pose(
@@ -3142,9 +3151,8 @@ pub extern "C" fn world_read_commands(world: *mut WorldHandle, head: u64, tail: 
         let mut applied = 0u32;
         for i in 0..count {
             let slot = ((tail as usize + i) % COMMAND_CAPACITY) * COMMAND_SLOT_BYTES;
-            let kind = unsafe { base.add(slot).cast::<u16>().read_unaligned() };
-            let flags = unsafe { base.add(slot + 2).cast::<u16>().read_unaligned() };
-            if unsafe { apply_command(world_ptr, kind, flags, base.add(slot + 4)) } {
+            let kind = unsafe { base.add(slot).cast::<u32>().read_unaligned() };
+            if unsafe { apply_command(world_ptr, kind, base.add(slot + 4)) } {
                 applied += 1;
             } else {
                 return applied;
