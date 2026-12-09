@@ -88,7 +88,11 @@ mode_abi = ["dep:mps-mode-abi", "dep:mps-arena"]
 # `unsafe`). It needs `arena` because the tables it pins are `mps-arena`'s.
 unsafe_ = ["arena", "dep:mps-unsafe"]
 core = ["arena", "dep:mps-core", "dep:rapier3d"]
-cosmos = ["dep:mps-cosmos", "dep:rapier3d"]
+# The cosmos mirror compares the two arenas, so it needs `arena` for the shared
+# protocol constants and `mps-core` for the parity assertions (header size, slot
+# offsets). Naming the dependency without the `core` feature does not pull
+# `src/rapier/` in: that folder is gated separately in `lib.rs`.
+cosmos = ["arena", "dep:mps-cosmos", "dep:rapier3d", "dep:mps-core"]
 ffm = ["core", "dep:mps-ffm"]
 jni = ["core", "cosmos", "ffm", "mode_abi", "dep:mps-jni", "dep:ljni"]
 web = []

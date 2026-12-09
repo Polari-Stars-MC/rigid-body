@@ -2669,7 +2669,7 @@ pub extern "C" fn world_create_shared_arena(
                 out_size,
             );
             set_error(ERR_UNSUPPORTED, ARENA_NOT_BUILT_IN);
-            return Bool::FALSE;
+            Bool::FALSE
         }
         #[cfg(feature = "arena")]
         {
@@ -2755,7 +2755,7 @@ pub extern "C" fn world_get_shared_arena_address(world: *const WorldHandle) -> u
         #[cfg(not(feature = "arena"))]
         {
             let _ = world;
-            return 0;
+            0
         }
         #[cfg(feature = "arena")]
         {
@@ -2785,7 +2785,7 @@ pub extern "C" fn world_get_shared_arena_dropped(world: *const WorldHandle) -> u
         #[cfg(not(feature = "arena"))]
         {
             let _ = world;
-            return 0;
+            0
         }
         #[cfg(feature = "arena")]
         {
@@ -2822,7 +2822,7 @@ pub extern "C" fn world_get_shared_arena_rejected_commands(world: *const WorldHa
         #[cfg(not(feature = "arena"))]
         {
             let _ = world;
-            return 0;
+            0
         }
         #[cfg(feature = "arena")]
         {
@@ -2851,7 +2851,7 @@ pub extern "C" fn world_get_shared_arena_size(world: *const WorldHandle) -> u64 
         #[cfg(not(feature = "arena"))]
         {
             let _ = world;
-            return 0;
+            0
         }
         #[cfg(feature = "arena")]
         {
@@ -2888,7 +2888,7 @@ pub extern "C" fn world_get_shared_arena_segment_count(world: *const WorldHandle
         #[cfg(not(feature = "arena"))]
         {
             let _ = world;
-            return 0;
+            0
         }
         #[cfg(feature = "arena")]
         {
@@ -2921,7 +2921,7 @@ pub extern "C" fn world_get_shared_arena_segment_address(
         #[cfg(not(feature = "arena"))]
         {
             let _ = (world, index);
-            return 0;
+            0
         }
         #[cfg(feature = "arena")]
         {
@@ -2954,7 +2954,7 @@ pub extern "C" fn world_get_shared_arena_segment_size(
         #[cfg(not(feature = "arena"))]
         {
             let _ = (world, index);
-            return 0;
+            0
         }
         #[cfg(feature = "arena")]
         {
@@ -2990,7 +2990,7 @@ pub extern "C" fn world_get_shared_arena_segment_logical_start(
         #[cfg(not(feature = "arena"))]
         {
             let _ = (world, index);
-            return 0;
+            0
         }
         #[cfg(feature = "arena")]
         {
@@ -3025,7 +3025,7 @@ pub extern "C" fn world_get_shared_arena_segment_body_base(
         #[cfg(not(feature = "arena"))]
         {
             let _ = (world, index);
-            return 0;
+            0
         }
         #[cfg(feature = "arena")]
         {
@@ -3060,7 +3060,7 @@ pub extern "C" fn world_get_shared_arena_segment_body_capacity(
         #[cfg(not(feature = "arena"))]
         {
             let _ = (world, index);
-            return 0;
+            0
         }
         #[cfg(feature = "arena")]
         {
@@ -3093,7 +3093,7 @@ pub extern "C" fn world_get_shared_arena_segment_handle_base(
         #[cfg(not(feature = "arena"))]
         {
             let _ = (world, index);
-            return 0;
+            0
         }
         #[cfg(feature = "arena")]
         {
@@ -3124,7 +3124,7 @@ pub extern "C" fn world_get_shared_arena_segment_handle_capacity(
         #[cfg(not(feature = "arena"))]
         {
             let _ = (world, index);
-            return 0;
+            0
         }
         #[cfg(feature = "arena")]
         {
