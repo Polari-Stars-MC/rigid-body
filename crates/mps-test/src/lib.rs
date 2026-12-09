@@ -94,6 +94,9 @@ pub mod arena {
     pub mod header;
     pub mod holes;
     pub mod layout;
+    // The record-driven publisher (`mps_arena_publish_frame_v1`): the one entry
+    // that lets a shipped `mps-arena` library publish a host's frame.
+    pub mod publish;
     pub mod ring;
     pub mod segments;
 }
@@ -111,6 +114,9 @@ pub mod mode_abi {
     // The descriptor contract: the status codes `check_descriptor` answers with,
     // the name helper, and the two libraries' published descriptors.
     pub mod contract;
+    // Contract v2: the record-driven publisher's structs, symbol and status
+    // codes, plus the fact that `mps-arena` really exports the entry.
+    pub mod publish;
 }
 
 /// Mirrors `mps-unsafe/src`.

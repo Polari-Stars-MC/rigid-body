@@ -21,6 +21,10 @@ mps-formula = { path = "../mps-formula" }
 # ring, nor the segment machinery, nor the slot writers. The `world_*arena*` C
 # entries stay in the symbol set and answer `ERR_UNSUPPORTED` instead.
 mps-arena = { path = "../mps-arena", optional = true }
+# The access-mode bundle contract (descriptor + the record-driven publisher).
+# Optional behind the same `arena` feature: a stripped host carries neither the
+# publisher nor the contract it would need to hand a frame to a library.
+mps-mode-abi = { path = "../mps-mode-abi", optional = true }
 rapier3d = { workspace = true }
 # `arc_lock`: the live-world registry hands out owned lock guards, so a world's
 # lock outlives a concurrent `world_destroy` (see `rapier/ffi/types.rs`).
@@ -48,7 +52,22 @@ mps-gpu-abi = { path = "../mps-gpu-abi" }
 # signatures and refuse with `ERR_UNSUPPORTED` — see `rapier::world`'s
 # `arena_compiled` and the doc comment on each entry.
 default = ["arena"]
-arena = ["dep:mps-arena"]
+arena = ["dep:mps-arena", "dep:mps-mode-abi"]
+# The delegate publication path: with it on, `world_step` hands each frame's hot
+# body slots (and the body count) to `mps-arena`'s record-driven publisher
+# (`mps_arena_publish_frame_v1`, the entry a shipped `mps-arena` cdylib exports)
+# instead of writing them in-tree. Off by default, so the default build publishes
+# exactly the bytes it published before; it is the configuration a *stripped*
+# host exists for ("this host has no publisher and `mps-arena.dll` has one").
+#
+# Only the call site is gated. The delegate API itself
+# (`SharedPhysicsArena::publish_body_slots_through_library` and the provider that
+# fills the vtable) is compiled either way, because the mirror test has to
+# compare the two paths inside one default-feature test binary — turning it off
+# would mean adding a forwarding feature to `mps-test/Cargo.toml`, which is
+# outside this change. With the feature off nothing calls it, so the published
+# arena bytes and the step path are unchanged.
+arena-library-publisher = ["arena"]
 anvilkit-bridge = ["dep:anvilkit", "dep:bevy_ecs", "dep:dashmap"]
 relative-force = ["dep:dashmap"]
 profiler = ["rapier3d/profiler"]

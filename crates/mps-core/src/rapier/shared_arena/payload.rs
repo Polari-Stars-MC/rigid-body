@@ -14,13 +14,21 @@
 //!   `holes` module docs in `mps-arena` for why that is the whole point of the
 //!   optimisation.
 
+use std::ffi::c_void;
+
 use std::sync::Arc;
 
-use mps_arena::header::FORCE_REPORT_SLOTS;
+use mps_arena::header::{FORCE_REPORT_SLOTS, OFF_BODY_COUNT};
 use mps_arena::{Command, CommandType, QUAT_NORM_TOLERANCE};
+use mps_mode_abi::publish::{
+    FLAVOUR_RIGID_BODIES, MpsBodySlotV1, MpsPublisherConfigV1, MpsPublisherHostV1,
+    PUBLISH_SPLIT_LAYOUT, PUBLISHER_ABI_VERSION,
+};
 
-use super::SharedPhysicsArena;
-use crate::rapier::error::{ERR_INVALID_ARGUMENT, ERR_NOT_FOUND, ERR_UNSUPPORTED, set_error};
+use super::{MPS_CORE_BODY_SLOT_STRIDE, MPS_CORE_HEADER_SIZE, SharedPhysicsArena};
+use crate::rapier::error::{
+    ERR_INVALID_ARGUMENT, ERR_NOT_FOUND, ERR_UNSUPPORTED, ffi_guard, set_error,
+};
 use crate::rapier::events::CollectingEventHandler;
 use crate::rapier::ffi::{
     Quat, force_law_type_tag, pack_impulse_joint_handle, pack_rigid_body_handle, quat_to_rapier,
@@ -100,6 +108,42 @@ impl SharedPhysicsArena {
     ///   `inv_mass` is `1 / mass` (`0` for a body with no mass, such as a fixed
     ///   body) because the fork exposes no inverse-mass accessor.
     pub fn flush_all_bodies(&self, bodies: &rapier3d::prelude::RigidBodySet) {
+        self.flush_hot_body_slots(bodies);
+        self.flush_all_body_side_records(bodies);
+    }
+
+    /// Write the hot slot of every body, then publish the count; answers the count.
+    ///
+    /// Split out of [`Self::flush_all_bodies`] so the delegate publication path
+    /// ([`Self::publish_body_slots_through_library`]) can have the hot slots
+    /// written by the library while the side records stay here: the publisher
+    /// contract does not carry the cold records or the handle map yet, and this
+    /// split is the one place that says so.
+    pub fn flush_hot_body_slots(&self, bodies: &rapier3d::prelude::RigidBodySet) -> u32 {
+        let mut index = 0u32;
+        for (_handle, body) in bodies.iter() {
+            if index >= self.max_bodies() {
+                break;
+            }
+            self.flush_hot_body_slot(index, body);
+            index += 1;
+        }
+
+        // Publish the count and reclaim the slots this flush did not fill.
+        self.finish_body_flush(index);
+        index
+    }
+
+    /// Write the body handle map and the body cold record of every body, then
+    /// publish the cold count.
+    ///
+    /// These are the two per-body regions the publisher contract does **not**
+    /// carry ([`mps_mode_abi::publish`]), so a host that delegates the hot slots
+    /// to a library keeps them here — in-tree, read from the same world — until a
+    /// later contract version can describe them. The bytes are exactly the ones
+    /// [`Self::flush_all_bodies`] has always published; only the order between
+    /// the two disjoint regions changed.
+    pub fn flush_all_body_side_records(&self, bodies: &rapier3d::prelude::RigidBodySet) {
         let mut index = 0u32;
         for (handle, body) in bodies.iter() {
             if index >= self.max_bodies() {
@@ -111,53 +155,68 @@ impl SharedPhysicsArena {
             // body the cold fields belong to without walking the hot slot.
             let handle_raw = pack_rigid_body_handle(handle);
             self.write_body_handle(index, handle_raw);
-
-            let pos = body.translation();
-            let vel = body.linvel();
-            let angvel = body.angvel();
-            let rotation = body.rotation();
-
-            let body_type = match body.body_type() {
-                rapier3d::prelude::RigidBodyType::Dynamic => 0u32,
-                rapier3d::prelude::RigidBodyType::Fixed => 1u32,
-                rapier3d::prelude::RigidBodyType::KinematicVelocityBased => 2u32,
-                rapier3d::prelude::RigidBodyType::KinematicPositionBased => 3u32,
-                // Upstream v0.36 soft-body proxy: reported as dynamic, matching
-                // `RigidBodyType::is_dynamic`.
-                rapier3d::prelude::RigidBodyType::SoftFrame => 0u32,
-            };
-
-            let sleeping = if body.is_sleeping() { 1u32 } else { 0u32 };
-            let user_data = (body.user_data & 0xFFFF_FFFF_FFFF_FFFF) as u64;
-
-            self.flush_body(
-                index, pos.x, pos.y, pos.z, vel.x, vel.y, vel.z, angvel.x, angvel.y, angvel.z,
-                body_type, sleeping, user_data, rotation.x, rotation.y, rotation.z, rotation.w,
-            );
-
-            // The rarely-read half. `mass()` is the collider-derived mass the
-            // solver uses (0 for a fixed body), so the published inverse mass
-            // follows from it instead of from a second engine call.
-            let mass = body.mass();
-            self.flush_body_cold(
-                index,
-                handle_raw,
-                mass,
-                if mass > 0.0 { 1.0 / mass } else { 0.0 },
-                body.linear_damping(),
-                body.angular_damping(),
-                body.gravity_scale(),
-                u32::from(body.locked_axes().bits()),
-                body.is_ccd_enabled(),
-                body.is_enabled(),
-            );
+            self.flush_cold_record(index, handle_raw, body);
 
             index += 1;
         }
 
-        // Publish the count and reclaim the slots this flush did not fill.
-        self.finish_body_flush(index);
         self.finish_body_cold_flush(index);
+    }
+
+    /// Write one body's hot slot: the record a per-frame loop reads.
+    ///
+    /// One field table for both publication paths: the in-tree loop and the
+    /// record the library publishes are filled here and in [`fill_body_record`],
+    /// and the two are pinned to each other by
+    /// `mps-test`'s byte-identity test. The body kind goes through
+    /// [`body_type_tag`], so the mapping exists once.
+    fn flush_hot_body_slot(&self, index: u32, body: &rapier3d::prelude::RigidBody) {
+        let pos = body.translation();
+        let vel = body.linvel();
+        let angvel = body.angvel();
+        let rotation = body.rotation();
+
+        self.flush_body(
+            index,
+            pos.x,
+            pos.y,
+            pos.z,
+            vel.x,
+            vel.y,
+            vel.z,
+            angvel.x,
+            angvel.y,
+            angvel.z,
+            body_type_tag(body),
+            u32::from(body.is_sleeping()),
+            (body.user_data & 0xFFFF_FFFF_FFFF_FFFF) as u64,
+            rotation.x,
+            rotation.y,
+            rotation.z,
+            rotation.w,
+        );
+    }
+
+    /// Write one body's cold record: the fields a per-frame loop almost never
+    /// reads.
+    ///
+    /// `mass()` is the collider-derived mass the solver uses (0 for a fixed
+    /// body), so the published inverse mass follows from it instead of from a
+    /// second engine call.
+    fn flush_cold_record(&self, index: u32, handle_raw: u64, body: &rapier3d::prelude::RigidBody) {
+        let mass = body.mass();
+        self.flush_body_cold(
+            index,
+            handle_raw,
+            mass,
+            if mass > 0.0 { 1.0 / mass } else { 0.0 },
+            body.linear_damping(),
+            body.angular_damping(),
+            body.gravity_scale(),
+            u32::from(body.locked_axes().bits()),
+            body.is_ccd_enabled(),
+            body.is_enabled(),
+        );
     }
 
     /// Flush all colliders after world_step.
@@ -589,3 +648,263 @@ fn unit_quat(value: [f64; 4]) -> Result<rapier3d::math::Rotation, Rejection> {
         w: value[3],
     }))
 }
+
+// ---------------------------------------------------------------------------
+// The record-driven publisher: the host half of contract v2
+// ---------------------------------------------------------------------------
+//
+// `mps-arena` exports `mps_arena_publish_frame_v1`, which runs a whole
+// publication frame from plain body records. This section is the only place that
+// *fills* those records: it reads a `RigidBodySet` and turns each body into the
+// record the contract documents, so the library never has to know what a rapier
+// body is. Everything else the library needs — slot addressing, the seqlock
+// window, the changed bit, the body count, the frame counter — stays there.
+//
+// This path and `flush_hot_body_slots` must publish identical bytes, and the
+// `mps-test` mirror asserts it (`publish_parity` in
+// `rapier/shared_arena`'s tests). A field added to the body slot is therefore
+// added in both places, or the test fails instead of the two paths drifting.
+
+/// Bytes of the rigid-body flavour's tail: the orientation, four `f64` in
+/// `(x, y, z, w)` order.
+///
+/// The rigid-body slot keeps it at offset 96, immediately behind the shared
+/// prefix, and the flags word follows at 128 — so the tail exactly fills the gap
+/// between the prefix and the flags word, which is why the tail rule of the
+/// contract reproduces the in-tree bytes.
+const ORIENTATION_TAIL_BYTES: usize = 4 * core::mem::size_of::<f64>();
+
+/// The wire encoding of a body kind, in the numbering the body-slot table uses.
+///
+/// One mapping for both publication paths: the in-tree flush and the publisher
+/// record both go through this function.
+fn body_type_tag(body: &rapier3d::prelude::RigidBody) -> u32 {
+    match body.body_type() {
+        rapier3d::prelude::RigidBodyType::Dynamic => 0u32,
+        rapier3d::prelude::RigidBodyType::Fixed => 1u32,
+        rapier3d::prelude::RigidBodyType::KinematicVelocityBased => 2u32,
+        rapier3d::prelude::RigidBodyType::KinematicPositionBased => 3u32,
+        // Upstream v0.36 soft-body proxy: reported as dynamic, matching
+        // `RigidBodyType::is_dynamic`.
+        rapier3d::prelude::RigidBodyType::SoftFrame => 0u32,
+    }
+}
+
+/// Fill one publisher record from one body.
+///
+/// The fixed fields are the shared body-slot prefix; the orientation travels in
+/// the record's opaque tail because that is where the rigid-body slot keeps it,
+/// and the library must not know that those bytes are a rotation. The caller
+/// starts from [`MpsBodySlotV1::ZEROED`], so every byte this function does not
+/// name publishes as zero.
+fn fill_body_record(record: &mut MpsBodySlotV1, index: u32, body: &rapier3d::prelude::RigidBody) {
+    let pos = body.translation();
+    let vel = body.linvel();
+    let angvel = body.angvel();
+    let rotation = body.rotation();
+
+    record.index = index;
+    record.body_type = body_type_tag(body);
+    record.sleeping = u32::from(body.is_sleeping());
+    // The slot publishes the low 64 bits of the body's `u128` user value; the
+    // high half has never been part of the ABI.
+    record.user_data = (body.user_data & 0xFFFF_FFFF_FFFF_FFFF) as u64;
+    record.position = [pos.x, pos.y, pos.z];
+    record.linvel = [vel.x, vel.y, vel.z];
+    record.angvel = [angvel.x, angvel.y, angvel.z];
+    // The orientation is the flavour tail: four `f64` in `(x, y, z, w)` order,
+    // one word each, at the offsets the rigid-body slot publishes them.
+    for (component, value) in [rotation.x, rotation.y, rotation.z, rotation.w]
+        .into_iter()
+        .enumerate()
+    {
+        let at = component * core::mem::size_of::<f64>();
+        record.tail[at..at + core::mem::size_of::<f64>()].copy_from_slice(&value.to_ne_bytes());
+    }
+    record.tail_len = ORIENTATION_TAIL_BYTES as u32;
+    record.flags = 0;
+}
+
+/// The host state behind the publisher vtable's `context` pointer.
+///
+/// The contract hands one opaque pointer back to every callback, and this is what
+/// the callbacks cast it to. It carries the body set and the arena-index order
+/// `RigidBodySet::iter()` yields, rebuilt by `frame_begin`: the library walks
+/// arena indices, while a rapier body set is addressed by handle, so the order is
+/// materialised once per frame instead of walked once per index.
+///
+/// The set is a raw pointer so the callbacks can cast the opaque `context` back
+/// without inventing a lifetime it does not have; it is dereferenced only between
+/// `publish_body_slots_through_library`'s entry and return, which is the window
+/// the callback contract gives.
+struct BodyFrameProvider {
+    bodies: *const rapier3d::prelude::RigidBodySet,
+    handles: Vec<rapier3d::prelude::RigidBodyHandle>,
+}
+
+/// `frame_begin`: rebuild the arena-index order the walk needs.
+extern "C" fn provider_frame_begin(context: *mut c_void) {
+    ffi_guard((), || {
+        // SAFETY: the context pointer is the `BodyFrameProvider` the caller of
+        // `publish_body_slots_through_library` keeps alive for the frame, and the
+        // library hands it back unchanged.
+        let Some(provider) = (unsafe { context.cast::<BodyFrameProvider>().as_mut() }) else {
+            return;
+        };
+        // SAFETY: the body set outlives the frame call.
+        let bodies = unsafe { &*provider.bodies };
+        provider.handles.clear();
+        provider
+            .handles
+            .extend(bodies.iter().map(|(handle, _body)| handle));
+    })
+}
+
+/// `body_count`: how many records this frame carries.
+///
+/// The contract reads a non-zero answer as a host error, which is what a panic
+/// behind [`ffi_guard`] answers with too.
+extern "C" fn provider_body_count(context: *mut c_void, out: *mut u32) -> i32 {
+    ffi_guard(1, || {
+        if out.is_null() {
+            return 1;
+        }
+        // SAFETY: see `provider_frame_begin`.
+        let Some(provider) = (unsafe { context.cast::<BodyFrameProvider>().as_ref() }) else {
+            return 1;
+        };
+        let count = u32::try_from(provider.handles.len()).unwrap_or(u32::MAX);
+        // SAFETY: `out` was just checked non-null, and the library passes one of
+        // its own words.
+        unsafe { out.write(count) };
+        0
+    })
+}
+
+/// `body_slot`: fill the record for one arena index.
+///
+/// Any answer other than `0` (skip) or `1` (publish) is a host error, which is
+/// why a missing body or a panicking fill answers `-1` instead of silently
+/// publishing a stale slot.
+extern "C" fn provider_body_slot(context: *mut c_void, index: u32, out: *mut MpsBodySlotV1) -> i32 {
+    ffi_guard(-1, || {
+        if out.is_null() {
+            return -1;
+        }
+        // SAFETY: see `provider_frame_begin`.
+        let Some(provider) = (unsafe { context.cast::<BodyFrameProvider>().as_ref() }) else {
+            return -1;
+        };
+        let Some(&handle) = provider.handles.get(index as usize) else {
+            return -1;
+        };
+        // SAFETY: the body set outlives the frame call.
+        let bodies = unsafe { &*provider.bodies };
+        let Some(body) = bodies.get(handle) else {
+            return -1;
+        };
+        let mut record = MpsBodySlotV1::ZEROED;
+        fill_body_record(&mut record, index, body);
+        // SAFETY: `out` was just checked non-null and points at a record the
+        // library owns.
+        unsafe { out.write(record) };
+        // 1 = publish this index.
+        1
+    })
+}
+
+/// The arena layout this crate builds, in the numbers contract v2 asks for.
+///
+/// Every number is this crate's own published constant or `mps-arena`'s
+/// canonical offset, and the `const` block in [`super`] pins them to each other,
+/// so a stride that moves takes the configuration with it instead of leaving a
+/// stale literal here.
+fn publisher_config() -> MpsPublisherConfigV1 {
+    MpsPublisherConfigV1 {
+        abi_version: PUBLISHER_ABI_VERSION,
+        flavour: FLAVOUR_RIGID_BODIES,
+        header_bytes: MPS_CORE_HEADER_SIZE as u32,
+        body_slot_stride: MPS_CORE_BODY_SLOT_STRIDE,
+        flags_offset: mps_arena::header::BODY_SLOT_FLAGS_OFFSET as u32,
+        frame_generation_offset: mps_arena::header::OFF_FRAME_GENERATION as u32,
+        body_count_offset: OFF_BODY_COUNT as u32,
+        reserved0: 0,
+        reserved: [0; 2],
+    }
+}
+
+/// The vtable of callbacks that fills a frame's records from this crate's world.
+///
+/// `frame_end` is null: the provider owns nothing that has to be released, and a
+/// null hook is the contract's way of saying so.
+fn publisher_host() -> MpsPublisherHostV1 {
+    MpsPublisherHostV1 {
+        frame_begin: Some(provider_frame_begin),
+        frame_end: None,
+        body_count: Some(provider_body_count),
+        body_slot: Some(provider_body_slot),
+        reserved: [0; 2],
+    }
+}
+
+impl SharedPhysicsArena {
+    /// Publish this frame's hot body slots through the record-driven publisher
+    /// `mps-arena` exports (`mps_arena_publish_frame_v1`).
+    ///
+    /// This is the delegate half of the publication call site. The library
+    /// receives the arena base, its length, the layout and the vtable above, with
+    /// `context` pointing at a provider built from `bodies` here. It receives
+    /// **no** `PhysicsWorld` and no rapier type, which is the whole point: the
+    /// same shipped library can publish for a host whose world is not this
+    /// crate's.
+    ///
+    /// Returns a `PUBLISH_*` code — `PUBLISH_OK` when the frame was published, or
+    /// the first thing that stopped it. `PUBLISH_SPLIT_LAYOUT` is produced here,
+    /// before the call: a segmented arena is several mappings and the v1 contract
+    /// addresses one contiguous buffer, so the caller keeps the in-tree writer for
+    /// such an arena.
+    ///
+    /// Only the hot slots and the body count cross this call. The body handle map
+    /// and the cold records are not in the contract yet —
+    /// [`Self::flush_all_body_side_records`] publishes them in-tree.
+    pub fn publish_body_slots_through_library(
+        &self,
+        bodies: &rapier3d::prelude::RigidBodySet,
+    ) -> i32 {
+        if self.segment_count() != 1 {
+            return PUBLISH_SPLIT_LAYOUT;
+        }
+        let mut provider = BodyFrameProvider {
+            bodies: bodies as *const _,
+            handles: Vec::with_capacity(bodies.len()),
+        };
+        let config = publisher_config();
+        let host = publisher_host();
+        // SAFETY: `provider` is a live local for the whole call, `self` is the one
+        // mapping checked above (its base pointer and length describe it), and this
+        // thread is the arena's only writer — `world_step` publishes from one job
+        // at a time, and every other writer of this arena goes through the same
+        // step.
+        unsafe {
+            mps_arena::publish::mps_arena_publish_frame_v1(
+                self.as_ptr().cast_mut(),
+                self.size() as u64,
+                &config,
+                &host,
+                (&mut provider as *mut BodyFrameProvider).cast::<c_void>(),
+            )
+        }
+    }
+}
+
+const _: () = {
+    // The rigid-body tail is exactly the gap between the shared prefix and the
+    // flags word, which is what makes the tail rule reproduce the in-tree bytes.
+    assert!(
+        ORIENTATION_TAIL_BYTES
+            == mps_arena::header::BODY_SLOT_FLAGS_OFFSET - mps_mode_abi::publish::BODY_TAIL_OFFSET
+    );
+    assert!(ORIENTATION_TAIL_BYTES <= mps_mode_abi::publish::BODY_TAIL_CAPACITY);
+    // The record's fixed fields describe the slot's own first 96 bytes.
+    assert!(mps_mode_abi::publish::BODY_TAIL_OFFSET == 96);
+};

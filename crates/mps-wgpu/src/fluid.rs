@@ -234,7 +234,7 @@ impl FluidDevice {
         let device = &self.runtime.device;
         let queue = &self.runtime.queue;
 
-        // 鈹€鈹€ Grow, then upload 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
+        // ── Grow, then upload ────────────────────────────────────────────────
         self.pos_mass.ensure(
             device,
             "particle pos/mass",
@@ -308,7 +308,7 @@ impl FluidDevice {
         params.count = step.count;
         queue.write_buffer(&self.params.buffer, 0, bytemuck::bytes_of(&params));
 
-        // 鈹€鈹€ Bind groups and dispatches 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
+        // ── Bind groups and dispatches ───────────────────────────────────────
         let uniform = self.params.binding();
         let gather_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("particle gather bind group"),
@@ -391,7 +391,7 @@ impl FluidDevice {
             pass.dispatch_workgroups(groups, 1, 1);
         }
 
-        // 鈹€鈹€ Read back rho/pressure and the pair accumulators 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
+        // ── Read back rho/pressure and the pair accumulators ─────────────────
         let rho_bytes = (n * 16) as u64;
         let out_bytes = (n * kernel::OUT_STRIDE * 16) as u64;
         self.staging_a
@@ -411,7 +411,7 @@ impl FluidDevice {
         let rho_map = device::read_back(&self.runtime, &self.staging_a, rho_bytes)?;
         let out_map = device::read_back(&self.runtime, &self.staging_b, out_bytes)?;
 
-        // 鈹€鈹€ Hand the caller its bytes back 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
+        // ── Hand the caller its bytes back ───────────────────────────────────
         let rho_src: &[f32] = bytemuck::cast_slice(&rho_map);
         let acc_src: &[f32] = bytemuck::cast_slice(&out_map);
         let rho_dst = unsafe { device::floats_mut(out.rho_pres, n * 4) };

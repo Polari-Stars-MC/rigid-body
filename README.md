@@ -50,8 +50,8 @@
 | 指标 | 数值 |
 | --- | --- |
 | 工作区 crate | 19 |
-| 测试数（`mps-test`，镜像全部 crate） | 2334 |
-| `mps-formula` 子模块（学科 + 科学家）/ 公开函数 | 147 / 947 |
+| 测试数（`mps-test`，镜像全部 crate） | 2360 |
+| `mps-formula` 子模块（学科 + 科学家）/ 公开函数 | 147 / 952 |
 | `mps-core` C 导出（`pub extern "C"`） | 1120 |
 | `mps-cosmos` C 导出（`cosmos_*`） | 141 |
 | `mps-formula` C 导出 | 163 |
@@ -296,6 +296,7 @@ bundle 是两层，不是一句"编译期不做取舍"：
 | `mps` + `mps-arena` | **arena 模式**：每个 world 映射一块缓冲区，整帧从缓冲里读 |
 | `mps`（`--no-default-features`）+ `mps-arena` | **仍然只有经典 FFI 回读**：库在，宿主没编入 arena，于是明确拒绝并报 `ERR_UNSUPPORTED`，不会假装可用 |
 | `mps` + `mps-unsafe` | **Unsafe 模式**：同一块 arena，走 `sun.misc.Unsafe`（不需要 `java.lang.foreign`） |
+**到底是谁在写槽。** 这个库已经不只是"描述符 + 拒绝"了：`mps-arena` 导出 `mps_arena_publish_frame_v1`，用一个回调表从主机接收一串普通记录，然后发布整帧——每个槽的 seqlock 窗口、变更位、body 计数和帧代数全由它写。库永远看不到 `PhysicsWorld`；世界所有权仍在主机，主机只负责把刚体转换成那些记录。正因如此，"把 publisher 从主机里裁掉、放进库里"才是一个打包选择而不是重写。这句话有两个边界：契约覆盖的是**热 body 槽与 body 计数**，不含 collider、joint、cold 记录、event ring、force report 和 handle 表——那些仍由主机自己发布；而且委托的一步会开**两个**发布窗口而不是一个（`PUBLICATION_WINDOWS_PER_STEP`），想同时读两类区域的读方必须跨两个窗口读。两条路径产出的 body 槽逐字节相同有测试钉住，所以这是事实而不是声明。
 | `mps` + 两者 | 两种模式都可用；它们是叠加关系，不是二选一 |
 
 裁掉之后必须是**明确的拒绝**，不是假的成功。未编入 arena 的宿主库里：

@@ -1660,10 +1660,14 @@ mod tests {
                 generation > previous,
                 "step {step}: the counter must strictly increase"
             );
+            // One window is the default build (begin/end around every writer).
+            // The delegate build opens a second window for the regions the
+            // publisher contract does not carry yet, and says so through the
+            // published constant rather than leaving the cadence a surprise.
             assert_eq!(
                 generation,
-                previous + 2,
-                "step {step}: one begin/end pair is one frame"
+                previous + 2 * PUBLICATION_WINDOWS_PER_STEP,
+                "step {step}: every generation window is one begin/end pair"
             );
             previous = generation;
         }
@@ -2264,6 +2268,345 @@ mod tests {
         );
 
         world_destroy_shared_arena(world);
+        world_destroy(world);
+    }
+
+    // -----------------------------------------------------------------------
+    // Contract v2: the library executes the publisher
+    //
+    // The publisher used to be unshareable: it read `RigidBodySet`,
+    // `ColliderSet`, `ImpulseJointSet` and the integration parameters, all private
+    // fields of `PhysicsWorld` behind one opaque handle, so a `mps-arena.dll` that
+    // owned it would have had to be handed every one of them. Contract v2
+    // (`mps_mode_abi::publish`) hands it plain body records instead, and
+    // `SharedPhysicsArena::publish_body_slots_through_library` is the host half.
+    //
+    // The claim that matters is *not* "the library was called". It is that the
+    // bytes a host reads are the same bytes, published by either side — that is
+    // what makes delegating the publisher a fact instead of an intention, and the
+    // two tests below are the whole of it.
+    // -----------------------------------------------------------------------
+
+    /// The body-slot region: base and length, both read from the published header.
+    fn body_region(arena: &SharedPhysicsArena) -> (usize, usize) {
+        (
+            arena.header_u64(OFF_BODY_SLOTS) as usize,
+            arena.max_bodies() as usize * MPS_CORE_BODY_SLOT_STRIDE as usize,
+        )
+    }
+
+    /// Every byte of the body-slot region — every slot up to the arena's
+    /// capacity, so a reclaimed slot is compared too — as a copy.
+    fn body_region_bytes(arena: &SharedPhysicsArena) -> Vec<u8> {
+        let (base, len) = body_region(arena);
+        // SAFETY: `base .. base + len` is the body-slot region of the arena this
+        // object owns.
+        unsafe { std::slice::from_raw_parts(arena.as_ptr().add(base), len).to_vec() }
+    }
+
+    /// One `f64` of body `index`, at a slot-relative `offset`.
+    fn slot_f64(arena: &SharedPhysicsArena, index: usize, offset: usize) -> f64 {
+        let (base, _) = body_region(arena);
+        let at = base + index * MPS_CORE_BODY_SLOT_STRIDE as usize + offset;
+        // SAFETY: the offset is inside one slot of the region above.
+        unsafe { (arena.as_ptr().add(at) as *const f64).read_unaligned() }
+    }
+
+    /// The changed bit of body `index`, read the way a host reads it.
+    fn changed_bit(arena: &SharedPhysicsArena, index: u32) -> u32 {
+        let slot = arena.body_slot_ptr(index);
+        // SAFETY: the index is inside the capacity and the flags word is inside
+        // the slot.
+        let flags = unsafe { (slot.add(OFF_HOT_SLOT_FLAGS) as *const u32).read_unaligned() };
+        flags & mps_arena::header::BODY_SLOT_FLAG_CHANGED
+    }
+
+    /// A world with three bodies: two dynamic ones — the first carrying a
+    /// non-identity orientation, so the flavour tail carries real bytes — and one
+    /// fixed body, which is the quiescent case the changed-bit test needs.
+    fn publisher_parity_world() -> (*mut WorldHandle, [u64; 3]) {
+        use mps_core::rapier::rigid_body::{
+            rigid_body_builder_build, rigid_body_builder_create,
+            rigid_body_builder_set_additional_mass, rigid_body_builder_set_rotation,
+            rigid_body_builder_set_translation, world_insert_rigid_body,
+        };
+        use mps_core::rapier::world::{world_create, world_step};
+
+        let world = world_create(Vec3 {
+            x: 0.0,
+            y: -9.81,
+            z: 0.0,
+        });
+        assert!(!world.is_null());
+
+        let mut handles = [0u64; 3];
+        // (position, dynamic, rotation as an axis scaled by the angle)
+        let scene = [
+            (
+                Vec3 {
+                    x: 1.0,
+                    y: 2.0,
+                    z: 3.0,
+                },
+                true,
+                Some(Vec3 {
+                    x: 0.0,
+                    y: 0.0,
+                    z: std::f64::consts::FRAC_PI_2,
+                }),
+            ),
+            (
+                Vec3 {
+                    x: -4.0,
+                    y: 0.5,
+                    z: 2.0,
+                },
+                true,
+                None,
+            ),
+            (
+                Vec3 {
+                    x: 7.0,
+                    y: 7.0,
+                    z: 7.0,
+                },
+                false,
+                None,
+            ),
+        ];
+        for (index, (position, dynamic, rotation)) in scene.into_iter().enumerate() {
+            let builder = rigid_body_builder_create(if dynamic {
+                BodyStatus::Dynamic as u32
+            } else {
+                BodyStatus::Fixed as u32
+            });
+            rigid_body_builder_set_translation(builder, position);
+            if dynamic {
+                // A body with no mass does not accelerate, and the changed-bit
+                // test needs one that really moves.
+                rigid_body_builder_set_additional_mass(builder, 2.0);
+            }
+            if let Some(axis_angle) = rotation {
+                rigid_body_builder_set_rotation(builder, axis_angle);
+            }
+            let body = rigid_body_builder_build(builder);
+            handles[index] = world_insert_rigid_body(world, body);
+            assert_ne!(handles[index], 0, "body {index} was not inserted");
+        }
+
+        // One step, so the bodies carry real velocities and a real orientation
+        // instead of the values they were built with.
+        world_step(world, 1.0 / 60.0);
+        (world, handles)
+    }
+
+    /// **The proof**: the same world published twice — once in-tree and once
+    /// through the library — produces identical body-region bytes.
+    ///
+    /// Compared: the whole body-slot region byte for byte, `f64::to_bits` over
+    /// every pose word of every live body (including the orientation the flavour
+    /// tail carries), the header's body count, and the frame generation (both even
+    /// and equal). The last frame shrinks the body set, so the reclaimed slot is
+    /// part of the comparison rather than an untested branch.
+    #[test]
+    fn the_library_publishes_the_same_body_bytes_as_the_in_tree_writer() {
+        use mps_core::rapier::rigid_body::world_remove_rigid_body;
+        use mps_core::rapier::world::world_destroy;
+
+        let (world, handles) = publisher_parity_world();
+        // SAFETY: the world was just created, nothing steps it below, and the two
+        // arenas are independent objects of their own.
+        let world_ref = unsafe { &*world };
+        let in_tree = SharedPhysicsArena::new(8, 8, 32, 32).expect("in-tree arena");
+        let delegated = SharedPhysicsArena::new(8, 8, 32, 32).expect("delegated arena");
+
+        for frame in 0..3 {
+            if frame == 2 {
+                // A shrinking body set: both paths must reclaim the slot the
+                // removed body occupied, or the hosts of the two paths would
+                // disagree about which slots are live.
+                assert_eq!(
+                    world_remove_rigid_body(world, handles[1], Bool::FALSE),
+                    Bool::TRUE
+                );
+            }
+
+            // The in-tree path is the one `world_step` uses today, frame window
+            // and all.
+            in_tree.begin_frame();
+            in_tree.flush_all_bodies(&world_ref.inner.bodies);
+            in_tree.end_frame();
+
+            // The library path: one call, one frame, its own window.
+            assert_eq!(
+                delegated.publish_body_slots_through_library(&world_ref.inner.bodies),
+                0,
+                "the library refused the frame the in-tree writer accepted"
+            );
+
+            assert_eq!(
+                in_tree.header_u32(OFF_BODY_COUNT),
+                delegated.header_u32(OFF_BODY_COUNT),
+                "frame {frame}: the published body count"
+            );
+            assert_eq!(
+                in_tree.frame_generation(),
+                delegated.frame_generation(),
+                "frame {frame}: the frame generation"
+            );
+            assert_eq!(
+                in_tree.frame_generation() % 2,
+                0,
+                "frame {frame}: a finished frame is closed"
+            );
+
+            assert_eq!(
+                body_region_bytes(&in_tree),
+                body_region_bytes(&delegated),
+                "frame {frame}: the body-slot region must be byte-identical"
+            );
+
+            // The same bytes read as the numbers a host reads: `f64::to_bits`
+            // over both velocities, the position and the orientation of every
+            // live body.
+            let count = in_tree.header_u32(OFF_BODY_COUNT) as usize;
+            for index in 0..count {
+                for component in 0..9 {
+                    let offset = 8 + component * 8;
+                    assert_eq!(
+                        slot_f64(&in_tree, index, offset).to_bits(),
+                        slot_f64(&delegated, index, offset).to_bits(),
+                        "frame {frame} body {index} pose component {component}"
+                    );
+                }
+                for component in 0..4 {
+                    let offset = 96 + component * 8;
+                    assert_eq!(
+                        slot_f64(&in_tree, index, offset).to_bits(),
+                        slot_f64(&delegated, index, offset).to_bits(),
+                        "frame {frame} body {index} orientation component {component}"
+                    );
+                }
+            }
+        }
+
+        // The orientation comparison above is only evidence because the first body
+        // really carries a non-identity rotation: the tail is then a field the
+        // library cannot have guessed. The tail is `(x, y, z, w)` at 96..128.
+        let slot = in_tree.body_slot_ptr(0);
+        // SAFETY: slot 0 is inside the capacity; 96..128 is the flavour tail.
+        let quat = unsafe {
+            [
+                (slot.add(96) as *const f64).read_unaligned(),
+                (slot.add(104) as *const f64).read_unaligned(),
+                (slot.add(112) as *const f64).read_unaligned(),
+                (slot.add(120) as *const f64).read_unaligned(),
+            ]
+        };
+        assert!(
+            quat[2].abs() > 0.1 && quat[3].abs() > 0.1,
+            "the first body must carry a real orientation, got {quat:?}"
+        );
+
+        // The shrinking frame is published as two bodies on both paths, and the
+        // slot the removed body used to occupy reads as empty.
+        assert_eq!(in_tree.header_u32(OFF_BODY_COUNT), 2);
+        assert_eq!(delegated.header_u32(OFF_BODY_COUNT), 2);
+        for index in 2..8 {
+            let in_tree_generation =
+                unsafe { (in_tree.body_slot_ptr(index) as *const u64).read_unaligned() };
+            let delegated_generation =
+                unsafe { (delegated.body_slot_ptr(index) as *const u64).read_unaligned() };
+            assert_eq!(in_tree_generation, delegated_generation);
+        }
+        assert_eq!(
+            unsafe { (in_tree.body_slot_ptr(2) as *const u64).read_unaligned() },
+            0,
+            "the slot that left the published window is reclaimed"
+        );
+
+        world_destroy(world);
+    }
+
+    /// The changed bit is the same answer on both paths, and inside one frame it
+    /// still distinguishes a body that moved from one that did not.
+    #[test]
+    fn the_changed_bit_agrees_on_both_publication_paths() {
+        use mps_core::rapier::world::{world_destroy, world_step};
+
+        let (world, _handles) = publisher_parity_world();
+        // SAFETY: as in the byte-parity test: created, never stepped concurrently,
+        // and the arenas are independent objects.
+        let world_ref = unsafe { &*world };
+        let in_tree = SharedPhysicsArena::new(8, 8, 32, 32).expect("in-tree arena");
+        let delegated = SharedPhysicsArena::new(8, 8, 32, 32).expect("delegated arena");
+
+        // A small closure-free helper: publish one frame through both paths and
+        // answer the changed bits of the three bodies, per path.
+        let publish_both = |in_tree: &SharedPhysicsArena, delegated: &SharedPhysicsArena| {
+            in_tree.begin_frame();
+            in_tree.flush_all_bodies(&world_ref.inner.bodies);
+            in_tree.end_frame();
+            assert_eq!(
+                delegated.publish_body_slots_through_library(&world_ref.inner.bodies),
+                0
+            );
+            assert_eq!(in_tree.header_u32(OFF_BODY_COUNT), 3);
+            assert_eq!(delegated.header_u32(OFF_BODY_COUNT), 3);
+        };
+
+        // Frame 1: a fresh arena. Every record differs from the empty slot, so
+        // every changed bit is set — on both paths.
+        publish_both(&in_tree, &delegated);
+        for index in 0..3 {
+            assert_eq!(
+                changed_bit(&in_tree, index),
+                mps_arena::header::BODY_SLOT_FLAG_CHANGED,
+                "frame 1 body {index}: the in-tree writer reports a change"
+            );
+            assert_eq!(
+                changed_bit(&delegated, index),
+                changed_bit(&in_tree, index),
+                "frame 1 body {index}: the two paths disagree"
+            );
+        }
+
+        // Frame 2: the world has not been stepped, so every record repeats
+        // byte-for-byte and no path may claim a change.
+        publish_both(&in_tree, &delegated);
+        for index in 0..3 {
+            assert_eq!(
+                changed_bit(&delegated, index),
+                0,
+                "frame 2 body {index}: a quiescent body must not claim a change"
+            );
+            assert_eq!(changed_bit(&in_tree, index), 0);
+        }
+
+        // Frame 3: one step moves the two dynamic bodies; the fixed body stays
+        // where it is, so the same frame answers differently per body.
+        world_step(world, 1.0 / 60.0);
+        publish_both(&in_tree, &delegated);
+        for index in 0..2 {
+            assert_eq!(
+                changed_bit(&delegated, index),
+                mps_arena::header::BODY_SLOT_FLAG_CHANGED,
+                "frame 3 body {index}: a moved body reports the change"
+            );
+        }
+        assert_eq!(
+            changed_bit(&delegated, 2),
+            0,
+            "frame 3: the fixed body did not move"
+        );
+        for index in 0..3 {
+            assert_eq!(
+                changed_bit(&in_tree, index),
+                changed_bit(&delegated, index),
+                "frame 3 body {index}: the two paths disagree"
+            );
+        }
+
         world_destroy(world);
     }
 }

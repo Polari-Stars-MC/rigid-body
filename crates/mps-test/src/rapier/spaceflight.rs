@@ -3761,3 +3761,545 @@ mod planet_atmospheres {
         );
     }
 }
+
+/// **The tabulated-tail format.** A tail is a `&'static [TailPoint]` on a
+/// `PlanetAtmosphere` (plus the hand-over altitude), and `&[]` is a first-class
+/// "no table transcribed" state. These tests pin the four things that make the
+/// format trustworthy without any planetary data being present:
+///
+/// * the interpolation is log-linear and shared with the US76 upper table, so
+///   one implementation serves Earth and a future planet tail;
+/// * it is continuous at the hand-over and continues the last segment's log
+///   slope above the top point (an extrapolation, documented as such);
+/// * the three shipped rows, whose tails are empty, reproduce the pre-tail
+///   analytic fit bit for bit (`f64::to_bits` over a sweep);
+/// * a malformed table is rejected - by a `const` assertion for the rows this
+///   crate ships, and by a `None` answer for a table assembled by hand.
+#[cfg(test)]
+mod tabulated_tail {
+    use mps_formula::spaceflight::{
+        AtmosphereLayer, AtmosphereModel, JUPITER_ATMOSPHERE, MARS_ATMOSPHERE, PlanetAtmosphere,
+        TITAN_ATMOSPHERE, TailPoint, tail_is_well_formed,
+    };
+
+    /// Relative error against `want`, floored so a zero reference cannot turn the
+    /// ratio into a NaN.
+    fn rel(got: f64, want: f64) -> f64 {
+        (got - want).abs() / want.abs().max(1.0e-30)
+    }
+
+    /// A one-layer isothermal row whose scale height is exactly 10 000 m:
+    /// `R = 300 J/(kg*K)`, `T = 200 K`, `g = 6 m/s^2`, so
+    /// `H = R*T/g = 10 000 m` and `rho(h) = 1.0 * exp(-h / 10 000)` with the
+    /// datum density `60 000/(300*200) = 1.0` exactly. Clean numbers are the
+    /// point: they let the expectations below be exact rather than fitted.
+    const SYNTHETIC_LAYERS: [AtmosphereLayer; 1] = [AtmosphereLayer {
+        base_geopotential_altitude_m: 0.0,
+        base_temperature_k: 200.0,
+        lapse_rate_k_per_m: 0.0,
+        base_pressure_pa: 60_000.0,
+    }];
+
+    /// A two-point tail used only to prove the interpolation form: the densities
+    /// are arbitrary but positive, and the hand-over is the first point.
+    const INTERPOLATION_TAIL: [TailPoint; 2] = [
+        TailPoint {
+            altitude_m: 10_000.0,
+            density_kg_m3: 1.0e-3,
+        },
+        TailPoint {
+            altitude_m: 20_000.0,
+            density_kg_m3: 1.0e-5,
+        },
+    ];
+
+    /// A tail anchored on the analytic profile at the hand-over: the first point
+    /// is `exp(-1)` (the layer's value at 10 km), the second `exp(-3)`, so the
+    /// last segment's log slope is exactly `-2` per 10 km and the continuation
+    /// above 20 km has a closed form the test can name (`exp(-5)`, `exp(-7)`).
+    const CONTINUATION_TAIL: [TailPoint; 2] = [
+        TailPoint {
+            altitude_m: 10_000.0,
+            density_kg_m3: 0.367_879_441_171_442_33,
+        },
+        TailPoint {
+            altitude_m: 20_000.0,
+            density_kg_m3: 0.049_787_068_367_103_63,
+        },
+    ];
+
+    /// The interpolation fixture: the table governs above its 10 km hand-over.
+    const SYNTHETIC_INTERPOLATION: PlanetAtmosphere = PlanetAtmosphere {
+        specific_gas_constant: 300.0,
+        gravity_m_s2: 6.0,
+        datum_density_kg_m3: 1.0,
+        floor_altitude_m: 0.0,
+        ceiling_altitude_m: 10_000.0,
+        layers: &SYNTHETIC_LAYERS,
+        tail: &INTERPOLATION_TAIL,
+        tail_handover_altitude_m: 10_000.0,
+    };
+
+    /// The continuity fixture: same row, a tail that starts on the analytic value.
+    const SYNTHETIC_CONTINUATION: PlanetAtmosphere = PlanetAtmosphere {
+        tail: &CONTINUATION_TAIL,
+        ..SYNTHETIC_INTERPOLATION
+    };
+
+    /// **Between two points the interpolant is `rho0*(rho1/rho0)^t`.**
+    ///
+    /// `t` is the *linear* altitude fraction, because an exponential atmosphere
+    /// has `ln rho` linear in altitude - that is what "log-linear" means here,
+    /// and it is what the US76 upper table has always done. The geometric mean
+    /// *density* therefore sits at the arithmetic mean *altitude* (a power law in
+    /// altitude would put it at the geometric mean altitude instead; that form is
+    /// deliberately not used, and the standard's table would not tolerate it).
+    /// The closed form is checked at a quarter, a half and three quarters of the
+    /// segment, and the hand-over region is shown to still be analytic below the
+    /// first point.
+    #[test]
+    fn synthetic_tail_interpolates_log_linearly_between_the_points() {
+        let row = &SYNTHETIC_INTERPOLATION;
+        let (first_altitude, first_density) = (10_000.0_f64, 1.0e-3_f64);
+        let (top_altitude, top_density) = (20_000.0_f64, 1.0e-5_f64);
+        let ratio = top_density / first_density;
+
+        for fraction in [0.25_f64, 0.5, 0.75] {
+            let altitude = first_altitude + (top_altitude - first_altitude) * fraction;
+            let got = row
+                .density(altitude)
+                .unwrap_or_else(|| panic!("{altitude} m must be inside the table"));
+            let want = first_density * ratio.powf(fraction);
+            assert!(
+                rel(got, want) < 1.0e-15,
+                "log-linear interpolation at {altitude} m: {got:e} vs {want:e} kg/m3"
+            );
+        }
+
+        // The geometric mean density at the arithmetic mean altitude: the
+        // property that makes log interpolation the correct form for an
+        // exponential profile.
+        let midpoint = row.density(15_000.0).expect("the midpoint is inside");
+        let geometric_mean = (first_density * top_density).sqrt();
+        assert!(
+            rel(midpoint, geometric_mean) < 1.0e-15,
+            "the midpoint density {midpoint:e} must be the geometric mean \
+             {geometric_mean:e} of {first_density:e} and {top_density:e}"
+        );
+
+        // Below the first point the analytic layers still govern: the layer is
+        // isothermal with H = 10 000 m, so rho(5 km) = exp(-0.5) without the tail.
+        let below = row.density(5_000.0).expect("inside the fit");
+        assert!(
+            rel(below, (-0.5_f64).exp()) < 1.0e-12,
+            "below the first tail point the layer chain must answer: {below:e} vs {:e}",
+            (-0.5_f64).exp()
+        );
+
+        // A table-backed row says so, and exposes its points.
+        assert!(row.tail_is_present());
+        assert_eq!(row.tabulated_tail().map(<[TailPoint]>::len), Some(2));
+        println!(
+            "[tails] synthetic log-linear interpolation: midpoint {midpoint:e} = sqrt({first_density:e} \
+             * {top_density:e}) at 15 km, quarter points within 1e-15 relative"
+        );
+    }
+
+    /// **The hand-over is continuous, and the last segment's slope continues.**
+    ///
+    /// The tail's first point is the analytic value at the 10 km hand-over, so
+    /// the seam must not step: the relative jump across it must stay inside the
+    /// stated bound (`1e-9`; the analytic value is a literal of `exp(-1)` and the
+    /// table re-evaluates it, so the residual is rounding, not modelling). Above
+    /// the top point the last segment's log slope continues, which for this table
+    /// is `exp(-2)` per 10 km: `exp(-5)` one segment above the top, `exp(-7)` two.
+    #[test]
+    fn synthetic_tail_handover_is_continuous_and_the_last_slope_continues() {
+        const BOUND: f64 = 1.0e-9;
+        let row = &SYNTHETIC_CONTINUATION;
+
+        // The hand-over: analytic below, table above, 1e-6 m apart.
+        let below = row
+            .density(10_000.0 - 1.0e-6)
+            .expect("the hand-over is valid");
+        let above = row
+            .density(10_000.0 + 1.0e-6)
+            .expect("the hand-over is valid");
+        assert!(
+            rel(above, below) < BOUND,
+            "the hand-over must be continuous to {BOUND:e}: {below:e} -> {above:e} kg/m3 \
+             ({:.3e} relative)",
+            rel(above, below)
+        );
+        assert!(
+            above > 0.0 && below > 0.0,
+            "both sides of the hand-over must be strictly positive: {below:e} / {above:e}"
+        );
+
+        // Above the last point: the last segment's log slope continues.
+        let first_density = 0.367_879_441_171_442_33_f64;
+        let top = row.density(20_000.0).expect("the top point is inside");
+        let one_segment = row.density(30_000.0).expect("the continuation is finite");
+        let two_segments = row.density(40_000.0).expect("the continuation is finite");
+        let segment_ratio = top / first_density;
+        assert!(
+            rel(one_segment, first_density * segment_ratio.powi(2)) < 1.0e-12,
+            "one segment above the top: {one_segment:e} vs {:.9e} kg/m3",
+            first_density * segment_ratio.powi(2)
+        );
+        assert!(
+            rel(two_segments, first_density * segment_ratio.powi(3)) < 1.0e-12,
+            "two segments above the top: {two_segments:e} vs {:.9e} kg/m3",
+            first_density * segment_ratio.powi(3)
+        );
+
+        // An exponential continuation has a constant log slope per segment.
+        let slope = |altitude: f64| row.density(altitude).expect("finite").ln();
+        let first_step = slope(30_000.0) - slope(20_000.0);
+        let second_step = slope(40_000.0) - slope(30_000.0);
+        assert!(
+            (first_step - second_step).abs() < 1.0e-12,
+            "the continued log slope must be constant: {first_step:e} vs {second_step:e} per 10 km"
+        );
+        println!(
+            "[tails] synthetic hand-over: {below:e} -> {above:e} kg/m3 (relative {:.3e}), above-top \
+             slope {first_step:.9} per 10 km held over two segments",
+            rel(above, below)
+        );
+    }
+
+    /// The no-tail algorithm exactly as it stood before the tail format existed:
+    /// clamp at the floor, the barometric layer chain inside the fitted range, the
+    /// top layer's scale height continued above the ceiling.
+    ///
+    /// Written out in the test on purpose. It is the baseline the empty-tail rows
+    /// must keep reproducing, so a change to the shared code path that alters the
+    /// no-tail answer by one bit fails here; comparing the new code against
+    /// itself would prove nothing.
+    fn analytic_density_without_tail(profile: &PlanetAtmosphere, altitude_m: f64) -> Option<f64> {
+        if !altitude_m.is_finite() {
+            return None;
+        }
+        let altitude_m = altitude_m.max(profile.floor_altitude_m);
+        let mut layer = profile.layers[0];
+        for candidate in &profile.layers[1..] {
+            if altitude_m < candidate.base_geopotential_altitude_m {
+                break;
+            }
+            layer = *candidate;
+        }
+        let barometric = |layer: AtmosphereLayer, altitude_m: f64| -> f64 {
+            let height_above_base = altitude_m - layer.base_geopotential_altitude_m;
+            let temperature =
+                layer.base_temperature_k + layer.lapse_rate_k_per_m * height_above_base;
+            let pressure = if layer.lapse_rate_k_per_m != 0.0 {
+                let exponent = profile.gravity_m_s2
+                    / (profile.specific_gas_constant * layer.lapse_rate_k_per_m);
+                layer.base_pressure_pa * (layer.base_temperature_k / temperature).powf(exponent)
+            } else {
+                layer.base_pressure_pa
+                    * (-profile.gravity_m_s2 * height_above_base
+                        / (profile.specific_gas_constant * layer.base_temperature_k))
+                        .exp()
+            };
+            pressure / (profile.specific_gas_constant * temperature)
+        };
+        let density = if altitude_m <= profile.ceiling_altitude_m {
+            barometric(layer, altitude_m)
+        } else {
+            let ceiling_density = barometric(layer, profile.ceiling_altitude_m);
+            let ceiling_temperature = layer.base_temperature_k
+                + layer.lapse_rate_k_per_m
+                    * (profile.ceiling_altitude_m - layer.base_geopotential_altitude_m);
+            let scale_height =
+                profile.specific_gas_constant * ceiling_temperature / profile.gravity_m_s2;
+            ceiling_density * (-(altitude_m - profile.ceiling_altitude_m) / scale_height).exp()
+        };
+        if density.is_finite() && density >= 0.0 {
+            Some(density)
+        } else {
+            None
+        }
+    }
+
+    /// **`tail: &[]` changes nothing, bit for bit.**
+    ///
+    /// The three engineering rows keep their empty tails, and every density they
+    /// answer over a sweep from 200 km below the floor to 1000 km above the
+    /// ceiling must be `f64::to_bits`-identical to the pre-tail analytic
+    /// algorithm above, including the exact floor and ceiling seams. The
+    /// presence queries must agree: empty means "not table-backed".
+    #[test]
+    fn three_planets_keep_their_empty_tails_bit_for_bit() {
+        const SAMPLES: usize = 4_000;
+        const BELOW_FLOOR: f64 = 200_000.0;
+        const ABOVE_CEILING: f64 = 1_000_000.0;
+        let mut compared = 0_u32;
+        for model in [
+            AtmosphereModel::Mars,
+            AtmosphereModel::Titan,
+            AtmosphereModel::Jupiter,
+        ] {
+            let profile = model
+                .profile()
+                .unwrap_or_else(|| panic!("{model:?} must be backed by a row"));
+            assert!(
+                profile.tail.is_empty() && !profile.tail_is_present(),
+                "{model:?} must keep its empty tail: this round is the format, not the data"
+            );
+            assert!(
+                model.tabulated_tail().is_none(),
+                "{model:?} must report no table"
+            );
+
+            let (floor, ceiling) = model.valid_altitude_range_m();
+            let low = floor - BELOW_FLOOR;
+            let high = ceiling + ABOVE_CEILING;
+            let mut altitudes: Vec<f64> = (0..=SAMPLES)
+                .map(|step| low + (high - low) * step as f64 / SAMPLES as f64)
+                .collect();
+            // The seams have to be sampled exactly as well: a sweep that lands
+            // near them cannot prove the branch chose the same expression.
+            altitudes.extend([floor, ceiling, ceiling + 1.0e-6, floor - 1.0e-6]);
+            for altitude in altitudes {
+                let got = model.density(altitude).map(f64::to_bits);
+                let want = analytic_density_without_tail(profile, altitude).map(f64::to_bits);
+                assert_eq!(
+                    got,
+                    want,
+                    "{model:?}: the empty-tail density at {altitude} m must be bit-identical to \
+                     the pre-tail analytic fit ({:?} vs {:?})",
+                    model.density(altitude),
+                    analytic_density_without_tail(profile, altitude)
+                );
+                compared += 1;
+            }
+            for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+                assert_eq!(
+                    model.density(bad),
+                    None,
+                    "{model:?} must keep rejecting the non-finite altitude {bad}"
+                );
+            }
+        }
+        println!(
+            "[tails] empty tails: {compared} densities over the three planet rows bit-identical to \
+             the pre-tail analytic fit"
+        );
+    }
+
+    /// **A malformed table is rejected, not interpolated.**
+    ///
+    /// The shipped rows are checked by `const` assertions in `mps-formula` (the
+    /// same `tail_is_well_formed` predicate this test calls), so a bad table
+    /// cannot be compiled in there. A `PlanetAtmosphere` assembled by hand at run
+    /// time cannot be const-checked, so the query refuses the whole row with
+    /// `None` instead - the analytic region included, because a row whose table
+    /// is garbage must not be half-served.
+    #[test]
+    fn malformed_tail_is_rejected_instead_of_interpolated() {
+        const UNSORTED: [TailPoint; 2] = [
+            TailPoint {
+                altitude_m: 20_000.0,
+                density_kg_m3: 1.0e-3,
+            },
+            TailPoint {
+                altitude_m: 10_000.0,
+                density_kg_m3: 1.0e-4,
+            },
+        ];
+        const EQUAL_ALTITUDES: [TailPoint; 2] = [
+            TailPoint {
+                altitude_m: 10_000.0,
+                density_kg_m3: 1.0e-3,
+            },
+            TailPoint {
+                altitude_m: 10_000.0,
+                density_kg_m3: 1.0e-4,
+            },
+        ];
+        const NEGATIVE_DENSITY: [TailPoint; 2] = [
+            TailPoint {
+                altitude_m: 10_000.0,
+                density_kg_m3: -1.0e-3,
+            },
+            TailPoint {
+                altitude_m: 20_000.0,
+                density_kg_m3: 1.0e-4,
+            },
+        ];
+        const NAN_ALTITUDE: [TailPoint; 2] = [
+            TailPoint {
+                altitude_m: f64::NAN,
+                density_kg_m3: 1.0e-3,
+            },
+            TailPoint {
+                altitude_m: 20_000.0,
+                density_kg_m3: 1.0e-4,
+            },
+        ];
+
+        for (name, tail) in [
+            ("unsorted", &UNSORTED[..]),
+            ("equal altitudes", &EQUAL_ALTITUDES[..]),
+            ("negative density", &NEGATIVE_DENSITY[..]),
+            ("NaN altitude", &NAN_ALTITUDE[..]),
+        ] {
+            assert!(
+                !tail_is_well_formed(tail, 10_000.0),
+                "a {name} table must be rejected by the validator"
+            );
+            let row = PlanetAtmosphere {
+                tail,
+                ..SYNTHETIC_INTERPOLATION
+            };
+            for altitude in [1_000.0_f64, 15_000.0, 500_000.0] {
+                assert_eq!(
+                    row.density(altitude),
+                    None,
+                    "a {name} table must refuse the row at {altitude} m, not interpolate it"
+                );
+            }
+        }
+
+        // A hand-over above the first point would leave the first point dead.
+        assert!(
+            !tail_is_well_formed(&INTERPOLATION_TAIL, 10_000.0 + 1.0),
+            "a hand-over above the first point must be rejected"
+        );
+        // A single point has no segment and no slope, so it is not a table.
+        assert!(
+            !tail_is_well_formed(&INTERPOLATION_TAIL[..1], 10_000.0),
+            "a one-point tail must be rejected"
+        );
+
+        // The shipped tables pass the same predicate (as `const` assertions do).
+        assert!(tail_is_well_formed(&INTERPOLATION_TAIL, 10_000.0));
+        assert!(tail_is_well_formed(&CONTINUATION_TAIL, 10_000.0));
+        for (name, tail, handover) in [
+            (
+                "Mars",
+                MARS_ATMOSPHERE.tail,
+                MARS_ATMOSPHERE.tail_handover_altitude_m,
+            ),
+            (
+                "Titan",
+                TITAN_ATMOSPHERE.tail,
+                TITAN_ATMOSPHERE.tail_handover_altitude_m,
+            ),
+            (
+                "Jupiter",
+                JUPITER_ATMOSPHERE.tail,
+                JUPITER_ATMOSPHERE.tail_handover_altitude_m,
+            ),
+            (
+                "Earth",
+                AtmosphereModel::Earth
+                    .tabulated_tail()
+                    .expect("Earth is table-backed"),
+                86_000.0,
+            ),
+        ] {
+            assert!(
+                tail_is_well_formed(tail, handover),
+                "the shipped {name} table must pass the format check"
+            );
+        }
+        println!(
+            "[tails] malformed tables (unsorted, equal altitudes, negative density, NaN altitude, \
+             hand-over above the first point, one point) are refused; all four shipped tables pass \
+             the same predicate"
+        );
+    }
+
+    /// **`tail_is_present()` and `source()` tell the same story.**
+    ///
+    /// Earth is table-backed; the three engineering rows are not, and each says
+    /// so in the string a host can read, naming the source that would fill it.
+    /// The parity assertion is the guard: a tail added without a `source()`
+    /// update (or the reverse) fails here.
+    #[test]
+    fn tail_presence_and_source_agree_about_the_tables() {
+        assert!(
+            AtmosphereModel::Earth.tail_is_present(),
+            "Earth is backed by the US76 upper table"
+        );
+        assert_eq!(
+            AtmosphereModel::Earth
+                .tabulated_tail()
+                .map(<[TailPoint]>::len),
+            Some(12),
+            "Earth's tail is the 12-point US76 upper table"
+        );
+
+        for model in [
+            AtmosphereModel::Mars,
+            AtmosphereModel::Titan,
+            AtmosphereModel::Jupiter,
+        ] {
+            assert!(
+                !model.tail_is_present(),
+                "{model:?} has no transcribed table yet"
+            );
+            assert!(
+                model.tabulated_tail().is_none(),
+                "{model:?} must not hand out a table it does not have"
+            );
+            assert!(
+                model.source().contains("not a published table"),
+                "{model:?} is a fit and must keep saying so: {:?}",
+                model.source()
+            );
+            assert!(
+                model.source().contains("tabulated tail: none transcribed"),
+                "{model:?} must state its empty tail: {:?}",
+                model.source()
+            );
+        }
+
+        // Each row names the acceptable source for its table.
+        assert!(
+            AtmosphereModel::Mars.source().contains("Mars-GRAM"),
+            "Mars must name Mars-GRAM (or a Mars standard-atmosphere table): {:?}",
+            AtmosphereModel::Mars.source()
+        );
+        assert!(
+            AtmosphereModel::Titan.source().contains("HASI"),
+            "Titan must name the HASI entry profile: {:?}",
+            AtmosphereModel::Titan.source()
+        );
+        assert!(
+            AtmosphereModel::Jupiter
+                .source()
+                .contains("1-bar-referenced"),
+            "Jupiter must name a 1-bar-referenced profile: {:?}",
+            AtmosphereModel::Jupiter.source()
+        );
+
+        // The Titan warning is not softened by the format existing.
+        assert!(
+            AtmosphereModel::Titan
+                .source()
+                .contains("orders of magnitude"),
+            "Titan must keep the >200 km warning: {:?}",
+            AtmosphereModel::Titan.source()
+        );
+        assert!(
+            !AtmosphereModel::Titan.tail_is_present(),
+            "the warning and the missing table are the same fact"
+        );
+
+        // Parity: presence and the string cannot drift apart.
+        for model in AtmosphereModel::ALL {
+            assert_eq!(
+                model.source().contains("tabulated tail: none transcribed"),
+                !model.tail_is_present(),
+                "{model:?}: the source string and the tail state disagree"
+            );
+        }
+        println!(
+            "[tails] presence/source: Earth = US76 table (12 points), Mars/Titan/Jupiter = empty \
+             tails, each naming Mars-GRAM / HASI / 1-bar-referenced GRC respectively"
+        );
+    }
+}

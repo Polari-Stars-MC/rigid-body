@@ -65,15 +65,23 @@
 //! - [`holes`] — the per-body and per-collider slot writers, the joint and body
 //!   cold record writers, the handle map that translates an arena index into the
 //!   owning crate's handle, and the per-force-type report.
+//! - [`publish`] — the record-driven publisher: one exported entry point
+//!   (`mps_arena_publish_frame_v1`) that runs a whole publication frame from the
+//!   plain body records a host yields through a vtable, so a host built without
+//!   the publisher can still have the arena published by this library. The
+//!   contract (structs, status codes, symbol name) lives in
+//!   [`mps_mode_abi::publish`].
 //!
 //! # The access-mode bundle entry
 //!
 //! A deployment may ship this crate as a **shared library next to the host**: the
-//! `cdylib` target exports one symbol, [`mps_arena_mode_descriptor_v1`], and a
-//! host that finds the file reports "arena mode available". It is the same source
-//! as the `rlib` the two payload crates link — nothing is gated on `crate-type`
-//! and nothing is feature-gated — so the descriptor always describes the protocol
-//! that was compiled in.
+//! `cdylib` target exports [`mps_arena_mode_descriptor_v1`] (the bundle handshake)
+//! and [`mps_arena_publish_frame_v1`] (the record-driven publisher, see
+//! [`publish`]), and a host that finds the file reports "arena mode available".
+//! Both are the same source as the `rlib` the two payload crates link — nothing is
+//! gated on `crate-type` and nothing is feature-gated — so the descriptor always
+//! describes the protocol that was compiled in, and the publisher entry always
+//! writes the slots of that same protocol.
 //!
 //! The symbol is named after the mode rather than after the bundle because two
 //! mode libraries must be linkable into one binary: `mps-arena` and `mps-unsafe`
@@ -90,6 +98,7 @@
 pub mod header;
 pub mod holes;
 pub mod layout;
+pub mod publish;
 pub mod ring;
 pub mod segments;
 

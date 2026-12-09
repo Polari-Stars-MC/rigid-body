@@ -3913,6 +3913,7 @@ dependencies = [
  "mps-build-common",
  "mps-formula",
  "mps-gpu-abi",
+ "mps-mode-abi",
  "parking_lot",
  "rapier3d-f64",
  "rayon",

@@ -56,7 +56,7 @@ pub const NAME_CANN: &str = "mps-cann";
 /// OpenCL 1.2+ device).
 pub const NAME_OPENCL: &str = "mps-opencl";
 
-// 鈹€鈹€ Status codes 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
+// ── Status codes ────────────────────────────────────────────────────────────
 //
 // These are the same numbers the published `MPS_FLUID_GPU_UNAVAILABLE_*` and
 // `MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_*` constants use, so the host maps a
@@ -93,7 +93,7 @@ pub const STATUS_INVALID_ARGUMENT: i32 = 12;
 /// A panic was caught at the boundary and turned into a status.
 pub const STATUS_INTERNAL: i32 = 13;
 
-// 鈹€鈹€ Layout constants 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
+// ── Layout constants ────────────────────────────────────────────────────────
 
 // ── Graphics API codes ──────────────────────────────────────────────────────
 //
@@ -139,7 +139,7 @@ pub const TEXT_DRIVER: usize = 192;
 /// Capacity of the vendor field in [`MpsGpuInfoV1`].
 pub const TEXT_VENDOR: usize = 64;
 
-// 鈹€鈹€ Error kinds 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
+// ── Error kinds ─────────────────────────────────────────────────────────────
 
 /// The GPU mode mirror (`GpuMode`).
 pub const MODE_AUTO: u32 = 0;
@@ -377,7 +377,7 @@ pub struct MpsRigidOutV1 {
     pub angular: *mut f32,
 }
 
-// 鈹€鈹€ Symbol names 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
+// ── Symbol names ────────────────────────────────────────────────────────────
 
 /// `fn() -> u32`. The first lookup; a mismatch refuses the library.
 pub const SYM_ABI_VERSION: &str = "mps_gpu_abi_version_v1";
@@ -389,9 +389,9 @@ pub const SYM_RETAIN: &str = "mps_gpu_retain_v1";
 pub const SYM_RELEASE: &str = "mps_gpu_release_v1";
 /// `fn(*const c_void, *mut MpsGpuInfoV1) -> i32`.
 pub const SYM_INFO: &str = "mps_gpu_info_v1";
-/// `fn(*const c_void) -> i32` 鈥?`1` while the device has never failed.
+/// `fn(*const c_void) -> i32` — `1` while the device has never failed.
 pub const SYM_HEALTHY: &str = "mps_gpu_healthy_v1";
-/// `fn(*const c_void, *mut u8, usize) -> i64` 鈥?two-call copy of the last error.
+/// `fn(*const c_void, *mut u8, usize) -> i64` — two-call copy of the last error.
 pub const SYM_LAST_ERROR: &str = "mps_gpu_last_error_v1";
 /// `fn(*mut c_void, *const MpsFluidStepV1, *mut MpsFluidOutV1) -> i32`.
 pub const SYM_FLUID_STEP: &str = "mps_gpu_fluid_step_v1";
@@ -399,13 +399,13 @@ pub const SYM_FLUID_STEP: &str = "mps_gpu_fluid_step_v1";
 pub const SYM_SOFT_STEP: &str = "mps_gpu_soft_step_v1";
 /// `fn(*mut c_void, *const MpsRigidStepV1, *mut MpsRigidOutV1) -> i32`.
 pub const SYM_RIGID_STEP: &str = "mps_gpu_rigid_step_v1";
-/// `fn(*mut u8, usize) -> i64` 鈥?the backend's own display name.
+/// `fn(*mut u8, usize) -> i64` — the backend's own display name.
 pub const SYM_BACKEND_NAME: &str = "mps_gpu_backend_name_v1";
-/// `fn() -> u32` 鈥?how many candidates the dispatcher can offer.
+/// `fn() -> u32` — how many candidates the dispatcher can offer.
 pub const SYM_BACKEND_COUNT: &str = "mps_gpu_backend_count_v1";
-/// `fn(u32, *mut u8, usize) -> i64` 鈥?the name of candidate `index`.
+/// `fn(u32, *mut u8, usize) -> i64` — the name of candidate `index`.
 pub const SYM_BACKEND_AT: &str = "mps_gpu_backend_at_v1";
-/// `fn(*const u8, usize) -> i32` 鈥?force a candidate by name, `""` clears.
+/// `fn(*const u8, usize) -> i32` — force a candidate by name, `""` clears.
 pub const SYM_SELECT_BACKEND: &str = "mps_gpu_select_backend_v1";
 
 /// Every symbol a loadable GPU library must export.
@@ -432,7 +432,7 @@ pub const DEVICE_SYMBOLS: [&str; 12] = [
 /// candidate backend.
 pub const DISPATCHER_SYMBOLS: [&str; 2] = [SYM_BACKEND_AT, SYM_SELECT_BACKEND];
 
-// 鈹€鈹€ Function types 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
+// ── Function types ──────────────────────────────────────────────────────────
 
 /// An opaque device handle. Only the library that produced it may touch it.
 pub type DeviceHandle = *mut core::ffi::c_void;
@@ -470,7 +470,7 @@ pub type BackendAtFn = unsafe extern "C" fn(u32, *mut u8, usize) -> i64;
 /// [`SYM_SELECT_BACKEND`].
 pub type SelectBackendFn = unsafe extern "C" fn(*const u8, usize) -> i32;
 
-// 鈹€鈹€ Helpers 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
+// ── Helpers ─────────────────────────────────────────────────────────────────
 
 /// Copy `text` into a fixed ABI text field, `NUL`-padded and `NUL`-terminated.
 ///

@@ -3,20 +3,20 @@
 //! Two entry points, one per pass of the Jacobi iteration (they are dispatched
 //! alternately, `iterations` times each):
 //!
-//! * `solve_points` 鈥?one invocation per contact point: reads the frozen velocities,
+//! * `solve_points` — one invocation per contact point: reads the frozen velocities,
 //!   computes the point's impulse delta, clamps the accumulated impulse at zero.
-//! * `scatter_bodies` 鈥?one invocation per body: walks that body's CSR entry list and
+//! * `scatter_bodies` — one invocation per body: walks that body's CSR entry list and
 //!   applies the accumulated deltas. The list order is fixed by the host packing, so
-//!   the float sum order 鈥?and therefore the result 鈥?is deterministic.
+//!   the float sum order — and therefore the result — is deterministic.
 //!
 //! Layout (all `f32`: WebGPU has no `f64`):
 //!
-//! * `body_data`: 6 脳 `vec4` per body 鈥?`[lin.xyz, 0]`, `[ang.xyz, 0]`,
+//! * `body_data`: 6 × `vec4` per body — `[lin.xyz, 0]`, `[ang.xyz, 0]`,
 //!   `[inv_mass.xyz, 0]`, then the three rows of the symmetric world inverse inertia.
-//! * `point_geo`: 4 脳 `vec4` per point 鈥?`[normal.xyz, inv_mass]`, `arm_a.xyz`,
+//! * `point_geo`: 4 × `vec4` per point — `[normal.xyz, inv_mass]`, `arm_a.xyz`,
 //!   `arm_b.xyz`, `[bias, 0, 0, 0]`.
-//! * `point_ids`: `vec2<u32>` per point 鈥?body slot of A and B (`0` = world).
-//! * `point_impulse`: `vec4` per point 鈥?`[accumulated, delta, 0, 0]`.
+//! * `point_ids`: `vec2<u32>` per point — body slot of A and B (`0` = world).
+//! * `point_impulse`: `vec4` per point — `[accumulated, delta, 0, 0]`.
 
 /// Words per body: `[lin.xyz, 0]`, `[ang.xyz, 0]`, `inv_mass.xyz`, then the three
 /// rows of the symmetric world inverse inertia.

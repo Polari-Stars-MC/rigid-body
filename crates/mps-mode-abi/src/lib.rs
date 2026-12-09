@@ -74,6 +74,23 @@
 //! [`descriptor_symbol`] is the one table that maps a mode id to its symbol, so a
 //! host and every mode library agree by construction.
 //!
+//! # The second contract: the record-driven publisher
+//!
+//! The descriptor answers *which* library is installed. It never let the library
+//! do the engine's work, and that is what made a stripped host useless: the
+//! shared-memory arena publisher reads `PhysicsWorld`'s private fields, so a
+//! host without the publisher could not hand the job to a library that had one.
+//!
+//! [`publish`] is the second contract of the bundle and answers that: one
+//! exported entry point ([`publish::ARENA_PUBLISH_SYMBOL`]) that runs a whole
+//! publication frame from a stream of plain body records the host fills through
+//! a vtable. The library never sees the world; the host never re-implements the
+//! slot writer, the seqlock window, the changed bit or the frame counter. It is
+//! versioned separately ([`publish::PUBLISHER_ABI_VERSION`]) because
+//! [`MODE_ABI_VERSION`] numbers the descriptor, and that descriptor keeps its
+//! version-1 shape and symbol count on purpose: this round adds a symbol, it does
+//! not repurpose one.
+//!
 //! # Rules
 //!
 //! - Every struct is `#[repr(C)]` and every field is a fixed-width integer or a
@@ -94,6 +111,15 @@
 /// A mode library that reports a *newer* number is refused before any other
 /// field is trusted; see [`DESCRIPTOR_ABI_TOO_NEW`].
 pub const MODE_ABI_VERSION: u32 = 1;
+
+/// Contract v2 of the bundle: the record-driven arena publisher (`mps-arena`
+/// exports [`publish::ARENA_PUBLISH_SYMBOL`]).
+///
+/// Kept out of the crate root's names so the two contracts stay visibly
+/// separate: the descriptor says which library answered, [`publish`] lets that
+/// library publish a frame. See the module docs for why the descriptor's own
+/// version and symbol count are untouched.
+pub mod publish;
 
 /// The symbol `mps-arena` exports: `fn() -> *const ModeDescriptor`.
 ///

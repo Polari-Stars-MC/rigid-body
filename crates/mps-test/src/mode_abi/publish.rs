@@ -1,0 +1,211 @@
+//! Mirror of `mps-mode-abi`'s second contract: the record-driven publisher.
+//!
+//! Contract v1 (the descriptor, mirrored by [`super::contract`]) says *which*
+//! optional library answered. Contract v2 says *what the library does with a
+//! frame*: the host fills plain body records through a vtable and the library
+//! writes the arena slots. The tests here pin the three things a host and a
+//! library can drift on without noticing:
+//!
+//! * the **layout** — record, configuration and vtable sizes and offsets, which
+//!   are `#[repr(C)]` promises across a shared-library boundary;
+//! * the **names and codes** — the publish symbol, the status codes and their
+//!   distinctness, because a host that sees "not OK" without a reason cannot tell
+//!   a bad configuration from a bad record;
+//! * the **version split** — the publisher numbers itself, and the descriptor
+//!   keeps its version-1 shape and symbol count, so adding this contract really is
+//!   additive.
+//!
+//! The behavioural half of the contract (does a frame really publish the slot the
+//! record describes, is the changed bit the same answer as the in-tree writer's)
+//! lives in the `arena` mirror, which owns an arena to write into.
+
+#[cfg(test)]
+mod tests {
+    use mps_mode_abi::publish::{
+        ARENA_PUBLISH_SYMBOL, BODY_TAIL_CAPACITY, BODY_TAIL_OFFSET, FLAVOUR_OPAQUE,
+        FLAVOUR_RIGID_BODIES, MpsBodySlotV1, MpsPublisherConfigV1, MpsPublisherHostV1,
+        PUBLISH_BAD_CONFIG, PUBLISH_BAD_RECORD, PUBLISH_HOST_ERROR, PUBLISH_NULL_POINTER,
+        PUBLISH_OK, PUBLISH_PANIC, PUBLISH_SPLIT_LAYOUT, PUBLISHER_ABI_VERSION,
+        publish_status_text,
+    };
+    use mps_mode_abi::{
+        ARENA_DESCRIPTOR_SYMBOL, MODE_ABI_VERSION, MODE_SYMBOLS, UNSAFE_DESCRIPTOR_SYMBOL,
+    };
+
+    /// The per-body record: one `#[repr(C)]` promise a host fills on its side.
+    #[test]
+    fn the_record_layout_is_pinned() {
+        assert_eq!(
+            std::mem::size_of::<MpsBodySlotV1>(),
+            264,
+            "4+4+4+4+4+4 + 8 + 24 + 24 + 24 + 160; a new field means a v2 record"
+        );
+        assert_eq!(std::mem::offset_of!(MpsBodySlotV1, index), 0);
+        assert_eq!(std::mem::offset_of!(MpsBodySlotV1, flags), 16);
+        assert_eq!(std::mem::offset_of!(MpsBodySlotV1, user_data), 24);
+        assert_eq!(std::mem::offset_of!(MpsBodySlotV1, position), 32);
+        assert_eq!(std::mem::offset_of!(MpsBodySlotV1, linvel), 56);
+        assert_eq!(std::mem::offset_of!(MpsBodySlotV1, angvel), 80);
+        assert_eq!(std::mem::offset_of!(MpsBodySlotV1, tail), 104);
+        assert_eq!(
+            std::mem::offset_of!(MpsBodySlotV1, tail) + BODY_TAIL_CAPACITY,
+            std::mem::size_of::<MpsBodySlotV1>(),
+            "the tail is the last field, so a bigger capacity moves nothing else"
+        );
+        assert_eq!(BODY_TAIL_CAPACITY, 160);
+        assert_eq!(BODY_TAIL_OFFSET, 96);
+        assert_eq!(
+            BODY_TAIL_CAPACITY % 4,
+            0,
+            "the tail is published as whole slot words"
+        );
+    }
+
+    /// A zeroed record is a valid record: every field publishes zero.
+    #[test]
+    fn a_zeroed_record_publishes_zero() {
+        let record = MpsBodySlotV1::ZEROED;
+        assert_eq!(record, MpsBodySlotV1::ZEROED);
+        assert_eq!(record.index, 0);
+        assert_eq!(record.body_type, 0);
+        assert_eq!(record.sleeping, 0);
+        assert_eq!(record.tail_len, 0);
+        assert_eq!(record.flags, 0, "no change bit travels in the record");
+        assert_eq!(record.reserved, 0);
+        assert_eq!(record.user_data, 0);
+        assert_eq!(record.position, [0.0; 3]);
+        assert_eq!(record.linvel, [0.0; 3]);
+        assert_eq!(record.angvel, [0.0; 3]);
+        assert!(record.tail.iter().all(|byte| *byte == 0));
+    }
+
+    /// The configuration and the vtable: two more `#[repr(C)]` layouts, both with
+    /// a reserved tail so a future field keeps this version's size.
+    #[test]
+    fn the_config_and_vtable_layouts_are_pinned() {
+        assert_eq!(
+            std::mem::size_of::<MpsPublisherConfigV1>(),
+            48,
+            "7 × 4 + 4 padding + 2 reserved words"
+        );
+        assert_eq!(std::mem::offset_of!(MpsPublisherConfigV1, abi_version), 0);
+        assert_eq!(
+            std::mem::offset_of!(MpsPublisherConfigV1, body_count_offset),
+            24
+        );
+        assert_eq!(std::mem::offset_of!(MpsPublisherConfigV1, reserved0), 28);
+        assert_eq!(std::mem::offset_of!(MpsPublisherConfigV1, reserved), 32);
+
+        assert_eq!(
+            std::mem::size_of::<MpsPublisherHostV1>(),
+            48,
+            "4 callbacks + 2 reserved words"
+        );
+        assert_eq!(std::mem::offset_of!(MpsPublisherHostV1, frame_begin), 0);
+        assert_eq!(std::mem::offset_of!(MpsPublisherHostV1, frame_end), 8);
+        assert_eq!(std::mem::offset_of!(MpsPublisherHostV1, body_count), 16);
+        assert_eq!(std::mem::offset_of!(MpsPublisherHostV1, body_slot), 24);
+        assert_eq!(std::mem::offset_of!(MpsPublisherHostV1, reserved), 32);
+
+        // The optional hooks are null-or-a-pointer, which is what a C host writes
+        // for "no callback"; the two data callbacks are the ones an absent value is
+        // refused for.
+        let host = MpsPublisherHostV1 {
+            frame_begin: None,
+            frame_end: None,
+            body_count: None,
+            body_slot: None,
+            reserved: [0; 2],
+        };
+        assert!(host.frame_begin.is_none() && host.body_slot.is_none());
+    }
+
+    /// The two contract numbers are independent: adding the publisher does not
+    /// renumber the descriptor, and it does not change what the descriptor says
+    /// about a mode library's symbol count.
+    #[test]
+    fn the_publisher_is_contract_two_and_leaves_contract_one_alone() {
+        assert_eq!(PUBLISHER_ABI_VERSION, 2);
+        assert_eq!(MODE_ABI_VERSION, 1, "the descriptor contract stays 1");
+        assert_eq!(MODE_SYMBOLS, 1, "the descriptor still counts its own entry");
+        assert_eq!(FLAVOUR_OPAQUE, 0);
+        assert_eq!(FLAVOUR_RIGID_BODIES, 1);
+    }
+
+    /// One more exported symbol, and it cannot be confused with the descriptors.
+    #[test]
+    fn the_publish_symbol_is_a_resolvable_name_of_its_own() {
+        let symbol = ARENA_PUBLISH_SYMBOL;
+        assert_eq!(symbol, b"mps_arena_publish_frame_v1\0");
+        assert_eq!(
+            symbol.last(),
+            Some(&0),
+            "the trailing NUL is part of the name a loader takes"
+        );
+        let text = &symbol[..symbol.len() - 1];
+        assert!(text.is_ascii(), "a loader takes a byte string, not text");
+        assert!(
+            text.iter().all(|byte| *byte != 0),
+            "an interior NUL would cut the lookup short"
+        );
+        assert!(
+            text.starts_with(b"mps_arena_") && text.ends_with(b"_v1"),
+            "the name carries the library and the version"
+        );
+        assert_ne!(symbol, ARENA_DESCRIPTOR_SYMBOL);
+        assert_ne!(symbol, UNSAFE_DESCRIPTOR_SYMBOL);
+    }
+
+    /// The status codes: distinct, and each with a name a report can print.
+    #[test]
+    fn the_status_codes_are_distinct_and_named() {
+        let codes = [
+            PUBLISH_OK,
+            PUBLISH_NULL_POINTER,
+            PUBLISH_BAD_CONFIG,
+            PUBLISH_BAD_RECORD,
+            PUBLISH_HOST_ERROR,
+            PUBLISH_PANIC,
+            PUBLISH_SPLIT_LAYOUT,
+        ];
+        for (index, code) in codes.iter().enumerate() {
+            for other in &codes[index + 1..] {
+                assert_ne!(code, other, "two publish codes collapsed onto one value");
+            }
+            assert_ne!(
+                publish_status_text(*code),
+                "unknown status",
+                "every code this version defines has a name"
+            );
+        }
+        assert_eq!(publish_status_text(PUBLISH_OK), "ok");
+        assert_eq!(publish_status_text(PUBLISH_BAD_RECORD), "bad record");
+        assert_eq!(publish_status_text(PUBLISH_SPLIT_LAYOUT), "split layout");
+        assert_eq!(publish_status_text(999), "unknown status");
+    }
+
+    /// The library really exports the entry under the contract's name.
+    ///
+    /// `mps-arena` is linked into this binary by the `mode_abi` feature, so the
+    /// call below resolves the exported function itself rather than a Rust-side
+    /// twin. Null arguments are the one input that is answered without touching a
+    /// pointer, which is exactly what makes it a safe smoke test of the export.
+    #[test]
+    fn the_arena_library_exports_the_publish_entry() {
+        // SAFETY: every pointer argument is null, and the entry's first check
+        // refuses null before it dereferences anything.
+        let status = unsafe {
+            mps_arena::publish::mps_arena_publish_frame_v1(
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null(),
+                std::ptr::null(),
+                std::ptr::null_mut(),
+            )
+        };
+        assert_eq!(
+            status, PUBLISH_NULL_POINTER,
+            "the entry exists and refuses a null arena before it dereferences it"
+        );
+    }
+}

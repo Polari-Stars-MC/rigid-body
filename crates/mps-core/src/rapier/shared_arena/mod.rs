@@ -693,6 +693,43 @@ const _: () = {
     // The cold region holds one record per body slot, and it is published by the
     // flavour, so the layout can size it without a second capacity word.
     assert!(mps_arena::header::BODY_COLD_SLOT_BYTES == 64);
+    // The record-driven publisher contract (v2, `mps_mode_abi::publish`) is handed
+    // the same geometry this header publishes: the shared body prefix ends where
+    // the flavour tail starts, the rigid-body tail (the orientation) is exactly the
+    // gap between that prefix and the flags word, and the two header words the
+    // publisher writes are the ones this crate publishes.
+    assert!(mps_mode_abi::publish::PUBLISHER_ABI_VERSION == 2);
+    assert!(mps_mode_abi::publish::BODY_TAIL_OFFSET == 96);
+    assert!(
+        mps_mode_abi::publish::BODY_TAIL_OFFSET + 4 * core::mem::size_of::<f64>()
+            == mps_arena::header::BODY_SLOT_FLAGS_OFFSET
+    );
+    assert!(mps_mode_abi::publish::BODY_TAIL_CAPACITY >= 4 * core::mem::size_of::<f64>());
+    assert!(mps_arena::header::OFF_BODY_COUNT == 32);
+    assert!(mps_arena::header::OFF_FRAME_GENERATION == 128);
+};
+
+/// How many generation windows one `world_step` publication opens.
+///
+/// One in the default build: `begin_frame` → every slot writer → `end_frame`, so
+/// the published frame counter moves by two per step and a host that reads
+/// `frame_generation` before and after a slot read sees either a whole frame or a
+/// readable mixture of none.
+///
+/// Two in the `arena-library-publisher` build. The hot body slots — and the body
+/// count — are published by `mps-arena`'s record-driven entry, which owns its own
+/// `begin_frame`/`end_frame` pair, and the regions the publisher contract does not
+/// carry yet (the body handle map, the body cold records, the collider and the
+/// joint records) follow in a second window. That is a real consequence of the
+/// delegate build and not a detail: a host reader that wants both kinds of region
+/// must read them across the two windows of one step, or read the hot slots only.
+/// When a later contract version can describe those regions, the second window
+/// disappears and this constant goes back to 1 — it is the published statement of
+/// the split, so a reader never has to guess it.
+pub const PUBLICATION_WINDOWS_PER_STEP: u64 = if cfg!(feature = "arena-library-publisher") {
+    2
+} else {
+    1
 };
 
 // ---------------------------------------------------------------------------

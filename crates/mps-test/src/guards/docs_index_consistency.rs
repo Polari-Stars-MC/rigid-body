@@ -24,7 +24,7 @@
 //!    a file nobody reads.
 //! 2. **Relative links resolve** — every relative markdown link in the docs
 //!    and in the four root documents points at a path that exists.
-//! 3. **Test counts match** — an `<N> 个测试` claim must equal `metrics.rs`.
+//! 3. **Test counts match** — an `<N>` plus [`TESTS_LABEL`] claim must equal `metrics.rs`.
 
 //! 4. **Code → docs references resolve** — a Rust comment that names a docs
 //!    markdown path must name one that exists. Four such references were
@@ -330,13 +330,13 @@ mod tests {
     ///
     /// `docs/ROADMAP.md` §5 warns that this module "deliberately does *not* check
     /// stale numbers inside a page", and then that very page carried
-    /// `1233 个测试` / `114 个入口` / `799 个 unsafe` long after the real values
+    /// `1233` tests / `114` entries / `799` unsafe lines long after the real values
     /// were 1806 / 58 / ~819. The warning documented the failure mode and then
     /// suffered from it — a hand-copied number rots silently because nothing
     /// compares it to its source of truth.
     ///
     /// So this check covers exactly the numbers that **have** a source of truth,
-    /// and nothing else: any `<N> 个测试` in a page that describes the present
+    /// and nothing else: any `<N>` plus [`TESTS_LABEL`] in a page that describes the present
     /// must equal `metrics.rs::TEST_COUNT`.
     ///
     /// Numbers with no generator (historical CHANGE_LOG records, benchmark ratios such
@@ -346,7 +346,7 @@ mod tests {
     /// The scoping is an explicit page allow-list rather than a heuristic on the
     /// line text. A first attempt tried to infer "is this a repo-wide claim?"
     /// from punctuation, and it misfired both ways: it flagged
-    /// `0030-spectral-from-mie.md`'s "**5 个测试随机失败**" (a record of one bad
+    /// `0030-spectral-from-mie.md`'s "5 tests failing randomly" (a record of one bad
     /// run) and it would have skipped a genuine repo-wide total on a line that
     /// happened to contain `(`. Guessing is not worth it; naming the pages is
     /// honest and fails loudly when a new page starts carrying a total.
@@ -390,7 +390,7 @@ mod tests {
                 if trimmed.starts_with("```") || trimmed.starts_with('>') {
                     continue;
                 }
-                if let Some(found) = number_before_label(line, "个测试")
+                if let Some(found) = number_before_label(line, TESTS_LABEL)
                     && found != test_count
                 {
                     drift.push(format!(
@@ -421,11 +421,17 @@ mod tests {
 
     /// The integer immediately preceding `label` on this line, if any.
     ///
-    /// `"1233 个测试全绿…"` → `Some(1233)`; `"三个 crate"` → `None` (not digits).
+    /// `"1233"`, [`TESTS_LABEL`], `"all green…"` → `Some(1233)`; `"three crates"` → `None` (not digits).
+    /// The label a docs page puts after a test count.
+    ///
+    /// It is Chinese because that is the text the pages actually contain, so translating
+    /// it would stop the check from matching anything. It is data, not prose: the
+    /// comment-language guard strips string literals for exactly this reason.
+    const TESTS_LABEL: &str = "个测试";
     fn number_before_label(line: &str, label: &str) -> Option<u64> {
         let at = line.find(label)?;
         // Chinese prose puts a space between the number and the counter
-        // (`1233 个测试`), so trim before collecting digits — otherwise the scan
+        // (`1233` plus [`TESTS_LABEL`]), so trim before collecting digits — otherwise the scan
         // stops on the space and silently misses every real occurrence. This
         // exact bug shipped in the first version of this check and made the
         // sabotage test pass while a stale number sat in the file.
@@ -441,8 +447,8 @@ mod tests {
         if digits.is_empty() {
             return None;
         }
-        // Only accept a standalone number (`1806 个测试`), not the tail of a
-        // longer token such as `v3 个测试`.
+        // Only accept a standalone number (`1806` plus [`TESTS_LABEL`]), not the tail of a
+        // longer token such as `v3` followed by it.
         let before_digits = &before[..before.len() - digits.len()];
         if before_digits.ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_') {
             return None;

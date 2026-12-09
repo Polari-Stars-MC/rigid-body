@@ -386,7 +386,7 @@ Corrections proven by reading the sources; every item carries the file that prov
 - [x] Every long-horizon numerical regression test is `#[ignore]`, so CI never runs an energy or orbit drift check. Fixed: nightly `long-run` job.
 - [x] No `--all-features` job, no `cargo audit`. Fixed: `features` job + `verify` step, `audit` job.
 - [x] No Miri/ASAN. Fixed as non-blocking nightly lanes (documented as such: Miri cannot run the vendored rapier SIMD paths yet). Benchmarks are still the `#[ignore]`d evidence tests, which the nightly `long-run` job now actually executes.
-- [ ] 12,344 lines of CJK comments against the English-only rule. A per-crate ratchet now fails on any increase. Done: `mps-jni`, `mps-ffm`, `xtask`, `mps-bindgen-macro`, `mps-core` (source **and** `rigid_body.h`) are at **0**; `mps-formula` is at **11** and `mps-test` at **8**, both being `name_zh`/frame-name data that must stay Chinese; `mps-web` is at **3** (the language switcher's own labels). `mps-cosmos` source is the last crate still being translated.
+- [x] **Done**: no comment under `crates/` carries CJK any more - the guard holds every path at **0** and counts only text outside string literals. What survives is *data*, and it is bounded in its own column: `mps-formula`'s 11 `name_zh` display names, `mps-cosmos`'s 6 default body/domain names, `mps-test`'s 9 assertions and the Chinese "tests" label its docs guard matches, `mps-web`'s 2 switcher labels. The scan itself used to be fooled by *encoding damage*: `mps-gpu-abi` and `mps-wgpu` held 1054 characters that were a `U+2500`/`U+00D7`/em-dash destroyed by an ANSI round trip (`鈹€`, `脳`, `鈥?`), not Chinese prose; those are repaired and the tree is clean. History: 12,344 lines of CJK comments against the English-only rule. A per-crate ratchet now fails on any increase. Done: `mps-jni`, `mps-ffm`, `xtask`, `mps-bindgen-macro`, `mps-core` (source **and** `rigid_body.h`) are at **0**; `mps-formula` is at **11** and `mps-test` at **8**, both being `name_zh`/frame-name data that must stay Chinese; `mps-web` is at **3** (the language switcher's own labels). `mps-cosmos` source is the last crate still being translated.
 
 ## Open Issues
 
@@ -1410,16 +1410,63 @@ the implementation optional in the build.
       `mps-core --no-default-features`, the `mps-jni` host build without default
       features, and an `nm -D` check that all fifteen entries plus
       `abi_supports_arena` are still exported.
-- [ ] e007 open, deliberately: a loadable library still cannot *execute* the
-      arena publisher for a world that lives inside `mps-core`. The publisher
-      reads and writes `RigidBodySet`, `ColliderSet`, `ImpulseJointSet`,
-      `IntegrationParameters` and the force report - all private fields of
-      `PhysicsWorld` behind one opaque handle - so a `mps-arena.dll` that owned
-      the publisher would have to be handed every one of those fields, plus a way
-      to call back into the step, across a vtable. Handing the fields across is a
-      redesign of who owns the world, not a packaging change, and that is why
-      this round stops at "the code can be removed" instead of "the code can be
-      shipped separately".
+- [x] e007 the library **executes** the publisher. Contract v2
+      (`mps_mode_abi::publish`) makes publication record-driven: the host fills a
+      stream of `MpsBodySlotV1` records through the `MpsPublisherHostV1` vtable
+      (`frame_begin` / `frame_end` / `body_count` / `body_slot`), and `mps-arena`
+      exports one entry, `mps_arena_publish_frame_v1(arena, arena_bytes, &config,
+      &host, ctx)`, which runs a whole frame: it addresses the slots from
+      `MpsPublisherConfigV1` (`header_bytes`, `body_slot_stride`, `flags_offset`,
+      `frame_generation_offset`, `body_count_offset`), builds the payload words in
+      the slot's own order, publishes each slot through the shared `publish_slot`
+      (seqlock window, computed changed bit), writes the count and reclaims
+      `[active .. previous)` the way `finish_body_flush` does, and moves the frame
+      counter. The library never sees `PhysicsWorld`; the provider that fills the
+      records lives in `mps-core::rapier::shared_arena::payload` and is the only
+      place a `RigidBodySet` is turned into records. The record's opaque 160-byte
+      tail fills the slot's *unmodelled* region on **both** sides of the flags
+      word, which is how the rigid-body flavour carries its orientation (32 bytes)
+      and why the bytes come out identical to the in-tree writer's.
+      Proof rather than claim: `mps-test/src/rapier/shared_arena.rs` publishes the
+      same world twice - `flush_all_bodies` in-tree and
+      `publish_body_slots_through_library` - and asserts the whole body-slot region
+      is byte-identical (and `f64::to_bits` per pose word) over three frames, the
+      last of which shrinks the body set so the reclaim tail is compared; a second
+      test asserts the changed bit agrees on both paths for a moving and a
+      quiescent body. The feature `arena-library-publisher` (off by default)
+      switches `world_step`'s publication call site to the library; the default
+      build publishes exactly the bytes it published before.
+- [ ] e007b **not** in the contract yet, and therefore still host-side: the
+      collider records, the joint records, the body cold records, the body handle
+      map, the event ring, the force-report regions and the integration
+      parameters. A stripped host still publishes those itself (it still owns
+      `ColliderSet` / `ImpulseJointSet`), so "the library executes the publisher"
+      is true for the hot body slots and the body count only - **not** full
+      parity. Consequence in the delegate build: `PUBLICATION_WINDOWS_PER_STEP` is
+      2 (the library's window for the hot slots, then the host's for the rest)
+      where the default build has 1, so a host reader that wants both kinds of
+      region must read them across the two windows.
+- [ ] e007c the entry addresses **one contiguous mapping**. A segmented arena is
+      refused with `PUBLISH_SPLIT_LAYOUT` before the call, and the delegate build
+      falls back to the in-tree writer for it. A later contract would carry the
+      segment table.
+- [ ] e007d the contract is the rigid-body slot's **prefix**: seqlock generation
+      at 0, position and both velocities at 8..80, kind/sleep at 80..88,
+      `user_data` at 88..96. The cosmos record is also 256 bytes with its flags
+      word at 152, but it keeps a handle at `0..8` and orders its fields
+      differently, so it is not published through this driver; the straddling tail
+      rule is tested against that geometry, and a cosmos record order would need
+      its own rule (or its own prefix description) in a later revision.
+- [ ] e007e the configuration does not carry the arena magic or layout version,
+      so the entry writes into the buffer the host names. Every write is bounded
+      by `arena_bytes` and by the header's own `max_bodies` word (both checked
+      before the first store), but the identity of the buffer is the host's
+      assertion - a candidate additive field for the next revision.
+- [ ] e007f `crates/mps-web/src/metrics.rs` was **not** regenerated: `dump-metrics`
+      is outside this change's write scope. The published `TEST_COUNT` (2334) is
+      behind the source count (2360), so `guards::verify_metrics_sync` fails until
+      it is re-run; 21 of the 26 new tests are this round's (12 in
+      `arena/publish`, 7 in `mode_abi/publish`, 2 in `rapier/shared_arena`).
 
 ## One Java declaration list (2026-12-09)
 
@@ -1492,10 +1539,21 @@ in the code rather than in a commit message.
       seam residual is 2.2e-11), Jupiter's 1-bar datum behaviour above and below,
       the clamp/extrapolate policy, and the Mars-vs-Earth drag ratio in a real
       world plus the unset world's bit-identical density.
-- [ ] g005 no tabulated tail for any of the three: no published density table could
-      be transcribed and traced, so each model continues the top scale height above
-      its ceiling instead (documented extrapolation). Adding a real table (Mars-GRAM,
-      a HASI profile, a GRC 1-bar profile) is a separate round with its own source.
+- [ ] g005 no tabulated tail for any of the three, so each model continues the top
+      scale height above its ceiling instead (documented extrapolation). The
+      **mechanism is now in place** and only the data is still missing:
+      `PlanetAtmosphere::tail` is a `&'static [TailPoint]` plus
+      `tail_handover_altitude_m`, log-linearly interpolated above its first point
+      (last segment's log slope continued above the top, analytic layers still
+      governing below); the US76 upper table and a planet tail share the one
+      interpolation; `tail: &[]` is a first-class state that stays bit-for-bit the
+      old fit (a test sweeps `f64::to_bits`); and `AtmosphereModel::tail_is_present()`
+      / `source()` report which row is table-backed. Filling a row is therefore a
+      **data-only change** - the acceptable sources are a Mars-GRAM (or Mars
+      standard-atmosphere) table, the HASI entry profile for Titan, and a
+      1-bar-referenced Jupiter/GRC profile, each cited line by line. Titan above
+      200 km stays wrong by orders of magnitude and must not be used for orbital
+      drag until its table lands.
 - [x] g006 **landed**: the model waits on the perturbation context both engine paths carry, so the additive `cosmos_world_set_atmosphere_model` reaches the injection path and the explicit integrator alike; unset means "infer from the central body" and is bit-identical, which a test pins. Was: a **world-level** planet override (`set_atmosphere_model` + a field on
       `CosmosWorld` + an additive `cosmos_world_set_atmosphere_model`) needs a
       new field on `AccelContext` or `PerturbationConfig`. Both are constructed
@@ -1610,6 +1668,3 @@ per-slot seqlock and no way to tell a re-render from a re-read.
 - [ ] i007 no cold region was added: the cosmos body record already carries pose, velocity, angular
       velocity, body type, sleeping, user data, the sector and domain blocks, and nothing in the
       per-frame path needs a field it lacks. Revisit only if a field is actually starved.
-- [ ] g008 the three planetary models still have no tabulated tail (g005) and nothing here
-      changes that: above each ceiling the top scale height is continued, so Titan between 200
-      and 1000 km is still far too thin to serve as an orbital drag model.

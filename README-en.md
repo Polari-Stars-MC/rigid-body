@@ -53,8 +53,8 @@ The numbers come from `cargo run -p xtask -- dump-metrics` (output: `crates/mps-
 | Metric | Value |
 | --- | --- |
 | Workspace crates | 19 |
-| Tests (`mps-test`, mirroring every crate) | 2334 |
-| `mps-formula` submodules (disciplines + scientists) / public functions | 147 / 947 |
+| Tests (`mps-test`, mirroring every crate) | 2360 |
+| `mps-formula` submodules (disciplines + scientists) / public functions | 147 / 952 |
 | `mps-core` C exports (`pub extern "C"`) | 1120 |
 | `mps-cosmos` C exports (`cosmos_*`) | 141 |
 | `mps-formula` C exports | 163 |
@@ -299,6 +299,7 @@ This is measured, not asserted (this repository, Windows, release + `strip` + th
 | `mps` + `mps-arena` | **Arena mode**: map one buffer per world and read whole frames out of it |
 | `mps` (`--no-default-features`) + `mps-arena` | **Still classic FFI read-back only**: the library is there but the host was not built with the arena, so it refuses with `ERR_UNSUPPORTED` instead of pretending |
 | `mps` + `mps-unsafe` | **Unsafe mode**: the same arena through `sun.misc.Unsafe` (no `java.lang.foreign`) |
+**Who actually writes the slots.** The library is not only a descriptor and a refusal any more: `mps-arena` exports `mps_arena_publish_frame_v1`, which publishes a whole frame - the seqlock window per slot, the changed bit, the body count and the frame generation - from a stream of plain records the host hands it through a callback table. The library never sees a `PhysicsWorld`; the host keeps ownership of the world and only converts its rigid bodies into those records. That is what makes "strip the publisher out of the host and put it in the library" a packaging choice rather than a rewrite. Two things bound the claim: the contract covers the **hot body slots and the body count**, not the collider, joint, cold-record, event-ring, force-report or handle-map regions, which the host still publishes itself; and a delegated step opens two publication windows instead of one (`PUBLICATION_WINDOWS_PER_STEP`), so a reader that wants both regions has to read across both. The two paths are pinned to produce byte-identical body slots by a test, which is what makes the delegation a fact rather than a claim.
 | `mps` + both | Both modes; they are additive, not alternatives |
 
 A stripped build must give a **clear refusal**, not a fake success. Inside a host library without the arena:

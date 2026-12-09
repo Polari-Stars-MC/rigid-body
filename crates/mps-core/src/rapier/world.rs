@@ -1204,11 +1204,42 @@ pub extern "C" fn world_step(world: *mut WorldHandle, delta_seconds: f64) {
                     // reads can tell a whole frame from a mixture of two. The
                     // per-slot seqlocks inside each flush stay exactly as they
                     // are; this is the cross-slot contract on top of them.
-                    arena.begin_frame();
-                    arena.flush_all_bodies(bodies);
-                    arena.flush_all_colliders(colliders);
-                    arena.flush_all_joints(joints);
-                    arena.end_frame();
+                    #[cfg(not(feature = "arena-library-publisher"))]
+                    {
+                        arena.begin_frame();
+                        arena.flush_all_bodies(bodies);
+                        arena.flush_all_colliders(colliders);
+                        arena.flush_all_joints(joints);
+                        arena.end_frame();
+                    }
+                    // The delegate build: `mps-arena`'s record-driven publisher
+                    // writes the hot body slots (with the body count and its own
+                    // frame window) from the records this host fills, so the
+                    // publisher no longer has to be in the host binary. The
+                    // regions the contract does not carry yet — the body handle
+                    // map, the body cold records, the collider and the joint
+                    // records — stay here, in a second window opened right after
+                    // the library closed its own. A host reader that wants both
+                    // kinds of region must read them across the two windows; the
+                    // default build above keeps one window for everything.
+                    #[cfg(feature = "arena-library-publisher")]
+                    {
+                        let status = arena.publish_body_slots_through_library(bodies);
+                        if status != mps_mode_abi::publish::PUBLISH_OK {
+                            // A segmented arena cannot be addressed by the v1
+                            // contract, and a refused frame must not leave the
+                            // slots from the previous step behind: the in-tree
+                            // writer is still compiled in, so it takes over.
+                            arena.begin_frame();
+                            arena.flush_hot_body_slots(bodies);
+                            arena.end_frame();
+                        }
+                        arena.begin_frame();
+                        arena.flush_all_body_side_records(bodies);
+                        arena.flush_all_colliders(colliders);
+                        arena.flush_all_joints(joints);
+                        arena.end_frame();
+                    }
                 },
             ));
         }
