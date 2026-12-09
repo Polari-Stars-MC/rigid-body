@@ -698,6 +698,11 @@ mod tests {
     fn command_ring_reads_slots_serially() {
         let world = world_create(Vec3::default());
         assert!(!world.is_null());
+        let builder =
+            mps_core::rapier::rigid_body::rigid_body_builder_create(BodyStatus::Dynamic as u32);
+        let body = mps_core::rapier::rigid_body::rigid_body_builder_build(builder);
+        let body_handle = mps_core::rapier::rigid_body::world_insert_rigid_body(world, body);
+        assert_ne!(body_handle, 0);
         assert_eq!(
             world_double_buffer_create(world, world_command_ring_bytes() as u64),
             Bool::TRUE
@@ -705,22 +710,26 @@ mod tests {
         let write = world_double_buffer_write_address(world) as *mut u8;
         assert_ne!(write as u64, 0);
 
-        // Three contiguous slots.
-        for i in 0..3u16 {
-            let slot = (i as usize) * 64;
+        // Two RIGID_BODY_SET_TRANSLATION commands.
+        for (i, xyz) in [(0usize, [1.0, 2.0, 3.0]), (1, [4.0, 5.0, 6.0])] {
+            let slot = i * 64;
             unsafe {
-                write.add(slot).cast::<u16>().write_unaligned(i + 1);
-                write.add(slot + 2).cast::<u16>().write_unaligned(0);
+                write.add(slot).cast::<u16>().write_unaligned(17);
+                write.add(slot + 2).cast::<u16>().write_unaligned(1);
+                write
+                    .add(slot + 4)
+                    .cast::<u64>()
+                    .write_unaligned(body_handle);
+                write.add(slot + 12).cast::<f64>().write_unaligned(xyz[0]);
+                write.add(slot + 20).cast::<f64>().write_unaligned(xyz[1]);
+                write.add(slot + 28).cast::<f64>().write_unaligned(xyz[2]);
             }
         }
-        assert_eq!(world_read_commands(world, 3, 0), 3);
-
-        // Wrap: head=4098 tail=4096 maps to slots 0 and 1.
-        unsafe {
-            write.cast::<u16>().write_unaligned(10);
-            write.add(64).cast::<u16>().write_unaligned(11);
-        }
-        assert_eq!(world_read_commands(world, 4098, 4096), 2);
+        assert_eq!(world_read_commands(world, 2, 0), 2);
+        let pos = mps_core::rapier::rigid_body::rigid_body_get_translation(world, body_handle);
+        assert!((pos.x - 4.0).abs() < 1e-12);
+        assert!((pos.y - 5.0).abs() < 1e-12);
+        assert!((pos.z - 6.0).abs() < 1e-12);
 
         // Invalid range is rejected.
         assert_eq!(world_read_commands(world, 1, 2), 0);

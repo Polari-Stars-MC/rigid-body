@@ -2801,6 +2801,313 @@ pub extern "C" fn world_command_ring_bytes() -> u32 {
     ffi_guard(0, || MPS_COMMAND_RING_BYTES)
 }
 
+const CMD_BODY_SET_STATUS: u16 = 14;
+const CMD_BODY_SET_POSE: u16 = 15;
+const CMD_BODY_SET_NEXT_KINEMATIC_POSITION: u16 = 16;
+const CMD_BODY_SET_TRANSLATION: u16 = 17;
+const CMD_BODY_SET_ROTATION: u16 = 18;
+const CMD_BODY_SET_LINVEL: u16 = 19;
+const CMD_BODY_SET_ANGVEL: u16 = 20;
+const CMD_BODY_ADD_FORCE: u16 = 21;
+const CMD_BODY_ADD_FORCE_AT_POINT: u16 = 22;
+const CMD_BODY_RESET_FORCE: u16 = 23;
+const CMD_BODY_ADD_TORQUE: u16 = 24;
+const CMD_BODY_RESET_TORQUE: u16 = 25;
+const CMD_BODY_APPLY_IMPULSE: u16 = 26;
+const CMD_BODY_APPLY_TORQUE_IMPULSE: u16 = 27;
+const CMD_BODY_SET_ENABLE_CCD: u16 = 28;
+const CMD_BODY_SET_SLEEP: u16 = 29;
+const CMD_BODY_SET_WAKE_UP: u16 = 30;
+const CMD_COLLIDER_SET_TRANSLATION: u16 = 31;
+const CMD_COLLIDER_SET_ROTATION: u16 = 32;
+const CMD_COLLIDER_SET_POSE: u16 = 33;
+const CMD_COLLIDER_SET_SENSOR: u16 = 34;
+const CMD_COLLIDER_SET_FRICTION: u16 = 35;
+const CMD_COLLIDER_SET_FRICTION_COMBINE_RULE: u16 = 36;
+const CMD_COLLIDER_SET_RESTITUTION: u16 = 37;
+const CMD_COLLIDER_SET_RESTITUTION_COMBINE_RULE: u16 = 38;
+const CMD_COLLIDER_SET_COLLISION_GROUPS: u16 = 39;
+const CMD_COLLIDER_SET_SOLVER_GROUPS: u16 = 40;
+const CMD_COLLIDER_SET_ACTIVE_EVENTS: u16 = 41;
+const CMD_COLLIDER_SET_ACTIVE_HOOKS: u16 = 42;
+const CMD_COLLIDER_SET_CONTACT_FORCE_EVENT_THRESHOLD: u16 = 43;
+
+#[inline]
+unsafe fn cmd_u8(base: *const u8, off: usize) -> u8 {
+    unsafe { base.add(off).read_unaligned() }
+}
+#[inline]
+unsafe fn cmd_u32(base: *const u8, off: usize) -> u32 {
+    unsafe { base.add(off).cast::<u32>().read_unaligned() }
+}
+#[inline]
+unsafe fn cmd_u64(base: *const u8, off: usize) -> u64 {
+    unsafe { base.add(off).cast::<u64>().read_unaligned() }
+}
+#[inline]
+unsafe fn cmd_f64(base: *const u8, off: usize) -> f64 {
+    unsafe { base.add(off).cast::<f64>().read_unaligned() }
+}
+#[inline]
+unsafe fn cmd_vec3(base: *const u8, off: usize) -> Vec3 {
+    Vec3 {
+        x: unsafe { cmd_f64(base, off) },
+        y: unsafe { cmd_f64(base, off + 8) },
+        z: unsafe { cmd_f64(base, off + 16) },
+    }
+}
+#[inline]
+unsafe fn cmd_quat(base: *const u8, off: usize) -> Quat {
+    Quat {
+        i: unsafe { cmd_f64(base, off) },
+        j: unsafe { cmd_f64(base, off + 8) },
+        k: unsafe { cmd_f64(base, off + 16) },
+        w: unsafe { cmd_f64(base, off + 24) },
+    }
+}
+#[inline]
+fn cmd_bool(value: bool) -> Bool {
+    if value { Bool::TRUE } else { Bool::FALSE }
+}
+
+/// Apply one serial command slot. `payload` points at slot + 4 (60 bytes).
+unsafe fn apply_command(
+    world: *mut WorldHandle,
+    kind: u16,
+    flags: u16,
+    payload: *const u8,
+) -> bool {
+    let wake = cmd_bool(flags & 1 != 0);
+    let handle = unsafe { cmd_u64(payload, 0) };
+    match kind {
+        CMD_BODY_SET_STATUS => unsafe {
+            crate::rapier::rigid_body::rigid_body_set_status(
+                world,
+                handle,
+                cmd_u32(payload, 8),
+                wake,
+            )
+            .0 != 0
+        },
+        CMD_BODY_SET_POSE => unsafe {
+            let pos = cmd_vec3(payload, 8);
+            let x = cmd_f64(payload, 32);
+            let y = cmd_f64(payload, 40);
+            let z = cmd_f64(payload, 48);
+            let w2 = 1.0 - x * x - y * y - z * z;
+            let mut w = w2.max(0.0).sqrt();
+            if flags & 2 != 0 {
+                w = -w;
+            }
+            let q = Quat {
+                i: x,
+                j: y,
+                k: z,
+                w,
+            };
+            crate::rapier::rigid_body::rigid_body_set_pose(world, handle, pos, q, wake).0 != 0
+        },
+        CMD_BODY_SET_NEXT_KINEMATIC_POSITION => unsafe {
+            crate::rapier::rigid_body::rigid_body_set_next_kinematic_position(
+                world,
+                handle,
+                cmd_vec3(payload, 8),
+            )
+            .0 != 0
+        },
+        CMD_BODY_SET_TRANSLATION => unsafe {
+            crate::rapier::rigid_body::rigid_body_set_translation(
+                world,
+                handle,
+                cmd_vec3(payload, 8),
+                wake,
+            )
+            .0 != 0
+        },
+        CMD_BODY_SET_ROTATION => unsafe {
+            crate::rapier::rigid_body::rigid_body_set_rotation(
+                world,
+                handle,
+                cmd_quat(payload, 8),
+                wake,
+            )
+            .0 != 0
+        },
+        CMD_BODY_SET_LINVEL => unsafe {
+            crate::rapier::rigid_body::rigid_body_set_linvel(
+                world,
+                handle,
+                cmd_vec3(payload, 8),
+                wake,
+            )
+            .0 != 0
+        },
+        CMD_BODY_SET_ANGVEL => unsafe {
+            crate::rapier::rigid_body::rigid_body_set_angvel(
+                world,
+                handle,
+                cmd_vec3(payload, 8),
+                wake,
+            )
+            .0 != 0
+        },
+        CMD_BODY_ADD_FORCE => unsafe {
+            crate::rapier::rigid_body::rigid_body_add_force(
+                world,
+                handle,
+                cmd_vec3(payload, 8),
+                wake,
+            )
+            .0 != 0
+        },
+        CMD_BODY_ADD_FORCE_AT_POINT => unsafe {
+            crate::rapier::rigid_body::rigid_body_add_force_at_point(
+                world,
+                handle,
+                cmd_vec3(payload, 8),
+                cmd_vec3(payload, 32),
+                wake,
+            )
+            .0 != 0
+        },
+        CMD_BODY_RESET_FORCE => unsafe {
+            crate::rapier::rigid_body::rigid_body_reset_force(world, handle, wake).0 != 0
+        },
+        CMD_BODY_ADD_TORQUE => unsafe {
+            crate::rapier::rigid_body::rigid_body_add_torque(
+                world,
+                handle,
+                cmd_vec3(payload, 8),
+                wake,
+            )
+            .0 != 0
+        },
+        CMD_BODY_RESET_TORQUE => unsafe {
+            crate::rapier::rigid_body::rigid_body_reset_torque(world, handle, wake).0 != 0
+        },
+        CMD_BODY_APPLY_IMPULSE => unsafe {
+            crate::rapier::rigid_body::rigid_body_apply_impulse(
+                world,
+                handle,
+                cmd_vec3(payload, 8),
+                wake,
+            )
+            .0 != 0
+        },
+        CMD_BODY_APPLY_TORQUE_IMPULSE => unsafe {
+            crate::rapier::rigid_body::rigid_body_apply_torque_impulse(
+                world,
+                handle,
+                cmd_vec3(payload, 8),
+                wake,
+            )
+            .0 != 0
+        },
+        CMD_BODY_SET_ENABLE_CCD => unsafe {
+            crate::rapier::rigid_body::rigid_body_enable_ccd(
+                world,
+                handle,
+                cmd_bool(cmd_u32(payload, 8) != 0),
+            )
+            .0 != 0
+        },
+        CMD_BODY_SET_SLEEP => unsafe {
+            crate::rapier::rigid_body::rigid_body_sleep(world, handle).0 != 0
+        },
+        CMD_BODY_SET_WAKE_UP => unsafe {
+            crate::rapier::rigid_body::rigid_body_wake_up(
+                world,
+                handle,
+                cmd_bool(cmd_u32(payload, 8) != 0),
+            )
+            .0 != 0
+        },
+        CMD_COLLIDER_SET_TRANSLATION => unsafe {
+            crate::rapier::collider::collider_set_translation(world, handle, cmd_vec3(payload, 8)).0
+                != 0
+        },
+        CMD_COLLIDER_SET_ROTATION => unsafe {
+            crate::rapier::collider::collider_set_rotation(world, handle, cmd_quat(payload, 8)).0
+                != 0
+        },
+        CMD_COLLIDER_SET_POSE => unsafe {
+            let pos = cmd_vec3(payload, 8);
+            let x = cmd_f64(payload, 32);
+            let y = cmd_f64(payload, 40);
+            let z = cmd_f64(payload, 48);
+            let w2 = 1.0 - x * x - y * y - z * z;
+            let mut w = w2.max(0.0).sqrt();
+            if flags & 2 != 0 {
+                w = -w;
+            }
+            crate::rapier::collider::collider_set_pose(
+                world,
+                handle,
+                pos,
+                Quat {
+                    i: x,
+                    j: y,
+                    k: z,
+                    w,
+                },
+            )
+            .0 != 0
+        },
+        CMD_COLLIDER_SET_SENSOR => unsafe {
+            crate::rapier::collider::collider_set_sensor(
+                world,
+                handle,
+                cmd_bool(cmd_u32(payload, 8) != 0),
+            )
+            .0 != 0
+        },
+        CMD_COLLIDER_SET_FRICTION => unsafe {
+            crate::rapier::collider::collider_set_friction(world, handle, cmd_f64(payload, 8)).0
+                != 0
+        },
+        CMD_COLLIDER_SET_FRICTION_COMBINE_RULE => unsafe {
+            crate::rapier::collider::collider_set_friction_combine_rule(
+                world,
+                handle,
+                cmd_u32(payload, 8),
+            )
+            .0 != 0
+        },
+        CMD_COLLIDER_SET_RESTITUTION => unsafe {
+            crate::rapier::collider::collider_set_restitution(world, handle, cmd_f64(payload, 8)).0
+                != 0
+        },
+        CMD_COLLIDER_SET_RESTITUTION_COMBINE_RULE => unsafe {
+            crate::rapier::collider::collider_set_restitution_combine_rule(
+                world,
+                handle,
+                cmd_u32(payload, 8),
+            )
+            .0 != 0
+        },
+        CMD_COLLIDER_SET_ACTIVE_EVENTS => unsafe {
+            crate::rapier::collider::collider_set_active_events(world, handle, cmd_u32(payload, 8))
+                .0
+                != 0
+        },
+        CMD_COLLIDER_SET_ACTIVE_HOOKS => unsafe {
+            crate::rapier::collider::collider_set_active_hooks(world, handle, cmd_u32(payload, 8)).0
+                != 0
+        },
+        CMD_COLLIDER_SET_CONTACT_FORCE_EVENT_THRESHOLD => unsafe {
+            crate::rapier::collider::collider_set_contact_force_event_threshold(
+                world,
+                handle,
+                cmd_f64(payload, 8),
+            )
+            .0 != 0
+        },
+        _ => {
+            set_error(ERR_UNSUPPORTED, "unsupported command type");
+            false
+        }
+    }
+}
 /// Read `[tail, head)` command slots serially.
 ///
 /// The Java producer owns `head`/`tail`. This function only reads and parses
@@ -2831,14 +3138,19 @@ pub extern "C" fn world_read_commands(world: *mut WorldHandle, head: u64, tail: 
         }
         let count = (head - tail) as usize;
         let base = buffer.write_address() as *const u8;
+        let world_ptr = world as *mut WorldHandle;
+        let mut applied = 0u32;
         for i in 0..count {
             let slot = ((tail as usize + i) % COMMAND_CAPACITY) * COMMAND_SLOT_BYTES;
-            // Touch the command type/flags so a partially-written slot is at
-            // least visible in debug builds; dispatch is added separately.
-            let _kind = unsafe { base.add(slot).cast::<u16>().read_unaligned() };
-            let _flags = unsafe { base.add(slot + 2).cast::<u16>().read_unaligned() };
+            let kind = unsafe { base.add(slot).cast::<u16>().read_unaligned() };
+            let flags = unsafe { base.add(slot + 2).cast::<u16>().read_unaligned() };
+            if unsafe { apply_command(world_ptr, kind, flags, base.add(slot + 4)) } {
+                applied += 1;
+            } else {
+                return applied;
+            }
         }
         clear_error();
-        count as u32
+        applied
     })
 }
