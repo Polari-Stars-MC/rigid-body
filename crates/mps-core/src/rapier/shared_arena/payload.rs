@@ -18,10 +18,16 @@ use std::ffi::c_void;
 
 use std::sync::Arc;
 
-use mps_arena::header::{FORCE_REPORT_SLOTS, OFF_BODY_COUNT};
+use mps_arena::header::{
+    BODY_SLOT_FLAGS_OFFSET, COLLIDER_SLOT_FLAGS_OFFSET, FORCE_REPORT_SLOTS, JOINT_FLAG_ENABLED,
+    JOINT_FLAG_VALID, OFF_BODY_COUNT, OFF_COLLIDER_COUNT, OFF_COLLIDER_SLOT_STRIDE,
+    OFF_COLLIDER_SLOTS, OFF_FRAME_GENERATION, OFF_JOINT_COUNT, OFF_JOINT_FLAGS, OFF_JOINT_RESERVED,
+    OFF_JOINT_SLOT_STRIDE, OFF_JOINT_SLOTS,
+};
 use mps_arena::{Command, CommandType, QUAT_NORM_TOLERANCE};
 use mps_mode_abi::publish::{
-    FLAVOUR_RIGID_BODIES, MpsBodySlotV1, MpsPublisherConfigV1, MpsPublisherHostV1,
+    COLLIDER_TAIL_OFFSET, FLAVOUR_RIGID_BODIES, JOINT_TAIL_OFFSET, MpsBodySlotV1,
+    MpsColliderSlotV1, MpsJointSlotV1, MpsPublisherConfigV1, MpsPublisherHostV1,
     PUBLISH_SPLIT_LAYOUT, PUBLISHER_ABI_VERSION,
 };
 
@@ -229,21 +235,24 @@ impl SharedPhysicsArena {
             if index >= self.max_colliders() {
                 break;
             }
-            let pos = collider.translation();
-            let parent = collider.parent().map_or(u32::MAX, |h| h.into_raw_parts().0);
+            // One field table for both publication paths: this loop and the record
+            // the library publishes both read the collider through
+            // [`collider_fields`], so a field added to the record is added here too
+            // instead of drifting.
+            let fields = collider_fields(collider);
             self.flush_collider(
                 index,
-                parent,
-                pos.x,
-                pos.y,
-                pos.z,
-                collider.friction(),
-                collider.restitution(),
-                collider.density(),
-                if collider.is_sensor() { 1 } else { 0 },
-                collider.active_events().bits(),
-                collider.collision_groups().memberships.bits(),
-                collider.collision_groups().filter.bits(),
+                fields.parent_body_index,
+                fields.position[0],
+                fields.position[1],
+                fields.position[2],
+                fields.friction,
+                fields.restitution,
+                fields.density,
+                fields.sensor,
+                fields.active_events,
+                fields.memberships,
+                fields.filter,
             );
             index += 1;
         }
@@ -323,25 +332,21 @@ impl SharedPhysicsArena {
             if index >= self.max_joints() {
                 break;
             }
-            let data = &joint.data;
-            let frame1 = data.local_frame1.translation;
-            let frame2 = data.local_frame2.translation;
+            // One field table for both publication paths, exactly like the collider
+            // flush above: this loop and the library's record both read the joint
+            // through [`joint_fields`].
+            let fields = joint_fields(handle, joint);
             self.flush_joint(
                 index,
-                pack_impulse_joint_handle(handle),
-                joint_kind_tag(data),
-                if matches!(data.enabled, rapier3d::prelude::JointEnabled::Enabled) {
-                    mps_arena::header::JOINT_FLAG_ENABLED
-                } else {
-                    0
-                },
-                pack_rigid_body_handle(joint.body1()),
-                pack_rigid_body_handle(joint.body2()),
-                [frame1.x, frame1.y, frame1.z],
-                [frame2.x, frame2.y, frame2.z],
-                // Linear-axis components only; see the doc comment above.
-                [joint.impulses[0], joint.impulses[1], joint.impulses[2]],
-                joint_dof_count(data),
+                fields.handle,
+                fields.kind,
+                fields.flags,
+                fields.body1,
+                fields.body2,
+                fields.anchor1,
+                fields.anchor2,
+                fields.impulse,
+                fields.dof_count,
             );
             index += 1;
         }
@@ -458,6 +463,190 @@ impl SharedPhysicsArena {
         // hid dropped events.
         self.sync_event_count();
     }
+}
+
+// ---------------------------------------------------------------------------
+// Collider and joint field tables: one reading per record, two writers
+// ---------------------------------------------------------------------------
+//
+// The in-tree flush loops and the record-driven publisher both publish the
+// collider and joint regions, and they must publish the *same* bytes. The way to
+// keep two writers honest is not to write the field table twice: each record is
+// read once here, and the two paths differ only in how the same numbers reach the
+// slot — `Arena::flush_collider` / `Arena::flush_joint` for the in-tree path, the
+// record's opaque tail for the library path. `mps-test`'s byte-identity tests pin
+// the two, so a field added in one place fails the build or the test instead of
+// drifting.
+
+/// Bytes of the collider slot's payload: everything the host owns, from the byte
+/// behind the seqlock generation up to the flags word.
+const COLLIDER_TAIL_BYTES: usize = COLLIDER_SLOT_FLAGS_OFFSET - COLLIDER_TAIL_OFFSET;
+
+/// Bytes of the joint record's payload: the shared prefix in front of the flags
+/// word, then everything behind it up to the reserved tail, which the shared writer
+/// publishes as zero.
+const JOINT_TAIL_BYTES: usize =
+    (OFF_JOINT_FLAGS - JOINT_TAIL_OFFSET) + (OFF_JOINT_RESERVED - OFF_JOINT_FLAGS - 4);
+
+/// Tail byte index of the first joint word behind the flags word.
+const JOINT_TAIL_AFTER_FLAGS: usize = OFF_JOINT_FLAGS - JOINT_TAIL_OFFSET;
+
+/// The collider fields both publication paths read off one collider.
+struct ColliderFields {
+    parent_body_index: u32,
+    position: [f64; 3],
+    friction: f64,
+    restitution: f64,
+    density: f64,
+    sensor: u32,
+    active_events: u32,
+    memberships: u32,
+    filter: u32,
+}
+
+impl ColliderFields {
+    /// The collider slot's payload bytes, in slot order.
+    ///
+    /// Tail byte `n` is slot byte `n + COLLIDER_TAIL_OFFSET`, and the offsets below
+    /// are the collider-slot table's (`mps_arena::header`): parent index at 0, its
+    /// reserved word at 4 (published as zero), the pose at 8, the three material
+    /// words at 32/40/48, and the four collider words at 56..72.
+    fn tail(&self) -> [u8; COLLIDER_TAIL_BYTES] {
+        let mut tail = [0u8; COLLIDER_TAIL_BYTES];
+        put_u32(&mut tail, 0, self.parent_body_index);
+        // 4..8 stays zero: the collider slot's reserved word.
+        put_f64(&mut tail, 8, self.position[0]);
+        put_f64(&mut tail, 16, self.position[1]);
+        put_f64(&mut tail, 24, self.position[2]);
+        put_f64(&mut tail, 32, self.friction);
+        put_f64(&mut tail, 40, self.restitution);
+        put_f64(&mut tail, 48, self.density);
+        put_u32(&mut tail, 56, self.sensor);
+        put_u32(&mut tail, 60, self.active_events);
+        put_u32(&mut tail, 64, self.memberships);
+        put_u32(&mut tail, 68, self.filter);
+        tail
+    }
+}
+
+/// The joint fields both publication paths read off one joint.
+struct JointFields {
+    handle: u64,
+    kind: u32,
+    /// The payload's own flags word, including the "this record holds a published
+    /// joint" bit the shared writer publishes. Both paths publish this same word:
+    /// `Arena::flush_joint` ORs the bit in again (idempotently) and the record hands
+    /// it over unchanged, so the two agree without either path reconstructing it.
+    flags: u32,
+    body1: u64,
+    body2: u64,
+    anchor1: [f64; 3],
+    anchor2: [f64; 3],
+    impulse: [f64; 3],
+    dof_count: u32,
+}
+
+impl JointFields {
+    /// The joint record's payload bytes, in record order.
+    ///
+    /// Tail byte `n < JOINT_TAIL_AFTER_FLAGS` is slot byte `n + JOINT_TAIL_OFFSET`
+    /// (the shared prefix in front of the flags word); from there on, tail byte `n`
+    /// is slot byte `n + JOINT_TAIL_OFFSET + 4`, which is what "the tail fills the
+    /// region across the flags word" means. The offsets are the joint-record
+    /// table's: handle at 0, kind at 8, both bodies at 12/20, both anchors at
+    /// 28/52, the impulse at 76 and the degree count at 100.
+    fn tail(&self) -> [u8; JOINT_TAIL_BYTES] {
+        let mut tail = [0u8; JOINT_TAIL_BYTES];
+        put_u64(&mut tail, 0, self.handle);
+        put_u32(&mut tail, 8, self.kind);
+        put_u64(&mut tail, JOINT_TAIL_AFTER_FLAGS, self.body1);
+        put_u64(&mut tail, JOINT_TAIL_AFTER_FLAGS + 8, self.body2);
+        for (component, value) in self.anchor1.into_iter().enumerate() {
+            put_f64(
+                &mut tail,
+                JOINT_TAIL_AFTER_FLAGS + 16 + component * 8,
+                value,
+            );
+        }
+        for (component, value) in self.anchor2.into_iter().enumerate() {
+            put_f64(
+                &mut tail,
+                JOINT_TAIL_AFTER_FLAGS + 40 + component * 8,
+                value,
+            );
+        }
+        for (component, value) in self.impulse.into_iter().enumerate() {
+            put_f64(
+                &mut tail,
+                JOINT_TAIL_AFTER_FLAGS + 64 + component * 8,
+                value,
+            );
+        }
+        put_u32(&mut tail, JOINT_TAIL_AFTER_FLAGS + 88, self.dof_count);
+        tail
+    }
+}
+
+/// Read one collider into the field table both writers publish.
+fn collider_fields(collider: &rapier3d::prelude::Collider) -> ColliderFields {
+    let pos = collider.translation();
+    ColliderFields {
+        // A collider with no parent publishes `u32::MAX`, the "no parent" word the
+        // published collider-slot table names.
+        parent_body_index: collider.parent().map_or(u32::MAX, |h| h.into_raw_parts().0),
+        position: [pos.x, pos.y, pos.z],
+        friction: collider.friction(),
+        restitution: collider.restitution(),
+        density: collider.density(),
+        sensor: if collider.is_sensor() { 1 } else { 0 },
+        active_events: collider.active_events().bits(),
+        memberships: collider.collision_groups().memberships.bits(),
+        filter: collider.collision_groups().filter.bits(),
+    }
+}
+
+/// Read one joint into the field table both writers publish.
+fn joint_fields(
+    handle: rapier3d::prelude::ImpulseJointHandle,
+    joint: &rapier3d::prelude::ImpulseJoint,
+) -> JointFields {
+    let data = &joint.data;
+    let frame1 = data.local_frame1.translation;
+    let frame2 = data.local_frame2.translation;
+    let mut flags = if matches!(data.enabled, rapier3d::prelude::JointEnabled::Enabled) {
+        JOINT_FLAG_ENABLED
+    } else {
+        0
+    };
+    flags |= JOINT_FLAG_VALID;
+    JointFields {
+        handle: pack_impulse_joint_handle(handle),
+        kind: joint_kind_tag(data),
+        flags,
+        body1: pack_rigid_body_handle(joint.body1()),
+        body2: pack_rigid_body_handle(joint.body2()),
+        anchor1: [frame1.x, frame1.y, frame1.z],
+        anchor2: [frame2.x, frame2.y, frame2.z],
+        // Linear-axis components only; see `flush_all_joints`' doc comment.
+        impulse: [joint.impulses[0], joint.impulses[1], joint.impulses[2]],
+        dof_count: joint_dof_count(data),
+    }
+}
+
+/// Place one `u32` into a record tail, in the arena's native byte order.
+fn put_u32(tail: &mut [u8], at: usize, value: u32) {
+    tail[at..at + 4].copy_from_slice(&value.to_ne_bytes());
+}
+
+/// Place one `u64` into a record tail, in the arena's native byte order.
+fn put_u64(tail: &mut [u8], at: usize, value: u64) {
+    tail[at..at + 8].copy_from_slice(&value.to_ne_bytes());
+}
+
+/// Place one `f64` into a record tail as its bit pattern, like every other
+/// payload word in this arena.
+fn put_f64(tail: &mut [u8], at: usize, value: f64) {
+    tail[at..at + 8].copy_from_slice(&value.to_bits().to_ne_bytes());
 }
 
 // ---------------------------------------------------------------------------
@@ -650,20 +839,26 @@ fn unit_quat(value: [f64; 4]) -> Result<rapier3d::math::Rotation, Rejection> {
 }
 
 // ---------------------------------------------------------------------------
-// The record-driven publisher: the host half of contract v2
+// The record-driven publisher: the host half of contract v3
 // ---------------------------------------------------------------------------
 //
 // `mps-arena` exports `mps_arena_publish_frame_v1`, which runs a whole
-// publication frame from plain body records. This section is the only place that
-// *fills* those records: it reads a `RigidBodySet` and turns each body into the
-// record the contract documents, so the library never has to know what a rapier
-// body is. Everything else the library needs — slot addressing, the seqlock
-// window, the changed bit, the body count, the frame counter — stays there.
+// publication frame from plain records. This section is the only place that
+// *fills* those records: it reads a `RigidBodySet`, a `ColliderSet` and an
+// `ImpulseJointSet` and turns each record into the one the contract documents, so
+// the library never has to know what a rapier body, collider or joint is.
+// Everything else the library needs — slot addressing, the seqlock window, the
+// changed bit, the three counts, the frame counter — stays there.
 //
-// This path and `flush_hot_body_slots` must publish identical bytes, and the
-// `mps-test` mirror asserts it (`publish_parity` in
-// `rapier/shared_arena`'s tests). A field added to the body slot is therefore
-// added in both places, or the test fails instead of the two paths drifting.
+// Every record this section builds must publish the same bytes as the in-tree
+// writer, and the `mps-test` mirror asserts it for all three regions
+// (`the_library_publishes_the_same_*_bytes_as_the_in_tree_writer` in
+// `rapier/shared_arena`'s tests). A field added to a record is therefore added on
+// both paths, or the tests fail instead of the two drifting apart.
+//
+// The collider and joint records are *entirely* opaque to the library: this file
+// fills their tails from the field tables in this module ([`collider_fields`],
+// [`joint_fields`]), which are the same tables the in-tree flushes use.
 
 /// Bytes of the rigid-body flavour's tail: the orientation, four `f64` in
 /// `(x, y, z, w)` order.
@@ -725,42 +920,106 @@ fn fill_body_record(record: &mut MpsBodySlotV1, index: u32, body: &rapier3d::pre
     record.flags = 0;
 }
 
+/// Fill one publisher record from one collider.
+///
+/// The collider slot has no fixed prefix the library writes, so the whole payload
+/// is the tail: [`COLLIDER_TAIL_BYTES`] bytes, in the record order
+/// [`ColliderFields::tail`] states. The caller starts from
+/// [`MpsColliderSlotV1::ZEROED`], so a byte this function does not name publishes
+/// as zero — which is what the collider slot's reserved words are.
+fn fill_collider_record(
+    record: &mut MpsColliderSlotV1,
+    index: u32,
+    collider: &rapier3d::prelude::Collider,
+) {
+    let fields = collider_fields(collider);
+    record.index = index;
+    record.tail[..COLLIDER_TAIL_BYTES].copy_from_slice(&fields.tail());
+    record.tail_len = COLLIDER_TAIL_BYTES as u32;
+    // The collider slot's flags word carries only the changed bit, which the
+    // library computes.
+    record.flags = 0;
+}
+
+/// Fill one publisher record from one joint.
+///
+/// The joint record is opaque from its first payload byte, so the tail is the whole
+/// payload: [`JOINT_TAIL_BYTES`] bytes in the order [`JointFields::tail`] states.
+/// The flags word travels as the host's own, because the joint record's payload bits
+/// (enabled, published) live in it.
+fn fill_joint_record(
+    record: &mut MpsJointSlotV1,
+    index: u32,
+    handle: rapier3d::prelude::ImpulseJointHandle,
+    joint: &rapier3d::prelude::ImpulseJoint,
+) {
+    let fields = joint_fields(handle, joint);
+    record.index = index;
+    record.flags = fields.flags;
+    record.tail[..JOINT_TAIL_BYTES].copy_from_slice(&fields.tail());
+    record.tail_len = JOINT_TAIL_BYTES as u32;
+}
+
 /// The host state behind the publisher vtable's `context` pointer.
 ///
 /// The contract hands one opaque pointer back to every callback, and this is what
-/// the callbacks cast it to. It carries the body set and the arena-index order
-/// `RigidBodySet::iter()` yields, rebuilt by `frame_begin`: the library walks
-/// arena indices, while a rapier body set is addressed by handle, so the order is
+/// the callbacks cast it to. It carries the three sets and the arena-index orders
+/// their `iter()` yields, rebuilt by `frame_begin`: the library walks arena
+/// indices, while a rapier set is addressed by handle, so the orders are
 /// materialised once per frame instead of walked once per index.
 ///
-/// The set is a raw pointer so the callbacks can cast the opaque `context` back
-/// without inventing a lifetime it does not have; it is dereferenced only between
-/// `publish_body_slots_through_library`'s entry and return, which is the window
-/// the callback contract gives.
-struct BodyFrameProvider {
+/// The sets are raw pointers so the callbacks can cast the opaque `context` back
+/// without inventing a lifetime it does not have; they are dereferenced only
+/// between `publish_slots_through_library`'s entry and return, which is the window
+/// the callback contract gives. A null set means "this frame carries no record of
+/// that region": the configuration then declares no region for it, and the library
+/// runs no callback.
+struct FrameProvider {
     bodies: *const rapier3d::prelude::RigidBodySet,
-    handles: Vec<rapier3d::prelude::RigidBodyHandle>,
+    colliders: *const rapier3d::prelude::ColliderSet,
+    joints: *const rapier3d::prelude::ImpulseJointSet,
+    body_handles: Vec<rapier3d::prelude::RigidBodyHandle>,
+    collider_handles: Vec<rapier3d::prelude::ColliderHandle>,
+    joint_handles: Vec<rapier3d::prelude::ImpulseJointHandle>,
 }
 
-/// `frame_begin`: rebuild the arena-index order the walk needs.
+/// `frame_begin`: rebuild the arena-index orders the three walks need.
 extern "C" fn provider_frame_begin(context: *mut c_void) {
     ffi_guard((), || {
-        // SAFETY: the context pointer is the `BodyFrameProvider` the caller of
-        // `publish_body_slots_through_library` keeps alive for the frame, and the
+        // SAFETY: the context pointer is the `FrameProvider` the caller of
+        // `publish_slots_through_library` keeps alive for the frame, and the
         // library hands it back unchanged.
-        let Some(provider) = (unsafe { context.cast::<BodyFrameProvider>().as_mut() }) else {
+        let Some(provider) = (unsafe { context.cast::<FrameProvider>().as_mut() }) else {
             return;
         };
-        // SAFETY: the body set outlives the frame call.
+        // SAFETY: the three sets outlive the frame call.
         let bodies = unsafe { &*provider.bodies };
-        provider.handles.clear();
+        provider.body_handles.clear();
         provider
-            .handles
+            .body_handles
             .extend(bodies.iter().map(|(handle, _body)| handle));
+        // A region the caller did not hand over keeps an empty index, so no
+        // collider or joint walk can ever run against a set that is not there.
+        provider.collider_handles.clear();
+        if !provider.colliders.is_null() {
+            // SAFETY: the collider set outlives the frame call.
+            let colliders = unsafe { &*provider.colliders };
+            provider
+                .collider_handles
+                .extend(colliders.iter().map(|(handle, _collider)| handle));
+        }
+        provider.joint_handles.clear();
+        if !provider.joints.is_null() {
+            // SAFETY: the joint set outlives the frame call.
+            let joints = unsafe { &*provider.joints };
+            provider
+                .joint_handles
+                .extend(joints.iter().map(|(handle, _joint)| handle));
+        }
     })
 }
 
-/// `body_count`: how many records this frame carries.
+/// `body_count`: how many body records this frame carries.
 ///
 /// The contract reads a non-zero answer as a host error, which is what a panic
 /// behind [`ffi_guard`] answers with too.
@@ -770,10 +1029,10 @@ extern "C" fn provider_body_count(context: *mut c_void, out: *mut u32) -> i32 {
             return 1;
         }
         // SAFETY: see `provider_frame_begin`.
-        let Some(provider) = (unsafe { context.cast::<BodyFrameProvider>().as_ref() }) else {
+        let Some(provider) = (unsafe { context.cast::<FrameProvider>().as_ref() }) else {
             return 1;
         };
-        let count = u32::try_from(provider.handles.len()).unwrap_or(u32::MAX);
+        let count = u32::try_from(provider.body_handles.len()).unwrap_or(u32::MAX);
         // SAFETY: `out` was just checked non-null, and the library passes one of
         // its own words.
         unsafe { out.write(count) };
@@ -792,10 +1051,10 @@ extern "C" fn provider_body_slot(context: *mut c_void, index: u32, out: *mut Mps
             return -1;
         }
         // SAFETY: see `provider_frame_begin`.
-        let Some(provider) = (unsafe { context.cast::<BodyFrameProvider>().as_ref() }) else {
+        let Some(provider) = (unsafe { context.cast::<FrameProvider>().as_ref() }) else {
             return -1;
         };
-        let Some(&handle) = provider.handles.get(index as usize) else {
+        let Some(&handle) = provider.body_handles.get(index as usize) else {
             return -1;
         };
         // SAFETY: the body set outlives the frame call.
@@ -813,37 +1072,207 @@ extern "C" fn provider_body_slot(context: *mut c_void, index: u32, out: *mut Mps
     })
 }
 
-/// The arena layout this crate builds, in the numbers contract v2 asks for.
+/// `collider_count`: how many collider records this frame carries.
+extern "C" fn provider_collider_count(context: *mut c_void, out: *mut u32) -> i32 {
+    ffi_guard(1, || {
+        if out.is_null() {
+            return 1;
+        }
+        // SAFETY: see `provider_frame_begin`.
+        let Some(provider) = (unsafe { context.cast::<FrameProvider>().as_ref() }) else {
+            return 1;
+        };
+        let count = u32::try_from(provider.collider_handles.len()).unwrap_or(u32::MAX);
+        // SAFETY: `out` was just checked non-null.
+        unsafe { out.write(count) };
+        0
+    })
+}
+
+/// `collider_slot`: fill the record for one collider slot.
+extern "C" fn provider_collider_slot(
+    context: *mut c_void,
+    index: u32,
+    out: *mut MpsColliderSlotV1,
+) -> i32 {
+    ffi_guard(-1, || {
+        if out.is_null() {
+            return -1;
+        }
+        // SAFETY: see `provider_frame_begin`.
+        let Some(provider) = (unsafe { context.cast::<FrameProvider>().as_ref() }) else {
+            return -1;
+        };
+        if provider.colliders.is_null() {
+            return -1;
+        }
+        let Some(&handle) = provider.collider_handles.get(index as usize) else {
+            return -1;
+        };
+        // SAFETY: the collider set outlives the frame call.
+        let colliders = unsafe { &*provider.colliders };
+        let Some(collider) = colliders.get(handle) else {
+            return -1;
+        };
+        let mut record = MpsColliderSlotV1::ZEROED;
+        fill_collider_record(&mut record, index, collider);
+        // SAFETY: `out` was just checked non-null and points at a record the
+        // library owns.
+        unsafe { out.write(record) };
+        1
+    })
+}
+
+/// `joint_count`: how many joint records this frame carries.
+extern "C" fn provider_joint_count(context: *mut c_void, out: *mut u32) -> i32 {
+    ffi_guard(1, || {
+        if out.is_null() {
+            return 1;
+        }
+        // SAFETY: see `provider_frame_begin`.
+        let Some(provider) = (unsafe { context.cast::<FrameProvider>().as_ref() }) else {
+            return 1;
+        };
+        let count = u32::try_from(provider.joint_handles.len()).unwrap_or(u32::MAX);
+        // SAFETY: `out` was just checked non-null.
+        unsafe { out.write(count) };
+        0
+    })
+}
+
+/// `joint_slot`: fill the record for one joint record slot.
+extern "C" fn provider_joint_slot(
+    context: *mut c_void,
+    index: u32,
+    out: *mut MpsJointSlotV1,
+) -> i32 {
+    ffi_guard(-1, || {
+        if out.is_null() {
+            return -1;
+        }
+        // SAFETY: see `provider_frame_begin`.
+        let Some(provider) = (unsafe { context.cast::<FrameProvider>().as_ref() }) else {
+            return -1;
+        };
+        if provider.joints.is_null() {
+            return -1;
+        }
+        let Some(&handle) = provider.joint_handles.get(index as usize) else {
+            return -1;
+        };
+        // SAFETY: the joint set outlives the frame call.
+        let joints = unsafe { &*provider.joints };
+        let Some(joint) = joints.get(handle) else {
+            return -1;
+        };
+        let mut record = MpsJointSlotV1::ZEROED;
+        fill_joint_record(&mut record, index, handle, joint);
+        // SAFETY: `out` was just checked non-null and points at a record the
+        // library owns.
+        unsafe { out.write(record) };
+        1
+    })
+}
+
+/// The arena layout this crate builds, in the numbers contract v3 asks for.
 ///
-/// Every number is this crate's own published constant or `mps-arena`'s
-/// canonical offset, and the `const` block in [`super`] pins them to each other,
-/// so a stride that moves takes the configuration with it instead of leaving a
-/// stale literal here.
-fn publisher_config() -> MpsPublisherConfigV1 {
+/// Every number is this crate's own published constant, `mps-arena`'s canonical
+/// offset, or a word this arena publishes in its own header (`collider_slots`, the
+/// two strides, `max_colliders`/`max_joints`), and the `const` block in [`super`]
+/// pins them to each other, so a stride that moves takes the configuration with it
+/// instead of leaving a stale literal here.
+///
+/// `colliders`/`joints` say whether this frame carries that region at all. A
+/// region that is not carried — the caller did not hand the set over, or the arena
+/// has no such region — is declared with a **zero stride** and every one of its
+/// other words zero, which the driver reads as "publish nothing here". That is why
+/// the body-only entry point publishes exactly the frame contract v2 published.
+fn publisher_config(
+    arena: &SharedPhysicsArena,
+    colliders: bool,
+    joints: bool,
+) -> MpsPublisherConfigV1 {
+    let collider_region = colliders && arena.header_u64(OFF_COLLIDER_SLOTS) != 0;
+    let joint_region = joints && arena.header_u64(OFF_JOINT_SLOTS) != 0;
     MpsPublisherConfigV1 {
         abi_version: PUBLISHER_ABI_VERSION,
         flavour: FLAVOUR_RIGID_BODIES,
         header_bytes: MPS_CORE_HEADER_SIZE as u32,
         body_slot_stride: MPS_CORE_BODY_SLOT_STRIDE,
-        flags_offset: mps_arena::header::BODY_SLOT_FLAGS_OFFSET as u32,
-        frame_generation_offset: mps_arena::header::OFF_FRAME_GENERATION as u32,
+        flags_offset: BODY_SLOT_FLAGS_OFFSET as u32,
+        frame_generation_offset: OFF_FRAME_GENERATION as u32,
         body_count_offset: OFF_BODY_COUNT as u32,
         reserved0: 0,
         reserved: [0; 2],
+        collider_slots_offset: if collider_region {
+            arena.header_u64(OFF_COLLIDER_SLOTS)
+        } else {
+            0
+        },
+        collider_slot_stride: if collider_region {
+            arena.header_u32(OFF_COLLIDER_SLOT_STRIDE)
+        } else {
+            0
+        },
+        collider_flags_offset: if collider_region {
+            COLLIDER_SLOT_FLAGS_OFFSET as u32
+        } else {
+            0
+        },
+        collider_count_offset: if collider_region {
+            OFF_COLLIDER_COUNT as u32
+        } else {
+            0
+        },
+        collider_capacity: if collider_region {
+            arena.max_colliders()
+        } else {
+            0
+        },
+        joint_slots_offset: if joint_region {
+            arena.header_u64(OFF_JOINT_SLOTS)
+        } else {
+            0
+        },
+        joint_slot_stride: if joint_region {
+            arena.header_u32(OFF_JOINT_SLOT_STRIDE)
+        } else {
+            0
+        },
+        joint_flags_offset: if joint_region {
+            OFF_JOINT_FLAGS as u32
+        } else {
+            0
+        },
+        joint_count_offset: if joint_region {
+            OFF_JOINT_COUNT as u32
+        } else {
+            0
+        },
+        joint_capacity: if joint_region { arena.max_joints() } else { 0 },
+        reserved_v3: [0; 2],
     }
 }
 
 /// The vtable of callbacks that fills a frame's records from this crate's world.
 ///
 /// `frame_end` is null: the provider owns nothing that has to be released, and a
-/// null hook is the contract's way of saying so.
-fn publisher_host() -> MpsPublisherHostV1 {
+/// null hook is the contract's way of saying so. The two optional regions carry
+/// their callbacks only when the matching configuration word declares them — the
+/// driver refuses a declared region without them, so the two halves cannot
+/// disagree about which regions the frame has.
+fn publisher_host(colliders: bool, joints: bool) -> MpsPublisherHostV1 {
     MpsPublisherHostV1 {
         frame_begin: Some(provider_frame_begin),
         frame_end: None,
         body_count: Some(provider_body_count),
         body_slot: Some(provider_body_slot),
         reserved: [0; 2],
+        collider_count: colliders.then_some(provider_collider_count),
+        collider_slot: colliders.then_some(provider_collider_slot),
+        joint_count: joints.then_some(provider_joint_count),
+        joint_slot: joints.then_some(provider_joint_slot),
+        reserved_v3: [0; 2],
     }
 }
 
@@ -864,22 +1293,72 @@ impl SharedPhysicsArena {
     /// addresses one contiguous buffer, so the caller keeps the in-tree writer for
     /// such an arena.
     ///
-    /// Only the hot slots and the body count cross this call. The body handle map
-    /// and the cold records are not in the contract yet —
-    /// [`Self::flush_all_body_side_records`] publishes them in-tree.
+    /// The collider and joint regions are **not** declared to the library by this
+    /// entry: it publishes exactly the frame contract v2 published (the hot body
+    /// slots and the body count). The body handle map and the cold records are still
+    /// not in the contract — [`Self::flush_all_body_side_records`] publishes them
+    /// in-tree — and neither is anything else outside the three record regions.
+    /// [`Self::publish_world_slots_through_library`] is the entry that publishes all
+    /// three regions in one window.
     pub fn publish_body_slots_through_library(
         &self,
         bodies: &rapier3d::prelude::RigidBodySet,
     ) -> i32 {
+        self.publish_slots_through_library(bodies, None, None)
+    }
+
+    /// Publish one whole frame — bodies, then colliders, then joints — through the
+    /// record-driven publisher, in **one** frame window.
+    ///
+    /// The three regions are published, counted and closed inside the one window the
+    /// library opens, so a reader that brackets its reads with the frame counter
+    /// sees either the whole step or none of it — the same guarantee
+    /// [`Self::flush_all_bodies`] + `flush_all_colliders` + `flush_all_joints` gives
+    /// in-tree. A region the arena does not have, or one whose set the caller did
+    /// not pass, is simply not declared and publishes nothing.
+    ///
+    /// A host that wants the cold body records and the handle map as well still
+    /// publishes those in-tree ([`Self::flush_all_body_side_records`]): they are not
+    /// in the contract, so they never cross this call.
+    pub fn publish_world_slots_through_library(
+        &self,
+        world: &crate::rapier::world::PhysicsWorld,
+    ) -> i32 {
+        self.publish_slots_through_library(
+            &world.bodies,
+            Some(&world.colliders),
+            Some(&world.impulse_joints),
+        )
+    }
+
+    /// The one implementation both entry points share: declare the regions the
+    /// caller asked for, fill the provider and run one library frame.
+    fn publish_slots_through_library(
+        &self,
+        bodies: &rapier3d::prelude::RigidBodySet,
+        colliders: Option<&rapier3d::prelude::ColliderSet>,
+        joints: Option<&rapier3d::prelude::ImpulseJointSet>,
+    ) -> i32 {
         if self.segment_count() != 1 {
             return PUBLISH_SPLIT_LAYOUT;
         }
-        let mut provider = BodyFrameProvider {
+        // A region the arena does not have is not declared, whatever the caller
+        // hands over: the driver would write into an offset the layout never
+        // reserved.
+        let colliders = colliders
+            .filter(|_| self.header_u64(OFF_COLLIDER_SLOTS) != 0 && self.max_colliders() != 0);
+        let joints =
+            joints.filter(|_| self.header_u64(OFF_JOINT_SLOTS) != 0 && self.max_joints() != 0);
+        let mut provider = FrameProvider {
             bodies: bodies as *const _,
-            handles: Vec::with_capacity(bodies.len()),
+            colliders: colliders.map_or(std::ptr::null(), |set| set as *const _),
+            joints: joints.map_or(std::ptr::null(), |set| set as *const _),
+            body_handles: Vec::with_capacity(bodies.len()),
+            collider_handles: Vec::with_capacity(colliders.map_or(0, |set| set.len())),
+            joint_handles: Vec::with_capacity(joints.map_or(0, |set| set.len())),
         };
-        let config = publisher_config();
-        let host = publisher_host();
+        let config = publisher_config(self, colliders.is_some(), joints.is_some());
+        let host = publisher_host(colliders.is_some(), joints.is_some());
         // SAFETY: `provider` is a live local for the whole call, `self` is the one
         // mapping checked above (its base pointer and length describe it), and this
         // thread is the arena's only writer — `world_step` publishes from one job
@@ -891,7 +1370,7 @@ impl SharedPhysicsArena {
                 self.size() as u64,
                 &config,
                 &host,
-                (&mut provider as *mut BodyFrameProvider).cast::<c_void>(),
+                (&mut provider as *mut FrameProvider).cast::<c_void>(),
             )
         }
     }
@@ -907,4 +1386,19 @@ const _: () = {
     assert!(ORIENTATION_TAIL_BYTES <= mps_mode_abi::publish::BODY_TAIL_CAPACITY);
     // The record's fixed fields describe the slot's own first 96 bytes.
     assert!(mps_mode_abi::publish::BODY_TAIL_OFFSET == 96);
+    // The collider tail is the collider slot's whole payload: it starts behind the
+    // seqlock generation and ends at the flags word, so publishing it verbatim
+    // reproduces the in-tree record byte for byte.
+    assert!(COLLIDER_TAIL_OFFSET + COLLIDER_TAIL_BYTES == COLLIDER_SLOT_FLAGS_OFFSET);
+    assert!(COLLIDER_TAIL_BYTES <= mps_mode_abi::publish::COLLIDER_TAIL_CAPACITY);
+    // The joint tail is the joint record's whole payload: the shared prefix in
+    // front of the flags word plus everything behind it up to the reserved tail,
+    // which the shared writer publishes as zero. The last tail word therefore ends
+    // four bytes behind `OFF_JOINT_RESERVED` — the flags word itself.
+    assert!(JOINT_TAIL_OFFSET + JOINT_TAIL_BYTES + 4 == OFF_JOINT_RESERVED);
+    assert!(JOINT_TAIL_BYTES <= mps_mode_abi::publish::JOINT_TAIL_CAPACITY);
+    // The two record capacities reserve the whole record: the joint record's
+    // reserved tail is the only part of the slot neither path writes, and it is
+    // exactly the 12 bytes the shared table names.
+    assert!(OFF_JOINT_RESERVED + 12 == mps_arena::header::JOINT_SLOT_BYTES);
 };

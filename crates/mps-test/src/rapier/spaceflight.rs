@@ -4303,3 +4303,76 @@ mod tabulated_tail {
         );
     }
 }
+
+/// Independent cross-check of the Mars model against the **NASA Glenn Mars
+/// Atmosphere Model** (`www.grc.nasa.gov`, Beginner's Guide, "Mars Atmosphere
+/// Model"), scraped from the published page on 2026-12-09.
+///
+/// That page states its provenance and its curve fits verbatim, and they are
+/// transcribed here unchanged:
+///
+/// * the model was "developed from measurements of the Martian atmosphere made by
+///   the Mars Global Surveyor in April 1996";
+/// * below 7000 m: `T[degC] = -31 - 0.000998 * h`, `p[kPa] = 0.699 * exp(-0.00009 * h)`;
+/// * at and above 7000 m: `T[degC] = -23.4 - 0.00222 * h`, same pressure law;
+/// * in both zones `rho = p / (0.1921 * (T + 273.1))`, with `p` in kPa.
+///
+/// This is used as a **cross-check, not as data**: the crate's `MARS_ATMOSPHERE`
+/// row stays the fit it is, and this test only asserts that the two independent
+/// published descriptions of the same planet do not disagree by more than the
+/// scatter the sources themselves carry. It would catch a gross error (a wrong
+/// gas constant, a swapped altitude unit, a missing factor of 1000) that the
+/// self-consistency tests cannot, because those compare the row with itself.
+///
+/// The band is 6 %: the two disagree by 3.5 % at the surface purely because GRC
+/// anchors its pressure at 0.699 kPa while the fact sheet anchors the density near
+/// 0.016 kg/m^3, and the agreement tightens to well under 1 % by 7 km.
+#[test]
+fn the_mars_model_agrees_with_the_published_nasa_grc_curve_fit() {
+    use mps_formula::spaceflight::AtmosphereModel;
+
+    /// `rho` in kg/m^3 from the GRC two-zone fit, altitude in metres.
+    fn grc_mars_density(altitude_m: f64) -> f64 {
+        let t_celsius = if altitude_m < 7_000.0 {
+            -31.0 - 0.000998 * altitude_m
+        } else {
+            -23.4 - 0.00222 * altitude_m
+        };
+        let p_kpa = 0.699 * (-0.000_09 * altitude_m).exp();
+        p_kpa / (0.1921 * (t_celsius + 273.1))
+    }
+
+    let mut worst = 0.0_f64;
+    let mut worst_at = 0.0_f64;
+    for step in 0..=28 {
+        let altitude_m = step as f64 * 250.0;
+        let ours = AtmosphereModel::Mars
+            .density(altitude_m)
+            .expect("the Mars model covers the lower atmosphere");
+        let theirs = grc_mars_density(altitude_m);
+        let deviation = (ours - theirs).abs() / theirs;
+        if deviation > worst {
+            worst = deviation;
+            worst_at = altitude_m;
+        }
+    }
+    assert!(
+        worst < 0.06,
+        "the Mars model and the NASA GRC curve fit disagree by {:.2} % at {:.0} m; \
+         two published descriptions of one planet should not diverge that far, so \
+         one of the two is mis-transcribed",
+        worst * 100.0,
+        worst_at
+    );
+
+    // The fit's own pressure law is a sanity anchor: 0.699 kPa at the surface is
+    // the GRC page's number, and the crate's datum is a different published value,
+    // so they must be close but need not be equal.
+    let ours_at_surface = AtmosphereModel::Mars
+        .density(0.0)
+        .expect("inside the model");
+    assert!(
+        (ours_at_surface - grc_mars_density(0.0)).abs() / grc_mars_density(0.0) < 0.05,
+        "the two surface densities should be within the scatter of their sources"
+    );
+}

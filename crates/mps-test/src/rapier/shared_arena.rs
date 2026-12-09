@@ -45,6 +45,10 @@ mod tests {
     const OFF_HOT_SLOT_FLAGS: usize = 128;
     /// Header offset of `collider_count`.
     const OFF_COLLIDER_COUNT: usize = 36;
+    /// Collider-record field offsets (96-byte record, see the module docs).
+    const OFF_COLLIDER_SLOT_STRIDE: usize = 52;
+    /// Header offset of `max_colliders`.
+    const OFF_MAX_COLLIDERS: usize = 20;
     /// Collider-slot field offsets (96-byte record, see the module docs): the
     /// flags word v7 appended after the collision groups, followed by 12 zero
     /// reserved bytes.
@@ -2607,6 +2611,475 @@ mod tests {
             );
         }
 
+        world_destroy(world);
+    }
+
+    // -----------------------------------------------------------------------
+    // The collider and joint regions through the library (contract version 3)
+    // -----------------------------------------------------------------------
+    //
+    // The two tests below are the same proof `the_library_publishes_the_same_body_
+    // bytes_as_the_in_tree_writer` makes, for the regions version 3 added. The world
+    // is published twice: `world_step` flushes the collider and joint regions into
+    // the arena attached to the world (the in-tree writer, in production), and
+    // `publish_world_slots_through_library` publishes the same world into a second
+    // arena through `mps-arena`'s record-driven entry. The two regions must come out
+    // byte-identical, and the changed bit of both regions must agree.
+    //
+    // Nothing about the comparison is region-specific bookkeeping: the base of each
+    // region is read from the header, the stride from the header or the spec, and
+    // the whole region up to the arena's capacity is compared — so a wrong published
+    // base, stride or record order fails here rather than in a host.
+
+    /// A world with two dynamic bodies at rest, three colliders and a revolute joint
+    /// between the bodies — the scene a host publishes.
+    ///
+    /// The colliders carry the words that differ between records: one has its own
+    /// friction, restitution, density, event bits and collision groups, one is a
+    /// sensor, and one hangs off the first body so its parent index is a real handle
+    /// rather than "no parent". Nothing is stepped here, so the first step a test
+    /// makes is the first frame either writer publishes.
+    fn region_parity_world() -> (
+        *mut WorldHandle,
+        ArenaView,
+        SharedPhysicsArena,
+        [u64; 3],
+        u64,
+    ) {
+        use mps_core::rapier::collider::{
+            collider_builder_build, collider_builder_create_sphere,
+            collider_builder_set_active_events, collider_builder_set_collision_groups,
+            collider_builder_set_density, collider_builder_set_friction,
+            collider_builder_set_restitution, collider_builder_set_sensor,
+            collider_builder_set_translation, world_insert_collider,
+            world_insert_collider_with_parent,
+        };
+        use mps_core::rapier::ffi::{InteractionGroupsDesc, Sphere};
+        use mps_core::rapier::joints::{
+            joint_builder_create, joint_builder_set_local_anchor1, joint_builder_set_local_anchor2,
+            world_insert_impulse_joint,
+        };
+
+        // A gravity-free world with a collider capacity, so nothing accelerates
+        // between the frames a test publishes.
+        let (world, arena) = world_with_arena();
+        let body1 = insert_dynamic_body_at(world, 0.0, 0.0, 0.0);
+        let body2 = insert_dynamic_body_at(world, 1.0, 0.0, 0.0);
+        assert_ne!(body1, 0);
+        assert_ne!(body2, 0);
+
+        let sphere = |x: f64, y: f64, z: f64| {
+            let builder = collider_builder_create_sphere(Sphere {
+                center: Vec3::default(),
+                radius: 0.5,
+            });
+            assert!(!builder.is_null());
+            collider_builder_set_translation(builder, Vec3 { x, y, z });
+            builder
+        };
+
+        // The one with every material, event and group word set.
+        let detailed = sphere(2.0, 3.0, 4.0);
+        collider_builder_set_friction(detailed, 0.75);
+        collider_builder_set_restitution(detailed, 0.25);
+        collider_builder_set_density(detailed, 1000.0);
+        collider_builder_set_active_events(detailed, 0b011);
+        collider_builder_set_collision_groups(
+            detailed,
+            InteractionGroupsDesc {
+                memberships: 0b1010,
+                filter: 0b0101,
+            },
+        );
+        let mut colliders = [0u64; 3];
+        colliders[0] = world_insert_collider(world, collider_builder_build(detailed));
+        assert_ne!(colliders[0], 0);
+
+        // A sensor, so the sensor word is 1 in one record and 0 in the others.
+        let sensory = sphere(-1.0, -2.0, -3.0);
+        collider_builder_set_sensor(sensory, Bool::TRUE);
+        colliders[1] = world_insert_collider(world, collider_builder_build(sensory));
+        assert_ne!(colliders[1], 0);
+
+        // And one attached to the first body: its parent index is that body's
+        // handle, and its pose follows the body rather than the builder.
+        colliders[2] = world_insert_collider_with_parent(
+            world,
+            collider_builder_build(sphere(0.0, 0.0, 0.0)),
+            body1,
+        );
+        assert_ne!(colliders[2], 0);
+
+        // A revolute joint about +z whose two local anchors meet at the same world
+        // point, so the solver has nothing to correct and the record's impulse stays
+        // zero as the scene sits still.
+        let builder = joint_builder_create(
+            1,
+            Vec3 {
+                x: 0.0,
+                y: 0.0,
+                z: 1.0,
+            },
+            0.0,
+            0.0,
+        );
+        assert!(!builder.is_null());
+        joint_builder_set_local_anchor1(
+            builder,
+            Vec3 {
+                x: 0.5,
+                y: 0.0,
+                z: 0.0,
+            },
+        );
+        joint_builder_set_local_anchor2(
+            builder,
+            Vec3 {
+                x: -0.5,
+                y: 0.0,
+                z: 0.0,
+            },
+        );
+        let joint = world_insert_impulse_joint(world, body1, body2, builder, Bool::TRUE);
+        assert_ne!(joint, 0, "the joint must exist before it can be published");
+
+        let library = SharedPhysicsArena::new(8, 8, 32, 32).expect("library arena");
+        (world, arena, library, colliders, joint)
+    }
+
+    /// The collider region an in-tree publish left in `arena`, as a byte slice.
+    fn collider_region_of(arena: &ArenaView) -> (usize, usize) {
+        let base = arena.u64_at(OFF_COLLIDER_SLOTS) as usize;
+        let stride = arena.u32_at(OFF_COLLIDER_SLOT_STRIDE) as usize;
+        let len = stride * arena.u32_at(OFF_MAX_COLLIDERS) as usize;
+        (base, len)
+    }
+
+    /// The joint region of `arena`, as a byte range.
+    fn joint_region_of(arena: &ArenaView) -> (usize, usize) {
+        let base = arena.u64_at(OFF_JOINT_SLOTS) as usize;
+        let stride = arena.u32_at(OFF_JOINT_SLOT_STRIDE) as usize;
+        let len = stride * MPS_CORE_MAX_JOINTS as usize;
+        (base, len)
+    }
+
+    /// **The proof for the collider region**: the same world published twice — once
+    /// by `world_step` in-tree and once through the library — leaves identical
+    /// collider bytes, over three frames, the last of which removes a collider so the
+    /// reclaimed slot is compared too.
+    #[test]
+    fn the_library_publishes_the_same_collider_bytes_as_the_in_tree_writer() {
+        use mps_core::rapier::collider::world_remove_collider;
+
+        let (world, in_tree, library, colliders, _joint) = region_parity_world();
+        let (in_tree_base, len) = collider_region_of(&in_tree);
+        assert!(in_tree_base > 0, "the collider region offset is published");
+        assert_eq!(
+            in_tree_base,
+            library.header_u64(mps_arena::header::OFF_COLLIDER_SLOTS) as usize,
+            "both arenas publish the same collider base"
+        );
+        assert_eq!(
+            in_tree.u32_at(OFF_COLLIDER_SLOT_STRIDE),
+            library.spec().collider_slot_stride,
+            "the published collider stride is the one the library was told"
+        );
+
+        for frame in 0..3 {
+            if frame == 2 {
+                // A shrinking collider set: both writers must reclaim the slot the
+                // removed collider occupied.
+                assert_eq!(
+                    world_remove_collider(world, colliders[1], Bool::TRUE),
+                    Bool::TRUE
+                );
+            }
+            world_step(world, 1.0 / 60.0);
+            // SAFETY: the world is live, and nothing steps or publishes between the
+            // in-tree flush inside `world_step` and this call, so both writers see
+            // the same state.
+            let status = library.publish_world_slots_through_library(unsafe { &(*world).inner });
+            assert_eq!(status, 0, "frame {frame}: the library refused the frame");
+
+            assert_eq!(
+                in_tree.u32_at(OFF_COLLIDER_COUNT),
+                library.header_u32(mps_arena::header::OFF_COLLIDER_COUNT),
+                "frame {frame}: the published collider count"
+            );
+            assert_eq!(
+                in_tree.u32_at(OFF_COLLIDER_COUNT),
+                3 - u32::from(frame == 2),
+                "frame {frame}: the count follows the collider set"
+            );
+            assert_eq!(
+                in_tree.u64_at(OFF_FRAME_GENERATION) % 2,
+                0,
+                "frame {frame}: the in-tree frame is closed"
+            );
+            assert_eq!(
+                library.frame_generation() % 2,
+                0,
+                "frame {frame}: the library frame is closed"
+            );
+
+            // SAFETY: both pointers address the collider region of their own arena,
+            // `len` bytes long.
+            let in_tree_bytes =
+                unsafe { std::slice::from_raw_parts(in_tree.ptr.add(in_tree_base), len) };
+            let library_bytes =
+                unsafe { std::slice::from_raw_parts(library.as_ptr().add(in_tree_base), len) };
+            assert_eq!(
+                in_tree_bytes, library_bytes,
+                "frame {frame}: the collider region must be byte-identical"
+            );
+        }
+
+        // The shrinking frame is visible in both arenas: the slot that left the
+        // published window reads as empty.
+        assert_eq!(in_tree.u32_at(OFF_COLLIDER_COUNT), 2);
+        assert_eq!(library.header_u32(mps_arena::header::OFF_COLLIDER_COUNT), 2);
+        let stride = in_tree.u32_at(OFF_COLLIDER_SLOT_STRIDE) as usize;
+        let reclaimed = in_tree_base + 2 * stride;
+        // SAFETY: the reclaimed slot is inside the collider region of both arenas.
+        unsafe {
+            assert_eq!(
+                (in_tree.ptr.add(reclaimed) as *const u64).read_unaligned(),
+                0,
+                "the slot that left the published window is reclaimed in-tree"
+            );
+            assert_eq!(
+                (library.as_ptr().add(reclaimed) as *const u64).read_unaligned(),
+                0,
+                "the slot that left the published window is reclaimed by the library"
+            );
+        }
+
+        world_destroy_shared_arena(world);
+        world_destroy(world);
+    }
+
+    /// **The proof for the joint region**: the same world published twice — once by
+    /// `world_step` in-tree and once through the library — leaves identical joint
+    /// bytes, over three frames, the last of which removes the joint so the reclaimed
+    /// record is compared too.
+    #[test]
+    fn the_library_publishes_the_same_joint_bytes_as_the_in_tree_writer() {
+        use mps_core::rapier::joints::world_remove_impulse_joint;
+
+        let (world, in_tree, library, _colliders, joint) = region_parity_world();
+        let (in_tree_base, len) = joint_region_of(&in_tree);
+        assert!(in_tree_base > 0, "the joint region offset is published");
+        assert_eq!(
+            in_tree_base,
+            library.header_u64(mps_arena::header::OFF_JOINT_SLOTS) as usize,
+            "both arenas publish the same joint base"
+        );
+        assert_eq!(
+            in_tree.u32_at(OFF_JOINT_SLOT_STRIDE),
+            library.spec().joint_slot_stride,
+            "the published joint stride is the one the library was told"
+        );
+
+        for frame in 0..3 {
+            if frame == 2 {
+                assert_eq!(
+                    world_remove_impulse_joint(world, joint, Bool::TRUE),
+                    Bool::TRUE
+                );
+            }
+            world_step(world, 1.0 / 60.0);
+            // SAFETY: as in the collider test: the world is live and both writers see
+            // the same state.
+            let status = library.publish_world_slots_through_library(unsafe { &(*world).inner });
+            assert_eq!(status, 0, "frame {frame}: the library refused the frame");
+
+            assert_eq!(
+                in_tree.u32_at(OFF_JOINT_COUNT),
+                library.header_u32(mps_arena::header::OFF_JOINT_COUNT),
+                "frame {frame}: the published joint count"
+            );
+            assert_eq!(
+                in_tree.u32_at(OFF_JOINT_COUNT),
+                1 - u32::from(frame == 2),
+                "frame {frame}: the count follows the joint set"
+            );
+
+            // SAFETY: both pointers address the joint region of their own arena,
+            // `len` bytes long.
+            let in_tree_bytes =
+                unsafe { std::slice::from_raw_parts(in_tree.ptr.add(in_tree_base), len) };
+            let library_bytes =
+                unsafe { std::slice::from_raw_parts(library.as_ptr().add(in_tree_base), len) };
+            assert_eq!(
+                in_tree_bytes, library_bytes,
+                "frame {frame}: the joint region must be byte-identical"
+            );
+        }
+
+        // The removed joint's record reads as empty in both arenas.
+        assert_eq!(in_tree.u32_at(OFF_JOINT_COUNT), 0);
+        assert_eq!(library.header_u32(mps_arena::header::OFF_JOINT_COUNT), 0);
+        // SAFETY: record 0 is inside the joint region of both arenas.
+        unsafe {
+            assert_eq!(
+                (in_tree.ptr.add(in_tree_base) as *const u64).read_unaligned(),
+                0,
+                "the record that left the published window is reclaimed in-tree"
+            );
+            assert_eq!(
+                (library.as_ptr().add(in_tree_base) as *const u64).read_unaligned(),
+                0,
+                "the record that left the published window is reclaimed by the library"
+            );
+        }
+
+        world_destroy_shared_arena(world);
+        world_destroy(world);
+    }
+
+    /// The collider and joint changed bits are the same answer on both paths: set on
+    /// the frame that moves a record, clear on the frame after it.
+    #[test]
+    fn the_collider_and_joint_changed_bits_agree_on_both_publication_paths() {
+        use mps_core::rapier::collider::collider_set_translation;
+
+        let (world, in_tree, library, colliders, _joint) = region_parity_world();
+        let (collider_base, collider_stride) = (
+            in_tree.u64_at(OFF_COLLIDER_SLOTS) as usize,
+            in_tree.u32_at(OFF_COLLIDER_SLOT_STRIDE) as usize,
+        );
+        let (joint_base, joint_stride) = (
+            in_tree.u64_at(OFF_JOINT_SLOTS) as usize,
+            in_tree.u32_at(OFF_JOINT_SLOT_STRIDE) as usize,
+        );
+        assert_eq!(
+            collider_base,
+            library.header_u64(mps_arena::header::OFF_COLLIDER_SLOTS) as usize
+        );
+        assert_eq!(
+            joint_base,
+            library.header_u64(mps_arena::header::OFF_JOINT_SLOTS) as usize
+        );
+
+        // The changed bits of collider `index` and of record 0 of the joint region,
+        // read the way a host reads them: from both arenas, at the published
+        // offsets.
+        let collider_changed = |index: usize| -> (u32, u32) {
+            let at = collider_base + index * collider_stride + OFF_COLLIDER_SLOT_FLAGS;
+            // SAFETY: the flags word is inside the collider region of both arenas.
+            unsafe {
+                (
+                    (in_tree.ptr.add(at) as *const u32).read_unaligned()
+                        & mps_arena::header::COLLIDER_SLOT_FLAG_CHANGED,
+                    (library.as_ptr().add(at) as *const u32).read_unaligned()
+                        & mps_arena::header::COLLIDER_SLOT_FLAG_CHANGED,
+                )
+            }
+        };
+        let joint_changed = |record: usize| -> (u32, u32) {
+            let at = joint_base + record * joint_stride + OFF_JOINT_RECORD_FLAGS;
+            // SAFETY: the flags word is inside the joint region of both arenas.
+            unsafe {
+                (
+                    (in_tree.ptr.add(at) as *const u32).read_unaligned()
+                        & mps_arena::header::JOINT_FLAG_CHANGED,
+                    (library.as_ptr().add(at) as *const u32).read_unaligned()
+                        & mps_arena::header::JOINT_FLAG_CHANGED,
+                )
+            }
+        };
+
+        // Publish one frame through both paths and check that they agree about every
+        // record.
+        let publish_both = || {
+            world_step(world, 1.0 / 60.0);
+            // SAFETY: the world is live, and nothing steps or publishes between the
+            // in-tree flush inside `world_step` and this call.
+            assert_eq!(
+                library.publish_world_slots_through_library(unsafe { &(*world).inner }),
+                0
+            );
+        };
+
+        // Frame 1: both arenas are fresh, so every record differs from the empty
+        // slot on both paths.
+        publish_both();
+        for index in 0..3 {
+            assert_eq!(
+                collider_changed(index),
+                (
+                    mps_arena::header::COLLIDER_SLOT_FLAG_CHANGED,
+                    mps_arena::header::COLLIDER_SLOT_FLAG_CHANGED
+                ),
+                "frame 1 collider {index}: the two paths disagree"
+            );
+        }
+        assert_eq!(
+            joint_changed(0),
+            (
+                mps_arena::header::JOINT_FLAG_CHANGED,
+                mps_arena::header::JOINT_FLAG_CHANGED
+            ),
+            "frame 1: the first joint record differs from the empty one on both paths"
+        );
+
+        // Frame 2: nothing about the scene moved, so no record repeats a change —
+        // on either path.
+        publish_both();
+        for index in 0..3 {
+            assert_eq!(
+                collider_changed(index),
+                (0, 0),
+                "frame 2 collider {index}: a quiescent payload must clear the bit"
+            );
+        }
+        assert_eq!(
+            joint_changed(0),
+            (0, 0),
+            "frame 2: a quiescent joint payload must clear the bit"
+        );
+
+        // Frame 3: one collider moves, and the joint record is still quiescent — so
+        // the same frame answers differently per record, on both paths.
+        //
+        // The moved collider is the parentless one: a collider attached to a body
+        // takes its pose from the body, so moving it directly would not change the
+        // published translation at all.
+        assert_eq!(
+            collider_set_translation(
+                world,
+                colliders[0],
+                Vec3 {
+                    x: 9.0,
+                    y: 9.0,
+                    z: 9.0,
+                }
+            ),
+            Bool::TRUE
+        );
+        publish_both();
+        for index in 1..3 {
+            assert_eq!(
+                collider_changed(index),
+                (0, 0),
+                "frame 3 collider {index}: a collider that did not move stays clear"
+            );
+        }
+        assert_eq!(
+            collider_changed(0),
+            (
+                mps_arena::header::COLLIDER_SLOT_FLAG_CHANGED,
+                mps_arena::header::COLLIDER_SLOT_FLAG_CHANGED
+            ),
+            "frame 3: the moved collider reports the change on both paths"
+        );
+        assert_eq!(
+            joint_changed(0),
+            (0, 0),
+            "frame 3: the joint record did not change"
+        );
+
+        world_destroy_shared_arena(world);
         world_destroy(world);
     }
 }

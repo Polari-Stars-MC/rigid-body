@@ -1467,6 +1467,53 @@ the implementation optional in the build.
       behind the source count (2360), so `guards::verify_metrics_sync` fails until
       it is re-run; 21 of the 26 new tests are this round's (12 in
       `arena/publish`, 7 in `mode_abi/publish`, 2 in `rapier/shared_arena`).
+- [x] e007g contract **version 3** carries the collider records and the joint
+      records as well, so the library publishes bodies, then colliders, then joints,
+      then the three counts, and closes the frame - one frame window, so a reader
+      sees either the whole step or none of it. `MpsColliderSlotV1` (112 bytes:
+      `index`, the host's flags word, `tail_len`, a reserved word, a 96-byte tail)
+      and `MpsJointSlotV1` (144 bytes: the same shape with a 128-byte tail) are the
+      records. Neither slot has a `user_data` word, so neither record has one: the
+      collider's parent index and the joint's handle travel *inside* the tail, and
+      the library writes **no** word of either region. That is why their tails start
+      at the byte behind the seqlock generation (offset 8) and fill the slot across
+      its flags word, exactly like a body tail does. `MpsPublisherConfigV1` grew one
+      `(base: u64, stride, flags_offset, count_offset, capacity)` block per region
+      behind version 2's reserved tail and `MpsPublisherHostV1` grew the four
+      matching callbacks behind its own, and `PUBLISHER_ABI_VERSION` moved 2 -> 3 so
+      a version-2 host is refused instead of being read as a longer struct than it
+      passed. Every version-2 field keeps its offset (the config went 48 -> 112
+      bytes, the vtable 48 -> 96). A **zero stride** means "no such region", which
+      is why a body-only configuration publishes exactly the version-2 frame - and
+      the untouched body tests are that proof. A declared region without its two
+      callbacks is `PUBLISH_BAD_CONFIG`, a tail the slot cannot hold is
+      `PUBLISH_BAD_RECORD`, and a frame that stops publishes no count at all.
+- [x] e007h the parity of the two new regions is proven, not asserted. In
+      `mps-test/src/arena/publish.rs` the whole collider region and the whole joint
+      region written by `Arena::flush_collider` / `Arena::flush_joint` are compared
+      byte for byte with the same records published through the entry, and both
+      changed bits are checked (set on the frame that moves a record, clear on the
+      frame after). In `mps-test/src/rapier/shared_arena.rs` the same is done for a
+      whole world - three colliders (one carrying its own friction, restitution,
+      density, event and group words, one a sensor, one attached to a body) and a
+      revolute joint - comparing `world_step`'s in-tree regions with
+      `publish_world_slots_through_library`'s, over three frames, the last of which
+      removes a collider and a joint so the reclaim tails are compared too. The
+      field tables are shared now: `collider_fields` and `joint_fields` in
+      `mps-core`'s payload module are what the in-tree flush loops *and* the record
+      fillers read, so the two paths cannot drift field by field.
+- [ ] e007i still host-side, and therefore still a second publication window in the
+      delegate build: the body cold records, the body handle map, the event ring, the
+      force-report regions and the integration parameters. `world_step`'s delegate
+      call site lives in `world.rs`, which was outside this round's write scope, so
+      it still calls the body-only entry and keeps flushing colliders and joints
+      in-tree; `SharedPhysicsArena::publish_world_slots_through_library` is the entry
+      that publishes all three regions in one window, and it is what the new tests
+      drive. Moving that call site is a separate change with its own proof.
+- [ ] e007j `crates/mps-web/src/metrics.rs` still needs a `dump-metrics` run after
+      this round: 11 tests were added (8 in `arena/publish`, 3 in
+      `rapier/shared_arena`), and regenerating that generated file is outside this
+      change's write scope.
 
 ## One Java declaration list (2026-12-09)
 
@@ -1668,3 +1715,35 @@ per-slot seqlock and no way to tell a re-render from a re-read.
 - [ ] i007 no cold region was added: the cosmos body record already carries pose, velocity, angular
       velocity, body type, sleeping, user data, the sector and domain blocks, and nothing in the
       per-frame path needs a field it lacks. Revisit only if a field is actually starved.
+
+## Atmosphere tables: what a real browser search actually found (2026-12-09)
+
+The three missing tail tables were hunted with a real headless Chrome (Selenium 4.54, Chrome 158),
+not with the in-process search that was returning HTTP 401. The result is one usable published model
+and two honest negatives, recorded here so nobody repeats the search.
+
+**What worked.** NASA Glenn's "Mars Atmosphere Model" page was read in full and its curve fits
+transcribed verbatim: two lapse-rate zones (`-31 - 0.000998 h` below 7000 m, `-23.4 - 0.00222 h`
+above), one pressure law (`0.699 exp(-0.00009 h)` kPa), and `rho = p / (0.1921 (T + 273.1))`, fitted
+to Mars Global Surveyor measurements from April 1996. That is a real citation with real equations, and
+it is now used as an **independent cross-check** of `MARS_ATMOSPHERE` - `the_mars_model_agrees_with_
+the_published_nasa_grc_curve_fit` pins the two within 6 % over 0..7 km (they agree to 3.5 % at the
+surface and well under 1 % by 7 km). It is a cross-check, not data: the row stays the fit it was.
+
+**What did not work, and why.**
+
+- `en.wikipedia.org` "Atmosphere of Titan" / "of Mars" / "of Jupiter": fetched as **wikitext** through
+  the MediaWiki API to avoid collapsible-template DOM tricks. None of the three has a density-versus-
+  altitude table; the Titan article does not contain the word "density" once.
+- `braeunig.us` "Properties of Standard Atmosphere": real tables, but Earth only (US76 SI plus
+  MSISE-90). Its planet pages do not exist.
+- DuckDuckGo HTML and lite endpoints: bot challenge ("Select all squares containing a duck"). Mojeek:
+  connection closed. Bing: returns a translate-result page with three unrelated hits. Brave Search:
+  works, and was the only engine that returned usable URLs, but nothing it surfaced has the tables.
+- NASA NTRS document API: rejects the query shape with `400 x_content_parse_exception`.
+
+**What this means for the item.** A published Titan density table and a 1-bar-referenced Jupiter table
+are behind paywalls or PDFs: the HASI entry profile lives in Fulchignoni et al. 2005 (Nature) and the
+GRC/engineering Jupiter profiles in technical reports. Extracting either needs PDF text extraction
+(a NTRS document id first, then `pypdf`), which is a separate round with a specific document chosen
+by a human. Until then `tail: &[]` stays and the Titan >200 km warning stays.

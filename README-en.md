@@ -53,7 +53,7 @@ The numbers come from `cargo run -p xtask -- dump-metrics` (output: `crates/mps-
 | Metric | Value |
 | --- | --- |
 | Workspace crates | 19 |
-| Tests (`mps-test`, mirroring every crate) | 2360 |
+| Tests (`mps-test`, mirroring every crate) | 2372 |
 | `mps-formula` submodules (disciplines + scientists) / public functions | 147 / 952 |
 | `mps-core` C exports (`pub extern "C"`) | 1120 |
 | `mps-cosmos` C exports (`cosmos_*`) | 141 |

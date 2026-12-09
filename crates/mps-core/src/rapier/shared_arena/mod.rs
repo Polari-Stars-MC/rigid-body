@@ -693,18 +693,33 @@ const _: () = {
     // The cold region holds one record per body slot, and it is published by the
     // flavour, so the layout can size it without a second capacity word.
     assert!(mps_arena::header::BODY_COLD_SLOT_BYTES == 64);
-    // The record-driven publisher contract (v2, `mps_mode_abi::publish`) is handed
+    // The record-driven publisher contract (v3, `mps_mode_abi::publish`) is handed
     // the same geometry this header publishes: the shared body prefix ends where
     // the flavour tail starts, the rigid-body tail (the orientation) is exactly the
-    // gap between that prefix and the flags word, and the two header words the
+    // gap between that prefix and the flags word, the collider and joint tails are
+    // the payload each of those records publishes, and the header words the
     // publisher writes are the ones this crate publishes.
-    assert!(mps_mode_abi::publish::PUBLISHER_ABI_VERSION == 2);
+    assert!(mps_mode_abi::publish::PUBLISHER_ABI_VERSION == 3);
     assert!(mps_mode_abi::publish::BODY_TAIL_OFFSET == 96);
     assert!(
         mps_mode_abi::publish::BODY_TAIL_OFFSET + 4 * core::mem::size_of::<f64>()
             == mps_arena::header::BODY_SLOT_FLAGS_OFFSET
     );
     assert!(mps_mode_abi::publish::BODY_TAIL_CAPACITY >= 4 * core::mem::size_of::<f64>());
+    // The two opaque regions start behind the seqlock generation, because the
+    // library writes none of their words, and each record's tail is what the
+    // in-tree writer publishes there.
+    assert!(mps_mode_abi::publish::COLLIDER_TAIL_OFFSET == core::mem::size_of::<u64>());
+    assert!(
+        mps_mode_abi::publish::COLLIDER_TAIL_CAPACITY
+            >= mps_arena::header::COLLIDER_SLOT_FLAGS_OFFSET
+                - mps_mode_abi::publish::COLLIDER_TAIL_OFFSET
+    );
+    assert!(mps_mode_abi::publish::JOINT_TAIL_OFFSET == core::mem::size_of::<u64>());
+    assert!(
+        mps_mode_abi::publish::JOINT_TAIL_CAPACITY
+            >= mps_arena::header::OFF_JOINT_RESERVED - mps_mode_abi::publish::JOINT_TAIL_OFFSET - 4
+    );
     assert!(mps_arena::header::OFF_BODY_COUNT == 32);
     assert!(mps_arena::header::OFF_FRAME_GENERATION == 128);
 };

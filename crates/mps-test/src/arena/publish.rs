@@ -32,11 +32,17 @@
 mod tests {
     use core::ffi::c_void;
 
-    use mps_arena::header::{BODY_SLOT_FLAG_CHANGED, BODY_SLOT_FLAGS_OFFSET, OFF_BODY_COUNT};
+    use mps_arena::header::{
+        BODY_SLOT_FLAG_CHANGED, BODY_SLOT_FLAGS_OFFSET, COLLIDER_SLOT_FLAG_CHANGED,
+        COLLIDER_SLOT_FLAGS_OFFSET, JOINT_FLAG_CHANGED, OFF_BODY_COUNT, OFF_COLLIDER_COUNT,
+        OFF_COLLIDER_SLOTS, OFF_JOINT_COUNT, OFF_JOINT_FLAGS, OFF_JOINT_RESERVED, OFF_JOINT_SLOTS,
+    };
     use mps_arena::publish::{
-        BODY_TAIL_CAPACITY, BODY_TAIL_OFFSET, FLAVOUR_RIGID_BODIES, MpsBodySlotV1,
-        MpsPublisherConfigV1, MpsPublisherHostV1, PUBLISH_BAD_CONFIG, PUBLISH_BAD_RECORD,
-        PUBLISH_HOST_ERROR, PUBLISH_NULL_POINTER, PUBLISH_OK, PUBLISHER_ABI_VERSION,
+        BODY_TAIL_CAPACITY, BODY_TAIL_OFFSET, COLLIDER_TAIL_CAPACITY, COLLIDER_TAIL_OFFSET,
+        FLAVOUR_RIGID_BODIES, JOINT_TAIL_CAPACITY, JOINT_TAIL_OFFSET, MpsBodySlotV1,
+        MpsColliderSlotV1, MpsJointSlotV1, MpsPublisherConfigV1, MpsPublisherHostV1,
+        PUBLISH_BAD_CONFIG, PUBLISH_BAD_RECORD, PUBLISH_HOST_ERROR, PUBLISH_NULL_POINTER,
+        PUBLISH_OK, PUBLISHER_ABI_VERSION,
     };
     use mps_arena::{Arena, ArenaSpec};
 
@@ -66,7 +72,8 @@ mod tests {
         }
     }
 
-    /// The publisher configuration the rigid-body layout needs.
+    /// The publisher configuration the rigid-body layout needs: bodies only, so it
+    /// is the frame version 2 published.
     fn config() -> MpsPublisherConfigV1 {
         MpsPublisherConfigV1 {
             abi_version: PUBLISHER_ABI_VERSION,
@@ -78,7 +85,207 @@ mod tests {
             body_count_offset: OFF_BODY_COUNT as u32,
             reserved0: 0,
             reserved: [0; 2],
+            ..no_optional_regions()
         }
+    }
+
+    /// A configuration with neither optional region declared: the version-2 frame
+    /// of a host that has not asked for colliders or joints.
+    fn no_optional_regions() -> MpsPublisherConfigV1 {
+        MpsPublisherConfigV1 {
+            abi_version: PUBLISHER_ABI_VERSION,
+            flavour: 0,
+            header_bytes: 0,
+            body_slot_stride: 0,
+            flags_offset: 0,
+            frame_generation_offset: 0,
+            body_count_offset: 0,
+            reserved0: 0,
+            reserved: [0; 2],
+            collider_slots_offset: 0,
+            collider_slot_stride: 0,
+            collider_flags_offset: 0,
+            collider_count_offset: 0,
+            collider_capacity: 0,
+            joint_slots_offset: 0,
+            joint_slot_stride: 0,
+            joint_flags_offset: 0,
+            joint_count_offset: 0,
+            joint_capacity: 0,
+            reserved_v3: [0; 2],
+        }
+    }
+
+    /// [`config`] plus the collider and joint regions of the arena [`spec`]
+    /// builds: the whole frame, in one window.
+    ///
+    /// Everything about the two regions comes from the arena itself — the bases
+    /// from its header, the strides from its spec, the capacities from the object —
+    /// so the fixture cannot describe a region the arena does not have. That is
+    /// also why the arena passed here must be built with a collider capacity (see
+    /// [`full_arena`]).
+    fn full_config(arena: &Arena) -> MpsPublisherConfigV1 {
+        let spec = arena.spec();
+        assert!(
+            arena.header_u64(OFF_COLLIDER_SLOTS) > 0,
+            "the fixture arena must reserve a collider region"
+        );
+        assert!(
+            arena.header_u64(OFF_JOINT_SLOTS) > 0,
+            "the fixture arena must reserve a joint region"
+        );
+        MpsPublisherConfigV1 {
+            collider_slots_offset: arena.header_u64(OFF_COLLIDER_SLOTS),
+            collider_slot_stride: spec.collider_slot_stride,
+            collider_flags_offset: COLLIDER_SLOT_FLAGS_OFFSET as u32,
+            collider_count_offset: OFF_COLLIDER_COUNT as u32,
+            collider_capacity: arena.max_colliders(),
+            joint_slots_offset: arena.header_u64(OFF_JOINT_SLOTS),
+            joint_slot_stride: spec.joint_slot_stride,
+            joint_flags_offset: OFF_JOINT_FLAGS as u32,
+            joint_count_offset: OFF_JOINT_COUNT as u32,
+            joint_capacity: arena.max_joints(),
+            ..config()
+        }
+    }
+
+    /// A four-body, four-collider arena: the fixture every region-level test uses,
+    /// because it is the smallest layout that has all three regions.
+    fn full_arena() -> Arena {
+        Arena::new(spec(), 4, 4, 0, 0).expect("arena creation failed")
+    }
+
+    /// One `u32` word of the arena at `offset`.
+    fn arena_u32(arena: &Arena, offset: usize) -> u32 {
+        // SAFETY: `offset` is inside the arena the caller names.
+        unsafe { (arena.as_ptr().add(offset) as *const u32).read_unaligned() }
+    }
+
+    /// One `u64` word of the arena at `offset`.
+    fn arena_u64(arena: &Arena, offset: usize) -> u64 {
+        // SAFETY: as `arena_u32`.
+        unsafe { (arena.as_ptr().add(offset) as *const u64).read_unaligned() }
+    }
+
+    /// Byte offset of collider slot `index` (the base comes from the header, the
+    /// stride from the spec, exactly as a host computes it).
+    fn collider_slot_offset(arena: &Arena, index: u32) -> usize {
+        arena.header_u64(OFF_COLLIDER_SLOTS) as usize
+            + index as usize * arena.spec().collider_slot_stride as usize
+    }
+
+    /// Byte offset of joint record `index`.
+    fn joint_slot_offset(arena: &Arena, index: u32) -> usize {
+        arena.header_u64(OFF_JOINT_SLOTS) as usize
+            + index as usize * arena.spec().joint_slot_stride as usize
+    }
+
+    /// Every byte of a region, from its base to the end of its last slot.
+    fn region_bytes(arena: &Arena, base: usize, len: usize) -> Vec<u8> {
+        // SAFETY: `base .. base + len` is a region of the arena this test owns.
+        unsafe { std::slice::from_raw_parts(arena.as_ptr().add(base), len).to_vec() }
+    }
+
+    /// A collider record with a recognisable payload and a full-length tail.
+    ///
+    /// The tail bytes are the published collider-slot table's payload: parent index
+    /// at 0, its reserved word at 4 (zero), the pose at 8, the three material words
+    /// at 32/40/48 and the four collider words at 56..72. Writing them here is what
+    /// lets the in-tree comparison below say the same numbers the record carries.
+    fn collider_record(index: u32) -> MpsColliderSlotV1 {
+        let mut record = MpsColliderSlotV1::ZEROED;
+        record.index = index;
+        // The whole payload of the arena's 96-byte collider slot: everything from
+        // the byte behind the seqlock generation up to the flags word.
+        record.tail_len = (COLLIDER_SLOT_FLAGS_OFFSET - COLLIDER_TAIL_OFFSET) as u32;
+        assert!((record.tail_len as usize) <= COLLIDER_TAIL_CAPACITY);
+        let values: [(usize, [u8; 8]); 8] = [
+            (8, 1.5f64.to_ne_bytes()),
+            (16, (-2.5f64).to_ne_bytes()),
+            (24, 3.25f64.to_ne_bytes()),
+            (32, 0.75f64.to_ne_bytes()),
+            (40, 0.25f64.to_ne_bytes()),
+            (48, 1000.0f64.to_ne_bytes()),
+            // sensor | active_events | memberships | filter, as two words.
+            (56, [1, 0, 0, 0, 3, 0, 0, 0]),
+            (64, [0b1010, 0, 0, 0, 0b0101, 0, 0, 0]),
+        ];
+        for (at, bytes) in values {
+            record.tail[at..at + 8].copy_from_slice(&bytes);
+        }
+        // parent_body_index: 7, and its reserved word stays zero.
+        record.tail[0..4].copy_from_slice(&7u32.to_ne_bytes());
+        record
+    }
+
+    /// A joint record with a recognisable payload and a full-length tail.
+    fn joint_record(index: u32) -> MpsJointSlotV1 {
+        let mut record = MpsJointSlotV1::ZEROED;
+        record.index = index;
+        // "enabled" plus "this record holds a published joint", which is what the
+        // in-tree writer publishes in the same word.
+        record.flags = mps_arena::header::JOINT_FLAG_ENABLED | mps_arena::header::JOINT_FLAG_VALID;
+        // The whole payload of the arena's 128-byte joint record: the shared prefix
+        // in front of the flags word plus everything behind it up to the reserved
+        // tail.
+        record.tail_len =
+            (OFF_JOINT_FLAGS - JOINT_TAIL_OFFSET + OFF_JOINT_RESERVED - OFF_JOINT_FLAGS - 4) as u32;
+        assert!((record.tail_len as usize) <= JOINT_TAIL_CAPACITY);
+        record.tail[0..8].copy_from_slice(&0x1234_5678_9ABC_DEF0u64.to_ne_bytes());
+        record.tail[8..12].copy_from_slice(&1u32.to_ne_bytes());
+        record.tail[12..20].copy_from_slice(&11u64.to_ne_bytes());
+        record.tail[20..28].copy_from_slice(&22u64.to_ne_bytes());
+        for (component, value) in [0.5f64, 0.0, 0.0].into_iter().enumerate() {
+            let at = 28 + component * 8;
+            record.tail[at..at + 8].copy_from_slice(&value.to_ne_bytes());
+        }
+        for (component, value) in [-0.5f64, 0.0, 0.0].into_iter().enumerate() {
+            let at = 52 + component * 8;
+            record.tail[at..at + 8].copy_from_slice(&value.to_ne_bytes());
+        }
+        for (component, value) in [0.25f64, -0.125, 0.0625].into_iter().enumerate() {
+            let at = 76 + component * 8;
+            record.tail[at..at + 8].copy_from_slice(&value.to_ne_bytes());
+        }
+        record.tail[100..104].copy_from_slice(&1u32.to_ne_bytes());
+        record
+    }
+
+    /// The in-tree twin of [`collider_record`]: the same numbers through
+    /// `Arena::flush_collider`.
+    fn flush_collider_in_tree(arena: &Arena, record: &MpsColliderSlotV1) {
+        arena.flush_collider(
+            record.index,
+            7,
+            f64::from_ne_bytes(record.tail[8..16].try_into().unwrap()),
+            f64::from_ne_bytes(record.tail[16..24].try_into().unwrap()),
+            f64::from_ne_bytes(record.tail[24..32].try_into().unwrap()),
+            f64::from_ne_bytes(record.tail[32..40].try_into().unwrap()),
+            f64::from_ne_bytes(record.tail[40..48].try_into().unwrap()),
+            f64::from_ne_bytes(record.tail[48..56].try_into().unwrap()),
+            u32::from_ne_bytes(record.tail[56..60].try_into().unwrap()),
+            u32::from_ne_bytes(record.tail[60..64].try_into().unwrap()),
+            u32::from_ne_bytes(record.tail[64..68].try_into().unwrap()),
+            u32::from_ne_bytes(record.tail[68..72].try_into().unwrap()),
+        );
+    }
+
+    /// The in-tree twin of [`joint_record`]: the same numbers through
+    /// `Arena::flush_joint`.
+    fn flush_joint_in_tree(arena: &Arena, record: &MpsJointSlotV1) {
+        let wide = |at: usize| f64::from_ne_bytes(record.tail[at..at + 8].try_into().unwrap());
+        arena.flush_joint(
+            record.index,
+            u64::from_ne_bytes(record.tail[0..8].try_into().unwrap()),
+            u32::from_ne_bytes(record.tail[8..12].try_into().unwrap()),
+            record.flags,
+            u64::from_ne_bytes(record.tail[12..20].try_into().unwrap()),
+            u64::from_ne_bytes(record.tail[20..28].try_into().unwrap()),
+            [wide(28), wide(36), wide(44)],
+            [wide(52), wide(60), wide(68)],
+            [wide(76), wide(84), wide(92)],
+            u32::from_ne_bytes(record.tail[100..104].try_into().unwrap()),
+        );
     }
 
     /// A 256-byte body slot with its flags word at 152: the widest geometry in
@@ -108,21 +315,36 @@ mod tests {
             body_count_offset: OFF_BODY_COUNT as u32,
             reserved0: 0,
             reserved: [0; 2],
+            ..no_optional_regions()
         }
     }
 
     /// The host state behind the `context` pointer: what a real host would keep.
+    ///
+    /// It carries one record list per region, the walk positions answered with
+    /// `0` (skip) per region, the failure switches, and a log of which region the
+    /// driver asked about first, so the one-frame order is observable and not just
+    /// claimed.
     #[derive(Default)]
     struct Frame {
         records: Vec<MpsBodySlotV1>,
+        collider_records: Vec<MpsColliderSlotV1>,
+        joint_records: Vec<MpsJointSlotV1>,
         /// Walk positions answered with `0` (skip) instead of a record.
         skip: Vec<u32>,
-        /// When set, `body_count` answers non-zero (a host-side failure).
+        skip_collider: Vec<u32>,
+        skip_joint: Vec<u32>,
+        /// When set, the matching `*_count` answers non-zero (a host-side failure).
         fail_count: bool,
-        /// When set, `body_slot` answers `-2` (neither 0 nor 1).
+        fail_collider_count: bool,
+        fail_joint_count: bool,
+        /// When set, `body_slot` / `collider_slot` answer `-2` (neither 0 nor 1).
         fail_slot: Option<u32>,
+        fail_collider_slot: Option<u32>,
         began: u32,
         ended: u32,
+        /// One letter per `*_count` call, in the order they ran: `b`, `c`, `j`.
+        order: Vec<u8>,
     }
 
     fn frame_with(records: Vec<MpsBodySlotV1>) -> Frame {
@@ -146,7 +368,8 @@ mod tests {
 
     extern "C" fn body_count(context: *mut c_void, out: *mut u32) -> i32 {
         // SAFETY: see `frame_begin`, and the entry always passes its own word.
-        let frame = unsafe { &*(context as *const Frame) };
+        let frame = unsafe { &mut *(context as *mut Frame) };
+        frame.order.push(b'b');
         if frame.fail_count {
             return 7;
         }
@@ -170,6 +393,61 @@ mod tests {
         1
     }
 
+    extern "C" fn collider_count(context: *mut c_void, out: *mut u32) -> i32 {
+        // SAFETY: see `body_count`.
+        let frame = unsafe { &mut *(context as *mut Frame) };
+        frame.order.push(b'c');
+        if frame.fail_collider_count {
+            return 7;
+        }
+        unsafe { out.write(frame.collider_records.len() as u32) };
+        0
+    }
+
+    extern "C" fn collider_slot(
+        context: *mut c_void,
+        index: u32,
+        out: *mut MpsColliderSlotV1,
+    ) -> i32 {
+        // SAFETY: see `body_slot`.
+        let frame = unsafe { &*(context as *const Frame) };
+        if frame.fail_collider_slot == Some(index) {
+            return -2;
+        }
+        if frame.skip_collider.contains(&index) {
+            return 0;
+        }
+        let Some(record) = frame.collider_records.get(index as usize) else {
+            return -1;
+        };
+        unsafe { out.write(*record) };
+        1
+    }
+
+    extern "C" fn joint_count(context: *mut c_void, out: *mut u32) -> i32 {
+        // SAFETY: see `body_count`.
+        let frame = unsafe { &mut *(context as *mut Frame) };
+        frame.order.push(b'j');
+        if frame.fail_joint_count {
+            return 7;
+        }
+        unsafe { out.write(frame.joint_records.len() as u32) };
+        0
+    }
+
+    extern "C" fn joint_slot(context: *mut c_void, index: u32, out: *mut MpsJointSlotV1) -> i32 {
+        // SAFETY: see `body_slot`.
+        let frame = unsafe { &*(context as *const Frame) };
+        if frame.skip_joint.contains(&index) {
+            return 0;
+        }
+        let Some(record) = frame.joint_records.get(index as usize) else {
+            return -1;
+        };
+        unsafe { out.write(*record) };
+        1
+    }
+
     fn host() -> MpsPublisherHostV1 {
         MpsPublisherHostV1 {
             frame_begin: Some(frame_begin),
@@ -177,6 +455,23 @@ mod tests {
             body_count: Some(body_count),
             body_slot: Some(body_slot),
             reserved: [0; 2],
+            collider_count: Some(collider_count),
+            collider_slot: Some(collider_slot),
+            joint_count: Some(joint_count),
+            joint_slot: Some(joint_slot),
+            reserved_v3: [0; 2],
+        }
+    }
+
+    /// The same vtable without the four optional callbacks: what a version-2 host
+    /// passes, and all a frame with no optional region needs.
+    fn body_only_host() -> MpsPublisherHostV1 {
+        MpsPublisherHostV1 {
+            collider_count: None,
+            collider_slot: None,
+            joint_count: None,
+            joint_slot: None,
+            ..host()
         }
     }
 
@@ -716,5 +1011,450 @@ mod tests {
             "176 bytes cannot hold the header and four 144-byte slots"
         );
         assert_eq!(frame.began, 0);
+    }
+
+    // -----------------------------------------------------------------------
+    // The collider and joint regions (contract version 3)
+    // -----------------------------------------------------------------------
+    //
+    // The tests above are the version-2 frame, body region only, and they keep
+    // passing untouched: that is the proof that a configuration declaring neither
+    // new region publishes exactly what it published before. The tests below are
+    // the same class of proof for the two regions version 3 added — the record
+    // lands where the slot table says, the library and the in-tree writer produce
+    // identical bytes, and the changed bit answers the previous frame on both
+    // paths.
+
+    /// One frame publishes bodies, then colliders, then joints, and publishes the
+    /// three counts after them — all inside one frame window.
+    #[test]
+    fn one_frame_publishes_bodies_then_colliders_then_joints() {
+        let arena = full_arena();
+        let mut frame = frame_with(vec![record(0)]);
+        frame.collider_records = vec![collider_record(0), collider_record(1)];
+        frame.joint_records = vec![joint_record(0)];
+
+        assert_eq!(
+            publish(&arena, &full_config(&arena), &host(), &mut frame),
+            PUBLISH_OK
+        );
+        assert_eq!(frame.began, 1, "frame_begin runs once");
+        assert_eq!(frame.ended, 1, "frame_end runs once");
+        assert_eq!(
+            frame.order, b"bcj",
+            "the driver asks for the regions in the order a reader needs them"
+        );
+        assert_eq!(
+            arena.frame_generation(),
+            2,
+            "one window for all three regions: begin + end"
+        );
+
+        // The three counts are published, after the three walks.
+        assert_eq!(arena.header_u32(OFF_BODY_COUNT), 1);
+        assert_eq!(arena.header_u32(OFF_COLLIDER_COUNT), 2);
+        assert_eq!(arena.header_u32(OFF_JOINT_COUNT), 1);
+
+        // Every record was written, each inside its own seqlock window.
+        for index in 0..2 {
+            let generation = arena_u64(&arena, collider_slot_offset(&arena, index));
+            assert!(
+                generation > 0 && generation.is_multiple_of(2),
+                "collider {index} generation {generation} is not a stable seqlock value"
+            );
+        }
+        let generation = arena_u64(&arena, joint_slot_offset(&arena, 0));
+        assert!(generation > 0 && generation.is_multiple_of(2));
+
+        // The collider payload landed at the offsets the collider-slot table names,
+        // with the change bit set (the slot was empty before this frame).
+        let slot = collider_slot_offset(&arena, 0);
+        assert_eq!(arena_u32(&arena, slot + 8), 7, "parent_body_index");
+        assert_eq!(
+            arena_u32(&arena, slot + COLLIDER_SLOT_FLAGS_OFFSET) & COLLIDER_SLOT_FLAG_CHANGED,
+            COLLIDER_SLOT_FLAG_CHANGED
+        );
+        // And so did the joint record's: kind 1, body handles 11 and 22.
+        let record = joint_slot_offset(&arena, 0);
+        assert_eq!(arena_u32(&arena, record + 16), 1, "joint kind");
+        assert_eq!(arena_u64(&arena, record + 24), 11);
+        assert_eq!(arena_u64(&arena, record + 32), 22);
+        assert!(
+            arena_u32(&arena, record + OFF_JOINT_FLAGS) & JOINT_FLAG_CHANGED == JOINT_FLAG_CHANGED,
+            "the first frame differs from the empty record"
+        );
+        assert!(
+            arena_u32(&arena, record + OFF_JOINT_FLAGS) & mps_arena::header::JOINT_FLAG_VALID != 0,
+            "the flags word the host supplied is published"
+        );
+    }
+
+    /// **The proof for the collider region**: the same records published twice —
+    /// once in-tree and once through the library — leave identical bytes.
+    #[test]
+    fn the_library_and_the_in_tree_writer_publish_the_same_collider_bytes() {
+        let in_tree = full_arena();
+        let library = full_arena();
+
+        let records = vec![collider_record(0), collider_record(1), collider_record(2)];
+        for record in &records {
+            flush_collider_in_tree(&in_tree, record);
+        }
+        in_tree.finish_collider_flush(records.len() as u32);
+
+        let mut frame = Frame {
+            collider_records: records.clone(),
+            ..Frame::default()
+        };
+        assert_eq!(
+            publish(&library, &full_config(&library), &host(), &mut frame),
+            PUBLISH_OK
+        );
+
+        let base = in_tree.header_u64(OFF_COLLIDER_SLOTS) as usize;
+        assert!(base > 0, "the collider region offset is published");
+        assert_eq!(
+            base,
+            library.header_u64(OFF_COLLIDER_SLOTS) as usize,
+            "both arenas publish the same collider base"
+        );
+        assert_eq!(
+            in_tree.header_u32(OFF_COLLIDER_COUNT),
+            library.header_u32(OFF_COLLIDER_COUNT),
+            "the published collider count"
+        );
+        assert_eq!(
+            in_tree.header_u32(OFF_COLLIDER_COUNT),
+            3,
+            "three records, three slots"
+        );
+
+        // The whole region, up to the arena's capacity, so a slot neither path
+        // wrote is compared too.
+        let len = in_tree.max_colliders() as usize * in_tree.spec().collider_slot_stride as usize;
+        assert_eq!(
+            region_bytes(&in_tree, base, len),
+            region_bytes(&library, base, len),
+            "the two publishers must produce identical collider-slot bytes"
+        );
+    }
+
+    /// **The proof for the joint region**: the same records published twice — once
+    /// in-tree and once through the library — leave identical bytes.
+    #[test]
+    fn the_library_and_the_in_tree_writer_publish_the_same_joint_bytes() {
+        let in_tree = full_arena();
+        let library = full_arena();
+
+        let records = vec![joint_record(0), joint_record(1)];
+        for record in &records {
+            flush_joint_in_tree(&in_tree, record);
+        }
+        in_tree.finish_joint_flush(records.len() as u32);
+
+        let mut frame = Frame {
+            joint_records: records.clone(),
+            ..Frame::default()
+        };
+        assert_eq!(
+            publish(&library, &full_config(&library), &host(), &mut frame),
+            PUBLISH_OK
+        );
+
+        let base = in_tree.header_u64(OFF_JOINT_SLOTS) as usize;
+        assert!(base > 0, "the joint region offset is published");
+        assert_eq!(
+            in_tree.header_u32(OFF_JOINT_COUNT),
+            library.header_u32(OFF_JOINT_COUNT),
+            "the published joint count"
+        );
+        // Two records plus the reclaim tail: the in-tree flush clears nothing here
+        // (previous was 0), so only the two records are compared.
+        let len = 2 * in_tree.spec().joint_slot_stride as usize;
+        assert_eq!(
+            region_bytes(&in_tree, base, len),
+            region_bytes(&library, base, len),
+            "the two publishers must produce identical joint-record bytes"
+        );
+    }
+
+    /// The changed bit of both new regions answers "differs from the previous
+    /// published frame": set on the frame that moves a record, clear on the frame
+    /// after.
+    #[test]
+    fn the_collider_and_joint_changed_bits_answer_the_previous_frame() {
+        let arena = full_arena();
+        let mut frame = Frame {
+            collider_records: vec![collider_record(0)],
+            joint_records: vec![joint_record(0)],
+            ..Frame::default()
+        };
+        let collider_changed = |arena: &Arena| {
+            arena_u32(
+                arena,
+                collider_slot_offset(arena, 0) + COLLIDER_SLOT_FLAGS_OFFSET,
+            ) & COLLIDER_SLOT_FLAG_CHANGED
+        };
+        let joint_changed = |arena: &Arena| {
+            arena_u32(arena, joint_slot_offset(arena, 0) + OFF_JOINT_FLAGS) & JOINT_FLAG_CHANGED
+        };
+
+        assert_eq!(
+            publish(&arena, &full_config(&arena), &host(), &mut frame),
+            PUBLISH_OK
+        );
+        assert_ne!(
+            collider_changed(&arena),
+            0,
+            "the first collider frame differs from the empty slot"
+        );
+        assert_ne!(
+            joint_changed(&arena),
+            0,
+            "the first joint frame differs from the empty record"
+        );
+
+        // The same records again: byte-for-byte the previous frame, so both bits
+        // clear.
+        assert_eq!(
+            publish(&arena, &full_config(&arena), &host(), &mut frame),
+            PUBLISH_OK
+        );
+        assert_eq!(
+            collider_changed(&arena),
+            0,
+            "a collider that did not move must not claim a change"
+        );
+        assert_eq!(
+            joint_changed(&arena),
+            0,
+            "a joint whose payload repeated must not claim a change"
+        );
+
+        // One byte of each payload flips: both bits are back.
+        frame.collider_records[0].tail[8] ^= 0x01;
+        frame.joint_records[0].tail[76] ^= 0x01;
+        assert_eq!(
+            publish(&arena, &full_config(&arena), &host(), &mut frame),
+            PUBLISH_OK
+        );
+        assert_ne!(
+            collider_changed(&arena),
+            0,
+            "a moved collider claims the change"
+        );
+        assert_ne!(
+            joint_changed(&arena),
+            0,
+            "a joint whose impulse changed claims the change"
+        );
+    }
+
+    /// A configuration that declares neither region publishes exactly the frame
+    /// version 2 published — with the callbacks either absent (a version-2 host) or
+    /// present but never asked (a version-3 host that wants bodies only).
+    #[test]
+    fn a_configuration_without_the_optional_regions_publishes_only_bodies() {
+        for (why, host) in [
+            ("a version-2 vtable", body_only_host()),
+            ("a vtable that has the callbacks", host()),
+        ] {
+            let arena = full_arena();
+            let mut frame = Frame {
+                records: vec![record(0)],
+                collider_records: vec![collider_record(0)],
+                joint_records: vec![joint_record(0)],
+                ..Frame::default()
+            };
+            assert_eq!(
+                publish(&arena, &config(), &host, &mut frame),
+                PUBLISH_OK,
+                "{why}: a body-only configuration must publish"
+            );
+            assert_eq!(
+                frame.order, b"b",
+                "{why}: no optional region may be asked about"
+            );
+            assert_eq!(arena.header_u32(OFF_BODY_COUNT), 1);
+            assert_eq!(
+                arena.header_u32(OFF_COLLIDER_COUNT),
+                0,
+                "{why}: no collider count was published"
+            );
+            assert_eq!(
+                arena.header_u32(OFF_JOINT_COUNT),
+                0,
+                "{why}: no joint count was published"
+            );
+            for index in 0..arena.max_colliders() {
+                assert_eq!(
+                    arena_u64(&arena, collider_slot_offset(&arena, index)),
+                    0,
+                    "{why}: collider slot {index} must stay empty"
+                );
+            }
+            assert_eq!(
+                arena_u64(&arena, joint_slot_offset(&arena, 0)),
+                0,
+                "{why}: the joint record must stay empty"
+            );
+            assert_eq!(arena.frame_generation(), 2, "{why}: one frame, one window");
+        }
+    }
+
+    /// A region the configuration declares is a region the vtable has to serve:
+    /// without its two callbacks the frame is refused before anything is written.
+    #[test]
+    fn a_declared_region_without_its_callbacks_is_refused() {
+        let arena = full_arena();
+
+        let mut frame = frame_with(vec![record(0)]);
+        assert_eq!(
+            publish(&arena, &full_config(&arena), &body_only_host(), &mut frame),
+            PUBLISH_BAD_CONFIG,
+            "neither optional region has callbacks"
+        );
+        assert_eq!(frame.began, 0, "no callback may run");
+        assert_eq!(arena.frame_generation(), 0, "no frame opened");
+        assert_eq!(arena.header_u32(OFF_BODY_COUNT), 0);
+
+        // Only the collider callbacks are present: the joint region is still
+        // declared and still unserved.
+        let mut half = body_only_host();
+        half.collider_count = Some(collider_count);
+        half.collider_slot = Some(collider_slot);
+        let mut frame = frame_with(vec![record(0)]);
+        assert_eq!(
+            publish(&arena, &full_config(&arena), &half, &mut frame),
+            PUBLISH_BAD_CONFIG,
+            "a declared joint region without callbacks is a bad configuration"
+        );
+        assert_eq!(frame.began, 0);
+    }
+
+    /// A collider record the slot cannot carry stops the frame at that record, and
+    /// the refusal names the record.
+    #[test]
+    fn a_collider_record_the_slot_cannot_carry_is_refused() {
+        // The collider slot leaves 72 bytes in front of its flags word and 12
+        // behind it, so 84 is the whole unmodelled region and 88 cannot fit.
+        let cases: [(&str, u32, i32); 3] = [
+            ("a tail above the slot's room", 88, PUBLISH_BAD_RECORD),
+            ("a tail that is not whole words", 74, PUBLISH_BAD_RECORD),
+            (
+                "a tail above the record's capacity",
+                100,
+                PUBLISH_BAD_RECORD,
+            ),
+        ];
+        for (why, tail_len, expected) in cases {
+            let arena = full_arena();
+            let mut record = collider_record(0);
+            record.tail_len = tail_len;
+            let mut frame = Frame {
+                collider_records: vec![record],
+                ..Frame::default()
+            };
+            assert_eq!(
+                publish(&arena, &full_config(&arena), &host(), &mut frame),
+                expected,
+                "{why} must be refused as a bad record"
+            );
+            assert_eq!(
+                arena.frame_generation() % 2,
+                0,
+                "{why}: the frame is closed again"
+            );
+            assert_eq!(
+                arena.header_u32(OFF_COLLIDER_COUNT),
+                0,
+                "{why}: no count of the failed frame is published"
+            );
+        }
+
+        // The same slot accepts a tail that exactly fills the unmodelled region,
+        // so the refusals above are about the size, not about the offset rule.
+        let arena = full_arena();
+        let mut record = collider_record(0);
+        record.tail_len = 84;
+        let mut frame = Frame {
+            collider_records: vec![record],
+            ..Frame::default()
+        };
+        assert_eq!(
+            publish(&arena, &full_config(&arena), &host(), &mut frame),
+            PUBLISH_OK,
+            "84 bytes is exactly the unmodelled region of the collider slot"
+        );
+    }
+
+    /// A shrunken frame reclaims the slot a record left behind, and a skipped
+    /// record leaves its slot alone — the collider and joint halves of the rules the
+    /// body tests state.
+    #[test]
+    fn a_shrunken_collider_frame_reclaims_the_slots_it_no_longer_covers() {
+        let arena = full_arena();
+        let mut frame = Frame {
+            collider_records: vec![collider_record(0), collider_record(1), collider_record(2)],
+            ..Frame::default()
+        };
+        assert_eq!(
+            publish(&arena, &full_config(&arena), &host(), &mut frame),
+            PUBLISH_OK
+        );
+        assert_eq!(arena.header_u32(OFF_COLLIDER_COUNT), 3);
+        let written = arena_u64(&arena, collider_slot_offset(&arena, 2));
+        assert!(written > 0);
+
+        // One collider left: slots [1 .. 3) are reclaimed, and the count says one.
+        let mut shrunken = Frame {
+            collider_records: vec![collider_record(0)],
+            ..Frame::default()
+        };
+        assert_eq!(
+            publish(&arena, &full_config(&arena), &host(), &mut shrunken),
+            PUBLISH_OK
+        );
+        assert_eq!(arena.header_u32(OFF_COLLIDER_COUNT), 1);
+        for index in 1..3 {
+            assert_eq!(
+                arena_u64(&arena, collider_slot_offset(&arena, index)),
+                0,
+                "collider slot {index} left the published window"
+            );
+        }
+
+        // A skip is not a write: the slot keeps the generation it had.
+        let before = arena_u64(&arena, joint_slot_offset(&arena, 0));
+        let mut published = Frame {
+            joint_records: vec![joint_record(0)],
+            ..Frame::default()
+        };
+        assert_eq!(
+            publish(&arena, &full_config(&arena), &host(), &mut published),
+            PUBLISH_OK
+        );
+        let after = arena_u64(&arena, joint_slot_offset(&arena, 0));
+        assert!(after > before, "the joint record was published");
+
+        let mut skipping = Frame {
+            skip_joint: vec![0],
+            joint_records: vec![joint_record(0)],
+            ..Frame::default()
+        };
+        assert_eq!(
+            publish(&arena, &full_config(&arena), &host(), &mut skipping),
+            PUBLISH_OK
+        );
+        assert_eq!(
+            arena_u64(&arena, joint_slot_offset(&arena, 0)),
+            after,
+            "a skipped joint record is not written at all"
+        );
+        assert_eq!(
+            arena.header_u32(OFF_JOINT_COUNT),
+            1,
+            "the count still covers the index the frame skipped"
+        );
     }
 }
