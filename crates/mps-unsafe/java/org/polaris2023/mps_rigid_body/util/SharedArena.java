@@ -76,7 +76,10 @@ package org.polaris2023.mps_rigid_body.util;
  * header size it remembers: the rigid-body header grew from 128 to 160 and then
  * to 176 bytes and a hardcoded 128 addresses the wrong bytes without raising
  * anything. A legacy 128-byte-header arena ({@code mps-cosmos}) publishes no such
- * field, and for it the base is {@link #LEGACY_HEADER_BYTES}. The body cold
+ * field, and for it the base is {@link #LEGACY_HEADER_BYTES}. That flavour's
+ * layout version 5 also publishes the cross-slot frame generation at
+ * {@link #OFF_FRAME_GENERATION_COSMOS}; a rigid-body arena keeps its own word at
+ * {@link #OFF_FRAME_GENERATION}. The body cold
  * region follows the same rule: its base and its record stride are read from
  * {@link #OFF_BODY_COLD_SLOTS} and {@link #OFF_BODY_COLD_SLOT_STRIDE}, never
  * derived from a header size or from the record width of today.
@@ -326,10 +329,34 @@ public final class SharedArena {
     private static final long MAGIC_RIGID_BODY = 0x4D50535F4152454EL;
     /** Magic of a cosmos arena: the ASCII bytes {@code COSMAREN}. */
     private static final long MAGIC_COSMOS = 0x434F534D4152454EL;
+    /**
+     * Header offset of the cross-slot {@code frame_generation} word of a
+     * rigid-body arena ({@code u64}).
+     *
+     * <p><b>Odd while a writer is inside a frame, even when the arena is
+     * stable.</b> A host reads it <em>before</em> and <em>after</em> the slots it
+     * wants: an odd value, or one that moved, means a frame was published in the
+     * middle of the read, so the slots may mix two steps and the host re-reads.
+     * Only after both reads agree can {@link #poseChanged(int)} be trusted to
+     * describe one frame.
+     */
+    public static final int OFF_FRAME_GENERATION = 128;
+
+    /**
+     * The same word for a cosmos arena, at that flavour's own offset.
+     *
+     * <p>Cosmos has no collider side, so it publishes the generation in the
+     * header word the shared regional header reserves for a collider-slot base -
+     * a word a cosmos header never uses for anything else. The discipline, the
+     * parity and the meaning are identical to {@link #OFF_FRAME_GENERATION}; only
+     * the offset differs, because the two flavours keep their own headers.
+     */
+    public static final int OFF_FRAME_GENERATION_COSMOS = 112;
+
     /** Layout version of the rigid-body arena this class understands. */
     private static final int VERSION_RIGID_BODY = 7;
     /** Layout version of the cosmos arena this class understands. */
-    private static final int VERSION_COSMOS = 4;
+    private static final int VERSION_COSMOS = 5;
 
     /**
      * Body-slot field offsets of a rigid-body arena, in the order
@@ -346,11 +373,16 @@ public final class SharedArena {
      * Body-slot field offsets of a cosmos arena, same order.
      *
      * <p>{@code quat} stays {@link #BODY_SLOT_NO_FIELD}: a cosmos slot carries
-     * the sector and domain index in its tail instead of a rotation. It
-     * publishes no flags word either, so that field is absent as well.
+     * the sector and domain index in its tail instead of a rotation.
+     * {@code flags} is 152: cosmos arena version 5 publishes the changed bit
+     * ({@link #BODY_SLOT_FLAG_CHANGED}) in the first word of the alignment
+     * padding that earlier versions left between the domain edge exponent and
+     * the domain index, so the slot keeps its 256 bytes and no field moves.
+     * A version-4 cosmos arena has no such word, which is why the version check
+     * refuses one instead of silently reading the domain index.
      */
     private static final int[] COSMOS_BODY_SLOT = {
-        0, 8, BODY_SLOT_NO_FIELD, 32, 56, 96, BODY_SLOT_NO_FIELD
+        0, 8, BODY_SLOT_NO_FIELD, 32, 56, 96, 152
     };
 
     /** Attempts {@link #readPose(int, double[])} makes before giving up. */
@@ -484,6 +516,25 @@ public final class SharedArena {
     /** The layout version of the mapped arena. */
     public int version() {
         return version;
+    }
+
+    /**
+     * The cross-slot {@code frame_generation} of the mapped arena.
+     *
+     * <p>Read it before and after the slots a frame needs: both reads must be
+     * equal and even, otherwise a frame was published while the host was reading
+     * and the slots it got may belong to two different steps. This is the only
+     * check that covers a <em>set</em> of slots - the per-slot seqlock behind
+     * {@link #poseChanged(int)} only proves one slot is stable, which is not
+     * enough when a host reads a body's pose and another body's pose as one
+     * picture.
+     *
+     * @return the generation word; odd means a writer is publishing right now,
+     *         and {@code 0} means no frame has been published yet
+     */
+    public long frameGeneration() {
+        int offset = flavour == FLAVOUR_COSMOS ? OFF_FRAME_GENERATION_COSMOS : OFF_FRAME_GENERATION;
+        return headerLong(offset);
     }
 
     /** {@link #FLAVOUR_CORE} or {@link #FLAVOUR_COSMOS}. */

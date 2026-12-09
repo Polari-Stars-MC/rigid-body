@@ -50,7 +50,7 @@
 | 指标 | 数值 |
 | --- | --- |
 | 工作区 crate | 19 |
-| 测试数（`mps-test`，镜像全部 crate） | 2319 |
+| 测试数（`mps-test`，镜像全部 crate） | 2325 |
 | `mps-formula` 子模块（学科 + 科学家）/ 公开函数 | 147 / 947 |
 | `mps-core` C 导出（`pub extern "C"`） | 1120 |
 | `mps-cosmos` C 导出（`cosmos_*`） | 141 |
@@ -252,6 +252,7 @@ body 槽的 bit0、碰撞体槽的 bit0、joint 记录的 bit2 这三个 change 
 
 槽步长与 cold 步长每次从 header 读（偏移 `48` / `168`），不要写死：布局版本 5 把 body 槽从 96 加宽到 128、header 从 160 加宽到 176，布局版本 6 又把 body 槽从 128 加宽到 144（那个 flags 字），硬编码旧数字只会静默读到错位的字节。
 
+**cosmos** 竞技场自布局版本 5 起发布同样这两个字，但用**它自己的偏移**：跨槽帧代数在 header 偏移 `112`，body 槽的变更位在槽偏移 `152`（`flags` 字 bit0，`MPS_COSMOS_BODY_SLOT_FLAG_CHANGED`）。请按头文件导出的常量读这两个位置，别套 `mps-core` 的数字——两个 flavour 共享的是同一个纪律和同一个含义，不是同一组偏移。凡 flush 正在发布期间该代数为奇数、竞技场稳定时为偶数，所以宿主在两次槽读取**之前**与**之后**各读一次，读到奇数或前后不等就重读；变更位表示该 body 的载荷是否与**紧邻上一帧**不同，因此渲染器可以跳过所有这一位为 `0` 的 body 的上传。
 常用命令号：`0` AddForce、`2` SetVelocity、`3` SetPose（位置 + 单位四元数）、`4` ApplyImpulse、`6` WakeUp、`12` AddForceAtPoint、`15` ApplyImpulseAtPoint。同一个编号和布局在 `mps-core` 与 `mps-cosmos` 两个竞技场里完全一致，`mps-test` 有值守测试盯着这条一致性。
 
 ### 2b. 超过一次映射的 arena（分段映射）

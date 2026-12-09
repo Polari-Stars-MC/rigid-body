@@ -6,13 +6,17 @@
 //! workspace ships two arenas that speak one protocol (`mps-core`'s rigid-body
 //! arena and this one).  What stays here is everything cosmos-specific:
 //!
-//! - the numbers [`ArenaSpec`] needs: the "COSMAREN" magic, layout version 4, the
+//! - the numbers [`ArenaSpec`] needs: the "COSMAREN" magic, layout version 5, the
 //!   128-byte header, cosmos's 256-byte body slot, the 1 GiB x 1024 segment
 //!   budget and the capacity caps,
 //! - the **body-slot payload**: the seqlock writer that appends the body's
 //!   containing block (sector index + universe-domain index) to the pose and
 //!   velocity block, and the flush loops that read a `RigidBodySet` and the frame
 //!   graph,
+//! - the **frame generation** ([`OFF_FRAME_GENERATION`]) and the body slot's
+//!   **changed bit** ([`MPS_COSMOS_BODY_SLOT_FLAG_CHANGED`]) — the two words
+//!   `mps-core` has published since arena version 4, here in the sizes this
+//!   flavour already had,
 //! - the C declarations `include/cosmos.h` is generated from (`c_abi`).
 //!
 //! ```text
@@ -36,7 +40,7 @@
 //! command-ring base from the header; a 0 offset means the region is absent.
 //!
 //! The header magic/version are cosmos-specific (`0x434F534D_4152454E` =
-//! "COSMAREN", version 4) so a Java `ByteBuffer` can distinguish a cosmos arena
+//! "COSMAREN", version 5) so a Java `ByteBuffer` can distinguish a cosmos arena
 //! from a core arena at map time and reject a mismatch.
 //!
 //! ## Synchronization protocol
@@ -48,6 +52,15 @@
 //! consumer): Java writes a 64-byte slot then bumps `cmd_write` (header offset
 //! 44); Rust drains `[0, cmd_write)` at the top of `step` and resets the index
 //! to 0.
+//!
+//! A per-slot seqlock only proves that *one* slot is stable. To read a whole
+//! frame the host reads the **cross-slot** `frame_generation` first
+//! ([`OFF_FRAME_GENERATION`]): it is odd while a flush is publishing slots and
+//! even when the arena is stable, so `before == after && even` means every slot
+//! the host read belongs to the same published frame. A body's changed bit
+//! ([`MPS_COSMOS_BODY_SLOT_FLAG_CHANGED`]) says whether that body's payload
+//! differs from the frame published immediately before the one the host is
+//! reading.
 //!
 //! Payload words are stored as atomic integer bit patterns. Java readers must
 //! use Acquire/volatile reads for payload words between the two generation
@@ -66,8 +79,8 @@
 
 use std::ops::Deref;
 
+use mps_arena::holes::{SlotPayload, publish_slot, push_narrow, push_wide};
 use mps_arena::{ArenaSpec, SegmentDescriptor};
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 // The command protocol is owned by `mps-arena`.  These paths are the ones this
 // crate published before the extraction, so `world.rs`, `ffi.rs` and the
@@ -92,7 +105,22 @@ pub const MPS_COSMOS_ARENA_MAGIC: u64 = 0x434F534D_4152454E;
 /// slot widened from 40 to 64 bytes and `body_index` moved from offset 8 to 4,
 /// so a command written by the same host code means the same thing in either
 /// arena.
-pub const ARENA_VERSION: u32 = 4;
+///
+/// v5 added the two words `mps-core` has published since arena version 4: a
+/// cross-slot **frame generation** and a per-body **changed bit**. Both fit
+/// inside the sizes v4 published — the 128-byte header and the 256-byte body
+/// slot — so this version moves no offset a host already reads:
+///
+/// - `frame_generation` (`u64`) sits at header offset 112
+///   ([`OFF_FRAME_GENERATION`]), the word the shared regional header reserves for
+///   this flavour's collider-slot base: cosmos has no collider side at all, so
+///   the word is dead here and reusing it keeps the header 128 bytes,
+/// - the body slot's `flags` word (`u32`) sits at slot offset 152
+///   ([`OFF_BODY_FLAGS`]), the first word of the alignment padding v3 left
+///   between the domain `edge_exp` and the domain index: bit 0 is
+///   [`MPS_COSMOS_BODY_SLOT_FLAG_CHANGED`], "the payload in this slot differs
+///   from the one the previous published frame carried".
+pub const ARENA_VERSION: u32 = 5;
 
 /// The **two-level block** a rigid body belongs to (sector + domain), written into the body slot in one go by
 /// [`SharedArena::flush_all_bodies_with_chunks`].
@@ -144,6 +172,14 @@ impl ChunkRef<'_> {
 /// 224..256   domain index z
 /// ```
 ///
+/// v5 uses the first word of the alignment padding v3 left between the domain
+/// `edge_exp` and the domain index: `152..156` carries the body's `flags` word
+/// and `156..160` stays reserved (published as zero on every flush), so the
+/// record keeps its 256 bytes and every field above keeps its offset. The flags
+/// word is where a body says "the payload I carry differs from the one the
+/// previous published frame carried", which is what lets a host skip the upload
+/// of a body it already holds.
+///
 /// Both index levels use **big-endian two's complement**: Java's `new BigInteger(bytes)` reads it directly, so the host needs no
 /// custom decoding at all.
 ///
@@ -186,6 +222,13 @@ pub const MPS_COSMOS_CMD_PROTOCOL_VERSION: u32 = 3;
 pub const MPS_COSMOS_CMD_HOST_PROTOCOL_SHIFT: u32 = 16;
 
 /// Header size in bytes.
+///
+/// Still 128: version 5's frame generation lives in a word the regional header
+/// already reserves (offset 112, see [`OFF_FRAME_GENERATION`]) and the changed
+/// bit lives in the body slot's existing padding, so neither the header nor the
+/// slot grew. The host-side `mps-unsafe` library publishes this number for the
+/// cosmos flavour, and a host that has not been rebuilt would mis-map every slot
+/// if it moved.
 pub const MPS_COSMOS_HEADER_SIZE: usize = 128;
 
 /// Upper bounds for arena capacities — defense against absurd FFI requests.
@@ -228,6 +271,37 @@ pub const OFF_FLAGS: usize = 12;
 /// Rust, read by the host).
 pub const OFF_CMD_REJECTED: usize = 124;
 
+/// Header offset of `frame_generation` (`u64`): the cross-slot frame counter.
+///
+/// **Odd while a writer is inside a frame, even when the arena is stable.** That
+/// is the contract `mps-core` publishes at its own offset 128 (one bump to odd
+/// before the first slot write, one bump to even after the last), and this arena
+/// keeps the same discipline so a host validates a read the same way in either
+/// flavour:
+///
+/// ```text
+/// before = generation();   // must be even
+/// read every slot you need;
+/// after  = generation();   // must equal `before`
+/// ```
+///
+/// A mismatch (or an odd `before`) means a frame was published in the middle of
+/// the read, so the slots may come from two different steps and the host re-reads.
+/// The per-slot seqlock only guarantees one slot at a time; this word is what
+/// makes a whole frame coherent, and it is the first thing a host reads.
+///
+/// The word is the shared regional header's **collider-slot base**
+/// (`mps_arena::header::OFF_COLLIDER_SLOTS`). Cosmos has no collider side at all —
+/// [`ArenaSpec::collider_side`] is false, `max_colliders` and
+/// `collider_slot_stride` are both 0 — so that word is dead in this flavour and
+/// nothing ever reads a collider base out of a cosmos arena. Reusing it is what
+/// keeps the header at 128 bytes, which the host-side `mps-unsafe` library
+/// publishes for this flavour; a new header word would move every slot base in a
+/// host that was not rebuilt. The assertions at the bottom of the constants pin
+/// that reasoning: the moment this arena grows a collider side, the build fails
+/// instead of silently publishing a base where a generation lives.
+pub const OFF_FRAME_GENERATION: usize = 112;
+
 /// Body-slot offset of the sector-chunk index (48 bytes: 3 × 16 BE two's complement).
 pub const OFF_BODY_SECTOR_INDEX: usize = 96;
 /// Body-slot offset of `edge_exp` (`u32`); `u32::MAX` = not inside any sector chunk.
@@ -240,6 +314,57 @@ pub const OFF_BODY_DOMAIN_INDEX: usize = 160;
 pub const OFF_BODY_DOMAIN_EDGE_EXP: usize = 148;
 /// Sentinel for [`OFF_BODY_DOMAIN_EDGE_EXP`]: the body is not inside any universe domain.
 pub const DOMAIN_EDGE_EXP_NONE: u32 = u32::MAX;
+
+/// Body-slot offset of the `flags` word (`u32`).
+///
+/// The word sits in the alignment padding v3 left between the domain `edge_exp`
+/// (148) and the domain index (160): `152..156` is `flags`, `156..160` stays
+/// reserved and is published as zero on every flush. So version 5 added a field
+/// to the 256-byte record **without moving any existing one** — a host that read
+/// a v4 slot reads the same bytes at the same offsets, and the slot stride stays
+/// [`MPS_COSMOS_BODY_SLOT_STRIDE`].
+///
+/// A host reads it under the same seqlock loop as the payload (generation →
+/// payload → generation), because the bit describes exactly the payload published
+/// beside it.
+pub const OFF_BODY_FLAGS: usize = 152;
+
+/// Body-slot `flags` bit 0: the payload in this slot differs from the payload the
+/// **previous** published frame carried.
+///
+/// The cosmos twin of `mps-core`'s `BODY_SLOT_FLAG_CHANGED` — same bit number,
+/// same meaning, and literally the same comparison: the writer builds the payload
+/// it is about to publish, compares it with the bytes the slot already holds
+/// (which *are* the previous published frame's, because one arena holds one
+/// region and one writer owns it), and publishes the answer inside that payload's
+/// seqlock window through `mps_arena::holes::publish_slot`.
+///
+/// A reader must therefore treat it as "differs from the frame published
+/// **immediately before** the one I am reading" — **never** as "the body changed
+/// at all" and never as "the body moved":
+///
+/// - it is recomputed from scratch on every flush, so a body that changed once
+///   and then stops reads 0 on the next frame,
+/// - it compares every payload word, so a sector or domain block change (not just
+///   a pose change) sets it, and a payload that comes back to byte-for-byte the
+///   previous frame's value clears it,
+/// - a slot that was never published carries generation 0 and a zero flags word,
+///   so it never claims a change.
+///
+/// The prefix mirrors `MPS_COSMOS_ARENA_FLAG_SEGMENTED`: this is cosmos's own
+/// macro name so a host can include both `cosmos.h` and `rigid_body.h`.
+pub const MPS_COSMOS_BODY_SLOT_FLAG_CHANGED: u32 = 1 << 0;
+
+/// The cosmos body slot's payload plan for `mps_arena::holes::publish_slot`.
+///
+/// The compared payload is everything after the 8-byte seqlock generation and
+/// before the end of the 256-byte record, **excluding** the flags word at
+/// [`OFF_BODY_FLAGS`]: slot words `8..152` and `156..256`. That is the same
+/// [`SlotPayload`] shape every record in `mps-arena` uses, so this arena inherits
+/// the comparison (and its "differs from the previous published frame" meaning)
+/// instead of growing a second implementation.
+const COSMOS_BODY_SLOT: SlotPayload =
+    SlotPayload::new(8, OFF_BODY_FLAGS, MPS_COSMOS_BODY_SLOT_STRIDE as usize);
 
 // ---------------------------------------------------------------------------
 // The per-arena parameters
@@ -323,6 +448,38 @@ const _: () = {
     assert!(OFF_CMD_RING == mps_arena::header::OFF_CMD_RING);
     assert!(OFF_CMD_REJECTED == mps_arena::header::OFF_CMD_REJECTED);
     assert!(MPS_COSMOS_HEADER_SIZE >= mps_arena::header::OFF_CMD_REJECTED + 4);
+    // The frame generation reuses the word the regional header reserves for the
+    // collider-slot base. That is only honest while this flavour has no collider
+    // side *at all*: the moment it grows one, the collider base becomes a real
+    // offset and a host would read a frame counter as a pointer. Grow the header
+    // (and the host-side `mps-unsafe` table with it) instead of deleting this
+    // assertion.
+    assert!(OFF_FRAME_GENERATION == mps_arena::header::OFF_COLLIDER_SLOTS);
+    assert!(!arena_spec().collider_side);
+    assert!(arena_spec().max_colliders == 0);
+    assert!(arena_spec().collider_slot_stride == 0);
+    // The generation is a `u64` inside the 128-byte header, 8-byte aligned, and
+    // the header stays below the shared frame-bearing header on purpose: the
+    // words `mps-arena` writes from `FRAME_HEADER_BYTES` up do not exist here, so
+    // the shared frame accessors stay inert and these bytes are ours alone.
+    assert!(OFF_FRAME_GENERATION.is_multiple_of(8));
+    assert!(OFF_FRAME_GENERATION + 8 <= MPS_COSMOS_HEADER_SIZE);
+    assert!(MPS_COSMOS_HEADER_SIZE.is_multiple_of(8));
+    assert!(!arena_spec().has_frame_generation());
+    // The body slot's flags word: one word of the v3 alignment padding, in front
+    // of the domain index and behind the domain `edge_exp`, with its own reserved
+    // word still behind it. The changed bit is the shared one, not a second
+    // definition of "changed".
+    assert!(OFF_BODY_DOMAIN_EDGE_EXP + 4 == OFF_BODY_FLAGS);
+    assert!(OFF_BODY_FLAGS + 8 <= OFF_BODY_DOMAIN_INDEX);
+    assert!(MPS_COSMOS_BODY_SLOT_FLAG_CHANGED == mps_arena::header::BODY_SLOT_FLAG_CHANGED);
+    // One record, one stride: the plan the writer compares and the record the
+    // host reads are the same bytes, and the flags word is a word of the record
+    // that is not compared with itself. The payload is 36 words in front of the
+    // flags word (8..152) and 25 behind it (156..256), i.e. 61 of the record's
+    // 64 words — a field added to the slot has to move these numbers.
+    assert!(COSMOS_BODY_SLOT.before_flags_words() == 36);
+    assert!(COSMOS_BODY_SLOT.words() == 61);
     // The cosmos tail of the body slot has to fit the stride the spec publishes,
     // and its two index blocks may not overlap each other.
     assert!(OFF_BODY_SECTOR_INDEX + crate::sector::SECTOR_INDEX_BYTES <= OFF_BODY_SECTOR_EDGE_EXP);
@@ -375,6 +532,112 @@ impl Deref for SharedArena {
 
     fn deref(&self) -> &Self::Target {
         &self.arena
+    }
+}
+
+/// An open frame window: closes itself when it goes out of scope.
+///
+/// The generation has to go back to **even** on the unwind path too. Panics
+/// unwind in this crate (`ffi_guard` turns one into an error code), and a
+/// generation left odd would tell every host that a writer is still in the
+/// middle of a frame — forever, because nothing else ever writes that word.
+/// A guard makes "the window always closes" a property of the type instead of a
+/// rule every future flush loop has to remember.
+struct FrameWindow<'a>(&'a SharedArena);
+
+impl Drop for FrameWindow<'_> {
+    fn drop(&mut self) {
+        self.0.end_frame();
+    }
+}
+
+/// Append a byte block (the big-endian two's complement index blocks) to a
+/// payload buffer, four bytes per word.
+///
+/// The block *is* the wire format — Java's `new BigInteger(bytes)` reads those
+/// bytes directly — so it is carried through as bytes and reinterpreted in the
+/// target's own byte order, which is exactly the image it has in the slot. This
+/// only fills the buffer; comparing and publishing it is `publish_slot`'s job.
+fn push_bytes(buffer: &mut [u32], cursor: &mut usize, bytes: &[u8]) {
+    let (words, _tail) = bytes.as_chunks::<4>();
+    for word in words {
+        push_narrow(buffer, cursor, u32::from_ne_bytes(*word));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Frame generation: one counter for the whole slot set
+// ---------------------------------------------------------------------------
+//
+// These three shadow the identically named methods `Deref` forwards from
+// `mps_arena::Arena`, whose versions are inert here: they are gated on a header
+// wide enough to carry the shared frame-bearing words, and this arena publishes
+// the 128-byte regional header. Same names, same discipline, same meaning — only
+// the word they read is this flavour's own (offset 112 instead of 128), so a
+// caller never has to know which arena flavour it is holding.
+impl SharedArena {
+    /// Open a frame: bump `frame_generation` to **odd** before the first slot
+    /// write of the frame.
+    ///
+    /// Every slot already carries its own seqlock generation, which says that
+    /// *that slot* is stable. It cannot say whether the slots a host read belong
+    /// to the same step: a reader that chases per-slot generations across a write
+    /// can end up with slot 3 from step N and slot 7 from step N+1, each
+    /// individually consistent.
+    ///
+    /// This counter is the contract on top, and it is what a host reads **first**:
+    ///
+    /// ```text
+    /// before = generation();   // must be even
+    /// read every slot you need;
+    /// after  = generation();   // must equal `before`
+    /// ```
+    ///
+    /// A mismatch (or an odd `before`) means a frame was published in the middle
+    /// of the read, so the slots may mix two steps and the host re-reads. Both
+    /// stores are `Release` and a host's loads should be `Acquire`, so no slot
+    /// write can become visible before the odd marker or after the even one.
+    ///
+    /// The pair of calls is what makes one published frame: [`Self::flush_all_bodies`]
+    /// and [`Self::flush_all_bodies_with_chunks`] open the window around every
+    /// slot write and close it after the header count is published.
+    pub fn begin_frame(&self) {
+        // A correct writer always starts even (`end_frame` leaves it even), so
+        // one increment makes it odd. The `| 1` keeps the marker honest even if a
+        // caller mis-sequences the pair: the word never claims "stable" while a
+        // frame is open.
+        let generation = self.header_u64(OFF_FRAME_GENERATION).wrapping_add(1) | 1;
+        self.set_header_u64(OFF_FRAME_GENERATION, generation);
+    }
+
+    /// Close a frame: bump `frame_generation` to **even** after the last slot
+    /// write of the frame.
+    ///
+    /// See [`Self::begin_frame`] for the protocol. The `& !1` makes a second
+    /// close a no-op instead of opening a new frame, and keeps the word even in
+    /// the one case a caller can get wrong.
+    pub fn end_frame(&self) {
+        let generation = self.header_u64(OFF_FRAME_GENERATION).wrapping_add(1) & !1;
+        self.set_header_u64(OFF_FRAME_GENERATION, generation);
+    }
+
+    /// The current value of `frame_generation`.
+    ///
+    /// Even means "no frame is open" (the slots a host reads belong to one
+    /// published frame); odd means a writer is in the middle of publishing one.
+    /// 0 means no frame has been published yet, which is what a freshly created
+    /// arena reports before its first flush.
+    pub fn frame_generation(&self) -> u64 {
+        self.header_u64(OFF_FRAME_GENERATION)
+    }
+
+    /// Open a frame that closes when the returned guard is dropped.
+    ///
+    /// The flush loops use this instead of `begin_frame` / `end_frame` so the
+    /// closing store cannot be skipped by an early return or a panic.
+    fn open_frame(&self) -> FrameWindow<'_> {
+        self.begin_frame();
+        FrameWindow(self)
     }
 }
 
@@ -460,10 +723,46 @@ impl SharedArena {
 // the tail reclaim are `mps-arena`'s.
 impl SharedArena {
     // The slot is cosmos's 256-byte record, so this writer is not the generic
-    // `mps_arena::Arena::flush_body`: the seqlock window has to cover the whole
-    // record, including the sector and domain blocks that follow the pose and
-    // velocity block every arena shares.
-    /// Flush a single body's state into its arena slot (seqlock generation).
+    // `mps_arena::Arena::flush_body`: the payload it compares and publishes
+    // covers the whole record, including the sector and domain blocks that
+    // follow the pose and velocity block every arena shares. The comparison
+    // itself is the shared one (`mps_arena::holes::publish_slot`), so the
+    // changed bit here means exactly what it means in `mps-core`'s slots.
+    /// Flush a single body's state into its arena slot, with the changed bit.
+    ///
+    /// # What this writes
+    ///
+    /// The payload is built **once**, in the slot's own word order, into a stack
+    /// buffer: `pos/vel/angvel` at 8..80, `body_type`, `sleeping`, `user_data`
+    /// (80..96), the sector index and both `edge_exp`s (96..152), the reserved
+    /// word behind the flags word (156..160) and the domain index (160..256).
+    /// That buffer is both what the comparison sees and what the writer stores, so
+    /// the two can never disagree about a field.
+    ///
+    /// # The changed bit
+    ///
+    /// The flags word at [`OFF_BODY_FLAGS`] carries
+    /// [`MPS_COSMOS_BODY_SLOT_FLAG_CHANGED`]: "the payload I publish differs from
+    /// the payload the previous published frame carried". The arena holds **one**
+    /// region, so the bytes in the slot *are* the previous frame's payload and no
+    /// second copy is needed: `publish_slot` reads them, compares them word for
+    /// word with the buffer above, and then publishes the payload plus the
+    /// computed bit inside one seqlock window (generation to odd, payload and
+    /// flags, generation back to even).
+    ///
+    /// The bit therefore answers "differs from the frame published immediately
+    /// before the one this slot holds now", not "changed at all" and not "moved":
+    /// a body that stops moving reads 0 on the next frame, a body that moves and
+    /// comes back to the same bits clears it, and a change that is not movement (a
+    /// new sector or domain block, `body_type`, `sleeping`, `user_data`) sets it
+    /// just the same.
+    ///
+    /// # This is a slot, not a frame
+    ///
+    /// One call publishes one slot. The cross-slot frame generation is bumped by
+    /// the caller ([`Self::flush_all_bodies_with_chunks`]) around the whole set, so
+    /// a host that reads the generation before and after its slot reads can tell
+    /// whether the slots it got belong to one step.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn flush_body(
         &self,
@@ -487,57 +786,65 @@ impl SharedArena {
             return;
         }
         let slot = self.body_slot_ptr(index);
+
+        // The payload this flush publishes, in the slot's own word widths. One
+        // place states the field order, and the buffer is what `publish_slot`
+        // both compares and writes.
+        let mut next = [0u32; COSMOS_BODY_SLOT.words()];
+        let mut cursor = 0usize;
+        for component in [
+            pos_x, pos_y, pos_z, vel_x, vel_y, vel_z, angvel_x, angvel_y, angvel_z,
+        ] {
+            push_wide(&mut next, &mut cursor, component.to_bits());
+        }
+        push_narrow(&mut next, &mut cursor, body_type);
+        push_narrow(&mut next, &mut cursor, sleeping);
+        push_wide(&mut next, &mut cursor, user_data);
+        // Sector block: 48 bytes of big-endian two's complement + `edge_exp`. The
+        // bytes are the wire format (Java's `new BigInteger(bytes)` reads them
+        // directly), so they are pushed as the words the slot already holds
+        // rather than re-encoded here.
+        let (sector_bytes, sector_edge_exp) = match sector {
+            Some((sector_index, edge_exp)) => (sector_index.to_bytes(), edge_exp),
+            None => (
+                [0u8; crate::sector::SECTOR_INDEX_BYTES],
+                SECTOR_EDGE_EXP_NONE,
+            ),
+        };
+        push_bytes(&mut next, &mut cursor, &sector_bytes);
+        push_narrow(&mut next, &mut cursor, sector_edge_exp);
+        // Domain: 96 bytes of big-endian two's complement + `edge_exp`. **The
+        // encoding is computed at frame-build time** (`DomainEntry`); here only the
+        // bytes are copied - the hot path does no `BigInt` allocation.
+        let (domain_bytes, domain_edge_exp) = match domain {
+            Some(entry) => (entry.encoded(), entry.edge_exp()),
+            None => (
+                &[0u8; crate::domain::DOMAIN_INDEX_BYTES],
+                DOMAIN_EDGE_EXP_NONE,
+            ),
+        };
+        push_narrow(&mut next, &mut cursor, domain_edge_exp);
+        debug_assert_eq!(cursor, COSMOS_BODY_SLOT.before_flags_words());
+        // The four bytes between the flags word and the domain index are
+        // reserved: they are compared and published as zero on every flush, so a
+        // host never reads a previous record's leftovers there.
+        push_narrow(&mut next, &mut cursor, 0);
+        push_bytes(&mut next, &mut cursor, domain_bytes);
+        debug_assert_eq!(cursor, next.len());
+
+        // Compare with what the slot publishes right now (one arena, one region,
+        // one writer, so those bytes are the previous published frame's), then
+        // publish the payload and the computed bit inside one seqlock window.
+        // SAFETY: `slot` is the base of this body's slot inside the arena the
+        // caller already holds, and `next` is the payload buffer built above.
         unsafe {
-            let gen_ptr = &*(slot as *const AtomicU64);
-            let current_gen = gen_ptr.load(Ordering::Relaxed);
-            gen_ptr.store(current_gen.wrapping_add(1) | 1, Ordering::Release);
-            // Payload is written with relaxed atomics. The final even
-            // generation Release publishes all preceding stores; readers use
-            // Acquire around their seqlock validation.
-            (&*(slot.add(8) as *const AtomicU64)).store(pos_x.to_bits(), Ordering::Relaxed);
-            (&*(slot.add(16) as *const AtomicU64)).store(pos_y.to_bits(), Ordering::Relaxed);
-            (&*(slot.add(24) as *const AtomicU64)).store(pos_z.to_bits(), Ordering::Relaxed);
-            (&*(slot.add(32) as *const AtomicU64)).store(vel_x.to_bits(), Ordering::Relaxed);
-            (&*(slot.add(40) as *const AtomicU64)).store(vel_y.to_bits(), Ordering::Relaxed);
-            (&*(slot.add(48) as *const AtomicU64)).store(vel_z.to_bits(), Ordering::Relaxed);
-            (&*(slot.add(56) as *const AtomicU64)).store(angvel_x.to_bits(), Ordering::Relaxed);
-            (&*(slot.add(64) as *const AtomicU64)).store(angvel_y.to_bits(), Ordering::Relaxed);
-            (&*(slot.add(72) as *const AtomicU64)).store(angvel_z.to_bits(), Ordering::Relaxed);
-            (&*(slot.add(80) as *const AtomicU32)).store(body_type, Ordering::Relaxed);
-            (&*(slot.add(84) as *const AtomicU32)).store(sleeping, Ordering::Relaxed);
-            (&*(slot.add(88) as *const AtomicU64)).store(user_data, Ordering::Relaxed);
-            // Sector block: 48 bytes of big-endian two's complement + edge_exp. A whole 48-byte block is not
-            // an atomic width, so it takes two 16-byte writes plus one more 16-byte write; the even generation of the seqlock
-            // Release is the visibility boundary, and splitting the writes does not change what a reader sees.
-            let (bytes, edge_exp) = match sector {
-                Some((idx, e)) => (idx.to_bytes(), e),
-                None => (
-                    [0u8; crate::sector::SECTOR_INDEX_BYTES],
-                    SECTOR_EDGE_EXP_NONE,
-                ),
-            };
-            let dst = slot.add(OFF_BODY_SECTOR_INDEX);
-            std::ptr::copy_nonoverlapping(bytes.as_ptr(), dst, 16);
-            std::ptr::copy_nonoverlapping(bytes.as_ptr().add(16), dst.add(16), 16);
-            std::ptr::copy_nonoverlapping(bytes.as_ptr().add(32), dst.add(32), 16);
-            (&*(slot.add(OFF_BODY_SECTOR_EDGE_EXP) as *const AtomicU32))
-                .store(edge_exp, Ordering::Relaxed);
-            // Domain: 96 bytes of big-endian two's complement + edge_exp. **The encoding is computed at frame-build time**
-            // (`DomainEntry`); here only the bytes are copied - the hot path does no `BigInt` allocation.
-            let (domain_bytes, domain_edge_exp) = match domain {
-                Some(entry) => (entry.encoded(), entry.edge_exp()),
-                None => (
-                    &[0u8; crate::domain::DOMAIN_INDEX_BYTES],
-                    DOMAIN_EDGE_EXP_NONE,
-                ),
-            };
-            let dst = slot.add(OFF_BODY_DOMAIN_INDEX);
-            std::ptr::copy_nonoverlapping(domain_bytes.as_ptr(), dst, 32);
-            std::ptr::copy_nonoverlapping(domain_bytes.as_ptr().add(32), dst.add(32), 32);
-            std::ptr::copy_nonoverlapping(domain_bytes.as_ptr().add(64), dst.add(64), 32);
-            (&*(slot.add(OFF_BODY_DOMAIN_EDGE_EXP) as *const AtomicU32))
-                .store(domain_edge_exp, Ordering::Relaxed);
-            gen_ptr.store(current_gen.wrapping_add(2), Ordering::Release);
+            publish_slot(
+                slot,
+                COSMOS_BODY_SLOT,
+                &next,
+                0,
+                MPS_COSMOS_BODY_SLOT_FLAG_CHANGED,
+            );
         }
     }
     /// Flush all body state to the arena (after `step`).  Maps arena index →
@@ -549,6 +856,10 @@ impl SharedArena {
     /// the same as the serial one (the seqlock protocol is per slot, so the Java read-side semantics are unchanged); the header active count and the tail
     /// clearing are still done **serially** after all slot writes finish (an ordering dependency: the header is the publication point of
     /// "the number of slots written"). Below the threshold the original serial loop runs (zero allocation, bit-identical behaviour).
+    ///
+    /// The whole call is one published frame: the frame generation goes odd
+    /// before the first slot write and even after the header count is published
+    /// (see [`Self::begin_frame`]).
     pub fn flush_all_bodies(&self, bodies: &rapier3d::prelude::RigidBodySet) {
         self.flush_all_bodies_with_chunks(bodies, &|_| ChunkRef::EMPTY);
     }
@@ -562,6 +873,9 @@ impl SharedArena {
     /// Why the **nearest ancestor** instead of its own frame: a body may live in a planet frame (far deeper than
     /// a sector), while the host's per-block load and unload wants "this piece of space", not "this body's coordinate system".
     ///
+    /// The frame window is opened here and closed by the guard at the end of the
+    /// function, so a host that reads the generation sees odd for exactly the time
+    /// this call is writing slots — including on the panic path, which unwinds.
     pub fn flush_all_bodies_with_chunks<'a, F>(
         &self,
         bodies: &rapier3d::prelude::RigidBodySet,
@@ -574,6 +888,13 @@ impl SharedArena {
         // Lower bound on the body count for a parallel flush: below it the seqlock slot write itself is cheap enough that
         // the rayon sharding overhead is not worth it.
         const FLUSH_PARALLEL_MIN: usize = 512;
+
+        // One published frame: generation → odd, all slot writes, header count,
+        // generation → even. Every `flush_one_body` below (serial or parallel,
+        // they write disjoint slots) is inside that window, so a host that reads
+        // the generation before and after its own slot reads can tell whether the
+        // slots it got belong to one step.
+        let _frame = self.open_frame();
 
         let total = bodies.len().min(self.max_bodies() as usize);
         if total >= FLUSH_PARALLEL_MIN {
@@ -597,7 +918,8 @@ impl SharedArena {
         // tail clearing published (the same finish as the serial version; the
         // header is the publication point of "slots written", so it must come
         // after all slot writes). `finish_body_flush` reclaims `[active ..
-        // previous]` only, so a steady body count costs no write at all.
+        // previous]` only, so a steady body count costs no write at all. It stays
+        // inside the window: the count describes the frame the generation covers.
         self.finish_body_flush(total as u32);
     }
 

@@ -27,8 +27,23 @@
  * slot widened from 40 to 64 bytes and `body_index` moved from offset 8 to 4,
  * so a command written by the same host code means the same thing in either
  * arena.
+ *
+ * v5 added the two words `mps-core` has published since arena version 4: a
+ * cross-slot **frame generation** and a per-body **changed bit**. Both fit
+ * inside the sizes v4 published — the 128-byte header and the 256-byte body
+ * slot — so this version moves no offset a host already reads:
+ *
+ * - `frame_generation` (`u64`) sits at header offset 112
+ *   ([`OFF_FRAME_GENERATION`]), the word the shared regional header reserves for
+ *   this flavour's collider-slot base: cosmos has no collider side at all, so
+ *   the word is dead here and reusing it keeps the header 128 bytes,
+ * - the body slot's `flags` word (`u32`) sits at slot offset 152
+ *   ([`OFF_BODY_FLAGS`]), the first word of the alignment padding v3 left
+ *   between the domain `edge_exp` and the domain index: bit 0 is
+ *   [`MPS_COSMOS_BODY_SLOT_FLAG_CHANGED`], "the payload in this slot differs
+ *   from the one the previous published frame carried".
  */
-#define COSMOS_ARENA_VERSION 4
+#define COSMOS_ARENA_VERSION 5
 
 /**
  * Body slot stride (must match Java side exactly).
@@ -55,6 +70,14 @@
  * 192..224   domain index y
  * 224..256   domain index z
  * ```
+ *
+ * v5 uses the first word of the alignment padding v3 left between the domain
+ * `edge_exp` and the domain index: `152..156` carries the body's `flags` word
+ * and `156..160` stays reserved (published as zero on every flush), so the
+ * record keeps its 256 bytes and every field above keeps its offset. The flags
+ * word is where a body says "the payload I carry differs from the one the
+ * previous published frame carried", which is what lets a host skip the upload
+ * of a body it already holds.
  *
  * Both index levels use **big-endian two's complement**: Java's `new BigInteger(bytes)` reads it directly, so the host needs no
  * custom decoding at all.
@@ -122,6 +145,13 @@
 
 /**
  * Header size in bytes.
+ *
+ * Still 128: version 5's frame generation lives in a word the regional header
+ * already reserves (offset 112, see [`OFF_FRAME_GENERATION`]) and the changed
+ * bit lives in the body slot's existing padding, so neither the header nor the
+ * slot grew. The host-side `mps-unsafe` library publishes this number for the
+ * cosmos flavour, and a host that has not been rebuilt would mis-map every slot
+ * if it moved.
  */
 #define MPS_COSMOS_HEADER_SIZE 128
 
@@ -186,6 +216,39 @@
 #define OFF_CMD_REJECTED 124
 
 /**
+ * Header offset of `frame_generation` (`u64`): the cross-slot frame counter.
+ *
+ * **Odd while a writer is inside a frame, even when the arena is stable.** That
+ * is the contract `mps-core` publishes at its own offset 128 (one bump to odd
+ * before the first slot write, one bump to even after the last), and this arena
+ * keeps the same discipline so a host validates a read the same way in either
+ * flavour:
+ *
+ * ```text
+ * before = generation();   // must be even
+ * read every slot you need;
+ * after  = generation();   // must equal `before`
+ * ```
+ *
+ * A mismatch (or an odd `before`) means a frame was published in the middle of
+ * the read, so the slots may come from two different steps and the host re-reads.
+ * The per-slot seqlock only guarantees one slot at a time; this word is what
+ * makes a whole frame coherent, and it is the first thing a host reads.
+ *
+ * The word is the shared regional header's **collider-slot base**
+ * (`mps_arena::header::OFF_COLLIDER_SLOTS`). Cosmos has no collider side at all —
+ * [`ArenaSpec::collider_side`] is false, `max_colliders` and
+ * `collider_slot_stride` are both 0 — so that word is dead in this flavour and
+ * nothing ever reads a collider base out of a cosmos arena. Reusing it is what
+ * keeps the header at 128 bytes, which the host-side `mps-unsafe` library
+ * publishes for this flavour; a new header word would move every slot base in a
+ * host that was not rebuilt. The assertions at the bottom of the constants pin
+ * that reasoning: the moment this arena grows a collider side, the build fails
+ * instead of silently publishing a base where a generation lives.
+ */
+#define OFF_FRAME_GENERATION 112
+
+/**
  * Body-slot offset of the sector-chunk index (48 bytes: 3 × 16 BE two's complement).
  */
 #define OFF_BODY_SECTOR_INDEX 96
@@ -214,6 +277,50 @@
  * Sentinel for [`OFF_BODY_DOMAIN_EDGE_EXP`]: the body is not inside any universe domain.
  */
 #define DOMAIN_EDGE_EXP_NONE UINT32_MAX
+
+/**
+ * Body-slot offset of the `flags` word (`u32`).
+ *
+ * The word sits in the alignment padding v3 left between the domain `edge_exp`
+ * (148) and the domain index (160): `152..156` is `flags`, `156..160` stays
+ * reserved and is published as zero on every flush. So version 5 added a field
+ * to the 256-byte record **without moving any existing one** — a host that read
+ * a v4 slot reads the same bytes at the same offsets, and the slot stride stays
+ * [`MPS_COSMOS_BODY_SLOT_STRIDE`].
+ *
+ * A host reads it under the same seqlock loop as the payload (generation →
+ * payload → generation), because the bit describes exactly the payload published
+ * beside it.
+ */
+#define OFF_BODY_FLAGS 152
+
+/**
+ * Body-slot `flags` bit 0: the payload in this slot differs from the payload the
+ * **previous** published frame carried.
+ *
+ * The cosmos twin of `mps-core`'s `BODY_SLOT_FLAG_CHANGED` — same bit number,
+ * same meaning, and literally the same comparison: the writer builds the payload
+ * it is about to publish, compares it with the bytes the slot already holds
+ * (which *are* the previous published frame's, because one arena holds one
+ * region and one writer owns it), and publishes the answer inside that payload's
+ * seqlock window through `mps_arena::holes::publish_slot`.
+ *
+ * A reader must therefore treat it as "differs from the frame published
+ * **immediately before** the one I am reading" — **never** as "the body changed
+ * at all" and never as "the body moved":
+ *
+ * - it is recomputed from scratch on every flush, so a body that changed once
+ *   and then stops reads 0 on the next frame,
+ * - it compares every payload word, so a sector or domain block change (not just
+ *   a pose change) sets it, and a payload that comes back to byte-for-byte the
+ *   previous frame's value clears it,
+ * - a slot that was never published carries generation 0 and a zero flags word,
+ *   so it never claims a change.
+ *
+ * The prefix mirrors `MPS_COSMOS_ARENA_FLAG_SEGMENTED`: this is cosmos's own
+ * macro name so a host can include both `cosmos.h` and `rigid_body.h`.
+ */
+#define MPS_COSMOS_BODY_SLOT_FLAG_CHANGED (1 << 0)
 
 /**
  * Tolerance on `|‖q‖ − 1|` for a quaternion received over the command ring.

@@ -14,11 +14,12 @@
 
 use mps_cosmos::arena::{
     ARENA_VERSION, MPS_COSMOS_ARENA_MAGIC, MPS_COSMOS_ARENA_MAX_SEGMENTS,
-    MPS_COSMOS_ARENA_SEGMENT_BYTES, MPS_COSMOS_BODY_SLOT_STRIDE, MPS_COSMOS_CMD_SLOT_STRIDE,
-    MPS_COSMOS_HEADER_SIZE, MPS_COSMOS_MAX_ARENA_BODIES, MPS_COSMOS_MAX_ARENA_COMMANDS,
-    MPS_COSMOS_MAX_ARENA_TOTAL_BYTES, OFF_BODY_COUNT, OFF_BODY_DOMAIN_EDGE_EXP,
-    OFF_BODY_DOMAIN_INDEX, OFF_BODY_SECTOR_EDGE_EXP, OFF_BODY_SECTOR_INDEX, OFF_BODY_SLOT_BASE,
-    OFF_CMD_RING, OFF_CMD_WRITE, SharedArena,
+    MPS_COSMOS_ARENA_SEGMENT_BYTES, MPS_COSMOS_BODY_SLOT_FLAG_CHANGED, MPS_COSMOS_BODY_SLOT_STRIDE,
+    MPS_COSMOS_CMD_SLOT_STRIDE, MPS_COSMOS_HEADER_SIZE, MPS_COSMOS_MAX_ARENA_BODIES,
+    MPS_COSMOS_MAX_ARENA_COMMANDS, MPS_COSMOS_MAX_ARENA_TOTAL_BYTES, OFF_BODY_COUNT,
+    OFF_BODY_DOMAIN_EDGE_EXP, OFF_BODY_DOMAIN_INDEX, OFF_BODY_FLAGS, OFF_BODY_SECTOR_EDGE_EXP,
+    OFF_BODY_SECTOR_INDEX, OFF_BODY_SLOT_BASE, OFF_CMD_RING, OFF_CMD_WRITE, OFF_FRAME_GENERATION,
+    SharedArena,
 };
 use mps_cosmos::domain::DOMAIN_INDEX_BYTES;
 use mps_cosmos::sector::{SECTOR_INDEX_BYTES, SectorIndex};
@@ -50,7 +51,27 @@ fn arena_layout_constants_are_self_consistent() {
     // v3: the body slot gains the universe-domain index (96B + edge_exp); the layout changed, so the version does.
     // v4: the command slot widens from 40 to 64 bytes and adopts mps-core's
     // command-protocol v3 field offsets.
-    assert_eq!(ARENA_VERSION, 4);
+    // v5: the cross-slot frame generation (header offset 112) and the body slot's
+    // changed bit (slot offset 152) — both inside the sizes v4 published, so the
+    // header, the slot and every offset a host already reads stay where they were.
+    assert_eq!(ARENA_VERSION, 5);
+    // The two v5 words sit where the layout says they do, inside the records the
+    // stride publishes.
+    assert!(OFF_FRAME_GENERATION + 8 <= MPS_COSMOS_HEADER_SIZE);
+    assert_eq!(
+        OFF_FRAME_GENERATION % 8,
+        0,
+        "a u64 header word must be aligned"
+    );
+    assert!(OFF_BODY_FLAGS + 4 <= MPS_COSMOS_BODY_SLOT_STRIDE as usize);
+    assert_eq!(
+        OFF_BODY_FLAGS, 152,
+        "the word of the v3 alignment padding, between the two edge exponents and the domain index"
+    );
+    assert_eq!(
+        MPS_COSMOS_BODY_SLOT_FLAG_CHANGED, 1,
+        "bit0 of the flags word is the changed bit"
+    );
     // The domain-block fields must sit inside the slot and must not overlap the others.
     assert!(OFF_BODY_SECTOR_INDEX + SECTOR_INDEX_BYTES <= OFF_BODY_SECTOR_EDGE_EXP);
     assert!(OFF_BODY_SECTOR_EDGE_EXP + 4 <= MPS_COSMOS_BODY_SLOT_STRIDE as usize);
@@ -616,4 +637,279 @@ fn command_ring_spsc_batches_reset_without_loss() {
     }
     producer.join().unwrap();
     assert!(seen.into_iter().all(|value| value));
+}
+
+/// The frame generation is the cross-slot contract: **odd while a writer is
+/// inside a frame, even when the arena is stable**, and it only ever moves
+/// forward.
+///
+/// A host validates a read with it (`before` even, `after == before`), so the
+/// word has to be honest even when a caller mis-sequences the pair. Read through
+/// the published header offset, because that is what a host does.
+#[test]
+fn frame_generation_is_even_between_frames_and_odd_inside_one() {
+    use mps_cosmos::arena::SharedArena;
+    use rapier3d::prelude::{RigidBodyBuilder, RigidBodySet, Vector};
+
+    let arena = SharedArena::new(4, 4).expect("arena alloc");
+    let mut bodies = RigidBodySet::new();
+    bodies.insert(
+        RigidBodyBuilder::dynamic()
+            .translation(Vector::ZERO)
+            .build(),
+    );
+
+    let base = arena.address() as *const u8;
+    let generation = || unsafe {
+        base.add(OFF_FRAME_GENERATION)
+            .cast::<u64>()
+            .read_unaligned()
+    };
+
+    assert_eq!(generation(), 0, "nothing published yet");
+
+    arena.begin_frame();
+    assert_eq!(generation() % 2, 1, "an open frame must read odd");
+    arena.end_frame();
+    let first = generation();
+    assert_eq!(first % 2, 0, "a closed frame must read even");
+
+    // A second close is a no-op rather than a new frame.
+    arena.end_frame();
+    assert_eq!(generation(), first, "closing twice must not open a frame");
+
+    // A full flush is exactly one frame: odd inside, even after, and forward.
+    arena.flush_all_bodies(&bodies);
+    let second = generation();
+    assert_eq!(second % 2, 0, "a flush leaves the arena stable");
+    assert!(second > first, "the generation only moves forward");
+}
+
+/// A body whose payload is identical to the one published immediately before
+/// reports **no** change on the later frame.
+#[test]
+fn a_quiescent_body_reports_no_change() {
+    use mps_cosmos::arena::SharedArena;
+    use rapier3d::prelude::{RigidBodyBuilder, RigidBodySet, Vector};
+
+    let arena = SharedArena::new(4, 4).expect("arena alloc");
+    let mut bodies = RigidBodySet::new();
+    bodies.insert(
+        RigidBodyBuilder::dynamic()
+            .translation(Vector::new(1.0, 2.0, 3.0))
+            .build(),
+    );
+
+    let base = arena.address() as *const u8;
+    let flags = || unsafe {
+        base.add(MPS_COSMOS_HEADER_SIZE + OFF_BODY_FLAGS)
+            .cast::<u32>()
+            .read_unaligned()
+    };
+
+    // The first published frame has nothing to be compared against: a slot that
+    // carried only zeros differs from the record, so the bit is set.
+    arena.flush_all_bodies(&bodies);
+    assert_eq!(
+        flags() & MPS_COSMOS_BODY_SLOT_FLAG_CHANGED,
+        MPS_COSMOS_BODY_SLOT_FLAG_CHANGED,
+        "the first frame is a change from the empty slot"
+    );
+
+    arena.flush_all_bodies(&bodies);
+    assert_eq!(
+        flags() & MPS_COSMOS_BODY_SLOT_FLAG_CHANGED,
+        0,
+        "an unmoved body must not claim a change"
+    );
+}
+
+/// A body that moves sets the bit on the frame that moved it and clears it on
+/// the frame after, once it is quiescent again.
+#[test]
+fn a_body_that_moves_reports_one_change_then_quiet() {
+    use mps_cosmos::arena::SharedArena;
+    use rapier3d::prelude::{RigidBodyBuilder, RigidBodySet, Vector};
+
+    let arena = SharedArena::new(4, 4).expect("arena alloc");
+    let mut bodies = RigidBodySet::new();
+    let handle = bodies.insert(
+        RigidBodyBuilder::dynamic()
+            .translation(Vector::new(1.0, 2.0, 3.0))
+            .build(),
+    );
+    arena.flush_all_bodies(&bodies);
+
+    let base = arena.address() as *const u8;
+    let flags = || unsafe {
+        base.add(MPS_COSMOS_HEADER_SIZE + OFF_BODY_FLAGS)
+            .cast::<u32>()
+            .read_unaligned()
+    };
+    let slot_pos = || unsafe {
+        let slot = base.add(MPS_COSMOS_HEADER_SIZE);
+        (
+            slot.add(8).cast::<f64>().read_unaligned(),
+            slot.add(16).cast::<f64>().read_unaligned(),
+            slot.add(24).cast::<f64>().read_unaligned(),
+        )
+    };
+    assert_eq!(slot_pos(), (1.0, 2.0, 3.0));
+
+    bodies
+        .get_mut(handle)
+        .unwrap()
+        .set_translation(Vector::new(4.0, 5.0, 6.0), true);
+    arena.flush_all_bodies(&bodies);
+    assert_eq!(slot_pos(), (4.0, 5.0, 6.0), "the slot followed the body");
+    assert_eq!(
+        flags() & MPS_COSMOS_BODY_SLOT_FLAG_CHANGED,
+        MPS_COSMOS_BODY_SLOT_FLAG_CHANGED,
+        "the frame that moved the body is a change"
+    );
+
+    arena.flush_all_bodies(&bodies);
+    assert_eq!(
+        flags() & MPS_COSMOS_BODY_SLOT_FLAG_CHANGED,
+        0,
+        "the frame after it is not"
+    );
+}
+
+/// The comparison is against the **immediately previous published frame**, not
+/// against "any earlier state": returning to a payload two frames back is still
+/// a change.
+#[test]
+fn returning_to_the_previous_payload_two_frames_back_is_a_change() {
+    use mps_cosmos::arena::SharedArena;
+    use rapier3d::prelude::{RigidBodyBuilder, RigidBodySet, Vector};
+
+    let arena = SharedArena::new(4, 4).expect("arena alloc");
+    let mut bodies = RigidBodySet::new();
+    let handle = bodies.insert(
+        RigidBodyBuilder::dynamic()
+            .translation(Vector::new(1.0, 0.0, 0.0))
+            .build(),
+    );
+    arena.flush_all_bodies(&bodies);
+
+    let base = arena.address() as *const u8;
+    let flags = || unsafe {
+        base.add(MPS_COSMOS_HEADER_SIZE + OFF_BODY_FLAGS)
+            .cast::<u32>()
+            .read_unaligned()
+    };
+
+    // A -> B sets the bit, and B is now the previous frame.
+    bodies
+        .get_mut(handle)
+        .unwrap()
+        .set_translation(Vector::new(2.0, 0.0, 0.0), true);
+    arena.flush_all_bodies(&bodies);
+    assert_ne!(flags() & MPS_COSMOS_BODY_SLOT_FLAG_CHANGED, 0);
+
+    // B -> A *is* a change, even though A was published two frames ago.
+    bodies
+        .get_mut(handle)
+        .unwrap()
+        .set_translation(Vector::new(1.0, 0.0, 0.0), true);
+    arena.flush_all_bodies(&bodies);
+    assert_eq!(
+        flags() & MPS_COSMOS_BODY_SLOT_FLAG_CHANGED,
+        MPS_COSMOS_BODY_SLOT_FLAG_CHANGED,
+        "returning to an older payload still differs from the previous frame"
+    );
+
+    // Publishing A again, however, is not.
+    arena.flush_all_bodies(&bodies);
+    assert_eq!(flags() & MPS_COSMOS_BODY_SLOT_FLAG_CHANGED, 0);
+}
+
+/// A slot no frame has written yet never claims a change.
+#[test]
+fn a_never_published_slot_reports_no_change() {
+    use mps_cosmos::arena::SharedArena;
+    use rapier3d::prelude::{RigidBodyBuilder, RigidBodySet, Vector};
+
+    // Capacity four, one body: slots 1..3 are never published.
+    let arena = SharedArena::new(4, 4).expect("arena alloc");
+    let mut bodies = RigidBodySet::new();
+    bodies.insert(
+        RigidBodyBuilder::dynamic()
+            .translation(Vector::ZERO)
+            .build(),
+    );
+    arena.flush_all_bodies(&bodies);
+    arena.flush_all_bodies(&bodies);
+
+    let base = arena.address() as *const u8;
+    unsafe {
+        for index in 1..4usize {
+            let slot =
+                base.add(MPS_COSMOS_HEADER_SIZE + index * MPS_COSMOS_BODY_SLOT_STRIDE as usize);
+            let flags = slot.add(OFF_BODY_FLAGS).cast::<u32>().read_unaligned();
+            assert_eq!(flags, 0, "slot {index} was never published");
+        }
+        // The published one is quiet on the second frame, which also proves the
+        // loop above is reading the right word.
+        let slot = base.add(MPS_COSMOS_HEADER_SIZE);
+        assert_eq!(slot.add(OFF_BODY_FLAGS).cast::<u32>().read_unaligned(), 0);
+    }
+}
+
+/// The bit covers the whole record, not just the pose: changing only the block
+/// tail (the sector chunk) on an otherwise unmoved body is still a change.
+#[test]
+fn the_change_bit_covers_the_block_tail_not_just_the_pose() {
+    use mps_cosmos::arena::{ChunkRef, SharedArena};
+    use rapier3d::prelude::{RigidBodyBuilder, RigidBodySet, Vector};
+
+    let arena = SharedArena::new(4, 4).expect("arena alloc");
+    let mut bodies = RigidBodySet::new();
+    let handle = bodies.insert(
+        RigidBodyBuilder::dynamic()
+            .translation(Vector::ZERO)
+            .build(),
+    );
+
+    let chunk = SectorIndex::new(1, 2, 3);
+    arena.flush_all_bodies(&bodies);
+    let base = arena.address() as *const u8;
+    let flags = || unsafe {
+        base.add(MPS_COSMOS_HEADER_SIZE + OFF_BODY_FLAGS)
+            .cast::<u32>()
+            .read_unaligned()
+    };
+
+    // Same pose, different block tail.
+    arena.flush_all_bodies_with_chunks(&bodies, &|h| {
+        if h == handle {
+            ChunkRef {
+                sector: Some((chunk, 53)),
+                domain: None,
+                hidden: false,
+            }
+        } else {
+            ChunkRef::EMPTY
+        }
+    });
+    assert_eq!(
+        flags() & MPS_COSMOS_BODY_SLOT_FLAG_CHANGED,
+        MPS_COSMOS_BODY_SLOT_FLAG_CHANGED,
+        "a block-tail change must set the bit even when the pose is identical"
+    );
+
+    // And the same tail again is quiet.
+    arena.flush_all_bodies_with_chunks(&bodies, &|h| {
+        if h == handle {
+            ChunkRef {
+                sector: Some((chunk, 53)),
+                domain: None,
+                hidden: false,
+            }
+        } else {
+            ChunkRef::EMPTY
+        }
+    });
+    assert_eq!(flags() & MPS_COSMOS_BODY_SLOT_FLAG_CHANGED, 0);
 }

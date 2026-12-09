@@ -81,6 +81,11 @@
 //! you are reading" — not three similar ones, so a host can use any of them to
 //! skip the re-upload of a record it already holds.
 //!
+//! Both are public for the same reason: the other arena crate's record
+//! (`mps-cosmos`'s 256-byte body slot) is described by one [`SlotPayload`] and
+//! published by the same [`publish_slot`], so its change bit is literally this
+//! definition rather than a re-implementation of it.
+//!
 //! # Body cold record layout
 //!
 //! A per-body field a per-frame loop almost never reads does not belong in the
@@ -143,8 +148,16 @@ const BODY_COLD_SLOT_PAYLOAD: usize = 8;
 /// plus the reserved tail behind it. Every record in this arena has that same
 /// shape, so one plan type describes all of them and the writers below share the
 /// comparison instead of each growing its own copy.
+///
+/// The plan is public because the records of the *other* arena crate have the
+/// same shape and must not grow a second comparison: `mps-cosmos`'s 256-byte
+/// body slot (payload `8..152` and `156..256`, flags word at 152, no quaternion)
+/// is described by one `SlotPayload::new` call in that crate and gets the same
+/// change bit from the same [`publish_slot`]. A field offset here is a *slot*
+/// offset, never a payload index, so the [word offsets](Self::word_offset) are
+/// the single mapping between a payload buffer and the bytes it publishes.
 #[derive(Clone, Copy)]
-struct SlotPayload {
+pub struct SlotPayload {
     /// Byte offset of the first compared payload word.
     start: usize,
     /// Byte offset of the `flags` word, which the comparison excludes.
@@ -156,7 +169,11 @@ struct SlotPayload {
 
 impl SlotPayload {
     /// Describe one record: payload start, flags-word offset and record size.
-    const fn new(start: usize, flags: usize, bytes: usize) -> Self {
+    ///
+    /// `start` and `flags` are byte offsets inside the record, `bytes` is the
+    /// whole record width (the stride, not the payload length); the plan derives
+    /// the payload word count from those three numbers alone.
+    pub const fn new(start: usize, flags: usize, bytes: usize) -> Self {
         Self {
             start,
             flags,
@@ -165,13 +182,13 @@ impl SlotPayload {
     }
 
     /// Number of compared payload words in front of the flags word.
-    const fn before_flags_words(self) -> usize {
+    pub const fn before_flags_words(self) -> usize {
         (self.flags - self.start) / 4
     }
 
     /// Number of compared payload words: the block before the flags word, then
     /// the reserved tail behind it.
-    const fn words(self) -> usize {
+    pub const fn words(self) -> usize {
         self.before_flags_words() + (self.bytes - self.flags - 4) / 4
     }
 
@@ -179,7 +196,7 @@ impl SlotPayload {
     ///
     /// The buffer the writer builds and the buffer it compares are walked with
     /// this one function, so the comparison can never disagree with the write.
-    const fn word_offset(self, index: usize) -> usize {
+    pub const fn word_offset(self, index: usize) -> usize {
         if index < self.before_flags_words() {
             self.start + index * 4
         } else {
@@ -251,7 +268,26 @@ fn payload_differs(slot: *mut u8, plan: SlotPayload, next: &[u32]) -> bool {
 /// difference. That single call is what makes "differs from the previous
 /// published frame" literally one rule for the body slot, the cold record, the
 /// collider slot and the joint record.
-fn publish_slot(slot: *mut u8, plan: SlotPayload, next: &[u32], flags: u32, changed_bit: u32) {
+///
+/// It is unsafe because it dereferences the caller's slot pointer, and it is public for the same reason [SlotPayload] is: a payload crate that
+/// ships its own record layout (`mps-cosmos`'s 256-byte body slot) hands this
+/// function its plan and its payload buffer, and inherits the comparison, the
+/// ordering and the seqlock window instead of restating them. Nothing about the
+/// It is `unsafe` because it dereferences the caller's slot pointer, and it is public for the same reason [`SlotPayload`] is: a payload crate that
+///
+/// # Safety
+///
+/// `slot` must point at the first byte of a record whose layout `plan`
+/// describes, inside a region the caller exclusively owns for writing, and
+/// `next` must hold exactly `plan.words()` words. The record must be at least
+/// `plan` record widths wide (that is the stride, not the payload length).
+pub unsafe fn publish_slot(
+    slot: *mut u8,
+    plan: SlotPayload,
+    next: &[u32],
+    flags: u32,
+    changed_bit: u32,
+) {
     let changed = if payload_differs(slot, plan, next) {
         changed_bit
     } else {
@@ -290,7 +326,12 @@ fn split_word(value: u64) -> (u32, u32) {
 }
 
 /// Append the two 32-bit words of a 64-bit payload value.
-fn push_wide(buffer: &mut [u32], cursor: &mut usize, value: u64) {
+///
+/// Public because building the payload buffer is the caller's half of the
+/// contract: a payload crate outside this one fills the buffer that
+/// [`publish_slot`] compares and writes, and it must fill it with exactly these
+/// two helpers so its word order cannot drift from the plan's.
+pub fn push_wide(buffer: &mut [u32], cursor: &mut usize, value: u64) {
     let (low, high) = split_word(value);
     buffer[*cursor] = low;
     buffer[*cursor + 1] = high;
@@ -298,7 +339,7 @@ fn push_wide(buffer: &mut [u32], cursor: &mut usize, value: u64) {
 }
 
 /// Append one 32-bit payload value.
-fn push_narrow(buffer: &mut [u32], cursor: &mut usize, value: u32) {
+pub fn push_narrow(buffer: &mut [u32], cursor: &mut usize, value: u32) {
     buffer[*cursor] = value;
     *cursor += 1;
 }
@@ -426,7 +467,9 @@ impl Arena {
         // is the payload the previous frame published, because this writer owns
         // the slot — then publish the payload and the computed bit inside one
         // seqlock window. See `publish_slot` for the shared implementation.
-        publish_slot(slot, BODY_SLOT, &next, 0, BODY_SLOT_FLAG_CHANGED);
+        unsafe {
+            publish_slot(slot, BODY_SLOT, &next, 0, BODY_SLOT_FLAG_CHANGED);
+        }
     }
 
     /// Mark a body slot as empty (no longer in use).
@@ -569,13 +612,15 @@ impl Arena {
         // Compare against the record's current bytes (the previous frame's, for
         // the same one-region reason as the hot slot), then publish the payload
         // and the bit in one seqlock window.
-        publish_slot(
-            slot,
-            BODY_COLD_SLOT,
-            &next,
-            flags,
-            crate::header::BODY_COLD_FLAG_CHANGED,
-        );
+        unsafe {
+            publish_slot(
+                slot,
+                BODY_COLD_SLOT,
+                &next,
+                flags,
+                crate::header::BODY_COLD_FLAG_CHANGED,
+            );
+        }
     }
 
     /// Mark a body cold record as empty (generation 0, which is what a host
@@ -743,7 +788,9 @@ impl Arena {
             push_narrow(&mut next, &mut cursor, 0);
         }
 
-        publish_slot(slot, COLLIDER_SLOT, &next, 0, COLLIDER_SLOT_FLAG_CHANGED);
+        unsafe {
+            publish_slot(slot, COLLIDER_SLOT, &next, 0, COLLIDER_SLOT_FLAG_CHANGED);
+        }
     }
 
     /// Mark a collider slot as empty.
@@ -848,13 +895,15 @@ impl Arena {
             push_narrow(&mut next, &mut cursor, 0);
         }
 
-        publish_slot(
-            slot,
-            JOINT_SLOT,
-            &next,
-            flags | JOINT_FLAG_VALID,
-            JOINT_FLAG_CHANGED,
-        );
+        unsafe {
+            publish_slot(
+                slot,
+                JOINT_SLOT,
+                &next,
+                flags | JOINT_FLAG_VALID,
+                JOINT_FLAG_CHANGED,
+            );
+        }
     }
 
     /// Mark a joint record as empty (generation 0, which is what a host treats

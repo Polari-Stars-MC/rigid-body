@@ -1541,3 +1541,39 @@ only: new symbols and new structs, no published name or parameter touched.
 - [ ] h011 **not exported**: an arena command kind for body removal. The command ring is
       a shared wire protocol (`mps-arena`) spoken by mps-core as well, so adding a kind
       there is a cross-crate protocol version bump, not a cosmos addition.
+
+## Cosmos arena reaches parity: frame generation and a changed bit (2026-12-09)
+
+The core arena gained a cross-slot frame generation and per-record changed bits over the last two
+days; the cosmos arena, which is where a host reads *more* bodies per frame, still had only the
+per-slot seqlock and no way to tell a re-render from a re-read.
+
+- [x] i001 layout version 5 publishes both words **inside the sizes version 4 already had**, so no
+      offset a host reads moves and neither the header nor the slot grows: the generation takes
+      header word `112` (the regional header reserves it for this flavour's collider-slot base, and
+      cosmos has no collider side at all) and the changed bit takes slot word `152`, the first word
+      of the alignment padding v3 left between the domain edge exponent and the domain index.
+      `156..160` stays reserved and is published as zero on every flush.
+- [x] i002 the discipline is core's: `begin_frame` makes the generation odd before the first slot
+      write, `end_frame` makes it even after the header count is published, and `| 1` / `& !1` keep
+      the marker honest if a caller mis-sequences the pair. The flush opens the window with a guard
+      so a panic cannot leave the arena claiming stability.
+- [x] i003 the changed bit reuses `mps_arena::holes` itself rather than a second comparison:
+      `SlotPayload`, `publish_slot`, `push_wide` and `push_narrow` became `pub` (visibility and docs
+      only; the core records go through them unchanged) and cosmos describes its record with one
+      `SlotPayload::new(8, 152, 256)`.
+- [x] i004 the bit covers the whole record, so a block-tail change with an identical pose still sets
+      it; a never-published slot reports `0`; a body returning to a payload two frames back is a
+      change because the comparison is against the immediately previous frame. Prove-by-mutation:
+      forcing the bit on fails five of the six new tests, the frame-generation one correctly
+      excepted.
+- [x] i005 the Java accessor (`mps-unsafe`'s `SharedArena`) was **not** core-only after all: it is
+      flavour-aware, so it had to speak v5 or it would refuse a cosmos arena outright. It now carries
+      `VERSION_COSMOS = 5`, reads the changed bit at the cosmos flags offset `152` instead of reporting
+      the flavour as "no flags word", and gained `frameGeneration()` plus the two per-flavour
+      generation offsets. The `unsafe_::layout` guard is what caught the stale version.
+- [ ] i006 there is no cosmos **smoke fixture** yet that reads the generation and the bit from
+      mapped memory the way a renderer would; the Rust mirror drives the writer side only.
+- [ ] i007 no cold region was added: the cosmos body record already carries pose, velocity, angular
+      velocity, body type, sleeping, user data, the sector and domain blocks, and nothing in the
+      per-frame path needs a field it lacks. Revisit only if a field is actually starved.

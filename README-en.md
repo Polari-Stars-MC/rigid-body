@@ -53,7 +53,7 @@ The numbers come from `cargo run -p xtask -- dump-metrics` (output: `crates/mps-
 | Metric | Value |
 | --- | --- |
 | Workspace crates | 19 |
-| Tests (`mps-test`, mirroring every crate) | 2319 |
+| Tests (`mps-test`, mirroring every crate) | 2325 |
 | `mps-formula` submodules (disciplines + scientists) / public functions | 147 / 947 |
 | `mps-core` C exports (`pub extern "C"`) | 1120 |
 | `mps-cosmos` C exports (`cosmos_*`) | 141 |
@@ -255,6 +255,7 @@ The three changed bits — bit0 of a body slot, bit0 of a collider slot and bit2
 
 Read the slot stride and the cold stride out of the header every time (offsets `48` / `168`) instead of hardcoding them: layout version 5 widened the body slot from 96 to 128 and the header from 160 to 176, layout version 6 widened the body slot again from 128 to 144 (the flags word), and an old literal silently reads the wrong bytes.
 
+The **cosmos** arena publishes the same two words since its layout version 5, at its own offsets: the cross-slot frame generation at header offset `112` and the body slot's changed bit at slot offset `152` (bit0 of the slot `flags` word, `MPS_COSMOS_BODY_SLOT_FLAG_CHANGED`). Read it there through the constants the header exports rather than through `mps-core`'s numbers - the two flavours keep the same discipline and the same meaning, not the same offsets. The generation is odd while a flush is publishing and even when the arena is stable, so a host reads it **before** and **after** its slot reads and re-reads if it is odd or changed; the changed bit says whether the body's payload differs from the frame published immediately before the one being read, so a renderer can skip uploading a body whose bit is `0`.
 Command numbers: `0` AddForce, `2` SetVelocity, `3` SetPose (position + unit quaternion), `4` ApplyImpulse, `6` WakeUp, `12` AddForceAtPoint, `15` ApplyImpulseAtPoint. The numbering and layout are identical in the `mps-core` and `mps-cosmos` arenas, and a `mps-test` guard keeps them that way.
 
 ### 2b. Arenas larger than one mapping (segmented arenas)
