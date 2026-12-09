@@ -45,6 +45,21 @@ pub enum TrimError {
     Infeasible,
 }
 
+/// The linear-residual stop condition of [`Trimmer::trim`], in m/s².
+///
+/// **The return value alone does not tell a caller whether a trim converged.**
+/// `Trimmer::trim` returns `Ok` with the last iterate when the iteration budget
+/// runs out (60 iterations) — the residual in that `Ok` is then far above this
+/// value. "The solver returned an answer" and "the answer is a converged trim"
+/// are therefore two different facts, and a caller that needs the second one
+/// (the C ABI does, see [`super::controller::trim_converged`]) has to compare the
+/// reported residual against this tolerance.
+pub(crate) const TOLERANCE_LINEAR: f64 = 1.0e-4;
+
+/// The angular-residual stop condition of [`Trimmer::trim`], in rad/s².
+/// See [`TOLERANCE_LINEAR`] for why the residual matters.
+pub(crate) const TOLERANCE_ANGULAR: f64 = 1.0e-4;
+
 /// A trim target — what kind of steady flight we are targeting.
 #[derive(Clone, Copy, Debug)]
 pub enum FlightTarget {
@@ -222,8 +237,8 @@ impl Trimmer {
         // not perturbing them.  Simpler and easier to track than per-target
         // packs.
         let max_iter = 60u32;
-        let tol_lin = 1.0e-4_f64; // m/s²
-        let tol_ang = 1.0e-4_f64; // rad/s²
+        let tol_lin = TOLERANCE_LINEAR;
+        let tol_ang = TOLERANCE_ANGULAR;
 
         let mut packed: [f64; 5] = pack_controls(&initial_controls);
         // Which channels participate in the Newton update.  For hover: just

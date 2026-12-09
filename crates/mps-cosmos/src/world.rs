@@ -502,6 +502,16 @@ pub struct CosmosWorld {
     /// Cleared at the tail of every `step`.
     arena_cmd_torques: Vec<Option<Vector>>,
 
+    /// Per-body flight controllers (the `cosmos_flight_*` entries), stored by the handle's arena
+    /// slot index — the same convention as `perturbations` and `kahan_state`, and for the same
+    /// reason: Rapier's `Arena::remove` leaves a tombstone and reuses the slot number for the next
+    /// body, so a controller must be cleared with the body or a new body in the reused slot would
+    /// inherit the old one's rotor and pilot inputs.
+    ///
+    /// A controller is scene state, not configuration: `restore_world_in_place` clears it with the
+    /// body set, and `clone_shallow` drops it (it drops the bodies).
+    flight_controllers: Vec<Option<crate::flight::controller::FlightController>>,
+
     /// The optional interstellar radio propagation sub-world. Advanced automatically at the tail of `step` (reading this world's rigid-body positions directly).
     radio: Option<crate::radio::RadioWorld>,
 
@@ -641,6 +651,7 @@ impl CosmosWorld {
             arena_idx_map_body_count: 0,
             arena_cmd_forces: Vec::new(),
             arena_cmd_torques: Vec::new(),
+            flight_controllers: Vec::new(),
             radio: None,
             space_weather: None,
             frames: FrameScope::new(),
@@ -720,6 +731,9 @@ impl CosmosWorld {
             arena_idx_map_body_count: 0,
             arena_cmd_forces: Vec::new(),
             arena_cmd_torques: Vec::new(),
+            // Flight controllers are bound to rigid-body handles, and this clone
+            // drops every rigid body (see the doc above), so it has none.
+            flight_controllers: Vec::new(),
             radio: None,
             // Space weather is a scene parameter (the Sun the scene was configured for), like the
             // central body and the Sun position copied above, so a shallow clone keeps it.
@@ -852,6 +866,28 @@ impl CosmosWorld {
         self.shared_arena
             .as_ref()
             .map_or(0, |a| a.segment_handle_capacity(index))
+    }
+
+    /// Re-write the shared arena's body slots from the current body set.
+    ///
+    /// The single flush path: `step` calls it at its tail, and
+    /// [`Self::remove_body`] calls it so the host sees a removal without waiting
+    /// for a step. A no-op when there is no arena.
+    ///
+    /// The slot index is the body's position in the iteration order, and
+    /// `mps_arena`'s `finish_body_flush` reclaims the slots a previous, longer
+    /// flush filled but this one did not — so a shrinking body set compacts the
+    /// slots and clears the tail instead of leaving a stale ("still alive") slot
+    /// behind.
+    fn flush_shared_arena(&self) {
+        let Some(arena) = self.shared_arena.as_ref() else {
+            return;
+        };
+        let frames = &self.frames;
+        let domains = &self.domains;
+        arena.flush_all_bodies_with_chunks(&self.bodies, &|handle| {
+            Self::enclosing_chunk(frames, domains, handle)
+        });
     }
 
     /// Drain the arena command ring (Java to Rust) and apply each command to its
@@ -1288,6 +1324,113 @@ impl CosmosWorld {
         handle
     }
 
+    /// **Remove** a rigid body from the world, taking every trace of it with it.
+    ///
+    /// This is the single per-body teardown of the crate: there is no other one
+    /// to reuse (a domain unload deliberately *keeps* its bodies — it freezes them
+    /// and caches their authoritative state, see [`Self::domain_unload`] — so the
+    /// only existing "cut a body out of the world" code is the whole-world reset
+    /// in `restore_world_in_place`, which is not per-body). What it does reuse are
+    /// the two cleanup helpers that were written for exactly this purpose and had
+    /// no callers before: [`FrameScope::forget`] (in-frame state, body class,
+    /// framed-handle list) and [`crate::radio::RadioWorld::remove_reflector`].
+    ///
+    /// Returns `false` and changes nothing when the handle is not live (already
+    /// removed, forged, or the `0` failure sentinel that decodes to `u64::MAX`).
+    ///
+    /// The teardown, in order:
+    ///
+    /// 1. **Rapier** — the body leaves the `RigidBodySet` together with any
+    ///    collider attached to it. The slot is left as a tombstone, which Rapier
+    ///    will hand to the next inserted body, so steps 5 and 6 clear every table
+    ///    that is indexed by that slot.
+    /// 2. **Frame scope** — the body's authoritative in-frame position / velocity,
+    ///    its declared [`crate::body_role::BodyClass`] and its entry in the framed
+    ///    handle list. Without this the next `advance_framed_bodies` would walk a
+    ///    handle that no longer exists, and a body reusing the slot would inherit
+    ///    "I am this planet's satellite".
+    /// 3. **Gravity** — its n-body point-mass source is dropped, so it stops
+    ///    accelerating every other body. (A *celestial* source carries no handle;
+    ///    it is scene configuration and is left alone.) A removed source is not
+    ///    re-added by anything: `refresh_n_body_sources` only refreshes the
+    ///    sources that are still registered.
+    /// 4. **Radio** — its reflector registration, so the radio sub-world cannot
+    ///    outlive it.
+    /// 5. **Flight controller** — a `cosmos_flight_*` controller bound to the body
+    ///    would otherwise keep stepping a slot the next body will own.
+    /// 6. **Per-slot tables** — `perturbations`, `kahan_state` and the two arena
+    ///    command caches (keyed by slot id), cleared to `None`.
+    /// 7. **Domain caches** — an unloaded domain still caches the frozen
+    ///    authoritative state of the bodies that were inside it; the handle has to
+    ///    leave that cache too, or `domain_load` would write the removed body's
+    ///    state back into a reused slot.
+    /// 8. **The shared arena** — the body slots are re-flushed immediately (not
+    ///    deferred to the next `step`), so the host's zero-copy reader sees the
+    ///    removal at once: the slots compact, the header body count drops, and the
+    ///    slot that the removed body occupied is either rewritten with the body
+    ///    that moved up into it or cleared to generation 0 (an empty slot). A
+    ///    generation of 0 is exactly what the host reads as "no live body".
+    ///
+    /// It does **not** touch the timeline, the domain registry, any celestial
+    /// source, or the world's configuration: removing one body is not a scene
+    /// reset.
+    pub fn remove_body(&mut self, handle: RigidBodyHandle) -> bool {
+        if self.bodies.get(handle).is_none() {
+            return false;
+        }
+        // 1. Rapier's own removal (tombstones the slot; keeps the handle's
+        // generation from ever matching again, which is what makes a stale packed
+        // handle a clean `body ... does not exist` instead of a reuse).
+        let removed = self
+            .bodies
+            .remove(
+                handle,
+                &mut self.islands,
+                &mut self.colliders,
+                &mut self.impulse_joints,
+                &mut self.multibody_joints,
+                &mut self.upstream_soft_bodies,
+                true,
+            )
+            .is_some();
+        if !removed {
+            return false;
+        }
+        let slot = handle.into_raw_parts().0 as usize;
+        // 2. Frame scope: in-frame state, body class and the framed list.
+        self.frames.forget(handle);
+        // 3. Gravity: its point mass stops pulling on the rest of the world.
+        self.n_body_sources.retain(|source| source.handle != handle);
+        // 4. Radio: its reflector stops being a target.
+        if let Some(radio) = self.radio.as_mut() {
+            radio.remove_reflector(handle);
+        }
+        // 5. The flight controller bound to it (and anything else a later round
+        // adds to the per-body side) lives at this slot.
+        if let Some(entry) = self.flight_controllers.get_mut(slot) {
+            *entry = None;
+        }
+        // 6. Per-slot tables that Rapier would otherwise let the next body inherit
+        // through the reused slot number.
+        if let Some(entry) = self.perturbations.get_mut(slot) {
+            *entry = None;
+        }
+        if let Some(entry) = self.kahan_state.get_mut(slot) {
+            *entry = None;
+        }
+        if let Some(entry) = self.arena_cmd_forces.get_mut(slot) {
+            *entry = None;
+        }
+        if let Some(entry) = self.arena_cmd_torques.get_mut(slot) {
+            *entry = None;
+        }
+        // 7. The frozen authoritative state of an unloaded domain.
+        self.domains.forget_body(handle);
+        // 8. Publish the removal to the shared arena now, not at the next step.
+        self.flush_shared_arena();
+        true
+    }
+
     /// Get a rigid body's current position.
     pub fn body_translation(&self, handle: RigidBodyHandle) -> Option<Vector> {
         self.bodies.get(handle).map(|b| b.translation())
@@ -1459,6 +1602,164 @@ impl CosmosWorld {
         self.bodies.iter().filter(|(_, b)| b.is_dynamic()).count()
     }
 
+    /// The current number of rigid bodies of every type (dynamic, fixed and
+    /// kinematic).
+    ///
+    /// [`Self::dynamic_body_count`] answers "how many are being integrated"; this
+    /// one answers "how many are there", which is what a removal changes no matter
+    /// what the body's type was (removing a fixed gravity-source body leaves the
+    /// dynamic count untouched).
+    pub fn body_count(&self) -> usize {
+        self.bodies.len()
+    }
+
+    // -----------------------------------------------------------------------
+    // Flight controllers (the Rust side of the `cosmos_flight_*` C entries)
+    // -----------------------------------------------------------------------
+
+    /// The slot index a handle occupies in the per-body tables (the same key
+    /// `perturbations` and `kahan_state` use).
+    fn body_slot(handle: RigidBodyHandle) -> usize {
+        handle.into_raw_parts().0 as usize
+    }
+
+    /// Attach a flight controller to `handle`, replacing any controller already
+    /// there.
+    ///
+    /// Returns `false` — and stores nothing — when the body does not exist or the
+    /// configuration is outside the flight model's domain
+    /// ([`crate::flight::FlightConfig::valid`]); a controller that would silently
+    /// produce no force on every step is worse than no controller.
+    ///
+    /// The controller survives until it is disposed, the body is removed
+    /// ([`Self::remove_body`] disposes it), the world is restored from an archive,
+    /// or the world is dropped. `clone` keeps it (the clone has the same handles),
+    /// `clone_shallow` does not (it has no bodies).
+    pub fn flight_controller_create(
+        &mut self,
+        handle: RigidBodyHandle,
+        config: crate::flight::controller::FlightConfig,
+    ) -> bool {
+        if self.bodies.get(handle).is_none() {
+            return false;
+        }
+        let Some(controller) = crate::flight::controller::FlightController::new(config) else {
+            return false;
+        };
+        let slot = Self::body_slot(handle);
+        if slot >= self.flight_controllers.len() {
+            self.flight_controllers.resize_with(slot + 1, || None);
+        }
+        self.flight_controllers[slot] = Some(controller);
+        true
+    }
+
+    /// Whether `handle` has a flight controller.
+    pub fn flight_controller_exists(&self, handle: RigidBodyHandle) -> bool {
+        self.flight_controllers
+            .get(Self::body_slot(handle))
+            .is_some_and(Option::is_some)
+    }
+
+    /// Detach and drop the flight controller of `handle`. `false` when it had
+    /// none (an unknown handle included).
+    pub fn flight_controller_dispose(&mut self, handle: RigidBodyHandle) -> bool {
+        self.flight_controllers
+            .get_mut(Self::body_slot(handle))
+            .and_then(Option::take)
+            .is_some()
+    }
+
+    /// Set the pilot controls of the controller bound to `handle`.
+    ///
+    /// Returns `false` when there is no controller or a channel is not finite
+    /// (nothing is written in either case).
+    pub fn flight_set_controls(
+        &mut self,
+        handle: RigidBodyHandle,
+        controls: crate::flight::FlightControls,
+    ) -> bool {
+        self.flight_controllers
+            .get_mut(Self::body_slot(handle))
+            .and_then(Option::as_mut)
+            .is_some_and(|controller| controller.set_controls(controls))
+    }
+
+    /// The pilot controls currently held by the controller bound to `handle`.
+    pub fn flight_controls(
+        &self,
+        handle: RigidBodyHandle,
+    ) -> Option<crate::flight::FlightControls> {
+        self.flight_controllers
+            .get(Self::body_slot(handle))?
+            .as_ref()
+            .map(|controller| controller.controls())
+    }
+
+    /// Evaluate the controller bound to `handle` at the body's **current** state
+    /// without advancing it.
+    ///
+    /// `None` when the body has no controller, the handle is unknown, or the
+    /// flight model refuses the state.
+    pub fn flight_evaluate(
+        &self,
+        handle: RigidBodyHandle,
+    ) -> Option<crate::flight::controller::FlightReport> {
+        let controller = self
+            .flight_controllers
+            .get(Self::body_slot(handle))?
+            .as_ref()?;
+        let body = self.bodies.get(handle)?;
+        controller.evaluate(body)
+    }
+
+    /// Advance the body flown by its controller `steps` times.
+    ///
+    /// Returns the report of the **last** step, or `None` when `steps == 0`, there
+    /// is no controller, the handle is unknown, or the model refuses a step (the
+    /// body is then left at the state of the last successful step). This is the
+    /// only place the flight layer moves a body; [`Self::step`] does not call it,
+    /// so a host decides whether a body is flown by the orbit integrator or by its
+    /// controller.
+    pub fn flight_step(
+        &mut self,
+        handle: RigidBodyHandle,
+        steps: u32,
+    ) -> Option<crate::flight::controller::FlightReport> {
+        // Disjoint field borrows: the controller table and the body set.
+        let CosmosWorld {
+            bodies,
+            flight_controllers,
+            ..
+        } = self;
+        let controller = flight_controllers
+            .get_mut(Self::body_slot(handle))?
+            .as_mut()?;
+        let body = bodies.get_mut(handle)?;
+        let mut report = None;
+        for _ in 0..steps {
+            report = Some(controller.step(body)?);
+        }
+        report
+    }
+
+    /// Solve a trim with the controller bound to `handle`.
+    ///
+    /// `None` when there is no controller for that body; the trim solver's own
+    /// failure (`NonConverged` / `Infeasible` / `BadInputs`) is returned as the
+    /// inner `Err`, not folded into "no controller".
+    pub fn flight_trim(
+        &self,
+        handle: RigidBodyHandle,
+        target: crate::flight::FlightTarget,
+    ) -> Option<Result<crate::flight::TrimControls, crate::flight::TrimError>> {
+        let controller = self
+            .flight_controllers
+            .get(Self::body_slot(handle))?
+            .as_ref()?;
+        Some(controller.trim(target))
+    }
+
     /// Advance one step.
     ///
     /// The path is chosen by the `orbit_integration` configuration:
@@ -1531,16 +1832,12 @@ impl CosmosWorld {
         }
 
         // --- Arena: flush body slots (Rust→Java zero-copy readback) ---
-        if let Some(ref arena) = self.shared_arena {
-            // Each body carries the **block it belongs to** (sector + domain): the host's per-block
-            // load and unload wants "this piece of space", so what is taken is the nearest **ancestor**, not the body's
-            // own frame. Both levels are done in one walk of the parent chain.
-            let frames = &self.frames;
-            let domains = &self.domains;
-            arena.flush_all_bodies_with_chunks(&self.bodies, &|handle| {
-                Self::enclosing_chunk(frames, domains, handle)
-            });
-        }
+        //
+        // Each body carries the **block it belongs to** (sector + domain): the
+        // host's per-block load and unload wants "this piece of space", so what is
+        // taken is the nearest **ancestor**, not the body's own frame. Both levels
+        // are done in one walk of the parent chain (inside `flush_shared_arena`).
+        self.flush_shared_arena();
 
         // The tail of every step clears the command force/torque accumulated during it (the command ring is SPSC, and one drain
         // only serves this step; the explicit path uses `arena_cmd_forces`, the RapierForce path uses both),
@@ -2961,6 +3258,11 @@ impl CosmosWorld {
         // The perturbation configuration stored by arena index does not belong to the new world either: without clearing it, body 3 inherits
         // the drag / radiation-pressure / tide configuration of body 3 from the previous world, while it is not the same satellite at all.
         self.perturbations.clear();
+        // Flight controllers are bound to the previous world's handles for the
+        // same reason (and the identical slot-reuse hazard): the restored body
+        // set has the same indices but different bodies. The host re-creates them
+        // after the restore, exactly as it does after `cosmos_world_create`.
+        self.flight_controllers.clear();
         // The radio sub-world is per-world state, not configuration: its node table, its active signals and its
         // reflector handles all belong to the **previous** world. Left in place, a reused slot inherits "my ship is
         // at this antenna id" from a world that no longer exists, and the very next `radio_step` validates those old
@@ -4985,6 +5287,9 @@ impl Clone for CosmosWorld {
             arena_idx_map_body_count: 0,
             arena_cmd_forces: Vec::new(),
             arena_cmd_torques: Vec::new(),
+            // A deep copy is the *same* scene with the *same* handles, so its
+            // controllers stay attached to the same bodies.
+            flight_controllers: self.flight_controllers.clone(),
             radio: None,
             // A deep copy is the *same* scene, so it keeps the Sun the scene was configured for
             // (space weather is a scene parameter, not per-body runtime state, unlike `radio`).

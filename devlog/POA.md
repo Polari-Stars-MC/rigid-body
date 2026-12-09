@@ -1436,3 +1436,108 @@ the implementation optional in the build.
       `org.polaris2023.mps.MPSTest`, both READMEs show `MPSNative.java` = declarations /
       `MPSTest.java` = program and run `MPSTest`, and the `gen_java_natives` module doc no longer
       calls the declaration files smoke programs.
+
+# Planet atmospheres beside the Earth standard (2026-12-09)
+
+Goal: drag on more than one planet, with the honesty about what each model is kept
+in the code rather than in a commit message.
+
+- [x] g001 `AtmosphereModel::{Earth, Mars, Titan, Jupiter}` in
+      `mps_formula::spaceflight::perturbation`, with `density(altitude)`,
+      `datum`/`composition`/`source`/`valid_altitude_range_m` and
+      `from_body_name`. `Earth` *is* `standard_atmosphere_density`, so the
+      published standard keeps its meaning bit for bit.
+- [x] g002 Mars and Titan are isothermal layers **fitted to (surface pressure,
+      scale height)**, labelled as such: the NASA Mars Fact Sheet surface state
+      (6.36 mbar, 214 K, 43.49 kg/kmol, 3.73 m/s^2) and Titan's published surface
+      state (1.5 bar, ~94 K, 27.30 kg/kmol, 1.354 m/s^2). Jupiter is a two-layer
+      fit anchored on the 1-bar level (165 K, 0.16 kg/m^3, 23.12 m/s^2 equatorial)
+      plus the published 10-bar level 90 km below it (~340 K).
+- [x] g003 the cosmos selector dispatches on the central body's name, so a Mars
+      scene flies the Mars profile with no new world setting and no C ABI change;
+      `atmosphere_density_at_model_planet(_with)` forces the planet explicitly.
+      The body row still scales the profile (`surface_density / datum_density`),
+      exactly the rule Earth has always used.
+- [x] g004 tests: datum values against each source, Earth bit-identical through the
+      selector over 2001 altitudes, monotone + handover continuity (Jupiter's datum
+      seam residual is 2.2e-11), Jupiter's 1-bar datum behaviour above and below,
+      the clamp/extrapolate policy, and the Mars-vs-Earth drag ratio in a real
+      world plus the unset world's bit-identical density.
+- [ ] g005 no tabulated tail for any of the three: no published density table could
+      be transcribed and traced, so each model continues the top scale height above
+      its ceiling instead (documented extrapolation). Adding a real table (Mars-GRAM,
+      a HASI profile, a GRC 1-bar profile) is a separate round with its own source.
+- [ ] g006 a **world-level** planet override (`set_atmosphere_model` + a field on
+      `CosmosWorld` + an additive `cosmos_world_set_atmosphere_model`) needs a
+      new field on `AccelContext` or `PerturbationConfig`. Both are constructed
+      with exhaustive literals in `crates/mps-test/src/cosmos/{world,integrator}.rs`
+      and `crates/mps-jni/src/cosmos/state/world.rs`, so it cannot land without
+      touching those files; the name dispatch already covers every scene whose
+      central body is the planet it flies.
+- [ ] g007 the shipped Mars row (`surface_density = 0.020`, `scale_height = 11 100`)
+      is inside the fact sheet's 0.016 +/- 0.006 scatter but 29 % above the model's
+      datum (0.01555 kg/m^3), which the row scaling carries into every Mars drag
+      number. Aligning it is a `celestial_data` edit, outside this round.
+## Body removal and the flight C ABI (2026-12-09)
+
+Goal: close the two functional holes on the cosmos C surface — a host could insert a
+body but never take one out, and the whole `crate::flight` layer had no C ABI. Additive
+only: new symbols and new structs, no published name or parameter touched.
+
+- [x] h001 `CosmosWorld::remove_body(handle) -> bool` is the single per-body teardown;
+      `cosmos_world_remove_body(world, body) -> u8` publishes it (`1` removed / `0`
+      refused, `ERR_NOT_FOUND` in the thread-local slot for a stale, out-of-range or
+      `0`-sentinel handle), and `cosmos_world_body_count(world) -> u32` is its companion
+      (the dynamic count alone misses a removed fixed body).
+- [x] h002 there was **no** existing per-body teardown to reuse: `domain_unload`
+      deliberately keeps its bodies (freeze + cache) and `domain_store` only archives
+      them, so the only pre-existing "cut a body out of the world" code was the
+      whole-world reset in `restore_world_in_place`. The two helpers that were written
+      for exactly this case and had no caller were reused instead:
+      `FrameScope::forget` (in-frame state, declared body class, framed-handle list) and
+      `RadioWorld::remove_reflector`.
+- [x] h003 the rest of the teardown: the Rapier body (and attached colliders), its
+      n-body point mass (so its gravity stops), its per-slot tables (`perturbations`,
+      `kahan_state`, the two arena command caches) because Rapier reuses the slot
+      number, and its entry in every **unloaded domain's cache** — that one is new
+      (`DomainRegistry::forget_body`), and without it `domain_load` would write the
+      removed body's state into whichever body inherits its slot.
+- [x] h004 the shared arena is re-flushed by the removal itself, through the single
+      `flush_shared_arena` path `step` now uses too, so the host's zero-copy reader sees
+      the removal without waiting for a step: the slots compact, the header body count
+      drops, and the vacated slot reads generation 0 (the host's "empty slot").
+- [x] h005 `crate::flight::controller` (`FlightConfig`, `FlightController`,
+      `FlightReport`, `ConstantAtmosphere`, `trim_converged`) is the stateful handle the
+      ABI needed; it computes nothing on its own — it holds the rotor / step /
+      environment configuration and the pilot controls, and forwards every number to
+      `total_forces_and_moments`, `simulate_one_step` and `Trimmer::trim`.
+- [x] h006 the C surface: `cosmos_flight_controller_create/destroy/exists`,
+      `cosmos_flight_set_controls/controls_out`, `cosmos_flight_evaluate`,
+      `cosmos_flight_step`, `cosmos_flight_trim_hover/trim_level`, with five new
+      `#[repr(C)]` structs. Every entry is inside `ffi_guard`, validates finiteness and
+      domain, and names its error codes. A controller dies with its body.
+- [x] h007 `Trimmer::trim` returns `Ok` with its **last iterate** when the iteration
+      budget runs out, so "answered" and "converged" are two different facts: the trim
+      entries compare the residual against the solver's own stop tolerance
+      (`controller::trim_converged`) and answer `ERR_UNSUPPORTED` with the best answer
+      and its residual filled in, instead of claiming convergence.
+- [ ] h008 **not exported, deliberately**: the stability layer (`linearize`,
+      `longitudinal_modes`, `longitudinal_submatrix`, `power_iteration`). Its 6x6 `A` is
+      only partly a derivative set — the angular channels are identically zero because
+      the dynamics model does not read `angvel`, and the moment channel is not
+      linearized — so publishing it as a Jacobian would be a claim the layer does not
+      support. It needs the dynamics model to consume angular state first.
+- [ ] h009 **not exported, deliberately**: a propellant / mass-flow / specific-impulse
+      surface, because this layer has none. It is a rotorcraft aerodynamics model: the
+      mass is a Rapier body property that no flight step changes (pinned by a test), and
+      the Tsiolkovsky equation lives in `mps_formula::spaceflight` with no consumer in
+      `crate::flight`.
+- [ ] h010 the tail rotor's anti-torque thrust is derived as `torque / tail_radius`,
+      which turns the main-rotor torque into a multi-kN lateral force; no collective can
+      cancel it, so the hover trim lands at a residual of a few m/s^2 instead of below
+      its 1e-4 tolerance. The ABI publishes that residual rather than hiding it. Whether
+      the tail model should divide by the boom lever arm instead is a physics decision
+      outside this round.
+- [ ] h011 **not exported**: an arena command kind for body removal. The command ring is
+      a shared wire protocol (`mps-arena`) spoken by mps-core as well, so adding a kind
+      there is a cross-crate protocol version bump, not a cosmos addition.

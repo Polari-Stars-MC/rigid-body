@@ -1112,6 +1112,245 @@ typedef struct CosmosStarAnchor {
   double z;
 } CosmosStarAnchor;
 
+/**
+ * One rotor's physical description, mirroring [`RotorParams`] field for field.
+ *
+ * All quantities are SI: metres, radians, per-radian. A rotor that is degenerate
+ * (`radius <= 0`, `n_blades == 0`, a non-finite angle, a non-positive lift slope or
+ * chord) is rejected by the flight model itself; the numbers are handed through
+ * unchanged rather than clamped, so the rejection stays visible.
+ */
+typedef struct CosmosRotorParams {
+  /**
+   * Rotor radius [m].
+   */
+  double radius;
+  /**
+   * Number of blades.
+   */
+  uint32_t n_blades;
+  /**
+   * Blade chord [m].
+   */
+  double chord;
+  /**
+   * Flapping-hinge offset from the hub centre [m] (`0` for a teetering rotor).
+   */
+  double hinge_offset;
+  /**
+   * 2-D lift-curve slope `a0 = dC_L/dalpha` [1/rad] (`2*pi` for a thin flat plate).
+   */
+  double lift_slope;
+  /**
+   * Blade pitch at which the section produces no lift [rad].
+   */
+  double zero_lift_alpha;
+  /**
+   * Zero-lift profile drag coefficient `Cd0`.
+   */
+  double profile_cd0;
+  /**
+   * Induced-drag polar coefficient `k` in `Cd = Cd0 + k*C_L^2`.
+   */
+  double cd_k;
+} CosmosRotorParams;
+
+/**
+ * Everything a flight controller needs that is not a per-step pilot input, mirroring
+ * [`crate::flight::controller::FlightConfig`].
+ *
+ * The atmosphere and gravity are the two **constant** models the crate ships
+ * (`ConstantAtmosphere`, `ConstantGravity`): one air density, one gravity magnitude along
+ * world `-z`. A height-dependent density table exists in `crate::perturbation`, but it is
+ * keyed by a celestial body plus a solar-activity setting, i.e. scene configuration, and is
+ * deliberately not part of a per-body controller.
+ */
+typedef struct CosmosFlightConfig {
+  /**
+   * Main rotor.
+   */
+  struct CosmosRotorParams main_rotor;
+  /**
+   * Tail rotor (anti-torque, thrust along body `-y`).
+   */
+  struct CosmosRotorParams tail_rotor;
+  /**
+   * Main-rotor angular speed at full throttle [rad/s]; must be positive.
+   */
+  double rotor_omega;
+  /**
+   * Airframe equivalent flat-plate area `f = S*Cd` [m^2]; `0` neglects parasite drag.
+   */
+  double flat_plate_area;
+  /**
+   * Timestep one step advances [s]; must be positive.
+   */
+  double dt;
+  /**
+   * Blade-element stations per rotor evaluation; must be at least 2 (a
+   * one-station sweep has no spanwise integral).
+   */
+  uint32_t stations;
+  /**
+   * Constant air density [kg/m^3]; must be finite and positive (the rotor model divides by it).
+   */
+  double air_density;
+  /**
+   * Constant gravity magnitude `g` [m/s^2], applied as `(0, 0, -g)`.
+   */
+  double gravity;
+} CosmosFlightConfig;
+
+/**
+ * The pilot inputs of a four-channel helicopter model, mirroring
+ * [`crate::flight::FlightControls`].
+ *
+ * All channels must be finite. `throttle` is clamped to `[0, 1]` by the model when it turns
+ * into a rotor speed; the pitch channels are used as given (a negative collective is a legal
+ * input, it just produces downward thrust).
+ *
+ * `Default` is the all-zero set: no collective, no cyclic, no throttle.
+ */
+typedef struct CosmosFlightControls {
+  /**
+   * Main-rotor collective pitch [rad].
+   */
+  double collective;
+  /**
+   * Longitudinal cyclic pitch [rad] (nose up / down).
+   */
+  double cyclic_lon;
+  /**
+   * Lateral cyclic pitch [rad] (roll).
+   */
+  double cyclic_lat;
+  /**
+   * Tail-rotor collective [rad] (yaw / anti-torque).
+   */
+  double tail_collective;
+  /**
+   * Throttle `[0, 1]`; multiplies `rotor_omega`.
+   */
+  double throttle;
+} CosmosFlightControls;
+
+/**
+ * One evaluation of the flight model, mirroring
+ * [`crate::flight::controller::FlightReport`].
+ *
+ * This is a snapshot, not a handle: it stays valid after the controller is disposed or the
+ * body is removed. `acceleration` is `force / mass`, so a host does not have to re-read the
+ * body's mass to interpret the force.
+ */
+typedef struct CosmosFlightReport {
+  /**
+   * Total force in the world frame [N]: rotors + airframe drag + gravity.
+   */
+  double force_x;
+  /**
+   * See [`CosmosFlightReport::force_x`].
+   */
+  double force_y;
+  /**
+   * See [`CosmosFlightReport::force_x`].
+   */
+  double force_z;
+  /**
+   * Total moment in the body frame [N*m].
+   */
+  double moment_x;
+  /**
+   * See [`CosmosFlightReport::moment_x`].
+   */
+  double moment_y;
+  /**
+   * See [`CosmosFlightReport::moment_x`].
+   */
+  double moment_z;
+  /**
+   * `force / mass` in the world frame [m/s^2].
+   */
+  double acceleration_x;
+  /**
+   * See [`CosmosFlightReport::acceleration_x`].
+   */
+  double acceleration_y;
+  /**
+   * See [`CosmosFlightReport::acceleration_x`].
+   */
+  double acceleration_z;
+  /**
+   * Main-rotor thrust [N].
+   */
+  double rotor_thrust;
+  /**
+   * Main-rotor reaction torque [N*m].
+   */
+  double rotor_torque;
+  /**
+   * Momentum-theory induced velocity the blade-element sweep used [m/s].
+   */
+  double induced_velocity;
+  /**
+   * Rotor + parasite power total [W].
+   */
+  double total_power;
+  /**
+   * The mass the report was evaluated at [kg].
+   */
+  double mass;
+  /**
+   * The main-rotor angular speed actually applied (`rotor_omega * throttle`) [rad/s].
+   */
+  double applied_rotor_speed;
+  /**
+   * How many steps this controller has advanced the body (monotonic, `0` before the first step).
+   */
+  uint64_t steps;
+} CosmosFlightReport;
+
+/**
+ * A trim solution plus its convergence report, mirroring [`crate::flight::TrimControls`].
+ *
+ * The controls are *answers*, not commands: nothing is applied to the controller or to the
+ * body. A host that wants to fly the trimmed point copies them into
+ * [`cosmos_flight_set_controls`] itself.
+ */
+typedef struct CosmosFlightTrim {
+  /**
+   * Trimmed main-rotor collective pitch [rad].
+   */
+  double collective;
+  /**
+   * Trimmed longitudinal cyclic pitch [rad].
+   */
+  double cyclic_lon;
+  /**
+   * Trimmed lateral cyclic pitch [rad] (always the starting value: not a trim unknown).
+   */
+  double cyclic_lat;
+  /**
+   * Trimmed tail-rotor collective [rad].
+   */
+  double tail_collective;
+  /**
+   * Trimmed throttle.
+   */
+  double throttle;
+  /**
+   * Residual linear acceleration magnitude at the solution [m/s^2].
+   */
+  double residual_linear;
+  /**
+   * Residual angular acceleration magnitude at the solution [rad/s^2].
+   */
+  double residual_angular;
+  /**
+   * Newton iterations taken.
+   */
+  uint32_t iterations;
+} CosmosFlightTrim;
+
 
 
 /**
@@ -1122,6 +1361,8 @@ typedef struct CosmosStarAnchor {
  * new code.
  */
 #define FrameLevel_Star StellarSystem
+
+
 
 
 
@@ -2586,6 +2827,213 @@ uint32_t cosmos_body_class_out(const struct CosmosWorld *world,
                                uint32_t *out_tag,
                                uint32_t *out_frame,
                                int32_t *out_star);
+
+/**
+ * Number of rigid bodies of **any** type currently in the world (`0` for a null world).
+ *
+ * [`cosmos_world_dynamic_body_count`] counts only the dynamic ones; this is the companion of
+ * [`cosmos_world_remove_body`], whose effect is visible here whichever body type was removed
+ * (removing a fixed gravity source leaves the dynamic count unchanged).
+ */
+uint32_t cosmos_world_body_count(const struct CosmosWorld *world);
+
+/**
+ * Remove a rigid body and every trace of it (`1` = removed, `0` = refused).
+ *
+ * The teardown is [`crate::CosmosWorld::remove_body`], documented step by step there; in
+ * short: the Rapier body, the frame scope (in-frame state, declared body class, framed-handle
+ * list), its n-body point mass, its radio reflector, its flight controller, the per-slot
+ * perturbation / Kahan / arena-command tables, its entry in any unloaded domain's cache, and
+ * finally a re-flush of the shared arena so the host's zero-copy reader sees the removal
+ * **without waiting for a step** (the slots compact, the header body count drops, and the
+ * vacated slot either carries the body that moved up into it or is generation 0, which is
+ * what a host reads as an empty slot).
+ *
+ * Refusal is never a panic and never a silent success: `0` is returned and the thread-local
+ * error slot carries
+ * - `ERR_NOT_FOUND` when `body` is not a live body — already removed, an out-of-range packed
+ *   value, or the `0` failure sentinel;
+ * - `ERR_NULL_POINTER` when `world` is null.
+ *
+ * It does not touch the timeline, the domain registry, the celestial sources or the world's
+ * configuration: removing one body is not a scene reset. Removing a body that another body's
+ * in-frame state referred to does not rewrite that other body's coordinates — the frame graph
+ * keeps frames, not bodies, as its anchors.
+ *
+ * New symbol (v5); no published signature changed.
+ */
+uint8_t cosmos_world_remove_body(struct CosmosWorld *world, uint64_t body);
+
+/**
+ * Attach a flight controller to `body`, replacing any controller already there.
+ *
+ * The controller owns the rotor description, the rotor speed, the reference area, the
+ * timestep, the station count, the constant air density and the constant gravity of
+ * [`CosmosFlightConfig`], plus the pilot controls and a step counter; the body supplies
+ * position, velocity and mass, which are read fresh on every call (nothing is cached, so
+ * nothing can go stale).
+ *
+ * Returns `0` (`ERR_OK`) on success, `ERR_NULL_POINTER` for a null `world` or `config`,
+ * `ERR_NOT_FOUND` when `body` is not a live body, and `ERR_INVALID_ARGUMENT` when the
+ * configuration is outside the flight model's domain (`FlightConfig::valid`: valid rotor
+ * parameters, `rotor_omega > 0`, `dt > 0`, `stations >= 2`, `flat_plate_area >= 0`,
+ * `air_density > 0`, everything finite). A refused configuration stores nothing.
+ *
+ * The new controller starts with **zeroed pilot inputs**, i.e. throttle 0, i.e. a stopped
+ * rotor — and the blade-element model refuses a non-positive rotor speed, so
+ * [`cosmos_flight_evaluate`] and [`cosmos_flight_step`] refuse the body until
+ * [`cosmos_flight_set_controls`] sets a throttle. That is the layer's real behaviour, not a
+ * bug hidden by a default that would silently start a burn.
+ *
+ * It does not dispose a controller when the body is later removed — that is
+ * [`cosmos_world_remove_body`]'s job, and it does it.
+ */
+uint32_t cosmos_flight_controller_create(struct CosmosWorld *world,
+                                         uint64_t body,
+                                         const struct CosmosFlightConfig *config);
+
+/**
+ * Dispose the flight controller attached to `body`.
+ *
+ * Returns `0` (`ERR_OK`) when a controller was dropped, `ERR_NOT_FOUND` when the body had
+ * none (an unknown handle included — a controller is per body, so a stale handle cannot have
+ * one either), `ERR_NULL_POINTER` for a null `world`.
+ *
+ * Disposing stops the burn exactly as far as this layer has a burn: after it,
+ * [`cosmos_flight_step`] refuses the body and the world's own integrators are the only thing
+ * left moving it. The body itself is not touched or removed.
+ */
+uint32_t cosmos_flight_controller_destroy(struct CosmosWorld *world, uint64_t body);
+
+/**
+ * `1` when `body` has a flight controller, `0` otherwise (including a null world or an
+ * unknown handle). Not an error: absence is the answer.
+ */
+uint32_t cosmos_flight_controller_exists(const struct CosmosWorld *world, uint64_t body);
+
+/**
+ * Set the four pilot channels plus the throttle of the controller bound to `body`.
+ *
+ * Returns `0` (`ERR_OK`), `ERR_NULL_POINTER`, `ERR_NOT_FOUND` (no controller for that body)
+ * or `ERR_INVALID_ARGUMENT` (a channel is not finite; nothing is written).
+ *
+ * The values are stored, not applied: the burn happens on the next
+ * [`cosmos_flight_step`], and [`cosmos_flight_evaluate`] sees them immediately.
+ */
+uint32_t cosmos_flight_set_controls(struct CosmosWorld *world,
+                                    uint64_t body,
+                                    const struct CosmosFlightControls *controls);
+
+/**
+ * Read back the pilot controls the controller of `body` currently holds.
+ *
+ * Returns `0` (`ERR_OK`) when the out was filled, `ERR_NULL_POINTER`, `ERR_NOT_FOUND` (no
+ * controller for that body).
+ */
+uint32_t cosmos_flight_controls_out(const struct CosmosWorld *world,
+                                    uint64_t body,
+                                    struct CosmosFlightControls *out);
+
+/**
+ * Evaluate the controller of `body` at the body's **current** state without advancing it.
+ *
+ * This is `total_forces_and_moments`: the total world-frame force (rotors + airframe drag +
+ * gravity), the body-frame moment, the resulting acceleration, the main-rotor thrust and
+ * reaction torque, the induced velocity and the power total. It answers "what is the
+ * aircraft doing right now" and costs one blade-element sweep; nothing is integrated and
+ * nothing is stored.
+ *
+ * Returns `0` (`ERR_OK`) when the out was filled, `ERR_NULL_POINTER`, `ERR_NOT_FOUND` (a
+ * handle with no controller), or `ERR_INVALID_ARGUMENT` when the flight model refuses the
+ * current state — a zero-mass body (Rapier reports `0` for a fixed body), a **stopped
+ * rotor** (throttle `0` makes the applied angular speed zero and the blade-element model
+ * refuses a non-positive speed), a density the rotor model cannot divide by, or a
+ * configuration that has left the model's domain.
+ */
+uint32_t cosmos_flight_evaluate(const struct CosmosWorld *world,
+                                uint64_t body,
+                                struct CosmosFlightReport *out);
+
+/**
+ * Advance the body flown by its controller `steps` times and report the **last** step.
+ *
+ * `steps` must be at least 1 (a zero would advance nothing and report a stale state, which
+ * is why it is refused rather than treated as a query — [`cosmos_flight_evaluate`] is the
+ * query). The body is moved by `simulate_one_step`: semi-implicit Euler on the linear
+ * channels and the body-frame Euler equation on the angular ones, with the attitude advanced
+ * by the full scaled-axis increment. The counter in the report is monotonic.
+ *
+ * Returns `0` (`ERR_OK`), `ERR_NULL_POINTER`, `ERR_NOT_FOUND` (a handle with no controller),
+ * `ERR_INVALID_ARGUMENT` (`steps == 0`, or the model refuses a step — a stopped rotor
+ * included; the body is then left at the last successful step).
+ *
+ * **What it does not do**: it does not touch the world's clock, its timestamp, the shared
+ * arena, or any other body. It also does not fly a body that is inside a frame scope
+ * correctly: such a body's authoritative coordinates live in the frame graph and are
+ * advanced by the frame path, which overwrites the Rapier translation this entry writes.
+ */
+uint32_t cosmos_flight_step(struct CosmosWorld *world,
+                            uint64_t body,
+                            uint32_t steps,
+                            struct CosmosFlightReport *out);
+
+/**
+ * Solve the hover trim for the controller of `body` and write the answer out.
+ *
+ * Hover means: zero horizontal velocity, zero angular velocity, body level. The unknowns are
+ * the main-rotor collective with the throttle held at 1, and the tail collective is derived
+ * from the main-rotor torque reaction afterwards — the solver is
+ * [`crate::flight::Trimmer::trim`], Newton–Raphson with a central-difference Jacobian and a
+ * damped Gauss–Newton step.
+ *
+ * `mass` (kg) and `altitude` (m) are **inputs**: the Rust solver takes the aircraft's mass
+ * from the caller (it does not read it off the body), because "what collective holds *this*
+ * mass" is a question about the aircraft, not about where it currently is. `altitude` only
+ * selects the density in the environment model, and this controller's is constant, so the
+ * altitude's only role is the convergence report's own bookkeeping.
+ *
+ * The result is **not applied**: [ `CosmosFlightTrim` ] is a proposal. Copy it into
+ * [`cosmos_flight_set_controls`] to fly it.
+ *
+ * Returns `0` (`ERR_OK`) when the answer is inside the solver's own tolerance,
+ * `ERR_NULL_POINTER`, `ERR_NOT_FOUND` (no controller), `ERR_INVALID_ARGUMENT` (a non-finite /
+ * non-positive mass or altitude — the solver's `BadInputs`), or `ERR_UNSUPPORTED`:
+ *
+ * - **the solver gave up**: `Trimmer::trim` returns `Ok` with its last iterate when the
+ *   60-iteration budget runs out, so this entry compares the reported residual against the
+ *   solver's own stop tolerance ([`crate::flight::trim_converged`]) instead of reporting
+ *   "converged" for "answered". The out-struct is still filled — it is the best answer found,
+ *   with its residual — and nothing is applied;
+ * - or the rotor cannot hold this target (`Infeasible`).
+ *
+ * **What a hover trim cannot do here**: its only unknown is the collective. The tail rotor's
+ * anti-torque thrust enters the model as a lateral force derived from the main-rotor torque,
+ * and no collective can cancel it, so a rotorcraft with a real tail rotor normally lands at a
+ * residual of a few m/s² and this entry answers `ERR_UNSUPPORTED` with that residual visible.
+ * That is the layer's actual behaviour, published rather than hidden.
+ */
+uint32_t cosmos_flight_trim_hover(const struct CosmosWorld *world,
+                                  uint64_t body,
+                                  double altitude,
+                                  double mass,
+                                  struct CosmosFlightTrim *out);
+
+/**
+ * Solve a steady level-flight trim for the controller of `body` and write the answer out.
+ *
+ * Level flight means wings-level forward flight at `airspeed` (m/s) and `altitude` (m). The
+ * unknowns are the collective, the longitudinal cyclic and the throttle. Everything else is
+ * identical to [`cosmos_flight_trim_hover`]: the answer is a proposal, `mass` is an input,
+ * `ERR_UNSUPPORTED` also means "the solver's best answer is above its own tolerance", and the
+ * same status codes apply (`ERR_INVALID_ARGUMENT` additionally covers a zero airspeed, which
+ * is not a level-flight trim).
+ */
+uint32_t cosmos_flight_trim_level(const struct CosmosWorld *world,
+                                  uint64_t body,
+                                  double airspeed,
+                                  double altitude,
+                                  double mass,
+                                  struct CosmosFlightTrim *out);
 
 #ifdef __cplusplus
 }  // extern "C"

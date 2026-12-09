@@ -1,8 +1,13 @@
 //! `mps_cosmos::perturbation` tests -- migrated from `crates/mps-cosmos/src/perturbation.rs`.
 //!
-//! Two atmosphere models live here and must not be confused: Earth flies the US
-//! Standard Atmosphere 1976 (`atmosphere_density_at_model`), every other body
-//! keeps the single exponential (`atmosphere_density_at`). Both perturbation
+//! Four atmosphere models live here and must not be confused: Earth flies the US
+//! Standard Atmosphere 1976, a body named Mars, Titan or Jupiter flies that
+//! planet's engineering profile (`mps_formula::spaceflight::AtmosphereModel`), and
+//! every other body keeps the single exponential (`atmosphere_density_at`). The
+//! central body is the planet selector - no world setting and no new C ABI are
+//! involved - and an unset (Earth) world is bit-for-bit the density it produced
+//! before the planet models existed, which
+//! `unset_world_reproduces_the_previous_density_bit_for_bit` pins. Both perturbation
 //! paths the engine has - the parameter-free explicit integrators and the
 //! `RapierForce` force injection - must share the *same* density entry point
 //! (`atmosphere_density_at_model_with`, which is `atmosphere_density_at_model`
@@ -13,11 +18,15 @@
 #[cfg(test)]
 use mps_cosmos::perturbation::{
     SpaceWeather, atmosphere_density_at, atmosphere_density_at_model,
-    atmosphere_density_at_model_with, atmospheric_drag_force, eclipse_attenuation,
-    solar_pressure_force, tidal_torque,
+    atmosphere_density_at_model_planet, atmosphere_density_at_model_with, atmospheric_drag_force,
+    eclipse_attenuation, solar_pressure_force, tidal_torque,
 };
 #[cfg(test)]
-use mps_formula::celestial_data::{AU, CelestialBodyId, SUN_EQ_RADIUS, get_celestial_body};
+use mps_formula::celestial_data::{
+    AU, CelestialBody, CelestialBodyId, SUN_EQ_RADIUS, get_celestial_body,
+};
+#[cfg(test)]
+use mps_formula::spaceflight::AtmosphereModel;
 #[cfg(test)]
 use mps_formula::spaceflight::perturbation::{
     SOLAR_ACTIVITY_ALPHA_PER_SFU, SOLAR_ACTIVITY_QUIET_F107,
@@ -681,5 +690,228 @@ fn tidal_torque_drives_spin_toward_synchronous() {
             0.0
         ),
         Vector::ZERO
+    );
+}
+
+/// **The planet selector in the engine: a Mars scene flies the Mars profile.**
+///
+/// A scene names its planet by setting the world's `central_body`, and both drag
+/// paths hand that body to the density selector, so no world setting and no new
+/// C ABI are involved: `atmosphere_density_at_model(mars, h)` is the Mars
+/// engineering profile, row-scaled by `surface_density / model.datum_density`
+/// exactly as Earth's is row-scaled by `1.225 / 1.225`.
+///
+/// The check is the ratio the two models predict. The test body sits **on the
+/// spin axis** and the engine's atmosphere velocity is `omega x r` with
+/// `omega = (0, 0, rotation_rate)`, so on the axis `omega x r` is exactly zero for
+/// every planet; the relative speed is then the body's own 100 m/s, identical in
+/// both worlds, and since drag is `-0.5*rho*|v_rel|*v_rel*Cd*A/m` the ratio of the
+/// two drag accelerations is exactly the ratio of the two densities.
+///
+/// It also pins that the Mars profile is *not* the Mars exponential the engine
+/// used before (the shipped row, 0.020 kg/m^3 and 11.1 km, was fitted to the same
+/// surface state, so the two agree to a few percent - close, not identical), and
+/// that the engine's Mars density is the model times the row's scale factor to the
+/// last bit.
+#[test]
+fn mars_scene_drag_is_the_ratio_the_two_models_predict() {
+    use mps_cosmos::bodies::satellite_builder;
+    use mps_cosmos::world::{CosmosWorld, CosmosWorldConfig, OrbitIntegration, PerturbationConfig};
+
+    const MASS: f64 = 1_000.0;
+    const CD: f64 = 2.2;
+    const AREA: f64 = 10.0;
+    const DT: f64 = 1.0;
+    const ALTITUDE: f64 = 60_000.0;
+    const SPEED: f64 = 100.0;
+
+    fn rel(got: f64, want: f64) -> f64 {
+        (got - want).abs() / want.abs().max(1.0e-30)
+    }
+
+    let earth = get_celestial_body(CelestialBodyId::Earth);
+    let mars = get_celestial_body(CelestialBodyId::Mars);
+
+    // One step with drag minus one step without, over dt: the drag acceleration
+    // the world's environment produces at that altitude.
+    let drag_acceleration = |central: &'static CelestialBody| {
+        let position = Vector::new(0.0, 0.0, central.equatorial_radius + ALTITUDE);
+        let velocity = Vector::new(0.0, SPEED, 0.0);
+        let step_velocity = |enable_drag: bool| {
+            let mut world = CosmosWorld::new(CosmosWorldConfig {
+                gravity: Vector::ZERO,
+                dt: DT,
+                central_body: Some(central),
+                orbit_integration: OrbitIntegration::RapierForce,
+                ..CosmosWorldConfig::default()
+            });
+            let body = world.insert_body(
+                satellite_builder(MASS, position, velocity, 1.0)
+                    .linear_damping(0.0)
+                    .angular_damping(0.0),
+            );
+            world.set_perturbation(
+                body,
+                PerturbationConfig {
+                    enable_drag,
+                    drag_coefficient: CD,
+                    area: AREA,
+                    ..PerturbationConfig::default()
+                },
+            );
+            world.step(DT);
+            world.body_linvel(body).expect("live body")
+        };
+        (step_velocity(true) - step_velocity(false)) / DT
+    };
+
+    let earth_drag = drag_acceleration(earth);
+    let mars_drag = drag_acceleration(mars);
+    assert!(
+        earth_drag.length() > 1.0e-4 && mars_drag.length() > 1.0e-6,
+        "both drags must be measurable: Earth {:e}, Mars {:e} m/s2",
+        earth_drag.length(),
+        mars_drag.length()
+    );
+
+    let rho_earth = atmosphere_density_at_model(earth, ALTITUDE);
+    let rho_mars = atmosphere_density_at_model(mars, ALTITUDE);
+    assert!(
+        rho_earth > 0.0 && rho_mars > 0.0,
+        "both models must have a density at {ALTITUDE} m: {rho_earth:e} / {rho_mars:e} kg/m3"
+    );
+
+    // The engine's Mars density is the Mars model times the row's own scale
+    // factor, bit for bit - the same rule Earth has always used.
+    let mars_model = AtmosphereModel::Mars
+        .density(ALTITUDE)
+        .expect("a Mars altitude inside the model");
+    let mars_scale = mars.surface_density / AtmosphereModel::Mars.datum_density_kg_m3();
+    assert!(
+        rel(rho_mars, mars_model * mars_scale) < 1.0e-15,
+        "the engine's Mars density {rho_mars:e} must be the Mars model {mars_model:e} * \
+         {mars_scale:.9} (row {:.3} / datum {:.5})",
+        mars.surface_density,
+        AtmosphereModel::Mars.datum_density_kg_m3()
+    );
+
+    // Not the old exponential: the shipped Mars row was an exponential fit to the
+    // same surface state, so the two are close - but 3 % apart is far above the
+    // injection path's 1e-6 noise, which is what makes "the model is used" a real
+    // claim rather than a coincidence.
+    let mars_exponential = atmosphere_density_at(mars, ALTITUDE);
+    assert!(
+        (rho_mars / mars_exponential - 1.0).abs() > 0.03,
+        "the Mars profile {rho_mars:e} must differ from the pre-existing exponential \
+         {mars_exponential:e} kg/m3 by more than 3 %"
+    );
+
+    // The ratio the two models predict, and the ratio the engine produces.
+    let predicted = rho_mars / rho_earth;
+    let measured = mars_drag.length() / earth_drag.length();
+    assert!(
+        predicted < 0.5,
+        "the two planets must be a factor-of-two-apart test, got ratio {predicted:.6}"
+    );
+    assert!(
+        rel(measured, predicted) < 1.0e-6,
+        "the Mars drag {:.9e} m/s2 and the Earth drag {:.9e} m/s2 must be in the ratio the two \
+         models predict ({measured:.9} measured vs {predicted:.9} predicted)",
+        mars_drag.length(),
+        earth_drag.length()
+    );
+
+    println!(
+        "[planets] {:.0} km: rho Mars {rho_mars:.9e} / Earth {rho_earth:.9e} kg/m3 (ratio \
+         {predicted:.6}); drag Mars {:.9e} / Earth {:.9e} m/s2 (ratio {measured:.6})",
+        ALTITUDE / 1_000.0,
+        mars_drag.length(),
+        earth_drag.length()
+    );
+    println!(
+        "[planets] Mars row surface_density {:.4} kg/m3 vs the model's datum {:.5} kg/m3 -> scale \
+         {mars_scale:.6} (the shipped row is inside the fact sheet's 0.016 +/- 0.006 scatter)",
+        mars.surface_density,
+        AtmosphereModel::Mars.datum_density_kg_m3()
+    );
+}
+
+/// **A world that never selects a planet is bit-for-bit yesterday's world.**
+///
+/// The planet models changed exactly one expression: the density the drag path
+/// reads. Everything below it (the drag formula, the force injection, the
+/// integrators) is untouched, so proving the density is bit-identical proves the
+/// world's numbers are - and this test proves it against the **old expression**,
+/// written out here as `US76(h) * (surface_density / 1.225)`, over 2001 altitudes
+/// from -5 km to 2000 km, comparing `f64::to_bits`.
+///
+/// It also pins the two identities the engine relies on:
+/// * "no planet chosen" (`None`) and "the Earth model chosen" (`Some(Earth)`) are
+///   the same function, bit for bit - which is what "the selector defaults to
+///   Earth" means for an unset world;
+/// * the weather-off form both paths call
+///   ([`atmosphere_density_at_model_with`] with `None`) is the same function too,
+///   so the solar-activity slot cannot move the default numbers.
+#[test]
+fn unset_world_reproduces_the_previous_density_bit_for_bit() {
+    let earth = get_celestial_body(CelestialBodyId::Earth);
+
+    // The exact expression the selector used before the planet models existed.
+    let previous = |altitude: f64| {
+        mps_formula::spaceflight::standard_atmosphere_density(altitude)
+            .map(|density| density * (earth.surface_density / 1.225))
+    };
+
+    let mut compared = 0_u32;
+    for step in 0..=2_000 {
+        let altitude = -5_000.0 + 2_005_000.0 * step as f64 / 2_000.0;
+        let now = atmosphere_density_at_model(earth, altitude);
+        match previous(altitude) {
+            Some(want) => {
+                assert_eq!(
+                    now.to_bits(),
+                    want.to_bits(),
+                    "an unset world must reproduce the old density bit for bit at {altitude} m \
+                     ({now:e} vs {want:e} kg/m3)"
+                );
+                compared += 1;
+            }
+            None => assert_eq!(
+                now, 0.0,
+                "below the standard's floor the old path returned 0.0, got {now:e} at {altitude} m"
+            ),
+        }
+        for planet in [None, Some(AtmosphereModel::Earth)] {
+            assert_eq!(
+                atmosphere_density_at_model_planet(earth, altitude, planet).to_bits(),
+                now.to_bits(),
+                "None and Some(Earth) must be the same density at {altitude} m"
+            );
+        }
+        assert_eq!(
+            atmosphere_density_at_model_with(earth, altitude, None).to_bits(),
+            now.to_bits(),
+            "the weather-off entry both engine paths call must be the same density at {altitude} m"
+        );
+    }
+    assert!(
+        compared > 2_000,
+        "the sweep must actually compare inside the standard's range, got {compared}"
+    );
+
+    // The planet table did not grow a fifth body: anything else keeps the
+    // exponential, which is pinned by
+    // `earth_uses_the_standard_atmosphere_and_other_bodies_keep_the_exponential`.
+    for none in ["Venus", "Testia", "", "earth"] {
+        assert_eq!(
+            AtmosphereModel::from_body_name(none),
+            None,
+            "{none:?} must not select a planet"
+        );
+    }
+
+    println!(
+        "[planets] unset world: {compared} altitudes -5..2000 km bit-identical to US76 * \
+         (surface_density / 1.225); None == Some(Earth) == weather-off at every sample"
     );
 }

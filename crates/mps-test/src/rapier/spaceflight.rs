@@ -3153,3 +3153,611 @@ mod launch_ledger {
         );
     }
 }
+
+/// The three engineering planet atmospheres of
+/// `mps_formula::spaceflight` (`Mars`, `Titan`, `Jupiter`) beside the Earth
+/// standard, and the `AtmosphereModel` selector that names them.
+///
+/// The Earth model is a **standard**: a document fixes its numbers, and the
+/// selector's `Earth` variant is that same function (`standard_atmosphere_density`,
+/// bit for bit). The other three are **engineering approximations** - barometric
+/// fits anchored on the published state at each planet's own datum - and the code
+/// and these tests treat them as such: every row's datum, composition and source
+/// is asserted to be stated, and every number checked here is traced to the source
+/// the row names (NASA NSSDCA fact sheets for Mars and Jupiter; Titan's published
+/// surface state). No test below claims a fit is a standard.
+#[cfg(test)]
+mod planet_atmospheres {
+    use mps_formula::spaceflight::{
+        AtmosphereModel, JUPITER_ATMOSPHERE, MARS_ATMOSPHERE, PlanetAtmosphere, TITAN_ATMOSPHERE,
+        standard_atmosphere_density,
+    };
+
+    /// Relative error against `want`, floored so a zero reference cannot turn the
+    /// ratio into a NaN.
+    fn rel(got: f64, want: f64) -> f64 {
+        (got - want).abs() / want.abs().max(1.0e-30)
+    }
+
+    /// Isothermal scale height of a one-layer planet row (m): `R*T/g`.
+    fn isothermal_scale_height(profile: &PlanetAtmosphere, temperature_k: f64) -> f64 {
+        profile.specific_gas_constant * temperature_k / profile.gravity_m_s2
+    }
+
+    #[test]
+    fn planet_datums_match_their_documented_reference() {
+        // ── Earth: the US76 sea-level density. The barometric evaluation
+        // 101 325 Pa / (287.053 * 288.15 K) lands at 1.224 999 5, so the published
+        // 1.225 is 4.4e-7 away: a 1e-6 band is exactly the rounding, nothing more.
+        let earth = AtmosphereModel::Earth;
+        let earth_datum = earth.density(0.0).expect("sea level is inside the model");
+        assert!(
+            rel(earth_datum, 1.225) < 1.0e-6,
+            "US76 sea level {earth_datum:.12} kg/m3 vs the published 1.225 (rounding only)"
+        );
+        assert_eq!(
+            earth.datum_density_kg_m3(),
+            1.225,
+            "the Earth row's scaling anchor must stay the US76 sea-level density"
+        );
+
+        // ── Mars: the fact sheet's "~0.016 +/- 0.006 kg/m^3" surface density. The
+        // model's datum is the ideal-gas state of the fact sheet's own (6.36 mbar,
+        // 214 K, mean molar mass 43.49), 0.01555 kg/m^3 - 2.9 % below the quoted
+        // ~0.016, which is quoted to one significant figure over a 40 % scatter. A
+        // 5 % band is therefore the honest tolerance: tighter than the source's own
+        // precision, looser than the derivation.
+        let mars_datum = AtmosphereModel::Mars
+            .density(0.0)
+            .expect("the Mars datum is inside the model");
+        assert!(
+            rel(mars_datum, 0.016) < 0.05,
+            "Mars datum {mars_datum:.9} kg/m3 vs the fact sheet's ~0.016 +/- 0.006 (2.9 % off)"
+        );
+        assert_eq!(
+            mars_datum.to_bits(),
+            MARS_ATMOSPHERE.datum_density_kg_m3.to_bits(),
+            "the Mars density at 0 m must be the row's datum density"
+        );
+        // The same four numbers must reproduce the fact sheet's own 11.0 km scale
+        // height - this is the cross-check that makes the row a fit to the source
+        // rather than a curve of its own.
+        let mars_h = isothermal_scale_height(&MARS_ATMOSPHERE, 214.0);
+        assert!(
+            rel(mars_h, 11_000.0) < 0.01,
+            "Mars scale height {mars_h:.3} m vs the fact sheet's 11.0 km (0.3 % off)"
+        );
+
+        // ── Titan: no surface density is quoted in the row's source, so the
+        // reference is the ideal-gas state of the documented datum (150 kPa, 94 K);
+        // the model must reproduce that exactly, land in the 5.0..5.6 kg/m^3 band
+        // the documented composition (27.30 kg/kmol) allows, and give a scale height
+        // inside the 15-50 km range published for Titan.
+        let titan_datum = AtmosphereModel::Titan
+            .density(0.0)
+            .expect("the Titan datum is the model's floor");
+        assert!(
+            rel(
+                titan_datum,
+                150_000.0 / (TITAN_ATMOSPHERE.specific_gas_constant * 94.0)
+            ) < 1.0e-15,
+            "Titan datum {titan_datum:.9} kg/m3 must be 150 kPa / (R * 94 K)"
+        );
+        assert!(
+            (5.0..5.6).contains(&titan_datum),
+            "Titan datum {titan_datum:.6} kg/m3 is outside the 5.0..5.6 band the documented \
+             composition allows"
+        );
+        let titan_h = isothermal_scale_height(&TITAN_ATMOSPHERE, 94.0);
+        assert!(
+            (15_000.0..50_000.0).contains(&titan_h),
+            "Titan scale height {titan_h:.3} m is outside the published 15-50 km range"
+        );
+
+        // ── Jupiter: the fact sheet's 0.16 kg/m^3 at the 1-bar level. The model's
+        // datum is 1 bar / (3745.25 J/(kg*K) * 165 K) = 0.16182, 1.1 % above the
+        // rounded 0.16 -> a 2 % band; and the same numbers must give the fact
+        // sheet's 27 km scale height (the 23.12 m/s^2 equatorial gravity is what
+        // makes that 27 km, not the 25.92 mean).
+        let jupiter_datum = AtmosphereModel::Jupiter
+            .density(0.0)
+            .expect("the 1-bar level is inside the model");
+        assert!(
+            rel(jupiter_datum, 0.16) < 0.02,
+            "Jupiter datum {jupiter_datum:.9} kg/m3 vs the fact sheet's 0.16 at 1 bar (1.1 % off)"
+        );
+        let jupiter_h = isothermal_scale_height(&JUPITER_ATMOSPHERE, 165.0);
+        assert!(
+            rel(jupiter_h, 27_000.0) < 0.02,
+            "Jupiter scale height {jupiter_h:.3} m vs the fact sheet's 27 km (1.0 % off)"
+        );
+
+        for (model, datum, composition, source) in AtmosphereModel::ALL
+            .map(|model| (model, model.datum(), model.composition(), model.source()))
+        {
+            println!(
+                "[planets] {model:?}: datum = {datum}; composition = {composition}; source = \
+                 {source}"
+            );
+            assert!(
+                !datum.is_empty() && !composition.is_empty() && !source.is_empty(),
+                "{model:?} must document its datum, composition and source"
+            );
+        }
+        println!(
+            "[planets] datum densities: Earth {:.9}, Mars {mars_datum:.9}, Titan {titan_datum:.9}, \
+             Jupiter {jupiter_datum:.9} kg/m3",
+            earth.datum_density_kg_m3()
+        );
+    }
+
+    /// **Earth is bit-identical through the new selector.**
+    ///
+    /// `AtmosphereModel::Earth` is not a re-implementation of the standard: it *is*
+    /// `standard_atmosphere_density`, so the two must agree in every f64 bit, at
+    /// every altitude, including the out-of-range `None` below the standard's
+    /// -5 km floor. 2001 samples from -5 km to 2000 km (the fitted range plus the
+    /// documented 1000-2000 km extrapolation), compared with `f64::to_bits`.
+    #[test]
+    fn earth_variant_is_bit_identical_to_the_standard_atmosphere() {
+        let mut compared = 0_u32;
+        for step in 0..=2_000 {
+            let altitude = -5_000.0 + 2_005_000.0 * step as f64 / 2_000.0;
+            match (
+                AtmosphereModel::Earth.density(altitude),
+                standard_atmosphere_density(altitude),
+            ) {
+                (Some(selected), Some(standard)) => {
+                    assert_eq!(
+                        selected.to_bits(),
+                        standard.to_bits(),
+                        "the Earth variant must be the standard atmosphere bit for bit at \
+                         {altitude} m ({selected:e} vs {standard:e} kg/m3)"
+                    );
+                    compared += 1;
+                }
+                (None, None) => {}
+                (selected, standard) => panic!(
+                    "the Earth variant and the standard disagree on validity at {altitude} m: \
+                     {selected:?} vs {standard:?}"
+                ),
+            }
+        }
+        assert!(
+            compared > 2_000,
+            "the sweep must compare inside the standard's range, got {compared}"
+        );
+
+        // The domain behaviour is the standard's own, unchanged.
+        assert!(AtmosphereModel::Earth.density(-5_000.0).is_some());
+        assert_eq!(
+            AtmosphereModel::Earth.density(-5_000.1),
+            None,
+            "below the standard's floor the Earth variant must reject, exactly as US76 does"
+        );
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(
+                AtmosphereModel::Earth.density(bad),
+                None,
+                "a non-finite altitude must be rejected, got a value at {bad}"
+            );
+        }
+        println!(
+            "[planets] Earth variant: {compared} altitudes bit-identical to \
+             standard_atmosphere_density (-5 km .. 2000 km)"
+        );
+    }
+
+    /// **Every model decays monotonically and is continuous at its handovers.**
+    ///
+    /// A drag model that steps at a layer base or at the point where its
+    /// extrapolation starts hands the integrator a force discontinuity, so: each
+    /// model is sampled 20 001 times from below its floor to 1000 km above its
+    /// ceiling and must be finite, non-negative and non-increasing, and the
+    /// relative jump across every handover - each layer base and the ceiling where
+    /// the top scale height takes over - must stay under 1e-8.
+    ///
+    /// Each handover is straddled by 1e-6 m, not by 1 m: a density profile has a
+    /// *slope* (`d rho/dh = -rho/H`, 1.2e-4 per metre at Earth's sea level), so any
+    /// finite straddle carries the gradient as well as any step - at 1 m the
+    /// gradient alone is 1.9e-4 and the test would be measuring the model, not the
+    /// seam. 1e-6 m leaves the gradient at ~1e-10 and lets the seam show.
+    ///
+    /// 1e-8 is then chosen against the one handover that is not exact by
+    /// construction: Jupiter's datum seam, where the lower layer's base pressure is
+    /// the rounded barometric continuation of the (1 bar, 165 K) datum state and
+    /// therefore carries a 2.2e-11 relative residual. Everything else is continuous
+    /// to rounding: the layer chain integrates the same state across a base, and
+    /// the above-ceiling continuation is the same exponential evaluated at the
+    /// ceiling (relative jump exactly 0).
+    #[test]
+    fn planet_models_are_monotone_and_continuous_at_their_handovers() {
+        const SAMPLES: usize = 20_001;
+        // Below the floor of a model that clamps, the density is constant, so the
+        // sweep has to start below the floor to exercise the clamp.
+        const BELOW_FLOOR: f64 = 200_000.0;
+        const ABOVE_CEILING: f64 = 1_000_000.0;
+
+        for model in AtmosphereModel::ALL {
+            let (floor, ceiling) = model.valid_altitude_range_m();
+            let low = if model == AtmosphereModel::Earth {
+                floor
+            } else {
+                floor - BELOW_FLOOR
+            };
+            let high = ceiling + ABOVE_CEILING;
+
+            let mut previous = f64::INFINITY;
+            for index in 0..SAMPLES {
+                let altitude = low + (high - low) * index as f64 / (SAMPLES - 1) as f64;
+                let density = model
+                    .density(altitude)
+                    .unwrap_or_else(|| panic!("{model:?}: {altitude} m must be a valid input"));
+                assert!(
+                    density.is_finite() && density >= 0.0,
+                    "{model:?}: the density at {altitude} m ({density:e}) is not physical"
+                );
+                assert!(
+                    density <= previous,
+                    "{model:?}: the density rose from {previous:e} to {density:e} at {altitude} m"
+                );
+                previous = density;
+            }
+
+            // Handovers: every layer base inside the fitted range, plus the ceiling.
+            let handovers: Vec<f64> = match model.profile() {
+                Some(profile) => profile
+                    .layers
+                    .iter()
+                    .map(|layer| layer.base_geopotential_altitude_m)
+                    .chain(std::iter::once(profile.ceiling_altitude_m))
+                    .collect(),
+                // US76: the geopotential layer bases converted to the geometric
+                // altitude the function consumes, plus the 86 km seam where the
+                // tabulated upper region takes over.
+                None => vec![
+                    0.0, 11_019.068, 20_063.124, 32_161.903, 47_350.092, 51_412.480, 72_622.295,
+                    // The geometric altitude of the 84 852 m geopotential ceiling: the seam
+                    // where the tabulated upper region takes over.
+                    85_999.953,
+                ],
+            };
+            let mut widest: (f64, f64) = (0.0, 0.0);
+            for handover in handovers {
+                let below = model
+                    .density(handover - 1.0e-6)
+                    .unwrap_or_else(|| panic!("{model:?}: {handover} m must be valid"));
+                let above = model
+                    .density(handover + 1.0e-6)
+                    .unwrap_or_else(|| panic!("{model:?}: {handover} m must be valid"));
+                let jump = rel(above, below);
+                if jump > widest.0 {
+                    widest = (jump, handover);
+                }
+                assert!(
+                    jump < 1.0e-8,
+                    "{model:?}: the density jumps by {jump:e} across the {handover} m handover \
+                     ({below:e} -> {above:e} kg/m3)"
+                );
+            }
+            println!(
+                "[planets] {model:?}: {SAMPLES} samples over [{low:.0}, {high:.0}] m monotone, \
+                 widest handover jump {:e} at {:.0} m",
+                widest.0, widest.1
+            );
+        }
+    }
+
+    /// **Jupiter's datum is the 1-bar level, not a surface.**
+    ///
+    /// The altitude zero is a pressure level, so the model must answer on both
+    /// sides of it and say which is which:
+    /// * at the datum: the fact sheet's 0.16 kg/m^3 (1.1 % model error);
+    /// * above it: thinner, down to the 50 km ceiling and the documented
+    ///   exponential continuation above that;
+    /// * below it: **denser**, following the published troposphere down to the
+    ///   10-bar level 90 km below (0.78 kg/m^3) and clamped there, because below
+    ///   the 10-bar level hydrogen is supercritical and the barometric form has no
+    ///   meaning;
+    /// * the datum seam is continuous (the lower layer's base pressure is the
+    ///   barometric continuation of the datum state).
+    #[test]
+    fn jupiter_datum_is_the_one_bar_level_not_a_surface() {
+        let jupiter = AtmosphereModel::Jupiter;
+        let (floor, ceiling) = jupiter.valid_altitude_range_m();
+        assert_eq!((floor, ceiling), (-90_000.0, 50_000.0));
+
+        let datum = jupiter.density(0.0).expect("the datum is inside the model");
+        assert!(
+            rel(datum, 0.16) < 0.02,
+            "the 1-bar density {datum:.9} kg/m3 must be the fact sheet's 0.16 (1.1 % off)"
+        );
+
+        // Above the datum: thinner, and still positive at the ceiling.
+        let mut previous = datum;
+        for km in [0.1_f64, 1.0, 10.0, 25.0, 50.0] {
+            let density = jupiter
+                .density(km * 1_000.0)
+                .expect("inside the fitted range");
+            assert!(
+                density < previous && density > 0.0,
+                "above the 1-bar level the density must fall: {km} km gives {density:e} after \
+                 {previous:e} kg/m3"
+            );
+            previous = density;
+        }
+
+        // Below the datum: denser, monotonically, down to the 10-bar level.
+        let mut previous = datum;
+        for km in [-0.1_f64, -1.0, -10.0, -50.0, -90.0] {
+            let density = jupiter
+                .density(km * 1_000.0)
+                .expect("inside the fitted range");
+            assert!(
+                density > previous,
+                "below the 1-bar level the density must rise: {km} km gives {density:e} after \
+                 {previous:e} kg/m3"
+            );
+            previous = density;
+        }
+        let ten_bar = jupiter
+            .density(floor)
+            .expect("the 10-bar level is the model's floor");
+        assert!(
+            rel(
+                ten_bar,
+                992_793.884_4 / (JUPITER_ATMOSPHERE.specific_gas_constant * 340.0)
+            ) < 1.0e-12,
+            "the floor density {ten_bar:.9} kg/m3 must be the layer's own (9.928 bar, 340 K) state"
+        );
+        assert!(
+            (4.0..6.0).contains(&(ten_bar / datum)),
+            "the 10-bar level must be about 4.8x the datum density, got {:.3}x",
+            ten_bar / datum
+        );
+
+        // Clamped below the floor, not extrapolated: a density that kept growing
+        // with depth would put a 1000 km-deep query at absurd values.
+        assert_eq!(
+            jupiter.density(floor - 1.0).map(f64::to_bits),
+            jupiter.density(floor).map(f64::to_bits),
+            "the model must clamp at its floor (the 10-bar level), not extrapolate below it"
+        );
+        assert_eq!(
+            jupiter.density(-1.0e6).map(f64::to_bits),
+            jupiter.density(floor).map(f64::to_bits),
+            "1 000 km below the 1-bar level must be the clamped floor value"
+        );
+
+        // Above the ceiling: the top scale height continues (an extrapolation, not
+        // a clamp), so the density keeps falling.
+        let at_ceiling = jupiter.density(ceiling).expect("the ceiling is valid");
+        let above_ceiling = jupiter
+            .density(ceiling + 100_000.0)
+            .expect("the extrapolation is valid");
+        assert!(
+            above_ceiling < at_ceiling && above_ceiling > 0.0,
+            "above the ceiling the density must keep falling: {above_ceiling:e} vs \
+             {at_ceiling:e} kg/m3"
+        );
+        let h = isothermal_scale_height(&JUPITER_ATMOSPHERE, 165.0);
+        assert!(
+            rel(above_ceiling / at_ceiling, (-100_000.0 / h).exp()) < 1.0e-9,
+            "the above-ceiling continuation must be exp(-dh / {h:.3} m): {:.9} vs {:.9}",
+            above_ceiling / at_ceiling,
+            (-100_000.0 / h).exp()
+        );
+
+        // The datum seam: continuous, with the documented 2.2e-11 residual.
+        let below = jupiter.density(-1.0e-6).expect("valid");
+        let above = jupiter.density(1.0e-6).expect("valid");
+        assert!(
+            rel(above, below) < 1.0e-9,
+            "the datum seam must be continuous: {below:e} vs {above:e} kg/m3"
+        );
+
+        // The published accuracy cross-check: 50 km above the datum the model and
+        // the fact sheet's (0.1 bar, 112 K) state differ by 4.6 % in density.
+        let tropopause = jupiter.density(50_000.0).expect("valid");
+        let implied = 10_000.0 / (JUPITER_ATMOSPHERE.specific_gas_constant * 112.0);
+        println!(
+            "[planets] Jupiter: datum {datum:.6} kg/m3, 10-bar floor {ten_bar:.6}, 50 km \
+             {tropopause:.6} vs the published (0.1 bar, 112 K) {implied:.6} kg/m3 ({:.2} %)",
+            (tropopause / implied - 1.0) * 100.0
+        );
+        assert!(
+            rel(tropopause, implied) < 0.10,
+            "the isothermal fit must stay within 10 % of the published 0.1-bar density, got \
+             {:.2} %",
+            (tropopause / implied - 1.0) * 100.0
+        );
+
+        assert_eq!(jupiter.density(f64::NAN), None);
+    }
+
+    /// **Out-of-range altitudes: clamped below the floor, extrapolated above the
+    /// ceiling, rejected when they are not altitudes at all.**
+    ///
+    /// The three engineering models clamp at their floor (a vehicle at or below a
+    /// planet's datum must still feel air, and Jupiter's floor is the published
+    /// 10-bar level) and continue the top scale height above their ceiling. Earth,
+    /// a published standard, keeps its own behaviour: it *rejects* below -5 km
+    /// (`None`, which the engine turns into no drag) and extrapolates above
+    /// 1000 km. Both policies are pinned here so a later edit cannot silently swap
+    /// one for the other.
+    #[test]
+    fn out_of_range_altitudes_follow_the_documented_policy() {
+        // Mars: clamped at its -10 km floor (deep enough for Hellas Planitia).
+        assert_eq!(
+            AtmosphereModel::Mars.density(-10_000.0).map(f64::to_bits),
+            AtmosphereModel::Mars.density(-500_000.0).map(f64::to_bits),
+            "Mars must clamp at its floor"
+        );
+        assert!(
+            AtmosphereModel::Mars.density(-9_000.0).expect("valid")
+                < AtmosphereModel::Mars.density(-10_000.0).expect("valid"),
+            "Mars must still get denser towards its floor"
+        );
+
+        // Titan: clamped at its surface.
+        assert_eq!(
+            AtmosphereModel::Titan.density(-1.0).map(f64::to_bits),
+            AtmosphereModel::Titan.density(-1.0e5).map(f64::to_bits),
+            "Titan has no terrain below its surface, so the surface value is clamped"
+        );
+        assert_eq!(
+            AtmosphereModel::Titan.density(0.0).map(f64::to_bits),
+            AtmosphereModel::Titan.density(-1.0e5).map(f64::to_bits),
+        );
+
+        // Above every ceiling the top scale height continues, exponentially.
+        for model in [
+            AtmosphereModel::Mars,
+            AtmosphereModel::Titan,
+            AtmosphereModel::Jupiter,
+        ] {
+            let (_, ceiling) = model.valid_altitude_range_m();
+            let at_ceiling = model.density(ceiling).expect("valid");
+            let above = model
+                .density(ceiling + 1_000_000.0)
+                .expect("the extrapolation is finite");
+            assert!(
+                above < at_ceiling && above > 0.0,
+                "{model:?} must extrapolate above its ceiling, got {above:e} vs {at_ceiling:e}"
+            );
+        }
+
+        // Earth: rejects below its floor (unchanged), extrapolates above its
+        // 1000 km table.
+        assert_eq!(AtmosphereModel::Earth.density(-5_000.1), None);
+        assert!(
+            AtmosphereModel::Earth.density(-5_000.0).is_some(),
+            "the standard's floor itself is still valid"
+        );
+        assert!(
+            AtmosphereModel::Earth
+                .density(2_000_000.0)
+                .expect("the extrapolation is finite")
+                > 0.0
+        );
+
+        // A non-finite altitude is never an altitude.
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            for model in AtmosphereModel::ALL {
+                assert_eq!(
+                    model.density(bad),
+                    None,
+                    "{model:?} must reject the non-finite altitude {bad}"
+                );
+            }
+        }
+        println!(
+            "[planets] out-of-range: planet models clamp at the floor and extrapolate above the \
+             ceiling; Earth rejects below -5 km (None) and extrapolates above 1000 km"
+        );
+    }
+
+    /// The selector's plumbing: the four names, the honesty labels, and the
+    /// profile accessors.
+    ///
+    /// Earth must keep saying it is the published standard; the other three must
+    /// say, in the string the host can read, that they are **not** a published
+    /// table. That is the honesty rule made checkable rather than a promise in a
+    /// comment.
+    #[test]
+    fn atmosphere_models_name_their_planet_and_admit_what_they_are() {
+        assert_eq!(AtmosphereModel::ALL.len(), 4);
+        for model in AtmosphereModel::ALL {
+            let (floor, ceiling) = model.valid_altitude_range_m();
+            assert!(
+                floor < ceiling,
+                "{model:?} must have a non-empty fitted range, got [{floor}, {ceiling}] m"
+            );
+            assert!(
+                model.datum_density_kg_m3() > 0.0,
+                "{model:?} must have a positive datum density"
+            );
+        }
+        assert_eq!(
+            AtmosphereModel::from_body_name("Earth"),
+            Some(AtmosphereModel::Earth)
+        );
+        assert_eq!(
+            AtmosphereModel::from_body_name("Mars"),
+            Some(AtmosphereModel::Mars)
+        );
+        assert_eq!(
+            AtmosphereModel::from_body_name("Titan"),
+            Some(AtmosphereModel::Titan)
+        );
+        assert_eq!(
+            AtmosphereModel::from_body_name("Jupiter"),
+            Some(AtmosphereModel::Jupiter)
+        );
+        for none in ["Venus", "Testia", "", "mars", "MOON"] {
+            assert_eq!(
+                AtmosphereModel::from_body_name(none),
+                None,
+                "{none:?} must keep the exponential fallback, not silently select a planet"
+            );
+        }
+
+        assert!(
+            AtmosphereModel::Earth
+                .source()
+                .contains("Standard Atmosphere 1976"),
+            "Earth must be documented as the US76 standard"
+        );
+        assert!(
+            AtmosphereModel::Earth.profile().is_none(),
+            "Earth is the standard atmosphere, not a PlanetAtmosphere fit"
+        );
+        for model in [
+            AtmosphereModel::Mars,
+            AtmosphereModel::Titan,
+            AtmosphereModel::Jupiter,
+        ] {
+            assert!(
+                model.profile().is_some(),
+                "{model:?} must be backed by a PlanetAtmosphere row"
+            );
+            assert!(
+                model.source().contains("not a published table"),
+                "{model:?} is an engineering fit and must say so in its source string, got {:?}",
+                model.source()
+            );
+            assert!(
+                !model.datum().is_empty() && !model.composition().is_empty(),
+                "{model:?} must document its datum and composition"
+            );
+        }
+        assert!(
+            AtmosphereModel::Jupiter.datum().contains("1-bar"),
+            "Jupiter's datum must be documented as the 1-bar level, got {:?}",
+            AtmosphereModel::Jupiter.datum()
+        );
+        assert!(
+            AtmosphereModel::Mars.datum().contains("surface")
+                && AtmosphereModel::Titan.datum().contains("surface"),
+            "Mars and Titan are referenced to a surface"
+        );
+
+        // The three rows are genuinely different models, not one row renamed.
+        let datums: Vec<u64> = [
+            AtmosphereModel::Mars,
+            AtmosphereModel::Titan,
+            AtmosphereModel::Jupiter,
+        ]
+        .iter()
+        .map(|model| model.datum_density_kg_m3().to_bits())
+        .collect();
+        assert!(
+            datums[0] != datums[1] && datums[1] != datums[2] && datums[0] != datums[2],
+            "the three planet rows must be distinct"
+        );
+        println!(
+            "[planets] selector: 4 models, 4 names, Earth = US76, the other three labelled \
+             engineering approximations (not a published table)"
+        );
+    }
+}

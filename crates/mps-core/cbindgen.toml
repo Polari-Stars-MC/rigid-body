@@ -96,7 +96,7 @@ prefix_with_name = true
 # pub so Rust callers can use them, but they must never reach the C header:
 # cbindgen would emit an opaque 	ypedef struct Dd Dd; that no C consumer can
 # use, and the BOUNDARY rule is that no Rust type crosses the ABI.
-exclude = ["Dd", "DdVec3"]
+exclude = ["Dd", "DdVec3", "AtmosphereModel"]
 include = [
   "WorldCollisionMode",
   "AabbDesc",

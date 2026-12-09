@@ -2298,3 +2298,517 @@ fn domain_catch_up_reports_not_caught_up_when_all_steps_are_rejected() {
         "every step was rejected, so the report must not claim caught up"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Body removal (`CosmosWorld::remove_body` / `cosmos_world_remove_body`)
+//
+// There was no way to take a body back out of a world: every teardown entry
+// point was missing, so a body's arena slot, its gravity, its frame scope, its
+// radio reflector, its per-body tables and its flight controller all had to
+// live as long as the world. These tests pin the cleanup one side effect at a
+// time, because each of them was a separate piece of state that a partial
+// implementation would leave behind.
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+use mps_cosmos::arena::{
+    MPS_COSMOS_BODY_SLOT_STRIDE, MPS_COSMOS_HEADER_SIZE, OFF_BODY_COUNT, OFF_BODY_SECTOR_EDGE_EXP,
+    OFF_BODY_SECTOR_INDEX,
+};
+#[cfg(test)]
+use mps_cosmos::bodies::fixed_body_builder;
+#[cfg(test)]
+use mps_cosmos::body_role::BodyClass;
+#[cfg(test)]
+use mps_cosmos::error::{ERR_NOT_FOUND, ERR_OK};
+#[cfg(test)]
+use mps_cosmos::ffi::{
+    cosmos_body_mass, cosmos_world_body_count, cosmos_world_dynamic_body_count,
+    cosmos_world_remove_body,
+};
+#[cfg(test)]
+use mps_cosmos::sector::SECTOR_INDEX_BYTES;
+#[cfg(test)]
+use mps_formula::error::error_code;
+
+/// The packed C ABI body handle: `((index << 32) | generation) + 1`.
+///
+/// Mirrors `ffi::pack_handle` (which is private): the `+1` keeps the very first
+/// handle from colliding with the `0` failure sentinel.
+#[cfg(test)]
+fn packed(handle: RigidBodyHandle) -> u64 {
+    let (index, generation) = handle.into_raw_parts();
+    (((index as u64) << 32) | (generation as u64)).wrapping_add(1)
+}
+
+/// Read one `u32` header word out of the mapped arena.
+#[cfg(test)]
+fn arena_u32(base: *const u8, offset: usize) -> u32 {
+    // SAFETY: `offset` is a published header constant inside the mapping the
+    // world owns, and the world outlives the read.
+    unsafe { (base.add(offset) as *const u32).read_unaligned() }
+}
+
+/// The seqlock generation of body slot `index` (`0` = the host reads an empty slot).
+#[cfg(test)]
+fn slot_generation(base: *const u8, index: usize) -> u64 {
+    let offset = MPS_COSMOS_HEADER_SIZE + index * MPS_COSMOS_BODY_SLOT_STRIDE as usize;
+    // SAFETY: the slot is inside the mapping; generation 0 is 8 bytes at its head.
+    unsafe { (base.add(offset) as *const u64).read_unaligned() }
+}
+
+/// The raw Rapier slot index the handle map publishes for arena index `index`.
+#[cfg(test)]
+fn slot_handle_raw(base: *const u8, capacity: u32, index: usize) -> u64 {
+    let offset = MPS_COSMOS_HEADER_SIZE
+        + capacity as usize * MPS_COSMOS_BODY_SLOT_STRIDE as usize
+        + index * 8;
+    // SAFETY: the handle map follows the body slots, capacity entries of 8 bytes.
+    unsafe { (base.add(offset) as *const u64).read_unaligned() }
+}
+
+/// **Removal drops the count and empties the arena slot immediately** (no step
+/// needed), and the surviving bodies compact into the freed slots.
+///
+/// The arena is the one place a host reads a body without asking Rust first, so
+/// "the body is gone" has to be true there the moment the call returns: the
+/// removed body's slot must read as an empty slot (generation 0) and no live slot
+/// may still advertise its handle.
+#[test]
+fn removal_drops_the_count_and_empties_the_arena_slot() {
+    let mut w = crate::cosmos_fixtures::world();
+    const CAPACITY: u32 = 8;
+    assert!(w.create_shared_arena(CAPACITY, 8), "arena creation failed");
+    let a = w.insert_body(satellite_builder(
+        10.0,
+        Vector::new(1.0, 0.0, 0.0),
+        Vector::ZERO,
+        1.0,
+    ));
+    let b = w.insert_body(satellite_builder(
+        10.0,
+        Vector::new(2.0, 0.0, 0.0),
+        Vector::ZERO,
+        1.0,
+    ));
+    let c = w.insert_body(satellite_builder(
+        10.0,
+        Vector::new(3.0, 0.0, 0.0),
+        Vector::ZERO,
+        1.0,
+    ));
+    let _ = w.step(1.0);
+    let base = w.shared_arena_address() as *const u8;
+    assert_eq!(arena_u32(base, OFF_BODY_COUNT), 3, "three bodies flushed");
+    assert_eq!(cosmos_world_body_count(&w), 3);
+
+    assert_eq!(
+        cosmos_world_remove_body(&mut w, packed(b)),
+        1,
+        "the middle body must be removable"
+    );
+    assert_eq!(cosmos_world_body_count(&w), 2, "the total count must drop");
+    assert_eq!(
+        cosmos_world_dynamic_body_count(&w),
+        2,
+        "a dynamic body's removal drops the dynamic count too"
+    );
+
+    // No further step: the removal itself has to publish the change.
+    assert_eq!(
+        arena_u32(base, OFF_BODY_COUNT),
+        2,
+        "the arena header must publish the removal at once"
+    );
+    assert_eq!(
+        slot_generation(base, 2),
+        0,
+        "the vacated tail slot must read as an empty slot (generation 0)"
+    );
+    // A slot's liveness is its generation, so an empty slot's stale handle-map
+    // entry is not a live body — but the entries of the slots that *are* live must
+    // name the survivors, in iteration order.
+    // The two survivors moved up into slots 0 and 1, in insertion order.
+    assert_eq!(
+        slot_handle_raw(base, CAPACITY, 0),
+        a.into_raw_parts().0 as u64,
+        "a keeps the first slot"
+    );
+    assert_eq!(
+        slot_handle_raw(base, CAPACITY, 1),
+        c.into_raw_parts().0 as u64,
+        "c takes over the freed slot"
+    );
+    let removed_raw = b.into_raw_parts().0 as u64;
+    for index in 0..2 {
+        assert_ne!(
+            slot_handle_raw(base, CAPACITY, index),
+            removed_raw,
+            "no live slot may still advertise the removed body"
+        );
+    }
+    assert_ne!(slot_generation(base, 0), 0, "a's slot is live");
+    assert_ne!(slot_generation(base, 1), 0, "c's slot is live");
+}
+
+/// **A removed gravity source stops accelerating the survivor**, bit for bit.
+///
+/// Two otherwise identical worlds: one keeps the point mass, one removes it
+/// before the first step. The survivor of the second run must stay *exactly* at
+/// rest (`linvel` all-zero bits, position untouched) — not "approximately", which
+/// is why the comparison is `==` rather than a tolerance.
+#[test]
+fn removal_stops_a_gravity_source_from_accelerating_the_survivor() {
+    /// Run the same scene for `STEPS` steps, optionally removing the source first.
+    fn survivor(remove_source: bool) -> (Vector, Vector) {
+        let mut w = crate::cosmos_fixtures::world();
+        let source = w.insert_body_as_gravity_source(fixed_body_builder(Vector::ZERO), 1.0e24);
+        let satellite = w.insert_body(satellite_builder(
+            1000.0,
+            Vector::new(1.0e7, 0.0, 0.0),
+            Vector::ZERO,
+            1.0,
+        ));
+        if remove_source {
+            assert_eq!(cosmos_world_remove_body(&mut w, packed(source)), 1);
+        }
+        for _ in 0..5 {
+            let _ = w.step(1.0);
+        }
+        (
+            w.body_translation(satellite).expect("survivor exists"),
+            w.body_linvel(satellite).expect("survivor exists"),
+        )
+    }
+
+    let (position_with, velocity_with) = survivor(false);
+    let (position_without, velocity_without) = survivor(true);
+
+    assert!(
+        velocity_with.length() > 0.0,
+        "the source must actually pull the survivor before the test means anything"
+    );
+    assert_eq!(
+        velocity_without,
+        Vector::ZERO,
+        "with the source removed, the survivor must not accelerate at all"
+    );
+    assert_eq!(
+        position_without,
+        Vector::new(1.0e7, 0.0, 0.0),
+        "with the source removed, the survivor must not move"
+    );
+    assert_ne!(
+        position_with, position_without,
+        "the two runs must differ, otherwise the comparison proves nothing"
+    );
+}
+
+/// Removing a body twice refuses with `ERR_NOT_FOUND` and never panics; the same
+/// is true for an out-of-range handle and for the `0` failure sentinel.
+#[test]
+fn removing_a_body_twice_is_a_clean_refusal() {
+    let mut w = crate::cosmos_fixtures::world();
+    let body = w.insert_body(satellite_builder(
+        10.0,
+        Vector::new(1.0, 0.0, 0.0),
+        Vector::ZERO,
+        1.0,
+    ));
+    let handle = packed(body);
+
+    assert_eq!(cosmos_world_remove_body(&mut w, handle), 1);
+    assert_eq!(error_code(), ERR_OK, "a success clears the error slot");
+
+    assert_eq!(
+        cosmos_world_remove_body(&mut w, handle),
+        0,
+        "second removal"
+    );
+    assert_eq!(error_code(), ERR_NOT_FOUND, "a stale handle is NOT_FOUND");
+
+    assert_eq!(
+        cosmos_world_remove_body(&mut w, u64::MAX),
+        0,
+        "an out-of-range handle is refused"
+    );
+    assert_eq!(error_code(), ERR_NOT_FOUND);
+
+    assert_eq!(
+        cosmos_world_remove_body(&mut w, 0),
+        0,
+        "the 0 failure sentinel is refused, not decoded as body 0"
+    );
+    assert_eq!(error_code(), ERR_NOT_FOUND);
+    assert_eq!(cosmos_world_body_count(&w), 0);
+}
+
+/// A step after a removal neither panics nor resurrects the body: it stays gone
+/// from the body set, from the arena, and from the handle-map lookup the ABI uses.
+#[test]
+fn a_step_after_removal_does_not_resurrect_the_body() {
+    let mut w = crate::cosmos_fixtures::world();
+    const CAPACITY: u32 = 8;
+    assert!(w.create_shared_arena(CAPACITY, 8));
+    let keeper = w.insert_body(satellite_builder(
+        10.0,
+        Vector::new(1.0, 0.0, 0.0),
+        Vector::ZERO,
+        1.0,
+    ));
+    let doomed = w.insert_body(satellite_builder(
+        10.0,
+        Vector::new(2.0, 0.0, 0.0),
+        Vector::ZERO,
+        1.0,
+    ));
+    let _ = w.step(1.0);
+    assert_eq!(cosmos_world_remove_body(&mut w, packed(doomed)), 1);
+
+    for _ in 0..3 {
+        let _ = w.step(1.0);
+    }
+
+    assert_eq!(cosmos_world_body_count(&w), 1);
+    assert_eq!(w.body_count(), 1);
+    assert!(
+        w.body_translation(doomed).is_none(),
+        "the removed body must not come back"
+    );
+    assert_eq!(
+        cosmos_body_mass(&w, packed(doomed)),
+        -1.0,
+        "the stale handle must not name a body"
+    );
+    let base = w.shared_arena_address() as *const u8;
+    assert_eq!(arena_u32(base, OFF_BODY_COUNT), 1);
+    assert_eq!(slot_generation(base, 1), 0, "the tail slot stays empty");
+    assert_eq!(slot_handle_raw(base, CAPACITY, 0), 0);
+    assert!(w.body_translation(keeper).is_some());
+}
+
+// ---------------------------------------------------------------------------
+// Removal inside the domain / sector lattice
+// ---------------------------------------------------------------------------
+
+/// A world with the full hierarchy `universe -> domain -> galaxy -> sector -> star`
+/// and a registered domain, so a body can live in a **non-zero** sector block
+/// inside a **non-zero** domain index.
+#[cfg(test)]
+fn sector_world() -> (
+    CosmosWorld,
+    mps_cosmos::frames::FrameId,
+    mps_cosmos::frames::FrameId,
+    mps_cosmos::sector::SectorIndex,
+) {
+    use mps_cosmos::domain::{DomainIndex, DomainLattice};
+    use mps_cosmos::frames::FrameLevel;
+    use mps_cosmos::sector::{SectorIndex, SectorLattice};
+
+    let mut w = crate::cosmos_fixtures::world();
+    let universe = w
+        .frames_mut()
+        .graph_mut()
+        .add_root_leveled(FrameLevel::Universe);
+    let domain = w
+        .frames_mut()
+        .graph_mut()
+        .add_domain(
+            universe,
+            DomainLattice::default_domain(),
+            DomainIndex::new(1, 2, 3),
+        )
+        .expect("add domain");
+    let galaxy = w
+        .frames_mut()
+        .graph_mut()
+        .add_child_leveled(
+            domain,
+            Offset::new(1.0e22, 0.0, 0.0),
+            None,
+            Vector::ZERO,
+            FrameLevel::Galaxy,
+        )
+        .expect("add galaxy");
+    let sector_index = SectorIndex::new(-3, 7, -1);
+    let sector = w
+        .frames_mut()
+        .graph_mut()
+        .add_sector(
+            galaxy,
+            SectorLattice::new(53).expect("sector lattice"),
+            sector_index,
+        )
+        .expect("add sector");
+    let star = w
+        .frames_mut()
+        .graph_mut()
+        .add_child_leveled(
+            sector,
+            Offset::new(1.0e19, 0.0, 0.0),
+            None,
+            Vector::ZERO,
+            FrameLevel::StellarSystem,
+        )
+        .expect("add star");
+    w.domain_register(domain).expect("register domain");
+    (w, star, domain, sector_index)
+}
+
+/// A body inside a non-zero domain/sector is removable, and the lattice it lived
+/// in stays consistent: the domain stays loaded, the survivor keeps its in-frame
+/// state and its sector block in the arena, and unload/load still round-trips.
+#[test]
+fn removal_inside_a_non_zero_domain_and_sector_keeps_the_lattice_consistent() {
+    use mps_cosmos::sector::SectorIndex;
+
+    let (mut w, star, domain, sector_index) = sector_world();
+    const CAPACITY: u32 = 8;
+    assert!(w.create_shared_arena(CAPACITY, 8));
+
+    let doomed = w.insert_body(satellite_builder(
+        500.0,
+        Vector::ZERO,
+        Vector::new(0.0, 7000.0, 0.0),
+        0.1,
+    ));
+    w.assign_frame_local(doomed, star, Position::new(1.0e11, 2.0, 3.0))
+        .expect("assign doomed");
+    let keeper = w.insert_body(satellite_builder(
+        500.0,
+        Vector::ZERO,
+        Vector::new(0.0, 7100.0, 0.0),
+        0.1,
+    ));
+    w.assign_frame_local(keeper, star, Position::new(1.0e11, 20.0, 30.0))
+        .expect("assign keeper");
+    // A declared class has to be forgotten with the body, not with the slot.
+    w.set_body_class(doomed, BodyClass::Satellite { primary: star })
+        .expect("declare class");
+    assert_eq!(w.domain_is_loaded(domain), Some(true));
+    assert_eq!(w.frames().len(), 2, "two framed bodies");
+
+    let _ = w.step(1.0);
+    assert_eq!(
+        cosmos_world_remove_body(&mut w, packed(doomed)),
+        1,
+        "a framed body inside a sector/domain must be removable"
+    );
+
+    // The body is gone from every frame-level structure.
+    assert!(w.frames().state(doomed).is_none(), "in-frame state dropped");
+    assert!(w.body_class(doomed).is_none(), "declared class dropped");
+    assert!(CosmosWorld::enclosing_sector(w.frames(), doomed).is_none());
+    assert_eq!(w.frames().len(), 1, "the framed-handle list shrank");
+    assert_eq!(w.body_count(), 1);
+
+    // The lattice itself is untouched: the domain is still loaded and the
+    // survivor still belongs to the same star, inside the same sector block.
+    assert_eq!(w.domain_is_loaded(domain), Some(true));
+    assert_eq!(w.domain_loaded_count(), 1);
+    assert!(w.frames().state(keeper).is_some());
+    assert_eq!(
+        CosmosWorld::enclosing_sector(w.frames(), keeper),
+        Some((sector_index, 53)),
+        "the survivor's sector block must survive the removal"
+    );
+
+    // And the arena records that block for the survivor (now slot 0) with the same
+    // bytes, so the host's per-block streaming still sees the right chunk.
+    let base = w.shared_arena_address() as *const u8;
+    let _ = w.step(1.0);
+    assert_eq!(arena_u32(base, OFF_BODY_COUNT), 1);
+    // SAFETY: the slot's sector block sits inside the mapping, at the published
+    // offset and for the published width.
+    unsafe {
+        let mut bytes = [0u8; SECTOR_INDEX_BYTES];
+        for (i, byte) in bytes.iter_mut().enumerate() {
+            *byte = (base.add(MPS_COSMOS_HEADER_SIZE + OFF_BODY_SECTOR_INDEX + i)).read_unaligned();
+        }
+        assert_eq!(SectorIndex::from_bytes(&bytes), sector_index);
+        let edge = (base.add(MPS_COSMOS_HEADER_SIZE + OFF_BODY_SECTOR_EDGE_EXP) as *const u32)
+            .read_unaligned();
+        assert_eq!(edge, 53);
+    }
+
+    // Unload / load still round-trips with one body fewer.
+    w.domain_unload(domain).expect("unload");
+    assert_eq!(w.domain_is_loaded(domain), Some(false));
+    w.domain_load(domain).expect("load");
+    assert_eq!(w.domain_is_loaded(domain), Some(true));
+    assert!(CosmosWorld::enclosing_sector(w.frames(), keeper).is_some());
+    let _ = w.step(1.0);
+}
+
+/// A body that is **frozen inside an unloaded domain** can be removed too, and the
+/// domain's cache must not resurrect it on the next load.
+///
+/// This is the case a partial implementation gets wrong: the cache holds the
+/// authoritative state of every frozen body, and `domain_load` writes each entry
+/// back. Leaving the removed body's entry in the cache would write its position,
+/// velocity and body type into the slot Rapier hands to the next inserted body.
+#[test]
+fn removal_of_a_frozen_body_does_not_survive_the_domain_cache() {
+    let (mut w, star, domain, _sector) = sector_world();
+    let body = w.insert_body(satellite_builder(
+        500.0,
+        Vector::ZERO,
+        Vector::new(0.0, 7000.0, 0.0),
+        0.1,
+    ));
+    w.assign_frame_local(body, star, Position::new(1.0e11, 2.0, 3.0))
+        .expect("assign");
+
+    w.domain_unload(domain).expect("unload");
+    assert_eq!(w.domain_is_loaded(domain), Some(false));
+    assert!(
+        w.frames().state(body).is_some(),
+        "the body is cached while its domain is unloaded"
+    );
+    assert!(
+        w.body_translation(body).is_some(),
+        "the frozen body is still in the body set"
+    );
+
+    assert_eq!(
+        cosmos_world_remove_body(&mut w, packed(body)),
+        1,
+        "a frozen body must still be removable"
+    );
+    assert_eq!(w.body_count(), 0);
+
+    w.domain_load(domain).expect("load");
+    assert!(
+        w.frames().state(body).is_none(),
+        "the cache must not restore in-frame state for a removed body"
+    );
+    assert!(
+        w.body_translation(body).is_none(),
+        "the cache must not restore a removed body"
+    );
+    assert_eq!(w.body_count(), 0);
+    let _ = w.step(1.0);
+}
+
+/// A registered radio reflector does not outlive its body.
+#[test]
+fn removal_drops_the_radio_reflector() {
+    let mut w = crate::cosmos_fixtures::world();
+    w.enable_radio();
+    let body = w.insert_body(satellite_builder(
+        10.0,
+        Vector::new(1.0, 0.0, 0.0),
+        Vector::ZERO,
+        1.0,
+    ));
+    assert!(w.radio_add_reflector(body, 1.5));
+    assert_eq!(w.radio_reflector_count(), 1);
+
+    assert_eq!(cosmos_world_remove_body(&mut w, packed(body)), 1);
+    assert_eq!(
+        w.radio_reflector_count(),
+        0,
+        "the reflector must be gone with its body"
+    );
+    assert_eq!(cosmos_world_body_count(&w), 0);
+}

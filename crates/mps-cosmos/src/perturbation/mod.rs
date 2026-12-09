@@ -13,14 +13,28 @@
 //! site and the other must change with it**, otherwise the engine runs two different airs and
 //! a trajectory silently depends on which integrator it happened to use.
 //!
-//! [`atmosphere_density_at_model_with`] is the model selector: the US Standard Atmosphere 1976
-//! for Earth, the single exponential for everything else, and - only when the caller passes a
-//! [`SpaceWeather`] - the optional F10.7 solar-activity modulation on top. Both engine paths
+//! [`atmosphere_density_at_model_with`] is the model selector: the central body selects the
+//! profile - the US Standard Atmosphere 1976 for Earth, one of the three engineering planet
+//! models (Mars, Titan, Jupiter, see
+//! [`mps_formula::spaceflight::AtmosphereModel`]) for a body named after one of them, the
+//! single exponential for everything else - and, only when the caller passes a
+//! [`SpaceWeather`], the optional F10.7 solar-activity modulation on top. Both engine paths
 //! pass the world's `space_weather` slot, which is `None` unless the host enabled it, so the
 //! default density is bit-for-bit the one the engine produced before space weather existed.
 //! [`atmosphere_density_at_model`] stays public and unchanged as that same selector with
 //! `weather = None`. [`atmosphere_density_at`] stays public and unchanged as the exponential
-//! (the non-terrestrial model).
+//! (the non-terrestrial fallback).
+//!
+//! # The planet selector is the central body, not a new world setting
+//!
+//! A scene already names its planet by setting the world's `central_body`, and the drag paths
+//! already hand that body to the density selector, so a world whose central body is Mars flies
+//! the Mars profile with no API change at all (and no C ABI change, so a Java host gets the
+//! planet it set). [`atmosphere_density_at_model_planet_with`] is the same selector with the
+//! planet forced explicitly, for a scene whose central body is not named after its planet.
+//! Earth keeps the exact US76 expression it had: the shipped Earth row's `surface_density` is
+//! the model's datum density, so the scaling factor is exactly `1.0` and the result is
+//! bit-for-bit the old one.
 
 use mps_formula::celestial_data::{CelestialBody, G, SOLAR_PRESSURE_AT_1AU};
 use mps_formula::ffi::Vec3;
@@ -88,14 +102,14 @@ pub fn atmosphere_density_at(body: &CelestialBody, altitude_above_surface: f64) 
     .unwrap_or(0.0)
 }
 
-/// Name of the one body whose atmosphere has a real published standard table.
-const TERRESTRIAL_BODY_NAME: &str = "Earth";
-
-/// Sea-level density the US Standard Atmosphere 1976 is anchored at (kg/m³).
-/// A body's own `surface_density` is scaled against it, so the shipped Earth row
-/// (`surface_density = 1.225`) uses the standard profile unscaled.
-const STANDARD_ATMOSPHERE_SEA_LEVEL_DENSITY: f64 =
-    mps_formula::spaceflight::perturbation::STANDARD_ATMOSPHERE_SEA_LEVEL_DENSITY;
+// The planet selector's type lives in the formula layer (`AtmosphereModel`) and is
+// *not* re-exported from here on purpose: a `pub use` of it makes cbindgen emit an
+// opaque `typedef struct AtmosphereModel AtmosphereModel;` (with the Rust doc
+// comment, rustdoc links and all) into the published `cosmos.h`, and the header
+// must not grow a type no C caller can use. Callers write
+// `mps_formula::spaceflight::AtmosphereModel` - the selector's own signatures spell
+// the full path for the same reason.
+use mps_formula::spaceflight::AtmosphereModel;
 
 /// Solar-activity state that modulates an atmospheric density (F10.7 proxy).
 ///
@@ -146,10 +160,8 @@ impl SpaceWeather {
 /// Atmospheric density sampled at a given height from the body's **best
 /// available** atmosphere model (kg/m³).
 ///
-/// * No atmosphere (`surface_density <= 0` or `scale_height <= 0`) -> `0.0`.
-/// * Earth (`body.name == "Earth"`, the terrestrial body) -> the US Standard
-///   Atmosphere 1976 profile from
-///   [`spaceflight::standard_atmosphere_density`], scaled by
+/// * Earth (`body.name == "Earth"`) -> the US Standard Atmosphere 1976 profile
+///   from [`spaceflight::standard_atmosphere_density`], scaled by
 ///   `body.surface_density / 1.225`. The scaling keeps the model anchored to the
 ///   body's own sea-level row: it is exactly `1.0` for the shipped Earth data
 ///   (`surface_density = EARTH_SURFACE_DENSITY = 1.225`), and it lets a scene
@@ -158,17 +170,27 @@ impl SpaceWeather {
 ///   (the engine's datum is `|r| - equatorial_radius`). Above the standard's
 ///   ceiling, or below its -5 km floor, the model has no answer and this returns
 ///   `0.0`.
-/// * Every other body -> the exponential [`atmosphere_density_at`]. A published
-///   standard table (Mars-GRAM style, Titan, the Venus descent profiles) is a
-///   POA item per body; until then the row's `surface_density`/`scale_height`
-///   pair is the whole model.
+/// * A body named `Mars`, `Titan` or `Jupiter` -> that planet's **engineering**
+///   profile ([`AtmosphereModel`], one of the three `AtmosphereModel` variants
+///   `mps-formula` documents; none of them is a published standard), scaled the
+///   same way, `body.surface_density / model.datum_density`. The shipped Mars row
+///   scales by `0.020 / 0.01555 = 1.29` because its `surface_density` is inside
+///   the fact sheet's own scatter (`~0.016 +/- 0.006 kg/m^3`); the Jupiter row
+///   declares no atmosphere at all (the 1-bar level is not a surface), so it is
+///   used unscaled instead of being silently zeroed.
+/// * A body that declares no atmosphere (`surface_density <= 0` or
+///   `scale_height <= 0`) and names none of the four planets -> `0.0`.
+/// * Every other body -> the exponential [`atmosphere_density_at`] (Venus, and
+///   any body a scene invents keep exactly the model they had).
 ///
 /// The exponential function itself is untouched: callers that want the old
-/// single-exponential answer for Earth can still call [`atmosphere_density_at`].
+/// single-exponential answer can still call [`atmosphere_density_at`].
 ///
 /// This is [`atmosphere_density_at_model_with`] with no solar-activity
 /// modulation (`weather = None`), which is bit-for-bit the same density the
-/// engine produced before space weather existed.
+/// engine produced before space weather existed. Changing the planet does not
+/// touch that: an unset world with an Earth central body is bit-identical to
+/// before, and a world's central body is the planet selector.
 #[inline]
 pub fn atmosphere_density_at_model(body: &CelestialBody, altitude_above_surface: f64) -> f64 {
     atmosphere_density_at_model_with(body, altitude_above_surface, None)
@@ -194,17 +216,58 @@ pub fn atmosphere_density_at_model_with(
     altitude_above_surface: f64,
     weather: Option<SpaceWeather>,
 ) -> f64 {
-    let base_density = if body.surface_density <= 0.0 || body.scale_height <= 0.0 {
-        0.0
-    } else if body.name == TERRESTRIAL_BODY_NAME {
-        match spaceflight::standard_atmosphere_density(altitude_above_surface) {
-            Some(density) => {
-                density * (body.surface_density / STANDARD_ATMOSPHERE_SEA_LEVEL_DENSITY)
+    atmosphere_density_at_model_planet_with(body, altitude_above_surface, None, weather)
+}
+
+/// [`atmosphere_density_at_model_with`] with the planet forced explicitly.
+///
+/// `planet = None` resolves the profile from the central body's name exactly as
+/// [`atmosphere_density_at_model_with`] does (Earth -> US76, Mars/Titan/Jupiter ->
+/// their engineering profiles, anything else -> the exponential);
+/// `planet = Some(model)` uses that model regardless of the body's name, which is
+/// what a scene whose central body is not named after its planet needs.
+///
+/// The body row still owns the *anchor*: when it declares a density
+/// (`surface_density > 0`) the profile is scaled by
+/// `surface_density / model.datum_density_kg_m3()` - exactly the scaling Earth
+/// has always had, `1.0` for the shipped Earth row - and when it declares none the
+/// model is used unscaled rather than being zeroed.
+#[inline]
+pub fn atmosphere_density_at_model_planet(
+    body: &CelestialBody,
+    altitude_above_surface: f64,
+    planet: Option<AtmosphereModel>,
+) -> f64 {
+    atmosphere_density_at_model_planet_with(body, altitude_above_surface, planet, None)
+}
+
+/// [`atmosphere_density_at_model_planet`] with the optional solar-activity (F10.7)
+/// modulation of [`SpaceWeather`] on top.
+pub fn atmosphere_density_at_model_planet_with(
+    body: &CelestialBody,
+    altitude_above_surface: f64,
+    planet: Option<AtmosphereModel>,
+    weather: Option<SpaceWeather>,
+) -> f64 {
+    let base_density = match planet.or_else(|| AtmosphereModel::from_body_name(body.name)) {
+        Some(model) => {
+            let scale = if body.surface_density > 0.0 {
+                body.surface_density / model.datum_density_kg_m3()
+            } else {
+                1.0
+            };
+            match model.density(altitude_above_surface) {
+                Some(density) => density * scale,
+                None => 0.0,
             }
-            None => 0.0,
         }
-    } else {
-        atmosphere_density_at(body, altitude_above_surface)
+        None => {
+            if body.surface_density <= 0.0 || body.scale_height <= 0.0 {
+                0.0
+            } else {
+                atmosphere_density_at(body, altitude_above_surface)
+            }
+        }
     };
     let Some(weather) = weather else {
         return base_density;

@@ -9,9 +9,11 @@
 //! unchanged; the crate-level `pub use` in `super::mod` keeps the
 //! downstream `mps-core::rapier::spaceflight::*` path stable.
 //!
-//! # Terrestrial atmosphere
+//! # Atmospheres
 //!
-//! Two density models live here, and they are deliberately different things:
+//! Four density models live here: one published **standard** and three
+//! **engineering approximations**. They are deliberately different kinds of object,
+//! and the code says which is which.
 //!
 //! * [`standard_atmosphere_density`] is the **US Standard Atmosphere 1976**
 //!   profile for Earth: eight analytic layers from sea level to 84 852 m
@@ -25,12 +27,27 @@
 //!   variation and no diurnal bulge, so it is a *mean* profile — real densities
 //!   at a given altitude scatter by up to a factor of a few, worst between 100
 //!   and 500 km.
+//! * [`AtmosphereModel`] is the planet selector: [`AtmosphereModel::Earth`] is the
+//!   standard above (unchanged, bit for bit), and
+//!   [`AtmosphereModel::Mars`], [`AtmosphereModel::Titan`] and
+//!   [`AtmosphereModel::Jupiter`] are the three approximations documented in the
+//!   "Engineering atmospheres" section below. The Earth variant exists only to
+//!   give the selector one name per planet; it does not redefine the standard.
+//! * The three non-terrestrial models are **approximations, not standards**.
+//!   Each is a barometric layer fit anchored on the published state at the
+//!   model's own datum, derived from the source named in
+//!   [`AtmosphereModel::source`]. Where no published table could be transcribed
+//!   into this file, the layer is labelled a *fit to (surface pressure, scale
+//!   height)* rather than a table: a hand-tuned curve must never be presented as
+//!   a standard. Every model documents its datum (the surface for Mars and
+//!   Titan; the 1-bar level for Jupiter, because a gas giant has no surface), the
+//!   composition it assumes, its validity range and its clamping/extrapolation
+//!   policy.
 //! * [`atmospheric_density_scale_height`] is the single-layer exponential
-//!   `rho = rho0*exp(-(h - h0)/H)`. It is kept **unchanged** for every
-//!   non-terrestrial body (Mars, Venus, Titan, ... - whoever has a
-//!   `surface_density`/`scale_height` pair in `celestial_data`) and for callers
-//!   that supply their own reference pair; a body-specific standard table for
-//!   those is future work, not this function's job.
+//!   `rho = rho0*exp(-(h - h0)/H)`. It is kept **unchanged** as the documented
+//!   fallback: the model selector uses it for every body whose name has no
+//!   entry in [`AtmosphereModel`] (Venus, and any body a scene invents), and a
+//!   caller that supplies its own reference pair can call it directly.
 
 use super::*;
 
@@ -116,7 +133,11 @@ pub const STANDARD_ATMOSPHERE_SEA_LEVEL_DENSITY: f64 = 1.225;
 /// the barometric formula of [`standard_atmosphere_density`] integrates from.
 #[derive(Clone, Copy, Debug)]
 pub struct AtmosphereLayer {
-    /// Geopotential altitude of the layer base (m).
+    /// Geopotential altitude of the layer base (m) for the US76 chain; the
+    /// **geometric** altitude for the engineering planet models below, which do
+    /// not apply the `H' = R0*h/(R0 + h)` reduction (their layers are at most
+    /// 90 km thick, i.e. below 0.13 % of the body radius, where the two
+    /// altitudes differ by less than the model's own uncertainty).
     pub base_geopotential_altitude_m: f64,
     /// Temperature at the layer base (K).
     pub base_temperature_k: f64,
@@ -222,26 +243,58 @@ const STANDARD_ATMOSPHERE_UPPER_TABLE: [(f64, f64); 12] = [
 /// `L != 0 -> P = Pb*(Tb/T)^(g0/(R*L))`, `L == 0 -> P = Pb*exp(-g0*(H - Hb)/(R*Tb))`,
 /// then `rho = P/(R*T)`.
 fn standard_atmosphere_layer_density(geopotential_altitude_m: f64) -> f64 {
-    let mut layer = STANDARD_ATMOSPHERE_LAYERS[0];
-    for candidate in &STANDARD_ATMOSPHERE_LAYERS[1..] {
-        if geopotential_altitude_m < candidate.base_geopotential_altitude_m {
+    let layer = select_atmosphere_layer(&STANDARD_ATMOSPHERE_LAYERS, geopotential_altitude_m);
+    barometric_layer_density(
+        STANDARD_ATMOSPHERE_GAS_CONSTANT,
+        STANDARD_ATMOSPHERE_GRAVITY,
+        layer,
+        geopotential_altitude_m,
+    )
+}
+
+/// The layer of an ascending base-altitude chain that contains `altitude_m`:
+/// the last layer whose base is at or below it (the chain's bottom layer below
+/// the first base).
+fn select_atmosphere_layer(layers: &[AtmosphereLayer], altitude_m: f64) -> AtmosphereLayer {
+    let mut layer = layers[0];
+    for candidate in &layers[1..] {
+        if altitude_m < candidate.base_geopotential_altitude_m {
             break;
         }
         layer = *candidate;
     }
-    let height_above_base = geopotential_altitude_m - layer.base_geopotential_altitude_m;
+    layer
+}
+
+/// One barometric layer evaluated at an altitude (kg/m^3).
+///
+/// The single implementation of the barometric formula in this crate: the US76
+/// chain and the three engineering planet models below all go through it, so
+/// there is one place where `g0`, `R` and the lapse-rate sign convention live.
+/// `gas_constant` is the specific gas constant (J/(kg*K)) and `gravity` the
+/// constant gravity (m/s^2) the layer is integrated with; `altitude_m` is
+/// whatever the chain's bases are defined on (geopotential for US76, geometric
+/// for the planet models).
+///
+/// A layer whose temperature reaches zero (only reachable by extrapolating a
+/// lapse layer far outside its fit) returns a non-finite or negative value; the
+/// callers reject that instead of handing it to a trajectory.
+fn barometric_layer_density(
+    gas_constant: f64,
+    gravity: f64,
+    layer: AtmosphereLayer,
+    altitude_m: f64,
+) -> f64 {
+    let height_above_base = altitude_m - layer.base_geopotential_altitude_m;
     let temperature = layer.base_temperature_k + layer.lapse_rate_k_per_m * height_above_base;
     let pressure = if layer.lapse_rate_k_per_m != 0.0 {
-        let exponent = STANDARD_ATMOSPHERE_GRAVITY
-            / (STANDARD_ATMOSPHERE_GAS_CONSTANT * layer.lapse_rate_k_per_m);
+        let exponent = gravity / (gas_constant * layer.lapse_rate_k_per_m);
         layer.base_pressure_pa * (layer.base_temperature_k / temperature).powf(exponent)
     } else {
         layer.base_pressure_pa
-            * (-STANDARD_ATMOSPHERE_GRAVITY * height_above_base
-                / (STANDARD_ATMOSPHERE_GAS_CONSTANT * layer.base_temperature_k))
-                .exp()
+            * (-gravity * height_above_base / (gas_constant * layer.base_temperature_k)).exp()
     };
-    pressure / (STANDARD_ATMOSPHERE_GAS_CONSTANT * temperature)
+    pressure / (gas_constant * temperature)
 }
 
 /// Density from the tabulated US76 upper region (kg/m^3), log-linearly
@@ -323,6 +376,417 @@ pub fn standard_atmosphere_density(altitude_m: f64) -> Option<f64> {
         return None;
     }
     Some(density)
+}
+
+// ---------------------------------------------------------------------------
+// Engineering atmospheres: Mars, Titan, Jupiter
+// ---------------------------------------------------------------------------
+//
+// The Earth model above is a *standard*: a document that fixes the numbers. The
+// three models below are **engineering approximations** in the same barometric
+// form, and this module says so in three places - this comment, the module
+// documentation, and the doc comment of every table. Each model is anchored on
+// the published state at its own datum, names the source of every number it
+// uses, and where the source provides a datum state but no layer table the layer
+// is labelled a fit to that state. Do not cite one of these as a standard, and do
+// not add a number here that cannot be traced to the source named in its row.
+
+/// Universal gas constant (J/(kmol*K)): CODATA's `8.314 462 618 ... J/(mol*K)`.
+///
+/// Written per kilomole so that a published mean molar mass in kg/kmol divides
+/// straight into a specific gas constant in J/(kg*K), the form the barometric
+/// formula wants.
+const UNIVERSAL_GAS_CONSTANT: f64 = 8_314.462_618_153_24;
+
+/// Specific gas constant of the Mars model's assumed atmosphere (J/(kg*K)): the
+/// fact sheet's mean molar mass, 43.49 kg/kmol.
+const MARS_SPECIFIC_GAS_CONSTANT: f64 = UNIVERSAL_GAS_CONSTANT / 43.49;
+
+/// Specific gas constant of the Titan model's assumed atmosphere (J/(kg*K)): the
+/// entry-profile composition's mean molar mass, 27.299 kg/kmol.
+const TITAN_SPECIFIC_GAS_CONSTANT: f64 = UNIVERSAL_GAS_CONSTANT / 27.299;
+
+/// Specific gas constant of the Jupiter model's assumed atmosphere (J/(kg*K)): the
+/// fact sheet's mean molar mass, 2.22 kg/kmol.
+const JUPITER_SPECIFIC_GAS_CONSTANT: f64 = UNIVERSAL_GAS_CONSTANT / 2.22;
+
+/// One of the atmosphere profiles this module evaluates.
+///
+/// [`AtmosphereModel::Earth`] is the published **standard** above. The other three
+/// are **engineering approximations** - barometric fits anchored on the published
+/// datum state, not transcribed tables - and each documents its datum,
+/// composition and source through [`AtmosphereModel::datum`],
+/// [`AtmosphereModel::composition`] and [`AtmosphereModel::source`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AtmosphereModel {
+    /// Earth: US Standard Atmosphere 1976, datum = mean sea level.
+    Earth,
+    /// Mars: datum = the mean surface (areoid, zero elevation).
+    Mars,
+    /// Titan: datum = the surface.
+    Titan,
+    /// Jupiter: datum = the 1-bar pressure level, **not** a surface.
+    Jupiter,
+}
+
+impl AtmosphereModel {
+    /// Every model, in the order the sweeps in `mps-test` walk them.
+    pub const ALL: [AtmosphereModel; 4] = [
+        AtmosphereModel::Earth,
+        AtmosphereModel::Mars,
+        AtmosphereModel::Titan,
+        AtmosphereModel::Jupiter,
+    ];
+
+    /// The model a central body's name selects, or `None` when that body has none
+    /// of its own (the caller then keeps the exponential fallback).
+    ///
+    /// Only the four names below match. A scene's invented body ("Testia") and a
+    /// body with an atmosphere but no published profile (Venus) must keep the
+    /// model they had, not silently acquire a planet's profile.
+    pub fn from_body_name(name: &str) -> Option<Self> {
+        match name {
+            "Earth" => Some(Self::Earth),
+            "Mars" => Some(Self::Mars),
+            "Titan" => Some(Self::Titan),
+            "Jupiter" => Some(Self::Jupiter),
+            _ => None,
+        }
+    }
+
+    /// Density (kg/m^3) at `altitude_m` above this model's **own datum**.
+    ///
+    /// * [`AtmosphereModel::Earth`]: [`standard_atmosphere_density`], unchanged -
+    ///   geometric altitude above mean sea level, `None` below −5 km.
+    /// * [`AtmosphereModel::Mars`], [`AtmosphereModel::Titan`],
+    ///   [`AtmosphereModel::Jupiter`]: the engineering approximations documented
+    ///   on [`MARS_ATMOSPHERE`], [`TITAN_ATMOSPHERE`] and [`JUPITER_ATMOSPHERE`].
+    ///   They are continuous and non-increasing in altitude, clamp at their floor
+    ///   and continue the top layer's scale height exponentially above their
+    ///   ceiling, so an out-of-range query is answered with a documented value
+    ///   rather than a zero.
+    ///
+    /// `None` only for a non-finite altitude or a non-physical result (the layer
+    /// chain cannot reach either inside its range).
+    pub fn density(self, altitude_m: f64) -> Option<f64> {
+        match self {
+            Self::Earth => standard_atmosphere_density(altitude_m),
+            Self::Mars => planet_atmosphere_density(&MARS_ATMOSPHERE, altitude_m),
+            Self::Titan => planet_atmosphere_density(&TITAN_ATMOSPHERE, altitude_m),
+            Self::Jupiter => planet_atmosphere_density(&JUPITER_ATMOSPHERE, altitude_m),
+        }
+    }
+
+    /// The model's engineering profile, or `None` for
+    /// [`AtmosphereModel::Earth`], which is the *standard* in
+    /// [`STANDARD_ATMOSPHERE_LAYERS`] plus [`STANDARD_ATMOSPHERE_UPPER_TABLE`]
+    /// rather than a `PlanetAtmosphere` fit.
+    pub fn profile(self) -> Option<&'static PlanetAtmosphere> {
+        match self {
+            Self::Earth => None,
+            Self::Mars => Some(&MARS_ATMOSPHERE),
+            Self::Titan => Some(&TITAN_ATMOSPHERE),
+            Self::Jupiter => Some(&JUPITER_ATMOSPHERE),
+        }
+    }
+
+    /// Density at the model's datum (kg/m^3).
+    ///
+    /// This is the anchor a body row's own `surface_density` is scaled against
+    /// (see `mps_cosmos::perturbation`): for Earth it is the US76 sea-level value
+    /// [`STANDARD_ATMOSPHERE_SEA_LEVEL_DENSITY`], so the shipped Earth row scales
+    /// by exactly `1.0` and nothing changes.
+    pub fn datum_density_kg_m3(self) -> f64 {
+        match self.profile() {
+            Some(profile) => profile.datum_density_kg_m3,
+            None => STANDARD_ATMOSPHERE_SEA_LEVEL_DENSITY,
+        }
+    }
+
+    /// What the zero of the altitude is, in one sentence.
+    pub fn datum(self) -> &'static str {
+        match self {
+            Self::Earth => "mean sea level of the US Standard Atmosphere 1976",
+            Self::Mars => "mean surface (areoid, zero elevation)",
+            Self::Titan => "solid surface",
+            Self::Jupiter => "1-bar pressure level (a gas giant has no surface)",
+        }
+    }
+
+    /// The composition the model's gas constant and density assume.
+    pub fn composition(self) -> &'static str {
+        match self {
+            Self::Earth => "dry air, 78.08 % N2 / 20.95 % O2 / 0.93 % Ar / 0.04 % CO2",
+            Self::Mars => {
+                "95.1 % CO2, 2.59 % N2, 1.94 % Ar, 0.16 % O2, 0.06 % CO; mean molar mass \
+                 43.49 kg/kmol"
+            }
+            Self::Titan => {
+                "94.2 % N2, 5.65 % CH4, 0.099 % H2, 0.0043 % Ar; mean molar mass 27.30 kg/kmol"
+            }
+            Self::Jupiter => "89.8 % H2, 10.2 % He; mean molar mass 2.22 kg/kmol",
+        }
+    }
+
+    /// Where the numbers come from, and what kind of object the model is.
+    pub fn source(self) -> &'static str {
+        match self {
+            Self::Earth => {
+                "US Standard Atmosphere 1976 (published standard: layers to 84 852 m \
+                 geopotential, tabulated densities to 1000 km)"
+            }
+            Self::Mars => {
+                "NASA NSSDCA Mars Fact Sheet (surface pressure 6.36 mbar, mean temperature \
+                 214 K, mean gravity 3.73 m/s^2, mean molar mass 43.49, surface density \
+                 ~0.016 +/- 0.006 kg/m^3, scale height 11.0 km); engineering approximation \
+                 fitted to (surface pressure, scale height), not a published table"
+            }
+            Self::Titan => {
+                "Titan's observed surface state (1.5 bar, ~94 K mean surface temperature, \
+                 the composition this string lists, gravity 1.354 m/s^2); engineering \
+                 approximation fitted to (surface pressure, scale height), not a published \
+                 table, and not the HASI entry profile itself"
+            }
+            Self::Jupiter => {
+                "NASA NSSDCA Jupiter Fact Sheet (density at 1 bar 0.16 kg/m^3, temperature at \
+                 1 bar 165 K and at 0.1 bar 112 K, mean molar mass 2.22, scale height 27 km, \
+                 equatorial gravity at 1 bar 23.12 m/s^2) plus the 10-bar level ~90 km below \
+                 the 1-bar level (~340 K); engineering approximation, not a published table"
+            }
+        }
+    }
+
+    /// `(floor, ceiling)` of the fitted range, in metres above the model's datum.
+    ///
+    /// Inside it the model is the fit its row documents; outside it the behaviour
+    /// is stated per model: Earth rejects an altitude below its floor (the
+    /// standard's own −5 km bound), the three engineering models clamp at their
+    /// floor and continue the top scale height above their ceiling.
+    pub fn valid_altitude_range_m(self) -> (f64, f64) {
+        match self.profile() {
+            Some(profile) => (profile.floor_altitude_m, profile.ceiling_altitude_m),
+            None => (STANDARD_ATMOSPHERE_FLOOR_M, 1_000_000.0),
+        }
+    }
+}
+
+/// One non-terrestrial engineering atmosphere: the published datum state plus the
+/// analytic layers fitted to it.
+///
+/// All three rows in this module are **fits, not standards**. Their layers are
+/// integrated with a constant gravity and a constant specific gas constant (the
+/// barometric approximation), so a row is a single mean profile at one
+/// composition; a real descent sees the diurnal, seasonal, latitudinal and
+/// dust-load variation the model omits entirely.
+pub struct PlanetAtmosphere {
+    /// Specific gas constant (J/(kg*K)) implied by the row's composition.
+    pub specific_gas_constant: f64,
+    /// Gravity at the datum (m/s^2) the layers are integrated with.
+    pub gravity_m_s2: f64,
+    /// Density at the datum (kg/m^3): the fit's anchor.
+    pub datum_density_kg_m3: f64,
+    /// Lowest altitude the model answers for (m). Below it the floor value is
+    /// clamped, so a vehicle below the datum still flies through a real density.
+    pub floor_altitude_m: f64,
+    /// Top of the fitted range (m). Above it the top layer's scale height is
+    /// continued exponentially - a documented extrapolation that keeps the
+    /// profile continuous, strictly positive and monotone.
+    pub ceiling_altitude_m: f64,
+    /// The analytic layers, bottom up.
+    pub layers: &'static [AtmosphereLayer],
+}
+
+/// Mars: **engineering approximation**, fitted to the
+/// (surface pressure, scale height) pair of the Mars Fact Sheet - not a published
+/// layer table.
+///
+/// * **Datum**: the mean surface (the areoid, zero elevation).
+/// * **Composition**: 95.1 % CO2, 2.59 % N2, 1.94 % Ar, 0.16 % O2, 0.06 % CO;
+///   mean molar mass 43.49 kg/kmol, so `R = 8314.462618 / 43.49 = 191.18 J/(kg*K)`.
+/// * **Source**: NASA NSSDCA "Mars Fact Sheet" (D. R. Williams, updated
+///   2025-05-19): surface pressure 6.36 mbar at the mean radius, mean temperature
+///   214 K, mean surface gravity 3.73 m/s^2, mean molar mass 43.49, surface
+///   density "~0.016 +/- 0.006 kg/m^3", scale height 11.0 km.
+///
+/// The single isothermal layer is the barometric profile those numbers imply:
+/// `rho(0) = 636 Pa / (191.18 J/(kg*K) * 214 K) = 0.01555 kg/m^3` and
+/// `H = 191.18 * 214 / 3.73 = 10.97 km`. It lands 0.3 % from the fact sheet's own
+/// 11.0 km scale height and 2.9 % from its ~0.016 kg/m^3 surface density, which is
+/// the self-consistency the fit is worth - and it is the reason the row is
+/// labelled **fitted to (surface pressure, scale height), not a published table**.
+/// Mars has no published *standard* atmosphere; the season-, latitude- and
+/// dust-dependent Mars-GRAM family is the reference engineering model, and this
+/// row is deliberately not it.
+///
+/// **Valid −10 .. 100 km.** The ceiling is a modelling choice, not a published
+/// boundary: above ~100 km the Mars thermosphere's scale height grows (molecular
+/// diffusion and EUV heating), so one isothermal layer reads low there. Below the
+/// datum the fit is continued down to −10 km - Hellas Planitia, the deepest point
+/// on Mars, is about 8 km below the datum, so a basin-floor vehicle is a legal
+/// input - and clamped at that floor. Above the ceiling the 10.97 km scale height
+/// continues exponentially.
+pub const MARS_ATMOSPHERE: PlanetAtmosphere = PlanetAtmosphere {
+    specific_gas_constant: MARS_SPECIFIC_GAS_CONSTANT,
+    gravity_m_s2: 3.73,
+    datum_density_kg_m3: 636.0 / (MARS_SPECIFIC_GAS_CONSTANT * 214.0),
+    floor_altitude_m: -10_000.0,
+    ceiling_altitude_m: 100_000.0,
+    layers: &[AtmosphereLayer {
+        base_geopotential_altitude_m: 0.0,
+        base_temperature_k: 214.0,
+        lapse_rate_k_per_m: 0.0,
+        base_pressure_pa: 636.0,
+    }],
+};
+
+/// Titan: **engineering approximation**, fitted to the
+/// (surface pressure, scale height) pair of Titan's observed surface state - not a
+/// published layer table.
+///
+/// * **Datum**: the surface. Titan has one, so the zero is a real ground level
+///   and not a pressure level.
+/// * **Composition**: 94.2 % N2, 5.65 % CH4, 0.099 % H2, 0.0043 % Ar; mean molar
+///   mass 27.30 kg/kmol, so `R = 8314.462618 / 27.299 = 304.57 J/(kg*K)`.
+/// * **Source**: the published surface state of Titan's atmosphere - 1.5 bar
+///   (150 kPa) surface pressure (Voyager radio occultation, Lindal et al. 1983)
+///   and a mean surface temperature of about 94 K (Cassini/Huygens era), the
+///   composition above from the same entry-profile literature, and the surface
+///   gravity 1.354 m/s^2 from Titan's GM and radius.
+///
+/// The isothermal layer those numbers imply is
+/// `rho(0) = 150 000 Pa / (304.57 * 94 K) = 5.24 kg/m^3` and
+/// `H = 304.57 * 94 / 1.354 = 21.14 km`, inside the 15-50 km scale-height range
+/// published for Titan. It is **fitted to (surface pressure, scale height), not a
+/// published table**: the HASI entry profile is a measured curve, and no
+/// transcribed table of it lives here.
+///
+/// **Valid 0 .. 100 km.** Below the datum the surface value is clamped (there is
+/// no terrain below Titan's surface). Above the ceiling the 21.14 km scale height
+/// continues exponentially, which is a *severe* under-read: Titan's atmosphere is
+/// strongly extended (Cassini still had to model drag at 975 km), so this model is
+/// a lower-atmosphere model and must not be read as a Titan orbit-drag model.
+pub const TITAN_ATMOSPHERE: PlanetAtmosphere = PlanetAtmosphere {
+    specific_gas_constant: TITAN_SPECIFIC_GAS_CONSTANT,
+    gravity_m_s2: 1.354,
+    datum_density_kg_m3: 150_000.0 / (TITAN_SPECIFIC_GAS_CONSTANT * 94.0),
+    floor_altitude_m: 0.0,
+    ceiling_altitude_m: 100_000.0,
+    layers: &[AtmosphereLayer {
+        base_geopotential_altitude_m: 0.0,
+        base_temperature_k: 94.0,
+        lapse_rate_k_per_m: 0.0,
+        base_pressure_pa: 150_000.0,
+    }],
+};
+
+/// Jupiter: **engineering approximation** anchored on the 1-bar level, because a
+/// gas giant has no surface to anchor on.
+///
+/// * **Datum**: the 1-bar pressure level - the conventional altitude zero of the
+///   Jovian atmosphere.
+/// * **Composition**: 89.8 % H2, 10.2 % He; mean molar mass 2.22 kg/kmol, so
+///   `R = 8314.462618 / 2.22 = 3745.25 J/(kg*K)`.
+/// * **Source**: NASA NSSDCA "Jupiter Fact Sheet" (D. R. Williams, updated
+///   2024-10-02): density at 1 bar 0.16 kg/m^3, temperature at 1 bar 165 K and at
+///   0.1 bar 112 K, mean molecular weight 2.22, scale height 27 km, equatorial
+///   gravity at 1 bar 23.12 m/s^2. The 10-bar level about 90 km below the 1-bar
+///   level (at about 340 K) is the published base of the troposphere and fixes the
+///   lower layer.
+///
+/// Two layers, one on each side of the datum:
+///
+/// * `-90 km .. 0`: the troposphere below the 1-bar level, from 340 K at the
+///   10-bar level up to the 165 K datum. Its base pressure is the barometric
+///   continuation of the datum state and comes out at 9.93 bar instead of 10 bar
+///   (a 0.72 % residual): the two published anchors - (1 bar, 165 K) and
+///   (10 bar, 340 K) 90 km below - cannot both be satisfied exactly, and the datum
+///   keeps the exact anchor because it is the datum.
+/// * `0 .. 50 km`: isothermal at the 1-bar temperature (165 K) up to the
+///   tropopause-like 0.1-bar level, which the fact sheet puts at 112 K.
+///
+/// The isothermal fit is a density model, not a temperature model: at 50 km it
+/// reads 0.0249 kg/m^3 against the 0.0238 kg/m^3 the published (0.1 bar, 112 K)
+/// state implies, i.e. 4.6 % high, even though its pressure (0.154 bar) and
+/// temperature (165 K) are individually far from the published ones - the density
+/// is carried by the pressure scale height, which the fit reproduces
+/// (`H = 3745.25 * 165 / 23.12 = 26.73 km` against the fact sheet's 27 km).
+///
+/// **Valid −90 .. +50 km.** Below the 10-bar level the model clamps: deeper still
+/// hydrogen is supercritical and the barometric form has no meaning. Above the
+/// ceiling the 26.73 km scale height continues exponentially; the real
+/// stratosphere warms with altitude, so the continuation reads low.
+pub const JUPITER_ATMOSPHERE: PlanetAtmosphere = PlanetAtmosphere {
+    specific_gas_constant: JUPITER_SPECIFIC_GAS_CONSTANT,
+    gravity_m_s2: 23.12,
+    datum_density_kg_m3: 100_000.0 / (JUPITER_SPECIFIC_GAS_CONSTANT * 165.0),
+    floor_altitude_m: -90_000.0,
+    ceiling_altitude_m: 50_000.0,
+    layers: &[
+        // The 10-bar level, 90 km below the datum: the published tropospheric base
+        // (about 340 K). The base pressure is the barometric continuation of the
+        // (1 bar, 165 K) datum state, 9.928 bar rather than the published 10 bar -
+        // see the row documentation for the 0.72 % residual.
+        AtmosphereLayer {
+            base_geopotential_altitude_m: -90_000.0,
+            base_temperature_k: 340.0,
+            lapse_rate_k_per_m: -0.001_944_444_444_444_444_4,
+            // The datum pressure pushed down one layer with the barometric
+            // formula: `100 kPa * (165 K / 340 K)^(g/(R*L))`. Solving it this way
+            // (rather than anchoring on the published 10 bar) makes the chain
+            // continuous at the datum; the residual from the published 10-bar
+            // anchor is the 0.72 % the row documentation states.
+            base_pressure_pa: 992_793.884_4,
+        },
+        // The 1-bar datum itself, isothermal at the fact sheet's 1-bar
+        // temperature up to the model's ceiling.
+        AtmosphereLayer {
+            base_geopotential_altitude_m: 0.0,
+            base_temperature_k: 165.0,
+            lapse_rate_k_per_m: 0.0,
+            base_pressure_pa: 100_000.0,
+        },
+    ],
+};
+
+/// Density of one engineering profile at an altitude (kg/m^3).
+///
+/// The altitude is clamped at the profile's floor, the layer chain answers inside
+/// the fitted range, and above the ceiling the top layer's scale height
+/// `H = R*T(ceiling)/g` continues exponentially from the ceiling value. The
+/// continuation is exact at the ceiling (relative jump 0), strictly positive and
+/// monotone, so the profile cannot produce a step a trajectory could feel.
+fn planet_atmosphere_density(profile: &PlanetAtmosphere, altitude_m: f64) -> Option<f64> {
+    if !altitude_m.is_finite() {
+        return None;
+    }
+    let altitude_m = altitude_m.max(profile.floor_altitude_m);
+    let density = if altitude_m <= profile.ceiling_altitude_m {
+        barometric_layer_density(
+            profile.specific_gas_constant,
+            profile.gravity_m_s2,
+            select_atmosphere_layer(profile.layers, altitude_m),
+            altitude_m,
+        )
+    } else {
+        let ceiling_layer = select_atmosphere_layer(profile.layers, profile.ceiling_altitude_m);
+        let ceiling_density = barometric_layer_density(
+            profile.specific_gas_constant,
+            profile.gravity_m_s2,
+            ceiling_layer,
+            profile.ceiling_altitude_m,
+        );
+        let ceiling_temperature = ceiling_layer.base_temperature_k
+            + ceiling_layer.lapse_rate_k_per_m
+                * (profile.ceiling_altitude_m - ceiling_layer.base_geopotential_altitude_m);
+        let scale_height =
+            profile.specific_gas_constant * ceiling_temperature / profile.gravity_m_s2;
+        ceiling_density * (-(altitude_m - profile.ceiling_altitude_m) / scale_height).exp()
+    };
+    if density.is_finite() && density >= 0.0 {
+        Some(density)
+    } else {
+        None
+    }
 }
 
 /// Gauss variational equations in RSW frame.

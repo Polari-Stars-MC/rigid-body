@@ -131,6 +131,26 @@ impl DomainRegistry {
         self.slot(frame).map(|s| s.is_loaded())
     }
 
+    /// Drop one rigid body from **every** cached (unloaded) domain.
+    ///
+    /// A cache holds the frozen authoritative state of the bodies that lived in
+    /// the domain when it was unloaded (see [`DomainCache::bodies`]). When such a
+    /// body is removed from the world — the one path that can delete a body that
+    /// is already frozen — its entry has to go too: `domain_load` writes each
+    /// cached entry back into the frame scope and the body set, and Rapier hands
+    /// the removed body's slot number to the next inserted body, so a leftover
+    /// entry would resurrect the removed body's position, velocity and body type
+    /// inside a different body with no error anywhere.
+    ///
+    /// A no-op when the handle is cached nowhere.
+    pub fn forget_body(&mut self, handle: RigidBodyHandle) {
+        for slot in &mut self.slots {
+            if let Some(cache) = slot.cache.as_mut() {
+                cache.bodies.retain(|(cached, ..)| *cached != handle);
+            }
+        }
+    }
+
     /// Number of loaded domains (the host uses it to decide its "active domain budget").
     pub fn loaded_count(&self) -> usize {
         self.slots.iter().filter(|s| s.is_loaded()).count()

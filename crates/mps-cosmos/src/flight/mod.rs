@@ -16,14 +16,19 @@
 //! | [`dynamics`] | 6-DOF force/moment synthesis + `simulate_one_step` |
 //! | [`trim`] | Newton–Raphson trim solver (hover + steady level flight) |
 //! | [`stability`] | numerical linearization + 4×4 power-iteration eigenvalue estimate |
+//! | [`controller`] | the stateful per-body handle the C ABI keeps (config + controls + step count) |
 //!
 //! All units SI; `RigidBody` state read/written through the public Rapier
 //! `prelude` API (`translation`, `linvel`, `angvel`, `set_*`).
 
+pub mod controller;
 pub mod dynamics;
 pub mod stability;
 pub mod trim;
 
+pub use controller::{
+    ConstantAtmosphere, FlightConfig, FlightController, FlightReport, trim_converged,
+};
 pub use dynamics::{
     FlightControls, FlightDynamics, RigidBodyState, StepConfig, default_airfoil, simulate_one_step,
     total_forces_and_moments,
