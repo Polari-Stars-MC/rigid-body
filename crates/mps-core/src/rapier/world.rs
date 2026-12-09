@@ -89,7 +89,6 @@ fn apply_region_states(world: &mut PhysicsWorld, regions: &[WorldRegion], dt: f6
         }
     }
 }
-
 #[derive(Clone, Copy)]
 pub(crate) struct WorldRuntimeSettings {
     configured: bool,
@@ -391,7 +390,8 @@ pub(crate) struct WorldDoubleBuffer {
     joint_capacity: usize,
     data_size: usize,
     ring_size: usize,
-    size: usize,
+    read_size: usize,
+    write_size: usize,
 }
 
 impl WorldDoubleBuffer {
@@ -410,20 +410,25 @@ impl WorldDoubleBuffer {
         joint_capacity: usize,
     ) -> Option<Self> {
         let data_size = Self::data_size_for(body_capacity, collider_capacity, joint_capacity);
-        let size = data_size.checked_add(ring_size)?;
-        if size == 0 || size > DOUBLE_BUFFER_MAX_BYTES {
+        let read_size = data_size.checked_add(ring_size)?;
+        let write_size = COMMAND_RING_BYTES;
+        if read_size == 0
+            || read_size > DOUBLE_BUFFER_MAX_BYTES
+            || write_size > DOUBLE_BUFFER_MAX_BYTES
+        {
             return None;
         }
-        let layout = std::alloc::Layout::from_size_align(size, Self::ALIGN).ok()?;
-        // SAFETY: nonzero layout; both allocations are freed in `Drop`.
-        let read = unsafe { std::alloc::alloc_zeroed(layout) };
-        let write = unsafe { std::alloc::alloc_zeroed(layout) };
+        let read_layout = std::alloc::Layout::from_size_align(read_size, Self::ALIGN).ok()?;
+        let write_layout = std::alloc::Layout::from_size_align(write_size, Self::ALIGN).ok()?;
+        // SAFETY: nonzero layouts; both allocations are freed in `Drop`.
+        let read = unsafe { std::alloc::alloc_zeroed(read_layout) };
+        let write = unsafe { std::alloc::alloc_zeroed(write_layout) };
         if read.is_null() || write.is_null() {
             if !read.is_null() {
-                unsafe { std::alloc::dealloc(read, layout) };
+                unsafe { std::alloc::dealloc(read, read_layout) };
             }
             if !write.is_null() {
-                unsafe { std::alloc::dealloc(write, layout) };
+                unsafe { std::alloc::dealloc(write, write_layout) };
             }
             return None;
         }
@@ -435,7 +440,8 @@ impl WorldDoubleBuffer {
             joint_capacity,
             data_size,
             ring_size,
-            size,
+            read_size,
+            write_size,
         })
     }
 
@@ -490,15 +496,39 @@ impl WorldDoubleBuffer {
             return false;
         }
 
-        let Some(new) = Self::new(self.ring_size, new_bodies, new_colliders, new_joints) else {
+        let new_data_size = Self::data_size_for(new_bodies, new_colliders, new_joints);
+        let Some(new_read_size) = new_data_size.checked_add(self.ring_size) else {
             return false;
         };
-        *self = new;
+        let Ok(new_layout) = std::alloc::Layout::from_size_align(new_read_size, Self::ALIGN) else {
+            return false;
+        };
+        // SAFETY: nonzero layout; only the read region is replaced.
+        let new_read = unsafe { std::alloc::alloc_zeroed(new_layout) };
+        if new_read.is_null() {
+            return false;
+        }
+        let Ok(old_layout) = std::alloc::Layout::from_size_align(self.read_size, Self::ALIGN)
+        else {
+            unsafe { std::alloc::dealloc(new_read, new_layout) };
+            return false;
+        };
+        unsafe { std::alloc::dealloc(self.read, old_layout) };
+        self.read = new_read;
+        self.body_capacity = new_bodies;
+        self.collider_capacity = new_colliders;
+        self.joint_capacity = new_joints;
+        self.data_size = new_data_size;
+        self.read_size = new_read_size;
         true
     }
 
     pub(crate) fn size(&self) -> usize {
-        self.size
+        self.read_size
+    }
+
+    pub(crate) fn write_size(&self) -> usize {
+        self.write_size
     }
 
     pub(crate) fn data_size(&self) -> usize {
@@ -720,13 +750,18 @@ unsafe impl Sync for WorldDoubleBuffer {}
 
 impl Drop for WorldDoubleBuffer {
     fn drop(&mut self) {
-        let Ok(layout) = std::alloc::Layout::from_size_align(self.size, Self::ALIGN) else {
+        let Ok(read_layout) = std::alloc::Layout::from_size_align(self.read_size, Self::ALIGN)
+        else {
             return;
         };
-        // SAFETY: both pointers came from `alloc_zeroed` with this layout.
+        let Ok(write_layout) = std::alloc::Layout::from_size_align(self.write_size, Self::ALIGN)
+        else {
+            return;
+        };
+        // SAFETY: both pointers came from `alloc_zeroed` with these layouts.
         unsafe {
-            std::alloc::dealloc(self.read, layout);
-            std::alloc::dealloc(self.write, layout);
+            std::alloc::dealloc(self.read, read_layout);
+            std::alloc::dealloc(self.write, write_layout);
         }
     }
 }
@@ -3148,7 +3183,7 @@ pub extern "C" fn world_read_commands(world: *mut WorldHandle, head: u64, tail: 
             set_error(ERR_INVALID_ARGUMENT, "double buffer was not created");
             return 0;
         };
-        if buffer.size() < COMMAND_RING_BYTES {
+        if buffer.write_size() < COMMAND_RING_BYTES {
             set_error(
                 ERR_CAPACITY,
                 "write region is too small for the command ring",

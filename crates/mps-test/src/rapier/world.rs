@@ -703,10 +703,7 @@ mod tests {
         let body = mps_core::rapier::rigid_body::rigid_body_builder_build(builder);
         let body_handle = mps_core::rapier::rigid_body::world_insert_rigid_body(world, body);
         assert_ne!(body_handle, 0);
-        assert_eq!(
-            world_double_buffer_create(world, world_command_ring_bytes() as u64),
-            Bool::TRUE
-        );
+        assert_eq!(world_double_buffer_create(world, 512), Bool::TRUE);
         let write = world_double_buffer_write_address(world) as *mut u8;
         assert_ne!(write as u64, 0);
 
