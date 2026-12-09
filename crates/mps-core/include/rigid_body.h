@@ -172,6 +172,21 @@
 #define MPS_DOUBLE_BUFFER_MIN_JOINTS 4
 
 /**
+ * Command-ring slot size in the write region.
+ */
+#define MPS_COMMAND_SLOT_BYTES 64
+
+/**
+ * Maximum number of command slots in the write region.
+ */
+#define MPS_COMMAND_CAPACITY 4096
+
+/**
+ * Total command-ring bytes the write region must provide.
+ */
+#define MPS_COMMAND_RING_BYTES (MPS_COMMAND_SLOT_BYTES * MPS_COMMAND_CAPACITY)
+
+/**
  * Aggregation policy applied to per-line accelerations after the
  * cross-consistency check.
  */
@@ -9317,6 +9332,15 @@ uint32_t soft_body_split_chunks(struct WorldHandle *world,
                                 uint32_t capacity);
 
 /**
+ * Split a torn tetra body into glued, breakable spatial chunks (one body).
+ *
+ * The chunks share cut-face glue constraints; when they stretch past the
+ * normal tear threshold the glue snaps and the pieces separate. Returns the
+ * new body id, or 0 when the body was already a single chunk / on error.
+ */
+uint32_t soft_body_split_glued(struct WorldHandle *world, uint32_t id);
+
+/**
  * # Safety
  * `out_probability` must be null or point to a valid, writable `CollisionProbability`.
  */
@@ -12013,6 +12037,36 @@ uint64_t world_double_buffer_collider_cold_offset(const struct WorldHandle *worl
  * Call explicitly from the thread that owns the world, after `world_step`.
  */
 struct Bool world_double_buffer_refresh_read(struct WorldHandle *world);
+
+/**
+ * Address of the writable command region.
+ */
+uint64_t world_double_buffer_write_address(const struct WorldHandle *world);
+
+/**
+ * Bytes per command slot.
+ */
+uint32_t world_command_slot_size(void);
+
+/**
+ * Maximum number of command slots in the write ring.
+ */
+uint32_t world_command_capacity(void);
+
+/**
+ * Bytes required by the command ring in the write region.
+ */
+uint32_t world_command_ring_bytes(void);
+
+/**
+ * Read `[tail, head)` command slots serially.
+ *
+ * The Java producer owns `head`/`tail`. This function only reads and parses
+ * slots; it returns the number read. The write region must be at least
+ * [`MPS_COMMAND_RING_BYTES`] bytes, which means `world_double_buffer_create`
+ * must receive a large enough `ring_bytes`.
+ */
+uint32_t world_read_commands(struct WorldHandle *world, uint64_t head, uint64_t tail);
 
 #ifdef __cplusplus
 }  // extern "C"

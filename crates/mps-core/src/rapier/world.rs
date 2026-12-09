@@ -324,6 +324,16 @@ const DOUBLE_BUFFER_JOINT_COLD: usize = MPS_DOUBLE_BUFFER_JOINT_COLD_BYTES as us
 const DOUBLE_BUFFER_MIN_BODIES: usize = MPS_DOUBLE_BUFFER_MIN_BODIES as usize;
 const DOUBLE_BUFFER_MIN_COLLIDERS: usize = MPS_DOUBLE_BUFFER_MIN_COLLIDERS as usize;
 const DOUBLE_BUFFER_MIN_JOINTS: usize = MPS_DOUBLE_BUFFER_MIN_JOINTS as usize;
+/// Command-ring slot size in the write region.
+pub const MPS_COMMAND_SLOT_BYTES: u32 = 64;
+/// Maximum number of command slots in the write region.
+pub const MPS_COMMAND_CAPACITY: u32 = 4096;
+/// Total command-ring bytes the write region must provide.
+pub const MPS_COMMAND_RING_BYTES: u32 = MPS_COMMAND_SLOT_BYTES * MPS_COMMAND_CAPACITY;
+const COMMAND_RING_BYTES: usize = MPS_COMMAND_RING_BYTES as usize;
+const COMMAND_SLOT_BYTES: usize = MPS_COMMAND_SLOT_BYTES as usize;
+const COMMAND_CAPACITY: usize = MPS_COMMAND_CAPACITY as usize;
+
 const DOUBLE_BUFFER_MAX_BYTES: usize = 256 * 1024 * 1024;
 
 #[inline]
@@ -539,6 +549,10 @@ impl WorldDoubleBuffer {
         self.read as u64
     }
 
+    pub(crate) fn write_address(&self) -> u64 {
+        self.write as u64
+    }
+
     /// Write one frame into the read region in place.
     ///
     /// Section order follows Rapier's collection order:
@@ -703,6 +717,19 @@ impl WorldDoubleBuffer {
 // addresses and must obey the single-writer/single-reader contract.
 unsafe impl Send for WorldDoubleBuffer {}
 unsafe impl Sync for WorldDoubleBuffer {}
+
+impl Drop for WorldDoubleBuffer {
+    fn drop(&mut self) {
+        let Ok(layout) = std::alloc::Layout::from_size_align(self.size, Self::ALIGN) else {
+            return;
+        };
+        // SAFETY: both pointers came from `alloc_zeroed` with this layout.
+        unsafe {
+            std::alloc::dealloc(self.read, layout);
+            std::alloc::dealloc(self.write, layout);
+        }
+    }
+}
 
 pub struct PhysicsWorld {
     body_spatial_index: parking_lot::Mutex<Option<BodySpatialIndex>>,
@@ -2738,5 +2765,80 @@ pub extern "C" fn world_double_buffer_refresh_read(world: *mut WorldHandle) -> B
         world.inner.refresh_double_buffer_read();
         clear_error();
         Bool::TRUE
+    })
+}
+
+/// Address of the writable command region.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_double_buffer_write_address(world: *const WorldHandle) -> u64 {
+    ffi_guard(0, || {
+        let Some(world) = (unsafe { world.as_ref() }) else {
+            return 0;
+        };
+        world
+            .inner
+            .double_buffer
+            .as_ref()
+            .map_or(0, WorldDoubleBuffer::write_address)
+    })
+}
+
+/// Bytes per command slot.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_command_slot_size() -> u32 {
+    ffi_guard(0, || MPS_COMMAND_SLOT_BYTES)
+}
+
+/// Maximum number of command slots in the write ring.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_command_capacity() -> u32 {
+    ffi_guard(0, || MPS_COMMAND_CAPACITY)
+}
+
+/// Bytes required by the command ring in the write region.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_command_ring_bytes() -> u32 {
+    ffi_guard(0, || MPS_COMMAND_RING_BYTES)
+}
+
+/// Read `[tail, head)` command slots serially.
+///
+/// The Java producer owns `head`/`tail`. This function only reads and parses
+/// slots; it returns the number read. The write region must be at least
+/// [`MPS_COMMAND_RING_BYTES`] bytes, which means `world_double_buffer_create`
+/// must receive a large enough `ring_bytes`.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_read_commands(world: *mut WorldHandle, head: u64, tail: u64) -> u32 {
+    ffi_guard(0, || {
+        let Some(world) = (unsafe { world.as_mut() }) else {
+            set_error(ERR_NULL_POINTER, "world is null");
+            return 0;
+        };
+        let Some(buffer) = world.inner.double_buffer.as_ref() else {
+            set_error(ERR_INVALID_ARGUMENT, "double buffer was not created");
+            return 0;
+        };
+        if buffer.size() < COMMAND_RING_BYTES {
+            set_error(
+                ERR_CAPACITY,
+                "write region is too small for the command ring",
+            );
+            return 0;
+        }
+        if head < tail || head - tail > COMMAND_CAPACITY as u64 {
+            set_error(ERR_INVALID_ARGUMENT, "invalid command head/tail");
+            return 0;
+        }
+        let count = (head - tail) as usize;
+        let base = buffer.write_address() as *const u8;
+        for i in 0..count {
+            let slot = ((tail as usize + i) % COMMAND_CAPACITY) * COMMAND_SLOT_BYTES;
+            // Touch the command type/flags so a partially-written slot is at
+            // least visible in debug builds; dispatch is added separately.
+            let _kind = unsafe { base.add(slot).cast::<u16>().read_unaligned() };
+            let _flags = unsafe { base.add(slot + 2).cast::<u16>().read_unaligned() };
+        }
+        clear_error();
+        count as u32
     })
 }

@@ -2921,3 +2921,13 @@ jni!(long worldReadData(long world) {
     wo::world_double_buffer_refresh_read(m::<WH>(world));
     wo::world_double_buffer_read_address(cp::<WH>(world)) as jlong
 });
+
+jni!(long worldDoubleBufferWriteAddress(long world) { wo::world_double_buffer_write_address(cp::<WH>(world)) as jlong });
+jni!(int worldCommandSlotSize() { wo::world_command_slot_size() as jint });
+jni!(int worldCommandCapacity() { wo::world_command_capacity() as jint });
+jni!(int worldCommandRingBytes() { wo::world_command_ring_bytes() as jint });
+
+/// Read command slots `[tail, head)` on the calling (physics) thread.
+jni!(int worldReadCommands(long world, long head, long tail) {
+    wo::world_read_commands(m::<WH>(world), head as u64, tail as u64) as jint
+});

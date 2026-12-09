@@ -693,4 +693,37 @@ mod tests {
 
         world_destroy(world);
     }
+
+    #[test]
+    fn command_ring_reads_slots_serially() {
+        let world = world_create(Vec3::default());
+        assert!(!world.is_null());
+        assert_eq!(
+            world_double_buffer_create(world, world_command_ring_bytes() as u64),
+            Bool::TRUE
+        );
+        let write = world_double_buffer_write_address(world) as *mut u8;
+        assert_ne!(write as u64, 0);
+
+        // Three contiguous slots.
+        for i in 0..3u16 {
+            let slot = (i as usize) * 64;
+            unsafe {
+                write.add(slot).cast::<u16>().write_unaligned(i + 1);
+                write.add(slot + 2).cast::<u16>().write_unaligned(0);
+            }
+        }
+        assert_eq!(world_read_commands(world, 3, 0), 3);
+
+        // Wrap: head=4098 tail=4096 maps to slots 0 and 1.
+        unsafe {
+            write.cast::<u16>().write_unaligned(10);
+            write.add(64).cast::<u16>().write_unaligned(11);
+        }
+        assert_eq!(world_read_commands(world, 4098, 4096), 2);
+
+        // Invalid range is rejected.
+        assert_eq!(world_read_commands(world, 1, 2), 0);
+        world_destroy(world);
+    }
 }
