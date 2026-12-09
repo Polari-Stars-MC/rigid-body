@@ -17,10 +17,10 @@ use crate::rapier::error::{
     clear_error, ffi_guard, set_error,
 };
 use crate::rapier::ffi::{
-    Bool, ColliderHandleRaw, MAX_OUTPUT_CAPACITY, Quat, RigidBodyHandleRaw, Vec3, WorldHandle,
-    force_law_type_from_u32, isometry_from_parts, pack_collider_handle, pack_impulse_joint_handle,
-    pack_rigid_body_handle, quat_finite, unpack_collider_handle, unpack_rigid_body_handle,
-    vec3_finite, vec3_to_rapier,
+    Bool, ColliderHandleRaw, InteractionGroupsDesc, MAX_OUTPUT_CAPACITY, Quat, RigidBodyHandleRaw,
+    Vec3, WorldHandle, force_law_type_from_u32, isometry_from_parts, pack_collider_handle,
+    pack_impulse_joint_handle, pack_rigid_body_handle, quat_finite, unpack_collider_handle,
+    unpack_rigid_body_handle, vec3_finite, vec3_to_rapier,
 };
 use crate::rapier::forces::{BodyForceLog, ForceFacade, ForceRegistry};
 use crate::rapier::registry::IdRegistry;
@@ -3093,6 +3093,20 @@ unsafe fn apply_command(world: *mut WorldHandle, kind: u32, payload: *const u8) 
                 cmd_u32(payload, 8),
             )
             .0 != 0
+        },
+        CMD_COLLIDER_SET_COLLISION_GROUPS => unsafe {
+            let groups = InteractionGroupsDesc {
+                memberships: cmd_u32(payload, 8),
+                filter: cmd_u32(payload, 12),
+            };
+            crate::rapier::collider::collider_set_collision_groups(world, handle, groups).0 != 0
+        },
+        CMD_COLLIDER_SET_SOLVER_GROUPS => unsafe {
+            let groups = InteractionGroupsDesc {
+                memberships: cmd_u32(payload, 8),
+                filter: cmd_u32(payload, 12),
+            };
+            crate::rapier::collider::collider_set_solver_groups(world, handle, groups).0 != 0
         },
         CMD_COLLIDER_SET_ACTIVE_EVENTS => unsafe {
             crate::rapier::collider::collider_set_active_events(world, handle, cmd_u32(payload, 8))
