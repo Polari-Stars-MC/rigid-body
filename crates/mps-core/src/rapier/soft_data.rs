@@ -1505,6 +1505,21 @@ impl SoftBody {
             groups.entry(best).or_default().push(ti);
         }
 
+        // Interface particles are duplicated per chunk; split their inverse
+        // mass so the fracture conserves total mass.
+        let mut usage: HashMap<u32, usize> = HashMap::new();
+        for group in groups.values() {
+            let mut seen: HashSet<u32> = HashSet::new();
+            for &ti in group {
+                for v in self.tetrahedra[ti] {
+                    seen.insert(v);
+                }
+            }
+            for v in seen {
+                *usage.entry(v).or_default() += 1;
+            }
+        }
+
         let mut out = Vec::with_capacity(groups.len());
         for group in groups.values() {
             let mut used: Vec<u32> = group.iter().flat_map(|&ti| self.tetrahedra[ti]).collect();
@@ -1519,7 +1534,14 @@ impl SoftBody {
             let mut chunk = self.clone();
             chunk.particles = used
                 .iter()
-                .map(|&i| self.particles[i as usize].clone())
+                .map(|&i| {
+                    let mut p = self.particles[i as usize].clone();
+                    let copies = *usage.get(&i).unwrap_or(&1) as Real;
+                    if p.inv_mass > 0.0 {
+                        p.inv_mass *= copies;
+                    }
+                    p
+                })
                 .collect();
             chunk.tetrahedra = group
                 .iter()

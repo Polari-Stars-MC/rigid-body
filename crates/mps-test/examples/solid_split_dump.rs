@@ -13,9 +13,9 @@ use std::io::{BufWriter, Write};
 use mps_core::rapier::ffi::{Bool, Vec3};
 use mps_core::rapier::soft_body::{
     soft_body_add_triangle, soft_body_build_tetra_mesh, soft_body_particle_count,
-    soft_body_read_edges, soft_body_read_particles, soft_body_read_triangles,
-    soft_body_set_cross_collision, soft_body_set_particle_velocity, soft_body_set_tear_strain,
-    soft_body_split_chunks,
+    soft_body_read_edges, soft_body_read_particles, soft_body_read_tetrahedra,
+    soft_body_read_triangles, soft_body_set_cross_collision, soft_body_set_particle_velocity,
+    soft_body_set_tear_strain, soft_body_split_chunks, soft_body_total_volume,
 };
 use mps_core::rapier::world::{world_create, world_destroy, world_step};
 
@@ -182,6 +182,31 @@ fn sphere_mesh(center: Vec3) -> Mesh {
     }
 }
 
+fn actual_volume(world: *const mps_core::rapier::ffi::WorldHandle, id: u32) -> f64 {
+    let n = soft_body_particle_count(world, id) as usize;
+    let mut pos = vec![Vec3::default(); n];
+    let _ = soft_body_read_particles(world, id, pos.as_mut_ptr(), std::ptr::null_mut(), n as u32);
+    let tcount = soft_body_read_tetrahedra(world, id, std::ptr::null_mut(), 0) as usize;
+    let mut tets = vec![0u32; tcount * 4];
+    let _ = soft_body_read_tetrahedra(world, id, tets.as_mut_ptr(), (tcount * 4) as u32);
+    let mut volume = 0.0;
+    for t in tets.chunks_exact(4) {
+        let p0 = pos[t[0] as usize];
+        let p1 = pos[t[1] as usize];
+        let p2 = pos[t[2] as usize];
+        let p3 = pos[t[3] as usize];
+        let e1 = (p1.x - p0.x, p1.y - p0.y, p1.z - p0.z);
+        let e2 = (p2.x - p0.x, p2.y - p0.y, p2.z - p0.z);
+        let e3 = (p3.x - p0.x, p3.y - p0.y, p3.z - p0.z);
+        let cross = (
+            e1.1 * e2.2 - e1.2 * e2.1,
+            e1.2 * e2.0 - e1.0 * e2.2,
+            e1.0 * e2.1 - e1.1 * e2.0,
+        );
+        volume += (cross.0 * e3.0 + cross.1 * e3.1 + cross.2 * e3.2).abs() / 6.0;
+    }
+    volume
+}
 fn main() -> std::io::Result<()> {
     std::fs::create_dir_all("target/merge")?;
     let mut out = BufWriter::new(File::create("target/merge/solid_split_frames.csv")?);
@@ -247,6 +272,13 @@ fn main() -> std::io::Result<()> {
 
         // First tear happens around frame 21; split each ball into solid chunks.
         if frame == 23 {
+            for (parent, id) in &active {
+                println!(
+                    "before split body {id} parent {parent}: ratio={} volume={}",
+                    soft_body_total_volume(world, *id),
+                    actual_volume(world, *id)
+                );
+            }
             let snapshot = active.clone();
             let mut next = Vec::new();
             for (parent, id) in snapshot {
@@ -261,6 +293,11 @@ fn main() -> std::io::Result<()> {
                     }
                 }
             }
+            let mut total = 0.0;
+            for (_, id) in &next {
+                total += actual_volume(world, *id);
+            }
+            println!("after split total volume={total}");
             active = next;
         }
 
