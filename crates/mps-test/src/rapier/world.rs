@@ -731,4 +731,34 @@ mod tests {
         assert_eq!(world_read_commands(world, 1, 2), 0);
         world_destroy(world);
     }
+
+    #[test]
+    fn command_ring_dispatches_add_and_remove() {
+        let world = world_create(Vec3::default());
+        assert!(!world.is_null());
+        assert_eq!(world_double_buffer_create(world, 512), Bool::TRUE);
+        let write = world_double_buffer_write_address(world) as *mut u8;
+
+        let builder =
+            mps_core::rapier::rigid_body::rigid_body_builder_create(BodyStatus::Dynamic as u32);
+        let memory = mps_core::rapier::rigid_body::rigid_body_builder_build(builder);
+        unsafe {
+            write.cast::<u32>().write_unaligned(0);
+            write.add(4).cast::<u64>().write_unaligned(memory as u64);
+        }
+        assert_eq!(world_read_commands(world, 1, 0), 1);
+        assert_eq!(world_get_rigid_body_set_size(world), 1);
+
+        let handle = unsafe { (*world).inner.bodies.iter().next().unwrap().0 };
+        let raw = mps_core::rapier::ffi::pack_rigid_body_handle(handle);
+        unsafe {
+            write.add(64).cast::<u32>().write_unaligned(3);
+            write.add(64 + 4).cast::<u64>().write_unaligned(raw);
+            write.add(64 + 12).cast::<u32>().write_unaligned(0);
+        }
+        assert_eq!(world_read_commands(world, 2, 1), 1);
+        assert_eq!(world_get_rigid_body_set_size(world), 0);
+
+        world_destroy(world);
+    }
 }
