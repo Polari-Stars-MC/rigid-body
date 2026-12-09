@@ -1,21 +1,62 @@
-//! Static JNI signature guard for the six Java smoke fixtures.
+//! Static JNI declaration guard for the seven `MPSNative.java` smoke fixtures.
 //!
-//! The guard intentionally compares only exact method names and the small DSL
-//! type vocabulary used by `mps-jni/src/**`. It does not infer relationships
-//! from prefixes or camel-case fragments, because that would turn unrelated
-//! APIs into false positives.
+//! Each fixture under `crates/mps-test/java/<scenario>/org/polaris2023/mps/` is a
+//! complete runnable program that re-declares the `public static native` half of
+//! `org.polaris2023.mps.MPSNative` by hand. The Rust side of that contract is not
+//! hand-written: every entry point is one `jni!` / `jni_e_c` / `jni_space!`
+//! invocation in `crates/mps-jni/src`, and the macro is what emits the exported
+//! `Java_org_polaris2023_mps_MPSNative_<name>` symbol.
+//!
+//! The canonical list therefore comes from the macros, not from a second copy of
+//! the declarations: [`gen_java_natives`] is the parser `cargo run -p xtask --
+//! gen-java-natives` uses to emit `target/javagen/MPSNative.natives.java`, and
+//! this test includes *that same file* with a `#[path]` module declaration.
+//! `crates/xtask` is a binary-only crate (no library target), so `mps-test`
+//! cannot depend on it in `Cargo.toml`; a `#[path]` include keeps one parser and
+//! two consumers instead of duplicating the scanner and letting the two drift.
+//!
+//! The guard asserts, per fixture:
+//!
+//! - every declared native exists in the canonical list with the **same Java
+//!   signature** — return type and argument types in order, not just the name;
+//! - no native is declared twice in one fixture (Java would reject that, and a
+//!   duplicate is how a stale signature survives a manual edit);
+//! - the declared set is non-empty (an empty block would pass every per-method
+//!   check vacuously);
+//! - and the parser is not silently dropping Rust invocations, so a
+//!   pass cannot come from a short canonical list.
+//!
+//! The previous version of this file compared the fixtures against a second,
+//! hand-rolled Rust parser in the test itself and only checked "a declaration
+//! with this name exists with this signature". That one-way check is folded into
+//! the test below rather than kept next to it: two parsers of the same macro DSL
+//! is exactly the kind of drift the test is meant to catch.
+
+#[cfg(test)]
+#[path = "../../../xtask/src/gen_java_natives.rs"]
+#[allow(dead_code)]
+pub(crate) mod gen_java_natives;
 
 #[cfg(test)]
 mod tests {
+    use super::gen_java_natives;
     use crate::fixture_paths::project_root;
+    use std::collections::BTreeMap;
     use std::fs;
     use std::path::{Path, PathBuf};
 
+    /// One `public static native` declaration, in Java spelling.
     #[derive(Debug, Clone, PartialEq, Eq)]
     struct Method {
         name: String,
         ret: String,
         args: Vec<String>,
+    }
+
+    impl Method {
+        fn signature(&self) -> String {
+            format!("{}({}) -> {}", self.name, self.args.join(","), self.ret)
+        }
     }
 
     /// Explicit naming exceptions belong here, with a reason for each entry.
@@ -39,52 +80,14 @@ mod tests {
         }
     }
 
-    /// Collect every `*.rs` file of the JNI crate, sorted for a stable order.
-    ///
-    /// The surface is split over `crates/mps-jni/src/<crate>/<purpose>/<domain>.rs`,
-    /// so the signature scan has to read the whole tree instead of one file.
-    fn collect_jni_sources(dir: &Path, out: &mut Vec<PathBuf>) {
-        let Ok(entries) = fs::read_dir(dir) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                collect_jni_sources(&path, out);
-            } else if path.extension().and_then(|ext| ext.to_str()) == Some("rs") {
-                out.push(path);
-            }
-        }
-    }
-
-    fn java_type_to_dsl(ty: &str) -> Option<&'static str> {
-        match ty.trim() {
-            "long" => Some("long"),
-            "boolean" => Some("boolean"),
-            "byte[]" => Some("byte_array"),
-            "double" => Some("double"),
-            "int" => Some("int"),
-            "void" => Some("void"),
-            "double[]" => Some("double_array"),
-            "long[]" => Some("long_array"),
-            "boolean[]" => Some("bool_array"),
-            "String" => Some("String"),
-            _ => None,
-        }
-    }
-
-    fn dsl_type(ty: &str) -> Option<&'static str> {
-        match ty.trim() {
-            "long" => Some("long"),
-            "boolean" => Some("boolean"),
-            "byte_array" => Some("byte_array"),
-            "double" => Some("double"),
-            "int" => Some("int"),
-            "void" => Some("void"),
-            "double_array" => Some("double_array"),
-            "long_array" => Some("long_array"),
-            "bool_array" => Some("bool_array"),
-            "String" => Some("String"),
+    /// The Java spelling of a type, or `None` if the fixture uses a type this
+    /// guard has no mapping for. Whitespace is removed so `byte []` and `byte[]`
+    /// are one type.
+    fn java_type(ty: &str) -> Option<String> {
+        let compact = ty.split_whitespace().collect::<String>();
+        match compact.as_str() {
+            "long" | "boolean" | "double" | "int" | "void" | "String" | "byte[]" | "double[]"
+            | "long[]" | "boolean[]" => Some(compact),
             _ => None,
         }
     }
@@ -119,7 +122,7 @@ mod tests {
                 "unexpected native declaration `{declaration}` in {}",
                 path.display()
             );
-            let ret = java_type_to_dsl(head[0]).unwrap_or_else(|| {
+            let ret = java_type(head[0]).unwrap_or_else(|| {
                 panic!(
                     "unsupported Java return type `{}` in {}",
                     head[0],
@@ -134,285 +137,135 @@ mod tests {
                     if ty.is_empty() {
                         None
                     } else {
-                        Some(
-                            java_type_to_dsl(ty)
-                                .unwrap_or_else(|| {
-                                    panic!(
-                                        "unsupported Java argument type `{ty}` in {}",
-                                        path.display()
-                                    )
-                                })
-                                .to_string(),
-                        )
+                        Some(java_type(ty).unwrap_or_else(|| {
+                            panic!(
+                                "unsupported Java argument type `{ty}` in {}",
+                                path.display()
+                            )
+                        }))
                     }
                 })
                 .collect();
-            methods.push(Method {
-                name,
-                ret: ret.to_string(),
-                args,
-            });
+            methods.push(Method { name, ret, args });
             cursor = end + 1;
         }
         methods
     }
 
-    fn is_ident_byte(byte: u8) -> bool {
-        byte.is_ascii_alphanumeric() || byte == b'_'
+    /// The canonical declaration list, keyed by method name.
+    ///
+    /// Two Rust exports with the same Java name would make this map lossy — and
+    /// would mean `export_name` collides at link time — so duplicates are a
+    /// failure of their own.
+    fn canonical_declarations() -> BTreeMap<String, gen_java_natives::NativeDecl> {
+        let jni_src = project_root().join("crates/mps-jni/src");
+        let scan = gen_java_natives::scan(&jni_src);
+
+        assert!(
+            scan.unparsed.is_empty(),
+            "the canonical JNI parser could not read {} macro invocation(s) in {}:\n{}",
+            scan.unparsed.len(),
+            jni_src.display(),
+            scan.unparsed
+                .iter()
+                .map(|entry| format!("  - {entry}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+        assert!(
+            scan.declarations.len() > 800,
+            "the canonical JNI list unexpectedly holds only {} declarations",
+            scan.declarations.len()
+        );
+        let duplicates = scan.duplicate_names();
+        assert!(
+            duplicates.is_empty(),
+            "mps-jni declares the same Java method twice: {duplicates:?}"
+        );
+
+        scan.declarations
+            .into_iter()
+            .map(|declaration| (declaration.name.clone(), declaration))
+            .collect()
     }
 
-    fn macro_name_before(source: &[u8], bang: usize) -> Option<String> {
-        const ENV_MACRO: &str = "jni_e_c!";
-        if bang >= ENV_MACRO.len() && &source[bang - ENV_MACRO.len()..bang] == ENV_MACRO.as_bytes()
-        {
-            return Some(ENV_MACRO.to_string());
-        }
-        let mut end = bang;
-        while end > 0 && source[end - 1].is_ascii_whitespace() {
-            end -= 1;
-        }
-        let mut start = end;
-        while start > 0 && is_ident_byte(source[start - 1]) {
-            start -= 1;
-        }
-        (start != end).then(|| String::from_utf8_lossy(&source[start..end]).into_owned())
-    }
-
-    /// Find the matching delimiter while ignoring comments and quoted strings.
-    fn matching_paren(source: &[u8], open: usize) -> usize {
-        let mut depth = 0usize;
-        let mut i = open;
-        let mut line_comment = false;
-        let mut block_comment = false;
-        let mut string = false;
-        let mut char_literal = false;
-        while i < source.len() {
-            let byte = source[i];
-            if line_comment {
-                if byte == b'\n' {
-                    line_comment = false;
-                }
-                i += 1;
-                continue;
-            }
-            if block_comment {
-                if byte == b'*' && source.get(i + 1) == Some(&b'/') {
-                    block_comment = false;
-                    i += 2;
-                } else {
-                    i += 1;
-                }
-                continue;
-            }
-            if string || char_literal {
-                if byte == b'\\' {
-                    i += 2;
-                    continue;
-                }
-                if (string && byte == b'"') || (char_literal && byte == b'\'') {
-                    string = false;
-                    char_literal = false;
-                }
-                i += 1;
-                continue;
-            }
-            if byte == b'/' && source.get(i + 1) == Some(&b'/') {
-                line_comment = true;
-                i += 2;
-                continue;
-            }
-            if byte == b'/' && source.get(i + 1) == Some(&b'*') {
-                block_comment = true;
-                i += 2;
-                continue;
-            }
-            if byte == b'"' {
-                string = true;
-                i += 1;
-                continue;
-            }
-            if byte == b'\'' {
-                char_literal = true;
-                i += 1;
-                continue;
-            }
-            match byte {
-                b'(' => depth += 1,
-                b')' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        return i;
-                    }
-                }
-                _ => {}
-            }
-            i += 1;
-        }
-        panic!("unbalanced macro invocation in mps-jni/src")
-    }
-
-    fn parse_rust_methods(source: &str) -> Vec<Method> {
-        let bytes = source.as_bytes();
-        let mut methods = Vec::new();
-        let mut cursor = 0;
-        while let Some((macro_start, macro_name, open)) = {
-            let normal = source[cursor..]
-                .find("!(")
-                .map(|relative| (cursor + relative, None, cursor + relative + 1));
-            let env = source[cursor..].find("jni_e_c!(").map(|relative| {
-                let start = cursor + relative;
-                (
-                    start,
-                    Some("jni_e_c!".to_string()),
-                    start + "jni_e_c!".len(),
-                )
-            });
-            match (normal, env) {
-                (Some(left), Some(right)) if left.0 <= right.0 => Some(left),
-                (Some(_left), Some(right)) => Some(right),
-                (Some(value), None) | (None, Some(value)) => Some(value),
-                (None, None) => None,
-            }
-        } {
-            let macro_name = macro_name.or_else(|| macro_name_before(bytes, macro_start));
-            let Some(macro_name) = macro_name else {
-                cursor = open + 1;
-                continue;
-            };
-            if !matches!(
-                macro_name.as_str(),
-                "jni" | "jni_e_c" | "jni_space" | "jni_e_c!"
-            ) {
-                cursor = open + 1;
-                continue;
-            }
-            let close = matching_paren(bytes, open);
-            let invocation = &source[open + 1..close];
-            let Some(method_open) = invocation.find('(') else {
-                cursor = close + 1;
-                continue;
-            };
-            let prefix = invocation[..method_open]
-                .split_whitespace()
-                .collect::<Vec<_>>();
-            if prefix.len() < 2 {
-                cursor = close + 1;
-                continue;
-            }
-            let ret = prefix[prefix.len() - 2];
-            let name = prefix[prefix.len() - 1];
-            if dsl_type(ret).is_none()
-                || !name
-                    .bytes()
-                    .next()
-                    .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_')
-                || !name.bytes().all(is_ident_byte)
-            {
-                cursor = close + 1;
-                continue;
-            }
-            let method_close = matching_paren(invocation.as_bytes(), method_open);
-            let args = invocation[method_open + 1..method_close]
-                .split(',')
-                .filter_map(|arg| {
-                    let mut fields = arg.split_whitespace();
-                    let kind = fields.next()?;
-                    if kind == "env" || kind == "class" {
-                        return None;
-                    }
-                    Some(
-                        dsl_type(kind)
-                            .unwrap_or_else(|| {
-                                panic!("unsupported JNI DSL type `{kind}` for {name}")
-                            })
-                            .to_string(),
-                    )
-                })
-                .collect();
-            methods.push(Method {
-                name: name.to_string(),
-                ret: dsl_type(ret).unwrap().to_string(),
-                args,
-            });
-            cursor = close + 1;
-        }
-        methods
-    }
-
+    /// Every `public static native` in the seven fixtures must be exactly the
+    /// declaration its Rust macro expands to.
+    ///
+    /// "Exactly" is the signature: same return type, same argument types in the
+    /// same order. Parameter *names* are not compared — a fixture may call its
+    /// parameter `arg0` — but a widened, narrowed or reordered parameter list
+    /// fails here, which is the drift this guard exists for.
     #[test]
-    fn all_fixture_native_methods_have_exact_jni_exports() {
+    fn every_fixture_native_matches_the_canonical_export_list() {
+        let canonical = canonical_declarations();
+
         let java_root = project_root().join("crates/mps-test/java");
         let mut files = Vec::new();
         collect_fixture_files(&java_root, &mut files);
         files.sort();
         assert_eq!(files.len(), 7, "expected the seven MPSNative.java fixtures");
 
-        let mut jni_sources = Vec::new();
-        collect_jni_sources(&project_root().join("crates/mps-jni/src"), &mut jni_sources);
-        jni_sources.sort();
-        let mut rust_source = String::new();
-        for path in &jni_sources {
-            rust_source.push_str(&fs::read_to_string(path).expect("read a mps-jni source file"));
-            rust_source.push('\n');
-        }
-        let exports = parse_rust_methods(&rust_source);
-        assert!(
-            exports.len() > 600,
-            "JNI export scan unexpectedly small: {}",
-            exports.len()
-        );
-
         let mut failures = Vec::new();
-        for path in files {
-            for fixture in parse_java_methods(
-                &fs::read_to_string(&path).expect("read Java fixture"),
-                &path,
-            ) {
-                let matches: Vec<_> = exports
-                    .iter()
-                    .filter(|export| export.name == fixture.name)
-                    .collect();
-                if matches.is_empty() {
+        for path in &files {
+            let scenario = path
+                .strip_prefix(&java_root)
+                .ok()
+                .and_then(|rel| rel.components().next())
+                .map(|part| part.as_os_str().to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let methods =
+                parse_java_methods(&fs::read_to_string(path).expect("read Java fixture"), path);
+
+            assert!(
+                !methods.is_empty(),
+                "{scenario}: {} declares no `public static native` method at all",
+                path.display()
+            );
+
+            let mut seen: BTreeMap<&str, usize> = BTreeMap::new();
+            for method in &methods {
+                *seen.entry(method.name.as_str()).or_insert(0) += 1;
+            }
+            for (name, count) in seen {
+                if count > 1 {
+                    failures.push(format!(
+                        "{scenario}: declares `{name}` {count} times, so a stale signature \
+                         can survive next to the current one"
+                    ));
+                }
+            }
+
+            for method in &methods {
+                let Some(export) = canonical.get(&method.name) else {
                     if !NAMING_ALLOWLIST
                         .iter()
-                        .any(|(name, _)| *name == fixture.name)
+                        .any(|(name, _)| *name == method.name)
                     {
                         failures.push(format!(
-                            "{}: missing export {}",
-                            path.display(),
-                            fixture.name
+                            "{scenario}: declares `{}`, which no `jni!` / `jni_e_c` / \
+                             `jni_space!` invocation exports",
+                            method.signature()
                         ));
                     }
                     continue;
-                }
-                if !matches.iter().any(|export| **export == fixture) {
-                    let expected = format!(
-                        "{}({}) -> {}",
-                        fixture.name,
-                        fixture.args.join(","),
-                        fixture.ret
-                    );
-                    let actual = matches
-                        .iter()
-                        .map(|export| {
-                            format!(
-                                "{}({}) -> {}",
-                                export.name,
-                                export.args.join(","),
-                                export.ret
-                            )
-                        })
-                        .collect::<Vec<_>>()
-                        .join("; ");
+                };
+                let export_args = export
+                    .args
+                    .iter()
+                    .map(|(ty, _)| ty.clone())
+                    .collect::<Vec<_>>();
+                if export.ret != method.ret || export_args != method.args {
                     failures.push(format!(
-                        "{}: signature mismatch: fixture {}, exports {}",
-                        path.display(),
-                        expected,
-                        actual
+                        "{scenario}: `{}` is declared as {}, but mps-jni exports {}",
+                        method.name,
+                        method.signature(),
+                        export.signature()
                     ));
                 }
             }
         }
+
         assert!(
             failures.is_empty(),
             "JNI fixture/export drift:\n{}",

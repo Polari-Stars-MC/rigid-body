@@ -70,6 +70,13 @@ pub mod rtree;
 pub mod schedule;
 pub use mps_formula::rotor;
 pub mod servo_body;
+/// The shared-memory arena: the rapier-typed payload, the C-facing layout
+/// declarations and the `SharedPhysicsArena` type the `world_*arena*` entries
+/// publish. Behind `arena` (default on) so a host library can be built without
+/// the publisher, the command ring, the segments and the slot writers; the C
+/// entries that would use it then refuse with `ERR_UNSUPPORTED`
+/// (`rapier::world::arena_compiled` answers which build this is).
+#[cfg(feature = "arena")]
 pub mod shared_arena;
 pub mod soft_body;
 pub mod soft_data;

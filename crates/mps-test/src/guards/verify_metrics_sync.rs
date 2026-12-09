@@ -50,9 +50,16 @@ mod tests {
     /// Must mirror `xtask::count_jni_methods` exactly.
     ///
     /// Counts `jni!`, `jni_e_c!` and `jni_space!` invocations, excluding
-    /// comment lines and macro-definition helper arms (`jni!(@ty ..)`), which
-    /// look like invocations but generate no method. The surface is split over
+    /// comment lines and macro-definition helper arms (`jni!(@ty ..)`,
+    /// `jni_e_c(@default ..)`, `jni_space!(@default ..)`), which look like
+    /// invocations but generate no method. The surface is split over
     /// `mps-jni/src/**`, so every file is scanned.
+    ///
+    /// This recount must agree with `xtask`'s [`count_jni_methods`], because the
+    /// two are compared through the generated metrics: a helper arm counted here
+    /// but not there (or the reverse) reports a drift that does not exist. The
+    /// `jni_space!` helper arm was counted by neither until 2026-12-08, which
+    /// made the published number one too high.
     fn count_jni_methods() -> usize {
         let dir = sibling_crate_dir("mps-jni/src");
         let mut count = 0;
@@ -67,7 +74,10 @@ mod tests {
                     if t.starts_with("//") {
                         return false;
                     }
-                    if t.contains("jni!(@") || t.contains("jni_e_c!(@") {
+                    if t.contains("jni!(@")
+                        || t.contains("jni_e_c!(@")
+                        || t.contains("jni_space!(@")
+                    {
                         return false;
                     }
                     t.contains("jni!(") || t.contains("jni_e_c!(") || t.starts_with("jni_space!(")

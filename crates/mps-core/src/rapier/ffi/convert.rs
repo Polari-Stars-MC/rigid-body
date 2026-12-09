@@ -530,6 +530,12 @@ pub(crate) fn force_law_type_from_u32(tag: u32) -> Option<ForceLawType> {
 
 /// Map a `ForceLawType` to its compact u32 tag (arena force report section).
 /// `Custom` laws report 0xFF; variants outside the table report 0xFE.
+///
+/// Only the arena's force report writes these tags, so without the `arena`
+/// feature there is no writer and the function would be dead code. Gated where
+/// it is defined rather than allowed away: a stripped build genuinely has no
+/// force-report section.
+#[cfg(feature = "arena")]
 pub(crate) fn force_law_type_tag(ft: ForceLawType) -> u32 {
     match ft {
         ForceLawType::Custom(_) => 0xFF,

@@ -57,6 +57,82 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # The stripped configuration: `mps-core` with its `arena` feature off, and the
+  # host library that is built from it. CI checked the feature-on build only
+  # while "the arena is always linked" was a fact; now that a deployment can
+  # ship a host without it, the configuration is a checked one, or the first
+  # edit that reaches for `shared_arena` unconditionally breaks it silently.
+  #
+  # One runner is enough: the feature is not platform specific, and what is
+  # being proven is that the implementation (publisher, command ring, segment
+  # machinery, slot writers) is really gone while the published symbols stay.
+  stripped:
+    name: stripped (no arena)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Rust toolchain (stable)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Cargo registry
+        uses: Swatinem/rust-cache@v2
+        with:
+          cache-targets: false
+          shared-key: cargo-registry
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Pre-fetch all locked dependencies
+        run: cargo fetch --locked
+
+      # `-D warnings` on purpose: the arena-gated code paths leave the crate
+      # through `dead_code`, so a warning here is the signal that a `cfg` gate
+      # is missing or one item too many was left behind.
+      - name: Check the crate without the arena
+        run: >
+          cargo clippy --locked --all-targets -p mps-core
+          --no-default-features -- -D warnings
+
+      # The shipped artifact, not just the crate: `mps-jni` must still link a
+      # host library with no arena in it.
+      - name: Build the stripped host library
+        run: cargo build --locked -p mps-jni --no-default-features
+
+      # The whole point of the feature is that it changes no published symbol:
+      # a host built against the default surface must not fail to load because
+      # the deployment chose the small build. Every `world_*arena*` entry stays,
+      # and answers `ERR_UNSUPPORTED` / `0` at run time.
+      - name: The published arena symbols survive the stripped build
+        run: |
+          set -eu
+          lib=target/debug/libmps.so
+          for symbol in \
+            world_create_shared_arena \
+            world_destroy_shared_arena \
+            world_get_shared_arena_address \
+            world_get_shared_arena_dropped \
+            world_get_shared_arena_rejected_commands \
+            world_get_shared_arena_size \
+            world_get_shared_arena_segment_count \
+            world_get_shared_arena_segment_address \
+            world_get_shared_arena_segment_size \
+            world_get_shared_arena_segment_logical_start \
+            world_get_shared_arena_segment_body_base \
+            world_get_shared_arena_segment_body_capacity \
+            world_get_shared_arena_segment_handle_base \
+            world_get_shared_arena_segment_handle_capacity \
+            world_reset_shared_arena_events \
+            abi_supports_arena
+          do
+            nm -D --defined-only "$lib" | grep -q " $symbol\$" \
+              || { echo "missing exported symbol: $symbol"; exit 1; }
+          done
+
   core:
     name: core
     uses: ./.github/workflows/_crate.yml

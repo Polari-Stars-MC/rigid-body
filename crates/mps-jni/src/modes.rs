@@ -1,4 +1,33 @@
-//! The access-mode probe: which optional mode libraries this deployment ships.
+//! The access-mode probe: which optional modes this deployment can actually
+//! serve.
+//!
+//! # Two facts, one answer
+//!
+//! "This host can be driven through the shared-memory arena" needs **both**
+//! halves of the bundle:
+//!
+//! 1. **the implementation is compiled in** — `mps` was built with the `arena`
+//!    feature, so `mps-core` carries the publisher, the command ring, the segment
+//!    machinery and the slot writers. [`compiled`] answers this, and it asks
+//!    `mps-core` (`rapier::world::arena_compiled`) so the `cfg` test lives in one
+//!    place and this module cannot invent a second opinion;
+//! 2. **the mode library is present** — `mps-arena` / `mps-unsafe` sits next to
+//!    the host library and its descriptor passes the contract check.
+//!
+//! A mode is available only when both hold ([`ModeEntry::is_ok`]). Before the
+//! build could be stripped, "present" was always enough; a stripped host plus a
+//! present `mps_arena.dll` would then have advertised a mode it cannot serve —
+//! `world_create_shared_arena` would answer `Bool::FALSE` with
+//! `ERR_UNSUPPORTED` and every accessor `0`, while `modesEnabled()` claimed the
+//! fast path was there. The two facts are therefore reported separately:
+//! [`ModeEntry::compiled`] says whether the build carries the implementation, and
+//! [`RESOLUTION_NOT_COMPILED`] says "the file is there, this host was built
+//! without it" instead of pretending the library is missing.
+//!
+//! Both bundle modes are views of the same arena — `mps-arena` reads it through
+//! `java.lang.foreign`, `mps-unsafe` through `sun.misc.Unsafe` — so a host built
+//! without the arena cannot serve either one, and [`compiled`] answers the same
+//! way for both.
 //!
 //! # What a mode library is
 //!
@@ -83,10 +112,17 @@ pub const ENV_MODE_PATH: &str = "MPS_MODE_PATH";
 
 // ── Per-mode state ──────────────────────────────────────────────────────────
 
-/// The mode is not available: no candidate file was found, or none of them could
-/// be loaded.
+/// The mode is not available: no candidate file was found, none of them could be
+/// loaded, or the host library was built without the implementation
+/// ([`RESOLUTION_NOT_COMPILED`]).
+///
+/// The three cases differ in the entry's `resolution` and `path`, not in the
+/// state: a host that only reads the state is told "do not use this mode", which
+/// is the one thing all three mean.
 pub const MODE_STATE_ABSENT: u32 = 0;
-/// The mode is available: a library was found, loaded and its descriptor accepted.
+/// The mode is available: the implementation is compiled into this host, a
+/// library was found and loaded, and its descriptor was accepted. All three hold
+/// — the probe never reports this state for a stripped host.
 pub const MODE_STATE_OK: u32 = 1;
 /// A library was found and loaded, but its descriptor was refused. The mode is
 /// *not* available; [`ModeEntry::check_status`] says why.
@@ -114,6 +150,16 @@ pub const RESOLUTION_SYMBOL_MISSING: u32 = 4;
 pub const RESOLUTION_REFUSED: u32 = 5;
 /// The caller asked about a mode id this host does not know.
 pub const RESOLUTION_UNKNOWN_MODE: u32 = 6;
+/// A candidate file is present, but this host library was built without the
+/// mode's implementation ([`compiled`] is `false`), so nothing can serve it.
+///
+/// Distinct from [`RESOLUTION_NOT_FOUND`] ("ship the library") and from
+/// [`RESOLUTION_REFUSED`] ("ship a compatible one"), because the fix is the
+/// other way round: ship a host built with the mode, or drop the library from a
+/// deployment that does not want the mode. The probe does not even load the
+/// file in this case — running a foreign library's initialisers to answer a
+/// question this host has already answered is not free.
+pub const RESOLUTION_NOT_COMPILED: u32 = 7;
 
 /// One mode's outcome: the state the Java surface reports, plus why.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -130,6 +176,10 @@ pub struct ModeEntry {
     pub check_status: u32,
     /// The contract version the mode library reported, or `0` when none did.
     pub contract_version: u32,
+    /// Whether this host library was built with the mode's implementation
+    /// ([`compiled`]). The build half of the answer, reported next to the
+    /// deployment half ([`Self::path`]) instead of folded into it.
+    pub compiled: bool,
     /// The file the probe ended up looking at, when it found one.
     pub path: Option<PathBuf>,
 }
@@ -143,13 +193,34 @@ impl ModeEntry {
             resolution,
             check_status: DESCRIPTOR_OK,
             contract_version: 0,
+            compiled: compiled(mode),
             path: None,
         }
     }
 
-    /// Whether this mode is usable.
+    /// Whether this mode is usable: the implementation is compiled into this
+    /// host **and** the deployment ships a library the probe accepted.
     pub fn is_ok(&self) -> bool {
-        self.state == MODE_STATE_OK
+        self.state == MODE_STATE_OK && self.compiled
+    }
+}
+
+/// Whether `mode`'s implementation is compiled into this host library.
+///
+/// The *build* half of availability. It asks `mps-core`
+/// (`rapier::world::arena_compiled`) instead of testing a feature here, so a
+/// crate that renames or splits its features cannot leave this answer behind
+/// the implementation it describes.
+///
+/// `false` for a mode id this build does not know: no known mode, no
+/// implementation.
+pub fn compiled(mode: u32) -> bool {
+    match mode {
+        // One arena, two ways to read it: `mps-arena` through
+        // `java.lang.foreign`, `mps-unsafe` through `sun.misc.Unsafe`. Both
+        // need the arena the host publishes, so both follow its build flag.
+        MODE_ARENA | MODE_UNSAFE => wo::arena_compiled(),
+        _ => false,
     }
 }
 
@@ -220,6 +291,15 @@ impl ModeReport {
             _ => 0,
         }
     }
+
+    /// Whether `mode`'s implementation is compiled into this host library.
+    ///
+    /// [`Self::entry`] carries the same value next to the deployment half, so a
+    /// caller that formats the whole report does not need this accessor; it
+    /// exists for the caller that only has a mode id.
+    pub fn compiled(&self, mode: u32) -> bool {
+        self.entry(mode).is_some_and(|entry| entry.compiled)
+    }
 }
 
 /// The process-wide probe result, computed on first use.
@@ -232,7 +312,8 @@ pub fn report() -> &'static ModeReport {
     REPORT.get_or_init(scan)
 }
 
-/// Whether `mode` is available.
+/// Whether `mode` is available: its implementation is compiled into this host
+/// **and** the deployment ships a library the probe accepted.
 pub fn available(mode: u32) -> bool {
     report().entry(mode).is_some_and(ModeEntry::is_ok)
 }
@@ -362,6 +443,15 @@ fn probe_mode(mode: u32, dirs: &[PathBuf], keep: &mut Vec<Library>) -> ModeEntry
             }
             if entry.path.is_none() {
                 entry.path = Some(path.clone());
+            }
+            // The build half is answered before anything is loaded: a host
+            // without the implementation cannot serve any candidate file, so
+            // the honest answer is "the file is there and this host was built
+            // without the mode" — and loading it to learn a contract version
+            // nothing here could honour would only run foreign initialisers.
+            if !entry.compiled {
+                entry.resolution = RESOLUTION_NOT_COMPILED;
+                return entry;
             }
             // SAFETY: loading a shared library runs its initialisers, which is
             // inherently unsafe and is the whole point of this call. The library

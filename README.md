@@ -50,12 +50,12 @@
 | 指标 | 数值 |
 | --- | --- |
 | 工作区 crate | 19 |
-| 测试数（`mps-test`，镜像全部 crate） | 2290 |
+| 测试数（`mps-test`，镜像全部 crate） | 2292 |
 | `mps-formula` 子模块（学科 + 科学家）/ 公开函数 | 147 / 939 |
 | `mps-core` C 导出（`pub extern "C"`） | 1120 |
 | `mps-cosmos` C 导出（`cosmos_*`） | 131 |
 | `mps-formula` C 导出 | 163 |
-| JNI 入口（`MPSNative` 方法） | 857 |
+| JNI 入口（`MPSNative` 方法） | 856 |
 | 内置天体 / 卫星 | 10 / 30 |
 | 可选重力模型 / 轨道积分器 | 4 / 6 |
 
@@ -268,14 +268,34 @@ for (int i = 0; i < count; i++) {
 
 ### 2c. 装的是哪种访问模式？（可选的 bundle 库）
 
-宿主库在编译期不做任何取舍。一次部署 = `mps` 加上（可选的）一到两个**模式库**，放在宿主库旁边，宿主在运行期去问它 —— 和 GPU 那套完全同构：
+bundle 是两层，不是一句"编译期不做取舍"：
+
+1. **运行期协商与拒绝**（原本只有这一层）：一次部署 = `mps` 加上（可选的）一到两个**模式库**，放在宿主库旁边，宿主在运行期去问它 —— 和 GPU 那套同构；
+2. **构建期裁剪**：`mps-core` 的 `arena` feature（**默认开启**，所以现有构建一个字都不变）决定宿主库里**有没有** arena 实现。`--no-default-features` 编出来的宿主没有发布器、命令环、分段机制和槽写入器，只剩那 15 个 `world_*arena*` 符号按文档拒绝。
+
+这不是"感觉小了"，是量出来的（本仓库、Windows、release + strip + thin LTO）：`cargo build -p mps-jni --release` = **9,242,624 字节**，`cargo build -p mps-jni --release --no-default-features` = **9,191,936 字节**，差 **50,688 字节（约 0.55%）**；dev profile 是 17,486,848 → 17,419,776，差 67,072 字节。省掉的不是整个 `mps-arena`：那个 crate 是两份 arena 共用的**协议**，`mps-cosmos` 有自己的 arena，所以它仍然在库里；走掉的是 `mps-core` 这一份实现（`SharedPhysicsArena`：命令 drain、body/collider/joint 槽写入、力报表、积分参数、分段规划）。
 
 | 宿主旁边放了什么 | 宿主可以走哪条路 |
 | --- | --- |
 | 只有 `mps` | 经典 FFI 回读：每个值一次 JNI 调用。完备，处处可用 |
 | `mps` + `mps-arena` | **arena 模式**：每个 world 映射一块缓冲区，整帧从缓冲里读 |
+| `mps`（`--no-default-features`）+ `mps-arena` | **仍然只有经典 FFI 回读**：库在，宿主没编入 arena，于是明确拒绝并报 `ERR_UNSUPPORTED`，不会假装可用 |
 | `mps` + `mps-unsafe` | **Unsafe 模式**：同一块 arena，走 `sun.misc.Unsafe`（不需要 `java.lang.foreign`） |
 | `mps` + 两者 | 两种模式都可用；它们是叠加关系，不是二选一 |
+
+裁掉之后必须是**明确的拒绝**，不是假的成功。未编入 arena 的宿主库里：
+
+| 调用 | 返回 |
+| --- | --- |
+| `worldCreateSharedArena` | `false`，`lastErrorCode() = ERR_UNSUPPORTED`（5），两个 out 参数不动 |
+| `worldDestroySharedArena` / `worldResetSharedArenaEvents` | `void`，什么也不做，`lastErrorCode() = ERR_UNSUPPORTED` |
+| `worldGetSharedArenaAddress` / `...Size` / `...SegmentAddress` / `...SegmentSize` / `...SegmentLogicalStart` | `0` |
+| `worldGetSharedArenaDropped` / `...RejectedCommands` / `...SegmentCount` / `...SegmentBodyCapacity` / `...SegmentHandleCapacity` | `0` |
+| `worldGetSharedArenaSegmentBodyBase` / `...HandleBase` | `0`（不是 `u32::MAX`，那个值留给"这一段没有 body 槽"） |
+
+"地址为 0 + 段数为 0"依旧是宿主要处理的普通情况（还没建 arena 的宿主就是这样），所以**区分"没建 arena"和"根本没编入 arena"的是 `lastErrorCode()` 与 `worldCreateSharedArena` 的返回值**。想提前问也可以：FFM 探测库里的 `abi_supports_arena()` 直接回答这个构建事实（默认构建返回 1，裁剪构建返回 0）。
+
+同一件事把模式探测也改对了：**可用 = 编入了 且 库在场**。以前"库在场"就等于"模式可用"，于是"裁剪过的宿主 + 旁边放着 `mps_arena.dll`"会宣传一个它服务不了的模式。现在这种组合下 `modesEnabled()` 不会置那一位、`modeAvailable()` 返回 `false`；报告里每个模式多一个 `compiled` 字段，并给出与"没找到库"不同的 `RESOLUTION_NOT_COMPILED`（7）——"文件在，但这个宿主不是按它编的"。宿主甚至不去 dlopen 那个文件：它已经知道答案，没必要为此跑别人的初始化代码。
 
 ```java
 public static native int modesEnabled();          // 位掩码：1 << modeId，0 = 只有经典 FFI

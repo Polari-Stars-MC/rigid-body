@@ -6,6 +6,14 @@ edition.workspace = true
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+# The arena implementation is optional in `mps-core`, so this probe has to ask
+# for it explicitly instead of inheriting it: a deployment that builds the host
+# without the arena gets a probe that says so (`abi_supports_arena`) rather than
+# a probe whose `mps-core` silently re-enables the feature for the whole graph.
+[features]
+default = ["arena"]
+arena = ["mps-core/arena"]
+
 [dependencies]
-mps-core = { path = "../mps-core" }
+mps-core = { path = "../mps-core", default-features = false }
 mps-formula = { path = "../mps-formula" }

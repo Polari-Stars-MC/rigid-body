@@ -8,14 +8,25 @@ name = "mps"
 crate-type = ["cdylib", "rlib"]
 
 [features]
+# The shared-memory arena, forwarded to the two crates that carry its code.
+# On by default, so `cargo build -p mps-jni` produces exactly the library it
+# produced before the feature existed. `--no-default-features` produces a host
+# without the arena: the `world_*arena*` symbols stay (published ABI) and
+# refuse with `ERR_UNSUPPORTED`, and the mode probe reports the mode as not
+# compiled in, even when `mps-arena.dll` sits next to the library.
+default = ["arena"]
+arena = ["mps-core/arena", "mps-ffm/arena"]
 anvilkit-bridge = ["mps-core/anvilkit-bridge"]
 relative-force = ["mps-core/relative-force"]
 
 [dependencies]
 mps-formula = { path = "../mps-formula" }
 ljni = { workspace = true }
-mps-core = { path = "../mps-core" }
-mps-ffm = { path = "../mps-ffm" }
+# Both take their arena from the `arena` feature above, never from their own
+# defaults: otherwise the graph would re-enable the implementation behind a
+# stripped build's back (Cargo unifies features across one build).
+mps-core = { path = "../mps-core", default-features = false }
+mps-ffm = { path = "../mps-ffm", default-features = false }
 mps-cosmos = { path = "../mps-cosmos" }
 mps-bindgen-macro = { path = "../mps-bindgen-macro" }
 # The access-mode bundle contract: the descriptor the optional `mps-arena` /

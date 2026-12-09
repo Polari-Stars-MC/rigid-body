@@ -53,12 +53,12 @@ The numbers come from `cargo run -p xtask -- dump-metrics` (output: `crates/mps-
 | Metric | Value |
 | --- | --- |
 | Workspace crates | 19 |
-| Tests (`mps-test`, mirroring every crate) | 2290 |
+| Tests (`mps-test`, mirroring every crate) | 2292 |
 | `mps-formula` submodules (disciplines + scientists) / public functions | 147 / 939 |
 | `mps-core` C exports (`pub extern "C"`) | 1120 |
 | `mps-cosmos` C exports (`cosmos_*`) | 131 |
 | `mps-formula` C exports | 163 |
-| JNI entries (`MPSNative` methods) | 857 |
+| JNI entries (`MPSNative` methods) | 856 |
 | Built-in celestial bodies / moons | 10 / 30 |
 | Selectable gravity models / orbit integrators | 4 / 6 |
 
@@ -271,14 +271,34 @@ Every access unit stays wholly inside one segment: cut points land on region bou
 
 ### 2c. Which access mode is installed? (the optional bundle libraries)
 
-The host library decides nothing at build time. A deployment ships `mps` plus, optionally, one or two **mode libraries** next to it, and the host asks them at run time — the same shape the GPU stack uses:
+The bundle is two layers, not one sentence about "no build-time trade-off":
+
+1. **Run-time negotiation and refusal** (the layer that was always there): a deployment ships `mps` plus, optionally, one or two **mode libraries** next to it, and the host asks them at run time — the same shape the GPU stack uses;
+2. **Build-time removal**: `mps-core`'s `arena` feature (**on by default**, so every existing build is unchanged) decides whether the host library contains the arena implementation at all. A host built with `--no-default-features` carries no publisher, no command ring, no segment machinery and no slot writers; the fifteen `world_*arena*` symbols stay and refuse exactly as documented.
+
+This is measured, not asserted (this repository, Windows, release + `strip` + thin LTO): `cargo build -p mps-jni --release` = **9,242,624 bytes**, `cargo build -p mps-jni --release --no-default-features` = **9,191,936 bytes**, a difference of **50,688 bytes (about 0.55 %)**; the dev profile goes from 17,486,848 to 17,419,776, a difference of 67,072 bytes. What goes away is not the whole `mps-arena` crate: that one is the *protocol* two arenas share, and `mps-cosmos` has an arena of its own, so it stays in the library. What goes away is `mps-core`'s own copy of the implementation (`SharedPhysicsArena`: the command drain, the body/collider/joint slot writers, the force report, the integration parameters, the segment planner).
 
 | Shipped next to the host | What the host may do |
 | --- | --- |
 | `mps` alone | Classic FFI read-back: one JNI call per value. Complete, works everywhere |
 | `mps` + `mps-arena` | **Arena mode**: map one buffer per world and read whole frames out of it |
+| `mps` (`--no-default-features`) + `mps-arena` | **Still classic FFI read-back only**: the library is there but the host was not built with the arena, so it refuses with `ERR_UNSUPPORTED` instead of pretending |
 | `mps` + `mps-unsafe` | **Unsafe mode**: the same arena through `sun.misc.Unsafe` (no `java.lang.foreign`) |
 | `mps` + both | Both modes; they are additive, not alternatives |
+
+A stripped build must give a **clear refusal**, not a fake success. Inside a host library without the arena:
+
+| Call | Answer |
+| --- | --- |
+| `worldCreateSharedArena` | `false`, `lastErrorCode() = ERR_UNSUPPORTED` (5), both out-parameters untouched |
+| `worldDestroySharedArena` / `worldResetSharedArenaEvents` | `void`, does nothing, `lastErrorCode() = ERR_UNSUPPORTED` |
+| `worldGetSharedArenaAddress` / `...Size` / `...SegmentAddress` / `...SegmentSize` / `...SegmentLogicalStart` | `0` |
+| `worldGetSharedArenaDropped` / `...RejectedCommands` / `...SegmentCount` / `...SegmentBodyCapacity` / `...SegmentHandleCapacity` | `0` |
+| `worldGetSharedArenaSegmentBodyBase` / `...HandleBase` | `0` (not `u32::MAX`, which stays reserved for "this segment holds no body slot") |
+
+"Address 0 and segment count 0" is still the ordinary case a host has to handle (that is every host that has not created an arena yet), so **what tells "no arena" apart from "no arena compiled in" is `lastErrorCode()` and the return value of `worldCreateSharedArena`**. A host that wants to know earlier can ask the FFM probe library: `abi_supports_arena()` is this build fact (1 for a default build, 0 for a stripped one).
+
+The same change fixes the mode probe: **available = compiled in AND library present**. "The library is present" used to be the whole answer, so a stripped host with `mps_arena.dll` next to it advertised a mode it cannot serve. That combination now leaves the bit clear in `modesEnabled()`, `modeAvailable()` answers `false`, and the report carries a per-mode `compiled` flag plus a `RESOLUTION_NOT_COMPILED` (7) that is distinct from "no library found" — "the file is there, this host was not built with it". The probe does not even `dlopen` the file in that case: it already knows the answer, and running a foreign library's initialisers to change nothing is not free.
 
 ```java
 public static native int modesEnabled();          // bitmask: 1 << modeId, 0 = classic FFI only

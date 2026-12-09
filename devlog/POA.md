@@ -1341,3 +1341,78 @@ symbol, which removes the collision instead of hiding it.
 - [ ] d006 open: `metrics.rs` is stale for this whole bundle (`TEST_COUNT` 2273 -> 2290,
       `JNI_METHOD_COUNT` 854 -> 857); the coordinator regenerates it with `cargo run -p xtask --
       dump-metrics`.
+## Strippable shared-memory arena: build-time removal (2026-12-08)
+
+The bundle's first half was run time only: `mps` shipped the arena publisher
+unconditionally and negotiated at load whether a mode *library* was present. That
+answered "is the file next to me" and never "does this binary carry the code", so
+a deployment had no way to ship a host that does not carry it. This round makes
+the implementation optional in the build.
+
+- [x] e001 `mps-core`'s `arena` feature (added to `default`, so every existing
+      build is the same configuration it was) makes `mps-arena` optional and
+      gates `rapier::shared_arena`; the world's arena field, the command-drain
+      work buffers, the drain block and both flush call sites follow the same
+      gate.
+- [x] e002 the fifteen `world_*arena*` entries keep their exact symbols,
+      parameters and returns in both configurations. Feature off:
+      `Bool::FALSE` plus `ERR_UNSUPPORTED` for `world_create_shared_arena`, a
+      no-op that reports `ERR_UNSUPPORTED` for the two `void` entries, and `0`
+      for the integer and pointer accessors (`..._segment_body_base` and
+      `..._handle_base` answer `0`, not `u32::MAX`, which stays reserved for
+      "this segment holds no body slot"). No `world_*arena*` entry returns a
+      struct, so the "zeroed struct" case does not arise.
+- [x] e003 `rapier::world::arena_compiled()` is the one source of truth for the
+      build fact. `mps-ffm` publishes it as the additive probe
+      `abi_supports_arena()`, and `mps-jni`'s mode report asks `mps-core`
+      instead of repeating the `cfg`.
+- [x] e004 mode availability is *compiled in* AND *library present*: a per-mode
+      `compiled` flag on the report, `RESOLUTION_NOT_COMPILED` (7) for "the file
+      is there, this host was not built with it", and no `dlopen` in that case.
+      Both bundle modes follow the same flag because both are views of one
+      arena.
+- [x] e005 measured, not asserted: `cargo build -p mps-jni --release`
+      9,242,624 bytes against 9,191,936 with `--no-default-features`
+      (-50,688 bytes, about 0.55 %); the dev profile goes 17,486,848 -> 17,419,776
+      (-67,072 bytes). The `mps-arena` protocol crate stays linked because
+      `mps-cosmos` has an arena of its own, so the delta is `mps-core`'s own copy
+      of the implementation only.
+- [x] e006 `ci-core.yml` gains a `stripped` job: `clippy -D warnings` on
+      `mps-core --no-default-features`, the `mps-jni` host build without default
+      features, and an `nm -D` check that all fifteen entries plus
+      `abi_supports_arena` are still exported.
+- [ ] e007 open, deliberately: a loadable library still cannot *execute* the
+      arena publisher for a world that lives inside `mps-core`. The publisher
+      reads and writes `RigidBodySet`, `ColliderSet`, `ImpulseJointSet`,
+      `IntegrationParameters` and the force report - all private fields of
+      `PhysicsWorld` behind one opaque handle - so a `mps-arena.dll` that owned
+      the publisher would have to be handed every one of those fields, plus a way
+      to call back into the step, across a vtable. Handing the fields across is a
+      redesign of who owns the world, not a packaging change, and that is why
+      this round stops at "the code can be removed" instead of "the code can be
+      shipped separately".
+
+## One Java declaration list (2026-12-09)
+
+- [x] f001 the seven `MPSNative.java` files are complete smoke programs, not declaration copies:
+      each keeps its own `main` and its own subset of natives. Generating the whole file was never
+      the right move and was not attempted.
+- [x] f002 they had not drifted either: the pre-existing guard compared full signatures and passed
+      for all 185 declarations. The defect was structural (two parsers of the same macro surface and
+      no canonical list), so the round produced the structure rather than a repair.
+- [x] f003 `xtask gen-java-natives` parses `jni!` / `jni_e_c` / `jni_space!` into one canonical
+      declaration list (856 from 856 invocations, 19 multi-line, zero unparsed) and writes it to
+      `target/javagen/MPSNative.natives.java`; the mirror guard includes the same parser through
+      `#[path]` so there is one implementation and two consumers.
+- [x] f004 the guard asserts full-signature agreement per fixture (return type and ordered parameter
+      types, not names), no duplicate declaration inside a fixture, and an empty unparsed list. It
+      was proven alive by changing one parameter type and reading the failure, then restoring the
+      file hash.
+- [x] f005 the published `JNI_METHOD_COUNT` was one too high (857 against 856 real): both the xtask
+      counter and the guard counter excluded the `jni!(@` and `jni_e_c(@` helper arms but not the
+      `jni_space!(@` one, so the helper arm in macros.rs counted as a method. Both fixed, and the
+      guard now states that the two recounts must agree because they are compared through the
+      metrics.
+- [ ] f006 the `main` bodies are still hand-written and stay that way. A future reader should not
+      read "generated Java" as "the fixtures are generated": only the declarations are, and the
+      scenarios are programs that exercise them.

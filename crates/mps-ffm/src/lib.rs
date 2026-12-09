@@ -84,6 +84,26 @@ pub extern "C" fn abi_supports_formula_ffi() -> Bool {
     er::ffi_guard(Bool::FALSE, || Bool::TRUE)
 }
 
+/// Whether the shared-memory arena implementation is compiled into this library.
+///
+/// A build-time fact that the run-time bundle probe cannot see: a deployment can
+/// ship `mps-arena.dll` next to a host library that was built without the arena,
+/// and the file's presence then says nothing about whether the host can serve
+/// it. TRUE means the `world_*arena*` entries behave as documented; FALSE means
+/// they all refuse with `ERR_UNSUPPORTED` (and `world_create_shared_arena` is the
+/// entry that says so, with `last_error_*` carrying the reason).
+///
+/// Additive symbol: it only reports a fact, so it does not change `ABI_VERSION`.
+/// The answer comes from `mps-core` itself
+/// (`mps_core::rapier::world::arena_compiled`) instead of a second `cfg` test
+/// here, so the probe cannot disagree with the implementation it reports on.
+#[unsafe(no_mangle)]
+pub extern "C" fn abi_supports_arena() -> Bool {
+    er::ffi_guard(Bool::FALSE, || {
+        Bool::from(mps_core::rapier::world::arena_compiled())
+    })
+}
+
 /// Machine-readable description of the slot-pairing rule (for probes and logs):
 /// inside one JVM the thread-local error slots of the mps-jni and mps-ffm
 /// cdylibs are not shared, so an error must be read from the library that

@@ -251,7 +251,10 @@ pub(crate) struct FrameWorkBuffers {
     )>,
     /// Scratch buffer for legacy external force computation.
     pub(crate) pending_forces: smallvec::SmallVec<[crate::rapier::events::PendingForce; 128]>,
-    /// Scratch buffer for arena command → handle mapping.
+    /// Scratch buffer for arena command → handle mapping. Only a build with the
+    /// `arena` feature has a command ring to drain, so the field does not exist
+    /// without it.
+    #[cfg(feature = "arena")]
     pub(crate) arena_idx_map: Vec<Option<rapier3d::prelude::RigidBodyHandle>>,
     /// Reusable `(handle, force)` accumulator shared across ForceLaw::apply() calls.
     /// Cleared before each law runs; avoids per-law-per-frame SmallVec::new().
@@ -273,6 +276,7 @@ pub(crate) struct FrameWorkBuffers {
     pub(crate) coulomb_hook_last_collider_count: usize,
     /// P1.9: "current body count" of the arena-handle map: `bodies.len()` at the last
     /// `arena_idx_map` rebuild. The step entry point compares `bodies.len()` against it and skips the clear+rebuild when equal.
+    #[cfg(feature = "arena")]
     pub(crate) arena_idx_map_body_count: usize,
 }
 
@@ -282,12 +286,14 @@ impl Default for FrameWorkBuffers {
             body_log: Vec::with_capacity(256),
             friction_work: Vec::with_capacity(512),
             pending_forces: smallvec::SmallVec::new(),
+            #[cfg(feature = "arena")]
             arena_idx_map: Vec::with_capacity(256),
             scratch_force_pairs: smallvec::SmallVec::new(),
             scratch_force_pairs_alt: smallvec::SmallVec::new(),
             scratch_body_data: smallvec::SmallVec::new(),
             coulomb_hook_dirty: true,
             coulomb_hook_last_collider_count: 0,
+            #[cfg(feature = "arena")]
             arena_idx_map_body_count: 0,
         }
     }
@@ -499,6 +505,10 @@ pub struct PhysicsWorld {
     /// other's diagnostic value; it now rides out of the force laws on the
     /// `ForceFacade` and is stored here once per `world_step`.
     pub(crate) divergence_count: std::sync::atomic::AtomicU64,
+    /// This world's shared-memory arena, once `world_create_shared_arena` made
+    /// one. Absent from a build without the `arena` feature: there is no
+    /// implementation to hold, and every entry that would read it refuses.
+    #[cfg(feature = "arena")]
     pub(crate) shared_arena: Option<Box<crate::rapier::shared_arena::SharedPhysicsArena>>,
     /// Per-collider voxel source grid for in-place voxel edits. Keyed by the
     /// `ColliderHandleRaw` returned at insert time; populated only for
@@ -606,6 +616,7 @@ impl PhysicsWorld {
             live_multibody_joints: std::collections::HashSet::new(),
             minecraft_tables: std::sync::Mutex::new(None),
             divergence_count: std::sync::atomic::AtomicU64::new(0),
+            #[cfg(feature = "arena")]
             shared_arena: None,
             voxel_grids: std::collections::HashMap::new(),
             buffers: FrameWorkBuffers::default(),
@@ -753,6 +764,9 @@ pub extern "C" fn world_step(world: *mut WorldHandle, delta_seconds: f64) {
 
         // --- Arena: drain Java commands before applying forces ---
         // Java writes forces/set-poses/impulses via shared memory, Rust reads them here.
+        // Without the `arena` feature no arena can exist (creation refuses), so
+        // the drain and the buffers that feed it are compiled out entirely.
+        #[cfg(feature = "arena")]
         if let Some(ref arena) = world.inner.shared_arena
             && arena.pending_command_count() != 0
         {
@@ -1173,6 +1187,7 @@ pub extern "C" fn world_step(world: *mut WorldHandle, delta_seconds: f64) {
                 move || mirror.publish(bodies),
             ));
         }
+        #[cfg(feature = "arena")]
         if let Some(arena) = world.inner.shared_arena.as_deref() {
             let bodies = &world.inner.bodies;
             let colliders = &world.inner.colliders;
@@ -1202,6 +1217,7 @@ pub extern "C" fn world_step(world: *mut WorldHandle, delta_seconds: f64) {
         *world.inner.body_spatial_index.get_mut() = spatial;
 
         // 5. Flush shared arena body/collider state → Java zero-JNI read
+        #[cfg(feature = "arena")]
         if let Some(ref arena) = world.inner.shared_arena {
             arena.flush_integration_params(
                 world.inner.integration_parameters.dt,
@@ -2563,7 +2579,42 @@ pub extern "C" fn world_get_clear_user_torque_after_step(world: *const WorldHand
 
 // ---------------------------------------------------------------------------
 // Shared Arena FFI — zero-JNI physics data access
+//
+// The entries below are published C ABI, so every one of them exists with its
+// exact symbol, parameter list and return type in **both** build
+// configurations. What changes is the answer:
+//
+// - with the `arena` feature (the default) they behave as documented, and
+// - without it the implementation is not in the library at all, so they refuse
+//   instead of pretending to succeed: `Bool::FALSE` plus `ERR_UNSUPPORTED` for
+//   the boolean entries, `0` for the integer and pointer accessors, and a
+//   no-op that reports `ERR_UNSUPPORTED` for the two `void` entries. No entry
+//   returns a struct, so the "zeroed struct" case does not arise here.
+//
+// `world_get_shared_arena_address` returning `0` and
+// `world_get_shared_arena_segment_count` returning `0` are the "this host has
+// no arena" answers a host must already handle: they are exactly what a
+// feature-on build returns before `world_create_shared_arena` is called. A
+// host that asks `world_create_shared_arena` learns the difference, because
+// the refusal sets `ERR_UNSUPPORTED` and `last_error_*` says so.
 // ---------------------------------------------------------------------------
+
+/// The message the arena entries report when the implementation is not part of
+/// this library. Only a stripped build can produce it, so it is compiled only
+/// there.
+#[cfg(not(feature = "arena"))]
+const ARENA_NOT_BUILT_IN: &str = "the shared-memory arena is not compiled into this library (built without the `arena` feature); use the classic FFI read-back";
+
+/// Whether this build carries the shared-memory arena implementation.
+///
+/// The single source of truth for "is the arena compiled in", so a probe
+/// (`mps-ffm`'s `abi_supports_arena`, the access-mode report in `mps-jni`) asks
+/// this instead of repeating the `cfg` test in another crate. `false` means
+/// every `world_*arena*` entry answers as its "not built in" case documents:
+/// creation refuses with `ERR_UNSUPPORTED`, and the accessors answer `0`.
+pub fn arena_compiled() -> bool {
+    cfg!(feature = "arena")
+}
 
 /// Create a shared-memory physics arena.
 ///
@@ -2585,6 +2636,10 @@ pub extern "C" fn world_get_clear_user_torque_after_step(world: *const WorldHand
 /// `out_address` — receives the arena base address
 /// `out_size` — receives the total arena size in bytes (for Java MemorySegment mapping)
 ///
+/// Without the `arena` feature this returns `Bool::FALSE`, sets
+/// `ERR_UNSUPPORTED` and leaves both out-parameters untouched: the library has
+/// no arena implementation, so there is no address and no size to report.
+///
 /// # Safety
 /// `world` must be a valid pointer returned by `world_create`; `out_address`
 /// and `out_size` may be null, otherwise each must point to a writable u64.
@@ -2599,44 +2654,64 @@ pub extern "C" fn world_create_shared_arena(
     out_size: *mut u64,
 ) -> Bool {
     ffi_guard(Bool::FALSE, || {
-        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
-            set_error(ERR_NULL_POINTER, "world is null");
-            return Bool::FALSE;
-        };
-        if world.inner.shared_arena.is_some() {
-            set_error(
-                ERR_INVALID_ARGUMENT,
-                "shared arena already exists; destroy it before recreating",
+        // Not built in: no arena can ever exist in this library, so the refusal
+        // is the whole answer — including leaving the two out-parameters
+        // untouched, because there is no address and no size to report.
+        #[cfg(not(feature = "arena"))]
+        {
+            let _ = (
+                world,
+                max_bodies,
+                max_colliders,
+                max_events,
+                max_commands,
+                out_address,
+                out_size,
             );
+            set_error(ERR_UNSUPPORTED, ARENA_NOT_BUILT_IN);
             return Bool::FALSE;
         }
-        if max_bodies == 0 || max_colliders == 0 || max_events == 0 || max_commands == 0 {
-            set_error(ERR_INVALID_ARGUMENT, "arena capacities must be >0");
-            return Bool::FALSE;
-        }
+        #[cfg(feature = "arena")]
+        {
+            let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
+                set_error(ERR_NULL_POINTER, "world is null");
+                return Bool::FALSE;
+            };
+            if world.inner.shared_arena.is_some() {
+                set_error(
+                    ERR_INVALID_ARGUMENT,
+                    "shared arena already exists; destroy it before recreating",
+                );
+                return Bool::FALSE;
+            }
+            if max_bodies == 0 || max_colliders == 0 || max_events == 0 || max_commands == 0 {
+                set_error(ERR_INVALID_ARGUMENT, "arena capacities must be >0");
+                return Bool::FALSE;
+            }
 
-        let Some(arena) = crate::rapier::shared_arena::SharedPhysicsArena::new(
-            max_bodies,
-            max_colliders,
-            max_events,
-            max_commands,
-        ) else {
-            set_error(ERR_CAPACITY, "arena capacities exceed limits");
-            return Bool::FALSE;
-        };
-        let addr = arena.address();
-        let sz = arena.size() as u64;
+            let Some(arena) = crate::rapier::shared_arena::SharedPhysicsArena::new(
+                max_bodies,
+                max_colliders,
+                max_events,
+                max_commands,
+            ) else {
+                set_error(ERR_CAPACITY, "arena capacities exceed limits");
+                return Bool::FALSE;
+            };
+            let addr = arena.address();
+            let sz = arena.size() as u64;
 
-        world.inner.shared_arena = Some(Box::new(arena));
+            world.inner.shared_arena = Some(Box::new(arena));
 
-        if let Some(p) = unsafe { out_address.as_mut() } {
-            *p = addr;
+            if let Some(p) = unsafe { out_address.as_mut() } {
+                *p = addr;
+            }
+            if let Some(p) = unsafe { out_size.as_mut() } {
+                *p = sz;
+            }
+            clear_error();
+            Bool::TRUE
         }
-        if let Some(p) = unsafe { out_size.as_mut() } {
-            *p = sz;
-        }
-        clear_error();
-        Bool::TRUE
     })
 }
 
@@ -2645,26 +2720,50 @@ pub extern "C" fn world_create_shared_arena(
 /// # Safety
 /// `world` must be a valid pointer returned by `world_create` (or null).  Any
 /// Java `MemorySegment` mapping the arena must be released before this call.
+///
+/// Without the `arena` feature there is nothing to destroy and the entry is a
+/// no-op that reports `ERR_UNSUPPORTED` — a `void` entry cannot answer
+/// otherwise, and the error slot is what keeps the refusal visible.
 #[unsafe(no_mangle)]
 pub extern "C" fn world_destroy_shared_arena(world: *mut WorldHandle) {
     ffi_guard((), || {
-        if let Some((_world_lock, world)) = unsafe { world_mut(world) } {
-            world.inner.shared_arena = None;
+        #[cfg(not(feature = "arena"))]
+        {
+            let _ = world;
+            set_error(ERR_UNSUPPORTED, ARENA_NOT_BUILT_IN);
+        }
+        #[cfg(feature = "arena")]
+        {
+            if let Some((_world_lock, world)) = unsafe { world_mut(world) } {
+                world.inner.shared_arena = None;
+            }
         }
     })
 }
 
 /// Get the arena address (returns 0 if no arena).
 ///
+/// Returns `0` without the `arena` feature too: "no arena here" is already a
+/// documented answer of this entry, and the reason is available from
+/// [`arena_compiled`] and from `world_create_shared_arena`'s refusal.
+///
 /// # Safety
 /// `world` must be a valid world pointer (or null).
 #[unsafe(no_mangle)]
 pub extern "C" fn world_get_shared_arena_address(world: *const WorldHandle) -> u64 {
     ffi_guard(0, || {
-        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
+        #[cfg(not(feature = "arena"))]
+        {
+            let _ = world;
             return 0;
-        };
-        world.inner.shared_arena.as_ref().map_or(0, |a| a.address())
+        }
+        #[cfg(feature = "arena")]
+        {
+            let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
+                return 0;
+            };
+            world.inner.shared_arena.as_ref().map_or(0, |a| a.address())
+        }
     })
 }
 
@@ -2676,19 +2775,29 @@ pub extern "C" fn world_get_shared_arena_address(world: *const WorldHandle) -> u
 /// is monotonic for the lifetime of the arena and resets when the arena is
 /// recreated.
 ///
+/// `0` without the `arena` feature: no ring exists to drop anything.
+///
 /// # Safety
 /// world must be a valid world pointer (or null); null yields 0.
 #[unsafe(no_mangle)]
 pub extern "C" fn world_get_shared_arena_dropped(world: *const WorldHandle) -> u32 {
     ffi_guard(0, || {
-        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
+        #[cfg(not(feature = "arena"))]
+        {
+            let _ = world;
             return 0;
-        };
-        world
-            .inner
-            .shared_arena
-            .as_ref()
-            .map_or(0, |arena| arena.dropped_events())
+        }
+        #[cfg(feature = "arena")]
+        {
+            let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
+                return 0;
+            };
+            world
+                .inner
+                .shared_arena
+                .as_ref()
+                .map_or(0, |arena| arena.dropped_events())
+        }
     })
 }
 
@@ -2702,37 +2811,59 @@ pub extern "C" fn world_get_shared_arena_dropped(world: *const WorldHandle) -> u
 /// is also what `last_error_*` reports; this counter covers the rest and is not
 /// cleared by a later successful step.
 ///
+/// `0` without the `arena` feature: no command ring exists, so nothing can be
+/// rejected.
+///
 /// # Safety
 /// world must be a valid world pointer (or null); null yields 0.
 #[unsafe(no_mangle)]
 pub extern "C" fn world_get_shared_arena_rejected_commands(world: *const WorldHandle) -> u32 {
     ffi_guard(0, || {
-        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
+        #[cfg(not(feature = "arena"))]
+        {
+            let _ = world;
             return 0;
-        };
-        world
-            .inner
-            .shared_arena
-            .as_ref()
-            .map_or(0, |arena| arena.rejected_commands())
+        }
+        #[cfg(feature = "arena")]
+        {
+            let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
+                return 0;
+            };
+            world
+                .inner
+                .shared_arena
+                .as_ref()
+                .map_or(0, |arena| arena.rejected_commands())
+        }
     })
 }
 
 /// Get the arena size (returns 0 if no arena).
+///
+/// Returns `0` without the `arena` feature as well (see
+/// [`world_get_shared_arena_address`]).
 ///
 /// # Safety
 /// `world` must be a valid world pointer (or null).
 #[unsafe(no_mangle)]
 pub extern "C" fn world_get_shared_arena_size(world: *const WorldHandle) -> u64 {
     ffi_guard(0, || {
-        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
+        #[cfg(not(feature = "arena"))]
+        {
+            let _ = world;
             return 0;
-        };
-        world
-            .inner
-            .shared_arena
-            .as_ref()
-            .map_or(0, |a| a.size() as u64)
+        }
+        #[cfg(feature = "arena")]
+        {
+            let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
+                return 0;
+            };
+            world
+                .inner
+                .shared_arena
+                .as_ref()
+                .map_or(0, |a| a.size() as u64)
+        }
     })
 }
 
@@ -2746,24 +2877,38 @@ pub extern "C" fn world_get_shared_arena_size(world: *const WorldHandle) -> u64 
 /// `MPS_CORE_ARENA_FLAG_SEGMENTED` and the host maps segment `0..count` through
 /// the `world_get_shared_arena_segment_*` accessors.
 ///
+/// `0` without the `arena` feature: no arena, so no segments. A host that
+/// loops `0..count` therefore does nothing instead of mapping garbage.
+///
 /// # Safety
 /// `world` must be a valid world pointer (or null); null yields 0.
 #[unsafe(no_mangle)]
 pub extern "C" fn world_get_shared_arena_segment_count(world: *const WorldHandle) -> u32 {
     ffi_guard(0, || {
-        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
+        #[cfg(not(feature = "arena"))]
+        {
+            let _ = world;
             return 0;
-        };
-        world
-            .inner
-            .shared_arena
-            .as_ref()
-            .map_or(0, |a| a.segment_count())
+        }
+        #[cfg(feature = "arena")]
+        {
+            let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
+                return 0;
+            };
+            world
+                .inner
+                .shared_arena
+                .as_ref()
+                .map_or(0, |a| a.segment_count())
+        }
     })
 }
 
 /// Address of arena segment `index` (0 when there is no arena, or the index is
 /// out of range).
+///
+/// `0` without the `arena` feature, for the same reason: there is no segment
+/// to address.
 ///
 /// # Safety
 /// `world` must be a valid world pointer (or null); null yields 0.
@@ -2773,20 +2918,30 @@ pub extern "C" fn world_get_shared_arena_segment_address(
     index: u32,
 ) -> u64 {
     ffi_guard(0, || {
-        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
+        #[cfg(not(feature = "arena"))]
+        {
+            let _ = (world, index);
             return 0;
-        };
-        world
-            .inner
-            .shared_arena
-            .as_ref()
-            .map_or(0, |a| a.segment_address(index))
+        }
+        #[cfg(feature = "arena")]
+        {
+            let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
+                return 0;
+            };
+            world
+                .inner
+                .shared_arena
+                .as_ref()
+                .map_or(0, |a| a.segment_address(index))
+        }
     })
 }
 
 /// Size in bytes of arena segment `index` (0 when there is no arena, or the
 /// index is out of range). Never exceeds
 /// `MPS_CORE_ARENA_SEGMENT_BYTES`, so it always fits a `ByteBuffer.capacity()`.
+///
+/// `0` without the `arena` feature.
 ///
 /// # Safety
 /// `world` must be a valid world pointer (or null); null yields 0.
@@ -2796,14 +2951,22 @@ pub extern "C" fn world_get_shared_arena_segment_size(
     index: u32,
 ) -> u64 {
     ffi_guard(0, || {
-        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
+        #[cfg(not(feature = "arena"))]
+        {
+            let _ = (world, index);
             return 0;
-        };
-        world
-            .inner
-            .shared_arena
-            .as_ref()
-            .map_or(0, |a| a.segment_size(index))
+        }
+        #[cfg(feature = "arena")]
+        {
+            let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
+                return 0;
+            };
+            world
+                .inner
+                .shared_arena
+                .as_ref()
+                .map_or(0, |a| a.segment_size(index))
+        }
     })
 }
 
@@ -2814,6 +2977,8 @@ pub extern "C" fn world_get_shared_arena_segment_size(
 /// hard-coding the layout: the offsets and strides in the header stay
 /// authoritative.
 ///
+/// `0` without the `arena` feature.
+///
 /// # Safety
 /// `world` must be a valid world pointer (or null); null yields 0.
 #[unsafe(no_mangle)]
@@ -2822,19 +2987,32 @@ pub extern "C" fn world_get_shared_arena_segment_logical_start(
     index: u32,
 ) -> u64 {
     ffi_guard(0, || {
-        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
+        #[cfg(not(feature = "arena"))]
+        {
+            let _ = (world, index);
             return 0;
-        };
-        world
-            .inner
-            .shared_arena
-            .as_ref()
-            .map_or(0, |a| a.segment_logical_start(index))
+        }
+        #[cfg(feature = "arena")]
+        {
+            let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
+                return 0;
+            };
+            world
+                .inner
+                .shared_arena
+                .as_ref()
+                .map_or(0, |a| a.segment_logical_start(index))
+        }
     })
 }
 
 /// First body slot (arena index) held by segment `index`, or `u32::MAX` when
 /// the segment holds no body slot.
+///
+/// `0` without the `arena` feature — not `u32::MAX`, which this entry reserves
+/// for "segment holds no body slot": a stripped build reports `0` here and
+/// `0` from `world_get_shared_arena_segment_count`, so a host that only asks
+/// after seeing a non-zero count never reads this answer.
 ///
 /// # Safety
 /// `world` must be a valid world pointer (or null); null yields `u32::MAX`.
@@ -2844,14 +3022,22 @@ pub extern "C" fn world_get_shared_arena_segment_body_base(
     index: u32,
 ) -> u32 {
     ffi_guard(u32::MAX, || {
-        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
-            return u32::MAX;
-        };
-        world
-            .inner
-            .shared_arena
-            .as_ref()
-            .map_or(u32::MAX, |a| a.segment_body_base(index))
+        #[cfg(not(feature = "arena"))]
+        {
+            let _ = (world, index);
+            return 0;
+        }
+        #[cfg(feature = "arena")]
+        {
+            let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
+                return u32::MAX;
+            };
+            world
+                .inner
+                .shared_arena
+                .as_ref()
+                .map_or(u32::MAX, |a| a.segment_body_base(index))
+        }
     })
 }
 
@@ -2861,6 +3047,8 @@ pub extern "C" fn world_get_shared_arena_segment_body_base(
 /// the whole arena reads body `i` from the segment whose
 /// `[body_base, body_base + body_capacity)` range contains `i`.
 ///
+/// `0` without the `arena` feature: the library publishes no body slots.
+///
 /// # Safety
 /// `world` must be a valid world pointer (or null); null yields 0.
 #[unsafe(no_mangle)]
@@ -2869,19 +3057,30 @@ pub extern "C" fn world_get_shared_arena_segment_body_capacity(
     index: u32,
 ) -> u32 {
     ffi_guard(0, || {
-        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
+        #[cfg(not(feature = "arena"))]
+        {
+            let _ = (world, index);
             return 0;
-        };
-        world
-            .inner
-            .shared_arena
-            .as_ref()
-            .map_or(0, |a| a.segment_body_capacity(index))
+        }
+        #[cfg(feature = "arena")]
+        {
+            let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
+                return 0;
+            };
+            world
+                .inner
+                .shared_arena
+                .as_ref()
+                .map_or(0, |a| a.segment_body_capacity(index))
+        }
     })
 }
 
 /// First body whose handle-map entry segment `index` holds (`u32::MAX` when it
 /// holds none, or when the handle map is disabled).
+///
+/// `0` without the `arena` feature, like
+/// [`world_get_shared_arena_segment_body_base`].
 ///
 /// # Safety
 /// `world` must be a valid world pointer (or null); null yields `u32::MAX`.
@@ -2891,18 +3090,28 @@ pub extern "C" fn world_get_shared_arena_segment_handle_base(
     index: u32,
 ) -> u32 {
     ffi_guard(u32::MAX, || {
-        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
-            return u32::MAX;
-        };
-        world
-            .inner
-            .shared_arena
-            .as_ref()
-            .map_or(u32::MAX, |a| a.segment_handle_base(index))
+        #[cfg(not(feature = "arena"))]
+        {
+            let _ = (world, index);
+            return 0;
+        }
+        #[cfg(feature = "arena")]
+        {
+            let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
+                return u32::MAX;
+            };
+            world
+                .inner
+                .shared_arena
+                .as_ref()
+                .map_or(u32::MAX, |a| a.segment_handle_base(index))
+        }
     })
 }
 
 /// Number of handle-map entries segment `index` holds (0 when none).
+///
+/// `0` without the `arena` feature.
 ///
 /// # Safety
 /// `world` must be a valid world pointer (or null); null yields 0.
@@ -2912,14 +3121,22 @@ pub extern "C" fn world_get_shared_arena_segment_handle_capacity(
     index: u32,
 ) -> u32 {
     ffi_guard(0, || {
-        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
+        #[cfg(not(feature = "arena"))]
+        {
+            let _ = (world, index);
             return 0;
-        };
-        world
-            .inner
-            .shared_arena
-            .as_ref()
-            .map_or(0, |a| a.segment_handle_capacity(index))
+        }
+        #[cfg(feature = "arena")]
+        {
+            let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
+                return 0;
+            };
+            world
+                .inner
+                .shared_arena
+                .as_ref()
+                .map_or(0, |a| a.segment_handle_capacity(index))
+        }
     })
 }
 
@@ -2928,14 +3145,25 @@ pub extern "C" fn world_get_shared_arena_segment_handle_capacity(
 /// # Safety
 /// `world` must be a valid pointer returned by `world_create` (or null) and not
 /// yet destroyed.
+///
+/// Without the `arena` feature this is a no-op that reports `ERR_UNSUPPORTED`:
+/// there is no event ring to reset.
 #[unsafe(no_mangle)]
 pub extern "C" fn world_reset_shared_arena_events(world: *mut WorldHandle) {
     ffi_guard((), || {
-        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
-            return;
-        };
-        if let Some(ref arena) = world.inner.shared_arena {
-            arena.reset_event_ring();
+        #[cfg(not(feature = "arena"))]
+        {
+            let _ = world;
+            set_error(ERR_UNSUPPORTED, ARENA_NOT_BUILT_IN);
+        }
+        #[cfg(feature = "arena")]
+        {
+            let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
+                return;
+            };
+            if let Some(ref arena) = world.inner.shared_arena {
+                arena.reset_event_ring();
+            }
         }
     })
 }

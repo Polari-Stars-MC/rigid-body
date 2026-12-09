@@ -15,7 +15,12 @@ mps-formula = { path = "../mps-formula" }
 # The shared-arena protocol (header wire format, command ring, segmented
 # layout). Rapier-typed payload code stays here; `rapier::shared_arena` is the
 # adapter that re-exports this crate's items and keeps the C entries.
-mps-arena = { path = "../mps-arena" }
+# Optional behind the `arena` feature (on in `default`, so every existing build
+# is unchanged): a deployment that ships a host without the shared-memory arena
+# turns it off and the library carries neither the publisher, nor the command
+# ring, nor the segment machinery, nor the slot writers. The `world_*arena*` C
+# entries stay in the symbol set and answer `ERR_UNSUPPORTED` instead.
+mps-arena = { path = "../mps-arena", optional = true }
 rapier3d = { workspace = true }
 # `arc_lock`: the live-world registry hands out owned lock guards, so a world's
 # lock outlives a concurrent `world_destroy` (see `rapier/ffi/types.rs`).
@@ -34,7 +39,16 @@ libloading = { workspace = true }
 mps-gpu-abi = { path = "../mps-gpu-abi" }
 
 [features]
-default = []
+# `arena` is on by default: a build that does not name it gets exactly what it
+# got before the feature existed. It pulls in `mps-arena` (the protocol: header
+# wire format, command ring, segmented layout) and compiles
+# `rapier::shared_arena` (the rapier-typed payload plus `SharedPhysicsArena`).
+#
+# With it off, the `world_*arena*` entries keep their published symbols and
+# signatures and refuse with `ERR_UNSUPPORTED` — see `rapier::world`'s
+# `arena_compiled` and the doc comment on each entry.
+default = ["arena"]
+arena = ["dep:mps-arena"]
 anvilkit-bridge = ["dep:anvilkit", "dep:bevy_ecs", "dep:dashmap"]
 relative-force = ["dep:dashmap"]
 profiler = ["rapier3d/profiler"]

@@ -15986,6 +15986,10 @@ struct Bool world_get_clear_user_torque_after_step(const struct WorldHandle *wor
  * `out_address` — receives the arena base address
  * `out_size` — receives the total arena size in bytes (for Java MemorySegment mapping)
  *
+ * Without the `arena` feature this returns `Bool::FALSE`, sets
+ * `ERR_UNSUPPORTED` and leaves both out-parameters untouched: the library has
+ * no arena implementation, so there is no address and no size to report.
+ *
  * # Safety
  * `world` must be a valid pointer returned by `world_create`; `out_address`
  * and `out_size` may be null, otherwise each must point to a writable u64.
@@ -16004,11 +16008,19 @@ struct Bool world_create_shared_arena(struct WorldHandle *world,
  * # Safety
  * `world` must be a valid pointer returned by `world_create` (or null).  Any
  * Java `MemorySegment` mapping the arena must be released before this call.
+ *
+ * Without the `arena` feature there is nothing to destroy and the entry is a
+ * no-op that reports `ERR_UNSUPPORTED` — a `void` entry cannot answer
+ * otherwise, and the error slot is what keeps the refusal visible.
  */
 void world_destroy_shared_arena(struct WorldHandle *world);
 
 /**
  * Get the arena address (returns 0 if no arena).
+ *
+ * Returns `0` without the `arena` feature too: "no arena here" is already a
+ * documented answer of this entry, and the reason is available from
+ * [`arena_compiled`] and from `world_create_shared_arena`'s refusal.
  *
  * # Safety
  * `world` must be a valid world pointer (or null).
@@ -16023,6 +16035,8 @@ uint64_t world_get_shared_arena_address(const struct WorldHandle *world);
  * still succeeds, and the host decides whether to grow the ring. The counter
  * is monotonic for the lifetime of the arena and resets when the arena is
  * recreated.
+ *
+ * `0` without the `arena` feature: no ring exists to drop anything.
  *
  * # Safety
  * world must be a valid world pointer (or null); null yields 0.
@@ -16040,6 +16054,9 @@ uint32_t world_get_shared_arena_dropped(const struct WorldHandle *world);
  * is also what `last_error_*` reports; this counter covers the rest and is not
  * cleared by a later successful step.
  *
+ * `0` without the `arena` feature: no command ring exists, so nothing can be
+ * rejected.
+ *
  * # Safety
  * world must be a valid world pointer (or null); null yields 0.
  */
@@ -16047,6 +16064,9 @@ uint32_t world_get_shared_arena_rejected_commands(const struct WorldHandle *worl
 
 /**
  * Get the arena size (returns 0 if no arena).
+ *
+ * Returns `0` without the `arena` feature as well (see
+ * [`world_get_shared_arena_address`]).
  *
  * # Safety
  * `world` must be a valid world pointer (or null).
@@ -16064,6 +16084,9 @@ uint64_t world_get_shared_arena_size(const struct WorldHandle *world);
  * `MPS_CORE_ARENA_FLAG_SEGMENTED` and the host maps segment `0..count` through
  * the `world_get_shared_arena_segment_*` accessors.
  *
+ * `0` without the `arena` feature: no arena, so no segments. A host that
+ * loops `0..count` therefore does nothing instead of mapping garbage.
+ *
  * # Safety
  * `world` must be a valid world pointer (or null); null yields 0.
  */
@@ -16072,6 +16095,9 @@ uint32_t world_get_shared_arena_segment_count(const struct WorldHandle *world);
 /**
  * Address of arena segment `index` (0 when there is no arena, or the index is
  * out of range).
+ *
+ * `0` without the `arena` feature, for the same reason: there is no segment
+ * to address.
  *
  * # Safety
  * `world` must be a valid world pointer (or null); null yields 0.
@@ -16082,6 +16108,8 @@ uint64_t world_get_shared_arena_segment_address(const struct WorldHandle *world,
  * Size in bytes of arena segment `index` (0 when there is no arena, or the
  * index is out of range). Never exceeds
  * `MPS_CORE_ARENA_SEGMENT_BYTES`, so it always fits a `ByteBuffer.capacity()`.
+ *
+ * `0` without the `arena` feature.
  *
  * # Safety
  * `world` must be a valid world pointer (or null); null yields 0.
@@ -16096,6 +16124,8 @@ uint64_t world_get_shared_arena_segment_size(const struct WorldHandle *world, ui
  * hard-coding the layout: the offsets and strides in the header stay
  * authoritative.
  *
+ * `0` without the `arena` feature.
+ *
  * # Safety
  * `world` must be a valid world pointer (or null); null yields 0.
  */
@@ -16105,6 +16135,11 @@ uint64_t world_get_shared_arena_segment_logical_start(const struct WorldHandle *
 /**
  * First body slot (arena index) held by segment `index`, or `u32::MAX` when
  * the segment holds no body slot.
+ *
+ * `0` without the `arena` feature — not `u32::MAX`, which this entry reserves
+ * for "segment holds no body slot": a stripped build reports `0` here and
+ * `0` from `world_get_shared_arena_segment_count`, so a host that only asks
+ * after seeing a non-zero count never reads this answer.
  *
  * # Safety
  * `world` must be a valid world pointer (or null); null yields `u32::MAX`.
@@ -16118,6 +16153,8 @@ uint32_t world_get_shared_arena_segment_body_base(const struct WorldHandle *worl
  * the whole arena reads body `i` from the segment whose
  * `[body_base, body_base + body_capacity)` range contains `i`.
  *
+ * `0` without the `arena` feature: the library publishes no body slots.
+ *
  * # Safety
  * `world` must be a valid world pointer (or null); null yields 0.
  */
@@ -16128,6 +16165,9 @@ uint32_t world_get_shared_arena_segment_body_capacity(const struct WorldHandle *
  * First body whose handle-map entry segment `index` holds (`u32::MAX` when it
  * holds none, or when the handle map is disabled).
  *
+ * `0` without the `arena` feature, like
+ * [`world_get_shared_arena_segment_body_base`].
+ *
  * # Safety
  * `world` must be a valid world pointer (or null); null yields `u32::MAX`.
  */
@@ -16136,6 +16176,8 @@ uint32_t world_get_shared_arena_segment_handle_base(const struct WorldHandle *wo
 
 /**
  * Number of handle-map entries segment `index` holds (0 when none).
+ *
+ * `0` without the `arena` feature.
  *
  * # Safety
  * `world` must be a valid world pointer (or null); null yields 0.
@@ -16149,6 +16191,9 @@ uint32_t world_get_shared_arena_segment_handle_capacity(const struct WorldHandle
  * # Safety
  * `world` must be a valid pointer returned by `world_create` (or null) and not
  * yet destroyed.
+ *
+ * Without the `arena` feature this is a no-op that reports `ERR_UNSUPPORTED`:
+ * there is no event ring to reset.
  */
 void world_reset_shared_arena_events(struct WorldHandle *world);
 

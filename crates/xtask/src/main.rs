@@ -8,9 +8,12 @@
 //!   `dump-metrics`  →  regenerates `crates/mps-web/src/metrics.rs`
 //!   `gen-java`       →  scans `#[java_struct]`/`#[java_enum]` annotations and
 //!                        generates Java value classes under the configured output dir.
+//!   `gen-java-natives` →  derives the canonical Java `native` declaration list
+//!                        from the `jni!` / `jni_e_c` / `jni_space!` invocations.
 //!   `web-audit`      →  i18n parity, in-page anchors and stat-num hygiene for `mps-web`.
 
 mod gen_java;
+mod gen_java_natives;
 mod verify;
 mod web_audit;
 
@@ -25,11 +28,12 @@ fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
     let Some(sub) = args.next() else {
         eprintln!(
-            "xtask: missing subcommand. Expected one of: verify, dump-metrics, gen-java, web-audit\n\
+            "xtask: missing subcommand. Expected one of: verify, dump-metrics, gen-java, gen-java-natives, web-audit\n\
              Usage: cargo run -p xtask -- verify [--list | --keep-going | --verbose | --skip <step>]\n\
              Usage: cargo run -p xtask -- web-audit\n\
              Usage: cargo run -p xtask -- dump-metrics\n\
-             Usage: cargo run -p xtask -- gen-java [output_dir]"
+             Usage: cargo run -p xtask -- gen-java [output_dir]\n\
+             Usage: cargo run -p xtask -- gen-java-natives [output_dir]"
         );
         return ExitCode::from(2);
     };
@@ -71,9 +75,22 @@ fn main() -> ExitCode {
                 }
             }
         }
+        "gen-java-natives" => {
+            let output_dir = args.next();
+            match gen_java_natives::run(&workspace_root, output_dir.as_deref()) {
+                Ok(report) => {
+                    println!("{report}");
+                    ExitCode::from(0)
+                }
+                Err(err) => {
+                    eprintln!("xtask gen-java-natives failed: {err}");
+                    ExitCode::from(1)
+                }
+            }
+        }
         other => {
             eprintln!(
-                "xtask: unknown subcommand {other:?}. Expected one of: verify, dump-metrics, gen-java, web-audit."
+                "xtask: unknown subcommand {other:?}. Expected one of: verify, dump-metrics, gen-java, gen-java-natives, web-audit."
             );
             ExitCode::from(2)
         }
@@ -200,6 +217,13 @@ fn count_tests(workspace_root: &Path) -> usize {
 ///   counted at all, so the metric under-reported by 43 methods.
 /// - the 8 macro-helper lines above *were* counted, so it simultaneously
 ///   over-reported by 8. Net effect: 638 reported → 673 real.
+///
+/// A third over-count was fixed on 2026-12-08: the exclusion list above knew
+/// `jni!(@…)` and `jni_e_c(@…)` but not `jni_space!(@…)`, so the
+/// `jni_space!(@default $ret)` helper arm in `macros.rs` was counted as one
+/// method. The generator in `gen_java_natives` parses the same invocations and
+/// finds one fewer, which is how the discrepancy surfaced; 856 is the real
+/// count.
 fn count_jni_methods(workspace_root: &Path) -> usize {
     let dir = workspace_root.join("crates/mps-jni/src");
     let mut count = 0;
@@ -217,7 +241,10 @@ fn count_jni_methods(workspace_root: &Path) -> usize {
                 continue;
             }
             // Macro helper arms and macro body signatures are not entries.
-            if trimmed.contains("jni!(@") || trimmed.contains("jni_e_c!(@") {
+            if trimmed.contains("jni!(@")
+                || trimmed.contains("jni_e_c!(@")
+                || trimmed.contains("jni_space!(@")
+            {
                 continue;
             }
             if trimmed.contains("jni!(")

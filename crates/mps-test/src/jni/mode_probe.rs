@@ -24,7 +24,7 @@
 mod tests {
     use mps::modes::{
         ENV_MODE_PATH, MODE_STATE_ABSENT, MODE_STATE_OK, MODE_STATE_REFUSED, RESOLUTION_FOUND,
-        RESOLUTION_LOAD_FAILED, RESOLUTION_NOT_FOUND, RESOLUTION_REFUSED,
+        RESOLUTION_LOAD_FAILED, RESOLUTION_NOT_COMPILED, RESOLUTION_NOT_FOUND, RESOLUTION_REFUSED,
         RESOLUTION_SYMBOL_MISSING, RESOLUTION_UNKNOWN_MODE, candidate_file_names, mode_file_names,
         probe_directory, report,
     };
@@ -142,6 +142,7 @@ mod tests {
                     RESOLUTION_SYMBOL_MISSING,
                     RESOLUTION_REFUSED,
                     RESOLUTION_UNKNOWN_MODE,
+                    RESOLUTION_NOT_COMPILED,
                     mps::modes::RESOLUTION_HOST_DIR_UNKNOWN,
                 ]
                 .contains(&entry.resolution),
@@ -202,6 +203,58 @@ mod tests {
             if !ok {
                 assert_eq!(version, 0, "an unavailable mode reports no version");
             }
+        }
+    }
+
+    #[test]
+    fn availability_needs_the_build_and_the_deployment() {
+        // Availability is two facts ANDed: the implementation is compiled into
+        // this host (`mps-core`'s `arena_compiled`, never a second `cfg` test)
+        // and the deployment shipped a library the probe accepted. A stripped
+        // host plus a present `mps_arena.dll` must not advertise the mode, so
+        // the build half is reported on its own as well.
+        let report = report();
+        for entry in report.entries() {
+            assert_eq!(
+                entry.compiled,
+                mps::modes::compiled(entry.mode),
+                "mode {}: the per-entry flag and the accessor must agree",
+                entry.mode
+            );
+            assert_eq!(
+                entry.compiled,
+                report.compiled(entry.mode),
+                "mode {}: the report accessor and the entry must agree",
+                entry.mode
+            );
+            if !entry.compiled {
+                // Cannot be served by this build, whatever was shipped.
+                assert!(!entry.is_ok(), "mode {} is not compiled in", entry.mode);
+                assert_ne!(
+                    entry.resolution, RESOLUTION_FOUND,
+                    "mode {} reported a successful resolution without the code behind it",
+                    entry.mode
+                );
+            }
+        }
+
+        // Both bundle modes are two ways to read the same arena, so the build
+        // half is one answer for both, and it is `mps-core`'s answer.
+        assert_eq!(
+            mps::modes::compiled(MODE_ARENA),
+            mps::modes::compiled(MODE_UNSAFE)
+        );
+        assert_eq!(
+            mps::modes::compiled(MODE_ARENA),
+            mps_core::rapier::world::arena_compiled(),
+            "the probe must not keep its own opinion about the build"
+        );
+
+        // A mode id the contract does not define has no implementation, and an
+        // entry the report does not have reports no build fact either.
+        for unknown in [0, 3, u32::MAX] {
+            assert!(!mps::modes::compiled(unknown));
+            assert!(!report.compiled(unknown));
         }
     }
 

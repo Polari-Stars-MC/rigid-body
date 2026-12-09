@@ -49,6 +49,8 @@ mod tests {
     /// flags word v7 appended after the collision groups, followed by 12 zero
     /// reserved bytes.
     const OFF_COLLIDER_SLOT_FLAGS: usize = 80;
+    /// Byte offset of the published collider position inside a collider slot.
+    const OFF_COLLIDER_SLOT_POS: usize = 16;
     /// Joint-record field offsets (128-byte record, see the module docs).
     const OFF_JOINT_RECORD_GENERATION: usize = 0;
     const OFF_JOINT_RECORD_HANDLE: usize = 8;
@@ -2017,6 +2019,160 @@ mod tests {
                 "reserved byte {offset} of collider slot 1 is not zero"
             );
         }
+
+        world_destroy_shared_arena(world);
+        world_destroy(world);
+    }
+
+    /// The **parented** twin of
+    /// [`world_step_reports_a_still_collider_as_unchanged_and_a_moving_one_as_changed`]:
+    /// a collider slot follows the body it is attached to.
+    ///
+    /// The parentless case is not enough. It moves a collider with
+    /// `collider_set_translation`, which is the one path where a host owns the
+    /// collider's pose directly. In a real scene the collider hangs off a body,
+    /// the body is what moves, and the pose the slot publishes is recomputed by
+    /// the solver from the body — so a writer that published the builder's
+    /// local pose, or the pose from before the step, passes the parentless test
+    /// and is wrong here. This test drives exactly that path: attach, settle,
+    /// then move the **body** and watch the collider slot follow.
+    ///
+    /// Everything is read the way a host reads it: the collider region base from
+    /// header offset 112, the slot stride from header offset 52, the position at
+    /// `+16` of the record and the changed bit at `+80`. The comparison against
+    /// the `ColliderSet` is on `f64::to_bits`, because the slot is meant to be a
+    /// bit-exact copy of the collider, not an approximation of it.
+    #[test]
+    fn world_step_publishes_the_pose_of_a_collider_attached_to_a_moving_body() {
+        use mps_core::rapier::collider::collider_get_translation;
+        use mps_core::rapier::rigid_body::rigid_body_apply_impulse;
+
+        // A gravity-free world: a body at rest stays at rest exactly, so the
+        // first repeated frame is a genuine quiescent frame.
+        let (world, arena) = world_with_arena();
+
+        // The scene a host builds: a dynamic body with a mass, and a sphere
+        // collider attached to it (not a bare collider of its own).
+        let builder = rigid_body_builder_create(BodyStatus::Dynamic as u32);
+        rigid_body_builder_set_translation(
+            builder,
+            Vec3 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            },
+        );
+        rigid_body_builder_set_additional_mass(builder, 1.0);
+        let body = world_insert_rigid_body(world, rigid_body_builder_build(builder));
+        assert_ne!(body, 0);
+        let sphere_builder = collider_builder_create_sphere(Sphere {
+            center: Vec3::default(),
+            radius: 0.5,
+        });
+        assert!(!sphere_builder.is_null());
+        let collider =
+            world_insert_collider_with_parent(world, collider_builder_build(sphere_builder), body);
+        assert_ne!(collider, 0, "the collider must be attached to the body");
+
+        let base = arena.u64_at(OFF_COLLIDER_SLOTS) as usize;
+        assert!(base > 0, "the collider region offset is published");
+        let stride = arena.u32_at(52) as usize;
+        assert_eq!(
+            stride, COLLIDER_SLOT_STRIDE as usize,
+            "the published collider stride is the record the writer stores"
+        );
+        let changed_bit = mps_arena::header::COLLIDER_SLOT_FLAG_CHANGED;
+        let slot_flags =
+            |index: usize| arena.u32_at(base + index * stride + OFF_COLLIDER_SLOT_FLAGS);
+        let slot_pos = |index: usize| {
+            let at = base + index * stride + OFF_COLLIDER_SLOT_POS;
+            [
+                arena.f64_at(at),
+                arena.f64_at(at + 8),
+                arena.f64_at(at + 16),
+            ]
+        };
+        let reported_pos = || {
+            let pos = collider_get_translation(world, collider);
+            [pos.x, pos.y, pos.z]
+        };
+        let bits = |pos: [f64; 3]| pos.map(f64::to_bits);
+
+        // Step until the published payload repeats: nothing accelerates the
+        // body, so the frame after its first publication is already quiescent.
+        let mut settled_on = None;
+        for step in 1..=8 {
+            world_step(world, 1.0 / 60.0);
+            assert_eq!(
+                arena.u32_at(OFF_COLLIDER_COUNT),
+                1,
+                "the attached collider has to be published"
+            );
+            if slot_flags(0) & changed_bit == 0 {
+                settled_on = Some(step);
+                break;
+            }
+        }
+        let settled_on = settled_on.unwrap_or_else(|| {
+            panic!("the collider payload never settled: changed stayed 1 for 8 steps")
+        });
+
+        // A quiescent step: the slot is the collider's own pose, bit for bit,
+        // and the changed bit is clear because the payload repeated.
+        assert_eq!(
+            bits(slot_pos(0)),
+            bits(reported_pos()),
+            "the slot position must be the ColliderSet's position bit for bit \
+             (settled on step {settled_on})"
+        );
+        assert_eq!(
+            slot_flags(0) & changed_bit,
+            0,
+            "a collider whose body is at rest must report changed == 0"
+        );
+        // The record says which body the collider hangs off — arena index 0, the
+        // only body in the scene. The parentless test publishes `u32::MAX` here,
+        // which is exactly the difference this test exists for.
+        assert_eq!(
+            arena.u32_at(base + 8),
+            0,
+            "the collider slot must name its parent body instead of u32::MAX"
+        );
+
+        // Move the *body*, the way the simulation does, and let it carry the
+        // collider with it.
+        let before = reported_pos();
+        assert_eq!(
+            rigid_body_apply_impulse(
+                world,
+                body,
+                Vec3 {
+                    x: 1.0,
+                    y: 0.0,
+                    z: 0.0,
+                },
+                Bool::TRUE,
+            ),
+            Bool::TRUE
+        );
+        world_step(world, 1.0 / 60.0);
+
+        let after = reported_pos();
+        assert_ne!(
+            after[0].to_bits(),
+            before[0].to_bits(),
+            "the impulse has to move the body along +x"
+        );
+        assert_eq!(
+            bits(slot_pos(0)),
+            bits(after),
+            "the collider slot must follow the body it is attached to"
+        );
+        assert_eq!(
+            slot_flags(0) & changed_bit,
+            changed_bit,
+            "a collider that moved with its body must report changed == 1"
+        );
 
         world_destroy_shared_arena(world);
         world_destroy(world);
