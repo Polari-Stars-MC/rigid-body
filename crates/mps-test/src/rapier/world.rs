@@ -546,4 +546,151 @@ mod tests {
 
         world_destroy(world);
     }
+
+    #[test]
+    fn double_buffer_layout_matches_rapier() {
+        use mps_core::rapier::ffi::Sphere;
+
+        fn f64_at(base: *const u8, offset: usize) -> f64 {
+            unsafe { base.add(offset).cast::<f64>().read_unaligned() }
+        }
+        fn u32_at(base: *const u8, offset: usize) -> u32 {
+            unsafe { base.add(offset).cast::<u32>().read_unaligned() }
+        }
+        fn u64_at(base: *const u8, offset: usize) -> u64 {
+            unsafe { base.add(offset).cast::<u64>().read_unaligned() }
+        }
+        fn u128_at(base: *const u8, offset: usize) -> u128 {
+            unsafe { base.add(offset).cast::<u128>().read_unaligned() }
+        }
+
+        let world = world_create(Vec3::default());
+        assert!(!world.is_null());
+        assert_eq!(world_double_buffer_create(world, 512), Bool::TRUE);
+
+        let builder =
+            mps_core::rapier::rigid_body::rigid_body_builder_create(BodyStatus::Dynamic as u32);
+        mps_core::rapier::rigid_body::rigid_body_builder_set_translation(
+            builder,
+            Vec3 {
+                x: 1.0,
+                y: 2.0,
+                z: 3.0,
+            },
+        );
+        mps_core::rapier::rigid_body::rigid_body_builder_set_rotation(
+            builder,
+            Vec3 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            },
+        );
+        mps_core::rapier::rigid_body::rigid_body_builder_set_linvel(
+            builder,
+            Vec3 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            },
+        );
+        mps_core::rapier::rigid_body::rigid_body_builder_set_angvel(
+            builder,
+            Vec3 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            },
+        );
+        mps_core::rapier::rigid_body::rigid_body_builder_set_linear_damping(builder, 0.5);
+        mps_core::rapier::rigid_body::rigid_body_builder_set_angular_damping(builder, 0.6);
+        mps_core::rapier::rigid_body::rigid_body_builder_set_gravity_scale(builder, 0.7);
+        let user_low = 0x1122_3344_5566_7788u64;
+        let user_high = 0x99aa_bbcc_ddee_ff00u64;
+        mps_core::rapier::rigid_body::rigid_body_builder_set_user_data(
+            builder, user_low, user_high,
+        );
+        let body = mps_core::rapier::rigid_body::rigid_body_builder_build(builder);
+        let body_handle = mps_core::rapier::rigid_body::world_insert_rigid_body(world, body);
+        assert_ne!(body_handle, 0);
+
+        let cb = mps_core::rapier::collider::collider_builder_create_sphere(Sphere {
+            center: Vec3::default(),
+            radius: 0.5,
+        });
+        mps_core::rapier::collider::collider_builder_set_friction(cb, 0.4);
+        mps_core::rapier::collider::collider_builder_set_restitution(cb, 0.3);
+        mps_core::rapier::collider::collider_builder_set_density(cb, 2.0);
+        mps_core::rapier::collider::collider_builder_set_sensor(cb, Bool::FALSE);
+        let collider = mps_core::rapier::collider::collider_builder_build(cb);
+        let collider_handle = mps_core::rapier::collider::world_insert_collider_with_parent(
+            world,
+            collider,
+            body_handle,
+        );
+        assert_ne!(collider_handle, 0);
+
+        world_step(world, 1.0 / 60.0);
+        assert_eq!(world_double_buffer_refresh_read(world), Bool::TRUE);
+
+        let read = world_double_buffer_read_address(world) as *const u8;
+        let collider_hot = world_double_buffer_collider_offset(world) as usize;
+        let body_cold = world_double_buffer_body_cold_offset(world) as usize;
+        let collider_cold = world_double_buffer_collider_cold_offset(world) as usize;
+
+        // Body hot: X/Y/Z, identity quat, linvel, angvel, type, flags.
+        assert!(
+            (f64_at(read, 0) - 1.0).abs() < 1e-12,
+            "x={}",
+            f64_at(read, 0)
+        );
+        assert!((f64_at(read, 8) - 2.0).abs() < 1e-12);
+        assert!((f64_at(read, 16) - 3.0).abs() < 1e-12);
+        assert!((f64_at(read, 24)).abs() < 1e-12);
+        assert!((f64_at(read, 32)).abs() < 1e-12);
+        assert!((f64_at(read, 40)).abs() < 1e-12);
+        assert!((f64_at(read, 48) - 1.0).abs() < 1e-12);
+        assert!(f64_at(read, 56).abs() < 1e-12);
+        assert!(f64_at(read, 64).abs() < 1e-12);
+        assert!(f64_at(read, 72).abs() < 1e-12);
+        assert!(f64_at(read, 80).abs() < 1e-12);
+        assert!(f64_at(read, 88).abs() < 1e-12);
+        assert!(f64_at(read, 96).abs() < 1e-12);
+        assert_eq!(u32_at(read, 104), 0, "dynamic body type");
+        assert_ne!(u32_at(read, 108) & 2, 0, "enabled flag");
+
+        // Body cold.
+        assert_eq!(unsafe { *read.add(body_cold) }, 1);
+        assert_ne!(u64_at(read, body_cold + 8), 0);
+        let mass = f64_at(read, body_cold + 16);
+        assert!(mass > 0.0, "body mass was {mass}");
+        assert!((f64_at(read, body_cold + 24) - 1.0 / mass).abs() < 1e-12);
+        assert!((f64_at(read, body_cold + 32) - 0.5).abs() < 1e-12);
+        assert!((f64_at(read, body_cold + 40) - 0.6).abs() < 1e-12);
+        assert!((f64_at(read, body_cold + 48) - 0.7).abs() < 1e-12);
+        let expected_data = ((user_high as u128) << 64) | user_low as u128;
+        assert_eq!(u128_at(read, body_cold + 64), expected_data);
+
+        // Collider hot: pose + handle.
+        assert!((f64_at(read, collider_hot + 0) - 1.0).abs() < 1e-12);
+        assert!((f64_at(read, collider_hot + 8) - 2.0).abs() < 1e-12);
+        assert!((f64_at(read, collider_hot + 16) - 3.0).abs() < 1e-12);
+        assert_ne!(u64_at(read, collider_hot + 56), 0);
+
+        // Collider cold: parent, friction, restitution, density, flags.
+        assert_eq!(unsafe { *read.add(collider_cold) }, 1);
+        assert_ne!(u64_at(read, collider_cold + 8), 0, "parent handle");
+        assert!((f64_at(read, collider_cold + 16) - 0.4).abs() < 1e-12);
+        assert!((f64_at(read, collider_cold + 24) - 0.3).abs() < 1e-12);
+        assert!((f64_at(read, collider_cold + 32) - 2.0).abs() < 1e-12);
+        assert_eq!(u32_at(read, collider_cold + 64) & 1, 0, "not sensor");
+
+        // No world change: next refresh must clear both cold flags.
+        assert_eq!(world_double_buffer_refresh_read(world), Bool::TRUE);
+        let read = world_double_buffer_read_address(world) as *const u8;
+        assert_eq!(unsafe { *read.add(body_cold) }, 0);
+        assert_eq!(unsafe { *read.add(collider_cold) }, 0);
+
+        world_destroy(world);
+    }
 }
