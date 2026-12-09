@@ -17,10 +17,11 @@ use crate::rapier::error::{
     clear_error, ffi_guard, set_error,
 };
 use crate::rapier::ffi::{
-    Bool, ColliderHandleRaw, InteractionGroupsDesc, MAX_OUTPUT_CAPACITY, Quat, RigidBodyHandleRaw,
-    Vec3, WorldHandle, force_law_type_from_u32, isometry_from_parts, pack_collider_handle,
-    pack_impulse_joint_handle, pack_rigid_body_handle, quat_finite, unpack_collider_handle,
-    unpack_rigid_body_handle, vec3_finite, vec3_to_rapier,
+    Bool, ColliderHandleRaw, ColliderMemHandle, InteractionGroupsDesc, JointBuilderHandle,
+    MAX_OUTPUT_CAPACITY, Quat, RigidBodyHandleRaw, RigidBodyMemHandle, Vec3, WorldHandle,
+    force_law_type_from_u32, isometry_from_parts, pack_collider_handle, pack_impulse_joint_handle,
+    pack_rigid_body_handle, quat_finite, unpack_collider_handle, unpack_rigid_body_handle,
+    vec3_finite, vec3_to_rapier,
 };
 use crate::rapier::forces::{BodyForceLog, ForceFacade, ForceRegistry};
 use crate::rapier::registry::IdRegistry;
@@ -2836,6 +2837,20 @@ pub extern "C" fn world_command_ring_bytes() -> u32 {
     ffi_guard(0, || MPS_COMMAND_RING_BYTES)
 }
 
+const CMD_WORLD_ADD_RIGID_BODY: u32 = 0;
+const CMD_WORLD_ADD_COLLIDER_BODY: u32 = 1;
+const CMD_WORLD_ADD_COLLIDER_WITH_PARENT: u32 = 2;
+const CMD_WORLD_REMOVE_RIGID_BODY: u32 = 3;
+const CMD_WORLD_REMOVE_COLLIDER_BODY: u32 = 4;
+const CMD_WORLD_REMOVE_RIGID_BODY_AFTER_COPY: u32 = 5;
+const CMD_WORLD_REMOVE_COLLIDER_BODY_AFTER_COPY: u32 = 6;
+const CMD_WORLD_ADD_IMPULSE_JOINT: u32 = 7;
+const CMD_WORLD_REMOVE_IMPULSE_JOINT: u32 = 8;
+const CMD_WORLD_ADD_MULTIBODY_JOINT: u32 = 9;
+const CMD_WORLD_REMOVE_MULTIBODY_JOINT: u32 = 10;
+const CMD_WORLD_DESTROY: u32 = 11;
+const CMD_WORLD_CLEAR_EVENTS: u32 = 12;
+const CMD_MULTIBODY_JOINT_SET_MOTOR: u32 = 13;
 const CMD_BODY_SET_STATUS: u32 = 14;
 const CMD_BODY_SET_POSE: u32 = 15;
 const CMD_BODY_SET_NEXT_KINEMATIC_POSITION: u32 = 16;
@@ -2924,6 +2939,91 @@ unsafe fn apply_command(world: *mut WorldHandle, kind: u32, payload: *const u8) 
     });
     let handle = unsafe { cmd_u64(payload, 0) };
     match kind {
+        CMD_WORLD_ADD_RIGID_BODY => unsafe {
+            let ptr = cmd_u64(payload, 0) as *mut RigidBodyMemHandle;
+            crate::rapier::rigid_body::world_insert_rigid_body(world, ptr) != 0
+        },
+        CMD_WORLD_ADD_COLLIDER_BODY => unsafe {
+            let ptr = cmd_u64(payload, 0) as *mut ColliderMemHandle;
+            crate::rapier::collider::world_insert_collider(world, ptr) != 0
+        },
+        CMD_WORLD_ADD_COLLIDER_WITH_PARENT => unsafe {
+            let ptr = cmd_u64(payload, 0) as *mut ColliderMemHandle;
+            let parent = cmd_u64(payload, 8);
+            crate::rapier::collider::world_insert_collider_with_parent(world, ptr, parent) != 0
+        },
+        CMD_WORLD_REMOVE_RIGID_BODY | CMD_WORLD_REMOVE_RIGID_BODY_AFTER_COPY => unsafe {
+            crate::rapier::rigid_body::world_remove_rigid_body(
+                world,
+                handle,
+                cmd_bool(cmd_u32(payload, 8) != 0),
+            )
+            .0 != 0
+        },
+        CMD_WORLD_REMOVE_COLLIDER_BODY | CMD_WORLD_REMOVE_COLLIDER_BODY_AFTER_COPY => unsafe {
+            crate::rapier::collider::world_remove_collider(
+                world,
+                handle,
+                cmd_bool(cmd_u32(payload, 8) != 0),
+            )
+            .0 != 0
+        },
+        CMD_WORLD_ADD_IMPULSE_JOINT => unsafe {
+            let body1 = cmd_u64(payload, 8);
+            let body2 = cmd_u64(payload, 16);
+            let ptr = cmd_u64(payload, 24) as *mut JointBuilderHandle;
+            crate::rapier::joints::world_insert_impulse_joint(world, body1, body2, ptr, Bool::TRUE)
+                != 0
+        },
+        CMD_WORLD_REMOVE_IMPULSE_JOINT => unsafe {
+            crate::rapier::joints::world_remove_impulse_joint(
+                world,
+                handle,
+                cmd_bool(cmd_u32(payload, 8) != 0),
+            )
+            .0 != 0
+        },
+        CMD_WORLD_ADD_MULTIBODY_JOINT => unsafe {
+            let body1 = cmd_u64(payload, 8);
+            let body2 = cmd_u64(payload, 16);
+            let ptr = cmd_u64(payload, 24) as *mut JointBuilderHandle;
+            crate::rapier::joints::world_insert_multibody_joint(
+                world,
+                body1,
+                body2,
+                ptr,
+                Bool::TRUE,
+            ) != 0
+        },
+        CMD_WORLD_REMOVE_MULTIBODY_JOINT => unsafe {
+            crate::rapier::joints::world_remove_multibody_joint(
+                world,
+                handle,
+                cmd_bool(cmd_u32(payload, 8) != 0),
+            )
+            .0 != 0
+        },
+        CMD_WORLD_DESTROY => {
+            set_error(
+                ERR_UNSUPPORTED,
+                "world destroy cannot run inside the command ring",
+            );
+            false
+        }
+        CMD_WORLD_CLEAR_EVENTS => {
+            crate::rapier::events::world_clear_events(world);
+            true
+        }
+        CMD_MULTIBODY_JOINT_SET_MOTOR => unsafe {
+            crate::rapier::joints::world_multibody_joint_set_motor(
+                world,
+                handle,
+                cmd_u32(payload, 8),
+                cmd_f64(payload, 16),
+                cmd_f64(payload, 24),
+            )
+            .0 != 0
+        },
         CMD_BODY_SET_STATUS => unsafe {
             crate::rapier::rigid_body::rigid_body_set_status(
                 world,
