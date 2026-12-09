@@ -53,7 +53,7 @@ The numbers come from `cargo run -p xtask -- dump-metrics` (output: `crates/mps-
 | Metric | Value |
 | --- | --- |
 | Workspace crates | 19 |
-| Tests (`mps-test`, mirroring every crate) | 2292 |
+| Tests (`mps-test`, mirroring every crate) | 2293 |
 | `mps-formula` submodules (disciplines + scientists) / public functions | 147 / 939 |
 | `mps-core` C exports (`pub extern "C"`) | 1120 |
 | `mps-cosmos` C exports (`cosmos_*`) | 131 |
@@ -91,15 +91,14 @@ These are written against the current headers and the current JNI surface; an AB
 
 JNI symbols are `Java_org_polaris2023_mps_MPSNative_<method>`, so the class declaring the natives must be exactly `org.polaris2023.mps.MPSNative` — a wrong package only shows up at run time as `UnsatisfiedLinkError`.
 
+The declarations and the program therefore live in two files: `MPSNative.java` holds **declarations only** (the package line, the class and the `public static native` block; the class name must stay exactly `MPSNative`, or `Java_..._MPSNative_<method>` no longer resolves), and `MPSTest.java` holds the program, static-imports those declarations so unqualified calls still compile, and is the entry point `org.polaris2023.mps.MPSTest`. The seven fixtures under `crates/mps-test/java/<scenario>/` have exactly that shape.
+
 ```java
+// MPSNative.java — declarations only: package line, class, natives.
 package org.polaris2023.mps;
 
-import java.lang.foreign.Arena;
-import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
-
 public final class MPSNative {
-    private static final int DYNAMIC = 0;          // BodyStatus_Dynamic
+    private MPSNative() {}
 
     public static native long worldCreate(double gx, double gy, double gz);
     public static native void worldDestroy(long world);
@@ -113,6 +112,21 @@ public final class MPSNative {
     public static native long worldInsertColliderWithParent(long world, long memory_handle, long parent);
     public static native void rigidBodyGetTranslationOut(long world, long body, long out_translation);
     public static native int abiLastErrorCode();
+}
+```
+
+```java
+// MPSTest.java — the program; the static import keeps the unqualified calls compiling.
+package org.polaris2023.mps;
+
+import java.lang.foreign.Arena;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+
+import static org.polaris2023.mps.MPSNative.*;
+
+public final class MPSTest {
+    private static final int DYNAMIC = 0;          // BodyStatus_Dynamic
 
     public static void main(String[] args) {
         System.load(args[0]);                      // libmps.so / mps.dll / libmps.dylib
@@ -143,8 +157,8 @@ public final class MPSNative {
 
 ```powershell
 cargo build --release -p mps-jni                          # artifact: [lib] name = "mps"
-javac -d out MPSNative.java
-java -cp out org.polaris2023.mps.MPSNative "$PWD/target/release/libmps.so"
+javac -d out MPSNative.java MPSTest.java                  # both files, same package and directory
+java -cp out org.polaris2023.mps.MPSTest "$PWD/target/release/libmps.so"
 ```
 
 `world_step` returns `void`: a rejected step has no return value, only the error slot (`abiLastErrorCode()`). That slot is thread-local and **per cdylib** — with both `mps-jni` and `mps-ffm` loaded, read it from the library that produced the error.

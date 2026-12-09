@@ -1394,9 +1394,9 @@ the implementation optional in the build.
 
 ## One Java declaration list (2026-12-09)
 
-- [x] f001 the seven `MPSNative.java` files are complete smoke programs, not declaration copies:
-      each keeps its own `main` and its own subset of natives. Generating the whole file was never
-      the right move and was not attempted.
+- [x] f001 the seven `MPSNative.java` files were complete smoke programs, not declaration copies
+      (split in f007): each kept its own `main` and its own subset of natives. Generating the whole
+      file was never the right move and was not attempted.
 - [x] f002 they had not drifted either: the pre-existing guard compared full signatures and passed
       for all 185 declarations. The defect was structural (two parsers of the same macro surface and
       no canonical list), so the round produced the structure rather than a repair.
@@ -1416,3 +1416,23 @@ the implementation optional in the build.
 - [ ] f006 the `main` bodies are still hand-written and stay that way. A future reader should not
       read "generated Java" as "the fixtures are generated": only the declarations are, and the
       scenarios are programs that exercise them.
+- [x] f007 the single-file fixtures are split in two, per scenario, in the same package and
+      directory: `MPSNative.java` holds the package line, the class javadoc, `public final class
+      MPSNative`, its private constructor and the `public static native` declarations and nothing
+      else; `MPSTest.java` holds `check`, `main`, every helper and every constant, plus
+      `import static org.polaris2023.mps.MPSNative.*;` so the unqualified native calls still
+      compile. The entry point is therefore `org.polaris2023.mps.MPSTest`.
+- [x] f008 the declarations cannot move out of a class named exactly `MPSNative` in package
+      `org.polaris2023.mps`: the exported symbol is `Java_<package>_MPSNative_<method>`, i.e. the
+      package and the class name *are* half of every symbol, so renaming or relocating that class
+      would leave all 185 declarations unresolved at `System.load` time. The split is what makes the
+      declaration file pure, not a change of the declaring class.
+- [x] f009 the mirror guard keeps comparing full signatures and gains the two structural facts the
+      split creates: every scenario has an `MPSTest.java` that declares `public static void main`,
+      and every `MPSNative.java` declares at least one native while declaring no `main`. A missing
+      or empty half is a failure, not a skip. Proven alive by renaming one `main` and by removing
+      one `MPSTest.java` (each fails with the scenario named), then restoring both.
+- [x] f010 the callers moved with the split: `ci-jni` compiles both files per scenario and runs
+      `org.polaris2023.mps.MPSTest`, both READMEs show `MPSNative.java` = declarations /
+      `MPSTest.java` = program and run `MPSTest`, and the `gen_java_natives` module doc no longer
+      calls the declaration files smoke programs.

@@ -1,8 +1,13 @@
-//! Static JNI declaration guard for the seven `MPSNative.java` smoke fixtures.
+//! Static JNI declaration guard for the seven JNI smoke scenarios.
 //!
-//! Each fixture under `crates/mps-test/java/<scenario>/org/polaris2023/mps/` is a
-//! complete runnable program that re-declares the `public static native` half of
-//! `org.polaris2023.mps.MPSNative` by hand. The Rust side of that contract is not
+//! Each scenario under `crates/mps-test/java/<scenario>/org/polaris2023/mps/` is
+//! split into two files. `MPSNative.java` holds the package line, the class
+//! javadoc, `public final class MPSNative`, its private constructor and the
+//! `public static native` declarations - and nothing else. `MPSTest.java` holds
+//! the program: `check`, `main`, every helper and every constant, with
+//! `import static org.polaris2023.mps.MPSNative.*;` so the unqualified native
+//! calls still resolve. The declarations are hand-maintained copies of
+//! `org.polaris2023.mps.MPSNative`. The Rust side of that contract is not
 //! hand-written: every entry point is one `jni!` / `jni_e_c` / `jni_space!`
 //! invocation in `crates/mps-jni/src`, and the macro is what emits the exported
 //! `Java_org_polaris2023_mps_MPSNative_<name>` symbol.
@@ -15,14 +20,20 @@
 //! cannot depend on it in `Cargo.toml`; a `#[path]` include keeps one parser and
 //! two consumers instead of duplicating the scanner and letting the two drift.
 //!
-//! The guard asserts, per fixture:
+//! The guard asserts, per scenario:
 //!
 //! - every declared native exists in the canonical list with the **same Java
 //!   signature** — return type and argument types in order, not just the name;
-//! - no native is declared twice in one fixture (Java would reject that, and a
+//! - no native is declared twice in one scenario (Java would reject that, and a
 //!   duplicate is how a stale signature survives a manual edit);
 //! - the declared set is non-empty (an empty block would pass every per-method
 //!   check vacuously);
+//! - every scenario also has an `MPSTest.java` whose program declares
+//!   `public static void main` (the entry point is
+//!   `org.polaris2023.mps.MPSTest`), and every `MPSNative.java` declares at
+//!   least one native while declaring no `main`: a declarations file that also
+//!   carries the program is exactly the shape the split removed, and a missing
+//!   or empty half is a failure rather than a skip;
 //! - and the parser is not silently dropping Rust invocations, so a
 //!   pass cannot come from a short canonical list.
 //!
@@ -78,6 +89,34 @@ mod tests {
                 out.push(path);
             }
         }
+    }
+
+    /// The scenario name, i.e. the first path component below `java_root`.
+    fn scenario_of(java_root: &Path, path: &Path) -> String {
+        path.strip_prefix(java_root)
+            .ok()
+            .and_then(|rel| rel.components().next())
+            .map(|part| part.as_os_str().to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.display().to_string())
+    }
+
+    /// Read one half of a scenario, treating "missing" and "empty" as failures
+    /// with the same weight as a wrong signature: a guard that skips an absent
+    /// file would report green over nothing at all.
+    fn read_half(path: &Path, scenario: &str, half: &str) -> Result<String, String> {
+        let source = fs::read_to_string(path).map_err(|error| {
+            format!(
+                "{scenario}: the {half} half is missing or unreadable ({}): {error}",
+                path.display()
+            )
+        })?;
+        if source.trim().is_empty() {
+            return Err(format!(
+                "{scenario}: the {half} half ({}) is empty",
+                path.display()
+            ));
+        }
+        Ok(source)
     }
 
     /// The Java spelling of a type, or `None` if the fixture uses a type this
@@ -189,8 +228,8 @@ mod tests {
             .collect()
     }
 
-    /// Every `public static native` in the seven fixtures must be exactly the
-    /// declaration its Rust macro expands to.
+    /// Every `public static native` in the seven declaration halves must be
+    /// exactly the declaration its Rust macro expands to.
     ///
     /// "Exactly" is the signature: same return type, same argument types in the
     /// same order. Parameter *names* are not compared — a fixture may call its
@@ -204,18 +243,23 @@ mod tests {
         let mut files = Vec::new();
         collect_fixture_files(&java_root, &mut files);
         files.sort();
-        assert_eq!(files.len(), 7, "expected the seven MPSNative.java fixtures");
+        assert_eq!(
+            files.len(),
+            7,
+            "expected the seven MPSNative.java declaration halves"
+        );
 
         let mut failures = Vec::new();
         for path in &files {
-            let scenario = path
-                .strip_prefix(&java_root)
-                .ok()
-                .and_then(|rel| rel.components().next())
-                .map(|part| part.as_os_str().to_string_lossy().into_owned())
-                .unwrap_or_default();
-            let methods =
-                parse_java_methods(&fs::read_to_string(path).expect("read Java fixture"), path);
+            let scenario = scenario_of(&java_root, path);
+            let source = match read_half(path, &scenario, "declaration") {
+                Ok(source) => source,
+                Err(message) => {
+                    failures.push(message);
+                    continue;
+                }
+            };
+            let methods = parse_java_methods(&source, path);
 
             assert!(
                 !methods.is_empty(),
@@ -269,6 +313,79 @@ mod tests {
         assert!(
             failures.is_empty(),
             "JNI fixture/export drift:\n{}",
+            failures.join("\n")
+        );
+    }
+
+    /// The split is part of the contract, not a file-layout preference: the
+    /// declarations file now contains nothing but declarations, which is what
+    /// lets the signature comparison above be exact instead of "the program
+    /// happens to also live here".
+    ///
+    /// Two facts are structural and are checked here:
+    ///
+    /// - every scenario has an `MPSTest.java` that declares a
+    ///   `public static void main` (the entry point a host runs is
+    ///   `org.polaris2023.mps.MPSTest`);
+    /// - every `MPSNative.java` declares at least one native and declares no
+    ///   `main` (the program must not drift back into the declarations file).
+    ///
+    /// A missing or empty half is reported as a failure, never skipped.
+    #[test]
+    fn every_scenario_splits_its_program_from_its_declarations() {
+        let java_root = project_root().join("crates/mps-test/java");
+        let mut files = Vec::new();
+        collect_fixture_files(&java_root, &mut files);
+        files.sort();
+        assert_eq!(
+            files.len(),
+            7,
+            "expected the seven MPSNative.java declaration halves under {}",
+            java_root.display()
+        );
+
+        let mut failures = Vec::new();
+        for path in &files {
+            let scenario = scenario_of(&java_root, path);
+            let program = path.with_file_name("MPSTest.java");
+
+            match read_half(path, &scenario, "declaration") {
+                Ok(source) => {
+                    if parse_java_methods(&source, path).is_empty() {
+                        failures.push(format!(
+                            "{scenario}: {} declares no `public static native` method, so there \
+                             is nothing to compare against the export list",
+                            path.display()
+                        ));
+                    }
+                    if source.contains("void main(") {
+                        failures.push(format!(
+                            "{scenario}: {} declares a `main`, so the scenario program is still \
+                             mixed into the declaration half",
+                            path.display()
+                        ));
+                    }
+                }
+                Err(message) => failures.push(message),
+            }
+
+            match read_half(&program, &scenario, "program") {
+                Ok(source) => {
+                    if !source.contains("public static void main(") {
+                        failures.push(format!(
+                            "{scenario}: {} declares no `public static void main`, so the \
+                             scenario has no entry point to run",
+                            program.display()
+                        ));
+                    }
+                }
+                Err(message) => failures.push(message),
+            }
+        }
+
+        assert!(
+            failures.is_empty(),
+            "JNI fixture split is incomplete:\n{}",
             failures.join("\n")
         );
     }

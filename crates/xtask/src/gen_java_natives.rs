@@ -11,12 +11,13 @@
 //! ```
 //!
 //! and each macro exports the symbol `Java_org_polaris2023_mps_MPSNative_<name>`
-//! through `export_name = concat!(...)`. The seven `MPSNative.java` smoke
-//! fixtures under `crates/mps-test/java/<scenario>/` declare the same methods as
-//! `public static native` and are hand-maintained, so a rename or a parameter
-//! change in Rust could silently leave a fixture behind. This module turns the
+//! through `export_name = concat!(...)`. The seven `MPSNative.java` declaration
+//! files under `crates/mps-test/java/<scenario>/` declare the same methods as
+//! `public static native` and are hand-maintained; the program half of each
+//! scenario lives next to them in `MPSTest.java`. A rename or a parameter change
+//! in Rust could silently leave a declaration behind, so this module turns the
 //! macro invocations into one canonical list that a mirror test can compare the
-//! fixtures against.
+//! declarations against.
 //!
 //! # The kind → Java type mapping
 //!

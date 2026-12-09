@@ -50,7 +50,7 @@
 | 指标 | 数值 |
 | --- | --- |
 | 工作区 crate | 19 |
-| 测试数（`mps-test`，镜像全部 crate） | 2292 |
+| 测试数（`mps-test`，镜像全部 crate） | 2293 |
 | `mps-formula` 子模块（学科 + 科学家）/ 公开函数 | 147 / 939 |
 | `mps-core` C 导出（`pub extern "C"`） | 1120 |
 | `mps-cosmos` C 导出（`cosmos_*`） | 131 |
@@ -88,15 +88,14 @@ Universe → Domain → Galaxy → Sector → Barycenter → StellarSystem → P
 
 JNI 符号是 `Java_org_polaris2023_mps_MPSNative_<方法名>`，所以声明 native 方法的类必须正好叫 `org.polaris2023.mps.MPSNative`，包名写错只会在运行期变成 `UnsatisfiedLinkError`。
 
+声明和程序因此分两个文件：`MPSNative.java` **只放声明**（包名 + 类名 + `public static native`，别的一律不放，类名必须正好是 `MPSNative`，否则 `Java_..._MPSNative_<方法名>` 对不上），`MPSTest.java` 放程序本体，用 `import static org.polaris2023.mps.MPSNative.*;` 让不带前缀的调用照样编译，入口是 `org.polaris2023.mps.MPSTest`。`crates/mps-test/java/<scenario>/` 下的七个 fixture 就是这个形状。
+
 ```java
+// MPSNative.java —— 只有声明：包名 + 类名 + native 声明。
 package org.polaris2023.mps;
 
-import java.lang.foreign.Arena;
-import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
-
 public final class MPSNative {
-    private static final int DYNAMIC = 0;          // BodyStatus_Dynamic
+    private MPSNative() {}
 
     public static native long worldCreate(double gx, double gy, double gz);
     public static native void worldDestroy(long world);
@@ -110,6 +109,21 @@ public final class MPSNative {
     public static native long worldInsertColliderWithParent(long world, long memory_handle, long parent);
     public static native void rigidBodyGetTranslationOut(long world, long body, long out_translation);
     public static native int abiLastErrorCode();
+}
+```
+
+```java
+// MPSTest.java —— 程序本体。静态导入让不带前缀的 native 调用照样编译。
+package org.polaris2023.mps;
+
+import java.lang.foreign.Arena;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+
+import static org.polaris2023.mps.MPSNative.*;
+
+public final class MPSTest {
+    private static final int DYNAMIC = 0;          // BodyStatus_Dynamic
 
     public static void main(String[] args) {
         System.load(args[0]);                      // libmps.so / mps.dll / libmps.dylib
@@ -140,8 +154,8 @@ public final class MPSNative {
 
 ```powershell
 cargo build --release -p mps-jni                          # 产物：[lib] name = "mps"
-javac -d out MPSNative.java
-java -cp out org.polaris2023.mps.MPSNative "$PWD/target/release/libmps.so"
+javac -d out MPSNative.java MPSTest.java                  # 两个文件同包、同目录
+java -cp out org.polaris2023.mps.MPSTest "$PWD/target/release/libmps.so"
 ```
 
 `world_step` 返回 `void`：被拒的步进不会给你返回值，只能从错误槽看（`abiLastErrorCode()`）。错误槽是线程本地的，而且**每个 cdylib 一份**——同时装了 `mps-jni` 和 `mps-ffm`，就要向产生错误的那一个去读。

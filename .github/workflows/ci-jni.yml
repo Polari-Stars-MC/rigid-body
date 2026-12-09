@@ -94,18 +94,21 @@ jobs:
 
         # Load the real cdylib in a JVM: `cargo test` cannot show that the
         # export table holds the `Java_org_polaris2023_mps_*` symbols or that
-        # `System.load` links it. Every fixture declares the same class name,
-        # so each gets its own output directory. `System.load` needs an
-        # absolute path; the cdylib is `libmps.so` ([lib] name = "mps").
+        # `System.load` links it. Each scenario is two files - `MPSNative.java`
+        # holds only the declarations and `MPSTest.java` the program - and every
+        # scenario declares the same two class names, so each gets its own
+        # output directory. `System.load` needs an absolute path; the cdylib is
+        # `libmps.so` ([lib] name = "mps").
         cargo build --locked --release -p mps-jni
         LIB="$PWD/target/release/libmps.so"
         test -f "$LIB"
         for f in collision-mode cosmos-floating-origin cosmos-reference-frame debug-recording baker-cache recording-events soft-pipeline; do
           javac -encoding UTF-8 -d "target/jni-smoke-classes/$f" \
-            "crates/mps-test/java/$f/org/polaris2023/mps/MPSNative.java"
+            "crates/mps-test/java/$f/org/polaris2023/mps/MPSNative.java" \
+            "crates/mps-test/java/$f/org/polaris2023/mps/MPSTest.java"
           java -cp "target/jni-smoke-classes/$f" \
             -Djava.library.path="$(dirname "$LIB")" \
-            org.polaris2023.mps.MPSNative "$LIB"
+            org.polaris2023.mps.MPSTest "$LIB"
         done
 
 
