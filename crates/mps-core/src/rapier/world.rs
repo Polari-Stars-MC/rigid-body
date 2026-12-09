@@ -351,19 +351,12 @@ unsafe fn db_write_u128(base: *mut u8, offset: usize, value: u128) {
     unsafe { base.add(offset).cast::<u128>().write_unaligned(value) };
 }
 
-/// Compare a newly built cold record against the old bytes already in the read
-/// region, set its leading updated byte, then copy it into place.
+/// Write one cold record, using the host-visible dirty bit for its leading
+/// `updated` byte, then copy it into place.
 #[inline]
-unsafe fn db_finish_cold_stack(out: *mut u8, offset: usize, cold: &mut [u8], force_dirty: bool) {
+unsafe fn db_finish_cold_stack(out: *mut u8, offset: usize, cold: &mut [u8], dirty: bool) {
     let len = cold.len();
-    if force_dirty {
-        cold[0] = 1;
-    } else if len > 1 {
-        let old = unsafe { std::slice::from_raw_parts(out.add(offset + 1), len - 1) };
-        cold[0] = if old == &cold[1..] { 0 } else { 1 };
-    } else {
-        cold[0] = 1;
-    }
+    cold[0] = u8::from(dirty);
     unsafe { std::ptr::copy_nonoverlapping(cold.as_ptr(), out.add(offset), len) };
 }
 
