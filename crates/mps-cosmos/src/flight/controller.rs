@@ -78,6 +78,10 @@ pub struct FlightConfig {
     pub rotor_omega: f64,
     /// Airframe equivalent flat-plate area `f = S·C_d` (m²); `0` neglects parasite drag.
     pub flat_plate_area: f64,
+    /// Distance from the centre of gravity to the tail rotor (m): the lever arm
+    /// the anti-torque force is derived from (`T = Q / boom`). Finite and
+    /// positive; the tail rotor's own radius is only its disc size.
+    pub tail_boom: f64,
     /// Integration timestep one step advances (s).
     pub dt: f64,
     /// Blade-element stations per rotor evaluation.
@@ -104,6 +108,8 @@ impl FlightConfig {
             && self.rotor_omega > 0.0
             && self.flat_plate_area.is_finite()
             && self.flat_plate_area >= 0.0
+            && self.tail_boom.is_finite()
+            && self.tail_boom > 0.0
             && self.dt.is_finite()
             && self.dt > 0.0
             && self.stations >= 2
@@ -117,6 +123,7 @@ impl FlightConfig {
         StepConfig {
             rotor_omega: self.rotor_omega,
             flat_plate_area: self.flat_plate_area,
+            tail_boom: self.tail_boom,
             dt: self.dt,
             stations: self.stations,
         }
@@ -276,6 +283,7 @@ impl FlightController {
             &self.controls,
             self.config.rotor_omega,
             self.config.flat_plate_area,
+            self.config.tail_boom,
             &airfoil,
             self.config.stations,
         )?;
@@ -326,7 +334,10 @@ impl FlightController {
     /// The mass and the altitude come from the target (the Rust solver takes
     /// them explicitly, it does not read them off the body): trimming asks "what
     /// controls balance *this* mass at *this* altitude", which is a question
-    /// about the aircraft, not about where it happens to be flying.
+    /// about the aircraft, not about where it happens to be flying. The tail
+    /// boom of the configuration is the lever arm the anti-torque force is
+    /// derived from, so the trimmed point cancels the main-rotor torque instead
+    /// of fighting a lateral force derived from it.
     pub fn trim(&self, target: FlightTarget) -> Result<TrimControls, TrimError> {
         let atmosphere = self.config.atmosphere();
         let gravity = self.config.gravity();
@@ -338,6 +349,7 @@ impl FlightController {
             &gravity,
             self.config.rotor_omega,
             self.config.flat_plate_area,
+            self.config.tail_boom,
             self.config.stations,
         )
     }
@@ -353,6 +365,11 @@ impl FlightController {
 /// predicate for the second one. The C ABI uses it so a host is not told
 /// "converged" when the solver merely gave up; a host that wants the best answer
 /// anyway reads the residual out of the report.
+///
+/// A hover trim on a real airframe does reach this tolerance now that the
+/// anti-torque force is derived from the boom lever arm and the lateral cyclic
+/// trims it; the predicate stays because an unusable rotor or an extreme mass can
+/// still exhaust the iteration budget.
 pub fn trim_converged(trim: &TrimControls) -> bool {
     trim.residual_lin <= super::trim::TOLERANCE_LINEAR
         && trim.residual_ang <= super::trim::TOLERANCE_ANGULAR

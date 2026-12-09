@@ -16,6 +16,20 @@
 //! translational drag.  The body's principal inertia is used to convert
 //! body-frame torque into angular-velocity increment `Δω = I⁻¹·τ·dt`.
 //!
+//! ## The tail rotor and its lever arm
+//!
+//! The tail rotor's anti-torque force acts at the **tail boom**, `tail_boom`
+//! metres aft of the centre of gravity (body `-x`), with its thrust axis along
+//! body `+y`.  The moment that force produces about the centre of gravity is
+//! therefore `r × F = -boom · T` about body `z`, which cancels the main rotor's
+//! reaction torque `+Q` exactly when `T = Q / boom`.
+//!
+//! The lever arm is the **boom**, not the tail rotor's own radius: using the
+//! radius (the model before this one) overstates the force by `boom /
+//! tail_radius` - a factor of about five on a real airframe - so a few hundred
+//! N·m of main-rotor torque became a multi-kN lateral force that no collective
+//! setting could trim.
+//!
 //! ### Sources
 //!
 //! - Leishman, *Principles of Helicopter Aerodynamics*, §6 (rotor-body
@@ -118,13 +132,17 @@ pub struct FlightDynamics {
 /// Compute the aggregated force/moment on a rotorcraft body for one step,
 /// using momentum theory for the induced velocity and BET for the rotor
 /// forces.  `flat_plate_area` is the airframe equivalent flat-plate area
-/// `f = S·C_d` (m²) — supply `0` to neglect parasite drag.
+/// `f = S·C_d` (m²) — supply `0` to neglect parasite drag — and `tail_boom` is
+/// the distance from the centre of gravity to the tail rotor (m), i.e. the lever
+/// arm its anti-torque force acts on.
 ///
 /// The main rotor's thrust axis is the body **+z**; the tail rotor's thrust
-/// axis is the body **-y** (conventional right-hand layout: tail pushes
-/// sideways to cancel main-rotor torque).  `rotor_omega` is the nominal
-/// main-rotor angular speed (rad/s) at full throttle; the actual `ω` is
+/// axis is the body **+y**, applied at the tail boom (body `-x`, `tail_boom`
+/// metres aft) so that it produces the `-Q` moment that cancels the main
+/// rotor's reaction torque.  `rotor_omega` is the nominal main-rotor angular
+/// speed (rad/s) at full throttle; the actual `ω` is
 /// `rotor_omega · max(0, throttle)`.
+#[allow(clippy::too_many_arguments)]
 pub fn total_forces_and_moments(
     state: &RigidBodyState,
     rotor: &RotorParams,
@@ -134,6 +152,7 @@ pub fn total_forces_and_moments(
     controls: &FlightControls,
     rotor_omega: f64,
     flat_plate_area: f64,
+    tail_boom: f64,
     airfoil: &dyn Airfoil,
     stations: u32,
 ) -> Option<FlightDynamics> {
@@ -144,6 +163,8 @@ pub fn total_forces_and_moments(
         || !controls.valid()
         || !rotor_omega.is_finite()
         || rotor_omega <= 0.0
+        || !tail_boom.is_finite()
+        || tail_boom <= 0.0
     {
         return None;
     }
@@ -189,16 +210,24 @@ pub fn total_forces_and_moments(
     );
 
     // --- Tail rotor ------------------------------------------------------
-    // Tail rotor cancels main-rotor reaction torque: its thrust along body -y.
-    // It is a smaller propeller; we use momentum theory directly for speed
-    // (single call) — its induced velocity is uncoupled to the main one.
-    let tail_thrust_needed = bem.torque / tail_rotor.radius.max(1.0e-6);
-    let _v_i_tail = rotor_hover_induced_velocity(tail_thrust_needed, rho, tail_rotor.radius)?;
-    // total tail thrust = pilot input plus reactive anti-torque part.
-    // We scale tail thrust by (1 + tail_collective):
+    // The anti-torque force is derived from the moment it has to produce, so it
+    // divides by the *boom* - the arm between the centre of gravity and the tail
+    // rotor - and not by the rotor's own radius: `T = Q / boom`.  It is then
+    // applied at the boom, and the moment follows from `r × F`.
+    //
+    // The tail rotor is a small propeller; we use momentum theory directly for
+    // its induced velocity (single call, uncoupled to the main rotor's).
+    let tail_thrust_anti_torque = bem.torque / tail_boom;
+    let _v_i_tail = rotor_hover_induced_velocity(tail_thrust_anti_torque, rho, tail_rotor.radius)?;
+    // The pilot's tail collective scales the anti-torque thrust: `0.0` is the
+    // trimmed point (`T = Q / boom`, so the yaw moment cancels) and `-1.0` takes
+    // the tail rotor out of the loop altogether.
     let sigma_t = 1.0 + controls.tail_collective;
-    let tail_force_body = Vector::new(0.0, -tail_thrust_needed * sigma_t, 0.0);
-    let tail_moment_body = Vector::new(tail_force_body.y * tail_rotor.radius, 0.0, 0.0);
+    // Station `boom` metres aft of the centre of gravity; thrust along body +y
+    // gives `r × F = (0, 0, -boom·T)`, i.e. `-Q` about the yaw axis.
+    let tail_station_body = Vector::new(-tail_boom, 0.0, 0.0);
+    let tail_force_body = Vector::new(0.0, tail_thrust_anti_torque * sigma_t, 0.0);
+    let tail_moment_body = tail_station_body.cross(tail_force_body);
 
     // --- Airframe parasite drag (body frame) ------------------------------
     let parasite_drag_body = if flat_plate_area > 0.0 && horizontal > 1.0e-6 {
@@ -256,6 +285,9 @@ pub struct StepConfig {
     pub rotor_omega: f64,
     /// Reference flat-plate area (m²) for the airframe.
     pub flat_plate_area: f64,
+    /// Distance from the centre of gravity to the tail rotor (m), the lever arm
+    /// of the anti-torque force; must be finite and positive.
+    pub tail_boom: f64,
     /// Integration timestep (s).
     pub dt: f64,
     /// Number of blade-element stations used by the rotor model.
@@ -288,6 +320,7 @@ pub fn simulate_one_step(
         controls,
         cfg.rotor_omega,
         cfg.flat_plate_area,
+        cfg.tail_boom,
         airfoil,
         cfg.stations,
     )?;

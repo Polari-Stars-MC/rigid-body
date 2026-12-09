@@ -1,4 +1,4 @@
-//! Static JNI declaration guard for the seven JNI smoke scenarios.
+//! Static JNI declaration guard for the nine JNI smoke scenarios.
 //!
 //! Each scenario under `crates/mps-test/java/<scenario>/org/polaris2023/mps/` is
 //! split into two files. `MPSNative.java` holds the package line, the class
@@ -228,7 +228,7 @@ mod tests {
             .collect()
     }
 
-    /// Every `public static native` in the seven declaration halves must be
+    /// Every `public static native` in the nine declaration halves must be
     /// exactly the declaration its Rust macro expands to.
     ///
     /// "Exactly" is the signature: same return type, same argument types in the
@@ -245,8 +245,8 @@ mod tests {
         files.sort();
         assert_eq!(
             files.len(),
-            7,
-            "expected the seven MPSNative.java declaration halves"
+            9,
+            "expected the nine MPSNative.java declaration halves"
         );
 
         let mut failures = Vec::new();
@@ -339,8 +339,8 @@ mod tests {
         files.sort();
         assert_eq!(
             files.len(),
-            7,
-            "expected the seven MPSNative.java declaration halves under {}",
+            9,
+            "expected the nine MPSNative.java declaration halves under {}",
             java_root.display()
         );
 

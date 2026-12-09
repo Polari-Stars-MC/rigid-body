@@ -166,10 +166,14 @@ ABI in one batch. Some doors stayed shut because the fork keeps its state privat
       `readback/fluid_pipeline`, `query/tyndall`, `diagnostics/fluid_pipeline`
       plus `fluidStep` and `tyndallSourceAbiVersion`, guarded by
       `mps-test/src/jni/jni_pipeline_surface.rs`. The Java smoke fixture for the
-      new surface is still open (x209).
-- [ ] x209 a Java fixture (`crates/mps-test/java/fluid-pipeline/`) that drives the
+      new surface lands in x209.
+- [x] x209 a Java fixture (`crates/mps-test/java/fluid-pipeline/`) that drives the
       particle pipeline and one spectral read-out through `System.load`, so the
       `ci-jni` job proves the new export names, not just their Rust bodies.
+      Done: create, a 343-particle cloud, a step, the statistics report (pair, stack, cell,
+      lane, kernel and backend fields in their documented ranges), the density column, then
+      one `tyndallSpectralFromWorld` scan whose three channels must be finite, non-negative,
+      under the unattenuated integral and ordered red > green > blue.
 - [ ] x206 a web page covering the switches and the statistics fields.
 - [ ] x207 neighbour read-back: needs the fork to publish its pair list, otherwise
       the ABI would have to invent an ordering it cannot guarantee. The SoA
@@ -388,7 +392,7 @@ Corrections proven by reading the sources; every item carries the file that prov
 
 ### High priority
 
-- [ ] Resolve the vendored Rapier/Parry formatter and compiler baseline so the full `cargo fmt --check` and workspace acceptance gate can run cleanly.
+- [x] Resolve the vendored Rapier/Parry formatter and compiler baseline so the full `cargo fmt --check` and workspace acceptance gate can run cleanly. **Done**: parry's `chain_method!` required a trailing comma per argument, so the line shape rustfmt produces stopped matching and the crate failed to compile whenever the file was formatted; the arm now takes an optional trailing comma (parry 30df500) and the file is stable under fmt, so `cargo fmt --all --check` is green instead of having to skip it.
 - [ ] Design archive v5 to persist angular velocity while retaining v4 reading and migration support.
 - [ ] Complete a capacity-safe design for the legacy bridge slot ABI; its current ABI has no capacity parameter, so native code cannot prove the caller allocation size.
 - [ ] Decide the feature-gated ABI contract: default stubs, feature-specific headers, or an explicit union-header contract.
@@ -769,9 +773,22 @@ while the silent-loss and wrong-number items were.
       without leaving pieces to read.
 - [ ] The world archive does not persist perturbation settings: a saved world comes back
       with drag / radiation pressure / solar wind / dynamic friction off.
-- [ ] `ingress` publishes `capacity`, `slots` and `enabled` as three independent atomics
-      while `push` reads them independently. Pack the capacity with the slot pointer into
-      one word (or add an epoch CAS) before the queue is relied on.
+- [x] `ingress` published `capacity`, `slots` and `enabled` as three independent atomics
+      while `push` read them independently, so a reader could pair a pointer from one side
+      of a resize with the count of the other and index past the smaller buffer. Done: the
+      three fields are one published word (`ptr | log2(capacity) | enabled`, the low bits
+      taken from an alignment the allocation guarantees), read once by `push` and once by
+      `drain`; the enable bit folded in because `push` needed it in the same load, and a
+      disabled ring keeps its buffer so pending commands still drain. Chosen over the
+      epoch/CAS-retry because the retry cannot rewind a reservation a reset has already
+      discounted, so it needs a ticket floor in the same word - while the packed word alone
+      removes the fault. What survives: a producer overlapping an `enable` keeps its word
+      and writes into the retired buffer (memory safe, command not drained), so
+      `world_ingress_enable` stays a quiesced-producer call. No C ABI change, header
+      untouched. Proof: `rapier::ingress::a_publication_keeps_the_slot_count_of_its_own_buffer`
+      drives the read/publish order by hand (retired word across a shrink, ticket 1 landing
+      on word 9 of a 9-word buffer); `resizing_while_writers_run_keeps_the_ring_consistent`
+      is the statistical twin.
 - [ ] The feature-gated ABI contract (28 header declarations behind `relative-force` /
       `anvilkit-bridge`, both non-default) is still the open decision at `:394`.
 - [ ] GPU report surface: `MpsGpuInfoV1` (vendor, driver, device class, precision) is
@@ -785,9 +802,21 @@ while the silent-loss and wrong-number items were.
 - [ ] ABI fields declared but never modelled: `NBodySolverParams.multipole_order` and
       `Sgp4SecularRates.mean_motion_dot`. Their docs now say so; implement them or retire
       them with the next breaking version.
-- [ ] `gpu_register_library_bytes` writes one uniquely named temporary file per call and
-      never removes it, because the image stays mapped. Decide on a content-addressed
-      cache or on documenting the leak.
+- [x] `gpu_register_library_bytes` wrote one uniquely named temporary file per call and
+      never removed it, because the image stays mapped. Done: content-addressed instead of
+      per-call - `<temp>/mps-gpu-<label>-<fnv1a64>` - so a repeat registration reuses the
+      file (and does not rewrite it, which Windows refuses for a mapped image), while two
+      images get two names. The file still lives until process exit: `dlopen` /
+      `LoadLibrary` keep their own reference and a removed path unmaps nothing, so the
+      leak is documented rather than torn down. The write and the open now share the
+      loader lock, so two threads cannot truncate a file the other is mapping, and a file
+      that cannot be overwritten (hash collision) falls back to a per-call name. The used
+      path is discoverable: `rapier::gpu::library_path` reports it and `image_path`
+      computes it in advance. Rust surface only - the C entries' doc comments were left
+      byte-identical, so `rigid_body.h` did not move. Tests:
+      `gpu::loader_contract::identical_images_share_one_temporary_file` (one file for one
+      image, two for two, reuse leaves a same-length sentinel alone) and
+      `the_loaded_path_is_reported_with_the_library`.
 - [ ] The `mps-test` finiteness sweep covers 86 of the 143 entries that have neither a JNI
       binding nor a test reference. The `thermodynamics_*` / `matmech_*` scalar wrappers
       are still outside it - one of them returned `TRUE` plus `inf` until this round, so
@@ -1467,14 +1496,14 @@ in the code rather than in a commit message.
       be transcribed and traced, so each model continues the top scale height above
       its ceiling instead (documented extrapolation). Adding a real table (Mars-GRAM,
       a HASI profile, a GRC 1-bar profile) is a separate round with its own source.
-- [ ] g006 a **world-level** planet override (`set_atmosphere_model` + a field on
+- [x] g006 **landed**: the model waits on the perturbation context both engine paths carry, so the additive `cosmos_world_set_atmosphere_model` reaches the injection path and the explicit integrator alike; unset means "infer from the central body" and is bit-identical, which a test pins. Was: a **world-level** planet override (`set_atmosphere_model` + a field on
       `CosmosWorld` + an additive `cosmos_world_set_atmosphere_model`) needs a
       new field on `AccelContext` or `PerturbationConfig`. Both are constructed
       with exhaustive literals in `crates/mps-test/src/cosmos/{world,integrator}.rs`
       and `crates/mps-jni/src/cosmos/state/world.rs`, so it cannot land without
       touching those files; the name dispatch already covers every scene whose
       central body is the planet it flies.
-- [ ] g007 the shipped Mars row (`surface_density = 0.020`, `scale_height = 11 100`)
+- [x] g007 **landed**: `MARS_SURFACE_DENSITY` and `MARS_SCALE_HEIGHT` are now derived from `MARS_ATMOSPHERE` instead of written out, so the row scaling is exactly 1.0 and the two cannot drift apart again. Was: the shipped Mars row (`surface_density = 0.020`, `scale_height = 11 100`)
       is inside the fact sheet's 0.016 +/- 0.006 scatter but 29 % above the model's
       datum (0.01555 kg/m^3), which the row scaling carries into every Mars drag
       number. Aligning it is a `celestial_data` edit, outside this round.
@@ -1532,7 +1561,7 @@ only: new symbols and new structs, no published name or parameter touched.
       mass is a Rapier body property that no flight step changes (pinned by a test), and
       the Tsiolkovsky equation lives in `mps_formula::spaceflight` with no consumer in
       `crate::flight`.
-- [ ] h010 the tail rotor's anti-torque thrust is derived as `torque / tail_radius`,
+- [x] h010 **landed**: the anti-torque force now comes from the boom lever arm (`CosmosFlightConfig::tail_boom`, validated finite and positive), hover trim converges inside its tolerance and answers `ERR_OK`, and the moment cancelling the main-rotor torque is pinned by a test. Was: the tail rotor's anti-torque thrust is derived as `torque / tail_radius`,
       which turns the main-rotor torque into a multi-kN lateral force; no collective can
       cancel it, so the hover trim lands at a residual of a few m/s^2 instead of below
       its 1e-4 tolerance. The ABI publishes that residual rather than hiding it. Whether
@@ -1572,8 +1601,15 @@ per-slot seqlock and no way to tell a re-render from a re-read.
       `VERSION_COSMOS = 5`, reads the changed bit at the cosmos flags offset `152` instead of reporting
       the flavour as "no flags word", and gained `frameGeneration()` plus the two per-flavour
       generation offsets. The `unsafe_::layout` guard is what caught the stale version.
-- [ ] i006 there is no cosmos **smoke fixture** yet that reads the generation and the bit from
+- [x] i006 there is no cosmos **smoke fixture** yet that reads the generation and the bit from
       mapped memory the way a renderer would; the Rust mirror drives the writer side only.
+      Done: `crates/mps-test/java/cosmos-arena-read/` reads the header through the published
+      offsets, brackets every per-slot read set with a generation pair, and proves the changed
+      bit (set for a body that moved, clear on the quiescent frame after) plus the empty-slot
+      `0` and the version `5`, all through `System.load` on the real cdylib.
 - [ ] i007 no cold region was added: the cosmos body record already carries pose, velocity, angular
       velocity, body type, sleeping, user data, the sector and domain blocks, and nothing in the
       per-frame path needs a field it lacks. Revisit only if a field is actually starved.
+- [ ] g008 the three planetary models still have no tabulated tail (g005) and nothing here
+      changes that: above each ceiling the top scale height is continued, so Titan between 200
+      and 1000 km is still far too thin to serve as an orbital drag model.

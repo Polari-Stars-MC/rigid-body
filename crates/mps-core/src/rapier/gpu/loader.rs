@@ -48,6 +48,28 @@
 //! graphics stack per step would be absurd, so the search runs once and its
 //! outcome - the symbol table, or the message explaining why there is none - is
 //! cached in a [`OnceLock`].
+//!
+//! # Temporary images, and why they are content-addressed
+//!
+//! A library can only be mapped from a file, so [`register_library_bytes`] has to
+//! write one. That file must then stay: `dlopen` / `LoadLibrary` map it for the
+//! life of the process, and on Windows a mapped image cannot even be deleted. The
+//! directory would therefore grow by one full backend copy per registration if
+//! every call minted its own name - which matters because a JVM that re-registers
+//! on every start is the caller this entry exists for.
+//!
+//! The name is the content hash instead: `<prefix>mps-gpu-<label>-<hash><suffix>`
+//! under [`std::env::temp_dir`]. Registering the same bytes twice therefore maps
+//! the **same** file and does not rewrite it; two different images get two
+//! different names. The trade is that a file outlives the process that wrote it,
+//! so a repeated deployment reuses the image an earlier run left behind - which is
+//! exactly the reuse asked for, and safe because the name is derived from the
+//! bytes. The label is the caller's, sanitised, and only makes the file
+//! recognisable in the directory; the hash is the identity.
+//!
+//! The path a library was actually loaded from is reported by [`library_path`]
+//! (and [`image_path`] computes where a given image would go), so a host can find
+//! the files instead of having to guess the temporary directory's layout.
 
 use std::mem::size_of;
 use std::path::{Path, PathBuf};
@@ -378,6 +400,32 @@ pub fn last_failure() -> Option<String> {
     state().last_error.clone()
 }
 
+/// The file the library in force was loaded from, for the report.
+///
+/// `None` while nothing is loaded, so a host can use this as the "what did you
+/// load, and from where" answer beside [`backend_name`]. A library registered by
+/// bytes answers with its temporary image - the only place that file is named -
+/// which is what [`image_path`] computes in advance.
+pub fn library_path() -> Option<PathBuf> {
+    active().ok().map(|library| library.path().to_path_buf())
+}
+
+/// The temporary file an image of `bytes` lives in.
+///
+/// The name is derived from the bytes, so the answer is the same for the same
+/// image: a repeat registration reuses the file instead of minting a second one
+/// while the first stays mapped. `label` is sanitised into the name and only
+/// makes it recognisable; it does not steer the path. See the module docs.
+pub fn image_path(bytes: &[u8], label: &str) -> PathBuf {
+    let hash = image_hash(bytes);
+    temporary_dir().join(format!(
+        "{}{STEM}-{}-{hash:016x}{}",
+        platform_prefix(),
+        sanitised(label),
+        platform_suffix()
+    ))
+}
+
 /// Open exactly `path` and make it the library in force.
 ///
 /// The file is verified with the same two refusals as the search, so a bad
@@ -389,18 +437,23 @@ pub fn register_library(path: &Path) -> Result<(), String> {
     if !path.is_file() {
         return Err(format!("{}: not a file", path.display()));
     }
+    // The lock spans the open, so two threads cannot map the same file twice and
+    // a registration can never interleave with a mapping.
+    let mut guard = state();
+    install(&mut guard, path)
+}
+
+/// Install `path` as the library in force, with the state lock already held.
+fn install(guard: &mut State, path: &Path) -> Result<(), String> {
     // An idempotent re-registration costs nothing and cannot fail.
-    if state()
+    if guard
         .preferred
         .as_ref()
         .is_some_and(|current| current.path() == path)
     {
         return Ok(());
     }
-
     let library = open(path)?;
-
-    let mut guard = state();
     if let Some(previous) = guard.preferred.replace(Arc::clone(&library)) {
         // The replaced library is retired, not dropped: a device created from it
         // may still be running and its code must stay mapped.
@@ -410,7 +463,7 @@ pub fn register_library(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Write `bytes` to a temporary file and register that file.
+/// Write `bytes` to the file [`image_path`] derives, and register that file.
 ///
 /// # Why the bytes go through a file
 ///
@@ -419,29 +472,91 @@ pub fn register_library(path: &Path) -> Result<(), String> {
 /// reason this entry point exists - a JVM that carries a backend inside its jar
 /// unpacks it, and the host then registers the unpacked copy.
 ///
-/// The temporary file is deliberately **left in place**. The loader keeps it
-/// mapped for the rest of the process, and on Windows deleting a mapped image is
-/// refused anyway; a cleanup that ran early would either fail or unmap code a
-/// live function pointer points into. The name is the sanitised caller name plus
-/// the process id and a counter, so two images never collide.
-pub fn register_library_bytes(bytes: &[u8], name: &str) -> Result<(), String> {
+/// The file is deliberately **left in place**. The loader keeps it mapped for the
+/// rest of the process, and on Windows deleting a mapped image is refused anyway;
+/// a cleanup that ran early would either fail or unmap code a live function
+/// pointer points into. Because the name is the content hash, the second
+/// registration of an image writes nothing and maps the file the first one left
+/// behind - the algorithm is described in the module docs.
+pub fn register_library_bytes(bytes: &[u8], label: &str) -> Result<(), String> {
     if bytes.is_empty() {
         return Err(String::from("the library image is empty"));
     }
-    let path = temporary_path(name);
-    std::fs::write(&path, bytes).map_err(|error| format!("{}: {error}", path.display()))?;
-    register_library(&path)
+    let path = image_path(bytes, label);
+    // The write itself is under the lock: a second thread registering the same
+    // image would otherwise truncate the file the first one is about to map.
+    let mut guard = state();
+    if let Err(message) = write_image(&path, bytes) {
+        // A file this process cannot overwrite is one the loader already mapped
+        // (a hash collision, or an image of another build under the same label).
+        // Minting a per-call name is the fallback, not the rule.
+        let alternate = unique_path(&path);
+        write_image(&alternate, bytes)
+            .map_err(|error| format!("{message} (fallback {}: {error})", alternate.display()))?;
+        return install(&mut guard, &alternate);
+    }
+    install(&mut guard, &path)
 }
 
-/// Counter that keeps two temporary images of one process apart.
+/// Write the image, unless a file of that exact length is already there.
+///
+/// The name is the content hash, so "same length" is "same image" up to a hash
+/// collision - and a file the loader already mapped must not be rewritten at all,
+/// because opening a mapped image for writing is refused on Windows.
+fn write_image(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if std::fs::metadata(path).is_ok_and(|meta| meta.len() == bytes.len() as u64) {
+        return Ok(());
+    }
+    std::fs::write(path, bytes)
+}
+
+/// Counter that keeps the collision fallback of [`unique_path`] apart.
 static SERIAL: AtomicUsize = AtomicUsize::new(0);
 
-/// A unique temporary file name for one library image.
-fn temporary_path(name: &str) -> PathBuf {
-    let mut safe = String::with_capacity(name.len());
-    for ch in name.chars() {
-        // Only characters that are legal in a file name on every platform: a
-        // caller-supplied name must not be able to steer the path anywhere.
+/// The directory the temporary images live in.
+fn temporary_dir() -> PathBuf {
+    std::env::temp_dir()
+}
+
+/// A per-call name beside `base`, used when the content address is taken by a
+/// file that cannot be overwritten.
+fn unique_path(base: &Path) -> PathBuf {
+    let stem = base
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let serial = SERIAL.fetch_add(1, Ordering::Relaxed);
+    temporary_dir().join(format!(
+        "{stem}-{}-{serial}{}",
+        std::process::id(),
+        platform_suffix()
+    ))
+}
+
+/// Content address of an image: FNV-1a, 64 bit.
+///
+/// Nothing here needs a cryptographic hash - the address only has to separate the
+/// images a process is likely to register, and a collision costs a fallback name,
+/// not correctness (see [`write_image`]).
+fn image_hash(bytes: &[u8]) -> u64 {
+    const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+    const PRIME: u64 = 0x0000_0100_0000_01b3;
+    let mut hash = OFFSET;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(PRIME);
+    }
+    hash
+}
+
+/// `label` reduced to characters that are legal in a file name everywhere.
+///
+/// A caller-supplied label must not be able to steer the path, so anything that
+/// is not ASCII alphanumeric, `-`, `_` or `.` becomes `_`; an empty label falls
+/// back to the router's stem.
+fn sanitised(label: &str) -> String {
+    let mut safe = String::with_capacity(label.len());
+    for ch in label.chars() {
         if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.') {
             safe.push(ch);
         } else {
@@ -451,13 +566,7 @@ fn temporary_path(name: &str) -> PathBuf {
     if safe.is_empty() {
         safe.push_str(STEM);
     }
-    let serial = SERIAL.fetch_add(1, Ordering::Relaxed);
-    let pid = std::process::id();
-    std::env::temp_dir().join(format!(
-        "{}{STEM}-{safe}-{pid}-{serial}{}",
-        platform_prefix(),
-        platform_suffix()
-    ))
+    safe
 }
 
 /// Map one ABI status code onto the fork's reason type.

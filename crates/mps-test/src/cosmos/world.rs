@@ -481,6 +481,7 @@ fn default_softening_bounds_close_encounter() {
         frame_angular_velocity: Vector::ZERO,
         celestial_positions: None,
         space_weather: None,
+        atmosphere_model: None,
     };
     let acc = total_acceleration(
         Position::new(1.0, 0.0, 0.0),
@@ -1075,6 +1076,7 @@ fn n_body_optimized_matches_serial_reference_bit_identical() {
         frame_angular_velocity: Vector::ZERO,
         celestial_positions: None,
         space_weather: None,
+        atmosphere_model: None,
     };
 
     // Independent serial reference: per-body velocity-Verlet (the same formula as the production `verlet_step`).
@@ -1180,6 +1182,7 @@ fn highorder_bit_identical_helper(mode: OrbitIntegration) {
         frame_angular_velocity: Vector::ZERO,
         celestial_positions: None,
         space_weather: None,
+        atmosphere_model: None,
     };
 
     // Serial reference: advance each body with the matching pure function.
@@ -1360,6 +1363,7 @@ fn irregular_source_flag_shortcut_matches_full_near_field() {
         frame_angular_velocity: Vector::ZERO,
         celestial_positions: None,
         space_weather: None,
+        atmosphere_model: None,
     };
     let mut reference = Vec::new();
     for &(h, r0, v0, mass) in &init {
@@ -1465,6 +1469,7 @@ fn parallel_writeback_matches_serial_reference_bit_identical() {
         frame_angular_velocity: Vector::ZERO,
         celestial_positions: None,
         space_weather: None,
+        atmosphere_model: None,
     };
     let mut reference = Vec::new();
     for &(h, r0, v0, mass) in &init {
@@ -1818,6 +1823,7 @@ fn rapier_force_parallel_inject_matches_analytic_reference() {
         frame_angular_velocity: Vector::ZERO,
         celestial_positions: None,
         space_weather: None,
+        atmosphere_model: None,
     };
 
     let dt = 1.0;

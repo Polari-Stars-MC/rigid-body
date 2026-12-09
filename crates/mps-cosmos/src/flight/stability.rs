@@ -67,7 +67,10 @@ pub struct PowerIterationResult {
 }
 
 /// Linearize the dynamics around `state` with the given `controls` (assumed
-/// already trimmed by the caller).  Perturbation step is `h`.
+/// already trimmed by the caller).  Perturbation step is `h`; `tail_boom` is the
+/// centre-of-gravity-to-tail-rotor distance (m) the anti-torque force is derived
+/// from.
+#[allow(clippy::too_many_arguments)]
 pub fn linearize(
     state: &RigidBodyState,
     controls: &FlightControls,
@@ -77,6 +80,7 @@ pub fn linearize(
     gravity: &dyn Gravity,
     rotor_omega: f64,
     flat_plate_area: f64,
+    tail_boom: f64,
     h: f64,
     stations: u32,
 ) -> Option<StabilityDerivatives> {
@@ -94,6 +98,7 @@ pub fn linearize(
             controls,
             rotor_omega,
             flat_plate_area,
+            tail_boom,
             &airfoil,
             stations,
         )?;
@@ -183,6 +188,7 @@ pub fn linearize(
                 &ctrls_p,
                 rotor_omega,
                 flat_plate_area,
+                tail_boom,
                 &airfoil,
                 stations,
             )?;
@@ -198,6 +204,7 @@ pub fn linearize(
                 &ctrls_m,
                 rotor_omega,
                 flat_plate_area,
+                tail_boom,
                 &airfoil,
                 stations,
             )?;

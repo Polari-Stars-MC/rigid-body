@@ -50,6 +50,17 @@
 //! "what the pipeline reports" is a cast, not a translation (see
 //! `loader::unavailable`).
 //!
+//! # Temporary images
+//!
+//! [`register_library_bytes`] has to write the image to a file, because no
+//! supported loader maps one out of memory, and the file then stays for the life
+//! of the process. Its name is the content hash, so registering the same image
+//! again reuses that file instead of leaving a second copy of the backend in the
+//! temporary directory. [`library_path`] reports the file in force and
+//! [`image_path`] computes where a given image would be written, so a host can
+//! find the files instead of guessing the layout. The full reasoning is in
+//! [`loader`]'s module docs.
+//!
 //! [`GpuUnavailable::LibraryMissing`]: rapier3d::prelude::particle_pipeline::GpuUnavailable::LibraryMissing
 
 pub mod device;
@@ -111,6 +122,26 @@ pub fn backend_name() -> Option<String> {
 /// records cannot carry that detail.
 pub fn last_failure() -> Option<String> {
     loader::last_failure()
+}
+
+/// The file the library in force was loaded from.
+///
+/// `None` while nothing is loaded. A registration by bytes answers with the
+/// temporary image it was written to, which is the only place that file is named:
+/// the name is a content hash, so a host can also compute it in advance with
+/// [`image_path`] and find the images a previous run left behind.
+pub fn library_path() -> Option<std::path::PathBuf> {
+    ensure_installed();
+    loader::library_path()
+}
+
+/// The temporary file an image of `bytes` is written to.
+///
+/// The answer only depends on the bytes, so registering the same image twice
+/// lands on one file; `label` is sanitised into the name and only makes it
+/// recognisable. See [`loader`]'s module docs for why the images stay.
+pub fn image_path(bytes: &[u8], label: &str) -> std::path::PathBuf {
+    loader::image_path(bytes, label)
 }
 
 // ── C ABI ─────────────────────────────────────────────────────────────────────

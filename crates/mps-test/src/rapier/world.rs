@@ -572,8 +572,10 @@ mod tests {
         }
         // The shell is `magic` + the inline gate + the mirror and ingress
         // headers + the boxed state pointer. It is pinned here so a future field
-        // cannot silently grow the per-world allocation.
-        assert_eq!(std::mem::size_of::<WorldHandle>(), 160);
+        // cannot silently grow the per-world allocation. The ingress header is
+        // one published word (buffer, slot count and enable bit together), which
+        // is what a resize has to keep indivisible.
+        assert_eq!(std::mem::size_of::<WorldHandle>(), 144);
         mps_core::rapier::error::last_error_clear();
     }
 

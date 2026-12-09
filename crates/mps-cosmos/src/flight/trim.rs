@@ -18,8 +18,13 @@
 //! ## Supported targets
 //!
 //! [`hover_target`] — zero horizontal velocity, zero angular velocity, body
-//! level; the **only** unknown is collective (throttle fixed at 1.0; tail
-//! collective is set from main-rotor torque reaction afterwards).
+//! level; the unknowns are the collective and the **lateral cyclic**.  The
+//! lateral channel is needed because the tail rotor's anti-torque force is a
+//! real sideways force: the collective lifts the weight, and only a small bank of
+//! the thrust vector (what the lateral cyclic is) can cancel that force, so a
+//! collective-only trim could never reach this solver's tolerance.  Throttle is
+//! fixed at `1.0` and the tail collective stays at its trimmed value `0.0`
+//! (which is the point where the tail force is exactly the anti-torque one).
 //!
 //! [`level_flight_target`] — wings-level forward flight at a target airspeed
 //! and altitude; unknowns are collective + longitudinal cyclic + throttle.
@@ -49,11 +54,15 @@ pub enum TrimError {
 ///
 /// **The return value alone does not tell a caller whether a trim converged.**
 /// `Trimmer::trim` returns `Ok` with the last iterate when the iteration budget
-/// runs out (60 iterations) — the residual in that `Ok` is then far above this
+/// runs out (60 iterations) — the residual in that `Ok` is then above this
 /// value. "The solver returned an answer" and "the answer is a converged trim"
 /// are therefore two different facts, and a caller that needs the second one
 /// (the C ABI does, see [`super::controller::trim_converged`]) has to compare the
 /// reported residual against this tolerance.
+///
+/// A hover trim meets it since the anti-torque force follows the boom lever arm
+/// and the lateral cyclic is a trim unknown; the tolerance is stated here for
+/// every target, including the ones that can still exhaust the budget.
 pub(crate) const TOLERANCE_LINEAR: f64 = 1.0e-4;
 
 /// The angular-residual stop condition of [`Trimmer::trim`], in rad/s².
@@ -116,6 +125,9 @@ impl Trimmer {
     /// Trim the aircraft.  Returns the controls that produce a zero
     /// acceleration residual plus a convergence report, or a [`TrimError`]
     /// when Newton fails to converge.
+    ///
+    /// `tail_boom` is the distance from the centre of gravity to the tail rotor
+    /// (m): the lever arm the anti-torque force is derived from.
     pub fn trim(
         target: &FlightTarget,
         rotor: &RotorParams,
@@ -124,9 +136,10 @@ impl Trimmer {
         gravity: &dyn Gravity,
         rotor_omega: f64,
         flat_plate_area: f64,
+        tail_boom: f64,
         stations: u32,
     ) -> Result<TrimControls, TrimError> {
-        if !rotor.valid() || !tail_rotor.valid() {
+        if !rotor.valid() || !tail_rotor.valid() || !tail_boom.is_finite() || tail_boom <= 0.0 {
             return Err(TrimError::BadInputs);
         }
         let (initial_controls, n_unknowns) = match *target {
@@ -149,7 +162,7 @@ impl Trimmer {
                     tail_collective: 0.0,
                     throttle: 1.0,
                 };
-                (ctrls, 1u32) // just collective
+                (ctrls, 2u32) // collective + lateral cyclic
             }
             FlightTarget::LevelFlight {
                 airspeed,
@@ -208,19 +221,18 @@ impl Trimmer {
                 controls,
                 rotor_omega,
                 flat_plate_area,
+                tail_boom,
                 &airfoil,
                 stations,
             )?;
             let a_lin = report.force_world / state.mass;
-            // Angular residual: for the trim Jacobian we use only the
-            // linear residual for the Hover target (the 4-channel trim
-            // is governed by steady-force balance; the anti-torque
-            // residual would otherwise dominate the cost and the
-            // single collective channel cannot fix it — tail collective
-            // is the channel that fixes yaw torque, and it is not part
-            // of the hover unknown set here).  This keeps Newton on the
-            // well-conditioned linear path that dominates an isolated
-            // lift / weight / forward-force trim.
+            // Angular residual: the Hover target solves linear force balance
+            // only, and reports a zero angular residual by construction — the
+            // lateral tail force it now trims is a *force*, while the yaw moment
+            // the tail rotor exists for is already cancelled by the model itself
+            // (the anti-torque thrust is derived from the main-rotor torque).
+            // Level flight keeps the moment residual, which is what its cyclic
+            // channels act on.
             let a_ang = match *target {
                 FlightTarget::Hover { .. } => Vector::ZERO,
                 FlightTarget::LevelFlight { .. } => {
@@ -241,11 +253,13 @@ impl Trimmer {
         let tol_ang = TOLERANCE_ANGULAR;
 
         let mut packed: [f64; 5] = pack_controls(&initial_controls);
-        // Which channels participate in the Newton update.  For hover: just
-        // collective (channel 0).  For steady level flight: collective,
-        // longitudinal cyclic, and throttle (0, 1, 4).
+        // Which channels participate in the Newton update.  For hover:
+        // collective and lateral cyclic (0, 2) - the collective carries the
+        // weight, the lateral cyclic cancels the tail rotor's sideways force.
+        // For steady level flight: collective, longitudinal cyclic, and throttle
+        // (0, 1, 4).
         let active: Vec<usize> = match *target {
-            FlightTarget::Hover { .. } => vec![0],
+            FlightTarget::Hover { .. } => vec![0, 2],
             FlightTarget::LevelFlight { .. } => vec![0, 1, 4],
         };
 

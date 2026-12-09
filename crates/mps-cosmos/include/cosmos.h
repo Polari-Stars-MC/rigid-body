@@ -406,8 +406,40 @@
  *   `cosmos_body_add_torque_impulse`, `cosmos_body_angvel_out`,
  *   `cosmos_abi_version` itself, plus a `caught_up` flag on the domain
  *   catch-up report. No existing symbol changed.
+ * - `5`: additive symbols of the flight layer and body removal, and **one
+ *   appended struct field**: `CosmosFlightConfig::tail_boom` (the anti-torque
+ *   force's lever arm) landed at the end of the struct, so every earlier field
+ *   offset is unchanged but a host compiled against a 4 header must rebuild
+ *   before it passes a `CosmosFlightConfig`. `cosmos_world_set_atmosphere_model`
+ *   / `cosmos_world_atmosphere_model` joined the same revision.
  */
-#define COSMOS_ABI_VERSION 4
+#define COSMOS_ABI_VERSION 5
+
+/**
+ * The world-level planet override's "infer it from the central body" code, the
+ * value [`cosmos_world_atmosphere_model`] reports for a world that never set one.
+ */
+#define COSMOS_ATMOSPHERE_INFER -1
+
+/**
+ * [`cosmos_world_set_atmosphere_model`] code: the US Standard Atmosphere 1976.
+ */
+#define COSMOS_ATMOSPHERE_EARTH 0
+
+/**
+ * [`cosmos_world_set_atmosphere_model`] code: the Mars engineering profile.
+ */
+#define COSMOS_ATMOSPHERE_MARS 1
+
+/**
+ * [`cosmos_world_set_atmosphere_model`] code: the Titan engineering profile.
+ */
+#define COSMOS_ATMOSPHERE_TITAN 2
+
+/**
+ * [`cosmos_world_set_atmosphere_model`] code: the Jupiter engineering profile.
+ */
+#define COSMOS_ATMOSPHERE_JUPITER 3
 
 /**
  * Result codes for frame-scope registration.
@@ -1278,7 +1310,7 @@ typedef struct CosmosFlightConfig {
    */
   struct CosmosRotorParams main_rotor;
   /**
-   * Tail rotor (anti-torque, thrust along body `-y`).
+   * Tail rotor (anti-torque, thrust along body `+y` at the tail boom).
    */
   struct CosmosRotorParams tail_rotor;
   /**
@@ -1289,6 +1321,16 @@ typedef struct CosmosFlightConfig {
    * Airframe equivalent flat-plate area `f = S*Cd` [m^2]; `0` neglects parasite drag.
    */
   double flat_plate_area;
+  /**
+   * Distance from the centre of gravity to the tail rotor [m]: the lever arm
+   * the anti-torque force is derived from. Must be finite and positive. The
+   * force is `main-rotor torque / tail_boom`, applied at the boom, so the
+   * moment it produces about the centre of gravity cancels the torque; the
+   * tail rotor's own radius is only its disc size and does not enter that
+   * derivation. Added in v6 (appended, so every earlier field offset is
+   * unchanged).
+   */
+  double tail_boom;
   /**
    * Timestep one step advances [s]; must be positive.
    */
@@ -1433,7 +1475,8 @@ typedef struct CosmosFlightTrim {
    */
   double cyclic_lon;
   /**
-   * Trimmed lateral cyclic pitch [rad] (always the starting value: not a trim unknown).
+   * Trimmed lateral cyclic pitch [rad] (the hover trim's second unknown: it
+   * cancels the tail rotor's sideways force).
    */
   double cyclic_lat;
   /**
@@ -1710,6 +1753,39 @@ uint8_t cosmos_world_space_weather_out(const struct CosmosWorld *world,
                                        double *out_f107,
                                        double *out_f107_ref,
                                        double *out_alpha);
+
+/**
+ * Force one planet's atmosphere profile in the drag path, or go back to inferring
+ * it. Returns 1 / 0.
+ *
+ * `model` is one of [`COSMOS_ATMOSPHERE_EARTH`], [`COSMOS_ATMOSPHERE_MARS`],
+ * [`COSMOS_ATMOSPHERE_TITAN`], [`COSMOS_ATMOSPHERE_JUPITER`], or
+ * [`COSMOS_ATMOSPHERE_INFER`] to clear the override. The selected profile is what
+ * **both** drag paths read - the `RapierForce` force injection and the explicit
+ * integrators - because they read the same world slot, so a world can never fly
+ * two different atmospheres. Without an override the planet is inferred from the
+ * central body's name, which is how every scene worked before this entry.
+ *
+ * The override selects the *profile*, not the *anchor*: a central body that
+ * declares a density still scales it (`surface_density / model datum`), exactly
+ * as it does for the inferred planet, and a body that declares none is flown
+ * unscaled.
+ *
+ * A null `world` returns 0 with `ERR_NULL_POINTER`; an unknown `model` code
+ * returns 0 with `ERR_INVALID_ARGUMENT` and leaves the setting untouched.
+ */
+uint8_t cosmos_world_set_atmosphere_model(struct CosmosWorld *world, int32_t model);
+
+/**
+ * Report the forced planet of the drag path: one of the [`COSMOS_ATMOSPHERE_*`]
+ * codes, or [`COSMOS_ATMOSPHERE_INFER`] when the profile is inferred from the
+ * central body (the default).
+ *
+ * A null `world` also answers [`COSMOS_ATMOSPHERE_INFER`], with `ERR_NULL_POINTER`
+ * in the error slot; the answer alone therefore means "no override is in effect"
+ * in both cases and the error slot distinguishes them.
+ */
+int32_t cosmos_world_atmosphere_model(const struct CosmosWorld *world);
 
 /**
  * Advance one step and return an `int`-encoded `StepResult`:
@@ -2984,7 +3060,8 @@ uint8_t cosmos_world_remove_body(struct CosmosWorld *world, uint64_t body);
  * `ERR_NOT_FOUND` when `body` is not a live body, and `ERR_INVALID_ARGUMENT` when the
  * configuration is outside the flight model's domain (`FlightConfig::valid`: valid rotor
  * parameters, `rotor_omega > 0`, `dt > 0`, `stations >= 2`, `flat_plate_area >= 0`,
- * `air_density > 0`, everything finite). A refused configuration stores nothing.
+ * `tail_boom > 0`, `air_density > 0`, everything finite). A refused configuration stores
+ * nothing.
  *
  * The new controller starts with **zeroed pilot inputs**, i.e. throttle 0, i.e. a stopped
  * rotor — and the blade-element model refuses a non-positive rotor speed, so
@@ -3088,10 +3165,11 @@ uint32_t cosmos_flight_step(struct CosmosWorld *world,
  * Solve the hover trim for the controller of `body` and write the answer out.
  *
  * Hover means: zero horizontal velocity, zero angular velocity, body level. The unknowns are
- * the main-rotor collective with the throttle held at 1, and the tail collective is derived
- * from the main-rotor torque reaction afterwards — the solver is
- * [`crate::flight::Trimmer::trim`], Newton–Raphson with a central-difference Jacobian and a
- * damped Gauss–Newton step.
+ * the main-rotor collective with the throttle held at 1, and the **lateral cyclic**, which
+ * cancels the tail rotor's sideways force; the yaw moment itself is already balanced because
+ * the model derives the anti-torque thrust from the main-rotor torque and the tail boom. The
+ * solver is [`crate::flight::Trimmer::trim`], Newton–Raphson with a central-difference
+ * Jacobian and a damped Gauss–Newton step.
  *
  * `mass` (kg) and `altitude` (m) are **inputs**: the Rust solver takes the aircraft's mass
  * from the caller (it does not read it off the body), because "what collective holds *this*
@@ -3113,11 +3191,11 @@ uint32_t cosmos_flight_step(struct CosmosWorld *world,
  *   with its residual — and nothing is applied;
  * - or the rotor cannot hold this target (`Infeasible`).
  *
- * **What a hover trim cannot do here**: its only unknown is the collective. The tail rotor's
- * anti-torque thrust enters the model as a lateral force derived from the main-rotor torque,
- * and no collective can cancel it, so a rotorcraft with a real tail rotor normally lands at a
- * residual of a few m/s² and this entry answers `ERR_UNSUPPORTED` with that residual visible.
- * That is the layer's actual behaviour, published rather than hidden.
+ * **Why this used to answer `ERR_UNSUPPORTED`** — the anti-torque thrust was derived by dividing
+ * the main-rotor torque by the *tail rotor radius* instead of by the tail boom, which turned a
+ * few hundred N·m into a multi-kN lateral force no collective could cancel, and the trim landed
+ * at a residual of a few m/s². With the force derived from the boom (`tail_boom`) and applied at
+ * the boom, a hover trim on a real airframe converges and this entry answers `ERR_OK`.
  */
 uint32_t cosmos_flight_trim_hover(const struct CosmosWorld *world,
                                   uint64_t body,

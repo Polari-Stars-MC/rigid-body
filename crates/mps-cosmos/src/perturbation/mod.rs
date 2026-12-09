@@ -25,16 +25,19 @@
 //! `weather = None`. [`atmosphere_density_at`] stays public and unchanged as the exponential
 //! (the non-terrestrial fallback).
 //!
-//! # The planet selector is the central body, not a new world setting
+//! # The planet selector: inferred from the central body, overridable per world
 //!
 //! A scene already names its planet by setting the world's `central_body`, and the drag paths
 //! already hand that body to the density selector, so a world whose central body is Mars flies
 //! the Mars profile with no API change at all (and no C ABI change, so a Java host gets the
-//! planet it set). [`atmosphere_density_at_model_planet_with`] is the same selector with the
-//! planet forced explicitly, for a scene whose central body is not named after its planet.
-//! Earth keeps the exact US76 expression it had: the shipped Earth row's `surface_density` is
-//! the model's datum density, so the scaling factor is exactly `1.0` and the result is
-//! bit-for-bit the old one.
+//! planet it set). A world can also **override** the inference, for a scene whose central body
+//! is not named after the planet it flies (a renamed row, a fictional world): the world's
+//! `atmosphere_model` slot travels to both paths through `AccelContext`, and
+//! [`atmosphere_density_at_model_planet_with`] is the same selector with the planet forced
+//! explicitly. Unset, the slot is `None` and the name dispatch runs, so nothing changes for a
+//! world that never touches it. Earth keeps the exact US76 expression it had: the shipped Earth
+//! row's `surface_density` is the model's datum density, so the scaling factor is exactly `1.0`
+//! and the result is bit-for-bit the old one.
 
 use mps_formula::celestial_data::{CelestialBody, G, SOLAR_PRESSURE_AT_1AU};
 use mps_formula::ffi::Vec3;
@@ -174,10 +177,11 @@ impl SpaceWeather {
 ///   profile ([`AtmosphereModel`], one of the three `AtmosphereModel` variants
 ///   `mps-formula` documents; none of them is a published standard), scaled the
 ///   same way, `body.surface_density / model.datum_density`. The shipped Mars row
-///   scales by `0.020 / 0.01555 = 1.29` because its `surface_density` is inside
-///   the fact sheet's own scatter (`~0.016 +/- 0.006 kg/m^3`); the Jupiter row
-///   declares no atmosphere at all (the 1-bar level is not a surface), so it is
-///   used unscaled instead of being silently zeroed.
+///   carries the model's own datum density, so its scale factor is exactly `1.0`
+///   and the model governs (it used to carry `0.020 kg/m^3`, 29 % above the datum,
+///   which is 29 % of extra drag on every Mars result); the Jupiter row declares no
+///   atmosphere at all (the 1-bar level is not a surface), so it is used unscaled
+///   instead of being silently zeroed.
 /// * A body that declares no atmosphere (`surface_density <= 0` or
 ///   `scale_height <= 0`) and names none of the four planets -> `0.0`.
 /// * Every other body -> the exponential [`atmosphere_density_at`] (Venus, and
@@ -243,6 +247,10 @@ pub fn atmosphere_density_at_model_planet(
 
 /// [`atmosphere_density_at_model_planet`] with the optional solar-activity (F10.7)
 /// modulation of [`SpaceWeather`] on top.
+///
+/// This is the function both drag paths call, with the world's `atmosphere_model`
+/// slot as `planet`: `None` infers the planet from the central body, `Some` is the
+/// host's world-level override (`CosmosWorld::set_atmosphere_model`).
 pub fn atmosphere_density_at_model_planet_with(
     body: &CelestialBody,
     altitude_above_surface: f64,

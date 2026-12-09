@@ -401,6 +401,7 @@ fn both_integration_paths_see_the_same_drag_density() {
             frame_angular_velocity: Vector::ZERO,
             celestial_positions: None,
             space_weather: weather,
+            atmosphere_model: None,
         };
         // The density both paths must see under this setting.
         let rho = atmosphere_density_at_model_with(earth, ALTITUDE, weather);
@@ -508,6 +509,211 @@ fn both_integration_paths_see_the_same_drag_density() {
     println!(
         "[paths] world.rs and integrator.rs both read atmosphere_density_at_model_with, with the \
          modulation off and on"
+    );
+}
+
+/// **The world-level planet override reaches both drag paths, and "no override"
+/// stays bit-identical to the inference.**
+///
+/// A scene whose central body is not named after the planet it flies (a renamed
+/// row, a fictional world, a probe dropped into another planet's air) had no way to
+/// choose a profile: the selector only looked at `central_body.name`. The world now
+/// carries an override, and this test drives the same two paths
+/// `both_integration_paths_see_the_same_drag_density` drives:
+///
+/// 1. the explicit integrator (`OrbitIntegration::Verlet`, i.e. the in-engine
+///    `AccelContext` the world builds, not a hand-built one);
+/// 2. the `RapierForce` injection.
+///
+/// The central body is **Earth** and the override is **Mars**, so the inferred and
+/// overridden densities differ by an order of magnitude and neither tolerance below
+/// can confuse them. The last part pins the default: `None` (never set, or set back
+/// explicitly) reproduces the inferred density bit for bit, so a world that never
+/// touches the setting is the world it always was.
+#[test]
+fn world_atmosphere_override_reaches_both_paths_and_unset_is_bit_identical() {
+    use mps_cosmos::bodies::satellite_builder;
+    use mps_cosmos::world::{CosmosWorld, CosmosWorldConfig, OrbitIntegration, PerturbationConfig};
+
+    const ALTITUDE: f64 = 50_000.0;
+    const MASS: f64 = 1_000.0;
+    const CD: f64 = 2.2;
+    const AREA: f64 = 10.0;
+    const DT: f64 = 1.0;
+    /// The injection path evaluates the drag once, at the initial velocity, so its
+    /// measurement is exact at any step length; the explicit path integrates across
+    /// the step, so it is measured over a shorter one (see its tolerance).
+    const DT_EXPLICIT: f64 = 2.0e-3;
+
+    let earth = get_celestial_body(CelestialBodyId::Earth);
+    let position = Vector::new(earth.equatorial_radius + ALTITUDE, 0.0, 0.0);
+    let velocity = Vector::new(0.0, 100.0, 0.0);
+    let atmosphere_velocity = Vector::new(0.0, 0.0, earth.rotation_rate).cross(position);
+
+    // The two densities at stake: what the *name* selects (Earth, US76) and what the
+    // override selects (Mars, row-scaled). They must be far apart for the checks
+    // below to mean anything.
+    let rho_inferred = atmosphere_density_at_model_with(earth, ALTITUDE, None);
+    let rho_override =
+        atmosphere_density_at_model_planet(earth, ALTITUDE, Some(AtmosphereModel::Mars));
+    assert!(
+        rho_inferred > 0.0 && rho_override > 5.0 * rho_inferred,
+        "the override must be distinguishable from the inferred US76 density: {rho_override:e} \
+         vs {rho_inferred:e} kg/m3"
+    );
+    let drag_acceleration = |density: f64| {
+        atmospheric_drag_force(velocity, atmosphere_velocity, density, CD, AREA, MASS)
+            .expect("valid drag parameters")
+            / MASS
+    };
+    let expected_override = drag_acceleration(rho_override);
+    let expected_inferred = drag_acceleration(rho_inferred);
+
+    let perturbation = PerturbationConfig {
+        enable_drag: true,
+        drag_coefficient: CD,
+        area: AREA,
+        ..PerturbationConfig::default()
+    };
+
+    // One step of a world `mode`, drag on minus drag off, with `model` as the
+    // override (`None` = infer).
+    let drag_acceleration_through =
+        |mode: OrbitIntegration, model: Option<AtmosphereModel>, enable_drag: bool, dt: f64| {
+            let mut world = CosmosWorld::new(CosmosWorldConfig {
+                gravity: Vector::ZERO,
+                dt,
+                central_body: Some(earth),
+                orbit_integration: mode,
+                ..CosmosWorldConfig::default()
+            });
+            world.set_atmosphere_model(model);
+            let body = world.insert_body(
+                satellite_builder(MASS, position, velocity, 1.0)
+                    .linear_damping(0.0)
+                    .angular_damping(0.0),
+            );
+            world.set_perturbation(
+                body,
+                PerturbationConfig {
+                    enable_drag,
+                    ..perturbation
+                },
+            );
+            world.step(dt);
+            world.body_linvel(body).expect("live body")
+        };
+
+    // ── 1. The explicit integrator path. ──
+    let explicit_override = (drag_acceleration_through(
+        OrbitIntegration::Verlet,
+        Some(AtmosphereModel::Mars),
+        true,
+        DT_EXPLICIT,
+    ) - drag_acceleration_through(
+        OrbitIntegration::Verlet,
+        Some(AtmosphereModel::Mars),
+        false,
+        DT_EXPLICIT,
+    )) / DT_EXPLICIT;
+    let explicit_error =
+        (explicit_override - expected_override).length() / expected_override.length();
+    println!(
+        "[override] explicit integrator drag = {:.9e} m/s2 (density {rho_override:.9e} kg/m3, \
+         relative error {explicit_error:e})",
+        explicit_override.length()
+    );
+    // The explicit path integrates the drag across the step, so this is a
+    // discretisation-level statement (measured ~1e-3 at this step length), not a bit
+    // comparison; the two candidate densities are an order of magnitude apart.
+    assert!(
+        explicit_error < 1.0e-2,
+        "the explicit integrator must fly the overridden Mars profile: {} vs the expected {} \
+         m/s2 (relative error {explicit_error:e})",
+        explicit_override.length(),
+        expected_override.length()
+    );
+
+    // ── 2. The RapierForce injection path. ──
+    let injected_override = (drag_acceleration_through(
+        OrbitIntegration::RapierForce,
+        Some(AtmosphereModel::Mars),
+        true,
+        DT,
+    ) - drag_acceleration_through(
+        OrbitIntegration::RapierForce,
+        Some(AtmosphereModel::Mars),
+        false,
+        DT,
+    )) / DT;
+    let injection_error =
+        (injected_override - expected_override).length() / expected_override.length();
+    println!(
+        "[override] RapierForce inject drag = {:.9e} m/s2 (relative error {injection_error:e})",
+        injected_override.length()
+    );
+    assert!(
+        injection_error < 1.0e-6,
+        "the injection path must fly the overridden Mars profile: {} vs the expected {} m/s2 \
+         (relative error {injection_error:e})",
+        injected_override.length(),
+        expected_override.length()
+    );
+    assert!(
+        (explicit_override - injected_override).length() <= 1.0e-2 * expected_override.length(),
+        "both paths must use the override: explicit {explicit_override:?} vs injected \
+         {injected_override:?}"
+    );
+
+    // ── 3. No override is the inference, bit for bit. `None` written explicitly
+    // through the setter must be the untouched world, and both must be the
+    // inferred (US76) drag - never the Mars profile. ──
+    let untouched = drag_acceleration_through(OrbitIntegration::RapierForce, None, true, DT);
+    let cleared = {
+        let mut world = CosmosWorld::new(CosmosWorldConfig {
+            gravity: Vector::ZERO,
+            dt: DT,
+            central_body: Some(earth),
+            orbit_integration: OrbitIntegration::RapierForce,
+            ..CosmosWorldConfig::default()
+        });
+        world.set_atmosphere_model(Some(AtmosphereModel::Mars));
+        world.clear_atmosphere_model();
+        let body = world.insert_body(
+            satellite_builder(MASS, position, velocity, 1.0)
+                .linear_damping(0.0)
+                .angular_damping(0.0),
+        );
+        world.set_perturbation(body, perturbation);
+        world.step(DT);
+        world.body_linvel(body).expect("live body")
+    };
+    let untouched_bits = (
+        untouched.x.to_bits(),
+        untouched.y.to_bits(),
+        untouched.z.to_bits(),
+    );
+    assert_eq!(
+        (
+            cleared.x.to_bits(),
+            cleared.y.to_bits(),
+            cleared.z.to_bits()
+        ),
+        untouched_bits,
+        "a cleared override must be the untouched world, bit for bit: {cleared:?} vs {untouched:?}"
+    );
+    let untouched_drag = (untouched
+        - drag_acceleration_through(OrbitIntegration::RapierForce, None, false, DT))
+        / DT;
+    assert!(
+        (untouched_drag - expected_inferred).length() <= 1.0e-6 * expected_inferred.length(),
+        "without an override the engine must keep the inferred US76 density: {} vs {} m/s2",
+        untouched_drag.length(),
+        expected_inferred.length()
+    );
+    println!(
+        "[override] unset world drag = {:.9e} m/s2 (inferred density {rho_inferred:.9e} kg/m3)",
+        untouched_drag.length()
     );
 }
 
@@ -708,11 +914,9 @@ fn tidal_torque_drives_spin_toward_synchronous() {
 /// both worlds, and since drag is `-0.5*rho*|v_rel|*v_rel*Cd*A/m` the ratio of the
 /// two drag accelerations is exactly the ratio of the two densities.
 ///
-/// It also pins that the Mars profile is *not* the Mars exponential the engine
-/// used before (the shipped row, 0.020 kg/m^3 and 11.1 km, was fitted to the same
-/// surface state, so the two agree to a few percent - close, not identical), and
-/// that the engine's Mars density is the model times the row's scale factor to the
-/// last bit.
+/// It also pins that the engine's Mars density is the model times the row's scale
+/// factor to the last bit - and, because the shipped row now carries the model's
+/// own datum, that the row contributes exactly nothing to the number.
 #[test]
 fn mars_scene_drag_is_the_ratio_the_two_models_predict() {
     use mps_cosmos::bodies::satellite_builder;
@@ -782,28 +986,37 @@ fn mars_scene_drag_is_the_ratio_the_two_models_predict() {
     );
 
     // The engine's Mars density is the Mars model times the row's own scale
-    // factor, bit for bit - the same rule Earth has always used.
+    // factor, bit for bit - the same rule Earth has always used. The shipped row
+    // now carries the model's datum, so the factor is exactly 1.0 and the model
+    // alone governs.
     let mars_model = AtmosphereModel::Mars
         .density(ALTITUDE)
         .expect("a Mars altitude inside the model");
     let mars_scale = mars.surface_density / AtmosphereModel::Mars.datum_density_kg_m3();
-    assert!(
-        rel(rho_mars, mars_model * mars_scale) < 1.0e-15,
-        "the engine's Mars density {rho_mars:e} must be the Mars model {mars_model:e} * \
-         {mars_scale:.9} (row {:.3} / datum {:.5})",
+    assert_eq!(
+        mars_scale,
+        1.0,
+        "the shipped Mars row must scale by exactly 1.0, got {mars_scale:.17} (row {:.9} vs datum \
+         {:.9})",
         mars.surface_density,
         AtmosphereModel::Mars.datum_density_kg_m3()
     );
+    assert_eq!(
+        rho_mars.to_bits(),
+        mars_model.to_bits(),
+        "the engine's Mars density {rho_mars:e} must be the Mars model {mars_model:e}, bit for bit"
+    );
 
-    // Not the old exponential: the shipped Mars row was an exponential fit to the
-    // same surface state, so the two are close - but 3 % apart is far above the
-    // injection path's 1e-6 noise, which is what makes "the model is used" a real
-    // claim rather than a coincidence.
+    // The row's own exponential uses the model's numbers too (datum density, the
+    // fit's isothermal scale height), so it is the same atmosphere up to the
+    // rounding of a different arithmetic path - no longer a separate, 29 %-thicker
+    // atmosphere that the model path could be confused with.
     let mars_exponential = atmosphere_density_at(mars, ALTITUDE);
     assert!(
-        (rho_mars / mars_exponential - 1.0).abs() > 0.03,
-        "the Mars profile {rho_mars:e} must differ from the pre-existing exponential \
-         {mars_exponential:e} kg/m3 by more than 3 %"
+        rel(mars_exponential, mars_model) < 1.0e-12,
+        "the row's exponential {mars_exponential:e} must be the model's profile {mars_model:e} at \
+         {ALTITUDE} m (relative difference {})",
+        rel(mars_exponential, mars_model)
     );
 
     // The ratio the two models predict, and the ratio the engine produces.
@@ -829,15 +1042,111 @@ fn mars_scene_drag_is_the_ratio_the_two_models_predict() {
         earth_drag.length()
     );
     println!(
-        "[planets] Mars row surface_density {:.4} kg/m3 vs the model's datum {:.5} kg/m3 -> scale \
-         {mars_scale:.6} (the shipped row is inside the fact sheet's 0.016 +/- 0.006 scatter)",
+        "[planets] Mars row surface_density {:.9} kg/m3 vs the model's datum {:.9} kg/m3 -> scale \
+         {mars_scale:.6} (the row now carries the model's own datum, so the model governs)",
         mars.surface_density,
         AtmosphereModel::Mars.datum_density_kg_m3()
     );
 }
 
-/// **A world that never selects a planet is bit-for-bit yesterday's world.**
+/// **A Mars drag is the model's own value, and Earth is unchanged bit for bit.**
 ///
+/// The shipped Mars row used to carry `surface_density = 0.020 kg/m^3`, 29 % above
+/// the model's own datum (`636 Pa / (191.18 J/(kg*K) * 214 K) = 0.01555 kg/m^3`),
+/// and the row scaling `surface_density / datum` carried that into every Mars drag
+/// number. The row now carries the model's datum (and the fit's own isothermal
+/// scale height), so the scale is exactly `1.0` and the model governs.
+///
+/// The pin: at a stated altitude the engine's Mars density *and* its drag
+/// acceleration are the model's own, to `ROW_DENSITY_TOLERANCE` relative - the old
+/// row would have been 28.6 % away, twelve orders of magnitude above it. Earth's
+/// row is untouched, so its density and drag stay bit-identical to the US76
+/// expression the engine has always used.
+#[test]
+fn mars_drag_is_the_model_value_and_earth_is_unchanged_bit_for_bit() {
+    /// Relative tolerance on "the row contributes nothing": the two sides are the
+    /// same float, so this is rounding headroom, not a modelling margin.
+    const ROW_DENSITY_TOLERANCE: f64 = 1.0e-12;
+    /// A stated altitude inside the Mars model's valid range.
+    const ALTITUDE: f64 = 40_000.0;
+
+    fn rel(got: f64, want: f64) -> f64 {
+        (got - want).abs() / want.abs().max(1.0e-30)
+    }
+
+    let mars = get_celestial_body(CelestialBodyId::Mars);
+    let earth = get_celestial_body(CelestialBodyId::Earth);
+
+    // The row's two exponential numbers are the model's own.
+    let mars_model = AtmosphereModel::Mars
+        .density(ALTITUDE)
+        .expect("a valid Mars altitude");
+    assert!(
+        rel(
+            mars.surface_density,
+            AtmosphereModel::Mars.datum_density_kg_m3()
+        ) < ROW_DENSITY_TOLERANCE,
+        "the Mars row density {} must be the model's datum {}",
+        mars.surface_density,
+        AtmosphereModel::Mars.datum_density_kg_m3()
+    );
+    let mars_profile = AtmosphereModel::Mars
+        .profile()
+        .expect("the Mars model has a profile");
+    let model_scale_height = mars_profile.specific_gas_constant
+        * mars_profile.layers[0].base_temperature_k
+        / mars_profile.gravity_m_s2;
+    assert!(
+        rel(mars.scale_height, model_scale_height) < ROW_DENSITY_TOLERANCE,
+        "the Mars row scale height {} must stay consistent with the model's own {} m",
+        mars.scale_height,
+        model_scale_height
+    );
+
+    // The engine's Mars density and drag are the model's, to the stated tolerance.
+    let position = Vector::new(mars.equatorial_radius + ALTITUDE, 0.0, 0.0);
+    let velocity = Vector::new(0.0, 100.0, 0.0);
+    let atmosphere_velocity = Vector::new(0.0, 0.0, mars.rotation_rate).cross(position);
+    let rho_engine = atmosphere_density_at_model(mars, ALTITUDE);
+    assert!(
+        rel(rho_engine, mars_model) < ROW_DENSITY_TOLERANCE,
+        "the engine's Mars density {rho_engine:e} must be the model's {mars_model:e} kg/m3 \
+         (relative difference {})",
+        rel(rho_engine, mars_model)
+    );
+    let drag = |density: f64| {
+        atmospheric_drag_force(velocity, atmosphere_velocity, density, 2.2, 10.0, 1_000.0)
+            .expect("valid drag parameters")
+    };
+    let drag_engine = drag(rho_engine);
+    let drag_model = drag(mars_model);
+    assert!(
+        (drag_engine - drag_model).length() / drag_model.length() < ROW_DENSITY_TOLERANCE,
+        "the Mars drag {drag_engine:?} N must be the model's own {drag_model:?} N"
+    );
+
+    // Earth: untouched row, so the density and the drag are bit-identical to US76.
+    let rho_earth = atmosphere_density_at_model(earth, ALTITUDE);
+    let us76 = mps_formula::spaceflight::perturbation::standard_atmosphere_density(ALTITUDE)
+        .expect("a valid Earth altitude");
+    assert_eq!(
+        rho_earth.to_bits(),
+        us76.to_bits(),
+        "the Earth density {rho_earth:e} must stay bit-identical to US76 {us76:e} kg/m3"
+    );
+    assert_eq!(
+        drag(rho_earth).x.to_bits(),
+        drag(us76).x.to_bits(),
+        "the Earth drag must stay bit-identical to the US76 drag"
+    );
+    println!(
+        "[mars-row] {ALTITUDE:.0} m: engine {rho_engine:.9e} vs model {mars_model:e} kg/m3 \
+         (relative {}); Earth {rho_earth:.9e} kg/m3 bit-identical to US76",
+        rel(rho_engine, mars_model)
+    );
+}
+
+/// **A world that never selects a planet is bit-for-bit yesterday's world.**///
 /// The planet models changed exactly one expression: the density the drag path
 /// reads. Everything below it (the drag formula, the force injection, the
 /// integrators) is untouched, so proving the density is bit-identical proves the

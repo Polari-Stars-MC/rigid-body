@@ -267,3 +267,179 @@ fn ingress_enable_rejects_an_impossible_capacity() {
     assert_eq!(world_ingress_disable(world), Bool::TRUE);
     world_destroy(world);
 }
+
+// ── The publication, driven by hand ──────────────────────────────────────────
+//
+// A producer that straddles a re-enable is a producer holding the publication
+// from before it. `push` reads that publication as one word, so the test can
+// perform the read itself, re-enable, and then push - the exact interval the
+// scheduler would otherwise have to hit on its own. The queue is driven here
+// without a world, because the interleaving is a property of the ring.
+//
+// The two command kinds are `pub(crate)` in `mps-core` (they are not part of the
+// C header), so they are spelled out here.
+const FORCE: u64 = 0;
+const TORQUE: u64 = 1;
+
+/// The slot count is published *with* the buffer, so a reader cannot pair a
+/// retired count with the new, smaller buffer.
+#[test]
+fn a_publication_keeps_the_slot_count_of_its_own_buffer() {
+    let ingress = CommandIngress::new();
+    assert!(ingress.enable(4096));
+    let retired = ingress.published();
+    assert_eq!(retired.capacity(), 4096);
+    assert_eq!(retired.words(), 4096 * 9);
+
+    // A shrink is the direction a torn read gets wrong: the retired count is
+    // wider than the new buffer, so it indexes memory the buffer does not own.
+    assert!(ingress.enable(1));
+    let live = ingress.published();
+    assert_eq!(live.capacity(), 1);
+    assert_eq!(live.words(), 9);
+    assert_ne!(retired.slots_ptr(), live.slots_ptr());
+    assert_eq!(live.slot_offset(1), 0, "one slot wraps at once");
+    assert_eq!(
+        live.with_capacity(retired.capacity()).slot_offset(1),
+        live.words(),
+        "the retired count puts ticket 1 one word past the live buffer"
+    );
+
+    // Both commands go through the retired publication, so neither indexes the
+    // live buffer, and both still round-trip.
+    for value in [1.0, 2.0] {
+        assert!(
+            ingress.push_into(retired, FORCE, 7, [value, 0.0, 0.0], [0.0; 3]),
+            "the retired publication is not full"
+        );
+    }
+    let mut seen = Vec::new();
+    ingress.drain_into(retired, |kind, handle, a| {
+        assert_eq!((kind, handle), (FORCE, 7));
+        seen.push(a[0]);
+        true
+    });
+    assert_eq!(
+        seen,
+        vec![1.0, 2.0],
+        "the payload survives the interleaving"
+    );
+
+    // The tickets moved in step with those writes, so the live ring is still
+    // usable afterwards and the counters are back at zero.
+    assert_eq!(ingress.pending(), 0);
+    assert_eq!(
+        ingress.push(FORCE, 7, [3.0, 0.0, 0.0], [0.0; 3]),
+        Some(true)
+    );
+    let mut live_seen = Vec::new();
+    ingress.drain(|_, _, a| {
+        live_seen.push(a[0]);
+        true
+    });
+    assert_eq!(live_seen, vec![3.0]);
+    assert_eq!(ingress.stats().0, 3);
+    assert_eq!(ingress.pending(), 0);
+}
+
+/// Disabling clears only the enable bit: the publication still names its buffer,
+/// so commands queued before the call are handed over by the next drain.
+#[test]
+fn a_disabled_ring_still_hands_over_what_was_queued() {
+    let ingress = CommandIngress::new();
+    assert!(ingress.enable(8));
+    assert_eq!(
+        ingress.push(TORQUE, 3, [4.0, 0.0, 0.0], [0.0; 3]),
+        Some(true)
+    );
+    ingress.disable();
+    let published = ingress.published();
+    assert!(
+        published.is_allocated(),
+        "the buffer is retained, not dropped"
+    );
+    assert!(!published.is_enabled());
+    assert_eq!(published.capacity(), 8, "the count survives the disable");
+    assert_eq!(
+        ingress.push(FORCE, 3, [0.0; 3], [0.0; 3]),
+        None,
+        "a disabled ring takes no new command"
+    );
+    let mut applied = 0;
+    ingress.drain(|kind, handle, _| {
+        assert_eq!((kind, handle), (TORQUE, 3));
+        applied += 1;
+        true
+    });
+    assert_eq!(applied, 1);
+    assert_eq!(ingress.pending(), 0);
+}
+
+/// The threaded twin: real producers beside real resizes. Only statistical -
+/// the scheduler decides whether a producer actually straddles a publish, and
+/// `a_publication_keeps_the_slot_count_of_its_own_buffer` is the proof for that
+/// interval. What this adds is the ring under load: nothing may be corrupted or
+/// rejected while the capacity changes.
+#[test]
+fn resizing_while_writers_run_keeps_the_ring_consistent() {
+    let ingress = std::sync::Arc::new(CommandIngress::new());
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    assert!(ingress.enable(1024));
+
+    let start = std::sync::Arc::new(std::sync::Barrier::new(5));
+    let writers: Vec<_> = (0..4)
+        .map(|_| {
+            let start = std::sync::Arc::clone(&start);
+            let ingress = std::sync::Arc::clone(&ingress);
+            let stop = std::sync::Arc::clone(&stop);
+            std::thread::spawn(move || {
+                start.wait();
+                // A full ring is retried rather than dropped, so no writer is
+                // lost to the fills the main thread does not drain.
+                for _ in 0..100_000 {
+                    if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        break;
+                    }
+                    while ingress.push(FORCE, 7, [1.0, 0.0, 0.0], [0.0; 3]) == Some(false) {
+                        std::hint::spin_loop();
+                    }
+                }
+            })
+        })
+        .collect();
+
+    start.wait();
+    // Every resize is surrounded by a wait for queued work, so the loop cannot
+    // outrun the writers and finish while nothing is in flight.
+    let wait_for_work = |ingress: &CommandIngress| {
+        for _ in 0..10_000_000 {
+            if ingress.pending() > 0 {
+                return;
+            }
+            std::hint::spin_loop();
+        }
+        panic!("no writer made progress");
+    };
+    wait_for_work(&ingress);
+    for capacity in [4096, 1024, 8192, 1024] {
+        assert!(ingress.enable(capacity));
+        wait_for_work(&ingress);
+    }
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    for writer in writers {
+        writer.join().unwrap();
+    }
+
+    // Whatever is still pending is drained from whichever publication is live
+    // now; a resize retires commands that were still in flight, so the drained
+    // count is only bounded.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while ingress.pending() > 0 && std::time::Instant::now() < deadline {
+        ingress.drain(|_, _, _| true);
+        std::thread::yield_now();
+    }
+    let (_, applied, _, rejected) = ingress.stats();
+    assert_eq!(ingress.pending(), 0, "the drain deadline expired");
+    assert_eq!(rejected, 0);
+    assert!(applied > 0, "nothing was drained at all");
+}

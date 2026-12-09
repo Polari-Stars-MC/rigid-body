@@ -106,6 +106,110 @@ fn registering_garbage_bytes_fails_cleanly() {
     assert_eq!(gpu::available(), before);
 }
 
+// ── The temporary image policy ────────────────────────────────────────────────
+//
+// A backend can only be mapped from a file, so the registration by bytes writes
+// one, and that file stays for the life of the process. The name is the content
+// hash, which is what keeps a host that registers the same image on every start
+// from leaving one full copy of the backend in the temporary directory per call.
+//
+// These tests use bytes that are deliberately not a library: the load itself then
+// fails either way, and the file the bytes are written to - the part under test -
+// is still written, because the write happens before the loader is asked.
+
+/// Make the process temporary directory writable, and say whether it is.
+///
+/// A sandboxed test process can be denied write access to the system temporary
+/// directory even though the file reads there work. The images are then put in a
+/// scratch directory under the workspace `target/` instead; both halves of the
+/// test go through [`std::env::temp_dir`], so redirecting it keeps them agreeing
+/// with the loader.
+fn ensure_writable_temp() {
+    let probe = std::env::temp_dir().join("mps-gpu-write-probe");
+    if std::fs::write(&probe, b"x").is_ok() {
+        return;
+    }
+    let scratch = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("target")
+        .join("gpu-images");
+    std::fs::create_dir_all(&scratch).expect("scratch directory for the images");
+    // SAFETY: no other test reads the environment concurrently in a way that
+    // matters; a reader either sees the system value or this one.
+    unsafe {
+        std::env::set_var("TEMP", &scratch);
+        std::env::set_var("TMP", &scratch);
+    }
+    assert!(
+        std::fs::write(std::env::temp_dir().join("mps-gpu-write-probe"), b"x").is_ok(),
+        "neither the system temporary directory nor {} is writable",
+        scratch.display()
+    );
+}
+
+/// Two registrations of identical bytes land on **one** file; two different
+/// images land on two.
+#[test]
+fn identical_images_share_one_temporary_file() {
+    ensure_writable_temp();
+    let image = b"content addressed image bytes, deliberately not a library";
+    let other_image = b"a different image";
+    let first = gpu::image_path(image, "fixture");
+    let other = gpu::image_path(other_image, "fixture");
+    // Neither image can load, so nothing maps them and both may be cleared to
+    // give the test a known state (the files themselves stay after the run).
+    let _ = std::fs::remove_file(&first);
+    let _ = std::fs::remove_file(&other);
+
+    // The address is the content: the same bytes cannot produce a second name.
+    assert_eq!(
+        first,
+        gpu::image_path(image, "fixture"),
+        "the name is derived from the bytes, not from a counter"
+    );
+    assert_ne!(first, other, "two images must not share a name");
+    assert_eq!(
+        first.parent(),
+        Some(std::env::temp_dir().as_path()),
+        "the images live in the temporary directory"
+    );
+
+    let _ = gpu::register_library_bytes(image, "fixture");
+    assert!(first.is_file(), "{} was not written", first.display());
+    assert_eq!(std::fs::read(&first).unwrap(), image.to_vec());
+
+    // A file that already has the image's length is left alone: rewriting it
+    // would truncate an image the loader may already have mapped, which Windows
+    // refuses. A sentinel of the right length therefore survives a repeat.
+    std::fs::write(&first, vec![0xAAu8; image.len()]).unwrap();
+    let _ = gpu::register_library_bytes(image, "fixture");
+    assert_eq!(
+        std::fs::read(&first).unwrap(),
+        vec![0xAAu8; image.len()],
+        "the existing file was rewritten instead of reused"
+    );
+
+    // The other image gets its own file, with its own bytes.
+    let _ = gpu::register_library_bytes(other_image, "fixture");
+    assert!(other.is_file(), "{} was not written", other.display());
+    assert_eq!(std::fs::read(&other).unwrap(), other_image.to_vec());
+}
+
+/// The path a library really came from is reported, so a host can find the
+/// temporary images instead of guessing the directory's layout.
+#[test]
+fn the_loaded_path_is_reported_with_the_library() {
+    assert_eq!(
+        gpu::available(),
+        gpu::library_path().is_some(),
+        "a loaded library must report its file, an absent one must not"
+    );
+    if let Some(path) = gpu::library_path() {
+        assert!(path.is_file(), "{} is not a file", path.display());
+    }
+}
+
 /// The end of the chain: a world that asks for the GPU either gets one, or gets a
 /// truthful reason. Code `2` - "no gpu feature" - must never come back, because
 /// the feature no longer exists and the library's absence is code `10`.

@@ -83,13 +83,15 @@ mod tests {
     }
 
     /// The controller configuration every test starts from: the fixture rotor at
-    /// 40 rad/s, ISA sea-level density, `g = 9.81`, a 10 ms step and 60 stations.
+    /// 40 rad/s, a 5.4 m tail boom (one main-rotor radius), ISA sea-level
+    /// density, `g = 9.81`, a 10 ms step and 60 stations.
     fn config() -> CosmosFlightConfig {
         CosmosFlightConfig {
             main_rotor: main_rotor(),
             tail_rotor: tail_rotor(),
             rotor_omega: 40.0,
             flat_plate_area: 0.0,
+            tail_boom: 5.4,
             dt: 0.01,
             stations: 60,
             air_density: 1.225,
@@ -215,7 +217,7 @@ mod tests {
         // The applied rotor speed is the configured one times the throttle.
         assert_eq!(report.applied_rotor_speed, 40.0);
         // At zero attitude only the main rotor and gravity contribute a vertical
-        // component (the tail rotor pushes along body -y, the parasite-drag term
+        // component (the tail rotor pushes along body +y, the parasite-drag term
         // is zero here) — so this is an exact decomposition, not an estimate.
         assert_eq!(
             report.force_z,
@@ -359,27 +361,26 @@ mod tests {
         cosmos_world_destroy(world);
     }
 
-    /// The hover trim publishes its **residual**, not a convergence claim.
+    /// The hover trim now **converges**, and its residual is the same number the
+    /// evaluate entry computes.
     ///
-    /// Two facts are pinned here, and the first one is deliberately not
-    /// "it converged":
+    /// Two facts are pinned here:
     ///
-    /// 1. `Trimmer::trim` returns `Ok` with its last iterate when the iteration
-    ///    budget runs out, so the entry has to compare the residual with the
-    ///    solver's own stop tolerance (`1e-4 m/s²`) before claiming success. For a
-    ///    rotorcraft with a tail rotor it does **not** reach that tolerance: the
-    ///    hover trim's only unknown is the collective, and the tail rotor's
-    ///    anti-torque thrust is a lateral force derived from the main-rotor torque
-    ///    (a few kN here), which no collective can cancel. The answer is therefore
-    ///    the best point the solver found, reported as `ERR_UNSUPPORTED` with its
-    ///    residual filled in.
-    /// 2. That residual must be *the same number* the evaluate entry computes at
-    ///    the same controls: `|a| = residual_linear`. This is a cross-check of the
-    ///    trim solver and the force evaluation, which are separate code paths
+    /// 1. The entry answers `ERR_OK`, because the answer is inside the solver's
+    ///    own stop tolerance (`1e-4 m/s²`). It used to answer `ERR_UNSUPPORTED`:
+    ///    the anti-torque thrust was derived by dividing the main-rotor torque by
+    ///    the tail *rotor radius*, a multi-kN lateral force no collective could
+    ///    cancel. The force is now derived from the tail boom and cancelled by
+    ///    the trimmed lateral cyclic, so the trim reaches the tolerance it
+    ///    promises.
+    /// 2. The reported residual must be *the same number* the evaluate entry
+    ///    computes at the same controls: `|a| = residual_linear`. This cross-checks
+    ///    the trim solver and the force evaluation, which are separate code paths
     ///    (`Trimmer` builds a frozen state at the target; `evaluate` reads the
-    ///    body).
+    ///    body) — and it is what makes the residual a published fact rather than a
+    ///    number the caller has to trust.
     #[test]
-    fn hover_trim_publishes_its_residual_instead_of_claiming_convergence() {
+    fn hover_trim_converges_and_publishes_its_residual() {
         /// The trim solver's own linear-residual stop condition, in m/s².
         const SOLVER_TOLERANCE: f64 = 1.0e-4;
         /// Relative tolerance on "the reported residual is the evaluated |a|".
@@ -391,11 +392,10 @@ mod tests {
         let status = cosmos_flight_trim_hover(world, body, 100.0, MASS, &mut trim);
         assert_eq!(
             status,
-            mps_cosmos::error::ERR_UNSUPPORTED,
-            "the fixture's tail rotor leaves a lateral residual, so the trim must not \
-             report convergence"
+            mps_cosmos::error::ERR_OK,
+            "the hover trim must converge for this airframe, got residual {} m/s2",
+            trim.residual_linear
         );
-        // The answer is still filled in, and it is a usable set of controls.
         assert_eq!(trim.throttle, 1.0, "the hover trim holds the throttle at 1");
         assert!(
             trim.collective.is_finite() && (0.0..=1.0).contains(&trim.collective),
@@ -403,8 +403,8 @@ mod tests {
             trim.collective
         );
         assert!(
-            trim.residual_linear > SOLVER_TOLERANCE,
-            "the residual must be published honestly, got {}",
+            trim.residual_linear.is_finite() && trim.residual_linear < SOLVER_TOLERANCE,
+            "the residual must be inside the solver's tolerance, got {}",
             trim.residual_linear
         );
 
@@ -608,6 +608,19 @@ mod tests {
             cosmos_flight_controller_create(world, body, &zero_step),
             ERR_INVALID_ARGUMENT
         );
+        // The tail boom is the anti-torque lever arm, so it is part of the
+        // configuration's domain: zero would divide the torque by nothing.
+        for boom in [0.0, -5.4, f64::NAN] {
+            let bad_boom = CosmosFlightConfig {
+                tail_boom: boom,
+                ..config()
+            };
+            assert_eq!(
+                cosmos_flight_controller_create(world, body, &bad_boom),
+                ERR_INVALID_ARGUMENT,
+                "tail boom {boom} must be refused"
+            );
+        }
 
         // A handle that is not a live body.
         assert_eq!(

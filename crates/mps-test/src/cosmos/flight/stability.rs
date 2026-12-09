@@ -1,4 +1,4 @@
-//! `flight::stability` — power-iteration eigenvalue + linearization tests.
+//! `flight::stability` —power-iteration eigenvalue + linearization tests.
 
 #[cfg(test)]
 mod tests {
@@ -43,6 +43,10 @@ mod tests {
             mass: 800.0,
         }
     }
+    /// Centre-of-gravity-to-tail-rotor distance: one main-rotor radius aft.
+    fn tail_boom() -> f64 {
+        5.4
+    }
     fn controls() -> FlightControls {
         FlightControls {
             collective: 0.10,
@@ -59,7 +63,19 @@ mod tests {
         let t = tail_rotor();
         let a = SeaLevelAtmosphere;
         let g = ConstantGravity { g: 9.81 };
-        let derivs = linearize(&state(), &controls(), &r, &t, &a, &g, 40.0, 0.0, 1.0e-3, 60);
+        let derivs = linearize(
+            &state(),
+            &controls(),
+            &r,
+            &t,
+            &a,
+            &g,
+            40.0,
+            0.0,
+            tail_boom(),
+            1.0e-3,
+            60,
+        );
         assert!(derivs.is_some(), "linearize should succeed");
         let d = derivs.unwrap();
         // A is 6×6 = 36 entries.
@@ -78,9 +94,39 @@ mod tests {
         // Zero mass
         let mut bad = state();
         bad.mass = 0.0;
-        assert!(linearize(&bad, &controls(), &r, &t, &a, &g, 40.0, 0.0, 1.0e-3, 60).is_none());
+        assert!(
+            linearize(
+                &bad,
+                &controls(),
+                &r,
+                &t,
+                &a,
+                &g,
+                40.0,
+                0.0,
+                tail_boom(),
+                1.0e-3,
+                60
+            )
+            .is_none()
+        );
         // h <= 0
-        assert!(linearize(&state(), &controls(), &r, &t, &a, &g, 40.0, 0.0, 0.0, 60).is_none());
+        assert!(
+            linearize(
+                &state(),
+                &controls(),
+                &r,
+                &t,
+                &a,
+                &g,
+                40.0,
+                0.0,
+                tail_boom(),
+                0.0,
+                60
+            )
+            .is_none()
+        );
         // Bad rotor
         let mut bad_rotor = r;
         bad_rotor.radius = 0.0;
@@ -94,6 +140,7 @@ mod tests {
                 &g,
                 40.0,
                 0.0,
+                tail_boom(),
                 1.0e-3,
                 60
             )
@@ -149,7 +196,7 @@ mod tests {
     #[test]
     fn longitudinal_submatrix_picks_correct_indices() {
         // Construct a synthetic 6×6 A with marker values at A[0,2,3,5]
-        // rows×cols = entries (0,2),(2,2),(3,2),(5,2), etc. — confirm
+        // rows×cols = entries (0,2),(2,2),(3,2),(5,2), etc. —confirm
         // mapping is identity.
         let mut a = [0.0_f64; 36];
         let rows = [0, 2, 3, 5];

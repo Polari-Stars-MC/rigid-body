@@ -132,6 +132,18 @@ pub struct AccelContext<'a> {
     /// then never evaluated at all, not multiplied by 1.0). The `RapierForce` injection
     /// path reads the same world slot, so both paths are modulated together or not at all.
     pub space_weather: Option<crate::perturbation::SpaceWeather>,
+    /// The optional **planet override** the drag term resolves its atmospheric
+    /// profile from, see [`CosmosWorld::set_atmosphere_model`].
+    ///
+    /// `None` - the value every scene has until the host calls
+    /// `CosmosWorld::set_atmosphere_model` - means "infer the planet from the
+    /// central body's name", which is exactly the selector's own default and
+    /// bit-for-bit the density the engine produced before the setting existed.
+    /// Because the injection path reads the same world slot, both paths fly the
+    /// same atmosphere whichever way the slot is set.
+    ///
+    /// [`CosmosWorld::set_atmosphere_model`]: crate::world::CosmosWorld::set_atmosphere_model
+    pub atmosphere_model: Option<mps_formula::spaceflight::AtmosphereModel>,
 }
 
 impl AccelContext<'_> {
@@ -442,6 +454,7 @@ fn add_perturbation_segment(
         central_body,
         sun_position,
         space_weather,
+        atmosphere_model,
         ..
     } = *ctx;
     // Perturbations are position-dependent scalar forces (atmospheric scale height, radiation-pressure direction). The position vector is explicitly
@@ -456,16 +469,19 @@ fn add_perturbation_segment(
         {
             let altitude = position.length() - central.equatorial_radius;
             // The model-selecting density, the same call the RapierForce injection
-            // path makes: Earth flies the US Standard Atmosphere 1976, every other
-            // body keeps the exponential, and both apply the world's optional
-            // space-weather modulation (none unless the host enabled it). The two
-            // paths *must* agree - the explicit integrator and the force injection
+            // path makes: the world's planet override when one is set, otherwise the
+            // profile the central body's name selects (Earth flies the US Standard
+            // Atmosphere 1976, every other body keeps the exponential), and both
+            // apply the world's optional space-weather modulation (none unless the
+            // host enabled it). The two paths *must* agree - the explicit
+            // integrator and the force injection
             // are two implementations of one force law, and `cosmos::world::
             // rapier_force_parallel_inject_matches_analytic_reference` fails if they
             // ever drift apart.
-            let density = crate::perturbation::atmosphere_density_at_model_with(
+            let density = crate::perturbation::atmosphere_density_at_model_planet_with(
                 central,
                 altitude,
+                atmosphere_model,
                 space_weather,
             );
             if density > 0.0 {

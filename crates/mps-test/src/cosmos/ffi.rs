@@ -2130,3 +2130,75 @@ fn arena_add_force_moves_a_framed_body_like_a_root_body() {
     assert_eq!(root_vel.y, framed_vel.y);
     assert_eq!(root_vel.z, framed_vel.z);
 }
+
+/// The additive planet-override entry: every code round-trips, every refusal names
+/// its error code, and a refused write leaves the setting untouched.
+///
+/// The entry is the C surface of `CosmosWorld::set_atmosphere_model`; what the
+/// override then *does* to the drag is proved on both engine paths by
+/// `cosmos::perturbation::world_atmosphere_override_reaches_both_paths_and_unset_is_bit_identical`.
+/// Here only the ABI contract is at stake: `1`/`0` with a code in the error slot,
+/// and "not one of the five codes" being a refusal rather than a silent Earth.
+#[test]
+fn atmosphere_model_override_validates_its_codes_and_round_trips() {
+    use mps_cosmos::ffi::{
+        COSMOS_ATMOSPHERE_EARTH, COSMOS_ATMOSPHERE_INFER, COSMOS_ATMOSPHERE_JUPITER,
+        COSMOS_ATMOSPHERE_MARS, COSMOS_ATMOSPHERE_TITAN, cosmos_world_atmosphere_model,
+        cosmos_world_set_atmosphere_model,
+    };
+    use mps_formula::error::{ERR_INVALID_ARGUMENT, ERR_NULL_POINTER, clear_error, error_code};
+
+    let mut world = empty_world();
+    // A world that never set one infers the planet from the central body.
+    clear_error();
+    assert_eq!(
+        cosmos_world_atmosphere_model(&world),
+        COSMOS_ATMOSPHERE_INFER,
+        "an untouched world must report the inference"
+    );
+    assert_eq!(error_code(), ERR_OK);
+
+    // A null world is a null pointer, on both entries.
+    assert_eq!(
+        cosmos_world_set_atmosphere_model(std::ptr::null_mut(), COSMOS_ATMOSPHERE_MARS),
+        0
+    );
+    assert_eq!(error_code(), ERR_NULL_POINTER);
+    assert_eq!(
+        cosmos_world_atmosphere_model(std::ptr::null()),
+        COSMOS_ATMOSPHERE_INFER
+    );
+    assert_eq!(error_code(), ERR_NULL_POINTER);
+
+    // An unknown code is refused and the setting does not move.
+    for code in [-9, 4, 99, i32::MAX] {
+        assert_eq!(
+            cosmos_world_set_atmosphere_model(&mut world, code),
+            0,
+            "code {code} must be refused"
+        );
+        assert_eq!(error_code(), ERR_INVALID_ARGUMENT);
+        assert_eq!(
+            cosmos_world_atmosphere_model(&world),
+            COSMOS_ATMOSPHERE_INFER,
+            "a refused write must not land"
+        );
+    }
+
+    // Every legal code round-trips, including the inference code as a clear.
+    for code in [
+        COSMOS_ATMOSPHERE_EARTH,
+        COSMOS_ATMOSPHERE_MARS,
+        COSMOS_ATMOSPHERE_TITAN,
+        COSMOS_ATMOSPHERE_JUPITER,
+        COSMOS_ATMOSPHERE_INFER,
+    ] {
+        assert_eq!(
+            cosmos_world_set_atmosphere_model(&mut world, code),
+            1,
+            "code {code} must be accepted"
+        );
+        assert_eq!(error_code(), ERR_OK);
+        assert_eq!(cosmos_world_atmosphere_model(&world), code);
+    }
+}

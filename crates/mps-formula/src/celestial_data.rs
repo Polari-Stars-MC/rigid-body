@@ -330,6 +330,25 @@ pub const MARS_ROTATION_RATE: f64 = 7.088_218_108e-5; // rad/s
 pub const MARS_J2: f64 = 1.960_454e-3;
 pub const MARS_J3: f64 = 3.145e-5;
 
+/// Mars: the atmosphere model owns both numbers, the row only points at them.
+///
+/// `spaceflight::perturbation::MARS_ATMOSPHERE` is the fitted isothermal profile
+/// (fact sheet surface state: 6.36 mbar, 214 K, 43.49 kg/kmol, 3.73 m/s²). The row
+/// used to carry its own `0.020 kg/m^3` and `11 100 m`; the density was 29 % above
+/// the fit's own datum, and `mps_cosmos`'s row scaling (`surface_density / model
+/// datum`) carried that 29 % into **every** Mars drag result. Taking both numbers
+/// from the model makes the scale factor exactly `1.0` - the model governs - and
+/// removes the possibility of the two drifting apart again. The scale height is the
+/// fit's own isothermal `H = R_specific · T / g` (10.97 km, 0.3 % from the fact
+/// sheet's quoted 11.0 km), so the row's exponential *is* the model.
+pub const MARS_SURFACE_DENSITY: f64 =
+    crate::spaceflight::perturbation::MARS_ATMOSPHERE.datum_density_kg_m3;
+/// See [`MARS_SURFACE_DENSITY`].
+pub const MARS_SCALE_HEIGHT: f64 = crate::spaceflight::perturbation::MARS_ATMOSPHERE
+    .specific_gas_constant
+    * crate::spaceflight::perturbation::MARS_ATMOSPHERE.layers[0].base_temperature_k
+    / crate::spaceflight::perturbation::MARS_ATMOSPHERE.gravity_m_s2;
+
 // ---------------------------------------------------------------------------
 // Sun
 // ---------------------------------------------------------------------------
@@ -491,8 +510,8 @@ pub static MARS: CelestialBody = CelestialBody {
     c_coeffs: MARS_C,
     s_coeffs: MARS_S,
     ref_radius: MARS_EQ_RADIUS,
-    surface_density: 0.020, // Mars surface density ~0.02 kg/m³
-    scale_height: 11_100.0,
+    surface_density: MARS_SURFACE_DENSITY,
+    scale_height: MARS_SCALE_HEIGHT,
     // Mars orbits at 1.524 AU. Every other planet in this table scales the 1 AU
     // constant by 1/a² (see MERCURY / VENUS / JUPITER / SATURN / URANUS /
     // NEPTUNE below); Mars was left at the unscaled value, which overstates

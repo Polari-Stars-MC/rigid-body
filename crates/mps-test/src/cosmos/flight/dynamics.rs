@@ -13,8 +13,8 @@ mod tests {
     use crate::rotor_fixtures::rotor;
     use mps_cosmos::bodies::satellite_builder;
     use mps_cosmos::flight::{
-        ConstantGravity, FlightControls, SeaLevelAtmosphere, StepConfig, default_airfoil,
-        dynamics::RigidBodyState, simulate_one_step, total_forces_and_moments,
+        ConstantGravity, FlightControls, SeaLevelAtmosphere, StepConfig, Trimmer, default_airfoil,
+        dynamics::RigidBodyState, hover_target, simulate_one_step, total_forces_and_moments,
     };
     use mps_formula::rotor::RotorParams;
     use rapier3d::prelude::{ColliderSet, RigidBodySet, Rotation, Vector};
@@ -44,6 +44,13 @@ mod tests {
         }
     }
 
+    /// The centre-of-gravity-to-tail-rotor distance: the tail-rotor hub sits one
+    /// main-rotor radius aft, so the tail disc (radius 1.0 m) clears the main
+    /// disc instead of sitting inside its downwash.
+    fn tail_boom() -> f64 {
+        5.4
+    }
+
     #[test]
     fn total_forces_returns_some_on_valid_inputs() {
         let rotor = main_rotor();
@@ -65,6 +72,7 @@ mod tests {
             &controls(),
             40.0,
             0.0,
+            tail_boom(),
             &airfoil,
             60,
         )
@@ -104,6 +112,7 @@ mod tests {
                 &controls(),
                 40.0,
                 0.0,
+                tail_boom(),
                 &airfoil,
                 60,
             )
@@ -131,6 +140,7 @@ mod tests {
                 &nan_controls,
                 40.0,
                 0.0,
+                tail_boom(),
                 &airfoil,
                 60,
             )
@@ -147,6 +157,7 @@ mod tests {
                 &controls(),
                 0.0,
                 0.0,
+                tail_boom(),
                 &airfoil,
                 60,
             )
@@ -172,11 +183,18 @@ mod tests {
             &ConstantGravity { g: 0.0 },
             &FlightControls {
                 throttle: 1.0,
+                // The tail collective `-1` takes the tail rotor out of the loop:
+                // its anti-torque force is `T * (1 + tail_collective)`, so a
+                // trimmed tail (`0`) would cancel the main-rotor torque and the
+                // aircraft would yaw at its initial rate alone. Unbalancing it is
+                // what gives this test a yaw acceleration to integrate.
+                tail_collective: -1.0,
                 ..controls()
             },
             &StepConfig {
                 rotor_omega: 40.0,
                 flat_plate_area: 0.0,
+                tail_boom: tail_boom(),
                 dt: 0.1,
                 stations: 60,
             },
@@ -219,6 +237,7 @@ mod tests {
             &StepConfig {
                 rotor_omega: 40.0,
                 flat_plate_area: 0.0,
+                tail_boom: tail_boom(),
                 dt: 0.01,
                 stations: 60,
             },
@@ -244,6 +263,7 @@ mod tests {
                 &StepConfig {
                     rotor_omega: 40.0,
                     flat_plate_area: 0.0,
+                    tail_boom: tail_boom(),
                     dt: 0.0,
                     stations: 60
                 },
@@ -264,12 +284,175 @@ mod tests {
                 &StepConfig {
                     rotor_omega: 40.0,
                     flat_plate_area: 0.0,
+                    tail_boom: tail_boom(),
                     dt: f64::NAN,
                     stations: 60
                 },
                 &airfoil,
             )
             .is_none()
+        );
+    }
+
+    /// The anti-torque force is derived from the **boom**, and the moment it makes
+    /// about the centre of gravity cancels the main rotor's reaction torque.
+    ///
+    /// This is the physics the previous model got wrong: it divided the torque by
+    /// the tail *rotor radius* (1.0 m in this fixture), which turns a ~2 kN·m
+    /// torque into a ~2 kN sideways force - 2.5x the aircraft's own weight - and
+    /// nobody could trim that with a collective. Deriving `T = Q / boom` (5.4 m
+    /// here) and applying the force at the boom gives the correct moment and a
+    /// force 5.4x smaller.
+    ///
+    /// Pinned at a settled hover (`Trimmer::trim` on the hover target):
+    ///
+    /// * the yaw moment is `-Q` and the roll moment is zero, both to
+    ///   `MOMENT_TOLERANCE` relative;
+    /// * the tail force itself is exactly `Q / boom`, and below
+    ///   `TAIL_TO_WEIGHT_MAX` of the weight;
+    /// * what the trim leaves over is a residual **force**, below
+    ///   `RESIDUAL_TO_WEIGHT_MAX` of the weight - the trim's own convergence
+    ///   threshold is ten times tighter in the same units, so the bound is the
+    ///   loose statement and the solver's residual is the tight one.
+    #[test]
+    fn anti_torque_moment_cancels_the_main_rotor_torque_at_hover() {
+        /// Relative tolerance on "the yaw moment is the main-rotor torque" and on
+        /// "the tail force is `Q / boom`" (one division and one multiplication,
+        /// so only rounding is involved).
+        const MOMENT_TOLERANCE: f64 = 1.0e-12;
+        /// The tail force must stay below this fraction of the aircraft's weight.
+        const TAIL_TO_WEIGHT_MAX: f64 = 0.2;
+        /// The residual force must stay below this fraction of the weight.
+        const RESIDUAL_TO_WEIGHT_MAX: f64 = 1.0e-3;
+
+        let rotor = main_rotor();
+        let tail = tail_rotor();
+        let airfoil = default_airfoil(&rotor);
+        let mass = 800.0;
+        let g = 9.81;
+        let weight = mass * g;
+        let state = RigidBodyState {
+            position: Vector::new(0.0, 0.0, 100.0),
+            linvel_world: Vector::ZERO,
+            angvel_body: Vector::ZERO,
+            rotation: Rotation::IDENTITY,
+            mass,
+        };
+        let trim = Trimmer::trim(
+            &hover_target(100.0, mass),
+            &rotor,
+            &tail,
+            &SeaLevelAtmosphere,
+            &ConstantGravity { g },
+            40.0,
+            0.0,
+            tail_boom(),
+            60,
+        )
+        .expect("the hover trim must answer for this airframe");
+        assert!(
+            trim.residual_lin < 1.0e-4,
+            "the hover trim must land inside its own tolerance, got {} m/s2",
+            trim.residual_lin
+        );
+
+        // The unbanked evaluations isolate the tail rotor: with the lateral cyclic
+        // zeroed the only sideways term is the anti-torque force.  Two of them -
+        // one with the tail rotor switched off (`tail_collective = -1` scales its
+        // force by `1 + tail_collective = 0`) and one at the trimmed setting -
+        // give the tail's own contribution as a difference, which is the direct
+        // measurement of the moment it makes.
+        let evaluate = |tail_collective: f64| {
+            total_forces_and_moments(
+                &state,
+                &rotor,
+                &tail,
+                &SeaLevelAtmosphere,
+                &ConstantGravity { g },
+                &FlightControls {
+                    cyclic_lat: 0.0,
+                    tail_collective,
+                    ..trim.controls
+                },
+                40.0,
+                0.0,
+                tail_boom(),
+                &airfoil,
+                60,
+            )
+            .expect("the trimmed collective must be a legal input")
+        };
+        let tail_off = evaluate(-1.0);
+        let tail_on = evaluate(0.0);
+        let torque = tail_off.rotor_torque;
+        assert!(
+            torque > 0.0,
+            "a hovering rotor must have a torque, got {torque}"
+        );
+        assert!(
+            tail_off.force_world.y.abs() < 1.0e-9,
+            "a switched-off tail rotor must not push sideways, got {} N",
+            tail_off.force_world.y
+        );
+        let tail_force = torque / tail_boom();
+        assert!(
+            (tail_on.force_world.y - tail_force).abs() / tail_force < MOMENT_TOLERANCE,
+            "the tail force must be Q / boom = {tail_force} N, got {} N",
+            tail_on.force_world.y
+        );
+        assert!(
+            tail_force / weight < TAIL_TO_WEIGHT_MAX,
+            "the tail force {tail_force} N must stay below {TAIL_TO_WEIGHT_MAX} of the \
+             weight {weight} N (the radius-based model made it {})",
+            torque / tail.radius
+        );
+        let anti_torque_moment = tail_on.moment_body.z - tail_off.moment_body.z;
+        assert!(
+            (anti_torque_moment + torque).abs() / torque < MOMENT_TOLERANCE,
+            "the tail rotor's yaw moment ({anti_torque_moment} N*m) must cancel the \
+             main-rotor torque ({torque} N*m): it must be its negative"
+        );
+        assert!(
+            tail_on.moment_body.z.abs() / torque < MOMENT_TOLERANCE,
+            "the two moments must cancel in the model, leaving {} N*m of yaw",
+            tail_on.moment_body.z
+        );
+        assert!(
+            tail_on.moment_body.x.abs() / torque < MOMENT_TOLERANCE,
+            "the anti-torque moment must be a yaw moment, got {} N*m on roll",
+            tail_on.moment_body.x
+        );
+
+        // What the aircraft is actually left with at the trimmed controls: the
+        // lateral cyclic carries the tail force, so only a residual remains.
+        let settled = total_forces_and_moments(
+            &state,
+            &rotor,
+            &tail,
+            &SeaLevelAtmosphere,
+            &ConstantGravity { g },
+            &trim.controls,
+            40.0,
+            0.0,
+            tail_boom(),
+            &airfoil,
+            60,
+        )
+        .expect("the trimmed controls must be legal");
+        let residual = settled.force_world.length();
+        assert!(
+            residual / weight < RESIDUAL_TO_WEIGHT_MAX,
+            "the settled hover's residual force {residual} N must stay below \
+             {RESIDUAL_TO_WEIGHT_MAX} of the weight {weight} N"
+        );
+        println!(
+            "[flight] hover residual {residual:.6} N = {:.3e} of the weight; tail force \
+             {tail_force:.3} N = {:.3e} of the weight; collective {:.5} rad, cyclic_lat \
+             {:.5} rad",
+            residual / weight,
+            tail_force / weight,
+            trim.controls.collective,
+            trim.controls.cyclic_lat
         );
     }
 }

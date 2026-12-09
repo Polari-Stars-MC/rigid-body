@@ -528,6 +528,24 @@ pub struct CosmosWorld {
     /// previous world's Sun, and it is not part of the archive either.
     space_weather: Option<crate::perturbation::SpaceWeather>,
 
+    /// The optional **planet override** for the atmospheric density every drag evaluation reads.
+    ///
+    /// `None` (the default) means "infer the planet from the central body's name", which is how
+    /// every scene has always worked: an Earth central body flies the US Standard Atmosphere
+    /// 1976, a Mars/Titan/Jupiter one flies that planet's engineering profile. `Some(model)`
+    /// forces that profile regardless of the central body's name, which is what a scene whose
+    /// central body is not named after its planet (a renamed row, a fictional world, a probe
+    /// flying another planet's atmosphere) needs.
+    ///
+    /// Like [`CosmosWorld::space_weather`] it is scene configuration: `None` means the selector's
+    /// inference is used, not "multiply by 1.0", so a world that never calls
+    /// [`CosmosWorld::set_atmosphere_model`] produces bit-for-bit the density it produced before
+    /// the setting existed. Both drag paths (the explicit integrators' perturbation term and the
+    /// `RapierForce` injection) read this one slot through `AccelContext`, so they can never
+    /// disagree. It is copied by `clone` / `clone_shallow`, cleared by `restore_world_in_place`
+    /// (a reused slot must not inherit the previous scene's planet) and is not part of the
+    /// archive.
+    atmosphere_model: Option<mps_formula::spaceflight::AtmosphereModel>,
     /// Frame scopes:
     /// the frame graph plus every body's authoritative in-frame state. **Zero cost when empty** - while `is_active() == false`
     /// every hot path below takes the branch that is bit-identical to before the change.
@@ -654,6 +672,8 @@ impl CosmosWorld {
             flight_controllers: Vec::new(),
             radio: None,
             space_weather: None,
+            // The planet override is scene configuration as well, and a fresh world infers.
+            atmosphere_model: None,
             frames: FrameScope::new(),
             timestamp_micros: 0,
             domains: crate::domain_registry::DomainRegistry::new(),
@@ -736,8 +756,10 @@ impl CosmosWorld {
             flight_controllers: Vec::new(),
             radio: None,
             // Space weather is a scene parameter (the Sun the scene was configured for), like the
-            // central body and the Sun position copied above, so a shallow clone keeps it.
+            // central body and the Sun position copied above, so a shallow clone keeps it. The
+            // planet override is the same kind of setting and travels with it.
             space_weather: self.space_weather,
+            atmosphere_model: self.atmosphere_model,
             // Frame scopes are bound to rigid-body handles, while clone_shallow explicitly drops all rigid-body state -
             // keeping in-frame coordinates that point at non-existent bodies would only make the next frame read ghost state.
             frames: FrameScope::new(),
@@ -1299,6 +1321,44 @@ impl CosmosWorld {
     /// `Copy` triple).
     pub fn space_weather(&self) -> Option<crate::perturbation::SpaceWeather> {
         self.space_weather
+    }
+
+    /// Force one planet's atmosphere profile, whatever the central body is called.
+    ///
+    /// Every drag evaluation passes this slot to
+    /// [`crate::perturbation::atmosphere_density_at_model_planet_with`] as the
+    /// explicit planet, so both drag paths honour it: the `RapierForce` injection
+    /// and the explicit integrators' perturbation term. Without it the profile is
+    /// inferred from the central body's name
+    /// ([`mps_formula::spaceflight::AtmosphereModel::from_body_name`]).
+    ///
+    /// What the override does **not** do is change the body row's anchor: the
+    /// selected profile is still scaled by `central_body.surface_density /
+    /// model.datum_density_kg_m3` when the row declares a density, so a host that
+    /// also tuned the row keeps that intent, and a body with no declared
+    /// atmosphere is still zeroed by... nothing - the model is used unscaled
+    /// instead, exactly as the forced-planet selector documents.
+    ///
+    /// `None` restores the inference (see [`CosmosWorld::clear_atmosphere_model`]).
+    /// Takes effect at the next step; it is not retroactive.
+    pub fn set_atmosphere_model(
+        &mut self,
+        model: Option<mps_formula::spaceflight::AtmosphereModel>,
+    ) {
+        self.atmosphere_model = model;
+    }
+
+    /// Drop the planet override and go back to inferring the planet from the
+    /// central body's name, i.e. the default state and the pre-existing
+    /// behaviour, bit for bit.
+    pub fn clear_atmosphere_model(&mut self) {
+        self.atmosphere_model = None;
+    }
+
+    /// The forced planet, or `None` when the profile is inferred from the central
+    /// body (`Copy`, so reading it costs nothing).
+    pub fn atmosphere_model(&self) -> Option<mps_formula::spaceflight::AtmosphereModel> {
+        self.atmosphere_model
     }
 
     /// Insert a configured rigid-body builder and return its handle.
@@ -3283,6 +3343,10 @@ impl CosmosWorld {
         // created world has; the host re-sets it after the restore, exactly as it does after
         // `cosmos_world_create`.
         self.space_weather = None;
+        // The planet override belongs to the previous scene's central body in exactly the same way
+        // (it is not in the archive either): a reused slot that kept it would fly the new scene's
+        // drag through the old scene's atmosphere - the wrong planet, silently.
+        self.atmosphere_model = None;
 
         // --- frame graph: ascending id (parent before child) ---
         for af in &archive.frames {
@@ -4351,6 +4415,9 @@ impl CosmosWorld {
             // The optional solar-activity modulation of the drag density: `None` (the default)
             // makes this path bit-identical to the pre-space-weather engine.
             space_weather: self.space_weather,
+            // The optional planet override of the drag density; `None` infers the planet from the
+            // central body's name, exactly as before the setting existed.
+            atmosphere_model: self.atmosphere_model,
         };
 
         // 3.5 Precompute each body's initial acceleration `a0 = total_acceleration(pos, vel, ...)` in parallel.
@@ -4671,6 +4738,7 @@ impl CosmosWorld {
                 celestial_positions: Some(&self.scratch_celestial_local),
                 // Same slot as the root-frame path above: one world setting, both integrators.
                 space_weather: self.space_weather,
+                atmosphere_model: self.atmosphere_model,
             };
             let a0 = crate::integrator::total_acceleration(
                 state.position(),
@@ -5005,6 +5073,7 @@ impl CosmosWorld {
                 central_body,
                 sun_position,
                 space_weather,
+                atmosphere_model,
                 bodies,
                 scratch_tasks,
                 ..
@@ -5022,6 +5091,11 @@ impl CosmosWorld {
             // integrator path reads this same slot through `AccelContext::space_weather`, so the
             // two paths are always modulated together or (by default) not at all.
             let space_weather = *space_weather;
+            // The optional planet override of the same density. `None` (the default) infers the
+            // planet from the central body's name; the explicit integrator path reads this same
+            // slot through `AccelContext::atmosphere_model`, so the two paths can never select
+            // different atmospheres.
+            let atmosphere_model = *atmosphere_model;
             // Downgrade the only mutable field to a raw pointer address (usize, hence `Send`/`Sync`) and
             // re-borrow it as `&mut` on demand inside the closure. The slots do not overlap, so concurrent dereference writes are safe.
             let bodies_addr = std::ptr::from_mut(&mut *bodies) as usize;
@@ -5102,11 +5176,13 @@ impl CosmosWorld {
                             && let Some(central) = central_body
                         {
                             let altitude = pos.length() - central.equatorial_radius;
-                            let density = crate::perturbation::atmosphere_density_at_model_with(
-                                central,
-                                altitude,
-                                space_weather,
-                            );
+                            let density =
+                                crate::perturbation::atmosphere_density_at_model_planet_with(
+                                    central,
+                                    altitude,
+                                    atmosphere_model,
+                                    space_weather,
+                                );
                             if density > 0.0 {
                                 let atmosphere_vel = angular_velocity_of(central).cross3(pos);
                                 if let Some(f) = atmospheric_drag_force(
@@ -5294,6 +5370,7 @@ impl Clone for CosmosWorld {
             // A deep copy is the *same* scene, so it keeps the Sun the scene was configured for
             // (space weather is a scene parameter, not per-body runtime state, unlike `radio`).
             space_weather: self.space_weather,
+            atmosphere_model: self.atmosphere_model,
             // A deep copy keeps the frame graph and the in-frame state: the clone has an identical rigid-body set, so the in-frame coordinates
             // remain valid (unlike `clone_shallow`, where the bodies are dropped).
             frames: self.frames.clone(),
