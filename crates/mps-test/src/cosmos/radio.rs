@@ -7,8 +7,8 @@ mod tests {
     use mps_cosmos::radio::*;
     use rapier3d::prelude::Vector;
 
-    /// A wave travels at 100 AU/s (the default), so a distance of a few tens of kilometres is swept 1 ms after birth:
-    /// the front has already passed the thousands-of-kilometres distances used here, but has not reached the noise floor yet.
+    /// Default wave speed is vacuum `c` (~3.0e8 m/s). A 1 ms step only covers ~3.0e5 m, which is past every
+    /// kilometre-scale receiver used below and still far inside the noise-floor range.
     const STEP_MS: u64 = 1;
 
     fn node(id: u64, pos: Vector) -> RadioNode {
@@ -189,7 +189,8 @@ mod tests {
         radio.register_node(rx);
         radio.submit_signal(signal(1, Vector::ZERO));
 
-        radio.step(&[], STEP_MS);
+        // 1e7 m at vacuum c is about 34 ms; a 1 ms step is still short of the receiver.
+        radio.step(&[], 100);
         let results = radio.take_results();
         assert_eq!(results.len(), 1);
         // v_rel = 3000 (moving toward the source counts positive -> higher frequency? the source is static and the receiver moves toward it, so v_rel = -3000)
@@ -213,14 +214,15 @@ mod tests {
         radio.step(&[], 0);
         assert!(radio.take_results().is_empty());
 
-        // t=10ms: the front is at 1.5e11 m (100 AU/s) -> only the near end
-        radio.step(&[], 10);
+        // Light-time at the default vacuum speed: 1e11 m is ~334 s, 3e11 m is ~1001 s.
+        // t = 400 s: the front is at ~1.2e11 m -> only the near end.
+        radio.step(&[], 400_000);
         let near = radio.take_results();
         assert_eq!(near.len(), 1);
         assert_eq!(near[0].rx_node_id, 2);
 
-        // t=25ms: the front is at 3.7e11 m -> the far end is reached too
-        radio.step(&[], 25);
+        // t = 1100 s: the front is at ~3.3e11 m -> the far end is reached too
+        radio.step(&[], 1_100_000);
         let far = radio.take_results();
         assert_eq!(far.len(), 1);
         assert_eq!(far[0].rx_node_id, 3);
@@ -231,7 +233,7 @@ mod tests {
         );
 
         // One more step: neither end should receive it twice
-        radio.step(&[], 30);
+        radio.step(&[], 1_200_000);
         assert!(radio.take_results().is_empty());
     }
 
@@ -674,15 +676,15 @@ mod tests {
                     ],
                 };
 
-                // one step is enough: the front has already reached 1.5e10 m after 1 ms and every receiver has been swept
+                // Receivers sit near 1e8 m. At vacuum c that light-time is about 0.34 s, so 1 s has swept every one.
                 let start = Instant::now();
-                radio.step(&bodies, 1);
+                radio.step(&bodies, 1_000);
                 total_ms += start.elapsed().as_secs_f64() * 1000.0;
                 results = radio.take_results().len();
 
                 // second step: everything has been swept, only the per-step upkeep of "the wave is still alive" remains
                 let start = Instant::now();
-                radio.step(&bodies, 2);
+                radio.step(&bodies, 2_000);
                 idle_ms += start.elapsed().as_secs_f64() * 1000.0;
             }
             println!(
@@ -697,9 +699,10 @@ mod tests {
 
     #[test]
     fn wave_speed_is_settable() {
-        // The default is 10 AU/s; an invalid value falls back to the default; changing it really changes the arrival time
+        // The default is vacuum c; an invalid value falls back to that default; an explicit speed is kept.
         let mut radio = RadioWorld::new();
-        assert!((radio.wave_speed() - WAVE_SPEED).abs() < 1.0);
+        assert_eq!(radio.wave_speed(), 299_792_458.0);
+        assert_eq!(radio.wave_speed(), WAVE_SPEED);
         radio.set_wave_speed(1.0e12);
         assert!((radio.wave_speed() - 1.0e12).abs() < 1.0);
         radio.set_wave_speed(f64::NAN);
@@ -765,7 +768,8 @@ mod tests {
         assert!((results[0].received_frequency - 2.4e9).abs() < 1.0e-6);
         assert!(results[0].received_power > 0.0);
         // Local model: finishing the schedule does not end things; the signal leaves the active pool when the front decay cleans it up on a later step.
-        world.step(&[], 1_000_000);
+        // 50 W dies near 7.07e12 m; at vacuum c that is about 2.36e7 s.
+        world.step(&[], 30_000_000_000);
         assert!(world.take_results().is_empty());
         assert_eq!(world.signal_count(), 0);
     }
@@ -789,7 +793,8 @@ mod tests {
         assert_eq!(world.signal_count(), 1);
 
         // Once the front decays below the noise floor the signal is cleaned up.
-        world.step(&bodies, 1_000_000);
+        // 50 W dies near 7.07e12 m; at vacuum c that is about 2.36e7 s.
+        world.step(&bodies, 30_000_000_000);
         assert!(world.take_results().is_empty());
         assert_eq!(world.signal_count(), 0);
     }

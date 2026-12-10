@@ -22,15 +22,22 @@ pub const MAX_BOUNCES: u32 = 3;
 pub const REFLECT_ATTENUATION: f64 = 0.8;
 /// Minimum distance for a hit test (m)
 pub const HIT_EPS: f64 = 1.0e-6;
-/// The astronomical unit (m), used for expressing the wave speed.
+/// The astronomical unit (m). Kept so callers that sized ranges in AU still compile;
+/// the default wave speed no longer uses it.
 pub const AU: f64 = 1.495_978_707e11;
-/// Default wave speed (m/s): **100 AU/s** (far faster than light, so interstellar communication does not take tens of minutes).
-/// What is actually used is the value set through [`RadioWorld::set_wave_speed`] (passed by Java after the world is built); this default
-/// only applies when nothing was set. It decides when the wavefront reaches a given antenna.
-pub const WAVE_SPEED: f64 = 100.0 * AU;
+/// Default wave speed (m/s): the vacuum speed of light, the same value the Doppler shift divides by.
+/// Written as a literal rather than `mps_formula::constants::C` so cbindgen can emit the numeric
+/// macro into `cosmos.h`; the two are the same number (see that constant).
+///
+/// The previous default was `100 * AU` m/s (100 AU/s, about 5.0e13 m/s, far faster than light, so a
+/// wavefront crossed interstellar distances in milliseconds). That disagreed with the Doppler formula,
+/// which hard-codes vacuum `c`. Worlds that never call [`RadioWorld::set_wave_speed`] now propagate at
+/// `c`; Java may still override the speed after the world is built. An invalid override falls back here.
+/// Changing this constant changes the propagation delay of every world that never set a wave speed.
+pub const WAVE_SPEED: f64 = 299_792_458.0;
 /// Background noise floor (W): the wavefront is destroyed once its strength drops below it.
-/// Range = [`max_range`] = sqrt(energy / noise floor): 100 W omnidirectional is about 3.16e11 m (≈2.11 AU,
-/// i.e. 21 ms of flight at 100 AU/s).
+/// Range = [`max_range`] = sqrt(energy / noise floor): 100 W omnidirectional is about 3.16e11 m (≈2.11 AU).
+/// At [`WAVE_SPEED`] that flight takes about 1054 s; the old 100 AU/s default crossed it in about 21 ms.
 pub const NOISE_FLOOR: f64 = 1.0e-21;
 /// Lower bound of the sensitivity floor (W)
 pub const MIN_SENSITIVITY: f64 = 1.0e-15;

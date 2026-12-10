@@ -865,3 +865,176 @@ fn nb_parallel_workload_routing_heuristic() {
     );
     assert!(!f(1000, 512), "large N: outer parallelism is enough");
 }
+
+/// Explicit-integrator perturbation segment: solar-wind dynamic pressure, eclipse attenuation and
+/// Chandrasekhar dynamical friction used to be applied only on the `RapierForce` injection path.
+/// With one of them enabled and every other perturbation off, `total_acceleration` (no gravity
+/// sources) must equal that term's own `force / mass`, and disabling the switch must drop the
+/// contribution to zero.
+///
+/// Hut (1981) tidal torque is not covered: the injection path applies it as a torque impulse, and
+/// the spin sample plus the inertia tensor it would need are not on `AccelContext`.
+#[test]
+fn explicit_path_solar_wind_matches_force_over_mass_and_switch_gates_it() {
+    use mps_cosmos::perturbation::solar_wind_pressure_force;
+    use mps_cosmos::world::PerturbationConfig;
+
+    let mass = 1000.0;
+    let pos = Vector::new(1.5e11, 0.0, 0.0);
+    let vel = Vector::new(2.9e4, 1.0e3, 0.0);
+    let handle = RigidBodyHandle::from_raw_parts(0, 0);
+    let ctx = AccelContext {
+        celestials: &[],
+        n_body_sources: &[],
+        source_positions: &[],
+        source_rotations: &[],
+        source_pos_gm: &[],
+        softening_sq: 0.0,
+        central_body: None,
+        sun_position: Vector::ZERO,
+        relativistic: mps_cosmos::world::RelativisticCorrection::None,
+        has_irregular_sources: false,
+        nb_parallel: false,
+        ff_simd: false,
+        frame_origin: Offset::ZERO,
+        frame_angular_velocity: Vector::ZERO,
+        celestial_positions: None,
+        space_weather: None,
+        atmosphere_model: None,
+    };
+
+    let enabled = PerturbationConfig {
+        enable_solar_wind: true,
+        solar_wind_proton_density: 5.0e6,
+        solar_wind_speed: 4.0e5,
+        solar_wind_area: 10.0,
+        ..Default::default()
+    };
+    let sun_to_body = pos - ctx.sun_position;
+    let expected = solar_wind_pressure_force(
+        sun_to_body,
+        vel,
+        enabled.solar_wind_proton_density,
+        enabled.solar_wind_speed,
+        enabled.solar_wind_area,
+    )
+    .expect("the chosen solar-wind parameters produce a force")
+        / mass;
+    assert_ne!(expected, Vector::ZERO, "the term under test must be nonzero");
+
+    let got = total_acceleration(
+        Position::from_vector(pos),
+        vel,
+        mass,
+        handle,
+        &ctx,
+        Some(&enabled),
+    );
+    assert_eq!(
+        got, expected,
+        "enabled solar wind must be exactly force/mass and nothing else"
+    );
+
+    let disabled = PerturbationConfig {
+        enable_solar_wind: false,
+        ..enabled
+    };
+    let off = total_acceleration(
+        Position::from_vector(pos),
+        vel,
+        mass,
+        handle,
+        &ctx,
+        Some(&disabled),
+    );
+    assert_eq!(
+        off,
+        Vector::ZERO,
+        "disabling the switch must drop the solar-wind contribution to zero"
+    );
+}
+
+/// Post-Newtonian corrections must use the probe's displacement from the central body, not the probe's absolute coordinates.
+///
+/// `celestial_acceleration` already forms that displacement (`Offset::between(probe, source)`, from the centre toward the
+/// probe). Feeding `probe.to_vector()` instead is correct only while the central body sits at the origin. With the centre
+/// elsewhere, `total_acceleration` must match the Newtonian term plus `post_newtonian_full` of the relative vector, and
+/// must differ from the same formula fed the probe's absolute coordinates.
+#[test]
+fn post_newtonian_uses_offset_from_off_origin_central_body() {
+    use mps_cosmos::gravity::CelestialSource;
+    use mps_formula::ffi::Vec3;
+    use mps_formula::integrators::post_newtonian_full;
+
+    let earth = get_celestial_body(CelestialBodyId::Earth);
+    let mut source = CelestialSource::new(earth, 0);
+    let center = Vector::new(4.0e7, -1.5e7, 2.0e6);
+    source.position = center;
+
+    let probe = Vector::new(4.0e7 + 7.0e6, -1.5e7, 2.0e6);
+    let velocity = Vector::new(0.0, 7.5e3, 0.0);
+    let relative = probe - center;
+    let handle = RigidBodyHandle::from_raw_parts(0, 0);
+    let make_ctx = |mode| AccelContext {
+        celestials: std::slice::from_ref(&source),
+        n_body_sources: &[],
+        source_positions: &[],
+        source_rotations: &[],
+        source_pos_gm: &[],
+        softening_sq: 0.0,
+        central_body: Some(earth),
+        sun_position: Vector::ZERO,
+        relativistic: mode,
+        has_irregular_sources: false,
+        nb_parallel: false,
+        ff_simd: false,
+        frame_origin: Offset::ZERO,
+        frame_angular_velocity: Vector::ZERO,
+        celestial_positions: None,
+        space_weather: None,
+        atmosphere_model: None,
+    };
+
+    let to_vec3 = |v: Vector| Vec3 {
+        x: v.x,
+        y: v.y,
+        z: v.z,
+    };
+    let from_vec3 = |v: Vec3| Vector::new(v.x, v.y, v.z);
+    let vel = to_vec3(velocity);
+    let pn_relative = from_vec3(post_newtonian_full(to_vec3(relative), vel, earth.gm));
+    let pn_absolute = from_vec3(post_newtonian_full(to_vec3(probe), vel, earth.gm));
+    assert_ne!(
+        pn_relative, pn_absolute,
+        "the fixture must separate the relative vector from the absolute probe coordinates"
+    );
+
+    let newtonian_ctx = make_ctx(mps_cosmos::world::RelativisticCorrection::None);
+    let full_ctx = make_ctx(mps_cosmos::world::RelativisticCorrection::Full);
+    let newtonian = total_acceleration(
+        Position::from_vector(probe),
+        velocity,
+        1000.0,
+        handle,
+        &newtonian_ctx,
+        None,
+    );
+    let got = total_acceleration(
+        Position::from_vector(probe),
+        velocity,
+        1000.0,
+        handle,
+        &full_ctx,
+        None,
+    );
+    assert_eq!(
+        got,
+        newtonian + pn_relative,
+        "Full post-Newtonian acceleration must be the Newtonian term plus the formula of the relative vector"
+    );
+    assert_ne!(
+        got,
+        newtonian + pn_absolute,
+        "the probe's absolute coordinates are not the position relative to an off-origin central body"
+    );
+}

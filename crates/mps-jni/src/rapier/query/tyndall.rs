@@ -1,4 +1,4 @@
-//! `rapier` / `query` / `tyndall`: 28 JNI entries.
+//! `rapier` / `query` / `tyndall`: 29 JNI entries.
 //!
 //! Purpose: spatial and numeric questions: casts, intersections, projections, evaluations.
 //! Domain: the MPS module the entries drive.
@@ -257,4 +257,12 @@ jni!(boolean tyndallCieColorMatching(double wavelength_nm, long out_x, long out_
 
 jni!(boolean tyndallInscatterRgbUniform(double diameter, double refractive_index_real, double refractive_index_imag, double number_density, double phase, double light_intensity, double ray_length, int steps, int samples, long out_r, long out_g, long out_b) {
     em::tyndall_inscatter_rgb_uniform(diameter, refractive_index_real, refractive_index_imag, number_density, phase, light_intensity, ray_length, checked_u32_from_jint(steps), checked_u32_from_jint(samples), pm::<f64>(out_r), pm::<f64>(out_g), pm::<f64>(out_b)).0 as jbyte
+});
+
+// Characteristic impedance Z = density * sound_speed. `acoustics_acoustic_impedance`
+// already returns Bool::FALSE (writes nothing) when density or sound speed is
+// non-positive or non-finite, so a vacuum (density <= 0) is "no sound" for the
+// caller: the boolean is 0 and `out` is left untouched.
+jni!(boolean acousticPropagationFactor(double density, double sound_speed, long out) {
+    mps_core::rapier::acoustics_ffi::acoustics_acoustic_impedance(density, sound_speed, pm::<f64>(out)).0 as jbyte
 });

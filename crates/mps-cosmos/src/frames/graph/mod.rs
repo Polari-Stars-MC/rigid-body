@@ -90,6 +90,7 @@ impl FrameGraph {
             id,
             parent: Some(parent),
             origin,
+            origin_velocity: Vector::ZERO,
             rotation,
             angular_velocity,
             level,

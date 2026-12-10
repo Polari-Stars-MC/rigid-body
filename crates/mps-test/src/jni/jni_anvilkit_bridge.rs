@@ -227,3 +227,26 @@ fn tyndall_size_parameter_and_neural_builder_round_trip() {
     assert_ne!(builder, -1, "a zero-layer network builds a collider");
     mps::colliderBuilderDestroy(test_env(), class(), builder);
 }
+
+#[test]
+fn acoustic_propagation_factor_zero_density_is_silent() {
+    let mut out = 0.0f64;
+    assert_eq!(
+        mps::acousticPropagationFactor(test_env(), class(), 0.0, 343.0, &mut out as *mut f64 as i64),
+        0,
+        "density 0 does not propagate sound"
+    );
+
+    let mut factor = 0.0f64;
+    assert_eq!(
+        mps::acousticPropagationFactor(
+            test_env(),
+            class(),
+            1.2,
+            343.0,
+            &mut factor as *mut f64 as i64,
+        ),
+        1
+    );
+    assert!(factor.is_finite() && factor > 0.0);
+}

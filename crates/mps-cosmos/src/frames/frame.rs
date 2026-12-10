@@ -10,6 +10,11 @@ use rapier3d::prelude::{Rotation, Vector};
 ///
 /// It only describes **how coordinates convert**, never physics. "World coordinates" are just a special case of root-frame coordinates.
 ///
+/// The origin also carries a **declared** translational velocity relative to the parent frame
+/// ([`Frame::origin_velocity`]). It defaults to zero and is never inferred from an orbit: the
+/// caller writes it, and a velocity rebase reads only the frame it is converting from and the
+/// frame it is converting into.
+///
 /// # Rotating frames
 ///
 /// When `rotation` is not `None` the frame carries an orientation relative to the parent and **turns with time**: the angular velocity vector
@@ -33,6 +38,12 @@ pub struct Frame {
     pub(crate) id: FrameId,
     pub(crate) parent: Option<FrameId>,
     pub(crate) origin: Offset,
+    /// Translational velocity of this frame's origin relative to its parent (m/s), as declared by
+    /// the caller. `Vector::ZERO` unless [`super::FrameGraph::set_origin_velocity`] wrote something else.
+    ///
+    /// This is **not** an orbital velocity derived from `origin`. Nothing in the graph sums it along
+    /// the ancestor chain: a velocity rebase reads this frame's own value and stops there.
+    pub(crate) origin_velocity: Vector,
     pub(crate) rotation: Option<Rotation>,
     pub(crate) angular_velocity: Vector,
     pub(crate) level: Option<FrameLevel>,
@@ -75,6 +86,15 @@ impl Frame {
     #[inline]
     pub fn origin(&self) -> Offset {
         self.origin
+    }
+
+    /// Translational velocity of this frame's origin relative to its parent (m/s).
+    ///
+    /// Caller-declared, default zero. It is not computed from the origin, and it is not the sum of
+    /// the ancestor frames' velocities.
+    #[inline]
+    pub fn origin_velocity(&self) -> Vector {
+        self.origin_velocity
     }
 
     /// Rotation of this frame's orientation relative to the parent; `None` is equivalent to identity.

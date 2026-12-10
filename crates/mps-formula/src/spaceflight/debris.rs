@@ -59,10 +59,24 @@ pub fn chandrasekhar_mass() -> f64 {
     1.44
 }
 
-/// CR3BP equations of motion (3D).
-/// Returns acceleration (ax, ay, az) in the rotating frame.
-pub fn cr3bp_acceleration(position: Vec3, mu: f64) -> Option<Vec3> {
-    if !vec3_finite(position) || !mu.is_finite() || !(0.0..=1.0).contains(&mu) {
+/// CR3BP equations of motion (3D) in the rotating frame.
+///
+/// Units are normalized so the primary–secondary separation and the mean
+/// motion are both 1. The primary sits at `x = -mu` and the secondary at
+/// `x = 1 - mu`. The returned acceleration includes the centrifugal terms
+/// and the Coriolis terms `+2 vy` / `-2 vx`:
+///
+/// ```text
+/// ax = x - (1-mu)(x+mu)/r1^3 - mu(x-1+mu)/r2^3 + 2 vy
+/// ay = y - (1-mu) y/r1^3 - mu y/r2^3 - 2 vx
+/// az = -(1-mu) z/r1^3 - mu z/r2^3
+/// ```
+pub fn cr3bp_acceleration(position: Vec3, velocity: Vec3, mu: f64) -> Option<Vec3> {
+    if !vec3_finite(position)
+        || !vec3_finite(velocity)
+        || !mu.is_finite()
+        || !(0.0..=1.0).contains(&mu)
+    {
         return None;
     }
     let x = position.x;
@@ -78,8 +92,8 @@ pub fn cr3bp_acceleration(position: Vec3, mu: f64) -> Option<Vec3> {
     let om1 = (1.0 - mu) / r13;
     let om2 = mu / r23;
     Some(Vec3 {
-        x: x + 2.0 * y - om1 * (x + mu) - om2 * (x - 1.0 + mu),
-        y: y - 2.0 * x - om1 * y - om2 * y,
+        x: x - om1 * (x + mu) - om2 * (x - 1.0 + mu) + 2.0 * velocity.y,
+        y: y - om1 * y - om2 * y - 2.0 * velocity.x,
         z: -om1 * z - om2 * z,
     })
 }
@@ -204,12 +218,23 @@ pub fn lagrange_collinear_gamma(mu: f64, point: u8) -> Option<f64> {
     Some(gamma)
 }
 
-/// L4/L5 equilateral Lagrange point coordinates relative to the barycenter.
-/// Returns (x, y) in units of the separation distance.
-pub fn lagrange_equilateral_coords() -> (f64, f64, f64, f64) {
-    // L4: (0.5 - mu, sqrt(3)/2), L5: (0.5 - mu, -sqrt(3)/2)
-    let sqrt3_2 = 0.866_025_403_784_438_6;
-    (0.5, sqrt3_2, 0.5, -sqrt3_2)
+/// L4/L5 equilateral Lagrange coordinates relative to the barycenter.
+///
+/// `mu = m2 / (m1 + m2)` with the primary at `x = -mu` and the secondary at
+/// `x = 1 - mu`. Returns `(l4_x, l4_y, l5_x, l5_y)` in units of the
+/// primary–secondary separation:
+///
+/// ```text
+/// L4 = (0.5 - mu,  √3/2)
+/// L5 = (0.5 - mu, -√3/2)
+/// ```
+pub fn lagrange_equilateral_coords(mu: f64) -> Option<(f64, f64, f64, f64)> {
+    if !mu.is_finite() || !(0.0..=1.0).contains(&mu) {
+        return None;
+    }
+    let x = 0.5 - mu;
+    let sqrt3_2 = 3.0_f64.sqrt() / 2.0;
+    Some((x, sqrt3_2, x, -sqrt3_2))
 }
 
 /// Lense-Thirring precession rate (rad/s) for a test particle.

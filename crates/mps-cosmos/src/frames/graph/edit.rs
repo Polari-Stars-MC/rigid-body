@@ -32,6 +32,30 @@ impl FrameGraph {
         true
     }
 
+    /// Set the translational velocity of a frame's origin relative to its parent (`0` = origin at rest).
+    ///
+    /// The value is **declared**, not derived: this does not look at `origin`, at an orbit, or at any
+    /// ancestor. A non-finite velocity returns `false` and leaves the old value **untouched**, for the
+    /// same reason as [`Self::set_angular_velocity`]: one `NaN` would spread through every velocity
+    /// rebase that reads this frame.
+    pub fn set_origin_velocity(&mut self, id: FrameId, origin_velocity: Vector) -> bool {
+        let Some(slot) = self
+            .frames
+            .get_mut(id.index() as usize)
+            .and_then(|f| f.as_mut())
+        else {
+            return false;
+        };
+        if !origin_velocity.x.is_finite()
+            || !origin_velocity.y.is_finite()
+            || !origin_velocity.z.is_finite()
+        {
+            return false;
+        }
+        slot.origin_velocity = origin_velocity;
+        true
+    }
+
     /// Set the sector-block metadata of a frame (used by replay).
     ///
     /// Replay has to be able to restore it: the block index is **authoritative metadata** (`Frame::sector()`), not a

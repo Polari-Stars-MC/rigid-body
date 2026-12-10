@@ -10,6 +10,7 @@ mod tests {
         ballistic_coefficient_checked, kepler_period_checked, semi_major_axis_decay_rate_checked,
         tsiolkovsky_delta_v_checked,
     };
+    use mps_formula::ffi::Vec3;
     use mps_formula::thermodynamics::{fourier_conduction_checked, thermal_fourier_conduction};
 
     fn reject_nonfinite<const N: usize>(
@@ -275,6 +276,59 @@ mod tests {
         )
         .unwrap();
         assert!(acc.x.is_finite() && acc.y.is_finite() && acc.z.is_finite());
+    }
+
+    /// Earth-Moon mass ratio. L4 of the circular restricted three-body problem
+    /// is an equilibrium, so a particle at rest there has zero acceleration.
+    const CR3BP_MU: f64 = 0.01215;
+
+    fn cr3bp_l4(mu: f64) -> Vec3 {
+        use mps_formula::spaceflight::debris::lagrange_equilateral_coords;
+        let (x, y, _, _) = lagrange_equilateral_coords(mu).expect("finite mu");
+        Vec3 { x, y, z: 0.0 }
+    }
+
+    #[test]
+    fn cr3bp_l4_at_rest_has_near_zero_acceleration() {
+        use mps_formula::spaceflight::debris::cr3bp_acceleration;
+        let accel =
+            cr3bp_acceleration(cr3bp_l4(CR3BP_MU), Vec3::default(), CR3BP_MU).expect("in domain");
+        let tol = 1e-12;
+        assert!(
+            accel.x.abs() < tol && accel.y.abs() < tol && accel.z.abs() < tol,
+            "L4 acceleration {accel:?} exceeds {tol}"
+        );
+    }
+
+    #[test]
+    fn cr3bp_y_velocity_adds_coriolis_to_x_acceleration() {
+        use mps_formula::spaceflight::debris::cr3bp_acceleration;
+        let position = cr3bp_l4(CR3BP_MU);
+        let rest = cr3bp_acceleration(position, Vec3::default(), CR3BP_MU).expect("rest");
+        let vy = 0.25;
+        let moving = cr3bp_acceleration(
+            position,
+            Vec3 {
+                x: 0.0,
+                y: vy,
+                z: 0.0,
+            },
+            CR3BP_MU,
+        )
+        .expect("moving");
+        let delta = moving.x - rest.x;
+        assert!(
+            (delta - 2.0 * vy).abs() < 1e-12,
+            "Coriolis increment {delta} is not 2*vy"
+        );
+    }
+
+    #[test]
+    fn cr3bp_jacobi_constant_at_rest_on_l4_is_finite() {
+        use mps_formula::spaceflight::debris::cr3bp_jacobi_constant;
+        let value = cr3bp_jacobi_constant(cr3bp_l4(CR3BP_MU), Vec3::default(), CR3BP_MU)
+            .expect("Jacobi is defined on L4");
+        assert!(value.is_finite());
     }
 
     /// Gate: the source count of `pub fn *_checked` must not exceed the ratchet (new ones must come with tests),

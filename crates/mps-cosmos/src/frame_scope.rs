@@ -51,7 +51,8 @@ use rapier3d::prelude::{Group, InteractionGroups, InteractionTestMode, RigidBody
 /// The authoritative state of one in-frame body: in-frame coordinates + velocity.
 ///
 /// The velocity is measured **in this frame** (not in the root frame): they differ in a rotating frame, and `v_frame` is what the integrator advances;
-/// the root-frame velocity is obtained via `v_root = v_frame + ω×r_frame + v_origin`.
+/// the root-frame velocity is obtained via `v_root = v_frame + ω×r_frame + v_origin`, where `v_origin`
+/// is the velocity the body's own frame declares for its origin (zero unless the caller set one).
 ///
 /// # Why the frame and the coordinate are one field
 ///
@@ -356,18 +357,23 @@ impl FrameScope {
         rotational_inertial_acceleration(omega, state.position().to_vector(), state.velocity)
     }
 
-    /// The velocity of an in-frame body in the **root frame**: `v_root = v_frame + ω×r_frame` (+ the frame origin's velocity, which is zero
-    /// in this crate because frame origins are static).
+    /// The velocity of an in-frame body in the **root frame**:
+    /// `v_root = v_frame + ω×r_frame + v_origin`.
+    ///
+    /// `v_origin` is the translational velocity **this frame itself** declares for its origin, relative
+    /// to its parent ([`crate::frames::Frame::origin_velocity`]). It is caller-declared and defaults to
+    /// zero; it is not inferred from the origin and it is **not** summed along the ancestor chain.
+    /// With the default the formula is bit-identical to `v_frame + ω×r_frame`.
     ///
     /// Writing back `translation` does not need it (a pose only needs a position), but arena read-back and host queries have to
     /// see the root-frame velocity, otherwise the illusion of "moving in the frame, still in the world" spreads into diagnostics.
     pub fn root_velocity(&self, state: FrameLocalState) -> Vector {
-        let omega = self
+        let (omega, origin_velocity) = self
             .graph
             .frame(state.frame())
-            .map(|f| f.angular_velocity())
-            .unwrap_or(Vector::ZERO);
-        state.velocity + omega.cross(state.position().to_vector())
+            .map(|f| (f.angular_velocity(), f.origin_velocity()))
+            .unwrap_or((Vector::ZERO, Vector::ZERO));
+        state.velocity + omega.cross(state.position().to_vector()) + origin_velocity
     }
 
     /// Update the in-frame position of an in-frame body (used by the integrator's write-back).
@@ -410,12 +416,17 @@ impl FrameScope {
     /// ancestor** and rebasing the velocity through the fictitious-force relation:
     ///
     /// ```text
-    /// v_new = v_old + (ω_old × r_old) − (ω_new × r_new)
+    /// v_inertial = v_old + (ω_old × r_old) + v_origin_old
+    /// v_new      = v_inertial − (ω_new × r_new) − v_origin_new
     /// ```
     ///
-    /// the two terms on the right are the transport velocities of each frame relative to the inertial frame. This rebasing is **physically equivalent**:
-    /// the same inertial velocity, merely described in another coordinate system. In non-rotating frames both terms are zero and it degenerates into
-    /// a pure position conversion (bit-identical).
+    /// `v_origin` is the translational velocity **that frame itself** declares for its origin
+    /// ([`crate::frames::Frame::origin_velocity`]), relative to its own parent. It is caller-declared
+    /// and defaults to zero; it is not inferred from an orbit, and it is **not** summed along the
+    /// ancestor chain. The cross-product terms are the transport velocity of a point fixed in a
+    /// rotating frame. This rebasing keeps the same inertial velocity, merely described in another
+    /// coordinate system. When neither frame rotates and both origin velocities stay at the default
+    /// zero, it degenerates into a pure position conversion and the velocity is bit-identical.
     ///
     /// # Why the NCA is mandatory
     ///
@@ -446,15 +457,19 @@ impl FrameScope {
             .graph
             .position_in(new_frame, old.position(), old.frame())?;
 
-        // Velocity: subtract the old frame's transport velocity and add the new frame's.
-        let omega_of = |f: FrameId| {
+        // Velocity: lift into the inertial description with the old frame's own declared origin
+        // velocity, then drop into the new frame with that frame's own. Ancestors are not summed.
+        let motion_of = |f: FrameId| {
             self.graph
                 .frame(f)
-                .map(|x| x.angular_velocity())
-                .unwrap_or(Vector::ZERO)
+                .map(|x| (x.angular_velocity(), x.origin_velocity()))
+                .unwrap_or((Vector::ZERO, Vector::ZERO))
         };
-        let v_inertial = old.velocity + omega_of(old.frame()).cross(old.position().to_vector());
-        let new_velocity = v_inertial - omega_of(new_frame).cross(new_position.to_vector());
+        let (omega_old, origin_old) = motion_of(old.frame());
+        let (omega_new, origin_new) = motion_of(new_frame);
+        let v_inertial =
+            old.velocity + omega_old.cross(old.position().to_vector()) + origin_old;
+        let new_velocity = v_inertial - omega_new.cross(new_position.to_vector()) - origin_new;
 
         let state =
             FrameLocalState::from_anchored(Anchored::new(new_frame, new_position), new_velocity);

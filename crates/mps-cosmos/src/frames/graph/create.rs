@@ -20,6 +20,7 @@ impl FrameGraph {
             id,
             parent: None,
             origin: Offset::ZERO,
+            origin_velocity: Vector::ZERO,
             rotation: None,
             angular_velocity: Vector::ZERO,
             level: None,

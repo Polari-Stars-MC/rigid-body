@@ -13,7 +13,8 @@
 //! bits==0 is a single-value section (one varint only), 1..8 is an explicit palette, >=9 uses the global palette (no palette in the stream).
 //!
 //! Decoding happens once on the main thread and each cell is routed into a per-material boolean grid over the whole chunk; threads only do the greedy merge,
-//! one material per thread. The material key is friction/restitution only; density plays no part.
+//! one material per thread. The material key is friction/restitution only, so blocks that differ only in density stay in one merged collider. The collider then
+//! receives the volume-weighted mean of those densities (total mass over total volume), not a per-block density and not a center of mass.
 
 use std::collections::{HashMap, HashSet};
 
@@ -349,7 +350,11 @@ unsafe fn parse_tables(pointer: *const u8) -> Option<MaterialTable> {
     }
 }
 
-/// Material key (friction/restitution only)
+/// Material key (friction/restitution only).
+///
+/// Density is deliberately absent: splitting a merge on density would change how many colliders a
+/// chunk produces. A merged box may therefore contain several densities; the builder turns those
+/// into one volume-weighted equivalent density instead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct MaterialKey {
     pub friction: u64,
@@ -376,6 +381,13 @@ impl MaterialKey {
 pub struct MaterialBoxes {
     pub friction: f64,
     pub restitution: f64,
+    /// Volume-weighted equivalent density of every block in this group, or `None` when no block
+    /// contributed a finite density greater than zero. `None` leaves the collider at the builder
+    /// default, which is the behavior from before density was applied.
+    ///
+    /// This is `sum(volume * density) / sum(volume)`. It is not a center of mass and not an inertia
+    /// tensor: those need the merge split apart, which this path does not do.
+    pub density: Option<f64>,
     pub boxes: Vec<Aabb>,
 }
 
@@ -425,11 +437,18 @@ impl SectionMeta {
     }
 }
 
-/// A boolean grid over the whole chunk: stride = x + z*16 + y*256, with y starting at min_y
+/// A boolean grid over the whole chunk: stride = x + z*16 + y*256, with y starting at min_y.
+///
+/// `mass` and `volume` accumulate only the full cells of this material group. They are inputs to
+/// one volume-weighted equivalent density for the whole merged collider, not a center of mass.
 pub struct Grid {
     min_y: i32,
     height: usize,
     cells: Vec<bool>,
+    /// Sum of `cell volume * density` over cells whose density was usable.
+    mass: f64,
+    /// Sum of cell volumes that contributed to `mass`.
+    volume: f64,
 }
 
 impl Grid {
@@ -438,6 +457,20 @@ impl Grid {
             min_y,
             height,
             cells: vec![false; 16 * 16 * height],
+            mass: 0.0,
+            volume: 0.0,
+        }
+    }
+
+    /// Fold one full cell into the equivalent-density totals.
+    ///
+    /// A full cell is one cubic metre. A density that is missing, non-finite, or not greater than
+    /// zero adds nothing, so the collider keeps the pre-density behavior when every cell is like
+    /// that.
+    fn accumulate(&mut self, density: f64) {
+        if density.is_finite() && density > 0.0 {
+            self.mass += density;
+            self.volume += 1.0;
         }
     }
 
@@ -514,15 +547,41 @@ fn read_sections(
 /// Main thread: decode the whole chunk and route each cell into the per-material grids (one chunk-wide boolean array per material).
 pub fn extract_grids(
     data: &[u8],
-) -> Result<(Vec<MaterialKey>, Vec<Grid>, Vec<Vec<Aabb>>, i32, usize), &'static str> {
+) -> Result<
+    (
+        Vec<MaterialKey>,
+        Vec<Grid>,
+        Vec<Vec<Aabb>>,
+        Vec<f64>,
+        Vec<f64>,
+        i32,
+        usize,
+    ),
+    &'static str,
+> {
     extract_grids_with(data, None)
 }
 
 /// Same as [`extract_grids`] with an explicit material table (`None` = global).
+///
+/// The two `Vec<f64>` after the incomplete-block boxes are, per material group, the mass and the
+/// volume of those boxes. Together with [`Grid`]'s own totals they make one volume-weighted
+/// equivalent density. Neither vector is a center of mass.
 pub fn extract_grids_with(
     data: &[u8],
     materials: Option<MaterialTable>,
-) -> Result<(Vec<MaterialKey>, Vec<Grid>, Vec<Vec<Aabb>>, i32, usize), &'static str> {
+) -> Result<
+    (
+        Vec<MaterialKey>,
+        Vec<Grid>,
+        Vec<Vec<Aabb>>,
+        Vec<f64>,
+        Vec<f64>,
+        i32,
+        usize,
+    ),
+    &'static str,
+> {
     let (header, table) = read_header_with(data, materials)?;
     let min_y = header.min_section_y * 16;
     let height = header.section_count as usize * 16;
@@ -551,8 +610,11 @@ pub fn extract_grids_with(
     }
 
     let mut grids: Vec<Grid> = keys.iter().map(|_| Grid::new(min_y, height)).collect();
-    // Incomplete blocks skip the boolean grid: translated to their cell position they go straight into the same collider
+    // Incomplete blocks skip the boolean grid: translated to their cell position they go straight into the same collider.
+    // Their volume still feeds the same equivalent density; the boxes themselves are unchanged.
     let mut extra: Vec<Vec<Aabb>> = keys.iter().map(|_| Vec::new()).collect();
+    let mut extra_mass: Vec<f64> = vec![0.0; keys.len()];
+    let mut extra_volume: Vec<f64> = vec![0.0; keys.len()];
 
     // The single decode, routing each cell
     for (section, meta) in metas.iter().enumerate() {
@@ -562,6 +624,7 @@ pub fn extract_grids_with(
         let section_y = min_y + (section as i32) * 16;
 
         let mut targets: Vec<usize> = vec![usize::MAX; meta.palette.len()];
+        let mut densities: Vec<f64> = vec![f64::NAN; meta.palette.len()];
         let mut shape_boxes: Vec<Option<&Vec<Aabb>>> = vec![None; meta.palette.len()];
         for (i, state_id) in meta.palette.iter().enumerate() {
             if let Some(material) = table.material_of(&header, *state_id) {
@@ -569,6 +632,7 @@ pub fn extract_grids_with(
                 if let Some(slot) = keys.iter().position(|k| *k == key) {
                     targets[i] = slot;
                 }
+                densities[i] = material.density;
             }
             shape_boxes[i] = header.non_full_boxes.get(state_id);
         }
@@ -578,7 +642,7 @@ pub fn extract_grids_with(
             if raw < 0 {
                 continue;
             }
-            let (slot, local_boxes) = if meta.global {
+            let (slot, density, local_boxes) = if meta.global {
                 let Some(material) = table.material_of(&header, raw) else {
                     continue;
                 };
@@ -586,13 +650,13 @@ pub fn extract_grids_with(
                 let Some(slot) = keys.iter().position(|k| *k == key) else {
                     continue;
                 };
-                (slot, header.non_full_boxes.get(&raw))
+                (slot, material.density, header.non_full_boxes.get(&raw))
             } else {
                 let index = raw as usize;
                 if index >= targets.len() {
                     continue;
                 }
-                (targets[index], shape_boxes[index])
+                (targets[index], densities[index], shape_boxes[index])
             };
             if slot == usize::MAX {
                 continue;
@@ -604,7 +668,16 @@ pub fn extract_grids_with(
             match local_boxes {
                 Some(list) => {
                     let base_y = (section_y + y as i32) as f64;
+                    // Same rule as a full cell: only a finite density above zero counts, and the
+                    // volume is the shape boxes themselves, not the whole cubic metre.
+                    let mut shape_volume = 0.0;
                     for local in list {
+                        let dx = local.max[0] - local.min[0];
+                        let dy = local.max[1] - local.min[1];
+                        let dz = local.max[2] - local.min[2];
+                        if dx > 0.0 && dy > 0.0 && dz > 0.0 {
+                            shape_volume += dx * dy * dz;
+                        }
                         extra[slot].push(Aabb {
                             min: [
                                 x as f64 + local.min[0],
@@ -618,13 +691,34 @@ pub fn extract_grids_with(
                             ],
                         });
                     }
+                    if density.is_finite() && density > 0.0 && shape_volume > 0.0 {
+                        extra_mass[slot] += shape_volume * density;
+                        extra_volume[slot] += shape_volume;
+                    }
                 }
-                None => grids[slot].set(x, section_y + y as i32, z),
+                None => {
+                    grids[slot].set(x, section_y + y as i32, z);
+                    grids[slot].accumulate(density);
+                }
             }
         }
     }
 
-    Ok((keys, grids, extra, min_y, height))
+    Ok((keys, grids, extra, extra_mass, extra_volume, min_y, height))
+}
+
+/// `sum(volume * density) / sum(volume)` when any positive finite density was seen, otherwise `None`.
+///
+/// `None` means the collider must not call `density()`, so it stays on the builder default. The
+/// quotient is an equivalent density of the merged volume. It is not a center of mass.
+fn equivalent_density(mass: f64, volume: f64) -> Option<f64> {
+    if volume > 0.0 && mass.is_finite() {
+        let density = mass / volume;
+        if density.is_finite() && density > 0.0 {
+            return Some(density);
+        }
+    }
+    None
 }
 
 /// Multithreaded: each material is greedily merged into boxes over the whole chunk.
@@ -632,19 +726,27 @@ pub fn greedy_merge(
     keys: &[MaterialKey],
     grids: Vec<Grid>,
     extra: Vec<Vec<Aabb>>,
+    extra_mass: Vec<f64>,
+    extra_volume: Vec<f64>,
     min_y: i32,
     _height: usize,
 ) -> Vec<MaterialBoxes> {
     keys.par_iter()
         .zip(grids.into_par_iter())
         .zip(extra.into_par_iter())
-        .map(|((key, grid), extra)| {
+        .zip(extra_mass.into_par_iter())
+        .zip(extra_volume.into_par_iter())
+        .map(|((((key, grid), extra), extra_mass), extra_volume)| {
             let (friction, restitution) = key.to_pair();
+            // Full cells and incomplete-block boxes share one merged collider, so their mass and
+            // volume add before the single division. Still not a center of mass.
+            let density = equivalent_density(grid.mass + extra_mass, grid.volume + extra_volume);
             let mut boxes = merge_grid(&grid, min_y);
             boxes.extend(extra);
             MaterialBoxes {
                 friction,
                 restitution,
+                density,
                 boxes,
             }
         })
@@ -757,8 +859,9 @@ pub fn build_terrain_colliders_with(
     data: &[u8],
     materials: Option<MaterialTable>,
 ) -> Result<Vec<ColliderBuilder>, &'static str> {
-    let (keys, grids, extra, min_y, height) = extract_grids_with(data, materials)?;
-    let materials = greedy_merge(&keys, grids, extra, min_y, height);
+    let (keys, grids, extra, extra_mass, extra_volume, min_y, height) =
+        extract_grids_with(data, materials)?;
+    let materials = greedy_merge(&keys, grids, extra, extra_mass, extra_volume, min_y, height);
 
     let mut out: Vec<ColliderBuilder> = Vec::new();
     for material in materials {
@@ -786,11 +889,16 @@ pub fn build_terrain_colliders_with(
             continue;
         }
         // The material rides on the collider (the 0.36 model), not on each sub-shape.
-        out.push(
-            ColliderBuilder::new(SharedShape::compound(shapes))
-                .friction(material.friction)
-                .restitution(material.restitution),
-        );
+        // Density is the volume-weighted equivalent of every block in this merge, not a center of
+        // mass. A missing, non-finite, or non-positive density skips the call so the builder keeps
+        // its default (the behavior from before density was applied).
+        let mut builder = ColliderBuilder::new(SharedShape::compound(shapes))
+            .friction(material.friction)
+            .restitution(material.restitution);
+        if let Some(density) = material.density {
+            builder = builder.density(density);
+        }
+        out.push(builder);
     }
 
     if out.is_empty() {

@@ -1,4 +1,4 @@
-//! `rapier` / `state` / `spaceflight`: 7 JNI entries.
+//! `rapier` / `state` / `spaceflight`: 8 JNI entries.
 //!
 //! Purpose: the setters and getters of an entity or world property (mass, transform, mode, flags).
 //! Domain: the MPS module the entries drive.
@@ -27,4 +27,11 @@ jni!(boolean spaceQuaternionDerivative(double qi, double qj, double qk, double q
 
 jni!(double spaceEkfGainScalar(double covariance, double measurement_jacobian, double measurement_noise) {
     sf::space_ekf_gain_scalar(covariance, measurement_jacobian, measurement_noise)
+});
+
+// Exponential scale-height density. The four doubles are exactly the C ABI's
+// arguments; a rejected input comes back as the C function's NaN, not as the
+// JNI double default.
+jni!(double spaceAtmosphericDensityAtAltitude(double reference_density, double altitude, double reference_altitude, double scale_height) {
+    sf::space_atmospheric_density_scale_height(reference_density, altitude, reference_altitude, scale_height)
 });

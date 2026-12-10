@@ -418,23 +418,28 @@ fn celestial_segment(probe: Position, velocity: Vector, ctx: &AccelContext<'_>) 
                 && let Some(central) = central_body
                 && std::ptr::eq(src.body as *const _, central as *const _)
             {
-                // The post-Newtonian correction takes the position vector relative to the central body; the central body is at the world origin,
-                // so after localisation the probe coordinates are themselves the relative vector (small in-frame, no large numbers needed).
-                acc += relativistic_acceleration(
-                    probe.to_vector(),
-                    velocity,
-                    central.gm,
-                    relativistic,
-                );
+                // The post-Newtonian correction takes the same relative displacement the Newtonian term just used.
+                // `d` points from the central body's centre toward the probe (`Offset::between(probe, source)`), which is
+                // the position vector `post_newtonian_*` expects. Probe coordinates are that vector only when the central
+                // body sits at the origin of the probe's frame; anywhere else they are the wrong argument.
+                acc += relativistic_acceleration(d.to_vector(), velocity, central.gm, relativistic);
             }
         }
     }
     acc
 }
 
-/// The "environmental perturbation segment" of `total_acceleration` (drag + radiation pressure; solar wind / dynamical friction are only
-/// wired in on the RapierForce injection path). Each perturbation is added to the caller's `acc` **term by term** - no prior
-/// in-block summing (f64 addition is not associative, and pre-summing would change the accumulation sequence relative to serial).
+/// The "environmental perturbation segment" of `total_acceleration`.
+///
+/// Force terms, in the same order as `world::inject_forces_from_collected_tasks`: atmospheric drag, solar radiation
+/// pressure (optionally eclipse-attenuated), solar-wind dynamic pressure (optionally eclipse-attenuated), then
+/// Chandrasekhar dynamical friction. Each one is divided by `mass` and added to the caller's `acc` **term by term** -
+/// no prior in-block summing (f64 addition is not associative, and pre-summing would change the accumulation sequence
+/// relative to the injection path).
+///
+/// The Hut (1981) tidal term is a **torque**, not a force. The injection path applies it with `apply_torque_impulse`
+/// and never folds it into `total_force`, and the spin it needs (`RigidBody::angvel`, sampled into `tidal_spins`)
+/// is not a field of [`AccelContext`]. This segment therefore does not invent a linear acceleration for it.
 ///
 /// Extracted as its own segment function for the parallel composition of `accel_routable` to reuse: the serial main path's order is
 /// "celestial term by term -> one n-body partial sum -> perturbations term by term", and the parallel composition
@@ -509,15 +514,80 @@ fn add_perturbation_segment(
             } else {
                 Vector::ZERO
             };
-            let f = crate::perturbation::solar_pressure_force(
+            let mut f = crate::perturbation::solar_pressure_force(
                 sun_to_body.to_vector(),
                 sun_dir,
                 cfg.optical_area,
                 cfg.reflectivity,
                 mps_formula::celestial_data::AU,
             );
+            // Eclipse (shadow-cone) attenuation: the same gate and multiply as the RapierForce
+            // injection path. The injection path subtracts root-frame `pos` and `sun_position`;
+            // this path subtracts the same two vectors after `localize`, which is a no-op when
+            // `frame_origin` is zero and is what a framed probe already receives
+            // (`scratch_sun_local`, in-frame `position`). Off by default, so an unattenuated
+            // radiation-pressure acceleration is unchanged.
+            if cfg.enable_eclipse
+                && let Some(central) = central_body
+                && central.equatorial_radius > 0.0
+            {
+                let att = crate::perturbation::eclipse_attenuation(
+                    position,
+                    sun_local,
+                    central.equatorial_radius,
+                    mps_formula::celestial_data::SUN_EQ_RADIUS,
+                );
+                f *= att;
+            }
             *acc += f / mass;
         }
+        // Solar-wind dynamic pressure. Same call and same eclipse multiply as the injection path.
+        // `sun_to_body` is the localised Sun-to-probe displacement, matching the radiation-pressure
+        // term above (root-frame subtraction when `frame_origin` is zero).
+        if cfg.enable_solar_wind && cfg.solar_wind_area > 0.0 {
+            let sun_local = ctx.localize_vector(sun_position);
+            let sun_to_body = Offset::between(probe, Position::from_vector(sun_local));
+            if let Some(f) = crate::perturbation::solar_wind_pressure_force(
+                sun_to_body.to_vector(),
+                velocity,
+                cfg.solar_wind_proton_density,
+                cfg.solar_wind_speed,
+                cfg.solar_wind_area,
+            ) {
+                let mut f = f;
+                if cfg.enable_eclipse
+                    && let Some(central) = central_body
+                    && central.equatorial_radius > 0.0
+                {
+                    let att = crate::perturbation::eclipse_attenuation(
+                        position,
+                        sun_local,
+                        central.equatorial_radius,
+                        mps_formula::celestial_data::SUN_EQ_RADIUS,
+                    );
+                    f *= att;
+                }
+                *acc += f / mass;
+            }
+        }
+        // Chandrasekhar dynamical friction. The formula returns a force (`m · a_df`), so this path
+        // divides by mass exactly as it does for drag and radiation pressure.
+        if cfg.enable_dynamical_friction
+            && cfg.friction_background_density > 0.0
+            && let Some(f) = crate::perturbation::dynamical_friction_force(
+                mass,
+                cfg.friction_background_density,
+                velocity,
+                cfg.friction_coulomb_log,
+            )
+        {
+            *acc += f / mass;
+        }
+        // Hut (1981) tidal torque is intentionally not applied here. The injection path writes it
+        // with `apply_torque_impulse(torque * dt)` and never adds it to the linear force; the spin
+        // sample it needs is not available on `AccelContext` (only a scalar mass is). Turning the
+        // torque into `torque / I` would require the rigid body's inertia tensor, which this
+        // function does not have, so no fake linear acceleration is invented.
     }
 }
 

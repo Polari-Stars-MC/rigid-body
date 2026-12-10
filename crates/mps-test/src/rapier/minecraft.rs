@@ -92,4 +92,123 @@ mod tests {
         world_destroy(a);
         world_destroy(b);
     }
+
+    /// One 16x16x16 section whose palette holds two block states. `solid` lists
+    /// `(x, z, y, palette index)` cells; every other cell is air (palette 0).
+    /// bits = 2 packs 32 indices into each big-endian long.
+    fn two_block_snapshot(solid: &[(u8, u8, u8, i32)]) -> (Vec<u8>, MaterialTable) {
+        let mut cells = [0i32; 4096];
+        for &(x, z, y, palette) in solid {
+            cells[(x as usize) + (z as usize) * 16 + (y as usize) * 256] = palette;
+        }
+
+        let mut words = [0u64; 128];
+        for (cell, palette) in cells.iter().copied().enumerate() {
+            let long_index = cell / 32;
+            let offset = (cell % 32) * 2;
+            words[long_index] |= (palette as u64) << offset;
+        }
+
+        let mut data = Vec::new();
+        data.extend_from_slice(&MAGIC.to_le_bytes());
+        data.extend_from_slice(&1i32.to_le_bytes()); // section count
+        data.extend_from_slice(&0i32.to_le_bytes()); // min section y
+        data.extend_from_slice(&0i32.to_le_bytes()); // no incomplete blocks
+        data.push(2u8); // bits per index
+        write_varint(&mut data, 3); // air, stone, deepslate
+        write_varint(&mut data, 0);
+        write_varint(&mut data, 1);
+        write_varint(&mut data, 2);
+        write_varint(&mut data, 128);
+        for word in words {
+            data.extend_from_slice(&word.to_be_bytes());
+        }
+
+        let table = MaterialTable::from_parts(
+            vec![
+                BlockMaterial {
+                    density: 2.0,
+                    friction: 0.6,
+                    restitution: 0.1,
+                },
+                BlockMaterial {
+                    density: 4.0,
+                    friction: 0.6,
+                    restitution: 0.1,
+                },
+            ],
+            vec![-1, 0, 1],
+        );
+        (data, table)
+    }
+
+    fn write_varint(out: &mut Vec<u8>, mut value: i32) {
+        loop {
+            let mut byte = (value & 0x7F) as u8;
+            value >>= 7;
+            if value != 0 {
+                byte |= 0x80;
+            }
+            out.push(byte);
+            if value == 0 {
+                break;
+            }
+        }
+    }
+
+    /// Two full blocks that share friction and restitution merge into one collider.
+    /// Its density is the volume-weighted mean, and the merge stays one shape.
+    #[test]
+    fn merged_blocks_use_volume_weighted_density() {
+        use mps_core::rapier::minecraft::build_terrain_colliders_with;
+
+        let (data, table) = two_block_snapshot(&[(0, 0, 0, 1), (1, 0, 0, 2)]);
+        let colliders = build_terrain_colliders_with(&data, Some(table)).expect("two solid blocks");
+        assert_eq!(colliders.len(), 1, "same friction and restitution stay one merge");
+
+        let collider = colliders.into_iter().next().expect("the merged collider").build();
+        let density = collider.density();
+        assert!(
+            (density - 3.0).abs() < 1.0e-9,
+            "volume-weighted mean of 2 and 4 is 3, got {density}"
+        );
+        let mass = collider.mass();
+        assert!(
+            (mass - 6.0).abs() < 1.0e-9,
+            "two cubic metres at density 3 weigh 6, got {mass}"
+        );
+    }
+
+    /// A density of 0 contributes neither mass nor volume, so a merged collider that
+    /// has no positive density keeps the builder default and is not given `density(0)`.
+    #[test]
+    fn zero_density_keeps_the_builder_default() {
+        use mps_core::rapier::minecraft::build_terrain_colliders_with;
+
+        let (data, _) = two_block_snapshot(&[(0, 0, 0, 1), (1, 0, 0, 2)]);
+        let table = MaterialTable::from_parts(
+            vec![
+                BlockMaterial {
+                    density: 0.0,
+                    friction: 0.6,
+                    restitution: 0.1,
+                },
+                BlockMaterial {
+                    density: 0.0,
+                    friction: 0.6,
+                    restitution: 0.1,
+                },
+            ],
+            vec![-1, 0, 1],
+        );
+        let colliders = build_terrain_colliders_with(&data, Some(table)).expect("two solid blocks");
+        assert_eq!(colliders.len(), 1, "zero density must not split the merge");
+
+        let collider = colliders.into_iter().next().expect("the merged collider").build();
+        let density = collider.density();
+        assert!(
+            (density - 1.0).abs() < 1.0e-9,
+            "no positive density leaves the builder default of 1, got {density}"
+        );
+    }
 }

@@ -1007,4 +1007,101 @@ mod tests {
         assert_eq!(rebuilt.anchored(), state.anchored());
         assert_eq!(rebuilt.anchored().frame(), planet);
     }
+
+    /// Compare a velocity component by component, bit for bit.
+    fn assert_velocity_bits(got: Vector, want: Vector) {
+        assert_eq!(got.x.to_bits(), want.x.to_bits(), "velocity x bits differ");
+        assert_eq!(got.y.to_bits(), want.y.to_bits(), "velocity y bits differ");
+        assert_eq!(got.z.to_bits(), want.z.to_bits(), "velocity z bits differ");
+    }
+
+    /// With both origin velocities left at the default zero, reparenting keeps the inertial
+    /// velocity bit-identical to the formula that had no origin-velocity term.
+    #[test]
+    fn reparent_with_zero_origin_velocity_keeps_the_inertial_velocity() {
+        let mut scope = FrameScope::new();
+        let root = scope.graph_mut().add_root();
+        let planet = scope
+            .graph_mut()
+            .add_child(root, Offset::new(1.5e11, 0.0, 0.0), None)
+            .unwrap();
+        assert_eq!(
+            scope.graph().frame(root).unwrap().origin_velocity(),
+            Vector::ZERO,
+            "a new frame's origin velocity defaults to zero"
+        );
+        assert_eq!(
+            scope.graph().frame(planet).unwrap().origin_velocity(),
+            Vector::ZERO
+        );
+
+        let h = RigidBodyHandle::from_raw_parts(11, 0);
+        let local = Position::new(7.0e6, -1.25e5, 4.0e4);
+        let velocity = Vector::new(12.5, -3.0, 0.75);
+        let before = scope.assign_local(h, root, local, velocity).unwrap();
+        assert_velocity_bits(scope.root_velocity(before), velocity);
+
+        let after = scope.reparent(h, planet).unwrap();
+        assert_eq!(after.frame(), planet);
+        // Neither frame rotates and neither origin moves, so the in-frame velocity is the
+        // inertial velocity and must not change a single bit.
+        assert_velocity_bits(after.velocity, velocity);
+        assert_velocity_bits(scope.root_velocity(after), velocity);
+    }
+
+    /// A declared origin velocity is added on the way out and subtracted on the way in.
+    ///
+    /// Old frame `(a, 0, 0)`, new frame zero, neither spinning: the new in-frame velocity is the
+    /// old one plus `(a, 0, 0)`.
+    #[test]
+    fn reparent_adds_the_old_frames_declared_origin_velocity() {
+        let mut scope = FrameScope::new();
+        let root = scope.graph_mut().add_root();
+        let old_frame = scope
+            .graph_mut()
+            .add_child(root, Offset::new(1.0e9, 0.0, 0.0), None)
+            .unwrap();
+        let new_frame = scope
+            .graph_mut()
+            .add_child(root, Offset::new(2.0e9, 0.0, 0.0), None)
+            .unwrap();
+        let origin_velocity = Vector::new(30.0, 0.0, 0.0);
+        assert!(
+            scope
+                .graph_mut()
+                .set_origin_velocity(old_frame, origin_velocity),
+            "a finite origin velocity must be stored"
+        );
+        assert!(
+            !scope
+                .graph_mut()
+                .set_origin_velocity(old_frame, Vector::new(f64::NAN, 0.0, 0.0)),
+            "a non-finite origin velocity is rejected"
+        );
+        assert_eq!(
+            scope.graph().frame(old_frame).unwrap().origin_velocity(),
+            origin_velocity,
+            "rejecting NaN must leave the previous value untouched"
+        );
+        assert_eq!(
+            scope.graph().frame(new_frame).unwrap().origin_velocity(),
+            Vector::ZERO
+        );
+
+        let h = RigidBodyHandle::from_raw_parts(12, 0);
+        let local = Position::new(1.0e4, 2.0e4, 3.0e4);
+        let velocity = Vector::new(4.0, 5.0, 6.0);
+        let before = scope
+            .assign_local(h, old_frame, local, velocity)
+            .unwrap();
+        assert_velocity_bits(
+            scope.root_velocity(before),
+            velocity + origin_velocity,
+        );
+
+        let after = scope.reparent(h, new_frame).unwrap();
+        assert_eq!(after.frame(), new_frame);
+        assert_velocity_bits(after.velocity, velocity + origin_velocity);
+        assert_velocity_bits(scope.root_velocity(after), velocity + origin_velocity);
+    }
 }

@@ -331,6 +331,8 @@ pub mod jni {
     pub mod jni_rocket;
     // Java fixture declarations must remain exact matches for JNI macro exports.
     pub mod jni_signature_consistency;
+    // Exponential atmosphere density through the JNI scalar query.
+    pub mod jni_spaceflight;
     // The access-mode probe (`mps::modes`): candidate file names, the "no library
     // in this directory" path, and the bit mask the Java surface answers with.
     pub mod mode_probe;
