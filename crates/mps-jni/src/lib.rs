@@ -2931,6 +2931,6 @@ jni!(int worldCommandCapacity() { wo::world_command_capacity() as jint });
 jni!(int worldCommandRingBytes() { wo::world_command_ring_bytes() as jint });
 
 /// Read command slots `[tail, head)` on the calling (physics) thread.
-jni!(int worldReadCommands(long world, long head, long tail) {
-    wo::world_read_commands(m::<WH>(world), head as u64, tail as u64) as jint
+jni!(int worldReadCommands(long world, int count) {
+    wo::world_read_commands(m::<WH>(world), count as u32) as jint
 });

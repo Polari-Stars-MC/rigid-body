@@ -12065,7 +12065,7 @@ uint32_t world_command_ring_bytes(void);
  * [`MPS_COMMAND_RING_BYTES`] bytes, which means `world_double_buffer_create`
  * must receive a large enough `ring_bytes`.
  */
-uint32_t world_read_commands(struct WorldHandle *world, uint64_t head, uint64_t tail);
+uint32_t world_read_commands(struct WorldHandle *world, uint32_t count);
 
 #ifdef __cplusplus
 }  // extern "C"

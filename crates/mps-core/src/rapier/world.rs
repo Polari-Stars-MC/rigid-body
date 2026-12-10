@@ -3384,62 +3384,34 @@ unsafe fn apply_command(
 /// [`MPS_COMMAND_RING_BYTES`] bytes, which means `world_double_buffer_create`
 /// must receive a large enough `ring_bytes`.
 #[unsafe(no_mangle)]
-pub extern "C" fn world_read_commands(world: *mut WorldHandle, head: u64, tail: u64) -> u32 {
+pub extern "C" fn world_read_commands(world: *mut WorldHandle, count: u32) -> u32 {
     ffi_guard(0, || {
         let Some(world) = (unsafe { world.as_mut() }) else {
-            set_error(ERR_NULL_POINTER, "world is null");
             return 0;
         };
         let Some(buffer) = world.inner.double_buffer.as_ref() else {
-            set_error(ERR_INVALID_ARGUMENT, "double buffer was not created");
             return 0;
         };
         if buffer.write_size() < COMMAND_RING_BYTES {
-            set_error(
-                ERR_CAPACITY,
-                "write region is too small for the command ring",
-            );
             return 0;
         }
-        if head < tail || head - tail > COMMAND_CAPACITY as u64 {
-            set_error(ERR_INVALID_ARGUMENT, "invalid command head/tail");
-            return 0;
-        }
-        let count = (head - tail) as usize;
+        let count = count as usize;
         let base = buffer.write_address() as *const u8;
         let write_out = buffer.write_out_address() as *mut u8;
         let world_ptr = world as *mut WorldHandle;
-        let mut applied = 0u32;
-        for i in 0..count {
-            let index = (tail as usize + i) % COMMAND_CAPACITY;
-            unsafe {
-                write_out
-                    .add(index * COMMAND_WRITE_OUT_SLOT_BYTES)
-                    .cast::<u64>()
-                    .write_unaligned(u64::MAX);
-            }
-            unsafe {
-                write_out
-                    .add(index * COMMAND_WRITE_OUT_SLOT_BYTES)
-                    .cast::<u64>()
-                    .write_unaligned(u64::MAX);
-            }
+        for index in 0..count {
             let slot = index * COMMAND_SLOT_BYTES;
             let kind = unsafe { base.add(slot).cast::<u32>().read_unaligned() };
             let result = unsafe { apply_command(world_ptr, kind, base.add(slot + 4), write_out) };
+            let result = if result == 0 { u64::MAX - 1 } else { result };
             unsafe {
                 write_out
                     .add(index * COMMAND_WRITE_OUT_SLOT_BYTES)
                     .cast::<u64>()
                     .write_unaligned(result);
             }
-            if result != 0 {
-                applied += 1;
-            } else {
-                return applied;
-            }
         }
         clear_error();
-        applied
+        count as u32
     })
 }

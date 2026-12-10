@@ -721,14 +721,12 @@ mod tests {
                 write.add(slot + 28).cast::<f64>().write_unaligned(xyz[2]);
             }
         }
-        assert_eq!(world_read_commands(world, 2, 0), 2);
+        assert_eq!(world_read_commands(world, 2), 2);
         let pos = mps_core::rapier::rigid_body::rigid_body_get_translation(world, body_handle);
         assert!((pos.x - 4.0).abs() < 1e-12);
         assert!((pos.y - 5.0).abs() < 1e-12);
         assert!((pos.z - 6.0).abs() < 1e-12);
 
-        // Invalid range is rejected.
-        assert_eq!(world_read_commands(world, 1, 2), 0);
         world_destroy(world);
     }
 
@@ -746,7 +744,7 @@ mod tests {
             write.cast::<u32>().write_unaligned(0);
             write.add(4).cast::<u64>().write_unaligned(memory as u64);
         }
-        assert_eq!(world_read_commands(world, 1, 0), 1);
+        assert_eq!(world_read_commands(world, 1), 1);
         assert_eq!(world_get_rigid_body_set_size(world), 1);
 
         let handle = unsafe { (*world).inner.bodies.iter().next().unwrap().0 };
@@ -754,16 +752,13 @@ mod tests {
         let write_out = world_double_buffer_write_out_address(world) as *const u8;
         assert_eq!(unsafe { write_out.cast::<u64>().read_unaligned() }, raw);
         unsafe {
-            write.add(64).cast::<u32>().write_unaligned(3);
-            write.add(64 + 4).cast::<u64>().write_unaligned(raw);
-            write.add(64 + 12).cast::<u32>().write_unaligned(0);
+            write.cast::<u32>().write_unaligned(3);
+            write.add(4).cast::<u64>().write_unaligned(raw);
+            write.add(12).cast::<u32>().write_unaligned(0);
         }
-        assert_eq!(world_read_commands(world, 2, 1), 1);
+        assert_eq!(world_read_commands(world, 1), 1);
         assert_eq!(world_get_rigid_body_set_size(world), 0);
-        assert_eq!(
-            unsafe { write_out.add(8).cast::<u64>().read_unaligned() },
-            1
-        );
+        assert_eq!(unsafe { write_out.cast::<u64>().read_unaligned() }, 1);
 
         world_destroy(world);
     }
@@ -797,10 +792,7 @@ mod tests {
             write.add(64 + 12).cast::<u64>().write_unaligned(u64::MAX);
             write.add(64 + 20).cast::<u32>().write_unaligned(0);
         }
-        assert_eq!(world_read_commands(world, 1, 0), 1);
-        let out = world_double_buffer_write_out_address(world) as *const u8;
-        let body_handle = unsafe { out.cast::<u64>().read_unaligned() };
-        assert_eq!(world_read_commands(world, 2, 1), 1);
+        assert_eq!(world_read_commands(world, 2), 2);
         assert_eq!(world_get_rigid_body_set_size(world), 1);
         assert_eq!(world_get_collider_set_size(world), 1);
         world_destroy(world);
