@@ -5,6 +5,7 @@
 #[cfg(test)]
 mod tests {
     use mps_cosmos::radio::*;
+    use mps_cosmos::world::{CosmosWorld, CosmosWorldConfig};
     use rapier3d::prelude::Vector;
 
     /// Default wave speed is vacuum `c` (~3.0e8 m/s). A 1 ms step only covers ~3.0e5 m, which is past every
@@ -797,5 +798,56 @@ mod tests {
         world.step(&bodies, 30_000_000_000);
         assert!(world.take_results().is_empty());
         assert_eq!(world.signal_count(), 0);
+    }
+
+    /// `CosmosWorld::radio_step` advances from the simulation timestamp, not the wall clock.
+    /// The same timestamp twice does not move the front; one simulated second moves it by `c`.
+    #[test]
+    fn radio_step_follows_simulation_time_not_wall_clock() {
+        let mut world = CosmosWorld::new(CosmosWorldConfig::default());
+        world.enable_radio();
+        let c = world.radio_wave_speed();
+        assert!((c - WAVE_SPEED).abs() < 1.0, "default wave speed stays vacuum c");
+
+        let mut tx = node(1, Vector::ZERO);
+        tx.power = 1.0e20;
+        let mut rx = node(2, Vector::new(c, 0.0, 0.0));
+        rx.sensitivity = 1.0e-30;
+        world.radio_register_node(tx);
+        world.radio_register_node(rx);
+
+        let mut emitted = signal(1, Vector::ZERO);
+        emitted.energy = 1.0e20;
+        emitted.birth_ms = 0;
+        world.radio_submit_signal(emitted);
+
+        // t = 0, twice: the front is still at the origin, so the receiver one light-second away hears nothing,
+        // and repeating the same instant does not invent progress.
+        world.set_timestamp(0);
+        world.radio_step();
+        assert!(
+            world.radio_take_results().is_empty(),
+            "at t = 0 the front has not left the origin"
+        );
+        world.radio_step();
+        assert!(
+            world.radio_take_results().is_empty(),
+            "a second step at the same simulation time must not advance the wave"
+        );
+
+        // t = 1 s. The schedule stores ceil(catch_time * 1000) ms, and 1000.0 * 1.0 is
+        // 1000.0000000000001 in f64, so the due instant is 1001 ms. 1_001_000 µs is that instant;
+        // `radio_step` converts the world's own timestamp with `seconds_from_micros`.
+        world.set_timestamp(1_001_000);
+        let front_m = world.time_seconds() * c;
+        assert!(
+            (front_m - c).abs() < c * 1.0e-3,
+            "one simulated second moves the front by about {c} m, got {front_m}"
+        );
+        world.radio_step();
+        let heard = world.radio_take_results();
+        assert_eq!(heard.len(), 1, "one simulated second at c covers ~2.998e8 m");
+        assert_eq!(heard[0].rx_node_id, 2);
+        assert!(heard[0].received_power > 0.0);
     }
 }

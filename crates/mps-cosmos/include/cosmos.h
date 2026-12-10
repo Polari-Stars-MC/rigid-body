@@ -3227,6 +3227,47 @@ uint32_t cosmos_flight_trim_level(const struct CosmosWorld *world,
                                   double mass,
                                   struct CosmosFlightTrim *out);
 
+/**
+ * In-frame velocity after the Hohmann departure burn.
+ *
+ * `velocity` is the ship's current in-frame tangential velocity. The departure
+ * delta-v is taken from `hohmann_transfer` and applied along that velocity.
+ * The result is written to `out` and is not applied to any rigid body; the
+ * caller writes it with the existing velocity setter. This entry does not
+ * detect periapsis or fire the burn.
+ *
+ * Returns `0` (`ERR_OK`) on success. `ERR_NULL_POINTER` when `out` is null.
+ * `ERR_INVALID_ARGUMENT` when `mu`, `radius1`, or `radius2` is not a finite
+ * positive value, or when `velocity` is zero or non-finite (no direction is
+ * guessed). `out` is left untouched on failure.
+ */
+uint32_t cosmos_hohmann_departure_velocity(double mu,
+                                           double radius1,
+                                           double radius2,
+                                           struct Vec3 velocity,
+                                           struct Vec3 *out);
+
+/**
+ * One finite-burn step: new mass and the velocity increment, not a new body velocity.
+ *
+ * Propellant use, thrust and `delta_v` follow [`crate::flight::dynamics::rocket_burn_step`].
+ * Nothing is written onto a rigid body; the caller applies `out_delta_v` itself.
+ *
+ * Returns `0` (`ERR_OK`) on success. `ERR_NULL_POINTER` when either output pointer
+ * is null. `ERR_INVALID_ARGUMENT` when the burn inputs are rejected (non-finite
+ * values, dry mass above the current mass or negative, negative flow or specific
+ * impulse, `dt` not strictly positive, or a zero thrust direction). Neither output
+ * is written on failure.
+ */
+uint32_t cosmos_rocket_burn_step(double mass,
+                                 double dry_mass,
+                                 double specific_impulse,
+                                 double mass_flow,
+                                 struct Vec3 thrust_direction,
+                                 double dt,
+                                 double *out_mass,
+                                 struct Vec3 *out_delta_v);
+
 #ifdef __cplusplus
 }  // extern "C"
 #endif  // __cplusplus

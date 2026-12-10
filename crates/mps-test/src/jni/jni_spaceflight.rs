@@ -64,3 +64,45 @@ fn a_non_finite_altitude_returns_the_failure_value() {
         "a non-finite altitude must come back as NaN, got {density}"
     );
 }
+
+/// Surface gravity (m/s^2) and body radius (m) for the altitude query.
+const SURFACE_GRAVITY: f64 = 9.80665;
+const BODY_RADIUS: f64 = 6_371_000.0;
+
+fn gravity_at(altitude: f64) -> f64 {
+    mps::spaceGravityAtAltitude(test_env(), class(), SURFACE_GRAVITY, BODY_RADIUS, altitude)
+}
+
+fn gravity_with(surface_gravity: f64, radius: f64, altitude: f64) -> f64 {
+    mps::spaceGravityAtAltitude(test_env(), class(), surface_gravity, radius, altitude)
+}
+
+#[test]
+fn altitude_zero_returns_the_surface_gravity() {
+    let gravity = gravity_at(0.0);
+    assert_eq!(
+        gravity.to_bits(),
+        SURFACE_GRAVITY.to_bits(),
+        "altitude 0 must be the surface gravity bit for bit, got {gravity}"
+    );
+}
+
+#[test]
+fn altitude_equal_to_radius_returns_one_quarter() {
+    let gravity = gravity_at(BODY_RADIUS);
+    let quarter = SURFACE_GRAVITY / 4.0;
+    assert_eq!(
+        gravity.to_bits(),
+        quarter.to_bits(),
+        "altitude equal to the radius must be g/4 bit for bit, got {gravity}"
+    );
+}
+
+#[test]
+fn a_non_positive_radius_returns_the_failure_value() {
+    let gravity = gravity_with(SURFACE_GRAVITY, 0.0, 0.0);
+    assert!(
+        gravity.is_nan(),
+        "a non-positive radius must come back as NaN, got {gravity}"
+    );
+}

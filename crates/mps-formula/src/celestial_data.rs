@@ -380,6 +380,38 @@ pub const SATURN_ROTATION_RATE: f64 = 1.637_88e-4;
 pub const SATURN_J2: f64 = 1.629_1e-2;
 pub const SATURN_J4: f64 = -9.15e-4;
 
+/// Minimal Saturn main-ring annulus used by gameplay shadow/collision tests.
+///
+/// Radii are common textbook approximations, not the exact boundary of any
+/// one observation: 66_900 km is the inner edge of the C ring, 140_180 km is
+/// the outer edge of the A ring. `optical_depth` is a single representative
+/// of the main-ring order of magnitude (about 0.5), not a per-ring value.
+/// `thickness_m` is a gameplay collision/shadow slab (1_000 km). The physical
+/// rings are far thinner than this.
+///
+/// `inner_radius_m` / `outer_radius_m` are absolute radii from Saturn's center.
+/// The planet's equatorial radius is [`SATURN_EQ_RADIUS`]; it is not stored
+/// again here.
+pub const SATURN_RINGS: SaturnRings = SaturnRings {
+    inner_radius_m: 66_900_000.0,
+    outer_radius_m: 140_180_000.0,
+    optical_depth: 0.5,
+    thickness_m: 1_000_000.0,
+};
+
+/// Flat annular volume describing Saturn's main rings.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SaturnRings {
+    /// Inner radius from Saturn's center (m).
+    pub inner_radius_m: f64,
+    /// Outer radius from Saturn's center (m).
+    pub outer_radius_m: f64,
+    /// Representative normal optical depth of the main rings (dimensionless).
+    pub optical_depth: f64,
+    /// Full vertical thickness of the gameplay slab (m).
+    pub thickness_m: f64,
+}
+
 // ---------------------------------------------------------------------------
 // Pre-built body instances
 // ---------------------------------------------------------------------------

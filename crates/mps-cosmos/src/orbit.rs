@@ -6,7 +6,7 @@
 
 use mps_formula::ffi::OrbitalElements;
 use mps_formula::integrators::{specific_angular_momentum, specific_energy};
-use mps_formula::spaceflight;
+use mps_formula::spaceflight::{self, hohmann_transfer};
 use rapier3d::prelude::Vector;
 
 /// Instantaneous position/velocity slice of a rigid body, used for orbit diagnostics.
@@ -64,4 +64,38 @@ fn to_ffi(v: Vector) -> mps_formula::ffi::Vec3 {
         y: v.y,
         z: v.z,
     }
+}
+
+/// In-frame velocity after the departure burn of a coplanar Hohmann transfer.
+///
+/// `velocity` is the ship's current in-frame velocity and is treated as the
+/// tangential direction. The departure delta-v comes from
+/// [`hohmann_transfer`]; this function does not re-derive it. The burn is
+/// applied along the current velocity, so a zero or non-finite velocity returns
+/// `None` instead of inventing a direction. A non-finite or non-positive `mu`,
+/// `radius1`, or `radius2` likewise returns `None`.
+///
+/// The result is `velocity + unit(velocity) * delta_v1`. Nothing is written
+/// back onto a rigid body; the caller applies the velocity with the existing
+/// `set_velocity`. This does not detect periapsis or schedule the burn.
+pub fn hohmann_departure_velocity(
+    mu: f64,
+    radius1: f64,
+    radius2: f64,
+    velocity: Vector,
+) -> Option<Vector> {
+    let speed = velocity.length();
+    if !speed.is_finite() || speed == 0.0 {
+        return None;
+    }
+    let transfer = hohmann_transfer(mu, radius1, radius2)?;
+    if !transfer.delta_v1.is_finite() {
+        return None;
+    }
+    let direction = velocity / speed;
+    let next = velocity + direction * transfer.delta_v1;
+    if !next.x.is_finite() || !next.y.is_finite() || !next.z.is_finite() {
+        return None;
+    }
+    Some(next)
 }

@@ -59,4 +59,20 @@ mod tests {
         assert!(t.is_finite() && t > 0.0, "t={t}");
         assert!((t - 1.455e10).abs() < 1.0e8, "t={t} expected ≈1.455e10 s");
     }
+
+    #[test]
+    fn saturn_ring_slab_covers_mid_a_ring_only() {
+        use mps_formula::celestial_data::SATURN_RINGS;
+
+        // Mid A ring: halfway from the C-ring inner edge to the A-ring outer edge.
+        let mid_a = 0.5 * (SATURN_RINGS.inner_radius_m + SATURN_RINGS.outer_radius_m);
+        assert_eq!(ring_shadow_covers(mid_a, 0.0), Some(true));
+        // Inside the inner radius (planetward of the C ring).
+        assert_eq!(
+            ring_shadow_covers(SATURN_RINGS.inner_radius_m - 1.0, 0.0),
+            Some(false)
+        );
+        // 2_000 km above the ring plane, outside the 1_000 km gameplay slab.
+        assert_eq!(ring_shadow_covers(mid_a, 2_000_000.0), Some(false));
+    }
 }

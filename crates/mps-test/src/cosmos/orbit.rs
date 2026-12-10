@@ -1,11 +1,11 @@
 //! `mps_cosmos::orbit` tests -- migrated from `crates/mps-cosmos/src/orbit.rs`.
 
 #[cfg(test)]
-use mps_cosmos::orbit::{BodyState, angular_momentum_of, elements_of, energy_of};
+use mps_cosmos::orbit::{BodyState, angular_momentum_of, elements_of, energy_of, hohmann_departure_velocity};
 #[cfg(test)]
 use mps_formula::celestial_data::{CelestialBodyId, get_celestial_body};
 #[cfg(test)]
-use mps_formula::spaceflight::{elements_to_state, kepler_period};
+use mps_formula::spaceflight::{elements_to_state, hohmann_transfer, kepler_period};
 #[cfg(test)]
 use rapier3d::prelude::Vector;
 
@@ -56,4 +56,63 @@ fn circular_orbit_energy_and_period() {
     let expected_period = kepler_period(gm, r).expect("period");
     let measured_period = 2.0 * std::f64::consts::PI * r / v;
     assert!((measured_period - expected_period).abs() / expected_period < 1e-9);
+}
+
+#[test]
+fn hohmann_leo_to_geo_departure_matches_formula() {
+    // Classic Earth LEO (400 km) to GEO radii. GM is the test's own constant.
+    let mu = 3.986004418e14;
+    let r1 = 6_771_000.0;
+    let r2 = 42_164_000.0;
+    let transfer = hohmann_transfer(mu, r1, r2).expect("hohmann");
+    let circular = (mu / r1).sqrt();
+    let velocity = Vector::new(0.0, circular, 0.0);
+
+    let next = hohmann_departure_velocity(mu, r1, r2, velocity).expect("departure");
+    let expected = velocity + velocity.normalize() * transfer.delta_v1;
+    assert!((next - expected).length() < 1e-6);
+    assert!((next.length() - (circular + transfer.delta_v1)).abs() < 1e-6);
+
+    assert!(hohmann_departure_velocity(mu, r1, r2, Vector::new(0.0, 0.0, 0.0)).is_none());
+
+    use mps_cosmos::ffi::cosmos_hohmann_departure_velocity;
+    use mps_formula::error::{ERR_INVALID_ARGUMENT, ERR_OK, clear_error, error_code};
+    use mps_formula::ffi::Vec3;
+
+    let mut out = Vec3::default();
+    clear_error();
+    let status = cosmos_hohmann_departure_velocity(
+        mu,
+        r1,
+        r2,
+        Vec3 {
+            x: 0.0,
+            y: circular,
+            z: 0.0,
+        },
+        &mut out,
+    );
+    assert_eq!(status, ERR_OK);
+    assert_eq!(error_code(), ERR_OK);
+    assert!((out.y - next.y).abs() < 1e-6);
+    assert!(out.x.abs() < 1e-6 && out.z.abs() < 1e-6);
+
+    let stale = out;
+    clear_error();
+    let failed = cosmos_hohmann_departure_velocity(
+        mu,
+        r1,
+        r2,
+        Vec3 {
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+        },
+        &mut out,
+    );
+    assert_eq!(failed, ERR_INVALID_ARGUMENT);
+    assert_eq!(error_code(), ERR_INVALID_ARGUMENT);
+    assert_eq!(out.x, stale.x);
+    assert_eq!(out.y, stale.y);
+    assert_eq!(out.z, stale.z);
 }

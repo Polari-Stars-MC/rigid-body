@@ -33,6 +33,110 @@ pub fn airlock_depressurization(
     })
 }
 
+/// Discharge coefficient of a thin-wall sharp-edged orifice.
+///
+/// Fixed default for [`cabin_leak_step`]; not a caller parameter. 0.62 is the
+/// usual thin-plate value and makes the incompressible orifice a lower bound
+/// on the mass that can leave, not a compressible nozzle solution.
+const ORIFICE_DISCHARGE_COEFFICIENT: f64 = 0.62;
+
+/// Mean molar mass of dry air (kg/mol).
+///
+/// The leak step does not distinguish mixture components: density uses this
+/// single value for the whole cabin gas.
+const DRY_AIR_MOLAR_MASS: f64 = 0.02896;
+
+/// One isothermal cabin-leak step through a single orifice.
+///
+/// Lower-bound model, not a cabin graph and not a composition solver. Density
+/// is frozen at the start of the step (`rho = p_in * M / (R * T)` with
+/// [`DRY_AIR_MOLAR_MASS`] and [`crate::constants::R_GAS`]) and is not iterated.
+/// Temperature and volume stay constant, so total pressure scales with the
+/// gas mass that remains. The orifice law is the incompressible thin-wall form
+///
+/// ```text
+/// dm/dt = Cd * A * sqrt(2 * rho * max(p_in - p_out, 0))
+/// ```
+///
+/// with [`ORIFICE_DISCHARGE_COEFFICIENT`]. Outflow mass cannot exceed the gas
+/// mass present at the start of the step. External pressure at or above the
+/// cabin pressure, or a zero orifice area, produces zero flow. The oxygen mass
+/// fraction is unchanged: this step does not separate components and does not
+/// convert mass fraction to mole fraction, so the reported oxygen partial
+/// pressure is `new_total_pressure * oxygen_mass_fraction`.
+///
+/// Returns `(new_total_pressure_pa, oxygen_partial_pressure_pa, mass_out_kg)`.
+/// `None` when any input is non-finite, `volume_m3 <= 0`, `orifice_area_m2 < 0`,
+/// `dt_s <= 0`, `temperature_k <= 0`, or `oxygen_mass_fraction` is outside
+/// `[0, 1]`. A negative ideal-gas density is `None`; a zero density with a
+/// driving pressure produces zero flow rather than a division by cabin mass.
+pub fn cabin_leak_step(
+    volume_m3: f64,
+    pressure_pa: f64,
+    external_pressure_pa: f64,
+    oxygen_mass_fraction: f64,
+    orifice_area_m2: f64,
+    dt_s: f64,
+    temperature_k: f64,
+) -> Option<(f64, f64, f64)> {
+    if !finite(&[
+        volume_m3,
+        pressure_pa,
+        external_pressure_pa,
+        oxygen_mass_fraction,
+        orifice_area_m2,
+        dt_s,
+        temperature_k,
+    ]) || volume_m3 <= 0.0
+        || orifice_area_m2 < 0.0
+        || dt_s <= 0.0
+        || temperature_k <= 0.0
+        || !(0.0..=1.0).contains(&oxygen_mass_fraction)
+    {
+        return None;
+    }
+
+    let report = |pressure: f64, mass_out: f64| -> Option<(f64, f64, f64)> {
+        let oxygen = pressure * oxygen_mass_fraction;
+        if pressure.is_finite() && oxygen.is_finite() && mass_out.is_finite() {
+            Some((pressure, oxygen, mass_out))
+        } else {
+            None
+        }
+    };
+
+    let delta_p = (pressure_pa - external_pressure_pa).max(0.0);
+    if delta_p == 0.0 || orifice_area_m2 == 0.0 {
+        return report(pressure_pa, 0.0);
+    }
+
+    // Step-start density. Not updated inside the step.
+    let rho = pressure_pa * DRY_AIR_MOLAR_MASS / (crate::constants::R_GAS * temperature_k);
+    if !rho.is_finite() || rho < 0.0 {
+        return None;
+    }
+    if rho == 0.0 {
+        return report(pressure_pa, 0.0);
+    }
+
+    let mass_flow = ORIFICE_DISCHARGE_COEFFICIENT * orifice_area_m2 * (2.0 * rho * delta_p).sqrt();
+    if !mass_flow.is_finite() || mass_flow < 0.0 {
+        return None;
+    }
+    let mass = rho * volume_m3;
+    if !mass.is_finite() || mass <= 0.0 {
+        return None;
+    }
+    let mut mass_out = mass_flow * dt_s;
+    if !mass_out.is_finite() {
+        return None;
+    }
+    if mass_out > mass {
+        mass_out = mass;
+    }
+    report(pressure_pa * (mass - mass_out) / mass, mass_out)
+}
+
 pub fn atomic_oxygen_erosion(
     fluence: f64,
     erosion_yield: f64,

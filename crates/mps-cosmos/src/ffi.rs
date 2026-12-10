@@ -38,6 +38,7 @@ use crate::bodies::{CosmosRigidBodyBuilder, fixed_body_builder, satellite_builde
 use crate::frames::{Anchored, FrameError, FrameId};
 use crate::gravity::CelestialSource;
 use crate::offset::{Offset, Position};
+use crate::orbit::hohmann_departure_velocity;
 use crate::world::{CosmosWorld, CosmosWorldConfig, OrbitIntegration, StepResult, StepSkipReason};
 
 /// Get the `&'static CelestialBody` for a `CelestialBodyId` (integer 0..=9); an invalid one gives `N.
@@ -5312,5 +5313,103 @@ pub extern "C" fn cosmos_flight_trim_level(
                 trim_error_code(error)
             }
         }
+    })
+}
+
+/// In-frame velocity after the Hohmann departure burn.
+///
+/// `velocity` is the ship's current in-frame tangential velocity. The departure
+/// delta-v is taken from `hohmann_transfer` and applied along that velocity.
+/// The result is written to `out` and is not applied to any rigid body; the
+/// caller writes it with the existing velocity setter. This entry does not
+/// detect periapsis or fire the burn.
+///
+/// Returns `0` (`ERR_OK`) on success. `ERR_NULL_POINTER` when `out` is null.
+/// `ERR_INVALID_ARGUMENT` when `mu`, `radius1`, or `radius2` is not a finite
+/// positive value, or when `velocity` is zero or non-finite (no direction is
+/// guessed). `out` is left untouched on failure.
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_hohmann_departure_velocity(
+    mu: f64,
+    radius1: f64,
+    radius2: f64,
+    velocity: Vec3,
+    out: *mut Vec3,
+) -> u32 {
+    ffi_guard(ERR_INTERNAL, || {
+        let Some(out) = (unsafe { out.as_mut() }) else {
+            set_error(ERR_NULL_POINTER, "hohmann departure velocity output is null");
+            return ERR_NULL_POINTER;
+        };
+        let Some(next) = hohmann_departure_velocity(
+            mu,
+            radius1,
+            radius2,
+            Vector::new(velocity.x, velocity.y, velocity.z),
+        ) else {
+            set_error(
+                ERR_INVALID_ARGUMENT,
+                "hohmann departure needs finite positive mu and radii and a finite non-zero velocity",
+            );
+            return ERR_INVALID_ARGUMENT;
+        };
+        out.x = next.x;
+        out.y = next.y;
+        out.z = next.z;
+        clear_error();
+        ERR_OK
+    })
+}
+
+/// One finite-burn step: new mass and the velocity increment, not a new body velocity.
+///
+/// Propellant use, thrust and `delta_v` follow [`crate::flight::dynamics::rocket_burn_step`].
+/// Nothing is written onto a rigid body; the caller applies `out_delta_v` itself.
+///
+/// Returns `0` (`ERR_OK`) on success. `ERR_NULL_POINTER` when either output pointer
+/// is null. `ERR_INVALID_ARGUMENT` when the burn inputs are rejected (non-finite
+/// values, dry mass above the current mass or negative, negative flow or specific
+/// impulse, `dt` not strictly positive, or a zero thrust direction). Neither output
+/// is written on failure.
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_rocket_burn_step(
+    mass: f64,
+    dry_mass: f64,
+    specific_impulse: f64,
+    mass_flow: f64,
+    thrust_direction: Vec3,
+    dt: f64,
+    out_mass: *mut f64,
+    out_delta_v: *mut Vec3,
+) -> u32 {
+    ffi_guard(ERR_INTERNAL, || {
+        let Some(out_mass) = (unsafe { out_mass.as_mut() }) else {
+            set_error(ERR_NULL_POINTER, "rocket burn mass output is null");
+            return ERR_NULL_POINTER;
+        };
+        let Some(out_delta_v) = (unsafe { out_delta_v.as_mut() }) else {
+            set_error(ERR_NULL_POINTER, "rocket burn delta-v output is null");
+            return ERR_NULL_POINTER;
+        };
+        let Some((new_mass, delta_v)) = crate::flight::dynamics::rocket_burn_step(
+            mass,
+            dry_mass,
+            specific_impulse,
+            mass_flow,
+            Vector::new(thrust_direction.x, thrust_direction.y, thrust_direction.z),
+            dt,
+        ) else {
+            set_error(
+                ERR_INVALID_ARGUMENT,
+                "rocket burn needs finite mass, non-negative dry mass at or below the current mass, non-negative specific impulse and mass flow, a strictly positive dt, and a finite non-zero thrust direction",
+            );
+            return ERR_INVALID_ARGUMENT;
+        };
+        *out_mass = new_mass;
+        out_delta_v.x = delta_v.x;
+        out_delta_v.y = delta_v.y;
+        out_delta_v.z = delta_v.z;
+        clear_error();
+        ERR_OK
     })
 }

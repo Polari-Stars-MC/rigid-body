@@ -1,4 +1,4 @@
-//! `spaceflight::dynamics` submodule — relative motion & guidance (Clohessy-Wiltshire, dh-transform, manipulator, flexible, slosh, docking, mass props, bang-off-bang, variational, contact force, structural freq, artificial potential)
+//! `spaceflight::dynamics` submodule — relative motion & guidance (Clohessy-Wiltshire, dh-transform, manipulator, flexible, slosh, docking, mass props, bang-off-bang, variational, contact force, structural freq, artificial potential, disembark velocity)
 //!
 //! Split out of the original 2040-line `spaceflight.rs` per OPTIMIZATION.md §N8.
 //! See [`super`] for the shared helpers (`finite`, `clamp_unit`,
@@ -131,6 +131,25 @@ pub fn cw_derivative(state: CwState, mean_motion: f64) -> Option<CwDerivative> {
             z: -n * n * r.z,
         },
     })
+}
+
+/// Linear velocity a passenger carries away when leaving a rigid vehicle.
+///
+/// `v = v_cm + ω × r`, where `seat_offset` is the seat position relative to
+/// the vehicle center of mass in meters and `vehicle_angular` is in rad/s.
+/// This is a velocity only: it does not create a passenger body, a seat, or
+/// any embark/disembark constraint. Returns `None` unless every component is
+/// finite.
+pub fn disembark_velocity(
+    vehicle_linear: Vec3,
+    vehicle_angular: Vec3,
+    seat_offset: Vec3,
+) -> Option<Vec3> {
+    if !vec3_finite(vehicle_linear) || !vec3_finite(vehicle_angular) || !vec3_finite(seat_offset) {
+        return None;
+    }
+    let carried = vec3_to_rapier(vehicle_angular).cross(vec3_to_rapier(seat_offset));
+    Some(vec3_from_rapier(vec3_to_rapier(vehicle_linear) + carried))
 }
 
 pub fn dh_transform(theta: f64, d: f64, a: f64, alpha: f64) -> Option<DhTransform> {

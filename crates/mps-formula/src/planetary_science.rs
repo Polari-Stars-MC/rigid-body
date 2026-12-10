@@ -3,6 +3,7 @@
 //! Split out as a new physics domain (PHYSICS_EXPANSION_PLAN.md W7).
 //! Pure-computation module: no `WorldHandle`, no Rapier state.
 
+use crate::celestial_data::SATURN_RINGS;
 use crate::error::{ERR_INVALID_ARGUMENT, set_error};
 use crate::math::{finite, finite_positive};
 
@@ -182,4 +183,35 @@ pub fn magma_ocean_solidification_timescale(
         * (specific_heat * temperature_drop_k + latent_heat_per_mass);
     let radiative = SIGMA_SB * (surface_temperature_k.powi(4) - equilibrium_temp_k.powi(4));
     Some(energy / radiative)
+}
+
+/// Whether a point lies inside Saturn's main-ring slab.
+///
+/// `radial_distance_m` is the cylindrical radius from Saturn's center in the
+/// ring plane. `height_above_ring_plane_m` is the signed distance off that
+/// plane. The annulus and the slab half-thickness come from [`SATURN_RINGS`]:
+/// radii are common approximations (C-ring inner edge to A-ring outer edge),
+/// and the 1_000 km thickness is a gameplay collision/shadow slab, not the
+/// physical ring thickness.
+///
+/// Returns `Some(true)` when the radius is inside `[inner, outer]` and the
+/// absolute height is strictly less than half the slab thickness. Returns
+/// `Some(false)` when the point is outside that volume. Returns `None` when
+/// either input is non-finite.
+///
+/// This does not model ring-particle collisions, the Cassini Division or
+/// other gaps, or a projection along the Sun direction. It only answers
+/// whether the point sits in the flat ring volume.
+pub fn ring_shadow_covers(
+    radial_distance_m: f64,
+    height_above_ring_plane_m: f64,
+) -> Option<bool> {
+    if !finite(radial_distance_m) || !finite(height_above_ring_plane_m) {
+        set_error(ERR_INVALID_ARGUMENT, "bad ring shadow args");
+        return None;
+    }
+    let in_annulus = radial_distance_m >= SATURN_RINGS.inner_radius_m
+        && radial_distance_m <= SATURN_RINGS.outer_radius_m;
+    let in_slab = height_above_ring_plane_m.abs() < SATURN_RINGS.thickness_m * 0.5;
+    Some(in_annulus && in_slab)
 }

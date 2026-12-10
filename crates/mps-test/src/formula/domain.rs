@@ -4,13 +4,13 @@
 mod tests {
     use mps_formula::domain::{self, FormulaError};
     use mps_formula::error::{ERR_NULL_POINTER, ERR_OK, error_code, set_error};
+    use mps_formula::ffi::Vec3;
     use mps_formula::ffi::{Bool, HeatConductionReport};
     use mps_formula::fluid::{bernoulli_pressure_checked, bernoulli_report_checked};
     use mps_formula::spaceflight::{
-        ballistic_coefficient_checked, kepler_period_checked, semi_major_axis_decay_rate_checked,
-        tsiolkovsky_delta_v_checked,
+        ballistic_coefficient_checked, disembark_velocity, kepler_period_checked,
+        semi_major_axis_decay_rate_checked, tsiolkovsky_delta_v_checked,
     };
-    use mps_formula::ffi::Vec3;
     use mps_formula::thermodynamics::{fourier_conduction_checked, thermal_fourier_conduction};
 
     fn reject_nonfinite<const N: usize>(
@@ -27,6 +27,66 @@ mod tests {
                     "index {index}, value {value}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn disembark_velocity_is_rigid_body_velocity_at_the_seat() {
+        let linear = Vec3 {
+            x: 3.0,
+            y: -1.0,
+            z: 2.0,
+        };
+        let seat = Vec3 {
+            x: 1.0,
+            y: 0.0,
+            z: 0.0,
+        };
+        let stopped = disembark_velocity(
+            linear,
+            Vec3 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            },
+            seat,
+        )
+        .unwrap();
+        assert_eq!(stopped.x, linear.x);
+        assert_eq!(stopped.y, linear.y);
+        assert_eq!(stopped.z, linear.z);
+
+        // Right-handed cross product: j × i = -k, so a +y spin at a +x seat
+        // adds speed along -z with magnitude |ω| × 1 m.
+        let spin = 4.0;
+        let carried = disembark_velocity(
+            linear,
+            Vec3 {
+                x: 0.0,
+                y: spin,
+                z: 0.0,
+            },
+            seat,
+        )
+        .unwrap();
+        assert_eq!(carried.x, linear.x);
+        assert_eq!(carried.y, linear.y);
+        assert_eq!(carried.z, linear.z - spin);
+        assert_eq!((carried.z - linear.z).abs(), spin.abs());
+
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(
+                disembark_velocity(
+                    Vec3 {
+                        x: bad,
+                        y: 0.0,
+                        z: 0.0
+                    },
+                    Vec3::default(),
+                    seat,
+                )
+                .is_none()
+            );
         }
     }
 
@@ -324,11 +384,82 @@ mod tests {
     }
 
     #[test]
+    fn blast_impulse_scaled_follows_hopkinson_cranz() {
+        use mps_formula::disasters::blast_impulse_scaled;
+
+        // 1 kg TNT at 1 m with I_ref = 1 Pa·s is the reference impulse itself.
+        let reference = blast_impulse_scaled(1.0, 1.0, 1.0).expect("reference");
+        assert!((reference - 1.0).abs() < 1.0e-12);
+
+        // Impulse decays as 1/r, so doubling the range halves the impulse.
+        let doubled_range = blast_impulse_scaled(1.0, 2.0, 1.0).expect("doubled range");
+        assert!((doubled_range - 0.5).abs() < 1.0e-12);
+
+        // W^(1/3): 8 kg at the same range is twice the reference (8^(1/3) = 2).
+        let eight_kg = blast_impulse_scaled(8.0, 1.0, 1.0).expect("8 kg");
+        assert!((eight_kg - 2.0).abs() < 1.0e-12);
+
+        assert!(blast_impulse_scaled(0.0, 1.0, 1.0).is_none());
+        assert!(blast_impulse_scaled(-1.0, 1.0, 1.0).is_none());
+        assert!(blast_impulse_scaled(1.0, 0.0, 1.0).is_none());
+        assert!(blast_impulse_scaled(1.0, -1.0, 1.0).is_none());
+        assert!(blast_impulse_scaled(1.0, 1.0, -1.0).is_none());
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(blast_impulse_scaled(bad, 1.0, 1.0).is_none());
+            assert!(blast_impulse_scaled(1.0, bad, 1.0).is_none());
+            assert!(blast_impulse_scaled(1.0, 1.0, bad).is_none());
+        }
+        // Zero reference impulse is a valid non-negative input.
+        assert_eq!(blast_impulse_scaled(1.0, 1.0, 0.0), Some(0.0));
+    }
+
+    #[test]
     fn cr3bp_jacobi_constant_at_rest_on_l4_is_finite() {
         use mps_formula::spaceflight::debris::cr3bp_jacobi_constant;
         let value = cr3bp_jacobi_constant(cr3bp_l4(CR3BP_MU), Vec3::default(), CR3BP_MU)
             .expect("Jacobi is defined on L4");
         assert!(value.is_finite());
+    }
+
+    /// Isothermal single-orifice leak. Density is frozen at the step start and
+    /// the oxygen mass fraction is not updated by the outflow itself.
+    #[test]
+    fn cabin_leak_zero_pressure_difference_has_no_flow() {
+        use mps_formula::spaceflight::debris::cabin_leak_step;
+        let (pressure, oxygen, mass_out) =
+            cabin_leak_step(2.0, 101_325.0, 101_325.0, 0.23, 1.0e-4, 0.05, 293.15)
+                .expect("equal pressures are in domain");
+        assert_eq!(mass_out, 0.0);
+        assert_eq!(pressure, 101_325.0);
+        assert_eq!(oxygen, 101_325.0 * 0.23);
+    }
+
+    #[test]
+    fn cabin_leak_positive_difference_drops_pressure_and_keeps_mass_fraction() {
+        use mps_formula::spaceflight::debris::cabin_leak_step;
+        let pressure_in = 101_325.0;
+        let fraction = 0.21;
+        let (pressure, oxygen, mass_out) =
+            cabin_leak_step(2.0, pressure_in, 0.0, fraction, 1.0e-4, 0.05, 293.15)
+                .expect("positive difference is in domain");
+        assert!(mass_out > 0.0);
+        assert!(pressure < pressure_in);
+        assert!(pressure > 0.0);
+        assert!(
+            (oxygen - pressure * fraction).abs() <= 1e-9 * pressure,
+            "oxygen partial {oxygen} is not new total pressure times mass fraction"
+        );
+    }
+
+    #[test]
+    fn cabin_leak_zero_orifice_area_is_unchanged() {
+        use mps_formula::spaceflight::debris::cabin_leak_step;
+        let (pressure, oxygen, mass_out) =
+            cabin_leak_step(2.0, 80_000.0, 0.0, 0.21, 0.0, 1.0, 293.15)
+                .expect("zero area is in domain");
+        assert_eq!(mass_out, 0.0);
+        assert_eq!(pressure, 80_000.0);
+        assert_eq!(oxygen, 80_000.0 * 0.21);
     }
 
     /// Gate: the source count of `pub fn *_checked` must not exceed the ratchet (new ones must come with tests),

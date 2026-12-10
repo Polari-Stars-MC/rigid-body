@@ -201,6 +201,35 @@ pub fn equilibrium_glide_ld(mu: f64, radius: f64, velocity: f64) -> Option<f64> 
     Some((g - centripetal) / g)
 }
 
+/// Gravitational acceleration at a geometric altitude above a spherical body.
+///
+/// `g(h) = surface_gravity * (radius / (radius + altitude))^2`. This is the
+/// spherically symmetric inverse-square field of a point mass (or of a
+/// uniform sphere, outside or on the surface). It is not a spherical-harmonic
+/// expansion, and it is not a second, exospheric body source.
+///
+/// `altitude` may be negative (below the reference surface) as long as
+/// `radius + altitude` stays positive. Returns `None` when `radius` or
+/// `surface_gravity` is non-positive, when `radius + altitude` is non-positive,
+/// or when any input or the result is non-finite.
+pub fn gravity_at_altitude(surface_gravity: f64, radius: f64, altitude: f64) -> Option<f64> {
+    if !finite(&[surface_gravity, radius, altitude])
+        || surface_gravity <= 0.0
+        || radius <= 0.0
+    {
+        return None;
+    }
+    let radial = radius + altitude;
+    if radial <= 0.0 {
+        return None;
+    }
+    let gravity = surface_gravity * (radius / radial).powi(2);
+    if !gravity.is_finite() {
+        return None;
+    }
+    Some(gravity)
+}
+
 pub fn kepler_period(mu: f64, semi_major_axis: f64) -> Option<f64> {
     kepler_period_checked(mu, semi_major_axis).ok()
 }

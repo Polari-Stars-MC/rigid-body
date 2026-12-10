@@ -1,4 +1,4 @@
-//! `rapier` / `state` / `spaceflight`: 8 JNI entries.
+//! `rapier` / `state` / `spaceflight`: 9 JNI entries.
 //!
 //! Purpose: the setters and getters of an entity or world property (mass, transform, mode, flags).
 //! Domain: the MPS module the entries drive.
@@ -34,4 +34,14 @@ jni!(double spaceEkfGainScalar(double covariance, double measurement_jacobian, d
 // JNI double default.
 jni!(double spaceAtmosphericDensityAtAltitude(double reference_density, double altitude, double reference_altitude, double scale_height) {
     sf::space_atmospheric_density_scale_height(reference_density, altitude, reference_altitude, scale_height)
+});
+
+// Spherically symmetric inverse-square gravity at geometric altitude.
+// The formula stays in `gravity_at_altitude`; a rejected input comes back as
+// NaN, the same failure value the other f64 entries in this file return.
+jni!(double spaceGravityAtAltitude(double surface_gravity, double radius, double altitude) {
+    match mps_formula::spaceflight::gravity_at_altitude(surface_gravity, radius, altitude) {
+        Some(gravity) => gravity,
+        None => f64::NAN,
+    }
 });

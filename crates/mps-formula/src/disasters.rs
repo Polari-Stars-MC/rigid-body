@@ -20,6 +20,10 @@
 //! * **Hail** — spherical ice stone ballistics: quadratic-drag terminal
 //!   velocity, closed-form fall speed after a given drop height, kinetic
 //!   energy and the perfectly-inelastic capture impulse.
+//! * **Blast** — Hopkinson-Cranz scaled impulse from a TNT-equivalent yield.
+//!   Scaled distance `Z = r / W^(1/3)`; impulse `I = I_ref / Z` (the usual
+//!   `1/r` impulse decay times `W^(1/3)`, not the `1/r³` overpressure law).
+//!   A scalar only: no occlusion, ground reflection, or fragments.
 //!
 //! The world-facing C ABI that applies these fields as forces lives in
 //! `mps-core::rapier::disasters` (`disaster_*` functions).
@@ -282,6 +286,42 @@ pub fn hail_kinetic_energy(mass: f64, speed: f64) -> f64 {
 #[inline]
 pub fn hail_impulse(mass: f64, speed: f64) -> f64 {
     mass * speed
+}
+
+// ---------------------------------------------------------------------------
+// Blast impulse (Hopkinson-Cranz)
+// ---------------------------------------------------------------------------
+
+/// Hopkinson-Cranz scaled blast impulse (Pa·s).
+///
+/// Scaled distance `Z = r / W^(1/3)`. Impulse `I = I_ref / Z`, which is
+/// `I_ref * W^(1/3) / r`: the usual `1/r` impulse scaling, not the `1/r³`
+/// overpressure law. `I_ref` is the caller-supplied reference impulse for
+/// 1 kg TNT at 1 m.
+///
+/// This returns a scalar impulse only. It does not model occlusion, ground
+/// reflection, or fragments; the caller chooses which contact point receives
+/// the impulse.
+///
+/// Returns `None` when `distance_m <= 0`, `tnt_yield_kg <= 0`,
+/// `impulse_ref < 0`, any input is non-finite, or the result is non-finite.
+#[inline]
+pub fn blast_impulse_scaled(tnt_yield_kg: f64, distance_m: f64, impulse_ref: f64) -> Option<f64> {
+    if !tnt_yield_kg.is_finite()
+        || !distance_m.is_finite()
+        || !impulse_ref.is_finite()
+        || distance_m <= 0.0
+        || tnt_yield_kg <= 0.0
+        || impulse_ref < 0.0
+    {
+        return None;
+    }
+    let impulse = impulse_ref * tnt_yield_kg.cbrt() / distance_m;
+    if impulse.is_finite() {
+        Some(impulse)
+    } else {
+        None
+    }
 }
 
 // ---------------------------------------------------------------------------

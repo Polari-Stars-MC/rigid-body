@@ -455,4 +455,90 @@ mod tests {
             trim.controls.cyclic_lat
         );
     }
+
+    /// Finite burn, not an impulsive rocket equation. The step reports a new mass
+    /// and a velocity increment; it does not write either onto a rigid body.
+    #[test]
+    fn rocket_burn_step_consumes_propellant_then_stops_at_dry_mass() {
+        use mps_cosmos::ffi::cosmos_rocket_burn_step;
+        use mps_cosmos::flight::dynamics::rocket_burn_step;
+        use mps_formula::error::{ERR_INVALID_ARGUMENT, ERR_OK, clear_error, error_code};
+        use mps_formula::ffi::Vec3;
+
+        let mass = 1000.0;
+        let dry = 200.0;
+        let isp = 300.0;
+        let flow = 10.0;
+        let dt = 2.0;
+        let direction = Vector::new(3.0, 0.0, 0.0);
+
+        let (new_mass, delta_v) =
+            rocket_burn_step(mass, dry, isp, flow, direction, dt).expect("burn");
+        let consumed = (flow * dt).min(mass - dry);
+        let exhaust = isp * 9.80665;
+        let thrust = (consumed / dt) * exhaust;
+        let average = mass - consumed * 0.5;
+        let expected = thrust / average * dt;
+        assert!((new_mass - (mass - consumed)).abs() < 1e-12);
+        assert!((delta_v.x - expected).abs() < 1e-9);
+        assert!(delta_v.y.abs() < 1e-12 && delta_v.z.abs() < 1e-12);
+        assert!(new_mass < mass);
+
+        let (dry_mass, stopped) =
+            rocket_burn_step(dry, dry, isp, flow, direction, dt).expect("dry");
+        assert_eq!(dry_mass, dry);
+        assert_eq!(stopped, Vector::ZERO);
+
+        let mut out_mass = f64::NAN;
+        let mut out_dv = Vec3::default();
+        clear_error();
+        let status = cosmos_rocket_burn_step(
+            mass,
+            dry,
+            isp,
+            flow,
+            Vec3 {
+                x: 3.0,
+                y: 0.0,
+                z: 0.0,
+            },
+            dt,
+            &mut out_mass,
+            &mut out_dv,
+        );
+        assert_eq!(status, ERR_OK);
+        assert_eq!(error_code(), ERR_OK);
+        assert!((out_mass - new_mass).abs() < 1e-12);
+        assert!((out_dv.x - delta_v.x).abs() < 1e-12);
+
+        let stale_mass = out_mass;
+        let stale_dv = out_dv;
+        clear_error();
+        let failed = cosmos_rocket_burn_step(
+            mass,
+            dry,
+            isp,
+            flow,
+            Vec3 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            },
+            dt,
+            &mut out_mass,
+            &mut out_dv,
+        );
+        assert_eq!(failed, ERR_INVALID_ARGUMENT);
+        assert_eq!(error_code(), ERR_INVALID_ARGUMENT);
+        assert_eq!(out_mass, stale_mass);
+        assert_eq!(out_dv.x, stale_dv.x);
+        assert_eq!(out_dv.y, stale_dv.y);
+        assert_eq!(out_dv.z, stale_dv.z);
+        assert!(rocket_burn_step(mass, mass + 1.0, isp, flow, direction, dt).is_none());
+        assert!(rocket_burn_step(mass, -1.0, isp, flow, direction, dt).is_none());
+        assert!(rocket_burn_step(mass, dry, -1.0, flow, direction, dt).is_none());
+        assert!(rocket_burn_step(mass, dry, isp, -1.0, direction, dt).is_none());
+        assert!(rocket_burn_step(mass, dry, isp, flow, direction, 0.0).is_none());
+        assert!(rocket_burn_step(f64::NAN, dry, isp, flow, direction, dt).is_none());
+    }
 }

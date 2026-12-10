@@ -1910,6 +1910,7 @@ impl CosmosWorld {
 
     /// Radio propagation: collect the reflectors' latest positions -> advance one round.
     /// Called explicitly by Java after the celestial step (nodes / signals already submitted).
+    /// The wavefront clock is this world's simulation timestamp, not the wall clock.
     pub fn radio_step(&mut self) {
         let Some(radio) = self.radio.as_mut() else {
             return;
@@ -1922,10 +1923,9 @@ impl CosmosWorld {
             .map(|r| (r.handle, r.radius))
             .collect();
 
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(0);
+        // Simulation time, not the wall clock: pause, speed-up and replay all share this timestamp.
+        // `seconds_from_micros` is the single micros→seconds conversion; radio still counts milliseconds.
+        let now_ms = (seconds_from_micros(self.timestamp_micros) * 1000.0).max(0.0) as u64;
 
         // Reflector positions: read this world's rigid bodies directly (f64, no copying from Java)
         let mut reflector_pos: Vec<crate::radio::ReflectorState> =

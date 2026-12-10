@@ -372,3 +372,78 @@ pub fn flat_plate_area(reference_area: f64, drag_coefficient: f64) -> Option<f64
 pub fn default_airfoil(rotor: &RotorParams) -> LinearAirfoil {
     LinearAirfoil::from_rotor(rotor)
 }
+
+/// Standard gravity used only to turn specific impulse (s) into exhaust speed.
+/// This finite burn does not call the impulsive Tsiolkovsky equation.
+const STANDARD_GRAVITY: f64 = 9.80665;
+
+/// One finite-burn step of a variable-mass rocket.
+///
+/// `mass` and `dry_mass` are kilograms, `specific_impulse` is seconds,
+/// `mass_flow` is kg/s (positive when propellant is leaving the vehicle),
+/// `thrust_direction` is a world- or body-frame direction that is normalised
+/// here, and `dt` is seconds.
+///
+/// Propellant consumed this step is `min(mass_flow * dt, max(mass - dry_mass, 0))`.
+/// Once nothing remains above dry mass, thrust and the velocity increment are
+/// both zero and the returned mass is the current mass (already dry, so it
+/// stays at dry mass). Exhaust speed is `specific_impulse * 9.80665`. The
+/// actual flow is consumed mass over `dt`, thrust is that flow times exhaust
+/// speed, and the velocity increment uses the step's average mass
+/// `mass - consumed / 2`:
+///
+/// `delta_v = (thrust / average_mass) * dt * unit(thrust_direction)`.
+///
+/// Returns `None` when any input is non-finite, `dry_mass` is negative or
+/// greater than `mass`, `mass_flow` or `specific_impulse` is negative, `dt` is
+/// not strictly positive, or `thrust_direction` is the zero vector. This
+/// function does not read or write a rigid body.
+pub fn rocket_burn_step(
+    mass: f64,
+    dry_mass: f64,
+    specific_impulse: f64,
+    mass_flow: f64,
+    thrust_direction: Vector,
+    dt: f64,
+) -> Option<(f64, Vector)> {
+    if !mass.is_finite()
+        || !dry_mass.is_finite()
+        || !specific_impulse.is_finite()
+        || !mass_flow.is_finite()
+        || !thrust_direction.x.is_finite()
+        || !thrust_direction.y.is_finite()
+        || !thrust_direction.z.is_finite()
+        || !dt.is_finite()
+        || dry_mass < 0.0
+        || dry_mass > mass
+        || mass_flow < 0.0
+        || specific_impulse < 0.0
+        || dt <= 0.0
+    {
+        return None;
+    }
+    let direction_length = thrust_direction.length();
+    if direction_length == 0.0 || !direction_length.is_finite() {
+        return None;
+    }
+    let unit = thrust_direction / direction_length;
+    let available = (mass - dry_mass).max(0.0);
+    let consumed = (mass_flow * dt).min(available);
+    let new_mass = mass - consumed;
+    if consumed == 0.0 {
+        return Some((new_mass, Vector::ZERO));
+    }
+    let exhaust_speed = specific_impulse * STANDARD_GRAVITY;
+    let actual_flow = consumed / dt;
+    let thrust = actual_flow * exhaust_speed;
+    let average_mass = mass - consumed * 0.5;
+    if !average_mass.is_finite() || average_mass <= 0.0 || !thrust.is_finite() {
+        return None;
+    }
+    let delta_v = unit * ((thrust / average_mass) * dt);
+    if !new_mass.is_finite() || !delta_v.x.is_finite() || !delta_v.y.is_finite() || !delta_v.z.is_finite()
+    {
+        return None;
+    }
+    Some((new_mass, delta_v))
+}
