@@ -794,9 +794,8 @@ mod tests {
                 .add(64 + 4)
                 .cast::<u64>()
                 .write_unaligned(collider as u64);
-            write.add(64 + 12).cast::<u64>().write_unaligned(0);
+            write.add(64 + 12).cast::<u64>().write_unaligned(u64::MAX);
             write.add(64 + 20).cast::<u32>().write_unaligned(0);
-            write.add(64 + 24).cast::<u32>().write_unaligned(1);
         }
         assert_eq!(world_read_commands(world, 1, 0), 1);
         let out = world_double_buffer_write_out_address(world) as *const u8;

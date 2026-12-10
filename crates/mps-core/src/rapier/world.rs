@@ -449,6 +449,8 @@ impl WorldDoubleBuffer {
             }
             return None;
         }
+        // Unresolved write-out slots use the -1 handle sentinel.
+        unsafe { std::ptr::write_bytes(write_out, 0xFF, write_out_size) };
         Some(Self {
             read,
             write,
@@ -3009,29 +3011,24 @@ unsafe fn apply_command(
         },
         CMD_WORLD_ADD_COLLIDER_WITH_PARENT => unsafe {
             let ptr = cmd_u64(payload, 0) as *mut ColliderMemHandle;
-            let flags = cmd_u32(payload, 20);
-            let parent = if flags & 1 != 0 {
-                out_slot_handle(write_out, cmd_u32(payload, 16))
-            } else {
-                cmd_u64(payload, 8)
-            };
+            let mut parent = cmd_u64(payload, 8);
+            if parent == u64::MAX {
+                parent = out_slot_handle(write_out, cmd_u32(payload, 16));
+            }
             if parent == 0 {
                 return 0;
             }
             return crate::rapier::collider::world_insert_collider_with_parent(world, ptr, parent);
         },
         CMD_WORLD_ADD_IMPULSE_JOINT => unsafe {
-            let flags = cmd_u32(payload, 40);
-            let body1 = if flags & 1 != 0 {
-                out_slot_handle(write_out, cmd_u32(payload, 32))
-            } else {
-                cmd_u64(payload, 8)
-            };
-            let body2 = if flags & 2 != 0 {
-                out_slot_handle(write_out, cmd_u32(payload, 36))
-            } else {
-                cmd_u64(payload, 16)
-            };
+            let mut body1 = cmd_u64(payload, 8);
+            if body1 == u64::MAX {
+                body1 = out_slot_handle(write_out, cmd_u32(payload, 32));
+            }
+            let mut body2 = cmd_u64(payload, 16);
+            if body2 == u64::MAX {
+                body2 = out_slot_handle(write_out, cmd_u32(payload, 36));
+            }
             if body1 == 0 || body2 == 0 {
                 return 0;
             }
@@ -3045,17 +3042,14 @@ unsafe fn apply_command(
             );
         },
         CMD_WORLD_ADD_MULTIBODY_JOINT => unsafe {
-            let flags = cmd_u32(payload, 40);
-            let body1 = if flags & 1 != 0 {
-                out_slot_handle(write_out, cmd_u32(payload, 32))
-            } else {
-                cmd_u64(payload, 8)
-            };
-            let body2 = if flags & 2 != 0 {
-                out_slot_handle(write_out, cmd_u32(payload, 36))
-            } else {
-                cmd_u64(payload, 16)
-            };
+            let mut body1 = cmd_u64(payload, 8);
+            if body1 == u64::MAX {
+                body1 = out_slot_handle(write_out, cmd_u32(payload, 32));
+            }
+            let mut body2 = cmd_u64(payload, 16);
+            if body2 == u64::MAX {
+                body2 = out_slot_handle(write_out, cmd_u32(payload, 36));
+            }
             if body1 == 0 || body2 == 0 {
                 return 0;
             }
@@ -3418,6 +3412,18 @@ pub extern "C" fn world_read_commands(world: *mut WorldHandle, head: u64, tail: 
         let mut applied = 0u32;
         for i in 0..count {
             let index = (tail as usize + i) % COMMAND_CAPACITY;
+            unsafe {
+                write_out
+                    .add(index * COMMAND_WRITE_OUT_SLOT_BYTES)
+                    .cast::<u64>()
+                    .write_unaligned(u64::MAX);
+            }
+            unsafe {
+                write_out
+                    .add(index * COMMAND_WRITE_OUT_SLOT_BYTES)
+                    .cast::<u64>()
+                    .write_unaligned(u64::MAX);
+            }
             let slot = index * COMMAND_SLOT_BYTES;
             let kind = unsafe { base.add(slot).cast::<u32>().read_unaligned() };
             let result = unsafe { apply_command(world_ptr, kind, base.add(slot + 4), write_out) };
