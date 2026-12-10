@@ -751,6 +751,8 @@ mod tests {
 
         let handle = unsafe { (*world).inner.bodies.iter().next().unwrap().0 };
         let raw = mps_core::rapier::ffi::pack_rigid_body_handle(handle);
+        let write_out = world_double_buffer_write_out_address(world) as *const u8;
+        assert_eq!(unsafe { write_out.cast::<u64>().read_unaligned() }, raw);
         unsafe {
             write.add(64).cast::<u32>().write_unaligned(3);
             write.add(64 + 4).cast::<u64>().write_unaligned(raw);
@@ -758,6 +760,10 @@ mod tests {
         }
         assert_eq!(world_read_commands(world, 2, 1), 1);
         assert_eq!(world_get_rigid_body_set_size(world), 0);
+        assert_eq!(
+            unsafe { write_out.add(8).cast::<u64>().read_unaligned() },
+            1
+        );
 
         world_destroy(world);
     }
