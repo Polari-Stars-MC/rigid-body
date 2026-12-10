@@ -330,9 +330,16 @@ pub const MPS_COMMAND_SLOT_BYTES: u32 = 64;
 pub const MPS_COMMAND_CAPACITY: u32 = 4096;
 /// Total command-ring bytes the write region must provide.
 pub const MPS_COMMAND_RING_BYTES: u32 = MPS_COMMAND_SLOT_BYTES * MPS_COMMAND_CAPACITY;
+/// Bytes of the command write-out region: one `u64` result per command slot.
+pub const MPS_COMMAND_WRITE_OUT_SLOT_BYTES: u32 = 8;
+/// Total bytes of the command write-out region.
+pub const MPS_COMMAND_WRITE_OUT_BYTES: u32 =
+    MPS_COMMAND_WRITE_OUT_SLOT_BYTES * MPS_COMMAND_CAPACITY;
 const COMMAND_RING_BYTES: usize = MPS_COMMAND_RING_BYTES as usize;
 const COMMAND_SLOT_BYTES: usize = MPS_COMMAND_SLOT_BYTES as usize;
 const COMMAND_CAPACITY: usize = MPS_COMMAND_CAPACITY as usize;
+const COMMAND_WRITE_OUT_SLOT_BYTES: usize = MPS_COMMAND_WRITE_OUT_SLOT_BYTES as usize;
+const COMMAND_WRITE_OUT_BYTES: usize = MPS_COMMAND_WRITE_OUT_BYTES as usize;
 
 const DOUBLE_BUFFER_MAX_BYTES: usize = 256 * 1024 * 1024;
 
@@ -386,6 +393,7 @@ unsafe fn db_finish_cold_stack(out: *mut u8, offset: usize, cold: &mut [u8], dir
 pub(crate) struct WorldDoubleBuffer {
     read: *mut u8,
     write: *mut u8,
+    write_out: *mut u8,
     body_capacity: usize,
     collider_capacity: usize,
     joint_capacity: usize,
@@ -393,6 +401,7 @@ pub(crate) struct WorldDoubleBuffer {
     ring_size: usize,
     read_size: usize,
     write_size: usize,
+    write_out_size: usize,
 }
 
 impl WorldDoubleBuffer {
@@ -413,6 +422,7 @@ impl WorldDoubleBuffer {
         let data_size = Self::data_size_for(body_capacity, collider_capacity, joint_capacity);
         let read_size = data_size.checked_add(ring_size)?;
         let write_size = COMMAND_RING_BYTES;
+        let write_out_size = COMMAND_WRITE_OUT_BYTES;
         if read_size == 0
             || read_size > DOUBLE_BUFFER_MAX_BYTES
             || write_size > DOUBLE_BUFFER_MAX_BYTES
@@ -421,21 +431,28 @@ impl WorldDoubleBuffer {
         }
         let read_layout = std::alloc::Layout::from_size_align(read_size, Self::ALIGN).ok()?;
         let write_layout = std::alloc::Layout::from_size_align(write_size, Self::ALIGN).ok()?;
+        let write_out_layout =
+            std::alloc::Layout::from_size_align(write_out_size, Self::ALIGN).ok()?;
         // SAFETY: nonzero layouts; both allocations are freed in `Drop`.
         let read = unsafe { std::alloc::alloc_zeroed(read_layout) };
         let write = unsafe { std::alloc::alloc_zeroed(write_layout) };
-        if read.is_null() || write.is_null() {
+        let write_out = unsafe { std::alloc::alloc_zeroed(write_out_layout) };
+        if read.is_null() || write.is_null() || write_out.is_null() {
             if !read.is_null() {
                 unsafe { std::alloc::dealloc(read, read_layout) };
             }
             if !write.is_null() {
                 unsafe { std::alloc::dealloc(write, write_layout) };
             }
+            if !write_out.is_null() {
+                unsafe { std::alloc::dealloc(write_out, write_out_layout) };
+            }
             return None;
         }
         Some(Self {
             read,
             write,
+            write_out,
             body_capacity,
             collider_capacity,
             joint_capacity,
@@ -443,6 +460,7 @@ impl WorldDoubleBuffer {
             ring_size,
             read_size,
             write_size,
+            write_out_size,
         })
     }
 
@@ -530,6 +548,10 @@ impl WorldDoubleBuffer {
 
     pub(crate) fn write_size(&self) -> usize {
         self.write_size
+    }
+
+    pub(crate) fn write_out_address(&self) -> u64 {
+        self.write_out as u64
     }
 
     pub(crate) fn data_size(&self) -> usize {
@@ -759,10 +781,16 @@ impl Drop for WorldDoubleBuffer {
         else {
             return;
         };
+        let Ok(write_out_layout) =
+            std::alloc::Layout::from_size_align(self.write_out_size, Self::ALIGN)
+        else {
+            return;
+        };
         // SAFETY: both pointers came from `alloc_zeroed` with these layouts.
         unsafe {
             std::alloc::dealloc(self.read, read_layout);
             std::alloc::dealloc(self.write, write_layout);
+            std::alloc::dealloc(self.write_out, write_out_layout);
         }
     }
 }
@@ -2819,6 +2847,33 @@ pub extern "C" fn world_double_buffer_write_address(world: *const WorldHandle) -
     })
 }
 
+/// Address of the command write-out region: one `u64` result per slot.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_double_buffer_write_out_address(world: *const WorldHandle) -> u64 {
+    ffi_guard(0, || {
+        let Some(world) = (unsafe { world.as_ref() }) else {
+            return 0;
+        };
+        world
+            .inner
+            .double_buffer
+            .as_ref()
+            .map_or(0, WorldDoubleBuffer::write_out_address)
+    })
+}
+
+/// Bytes per command write-out slot.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_command_write_out_slot_size() -> u32 {
+    ffi_guard(0, || MPS_COMMAND_WRITE_OUT_SLOT_BYTES)
+}
+
+/// Bytes of the command write-out region.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_command_write_out_bytes() -> u32 {
+    ffi_guard(0, || MPS_COMMAND_WRITE_OUT_BYTES)
+}
+
 /// Bytes per command slot.
 #[unsafe(no_mangle)]
 pub extern "C" fn world_command_slot_size() -> u32 {
@@ -2921,7 +2976,49 @@ fn cmd_bool(value: bool) -> Bool {
 }
 
 /// Apply one serial command slot. `payload` points at slot + 4 (60 bytes).
-unsafe fn apply_command(world: *mut WorldHandle, kind: u32, payload: *const u8) -> bool {
+unsafe fn apply_command(world: *mut WorldHandle, kind: u32, payload: *const u8) -> u64 {
+    // Structural adds return the packed handle of the new object in the
+    // write-out region; Java reads it after `world_read_commands`.
+    match kind {
+        CMD_WORLD_ADD_RIGID_BODY => unsafe {
+            let ptr = cmd_u64(payload, 0) as *mut RigidBodyMemHandle;
+            return crate::rapier::rigid_body::world_insert_rigid_body(world, ptr);
+        },
+        CMD_WORLD_ADD_COLLIDER_BODY => unsafe {
+            let ptr = cmd_u64(payload, 0) as *mut ColliderMemHandle;
+            return crate::rapier::collider::world_insert_collider(world, ptr);
+        },
+        CMD_WORLD_ADD_COLLIDER_WITH_PARENT => unsafe {
+            let ptr = cmd_u64(payload, 0) as *mut ColliderMemHandle;
+            let parent = cmd_u64(payload, 8);
+            return crate::rapier::collider::world_insert_collider_with_parent(world, ptr, parent);
+        },
+        CMD_WORLD_ADD_IMPULSE_JOINT => unsafe {
+            let body1 = cmd_u64(payload, 8);
+            let body2 = cmd_u64(payload, 16);
+            let ptr = cmd_u64(payload, 24) as *mut JointBuilderHandle;
+            return crate::rapier::joints::world_insert_impulse_joint(
+                world,
+                body1,
+                body2,
+                ptr,
+                Bool::TRUE,
+            );
+        },
+        CMD_WORLD_ADD_MULTIBODY_JOINT => unsafe {
+            let body1 = cmd_u64(payload, 8);
+            let body2 = cmd_u64(payload, 16);
+            let ptr = cmd_u64(payload, 24) as *mut JointBuilderHandle;
+            return crate::rapier::joints::world_insert_multibody_joint(
+                world,
+                body1,
+                body2,
+                ptr,
+                Bool::TRUE,
+            );
+        },
+        _ => {}
+    }
     let wake = cmd_bool(match kind {
         CMD_BODY_SET_STATUS => (unsafe { cmd_u32(payload, 12) } != 0),
         CMD_BODY_SET_POSE => ((unsafe { cmd_u32(payload, 56) }) & 1 != 0),
@@ -2938,20 +3035,7 @@ unsafe fn apply_command(world: *mut WorldHandle, kind: u32, payload: *const u8) 
         _ => false,
     });
     let handle = unsafe { cmd_u64(payload, 0) };
-    match kind {
-        CMD_WORLD_ADD_RIGID_BODY => unsafe {
-            let ptr = cmd_u64(payload, 0) as *mut RigidBodyMemHandle;
-            crate::rapier::rigid_body::world_insert_rigid_body(world, ptr) != 0
-        },
-        CMD_WORLD_ADD_COLLIDER_BODY => unsafe {
-            let ptr = cmd_u64(payload, 0) as *mut ColliderMemHandle;
-            crate::rapier::collider::world_insert_collider(world, ptr) != 0
-        },
-        CMD_WORLD_ADD_COLLIDER_WITH_PARENT => unsafe {
-            let ptr = cmd_u64(payload, 0) as *mut ColliderMemHandle;
-            let parent = cmd_u64(payload, 8);
-            crate::rapier::collider::world_insert_collider_with_parent(world, ptr, parent) != 0
-        },
+    let ok = match kind {
         CMD_WORLD_REMOVE_RIGID_BODY | CMD_WORLD_REMOVE_RIGID_BODY_AFTER_COPY => unsafe {
             crate::rapier::rigid_body::world_remove_rigid_body(
                 world,
@@ -2968,13 +3052,6 @@ unsafe fn apply_command(world: *mut WorldHandle, kind: u32, payload: *const u8) 
             )
             .0 != 0
         },
-        CMD_WORLD_ADD_IMPULSE_JOINT => unsafe {
-            let body1 = cmd_u64(payload, 8);
-            let body2 = cmd_u64(payload, 16);
-            let ptr = cmd_u64(payload, 24) as *mut JointBuilderHandle;
-            crate::rapier::joints::world_insert_impulse_joint(world, body1, body2, ptr, Bool::TRUE)
-                != 0
-        },
         CMD_WORLD_REMOVE_IMPULSE_JOINT => unsafe {
             crate::rapier::joints::world_remove_impulse_joint(
                 world,
@@ -2982,18 +3059,6 @@ unsafe fn apply_command(world: *mut WorldHandle, kind: u32, payload: *const u8) 
                 cmd_bool(cmd_u32(payload, 8) != 0),
             )
             .0 != 0
-        },
-        CMD_WORLD_ADD_MULTIBODY_JOINT => unsafe {
-            let body1 = cmd_u64(payload, 8);
-            let body2 = cmd_u64(payload, 16);
-            let ptr = cmd_u64(payload, 24) as *mut JointBuilderHandle;
-            crate::rapier::joints::world_insert_multibody_joint(
-                world,
-                body1,
-                body2,
-                ptr,
-                Bool::TRUE,
-            ) != 0
         },
         CMD_WORLD_REMOVE_MULTIBODY_JOINT => unsafe {
             crate::rapier::joints::world_remove_multibody_joint(
@@ -3264,7 +3329,8 @@ unsafe fn apply_command(world: *mut WorldHandle, kind: u32, payload: *const u8) 
             set_error(ERR_UNSUPPORTED, "unsupported command type");
             false
         }
-    }
+    };
+    if ok { 1 } else { 0 }
 }
 /// Read `[tail, head)` command slots serially.
 ///
@@ -3296,12 +3362,21 @@ pub extern "C" fn world_read_commands(world: *mut WorldHandle, head: u64, tail: 
         }
         let count = (head - tail) as usize;
         let base = buffer.write_address() as *const u8;
+        let write_out = buffer.write_out_address() as *mut u8;
         let world_ptr = world as *mut WorldHandle;
         let mut applied = 0u32;
         for i in 0..count {
-            let slot = ((tail as usize + i) % COMMAND_CAPACITY) * COMMAND_SLOT_BYTES;
+            let index = (tail as usize + i) % COMMAND_CAPACITY;
+            let slot = index * COMMAND_SLOT_BYTES;
             let kind = unsafe { base.add(slot).cast::<u32>().read_unaligned() };
-            if unsafe { apply_command(world_ptr, kind, base.add(slot + 4)) } {
+            let result = unsafe { apply_command(world_ptr, kind, base.add(slot + 4)) };
+            unsafe {
+                write_out
+                    .add(index * COMMAND_WRITE_OUT_SLOT_BYTES)
+                    .cast::<u64>()
+                    .write_unaligned(result);
+            }
+            if result != 0 {
                 applied += 1;
             } else {
                 return applied;

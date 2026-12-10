@@ -2923,6 +2923,9 @@ jni!(long worldReadData(long world) {
 });
 
 jni!(long worldDoubleBufferWriteAddress(long world) { wo::world_double_buffer_write_address(cp::<WH>(world)) as jlong });
+jni!(long worldDoubleBufferWriteOutAddress(long world) { wo::world_double_buffer_write_out_address(cp::<WH>(world)) as jlong });
+jni!(int worldCommandWriteOutSlotSize() { wo::world_command_write_out_slot_size() as jint });
+jni!(int worldCommandWriteOutBytes() { wo::world_command_write_out_bytes() as jint });
 jni!(int worldCommandSlotSize() { wo::world_command_slot_size() as jint });
 jni!(int worldCommandCapacity() { wo::world_command_capacity() as jint });
 jni!(int worldCommandRingBytes() { wo::world_command_ring_bytes() as jint });

@@ -187,6 +187,16 @@
 #define MPS_COMMAND_RING_BYTES (MPS_COMMAND_SLOT_BYTES * MPS_COMMAND_CAPACITY)
 
 /**
+ * Bytes of the command write-out region: one `u64` result per command slot.
+ */
+#define MPS_COMMAND_WRITE_OUT_SLOT_BYTES 8
+
+/**
+ * Total bytes of the command write-out region.
+ */
+#define MPS_COMMAND_WRITE_OUT_BYTES (MPS_COMMAND_WRITE_OUT_SLOT_BYTES * MPS_COMMAND_CAPACITY)
+
+/**
  * Aggregation policy applied to per-line accelerations after the
  * cross-consistency check.
  */
@@ -12016,6 +12026,21 @@ struct Bool world_double_buffer_refresh_read(struct WorldHandle *world);
  * Address of the writable command region.
  */
 uint64_t world_double_buffer_write_address(const struct WorldHandle *world);
+
+/**
+ * Address of the command write-out region: one `u64` result per slot.
+ */
+uint64_t world_double_buffer_write_out_address(const struct WorldHandle *world);
+
+/**
+ * Bytes per command write-out slot.
+ */
+uint32_t world_command_write_out_slot_size(void);
+
+/**
+ * Bytes of the command write-out region.
+ */
+uint32_t world_command_write_out_bytes(void);
 
 /**
  * Bytes per command slot.
