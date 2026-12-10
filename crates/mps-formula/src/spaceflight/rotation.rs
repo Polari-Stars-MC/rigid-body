@@ -1,4 +1,4 @@
-//! `spaceflight::rotation` submodule — attitude determination & control (quaternion derivative, Euler, CMG, TRIAD, EKF, least-squares, gravity gradient torque, magnetic torquer, solar array PD torque)
+//! `spaceflight::rotation` submodule — attitude determination & control (quaternion derivative, Euler, CMG, TRIAD, EKF, least-squares, gravity gradient torque, magnetic torquer, solar array PD torque, RCS force and torque)
 //!
 //! Split out of the original 2040-line `spaceflight.rs` per OPTIMIZATION.md §N8.
 //! See [`super`] for the shared helpers (`finite`, `clamp_unit`,
@@ -193,6 +193,48 @@ pub fn quaternion_derivative(
         k_dot: 0.5 * (attitude.w * wz + attitude.i * wy - attitude.j * wx),
         w_dot: -0.5 * (attitude.i * wx + attitude.j * wy + attitude.k * wz),
     })
+}
+
+/// Net force and torque of a reaction-control thruster set about the center of mass.
+///
+/// Each thruster contributes `force = thrust * unit(direction)` and
+/// `torque = position × force`. `position` is the thruster location relative
+/// to the center of mass, in meters. The three slices must have the same
+/// length. The returned pair is the sum of those forces and the sum of those
+/// torques, in a right-handed frame (`i × j = +k`).
+///
+/// Returns `None` when the slices differ in length, a thrust is negative or
+/// non-finite, a direction is the zero vector, or any component is non-finite.
+/// A thrust of exactly zero contributes a zero force and a zero torque.
+///
+/// This is an instantaneous rigid-body resultant only. It does not model a
+/// minimum impulse bit, on/off pulse modulation, or propellant consumption.
+pub fn rcs_force_and_torque(
+    positions: &[Vec3],
+    directions: &[Vec3],
+    thrusts: &[f64],
+) -> Option<(Vec3, Vec3)> {
+    if positions.len() != directions.len() || positions.len() != thrusts.len() {
+        return None;
+    }
+    let mut force = crate::math::Vector3f64::new(0.0, 0.0, 0.0);
+    let mut torque = crate::math::Vector3f64::new(0.0, 0.0, 0.0);
+    for index in 0..positions.len() {
+        let thrust = thrusts[index];
+        if !vec3_finite(positions[index])
+            || !vec3_finite(directions[index])
+            || !thrust.is_finite()
+            || thrust < 0.0
+        {
+            return None;
+        }
+        let direction = vec3_to_rapier(directions[index]).try_normalize()?;
+        let thruster_force = direction * thrust;
+        let thruster_torque = vec3_to_rapier(positions[index]).cross(thruster_force);
+        force += thruster_force;
+        torque += thruster_torque;
+    }
+    Some((vec3_from_rapier(force), vec3_from_rapier(torque)))
 }
 
 pub fn rigid_body_euler_derivative(

@@ -9,7 +9,7 @@ mod tests {
     use mps_formula::fluid::{bernoulli_pressure_checked, bernoulli_report_checked};
     use mps_formula::spaceflight::{
         ballistic_coefficient_checked, disembark_velocity, kepler_period_checked,
-        semi_major_axis_decay_rate_checked, tsiolkovsky_delta_v_checked,
+        semi_major_axis_decay_rate_checked, tank_center_of_mass, tsiolkovsky_delta_v_checked,
     };
     use mps_formula::thermodynamics::{fourier_conduction_checked, thermal_fourier_conduction};
 
@@ -87,6 +87,80 @@ mod tests {
                 )
                 .is_none()
             );
+        }
+    }
+
+    /// Propellant burn shifts the composite center along the tank axis.
+    ///
+    /// The free surface is assumed to fall parallel to itself, so the
+    /// propellant center moves linearly from the full-tank center toward the
+    /// dry center. This is a simplification, not an arbitrary tank shape, and
+    /// the result is a position only: it does not rewrite a rigid-body inertia
+    /// tensor.
+    #[test]
+    fn tank_center_of_mass_moves_from_dry_to_full_weighted_center() {
+        let dry = Vec3 {
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+        };
+        let full = Vec3 {
+            x: 0.0,
+            y: 4.0,
+            z: 0.0,
+        };
+        let dry_mass = 100.0;
+        let propellant_mass = 100.0;
+
+        let empty = tank_center_of_mass(dry_mass, dry, propellant_mass, full, 0.0).unwrap();
+        assert_eq!(empty.x, dry.x);
+        assert_eq!(empty.y, dry.y);
+        assert_eq!(empty.z, dry.z);
+
+        // Full tank: propellant center stays at `full`, so the composite is
+        // the ordinary mass-weighted center. Equal masses put it halfway.
+        let filled = tank_center_of_mass(dry_mass, dry, propellant_mass, full, 1.0).unwrap();
+        assert_eq!(filled.x, 0.0);
+        assert_eq!(filled.y, 2.0);
+        assert_eq!(filled.z, 0.0);
+
+        // Half full: current propellant mass is 50 and its center has moved
+        // halfway toward the dry center (y = 2). Weighted center is
+        // (100 * 0 + 50 * 2) / 150 = 2/3, strictly between empty and full.
+        let half = tank_center_of_mass(dry_mass, dry, propellant_mass, full, 0.5).unwrap();
+        assert_eq!(half.x, 0.0);
+        assert!((half.y - (2.0 / 3.0)).abs() < 1e-12);
+        assert_eq!(half.z, 0.0);
+        assert!(half.y > empty.y && half.y < filled.y);
+
+        assert!(tank_center_of_mass(dry_mass, dry, propellant_mass, full, -0.1).is_none());
+        assert!(tank_center_of_mass(dry_mass, dry, propellant_mass, full, 1.1).is_none());
+        assert!(tank_center_of_mass(-1.0, dry, propellant_mass, full, 1.0).is_none());
+        assert!(tank_center_of_mass(dry_mass, dry, -1.0, full, 1.0).is_none());
+        assert!(tank_center_of_mass(0.0, dry, propellant_mass, full, 0.0).is_none());
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(tank_center_of_mass(bad, dry, propellant_mass, full, 1.0).is_none());
+            assert!(tank_center_of_mass(dry_mass, dry, propellant_mass, full, bad).is_none());
+        }
+    }
+
+    /// Dropping the lower stage leaves only the upper stage's dry mass plus
+    /// its propellant. The lower dry mass is checked, not added, and the
+    /// ledger carries no separation velocity.
+    #[test]
+    fn stage_mass_after_separation_drops_lower_dry_mass() {
+        use mps_formula::spaceflight::stage_mass_after_separation;
+
+        let upper = stage_mass_after_separation(100.0, 20.0, 500.0).unwrap();
+        assert_eq!(upper, 120.0);
+
+        assert!(stage_mass_after_separation(100.0, 20.0, -1.0).is_none());
+        assert!(stage_mass_after_separation(-1.0, 20.0, 500.0).is_none());
+        assert!(stage_mass_after_separation(100.0, -1.0, 500.0).is_none());
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(stage_mass_after_separation(bad, 20.0, 500.0).is_none());
+            assert!(stage_mass_after_separation(100.0, bad, 500.0).is_none());
+            assert!(stage_mass_after_separation(100.0, 20.0, bad).is_none());
         }
     }
 
@@ -413,12 +487,213 @@ mod tests {
         assert_eq!(blast_impulse_scaled(1.0, 1.0, 0.0), Some(0.0));
     }
 
+    /// One-dimensional steady nozzle pressure term. Not wired into `rocket_burn_step`.
+    #[test]
+    fn nozzle_exit_velocity_follows_back_pressure() {
+        use mps_formula::spaceflight::propulsion::nozzle_exit_velocity;
+
+        let ve = 3_000.0;
+        let pe = 40_000.0;
+        let area = 0.5;
+        let flow = 10.0;
+
+        let vacuum = nozzle_exit_velocity(ve, pe, 0.0, area, flow).expect("vacuum");
+        let sea = nozzle_exit_velocity(ve, pe, 101_325.0, area, flow).expect("sea level");
+        assert!(vacuum > sea, "vacuum {vacuum} should exceed sea level {sea}");
+
+        let matched = nozzle_exit_velocity(ve, pe, pe, area, flow).expect("matched");
+        assert_eq!(matched, ve);
+
+        // Over-expanded, but the pressure term does not reverse the exhaust.
+        let over = nozzle_exit_velocity(ve, pe, pe + 20_000.0, area, flow).expect("over-expanded");
+        assert!(over < ve);
+        assert!(over >= 0.0);
+
+        // A larger adverse pressure still cannot drive the result negative.
+        let stalled = nozzle_exit_velocity(ve, 0.0, 1.0e8, area, flow).expect("clamped");
+        assert_eq!(stalled, 0.0);
+
+        assert!(nozzle_exit_velocity(ve, pe, 0.0, area, 0.0).is_none());
+        assert!(nozzle_exit_velocity(ve, pe, 0.0, area, -1.0).is_none());
+        assert!(nozzle_exit_velocity(ve, pe, 0.0, -0.1, flow).is_none());
+        assert_eq!(nozzle_exit_velocity(ve, 0.0, 0.0, 0.0, flow), Some(ve));
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(nozzle_exit_velocity(bad, pe, 0.0, area, flow).is_none());
+            assert!(nozzle_exit_velocity(ve, bad, 0.0, area, flow).is_none());
+            assert!(nozzle_exit_velocity(ve, pe, bad, area, flow).is_none());
+            assert!(nozzle_exit_velocity(ve, pe, 0.0, bad, flow).is_none());
+            assert!(nozzle_exit_velocity(ve, pe, 0.0, area, bad).is_none());
+        }
+    }
+
     #[test]
     fn cr3bp_jacobi_constant_at_rest_on_l4_is_finite() {
         use mps_formula::spaceflight::debris::cr3bp_jacobi_constant;
         let value = cr3bp_jacobi_constant(cr3bp_l4(CR3BP_MU), Vec3::default(), CR3BP_MU)
             .expect("Jacobi is defined on L4");
         assert!(value.is_finite());
+    }
+
+    /// Two equal, opposite thrusters on a symmetric moment arm cancel force and
+    /// leave a pure couple. Right-handed: `i × j = +k`, so `j × i = -k`.
+    #[test]
+    fn rcs_pair_cancels_force_and_couples_about_the_expected_axis() {
+        use mps_formula::spaceflight::rotation::rcs_force_and_torque;
+
+        let thrust = 10.0;
+        let arm = 2.0;
+        let (force, torque) = rcs_force_and_torque(
+            &[
+                Vec3 {
+                    x: arm,
+                    y: 0.0,
+                    z: 0.0,
+                },
+                Vec3 {
+                    x: -arm,
+                    y: 0.0,
+                    z: 0.0,
+                },
+            ],
+            &[
+                Vec3 {
+                    x: 0.0,
+                    y: 1.0,
+                    z: 0.0,
+                },
+                Vec3 {
+                    x: 0.0,
+                    y: -1.0,
+                    z: 0.0,
+                },
+            ],
+            &[thrust, thrust],
+        )
+        .expect("symmetric pair is in domain");
+        assert_eq!(force.x, 0.0);
+        assert_eq!(force.y, 0.0);
+        assert_eq!(force.z, 0.0);
+        // (+arm * i) × (thrust * j) = +arm*thrust * k, and
+        // (-arm * i) × (-thrust * j) = +arm*thrust * k. The couple is +z
+        // with magnitude 2 * arm * thrust. It is not -k: j × i = -k.
+        assert_eq!(torque.x, 0.0);
+        assert_eq!(torque.y, 0.0);
+        assert_eq!(torque.z, 2.0 * arm * thrust);
+
+        // A single +y thruster at +x: force equals the thrust along +y, and
+        // |r × F| = arm * thrust along +z (i × j = +k).
+        let (one_force, one_torque) = rcs_force_and_torque(
+            &[Vec3 {
+                x: arm,
+                y: 0.0,
+                z: 0.0,
+            }],
+            &[Vec3 {
+                x: 0.0,
+                y: 2.0,
+                z: 0.0,
+            }],
+            &[thrust],
+        )
+        .expect("one thruster is in domain");
+        assert_eq!(one_force.x, 0.0);
+        assert_eq!(one_force.y, thrust);
+        assert_eq!(one_force.z, 0.0);
+        assert_eq!(one_torque.x, 0.0);
+        assert_eq!(one_torque.y, 0.0);
+        assert_eq!(one_torque.z, arm * thrust);
+        assert_eq!(one_torque.z.abs(), arm * thrust);
+
+        let (zero_force, zero_torque) = rcs_force_and_torque(
+            &[Vec3 {
+                x: arm,
+                y: 0.0,
+                z: 0.0,
+            }],
+            &[Vec3 {
+                x: 0.0,
+                y: 1.0,
+                z: 0.0,
+            }],
+            &[0.0],
+        )
+        .expect("zero thrust is in domain");
+        assert_eq!(
+            (zero_force.x, zero_force.y, zero_force.z),
+            (0.0, 0.0, 0.0)
+        );
+        assert_eq!(
+            (zero_torque.x, zero_torque.y, zero_torque.z),
+            (0.0, 0.0, 0.0)
+        );
+
+        assert!(rcs_force_and_torque(&[], &[Vec3::default()], &[]).is_none());
+        assert!(
+            rcs_force_and_torque(
+                &[Vec3::default()],
+                &[Vec3 {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.0,
+                }],
+                &[thrust],
+            )
+            .is_none()
+        );
+        assert!(
+            rcs_force_and_torque(
+                &[Vec3::default()],
+                &[Vec3 {
+                    x: 1.0,
+                    y: 0.0,
+                    z: 0.0,
+                }],
+                &[-thrust],
+            )
+            .is_none()
+        );
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(
+                rcs_force_and_torque(
+                    &[Vec3 {
+                        x: bad,
+                        y: 0.0,
+                        z: 0.0,
+                    }],
+                    &[Vec3 {
+                        x: 1.0,
+                        y: 0.0,
+                        z: 0.0,
+                    }],
+                    &[thrust],
+                )
+                .is_none()
+            );
+            assert!(
+                rcs_force_and_torque(
+                    &[Vec3::default()],
+                    &[Vec3 {
+                        x: bad,
+                        y: 1.0,
+                        z: 0.0,
+                    }],
+                    &[thrust],
+                )
+                .is_none()
+            );
+            assert!(
+                rcs_force_and_torque(
+                    &[Vec3::default()],
+                    &[Vec3 {
+                        x: 1.0,
+                        y: 0.0,
+                        z: 0.0,
+                    }],
+                    &[bad],
+                )
+                .is_none()
+            );
+        }
     }
 
     /// Isothermal single-orifice leak. Density is frozen at the step start and
@@ -460,6 +735,68 @@ mod tests {
         assert_eq!(mass_out, 0.0);
         assert_eq!(pressure, 80_000.0);
         assert_eq!(oxygen, 80_000.0 * 0.21);
+    }
+
+    /// Explicit Euler step of the slosh pendulum. A hanging pendulum at rest with
+    /// no lateral acceleration has a zero derivative, so one step stays at rest.
+    /// The step does not write a force back onto a rigid body.
+    #[test]
+    fn slosh_pendulum_step_rest_stays_at_rest() {
+        use mps_formula::spaceflight::dynamics::slosh_pendulum_step;
+        let (angle, rate) = slosh_pendulum_step(0.0, 0.0, 1.0, 0.0, 0.0, 9.81, 0.01)
+            .expect("resting pendulum is in domain");
+        assert_eq!(angle, 0.0);
+        assert_eq!(rate, 0.0);
+        assert!(slosh_pendulum_step(0.0, 0.0, 1.0, 0.0, 0.0, 9.81, 0.0).is_none());
+    }
+
+    /// One frozen Sutton-Graves step. Energy is `q * area * dt` in joules and
+    /// is not written onto a rigid body. There is no heat capacity, ablation,
+    /// or radiative cooling in the step.
+    #[test]
+    fn reentry_heat_step_is_flux_times_area_times_dt() {
+        use mps_formula::spaceflight::thermal::{reentry_heat_step, sutton_graves_heat_rate};
+
+        let density = 1.0e-4;
+        let speed = 7800.0;
+        let nose_radius = 0.5;
+        let area = 1.2;
+        let dt = 0.05;
+        // Same Earth coefficient the step passes to `sutton_graves_heat_rate`.
+        let planet_k = 1.83e-4;
+        let heat_rate = sutton_graves_heat_rate(density, speed, nose_radius, planet_k)
+            .expect("sample stagnation heat rate");
+        let energy = reentry_heat_step(density, speed, nose_radius, dt, area)
+            .expect("sample heat step");
+        assert_eq!(energy, heat_rate * area * dt);
+
+        assert!(reentry_heat_step(density, speed, nose_radius, 0.0, area).is_none());
+    }
+
+    #[test]
+    fn solar_panel_power_is_zero_when_the_sun_is_occulted() {
+        use mps_formula::spaceflight::propulsion::{
+            solar_panel_power, solar_panel_power_occulted,
+        };
+
+        let flux = 1361.0;
+        let area = 2.0;
+        let efficiency = 0.3;
+        let angle = 0.0;
+        let degradation = 1.0;
+
+        assert_eq!(
+            solar_panel_power_occulted(flux, area, efficiency, angle, degradation, false),
+            Some(0.0)
+        );
+
+        let direct = solar_panel_power(flux, area, efficiency, angle, degradation)
+            .expect("illuminated panel is in domain")
+            .electrical_power;
+        assert_eq!(
+            solar_panel_power_occulted(flux, area, efficiency, angle, degradation, true),
+            Some(direct)
+        );
     }
 
     /// Gate: the source count of `pub fn *_checked` must not exceed the ratchet (new ones must come with tests),
@@ -508,5 +845,32 @@ mod tests {
             }
         }
         count
+    }
+
+    /// Jet power is `P = T * v_e / (2 * efficiency)`. Ample power returns the
+    /// requested thrust; power that covers only half of that jet power returns
+    /// `T_max`. Efficiency outside `(0, 1]` is out of domain.
+    #[test]
+    fn hall_thrust_is_limited_by_available_electric_power() {
+        use mps_formula::spaceflight::propulsion::hall_thrust_limited;
+
+        let mass_flow = 0.5;
+        let exhaust_speed = 4.0;
+        let efficiency = 0.5;
+        let requested = mass_flow * exhaust_speed;
+
+        assert_eq!(
+            hall_thrust_limited(mass_flow, exhaust_speed, 16.0, efficiency),
+            Some(requested)
+        );
+
+        let half_power = 4.0;
+        let max_thrust = 2.0 * efficiency * half_power / exhaust_speed;
+        assert_eq!(
+            hall_thrust_limited(mass_flow, exhaust_speed, half_power, efficiency),
+            Some(max_thrust)
+        );
+
+        assert!(hall_thrust_limited(mass_flow, exhaust_speed, 16.0, 0.0).is_none());
     }
 }

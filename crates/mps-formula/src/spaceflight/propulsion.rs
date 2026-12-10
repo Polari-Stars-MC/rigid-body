@@ -97,6 +97,48 @@ pub fn hall_thruster_performance(
     })
 }
 
+/// Ideal exhaust speed corrected by the one-dimensional steady nozzle pressure term.
+///
+/// `chamber_or_vacuum_exhaust_speed` is the ideal exhaust speed `v_e` supplied
+/// by the caller (chamber or vacuum). This is only the pressure contribution of
+/// a one-dimensional steady nozzle,
+///
+/// ```text
+/// v_eff = v_e + (p_e - p_a) * A_e / m_dot
+/// ```
+///
+/// and not a complete engine thermodynamic cycle. `v_eff` may fall below `v_e`
+/// when the nozzle is over-expanded (`p_a > p_e`), but a negative result is
+/// clamped to 0 so the correction cannot reverse the exhaust.
+///
+/// Returns `None` when any input is non-finite, `mass_flow` is not strictly
+/// positive, or `exit_area` is negative. Either pressure may be zero.
+pub fn nozzle_exit_velocity(
+    chamber_or_vacuum_exhaust_speed: f64,
+    exit_pressure: f64,
+    ambient_pressure: f64,
+    exit_area: f64,
+    mass_flow: f64,
+) -> Option<f64> {
+    if !finite(&[
+        chamber_or_vacuum_exhaust_speed,
+        exit_pressure,
+        ambient_pressure,
+        exit_area,
+        mass_flow,
+    ]) || mass_flow <= 0.0
+        || exit_area < 0.0
+    {
+        return None;
+    }
+    let effective = chamber_or_vacuum_exhaust_speed
+        + (exit_pressure - ambient_pressure) * exit_area / mass_flow;
+    if !effective.is_finite() {
+        return None;
+    }
+    Some(effective.max(0.0))
+}
+
 pub fn sabatier_methane_rate(
     co2_molar_rate: f64,
     h2_molar_rate: f64,
@@ -156,4 +198,74 @@ pub fn spe_oxygen_rate(
         reactant_rate: current * cells / (2.0 * faraday),
         product_rate: oxygen,
     })
+}
+
+/// Electrical power of a solar panel under a hard solar occultation.
+///
+/// `sun_visible == false` is a binary shadow: electrical power is `Some(0.0)`.
+/// There is no penumbra, and this function does not apply an incidence angle.
+/// Incidence, when the Sun is visible, stays inside [`solar_panel_power`],
+/// which already projects flux by `cos(incidence_angle)`.
+///
+/// A visible Sun forwards to [`solar_panel_power`] and returns that result's
+/// `electrical_power`. `None` from the existing function is returned unchanged
+/// and the photovoltaic formula is not rewritten here. An occulted panel does
+/// not evaluate that formula.
+pub fn solar_panel_power_occulted(
+    solar_flux: f64,
+    area: f64,
+    efficiency: f64,
+    incidence_angle: f64,
+    degradation: f64,
+    sun_visible: bool,
+) -> Option<f64> {
+    if !sun_visible {
+        return Some(0.0);
+    }
+    solar_panel_power(
+        solar_flux,
+        area,
+        efficiency,
+        incidence_angle,
+        degradation,
+    )
+    .map(|power| power.electrical_power)
+}
+
+/// Limits Hall-thruster thrust by the jet power the available electricity can supply.
+///
+/// Requested thrust is `T_req = mass_flow * exhaust_speed`. Jet power is
+/// `P = T * v_e / (2 * efficiency)`, so the largest thrust that power can
+/// support is
+///
+/// ```text
+/// T_max = 2 * efficiency * available_power / v_e
+/// ```
+///
+/// The result is `min(T_req, T_max)`. This is a jet-power constraint only.
+/// It does not include power-supply internal resistance or thermal losses.
+///
+/// Returns `None` when `efficiency` is outside `(0, 1]`, `available_power` is
+/// negative, `mass_flow` is negative, `exhaust_speed` is not strictly positive,
+/// any argument is non-finite, or the thrust itself is non-finite.
+pub fn hall_thrust_limited(
+    mass_flow: f64,
+    exhaust_speed: f64,
+    available_power: f64,
+    efficiency: f64,
+) -> Option<f64> {
+    if !finite(&[mass_flow, exhaust_speed, available_power, efficiency])
+        || !(efficiency > 0.0 && efficiency <= 1.0)
+        || available_power < 0.0
+        || mass_flow < 0.0
+        || exhaust_speed <= 0.0
+    {
+        return None;
+    }
+    let requested = mass_flow * exhaust_speed;
+    let max_thrust = 2.0 * efficiency * available_power / exhaust_speed;
+    if !requested.is_finite() || !max_thrust.is_finite() {
+        return None;
+    }
+    Some(requested.min(max_thrust))
 }

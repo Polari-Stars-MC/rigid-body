@@ -1,4 +1,4 @@
-//! `spaceflight::dynamics` submodule — relative motion & guidance (Clohessy-Wiltshire, dh-transform, manipulator, flexible, slosh, docking, mass props, bang-off-bang, variational, contact force, structural freq, artificial potential, disembark velocity)
+//! `spaceflight::dynamics` submodule — relative motion & guidance (Clohessy-Wiltshire, dh-transform, manipulator, flexible, slosh, docking, mass props, bang-off-bang, variational, contact force, structural freq, artificial potential, disembark velocity, tank center of mass)
 //!
 //! Split out of the original 2040-line `spaceflight.rs` per OPTIMIZATION.md §N8.
 //! See [`super`] for the shared helpers (`finite`, `clamp_unit`,
@@ -150,6 +150,56 @@ pub fn disembark_velocity(
     }
     let carried = vec3_to_rapier(vehicle_angular).cross(vec3_to_rapier(seat_offset));
     Some(vec3_from_rapier(vec3_to_rapier(vehicle_linear) + carried))
+}
+
+/// Composite center of mass of a dry vehicle plus one propellant tank.
+///
+/// Current propellant mass is `propellant_mass * fill_fraction`. The free
+/// surface is assumed to fall parallel to itself, so the propellant center
+/// moves linearly from `propellant_full_center` at a full tank toward
+/// `dry_center` as the tank empties:
+///
+/// `prop_center = dry_center + fill_fraction * (propellant_full_center - dry_center)`.
+///
+/// That linear shift is a documented simplification, not a model of an
+/// arbitrary tank shape. The composite center is the mass-weighted average of
+/// the dry mass at `dry_center` and the current propellant mass at
+/// `prop_center`. An empty tank contributes no propellant mass, so the result
+/// is `dry_center`. A full tank is the ordinary two-mass weighted center.
+///
+/// This returns a position only. It does not rewrite a rigid-body inertia
+/// tensor, velocity, or any body state. Returns `None` when `fill_fraction`
+/// is outside `[0, 1]`, either mass is negative, the total mass is zero, or
+/// any input is non-finite.
+pub fn tank_center_of_mass(
+    dry_mass: f64,
+    dry_center: Vec3,
+    propellant_mass: f64,
+    propellant_full_center: Vec3,
+    fill_fraction: f64,
+) -> Option<Vec3> {
+    if !finite(&[dry_mass, propellant_mass, fill_fraction])
+        || !vec3_finite(dry_center)
+        || !vec3_finite(propellant_full_center)
+        || !(0.0..=1.0).contains(&fill_fraction)
+        || dry_mass < 0.0
+        || propellant_mass < 0.0
+    {
+        return None;
+    }
+    let prop_mass = propellant_mass * fill_fraction;
+    let total = dry_mass + prop_mass;
+    if total == 0.0 || !total.is_finite() {
+        return None;
+    }
+    let dry = vec3_to_rapier(dry_center);
+    let full = vec3_to_rapier(propellant_full_center);
+    let prop_center = dry + (full - dry) * fill_fraction;
+    let composite = (dry * dry_mass + prop_center * prop_mass) / total;
+    if !composite.x.is_finite() || !composite.y.is_finite() || !composite.z.is_finite() {
+        return None;
+    }
+    Some(vec3_from_rapier(composite))
 }
 
 pub fn dh_transform(theta: f64, d: f64, a: f64, alpha: f64) -> Option<DhTransform> {
@@ -324,6 +374,42 @@ pub fn slosh_pendulum_derivative(
             - damping * angular_rate
             - lateral_acceleration / length,
     })
+}
+
+/// One explicit Euler step of the slosh pendulum.
+///
+/// `angle_next = angle + angle_dot * dt`, `rate_next = angular_rate + angular_rate_dot * dt`,
+/// where `(angle_dot, angular_rate_dot)` come from [`slosh_pendulum_derivative`].
+/// The pendulum state is not written back onto a rigid body; the return value is
+/// only the updated angle and angular rate. `None` when `dt <= 0` or the
+/// derivative is `None`.
+pub fn slosh_pendulum_step(
+    angle: f64,
+    angular_rate: f64,
+    length: f64,
+    damping: f64,
+    lateral_acceleration: f64,
+    gravity: f64,
+    dt: f64,
+) -> Option<(f64, f64)> {
+    if !dt.is_finite() || dt <= 0.0 {
+        return None;
+    }
+    let derivative = slosh_pendulum_derivative(
+        angle,
+        angular_rate,
+        length,
+        damping,
+        lateral_acceleration,
+        gravity,
+    )?;
+    let angle_next = angle + derivative.angle_dot * dt;
+    let rate_next = angular_rate + derivative.angular_rate_dot * dt;
+    if angle_next.is_finite() && rate_next.is_finite() {
+        Some((angle_next, rate_next))
+    } else {
+        None
+    }
 }
 
 pub fn structural_natural_frequency(stiffness: f64, mass: f64, mode_factor: f64) -> Option<f64> {

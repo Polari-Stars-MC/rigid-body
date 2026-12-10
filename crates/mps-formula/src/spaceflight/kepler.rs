@@ -508,6 +508,35 @@ pub fn tsiolkovsky_delta_v_checked(
     )
 }
 
+/// Upper-stage mass after the lower stage has been dropped.
+///
+/// Returns `upper_dry_mass + upper_propellant`. `lower_dry_mass` is not added
+/// to the result: it is a caller-supplied check that the discarded stage was
+/// non-negative, not runtime state that this function throws away. Either
+/// upper-stage mass below zero, a negative lower-stage dry mass, or any
+/// non-finite input yields `None`.
+///
+/// This is a mass ledger only. It does not spawn a new rigid body and it does
+/// not apply a separation impulse. There is no separation velocity.
+pub fn stage_mass_after_separation(
+    upper_dry_mass: f64,
+    upper_propellant: f64,
+    lower_dry_mass: f64,
+) -> Option<f64> {
+    if !finite(&[upper_dry_mass, upper_propellant, lower_dry_mass])
+        || upper_dry_mass < 0.0
+        || upper_propellant < 0.0
+        || lower_dry_mass < 0.0
+    {
+        return None;
+    }
+    let mass = upper_dry_mass + upper_propellant;
+    if !mass.is_finite() {
+        return None;
+    }
+    Some(mass)
+}
+
 // ---------------------------------------------------------------------------
 // Constellation geometry (PHYSICS_EXPANSION_PLAN.md W3)
 // ---------------------------------------------------------------------------

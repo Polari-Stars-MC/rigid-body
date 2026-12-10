@@ -1,4 +1,4 @@
-//! `spaceflight::thermal` submodule — thermal control (heat balance, heat pipe, single-phase loop, radiator, reentry peak g-load, Sutton-Graves heat rate)
+//! `spaceflight::thermal` submodule — thermal control (heat balance, heat pipe, single-phase loop, radiator, reentry peak g-load, Sutton-Graves heat rate, one-step reentry heat)
 //!
 //! Split out of the original 2040-line `spaceflight.rs` per OPTIMIZATION.md §N8.
 //! See [`super`] for the shared helpers (`finite`, `clamp_unit`,
@@ -179,6 +179,43 @@ pub fn sutton_graves_heat_rate(
     planet_k: f64,
 ) -> Option<f64> {
     sutton_graves_heat_rate_checked(density, velocity, nose_radius, planet_k).ok()
+}
+
+/// Earth Sutton-Graves stagnation-point coefficient (kg^(1/2)/m).
+///
+/// The value quoted on [`sutton_graves_heat_rate`]. [`reentry_heat_step`] does
+/// not take `planet_k`, so this Earth coefficient is the one it passes through.
+const EARTH_SUTTON_GRAVES_K: f64 = 1.83e-4;
+
+/// Incident convective energy of one frozen Sutton-Graves step (J).
+///
+/// The heat flux `q` (W/m²) is [`sutton_graves_heat_rate`] at
+/// [`EARTH_SUTTON_GRAVES_K`] and is held constant over the step, so the
+/// absorbed energy is `q * area * dt`. There is no heat capacity, no ablative
+/// mass loss, and no radiative cooling. The joules are not applied to a rigid
+/// body.
+///
+/// `density` is kg/m³, `speed` is m/s, `nose_radius` is m, `dt` is s, and
+/// `area` is m². Returns `None` when `dt` is not strictly positive, `area` is
+/// negative, either of those two inputs is non-finite, or
+/// [`sutton_graves_heat_rate`] returns `None`.
+pub fn reentry_heat_step(
+    density: f64,
+    speed: f64,
+    nose_radius: f64,
+    dt: f64,
+    area: f64,
+) -> Option<f64> {
+    if !finite(&[dt, area]) || dt <= 0.0 || area < 0.0 {
+        return None;
+    }
+    let heat_rate = sutton_graves_heat_rate(density, speed, nose_radius, EARTH_SUTTON_GRAVES_K)?;
+    let energy = heat_rate * area * dt;
+    if energy.is_finite() {
+        Some(energy)
+    } else {
+        None
+    }
 }
 
 /// Checked variant of `thermal_balance`.
