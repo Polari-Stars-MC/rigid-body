@@ -508,3 +508,51 @@ pub fn slosh_torque(pendulum_mass: f64, length: f64, angle: f64, gravity: f64) -
         None
     }
 }
+
+/// Single-axis angular-velocity increment from slosh restoring torque, in rad/s.
+///
+/// `Δω = torque / inertia_about_axis * dt`, where `torque` is [`slosh_torque`].
+/// This is one principal-axis kick. It does not write the increment back onto a
+/// rigid body and does not advance the pendulum angle.
+///
+/// `None` when `inertia_about_axis <= 0`, `dt <= 0`, or [`slosh_torque`] returns
+/// `None`.
+pub fn slosh_angular_kick(
+    pendulum_mass: f64,
+    length: f64,
+    angle: f64,
+    gravity: f64,
+    inertia_about_axis: f64,
+    dt: f64,
+) -> Option<f64> {
+    if !finite(&[inertia_about_axis, dt]) || inertia_about_axis <= 0.0 || dt <= 0.0 {
+        return None;
+    }
+    let torque = slosh_torque(pendulum_mass, length, angle, gravity)?;
+    let kick = torque / inertia_about_axis * dt;
+    if kick.is_finite() {
+        Some(kick)
+    } else {
+        None
+    }
+}
+
+/// Center-of-mass velocity after a center shift that applies no external force.
+///
+/// Propellant consumed inside the vehicle only moves the center of mass. That
+/// redistribution does not apply an external force to the system, so the
+/// center-of-mass velocity is unchanged. Exhaust that actually changes the
+/// velocity is the burn step's job, not this one.
+///
+/// This function exists so that invariant is a testable interface. Callers that
+/// move the center must not also rewrite the velocity as a side effect of the
+/// shift. The returned value is a copy of `velocity` when every component is
+/// finite, and `None` otherwise. It does not integrate a force and it does not
+/// rewrite a rigid body.
+pub fn center_shift_keeps_velocity(velocity: Vec3) -> Option<Vec3> {
+    if vec3_finite(velocity) {
+        Some(velocity)
+    } else {
+        None
+    }
+}

@@ -626,4 +626,30 @@ mod tests {
             .is_none()
         );
     }
+
+    /// One finite burn applied to a pure mass and velocity. The new mass and the
+    /// velocity increment come from `rocket_burn_step`; the velocity is the
+    /// initial velocity plus that increment. Nothing is written onto a body.
+    #[test]
+    fn apply_burn_to_state_adds_delta_v_to_pure_velocity() {
+        use mps_cosmos::flight::dynamics::{apply_burn_to_state, rocket_burn_step};
+
+        let mass = 1000.0;
+        let dry = 200.0;
+        let isp = 300.0;
+        let flow = 10.0;
+        let dt = 2.0;
+        let direction = Vector::new(1.0, 0.0, 0.0);
+        let velocity = Vector::ZERO;
+
+        let (step_mass, delta_v) =
+            rocket_burn_step(mass, dry, isp, flow, direction, dt).expect("burn step");
+        let (new_mass, new_velocity) =
+            apply_burn_to_state(mass, velocity, dry, isp, flow, direction, dt).expect("state burn");
+        assert!((new_mass - 980.0).abs() < 1e-12);
+        assert_eq!(new_mass, step_mass);
+        assert!((new_velocity.x - delta_v.x).abs() < 1e-12);
+        assert!(new_velocity.y.abs() < 1e-12 && new_velocity.z.abs() < 1e-12);
+        assert!(apply_burn_to_state(mass, velocity, dry, isp, flow, Vector::ZERO, dt).is_none());
+    }
 }

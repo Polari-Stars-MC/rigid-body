@@ -282,3 +282,35 @@ pub fn reentry_temperature_step(
         None
     }
 }
+
+/// Lumped temperature and unchanged mass after one frozen re-entry heat step.
+///
+/// The temperature is [`reentry_temperature_step`]. There is no ablation, so
+/// mass is unchanged. The heat is not written onto a rigid body.
+///
+/// `mass` is kg. Returns `None` when `mass` is not strictly positive or is
+/// non-finite. Every other failure follows [`reentry_temperature_step`].
+pub fn reentry_state_step(
+    density: f64,
+    speed: f64,
+    nose_radius: f64,
+    dt: f64,
+    area: f64,
+    heat_capacity: f64,
+    temperature: f64,
+    mass: f64,
+) -> Option<(f64, f64)> {
+    if !(mass > 0.0) || !mass.is_finite() {
+        return None;
+    }
+    let next = reentry_temperature_step(
+        density,
+        speed,
+        nose_radius,
+        dt,
+        area,
+        heat_capacity,
+        temperature,
+    )?;
+    Some((next, mass))
+}

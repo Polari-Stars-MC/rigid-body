@@ -1106,4 +1106,213 @@ mod tests {
             solar_panel_power_occulted(flux, area, efficiency, angle, degradation, true)
         );
     }
+
+    /// One lumped re-entry state step. The temperature matches
+    /// `reentry_temperature_step` and the mass is bitwise unchanged. There is
+    /// no ablation, and the heat is not written onto a rigid body.
+    #[test]
+    fn reentry_state_step_keeps_mass_and_matches_temperature_step() {
+        use mps_formula::spaceflight::thermal::{reentry_state_step, reentry_temperature_step};
+
+        let density = 1.0e-4;
+        let speed = 7800.0;
+        let nose_radius = 0.5;
+        let area = 1.2;
+        let dt = 0.05;
+        let heat_capacity = 500.0;
+        let temperature = 0.0;
+        let mass = 1200.0;
+
+        let (next_temperature, next_mass) = reentry_state_step(
+            density,
+            speed,
+            nose_radius,
+            dt,
+            area,
+            heat_capacity,
+            temperature,
+            mass,
+        )
+        .expect("sample state step");
+        assert_eq!(next_mass, mass);
+        assert_eq!(
+            next_temperature,
+            reentry_temperature_step(
+                density,
+                speed,
+                nose_radius,
+                dt,
+                area,
+                heat_capacity,
+                temperature,
+            )
+            .expect("sample temperature step")
+        );
+        assert!(reentry_state_step(
+            density,
+            speed,
+            nose_radius,
+            dt,
+            area,
+            heat_capacity,
+            temperature,
+            0.0,
+        )
+        .is_none());
+    }
+
+    /// One principal-axis angular-velocity kick from slosh torque. The result
+    /// equals `slosh_torque / inertia * dt`. It is not written onto a rigid body
+    /// and does not advance the pendulum angle. A non-positive step is rejected.
+    #[test]
+    fn slosh_angular_kick_is_torque_over_inertia_times_dt() {
+        use mps_formula::spaceflight::dynamics::{slosh_angular_kick, slosh_torque};
+
+        let mass = 2.0;
+        let length = 1.5;
+        let angle = 0.2;
+        let gravity = 9.81;
+        let inertia = 4.0;
+        let dt = 0.05;
+
+        let torque = slosh_torque(mass, length, angle, gravity).expect("nonzero torque");
+        assert!(torque.abs() > 0.0);
+        assert_eq!(
+            slosh_angular_kick(mass, length, angle, gravity, inertia, dt),
+            Some(torque / inertia * dt)
+        );
+        assert!(slosh_angular_kick(mass, length, angle, gravity, inertia, 0.0).is_none());
+    }
+
+    /// Separation impulse split into opposite velocity increments.
+    ///
+    /// Impulse 1000 N·s, upper mass 500 kg, lower mass 250 kg, axis (0, 2, 0).
+    /// The upper increment is +y with magnitude 2 m/s. The lower increment is
+    /// -y with magnitude 4 m/s. Momentum magnitudes match and the directions
+    /// are opposite. The pair does not spawn a rigid body.
+    #[test]
+    fn separation_velocity_pair_splits_impulse_along_the_axis() {
+        use mps_formula::spaceflight::separation_velocity_pair;
+
+        let axis = Vec3 {
+            x: 0.0,
+            y: 2.0,
+            z: 0.0,
+        };
+        let (upper, lower) =
+            separation_velocity_pair(1000.0, 500.0, 250.0, axis).expect("pair is in domain");
+        assert_eq!((upper.x, upper.y, upper.z), (0.0, 2.0, 0.0));
+        assert_eq!((lower.x, lower.y, lower.z), (0.0, -4.0, 0.0));
+        assert!((upper.y.abs() - 2.0).abs() < 1.0e-12);
+        assert!((lower.y.abs() - 4.0).abs() < 1.0e-12);
+
+        let upper_momentum = 500.0 * upper.y;
+        let lower_momentum = 250.0 * lower.y;
+        assert!((upper_momentum + lower_momentum).abs() < 1.0e-9);
+
+        assert!(separation_velocity_pair(
+            1000.0,
+            500.0,
+            250.0,
+            Vec3 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            },
+        )
+        .is_none());
+        assert!(separation_velocity_pair(1000.0, 0.0, 250.0, axis).is_none());
+        assert!(separation_velocity_pair(1000.0, 500.0, 0.0, axis).is_none());
+        assert!(separation_velocity_pair(-1.0, 500.0, 250.0, axis).is_none());
+    }
+
+    /// Moving the center of mass without an external force leaves the
+    /// center-of-mass velocity bitwise unchanged. Exhaust that changes speed
+    /// belongs to the burn step, not to the center shift.
+    #[test]
+    fn center_shift_keeps_velocity_copies_finite_velocity_and_rejects_nan() {
+        use mps_formula::spaceflight::center_shift_keeps_velocity;
+
+        let velocity = Vec3 {
+            x: 1.0,
+            y: -2.0,
+            z: 3.5,
+        };
+        let kept = center_shift_keeps_velocity(velocity).expect("finite velocity is in domain");
+        assert_eq!(kept.x, velocity.x);
+        assert_eq!(kept.y, velocity.y);
+        assert_eq!(kept.z, velocity.z);
+
+        assert!(center_shift_keeps_velocity(Vec3 {
+            x: f64::NAN,
+            y: -2.0,
+            z: 3.5,
+        })
+        .is_none());
+    }
+
+    /// Principal-axis RCS kick. `Δω_x = 2 / 4 * 0.5 = 0.25`. A zero inertia
+    /// component is out of domain. The kick is not applied to a rigid body.
+    #[test]
+    fn rcs_angular_kick_principal_axis_scales_torque_by_dt_over_inertia() {
+        use mps_formula::spaceflight::rotation::rcs_angular_kick;
+
+        let kick = rcs_angular_kick(
+            Vec3 {
+                x: 2.0,
+                y: 0.0,
+                z: 0.0,
+            },
+            Vec3 {
+                x: 4.0,
+                y: 1.0,
+                z: 1.0,
+            },
+            0.5,
+        )
+        .expect("positive inertia is in domain");
+        assert_eq!((kick.x, kick.y, kick.z), (0.25, 0.0, 0.0));
+        assert!(
+            rcs_angular_kick(
+                Vec3 {
+                    x: 2.0,
+                    y: 0.0,
+                    z: 0.0,
+                },
+                Vec3 {
+                    x: 0.0,
+                    y: 1.0,
+                    z: 1.0,
+                },
+                0.5,
+            )
+            .is_none()
+        );
+    }
+
+    /// Contact-point blast impulse becomes that body's scalar speed change,
+    /// `impulse / mass`. The direction is the caller's contact normal. Zero
+    /// mass is rejected. The value is not written onto a rigid body.
+    #[test]
+    fn blast_delta_v_is_impulse_over_mass() {
+        use mps_formula::disasters::blast_delta_v;
+
+        assert_eq!(blast_delta_v(10.0, 2.0), Some(5.0));
+        assert!(blast_delta_v(10.0, 0.0).is_none());
+    }
+
+    /// Hard occultation counts the illuminated area as zero. This is not a
+    /// projection along the Sun direction, and it does not modify the panel's
+    /// true area. A negative area stays `None` and is not rewritten to zero.
+    #[test]
+    fn illuminated_area_in_ring_is_zero_inside_the_slab() {
+        use mps_formula::spaceflight::propulsion::illuminated_area_in_ring;
+
+        // 1.0e8 m sits between the inner edge 6.69e7 m and the outer edge
+        // 1.4018e8 m; height 0 is inside the slab. 1.0e6 m is inward of the
+        // inner edge, so the point is outside the ring volume.
+        assert_eq!(illuminated_area_in_ring(4.0, 1.0e8, 0.0), Some(0.0));
+        assert_eq!(illuminated_area_in_ring(4.0, 1.0e6, 0.0), Some(4.0));
+        assert!(illuminated_area_in_ring(-4.0, 1.0e8, 0.0).is_none());
+    }
 }

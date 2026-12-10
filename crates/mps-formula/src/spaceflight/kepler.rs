@@ -660,3 +660,49 @@ pub fn sun_synchronous_inclination(
 pub fn molniya_critical_elements() -> (f64, f64) {
     (63.4, 270.0)
 }
+
+/// Velocity increments a separation impulse gives the upper and lower stages.
+///
+/// `axis` is normalized first. A zero-length axis yields `None`. The upper
+/// increment is `(impulse / upper_mass)` along that unit axis. The lower
+/// increment is `-(impulse / lower_mass)` along the same unit axis, so the
+/// momentum magnitudes are equal and the directions are opposite. Either mass
+/// at or below zero, a negative impulse, or any non-finite input yields
+/// `None`.
+///
+/// This does not spawn a rigid body.
+pub fn separation_velocity_pair(
+    impulse: f64,
+    upper_mass: f64,
+    lower_mass: f64,
+    axis: Vec3,
+) -> Option<(Vec3, Vec3)> {
+    if !finite(&[impulse, upper_mass, lower_mass])
+        || !vec3_finite(axis)
+        || impulse < 0.0
+        || upper_mass <= 0.0
+        || lower_mass <= 0.0
+    {
+        return None;
+    }
+    let unit = vec3_to_rapier(axis).try_normalize()?;
+    let upper_speed = impulse / upper_mass;
+    let lower_speed = impulse / lower_mass;
+    if !upper_speed.is_finite() || !lower_speed.is_finite() {
+        return None;
+    }
+    let upper = Vec3 {
+        x: upper_speed * unit.x,
+        y: upper_speed * unit.y,
+        z: upper_speed * unit.z,
+    };
+    let lower = Vec3 {
+        x: -lower_speed * unit.x,
+        y: -lower_speed * unit.y,
+        z: -lower_speed * unit.z,
+    };
+    if !vec3_finite(upper) || !vec3_finite(lower) {
+        return None;
+    }
+    Some((upper, lower))
+}

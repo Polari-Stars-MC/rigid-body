@@ -301,3 +301,34 @@ pub fn solar_panel_power_in_ring(
         !covered,
     )
 }
+
+/// Illuminated panel area when a point sits in Saturn's ring volume.
+///
+/// Hard occultation counts the illuminated area as zero. This is not a
+/// projection along the Sun direction, and it does not modify the panel's
+/// true area.
+///
+/// [`crate::planetary_science::ring_shadow_covers`] only answers whether the
+/// point is inside that volume. `Some(true)` returns `Some(0.0)`.
+/// `Some(false)` returns `Some(area)`. `None` is returned unchanged.
+///
+/// Returns `None` when `area` is negative or non-finite, even outside the
+/// ring. A negative area inside the ring is still `None`; an illegal area is
+/// never turned into zero.
+pub fn illuminated_area_in_ring(
+    area: f64,
+    radial_distance_m: f64,
+    height_above_ring_plane_m: f64,
+) -> Option<f64> {
+    if !area.is_finite() || area < 0.0 {
+        return None;
+    }
+    match crate::planetary_science::ring_shadow_covers(
+        radial_distance_m,
+        height_above_ring_plane_m,
+    ) {
+        Some(true) => Some(0.0),
+        Some(false) => Some(area),
+        None => None,
+    }
+}

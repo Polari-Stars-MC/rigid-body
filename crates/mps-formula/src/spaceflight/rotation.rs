@@ -394,3 +394,35 @@ pub fn triad_attitude(
     };
     Some(q)
 }
+
+/// Angular-velocity increment of a torque held constant over `dt`.
+///
+/// Principal-axis frame: `Δω_i = torque_i / inertia_i * dt`. Both `torque`
+/// and `inertia` are assumed to already be expressed in the body principal-axis
+/// frame. This function does not rotate either vector into a world frame and
+/// does not call a rigid body.
+///
+/// Returns `None` when any inertia component is `<= 0`, `dt <= 0`, or any
+/// component of `torque`, `inertia`, or `dt` is non-finite. A non-finite
+/// increment is also rejected.
+pub fn rcs_angular_kick(torque: Vec3, inertia: Vec3, dt: f64) -> Option<Vec3> {
+    if !vec3_finite(torque)
+        || !vec3_finite(inertia)
+        || !dt.is_finite()
+        || inertia.x <= 0.0
+        || inertia.y <= 0.0
+        || inertia.z <= 0.0
+        || dt <= 0.0
+    {
+        return None;
+    }
+    let kick = Vec3 {
+        x: torque.x / inertia.x * dt,
+        y: torque.y / inertia.y * dt,
+        z: torque.z / inertia.z * dt,
+    };
+    if !vec3_finite(kick) {
+        return None;
+    }
+    Some(kick)
+}

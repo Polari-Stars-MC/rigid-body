@@ -527,3 +527,29 @@ pub fn rocket_burn_step_with_nozzle(
     }
     Some((new_mass, delta_v))
 }
+
+/// Apply one finite burn to a pure mass and velocity, without a rigid body.
+///
+/// Calls [`rocket_burn_step`] and adds its velocity increment to `velocity`.
+/// That increment is already a [`Vector`], the same type as `velocity`, so the
+/// two are added directly. Returns `(new_mass, velocity + delta_v)`.
+///
+/// Returns `None` when [`rocket_burn_step`] returns `None`. This function does
+/// not call `set_linvel` or `set_body_mass`. The caller writes the returned
+/// mass and velocity onto a rigid body if it wants to.
+pub fn apply_burn_to_state(
+    mass: f64,
+    velocity: Vector,
+    dry_mass: f64,
+    isp: f64,
+    mass_flow: f64,
+    direction: Vector,
+    dt: f64,
+) -> Option<(f64, Vector)> {
+    let (new_mass, delta_v) = rocket_burn_step(mass, dry_mass, isp, mass_flow, direction, dt)?;
+    let new_velocity = velocity + delta_v;
+    if !new_velocity.x.is_finite() || !new_velocity.y.is_finite() || !new_velocity.z.is_finite() {
+        return None;
+    }
+    Some((new_mass, new_velocity))
+}

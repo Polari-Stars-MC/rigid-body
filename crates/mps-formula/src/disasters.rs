@@ -373,3 +373,30 @@ pub fn wind_drag_force(
         z: f.z,
     }
 }
+
+// ---------------------------------------------------------------------------
+// Blast impulse as a rigid-body velocity increment
+// ---------------------------------------------------------------------------
+
+/// Scalar velocity increment (m/s) of a rigid body from a blast impulse at one
+/// contact point: `Δv = impulse / mass`.
+///
+/// `impulse` is the contact-point blast impulse (N·s), typically one value
+/// from [`blast_impulse_shares`]. The result is a scalar only. The caller
+/// applies it along the contact normal. Occlusion is not modeled. This
+/// function does not write the rigid body.
+///
+/// Returns `None` when `impulse < 0`, `mass <= 0`, either input is
+/// non-finite, or the quotient is non-finite.
+#[inline]
+pub fn blast_delta_v(impulse: f64, mass: f64) -> Option<f64> {
+    if !impulse.is_finite() || !mass.is_finite() || impulse < 0.0 || mass <= 0.0 {
+        return None;
+    }
+    let delta_v = impulse / mass;
+    if delta_v.is_finite() {
+        Some(delta_v)
+    } else {
+        None
+    }
+}
