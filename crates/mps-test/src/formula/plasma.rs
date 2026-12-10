@@ -355,4 +355,588 @@ mod tests {
         let bp = BorisPusherParams::default();
         assert_eq!(pl_boris_push(p, f, bp, std::ptr::null_mut()), Bool::FALSE);
     }
+
+    fn valid_particle() -> PicParticle {
+        PicParticle {
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+            vx: 1.0e5,
+            vy: 0.0,
+            vz: 0.0,
+            charge: ELECTRON_CHARGE,
+            mass: ELECTRON_MASS,
+            weight: 1.0,
+        }
+    }
+
+    #[test]
+    fn scalar_entries_reject_nan_inf_and_non_positive() {
+        for (n, t) in [
+            (f64::NAN, 1.0e4),
+            (1.0e20, f64::NAN),
+            (f64::INFINITY, 1.0e4),
+            (1.0e20, f64::NEG_INFINITY),
+            (0.0, 1.0e4),
+            (-1.0, 1.0e4),
+            (1.0e20, 0.0),
+            (1.0e20, -10.0),
+        ] {
+            assert!(pl_debye_length(n, t).is_nan(), "debye n={n} t={t}");
+        }
+        for n in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 0.0, -1.0] {
+            assert!(pl_plasma_frequency(n).is_nan(), "omega n={n}");
+            assert!(pl_alfven_speed(1.0, n, 1.67e-27).is_nan(), "alfven n={n}");
+        }
+        assert!(pl_alfven_speed(-0.1, 1.0e20, 1.67e-27).is_nan());
+        assert!(pl_alfven_speed(1.0, 1.0e20, 0.0).is_nan());
+        assert!(pl_alfven_speed(1.0, 1.0e20, f64::NAN).is_nan());
+        // Zero field is a legal non-negative input and must stay finite.
+        assert_eq!(pl_alfven_speed(0.0, 1.0e20, 1.67e-27), 0.0);
+
+        for s in [f64::NAN, f64::INFINITY, 0.0, -2.0] {
+            assert!(pl_sweet_parker_rate(s).is_nan(), "sp s={s}");
+        }
+        // Petschek needs S > 1 so the logarithm stays positive.
+        for s in [f64::NAN, f64::INFINITY, 1.0, 0.5, -3.0] {
+            assert!(pl_petschek_rate(s).is_nan(), "pet s={s}");
+        }
+        assert!(pl_petschek_rate(1.0 + 1.0e-9).is_finite());
+
+        for (l, v, eta) in [
+            (0.0, 1.0, 1.0),
+            (1.0, 0.0, 1.0),
+            (1.0, 1.0, 0.0),
+            (f64::NAN, 1.0, 1.0),
+            (1.0, f64::INFINITY, 1.0),
+            (1.0, 1.0, f64::NEG_INFINITY),
+            (-1.0, 1.0, 1.0),
+        ] {
+            assert!(
+                pl_lundquist_number(l, v, eta).is_nan(),
+                "S l={l} v={v} eta={eta}"
+            );
+        }
+    }
+
+    #[test]
+    fn plasma_params_reject_bad_scalars_and_null() {
+        let mut out = PlasmaParamsReport::default();
+        assert_eq!(
+            pl_plasma_params(f64::NAN, 1.0e4, 0.0, 0.0, 0.0, &mut out),
+            Bool::FALSE
+        );
+        assert_eq!(
+            pl_plasma_params(1.0e20, f64::INFINITY, 0.0, 0.0, 0.0, &mut out),
+            Bool::FALSE
+        );
+        assert_eq!(
+            pl_plasma_params(0.0, 1.0e4, 0.0, 0.0, 0.0, &mut out),
+            Bool::FALSE
+        );
+        assert_eq!(
+            pl_plasma_params(-1.0, 1.0e4, 0.0, 0.0, 0.0, &mut out),
+            Bool::FALSE
+        );
+        assert_eq!(
+            pl_plasma_params(1.0e20, -1.0, 0.0, 0.0, 0.0, &mut out),
+            Bool::FALSE
+        );
+        // Ions present but mass or charge state illegal.
+        assert_eq!(
+            pl_plasma_params(1.0e20, 1.0e4, 1.0e20, 0.0, 1.0, &mut out),
+            Bool::FALSE
+        );
+        assert_eq!(
+            pl_plasma_params(1.0e20, 1.0e4, 1.0e20, f64::NAN, 1.0, &mut out),
+            Bool::FALSE
+        );
+        assert_eq!(
+            pl_plasma_params(1.0e20, 1.0e4, 1.0e20, 1.67e-27, -1.0, &mut out),
+            Bool::FALSE
+        );
+        assert_eq!(
+            pl_plasma_params(1.0e20, 1.0e4, f64::NAN, 1.67e-27, 1.0, &mut out),
+            Bool::FALSE
+        );
+        assert_eq!(
+            pl_plasma_params(1.0e20, 1.0e4, -1.0, 1.67e-27, 1.0, &mut out),
+            Bool::FALSE
+        );
+        assert_eq!(
+            pl_plasma_params(1.0e20, 1.0e4, 1.0e20, 1.67e-27, 1.0, std::ptr::null_mut(),),
+            Bool::FALSE
+        );
+    }
+
+    #[test]
+    fn pure_helpers_reject_nan_inf_and_sign_errors() {
+        for (n, t, b) in [
+            (f64::NAN, 1.0, 1.0),
+            (1.0, f64::INFINITY, 1.0),
+            (1.0, 1.0, f64::NAN),
+            (-1.0, 1.0, 1.0),
+            (1.0, -1.0, 1.0),
+            (1.0, 1.0, 0.0),
+            (1.0, 1.0, -0.1),
+        ] {
+            assert!(plasma_beta(n, t, b).is_none(), "beta n={n} t={t} b={b}");
+        }
+        let beta = plasma_beta(1.0e20, 1.0e4, 1.0).unwrap();
+        assert!(beta.is_finite() && beta > 0.0);
+
+        assert!(gyrofrequency(f64::NAN, 1.0, ELECTRON_MASS).is_none());
+        assert!(gyrofrequency(ELECTRON_CHARGE, -1.0, ELECTRON_MASS).is_none());
+        assert!(gyrofrequency(ELECTRON_CHARGE, f64::INFINITY, ELECTRON_MASS).is_none());
+        assert!(gyrofrequency(ELECTRON_CHARGE, 1.0, 0.0).is_none());
+        assert!(gyrofrequency(ELECTRON_CHARGE, 1.0, f64::NAN).is_none());
+        let omega = gyrofrequency(-ELECTRON_CHARGE, 1.0, ELECTRON_MASS).unwrap();
+        assert!(omega < 0.0 && omega.is_finite());
+
+        assert!(larmor_radius(0.0, 1.0, ELECTRON_CHARGE, 1.0).is_none());
+        assert!(larmor_radius(ELECTRON_MASS, -1.0, ELECTRON_CHARGE, 1.0).is_none());
+        assert!(larmor_radius(ELECTRON_MASS, 1.0, 0.0, 1.0).is_none());
+        assert!(larmor_radius(ELECTRON_MASS, 1.0, ELECTRON_CHARGE, 0.0).is_none());
+        assert!(larmor_radius(ELECTRON_MASS, f64::NAN, ELECTRON_CHARGE, 1.0).is_none());
+        assert!(larmor_radius(ELECTRON_MASS, 1.0, f64::INFINITY, 1.0).is_none());
+        let rl = larmor_radius(ELECTRON_MASS, 1.0e6, -ELECTRON_CHARGE, 1.0).unwrap();
+        assert!(rl.is_finite() && rl > 0.0);
+
+        assert!(mhd_wave_speeds(-1.0, 1.0, 0.0).is_none());
+        assert!(mhd_wave_speeds(1.0, f64::NAN, 0.0).is_none());
+        assert!(mhd_wave_speeds(f64::INFINITY, 1.0, 0.0).is_none());
+        assert!(mhd_wave_speeds(1.0, 1.0, f64::NAN).is_none());
+        let (slow, alfven, fast) = mhd_wave_speeds(1.0, 2.0, 0.3).unwrap();
+        assert!(slow.is_finite() && alfven.is_finite() && fast.is_finite());
+        assert!(fast + 1.0e-12 >= alfven && alfven + 1.0e-12 >= slow);
+
+        assert!(safety_factor(0.0, 1.0, 1.0, 1.0).is_none());
+        assert!(safety_factor(1.0, -1.0, 1.0, 1.0).is_none());
+        assert!(safety_factor(1.0, 1.0, f64::NAN, 1.0).is_none());
+        assert!(safety_factor(1.0, 1.0, 1.0, f64::INFINITY).is_none());
+        let q = safety_factor(1.0, 5.0, 3.0, 0.5).unwrap();
+        assert!((q - (1.0 * 5.0) / (3.0 * 0.5)).abs() < 1.0e-12);
+
+        assert!(landau_damping_rate(0.0, 1.0, 1.0).is_none());
+        assert!(landau_damping_rate(1.0, -1.0, 1.0).is_none());
+        assert!(landau_damping_rate(1.0, 1.0, f64::NAN).is_none());
+        assert!(landau_damping_rate(f64::INFINITY, 1.0, 1.0).is_none());
+        let gamma = landau_damping_rate(1.0, 1.0, 1.0).unwrap();
+        assert!(gamma.is_finite() && gamma < 0.0);
+
+        assert!(mirror_ratio(0.0, 1.0).is_none());
+        assert!(mirror_ratio(f64::NAN, 1.0).is_none());
+        assert!(mirror_ratio(2.0, f64::INFINITY).is_none());
+        assert!(mirror_ratio(-1.0, 1.0).is_none());
+        assert!((mirror_ratio(4.0, 1.0).unwrap() - 4.0).abs() < 1.0e-15);
+
+        // Loss cone needs B_min <= B_max and both strictly positive.
+        assert!(mirror_loss_cone_angle(1.0, 2.0).is_none());
+        assert!(mirror_loss_cone_angle(0.0, 0.0).is_none());
+        assert!(mirror_loss_cone_angle(f64::NAN, 1.0).is_none());
+        assert!(mirror_loss_cone_angle(2.0, f64::NEG_INFINITY).is_none());
+        let theta = mirror_loss_cone_angle(4.0, 1.0).unwrap();
+        assert!((theta - 0.5_f64.asin()).abs() < 1.0e-12);
+    }
+
+    #[test]
+    fn boris_rejects_non_finite_particle_and_step() {
+        let field = GridField::default();
+        let params = BorisPusherParams {
+            dt: 1.0e-12,
+            charge_to_mass_ratio: -ELECTRON_CHARGE / ELECTRON_MASS,
+        };
+        let mut out = PicParticle::default();
+        for mutate in [
+            |p: &mut PicParticle| p.x = f64::NAN,
+            |p: &mut PicParticle| p.vy = f64::INFINITY,
+            |p: &mut PicParticle| p.charge = f64::NAN,
+            |p: &mut PicParticle| p.mass = 0.0,
+            |p: &mut PicParticle| p.mass = -ELECTRON_MASS,
+            |p: &mut PicParticle| p.weight = 0.0,
+            |p: &mut PicParticle| p.weight = f64::NEG_INFINITY,
+            |p: &mut PicParticle| p.z = f64::NEG_INFINITY,
+        ] {
+            let mut p = valid_particle();
+            mutate(&mut p);
+            assert_eq!(pl_boris_push(p, field, params, &mut out), Bool::FALSE);
+        }
+        let p = valid_particle();
+        for dt in [0.0, -1.0e-15, f64::NAN, f64::INFINITY] {
+            let bad = BorisPusherParams { dt, ..params };
+            assert_eq!(pl_boris_push(p, field, bad, &mut out), Bool::FALSE);
+        }
+        let bad = BorisPusherParams {
+            charge_to_mass_ratio: f64::NAN,
+            ..params
+        };
+        assert_eq!(pl_boris_push(p, field, bad, &mut out), Bool::FALSE);
+        let bad = BorisPusherParams {
+            charge_to_mass_ratio: f64::INFINITY,
+            ..params
+        };
+        assert_eq!(pl_boris_push(p, field, bad, &mut out), Bool::FALSE);
+    }
+
+    #[test]
+    fn interpolate_rejects_bad_grid_and_overflowing_shape() {
+        let mut grid = [GridField::default(); 8];
+        let mut out = GridField::default();
+        assert_eq!(
+            pl_interpolate_field(
+                std::ptr::null(),
+                2,
+                2,
+                2,
+                1.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                &mut out,
+            ),
+            Bool::FALSE
+        );
+        assert_eq!(
+            pl_interpolate_field(
+                grid.as_ptr(),
+                1,
+                2,
+                2,
+                1.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                &mut out,
+            ),
+            Bool::FALSE
+        );
+        assert_eq!(
+            pl_interpolate_field(
+                grid.as_ptr(),
+                2,
+                2,
+                2,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                &mut out,
+            ),
+            Bool::FALSE
+        );
+        assert_eq!(
+            pl_interpolate_field(
+                grid.as_ptr(),
+                2,
+                2,
+                2,
+                f64::NAN,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                &mut out,
+            ),
+            Bool::FALSE
+        );
+        assert_eq!(
+            pl_interpolate_field(
+                grid.as_ptr(),
+                2,
+                2,
+                2,
+                1.0,
+                f64::INFINITY,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                &mut out,
+            ),
+            Bool::FALSE
+        );
+        assert_eq!(
+            pl_interpolate_field(
+                grid.as_ptr(),
+                2,
+                2,
+                2,
+                1.0,
+                0.0,
+                0.0,
+                0.0,
+                f64::NAN,
+                0.0,
+                0.0,
+                &mut out,
+            ),
+            Bool::FALSE
+        );
+        // nx * ny * nz does not fit in usize: the product guard must fail
+        // before any slice is formed. The pointer is non-null but never read.
+        let huge = u32::MAX;
+        assert_eq!(
+            pl_interpolate_field(
+                grid.as_mut_ptr(),
+                huge,
+                huge,
+                huge,
+                1.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                &mut out,
+            ),
+            Bool::FALSE
+        );
+    }
+
+    #[test]
+    fn deposit_and_moments_reject_bad_particles() {
+        let mut density = ChargeDensityCell::default();
+        let mut p = valid_particle();
+        p.mass = f64::NAN;
+        assert_eq!(
+            pl_deposit_particle(p, 1.0e-3, 1.0e-9, &mut density),
+            Bool::FALSE
+        );
+        p = valid_particle();
+        assert_eq!(pl_deposit_particle(p, 0.0, 1.0, &mut density), Bool::FALSE);
+        assert_eq!(
+            pl_deposit_particle(p, 1.0, f64::INFINITY, &mut density),
+            Bool::FALSE
+        );
+        assert_eq!(pl_deposit_particle(p, -1.0, 1.0, &mut density), Bool::FALSE);
+        assert_eq!(
+            pl_deposit_particle(valid_particle(), 1.0, 1.0, std::ptr::null_mut()),
+            Bool::FALSE
+        );
+
+        let mut moments = VlasovMomentReport::default();
+        assert_eq!(
+            pl_vlasov_moments(std::ptr::null(), 1, &mut moments),
+            Bool::FALSE
+        );
+        assert_eq!(
+            pl_vlasov_moments(&valid_particle(), 0, &mut moments),
+            Bool::FALSE
+        );
+        // Every particle is skipped, so the total weight is zero.
+        let dead = PicParticle {
+            weight: 0.0,
+            ..valid_particle()
+        };
+        assert_eq!(pl_vlasov_moments(&dead, 1, &mut moments), Bool::FALSE);
+        let poisoned = [valid_particle(), dead];
+        // The valid particle still carries weight, so the call succeeds and
+        // ignores the illegal sibling instead of poisoning the moments.
+        assert_eq!(
+            pl_vlasov_moments(poisoned.as_ptr(), 2, &mut moments),
+            Bool::TRUE
+        );
+        assert!((moments.density - 1.0).abs() < 1.0e-12);
+    }
+
+    #[test]
+    fn poisson_rejects_short_grids_and_bad_spacing() {
+        let rho = [1.0_f64; 4];
+        let mut phi = [0.0_f64; 4];
+        let mut e = [0.0_f64; 4];
+        assert_eq!(
+            pl_poisson_solve_1d(std::ptr::null(), 4, 0.1, phi.as_mut_ptr(), e.as_mut_ptr()),
+            Bool::FALSE
+        );
+        assert_eq!(
+            pl_poisson_solve_1d(rho.as_ptr(), 2, 0.1, phi.as_mut_ptr(), e.as_mut_ptr()),
+            Bool::FALSE
+        );
+        assert_eq!(
+            pl_poisson_solve_1d(rho.as_ptr(), 4, 0.0, phi.as_mut_ptr(), e.as_mut_ptr()),
+            Bool::FALSE
+        );
+        assert_eq!(
+            pl_poisson_solve_1d(rho.as_ptr(), 4, f64::NAN, phi.as_mut_ptr(), e.as_mut_ptr()),
+            Bool::FALSE
+        );
+        assert_eq!(
+            pl_poisson_solve_1d(
+                rho.as_ptr(),
+                4,
+                f64::NEG_INFINITY,
+                phi.as_mut_ptr(),
+                e.as_mut_ptr()
+            ),
+            Bool::FALSE
+        );
+        assert_eq!(
+            pl_poisson_solve_1d(rho.as_ptr(), 4, 0.1, std::ptr::null_mut(), e.as_mut_ptr()),
+            Bool::FALSE
+        );
+    }
+
+    #[test]
+    fn xpoint_rejects_bad_grid_and_reports_no_null() {
+        let bx = [0.0_f64; 9];
+        let by = [1.0_f64; 9];
+        let mut out = MagneticXPoint::default();
+        assert_eq!(
+            pl_find_xpoint(
+                std::ptr::null(),
+                by.as_ptr(),
+                3,
+                3,
+                1.0,
+                0.0,
+                0.0,
+                1.0,
+                &mut out,
+            ),
+            Bool::FALSE
+        );
+        assert_eq!(
+            pl_find_xpoint(bx.as_ptr(), by.as_ptr(), 2, 3, 1.0, 0.0, 0.0, 1.0, &mut out,),
+            Bool::FALSE
+        );
+        assert_eq!(
+            pl_find_xpoint(bx.as_ptr(), by.as_ptr(), 3, 3, 0.0, 0.0, 0.0, 1.0, &mut out,),
+            Bool::FALSE
+        );
+        assert_eq!(
+            pl_find_xpoint(
+                bx.as_ptr(),
+                by.as_ptr(),
+                3,
+                3,
+                f64::NAN,
+                0.0,
+                0.0,
+                1.0,
+                &mut out,
+            ),
+            Bool::FALSE
+        );
+        assert_eq!(
+            pl_find_xpoint(
+                bx.as_ptr(),
+                by.as_ptr(),
+                3,
+                3,
+                1.0,
+                f64::INFINITY,
+                0.0,
+                1.0,
+                &mut out,
+            ),
+            Bool::FALSE
+        );
+        assert_eq!(
+            pl_find_xpoint(
+                bx.as_ptr(),
+                by.as_ptr(),
+                3,
+                3,
+                1.0,
+                0.0,
+                0.0,
+                -1.0,
+                &mut out,
+            ),
+            Bool::FALSE
+        );
+        assert_eq!(
+            pl_find_xpoint(
+                bx.as_ptr(),
+                by.as_ptr(),
+                3,
+                3,
+                1.0,
+                0.0,
+                0.0,
+                f64::NAN,
+                &mut out,
+            ),
+            Bool::FALSE
+        );
+        // Uniform non-zero By never crosses a null: the call still succeeds
+        // and marks the report invalid.
+        assert_eq!(
+            pl_find_xpoint(
+                bx.as_ptr(),
+                by.as_ptr(),
+                3,
+                3,
+                1.0,
+                0.0,
+                0.0,
+                1.0e-6,
+                &mut out,
+            ),
+            Bool::TRUE
+        );
+        assert_eq!(out.valid, Bool::FALSE);
+        // Dimension product overflow is rejected before the grids are read.
+        assert_eq!(
+            pl_find_xpoint(
+                bx.as_ptr(),
+                by.as_ptr(),
+                u32::MAX,
+                u32::MAX,
+                1.0,
+                0.0,
+                0.0,
+                1.0,
+                &mut out,
+            ),
+            Bool::FALSE
+        );
+    }
+
+    #[test]
+    fn pic_step_report_rejects_empty_and_null() {
+        let p = valid_particle();
+        let cell = GridField::default();
+        let mut report = PicStepReport::default();
+        assert_eq!(
+            pl_pic_step_report(std::ptr::null(), 1, &cell, 1, &mut report),
+            Bool::FALSE
+        );
+        assert_eq!(
+            pl_pic_step_report(&p, 1, std::ptr::null(), 1, &mut report),
+            Bool::FALSE
+        );
+        assert_eq!(
+            pl_pic_step_report(&p, 0, &cell, 1, &mut report),
+            Bool::FALSE
+        );
+        assert_eq!(
+            pl_pic_step_report(&p, 1, &cell, 0, &mut report),
+            Bool::FALSE
+        );
+        // A non-finite particle is skipped, not fatal: kinetic energy stays 0.
+        let dead = PicParticle {
+            vx: f64::NAN,
+            ..valid_particle()
+        };
+        assert_eq!(
+            pl_pic_step_report(&dead, 1, &cell, 1, &mut report),
+            Bool::TRUE
+        );
+        assert_eq!(report.total_kinetic_energy, 0.0);
+        assert_eq!(report.particle_count, 1);
+    }
 }

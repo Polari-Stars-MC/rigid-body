@@ -91,4 +91,76 @@ mod tests {
         let cd = a.cd(0.0);
         assert!((cd - r.profile_cd0).abs() < 1.0e-9);
     }
+
+    #[test]
+    fn bet_rejects_non_finite_inflow_and_bad_rotor_fields() {
+        let r = rotor();
+        let airfoil = LinearAirfoil::from_rotor(&r);
+        let pitch = PitchDistribution::Uniform { theta: 0.15 };
+        for inflow in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(
+                compute_rotor_forces(&r, inflow, 40.0, 1.225, &pitch, &airfoil, 8).is_none(),
+                "inflow={inflow}"
+            );
+        }
+        for omega in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(compute_rotor_forces(&r, 8.0, omega, 1.225, &pitch, &airfoil, 8).is_none());
+        }
+        for rho in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(compute_rotor_forces(&r, 8.0, 40.0, rho, &pitch, &airfoil, 8).is_none());
+        }
+        let mut bad = r;
+        bad.chord = f64::NAN;
+        assert!(compute_rotor_forces(&bad, 8.0, 40.0, 1.225, &pitch, &airfoil, 8).is_none());
+        bad = r;
+        bad.lift_slope = f64::INFINITY;
+        assert!(compute_rotor_forces(&bad, 8.0, 40.0, 1.225, &pitch, &airfoil, 8).is_none());
+        bad = r;
+        bad.hinge_offset = -0.1;
+        assert!(compute_rotor_forces(&bad, 8.0, 40.0, 1.225, &pitch, &airfoil, 8).is_none());
+        bad = r;
+        bad.profile_cd0 = f64::NAN;
+        assert!(compute_rotor_forces(&bad, 8.0, 40.0, 1.225, &pitch, &airfoil, 8).is_none());
+        bad = r;
+        bad.zero_lift_alpha = f64::NEG_INFINITY;
+        assert!(compute_rotor_forces(&bad, 8.0, 40.0, 1.225, &pitch, &airfoil, 8).is_none());
+        // Two stations is the smallest quadrature the integrator accepts.
+        assert!(compute_rotor_forces(&r, 8.0, 40.0, 1.225, &pitch, &airfoil, 2).is_some());
+    }
+
+    #[test]
+    fn pitch_sample_edges_and_empty_table() {
+        let empty = PitchDistribution::Sampled(Vec::new());
+        assert_eq!(empty.at(0.5), 0.0);
+        assert_eq!(empty.at(f64::NAN), 0.0);
+        let one = PitchDistribution::Sampled(vec![0.2]);
+        assert!((one.at(-10.0) - 0.2).abs() < 1.0e-15);
+        assert!((one.at(f64::INFINITY) - 0.2).abs() < 1.0e-15);
+        let linear = PitchDistribution::Linear {
+            theta_root: 0.2,
+            theta_tip: -0.1,
+        };
+        // Out-of-range stations clamp to the blade ends.
+        assert!((linear.at(-1.0) - 0.2).abs() < 1.0e-15);
+        assert!((linear.at(4.0) - (-0.1)).abs() < 1.0e-15);
+        // `clamp` keeps a NaN (both comparisons are false), so the linear
+        // lookup propagates it instead of snapping to an endpoint. Uniform
+        // pitch ignores the station, so a NaN argument still returns theta.
+        assert!(linear.at(f64::NAN).is_nan());
+        assert!((PitchDistribution::Uniform { theta: 0.2 }.at(f64::NAN) - 0.2).abs() < 1.0e-15);
+    }
+
+    #[test]
+    fn linear_airfoil_nan_angle_does_not_panic() {
+        let r = rotor();
+        let a = LinearAirfoil::from_rotor(&r);
+        let cl = a.cl(f64::NAN);
+        let cd = a.cd(f64::INFINITY);
+        // clamp() of a NaN is unspecified beyond "no panic"; the polar must
+        // return rather than unwind. A finite stall clamp is the Inf case.
+        let _ = (cl.is_nan() || cl.is_finite(), cd.is_finite() || cd.is_nan());
+        let stalled = a.cl(1.0e6);
+        assert!(stalled.is_finite());
+        assert!((stalled - a.cl(0.21)).abs() < 1.0e-9);
+    }
 }

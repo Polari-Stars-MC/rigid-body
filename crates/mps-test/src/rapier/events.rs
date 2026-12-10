@@ -97,11 +97,12 @@ mod tests {
                 d: 0.0,
             }),
         );
-        mps_core::rapier::collider::world_insert_collider_with_parent(
+        let ground_collider_handle = mps_core::rapier::collider::world_insert_collider_with_parent(
             world,
             ground_collider,
             ground_handle,
         );
+        assert_ne!(ground_collider_handle, 0);
 
         let body_builder =
             mps_core::rapier::rigid_body::rigid_body_builder_create(BodyStatus::Dynamic as u32);
@@ -125,18 +126,81 @@ mod tests {
                 d: 0.0,
             }),
         );
-        mps_core::rapier::collider::world_insert_collider_with_parent(
+        let body_collider_handle = mps_core::rapier::collider::world_insert_collider_with_parent(
             world,
             body_collider,
             body_handle,
         );
+        assert_ne!(body_collider_handle, 0);
 
         mps_core::rapier::world::world_step(world, 1.0 / 60.0);
         let mut out = CoulombFrictionLaw::default();
         assert_eq!(world_get_coulomb_friction_law(world, &mut out), Bool::TRUE);
         assert_eq!(out.enabled, Bool::TRUE);
         assert_eq!(out.dynamic_coefficient, 0.4);
+        // The enable pass stamps MODIFY_SOLVER_CONTACTS (bit 0b0100) on every collider.
+        assert_eq!(
+            copied_active_hooks(world, body_collider_handle) & 0b0100,
+            0b0100
+        );
         mps_core::rapier::world::world_destroy(world);
+    }
+
+    #[test]
+    fn coulomb_friction_law_clears_contact_modification_hook_when_disabled() {
+        let world = mps_core::rapier::world::world_create(Vec3::default());
+        assert_eq!(
+            world_set_coulomb_friction_law(
+                world,
+                CoulombFrictionLaw {
+                    static_coefficient: 0.9,
+                    dynamic_coefficient: 0.4,
+                    velocity_threshold: 0.01,
+                    enabled: Bool::TRUE,
+                },
+            ),
+            Bool::TRUE
+        );
+
+        let builder =
+            mps_core::rapier::rigid_body::rigid_body_builder_create(BodyStatus::Dynamic as u32);
+        mps_core::rapier::rigid_body::rigid_body_builder_set_additional_mass(builder, 1.0);
+        let body = mps_core::rapier::rigid_body::rigid_body_builder_build(builder);
+        let handle = mps_core::rapier::rigid_body::world_insert_rigid_body(world, body);
+        let collider = mps_core::rapier::collider::collider_builder_build(
+            mps_core::rapier::collider::collider_builder_create_ex(ShapeDesc {
+                shape_type: 0,
+                a: 0.5,
+                b: 0.0,
+                c: 0.0,
+                d: 0.0,
+            }),
+        );
+        let collider_handle =
+            mps_core::rapier::collider::world_insert_collider_with_parent(world, collider, handle);
+        assert_ne!(collider_handle, 0);
+
+        mps_core::rapier::world::world_step(world, 1.0 / 60.0);
+        assert_eq!(copied_active_hooks(world, collider_handle) & 0b0100, 0b0100);
+
+        world_clear_coulomb_friction_law(world);
+        mps_core::rapier::world::world_step(world, 1.0 / 60.0);
+        assert_eq!(copied_active_hooks(world, collider_handle) & 0b0100, 0);
+        // A second step with the law still off must not rescan or set the bit again.
+        mps_core::rapier::world::world_step(world, 1.0 / 60.0);
+        assert_eq!(copied_active_hooks(world, collider_handle) & 0b0100, 0);
+
+        mps_core::rapier::world::world_destroy(world);
+    }
+
+    /// `ActiveHooks` bits of `collider`, read back through the published copy
+    /// entry so the test does not reach into the physics world directly.
+    fn copied_active_hooks(world: *mut WorldHandle, collider: ColliderHandleRaw) -> u32 {
+        let copy = mps_core::rapier::collider::world_copy_collider(world, collider);
+        assert!(!copy.is_null());
+        let bits = unsafe { (*copy).inner.active_hooks().bits() };
+        mps_core::rapier::collider::collider_destroy_raw(copy);
+        bits
     }
 
     #[test]

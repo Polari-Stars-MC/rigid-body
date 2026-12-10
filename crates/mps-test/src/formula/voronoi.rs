@@ -170,4 +170,139 @@ mod tests {
         let frags = voronoi_fragments_from_seeds(lo, hi, seeds, template(), 0.0).unwrap();
         assert!(!frags.is_empty());
     }
+
+    #[test]
+    fn aabb_and_seed_non_finite_values_are_rejected() {
+        let (lo, hi) = unit_box();
+        let seeds = [v3(-0.5, 0.0, 0.0), v3(0.5, 0.0, 0.0)];
+        assert!(voronoi_cell(v3(f64::NAN, 0.0, 0.0), &[], lo, hi).is_none());
+        assert!(voronoi_cell(v3(0.0, 0.0, 0.0), &[], v3(f64::NAN, -1.0, -1.0), hi).is_none());
+        assert!(voronoi_cell(v3(0.0, 0.0, 0.0), &[], lo, v3(1.0, f64::INFINITY, 1.0)).is_none());
+        assert!(
+            voronoi_cell(v3(0.0, 0.0, 0.0), &[], lo, v3(1.0, 1.0, f64::NEG_INFINITY)).is_none()
+        );
+        // A zero-thickness box on any axis is not a volume.
+        assert!(
+            voronoi_cell(
+                v3(0.0, 0.0, 0.0),
+                &[],
+                v3(-1.0, -1.0, 0.0),
+                v3(1.0, 1.0, 0.0)
+            )
+            .is_none()
+        );
+        // Touching bounds (min == max) are rejected on every axis.
+        assert!(
+            voronoi_cell(
+                v3(0.0, 0.0, 0.0),
+                &[],
+                v3(0.0, -1.0, -1.0),
+                v3(0.0, 1.0, 1.0)
+            )
+            .is_none()
+        );
+
+        assert!(
+            voronoi_fragments_from_seeds(
+                v3(f64::INFINITY, -1.0, -1.0),
+                hi,
+                &seeds,
+                template(),
+                0.0
+            )
+            .is_none()
+        );
+        assert!(
+            voronoi_fragments_from_seeds(lo, v3(1.0, f64::NAN, 1.0), &seeds, template(), 0.0)
+                .is_none()
+        );
+        assert!(
+            voronoi_fragments_from_seeds(
+                lo,
+                hi,
+                &[v3(0.0, f64::NEG_INFINITY, 0.0)],
+                template(),
+                0.0
+            )
+            .is_none()
+        );
+        assert!(voronoi_fragments_from_seeds(lo, hi, &seeds, template(), f64::INFINITY).is_none());
+        assert!(
+            voronoi_fragments_from_seeds(lo, hi, &seeds, template(), f64::NEG_INFINITY).is_none()
+        );
+    }
+
+    #[test]
+    fn coincident_neighbor_does_not_poison_the_cell() {
+        let (lo, hi) = unit_box();
+        // A neighbor sitting on the seed has no bisector; the cell is the box.
+        let cell = voronoi_cell(v3(0.0, 0.0, 0.0), &[v3(0.0, 0.0, 0.0)], lo, hi).unwrap();
+        assert!((cell.volume - 8.0).abs() < 1.0e-8);
+        assert!(cell.vertices.iter().all(|v| v.x.is_finite()));
+    }
+
+    #[test]
+    fn seed_outside_the_box_still_yields_a_finite_cell() {
+        let (lo, hi) = unit_box();
+        let cell = voronoi_cell(v3(5.0, 0.0, 0.0), &[v3(-5.0, 0.0, 0.0)], lo, hi).unwrap();
+        assert!(cell.volume.is_finite() && cell.volume > 0.0);
+        assert!(cell.centroid.x.is_finite());
+        // The bisector is x = 0, so the outside seed owns the +x half.
+        assert!(cell.vertices.iter().all(|v| v.x >= -1.0e-8));
+    }
+
+    #[test]
+    fn many_neighbors_prune_without_panicking() {
+        let (lo, hi) = unit_box();
+        // Past EXACT_NEIGHBOR_LIMIT (48) the cell switches to a pruned plane set.
+        let neighbors: Vec<Vec3> = (0..64)
+            .map(|i| {
+                let a = (i as f64) * 0.17;
+                v3(0.2 * a.cos(), 0.2 * a.sin(), 0.05 * ((i % 5) as f64 - 2.0))
+            })
+            .collect();
+        let cell = voronoi_cell(v3(0.0, 0.0, 0.0), &neighbors, lo, hi);
+        if let Some(cell) = cell {
+            assert!(cell.volume.is_finite() && cell.volume > 0.0);
+            assert!(cell.volume < 8.0 + 1.0e-6);
+            assert!(
+                cell.vertices
+                    .iter()
+                    .all(|v| v.x.is_finite() && v.y.is_finite())
+            );
+        }
+    }
+
+    #[test]
+    fn all_duplicate_seeds_collapse_to_one_fragment() {
+        let (lo, hi) = unit_box();
+        let seeds = [v3(0.1, 0.0, 0.0); 8];
+        let frags = voronoi_fragments_from_seeds(lo, hi, &seeds, template(), 0.0).unwrap();
+        assert_eq!(frags.len(), 1);
+        assert!((frags[0].half_extents.x - 1.0).abs() < 1.0e-8);
+        assert!((frags[0].half_extents.y - 1.0).abs() < 1.0e-8);
+        assert!((frags[0].half_extents.z - 1.0).abs() < 1.0e-8);
+    }
+
+    #[test]
+    fn shrink_just_below_half_stays_positive() {
+        let (lo, hi) = unit_box();
+        let seeds = [v3(0.0, 0.0, 0.0)];
+        let frags = voronoi_fragments_from_seeds(lo, hi, &seeds, template(), 0.499).unwrap();
+        assert!(frags[0].half_extents.x > 0.0);
+        assert!(frags[0].half_extents.x < 0.01);
+        // 0.5 is the open end of the legal range.
+        assert!(voronoi_fragments_from_seeds(lo, hi, &seeds, template(), 0.5).is_none());
+    }
+
+    #[test]
+    fn huge_but_finite_box_does_not_panic() {
+        let lo = v3(-1.0e150, -1.0e150, -1.0e150);
+        let hi = v3(1.0e150, 1.0e150, 1.0e150);
+        // Volume is (2e150)^3, so the centroid weights overflow to NaN and the
+        // cell is still returned. The contract under test is "no panic", not
+        // a finite centroid — callers must not feed a domain this large.
+        let cell = voronoi_cell(v3(0.0, 0.0, 0.0), &[], lo, hi);
+        assert!(cell.is_some());
+    }
 }

@@ -3700,7 +3700,8 @@ struct AnvilKitAppHandle *anvilkit_app_create(void);
  *
  * `app` must be null or a handle returned by `anvilkit_app_create` that has
  * not been destroyed yet; ownership transfers back to Rust and the handle is
- * invalid after this call.
+ * invalid after this call. A second call on the same pointer reports
+ * `ERR_INVALID_ARGUMENT` and frees nothing.
  */
 void anvilkit_app_destroy(struct AnvilKitAppHandle *app);
 

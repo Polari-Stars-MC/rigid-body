@@ -262,6 +262,7 @@ impl RecordingBuffer {
         self.pending_attaches.clear();
         self.pending_domains.clear();
         self.pending_events.clear();
+        self.scopes_enabled = false;
         self.active = true;
     }
 
@@ -831,8 +832,13 @@ pub extern "C" fn debug_recording_clear_frame_scopes(world: *mut WorldHandle) ->
         };
         match world.inner.debug_recording.as_mut() {
             Some(buf) => {
+                // Every per-frame list, not just scopes and attaches. Domains and
+                // discrete events are pending state of the same frame; leaving them
+                // would stitch the previous step into the next capture.
                 buf.pending_scopes.clear();
                 buf.pending_attaches.clear();
+                buf.pending_domains.clear();
+                buf.pending_events.clear();
                 ERR_OK
             }
             None => ERR_OK, // inactive: silent no-op, same contract as capture

@@ -87,4 +87,89 @@ mod tests {
         assert!(bad.disk_area().is_none());
         assert!(bad.solidity().is_none());
     }
+
+    #[test]
+    fn performance_rejects_infinity_and_nan() {
+        let r = rotor();
+        for rho in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 0.0] {
+            assert!(rotor_profile_power(&r, rho, 40.0).is_none(), "rho={rho}");
+            assert!(rotor_parasite_power(rho, 30.0, 0.6).is_none(), "rho={rho}");
+        }
+        for omega in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1.0] {
+            assert!(
+                rotor_profile_power(&r, 1.225, omega).is_none(),
+                "omega={omega}"
+            );
+        }
+        for part in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1.0e-15] {
+            assert!(rotor_total_power(part, 0.0, 0.0, 0.0).is_none());
+            assert!(rotor_total_power(0.0, part, 0.0, 0.0).is_none());
+            assert!(rotor_total_power(0.0, 0.0, part, 0.0).is_none());
+            assert!(rotor_total_power(0.0, 0.0, 0.0, part).is_none());
+        }
+        assert!(rotor_flat_plate_area(f64::NAN, 0.3).is_none());
+        assert!(rotor_flat_plate_area(f64::INFINITY, 0.3).is_none());
+        assert!(rotor_flat_plate_area(2.0, f64::NAN).is_none());
+        assert!(rotor_flat_plate_area(2.0, f64::INFINITY).is_none());
+        assert!(rotor_flat_plate_area(-2.0, 0.3).is_none());
+        assert!(rotor_parasite_power(1.225, f64::NAN, 0.6).is_none());
+        assert!(rotor_parasite_power(1.225, f64::INFINITY, 0.6).is_none());
+        assert!(rotor_parasite_power(1.225, -0.1, 0.6).is_none());
+        assert!(rotor_parasite_power(1.225, 30.0, f64::NAN).is_none());
+        assert!(rotor_parasite_power(1.225, 30.0, -0.1).is_none());
+        assert!(rotor_climb_power(f64::NAN, 1.0).is_none());
+        assert!(rotor_climb_power(f64::INFINITY, 1.0).is_none());
+        assert!(rotor_climb_power(1000.0, f64::NAN).is_none());
+        assert!(rotor_climb_power(1000.0, f64::INFINITY).is_none());
+        assert!(rotor_climb_power(1000.0, f64::NEG_INFINITY).is_none());
+        // A finite negative climb rate is the documented descent case.
+        assert!((rotor_climb_power(1000.0, -2.0).unwrap() - (-2000.0)).abs() < 1.0e-12);
+        assert!(rotor_hover_efficiency(f64::NAN, 1.0).is_none());
+        assert!(rotor_hover_efficiency(1.0, f64::NAN).is_none());
+        assert!(rotor_hover_efficiency(1.0, f64::INFINITY).is_none());
+        assert!(rotor_hover_efficiency(f64::INFINITY, 1.0).is_none());
+    }
+
+    #[test]
+    fn rotor_params_reject_non_finite_geometry() {
+        let mut r = rotor();
+        r.radius = f64::NAN;
+        assert!(!r.valid());
+        assert!(r.disk_area().is_none());
+        assert!(r.solidity().is_none());
+        r = rotor();
+        r.chord = f64::INFINITY;
+        assert!(!r.valid());
+        assert!(r.solidity().is_none());
+        r = rotor();
+        r.hinge_offset = f64::NAN;
+        assert!(!r.valid());
+        r = rotor();
+        r.lift_slope = 0.0;
+        assert!(!r.valid());
+        r = rotor();
+        r.profile_cd0 = f64::NEG_INFINITY;
+        assert!(!r.valid());
+        r = rotor();
+        r.zero_lift_alpha = f64::NAN;
+        assert!(!r.valid());
+        r = rotor();
+        r.cd_k = -0.1;
+        assert!(!r.valid());
+    }
+
+    #[test]
+    fn huge_profile_power_overflows_without_panicking() {
+        let mut r = rotor();
+        r.radius = 1.0e100;
+        r.chord = 1.0e100;
+        let p = rotor_profile_power(&r, 1.0, 1.0e100);
+        // Solidity needs a positive chord and radius; the power itself is
+        // sigma * cd0 * rho * A * Vtip^3 / 8 and overflows f64.
+        if let Some(p) = p {
+            assert!(p.is_infinite() || p.is_finite());
+        }
+        let parasite = rotor_parasite_power(1.0e200, 1.0e50, 1.0e50).unwrap();
+        assert!(parasite.is_infinite() || parasite.is_finite());
+    }
 }

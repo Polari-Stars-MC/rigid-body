@@ -529,6 +529,108 @@ mod tests {
         world_destroy(world);
     }
 
+    /// A host that forgets `clear` must not have the previous step's scopes
+    /// stitched into the next capture. `capture` consumes the pending lists, and
+    /// `clear` drops every per-frame list, including domains and discrete events.
+    #[test]
+    fn recording_frame_scope_does_not_accumulate_across_captures() {
+        use mps_core::rapier::debug_recording::{
+            debug_recording_clear_frame_scopes, debug_recording_enable_events,
+            debug_recording_frame_scope_count, debug_recording_push_frame_change,
+            debug_recording_push_frame_domain, debug_recording_push_frame_scope,
+        };
+
+        let (world, _final) = falling_world(0);
+        assert_eq!(debug_recording_start(world, 4), ERR_OK);
+        assert_eq!(
+            debug_recording_enable_events(world, mps_core::rapier::ffi::Bool::TRUE),
+            ERR_OK
+        );
+
+        debug_recording_clear_frame_scopes(world);
+        assert_eq!(
+            debug_recording_push_frame_scope(
+                world, 1, 0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0
+            ),
+            ERR_OK
+        );
+        let index = [0u8; 96];
+        assert_eq!(
+            debug_recording_push_frame_domain(world, 1, 80, index.as_ptr()),
+            ERR_OK
+        );
+        assert_eq!(debug_recording_push_frame_change(world, 0x11, 1), ERR_OK);
+        assert_eq!(debug_recording_frame_scope_count(world), 1);
+        world_step(world, 1.0 / 60.0);
+        debug_recording_capture(world);
+        assert_eq!(
+            debug_recording_frame_scope_count(world),
+            0,
+            "capture consumes the pending scopes"
+        );
+
+        // No clear, and nothing new pushed: the next frame must stay v1.
+        world_step(world, 1.0 / 60.0);
+        debug_recording_capture(world);
+
+        // A clear after a push drops the scope, the domain and the event.
+        debug_recording_clear_frame_scopes(world);
+        assert_eq!(
+            debug_recording_push_frame_scope(
+                world, 7, 0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0
+            ),
+            ERR_OK
+        );
+        assert_eq!(
+            debug_recording_push_frame_domain(world, 7, 80, index.as_ptr()),
+            ERR_OK
+        );
+        assert_eq!(debug_recording_push_frame_change(world, 0x22, 7), ERR_OK);
+        assert_eq!(debug_recording_clear_frame_scopes(world), ERR_OK);
+        assert_eq!(debug_recording_frame_scope_count(world), 0);
+        world_step(world, 1.0 / 60.0);
+        debug_recording_capture(world);
+
+        assert_eq!(debug_recording_stop(world), 3);
+        let needed = debug_recording_export(world, std::ptr::null_mut(), 0);
+        let mut blob = vec![0f64; needed as usize];
+        assert_eq!(
+            debug_recording_export(world, blob.as_mut_ptr(), blob.len() as u32),
+            needed
+        );
+
+        let mut i = 2usize;
+        let mut magics = Vec::new();
+        while i < needed as usize {
+            let magic = blob[i].to_bits();
+            let body_count = blob[i + 1] as usize;
+            i += 3 + body_count * 14;
+            magics.push(magic);
+            if magic == 0x4d50_5344_5230_3531 {
+                let event_count = blob[i] as usize;
+                assert_eq!(event_count, 1, "the first frame keeps its one event");
+                i += 1 + event_count * 5;
+                let scope_count = blob[i] as usize;
+                assert_eq!(scope_count, 1);
+                i += 1 + scope_count * 16;
+                let domain_count = blob[i] as usize;
+                assert_eq!(domain_count, 1);
+                i += 1 + domain_count * 27;
+            }
+        }
+        assert_eq!(
+            magics,
+            vec![
+                0x4d50_5344_5230_3531, // v5: the frame that was actually pushed
+                0x4d50_5344_5230_3131, // v1: nothing carried over
+                0x4d50_5344_5230_3131, // v1: clear dropped the second push
+            ]
+        );
+
+        assert_eq!(debug_recording_drop(world), ERR_OK);
+        world_destroy(world);
+    }
+
     /// Non-finite values in the scope section are rejected outright (a NaN frame origin would poison the whole replay chain).
     #[test]
     fn recording_frame_scope_rejects_non_finite() {

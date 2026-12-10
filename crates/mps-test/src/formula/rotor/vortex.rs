@@ -123,4 +123,89 @@ mod tests {
             "expected zero induced velocity, got {empty:?}"
         );
     }
+
+    #[test]
+    fn vortex_rejects_infinity_and_wake_skips_bad_segments() {
+        let a = Vec3 {
+            x: -1.0,
+            y: 0.0,
+            z: 0.0,
+        };
+        let b = Vec3 {
+            x: 1.0,
+            y: 0.0,
+            z: 0.0,
+        };
+        let p = Vec3 {
+            x: 0.0,
+            y: 1.0,
+            z: 0.0,
+        };
+        let inf = Vec3 {
+            x: f64::INFINITY,
+            y: 0.0,
+            z: 0.0,
+        };
+        let neg = Vec3 {
+            x: 0.0,
+            y: f64::NEG_INFINITY,
+            z: 0.0,
+        };
+        assert!(rotor_vortex_segment_induced_velocity(f64::INFINITY, a, b, p).is_none());
+        assert!(rotor_vortex_segment_induced_velocity(f64::NEG_INFINITY, a, b, p).is_none());
+        assert!(rotor_vortex_segment_induced_velocity(1.0, inf, b, p).is_none());
+        assert!(rotor_vortex_segment_induced_velocity(1.0, a, neg, p).is_none());
+        assert!(rotor_vortex_segment_induced_velocity(1.0, a, b, inf).is_none());
+
+        for (t, rho, radius, tip) in [
+            (f64::NAN, 1.225, 5.0, 200.0),
+            (f64::INFINITY, 1.225, 5.0, 200.0),
+            (5000.0, f64::NAN, 5.0, 200.0),
+            (5000.0, f64::INFINITY, 5.0, 200.0),
+            (5000.0, 1.225, f64::NEG_INFINITY, 200.0),
+            (5000.0, 1.225, 5.0, f64::NAN),
+            (5000.0, 1.225, 5.0, f64::INFINITY),
+            (f64::NEG_INFINITY, 1.225, 5.0, 200.0),
+        ] {
+            assert!(
+                rotor_tip_circulation(t, rho, radius, tip).is_none(),
+                "T={t} rho={rho} R={radius} V={tip}"
+            );
+        }
+
+        // A non-finite circulation or field point zeroes the whole wake.
+        let segments = [(a, b)];
+        let dead = rotor_wake_induced_velocity(f64::NAN, &segments, p);
+        assert!(dead.x == 0.0 && dead.y == 0.0 && dead.z == 0.0);
+        let dead = rotor_wake_induced_velocity(1.0, &segments, inf);
+        assert!(dead.x == 0.0 && dead.y == 0.0 && dead.z == 0.0);
+        // A degenerate segment is skipped; a healthy neighbour still contributes.
+        let mixed = [(a, a), (a, b)];
+        let mixed_v = rotor_wake_induced_velocity(1.0, &mixed, p);
+        let one = rotor_vortex_segment_induced_velocity(1.0, a, b, p).unwrap();
+        assert!((mixed_v.z - one.z).abs() < 1.0e-9);
+    }
+
+    #[test]
+    fn huge_filament_does_not_panic() {
+        let a = Vec3 {
+            x: -1.0e200,
+            y: 0.0,
+            z: 0.0,
+        };
+        let b = Vec3 {
+            x: 1.0e200,
+            y: 0.0,
+            z: 0.0,
+        };
+        let p = Vec3 {
+            x: 0.0,
+            y: 1.0e200,
+            z: 0.0,
+        };
+        let v = rotor_vortex_segment_induced_velocity(1.0e200, a, b, p);
+        if let Some(v) = v {
+            let _ = (v.x.is_finite(), v.y.is_finite(), v.z.is_finite());
+        }
+    }
 }

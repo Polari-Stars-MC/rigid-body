@@ -100,10 +100,11 @@ mod tests {
             "bounding-box tetra soft body (6 tetrahedra)"
         );
 
-        // A bogus entity yields no soft body.
+        // A bogus entity yields the dense-id failure sentinel, not 0: the first
+        // soft body of a world is id 0.
         assert_eq!(
             anvilkit_app_entity_to_soft_body(app, 0xFFFF_FFFF_FFFF_FFFF),
-            0
+            u32::MAX
         );
 
         anvilkit_app_destroy(app);
@@ -196,5 +197,18 @@ mod tests {
 
         anvilkit_app_destroy(app);
         world_destroy(world);
+    }
+
+    /// A second destroy of the same app used to free the allocation twice.
+    #[test]
+    fn anvilkit_app_destroy_rejects_a_second_call() {
+        use mps_core::rapier::error::{ERR_INVALID_ARGUMENT, last_error_clear, last_error_code};
+
+        let app = anvilkit_app_create();
+        assert!(!app.is_null());
+        anvilkit_app_destroy(app);
+        last_error_clear();
+        anvilkit_app_destroy(app);
+        assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
     }
 }

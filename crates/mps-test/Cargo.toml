@@ -94,7 +94,7 @@ core = ["arena", "dep:mps-core", "dep:rapier3d"]
 # `src/rapier/` in: that folder is gated separately in `lib.rs`.
 cosmos = ["arena", "dep:mps-cosmos", "dep:rapier3d", "dep:mps-core"]
 ffm = ["core", "dep:mps-ffm"]
-jni = ["core", "cosmos", "ffm", "mode_abi", "dep:mps-jni", "dep:ljni"]
+jni = ["core", "cosmos", "ffm", "mode_abi", "anvilkit-bridge", "dep:mps-jni", "dep:ljni", "mps-jni/anvilkit-bridge"]
 web = []
 guards = []
 anvilkit-bridge = ["core", "mps-core/anvilkit-bridge"]

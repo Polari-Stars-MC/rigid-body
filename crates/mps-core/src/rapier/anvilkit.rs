@@ -9,7 +9,7 @@ use rapier3d::math::Vector;
 use rapier3d::prelude::{ColliderBuilder, RigidBodyBuilder, RigidBodyType};
 
 use crate::rapier::aerodynamics;
-use crate::rapier::error::ffi_guard;
+use crate::rapier::error::{ERR_INVALID_ARGUMENT, ffi_guard, set_error};
 use crate::rapier::ffi::{
     AeroForceReport, AeroSurface, Bool, ColliderHandleRaw, FluidForceReport, FluidVolume,
     HertzContactReport, ImpulseJointHandleRaw, MaterialProperties, Quat, RigidBodyHandleRaw,
@@ -163,7 +163,7 @@ impl AnvilKitAppState {
     /// solver (via [`soft_body_build_tetra_mesh`]), the box behaves like a
     /// compressible "blob" creature — reuse of the Phase 3 volume constraint.
     ///
-    /// Returns the `SoftBodyId` (as `u32`) on success, or `0` on error.
+    /// Returns the `SoftBodyId` (as `u32`) on success, or `u32::MAX` on error.
     fn spawn_soft_body(
         &mut self,
         world: &mut WorldHandle,
@@ -173,11 +173,13 @@ impl AnvilKitAppState {
         damping: f64,
         pin: bool,
     ) -> u32 {
+        // `u32::MAX` is the failure sentinel of the dense-id family. Returning 0
+        // here collided with the first soft body a world can hold.
         let Some(entity) = self.entity_from_bits(entity_bits) else {
-            return 0;
+            return u32::MAX;
         };
         let Some(transform) = self.app.world.get::<Transform>(entity) else {
-            return 0;
+            return u32::MAX;
         };
         let pos = transform.translation;
         // Entity center in our f64 world units (anvilkit uses f32 translations).
@@ -247,7 +249,7 @@ impl AnvilKitAppState {
             iterations,
         );
         if id == u32::MAX {
-            return 0;
+            return u32::MAX;
         }
         let sid = SoftBodyId(id);
         // If the entity should be pinned, pin the center-most corner (corner 0).
@@ -266,12 +268,12 @@ impl AnvilKitAppState {
 
     fn entity_to_soft_body_id(&self, entity_bits: u64) -> u32 {
         let Some(entity) = self.entity_from_bits(entity_bits) else {
-            return 0;
+            return u32::MAX;
         };
         self.entity_to_soft_body
             .get(&entity)
             .map(|v| v.0)
-            .unwrap_or(0)
+            .unwrap_or(u32::MAX)
     }
 
     fn spawn_body(&mut self, translation: Vec3, rotation: Quat, status: u32) -> u64 {
@@ -449,6 +451,7 @@ impl AnvilKitAppState {
 pub extern "C" fn anvilkit_app_create() -> *mut crate::rapier::ffi::AnvilKitAppHandle {
     ffi_guard(std::ptr::null_mut(), || {
         Box::into_raw(Box::new(crate::rapier::ffi::AnvilKitAppHandle {
+            gate: crate::rapier::ffi::AnvilKitAppGate::new(),
             inner: AnvilKitAppState::new(),
         }))
     })
@@ -458,11 +461,30 @@ pub extern "C" fn anvilkit_app_create() -> *mut crate::rapier::ffi::AnvilKitAppH
 ///
 /// `app` must be null or a handle returned by `anvilkit_app_create` that has
 /// not been destroyed yet; ownership transfers back to Rust and the handle is
-/// invalid after this call.
+/// invalid after this call. A second call on the same pointer reports
+/// `ERR_INVALID_ARGUMENT` and frees nothing.
 #[unsafe(no_mangle)]
 pub extern "C" fn anvilkit_app_destroy(app: *mut crate::rapier::ffi::AnvilKitAppHandle) {
     ffi_guard((), || {
         if app.is_null() {
+            return;
+        }
+        // The liveness bit is cleared under the gate lock before the box is
+        // dropped, so two destroys cannot both pass the check and free the
+        // allocation. The lock serialises destroy against itself only: the
+        // other entries do not take it and do not read the bit, so a call
+        // that races a destroy can still touch the freed state.
+        let alive = {
+            let app = unsafe { &*app };
+            let _gate = app.gate.lock.lock();
+            let was_alive = app.gate.alive.swap(false, std::sync::atomic::Ordering::AcqRel);
+            was_alive
+        };
+        if !alive {
+            set_error(
+                ERR_INVALID_ARGUMENT,
+                "anvilkit_app_destroy: handle already destroyed",
+            );
             return;
         }
         unsafe {
@@ -637,12 +659,15 @@ pub extern "C" fn anvilkit_app_spawn_soft_body(
     damping: f64,
     pin: Bool,
 ) -> u32 {
-    ffi_guard(0, || {
+    // The panic fallback has to be the same sentinel as a rejected input.
+    // `0` is a legal id for the first soft body a world holds, so a panic
+    // reported as `0` would look like a successful spawn to the JNI mapping.
+    ffi_guard(u32::MAX, || {
         let Some(app) = (unsafe { app.as_mut() }) else {
-            return 0;
+            return u32::MAX;
         };
         let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
-            return 0;
+            return u32::MAX;
         };
         let pin = pin == Bool::TRUE;
         app.inner
@@ -658,9 +683,11 @@ pub extern "C" fn anvilkit_app_entity_to_soft_body(
     app: *const crate::rapier::ffi::AnvilKitAppHandle,
     entity_bits: u64,
 ) -> u32 {
-    ffi_guard(0, || {
+    // Same sentinel as `anvilkit_app_spawn_soft_body`: a panic must not come
+    // back as `0`, which is a legal soft-body id.
+    ffi_guard(u32::MAX, || {
         let Some(app) = (unsafe { app.as_ref() }) else {
-            return 0;
+            return u32::MAX;
         };
         app.inner.entity_to_soft_body_id(entity_bits)
     })

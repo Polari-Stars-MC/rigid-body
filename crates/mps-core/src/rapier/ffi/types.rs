@@ -484,7 +484,30 @@ pub struct ForceAtPointRequest {
 
 #[cfg(feature = "anvilkit-bridge")]
 pub struct AnvilKitAppHandle {
+    /// Cleared by `anvilkit_app_destroy` before the box is freed, so a second
+    /// destroy of the same pointer is a reported error instead of a double free.
+    /// The shell is still freed (unlike a world handle): the lock only orders
+    /// the check against a concurrent entry.
+    pub(crate) gate: AnvilKitAppGate,
     pub(crate) inner: crate::rapier::anvilkit::AnvilKitAppState,
+}
+
+/// Liveness of one anvilkit app. `alive` is swapped to `false` exactly once,
+/// under `lock`, by `anvilkit_app_destroy`.
+#[cfg(feature = "anvilkit-bridge")]
+pub struct AnvilKitAppGate {
+    pub(crate) lock: parking_lot::Mutex<()>,
+    pub(crate) alive: std::sync::atomic::AtomicBool,
+}
+
+#[cfg(feature = "anvilkit-bridge")]
+impl AnvilKitAppGate {
+    pub(crate) fn new() -> Self {
+        Self {
+            lock: parking_lot::Mutex::new(()),
+            alive: std::sync::atomic::AtomicBool::new(true),
+        }
+    }
 }
 
 pub struct RigidBodyBuilderHandle {
@@ -502,7 +525,10 @@ pub struct RigidBodyBuilderHandle {
 /// struct has the same size/alignment as the wrapped collider, so boxing this
 /// is layout-equivalent to boxing the `rapier3d::prelude::Collider` directly.
 pub struct ColliderMemHandle {
-    pub(crate) inner: rapier3d::prelude::Collider,
+    /// Visible to the test mirror. The wrapper stays out of the C header
+    /// (cbindgen emits an opaque typedef), so this visibility does not change
+    /// the published ABI or the layout.
+    pub inner: rapier3d::prelude::Collider,
     /// Retained voxel source grid, handed over to the world by
     /// `world_insert_collider*`. It travels with the handle instead of a
     /// thread-local slot so building on one thread and inserting on another

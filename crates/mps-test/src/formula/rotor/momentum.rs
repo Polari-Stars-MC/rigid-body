@@ -117,4 +117,62 @@ mod tests {
         assert!(rotor_advance_ratio(15.0, 0.0, R).is_none());
         assert!(rotor_advance_ratio(15.0, omega, 0.0).is_none());
     }
+
+    #[test]
+    fn momentum_rejects_infinity_on_every_scalar() {
+        for thrust in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
+            assert!(rotor_hover_induced_velocity(thrust, RHO, R).is_none());
+            assert!(rotor_hover_power(thrust, 1.0).is_none());
+            assert!(rotor_climb_induced_velocity(thrust, RHO, R, 1.0).is_none());
+            assert!(rotor_forward_induced_velocity(thrust, RHO, R, 1.0).is_none());
+        }
+        for rho in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN, 0.0] {
+            assert!(rotor_hover_induced_velocity(T, rho, R).is_none());
+            assert!(rotor_forward_induced_velocity(T, rho, R, 10.0).is_none());
+        }
+        for radius in [f64::INFINITY, 0.0, f64::NAN] {
+            assert!(rotor_hover_induced_velocity(T, RHO, radius).is_none());
+            assert!(rotor_tip_speed(40.0, radius).is_none());
+        }
+        assert!(rotor_hover_power(T, f64::INFINITY).is_none());
+        assert!(rotor_hover_power(T, f64::NAN).is_none());
+        assert!(rotor_hover_power(-0.0, 1.0).unwrap().abs() < 1.0e-15);
+        assert!(rotor_climb_induced_velocity(T, RHO, R, f64::NAN).is_none());
+        assert!(rotor_climb_induced_velocity(T, RHO, R, f64::INFINITY).is_none());
+        assert!(rotor_climb_induced_velocity(T, RHO, R, f64::NEG_INFINITY).is_none());
+        assert!(rotor_forward_induced_velocity(T, RHO, R, f64::NAN).is_none());
+        assert!(rotor_forward_induced_velocity(T, RHO, R, f64::INFINITY).is_none());
+        assert!(rotor_figure_of_merit(f64::NAN, 1.0).is_none());
+        assert!(rotor_figure_of_merit(1.0, f64::INFINITY).is_none());
+        assert!(rotor_figure_of_merit(1.0, f64::NAN).is_none());
+        assert!(rotor_figure_of_merit(f64::INFINITY, 1.0).is_none());
+        assert!(rotor_tip_speed(f64::NAN, R).is_none());
+        assert!(rotor_tip_speed(f64::INFINITY, R).is_none());
+        assert!(rotor_advance_ratio(f64::NAN, 40.0, R).is_none());
+        assert!(rotor_advance_ratio(15.0, f64::INFINITY, R).is_none());
+        assert!(rotor_advance_ratio(15.0, 40.0, f64::NAN).is_none());
+        assert!(rotor_advance_ratio(f64::NEG_INFINITY, 40.0, R).is_none());
+        assert!(rotor_advance_ratio(-1.0e-12, 40.0, R).is_none());
+    }
+
+    #[test]
+    fn huge_thrust_stays_finite_or_returns() {
+        // 1e300 N on a 1 m disk overflows the square root to +inf. The
+        // function must return that value rather than panic.
+        let v = rotor_hover_induced_velocity(1.0e300, 1.0, 1.0).unwrap();
+        assert!(v.is_infinite() || v.is_finite());
+        let p = rotor_hover_power(1.0e200, 1.0e200).unwrap();
+        assert!(p.is_infinite() || p.is_finite());
+        let mu = rotor_advance_ratio(1.0e300, 1.0e-300, 1.0).unwrap();
+        assert!(mu.is_infinite() || mu.is_finite());
+    }
+
+    #[test]
+    fn steep_descent_still_returns_the_real_root() {
+        let v_h = rotor_hover_induced_velocity(T, RHO, R).unwrap();
+        // Vortex-ring descent: momentum theory is unphysical, but the
+        // quadratic still has one positive real root and must not return None.
+        let v_i = rotor_climb_induced_velocity(T, RHO, R, -2.0 * v_h).unwrap();
+        assert!(v_i.is_finite() && v_i > 0.0);
+    }
 }

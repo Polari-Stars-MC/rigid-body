@@ -45,6 +45,8 @@ pub use self::abi::state::*;
 #[cfg(feature = "anvilkit-bridge")]
 pub use self::anvilkit::lifecycle::*;
 #[cfg(feature = "anvilkit-bridge")]
+pub use self::anvilkit::query::*;
+#[cfg(feature = "anvilkit-bridge")]
 pub use self::anvilkit::simulate::*;
 #[cfg(feature = "anvilkit-bridge")]
 pub use self::anvilkit::state::*;

@@ -305,6 +305,7 @@ pub mod jni {
     pub mod abi_symbols;
     // Element counts on the JNI / C ABI boundary: an inconsistent pointer/count pair must
     // be rejected by an explicit upper bound before the first read.
+    pub mod jni_anvilkit_bridge;
     pub mod jni_arg_bounds;
     // JNI null-argument guards: the entries that read a `T` by value out of a caller
     // `long` buffer must report ERR_NULL_POINTER instead of faulting the JVM, and the

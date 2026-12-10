@@ -268,14 +268,19 @@ pub(crate) struct FrameWorkBuffers {
     pub(crate) scratch_body_data:
         smallvec::SmallVec<[(rapier3d::prelude::RigidBodyHandle, f64, Vector); 64]>,
     /// P1.8: Coulomb-hook sync tracking. When `true`, `world_step` walks every
-    /// collider once at the end and sets the `MODIFY_SOLVER_CONTACTS` bit; the pass is then
-    /// cleared and the collider count recorded, so the next pass only runs when that count changes (collider added/removed) or the Coulomb law is switched.
+    /// collider once: it sets the `MODIFY_SOLVER_CONTACTS` bit while the law is
+    /// enabled and clears that bit while the law is disabled. The pass is then
+    /// cleared and the collider count recorded, so the next pass only runs when
+    /// that count changes (collider added/removed) or the Coulomb law is switched.
     pub(crate) coulomb_hook_dirty: bool,
     /// P1.8: `colliders.len()` as of the last completed Coulomb-hook sync, used at the
     /// step entry point to cheaply decide whether an insert/remove invalidated the hook state.
     pub(crate) coulomb_hook_last_collider_count: usize,
-    /// P1.9: "current body count" of the arena-handle map: `bodies.len()` at the last
-    /// `arena_idx_map` rebuild. The step entry point compares `bodies.len()` against it and skips the clear+rebuild when equal.
+    /// `bodies.len()` recorded at the last `arena_idx_map` rebuild. The map itself
+    /// is rebuilt from `bodies.iter()` whenever the command ring is non-empty
+    /// (`world_step`); this count is a diagnostic of that rebuild, not a skip key.
+    /// A same-length remove-then-insert reuses Rapier slots, so equality of the
+    /// count is not proof the handles are still valid.
     #[cfg(feature = "arena")]
     pub(crate) arena_idx_map_body_count: usize,
 }
@@ -810,17 +815,31 @@ pub extern "C" fn world_step(world: *mut WorldHandle, delta_seconds: f64) {
         // In steady state this collapses to O(1) (skipped while `coulomb_hook_dirty=false`
         // and the collider count is unchanged). A rescan is triggered only by the first
         // frame, a Coulomb-law switch (the setter sets dirty) or a collider count change
-        // (insert/remove). Afterwards dirty is cleared and the count recorded, so the next pass only runs on a structural change.
+        // (insert/remove). Afterwards dirty is cleared and the count recorded, so the next
+        // pass only runs on a structural change.
+        //
+        // Disable must clear the bit the enable pass set. Leaving
+        // `MODIFY_SOLVER_CONTACTS` on after the law is gone keeps the solver-contact
+        // callback live for every collider, and a later user hook that shares the
+        // same bit cannot tell the Coulomb law apart from its own request.
         let custom = world.inner.events.custom_physics();
         let coulomb_active = custom
             .coulomb_friction
             .is_some_and(|law| law.enabled.0 != 0);
 
         if !coulomb_active {
-            // Coulomb is not enabled: force one pass when it becomes enabled (dirty is
-            // already false here, so it is not set back). last_collider_count is cleared
-            // too, so re-enabling still scans even when the count happens to match the recorded one.
-            world.inner.buffers.coulomb_hook_dirty = true;
+            if world.inner.buffers.coulomb_hook_dirty {
+                let hook_bit = ActiveHooks::MODIFY_SOLVER_CONTACTS;
+                for (_, collider) in world.inner.colliders.iter_mut() {
+                    let current = collider.active_hooks();
+                    if current.contains(hook_bit) {
+                        collider.set_active_hooks(current.difference(hook_bit));
+                    }
+                }
+                world.inner.buffers.coulomb_hook_dirty = false;
+            }
+            // last_collider_count is cleared so re-enabling still scans even when
+            // the count happens to match the recorded one.
             world.inner.buffers.coulomb_hook_last_collider_count = 0;
         } else if world.inner.buffers.coulomb_hook_dirty
             || world.inner.colliders.len() != world.inner.buffers.coulomb_hook_last_collider_count

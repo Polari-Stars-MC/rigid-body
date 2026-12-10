@@ -281,6 +281,18 @@ mod tests {
             sensor_zone_contact_count(world, zone) >= 1,
             "zone should detect the ball after growing"
         );
+        // The overlap set was cleared with the shape, so the first poll of the
+        // new volume is a rising edge, and it must be consumable exactly once.
+        assert_eq!(
+            sensor_zone_consume(world, zone),
+            Bool::TRUE,
+            "growing into an overlap is a fresh edge"
+        );
+        assert_eq!(
+            sensor_zone_consume(world, zone),
+            Bool::FALSE,
+            "the fresh edge is consumed once"
+        );
         // Unknown id returns FALSE without panicking.
         assert_eq!(sensor_zone_set_shape(world, zone + 999, big), Bool::FALSE);
         world_destroy(world);

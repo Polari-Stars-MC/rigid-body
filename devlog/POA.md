@@ -1747,3 +1747,31 @@ are behind paywalls or PDFs: the HASI entry profile lives in Fulchignoni et al. 
 GRC/engineering Jupiter profiles in technical reports. Extracting either needs PDF text extraction
 (a NTRS document id first, then `pypdf`), which is a separate round with a specific document chosen
 by a human. Until then `tail: &[]` stays and the Titan >200 km warning stays.
+
+# Arena index map (2026-12-09)
+
+- [x] a001 mps-core `world_step` rebuilds `arena_idx_map` from `bodies.iter()` only when
+      `shared_arena` is present and `pending_command_count() != 0`. A same-length
+      remove-then-insert must not reuse a map keyed off `bodies.len()`.
+- [x] a002 `FrameWorkBuffers::arena_idx_map_body_count` is the body count recorded at that
+      rebuild, not a skip key. The field comment that still said the step skips the
+      rebuild when the count is unchanged was corrected.
+
+# Force-queue integration coverage (2026-12-10)
+
+The consumer (`rigid_body_consume_force_queue`) is already wrapped in `ffi_guard`.
+The mirror only proved header/tail/bitmap bookkeeping. These tests close the
+Java-side contract without touching the published C ABI:
+
+- [x] f001 Java-side replay: one recorded producer log (enqueue, O(1) cancel,
+      paused skip, then drain) applied twice must leave the same user force.
+- [x] f002 multi-threaded producer/consumer: one producer thread publishes slots,
+      one consumer thread drains them, over several capacity wraps.
+- [x] f003 generation counter wrap: the producer counter passes `u64::MAX` and
+      the second cycle still applies a finite force (ABA token, not a cursor).
+- [x] f004 torque-only (stride 7, zero force) versus force-only (stride 6):
+      user force and, after one step, angular velocity separate the two.
+- [x] f005 proptest-style replay: a deterministic xorshift stream of stride,
+      cancel and pause choices replays to the same user force twice.
+- [x] f006 ffi_guard: a panicking consumer body returns `ERR_INTERNAL` and
+      writes the thread-local "internal panic" slot.

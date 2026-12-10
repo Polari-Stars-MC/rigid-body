@@ -132,9 +132,16 @@ pub extern "C" fn sensor_zone_set_shape(
                 return Bool::FALSE;
             }
         }
-        // Reset overlap bookkeeping; the next poll recomputes it.
+        // Reset overlap bookkeeping; the next poll recomputes it. The overlap set
+        // is what the rising-edge test compares against, so leaving it stale would
+        // report a fresh edge for a body that was already inside the old shape.
+        // The one-shot latch is cleared too: a shape change is a new volume, and an
+        // edge that belonged to the old one is no longer meaningful. Leaving it set
+        // makes the next poll look like a fresh entry even though the body never left.
         zone.current.clear();
         zone.ever_triggered = false;
+        zone.edge_triggered = false;
+        zone.triggered_latch = false;
         clear_error();
         Bool::TRUE
     })

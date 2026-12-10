@@ -260,4 +260,93 @@ mod tests {
         let parts = decompose(&p, &t, &DecomposeOptions::default()).unwrap();
         assert!(!parts.is_empty());
     }
+
+    #[test]
+    fn rejects_infinity_and_illegal_tolerances() {
+        let (p, mut t) = box_mesh([0.0; 3], [1.0; 3]);
+        let opts = DecomposeOptions::default();
+        let mut inf_p = p.clone();
+        inf_p[1][2] = f64::INFINITY;
+        assert!(decompose(&inf_p, &t, &opts).is_none());
+        inf_p[1][2] = f64::NEG_INFINITY;
+        assert!(decompose(&inf_p, &t, &opts).is_none());
+
+        for (min_extent, tolerance) in [
+            (f64::NAN, 1.0e-4),
+            (f64::INFINITY, 1.0e-4),
+            (-1.0e-9, 1.0e-4),
+            (1.0e-3, f64::NAN),
+            (1.0e-3, f64::NEG_INFINITY),
+            (1.0e-3, -1.0e-12),
+        ] {
+            let bad = DecomposeOptions {
+                min_extent,
+                convexity_tolerance: tolerance,
+                ..DecomposeOptions::default()
+            };
+            assert!(
+                decompose(&p, &t, &bad).is_none(),
+                "min_extent={min_extent} tol={tolerance}"
+            );
+        }
+        // A repeated third index is degenerate even when the first two differ.
+        t[0] = Triangle { a: 0, b: 1, c: 1 };
+        assert!(decompose(&p, &t, &opts).is_none());
+    }
+
+    #[test]
+    fn single_triangle_is_emitted_without_looping() {
+        let p = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+        let t = vec![Triangle { a: 0, b: 1, c: 2 }];
+        let parts = decompose(&p, &t, &DecomposeOptions::default()).unwrap();
+        assert_eq!(parts.len(), 1);
+        assert_eq!(parts[0].triangle_count, 1);
+        // Three points have no enclosed volume.
+        assert!(mesh_volume(&parts[0].points, &parts[0].triangles).is_none());
+        assert!(total_volume(&parts).is_none());
+    }
+
+    #[test]
+    fn mesh_volume_rejects_bad_indices_and_open_sets() {
+        let (p, t) = box_mesh([0.0; 3], [1.0, 2.0, 3.0]);
+        let v = mesh_volume(&p, &t).unwrap();
+        assert!((v - 6.0).abs() < 1.0e-9);
+        assert!(mesh_volume(&p[..3], &t).is_none());
+        assert!(mesh_volume(&p, &[]).is_none());
+        let dangling = vec![Triangle { a: 0, b: 1, c: 99 }];
+        assert!(mesh_volume(&p, &dangling).is_none());
+        // A non-finite coordinate makes the summed volume non-finite.
+        let mut nan_p = p.clone();
+        nan_p[0][0] = f64::NAN;
+        assert!(mesh_volume(&nan_p, &t).is_none());
+        let mut inf_p = p.clone();
+        inf_p[2][1] = f64::INFINITY;
+        assert!(mesh_volume(&inf_p, &t).is_none());
+    }
+
+    #[test]
+    fn total_volume_is_none_for_an_empty_part_list_measure() {
+        assert_eq!(convex_part_fraction(&[]), 0.0);
+        // A part with too few points and no triangles cannot be measured.
+        let parts = vec![ConvexPart {
+            points: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]],
+            triangles: Vec::new(),
+            triangle_count: 0,
+            depth: 0,
+        }];
+        assert!(total_volume(&parts).is_none());
+        assert_eq!(convex_part_fraction(&parts), 0.0);
+    }
+
+    #[test]
+    fn huge_coordinates_do_not_panic() {
+        let (p, t) = box_mesh([0.0; 3], [1.0e200, 1.0e200, 1.0e200]);
+        let parts = decompose(&p, &t, &DecomposeOptions::default());
+        // The box is convex, so it is emitted as one part even when the
+        // volume overflows to infinity. The call itself must return.
+        if let Some(parts) = parts {
+            assert_eq!(parts.len(), 1);
+            let _ = total_volume(&parts);
+        }
+    }
 }
