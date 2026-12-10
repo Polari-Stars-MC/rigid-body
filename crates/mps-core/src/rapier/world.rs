@@ -2975,8 +2975,27 @@ fn cmd_bool(value: bool) -> Bool {
     if value { Bool::TRUE } else { Bool::FALSE }
 }
 
+/// Resolve a wait-out slot reference written by Java for a same-batch add.
+#[inline]
+unsafe fn out_slot_handle(write_out: *mut u8, slot: u32) -> u64 {
+    if write_out.is_null() || slot as usize >= COMMAND_CAPACITY {
+        return 0;
+    }
+    unsafe {
+        write_out
+            .add(slot as usize * COMMAND_WRITE_OUT_SLOT_BYTES)
+            .cast::<u64>()
+            .read_unaligned()
+    }
+}
+
 /// Apply one serial command slot. `payload` points at slot + 4 (60 bytes).
-unsafe fn apply_command(world: *mut WorldHandle, kind: u32, payload: *const u8) -> u64 {
+unsafe fn apply_command(
+    world: *mut WorldHandle,
+    kind: u32,
+    payload: *const u8,
+    write_out: *mut u8,
+) -> u64 {
     // Structural adds return the packed handle of the new object in the
     // write-out region; Java reads it after `world_read_commands`.
     match kind {
@@ -2990,12 +3009,32 @@ unsafe fn apply_command(world: *mut WorldHandle, kind: u32, payload: *const u8) 
         },
         CMD_WORLD_ADD_COLLIDER_WITH_PARENT => unsafe {
             let ptr = cmd_u64(payload, 0) as *mut ColliderMemHandle;
-            let parent = cmd_u64(payload, 8);
+            let flags = cmd_u32(payload, 20);
+            let parent = if flags & 1 != 0 {
+                out_slot_handle(write_out, cmd_u32(payload, 16))
+            } else {
+                cmd_u64(payload, 8)
+            };
+            if parent == 0 {
+                return 0;
+            }
             return crate::rapier::collider::world_insert_collider_with_parent(world, ptr, parent);
         },
         CMD_WORLD_ADD_IMPULSE_JOINT => unsafe {
-            let body1 = cmd_u64(payload, 8);
-            let body2 = cmd_u64(payload, 16);
+            let flags = cmd_u32(payload, 40);
+            let body1 = if flags & 1 != 0 {
+                out_slot_handle(write_out, cmd_u32(payload, 32))
+            } else {
+                cmd_u64(payload, 8)
+            };
+            let body2 = if flags & 2 != 0 {
+                out_slot_handle(write_out, cmd_u32(payload, 36))
+            } else {
+                cmd_u64(payload, 16)
+            };
+            if body1 == 0 || body2 == 0 {
+                return 0;
+            }
             let ptr = cmd_u64(payload, 24) as *mut JointBuilderHandle;
             return crate::rapier::joints::world_insert_impulse_joint(
                 world,
@@ -3006,8 +3045,20 @@ unsafe fn apply_command(world: *mut WorldHandle, kind: u32, payload: *const u8) 
             );
         },
         CMD_WORLD_ADD_MULTIBODY_JOINT => unsafe {
-            let body1 = cmd_u64(payload, 8);
-            let body2 = cmd_u64(payload, 16);
+            let flags = cmd_u32(payload, 40);
+            let body1 = if flags & 1 != 0 {
+                out_slot_handle(write_out, cmd_u32(payload, 32))
+            } else {
+                cmd_u64(payload, 8)
+            };
+            let body2 = if flags & 2 != 0 {
+                out_slot_handle(write_out, cmd_u32(payload, 36))
+            } else {
+                cmd_u64(payload, 16)
+            };
+            if body1 == 0 || body2 == 0 {
+                return 0;
+            }
             let ptr = cmd_u64(payload, 24) as *mut JointBuilderHandle;
             return crate::rapier::joints::world_insert_multibody_joint(
                 world,
@@ -3369,7 +3420,7 @@ pub extern "C" fn world_read_commands(world: *mut WorldHandle, head: u64, tail: 
             let index = (tail as usize + i) % COMMAND_CAPACITY;
             let slot = index * COMMAND_SLOT_BYTES;
             let kind = unsafe { base.add(slot).cast::<u32>().read_unaligned() };
-            let result = unsafe { apply_command(world_ptr, kind, base.add(slot + 4)) };
+            let result = unsafe { apply_command(world_ptr, kind, base.add(slot + 4), write_out) };
             unsafe {
                 write_out
                     .add(index * COMMAND_WRITE_OUT_SLOT_BYTES)

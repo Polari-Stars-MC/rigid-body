@@ -767,4 +767,43 @@ mod tests {
 
         world_destroy(world);
     }
+
+    #[test]
+    fn command_ring_adds_collider_with_pending_parent() {
+        let world = world_create(Vec3::default());
+        assert_eq!(world_double_buffer_create(world, 512), Bool::TRUE);
+        let write = world_double_buffer_write_address(world) as *mut u8;
+        let body = mps_core::rapier::rigid_body::rigid_body_builder_build(
+            mps_core::rapier::rigid_body::rigid_body_builder_create(BodyStatus::Dynamic as u32),
+        );
+        let collider = mps_core::rapier::collider::collider_builder_build(
+            mps_core::rapier::collider::collider_builder_create(
+                0,
+                Vec3 {
+                    x: 0.5,
+                    y: 0.0,
+                    z: 0.0,
+                },
+            ),
+        );
+        unsafe {
+            write.cast::<u32>().write_unaligned(0);
+            write.add(4).cast::<u64>().write_unaligned(body as u64);
+            write.add(64).cast::<u32>().write_unaligned(2);
+            write
+                .add(64 + 4)
+                .cast::<u64>()
+                .write_unaligned(collider as u64);
+            write.add(64 + 12).cast::<u64>().write_unaligned(0);
+            write.add(64 + 20).cast::<u32>().write_unaligned(0);
+            write.add(64 + 24).cast::<u32>().write_unaligned(1);
+        }
+        assert_eq!(world_read_commands(world, 1, 0), 1);
+        let out = world_double_buffer_write_out_address(world) as *const u8;
+        let body_handle = unsafe { out.cast::<u64>().read_unaligned() };
+        assert_eq!(world_read_commands(world, 2, 1), 1);
+        assert_eq!(world_get_rigid_body_set_size(world), 1);
+        assert_eq!(world_get_collider_set_size(world), 1);
+        world_destroy(world);
+    }
 }
