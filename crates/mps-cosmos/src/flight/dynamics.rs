@@ -447,3 +447,83 @@ pub fn rocket_burn_step(
     }
     Some((new_mass, delta_v))
 }
+
+/// One finite-burn step whose exhaust speed includes nozzle back-pressure.
+///
+/// Shares every mass, flow and average-mass rule of [`rocket_burn_step`]. The
+/// ideal exhaust speed is still `specific_impulse * 9.80665`. When this step
+/// actually consumes propellant, that speed is passed to
+/// [`mps_formula::spaceflight::nozzle_exit_velocity`] together with
+/// `exit_pressure` (Pa), `ambient_pressure` (Pa), `exit_area` (m²) and the
+/// actual flow (`consumed / dt`). The returned effective speed replaces the
+/// ideal speed in thrust and `delta_v`. Matched pressures (`p_e == p_a`)
+/// therefore reproduce [`rocket_burn_step`] exactly. A higher ambient pressure
+/// reduces the effective speed and the velocity increment.
+///
+/// A dry step (consumed mass is zero) does not call the nozzle formula: thrust
+/// and the velocity increment are zero, as in [`rocket_burn_step`]. `None` from
+/// the nozzle formula, or any invalid input that [`rocket_burn_step`] already
+/// rejects, makes this function return `None`. This function does not read or
+/// write a rigid body.
+pub fn rocket_burn_step_with_nozzle(
+    mass: f64,
+    dry_mass: f64,
+    specific_impulse: f64,
+    mass_flow: f64,
+    thrust_direction: Vector,
+    dt: f64,
+    exit_pressure: f64,
+    ambient_pressure: f64,
+    exit_area: f64,
+) -> Option<(f64, Vector)> {
+    if !exit_pressure.is_finite() || !ambient_pressure.is_finite() || !exit_area.is_finite() {
+        return None;
+    }
+    if !mass.is_finite()
+        || !dry_mass.is_finite()
+        || !specific_impulse.is_finite()
+        || !mass_flow.is_finite()
+        || !thrust_direction.x.is_finite()
+        || !thrust_direction.y.is_finite()
+        || !thrust_direction.z.is_finite()
+        || !dt.is_finite()
+        || dry_mass < 0.0
+        || dry_mass > mass
+        || mass_flow < 0.0
+        || specific_impulse < 0.0
+        || dt <= 0.0
+    {
+        return None;
+    }
+    let direction_length = thrust_direction.length();
+    if direction_length == 0.0 || !direction_length.is_finite() {
+        return None;
+    }
+    let unit = thrust_direction / direction_length;
+    let available = (mass - dry_mass).max(0.0);
+    let consumed = (mass_flow * dt).min(available);
+    let new_mass = mass - consumed;
+    if consumed == 0.0 {
+        return Some((new_mass, Vector::ZERO));
+    }
+    let ideal_exhaust_speed = specific_impulse * STANDARD_GRAVITY;
+    let actual_flow = consumed / dt;
+    let exhaust_speed = mps_formula::spaceflight::nozzle_exit_velocity(
+        ideal_exhaust_speed,
+        exit_pressure,
+        ambient_pressure,
+        exit_area,
+        actual_flow,
+    )?;
+    let thrust = actual_flow * exhaust_speed;
+    let average_mass = mass - consumed * 0.5;
+    if !average_mass.is_finite() || average_mass <= 0.0 || !thrust.is_finite() {
+        return None;
+    }
+    let delta_v = unit * ((thrust / average_mass) * dt);
+    if !new_mass.is_finite() || !delta_v.x.is_finite() || !delta_v.y.is_finite() || !delta_v.z.is_finite()
+    {
+        return None;
+    }
+    Some((new_mass, delta_v))
+}

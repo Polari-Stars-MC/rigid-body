@@ -1,4 +1,4 @@
-//! `spaceflight::dynamics` submodule — relative motion & guidance (Clohessy-Wiltshire, dh-transform, manipulator, flexible, slosh, docking, mass props, bang-off-bang, variational, contact force, structural freq, artificial potential, disembark velocity, tank center of mass)
+//! `spaceflight::dynamics` submodule — relative motion & guidance (Clohessy-Wiltshire, dh-transform, manipulator, flexible, slosh, docking, mass props, bang-off-bang, variational, contact force, structural freq, artificial potential, disembark velocity, tank center of mass, finite burn center shift)
 //!
 //! Split out of the original 2040-line `spaceflight.rs` per OPTIMIZATION.md §N8.
 //! See [`super`] for the shared helpers (`finite`, `clamp_unit`,
@@ -200,6 +200,53 @@ pub fn tank_center_of_mass(
         return None;
     }
     Some(vec3_from_rapier(composite))
+}
+
+/// One finite-burn step that reports the propellant left and the shifted center.
+///
+/// Remaining propellant is `propellant_mass - consumed_mass`. The fill fraction
+/// passed to [`tank_center_of_mass`] is `remaining / propellant_mass`. When
+/// `propellant_mass` is zero and nothing is consumed, the fill fraction is zero.
+/// The center itself is not recomputed here; it is whatever
+/// [`tank_center_of_mass`] returns for that fill.
+///
+/// The return value is `(remaining propellant, new center of mass)` only. It
+/// does not rewrite a rigid-body inertia tensor, velocity, or any body state.
+/// Returns `None` when `consumed_mass` is outside `[0, propellant_mass]`, either
+/// mass is negative or non-finite, or [`tank_center_of_mass`] returns `None`.
+pub fn burn_shifts_center(
+    dry_mass: f64,
+    dry_center: Vec3,
+    propellant_mass: f64,
+    propellant_full_center: Vec3,
+    consumed_mass: f64,
+) -> Option<(f64, Vec3)> {
+    if !finite(&[dry_mass, propellant_mass, consumed_mass])
+        || dry_mass < 0.0
+        || propellant_mass < 0.0
+        || consumed_mass < 0.0
+        || consumed_mass > propellant_mass
+    {
+        return None;
+    }
+    let remaining = propellant_mass - consumed_mass;
+    let fill = if propellant_mass == 0.0 {
+        0.0
+    } else {
+        remaining / propellant_mass
+    };
+    let center = tank_center_of_mass(
+        dry_mass,
+        dry_center,
+        propellant_mass,
+        propellant_full_center,
+        fill,
+    )?;
+    if remaining.is_finite() {
+        Some((remaining, center))
+    } else {
+        None
+    }
 }
 
 pub fn dh_transform(theta: f64, d: f64, a: f64, alpha: f64) -> Option<DhTransform> {
@@ -432,4 +479,32 @@ pub fn variational_two_body(position: Vec3, velocity: Vec3, mu: f64) -> Option<V
         position_dot: velocity,
         velocity_dot: vec3_from_rapier(-r * (mu / (rn * rn.sqrt()))),
     })
+}
+
+/// Restoring torque of a slosh pendulum about its hang point, in N·m.
+///
+/// The horizontal moment arm relative to the hang point is `length * sin(angle)`.
+/// Gravity pulls the pendulum mass, so the torque magnitude about the center of
+/// mass (the hang point) is `pendulum_mass * gravity * length * sin(angle)`.
+/// The sign matches `sin(angle)`; the caller chooses the axis.
+///
+/// This does not advance the pendulum state and does not write the torque back
+/// onto a rigid body. `gravity` is taken here because
+/// [`slosh_pendulum_derivative`] already receives gravity on its own and this
+/// value is the torque, not another derivative. `None` when `pendulum_mass < 0`,
+/// `length <= 0`, `gravity < 0`, or any argument is non-finite.
+pub fn slosh_torque(pendulum_mass: f64, length: f64, angle: f64, gravity: f64) -> Option<f64> {
+    if !finite(&[pendulum_mass, length, angle, gravity])
+        || pendulum_mass < 0.0
+        || length <= 0.0
+        || gravity < 0.0
+    {
+        return None;
+    }
+    let torque = pendulum_mass * gravity * length * angle.sin();
+    if torque.is_finite() {
+        Some(torque)
+    } else {
+        None
+    }
 }

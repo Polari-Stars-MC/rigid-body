@@ -537,6 +537,29 @@ pub fn stage_mass_after_separation(
     Some(mass)
 }
 
+/// Speed change the upper stage receives from a separation impulse.
+///
+/// The returned scalar is `impulse / upper_mass`. `impulse` is the impulse the
+/// separation mechanism delivers along the upper stage's axis, in N·s, and
+/// `upper_mass` is that stage's mass in kilograms, so the result is a speed
+/// change in m/s. A zero impulse yields `Some(0)`. A non-positive upper-stage
+/// mass, a negative impulse, or any non-finite input yields `None`.
+///
+/// The lower stage receives an equal-magnitude, opposite-direction speed
+/// change. This function does not return that change, because the lower-stage
+/// mass is not among its parameters. The result is a scalar speed increment
+/// with no direction. It does not spawn a rigid body.
+pub fn separation_delta_v(impulse: f64, upper_mass: f64) -> Option<f64> {
+    if !finite(&[impulse, upper_mass]) || impulse < 0.0 || upper_mass <= 0.0 {
+        return None;
+    }
+    let delta_v = impulse / upper_mass;
+    if !delta_v.is_finite() {
+        return None;
+    }
+    Some(delta_v)
+}
+
 // ---------------------------------------------------------------------------
 // Constellation geometry (PHYSICS_EXPANSION_PLAN.md W3)
 // ---------------------------------------------------------------------------

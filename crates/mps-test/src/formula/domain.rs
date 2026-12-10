@@ -8,8 +8,9 @@ mod tests {
     use mps_formula::ffi::{Bool, HeatConductionReport};
     use mps_formula::fluid::{bernoulli_pressure_checked, bernoulli_report_checked};
     use mps_formula::spaceflight::{
-        ballistic_coefficient_checked, disembark_velocity, kepler_period_checked,
-        semi_major_axis_decay_rate_checked, tank_center_of_mass, tsiolkovsky_delta_v_checked,
+        ballistic_coefficient_checked, burn_shifts_center, disembark_velocity,
+        kepler_period_checked, semi_major_axis_decay_rate_checked, tank_center_of_mass,
+        tsiolkovsky_delta_v_checked,
     };
     use mps_formula::thermodynamics::{fourier_conduction_checked, thermal_fourier_conduction};
 
@@ -144,6 +145,53 @@ mod tests {
         }
     }
 
+    /// A finite burn consumes propellant and shifts the composite center toward
+    /// the dry center. The result is the remaining propellant mass and a
+    /// position only: it does not rewrite a rigid body.
+    #[test]
+    fn burn_shifts_center_moves_toward_dry_center_as_propellant_is_consumed() {
+        let dry = Vec3 {
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+        };
+        let full = Vec3 {
+            x: 0.0,
+            y: 4.0,
+            z: 0.0,
+        };
+        let dry_mass = 100.0;
+        let propellant_mass = 100.0;
+
+        let full_center = tank_center_of_mass(dry_mass, dry, propellant_mass, full, 1.0).unwrap();
+        let (remaining_half, half_center) =
+            burn_shifts_center(dry_mass, dry, propellant_mass, full, propellant_mass * 0.5)
+                .unwrap();
+        assert_eq!(remaining_half, propellant_mass * 0.5);
+        let half_from_tank =
+            tank_center_of_mass(dry_mass, dry, propellant_mass, full, 0.5).unwrap();
+        assert_eq!(half_center.x, half_from_tank.x);
+        assert_eq!(half_center.y, half_from_tank.y);
+        assert_eq!(half_center.z, half_from_tank.z);
+        // Half consumed sits closer to the dry center than the full tank.
+        assert!(half_center.y.abs() < full_center.y.abs());
+
+        let (remaining_empty, empty_center) =
+            burn_shifts_center(dry_mass, dry, propellant_mass, full, propellant_mass).unwrap();
+        assert_eq!(remaining_empty, 0.0);
+        assert_eq!(empty_center.x, dry.x);
+        assert_eq!(empty_center.y, dry.y);
+        assert_eq!(empty_center.z, dry.z);
+
+        assert!(burn_shifts_center(dry_mass, dry, propellant_mass, full, -0.1).is_none());
+        assert!(
+            burn_shifts_center(dry_mass, dry, propellant_mass, full, propellant_mass + 1.0)
+                .is_none()
+        );
+        assert!(burn_shifts_center(-1.0, dry, propellant_mass, full, 0.0).is_none());
+        assert!(burn_shifts_center(0.0, dry, 0.0, full, 0.0).is_none());
+    }
+
     /// Dropping the lower stage leaves only the upper stage's dry mass plus
     /// its propellant. The lower dry mass is checked, not added, and the
     /// ledger carries no separation velocity.
@@ -162,6 +210,22 @@ mod tests {
             assert!(stage_mass_after_separation(100.0, bad, 500.0).is_none());
             assert!(stage_mass_after_separation(100.0, 20.0, bad).is_none());
         }
+    }
+
+    /// A separation impulse changes the upper stage's speed by impulse / mass.
+    ///
+    /// The result is a scalar speed increment with no direction. It does not
+    /// spawn a rigid body. The equal-and-opposite lower-stage change is not
+    /// returned, because that stage's mass is not a parameter.
+    #[test]
+    fn separation_delta_v_is_impulse_over_upper_mass() {
+        use mps_formula::spaceflight::separation_delta_v;
+
+        let delta_v = separation_delta_v(1000.0, 500.0).unwrap();
+        assert_eq!(delta_v, 2.0);
+
+        assert_eq!(separation_delta_v(0.0, 500.0), Some(0.0));
+        assert!(separation_delta_v(1000.0, 0.0).is_none());
     }
 
     #[test]
@@ -696,6 +760,70 @@ mod tests {
         }
     }
 
+    /// Propellant-aware RCS step. With a full tank the resultant matches
+    /// `rcs_force_and_torque` and the mass drops by `sum(thrust) * dt / (Isp * g0)`.
+    /// An empty tank scales every thrust to zero, so force and torque are zero.
+    #[test]
+    fn rcs_propellant_step_full_tank_matches_force_and_empty_tank_is_zero() {
+        use mps_formula::spaceflight::rotation::{rcs_force_and_torque, rcs_propellant_step};
+
+        let positions = [Vec3 {
+            x: 2.0,
+            y: 0.0,
+            z: 0.0,
+        }];
+        let directions = [Vec3 {
+            x: 0.0,
+            y: 1.0,
+            z: 0.0,
+        }];
+        let thrusts = [10.0];
+        let specific_impulse = 220.0;
+        let dt = 0.5;
+        let propellant = 5.0;
+        let (ideal_force, ideal_torque) =
+            rcs_force_and_torque(&positions, &directions, &thrusts).expect("thruster is in domain");
+        let (force, torque, remaining) = rcs_propellant_step(
+            &positions,
+            &directions,
+            &thrusts,
+            specific_impulse,
+            propellant,
+            dt,
+        )
+        .expect("full tank is in domain");
+        assert_eq!(
+            (force.x, force.y, force.z),
+            (ideal_force.x, ideal_force.y, ideal_force.z)
+        );
+        assert_eq!(
+            (torque.x, torque.y, torque.z),
+            (ideal_torque.x, ideal_torque.y, ideal_torque.z)
+        );
+        let consumed = thrusts[0] / (specific_impulse * 9.80665) * dt;
+        assert!(consumed < propellant);
+        assert!((remaining - (propellant - consumed)).abs() <= 1e-12);
+
+        let (empty_force, empty_torque, empty_remaining) = rcs_propellant_step(
+            &positions,
+            &directions,
+            &thrusts,
+            specific_impulse,
+            0.0,
+            dt,
+        )
+        .expect("empty tank is in domain");
+        assert_eq!(
+            (empty_force.x, empty_force.y, empty_force.z),
+            (0.0, 0.0, 0.0)
+        );
+        assert_eq!(
+            (empty_torque.x, empty_torque.y, empty_torque.z),
+            (0.0, 0.0, 0.0)
+        );
+        assert_eq!(empty_remaining, 0.0);
+    }
+
     /// Isothermal single-orifice leak. Density is frozen at the step start and
     /// the oxygen mass fraction is not updated by the outflow itself.
     #[test]
@@ -872,5 +1000,110 @@ mod tests {
         );
 
         assert!(hall_thrust_limited(mass_flow, exhaust_speed, 16.0, 0.0).is_none());
+    }
+
+    /// Lumped heat capacity after one frozen Sutton-Graves step. The temperature
+    /// rise is the step energy divided by heat capacity. There is no ablation,
+    /// no radiative cooling, and the heat is not written onto a rigid body.
+    #[test]
+    fn reentry_temperature_step_rises_by_energy_over_heat_capacity() {
+        use mps_formula::spaceflight::thermal::{reentry_heat_step, reentry_temperature_step};
+
+        let density = 1.0e-4;
+        let speed = 7800.0;
+        let nose_radius = 0.5;
+        let area = 1.2;
+        let dt = 0.05;
+        let heat_capacity = 500.0;
+        // Zero is finite, so it stays in domain, and adding it does not round
+        // the rise. `(T + dE) - T` is then bitwise-equal to `dE`.
+        let temperature = 0.0;
+        let energy = reentry_heat_step(density, speed, nose_radius, dt, area)
+            .expect("sample heat step");
+        let next = reentry_temperature_step(
+            density,
+            speed,
+            nose_radius,
+            dt,
+            area,
+            heat_capacity,
+            temperature,
+        )
+        .expect("sample temperature step");
+        assert_eq!(next - temperature, energy / heat_capacity);
+        assert!(reentry_temperature_step(
+            density,
+            speed,
+            nose_radius,
+            dt,
+            area,
+            0.0,
+            temperature,
+        )
+        .is_none());
+    }
+
+    /// Each distance keeps its own `1/r` impulse. The results are not shares
+    /// of one total. A non-positive distance rejects the whole set.
+    #[test]
+    fn blast_impulse_shares_scales_each_distance() {
+        use mps_formula::disasters::blast_impulse_shares;
+
+        let shares = blast_impulse_shares(1.0, &[1.0, 2.0], 1.0).expect("two distances");
+        assert_eq!(shares.len(), 2);
+        assert!((shares[0] - 1.0).abs() < 1.0e-12);
+        assert!((shares[1] - 0.5).abs() < 1.0e-12);
+
+        assert!(blast_impulse_shares(1.0, &[1.0, 0.0], 1.0).is_none());
+    }
+
+    /// Restoring torque of a slosh pendulum about its hang point. Zero angle has
+    /// zero moment arm. For a small angle, `sin(angle)` is approximately `angle`,
+    /// so the torque is approximately `m * g * l * angle`. The value is not
+    /// written onto a rigid body and does not advance the pendulum state.
+    #[test]
+    fn slosh_torque_is_mass_gravity_length_sine() {
+        use mps_formula::spaceflight::dynamics::slosh_torque;
+
+        let mass = 2.0;
+        let length = 1.5;
+        let gravity = 9.81;
+        assert_eq!(slosh_torque(mass, length, 0.0, gravity), Some(0.0));
+
+        let angle = 1.0e-4;
+        let torque = slosh_torque(mass, length, angle, gravity).expect("small angle is in domain");
+        let approx = mass * gravity * length * angle;
+        assert!((torque - approx).abs() / approx < 1.0e-8);
+
+        assert!(slosh_torque(-1.0, length, angle, gravity).is_none());
+    }
+
+    /// Inside the A-ring mid-slab the Sun is hard-occulted, so panel power is
+    /// zero. Inward of the inner edge the point is outside the ring volume, so
+    /// power matches an unocculted panel. This is the flat ring volume, not a
+    /// Sun-direction projection.
+    #[test]
+    fn solar_panel_power_in_ring_is_zero_inside_the_slab() {
+        use mps_formula::spaceflight::propulsion::{
+            solar_panel_power_in_ring, solar_panel_power_occulted,
+        };
+
+        let flux = 1361.0;
+        let area = 2.0;
+        let efficiency = 0.3;
+        let angle = 0.0;
+        let degradation = 1.0;
+
+        // 1.0e8 m sits between the inner edge 6.69e7 m and the outer edge
+        // 1.4018e8 m; height 0 is inside the slab.
+        assert_eq!(
+            solar_panel_power_in_ring(flux, area, efficiency, angle, degradation, 1.0e8, 0.0),
+            Some(0.0)
+        );
+
+        assert_eq!(
+            solar_panel_power_in_ring(flux, area, efficiency, angle, degradation, 1.0e6, 0.0),
+            solar_panel_power_occulted(flux, area, efficiency, angle, degradation, true)
+        );
     }
 }

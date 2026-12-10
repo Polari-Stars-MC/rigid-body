@@ -251,3 +251,34 @@ pub fn thermal_balance(
 ) -> Option<ThermalBalance> {
     thermal_balance_checked(absorbed_power, internal_power, emitted_area, emissivity).ok()
 }
+
+/// Lumped-capacitance temperature after one frozen re-entry heat step (K).
+///
+/// Energy comes only from [`reentry_heat_step`]. The new temperature is
+/// `temperature + energy / heat_capacity`. This is a single lumped heat
+/// capacity: there is no ablation and no radiative cooling. The heat is not
+/// written onto a rigid body.
+///
+/// `heat_capacity` is J/K and `temperature` is K. Returns `None` when
+/// `heat_capacity` is not strictly positive, `temperature` is non-finite, or
+/// [`reentry_heat_step`] returns `None`.
+pub fn reentry_temperature_step(
+    density: f64,
+    speed: f64,
+    nose_radius: f64,
+    dt: f64,
+    area: f64,
+    heat_capacity: f64,
+    temperature: f64,
+) -> Option<f64> {
+    if !(heat_capacity > 0.0) || !temperature.is_finite() {
+        return None;
+    }
+    let energy = reentry_heat_step(density, speed, nose_radius, dt, area)?;
+    let next = temperature + energy / heat_capacity;
+    if next.is_finite() {
+        Some(next)
+    } else {
+        None
+    }
+}

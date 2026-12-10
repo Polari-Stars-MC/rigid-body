@@ -1,4 +1,4 @@
-//! `spaceflight::rotation` submodule — attitude determination & control (quaternion derivative, Euler, CMG, TRIAD, EKF, least-squares, gravity gradient torque, magnetic torquer, solar array PD torque, RCS force and torque)
+//! `spaceflight::rotation` submodule — attitude determination & control (quaternion derivative, Euler, CMG, TRIAD, EKF, least-squares, gravity gradient torque, magnetic torquer, solar array PD torque, RCS force and torque, RCS propellant step)
 //!
 //! Split out of the original 2040-line `spaceflight.rs` per OPTIMIZATION.md §N8.
 //! See [`super`] for the shared helpers (`finite`, `clamp_unit`,
@@ -235,6 +235,62 @@ pub fn rcs_force_and_torque(
         torque += thruster_torque;
     }
     Some((vec3_from_rapier(force), vec3_from_rapier(torque)))
+}
+
+/// One explicit step of RCS force, torque, and propellant mass.
+///
+/// Mass flow of each thruster is `thrust / (specific_impulse * g0)` with
+/// `g0 = 9.80665 m/s^2`. Only thrusters with `thrust > 0` contribute. The step
+/// consumption is `min(total_flow * dt, propellant_mass)`.
+///
+/// When the tank cannot cover the full step, every thrust is scaled by the
+/// same remaining fraction `propellant_mass / (total_flow * dt)` and force and
+/// torque are evaluated again. There is no minimum impulse bit and no thruster
+/// on/off schedule: the shortfall is a uniform scale of the whole set.
+///
+/// Returns `(force, torque, remaining_propellant)`. Returns `None` when
+/// `specific_impulse <= 0`, `propellant_mass < 0`, `dt <= 0`, any of those
+/// scalars is non-finite, or [`rcs_force_and_torque`] returns `None`.
+pub fn rcs_propellant_step(
+    positions: &[Vec3],
+    directions: &[Vec3],
+    thrusts: &[f64],
+    specific_impulse: f64,
+    propellant_mass: f64,
+    dt: f64,
+) -> Option<(Vec3, Vec3, f64)> {
+    if !finite(&[specific_impulse, propellant_mass, dt])
+        || specific_impulse <= 0.0
+        || propellant_mass < 0.0
+        || dt <= 0.0
+    {
+        return None;
+    }
+    let (force, torque) = rcs_force_and_torque(positions, directions, thrusts)?;
+    let mut total_flow = 0.0;
+    for &thrust in thrusts {
+        if thrust > 0.0 {
+            total_flow += thrust / (specific_impulse * crate::constants::G0);
+        }
+    }
+    let demanded = total_flow * dt;
+    if demanded <= propellant_mass {
+        let remaining = propellant_mass - demanded;
+        if !remaining.is_finite() {
+            return None;
+        }
+        return Some((force, torque, remaining));
+    }
+    if demanded <= 0.0 || !demanded.is_finite() {
+        return None;
+    }
+    let scale = propellant_mass / demanded;
+    if !scale.is_finite() {
+        return None;
+    }
+    let scaled: Vec<f64> = thrusts.iter().map(|thrust| thrust * scale).collect();
+    let (scaled_force, scaled_torque) = rcs_force_and_torque(positions, directions, &scaled)?;
+    Some((scaled_force, scaled_torque, 0.0))
 }
 
 pub fn rigid_body_euler_derivative(

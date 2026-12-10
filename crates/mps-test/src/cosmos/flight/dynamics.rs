@@ -541,4 +541,89 @@ mod tests {
         assert!(rocket_burn_step(mass, dry, isp, flow, direction, 0.0).is_none());
         assert!(rocket_burn_step(f64::NAN, dry, isp, flow, direction, dt).is_none());
     }
+
+    /// Nozzle back-pressure on one finite-burn step. Matched exit and ambient
+    /// pressure must reproduce `rocket_burn_step` bit for bit. A higher ambient
+    /// pressure must shrink the velocity increment. Neither step writes a body.
+    #[test]
+    fn rocket_burn_step_with_nozzle_matches_when_pressures_are_equal() {
+        use mps_cosmos::flight::dynamics::{rocket_burn_step, rocket_burn_step_with_nozzle};
+
+        let mass = 1000.0;
+        let dry = 200.0;
+        let isp = 300.0;
+        let flow = 10.0;
+        let dt = 2.0;
+        let direction = Vector::new(3.0, 0.0, 0.0);
+        let exit_pressure = 40_000.0;
+        let exit_area = 0.5;
+
+        let (ideal_mass, ideal_dv) =
+            rocket_burn_step(mass, dry, isp, flow, direction, dt).expect("ideal burn");
+        let (matched_mass, matched_dv) = rocket_burn_step_with_nozzle(
+            mass,
+            dry,
+            isp,
+            flow,
+            direction,
+            dt,
+            exit_pressure,
+            exit_pressure,
+            exit_area,
+        )
+        .expect("matched nozzle");
+        assert_eq!(matched_mass, ideal_mass);
+        assert_eq!(matched_dv.x, ideal_dv.x);
+        assert_eq!(matched_dv.y, ideal_dv.y);
+        assert_eq!(matched_dv.z, ideal_dv.z);
+
+        let (back_mass, back_dv) = rocket_burn_step_with_nozzle(
+            mass,
+            dry,
+            isp,
+            flow,
+            direction,
+            dt,
+            exit_pressure,
+            exit_pressure + 50_000.0,
+            exit_area,
+        )
+        .expect("higher ambient pressure");
+        assert_eq!(back_mass, ideal_mass);
+        assert!(
+            back_dv.length() < ideal_dv.length(),
+            "higher ambient pressure must reduce delta-v: back {} vs ideal {}",
+            back_dv.length(),
+            ideal_dv.length()
+        );
+
+        let (dry_mass, stopped) = rocket_burn_step_with_nozzle(
+            dry,
+            dry,
+            isp,
+            flow,
+            direction,
+            dt,
+            exit_pressure,
+            exit_pressure + 50_000.0,
+            exit_area,
+        )
+        .expect("dry");
+        assert_eq!(dry_mass, dry);
+        assert_eq!(stopped, Vector::ZERO);
+        assert!(
+            rocket_burn_step_with_nozzle(
+                mass,
+                dry,
+                isp,
+                flow,
+                direction,
+                dt,
+                exit_pressure,
+                f64::NAN,
+                exit_area,
+            )
+            .is_none()
+        );
+    }
 }

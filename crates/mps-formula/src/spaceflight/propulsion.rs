@@ -269,3 +269,35 @@ pub fn hall_thrust_limited(
     }
     Some(requested.min(max_thrust))
 }
+
+/// Electrical power of a solar panel that sits in Saturn's ring volume.
+///
+/// This is a hard occultation from the flat ring slab, not a projection along
+/// the Sun direction. [`crate::planetary_science::ring_shadow_covers`] only
+/// answers whether the point is inside that volume. `Some(true)` means the
+/// Sun is blocked, so this forwards to [`solar_panel_power_occulted`] with
+/// `sun_visible = false`. `Some(false)` forwards with `sun_visible = true`.
+/// `None` from the ring test is returned unchanged. The ring test and the
+/// photovoltaic formula are not rewritten here.
+pub fn solar_panel_power_in_ring(
+    solar_flux: f64,
+    area: f64,
+    efficiency: f64,
+    incidence_angle: f64,
+    degradation: f64,
+    radial_distance_m: f64,
+    height_above_ring_plane_m: f64,
+) -> Option<f64> {
+    let covered = crate::planetary_science::ring_shadow_covers(
+        radial_distance_m,
+        height_above_ring_plane_m,
+    )?;
+    solar_panel_power_occulted(
+        solar_flux,
+        area,
+        efficiency,
+        incidence_angle,
+        degradation,
+        !covered,
+    )
+}

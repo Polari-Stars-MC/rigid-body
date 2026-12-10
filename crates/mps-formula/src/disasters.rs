@@ -324,6 +324,32 @@ pub fn blast_impulse_scaled(tnt_yield_kg: f64, distance_m: f64, impulse_ref: f64
     }
 }
 
+/// Scalar blast impulse (Pa·s) at each distance, from [`blast_impulse_scaled`].
+///
+/// Each element is that distance's own Hopkinson-Cranz impulse,
+/// `I_ref * W^(1/3) / r`. The values are not normalized into shares of one
+/// total: a nearer point is larger because `1/r` is larger, not because
+/// impulse was divided among the points. The caller decides which contact
+/// point receives each value and along which direction. Occlusion is not
+/// modeled.
+///
+/// An empty `distances` slice returns `Some` of an empty vector. Returns
+/// `None` when any distance is rejected by [`blast_impulse_scaled`]
+/// (`distance <= 0`, `tnt_yield_kg <= 0`, `impulse_ref < 0`, a non-finite
+/// input, or a non-finite result).
+#[inline]
+pub fn blast_impulse_shares(
+    tnt_yield_kg: f64,
+    distances: &[f64],
+    impulse_ref: f64,
+) -> Option<Vec<f64>> {
+    let mut impulses = Vec::with_capacity(distances.len());
+    for &distance_m in distances {
+        impulses.push(blast_impulse_scaled(tnt_yield_kg, distance_m, impulse_ref)?);
+    }
+    Some(impulses)
+}
+
 // ---------------------------------------------------------------------------
 // Wind drag on a rigid body
 // ---------------------------------------------------------------------------
