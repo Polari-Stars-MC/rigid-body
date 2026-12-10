@@ -612,7 +612,6 @@ pub(crate) fn collect(
         if body.tear.is_some() {
             body.tear();
         }
-        body.apply_breakable_bonds();
         // The authorized `sleeping` flag is the source of truth (set by
         // `soft_body_sleep`/`soft_body_wake`); never clear it from the mirror — a
         // disabled official body reports `is_sleeping() == false`, which would

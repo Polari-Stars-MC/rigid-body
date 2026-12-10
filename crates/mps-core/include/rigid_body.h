@@ -9315,32 +9315,6 @@ struct Bool soft_body_set_vertex_weights(struct WorldHandle *world,
                                          const double *weights);
 
 /**
- * Split a torn tetrahedral soft body into independent solid chunks.
- *
- * Each chunk is a new `SoftBody` with its own particles/tets and a rebuilt
- * closed surface (outer faces + cut faces). The original body is removed.
- * Returns the number of chunks written to `out_ids`, or 0 when the body is
- * still connected / arguments are invalid.
- *
- * # Safety
- * `world` must be valid; `out_ids` must point to at least `capacity` writable
- * `u32` values when `capacity > 0`.
- */
-uint32_t soft_body_split_chunks(struct WorldHandle *world,
-                                uint32_t id,
-                                uint32_t *out_ids,
-                                uint32_t capacity);
-
-/**
- * Split a torn tetra body into glued, breakable spatial chunks (one body).
- *
- * The chunks share cut-face glue constraints; when they stretch past the
- * normal tear threshold the glue snaps and the pieces separate. Returns the
- * new body id, or 0 when the body was already a single chunk / on error.
- */
-uint32_t soft_body_split_glued(struct WorldHandle *world, uint32_t id);
-
-/**
  * # Safety
  * `out_probability` must be null or point to a valid, writable `CollisionProbability`.
  */

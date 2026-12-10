@@ -15,8 +15,7 @@ use mps_core::rapier::soft_body::{
     soft_body_add_triangle, soft_body_build_tetra_mesh, soft_body_count, soft_body_particle_count,
     soft_body_read_edges, soft_body_read_particles, soft_body_read_tetrahedra,
     soft_body_read_triangles, soft_body_set_cross_collision, soft_body_set_particle_velocity,
-    soft_body_set_substeps, soft_body_set_tear_strain, soft_body_split_chunks,
-    soft_body_total_volume,
+    soft_body_set_substeps, soft_body_set_tear_strain,
 };
 use mps_core::rapier::world::{world_create, world_destroy, world_step};
 
@@ -290,37 +289,6 @@ fn main() -> std::io::Result<()> {
         }
         if !discovered.is_empty() {
             active = discovered;
-        }
-
-        // First tear happens around frame 21; split each ball into solid chunks.
-        if frame == 23 && std::env::var("CUSTOM_SPLIT").is_ok() {
-            for (parent, id) in &active {
-                println!(
-                    "before split body {id} parent {parent}: ratio={} volume={}",
-                    soft_body_total_volume(world, *id),
-                    actual_volume(world, *id)
-                );
-            }
-            let snapshot = active.clone();
-            let mut next = Vec::new();
-            for (parent, id) in snapshot {
-                let mut chunk_ids = [0u32; 16];
-                let n = soft_body_split_chunks(world, id, chunk_ids.as_mut_ptr(), 16);
-                if n == 0 {
-                    next.push((parent, id));
-                } else {
-                    println!("body {id} -> {n} chunks");
-                    for &cid in &chunk_ids[..n as usize] {
-                        next.push((parent, cid));
-                    }
-                }
-            }
-            let mut total = 0.0;
-            for (_, id) in &next {
-                total += actual_volume(world, *id);
-            }
-            println!("after split total volume={total}");
-            active = next;
         }
 
         if frame % 30 == 0 {

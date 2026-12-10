@@ -4064,7 +4064,6 @@ fn sb_deserialize_body(c: &mut SbCursor) -> Option<SoftBody> {
         tetrahedra,
         tetra_rest_volumes,
         triangles,
-        breakable_bonds: Vec::new(),
         solver,
         gravity,
         sleeping,
@@ -5347,104 +5346,5 @@ pub extern "C" fn soft_body_set_vertex_weights(
         }
         clear_error();
         Bool::TRUE
-    })
-}
-
-/// Split a torn tetrahedral soft body into independent solid chunks.
-///
-/// Each chunk is a new `SoftBody` with its own particles/tets and a rebuilt
-/// closed surface (outer faces + cut faces). The original body is removed.
-/// Returns the number of chunks written to `out_ids`, or 0 when the body is
-/// still connected / arguments are invalid.
-///
-/// # Safety
-/// `world` must be valid; `out_ids` must point to at least `capacity` writable
-/// `u32` values when `capacity > 0`.
-#[unsafe(no_mangle)]
-pub extern "C" fn soft_body_split_chunks(
-    world: *mut WorldHandle,
-    id: u32,
-    out_ids: *mut u32,
-    capacity: u32,
-) -> u32 {
-    ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
-            set_error(ERR_NULL_POINTER, "soft_body_split_chunks: world is null");
-            return 0;
-        };
-        let sid = crate::rapier::soft_data::SoftBodyId(id);
-        let Some(body) = world.inner.soft_bodies.get(sid).cloned() else {
-            set_error(ERR_NOT_FOUND, "soft_body_split_chunks: unknown id");
-            return 0;
-        };
-        let chunks = body.split_tetra_components();
-        let chunk_count = chunks.len();
-        if chunk_count <= 1 {
-            return 0;
-        }
-        if out_ids.is_null() || (capacity as usize) < chunks.len() {
-            set_error(
-                ERR_CAPACITY,
-                "soft_body_split_chunks: output capacity too small",
-            );
-            return 0;
-        }
-        world.inner.soft_bodies.remove(sid);
-        let parent_center = body
-            .particles
-            .iter()
-            .fold(rapier3d::math::Vector::ZERO, |acc, p| acc + p.pos)
-            / body.particles.len().max(1) as f64;
-        for (i, mut chunk) in chunks.into_iter().enumerate() {
-            let chunk_center = chunk
-                .particles
-                .iter()
-                .fold(rapier3d::math::Vector::ZERO, |acc, p| acc + p.pos)
-                / chunk.particles.len().max(1) as f64;
-            let delta = chunk_center - parent_center;
-            let len = delta.length();
-            if len > 1.0e-9 {
-                let offset = delta / len * 0.02;
-                for p in &mut chunk.particles {
-                    p.pos += offset;
-                }
-            }
-            // Breakable glue between the cut faces; cross collision is off
-            // because the pieces start nearly coincident.
-            let _ = chunk.set_cohesion(0.06, 1.0e-3, 0.06);
-            chunk.cross_collision = None;
-            chunk.self_collision = None;
-            let new_id = world.inner.soft_bodies.insert(chunk);
-            unsafe { out_ids.add(i).write_unaligned(new_id.0) };
-        }
-        clear_error();
-        chunk_count as u32
-    })
-}
-
-/// Split a torn tetra body into glued, breakable spatial chunks (one body).
-///
-/// The chunks share cut-face glue constraints; when they stretch past the
-/// normal tear threshold the glue snaps and the pieces separate. Returns the
-/// new body id, or 0 when the body was already a single chunk / on error.
-#[unsafe(no_mangle)]
-pub extern "C" fn soft_body_split_glued(world: *mut WorldHandle, id: u32) -> u32 {
-    ffi_guard(0, || {
-        let Some(world) = (unsafe { world.as_mut() }) else {
-            set_error(ERR_NULL_POINTER, "soft_body_split_glued: world is null");
-            return 0;
-        };
-        let sid = crate::rapier::soft_data::SoftBodyId(id);
-        let Some(body) = world.inner.soft_bodies.get(sid).cloned() else {
-            set_error(ERR_NOT_FOUND, "soft_body_split_glued: unknown id");
-            return 0;
-        };
-        let Some(glued) = body.split_tetra_glued() else {
-            return 0;
-        };
-        world.inner.soft_bodies.remove(sid);
-        let new_id = world.inner.soft_bodies.insert(glued);
-        clear_error();
-        new_id.0
     })
 }
