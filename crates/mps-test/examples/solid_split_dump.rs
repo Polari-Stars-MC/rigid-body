@@ -12,10 +12,11 @@ use std::io::{BufWriter, Write};
 
 use mps_core::rapier::ffi::{Bool, Vec3};
 use mps_core::rapier::soft_body::{
-    soft_body_add_triangle, soft_body_build_tetra_mesh, soft_body_particle_count,
+    soft_body_add_triangle, soft_body_build_tetra_mesh, soft_body_count, soft_body_particle_count,
     soft_body_read_edges, soft_body_read_particles, soft_body_read_tetrahedra,
     soft_body_read_triangles, soft_body_set_cross_collision, soft_body_set_particle_velocity,
-    soft_body_set_tear_strain, soft_body_split_chunks, soft_body_total_volume,
+    soft_body_set_substeps, soft_body_set_tear_strain, soft_body_split_chunks,
+    soft_body_total_volume,
 };
 use mps_core::rapier::world::{world_create, world_destroy, world_step};
 
@@ -207,6 +208,15 @@ fn actual_volume(world: *const mps_core::rapier::ffi::WorldHandle, id: u32) -> f
     }
     volume
 }
+fn body_center_x(world: *const mps_core::rapier::ffi::WorldHandle, id: u32) -> f64 {
+    let n = soft_body_particle_count(world, id) as usize;
+    if n == 0 || n == u32::MAX as usize {
+        return 0.0;
+    }
+    let mut pos = vec![Vec3::default(); n];
+    let _ = soft_body_read_particles(world, id, pos.as_mut_ptr(), std::ptr::null_mut(), n as u32);
+    pos.iter().map(|p| p.x).sum::<f64>() / n as f64
+}
 fn main() -> std::io::Result<()> {
     std::fs::create_dir_all("target/merge")?;
     let mut out = BufWriter::new(File::create("target/merge/solid_split_frames.csv")?);
@@ -234,8 +244,8 @@ fn main() -> std::io::Result<()> {
             tet_flat.as_ptr(),
             mesh.tets.len() as u32,
             0.01,
-            2.0e-3,
-            8,
+            1.0e-6,
+            24,
         );
         assert_ne!(id, u32::MAX);
         for tri in &mesh.surface {
@@ -247,8 +257,8 @@ fn main() -> std::io::Result<()> {
         ids[n] = id;
     }
     let [a, b] = ids;
-    assert_eq!(soft_body_set_tear_strain(world, a, 0.04, 1), Bool::TRUE);
-    assert_eq!(soft_body_set_tear_strain(world, b, 0.04, 1), Bool::TRUE);
+    assert_eq!(soft_body_set_tear_strain(world, a, 0.01, 1), Bool::TRUE);
+    assert_eq!(soft_body_set_tear_strain(world, b, 0.01, 1), Bool::TRUE);
     assert_eq!(
         soft_body_set_cross_collision(world, a, 0.25, 0.0),
         Bool::TRUE
@@ -269,9 +279,21 @@ fn main() -> std::io::Result<()> {
     let mut active: Vec<(u8, u32)> = vec![(0, a), (1, b)];
     for frame in 0..120 {
         world_step(world, 1.0 / 120.0);
+        // Official tearing may create new SoftBody ids: discover every live
+        // body and group it by the side of the impact it belongs to.
+        let mut discovered = Vec::new();
+        for id in 0..64u32 {
+            if soft_body_particle_count(world, id) != u32::MAX {
+                let parent = if body_center_x(world, id) < 0.0 { 0 } else { 1 };
+                discovered.push((parent, id));
+            }
+        }
+        if !discovered.is_empty() {
+            active = discovered;
+        }
 
         // First tear happens around frame 21; split each ball into solid chunks.
-        if frame == 23 {
+        if frame == 23 && std::env::var("CUSTOM_SPLIT").is_ok() {
             for (parent, id) in &active {
                 println!(
                     "before split body {id} parent {parent}: ratio={} volume={}",
@@ -301,6 +323,9 @@ fn main() -> std::io::Result<()> {
             active = next;
         }
 
+        if frame % 30 == 0 {
+            println!("frame {frame}: soft_body_count={}", soft_body_count(world));
+        }
         for &(parent, id) in &active {
             writeln!(out, "B,{frame},{id},{parent}")?;
             let n = soft_body_particle_count(world, id) as usize;

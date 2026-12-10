@@ -21,7 +21,8 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::rapier::soft_data::{
-    SoftBody as ForkSoftBody, SoftBodyId, SoftBodySet as ForkSoftBodySet, TearCriterion,
+    DistanceConstraint, SoftBody as ForkSoftBody, SoftBodyId, SoftBodySet as ForkSoftBodySet,
+    SoftParticle, SoftSolver, TearCriterion,
 };
 use rapier3d::math::Real;
 use rapier3d::prelude::SpringCoefficients;
@@ -211,6 +212,54 @@ fn build(
     set.insert(builder, bodies, colliders)
 }
 
+/// Convert an official tear piece into authorized mps soft-body data.
+///
+/// The official solver owns the authoritative particle/cell/boundary state after
+/// a tear; this clones the material template and rebuilds the piece topology.
+fn fork_from_upstream(sim: &rapier3d::prelude::SoftBody, template: &ForkSoftBody) -> ForkSoftBody {
+    let mut body = template.clone();
+    body.particles.clear();
+    body.springs.clear();
+    body.distance_constraints.clear();
+    body.tetrahedra.clear();
+    body.tetra_rest_volumes.clear();
+    body.triangles.clear();
+    body.tear = None;
+    body.cross_collision = None;
+    body.self_collision = None;
+
+    let n = sim.num_particles();
+    let mass = if n > 0 {
+        (sim.mass() / n as Real).max(1.0e-6)
+    } else {
+        1.0e-3
+    };
+    for i in 0..n {
+        let mut p = SoftParticle::new(sim.particle_position(i));
+        p.vel = sim.particle_velocity(i);
+        p.inv_mass = 1.0 / mass;
+        body.particles.push(p);
+    }
+    for e in sim.edges() {
+        body.distance_constraints.push(DistanceConstraint {
+            a: e.vertices[0] as usize,
+            b: e.vertices[1] as usize,
+            rest: e.rest_length,
+            compliance: 1.0e-6,
+            compression: 1.0e-6,
+            activation: 0.0,
+            fibre: None,
+        });
+    }
+    for c in sim.cells() {
+        body.tetrahedra.push(c.vertices);
+        body.tetra_rest_volumes.push(c.rest_volume);
+    }
+    body.triangles = sim.boundary().iter().copied().collect();
+    body.solver = template.solver;
+    body
+}
+
 /// 把授权数据里的扩展项翻译成 rapier 的 `fork_extras` 设置。
 fn sync_extras(sim: &mut rapier3d::prelude::SoftBody, body: &ForkSoftBody) {
     sim.set_wind_field(body.wind.map(|w| Wind {
@@ -274,16 +323,31 @@ pub(crate) fn prepare(
             }
         }
     }
-    // Reclaim orphan official bodies created by tears (split pieces): we do not
-    // mirror multi-body splits into authorized data, so drop them from the
-    // official set to avoid memory/behavior drift.
+    // Official tears create new soft-body pieces. Mirror each orphan into the
+    // authorized fork set instead of dropping it.
     let slot_handles: HashSet<SoftBodyHandle> = slots.values().map(|s| s.handle).collect();
     let orphans: Vec<SoftBodyHandle> = set
         .iter()
         .map(|(h, _)| h)
         .filter(|h| !slot_handles.contains(h))
         .collect();
+    let template = fork.iter().next().map(|(_, b)| b.clone());
     for h in orphans {
+        if let (Some(sim), Some(template)) = (set.get(h), template.as_ref()) {
+            let body = fork_from_upstream(sim, template);
+            let new_id = fork.insert(body);
+            if let Some(new_body) = fork.get(new_id) {
+                let signature = topology_signature(new_body);
+                slots.insert(
+                    new_id.0,
+                    UpstreamSlot {
+                        handle: h,
+                        topology: signature,
+                    },
+                );
+            }
+            continue;
+        }
         if set.contains(h) {
             set.remove(
                 h,
@@ -548,6 +612,7 @@ pub(crate) fn collect(
         if body.tear.is_some() {
             body.tear();
         }
+        body.apply_breakable_bonds();
         // The authorized `sleeping` flag is the source of truth (set by
         // `soft_body_sleep`/`soft_body_wake`); never clear it from the mirror — a
         // disabled official body reports `is_sleeping() == false`, which would

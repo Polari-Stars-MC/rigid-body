@@ -239,6 +239,17 @@ pub struct Wind {
 /// position-based solver: edges become [`DistanceConstraint`]s and tetrahedra
 /// carry a volume constraint, projected each substep. The `solver` field selects
 /// which path [`SoftBody::step`] takes.
+/// A breakable glue bond between two particles (typically the two sides of a
+/// reconstructed fracture cut). It is projected toward `rest` and removed once
+/// the relative stretch exceeds `break_strain`.
+#[derive(Clone, Copy, Debug)]
+pub struct BreakableBond {
+    pub a: u32,
+    pub b: u32,
+    pub rest: Real,
+    pub break_strain: Real,
+}
+
 #[derive(Clone, Debug)]
 pub struct SoftBody {
     /// Point masses. Spring endpoints / constraint indices index into this `Vec`.
@@ -260,6 +271,8 @@ pub struct SoftBody {
     /// mechanics — bending is just extra distance constraints between opposite
     /// vertices of adjacent quads (composed by the caller).
     pub triangles: Vec<[u32; 3]>,
+    /// Breakable fracture glue (cut-face particle pairs).
+    pub breakable_bonds: Vec<BreakableBond>,
     /// Active integrator.
     pub solver: SoftSolver,
     /// Constant acceleration applied to every free particle (typically gravity).
@@ -497,6 +510,7 @@ impl SoftBody {
             tetrahedra: Vec::new(),
             tetra_rest_volumes: Vec::new(),
             triangles: Vec::new(),
+            breakable_bonds: Vec::new(),
             solver: SoftSolver::MassSpring,
             gravity,
             sleeping: false,
@@ -1472,18 +1486,24 @@ impl SoftBody {
             hi.z = hi.z.max(p.pos.z);
         }
         let center = (lo + hi) * 0.5;
-        let ext = (hi - lo) * 0.30;
-        let mut seeds = Vec::with_capacity(8);
-        for sx in [-1.0, 1.0] {
-            for sy in [-1.0, 1.0] {
-                for sz in [-1.0, 1.0] {
-                    seeds.push(Vector::new(
-                        center.x + sx * ext.x,
-                        center.y + sy * ext.y,
-                        center.z + sz * ext.z,
-                    ));
-                }
-            }
+        let ext = (hi - lo) * 0.40;
+        // Deterministic pseudo-random Voronoi seeds: irregular chunks, same
+        // result every run.
+        let mut state = 0x9e37_79b9_7f4a_7c15u64 ^ self.particles.len() as u64;
+        let mut next = || {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((state >> 33) as f64) / ((u32::MAX >> 1) as f64)
+        };
+        let seed_count = 12;
+        let mut seeds = Vec::with_capacity(seed_count);
+        for _ in 0..seed_count {
+            seeds.push(Vector::new(
+                center.x + (next() * 2.0 - 1.0) * ext.x,
+                center.y + (next() * 2.0 - 1.0) * ext.y,
+                center.z + (next() * 2.0 - 1.0) * ext.z,
+            ));
         }
 
         let mut groups: HashMap<usize, Vec<usize>> = HashMap::new();
@@ -1621,9 +1641,134 @@ impl SoftBody {
             chunk.tear = None;
             chunk.pressure = None;
             chunk.cohesion = None;
+            // Cut pieces begin with coincident/overlapping boundary faces.
+            // Cross/self collision would depenetrate them positionally in one
+            // step, which looks like an in-place explosion. The chunks already
+            // inherit the parent velocity, so keep them collision-free.
+            chunk.cross_collision = None;
+            chunk.self_collision = None;
             out.push(chunk);
         }
         out
+    }
+
+    /// Split into spatially partitioned chunks and glue them back into one soft
+    /// body with breakable distance constraints at the cut faces.
+    ///
+    /// This is the fracture path used for rendering/physics: chunks start as one
+    /// solid, the cut-face pairs hold them together, and stretching beyond the
+    /// normal tear threshold releases the glue so pieces separate.
+    pub fn split_tetra_glued(&self) -> Option<SoftBody> {
+        let chunks = self.split_tetra_components();
+        if chunks.len() <= 1 {
+            return None;
+        }
+        let mut body = self.clone();
+        body.particles.clear();
+        body.springs.clear();
+        body.distance_constraints.clear();
+        body.tetrahedra.clear();
+        body.tetra_rest_volumes.clear();
+        body.triangles.clear();
+
+        let mut boundary: Vec<Vec<u32>> = Vec::with_capacity(chunks.len());
+        for chunk in &chunks {
+            let center = chunk
+                .particles
+                .iter()
+                .fold(Vector::ZERO, |acc, p| acc + p.pos)
+                / chunk.particles.len().max(1) as Real;
+            let have_center = self
+                .particles
+                .iter()
+                .fold(Vector::ZERO, |acc, p| acc + p.pos)
+                / self.particles.len().max(1) as Real;
+            let dir = (center - have_center)
+                .try_normalize()
+                .unwrap_or(Vector::ZERO);
+            let offset = dir * 0.01;
+            let base = body.particles.len() as u32;
+            for p in &chunk.particles {
+                let mut p = p.clone();
+                p.pos += offset;
+                body.particles.push(p);
+            }
+            for (i, t) in chunk.tetrahedra.iter().enumerate() {
+                body.tetrahedra
+                    .push([base + t[0], base + t[1], base + t[2], base + t[3]]);
+                body.tetra_rest_volumes.push(chunk.tetra_rest_volumes[i]);
+            }
+            for c in &chunk.distance_constraints {
+                let mut c = *c;
+                c.a = (base as usize) + c.a;
+                c.b = (base as usize) + c.b;
+                body.distance_constraints.push(c);
+            }
+            for s in &chunk.springs {
+                let mut s = *s;
+                s.a = (base as usize) + s.a;
+                s.b = (base as usize) + s.b;
+                body.springs.push(s);
+            }
+            let mut verts = HashSet::new();
+            for tri in &chunk.triangles {
+                body.triangles
+                    .push([base + tri[0], base + tri[1], base + tri[2]]);
+                verts.insert(base + tri[0]);
+                verts.insert(base + tri[1]);
+                verts.insert(base + tri[2]);
+            }
+            boundary.push(verts.into_iter().collect());
+        }
+
+        // Pair cut-face boundary vertices between chunks and add breakable glue.
+        let limit = 0.12;
+        for i in 0..boundary.len() {
+            for j in i + 1..boundary.len() {
+                for &a in &boundary[i] {
+                    for &b in &boundary[j] {
+                        let pa = body.particles[a as usize].pos;
+                        let pb = body.particles[b as usize].pos;
+                        if (pa - pb).length() <= limit {
+                            body.add_distance_constraint(a as usize, b as usize, 1.0e-3);
+                        }
+                    }
+                }
+            }
+        }
+        body.tear = self.tear;
+        body.cross_collision = self.cross_collision;
+        body.self_collision = None;
+        Some(body)
+    }
+    /// Project breakable fracture bonds and drop the ones stretched past
+    /// `break_strain`.
+    pub fn apply_breakable_bonds(&mut self) {
+        let mut keep = Vec::with_capacity(self.breakable_bonds.len());
+        for bond in self.breakable_bonds.drain(..) {
+            let (a, b) = (bond.a as usize, bond.b as usize);
+            let (Some(pa), Some(pb)) = (self.particles.get(a), self.particles.get(b)) else {
+                continue;
+            };
+            let d = pb.pos - pa.pos;
+            let len = d.length();
+            if bond.rest <= 1.0e-9 || len <= 1.0e-9 {
+                continue;
+            }
+            if (len - bond.rest).abs() / bond.rest > bond.break_strain {
+                continue;
+            }
+            let dir = d / len;
+            let corr = (len - bond.rest) * 0.5;
+            let ma = pa.mass().max(1.0e-9);
+            let mb = pb.mass().max(1.0e-9);
+            let wa = mb / (ma + mb);
+            let wb = ma / (ma + mb);
+            self.particles[a].pos -= dir * (corr * wa);
+            self.particles[b].pos += dir * (corr * wb);
+            keep.push(bond);
+        }
+        self.breakable_bonds = keep;
     }
 
     /// Phase 10: permanently deforms over-yielded edges. Called once at the top of
