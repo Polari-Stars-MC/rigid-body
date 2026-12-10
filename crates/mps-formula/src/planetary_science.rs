@@ -202,16 +202,13 @@ pub fn magma_ocean_solidification_timescale(
 /// This does not model ring-particle collisions, the Cassini Division or
 /// other gaps, or a projection along the Sun direction. It only answers
 /// whether the point sits in the flat ring volume.
-pub fn ring_shadow_covers(
-    radial_distance_m: f64,
-    height_above_ring_plane_m: f64,
-) -> Option<bool> {
+pub fn ring_shadow_covers(radial_distance_m: f64, height_above_ring_plane_m: f64) -> Option<bool> {
     if !finite(radial_distance_m) || !finite(height_above_ring_plane_m) {
         set_error(ERR_INVALID_ARGUMENT, "bad ring shadow args");
         return None;
     }
-    let in_annulus = radial_distance_m >= SATURN_RINGS.inner_radius_m
-        && radial_distance_m <= SATURN_RINGS.outer_radius_m;
+    let in_annulus =
+        (SATURN_RINGS.inner_radius_m..=SATURN_RINGS.outer_radius_m).contains(&radial_distance_m);
     let in_slab = height_above_ring_plane_m.abs() < SATURN_RINGS.thickness_m * 0.5;
     Some(in_annulus && in_slab)
 }

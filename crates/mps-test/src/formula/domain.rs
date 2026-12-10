@@ -563,7 +563,10 @@ mod tests {
 
         let vacuum = nozzle_exit_velocity(ve, pe, 0.0, area, flow).expect("vacuum");
         let sea = nozzle_exit_velocity(ve, pe, 101_325.0, area, flow).expect("sea level");
-        assert!(vacuum > sea, "vacuum {vacuum} should exceed sea level {sea}");
+        assert!(
+            vacuum > sea,
+            "vacuum {vacuum} should exceed sea level {sea}"
+        );
 
         let matched = nozzle_exit_velocity(ve, pe, pe, area, flow).expect("matched");
         assert_eq!(matched, ve);
@@ -682,10 +685,7 @@ mod tests {
             &[0.0],
         )
         .expect("zero thrust is in domain");
-        assert_eq!(
-            (zero_force.x, zero_force.y, zero_force.z),
-            (0.0, 0.0, 0.0)
-        );
+        assert_eq!((zero_force.x, zero_force.y, zero_force.z), (0.0, 0.0, 0.0));
         assert_eq!(
             (zero_torque.x, zero_torque.y, zero_torque.z),
             (0.0, 0.0, 0.0)
@@ -804,15 +804,9 @@ mod tests {
         assert!(consumed < propellant);
         assert!((remaining - (propellant - consumed)).abs() <= 1e-12);
 
-        let (empty_force, empty_torque, empty_remaining) = rcs_propellant_step(
-            &positions,
-            &directions,
-            &thrusts,
-            specific_impulse,
-            0.0,
-            dt,
-        )
-        .expect("empty tank is in domain");
+        let (empty_force, empty_torque, empty_remaining) =
+            rcs_propellant_step(&positions, &directions, &thrusts, specific_impulse, 0.0, dt)
+                .expect("empty tank is in domain");
         assert_eq!(
             (empty_force.x, empty_force.y, empty_force.z),
             (0.0, 0.0, 0.0)
@@ -894,8 +888,8 @@ mod tests {
         let planet_k = 1.83e-4;
         let heat_rate = sutton_graves_heat_rate(density, speed, nose_radius, planet_k)
             .expect("sample stagnation heat rate");
-        let energy = reentry_heat_step(density, speed, nose_radius, dt, area)
-            .expect("sample heat step");
+        let energy =
+            reentry_heat_step(density, speed, nose_radius, dt, area).expect("sample heat step");
         assert_eq!(energy, heat_rate * area * dt);
 
         assert!(reentry_heat_step(density, speed, nose_radius, 0.0, area).is_none());
@@ -903,9 +897,7 @@ mod tests {
 
     #[test]
     fn solar_panel_power_is_zero_when_the_sun_is_occulted() {
-        use mps_formula::spaceflight::propulsion::{
-            solar_panel_power, solar_panel_power_occulted,
-        };
+        use mps_formula::spaceflight::propulsion::{solar_panel_power, solar_panel_power_occulted};
 
         let flux = 1361.0;
         let area = 2.0;
@@ -1018,8 +1010,8 @@ mod tests {
         // Zero is finite, so it stays in domain, and adding it does not round
         // the rise. `(T + dE) - T` is then bitwise-equal to `dE`.
         let temperature = 0.0;
-        let energy = reentry_heat_step(density, speed, nose_radius, dt, area)
-            .expect("sample heat step");
+        let energy =
+            reentry_heat_step(density, speed, nose_radius, dt, area).expect("sample heat step");
         let next = reentry_temperature_step(
             density,
             speed,
@@ -1031,16 +1023,10 @@ mod tests {
         )
         .expect("sample temperature step");
         assert_eq!(next - temperature, energy / heat_capacity);
-        assert!(reentry_temperature_step(
-            density,
-            speed,
-            nose_radius,
-            dt,
-            area,
-            0.0,
-            temperature,
-        )
-        .is_none());
+        assert!(
+            reentry_temperature_step(density, speed, nose_radius, dt, area, 0.0, temperature,)
+                .is_none()
+        );
     }
 
     /// Each distance keeps its own `1/r` impulse. The results are not shares
@@ -1148,17 +1134,19 @@ mod tests {
             )
             .expect("sample temperature step")
         );
-        assert!(reentry_state_step(
-            density,
-            speed,
-            nose_radius,
-            dt,
-            area,
-            heat_capacity,
-            temperature,
-            0.0,
-        )
-        .is_none());
+        assert!(
+            reentry_state_step(
+                density,
+                speed,
+                nose_radius,
+                dt,
+                area,
+                heat_capacity,
+                temperature,
+                0.0,
+            )
+            .is_none()
+        );
     }
 
     /// One principal-axis angular-velocity kick from slosh torque. The result
@@ -1210,17 +1198,19 @@ mod tests {
         let lower_momentum = 250.0 * lower.y;
         assert!((upper_momentum + lower_momentum).abs() < 1.0e-9);
 
-        assert!(separation_velocity_pair(
-            1000.0,
-            500.0,
-            250.0,
-            Vec3 {
-                x: 0.0,
-                y: 0.0,
-                z: 0.0,
-            },
-        )
-        .is_none());
+        assert!(
+            separation_velocity_pair(
+                1000.0,
+                500.0,
+                250.0,
+                Vec3 {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.0,
+                },
+            )
+            .is_none()
+        );
         assert!(separation_velocity_pair(1000.0, 0.0, 250.0, axis).is_none());
         assert!(separation_velocity_pair(1000.0, 500.0, 0.0, axis).is_none());
         assert!(separation_velocity_pair(-1.0, 500.0, 250.0, axis).is_none());
@@ -1243,12 +1233,14 @@ mod tests {
         assert_eq!(kept.y, velocity.y);
         assert_eq!(kept.z, velocity.z);
 
-        assert!(center_shift_keeps_velocity(Vec3 {
-            x: f64::NAN,
-            y: -2.0,
-            z: 3.5,
-        })
-        .is_none());
+        assert!(
+            center_shift_keeps_velocity(Vec3 {
+                x: f64::NAN,
+                y: -2.0,
+                z: 3.5,
+            })
+            .is_none()
+        );
     }
 
     /// Principal-axis RCS kick. `Δω_x = 2 / 4 * 0.5 = 0.25`. A zero inertia

@@ -20,7 +20,9 @@
 //! in the same order as `RigidBodyHandle::into_raw_parts()`. **Note**: this is not
 //! mps-core's `+1/-1` encoding; cosmos uses raw parts.
 
+use std::collections::HashSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::{LazyLock, Mutex};
 
 use mps_formula::celestial_data::{MOONS, celestial_body_id_from_u32, get_celestial_body};
 use mps_formula::error::set_error;
@@ -169,6 +171,258 @@ fn ffi_guard<R>(default: R, f: impl FnOnce() -> R) -> R {
 }
 
 // ---------------------------------------------------------------------------
+// Live-handle registry
+//
+// `cosmos_world_create` / the builder entries hand the host a `Box::into_raw`
+// pointer, and `cosmos_*_destroy` used to `Box::from_raw` any non-null address.
+// A second destroy (or a destroy of an address this crate never allocated) was
+// therefore a double-free. The sets below record every address this crate has
+// handed out and not yet reclaimed.
+//
+// A lock poison means another thread panicked while holding the registry. The
+// set itself is still consistent (insert/remove of a `usize` cannot leave it
+// half-updated), so the guard is recovered with `into_inner` — the same recovery
+// `mps-gpu`'s loader uses for a poisoned `Mutex`. Panicking here would turn a
+// stale-pointer call into `ERR_INTERNAL` and hide the real rejection.
+//
+// A pointer is dereferenced only while its address is in the live set. Null,
+// misaligned, never-registered and already-destroyed addresses are refused
+// without a read. Destroy frees an address only after `unregister_*` removes
+// it, so a second destroy cannot `Box::from_raw` the same allocation. Hosts
+// that build a `CosmosWorld` themselves (the in-crate tests do this on the
+// stack) call `cosmos_register_world` before the first FFI entry and must
+// not pass that address to `cosmos_world_destroy`: destroy frees it.
+// ---------------------------------------------------------------------------
+
+fn registry_lock(
+    registry: &LazyLock<Mutex<HashSet<usize>>>,
+) -> std::sync::MutexGuard<'_, HashSet<usize>> {
+    registry
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+static LIVE_WORLDS: LazyLock<Mutex<HashSet<usize>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
+static LIVE_BUILDERS: LazyLock<Mutex<HashSet<usize>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+
+fn register_world(ptr: *mut CosmosWorld) {
+    registry_lock(&LIVE_WORLDS).insert(ptr as usize);
+}
+
+fn register_builder(ptr: *mut CosmosRigidBodyBuilder) {
+    registry_lock(&LIVE_BUILDERS).insert(ptr as usize);
+}
+
+/// Remove `addr` from the world registry. `true` when it was live.
+fn unregister_world(addr: usize) -> bool {
+    registry_lock(&LIVE_WORLDS).remove(&addr)
+}
+
+/// Remove `addr` from the builder registry. `true` when it was live.
+fn unregister_builder(addr: usize) -> bool {
+    registry_lock(&LIVE_BUILDERS).remove(&addr)
+}
+
+fn world_registered(addr: usize) -> bool {
+    registry_lock(&LIVE_WORLDS).contains(&addr)
+}
+
+fn builder_registered(addr: usize) -> bool {
+    registry_lock(&LIVE_BUILDERS).contains(&addr)
+}
+
+/// Why a raw world/builder pointer was not treated as a live allocation.
+enum HandleFault {
+    /// The pointer is null. Callers that used to report `ERR_NULL_POINTER` keep
+    /// that code; callers that used to return a sentinel without touching the
+    /// error slot do the same.
+    Null,
+    /// The address is not aligned for `T`, or it was registered and then
+    /// destroyed (or never created by this crate's `*_create`).
+    Stale,
+}
+
+fn classify_handle<T>(ptr: *const T, usable: bool) -> Result<(), HandleFault> {
+    if ptr.is_null() {
+        return Err(HandleFault::Null);
+    }
+    let addr = ptr as usize;
+    if !addr.is_multiple_of(std::mem::align_of::<T>()) || !usable {
+        return Err(HandleFault::Stale);
+    }
+    Ok(())
+}
+
+/// Record `ERR_NULL_POINTER` or `ERR_INVALID_ARGUMENT` for a rejected handle.
+///
+/// An empty `null_message` means the entry point used to return its sentinel on
+/// a null pointer without touching the error slot. That silence is preserved.
+/// A stale or misaligned pointer always reports `ERR_INVALID_ARGUMENT`.
+fn report_handle(fault: HandleFault, null_message: &str, stale_message: &str) {
+    match fault {
+        HandleFault::Null if null_message.is_empty() => {}
+        HandleFault::Null => set_error(ERR_NULL_POINTER, null_message),
+        HandleFault::Stale => set_error(ERR_INVALID_ARGUMENT, stale_message),
+    }
+}
+
+/// Borrow a `CosmosWorld` after the null / alignment / registry checks.
+///
+/// A null pointer reports `ERR_NULL_POINTER` with `null_message`. A misaligned
+/// pointer, or one that is not currently in the live set (destroyed, or never
+/// created here), reports `ERR_INVALID_ARGUMENT` and is not dereferenced.
+///
+/// # Safety
+/// On `Some`, `ptr` points at a live `CosmosWorld` for the returned borrow.
+/// The caller must not hold another mutable borrow of the same world.
+unsafe fn cosmos_world_mut<'a>(
+    ptr: *mut CosmosWorld,
+    null_message: &str,
+) -> Option<&'a mut CosmosWorld> {
+    match classify_handle(ptr, world_registered(ptr as usize)) {
+        Ok(()) => Some(unsafe { &mut *ptr }),
+        Err(fault) => {
+            report_handle(
+                fault,
+                null_message,
+                "world handle is stale or was not created by cosmos_world_create",
+            );
+            None
+        }
+    }
+}
+
+/// Shared borrow of a `CosmosWorld`. Same contract as [`cosmos_world_mut`].
+///
+/// # Safety
+/// Same as [`cosmos_world_mut`], for a shared borrow.
+unsafe fn cosmos_world_ref<'a>(
+    ptr: *const CosmosWorld,
+    null_message: &str,
+) -> Option<&'a CosmosWorld> {
+    // SAFETY: the mutable entry only adds the unique-borrow obligation, which a
+    // shared borrow does not have. The checks are identical.
+    unsafe { cosmos_world_mut(ptr as *mut CosmosWorld, null_message).map(|world| &*world) }
+}
+
+/// Borrow a builder after the null / alignment / registry checks.
+///
+/// # Safety
+/// On `Some`, `ptr` points at a live `CosmosRigidBodyBuilder` for the borrow.
+unsafe fn cosmos_builder_mut<'a>(
+    ptr: *mut CosmosRigidBodyBuilder,
+    null_message: &str,
+) -> Option<&'a mut CosmosRigidBodyBuilder> {
+    match classify_handle(ptr, builder_registered(ptr as usize)) {
+        Ok(()) => Some(unsafe { &mut *ptr }),
+        Err(fault) => {
+            report_handle(
+                fault,
+                null_message,
+                "builder handle is stale or was not created here",
+            );
+            None
+        }
+    }
+}
+
+/// JNI-facing check: `Some` only for a world this crate currently has registered.
+///
+/// Unlike [`cosmos_world_mut`] this refuses an address that was never registered,
+/// because the JNI entries that call it received the pointer from Java and have
+/// no stack-world path. A null pointer reports `ERR_NULL_POINTER`; anything else
+/// that is not a live registration reports `ERR_INVALID_ARGUMENT`.
+///
+/// # Safety
+/// On `Some`, `ptr` is a world `cosmos_world_create` (or the JNI create path)
+/// registered and has not destroyed. The borrow must not outlive that world.
+pub unsafe fn cosmos_world_mut_registered<'a>(
+    ptr: *mut CosmosWorld,
+) -> Option<&'a mut CosmosWorld> {
+    match classify_handle(ptr, world_registered(ptr as usize)) {
+        Ok(()) => Some(unsafe { &mut *ptr }),
+        Err(fault) => {
+            report_handle(
+                fault,
+                "cosmos world is null",
+                "world handle is stale or was not created by cosmos_world_create",
+            );
+            None
+        }
+    }
+}
+
+/// Shared form of [`cosmos_world_mut_registered`].
+///
+/// # Safety
+/// Same as [`cosmos_world_mut_registered`], for a shared borrow.
+pub unsafe fn cosmos_world_ref_registered<'a>(ptr: *const CosmosWorld) -> Option<&'a CosmosWorld> {
+    unsafe { cosmos_world_mut_registered(ptr as *mut CosmosWorld).map(|world| &*world) }
+}
+
+/// JNI-facing check for a builder this crate currently has registered.
+///
+/// # Safety
+/// On `Some`, `ptr` is a builder the create entries registered and has not been
+/// destroyed or inserted. The borrow must not outlive that builder.
+pub unsafe fn cosmos_builder_mut_registered<'a>(
+    ptr: *mut CosmosRigidBodyBuilder,
+) -> Option<&'a mut CosmosRigidBodyBuilder> {
+    match classify_handle(ptr, builder_registered(ptr as usize)) {
+        Ok(()) => Some(unsafe { &mut *ptr }),
+        Err(fault) => {
+            report_handle(
+                fault,
+                "builder is null",
+                "builder handle is stale or was not created here",
+            );
+            None
+        }
+    }
+}
+
+/// Register a world the JNI layer allocated itself (`cosmosWorldCreate`).
+///
+/// The registry is not exposed for arbitrary insert/remove: this only records an
+/// address the caller has just produced with `Box::into_raw`, and the matching
+/// removal happens inside [`cosmos_world_destroy`].
+pub fn cosmos_register_world(ptr: *mut CosmosWorld) {
+    if !ptr.is_null() {
+        register_world(ptr);
+    }
+}
+
+/// Register a builder the JNI layer allocated itself.
+///
+/// Removal happens inside [`cosmos_builder_destroy`] and the two insert entries.
+pub fn cosmos_register_builder(ptr: *mut CosmosRigidBodyBuilder) {
+    if !ptr.is_null() {
+        register_builder(ptr);
+    }
+}
+
+/// Take ownership of a builder this crate registered.
+///
+/// Null, misaligned, retired and never-registered pointers yield `None` and are
+/// not freed. A live registration is removed before the `Box` is rebuilt, so a
+/// second insert or destroy of the same address cannot free it again.
+fn take_builder(builder: *mut CosmosRigidBodyBuilder) -> Option<Box<CosmosRigidBodyBuilder>> {
+    if builder.is_null() {
+        return None;
+    }
+    let addr = builder as usize;
+    if !addr.is_multiple_of(std::mem::align_of::<CosmosRigidBodyBuilder>())
+        || !unregister_builder(addr)
+    {
+        return None;
+    }
+    // SAFETY: `addr` was in the live set, so this is the allocation
+    // `register_builder` recorded and this call is the one that removed it.
+    Some(unsafe { Box::from_raw(builder) })
+}
+
+// ---------------------------------------------------------------------------
 // Builder
 // ---------------------------------------------------------------------------
 
@@ -193,12 +447,14 @@ pub extern "C" fn cosmos_satellite_builder(
             );
             return std::ptr::null_mut();
         }
-        Box::into_raw(Box::new(CosmosRigidBodyBuilder::new(satellite_builder(
+        let ptr = Box::into_raw(Box::new(CosmosRigidBodyBuilder::new(satellite_builder(
             mass,
             Vector::new(px, py, pz),
             Vector::new(vx, vy, vz),
             radius,
-        ))))
+        ))));
+        register_builder(ptr);
+        ptr
     })
 }
 
@@ -214,9 +470,11 @@ pub extern "C" fn cosmos_fixed_body_builder(
             set_error(ERR_INVALID_ARGUMENT, "position must be finite");
             return std::ptr::null_mut();
         }
-        Box::into_raw(Box::new(CosmosRigidBodyBuilder::new(fixed_body_builder(
+        let ptr = Box::into_raw(Box::new(CosmosRigidBodyBuilder::new(fixed_body_builder(
             Vector::new(px, py, pz),
-        ))))
+        ))));
+        register_builder(ptr);
+        ptr
     })
 }
 
@@ -226,7 +484,7 @@ pub extern "C" fn cosmos_builder_set_linear_damping(
     value: f64,
 ) {
     ffi_guard((), || {
-        if let Some(b) = unsafe { builder.as_mut() } {
+        if let Some(b) = unsafe { cosmos_builder_mut(builder, "") } {
             b.as_inner_mut().linear_damping = value;
         }
     });
@@ -238,7 +496,7 @@ pub extern "C" fn cosmos_builder_set_angular_damping(
     value: f64,
 ) {
     ffi_guard((), || {
-        if let Some(b) = unsafe { builder.as_mut() } {
+        if let Some(b) = unsafe { cosmos_builder_mut(builder, "") } {
             b.as_inner_mut().angular_damping = value;
         }
     });
@@ -250,7 +508,7 @@ pub extern "C" fn cosmos_builder_set_gravity_scale(
     value: f64,
 ) {
     ffi_guard((), || {
-        if let Some(b) = unsafe { builder.as_mut() } {
+        if let Some(b) = unsafe { cosmos_builder_mut(builder, "") } {
             b.as_inner_mut().gravity_scale = value;
         }
     });
@@ -266,8 +524,10 @@ pub extern "C" fn cosmos_builder_set_gravity_scale(
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_builder_lock_translations(builder: *mut CosmosRigidBodyBuilder) {
     ffi_guard((), || {
-        let Some(b) = (unsafe { builder.as_mut() }) else {
-            set_error(ERR_NULL_POINTER, "builder is null");
+        let Some(b) = (unsafe { cosmos_builder_mut(builder, "builder is null") }) else {
+            if builder.is_null() {
+                set_error(ERR_NULL_POINTER, "builder is null");
+            }
             return;
         };
         // SAFETY: `b` is a valid, aligned, uniquely-borrowed builder; `read`
@@ -281,13 +541,28 @@ pub extern "C" fn cosmos_builder_lock_translations(builder: *mut CosmosRigidBody
 }
 
 /// Explicitly free a builder that has **not been inserted**. After `cosmos_world_insert_body` ownership has
-/// already moved, and this function must **not** be called again (double free). null is a no-op.
+/// already moved, and this function must **not** be called again. null is a no-op. A pointer that was
+/// never registered, already destroyed, or misaligned is not freed; the error slot reports
+/// `ERR_INVALID_ARGUMENT` ("stale or not created here").
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_builder_destroy(builder: *mut CosmosRigidBodyBuilder) {
     ffi_guard((), || {
-        if !builder.is_null() {
-            drop(unsafe { Box::from_raw(builder) });
+        if builder.is_null() {
+            return;
         }
+        let addr = builder as usize;
+        if !addr.is_multiple_of(std::mem::align_of::<CosmosRigidBodyBuilder>())
+            || !unregister_builder(addr)
+        {
+            set_error(
+                ERR_INVALID_ARGUMENT,
+                "builder handle is stale or was not created here",
+            );
+            return;
+        }
+        // SAFETY: the address was in the live set, so it is still the allocation
+        // `register_builder` recorded, and this call is the one that removed it.
+        drop(unsafe { Box::from_raw(builder) });
     });
 }
 
@@ -351,17 +626,34 @@ pub extern "C" fn cosmos_world_create(
             verlet_substeps: verlet_substeps.max(1),
             ..CosmosWorldConfig::default()
         };
-        Box::into_raw(Box::new(CosmosWorld::new(cfg)))
+        let ptr = Box::into_raw(Box::new(CosmosWorld::new(cfg)));
+        register_world(ptr);
+        ptr
     })
 }
 
 /// Destroy a world produced by `cosmos_world_create`. null is a no-op.
+///
+/// A pointer that was never registered, already destroyed, or misaligned is not
+/// freed. The error slot reports `ERR_INVALID_ARGUMENT` ("stale or not created
+/// here"), and a second call on the same address takes that path.
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_destroy(world: *mut CosmosWorld) {
     ffi_guard((), || {
-        if !world.is_null() {
-            drop(unsafe { Box::from_raw(world) });
+        if world.is_null() {
+            return;
         }
+        let addr = world as usize;
+        if !addr.is_multiple_of(std::mem::align_of::<CosmosWorld>()) || !unregister_world(addr) {
+            set_error(
+                ERR_INVALID_ARGUMENT,
+                "world handle is stale or was not created by cosmos_world_create",
+            );
+            return;
+        }
+        // SAFETY: the address was in the live set, so it is still the allocation
+        // `register_world` recorded, and this call is the one that removed it.
+        drop(unsafe { Box::from_raw(world) });
     });
 }
 
@@ -377,7 +669,7 @@ pub extern "C" fn cosmos_world_set_sun_position(world: *mut CosmosWorld, pos: Ve
             set_error(ERR_INVALID_ARGUMENT, "sun position must be finite");
             return;
         }
-        if let Some(w) = unsafe { world.as_mut() } {
+        if let Some(w) = unsafe { cosmos_world_mut(world, "") } {
             w.set_sun_position(Vector::new(pos.x, pos.y, pos.z));
         }
     });
@@ -392,10 +684,12 @@ pub extern "C" fn cosmos_world_set_sun_position(world: *mut CosmosWorld, pos: Ve
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_set_central_body(world: *mut CosmosWorld, id: i32) -> u8 {
     ffi_guard(0, || {
-        let w = match unsafe { world.as_mut() } {
+        let w = match unsafe { cosmos_world_mut(world, "cosmos world is null") } {
             Some(t) => t,
             None => {
-                set_error(ERR_NULL_POINTER, "cosmos world is null");
+                if world.is_null() {
+                    set_error(ERR_NULL_POINTER, "cosmos world is null");
+                }
                 return 0;
             }
         };
@@ -428,7 +722,7 @@ pub extern "C" fn cosmos_world_add_celestial(
     max_sh_degree: u32,
 ) -> i32 {
     ffi_guard(-1, || {
-        let w = match unsafe { world.as_mut() } {
+        let w = match unsafe { cosmos_world_mut(world, "") } {
             Some(t) => t,
             None => return -1,
         };
@@ -446,7 +740,7 @@ pub extern "C" fn cosmos_world_add_celestial(
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_add_moon(world: *mut CosmosWorld, moon_index: i32) -> i32 {
     ffi_guard(-1, || {
-        let w = match unsafe { world.as_mut() } {
+        let w = match unsafe { cosmos_world_mut(world, "") } {
             Some(t) => t,
             None => return -1,
         };
@@ -466,7 +760,7 @@ pub extern "C" fn cosmos_world_add_moon(world: *mut CosmosWorld, moon_index: i32
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_add_n_body(world: *mut CosmosWorld, body: u64, mass: f64) -> u8 {
     ffi_guard(0, || {
-        let w = match unsafe { world.as_mut() } {
+        let w = match unsafe { cosmos_world_mut(world, "") } {
             Some(t) => t,
             None => return 0,
         };
@@ -499,17 +793,22 @@ pub extern "C" fn cosmos_world_insert_body_as_gravity_source(
 ) -> u64 {
     ffi_guard(0, || {
         // Take ownership first: every exit path below must free the builder.
-        let owned = if builder.is_null() {
-            None
-        } else {
-            Some(unsafe { Box::from_raw(builder) })
-        };
-        let Some(w) = (unsafe { world.as_mut() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let owned = take_builder(builder);
+        let Some(w) = (unsafe { cosmos_world_mut(world, "cosmos world is null") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return 0;
         };
         let Some(builder) = owned else {
-            set_error(ERR_NULL_POINTER, "builder is null");
+            if !builder.is_null() {
+                set_error(
+                    ERR_INVALID_ARGUMENT,
+                    "builder handle is stale or was not created here",
+                );
+            } else {
+                set_error(ERR_NULL_POINTER, "builder is null");
+            }
             return 0;
         };
         pack_handle(w.insert_body_as_gravity_source(builder.into_inner(), mass))
@@ -527,17 +826,22 @@ pub extern "C" fn cosmos_world_insert_body(
     builder: *mut CosmosRigidBodyBuilder,
 ) -> u64 {
     ffi_guard(0, || {
-        let owned = if builder.is_null() {
-            None
-        } else {
-            Some(unsafe { Box::from_raw(builder) })
-        };
-        let Some(w) = (unsafe { world.as_mut() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let owned = take_builder(builder);
+        let Some(w) = (unsafe { cosmos_world_mut(world, "cosmos world is null") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return 0;
         };
         let Some(builder) = owned else {
-            set_error(ERR_NULL_POINTER, "builder is null");
+            if !builder.is_null() {
+                set_error(
+                    ERR_INVALID_ARGUMENT,
+                    "builder handle is stale or was not created here",
+                );
+            } else {
+                set_error(ERR_NULL_POINTER, "builder is null");
+            }
             return 0;
         };
         pack_handle(w.insert_body(builder.into_inner()))
@@ -573,7 +877,7 @@ pub extern "C" fn cosmos_world_set_perturbation(
     enable_dynamical_friction: i32,
 ) -> u8 {
     ffi_guard(0, || {
-        let w = match unsafe { world.as_mut() } {
+        let w = match unsafe { cosmos_world_mut(world, "") } {
             Some(t) => t,
             None => return 0,
         };
@@ -647,10 +951,12 @@ pub extern "C" fn cosmos_world_set_space_weather(
     alpha: f64,
 ) -> u8 {
     ffi_guard(0, || {
-        let w = match unsafe { world.as_mut() } {
+        let w = match unsafe { cosmos_world_mut(world, "cosmos world is null") } {
             Some(t) => t,
             None => {
-                set_error(ERR_NULL_POINTER, "cosmos world is null");
+                if world.is_null() {
+                    set_error(ERR_NULL_POINTER, "cosmos world is null");
+                }
                 return 0;
             }
         };
@@ -694,10 +1000,12 @@ pub extern "C" fn cosmos_world_space_weather_out(
     out_alpha: *mut f64,
 ) -> u8 {
     ffi_guard(0, || {
-        let w = match unsafe { world.as_ref() } {
+        let w = match unsafe { cosmos_world_ref(world, "cosmos world is null") } {
             Some(t) => t,
             None => {
-                set_error(ERR_NULL_POINTER, "cosmos world is null");
+                if world.is_null() {
+                    set_error(ERR_NULL_POINTER, "cosmos world is null");
+                }
                 return 0;
             }
         };
@@ -768,8 +1076,10 @@ fn atmosphere_model_from_code(
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_set_atmosphere_model(world: *mut CosmosWorld, model: i32) -> u8 {
     ffi_guard(0, || {
-        let Some(w) = (unsafe { world.as_mut() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_mut(world, "cosmos world is null") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return 0;
         };
         let Some(model) = atmosphere_model_from_code(model) else {
@@ -796,8 +1106,10 @@ pub extern "C" fn cosmos_world_set_atmosphere_model(world: *mut CosmosWorld, mod
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_atmosphere_model(world: *const CosmosWorld) -> i32 {
     ffi_guard(COSMOS_ATMOSPHERE_INFER, || {
-        let Some(w) = (unsafe { world.as_ref() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_ref(world, "cosmos world is null") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return COSMOS_ATMOSPHERE_INFER;
         };
         clear_error();
@@ -833,10 +1145,12 @@ const STEP_PANIC_SENTINEL: i32 = i32::MIN;
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_step(world: *mut CosmosWorld, dt: f64) -> i32 {
     ffi_guard(STEP_PANIC_SENTINEL, || {
-        let w = match unsafe { world.as_mut() } {
+        let w = match unsafe { cosmos_world_mut(world, "cosmos world is null") } {
             Some(t) => t,
             None => {
-                set_error(ERR_NULL_POINTER, "cosmos world is null");
+                if world.is_null() {
+                    set_error(ERR_NULL_POINTER, "cosmos world is null");
+                }
                 return -2;
             }
         };
@@ -856,10 +1170,12 @@ pub extern "C" fn cosmos_world_step(world: *mut CosmosWorld, dt: f64) -> i32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_step_n(world: *mut CosmosWorld, dt: f64, n: u32) -> i32 {
     ffi_guard(1, || {
-        let w = match unsafe { world.as_mut() } {
+        let w = match unsafe { cosmos_world_mut(world, "cosmos world is null") } {
             Some(t) => t,
             None => {
-                set_error(ERR_NULL_POINTER, "cosmos world is null");
+                if world.is_null() {
+                    set_error(ERR_NULL_POINTER, "cosmos world is null");
+                }
                 return 1;
             }
         };
@@ -894,10 +1210,12 @@ pub extern "C" fn cosmos_world_create_shared_arena(
     out_size: *mut u64,
 ) -> i32 {
     ffi_guard(0, || {
-        let w = match unsafe { world.as_mut() } {
+        let w = match unsafe { cosmos_world_mut(world, "") } {
             Some(t) => t,
             None => {
-                set_error(ERR_NULL_POINTER, "cosmos world is null");
+                if world.is_null() {
+                    set_error(ERR_NULL_POINTER, "cosmos world is null");
+                }
                 return 0;
             }
         };
@@ -940,7 +1258,7 @@ pub extern "C" fn cosmos_world_create_shared_arena(
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_destroy_shared_arena(world: *mut CosmosWorld) {
     ffi_guard((), || {
-        if let Some(w) = unsafe { world.as_mut() } {
+        if let Some(w) = unsafe { cosmos_world_mut(world, "") } {
             w.destroy_shared_arena();
         }
     })
@@ -953,7 +1271,7 @@ pub extern "C" fn cosmos_world_destroy_shared_arena(world: *mut CosmosWorld) {
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_get_shared_arena_address(world: *const CosmosWorld) -> u64 {
     ffi_guard(0, || {
-        unsafe { world.as_ref() }.map_or(0, |w| w.shared_arena_address())
+        unsafe { cosmos_world_ref(world, "") }.map_or(0, |w| w.shared_arena_address())
     })
 }
 
@@ -964,7 +1282,7 @@ pub extern "C" fn cosmos_world_get_shared_arena_address(world: *const CosmosWorl
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_get_shared_arena_size(world: *const CosmosWorld) -> u64 {
     ffi_guard(0, || {
-        unsafe { world.as_ref() }.map_or(0, |w| w.shared_arena_size())
+        unsafe { cosmos_world_ref(world, "") }.map_or(0, |w| w.shared_arena_size())
     })
 }
 
@@ -985,7 +1303,7 @@ pub extern "C" fn cosmos_world_get_shared_arena_rejected_commands(
     world: *const CosmosWorld,
 ) -> u32 {
     ffi_guard(0, || {
-        unsafe { world.as_ref() }.map_or(0, |w| w.shared_arena_rejected_commands())
+        unsafe { cosmos_world_ref(world, "") }.map_or(0, |w| w.shared_arena_rejected_commands())
     })
 }
 
@@ -1003,7 +1321,7 @@ pub extern "C" fn cosmos_world_get_shared_arena_rejected_commands(
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_get_shared_arena_segment_count(world: *const CosmosWorld) -> u32 {
     ffi_guard(0, || {
-        unsafe { world.as_ref() }.map_or(0, |w| w.shared_arena_segment_count())
+        unsafe { cosmos_world_ref(world, "") }.map_or(0, |w| w.shared_arena_segment_count())
     })
 }
 
@@ -1017,7 +1335,7 @@ pub extern "C" fn cosmos_world_get_shared_arena_segment_address(
     index: u32,
 ) -> u64 {
     ffi_guard(0, || {
-        unsafe { world.as_ref() }.map_or(0, |w| w.shared_arena_segment_address(index))
+        unsafe { cosmos_world_ref(world, "") }.map_or(0, |w| w.shared_arena_segment_address(index))
     })
 }
 
@@ -1032,7 +1350,7 @@ pub extern "C" fn cosmos_world_get_shared_arena_segment_size(
     index: u32,
 ) -> u64 {
     ffi_guard(0, || {
-        unsafe { world.as_ref() }.map_or(0, |w| w.shared_arena_segment_size(index))
+        unsafe { cosmos_world_ref(world, "") }.map_or(0, |w| w.shared_arena_segment_size(index))
     })
 }
 
@@ -1049,7 +1367,8 @@ pub extern "C" fn cosmos_world_get_shared_arena_segment_logical_start(
     index: u32,
 ) -> u64 {
     ffi_guard(0, || {
-        unsafe { world.as_ref() }.map_or(0, |w| w.shared_arena_segment_logical_start(index))
+        unsafe { cosmos_world_ref(world, "") }
+            .map_or(0, |w| w.shared_arena_segment_logical_start(index))
     })
 }
 
@@ -1063,7 +1382,8 @@ pub extern "C" fn cosmos_world_get_shared_arena_segment_body_base(
     index: u32,
 ) -> u32 {
     ffi_guard(u32::MAX, || {
-        unsafe { world.as_ref() }.map_or(u32::MAX, |w| w.shared_arena_segment_body_base(index))
+        unsafe { cosmos_world_ref(world, "") }
+            .map_or(u32::MAX, |w| w.shared_arena_segment_body_base(index))
     })
 }
 
@@ -1079,7 +1399,8 @@ pub extern "C" fn cosmos_world_get_shared_arena_segment_body_capacity(
     index: u32,
 ) -> u32 {
     ffi_guard(0, || {
-        unsafe { world.as_ref() }.map_or(0, |w| w.shared_arena_segment_body_capacity(index))
+        unsafe { cosmos_world_ref(world, "") }
+            .map_or(0, |w| w.shared_arena_segment_body_capacity(index))
     })
 }
 
@@ -1094,7 +1415,8 @@ pub extern "C" fn cosmos_world_get_shared_arena_segment_handle_base(
     index: u32,
 ) -> u32 {
     ffi_guard(u32::MAX, || {
-        unsafe { world.as_ref() }.map_or(u32::MAX, |w| w.shared_arena_segment_handle_base(index))
+        unsafe { cosmos_world_ref(world, "") }
+            .map_or(u32::MAX, |w| w.shared_arena_segment_handle_base(index))
     })
 }
 
@@ -1108,7 +1430,8 @@ pub extern "C" fn cosmos_world_get_shared_arena_segment_handle_capacity(
     index: u32,
 ) -> u32 {
     ffi_guard(0, || {
-        unsafe { world.as_ref() }.map_or(0, |w| w.shared_arena_segment_handle_capacity(index))
+        unsafe { cosmos_world_ref(world, "") }
+            .map_or(0, |w| w.shared_arena_segment_handle_capacity(index))
     })
 }
 
@@ -1121,7 +1444,7 @@ pub extern "C" fn cosmos_body_translation_out(
     out: *mut Vec3,
 ) -> i32 {
     ffi_guard(-1, || {
-        let w = match unsafe { world.as_ref() } {
+        let w = match unsafe { cosmos_world_ref(world, "") } {
             Some(t) => t,
             None => return -1,
         };
@@ -1145,7 +1468,7 @@ pub extern "C" fn cosmos_body_linvel_out(
     out: *mut Vec3,
 ) -> i32 {
     ffi_guard(-1, || {
-        let w = match unsafe { world.as_ref() } {
+        let w = match unsafe { cosmos_world_ref(world, "") } {
             Some(t) => t,
             None => return -1,
         };
@@ -1165,7 +1488,7 @@ pub extern "C" fn cosmos_body_linvel_out(
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_body_mass(world: *const CosmosWorld, body: u64) -> f64 {
     ffi_guard(-1.0, || {
-        let w = match unsafe { world.as_ref() } {
+        let w = match unsafe { cosmos_world_ref(world, "") } {
             Some(t) => t,
             None => return -1.0,
         };
@@ -1191,8 +1514,10 @@ pub extern "C" fn cosmos_body_set_angvel(
     z: f64,
 ) -> u32 {
     ffi_guard(ERR_INTERNAL, || {
-        let Some(w) = (unsafe { world.as_mut() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_mut(world, "cosmos world is null") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return ERR_NULL_POINTER;
         };
         if !finite(&[x, y, z]) {
@@ -1226,8 +1551,10 @@ pub extern "C" fn cosmos_body_add_torque_impulse(
     z: f64,
 ) -> u32 {
     ffi_guard(ERR_INTERNAL, || {
-        let Some(w) = (unsafe { world.as_mut() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_mut(world, "cosmos world is null") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return ERR_NULL_POINTER;
         };
         if !finite(&[x, y, z]) {
@@ -1251,7 +1578,7 @@ pub extern "C" fn cosmos_body_angvel_out(
     out: *mut Vec3,
 ) -> i32 {
     ffi_guard(-1, || {
-        let Some(w) = (unsafe { world.as_ref() }) else {
+        let Some(w) = (unsafe { cosmos_world_ref(world, "cosmos world is null") }) else {
             return -1;
         };
         let Some(v) = w.body_angvel(unpack_handle(body)) else {
@@ -1279,7 +1606,7 @@ pub extern "C" fn cosmos_hill_radius_for(
     eccentricity: f64,
 ) -> f64 {
     ffi_guard(f64::NAN, || {
-        let w = match unsafe { world.as_ref() } {
+        let w = match unsafe { cosmos_world_ref(world, "") } {
             Some(t) => t,
             None => return f64::NAN,
         };
@@ -1292,7 +1619,7 @@ pub extern "C" fn cosmos_hill_radius_for(
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_dynamic_body_count(world: *const CosmosWorld) -> u32 {
     ffi_guard(0, || {
-        let w = match unsafe { world.as_ref() } {
+        let w = match unsafe { cosmos_world_ref(world, "") } {
             Some(t) => t,
             None => return 0,
         };
@@ -1313,7 +1640,7 @@ pub extern "C" fn cosmos_world_dynamic_body_count(world: *const CosmosWorld) -> 
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_dynamic_body_snapshot_count(world: *const CosmosWorld) -> u32 {
     ffi_guard(0, || {
-        let w = match unsafe { world.as_ref() } {
+        let w = match unsafe { cosmos_world_ref(world, "") } {
             Some(t) => t,
             None => return 0,
         };
@@ -1360,10 +1687,12 @@ pub extern "C" fn cosmos_world_dynamic_body_snapshot(
     capacity: u32,
 ) -> u32 {
     ffi_guard(0, || {
-        let w = match unsafe { world.as_ref() } {
+        let w = match unsafe { cosmos_world_ref(world, "") } {
             Some(t) => t,
             None => {
-                set_error(ERR_NULL_POINTER, "cosmos world is null");
+                if world.is_null() {
+                    set_error(ERR_NULL_POINTER, "cosmos world is null");
+                }
                 return 0;
             }
         };
@@ -1443,8 +1772,10 @@ pub extern "C" fn cosmos_world_dynamic_body_snapshot(
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_enable_radio(world: *mut CosmosWorld) -> u8 {
     ffi_guard(0, || {
-        let Some(w) = (unsafe { world.as_mut() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_mut(world, "") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return 0;
         };
         w.enable_radio();
@@ -1456,7 +1787,7 @@ pub extern "C" fn cosmos_world_enable_radio(world: *mut CosmosWorld) -> u8 {
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_radio_enabled(world: *const CosmosWorld) -> u8 {
     ffi_guard(0, || {
-        unsafe { world.as_ref() }.map_or(0, |w| w.radio_enabled() as u8)
+        unsafe { cosmos_world_ref(world, "") }.map_or(0, |w| w.radio_enabled() as u8)
     })
 }
 
@@ -1465,8 +1796,10 @@ pub extern "C" fn cosmos_world_radio_enabled(world: *const CosmosWorld) -> u8 {
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_radio_set_wave_speed(world: *mut CosmosWorld, speed: f64) -> u8 {
     ffi_guard(0, || {
-        let Some(w) = (unsafe { world.as_mut() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_mut(world, "cosmos world is null") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return 0;
         };
         if !w.radio_enabled() {
@@ -1481,7 +1814,7 @@ pub extern "C" fn cosmos_world_radio_set_wave_speed(world: *mut CosmosWorld, spe
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_radio_wave_speed(world: *const CosmosWorld) -> f64 {
     ffi_guard(0.0, || {
-        unsafe { world.as_ref() }.map_or(0.0, |w| w.radio_wave_speed())
+        unsafe { cosmos_world_ref(world, "") }.map_or(0.0, |w| w.radio_wave_speed())
     })
 }
 
@@ -1493,8 +1826,10 @@ pub extern "C" fn cosmos_world_radio_add_reflector(
     radius: f64,
 ) -> u8 {
     ffi_guard(0, || {
-        let Some(w) = (unsafe { world.as_mut() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_mut(world, "cosmos world is null") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return 0;
         };
         if !radius.is_finite() || radius <= 0.0 {
@@ -1512,7 +1847,7 @@ pub extern "C" fn cosmos_world_radio_add_reflector(
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_radio_remove_reflector(world: *mut CosmosWorld, body: u64) {
     ffi_guard((), || {
-        if let Some(w) = unsafe { world.as_mut() } {
+        if let Some(w) = unsafe { cosmos_world_mut(world, "") } {
             w.radio_remove_reflector(unpack_handle(body));
         }
     });
@@ -1530,8 +1865,10 @@ pub extern "C" fn cosmos_world_radio_register_node(
     values: *const f64,
 ) -> u8 {
     ffi_guard(0, || {
-        let Some(w) = (unsafe { world.as_mut() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_mut(world, "cosmos world is null") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return 0;
         };
         if values.is_null() {
@@ -1572,7 +1909,7 @@ pub extern "C" fn cosmos_world_radio_register_node(
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_radio_unregister_node(world: *mut CosmosWorld, id: f64) {
     ffi_guard((), || {
-        if let Some(w) = unsafe { world.as_mut() } {
+        if let Some(w) = unsafe { cosmos_world_mut(world, "") } {
             w.radio_unregister_node(id.to_bits());
         }
     });
@@ -1589,8 +1926,10 @@ pub extern "C" fn cosmos_world_radio_submit_signal(
     values: *const f64,
 ) -> u8 {
     ffi_guard(0, || {
-        let Some(w) = (unsafe { world.as_mut() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_mut(world, "cosmos world is null") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return 0;
         };
         if values.is_null() {
@@ -1643,8 +1982,10 @@ pub extern "C" fn cosmos_world_radio_take_results(
     capacity: u32,
 ) -> u32 {
     ffi_guard(0, || {
-        let Some(w) = (unsafe { world.as_mut() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_mut(world, "cosmos world is null") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return 0;
         };
         // capacity == 0 is checked before the out pointer: zero capacity needs no buffer at all, so
@@ -1675,8 +2016,10 @@ pub extern "C" fn cosmos_world_radio_take_results(
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_radio_step(world: *mut CosmosWorld) -> u8 {
     ffi_guard(0, || {
-        let Some(w) = (unsafe { world.as_mut() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_mut(world, "cosmos world is null") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return 0;
         };
         if !w.radio_enabled() {
@@ -1706,8 +2049,10 @@ pub unsafe extern "C" fn cosmos_world_auto_recenter(
     out_offset: *mut f64,
 ) -> u8 {
     ffi_guard(0, || {
-        let Some(w) = (unsafe { world.as_mut() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_mut(world, "cosmos world is null") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return 0;
         };
         if !threshold.is_finite() || threshold <= 0.0 {
@@ -1879,8 +2224,10 @@ fn frame_error_code(e: FrameError) -> u32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_frame_add_root(world: *mut CosmosWorld) -> u32 {
     ffi_guard(0, || {
-        let Some(w) = (unsafe { world.as_mut() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_mut(world, "") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return 0;
         };
         w.frames_mut().graph_mut().add_root().index() + 1
@@ -1900,8 +2247,10 @@ pub extern "C" fn cosmos_frame_add_child(
     dz: f64,
 ) -> u32 {
     ffi_guard(0, || {
-        let Some(w) = (unsafe { world.as_mut() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_mut(world, "") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return 0;
         };
         if !finite(&[dx, dy, dz]) {
@@ -1943,8 +2292,10 @@ pub extern "C" fn cosmos_frame_add_child_leveled(
 ) -> u32 {
     ffi_guard(0, || {
         use crate::frames::FrameLevel;
-        let Some(w) = (unsafe { world.as_mut() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_mut(world, "") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return 0;
         };
         if !finite(&[dx, dy, dz]) {
@@ -1989,8 +2340,10 @@ pub extern "C" fn cosmos_frame_set_barycenter(
     member_count: u32,
 ) -> u32 {
     ffi_guard(COSMOS_FRAME_UNKNOWN_FRAME, || {
-        let Some(w) = (unsafe { world.as_mut() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_mut(world, "") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return COSMOS_FRAME_UNKNOWN_FRAME;
         };
         if member_count == 0 {
@@ -2038,8 +2391,10 @@ pub extern "C" fn cosmos_body_reparent_frame(
     new_frame: u32,
 ) -> u32 {
     ffi_guard(COSMOS_FRAME_UNKNOWN_FRAME, || {
-        let Some(w) = (unsafe { world.as_mut() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_mut(world, "") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return COSMOS_FRAME_UNKNOWN_FRAME;
         };
         let handle = unpack_handle(body);
@@ -2081,8 +2436,10 @@ pub extern "C" fn cosmos_frame_add_sector(
 ) -> u32 {
     ffi_guard(0, || {
         use crate::sector::{SECTOR_INDEX_BYTES, SectorIndex, SectorLattice};
-        let Some(w) = (unsafe { world.as_mut() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_mut(world, "") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return 0;
         };
         let Some(lattice) = SectorLattice::new(edge_exp) else {
@@ -2122,8 +2479,10 @@ pub extern "C" fn cosmos_frame_sector_out(
 ) -> u32 {
     ffi_guard(0, || {
         use crate::sector::SECTOR_INDEX_BYTES;
-        let Some(w) = (unsafe { world.as_ref() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_ref(world, "") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return 0;
         };
         let id = frame_arg(frame);
@@ -2162,8 +2521,10 @@ pub extern "C" fn cosmos_world_sector_of(
 ) -> u32 {
     ffi_guard(0, || {
         use crate::sector::SECTOR_INDEX_BYTES;
-        let Some(w) = (unsafe { world.as_ref() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_ref(world, "") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return 0;
         };
         let Some(index) = w.frames().graph().sector_of(Position::new(x, y, z)) else {
@@ -2245,8 +2606,10 @@ pub extern "C" fn cosmos_frame_add_domain(
 ) -> u32 {
     ffi_guard(0, || {
         use crate::domain::{DOMAIN_INDEX_BYTES, DomainIndex, DomainLattice};
-        let Some(w) = (unsafe { world.as_mut() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_mut(world, "") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return 0;
         };
         let Some(lattice) = DomainLattice::new(edge_exp) else {
@@ -2286,8 +2649,10 @@ pub extern "C" fn cosmos_frame_domain_out(
 ) -> u32 {
     ffi_guard(0, || {
         use crate::domain::DOMAIN_INDEX_BYTES;
-        let Some(w) = (unsafe { world.as_ref() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_ref(world, "") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return 0;
         };
         let id = frame_arg(frame);
@@ -2330,8 +2695,10 @@ pub extern "C" fn cosmos_world_domain_of(
 ) -> u32 {
     ffi_guard(0, || {
         use crate::domain::DOMAIN_INDEX_BYTES;
-        let Some(w) = (unsafe { world.as_ref() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_ref(world, "") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return 0;
         };
         let Some(index) = w.frames().graph().domain_of(Position::new(x, y, z)) else {
@@ -2382,8 +2749,10 @@ pub extern "C" fn cosmos_domain_default_edge_exp() -> u32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_domain_register(world: *mut CosmosWorld, frame: u32) -> u32 {
     ffi_guard(COSMOS_FRAME_UNKNOWN_FRAME, || {
-        let Some(w) = (unsafe { world.as_mut() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_mut(world, "") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return COSMOS_FRAME_UNKNOWN_FRAME;
         };
         let id = frame_arg(frame);
@@ -2401,8 +2770,10 @@ pub extern "C" fn cosmos_domain_register(world: *mut CosmosWorld, frame: u32) ->
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_domain_unload(world: *mut CosmosWorld, frame: u32) -> u32 {
     ffi_guard(COSMOS_FRAME_UNKNOWN_FRAME, || {
-        let Some(w) = (unsafe { world.as_mut() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_mut(world, "") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return COSMOS_FRAME_UNKNOWN_FRAME;
         };
         let id = frame_arg(frame);
@@ -2419,8 +2790,10 @@ pub extern "C" fn cosmos_domain_unload(world: *mut CosmosWorld, frame: u32) -> u
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_domain_load(world: *mut CosmosWorld, frame: u32) -> u32 {
     ffi_guard(COSMOS_FRAME_UNKNOWN_FRAME, || {
-        let Some(w) = (unsafe { world.as_mut() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_mut(world, "") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return COSMOS_FRAME_UNKNOWN_FRAME;
         };
         let id = frame_arg(frame);
@@ -2435,8 +2808,10 @@ pub extern "C" fn cosmos_domain_load(world: *mut CosmosWorld, frame: u32) -> u32
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_domain_is_loaded(world: *const CosmosWorld, frame: u32) -> i32 {
     ffi_guard(-1, || {
-        let Some(w) = (unsafe { world.as_ref() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_ref(world, "") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return -1;
         };
         let id = frame_arg(frame);
@@ -2452,8 +2827,10 @@ pub extern "C" fn cosmos_domain_is_loaded(world: *const CosmosWorld, frame: u32)
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_domain_loaded_count(world: *const CosmosWorld) -> u32 {
     ffi_guard(0, || {
-        let Some(w) = (unsafe { world.as_ref() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_ref(world, "") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return 0;
         };
         w.domain_loaded_count() as u32
@@ -2467,8 +2844,10 @@ pub extern "C" fn cosmos_domain_loaded_count(world: *const CosmosWorld) -> u32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_time(world: *const CosmosWorld) -> i64 {
     ffi_guard(0, || {
-        let Some(w) = (unsafe { world.as_ref() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_ref(world, "") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return 0;
         };
         w.timestamp()
@@ -2482,8 +2861,10 @@ pub extern "C" fn cosmos_world_time(world: *const CosmosWorld) -> i64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_set_time(world: *mut CosmosWorld, micros: i64) -> u32 {
     ffi_guard(ERR_NULL_POINTER, || {
-        let Some(w) = (unsafe { world.as_mut() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_mut(world, "") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return ERR_NULL_POINTER;
         };
         // Any i64 microseconds value is a legal instant (negatives included), so there is no "illegal input" branch.
@@ -2511,8 +2892,10 @@ pub extern "C" fn cosmos_domain_restore_catch_up(
     out_gap: *mut i64,
 ) -> u32 {
     ffi_guard(COSMOS_FRAME_ARCHIVE_IO, || {
-        let Some(w) = (unsafe { world.as_mut() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_mut(world, "") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return COSMOS_FRAME_ARCHIVE_IO;
         };
         let Some(path) = path_from_raw(path, path_len) else {
@@ -2542,8 +2925,10 @@ pub extern "C" fn cosmos_domain_restore_catch_up(
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_domain_unloaded_count(world: *const CosmosWorld) -> u32 {
     ffi_guard(0, || {
-        let Some(w) = (unsafe { world.as_ref() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_ref(world, "") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return 0;
         };
         w.domain_unloaded_count() as u32
@@ -2602,8 +2987,10 @@ pub extern "C" fn cosmos_domain_archive(
     path_len: u32,
 ) -> u32 {
     ffi_guard(COSMOS_FRAME_ARCHIVE_IO, || {
-        let Some(w) = (unsafe { world.as_mut() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_mut(world, "") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return COSMOS_FRAME_ARCHIVE_IO;
         };
         let Some(path) = path_from_raw(path, path_len) else {
@@ -2636,8 +3023,10 @@ pub extern "C" fn cosmos_domain_restore(
     path_len: u32,
 ) -> u32 {
     ffi_guard(COSMOS_FRAME_ARCHIVE_IO, || {
-        let Some(w) = (unsafe { world.as_mut() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_mut(world, "") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return COSMOS_FRAME_ARCHIVE_IO;
         };
         let Some(path) = path_from_raw(path, path_len) else {
@@ -2717,8 +3106,10 @@ pub extern "C" fn cosmos_domain_restore_out(
     out_report: *mut CosmosDomainRestoreReport,
 ) -> u32 {
     ffi_guard(COSMOS_FRAME_ARCHIVE_IO, || {
-        let Some(w) = (unsafe { world.as_mut() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_mut(world, "") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return COSMOS_FRAME_ARCHIVE_IO;
         };
         let Some(path) = path_from_raw(path, path_len) else {
@@ -2758,8 +3149,10 @@ pub extern "C" fn cosmos_domain_restore_catch_up_out(
     out_report: *mut CosmosDomainRestoreReport,
 ) -> u32 {
     ffi_guard(COSMOS_FRAME_ARCHIVE_IO, || {
-        let Some(w) = (unsafe { world.as_mut() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_mut(world, "") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return COSMOS_FRAME_ARCHIVE_IO;
         };
         let Some(path) = path_from_raw(path, path_len) else {
@@ -2803,8 +3196,10 @@ pub extern "C" fn cosmos_world_save(
 ) -> u32 {
     ffi_guard(COSMOS_FRAME_ARCHIVE_IO, || {
         use crate::world_store::WorldStoreError;
-        let Some(w) = (unsafe { world.as_ref() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_ref(world, "") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return COSMOS_FRAME_ARCHIVE_IO;
         };
         let Some(path) = path_from_raw(path, path_len) else {
@@ -2876,8 +3271,10 @@ pub extern "C" fn cosmos_world_load(
 ) -> u32 {
     ffi_guard(COSMOS_FRAME_ARCHIVE_IO, || {
         use crate::world_store::WorldStoreError;
-        let Some(w) = (unsafe { world.as_mut() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_mut(world, "") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return COSMOS_FRAME_ARCHIVE_IO;
         };
         let Some(path) = path_from_raw(path, path_len) else {
@@ -2931,8 +3328,10 @@ pub extern "C" fn cosmos_world_load(
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_frame_level(world: *const CosmosWorld, frame: u32) -> i32 {
     ffi_guard(-2, || {
-        let Some(w) = (unsafe { world.as_ref() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_ref(world, "") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return -2;
         };
         let id = frame_arg(frame);
@@ -2962,8 +3361,10 @@ pub extern "C" fn cosmos_frame_set_name(
     name_len: u32,
 ) -> u32 {
     ffi_guard(COSMOS_FRAME_UNKNOWN_FRAME, || {
-        let Some(w) = (unsafe { world.as_mut() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_mut(world, "") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return ERR_NULL_POINTER;
         };
         // An empty string and null mean the same: "no name". An archive has exactly one representation, otherwise after a round trip
@@ -3009,8 +3410,10 @@ pub extern "C" fn cosmos_frame_set_name(
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_frame_name_len(world: *const CosmosWorld, frame: u32) -> i64 {
     ffi_guard(-1, || {
-        let Some(w) = (unsafe { world.as_ref() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_ref(world, "") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return -1;
         };
         let id = frame_arg(frame);
@@ -3037,8 +3440,10 @@ pub extern "C" fn cosmos_frame_name_out(
     capacity: u32,
 ) -> i64 {
     ffi_guard(-1, || {
-        let Some(w) = (unsafe { world.as_ref() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_ref(world, "") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return -1;
         };
         let id = frame_arg(frame);
@@ -3078,8 +3483,10 @@ pub extern "C" fn cosmos_frame_add_child_spinning(
     wz: f64,
 ) -> u32 {
     ffi_guard(0, || {
-        let Some(w) = (unsafe { world.as_mut() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_mut(world, "") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return 0;
         };
         if !finite(&[dx, dy, dz, wx, wy, wz]) {
@@ -3114,8 +3521,10 @@ pub extern "C" fn cosmos_frame_set_angular_velocity(
     wz: f64,
 ) -> u32 {
     ffi_guard(COSMOS_FRAME_UNKNOWN_FRAME, || {
-        let Some(w) = (unsafe { world.as_mut() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_mut(world, "") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return COSMOS_FRAME_NON_FINITE;
         };
         if !finite(&[wx, wy, wz]) {
@@ -3149,8 +3558,10 @@ pub extern "C" fn cosmos_frame_set_rotation(
     qw: f64,
 ) -> u32 {
     ffi_guard(COSMOS_FRAME_UNKNOWN_FRAME, || {
-        let Some(w) = (unsafe { world.as_mut() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_mut(world, "") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return COSMOS_FRAME_NON_FINITE;
         };
         if !finite(&[qi, qj, qk, qw]) {
@@ -3185,8 +3596,10 @@ pub extern "C" fn cosmos_frame_angular_velocity_out(
     out_xyz: *mut f64,
 ) -> u32 {
     ffi_guard(0, || {
-        let Some(w) = (unsafe { world.as_ref() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_ref(world, "") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return 0;
         };
         let Some(out) =
@@ -3223,8 +3636,10 @@ pub extern "C" fn cosmos_body_assign_frame_local(
     lz: f64,
 ) -> u32 {
     ffi_guard(COSMOS_FRAME_NON_FINITE, || {
-        let Some(w) = (unsafe { world.as_mut() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_mut(world, "") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return COSMOS_FRAME_NON_FINITE;
         };
         if !finite(&[lx, ly, lz]) {
@@ -3243,8 +3658,10 @@ pub extern "C" fn cosmos_body_assign_frame_local(
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_body_detach_frame(world: *mut CosmosWorld, body: u64) -> u32 {
     ffi_guard(0, || {
-        let Some(w) = (unsafe { world.as_mut() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_mut(world, "") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return 0;
         };
         u32::from(w.detach_frame(unpack_handle(body)))
@@ -3261,8 +3678,10 @@ pub extern "C" fn cosmos_body_frame_local_out(
     out_xyz: *mut f64,
 ) -> u32 {
     ffi_guard(0, || {
-        let Some(w) = (unsafe { world.as_ref() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_ref(world, "") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return 0;
         };
         let handle = unpack_handle(body);
@@ -3298,8 +3717,10 @@ pub extern "C" fn cosmos_body_frame_local_out(
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_body_frame_id(world: *const CosmosWorld, body: u64) -> u32 {
     ffi_guard(0, || {
-        let Some(w) = (unsafe { world.as_ref() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_ref(world, "") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return 0;
         };
         w.frames()
@@ -3312,8 +3733,10 @@ pub extern "C" fn cosmos_body_frame_id(world: *const CosmosWorld, body: u64) -> 
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_framed_body_count(world: *const CosmosWorld) -> u32 {
     ffi_guard(0, || {
-        let Some(w) = (unsafe { world.as_ref() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_ref(world, "") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return 0;
         };
         w.frames().len() as u32
@@ -3324,8 +3747,10 @@ pub extern "C" fn cosmos_world_framed_body_count(world: *const CosmosWorld) -> u
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_frame_count(world: *const CosmosWorld) -> u32 {
     ffi_guard(0, || {
-        let Some(w) = (unsafe { world.as_ref() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_ref(world, "") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return 0;
         };
         w.frames().graph().len() as u32
@@ -3344,8 +3769,10 @@ pub extern "C" fn cosmos_separation_between_bodies(
     out_xyz: *mut f64,
 ) -> u32 {
     ffi_guard(COSMOS_FRAME_UNKNOWN_FRAME, || {
-        let Some(w) = (unsafe { world.as_ref() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_ref(world, "") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return COSMOS_FRAME_UNKNOWN_FRAME;
         };
         let Some(out) =
@@ -3411,8 +3838,10 @@ pub extern "C" fn cosmos_world_export_frame_slots(
 ) -> u32 {
     ffi_guard(COSMOS_FRAME_UNKNOWN_FRAME, || {
         use crate::frame_replay::{ATTACH_SLOTS, SCOPE_SLOTS};
-        let Some(w) = (unsafe { world.as_ref() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_ref(world, "") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return COSMOS_FRAME_UNKNOWN_FRAME;
         };
         let (scopes, attaches, _domains) = w.encode_frame_recording();
@@ -3472,8 +3901,10 @@ pub extern "C" fn cosmos_world_export_frame_domains(
 ) -> u32 {
     ffi_guard(COSMOS_FRAME_UNKNOWN_FRAME, || {
         use crate::frame_replay::DOMAIN_SLOTS;
-        let Some(w) = (unsafe { world.as_ref() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_ref(world, "") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return COSMOS_FRAME_UNKNOWN_FRAME;
         };
         let (_, _, domains) = w.encode_frame_recording();
@@ -3519,8 +3950,10 @@ pub extern "C" fn cosmos_world_restore_frame_slots(
 ) -> u32 {
     ffi_guard(COSMOS_FRAME_UNKNOWN_FRAME, || {
         use crate::frame_replay::{ATTACH_SLOTS, ReplayError, SCOPE_SLOTS};
-        let Some(w) = (unsafe { world.as_mut() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_mut(world, "") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return COSMOS_FRAME_UNKNOWN_FRAME;
         };
         let scope_slots: &[f64] = if scope_items == 0 {
@@ -3576,8 +4009,10 @@ pub extern "C" fn cosmos_world_restore_recording(
 ) -> u32 {
     ffi_guard(COSMOS_FRAME_UNKNOWN_FRAME, || {
         use crate::frame_replay::ReplayError;
-        let Some(w) = (unsafe { world.as_mut() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_mut(world, "") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return COSMOS_FRAME_UNKNOWN_FRAME;
         };
         if blob.is_null() {
@@ -3648,8 +4083,10 @@ pub extern "C" fn cosmos_world_restore_frame_domains(
 ) -> u32 {
     ffi_guard(COSMOS_FRAME_UNKNOWN_FRAME, || {
         use crate::frame_replay::{DOMAIN_SLOTS, ReplayError};
-        let Some(w) = (unsafe { world.as_mut() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_mut(world, "") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return COSMOS_FRAME_UNKNOWN_FRAME;
         };
         let domain_slots: &[f64] = if domain_items == 0 {
@@ -3691,8 +4128,10 @@ pub extern "C" fn cosmos_world_restore_frame_domains(
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_build_nearby_stars(world: *mut CosmosWorld, galaxy: u64) -> u32 {
     ffi_guard(ERR_NULL_POINTER, || {
-        let Some(w) = (unsafe { world.as_mut() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_mut(world, "") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return ERR_NULL_POINTER;
         };
         // FFI frame handles are **1-based** (0 = none) while the frame graph is 0-based internally:
@@ -3724,8 +4163,10 @@ pub extern "C" fn cosmos_world_build_nearby_stars(world: *mut CosmosWorld, galax
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_register_stellar_gravity(world: *mut CosmosWorld, n: u32) -> u32 {
     ffi_guard(ERR_NULL_POINTER, || {
-        let Some(w) = (unsafe { world.as_mut() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_mut(world, "") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return ERR_NULL_POINTER;
         };
         // The star frames in the frame tree are the ones already built. Look them up by name so that the host need not store handles.
@@ -3764,8 +4205,10 @@ pub extern "C" fn cosmos_world_register_stellar_gravity(world: *mut CosmosWorld,
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_build_exoplanets(world: *mut CosmosWorld) -> u32 {
     ffi_guard(ERR_NULL_POINTER, || {
-        let Some(w) = (unsafe { world.as_mut() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_mut(world, "") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return ERR_NULL_POINTER;
         };
         // Rebuild the star frame table (a name lookup as above).
@@ -3790,8 +4233,10 @@ pub extern "C" fn cosmos_world_build_exoplanets(world: *mut CosmosWorld) -> u32 
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_register_exoplanet_gravity(world: *mut CosmosWorld) -> u32 {
     ffi_guard(ERR_NULL_POINTER, || {
-        let Some(w) = (unsafe { world.as_mut() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_mut(world, "") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return ERR_NULL_POINTER;
         };
         let mut frames = crate::exoplanets::ExoplanetFrames {
@@ -3822,8 +4267,10 @@ pub extern "C" fn cosmos_world_celestial_root_position(
     out: *mut f64,
 ) -> u32 {
     ffi_guard(ERR_NULL_POINTER, || {
-        let Some(w) = (unsafe { world.as_ref() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_ref(world, "") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return ERR_NULL_POINTER;
         };
         if out.is_null() {
@@ -3859,8 +4306,10 @@ pub extern "C" fn cosmos_frame_by_name(
     name_len: u32,
 ) -> u32 {
     ffi_guard(0, || {
-        let Some(w) = (unsafe { world.as_ref() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_ref(world, "") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return 0;
         };
         if name.is_null() || name_len == 0 {
@@ -3888,8 +4337,10 @@ pub extern "C" fn cosmos_frame_by_name(
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_celestial_count(world: *const CosmosWorld) -> u32 {
     ffi_guard(0, || {
-        let Some(w) = (unsafe { world.as_ref() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_ref(world, "") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return 0;
         };
         u32::try_from(w.celestials().len()).unwrap_or(u32::MAX)
@@ -4192,8 +4643,10 @@ pub extern "C" fn cosmos_star_system_build(
     out_system: *mut u32,
 ) -> u32 {
     ffi_guard(ERR_NULL_POINTER, || {
-        let Some(w) = (unsafe { world.as_mut() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_mut(world, "") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return ERR_NULL_POINTER;
         };
         let (Some(out_barycenter), Some(out_system)) =
@@ -4317,8 +4770,10 @@ pub extern "C" fn cosmos_star_system_attach_planet(
     out_planet: *mut u32,
 ) -> u32 {
     ffi_guard(ERR_NULL_POINTER, || {
-        let Some(w) = (unsafe { world.as_mut() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_mut(world, "") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return ERR_NULL_POINTER;
         };
         let Some(out_planet) = (unsafe { out_planet.as_mut() }) else {
@@ -4357,8 +4812,10 @@ pub extern "C" fn cosmos_frame_set_exact_anchor(
     len: u32,
 ) -> u32 {
     ffi_guard(ERR_NULL_POINTER, || {
-        let Some(w) = (unsafe { world.as_mut() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_mut(world, "") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return ERR_NULL_POINTER;
         };
         if len == 0 {
@@ -4404,8 +4861,10 @@ pub extern "C" fn cosmos_frame_exact_anchor_out(
     written: *mut u32,
 ) -> u32 {
     ffi_guard(ERR_NULL_POINTER, || {
-        let Some(w) = (unsafe { world.as_ref() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_ref(world, "") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return ERR_NULL_POINTER;
         };
         let Some(written) = (unsafe { written.as_mut() }) else {
@@ -4467,8 +4926,10 @@ pub extern "C" fn cosmos_body_set_class(
     ffi_guard(ERR_NULL_POINTER, || {
         use crate::body_role::BodyClass;
         use crate::star_system::PlanetClass;
-        let Some(w) = (unsafe { world.as_mut() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_mut(world, "") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return ERR_NULL_POINTER;
         };
         let frame = frame_arg(frame);
@@ -4519,8 +4980,10 @@ pub extern "C" fn cosmos_body_class_out(
     ffi_guard(ERR_NULL_POINTER, || {
         use crate::body_role::BodyClass;
         use crate::star_system::PlanetClass;
-        let Some(w) = (unsafe { world.as_ref() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_ref(world, "") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return ERR_NULL_POINTER;
         };
         let (Some(out_tag), Some(out_frame), Some(out_star)) = (
@@ -4823,7 +5286,7 @@ fn trim_error_code(error: crate::flight::TrimError) -> u32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_body_count(world: *const CosmosWorld) -> u32 {
     ffi_guard(0, || {
-        unsafe { world.as_ref() }.map_or(0, |w| w.body_count() as u32)
+        unsafe { cosmos_world_ref(world, "") }.map_or(0, |w| w.body_count() as u32)
     })
 }
 
@@ -4853,8 +5316,10 @@ pub extern "C" fn cosmos_world_body_count(world: *const CosmosWorld) -> u32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_world_remove_body(world: *mut CosmosWorld, body: u64) -> u8 {
     ffi_guard(0, || {
-        let Some(w) = (unsafe { world.as_mut() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_mut(world, "cosmos world is null") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return 0;
         };
         if !w.remove_body(unpack_handle(body)) {
@@ -4900,8 +5365,10 @@ pub extern "C" fn cosmos_flight_controller_create(
     config: *const CosmosFlightConfig,
 ) -> u32 {
     ffi_guard(ERR_INTERNAL, || {
-        let Some(w) = (unsafe { world.as_mut() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_mut(world, "") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return ERR_NULL_POINTER;
         };
         let Some(config) = (unsafe { config.as_ref() }) else {
@@ -4947,8 +5414,10 @@ pub extern "C" fn cosmos_flight_controller_create(
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_flight_controller_destroy(world: *mut CosmosWorld, body: u64) -> u32 {
     ffi_guard(ERR_INTERNAL, || {
-        let Some(w) = (unsafe { world.as_mut() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_mut(world, "") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return ERR_NULL_POINTER;
         };
         if !w.flight_controller_dispose(unpack_handle(body)) {
@@ -4965,7 +5434,7 @@ pub extern "C" fn cosmos_flight_controller_destroy(world: *mut CosmosWorld, body
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_flight_controller_exists(world: *const CosmosWorld, body: u64) -> u32 {
     ffi_guard(0, || {
-        unsafe { world.as_ref() }.map_or(0, |w| {
+        unsafe { cosmos_world_ref(world, "") }.map_or(0, |w| {
             u32::from(w.flight_controller_exists(unpack_handle(body)))
         })
     })
@@ -4985,8 +5454,10 @@ pub extern "C" fn cosmos_flight_set_controls(
     controls: *const CosmosFlightControls,
 ) -> u32 {
     ffi_guard(ERR_INTERNAL, || {
-        let Some(w) = (unsafe { world.as_mut() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_mut(world, "") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return ERR_NULL_POINTER;
         };
         let Some(controls) = (unsafe { controls.as_ref() }) else {
@@ -5030,8 +5501,10 @@ pub extern "C" fn cosmos_flight_controls_out(
     out: *mut CosmosFlightControls,
 ) -> u32 {
     ffi_guard(ERR_INTERNAL, || {
-        let Some(w) = (unsafe { world.as_ref() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_ref(world, "") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return ERR_NULL_POINTER;
         };
         let Some(out) = (unsafe { out.as_mut() }) else {
@@ -5075,8 +5548,10 @@ pub extern "C" fn cosmos_flight_evaluate(
     out: *mut CosmosFlightReport,
 ) -> u32 {
     ffi_guard(ERR_INTERNAL, || {
-        let Some(w) = (unsafe { world.as_ref() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_ref(world, "") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return ERR_NULL_POINTER;
         };
         let Some(out) = (unsafe { out.as_mut() }) else {
@@ -5126,8 +5601,10 @@ pub extern "C" fn cosmos_flight_step(
     out: *mut CosmosFlightReport,
 ) -> u32 {
     ffi_guard(ERR_INTERNAL, || {
-        let Some(w) = (unsafe { world.as_mut() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_mut(world, "") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return ERR_NULL_POINTER;
         };
         let Some(out) = (unsafe { out.as_mut() }) else {
@@ -5203,8 +5680,10 @@ pub extern "C" fn cosmos_flight_trim_hover(
     out: *mut CosmosFlightTrim,
 ) -> u32 {
     ffi_guard(ERR_INTERNAL, || {
-        let Some(w) = (unsafe { world.as_ref() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_ref(world, "") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return ERR_NULL_POINTER;
         };
         let Some(out) = (unsafe { out.as_mut() }) else {
@@ -5267,8 +5746,10 @@ pub extern "C" fn cosmos_flight_trim_level(
     out: *mut CosmosFlightTrim,
 ) -> u32 {
     ffi_guard(ERR_INTERNAL, || {
-        let Some(w) = (unsafe { world.as_ref() }) else {
-            set_error(ERR_NULL_POINTER, "cosmos world is null");
+        let Some(w) = (unsafe { cosmos_world_ref(world, "") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
             return ERR_NULL_POINTER;
         };
         let Some(out) = (unsafe { out.as_mut() }) else {
@@ -5338,7 +5819,10 @@ pub extern "C" fn cosmos_hohmann_departure_velocity(
 ) -> u32 {
     ffi_guard(ERR_INTERNAL, || {
         let Some(out) = (unsafe { out.as_mut() }) else {
-            set_error(ERR_NULL_POINTER, "hohmann departure velocity output is null");
+            set_error(
+                ERR_NULL_POINTER,
+                "hohmann departure velocity output is null",
+            );
             return ERR_NULL_POINTER;
         };
         let Some(next) = hohmann_departure_velocity(
@@ -5409,6 +5893,64 @@ pub extern "C" fn cosmos_rocket_burn_step(
         out_delta_v.x = delta_v.x;
         out_delta_v.y = delta_v.y;
         out_delta_v.z = delta_v.z;
+        clear_error();
+        ERR_OK
+    })
+}
+
+/// Apply one finite burn onto a rigid body and report the resulting mass.
+///
+/// `body` is the packed handle returned by `cosmos_world_insert_body`. Mass,
+/// specific impulse, flow, direction and `dt` are forwarded to
+/// [`CosmosWorld::apply_body_burn`], which writes the new mass and the new
+/// linear velocity. The new mass is also written to `out_mass`.
+///
+/// Returns `0` (`ERR_OK`) on success. `ERR_NULL_POINTER` when `world` or
+/// `out_mass` is null. `ERR_NOT_FOUND` when the packed handle does not name a
+/// body. `ERR_INVALID_ARGUMENT` when the burn inputs are rejected. `out_mass`
+/// is left untouched on every failure.
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_apply_body_burn(
+    world: *mut CosmosWorld,
+    body: u64,
+    dry_mass: f64,
+    isp: f64,
+    mass_flow: f64,
+    direction: Vec3,
+    dt: f64,
+    out_mass: *mut f64,
+) -> u32 {
+    ffi_guard(ERR_INTERNAL, || {
+        let Some(out_mass) = (unsafe { out_mass.as_mut() }) else {
+            set_error(ERR_NULL_POINTER, "body burn mass output is null");
+            return ERR_NULL_POINTER;
+        };
+        let Some(w) = (unsafe { cosmos_world_mut(world, "") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
+            return ERR_NULL_POINTER;
+        };
+        let handle = unpack_handle(body);
+        if w.body_mass(handle).is_none() {
+            set_error(ERR_NOT_FOUND, "unknown body handle");
+            return ERR_NOT_FOUND;
+        }
+        let Some(new_mass) = w.apply_body_burn(
+            handle,
+            dry_mass,
+            isp,
+            mass_flow,
+            Vector::new(direction.x, direction.y, direction.z),
+            dt,
+        ) else {
+            set_error(
+                ERR_INVALID_ARGUMENT,
+                "body burn needs finite mass, non-negative dry mass at or below the current mass, non-negative specific impulse and mass flow, a strictly positive dt, and a finite non-zero direction",
+            );
+            return ERR_INVALID_ARGUMENT;
+        };
+        *out_mass = new_mass;
         clear_error();
         ERR_OK
     })

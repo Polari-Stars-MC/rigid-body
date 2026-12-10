@@ -36,5 +36,7 @@ jni_space!(long cosmosWorldCreate(double dt, int solver_iterations, int ccd_subs
         verlet_substeps: u32_from_jint(verlet_substeps).max(1),
         ..CosmosWorldConfig::default()
     };
-    ptr_or_fail(Box::into_raw(Box::new(CosmosWorld::new(cfg))))
+    let ptr = Box::into_raw(Box::new(CosmosWorld::new(cfg)));
+    mps_cosmos::ffi::cosmos_register_world(ptr);
+    ptr_or_fail(ptr)
 });

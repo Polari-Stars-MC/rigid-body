@@ -28,8 +28,7 @@ jni_space!(int cosmosWorldStep(long world, double dt) {
 // `step_n`: advance `dt` `n` times in a loop; if any step is invalid the whole batch is rejected.
 // Returns 0 = success; 1 = NonFinite; 2 = NonPositive; 3 = TooLarge.
 jni_space!(int cosmosWorldStepN(long world, double dt, int n) {
-    let w = unsafe { (world as *mut CosmosWorld).as_mut() };
-    let Some(w) = w else { return 1; };
+    let Some(w) = world_mut(world) else { return 1; };
     match w.step_n(dt, u32_from_jint(n)) {
         Ok(()) => 0,
         Err(StepSkipReason::NonFinite) => 1,
@@ -48,8 +47,7 @@ jni_space!(int cosmosWorldStepN(long world, double dt, int n) {
 // a host was told the world had been re-centred while its coordinates were untouched. `out_offset` is still
 // written (with that zero) so the caller can clear its own pending delta.
 jni_space!(int cosmosWorldRecenter(long world, double px, double py, double pz, long out_offset) {
-    let w = unsafe { (world as *mut CosmosWorld).as_mut() };
-    let Some(w) = w else { return 0; };
+    let Some(w) = world_mut(world) else { return 0; };
     let offset = w.recenter(Vector::new(px, py, pz));
     if let Some(out) = unsafe { pm::<Vec3>(out_offset).as_mut() } {
         out.x = offset.x; out.y = offset.y; out.z = offset.z;
@@ -60,8 +58,7 @@ jni_space!(int cosmosWorldRecenter(long world, double px, double py, double pz, 
 // cosmos floating origin: auto recenter. Performed only when the pivot body is more than `threshold` metres from the origin.
 // Returns 1 = performed (`out_offset` valid); 0 = not performed (`out_offset` untouched).
 jni_space!(int cosmosWorldAutoRecenter(long world, long pivot, double threshold, long out_offset) {
-    let w = unsafe { (world as *mut CosmosWorld).as_mut() };
-    let Some(w) = w else { return 0; };
+    let Some(w) = world_mut(world) else { return 0; };
     let (executed, offset) = w.auto_recenter(unpack_handle(pivot), threshold);
     if !executed {
         return 0;

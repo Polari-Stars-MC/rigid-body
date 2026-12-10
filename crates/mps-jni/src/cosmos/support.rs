@@ -16,11 +16,7 @@ pub(crate) use mps_cosmos::{RigidBodyBuilder, RigidBodyHandle, Vector};
 ///
 /// **Result +1**: `(idx = 0, generation = 0)` is a legal handle for the first rigid body; packing it as 0 would collide
 /// with the "failure" sentinel (the Java side writes `if (handle != 0)`), so a valid handle would be discarded as failure.
-pub(crate) fn pack_handle(h: RigidBodyHandle) -> jlong {
-    let (idx, generation) = h.into_raw_parts();
-    (((idx as u64) << 32) | (generation as u64)).wrapping_add(1) as i64
-}
-
+/// Packing itself now lives in `mps_cosmos::ffi` (the insert entries return the packed `u64`).
 pub(crate) fn unpack_handle(packed: jlong) -> RigidBodyHandle {
     let raw = (packed as u64).checked_sub(1).unwrap_or(u64::MAX);
     let idx = ((raw >> 32) & 0xFFFF_FFFF) as u32;
@@ -38,11 +34,41 @@ pub(crate) fn celestial_by_id(
         .map(mps_formula::celestial_data::get_celestial_body)
 }
 
-/// Take a mutable reference to the `RigidBodyBuilder` behind the raw pointer (for the builder's chained setters).
-/// 0 (null) returns `None` (consistent with the catch_unwind fallback, avoiding a panic).
+/// Exact length of a fixed-size index blob the C ABI will read by pointer alone.
+///
+/// `cosmos_frame_add_sector` / `cosmos_frame_add_domain` take `*const u8` and copy
+/// [`SECTOR_INDEX_BYTES`] / [`DOMAIN_INDEX_BYTES`] with no length argument, so a short
+/// Java `byte[]` is an out-of-bounds read. The JNI layer is the only place that knows
+/// the real array length (`jbytearray_to_array` returns a `Vec` of that length), and
+/// it must refuse anything that is not exactly `expected` before the pointer is handed
+/// over. Longer arrays are refused too: the C side would silently ignore the tail.
+///
+/// [`SECTOR_INDEX_BYTES`]: mps_cosmos::sector::SECTOR_INDEX_BYTES
+/// [`DOMAIN_INDEX_BYTES`]: mps_cosmos::domain::DOMAIN_INDEX_BYTES
+pub fn index_len_ok(len: usize, expected: usize) -> bool {
+    len == expected
+}
+
+/// Borrow a builder this crate registered. Null, stale and misaligned addresses
+/// return `None` without a dereference (the error slot names which).
 pub(crate) fn builder_mut(builder: jlong) -> Option<&'static mut RigidBodyBuilder> {
-    if builder == 0 {
-        return None;
-    }
-    unsafe { (builder as *mut RigidBodyBuilder).as_mut() }
+    let raw = builder as isize as *mut mps_cosmos::bodies::CosmosRigidBodyBuilder;
+    // SAFETY: the registry borrows the allocation only while it is still live.
+    let wrapped = unsafe { mps_cosmos::ffi::cosmos_builder_mut_registered(raw) }?;
+    Some(wrapped.as_inner_mut())
+}
+
+/// Borrow a world this crate registered. Null, stale and misaligned addresses
+/// return `None` without a dereference.
+pub(crate) fn world_mut(world: jlong) -> Option<&'static mut CosmosWorld> {
+    let raw = world as isize as *mut CosmosWorld;
+    // SAFETY: the registry borrows the allocation only while it is still live.
+    unsafe { mps_cosmos::ffi::cosmos_world_mut_registered(raw) }
+}
+
+/// Shared borrow of a registered world. Same refusal rules as [`world_mut`].
+pub(crate) fn world_ref(world: jlong) -> Option<&'static CosmosWorld> {
+    let raw = world as isize as *const CosmosWorld;
+    // SAFETY: the registry borrows the allocation only while it is still live.
+    unsafe { mps_cosmos::ffi::cosmos_world_ref_registered(raw) }
 }

@@ -26,49 +26,16 @@ pub mod formulas {
     use crate::ffi::*;
     use crate::math::*;
     pub const C: f64 = crate::constants::C;
-    const C2: f64 = SPEED_OF_LIGHT * SPEED_OF_LIGHT;
     pub const G: f64 = crate::constants::G;
-    const SPEED_OF_LIGHT: f64 = crate::constants::C;
 
     pub use crate::gravitational_models::{
         carlson_rd, carlson_rf, ellipsoid_gravity, quadrupole_from_j2,
         quadrupole_tensor_acceleration, zonal_harmonics_acceleration,
     };
     pub use crate::integrators::{
-        post_newtonian_1pn, post_newtonian_2pn, specific_angular_momentum, specific_energy,
+        post_newtonian_1pn, post_newtonian_2pn, post_newtonian_full, specific_angular_momentum,
+        specific_energy,
     };
-    /// Combined 1PN + 2PN correction (PN-only, without the Newtonian part).
-    pub fn post_newtonian_full(position: Vec3, velocity: Vec3, gm: f64) -> Vec3 {
-        let r_vec = vec3_to_rapier(position);
-        let v_vec = vec3_to_rapier(velocity);
-        let r = r_vec.length();
-        let r2 = r * r;
-        let v2 = v_vec.x * v_vec.x + v_vec.y * v_vec.y + v_vec.z * v_vec.z;
-        let gm_r = gm / r;
-        let newtonian_mag = gm / r2;
-
-        // 1PN: a_1PN = -GM/r² · [(4GM/rc² - v²/c²)·r̂ + 4 GM/rc² · (r̂·v̂) · v̂/c]
-        let gm_rc2 = gm_r / C2;
-        let v2_c2 = v2 / C2;
-        let r_dot_v = r_vec.x * v_vec.x + r_vec.y * v_vec.y + r_vec.z * v_vec.z;
-        let _r_dot_v_c2 = r_dot_v / (r * C2);
-
-        // 1PN correction factor
-        let _factor_1pn = newtonian_mag
-            * (
-                (4.0 * gm_rc2 - v2_c2) + 0.0
-                // simplified: only radial term for LEO
-            );
-
-        // Total PN correction (small additive to Newtonian)
-        let pn_mag = newtonian_mag * (4.0 * gm_rc2 - v2_c2).abs().clamp(1e-12, 1e-8);
-
-        Vec3 {
-            x: -r_vec.x / r * pn_mag,
-            y: -r_vec.y / r * pn_mag,
-            z: -r_vec.z / r * pn_mag,
-        }
-    }
 
     /// Compute the osculating Keplerian orbital elements.
     ///

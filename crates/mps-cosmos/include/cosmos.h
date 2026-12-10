@@ -1585,7 +1585,9 @@ void cosmos_builder_lock_translations(struct CosmosRigidBodyBuilder *builder);
 
 /**
  * Explicitly free a builder that has **not been inserted**. After `cosmos_world_insert_body` ownership has
- * already moved, and this function must **not** be called again (double free). null is a no-op.
+ * already moved, and this function must **not** be called again. null is a no-op. A pointer that was
+ * never registered, already destroyed, or misaligned is not freed; the error slot reports
+ * `ERR_INVALID_ARGUMENT` ("stale or not created here").
  */
 void cosmos_builder_destroy(struct CosmosRigidBodyBuilder *builder);
 
@@ -1613,6 +1615,10 @@ struct CosmosWorld *cosmos_world_create(double dt,
 
 /**
  * Destroy a world produced by `cosmos_world_create`. null is a no-op.
+ *
+ * A pointer that was never registered, already destroyed, or misaligned is not
+ * freed. The error slot reports `ERR_INVALID_ARGUMENT` ("stale or not created
+ * here"), and a second call on the same address takes that path.
  */
 void cosmos_world_destroy(struct CosmosWorld *world);
 
@@ -3267,6 +3273,28 @@ uint32_t cosmos_rocket_burn_step(double mass,
                                  double dt,
                                  double *out_mass,
                                  struct Vec3 *out_delta_v);
+
+/**
+ * Apply one finite burn onto a rigid body and report the resulting mass.
+ *
+ * `body` is the packed handle returned by `cosmos_world_insert_body`. Mass,
+ * specific impulse, flow, direction and `dt` are forwarded to
+ * [`CosmosWorld::apply_body_burn`], which writes the new mass and the new
+ * linear velocity. The new mass is also written to `out_mass`.
+ *
+ * Returns `0` (`ERR_OK`) on success. `ERR_NULL_POINTER` when `world` or
+ * `out_mass` is null. `ERR_NOT_FOUND` when the packed handle does not name a
+ * body. `ERR_INVALID_ARGUMENT` when the burn inputs are rejected. `out_mass`
+ * is left untouched on every failure.
+ */
+uint32_t cosmos_apply_body_burn(struct CosmosWorld *world,
+                                uint64_t body,
+                                double dry_mass,
+                                double isp,
+                                double mass_flow,
+                                struct Vec3 direction,
+                                double dt,
+                                double *out_mass);
 
 #ifdef __cplusplus
 }  // extern "C"

@@ -9,7 +9,11 @@ use crate::prelude::*;
 // Explicitly release an **uninserted** builder. After inserting via `cosmosInsertBody` ownership has
 // already transferred; do **not** call this function again (it would double-free).
 jni_space!(void cosmosBuilderDestroy(long builder) {
-    if builder != 0 { drop(unsafe { Box::from_raw(builder as *mut RigidBodyBuilder) }); }
+    // The C entry unregisters before freeing. A second destroy, or a destroy of
+    // a builder that was already inserted, is refused and does not free again.
+    mps_cosmos::ffi::cosmos_builder_destroy(
+        builder as isize as *mut mps_cosmos::bodies::CosmosRigidBodyBuilder,
+    );
 });
 
 // One shot: insert the builder and register its mass as an n-body source. Builder ownership transfers
@@ -17,19 +21,20 @@ jni_space!(void cosmosBuilderDestroy(long builder) {
 // (a null world or a null builder). 0 is a legitimate handle - the first inserted body - so it is *not* the
 // failure value (`handle_or_fail` maps the internal 0 handle onto the packed non-zero form).
 jni_space!(long cosmosWorldInsertBodyAsGravitySource(long world, long builder, double mass) {
-    let w = unsafe { (world as *mut CosmosWorld).as_mut() };
-    let Some(w) = w else { return -1; };
-    if builder == 0 { return -1; }
-    let b = *unsafe { Box::from_raw(builder as *mut RigidBodyBuilder) };
-    handle_or_fail(pack_handle(w.insert_body_as_gravity_source(b, mass)) as u64)
+    // The C entry checks the world and takes the builder out of the registry
+    // before freeing it, so this path cannot double-free a stale builder.
+    handle_or_fail(mps_cosmos::ffi::cosmos_world_insert_body_as_gravity_source(
+        world as isize as *mut CosmosWorld,
+        builder as isize as *mut mps_cosmos::bodies::CosmosRigidBodyBuilder,
+        mass,
+    ))
 });
 
 // Insert the builder and return the packed body handle, or **-1 on failure** (0 is a legitimate handle).
 // Builder ownership transfers.
 jni_space!(long cosmosWorldInsertBody(long world, long builder) {
-    let w = unsafe { (world as *mut CosmosWorld).as_mut() };
-    let Some(w) = w else { return -1; };
-    if builder == 0 { return -1; }
-    let b = *unsafe { Box::from_raw(builder as *mut RigidBodyBuilder) };
-    handle_or_fail(pack_handle(w.insert_body(b)) as u64)
+    handle_or_fail(mps_cosmos::ffi::cosmos_world_insert_body(
+        world as isize as *mut CosmosWorld,
+        builder as isize as *mut mps_cosmos::bodies::CosmosRigidBodyBuilder,
+    ))
 });

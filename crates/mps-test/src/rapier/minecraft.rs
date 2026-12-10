@@ -164,9 +164,17 @@ mod tests {
 
         let (data, table) = two_block_snapshot(&[(0, 0, 0, 1), (1, 0, 0, 2)]);
         let colliders = build_terrain_colliders_with(&data, Some(table)).expect("two solid blocks");
-        assert_eq!(colliders.len(), 1, "same friction and restitution stay one merge");
+        assert_eq!(
+            colliders.len(),
+            1,
+            "same friction and restitution stay one merge"
+        );
 
-        let collider = colliders.into_iter().next().expect("the merged collider").build();
+        let collider = colliders
+            .into_iter()
+            .next()
+            .expect("the merged collider")
+            .build();
         let density = collider.density();
         assert!(
             (density - 3.0).abs() < 1.0e-9,
@@ -204,7 +212,11 @@ mod tests {
         let colliders = build_terrain_colliders_with(&data, Some(table)).expect("two solid blocks");
         assert_eq!(colliders.len(), 1, "zero density must not split the merge");
 
-        let collider = colliders.into_iter().next().expect("the merged collider").build();
+        let collider = colliders
+            .into_iter()
+            .next()
+            .expect("the merged collider")
+            .build();
         let density = collider.density();
         assert!(
             (density - 1.0).abs() < 1.0e-9,

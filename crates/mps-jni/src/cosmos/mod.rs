@@ -7,4 +7,4 @@ pub mod query;
 pub mod readback;
 pub mod simulate;
 pub mod state;
-pub(crate) mod support;
+pub mod support;

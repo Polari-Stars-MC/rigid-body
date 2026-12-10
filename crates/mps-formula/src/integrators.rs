@@ -270,16 +270,37 @@ pub fn forest_ruth8_step_kahan(
 ///   - Perihelion precession (Mercury: ~43"/century)
 ///   - Light bending near massive bodies
 ///   - Shapiro time delay
+///
+/// This is an incomplete order term: the scalar correction is applied along the
+/// position vector and the `(r̂·v) v` contribution is absent. The complete
+/// test-particle 1PN acceleration is [`post_newtonian_full`].
+///
+/// Degenerate input (non-finite components, `gm <= 0`, or `r` below
+/// [`MIN_RADIUS`]) sets `ERR_INVALID_ARGUMENT` and returns a zero vector.
 pub fn post_newtonian_1pn(
     position: Vec3,
     velocity: Vec3,
     gm: f64,
     mass_ratio: f64, // μ/M, 0 for test particle
 ) -> Vec3 {
+    if !vec3_finite(position)
+        || !vec3_finite(velocity)
+        || !gm.is_finite()
+        || gm <= 0.0
+        || !mass_ratio.is_finite()
+    {
+        set_error(ERR_INVALID_ARGUMENT, "post-Newtonian: invalid input");
+        return Vec3::default();
+    }
+
     let r_vec = vec3_to_rapier(position);
     let v_vec = vec3_to_rapier(velocity);
     let r = r_vec.length();
-    if r < 1.0 {
+    if !r.is_finite() || r < MIN_RADIUS {
+        set_error(
+            ERR_INVALID_ARGUMENT,
+            "post-Newtonian: radius is zero or non-finite",
+        );
         return Vec3::default();
     }
 
@@ -307,11 +328,27 @@ pub fn post_newtonian_1pn(
 ///
 /// Adds O(1/c⁴) terms.  Required for precision better than ~1m in
 /// Earth orbit over years.
+///
+/// This is an incomplete order term: the radial velocity product is computed
+/// and then unused, so the result stays collinear with the position. The
+/// complete test-particle 1PN acceleration is [`post_newtonian_full`].
+///
+/// Degenerate input (non-finite components, `gm <= 0`, or `r` below
+/// [`MIN_RADIUS`]) sets `ERR_INVALID_ARGUMENT` and returns a zero vector.
 pub fn post_newtonian_2pn(position: Vec3, velocity: Vec3, gm: f64) -> Vec3 {
+    if !vec3_finite(position) || !vec3_finite(velocity) || !gm.is_finite() || gm <= 0.0 {
+        set_error(ERR_INVALID_ARGUMENT, "post-Newtonian: invalid input");
+        return Vec3::default();
+    }
+
     let r_vec = vec3_to_rapier(position);
     let v_vec = vec3_to_rapier(velocity);
     let r = r_vec.length();
-    if r < 1.0 {
+    if !r.is_finite() || r < MIN_RADIUS {
+        set_error(
+            ERR_INVALID_ARGUMENT,
+            "post-Newtonian: radius is zero or non-finite",
+        );
         return Vec3::default();
     }
 

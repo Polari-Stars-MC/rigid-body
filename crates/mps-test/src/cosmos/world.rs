@@ -1712,6 +1712,7 @@ fn cosmos_world_add_moon_out_of_range_guards() {
 #[test]
 fn cosmos_ffi_add_moon_roundtrip() {
     let mut world = CosmosWorld::new(CosmosWorldConfig::default());
+    mps_cosmos::ffi::cosmos_register_world(&mut world);
     let raw = &mut world as *mut CosmosWorld;
     let idx = mps_cosmos::ffi::cosmos_world_add_moon(raw, 0);
     assert!(idx >= 0, "FFI add_moon must return valid index");
@@ -2383,6 +2384,7 @@ fn slot_handle_raw(base: *const u8, capacity: u32, index: usize) -> u64 {
 #[test]
 fn removal_drops_the_count_and_empties_the_arena_slot() {
     let mut w = crate::cosmos_fixtures::world();
+    mps_cosmos::ffi::cosmos_register_world(&mut w);
     const CAPACITY: u32 = 8;
     assert!(w.create_shared_arena(CAPACITY, 8), "arena creation failed");
     let a = w.insert_body(satellite_builder(
@@ -2468,6 +2470,7 @@ fn removal_stops_a_gravity_source_from_accelerating_the_survivor() {
     /// Run the same scene for `STEPS` steps, optionally removing the source first.
     fn survivor(remove_source: bool) -> (Vector, Vector) {
         let mut w = crate::cosmos_fixtures::world();
+        mps_cosmos::ffi::cosmos_register_world(&mut w);
         let source = w.insert_body_as_gravity_source(fixed_body_builder(Vector::ZERO), 1.0e24);
         let satellite = w.insert_body(satellite_builder(
             1000.0,
@@ -2515,6 +2518,7 @@ fn removal_stops_a_gravity_source_from_accelerating_the_survivor() {
 #[test]
 fn removing_a_body_twice_is_a_clean_refusal() {
     let mut w = crate::cosmos_fixtures::world();
+    mps_cosmos::ffi::cosmos_register_world(&mut w);
     let body = w.insert_body(satellite_builder(
         10.0,
         Vector::new(1.0, 0.0, 0.0),
@@ -2554,6 +2558,7 @@ fn removing_a_body_twice_is_a_clean_refusal() {
 #[test]
 fn a_step_after_removal_does_not_resurrect_the_body() {
     let mut w = crate::cosmos_fixtures::world();
+    mps_cosmos::ffi::cosmos_register_world(&mut w);
     const CAPACITY: u32 = 8;
     assert!(w.create_shared_arena(CAPACITY, 8));
     let keeper = w.insert_body(satellite_builder(
@@ -2669,6 +2674,7 @@ fn removal_inside_a_non_zero_domain_and_sector_keeps_the_lattice_consistent() {
     use mps_cosmos::sector::SectorIndex;
 
     let (mut w, star, domain, sector_index) = sector_world();
+    mps_cosmos::ffi::cosmos_register_world(&mut w);
     const CAPACITY: u32 = 8;
     assert!(w.create_shared_arena(CAPACITY, 8));
 
@@ -2756,6 +2762,7 @@ fn removal_inside_a_non_zero_domain_and_sector_keeps_the_lattice_consistent() {
 #[test]
 fn removal_of_a_frozen_body_does_not_survive_the_domain_cache() {
     let (mut w, star, domain, _sector) = sector_world();
+    mps_cosmos::ffi::cosmos_register_world(&mut w);
     let body = w.insert_body(satellite_builder(
         500.0,
         Vector::ZERO,
@@ -2800,6 +2807,7 @@ fn removal_of_a_frozen_body_does_not_survive_the_domain_cache() {
 #[test]
 fn removal_drops_the_radio_reflector() {
     let mut w = crate::cosmos_fixtures::world();
+    mps_cosmos::ffi::cosmos_register_world(&mut w);
     w.enable_radio();
     let body = w.insert_body(satellite_builder(
         10.0,
@@ -2817,4 +2825,36 @@ fn removal_drops_the_radio_reflector() {
         "the reflector must be gone with its body"
     );
     assert_eq!(cosmos_world_body_count(&w), 0);
+}
+
+/// One finite burn writes the new mass and the new linear velocity onto the body.
+#[test]
+fn apply_body_burn_writes_mass_and_velocity() {
+    let mut world = CosmosWorld::new(CosmosWorldConfig::default());
+    let body = world.insert_body(satellite_builder(1000.0, Vector::ZERO, Vector::ZERO, 1.0));
+    let new_mass = world
+        .apply_body_burn(body, 200.0, 300.0, 10.0, Vector::new(1.0, 0.0, 0.0), 2.0)
+        .expect("burn inputs are finite");
+    assert!((new_mass - 980.0).abs() < 1e-9, "burn consumed 20 kg");
+    let stored = world.body_mass(body).expect("body still exists");
+    assert!(
+        (stored - 980.0).abs() < 1e-9,
+        "stored mass {stored} drifted from the burn result"
+    );
+    let velocity = world.body_linvel(body).expect("body still exists");
+    assert!(velocity.x > 0.0, "thrust along +x must add +x velocity");
+    assert_eq!(velocity.y, 0.0);
+    assert_eq!(velocity.z, 0.0);
+
+    assert!(
+        world
+            .apply_body_burn(body, 200.0, 300.0, 10.0, Vector::ZERO, 2.0)
+            .is_none(),
+        "a zero thrust direction is rejected"
+    );
+    let after_reject = world.body_mass(body).expect("body still exists");
+    assert!(
+        (after_reject - stored).abs() <= stored.abs() * 1e-15,
+        "a rejected burn must not change the mass"
+    );
 }

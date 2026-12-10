@@ -213,10 +213,7 @@ pub fn equilibrium_glide_ld(mu: f64, radius: f64, velocity: f64) -> Option<f64> 
 /// `surface_gravity` is non-positive, when `radius + altitude` is non-positive,
 /// or when any input or the result is non-finite.
 pub fn gravity_at_altitude(surface_gravity: f64, radius: f64, altitude: f64) -> Option<f64> {
-    if !finite(&[surface_gravity, radius, altitude])
-        || surface_gravity <= 0.0
-        || radius <= 0.0
-    {
+    if !finite(&[surface_gravity, radius, altitude]) || surface_gravity <= 0.0 || radius <= 0.0 {
         return None;
     }
     let radial = radius + altitude;
@@ -268,7 +265,15 @@ pub fn lambert_time_elliptic(
     )
 }
 
-/// Lambert universal variable solver. Returns (v1, v2) velocity vectors.
+/// Lambert universal-variable solver. Returns departure and arrival velocities.
+///
+/// Newton iteration on the time-of-flight residual `t(z) - delta_t`
+/// (Curtis, universal-variable `dt/dz`; the form with `c3` in the denominator
+/// has the wrong sign and is not used). Returns `None` if the inputs are
+/// rejected, `c2 <= 0` or `y < 0` on too many consecutive guesses, the
+/// derivative is unusable, `|z|` exceeds `1e6`, or
+/// `|t - delta_t| > max(1e-6, 1e-6 * delta_t)` after 50 iterations.
+/// An unconverged velocity is never returned.
 pub fn lambert_universal_variable(
     r1: Vec3,
     r2: Vec3,
@@ -298,35 +303,165 @@ pub fn lambert_universal_variable(
     } else {
         TAU - cos_dnu.acos()
     };
+    // Lambert A. Negative on the long way (transfer angle above π), so a
+    // near-zero magnitude — not a negative sign — is the degenerate chord.
     let a = dnu.sin() * (r1m * r2m / (1.0 - cos_dnu)).sqrt();
-    if a < EPS {
+    if !a.is_finite() || a.abs() < EPS {
         return None;
     }
-    let c = (r1m + r2m) / 2.0;
-    let mut x = (1.0 - dnu / TAU) * PI;
-    if dnu > PI {
-        x = -(1.0 - (TAU - dnu) / TAU) * PI;
-    }
+
+    let sqrt_mu = mu.sqrt();
+    let tol = 1.0e-6_f64.max(1.0e-6 * delta_t);
+    // Squared universal anomaly of the circular arc through the same angle.
+    // Exact for a circular transfer, and a feasible start otherwise.
+    let mut z = dnu * dnu;
+    let mut y_hit: Option<f64> = None;
+    let mut invalid_streak = 0u32;
+
     for _ in 0..50 {
-        let z = x * x / a;
-        let (c2, c3) = stumpff_functions(z);
-        let y_new = r1m + r2m + a * (z * c3 - 1.0) / c2.sqrt();
-        let x_new = (y_new / c).powf(1.5) * c2 * mu.sqrt() * delta_t / (r1m * r2m * dnu.sin()) + x;
-        if (x_new - x).abs() < 1.0e-8 {
-            x = x_new;
-            break;
+        match lambert_time_and_y(z, r1m, r2m, a, sqrt_mu) {
+            None => {
+                invalid_streak += 1;
+                if invalid_streak >= 8 {
+                    return None;
+                }
+                z = push_lambert_z(z);
+                if !z.is_finite() || z.abs() > 1.0e6 {
+                    return None;
+                }
+            }
+            Some((t, y)) => {
+                invalid_streak = 0;
+                if (t - delta_t).abs() <= tol {
+                    y_hit = Some(y);
+                    break;
+                }
+                let deriv = lambert_dt_dz(z, y, a, sqrt_mu, t, r1m, r2m)?;
+                if !deriv.is_finite() || deriv.abs() < 1.0e-12 {
+                    return None;
+                }
+                z -= (t - delta_t) / deriv;
+                if !z.is_finite() || z.abs() > 1.0e6 {
+                    return None;
+                }
+            }
         }
-        x = x_new;
     }
-    let z = x * x / a;
+
+    let y = y_hit?;
+    let f_coeff = 1.0 - y / r1m;
+    let g = a * (y / mu).sqrt();
+    let gdot = 1.0 - y / r2m;
+    if !g.is_finite() || g.abs() < 1.0e-9 {
+        return None;
+    }
+    let v1 = vec3_from_rapier((r2v - r1v * f_coeff) / g);
+    let v2 = vec3_from_rapier((r2v * gdot - r1v) / g);
+    if !vec3_finite(v1) || !vec3_finite(v2) {
+        return None;
+    }
+    Some((v1, v2))
+}
+
+/// Predicted time of flight and auxiliary `y` at universal variable `z`.
+///
+/// `None` when `c2 <= 0`, `y < 0`, or any intermediate is non-finite.
+/// A non-positive `c2` is never passed to `sqrt`.
+fn lambert_time_and_y(
+    z: f64,
+    r1m: f64,
+    r2m: f64,
+    lambert_a: f64,
+    sqrt_mu: f64,
+) -> Option<(f64, f64)> {
+    if !z.is_finite() {
+        return None;
+    }
     let (c2, c3) = stumpff_functions(z);
-    let yf = r1m + r2m + a * (z * c3 - 1.0) / c2.sqrt();
-    let f = 1.0 - yf / r1m;
-    let g = a * (yf / mu).sqrt();
-    let gdot = 1.0 - yf / r2m;
-    let v1 = (r2v - r1v * f) / g;
-    let v2 = (r2v * gdot - r1v) / g;
-    Some((vec3_from_rapier(v1), vec3_from_rapier(v2)))
+    if c2 <= 0.0 || !c2.is_finite() || !c3.is_finite() {
+        return None;
+    }
+    let y = r1m + r2m + lambert_a * (z * c3 - 1.0) / c2.sqrt();
+    if !y.is_finite() || y < 0.0 {
+        return None;
+    }
+    let x = (y / c2).sqrt();
+    let t = (x * x * x * c3 + lambert_a * y.sqrt()) / sqrt_mu;
+    if t.is_finite() { Some((t, y)) } else { None }
+}
+
+/// `dt/dz` for the Lambert residual.
+///
+/// Uses the Curtis analytic derivative. Falls back to a forward difference
+/// `t(z + ε) - t(z)` with `ε = 1e-6 * max(1, |z|)` when `|c3| < 1e-8` or the
+/// analytic value is non-finite. `None` when that derivative is non-finite
+/// or smaller than `1e-12` in magnitude.
+fn lambert_dt_dz(
+    z: f64,
+    y: f64,
+    lambert_a: f64,
+    sqrt_mu: f64,
+    t: f64,
+    r1m: f64,
+    r2m: f64,
+) -> Option<f64> {
+    let (c2, c3) = stumpff_functions(z);
+    let analytic = if c3.abs() >= 1.0e-8 {
+        lambert_dt_dz_curtis(z, y, c2, c3, lambert_a, sqrt_mu)
+    } else {
+        None
+    };
+    let deriv = match analytic {
+        Some(value) if value.is_finite() => value,
+        _ => {
+            let eps = 1.0e-6 * z.abs().max(1.0);
+            let (t_plus, _) = lambert_time_and_y(z + eps, r1m, r2m, lambert_a, sqrt_mu)?;
+            (t_plus - t) / eps
+        }
+    };
+    if deriv.is_finite() && deriv.abs() >= 1.0e-12 {
+        Some(deriv)
+    } else {
+        None
+    }
+}
+
+/// Curtis `dt/dz` with `x = sqrt(y / c2)` and `z = x²`.
+///
+/// `dF/dz = (y/c2)^{3/2} * ((c2 - 3 c3 / (2 c2)) / (2z) + 3 c3² / (4 c2))
+/// + (A/8) * (3 c3 sqrt(y) / c2 + A sqrt(c2 / y))`, then divide by `sqrt(μ)`.
+fn lambert_dt_dz_curtis(
+    z: f64,
+    y: f64,
+    c2: f64,
+    c3: f64,
+    lambert_a: f64,
+    sqrt_mu: f64,
+) -> Option<f64> {
+    if c2 <= 0.0 || y <= 0.0 || z.abs() < 1.0e-8 || sqrt_mu <= 0.0 {
+        return None;
+    }
+    let y_over_c2 = y / c2;
+    let x = y_over_c2.sqrt();
+    let stumpff_term = (c2 - 1.5 * c3 / c2) / (2.0 * z) + 0.75 * c3 * c3 / c2;
+    let a_term = (lambert_a / 8.0) * (3.0 * c3 * y.sqrt() / c2 + lambert_a * (c2 / y).sqrt());
+    let deriv = (y_over_c2 * x * stumpff_term + a_term) / sqrt_mu;
+    if deriv.is_finite() { Some(deriv) } else { None }
+}
+
+/// Move `z` back into the region where `c2 > 0` and `y >= 0`.
+///
+/// A too-negative guess (where `y` goes negative) is raised. A non-negative
+/// guess sitting on a `c2 = 0` pole is pulled toward zero.
+fn push_lambert_z(z: f64) -> f64 {
+    if !z.is_finite() {
+        return 0.0;
+    }
+    if z < 0.0 {
+        z + 0.5 * z.abs().max(1.0)
+    } else {
+        z * 0.5
+    }
 }
 
 /// Phasing orbit period for rendezvous wait.

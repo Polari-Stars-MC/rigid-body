@@ -305,4 +305,90 @@ mod tests {
             "a rejected call must not write a partial element set"
         );
     }
+
+    #[test]
+    fn post_newtonian_full_reexport_matches_integrator() {
+        let pos = Vec3 {
+            x: 5.79e10,
+            y: 1.0e9,
+            z: -2.0e8,
+        };
+        let vel = Vec3 {
+            x: 1.0e3,
+            y: 4.7e4,
+            z: 2.0e3,
+        };
+        let gm = 1.32712440018e20;
+
+        let from_mechanics = mps_formula::disciplines::mechanics::post_newtonian_full(pos, vel, gm);
+        let from_integrator = post_newtonian_full(pos, vel, gm);
+
+        assert_eq!(from_mechanics.x, from_integrator.x);
+        assert_eq!(from_mechanics.y, from_integrator.y);
+        assert_eq!(from_mechanics.z, from_integrator.z);
+    }
+
+    #[test]
+    fn post_newtonian_full_keeps_velocity_term_off_radial() {
+        // Mercury-scale orbit: solar GM, r ≈ 5.79e10 m, v ≈ 4.7e4 m/s, with
+        // r̂ not parallel to v so the 4 (r̂·v) v term is observable.
+        let pos = Vec3 {
+            x: 5.79e10,
+            y: 0.0,
+            z: 0.0,
+        };
+        let vel = Vec3 {
+            x: 1.0e3,
+            y: 4.7e4,
+            z: 0.0,
+        };
+        let gm = 1.32712440018e20;
+
+        let accel = post_newtonian_full(pos, vel, gm);
+        let r = (pos.x * pos.x + pos.y * pos.y + pos.z * pos.z).sqrt();
+        let r_hat = (pos.x / r, pos.y / r, pos.z / r);
+        // |a × r̂|: zero when the result is strictly parallel to -r̂, which is
+        // what the discarded local copy returned after clamping |bracket|.
+        let cross = (accel.y * r_hat.2 - accel.z * r_hat.1)
+            .hypot(accel.z * r_hat.0 - accel.x * r_hat.2)
+            .hypot(accel.x * r_hat.1 - accel.y * r_hat.0);
+        let newton = gm / (r * r);
+
+        assert!(accel.x.abs() > 0.0, "radial component must be present");
+        // v²/c² at Mercury is ~2e-8 and the chosen radial velocity is a few
+        // percent of the orbital speed, so |a × r̂| / |a_N| lands near 1e-9.
+        // 1e-12 stays orders of magnitude above the discarded copy, which was
+        // strictly parallel to -r̂ and therefore had a zero cross product.
+        assert!(
+            cross > newton * 1e-12,
+            "tangential component {cross:.3e} must exceed 1e-12 of Newtonian {newton:.3e}"
+        );
+    }
+
+    #[test]
+    fn post_newtonian_1pn_rejects_radius_below_min() {
+        use mps_formula::error::{ERR_INVALID_ARGUMENT, clear_error, error_code};
+
+        clear_error();
+        let pos = Vec3 {
+            x: 1e-9,
+            y: 0.0,
+            z: 0.0,
+        };
+        let vel = Vec3 {
+            x: 0.0,
+            y: 1.0,
+            z: 0.0,
+        };
+        let accel = post_newtonian_1pn(pos, vel, 1.32712440018e20, 0.0);
+
+        assert_eq!(accel.x, 0.0);
+        assert_eq!(accel.y, 0.0);
+        assert_eq!(accel.z, 0.0);
+        // Previously r < 1.0 returned a zero vector and left the error slot
+        // untouched, so a caller could not tell a rejected state from a
+        // vanishing correction.
+        assert_eq!(error_code(), ERR_INVALID_ARGUMENT);
+        clear_error();
+    }
 }

@@ -271,16 +271,12 @@ pub fn reentry_temperature_step(
     heat_capacity: f64,
     temperature: f64,
 ) -> Option<f64> {
-    if !(heat_capacity > 0.0) || !temperature.is_finite() {
+    if heat_capacity <= 0.0 || !temperature.is_finite() {
         return None;
     }
     let energy = reentry_heat_step(density, speed, nose_radius, dt, area)?;
     let next = temperature + energy / heat_capacity;
-    if next.is_finite() {
-        Some(next)
-    } else {
-        None
-    }
+    if next.is_finite() { Some(next) } else { None }
 }
 
 /// Lumped temperature and unchanged mass after one frozen re-entry heat step.
@@ -300,7 +296,7 @@ pub fn reentry_state_step(
     temperature: f64,
     mass: f64,
 ) -> Option<(f64, f64)> {
-    if !(mass > 0.0) || !mass.is_finite() {
+    if mass <= 0.0 || !mass.is_finite() {
         return None;
     }
     let next = reentry_temperature_step(

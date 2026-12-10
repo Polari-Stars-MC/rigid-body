@@ -441,7 +441,10 @@ pub fn rocket_burn_step(
         return None;
     }
     let delta_v = unit * ((thrust / average_mass) * dt);
-    if !new_mass.is_finite() || !delta_v.x.is_finite() || !delta_v.y.is_finite() || !delta_v.z.is_finite()
+    if !new_mass.is_finite()
+        || !delta_v.x.is_finite()
+        || !delta_v.y.is_finite()
+        || !delta_v.z.is_finite()
     {
         return None;
     }
@@ -521,7 +524,10 @@ pub fn rocket_burn_step_with_nozzle(
         return None;
     }
     let delta_v = unit * ((thrust / average_mass) * dt);
-    if !new_mass.is_finite() || !delta_v.x.is_finite() || !delta_v.y.is_finite() || !delta_v.z.is_finite()
+    if !new_mass.is_finite()
+        || !delta_v.x.is_finite()
+        || !delta_v.y.is_finite()
+        || !delta_v.z.is_finite()
     {
         return None;
     }

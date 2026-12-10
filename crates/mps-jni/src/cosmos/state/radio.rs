@@ -38,9 +38,10 @@ const MAX_RADIO_SIGNALS: usize = 65_536;
 // `count == 0` clears the table. A count above `MAX_RADIO_NODES`, a null pointer with `count > 0`, or a
 // non-finite physical value is refused with `ERR_*` in the error slot and the table is left untouched.
 jni_space!(int cosmosWorldRadioSubmitNodes(long world, long values, int count) {
-    let w = unsafe { (world as isize as *mut CosmosWorld).as_mut() };
-    let Some(w) = w else {
-        er::set_error(er::ERR_NULL_POINTER, "cosmos world is null");
+    let Some(w) = world_mut(world) else {
+        if world == 0 {
+            er::set_error(er::ERR_NULL_POINTER, "cosmos world is null");
+        }
         return 0;
     };
     let ptr = values as isize as *const f64;
@@ -104,9 +105,10 @@ jni_space!(int cosmosWorldRadioSubmitNodes(long world, long values, int count) {
 // A count above `MAX_RADIO_SIGNALS`, a null pointer with `count > 0`, or a non-finite physical value is
 // refused with `ERR_*` in the error slot and nothing is submitted.
 jni_space!(int cosmosWorldRadioSubmitSignals(long world, long values, int count) {
-    let w = unsafe { (world as isize as *mut CosmosWorld).as_mut() };
-    let Some(w) = w else {
-        er::set_error(er::ERR_NULL_POINTER, "cosmos world is null");
+    let Some(w) = world_mut(world) else {
+        if world == 0 {
+            er::set_error(er::ERR_NULL_POINTER, "cosmos world is null");
+        }
         return 0;
     };
     let ptr = values as isize as *const f64;

@@ -807,7 +807,10 @@ mod tests {
         let mut world = CosmosWorld::new(CosmosWorldConfig::default());
         world.enable_radio();
         let c = world.radio_wave_speed();
-        assert!((c - WAVE_SPEED).abs() < 1.0, "default wave speed stays vacuum c");
+        assert!(
+            (c - WAVE_SPEED).abs() < 1.0,
+            "default wave speed stays vacuum c"
+        );
 
         let mut tx = node(1, Vector::ZERO);
         tx.power = 1.0e20;
@@ -846,7 +849,11 @@ mod tests {
         );
         world.radio_step();
         let heard = world.radio_take_results();
-        assert_eq!(heard.len(), 1, "one simulated second at c covers ~2.998e8 m");
+        assert_eq!(
+            heard.len(),
+            1,
+            "one simulated second at c covers ~2.998e8 m"
+        );
         assert_eq!(heard[0].rx_node_id, 2);
         assert!(heard[0].received_power > 0.0);
     }

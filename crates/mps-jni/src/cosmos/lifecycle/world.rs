@@ -7,15 +7,15 @@ use crate::cosmos::support::*;
 use crate::prelude::*;
 
 jni_space!(void cosmosWorldDestroy(long world) {
-    if world != 0 { drop(unsafe { Box::from_raw(world as *mut CosmosWorld) }); }
+    // The C entry unregisters before freeing, so a second destroy is not a double-free.
+    mps_cosmos::ffi::cosmos_world_destroy(world as isize as *mut CosmosWorld);
 });
 
 // Register a celestial gravity source. See `cosmosWorldSetCentralBody` for `celestial_id`;
 // `max_sh_degree` caps the highest order of the spherical-harmonic expansion (bounded by `body.max_degree`).
 // Returns the index of the source registered in the world (>=0 success; -1 bad argument).
 jni_space!(int cosmosWorldAddCelestial(long world, int celestial_id, int max_sh_degree) {
-    let w = unsafe { (world as *mut CosmosWorld).as_mut() };
-    let Some(w) = w else { return -1; };
+    let Some(w) = world_mut(world) else { return -1; };
     let Some(body) = celestial_by_id(celestial_id) else { return -1; };
     let src = CelestialSource::new(body, u32_from_jint(max_sh_degree));
     w.add_celestial(src) as jint
@@ -29,8 +29,7 @@ jni_space!(int cosmosWorldAddMoon(long world, int moon_index) {
 
 // Register an already inserted rigid body as an n-body mutual-gravity point-mass source (given mass in kg).
 jni_space!(boolean cosmosWorldAddNBody(long world, long body, double mass) {
-    let w = unsafe { (world as *mut CosmosWorld).as_mut() };
-    let Some(w) = w else { return Bool::FALSE.0 as jbyte; };
+    let Some(w) = world_mut(world) else { return Bool::FALSE.0 as jbyte; };
     w.add_n_body(unpack_handle(body), mass);
     Bool::TRUE.0 as jbyte
 });
@@ -108,11 +107,25 @@ jni_space!(int cosmosFrameAddChildLeveled(long world, int parent,
 // ── Star-domain i64/i128 uniform lattice ────────────────────────────
 // The index is `i128` and the ABI/JNI always uses **48 bytes** (3 components × 16 bytes big-endian two's complement):
 // the Java side can read it directly with `new BigInteger(byte[16])`, no custom decoding needed.
+// The C entry copies `SECTOR_INDEX_BYTES` from the pointer and has no length argument, so a short
+// (or long) Java array is rejected here, before the pointer is handed over. Null still returns -1
+// with no error slot write, matching the other `jbytearray_to_array` failures in this file.
 jni_e_c!(int cosmosFrameAddSector(env _env, class _class, long world, int galaxy, int edge_exp,
         byte_array index_bytes) {
     let Some(bytes) = jbytearray_to_array(&_env, index_bytes) else {
         return -1;
     };
+    let expected = mps_cosmos::sector::SECTOR_INDEX_BYTES;
+    if !index_len_ok(bytes.len(), expected) {
+        er::set_error(
+            er::ERR_INVALID_ARGUMENT,
+            &format!(
+                "sector index must be exactly {expected} bytes, got {}",
+                bytes.len()
+            ),
+        );
+        return -1;
+    }
     mps_cosmos::ffi::cosmos_frame_add_sector(
         world as isize as *mut CosmosWorld, galaxy as u32, edge_exp as u32, bytes.as_ptr(),
     ) as jint
@@ -121,11 +134,24 @@ jni_e_c!(int cosmosFrameAddSector(env _env, class _class, long world, int galaxy
 // ── Universe domain: BigInt lattice + lifecycle ─────────────────────
 // The index is `num_bigint::BigInt` (unbounded) and crosses the language boundary as **96 bytes** (3 × 32 bytes big-endian
 // two's complement). The Java side reads it directly with `new BigInteger(byte[32])`.
+// Same length gate as `cosmosFrameAddSector`: `cosmos_frame_add_domain` copies `DOMAIN_INDEX_BYTES`
+// from a bare pointer, so anything other than that exact length is `ERR_INVALID_ARGUMENT` / -1.
 jni_e_c!(int cosmosFrameAddDomain(env _env, class _class, long world, int universe,
         int edge_exp, byte_array index_bytes) {
     let Some(bytes) = jbytearray_to_array(&_env, index_bytes) else {
         return -1;
     };
+    let expected = mps_cosmos::domain::DOMAIN_INDEX_BYTES;
+    if !index_len_ok(bytes.len(), expected) {
+        er::set_error(
+            er::ERR_INVALID_ARGUMENT,
+            &format!(
+                "domain index must be exactly {expected} bytes, got {}",
+                bytes.len()
+            ),
+        );
+        return -1;
+    }
     mps_cosmos::ffi::cosmos_frame_add_domain(
         world as isize as *mut CosmosWorld, universe as u32, edge_exp as u32, bytes.as_ptr(),
     ) as jint

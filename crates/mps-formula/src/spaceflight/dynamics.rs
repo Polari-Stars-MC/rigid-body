@@ -530,11 +530,7 @@ pub fn slosh_angular_kick(
     }
     let torque = slosh_torque(pendulum_mass, length, angle, gravity)?;
     let kick = torque / inertia_about_axis * dt;
-    if kick.is_finite() {
-        Some(kick)
-    } else {
-        None
-    }
+    if kick.is_finite() { Some(kick) } else { None }
 }
 
 /// Center-of-mass velocity after a center shift that applies no external force.

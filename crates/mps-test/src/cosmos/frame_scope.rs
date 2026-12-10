@@ -1091,13 +1091,8 @@ mod tests {
         let h = RigidBodyHandle::from_raw_parts(12, 0);
         let local = Position::new(1.0e4, 2.0e4, 3.0e4);
         let velocity = Vector::new(4.0, 5.0, 6.0);
-        let before = scope
-            .assign_local(h, old_frame, local, velocity)
-            .unwrap();
-        assert_velocity_bits(
-            scope.root_velocity(before),
-            velocity + origin_velocity,
-        );
+        let before = scope.assign_local(h, old_frame, local, velocity).unwrap();
+        assert_velocity_bits(scope.root_velocity(before), velocity + origin_velocity);
 
         let after = scope.reparent(h, new_frame).unwrap();
         assert_eq!(after.frame(), new_frame);

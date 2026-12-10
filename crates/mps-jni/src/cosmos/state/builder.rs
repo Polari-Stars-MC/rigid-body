@@ -9,16 +9,14 @@ use crate::prelude::*;
 // Build a dynamic rigid-body builder (mass in kg, initial position/velocity). Returns a `*mut` pointer
 // to Java; it is later handed to `cosmosInsertBody` for insertion.
 jni_space!(long cosmosSatelliteBuilder(double mass, double px, double py, double pz, double vx, double vy, double vz, double radius) {
-    ptr_or_fail(Box::into_raw(Box::new(
-        mps_cosmos::bodies::satellite_builder(mass, Vector::new(px, py, pz), Vector::new(vx, vy, vz), radius)
-    )))
+    // Same allocation the C entry registers, so destroy and insert share one registry.
+    let ptr = mps_cosmos::ffi::cosmos_satellite_builder(mass, px, py, pz, vx, vy, vz, radius);
+    ptr_or_fail(ptr)
 });
 
 // Build a fixed (static) rigid-body builder -- suited to being the central body of an n-body gravity source.
 jni_space!(long cosmosFixedBodyBuilder(double px, double py, double pz) {
-    ptr_or_fail(Box::into_raw(Box::new(
-        mps_cosmos::bodies::fixed_body_builder(Vector::new(px, py, pz))
-    )))
+    ptr_or_fail(mps_cosmos::ffi::cosmos_fixed_body_builder(px, py, pz))
 });
 
 // Chain-set common builder properties such as inertia/damping before handing it to `cosmosInsertBody`. Here
@@ -46,16 +44,9 @@ jni_space!(void cosmosBuilderSetGravityScale(long builder, double value) {
 // `Box::from_raw` on a wild pointer (which even "looks normal" when the allocator reuses the same address),
 // and `cosmosBuilderDestroy` was a double free.
 jni_space!(void cosmosBuilderLockTranslations(long builder) {
-    if builder == 0 {
-        return;
-    }
-    let raw = builder as *mut RigidBodyBuilder;
-    // SAFETY: `raw` is non-null and points at a live builder allocated by
-    // `cosmosSatelliteBuilder` / `cosmosFixedBodyBuilder`. `read` moves the value out
-    // and `write` puts the transformed value back into the same allocation, so the
-    // address handed to Java stays valid.
-    unsafe {
-        let owned = std::ptr::read(raw);
-        std::ptr::write(raw, owned.lock_translations());
-    }
+    // The C entry rewrites the builder in place after the registry check, so a
+    // stale or null handle is refused instead of read.
+    mps_cosmos::ffi::cosmos_builder_lock_translations(
+        builder as isize as *mut mps_cosmos::bodies::CosmosRigidBodyBuilder,
+    );
 });

@@ -17,9 +17,10 @@ jni_space!(void cosmosWorldSetSunPosition(long world, double x, double y, double
 // only "clear" sentinel; any other id that names no body (e.g. 42) is refused with ERR_INVALID_ARGUMENT
 // and the entry returns false, instead of being folded into "clear" while reporting success.
 jni_space!(boolean cosmosWorldSetCentralBody(long world, int id) {
-    let w = unsafe { (world as *mut CosmosWorld).as_mut() };
-    let Some(w) = w else {
-        er::set_error(er::ERR_NULL_POINTER, "cosmos world is null");
+    let Some(w) = world_mut(world) else {
+        if world == 0 {
+            er::set_error(er::ERR_NULL_POINTER, "cosmos world is null");
+        }
         return Bool::FALSE.0 as jbyte;
     };
     let body = if id < 0 {
@@ -50,8 +51,7 @@ jni_space!(boolean cosmosWorldSetPerturbation(
     double drag_coefficient, double area, int enable_drag,
     double reflectivity, double optical_area, int enable_solar
 ) {
-    let w = unsafe { (world as *mut CosmosWorld).as_mut() };
-    let Some(w) = w else { return Bool::FALSE.0 as jbyte; };
+    let Some(w) = world_mut(world) else { return Bool::FALSE.0 as jbyte; };
     w.set_perturbation(unpack_handle(body), mps_cosmos::world::PerturbationConfig {
         drag_coefficient, area, enable_drag: enable_drag != 0,
         reflectivity, optical_area, enable_solar: enable_solar != 0,
@@ -71,8 +71,7 @@ jni_space!(boolean cosmosWorldSetPerturbationExt(
     double friction_background_density, double friction_coulomb_log,
     int enable_dynamical_friction
 ) {
-    let w = unsafe { (world as *mut CosmosWorld).as_mut() };
-    let Some(w) = w else { return Bool::FALSE.0 as jbyte; };
+    let Some(w) = world_mut(world) else { return Bool::FALSE.0 as jbyte; };
     w.set_perturbation(unpack_handle(body), mps_cosmos::world::PerturbationConfig {
         drag_coefficient, area, enable_drag: enable_drag != 0,
         reflectivity, optical_area, enable_solar: enable_solar != 0,
@@ -103,15 +102,13 @@ jni_space!(boolean cosmosWorldSetSpaceWeather(long world, double f107, double f1
 
 // Read the body mass (kg). `NaN` means an invalid handle.
 jni_space!(double cosmosBodyMass(long world, long body) {
-    let w = unsafe { (world as *const CosmosWorld).as_ref() };
-    let Some(w) = w else { return f64::NAN; };
+    let Some(w) = world_ref(world) else { return f64::NAN; };
     w.body_mass(unpack_handle(body)).unwrap_or(f64::NAN)
 });
 
 // Current number of dynamic rigid bodies.
 jni_space!(int cosmosWorldDynamicBodyCount(long world) {
-    let w = unsafe { (world as *const CosmosWorld).as_ref() };
-    let Some(w) = w else { return 0; };
+    let Some(w) = world_ref(world) else { return 0; };
     w.dynamic_body_count() as jint
 });
 

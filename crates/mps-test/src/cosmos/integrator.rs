@@ -920,7 +920,11 @@ fn explicit_path_solar_wind_matches_force_over_mass_and_switch_gates_it() {
     )
     .expect("the chosen solar-wind parameters produce a force")
         / mass;
-    assert_ne!(expected, Vector::ZERO, "the term under test must be nonzero");
+    assert_ne!(
+        expected,
+        Vector::ZERO,
+        "the term under test must be nonzero"
+    );
 
     let got = total_acceleration(
         Position::from_vector(pos),

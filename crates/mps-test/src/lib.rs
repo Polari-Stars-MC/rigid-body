@@ -241,7 +241,14 @@ pub mod cosmos {
     pub mod arena_protocol_parity;
     pub mod belt;
     pub mod bodies;
+    pub mod body_blast;
+    pub mod body_center;
+    pub mod body_rcs;
+    pub mod body_reentry;
+    pub mod body_ring;
     pub mod body_role;
+    pub mod body_separation;
+    pub mod body_slosh;
     pub mod celestial_rotation;
     pub mod central_body_switch;
     pub mod convergence;

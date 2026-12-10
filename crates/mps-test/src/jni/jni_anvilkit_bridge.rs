@@ -232,7 +232,13 @@ fn tyndall_size_parameter_and_neural_builder_round_trip() {
 fn acoustic_propagation_factor_zero_density_is_silent() {
     let mut out = 0.0f64;
     assert_eq!(
-        mps::acousticPropagationFactor(test_env(), class(), 0.0, 343.0, &mut out as *mut f64 as i64),
+        mps::acousticPropagationFactor(
+            test_env(),
+            class(),
+            0.0,
+            343.0,
+            &mut out as *mut f64 as i64
+        ),
         0,
         "density 0 does not propagate sound"
     );

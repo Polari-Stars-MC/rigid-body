@@ -70,6 +70,7 @@ fn radio_buffers_reject_null_and_misaligned_pointers() {
     use mps_formula::error::{ERR_INVALID_ARGUMENT, ERR_NULL_POINTER, clear_error, error_code};
 
     let mut world = empty_world();
+    mps_cosmos::ffi::cosmos_register_world(&mut world);
     world.enable_radio();
     let mut storage = [0.0_f64; 18];
     // The offset stays within a live allocation but violates f64 alignment.
@@ -101,6 +102,7 @@ fn radio_buffers_reject_null_and_misaligned_pointers() {
 fn radio_buffers_accept_documented_eighteen_field_layout() {
     use mps_cosmos::ffi::{cosmos_world_radio_register_node, cosmos_world_radio_submit_signal};
     let mut world = empty_world();
+    mps_cosmos::ffi::cosmos_register_world(&mut world);
     world.enable_radio();
     let node = [
         1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1e9, 1.0, 1e-12, 1.0, 1.0, 1.0, 0.0, 3.0,
@@ -124,6 +126,7 @@ fn snapshot_rejects_misaligned_outputs_without_writing() {
     let mut storage = [0_u64; 8];
     let mut values = [0.0_f64; 7];
     let world = empty_world();
+    mps_cosmos::ffi::cosmos_register_world(&world as *const _ as *mut _);
     let ptr = storage
         .as_mut_ptr()
         .cast::<u8>()
@@ -142,6 +145,7 @@ fn snapshot_rejects_misaligned_outputs_without_writing() {
 #[test]
 fn snapshot_count_matches_world_dynamic_body_count() {
     let mut world = empty_world();
+    mps_cosmos::ffi::cosmos_register_world(&mut world);
     // No bodies at first.
     assert_eq!(cosmos_world_dynamic_body_snapshot_count(&world), 0);
 
@@ -169,6 +173,7 @@ fn snapshot_count_matches_world_dynamic_body_count() {
 #[test]
 fn snapshot_writes_pos_and_handles_in_expected_layout() {
     let mut world = empty_world();
+    mps_cosmos::ffi::cosmos_register_world(&mut world);
     let sat1 = world.insert_body(satellite_builder(
         1.0,
         Vector::new(10.0, 20.0, 30.0),
@@ -209,6 +214,7 @@ fn snapshot_writes_pos_and_handles_in_expected_layout() {
 #[test]
 fn snapshot_truncates_to_capacity_without_overflow() {
     let mut world = empty_world();
+    mps_cosmos::ffi::cosmos_register_world(&mut world);
     for i in 0..5 {
         let _ = world.insert_body(satellite_builder(
             1.0,
@@ -274,6 +280,7 @@ fn snapshot_round_trip_against_per_body_translation_out() {
     use mps_formula::ffi::Vec3;
 
     let mut world = empty_world();
+    mps_cosmos::ffi::cosmos_register_world(&mut world);
     let h1 = world.insert_body(satellite_builder(
         1.0,
         Vector::new(1.5, 2.5, 3.5),
@@ -552,6 +559,7 @@ fn arena_ffi_create_get_address_size_roundtrip() {
     };
 
     let mut world = empty_world();
+    mps_cosmos::ffi::cosmos_register_world(&mut world);
     let _sat = world.insert_body(satellite_builder(1.0, Vector::ZERO, Vector::ZERO, 0.1));
 
     let mut out_addr: u64 = 0;
@@ -585,6 +593,7 @@ fn arena_ffi_create_get_address_size_roundtrip() {
 fn snapshot_parallel_branch_matches_world_state() {
     const N: usize = 300; // >= SNAPSHOT_PARALLEL_MIN(128) -> the rayon parallel branch
     let mut world = empty_world();
+    mps_cosmos::ffi::cosmos_register_world(&mut world);
     for i in 0..N {
         let pos = Vector::new(i as f64 * 1.5, -(i as f64) * 0.75, i as f64 * 3.25);
         let vel = Vector::new(i as f64 * 0.1, i as f64, -(i as f64) * 0.2);
@@ -896,6 +905,7 @@ fn frame_ids_are_one_based_and_zero_is_the_failure_sentinel() {
     };
 
     let mut world = empty_world();
+    mps_cosmos::ffi::cosmos_register_world(&mut world);
     assert_eq!(cosmos_world_frame_count(&world), 0);
 
     let root = cosmos_frame_add_root(&mut world);
@@ -938,6 +948,7 @@ fn frame_abi_rejects_bad_input_with_status_codes() {
     assert_eq!(cosmos_frame_add_root(ptr::null_mut()), 0);
 
     let mut world = empty_world();
+    mps_cosmos::ffi::cosmos_register_world(&mut world);
     let root = cosmos_frame_add_root(&mut world);
     // A NaN offset -> rejected (0).
     assert_eq!(
@@ -979,6 +990,7 @@ fn frame_local_out_distinguishes_frame_from_root_view() {
         verlet_substeps: 1,
         ..CosmosWorldConfig::default()
     });
+    mps_cosmos::ffi::cosmos_register_world(&mut world);
     let root = cosmos_frame_add_root(&mut world);
     let planet = cosmos_frame_add_child(&mut world, root, 1e26, 0.0, 0.0);
 
@@ -1083,6 +1095,7 @@ fn frame_name_roundtrips_and_clears() {
     };
 
     let mut world = empty_world();
+    mps_cosmos::ffi::cosmos_register_world(&mut world);
     let root = cosmos_frame_add_root(&mut world);
 
     // No name set yet: length 0, and reading writes 0 bytes.
@@ -1149,6 +1162,7 @@ fn frame_name_rejects_invalid_utf8() {
     };
 
     let mut world = empty_world();
+    mps_cosmos::ffi::cosmos_register_world(&mut world);
     let root = cosmos_frame_add_root(&mut world);
 
     // 0xFF is an illegal leading byte in UTF-8.
@@ -1193,6 +1207,7 @@ fn frame_name_does_not_affect_dynamics() {
             verlet_substeps: 1,
             ..CosmosWorldConfig::default()
         });
+        mps_cosmos::ffi::cosmos_register_world(&mut world);
         let root = cosmos_frame_add_root(&mut world);
         let planet = cosmos_frame_add_child(&mut world, root, 1e26, 0.0, 0.0);
         if with_name {
@@ -1251,13 +1266,19 @@ mod astronomy_catalogue {
     use crate::cosmos_fixtures::world;
 
     /// Take a `*mut` view of a pointer (borrowed in place in the test, never stored across statements).
+    ///
+    /// The FFI entries only dereference an address the live-world registry knows,
+    /// so the stack world is recorded here. It is not destroyed through the FFI:
+    /// dropping the local frees it.
     fn ptr(w: &mut CosmosWorld) -> *mut CosmosWorld {
+        mps_cosmos::ffi::cosmos_register_world(w);
         w as *mut _
     }
 
     #[test]
     fn catalogue_entries_build_and_register() {
         let mut w = world();
+        mps_cosmos::ffi::cosmos_register_world(&mut w);
         let p = ptr(&mut w);
 
         // galaxy = 0 -> build a Universe -> Domain -> Galaxy skeleton yourself.
@@ -1308,6 +1329,7 @@ mod astronomy_catalogue {
     #[test]
     fn celestial_root_position_converts_frame_local_to_root() {
         let mut w = world();
+        mps_cosmos::ffi::cosmos_register_world(&mut w);
         let p = ptr(&mut w);
         cosmos_world_build_nearby_stars(p, 0);
         cosmos_world_register_stellar_gravity(p, 0);
@@ -1352,6 +1374,7 @@ mod astronomy_catalogue {
     #[test]
     fn galaxy_argument_is_one_based_and_reused() {
         let mut w = world();
+        mps_cosmos::ffi::cosmos_register_world(&mut w);
         let p = ptr(&mut w);
         // Build it once first (the self-built skeleton) to obtain a galaxy frame.
         assert_eq!(cosmos_world_build_nearby_stars(p, 0), 30);
@@ -1395,6 +1418,7 @@ fn frame_handle_zero_does_not_address_the_root() {
     use mps_cosmos::frames::FrameLevel;
 
     let mut world = empty_world();
+    mps_cosmos::ffi::cosmos_register_world(&mut world);
     let root = world
         .frames_mut()
         .graph_mut()
@@ -1493,6 +1517,7 @@ fn world_save_refuses_an_unnameable_celestial_source() {
     let root = snapshot_root("save_unnameable_source");
     let path = root.join("w.mpsworld");
     let mut world = empty_world();
+    mps_cosmos::ffi::cosmos_register_world(&mut world);
     world.add_celestial(CelestialSource::new(&HOST_BODY, 0));
 
     clear_error();
@@ -1525,6 +1550,7 @@ fn world_save_refuses_an_unnameable_central_body() {
     let root = snapshot_root("save_unnameable_central");
     let path = root.join("w.mpsworld");
     let mut world = empty_world();
+    mps_cosmos::ffi::cosmos_register_world(&mut world);
     world.set_central_body(Some(&HOST_BODY));
 
     clear_error();
@@ -1554,6 +1580,7 @@ fn world_roundtrip_keeps_a_named_celestial_identity() {
     let root = snapshot_root("world_named_celestial");
     let path = root.join("w.mpsworld");
     let mut world = empty_world();
+    mps_cosmos::ffi::cosmos_register_world(&mut world);
     world.set_central_body(Some(star));
     world.add_celestial(CelestialSource::new(star, 0));
 
@@ -1564,6 +1591,7 @@ fn world_roundtrip_keeps_a_named_celestial_identity() {
     assert_eq!(error_code(), ERR_OK);
 
     let mut restored = empty_world();
+    mps_cosmos::ffi::cosmos_register_world(&mut restored);
     let rc = cosmos_world_load(&mut restored, text.as_ptr(), text.len() as u32);
     assert_eq!(rc, 0, "the archive must load back (rc={rc})");
     assert_eq!(error_code(), ERR_OK);
@@ -1601,6 +1629,7 @@ fn domain_restore_out_exposes_angular_velocity_loss() {
     let root = snapshot_root("restore_out");
     let store = DomainStore::new(&root);
     let mut world = empty_world();
+    mps_cosmos::ffi::cosmos_register_world(&mut world);
     let universe = world
         .frames_mut()
         .graph_mut()
@@ -1719,6 +1748,7 @@ fn insert_body_reports_zero_on_failure() {
     );
 
     let mut world = empty_world();
+    mps_cosmos::ffi::cosmos_register_world(&mut world);
     assert_eq!(
         cosmos_world_insert_body(&mut world, ptr::null_mut()),
         0,
@@ -1841,6 +1871,7 @@ fn belt_near_query_refuses_a_foreign_frame() {
 #[test]
 fn star_system_build_agrees_with_the_star_position_export() {
     let mut world = empty_world();
+    mps_cosmos::ffi::cosmos_register_world(&mut world);
     let galaxy = cosmos_frame_add_root(&mut world);
     assert_ne!(galaxy, 0, "a root frame must be created");
     // The root is level 0; a barycentre must hang from a galaxy, so demote by building a
@@ -1916,6 +1947,7 @@ fn star_system_build_agrees_with_the_star_position_export() {
 #[test]
 fn star_system_rejects_an_empty_star_list() {
     let mut world = empty_world();
+    mps_cosmos::ffi::cosmos_register_world(&mut world);
     let root = cosmos_frame_add_root(&mut world);
     let mut barycenter = 0u32;
     let mut system = 0u32;
@@ -1940,6 +1972,7 @@ fn star_system_rejects_an_empty_star_list() {
 #[test]
 fn exact_anchor_round_trips_through_the_c_abi() {
     let mut world = empty_world();
+    mps_cosmos::ffi::cosmos_register_world(&mut world);
     let root = cosmos_frame_add_root(&mut world);
 
     // 1e21 m + 123456.789 m, encoded the way the archive encodes it.
@@ -2003,6 +2036,7 @@ fn exact_anchor_round_trips_through_the_c_abi() {
 #[test]
 fn body_class_round_trips_through_the_c_abi() {
     let mut world = empty_world();
+    mps_cosmos::ffi::cosmos_register_world(&mut world);
     let galaxy = cosmos_frame_add_root(&mut world);
     let mut b = satellite_builder(900.0, Vector::ZERO, Vector::ZERO, 1.0);
     b = b.gravity_scale(0.0);
@@ -2149,6 +2183,7 @@ fn atmosphere_model_override_validates_its_codes_and_round_trips() {
     use mps_formula::error::{ERR_INVALID_ARGUMENT, ERR_NULL_POINTER, clear_error, error_code};
 
     let mut world = empty_world();
+    mps_cosmos::ffi::cosmos_register_world(&mut world);
     // A world that never set one infers the planet from the central body.
     clear_error();
     assert_eq!(
@@ -2201,4 +2236,143 @@ fn atmosphere_model_override_validates_its_codes_and_round_trips() {
         assert_eq!(error_code(), ERR_OK);
         assert_eq!(cosmos_world_atmosphere_model(&world), code);
     }
+}
+
+/// `cosmos_apply_body_burn` writes the spent mass and a positive x velocity,
+/// and a zero direction is refused without touching the mass.
+#[test]
+fn apply_body_burn_writes_mass_and_rejects_a_zero_direction() {
+    use mps_cosmos::ffi::{cosmos_apply_body_burn, cosmos_body_linvel_out};
+    use mps_formula::error::{ERR_INVALID_ARGUMENT, ERR_OK, error_code};
+    use mps_formula::ffi::Vec3;
+
+    let mut world = empty_world();
+    mps_cosmos::ffi::cosmos_register_world(&mut world);
+    let body = world.insert_body(satellite_builder(1000.0, Vector::ZERO, Vector::ZERO, 0.1));
+    let packed = {
+        let (idx, generation) = rapier3d::prelude::RigidBodyHandle::into_raw_parts(body);
+        (((idx as u64) << 32) | (generation as u64)).wrapping_add(1)
+    };
+
+    let mut out_mass = 0.0_f64;
+    assert_eq!(
+        cosmos_apply_body_burn(
+            &mut world,
+            packed,
+            200.0,
+            300.0,
+            10.0,
+            Vec3 {
+                x: 1.0,
+                y: 0.0,
+                z: 0.0,
+            },
+            2.0,
+            &mut out_mass,
+        ),
+        ERR_OK
+    );
+    assert_eq!(error_code(), ERR_OK);
+    assert!((out_mass - 980.0).abs() < 1e-9, "out_mass = {out_mass}");
+    assert!(
+        (world.body_mass(body).expect("body") - 980.0).abs() < 1e-9,
+        "body mass must follow the burn"
+    );
+    let mut linvel = Vec3 {
+        x: 0.0,
+        y: 0.0,
+        z: 0.0,
+    };
+    assert_eq!(
+        cosmos_body_linvel_out(&world, packed, &mut linvel),
+        1,
+        "the velocity read must succeed"
+    );
+    assert!(
+        linvel.x > 0.0,
+        "burn along +x must raise vx, got {}",
+        linvel.x
+    );
+
+    let mass_before = world.body_mass(body).expect("body");
+    let mut untouched = 123.0_f64;
+    assert_eq!(
+        cosmos_apply_body_burn(
+            &mut world,
+            packed,
+            200.0,
+            300.0,
+            10.0,
+            Vec3 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            },
+            2.0,
+            &mut untouched,
+        ),
+        ERR_INVALID_ARGUMENT
+    );
+    assert_eq!(error_code(), ERR_INVALID_ARGUMENT);
+    assert_eq!(untouched, 123.0, "a rejected burn must not write out_mass");
+    assert_eq!(world.body_mass(body).expect("body"), mass_before);
+}
+
+/// Destroying a world twice must not free the allocation the second time.
+///
+/// The second call reports `ERR_INVALID_ARGUMENT` and leaves the process able
+/// to create another world.
+#[test]
+fn world_destroy_twice_is_not_a_double_free() {
+    use mps_cosmos::ffi::{
+        cosmos_world_create, cosmos_world_destroy, cosmos_world_dynamic_body_count,
+    };
+    use mps_formula::error::{ERR_INVALID_ARGUMENT, error_code};
+
+    let world = cosmos_world_create(0.01, 4, 1, 1, 1, 0.0);
+    assert!(!world.is_null());
+    cosmos_world_destroy(world);
+    cosmos_world_destroy(world);
+    assert_eq!(error_code(), ERR_INVALID_ARGUMENT);
+
+    assert_eq!(cosmos_world_dynamic_body_count(world), 0);
+    assert_eq!(error_code(), ERR_INVALID_ARGUMENT);
+
+    let again = cosmos_world_create(0.01, 4, 1, 1, 1, 0.0);
+    assert!(!again.is_null(), "a later create must still succeed");
+    assert_eq!(cosmos_world_dynamic_body_count(again), 0);
+    cosmos_world_destroy(again);
+}
+
+/// A misaligned address must be rejected by a cheap entry without a crash.
+#[test]
+fn world_step_rejects_a_misaligned_pointer() {
+    use mps_cosmos::ffi::cosmos_world_step;
+    use mps_formula::error::{ERR_INVALID_ARGUMENT, error_code};
+
+    let misaligned = 0x1 as *mut mps_cosmos::world::CosmosWorld;
+    let rc = cosmos_world_step(misaligned, 0.01);
+    assert_eq!(rc, -2);
+    assert_eq!(error_code(), ERR_INVALID_ARGUMENT);
+}
+
+/// Destroying a builder twice must not free it the second time.
+#[test]
+fn builder_destroy_twice_is_not_a_double_free() {
+    use mps_cosmos::ffi::{
+        cosmos_builder_destroy, cosmos_satellite_builder, cosmos_world_create,
+        cosmos_world_destroy, cosmos_world_insert_body,
+    };
+    use mps_formula::error::{ERR_INVALID_ARGUMENT, error_code};
+
+    let builder = cosmos_satellite_builder(1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0);
+    assert!(!builder.is_null());
+    cosmos_builder_destroy(builder);
+    cosmos_builder_destroy(builder);
+    assert_eq!(error_code(), ERR_INVALID_ARGUMENT);
+
+    let fresh = cosmos_satellite_builder(1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0);
+    let world = cosmos_world_create(0.01, 4, 1, 1, 1, 0.0);
+    assert_ne!(cosmos_world_insert_body(world, fresh), 0);
+    cosmos_world_destroy(world);
 }

@@ -108,6 +108,15 @@ What still binds the code today, and is the reason they are kept:
 - [2026-12-02_21-21-53.md](logs/2026-12-02_21-21-53.md) — restore the mps-cosmos build (DEPRECATED)
 - [2026-12-02_22-06-20.md](logs/2026-12-02_22-06-20.md) — stop the JNI surface from faulting the JVM (DEPRECATED)
 - [2026-12-02_23-19-26.md](logs/2026-12-02_23-19-26.md) — bound every caller-supplied count (DEPRECATED)
+- [2026-12-10_18-30-15.md](logs/2026-12-10_18-30-15.md) — complete the anvilkit JNI bridge and add the Tyndall calculators
+- [2026-12-10_18-38-41.md](logs/2026-12-10_18-38-41.md) — cover the force queue's Java-side replay and generation wrap
+- [2026-12-10_19-37-48.md](logs/2026-12-10_19-37-48.md) — clear the solver-contact hook and finish the anvilkit JNI entries
+- [2026-12-10_20-10-27.md](logs/2026-12-10_20-10-27.md) — correct the restricted three-body acceleration and frame reparenting
+- [2026-12-10_20-30-41.md](logs/2026-12-10_20-30-41.md) — add a Hohmann departure velocity and one finite-burn step
+- [2026-12-10_20-43-23.md](logs/2026-12-10_20-43-23.md) — add nozzle back-pressure, Hall thrust, RCS and re-entry heat
+- [2026-12-10_21-11-18.md](logs/2026-12-10_21-11-18.md) — compose the burn, RCS, separation, slosh and blast steps
+- [2026-12-10_21-19-11.md](logs/2026-12-10_21-19-11.md) — turn the scalar steps into state updates
+- [2026-12-10_23-04-54.md](logs/2026-12-10_23-04-54.md) — register live cosmos worlds, check JNI index lengths, and correct the post-Newtonian and Lambert solvers
 
 # Change log
 
@@ -194,3 +203,4 @@ log: 2026-12-10 20:30:41 - add a Hohmann departure velocity, one finite-burn ste
 log: 2026-12-10 20:43:23 - add nozzle back-pressure, power-limited Hall thrust, a tank center of mass, RCS force and torque, one re-entry heat step, stage mass after separation, one slosh step, and a hard-shadow solar panel (TEST_COUNT 2464 to 2472, FORMULA_FN_COUNT 957 to 965).
 log: 2026-12-10 21:11:18 - compose nozzle back-pressure into one burn step, scale RCS thrust by the propellant left, move the tank center as propellant is consumed, and add separation delta-v, slosh torque, a lumped re-entry temperature, a ring-occulted solar panel and per-distance blast impulses (TEST_COUNT 2472 to 2480, FORMULA_FN_COUNT 965 to 972).
 log: 2026-12-10 21:19:11 - turn those scalars into a burn state, principal-axis kicks, a separation velocity pair, a blast delta-v and a ring-lit area, while a center shift keeps velocity and re-entry keeps mass (TEST_COUNT 2480 to 2488, FORMULA_FN_COUNT 972 to 979).
+log: 2026-12-10 23:04:54 - register live cosmos worlds and builders so a second destroy is refused, reject JNI sector and domain indexes that are not exactly 48 or 96 bytes, drop the clamped post-Newtonian copy so the mechanics module uses the integrator one, and make the Lambert solver return None unless the flight time converges (TEST_COUNT 2488 to 2514, FORMULA_FN_COUNT 979 to 978).

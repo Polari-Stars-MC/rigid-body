@@ -9,6 +9,16 @@
 //! Not covered here: the `byte[]` voxel entries. Their validation needs a real
 //! `JNIEnv` (the copy length comes from `GetArrayLength`), which requires a Java
 //! fixture; the arithmetic itself is `voxel_len` + `jbytearray_to_array_exact`.
+//!
+//! Also not covered end to end: `cosmosFrameAddSector` / `cosmosFrameAddDomain`.
+//! Those C entries copy a fixed 48 / 96 bytes from a bare pointer and take no
+//! length, so only the JNI layer (which sees the Java array length via
+//! `jbytearray_to_array`) can reject a short buffer. Driving that path needs a
+//! real JVM to build a 1-byte `jbyteArray`; this crate's other JNI tests pass a
+//! dangling `JNIEnv` that is never dereferenced, which cannot host one. The
+//! predicate those two entries consult before the pointer is handed over is
+//! `mps::cosmos::support::index_len_ok`, pinned below. A 1-byte array must
+//! return -1 with `ERR_INVALID_ARGUMENT` and must not reach the C read.
 
 use mps_core::rapier::error::{ERR_CAPACITY, ERR_INVALID_ARGUMENT, last_error_code};
 use mps_core::rapier::ffi::{
@@ -194,4 +204,33 @@ fn jni_voronoi_entry_rejects_an_oversized_seed_count() {
     assert_eq!(id as u32, u32::MAX, "an oversized seed count must fail");
     assert_eq!(last_error_code(), ERR_CAPACITY);
     world_destroy(world);
+}
+
+/// `index_len_ok` is the gate in front of `cosmos_frame_add_sector` (48) and
+/// `cosmos_frame_add_domain` (96). End-to-end coverage of a 1-byte Java array
+/// depends on JNI (`GetArrayLength`); see the module comment.
+#[test]
+fn index_len_ok_accepts_only_the_exact_fixed_index_size() {
+    use mps::cosmos::support::index_len_ok;
+    use mps_cosmos::domain::DOMAIN_INDEX_BYTES;
+    use mps_cosmos::sector::SECTOR_INDEX_BYTES;
+
+    assert_eq!(SECTOR_INDEX_BYTES, 48);
+    assert_eq!(DOMAIN_INDEX_BYTES, 96);
+
+    assert!(index_len_ok(SECTOR_INDEX_BYTES, SECTOR_INDEX_BYTES));
+    assert!(index_len_ok(DOMAIN_INDEX_BYTES, DOMAIN_INDEX_BYTES));
+
+    // The reported defect: a 1-byte array must not be treated as a full index.
+    assert!(!index_len_ok(1, SECTOR_INDEX_BYTES));
+    assert!(!index_len_ok(1, DOMAIN_INDEX_BYTES));
+    // Short, empty, and over-long are all wrong: the C side reads exactly `expected`.
+    assert!(!index_len_ok(0, SECTOR_INDEX_BYTES));
+    assert!(!index_len_ok(SECTOR_INDEX_BYTES - 1, SECTOR_INDEX_BYTES));
+    assert!(!index_len_ok(SECTOR_INDEX_BYTES + 1, SECTOR_INDEX_BYTES));
+    assert!(!index_len_ok(DOMAIN_INDEX_BYTES - 1, DOMAIN_INDEX_BYTES));
+    assert!(!index_len_ok(DOMAIN_INDEX_BYTES + 1, DOMAIN_INDEX_BYTES));
+    // The two widths are not interchangeable.
+    assert!(!index_len_ok(SECTOR_INDEX_BYTES, DOMAIN_INDEX_BYTES));
+    assert!(!index_len_ok(DOMAIN_INDEX_BYTES, SECTOR_INDEX_BYTES));
 }

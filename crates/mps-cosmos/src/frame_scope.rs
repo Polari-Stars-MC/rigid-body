@@ -467,8 +467,7 @@ impl FrameScope {
         };
         let (omega_old, origin_old) = motion_of(old.frame());
         let (omega_new, origin_new) = motion_of(new_frame);
-        let v_inertial =
-            old.velocity + omega_old.cross(old.position().to_vector()) + origin_old;
+        let v_inertial = old.velocity + omega_old.cross(old.position().to_vector()) + origin_old;
         let new_velocity = v_inertial - omega_new.cross(new_position.to_vector()) - origin_new;
 
         let state =

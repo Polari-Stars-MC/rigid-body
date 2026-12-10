@@ -222,14 +222,8 @@ pub fn solar_panel_power_occulted(
     if !sun_visible {
         return Some(0.0);
     }
-    solar_panel_power(
-        solar_flux,
-        area,
-        efficiency,
-        incidence_angle,
-        degradation,
-    )
-    .map(|power| power.electrical_power)
+    solar_panel_power(solar_flux, area, efficiency, incidence_angle, degradation)
+        .map(|power| power.electrical_power)
 }
 
 /// Limits Hall-thruster thrust by the jet power the available electricity can supply.
@@ -288,10 +282,8 @@ pub fn solar_panel_power_in_ring(
     radial_distance_m: f64,
     height_above_ring_plane_m: f64,
 ) -> Option<f64> {
-    let covered = crate::planetary_science::ring_shadow_covers(
-        radial_distance_m,
-        height_above_ring_plane_m,
-    )?;
+    let covered =
+        crate::planetary_science::ring_shadow_covers(radial_distance_m, height_above_ring_plane_m)?;
     solar_panel_power_occulted(
         solar_flux,
         area,
@@ -323,10 +315,8 @@ pub fn illuminated_area_in_ring(
     if !area.is_finite() || area < 0.0 {
         return None;
     }
-    match crate::planetary_science::ring_shadow_covers(
-        radial_distance_m,
-        height_above_ring_plane_m,
-    ) {
+    match crate::planetary_science::ring_shadow_covers(radial_distance_m, height_above_ring_plane_m)
+    {
         Some(true) => Some(0.0),
         Some(false) => Some(area),
         None => None,

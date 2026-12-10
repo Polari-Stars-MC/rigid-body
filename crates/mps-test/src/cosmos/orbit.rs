@@ -1,7 +1,9 @@
 //! `mps_cosmos::orbit` tests -- migrated from `crates/mps-cosmos/src/orbit.rs`.
 
 #[cfg(test)]
-use mps_cosmos::orbit::{BodyState, angular_momentum_of, elements_of, energy_of, hohmann_departure_velocity};
+use mps_cosmos::orbit::{
+    BodyState, angular_momentum_of, elements_of, energy_of, hohmann_departure_velocity,
+};
 #[cfg(test)]
 use mps_formula::celestial_data::{CelestialBodyId, get_celestial_body};
 #[cfg(test)]

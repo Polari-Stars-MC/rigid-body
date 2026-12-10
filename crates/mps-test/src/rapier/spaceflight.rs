@@ -4376,3 +4376,92 @@ fn the_mars_model_agrees_with_the_published_nasa_grc_curve_fit() {
         "the two surface densities should be within the scatter of their sources"
     );
 }
+
+/// Lambert's universal-variable solver. It lives in `mps-formula` and has no C
+/// entry, so these tests call it directly. `spaceflight` is mirrored once,
+/// under `rapier/`, which is why they are here rather than in `formula/`.
+#[cfg(test)]
+mod lambert {
+    use mps_formula::ffi::Vec3;
+    use mps_formula::spaceflight::lambert_universal_variable;
+
+    fn v3(x: f64, y: f64, z: f64) -> Vec3 {
+        Vec3 { x, y, z }
+    }
+
+    fn quarter() -> (Vec3, Vec3, f64, f64) {
+        (
+            v3(1.0, 0.0, 0.0),
+            v3(0.0, 1.0, 0.0),
+            std::f64::consts::FRAC_PI_2,
+            1.0,
+        )
+    }
+
+    fn assert_near(got: Vec3, x: f64, y: f64, z: f64) {
+        let tol = 1.0e-5;
+        assert!(
+            (got.x - x).abs() < tol && (got.y - y).abs() < tol && (got.z - z).abs() < tol,
+            "got ({}, {}, {}), expected ({x}, {y}, {z})",
+            got.x,
+            got.y,
+            got.z
+        );
+    }
+
+    #[test]
+    fn quarter_circle_prograde_matches_circular_velocity() {
+        let (r1, r2, delta_t, mu) = quarter();
+        let solved = lambert_universal_variable(r1, r2, delta_t, mu, true);
+        // The previous update returned Some after 50 steps even when it had
+        // not matched the flight time. This transfer must actually converge.
+        assert!(
+            solved.is_some(),
+            "quarter-circle transfer must converge to Some"
+        );
+        let (v1, v2) = solved.unwrap();
+        assert_near(v1, 0.0, 1.0, 0.0);
+        assert_near(v2, -1.0, 0.0, 0.0);
+    }
+
+    #[test]
+    fn long_arc_retrograde_departs_opposite_the_short_way() {
+        let (r1, r2, delta_t, mu) = quarter();
+        let (v_short, _) =
+            lambert_universal_variable(r1, r2, delta_t, mu, true).expect("short way");
+        let long_dt = 3.0 * std::f64::consts::FRAC_PI_2;
+        let (v_long, _) = lambert_universal_variable(r1, r2, long_dt, mu, false)
+            .expect("long-arc transfer must converge");
+        assert!(
+            v_long.y < 0.0,
+            "long-arc departure should point toward -y, got {}",
+            v_long.y
+        );
+        let dot = v_short.x * v_long.x + v_short.y * v_long.y + v_short.z * v_long.z;
+        assert!(
+            dot < 0.0,
+            "short and long departure velocities, dot = {dot}"
+        );
+    }
+
+    #[test]
+    fn invalid_inputs_return_none() {
+        let (r1, r2, delta_t, mu) = quarter();
+        assert!(lambert_universal_variable(r1, r2, f64::NAN, mu, true).is_none());
+        assert!(lambert_universal_variable(r1, r2, delta_t, -1.0, true).is_none());
+        assert!(lambert_universal_variable(v3(0.0, 0.0, 0.0), r2, delta_t, mu, true).is_none());
+    }
+
+    #[test]
+    fn converged_velocity_components_are_finite() {
+        let (r1, r2, delta_t, mu) = quarter();
+        let (v1, v2) = lambert_universal_variable(r1, r2, delta_t, mu, true)
+            .expect("quarter-circle transfer must converge");
+        for component in [v1.x, v1.y, v1.z, v2.x, v2.y, v2.z] {
+            assert!(
+                component.is_finite(),
+                "non-finite velocity component {component}"
+            );
+        }
+    }
+}

@@ -1501,6 +1501,26 @@ impl CosmosWorld {
         self.bodies.get(handle).map(|b| b.linvel())
     }
 
+    /// Set a body's linear velocity (m/s, world axes) and wake it up.
+    ///
+    /// Returns `false` for an unknown handle or a non-finite velocity, in which
+    /// case the body is left untouched. A body that has a frame scope is written
+    /// through [`FrameScope::set_velocity`] as well: the in-frame velocity is
+    /// authoritative and the rigid-body value is the cache.
+    pub fn set_body_linvel(&mut self, handle: RigidBodyHandle, linvel: Vector) -> bool {
+        if !linvel.x.is_finite() || !linvel.y.is_finite() || !linvel.z.is_finite() {
+            return false;
+        }
+        let Some(b) = self.bodies.get_mut(handle) else {
+            return false;
+        };
+        b.set_linvel(linvel, true);
+        if self.frames.is_framed(handle) {
+            self.frames.set_velocity(handle, linvel);
+        }
+        true
+    }
+
     /// Read a body's angular velocity (rad/s, world axes; `None` = unknown handle).
     pub fn body_angvel(&self, handle: RigidBodyHandle) -> Option<Vector> {
         self.bodies.get(handle).map(|b| b.angvel())
@@ -1564,6 +1584,41 @@ impl CosmosWorld {
         b.set_additional_mass(total_to_add, true);
         b.recompute_mass_properties_from_colliders(&self.colliders);
         Some(old)
+    }
+
+    /// Apply one finite burn and write both results onto the rigid body.
+    ///
+    /// The mass and the velocity increment come from
+    /// [`crate::flight::dynamics::rocket_burn_step`]. The new mass goes through
+    /// [`Self::set_body_mass`] and the new velocity through [`Self::set_body_linvel`],
+    /// so a framed body keeps its authoritative in-frame velocity in step with the
+    /// cached rigid-body velocity. Returns the new mass, or `None` when the handle
+    /// is unknown or the burn inputs are rejected. A rejection writes nothing.
+    pub fn apply_body_burn(
+        &mut self,
+        handle: RigidBodyHandle,
+        dry_mass: f64,
+        specific_impulse: f64,
+        mass_flow: f64,
+        direction: Vector,
+        dt: f64,
+    ) -> Option<f64> {
+        let mass = self.body_mass(handle)?;
+        let velocity = self.body_linvel(handle)?;
+        let (new_mass, new_velocity) = crate::flight::dynamics::apply_burn_to_state(
+            mass,
+            velocity,
+            dry_mass,
+            specific_impulse,
+            mass_flow,
+            direction,
+            dt,
+        )?;
+        self.set_body_mass(handle, new_mass)?;
+        if !self.set_body_linvel(handle, new_velocity) {
+            return None;
+        }
+        Some(new_mass)
     }
 
     /// Compute a "central body's Roche limit for it" report for a rigid body in this world. The Roche limit is the distance at which
