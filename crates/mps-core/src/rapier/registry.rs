@@ -21,7 +21,7 @@ use std::collections::HashMap;
 /// A `HashMap` keyed by internally allocated, monotonically increasing ids.
 ///
 /// `pub` (rather than `pub(crate)`) only so `mps-test` can unit-test it per
-/// the module-mirror rule (OPTIMIZATION.md §8); nothing outside `mps-core`
+/// the module-mirror rule; nothing outside `mps-core`
 /// consumes it, and it never appears in the generated C header.
 pub struct IdRegistry<T> {
     /// Backing map. Keep private use via the methods below in production

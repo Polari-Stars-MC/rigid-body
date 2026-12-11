@@ -23,20 +23,25 @@
 //! ## An honest note on accuracy
 //!
 //! The **exact solution** of Mie scattering needs a series sum of Riccati-Bessel functions
-//! (Bohren & Huffman, *Absorption and Scattering of Light by Small Particles*). This repo has
-//! **no Bessel-function implementation** (0 occurrences in `mps-formula`), and adding one would
-//! mean a new numerical dependency.
+//! (Bohren & Huffman, *Absorption and Scattering of Light by Small Particles*). This repo **has**
+//! that implementation: [`crate::bessel`] carries a dependency-free complex type plus the
+//! Riccati-Bessel functions (downward `D_n` recursion with Miller normalisation for the spherical
+//! Bessel pair, Bohren & Huffman's logarithmic-derivative form for the Mie coefficients), and
+//! [`crate::bessel::mie_efficiencies_series`] returns the `(Q_ext, Q_sca, Q_abs)` triple
+//! directly. The `_exact` functions in this module call it; nothing here re-implements Bessel
+//! arithmetic.
 //!
-//! So **asymptotic and approximate forms** are used here, and their validity range is stated in
-//! each function's documentation:
+//! The **asymptotic and approximate forms** are still offered alongside it, and their validity
+//! range is stated in each function's documentation:
 //!
 //! * small size parameter (`x ≪ 1`) → the Rayleigh limit, using the exact formula
 //! * medium size parameter → van de Hulst anomalous diffraction, error about 10~20%
 //! * large size parameter (`x ≫ 1`) → extinction tends to `2` (the extinction paradox)
 //!
 //! **That is enough for rendering (the brightness distribution of a visible shaft)**: the human
-//! eye nowhere near resolves 20% in shaft brightness. If quantitative photometry is ever needed,
-//! a Bessel implementation should be added.
+//! eye nowhere near resolves 20% in shaft brightness. When quantitative photometry is needed,
+//! use the `_exact` functions instead — they are `O(n_max)` but agree with the literature to
+//! about 1.5% at `x = 10`.
 
 /// Size parameter `x = π·d/λ` (dimensionless). Everything in Mie theory starts from it.
 ///

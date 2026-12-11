@@ -235,13 +235,14 @@ pub extern "C" fn hair_system_build(world: *mut WorldHandle, id: u32) -> Bool {
             }
 
             let soft_id = world.inner.soft_bodies.insert(soft_body);
-            world
-                .inner
-                .hair_systems
-                .get_mut(id)
-                .expect("checked above")
-                .strand_soft_bodies
-                .push(soft_id);
+            // The id was validated at entry; a miss here is a stale hair
+            // system, reported as ERR_NOT_FOUND rather than unwrapped into
+            // ffi_guard's "internal panic".
+            let Some(hair_system) = world.inner.hair_systems.get_mut(id) else {
+                set_error(ERR_NOT_FOUND, "hair system not found");
+                return Bool::FALSE;
+            };
+            hair_system.strand_soft_bodies.push(soft_id);
         }
 
         clear_error();

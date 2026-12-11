@@ -161,7 +161,7 @@ pub mod rapier {
     pub mod dop;
     pub mod emag;
     pub mod error;
-    // Cross-crate error-code consistency (OPTIMIZATION.md §1, optional hardening).
+    // Cross-crate error-code consistency (optional hardening).
     pub mod error_consistency;
     pub mod events;
     pub mod ffi;
@@ -294,12 +294,12 @@ pub mod cosmos {
 /// mps-ffm probe library, ABI version pins and the shared-arena layout lock.
 #[cfg(feature = "ffm")]
 pub mod ffm {
-    // ABI lock test: pin shared_arena constants (OPTIMIZATION.md §10).
+    // ABI lock test: pin shared_arena constants.
     pub mod arena_compat;
     // mps-ffm probe-library contract guard (formula-layer JNI/FFM compatibility) — not
     // part of the rapier mirror tree.
     pub mod ffm_probe;
-    // Cross-crate version lock (ARENA_VERSION ↔ ABI_VERSION, OPTIMIZATION.md §N6).
+    // Cross-crate version lock (ARENA_VERSION ↔ ABI_VERSION).
     pub mod version_consistency;
 }
 
@@ -372,13 +372,16 @@ pub mod guards {
     pub mod docs_index_consistency;
     // Guard: a source crate must not inline a #[cfg(test)] module (tests live in mps-test).
     pub mod no_inline_cfg_test;
+    // README scale-table sync guard: the marked block and the intro bullet of both
+    // READMEs must carry the values `metrics.rs` generates (POA s204).
+    pub mod readme_metrics;
     // Every extern "C" entry must be wrapped in ffi_guard/ffi_scalar (AGENTS.md hard
     // rule) — a cross-cutting audit of the whole rapier tree + the cosmos ffi, not part
     // of the mirror tree.
     pub mod verify_ffi_guard;
-    // mps-web metrics.rs ↔ source counts sync (OPTIMIZATION.md §N3).
+    // mps-web metrics.rs ↔ source counts sync.
     pub mod verify_metrics_sync;
-    // CI guard test: cross-crate module mirror alignment (OPTIMIZATION.md §8).
+    // CI guard test: cross-crate module mirror alignment.
     pub mod verify_module_mirror;
 }
 

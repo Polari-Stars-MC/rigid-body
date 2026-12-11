@@ -11,8 +11,17 @@
 //! the builder into a fresh allocation and discard the new address, leaving the
 //! Java-side `long` dangling — the next `cosmosBuilderSet*` was a use-after-free and
 //! `cosmosBuilderDestroy` a double free.
+//!
+//! The handle guards close the same hole one level earlier: a **non-null but forged**
+//! address (an aligned value this process never allocated) used to travel from Java
+//! through the JNI cast straight into a C entry, which had to classify it inside
+//! `mps-cosmos`' registry before it was safe. The prelude's `checked` guard now
+//! blanks null / misaligned / unregistered values at the JNI boundary, so these
+//! tests feed it `0x0001_0000` — aligned on purpose, so only the liveness
+//! pre-check can refuse it — and require an error code instead of a crash, while
+//! the valid-handle tests below keep proving the success path is untouched.
 
-use mps_core::rapier::error::{ERR_NULL_POINTER, last_error_code};
+use mps_core::rapier::error::{ERR_INVALID_ARGUMENT, ERR_NULL_POINTER, last_error_code};
 use mps_core::rapier::ffi::Vec3;
 
 /// The generated entries take `JNIEnv` / `jclass`, but none of the bodies exercised
@@ -221,6 +230,124 @@ fn builder_handle_survives_lock_translations_and_stays_usable() {
         p_locked.x.to_bits(),
         p_free.x.to_bits(),
         "an unenforced lock must not change the integration result"
+    );
+
+    mps::cosmosWorldDestroy(test_env(), class, world);
+}
+
+#[test]
+fn cosmos_world_entries_reject_a_forged_non_null_handle() {
+    // A non-null address this process never allocated: aligned, so only the
+    // liveness pre-check can refuse it (a misaligned one is blanked by the
+    // alignment gate before the registry is even probed).
+    let forged: i64 = 0x0001_0000;
+    let class = std::ptr::null_mut();
+    let dt = 1.0 / 60.0;
+
+    // Void entry with a silent C null path: the guard's own report survives, so
+    // a forged handle can never free or write through a wild address.
+    mps::cosmosWorldDestroy(test_env(), class, forged);
+    assert_eq!(
+        last_error_code(),
+        ERR_INVALID_ARGUMENT,
+        "a forged world handle must be refused, not freed or dereferenced"
+    );
+
+    // Entry whose C null path is silent too: the documented -1 sentinel and the
+    // guard's ERR_INVALID_ARGUMENT.
+    let moon = mps::cosmosWorldAddMoon(test_env(), class, forged, 0);
+    assert_eq!(moon, -1, "a forged world handle must not register anything");
+    assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+
+    // Entries whose C null path reports ERR_NULL_POINTER itself: the guard
+    // blanks the forged value, the C entry then names the null it received.
+    // Either way the answer is an error code and the entry's own failure
+    // sentinel, never a crash.
+    let stepped = mps::cosmosWorldStep(test_env(), class, forged, dt);
+    assert_eq!(stepped, -2, "a forged world handle must not advance a step");
+    // This one entry still casts its world natively (its module is outside the
+    // guarded set), so the refusal is `mps-cosmos`' own registry classify —
+    // an error code either way, which is the point of the assertion.
+    assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+
+    let arena = mps::cosmosWorldCreateSharedArena(test_env(), class, forged, 8, 8, 0, 0);
+    assert_eq!(arena, 0, "a forged world handle must not create an arena");
+    assert_eq!(last_error_code(), ERR_NULL_POINTER);
+}
+
+#[test]
+fn cosmos_builder_entries_reject_a_forged_non_null_handle() {
+    let forged: i64 = 0x0001_0000;
+    let class = std::ptr::null_mut();
+
+    // The JNI-side borrow never reaches the C boundary: the guard reports and
+    // the entry returns without writing through the address.
+    mps::cosmosBuilderSetLinearDamping(test_env(), class, forged, 0.5);
+    assert_eq!(
+        last_error_code(),
+        ERR_INVALID_ARGUMENT,
+        "a forged builder handle must be refused, not written through"
+    );
+
+    // The in-place rewrite entry: with the pointer blanked it takes the C
+    // entry's documented null path instead of reading the wild address.
+    mps::cosmosBuilderLockTranslations(test_env(), class, forged);
+    assert_eq!(
+        last_error_code(),
+        ERR_NULL_POINTER,
+        "the C null path must report the blanked builder handle"
+    );
+}
+
+#[test]
+fn checked_handles_keep_valid_world_and_builder_handles_working() {
+    // The other half of the contract: the guard must not change a single
+    // success path. A live world and a live builder go through the very same
+    // entries the forged-handle tests above refuse.
+    let class = std::ptr::null_mut();
+    let dt = 1.0 / 60.0;
+
+    let world = mps::cosmosWorldCreate(test_env(), class, dt, 4, 0, 0, 1, 0.0);
+    assert!(world > 0, "world creation must succeed");
+
+    let moon = mps::cosmosWorldAddMoon(test_env(), class, world, 0);
+    assert!(moon >= 0, "a live world must still accept a moon source");
+
+    let builder =
+        mps::cosmosSatelliteBuilder(test_env(), class, 1.0, 0.0, 0.0, 0.0, 10.0, 0.0, 0.0, 0.5);
+    assert!(builder > 0, "builder allocation must succeed");
+    mps::cosmosBuilderSetLinearDamping(test_env(), class, builder, 0.0);
+    mps::cosmosBuilderLockTranslations(test_env(), class, builder);
+
+    let body = mps::cosmosWorldInsertBody(test_env(), class, world, builder);
+    assert!(
+        body > 0,
+        "a live builder must still insert into a live world"
+    );
+
+    for _ in 0..60 {
+        assert!(
+            mps::cosmosWorldStep(test_env(), class, world, dt) > 0,
+            "every step must be accepted"
+        );
+    }
+
+    let mut translation = Vec3 {
+        x: f64::NAN,
+        y: f64::NAN,
+        z: f64::NAN,
+    };
+    let wrote = mps::cosmosBodyTranslationOut(
+        test_env(),
+        class,
+        world,
+        body,
+        &mut translation as *mut Vec3 as i64,
+    );
+    assert_eq!(wrote, 1, "the inserted body must be readable back");
+    assert!(
+        translation.x.is_finite(),
+        "the stepped position must stay finite"
     );
 
     mps::cosmosWorldDestroy(test_env(), class, world);

@@ -43,14 +43,18 @@ mps-jni = { path = "../mps-jni", optional = true }
 # The loadable GPU contract, so the mirror can pin the numbers a backend and the
 # host agree on without ever sharing a type.
 mps-gpu-abi = { path = "../mps-gpu-abi", optional = true }
+# The CUDA backend, for the result classification the mirror pins without a
+# GPU (POA s208): a loadable library crate, like mps-gpu-abi, that no shipped
+# library depends on.
+mps-cuda = { path = "../mps-cuda", optional = true }
 ljni = { workspace = true, optional = true }
 rapier3d = { workspace = true, optional = true }
 smallvec = { workspace = true }
 hashbrown = { workspace = true }
 
 # Reference implementations for the precision-ladder comparison
-# (`src/rapier/precision_ladder.rs`). BOUNDARY.md allows exact-arithmetic
-# scalars in mps-test only. They are dev-dependencies, so they never reach the
+# (`src/rapier/precision_ladder.rs`). Exact-arithmetic scalars are allowed in
+# mps-test only. They are dev-dependencies, so they never reach the
 # mps-core / mps-cosmos cdylibs. Selection rationale: docs/adr/0042, 0043, 0044.
 [dev-dependencies]
 hyperreal = "0.13.0"
@@ -103,4 +107,4 @@ profiler = ["core", "mps-core/profiler"]
 # The loadable GPU stack: the host-side loader, the reason-code reporting and the
 # backend contract. Off by default so a test run never needs a driver; the folder
 # asserts the `no library` path plus whatever a fake backend can exercise.
-gpu = ["core", "dep:mps-gpu-abi"]
+gpu = ["core", "dep:mps-gpu-abi", "dep:mps-cuda"]

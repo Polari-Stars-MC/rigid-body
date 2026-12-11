@@ -498,7 +498,16 @@ impl ForceLaw for CrossValidationGravityLaw {
                     .into_par_iter()
                     .map(|b_idx| sample_fn(snapshot[b_idx].2, b_idx))
                     .collect();
-                let mut guard = samples.lock().unwrap();
+                // Poison-tolerant acquire: a panic inside one line's commit must not
+                // turn every later step (and the final read-back below) into an
+                // unrecoverable ERR_INTERNAL. The guard is dropped by the
+                // panicking frame while unwinding, so the collection itself is
+                // never half-updated — each line writes a disjoint column —
+                // which is why recovering the inner value is sound here (the
+                // same recovery strategy as the `mps-cosmos` registry lock).
+                let mut guard = samples
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
                 for b_idx in 0..n_bodies {
                     guard[b_idx * NUM_LINES + line_idx] = local[b_idx];
                 }
@@ -513,8 +522,12 @@ impl ForceLaw for CrossValidationGravityLaw {
         run_line(3, &mond);
         run_line(4, &relativistic);
 
-        // Acquire the final buffer for aggregation.
-        let samples = samples.into_inner().unwrap();
+        // Acquire the final buffer for aggregation. Same poison tolerance as the
+        // per-line commit above, so one panicking line cannot leave the law
+        // permanently failing with ERR_INTERNAL.
+        let samples = samples
+            .into_inner()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
 
         // --- Aggregation + cross validation ---------------------------------
         let aggregation = cfg.aggregation;

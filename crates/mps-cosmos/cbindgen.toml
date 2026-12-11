@@ -14,27 +14,33 @@ parse_deps = true
 include = ["mps-formula"]
 
 [export]
-# 只导出 `Vec3`。`parse_deps = true` 会顺着 `mps-formula` 把「从 `Vec3`
-# 可达」的类型一并吐出来，哪怕它们从未出现在任何 cosmos FFI 签名里，所以
-# 这里必须显式挡掉：
+# Only `Vec3` is exported. `parse_deps = true` follows `mps-formula` and emits
+# every type reachable from `Vec3`, even ones that never appear in any cosmos
+# FFI signature, so the unreachable ones are excluded here on purpose:
 #
-# - `Dd` / `DdVec3`：ADR-0046 的 Rust-only 算术原语，经 `DdVec3::to_vec3`
-#   可达。它们不该出现在任何 C 头文件里（`mps-core` 的 `rigid_body.h` 同款排除）。
-# - `Complex` / `SpectralLuminance`：`mps-formula` 里的物理量类型，与 cosmos
-#   ABI 无关。已提交的 `cosmos.h` 从未引用过它们；不挡的话每次构建都会产生
-#   一份纯噪音 diff，`xtask verify` 的 `headers` 步会一直红。
-# - `MAX_FRAME_DEPTH`：ADR-0049 的参考系图是 Rust-only 的库（P1 明确不进
-#   C ABI），这个深度上限是纯 Rust 侧的实现常量，不该出现在宿主头文件里。
-# - `LevelInfo` / `LEVELS`：标准层级的 Rust 侧元数据表（名字/尺度/是否格点区块）。
-#   里面是 `&'static str` 与 `f64`，对 C 宿主没有任何意义；宿主拿层级走
-#   `cosmos_frame_level()` 的整数序号就够了。不挡的话 cbindgen 会往头文件里塞一个
-#   空的 `typedef struct LevelInfo LevelInfo;`。见 ADR-0054。
+# - `Dd` / `DdVec3`: the Rust-only arithmetic primitives of ADR-0046, reachable
+#   through `DdVec3::to_vec3`. They must not appear in any C header — the same
+#   exclusion `mps-core`'s `rigid_body.h` makes.
+# - `Complex` / `SpectralLuminance`: physical-quantity types of `mps-formula`,
+#   unrelated to the cosmos ABI. The committed `cosmos.h` never references
+#   them; without this exclusion every build emits a pure-noise diff and the
+#   `headers` step of `xtask verify` stays red.
+# - `MAX_FRAME_DEPTH`: the reference-frame graph of ADR-0049 is a Rust-only
+#   library (P1 keeps it out of the C ABI on purpose), so this depth limit is a
+#   pure Rust-side implementation constant that must not reach the host header.
+# - `LevelInfo` / `LEVELS`: the Rust-side metadata table of the standard levels
+#   (name / scale / whether it is a grid sector). It holds `&'static str` and
+#   `f64`, which mean nothing to a C host; a host reads levels through the
+#   integer ordinals of `cosmos_frame_level()`. Without this exclusion cbindgen
+#   would inject an empty `typedef struct LevelInfo LevelInfo;` into the header.
+#   See ADR-0054.
 exclude = ["Dd", "DdVec3", "Complex", "SpectralLuminance", "MAX_FRAME_DEPTH", "RECORDING_MAGIC_V1", "RECORDING_MAGIC_V2", "RECORDING_MAGIC_V3", "LANES_PER_BODY", "SCOPE_SLOTS", "ATTACH_SLOTS", "EVENT_SLOTS", "MAX_SECTOR_INDEX", "DEFAULT_SECTOR_EDGE_EXP", "LevelInfo", "LEVELS", "DOMAIN_COMPONENT_BYTES", "DOMAIN_INDEX_BYTES", "DOMAIN_INDEX_BITS", "DEFAULT_DOMAIN_EDGE_EXP", "AtmosphereModel"]
 include = [
   "Vec3",
 ]
-# `ARENA_VERSION` 与 mps-core `rigid_body.h` 的同名宏冲突（两份头被同一宿主
-# include 时宏重定义，取值取决于包含顺序）。cosmos 侧在头文件里改名为
-# `COSMOS_ARENA_VERSION`；Rust 侧常量名保持 `ARENA_VERSION` 不变（mps-test
-# 等既有引用方不受影响）。
+# `ARENA_VERSION` collides with the same-named macro in `mps-core`'s
+# `rigid_body.h`: when one host includes both headers the macro is redefined
+# and its value depends on the include order. The cosmos side is renamed to
+# `COSMOS_ARENA_VERSION` in the header; the Rust-side constant keeps the name
+# `ARENA_VERSION` (existing referents such as `mps-test` are unaffected).
 rename = { "ARENA_VERSION" = "COSMOS_ARENA_VERSION" }

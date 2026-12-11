@@ -27,8 +27,9 @@ pub mod formulas {
     use crate::math::*;
 
     pub const G: f64 = crate::constants::G;
-    const METRES_PER_MEGAPARSEC: f64 = 1.0e6 * METRES_PER_PARSEC;
-    const METRES_PER_PARSEC: f64 = 3.085_677_581_491_367e16;
+    // Parsecs come from `constants::PARSEC` (the single source, defined as
+    // `AU · 648000/π`); a local literal could only drift from it.
+    const METRES_PER_MEGAPARSEC: f64 = 1.0e6 * crate::constants::PARSEC;
     pub const SPEED_OF_LIGHT: f64 = crate::constants::C;
 
     pub use crate::relativity::{

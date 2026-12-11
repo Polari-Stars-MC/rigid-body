@@ -26,10 +26,22 @@
 //!    and in the four root documents points at a path that exists.
 //! 3. **Test counts match** — an `<N>` plus [`TESTS_LABEL`] claim must equal `metrics.rs`.
 
-//! 4. **Code → docs references resolve** — a Rust comment that names a docs
-//!    markdown path must name one that exists. Four such references were
-//!    dangling when this landed: the cosmos arena layout map (cited from two
-//!    places) and two evidence pages named from test-file headers.
+//! 4. **Named documents exist** — every `*.md` the plan, the index, the change
+//!    records or `AGENTS.md` *names* (as a link target, an autolink or an
+//!    inline-code span) must exist at the path a reader derives.
+//!
+//! Check 4 guards against the third orphaning round. The first one went
+//! unnoticed for months: the whole `docs/` tree was deleted in the 2026-12-01
+//! structural overhaul, and 43 references to `BOUNDARY.md` / `OPTIMIZATION.md`
+//! survived in code comments, doc comments, a Cargo manifest and two
+//! user-visible site strings — a reader who followed any of them found
+//! nothing. Check 2 already proves *links* resolve; check 4 covers the weaker
+//! form, a document named in prose, which is exactly how those 43 survived.
+//!
+//! The code side is deliberately out of scope: Rust comments across the tree
+//! still name retired `docs/**` pages (the `docs/evidence/` data sources in the
+//! mirror headers, `PHYSICS_EXPANSION_PLAN.md`, …). Cleaning that set is its
+//! own task; a check that scanned the crates today could only ever be red.
 //!
 //! Deliberately *not* checked: prose accuracy, stale numbers inside a page,
 //! and whether a document is up to date. Those need a human. This module only
@@ -54,6 +66,34 @@ mod tests {
     const DOC_ROOT: &str = "devlog";
     /// The index every other page must be reachable from.
     const DOC_ENTRY: &str = "devlog/main.md";
+
+    /// Document names exempt from check 4, each group with its reason:
+    ///
+    /// - documents retired by the 2026-12-01 structural overhaul that deleted
+    ///   the whole `docs/` tree, which the surviving plan and change records
+    ///   still *name* to document what was removed — history, not rot;
+    /// - the log-file naming template AGENTS.md spells out (a format, not a
+    ///   document a reader can open);
+    /// - a build artefact under the ignored `target/` tree that one historical
+    ///   audit record names (it exists only where that scan happened to run).
+    const NAMES_EXEMPT_FROM_EXISTENCE: &[&str] = &[
+        "BOUNDARY.md",
+        "OPTIMIZATION.md",
+        "DESIGN.md",
+        "docs/CAPABILITY_MAP.md",
+        "devlog/CAPABILITY_MAP.md",
+        "docs/cosmos-arena.md",
+        "YYYY-MM-DD_HH-MM-SS.md",
+        "target/mps-full-scan-report.md",
+        // The four retired pages the scan-plan execution record in POA.md names
+        // once each, as the scheduled follow-up list of the code-side
+        // `docs/**` sweep. Each records a deletion in history; the follow-up
+        // retires the names, not the sweep.
+        "PHYSICS_EXPANSION_PLAN.md",
+        "CLAUDE.md",
+        "devlog/CHANGE_LOG.md",
+        "docs/CHECKPOINT_RECOVERY.md",
+    ];
 
     /// Collect every `*.md` under `dir`, recursively.
     fn collect_md(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -206,6 +246,90 @@ mod tests {
         path
     }
 
+    /// Every `*.md` document one markdown line names.
+    ///
+    /// Three forms count, because those are the three ways the surviving
+    /// documents point at a page: a link target `](path.md)`, an angle-bracket
+    /// autolink `<path.md>`, and an inline code span `` `path.md` ``. The
+    /// label of a link does not count — `[POA.md](POA.md)` names its target
+    /// once, not twice.
+    fn markdown_document_names(line: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut span = String::new();
+        let mut in_code = false;
+        for ch in line.chars() {
+            if ch == '`' {
+                if in_code && let Some(name) = document_name(&span) {
+                    out.push(name);
+                }
+                span.clear();
+                in_code = !in_code;
+                continue;
+            }
+            if in_code {
+                span.push(ch);
+            }
+        }
+        let mut from = 0usize;
+        while let Some(rel) = line[from..].find("](") {
+            let start = from + rel + 2;
+            let end = line[start..]
+                .find(')')
+                .map(|at| start + at)
+                .unwrap_or(line.len());
+            if let Some(name) = document_name(&line[start..end]) {
+                out.push(name);
+            }
+            from = end;
+        }
+        let mut from = 0usize;
+        while let Some(rel) = line[from..].find('<') {
+            let start = from + rel + 1;
+            let end = line[start..]
+                .find('>')
+                .map(|at| start + at)
+                .unwrap_or(line.len());
+            if let Some(name) = document_name(&line[start..end]) {
+                out.push(name);
+            }
+            from = end;
+        }
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    /// The `*.md` document a span names, if any.
+    ///
+    /// The name is the run of path characters that ends at the first `.md`, so
+    /// `README.md:53` names `README.md`, `OPTIMIZATION.md §7` names
+    /// `OPTIMIZATION.md`, and a Windows-style `devlog\main.md` is normalised to
+    /// its forward-slash spelling. A span with no `.md` in it (a command, a
+    /// header, a symbol) names nothing.
+    fn document_name(span: &str) -> Option<String> {
+        let cleaned: String = span
+            .chars()
+            .map(|c| if c == '\\' { '/' } else { c })
+            .collect();
+        let cleaned = cleaned
+            .trim()
+            .trim_matches(|c| c == '<' || c == '>' || c == '"');
+        let mut run = String::new();
+        for ch in cleaned.chars() {
+            let path_char =
+                ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' || ch == '.' || ch == '/';
+            if !path_char {
+                run.clear();
+                continue;
+            }
+            run.push(ch);
+            if run.ends_with(".md") {
+                return Some(run);
+            }
+        }
+        None
+    }
+
     /// Check 1: every `.md` under the documentation root is reachable from the
     /// index.
     ///
@@ -323,6 +447,109 @@ mod tests {
             "relative links that do not resolve (path is missing): {broken:#?}\n  \
              Fix the link, or create the page if the link documented something \
              that should exist."
+        );
+    }
+
+    /// Check 4: every `*.md` document the plan, the index, the change records
+    /// or AGENTS.md names must exist.
+    ///
+    /// A *link* that dangles is caught by check 2. The weaker form — a document
+    /// named in prose — is what deleted `docs/` left behind: 43 references to
+    /// `BOUNDARY.md` and `OPTIMIZATION.md` outlived the directory that held
+    /// them, in code comments, a manifest and two user-visible site strings.
+    /// This check reads every `*.md` name those four sources spell out, as a
+    /// link target, an autolink or an inline-code span, and requires the path a
+    /// reader would derive (referrer-relative first, then repository root) to
+    /// exist.
+    ///
+    /// The exemption list is not a loophole for "leave it for now": adding an
+    /// entry is a change to the rule itself and needs a written reason, the
+    /// same discipline `no_inline_cfg_test` applies to its allow-list.
+    #[test]
+    fn named_documents_the_docs_name_exist() {
+        let root = project_root();
+        let mut files: Vec<PathBuf> = Vec::new();
+        files.push(root.join("AGENTS.md"));
+        files.push(root.join(DOC_ENTRY));
+        collect_md(&root.join(DOC_ROOT), &mut files);
+        files.sort();
+        files.dedup();
+
+        let mut missing: Vec<String> = Vec::new();
+        for file in &files {
+            let Ok(text) = fs::read_to_string(file) else {
+                continue;
+            };
+            for (index, line) in text.lines().enumerate() {
+                for name in markdown_document_names(line) {
+                    if NAMES_EXEMPT_FROM_EXISTENCE.contains(&name.as_str()) {
+                        continue;
+                    }
+                    let referrer_relative = resolve(file, &name);
+                    if referrer_relative.exists() || root.join(&name).exists() {
+                        continue;
+                    }
+                    let rel = file
+                        .strip_prefix(&root)
+                        .unwrap_or(file)
+                        .display()
+                        .to_string()
+                        .replace('\\', "/");
+                    missing.push(format!(
+                        "{rel}:{} names `{name}`, which does not exist",
+                        index + 1
+                    ));
+                }
+            }
+        }
+
+        assert!(
+            missing.is_empty(),
+            "documents named but missing (path does not exist): {missing:#?}\n  \
+             Fix by naming the document that replaced it, or — if the page itself \
+             should exist — create it. A name that records a deletion in history \
+             belongs in `NAMES_EXEMPT_FROM_EXISTENCE` with its reason."
+        );
+    }
+
+    /// The name extractor reads the three forms a document is named in.
+    ///
+    /// A link label is not a second naming, a `:53` line suffix is not part of
+    /// the path, a `§7` section suffix is not part of the document, and a
+    /// Windows-style `devlog\main.md` names the same page as its forward-slash
+    /// spelling.
+    #[test]
+    fn document_names_come_from_links_autolinks_and_code_spans() {
+        let line =
+            "- [POA.md](POA.md) — see `logs/2026-12-07_02-06-24.md`, <README.md>, `README.md:53`";
+        assert_eq!(
+            markdown_document_names(line),
+            vec![
+                "POA.md".to_string(),
+                "README.md".to_string(),
+                "logs/2026-12-07_02-06-24.md".to_string(),
+            ],
+            "each form is collected once, whatever order the line mixes them in"
+        );
+        assert_eq!(
+            document_name("devlog\\main.md"),
+            Some("devlog/main.md".to_string()),
+            "a Windows-style path names the same page"
+        );
+        assert_eq!(
+            document_name("OPTIMIZATION.md §7"),
+            Some("OPTIMIZATION.md".to_string()),
+            "a section suffix is not part of the document name"
+        );
+        assert_eq!(
+            document_name("cargo run -p xtask -- dump-metrics"),
+            None,
+            "a command names no document"
+        );
+        assert_eq!(
+            document_name("crates/mps-web/src/metrics.rs"),
+            None,
+            "a source path that is not a markdown page names no document"
         );
     }
 

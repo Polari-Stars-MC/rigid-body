@@ -1,6 +1,6 @@
 //! `spaceflight::thermal` submodule — thermal control (heat balance, heat pipe, single-phase loop, radiator, reentry peak g-load, Sutton-Graves heat rate, one-step reentry heat)
 //!
-//! Split out of the original 2040-line `spaceflight.rs` per OPTIMIZATION.md §N8.
+//! Split out of the original 2040-line `spaceflight.rs`.
 //! See [`super`] for the shared helpers (`finite`, `clamp_unit`,
 //! `stumpff_functions`) and numeric constants (`EPS`, `SIGMA`,
 //! `SPEED_OF_LIGHT`, `PI`, `TAU`).

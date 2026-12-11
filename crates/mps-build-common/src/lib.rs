@@ -2,10 +2,11 @@
 //! (`mps-core`'s `rigid_body.h`, `mps-cosmos`' `cosmos.h` and `mps-unsafe`'s
 //! `mps_unsafe.h`).
 //!
-//! Before §7 each crate carried its own `build.rs` that differed only by a
-//! single `header_path` literal and by the `cbindgen.toml` filename, which
-//! forced two copies of the same cbindgen boilerplate. Both crate roots
-//! declared an identical `cbindgen = "0.29.4"` build-time dependency. We
+//! Before this crate existed, each publishing crate carried its own `build.rs`
+//! that differed only by a single `header_path` literal and by the
+//! `cbindgen.toml` filename, which forced two copies of the same cbindgen
+//! boilerplate. Both crate roots declared an identical
+//! `cbindgen = "0.29.4"` build-time dependency. We
 //! pull that single 22-line invocation here so:
 //!
 //! - The cbindgen invocation step (+ version pin + error message) lives in
@@ -28,8 +29,6 @@
 //!     mps_build_common::run_cbindgen(&crate_dir, "rigid_body.h");
 //! }
 //! ```
-//!
-//! See OPTIMIZATION.md §7 for background.
 
 use std::path::Path;
 

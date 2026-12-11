@@ -1,4 +1,4 @@
-//! `cosmos` / `query` / `world`: 4 JNI entries.
+//! `cosmos` / `query` / `world`: 9 JNI entries.
 //!
 //! Purpose: spatial and numeric questions: casts, intersections, projections, evaluations.
 //! Domain: the MPS module the entries drive.
@@ -10,6 +10,16 @@
 //! satellite mass from the rigid body itself, and the caller supplies the
 //! semi-major axis and eccentricity. `NaN` means no central body, an invalid
 //! handle or an illegal parameter — never a plausible-looking radius.
+//!
+//! `cosmosMeanMotion` / `cosmosMeanMotionRatio` / `cosmosEccentricityVector` /
+//! `cosmosKozaiPeriod` are the JNI exits of the read-only orbit diagnostics
+//! (`orbit_diagnostics`): pure functions of the numbers the host already has,
+//! touching no world. Each takes an `out` address (a null one means "status
+//! only") and returns `0` (`ERR_OK`) or an `ERR_*` code, so an illegal input is
+//! a code rather than the internal `0` sentinel. `cosmosRocheLimitFor` is the
+//! world-bound sibling of `cosmosHillRadiusFor`: the Roche-limit report of a
+//! body against the world's central body (the tidal break-up distance), with
+//! the satellite's density supplied by the caller.
 
 use mps_cosmos::ffi::{CosmosBeltParticle, CosmosBeltSpec};
 
@@ -23,6 +33,78 @@ jni_space!(double cosmosHillRadiusFor(long world, long body, double semi_major_a
         semi_major_axis,
         eccentricity,
     )
+});
+
+// Mean motion n = sqrt(GM / a^3) (rad/s). Pure function of (gm, semi_major_axis);
+// no world involved. `out_mean_motion` points at one f64 (null = status only).
+// Returns 0 (ERR_OK) or ERR_INVALID_ARGUMENT for a non-positive / non-finite input.
+jni_space!(int cosmosMeanMotion(double gm, double semi_major_axis, long out_mean_motion) {
+    mps_cosmos::ffi::cosmos_mean_motion(
+        gm,
+        semi_major_axis,
+        pm::<f64>(out_mean_motion),
+    ) as jint
+});
+
+// Ratio n1/n2 of two mean motions (the mean-motion resonance ratio). Returns 0
+// (ERR_OK) with the ratio in `out_ratio`, or ERR_INVALID_ARGUMENT when any of
+// the four inputs is not finite and positive.
+jni_space!(int cosmosMeanMotionRatio(double gm1, double semi_major_axis1, double gm2, double semi_major_axis2, long out_ratio) {
+    mps_cosmos::ffi::cosmos_mean_motion_ratio(
+        gm1,
+        semi_major_axis1,
+        gm2,
+        semi_major_axis2,
+        pm::<f64>(out_ratio),
+    ) as jint
+});
+
+// Laplace-Runge-Lenz (eccentricity) vector of one state, written as a Vec3 to
+// `out_vector` (3 f64; null = status only). Returns 0 (ERR_OK),
+// ERR_INVALID_ARGUMENT for non-finite components or a non-positive gm. A radial
+// state (no angular momentum) answers the zero vector with ERR_OK — the
+// diagnostic's own answer, not an error.
+jni_space!(int cosmosEccentricityVector(double position_x, double position_y, double position_z, double velocity_x, double velocity_y, double velocity_z, double gm, long out_vector) {
+    mps_cosmos::ffi::cosmos_eccentricity_vector(
+        position_x,
+        position_y,
+        position_z,
+        velocity_x,
+        velocity_y,
+        velocity_z,
+        gm,
+        pm::<mps_formula::ffi::Vec3>(out_vector),
+    ) as jint
+});
+
+// Kozai-Lidov period (s) of an inner binary perturbed by a third body, written
+// to `out_period` (null = status only). Returns 0 (ERR_OK) or
+// ERR_INVALID_ARGUMENT (a non-positive axis/mass, or an outer eccentricity
+// outside [0, 1)).
+jni_space!(int cosmosKozaiPeriod(double inner_semi_major_axis, double outer_semi_major_axis, double outer_eccentricity, double primary_mass, double tertiary_mass, long out_period) {
+    mps_cosmos::ffi::cosmos_kozai_period(
+        inner_semi_major_axis,
+        outer_semi_major_axis,
+        outer_eccentricity,
+        primary_mass,
+        tertiary_mass,
+        pm::<f64>(out_period),
+    ) as jint
+});
+
+// Roche-limit report of `body` against the world's central body (the tidal
+// break-up distance), written as a RocheLimitReport (2 f64 + 2 Bool) to
+// `out_report` (null = status only). Returns 0 (ERR_OK),
+// ERR_INVALID_ARGUMENT (a stale world handle, a non-positive density, or no
+// usable central body), ERR_NOT_FOUND for an unknown body handle and
+// ERR_NULL_POINTER for a null world.
+jni_space!(int cosmosRocheLimitFor(long world, long body, double secondary_density, long out_report) {
+    mps_cosmos::ffi::cosmos_roche_limit_for(
+        world as isize as *const CosmosWorld,
+        body as u64,
+        secondary_density,
+        pm::<mps_formula::ffi::RocheLimitReport>(out_report),
+    ) as jint
 });
 
 // ── Belts: a rock population derived on demand, never stored per body ──

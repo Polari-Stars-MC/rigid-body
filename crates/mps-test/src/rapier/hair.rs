@@ -3,12 +3,14 @@
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::CStr;
+
     use mps_core::rapier::collider::{
         collider_builder_build, collider_builder_create_ex, world_insert_collider_with_parent,
     };
     use mps_core::rapier::error::{
-        ERR_CAPACITY, ERR_INVALID_ARGUMENT, ERR_NOT_FOUND, ERR_NULL_POINTER, ERR_OK,
-        ERR_UNSUPPORTED, last_error_code,
+        ERR_CAPACITY, ERR_INTERNAL, ERR_INVALID_ARGUMENT, ERR_NOT_FOUND, ERR_NULL_POINTER, ERR_OK,
+        ERR_UNSUPPORTED, last_error_code, last_error_message,
     };
     use mps_core::rapier::ffi::{BodyStatus, Bool, ShapeDesc, ShapeType, Vec3, WorldHandle};
     use mps_core::rapier::hair::{
@@ -221,5 +223,52 @@ mod tests {
         assert_eq!(last_error_code(), ERR_NULL_POINTER);
         assert_eq!(hair_system_build(std::ptr::null_mut(), 0), Bool::FALSE);
         assert_eq!(last_error_code(), ERR_NULL_POINTER);
+    }
+
+    /// Current thread's last-error message as an owned string.
+    fn last_message() -> String {
+        let ptr = last_error_message();
+        assert!(!ptr.is_null());
+        unsafe { CStr::from_ptr(ptr) }
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    /// A hair-system id that no longer exists must be reported as
+    /// `ERR_NOT_FOUND` with a message naming the situation — never the
+    /// `ERR_INTERNAL` sentinel the `ffi_guard` panic barrier produces. Removing
+    /// the system first makes the id genuinely stale, which is the shape a
+    /// "handle already deleted" caller sees.
+    #[test]
+    fn hair_system_build_reports_not_found_for_stale_id() {
+        let world = make_world();
+        let body = make_head(world, 0.0);
+        let strands = [strand()];
+        let id = hair_system_create(world, body, strands.as_ptr(), 1);
+        assert_ne!(id, u32::MAX);
+        assert_eq!(hair_system_build(world, id), Bool::TRUE);
+
+        // Remove the system; its id is now stale.
+        assert_eq!(hair_system_remove(world, id), Bool::TRUE);
+        assert_eq!(last_error_code(), ERR_OK);
+
+        assert_eq!(hair_system_build(world, id), Bool::FALSE);
+        assert_eq!(last_error_code(), ERR_NOT_FOUND);
+        assert_ne!(last_error_code(), ERR_INTERNAL);
+        assert!(
+            last_message().contains("hair system"),
+            "message must name the missing hair system, got: {}",
+            last_message()
+        );
+
+        // A never-issued id takes the same code path.
+        assert_eq!(hair_system_build(world, id + 999), Bool::FALSE);
+        assert_eq!(last_error_code(), ERR_NOT_FOUND);
+        assert!(
+            last_message().contains("hair system"),
+            "message must name the missing hair system, got: {}",
+            last_message()
+        );
+        world_destroy(world);
     }
 }

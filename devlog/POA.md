@@ -1775,3 +1775,268 @@ Java-side contract without touching the published C ABI:
       cancel and pause choices replays to the same user force twice.
 - [x] f006 ffi_guard: a panicking consumer body returns `ERR_INTERNAL` and
       writes the thread-local "internal panic" slot.
+
+# Full-project scan, eight read-only agents (2026-12-10)
+
+Eight parallel read-only agents swept the whole workspace (19 crates, 775 Rust files)
+across formula, core, cosmos, JNI/ABI, GPU, tests/CI, web/docs and a strategic pass;
+the full report with per-item evidence lives outside the tree in
+`target/mps-full-scan-report.md`. Two of the worst findings were re-verified by
+reading the sources: the `isaac_newton` copy loses the monopole term, and the README
+scale tables have drifted from `metrics.rs`. Items that overlap existing plans in this
+file (p302/p303/p305, archive v5, J3/PN re-derivation, per-world `GLOBAL_TABLES`,
+criterion, the GPU fixture backend, the handle lookup audit) are deliberately **not**
+repeated below; everything here is net-new.
+
+# Ideas
+
+- s101 precession/nutation for frames: an IAU 2006 (or 2000A simplified) P/N matrix
+      plus GMST/ERA beside the existing J2-driven RAAN drift
+      (`mps-formula/src/spaceflight/kepler.rs:740-786`); `ephemeris.rs` already
+      says sun-synchronous precession is computed wrongly.
+- s102 a JPL numerical-ephemeris adapter: DE440/DE441 Chebyshev segment reading and
+      evaluation as a reference truth for the Kepler path
+      (`ephemeris.rs:309-323` is a 1800-2050 linear extrapolation today).
+- s103 tail tables for Mars/Titan/Jupiter atmospheres: a data-only change —
+      `PlanetAtmosphere::tail` is `&'static [TailPoint]` and the mechanism is built
+      (`mps-formula/src/spaceflight/perturbation.rs:86-113`, `tail: &[]` today).
+- s104 tidal torque and Love numbers: spin-orbit coupling and circularisation so a
+      body's spin can evolve over cosmic horizons, which `CelestialBody`'s two static
+      columns (obliquity, rotation period) cannot express.
+- s105 capability negotiation for the GPU contract: `mps_gpu_capabilities_v1`
+      (`_v2`, additive) declaring stage support, precision, device count and memory
+      headroom, so a fluid-only or fp64-less device answers honestly instead of
+      failing inside a stage.
+- s106 a host-readable performance surface: structured C/JNI counters (per-phase
+      timings, parallel degree, sleeping bodies, event drops, GPU reason codes) as an
+      additive `world_step_profile_get`, next to the seven profiler-gated values that
+      exist today (`rapier/world.rs:1293-1330`).
+- s107 a snapshot replication layer: turn the already-paid-for `frame_generation`
+      (POA a705) and per-slot changed bits (POA a731/b801/b802) into a changeset
+      encoder (handle + 6 channels + removals) plus an interpolation ring and an
+      interest query, so a host stops shipping 144 B per body per frame.
+- s108 multi-world group stepping: a `world_group` handle and `world_group_step` with
+      a per-world thread pool and a per-world step-time report; worlds are already
+      fully independent (own gate, mirror, arena), upstream has per-world pools
+      (`rapier/CHANGELOG.md:385-389`).
+- s109 a JNI event push trampoline: hold a global reference to a Java listener,
+      deliver from the step thread, refuse re-entrancy with the existing
+      `HELD_WORLDS` detector; the C side already dispatches
+      (`rapier/events.rs:2115,2157`), only the JNI half is poll-only.
+- s110 typed Java views of the arena protocol: `gen-java` emits a `*View` class per
+      `#[java_struct]` (base address + VarHandle/Unsafe field access + generation
+      re-read loop) beside the value classes, so a host drives the command ring and
+      reads body slots with no JNI call.
+- s111 a deploy-time ABI probe: `abiExportCount` / `abiExportNameAt` /
+      `abiMatchesHeader` on the running cdylib, modelled on `mps-ffm`'s
+      `abi_recording_roundtrip_probe`, so a JVM can diagnose
+      `UnsatisfiedLinkError` without `nm` on a server it cannot reach.
+- s112 a standard, self-describing scene interchange format: a versioned JSON scene
+      plus schema that asset tools write and the engine compiles to the internal
+      binary; the hot-path archive keeps its private versioned binary (clear boundary
+      against the archive-v5 item).
+- s113 an interaction demo ground on mps-web: interactive Kepler/Hill/slingshot pages
+      driven by sliders (mps-formula is dependency-free and wasm-compilable,
+      mps-web already depends on it); the site is SSR-only today and zero lines of
+      client interactivity exist.
+- s114 a web replay viewer: paste or load a `debugRecording` MPSDR blob into
+      `debug_replay` and play it back frame by frame; `ReplayViewer.java` already
+      reads the format, and the page's own comment says a pasted blob goes through
+      the same `parse_blob -> trajectory_svg` path (`debug_replay.rs:276`).
+- s115 CCD auto policy: switch `enable_ccd` per step for dynamic bodies whose swept
+      motion exceeds a fraction of their own AABB, using the existing per-body
+      `rigid_body_enable_ccd` and `max_ccd_substeps`; today CCD is off by default and
+      fast bullets tunnel through thin statics.
+- s116 frame-boundary auto-migration: reparent a body into the neighbouring
+      sector/domain frame when its in-frame coordinate passes edge/2, so frame-local
+      coordinates stay small over long galactic runs.
+- s117 a Roche-limit breakup event: when a body crosses `roche_limit_for`, spawn
+      fragments with velocity impulses (the `body_separation`/`body_blast` pattern),
+      off by default.
+- s118 pluggable non-spherical gravity: let a host supply its own spherical-harmonic
+      coefficients or mascon points, instead of reading a `&'static` coefficient
+      table today.
+
+# Plans
+
+- [x] s201 **P0** `isaac_newton::spherical_harmonics_acceleration` is a near verbatim
+      copy of `gravitational_models`' that drops the monopole term
+      (`scientists/isaac_newton.rs:168` returns `-(ax + cf.x)` where
+      `gravitational_models.rs:255` returns `monopole.x - (ax + cf.x)`), and
+      `disciplines/mechanics.rs:60` re-exports it, so the wrong magnitude is publicly
+      reachable with no test on that path. Replace the copy with `pub use`
+      (the file's own pattern at :31/:45/:51) and add a mirror assertion that the
+      disciplines re-export and the canonical implementation agree bit-for-bit.
+      Merges with the open "26 same-name/different-formula" item at the audit entry.
+- [x] s202 **P0** the three JNI macros (`jni!`, `jni_e_c!`, `jni_space!`) each
+      duplicate the `catch_unwind` + `set_error(ERR_INTERNAL)` + default-value body
+      instead of calling `er::ffi_guard`; five hand-written `extern "system"`
+      entries (`rapier/readback/world.rs:27`, `cosmos/readback/world.rs:148`,
+      `abi/diagnostics.rs:25`, `abi/readback.rs:36`, `...RustMemoryFree` — the last
+      with no barrier at all) bypass the macros entirely and derive a `&mut JNIEnv`
+      from an `&JNIEnv` via `&raw const` + `&mut *`. Move the macros onto
+      `er::ffi_guard`, give the five entries a barrier, and delete the `&mut`
+      construction.
+- [x] s203 **P0** extend `verify_ffi_guard` past its four scanned crates: every
+      `extern "C"` in the five GPU crates (12 exports unwrapped today — notably
+      `mps_gpu_release_v1`, whose drop runs device teardown) plus every
+      `extern "system"` in mps-jni; the guard scan currently proves nothing about
+      either layer, and a panic crossing into the JVM kills the host.
+- [x] s204 **P0** the README scale tables are the one unguarded published surface:
+      `README.md:53` / `README-en.md:56` still say 2372/952/856 while
+      `mps-web/src/metrics.rs:22` says 2514/978/891. Regenerate the tables from
+      `dump-metrics` (marked block) and add a guard that parses both READMEs against
+      metrics, including the crate count.
+- [x] s205 **P0** `crates/mps-web/src/lib.rs:28-95` carries an inline
+      `#[cfg(test)] mod i18n_coverage` byte-for-byte equal to the
+      `mps-test/src/web/web_i18n_coverage.rs` mirror, and the
+      `no_inline_cfg_test` exemption that permits it no longer has a reason (the
+      mirror reads `../mps-web/src` by relative path). Delete the inline module and
+      tighten or drop the exemption row.
+- [x] s206 **P0** the `unsafe_` (9 tests) and `gpu` (15 tests) mirror folders run in
+      no PR job — `_crate.yml`'s `test-features` covers core/cosmos/ffm/web/jni only,
+      and ci-jni's `paths` misses `mps-unsafe/**`, `mps-mode-abi/**`,
+      `mps-arena/**`. Add them to both so a metadata-table or loader change cannot
+      be green on the PR and red at night.
+- [x] s207 **P0** the JNI handle guard covers only `WorldHandle`'s magic: cosmos
+      worlds, builders and soft bodies are re-cast raw (`cosmos/lifecycle/world.rs:11`
+      etc.) and rely on the C-side registry. Add a generic `checked<T>(jlong)` in
+      `prelude.rs` reusing the C classifier's alignment + registry check, and route
+      the bare casts through it.
+- [x] s208 **P0** GPU backend asymmetry: wgpu and CUDA call `probe`/`create` per stage
+      (`mps-wgpu/src/soft.rs:41`, `mps-cuda/src/soft_stage.rs:47`) where CANN and
+      OpenCL share one `Runtime` (`mps-cann/src/lib.rs:384`), so one handle can hold
+      three devices and NVRTC compilation stalls the step; and CUDA maps allocation
+      failures to `STATUS_DEVICE_LOST` (`mps-cuda/src/driver.rs:492`), permanently
+      latching the device on one OOM. Share the Runtime (matching CANN/OpenCL) and
+      classify allocation failure as budget/init, not lost.
+- [x] s209 **P0** the English-comment ratchet's scan is 13 `.rs` paths while its own
+      doc claims the tree is clean: `crates/mps-cosmos/cbindgen.toml:10-39`
+      (18 lines), `crates/mps-cosmos/Cargo.toml:19-20` (2 lines) and ~296 lines in
+      `crates/mps-test/java/**` are outside it. Extend the scan to every source type
+      under `crates/` with per-file baselines (a falling baseline for the Java
+      fixtures), and translate the 20 TOML lines now.
+- [x] s210 **P0** add an `abi-audit` xtask step that cross-checks the three
+      declaration surfaces that drift apart silently today: the declarations in
+      `crates/*/include/*.h`, every `#[no_mangle]`/`export_name` in the workspace,
+      and the macro-derived Java list; `jni_signature_consistency.rs` compares only
+      fixtures ⊆ canonical, so hand-written entries (`abiLastErrorMessage`,
+      `RustMemoryFree`) have no reviewer at all.
+- [x] s211 **P1** English-ify the frame names that are Chinese string literals and
+      reach archives and recording streams: `mps-cosmos/src/galaxy.rs:101,142,153`,
+      `mps-cosmos/src/solar_system.rs:112,124,139`; hoist them to constants.
+- [x] s212 **P1** give `orbit_diagnostics` and `roche_limit_for` their promised FFI
+      exits — the module documents itself as "purely observability exports" and has
+      none, while `hill_radius_for` (ffi.rs:1602) has one; additive `cosmos_*`
+      wrappers plus the JNI mirror.
+- [x] s213 **P1** make `galaxy.rs:108` match the module's own skip rule
+      (`offset_within_sector` failing currently falls back to `(0,0,0)` and parks a
+      star on the sector origin), and give the root-walk loops
+      (`frames/graph/query.rs:46`, `transform.rs:27`) a depth guard so a restored
+      cyclic frame fails instead of hanging.
+- [x] s214 **P1** i18n guards, three holes: variable keys (`t!(title_key)` in
+      `pages/quickstart.rs:34`, `t!(key)` in the sidebar) are invisible to the
+      literal-only scan; no check binds call-site named parameters to `.ftl`
+      placeholders; and `unused_fluent_keys` counts every string literal as used.
+      Close all three with a fixture in `web_audit_guards.rs`, same report shape.
+- [x] s215 **P1** the deployment chain still assumes a router: `pages.yml:111-131`
+      hand-maintains 15 page paths (plus `/404`) and `ci-web.yml:74` asserts
+      `GET /404 → 200` against an SSR single page. Export the one document, emit an
+      anchor-based sitemap, and assert on content markers instead of status codes.
+- [x] s216 **P1** clear the ~45 dangling references to `BOUNDARY.md` and
+      `OPTIMIZATION.md` (both deleted with `docs/`): move the still-valid rules into
+      POA or AGENTS.md, rewrite the references — including the two `.ftl` user-facing
+      strings and the `dump-metrics` header template — and extend
+      `docs_index_consistency` to check named documents exist.
+- [x] s217 **P1** `world_step` has no fixed-step accumulator, no catch-up substeps
+      and no interpolation, while `mps-cosmos` substeps the same host frame and
+      rejects `dt > 1 s` differently (`world.rs:32` vs `world.rs:597`): add the
+      accumulator plus a dropped-frame counter, publish a previous-tick pose through
+      the existing seqlock mirror for render interpolation. No ABI change.
+- [x] s218 **P1** the unconditional per-step O(n) passes (`world.rs:1193` full-body
+      update after the incremental sync, `world.rs:1141` user-force clearing,
+      `world.rs:43` per-step region `Vec`/`HashSet` allocation) and the per-step
+      `arena_idx_map` rebuild (`world.rs:778`): gate them on the increment being
+      non-empty and reuse scratch buffers owned by `PhysicsWorld`.
+- [x] s219 **P1** open contact modification safely: `events.rs:1737` refuses every
+      pair-filter/`modify_solver_contacts` registration with `ERR_UNSUPPORTED` (so
+      one-way platforms are impossible without a fork), while rapier's
+      `PhysicsHooks` exists. Open a POD-contract slot with the existing
+      re-entrancy detector as the enforcement, as the rapier C bindings do.
+- [x] s220 **P2** maths fixes with measured value instead of absolute thresholds:
+      `math.rs:102/1040/224` normalise/invert with `f64::EPSILON`, which zeroes
+      legal small vectors in the 2^80 m domain; `kepler.rs:302/304/786`,
+      `debris.rs:281`, `superfluidity.rs:886` sit outside `clamp_unit`'s claimed
+      coverage; `tyndall.rs:27` denies the existence of `bessel.rs` (462 lines) that
+      it itself calls; `galactic_dynamics.rs:11` hardcodes `G_UNITS` and
+      `albert_einstein.rs:31` a second `PARSEC`. Fix the thresholds, add the clamps,
+      correct the docs — and let a scan assert "no X" docs against `X.rs`.
+- [x] s221 **P2** unwrap-to-error cleanup: `sensor.rs:238,252`,
+      `soft_body.rs:4389`, `hair.rs:242`, `volcano.rs:635`,
+      `cross_validate.rs:501,517` turn a deleted handle or a poisoned mutex into an
+      unrecoverable `ERR_INTERNAL`. Map them to `ERR_NOT_FOUND` and poison-tolerant
+      reads. Overlaps the existing function-level handle-lookup audit; this is its
+      first batch.
+- [x] s222 **P2** n-body paths: `astro_nbody_direct_accelerations_bare`
+      (`astrophysics.rs:359`) validates nothing and documents that callers must
+      guarantee non-overlap (softening = 0 gives inf); the plain direct path is a
+      serial O(n²) up to 100k particles where the same file ships Barnes-Hut and
+      FMM. Add the minimum validation and parallelise the direct loop.
+
+# Scan-plan execution record (2026-12-10, rounds 1-3)
+
+All 22 scan items (s201–s222) are implemented and checked above. Three rounds,
+each at most 8 parallel sub-agents; every round was verified with the project's
+own gates. Round 1 covered s201–s210 (the P0 set, minus the two deferred
+items), round 2 s211–s215/s217/s218 plus the deferred s207/s210, round 3 the
+re-run of s214/s216 and s219–s222.
+
+Verification after the final round: `cargo test -p mps-test` suites green under
+every feature combination (formula 654, core 1904, cosmos 1202, jni+unsafe_+gpu
+2505, web+guards 697); `cargo fmt --check` clean on every touched crate; clippy
+clean on every touched crate; `xtask abi-audit` 1284/1284 declarations matched;
+`xtask web-audit` nine checks green; metrics and both README scale tables
+regenerated (TEST_COUNT 2572, JNI 905, CORE_FFI 1127).
+
+Behaviour changes a host must know about (all additive at the ABI level):
+
+- the two `world_set_*pair_filter*_callback` entries now really register a POD
+  filter instead of refusing (s219), and two additive contact-modification
+  entries were added; `COSMOS_ABI_VERSION` went 5 to 6 for the five additive
+  orbit-diagnostics exits (s212), which is that header's own convention;
+- `astro_nbody_direct_accelerations_bare` now refuses non-finite `G`, invalid
+  particles, coincident or subnormal pairs and overflowing pairs instead of
+  answering inf/NaN (s222);
+- `spherical_harmonics_acceleration` (and its checked twin) treat
+  `1 m < r < equatorial_radius` as inside the body (zero vector / `OutOfDomain`)
+  rather than as outside (s220);
+- `Matrix3f64::try_inverse` returned the transpose before this round; it is now
+  the mathematically correct inverse. Its only caller,
+  `continuum_deformation_gradient`, has no test or caller in the tree, so the
+  fix changes no observable behaviour; it makes the FFI correct.
+
+Follow-ups found while implementing, not yet scheduled (candidates for the next
+ideas round):
+
+- s220 left two sibling `radius < 1.0` guards (quadrupole at
+  `gravitational_models.rs:450`, zonal at `:520`, the latter already has the
+  `equatorial_radius` parameter), one `(1.0 + x).ln()` in `astrophysics.rs`
+  `nfw_enclosed_mass`, and one inline `.clamp(-1.0, 1.0)` in
+  `material_mechanics.rs:172` — all the same class the item cleaned;
+- code-side references to the retired `docs/**` documents (evidence files,
+  `PHYSICS_EXPANSION_PLAN.md`, `CLAUDE.md`, `devlog/CHANGE_LOG.md`,
+  `docs/CHECKPOINT_RECOVERY.md`, `docs/adr/0042-0044`): s216 cleaned the
+  BOUNDARY/OPTIMIZATION pair; the `docs_index_consistency` guard now checks the
+  documents markdown names, and its module doc records the code-side sweep as a
+  separate round;
+- two `cross_validate` mirror tests assert a divergence of zero after one step,
+  but mass properties only refresh after the first step, so the assertion is
+  vacuous (s221 author): they need a second step or a mass-property refresh
+  before the divergence is read;
+- pre-existing and untouched this round because they are outside the scan plan:
+  clippy `type_complexity` at `mps-core/src/rapier/minecraft.rs:550/573`, a
+  `manual_unwrap_or` at `mps-jni/src/rapier/state/spaceflight.rs:43`, a rustfmt
+  1.11 drift at `mps-core/src/rapier/anvilkit.rs:477` (it fails `xtask verify`'s
+  fmt step locally), and the `ring` 0.17.14 MSVC build-script failure that blocks
+  a full `-p mps-web` build on this machine (a `CARGO_TARGET_DIR` on another
+  drive verifies it compiles).

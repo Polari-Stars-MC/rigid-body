@@ -25,7 +25,11 @@ jni!(int tyndallSourceAbiVersion() { ts::tyndall_source_abi_version() as jint })
 #[unsafe(export_name = "Java_org_polaris2023_mps_MPSNative_abiLastErrorMessage")]
 #[allow(non_snake_case)]
 pub extern "system" fn abiLastErrorMessage(env: JNIEnv, _class: jclass) -> jstring {
-    catch_unwind(AssertUnwindSafe(|| {
+    // Same panic barrier as the `jni!` macro: `null` is the failure sentinel
+    // for a `jstring`, so the guard answers with it after reporting
+    // `ERR_INTERNAL`. `new_string` only needs `&self`, so the shared `env`
+    // reference is handed to the guard closure as-is.
+    crate::er::ffi_guard(std::ptr::null_mut(), || {
         let ptr = er::last_error_message();
         if ptr.is_null() {
             return std::ptr::null_mut();
@@ -36,6 +40,5 @@ pub extern "system" fn abiLastErrorMessage(env: JNIEnv, _class: jclass) -> jstri
         env.new_string(message)
             .map(|value| value.as_raw())
             .unwrap_or(std::ptr::null_mut())
-    }))
-    .unwrap_or(std::ptr::null_mut())
+    })
 }

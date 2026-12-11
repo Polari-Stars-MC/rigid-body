@@ -38,6 +38,7 @@
 
 use crate::domain::{DomainIndex, DomainLattice};
 use crate::frames::{FrameId, FrameLevel};
+use crate::galaxy::{LOCAL_GROUP_NAME, MILKY_WAY_NAME, ORION_ARM_NAME};
 use crate::offset::Offset;
 use crate::sector::{SectorIndex, SectorLattice};
 use crate::world::CosmosWorld;
@@ -109,7 +110,7 @@ pub fn build_solar_system(
     world
         .frames_mut()
         .graph_mut()
-        .set_name(domain, Some("本星系群"));
+        .set_name(domain, Some(LOCAL_GROUP_NAME));
 
     let galaxy = world.frames_mut().graph_mut().add_child_leveled(
         domain,
@@ -121,7 +122,7 @@ pub fn build_solar_system(
     world
         .frames_mut()
         .graph_mut()
-        .set_name(galaxy, Some("银河系"));
+        .set_name(galaxy, Some(MILKY_WAY_NAME));
 
     let sector = world.frames_mut().graph_mut().add_sector(
         galaxy,
@@ -136,7 +137,7 @@ pub fn build_solar_system(
     world
         .frames_mut()
         .graph_mut()
-        .set_name(sector, Some("猎户臂"));
+        .set_name(sector, Some(ORION_ARM_NAME));
 
     // --- the Sun ---
     let sun_body = solar_system_body(CelestialBodyId::Sun).expect("Sun is in the table");

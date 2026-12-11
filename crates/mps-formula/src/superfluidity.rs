@@ -14,7 +14,9 @@ use crate::ffi::{
     GpTimeEvolutionParams, QuantisedCirculation, Vec3, VortexReconnectionReport, VortexRing,
     VortexSegment, VortexTangleStats, vec3_finite,
 };
-use crate::math::{EPS_TIGHT as EPSILON, KahanSum, finite_non_negative, finite_positive};
+use crate::math::{
+    EPS_TIGHT as EPSILON, KahanSum, clamp_unit, finite_non_negative, finite_positive,
+};
 
 const FOUR_PI: f64 = 12.566_370_614_359_172;
 /// Planck constant (kg·m²/s)
@@ -878,11 +880,14 @@ pub extern "C" fn sf_vortex_tangle_stats(
                     let pv_len = vec3_length(prev_vec);
                     let sv_len = vec3_length(seg_vec);
                     if pv_len > EPSILON && sv_len > EPSILON {
-                        let cos_theta = vec3_dot(
+                        // Saturating through the shared helper: the two unit segment vectors are
+                        // only approximately unit after the division by their
+                        // lengths, so an exactly collinear pair can dot to
+                        // 1.0000000000000002 and NaN the bend angle.
+                        let cos_theta = clamp_unit(vec3_dot(
                             vec3_scale(prev_vec, 1.0 / pv_len),
                             vec3_scale(seg_vec, 1.0 / sv_len),
-                        )
-                        .clamp(-1.0, 1.0);
+                        ));
                         let angle = cos_theta.acos();
                         total_curvature_acc.add(angle / ((pv_len + sv_len) * 0.5));
                         curvature_count += 1;

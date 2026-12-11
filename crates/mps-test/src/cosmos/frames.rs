@@ -573,6 +573,38 @@ mod tests {
         );
     }
 
+    /// The parent-chain walks still answer on the **deepest legal chain**: the standard chain sits
+    /// exactly at the cap, so a depth guard tripping at `>=` instead of `>` would reject every real
+    /// scene. This pins the boundary from the other side of the test above.
+    #[test]
+    fn walks_at_the_depth_cap_succeed() {
+        let (g, ids) = standard_chain();
+        let deepest = ids[7];
+        assert_eq!(g.depth(deepest).unwrap(), MAX_FRAME_DEPTH);
+        assert_eq!(
+            g.root_of(deepest).unwrap(),
+            ids[0],
+            "the deepest legal frame still finds its root"
+        );
+        assert!(g.is_ancestor(ids[0], deepest));
+        assert!(
+            !g.is_ancestor(deepest, ids[0]),
+            "ancestry is directional, not reflexive"
+        );
+        assert!(g.position_in_root(deepest, p(1.0, 2.0, 3.0)).is_ok());
+        assert!(g.rotation_in_root(deepest).is_ok());
+        // The accumulated root-frame view is still produced (and dominated by the galaxy hop):
+        // the guard rejects only chains past the budget, never the one exactly at it.
+        let root_view = g.origin_in_root(deepest).expect("root view at the cap");
+        let (rx, ry, rz) = root_view.xyz();
+        assert!(
+            (1e26..1.0001e27).contains(&rx),
+            "the root view sums the chain, dominated by the galaxy: got {rx:.6e}"
+        );
+        assert_eq!(ry, 0.0);
+        assert_eq!(rz, 0.0);
+    }
+
     // ------------------------------------------------ Multi-star calibration point
 
     /// Two stars orbiting a common barycenter: the calibration-point origin = the mass-weighted barycenter (computed in **parent-frame** coordinates).

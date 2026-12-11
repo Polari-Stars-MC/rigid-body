@@ -210,20 +210,24 @@ impl SectorLattice {
         Some(SectorIndex::new(axis(x)?, axis(y)?, axis(z)?))
     }
 
-    /// Displacement of a sector's origin in **galaxy coordinates**. `None` = the index is beyond the exactness radius.
+    /// Displacement of a sector's origin in **galaxy coordinates**. `None` = the index is beyond the exactness radius,
+    /// or the product `index × edge` overflows f64 (an edge exponent so large that even a representable index would
+    /// scale to infinity - a fine-grained lattice at a coarse index, or the reverse).
     ///
     /// Exactness: `index as f64` is exact within `2^52` and multiplying by `2^k` is an exact scaling, so the origin is
-    /// **exactly representable**; the difference between adjacent sector origins is always exactly `edge`.
+    /// **exactly representable**; the difference between adjacent sector origins is always exactly `edge`. The finiteness
+    /// check on the product is the sector twin of [`crate::domain::DomainLattice::origin_of`]'s: `i128` inside `2^52` is
+    /// exact, but `2^52 × 2^k` still overflows once `k` is large, and an `inf` coordinate would poison every later add.
     pub fn origin_of(self, index: SectorIndex) -> Option<Offset> {
         if !index.is_representable() {
             return None;
         }
         let edge = self.edge();
-        Some(Offset::new(
-            index.x as f64 * edge,
-            index.y as f64 * edge,
-            index.z as f64 * edge,
-        ))
+        let axis = |v: i128| -> Option<f64> {
+            let scaled = v as f64 * edge;
+            scaled.is_finite().then_some(scaled)
+        };
+        Some(Offset::new(axis(index.x)?, axis(index.y)?, axis(index.z)?))
     }
 
     /// **Local coordinates** of a galaxy-coordinate point inside a sector = `galaxy − origin(index)`.

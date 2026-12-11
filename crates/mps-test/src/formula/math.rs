@@ -273,4 +273,179 @@ mod tests {
         let carried = Dd::from_parts(mag, 0.0) - Dd::from_parts(mag, -depth);
         assert_eq!(carried.to_f64(), depth, "DD-carried values keep the detail");
     }
+
+    // ------------------------------------------------------------------
+    // Relative zero criteria (POA s220)
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn try_normalize_uses_a_relative_zero_criterion() {
+        // Zero input stays an explicit `None`, exactly as before.
+        assert!(Vector3f64::zeros().try_normalize().is_none());
+        assert!(Vector3f64::new(-0.0, -0.0, -0.0).try_normalize().is_none());
+
+        // Ordinary magnitudes are unchanged.
+        let unit = Vector3f64::new(3.0, 4.0, 0.0).try_normalize().unwrap();
+        assert!((unit.x - 0.6).abs() < 1.0e-15, "unit={unit:?}");
+        assert!((unit.y - 0.8).abs() < 1.0e-15, "unit={unit:?}");
+
+        // A 1e-300 m offset is a legal distance in the 2^80 m universe
+        // frame; the old absolute `len > f64::EPSILON` test zeroed it.
+        let tiny = Vector3f64::new(1.0e-300, 0.0, 0.0).try_normalize().unwrap();
+        assert!((tiny.x - 1.0).abs() < 1.0e-15 && tiny.y == 0.0 && tiny.z == 0.0);
+
+        let tiny3 = Vector3f64::new(1.0e-300, 2.0e-300, 2.0e-300)
+            .try_normalize()
+            .unwrap();
+        assert!(
+            (tiny3.length() - 1.0).abs() < 1.0e-12,
+            "normalized length must stay 1, got {}",
+            tiny3.length()
+        );
+
+        // 1e+300 must neither overflow the squared length nor divide into
+        // a silent zero vector.
+        let huge = Vector3f64::new(1.0e300, 0.0, 0.0).try_normalize().unwrap();
+        assert!((huge.x - 1.0).abs() < 1.0e-15 && huge.y == 0.0 && huge.z == 0.0);
+
+        // Non-finite components are rejected instead of returning NaN.
+        assert!(
+            Vector3f64::new(f64::NAN, 1.0, 0.0)
+                .try_normalize()
+                .is_none()
+        );
+        assert!(
+            Vector3f64::new(f64::INFINITY, 1.0, 0.0)
+                .try_normalize()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn vec3_normalize_uses_a_relative_zero_criterion() {
+        // Zero vector in, zero vector out: the documented contract.
+        let zero = vec3_normalize(Vec3::default());
+        assert!(zero.x == 0.0 && zero.y == 0.0 && zero.z == 0.0);
+
+        // The extreme magnitudes the absolute `len <= f64::EPSILON` test
+        // used to flatten.
+        let tiny = vec3_normalize(Vec3 {
+            x: 1.0e-300,
+            y: 0.0,
+            z: 0.0,
+        });
+        assert!((tiny.x - 1.0).abs() < 1.0e-15 && tiny.y == 0.0 && tiny.z == 0.0);
+        let huge = vec3_normalize(Vec3 {
+            x: 1.0e300,
+            y: 0.0,
+            z: 0.0,
+        });
+        assert!((huge.x - 1.0).abs() < 1.0e-15 && huge.y == 0.0 && huge.z == 0.0);
+
+        // Ordinary case unchanged.
+        let unit = vec3_normalize(Vec3 {
+            x: 0.0,
+            y: -5.0,
+            z: 0.0,
+        });
+        assert!((unit.y + 1.0).abs() < 1.0e-15);
+
+        // Non-finite input yields the zero vector, not NaN.
+        let nan_out = vec3_normalize(Vec3 {
+            x: f64::NAN,
+            y: 1.0,
+            z: 0.0,
+        });
+        assert!(nan_out.x == 0.0 && nan_out.y == 0.0 && nan_out.z == 0.0);
+    }
+
+    #[test]
+    fn try_inverse_uses_a_relative_singularity_criterion() {
+        // A zero matrix and a zero column are singular.
+        assert!(Matrix3f64::default().try_inverse().is_none());
+        let zero_col = Matrix3f64::from_cols(Vector3f64::zeros(), Vector3f64::x(), Vector3f64::y());
+        assert!(zero_col.try_inverse().is_none());
+
+        // Ordinary matrix round-trips.
+        let m = Matrix3f64::from_cols(
+            Vector3f64::new(2.0, 0.5, 0.0),
+            Vector3f64::new(-0.5, 1.5, 0.25),
+            Vector3f64::new(0.1, -0.2, 1.0),
+        );
+        let inv = m.try_inverse().expect("well-conditioned");
+        let v = Vector3f64::new(0.3, -0.7, 1.1);
+        let back = inv.mul_vector(m.mul_vector(v));
+        assert!(
+            (back.x - v.x).abs() < 1.0e-12
+                && (back.y - v.y).abs() < 1.0e-12
+                && (back.z - v.z).abs() < 1.0e-12,
+            "round-trip drifted: {back:?}"
+        );
+
+        // Columns ~1e-300: the old absolute `det < EPSILON` test rejected
+        // this matrix outright (the determinant itself underflows to 0).
+        let tiny = Matrix3f64::from_cols(
+            Vector3f64::new(1.0e-300, 0.0, 0.0),
+            Vector3f64::new(0.0, 2.0e-300, 0.0),
+            Vector3f64::new(0.0, 0.0, 3.0e-300),
+        );
+        let tiny_inv = tiny.try_inverse().expect("tiny but well-conditioned");
+        assert!(
+            (tiny_inv.cols[0].x - 1.0e300).abs() < 1.0e288,
+            "1/1e-300 must be 1e300, got {}",
+            tiny_inv.cols[0].x
+        );
+
+        // Columns ~1e300, where the determinant overflows to infinity and
+        // the old test could not compare it at all.
+        let huge = Matrix3f64::from_cols(
+            Vector3f64::new(1.0e300, 0.0, 0.0),
+            Vector3f64::new(0.0, 2.0e300, 0.0),
+            Vector3f64::new(0.0, 0.0, 4.0e300),
+        );
+        let huge_inv = huge.try_inverse().expect("huge but well-conditioned");
+        assert!(
+            (huge_inv.cols[0].x - 1.0e-300).abs() < 1.0e-312,
+            "1/1e300 must be 1e-300, got {}",
+            huge_inv.cols[0].x
+        );
+
+        // Coplanar columns are singular at any scale.
+        let flat = Matrix3f64::from_cols(
+            Vector3f64::new(1.0, 0.0, 0.0),
+            Vector3f64::new(0.0, 1.0, 0.0),
+            Vector3f64::new(1.0, 1.0, 0.0),
+        );
+        assert!(flat.try_inverse().is_none());
+
+        // A nearly-coplanar triple sits below the relative floor.
+        let nearly_flat = Matrix3f64::from_cols(
+            Vector3f64::new(1.0, 0.0, 0.0),
+            Vector3f64::new(0.0, 1.0, 0.0),
+            Vector3f64::new(1.0, 1.0, 1.0e-20),
+        );
+        assert!(nearly_flat.try_inverse().is_none());
+    }
+
+    #[test]
+    fn clamp_unit_saturates_rounding_noise_around_the_unit_interval() {
+        // Exactly-on-the-edge arguments stay put.
+        assert_eq!(clamp_unit(1.0), 1.0);
+        assert_eq!(clamp_unit(-1.0), -1.0);
+        assert_eq!(clamp_unit(0.5), 0.5);
+
+        // One ulp outside: the rounding noise that used to produce NaN.
+        let over = 1.0 + f64::EPSILON; // 1.0000000000000002
+        assert_eq!(clamp_unit(over), 1.0);
+        assert_eq!(clamp_unit(-over), -1.0);
+
+        // The saturation is what keeps the inverse trigonometry finite.
+        assert_eq!(clamp_unit(over).acos(), 0.0);
+        assert_eq!(clamp_unit(-over).asin(), -std::f64::consts::FRAC_PI_2);
+
+        // A genuinely out-of-range value saturates too: the helper is a
+        // saturation, and domain rejection lives at the call site.
+        assert_eq!(clamp_unit(2.0), 1.0);
+        assert_eq!(clamp_unit(-2.0), -1.0);
+    }
 }

@@ -1,6 +1,6 @@
 //! `spaceflight::dynamics` submodule — relative motion & guidance (Clohessy-Wiltshire, dh-transform, manipulator, flexible, slosh, docking, mass props, bang-off-bang, variational, contact force, structural freq, artificial potential, disembark velocity, tank center of mass, finite burn center shift)
 //!
-//! Split out of the original 2040-line `spaceflight.rs` per OPTIMIZATION.md §N8.
+//! Split out of the original 2040-line `spaceflight.rs`.
 //! See [`super`] for the shared helpers (`finite`, `clamp_unit`,
 //! `stumpff_functions`) and numeric constants (`EPS`, `SIGMA`,
 //! `SPEED_OF_LIGHT`, `PI`, `TAU`).

@@ -24,8 +24,8 @@
 //! replay must reproduce it (otherwise "same in-frame coordinates + different
 //! frame pose" would give a different trajectory).
 //!
-//! This file belongs to `mps-core` and, following the dependency direction of
-//! [BOUNDARY.md](../../../BOUNDARY.md), **cannot** depend on `mps-cosmos`. So it
+//! This file belongs to `mps-core` and, per the one-way dependency rule,
+//! **cannot** depend on `mps-cosmos`. So it
 //! only provides the container and codec for a **generic extra section**
 //! (importing no cosmos type), and the universe side serialises the frame state
 //! into `f64` slots according to that layout and feeds them in.

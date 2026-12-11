@@ -2858,3 +2858,165 @@ fn apply_body_burn_writes_mass_and_velocity() {
         "a rejected burn must not change the mass"
     );
 }
+
+/// The FFI exit of `CosmosWorld::roche_limit_for` (POA s212): the wrapper hands
+/// back exactly the report the world method returns, gives the analytic Roche
+/// limits for the standard Earth-Moon system, fires the `inside_*` flags on a
+/// low satellite, and routes a null world / an unknown handle / an illegal
+/// density through the existing `ERR_*` paths instead of inventing new ones.
+#[test]
+fn cosmos_ffi_roche_limit_for_moon_earth_system() {
+    use mps_cosmos::ffi::cosmos_register_world;
+    use mps_cosmos::ffi::cosmos_roche_limit_for;
+    use mps_formula::celestial_data::G;
+    use mps_formula::error::{
+        ERR_INVALID_ARGUMENT, ERR_NOT_FOUND, ERR_NULL_POINTER, ERR_OK, clear_error, error_code,
+    };
+    use mps_formula::ffi::{Bool, RocheLimitReport};
+
+    let earth = get_celestial_body(CelestialBodyId::Earth);
+    let r_earth = earth.equatorial_radius;
+    let rho_pri = (earth.gm / G) / ((4.0 / 3.0) * std::f64::consts::PI * r_earth.powi(3));
+    // The Moon's mean density decides the satellite density of the standard pair.
+    let rho_sec = 3344.0_f64;
+    let expected_fluid = 2.44 * r_earth * (rho_pri / rho_sec).cbrt();
+    let expected_rigid = 1.26 * r_earth * (rho_pri / rho_sec).cbrt();
+
+    let mut world = CosmosWorld::new(CosmosWorldConfig {
+        gravity: Vector::ZERO,
+        dt: 1.0,
+        orbit_integration: OrbitIntegration::Verlet,
+        ..CosmosWorldConfig::default()
+    });
+    world.set_central_body(Some(earth));
+
+    // (a) A satellite at the Moon's mean distance (3.844e8 m).
+    let moon_distance = 3.844e8_f64;
+    let far = world.insert_body(satellite_builder(
+        1000.0,
+        Vector::new(moon_distance, 0.0, 0.0),
+        Vector::ZERO,
+        0.1,
+    ));
+    // (b) A low satellite at 1.2 R_earth: inside both limits of the standard
+    // pair (the rigid limit sits at ~1.49 R_earth for a Moon-density satellite,
+    // so 1.2 R is comfortably inside it).
+    let near = world.insert_body(satellite_builder(
+        1000.0,
+        Vector::new(1.2 * r_earth, 0.0, 0.0),
+        Vector::ZERO,
+        0.1,
+    ));
+
+    cosmos_register_world(&mut world);
+    let raw = &mut world as *mut CosmosWorld;
+
+    // The FFI report is exactly the report the world method returns.
+    let direct_far = world
+        .roche_limit_for(far, rho_sec)
+        .expect("earth + a body at the Moon distance");
+    let direct_near = world
+        .roche_limit_for(near, rho_sec)
+        .expect("earth + a low-orbit body");
+
+    let mut report = RocheLimitReport::default();
+    clear_error();
+    assert_eq!(
+        cosmos_roche_limit_for(raw, packed(far), rho_sec, &mut report),
+        ERR_OK
+    );
+    assert_eq!(report.fluid_roche_limit, direct_far.fluid_roche_limit);
+    assert_eq!(report.rigid_roche_limit, direct_far.rigid_roche_limit);
+    assert_eq!(report.inside_fluid_limit, direct_far.inside_fluid_limit);
+    assert_eq!(report.inside_rigid_limit, direct_far.inside_rigid_limit);
+    assert_eq!(error_code(), ERR_OK, "success clears the error slot");
+
+    // Magnitude: the analytic Roche limits of the standard Earth-Moon pair,
+    // i.e. a few earth radii (fluid ~1.84e7 m, rigid ~9.5e6 m).
+    assert!(
+        (report.fluid_roche_limit - expected_fluid).abs() / expected_fluid < 1e-9,
+        "fluid limit {got} want {expected_fluid}",
+        got = report.fluid_roche_limit
+    );
+    assert!(
+        (report.rigid_roche_limit - expected_rigid).abs() / expected_rigid < 1e-9,
+        "rigid limit {got} want {expected_rigid}",
+        got = report.rigid_roche_limit
+    );
+    assert!(report.rigid_roche_limit < report.fluid_roche_limit);
+    assert!(
+        report.fluid_roche_limit > r_earth && report.fluid_roche_limit < 10.0 * r_earth,
+        "the fluid limit must sit within an order of magnitude of one earth radius"
+    );
+    // The Moon orbits ~21 fluid limits out, so neither flag fires there.
+    assert_eq!(report.inside_fluid_limit, Bool::FALSE);
+    assert_eq!(report.inside_rigid_limit, Bool::FALSE);
+
+    // The low satellite crosses both limits: the flags fire through the FFI too.
+    let mut near_report = RocheLimitReport::default();
+    assert_eq!(
+        cosmos_roche_limit_for(raw, packed(near), rho_sec, &mut near_report),
+        ERR_OK
+    );
+    assert_eq!(near_report.fluid_roche_limit, direct_near.fluid_roche_limit);
+    assert_eq!(near_report.inside_fluid_limit, Bool::TRUE);
+    assert_eq!(near_report.inside_rigid_limit, Bool::TRUE);
+
+    // Illegal satellite density -> ERR_INVALID_ARGUMENT, the report untouched.
+    let mut frozen = RocheLimitReport::default();
+    frozen.fluid_roche_limit = -7.0;
+    frozen.rigid_roche_limit = -7.0;
+    assert_eq!(
+        cosmos_roche_limit_for(raw, packed(far), 0.0, &mut frozen),
+        ERR_INVALID_ARGUMENT,
+        "density 0"
+    );
+    assert_eq!(
+        cosmos_roche_limit_for(raw, packed(far), -1.0, &mut frozen),
+        ERR_INVALID_ARGUMENT,
+        "density < 0"
+    );
+    assert_eq!(
+        cosmos_roche_limit_for(raw, packed(far), f64::NAN, &mut frozen),
+        ERR_INVALID_ARGUMENT,
+        "NaN density"
+    );
+    assert_eq!(
+        (frozen.fluid_roche_limit, frozen.rigid_roche_limit),
+        (-7.0, -7.0),
+        "a rejected call must leave the report untouched"
+    );
+    assert_eq!(error_code(), ERR_INVALID_ARGUMENT);
+
+    // Unknown body handle -> ERR_NOT_FOUND (the handle path every other body
+    // entry takes, not a new sentinel).
+    let bogus = RigidBodyHandle::from_raw_parts(u32::MAX, u32::MAX);
+    assert_eq!(
+        cosmos_roche_limit_for(raw, packed(bogus), rho_sec, &mut report),
+        ERR_NOT_FOUND
+    );
+
+    // Null world -> ERR_NULL_POINTER through the existing null-handle path.
+    assert_eq!(
+        cosmos_roche_limit_for(std::ptr::null_mut(), packed(far), rho_sec, &mut report),
+        ERR_NULL_POINTER
+    );
+    assert_eq!(error_code(), ERR_NULL_POINTER);
+
+    // Null out = the caller does not need the report: status only, no crash.
+    assert_eq!(
+        cosmos_roche_limit_for(raw, packed(far), rho_sec, std::ptr::null_mut()),
+        ERR_OK
+    );
+
+    // No central body registered -> ERR_INVALID_ARGUMENT (no primary, nothing
+    // to compute from), the same reason `roche_limit_for` answers None.
+    let mut bare = CosmosWorld::new(CosmosWorldConfig::default());
+    let lonely = bare.insert_body(satellite_builder(1.0, Vector::ZERO, Vector::ZERO, 0.1));
+    cosmos_register_world(&mut bare);
+    let bare_raw = &mut bare as *mut CosmosWorld;
+    assert_eq!(
+        cosmos_roche_limit_for(bare_raw, packed(lonely), rho_sec, &mut report),
+        ERR_INVALID_ARGUMENT
+    );
+}

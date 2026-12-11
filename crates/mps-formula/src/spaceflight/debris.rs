@@ -1,6 +1,6 @@
 //! `spaceflight::debris` submodule — debris & environment (collision probability, atomic oxygen, radiation dose, Whipple shield, surface charging, airlock, Chandrasekhar/Schwarzschild/Lense-Thirring, eclipse, Lagrange/CR3BP)
 //!
-//! Split out of the original 2040-line `spaceflight.rs` per OPTIMIZATION.md §N8.
+//! Split out of the original 2040-line `spaceflight.rs`.
 //! See [`super`] for the shared helpers (`finite`, `clamp_unit`,
 //! `stumpff_functions`) and numeric constants (`EPS`, `SIGMA`,
 //! `SPEED_OF_LIGHT`, `PI`, `TAU`).
@@ -275,10 +275,10 @@ pub fn eclipse_duration_circular(
     if !vec3_finite(sun_direction) || !vec3_finite(orbit_normal) {
         return None;
     }
-    let beta = vec3_to_rapier(sun_direction)
-        .dot(vec3_to_rapier(orbit_normal))
-        .clamp(-1.0, 1.0)
-        .acos(); // angle between sun and orbit plane
+    // Saturating through the shared helper: the two direction vectors are only
+    // approximately unit, so their dot can round a hair outside [-1, 1] for a
+    // sun direction parallel to the orbit normal, which would NaN the angle.
+    let beta = clamp_unit(vec3_to_rapier(sun_direction).dot(vec3_to_rapier(orbit_normal))).acos(); // angle between sun and orbit plane
     if beta.abs() < EPS {
         return None;
     } // no eclipse possible

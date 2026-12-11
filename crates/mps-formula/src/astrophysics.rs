@@ -42,6 +42,12 @@ fn particle_valid(particle: NBodyParticle) -> bool {
         && finite_non_negative(particle.mass)
 }
 
+/// Every lane finite — the finiteness test for the internal `Vector3f64`
+/// results (`Vec3` inputs are covered by [`crate::ffi::vec3_finite`]).
+fn vector3_finite(value: Vector3f64) -> bool {
+    value.x.is_finite() && value.y.is_finite() && value.z.is_finite()
+}
+
 fn child_index(bounds: Bounds, position: Vector3f64) -> usize {
     usize::from(position.x >= bounds.center.x)
         | (usize::from(position.y >= bounds.center.y) << 1)
@@ -254,6 +260,22 @@ fn root_bounds(particles: &[NBodyParticle]) -> Bounds {
 
 /// Computes direct all-pairs gravitational accelerations for an N-body system.
 ///
+/// ## Why the double loop is serial
+///
+/// The per-`i` fan-out is embarrassingly parallel, but this crate cannot use
+/// rayon: `mps-formula` is the zero-external-dependency formula layer (its
+/// only dependency is the in-workspace bindgen macro), and adding rayon would
+/// be its first third-party dependency. The dependency-free alternative —
+/// `std::thread` — is worse here: it has no pool, so every stepped call pays
+/// thread spawn/join with no amortisation; the error slot is thread-local, so
+/// a rejection raised on a worker would be recorded where the caller can
+/// never read it; and the crate exports no thread-count knob for a host to
+/// size such a burst with. Order-preserving multi-threaded pairwise gravity
+/// already exists one layer up, in `mps-core`'s `rapier::parallel` (rayon
+/// global pool, fixed-size chunk accumulation). The softened path stays
+/// serial; hosts that scale past it should switch to
+/// [`astro_nbody_barnes_hut_accelerations`], which is O(n·log n).
+///
 /// # Safety
 ///
 /// `particles` must point to `particle_count` readable `NBodyParticle` elements
@@ -356,14 +378,27 @@ pub extern "C" fn astro_nbody_direct_accelerations(
     })
 }
 
-/// Fast path for bare Newtonian gravity: an unsafe version with no softening, no argument validation and no per-pair guards.
+/// Fast path for bare Newtonian gravity: plain O(n²) all-pairs with a per-body
+/// G×m precache, no softening, no tree, no report.
 ///
-/// Acceleration a = G·m_j / r³ · (p_j − p_i), plain O(n²), with G×m precached per body.
-/// The caller must guarantee: no overlapping particles (otherwise a division by zero produces inf/NaN) and all-finite data.
+/// "Bare" describes the *math*, not the contract — the old "caller must
+/// guarantee non-overlap" wording is gone. Every input is validated at the
+/// boundary (finite positive `gravitational_constant`, every particle finite
+/// with non-negative mass, counts within `MAX_NBODY_PARTICLES`), and a pair
+/// whose plain-Newtonian acceleration does not exist — coincident or within
+/// one ulp of coincidence, or so close that the term overflows — fails the
+/// whole call with `ERR_INVALID_ARGUMENT` instead of silently writing
+/// `inf`/`NaN`. Zero-mass sources contribute exactly zero and are skipped, so
+/// coincident massless particles are legal and produce zeros.
+///
+/// For legal input the result is bit-identical to the ascending-`j` serial
+/// sum of [`astro_nbody_direct_accelerations`] at `softening == 0` (the
+/// softened entry point skips nothing and uses Plummer softening instead).
 ///
 /// # Safety
 /// `particles` must point to at least `particle_count` readable `NBodyParticle`s;
-/// `out_accelerations` must point to at least `capacity` writable `Vec3`s with `capacity >= particle_count`.
+/// `out_accelerations` must point to at least `capacity` writable `Vec3`s with
+/// `capacity >= particle_count`. On failure `out_accelerations` is untouched.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn astro_nbody_direct_accelerations_bare(
     particles: *const NBodyParticle,
@@ -373,8 +408,8 @@ pub unsafe extern "C" fn astro_nbody_direct_accelerations_bare(
     capacity: u32,
 ) {
     ffi_guard((), || {
-        if capacity < particle_count {
-            set_error(ERR_CAPACITY, "insufficient acceleration capacity");
+        if particle_count > MAX_NBODY_PARTICLES || capacity < particle_count {
+            set_error(ERR_CAPACITY, "invalid N-body bare capacity");
             return;
         }
         if particle_count == 0 {
@@ -395,6 +430,17 @@ pub unsafe extern "C" fn astro_nbody_direct_accelerations_bare(
         }) else {
             return;
         };
+        if !finite_positive(gravitational_constant) {
+            set_error(
+                ERR_INVALID_ARGUMENT,
+                "invalid N-body bare gravitational constant",
+            );
+            return;
+        }
+        if particles.iter().any(|particle| !particle_valid(*particle)) {
+            set_error(ERR_INVALID_ARGUMENT, "invalid N-body particle");
+            return;
+        }
 
         // G×m is constant per body; precache it once.
         let gm: Vec<f64> = particles
@@ -402,19 +448,54 @@ pub unsafe extern "C" fn astro_nbody_direct_accelerations_bare(
             .map(|particle| particle.mass * gravitational_constant)
             .collect();
 
-        for i in 0..particles.len() {
+        // Stage the accelerations and commit them only after the last pair
+        // passed: a rejected pair must leave `out_accelerations` untouched,
+        // exactly like every other validation failure in this file.
+        let mut staged: Vec<Vector3f64> = vec![Vector3f64::zeros(); particles.len()];
+        for (i, staged_acceleration) in staged.iter_mut().enumerate() {
             let mut acceleration = Vector3f64::zeros();
             let pi = vec3_to_rapier(particles[i].position);
             for j in 0..particles.len() {
-                if i == j {
+                // A massless source contributes exactly zero; skipping it also
+                // keeps a massless-on-massless overlap from evaluating 0/0.
+                if i == j || gm[j] <= 0.0 {
                     continue;
                 }
                 let offset = vec3_to_rapier(particles[j].position) - pi;
                 let r2 = offset.length_squared();
+                // r² · √r² underflows to zero for subnormal separations, so a
+                // guard on r² would still divide by zero there. Test the
+                // denominator itself: it is scale-free, so no length epsilon
+                // can reject a legal small-coordinate system.
                 let r3 = r2.sqrt() * r2;
-                acceleration += offset * (gm[j] / r3);
+                if r3 <= 0.0 {
+                    set_error(
+                        ERR_INVALID_ARGUMENT,
+                        "N-body bare particles coincide or sit within one ulp",
+                    );
+                    return;
+                }
+                let term = offset * (gm[j] / r3);
+                if !vector3_finite(term) {
+                    set_error(
+                        ERR_INVALID_ARGUMENT,
+                        "N-body bare pair contribution is not finite",
+                    );
+                    return;
+                }
+                acceleration += term;
             }
-            out[i] = vec3_from_rapier(acceleration);
+            if !vector3_finite(acceleration) {
+                set_error(
+                    ERR_INVALID_ARGUMENT,
+                    "N-body bare acceleration is not finite",
+                );
+                return;
+            }
+            *staged_acceleration = acceleration;
+        }
+        for (slot, acceleration) in out.iter_mut().zip(staged) {
+            *slot = vec3_from_rapier(acceleration);
         }
     })
 }
@@ -1215,7 +1296,10 @@ pub fn nfw_circular_velocity(r: f64, v_max: f64, r_scale: f64) -> Option<f64> {
     if x <= 0.0 {
         return None;
     }
-    let ln1x = (1.0 + x).ln();
+    // ln_1p instead of (1.0 + x).ln(): the profile is evaluated near the halo
+    // centre, where x is small and `1.0 + x` would round x away before the
+    // logarithm sees it.
+    let ln1x = f64::ln_1p(x);
     Some(v_max * (ln1x / x - 1.0 / (1.0 + x)).sqrt() / (std::f64::consts::LN_2 - 0.5).sqrt())
 }
 

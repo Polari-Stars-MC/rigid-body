@@ -162,11 +162,40 @@ mod tests {
         assert_eq!(
             l.origin_of(SectorIndex::new(MAX_SECTOR_INDEX + 1, 0, 0)),
             None,
-            "past the bound the origin is no longer exact — reject, don't approximate"
+            "past the bound the origin is no longer exact— reject, don't approximate"
         );
         assert!(!SectorIndex::new(i128::MIN, 0, 0).is_representable());
         // The i128 type range is far wider than the exact radius: 2^100 fits but is not exact.
         assert!(!SectorIndex::new(1i128 << 100, 0, 0).is_representable());
+    }
+
+    /// The product can overflow even when the index itself is inside the exactness radius:
+    /// `2^52 x 2^1023` is `inf`, so `origin_of` must refuse (the domain twin does the same).
+    /// An `inf` origin would poison every later addition at this magnitude.
+    #[test]
+    fn origin_refuses_an_overflowing_product() {
+        let steep = SectorLattice::new(1023).expect("a legal edge exponent");
+        // A small index at the steep exponent is still a finite, exact origin.
+        assert!(
+            steep.origin_of(SectorIndex::new(1, 0, 0)).is_some(),
+            "1 x 2^1023 is finite"
+        );
+        assert_eq!(
+            steep.origin_of(SectorIndex::new(MAX_SECTOR_INDEX, 0, 0)),
+            None,
+            "2^52 x 2^1023 overflows f64 - refuse instead of returning inf"
+        );
+        assert_eq!(
+            steep.origin_of(SectorIndex::new(-MAX_SECTOR_INDEX, 0, 0)),
+            None,
+            "the negative side overflows to -inf"
+        );
+        // One component overflowing is enough to refuse the whole origin.
+        assert_eq!(
+            steep.origin_of(SectorIndex::new(1, MAX_SECTOR_INDEX, -1)),
+            None,
+            "a single non-finite component poisons the origin - refuse the whole triple"
+        );
     }
 
     // ------------------------------------------------------ 4. Bit-exact round trip

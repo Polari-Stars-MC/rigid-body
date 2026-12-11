@@ -2,7 +2,7 @@
 //!
 //! Pure computation only — no access to `WorldHandle`, `RigidBody`, or Rapier
 //! state. Originally a single 2040-line `spaceflight.rs` file; split into eight
-//! per-domain submodules per OPTIMIZATION.md §N8.  This `mod.rs` concentrates
+//! per-domain submodules.  This `mod.rs` concentrates
 //! the shared numeric helpers + constants the per-domain files need.
 //!
 //! All `pub(crate) use` / `pub(crate) const` / `pub(crate) fn` re-exports
@@ -67,7 +67,7 @@ pub(crate) fn stumpff_functions(z: f64) -> (f64, f64) {
 }
 
 // ---------------------------------------------------------------------------
-// Per-domain submodules — see OPTIMIZATION.md §N8 for the layout rationale.
+// Per-domain submodules — the layout rationale is in the module doc above.
 // ---------------------------------------------------------------------------
 
 pub mod debris;

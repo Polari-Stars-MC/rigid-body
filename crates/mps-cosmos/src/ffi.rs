@@ -26,7 +26,7 @@ use std::sync::{LazyLock, Mutex};
 
 use mps_formula::celestial_data::{MOONS, celestial_body_id_from_u32, get_celestial_body};
 use mps_formula::error::set_error;
-use mps_formula::ffi::Vec3;
+use mps_formula::ffi::{RocheLimitReport, Vec3};
 use rapier3d::prelude::{RigidBodyHandle, Rotation, Vector};
 
 // ERR_* come from the crate-local literal declarations (see `crate::error`)
@@ -147,7 +147,12 @@ fn frame_arg(frame: u32) -> FrameId {
 ///   offset is unchanged but a host compiled against a 4 header must rebuild
 ///   before it passes a `CosmosFlightConfig`. `cosmos_world_set_atmosphere_model`
 ///   / `cosmos_world_atmosphere_model` joined the same revision.
-pub const COSMOS_ABI_VERSION: u32 = 5;
+/// - `6`: additive only — the orbit-diagnostics exits (`cosmos_mean_motion`,
+///   `cosmos_mean_motion_ratio`, `cosmos_eccentricity_vector`,
+///   `cosmos_kozai_period`, the FFI exits of the pure functions in
+///   `orbit_diagnostics`) plus the `cosmos_roche_limit_for` wrapper of
+///   `CosmosWorld::roche_limit_for`. No existing symbol changed.
+pub const COSMOS_ABI_VERSION: u32 = 6;
 
 /// Return the `cosmos.h` ABI version (see [`COSMOS_ABI_VERSION`] for history).
 ///
@@ -5951,6 +5956,264 @@ pub extern "C" fn cosmos_apply_body_burn(
             return ERR_INVALID_ARGUMENT;
         };
         *out_mass = new_mass;
+        clear_error();
+        ERR_OK
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Orbit diagnostics (read-only observability exits)
+//
+// The pure functions live in `crate::orbit_diagnostics`; the entries below are
+// their C ABI exits. They read no world state and change none: every value a
+// caller gets back is bit-identical to what the internal function returns, with
+// one difference at the boundary — the internal `0`-on-invalid sentinel is
+// replaced by `ERR_INVALID_ARGUMENT`, so "0 because the input was rejected" can
+// no longer be mistaken for a measurable zero.
+//
+// Every entry takes an optional `out` pointer: a null `out` means the caller
+// only wants the status (it is not an error), following the same convention as
+// `cosmos_body_angvel_out` / `cosmos_frame_sector_out`. `out` is left untouched
+// on failure.
+// ---------------------------------------------------------------------------
+
+/// Mean motion `n = sqrt(GM / a³)` (rad/s) of a two-body orbit.
+///
+/// The C ABI exit of [`crate::orbit_diagnostics::mean_motion`]: the same value
+/// the internal function returns, with the failure case reported through
+/// `ERR_INVALID_ARGUMENT` instead of the internal `0` sentinel.
+///
+/// Returns `0` (`ERR_OK`) on success, writing `n` to `out`. `ERR_INVALID_ARGUMENT`
+/// when `gm` or `semi_major_axis` is not finite and positive.
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_mean_motion(gm: f64, semi_major_axis: f64, out: *mut f64) -> u32 {
+    ffi_guard(ERR_INTERNAL, || {
+        if !finite(&[gm, semi_major_axis]) || gm <= 0.0 || semi_major_axis <= 0.0 {
+            set_error(
+                ERR_INVALID_ARGUMENT,
+                "mean motion needs a finite positive gm and semi-major axis",
+            );
+            return ERR_INVALID_ARGUMENT;
+        }
+        if let Some(out) = unsafe { out.as_mut() } {
+            *out = crate::orbit_diagnostics::mean_motion(gm, semi_major_axis);
+        }
+        clear_error();
+        ERR_OK
+    })
+}
+
+/// Ratio of the mean motions of two orbits, `n1/n2` — the mean-motion resonance
+/// (MMR) ratio. `n` scales as `a^(-3/2)`, so a ratio near a small integer ratio
+/// such as 2:1 or 3:2 marks the resonance zone.
+///
+/// The C ABI exit of [`crate::orbit_diagnostics::mean_motion_ratio`].
+///
+/// Returns `0` (`ERR_OK`) on success, writing the ratio to `out`.
+/// `ERR_INVALID_ARGUMENT` when any of the four inputs is not finite and positive.
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_mean_motion_ratio(
+    gm1: f64,
+    semi_major_axis1: f64,
+    gm2: f64,
+    semi_major_axis2: f64,
+    out: *mut f64,
+) -> u32 {
+    ffi_guard(ERR_INTERNAL, || {
+        if !finite(&[gm1, semi_major_axis1, gm2, semi_major_axis2])
+            || gm1 <= 0.0
+            || gm2 <= 0.0
+            || semi_major_axis1 <= 0.0
+            || semi_major_axis2 <= 0.0
+        {
+            set_error(
+                ERR_INVALID_ARGUMENT,
+                "mean motion ratio needs finite positive gm and semi-major axis pairs",
+            );
+            return ERR_INVALID_ARGUMENT;
+        }
+        if let Some(out) = unsafe { out.as_mut() } {
+            *out = crate::orbit_diagnostics::mean_motion_ratio(
+                gm1,
+                semi_major_axis1,
+                gm2,
+                semi_major_axis2,
+            );
+        }
+        clear_error();
+        ERR_OK
+    })
+}
+
+/// Laplace-Runge-Lenz (eccentricity) vector `e_vec = (v × h)/GM − r̂` with
+/// `h = r × v` the specific angular momentum; its magnitude is the eccentricity
+/// and it points towards periapsis.
+///
+/// The C ABI exit of [`crate::orbit_diagnostics::eccentricity_vector`]. The
+/// position / velocity components are in metres and m/s in the frame the caller
+/// uses (the vector itself is frame-independent for an unperturbed two-body
+/// state).
+///
+/// Returns `0` (`ERR_OK`) on success, writing the vector to `out`.
+/// `ERR_INVALID_ARGUMENT` when `gm` is not finite and positive, or any position
+/// or velocity component is not finite. A degenerate state with no angular
+/// momentum (`h = 0`, a purely radial orbit) is **not** an error: the internal
+/// function answers the zero vector for it and that zero vector is what `out`
+/// receives.
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_eccentricity_vector(
+    position_x: f64,
+    position_y: f64,
+    position_z: f64,
+    velocity_x: f64,
+    velocity_y: f64,
+    velocity_z: f64,
+    gm: f64,
+    out: *mut Vec3,
+) -> u32 {
+    ffi_guard(ERR_INTERNAL, || {
+        if !finite(&[
+            position_x, position_y, position_z, velocity_x, velocity_y, velocity_z,
+        ]) || !gm.is_finite()
+            || gm <= 0.0
+        {
+            set_error(
+                ERR_INVALID_ARGUMENT,
+                "eccentricity vector needs finite position/velocity components and a finite positive gm",
+            );
+            return ERR_INVALID_ARGUMENT;
+        }
+        let e = crate::orbit_diagnostics::eccentricity_vector(
+            Vector::new(position_x, position_y, position_z),
+            Vector::new(velocity_x, velocity_y, velocity_z),
+            gm,
+        );
+        if let Some(out) = unsafe { out.as_mut() } {
+            out.x = e.x;
+            out.y = e.y;
+            out.z = e.z;
+        }
+        clear_error();
+        ERR_OK
+    })
+}
+
+/// Kozai-Lidov period (s): the characteristic timescale of the eccentricity
+/// oscillation of an inner binary perturbed by a third body,
+/// `P_KL = (2/(3π)) · ((M1+M3)/M3) · (a_out/a_in)³ · (1−e_out²)^{3/2} · P_out`.
+///
+/// The C ABI exit of [`crate::orbit_diagnostics::kozai_period`].
+///
+/// Returns `0` (`ERR_OK`) on success, writing the period to `out`.
+/// `ERR_INVALID_ARGUMENT` when a semi-major axis or a mass is not finite and
+/// positive, or `outer_eccentricity` is not finite and inside `[0, 1)` — the
+/// internal function answers `0` for those, which would read as a zero-length
+/// cycle rather than as a rejected query.
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_kozai_period(
+    inner_semi_major_axis: f64,
+    outer_semi_major_axis: f64,
+    outer_eccentricity: f64,
+    primary_mass: f64,
+    tertiary_mass: f64,
+    out: *mut f64,
+) -> u32 {
+    ffi_guard(ERR_INTERNAL, || {
+        if !finite(&[
+            inner_semi_major_axis,
+            outer_semi_major_axis,
+            outer_eccentricity,
+            primary_mass,
+            tertiary_mass,
+        ]) || inner_semi_major_axis <= 0.0
+            || outer_semi_major_axis <= 0.0
+            || primary_mass <= 0.0
+            || tertiary_mass <= 0.0
+            || !(0.0..1.0).contains(&outer_eccentricity)
+        {
+            set_error(
+                ERR_INVALID_ARGUMENT,
+                "kozai period needs finite positive axes and masses and an outer eccentricity in [0, 1)",
+            );
+            return ERR_INVALID_ARGUMENT;
+        }
+        if let Some(out) = unsafe { out.as_mut() } {
+            *out = crate::orbit_diagnostics::kozai_period(
+                inner_semi_major_axis,
+                outer_semi_major_axis,
+                outer_eccentricity,
+                primary_mass,
+                tertiary_mass,
+            );
+        }
+        clear_error();
+        ERR_OK
+    })
+}
+
+/// Roche limit report for a rigid body in this world — the world-side wrapper
+/// of [`CosmosWorld::roche_limit_for`], the criterion complementary to
+/// [`cosmos_hill_radius_for`]: the Roche limit is the distance at which a
+/// satellite is torn apart by the primary's tides.
+///
+/// The primary's data comes from the body registered by
+/// `cosmos_world_set_central_body` (its `equatorial_radius` and `gm` fix the
+/// primary's mean density); `secondary_density` (kg/m³) is the satellite's
+/// density and must come from the caller, since a `RigidBody` carries none. The
+/// orbital distance is the body's current distance to the central body's centre
+/// of mass. The four fields of `RocheLimitReport` are written to `out`.
+///
+/// Returns `0` (`ERR_OK`) on success. `ERR_NULL_POINTER` when `world` is null.
+/// `ERR_INVALID_ARGUMENT` when the handle is stale, `secondary_density` is not
+/// finite and positive, or no usable central body is registered.
+/// `ERR_NOT_FOUND` when the packed handle names no body. `out` is left
+/// untouched on every failure.
+///
+/// # Safety
+/// `world` may be null (answered with `ERR_NULL_POINTER`); otherwise it must be
+/// a pointer produced by `cosmos_world_create`. `out` may be null (the caller
+/// does not need the report) or point at room for one `RocheLimitReport`.
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_roche_limit_for(
+    world: *const CosmosWorld,
+    body: u64,
+    secondary_density: f64,
+    out: *mut RocheLimitReport,
+) -> u32 {
+    ffi_guard(ERR_INTERNAL, || {
+        let w = match unsafe { cosmos_world_ref(world, "cosmos world is null") } {
+            Some(w) => w,
+            None => {
+                return if world.is_null() {
+                    ERR_NULL_POINTER
+                } else {
+                    ERR_INVALID_ARGUMENT
+                };
+            }
+        };
+        if !secondary_density.is_finite() || secondary_density <= 0.0 {
+            set_error(
+                ERR_INVALID_ARGUMENT,
+                "secondary density must be finite and positive",
+            );
+            return ERR_INVALID_ARGUMENT;
+        }
+        let handle = unpack_handle(body);
+        if w.bodies().get(handle).is_none() {
+            set_error(ERR_NOT_FOUND, "unknown body handle");
+            return ERR_NOT_FOUND;
+        }
+        let Some(report) = w.roche_limit_for(handle, secondary_density) else {
+            set_error(
+                ERR_INVALID_ARGUMENT,
+                "no usable central body: register one with cosmos_world_set_central_body \
+                 (its equatorial_radius and gm must be positive)",
+            );
+            return ERR_INVALID_ARGUMENT;
+        };
+        if let Some(out) = unsafe { out.as_mut() } {
+            *out = report;
+        }
         clear_error();
         ERR_OK
     })

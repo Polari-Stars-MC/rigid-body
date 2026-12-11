@@ -27,11 +27,17 @@ jni!(int worldBodySnapshot(long world, long out_handles, long out_values, int ca
 #[unsafe(export_name = "Java_org_polaris2023_mps_MPSNative_worldGetArenaDirectByteBuffer")]
 #[allow(non_snake_case)]
 pub extern "system" fn worldGetArenaDirectByteBuffer(
-    env: JNIEnv,
+    // `new_direct_byte_buffer` needs `&mut self`, so the by-value parameter is
+    // taken mutably and a local mutable borrow is used below. The parameter is
+    // a copy of the pointer the JVM hands over, exactly the shape `ljni`
+    // expects; the exported symbol is unchanged.
+    mut env: JNIEnv,
     _class: jclass,
     world: jlong,
 ) -> ljni::sys::jobject {
-    catch_unwind(AssertUnwindSafe(|| {
+    // Same panic barrier as the `jni!` macro; `null` is the failure sentinel
+    // for a `jobject`.
+    crate::er::ffi_guard(std::ptr::null_mut(), || {
         let world = world as *mut WH;
         let addr = wo::world_get_shared_arena_address(world);
         let size = wo::world_get_shared_arena_size(world);
@@ -49,13 +55,10 @@ pub extern "system" fn worldGetArenaDirectByteBuffer(
             );
             return std::ptr::null_mut();
         }
-        let env_raw: *mut JNIEnv = &raw const env as *mut _;
-        let env = unsafe { &mut *env_raw };
         unsafe { env.new_direct_byte_buffer(addr as _, size as _) }
             .map(|bb| bb.as_raw())
             .unwrap_or(std::ptr::null_mut())
-    }))
-    .unwrap_or(std::ptr::null_mut())
+    })
 }
 
 // Number of physical segments the shared arena is split into (0 without an arena).

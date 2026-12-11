@@ -27,7 +27,9 @@ const POSITION_REALS: usize = abi::SOFT_POSITION_REALS as usize;
 
 /// The soft device: two kernels plus the buffers a projection needs.
 pub struct SoftDevice {
-    runtime: Runtime,
+    /// The device this stage runs on, shared with the stage built next: the
+    /// first one to be built opens it and the rest reuse it.
+    runtime: Arc<Runtime>,
     /// Held only to keep the module - and so the kernel functions - alive.
     _module: Module,
     measure_edges: Kernel,
@@ -43,9 +45,14 @@ pub struct SoftDevice {
 }
 
 impl SoftDevice {
-    /// Probe the device and build both kernels.
+    /// Build the stage on the device the stages share, and build both kernels.
+    ///
+    /// The runtime is the one [`driver::shared_runtime`] answers: the first
+    /// stage to be built opens the device and the next one reuses it, so a
+    /// handle neither pays for a second driver load nor runs the limiter on a
+    /// second device.
     pub fn create(policy: &abi::MpsGpuPolicyV1) -> Result<Self, Status> {
-        let runtime = Runtime::probe(policy)?;
+        let runtime = driver::shared_runtime(policy)?;
         // The kernels compute in `f32`; a device that reports anything else
         // cannot run them.
         if runtime.info().precision != 0 {

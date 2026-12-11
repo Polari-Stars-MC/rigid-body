@@ -4,6 +4,10 @@
 # One call tests one crate together with every crate upstream of it, through
 # the matching `mps-test` feature (see crates/mps-test/Cargo.toml). Upstream
 # crates have no CI of their own: their tests run inside each downstream job.
+# The value may also be a comma-separated combination of features, which is how
+# a caller covers mirror folders whose crates have no workflow of their own
+# (the `unsafe_/` and `gpu/` folders, which ride in the `jni` job of
+# ci-jni.yml).
 
 name: crate (reusable)
 
@@ -15,7 +19,7 @@ on:
         required: true
         type: string
       test-features:
-        description: One `mps-test` feature. It already includes every upstream crate.
+        description: One `mps-test` feature, or a comma-separated combination such as `jni,unsafe_,gpu`. It already includes every crate upstream of it.
         required: true
         type: string
       os-matrix:

@@ -1260,6 +1260,7 @@ mod astronomy_catalogue {
         cosmos_world_celestial_count, cosmos_world_celestial_root_position,
         cosmos_world_register_exoplanet_gravity, cosmos_world_register_stellar_gravity,
     };
+    use mps_cosmos::galaxy::MILKY_WAY_NAME;
     use mps_cosmos::world::CosmosWorld;
     use rapier3d::prelude::Vector;
 
@@ -1381,7 +1382,7 @@ mod astronomy_catalogue {
         let galaxy_frame = w
             .frames()
             .graph()
-            .frame_by_name("银河系")
+            .frame_by_name(MILKY_WAY_NAME)
             .expect("the skeleton names its galaxy");
         let handle = u64::from(galaxy_frame.index()) + 1;
         let before = w.frames().graph().len();
@@ -1392,7 +1393,9 @@ mod astronomy_catalogue {
             .frames()
             .graph()
             .ids()
-            .filter(|id| w.frames().graph().frame(*id).and_then(|f| f.name()) == Some("银河系"))
+            .filter(|id| {
+                w.frames().graph().frame(*id).and_then(|f| f.name()) == Some(MILKY_WAY_NAME)
+            })
             .count();
         assert_eq!(
             galax, 1,

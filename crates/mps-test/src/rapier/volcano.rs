@@ -1,5 +1,6 @@
 #[cfg(test)]
 mod tests {
+    use mps_core::rapier::error::{ERR_INTERNAL, ERR_NOT_FOUND, ERR_NULL_POINTER, last_error_code};
     use mps_core::rapier::ffi::{BodyStatus, Bool, Vec3, WorldHandle};
     use mps_core::rapier::volcano::*;
     use mps_formula::volcano::{
@@ -408,6 +409,120 @@ mod tests {
         mps_core::rapier::world::world_step(world, 1.0 / 60.0);
         let velocity = mps_core::rapier::rigid_body::rigid_body_get_linvel(world, body);
         assert!(velocity.y > 0.0, "got {velocity:?}");
+
+        mps_core::rapier::world::world_destroy(world);
+    }
+
+    // ---- FFI: per-body state after a clear ----
+
+    /// `volcano_apply` creates the per-body thermal state lazily and reads it
+    /// back while heating and melting the body. `volcano_clear` drops both
+    /// tables, so the next apply must recreate the state and still report
+    /// `ERR_OK` — never the `ERR_INTERNAL` sentinel the `ffi_guard` panic
+    /// barrier produces (which would fail every later call and never recover).
+    #[test]
+    fn apply_after_clear_recreates_state_and_reports_ok() {
+        let world = mps_core::rapier::world::world_create(Vec3::default());
+        let body = make_dynamic_body_at(world, point(0.0, 10.0, 0.0));
+
+        let mut id = u32::MAX;
+        assert_eq!(
+            volcano_add(
+                world,
+                point(0.0, 0.0, 0.0),
+                200.0,
+                2000.0,
+                0.0, // no updraft — isolate the thermal model
+                0.0,
+                0.0,
+                &mut id
+            ),
+            0
+        );
+
+        let mut bombs = 0u32;
+        let mut melted = [0u64; 4];
+        let mut melted_count = 0u32;
+        // First apply: the thermal state is created lazily and the body heats.
+        assert_eq!(volcano_advance(world, 1.0 / 60.0), 0);
+        assert_eq!(
+            volcano_apply(
+                world,
+                1.0 / 60.0,
+                800.0, // melt_point (K)
+                5.0,   // melt_rate
+                5.0,   // heat_exchange_rate (1/s)
+                Bool::TRUE,
+                &mut bombs,
+                melted.as_mut_ptr(),
+                melted.len() as u32,
+                &mut melted_count
+            ),
+            0
+        );
+        let mut temp = 0.0;
+        assert_eq!(volcano_body_temperature(world, body, &mut temp), 0);
+        assert!(temp > AMBIENT_TEMPERATURE, "got {temp}");
+
+        // Wipe both tables: the per-body state goes with them.
+        assert_eq!(volcano_clear(world), 0);
+        assert_eq!(
+            volcano_body_temperature(world, body, &mut temp),
+            ERR_NOT_FOUND as u8
+        );
+
+        // Re-register and apply again: the state must be recreated lazily and
+        // the call must still succeed instead of failing internally.
+        assert_eq!(
+            volcano_add(
+                world,
+                point(0.0, 0.0, 0.0),
+                200.0,
+                2000.0,
+                0.0,
+                0.0,
+                0.0,
+                &mut id
+            ),
+            0
+        );
+        assert_eq!(volcano_advance(world, 1.0 / 60.0), 0);
+        assert_eq!(
+            volcano_apply(
+                world,
+                1.0 / 60.0,
+                800.0,
+                5.0,
+                5.0,
+                Bool::TRUE,
+                &mut bombs,
+                melted.as_mut_ptr(),
+                melted.len() as u32,
+                &mut melted_count
+            ),
+            0
+        );
+        assert_eq!(volcano_body_temperature(world, body, &mut temp), 0);
+        assert!(temp.is_finite() && temp > AMBIENT_TEMPERATURE, "got {temp}");
+
+        // A null world stays a null-pointer report, never an internal one.
+        assert_eq!(
+            volcano_apply(
+                std::ptr::null_mut(),
+                1.0 / 60.0,
+                800.0,
+                5.0,
+                5.0,
+                Bool::TRUE,
+                &mut bombs,
+                melted.as_mut_ptr(),
+                melted.len() as u32,
+                &mut melted_count
+            ),
+            ERR_NULL_POINTER as u8
+        );
+        assert_eq!(last_error_code(), ERR_NULL_POINTER);
+        assert_ne!(last_error_code(), ERR_INTERNAL);
 
         mps_core::rapier::world::world_destroy(world);
     }

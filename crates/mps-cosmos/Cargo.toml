@@ -16,8 +16,10 @@ mps-formula = { path = "../mps-formula" }
 rapier3d = { workspace = true }
 rayon = { workspace = true }
 wide = { workspace = true }
-# 宇宙域的整数格点索引必须**无界**：宇宙理论无限，i128 的 1.7e38 也不够。
-# 只有「宇宙域」这一级用它（星系内的星域仍是 i128，见 sector.rs）。
+# The integer grid index of a universe domain must stay unbounded: the
+# universe is theoretically infinite and i128's 1.7e38 is not enough. Only the
+# "universe domain" level uses it — sectors inside a galaxy remain i128 (see
+# sector.rs).
 num-bigint = { workspace = true }
 num-traits = { workspace = true }
 

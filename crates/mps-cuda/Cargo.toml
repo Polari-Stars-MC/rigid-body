@@ -5,9 +5,13 @@ edition.workspace = true
 description = "CUDA backend for the mps particle, soft-body and contact stages."
 
 [lib]
-# `cdylib` only, for the same reason as `mps-wgpu`: the host opens it at run
-# time, and nothing links it statically.
-crate-type = ["cdylib"]
+# `cdylib` first, for the same reason as `mps-wgpu`: the host opens it at run
+# time, and nothing links it statically. The `rlib` is the one exception, and
+# it exists for `mps-test` only: the mirror pins the driver-result
+# classification (`driver::status_of`, POA s208) without a GPU, which needs
+# the Rust surface rather than a loaded library. The shipped artifact is
+# unchanged - the rlib is built next to the cdylib and nothing links it.
+crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 mps-gpu-abi = { path = "../mps-gpu-abi" }

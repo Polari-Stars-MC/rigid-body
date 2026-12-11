@@ -177,6 +177,503 @@ mod tests {
     }
 
     #[test]
+    fn nbody_bare_rejects_non_finite_gravitational_constant() {
+        use mps_formula::astrophysics::astro_nbody_direct_accelerations_bare;
+        use mps_formula::error::{ERR_INVALID_ARGUMENT, error_code};
+        let particles = [
+            NBodyParticle {
+                position: Vec3::default(),
+                velocity: Vec3::default(),
+                mass: 1.0,
+            },
+            NBodyParticle {
+                position: Vec3 {
+                    x: 4.0,
+                    y: 0.0,
+                    z: 0.0,
+                },
+                velocity: Vec3::default(),
+                mass: 1.0,
+            },
+        ];
+        for gravitational_constant in [f64::NAN, f64::INFINITY, 0.0, -1.0] {
+            let mut out = [Vec3 {
+                x: 7.0,
+                y: 8.0,
+                z: 9.0,
+            }; 2];
+            unsafe {
+                astro_nbody_direct_accelerations_bare(
+                    particles.as_ptr(),
+                    particles.len() as u32,
+                    gravitational_constant,
+                    out.as_mut_ptr(),
+                    out.len() as u32,
+                );
+            }
+            assert_eq!(
+                error_code(),
+                ERR_INVALID_ARGUMENT,
+                "gravitational constant {gravitational_constant} must be rejected"
+            );
+            for lane in out {
+                assert_eq!((lane.x, lane.y, lane.z), (7.0, 8.0, 9.0));
+            }
+        }
+    }
+
+    #[test]
+    fn nbody_bare_rejects_invalid_particle() {
+        use mps_formula::astrophysics::astro_nbody_direct_accelerations_bare;
+        use mps_formula::error::{ERR_INVALID_ARGUMENT, error_code};
+        let valid = NBodyParticle {
+            position: Vec3 {
+                x: 6.0,
+                y: 0.0,
+                z: 0.0,
+            },
+            velocity: Vec3::default(),
+            mass: 1.0,
+        };
+        let mut broken = valid;
+        broken.position.x = f64::NAN;
+        let cases = [
+            broken,
+            NBodyParticle {
+                velocity: Vec3 {
+                    x: 0.0,
+                    y: f64::INFINITY,
+                    z: 0.0,
+                },
+                ..valid
+            },
+            NBodyParticle {
+                mass: -1.0,
+                ..valid
+            },
+            NBodyParticle {
+                mass: f64::NAN,
+                ..valid
+            },
+        ];
+        for particle in cases {
+            let particles = [valid, particle];
+            let mut out = [Vec3 {
+                x: 7.0,
+                y: 8.0,
+                z: 9.0,
+            }; 2];
+            unsafe {
+                astro_nbody_direct_accelerations_bare(
+                    particles.as_ptr(),
+                    particles.len() as u32,
+                    1.0,
+                    out.as_mut_ptr(),
+                    out.len() as u32,
+                );
+            }
+            assert_eq!(error_code(), ERR_INVALID_ARGUMENT);
+            for lane in out {
+                assert_eq!((lane.x, lane.y, lane.z), (7.0, 8.0, 9.0));
+            }
+        }
+    }
+
+    #[test]
+    fn nbody_bare_rejects_coincident_particles() {
+        use mps_formula::astrophysics::astro_nbody_direct_accelerations_bare;
+        use mps_formula::error::{ERR_INVALID_ARGUMENT, error_code};
+        // Exactly coincident massive bodies: a = G·m/r³ has no value, so the
+        // old silent inf/NaN must become an explicit rejection.
+        let particles = [
+            NBodyParticle {
+                position: Vec3::default(),
+                velocity: Vec3::default(),
+                mass: 1.0,
+            },
+            NBodyParticle {
+                position: Vec3::default(),
+                velocity: Vec3::default(),
+                mass: 2.0,
+            },
+        ];
+        let mut out = [Vec3 {
+            x: 7.0,
+            y: 8.0,
+            z: 9.0,
+        }; 2];
+        unsafe {
+            astro_nbody_direct_accelerations_bare(
+                particles.as_ptr(),
+                particles.len() as u32,
+                1.0,
+                out.as_mut_ptr(),
+                out.len() as u32,
+            );
+        }
+        assert_eq!(error_code(), ERR_INVALID_ARGUMENT);
+        for lane in out {
+            assert_eq!((lane.x, lane.y, lane.z), (7.0, 8.0, 9.0));
+        }
+    }
+
+    #[test]
+    fn nbody_bare_rejects_separation_within_one_ulp() {
+        use mps_formula::astrophysics::astro_nbody_direct_accelerations_bare;
+        use mps_formula::error::{ERR_INVALID_ARGUMENT, error_code};
+        // r² = (1e-200)² underflows to zero, so r³ is zero even though the
+        // positions differ; the pair must be rejected, not turned into inf.
+        let particles = [
+            NBodyParticle {
+                position: Vec3::default(),
+                velocity: Vec3::default(),
+                mass: 1.0,
+            },
+            NBodyParticle {
+                position: Vec3 {
+                    x: 1.0e-200,
+                    y: 0.0,
+                    z: 0.0,
+                },
+                velocity: Vec3::default(),
+                mass: 1.0,
+            },
+        ];
+        let mut out = [Vec3 {
+            x: 7.0,
+            y: 8.0,
+            z: 9.0,
+        }; 2];
+        unsafe {
+            astro_nbody_direct_accelerations_bare(
+                particles.as_ptr(),
+                particles.len() as u32,
+                1.0,
+                out.as_mut_ptr(),
+                out.len() as u32,
+            );
+        }
+        assert_eq!(error_code(), ERR_INVALID_ARGUMENT);
+        for lane in out {
+            assert_eq!((lane.x, lane.y, lane.z), (7.0, 8.0, 9.0));
+        }
+    }
+
+    #[test]
+    fn nbody_bare_skips_massless_sources_at_coincident_positions() {
+        use mps_formula::astrophysics::astro_nbody_direct_accelerations_bare;
+        use mps_formula::error::{ERR_OK, error_code};
+        // Two coincident massless bodies plus one massive body: the massless
+        // pair is a legal overlap (zero force), and the massive body feels
+        // nothing back from it.
+        let particles = [
+            NBodyParticle {
+                position: Vec3::default(),
+                velocity: Vec3::default(),
+                mass: 0.0,
+            },
+            NBodyParticle {
+                position: Vec3::default(),
+                velocity: Vec3::default(),
+                mass: 0.0,
+            },
+            NBodyParticle {
+                position: Vec3 {
+                    x: 10.0,
+                    y: 0.0,
+                    z: 0.0,
+                },
+                velocity: Vec3::default(),
+                mass: 5.0,
+            },
+        ];
+        let mut out = [Vec3::default(); 3];
+        unsafe {
+            astro_nbody_direct_accelerations_bare(
+                particles.as_ptr(),
+                particles.len() as u32,
+                1.0,
+                out.as_mut_ptr(),
+                out.len() as u32,
+            );
+        }
+        assert_eq!(error_code(), ERR_OK);
+        assert!((out[0].x - 0.05).abs() < 1.0e-15);
+        assert_eq!(out[0].y, 0.0);
+        assert_eq!(out[0].z, 0.0);
+        assert_eq!(out[0].x.to_bits(), out[1].x.to_bits());
+        assert_eq!((out[2].x, out[2].y, out[2].z), (0.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn nbody_bare_matches_direct_path_bit_for_bit() {
+        use mps_formula::astrophysics::astro_nbody_direct_accelerations_bare;
+        use mps_formula::error::{ERR_OK, error_code};
+        let particles = [
+            NBodyParticle {
+                position: Vec3::default(),
+                velocity: Vec3::default(),
+                mass: 1.0,
+            },
+            NBodyParticle {
+                position: Vec3 {
+                    x: 3.0,
+                    y: 0.0,
+                    z: 0.0,
+                },
+                velocity: Vec3::default(),
+                mass: 2.0,
+            },
+            NBodyParticle {
+                position: Vec3 {
+                    x: 0.0,
+                    y: 5.0,
+                    z: 0.0,
+                },
+                velocity: Vec3::default(),
+                mass: 0.5,
+            },
+            NBodyParticle {
+                position: Vec3 {
+                    x: -4.0,
+                    y: -6.0,
+                    z: 2.0,
+                },
+                velocity: Vec3::default(),
+                mass: 3.0,
+            },
+        ];
+        let mut bare_out = [Vec3::default(); 4];
+        unsafe {
+            astro_nbody_direct_accelerations_bare(
+                particles.as_ptr(),
+                particles.len() as u32,
+                1.0,
+                bare_out.as_mut_ptr(),
+                bare_out.len() as u32,
+            );
+        }
+        assert_eq!(error_code(), ERR_OK);
+        let mut direct_out = [Vec3::default(); 4];
+        assert_eq!(
+            astro_nbody_direct_accelerations(
+                particles.as_ptr(),
+                particles.len() as u32,
+                params(),
+                direct_out.as_mut_ptr(),
+                direct_out.len() as u32,
+                std::ptr::null_mut(),
+            ),
+            Bool::TRUE
+        );
+        // Validation added on top of the same ascending-j summation must not
+        // move a single bit on legal input.
+        for index in 0..particles.len() {
+            assert_eq!(bare_out[index].x.to_bits(), direct_out[index].x.to_bits());
+            assert_eq!(bare_out[index].y.to_bits(), direct_out[index].y.to_bits());
+            assert_eq!(bare_out[index].z.to_bits(), direct_out[index].z.to_bits());
+        }
+    }
+
+    #[test]
+    fn nbody_bare_rejects_count_above_maximum() {
+        use mps_formula::astrophysics::astro_nbody_direct_accelerations_bare;
+        use mps_formula::error::{ERR_CAPACITY, error_code};
+        // 100_001 > MAX_NBODY_PARTICLES (100_000, the cap every sibling entry
+        // enforces). The one-element input buffer is never read.
+        let one = NBodyParticle {
+            position: Vec3 {
+                x: 1.0,
+                y: 0.0,
+                z: 0.0,
+            },
+            velocity: Vec3::default(),
+            mass: 1.0,
+        };
+        let mut out = [Vec3 {
+            x: 7.0,
+            y: 8.0,
+            z: 9.0,
+        }];
+        unsafe {
+            astro_nbody_direct_accelerations_bare(
+                &one as *const NBodyParticle,
+                100_001,
+                1.0,
+                out.as_mut_ptr(),
+                100_001,
+            );
+        }
+        assert_eq!(error_code(), ERR_CAPACITY);
+        assert_eq!((out[0].x, out[0].y, out[0].z), (7.0, 8.0, 9.0));
+    }
+
+    #[test]
+    fn nbody_direct_momentum_transfer_balances() {
+        let particles = [
+            NBodyParticle {
+                position: Vec3::default(),
+                velocity: Vec3::default(),
+                mass: 2.0,
+            },
+            NBodyParticle {
+                position: Vec3 {
+                    x: 5.0,
+                    y: 0.0,
+                    z: 0.0,
+                },
+                velocity: Vec3::default(),
+                mass: 3.0,
+            },
+            NBodyParticle {
+                position: Vec3 {
+                    x: 0.0,
+                    y: 7.0,
+                    z: 0.0,
+                },
+                velocity: Vec3::default(),
+                mass: 1.0,
+            },
+            NBodyParticle {
+                position: Vec3 {
+                    x: 2.0,
+                    y: 3.0,
+                    z: 9.0,
+                },
+                velocity: Vec3::default(),
+                mass: 4.0,
+            },
+        ];
+        let mut out = [Vec3::default(); 4];
+        assert_eq!(
+            astro_nbody_direct_accelerations(
+                particles.as_ptr(),
+                particles.len() as u32,
+                params(),
+                out.as_mut_ptr(),
+                out.len() as u32,
+                std::ptr::null_mut(),
+            ),
+            Bool::TRUE
+        );
+        // Newton's third law: the pairwise terms are equal and opposite, so
+        // Σ mᵢ·aᵢ vanishes (up to independent rounding of the G·m products).
+        let mut sum = Vec3::default();
+        let mut weight = 0.0;
+        for (index, acceleration) in out.iter().enumerate() {
+            let mass = particles[index].mass;
+            sum.x += mass * acceleration.x;
+            sum.y += mass * acceleration.y;
+            sum.z += mass * acceleration.z;
+            weight += mass
+                * (acceleration.x * acceleration.x
+                    + acceleration.y * acceleration.y
+                    + acceleration.z * acceleration.z)
+                    .sqrt();
+        }
+        let residual = (sum.x * sum.x + sum.y * sum.y + sum.z * sum.z).sqrt();
+        assert!(
+            residual <= 1.0e-12 * weight,
+            "momentum leak {residual} against weight {weight}"
+        );
+    }
+
+    #[test]
+    fn nbody_barnes_hut_matches_direct_on_small_system() {
+        let particles = [
+            NBodyParticle {
+                position: Vec3::default(),
+                velocity: Vec3::default(),
+                mass: 1.0,
+            },
+            NBodyParticle {
+                position: Vec3 {
+                    x: 13.0,
+                    y: -7.0,
+                    z: 4.0,
+                },
+                velocity: Vec3::default(),
+                mass: 2.5,
+            },
+            NBodyParticle {
+                position: Vec3 {
+                    x: -21.0,
+                    y: 18.0,
+                    z: -9.0,
+                },
+                velocity: Vec3::default(),
+                mass: 0.5,
+            },
+            NBodyParticle {
+                position: Vec3 {
+                    x: 33.0,
+                    y: 41.0,
+                    z: -12.0,
+                },
+                velocity: Vec3::default(),
+                mass: 3.0,
+            },
+            NBodyParticle {
+                position: Vec3 {
+                    x: -47.0,
+                    y: -13.0,
+                    z: 25.0,
+                },
+                velocity: Vec3::default(),
+                mass: 1.5,
+            },
+            NBodyParticle {
+                position: Vec3 {
+                    x: 8.0,
+                    y: 62.0,
+                    z: 51.0,
+                },
+                velocity: Vec3::default(),
+                mass: 4.0,
+            },
+        ];
+        let mut tight = params();
+        tight.opening_angle = 1.0e-4;
+        let mut direct_out = [Vec3::default(); 6];
+        assert_eq!(
+            astro_nbody_direct_accelerations(
+                particles.as_ptr(),
+                particles.len() as u32,
+                tight,
+                direct_out.as_mut_ptr(),
+                direct_out.len() as u32,
+                std::ptr::null_mut(),
+            ),
+            Bool::TRUE
+        );
+        let mut tree_out = [Vec3::default(); 6];
+        assert_eq!(
+            astro_nbody_barnes_hut_accelerations(
+                particles.as_ptr(),
+                particles.len() as u32,
+                tight,
+                tree_out.as_mut_ptr(),
+                tree_out.len() as u32,
+                std::ptr::null_mut(),
+            ),
+            Bool::TRUE
+        );
+        let scale = |v: &Vec3| (v.x * v.x + v.y * v.y + v.z * v.z).sqrt();
+        for index in 0..particles.len() {
+            let floor = scale(&direct_out[index]).max(scale(&tree_out[index]));
+            let tolerance = 1.0e-6 * floor.max(1.0e-9);
+            assert!(
+                (tree_out[index].x - direct_out[index].x).abs() <= tolerance
+                    && (tree_out[index].y - direct_out[index].y).abs() <= tolerance
+                    && (tree_out[index].z - direct_out[index].z).abs() <= tolerance,
+                "body {index}: tree {:?} vs direct {:?}",
+                tree_out[index],
+                direct_out[index]
+            );
+        }
+    }
+
+    #[test]
     fn roche_and_resonance_reports_work() {
         let mut roche = RocheLimitReport::default();
         assert_eq!(

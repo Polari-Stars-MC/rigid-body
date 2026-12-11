@@ -1,6 +1,6 @@
 //! `spaceflight::gnss` submodule — GNSS pseudorange/double-difference, Friis link budget, radar range rate
 //!
-//! Split out of the original 2040-line `spaceflight.rs` per OPTIMIZATION.md §N8.
+//! Split out of the original 2040-line `spaceflight.rs`.
 //! See [`super`] for the shared helpers (`finite`, `clamp_unit`,
 //! `stumpff_functions`) and numeric constants (`EPS`, `SIGMA`,
 //! `SPEED_OF_LIGHT`, `PI`, `TAU`).

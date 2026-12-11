@@ -43,7 +43,7 @@ where
         set_error(ERR_NULL_POINTER, "output pointer is null");
         return Bool::FALSE;
     }
-    // Panic barrier (BOUNDARY.md "every extern \"C\" entry point goes through ffi_guard"):
+    // Panic barrier (every `extern "C"` entry point goes through `ffi_guard`):
     // the ~180 scalar wrappers call straight into this helper, so a panic in the formula
     // layer would unwind across the C ABI and abort the host JVM. Report
     // ERR_INTERNAL and leave the caller's buffer untouched instead.

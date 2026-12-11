@@ -227,6 +227,31 @@ mod tests {
     }
 
     #[test]
+    fn tangle_stats_collinear_segments_keep_the_bend_angle_finite() {
+        // Two identical diagonal segments. Each unit direction is v/|v| with
+        // |v| = sqrt(3), and the dot of the two rounded unit vectors lands a
+        // hair above 1: the bend angle must saturate through `clamp_unit`
+        // instead of turning the curvature sum into NaN.
+        let segs = [
+            make_seg(1.0, 1.0, 1.0, 2.0, 2.0, 2.0),
+            make_seg(2.0, 2.0, 2.0, 3.0, 3.0, 3.0),
+        ];
+        let mut stats = VortexTangleStats::default();
+        assert_eq!(
+            sf_vortex_tangle_stats(segs.as_ptr(), 2, 1.0, &mut stats),
+            Bool::TRUE
+        );
+        assert_eq!(stats.segment_count, 2);
+        assert!(
+            stats.average_curvature.is_finite() && stats.average_curvature >= 0.0,
+            "average_curvature={}",
+            stats.average_curvature
+        );
+        assert!(stats.total_kinetic_energy.is_finite());
+        assert!((stats.total_length - 2.0 * 3.0_f64.sqrt()).abs() < 1e-12);
+    }
+
+    #[test]
     fn healing_length_and_sound_speed_consistent() {
         let g = 1.0e-10;
         let m = HELIUM_MASS;

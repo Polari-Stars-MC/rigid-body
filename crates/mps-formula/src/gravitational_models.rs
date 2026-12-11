@@ -154,7 +154,9 @@ pub fn spherical_harmonics_acceleration(
     let r_vec = vec3_to_rapier(position);
     let radius = r_vec.length();
 
-    if radius < 1.0 {
+    // The harmonic expansion is only valid outside the body, so the guard is
+    // the body's own surface rather than an arbitrary 1 m origin guard.
+    if radius < body.equatorial_radius {
         return Vec3::default(); // inside the body
     }
 
@@ -259,10 +261,11 @@ pub fn spherical_harmonics_acceleration(
 }
 
 /// Checked variant of [`spherical_harmonics_acceleration`]: it exposes explicitly the silent
-/// truncation for "inside the body" — for `|position| < 1 m` (the origin singularity, physically
-/// meaningless) it returns [`FormulaError::OutOfDomain`] instead of a silent zero vector; non-finite
-/// spherical-harmonic input or a non-positive `ref_radius` also raises an explicit error. At normal
-/// orbital altitudes it is bit-identical to the original function.
+/// truncation for "inside the body" — for a position inside the body's equatorial radius (the
+/// origin singularity, physically meaningless) it returns [`FormulaError::OutOfDomain`] instead
+/// of a silent zero vector; non-finite spherical-harmonic input or a non-positive `ref_radius`
+/// also raises an explicit error. At normal orbital altitudes it is bit-identical to the
+/// original function.
 pub fn spherical_harmonics_acceleration_checked(
     position: Vec3,
     body: &CelestialBody,
@@ -282,10 +285,11 @@ pub fn spherical_harmonics_acceleration_checked(
     }
     let radius =
         (position.x * position.x + position.y * position.y + position.z * position.z).sqrt();
-    if radius < 1.0 {
+    // Same boundary as the unchecked function: the body surface.
+    if radius < body.equatorial_radius {
         return Err(FormulaError::OutOfDomain {
-            parameter: "position (|r| < 1 m, inside the body)",
-            requirement: "|r| >= 1 m",
+            parameter: "position (inside the body)",
+            requirement: "|r| >= body.equatorial_radius",
         });
     }
     let accel = spherical_harmonics_acceleration(position, body, max_degree);

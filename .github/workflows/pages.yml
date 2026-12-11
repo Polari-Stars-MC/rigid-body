@@ -108,27 +108,17 @@ jobs:
           # Create output directory
           mkdir -p _site
 
-          # All pages registered in lib.rs (kept in sync manually —
-          # new pages must be added to both lib.rs and this list).
-          # These are the Dioxus Router paths (without the base-path prefix).
-          PAGES=(
-            "/"
-            "/quickstart"
-            "/architecture"
-            "/gravity"
-            "/integrators"
-            "/formula"
-            "/voxel"
-            "/events"
-            "/arena"
-            "/batch"
-            "/cosmos"
-            "/jni"
-            "/ffm"
-            "/api"
-            "/force-queue"
-            "/404"
-          )
+          # Single-page site: lib.rs renders ONE SSR document (no router since
+          # the 404 page was removed on 2026-12-03), so the whole export is one
+          # fetch. The in-page #sec-... anchors live inside that document and
+          # need no per-path copy; the old 15-route list duplicated this one
+          # document under fake paths and drifted from lib.rs.
+          echo "Exporting ${SERVE_BASE}/ ..."
+          if ! curl -sf -o _site/index.html "http://127.0.0.1:8080${SERVE_BASE}/"; then
+            echo "ERROR: Failed to export ${SERVE_BASE}/"
+            kill $SERVER_PID 2>/dev/null || true
+            exit 1
+          fi
 
           BASE_URL="${{ steps.configure-pages.outputs.base_url }}"
           # Fallback for local testing (rare): derive from github.repository
@@ -141,33 +131,19 @@ jobs:
           fi
           BASE_URL="${BASE_URL%/}"
 
-          for page in "${PAGES[@]}"; do
-            echo "Exporting ${SERVE_BASE}${page} ..."
-            if [ "$page" = "/" ]; then
-              outfile="_site/index.html"
-            else
-              mkdir -p "_site${page}"
-              outfile="_site${page}/index.html"
-            fi
-            if ! curl -sf -o "$outfile" "http://127.0.0.1:8080${SERVE_BASE}${page}"; then
-              echo "ERROR: Failed to export ${SERVE_BASE}${page}"
-              kill $SERVER_PID 2>/dev/null || true
-              exit 1
-            fi
-          done
-
-          # Generate sitemap.xml
-          echo '<?xml version="1.0" encoding="UTF-8"?>' > _site/sitemap.xml
-          echo '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">' >> _site/sitemap.xml
-          for page in "${PAGES[@]}"; do
-            if [ "$page" = "/404" ]; then continue; fi
-            echo "  <url>" >> _site/sitemap.xml
-            echo "    <loc>${BASE_URL}${page}/</loc>" >> _site/sitemap.xml
-            echo "    <changefreq>weekly</changefreq>" >> _site/sitemap.xml
-            echo "    <priority>$( [ "$page" = "/" ] && echo 1.0 || echo 0.8 )</priority>" >> _site/sitemap.xml
-            echo "  </url>" >> _site/sitemap.xml
-          done
-          echo '</urlset>' >> _site/sitemap.xml
+          # Generate sitemap.xml — the one real document. The #sec-... deep
+          # links are not listed: crawlers ignore URL fragments, so they would
+          # only be duplicate entries for the same canonical URL.
+          {
+            echo '<?xml version="1.0" encoding="UTF-8"?>'
+            echo '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+            echo '  <url>'
+            echo "    <loc>${BASE_URL}/</loc>"
+            echo '    <changefreq>weekly</changefreq>'
+            echo '    <priority>1.0</priority>'
+            echo '  </url>'
+            echo '</urlset>'
+          } > _site/sitemap.xml
           echo "Generated sitemap.xml"
 
           # Generate robots.txt

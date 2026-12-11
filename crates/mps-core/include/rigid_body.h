@@ -6796,33 +6796,125 @@ uint32_t world_get_contact_force_events(const struct WorldHandle *world,
                                         uint32_t capacity);
 
 /**
- * Disabled external contact-pair filter callback (always reports
- * `ERR_UNSUPPORTED` and reinstalls the default hooks).
+ * Register an external contact-pair filter callback (s219).
+ *
+ * The filter runs on the physics thread inside `pipeline.step`, for every
+ * broad-phase candidate pair that survives rapier's own collision-group
+ * filtering. It replaces the hard-coded "always compute contacts" default
+ * with the `RprPairFilter` return convention: a negative result rejects the
+ * pair (no contacts, no events), `0` detects contacts without impulses and a
+ * positive result computes rigid-body impulses.
+ *
+ * `callback` must be `0` (which unregisters, exactly like
+ * [`world_clear_contact_pair_filter_callback`]) or the address of a function
+ * with exactly this signature:
+ *
+ * ```text
+ * unsafe extern "C" fn(
+ *     user_data: *mut c_void,   // the `user_data` argument passed here
+ *     collider1: u64,           // packed handle of the pair's first collider
+ *     collider2: u64,           // packed handle of the pair's second collider
+ *     rigid_body1: u64,         // packed handle; 0 when the collider has no parent body
+ *     rigid_body2: u64,
+ *     position1: *const Vec3,   // world translation of body 1; null when absent
+ *     position2: *const Vec3,
+ * ) -> i32                     // < 0 reject, 0 detect only, > 0 solve
+ * ```
+ *
+ * The callback sees POD values only — no reference into the physics world —
+ * and MUST NOT call back into any gate-taking FFI entry (`query_*`,
+ * `world_step`, mutations): the call is refused with `ERR_UNSUPPORTED`
+ * rather than producing undefined behaviour. Record the decision and apply
+ * it after `world_step` returns.
+ *
+ * Registering stamps `ActiveHooks::FILTER_CONTACT_PAIRS` on every collider
+ * of this world (rapier consults the hook only for pairs where at least one
+ * collider carries the bit); the next `world_step` applies the bit and the
+ * collider count is watched afterwards, so colliders inserted while the
+ * filter is registered are covered too. Registering a filter replaces the
+ * default "two non-dynamic bodies never contact" shortcut for the pairs it
+ * accepts.
  *
  * # Safety
  *
  * `world` must be a valid world pointer returned by `world_create`; a null
- * pointer fails with `ERR_NULL_POINTER`.
+ * pointer fails with `ERR_NULL_POINTER`. `callback` must be `0` or the
+ * address of a function with the exact signature above, and it (plus
+ * `user_data`) must stay valid for the whole registration lifetime.
  */
 void world_set_contact_pair_filter_callback(struct WorldHandle *world,
-                                            uintptr_t _callback,
-                                            uintptr_t _user_data);
+                                            uintptr_t callback,
+                                            uintptr_t user_data);
 
 /**
- * Disabled external intersection-pair filter callback (always reports
- * `ERR_UNSUPPORTED` and reinstalls the default hooks).
+ * Register an external intersection-pair filter callback (s219).
+ *
+ * Same contract as [`world_set_contact_pair_filter_callback`]: the callback
+ * has the exact same signature and runs inside `pipeline.step` on the
+ * physics thread, but the return value is read as a predicate — any positive
+ * result accepts the pair (a sensor intersection is computed), zero or a
+ * negative result rejects it. Registering stamps
+ * `ActiveHooks::FILTER_INTERSECTION_PAIR` on every collider of the world.
+ *
+ * # Safety
+ *
+ * Same contract as [`world_set_contact_pair_filter_callback`].
+ */
+void world_set_intersection_pair_filter_callback(struct WorldHandle *world,
+                                                 uintptr_t callback,
+                                                 uintptr_t user_data);
+
+/**
+ * Register an external contact-modification callback (s219).
+ *
+ * The callback runs on the physics thread inside `pipeline.step`, once per
+ * contact manifold, after the internal Coulomb friction law (so the values
+ * it receives already include that law's friction). It may replace the
+ * manifold's aggregate properties before the solver runs, following the
+ * rapier C bindings' `RprModifyContacts` contract. Invalid values (a
+ * non-finite or zero normal, a negative or non-finite coefficient) leave
+ * the manifold unchanged.
+ *
+ * `callback` must be `0` (which unregisters, exactly like
+ * [`world_clear_contact_modification_callback`]) or the address of a
+ * function with exactly this signature:
+ *
+ * ```text
+ * unsafe extern "C" fn(
+ *     user_data: *mut c_void,       // the `user_data` argument passed here
+ *     collider1: u64,               // packed handle of the pair's first collider
+ *     collider2: u64,
+ *     rigid_body1: u64,             // packed handle; 0 when the collider has no parent body
+ *     rigid_body2: u64,
+ *     contact_count: u32,           // solver contacts in this manifold
+ *     penetration: f64,             // deepest separation (negative while overlapping)
+ *     normal: *mut Vec3,            // in/out world-space contact normal
+ *     friction: *mut f64,           // in/out combined friction coefficient
+ *     restitution: *mut f64,        // in/out combined restitution coefficient
+ *     manifold_user_data: *mut u32, // in/out per-manifold persistent slot
+ *     discard_contacts: *mut Bool,  // in/out; TRUE drops every solver contact
+ * )
+ * ```
+ *
+ * The callback sees POD values only and MUST NOT call back into any
+ * gate-taking FFI entry (`query_*`, `world_step`, mutations): the call is
+ * refused with `ERR_UNSUPPORTED`. Registering stamps
+ * `ActiveHooks::MODIFY_SOLVER_CONTACTS` on every collider of the world.
  *
  * # Safety
  *
  * `world` must be a valid world pointer returned by `world_create`; a null
- * pointer fails with `ERR_NULL_POINTER`.
+ * pointer fails with `ERR_NULL_POINTER`. `callback` must be `0` or the
+ * address of a function with the exact signature above, and it (plus
+ * `user_data`) must stay valid for the whole registration lifetime.
  */
-void world_set_intersection_pair_filter_callback(struct WorldHandle *world,
-                                                 uintptr_t _callback,
-                                                 uintptr_t _user_data);
+void world_set_contact_modification_callback(struct WorldHandle *world,
+                                             uintptr_t callback,
+                                             uintptr_t user_data);
 
 /**
- * Reinstall the default contact-pair filter hooks.
+ * Unregister the external contact-pair filter and restore the default
+ * contact-pair behaviour.
  *
  * # Safety
  *
@@ -6832,7 +6924,8 @@ void world_set_intersection_pair_filter_callback(struct WorldHandle *world,
 void world_clear_contact_pair_filter_callback(struct WorldHandle *world);
 
 /**
- * Reinstall the default intersection-pair filter hooks.
+ * Unregister the external intersection-pair filter and restore the default
+ * intersection behaviour.
  *
  * # Safety
  *
@@ -6840,6 +6933,17 @@ void world_clear_contact_pair_filter_callback(struct WorldHandle *world);
  * pointer is a no-op.
  */
 void world_clear_intersection_pair_filter_callback(struct WorldHandle *world);
+
+/**
+ * Unregister the external contact-modification callback. The internal
+ * Coulomb friction law (when enabled) keeps applying afterwards.
+ *
+ * # Safety
+ *
+ * `world` must be a valid world pointer returned by `world_create`; a null
+ * pointer is a no-op.
+ */
+void world_clear_contact_modification_callback(struct WorldHandle *world);
 
 /**
  * Allocate a collision-event ring buffer of `capacity` records.
@@ -15699,6 +15803,78 @@ struct Bool world_set_integration_parameters(struct WorldHandle *world,
 uint32_t world_get_integration_parameters(const struct WorldHandle *world,
                                           double *out_values,
                                           uint32_t capacity);
+
+/**
+ * Enable or disable fixed-timestep stepping, and set the substep length.
+ *
+ * With `fixed_dt == 0.0` (the default) the world runs the published
+ * variable-step behaviour: `world_step(dt)` advances exactly `dt`, one frame
+ * per call, and the accumulator is reset to zero. With `fixed_dt` in
+ * `(0, MAX_STEP_SECONDS]` every `world_step(dt)` banks the host frame time and
+ * advances the world in exact `fixed_dt` substeps, so a frame hitch changes
+ * the substep count instead of the step length — two `world_step(0.016)`
+ * calls then run the very same frames as one `world_step(0.032)` call. The
+ * leftover that fills no whole substep stays banked for the next call.
+ *
+ * The substep count is clamped by [`world_set_max_substeps`]; the time the
+ * clamp discards is counted by [`world_get_dropped_fixed_steps`] instead of
+ * stalling the caller, and dropping is not an error, so the error slot is
+ * untouched.
+ *
+ * Switching the value resets the accumulator, so no time banked under the
+ * previous rate leaks into the new one.
+ *
+ * # Safety
+ * `world` must be a live pointer returned by `world_create`, or null.
+ */
+struct Bool world_set_fixed_step(struct WorldHandle *world, double fixed_dt);
+
+/**
+ * The active fixed substep length, or `0.0` while fixed stepping is off.
+ * See [`world_set_fixed_step`].
+ *
+ * # Safety
+ * `world` must be a live pointer returned by `world_create`, or null.
+ */
+double world_get_fixed_step(const struct WorldHandle *world);
+
+/**
+ * Set the catch-up clamp: the most fixed substeps one `world_step` call may
+ * run. Valid range is `1..=MAX_SUBSTEPS_LIMIT`; anything else is rejected with
+ * `ERR_INVALID_ARGUMENT`.
+ *
+ * The clamp only matters while fixed stepping is on: a host that hands the
+ * world more time than the clamp covers (a long stall, a backgrounded tab)
+ * loses the excess as dropped substeps rather than freezing the caller in a
+ * catch-up loop. Only the clamp is bounded — the accumulator has no ceiling,
+ * because banking time is the whole point.
+ *
+ * # Safety
+ * `world` must be a live pointer returned by `world_create`, or null.
+ */
+struct Bool world_set_max_substeps(struct WorldHandle *world, uint32_t max_substeps);
+
+/**
+ * The current catch-up clamp. See [`world_set_max_substeps`].
+ *
+ * # Safety
+ * `world` must be a live pointer returned by `world_create`, or null.
+ */
+uint32_t world_get_max_substeps(const struct WorldHandle *world);
+
+/**
+ * Total fixed substeps the catch-up clamp has discarded, in the arena
+ * rejected-command style: a saturated counter, never an error.
+ *
+ * A growing count is the signal to shrink the fixed `dt`, raise the clamp, or
+ * stop handing the world more time per call than it can simulate — the
+ * simulation is falling behind real time, and this is the only place that
+ * says so (`world_step` returns `()`).
+ *
+ * # Safety
+ * `world` must be a live pointer returned by `world_create`, or null.
+ */
+uint64_t world_get_dropped_fixed_steps(const struct WorldHandle *world);
 
 /**
  * Set the world gravity vector.  Non-finite input is ignored.

@@ -21,16 +21,23 @@ pub(crate) use mps_core::rapier::ffi::{
     CoulombFrictionLaw, Cylinder, DynamicalFrictionLaw, EddingtonRadiationPressureLaw,
     EffectiveCharacterMovement, Ellipsoid, ExternalForceLaw, FluidForceReport, FluidVolume,
     ForceQueueHeader, FractureEnergyReport, FractureFragmentDesc, FractureMaterial,
-    FractureModeReport, FractureReplaceReport, GriffithReport, HertzContactReport, HohmannTransfer,
+    FractureModeReport, FractureReplaceReport, GriffithReport, HohmannTransfer,
     ImpulseJointHandleRaw as JRaw, InteractionGroupsDesc, JeansEscapeLaw,
-    JointBuilderHandle as JBH, MaterialProperties, MinerDamageReport, MolecularForceLaw,
-    MolecularPairReport, MolecularParticle, MonDGravityLaw, NeuralBoundsDesc, NewtonGravityLaw,
-    Obb, PointProjection, Prism, PulsarMagneticDipoleLaw, Quat, QuaternionDerivative,
-    QueryFilterDesc, RTreeHandle as RTH, RayHit, RigidBodyBuilderHandle as RBH,
-    RigidBodyHandleRaw as RRaw, ScalarKalman, ShapeCastHit, ShapeCastOptionsDesc, ShapeDesc,
-    SnCurveReport, SolarWindPressureLaw, Sphere, SphericalShell, Ssv, StressIntensityReport,
-    StressStrainReport, TrajectoryEnvironment, TrajectoryForceReport, Vec3, VoxelBuildStats,
-    VoxelColliderOptions, WorldHandle as WH, XrayIrradiationLaw, rigid_body_consume_force_queue,
+    JointBuilderHandle as JBH, MinerDamageReport, MolecularForceLaw, MolecularPairReport,
+    MolecularParticle, MonDGravityLaw, NeuralBoundsDesc, NewtonGravityLaw, Obb, PointProjection,
+    Prism, PulsarMagneticDipoleLaw, Quat, QuaternionDerivative, QueryFilterDesc,
+    RTreeHandle as RTH, RayHit, RigidBodyBuilderHandle as RBH, RigidBodyHandleRaw as RRaw,
+    ScalarKalman, ShapeCastHit, ShapeCastOptionsDesc, ShapeDesc, SnCurveReport,
+    SolarWindPressureLaw, Sphere, SphericalShell, Ssv, StressIntensityReport,
+    TrajectoryEnvironment, TrajectoryForceReport, Vec3, VoxelBuildStats, VoxelColliderOptions,
+    WorldHandle as WH, XrayIrradiationLaw, rigid_body_consume_force_queue,
+};
+// The three anvilkit bridge records are used only by the `anvilkit` modules,
+// which exist only behind the same feature: without it these were unused
+// imports under a default build.
+#[cfg(feature = "anvilkit-bridge")]
+pub(crate) use mps_core::rapier::ffi::{
+    HertzContactReport, MaterialProperties, StressStrainReport,
 };
 pub(crate) use mps_core::rapier::{
     articulation as ar, balloon as bl, bounds as bo, character_body as cb_, cloth as cl,
@@ -58,7 +65,6 @@ pub(crate) use mps_core::rapier::particle_pipeline as pp;
 pub(crate) use mps_core::rapier::trajectory as traj_jni;
 pub(crate) use mps_core::rapier::tyndall_scene as ts;
 pub(crate) use mps_ffm as abi;
-pub(crate) use std::panic::{AssertUnwindSafe, catch_unwind};
 
 pub(crate) fn to_jlong<T>(value: *mut T) -> jlong {
     value as isize as jlong
@@ -108,30 +114,133 @@ pub(crate) fn read_arg<T: Copy>(ptr: *const T) -> Option<T> {
 pub(crate) fn jb(value: jint) -> Bool {
     Bool((value != 0) as u8)
 }
-/// Mutable world handle: cast **and** validate the `WorldHandle` magic. A stale
-/// (already destroyed) or forged `jlong` yields null instead of a dangling
-/// pointer, so the core entry points' existing `world.as_mut()` null-check
-/// reports `ERR_NULL_POINTER` instead of dereferencing freed memory.
+/// Mutable world handle: [`checked::<WH>`], so a stale (already destroyed) or
+/// forged `jlong` yields null instead of a dangling pointer and the core entry
+/// points' existing `world.as_mut()` null-check reports its failure instead of
+/// dereferencing freed memory.
 pub(crate) fn wm(value: jlong) -> *mut WH {
-    let ptr = value as isize as *mut WH;
-    // SAFETY: `ptr` is null or a pointer previously returned by `world_create`
-    // — the provenance contract `WorldHandle::is_valid` documents.
-    if unsafe { WH::is_valid(ptr) } {
-        ptr
-    } else {
-        std::ptr::null_mut()
+    checked::<WH>(value).unwrap_or(std::ptr::null_mut())
+}
+
+/// Const world handle: same validation as [`wm`], const flavor.
+pub(crate) fn wcp(value: jlong) -> *const WH {
+    checked::<WH>(value)
+        .map(|ptr| ptr as *const WH)
+        .unwrap_or(std::ptr::null())
+}
+
+/// Handle families the JNI layer can pre-check before a pointer is handed to a
+/// downstream crate's C entries.
+///
+/// The Java surface passes raw addresses as `jlong`, and a non-null one can
+/// name memory this process never allocated. Dereferencing such a pointer kills
+/// the whole JVM — `catch_unwind` cannot catch an access violation — so the
+/// checks that never read the allocation (null, alignment) plus, for the
+/// families whose addresses a downstream crate keeps in a live set, the
+/// membership of that set, run here, before any C entry sees the value.
+pub(crate) trait CheckedHandle: Sized {
+    /// Whether `ptr` names an allocation this family still owns.
+    ///
+    /// The default answers `true` for families with no reachable live set
+    /// (anvilkit's app handle, for instance): those receive the null and
+    /// alignment pre-checks only, which is already more than the C entries
+    /// behind them classify.
+    ///
+    /// # Safety
+    /// `ptr` must be non-null and aligned for `Self`. The check itself is
+    /// address-only — a registry probe or a magic read — and never dereferences
+    /// the allocation.
+    unsafe fn is_live(ptr: *mut Self) -> bool {
+        let _ = ptr;
+        true
+    }
+
+    /// Error-slot text reported when a non-null `jlong` fails [`checked`].
+    fn rejected_message() -> &'static str;
+}
+
+impl CheckedHandle for WH {
+    // SAFETY: address-only registry probe; the method itself is unsafe by
+    // contract so existing call sites do not change.
+    unsafe fn is_live(ptr: *mut Self) -> bool {
+        unsafe { WH::is_valid(ptr as *const WH) }
+    }
+
+    fn rejected_message() -> &'static str {
+        "world handle is stale or misaligned"
     }
 }
 
-/// Const world handle: same magic validation as [`wm`], const flavor.
-pub(crate) fn wcp(value: jlong) -> *const WH {
-    let ptr = value as isize as *const WH;
-    // SAFETY: see [`wm`].
-    if unsafe { WH::is_valid(ptr) } {
-        ptr
-    } else {
-        std::ptr::null()
+impl CheckedHandle for mps_cosmos::world::CosmosWorld {
+    // SAFETY: the registered borrow only probes the live set by address; the
+    // returned borrow is discarded.
+    unsafe fn is_live(ptr: *mut Self) -> bool {
+        unsafe { mps_cosmos::ffi::cosmos_world_ref_registered(ptr).is_some() }
     }
+
+    fn rejected_message() -> &'static str {
+        "world handle is stale or was not created by cosmos_world_create"
+    }
+}
+
+impl CheckedHandle for mps_cosmos::bodies::CosmosRigidBodyBuilder {
+    // SAFETY: see the `CosmosWorld` impl.
+    unsafe fn is_live(ptr: *mut Self) -> bool {
+        unsafe { mps_cosmos::ffi::cosmos_builder_mut_registered(ptr).is_some() }
+    }
+
+    fn rejected_message() -> &'static str {
+        "builder handle is stale or was not created here"
+    }
+}
+
+// No live set is reachable for the anvilkit app handle from this crate (the
+// liveness bit sits behind `mps-core`'s crate-private gate), so the family gets
+// the null and alignment pre-checks: the C entries behind it classify only the
+// null case and would read a misaligned address as-is.
+#[cfg(feature = "anvilkit-bridge")]
+impl CheckedHandle for AKH {
+    fn rejected_message() -> &'static str {
+        "anvilkit app handle is stale or misaligned"
+    }
+}
+
+/// Validate a raw handle `jlong` before any downstream entry dereferences it.
+///
+/// A null value yields `None` silently: the callee's own null path is the
+/// documented answer for it, and every entry keeps that behaviour byte for
+/// byte. A non-null value that is misaligned, or — for the families in the
+/// [`CheckedHandle`] live sets — not currently registered, yields `None` with
+/// `ERR_INVALID_ARGUMENT` in the error slot, so the caller hands the C entry a
+/// null pointer (its own failure path) instead of a wild one.
+pub(crate) fn checked<T: CheckedHandle>(value: jlong) -> Option<*mut T> {
+    let ptr = value as isize as *mut T;
+    if ptr.is_null() {
+        return None;
+    }
+    // SAFETY: non-null; `is_live` is address-only (registry probe / magic read)
+    // and short-circuits before it on a misaligned pointer.
+    if !ptr.is_aligned() || !unsafe { T::is_live(ptr) } {
+        er::set_error(er::ERR_INVALID_ARGUMENT, T::rejected_message());
+        return None;
+    }
+    Some(ptr)
+}
+
+/// Cosmos world handle for a C entry: [`checked::<CosmosWorld>`] or null.
+///
+/// Null keeps the callee's null path — the documented failure answer — while a
+/// forged non-null value is reported once, here, instead of being classified
+/// again inside `mps-cosmos` after crossing the boundary.
+pub(crate) fn cw(value: jlong) -> *mut mps_cosmos::world::CosmosWorld {
+    checked::<mps_cosmos::world::CosmosWorld>(value).unwrap_or(std::ptr::null_mut())
+}
+
+/// Const flavor of [`cw`].
+pub(crate) fn cwc(value: jlong) -> *const mps_cosmos::world::CosmosWorld {
+    checked::<mps_cosmos::world::CosmosWorld>(value)
+        .map(|ptr| ptr as *const mps_cosmos::world::CosmosWorld)
+        .unwrap_or(std::ptr::null())
 }
 
 /// Entity-id / per-entity collection-index conversion: a **wrapping** cast on

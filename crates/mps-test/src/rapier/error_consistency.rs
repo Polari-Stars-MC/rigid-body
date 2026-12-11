@@ -1,6 +1,6 @@
-//! Cross-crate consistency test for the `ERR_*` codes (OPTIMIZATION.md §1).
+//! Cross-crate consistency test for the `ERR_*` codes.
 //!
-//! DESIGN.md §3.2 mandates that `ERR_OK`/`ERR_NULL_POINTER`/`ERR_INVALID_ARGUMENT`/
+//! `ERR_OK`/`ERR_NULL_POINTER`/`ERR_INVALID_ARGUMENT`/
 //! `ERR_NOT_FOUND`/`ERR_CAPACITY`/`ERR_UNSUPPORTED`/`ERR_INTERNAL` are *independently*
 //! declared in both `mps-formula::error` and `mps_core::rapier::error`. This is a
 //! deliberate cbindgen workaround — `pub use` is NOT recognised by cbindgen, so each
@@ -65,9 +65,9 @@ mod tests {
                 formula_val, core_val,
                 "{name} mismatch: mps-formula::error declares {formula_val} but \
                  mps_core::rapier::error declares {core_val}. These two crates \
-                 must keep their ERR_* codes in lockstep (DESIGN.md §3.2 + \
-                 OPTIMIZATION.md §1) — pick the canonical value and update both \
-                 `pub const` declarations, do NOT silence this test."
+                 must keep their ERR_* codes in lockstep — pick the canonical \
+                 value and update both `pub const` declarations, do NOT silence \
+                 this test."
             );
         }
     }

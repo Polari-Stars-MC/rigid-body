@@ -11,6 +11,7 @@
 mod tests {
     use crate::cosmos_fixtures::world;
     use mps_cosmos::frames::FrameLevel;
+    use mps_cosmos::galaxy::{LOCAL_GROUP_NAME, MILKY_WAY_NAME, ORION_ARM_NAME};
     use mps_cosmos::solar_system::{SolarSystemFrames, build_solar_system, heliocentric_position};
     use mps_cosmos::world::CosmosWorld;
     use mps_formula::celestial_data::CelestialBodyId;
@@ -60,8 +61,19 @@ mod tests {
                 .name(),
             Some("Mars")
         );
-        assert_eq!(g.frame(f.domain).unwrap().name(), Some("本星系群"));
-        assert_eq!(g.frame(f.sector).unwrap().name(), Some("猎户臂"));
+        // The skeleton names are the shared **English constants** from `mps_cosmos::galaxy`:
+        // a frame name reaches host logs, world archives and recording streams, so it must be
+        // language-neutral (AGENTS.md English-only rule; `FrameLevel::name` is ASCII for the same reason).
+        assert_eq!(g.frame(f.domain).unwrap().name(), Some(LOCAL_GROUP_NAME));
+        assert_eq!(g.frame(f.galaxy).unwrap().name(), Some(MILKY_WAY_NAME));
+        assert_eq!(g.frame(f.sector).unwrap().name(), Some(ORION_ARM_NAME));
+        for frame in [f.domain, f.galaxy, f.sector, f.sun] {
+            let name = g.frame(frame).unwrap().name().expect("named frame");
+            assert!(
+                name.is_ascii(),
+                "frame names must be ASCII English, got {name:?}"
+            );
+        }
 
         // The domain/sector metadata must really be attached (not just the frames created).
         let entry = g.frame(f.domain).unwrap().domain_entry().expect("domain");

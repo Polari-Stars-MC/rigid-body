@@ -4,6 +4,12 @@
 //! ([`MAX_FRAME_DEPTH`](crate::frames::MAX_FRAME_DEPTH)), so every loop must
 //! terminate - yet `depth` still checks the cap explicitly and reports `DepthExceeded`: the graph cannot in theory be built into an over-deep
 //! chain (that is rejected at build time), so if it ever happens the internals are inconsistent, and an error beats an infinite loop.
+//!
+//! The same convention holds for the parent-chain walks of this module: a walk that passes
+//! `MAX_FRAME_DEPTH` hops has left the shape the builders can produce (an archive restore or a
+//! future edit path is a **trust boundary** that need not share the builders' invariants), so it
+//! reports `DepthExceeded` / `false` instead of spinning. On a graph built through the public API
+//! the guard never fires: the deepest legal chain is exactly `MAX_FRAME_DEPTH` hops long.
 
 use super::FrameGraph;
 use crate::frames::{FrameError, FrameId};
@@ -43,20 +49,37 @@ impl FrameGraph {
     }
 
     /// The root frame this frame belongs to.
+    ///
+    /// The walk is capped at [`MAX_FRAME_DEPTH`](crate::frames::MAX_FRAME_DEPTH) hops: a longer
+    /// chain cannot be built through the constructors, so seeing one means the graph came from a
+    /// path that does not share their invariants (archive / edit), and a depth error beats an
+    /// infinite loop.
     pub fn root_of(&self, id: FrameId) -> Result<FrameId, FrameError> {
         let mut cur = id;
+        let mut hops = 0u32;
         loop {
             let f = self.frame(cur).ok_or(FrameError::UnknownFrame)?;
             match f.parent {
                 None => return Ok(f.id),
-                Some(parent) => cur = parent,
+                Some(parent) => {
+                    hops += 1;
+                    if hops > crate::frames::MAX_FRAME_DEPTH {
+                        return Err(FrameError::DepthExceeded);
+                    }
+                    cur = parent;
+                }
             }
         }
     }
 
     /// Whether `a` is an ancestor of `b` (equality counts).
+    ///
+    /// Same hop cap as [`Self::root_of`]: past `MAX_FRAME_DEPTH` hops the answer cannot come from a
+    /// graph the constructors can build, so it reports `false` (not an ancestor **on this chain**)
+    /// instead of looping forever.
     pub fn is_ancestor(&self, a: FrameId, b: FrameId) -> bool {
         let mut cur = b;
+        let mut hops = 0u32;
         loop {
             let Some(f) = self.frame(cur) else {
                 return false;
@@ -66,7 +89,13 @@ impl FrameGraph {
             }
             match f.parent {
                 None => return false,
-                Some(parent) => cur = parent,
+                Some(parent) => {
+                    hops += 1;
+                    if hops > crate::frames::MAX_FRAME_DEPTH {
+                        return false;
+                    }
+                    cur = parent;
+                }
             }
         }
     }

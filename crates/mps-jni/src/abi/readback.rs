@@ -35,4 +35,8 @@ jni!(long bridgeVoxelColliderFromDirectBuffer(long world, long voxel_address, in
 // are consumed/freed on the Rust side; keep no-op to avoid double free.
 #[unsafe(export_name = "Java_org_polaris2023_mps_collision_rapier_RapierConnect_RustMemoryFree")]
 #[allow(non_snake_case)]
-pub extern "system" fn RustMemoryFree(_env: JNIEnv, _class: jclass, _handle: jlong) {}
+pub extern "system" fn RustMemoryFree(_env: JNIEnv, _class: jclass, _handle: jlong) {
+    // Nothing to free, but the entry still crosses the JNI boundary, so it
+    // takes the shared panic barrier like every other entry.
+    crate::er::ffi_guard((), || {});
+}

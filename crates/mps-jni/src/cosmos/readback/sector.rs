@@ -3,7 +3,6 @@
 //! Purpose: reading the native side back into Java: buffers, arrays, snapshots, state blobs.
 //! Domain: the MPS module the entries drive.
 
-use crate::cosmos::support::*;
 use crate::prelude::*;
 
 // Read the star-domain index (writes 48 bytes into the byte[] behind out_index_bytes) + the edge exponent.
@@ -14,7 +13,7 @@ jni_e_c!(int cosmosFrameSectorOut(env _env, class _class, long world, int frame,
         byte_array out_index_bytes, long out_edge_exp) {
     let mut buf = vec![0u8; mps_cosmos::sector::SECTOR_INDEX_BYTES];
     let rc = mps_cosmos::ffi::cosmos_frame_sector_out(
-        world as isize as *const CosmosWorld, frame as u32,
+        cwc(world), frame as u32,
         buf.as_mut_ptr(), pm::<u32>(out_edge_exp),
     );
     if rc == 1 && !jbytearray_set(&_env, out_index_bytes, &buf) {

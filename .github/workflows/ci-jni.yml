@@ -1,7 +1,10 @@
 # ci-jni.yml: mps-jni and everything upstream of it (mps-ffm, mps-core,
-# mps-cosmos, mps-formula, the vendored rapier, the build-time helper crates).
-# Runs only when one of those paths, the Java fixtures or the generator changes.
-# Tests: every mps-test folder except web/, plus the JVM-side checks.
+# mps-cosmos, mps-formula, the vendored rapier, the build-time helper crates),
+# plus the optional mode libraries whose mirrors ride in this job (mps-arena,
+# mps-mode-abi, mps-unsafe). Runs only when one of those paths, the Java
+# fixtures or the generator changes. Tests: every mps-test folder except web/
+# (the `unsafe_/` and `gpu/` folders ride in this job's feature combination),
+# plus the JVM-side checks.
 
 name: CI jni
 
@@ -10,6 +13,9 @@ on:
     branches: [main]
     paths:
       - 'crates/mps-formula/**'
+      - 'crates/mps-mode-abi/**'
+      - 'crates/mps-arena/**'
+      - 'crates/mps-unsafe/**'
       - 'crates/mps-core/**'
       - 'crates/mps-cosmos/**'
       - 'crates/mps-ffm/**'
@@ -33,6 +39,9 @@ on:
     branches: [main]
     paths:
       - 'crates/mps-formula/**'
+      - 'crates/mps-mode-abi/**'
+      - 'crates/mps-arena/**'
+      - 'crates/mps-unsafe/**'
       - 'crates/mps-core/**'
       - 'crates/mps-cosmos/**'
       - 'crates/mps-ffm/**'
@@ -64,10 +73,10 @@ jobs:
     uses: ./.github/workflows/_crate.yml
     with:
       packages: >-
-        -p mps-formula -p mps-core -p mps-cosmos -p mps-ffm -p mps-jni
+        -p mps-formula -p mps-core -p mps-cosmos -p mps-ffm -p mps-jni -p mps-unsafe
         -p mps-build-common -p mps-bindgen-macro -p xtask
         -p mps-gpu-abi -p mps-gpu -p mps-wgpu -p mps-cuda -p mps-cann -p mps-opencl
-      test-features: jni
+      test-features: jni,unsafe_,gpu
       os-matrix: '["ubuntu-latest", "windows-latest", "macos-latest"]'
       setup-java: true
       linux-only: |

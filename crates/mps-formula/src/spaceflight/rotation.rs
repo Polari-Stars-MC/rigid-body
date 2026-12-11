@@ -1,6 +1,6 @@
 //! `spaceflight::rotation` submodule — attitude determination & control (quaternion derivative, Euler, CMG, TRIAD, EKF, least-squares, gravity gradient torque, magnetic torquer, solar array PD torque, RCS force and torque, RCS propellant step)
 //!
-//! Split out of the original 2040-line `spaceflight.rs` per OPTIMIZATION.md §N8.
+//! Split out of the original 2040-line `spaceflight.rs`.
 //! See [`super`] for the shared helpers (`finite`, `clamp_unit`,
 //! `stumpff_functions`) and numeric constants (`EPS`, `SIGMA`,
 //! `SPEED_OF_LIGHT`, `PI`, `TAU`).

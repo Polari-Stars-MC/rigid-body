@@ -37,6 +37,30 @@
 //! drains (`world_drain_*_event_ring`, `*_ring_len`, `*_ring_stats`) are safe
 //! from callbacks because they only take the drain counter, never the gate.
 //!
+//! ## External pair-filter and contact-modification hooks (s219)
+//!
+//! `world_set_contact_pair_filter_callback`,
+//! `world_set_intersection_pair_filter_callback` and
+//! `world_set_contact_modification_callback` register host callbacks that
+//! rapier's `PhysicsHooks` consults from inside `pipeline.step`, on the physics
+//! thread, while the exclusive gate is held. They follow the rapier C
+//! bindings' contract (`RprPairFilter` / `RprModifyContacts`): the callback
+//! receives **POD values only** — packed collider and body handles, world
+//! translations, the manifold's numbers — and never a reference into the
+//! physics world, so it can neither inspect nor retain engine state. The same
+//! enforced re-entrancy rule as for event callbacks applies: a callback that
+//! calls back into any gate-taking entry is refused with `ERR_UNSUPPORTED`
+//! before a second reference is fabricated.
+//!
+//! Registration is gate-serialised (exclusive side), so it cannot race a step
+//! on another thread; the slots themselves are plain atomics, and no new lock
+//! is introduced for the dispatch path. rapier consults a hook only for pairs
+//! where at least one collider carries the matching `ActiveHooks` bit, so a
+//! registration stamps that bit on every collider of the world: the hook sync
+//! at the top of `step_frame` (tracked by `FrameWorkBuffers::hooks_applied_bits`)
+//! applies and later clears the bits in one O(n) pass whenever the requirement
+//! changes or the collider count does.
+//!
 //! Init-time-only operations (ring (re-)init, callback registration, dispatch
 //! mode changes) take `&mut` to the `UnsafeCell` producer cache and therefore
 //! must **not** run concurrently with `world_step`, with each other, **or with
@@ -66,23 +90,25 @@ use crate::rapier::ffi::types::{world_mut, world_ref};
 use parking_lot::{Mutex, RwLock};
 use rapier3d::geometry::{CollisionEvent, CollisionEventFlags, ContactPair, SolverFlags};
 use rapier3d::prelude::{
-    ColliderSet, ContactForceEvent, EventHandler, PhysicsHooks, Real, RigidBodySet, Vector,
+    ActiveHooks, ColliderSet, ContactForceEvent, EventHandler, PhysicsHooks, Real, RigidBodyHandle,
+    RigidBodySet, Vector,
 };
 use smallvec::SmallVec;
 use std::cell::UnsafeCell;
 use std::mem;
-use std::sync::atomic::{AtomicU8, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicPtr, AtomicU8, AtomicU32, AtomicUsize, Ordering};
 
 use crate::rapier::error::{
     ERR_CAPACITY, ERR_INVALID_ARGUMENT, ERR_NULL_POINTER, ERR_UNSUPPORTED, clear_error, ffi_guard,
     set_error,
 };
 use crate::rapier::ffi::{
-    AirDragLaw, Bool, CollisionEventRecord, ContactForceEventRecord, CoulombFrictionLaw,
-    CustomPhysicsReport, DynamicalFrictionLaw, EddingtonRadiationPressureLaw, EventDispatchMode,
-    ExternalForceLaw, JeansEscapeLaw, MAX_OUTPUT_CAPACITY, MonDGravityLaw, NewtonGravityLaw,
-    PulsarMagneticDipoleLaw, SolarWindPressureLaw, WorldHandle, XrayIrradiationLaw,
-    pack_collider_handle, vec3_finite, vec3_from_rapier, vec3_to_rapier,
+    AirDragLaw, Bool, ColliderHandleRaw, CollisionEventRecord, ContactForceEventRecord,
+    CoulombFrictionLaw, CustomPhysicsReport, DynamicalFrictionLaw, EddingtonRadiationPressureLaw,
+    EventDispatchMode, ExternalForceLaw, JeansEscapeLaw, MAX_OUTPUT_CAPACITY, MonDGravityLaw,
+    NewtonGravityLaw, PulsarMagneticDipoleLaw, RigidBodyHandleRaw, SolarWindPressureLaw, Vec3,
+    WorldHandle, XrayIrradiationLaw, pack_collider_handle, pack_rigid_body_handle, vec3_finite,
+    vec3_from_rapier, vec3_to_rapier,
 };
 
 const MAX_EVENT_RECORDS: usize = 16_384;
@@ -628,30 +654,381 @@ impl EventHandler for CollectingEventHandler {
     }
 }
 
+/// Typed external pair-filter callback. The contact-pair filter and the
+/// intersection-pair filter share this shape, exactly like the rapier C
+/// bindings' `RprPairFilter`.
+///
+/// Return convention (mirrors `RprPairFilter`):
+///
+/// * `v < 0` — reject the pair. A contact pair is skipped entirely (the
+///   narrow phase computes nothing, so it produces no collision or
+///   contact-force events either); an intersection pair is not computed.
+/// * `v == 0` — a contact pair is detected with `SolverFlags::empty()`:
+///   contacts are reported (events fire) but the solver ignores them. For an
+///   intersection pair this rejects it (`> 0` accepts, matching
+///   `filter_intersection_pair`'s own `bool`).
+/// * `v > 0` — accept: a contact pair computes
+///   `SolverFlags::COMPUTE_RIGID_IMPULSES`, an intersection pair is computed.
+///
+/// The callback sees POD values only: two packed collider handles, two packed
+/// body handles (`0` when the collider has no parent body) and the two body
+/// translations (a null pointer when the collider has no parent body). No
+/// reference into the physics world crosses the boundary, so the callback can
+/// neither inspect nor retain engine state.
+type PairFilterFn = unsafe extern "C" fn(
+    user_data: *mut std::ffi::c_void,
+    collider1: ColliderHandleRaw,
+    collider2: ColliderHandleRaw,
+    rigid_body1: RigidBodyHandleRaw,
+    rigid_body2: RigidBodyHandleRaw,
+    position1: *const Vec3,
+    position2: *const Vec3,
+) -> i32;
+
+/// Typed external contact-modification callback, mirroring the rapier C
+/// bindings' `RprModifyContacts`: it receives the manifold's aggregate values
+/// as POD numbers and may write replacements back through the out pointers
+/// before the solver runs. A field the callback does not touch keeps the value
+/// it was called with (which already includes the internal Coulomb law's
+/// friction when that law is enabled).
+///
+/// * `normal` — world-space contact normal (normalized on read-back).
+/// * `friction` / `restitution` — combined coefficients; must stay finite and
+///   non-negative to be applied.
+/// * `manifold_user_data` — the per-manifold persistent `u32` slot rapier keeps
+///   between steps, which is how a stateful hook (a one-way platform)
+///   remembers its decision.
+/// * `discard_contacts` — set to `Bool::TRUE` to drop every solver contact of
+///   this manifold.
+type ContactModificationFn = unsafe extern "C" fn(
+    user_data: *mut std::ffi::c_void,
+    collider1: ColliderHandleRaw,
+    collider2: ColliderHandleRaw,
+    rigid_body1: RigidBodyHandleRaw,
+    rigid_body2: RigidBodyHandleRaw,
+    contact_count: u32,
+    penetration: f64,
+    normal: *mut Vec3,
+    friction: *mut f64,
+    restitution: *mut f64,
+    manifold_user_data: *mut u32,
+    discard_contacts: *mut Bool,
+);
+
+/// Convert a raw FFI `usize` into a typed pair-filter callback.
+///
+/// FFI contract: `raw` must be `0` (meaning "unset") or the address of a
+/// function with the exact `PairFilterFn` signature, provided by the native
+/// caller and valid for the whole registration lifetime. The raw-to-typed
+/// conversion happens exactly once, here, at registration.
+fn pair_filter_callback_from_raw(raw: usize) -> Option<PairFilterFn> {
+    if raw == 0 {
+        None
+    } else {
+        // SAFETY: FFI contract (see fn docs) — the caller passed the address
+        // of a function with this exact signature. A raw address cannot be
+        // validated beyond the non-zero check above; a wrong signature or a
+        // dangling address is caller error and invokes UB at dispatch time.
+        Some(unsafe { mem::transmute::<usize, PairFilterFn>(raw) })
+    }
+}
+
+/// Convert a raw FFI `usize` into a typed contact-modification callback.
+///
+/// Same FFI contract as `pair_filter_callback_from_raw`: `0` means "unset",
+/// otherwise `raw` must be the address of a function with the exact
+/// `ContactModificationFn` signature.
+fn contact_modification_callback_from_raw(raw: usize) -> Option<ContactModificationFn> {
+    if raw == 0 {
+        None
+    } else {
+        // SAFETY: FFI contract (see `pair_filter_callback_from_raw`).
+        Some(unsafe { mem::transmute::<usize, ContactModificationFn>(raw) })
+    }
+}
+
+/// Lock-free slot holding one registered external hook callback plus its
+/// opaque `user_data`.
+///
+/// Registration happens under the exclusive world gate (outside `world_step`
+/// and outside any drain-side call), and the physics thread only ever *loads*
+/// the slot while stepping, so the Release/Acquire pair on `callback` is the
+/// whole synchronization — no lock guards this slot, in line with the
+/// "no new locks" rule for the step's concurrency structure.
+#[derive(Default)]
+struct HookSlot {
+    /// Address of the registered function (null = unset). The slot stores the
+    /// typed function's own address — not the caller's raw `usize` — so the
+    /// untrusted raw-to-typed conversion stays in the registration entry
+    /// (exactly once) and the dispatch side only moves a pointer.
+    callback: AtomicPtr<std::ffi::c_void>,
+    /// Opaque owner pointer, stored *before* `callback` so a dispatch that
+    /// observes the new callback (Acquire) also observes the new user data.
+    user_data: AtomicUsize,
+}
+
+impl HookSlot {
+    /// Register `raw` (0 = unset) with its opaque user data.
+    fn register<F>(
+        &self,
+        raw: usize,
+        user_data: usize,
+        from_raw: impl FnOnce(usize) -> Option<F>,
+        as_address: impl FnOnce(F) -> *mut std::ffi::c_void,
+    ) {
+        self.user_data.store(user_data, Ordering::Release);
+        let address = match from_raw(raw) {
+            Some(f) => as_address(f),
+            None => std::ptr::null_mut(),
+        };
+        self.callback.store(address, Ordering::Release);
+    }
+
+    /// Unregister: a plain null store. An unset slot is never dispatched, so
+    /// `user_data` may keep its last value until the next registration.
+    fn unregister(&self) {
+        self.callback.store(std::ptr::null_mut(), Ordering::Release);
+    }
+
+    /// The registered address and its user data, or `None` when unset.
+    fn load(&self) -> Option<(*mut std::ffi::c_void, usize)> {
+        let address = self.callback.load(Ordering::Acquire);
+        if address.is_null() {
+            return None;
+        }
+        Some((address, self.user_data.load(Ordering::Acquire)))
+    }
+
+    /// Whether a callback is registered.
+    fn is_set(&self) -> bool {
+        !self.callback.load(Ordering::Acquire).is_null()
+    }
+}
+
+/// POD snapshot of a rapier `PairFilterContext`, built once per callback and
+/// valid for the duration of that call only. Every field is a plain number or
+/// a pointer to one; no engine reference is exposed.
+struct PairFilterView {
+    collider1: ColliderHandleRaw,
+    collider2: ColliderHandleRaw,
+    rigid_body1: RigidBodyHandleRaw,
+    rigid_body2: RigidBodyHandleRaw,
+    position1: Vec3,
+    position2: Vec3,
+    has_position1: bool,
+    has_position2: bool,
+}
+
+impl PairFilterView {
+    /// Copy the POD fields out of the live filter context. Body translation
+    /// reads go through `RigidBodySet::get`, which only borrows the engine for
+    /// the duration of the copy.
+    fn from_context(context: &rapier3d::prelude::PairFilterContext) -> Self {
+        let position = |handle: Option<RigidBodyHandle>| -> (Vec3, bool) {
+            handle
+                .and_then(|h| context.bodies.get(h))
+                .map_or((Vec3::default(), false), |body| {
+                    (vec3_from_rapier(body.translation()), true)
+                })
+        };
+        let (position1, has_position1) = position(context.rigid_body1);
+        let (position2, has_position2) = position(context.rigid_body2);
+        Self {
+            collider1: pack_collider_handle(context.collider1),
+            collider2: pack_collider_handle(context.collider2),
+            rigid_body1: context.rigid_body1.map(pack_rigid_body_handle).unwrap_or(0),
+            rigid_body2: context.rigid_body2.map(pack_rigid_body_handle).unwrap_or(0),
+            position1,
+            position2,
+            has_position1,
+            has_position2,
+        }
+    }
+
+    fn position1_ptr(&self) -> *const Vec3 {
+        if self.has_position1 {
+            &self.position1 as *const Vec3
+        } else {
+            std::ptr::null()
+        }
+    }
+
+    fn position2_ptr(&self) -> *const Vec3 {
+        if self.has_position2 {
+            &self.position2 as *const Vec3
+        } else {
+            std::ptr::null()
+        }
+    }
+}
+
+/// POD snapshot of the manifold handed to `modify_solver_contacts`, carrying
+/// the values the external callback may edit. Valid for the duration of the
+/// call; `apply_to` writes the validated edits back.
+struct ContactModificationView {
+    collider1: ColliderHandleRaw,
+    collider2: ColliderHandleRaw,
+    rigid_body1: RigidBodyHandleRaw,
+    rigid_body2: RigidBodyHandleRaw,
+    contact_count: u32,
+    /// Deepest solver-contact separation; negative while the shapes overlap.
+    penetration: f64,
+    normal: Vec3,
+    friction: f64,
+    restitution: f64,
+    user_data: u32,
+    discard_contacts: Bool,
+}
+
+impl ContactModificationView {
+    /// Copy the POD fields out of the live manifold. The pair's packed handles
+    /// are read from the context *before* `rigid_mut` borrows it, so the
+    /// caller passes them in as plain values.
+    fn from_manifold(
+        rigid: &rapier3d::prelude::ModifiableManifold<'_>,
+        collider1: ColliderHandleRaw,
+        collider2: ColliderHandleRaw,
+        rigid_body1: RigidBodyHandleRaw,
+        rigid_body2: RigidBodyHandleRaw,
+    ) -> Self {
+        let mut contact_count = 0u32;
+        let mut penetration = 0.0f64;
+        for contact in rigid.solver_contacts.iter() {
+            contact_count += 1;
+            if contact_count == 1 || contact.dist < penetration {
+                penetration = contact.dist;
+            }
+        }
+        Self {
+            collider1,
+            collider2,
+            rigid_body1,
+            rigid_body2,
+            contact_count,
+            penetration,
+            normal: vec3_from_rapier(*rigid.normal),
+            friction: *rigid.friction,
+            restitution: *rigid.restitution,
+            user_data: *rigid.user_data,
+            discard_contacts: Bool::FALSE,
+        }
+    }
+
+    /// Apply the callback's edits back into the manifold. Invalid values
+    /// leave the manifold unchanged, exactly like the rapier C bindings.
+    fn apply_to(self, rigid: &mut rapier3d::prelude::ModifiableManifold<'_>) {
+        let length_squared = self.normal.x * self.normal.x
+            + self.normal.y * self.normal.y
+            + self.normal.z * self.normal.z;
+        if vec3_finite(self.normal) && length_squared > 1.0e-20 {
+            *rigid.normal = vec3_to_rapier(self.normal) / length_squared.sqrt();
+        }
+        if self.friction.is_finite() && self.friction >= 0.0 {
+            *rigid.friction = self.friction;
+        }
+        if self.restitution.is_finite() && self.restitution >= 0.0 {
+            *rigid.restitution = self.restitution;
+        }
+        *rigid.user_data = self.user_data;
+        if self.discard_contacts.0 != 0 {
+            rigid.solver_contacts.clear();
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct CallbackPhysicsHooks {
     custom_physics: std::sync::Arc<CollectingEventHandler>,
+    /// External contact-pair filter (unset → default behaviour).
+    contact_pair_filter: HookSlot,
+    /// External intersection-pair filter (unset → default behaviour).
+    intersection_pair_filter: HookSlot,
+    /// External contact-modification callback (unset → internal Coulomb law
+    /// only, which is the pre-s219 behaviour).
+    contact_modification: HookSlot,
 }
 
 impl CallbackPhysicsHooks {
     pub(crate) fn new(custom_physics: std::sync::Arc<CollectingEventHandler>) -> Self {
-        Self { custom_physics }
-    }
-}
-
-impl PhysicsHooks for CallbackPhysicsHooks {
-    fn filter_contact_pair(
-        &self,
-        _context: &rapier3d::prelude::PairFilterContext,
-    ) -> Option<SolverFlags> {
-        Some(SolverFlags::COMPUTE_RIGID_IMPULSES)
+        Self {
+            custom_physics,
+            ..Default::default()
+        }
     }
 
-    fn filter_intersection_pair(&self, _context: &rapier3d::prelude::PairFilterContext) -> bool {
-        true
+    /// Register (or clear, with `callback == 0`) the external contact-pair
+    /// filter. Takes `&self`: the slots are atomics, so a registration needs no
+    /// `&mut` on the hooks object.
+    pub(crate) fn set_contact_pair_filter(&self, callback: usize, user_data: usize) {
+        self.contact_pair_filter.register(
+            callback,
+            user_data,
+            pair_filter_callback_from_raw,
+            |f| f as usize as *mut std::ffi::c_void,
+        );
     }
 
-    fn modify_solver_contacts(&self, context: &mut rapier3d::prelude::ContactModificationContext) {
+    /// Register (or clear) the external intersection-pair filter.
+    pub(crate) fn set_intersection_pair_filter(&self, callback: usize, user_data: usize) {
+        self.intersection_pair_filter.register(
+            callback,
+            user_data,
+            pair_filter_callback_from_raw,
+            |f| f as usize as *mut std::ffi::c_void,
+        );
+    }
+
+    /// Register (or clear) the external contact-modification callback.
+    pub(crate) fn set_contact_modification(&self, callback: usize, user_data: usize) {
+        self.contact_modification.register(
+            callback,
+            user_data,
+            contact_modification_callback_from_raw,
+            |f| f as usize as *mut std::ffi::c_void,
+        );
+    }
+
+    /// Unregister the external contact-pair filter.
+    pub(crate) fn clear_contact_pair_filter(&self) {
+        self.contact_pair_filter.unregister();
+    }
+
+    /// Unregister the external intersection-pair filter.
+    pub(crate) fn clear_intersection_pair_filter(&self) {
+        self.intersection_pair_filter.unregister();
+    }
+
+    /// Unregister the external contact-modification callback.
+    pub(crate) fn clear_contact_modification(&self) {
+        self.contact_modification.unregister();
+    }
+
+    /// The `ActiveHooks` bits every collider of the owning world must carry
+    /// for the registered hooks to fire: rapier consults `filter_contact_pair`,
+    /// `filter_intersection_pair` and `modify_solver_contacts` only for pairs
+    /// where at least one collider has the matching bit in its `active_hooks`.
+    ///
+    /// `coulomb_active` folds in the internal Coulomb friction law, whose
+    /// `MODIFY_SOLVER_CONTACTS` bit shares this channel. The result is a plain
+    /// value derived from the atomic slots: no lock, no mutation.
+    pub(crate) fn required_active_hooks(&self, coulomb_active: bool) -> ActiveHooks {
+        let mut bits = ActiveHooks::empty();
+        if self.contact_pair_filter.is_set() {
+            bits |= ActiveHooks::FILTER_CONTACT_PAIRS;
+        }
+        if self.intersection_pair_filter.is_set() {
+            bits |= ActiveHooks::FILTER_INTERSECTION_PAIR;
+        }
+        if coulomb_active || self.contact_modification.is_set() {
+            bits |= ActiveHooks::MODIFY_SOLVER_CONTACTS;
+        }
+        bits
+    }
+
+    /// Internal Coulomb friction law. The body of the pre-s219
+    /// `modify_solver_contacts`, extracted unchanged so the external callback
+    /// can run after it (the law keeps applying when nothing is registered).
+    fn apply_coulomb_friction(&self, context: &mut rapier3d::prelude::ContactModificationContext) {
         let Some(law) = self.custom_physics.custom_physics().coulomb_friction else {
             return;
         };
@@ -704,6 +1081,114 @@ impl PhysicsHooks for CallbackPhysicsHooks {
         };
         // One value per manifold: it applies to every solver contact below.
         *rigid.friction = friction;
+    }
+}
+
+impl PhysicsHooks for CallbackPhysicsHooks {
+    fn filter_contact_pair(
+        &self,
+        context: &rapier3d::prelude::PairFilterContext,
+    ) -> Option<SolverFlags> {
+        let Some((address, user_data)) = self.contact_pair_filter.load() else {
+            return Some(SolverFlags::COMPUTE_RIGID_IMPULSES);
+        };
+        // SAFETY: only `HookSlot::register` stores a `PairFilterFn` address in
+        // this slot, and the registration entry documents that the callback
+        // must stay valid while registered. The null check above rejects the
+        // unset slot before any transmute.
+        let filter: PairFilterFn =
+            unsafe { mem::transmute::<*mut std::ffi::c_void, PairFilterFn>(address) };
+        let view = PairFilterView::from_context(context);
+        let result = unsafe {
+            filter(
+                user_data as *mut std::ffi::c_void,
+                view.collider1,
+                view.collider2,
+                view.rigid_body1,
+                view.rigid_body2,
+                view.position1_ptr(),
+                view.position2_ptr(),
+            )
+        };
+        match result {
+            v if v < 0 => None,
+            0 => Some(SolverFlags::empty()),
+            _ => Some(SolverFlags::COMPUTE_RIGID_IMPULSES),
+        }
+    }
+
+    fn filter_intersection_pair(&self, context: &rapier3d::prelude::PairFilterContext) -> bool {
+        let Some((address, user_data)) = self.intersection_pair_filter.load() else {
+            return true;
+        };
+        // SAFETY: see `filter_contact_pair`.
+        let filter: PairFilterFn =
+            unsafe { mem::transmute::<*mut std::ffi::c_void, PairFilterFn>(address) };
+        let view = PairFilterView::from_context(context);
+        let result = unsafe {
+            filter(
+                user_data as *mut std::ffi::c_void,
+                view.collider1,
+                view.collider2,
+                view.rigid_body1,
+                view.rigid_body2,
+                view.position1_ptr(),
+                view.position2_ptr(),
+            )
+        };
+        result > 0
+    }
+
+    fn modify_solver_contacts(&self, context: &mut rapier3d::prelude::ContactModificationContext) {
+        // 1. Internal Coulomb friction law (unchanged behaviour).
+        self.apply_coulomb_friction(context);
+
+        // 2. External contact-modification callback (s219).
+        let Some((address, user_data)) = self.contact_modification.load() else {
+            return;
+        };
+        // Two soft surfaces have no rigid manifold; this project never produces
+        // those pairs, so there is nothing to hand the callback. The packed
+        // handles are copied out of the context before `rigid_mut` borrows it.
+        let (collider1, collider2, rigid_body1, rigid_body2) = (
+            pack_collider_handle(context.collider1),
+            pack_collider_handle(context.collider2),
+            context.rigid_body1.map(pack_rigid_body_handle).unwrap_or(0),
+            context.rigid_body2.map(pack_rigid_body_handle).unwrap_or(0),
+        );
+        let Some(rigid) = context.rigid_mut() else {
+            return;
+        };
+        let mut view = ContactModificationView::from_manifold(
+            rigid,
+            collider1,
+            collider2,
+            rigid_body1,
+            rigid_body2,
+        );
+        // SAFETY: only `HookSlot::register` stores a `ContactModificationFn`
+        // address in this slot, and the callback must stay valid while
+        // registered. The out pointers are locals of `view`, alive for the
+        // whole call; the callback receives copies, never a borrow.
+        let modify: ContactModificationFn =
+            unsafe { mem::transmute::<*mut std::ffi::c_void, ContactModificationFn>(address) };
+        unsafe {
+            modify(
+                user_data as *mut std::ffi::c_void,
+                view.collider1,
+                view.collider2,
+                view.rigid_body1,
+                view.rigid_body2,
+                view.contact_count,
+                view.penetration,
+                &mut view.normal as *mut Vec3,
+                &mut view.friction as *mut f64,
+                &mut view.restitution as *mut f64,
+                &mut view.user_data as *mut u32,
+                &mut view.discard_contacts as *mut Bool,
+            );
+        }
+        view.apply_to(rigid);
     }
 }
 
@@ -1726,59 +2211,173 @@ pub extern "C" fn world_get_contact_force_events(
     })
 }
 
-/// Disabled external contact-pair filter callback (always reports
-/// `ERR_UNSUPPORTED` and reinstalls the default hooks).
+/// Register an external contact-pair filter callback (s219).
+///
+/// The filter runs on the physics thread inside `pipeline.step`, for every
+/// broad-phase candidate pair that survives rapier's own collision-group
+/// filtering. It replaces the hard-coded "always compute contacts" default
+/// with the `RprPairFilter` return convention: a negative result rejects the
+/// pair (no contacts, no events), `0` detects contacts without impulses and a
+/// positive result computes rigid-body impulses.
+///
+/// `callback` must be `0` (which unregisters, exactly like
+/// [`world_clear_contact_pair_filter_callback`]) or the address of a function
+/// with exactly this signature:
+///
+/// ```text
+/// unsafe extern "C" fn(
+///     user_data: *mut c_void,   // the `user_data` argument passed here
+///     collider1: u64,           // packed handle of the pair's first collider
+///     collider2: u64,           // packed handle of the pair's second collider
+///     rigid_body1: u64,         // packed handle; 0 when the collider has no parent body
+///     rigid_body2: u64,
+///     position1: *const Vec3,   // world translation of body 1; null when absent
+///     position2: *const Vec3,
+/// ) -> i32                     // < 0 reject, 0 detect only, > 0 solve
+/// ```
+///
+/// The callback sees POD values only — no reference into the physics world —
+/// and MUST NOT call back into any gate-taking FFI entry (`query_*`,
+/// `world_step`, mutations): the call is refused with `ERR_UNSUPPORTED`
+/// rather than producing undefined behaviour. Record the decision and apply
+/// it after `world_step` returns.
+///
+/// Registering stamps `ActiveHooks::FILTER_CONTACT_PAIRS` on every collider
+/// of this world (rapier consults the hook only for pairs where at least one
+/// collider carries the bit); the next `world_step` applies the bit and the
+/// collider count is watched afterwards, so colliders inserted while the
+/// filter is registered are covered too. Registering a filter replaces the
+/// default "two non-dynamic bodies never contact" shortcut for the pairs it
+/// accepts.
 ///
 /// # Safety
 ///
 /// `world` must be a valid world pointer returned by `world_create`; a null
-/// pointer fails with `ERR_NULL_POINTER`.
+/// pointer fails with `ERR_NULL_POINTER`. `callback` must be `0` or the
+/// address of a function with the exact signature above, and it (plus
+/// `user_data`) must stay valid for the whole registration lifetime.
 #[unsafe(no_mangle)]
 pub extern "C" fn world_set_contact_pair_filter_callback(
     world: *mut WorldHandle,
-    _callback: usize,
-    _user_data: usize,
+    callback: usize,
+    user_data: usize,
 ) {
     ffi_guard((), || {
         let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return;
         };
-        set_error(
-            ERR_UNSUPPORTED,
-            "external contact pair callbacks are disabled for ABI safety",
-        );
-        world.inner.hooks = CallbackPhysicsHooks::new(world.inner.events.clone());
+        world
+            .inner
+            .hooks
+            .set_contact_pair_filter(callback, user_data);
+        // The FILTER_CONTACT_PAIRS bit must be stamped on every collider
+        // before the hook can fire; the next step's hook sync applies it.
+        world.inner.buffers.coulomb_hook_dirty = true;
+        clear_error();
     })
 }
 
-/// Disabled external intersection-pair filter callback (always reports
-/// `ERR_UNSUPPORTED` and reinstalls the default hooks).
+/// Register an external intersection-pair filter callback (s219).
+///
+/// Same contract as [`world_set_contact_pair_filter_callback`]: the callback
+/// has the exact same signature and runs inside `pipeline.step` on the
+/// physics thread, but the return value is read as a predicate — any positive
+/// result accepts the pair (a sensor intersection is computed), zero or a
+/// negative result rejects it. Registering stamps
+/// `ActiveHooks::FILTER_INTERSECTION_PAIR` on every collider of the world.
+///
+/// # Safety
+///
+/// Same contract as [`world_set_contact_pair_filter_callback`].
+#[unsafe(no_mangle)]
+pub extern "C" fn world_set_intersection_pair_filter_callback(
+    world: *mut WorldHandle,
+    callback: usize,
+    user_data: usize,
+) {
+    ffi_guard((), || {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
+            set_error(ERR_NULL_POINTER, "world is null");
+            return;
+        };
+        world
+            .inner
+            .hooks
+            .set_intersection_pair_filter(callback, user_data);
+        // The FILTER_INTERSECTION_PAIR bit must be stamped on every collider
+        // before the hook can fire; the next step's hook sync applies it.
+        world.inner.buffers.coulomb_hook_dirty = true;
+        clear_error();
+    })
+}
+
+/// Register an external contact-modification callback (s219).
+///
+/// The callback runs on the physics thread inside `pipeline.step`, once per
+/// contact manifold, after the internal Coulomb friction law (so the values
+/// it receives already include that law's friction). It may replace the
+/// manifold's aggregate properties before the solver runs, following the
+/// rapier C bindings' `RprModifyContacts` contract. Invalid values (a
+/// non-finite or zero normal, a negative or non-finite coefficient) leave
+/// the manifold unchanged.
+///
+/// `callback` must be `0` (which unregisters, exactly like
+/// [`world_clear_contact_modification_callback`]) or the address of a
+/// function with exactly this signature:
+///
+/// ```text
+/// unsafe extern "C" fn(
+///     user_data: *mut c_void,       // the `user_data` argument passed here
+///     collider1: u64,               // packed handle of the pair's first collider
+///     collider2: u64,
+///     rigid_body1: u64,             // packed handle; 0 when the collider has no parent body
+///     rigid_body2: u64,
+///     contact_count: u32,           // solver contacts in this manifold
+///     penetration: f64,             // deepest separation (negative while overlapping)
+///     normal: *mut Vec3,            // in/out world-space contact normal
+///     friction: *mut f64,           // in/out combined friction coefficient
+///     restitution: *mut f64,        // in/out combined restitution coefficient
+///     manifold_user_data: *mut u32, // in/out per-manifold persistent slot
+///     discard_contacts: *mut Bool,  // in/out; TRUE drops every solver contact
+/// )
+/// ```
+///
+/// The callback sees POD values only and MUST NOT call back into any
+/// gate-taking FFI entry (`query_*`, `world_step`, mutations): the call is
+/// refused with `ERR_UNSUPPORTED`. Registering stamps
+/// `ActiveHooks::MODIFY_SOLVER_CONTACTS` on every collider of the world.
 ///
 /// # Safety
 ///
 /// `world` must be a valid world pointer returned by `world_create`; a null
-/// pointer fails with `ERR_NULL_POINTER`.
+/// pointer fails with `ERR_NULL_POINTER`. `callback` must be `0` or the
+/// address of a function with the exact signature above, and it (plus
+/// `user_data`) must stay valid for the whole registration lifetime.
 #[unsafe(no_mangle)]
-pub extern "C" fn world_set_intersection_pair_filter_callback(
+pub extern "C" fn world_set_contact_modification_callback(
     world: *mut WorldHandle,
-    _callback: usize,
-    _user_data: usize,
+    callback: usize,
+    user_data: usize,
 ) {
     ffi_guard((), || {
         let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return;
         };
-        set_error(
-            ERR_UNSUPPORTED,
-            "external intersection callbacks are disabled for ABI safety",
-        );
-        world.inner.hooks = CallbackPhysicsHooks::new(world.inner.events.clone());
+        world
+            .inner
+            .hooks
+            .set_contact_modification(callback, user_data);
+        // The MODIFY_SOLVER_CONTACTS bit must be stamped on every collider
+        // before the hook can fire; the next step's hook sync applies it.
+        world.inner.buffers.coulomb_hook_dirty = true;
+        clear_error();
     })
 }
 
-/// Reinstall the default contact-pair filter hooks.
+/// Unregister the external contact-pair filter and restore the default
+/// contact-pair behaviour.
 ///
 /// # Safety
 ///
@@ -1790,11 +2389,15 @@ pub extern "C" fn world_clear_contact_pair_filter_callback(world: *mut WorldHand
         let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             return;
         };
-        world.inner.hooks = CallbackPhysicsHooks::new(world.inner.events.clone());
+        world.inner.hooks.clear_contact_pair_filter();
+        // The bit is dropped from the requirement at the next step's sync.
+        world.inner.buffers.coulomb_hook_dirty = true;
+        clear_error();
     })
 }
 
-/// Reinstall the default intersection-pair filter hooks.
+/// Unregister the external intersection-pair filter and restore the default
+/// intersection behaviour.
 ///
 /// # Safety
 ///
@@ -1806,7 +2409,31 @@ pub extern "C" fn world_clear_intersection_pair_filter_callback(world: *mut Worl
         let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             return;
         };
-        world.inner.hooks = CallbackPhysicsHooks::new(world.inner.events.clone());
+        world.inner.hooks.clear_intersection_pair_filter();
+        // The bit is dropped from the requirement at the next step's sync.
+        world.inner.buffers.coulomb_hook_dirty = true;
+        clear_error();
+    })
+}
+
+/// Unregister the external contact-modification callback. The internal
+/// Coulomb friction law (when enabled) keeps applying afterwards.
+///
+/// # Safety
+///
+/// `world` must be a valid world pointer returned by `world_create`; a null
+/// pointer is a no-op.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_clear_contact_modification_callback(world: *mut WorldHandle) {
+    ffi_guard((), || {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
+            return;
+        };
+        world.inner.hooks.clear_contact_modification();
+        // The bit is dropped from the requirement at the next step's sync
+        // unless the internal Coulomb law still needs it.
+        world.inner.buffers.coulomb_hook_dirty = true;
+        clear_error();
     })
 }
 

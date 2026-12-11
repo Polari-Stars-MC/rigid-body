@@ -4386,7 +4386,13 @@ pub extern "C" fn soft_body_restore_state(
         // leave the record empty and let the first rebuild adopt whatever pose the body
         // has reached by then, which is strictly worse information.
         restored.ensure_rest_positions();
-        let target = world.inner.soft_bodies.get_mut(sid).unwrap();
+        // The id was validated above; a miss here is a race against another
+        // entry point removing the body inside this call, reported as
+        // ERR_NOT_FOUND rather than unwrapped into ffi_guard's "internal panic".
+        let Some(target) = world.inner.soft_bodies.get_mut(sid) else {
+            set_error(ERR_NOT_FOUND, "soft_body_restore_state: unknown id");
+            return Bool::FALSE;
+        };
         *target = restored;
         clear_error();
         Bool::TRUE

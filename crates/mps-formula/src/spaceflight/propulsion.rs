@@ -1,6 +1,6 @@
 //! `spaceflight::propulsion` submodule — propulsion & power (CO2 mass balance, Hall thruster, Sabatier, solar panel, battery, SPE oxygen)
 //!
-//! Split out of the original 2040-line `spaceflight.rs` per OPTIMIZATION.md §N8.
+//! Split out of the original 2040-line `spaceflight.rs`.
 //! See [`super`] for the shared helpers (`finite`, `clamp_unit`,
 //! `stumpff_functions`) and numeric constants (`EPS`, `SIGMA`,
 //! `SPEED_OF_LIGHT`, `PI`, `TAU`).

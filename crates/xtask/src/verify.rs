@@ -26,7 +26,9 @@
 //! headers-cc     one .c including both headers, `cc -fsyntax-only -Wall -Werror`
 //! metrics        in-process `dump-metrics`, then git diff on metrics.rs
 //! javagen        in-process `gen-java`, then `javac` over target/javagen
-//! web-audit      i18n parity / anchors / stat-num, in process (web_audit.rs)
+//! web-audit      the nine web_audit.rs checks (i18n parity, anchors, nav, ids,
+//!                stat-num, api symbols, variable keys, placeholder bindings,
+//!                unused keys), in process
 //! ```
 //!
 //! The generated-artifact steps run *after* the builds because cbindgen writes

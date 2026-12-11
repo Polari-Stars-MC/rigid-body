@@ -22,9 +22,6 @@ pub const SCIENTIST: ScientistRecord = ScientistRecord {
 /// Formulas attributed to this scientist (kept here as `pub use` forwards or as the
 /// single implementation when no topical module owns the law yet).
 pub mod formulas {
-    use crate::celestial_data::CelestialBody;
-    use crate::ffi::*;
-    use crate::math::*;
     pub const C: f64 = crate::constants::C;
     pub const G: f64 = crate::constants::G;
 
@@ -63,113 +60,13 @@ pub mod formulas {
     ///
     /// # Returns
     /// * `Vec3` — acceleration vector (m/s²) in body-fixed frame
-    pub fn spherical_harmonics_acceleration(
-        position: Vec3,
-        body: &CelestialBody,
-        max_degree: u32,
-    ) -> Vec3 {
-        let r_vec = vec3_to_rapier(position);
-        let radius = r_vec.length();
-
-        if radius < 1.0 {
-            return Vec3::default(); // inside the body
-        }
-
-        let mu = body.gm;
-        let ref_r = body.ref_radius;
-        let n_max = max_degree.min(body.max_degree) as usize;
-
-        if n_max == 0 || body.c_coeffs.is_empty() {
-            // Fallback to point mass
-            let accel = -r_vec / (radius * radius * radius) * mu;
-            return vec3_from_rapier(accel);
-        }
-
-        let sin_phi = r_vec.z / radius;
-        let _cos_phi = (r_vec.x * r_vec.x + r_vec.y * r_vec.y).sqrt() / radius;
-        let lambda = r_vec.y.atan2(r_vec.x); // longitude
-
-        // Precompute P̄ₙₘ
-        let pnm = normalized_legendre(sin_phi, n_max as u32);
-
-        // Cunningham recurrences for dV/dr, dV/dφ, dV/dλ
-        let mut dv_dr = KahanSum::default();
-        let mut dv_dphi = KahanSum::default();
-        let mut dv_dlambda = KahanSum::default();
-
-        for n in 2..=n_max {
-            let nf = n as f64;
-            let rr_n = (ref_r / radius).powi(n as i32);
-            let scale = mu / radius * rr_n;
-
-            for m in 0..=n {
-                let mf = m as f64;
-                let idx = n * (n + 1) / 2 + m;
-
-                // C̄ₙₘ, S̄ₙₘ from coefficient arrays
-                // (n starts at 2, so idx >= 3 and the offset never underflows)
-                let c_idx = idx - 3; // offset: skip n=0,1 (monopole + dipole)
-                let c_nm = if c_idx < body.c_coeffs.len() {
-                    body.c_coeffs[c_idx]
-                } else {
-                    0.0
-                };
-                let s_nm = if c_idx < body.s_coeffs.len() {
-                    body.s_coeffs[c_idx]
-                } else {
-                    0.0
-                };
-
-                let p_nm = pnm[idx];
-                let cos_ml = (mf * lambda).cos();
-                let sin_ml = (mf * lambda).sin();
-                let cs = c_nm * cos_ml + s_nm * sin_ml;
-                let sc = s_nm * cos_ml - c_nm * sin_ml;
-
-                // Radial derivative
-                dv_dr.add(-(nf + 1.0) * scale * p_nm * cs);
-
-                // Latitudinal derivative
-                if m < n {
-                    let idx_m1 = idx + 1; // P̄_{n,m+1}
-                    let p_nmp1 = pnm[idx_m1];
-                    dv_dphi.add(scale * p_nmp1 * cs);
-                } else {
-                    dv_dphi.add(0.0);
-                }
-
-                // Longitudinal derivative
-                dv_dlambda.add(scale * mf * p_nm * sc);
-            }
-        }
-
-        // Convert spherical derivatives to Cartesian acceleration
-        let dr = dv_dr.value();
-        let dphi = dv_dphi.value();
-        let dlambda = dv_dlambda.value();
-
-        let r_xy = (r_vec.x * r_vec.x + r_vec.y * r_vec.y).sqrt().max(1e-15);
-        let x_r = r_vec.x / radius;
-        let y_r = r_vec.y / radius;
-        let z_r = r_vec.z / radius;
-
-        // ∂V/∂x, ∂V/∂y, ∂V/∂z
-        let ax = x_r * dr
-            - r_vec.x * r_vec.z / (radius * radius * r_xy) * dphi
-            - r_vec.y / (r_xy * r_xy) * dlambda;
-        let ay = y_r * dr - r_vec.y * r_vec.z / (radius * radius * r_xy) * dphi
-            + r_vec.x / (r_xy * r_xy) * dlambda;
-        let az = z_r * dr + r_xy / (radius * radius) * dphi;
-
-        // Centrifugal force (if body rotates)
-        let cf = body.centrifugal_acceleration(position);
-
-        Vec3 {
-            x: -(ax + cf.x),
-            y: -(ay + cf.y),
-            z: -(az + cf.z),
-        }
-    }
+    ///
+    /// Forwarded to [`crate::gravitational_models::spherical_harmonics_acceleration`].
+    ///
+    /// The copy previously kept here dropped the monopole term, so it returned
+    /// accelerations missing the leading `-μ/r²` contribution. The disciplines
+    /// re-export now resolves to the canonical implementation.
+    pub use crate::gravitational_models::spherical_harmonics_acceleration;
 
     /// Newton's second law: force from mass and acceleration, `F = m·a`.
     ///

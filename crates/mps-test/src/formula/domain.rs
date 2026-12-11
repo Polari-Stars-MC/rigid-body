@@ -1307,4 +1307,57 @@ mod tests {
         assert_eq!(illuminated_area_in_ring(4.0, 1.0e6, 0.0), Some(4.0));
         assert!(illuminated_area_in_ring(-4.0, 1.0e8, 0.0).is_none());
     }
+
+    /// The sun-vs-orbit-plane angle saturates instead of returning NaN.
+    ///
+    /// The two direction vectors are only approximately unit, so a sun
+    /// direction parallel to the orbit normal and written one ulp long dots
+    /// to a hair above 1; the unclamped `acos` used to return `Some(NaN)`.
+    #[test]
+    fn eclipse_duration_angle_saturates_instead_of_returning_nan() {
+        use mps_formula::spaceflight::debris::eclipse_duration_circular;
+
+        let semi_major_axis = 7.0e6;
+        let mu = 3.986e14;
+        let planet_radius = 6.378e6;
+
+        let sun_one_ulp_long = Vec3 {
+            x: 1.000_000_000_000_000_2,
+            y: 0.0,
+            z: 0.0,
+        };
+        let orbit_normal = Vec3 {
+            x: 1.0,
+            y: 0.0,
+            z: 0.0,
+        };
+        let duration = eclipse_duration_circular(
+            semi_major_axis,
+            mu,
+            planet_radius,
+            sun_one_ulp_long,
+            orbit_normal,
+        );
+        assert!(
+            duration.map_or(true, |d| d.is_finite()),
+            "duration={duration:?}"
+        );
+
+        // The ordinary perpendicular geometry is the full-eclipse case and
+        // still produces a positive, finite duration.
+        let sun_perp = Vec3 {
+            x: 1.0,
+            y: 0.0,
+            z: 0.0,
+        };
+        let normal_perp = Vec3 {
+            x: 0.0,
+            y: 1.0,
+            z: 0.0,
+        };
+        let full =
+            eclipse_duration_circular(semi_major_axis, mu, planet_radius, sun_perp, normal_perp)
+                .expect("perpendicular geometry is the full-eclipse case");
+        assert!(full.is_finite() && full > 0.0, "full={full}");
+    }
 }

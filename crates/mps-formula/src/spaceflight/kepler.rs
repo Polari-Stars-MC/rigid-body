@@ -1,6 +1,6 @@
 //! `spaceflight::kepler` submodule — orbital-mechanics primitives (Kepler period/semi-major, elements↔state, Lambert, Hohmann, Tsiolkovsky, decay rate, plane change, bi-elliptic, phasing, ballistic coef, equilibrium glide, rendezvous)
 //!
-//! Split out of the original 2040-line `spaceflight.rs` per OPTIMIZATION.md §N8.
+//! Split out of the original 2040-line `spaceflight.rs`.
 //! See [`super`] for the shared helpers (`finite`, `clamp_unit`,
 //! `stumpff_functions`) and numeric constants (`EPS`, `SIGMA`,
 //! `SPEED_OF_LIGHT`, `PI`, `TAU`).
@@ -297,7 +297,10 @@ pub fn lambert_universal_variable(
     if r1m < EPS || r2m < EPS {
         return None;
     }
-    let cos_dnu = (r1v.dot(r2v) / (r1m * r2m)).clamp(-1.0, 1.0);
+    // Saturating the transfer-angle cosine through the shared helper keeps a
+    // collinear or anti-parallel pair (ratio rounds to exactly ±1, or a hair
+    // outside it) from producing a NaN transfer angle.
+    let cos_dnu = clamp_unit(r1v.dot(r2v) / (r1m * r2m));
     let dnu = if prograde {
         cos_dnu.acos()
     } else {
@@ -783,7 +786,10 @@ pub fn sun_synchronous_inclination(
     if !(-1.0..=1.0).contains(&cos_i) {
         return None; // no real inclination exists for this combination
     }
-    Some(cos_i.acos().to_degrees())
+    // The range check above keeps this a domain rejection rather than a
+    // saturation; the clamp is the shared defensive wrapper every other
+    // `acos` argument in this crate goes through.
+    Some(clamp_unit(cos_i).acos().to_degrees())
 }
 
 /// Molniya-orbit critical argument-of-perigee: for a 12-hour high-eccentricity

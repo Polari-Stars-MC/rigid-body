@@ -31,6 +31,17 @@ use crate::rapier::terrain_gravity::TerrainGravitySource;
 
 const MAX_STEP_SECONDS: f64 = 1.0;
 
+/// Default catch-up clamp of the s217 fixed-timestep accumulator: the most
+/// fixed substeps one `world_step` call may run before the remainder is
+/// dropped and counted. A host stepping at the fixed rate spends one substep
+/// per call in steady state, so this only bounds a frame hitch.
+pub(crate) const DEFAULT_MAX_SUBSTEPS: u32 = 8;
+
+/// Upper bound of `world_set_max_substeps`, matching the region
+/// `step_interval` clamp: a host that wants more substeps per call than this
+/// is asking for a deterministic stall, not a simulation.
+pub(crate) const MAX_SUBSTEPS_LIMIT: u32 = 1024;
+
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct WorldRegion {
     pub center: Vector,
@@ -43,7 +54,11 @@ pub(crate) struct WorldRegion {
 fn apply_region_state(world: &mut PhysicsWorld, region: WorldRegion, dt: f64) -> u32 {
     let handles = world.region_handles(region.center, region.radius2.sqrt(), dt);
     let mut changed = 0;
-    let mut selected: std::collections::HashSet<_> = handles.iter().copied().collect();
+    // s218: the selector reuses the world-owned scratch set instead of
+    // building a fresh one per `world_set_region_active` call.
+    let mut selected = std::mem::take(&mut world.region_selected);
+    selected.clear();
+    selected.extend(handles.iter().copied());
     if region.active {
         for pair in world.narrow_phase.contact_pairs() {
             let a = world.colliders.get(pair.collider1).and_then(|c| c.parent());
@@ -58,7 +73,7 @@ fn apply_region_state(world: &mut PhysicsWorld, region: WorldRegion, dt: f64) ->
             }
         }
     }
-    for handle in selected {
+    for handle in selected.drain() {
         if let Some(body) = world.bodies.get_mut(handle) {
             if region.active && body.is_sleeping() {
                 body.wake_up(true);
@@ -69,11 +84,16 @@ fn apply_region_state(world: &mut PhysicsWorld, region: WorldRegion, dt: f64) ->
             }
         }
     }
+    world.region_selected = selected;
     changed
 }
 
 fn apply_region_states(world: &mut PhysicsWorld, regions: &[WorldRegion], dt: f64) {
-    let mut desired = std::collections::HashMap::new();
+    // s218: the membership table is a persistent field now, taken out for the
+    // pass and put back afterwards, so a world with regions pays one
+    // allocation at creation instead of one `HashMap` per step.
+    let mut desired = std::mem::take(&mut world.region_desired);
+    desired.clear();
     for region in regions {
         for handle in world.region_handles(region.center, region.radius2.sqrt(), dt) {
             let entry = desired.entry(handle).or_insert((i32::MIN, region.active));
@@ -82,13 +102,45 @@ fn apply_region_states(world: &mut PhysicsWorld, regions: &[WorldRegion], dt: f6
             }
         }
     }
-    for (handle, (_, active)) in desired {
+    for (handle, (_, active)) in desired.drain() {
         if let Some(body) = world.bodies.get_mut(handle) {
             if active && body.is_sleeping() {
                 body.wake_up(true);
             } else if !active && !body.is_sleeping() {
                 body.sleep();
             }
+        }
+    }
+    world.region_desired = desired;
+}
+
+/// The region spatial index plus the bookkeeping `world_step` keeps beside it
+/// (s218). It lives behind the world's `body_spatial_index` mutex because the
+/// query entry points reach it through `&PhysicsWorld`.
+pub(crate) struct RegionIndexState {
+    index: BodySpatialIndex,
+    /// Mirror of `BodySpatialIndex`'s private journal cursor: the
+    /// `spatial_changes()` length as of the last `sync`. Every `sync` call
+    /// site lives in this file, so the two stay in lockstep; the mirror lets
+    /// the end-of-step sweep name the exact increment `sync` is about to
+    /// consume and skip those bodies instead of recomputing them.
+    journal_cursor: usize,
+    /// s218: the arena indices the end-of-step `sync` already refreshed this
+    /// frame. The full-body sweep skips them, because their entries are
+    /// current: recomputing them would only rebuild an equal value and bail
+    /// out inside `update`, which was the wasted half of the old
+    /// unconditional pass. Owned by the state so the job closure can fill it
+    /// and the next step reuses the allocation.
+    synced_indices: std::collections::HashSet<u32>,
+}
+
+impl RegionIndexState {
+    fn new(bodies: &RigidBodySet, colliders: &ColliderSet) -> Self {
+        let journal_cursor = bodies.spatial_changes().len();
+        Self {
+            index: BodySpatialIndex::new(bodies, colliders),
+            journal_cursor,
+            synced_indices: std::collections::HashSet::new(),
         }
     }
 }
@@ -272,10 +324,22 @@ pub(crate) struct FrameWorkBuffers {
     /// enabled and clears that bit while the law is disabled. The pass is then
     /// cleared and the collider count recorded, so the next pass only runs when
     /// that count changes (collider added/removed) or the Coulomb law is switched.
+    ///
+    /// s219: the registration/unregistration entries of the external
+    /// pair-filter and contact-modification hooks set the same flag, so a
+    /// capability switch is picked up by the next step exactly like a Coulomb
+    /// law switch.
     pub(crate) coulomb_hook_dirty: bool,
     /// P1.8: `colliders.len()` as of the last completed Coulomb-hook sync, used at the
     /// step entry point to cheaply decide whether an insert/remove invalidated the hook state.
     pub(crate) coulomb_hook_last_collider_count: usize,
+    /// s219: the `ActiveHooks` bits the last completed hook sync applied on
+    /// behalf of the external pair-filter / contact-modification hooks and the
+    /// internal Coulomb law. Keeping the requirement and this value in sync
+    /// (see `step_frame`) is what makes registration a one-pass O(n) walk
+    /// instead of a per-step scan, and what lets an unregistration clear
+    /// exactly the bits it owns and nothing else.
+    pub(crate) hooks_applied_bits: ActiveHooks,
     /// `bodies.len()` recorded at the last `arena_idx_map` rebuild. The map itself
     /// is rebuilt from `bodies.iter()` whenever the command ring is non-empty
     /// (`world_step`); this count is a diagnostic of that rebuild, not a skip key.
@@ -283,6 +347,11 @@ pub(crate) struct FrameWorkBuffers {
     /// count is not proof the handles are still valid.
     #[cfg(feature = "arena")]
     pub(crate) arena_idx_map_body_count: usize,
+    /// s218: copy of the journal increment the user-force/torque clearing
+    /// walks. `spatial_changes()` borrows the body set, so the loop cannot hold
+    /// that slice while resolving each index mutably; the copy reuses one
+    /// buffer instead of allocating per step.
+    pub(crate) force_reset_indices: Vec<u32>,
 }
 
 impl Default for FrameWorkBuffers {
@@ -298,14 +367,16 @@ impl Default for FrameWorkBuffers {
             scratch_body_data: smallvec::SmallVec::new(),
             coulomb_hook_dirty: true,
             coulomb_hook_last_collider_count: 0,
+            hooks_applied_bits: ActiveHooks::empty(),
             #[cfg(feature = "arena")]
             arena_idx_map_body_count: 0,
+            force_reset_indices: Vec::new(),
         }
     }
 }
 
 pub struct PhysicsWorld {
-    body_spatial_index: parking_lot::Mutex<Option<BodySpatialIndex>>,
+    body_spatial_index: parking_lot::Mutex<Option<RegionIndexState>>,
     pub(crate) regions: Vec<WorldRegion>,
     /// B1 per-body simulation domains: domain_id -> member rigid bodies. When a domain
     /// is set inactive every member is `set_enabled(false)` (withdrawn from the broad
@@ -319,11 +390,37 @@ pub struct PhysicsWorld {
     pub(crate) region_version: u64,
     pub(crate) region_order_version: u64,
     pub(crate) region_order: Vec<usize>,
+    /// s218 region scratch, reused every step: the per-step membership table
+    /// of `apply_region_states`, the single-region selector of
+    /// `apply_region_state` and the per-step due list. Taken out for the pass
+    /// and put back afterwards, so a world with regions performs no per-step
+    /// heap allocation for them.
+    pub(crate) region_desired: std::collections::HashMap<RigidBodyHandle, (i32, bool)>,
+    pub(crate) region_selected: std::collections::HashSet<RigidBodyHandle>,
+    pub(crate) region_due: Vec<WorldRegion>,
     pub(crate) runtime_settings: WorldRuntimeSettings,
     pub(crate) default_collision_mode: super::collision_mode::WorldCollisionMode,
     pub(crate) pipeline: PhysicsPipeline,
     pub(crate) gravity: Vector,
     pub(crate) integration_parameters: IntegrationParameters,
+    /// s217 fixed-timestep accumulator. `None` (the default) is the published
+    /// variable-step behaviour: one `world_step(dt)` advances exactly `dt`.
+    /// `Some(fixed)` accumulates the host frames and advances the world in
+    /// exact `fixed`-second substeps instead, so a rendering hitch changes the
+    /// substep count rather than the step length.
+    pub(crate) fixed_dt: Option<f64>,
+    /// s217 catch-up clamp: the most fixed substeps one `world_step` call may
+    /// run. Time beyond the clamp is dropped and counted in
+    /// `dropped_fixed_steps` instead of stalling the caller.
+    pub(crate) max_substeps: u32,
+    /// s217 host time carried into the next `world_step` call: the remainder
+    /// that did not fill a whole fixed substep. Always `0.0` while
+    /// `fixed_dt` is `None`.
+    pub(crate) step_accumulator: f64,
+    /// s217 fixed substeps the `max_substeps` clamp discarded, in total. The
+    /// only channel that reports the drops: `world_step` returns `()` and a
+    /// drop is not an error, so nothing is written to the error slot.
+    pub(crate) dropped_fixed_steps: u64,
     pub(crate) islands: IslandManager,
     pub(crate) broad_phase: BroadPhaseBvh,
     pub(crate) narrow_phase: NarrowPhase,
@@ -532,10 +629,14 @@ pub struct PhysicsWorld {
 impl PhysicsWorld {
     fn region_handles(&self, center: Vector, radius: f64, dt: f64) -> Vec<RigidBodyHandle> {
         let mut cache = self.body_spatial_index.lock();
-        let index =
-            cache.get_or_insert_with(|| BodySpatialIndex::new(&self.bodies, &self.colliders));
-        index.sync(&self.bodies, &self.colliders, dt);
-        index.query(center, radius, dt)
+        let state =
+            cache.get_or_insert_with(|| RegionIndexState::new(&self.bodies, &self.colliders));
+        state.index.sync(&self.bodies, &self.colliders, dt);
+        // Keep the mirror cursor in lockstep with the index's private one so
+        // the end-of-step sweep can name the increment a later `sync` will
+        // consume (s218).
+        state.journal_cursor = self.bodies.spatial_changes().len();
+        state.index.query(center, radius, dt)
     }
 
     pub(crate) fn new(gravity: Vec3) -> Self {
@@ -560,11 +661,21 @@ impl PhysicsWorld {
             region_version: 0,
             region_order_version: u64::MAX,
             region_order: Vec::new(),
+            region_desired: std::collections::HashMap::new(),
+            region_selected: std::collections::HashSet::new(),
+            region_due: Vec::new(),
             runtime_settings: WorldRuntimeSettings::default(),
             default_collision_mode: super::collision_mode::WorldCollisionMode::Simple,
             pipeline: PhysicsPipeline::new(),
             gravity: vec3_to_rapier(gravity),
             integration_parameters,
+            // s217 defaults: fixed stepping off, so a world that never calls
+            // `world_set_fixed_step` keeps the historical variable-step
+            // behaviour bit for bit.
+            fixed_dt: None,
+            max_substeps: DEFAULT_MAX_SUBSTEPS,
+            step_accumulator: 0.0,
+            dropped_fixed_steps: 0,
             islands: IslandManager::new(),
             broad_phase: BroadPhaseBvh::new(),
             narrow_phase: NarrowPhase::new(),
@@ -705,10 +816,6 @@ pub extern "C" fn world_destroy(world: *mut WorldHandle) {
 #[unsafe(no_mangle)]
 pub extern "C" fn world_step(world: *mut WorldHandle, delta_seconds: f64) {
     ffi_guard((), || {
-        #[cfg(feature = "profiler")]
-        let profile = std::env::var_os("MPS_STEP_PROFILE").is_some();
-        #[cfg(feature = "profiler")]
-        let profile_start = std::time::Instant::now();
         let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
             set_error(ERR_NULL_POINTER, "world is null");
             return;
@@ -735,559 +842,651 @@ pub extern "C" fn world_step(world: *mut WorldHandle, delta_seconds: f64) {
             return;
         };
 
-        world.inner.integration_parameters.dt = delta_seconds;
-        world.inner.region_tick = world.inner.region_tick.wrapping_add(1);
-        let tick = world.inner.region_tick;
-
-        // Drain the lock-free force/torque ingress before any force law reads
-        // the accumulators. The entries that queued these commands never took
-        // the gate, so this drain is the only place they touch the world.
-        {
-            let ingress = &world.ingress;
-            let inner = &mut world.inner;
-            ingress.drain(|kind, handle, value| {
-                crate::rapier::rigid_body::apply_ingress_command(inner, kind, handle, value)
-            });
+        // s217 fixed-timestep accumulator. The default (`fixed_dt == None`)
+        // keeps the published behaviour bit for bit: one call runs one frame
+        // of exactly `delta_seconds`. With a fixed `dt` the host frames are
+        // banked and the world advances in exact `dt` substeps, so a frame
+        // hitch changes the substep count instead of the step length.
+        let (substeps, step_dt) = match world.inner.fixed_dt {
+            None => (1u64, delta_seconds),
+            Some(fixed) => {
+                let banked = world.inner.step_accumulator + delta_seconds;
+                let available = (banked / fixed).floor();
+                let clamp = world.inner.max_substeps.max(1) as f64;
+                let run = available.min(clamp);
+                // The remainder the clamp discarded is dropped and counted:
+                // `world_step` returns `()`, so the counter is the only
+                // channel, and a drop is not an error - the error slot stays
+                // untouched. The leftover that fills no whole substep stays
+                // banked for the next call.
+                let dropped = (available - run) as u64;
+                world.inner.dropped_fixed_steps =
+                    world.inner.dropped_fixed_steps.saturating_add(dropped);
+                world.inner.step_accumulator = banked - run * fixed;
+                (run as u64, fixed)
+            }
+        };
+        for _ in 0..substeps {
+            step_frame(world, step_dt);
         }
+    })
+}
 
-        if world.inner.region_order_version != world.inner.region_version {
-            world.inner.region_order = (0..world.inner.regions.len()).collect();
-            world
-                .inner
-                .region_order
-                .sort_by_key(|&i| world.inner.regions[i].priority);
-            world.inner.region_order_version = world.inner.region_version;
-        }
-        let due: Vec<_> = world
+/// One full simulation frame of the world, at the timestep `dt` already
+/// written into `integration_parameters.dt` by the caller.
+///
+/// `world_step` is the published entry point: it validates the host `dt`,
+/// applies the s217 fixed-timestep accumulator and calls this once per fixed
+/// substep (exactly once, with the host `dt`, while fixed stepping is off).
+/// Everything a frame owns - the ingress drain, the region tick, the force
+/// facade, the pipeline step, the soft/fluid/granular advance, the end-of-step
+/// user-force cleanup and the end-of-step sinks - runs here, so two
+/// `world_step(0.016)` calls and one `world_step(0.032)` call under
+/// `fixed_dt = 0.016` execute the very same sequence of frames.
+fn step_frame(world: &mut WorldHandle, dt: f64) {
+    #[cfg(feature = "profiler")]
+    let profile = std::env::var_os("MPS_STEP_PROFILE").is_some();
+    #[cfg(feature = "profiler")]
+    let profile_start = std::time::Instant::now();
+
+    world.inner.integration_parameters.dt = dt;
+    world.inner.region_tick = world.inner.region_tick.wrapping_add(1);
+    let tick = world.inner.region_tick;
+
+    // Drain the lock-free force/torque ingress before any force law reads
+    // the accumulators. The entries that queued these commands never took
+    // the gate, so this drain is the only place they touch the world.
+    {
+        let ingress = &world.ingress;
+        let inner = &mut world.inner;
+        ingress.drain(|kind, handle, value| {
+            crate::rapier::rigid_body::apply_ingress_command(inner, kind, handle, value)
+        });
+    }
+
+    if world.inner.region_order_version != world.inner.region_version {
+        world.inner.region_order = (0..world.inner.regions.len()).collect();
+        world
+            .inner
+            .region_order
+            .sort_by_key(|&i| world.inner.regions[i].priority);
+        world.inner.region_order_version = world.inner.region_version;
+    }
+    // s218: the due list reuses the world-owned scratch buffer instead of
+    // collecting a fresh `Vec` every step.
+    let mut due = std::mem::take(&mut world.inner.region_due);
+    due.clear();
+    due.extend(
+        world
             .inner
             .region_order
             .iter()
             .filter_map(|&i| world.inner.regions.get(i).copied())
-            .filter(|r| tick % r.step_interval as u64 == 0)
-            .collect();
-        apply_region_states(&mut world.inner, &due, delta_seconds);
+            .filter(|r| tick.is_multiple_of(r.step_interval as u64)),
+    );
+    apply_region_states(&mut world.inner, &due, dt);
+    world.inner.region_due = due;
 
-        // --- Arena: drain Java commands before applying forces ---
-        // Java writes forces/set-poses/impulses via shared memory, Rust reads them here.
-        // Without the `arena` feature no arena can exist (creation refuses), so
-        // the drain and the buffers that feed it are compiled out entirely.
-        #[cfg(feature = "arena")]
-        if let Some(ref arena) = world.inner.shared_arena
-            && arena.pending_command_count() != 0
-        {
-            // Rebuild the arena-index → handle map on every drain.
-            //
-            // This used to be incremental, keyed off `bodies.len()`: the
-            // map was reused whenever the count was unchanged, on the
-            // theory that "same count ⇒ same iteration order". That does
-            // not hold. Rapier's body set is a slot arena, so a
-            // remove-then-insert pair between two steps leaves the length
-            // identical while shifting which handle sits at which arena
-            // index. The stale map then pointed every command at a dead
-            // handle, `bodies.get_mut` returned `None`, and the command
-            // was dropped in silence — no error code, no log, just a
-            // force that never arrived.
-            //
-            // Rebuilding is O(n) and only runs when the arena actually
-            // delivered commands, so the steady-state cost is one push per
-            // body per draining frame — negligible next to a physics step,
-            // and correctness beats the micro-optimisation.
-            let n_bodies = world.inner.bodies.len();
-            {
-                let idx = &mut world.inner.buffers.arena_idx_map;
-                idx.clear();
-                idx.reserve(n_bodies);
-                for (h, _) in world.inner.bodies.iter() {
-                    idx.push(Some(h));
-                }
-            }
-            world.inner.buffers.arena_idx_map_body_count = n_bodies;
-            // Protocol v3: the arena validates the host's declared protocol,
-            // applies every command completely or rejects it, and counts the
-            // rejections (see `shared_arena::payload::apply_pending_commands`).
-            arena.apply_pending_commands(
-                &mut world.inner.bodies,
-                &world.inner.buffers.arena_idx_map,
-            );
-        }
-
-        // --- Coulomb hook setup (P1.8: dirty flag + collider count guard) ---
-        // In steady state this collapses to O(1) (skipped while `coulomb_hook_dirty=false`
-        // and the collider count is unchanged). A rescan is triggered only by the first
-        // frame, a Coulomb-law switch (the setter sets dirty) or a collider count change
-        // (insert/remove). Afterwards dirty is cleared and the count recorded, so the next
-        // pass only runs on a structural change.
+    // --- Arena: drain Java commands before applying forces ---
+    // Java writes forces/set-poses/impulses via shared memory, Rust reads them here.
+    // Without the `arena` feature no arena can exist (creation refuses), so
+    // the drain and the buffers that feed it are compiled out entirely.
+    #[cfg(feature = "arena")]
+    if let Some(ref arena) = world.inner.shared_arena
+        && arena.pending_command_count() != 0
+    {
+        // Rebuild the arena-index → handle map on every drain.
         //
-        // Disable must clear the bit the enable pass set. Leaving
-        // `MODIFY_SOLVER_CONTACTS` on after the law is gone keeps the solver-contact
-        // callback live for every collider, and a later user hook that shares the
-        // same bit cannot tell the Coulomb law apart from its own request.
-        let custom = world.inner.events.custom_physics();
-        let coulomb_active = custom
-            .coulomb_friction
-            .is_some_and(|law| law.enabled.0 != 0);
-
-        if !coulomb_active {
-            if world.inner.buffers.coulomb_hook_dirty {
-                let hook_bit = ActiveHooks::MODIFY_SOLVER_CONTACTS;
-                for (_, collider) in world.inner.colliders.iter_mut() {
-                    let current = collider.active_hooks();
-                    if current.contains(hook_bit) {
-                        collider.set_active_hooks(current.difference(hook_bit));
-                    }
-                }
-                world.inner.buffers.coulomb_hook_dirty = false;
-            }
-            // last_collider_count is cleared so re-enabling still scans even when
-            // the count happens to match the recorded one.
-            world.inner.buffers.coulomb_hook_last_collider_count = 0;
-        } else if world.inner.buffers.coulomb_hook_dirty
-            || world.inner.colliders.len() != world.inner.buffers.coulomb_hook_last_collider_count
+        // This used to be incremental, keyed off `bodies.len()`: the
+        // map was reused whenever the count was unchanged, on the
+        // theory that "same count ⇒ same iteration order". That does
+        // not hold. Rapier's body set is a slot arena, so a
+        // remove-then-insert pair between two steps leaves the length
+        // identical while shifting which handle sits at which arena
+        // index. The stale map then pointed every command at a dead
+        // handle, `bodies.get_mut` returned `None`, and the command
+        // was dropped in silence — no error code, no log, just a
+        // force that never arrived.
+        //
+        // Rebuilding is O(n) and only runs when the arena actually
+        // delivered commands, so the steady-state cost is one push per
+        // body per draining frame — negligible next to a physics step,
+        // and correctness beats the micro-optimisation.
+        let n_bodies = world.inner.bodies.len();
         {
-            let hook_bit = ActiveHooks::MODIFY_SOLVER_CONTACTS;
-            for (_, collider) in world.inner.colliders.iter_mut() {
-                let current = collider.active_hooks();
-                if !current.contains(hook_bit) {
-                    collider.set_active_hooks(current | hook_bit);
-                }
+            let idx = &mut world.inner.buffers.arena_idx_map;
+            idx.clear();
+            idx.reserve(n_bodies);
+            for (h, _) in world.inner.bodies.iter() {
+                idx.push(Some(h));
             }
-            world.inner.buffers.coulomb_hook_last_collider_count = world.inner.colliders.len();
-            world.inner.buffers.coulomb_hook_dirty = false;
         }
+        world.inner.buffers.arena_idx_map_body_count = n_bodies;
+        // Protocol v3: the arena validates the host's declared protocol,
+        // applies every command completely or rejects it, and counts the
+        // rejections (see `shared_arena::payload::apply_pending_commands`).
+        arena.apply_pending_commands(&mut world.inner.bodies, &world.inner.buffers.arena_idx_map);
+    }
 
-        #[cfg(feature = "profiler")]
-        let before_forces = profile_start.elapsed();
-        // --- Force facade: the single entry-point for all force application ---
-        // O1 fix: reuse persistent body_log (Vec-indexed by handle) instead of HashMap.
-        // Take ownership of the buffers, use them, then put them back.
-        let mut body_log = std::mem::take(&mut world.inner.buffers.body_log);
-        let mut pending_forces = std::mem::take(&mut world.inner.buffers.pending_forces);
-        let mut friction_work = std::mem::take(&mut world.inner.buffers.friction_work);
-        let mut scratch_force_pairs = std::mem::take(&mut world.inner.buffers.scratch_force_pairs);
-        let mut scratch_force_pairs_alt =
-            std::mem::take(&mut world.inner.buffers.scratch_force_pairs_alt);
-        let mut scratch_body_data = std::mem::take(&mut world.inner.buffers.scratch_body_data);
-        // Seed the side-channel scalar from the world so a step in which no
-        // cross-validation law runs keeps the last value instead of zeroing it.
-        let previous_divergence = world
+    // --- Physics-hook setup (P1.8 Coulomb law + s219 external hooks) ---
+    // Which `ActiveHooks` bits the registered hooks require on every collider:
+    // rapier consults `filter_contact_pair`, `filter_intersection_pair` and
+    // `modify_solver_contacts` only for pairs where at least one collider
+    // carries the matching bit, so a registration must stamp the world. The
+    // synchronization below keeps `hooks_applied_bits` equal to the
+    // requirement: it adds the missing bits and drops the stale ones, and in
+    // steady state collapses to O(1) (skipped while the requirement, the
+    // collider count and the dirty flag are all unchanged). A rescan is
+    // triggered by the first frame, a law-or-hook switch (the setters set
+    // dirty) and a collider count change (insert/remove), so colliders
+    // inserted while a hook is registered are covered too.
+    //
+    // Clearing must remove exactly the bits this sync applied and no others:
+    // a host may have set hook bits of its own through the collider param
+    // channel, and stomping those would change behaviour behind its back.
+    // Leaving `MODIFY_SOLVER_CONTACTS` on after the Coulomb law is gone would
+    // keep the solver-contact callback live for every collider with nothing
+    // left to serve it, which the requirement-based clear prevents.
+    let custom = world.inner.events.custom_physics();
+    let coulomb_active = custom
+        .coulomb_friction
+        .is_some_and(|law| law.enabled.0 != 0);
+    let required_hooks = world.inner.hooks.required_active_hooks(coulomb_active);
+    if world.inner.buffers.coulomb_hook_dirty
+        || world.inner.colliders.len() != world.inner.buffers.coulomb_hook_last_collider_count
+        || required_hooks != world.inner.buffers.hooks_applied_bits
+    {
+        let stale = world
             .inner
-            .divergence_count
-            .load(std::sync::atomic::Ordering::Relaxed);
-        let mut facade = ForceFacade::new(
-            &mut world.inner.bodies,
-            &mut world.inner.colliders,
-            &world.inner.narrow_phase,
-            world.inner.integration_parameters.dt,
-            &mut body_log,
-            &mut pending_forces,
-            &mut friction_work,
-            &mut scratch_force_pairs,
-            &mut scratch_force_pairs_alt,
-            &mut scratch_body_data,
-        );
-
-        facade.divergence_count = previous_divergence;
-        // 1. Registered ForceLaw list (from new system)
-        world.inner.force_registry.apply_all(&mut facade);
-
-        // 2. Backward-compat: old unregistered external-force law setter path
-        //   Work around borrowck by copying body handles/positions, then replaying forces through facade.
-        crate::rapier::events::apply_custom_external_forces_with_facade(&custom, &mut facade);
-
-        // 3. Backward-compat: old unregistered body-interaction path
-        //   Same approach: compute forces first (immutable reads), then replay.
-        crate::rapier::interaction::apply_body_interactions_with_facade(
-            &world.inner.force_registry,
-            &custom,
-            &mut facade,
-        );
-
-        // 4. Drain the facade frame-log into a report and write it to events
-        let force_report = facade.drain_report();
-        world.inner.divergence_count.store(
-            facade.divergence_count,
-            std::sync::atomic::Ordering::Relaxed,
-        );
-        // P1+P5 fix: put drained buffers back for next frame reuse
-        let empty_log = std::mem::take(facade.body_log);
-        world.inner.buffers.body_log = empty_log;
-        world.inner.buffers.pending_forces = std::mem::take(facade.pending_forces);
-        world.inner.buffers.friction_work = std::mem::take(facade.friction_work);
-        world.inner.buffers.scratch_force_pairs = std::mem::take(facade.scratch_force_pairs);
-        world.inner.buffers.scratch_force_pairs_alt =
-            std::mem::take(facade.scratch_force_pairs_alt);
-        world.inner.buffers.scratch_body_data = std::mem::take(facade.scratch_body_data);
-        if force_report
-            .contributions
-            .values()
-            .any(|c| c.body_count > 0)
-        {
-            world
-                .inner
-                .events
-                .set_last_custom_physics_report(force_report.to_legacy_report());
+            .buffers
+            .hooks_applied_bits
+            .difference(required_hooks);
+        let fresh = required_hooks.difference(world.inner.buffers.hooks_applied_bits);
+        if !stale.is_empty() || !fresh.is_empty() {
+            for (_, collider) in world.inner.colliders.iter_mut() {
+                let mut hooks = collider.active_hooks();
+                if !stale.is_empty() {
+                    hooks = hooks.difference(stale);
+                }
+                if !fresh.is_empty() {
+                    hooks = hooks.union(fresh);
+                }
+                collider.set_active_hooks(hooks);
+            }
         }
-        #[cfg(feature = "profiler")]
-        let after_forces = profile_start.elapsed();
+        world.inner.buffers.hooks_applied_bits = required_hooks;
+        world.inner.buffers.coulomb_hook_last_collider_count = world.inner.colliders.len();
+        world.inner.buffers.coulomb_hook_dirty = false;
+    }
 
-        // Upstream backend: mirror the authoritative data into a rapier `SoftBody`; pose and
-        // external force advance the upstream body, the real solve happens in `pipeline.step` below, and `collect` writes back after the step.
-        crate::rapier::soft_upstream::prepare(
-            &mut world.inner.soft_bodies,
-            &mut world.inner.upstream_soft_bodies,
-            &mut world.inner.soft_upstream_slots,
-            &mut world.inner.islands,
-            &mut world.inner.bodies,
-            &mut world.inner.colliders,
-            &mut world.inner.impulse_joints,
-            &mut world.inner.multibody_joints,
-        );
+    #[cfg(feature = "profiler")]
+    let before_forces = profile_start.elapsed();
+    // --- Force facade: the single entry-point for all force application ---
+    // O1 fix: reuse persistent body_log (Vec-indexed by handle) instead of HashMap.
+    // Take ownership of the buffers, use them, then put them back.
+    let mut body_log = std::mem::take(&mut world.inner.buffers.body_log);
+    let mut pending_forces = std::mem::take(&mut world.inner.buffers.pending_forces);
+    let mut friction_work = std::mem::take(&mut world.inner.buffers.friction_work);
+    let mut scratch_force_pairs = std::mem::take(&mut world.inner.buffers.scratch_force_pairs);
+    let mut scratch_force_pairs_alt =
+        std::mem::take(&mut world.inner.buffers.scratch_force_pairs_alt);
+    let mut scratch_body_data = std::mem::take(&mut world.inner.buffers.scratch_body_data);
+    // Seed the side-channel scalar from the world so a step in which no
+    // cross-validation law runs keeps the last value instead of zeroing it.
+    let previous_divergence = world
+        .inner
+        .divergence_count
+        .load(std::sync::atomic::Ordering::Relaxed);
+    let mut facade = ForceFacade::new(
+        &mut world.inner.bodies,
+        &mut world.inner.colliders,
+        &world.inner.narrow_phase,
+        world.inner.integration_parameters.dt,
+        &mut body_log,
+        &mut pending_forces,
+        &mut friction_work,
+        &mut scratch_force_pairs,
+        &mut scratch_force_pairs_alt,
+        &mut scratch_body_data,
+    );
 
-        // Soft-body pipeline budget gate: the SoA gather, the edge stream, the strain
-        // limiter and the cancellation pass are opt-in, and a scene larger than the
-        // configured particle/edge budget must not pay for them. The gate measures the
-        // authority data once per step and only touches the pipeline when the decision
-        // changes; a world with no cap set is skipped entirely, so the default costs one
-        // branch.
-        if world.inner.soft_pipeline_budget.is_capped() {
-            let gated = world
+    facade.divergence_count = previous_divergence;
+    // 1. Registered ForceLaw list (from new system)
+    world.inner.force_registry.apply_all(&mut facade);
+
+    // 2. Backward-compat: old unregistered external-force law setter path
+    //   Work around borrowck by copying body handles/positions, then replaying forces through facade.
+    crate::rapier::events::apply_custom_external_forces_with_facade(&custom, &mut facade);
+
+    // 3. Backward-compat: old unregistered body-interaction path
+    //   Same approach: compute forces first (immutable reads), then replay.
+    crate::rapier::interaction::apply_body_interactions_with_facade(
+        &world.inner.force_registry,
+        &custom,
+        &mut facade,
+    );
+
+    // 4. Drain the facade frame-log into a report and write it to events
+    let force_report = facade.drain_report();
+    world.inner.divergence_count.store(
+        facade.divergence_count,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    // P1+P5 fix: put drained buffers back for next frame reuse
+    let empty_log = std::mem::take(facade.body_log);
+    world.inner.buffers.body_log = empty_log;
+    world.inner.buffers.pending_forces = std::mem::take(facade.pending_forces);
+    world.inner.buffers.friction_work = std::mem::take(facade.friction_work);
+    world.inner.buffers.scratch_force_pairs = std::mem::take(facade.scratch_force_pairs);
+    world.inner.buffers.scratch_force_pairs_alt = std::mem::take(facade.scratch_force_pairs_alt);
+    world.inner.buffers.scratch_body_data = std::mem::take(facade.scratch_body_data);
+    if force_report
+        .contributions
+        .values()
+        .any(|c| c.body_count > 0)
+    {
+        world
+            .inner
+            .events
+            .set_last_custom_physics_report(force_report.to_legacy_report());
+    }
+    #[cfg(feature = "profiler")]
+    let after_forces = profile_start.elapsed();
+
+    // Upstream backend: mirror the authoritative data into a rapier `SoftBody`; pose and
+    // external force advance the upstream body, the real solve happens in `pipeline.step` below, and `collect` writes back after the step.
+    crate::rapier::soft_upstream::prepare(
+        &mut world.inner.soft_bodies,
+        &mut world.inner.upstream_soft_bodies,
+        &mut world.inner.soft_upstream_slots,
+        &mut world.inner.islands,
+        &mut world.inner.bodies,
+        &mut world.inner.colliders,
+        &mut world.inner.impulse_joints,
+        &mut world.inner.multibody_joints,
+    );
+
+    // Soft-body pipeline budget gate: the SoA gather, the edge stream, the strain
+    // limiter and the cancellation pass are opt-in, and a scene larger than the
+    // configured particle/edge budget must not pay for them. The gate measures the
+    // authority data once per step and only touches the pipeline when the decision
+    // changes; a world with no cap set is skipped entirely, so the default costs one
+    // branch.
+    if world.inner.soft_pipeline_budget.is_capped() {
+        let gated = world
+            .inner
+            .soft_pipeline_budget
+            .measure(&world.inner.soft_bodies);
+        if gated != world.inner.soft_pipeline_budget.gated {
+            let config = if gated {
+                rapier3d::dynamics::soft_pipeline::SoftPipelineConfig::default()
+            } else {
+                world.inner.soft_pipeline_config
+            };
+            world.inner.pipeline.soft_pipeline.set_config(config);
+            world.inner.soft_pipeline_budget.gated = gated;
+        }
+        if gated {
+            world.inner.soft_pipeline_budget.skipped_steps = world
                 .inner
                 .soft_pipeline_budget
-                .measure(&world.inner.soft_bodies);
-            if gated != world.inner.soft_pipeline_budget.gated {
-                let config = if gated {
-                    rapier3d::dynamics::soft_pipeline::SoftPipelineConfig::default()
-                } else {
-                    world.inner.soft_pipeline_config
-                };
-                world.inner.pipeline.soft_pipeline.set_config(config);
-                world.inner.soft_pipeline_budget.gated = gated;
-            }
-            if gated {
-                world.inner.soft_pipeline_budget.skipped_steps = world
-                    .inner
-                    .soft_pipeline_budget
-                    .skipped_steps
-                    .saturating_add(1);
-            }
+                .skipped_steps
+                .saturating_add(1);
         }
+    }
 
-        // Phase 2 (fluid SPH ↔ rigid): sync each coupled fluid's particle poses into
-        // its collision proxies *before* the rigid step, so the narrow-phase sees the
-        // current particle positions/velocities and resolves contacts against terrain.
-        for (fi, fluid) in world.inner.fluids.iter().enumerate() {
-            #[allow(clippy::collapsible_if)]
-            if let Some(proxies) = world.inner.fluid_proxies.get(&(fi as u32)) {
-                for (pi, ph) in proxies.iter().enumerate() {
-                    if let (Some(h), Some(p)) = (ph, fluid.particles.get(pi)) {
-                        // `get_mut_internal`: this is an internal pose sync, not a user
-                        // change — it must not push the proxy into `modified_bodies` every
-                        // step (next-step user-changes handling + CCD fixed-target cache
-                        // invalidation). Wake-up comes from `set_translation(_, true)`
-                        // below, not from the accessor.
-                        if let Some(rb) = world.inner.bodies.get_mut_internal(*h) {
-                            rb.set_translation(p.pos, true);
-                            rb.set_linvel(p.vel, true);
-                        }
-                    }
-                }
-            }
-        }
-
-        // Phase 38 (granular DEM ↔ rigid): sync each granular particle's pose
-        // into its collision proxy before the rigid step, mirroring fluids.
-        for (gi, proxies) in world.inner.granular_proxies.iter() {
-            if let Some(g) = world.inner.granular_bodies.get(*gi as usize) {
-                for (pi, ph) in proxies.iter().enumerate() {
-                    if let Some(p) = g.particles.get(pi)
-                        && let Some(h) = ph
-                        // `get_mut_internal`: internal pose sync, not a user change — see
-                        // the fluid block above for why this must not touch
-                        // `modified_bodies`. Wake-up comes from `set_translation(_, true)`.
-                        && let Some(rb) = world.inner.bodies.get_mut_internal(*h)
-                    {
+    // Phase 2 (fluid SPH ↔ rigid): sync each coupled fluid's particle poses into
+    // its collision proxies *before* the rigid step, so the narrow-phase sees the
+    // current particle positions/velocities and resolves contacts against terrain.
+    for (fi, fluid) in world.inner.fluids.iter().enumerate() {
+        #[allow(clippy::collapsible_if)]
+        if let Some(proxies) = world.inner.fluid_proxies.get(&(fi as u32)) {
+            for (pi, ph) in proxies.iter().enumerate() {
+                if let (Some(h), Some(p)) = (ph, fluid.particles.get(pi)) {
+                    // `get_mut_internal`: this is an internal pose sync, not a user
+                    // change — it must not push the proxy into `modified_bodies` every
+                    // step (next-step user-changes handling + CCD fixed-target cache
+                    // invalidation). Wake-up comes from `set_translation(_, true)`
+                    // below, not from the accessor.
+                    if let Some(rb) = world.inner.bodies.get_mut_internal(*h) {
                         rb.set_translation(p.pos, true);
                         rb.set_linvel(p.vel, true);
                     }
                 }
             }
         }
+    }
 
-        world.inner.pipeline.step(
-            world.inner.gravity,
-            &world.inner.integration_parameters,
-            &mut world.inner.islands,
-            &mut world.inner.broad_phase,
-            &mut world.inner.narrow_phase,
-            &mut world.inner.bodies,
-            &mut world.inner.colliders,
-            &mut world.inner.impulse_joints,
-            &mut world.inner.multibody_joints,
-            &mut world.inner.upstream_soft_bodies,
-            &mut world.inner.ccd_solver,
-            &world.inner.hooks,
-            &*world.inner.events,
-        );
-        #[cfg(feature = "profiler")]
-        let after_pipeline = profile_start.elapsed();
+    // Phase 38 (granular DEM ↔ rigid): sync each granular particle's pose
+    // into its collision proxy before the rigid step, mirroring fluids.
+    for (gi, proxies) in world.inner.granular_proxies.iter() {
+        if let Some(g) = world.inner.granular_bodies.get(*gi as usize) {
+            for (pi, ph) in proxies.iter().enumerate() {
+                if let Some(p) = g.particles.get(pi)
+                    && let Some(h) = ph
+                    // `get_mut_internal`: internal pose sync, not a user change — see
+                    // the fluid block above for why this must not touch
+                    // `modified_bodies`. Wake-up comes from `set_translation(_, true)`.
+                    && let Some(rb) = world.inner.bodies.get_mut_internal(*h)
+                {
+                    rb.set_translation(p.pos, true);
+                    rb.set_linvel(p.vel, true);
+                }
+            }
+        }
+    }
 
-        // Upstream soft-body backend: the solve happens inside `pipeline.step`; here the
-        // solution is written back into the authoritative data so the `soft_body_*` readers (particles/energy/volume) see this step.
-        crate::rapier::soft_upstream::collect(
-            &mut world.inner.soft_bodies,
-            &world.inner.upstream_soft_bodies,
-            &world.inner.soft_upstream_slots,
-        );
+    world.inner.pipeline.step(
+        world.inner.gravity,
+        &world.inner.integration_parameters,
+        &mut world.inner.islands,
+        &mut world.inner.broad_phase,
+        &mut world.inner.narrow_phase,
+        &mut world.inner.bodies,
+        &mut world.inner.colliders,
+        &mut world.inner.impulse_joints,
+        &mut world.inner.multibody_joints,
+        &mut world.inner.upstream_soft_bodies,
+        &mut world.inner.ccd_solver,
+        &world.inner.hooks,
+        &*world.inner.events,
+    );
+    #[cfg(feature = "profiler")]
+    let after_pipeline = profile_start.elapsed();
 
-        // Phase 5f: read the contacted proxy poses back into the soft-body particles
-        // so collision response propagates into the soft body (free particles only;
-        // `SoftBody::step` is a no-op for `collide` bodies).
-        for (sid_u32, proxies) in &world.inner.soft_body_proxies {
-            let sid = SoftBodyId(*sid_u32);
-            let Some(soft) = world.inner.soft_bodies.get_mut(sid) else {
+    // Upstream soft-body backend: the solve happens inside `pipeline.step`; here the
+    // solution is written back into the authoritative data so the `soft_body_*` readers (particles/energy/volume) see this step.
+    crate::rapier::soft_upstream::collect(
+        &mut world.inner.soft_bodies,
+        &world.inner.upstream_soft_bodies,
+        &world.inner.soft_upstream_slots,
+    );
+
+    // Phase 5f: read the contacted proxy poses back into the soft-body particles
+    // so collision response propagates into the soft body (free particles only;
+    // `SoftBody::step` is a no-op for `collide` bodies).
+    for (sid_u32, proxies) in &world.inner.soft_body_proxies {
+        let sid = SoftBodyId(*sid_u32);
+        let Some(soft) = world.inner.soft_bodies.get_mut(sid) else {
+            continue;
+        };
+        if !soft.collide {
+            continue;
+        }
+        for (i, p) in soft.particles.iter_mut().enumerate() {
+            let Some(Some(rb_h)) = proxies.get(i) else {
                 continue;
             };
-            if !soft.collide {
+            let Some(rb) = world.inner.bodies.get(*rb_h) else {
                 continue;
+            };
+            #[allow(clippy::clone_on_copy)]
+            {
+                p.pos = rb.translation().clone();
+                p.vel = rb.linvel().clone();
             }
-            for (i, p) in soft.particles.iter_mut().enumerate() {
-                let Some(Some(rb_h)) = proxies.get(i) else {
-                    continue;
-                };
-                let Some(rb) = world.inner.bodies.get(*rb_h) else {
-                    continue;
-                };
-                #[allow(clippy::clone_on_copy)]
+        }
+    }
+
+    #[cfg(feature = "profiler")]
+    if profile {
+        eprintln!(
+            "world_step profile: pre_force={before_forces:?}, forces={:?}, pipeline={:?}, post_pipeline={:?}, total={:?}",
+            after_forces.saturating_sub(before_forces),
+            after_pipeline.saturating_sub(after_forces),
+            profile_start.elapsed().saturating_sub(after_pipeline),
+            profile_start.elapsed(),
+        );
+    }
+
+    // The bound particles follow the rigid body through the upstream soft body's own
+    // attachment mechanism: `collect` already wrote the upstream solution back, so the fork's manual follow-up is gone.
+
+    // Fracture mesh auto impact damage: accumulate this step's solver
+    // contact impulses into every enabled fracture mesh body and
+    // auto-fracture the ones past threshold. O(1) when none enabled.
+    crate::rapier::fracture_mesh::accumulate_impact_damage(world);
+
+    // Phase 0 (fluid SPH): advance every fluid particle cloud independently,
+    // after the rigid-body pipeline. No rigid coupling yet.
+    let dt = world.inner.integration_parameters.dt;
+    for fluid in &mut world.inner.fluids {
+        fluid.step(dt);
+    }
+    // Phase 2 (fluid SPH ↔ rigid): read the contacted proxy poses back into the
+    // particles so collision response (against terrain/entities) propagates into
+    // the fluid. Runs after `fluid.step` so the SPH integration happens first.
+    // Ordering asymmetry with granular (next block) is intentional: fluid reads
+    // back AFTER `fluid.step` — SPH integrates first and collision response
+    // overwrites its result; granular reads back BEFORE `granular.step` — the DEM
+    // integrator runs on top of the collision response.
+    for (fi, fluid) in world.inner.fluids.iter_mut().enumerate() {
+        #[allow(clippy::collapsible_if)]
+        if let Some(proxies) = world.inner.fluid_proxies.get(&(fi as u32)) {
+            for (pi, ph) in proxies.iter().enumerate() {
+                if let Some(h) = ph {
+                    if let Some(rb) = world.inner.bodies.get(*h) {
+                        if let Some(p) = fluid.particles.get_mut(pi) {
+                            p.pos = rb.translation();
+                            p.vel = rb.linvel();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Phase 38 (granular DEM ↔ rigid): read the contacted proxy poses back
+    // into the particles (collision response), then run the DEM integrator
+    // on the corrected cloud — gravity + inter-particle repulsion apply on
+    // top of the collision response, and nothing is overwritten.
+    // Ordering asymmetry with fluid (previous block) is intentional: granular
+    // reads back BEFORE `granular.step` — the DEM integrator runs on top of the
+    // collision response; fluid reads back AFTER `fluid.step` — SPH integrates
+    // first and collision response overwrites its result.
+    for (gi, proxies) in world.inner.granular_proxies.iter() {
+        if let Some(g) = world.inner.granular_bodies.get_mut(*gi as usize) {
+            for (pi, ph) in proxies.iter().enumerate() {
+                if let Some(p) = g.particles.get_mut(pi)
+                    && let Some(h) = ph
+                    && let Some(rb) = world.inner.bodies.get(*h)
                 {
-                    p.pos = rb.translation().clone();
-                    p.vel = rb.linvel().clone();
+                    p.pos = rb.translation();
+                    p.vel = rb.linvel();
                 }
             }
         }
+    }
+    for granular in &mut world.inner.granular_bodies {
+        granular.step(dt);
+    }
 
-        #[cfg(feature = "profiler")]
-        if profile {
-            eprintln!(
-                "world_step profile: pre_force={before_forces:?}, forces={:?}, pipeline={:?}, post_pipeline={:?}, total={:?}",
-                after_forces.saturating_sub(before_forces),
-                after_pipeline.saturating_sub(after_forces),
-                profile_start.elapsed().saturating_sub(after_pipeline),
-                profile_start.elapsed(),
-            );
-        }
-
-        // The bound particles follow the rigid body through the upstream soft body's own
-        // attachment mechanism: `collect` already wrote the upstream solution back, so the fork's manual follow-up is gone.
-
-        // Fracture mesh auto impact damage: accumulate this step's solver
-        // contact impulses into every enabled fracture mesh body and
-        // auto-fracture the ones past threshold. O(1) when none enabled.
-        crate::rapier::fracture_mesh::accumulate_impact_damage(world);
-
-        // Phase 0 (fluid SPH): advance every fluid particle cloud independently,
-        // after the rigid-body pipeline. No rigid coupling yet.
-        let dt = world.inner.integration_parameters.dt;
-        for fluid in &mut world.inner.fluids {
-            fluid.step(dt);
-        }
-        // Phase 2 (fluid SPH ↔ rigid): read the contacted proxy poses back into the
-        // particles so collision response (against terrain/entities) propagates into
-        // the fluid. Runs after `fluid.step` so the SPH integration happens first.
-        // Ordering asymmetry with granular (next block) is intentional: fluid reads
-        // back AFTER `fluid.step` — SPH integrates first and collision response
-        // overwrites its result; granular reads back BEFORE `granular.step` — the DEM
-        // integrator runs on top of the collision response.
-        for (fi, fluid) in world.inner.fluids.iter_mut().enumerate() {
-            #[allow(clippy::collapsible_if)]
-            if let Some(proxies) = world.inner.fluid_proxies.get(&(fi as u32)) {
-                for (pi, ph) in proxies.iter().enumerate() {
-                    if let Some(h) = ph {
-                        if let Some(rb) = world.inner.bodies.get(*h) {
-                            if let Some(p) = fluid.particles.get_mut(pi) {
-                                p.pos = rb.translation();
-                                p.vel = rb.linvel();
-                            }
-                        }
-                    }
+    // 4b. Optional end-of-step cleanup of the accumulated user force/torque.
+    //
+    // Rapier's `add_force` / `add_torque` are *persistent*: the step does not
+    // clear them (the vendored fork's `PhysicsPipeline::step` leaves the
+    // accumulators alone), so a law's force, or a one-shot FFI force, keeps
+    // acting on every subsequent frame until something resets it. This loop
+    // is therefore the *only* place in the engine that clears them, which is
+    // what makes the two `clear_user_*_after_step` switches effective; no
+    // fork change is involved.
+    //
+    // Clearing happens after the step, once the value has already been
+    // integrated into velocity: harmless for the frame just simulated, but it
+    // stops an unregistered law (or a spent one-shot force) from acting
+    // forever. Registered laws re-apply their force each frame inside
+    // `apply_all` above, so they stay correct.
+    //
+    // Defaults reproduce the historical behaviour exactly: forces are cleared
+    // (a force acts for one step unless the host opts out), torques are not
+    // (they are only cleared by the explicit reset entries). The torque reset
+    // is skipped by default, so the default path pays nothing for it.
+    //
+    // s218: the pass walks the journal increment instead of the whole arena.
+    // Every path that puts a user force or torque on a body resolves the body
+    // through a journaling accessor (`get_mut` / `iter_mut`: the `add_force`
+    // FFI, the ingress drain, the arena command ring, the force facade, the
+    // legacy external-force shim, air drag), and the journal is emptied at the
+    // end of every step, so a body the increment does not name cannot have
+    // picked up a user force or torque since the last clearing. `reset_forces`
+    // and `reset_torques` are already no-ops on a zero accumulator, so the
+    // state left behind is the same one the full walk produced, while an idle
+    // world (nothing touched this frame) clears nothing at all.
+    let clear_force_after_step = world.inner.clear_user_force_after_step;
+    let clear_torque_after_step = world.inner.clear_user_torque_after_step;
+    if clear_force_after_step || clear_torque_after_step {
+        let mut indices = std::mem::take(&mut world.inner.buffers.force_reset_indices);
+        indices.clear();
+        indices.extend_from_slice(world.inner.bodies.spatial_changes());
+        for index in indices.drain(..) {
+            // Resolve the latest generation, exactly like the index `sync`
+            // does: a removed-and-reinserted arena slot must name the body
+            // that lives there now, not the one that was removed.
+            if let Some((body, _handle)) = world.inner.bodies.get_unknown_gen_mut(index)
+                && body.is_dynamic()
+            {
+                if clear_force_after_step {
+                    body.reset_forces(false);
+                }
+                if clear_torque_after_step {
+                    body.reset_torques(false);
                 }
             }
         }
+        world.inner.buffers.force_reset_indices = indices;
+    }
 
-        // Phase 38 (granular DEM ↔ rigid): read the contacted proxy poses back
-        // into the particles (collision response), then run the DEM integrator
-        // on the corrected cloud — gravity + inter-particle repulsion apply on
-        // top of the collision response, and nothing is overwritten.
-        // Ordering asymmetry with fluid (previous block) is intentional: granular
-        // reads back BEFORE `granular.step` — the DEM integrator runs on top of the
-        // collision response; fluid reads back AFTER `fluid.step` — SPH integrates
-        // first and collision response overwrites its result.
-        for (gi, proxies) in world.inner.granular_proxies.iter() {
-            if let Some(g) = world.inner.granular_bodies.get_mut(*gi as usize) {
-                for (pi, ph) in proxies.iter().enumerate() {
-                    if let Some(p) = g.particles.get_mut(pi)
-                        && let Some(h) = ph
-                        && let Some(rb) = world.inner.bodies.get(*h)
-                    {
-                        p.pos = rb.translation();
-                        p.vel = rb.linvel();
+    let dt = world.inner.integration_parameters.dt;
+    let mut spatial = world.inner.body_spatial_index.get_mut().take();
+    // The end-of-step sinks below are disjoint: the spatial-index rebuild
+    // reads bodies/colliders and writes only the index, the arena flush
+    // reads the same data and writes only the arena segment, and the mirror
+    // publish writes only the mirror. Declaring that to the scheduler lets
+    // the O(n log n) index rebuild overlap the O(n) flush instead of running
+    // them back to back.
+    let mut jobs: Vec<crate::rapier::schedule::Job<'_>> = Vec::with_capacity(3);
+    if let Some(state) = spatial.as_mut() {
+        let bodies = &world.inner.bodies;
+        let colliders = &world.inner.colliders;
+        jobs.push(crate::rapier::schedule::Job::new(
+            Access::read_of(Subsystem::Bodies)
+                .union(Access::read_of(Subsystem::Colliders))
+                .union(Access::write_of(Subsystem::SpatialIndex)),
+            move || {
+                // s218: name the increment `sync` is about to consume before it
+                // advances its cursor, so the full sweep can skip it. The sync
+                // already refreshed exactly those bodies to their post-step
+                // state; recomputing them would rebuild an equal entry and bail
+                // out inside `update`, which is the wasted half of the old
+                // unconditional pass. Bodies the solver integrated without a
+                // host-side journal entry are NOT in the increment, so the
+                // sweep still refreshes them.
+                state.synced_indices.clear();
+                let journal = bodies.spatial_changes();
+                let from = state.journal_cursor.min(journal.len());
+                state.synced_indices.extend(journal[from..].iter().copied());
+                state.index.sync(bodies, colliders, dt);
+                state.journal_cursor = bodies.spatial_changes().len();
+                for (handle, body) in bodies.iter() {
+                    if state.synced_indices.contains(&handle.into_raw_parts().0) {
+                        continue;
                     }
+                    state.index.update(handle, body, colliders, dt);
                 }
-            }
-        }
-        for granular in &mut world.inner.granular_bodies {
-            granular.step(dt);
-        }
-
-        // 4b. Optional end-of-step cleanup of the accumulated user force/torque.
-        //
-        // Rapier's `add_force` / `add_torque` are *persistent*: the step does not
-        // clear them (the vendored fork's `PhysicsPipeline::step` leaves the
-        // accumulators alone), so a law's force, or a one-shot FFI force, keeps
-        // acting on every subsequent frame until something resets it. This loop
-        // is therefore the *only* place in the engine that clears them, which is
-        // what makes the two `clear_user_*_after_step` switches effective; no
-        // fork change is involved.
-        //
-        // Clearing happens after the step, once the value has already been
-        // integrated into velocity: harmless for the frame just simulated, but it
-        // stops an unregistered law (or a spent one-shot force) from acting
-        // forever. Registered laws re-apply their force each frame inside
-        // `apply_all` above, so they stay correct.
-        //
-        // Defaults reproduce the historical behaviour exactly: forces are cleared
-        // (a force acts for one step unless the host opts out), torques are not
-        // (they are only cleared by the explicit reset entries). The torque reset
-        // is skipped by default, so the default path pays nothing for it.
-        let clear_force_after_step = world.inner.clear_user_force_after_step;
-        let clear_torque_after_step = world.inner.clear_user_torque_after_step;
-        if clear_force_after_step || clear_torque_after_step {
-            for (_handle, body) in world.inner.bodies.iter_mut() {
-                if body.is_dynamic() {
-                    if clear_force_after_step {
-                        body.reset_forces(false);
-                    }
-                    if clear_torque_after_step {
-                        body.reset_torques(false);
-                    }
+                state.index.journal_cleared();
+                state.journal_cursor = 0;
+            },
+        ));
+    }
+    {
+        let mirror = &world.mirror;
+        let bodies = &world.inner.bodies;
+        jobs.push(crate::rapier::schedule::Job::new(
+            Access::read_of(Subsystem::Bodies).union(Access::write_of(Subsystem::Mirror)),
+            move || mirror.publish(bodies),
+        ));
+    }
+    #[cfg(feature = "arena")]
+    if let Some(arena) = world.inner.shared_arena.as_deref() {
+        let bodies = &world.inner.bodies;
+        let colliders = &world.inner.colliders;
+        let joints = &world.inner.impulse_joints;
+        jobs.push(crate::rapier::schedule::Job::new(
+            Access::read_of(Subsystem::Bodies)
+                .union(Access::read_of(Subsystem::Colliders))
+                .union(Access::read_of(Subsystem::Joints))
+                .union(Access::write_of(Subsystem::SharedArena)),
+            move || {
+                // One frame, one generation window: the counter goes odd
+                // before the first slot write and even again after the last
+                // one, so a host that reads it before and after its slot
+                // reads can tell a whole frame from a mixture of two. The
+                // per-slot seqlocks inside each flush stay exactly as they
+                // are; this is the cross-slot contract on top of them.
+                #[cfg(not(feature = "arena-library-publisher"))]
+                {
+                    arena.begin_frame();
+                    arena.flush_all_bodies(bodies);
+                    arena.flush_all_colliders(colliders);
+                    arena.flush_all_joints(joints);
+                    arena.end_frame();
                 }
-            }
-        }
-
-        let dt = world.inner.integration_parameters.dt;
-        let mut spatial = world.inner.body_spatial_index.get_mut().take();
-        // The end-of-step sinks below are disjoint: the spatial-index rebuild
-        // reads bodies/colliders and writes only the index, the arena flush
-        // reads the same data and writes only the arena segment, and the mirror
-        // publish writes only the mirror. Declaring that to the scheduler lets
-        // the O(n log n) index rebuild overlap the O(n) flush instead of running
-        // them back to back.
-        let mut jobs: Vec<crate::rapier::schedule::Job<'_>> = Vec::with_capacity(3);
-        if let Some(index) = spatial.as_mut() {
-            let bodies = &world.inner.bodies;
-            let colliders = &world.inner.colliders;
-            jobs.push(crate::rapier::schedule::Job::new(
-                Access::read_of(Subsystem::Bodies)
-                    .union(Access::read_of(Subsystem::Colliders))
-                    .union(Access::write_of(Subsystem::SpatialIndex)),
-                move || {
-                    index.sync(bodies, colliders, dt);
-                    for (handle, body) in bodies.iter() {
-                        index.update(handle, body, colliders, dt);
-                    }
-                    index.journal_cleared();
-                },
-            ));
-        }
-        {
-            let mirror = &world.mirror;
-            let bodies = &world.inner.bodies;
-            jobs.push(crate::rapier::schedule::Job::new(
-                Access::read_of(Subsystem::Bodies).union(Access::write_of(Subsystem::Mirror)),
-                move || mirror.publish(bodies),
-            ));
-        }
-        #[cfg(feature = "arena")]
-        if let Some(arena) = world.inner.shared_arena.as_deref() {
-            let bodies = &world.inner.bodies;
-            let colliders = &world.inner.colliders;
-            let joints = &world.inner.impulse_joints;
-            jobs.push(crate::rapier::schedule::Job::new(
-                Access::read_of(Subsystem::Bodies)
-                    .union(Access::read_of(Subsystem::Colliders))
-                    .union(Access::read_of(Subsystem::Joints))
-                    .union(Access::write_of(Subsystem::SharedArena)),
-                move || {
-                    // One frame, one generation window: the counter goes odd
-                    // before the first slot write and even again after the last
-                    // one, so a host that reads it before and after its slot
-                    // reads can tell a whole frame from a mixture of two. The
-                    // per-slot seqlocks inside each flush stay exactly as they
-                    // are; this is the cross-slot contract on top of them.
-                    #[cfg(not(feature = "arena-library-publisher"))]
-                    {
+                // The delegate build: `mps-arena`'s record-driven publisher
+                // writes the hot body slots (with the body count and its own
+                // frame window) from the records this host fills, so the
+                // publisher no longer has to be in the host binary. The
+                // regions the contract does not carry yet — the body handle
+                // map, the body cold records, the collider and the joint
+                // records — stay here, in a second window opened right after
+                // the library closed its own. A host reader that wants both
+                // kinds of region must read them across the two windows; the
+                // default build above keeps one window for everything.
+                #[cfg(feature = "arena-library-publisher")]
+                {
+                    let status = arena.publish_body_slots_through_library(bodies);
+                    if status != mps_mode_abi::publish::PUBLISH_OK {
+                        // A segmented arena cannot be addressed by the v1
+                        // contract, and a refused frame must not leave the
+                        // slots from the previous step behind: the in-tree
+                        // writer is still compiled in, so it takes over.
                         arena.begin_frame();
-                        arena.flush_all_bodies(bodies);
-                        arena.flush_all_colliders(colliders);
-                        arena.flush_all_joints(joints);
+                        arena.flush_hot_body_slots(bodies);
                         arena.end_frame();
                     }
-                    // The delegate build: `mps-arena`'s record-driven publisher
-                    // writes the hot body slots (with the body count and its own
-                    // frame window) from the records this host fills, so the
-                    // publisher no longer has to be in the host binary. The
-                    // regions the contract does not carry yet — the body handle
-                    // map, the body cold records, the collider and the joint
-                    // records — stay here, in a second window opened right after
-                    // the library closed its own. A host reader that wants both
-                    // kinds of region must read them across the two windows; the
-                    // default build above keeps one window for everything.
-                    #[cfg(feature = "arena-library-publisher")]
-                    {
-                        let status = arena.publish_body_slots_through_library(bodies);
-                        if status != mps_mode_abi::publish::PUBLISH_OK {
-                            // A segmented arena cannot be addressed by the v1
-                            // contract, and a refused frame must not leave the
-                            // slots from the previous step behind: the in-tree
-                            // writer is still compiled in, so it takes over.
-                            arena.begin_frame();
-                            arena.flush_hot_body_slots(bodies);
-                            arena.end_frame();
-                        }
-                        arena.begin_frame();
-                        arena.flush_all_body_side_records(bodies);
-                        arena.flush_all_colliders(colliders);
-                        arena.flush_all_joints(joints);
-                        arena.end_frame();
-                    }
-                },
-            ));
-        }
-        crate::rapier::schedule::run(jobs);
-        world.inner.bodies.clear_spatial_changes();
-        *world.inner.body_spatial_index.get_mut() = spatial;
+                    arena.begin_frame();
+                    arena.flush_all_body_side_records(bodies);
+                    arena.flush_all_colliders(colliders);
+                    arena.flush_all_joints(joints);
+                    arena.end_frame();
+                }
+            },
+        ));
+    }
+    crate::rapier::schedule::run(jobs);
+    world.inner.bodies.clear_spatial_changes();
+    *world.inner.body_spatial_index.get_mut() = spatial;
 
-        // 5. Flush shared arena body/collider state → Java zero-JNI read
-        #[cfg(feature = "arena")]
-        if let Some(ref arena) = world.inner.shared_arena {
-            arena.flush_integration_params(
-                world.inner.integration_parameters.dt,
-                world.inner.integration_parameters.num_solver_iterations as u32,
-                world.inner.integration_parameters.max_ccd_substeps as u32,
-                &world.inner.gravity,
-            );
-            let legacy = &force_report.to_legacy_report();
-            arena.flush_force_report(
-                force_report.max_reynolds_number,
-                &legacy.total_external_force,
-                &legacy.total_drag_force,
-                legacy.drag_body_count,
-                legacy.external_force_body_count,
-            );
-            // Per-type breakdown (zero-JNI for Java to inspect)
-            arena.flush_force_breakdown(&force_report);
-            arena.flush_events_from_handler(&world.inner.events);
-        }
-    })
+    // 5. Flush shared arena body/collider state → Java zero-JNI read
+    #[cfg(feature = "arena")]
+    if let Some(ref arena) = world.inner.shared_arena {
+        arena.flush_integration_params(
+            world.inner.integration_parameters.dt,
+            world.inner.integration_parameters.num_solver_iterations as u32,
+            world.inner.integration_parameters.max_ccd_substeps as u32,
+            &world.inner.gravity,
+        );
+        let legacy = &force_report.to_legacy_report();
+        arena.flush_force_report(
+            force_report.max_reynolds_number,
+            &legacy.total_external_force,
+            &legacy.total_drag_force,
+            legacy.drag_body_count,
+            legacy.external_force_body_count,
+        );
+        // Per-type breakdown (zero-JNI for Java to inspect)
+        arena.flush_force_breakdown(&force_report);
+        arena.flush_events_from_handler(&world.inner.events);
+    }
 }
 
 /// Writes the latest Rapier stage timings in milliseconds:
@@ -1365,8 +1564,8 @@ pub(crate) fn refresh_region_body(world: &mut PhysicsWorld, handle: ColliderHand
         return;
     };
     let mut cache = world.body_spatial_index.lock();
-    if let Some(index) = cache.as_mut() {
-        index.update_snapshot(
+    if let Some(state) = cache.as_mut() {
+        state.index.update_snapshot(
             parent,
             body,
             &world.colliders,
@@ -1903,6 +2102,133 @@ pub extern "C" fn world_get_integration_parameters(
         out[2] = world.inner.integration_parameters.max_ccd_substeps as f64;
         clear_error();
         3
+    })
+}
+
+/// Enable or disable fixed-timestep stepping, and set the substep length.
+///
+/// With `fixed_dt == 0.0` (the default) the world runs the published
+/// variable-step behaviour: `world_step(dt)` advances exactly `dt`, one frame
+/// per call, and the accumulator is reset to zero. With `fixed_dt` in
+/// `(0, MAX_STEP_SECONDS]` every `world_step(dt)` banks the host frame time and
+/// advances the world in exact `fixed_dt` substeps, so a frame hitch changes
+/// the substep count instead of the step length — two `world_step(0.016)`
+/// calls then run the very same frames as one `world_step(0.032)` call. The
+/// leftover that fills no whole substep stays banked for the next call.
+///
+/// The substep count is clamped by [`world_set_max_substeps`]; the time the
+/// clamp discards is counted by [`world_get_dropped_fixed_steps`] instead of
+/// stalling the caller, and dropping is not an error, so the error slot is
+/// untouched.
+///
+/// Switching the value resets the accumulator, so no time banked under the
+/// previous rate leaks into the new one.
+///
+/// # Safety
+/// `world` must be a live pointer returned by `world_create`, or null.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_set_fixed_step(world: *mut WorldHandle, fixed_dt: f64) -> Bool {
+    ffi_guard(Bool::FALSE, || {
+        if !fixed_dt.is_finite() || fixed_dt < 0.0 || fixed_dt > MAX_STEP_SECONDS {
+            set_error(
+                ERR_INVALID_ARGUMENT,
+                "fixed_dt must be 0 (disabled) or finite and in (0, 1]",
+            );
+            return Bool::FALSE;
+        }
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
+            set_error(ERR_NULL_POINTER, "world is null");
+            return Bool::FALSE;
+        };
+        world.inner.fixed_dt = if fixed_dt == 0.0 {
+            None
+        } else {
+            Some(fixed_dt)
+        };
+        world.inner.step_accumulator = 0.0;
+        clear_error();
+        Bool::TRUE
+    })
+}
+
+/// The active fixed substep length, or `0.0` while fixed stepping is off.
+/// See [`world_set_fixed_step`].
+///
+/// # Safety
+/// `world` must be a live pointer returned by `world_create`, or null.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_get_fixed_step(world: *const WorldHandle) -> f64 {
+    ffi_guard(0.0, || {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
+            set_error(ERR_NULL_POINTER, "world is null");
+            return 0.0;
+        };
+        world.inner.fixed_dt.unwrap_or(0.0)
+    })
+}
+
+/// Set the catch-up clamp: the most fixed substeps one `world_step` call may
+/// run. Valid range is `1..=MAX_SUBSTEPS_LIMIT`; anything else is rejected with
+/// `ERR_INVALID_ARGUMENT`.
+///
+/// The clamp only matters while fixed stepping is on: a host that hands the
+/// world more time than the clamp covers (a long stall, a backgrounded tab)
+/// loses the excess as dropped substeps rather than freezing the caller in a
+/// catch-up loop. Only the clamp is bounded — the accumulator has no ceiling,
+/// because banking time is the whole point.
+///
+/// # Safety
+/// `world` must be a live pointer returned by `world_create`, or null.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_set_max_substeps(world: *mut WorldHandle, max_substeps: u32) -> Bool {
+    ffi_guard(Bool::FALSE, || {
+        if max_substeps == 0 || max_substeps > MAX_SUBSTEPS_LIMIT {
+            set_error(ERR_INVALID_ARGUMENT, "max_substeps must be in 1..=1024");
+            return Bool::FALSE;
+        }
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
+            set_error(ERR_NULL_POINTER, "world is null");
+            return Bool::FALSE;
+        };
+        world.inner.max_substeps = max_substeps;
+        clear_error();
+        Bool::TRUE
+    })
+}
+
+/// The current catch-up clamp. See [`world_set_max_substeps`].
+///
+/// # Safety
+/// `world` must be a live pointer returned by `world_create`, or null.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_get_max_substeps(world: *const WorldHandle) -> u32 {
+    ffi_guard(0, || {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
+            set_error(ERR_NULL_POINTER, "world is null");
+            return 0;
+        };
+        world.inner.max_substeps
+    })
+}
+
+/// Total fixed substeps the catch-up clamp has discarded, in the arena
+/// rejected-command style: a saturated counter, never an error.
+///
+/// A growing count is the signal to shrink the fixed `dt`, raise the clamp, or
+/// stop handing the world more time per call than it can simulate — the
+/// simulation is falling behind real time, and this is the only place that
+/// says so (`world_step` returns `()`).
+///
+/// # Safety
+/// `world` must be a live pointer returned by `world_create`, or null.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_get_dropped_fixed_steps(world: *const WorldHandle) -> u64 {
+    ffi_guard(0, || {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
+            set_error(ERR_NULL_POINTER, "world is null");
+            return 0;
+        };
+        world.inner.dropped_fixed_steps
     })
 }
 

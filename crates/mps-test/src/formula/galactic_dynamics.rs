@@ -8,8 +8,9 @@ mod tests {
         //   σ = 30 km/s (stellar radial dispersion)
         //   κ = 37 (km/s)/kpc = 0.037 (km/s)/pc  (must use pc, matching G_UNITS)
         //   Σ = 50 Msun/pc²
-        // Q = σ·κ / (π·G·Σ) = 30·0.037 / (π·4.302e-3·50) ≈ 1.64,
-        // the expected marginally-stable regime (Q ≈ 1.5–2).
+        // Q = σ·κ / (π·G·Σ) = 30·0.037 / (π·G_UNITS·50) ≈ 1.64,
+        // the expected marginally-stable regime (Q ≈ 1.5–2). G_UNITS is
+        // derived from constants.rs (POA s220), not a restated literal.
         let q = toomre_q(30.0, 0.037, 50.0).unwrap();
         assert!(q.is_finite() && q > 0.0, "q={q}");
         assert!((q - 1.643).abs() < 0.01, "q={q} expected ≈1.64");

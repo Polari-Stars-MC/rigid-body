@@ -235,7 +235,13 @@ pub extern "C" fn sensor_zone_poll(world: *mut WorldHandle, id: u32) -> Bool {
                 &world.inner.colliders,
                 QueryFilter::default(),
             );
-            let collider = world.inner.colliders.get(handle).unwrap();
+            // Already validated against `colliders` just above; a miss here means
+            // the zone went stale inside this call. Report it as ERR_NOT_FOUND
+            // instead of unwrapping into ffi_guard's "internal panic".
+            let Some(collider) = world.inner.colliders.get(handle) else {
+                set_error(ERR_NOT_FOUND, "sensor_zone_poll: collider missing");
+                return Bool::FALSE;
+            };
             let pose = *collider.position();
             let shape = collider.shape();
             let mut set = std::collections::HashSet::new();
@@ -249,7 +255,12 @@ pub extern "C" fn sensor_zone_poll(world: *mut WorldHandle, id: u32) -> Bool {
             set
         };
         // `query` is dropped above, so we can now mutably borrow the zone map.
-        let zone = world.inner.sensor_zones.get_mut(id).unwrap();
+        // The id was validated at entry; a miss here is a stale zone, not an
+        // internal panic.
+        let Some(zone) = world.inner.sensor_zones.get_mut(id) else {
+            set_error(ERR_NOT_FOUND, "sensor_zone_poll: unknown id");
+            return Bool::FALSE;
+        };
         let was_empty = zone.current.is_empty();
         if !overlaps.is_empty() {
             zone.ever_triggered = true;

@@ -8,7 +8,8 @@ publish = false
 #   cargo run -p xtask -- dump-metrics   →  regenerates crates/mps-web/src/metrics.rs
 #   cargo run -p xtask -- gen-java       →  scans #[java_struct]/#[java_enum] annotations
 #                                            and generates Java value classes under the configured output dir.
-# See OPTIMIZATION.md §N3 for the design rationale.
+# The design rationale lives in each subcommand's module docs (src/main.rs and
+# the modules it dispatches to).
 
 [[bin]]
 name = "xtask"

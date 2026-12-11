@@ -28,7 +28,9 @@ const BODY_REALS: usize = BODY_ROWS * ROW_REALS;
 
 /// The rigid device: two kernels plus the buffers a relaxation needs.
 pub struct RigidDevice {
-    runtime: Runtime,
+    /// The device this stage runs on, shared with the stage built before it:
+    /// the first one to be built opens it and the rest reuse it.
+    runtime: Arc<Runtime>,
     /// Held only to keep the module - and so the kernel functions - alive.
     _module: Module,
     solve_points: Kernel,
@@ -46,9 +48,14 @@ pub struct RigidDevice {
 }
 
 impl RigidDevice {
-    /// Probe the device and build both kernels.
+    /// Build the stage on the device the stages share, and build both kernels.
+    ///
+    /// The runtime is the one [`driver::shared_runtime`] answers: the first
+    /// stage to be built opens the device and the next one reuses it, so a
+    /// handle neither pays for a second driver load nor runs the relaxation on
+    /// a second device.
     pub fn create(policy: &abi::MpsGpuPolicyV1) -> Result<Self, Status> {
-        let runtime = Runtime::probe(policy)?;
+        let runtime = driver::shared_runtime(policy)?;
         let module = runtime.build(&kernels::rigid_source(), kernels::RIGID_NAME)?;
         let solve_points = module.kernel(kernels::RIGID_SOLVE_POINTS)?;
         let scatter_bodies = module.kernel(kernels::RIGID_SCATTER_BODIES)?;

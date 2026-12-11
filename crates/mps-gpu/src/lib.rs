@@ -134,9 +134,13 @@ unsafe fn device<'a>(handle: abi::DeviceHandle) -> Option<&'a Device> {
 const NO_BACKEND: &str = "mps-gpu (no backend loaded)";
 
 /// The library's own version marker.
+///
+/// `guard_len` answers `-1` if the panic barrier ever fires, which as a `u32` is
+/// far past [`abi::ABI_VERSION`]: a version that cannot be computed refuses the
+/// library instead of claiming to be current.
 #[unsafe(no_mangle)]
 pub extern "C" fn mps_gpu_abi_version_v1() -> u32 {
-    abi::ABI_VERSION
+    abi::guard_len(|| i64::from(abi::ABI_VERSION)) as u32
 }
 
 /// Create a device and describe it.
@@ -239,9 +243,14 @@ pub unsafe extern "C" fn mps_gpu_probe_v1(
 /// `handle` must be a live handle this library produced.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mps_gpu_retain_v1(handle: abi::DeviceHandle) -> abi::DeviceHandle {
-    if let Some(device) = unsafe { device(handle) } {
-        device.refs.fetch_add(1, Ordering::AcqRel);
-    }
+    // Guarded like every other export: a panic must not unwind into the host,
+    // and the counter it would have bumped is not worth crashing it for.
+    abi::guard_status(|| {
+        if let Some(device) = unsafe { device(handle) } {
+            device.refs.fetch_add(1, Ordering::AcqRel);
+        }
+        abi::STATUS_OK
+    });
     handle
 }
 
@@ -253,15 +262,20 @@ pub unsafe extern "C" fn mps_gpu_retain_v1(handle: abi::DeviceHandle) -> abi::De
 /// reference to it.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mps_gpu_release_v1(handle: abi::DeviceHandle) {
-    let Some(device) = (unsafe { device(handle) }) else {
-        return;
-    };
-    if device.refs.fetch_sub(1, Ordering::AcqRel) == 1 {
-        let backend = Arc::clone(&device.backend);
-        let inner = device.inner;
-        unsafe { drop(Box::from_raw(handle as *mut Device)) };
-        unsafe { backend.release(inner) };
-    }
+    // Guarded like every other export: `Drop` runs the backend's device teardown
+    // here, and a panic inside it must not cross the C ABI.
+    abi::guard_status(|| {
+        let Some(device) = (unsafe { device(handle) }) else {
+            return abi::STATUS_OK;
+        };
+        if device.refs.fetch_sub(1, Ordering::AcqRel) == 1 {
+            let backend = Arc::clone(&device.backend);
+            let inner = device.inner;
+            unsafe { drop(Box::from_raw(handle as *mut Device)) };
+            unsafe { backend.release(inner) };
+        }
+        abi::STATUS_OK
+    });
 }
 
 /// Describe a live device.
@@ -293,10 +307,10 @@ pub unsafe extern "C" fn mps_gpu_info_v1(
 /// `handle` must be live.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mps_gpu_healthy_v1(handle: *const std::ffi::c_void) -> i32 {
-    match unsafe { device(handle as abi::DeviceHandle) } {
+    abi::guard_status(|| match unsafe { device(handle as abi::DeviceHandle) } {
         Some(device) => unsafe { device.backend.healthy(device.inner) },
         None => 0,
-    }
+    })
 }
 
 /// Copy the last error message (two-call protocol: `cap == 0` reports the size).
@@ -413,9 +427,12 @@ pub unsafe extern "C" fn mps_gpu_backend_name_v1(buf: *mut u8, cap: usize) -> i6
 }
 
 /// How many candidate backends this build can offer.
+///
+/// `guard_len` answers `-1` if the panic barrier ever fires, which as a `u32`
+/// reports no candidate at all rather than a count the host cannot trust.
 #[unsafe(no_mangle)]
 pub extern "C" fn mps_gpu_backend_count_v1() -> u32 {
-    backend::candidate_order().len() as u32
+    abi::guard_len(|| backend::candidate_order().len() as i64) as u32
 }
 
 /// The name of candidate `index`.

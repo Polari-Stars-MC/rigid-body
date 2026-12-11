@@ -19,6 +19,8 @@ const POSITION_STRIDE: usize = 4;
 
 /// The soft device: two pipelines plus the buffers a projection needs.
 pub struct SoftDevice {
+    /// The device this stage runs on: a clone of the one the probe opened, not
+    /// a second device.
     runtime: Runtime,
     measure_edges: wgpu::ComputePipeline,
     project_particles: wgpu::ComputePipeline,
@@ -37,9 +39,12 @@ pub struct SoftDevice {
 }
 
 impl SoftDevice {
-    /// Open the device and build both passes.
+    /// Build the stage on the device the process already runs on.
+    ///
+    /// The device is the one [`device::shared`] answers - the adapter the probe
+    /// described - so the limiter never opens a second one.
     pub fn create(policy: &abi::MpsGpuPolicyV1) -> Result<Self, device::Status> {
-        let runtime = device::probe(policy)?;
+        let runtime = device::shared(policy)?;
         let info = runtime.info;
         // The kernels compute in `f32`; a device that reports anything else
         // cannot run them.

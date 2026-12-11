@@ -1,6 +1,7 @@
 #[cfg(test)]
 mod tests {
     use mps_core::rapier::cross_validate::*;
+    use mps_core::rapier::error::{ERR_INTERNAL, last_error_code};
     use mps_core::rapier::ffi::*;
     use mps_core::rapier::ffi::{BodyStatus, Vec3};
     use mps_core::rapier::world;
@@ -268,5 +269,111 @@ mod tests {
             CrossValidateAggregation::default(),
             CrossValidateAggregation::NewtonAnchored
         );
+    }
+
+    /// Every step locks the per-line sample buffer once per enabled line and
+    /// reads it back once at the end. Two bodies exercise both the lock/commit
+    /// and the aggregation path, and consecutive steps must keep reporting
+    /// success: a lock that panicked into an unrecoverable state would surface
+    /// as `ERR_INTERNAL` (the `ffi_guard` "internal panic" sentinel) on every
+    /// following frame.
+    #[test]
+    fn consecutive_steps_with_law_never_report_internal() {
+        let (world, h) = make_world_with_body(1000.0, [7_000_000.0, 0.0, 0.0]);
+        // A second body so the two-body cross-validation path really runs, at
+        // the same well-separated geometry the divergence test uses.
+        let b = mps_core::rapier::rigid_body::rigid_body_builder_create(BodyStatus::Dynamic as u32);
+        mps_core::rapier::rigid_body::rigid_body_builder_set_additional_mass(b, 1000.0);
+        mps_core::rapier::rigid_body::rigid_body_builder_set_translation(
+            b,
+            Vec3 {
+                x: 7_000_000.0,
+                y: 0.0,
+                z: 100_000.0,
+            },
+        );
+        let body = mps_core::rapier::rigid_body::rigid_body_builder_build(b);
+        mps_core::rapier::rigid_body::world_insert_rigid_body(world, body);
+
+        let cfg = world_cross_validate_default_config();
+        assert_eq!(world_set_cross_validate_gravity(world, cfg).0, 1);
+
+        // The first frames run before the bodies' mass properties are refreshed
+        // (the law skips massless bodies), so the diagnostic reads 0 until the
+        // law actually evaluates a frame; from then on it publishes the
+        // disagreement it found. Either way it must stay readable and must
+        // never turn into the ffi_guard "internal panic" sentinel.
+        let mut saw_a_live_frame = false;
+        for _ in 0..4 {
+            world::world_step(world, 1.0 / 60.0);
+            assert_ne!(
+                last_error_code(),
+                ERR_INTERNAL,
+                "a step must never surface as an internal panic"
+            );
+            if world_get_cross_validate_last_divergence(world) > 0 {
+                saw_a_live_frame = true;
+            }
+        }
+        assert!(
+            saw_a_live_frame,
+            "the law must evaluate a frame and publish its divergence diagnostic"
+        );
+
+        // Physics regression guard: the body is still pulled toward the
+        // attractor (Newton direction is -x from (R, 0, 0)).
+        let v = mps_core::rapier::rigid_body::rigid_body_get_linvel(world, h);
+        assert!(v.x < 0.0, "Newton direction is -x, got {v:?}");
+        world::world_destroy(world);
+    }
+
+    /// The law's sample buffer is guarded by a short `Mutex` that is now
+    /// acquired poison-tolerantly, so one panicking line cannot leave every
+    /// later step failing with `ERR_INTERNAL`. That mutex is function-local to
+    /// the law's `apply`, so the mirror cannot poison the crate's own
+    /// instance; this test pins the recovery contract the law relies on
+    /// instead. A panic while the guard is held — absorbed by the very
+    /// `ffi_guard` the law runs under — drops the guard, and because each line
+    /// commits a disjoint column the collection is never left half-updated, so
+    /// `lock().unwrap_or_else(|p| p.into_inner())` resumes on the intact
+    /// buffer instead of failing the frame.
+    #[test]
+    fn poisoned_lock_recovery_keeps_the_buffer_usable() {
+        use mps_core::rapier::error::ffi_guard;
+        use std::sync::Mutex;
+
+        let samples: Mutex<Vec<i32>> = Mutex::new(vec![1, 2, 3, 4, 5]);
+
+        // Construct the poison: panic while holding the guard, with `ffi_guard`
+        // absorbing the unwind (exactly how a panicking line's commit looks).
+        let code = ffi_guard(ERR_INTERNAL, || -> u32 {
+            let mut guard = samples.lock().unwrap();
+            guard[2] = 99;
+            panic!("line commit panicked while holding the guard");
+        });
+        assert_eq!(code, ERR_INTERNAL);
+        assert_eq!(last_error_code(), ERR_INTERNAL);
+        assert!(
+            samples.lock().is_err(),
+            "the mutex must be poisoned after the panic"
+        );
+
+        // Recovery, exactly as the cross-validation law now does it: the
+        // committed column survives the poison.
+        let recovered = samples
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        assert_eq!(
+            *recovered,
+            vec![1, 2, 99, 4, 5],
+            "the buffer committed before the panic must stay intact"
+        );
+        drop(recovered);
+
+        // And the consumed read-back is equally tolerant.
+        let samples = samples
+            .into_inner()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        assert_eq!(samples.len(), 5);
     }
 }

@@ -51,8 +51,8 @@ jobs:
 
         # Dioxus 0.7's SSR runtime panics when it cannot resolve a static-asset
         # directory, and `cargo build` never stages `public/` next to the
-        # binary. Boot the server and fetch a few pages so a broken export
-        # fails here instead of in the Pages deploy.
+        # binary. Boot the server and assert on the page it renders, so a
+        # broken export fails here instead of in the Pages deploy.
         cargo build --locked --release -p mps-web
         export DIOXUS_PUBLIC_PATH="$PWD/crates/mps-web/public"
         PORT=8123 ./target/release/mps-web &
@@ -71,12 +71,48 @@ jobs:
           echo "::error::SSR server did not answer on http://127.0.0.1:8123/ within 20s"
           exit 1
         fi
-        for page in /quickstart /api /404; do
-          code=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:8123${page}" || echo 000)
-          echo "GET ${page} -> ${code}"
-          if [ "$code" != "200" ]; then
-            echo "::error::GET ${page} returned ${code}, expected 200"
+        # The site is ONE SSR document served for every path (no router since
+        # the 404 page was removed on 2026-12-03), so route status codes are
+        # vacuous: any path renders the same page, and a "GET /404 -> 200"
+        # assertion could never catch a real 404 regression. Assert on content.
+        fetch() {
+          local url="$1" out="$2" header="${3:-}"
+          if [ -n "$header" ]; then
+            curl -sf -H "$header" "$url" -o "$out"
+          else
+            curl -sf "$url" -o "$out"
+          fi || { echo "::error::GET ${url} failed"; exit 1; }
+        }
+        expect() {
+          local file="$1" pattern="$2" desc="$3"
+          if ! grep -q -- "$pattern" "$file"; then
+            echo "::error::rendered page is missing ${desc} (${pattern})"
             exit 1
           fi
-        done
+          echo "OK: ${desc}"
+        }
+
+        ZH=$(mktemp)
+        EN_COOKIE=$(mktemp)
+        EN_QUERY=$(mktemp)
+        fetch "http://127.0.0.1:8123/" "$ZH"
+        # English renders through the lang cookie (the supported path) and
+        # through the legacy ?lang= query that the LangMenu hrefs still use.
+        fetch "http://127.0.0.1:8123/" "$EN_COOKIE" "Cookie: lang=en"
+        fetch "http://127.0.0.1:8123?lang=en" "$EN_QUERY"
+
+        # Section anchors: the whole doc is one document, so the sections that
+        # used to be router paths must be present as elements in it.
+        expect "$ZH" 'id="sec-home"' 'sec-home section anchor'
+        expect "$ZH" 'id="sec-cosmos"' 'sec-cosmos section anchor'
+
+        # Bilingual copy: Simplified Chinese by default, English through both
+        # language-selection paths, with no English leaking into the default.
+        expect "$ZH" '运动物理系统' 'Chinese default copy'
+        expect "$EN_COOKIE" 'RIGID BODY PHYSICS' 'English copy via lang cookie'
+        expect "$EN_QUERY" 'RIGID BODY PHYSICS' 'English copy via ?lang= query'
+        if grep -q -- 'RIGID BODY PHYSICS' "$ZH"; then
+          echo "::error::Chinese render carries the English-only hero tag"
+          exit 1
+        fi
         echo "SSR smoke OK"

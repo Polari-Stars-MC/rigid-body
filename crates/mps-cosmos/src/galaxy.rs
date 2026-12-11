@@ -42,6 +42,27 @@ use mps_formula::galaxy_data::{NEARBY_STARS, StarSystem};
 use rapier3d::prelude::{Rotation, Vector};
 use std::collections::BTreeMap;
 
+/// Default name of the **domain** frame (the supercluster block the galaxy sits in).
+///
+/// English on purpose: a frame name goes into host logs, world archives and recording streams, all of
+/// which must read the same on every host (the same reason [`crate::frames::FrameLevel::name`] is ASCII).
+/// The constants live here so `solar_system` and `galaxy` cannot spell the skeleton differently.
+pub const LOCAL_GROUP_NAME: &str = "Local Group";
+
+/// Default name of the **galaxy** frame.
+pub const MILKY_WAY_NAME: &str = "Milky Way";
+
+/// Default name of the solar system's **sector** frame (the local spiral-arm block).
+pub const ORION_ARM_NAME: &str = "Orion Arm";
+
+/// Format a **sector** frame name from its lattice index: `"Sector (x, y, z)"`.
+///
+/// The index describes "this piece of space", not any star in it (one sector holds several stars), so
+/// the name carries the index and nothing else. Centralised here so every builder spells it the same.
+pub fn sector_name(index: (i128, i128, i128)) -> String {
+    format!("Sector ({}, {}, {})", index.0, index.1, index.2)
+}
+
 /// The frames of the star systems that were built.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StellarFrames {
@@ -65,10 +86,13 @@ impl StellarFrames {
 
 /// Build the **whole catalogue** into `world` (appending).
 ///
-/// `galaxy` is the Milky Way frame: passing `None` makes this module build one (`Universe -> Domain -> Galaxy`);
+/// `galaxy` is the Milky Way frame: passing `None` makes this module build one (`Universe -> Domain -> Galaxy`,
+/// named with the [`LOCAL_GROUP_NAME`] / [`MILKY_WAY_NAME`] constants);
 /// passing `Some` uses it (usually the one `build_solar_system` returned, to avoid two Milky Ways).
 ///
 /// Returns `FrameError` on failure (rejected by level validation, or an index outside the exact radius).
+/// A catalogue entry whose sector index **or** in-sector offset cannot be computed is **skipped**, not
+/// placed at a made-up origin: the same rule on both branches (see the loop body).
 pub fn build_nearby_stars(
     world: &mut CosmosWorld,
     galaxy: Option<FrameId>,
@@ -98,14 +122,20 @@ pub fn build_nearby_stars(
                     SectorIndex::new(index.0, index.1, index.2),
                 )?;
                 // Sector name: the index describes "this piece of space", not the star name (one sector holds several stars).
-                let name = format!("星域 ({}, {}, {})", index.0, index.1, index.2);
+                let name = sector_name(index);
                 world.frames_mut().graph_mut().set_name(f, Some(&name));
                 sectors.insert(index, f);
                 f
             }
         };
 
-        let (ox, oy, oz) = s.offset_within_sector().unwrap_or((0.0, 0.0, 0.0));
+        let Some((ox, oy, oz)) = s.offset_within_sector() else {
+            // Same rule as the index above: a star whose in-frame offset cannot be computed is **skipped**,
+            // never placed on the sector origin. `(0, 0, 0)` would be a *made-up* position (up to one
+            // sector edge, 0.95 ly, away from the truth) with no diagnostic at all - "one star fewer"
+            // beats "one star silently in the wrong place".
+            continue;
+        };
         let star = world.frames_mut().graph_mut().add_child_leveled(
             sector,
             Offset::new(ox, oy, oz),
@@ -139,7 +169,7 @@ fn create_galaxy(world: &mut CosmosWorld) -> Result<FrameId, crate::frames::Fram
     world
         .frames_mut()
         .graph_mut()
-        .set_name(domain, Some("本星系群"));
+        .set_name(domain, Some(LOCAL_GROUP_NAME));
     let galaxy = world.frames_mut().graph_mut().add_child_leveled(
         domain,
         Offset::ZERO,
@@ -150,7 +180,7 @@ fn create_galaxy(world: &mut CosmosWorld) -> Result<FrameId, crate::frames::Fram
     world
         .frames_mut()
         .graph_mut()
-        .set_name(galaxy, Some("银河系"));
+        .set_name(galaxy, Some(MILKY_WAY_NAME));
     Ok(galaxy)
 }
 

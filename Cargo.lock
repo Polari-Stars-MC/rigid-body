@@ -4009,6 +4009,7 @@ dependencies = [
  "mps-arena",
  "mps-core",
  "mps-cosmos",
+ "mps-cuda",
  "mps-ffm",
  "mps-formula",
  "mps-gpu-abi",

@@ -2,6 +2,7 @@
 
 use crate::prelude::*;
 
+pub(crate) use mps_cosmos::bodies::CosmosRigidBodyBuilder;
 pub(crate) use mps_cosmos::gravity::CelestialSource;
 // `StepResult` is deliberately absent: `cosmosWorldStep` delegates to `cosmos_world_step`, which
 // owns the `StepResult` -> `int` mapping (and its panic sentinel), so nothing in this crate inspects
@@ -52,23 +53,26 @@ pub fn index_len_ok(len: usize, expected: usize) -> bool {
 /// Borrow a builder this crate registered. Null, stale and misaligned addresses
 /// return `None` without a dereference (the error slot names which).
 pub(crate) fn builder_mut(builder: jlong) -> Option<&'static mut RigidBodyBuilder> {
-    let raw = builder as isize as *mut mps_cosmos::bodies::CosmosRigidBodyBuilder;
-    // SAFETY: the registry borrows the allocation only while it is still live.
-    let wrapped = unsafe { mps_cosmos::ffi::cosmos_builder_mut_registered(raw) }?;
+    // The prelude guard blanks null / misaligned / unregistered values, so the
+    // registry borrow below only ever sees a live address.
+    let ptr = checked::<CosmosRigidBodyBuilder>(builder)?;
+    // SAFETY: `ptr` passed the guard, so it is an address the live builder set
+    // still holds; the registry borrows the allocation only while it is live.
+    let wrapped = unsafe { mps_cosmos::ffi::cosmos_builder_mut_registered(ptr) }?;
     Some(wrapped.as_inner_mut())
 }
 
 /// Borrow a world this crate registered. Null, stale and misaligned addresses
 /// return `None` without a dereference.
 pub(crate) fn world_mut(world: jlong) -> Option<&'static mut CosmosWorld> {
-    let raw = world as isize as *mut CosmosWorld;
-    // SAFETY: the registry borrows the allocation only while it is still live.
-    unsafe { mps_cosmos::ffi::cosmos_world_mut_registered(raw) }
+    let ptr = checked::<CosmosWorld>(world)?;
+    // SAFETY: see [`builder_mut`].
+    unsafe { mps_cosmos::ffi::cosmos_world_mut_registered(ptr) }
 }
 
 /// Shared borrow of a registered world. Same refusal rules as [`world_mut`].
 pub(crate) fn world_ref(world: jlong) -> Option<&'static CosmosWorld> {
-    let raw = world as isize as *const CosmosWorld;
-    // SAFETY: the registry borrows the allocation only while it is still live.
-    unsafe { mps_cosmos::ffi::cosmos_world_ref_registered(raw) }
+    let ptr = checked::<CosmosWorld>(world)?;
+    // SAFETY: see [`builder_mut`].
+    unsafe { mps_cosmos::ffi::cosmos_world_ref_registered(ptr) }
 }

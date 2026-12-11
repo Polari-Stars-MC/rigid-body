@@ -20,16 +20,28 @@ use rapier3d::prelude::Rotation;
 
 impl FrameGraph {
     /// Rotation of this frame's orientation relative to the root (multiplied level by level).
+    ///
+    /// The path walk is capped at [`MAX_FRAME_DEPTH`](crate::frames::MAX_FRAME_DEPTH) hops (same
+    /// reason as [`FrameGraph::depth`](crate::frames::FrameGraph::depth): a chain longer than the
+    /// constructors allow can only come from a trust boundary that does not share their invariants,
+    /// and an error beats a hang).
     pub fn rotation_in_root(&self, id: FrameId) -> Result<Rotation, FrameError> {
         // Collect the frame-to-root path first, then multiply from root to leaf, keeping the same order as `position_in_root`.
         let mut path = Vec::with_capacity(crate::frames::MAX_FRAME_DEPTH as usize + 1);
         let mut cur = id;
+        let mut hops = 0u32;
         loop {
             let f = self.frame(cur).ok_or(FrameError::UnknownFrame)?;
             path.push(f.rotation());
             match f.parent {
                 None => break,
-                Some(parent) => cur = parent,
+                Some(parent) => {
+                    hops += 1;
+                    if hops > crate::frames::MAX_FRAME_DEPTH {
+                        return Err(FrameError::DepthExceeded);
+                    }
+                    cur = parent;
+                }
             }
         }
         let mut rot = Rotation::IDENTITY;
@@ -44,18 +56,27 @@ impl FrameGraph {
     /// **For display and cache only**: this path accumulates along the chain, so the error grows with depth
     /// (up to `1e11 m` after 6 levels at `1e26`). Force evaluation must use the NCA
     /// measure of [`Self::separation`].
+    ///
+    /// The walk is capped at [`MAX_FRAME_DEPTH`](crate::frames::MAX_FRAME_DEPTH) hops (same reason as
+    /// [`FrameGraph::depth`](crate::frames::FrameGraph::depth): a longer chain can only come from a
+    /// trust boundary that does not share the constructors' invariants, and an error beats a hang).
     pub fn position_in_root(&self, id: FrameId, local: Position) -> Result<Position, FrameError> {
         if !local.is_finite() {
             return Err(FrameError::NonFiniteOrigin);
         }
         let mut pos = local;
         let mut cur = id;
+        let mut hops = 0u32;
         loop {
             let f = self.frame(cur).ok_or(FrameError::UnknownFrame)?;
             let rotated = Position::from_vector(f.rotation() * pos.to_vector());
             match f.parent {
                 None => return Ok(rotated),
                 Some(parent) => {
+                    hops += 1;
+                    if hops > crate::frames::MAX_FRAME_DEPTH {
+                        return Err(FrameError::DepthExceeded);
+                    }
                     pos = rotated + f.origin;
                     cur = parent;
                 }

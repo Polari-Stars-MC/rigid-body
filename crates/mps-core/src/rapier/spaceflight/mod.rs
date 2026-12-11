@@ -1,7 +1,7 @@
 //! Shared-memory physics arena — spaceflight C-ABI submodule split.
 //!
 //! Originally a single 2610-line `spaceflight.rs`.  Split into per-domain
-//! submodules per OPTIMIZATION.md §3; this `mod.rs` concentrates the shared
+//! submodules (one file per domain); this `mod.rs` concentrates the shared
 //! zero-overhead numeric helpers + constants each per-domain file needs.
 //!
 //! All `use` statements below are `pub(crate)` so per-domain submodules can
@@ -71,7 +71,7 @@ pub(crate) fn cross(a: Vector, b: Vector) -> Vector {
     )
 }
 
-// Per-domain submodules — see OPTIMIZATION.md §3 for the layout rationale.
+// Per-domain submodules — one file per domain, so a file stays reviewable.
 pub mod debris;
 pub mod dynamics;
 pub mod gnss;

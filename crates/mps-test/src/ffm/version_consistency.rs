@@ -1,4 +1,4 @@
-//! Cross-crate **version-constant consistency** lock (OPTIMIZATION.md §N6).
+//! Cross-crate **version-constant consistency** lock.
 //!
 //! This is the generalisation of [`error_consistency`] (§1) and
 //! [`arena_compat`] (§10): the project has more than one "abstraction-level
@@ -42,8 +42,8 @@
 //! ⇒ arena-layout contract).
 
 /// `pub` under `cfg(test)` so `version_consistency` can cross-check the same
-/// canonical "current" value (OPTIMIZATION.md §N6). Mirror of the same-named
-/// constant in `arena_compat.rs`; the cross-test below asserts they stay equal.
+/// canonical "current" value. Mirror of the same-named constant in
+/// `arena_compat.rs`; the cross-test below asserts they stay equal.
 #[cfg(test)]
 pub const CURRENT_ARENA_VERSION: u32 = 7;
 #[cfg(test)]

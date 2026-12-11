@@ -1,4 +1,5 @@
-//! Source crates must not inline `#[cfg(test)]` modules (BOUNDARY.md, "test boundary").
+//! Source crates must not inline `#[cfg(test)]` modules — all integration
+//! tests live in `mps-test`, an AGENTS.md hard rule.
 //!
 //! The rule as written: **all integration tests live in `mps-test`**; a source crate
 //! must not keep a second, inline set of tests in place of the mirror.
@@ -17,12 +18,15 @@
 //! slipped an assertion into the source file while passing by": `cross_validate.rs`
 //! (4), `forces.rs` (1), `mps-web/src/lib.rs` (1).
 //!
-//! `mps-web` is the documentation site, not one of the three source crates the rule
-//! names; its i18n guard test needs to read the locale files under
-//! `CARGO_MANIFEST_DIR` from inside its own crate, and `mps-web` does not depend on
-//! `mps-test` (BOUNDARY.md forbids the documentation site from linking the
-//! simulator). So it is in the allow-list below, and it is the only `mps-*` crate
-//! exempted.
+//! The `mps-web` entry is gone from the allow-list. Its i18n guard used to sit
+//! inline in `mps-web/src/lib.rs` on the grounds that the test has to read the
+//! locale files under the crate's own `src/` from inside the crate; in fact
+//! the mirror (`mps-test/src/web/web_i18n_coverage.rs`) resolves that same
+//! tree with the relative path `CARGO_MANIFEST_DIR/../mps-web/src`, so the
+//! exemption's premise no longer holds. The inline copy was also double
+//! maintenance: the web CI job compiles `mps-web` but only ever runs the
+//! assertions through `cargo test -p mps-test --features web`. The inline
+//! module was deleted and the mirror is the single copy.
 //!
 //! The allow-list is **not** a loophole for "leave it for now": adding an entry is a
 //! change to the rule itself and needs a written reason.
@@ -38,14 +42,6 @@ mod tests {
     /// The key is the crate directory name. Anything beyond an empty reason list
     /// counts as a violation.
     const ALLOWED: &[(&str, &str)] = &[
-        (
-            "mps-web",
-            "The documentation site's i18n coverage test has to read src/i18n/locales \
-             from inside its own crate; mps-web does not depend on mps-test \
-             (BOUNDARY.md: the documentation site does not link the simulator), and \
-             the rule names mps-core / mps-formula / mps-cosmos as the three source \
-             crates",
-        ),
         (
             "xtask",
             "Workspace tooling, not a source crate: its tests exercise private \

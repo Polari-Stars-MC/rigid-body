@@ -12,8 +12,12 @@
 //!   `replay-*` keys look unused until they were handled;
 //! - the `const NAV` table, whose entries never appear as a `t!("…")` literal or an
 //!   `href: "#…"` literal, so the two older checks cannot see them at all;
-//! - the metric-card literals, which the site used to publish a hand-written
-//!   "300+" for.
+//! - the variable-key sites (`t!(title_key)` in quickstart, `t!(key)` in the
+//!   sidebar), which no literal scan can see and which the audit now resolves
+//!   against their binding tables;
+//! - the placeholder bindings, where a renamed call-site argument silently
+//!   renders `{$x}` to the reader;
+//! - the narrowed used-set, where any string literal used to mark a key live.
 
 #[cfg(test)]
 mod tests {
@@ -259,6 +263,328 @@ mod tests {
             if name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') {
                 out.insert(name.to_string());
             }
+        }
+        out
+    }
+
+    // -------------------------------------------------------------------------
+    // `t!` call-site parsing, mirroring `xtask`'s `web_audit`.
+    //
+    // The three newest audit checks read `t!(…)` calls: the key argument
+    // (literal or variable), the named arguments after it, and the `$x`
+    // placeholders the catalogs consume. A silent misfire there re-blinds the
+    // audit — `assert!((` is not a `t!((` — so the parser is pinned here too.
+
+    /// One `t!(…)` call site: `(literal key, variable key, named arguments)`.
+    ///
+    /// Exactly one of the key fields is `Some`. A first argument that is
+    /// neither a literal nor a bare identifier yields `(None, None, …)`, which
+    /// the audit reports as an unresolvable shape.
+    fn t_calls(source: &str) -> Vec<(Option<String>, Option<String>, Vec<String>)> {
+        let bytes = source.as_bytes();
+        let mut out = Vec::new();
+        let mut at = 0usize;
+        while at < bytes.len() {
+            // A `//` comment and a string / raw string are skipped as units, so
+            // a `t!` named in prose does not register.
+            if bytes[at] == b'/' && bytes.get(at + 1) == Some(&b'/') {
+                while at < bytes.len() && bytes[at] != b'\n' {
+                    at += 1;
+                }
+                continue;
+            }
+            if bytes[at] == b'r' && !is_ident_byte(at.checked_sub(1).map(|i| bytes[i])) {
+                let mut hashes = 0usize;
+                let mut probe = at + 1;
+                while probe < bytes.len() && bytes[probe] == b'#' {
+                    hashes += 1;
+                    probe += 1;
+                }
+                if probe < bytes.len() && bytes[probe] == b'"' {
+                    let mut terminator = vec![b'"'];
+                    terminator.extend(std::iter::repeat_n(b'#', hashes));
+                    if let Some(rel) = find_subslice(&bytes[probe + 1..], &terminator) {
+                        at = probe + 1 + rel + terminator.len();
+                        continue;
+                    }
+                }
+            }
+            if bytes[at] == b'"' {
+                at += 1;
+                while at < bytes.len() && bytes[at] != b'"' {
+                    if bytes[at] == b'\\' {
+                        at += 1;
+                    }
+                    at += 1;
+                }
+                at += 1;
+                continue;
+            }
+            // `t!` must start a token: the `t!(` tail of `assert!(` / `format!(`
+            // belongs to another macro.
+            if bytes[at] == b't'
+                && bytes.get(at + 1) == Some(&b'!')
+                && bytes.get(at + 2) == Some(&b'(')
+                && !is_ident_byte(at.checked_sub(1).map(|i| bytes[i]))
+            {
+                let body_start = at + 3;
+                let mut depth = 1usize;
+                let mut i = body_start;
+                while i < bytes.len() && depth > 0 {
+                    match bytes[i] {
+                        b'(' | b'[' | b'{' => depth += 1,
+                        b')' | b']' | b'}' => depth -= 1,
+                        b'"' => {
+                            i += 1;
+                            while i < bytes.len() && bytes[i] != b'"' {
+                                if bytes[i] == b'\\' {
+                                    i += 1;
+                                }
+                                i += 1;
+                            }
+                        }
+                        _ => {}
+                    }
+                    i += 1;
+                }
+                if depth == 0 {
+                    let segments = split_arguments(&source[body_start..i - 1]);
+                    let (literal, variable) = match segments.first().and_then(|s| key_argument(s)) {
+                        Some((true, key)) => (Some(key), None),
+                        Some((false, name)) => (None, Some(name)),
+                        None => (None, None),
+                    };
+                    let named = segments
+                        .iter()
+                        .skip(1)
+                        .filter_map(|segment| named_argument(segment))
+                        .collect();
+                    out.push((literal, variable, named));
+                }
+                at = i;
+                continue;
+            }
+            at += 1;
+        }
+        out
+    }
+
+    /// A macro argument list split at its top-level commas.
+    fn split_arguments(body: &str) -> Vec<&str> {
+        let bytes = body.as_bytes();
+        let mut out = Vec::new();
+        let mut depth = 0usize;
+        let mut start = 0usize;
+        let mut at = 0usize;
+        while at < bytes.len() {
+            match bytes[at] {
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+                b'"' => {
+                    at += 1;
+                    while at < bytes.len() && bytes[at] != b'"' {
+                        if bytes[at] == b'\\' {
+                            at += 1;
+                        }
+                        at += 1;
+                    }
+                }
+                b',' if depth == 0 => {
+                    out.push(&body[start..at]);
+                    start = at + 1;
+                }
+                _ => {}
+            }
+            at += 1;
+        }
+        out.push(&body[start..]);
+        out
+    }
+
+    /// The key argument as `(is a string literal, value)`, or `None` for a
+    /// shape that is neither.
+    fn key_argument(segment: &str) -> Option<(bool, String)> {
+        let trimmed = segment.trim();
+        if let Some(rest) = trimmed.strip_prefix('"') {
+            let end = rest.find('"')?;
+            return Some((true, rest[..end].to_string()));
+        }
+        let name: String = trimmed
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect();
+        if name.is_empty() || name.len() != trimmed.len() {
+            return None;
+        }
+        Some((false, name))
+    }
+
+    /// The `name:` separator of a macro argument: the first `:` outside nested
+    /// brackets and string literals, with `::` path separators excluded.
+    fn argument_separator(segment: &str) -> Option<usize> {
+        let bytes = segment.as_bytes();
+        let mut depth = 0usize;
+        let mut at = 0usize;
+        while at < bytes.len() {
+            match bytes[at] {
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+                b'"' => {
+                    at += 1;
+                    while at < bytes.len() && bytes[at] != b'"' {
+                        if bytes[at] == b'\\' {
+                            at += 1;
+                        }
+                        at += 1;
+                    }
+                }
+                b':' if depth == 0 && bytes.get(at + 1) != Some(&b':') => return Some(at),
+                _ => {}
+            }
+            at += 1;
+        }
+        None
+    }
+
+    /// The `name` of a named argument segment, or `None` for a positional one.
+    fn named_argument(segment: &str) -> Option<String> {
+        let colon = argument_separator(segment)?;
+        let name = segment[..colon].trim();
+        if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            return None;
+        }
+        Some(name.to_string())
+    }
+
+    /// The `const NAV:` table text, from its declaration to the first `];`.
+    fn nav_table(text: &str) -> Option<&str> {
+        let start = text.find("const NAV:")?;
+        let end = text[start..].find("];").map(|rel| start + rel)?;
+        Some(&text[start..end])
+    }
+
+    /// The `[ … ]` initializer of a `const`/`let` array named `name`.
+    fn array_slice<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+        let bytes = text.as_bytes();
+        let mut from = 0usize;
+        while let Some(rel) = text[from..].find(name) {
+            let at = from + rel;
+            let after = at + name.len();
+            let starts_token = !is_ident_byte(at.checked_sub(1).map(|i| bytes[i]));
+            let ends_token = !is_ident_byte(bytes.get(after).copied());
+            if starts_token && ends_token {
+                let open = text[at..].find('[')? + at;
+                let close = text[open..].find(']')? + open;
+                return Some(&text[open + 1..close]);
+            }
+            from = after;
+        }
+        None
+    }
+
+    /// The keys each `t!(…)` site requests, with that site's named arguments.
+    ///
+    /// A variable key resolves through the binding table the audit knows: the
+    /// quickstart `steps` array and the shell's `const NAV`. A variable the
+    /// audit does not know resolves to no keys — the real audit reports that
+    /// site as a failure, which `only_registered_variable_keys_resolve` pins.
+    fn per_site_requests(source: &Source) -> Vec<(Vec<String>, Vec<String>)> {
+        let mut out = Vec::new();
+        for (literal, variable, named) in t_calls(&source.text) {
+            let keys = match (literal, variable.as_deref()) {
+                (Some(key), _) => vec![key],
+                (None, Some("title_key")) if source.path.ends_with("pages/quickstart.rs") => {
+                    steps_keys(&source.text, 1).unwrap_or_default()
+                }
+                (None, Some("desc_key")) if source.path.ends_with("pages/quickstart.rs") => {
+                    steps_keys(&source.text, 2).unwrap_or_default()
+                }
+                (None, Some("group_key")) => nav_group_keys(source),
+                (None, Some("key")) => nav_entry_keys(source),
+                _ => Vec::new(),
+            };
+            out.push((keys, named));
+        }
+        out
+    }
+
+    /// The keys of the quickstart `steps` array's `column`-th tuple slot
+    /// (1 = title, 2 = description). `Err` when the array is not a whole
+    /// number of `(number, title, desc)` triples — a shape change must fail
+    /// loudly rather than re-pair keys against the wrong slot.
+    fn steps_keys(text: &str, column: usize) -> Result<Vec<String>, String> {
+        let slice = array_slice(text, "steps").ok_or_else(|| "no `steps` array".to_string())?;
+        let literals: Vec<String> = string_literals(slice).into_iter().collect();
+        if !literals.len().is_multiple_of(3) {
+            return Err(format!(
+                "the `steps` array holds {} literals, not a multiple of 3",
+                literals.len()
+            ));
+        }
+        Ok(literals
+            .into_iter()
+            .skip(column)
+            .step_by(3)
+            .collect::<Vec<_>>())
+    }
+
+    /// The `$name` placeholders a Fluent message value consumes.
+    fn placeholders(value: &str) -> BTreeSet<String> {
+        let bytes = value.as_bytes();
+        let mut out = BTreeSet::new();
+        let mut at = 0usize;
+        while at < bytes.len() {
+            if bytes[at] != b'$' {
+                at += 1;
+                continue;
+            }
+            let mut end = at + 1;
+            while end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_') {
+                end += 1;
+            }
+            if end > at + 1 && (bytes[at + 1].is_ascii_alphabetic() || bytes[at + 1] == b'_') {
+                out.insert(value[at + 1..end].to_string());
+            }
+            at = end;
+        }
+        out
+    }
+
+    /// One message per key from Fluent text: the value of a `key = …` line plus
+    /// its indented continuation lines, reduced to its placeholders.
+    fn fluent_messages(text: &str) -> BTreeMap<String, BTreeSet<String>> {
+        let mut out = BTreeMap::new();
+        let mut current: Option<(String, String)> = None;
+        for raw in text.lines() {
+            let line = raw.strip_suffix('\r').unwrap_or(raw);
+            if line.starts_with(' ') || line.starts_with('\t') {
+                if let Some((_, value)) = current.as_mut() {
+                    value.push(' ');
+                    value.push_str(line.trim());
+                }
+                continue;
+            }
+            if let Some((key, value)) = current.take() {
+                out.insert(key, placeholders(&value));
+            }
+            if line.trim().is_empty() || line.trim_start().starts_with('#') {
+                continue;
+            }
+            let Some(eq) = line.find('=') else {
+                continue;
+            };
+            let key = line[..eq].trim_end().to_string();
+            if key.is_empty()
+                || !key
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+            {
+                continue;
+            }
+            current = Some((key, line[eq + 1..].to_string()));
+        }
+        if let Some((key, value)) = current.take() {
+            out.insert(key, placeholders(&value));
         }
         out
     }
@@ -598,5 +924,354 @@ mod tests {
         let missing_en: Vec<&String> = zh.difference(&en).collect();
         assert!(missing_zh.is_empty(), "zh-CN is missing: {missing_zh:?}");
         assert!(missing_en.is_empty(), "en is missing: {missing_en:?}");
+    }
+
+    /// A `t!` named inside another macro or a comment is not a call site.
+    ///
+    /// `assert!((force.x - 10.0).abs() < 1e-9)` (a page code sample) and
+    /// `format!(…)` both end in `t!(`; reading them as call sites would invent
+    /// keys that no catalog defines and fail the audit for the wrong reason.
+    #[test]
+    fn t_calls_see_only_real_call_sites() {
+        let sample = "\
+            fn demo() {\n\
+             \x20   assert!((force.x - 10.0).abs() < 1e-9);\n\
+             \x20   let px = format!(\"{px:.1},{py:.1}\");\n\
+             \x20   // t!(\"mentioned-in-a-comment\")\n\
+             \x20   let a = t!(\"home-hero-title\");\n\
+             \x20   let b = t!(\"footer-text\", version: VERSION);\n\
+             \x20   let c = t!(desc_key, tests: TEST_COUNT);\n\
+            }\n";
+        let calls = t_calls(sample);
+        assert_eq!(
+            calls.len(),
+            3,
+            "expected exactly the three real call sites: {calls:?}"
+        );
+        assert_eq!(calls[0].0.as_deref(), Some("home-hero-title"));
+        assert!(calls[0].2.is_empty(), "a keyless call passes no arguments");
+        assert_eq!(calls[1].0.as_deref(), Some("footer-text"));
+        assert_eq!(calls[1].2, vec!["version".to_string()]);
+        // A multi-line argument list and a `crate::` path in one argument.
+        let spanning = "{ t!(\"arch-layer-formula-desc\",\n    modules: crate::metrics::COUNT) }";
+        assert_eq!(
+            t_calls(spanning),
+            vec![(
+                Some("arch-layer-formula-desc".to_string()),
+                None,
+                vec!["modules".to_string()]
+            )],
+            "a call split across lines still parses, and `::` is not an argument separator"
+        );
+    }
+
+    /// The quickstart `steps` array binds both variable keys the page passes.
+    ///
+    /// `t!(title_key)` / `t!(desc_key)` never appear as literals, so before the
+    /// resolver landed nothing checked that the ten `quickstart-step*-*` keys
+    /// existed in either catalog. This pins the array against the catalogs the
+    /// same way the audit now does.
+    #[test]
+    fn quickstart_steps_bind_the_step_title_and_desc_keys() {
+        let source = site_sources()
+            .into_iter()
+            .find(|s| s.path == "pages/quickstart.rs")
+            .expect("the quickstart page exists");
+        let titles = steps_keys(&source.text, 1).expect("the steps array parses");
+        let descs = steps_keys(&source.text, 2).expect("the steps array parses");
+        assert_eq!(titles.len(), 5, "five steps, five title keys: {titles:?}");
+        assert_eq!(descs.len(), 5, "five steps, five description keys");
+        assert!(
+            titles
+                .iter()
+                .all(|key| key.starts_with("quickstart-step") && key.ends_with("-title")),
+            "the title slot holds the title keys: {titles:?}"
+        );
+        assert!(
+            descs
+                .iter()
+                .all(|key| key.starts_with("quickstart-step") && key.ends_with("-desc")),
+            "the description slot holds the description keys: {descs:?}"
+        );
+        let requested: BTreeSet<String> = per_site_requests(&source)
+            .into_iter()
+            .flat_map(|(keys, _)| keys)
+            .collect();
+        for key in titles.iter().chain(descs.iter()) {
+            assert!(
+                requested.contains(key),
+                "the page requests its own step key `{key}` through the steps table"
+            );
+        }
+        for (locale, keys) in LOCALES.iter().zip(locale_keys()) {
+            for key in titles.iter().chain(descs.iter()) {
+                assert!(
+                    keys.contains(key),
+                    "{locale} is missing the step key `{key}` the steps array binds"
+                );
+            }
+        }
+    }
+
+    /// A steps array whose shape changed fails instead of re-pairing keys.
+    ///
+    /// Two literals cannot be `(number, title, desc)` triples; resolving anyway
+    /// would report a title key that the page never renders.
+    #[test]
+    fn a_reshaped_steps_table_fails_loudly() {
+        let broken = "let steps = [(\"1\", \"quickstart-step1-title\")];\nlet t = t!(title_key);";
+        assert!(
+            steps_keys(broken, 1).is_err(),
+            "an array of 2 literals is not triples and must not resolve"
+        );
+        let no_table = "let other = [\"a\"];";
+        assert!(
+            steps_keys(no_table, 1).is_err(),
+            "a source without the steps array resolves to nothing"
+        );
+    }
+
+    /// Only the registered (file, variable) pairs resolve; anything else must
+    /// use a literal key.
+    ///
+    /// The audit reports an unregistered variable site as a failure. This pins
+    /// which pairs are registered: the quickstart steps and the NAV table, and
+    /// nothing else.
+    #[test]
+    fn only_registered_variable_keys_resolve() {
+        let sample =
+            "fn page() { let a = t!(title_key); let b = t!(desc_key); let c = t!(whatever_key); }";
+        let variables: Vec<String> = t_calls(sample)
+            .into_iter()
+            .filter_map(|(_, variable, _)| variable)
+            .collect();
+        assert_eq!(
+            variables,
+            vec![
+                "title_key".to_string(),
+                "desc_key".to_string(),
+                "whatever_key".to_string()
+            ],
+            "every non-literal key argument is a variable the audit must classify"
+        );
+        let registered = ["title_key", "desc_key", "group_key", "key"];
+        assert!(
+            !registered.contains(&"whatever_key"),
+            "`whatever_key` is not one of the registered pairs, so the audit rejects the site"
+        );
+    }
+
+    /// Call-site arguments and message placeholders must match, both ways.
+    ///
+    /// A missing argument renders `{{ $x }}` to the reader; an extra one is a
+    /// variable the page stopped using after a translation edit. Both are silent
+    /// at compile time because the pages are only ever rendered.
+    #[test]
+    fn named_arguments_must_match_the_message_placeholders() {
+        // The leading space of a continuation line is written `\x20` on purpose: a
+        // `\`-continuation in the Rust source would strip it and the fixture
+        // would no longer be a multi-line Fluent message.
+        let en = "page-lead = Ships { $modules } modules and { $tests } tests.\n\
+            page-diagram = Java\n\
+            \x20 └─ C ABI ({ $ffi } functions)\n\
+            \x20       └─ mps-formula ({ $modules })\n\
+            \n\
+            plain = No placeholders here.\n";
+        let messages = fluent_messages(en);
+        assert_eq!(
+            messages.get("page-lead").cloned().unwrap_or_default(),
+            BTreeSet::from(["modules".to_string(), "tests".to_string()]),
+            "a one-line message collects its placeables"
+        );
+        assert_eq!(
+            messages.get("page-diagram").cloned().unwrap_or_default(),
+            BTreeSet::from(["ffi".to_string(), "modules".to_string()]),
+            "indented continuation lines belong to the message above them"
+        );
+        assert!(
+            messages
+                .get("plain")
+                .cloned()
+                .unwrap_or_default()
+                .is_empty(),
+            "a message without placeables has none"
+        );
+
+        // A missing argument, an extra one, and a rename are three failures.
+        let missing = t_calls("let a = t!(\"page-lead\", modules: M);").remove(0);
+        let supplied = &missing.2;
+        for want in messages.get("page-lead").into_iter().flatten() {
+            assert!(
+                supplied.iter().any(|given| given == want) || want == "tests",
+                "`tests` is the unpassed placeholder this sample is missing"
+            );
+        }
+        assert!(
+            !supplied.iter().any(|given| given == "tests"),
+            "the sample omits `tests` while the message consumes it — the audit's missing case"
+        );
+        let extra = t_calls("let a = t!(\"plain\", modules: M);").remove(0);
+        assert_eq!(extra.2, vec!["modules".to_string()]);
+        assert!(
+            messages
+                .get("plain")
+                .into_iter()
+                .flatten()
+                .all(|want| *want != "modules"),
+            "the sample passes `modules` while the message consumes nothing — the audit's extra case"
+        );
+        let renamed = t_calls("let a = t!(\"page-lead\", count: M);").remove(0);
+        assert_eq!(renamed.2, vec!["count".to_string()]);
+        assert!(
+            !messages
+                .get("page-lead")
+                .into_iter()
+                .flatten()
+                .any(|want| want == "count"),
+            "a renamed argument is the missing case on one side and the extra case on the other"
+        );
+    }
+
+    /// Every call site in the real site supplies what its messages consume.
+    ///
+    /// This is the audit's placeholder check, mirrored: it walks the same files
+    /// the audit reads and fails on any key whose placeables a call site does
+    /// not pass, in either locale. The quickstart step descriptions are one
+    /// call over five messages, where only the fourth consumes `$tests` — a
+    /// family, not an exact match.
+    #[test]
+    fn every_call_site_binds_the_placeholders_its_messages_consume() {
+        let [en, zh] = locale_keys();
+        let catalogs = [
+            ("en.ftl", &en, fluent_messages(&read_locale("en.ftl"))),
+            ("zh-CN.ftl", &zh, fluent_messages(&read_locale("zh-CN.ftl"))),
+        ];
+        let mut checked = 0usize;
+        let mut offenders: Vec<String> = Vec::new();
+        for source in site_sources() {
+            for (keys, named) in per_site_requests(&source) {
+                assert!(
+                    !keys.is_empty(),
+                    "{} has a call site the audit cannot resolve to any key",
+                    source.path
+                );
+                checked += 1;
+                for (locale, defined, messages) in &catalogs {
+                    for key in &keys {
+                        assert!(
+                            defined.contains(key),
+                            "{locale} is missing `{key}` requested from {}",
+                            source.path
+                        );
+                        for want in messages.get(key).into_iter().flatten() {
+                            if !named.iter().any(|given| given == want) {
+                                offenders.push(format!(
+                                    "{locale}: `{key}` consumes `${want}`, {} passes {}",
+                                    source.path,
+                                    named.join(", ")
+                                ));
+                            }
+                        }
+                    }
+                    for given in &named {
+                        let consumed = keys
+                            .iter()
+                            .any(|key| messages.get(key).is_some_and(|set| set.contains(given)));
+                        if !consumed {
+                            offenders.push(format!(
+                                "{locale}: {} passes `{given}`, no message of `{}` consumes it",
+                                source.path,
+                                keys.join("` / `")
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            checked >= 20,
+            "expected the site to bind its placeholders, checked only {checked}"
+        );
+        assert!(
+            offenders.is_empty(),
+            "call sites whose arguments do not match the catalogs: {offenders:?}"
+        );
+    }
+
+    /// Only real requests mark a key used.
+    ///
+    /// The first version of the unused-keys check counted every string literal
+    /// as a use, so a class name, an `id` or an `href` that happened to spell a
+    /// key kept it alive. The narrowed set is the `t!` / NAV / resolved-variable
+    /// references, and nothing else.
+    #[test]
+    fn only_real_requests_mark_a_key_used() {
+        let sample = "\
+            fn page() {\n\
+             \x20   let a = t!(\"home-hero-title\");\n\
+             \x20   rsx! { div { class: \"home-hero-title\", id: \"home-hero-title\" } }\n\
+            }\n";
+        let literals = string_literals(sample);
+        assert!(
+            literals.contains(&"home-hero-title".to_string()),
+            "the literal exists in the source"
+        );
+        let requested: BTreeSet<String> = t_calls(sample)
+            .into_iter()
+            .filter_map(|(literal, _, _)| literal)
+            .collect();
+        assert!(
+            requested.contains("home-hero-title"),
+            "the `t!` argument is a request: {requested:?}"
+        );
+        // The NAV table's tuples are requests; the anchors beside them are not.
+        let shell = site_sources()
+            .into_iter()
+            .find(|s| s.text.contains("const NAV:"))
+            .expect("the shell declares the NAV table");
+        let (groups, entries) = source_nav_keys(&shell);
+        let from_nav: BTreeSet<String> = groups.into_iter().chain(entries).collect();
+        assert!(
+            from_nav.contains("nav-home"),
+            "the NAV label key is a request: {from_nav:?}"
+        );
+        assert!(
+            !from_nav.contains("sec-home"),
+            "the NAV anchor is a target, not a key request"
+        );
+    }
+
+    /// Read one catalog file from the locales directory.
+    fn read_locale(locale: &str) -> String {
+        fs::read_to_string(web_src().join("i18n/locales").join(locale))
+            .unwrap_or_else(|e| panic!("read {locale}: {e}"))
+    }
+
+    /// The NAV table's `(group keys, section label keys)`.
+    fn source_nav_keys(shell: &Source) -> (Vec<String>, Vec<String>) {
+        let table = nav_table(&shell.text).expect("the NAV table terminates");
+        let literals = string_literals(table);
+        let groups = literals
+            .iter()
+            .filter(|literal| literal.starts_with("nav-group-"))
+            .cloned()
+            .collect();
+        let entries = literals
+            .iter()
+            .enumerate()
+            .filter(|(_, literal)| literal.starts_with("sec-"))
+            .filter_map(|(index, _)| literals.get(index + 1).cloned())
+            .collect();
+        (groups, entries)
+    }
+
+    /// The NAV group keys of a source (the shell).
+    fn nav_group_keys(shell: &Source) -> Vec<String> {
+        source_nav_keys(shell).0
+    }
+
+    /// The NAV per-section label keys of a source (the shell).
+    fn nav_entry_keys(shell: &Source) -> Vec<String> {
+        source_nav_keys(shell).1
     }
 }

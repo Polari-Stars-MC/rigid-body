@@ -871,4 +871,459 @@ mod tests {
             mps_core::rapier::error::ERR_NULL_POINTER
         );
     }
+
+    /// A falling dynamic box (the s217 fixed-step reference scene): one cuboid
+    /// body, so every frame is a reproducible integration.
+    fn falling_world() -> (*mut mps_core::rapier::ffi::WorldHandle, u64) {
+        let world = world_create(Vec3 {
+            x: 0.0,
+            y: -9.81,
+            z: 0.0,
+        });
+        assert!(!world.is_null());
+        let builder =
+            mps_core::rapier::rigid_body::rigid_body_builder_create(BodyStatus::Dynamic as u32);
+        let body = mps_core::rapier::rigid_body::rigid_body_builder_build(builder);
+        let handle = mps_core::rapier::rigid_body::world_insert_rigid_body(world, body);
+        assert_ne!(handle, 0);
+        let collider_builder = mps_core::rapier::collider::collider_builder_create_ex(ShapeDesc {
+            shape_type: 1, // Cuboid
+            a: 0.5,
+            b: 0.5,
+            c: 0.5,
+            d: 0.0,
+        });
+        let collider = mps_core::rapier::collider::collider_builder_build(collider_builder);
+        mps_core::rapier::collider::world_insert_collider_with_parent(world, collider, handle);
+        (world, handle)
+    }
+
+    /// Translation and linear velocity of one body, for comparison.
+    fn pose(world: *mut mps_core::rapier::ffi::WorldHandle, handle: u64) -> (Vec3, Vec3) {
+        (
+            mps_core::rapier::rigid_body::rigid_body_get_translation(world, handle),
+            mps_core::rapier::rigid_body::rigid_body_get_linvel(world, handle),
+        )
+    }
+
+    /// The pose fields of one body as raw bits, so "identical" means
+    /// bit-identical and not merely close.
+    fn pose_bits(world: *mut mps_core::rapier::ffi::WorldHandle, handle: u64) -> [u64; 6] {
+        let (t, v) = pose(world, handle);
+        [
+            t.x.to_bits(),
+            t.y.to_bits(),
+            t.z.to_bits(),
+            v.x.to_bits(),
+            v.y.to_bits(),
+            v.z.to_bits(),
+        ]
+    }
+
+    /// s217: with `fixed_dt = 0.016`, two `world_step(0.016)` calls and one
+    /// `world_step(0.032)` call run the very same sequence of frames, so the
+    /// final poses agree bit for bit — and the single double frame is not the
+    /// intermediate pose of the two-call run (it really ran two frames).
+    #[test]
+    fn fixed_step_two_half_frames_match_one_double_frame() {
+        let fixed = 0.016f64;
+
+        let (world_halves, handle_halves) = falling_world();
+        assert_eq!(world_set_fixed_step(world_halves, fixed), Bool::TRUE);
+        world_step(world_halves, fixed);
+        let after_first = pose_bits(world_halves, handle_halves);
+        world_step(world_halves, fixed);
+        let after_second = pose_bits(world_halves, handle_halves);
+        assert_eq!(
+            world_get_dropped_fixed_steps(world_halves),
+            0,
+            "an exact multiple of the fixed dt must not drop anything"
+        );
+
+        let (world_double, handle_double) = falling_world();
+        assert_eq!(world_set_fixed_step(world_double, fixed), Bool::TRUE);
+        world_step(world_double, 2.0 * fixed);
+        assert_eq!(world_get_dropped_fixed_steps(world_double), 0);
+
+        assert_eq!(
+            after_second,
+            pose_bits(world_double, handle_double),
+            "two half frames and one double frame must land on the same pose"
+        );
+        assert_ne!(
+            after_first, after_second,
+            "the intermediate pose must differ from the final one, or the test proves nothing"
+        );
+
+        world_destroy(world_halves);
+        world_destroy(world_double);
+    }
+
+    /// s217: time beyond the `max_substeps` clamp is dropped and counted, the
+    /// sub-substep remainder stays banked, and a drop is not an error (the
+    /// error slot stays clear, because `world_step` returns `()`).
+    #[test]
+    fn fixed_step_overflow_is_dropped_and_counted() {
+        let fixed = 0.016f64;
+        let (world, _handle) = falling_world();
+        assert_eq!(world_set_fixed_step(world, fixed), Bool::TRUE);
+        assert_eq!(world_set_max_substeps(world, 1), Bool::TRUE);
+        assert_eq!(world_get_dropped_fixed_steps(world), 0);
+
+        // 0.1 s of host time covers 6 whole substeps; the clamp keeps one and
+        // drops the other five.
+        world_step(world, 0.1);
+        assert_eq!(world_get_dropped_fixed_steps(world), 5);
+
+        // The 0.084 s that filled no whole substep stayed banked, so the next
+        // frame again delivers 6 substeps' worth and drops five more.
+        world_step(world, fixed);
+        assert_eq!(world_get_dropped_fixed_steps(world), 10);
+
+        assert_eq!(
+            mps_core::rapier::error::last_error_code(),
+            0,
+            "a dropped frame is not an error: world_step must not set the error slot"
+        );
+
+        world_destroy(world);
+    }
+
+    /// s217: with fixed stepping off (the default) `world_step` keeps the
+    /// published variable-step behaviour bit for bit — including that asking
+    /// for the same rate through the fixed entry runs the same frames, and
+    /// that switching back off restores the variable path exactly.
+    #[test]
+    fn fixed_step_disabled_reproduces_variable_stepping() {
+        let fixed = 1.0 / 60.0;
+
+        let (world_default, handle_default) = falling_world();
+        assert_eq!(
+            world_get_fixed_step(world_default),
+            0.0,
+            "fixed stepping must be off by default"
+        );
+        assert_eq!(world_get_max_substeps(world_default), 8);
+
+        let (world_fixed, handle_fixed) = falling_world();
+        assert_eq!(world_set_fixed_step(world_fixed, fixed), Bool::TRUE);
+        for _ in 0..3 {
+            world_step(world_default, fixed);
+            world_step(world_fixed, fixed);
+        }
+        assert_eq!(
+            pose_bits(world_default, handle_default),
+            pose_bits(world_fixed, handle_fixed),
+            "an exact-multiple fixed frame must equal the variable frame"
+        );
+
+        // The variable path still treats one call as one frame of the host dt:
+        // a double-length frame is not two calls of half the dt.
+        let (world_double, handle_double) = falling_world();
+        world_step(world_double, 2.0 * fixed);
+        assert_ne!(
+            pose_bits(world_double, handle_double),
+            pose_bits(world_default, handle_default)
+        );
+
+        // Switching fixed stepping off restores that same variable path.
+        let (world_off, handle_off) = falling_world();
+        assert_eq!(world_set_fixed_step(world_off, 0.0), Bool::TRUE);
+        assert_eq!(world_get_fixed_step(world_off), 0.0);
+        world_step(world_off, 2.0 * fixed);
+        assert_eq!(
+            pose_bits(world_off, handle_off),
+            pose_bits(world_double, handle_double)
+        );
+
+        world_destroy(world_default);
+        world_destroy(world_fixed);
+        world_destroy(world_double);
+        world_destroy(world_off);
+    }
+
+    /// The additive `world_set_fixed_step` / `world_set_max_substeps` family:
+    /// valid requests round-trip, out-of-range ones are refused with
+    /// `ERR_INVALID_ARGUMENT` without changing the stored value, and a null
+    /// world reports `ERR_NULL_POINTER`.
+    #[test]
+    fn fixed_step_settings_validate_and_round_trip() {
+        let world = world_create(Vec3::default());
+        assert!(!world.is_null());
+        assert_eq!(world_get_fixed_step(world), 0.0);
+        assert_eq!(world_get_max_substeps(world), 8);
+        assert_eq!(world_get_dropped_fixed_steps(world), 0);
+
+        assert_eq!(world_set_fixed_step(world, 1.0 / 120.0), Bool::TRUE);
+        assert_eq!(world_get_fixed_step(world), 1.0 / 120.0);
+        assert_eq!(world_set_max_substeps(world, 1), Bool::TRUE);
+        assert_eq!(world_get_max_substeps(world), 1);
+        assert_eq!(world_set_max_substeps(world, 1024), Bool::TRUE);
+        assert_eq!(world_get_max_substeps(world), 1024);
+        assert_eq!(
+            world_set_fixed_step(world, 0.0),
+            Bool::TRUE,
+            "0.0 is the documented off switch, not an error"
+        );
+        assert_eq!(world_get_fixed_step(world), 0.0);
+
+        for bad_dt in [f64::NAN, f64::INFINITY, -1.0 / 60.0, 2.0] {
+            assert_eq!(world_set_fixed_step(world, bad_dt), Bool::FALSE);
+            assert_eq!(
+                mps_core::rapier::error::last_error_code(),
+                mps_core::rapier::error::ERR_INVALID_ARGUMENT
+            );
+            assert_eq!(world_get_fixed_step(world), 0.0);
+        }
+        for bad_steps in [0u32, 1025] {
+            assert_eq!(world_set_max_substeps(world, bad_steps), Bool::FALSE);
+            assert_eq!(
+                mps_core::rapier::error::last_error_code(),
+                mps_core::rapier::error::ERR_INVALID_ARGUMENT
+            );
+            assert_eq!(world_get_max_substeps(world), 1024);
+        }
+
+        assert_eq!(
+            world_set_fixed_step(std::ptr::null_mut(), 1.0 / 60.0),
+            Bool::FALSE
+        );
+        assert_eq!(
+            mps_core::rapier::error::last_error_code(),
+            mps_core::rapier::error::ERR_NULL_POINTER
+        );
+        assert_eq!(world_get_fixed_step(std::ptr::null()), 0.0);
+        assert_eq!(world_set_max_substeps(std::ptr::null_mut(), 4), Bool::FALSE);
+        assert_eq!(world_get_max_substeps(std::ptr::null()), 0);
+        assert_eq!(world_get_dropped_fixed_steps(std::ptr::null()), 0);
+
+        world_destroy(world);
+    }
+
+    /// s218: a large world stepped with regions configured and the clear-user
+    /// switches flipped must produce bit-identical trajectories to a plain
+    /// world, and both must match the closed-form semi-implicit free fall with
+    /// a per-frame one-shot force. The per-step scratch reuse (region
+    /// membership table, due list, journal-gated force clearing, index sweep
+    /// that skips the increment the sync consumed) changes no result.
+    #[test]
+    fn per_step_scratch_reuse_keeps_large_world_results_identical() {
+        const N: usize = 256;
+        const STEPS: usize = 30;
+        let dt = 1.0 / 60.0;
+        let g = -9.81f64;
+        let force = Vec3 {
+            x: 2.0,
+            y: 0.0,
+            z: 0.0,
+        };
+
+        /// A 16x16 grid of falling cuboids, 4 m apart (never touching) and at
+        /// three heights, plus the handles in insertion order.
+        fn grid_world(with_region: bool) -> (*mut mps_core::rapier::ffi::WorldHandle, Vec<u64>) {
+            let world = world_create(Vec3 {
+                x: 0.0,
+                y: -9.81,
+                z: 0.0,
+            });
+            assert!(!world.is_null());
+            let mut handles = Vec::with_capacity(N);
+            for _ in 0..N {
+                let builder = mps_core::rapier::rigid_body::rigid_body_builder_create(
+                    BodyStatus::Dynamic as u32,
+                );
+                let body = mps_core::rapier::rigid_body::rigid_body_builder_build(builder);
+                let handle = mps_core::rapier::rigid_body::world_insert_rigid_body(world, body);
+                assert_ne!(handle, 0);
+                let collider_builder =
+                    mps_core::rapier::collider::collider_builder_create_ex(ShapeDesc {
+                        shape_type: 1, // Cuboid
+                        a: 0.5,
+                        b: 0.5,
+                        c: 0.5,
+                        d: 0.0,
+                    });
+                let collider = mps_core::rapier::collider::collider_builder_build(collider_builder);
+                mps_core::rapier::collider::world_insert_collider_with_parent(
+                    world, collider, handle,
+                );
+                handles.push(handle);
+            }
+            // One batch pose write spreads the grid.
+            let mut poses = Vec::with_capacity(N * 7);
+            for i in 0..N {
+                let x = (i % 16) as f64 * 4.0;
+                let z = (i / 16) as f64 * 4.0;
+                let y = 100.0 + (i % 3) as f64;
+                poses.extend_from_slice(&[x, y, z, 0.0, 0.0, 0.0, 1.0]);
+            }
+            assert_eq!(
+                world_update_body_poses(
+                    world,
+                    handles.as_ptr(),
+                    poses.as_ptr(),
+                    N as u32,
+                    Bool::TRUE
+                ),
+                N as u32
+            );
+            if with_region {
+                // A wide awake region around the whole grid: the region query
+                // runs every step (building and maintaining the body spatial
+                // index), and every member is journaled by the wake/sleep pass.
+                let changed = world_set_region_active(
+                    world,
+                    Vec3 {
+                        x: 30.0,
+                        y: 100.0,
+                        z: 30.0,
+                    },
+                    60.0,
+                    Bool::TRUE,
+                );
+                assert_eq!(changed, 0, "awake bodies are not re-woken");
+                // Flip both clear switches: the journal-gated clearing then
+                // runs with a non-empty journal, and the force path is live.
+                assert_eq!(
+                    world_set_clear_user_force_after_step(world, Bool::FALSE),
+                    Bool::TRUE
+                );
+                assert_eq!(
+                    world_set_clear_user_torque_after_step(world, Bool::TRUE),
+                    Bool::TRUE
+                );
+            }
+            (world, handles)
+        }
+
+        let (world_plain, handles_plain) = grid_world(false);
+        let (world_region, handles_region) = grid_world(true);
+        assert_eq!(
+            world_get_region_body_count(
+                world_region,
+                Vec3 {
+                    x: 30.0,
+                    y: 100.0,
+                    z: 30.0
+                },
+                60.0
+            ),
+            N as u32,
+            "the region index must cover the whole grid, or the test proves nothing"
+        );
+
+        // Only the first frame is compared bit for bit: the region world has
+        // force clearing off, so from the second frame on its one-shot force
+        // accumulates (a persistent force) while the plain world's is spent.
+        // The first frame is the one where both regimes are still identical,
+        // and it is enough to prove the region path (spatial index, membership
+        // scratch, journal-gated clearing) moves no body.
+        for handle in &handles_plain {
+            assert_eq!(
+                mps_core::rapier::rigid_body::rigid_body_add_force(
+                    world_plain,
+                    *handle,
+                    force,
+                    Bool::TRUE
+                ),
+                Bool::TRUE
+            );
+        }
+        for handle in &handles_region {
+            assert_eq!(
+                mps_core::rapier::rigid_body::rigid_body_add_force(
+                    world_region,
+                    *handle,
+                    force,
+                    Bool::TRUE
+                ),
+                Bool::TRUE
+            );
+        }
+        world_step(world_plain, dt);
+        world_step(world_region, dt);
+        for i in 0..N {
+            assert_eq!(
+                pose_bits(world_plain, handles_plain[i]),
+                pose_bits(world_region, handles_region[i]),
+                "body {i}: the region world must match the plain world bit for bit"
+            );
+        }
+
+        // Then both worlds step on, so the per-step scratch reuse and the
+        // journal-gated clearing run over many frames with a live region and
+        // a full body set (the plain world keeps clearing its one-shot forces
+        // through the journal; the region world keeps its spatial index warm).
+        for _ in 1..STEPS {
+            for handle in &handles_plain {
+                mps_core::rapier::rigid_body::rigid_body_add_force(
+                    world_plain,
+                    *handle,
+                    force,
+                    Bool::TRUE,
+                );
+            }
+            for handle in &handles_region {
+                mps_core::rapier::rigid_body::rigid_body_add_force(
+                    world_region,
+                    *handle,
+                    force,
+                    Bool::TRUE,
+                );
+            }
+            world_step(world_plain, dt);
+            world_step(world_region, dt);
+        }
+
+        // Closed form on the plain world (force cleared every step). The fork's
+        // staged solver integrates the external forces in real substeps of
+        // `dt / num_solver_iterations`, so the velocity after step k is exactly
+        // k * a * dt while the position carries the substep correction
+        // (iters + 1) / (2 * iters) on top of the classic semi-implicit sum.
+        // Both constants come from the world's own integration parameters.
+        let mut params = [0.0f64; 3];
+        assert_eq!(
+            world_get_integration_parameters(world_plain, params.as_mut_ptr(), 3),
+            3
+        );
+        let iters = params[1];
+        assert!(iters >= 1.0);
+        let substep_correction = (iters + 1.0) / (2.0 * iters);
+        let mass = mps_core::rapier::rigid_body::rigid_body_get_mass(world_plain, handles_plain[0]);
+        assert!(mass > 0.0);
+        let n = STEPS as f64;
+        let expected_vx = n * force.x * dt / mass;
+        let expected_vy = g * dt * n;
+        let carried = n * (n - 1.0) / 2.0 + substep_correction * n;
+        for (i, handle) in handles_plain.iter().enumerate() {
+            let (t, v) = pose(world_plain, *handle);
+            let x0 = (i % 16) as f64 * 4.0;
+            let y0 = 100.0 + (i % 3) as f64;
+            let expected_x = x0 + force.x * dt * dt / mass * carried;
+            let expected_y = y0 + g * dt * dt * carried;
+            assert!(
+                (v.x - expected_vx).abs() < 1e-9,
+                "body {i}: vx {} != {expected_vx}",
+                v.x
+            );
+            assert!(
+                (v.y - expected_vy).abs() < 1e-9,
+                "body {i}: vy {} != {expected_vy}",
+                v.y
+            );
+            assert!(
+                (t.x - expected_x).abs() < 1e-9,
+                "body {i}: x {} != {expected_x}",
+                t.x
+            );
+            assert!(
+                (t.y - expected_y).abs() < 1e-9,
+                "body {i}: y {} != {expected_y}",
+                t.y
+            );
+        }
+
+        world_destroy(world_plain);
+        world_destroy(world_region);
+    }
 }

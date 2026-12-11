@@ -1,14 +1,14 @@
 //! Module-mirror CI guard for mps-test against mps-formula, mps-arena,
 //! mps-unsafe, mps-core and mps-cosmos.
 //!
-//! DESIGN.md mandates that whenever a `mpd-core::rapier::*` submodule is added
-//! or renamed, the corresponding `mpd-test/src/rapier/<name>.rs` file must
-//! be kept in lockstep; likewise for cosmos. Until now this rule has been a
-//! manual convention only — a developer who deleted `core/rapier/foo.rs` but
-//! left `mod foo;` dangling got an inscrutable *compile* failure, and a
-//! developer who added a new core submodule without a test file got *silent
-//! missed coverage*. This module turns that DSL convention into a CI-visible
-//! assertion, per OPTIMIZATION.md §8.
+//! **The rule this guard pins**: whenever a `mpd-core::rapier::*` submodule is
+//! added or renamed, the corresponding `mpd-test/src/rapier/<name>.rs` file
+//! must be kept in lockstep (with its `pub mod` line in `src/lib.rs`); likewise
+//! for cosmos. Until this module existed the rule was a manual convention
+//! only — a developer who deleted `core/rapier/foo.rs` but left `mod foo;`
+//! dangling got an inscrutable *compile* failure, and a developer who added a
+//! new core submodule without a test file got *silent missed coverage*. This
+//! module turns that convention into a CI-visible assertion.
 //!
 //! The rule it enforces, computed by directory listing only (no parsing),
 //! is one comparison per test folder:
@@ -152,7 +152,8 @@ mod tests {
         if !shape_soft.is_empty() {
             eprintln!(
                 "{test_dir}: single-file mirrors for production directories {shape_soft:?}; \
-                 consider splitting them to match (OPTIMIZATION.md §N1 option A)."
+                 consider splitting them to match (option A of the shape rule documented in \
+                 this module's header)."
             );
         }
     }

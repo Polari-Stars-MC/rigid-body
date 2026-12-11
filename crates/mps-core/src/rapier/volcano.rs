@@ -628,11 +628,13 @@ pub extern "C" fn volcano_apply(
             }
 
             // Heating towards the exposure temperature, then melting.
-            let state = world
-                .inner
-                .volcano_bodies
-                .get_mut(&raw)
-                .expect("just inserted");
+            // The state was created lazily a few lines above; a miss here means
+            // the entry was dropped inside this call, reported as ERR_NOT_FOUND
+            // rather than unwrapped into ffi_guard's "internal panic".
+            let Some(state) = world.inner.volcano_bodies.get_mut(&raw) else {
+                set_error(ERR_NOT_FOUND, "volcano_apply: body thermal state missing");
+                return ERR_NOT_FOUND as u8;
+            };
             state.temperature +=
                 body_heating_rate(exposure, state.temperature, heat_exchange_rate) * dt;
             let loss = melt_mass_loss_rate(state.temperature, melt_point, melt_rate);

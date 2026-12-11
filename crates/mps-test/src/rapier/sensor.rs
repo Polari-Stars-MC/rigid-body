@@ -2,8 +2,14 @@
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::CStr;
+
     use mps_core::rapier::collider::{
         collider_builder_build, collider_builder_create_ex, world_insert_collider_with_parent,
+        world_remove_collider,
+    };
+    use mps_core::rapier::error::{
+        ERR_INTERNAL, ERR_NOT_FOUND, last_error_code, last_error_message,
     };
     use mps_core::rapier::ffi::{
         BodyStatus, Bool, ColliderHandleRaw, RigidBodyHandleRaw, ShapeDesc, ShapeType, Vec3,
@@ -14,8 +20,9 @@ mod tests {
     };
     use mps_core::rapier::sensor::{
         sensor_zone_clear, sensor_zone_consume, sensor_zone_contact_count, sensor_zone_create,
-        sensor_zone_destroy, sensor_zone_get_contacts, sensor_zone_is_triggered, sensor_zone_poll,
-        sensor_zone_set_edge, sensor_zone_set_enabled, sensor_zone_set_shape,
+        sensor_zone_destroy, sensor_zone_get_contacts, sensor_zone_get_translation,
+        sensor_zone_is_triggered, sensor_zone_poll, sensor_zone_set_edge, sensor_zone_set_enabled,
+        sensor_zone_set_shape,
     };
     use mps_core::rapier::world::{world_create, world_destroy, world_step};
 
@@ -45,6 +52,15 @@ mod tests {
         let collider = collider_builder_build(collider_builder_create_ex(shape));
         world_insert_collider_with_parent(world, collider, body);
         body
+    }
+
+    /// Current thread's last-error message as an owned string.
+    fn last_message() -> String {
+        let ptr = last_error_message();
+        assert!(!ptr.is_null());
+        unsafe { CStr::from_ptr(ptr) }
+            .to_string_lossy()
+            .into_owned()
     }
 
     #[test]
@@ -512,6 +528,104 @@ mod tests {
         );
 
         sensor_zone_destroy(world, zone);
+        world_destroy(world);
+    }
+
+    /// A sensor zone whose collider was deleted behind its back (for example
+    /// through `world_remove_collider`) must report the stale handle as
+    /// `ERR_NOT_FOUND` with a message naming the situation — never the
+    /// `ERR_INTERNAL` sentinel the `ffi_guard` panic barrier produces. Zone B's
+    /// contacts hand us zone A's collider handle, so the test can delete exactly
+    /// the collider a still-live zone points at.
+    #[test]
+    fn stale_collider_reports_not_found() {
+        let world = make_world();
+        let box1 = ShapeDesc {
+            shape_type: ShapeType::Cuboid as u32,
+            a: 1.0,
+            b: 1.0,
+            c: 1.0,
+            ..Default::default()
+        };
+        // Two identical zones at the origin overlap each other, so each zone's
+        // poll reports the other zone's sensor collider.
+        let zone_a = sensor_zone_create(
+            world,
+            box1,
+            Vec3 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            },
+        );
+        let zone_b = sensor_zone_create(
+            world,
+            box1,
+            Vec3 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            },
+        );
+        assert_ne!(zone_a, u32::MAX);
+        assert_ne!(zone_b, u32::MAX);
+
+        let dt = 1.0 / 60.0;
+        world_step(world, dt);
+        assert_eq!(sensor_zone_poll(world, zone_b), Bool::TRUE);
+        let count = sensor_zone_contact_count(world, zone_b);
+        assert!(count >= 1, "the two zones must overlap");
+        let mut buf: Vec<ColliderHandleRaw> = vec![0u64; count as usize];
+        let written = sensor_zone_get_contacts(world, zone_b, buf.as_mut_ptr(), count);
+        assert_eq!(written, count);
+        let a_collider = buf[0];
+        assert_ne!(a_collider, 0);
+
+        // Delete zone A's collider behind the zone's back: the zone entry
+        // survives and now points at a removed collider.
+        assert_eq!(
+            world_remove_collider(world, a_collider, Bool::TRUE),
+            Bool::TRUE
+        );
+
+        // Polling the stale zone is a diagnostic error, not an internal panic.
+        assert_eq!(sensor_zone_poll(world, zone_a), Bool::FALSE);
+        assert_eq!(last_error_code(), ERR_NOT_FOUND);
+        assert_ne!(last_error_code(), ERR_INTERNAL);
+        assert!(
+            last_message().contains("collider missing"),
+            "message must name the stale collider, got: {}",
+            last_message()
+        );
+
+        // The translation getter reports the same situation for the same zone.
+        let mut out = Vec3::default();
+        assert_eq!(
+            sensor_zone_get_translation(world, zone_a, &mut out),
+            Bool::FALSE
+        );
+        assert_eq!(last_error_code(), ERR_NOT_FOUND);
+        assert!(
+            last_message().contains("collider missing"),
+            "message must name the stale collider, got: {}",
+            last_message()
+        );
+
+        // An unknown id keeps the same contract: a named error, no panic.
+        assert_eq!(sensor_zone_poll(world, zone_a + 999), Bool::FALSE);
+        assert_eq!(last_error_code(), ERR_NOT_FOUND);
+        assert!(
+            last_message().contains("unknown id"),
+            "message must name the unknown id, got: {}",
+            last_message()
+        );
+
+        // The untouched zone keeps working (its neighbour is simply gone now).
+        assert_eq!(sensor_zone_poll(world, zone_b), Bool::TRUE);
+        assert_eq!(sensor_zone_contact_count(world, zone_b), 0);
+
+        // Destroying the stale zone still succeeds and frees the entry.
+        assert_eq!(sensor_zone_destroy(world, zone_a), Bool::TRUE);
         world_destroy(world);
     }
 }

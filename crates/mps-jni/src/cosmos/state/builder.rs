@@ -45,8 +45,10 @@ jni_space!(void cosmosBuilderSetGravityScale(long builder, double value) {
 // and `cosmosBuilderDestroy` was a double free.
 jni_space!(void cosmosBuilderLockTranslations(long builder) {
     // The C entry rewrites the builder in place after the registry check, so a
-    // stale or null handle is refused instead of read.
+    // stale or null handle is refused instead of read; the prelude guard
+    // blanks it here first (null / misaligned / unregistered all report and
+    // hand the C entry its own null path).
     mps_cosmos::ffi::cosmos_builder_lock_translations(
-        builder as isize as *mut mps_cosmos::bodies::CosmosRigidBodyBuilder,
+        checked::<CosmosRigidBodyBuilder>(builder).unwrap_or(std::ptr::null_mut()),
     );
 });

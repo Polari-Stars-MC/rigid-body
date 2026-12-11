@@ -1,4 +1,4 @@
-// Auto-split from original `ffi/types.rs` (2464 lines) — see OPTIMIZATION.md §2.
+// Auto-split from original `ffi/types.rs` (2464 lines).
 // This mod.rs re-exports every legacy submodule so `pub use types::*;` (in
 // `ffi::mod`) and all downstream `mps_formula::ffi::types::Vec3` paths
 // continue to resolve byte-for-byte. The split is along section-header

@@ -2,6 +2,11 @@
 //!
 //! They are `macro_rules!` with `#[macro_use]`, so every leaf module declared after
 //! `#[macro_use] mod macros;` in `lib.rs` can expand them.
+//!
+//! Every entry body runs inside `crate::er::ffi_guard` — the one panic barrier
+//! shared with the C ABI (`mps_core::rapier::error::ffi_guard`), so a panic can
+//! never unwind across the `extern "system"` boundary: it becomes
+//! `set_error(ERR_INTERNAL, "internal panic")` plus the `@default` value.
 
 macro_rules! jni {
     (@ty long) => { jlong };
@@ -32,13 +37,11 @@ macro_rules! jni {
         ))]
         #[allow(non_snake_case)]
         pub extern "system" fn $method(_env: JNIEnv, _class: jclass, $($arg: jni!(@ty $kind)),*) -> jni!(@ty $ret) {
-            match catch_unwind(AssertUnwindSafe(|| $body)) {
-                Ok(value) => value,
-                Err(_) => {
-                    er::set_error(er::ERR_INTERNAL, "internal panic");
-                    jni!(@default $ret)
-                }
-            }
+            // The panic barrier: `ffi_guard` reports `ERR_INTERNAL` /
+            // "internal panic" and answers with `@default $ret` on a panic.
+            // The full path is deliberate — a bare `er::` would mean whatever
+            // the expansion site happens to import; `crate::er` does not.
+            crate::er::ffi_guard(jni!(@default $ret), || $body)
         }
     };
 }
@@ -46,7 +49,8 @@ macro_rules! jni {
 macro_rules! jni_e_c {
     // Delegate the shared @ty / @default table to `jni!`, only adding the two
     // extras (`env` / `class`) that `jni_e_c` needs but `jni!` does not provide.
-    // Keeps the two macros' type tables in lockstep — see OPTIMIZATION.md §5.A.
+    // Keeps the two macros' type tables in lockstep — the shared table stays
+    // the one `jni!` owns.
     (@ty env) => { JNIEnv };
     (@ty class) => { jclass };
     (@ty $kind:ident) => { jni!(@ty $kind) };
@@ -58,13 +62,8 @@ macro_rules! jni_e_c {
         ))]
         #[allow(non_snake_case)]
         pub extern "system" fn $method( $($arg: jni_e_c!(@ty $kind)),*) -> jni_e_c!(@ty $ret) {
-            match catch_unwind(AssertUnwindSafe(|| $body)) {
-                Ok(value) => value,
-                Err(_) => {
-                    er::set_error(er::ERR_INTERNAL, "internal panic");
-                    jni_e_c!(@default $ret)
-                }
-            }
+            // Same panic barrier as `jni!`, reached through the full path.
+            crate::er::ffi_guard(jni_e_c!(@default $ret), || $body)
         }
     };
 }
@@ -81,13 +80,8 @@ macro_rules! jni_space {
         ))]
         #[allow(non_snake_case)]
         pub extern "system" fn $method(_env: JNIEnv, _class: jclass, $($arg: jni_space!(@ty $kind)),*) -> jni_space!(@ty $ret) {
-            match catch_unwind(AssertUnwindSafe(|| $body)) {
-                Ok(value) => value,
-                Err(_) => {
-                    er::set_error(er::ERR_INTERNAL, "internal panic");
-                    jni_space!(@default $ret)
-                }
-            }
+            // Same panic barrier as `jni!`, reached through the full path.
+            crate::er::ffi_guard(jni_space!(@default $ret), || $body)
         }
     };
 }

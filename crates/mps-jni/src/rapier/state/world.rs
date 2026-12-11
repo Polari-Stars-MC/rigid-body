@@ -1,4 +1,4 @@
-//! `rapier` / `state` / `world`: 22 JNI entries.
+//! `rapier` / `state` / `world`: 27 JNI entries.
 //!
 //! Purpose: the setters and getters of an entity or world property (mass, transform, mode, flags).
 //! Domain: the MPS module the entries drive.
@@ -36,6 +36,20 @@ jni!(int worldGetColliderSetSize(long world) { wo::world_get_collider_set_size(w
 jni!(boolean worldSetIntegrationParameters(long world, double dt, int solver_iterations, int ccd_substeps) { wo::world_set_integration_parameters(wm(world), dt, u32_from_jint(solver_iterations), u32_from_jint(ccd_substeps)).0 as jbyte });
 
 jni!(int worldGetIntegrationParameters(long world, long out_values, int capacity) { wo::world_get_integration_parameters(wcp(world), pm::<f64>(out_values), u32_from_jint(capacity)) as jint });
+
+// Fixed-timestep stepping (s217): 0.0 disables it and keeps the variable-step
+// behaviour; otherwise every host frame is banked and the world advances in
+// exact `fixed_dt` substeps, clamped by `max_substeps` with the excess counted
+// by `worldGetDroppedFixedSteps`.
+jni!(boolean worldSetFixedStep(long world, double fixed_dt) { wo::world_set_fixed_step(wm(world), fixed_dt).0 as jbyte });
+
+jni!(double worldGetFixedStep(long world) { wo::world_get_fixed_step(wcp(world)) });
+
+jni!(boolean worldSetMaxSubsteps(long world, int max_substeps) { wo::world_set_max_substeps(wm(world), max_substeps as u32).0 as jbyte });
+
+jni!(int worldGetMaxSubsteps(long world) { wo::world_get_max_substeps(wcp(world)) as jint });
+
+jni!(long worldGetDroppedFixedSteps(long world) { wo::world_get_dropped_fixed_steps(wcp(world)) as jlong });
 
 #[cfg(feature = "relative-force")]
 jni!(boolean worldSetRelativeForceEnabled(long world, long handle, int enabled, double lx, double ly, double lz) { wo::world_set_relative_force_enabled(wm(world), handle as RRaw, jb(enabled), v3(lx, ly, lz)).0 as jbyte });

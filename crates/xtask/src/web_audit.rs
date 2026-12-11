@@ -29,8 +29,19 @@
 //!    exist as an export in a generated header (or in the `mps-ffm` probe
 //!    cdylib, which ships no header of its own). Several pages documented
 //!    functions that never existed, and nothing compiled the examples.
-//! 7. **unused Fluent keys** — a key no page can ever request is dead weight
-//!    that makes the parity check look like coverage.
+//! 7. **variable-key resolution** — a `t!(ident)` call is invisible to every
+//!    literal scan, so the key it requests was unchecked. Two binding tables
+//!    are resolved statically (`pages/quickstart.rs`'s `steps` array and the
+//!    shell's `const NAV`); every other call site must pass a string literal.
+//! 8. **placeholder bindings** — every `$x` a message consumes must be
+//!    supplied by the call site, and every named argument must be consumed by
+//!    the message, in **both** locales. A renamed or dropped parameter renders
+//!    the raw `{$x}` to the reader and nothing else notices.
+//! 9. **unused Fluent keys** — a key no page can ever request is dead weight
+//!    that makes the parity check look like coverage. The used set is the real
+//!    `t!`/`NAV`/resolved-variable references only: counting every string
+//!    literal as a use (the first version) let any literal-looking string mark
+//!    a key live.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -82,6 +93,14 @@ pub(crate) fn run(root: &Path) -> Result<String, String> {
         Err(mut e) => errors.append(&mut e),
     }
     match api_example_symbols(root, &sources) {
+        Ok(note) => notes.push(note),
+        Err(mut e) => errors.append(&mut e),
+    }
+    match variable_key_resolution(root, &sources) {
+        Ok(note) => notes.push(note),
+        Err(mut e) => errors.append(&mut e),
+    }
+    match placeholder_bindings(root, &sources) {
         Ok(note) => notes.push(note),
         Err(mut e) => errors.append(&mut e),
     }
@@ -282,12 +301,12 @@ fn navigation_reachability(root: &Path, sources: &[Source]) -> Result<String, Ve
         })?;
 
     // The table ends at the first `];` after the declaration.
-    let start = layout.text.find("const NAV:").unwrap_or(0);
-    let end = layout.text[start..]
-        .find("];")
-        .map(|rel| start + rel)
-        .unwrap_or(layout.text.len());
-    let table = &layout.text[start..end];
+    let table = nav_table(&layout.text).ok_or_else(|| {
+        vec![format!(
+            "nav: `const NAV:` in {} has no closing `];`",
+            layout.path
+        )]
+    })?;
 
     // Group keys are the first string of each group tuple: `"nav-group-…", &[`.
     // An entry is `("sec-…", "nav-…")`, so the label key is the literal that
@@ -698,25 +717,28 @@ fn api_example_symbols(root: &Path, sources: &[Source]) -> Result<String, Vec<St
 /// **Unused Fluent keys** — a key no page can ever request is dead weight.
 ///
 /// Parity alone cannot see this: a key present in both locales passes while
-/// rendering nothing. Three call shapes request a key, and all three are
-/// collected here: a `t!("…")` literal, the `const NAV` tuples in
-/// `layouts/mod.rs`, and a string literal that a loop variable later feeds to
-/// `t!`. Anything else is unreachable and must go.
+/// rendering nothing. The used set is the set of keys the pages can *actually*
+/// request, and nothing else:
+///
+/// * the string-literal argument of a `t!(…)` call,
+/// * the `(anchor, label key)` / group tuples of the shell's `const NAV`, which
+///   are iterated and so never appear in a `t!("…")` literal, and
+/// * the variables those tables bind (`t!(title_key)`, `t!(key)`), resolved by
+///   [`variable_key_resolution`].
+///
+/// An earlier version counted **every string literal** in a site source as a
+/// use, on the theory that a literal matching no defined key is harmless. That
+/// reasoning is exactly backwards: it made the check blind to any key that only
+/// a non-`t!` literal happened to spell out, so a key no page can render passed
+/// as "live". Class names, `id:` values, `href:` anchors and format strings are
+/// not requests and are not counted.
 fn unused_fluent_keys(root: &Path, sources: &[Source]) -> Result<String, Vec<String>> {
     let en = fluent_keys(&root.join(I18N_DIR).join(LOCALES[0]))
         .map_err(|e| vec![format!("unused-keys: {e}")])?;
     let zh = fluent_keys(&root.join(I18N_DIR).join(LOCALES[1]))
         .map_err(|e| vec![format!("unused-keys: {e}")])?;
 
-    let mut used: BTreeSet<String> = BTreeSet::new();
-    for source in sources {
-        // Every string literal in a site source is a candidate: `t!("…")`
-        // literals, `NAV` tuple entries and loop-fed keys all appear as one,
-        // and a literal that matches no defined key is simply not counted.
-        for (_, literal) in string_literals(&source.text) {
-            used.insert(literal);
-        }
-    }
+    let used = requested_keys(sources);
 
     let mut errors: Vec<String> = Vec::new();
     let mut live = 0usize;
@@ -737,6 +759,600 @@ fn unused_fluent_keys(root: &Path, sources: &[Source]) -> Result<String, Vec<Str
         Ok(format!(
             "unused keys none ({live} live / {} defined)",
             en.len()
+        ))
+    } else {
+        Err(errors)
+    }
+}
+
+/// The `const NAV:` table text: from its declaration to the first `];`.
+///
+/// `None` when the shell does not declare the table or the declaration is
+/// unterminated — both are navigation_reachability's business to report.
+fn nav_table(text: &str) -> Option<&str> {
+    let start = text.find("const NAV:")?;
+    let end = text[start..].find("];").map(|rel| start + rel)?;
+    Some(&text[start..end])
+}
+
+/// The `[ … ]` initializer of a `const`/`let` array named `name`.
+///
+/// The name must start and end a token, so `steps` inside `title_keys` or
+/// `steps_count` is not the array.
+fn array_slice<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+    let bytes = text.as_bytes();
+    let mut from = 0usize;
+    while let Some(rel) = text[from..].find(name) {
+        let at = from + rel;
+        let after = at + name.len();
+        let starts_token = !is_ident_byte(at.checked_sub(1).map(|i| bytes[i]));
+        let ends_token = !is_ident_byte(bytes.get(after).copied());
+        if starts_token && ends_token {
+            let open = text[at..].find('[')? + at;
+            let close = text[open..].find(']')? + open;
+            return Some(&text[open + 1..close]);
+        }
+        from = after;
+    }
+    None
+}
+
+/// One `t!(…)` call site in a site source.
+#[derive(Debug)]
+struct CallSite {
+    /// `path:line` of the macro, so a report names the exact site.
+    at: String,
+    /// The key, when the first argument is a string literal.
+    key: Option<String>,
+    /// The variable name, when it is not.
+    variable: Option<String>,
+    /// The `name:` of every named argument after the key, in source order.
+    named: Vec<String>,
+}
+
+/// The key argument of a `t!` call: either a string literal or a variable.
+enum KeyArgument {
+    Literal(String),
+    Variable(String),
+}
+
+/// Parse the first segment of a `t!` argument list as the key argument.
+///
+/// `None` for a shape that is neither (a `format!(…)` key, a concatenated
+/// literal, a method call): such a site cannot be resolved statically and the
+/// variable-key check reports it rather than guessing.
+fn key_argument(segment: &str) -> Option<KeyArgument> {
+    let trimmed = segment.trim();
+    if let Some(rest) = trimmed.strip_prefix('"') {
+        let end = rest.find('"')?;
+        return Some(KeyArgument::Literal(rest[..end].to_string()));
+    }
+    let name: String = trimmed
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .collect();
+    if name.is_empty() || name.len() != trimmed.len() {
+        return None;
+    }
+    Some(KeyArgument::Variable(name))
+}
+
+/// Offset of the `name:` separator of a macro argument, i.e. the first `:`
+/// outside nested brackets and string literals. `::` path separators do not
+/// count, so `modules: crate::metrics::COUNT` parses as one named argument.
+fn argument_separator(segment: &str) -> Option<usize> {
+    let bytes = segment.as_bytes();
+    let mut depth = 0usize;
+    let mut at = 0usize;
+    while at < bytes.len() {
+        match bytes[at] {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+            b'"' => {
+                at += 1;
+                while at < bytes.len() && bytes[at] != b'"' {
+                    if bytes[at] == b'\\' {
+                        at += 1;
+                    }
+                    at += 1;
+                }
+            }
+            b':' if depth == 0 && bytes.get(at + 1) != Some(&b':') => return Some(at),
+            _ => {}
+        }
+        at += 1;
+    }
+    None
+}
+
+/// The `name` of a named argument segment, or `None` for a positional one.
+fn named_argument(segment: &str) -> Option<String> {
+    let colon = argument_separator(segment)?;
+    let name = segment[..colon].trim();
+    if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return None;
+    }
+    Some(name.to_string())
+}
+
+/// A macro argument list split at its top-level commas.
+fn split_arguments(body: &str) -> Vec<&str> {
+    let bytes = body.as_bytes();
+    let mut out = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    let mut at = 0usize;
+    while at < bytes.len() {
+        match bytes[at] {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+            b'"' => {
+                at += 1;
+                while at < bytes.len() && bytes[at] != b'"' {
+                    if bytes[at] == b'\\' {
+                        at += 1;
+                    }
+                    at += 1;
+                }
+            }
+            b',' if depth == 0 => {
+                out.push(&body[start..at]);
+                start = at + 1;
+            }
+            _ => {}
+        }
+        at += 1;
+    }
+    out.push(&body[start..]);
+    out
+}
+
+/// Every `t!(…)` call in `source`, as `(offset of the `t!`, argument text)`.
+///
+/// `t!` must start a token: the `t!(` inside `assert!(…)`, `format!(…)` or a
+/// comment is the tail of another name and is not a call site. Comments, plain
+/// string literals and raw strings are skipped as units, so a `t!` mentioned in
+/// prose does not register and their contents cannot desynchronize the scan.
+fn t_calls(source: &str) -> Vec<(usize, &str)> {
+    let bytes = source.as_bytes();
+    let mut out = Vec::new();
+    let mut at = 0usize;
+    while at < bytes.len() {
+        if bytes[at] == b'/' && bytes.get(at + 1) == Some(&b'/') {
+            while at < bytes.len() && bytes[at] != b'\n' {
+                at += 1;
+            }
+            continue;
+        }
+        if bytes[at] == b'r' && !is_ident_byte(at.checked_sub(1).map(|i| bytes[i])) {
+            let mut hashes = 0usize;
+            let mut probe = at + 1;
+            while probe < bytes.len() && bytes[probe] == b'#' {
+                hashes += 1;
+                probe += 1;
+            }
+            if probe < bytes.len() && bytes[probe] == b'"' {
+                let mut terminator = vec![b'"'];
+                terminator.extend(std::iter::repeat_n(b'#', hashes));
+                if let Some(rel) = find_subslice(&bytes[probe + 1..], &terminator) {
+                    at = probe + 1 + rel + terminator.len();
+                    continue;
+                }
+            }
+        }
+        if bytes[at] == b'"' {
+            at += 1;
+            while at < bytes.len() && bytes[at] != b'"' {
+                if bytes[at] == b'\\' {
+                    at += 1;
+                }
+                at += 1;
+            }
+            at += 1;
+            continue;
+        }
+        if bytes[at] == b't'
+            && bytes.get(at + 1) == Some(&b'!')
+            && bytes.get(at + 2) == Some(&b'(')
+            && !is_ident_byte(at.checked_sub(1).map(|i| bytes[i]))
+        {
+            let body_start = at + 3;
+            let mut depth = 1usize;
+            let mut i = body_start;
+            while i < bytes.len() && depth > 0 {
+                match bytes[i] {
+                    b'(' | b'[' | b'{' => depth += 1,
+                    b')' | b']' | b'}' => depth -= 1,
+                    b'"' => {
+                        i += 1;
+                        while i < bytes.len() && bytes[i] != b'"' {
+                            if bytes[i] == b'\\' {
+                                i += 1;
+                            }
+                            i += 1;
+                        }
+                    }
+                    _ => {}
+                }
+                i += 1;
+            }
+            if depth == 0 {
+                out.push((at, &source[body_start..i - 1]));
+            }
+            at = i;
+            continue;
+        }
+        at += 1;
+    }
+    out
+}
+
+/// Every `t!(…)` call site in one source, key argument and named arguments.
+fn call_sites(source: &Source) -> Vec<CallSite> {
+    let mut out = Vec::new();
+    for (at, body) in t_calls(&source.text) {
+        let segments = split_arguments(body);
+        let (key, variable) = match segments.first().and_then(|s| key_argument(s)) {
+            Some(KeyArgument::Literal(k)) => (Some(k), None),
+            Some(KeyArgument::Variable(v)) => (None, Some(v)),
+            None => (None, None),
+        };
+        let named = segments
+            .iter()
+            .skip(1)
+            .filter_map(|segment| named_argument(segment))
+            .collect();
+        out.push(CallSite {
+            at: source.whence(at),
+            key,
+            variable,
+            named,
+        });
+    }
+    out
+}
+
+/// The table that binds a variable key to its locale keys.
+#[derive(Debug, Clone, Copy)]
+enum VariableKeyTable {
+    /// `pages/quickstart.rs`'s `steps` array: `(number, title, desc)` triples.
+    QuickstartTitle,
+    QuickstartDesc,
+    /// `layouts/mod.rs`'s `const NAV`: group labels and per-section labels.
+    NavGroup,
+    NavEntry,
+}
+
+/// Every `t!(variable)` site the audit can resolve, as (file, variable, table).
+///
+/// A variable key is invisible to a literal scan, so it is permitted only where
+/// a table in the same file binds it, and only for these four pairs: the
+/// quickstart `steps` array and the sidebar `NAV` table. Any other site must
+/// pass a string literal — a key assembled at runtime cannot be checked
+/// against the catalogs at all.
+const VARIABLE_KEY_SITES: &[(&str, &str, VariableKeyTable)] = &[
+    (
+        "pages/quickstart.rs",
+        "title_key",
+        VariableKeyTable::QuickstartTitle,
+    ),
+    (
+        "pages/quickstart.rs",
+        "desc_key",
+        VariableKeyTable::QuickstartDesc,
+    ),
+    ("layouts/mod.rs", "group_key", VariableKeyTable::NavGroup),
+    ("layouts/mod.rs", "key", VariableKeyTable::NavEntry),
+];
+
+/// The table that binds `variable` in `source`, if the site is a known one.
+fn variable_key_table_for(source: &Source, variable: &str) -> Option<VariableKeyTable> {
+    VARIABLE_KEY_SITES
+        .iter()
+        .find(|(file, name, _)| source.path.ends_with(file) && *name == variable)
+        .map(|(_, _, table)| *table)
+}
+
+/// The locale keys a variable-key site requests.
+///
+/// `Err` when the binding table itself cannot be read (missing, or a shape the
+/// audit does not know): that is a red audit, not a silent skip, because a
+/// changed table shape means the check is now blind.
+fn resolve_variable_keys(table: VariableKeyTable, source: &Source) -> Result<Vec<String>, String> {
+    match table {
+        VariableKeyTable::QuickstartTitle | VariableKeyTable::QuickstartDesc => {
+            let slice = array_slice(&source.text, "steps")
+                .ok_or_else(|| "no `steps` array in the same file".to_string())?;
+            let literals: Vec<String> = string_literals(slice)
+                .into_iter()
+                .map(|(_, value)| value)
+                .collect();
+            // The array holds `(step number, title key, desc key)` triples; a
+            // length that is not a multiple of three means the shape changed
+            // and any key pairing would be a guess.
+            if !literals.len().is_multiple_of(3) {
+                return Err(format!(
+                    "the `steps` array holds {} string literals, not a multiple of 3",
+                    literals.len()
+                ));
+            }
+            let offset = match table {
+                VariableKeyTable::QuickstartTitle => 1,
+                _ => 2,
+            };
+            Ok(literals
+                .into_iter()
+                .skip(offset)
+                .step_by(3)
+                .collect::<Vec<_>>())
+        }
+        VariableKeyTable::NavGroup | VariableKeyTable::NavEntry => {
+            let table_text = nav_table(&source.text)
+                .ok_or_else(|| "no `const NAV:` table in the same file".to_string())?;
+            let literals = string_literals(table_text);
+            match table {
+                VariableKeyTable::NavGroup => Ok(literals
+                    .into_iter()
+                    .map(|(_, value)| value)
+                    .filter(|key| key.starts_with("nav-group-"))
+                    .collect()),
+                VariableKeyTable::NavEntry => {
+                    let mut keys = Vec::new();
+                    for (index, (_, first)) in literals.iter().enumerate() {
+                        if first.starts_with("sec-")
+                            && let Some((_, key)) = literals.get(index + 1)
+                        {
+                            keys.push(key.clone());
+                        }
+                    }
+                    Ok(keys)
+                }
+                _ => unreachable!("the NAV variants are handled above"),
+            }
+        }
+    }
+}
+
+/// Every key a page can actually request.
+///
+/// The three shapes that reach `t!`: a string-literal argument, a `const NAV`
+/// tuple entry, and a variable bound by a table [`resolve_variable_keys`]
+/// understands. Anything else — a class name, an `id`, an `href` — is not a
+/// request and must not count as one.
+fn requested_keys(sources: &[Source]) -> BTreeSet<String> {
+    let mut used = BTreeSet::new();
+    for source in sources {
+        for site in call_sites(source) {
+            if let Some(key) = site.key {
+                used.insert(key);
+            }
+            if let Some(variable) = site.variable
+                && let Some(table) = variable_key_table_for(source, &variable)
+                && let Ok(keys) = resolve_variable_keys(table, source)
+            {
+                used.extend(keys);
+            }
+        }
+        if let Some(table) = nav_table(&source.text) {
+            used.extend(
+                string_literals(table)
+                    .into_iter()
+                    .map(|(_, value)| value)
+                    .filter(|value| !value.is_empty()),
+            );
+        }
+    }
+    used
+}
+
+/// **Variable-key resolution** — a `t!(ident)` call is invisible to every
+/// literal scan, so the keys it requested were checked by nothing: a typo in
+/// the quickstart `steps` array rendered the raw key name and every guard
+/// stayed green. Each site is resolved against its binding table, and the
+/// resolved keys must exist in both catalogs.
+///
+/// A site that is not one of the four known pairs fails loudly: the resolver
+/// must be extended deliberately, not bypassed.
+fn variable_key_resolution(root: &Path, sources: &[Source]) -> Result<String, Vec<String>> {
+    let en = fluent_keys(&root.join(I18N_DIR).join(LOCALES[0]))
+        .map_err(|e| vec![format!("var-keys: {e}")])?;
+    let zh = fluent_keys(&root.join(I18N_DIR).join(LOCALES[1]))
+        .map_err(|e| vec![format!("var-keys: {e}")])?;
+
+    let mut errors: Vec<String> = Vec::new();
+    let mut sites = 0usize;
+    let mut keys = 0usize;
+    for source in sources {
+        for site in call_sites(source) {
+            let Some(variable) = site.variable.as_deref() else {
+                continue;
+            };
+            sites += 1;
+            let Some(table) = variable_key_table_for(source, variable) else {
+                errors.push(format!(
+                    "var-keys: {} passes `{variable}` as the key; use a string literal, \
+                     or register the binding table in `VARIABLE_KEY_SITES`",
+                    site.at
+                ));
+                continue;
+            };
+            match resolve_variable_keys(table, source) {
+                Err(why) => errors.push(format!(
+                    "var-keys: {} passes `{variable}`, but its binding table cannot be read: {why}",
+                    site.at
+                )),
+                Ok(resolved) if resolved.is_empty() => errors.push(format!(
+                    "var-keys: {} passes `{variable}`, but the table resolves to no keys",
+                    site.at
+                )),
+                Ok(resolved) => {
+                    keys += resolved.len();
+                    for key in &resolved {
+                        for (locale, defined) in [("en.ftl", &en), ("zh-CN.ftl", &zh)] {
+                            if !defined.contains(key) {
+                                errors.push(format!(
+                                    "var-keys: `{key}` (resolved for `t!({variable})` at {}) \
+                                     is missing from {locale}",
+                                    site.at
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if errors.is_empty() {
+        Ok(format!(
+            "var-keys {sites} variable sites / {keys} keys resolved, all defined"
+        ))
+    } else {
+        Err(errors)
+    }
+}
+
+/// One Fluent message per key: the value of a `key = …` line plus its indented
+/// continuation lines. A blank line or the next column-0 key ends the message,
+/// which is what keeps a multi-line diagram message attached to its key.
+fn fluent_messages(path: &Path) -> Result<BTreeMap<String, BTreeSet<String>>, String> {
+    let text =
+        std::fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut current: Option<(String, String)> = None;
+    for raw in text.lines() {
+        let line = raw.strip_suffix('\r').unwrap_or(raw);
+        let continues = line.starts_with(' ') || line.starts_with('\t');
+        if continues {
+            if let Some((_, value)) = current.as_mut() {
+                value.push(' ');
+                value.push_str(line.trim());
+            }
+            continue;
+        }
+        if let Some((key, value)) = current.take() {
+            out.insert(key, placeholders(&value));
+        }
+        if line.trim().is_empty() || line.trim_start().starts_with('#') {
+            continue;
+        }
+        let Some(eq) = line.find('=') else {
+            continue;
+        };
+        let key = line[..eq].trim_end().to_string();
+        if key.is_empty()
+            || !key
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        {
+            continue;
+        }
+        current = Some((key, line[eq + 1..].to_string()));
+    }
+    if let Some((key, value)) = current.take() {
+        out.insert(key, placeholders(&value));
+    }
+    Ok(out)
+}
+
+/// The `$name` placeables a message value consumes.
+fn placeholders(value: &str) -> BTreeSet<String> {
+    let bytes = value.as_bytes();
+    let mut out = BTreeSet::new();
+    let mut at = 0usize;
+    while at < bytes.len() {
+        if bytes[at] != b'$' {
+            at += 1;
+            continue;
+        }
+        let mut end = at + 1;
+        while end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_') {
+            end += 1;
+        }
+        if end > at + 1 && (bytes[at + 1].is_ascii_alphabetic() || bytes[at + 1] == b'_') {
+            out.insert(value[at + 1..end].to_string());
+        }
+        at = end;
+    }
+    out
+}
+
+/// **Placeholder bindings** — every `$x` a message consumes must be supplied by
+/// the call site, and every named argument must be consumed by the message, in
+/// both locales.
+///
+/// A missing parameter renders the raw `{$x}` to the reader; an extra one is a
+/// variable the page stopped using after a translation edit. Both directions
+/// are silent at compile time because the pages are only ever rendered, never
+/// type-checked against the catalogs.
+///
+/// A variable-key site is checked as a family: its arguments are the union of
+/// what the bound keys consume (the quickstart step descriptions are one call
+/// over five messages, only one of which interpolates `$tests`), while every
+/// key's own placeables must still be supplied.
+fn placeholder_bindings(root: &Path, sources: &[Source]) -> Result<String, Vec<String>> {
+    let mut locales: Vec<(&str, BTreeMap<String, BTreeSet<String>>)> = Vec::new();
+    for locale in LOCALES {
+        let path = root.join(I18N_DIR).join(locale);
+        let messages = fluent_messages(&path).map_err(|e| vec![format!("placeholders: {e}")])?;
+        locales.push((locale, messages));
+    }
+
+    let mut errors: Vec<String> = Vec::new();
+    let mut bound = 0usize;
+    for source in sources {
+        for site in call_sites(source) {
+            let keys: Vec<String> = match (&site.key, site.variable.as_deref()) {
+                (Some(key), _) => vec![key.clone()],
+                (None, Some(variable)) => match variable_key_table_for(source, variable) {
+                    Some(table) => resolve_variable_keys(table, source).unwrap_or_default(),
+                    None => Vec::new(),
+                },
+                (None, None) => Vec::new(),
+            };
+            // A site this check cannot resolve is `variable_key_resolution`'s
+            // business; reporting it here as well would only duplicate noise.
+            if keys.is_empty() {
+                continue;
+            }
+            bound += 1;
+            for (locale, messages) in &locales {
+                for key in &keys {
+                    // A key missing from this catalog is the parity and
+                    // var-keys checks' failure; there is no message to compare.
+                    let Some(consumed) = messages.get(key) else {
+                        continue;
+                    };
+                    for want in consumed {
+                        if !site.named.iter().any(|given| given == want) {
+                            errors.push(format!(
+                                "placeholders: `{key}` in {locale} consumes `${want}`, but {} \
+                                 does not pass it",
+                                site.at
+                            ));
+                        }
+                    }
+                }
+                for given in &site.named {
+                    let consumed = keys
+                        .iter()
+                        .any(|key| messages.get(key).is_some_and(|set| set.contains(given)));
+                    if !consumed {
+                        errors.push(format!(
+                            "placeholders: {} passes `{given}`, but no {locale} message of \
+                             `{}` consumes it",
+                            site.at,
+                            keys.join("` / `")
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    if errors.is_empty() {
+        Ok(format!(
+            "placeholder bindings {bound} call sites match both catalogs"
         ))
     } else {
         Err(errors)

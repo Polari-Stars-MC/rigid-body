@@ -1,6 +1,7 @@
 #[cfg(test)]
 mod tests {
     use mps_formula::celestial_data::CelestialBody;
+    use mps_formula::disciplines::mechanics::spherical_harmonics_acceleration as disciplines_sh_accel;
     use mps_formula::ffi::*;
     use mps_formula::gravitational_models::*;
 
@@ -129,5 +130,58 @@ mod tests {
         let q = quadrupole_from_j2(1.0, 1.0, 0.001);
         let trace = q[0] + q[4] + q[8];
         assert!(trace.abs() < 1e-15, "Quadrupole tensor must be traceless");
+    }
+
+    #[test]
+    fn disciplines_reexport_matches_canonical_bitwise() {
+        // POA s201: the isaac_newton copy of spherical_harmonics_acceleration
+        // dropped the monopole term. It now forwards to the canonical
+        // implementation, so the disciplines re-export and the canonical path
+        // must be bit-identical for the same instrumented body.
+        let body = CelestialBody {
+            name: "disciplines parity",
+            gm: 3.986004418e14,
+            equatorial_radius: 6.378137e6,
+            flattening: 0.0,
+            rotation_rate: 0.0,
+            j2: 0.0,
+            j3: 0.0,
+            j4: 0.0,
+            j5: 0.0,
+            j6: 0.0,
+            max_degree: 4,
+            c_coeffs: &[-4.8416541e-4, -1.9e-6, 2.4e-6, 1.6e-6],
+            s_coeffs: &[1.4e-6, 7.0e-7, -2.0e-7, 3.0e-7],
+            ref_radius: 6.378137e6,
+            surface_density: 0.0,
+            scale_height: 0.0,
+            solar_pressure_constant: 0.0,
+        };
+        // POA s220 moved the "inside the body" guard from an absolute 1 m to the
+        // body's own surface, so the probe point has to stay outside the
+        // surface (|r| = 8.9e6 m > 6.378e6 m) for the parity check to
+        // compare two real evaluations instead of two zero vectors.
+        let pos = Vec3 {
+            x: 6.75e6,
+            y: -3.15e6,
+            z: 4.95e6,
+        };
+        let via_disciplines = disciplines_sh_accel(pos, &body, 4);
+        let via_canonical = spherical_harmonics_acceleration(pos, &body, 4);
+        assert_eq!(
+            via_disciplines.x.to_bits(),
+            via_canonical.x.to_bits(),
+            "x component must be bit-identical"
+        );
+        assert_eq!(
+            via_disciplines.y.to_bits(),
+            via_canonical.y.to_bits(),
+            "y component must be bit-identical"
+        );
+        assert_eq!(
+            via_disciplines.z.to_bits(),
+            via_canonical.z.to_bits(),
+            "z component must be bit-identical"
+        );
     }
 }

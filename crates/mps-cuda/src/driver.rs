@@ -27,12 +27,12 @@
 //! which order a stage's fields are dropped.
 
 use std::ffi::{CStr, c_char, c_void};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, Weak};
 
 use libloading::Library;
 use mps_gpu_abi as abi;
 
-use crate::device::{Status, unavailable};
+use crate::device::{Runtime, Status, unavailable};
 
 /// `CUresult`: the driver's status code.
 pub type CuResult = i32;
@@ -51,6 +51,109 @@ pub type CuStream = *mut c_void;
 
 /// `CUDA_SUCCESS`.
 const CUDA_SUCCESS: CuResult = 0;
+
+/// `CUDA_ERROR_OUT_OF_MEMORY`: the driver could not reserve the bytes asked
+/// for.
+const CUDA_ERROR_OUT_OF_MEMORY: CuResult = 2;
+/// `CUDA_ERROR_NOT_INITIALIZED`: no context has been initialised yet.
+const CUDA_ERROR_NOT_INITIALIZED: CuResult = 3;
+/// `CUDA_ERROR_DEINITIALIZED`: the context was already shut down.
+const CUDA_ERROR_DEINITIALIZED: CuResult = 4;
+/// `CUDA_ERROR_NO_DEVICE`: no device this driver can use.
+const CUDA_ERROR_NO_DEVICE: CuResult = 100;
+/// `CUDA_ERROR_INVALID_DEVICE`: the device ordinal does not exist.
+const CUDA_ERROR_INVALID_DEVICE: CuResult = 101;
+/// `CUDA_ERROR_INVALID_CONTEXT`: the context is not usable any more.
+const CUDA_ERROR_INVALID_CONTEXT: CuResult = 201;
+/// `CUDA_ERROR_ECC_UNCORRECTABLE`: an uncorrectable memory fault on the device.
+const CUDA_ERROR_ECC_UNCORRECTABLE: CuResult = 212;
+/// `CUDA_ERROR_CONTEXT_IS_DESTROYED`: the context was destroyed.
+const CUDA_ERROR_CONTEXT_IS_DESTROYED: CuResult = 218;
+
+// ── Result classification ────────────────────────────────────────────────────
+//
+// The host latches a device unhealthy on `STATUS_DEVICE_LOST` and keeps it
+// healthy on anything else, so what a driver failure is *classified* as is
+// behaviour, not cosmetics: an out-of-memory grow that answered "device lost"
+// would refuse every later step, smaller ones included, on a device that is
+// perfectly alive. The three classes below are the three answers a driver
+// failure can honestly get.
+
+/// The status every classified driver result code maps to.
+///
+/// * a memory exhaustion is a **budget**: the device is alive, a smaller step
+///   still runs, and it must not close the device for good;
+/// * a context that was never initialised, or already shut down, is an
+///   **initialisation** answer: the library is being used outside its lifetime;
+/// * only a device that stopped existing - no device, an ordinal that does not
+///   exist, a context that was destroyed, an uncorrectable ECC fault - is a
+///   **loss**, which is the one class the host turns into a one-way latch.
+///
+/// A code outside this table is a call the driver refused for a reason this
+/// table does not name; [`status_of`] answers it with the catch-all.
+pub const RESULT_STATUS: &[(CuResult, i32)] = &[
+    // Out of device memory: the answer is a budget, not a loss. `cuMemAlloc`
+    // answers this when a grow does not fit, and the host's latch turns on the
+    // difference between this code and a loss.
+    (CUDA_ERROR_OUT_OF_MEMORY, abi::STATUS_BUDGET_EXCEEDED),
+    // A context that is not (or no longer) initialised.
+    (CUDA_ERROR_NOT_INITIALIZED, abi::STATUS_INIT_FAILED),
+    (CUDA_ERROR_DEINITIALIZED, abi::STATUS_INIT_FAILED),
+    // A device that stopped existing: the one class that is a real loss.
+    (CUDA_ERROR_NO_DEVICE, abi::STATUS_DEVICE_LOST),
+    (CUDA_ERROR_INVALID_DEVICE, abi::STATUS_DEVICE_LOST),
+    (CUDA_ERROR_INVALID_CONTEXT, abi::STATUS_DEVICE_LOST),
+    (CUDA_ERROR_CONTEXT_IS_DESTROYED, abi::STATUS_DEVICE_LOST),
+    (CUDA_ERROR_ECC_UNCORRECTABLE, abi::STATUS_DEVICE_LOST),
+];
+
+/// The status one driver result code means.
+///
+/// A pure function of the code - no driver, no context - so the mapping can be
+/// pinned and reviewed on its own: the mirror in `mps-test` pins this table row
+/// by row, because a host that read an out-of-memory grow as a lost device
+/// would refuse the next, smaller step.
+pub fn status_of(code: CuResult) -> i32 {
+    if code == CUDA_SUCCESS {
+        return abi::STATUS_OK;
+    }
+    RESULT_STATUS
+        .iter()
+        .find(|(classified, _)| *classified == code)
+        .map(|(_, status)| *status)
+        .unwrap_or(abi::STATUS_DEVICE_LOST)
+}
+
+// ── The device the stages share ──────────────────────────────────────────────
+
+/// The device every stage built after the probe runs on.
+///
+/// The probe opens a device for the fluid stage and the handle keeps it alive;
+/// a stage built later - the limiter, the relaxation - must run on the device
+/// the probe described rather than open a second one, which is the sharing the
+/// CANN and OpenCL backends do through their handle. The first of them to be
+/// built therefore publishes its runtime here and the next one reuses it.
+///
+/// The slot is weak: the device dies with the last stage that holds it, and a
+/// stage built after that opens the next one.
+static STAGE_RUNTIME: Mutex<Option<Weak<Runtime>>> = Mutex::new(None);
+
+/// The device the stages share, opened on the first call and reused after it.
+///
+/// `policy` is the one the probe was given, and it applies when the device is
+/// opened; a live device needs no second application of it.
+pub fn shared_runtime(policy: &abi::MpsGpuPolicyV1) -> Result<Arc<Runtime>, Status> {
+    if let Ok(live) = STAGE_RUNTIME.lock()
+        && let Some(runtime) = live.as_ref().and_then(Weak::upgrade)
+    {
+        return Ok(runtime);
+    }
+    let runtime = Arc::new(Runtime::probe(policy)?);
+    if let Ok(mut live) = STAGE_RUNTIME.lock() {
+        *live = Some(Arc::downgrade(&runtime));
+    }
+    Ok(runtime)
+}
 
 /// `CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR`.
 const ATTR_COMPUTE_CAPABILITY_MAJOR: i32 = 75;
@@ -487,14 +590,17 @@ impl Context {
 
     /// Turn a driver result into a status, with the driver's own text.
     ///
-    /// Every driver error is [`abi::STATUS_DEVICE_LOST`]: the caller latches the
-    /// device unhealthy, which is what a driver that refuses a call means.
+    /// The status comes from [`status_of`], not from one blanket code: a driver
+    /// that could not reserve the bytes answers a budget, one that was never
+    /// initialised answers an initialisation failure, and only a device that
+    /// stopped existing answers a loss - which is the one class the caller
+    /// latches the device unhealthy for.
     pub fn check(&self, code: CuResult, what: &str) -> Result<(), Status> {
         if code == CUDA_SUCCESS {
             return Ok(());
         }
         Err((
-            abi::STATUS_DEVICE_LOST,
+            status_of(code),
             format!("{what} failed: {}", self.driver.text(code)),
         ))
     }

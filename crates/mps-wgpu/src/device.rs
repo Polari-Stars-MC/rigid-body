@@ -21,6 +21,17 @@
 //! The precision rule is separate and absolute: this backend computes in `f32`,
 //! so a host whose `Real` is `f64` is refused unless it explicitly accepted that,
 //! exactly as the in-process backend did.
+//!
+//! # One device per process
+//!
+//! A handle runs three stages - the fluid pair stage, the soft-body limiter and
+//! the contact relaxation - and all three must run on the adapter the probe
+//! described, not on one each of three. The probe therefore opens the device
+//! once and caches it (see [`shared`]): the stage a handle builds later takes a
+//! clone of that one, which is a reference-count bump rather than a second
+//! adapter enumeration and device request.
+
+use std::sync::Mutex;
 
 use mps_gpu_abi as abi;
 
@@ -32,6 +43,10 @@ pub const WORKGROUP_SIZE: u32 = abi::WORKGROUP_SIZE;
 pub type Status = (i32, String);
 
 /// A live device plus the identity of the adapter behind it.
+///
+/// Cloning one is a reference-count bump, not a second device: every stage of a
+/// handle holds a clone of the one [`probe`] opened.
+#[derive(Clone)]
 pub struct Runtime {
     /// The device.
     pub device: wgpu::Device,
@@ -41,13 +56,57 @@ pub struct Runtime {
     pub info: abi::MpsGpuInfoV1,
 }
 
+/// The device the last probe opened, kept for the stages built after it.
+///
+/// The slot holds the last device of the process, so a device outlives the
+/// handle that opened it: a handle that probes again - and every stage built
+/// after the first probe - reuses that one instead of opening a second, which
+/// is what keeps the adapter the host was told about the adapter the stages run
+/// on.
+static SHARED: Mutex<Option<Runtime>> = Mutex::new(None);
+
 /// Probe every backend the platform offers and open the best adapter the policy
 /// allows.
+///
+/// The device is opened once per process: a second probe, and every stage built
+/// after the first one, takes a clone of the device this answers with (see
+/// [`shared`]).
 pub fn probe(policy: &abi::MpsGpuPolicyV1) -> Result<Runtime, Status> {
+    shared(policy)
+}
+
+/// The device the process runs on: the one the probe opened, or a fresh one
+/// when no live device exists yet.
+///
+/// An adapter enumeration is a driver round trip and a device request is a
+/// driver-side context, and a second probe could pick a different adapter than
+/// the one the host was told about. The first stage to be built therefore takes
+/// the device the probe cached; only a process whose device is gone opens
+/// another.
+///
+/// A poisoned slot (a panic while the lock was held) opens a fresh device
+/// rather than failing: the stages must not depend on the cache for the device
+/// to work at all.
+pub fn shared(policy: &abi::MpsGpuPolicyV1) -> Result<Runtime, Status> {
     if policy.mode == abi::MODE_OFF {
         return Err((abi::STATUS_DISABLED, "the policy forbids the device".into()));
     }
+    if let Ok(live) = SHARED.lock()
+        && let Some(runtime) = live.as_ref()
+    {
+        return Ok(runtime.clone());
+    }
+    let runtime = open(policy)?;
+    if let Ok(mut live) = SHARED.lock() {
+        *live = Some(runtime.clone());
+    }
+    Ok(runtime)
+}
 
+/// Open the adapter and request the device, without the process-wide cache.
+///
+/// The mode gate lives in [`shared`], which every caller goes through.
+fn open(policy: &abi::MpsGpuPolicyV1) -> Result<Runtime, Status> {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
         backends: wgpu::Backends::all(),
         flags: wgpu::InstanceFlags::default(),

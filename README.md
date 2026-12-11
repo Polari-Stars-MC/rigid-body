@@ -28,7 +28,7 @@
 | `mps-web` | Dioxus SSR 文档站（zh-CN / en） | — |
 | `mps-build-common` | 三个对外头文件共用的 cbindgen 调用 | — |
 | `mps-bindgen-macro` | `#[java_struct]` / `#[java_enum]` 标记，供 `gen-java` 扫描 | 不生成任何运行时代码 |
-| `xtask` | 验收门禁与生成器（`verify` / `dump-metrics` / `gen-java` / `web-audit`） | — |
+| `xtask` | 验收门禁与生成器（`verify` / `dump-metrics` / `readme-metrics` / `gen-java` / `web-audit`） | — |
 
 可装载的 GPU 栈：一份纯类型契约、一个分发器、四个设备后端。它们都不是交付库的依赖——和交付库并列编译，运行时才打开（`mps-core` → `mps-gpu` → 某个设备后端），所以没有可用 GPU 的机器照样整机跑 CPU。
 
@@ -45,19 +45,21 @@
 
 ## 规模（当前快照）
 
-数字由 `cargo run -p xtask -- dump-metrics` 产出（源文件 `crates/mps-web/src/metrics.rs`，禁止手改），会随代码变化：
+数字由 `cargo run -p xtask -- dump-metrics` 产出（源文件 `crates/mps-web/src/metrics.rs`，禁止手改），会随代码变化；下表由 `cargo run -p xtask -- readme-metrics` 原地同步：
 
+<!-- metrics:begin -->
 | 指标 | 数值 |
 | --- | --- |
 | 工作区 crate | 19 |
-| 测试数（`mps-test`，镜像全部 crate） | 2372 |
-| `mps-formula` 子模块（学科 + 科学家）/ 公开函数 | 147 / 952 |
-| `mps-core` C 导出（`pub extern "C"`） | 1120 |
-| `mps-cosmos` C 导出（`cosmos_*`） | 141 |
+| 测试数（`mps-test`，镜像全部 crate） | 2572 |
+| `mps-formula` 子模块（学科 + 科学家）/ 公开函数 | 147 / 977 |
+| `mps-core` C 导出（`pub extern "C"`） | 1127 |
+| `mps-cosmos` C 导出（`cosmos_*`） | 152 |
 | `mps-formula` C 导出 | 163 |
-| JNI 入口（`MPSNative` 方法） | 856 |
+| JNI 入口（`MPSNative` 方法） | 905 |
 | 内置天体 / 卫星 | 10 / 30 |
 | 可选重力模型 / 轨道积分器 | 4 / 6 |
+<!-- metrics:end -->
 
 ## 太空域：八级框架
 

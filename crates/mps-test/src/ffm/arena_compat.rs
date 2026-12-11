@@ -1,4 +1,4 @@
-//! ABI lock-in test for `shared_arena` constants (OPTIMIZATION.md §10).
+//! ABI lock-in test for `shared_arena` constants.
 //!
 //! The 11 constants below pin the shared-memory arena's binary layout, which
 //! Java reads via `java.lang.foreign.MemorySegment` through `mps-ffm`. They
@@ -32,13 +32,10 @@ mod tests {
     /// shifted fields.
     ///
     /// The `*_PIN` constants immediately above (file-level, `cfg(test)`) are
-    /// re-exported to §N6's `version_consistency` test so that this file and
+    /// re-exported to `version_consistency`'s cross-check so that this file and
     /// that file agree on the canonical "current" versions — if either side
     /// drifts, both tests fail in their own terms AND a third cross-check
     /// fails.
-    ///
-    /// See OPTIMIZATION.md §10 for rationale and §13 for the dead-code
-    /// cleanup context.
     #[test]
     fn arena_constants_are_locked() {
         assert_eq!(
@@ -197,7 +194,7 @@ mod tests {
             mps_ffm::ABI_VERSION,
             ABI_VERSION_PIN,
             "mps-ffm::ABI_VERSION drifted — when ARENA_VERSION bumps this must bump in lockstep \
-             so Java raises IllegalStateException as a fail-safe (OPTIMIZATION.md §10)"
+             so Java raises IllegalStateException as a fail-safe"
         );
     }
 }

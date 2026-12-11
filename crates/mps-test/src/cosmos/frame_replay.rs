@@ -100,8 +100,9 @@ mod tests {
     /// （`[frame_count=1, dropped=0, magic, body_count, dt, bodies, event_count=0,
     ///    scopes.., attaches..]`), i.e. the single-frame form of `debug_recording_export`.
     ///
-    /// Hand-built rather than calling `mps-core`: `mps-cosmos` must not depend on it (BOUNDARY.md), and the replayer
-    /// must be able to consume **any** blob matching the v3 layout. This also proves the two layouts really agree.
+    /// Hand-built rather than calling `mps-core`: `mps-cosmos` must not depend on it (the
+    /// one-way dependency rule), and the replayer must be able to consume **any** blob
+    /// matching the v3 layout. This also proves the two layouts really agree.
     ///
     /// **Note: hand-writing `RECORDING_MAGIC_V3` here hides a class of real defect.** `mps-core`'s
     /// `RecordedFrame::magic()` picks the version by **content**: as soon as one scope carries sector
@@ -655,6 +656,43 @@ mod tests {
         assert_eq!(
             restore_frame(&mut target, &recorded[0]),
             Err(ReplayError::FrameGraph(FrameError::UnknownParent))
+        );
+    }
+
+    /// A recording claiming a chain **one frame past the depth budget** must be rejected at the graph
+    /// boundary, not half-restored into a chain the walk loops could spin on.
+    ///
+    /// This is the trust-boundary case of the depth guards (`root_of`, `is_ancestor`,
+    /// `position_in_root`, `rotation_in_root` all cap their parent walks at `MAX_FRAME_DEPTH` hops):
+    /// a recording or archive can claim a topology the constructors would refuse, and the restore
+    /// path has to answer with `DepthExceeded` instead of building it. The public constructors refuse
+    /// an over-deep chain themselves (`add_child` checks the budget), so a forged recording is the
+    /// **only** way to bring one to the door - which is exactly why it must be tested here.
+    #[test]
+    fn over_deep_recording_is_rejected_at_the_graph_boundary() {
+        let mut w = frame_world(OrbitIntegration::Verlet);
+        // Forge 9 entries: a root + 8 children, so the last child sits at depth 8 = budget + 1.
+        // Scope layout (`SCOPE_SLOTS = 16`): [0] id+1, [1] parent+1 (`0` = root), [2..5] origin,
+        // [5..9] quaternion, [9..12] omega, [12] edge_exp+1, [13..16] sector index.
+        let mut slots: Vec<f64> = Vec::new();
+        for id in 0..=8u32 {
+            let mut s = [0.0f64; SCOPE_SLOTS];
+            s[0] = id as f64 + 1.0;
+            s[1] = id as f64; // child `id` hangs off frame `id-1`; the root encodes 0
+            s[2] = 1.0; // a finite origin x
+            s[8] = 1.0; // quaternion w = 1 (a non-degenerate orientation)
+            slots.extend_from_slice(&s);
+        }
+        assert_eq!(
+            mps_cosmos::frame_replay::restore_from_slots(&mut w, &slots, &[]),
+            Err(ReplayError::FrameGraph(FrameError::DepthExceeded)),
+            "one frame past the budget must be rejected, not restored"
+        );
+        // The rejection stops at the boundary: the 8 legal frames stay, the over-deep one never lands.
+        assert_eq!(
+            w.frames().graph().len(),
+            8,
+            "the restore stops at the depth boundary instead of building an over-deep chain"
         );
     }
 

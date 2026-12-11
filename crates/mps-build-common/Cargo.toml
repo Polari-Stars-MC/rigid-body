@@ -5,8 +5,8 @@ edition.workspace = true
 publish = false
 
 # This crate is a build-time helper shared by `mps-core` and `mps-cosmos`
-# to invoke cbindgen from a single site (OPTIMIZATION.md §7). Source is
-# `lib.rs` only — it exposes one function, `run_cbindgen`.
+# to invoke cbindgen from a single site. Source is `lib.rs` only — it exposes
+# one function, `run_cbindgen`.
 
 [lib]
 name = "mps_build_common"

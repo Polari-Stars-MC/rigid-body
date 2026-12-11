@@ -175,3 +175,33 @@ fn the_backend_library_stems_are_stable() {
     assert_eq!(abi::NAME_CANN, "mps-cann");
     assert_eq!(abi::NAME_OPENCL, "mps-opencl");
 }
+
+/// The CUDA driver's result classification (POA s208): one event, one status.
+///
+/// The host latches a device unhealthy on `STATUS_DEVICE_LOST` and keeps it
+/// healthy on anything else, so the classification is behaviour: a grow that
+/// could not reserve the bytes must answer a budget - the device is alive and
+/// a smaller step still runs - while only a device that stopped existing
+/// answers a loss. This pins the table row by row without a GPU.
+#[test]
+fn the_cuda_result_classification_separates_budget_from_loss() {
+    use mps_cuda::{RESULT_STATUS, status_of};
+
+    // Success is not a failure, and an unnamed code keeps the conservative
+    // answer rather than inventing one.
+    assert_eq!(status_of(0), abi::STATUS_OK);
+    assert_eq!(status_of(802), abi::STATUS_DEVICE_LOST);
+
+    // Every classified code answers exactly the status the table names.
+    for (code, status) in RESULT_STATUS {
+        assert_eq!(status_of(*code), *status, "result code {code}");
+    }
+
+    // All three answers are represented, so a later edit that maps the whole
+    // table onto one class fails here instead of latching a live device.
+    let answers: std::collections::BTreeSet<i32> =
+        RESULT_STATUS.iter().map(|(_, status)| *status).collect();
+    assert!(answers.contains(&abi::STATUS_BUDGET_EXCEEDED));
+    assert!(answers.contains(&abi::STATUS_INIT_FAILED));
+    assert!(answers.contains(&abi::STATUS_DEVICE_LOST));
+}

@@ -66,7 +66,7 @@ jni_space!(int cosmosWorldDynamicBodySnapshot(
         int capacity
     ) {
     mps_cosmos::ffi::cosmos_world_dynamic_body_snapshot(
-        world as isize as *const CosmosWorld,
+        cwc(world),
         out_handles as isize as *mut u64,
         out_values as isize as *mut f64,
         u32_from_jint(capacity),
@@ -76,7 +76,7 @@ jni_space!(int cosmosWorldDynamicBodySnapshot(
 // Read the frame angular velocity (3×f64). Returns 1 = written, 0 = frame not found.
 jni_space!(int cosmosFrameAngularVelocityOut(long world, int frame, long out_xyz) {
     mps_cosmos::ffi::cosmos_frame_angular_velocity_out(
-        world as isize as *const CosmosWorld, frame as u32, pm::<f64>(out_xyz),
+        cwc(world), frame as u32, pm::<f64>(out_xyz),
     ) as jint
 });
 
@@ -103,14 +103,14 @@ jni_e_c!(int cosmosWorldSave(env _env, class _class, long world, byte_array path
         return -1;
     };
     mps_cosmos::ffi::cosmos_world_save(
-        world as isize as *const CosmosWorld, bytes.as_ptr(), bytes.len() as u32,
+        cwc(world), bytes.as_ptr(), bytes.len() as u32,
     ) as jint
 });
 
 // Read the body's in-frame position (3×f64). Returns 1 = in-frame coordinates, 0 = root-frame coordinates (the body carries no frame).
 jni_space!(int cosmosBodyFrameLocalOut(long world, long body, long out_xyz) {
     mps_cosmos::ffi::cosmos_body_frame_local_out(
-        world as isize as *const CosmosWorld, body as u64, pm::<f64>(out_xyz),
+        cwc(world), body as u64, pm::<f64>(out_xyz),
     ) as jint
 });
 
@@ -119,7 +119,7 @@ jni_space!(int cosmosBodyFrameLocalOut(long world, long body, long out_xyz) {
 jni_space!(int cosmosWorldExportFrameSlots(long world, long out_scopes, int out_scope_items,
         long out_attaches, int out_attach_items) {
     mps_cosmos::ffi::cosmos_world_export_frame_slots(
-        world as isize as *const CosmosWorld,
+        cwc(world),
         pm::<f64>(out_scopes), out_scope_items as u32,
         pm::<f64>(out_attaches), out_attach_items as u32,
     ) as jint
@@ -129,7 +129,7 @@ jni_space!(int cosmosWorldExportFrameSlots(long world, long out_scopes, int out_
 // Not exporting this segment means the recorded frames lose domain membership -- dynamics stay bit-identical, so nothing goes red.
 jni_space!(int cosmosWorldExportFrameDomains(long world, long out_domains, int out_items) {
     mps_cosmos::ffi::cosmos_world_export_frame_domains(
-        world as isize as *const CosmosWorld,
+        cwc(world),
         pm::<f64>(out_domains), out_items as u32,
     ) as jint
 });
@@ -148,12 +148,18 @@ jni_space!(int cosmosWorldExportFrameDomains(long world, long out_domains, int o
 #[unsafe(export_name = "Java_org_polaris2023_mps_MPSNative_cosmosWorldGetArenaDirectByteBuffer")]
 #[allow(non_snake_case)]
 pub extern "system" fn cosmosWorldGetArenaDirectByteBuffer(
-    env: JNIEnv,
+    // `new_direct_byte_buffer` needs `&mut self`, so the by-value parameter is
+    // taken mutably and a local mutable borrow is used below. The parameter is
+    // a copy of the pointer the JVM hands over, exactly the shape `ljni`
+    // expects; the exported symbol is unchanged.
+    mut env: JNIEnv,
     _class: jclass,
     world: jlong,
 ) -> ljni::sys::jobject {
-    catch_unwind(AssertUnwindSafe(|| {
-        let world = world as isize as *mut CosmosWorld;
+    // Same panic barrier as the `jni!` macro; `null` is the failure sentinel
+    // for a `jobject`.
+    crate::er::ffi_guard(std::ptr::null_mut(), || {
+        let world = cw(world);
         let addr = mps_cosmos::ffi::cosmos_world_get_shared_arena_address(world);
         let size = mps_cosmos::ffi::cosmos_world_get_shared_arena_size(world);
         if addr == 0 || size == 0 {
@@ -170,11 +176,8 @@ pub extern "system" fn cosmosWorldGetArenaDirectByteBuffer(
             );
             return std::ptr::null_mut();
         }
-        let env_raw: *mut JNIEnv = &raw const env as *mut _;
-        let env = unsafe { &mut *env_raw };
         unsafe { env.new_direct_byte_buffer(addr as _, size as _) }
             .map(|bb| bb.as_raw())
             .unwrap_or(std::ptr::null_mut())
-    }))
-    .unwrap_or(std::ptr::null_mut())
+    })
 }

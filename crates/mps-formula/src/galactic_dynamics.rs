@@ -9,10 +9,13 @@ use crate::error::{ERR_INVALID_ARGUMENT, set_error};
 use crate::math::{finite, finite_positive};
 
 /// Gravitational constant `G` in galactic units: (km/s)² pc / Msun.
-/// SI: G = 6.67430e-11 m³ kg^-1 s^-2 (`crate::constants::G`).
-/// Convert: 1 pc = `crate::constants::PARSEC`, 1 Msun = `crate::constants::M_SUN`,
-/// 1 km/s = 1000 m/s.  ⇒ G_units = G · Msun / (pc · (km/s)²) ≈ 4.302e-3.
-const G_UNITS: f64 = 4.302e-3;
+/// Derived from the single sources in [`crate::constants`]: the SI value `G`,
+/// one parsec [`crate::constants::PARSEC`] and one solar mass
+/// [`crate::constants::M_SUN`], with 1 km/s = 1000 m/s:
+/// `G_units = G · Msun / (pc · (km/s)²)` ≈ 4.301e-3. A restated literal here
+/// could only drift from `constants`; deriving it cannot.
+const G_UNITS: f64 =
+    crate::constants::G * crate::constants::M_SUN / (crate::constants::PARSEC * 1000.0 * 1000.0);
 
 /// Toomre Q stability parameter for a rotating thin disk:
 ///     Q = σ · κ / (π · G · Σ)

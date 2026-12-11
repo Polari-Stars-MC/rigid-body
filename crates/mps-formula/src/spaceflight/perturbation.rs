@@ -1,6 +1,6 @@
 //! `spaceflight::perturbation` submodule — orbital perturbations (J2/J3/J4, atmospheric drag, solar radiation pressure, Gauss variational, SGP4 secular, Sagnac, IGRF tilted dipole, solar activity density correction)
 //!
-//! Split out of the original 2040-line `spaceflight.rs` per OPTIMIZATION.md §N8.
+//! Split out of the original 2040-line `spaceflight.rs`.
 //! See [`super`] for the shared helpers (`finite`, `clamp_unit`,
 //! `stumpff_functions`) and numeric constants (`EPS`, `SIGMA`,
 //! `SPEED_OF_LIGHT`, `PI`, `TAU`).

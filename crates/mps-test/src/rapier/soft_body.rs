@@ -1,10 +1,13 @@
 #[cfg(test)]
 mod tests {
+    use std::ffi::CStr;
+
     use mps_core::rapier::collider::{
         collider_builder_build, collider_builder_create_sphere, world_insert_collider_with_parent,
     };
     use mps_core::rapier::error::{
-        ERR_INVALID_ARGUMENT, ERR_NOT_FOUND, ERR_NULL_POINTER, last_error_code,
+        ERR_INTERNAL, ERR_INVALID_ARGUMENT, ERR_NOT_FOUND, ERR_NULL_POINTER, ERR_OK,
+        last_error_code, last_error_message,
     };
     use mps_core::rapier::ffi::VoxelColliderOptions;
     use mps_core::rapier::ffi::{
@@ -57,6 +60,15 @@ mod tests {
             y: -9.81,
             z: 0.0,
         })
+    }
+
+    /// Current thread's last-error message as an owned string.
+    fn last_message() -> String {
+        let ptr = last_error_message();
+        assert!(!ptr.is_null());
+        unsafe { CStr::from_ptr(ptr) }
+            .to_string_lossy()
+            .into_owned()
     }
 
     #[test]
@@ -4848,6 +4860,79 @@ mod tests {
             soft_body_restore_state(world, u32::MAX, buf.as_ptr(), buf.len() as u32),
             Bool::FALSE
         );
+
+        world_destroy(world);
+    }
+
+    /// A stale soft-body id must be reported as `ERR_NOT_FOUND` with a message
+    /// naming the situation — never the `ERR_INTERNAL` sentinel the `ffi_guard`
+    /// panic barrier would produce. Destroying the body and restoring into its
+    /// old id is the reachable shape of that stale-handle case.
+    #[test]
+    fn soft_body_restore_state_reports_not_found_for_unknown_id() {
+        let world = make_world();
+        let id = soft_body_create(
+            world,
+            Vec3 {
+                x: 0.0,
+                y: -9.81,
+                z: 0.0,
+            },
+        );
+        let a = soft_body_add_particle(world, id, 0.0, 1.0, 0.0, 1.0, Bool::FALSE);
+        soft_body_add_particle(world, id, 1.0, 1.0, 0.0, 1.0, Bool::FALSE);
+        soft_body_add_spring(world, id, a, 1, 50.0, 0.1);
+
+        let size = soft_body_state_size(world, id);
+        assert!(
+            size > 0 && size != u32::MAX,
+            "state size should be positive"
+        );
+        let mut buf: Vec<u8> = vec![0u8; size as usize];
+        assert_eq!(
+            soft_body_save_state(world, id, buf.as_mut_ptr(), buf.len() as u32),
+            Bool::TRUE
+        );
+
+        // Destroy the body, then restore into the stale id.
+        assert_eq!(soft_body_destroy(world, id), Bool::TRUE);
+        assert_eq!(
+            soft_body_restore_state(world, id, buf.as_ptr(), buf.len() as u32),
+            Bool::FALSE
+        );
+        assert_eq!(last_error_code(), ERR_NOT_FOUND);
+        assert_ne!(last_error_code(), ERR_INTERNAL);
+        assert!(
+            last_message().contains("unknown id"),
+            "message must name the stale id, got: {}",
+            last_message()
+        );
+
+        // A null data pointer is still rejected without an internal panic.
+        assert_eq!(
+            soft_body_restore_state(world, id, std::ptr::null(), 0),
+            Bool::FALSE
+        );
+        assert_ne!(last_error_code(), ERR_INTERNAL);
+
+        // A live body is unaffected: create, save, restore round-trips fine.
+        let live = soft_body_create(world, Vec3::default());
+        let p = soft_body_add_particle(world, live, 0.0, 1.0, 0.0, 1.0, Bool::FALSE);
+        soft_body_add_particle(world, live, 1.0, 1.0, 0.0, 1.0, Bool::FALSE);
+        soft_body_add_spring(world, live, p, 1, 50.0, 0.1);
+        let live_size = soft_body_state_size(world, live);
+        assert!(live_size > 0 && live_size != u32::MAX);
+        let mut live_buf: Vec<u8> = vec![0u8; live_size as usize];
+        assert_eq!(
+            soft_body_save_state(world, live, live_buf.as_mut_ptr(), live_buf.len() as u32),
+            Bool::TRUE
+        );
+        assert_eq!(
+            soft_body_restore_state(world, live, live_buf.as_ptr(), live_buf.len() as u32),
+            Bool::TRUE
+        );
+        assert_eq!(last_error_code(), ERR_OK);
+        assert_eq!(soft_body_particle_count(world, live), 2);
 
         world_destroy(world);
     }

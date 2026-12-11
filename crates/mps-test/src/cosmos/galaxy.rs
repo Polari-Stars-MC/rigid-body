@@ -211,8 +211,15 @@ mod tests {
         let g = w.frames().graph();
         for (idx, sector) in &f.sectors {
             let name = g.frame(*sector).unwrap().name().expect("sector name");
+            // The name is the shared formatter's output verbatim: `Sector (x, y, z)` (English, ASCII -
+            // it reaches host logs, archives and recording streams).
+            assert_eq!(
+                name,
+                mps_cosmos::galaxy::sector_name(*idx),
+                "sector name must come from the shared formatter; got {name:?}"
+            );
             assert!(
-                name.contains("星域"),
+                name.contains("Sector"),
                 "sector name must describe the region; got {name:?}"
             );
             assert!(
@@ -224,6 +231,30 @@ mod tests {
                 star_by_name(name).is_none(),
                 "a sector must not be named after a star; got {name:?}"
             );
+        }
+    }
+
+    /// The self-built skeleton (Universe -> Domain -> Galaxy) carries the shared English constants,
+    /// and every default frame name in the catalogue build is ASCII.
+    #[test]
+    fn self_built_skeleton_names_are_the_english_constants() {
+        use mps_cosmos::galaxy::{LOCAL_GROUP_NAME, MILKY_WAY_NAME};
+        let mut w = world();
+        let f = build_nearby_stars(&mut w, None).expect("build");
+        let g = w.frames().graph();
+        let domain = g
+            .frame(f.galaxy)
+            .unwrap()
+            .parent()
+            .expect("galaxy hangs off a domain");
+        assert_eq!(g.frame(f.galaxy).unwrap().name(), Some(MILKY_WAY_NAME));
+        assert_eq!(g.frame(domain).unwrap().name(), Some(LOCAL_GROUP_NAME));
+        // Every name this module writes is ASCII English: catalogue names are ASCII already, and
+        // the skeleton names must be too.
+        for id in g.ids() {
+            if let Some(name) = g.frame(id).unwrap().name() {
+                assert!(name.is_ascii(), "frame name must be ASCII, got {name:?}");
+            }
         }
     }
     /// **Multi-star systems really run**: after registering gravity sources, a ship inside Proxima's frame feels gravity.

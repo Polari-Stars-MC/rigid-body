@@ -2,7 +2,7 @@
 
 **mps** is both metres per second and Motion Physics System: a Rust workspace physics engine that runs double-precision rigid-body simulation and puts the world, bodies, collision, queries, events and the whole space domain behind a stable **C ABI**. A JVM host reaches it through the JNI cdylib (`libmps`) or through FFM; Rapier types never cross the boundary.
 
-- Version **0.1.4**, edition 2024, **18 crates**, roughly 200k lines of Rust.
+- Version **0.1.4**, edition 2024, **19 crates**, roughly 200k lines of Rust.
 - Exactly two public surfaces: the generated C headers (`rigid_body.h`, `cosmos.h`, plus the optional `mps_unsafe.h` for a host that reaches the arenas through `sun.misc.Unsafe`) and the Java class `org.polaris2023.mps.MPSNative`.
 - `rapier/` is a vendored Rapier fork with its own workspace, pulled in as a path dependency.
 
@@ -28,7 +28,7 @@ In long orbits, spaceflight and n-body work, f32 drift is not acceptable. Precis
 | `mps-web` | Dioxus SSR documentation site (zh-CN / en) | — |
 | `mps-build-common` | The cbindgen invocation the three published headers share | — |
 | `mps-bindgen-macro` | `#[java_struct]` / `#[java_enum]` markers that `gen-java` scans | Generates no runtime code |
-| `xtask` | The acceptance gate and generators (`verify` / `dump-metrics` / `gen-java` / `web-audit`) | — |
+| `xtask` | The acceptance gate and generators (`verify` / `dump-metrics` / `readme-metrics` / `gen-java` / `web-audit`) | — |
 
 The loadable GPU stack: one type-only contract, one dispatcher and four device backends. None of
 these is a dependency of the shipped libraries — they are built next to them and opened at run time
@@ -48,19 +48,21 @@ Dependencies are strictly one-way: `mps-formula` / `mps-mode-abi` / `mps-arena` 
 
 ## Scale (current snapshot)
 
-The numbers come from `cargo run -p xtask -- dump-metrics` (output: `crates/mps-web/src/metrics.rs`, never edited by hand) and move with the code:
+The numbers come from `cargo run -p xtask -- dump-metrics` (output: `crates/mps-web/src/metrics.rs`, never edited by hand) and move with the code; the table itself is synced in place by `cargo run -p xtask -- readme-metrics`:
 
+<!-- metrics:begin -->
 | Metric | Value |
 | --- | --- |
 | Workspace crates | 19 |
-| Tests (`mps-test`, mirroring every crate) | 2372 |
-| `mps-formula` submodules (disciplines + scientists) / public functions | 147 / 952 |
-| `mps-core` C exports (`pub extern "C"`) | 1120 |
-| `mps-cosmos` C exports (`cosmos_*`) | 141 |
+| Tests (`mps-test`, mirroring every crate) | 2572 |
+| `mps-formula` submodules (disciplines + scientists) / public functions | 147 / 977 |
+| `mps-core` C exports (`pub extern "C"`) | 1127 |
+| `mps-cosmos` C exports (`cosmos_*`) | 152 |
 | `mps-formula` C exports | 163 |
-| JNI entries (`MPSNative` methods) | 856 |
+| JNI entries (`MPSNative` methods) | 905 |
 | Built-in celestial bodies / moons | 10 / 30 |
 | Selectable gravity models / orbit integrators | 4 / 6 |
+<!-- metrics:end -->
 
 ## The space domain: eight frame levels
 

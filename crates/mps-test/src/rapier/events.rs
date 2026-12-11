@@ -890,19 +890,25 @@ mod tests {
     }
 
     #[test]
-    fn disabled_pair_filter_callbacks_report_unsupported() {
+    fn pair_filter_callback_registration_accepts_zero_and_rejects_null_world() {
         let world = mps_core::rapier::world::world_create(Vec3::default());
 
         world_set_contact_pair_filter_callback(std::ptr::null_mut(), 0, 0);
         assert_eq!(last_error_code(), ERR_NULL_POINTER);
         world_set_intersection_pair_filter_callback(std::ptr::null_mut(), 0, 0);
         assert_eq!(last_error_code(), ERR_NULL_POINTER);
+        world_set_contact_modification_callback(std::ptr::null_mut(), 0, 0);
+        assert_eq!(last_error_code(), ERR_NULL_POINTER);
 
-        // External pair-filter callbacks are disabled for ABI safety.
+        // s219: the pair-filter / contact-modification entries are open now. A
+        // zero callback address unregisters (the documented no-op path), so a
+        // valid world answers ERR_OK instead of the old permanent refusal.
         world_set_contact_pair_filter_callback(world, 0, 0);
-        assert_eq!(last_error_code(), ERR_UNSUPPORTED);
+        assert_eq!(last_error_code(), ERR_OK);
         world_set_intersection_pair_filter_callback(world, 0, 0);
-        assert_eq!(last_error_code(), ERR_UNSUPPORTED);
+        assert_eq!(last_error_code(), ERR_OK);
+        world_set_contact_modification_callback(world, 0, 0);
+        assert_eq!(last_error_code(), ERR_OK);
 
         mps_core::rapier::world::world_destroy(world);
     }
@@ -1779,6 +1785,522 @@ fn reinit_during_concurrent_drain_fails_cleanly() {
         Bool::TRUE,
         "post-concurrency init must succeed"
     );
+    mps_core::rapier::world::world_destroy(world);
+}
+// =========================================================================
+// s219 (POA): external pair-filter / contact-modification hooks.
+//
+// The callbacks are POD-only `extern "C"` functions registered by address.
+// They run on the physics thread inside `world_step`, see handles and numbers
+// only, and are refused by the re-entrancy detector when they call back into
+// any gate-taking entry. The three tests below pin exactly those promises:
+// the filter decision takes effect, re-entry is refused instead of deadlocking
+// or aliasing, and unregistration restores the defaults.
+// =========================================================================
+
+#[test]
+fn contact_pair_filter_rejects_one_pair_and_clear_restores_collisions() {
+    use mps_core::rapier::error::{ERR_OK, last_error_code};
+    use mps_core::rapier::events::{
+        world_clear_contact_pair_filter_callback, world_clear_events, world_get_collision_events,
+        world_set_contact_pair_filter_callback,
+    };
+    use mps_core::rapier::ffi::{BodyStatus, CollisionEventRecord, ShapeDesc, Vec3, WorldHandle};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    /// Packed collider handle the test filter rejects (either pair order).
+    static REJECTED: AtomicU64 = AtomicU64::new(0);
+
+    /// The registered POD callback shape (see the C entry's documentation).
+    type PairFilterFn = unsafe extern "C" fn(
+        *mut std::ffi::c_void,
+        u64,
+        u64,
+        u64,
+        u64,
+        *const Vec3,
+        *const Vec3,
+    ) -> i32;
+
+    unsafe extern "C" fn reject_one_pair(
+        _user_data: *mut std::ffi::c_void,
+        collider1: u64,
+        collider2: u64,
+        _rigid_body1: u64,
+        _rigid_body2: u64,
+        _position1: *const Vec3,
+        _position2: *const Vec3,
+    ) -> i32 {
+        let rejected = REJECTED.load(Ordering::Relaxed);
+        if collider1 == rejected || collider2 == rejected {
+            -1
+        } else {
+            1
+        }
+    }
+
+    /// One fixed ground plus one overlapping dynamic cube, with collision
+    /// events enabled on both colliders. Returns the body handle and the
+    /// collider handle.
+    fn ground_and_cube(world: *mut WorldHandle, x: f64) -> (u64, u64) {
+        let ground_builder =
+            mps_core::rapier::rigid_body::rigid_body_builder_create(BodyStatus::Fixed as u32);
+        mps_core::rapier::rigid_body::rigid_body_builder_set_translation(
+            ground_builder,
+            Vec3 { x, y: -0.5, z: 0.0 },
+        );
+        let ground = mps_core::rapier::rigid_body::world_insert_rigid_body(
+            world,
+            mps_core::rapier::rigid_body::rigid_body_builder_build(ground_builder),
+        );
+        let ground_collider = mps_core::rapier::collider::collider_builder_create_ex(ShapeDesc {
+            shape_type: 1,
+            a: 2.0,
+            b: 0.25,
+            c: 2.0,
+            d: 0.0,
+        });
+        mps_core::rapier::collider::collider_builder_set_active_events(ground_collider, 1);
+        mps_core::rapier::collider::world_insert_collider_with_parent(
+            world,
+            mps_core::rapier::collider::collider_builder_build(ground_collider),
+            ground,
+        );
+
+        let cube_builder =
+            mps_core::rapier::rigid_body::rigid_body_builder_create(BodyStatus::Dynamic as u32);
+        mps_core::rapier::rigid_body::rigid_body_builder_set_translation(
+            cube_builder,
+            Vec3 { x, y: -0.1, z: 0.0 },
+        );
+        mps_core::rapier::rigid_body::rigid_body_builder_set_additional_mass(cube_builder, 1.0);
+        let cube = mps_core::rapier::rigid_body::world_insert_rigid_body(
+            world,
+            mps_core::rapier::rigid_body::rigid_body_builder_build(cube_builder),
+        );
+        let cube_collider = mps_core::rapier::collider::collider_builder_create_ex(ShapeDesc {
+            shape_type: 1,
+            a: 0.25,
+            b: 0.25,
+            c: 0.25,
+            d: 0.0,
+        });
+        mps_core::rapier::collider::collider_builder_set_active_events(cube_collider, 1);
+        let collider_handle = mps_core::rapier::collider::world_insert_collider_with_parent(
+            world,
+            mps_core::rapier::collider::collider_builder_build(cube_collider),
+            cube,
+        );
+        (cube, collider_handle)
+    }
+
+    // Zero gravity: both stacks stay overlapped for the whole test.
+    let world = mps_core::rapier::world::world_create(Vec3::default());
+    // Stack A at x = 0 is the pair under test, stack B at x = 5 the control.
+    let (_, rejected_collider) = ground_and_cube(world, 0.0);
+    ground_and_cube(world, 5.0);
+
+    REJECTED.store(rejected_collider, Ordering::Relaxed);
+
+    let callback: PairFilterFn = reject_one_pair;
+    world_set_contact_pair_filter_callback(world, callback as usize, 0);
+    assert_eq!(last_error_code(), ERR_OK);
+
+    mps_core::rapier::world::world_step(world, 1.0 / 60.0);
+
+    let mut out = vec![CollisionEventRecord::default(); 16];
+    let drained = world_get_collision_events(world, out.as_mut_ptr(), 16);
+    assert!(
+        drained >= 1,
+        "the control pair must keep producing collision events"
+    );
+    for event in &out[..drained as usize] {
+        assert_ne!(
+            event.collider1, rejected_collider,
+            "the rejected pair must not appear in the event stream"
+        );
+        assert_ne!(
+            event.collider2, rejected_collider,
+            "the rejected pair must not appear in the event stream"
+        );
+    }
+
+    // Clearing the entry restores the default pair behaviour: the rejected
+    // pair reports its contact again.
+    world_clear_events(world);
+    world_clear_contact_pair_filter_callback(world);
+    assert_eq!(last_error_code(), ERR_OK);
+
+    mps_core::rapier::world::world_step(world, 1.0 / 60.0);
+    let drained = world_get_collision_events(world, out.as_mut_ptr(), 16);
+    let restored = out[..drained as usize]
+        .iter()
+        .any(|event| event.collider1 == rejected_collider || event.collider2 == rejected_collider);
+    assert!(
+        restored,
+        "clearing the filter must restore the rejected pair"
+    );
+
+    mps_core::rapier::world::world_destroy(world);
+}
+
+#[test]
+fn pair_filter_callback_reentrant_call_is_refused_with_unsupported() {
+    use mps_core::rapier::error::{ERR_OK, ERR_UNSUPPORTED, last_error_code, last_error_message};
+    use mps_core::rapier::events::{
+        world_clear_contact_pair_filter_callback, world_set_contact_pair_filter_callback,
+    };
+    use mps_core::rapier::ffi::{BodyStatus, QueryFilterDesc, ShapeDesc, Vec3, WorldHandle};
+    use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+
+    /// Error codes the re-entrant probes recorded inside the callback.
+    static STEP_ERROR: AtomicU32 = AtomicU32::new(0);
+    static QUERY_COUNT: AtomicU32 = AtomicU32::new(0);
+    static CLEAR_ERROR: AtomicU32 = AtomicU32::new(0);
+    static CALLS: AtomicU32 = AtomicU32::new(0);
+    /// The detector's refusal message, captured inside the callback.
+    static REFUSAL_MESSAGE: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+    /// The world the callback runs inside. The POD contract deliberately does
+    /// not hand the world out, so a host keeps its own registry — exactly the
+    /// situation this test reproduces.
+    static STEPPING_WORLD: AtomicUsize = AtomicUsize::new(0);
+
+    type PairFilterFn = unsafe extern "C" fn(
+        *mut std::ffi::c_void,
+        u64,
+        u64,
+        u64,
+        u64,
+        *const Vec3,
+        *const Vec3,
+    ) -> i32;
+
+    unsafe extern "C" fn reentrant_filter(
+        _user_data: *mut std::ffi::c_void,
+        _collider1: u64,
+        _collider2: u64,
+        _rigid_body1: u64,
+        _rigid_body2: u64,
+        _position1: *const Vec3,
+        _position2: *const Vec3,
+    ) -> i32 {
+        CALLS.fetch_add(1, Ordering::SeqCst);
+        let world = STEPPING_WORLD.load(Ordering::SeqCst) as *mut WorldHandle;
+        // Exclusive re-entry: `world_step` needs the gate this thread already
+        // holds. Reaching the next line proves it was refused instead of
+        // deadlocking (the RwLock is not re-entrant) or aliasing the step's
+        // live world. The entry's own else-branch flattens any gate refusal to
+        // ERR_NULL_POINTER, so the code alone is not the detector's; the
+        // detector's own code and message are pinned by the third probe below.
+        mps_core::rapier::world::world_step(world, 1.0 / 60.0);
+        STEP_ERROR.store(last_error_code(), Ordering::SeqCst);
+        // Shared re-entry through a query entry: the probe point sits inside
+        // the overlapping colliders, so a query that actually ran would report
+        // at least one hit; 0 proves the refusal happened first.
+        let count = mps_core::rapier::query::query_intersect_point_count(
+            world,
+            Vec3::default(),
+            QueryFilterDesc::default(),
+        );
+        QUERY_COUNT.store(count, Ordering::SeqCst);
+        // A clear entry does not overwrite the slot on a refused acquisition,
+        // so the detector's own ERR_UNSUPPORTED and message survive here.
+        world_clear_contact_pair_filter_callback(world);
+        CLEAR_ERROR.store(last_error_code(), Ordering::SeqCst);
+        let message = unsafe { std::ffi::CStr::from_ptr(last_error_message()) };
+        *REFUSAL_MESSAGE.lock().unwrap() = message.to_string_lossy().into_owned();
+        // A benign decision: the pair is accepted so the step stays well-formed.
+        1
+    }
+
+    let world = mps_core::rapier::world::world_create(Vec3::default());
+    STEPPING_WORLD.store(world as usize, Ordering::SeqCst);
+
+    // One overlapping pair, so the registered filter is consulted.
+    let ground_builder =
+        mps_core::rapier::rigid_body::rigid_body_builder_create(BodyStatus::Fixed as u32);
+    mps_core::rapier::rigid_body::rigid_body_builder_set_translation(
+        ground_builder,
+        Vec3 {
+            x: 0.0,
+            y: -0.5,
+            z: 0.0,
+        },
+    );
+    let ground = mps_core::rapier::rigid_body::world_insert_rigid_body(
+        world,
+        mps_core::rapier::rigid_body::rigid_body_builder_build(ground_builder),
+    );
+    let ground_collider = mps_core::rapier::collider::collider_builder_create_ex(ShapeDesc {
+        shape_type: 1,
+        a: 2.0,
+        b: 0.25,
+        c: 2.0,
+        d: 0.0,
+    });
+    mps_core::rapier::collider::world_insert_collider_with_parent(
+        world,
+        mps_core::rapier::collider::collider_builder_build(ground_collider),
+        ground,
+    );
+    let cube_builder =
+        mps_core::rapier::rigid_body::rigid_body_builder_create(BodyStatus::Dynamic as u32);
+    mps_core::rapier::rigid_body::rigid_body_builder_set_translation(
+        cube_builder,
+        Vec3 {
+            x: 0.0,
+            y: -0.1,
+            z: 0.0,
+        },
+    );
+    mps_core::rapier::rigid_body::rigid_body_builder_set_additional_mass(cube_builder, 1.0);
+    let cube = mps_core::rapier::rigid_body::world_insert_rigid_body(
+        world,
+        mps_core::rapier::rigid_body::rigid_body_builder_build(cube_builder),
+    );
+    let cube_collider = mps_core::rapier::collider::collider_builder_create_ex(ShapeDesc {
+        shape_type: 1,
+        a: 0.25,
+        b: 0.25,
+        c: 0.25,
+        d: 0.0,
+    });
+    mps_core::rapier::collider::world_insert_collider_with_parent(
+        world,
+        mps_core::rapier::collider::collider_builder_build(cube_collider),
+        cube,
+    );
+
+    let callback: PairFilterFn = reentrant_filter;
+    world_set_contact_pair_filter_callback(world, callback as usize, 0);
+    assert_eq!(last_error_code(), ERR_OK);
+
+    mps_core::rapier::world::world_step(world, 1.0 / 60.0);
+
+    assert!(
+        CALLS.load(Ordering::SeqCst) >= 1,
+        "the filter must have been consulted for the overlapping pair"
+    );
+    assert_ne!(
+        STEP_ERROR.load(Ordering::SeqCst),
+        ERR_OK,
+        "the re-entrant world_step must be refused, not silently accepted"
+    );
+    assert_eq!(
+        QUERY_COUNT.load(Ordering::SeqCst),
+        0,
+        "the re-entrant query must be refused before it touches the world"
+    );
+    assert_eq!(
+        CLEAR_ERROR.load(Ordering::SeqCst),
+        ERR_UNSUPPORTED,
+        "the re-entrancy detector reports ERR_UNSUPPORTED"
+    );
+    assert_eq!(
+        REFUSAL_MESSAGE.lock().unwrap().as_str(),
+        "world cannot be re-entered from inside one of its own calls",
+        "the refusal must come from the re-entrancy detector, not a null check"
+    );
+
+    mps_core::rapier::world::world_destroy(world);
+    STEPPING_WORLD.store(0, Ordering::SeqCst);
+}
+
+#[test]
+fn contact_modification_callback_discards_contacts_and_stamps_hook_bit() {
+    use mps_core::rapier::error::{ERR_OK, last_error_code};
+    use mps_core::rapier::events::world_set_contact_modification_callback;
+    use mps_core::rapier::ffi::{BodyStatus, Bool, ShapeDesc, Vec3, WorldHandle};
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    /// `ActiveHooks` bits of `collider`, read back through the published copy
+    /// entry so the test does not reach into the physics world directly (the
+    /// same helper shape the `mod tests` copy uses).
+    fn copied_active_hooks(world: *mut WorldHandle, collider: u64) -> u32 {
+        let copy = mps_core::rapier::collider::world_copy_collider(world, collider);
+        assert!(!copy.is_null());
+        let bits = unsafe { (*copy).inner.active_hooks().bits() };
+        mps_core::rapier::collider::collider_destroy_raw(copy);
+        bits
+    }
+
+    /// How many manifolds the external modification callback has seen.
+    static CALLS: AtomicU32 = AtomicU32::new(0);
+
+    /// The registered POD callback shape (see the C entry's documentation).
+    type ContactModificationFn = unsafe extern "C" fn(
+        *mut std::ffi::c_void,
+        u64,
+        u64,
+        u64,
+        u64,
+        u32,
+        f64,
+        *mut Vec3,
+        *mut f64,
+        *mut f64,
+        *mut u32,
+        *mut Bool,
+    );
+
+    unsafe extern "C" fn discard_contacts(
+        _user_data: *mut std::ffi::c_void,
+        _collider1: u64,
+        _collider2: u64,
+        _rigid_body1: u64,
+        _rigid_body2: u64,
+        contact_count: u32,
+        _penetration: f64,
+        normal: *mut Vec3,
+        friction: *mut f64,
+        restitution: *mut f64,
+        _manifold_user_data: *mut u32,
+        discard_contacts: *mut Bool,
+    ) {
+        CALLS.fetch_add(1, Ordering::SeqCst);
+        // Read-only probes first: the POD view must carry the manifold's data.
+        assert!(
+            contact_count >= 1,
+            "the view must report the solver contacts"
+        );
+        assert!(!normal.is_null());
+        // Then edit: keep the coefficients, drop every solver contact.
+        unsafe {
+            assert!(!friction.is_null());
+            *friction = 0.5;
+            assert!(!restitution.is_null());
+            *restitution = 0.0;
+            *discard_contacts = Bool::TRUE;
+        }
+    }
+
+    // Gravity, a fixed ground (top surface y = -0.25) and a dynamic ball that
+    // starts 0.1 above it.
+    let world = mps_core::rapier::world::world_create(Vec3 {
+        x: 0.0,
+        y: -9.81,
+        z: 0.0,
+    });
+    let ground_builder =
+        mps_core::rapier::rigid_body::rigid_body_builder_create(BodyStatus::Fixed as u32);
+    mps_core::rapier::rigid_body::rigid_body_builder_set_translation(
+        ground_builder,
+        Vec3 {
+            x: 0.0,
+            y: -0.5,
+            z: 0.0,
+        },
+    );
+    let ground = mps_core::rapier::rigid_body::world_insert_rigid_body(
+        world,
+        mps_core::rapier::rigid_body::rigid_body_builder_build(ground_builder),
+    );
+    let ground_collider = mps_core::rapier::collider::collider_builder_create_ex(ShapeDesc {
+        shape_type: 1,
+        a: 2.0,
+        b: 0.25,
+        c: 2.0,
+        d: 0.0,
+    });
+    let ground_collider_handle = mps_core::rapier::collider::world_insert_collider_with_parent(
+        world,
+        mps_core::rapier::collider::collider_builder_build(ground_collider),
+        ground,
+    );
+    let ball_builder =
+        mps_core::rapier::rigid_body::rigid_body_builder_create(BodyStatus::Dynamic as u32);
+    mps_core::rapier::rigid_body::rigid_body_builder_set_translation(
+        ball_builder,
+        Vec3 {
+            x: 0.0,
+            y: 0.1,
+            z: 0.0,
+        },
+    );
+    mps_core::rapier::rigid_body::rigid_body_builder_set_additional_mass(ball_builder, 1.0);
+    let ball = mps_core::rapier::rigid_body::world_insert_rigid_body(
+        world,
+        mps_core::rapier::rigid_body::rigid_body_builder_build(ball_builder),
+    );
+    let ball_collider = mps_core::rapier::collider::collider_builder_create_ex(ShapeDesc {
+        shape_type: 0,
+        a: 0.25,
+        b: 0.0,
+        c: 0.0,
+        d: 0.0,
+    });
+    let ball_collider_handle = mps_core::rapier::collider::world_insert_collider_with_parent(
+        world,
+        mps_core::rapier::collider::collider_builder_build(ball_collider),
+        ball,
+    );
+
+    // Register the modification callback: rapier must now consult it, which
+    // requires the MODIFY_SOLVER_CONTACTS bit on the colliders.
+    let callback: ContactModificationFn = discard_contacts;
+    world_set_contact_modification_callback(world, callback as usize, 0);
+    assert_eq!(last_error_code(), ERR_OK);
+    assert_eq!(
+        copied_active_hooks(world, ball_collider_handle) & 0b0100,
+        0,
+        "the hook bit is applied by the step, not at registration"
+    );
+
+    for _ in 0..60 {
+        mps_core::rapier::world::world_step(world, 1.0 / 60.0);
+    }
+
+    assert!(
+        CALLS.load(Ordering::SeqCst) >= 1,
+        "the modification callback must see the contact manifold"
+    );
+    // The discards took the solver's impulses away, so the ball fell through
+    // the ground instead of resting on it (free fall for 1 s).
+    let fallen = mps_core::rapier::rigid_body::rigid_body_get_translation(world, ball);
+    assert!(
+        fallen.y < -1.0,
+        "the ball must fall through, got y = {}",
+        fallen.y
+    );
+    // The registration also stamped the hook bit while the callback was live.
+    assert_eq!(
+        copied_active_hooks(world, ball_collider_handle) & 0b0100,
+        0b0100,
+        "a registered modification callback stamps MODIFY_SOLVER_CONTACTS"
+    );
+
+    // Unregistering (a zero address) clears the callback and the bit, and the
+    // ball comes to rest on the ground again.
+    world_set_contact_modification_callback(world, 0, 0);
+    assert_eq!(last_error_code(), ERR_OK);
+    mps_core::rapier::rigid_body::rigid_body_set_translation(
+        world,
+        ball,
+        Vec3 {
+            x: 0.0,
+            y: 0.1,
+            z: 0.0,
+        },
+        Bool::TRUE,
+    );
+    mps_core::rapier::rigid_body::rigid_body_set_linvel(world, ball, Vec3::default(), Bool::TRUE);
+
+    for _ in 0..60 {
+        mps_core::rapier::world::world_step(world, 1.0 / 60.0);
+    }
+
+    let resting = mps_core::rapier::rigid_body::rigid_body_get_translation(world, ball);
+    assert!(
+        resting.y > -0.5,
+        "after clearing the callback the ball must rest on the ground, got y = {}",
+        resting.y
+    );
+    assert_eq!(
+        copied_active_hooks(world, ball_collider_handle) & 0b0100,
+        0,
+        "unregistering the callback clears MODIFY_SOLVER_CONTACTS again"
+    );
+
     mps_core::rapier::world::world_destroy(world);
 }
 

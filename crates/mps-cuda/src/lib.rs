@@ -41,6 +41,11 @@ mod nvrtc;
 mod rigid_stage;
 mod soft_stage;
 
+// The classification is pure and reviewable on its own, so the mirror in
+// `mps-test` pins it row by row without a GPU (POA s208). Rust-visible only:
+// no new C symbol, and the published ABI is untouched.
+pub use driver::{RESULT_STATUS, status_of};
+
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -143,9 +148,13 @@ fn recorded_probe_failure(status: i32, message: String) -> i32 {
 }
 
 /// The ABI version this library was built against.
+///
+/// `guard_len` answers `-1` if the panic barrier ever fires, which as a `u32` is
+/// far past [`abi::ABI_VERSION`]: a version that cannot be computed refuses the
+/// library instead of claiming to be current.
 #[unsafe(no_mangle)]
 pub extern "C" fn mps_gpu_abi_version_v1() -> u32 {
-    abi::ABI_VERSION
+    abi::guard_len(|| i64::from(abi::ABI_VERSION)) as u32
 }
 
 /// Open a device and describe it.
@@ -199,9 +208,14 @@ pub unsafe extern "C" fn mps_gpu_probe_v1(
 /// `handle` must be a live handle this library produced.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mps_gpu_retain_v1(handle: abi::DeviceHandle) -> abi::DeviceHandle {
-    if let Some(device) = unsafe { device(handle) } {
-        device.refs.fetch_add(1, Ordering::AcqRel);
-    }
+    // Guarded like every other export: a panic must not unwind into the host,
+    // and the counter it would have bumped is not worth crashing it for.
+    abi::guard_status(|| {
+        if let Some(device) = unsafe { device(handle) } {
+            device.refs.fetch_add(1, Ordering::AcqRel);
+        }
+        abi::STATUS_OK
+    });
     handle
 }
 
@@ -213,12 +227,17 @@ pub unsafe extern "C" fn mps_gpu_retain_v1(handle: abi::DeviceHandle) -> abi::De
 /// the caller.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mps_gpu_release_v1(handle: abi::DeviceHandle) {
-    let Some(device) = (unsafe { device(handle) }) else {
-        return;
-    };
-    if device.refs.fetch_sub(1, Ordering::AcqRel) == 1 {
-        unsafe { drop(Box::from_raw(handle as *mut CudaDevice)) };
-    }
+    // Guarded like every other export: `Drop` runs device teardown here, and a
+    // panic inside it must not cross the C ABI.
+    abi::guard_status(|| {
+        let Some(device) = (unsafe { device(handle) }) else {
+            return abi::STATUS_OK;
+        };
+        if device.refs.fetch_sub(1, Ordering::AcqRel) == 1 {
+            unsafe { drop(Box::from_raw(handle as *mut CudaDevice)) };
+        }
+        abi::STATUS_OK
+    });
 }
 
 /// Describe the device again.
@@ -250,10 +269,10 @@ pub unsafe extern "C" fn mps_gpu_info_v1(
 /// `handle` must be live.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mps_gpu_healthy_v1(handle: *const std::ffi::c_void) -> i32 {
-    match unsafe { device(handle as abi::DeviceHandle) } {
+    abi::guard_status(|| match unsafe { device(handle as abi::DeviceHandle) } {
         Some(device) => i32::from(device.healthy.load(Ordering::Relaxed)),
         None => 0,
-    }
+    })
 }
 
 /// Copy the last failure message (two-call protocol: `cap == 0` reports the size).
@@ -297,9 +316,12 @@ pub unsafe extern "C" fn mps_gpu_backend_name_v1(buf: *mut u8, cap: usize) -> i6
 }
 
 /// A single-backend library offers one candidate.
+///
+/// `guard_len` answers `-1` if the panic barrier ever fires, which as a `u32`
+/// reports no candidate at all rather than a count the host cannot trust.
 #[unsafe(no_mangle)]
 pub extern "C" fn mps_gpu_backend_count_v1() -> u32 {
-    1
+    abi::guard_len(|| 1) as u32
 }
 
 /// Run the fluid pair stage.

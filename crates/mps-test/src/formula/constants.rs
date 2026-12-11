@@ -85,4 +85,20 @@ mod tests {
         assert_eq!(ELECTRON_MASS, k::M_ELECTRON);
         assert_eq!(PROTON_MASS, k::M_PROTON);
     }
+
+    /// The second parsec definition that `scientists::albert_einstein`
+    /// carried as its own literal (removed in POA s220 in favour of
+    /// `constants::PARSEC`) must have agreed with the single source to the
+    /// last bit: if it had not, every comoving distance that module computed
+    /// would have been quietly off by that factor.
+    #[test]
+    fn removed_einstein_parsec_literal_agreed_with_the_single_source() {
+        let einstein_literal = 3.085_677_581_491_367e16_f64;
+        let one_ulp = f64::from_bits(k::PARSEC.to_bits() + 1) - k::PARSEC;
+        assert!(
+            (einstein_literal - k::PARSEC).abs() <= one_ulp,
+            "einstein literal {einstein_literal:e} vs constants::PARSEC {:e}",
+            k::PARSEC
+        );
+    }
 }

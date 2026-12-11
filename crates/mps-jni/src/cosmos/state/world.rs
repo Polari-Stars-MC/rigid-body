@@ -9,7 +9,7 @@ use crate::prelude::*;
 // Set the sun position (reference for the light-pressure direction). A non-finite position is refused with
 // ERR_INVALID_ARGUMENT, exactly like the C entry - delegate to it instead of re-implementing the guard.
 jni_space!(void cosmosWorldSetSunPosition(long world, double x, double y, double z) {
-    mps_cosmos::ffi::cosmos_world_set_sun_position(world as isize as *mut CosmosWorld, v3(x, y, z));
+    mps_cosmos::ffi::cosmos_world_set_sun_position(cw(world), v3(x, y, z));
 });
 
 // Set the n-body central body (by integer id: 0=Sun,1=Mercury,2=Venus,3=Earth,4=Moon,
@@ -96,7 +96,7 @@ jni_space!(boolean cosmosWorldSetPerturbationExt(
 // exactly like the C entry - delegate to it instead of re-implementing the guard.
 jni_space!(boolean cosmosWorldSetSpaceWeather(long world, double f107, double f107Ref, double alpha) {
     mps_cosmos::ffi::cosmos_world_set_space_weather(
-        world as isize as *mut CosmosWorld, f107, f107Ref, alpha,
+        cw(world), f107, f107Ref, alpha,
     ) as jbyte
 });
 
@@ -121,28 +121,28 @@ jni_space!(int cosmosWorldDynamicBodyCount(long world) {
 // =========================================================================
 // Enable the radio sub-world (idempotent).
 jni_space!(boolean cosmosWorldEnableRadio(long world) {
-    mps_cosmos::ffi::cosmos_world_enable_radio(world as isize as *mut CosmosWorld) as jbyte
+    mps_cosmos::ffi::cosmos_world_enable_radio(cw(world)) as jbyte
 });
 
 // Query whether it is enabled.
 jni_space!(boolean cosmosWorldRadioEnabled(long world) {
-    mps_cosmos::ffi::cosmos_world_radio_enabled(world as isize as *const CosmosWorld) as jbyte
+    mps_cosmos::ffi::cosmos_world_radio_enabled(cwc(world)) as jbyte
 });
 
 // Set the radio wave speed (m/s). Java calls it once after building the cosmos world.
 jni_space!(boolean cosmosWorldRadioSetWaveSpeed(long world, double speed) {
-    mps_cosmos::ffi::cosmos_world_radio_set_wave_speed(world as isize as *mut CosmosWorld, speed) as jbyte
+    mps_cosmos::ffi::cosmos_world_radio_set_wave_speed(cw(world), speed) as jbyte
 });
 
 // Read back the current radio wave speed (m/s).
 jni_space!(double cosmosWorldRadioWaveSpeed(long world) {
-    mps_cosmos::ffi::cosmos_world_radio_wave_speed(world as isize as *const CosmosWorld)
+    mps_cosmos::ffi::cosmos_world_radio_wave_speed(cwc(world))
 });
 
 // Take this round's propagation results: `out` points to `capacity * 4` f64s; returns the actual count.
 jni_space!(int cosmosWorldRadioTakeResults(long world, long out, int capacity) {
     mps_cosmos::ffi::cosmos_world_radio_take_results(
-        world as isize as *mut CosmosWorld,
+        cw(world),
         out as isize as *mut f64,
         u32_from_jint(capacity),
     ) as jint
@@ -151,14 +151,14 @@ jni_space!(int cosmosWorldRadioTakeResults(long world, long out, int capacity) {
 // Set the frame angular velocity (0 = stop spinning). Returns 0 = success, otherwise a COSMOS_FRAME_* code.
 jni_space!(int cosmosFrameSetAngularVelocity(long world, int frame, double wx, double wy, double wz) {
     mps_cosmos::ffi::cosmos_frame_set_angular_velocity(
-        world as isize as *mut CosmosWorld, frame as u32, wx, wy, wz,
+        cw(world), frame as u32, wx, wy, wz,
     ) as jint
 });
 
 // Set the frame orientation relative to its parent frame (quaternion qi,qj,qk,qw).
 jni_space!(int cosmosFrameSetRotation(long world, int frame, double qi, double qj, double qk, double qw) {
     mps_cosmos::ffi::cosmos_frame_set_rotation(
-        world as isize as *mut CosmosWorld, frame as u32, qi, qj, qk, qw,
+        cw(world), frame as u32, qi, qj, qk, qw,
     ) as jint
 });
 
@@ -166,14 +166,14 @@ jni_space!(int cosmosFrameSetRotation(long world, int frame, double qi, double q
 // members is a flat [x,y,z,mass, ...] (groups of 4 f64); the coordinates are expressed in the parent frame.
 jni_space!(int cosmosFrameSetBarycenter(long world, int frame, long members, int member_count) {
     mps_cosmos::ffi::cosmos_frame_set_barycenter(
-        world as isize as *mut CosmosWorld, frame as u32,
+        cw(world), frame as u32,
         pm::<f64>(members), checked_u32_from_jint(member_count),
     ) as jint
 });
 
 // Read the hierarchy level declared by the frame; -1 if undeclared, -2 if the frame does not exist.
 jni_space!(int cosmosFrameLevel(long world, int frame) {
-    mps_cosmos::ffi::cosmos_frame_level(world as isize as *const CosmosWorld, frame as u32) as jint
+    mps_cosmos::ffi::cosmos_frame_level(cwc(world), frame as u32) as jint
 });
 
 // The frame's **human-readable name** (galaxy name / star-domain name / ...). It enters no computation and only serves diagnostics and archives
@@ -183,7 +183,7 @@ jni_e_c!(int cosmosFrameSetName(env _env, class _class, long world, int frame, S
     // "conversion failed" must **not** be merged into one check: the former is a legal intent, the latter must report an error, otherwise malformed input would silently clear the name.
     if name.is_null() {
         return mps_cosmos::ffi::cosmos_frame_set_name(
-            world as isize as *mut CosmosWorld, frame as u32, std::ptr::null(), 0,
+            cw(world), frame as u32, std::ptr::null(), 0,
         ) as jint;
     }
     let Some(text) = crate::helper::jstring_to_string(_env, name) else {
@@ -191,14 +191,14 @@ jni_e_c!(int cosmosFrameSetName(env _env, class _class, long world, int frame, S
         return er::ERR_INVALID_ARGUMENT as jint;
     };
     mps_cosmos::ffi::cosmos_frame_set_name(
-        world as isize as *mut CosmosWorld, frame as u32, text.as_ptr(), text.len() as u32,
+        cw(world), frame as u32, text.as_ptr(), text.len() as u32,
     ) as jint
 });
 
 // Read the frame name: the two-phase form (ask the length, then fetch) is hidden on the Java side, which gets a `String` directly.
 // No name or frame not found -> `null` (Java's null expresses "absent" naturally).
 jni_e_c!(String cosmosFrameName(env _env, class _class, long world, int frame) {
-    let world = world as isize as *const CosmosWorld;
+    let world = cwc(world);
     let len = mps_cosmos::ffi::cosmos_frame_name_len(world, frame as u32);
     if len <= 0 {
         return std::ptr::null_mut();
@@ -222,7 +222,7 @@ jni_e_c!(String cosmosFrameName(env _env, class _class, long world, int frame) {
 // Returns 0 = success, otherwise a COSMOS_FRAME_* code (failure changes no state).
 jni_space!(int cosmosBodyReparentFrame(long world, long body, int new_frame) {
     mps_cosmos::ffi::cosmos_body_reparent_frame(
-        world as isize as *mut CosmosWorld, body as u64, new_frame as u32,
+        cw(world), body as u64, new_frame as u32,
     ) as jint
 });
 
@@ -232,23 +232,23 @@ jni_space!(int cosmosDomainDefaultEdgeExp() {
 
 // Lifecycle: register / unload / load / query.
 jni_space!(int cosmosDomainRegister(long world, int frame) {
-    mps_cosmos::ffi::cosmos_domain_register(world as isize as *mut CosmosWorld, frame as u32) as jint
+    mps_cosmos::ffi::cosmos_domain_register(cw(world), frame as u32) as jint
 });
 
 jni_space!(int cosmosDomainUnload(long world, int frame) {
-    mps_cosmos::ffi::cosmos_domain_unload(world as isize as *mut CosmosWorld, frame as u32) as jint
+    mps_cosmos::ffi::cosmos_domain_unload(cw(world), frame as u32) as jint
 });
 
 jni_space!(int cosmosDomainIsLoaded(long world, int frame) {
-    mps_cosmos::ffi::cosmos_domain_is_loaded(world as isize as *const CosmosWorld, frame as u32) as jint
+    mps_cosmos::ffi::cosmos_domain_is_loaded(cwc(world), frame as u32) as jint
 });
 
 jni_space!(int cosmosDomainLoadedCount(long world) {
-    mps_cosmos::ffi::cosmos_domain_loaded_count(world as isize as *const CosmosWorld) as jint
+    mps_cosmos::ffi::cosmos_domain_loaded_count(cwc(world)) as jint
 });
 
 jni_space!(int cosmosDomainUnloadedCount(long world) {
-    mps_cosmos::ffi::cosmos_domain_unloaded_count(world as isize as *const CosmosWorld) as jint
+    mps_cosmos::ffi::cosmos_domain_unloaded_count(cwc(world)) as jint
 });
 
 // File archive (see §7): path is an **absolute file path** (UTF-8 byte string).
@@ -259,22 +259,22 @@ jni_e_c!(int cosmosDomainArchive(env _env, class _class, long world, int frame, 
         return -1;
     };
     mps_cosmos::ffi::cosmos_domain_archive(
-        world as isize as *mut CosmosWorld, frame as u32, bytes.as_ptr(), bytes.len() as u32,
+        cw(world), frame as u32, bytes.as_ptr(), bytes.len() as u32,
     ) as jint
 });
 
 // Universe timestamp: the simulation time axis shared by the whole world.
 jni_space!(long cosmosWorldTime(long world) {
-    mps_cosmos::ffi::cosmos_world_time(world as isize as *const CosmosWorld)
+    mps_cosmos::ffi::cosmos_world_time(cwc(world))
 });
 
 jni_space!(int cosmosWorldSetTime(long world, long micros) {
-    mps_cosmos::ffi::cosmos_world_set_time(world as isize as *mut CosmosWorld, micros) as jint
+    mps_cosmos::ffi::cosmos_world_set_time(cw(world), micros) as jint
 });
 
 jni_space!(int cosmosWorldRegisterStellarGravity(long world, int n) {
     mps_cosmos::ffi::cosmos_world_register_stellar_gravity(
-        world as isize as *mut CosmosWorld,
+        cw(world),
         n as u32,
     ) as jint
 });
@@ -285,19 +285,19 @@ jni_e_c!(int cosmosFrameByName(env _env, class _class, long world, byte_array na
         return 0;
     };
     mps_cosmos::ffi::cosmos_frame_by_name(
-        world as isize as *const CosmosWorld,
+        cwc(world),
         bytes.as_ptr(),
         bytes.len() as u32,
     ) as jint
 });
 
 jni_space!(int cosmosWorldCelestialCount(long world) {
-    mps_cosmos::ffi::cosmos_world_celestial_count(world as isize as *const CosmosWorld) as jint
+    mps_cosmos::ffi::cosmos_world_celestial_count(cwc(world)) as jint
 });
 
 jni_space!(int cosmosWorldRegisterExoplanetGravity(long world) {
     mps_cosmos::ffi::cosmos_world_register_exoplanet_gravity(
-        world as isize as *mut CosmosWorld,
+        cw(world),
     ) as jint
 });
 
@@ -307,7 +307,7 @@ jni_e_c!(int cosmosWorldCelestialRootPosition(env _env, class _class, long world
     // 3 f64s on the stack, avoiding reliance on the direct address of a Java array.
     let mut buf = [0.0f64; 3];
     let rc = mps_cosmos::ffi::cosmos_world_celestial_root_position(
-        world as isize as *const CosmosWorld,
+        cwc(world),
         index as u32,
         buf.as_mut_ptr(),
     );
@@ -320,29 +320,29 @@ jni_e_c!(int cosmosWorldCelestialRootPosition(env _env, class _class, long world
 // Register a rigid body under frame, with the in-frame coordinates supplied directly by the caller (the correct entry point for multi-scale scenes).
 jni_space!(int cosmosBodyAssignFrameLocal(long world, long body, int frame, double lx, double ly, double lz) {
     mps_cosmos::ffi::cosmos_body_assign_frame_local(
-        world as isize as *mut CosmosWorld, body as u64, frame as u32, lx, ly, lz,
+        cw(world), body as u64, frame as u32, lx, ly, lz,
     ) as jint
 });
 
 // Frame id the body belongs to (starting at 1); returns 0 when it carries no frame.
 jni_space!(int cosmosBodyFrameId(long world, long body) {
-    mps_cosmos::ffi::cosmos_body_frame_id(world as isize as *const CosmosWorld, body as u64) as jint
+    mps_cosmos::ffi::cosmos_body_frame_id(cwc(world), body as u64) as jint
 });
 
 // Number of framed rigid bodies.
 jni_space!(int cosmosWorldFramedBodyCount(long world) {
-    mps_cosmos::ffi::cosmos_world_framed_body_count(world as isize as *const CosmosWorld) as jint
+    mps_cosmos::ffi::cosmos_world_framed_body_count(cwc(world)) as jint
 });
 
 // Number of frames (including the root frame).
 jni_space!(int cosmosWorldFrameCount(long world) {
-    mps_cosmos::ffi::cosmos_world_frame_count(world as isize as *const CosmosWorld) as jint
+    mps_cosmos::ffi::cosmos_world_frame_count(cwc(world)) as jint
 });
 
 // Displacement between two bodies (computed in the nearest common ancestor). Returns 0 = success, otherwise a COSMOS_FRAME_* code.
 jni_space!(int cosmosSeparationBetweenBodies(long world, long a, long b, long out_xyz) {
     mps_cosmos::ffi::cosmos_separation_between_bodies(
-        world as isize as *const CosmosWorld, a as u64, b as u64, pm::<f64>(out_xyz),
+        cwc(world), a as u64, b as u64, pm::<f64>(out_xyz),
     ) as jint
 });
 
@@ -367,64 +367,64 @@ jni_space!(int cosmosRecordingFrameCount(long blob, int items) {
 
 // Get the arena base address (returns 0 without an arena). The address source for Java to map a `ByteBuffer`.
 jni_space!(long cosmosWorldGetSharedArenaAddress(long world) {
-    mps_cosmos::ffi::cosmos_world_get_shared_arena_address(world as isize as *const CosmosWorld) as jlong
+    mps_cosmos::ffi::cosmos_world_get_shared_arena_address(cwc(world)) as jlong
 });
 
 // Get the total arena byte size (returns 0 without an arena). The capacity source for Java to map a `ByteBuffer`.
 jni_space!(long cosmosWorldGetSharedArenaSize(long world) {
-    mps_cosmos::ffi::cosmos_world_get_shared_arena_size(world as isize as *const CosmosWorld) as jlong
+    mps_cosmos::ffi::cosmos_world_get_shared_arena_size(cwc(world)) as jlong
 });
 
 // Number of physical segments the arena is split into (0 without an arena).
 jni_space!(long cosmosWorldGetSharedArenaSegmentCount(long world) {
-    mps_cosmos::ffi::cosmos_world_get_shared_arena_segment_count(world as isize as *const CosmosWorld) as jlong
+    mps_cosmos::ffi::cosmos_world_get_shared_arena_segment_count(cwc(world)) as jlong
 });
 
 // Address of arena segment `index` (0 when out of range). Map one buffer per segment.
 jni_space!(long cosmosWorldGetSharedArenaSegmentAddress(long world, int index) {
     mps_cosmos::ffi::cosmos_world_get_shared_arena_segment_address(
-        world as isize as *const CosmosWorld, index as u32,
+        cwc(world), index as u32,
     ) as jlong
 });
 
 // Size in bytes of arena segment `index` (never above MPS_COSMOS_ARENA_SEGMENT_BYTES).
 jni_space!(long cosmosWorldGetSharedArenaSegmentSize(long world, int index) {
     mps_cosmos::ffi::cosmos_world_get_shared_arena_segment_size(
-        world as isize as *const CosmosWorld, index as u32,
+        cwc(world), index as u32,
     ) as jlong
 });
 
 // Logical arena offset segment `index` starts at: resolves any logical offset to its segment.
 jni_space!(long cosmosWorldGetSharedArenaSegmentLogicalStart(long world, int index) {
     mps_cosmos::ffi::cosmos_world_get_shared_arena_segment_logical_start(
-        world as isize as *const CosmosWorld, index as u32,
+        cwc(world), index as u32,
     ) as jlong
 });
 
 // First body slot held by segment `index` (4294967295 = the segment holds no body slot).
 jni_space!(long cosmosWorldGetSharedArenaSegmentBodyBase(long world, int index) {
     mps_cosmos::ffi::cosmos_world_get_shared_arena_segment_body_base(
-        world as isize as *const CosmosWorld, index as u32,
+        cwc(world), index as u32,
     ) as jlong
 });
 
 // Number of body slots segment `index` holds.
 jni_space!(long cosmosWorldGetSharedArenaSegmentBodyCapacity(long world, int index) {
     mps_cosmos::ffi::cosmos_world_get_shared_arena_segment_body_capacity(
-        world as isize as *const CosmosWorld, index as u32,
+        cwc(world), index as u32,
     ) as jlong
 });
 
 // First body whose handle-map entry segment `index` holds (4294967295 = none).
 jni_space!(long cosmosWorldGetSharedArenaSegmentHandleBase(long world, int index) {
     mps_cosmos::ffi::cosmos_world_get_shared_arena_segment_handle_base(
-        world as isize as *const CosmosWorld, index as u32,
+        cwc(world), index as u32,
     ) as jlong
 });
 
 // Number of handle-map entries segment `index` holds.
 jni_space!(long cosmosWorldGetSharedArenaSegmentHandleCapacity(long world, int index) {
     mps_cosmos::ffi::cosmos_world_get_shared_arena_segment_handle_capacity(
-        world as isize as *const CosmosWorld, index as u32,
+        cwc(world), index as u32,
     ) as jlong
 });

@@ -97,15 +97,32 @@ impl Vector3f64 {
         self.length_squared().sqrt()
     }
 
-    /// Try to normalize, returning None if the vector is zero
+    /// Try to normalize, returning None if the vector is zero.
+    ///
+    /// The zero test is **relative**: a vector counts as zero only when no
+    /// component carries signal above the f64 rounding floor of the largest
+    /// component. An absolute test (`len > f64::EPSILON`) silently zeroes
+    /// every legal small vector — a 1e-300 m offset is a legitimate distance
+    /// in the 2^80 m universe frame, not a zero. Non-finite components are
+    /// rejected here instead of returning NaN.
     #[inline]
     pub fn try_normalize(&self) -> Option<Self> {
-        let len = self.length();
-        if len > f64::EPSILON {
-            Some(Self::new(self.x / len, self.y / len, self.z / len))
-        } else {
-            None
+        // Explicit finiteness check first: `f64::max` propagates the non-NaN
+        // operand, so a NaN component would otherwise be swallowed by the
+        // magnitude search below.
+        if !self.x.is_finite() || !self.y.is_finite() || !self.z.is_finite() {
+            return None;
         }
+        let scale = self.x.abs().max(self.y.abs()).max(self.z.abs());
+        if scale == 0.0 {
+            return None;
+        }
+        // Divide by the largest component first: the scaled length is in
+        // [1, sqrt(3)], so neither the squaring nor the division can
+        // underflow or overflow at any input magnitude.
+        let scaled = Self::new(self.x / scale, self.y / scale, self.z / scale);
+        let len = scaled.length();
+        Some(Self::new(scaled.x / len, scaled.y / len, scaled.z / len))
     }
 
     /// Add two vectors
@@ -125,6 +142,19 @@ impl Vector3f64 {
     pub fn scale(&self, s: f64) -> Self {
         Self::new(self.x * s, self.y * s, self.z * s)
     }
+}
+
+/// Length that scales by the largest component first, so it stays finite for
+/// every finite input: neither `|v|^2` overflowing (components ~1e300) nor
+/// underflowing (components ~1e-300) can fake a degenerate vector. An exact
+/// zero, an infinity, or a NaN propagate as themselves.
+fn robust_length(v: Vector3f64) -> f64 {
+    let m = v.x.abs().max(v.y.abs()).max(v.z.abs());
+    if m == 0.0 || !m.is_finite() {
+        return m;
+    }
+    let scaled = Vector3f64::new(v.x / m, v.y / m, v.z / m);
+    m * scaled.length() // scaled.length() is in [1, sqrt(3)]
 }
 
 impl std::ops::Add for Vector3f64 {
@@ -220,18 +250,49 @@ impl Matrix3f64 {
     }
 
     /// Try to compute the inverse matrix via the closed-form adjugate method.
-    /// Returns None if the matrix is singular (determinant too close to zero).
+    /// Returns None if the matrix is singular.
+    ///
+    /// The singularity test is **relative**: it is decided on the determinant
+    /// of the column-normalized matrix (the sine of the volume the three
+    /// column directions span), which is scale-free. An absolute
+    /// `det < f64::EPSILON` test rejects legal small matrices (columns
+    /// ~1e-300) as singular and loses legal large ones (columns ~1e300) to a
+    /// determinant that overflowed to infinity.
     pub fn try_inverse(&self) -> Option<Self> {
         let (c0, c1, c2) = (self.cols[0], self.cols[1], self.cols[2]);
-        let det = c0.dot(c1.cross(c2));
-        if det.abs() < f64::EPSILON {
+        // The column magnitudes are the matrix's own scale. A zero column is
+        // singular and a non-finite one cannot be inverted; both are rejected
+        // here so the normalized determinant below is always finite.
+        let lengths = [robust_length(c0), robust_length(c1), robust_length(c2)];
+        if !lengths.iter().all(|l| l.is_finite() && *l > 0.0) {
+            return None;
+        }
+        let (n0, n1, n2) = (lengths[0], lengths[1], lengths[2]);
+        // Unit columns keep every product of the adjugate inside [-1, 1].
+        let u0 = c0.scale(1.0 / n0);
+        let u1 = c1.scale(1.0 / n1);
+        let u2 = c2.scale(1.0 / n2);
+        let det_unit = u0.dot(u1.cross(u2));
+        // 1 for an orthogonal triple, 0 for a coplanar one: this is the
+        // relative singularity criterion, independent of the matrix scale.
+        if !det_unit.is_finite() || det_unit.abs() <= f64::EPSILON {
             return None; // Singular matrix
         }
-        let inv_det = 1.0 / det;
+        // A = U · diag(n0, n1, n2) with unit columns U, hence
+        // A^-1 = diag(1/n) · U^-1, with U^-1 = adj(U) / det(U).
+        let inv_det = 1.0 / det_unit;
+        // The adjugate rows are the cross products of the other two columns:
+        // row i of A^-1 is (c1×c2, c2×c0, c0×c1)[i] / det. With unit columns
+        // U and A = U·diag(n), that is row i of U^-1 divided by n_i, so
+        // column j of A^-1 takes component j from each of the three crosses
+        // and scales it by 1/n_j.
+        let k0 = u1.cross(u2);
+        let k1 = u2.cross(u0);
+        let k2 = u0.cross(u1);
         Some(Self::from_cols(
-            c1.cross(c2) * inv_det,
-            c2.cross(c0) * inv_det,
-            c0.cross(c1) * inv_det,
+            Vector3f64::new(k0.x / n0, k1.x / n1, k2.x / n2) * inv_det,
+            Vector3f64::new(k0.y / n0, k1.y / n1, k2.y / n2) * inv_det,
+            Vector3f64::new(k0.z / n0, k1.z / n1, k2.z / n2) * inv_det,
         ))
     }
 
@@ -397,7 +458,10 @@ pub fn clamp01(value: f64) -> f64 {
 /// arithmetic routinely produces `1.0000000000000002` for an orbit that is
 /// exactly polar or exactly circular, and an unclamped call then returns NaN
 /// for a perfectly valid state vector. Every `acos`/`asin` argument in this
-/// crate goes through this helper.
+/// crate whose value is decided by rounding saturates through this helper;
+/// the call sites where an out-of-range value is a genuine domain error
+/// (no real solution exists) reject the input explicitly instead, because
+/// clamping there would hide the error behind a fake 0/180° answer.
 #[inline]
 pub fn clamp_unit(value: f64) -> f64 {
     value.clamp(-1.0, 1.0)
@@ -1039,11 +1103,26 @@ pub fn vec3_length(v: Vec3) -> f64 {
 
 #[inline]
 pub fn vec3_normalize(v: Vec3) -> Vec3 {
-    let len = vec3_length(v);
-    if len <= f64::EPSILON {
+    // Same relative criterion as `Vector3f64::try_normalize`: the zero test
+    // scales with the largest component, so legal tiny vectors survive and
+    // only an exact zero vector (or a non-finite component) yields the zero
+    // vector. Dividing by the largest component first keeps the scaled
+    // length in [1, sqrt(3)] at any input magnitude.
+    // Explicit finiteness check first: `f64::max` keeps the non-NaN operand, so
+    // a NaN component would otherwise be swallowed by the magnitude search.
+    if !v.x.is_finite() || !v.y.is_finite() || !v.z.is_finite() {
+        return Vec3::default();
+    }
+    let scale = v.x.abs().max(v.y.abs()).max(v.z.abs());
+    if scale == 0.0 {
         Vec3::default()
     } else {
-        vec3_scale(v, 1.0 / len)
+        let scaled = Vec3 {
+            x: v.x / scale,
+            y: v.y / scale,
+            z: v.z / scale,
+        };
+        vec3_scale(scaled, 1.0 / vec3_length(scaled))
     }
 }
 

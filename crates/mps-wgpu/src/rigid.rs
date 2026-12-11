@@ -17,6 +17,8 @@ use crate::rigid_kernel as kernel;
 
 /// The rigid device: two pipelines plus the buffers a relaxation needs.
 pub struct RigidDevice {
+    /// The device this stage runs on: a clone of the one the probe opened, not
+    /// a second device.
     runtime: Runtime,
     solve_points: wgpu::ComputePipeline,
     scatter_bodies: wgpu::ComputePipeline,
@@ -35,9 +37,12 @@ pub struct RigidDevice {
 }
 
 impl RigidDevice {
-    /// Open the device and build both passes.
+    /// Build the stage on the device the process already runs on.
+    ///
+    /// The device is the one [`device::shared`] answers - the adapter the probe
+    /// described - so the relaxation never opens a second one.
     pub fn create(policy: &abi::MpsGpuPolicyV1) -> Result<Self, device::Status> {
-        let runtime = device::probe(policy)?;
+        let runtime = device::shared(policy)?;
 
         let device = &runtime.device;
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {

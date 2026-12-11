@@ -412,8 +412,13 @@
  *   offset is unchanged but a host compiled against a 4 header must rebuild
  *   before it passes a `CosmosFlightConfig`. `cosmos_world_set_atmosphere_model`
  *   / `cosmos_world_atmosphere_model` joined the same revision.
+ * - `6`: additive only — the orbit-diagnostics exits (`cosmos_mean_motion`,
+ *   `cosmos_mean_motion_ratio`, `cosmos_eccentricity_vector`,
+ *   `cosmos_kozai_period`, the FFI exits of the pure functions in
+ *   `orbit_diagnostics`) plus the `cosmos_roche_limit_for` wrapper of
+ *   `CosmosWorld::roche_limit_for`. No existing symbol changed.
  */
-#define COSMOS_ABI_VERSION 5
+#define COSMOS_ABI_VERSION 6
 
 /**
  * The world-level planet override's "infer it from the central body" code, the
@@ -1507,6 +1512,19 @@ typedef struct CosmosFlightTrim {
    */
   uint32_t iterations;
 } CosmosFlightTrim;
+
+typedef struct Bool {
+  uint8_t _0;
+} Bool;
+#define Bool_FALSE (Bool){ ._0 = 0 }
+#define Bool_TRUE (Bool){ ._0 = 1 }
+
+typedef struct RocheLimitReport {
+  double fluid_roche_limit;
+  double rigid_roche_limit;
+  struct Bool inside_fluid_limit;
+  struct Bool inside_rigid_limit;
+} RocheLimitReport;
 
 
 
@@ -3295,6 +3313,109 @@ uint32_t cosmos_apply_body_burn(struct CosmosWorld *world,
                                 struct Vec3 direction,
                                 double dt,
                                 double *out_mass);
+
+/**
+ * Mean motion `n = sqrt(GM / a³)` (rad/s) of a two-body orbit.
+ *
+ * The C ABI exit of [`crate::orbit_diagnostics::mean_motion`]: the same value
+ * the internal function returns, with the failure case reported through
+ * `ERR_INVALID_ARGUMENT` instead of the internal `0` sentinel.
+ *
+ * Returns `0` (`ERR_OK`) on success, writing `n` to `out`. `ERR_INVALID_ARGUMENT`
+ * when `gm` or `semi_major_axis` is not finite and positive.
+ */
+uint32_t cosmos_mean_motion(double gm, double semi_major_axis, double *out);
+
+/**
+ * Ratio of the mean motions of two orbits, `n1/n2` — the mean-motion resonance
+ * (MMR) ratio. `n` scales as `a^(-3/2)`, so a ratio near a small integer ratio
+ * such as 2:1 or 3:2 marks the resonance zone.
+ *
+ * The C ABI exit of [`crate::orbit_diagnostics::mean_motion_ratio`].
+ *
+ * Returns `0` (`ERR_OK`) on success, writing the ratio to `out`.
+ * `ERR_INVALID_ARGUMENT` when any of the four inputs is not finite and positive.
+ */
+uint32_t cosmos_mean_motion_ratio(double gm1,
+                                  double semi_major_axis1,
+                                  double gm2,
+                                  double semi_major_axis2,
+                                  double *out);
+
+/**
+ * Laplace-Runge-Lenz (eccentricity) vector `e_vec = (v × h)/GM − r̂` with
+ * `h = r × v` the specific angular momentum; its magnitude is the eccentricity
+ * and it points towards periapsis.
+ *
+ * The C ABI exit of [`crate::orbit_diagnostics::eccentricity_vector`]. The
+ * position / velocity components are in metres and m/s in the frame the caller
+ * uses (the vector itself is frame-independent for an unperturbed two-body
+ * state).
+ *
+ * Returns `0` (`ERR_OK`) on success, writing the vector to `out`.
+ * `ERR_INVALID_ARGUMENT` when `gm` is not finite and positive, or any position
+ * or velocity component is not finite. A degenerate state with no angular
+ * momentum (`h = 0`, a purely radial orbit) is **not** an error: the internal
+ * function answers the zero vector for it and that zero vector is what `out`
+ * receives.
+ */
+uint32_t cosmos_eccentricity_vector(double position_x,
+                                    double position_y,
+                                    double position_z,
+                                    double velocity_x,
+                                    double velocity_y,
+                                    double velocity_z,
+                                    double gm,
+                                    struct Vec3 *out);
+
+/**
+ * Kozai-Lidov period (s): the characteristic timescale of the eccentricity
+ * oscillation of an inner binary perturbed by a third body,
+ * `P_KL = (2/(3π)) · ((M1+M3)/M3) · (a_out/a_in)³ · (1−e_out²)^{3/2} · P_out`.
+ *
+ * The C ABI exit of [`crate::orbit_diagnostics::kozai_period`].
+ *
+ * Returns `0` (`ERR_OK`) on success, writing the period to `out`.
+ * `ERR_INVALID_ARGUMENT` when a semi-major axis or a mass is not finite and
+ * positive, or `outer_eccentricity` is not finite and inside `[0, 1)` — the
+ * internal function answers `0` for those, which would read as a zero-length
+ * cycle rather than as a rejected query.
+ */
+uint32_t cosmos_kozai_period(double inner_semi_major_axis,
+                             double outer_semi_major_axis,
+                             double outer_eccentricity,
+                             double primary_mass,
+                             double tertiary_mass,
+                             double *out);
+
+/**
+ * Roche limit report for a rigid body in this world — the world-side wrapper
+ * of [`CosmosWorld::roche_limit_for`], the criterion complementary to
+ * [`cosmos_hill_radius_for`]: the Roche limit is the distance at which a
+ * satellite is torn apart by the primary's tides.
+ *
+ * The primary's data comes from the body registered by
+ * `cosmos_world_set_central_body` (its `equatorial_radius` and `gm` fix the
+ * primary's mean density); `secondary_density` (kg/m³) is the satellite's
+ * density and must come from the caller, since a `RigidBody` carries none. The
+ * orbital distance is the body's current distance to the central body's centre
+ * of mass. The four fields of `RocheLimitReport` are written to `out`.
+ *
+ * Returns `0` (`ERR_OK`) on success. `ERR_NULL_POINTER` when `world` is null.
+ * `ERR_INVALID_ARGUMENT` when the handle is stale, `secondary_density` is not
+ * finite and positive, or no usable central body is registered.
+ * `ERR_NOT_FOUND` when the packed handle names no body. `out` is left
+ * untouched on every failure.
+ *
+ * # Safety
+ * `world` may be null (answered with `ERR_NULL_POINTER`); otherwise it must be
+ * a pointer produced by `cosmos_world_create`. `out` may be null (the caller
+ * does not need the report) or point at room for one `RocheLimitReport`.
+ */
+uint32_t cosmos_roche_limit_for(const struct CosmosWorld *world,
+                                uint64_t body,
+                                double secondary_density,
+                                struct RocheLimitReport *out);
 
 #ifdef __cplusplus
 }  // extern "C"
