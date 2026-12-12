@@ -16,7 +16,8 @@
 //!   would silently retarget a caller's handle to a different object.
 
 use crate::rapier::error::{ERR_CAPACITY, set_error};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Mutex, OnceLock};
 
 /// A `HashMap` keyed by internally allocated, monotonically increasing ids.
 ///
@@ -82,4 +83,137 @@ impl<T> IdRegistry<T> {
     pub fn remove(&mut self, id: u32) -> Option<T> {
         self.map.remove(&id)
     }
+}
+
+// ---------------------------------------------------------------------------
+// Live builder-pointer registry
+// ---------------------------------------------------------------------------
+//
+// `RigidBodyBuilderHandle`, `ColliderBuilderHandle`, `JointBuilderHandle` and
+// `GenericJointBuilderHandle` are opaque `Box` allocations whose ownership is
+// handed to the caller. Their `*_builder_build` / `*_builder_destroy` entry
+// points used to call `Box::from_raw` on whatever pointer they were given, so
+// destroying the same builder twice — or destroying it after `build` (or a
+// `world_insert_*` call) had already consumed it — freed the same allocation
+// twice. That is heap corruption rather than a panic, so `ffi_guard`'s
+// `catch_unwind` cannot observe it.
+//
+// Every create entry point now registers the pointer it hands out, and every
+// entry point that consumes a builder takes the registration back out. A
+// pointer that is no longer registered has already been released and must
+// never reach `Box::from_raw` again.
+
+#[derive(Default)]
+struct BuilderPointers {
+    /// Addresses handed out by a registering create and not released since.
+    live: HashSet<usize>,
+}
+
+fn builder_pointers() -> &'static Mutex<BuilderPointers> {
+    static STATE: OnceLock<Mutex<BuilderPointers>> = OnceLock::new();
+    STATE.get_or_init(|| Mutex::new(BuilderPointers::default()))
+}
+
+/// Run `f` with the registry locked, recovering from a poisoned mutex.
+///
+/// A panic cannot leave the registry half-updated (every mutation is a single
+/// collection call), so the inner value is reusable; propagating the poison
+/// instead would disable builder tracking for the rest of the process.
+fn with_pointers<R>(f: impl FnOnce(&mut BuilderPointers) -> R) -> R {
+    let mut guard = builder_pointers()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    f(&mut guard)
+}
+
+/// Records that `ptr` is a live builder allocation owned by the caller.
+///
+/// Called by every `*_builder_create*` entry point right after the allocation
+/// is boxed. Null is ignored, so a failed create needs no special case.
+pub fn register_builder<T>(ptr: *mut T) {
+    if ptr.is_null() {
+        return;
+    }
+    let addr = ptr as usize;
+    with_pointers(|state| state.live.insert(addr));
+}
+
+/// Takes `ptr` out of the live set, transferring it to the caller.
+///
+/// Returns `true` when `ptr` was a live builder; the caller now owns it and
+/// must release it exactly once. Returns `false` when `ptr` was not registered:
+/// it was already built, inserted or destroyed, so it must not be freed.
+pub fn take_builder<T>(ptr: *mut T) -> bool {
+    if ptr.is_null() {
+        return false;
+    }
+    let addr = ptr as usize;
+    with_pointers(|state| state.live.remove(&addr))
+}
+
+// ---------------------------------------------------------------------------
+// Live built-object ("mem") pointer registry
+// ---------------------------------------------------------------------------
+//
+// `RigidBodyMemHandle` and `ColliderMemHandle` are the second opaque `Box`
+// family on the C surface: `rigid_body_builder_build` / `collider_builder_build`
+// and `world_copy_rigid_body` / `world_copy_collider` hand them out, and
+// `*_destroy_raw` / `world_insert_*` consume them. Those consumers used to call
+// `Box::from_raw` on whatever pointer they were given, so destroying a built
+// handle a second time — or destroying it after `world_insert_*` had already
+// consumed it — freed the same allocation twice. As with the builders that is
+// heap corruption, not a panic, so `ffi_guard` cannot observe it.
+//
+// The set is deliberately separate from the builder set: the two families are
+// different types, and keeping them apart means a stray builder address can
+// never validate as a built handle (or the reverse) even if the allocator
+// recycles an address across the two families.
+
+#[derive(Default)]
+struct MemPointers {
+    /// Addresses handed out by a build/copy entry point and not released since.
+    live: HashSet<usize>,
+}
+
+fn mem_pointers() -> &'static Mutex<MemPointers> {
+    static STATE: OnceLock<Mutex<MemPointers>> = OnceLock::new();
+    STATE.get_or_init(|| Mutex::new(MemPointers::default()))
+}
+
+/// Run `f` with the mem registry locked, recovering from a poisoned mutex.
+///
+/// Same reasoning as [`with_pointers`]: every mutation is a single collection
+/// call, so a panic cannot leave the set half-updated and poisoning must not
+/// disable built-handle tracking for the rest of the process.
+fn with_mem_pointers<R>(f: impl FnOnce(&mut MemPointers) -> R) -> R {
+    let mut guard = mem_pointers()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    f(&mut guard)
+}
+
+/// Records that `ptr` is a live built object owned by the caller.
+///
+/// Called by every entry point that returns a `RigidBodyMemHandle` /
+/// `ColliderMemHandle` right after boxing it. Null is ignored, so a failed
+/// create needs no special case.
+pub fn register_mem<T>(ptr: *mut T) {
+    if ptr.is_null() {
+        return;
+    }
+    let addr = ptr as usize;
+    with_mem_pointers(|state| state.live.insert(addr));
+}
+
+/// Takes `ptr` out of the live built-object set, transferring it to the caller.
+///
+/// Returns `true` when `ptr` was a live built handle; the caller now owns it and
+/// must release it exactly once. Returns `false` when `ptr` was not registered:
+/// it was already inserted or destroyed, so it must not be freed again.
+pub fn take_mem<T>(ptr: *mut T) -> bool {
+    if ptr.is_null() {
+        return false;
+    }
+    let addr = ptr as usize;
+    with_mem_pointers(|state| state.live.remove(&addr))
 }

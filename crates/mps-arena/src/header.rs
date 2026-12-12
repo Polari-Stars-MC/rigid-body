@@ -416,6 +416,53 @@ pub const COLLIDER_SLOT_FLAGS_OFFSET: usize = 80;
 /// it, and one that moved and moved back to the same bits clears it.
 pub const COLLIDER_SLOT_FLAG_CHANGED: u32 = 1 << 0;
 
+/// Bytes per event record (the event-slot stride of every arena that publishes
+/// an event ring).
+///
+/// ```text
+/// Offset  Size   Field
+///  0      4      kind (u32: 0 = collision started, 1 = collision stopped,
+///                2 = contact force)
+///  4      4      collider1 (u32, arena index)
+///  8      4      collider2 (u32, arena index)
+/// 12      4      flags (u32: bit0 = sensor, bit1 = removed)
+/// 16      8      force_x (f64; the collision writer publishes zero here)
+/// 24      8      force_y (f64)
+/// 32      8      force_z (f64)
+/// 40      8      total_force_mag (f64)
+/// 48      8      max_force_x (f64)
+/// 56      8      max_force_y (f64)
+/// ```
+///
+/// The collision writer publishes the four header words and zeroes the six force
+/// words; the contact-force writer publishes the header words and the six force
+/// values. Both fill the record through its last byte, so an event slot stride
+/// below this width would make one event's write run into the next slot.
+pub const EVENT_SLOT_BYTES: usize = 64;
+
+/// Event-record offset of the event kind (`u32`).
+pub const OFF_EVENT_KIND: usize = 0;
+/// Event-record offset of the first collider's arena index (`u32`).
+pub const OFF_EVENT_COLLIDER1: usize = 4;
+/// Event-record offset of the second collider's arena index (`u32`).
+pub const OFF_EVENT_COLLIDER2: usize = 8;
+/// Event-record offset of the flags word (`u32`).
+pub const OFF_EVENT_FLAGS: usize = 12;
+/// Event-record offset of the first force word (`f64`).
+pub const OFF_EVENT_FORCE0: usize = 16;
+
+const _: () = {
+    // The event record: the four header words, then the six force words the
+    // collision writer zeroes and the contact-force writer publishes. The last
+    // force word ends exactly at `EVENT_SLOT_BYTES`, which is why a shorter
+    // event slot stride cannot hold one record.
+    assert!(OFF_EVENT_KIND == 0);
+    assert!(OFF_EVENT_COLLIDER1 == 4 && OFF_EVENT_COLLIDER2 == 8 && OFF_EVENT_FLAGS == 12);
+    assert!(OFF_EVENT_FORCE0 == 16);
+    assert!(OFF_EVENT_FORCE0 + 6 * 8 == EVENT_SLOT_BYTES);
+    assert!(EVENT_SLOT_BYTES.is_multiple_of(8));
+};
+
 const _: () = {
     // The collider record: the flags word is the appended tail of the payload,
     // and the reserved bytes after it are exactly what is left of the record.

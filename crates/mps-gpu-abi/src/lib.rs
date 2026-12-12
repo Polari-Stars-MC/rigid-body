@@ -115,6 +115,17 @@ pub const API_CANN: u32 = 5;
 /// OpenCL.
 pub const API_OPENCL: u32 = 6;
 
+// ── Precision codes ─────────────────────────────────────────────────────────
+//
+// `MpsGpuInfoV1::precision` answers with one of these, so a report and the host's
+// own `GpuPrecision` agree on which float the kernels compute in without sharing
+// a type.
+
+/// The kernels compute in 32-bit floats, which is every stock WebGPU device.
+pub const PRECISION_F32: u32 = 0;
+/// The kernels compute in 64-bit floats.
+pub const PRECISION_F64: u32 = 1;
+
 /// Neighbour cells a particle can touch (`3 x 3 x 3`).
 pub const NEIGHBOR_CELLS: u32 = 27;
 /// Stride of the fluid input's cell table: the 27 slots plus one pad word.
@@ -195,7 +206,8 @@ pub struct MpsGpuInfoV1 {
     pub class: u32,
     /// The vendor's PCI id, or `0` when unknown.
     pub vendor: u32,
-    /// The precision the device computes in (`GpuPrecision` discriminant).
+    /// The precision the device computes in, [`PRECISION_F32`] or
+    /// [`PRECISION_F64`] (`GpuPrecision` discriminant).
     pub precision: u32,
     /// The workgroup size the kernels were built for.
     pub workgroup_size: u32,
@@ -210,7 +222,7 @@ impl Default for MpsGpuInfoV1 {
             backend: 0,
             class: 0,
             vendor: 0,
-            precision: 0,
+            precision: PRECISION_F32,
             workgroup_size: WORKGROUP_SIZE,
         }
     }

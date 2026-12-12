@@ -62,6 +62,13 @@
 //! differs from the frame published immediately before the one the host is
 //! reading.
 //!
+//! The odd marker is followed by a **`SeqCst` fence**. The marker store itself is
+//! `Release`, which only orders the writes that come before it, while the slot
+//! writes come after: on a weakly-ordered target (ARM64) a slot write could
+//! otherwise become visible before the marker, and a host would read an even
+//! frame count plus a half-written slot. See [`SharedArena::begin_frame`] for
+//! the full argument; the closing store stays `Release`, which is enough there.
+//!
 //! Payload words are stored as atomic integer bit patterns. Java readers must
 //! use Acquire/volatile reads for payload words between the two generation
 //! reads, preserving the byte layout while preventing torn `f64` values.
@@ -78,6 +85,7 @@
 //! keep their meaning for the single-segment case.
 
 use std::ops::Deref;
+use std::sync::atomic::{self, Ordering};
 
 use mps_arena::holes::{SlotPayload, publish_slot, push_narrow, push_wide};
 use mps_arena::{ArenaSpec, SegmentDescriptor};
@@ -594,9 +602,12 @@ impl SharedArena {
     /// ```
     ///
     /// A mismatch (or an odd `before`) means a frame was published in the middle
-    /// of the read, so the slots may mix two steps and the host re-reads. Both
-    /// stores are `Release` and a host's loads should be `Acquire`, so no slot
-    /// write can become visible before the odd marker or after the even one.
+    /// of the read, so the slots may mix two steps and the host re-reads. The
+    /// closing store is `Release` and a host's loads should be `Acquire`, so no
+    /// slot write can become visible after the even marker; the odd marker is
+    /// followed by a `SeqCst` fence for the other edge, because `Release` alone
+    /// only orders the writes that come *before* it and every slot write comes
+    /// *after* the odd marker (see [`Self::begin_frame`]).
     ///
     /// The pair of calls is what makes one published frame: [`Self::flush_all_bodies`]
     /// and [`Self::flush_all_bodies_with_chunks`] open the window around every
@@ -608,6 +619,16 @@ impl SharedArena {
         // frame is open.
         let generation = self.header_u64(OFF_FRAME_GENERATION).wrapping_add(1) | 1;
         self.set_header_u64(OFF_FRAME_GENERATION, generation);
+        // `set_header_u64` is a `Release` store: it orders the writes that come
+        // before it, but the slot writes come after the odd marker, and on a
+        // weakly-ordered target (ARM64) a store may become visible before a
+        // preceding store to another location. A host would then read an even
+        // frame count while a slot is half written - exactly the frame it
+        // trusts. The fence is the full barrier that keeps every following slot
+        // write behind the marker; the closing store's release half is enough on
+        // the other edge. The flush's rayon workers are forked after this point,
+        // so their slot writes are sequenced behind the same barrier.
+        atomic::fence(Ordering::SeqCst);
     }
 
     /// Close a frame: bump `frame_generation` to **even** after the last slot

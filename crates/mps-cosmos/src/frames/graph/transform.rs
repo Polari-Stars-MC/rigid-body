@@ -133,6 +133,11 @@ impl FrameGraph {
     }
 
     /// Lift coordinates from `frame` up the parent chain to the ancestor frame `ancestor` (`ancestor` must be an ancestor).
+    ///
+    /// The walk is capped at [`MAX_FRAME_DEPTH`](crate::frames::MAX_FRAME_DEPTH) hops (same
+    /// reason as [`FrameGraph::depth`](crate::frames::FrameGraph::depth): a longer chain can only
+    /// come from a trust boundary that does not share the constructors' invariants, and an error
+    /// beats a hang).
     fn position_in_ancestor(
         &self,
         frame: FrameId,
@@ -141,12 +146,17 @@ impl FrameGraph {
     ) -> Result<Position, FrameError> {
         let mut pos = local;
         let mut cur = frame;
+        let mut hops = 0u32;
         loop {
             if cur == ancestor {
                 return Ok(pos);
             }
             let f = self.frame(cur).ok_or(FrameError::UnknownFrame)?;
             let parent = f.parent.ok_or(FrameError::DifferentRoot)?;
+            hops += 1;
+            if hops > crate::frames::MAX_FRAME_DEPTH {
+                return Err(FrameError::DepthExceeded);
+            }
             // p_parent = origin + rotation * p_frame
             pos = Position::from_vector(f.rotation() * pos.to_vector()) + f.origin;
             cur = parent;
@@ -154,6 +164,8 @@ impl FrameGraph {
     }
 
     /// Drop coordinates from the ancestor frame `ancestor` down to `frame` (`ancestor` must be an ancestor).
+    ///
+    /// Same hop cap as [`Self::position_in_ancestor`].
     fn position_from_ancestor(
         &self,
         frame: FrameId,
@@ -168,10 +180,18 @@ impl FrameGraph {
         // Store **references** rather than copies: `Frame` contains a `BigInt` and is not `Copy`.
         let mut path = Vec::with_capacity(crate::frames::MAX_FRAME_DEPTH as usize + 1);
         let mut cur = frame;
+        let mut hops = 0u32;
         while cur != ancestor {
             let f = self.frame(cur).ok_or(FrameError::UnknownFrame)?;
             path.push(f);
             cur = f.parent().ok_or(FrameError::DifferentRoot)?;
+            // Count the hop only after a parent was found, so a walk that leaves the
+            // tree still reports `DifferentRoot` exactly as before; only a chain with
+            // no end (which the constructors cannot build) trips the cap.
+            hops += 1;
+            if hops > crate::frames::MAX_FRAME_DEPTH {
+                return Err(FrameError::DepthExceeded);
+            }
         }
         let mut pos = point;
         for f in path.into_iter().rev() {
@@ -320,6 +340,10 @@ impl FrameGraph {
     ///
     /// `None` means "the fast path does not apply": no sector on the way, or a rotating
     /// frame (its rotation would have to be applied before the integer shortcut).
+    ///
+    /// Same hop cap as [`Self::position_in_ancestor`]: `nca` is a nearest common
+    /// ancestor, so a walk that passes `MAX_FRAME_DEPTH` hops means the chain is not
+    /// the shape the constructors can build.
     #[allow(clippy::type_complexity)]
     fn sector_chain(
         &self,
@@ -336,6 +360,7 @@ impl FrameGraph {
     > {
         let mut cur = frame;
         let mut residual = rapier3d::prelude::Vector::ZERO;
+        let mut hops = 0u32;
         loop {
             if cur == nca {
                 return Ok(None);
@@ -351,6 +376,13 @@ impl FrameGraph {
             // Below the sector: this frame's own origin is part of the residual.
             residual += f.origin().to_vector();
             cur = f.parent().ok_or(FrameError::DifferentRoot)?;
+            // Count the hop only after a parent was found: leaving the tree still
+            // reports `DifferentRoot`, and only an endless chain (which the
+            // constructors cannot build) trips the cap.
+            hops += 1;
+            if hops > crate::frames::MAX_FRAME_DEPTH {
+                return Err(FrameError::DepthExceeded);
+            }
         }
     }
 

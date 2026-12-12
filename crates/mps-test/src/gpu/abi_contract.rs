@@ -178,19 +178,24 @@ fn the_backend_library_stems_are_stable() {
 
 /// The CUDA driver's result classification (POA s208): one event, one status.
 ///
-/// The host latches a device unhealthy on `STATUS_DEVICE_LOST` and keeps it
-/// healthy on anything else, so the classification is behaviour: a grow that
-/// could not reserve the bytes must answer a budget - the device is alive and
-/// a smaller step still runs - while only a device that stopped existing
-/// answers a loss. This pins the table row by row without a GPU.
+/// The host latches a device unhealthy on a *loss* (`STATUS_DEVICE_LOST`, and
+/// `STATUS_INTERNAL` which it maps onto the same reason) and keeps it alive on a
+/// budget, so the classification is behaviour: a grow that could not reserve the
+/// bytes must answer a budget - the device is alive and a smaller step still
+/// runs - while only a device that stopped existing answers a loss. A code the
+/// table does not name therefore answers a budget too: it has no evidence behind
+/// "the device is gone", and a loss closes the device for the rest of the
+/// process. This pins the table row by row without a GPU.
 #[test]
 fn the_cuda_result_classification_separates_budget_from_loss() {
     use mps_cuda::{RESULT_STATUS, status_of};
 
-    // Success is not a failure, and an unnamed code keeps the conservative
-    // answer rather than inventing one.
+    // Success is not a failure. An unnamed code is answered as a budget - the
+    // only class the host keeps the device for - and never as a loss.
     assert_eq!(status_of(0), abi::STATUS_OK);
-    assert_eq!(status_of(802), abi::STATUS_DEVICE_LOST);
+    assert_eq!(status_of(802), abi::STATUS_BUDGET_EXCEEDED);
+    assert_ne!(status_of(802), abi::STATUS_DEVICE_LOST);
+    assert_ne!(status_of(802), abi::STATUS_INTERNAL);
 
     // Every classified code answers exactly the status the table names.
     for (code, status) in RESULT_STATUS {
@@ -204,4 +209,52 @@ fn the_cuda_result_classification_separates_budget_from_loss() {
     assert!(answers.contains(&abi::STATUS_BUDGET_EXCEEDED));
     assert!(answers.contains(&abi::STATUS_INIT_FAILED));
     assert!(answers.contains(&abi::STATUS_DEVICE_LOST));
+}
+
+/// The host's API-code mapping covers every code the contract publishes.
+///
+/// A report that answered "Vulkan" for a CANN or OpenCL device names the wrong
+/// accelerator stack to a user, and the two Huawei backends are exactly the codes
+/// the mapping used to miss (`API_CANN = 5`, `API_OPENCL = 6`). The fork has a
+/// variant per code, so nothing here may fall through to the portable default.
+#[test]
+fn the_host_maps_every_published_api_code_to_its_own_backend() {
+    use mps_core::rapier::gpu::device::backend_of;
+
+    // The fork names every variant itself, so the Display impl is a second,
+    // independent statement of the mapping - and the strings below are exactly
+    // what a report prints.
+    assert_eq!(backend_of(abi::API_VULKAN).to_string(), "Vulkan");
+    assert_eq!(backend_of(abi::API_DX12).to_string(), "DX12");
+    assert_eq!(backend_of(abi::API_METAL).to_string(), "Metal");
+    assert_eq!(backend_of(abi::API_GL).to_string(), "OpenGL");
+    assert_eq!(backend_of(abi::API_CUDA).to_string(), "CUDA");
+    assert_eq!(backend_of(abi::API_CANN).to_string(), "CANN");
+    assert_eq!(backend_of(abi::API_OPENCL).to_string(), "OpenCL");
+
+    // The two accelerator stacks are not the portability layer, and they are not
+    // each other: a missing arm would silently answer Vulkan for both, which is
+    // the defect this pins.
+    assert_ne!(backend_of(abi::API_CANN), backend_of(abi::API_VULKAN));
+    assert_ne!(backend_of(abi::API_OPENCL), backend_of(abi::API_VULKAN));
+    assert_ne!(backend_of(abi::API_CANN), backend_of(abi::API_CUDA));
+    assert_ne!(backend_of(abi::API_OPENCL), backend_of(abi::API_CUDA));
+    assert_ne!(backend_of(abi::API_CANN), backend_of(abi::API_OPENCL));
+}
+
+/// The precision codes are the published ones, and the default is `f32`.
+///
+/// `MpsGpuInfoV1::precision` used to be written as a bare `0` by every backend and
+/// the host compared it against a bare `1`, so "the device computes in f64" was
+/// unreachable and the word `f64` in the ABI had no constant behind it.
+#[test]
+fn the_precision_codes_are_the_published_precision_constants() {
+    use mps_core::rapier::particle_pipeline as pp;
+
+    assert_eq!(abi::PRECISION_F32, pp::MPS_FLUID_PRECISION_F32);
+    assert_eq!(abi::PRECISION_F64, pp::MPS_FLUID_PRECISION_F64);
+    assert_ne!(abi::PRECISION_F32, abi::PRECISION_F64);
+
+    // A backend that describes nothing still describes a stock `f32` device.
+    assert_eq!(abi::MpsGpuInfoV1::default().precision, abi::PRECISION_F32);
 }

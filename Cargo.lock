@@ -4015,6 +4015,7 @@ dependencies = [
  "mps-gpu-abi",
  "mps-jni",
  "mps-mode-abi",
+ "mps-opencl",
  "mps-unsafe",
  "num-bigint",
  "num-rational",

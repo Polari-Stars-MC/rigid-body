@@ -240,8 +240,109 @@ mod tests {
             .unwrap();
         assert_eq!(grav.body_count, 1);
 
-        // Log should be empty after drain
-        assert!(log.is_empty());
+        // The drain keeps the allocation and only empties the entries, so the log
+        // is no longer literally empty but must hold no forces (see
+        // `drain_report`).
+        assert!(
+            log.iter().all(|slot| slot
+                .as_ref()
+                .is_none_or(|entry| entry.forces.is_empty() && entry.torques.is_empty())),
+            "the drained log must not keep this frame's forces"
+        );
+    }
+
+    #[test]
+    fn drain_report_reuses_the_body_log_allocation() {
+        // `drain_report` used to `mem::take` the log and keep the empty `Vec`, so
+        // every step reallocated one slot per body. The drained `Vec` must come
+        // back with its elements emptied, so a second frame reuses the same
+        // allocation.
+        let mut bodies = RigidBodySet::new();
+        let mut colliders = ColliderSet::new();
+        let narrow_phase = NarrowPhase::new();
+        let handle = bodies.insert(RigidBodyBuilder::dynamic().build());
+        let slots = handle.into_raw_parts().0 as usize + 1;
+
+        let mut log: Vec<Option<BodyForceLog>> = Vec::with_capacity(64);
+        let mut pending = SmallVec::new();
+        let mut friction = Vec::new();
+        let mut scratch_force_pairs = SmallVec::new();
+        let mut scratch_force_pairs_alt = SmallVec::new();
+        let mut scratch_body_data = SmallVec::new();
+
+        {
+            let mut facade = make_facade(
+                &mut bodies,
+                &mut colliders,
+                &narrow_phase,
+                &mut log,
+                &mut pending,
+                &mut friction,
+                &mut scratch_force_pairs,
+                &mut scratch_force_pairs_alt,
+                &mut scratch_body_data,
+            );
+            assert!(facade.add_force(handle, Vector::new(1.0, 0.0, 0.0), ForceLawType::AirDrag));
+            let report = facade.drain_report();
+            assert_eq!(
+                report
+                    .contributions
+                    .get(ForceLawType::AirDrag)
+                    .unwrap()
+                    .body_count,
+                1
+            );
+        }
+
+        assert_eq!(
+            log.len(),
+            slots,
+            "one slot per touched body index survives the drain"
+        );
+        assert_eq!(
+            log.capacity(),
+            64,
+            "the drain must hand the allocation back instead of replacing it"
+        );
+        assert!(
+            log.iter().all(|slot| slot
+                .as_ref()
+                .is_none_or(|entry| entry.forces.is_empty() && entry.torques.is_empty())),
+            "the drained entries must be empty for the next frame"
+        );
+
+        // Second frame: the same allocation is reused and the log fills again.
+        {
+            let mut facade = make_facade(
+                &mut bodies,
+                &mut colliders,
+                &narrow_phase,
+                &mut log,
+                &mut pending,
+                &mut friction,
+                &mut scratch_force_pairs,
+                &mut scratch_force_pairs_alt,
+                &mut scratch_body_data,
+            );
+            assert!(facade.add_force(handle, Vector::new(2.0, 0.0, 0.0), ForceLawType::AirDrag));
+            let report = facade.drain_report();
+            assert_eq!(
+                report
+                    .contributions
+                    .get(ForceLawType::AirDrag)
+                    .unwrap()
+                    .body_count,
+                1
+            );
+        }
+        assert_eq!(log.capacity(), 64, "the second frame must not reallocate");
+        assert_eq!(log.len(), slots);
+        assert!(
+            log.iter().all(|slot| slot
+                .as_ref()
+                .is_none_or(|entry| entry.forces.is_empty() && entry.torques.is_empty())),
+            "the second drain must empty the entries again"
+        );
     }
 
     #[test]

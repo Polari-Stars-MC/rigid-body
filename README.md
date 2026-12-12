@@ -51,7 +51,7 @@
 | 指标 | 数值 |
 | --- | --- |
 | 工作区 crate | 19 |
-| 测试数（`mps-test`，镜像全部 crate） | 2572 |
+| 测试数（`mps-test`，镜像全部 crate） | 2624 |
 | `mps-formula` 子模块（学科 + 科学家）/ 公开函数 | 147 / 977 |
 | `mps-core` C 导出（`pub extern "C"`） | 1127 |
 | `mps-cosmos` C 导出（`cosmos_*`） | 152 |
@@ -90,7 +90,7 @@ Universe → Domain → Galaxy → Sector → Barycenter → StellarSystem → P
 
 JNI 符号是 `Java_org_polaris2023_mps_MPSNative_<方法名>`，所以声明 native 方法的类必须正好叫 `org.polaris2023.mps.MPSNative`，包名写错只会在运行期变成 `UnsatisfiedLinkError`。
 
-声明和程序因此分两个文件：`MPSNative.java` **只放声明**（包名 + 类名 + `public static native`，别的一律不放，类名必须正好是 `MPSNative`，否则 `Java_..._MPSNative_<方法名>` 对不上），`MPSTest.java` 放程序本体，用 `import static org.polaris2023.mps.MPSNative.*;` 让不带前缀的调用照样编译，入口是 `org.polaris2023.mps.MPSTest`。`crates/mps-test/java/<scenario>/` 下的七个 fixture 就是这个形状。
+声明和程序因此分两个文件：`MPSNative.java` **只放声明**（包名 + 类名 + `public static native`，别的一律不放，类名必须正好是 `MPSNative`，否则 `Java_..._MPSNative_<方法名>` 对不上），`MPSTest.java` 放程序本体，用 `import static org.polaris2023.mps.MPSNative.*;` 让不带前缀的调用照样编译，入口是 `org.polaris2023.mps.MPSTest`。`crates/mps-test/java/<scenario>/` 下的九个 JNI smoke fixture 就是这个形状。
 
 ```java
 // MPSNative.java —— 只有声明：包名 + 类名 + native 声明。

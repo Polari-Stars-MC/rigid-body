@@ -1,13 +1,17 @@
 //! `mps_cosmos::world_store` tests -- guarding world-level snapshots.
 //!
-//! Six assertion groups:
+//! Seven assertion groups:
 //!
 //! 1. **Cold start**: save -> read back into a brand-new world -> keep stepping, bit-identical to "the original world running on";
 //! 2. **Body definition complete**: mass / principal inertia / body type / damping / `gravity_scale` all come back (not just coordinates);
 //! 3. **Gravity sources complete**: the irregular point masses and near-field parameters of an n-body source, and the J zonal coefficients of a celestial source, are not lost;
-//! 4. **Configuration complete**: integrator / step size / softening / gravity anchor (a mistake here forks the world from the very first step);
+//! 4. **Configuration complete**: integrator / step size / softening / gravity anchor (a mistake here forks the world from the very first step), plus - since v8 - the per-body perturbation configuration, the space weather and the atmosphere model;
 //! 5. **Determinism**: writing the same state twice gives identical bytes;
 //! 6. **Corruption detection**: magic/version/checksum/truncation/trailing bytes all error out.
+//!
+//! Group 7 is the version contract that keeps all of the above readable across releases: a v1..v7
+//! archive must decode with the fields it could not carry set to their default, and must say so
+//! instead of pretending the world never configured anything.
 //!
 //! Groups 2 and 3 are the reason this module exists: `domain_store` stores only state, not definitions, so that archive
 //! cannot be read back outside this process.
@@ -42,6 +46,22 @@ mod tests {
             .join(format!("{}_{}_{}", std::process::id(), tag, n));
         let _ = std::fs::remove_dir_all(&dir);
         dir
+    }
+
+    /// Recompute the header checksum after a test rewrote the version / cut the file back to an
+    /// older version.
+    ///
+    /// `decode_world` verifies the checksum over everything after the 15-byte header, so a
+    /// hand-edited version byte has to be resealed or the test would only prove "a bad checksum is
+    /// rejected". `magic(4) version(2) reserved(1) checksum(8)` -> the checksum lives at `7..15`.
+    fn reseal(mut bytes: Vec<u8>) -> Vec<u8> {
+        let mut sum = 0xcbf2_9ce4_8422_2325u64;
+        for b in &bytes[15..] {
+            sum ^= u64::from(*b);
+            sum = sum.wrapping_mul(0x0000_0100_0000_01B3);
+        }
+        bytes[7..15].copy_from_slice(&sum.to_le_bytes());
+        bytes
     }
 
     fn config() -> CosmosWorldConfig {
@@ -428,10 +448,11 @@ mod tests {
 
         assert_eq!(WORLD_ARCHIVE_MAGIC, 0x5753_504D);
         assert_eq!(
-            WORLD_ARCHIVE_VERSION, 7,
+            WORLD_ARCHIVE_VERSION, 8,
             "v2 arena, v3 orientation, v4 physics environment, v5 named non-solar \
              celestials, v6 central-body identity, v7 exact frame anchors + declared \
-             body classes"
+             body classes, v8 environment configuration (perturbation / space weather / \
+             atmosphere model)"
         );
         assert_eq!(
             WORLD_ARCHIVE_MIN_VERSION, 1,
@@ -461,8 +482,18 @@ mod tests {
         // Layout: magic(4) version(2) reserved(1) checksum(8) body...
         let mut body = current[15..].to_vec();
 
-        // 0) body-class section (v7): rich_world declares no classes, so the section is exactly
-        //    flag(1 = present) + count(0) -> two bytes, and it is the last thing written.
+        // 0) environment section (v8): rich_world configures nothing, so the section is exactly
+        //    present flag(1) + zero perturbation count(0) + weather absent(0) + atmosphere absent(0)
+        //    -> four bytes, and it is the last thing written.
+        assert_eq!(
+            &body[body.len() - 4..],
+            &[1u8, 0u8, 0u8, 0u8],
+            "an unconfigured world still writes the empty v8 environment section"
+        );
+        body.truncate(body.len() - 4);
+
+        // 1) body-class section (v7): rich_world declares no classes, so the section is exactly
+        //    flag(1 = present) + count(0) -> two bytes.
         assert_eq!(
             &body[body.len() - 2..],
             &[1u8, 0u8],
@@ -470,7 +501,7 @@ mod tests {
         );
         body.truncate(body.len() - 2);
 
-        // 1) arena segment (v2): rich_world does not enable the arena -> zero bytes.
+        // 2) arena segment (v2): rich_world does not enable the arena -> zero bytes.
         assert_eq!(
             *body.last().unwrap(),
             0,
@@ -478,7 +509,7 @@ mod tests {
         );
         body.pop();
 
-        // 2) physical-environment segment (v4): 3x f64 sun position + varint central body + u8 adaptive flag
+        // 3) physical-environment segment (v4): 3x f64 sun position + varint central body + u8 adaptive flag
         //    + f64 tolerance + u8 relativity code.
         body.truncate(body.len() - (3 * 8 + 1 + 1 + 8 + 1));
 
@@ -1213,8 +1244,9 @@ mod tests {
         store.save("v7", &archive).expect("save");
         let v7 = std::fs::read(root.join("v7.mpsworld")).unwrap();
 
-        // The class section is the tail, so encoding the same archive with the classes cleared
-        // yields exactly the prefix to keep - no hand-counted byte arithmetic to get wrong.
+        // Encoding the same archive with the classes cleared yields exactly the prefix to keep, so
+        // the byte arithmetic below only has to count the two fixed-width empty sections - no
+        // hand-counted offset into the body records.
         let mut bare = archive.clone();
         for b in &mut bare.bodies {
             b.class = None;
@@ -1226,13 +1258,15 @@ mod tests {
             "the class section has to cost bytes"
         );
 
-        // The v6 file is the v7 file with the *whole* class section dropped. Encoding the same
-        // archive with no classes makes that section exactly two bytes (present flag + zero
-        // count), so the shared prefix is `bare` minus those two bytes.
+        // The v6 file is the v7 file with the *whole* class section and the v8 environment section
+        // dropped. Encoding the same archive with no classes makes the class section exactly two
+        // bytes (present flag + zero count) and the v8 section exactly four (present flag + zero
+        // perturbation count + absent weather + absent atmosphere), so the shared prefix is `bare`
+        // minus those six bytes.
         let cut = bare_bytes
             .len()
-            .checked_sub(2)
-            .expect("the empty class section is flag + count");
+            .checked_sub(2 + 4)
+            .expect("the empty class section is flag + count, the empty v8 section is four bytes");
         assert_eq!(
             &v7[15..cut],
             &bare_bytes[15..cut],
@@ -1240,16 +1274,14 @@ mod tests {
         );
         let mut v6 = v7[..cut].to_vec();
         v6[4..6].copy_from_slice(&6u16.to_le_bytes());
-        let mut sum = 0xcbf2_9ce4_8422_2325u64;
-        for b in &v6[15..] {
-            sum ^= *b as u64;
-            sum = sum.wrapping_mul(0x0000_0100_0000_01B3);
-        }
-        // magic(4) version(2) reserved(1) checksum(8) -> the checksum lives at 7..15.
-        v6[7..15].copy_from_slice(&sum.to_le_bytes());
+        let v6 = reseal(v6);
 
         let old = decode_world(&v6).expect("a v6 archive must stay readable");
         assert!(old.body_class_lost, "v6 predates the class section");
+        assert!(
+            old.environment_config_lost,
+            "v6 predates the environment section too"
+        );
         assert!(
             old.bodies.iter().all(|b| b.class.is_none()),
             "a v6 archive cannot say what a body is"
@@ -1284,6 +1316,361 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// **The environment configuration has to come back, field for field** (v8).
+    ///
+    /// The per-body `PerturbationConfig` (drag, radiation pressure, solar wind, dynamical friction,
+    /// eclipse shading, tides), the solar-activity setting and the forced planet are all
+    /// **acceleration inputs**, not decoration: before v8 a save dropped them, so a cold start flew
+    /// a world without any of it - the trajectory diverged from the first step and not one number
+    /// reported an error.
+    ///
+    /// Every field is set to a value that differs from `PerturbationConfig::default()`, so a record
+    /// that accidentally wrote the defaults cannot pass. The test also pins the archive's model
+    /// code table to the C `COSMOS_ATMOSPHERE_*` codes and proves that the world really holds the
+    /// decoded configuration by re-saving it (`save -> load -> restore -> save` is byte-identical).
+    #[test]
+    fn environment_config_survives_the_roundtrip() {
+        use mps_cosmos::world::PerturbationConfig;
+        use mps_cosmos::world_store::{atmosphere_code, atmosphere_from_code};
+        use mps_formula::spaceflight::AtmosphereModel;
+
+        let root = temp_root("environment");
+        let store = WorldStore::new(&root);
+
+        let mut w = CosmosWorld::new(config());
+        let configured = w.insert_body(satellite_builder(
+            1200.0,
+            Vector::ZERO,
+            Vector::new(0.0, 7100.0, 0.0),
+            1.5,
+        ));
+        let bare = w.insert_body(satellite_builder(
+            900.0,
+            Vector::ZERO,
+            Vector::new(0.0, 7200.0, 0.0),
+            1.5,
+        ));
+        let flown = PerturbationConfig {
+            drag_coefficient: 2.05,
+            area: 12.5,
+            enable_drag: true,
+            reflectivity: 1.45,
+            optical_area: 3.75,
+            enable_solar: true,
+            solar_wind_proton_density: 5.0e6,
+            solar_wind_speed: 425.0,
+            solar_wind_area: 4.5,
+            enable_solar_wind: true,
+            friction_background_density: 1.0e-20,
+            friction_coulomb_log: 6.5,
+            enable_dynamical_friction: true,
+            enable_eclipse: true,
+            enable_tidal: true,
+            love_number_k2: 0.41,
+            tidal_q: 37.0,
+            tidal_radius: 6.371e6,
+        };
+        w.set_perturbation(configured, flown);
+        assert!(
+            w.set_space_weather(182.0, 70.0, 0.018),
+            "a finite solar-activity setting must be accepted"
+        );
+        w.set_atmosphere_model(Some(AtmosphereModel::Titan));
+
+        let archive = w.build_world_archive().expect("world archive");
+        store.save("env", &archive).expect("save");
+        let saved = std::fs::read(root.join("env.mpsworld")).unwrap();
+        assert_eq!(
+            u16::from_le_bytes([saved[4], saved[5]]),
+            8,
+            "the written version number has to be 8"
+        );
+
+        let loaded = store.load("env").expect("load");
+        assert!(
+            !loaded.environment_config_lost,
+            "a v8 archive always has the environment section, even when it is empty"
+        );
+
+        // Only the body that actually carries a configuration gets a record: "no configuration" is
+        // not materialised as "the default configuration".
+        assert_eq!(
+            loaded.perturbations.len(),
+            1,
+            "an unconfigured body must not cost a record"
+        );
+        assert_eq!(
+            loaded.perturbations[0].handle, configured,
+            "the record belongs to the body the host configured"
+        );
+        assert_ne!(
+            loaded.perturbations[0].handle, bare,
+            "the unconfigured body must not inherit a record"
+        );
+
+        let got = loaded.perturbations[0].config;
+        let floats: [(&str, f64, f64); 12] = [
+            (
+                "drag coefficient",
+                got.drag_coefficient,
+                flown.drag_coefficient,
+            ),
+            ("area", got.area, flown.area),
+            ("reflectivity", got.reflectivity, flown.reflectivity),
+            ("optical area", got.optical_area, flown.optical_area),
+            (
+                "solar-wind proton density",
+                got.solar_wind_proton_density,
+                flown.solar_wind_proton_density,
+            ),
+            (
+                "solar-wind speed",
+                got.solar_wind_speed,
+                flown.solar_wind_speed,
+            ),
+            (
+                "solar-wind area",
+                got.solar_wind_area,
+                flown.solar_wind_area,
+            ),
+            (
+                "friction background density",
+                got.friction_background_density,
+                flown.friction_background_density,
+            ),
+            (
+                "friction Coulomb log",
+                got.friction_coulomb_log,
+                flown.friction_coulomb_log,
+            ),
+            ("tidal k2", got.love_number_k2, flown.love_number_k2),
+            ("tidal Q", got.tidal_q, flown.tidal_q),
+            ("tidal radius", got.tidal_radius, flown.tidal_radius),
+        ];
+        for (name, a, b) in floats {
+            assert_eq!(a.to_bits(), b.to_bits(), "{name} must survive bit for bit");
+        }
+        let switches: [(&str, bool, bool); 6] = [
+            ("drag", got.enable_drag, flown.enable_drag),
+            ("solar pressure", got.enable_solar, flown.enable_solar),
+            ("solar wind", got.enable_solar_wind, flown.enable_solar_wind),
+            (
+                "dynamical friction",
+                got.enable_dynamical_friction,
+                flown.enable_dynamical_friction,
+            ),
+            ("eclipse", got.enable_eclipse, flown.enable_eclipse),
+            ("tide", got.enable_tidal, flown.enable_tidal),
+        ];
+        for (name, a, b) in switches {
+            assert_eq!(a, b, "the {name} switch must survive");
+        }
+        assert_eq!(
+            got, flown,
+            "every field of the configuration has to come back"
+        );
+
+        let weather = loaded.space_weather.expect("space weather archived");
+        assert_eq!(weather.f107.to_bits(), 182.0f64.to_bits(), "F10.7");
+        assert_eq!(
+            weather.f107_ref.to_bits(),
+            70.0f64.to_bits(),
+            "F10.7 reference"
+        );
+        assert_eq!(weather.alpha.to_bits(), 0.018f64.to_bits(), "alpha");
+        assert_eq!(
+            loaded.atmosphere_model,
+            Some(AtmosphereModel::Titan),
+            "the forced planet has to be archived"
+        );
+
+        // The archive's model code table is the C `COSMOS_ATMOSPHERE_*` table, not a second
+        // numbering: a host that selected the profile through the C API reads back what it set.
+        for model in AtmosphereModel::ALL {
+            assert_eq!(
+                atmosphere_from_code(atmosphere_code(model)),
+                Some(model),
+                "the code round trips for {model:?}"
+            );
+        }
+        assert_eq!(
+            atmosphere_code(AtmosphereModel::Earth),
+            mps_cosmos::ffi::COSMOS_ATMOSPHERE_EARTH as u8
+        );
+        assert_eq!(
+            atmosphere_code(AtmosphereModel::Mars),
+            mps_cosmos::ffi::COSMOS_ATMOSPHERE_MARS as u8
+        );
+        assert_eq!(
+            atmosphere_code(AtmosphereModel::Titan),
+            mps_cosmos::ffi::COSMOS_ATMOSPHERE_TITAN as u8
+        );
+        assert_eq!(
+            atmosphere_code(AtmosphereModel::Jupiter),
+            mps_cosmos::ffi::COSMOS_ATMOSPHERE_JUPITER as u8
+        );
+        assert!(
+            atmosphere_from_code(4).is_none(),
+            "an unknown profile code must not be guessed"
+        );
+
+        // The world has to **hold** what was decoded, not merely carry it in the archive: restore,
+        // then re-save. A restore that silently dropped the table would produce a different file.
+        let mut restored = CosmosWorld::new(config());
+        restored.restore_world(&loaded).expect("restore");
+        assert_eq!(
+            restored.atmosphere_model(),
+            Some(AtmosphereModel::Titan),
+            "the forced planet must be restored, not left at the previous world's value"
+        );
+        let restored_weather = restored.space_weather().expect("space weather restored");
+        assert_eq!(restored_weather.f107.to_bits(), 182.0f64.to_bits());
+        assert_eq!(restored_weather.f107_ref.to_bits(), 70.0f64.to_bits());
+        assert_eq!(restored_weather.alpha.to_bits(), 0.018f64.to_bits());
+
+        let again = restored.build_world_archive().expect("world archive again");
+        assert_eq!(
+            again.perturbations, loaded.perturbations,
+            "the restored world must carry the same perturbation table"
+        );
+        assert_eq!(
+            again.perturbations[0].config, flown,
+            "the restored body must fly the saved configuration"
+        );
+        store.save("env-again", &again).expect("save again");
+        let resaved = std::fs::read(root.join("env-again.mpsworld")).unwrap();
+        assert_eq!(
+            saved, resaved,
+            "save -> load -> restore -> save must be byte-identical"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// **"Never configured" is not "could not say"**: a current archive keeps the lost flag down.
+    #[test]
+    fn unconfigured_worlds_do_not_report_lost_environment_config() {
+        use mps_formula::spaceflight::AtmosphereModel;
+
+        let root = temp_root("unconfigured");
+        let store = WorldStore::new(&root);
+        let w = rich_world();
+        store
+            .save("plain", &w.build_world_archive().expect("world archive"))
+            .expect("save");
+        let loaded = store.load("plain").expect("load");
+
+        assert!(
+            !loaded.environment_config_lost,
+            "a v8 archive always has the environment section"
+        );
+        assert!(
+            loaded.perturbations.is_empty(),
+            "rich_world configures no body"
+        );
+        assert!(
+            loaded.space_weather.is_none(),
+            "the default is no solar-activity modulation"
+        );
+        assert!(
+            loaded.atmosphere_model.is_none(),
+            "the default is to infer the planet from the central body"
+        );
+
+        // And a restored world reports the same defaults: loading an archive with no environment
+        // must not invent one, and must not keep the previous world's.
+        let mut restored = CosmosWorld::new(config());
+        restored.set_atmosphere_model(Some(AtmosphereModel::Mars));
+        assert!(restored.set_space_weather(200.0, 70.0, 0.018));
+        restored.restore_world(&loaded).expect("restore");
+        assert!(restored.space_weather().is_none());
+        assert!(restored.atmosphere_model().is_none());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// **A v7 file cannot carry the environment configuration**, and the decode has to say so
+    /// instead of guessing (the version branch still reads every v7 section).
+    ///
+    /// The v8 section is appended, so cutting it off leaves a byte sequence that is exactly what a
+    /// v7 writer produced for the same archive - no byte in front of it moved. The test therefore
+    /// cuts the tail, rewrites the version and the checksum, and asserts that (a) the file still
+    /// decodes, (b) the v7 sections in front of the cut are untouched, and (c) the three new fields
+    /// report "the file could not say".
+    #[test]
+    fn v7_archives_report_lost_environment_config() {
+        let root = temp_root("v7env");
+        let store = WorldStore::new(&root);
+        let w = rich_world();
+        let mut archive = w.build_world_archive().expect("world archive");
+        let system = archive.frames[0].id;
+        archive.bodies[0].class = Some(BodyClass::Planet {
+            system,
+            class: PlanetClass::Barycenter,
+        });
+        store.save("v8", &archive).expect("save");
+        let v8 = std::fs::read(root.join("v8.mpsworld")).unwrap();
+
+        // A world that configures nothing writes exactly four bytes of v8 tail:
+        // `env_section(1) | perturbation_count(0) | space_weather(0) | atmosphere_model(0)`.
+        assert_eq!(
+            &v8[v8.len() - 4..],
+            &[1u8, 0, 0, 0],
+            "the empty v8 section is four bytes and is the tail"
+        );
+        let mut v7 = v8[..v8.len() - 4].to_vec();
+        v7[4..6].copy_from_slice(&7u16.to_le_bytes());
+        let v7 = reseal(v7);
+
+        let old = decode_world(&v7).expect("a v7 archive must stay readable");
+        assert!(
+            old.environment_config_lost,
+            "v7 predates the environment section"
+        );
+        assert!(
+            old.perturbations.is_empty(),
+            "a v7 archive cannot carry a perturbation table"
+        );
+        assert_eq!(old.space_weather, None, "a v7 archive cannot carry weather");
+        assert_eq!(
+            old.atmosphere_model, None,
+            "a v7 archive cannot carry the planet override"
+        );
+        // Everything in front of the cut is read exactly as before: the anchor section, the class
+        // section (which is v7's own) and the body / source tables.
+        assert!(!old.body_class_lost, "the v7 class section is still there");
+        assert_eq!(
+            old.bodies[0].class,
+            Some(BodyClass::Planet {
+                system,
+                class: PlanetClass::Barycenter,
+            }),
+            "dropping the v8 tail must not disturb the v7 class tail"
+        );
+        assert_eq!(old.bodies.len(), archive.bodies.len(), "body table intact");
+        assert_eq!(old.frames.len(), archive.frames.len(), "frame table intact");
+        assert_eq!(
+            old.n_body.len(),
+            archive.n_body.len(),
+            "n-body table intact"
+        );
+        assert_eq!(
+            old.celestials.len(),
+            archive.celestials.len(),
+            "celestial table intact"
+        );
+        assert_eq!(old.dt, archive.dt, "configuration intact");
+
+        // The version contract itself: v8 is current, v1 stays the floor.
+        assert_eq!(WORLD_ARCHIVE_VERSION, 8, "the environment section is v8");
+        assert_eq!(
+            WORLD_ARCHIVE_MIN_VERSION, 1,
+            "v1 archives must stay readable: every added section is optional"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// **A reused world slot must not inherit the previous world's radio sub-world.**
     ///
     /// `restore_world_in_place` cleared frames / bodies / sources / domains / perturbations but not
@@ -1297,11 +1684,13 @@ mod tests {
     /// so this test pins the radio half, which is the one with an observable handle: the node and
     /// reflector counts.
     ///
-    /// **Space weather is cleared there too**, for exactly the same reason: it is the previous
-    /// world's Sun, not part of the archive, and a reused slot that kept it would fly the new
-    /// scene's drag through the old scene's F10.7 - a silently wrong density and decay rate (the
-    /// 2026-12-07 radio bug's class). Unlike the kahan half it *is* observable from here, through
-    /// the world's own report accessor.
+    /// **Space weather and the perturbation table are cleared there too**, for exactly the same
+    /// reason: they belong to the world that configured them, and a reused slot that kept them
+    /// would fly the new scene's drag through the old scene's F10.7 - a silently wrong density and
+    /// decay rate (the 2026-12-07 radio bug's class). Since v8 both *are* part of the archive, so
+    /// this test restores an archive that carries none: the slot has to end up `None`, not at the
+    /// previous world's setting. Unlike the Kahan half it is observable from here, through the
+    /// world's own report accessors.
     #[test]
     fn restore_world_drops_the_previous_worlds_radio_state() {
         let mut world = CosmosWorld::new(config());

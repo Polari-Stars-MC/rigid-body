@@ -25,9 +25,19 @@
 //! [`mps_gpu_probe_v1`] opens the device once, describes it, and loads the fluid
 //! kernels, because that is the stage almost every deployment uses. The soft and
 //! rigid stages are loaded on their first step - a CANN session that never relaxes
-//! contacts never pays for their binaries - but they reuse the device the probe
-//! opened rather than opening a second one: `aclInit` is a process-wide one-shot
-//! call, so there is exactly one [`device::Runtime`] per handle.
+//! contacts never pays for their binaries, and there is no run-time compiler that
+//! could move that cost into the probe - but they reuse the device the probe
+//! opened rather than opening a second one: there is exactly one
+//! [`device::Runtime`] per handle, and every handle shares the process-wide
+//! initialisation [`acl`] performs.
+//!
+//! # One initialisation per process
+//!
+//! `aclInit` is process-wide and `aclFinalize` tears down every context and
+//! stream the process created, so the backend initialises CANN on the first probe
+//! and never finalises it per handle: releasing a handle closes its own context
+//! and stream and leaves the other handles - and the process-wide runtime - alone.
+//! That ownership lives in [`acl`], next to the two entry points.
 //!
 //! # Failure policy
 //!

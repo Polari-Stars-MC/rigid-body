@@ -376,4 +376,181 @@ mod tests {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         assert_eq!(samples.len(), 5);
     }
+
+    // -----------------------------------------------------------------------
+    // Gravity-slot hand-over (audit P1)
+    //
+    // The cross-validation law reuses `ForceLawType::NewtonianGravity`, so it
+    // *replaces* the built-in law that `world_set_newton_gravity_law` registers.
+    // Releasing the slot (a disabled config, or
+    // `world_clear_cross_validate_gravity`) must put the built-in law back:
+    // leaving the slot empty used to leave a celestial world with no pairwise
+    // gravity at all and no fallback.
+    // -----------------------------------------------------------------------
+
+    /// A "celestial" two-body scene: uniform world gravity is zero, so the
+    /// *registered* law is the only gravity source, and the light body at
+    /// `(1e5, 0, 0)` falls toward the heavy body at the origin.
+    ///
+    /// Returns `(world, light_body_handle)`.
+    fn zero_gravity_attractor_scene() -> (*mut WorldHandle, u64) {
+        use mps_core::rapier::rigid_body::{
+            rigid_body_builder_build, rigid_body_builder_create,
+            rigid_body_builder_set_additional_mass, rigid_body_builder_set_translation,
+            world_insert_rigid_body,
+        };
+
+        let world = world::world_create(Vec3::default());
+
+        let heavy = rigid_body_builder_create(BodyStatus::Dynamic as u32);
+        rigid_body_builder_set_additional_mass(heavy, 1.0e18);
+        let heavy = rigid_body_builder_build(heavy);
+        world_insert_rigid_body(world, heavy);
+
+        let light = rigid_body_builder_create(BodyStatus::Dynamic as u32);
+        rigid_body_builder_set_additional_mass(light, 1.0);
+        rigid_body_builder_set_translation(
+            light,
+            Vec3 {
+                x: 1.0e5,
+                y: 0.0,
+                z: 0.0,
+            },
+        );
+        let light = rigid_body_builder_build(light);
+        let handle = world_insert_rigid_body(world, light);
+        (world, handle)
+    }
+
+    /// The built-in pairwise Newtonian law, with a G/mass pair whose
+    /// acceleration on the light body is `G · 1e18 / 1e10 ≈ 6.7e-3 m/s²` —
+    /// small, but far above the per-step float noise.
+    fn builtin_newtonian_law() -> NewtonGravityLaw {
+        NewtonGravityLaw {
+            gravitational_constant: 6.674e-11,
+            min_distance: 0.01,
+            max_distance: 0.0,
+            enabled: Bool::TRUE,
+        }
+    }
+
+    /// Step three times. A freshly inserted body's mass properties are only
+    /// refreshed inside `pipeline.step`, so the first step can still see
+    /// `mass() == 0` and every gravity law skips such bodies — the divergence
+    /// tests step repeatedly for the same reason.
+    fn step_thrice(world: *mut WorldHandle) {
+        for _ in 0..3 {
+            world::world_step(world, 1.0 / 60.0);
+        }
+    }
+
+    /// A disabled cross-validation config must not occupy the gravity slot: the
+    /// built-in Newtonian law is restored and the world keeps falling.
+    #[test]
+    fn disabled_config_restores_the_builtin_newtonian_law() {
+        let (world, light) = zero_gravity_attractor_scene();
+        assert_eq!(
+            mps_core::rapier::events::world_set_newton_gravity_law(world, builtin_newtonian_law())
+                .0,
+            1,
+            "built-in Newtonian law configured"
+        );
+        assert_eq!(
+            world::world_get_force_registry_typed_count(world, 2),
+            1,
+            "the configured law occupies the NewtonianGravity slot (tag 2)"
+        );
+
+        let mut cfg = world_cross_validate_default_config();
+        cfg.enabled = false;
+        assert_eq!(world_set_cross_validate_gravity(world, cfg).0, 1);
+
+        // The slot is taken by the restored built-in law, not by a disabled
+        // cross-validation law.
+        assert_eq!(
+            world::world_get_force_registry_typed_count(world, 2),
+            1,
+            "a disabled config must restore the built-in Newtonian law"
+        );
+
+        step_thrice(world);
+        let v = mps_core::rapier::rigid_body::rigid_body_get_linvel(world, light);
+        assert!(
+            v.x < 0.0 && v.x.abs() > 1.0e-6,
+            "the light body must still free-fall toward the heavy one, got {v:?}"
+        );
+        world::world_destroy(world);
+    }
+
+    /// Clearing the cross-validation law must restore the built-in Newtonian
+    /// law instead of leaving the slot empty.
+    #[test]
+    fn clear_restores_the_builtin_newtonian_law() {
+        let (world, light) = zero_gravity_attractor_scene();
+        assert_eq!(
+            mps_core::rapier::events::world_set_newton_gravity_law(world, builtin_newtonian_law())
+                .0,
+            1
+        );
+
+        // Cross-validation takes the slot over (and, like the built-in law,
+        // pulls toward the origin — but with an earth-like GM, which at 1e5 m is
+        // ~4e4 m/s², seven orders of magnitude stronger).
+        let cfg = world_cross_validate_default_config();
+        assert_eq!(world_set_cross_validate_gravity(world, cfg).0, 1);
+        assert_eq!(world::world_get_force_registry_typed_count(world, 2), 1);
+
+        world_clear_cross_validate_gravity(world);
+        assert_eq!(
+            world::world_get_force_registry_typed_count(world, 2),
+            1,
+            "clearing must put the built-in Newtonian law back"
+        );
+
+        step_thrice(world);
+        let v = mps_core::rapier::rigid_body::rigid_body_get_linvel(world, light);
+        assert!(
+            v.x < 0.0 && v.x.abs() > 1.0e-6,
+            "the light body must still fall after the cross law is cleared, got {v:?}"
+        );
+        // Magnitude discriminates the restored law from the cleared one: three
+        // steps of the built-in law give ~2e-4 m/s, while three steps of the
+        // earth-GM cross law would have given ~2e3 m/s.
+        assert!(
+            v.x.abs() < 1.0,
+            "the restored law is the built-in pairwise one, not the cross law; got {v:?}"
+        );
+        world::world_destroy(world);
+    }
+
+    /// An enabled cross-validation law still takes the slot over and drives the
+    /// body — the restore path above must not have disabled the happy path.
+    #[test]
+    fn enabled_cross_validate_law_still_drives_the_slot() {
+        let (world, light) = zero_gravity_attractor_scene();
+        // No built-in law on this world: the cross law is the only source.
+        let cfg = world_cross_validate_default_config();
+        assert_eq!(world_set_cross_validate_gravity(world, cfg).0, 1);
+        assert_eq!(
+            world::world_get_force_registry_typed_count(world, 2),
+            1,
+            "the enabled cross law occupies the NewtonianGravity slot"
+        );
+
+        step_thrice(world);
+        let v = mps_core::rapier::rigid_body::rigid_body_get_linvel(world, light);
+        // Earth GM at 1e5 m is ~3.99e4 m/s², i.e. ~1.3e3 m/s after two
+        // integrated 1/60 s steps: far beyond the built-in law's ~2e-4 m/s.
+        assert!(
+            v.x < -1.0,
+            "the cross-validation path must pull the body toward the origin, got {v:?}"
+        );
+        // The slot is exclusive: the built-in pairwise law must not be applied
+        // on top (no double gravity), so the magnitude stays at the cross law's.
+        assert!(
+            v.x.abs() < 1.0e4,
+            "no double gravity from the built-in law, got {v:?}"
+        );
+        world::world_destroy(world);
+    }
 }

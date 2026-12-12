@@ -21,6 +21,17 @@
 //! neither exports a name the backend is refused with that name in the message,
 //! which is never a crash: "this CANN version cannot run this backend".
 //!
+//! # Process-wide initialisation
+//!
+//! `aclInit` is a process-wide one-shot call and `aclFinalize` tears down every
+//! context and stream the process created, so neither may be tied to a device
+//! handle. [`Acl::open`] initialises CANN once and every handle shares that one
+//! runtime through a cheap [`Acl`] value, while releasing a handle closes only
+//! its own context and stream. The finalise happens with the shared runtime
+//! itself - at process teardown, or at an explicit shutdown - and never in a
+//! handle's `Drop`, which is what used to invalidate every other handle's context
+//! and stream.
+//!
 //! # Context discipline
 //!
 //! Device 0 is set once per [`Context`], which also owns the runtime context and
@@ -29,7 +40,8 @@
 //! order a stage's fields are dropped.
 
 use std::ffi::{CStr, CString, c_char, c_void};
-use std::sync::Arc;
+use std::ops::Deref;
+use std::sync::{Arc, OnceLock};
 
 use libloading::Library;
 use mps_gpu_abi as abi;
@@ -107,11 +119,15 @@ type AclrtLaunchKernelFn = unsafe extern "C" fn(
 type AclGetCannVersionFn = unsafe extern "C" fn() -> *const c_char;
 type AclGetRecentErrMsgFn = unsafe extern "C" fn() -> *const c_char;
 
-/// The loaded CANN libraries plus every entry point this backend calls.
+/// The process-wide AscendCL runtime: the loaded libraries, every entry point
+/// this backend calls, and the one `aclInit` the process performs.
+///
+/// Public only so [`Acl`]'s `Deref` can name it: the `acl` module itself is
+/// private, so this type is not part of the crate's surface.
 ///
 /// The `Library` values are kept only to keep the code pages mapped: the function
-/// pointers below point into them, so the libraries must outlive the [`Acl`].
-pub struct Acl {
+/// pointers below point into them, so the libraries must outlive this value.
+pub struct AclLibrary {
     /// Keeps both libraries mapped for as long as any pointer below is used.
     _libraries: Vec<Library>,
     acl_init: AclInitFn,
@@ -145,17 +161,60 @@ pub struct Acl {
 // A loaded runtime is safe to share: every function pointer is immutable, the
 // runtime serialises its own work per context, and the host runs every step
 // behind its own lock.
-unsafe impl Send for Acl {}
-unsafe impl Sync for Acl {}
+unsafe impl Send for AclLibrary {}
+unsafe impl Sync for AclLibrary {}
+
+/// A handle to the process-wide AscendCL runtime.
+///
+/// `aclInit` is one-shot per process and `aclFinalize` destroys every context and
+/// stream in the process, so neither is tied to one device handle: releasing
+/// handle A must not take handle B's context with it. The value is therefore a
+/// cheap reference to the one [`AclLibrary`] - the first [`Acl::open`] loads the
+/// libraries and initialises CANN, and every later open, and every [`Context`]
+/// built by any handle, shares exactly that state.
+///
+/// Dropping a handle releases nothing CANN-side. The runtime is finalised from
+/// [`AclLibrary`]'s own `Drop`, which runs when the shared runtime as a whole is
+/// released - process teardown, or an explicit shutdown, which no ABI export
+/// performs today - and never when one device handle goes away.
+pub struct Acl(Arc<AclLibrary>);
+
+impl Deref for Acl {
+    type Target = AclLibrary;
+
+    fn deref(&self) -> &Self::Target {
+        self.0.as_ref()
+    }
+}
+
+/// The one AscendCL runtime of this process.
+///
+/// A refused open is kept too: CANN cannot appear in a process that could not
+/// find it, and re-running the loader on every probe would report a different
+/// reason each time for the same missing install.
+static PROCESS_ACL: OnceLock<Result<Arc<AclLibrary>, Status>> = OnceLock::new();
 
 impl Acl {
-    /// Open the runtime libraries, resolve every entry point, and initialise
-    /// CANN.
+    /// Open the process-wide runtime and initialise CANN, once per process.
     ///
     /// Every failure is [`abi::STATUS_BACKEND_UNAVAILABLE`] with a message that
     /// names the missing file or the missing symbol, because on a machine without
     /// CANN this is the expected answer rather than an error to latch.
     pub fn open() -> Result<Self, Status> {
+        match PROCESS_ACL.get_or_init(|| AclLibrary::open().map(Arc::new)) {
+            Ok(shared) => Ok(Self(Arc::clone(shared))),
+            // The cached failure is cloned out, so two handles probing on a
+            // machine without CANN each get the whole reason, not a borrowed
+            // one that dies with the first.
+            Err((status, message)) => Err((*status, message.clone())),
+        }
+    }
+}
+
+impl AclLibrary {
+    /// Load the runtime libraries, resolve every entry point, and initialise
+    /// CANN.
+    fn open() -> Result<Self, Status> {
         let libraries = open_libraries()?;
         let missing = |symbol: &str| {
             unavailable(format!(
@@ -278,8 +337,13 @@ impl Acl {
     }
 }
 
-impl Drop for Acl {
+impl Drop for AclLibrary {
     fn drop(&mut self) {
+        // Finalised once, with the process-wide runtime, and never with a device
+        // handle: `aclFinalize` destroys every context and stream in the process,
+        // so calling it per handle would tear down the other handles' devices.
+        // Nothing in this crate drops the shared runtime, so the C ABI's life
+        // ends without this call; an explicit shutdown would run it here.
         let _ = unsafe { (self.acl_finalize)() };
     }
 }
@@ -477,10 +541,28 @@ impl Context {
     }
 
     /// Reserve `bytes` of device memory.
+    ///
+    /// An allocation is the one failure this crate *can* classify from the call
+    /// itself: the call's whole job is to reserve memory, so a runtime that refused
+    /// the request - and a runtime that answered success with no pointer - has
+    /// answered "not this many bytes". Neither answer says the device is gone: a
+    /// smaller request can still fit, which is exactly
+    /// [`abi::STATUS_BUDGET_EXCEEDED`]. The class is therefore decided here, at the
+    /// call, instead of through [`Context::check`], and the "success but no
+    /// pointer" branch is reachable because the status is no longer screened out
+    /// before it (it was, and that made the branch dead code).
     fn allocate(&self, bytes: u64) -> Result<*mut c_void, Status> {
         let mut ptr: *mut c_void = std::ptr::null_mut();
         let status = unsafe { (self.acl.malloc)(&mut ptr, bytes as usize, MEM_MALLOC_HUGE_FIRST) };
-        self.check(status, "aclrtMalloc")?;
+        if status != ACL_SUCCESS {
+            return Err((
+                abi::STATUS_BUDGET_EXCEEDED,
+                format!(
+                    "aclrtMalloc could not reserve {bytes} bytes: {}",
+                    self.acl.text(status)
+                ),
+            ));
+        }
         if ptr.is_null() {
             return Err((
                 abi::STATUS_BUDGET_EXCEEDED,
@@ -626,14 +708,36 @@ impl Context {
 
     /// Turn a runtime result into a status, with the runtime's own text.
     ///
-    /// Every runtime error is [`abi::STATUS_DEVICE_LOST`]: the caller latches the
-    /// device unhealthy, which is what a runtime that refuses a call means.
+    /// # Why an unclassifiable failure is a budget and not a loss
+    ///
+    /// The class is behaviour, not cosmetics: the host turns
+    /// [`abi::STATUS_DEVICE_LOST`] into a one-way latch that closes the device for
+    /// the rest of the process, and keeps the device on
+    /// [`abi::STATUS_BUDGET_EXCEEDED`] (the step falls back to the CPU and the next,
+    /// smaller one may still run on the NPU).
+    ///
+    /// AscendCL reports a failure as a bare `aclError` number whose table
+    /// (`acl/acl_error_codes.h`) is fixed per CANN release and cannot be resolved
+    /// from the loaded runtime, so this crate cannot tell a refused transfer from a
+    /// dead device by the code alone. Guessing is not neutral: a wrong "loss" turns
+    /// one transient stream, transfer or launch failure into a permanently disabled
+    /// NPU, which is the defect this function replaces. Every failure it cannot
+    /// classify is therefore reported as [`abi::STATUS_BUDGET_EXCEEDED`] - "this
+    /// call did not fit / was refused, the device is still there" - and never as a
+    /// loss.
+    ///
+    /// The tradeoff is explicit: a device that is genuinely gone answers a budget on
+    /// each step instead of latching once, so the host keeps retrying one call per
+    /// step before falling back to the CPU, and the reason code says "budget" where
+    /// "device lost" would have been more precise. A real classification needs the
+    /// CANN error table bound here, which no machine in this repository can verify;
+    /// until then, not closing a live device wins over a precise label.
     pub fn check(&self, code: AclError, what: &str) -> Result<(), Status> {
         if code == ACL_SUCCESS {
             return Ok(());
         }
         Err((
-            abi::STATUS_DEVICE_LOST,
+            abi::STATUS_BUDGET_EXCEEDED,
             format!("{what} failed: {}", self.acl.text(code)),
         ))
     }

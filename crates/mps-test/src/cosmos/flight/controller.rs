@@ -50,8 +50,15 @@ mod tests {
         cosmos_world_create, cosmos_world_destroy, cosmos_world_insert_body,
         cosmos_world_remove_body,
     };
+    use mps_cosmos::flight::{
+        ConstantAtmosphere, ConstantGravity, FlightControls, RigidBodyState, TrimControls,
+        airframe_principal_inertia, default_airfoil, level_flight_target, total_forces_and_moments,
+        trim_converged, trim_residual,
+    };
     use mps_formula::error::error_code;
     use mps_formula::ffi::Vec3;
+    use mps_formula::rotor::RotorParams;
+    use rapier3d::prelude::{Rotation, Vector};
 
     /// The main rotor of the shared fixture (`crate::rotor_fixtures::rotor`), as C sees it.
     fn main_rotor() -> CosmosRotorParams {
@@ -79,6 +86,22 @@ mod tests {
             zero_lift_alpha: 0.0,
             profile_cd0: 0.015,
             cd_k: 0.05,
+        }
+    }
+
+    /// [`tail_rotor`] as the Rust-side parameter struct, for the tests that call
+    /// the solver directly instead of going through the C entries.
+    fn tail_rotor_params() -> RotorParams {
+        let rotor = tail_rotor();
+        RotorParams {
+            radius: rotor.radius,
+            n_blades: rotor.n_blades,
+            chord: rotor.chord,
+            hinge_offset: rotor.hinge_offset,
+            lift_slope: rotor.lift_slope,
+            zero_lift_alpha: rotor.zero_lift_alpha,
+            profile_cd0: rotor.profile_cd0,
+            cd_k: rotor.cd_k,
         }
     }
 
@@ -444,6 +467,332 @@ mod tests {
             mps_cosmos::error::ERR_INVALID_ARGUMENT,
         );
         cosmos_world_destroy(world);
+    }
+
+    /// The principal-inertia estimate the angular residual is divided by is the
+    /// thin disc of the main rotor, and it refuses the inputs it cannot compute.
+    ///
+    /// Why this exists at all: `TrimControls::residual_ang` used to be
+    /// `moment_body / 0.5`, a placeholder inertia, and that residual decides
+    /// whether [`trim_converged`] tells a host "converged" or `ERR_UNSUPPORTED`. A
+    /// convergence criterion in rad/s² has to be an acceleration, so it needs a
+    /// real moment of inertia. The trim target carries only the mass and the
+    /// configuration has no inertia field (it mirrors the published C struct, whose
+    /// layout is fixed), so the estimate is derived from the one dimension every
+    /// rotorcraft configuration has — the main-rotor radius — as a uniform thin
+    /// disc.
+    #[test]
+    fn principal_inertia_is_the_thin_disc_of_the_rotor_radius() {
+        /// Relative tolerance on `I_zz = 2·I_xx` (two roundings).
+        const RELATIVE_TOLERANCE: f64 = 1.0e-15;
+
+        let rotor = crate::rotor_fixtures::rotor();
+        let inertia = airframe_principal_inertia(MASS, &rotor)
+            .expect("an 800 kg craft with a finite rotor radius has an inertia");
+        let r2 = rotor.radius * rotor.radius;
+
+        // Thin disc about a diameter / about its normal: the documented formula,
+        // bit for bit (the same expression the source evaluates).
+        assert_eq!(inertia.x, MASS * r2 / 4.0);
+        assert_eq!(inertia.y, inertia.x, "roll and pitch are symmetric here");
+        let relative = (inertia.z - 2.0 * inertia.x).abs() / inertia.z;
+        assert!(
+            relative < RELATIVE_TOLERANCE,
+            "the yaw inertia must be twice the roll inertia for a disc, got {} vs {}",
+            inertia.z,
+            inertia.x
+        );
+        assert!(
+            inertia.x > 0.0 && inertia.z > inertia.x,
+            "the yaw axis must be the hardest to accelerate, got {inertia:?}"
+        );
+
+        // The estimate is proportional to mass and to the squared radius: the
+        // residual built on it therefore scales with the airframe instead of
+        // being an arbitrary constant.
+        let heavier = airframe_principal_inertia(2.0 * MASS, &rotor).expect("2x mass is in domain");
+        assert_eq!(heavier.x, 2.0 * inertia.x, "inertia is linear in the mass");
+        let mut wider = rotor;
+        wider.radius *= 2.0;
+        let wider = airframe_principal_inertia(MASS, &wider).expect("2x radius is in domain");
+        assert_eq!(wider.x, 4.0 * inertia.x, "inertia is quadratic in R");
+
+        // Outside the model's domain: no inertia, so no residual to build.
+        for mass in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert!(
+                airframe_principal_inertia(mass, &rotor).is_none(),
+                "mass {mass} must not produce an inertia"
+            );
+        }
+        for radius in [0.0, -5.4, f64::NAN, f64::INFINITY] {
+            let mut bad = rotor;
+            bad.radius = radius;
+            assert!(
+                airframe_principal_inertia(MASS, &bad).is_none(),
+                "rotor radius {radius} must not produce an inertia"
+            );
+        }
+    }
+
+    /// The same `LevelFlight` target, the same controls and the same rotor: only
+    /// the principal inertia differs, and the angular residual differs by exactly
+    /// that ratio instead of being divided by the old `0.5` constant.
+    ///
+    /// This is the property the audit item asks for. Two airframes of the same
+    /// mass and rotor can still have different mass distributions (a dense central
+    /// fuselage against tip weights), and the trim residual must reflect it — an
+    /// airframe with four times the inertia is left with a quarter of the angular
+    /// acceleration for the same moment. The linear channel is unaffected bit for
+    /// bit, which is what makes the two numbers separable.
+    #[test]
+    fn level_flight_angular_residual_scales_inversely_with_the_inertia() {
+        /// Relative tolerance on the residual laws (one division, one square root).
+        const RELATIVE_TOLERANCE: f64 = 1.0e-12;
+        /// The constant the residual used to be divided by.
+        const PLACEHOLDER_INERTIA: f64 = 0.5;
+
+        let rotor = crate::rotor_fixtures::rotor();
+        let tail = tail_rotor_params();
+        let atmosphere = ConstantAtmosphere { density: 1.225 };
+        let gravity = ConstantGravity { g: 9.81 };
+        let target = level_flight_target(30.0, 100.0, MASS);
+        // A forward cyclic, so the hinge moment is non-zero and the two inertias
+        // cannot hide behind a zero.
+        let controls = FlightControls {
+            collective: 0.10,
+            cyclic_lon: 0.02,
+            cyclic_lat: 0.0,
+            tail_collective: 0.0,
+            throttle: 1.0,
+        };
+        let estimate =
+            airframe_principal_inertia(MASS, &rotor).expect("the fixture airframe has an inertia");
+
+        let residual = |inertia| {
+            trim_residual(
+                &target,
+                &rotor,
+                &tail,
+                &atmosphere,
+                &gravity,
+                40.0,
+                0.0,
+                5.4,
+                60,
+                &controls,
+                inertia,
+            )
+            .expect("the fixture inputs are inside the flight model's domain")
+        };
+        let (lin, ang) = residual(estimate);
+        let (lin_heavy, ang_heavy) = residual(estimate * 4.0);
+
+        // The linear channel is `force / mass`: the inertia must not leak into it.
+        assert_eq!(
+            (lin.x, lin.y, lin.z),
+            (lin_heavy.x, lin_heavy.y, lin_heavy.z),
+            "the linear residual must not depend on the inertia"
+        );
+
+        // The angular channel is `I⁻¹ · moment_body`, checked against the moment the
+        // public force model reports for the same frozen target state.
+        let state = RigidBodyState {
+            position: Vector::new(0.0, 0.0, 100.0),
+            linvel_world: Vector::new(30.0, 0.0, 0.0),
+            angvel_body: Vector::ZERO,
+            rotation: Rotation::IDENTITY,
+            mass: MASS,
+        };
+        let moment = total_forces_and_moments(
+            &state,
+            &rotor,
+            &tail,
+            &atmosphere,
+            &gravity,
+            &controls,
+            40.0,
+            0.0,
+            5.4,
+            &default_airfoil(&rotor),
+            60,
+        )
+        .expect("the same inputs must produce a force report")
+        .moment_body;
+        assert!(
+            moment.length() > 0.0,
+            "the fixture must produce a moment for this test to mean anything"
+        );
+        for (value, inertia) in [(ang, estimate), (ang_heavy, estimate * 4.0)] {
+            let expected = Vector::new(
+                moment.x / inertia.x,
+                moment.y / inertia.y,
+                moment.z / inertia.z,
+            );
+            let relative = (value - expected).length() / expected.length();
+            assert!(
+                relative < RELATIVE_TOLERANCE,
+                "the angular residual {value:?} must be moment/inertia {expected:?} \
+                 (relative {relative})"
+            );
+        }
+
+        // Four times the inertia, a quarter of the angular residual — and never the
+        // old placeholder value, which was smaller by the whole inertia ratio.
+        assert!(
+            (ang.length() / 4.0 - ang_heavy.length()).abs() / ang.length() < RELATIVE_TOLERANCE,
+            "4x inertia must give a quarter of the angular residual: {} vs {}",
+            ang.length(),
+            ang_heavy.length()
+        );
+        assert!(
+            ang.length() > 2.0 * ang_heavy.length(),
+            "different inertias must give materially different residual magnitudes \
+             (four times the inertia, a quarter of the residual): got {} and {}",
+            ang.length(),
+            ang_heavy.length()
+        );
+        let placeholder = moment.length() / PLACEHOLDER_INERTIA;
+        assert!(
+            placeholder > 1000.0 * ang.length(),
+            "the residual must not be the old placeholder (moment/0.5 = {placeholder} rad/s² \
+             against {} rad/s²)",
+            ang.length()
+        );
+    }
+
+    /// The level-flight entry publishes the **principal-inertia** residual: the
+    /// out-struct's `residual_angular` is the Euler acceleration at the answer, not
+    /// `moment/0.5`.
+    ///
+    /// The check is deliberately cross-entry: the moment comes from
+    /// [`cosmos_flight_evaluate`] (the query entry, on the body at rest) and the
+    /// inertia from [`airframe_principal_inertia`] (the estimate the solver used),
+    /// so this pins the published number rather than re-deriving the solver's own
+    /// arithmetic. The body at rest and the solver's frozen state share the same
+    /// moment: the moment is built from the rotor thrust and torque, which depend on
+    /// the *axial* inflow only, and level flight leaves that at zero. (The linear
+    /// residual is not compared this way for exactly that reason: the flat-plate
+    /// drag term differs between a body at rest and one flying at the target
+    /// airspeed.)
+    #[test]
+    fn level_flight_trim_publishes_the_principal_inertia_residual() {
+        /// Relative tolerance on "the reported residual is moment/inertia".
+        const RELATIVE_TOLERANCE: f64 = 1.0e-12;
+        /// The constant the residual used to be divided by.
+        const PLACEHOLDER_INERTIA: f64 = 0.5;
+
+        let world = make_world();
+        let body = add_body(world);
+        // A non-zero flat-plate area keeps the returned longitudinal cyclic away
+        // from zero, so the angular residual is a real number and not zero over
+        // zero.
+        let cfg = CosmosFlightConfig {
+            flat_plate_area: 0.3,
+            ..config()
+        };
+        assert_eq!(cosmos_flight_controller_create(world, body, &cfg), 0);
+
+        let mut trim = CosmosFlightTrim::default();
+        let status = cosmos_flight_trim_level(world, body, 30.0, 100.0, MASS, &mut trim);
+        // Level flight still exhausts the iteration budget: the collective and the
+        // throttle are interchangeable for the vertical force, so the least-squares
+        // valley is flat. That is the status the entry answered with the old
+        // placeholder too; what changed is the *number* the host is given.
+        assert_eq!(
+            status,
+            mps_cosmos::error::ERR_UNSUPPORTED,
+            "the fixture's level trim is still above the solver's tolerance"
+        );
+        assert!(
+            trim.residual_angular.is_finite() && trim.residual_angular > 0.0,
+            "the published angular residual must be a positive acceleration, got {}",
+            trim.residual_angular
+        );
+
+        let controls = CosmosFlightControls {
+            collective: trim.collective,
+            cyclic_lon: trim.cyclic_lon,
+            cyclic_lat: trim.cyclic_lat,
+            tail_collective: trim.tail_collective,
+            throttle: trim.throttle,
+        };
+        assert_eq!(cosmos_flight_set_controls(world, body, &controls), 0);
+        let mut report = CosmosFlightReport::default();
+        assert_eq!(cosmos_flight_evaluate(world, body, &mut report), 0);
+        let moment = Vector::new(report.moment_x, report.moment_y, report.moment_z);
+
+        let rotor = crate::rotor_fixtures::rotor();
+        let inertia =
+            airframe_principal_inertia(MASS, &rotor).expect("the fixture airframe has an inertia");
+        let expected = Vector::new(
+            moment.x / inertia.x,
+            moment.y / inertia.y,
+            moment.z / inertia.z,
+        )
+        .length();
+        let relative = (trim.residual_angular - expected).abs() / expected.max(1.0e-12);
+        assert!(
+            relative < RELATIVE_TOLERANCE,
+            "the published residual ({}) must be |moment/inertia| ({expected}, relative \
+             {relative}) for the estimate {inertia:?}",
+            trim.residual_angular
+        );
+
+        // And it is not what the placeholder would have published.
+        let placeholder = moment.length() / PLACEHOLDER_INERTIA;
+        assert!(
+            placeholder > 100.0 * trim.residual_angular,
+            "the entry must not publish moment/0.5 ({placeholder} rad/s²) as the residual, \
+             got {} rad/s²",
+            trim.residual_angular
+        );
+        cosmos_world_destroy(world);
+    }
+
+    /// `trim_converged` applies both tolerances, inclusively, to the two
+    /// accelerations the solver reports — the angular one included, now that it is a
+    /// real angular acceleration.
+    #[test]
+    fn trim_converged_enforces_both_tolerances() {
+        /// The solver's own stop conditions, restated here (they are crate-private):
+        /// m/s² and rad/s².
+        const LINEAR_TOLERANCE: f64 = 1.0e-4;
+        const ANGULAR_TOLERANCE: f64 = 1.0e-4;
+        /// A relative step that is certainly bigger than one f64 ulp.
+        const JUST_ABOVE: f64 = 1.0e-9;
+
+        let at = |residual_lin: f64, residual_ang: f64| TrimControls {
+            controls: FlightControls::default(),
+            residual_lin,
+            residual_ang,
+            iterations: 60,
+        };
+
+        assert!(trim_converged(&at(0.0, 0.0)), "a zero residual converges");
+        assert!(
+            trim_converged(&at(LINEAR_TOLERANCE, ANGULAR_TOLERANCE)),
+            "the tolerance is inclusive: a residual exactly at it is converged"
+        );
+        assert!(trim_converged(&at(
+            LINEAR_TOLERANCE * (1.0 - JUST_ABOVE),
+            ANGULAR_TOLERANCE * (1.0 - JUST_ABOVE)
+        )));
+        assert!(
+            !trim_converged(&at(LINEAR_TOLERANCE * (1.0 + JUST_ABOVE), 0.0)),
+            "a linear residual above the tolerance does not converge"
+        );
+        assert!(
+            !trim_converged(&at(0.0, ANGULAR_TOLERANCE * (1.0 + JUST_ABOVE))),
+            "the angular residual is a criterion of its own"
+        );
+        assert!(
+            !trim_converged(&at(f64::NAN, 0.0)),
+            "a NaN residual must never read as converged"
+        );
+        assert!(
+            !trim_converged(&at(0.0, f64::NAN)),
+            "a NaN angular residual must never read as converged"
+        );
     }
 
     /// Disposing the controller stops the burn: afterwards the step entry refuses

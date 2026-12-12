@@ -47,6 +47,12 @@ mps-gpu-abi = { path = "../mps-gpu-abi", optional = true }
 # GPU (POA s208): a loadable library crate, like mps-gpu-abi, that no shipped
 # library depends on.
 mps-cuda = { path = "../mps-cuda", optional = true }
+# The OpenCL backend, for its result-code classification. It is a feature of its
+# own rather than part of `gpu` because a test binary links at most one backend:
+# the four backends export the same twelve `mps_gpu_*_v1` symbols, so enabling
+# this does not enable `mps-cuda`, and the pin lives in an integration test
+# (`tests/opencl_contract.rs`), which is a binary of its own.
+mps-opencl = { path = "../mps-opencl", optional = true }
 ljni = { workspace = true, optional = true }
 rapier3d = { workspace = true, optional = true }
 smallvec = { workspace = true }
@@ -108,3 +114,20 @@ profiler = ["core", "mps-core/profiler"]
 # backend contract. Off by default so a test run never needs a driver; the folder
 # asserts the `no library` path plus whatever a fake backend can exercise.
 gpu = ["core", "dep:mps-gpu-abi", "dep:mps-cuda"]
+# The OpenCL classification pin. It pulls `mps-opencl` and `mps-gpu-abi` only - not
+# the `gpu` feature's `mps-cuda`, because a binary can link only one backend - and
+# its one target is the integration test `tests/opencl_contract.rs`, a binary of
+# its own:
+#
+#   cargo test -p mps-test --no-default-features --features gpu-opencl \
+#       --test opencl_contract
+gpu-opencl = ["dep:mps-opencl", "dep:mps-gpu-abi"]
+
+# The OpenCL result classification (`status_of`) is behaviour the host latches on,
+# so it is pinned in a target of its own. An integration test is compiled as a
+# separate binary, which is what lets it link `mps-opencl` alone while the rest of
+# the mirror keeps the `gpu` feature's CUDA backend.
+[[test]]
+name = "opencl_contract"
+path = "tests/opencl_contract.rs"
+required-features = ["gpu-opencl"]

@@ -150,6 +150,16 @@ extern "C" __global__ void mps_fluid_gather(
     }
     Vec3 pi = row_xyz(pos_mass[i]);
     unsigned int base = i * (NEIGHBOR_CELLS + 1u);
+    // The reservation `offsets[i + 1] - offsets[i]` is the exact number of slots
+    // the host counted for this particle, and `neighbors` holds exactly
+    // `offsets[count]` words. A write past the reservation would either land in
+    // the slots of the next particle - every lane owns an adjacent range, so that
+    // is a race, not a cosmetic error - or run past the end of the buffer when `i`
+    // is the last particle. A surplus entry therefore means the host's cell table
+    // and this distance test disagree; it is dropped instead of written, and
+    // `bucket_len` stays the number of entries the read passes see.
+    unsigned int begin = offsets[i];
+    unsigned int capacity = offsets[i + 1u] - begin;
     unsigned int n = 0u;
     // The host pre-expands the 27-cell neighbourhood into `cells`, with
     // `0xFFFFFFFF` marking an out-of-range or empty cell.
@@ -166,12 +176,14 @@ extern "C" __global__ void mps_fluid_gather(
             }
             Vec3 d = sub_vec3(pi, row_xyz(pos_mass[j]));
             if (dot_vec3(d, d) < params.h2) {
-                neighbors[offsets[i] + n] = j;
+                if (n >= capacity) {
+                    continue;
+                }
+                neighbors[begin + n] = j;
                 n = n + 1u;
             }
         }
     }
-    unsigned int begin = offsets[i];
     for (unsigned int a = 1u; a < n; a = a + 1u) {
         unsigned int value = neighbors[begin + a];
         unsigned int b = a;

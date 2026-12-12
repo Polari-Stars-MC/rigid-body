@@ -6,9 +6,9 @@
 //! packed handle u64 + 13 f64 (pos3 + quat4 + linvel3 + angvel3) — the same
 //! 13-lane layout as `world_body_snapshot`.
 //!
-//! **v2 event section (optional, backward compatible)**: `debug_recording_capture_events`
-//! collects this step's collision / contact-force events before capture and
-//! appends a section at the frame tail:
+//! **v2 event section (optional, backward compatible)**: `debug_recording_capture`
+//! copies the world's queued collision / contact-force events before taking the
+//! snapshot and appends a section at the frame tail:
 //! `event_count u32 | per event: kind u32 + handleA u64 + handleB u64`
 //! (5 f64 slots per event, kind: 1=collision-start, 2=collision-stop,
 //! 3=contact-force). A v1 decoder identifies the version from the low 32 bits of
@@ -17,6 +17,13 @@
 //! misreads the event section; a v2 decoder that reads a v1 magic knows the frame
 //! tail carries no event section. Neither the old nor the new viewer misreads the
 //! other.
+//!
+//! **The event section is a read-only copy.** Recording never drains the world's
+//! event queues: the host owns them and `world_clear_events` is the only drain.
+//! A capture therefore stamps the frame with the events that are queued *at
+//! capture time* (the host may already have drained them, in which case the
+//! frame carries fewer events, or none), and a queued event stays readable by
+//! the host after the capture — see `collect_frame_events`.
 
 //! **v3 frame-scope section (optional, backward compatible)**: the cosmos side
 //! has had "reference frames + authoritative in-frame coordinates + frame
@@ -340,6 +347,12 @@ pub extern "C" fn debug_recording_start(world: *mut WorldHandle, max_frames: u32
 /// recording is not active — a hot caller can capture unconditionally after
 /// every step without branching on the Java side.
 ///
+/// With the event section enabled the frame tail copies the collision /
+/// contact-force events that are queued on the world at this instant. The copy
+/// is strictly read-only: the capture never removes a queued event, so a host
+/// that drains its own queue after `debug_recording_capture` still sees every
+/// event of the same step (`world_clear_events` remains the only drain).
+///
 /// # Safety
 /// `world` must be a valid world pointer (or null).
 #[unsafe(no_mangle)]
@@ -401,17 +414,40 @@ pub extern "C" fn debug_recording_capture(world: *mut WorldHandle) -> u32 {
     })
 }
 
-/// Collect this step's collision / contact-force events as v2 event slots.
+/// Collect the world's queued collision / contact-force events as v2 event slots.
 /// Handles are the raw packed collider handles from the event records
 /// (`CollisionEventRecord.collider1/2` are already packed u64s).
+///
+/// Read-only by contract: the legacy event queues belong to the host
+/// (`world_clear_events` is the only drain), so a capture copies them and never
+/// consumes them. `CollectingEventHandler::collision_events` /
+/// `contact_force_events` only copy — they take the queue lock, copy
+/// `min(out.len(), queue.len())` records out and release the lock — so sizing the
+/// scratch buffer to the queue's real length keeps every queued event visible
+/// without touching the world state. `debug_recording_capture` holds the world's
+/// exclusive gate, which is the same gate `world_step` takes, so no event can be
+/// produced between the count and the copy.
+///
+/// There is **no fixed event cap**: the old implementation copied into a
+/// `[_; 256]` scratch array and then cleared the queues, which silently dropped
+/// event 257 onward and stole the same frame's events from the host. The only
+/// bound here is the queue's own record capacity (`events.rs`), so the frame tail
+/// always mirrors what the host could still read.
+///
 /// Errors are silent: a recording must never turn event collection into a
 /// capture failure.
 fn collect_frame_events(world: &crate::rapier::world::PhysicsWorld) -> Vec<[f64; SLOTS_PER_EVENT]> {
-    const CAP: usize = 256;
-    let mut events = Vec::new();
-    let mut collisions = [crate::rapier::ffi::CollisionEventRecord::default(); CAP];
-    let n = world.events.collision_events(&mut collisions) as usize;
-    for c in &collisions[..n] {
+    let queued_collisions = world.events.collision_event_count();
+    let queued_contact_forces = world.events.contact_force_event_count();
+    let mut collisions =
+        vec![crate::rapier::ffi::CollisionEventRecord::default(); queued_collisions];
+    let mut forces =
+        vec![crate::rapier::ffi::ContactForceEventRecord::default(); queued_contact_forces];
+    let collision_count = world.events.collision_events(&mut collisions) as usize;
+    let contact_force_count = world.events.contact_force_events(&mut forces) as usize;
+
+    let mut events = Vec::with_capacity(collision_count + contact_force_count);
+    for c in &collisions[..collision_count] {
         let kind = if c.started.0 != 0 {
             EVENT_COLLISION_STARTED
         } else {
@@ -425,9 +461,7 @@ fn collect_frame_events(world: &crate::rapier::world::PhysicsWorld) -> Vec<[f64;
             0.0,
         ]);
     }
-    let mut forces = [crate::rapier::ffi::ContactForceEventRecord::default(); CAP];
-    let n = world.events.contact_force_events(&mut forces) as usize;
-    for f in &forces[..n] {
+    for f in &forces[..contact_force_count] {
         events.push([
             EVENT_CONTACT_FORCE as f64,
             f64::from_bits(f.collider1),
@@ -436,7 +470,6 @@ fn collect_frame_events(world: &crate::rapier::world::PhysicsWorld) -> Vec<[f64;
             f.max_force_magnitude,
         ]);
     }
-    world.events.clear();
     events
 }
 

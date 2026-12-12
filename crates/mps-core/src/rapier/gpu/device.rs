@@ -221,18 +221,27 @@ fn describe(info: &abi::MpsGpuInfoV1) -> GpuInfo {
 
 /// The graphics API behind one ABI `GpuBackend` discriminant.
 ///
-/// The contract lists five APIs and the fork mirrors all five, so the mapping is
-/// total and lossless - including CUDA, which is what the `mps-cuda` library
-/// reports instead of going through a portability layer.
-fn backend_of(backend: u32) -> GpuBackend {
+/// The contract names seven APIs - the five a wgpu adapter can be (Vulkan, D3D12,
+/// Metal, OpenGL), plus the two accelerator stacks that report their own: CUDA
+/// (`4`, the `mps-cuda` library) and CANN (`5`) / OpenCL (`6`) for the Huawei
+/// backends. Every one of them has a fork variant, so the mapping is total and
+/// lossless; the fallback only covers a code a newer library may invent, and
+/// naming the portable API keeps the report printable instead of inventing a
+/// variant.
+///
+/// `pub` because the mirror test pins the whole mapping without a device: an
+/// API code that came back as "Vulkan" would name the wrong stack to a user, and
+/// the two accelerator codes are exactly the ones a report used to get wrong.
+pub fn backend_of(backend: u32) -> GpuBackend {
     match backend {
-        0 => GpuBackend::Vulkan,
-        1 => GpuBackend::Dx12,
-        2 => GpuBackend::Metal,
-        3 => GpuBackend::Gl,
-        4 => GpuBackend::Cuda,
-        // A library that passed the version check cannot produce this; naming the
-        // portable API keeps the report printable instead of inventing a variant.
+        abi::API_VULKAN => GpuBackend::Vulkan,
+        abi::API_DX12 => GpuBackend::Dx12,
+        abi::API_METAL => GpuBackend::Metal,
+        abi::API_GL => GpuBackend::Gl,
+        abi::API_CUDA => GpuBackend::Cuda,
+        abi::API_CANN => GpuBackend::Cann,
+        abi::API_OPENCL => GpuBackend::OpenCl,
+        // A library that passed the version check cannot produce this.
         _ => GpuBackend::Vulkan,
     }
 }
@@ -252,9 +261,10 @@ fn class_of(class: u32) -> DeviceClass {
 /// The precision behind one ABI `GpuPrecision` discriminant.
 fn precision_of(precision: u32) -> GpuPrecision {
     match precision {
-        1 => GpuPrecision::F64,
-        // `0` is `f32`, and so is every code the contract does not define: a
-        // stock device has no `f64` kernels, so this is the honest default.
+        abi::PRECISION_F64 => GpuPrecision::F64,
+        // `PRECISION_F32` is `f32`, and so is every code the contract does not
+        // define: a stock device has no `f64` kernels, so this is the honest
+        // default.
         _ => GpuPrecision::F32,
     }
 }

@@ -28,6 +28,7 @@ use crate::rapier::error::{
     ffi_guard, set_error,
 };
 use crate::rapier::ffi::ColliderBuilderHandle;
+use crate::rapier::registry::register_builder;
 
 pub const MAGIC: i32 = 0x5453_4E50; // "TSNP"
 
@@ -927,10 +928,12 @@ pub extern "C" fn terrain_collider_builder_create(
             set_error(ERR_INVALID_ARGUMENT, "invalid terrain snapshot");
             return std::ptr::null_mut();
         };
-        Box::into_raw(Box::new(ColliderBuilderHandle {
+        let builder = Box::into_raw(Box::new(ColliderBuilderHandle {
             inner: builder,
             voxel_source: None,
-        }))
+        }));
+        register_builder(builder);
+        builder
     })
 }
 
@@ -985,9 +988,11 @@ pub extern "C" fn world_terrain_collider_builder_create(
             return std::ptr::null_mut();
         };
         clear_error();
-        Box::into_raw(Box::new(ColliderBuilderHandle {
+        let builder = Box::into_raw(Box::new(ColliderBuilderHandle {
             inner: builder,
             voxel_source: None,
-        }))
+        }));
+        register_builder(builder);
+        builder
     })
 }

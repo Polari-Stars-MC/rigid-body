@@ -37,7 +37,10 @@ pub use stability::{
     PowerIterationResult, StabilityDerivatives, linearize, longitudinal_modes,
     longitudinal_submatrix, power_iteration,
 };
-pub use trim::{FlightTarget, TrimControls, TrimError, Trimmer, hover_target, level_flight_target};
+pub use trim::{
+    FlightTarget, TrimControls, TrimError, Trimmer, airframe_principal_inertia, hover_target,
+    level_flight_target, trim_residual,
+};
 
 use rapier3d::prelude::{Rotation, Vector};
 

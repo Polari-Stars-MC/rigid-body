@@ -183,3 +183,157 @@ fn a_job_that_panics_does_not_strand_the_claims() {
     assert_eq!(table.snapshot(), (0, 0));
     assert!(table.try_claim(Access::write_of(Subsystem::Bodies)));
 }
+
+#[test]
+fn two_body_readers_are_admitted_together() {
+    // Readers used to be tracked as bits, so a set read bit rejected the second
+    // reader: the end-of-step sinks in `world_step`, which all declare
+    // `read_of(Bodies)`, could never overlap. Readers are counted now.
+    let table = AccessTable::default();
+    let read = Access::read_of(Subsystem::Bodies);
+    assert!(table.try_claim(read));
+    assert!(
+        table.try_claim(read),
+        "a second reader of the same subsystem must be admitted"
+    );
+    assert!(
+        table.try_claim(read),
+        "readers are counted, not flagged: a third reader must be admitted too"
+    );
+    assert!(table.try_claim(Access::read_of(Subsystem::Colliders)));
+
+    let (readers, writers) = table.snapshot();
+    assert_eq!(writers, 0, "no writer is held");
+    assert_eq!(
+        readers,
+        (1u64 << Subsystem::Bodies as u32) | (1u64 << Subsystem::Colliders as u32),
+        "the snapshot must show both subsystems as read"
+    );
+
+    table.release(read);
+    table.release(read);
+    table.release(read);
+    table.release(Access::read_of(Subsystem::Colliders));
+    assert_eq!(table.snapshot(), (0, 0));
+}
+
+#[test]
+fn a_body_writer_waits_for_the_last_reader() {
+    let table = AccessTable::default();
+    let read = Access::read_of(Subsystem::Bodies);
+    let write = Access::write_of(Subsystem::Bodies);
+    assert!(table.try_claim(read));
+    assert!(table.try_claim(read));
+
+    assert!(
+        !table.try_claim(write),
+        "a writer must not be admitted while two readers hold the arena"
+    );
+    table.release(read);
+    assert!(
+        !table.try_claim(write),
+        "one reader still holds the arena, so the writer must wait for the last one"
+    );
+    table.release(read);
+    assert!(
+        table.try_claim(write),
+        "the writer may claim once every reader released"
+    );
+    table.release(write);
+    assert_eq!(table.snapshot(), (0, 0));
+}
+
+#[test]
+fn two_writers_stay_mutually_exclusive() {
+    let table = AccessTable::default();
+
+    let body = Access::write_of(Subsystem::Bodies);
+    assert!(table.try_claim(body));
+    assert!(
+        !table.try_claim(body),
+        "a second whole-body writer must be refused"
+    );
+    assert!(!table.try_claim(body.union(Access::write_of(Subsystem::Colliders))));
+    table.release(body);
+    assert!(table.try_claim(body));
+    table.release(body);
+
+    let plain = Access::write_of(Subsystem::Colliders);
+    assert!(table.try_claim(plain));
+    assert!(
+        !table.try_claim(plain),
+        "two plain writers of one subsystem must conflict"
+    );
+    assert!(
+        table.try_claim(Access::write_of(Subsystem::Events)),
+        "disjoint writers must still be admitted together"
+    );
+    table.release(plain);
+    table.release(Access::write_of(Subsystem::Events));
+    assert_eq!(table.snapshot(), (0, 0));
+}
+
+#[test]
+fn readers_of_different_subsystems_do_not_block_each_other() {
+    let table = AccessTable::default();
+    assert!(table.try_claim(Access::read_of(Subsystem::Bodies)));
+    assert!(table.try_claim(Access::read_of(Subsystem::Colliders)));
+    assert!(table.try_claim(Access::read_of(Subsystem::Joints)));
+
+    // A writer only excludes the readers of the subsystem it writes.
+    assert!(!table.try_claim(Access::write_of(Subsystem::Colliders)));
+    assert!(!table.try_claim(Access::write_of(Subsystem::Bodies)));
+    assert!(
+        table.try_claim(Access::write_of(Subsystem::Mirror)),
+        "a subsystem with no reader must accept a writer"
+    );
+    assert_eq!(table.snapshot().1, 1u64 << Subsystem::Mirror as u32);
+
+    table.release(Access::write_of(Subsystem::Mirror));
+    table.release(Access::read_of(Subsystem::Joints));
+    table.release(Access::read_of(Subsystem::Colliders));
+    table.release(Access::read_of(Subsystem::Bodies));
+    assert_eq!(table.snapshot(), (0, 0));
+}
+
+#[test]
+fn an_access_that_reads_and_writes_a_subsystem_is_claimable() {
+    // The old table refused these outright: it claimed the write mask and then
+    // the read mask, and the read claim saw its own write bit. A write implies a
+    // read, so the read bit must be dropped when claiming.
+    let table = AccessTable::default();
+    assert!(table.try_claim(Access::read_write_of(Subsystem::Bodies)));
+    assert!(!table.try_claim(Access::read_of(Subsystem::Bodies)));
+    table.release(Access::read_write_of(Subsystem::Bodies));
+
+    assert!(table.try_claim(Access::read_write_of(Subsystem::Colliders)));
+    assert!(!table.try_claim(Access::write_of(Subsystem::Colliders)));
+    table.release(Access::read_write_of(Subsystem::Colliders));
+    assert_eq!(table.snapshot(), (0, 0));
+}
+
+#[test]
+fn overlapping_body_shard_readers_are_admitted_together() {
+    let table = AccessTable::default();
+    assert!(table.try_claim(Access::read_body_shards(0b0000_0011)));
+    assert!(
+        table.try_claim(Access::read_body_shards(0b0000_0011)),
+        "overlapping shard readers read the same bodies and must be admitted"
+    );
+    assert!(
+        table.try_claim(Access::read_body_shards(ALL_BODY_SHARDS)),
+        "a whole-arena reader is still only a reader"
+    );
+    assert!(!table.try_claim(Access::write_body_shards(0b0000_0010)));
+    table.release(Access::read_body_shards(ALL_BODY_SHARDS));
+    assert!(
+        !table.try_claim(Access::write_body_shards(0b0000_0010)),
+        "the shard readers still hold bit 1"
+    );
+    table.release(Access::read_body_shards(0b0000_0011));
+    assert!(!table.try_claim(Access::write_body_shards(0b0000_0010)));
+    table.release(Access::read_body_shards(0b0000_0011));
+    assert!(table.try_claim(Access::write_body_shards(0b0000_0010)));
+    table.release(Access::write_body_shards(0b0000_0010));
+    assert_eq!(table.snapshot_shards(), (0, 0));
+}

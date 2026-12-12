@@ -4533,7 +4533,14 @@ struct ColliderBuilderHandle *collider_builder_create_medial_spheres(const doubl
  * # Safety
  *
  * `builder` must be a pointer returned by a `collider_builder_create_*`
- * function. It is consumed by this call and must not be used afterwards.
+ * function. It is consumed by this call and must not be used afterwards. A
+ * builder that was already built or destroyed is rejected with
+ * `ERR_INVALID_ARGUMENT` and null is returned.
+ *
+ * The returned handle is owned by the caller and must be released exactly once
+ * with `collider_destroy_raw` or consumed exactly once by
+ * `world_insert_collider` / `world_insert_collider_with_parent`; a second use
+ * of the same pointer is rejected with `ERR_INVALID_ARGUMENT`.
  */
 struct ColliderMemHandle *collider_builder_build(struct ColliderBuilderHandle *builder);
 
@@ -4541,7 +4548,9 @@ struct ColliderMemHandle *collider_builder_build(struct ColliderBuilderHandle *b
  * # Safety
  *
  * `builder` must be a pointer returned by a `collider_builder_create_*`
- * function that has not been consumed by `collider_builder_build`.
+ * function that has not been consumed by `collider_builder_build`. A builder
+ * that was already built or destroyed is rejected with
+ * `ERR_INVALID_ARGUMENT` and left untouched.
  */
 void collider_builder_destroy(struct ColliderBuilderHandle *builder);
 
@@ -4549,7 +4558,9 @@ void collider_builder_destroy(struct ColliderBuilderHandle *builder);
  * # Safety
  *
  * `collider` must be a pointer returned by `collider_builder_build` or
- * `world_copy_collider` that has not already been destroyed.
+ * `world_copy_collider` that has not already been destroyed (or null, which is
+ * a no-op). A handle that was already inserted or destroyed is rejected with
+ * `ERR_INVALID_ARGUMENT` and left untouched.
  */
 void collider_destroy_raw(struct ColliderMemHandle *collider);
 
@@ -4671,7 +4682,9 @@ void collider_builder_set_contact_force_event_threshold(struct ColliderBuilderHa
  *
  * `world` must be a valid pointer returned by `world_create`. `memory_handle`
  * must be a pointer returned by `collider_builder_build` or
- * `world_copy_collider`; it is consumed by this call.
+ * `world_copy_collider`; it is consumed by this call. A handle that was already
+ * inserted or destroyed is rejected with `ERR_INVALID_ARGUMENT` and 0 is
+ * returned.
  */
 ColliderHandleRaw world_insert_collider(struct WorldHandle *world,
                                         struct ColliderMemHandle *memory_handle);
@@ -4681,7 +4694,9 @@ ColliderHandleRaw world_insert_collider(struct WorldHandle *world,
  *
  * `world` must be a valid pointer returned by `world_create`. `memory_handle`
  * must be a pointer returned by `collider_builder_build` or
- * `world_copy_collider`; it is consumed by this call.
+ * `world_copy_collider`; it is consumed by this call. A handle that was already
+ * inserted or destroyed is rejected with `ERR_INVALID_ARGUMENT` and 0 is
+ * returned.
  */
 ColliderHandleRaw world_insert_collider_with_parent(struct WorldHandle *world,
                                                     struct ColliderMemHandle *memory_handle,
@@ -4699,7 +4714,10 @@ struct Bool world_remove_collider(struct WorldHandle *world,
 /**
  * # Safety
  *
- * `world` must be a valid pointer returned by `world_create` and not yet destroyed.
+ * `world` must be a valid pointer returned by `world_create` and not yet
+ * destroyed. The returned handle is owned by the caller and must be released
+ * exactly once with `collider_destroy_raw` or consumed exactly once by
+ * `world_insert_collider*`.
  */
 struct ColliderMemHandle *world_copy_collider(struct WorldHandle *world, ColliderHandleRaw handle);
 
@@ -5687,6 +5705,11 @@ uint32_t crb_tree_query_aabb(const struct CRbTreeHandle *tree,
  * cross-validation law (registered under `ForceLawType::NewtonianGravity`)
  * is removed first (singleton semantics, mirroring
  * `world_set_newton_gravity_law`).
+ *
+ * `config.enabled == false` does **not** install a disabled law: the built-in
+ * Newtonian law configured through `world_set_newton_gravity_law` is restored
+ * in the slot instead, so disabling cross-validation can never leave a world
+ * that relies on the registered pairwise law with zero gravity.
  */
 struct Bool world_set_cross_validate_gravity(struct WorldHandle *world,
                                              struct CrossValidateGravityConfig config);
@@ -5698,7 +5721,13 @@ uint8_t world_set_cross_validate_gravity_flag(struct WorldHandle *world,
                                               struct CrossValidateGravityConfig config);
 
 /**
- * Clear the cross-validation law from the world's registry.
+ * Clear the cross-validation law from the world's registry and restore the
+ * built-in Newtonian law it had replaced.
+ *
+ * Clearing must not leave the `ForceLawType::NewtonianGravity` slot empty when
+ * the host had a Newtonian law registered before: the cross-validation law
+ * removed it, so the built-in one is rebuilt from
+ * `custom_physics.newton_gravity` (see [`restore_builtin_newtonian_gravity`]).
  */
 void world_clear_cross_validate_gravity(struct WorldHandle *world);
 
@@ -5731,6 +5760,12 @@ uint32_t debug_recording_start(struct WorldHandle *world, uint32_t max_frames);
  * Capture one frame of the current world state. No-op (returns ERR_OK) when
  * recording is not active — a hot caller can capture unconditionally after
  * every step without branching on the Java side.
+ *
+ * With the event section enabled the frame tail copies the collision /
+ * contact-force events that are queued on the world at this instant. The copy
+ * is strictly read-only: the capture never removes a queued event, so a host
+ * that drains its own queue after `debug_recording_capture` still sees every
+ * event of the same step (`world_clear_events` remains the only drain).
  *
  * # Safety
  * `world` must be a valid world pointer (or null).
@@ -8326,7 +8361,8 @@ struct JointBuilderHandle *joint_builder_create(uint32_t joint_type,
  *
  * `builder` must be a pointer returned by `joint_builder_create` (or null, which is a
  * no-op). Ownership is transferred to Rust and the pointer must not be used after
- * this call.
+ * this call. A builder that was already inserted or destroyed is rejected with
+ * `ERR_INVALID_ARGUMENT` and left untouched.
  */
 void joint_builder_destroy(struct JointBuilderHandle *builder);
 
@@ -9791,10 +9827,17 @@ ColliderHandleRaw query_cast_shape_out(const struct WorldHandle *world,
 struct RigidBodyBuilderHandle *rigid_body_builder_create(uint32_t status);
 
 /**
+ * Build the body described by `builder` and hand it back as an opaque handle.
+ *
  * # Safety
  *
  * `builder` must be a live pointer returned by `rigid_body_builder_create` (or null); ownership
- * is taken and the pointer must not be used afterwards.
+ * is taken and the pointer must not be used afterwards. A builder that was already built or
+ * destroyed is rejected with `ERR_INVALID_ARGUMENT` and null is returned.
+ *
+ * The returned handle is owned by the caller and must be released exactly once with
+ * `rigid_body_destroy_raw` or consumed exactly once by `world_insert_rigid_body`; a second use of
+ * the same pointer is rejected with `ERR_INVALID_ARGUMENT`.
  */
 struct RigidBodyMemHandle *rigid_body_builder_build(struct RigidBodyBuilderHandle *builder);
 
@@ -9802,7 +9845,8 @@ struct RigidBodyMemHandle *rigid_body_builder_build(struct RigidBodyBuilderHandl
  * # Safety
  *
  * `builder` must be a pointer returned by `rigid_body_builder_create` (or null, which is a
- * no-op); ownership is taken and the pointer must not be used afterwards.
+ * no-op); ownership is taken and the pointer must not be used afterwards. A builder that was
+ * already built or destroyed is rejected with `ERR_INVALID_ARGUMENT` and left untouched.
  */
 void rigid_body_builder_destroy(struct RigidBodyBuilderHandle *builder);
 
@@ -9811,7 +9855,8 @@ void rigid_body_builder_destroy(struct RigidBodyBuilderHandle *builder);
  *
  * `rigid_body` must be a pointer returned by `rigid_body_builder_build` or
  * `world_copy_rigid_body` (or null, which is a no-op); ownership is taken and the pointer must
- * not be used afterwards.
+ * not be used afterwards. A handle that was already inserted or destroyed is rejected with
+ * `ERR_INVALID_ARGUMENT` and left untouched.
  */
 void rigid_body_destroy_raw(struct RigidBodyMemHandle *rigid_body);
 
@@ -9926,8 +9971,9 @@ void rigid_body_builder_set_additional_mass(struct RigidBodyBuilderHandle *build
  * # Safety
  *
  * `world` must be a live pointer returned by `world_create`, or null. `memory_handle` must be a
- * pointer returned by `rigid_body_builder_build`; ownership is taken and the pointer must not be
- * used afterwards.
+ * pointer returned by `rigid_body_builder_build` or `world_copy_rigid_body`; ownership is taken
+ * and the pointer must not be used afterwards. A handle that was already inserted or destroyed is
+ * rejected with `ERR_INVALID_ARGUMENT` and 0 is returned.
  */
 RigidBodyHandleRaw world_insert_rigid_body(struct WorldHandle *world,
                                            struct RigidBodyMemHandle *memory_handle);
@@ -9945,7 +9991,8 @@ struct Bool world_remove_rigid_body(struct WorldHandle *world,
  * # Safety
  *
  * `world` must be a live pointer returned by `world_create`, or null. The returned pointer is
- * owned by the caller and must be released with `rigid_body_destroy_raw`.
+ * owned by the caller and must be released exactly once with `rigid_body_destroy_raw` or consumed
+ * exactly once by `world_insert_rigid_body`.
  */
 struct RigidBodyMemHandle *world_copy_rigid_body(struct WorldHandle *world,
                                                  RigidBodyHandleRaw handle);

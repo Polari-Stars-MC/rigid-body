@@ -18,9 +18,19 @@
 //!
 //! Every slot starts with an 8-byte generation counter.  The writer bumps it to
 //! odd *before* writing the payload and back to even *after* writing, both with
-//! `Release` stores; a host reads `gen_before` → payload → `gen_after`, and
+//! `SeqCst` stores, and it puts a `SeqCst` fence between the odd marker and the
+//! first payload word; a host reads `gen_before` → payload → `gen_after`, and
 //! `gen_before == gen_after && even` means "consistent".  A cleared slot has
 //! generation 0.
+//!
+//! The odd marker is not a `Release` store, and that is deliberate: `Release`
+//! only stops the writes that come *before* it from moving after it, and the
+//! payload writes are the ones that come *after* it.  On a weakly-ordered target
+//! (ARM64) they may become visible before the odd marker, so a host that reads
+//! an even generation can still be looking at a half-written payload.  The fence
+//! is what holds the payload behind the marker; the payload words stay `Relaxed`
+//! because both of their edges are already ordered — behind the odd marker by
+//! the fence, in front of the even marker by that store's own release half.
 //!
 //! # Optional regions
 //!
@@ -113,7 +123,7 @@
 //! the header's published `body_cold_slots` base, which is why a host that wants
 //! one of these fields pays a second lookup **only** when it actually wants it.
 
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{self, AtomicU32, AtomicU64, Ordering};
 
 use crate::Arena;
 use crate::header::{
@@ -262,6 +272,11 @@ fn payload_differs(slot: *mut u8, plan: SlotPayload, next: &[u32]) -> bool {
 /// computed bit, and release it (generation back to even). The bit is therefore
 /// always published *inside* the window that describes the payload it belongs to.
 ///
+/// The odd marker is `SeqCst` and is followed by a `SeqCst` fence; that fence,
+/// not the store's own ordering, is what keeps the `Relaxed` payload writes from
+/// becoming visible before the marker on a weakly-ordered target. See the module
+/// docs for the full argument.
+///
 /// `flags` is the word the record publishes besides the change bit (a body slot
 /// publishes zero there, a cold record its CCD/enabled bits, a joint its
 /// enabled/valid bits); `changed_bit` is OR-ed in when the comparison found a
@@ -295,9 +310,21 @@ pub unsafe fn publish_slot(
     };
     unsafe {
         // Increment generation to odd (writing).
+        //
+        // The two markers are `SeqCst` and the fence below is the load-bearing
+        // part: `Release` stores only order the writes *before* them, and the
+        // payload writes come *after* the odd marker.  On a weakly-ordered
+        // target (ARM64) a relaxed payload store may therefore become visible
+        // before the odd marker, which lets a host read an even generation and
+        // still observe a half-written payload.  A `SeqCst` fence is a full
+        // barrier — no store sequenced after it can be observed before it — so
+        // the payload stays inside the window; the payload words themselves can
+        // then stay `Relaxed`, because the fence closes their leading edge and
+        // the closing store's release half closes their trailing edge.
         let gen_ptr = &*(slot as *const AtomicU64);
         let current_gen = gen_ptr.load(Ordering::Relaxed);
-        gen_ptr.store(current_gen.wrapping_add(1) | 1, Ordering::Release);
+        gen_ptr.store(current_gen.wrapping_add(1) | 1, Ordering::SeqCst);
+        atomic::fence(Ordering::SeqCst);
 
         // Write data (atomic stores, so the seqlock payload is not a Rust data
         // race on weakly-ordered targets) plus the bit that describes it.
@@ -308,7 +335,7 @@ pub unsafe fn publish_slot(
         (&*(slot.add(plan.flags) as *const AtomicU32)).store(flags | changed, Ordering::Relaxed);
 
         // Increment generation to even (done writing).
-        gen_ptr.store(current_gen.wrapping_add(2), Ordering::Release);
+        gen_ptr.store(current_gen.wrapping_add(2), Ordering::SeqCst);
     }
 }
 
@@ -381,9 +408,10 @@ impl Arena {
     ///    comparison atomic.
     /// 2. **Compare** them with the payload this flush is about to publish, in the
     ///    same word order and width, and remember the answer as one bit.
-    /// 3. **Take the seqlock** (generation to odd, `Release`), write the payload
-    ///    and the computed flags bit, and release it (generation back to even,
-    ///    `Release`).
+    /// 3. **Take the seqlock** (generation to odd, `SeqCst`, then a `SeqCst`
+    ///    fence), write the payload and the computed flags bit, and release it
+    ///    (generation back to even, `SeqCst`). See [`publish_slot`] for why the
+    ///    marker is not merely `Release`.
     ///
     /// The comparison therefore happens *before* the seqlock window, and the bit
     /// is published *inside* it together with the payload it describes. A reader
@@ -868,6 +896,10 @@ impl Arena {
         if !self.has_joint_slots() || index >= self.spec.max_joints {
             return;
         }
+        debug_assert!(
+            self.spec.joint_slot_stride as usize >= JOINT_SLOT_BYTES,
+            "the joint record stride has to hold at least one whole record",
+        );
         let slot = self.joint_slot_ptr(index);
 
         // The payload this flush publishes, in the record's own word widths: the

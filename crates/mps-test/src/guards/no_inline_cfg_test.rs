@@ -41,22 +41,14 @@ mod tests {
     ///
     /// The key is the crate directory name. Anything beyond an empty reason list
     /// counts as a violation.
-    const ALLOWED: &[(&str, &str)] = &[
-        (
-            "xtask",
-            "Workspace tooling, not a source crate: its tests exercise private \
+    const ALLOWED: &[(&str, &str)] = &[(
+        "xtask",
+        "Workspace tooling, not a source crate: its tests exercise private \
              helpers (the Java layout solver, the acceptance-gate step parser) that \
              the mps-test mirror cannot reach, and mps-test does not depend on \
              xtask. The rule this guard enforces names mps-core / mps-formula / \
              mps-cosmos.",
-        ),
-        (
-            "mps-bindgen-macro",
-            "Proc-macro crate, same reason as xtask: the argument parsers are only \
-             reachable from inside the crate, and no source crate links it as a \
-             test dependency.",
-        ),
-    ];
+    )];
 
     fn collect_rs(dir: &Path, out: &mut Vec<PathBuf>) {
         let Ok(entries) = fs::read_dir(dir) else {

@@ -260,7 +260,7 @@ fn describe(
     info.backend = gpu_backend(description.backend);
     info.class = device_class(description.device_type);
     info.vendor = description.vendor;
-    info.precision = 0;
+    info.precision = abi::PRECISION_F32;
     info.workgroup_size = WORKGROUP_SIZE;
     Ok(info)
 }

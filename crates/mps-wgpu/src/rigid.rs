@@ -119,6 +119,26 @@ impl RigidDevice {
         let bodies = step.body_count as usize;
         let points = step.point_count as usize;
         if points == 0 || bodies == 0 || step.iterations == 0 {
+            // Nothing to relax: copy the input velocities through, so the caller
+            // always reads a defined result (the soft stage's rule).
+            if bodies > 0
+                && !step.body_rows.is_null()
+                && !out.linear.is_null()
+                && !out.angular.is_null()
+            {
+                let body_reals = kernel::BODY_STRIDE * 4;
+                let src = unsafe { device::floats(step.body_rows, bodies * body_reals) };
+                let linear = unsafe { device::floats_mut(out.linear, bodies * 4) };
+                let angular = unsafe { device::floats_mut(out.angular, bodies * 4) };
+                for body in 0..bodies {
+                    let base = body * body_reals;
+                    linear[body * 4..body * 4 + 3].copy_from_slice(&src[base..base + 3]);
+                    linear[body * 4 + 3] = 0.0;
+                    // The angular velocity sits in the second `vec4` row.
+                    angular[body * 4..body * 4 + 3].copy_from_slice(&src[base + 4..base + 7]);
+                    angular[body * 4 + 3] = 0.0;
+                }
+            }
             return Ok(());
         }
         if step.body_rows.is_null()
@@ -261,9 +281,11 @@ impl RigidDevice {
         let words: &[f32] = bytemuck::cast_slice(&data);
         let linear = unsafe { device::floats_mut(out.linear, bodies * 4) };
         let angular = unsafe { device::floats_mut(out.angular, bodies * 4) };
-        let stride = kernel::BODY_STRIDE;
+        // `words` is the flat body data: `BODY_STRIDE` `vec4` rows - i.e.
+        // `BODY_STRIDE * 4` reals - per body, so a body starts that many reals in.
+        let body_reals = kernel::BODY_STRIDE * 4;
         for body in 0..bodies {
-            let base = body * stride;
+            let base = body * body_reals;
             linear[body * 4..body * 4 + 3].copy_from_slice(&words[base..base + 3]);
             linear[body * 4 + 3] = 0.0;
             // The angular velocity sits in the second `vec4` row.

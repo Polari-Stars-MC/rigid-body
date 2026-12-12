@@ -133,7 +133,12 @@ impl Drop for AlignedPosGm {
 }
 
 /// The environmental perturbation configuration of one rigid body.
-#[derive(Clone, Copy, Debug)]
+///
+/// `PartialEq` is derived so a world archive can be compared after a round trip (the archive
+/// stores every field, and "the same configuration" has to be checkable); it is a plain `==`
+/// comparison, so a round trip that changed a bit pattern without changing the value would not be
+/// caught by it - the archive test compares the scalars bit for bit for that reason.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PerturbationConfig {
     /// Atmospheric drag coefficient Cd.
     pub drag_coefficient: f64,
@@ -1361,6 +1366,33 @@ impl CosmosWorld {
         self.atmosphere_model
     }
 
+    /// The environment configuration this body flies with, or `None` when it has none.
+    ///
+    /// `pub(crate)` on purpose: the world archive is the only caller outside this
+    /// module. Configuration is written through [`Self::set_perturbation`] and the
+    /// C surface has no "read one body's drag coefficient" entry either - exposing
+    /// one here would freeze a per-slot table's shape into the public API.
+    pub(crate) fn perturbation_config(
+        &self,
+        handle: RigidBodyHandle,
+    ) -> Option<PerturbationConfig> {
+        self.perturbation_for(handle).copied()
+    }
+
+    /// Restore the solar-activity slot **verbatim** from a world archive.
+    ///
+    /// Not [`Self::set_space_weather`]: that one validates and returns `false`, and
+    /// its caller would then have to drop the setting it just decoded - a silently
+    /// lost configuration, which is the exact failure the archive section removes.
+    /// `decode_world` applies the same acceptance rule to the stored triple and
+    /// rejects the archive instead, so a value that reaches here is known-acceptable.
+    pub(crate) fn restore_space_weather(
+        &mut self,
+        weather: Option<crate::perturbation::SpaceWeather>,
+    ) {
+        self.space_weather = weather;
+    }
+
     /// Insert a configured rigid-body builder and return its handle.
     pub fn insert_body(&mut self, builder: RigidBodyBuilder) -> RigidBodyHandle {
         let mut rb = builder.build();
@@ -1738,6 +1770,22 @@ impl CosmosWorld {
         handle.into_raw_parts().0 as usize
     }
 
+    /// Whether a flight controller is bound to `handle`, i.e. whether the flight
+    /// layer owns that body's state for the current step.
+    ///
+    /// The table is keyed by the handle's arena slot ([`Self::body_slot`]), the key
+    /// [`Self::flight_controller_exists`] uses. This associated form takes the
+    /// table by slice so [`Self::collect_dynamic_tasks`] can read it inside the
+    /// filter while the handle list is being rebuilt (no whole-`self` borrow).
+    fn has_flight_controller(
+        controllers: &[Option<crate::flight::controller::FlightController>],
+        handle: RigidBodyHandle,
+    ) -> bool {
+        controllers
+            .get(Self::body_slot(handle))
+            .is_some_and(Option::is_some)
+    }
+
     /// Attach a flight controller to `handle`, replacing any controller already
     /// there.
     ///
@@ -1771,9 +1819,7 @@ impl CosmosWorld {
 
     /// Whether `handle` has a flight controller.
     pub fn flight_controller_exists(&self, handle: RigidBodyHandle) -> bool {
-        self.flight_controllers
-            .get(Self::body_slot(handle))
-            .is_some_and(Option::is_some)
+        Self::has_flight_controller(&self.flight_controllers, handle)
     }
 
     /// Detach and drop the flight controller of `handle`. `false` when it had
@@ -1835,7 +1881,11 @@ impl CosmosWorld {
     /// body is then left at the state of the last successful step). This is the
     /// only place the flight layer moves a body; [`Self::step`] does not call it,
     /// so a host decides whether a body is flown by the orbit integrator or by its
-    /// controller.
+    /// controller. A body with a controller is therefore **excluded** from
+    /// [`Self::step`]'s integrator (exactly like a framed body, and for the same
+    /// reason): the controller already advanced its translation / velocity /
+    /// attitude, and integrating the same body again would apply the world's
+    /// gravity a second time on top of the flown state.
     pub fn flight_step(
         &mut self,
         handle: RigidBodyHandle,
@@ -3069,6 +3119,9 @@ impl CosmosWorld {
     ///
     /// Colliders are not stored (`mps-cosmos` never creates one), nor the radius (only the derived inertia is kept on a rigid body,
     /// so the radius cannot be read back; storing it would mean inverting `I = 2/5·m·r²`, which is numerically unstable for small `r`).
+    /// Flight controllers and the radio sub-world are runtime objects bound to this process's handles, so they are not stored
+    /// either: a restored world has **none** until the host re-creates them (see
+    /// [`crate::world_store::WorldArchive`]'s "Deliberately not stored" list).
     ///
     /// # Why this returns a `Result`
     ///
@@ -3276,6 +3329,22 @@ impl CosmosWorld {
             // was rounded or lost while writing them out.
             anchor_rounding_m: 0.0,
             body_class_lost: false,
+            // Environment configuration (v8): the per-body perturbation table plus the two
+            // world-wide slots. Every one of them is an **input** of the acceleration, so a save
+            // that dropped them produced a world that flew without drag, radiation pressure, solar
+            // wind, friction, eclipse shading or tides - silently, from the first step.
+            perturbations: self
+                .bodies
+                .iter()
+                .filter_map(|(handle, _)| {
+                    self.perturbation_config(handle)
+                        .map(|config| crate::world_store::ArchivedPerturbation { handle, config })
+                })
+                .collect(),
+            space_weather: self.space_weather,
+            atmosphere_model: self.atmosphere_model,
+            // Not a decode: this world holds exactly what is written above.
+            environment_config_lost: false,
         })
     }
 
@@ -3391,16 +3460,17 @@ impl CosmosWorld {
         // them here a reused index starts from the previous world's compensated sum for a *different* body - a
         // silent, tiny, permanent drift with no error anywhere.
         self.kahan_state.clear();
-        // Space weather belongs to the **previous** world's Sun as well: it is not part of the
-        // archive, and a reused slot that kept it would fly the new scene's drag through the old
-        // scene's F10.7 - a silently wrong density and a wrong decay rate with no error anywhere
-        // (the same class of bug the radio sub-world above had). Reset it to the state a freshly
-        // created world has; the host re-sets it after the restore, exactly as it does after
-        // `cosmos_world_create`.
+        // Space weather belongs to the **previous** world's Sun as well. It is part of the archive
+        // since v8, so this clear is what makes a reused slot correct when the archive has none (a
+        // v7 file, or a world that never set it): without it, the slot kept the old scene's F10.7
+        // and flew the new scene's drag through it - a silently wrong density and decay rate with
+        // no error anywhere (the same class of bug the radio sub-world above had). The archived
+        // value, when there is one, is written back after the bodies are rebuilt.
         self.space_weather = None;
-        // The planet override belongs to the previous scene's central body in exactly the same way
-        // (it is not in the archive either): a reused slot that kept it would fly the new scene's
-        // drag through the old scene's atmosphere - the wrong planet, silently.
+        // The planet override belongs to the previous scene's central body in exactly the same way:
+        // a reused slot that kept it would fly the new scene's drag through the old scene's
+        // atmosphere - the wrong planet, silently. Also archived since v8, and also written back
+        // after the bodies exist.
         self.atmosphere_model = None;
 
         // --- frame graph: ascending id (parent before child) ---
@@ -3526,6 +3596,19 @@ impl CosmosWorld {
                 self.frames.set_class(ab.handle, class);
             }
         }
+
+        // --- environment configuration (v8) ---
+        //
+        // After the bodies exist, because `set_perturbation` refuses an unknown handle: a record
+        // that arrived before its body would be dropped without a word. `decode_world` already
+        // refused a record for a body the archive does not contain, so nothing can be lost here.
+        for p in &archive.perturbations {
+            self.set_perturbation(p.handle, p.config);
+        }
+        // The two world-wide slots were reset to the freshly-created default in the clearing block
+        // above; this is the archive's own value (which may be that same `None`).
+        self.restore_space_weather(archive.space_weather);
+        self.set_atmosphere_model(archive.atmosphere_model);
 
         // --- gravity sources ---
         for n in &archive.n_body {
@@ -4924,6 +5007,13 @@ impl CosmosWorld {
                 // body would be integrated twice (once with the root-frame cached view, once with the in-frame coordinates).
                 // Without a frame `is_framed` is always false, so the result is bit-identical to before.
                 .filter(|(h, _)| !self.frames.is_framed(*h))
+                // Flight controllers: `FlightController::step` already advanced the body's
+                // translation / velocity / attitude and applied its own gravity, so integrating
+                // the same body here would apply the world's gravity a second time. The controller
+                // is the only writer of a body it flies, exactly like the frame scope above.
+                // Without a controller the table lookup misses, so the result is bit-identical
+                // to before.
+                .filter(|(h, _)| !Self::has_flight_controller(&self.flight_controllers, *h))
                 .map(|(h, _)| h),
         );
         // Reuse `scratch_tasks`: `par_extend` in place (a rayon parallel iterator), creating no temporary

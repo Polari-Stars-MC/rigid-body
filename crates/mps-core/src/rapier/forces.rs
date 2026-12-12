@@ -736,6 +736,10 @@ impl<'a> ForceFacade<'a> {
     // ---- report generation ----
 
     /// Drain the frame log into a [`ForceReport`] and reset for the next frame.
+    ///
+    /// The log's allocation survives the drain: entries are emptied in place and
+    /// the `Vec` is put back, so the per-body slots are paid for once per world
+    /// rather than once per step.
     pub fn drain_report(&mut self) -> ForceReport {
         let mut report = ForceReport {
             max_reynolds_number: self.max_reynolds,
@@ -780,8 +784,18 @@ impl<'a> ForceFacade<'a> {
                 let law_type = force_law_type_from_idx(idx);
                 report.contributions.add(law_type, kahan.value(), 1);
             }
+            // Empty the entry in place instead of replacing it: the slot (and any
+            // heap buffer a spilled `SmallVec` allocated) stays with the log for
+            // the next frame.
+            log.forces.clear();
+            log.torques.clear();
         }
 
+        // Hand the drained allocation back. Without this the facade would keep
+        // the empty `Vec` that `mem::take` left behind, and every step would
+        // re-`resize_with` one slot per body — reallocating once per frame for
+        // the whole run.
+        *self.body_log = drained;
         self.max_reynolds = 0.0;
         report
     }

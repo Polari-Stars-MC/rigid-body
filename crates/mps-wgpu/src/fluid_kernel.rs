@@ -66,10 +66,10 @@ pub(crate) struct KernelParams {
 /// * `out` — three `vec4` per particle: `(pressure_force, neighbours)`,
 ///   `(viscosity_force, 0)`, `(centroid, 0)`.
 ///
-/// The bucket of a particle lives in `neighbors[offsets[i] ..]`; `bucket_len[i]` is
-/// how many entries the gather actually pushed there. The reservation
-/// (`offsets[i + 1] - offsets[i]`) is an upper bound, so the read passes must use
-/// the explicit length, never the reservation.
+/// The bucket of a particle lives in `neighbors[offsets[i] .. offsets[i + 1]]`;
+/// `bucket_len[i]` is how many entries the gather actually pushed there. The
+/// reservation is also the bound the gather writes within, so the read passes walk
+/// the explicit length and never the reservation.
 pub(crate) const OUT_STRIDE: usize = 3;
 
 /// The gather pass: reserve + fill one neighbour bucket per particle.
@@ -107,6 +107,16 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let pi = pos_mass[i].xyz;
     let base = i * (NEIGHBOR_CELLS + 1u);
+    // The reservation `offsets[i + 1] - offsets[i]` is the exact number of slots
+    // the host counted for this particle, and `neighbors` holds exactly
+    // `offsets[count]` words. A write past the reservation would either land in
+    // the slots of the next particle - every lane owns an adjacent range, so that
+    // is a race, not a cosmetic error - or run past the end of the buffer when `i`
+    // is the last particle. A surplus entry therefore means the host's cell table
+    // and this distance test disagree; it is dropped instead of written, and
+    // `bucket_len` stays the number of entries the read passes see.
+    let begin = offsets[i];
+    let capacity = offsets[i + 1u] - begin;
     var n: u32 = 0u;
     // The CPU pre-expands the 27-cell neighbourhood into `cells`, with
     // `0xFFFFFFFF` marking an out-of-range or empty cell.
@@ -124,7 +134,10 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             let d = pi - pos_mass[j].xyz;
             let d2 = dot(d, d);
             if (d2 < params.h2) {
-                neighbors[offsets[i] + n] = j;
+                if (n >= capacity) {
+                    continue;
+                }
+                neighbors[begin + n] = j;
                 n = n + 1u;
             }
         }
@@ -132,7 +145,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     // Canonical order: ascending neighbour slot, like the CPU CSR buckets. The
     // bucket is short (the 27-cell neighbourhood of one particle), so an insertion
     // sort is cheaper than any parallel scheme and needs no extra memory.
-    let begin = offsets[i];
     for (var a: u32 = 1u; a < n; a = a + 1u) {
         let value = neighbors[begin + a];
         var b = a;

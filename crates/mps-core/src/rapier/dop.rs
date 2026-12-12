@@ -7,6 +7,7 @@ use crate::rapier::error::{
 };
 use crate::rapier::ffi::ColliderBuilderHandle;
 use crate::rapier::ffi::convert::kdop_preset_from_raw;
+use crate::rapier::registry::register_builder;
 
 // Re-export the fork-native hull types so existing callers (including the
 // integration tests in `mps-test`) keep referencing `mps_core::rapier::dop::*`
@@ -115,10 +116,12 @@ pub extern "C" fn collider_builder_create_kdop(
         };
 
         clear_error();
-        Box::into_raw(Box::new(ColliderBuilderHandle {
+        let builder = Box::into_raw(Box::new(ColliderBuilderHandle {
             inner: builder,
             voxel_source: None,
-        }))
+        }));
+        register_builder(builder);
+        builder
     })
 }
 
@@ -154,10 +157,12 @@ pub extern "C" fn collider_builder_create_fdh(
         };
 
         clear_error();
-        Box::into_raw(Box::new(ColliderBuilderHandle {
+        let builder = Box::into_raw(Box::new(ColliderBuilderHandle {
             inner: builder,
             voxel_source: None,
-        }))
+        }));
+        register_builder(builder);
+        builder
     })
 }
 

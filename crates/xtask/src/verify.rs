@@ -29,6 +29,9 @@
 //! web-audit      the nine web_audit.rs checks (i18n parity, anchors, nav, ids,
 //!                stat-num, api symbols, variable keys, placeholder bindings,
 //!                unused keys), in process
+//! abi-audit      in-process `abi-audit`: every function the generated C
+//!                headers declare has a Rust export in the same crate
+//! readme-metrics in-process `readme-metrics`, then git diff on both READMEs
 //! ```
 //!
 //! The generated-artifact steps run *after* the builds because cbindgen writes
@@ -73,6 +76,8 @@ pub(crate) const ALL_STEPS: &[&str] = &[
     "metrics",
     "javagen",
     "web-audit",
+    "abi-audit",
+    "readme-metrics",
 ];
 
 /// One-line description of each step, for `--list` and the summary table.
@@ -98,6 +103,14 @@ fn describe(step: &str) -> &'static str {
         }
         "web-audit" => {
             "i18n parity, in-page anchors, stat-num hygiene (in process, crates/xtask/src/web_audit.rs)"
+        }
+        "abi-audit" => {
+            "every C declaration in the generated headers resolves to a Rust export in the same \
+             crate (in process, crates/xtask/src/abi_audit.rs)"
+        }
+        "readme-metrics" => {
+            "both README scale tables and intro bullets still carry the counts dump-metrics \
+             publishes (in process, crates/xtask/src/readme_metrics.rs)"
         }
         _ => "unknown step",
     }
@@ -152,6 +165,8 @@ fn command_preview(step: &str) -> &'static str {
         }
         "javagen" => "gen-java (in process) + javac over target/javagen",
         "web-audit" => "web-audit (in process)",
+        "abi-audit" => "abi-audit (in process)",
+        "readme-metrics" => "readme-metrics (in process) + git diff on README.md / README-en.md",
         _ => "?",
     }
 }
@@ -219,6 +234,8 @@ pub(crate) fn run(root: &Path, opts: &Options) -> Result<String, String> {
             "metrics" => step_metrics(root),
             "javagen" => step_javagen(root),
             "web-audit" => step_web_audit(root),
+            "abi-audit" => step_abi_audit(root),
+            "readme-metrics" => step_readme_metrics(root),
             other => Err(format!("internal: no implementation for step {other:?}")),
         };
         let elapsed = begun.elapsed();
@@ -781,6 +798,38 @@ fn step_web_audit(root: &Path) -> Result<String, String> {
     crate::web_audit::run(root)
 }
 
+/// `abi-audit` — the generated C headers are the published contract, and the
+/// Rust exports are its only implementation. It ran only when a human
+/// remembered to invoke it, so s210's output was effectively advisory; wiring
+/// it into the gate makes "the header declares something nothing defines" fail
+/// here. The optional scratch-root argument exists for negative samples and is
+/// deliberately not passed by the gate: a check that audits a different tree
+/// would prove nothing about this one.
+fn step_abi_audit(root: &Path) -> Result<String, String> {
+    crate::abi_audit::run(root, None)
+}
+
+/// `readme-metrics` — the two README scale tables are generated data. The
+/// command rewrites the marked block (and the version / crate count in the
+/// intro bullet) in place, then the same `git diff HEAD` comparison `metrics`
+/// uses decides whether the tree really contains what the generator produces.
+/// Like `metrics`, it fails both when a count changed without regenerating and
+/// when a regeneration is not committed.
+fn step_readme_metrics(root: &Path) -> Result<String, String> {
+    crate::readme_metrics::run(root)?;
+    let paths = ["README.md", "README-en.md"];
+    let diff = git_diff(root, &paths)?;
+    if !diff.trim().is_empty() {
+        return Err(format!(
+            "the README scale tables did not match their source counts and have now been \
+             regenerated.\n\
+             This compares the working tree against git HEAD: commit the regenerated READMEs \
+             together with the change that moved a count. Never hand-edit the marked block.\n\n{diff}"
+        ));
+    }
+    Ok("README.md / README-en.md scale tables up to date".to_string())
+}
+
 // ---------------------------------------------------------------------------
 // helpers
 // ---------------------------------------------------------------------------
@@ -1040,6 +1089,40 @@ const FEATURE_GATED: &[(&str, &str)] = &[
             as_sets(allowlist),
             "the header notice and crates/mps-test/build.rs FEATURE_GATED disagree; \
              change crates/mps-core/cbindgen.toml and the allowlist together"
+        );
+    }
+
+    /// `abi-audit` and `readme-metrics` were subcommands nothing in CI or in
+    /// this gate ever called: a stale generated header or README table could
+    /// only be caught by someone remembering the command. Pin them into
+    /// `ALL_STEPS` so the regression is a failing test, not a memory exercise.
+    #[test]
+    fn all_steps_include_the_documentation_generators() {
+        for step in ["abi-audit", "readme-metrics"] {
+            assert!(
+                ALL_STEPS.contains(&step),
+                "{step:?} must be part of the acceptance gate; ALL_STEPS = {ALL_STEPS:?}"
+            );
+            assert_ne!(
+                describe(step),
+                "unknown step",
+                "{step:?} is in ALL_STEPS but has no description"
+            );
+            assert_ne!(
+                command_preview(step),
+                "?",
+                "{step:?} is in ALL_STEPS but has no command preview"
+            );
+        }
+        // The docs generators run after every build, for the same reason the
+        // header/metrics diffs do: a build is what can make them stale.
+        let first_doc_step = ALL_STEPS
+            .iter()
+            .position(|step| *step == "abi-audit")
+            .expect("abi-audit is in ALL_STEPS");
+        assert!(
+            ALL_STEPS[..first_doc_step].contains(&"build-release"),
+            "abi-audit/readme-metrics must run after build-release"
         );
     }
 }

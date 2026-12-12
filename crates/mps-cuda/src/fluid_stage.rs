@@ -39,7 +39,7 @@ use crate::kernels;
 /// The fluid device: three kernels plus the buffers a step needs.
 pub struct FluidDevice {
     /// The device, its context and the compiler the module was built with.
-    runtime: Runtime,
+    runtime: Arc<Runtime>,
     /// Held only to keep the module - and so the kernel functions - alive.
     _module: Module,
     gather: Kernel,
@@ -59,12 +59,13 @@ pub struct FluidDevice {
 }
 
 impl FluidDevice {
-    /// Build the stage on a device that was already probed.
+    /// Build the stage on the device the probe opened and published.
     ///
     /// The probe is the expensive half (driver load, device creation, NVRTC), and
-    /// the handle builds this stage eagerly so it can describe the device without
-    /// opening a second one.
-    pub fn with_runtime(runtime: Runtime) -> Result<Self, Status> {
+    /// it hands over the `Arc` it published in the process-wide slot
+    /// ([`crate::driver`]), so this stage and the soft and rigid stages share one
+    /// device instead of opening one each.
+    pub fn with_runtime(runtime: Arc<Runtime>) -> Result<Self, Status> {
         let module = runtime.build(&kernels::fluid_source(), kernels::FLUID_NAME)?;
         let gather = module.kernel(kernels::FLUID_GATHER)?;
         let density = module.kernel(kernels::FLUID_DENSITY)?;

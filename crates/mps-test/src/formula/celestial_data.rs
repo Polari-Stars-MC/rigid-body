@@ -145,6 +145,44 @@ mod tests {
         assert_eq!(celestial_get_sh_coeff_count(999), 0);
         assert_eq!(error_code(), ERR_NOT_FOUND);
     }
+
+    /// `spherical_harmonics_acceleration` reads C̄ and S̄ through one shared
+    /// packed index (`n*(n+1)/2 + m - 3`), so a table that skipped its m=0
+    /// placeholders shifts every later row by one. Earth's S̄ table shipped only
+    /// 36 of the required 42 entries for exactly that reason; both tables must
+    /// now span degrees 2..8 with n+1 entries per row.
+    #[test]
+    fn earth_c_and_s_tables_share_the_degree_2_to_8_packed_shape() {
+        let expected: usize = (2..=8u32).map(|n| (n + 1) as usize).sum();
+        assert_eq!(
+            expected, 42,
+            "degree 2..8 triangular table holds sum(n+1) = 42 entries"
+        );
+        assert_eq!(EARTH.c_coeffs.len(), expected, "C table entry count");
+        assert_eq!(EARTH.s_coeffs.len(), expected, "S table entry count");
+    }
+
+    /// The shared packed index must land on the published EGM2008 values. (3,1)
+    /// is the first term the 36-entry table shifted: it returned S̄₃₂ there, and
+    /// the last six entries read as zero.
+    #[test]
+    fn earth_s_coefficients_follow_the_packed_index() {
+        let n_coeffs: u32 = 42;
+        let mut c = [0.0_f64; 42];
+        let mut s = [0.0_f64; 42];
+        let written = celestial_get_sh_coeffs(3, c.as_mut_ptr(), s.as_mut_ptr(), n_coeffs);
+        assert_eq!(written, n_coeffs, "Earth must expose all 42 coefficients");
+
+        let idx = |n: usize, m: usize| n * (n + 1) / 2 + m - 3;
+        assert_eq!(s[idx(2, 1)], 0.119528012031e-8, "(2,1) S coefficient");
+        assert_eq!(s[idx(3, 1)], 0.248131151178e-5, "(3,1) S coefficient");
+        // Neighbours pin the row, so a one-slot shift cannot pass silently.
+        assert_eq!(s[idx(3, 2)], -0.618954181980e-6, "(3,2) S coefficient");
+        assert_eq!(c[idx(3, 1)], 0.203046370047e-5, "(3,1) C coefficient");
+        for n in 2..=8usize {
+            assert_eq!(s[idx(n, 0)], 0.0, "row n={n} must store S_n0 = 0");
+        }
+    }
 }
 
 /// Migrated from the inline `moon_tests` in `mps-formula/src/celestial_data.rs` (source crates

@@ -168,45 +168,46 @@ static EARTH_C: &[f64] = &[
     0.124003863830e-6,  // C̄₈₈
 ];
 
-/// EGM2008 S̄ₙₘ (normalized), degree 2–8, packed
+/// EGM2008 S̄ₙₘ (normalized), degree 2–8, packed: index = n*(n+1)/2 + m - 3
+///
+/// Same shape as `EARTH_C`: row n holds n+1 entries (m=0..n). The m=0 sine
+/// terms are zero by definition but are still stored, because
+/// `spherical_harmonics_acceleration` walks both tables through one shared
+/// packed index - a table that skipped the placeholders shifted every row
+/// after n=2 by one slot.
 static EARTH_S: &[f64] = &[
-    // n=2 (m=0..2) — S₂₀=0 by definition
-    0.0, // S̄₂₀=0
-    // Row-major packed starting from n=2,m=0:
-    // n=2: S20(missing), S21, S22
-    // n=3: S30(missing), S31, S32, S33
-    // etc.
-    // We store 0.0 for the m=0 entries to keep indexing simple.
-
-    // n=2 (1 entry stored: m=1, at index 0; n=2,m=0 is excluded from C coeffs too)
-
-    // S̄₂₁
-    0.119528012031e-8,
-    // S̄₂₂
-    -0.140016683654e-5,
-    // n=3
+    // n=2 (m=0..2) — S̄₂₀ = 0 by definition
+    0.0,                // S̄₂₀
+    0.119528012031e-8,  // S̄₂₁
+    -0.140016683654e-5, // S̄₂₂
+    // n=3 (m=0..3)
+    0.0,                // S̄₃₀
     0.248131151178e-5,  // S̄₃₁
     -0.618954181980e-6, // S̄₃₂
     0.141424658150e-5,  // S̄₃₃
-    // n=4
+    // n=4 (m=0..4)
+    0.0,                // S̄₄₀
     -0.473567346518e-6, // S̄₄₁
     0.662480026275e-6,  // S̄₄₂
     -0.200956723174e-6, // S̄₄₃
     0.308842122930e-6,  // S̄₄₄
-    // n=5
+    // n=5 (m=0..5)
+    0.0,                // S̄₅₀
     -0.944023767490e-7, // S̄₅₁
     -0.323342465440e-6, // S̄₅₂
     -0.214858255130e-6, // S̄₅₃
     0.496604264150e-7,  // S̄₅₄
     -0.669250301080e-6, // S̄₅₅
-    // n=6
+    // n=6 (m=0..6)
+    0.0,                // S̄₆₀
     0.166949386352e-6,  // S̄₆₁
     -0.373828465810e-6, // S̄₆₂
     0.903833650960e-7,  // S̄₆₃
     0.471469239470e-6,  // S̄₆₄
     -0.536488432810e-6, // S̄₆₅
     0.237346636410e-6,  // S̄₆₆
-    // n=7
+    // n=7 (m=0..7)
+    0.0,                // S̄₇₀
     0.956639264400e-7,  // S̄₇₁
     0.928973017490e-7,  // S̄₇₂
     0.217046688950e-6,  // S̄₇₃
@@ -214,7 +215,8 @@ static EARTH_S: &[f64] = &[
     0.586048085220e-7,  // S̄₇₅
     0.165222862630e-6,  // S̄₇₆
     -0.993975314290e-7, // S̄₇₇
-    // n=8
+    // n=8 (m=0..8)
+    0.0,                // S̄₈₀
     0.586875657760e-7,  // S̄₈₁
     0.653133976450e-7,  // S̄₈₂
     -0.859303011180e-7, // S̄₈₃
@@ -224,6 +226,18 @@ static EARTH_S: &[f64] = &[
     0.748217893620e-7,  // S̄₈₇
     0.120334437960e-6,  // S̄₈₈
 ];
+
+/// Row count of the degree-2..8 packed tables: Σ_{n=2}^{8} (n+1) = 3+4+5+6+7+8+9.
+const EARTH_SH_COEFF_COUNT: usize = 42;
+
+// Compile-time contract for the shape above: `spherical_harmonics_acceleration`
+// reads C̄ and S̄ through one shared packed index (`n*(n+1)/2 + m - 3`), so both
+// tables must hold exactly the same number of entries. Catching a lost m=0
+// placeholder here is cheaper than finding the shifted rows at runtime.
+const _: () = assert!(
+    EARTH_C.len() == EARTH_SH_COEFF_COUNT && EARTH_S.len() == EARTH_SH_COEFF_COUNT,
+    "EARTH_C and EARTH_S must both follow the degree-2..8 packed layout"
+);
 
 /// IERS 2010 / DE441
 pub const EARTH_GM: f64 = 3.986004415e14;
@@ -795,9 +809,10 @@ pub extern "C" fn celestial_get_sh_coeffs(
         };
         let body = get_celestial_body(id);
         if body.c_coeffs.is_empty() || body.s_coeffs.is_empty() {
-            // Every body ships empty tables today. Returning 0 with ERR_OK made
-            // "no data compiled in" indistinguishable from "this body has no
-            // harmonics", and a caller cannot tell the difference.
+            // Only Earth (EGM2008), the Moon (LP165P) and Mars (Mars50c) ship
+            // coefficients; every other built-in body has empty tables.
+            // Reporting the empty case as ERR_UNSUPPORTED keeps "no data
+            // compiled in" distinguishable from "this body has no harmonics".
             set_error(
                 ERR_UNSUPPORTED,
                 "celestial_get_sh_coeffs: spherical-harmonic coefficients are not populated",

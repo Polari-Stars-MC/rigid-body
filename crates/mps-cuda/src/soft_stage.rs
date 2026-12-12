@@ -27,8 +27,9 @@ const POSITION_REALS: usize = abi::SOFT_POSITION_REALS as usize;
 
 /// The soft device: two kernels plus the buffers a projection needs.
 pub struct SoftDevice {
-    /// The device this stage runs on, shared with the stage built next: the
-    /// first one to be built opens it and the rest reuse it.
+    /// The device this stage runs on. The probe opens it once and publishes it in
+    /// the process-wide slot, so the three stages hold the same `Arc` and the
+    /// limiter never opens a device of its own.
     runtime: Arc<Runtime>,
     /// Held only to keep the module - and so the kernel functions - alive.
     _module: Module,
@@ -45,12 +46,13 @@ pub struct SoftDevice {
 }
 
 impl SoftDevice {
-    /// Build the stage on the device the stages share, and build both kernels.
+    /// Build the stage on the device the probe opened, and build both kernels.
     ///
-    /// The runtime is the one [`driver::shared_runtime`] answers: the first
-    /// stage to be built opens the device and the next one reuses it, so a
-    /// handle neither pays for a second driver load nor runs the limiter on a
-    /// second device.
+    /// The probe calls this while it still holds the handle, so the NVRTC compile
+    /// happens there and not inside the first step. The runtime is the one
+    /// [`driver::shared_runtime`] answers: the probe published it a moment
+    /// earlier, so this reuses that device rather than loading the driver and
+    /// opening a second one.
     pub fn create(policy: &abi::MpsGpuPolicyV1) -> Result<Self, Status> {
         let runtime = driver::shared_runtime(policy)?;
         // The kernels compute in `f32`; a device that reports anything else

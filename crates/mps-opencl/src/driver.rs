@@ -315,15 +315,17 @@ impl OpenCl {
 
     /// Turn a result code into a status, with the loader's own text.
     ///
-    /// A call the loader refuses after a device was created is
-    /// [`abi::STATUS_DEVICE_LOST`]: the caller latches the device unhealthy,
-    /// which is what "the device has stopped doing what it accepted" means.
+    /// The status comes from [`status_of`], not from one blanket code: a driver
+    /// that could not allocate answers a budget, a bad argument answers an invalid
+    /// argument, only a device that stopped existing answers a loss, and a code the
+    /// table does not name answers a budget - the one class the host keeps the
+    /// device for. See [`status_of`] for why the catch-all is not a loss.
     pub fn check(&self, code: ClInt, what: &str) -> Result<(), Status> {
         if code == CL_SUCCESS {
             return Ok(());
         }
         Err((
-            abi::STATUS_DEVICE_LOST,
+            status_of(code),
             format!("{what} failed: {}", self.text(code)),
         ))
     }
@@ -768,6 +770,15 @@ impl Device {
     }
 
     /// Reserve `bytes` of device memory.
+    ///
+    /// An allocation is classified at the call rather than through
+    /// [`OpenCl::check`]: whatever a `clCreateBuffer` refused for, the answer the
+    /// host can act on is "not this many bytes" - [`abi::STATUS_BUDGET_EXCEEDED`] -
+    /// because the device is alive and a smaller request can still fit. Reporting
+    /// it as an initialisation failure (which is what this used to do) closed the
+    /// device for the rest of the process on the first out-of-memory grow, and the
+    /// "success but no handle" answer is now its own branch instead of sharing the
+    /// allocation failure's.
     fn allocate(&self, bytes: u64) -> Result<ClMem, Status> {
         let mut status: ClInt = CL_SUCCESS;
         let memory = unsafe {
@@ -779,13 +790,19 @@ impl Device {
                 &mut status,
             )
         };
-        if status != CL_SUCCESS || memory.is_null() {
+        if status != CL_SUCCESS {
             return Err((
-                abi::STATUS_INIT_FAILED,
+                abi::STATUS_BUDGET_EXCEEDED,
                 format!(
-                    "clCreateBuffer of {bytes} bytes failed: {}",
+                    "clCreateBuffer could not reserve {bytes} bytes: {}",
                     self.api.text(status)
                 ),
+            ));
+        }
+        if memory.is_null() {
+            return Err((
+                abi::STATUS_BUDGET_EXCEEDED,
+                format!("clCreateBuffer returned no memory for {bytes} bytes"),
             ));
         }
         Ok(memory)
@@ -1156,6 +1173,101 @@ fn loader_names() -> &'static [&'static str] {
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
 fn loader_names() -> &'static [&'static str] {
     &["libOpenCL.so.1", "libOpenCL.so"]
+}
+
+// ── Result classification ────────────────────────────────────────────────────
+//
+// The host latches a device unhealthy on a *loss* and keeps it on a budget, so
+// what a driver failure is classified as is behaviour: a lost device must close,
+// and anything else must not. OpenCL's codes are standardised - Khronos fixes the
+// numeric values of `CL_*` for the 1.0-1.2 core set this crate binds, `-1` to
+// `-72` - so, unlike the CANN backend, whose `aclError` table is not resolvable
+// here, every code that matters can be classified by the code itself. The
+// constants below therefore carry the values from that specification, not values
+// read back from a driver.
+
+/// `CL_DEVICE_NOT_AVAILABLE`.
+const CL_DEVICE_NOT_AVAILABLE: ClInt = -2;
+/// `CL_MEM_OBJECT_ALLOCATION_FAILURE`.
+const CL_MEM_OBJECT_ALLOCATION_FAILURE: ClInt = -4;
+/// `CL_OUT_OF_RESOURCES`.
+const CL_OUT_OF_RESOURCES: ClInt = -5;
+/// `CL_OUT_OF_HOST_MEMORY`.
+const CL_OUT_OF_HOST_MEMORY: ClInt = -6;
+/// `CL_INVALID_VALUE`: the first `CL_INVALID_*` of the core set.
+const CL_INVALID_VALUE: ClInt = -30;
+/// `CL_INVALID_DEVICE_PARTITION_COUNT`: the last `CL_INVALID_*` of the 1.2 set.
+const CL_INVALID_DEVICE_PARTITION_COUNT: ClInt = -68;
+
+/// The status every classified driver result code maps to.
+///
+/// The codes are the numeric values Khronos publishes for OpenCL 1.0-1.2
+/// (`CL_DEVICE_NOT_FOUND` is `-1`, `CL_OUT_OF_RESOURCES` is `-5`, and so on), so
+/// this table classifies the wire values a vendor driver returns rather than
+/// numbers invented here.
+///
+/// * a device that is not there, or stopped being available, is a **loss**: the
+///   only class the host turns into a one-way latch;
+/// * a memory exhaustion is a **budget**: the device is alive, a smaller step
+///   still runs, and it must not close the device for good;
+/// * an invalid argument is the caller's mistake and is reported as such, so it
+///   does not look like a device fault.
+///
+/// A code outside the table is answered by [`status_of`]'s catch-all.
+pub const RESULT_STATUS: &[(ClInt, i32)] = &[
+    (CL_DEVICE_NOT_FOUND, abi::STATUS_DEVICE_LOST),
+    (CL_DEVICE_NOT_AVAILABLE, abi::STATUS_DEVICE_LOST),
+    (
+        CL_MEM_OBJECT_ALLOCATION_FAILURE,
+        abi::STATUS_BUDGET_EXCEEDED,
+    ),
+    (CL_OUT_OF_RESOURCES, abi::STATUS_BUDGET_EXCEEDED),
+    (CL_OUT_OF_HOST_MEMORY, abi::STATUS_BUDGET_EXCEEDED),
+];
+
+/// The status one driver result code means.
+///
+/// A pure function of the code - no loader, no device - so it can be reviewed on
+/// its own. The ranges come from the Khronos OpenCL 1.0-1.2 specification:
+/// `CL_SUCCESS` is `0`, the device codes are `-1`/`-2`, the memory codes are
+/// `-4`..`-6`, and every `CL_INVALID_*` of the core set sits between `-30` and
+/// `-68`.
+///
+/// # Mirror assertion
+///
+/// The table is pinned by `crates/mps-test/tests/opencl_contract.rs`, an
+/// integration test that links this crate alone. Every backend exports the same
+/// twelve `mps_gpu_*_v1` symbols, so `mps-test`'s lib target can link only one
+/// backend `rlib` (`mps-cuda` holds that slot, POA s208). The integration target
+/// is a binary of its own, so it can spend its slot on this crate: it asserts the
+/// loss set (`-1`/`-2`), the memory budget set (`-4`/`-5`/`-6`), the whole
+/// `CL_INVALID_*` range and the catch-all without an OpenCL installation. This
+/// crate builds as `cdylib` + `rlib` for exactly that test.
+///
+/// # The catch-all
+///
+/// A code the table does not name answers [`abi::STATUS_BUDGET_EXCEEDED`] and
+/// deliberately not a loss: only a code this crate has verified to mean "the
+/// device is gone" may close the device for the rest of the process, and the
+/// remaining codes (`CL_BUILD_PROGRAM_FAILURE`, a vendor extension, a newer
+/// `CL_*`) say nothing about the device. The cost is stated rather than hidden: a
+/// device that is genuinely gone and answers an unnamed code is retried on each
+/// step - one refused call, one warning, a CPU step - instead of latching once.
+/// That is the same trade `mps-cuda` and `mps-cann` make.
+pub fn status_of(code: ClInt) -> i32 {
+    if code == CL_SUCCESS {
+        return abi::STATUS_OK;
+    }
+    if let Some((_, status)) = RESULT_STATUS
+        .iter()
+        .find(|(classified, _)| *classified == code)
+    {
+        return *status;
+    }
+    if (CL_INVALID_DEVICE_PARTITION_COUNT..=CL_INVALID_VALUE).contains(&code) {
+        return abi::STATUS_INVALID_ARGUMENT;
+    }
+    abi::STATUS_BUDGET_EXCEEDED
 }
 
 /// The macro name of an OpenCL error code, so a status never arrives as a bare

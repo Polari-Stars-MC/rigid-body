@@ -54,7 +54,7 @@ The numbers come from `cargo run -p xtask -- dump-metrics` (output: `crates/mps-
 | Metric | Value |
 | --- | --- |
 | Workspace crates | 19 |
-| Tests (`mps-test`, mirroring every crate) | 2572 |
+| Tests (`mps-test`, mirroring every crate) | 2624 |
 | `mps-formula` submodules (disciplines + scientists) / public functions | 147 / 977 |
 | `mps-core` C exports (`pub extern "C"`) | 1127 |
 | `mps-cosmos` C exports (`cosmos_*`) | 152 |
@@ -93,7 +93,7 @@ These are written against the current headers and the current JNI surface; an AB
 
 JNI symbols are `Java_org_polaris2023_mps_MPSNative_<method>`, so the class declaring the natives must be exactly `org.polaris2023.mps.MPSNative` — a wrong package only shows up at run time as `UnsatisfiedLinkError`.
 
-The declarations and the program therefore live in two files: `MPSNative.java` holds **declarations only** (the package line, the class and the `public static native` block; the class name must stay exactly `MPSNative`, or `Java_..._MPSNative_<method>` no longer resolves), and `MPSTest.java` holds the program, static-imports those declarations so unqualified calls still compile, and is the entry point `org.polaris2023.mps.MPSTest`. The seven fixtures under `crates/mps-test/java/<scenario>/` have exactly that shape.
+The declarations and the program therefore live in two files: `MPSNative.java` holds **declarations only** (the package line, the class and the `public static native` block; the class name must stay exactly `MPSNative`, or `Java_..._MPSNative_<method>` no longer resolves), and `MPSTest.java` holds the program, static-imports those declarations so unqualified calls still compile, and is the entry point `org.polaris2023.mps.MPSTest`. The nine JNI smoke fixtures under `crates/mps-test/java/<scenario>/` have exactly that shape.
 
 ```java
 // MPSNative.java — declarations only: package line, class, natives.

@@ -76,7 +76,12 @@ mod tests {
                     }
                     j += 1;
                 }
-                let guarded = body.contains("ffi_guard") || body.contains("ffi_scalar");
+                // Comments are not evidence: `scan_exports` (GPU/JNI) already
+                // strips them, and this scan used to accept a `// ffi_guard goes
+                // here` note as a barrier. A body that only *mentions* the guard
+                // in prose is exactly the case the rule exists for.
+                let code = code_only(&body);
+                let guarded = code.contains("ffi_guard") || code.contains("ffi_scalar");
                 results.push((name, guarded, i + 1));
                 i = j.max(i + 1);
             } else {

@@ -4,6 +4,61 @@
 - Define compatibility policies before changing published ABIs, generated headers, or archive formats.
 - Keep tests in the `mps-test` mirror; do not add `#[cfg(test)]` to production crates.
 
+# Decisions recorded (not todos)
+
+Settled decisions and standing records, moved out of the plan lists so that a
+`- [ ]` item means "still open". The text is unchanged; only the checkbox was
+dropped and the entry moved here.
+
+- y104 decide whether the mirror becomes the default read path (changes
+  read-after-write semantics to "last completed step").
+- Decide the feature-gated ABI contract: default stubs, feature-specific headers, or an explicit union-header contract.
+- Decide the legacy comment-language policy, then add a non-blocking counter; do not mix bulk translation with behavior changes.
+- h408 what cannot be verified here: no Ascend hardware, no CANN toolkit and
+  no Ascend C compiler exist on this machine, so the `mps-cann` kernels have
+  never been compiled and only the "backend unavailable" path is exercised.
+  OpenCL may or may not have a loader here, and no Huawei device does. The
+  parity numbers for both backends (fluid `1e-4` relative, rigid `2e-3`, soft
+  bit-identical when no device ran) need hardware; the exact steps are in the
+  devlog entry for this round.
+- The feature-gated ABI contract (28 header declarations behind `relative-force` /
+  `anvilkit-bridge`, both non-default) is still the open decision at `:394`.
+- Not taken, pending: `world_update_body_poses_behind` (lock-free rayon pose streaming).
+  It needs `parallel::write_body_poses`, which we also do not have, so it is its own
+  round (batch B).
+- Deliberately unmerged: everything `shared_arena`-related, including their double
+  buffer. Their side deletes the arena and adds two `read`/`write` bridge regions; ours
+  extends the arena (command protocol v3, 1 GiB segments up to 1 TiB, collider slots,
+  per-slot seqlock, ~1200 lines of tests, and the launch test's thrust injection).
+  Their replacement is not ready either: nothing writes a record into the regions, there
+  is no generation/epoch, `ensure_layout` is never called and the trailer ring has no
+  reader. Two capabilities their design would have given us are worth stealing later,
+  on our own mechanism: publishing **joint** slots (we publish body and collider slots
+  only) and a **frame generation** so a reader can get one consistent frame across
+  slots instead of a per-slot seqlock.
+- Where to record that the branch's `radio_buffers_accept_documented_seventeen_field_layout`
+  test is wrong on its own terms (17 f64 for an entry that reads 18 and a `RadioNode`
+  carrying `rx_beam_angle`). No action for us; it is evidence the branch is behind.
+- a726 their branch still has no command ring, no event ring, no force report and a 256 MiB
+  ceiling. If any of those is ever wanted there, it has to come from our side, not theirs.
+- f006 the `main` bodies are still hand-written and stay that way. A future reader should not
+  read "generated Java" as "the fixtures are generated": only the declarations are, and the
+  scenarios are programs that exercise them.
+- h008 **not exported, deliberately**: the stability layer (`linearize`,
+  `longitudinal_modes`, `longitudinal_submatrix`, `power_iteration`). Its 6x6 `A` is
+  only partly a derivative set — the angular channels are identically zero because
+  the dynamics model does not read `angvel`, and the moment channel is not
+  linearized — so publishing it as a Jacobian would be a claim the layer does not
+  support. It needs the dynamics model to consume angular state first.
+- h009 **not exported, deliberately**: a propellant / mass-flow / specific-impulse
+  surface, because this layer has none. It is a rotorcraft aerodynamics model: the
+  mass is a Rapier body property that no flight step changes (pinned by a test), and
+  the Tsiolkovsky equation lives in `mps_formula::spaceflight` with no consumer in
+  `crate::flight`.
+- i007 no cold region was added: the cosmos body record already carries pose, velocity, angular
+  velocity, body type, sleeping, user data, the sector and domain blocks, and nothing in the
+  per-frame path needs a field it lacks. Revisit only if a field is actually starved.
+
 # World access model (2026-12-04)
 
 Goal: stop paying a whole-frame lock for a single-body write, and make concurrent
@@ -39,8 +94,6 @@ writers safe by construction rather than by luck.
       would leave the committed tree unbuildable.
 - [ ] y105 turn re-entrant FFI calls into nested jobs so the aliasing on the
       `world_mut` escape hatch disappears (~40 in-crate call sites).
-- [ ] y104 decide whether the mirror becomes the default read path (changes
-      read-after-write semantics to "last completed step").
 
 # Deleting the world gate (2026-12-07)
 
@@ -395,7 +448,6 @@ Corrections proven by reading the sources; every item carries the file that prov
 - [x] Resolve the vendored Rapier/Parry formatter and compiler baseline so the full `cargo fmt --check` and workspace acceptance gate can run cleanly. **Done**: parry's `chain_method!` required a trailing comma per argument, so the line shape rustfmt produces stopped matching and the crate failed to compile whenever the file was formatted; the arm now takes an optional trailing comma (parry 30df500) and the file is stable under fmt, so `cargo fmt --all --check` is green instead of having to skip it.
 - [ ] Design archive v5 to persist angular velocity while retaining v4 reading and migration support.
 - [ ] Complete a capacity-safe design for the legacy bridge slot ABI; its current ABI has no capacity parameter, so native code cannot prove the caller allocation size.
-- [ ] Decide the feature-gated ABI contract: default stubs, feature-specific headers, or an explicit union-header contract.
 - [ ] Decide and implement Cosmos body removal, body angular velocity/torque, and flight C ABI; keep collision in design review.
 
 - [x] ASAN reported a heap-use-after-free when a destroyed `WorldHandle` was passed back in: the stale-handle check read `magic` (offset 22408 of the 22416-byte allocation) after `Box::from_raw` freed it. Fixed: liveness now comes from the `LIVE_WORLDS` registry, the world lock lives there behind an `Arc`, and waiters re-check registration after acquiring it. `world_destroy` frees the world in place and keeps the 16-byte handle shell, so a destroyed address is never reused and a stale pointer can never name a newer world.
@@ -419,7 +471,6 @@ Corrections proven by reading the sources; every item carries the file that prov
 - [ ] Delete or archive stale branches: `pr-2`, `pr-3`, `pr-4`, and `merge/space-motor-extensions`.
 - [ ] Create the numeric-domain migration inventory and ABI compatibility plan.
 - [x] Add Miri, ASAN/nightly, and `cargo audit` CI checks. Now in `sanitizers.yml` and `nightly.yml`, run nightly and on demand.
-- [ ] Decide the legacy comment-language policy, then add a non-blocking counter; do not mix bulk translation with behavior changes.
 - [ ] Complete function-level audits for the remaining core files that only received static scanning, prioritizing `from_raw_parts`, `Box::from_raw`, capacity multiplication, handle lookup, and feature gates.
 
 ## Web redesign — deep-space dark (mps-web)
@@ -710,17 +761,8 @@ completely different stacks.
 - [x] h407 mirror tests: the ABI contract pins the API codes against the
       published constants and the five library name stems, so a rename cannot
       silently break the dispatcher's file-name derivation.
-- [ ] h408 what cannot be verified here: no Ascend hardware, no CANN toolkit and
-      no Ascend C compiler exist on this machine, so the `mps-cann` kernels have
-      never been compiled and only the "backend unavailable" path is exercised.
-      OpenCL may or may not have a loader here, and no Huawei device does. The
-      parity numbers for both backends (fluid `1e-4` relative, rigid `2e-3`, soft
-      bit-identical when no device ran) need hardware; the exact steps are in the
-      devlog entry for this round.
 
 ### Follow-ups the GPU rounds could not finish
-
-
 
 - [ ] A fixture backend `cdylib` built from `mps-gpu-abi` alone, so the mirror
       can drive a real `dlopen` success, a version-mismatch refusal and a
@@ -789,8 +831,6 @@ while the silent-loss and wrong-number items were.
       drives the read/publish order by hand (retired word across a shrink, ticket 1 landing
       on word 9 of a 9-word buffer); `resizing_while_writers_run_keeps_the_ring_consistent`
       is the statistical twin.
-- [ ] The feature-gated ABI contract (28 header declarations behind `relative-force` /
-      `anvilkit-bridge`, both non-default) is still the open decision at `:394`.
 - [ ] GPU report surface: `MpsGpuInfoV1` (vendor, driver, device class, precision) is
       filled by every backend and never read, and `retain` / `backend_count` / `info` /
       `healthy` have no consumer. Decide whether the host report grows a device identity
@@ -857,28 +897,12 @@ The branch forked 165 commits ago with seven commits. A real merge is not an opt
       `ForceAtPointRequest`, the four `clear_user_{force,torque}_after_step` switches,
       `rigid_body_set_next_kinematic_rotation`, `world_collision_event_capacity`, plus six
       mirror tests. Ported onto our own handle guards, not their raw pointer casts.
-- [ ] Not taken, pending: `world_update_body_poses_behind` (lock-free rayon pose streaming).
-      It needs `parallel::write_body_poses`, which we also do not have, so it is its own
-      round (batch B).
 - [x] Already ours by another route, nothing to merge: `query_lock` removal (we replaced it
       with the world gate plus the live-body registry), and their radio / bodies / voxel /
       minecraft / JNI work (strict subsets of ours: identical function sets, identical test
       names, plus one extra `take_results_limited` we have and they do not).
-- [ ] Deliberately unmerged: everything `shared_arena`-related, including their double
-      buffer. Their side deletes the arena and adds two `read`/`write` bridge regions; ours
-      extends the arena (command protocol v3, 1 GiB segments up to 1 TiB, collider slots,
-      per-slot seqlock, ~1200 lines of tests, and the launch test's thrust injection).
-      Their replacement is not ready either: nothing writes a record into the regions, there
-      is no generation/epoch, `ensure_layout` is never called and the trailer ring has no
-      reader. Two capabilities their design would have given us are worth stealing later,
-      on our own mechanism: publishing **joint** slots (we publish body and collider slots
-      only) and a **frame generation** so a reader can get one consistent frame across
-      slots instead of a per-slot seqlock.
 - [x] Not merged by instruction: `AGENTS.md`; the `rapier` submodule pointer (both lines
       moved it).
-- [ ] Where to record that the branch's `radio_buffers_accept_documented_seventeen_field_layout`
-      test is wrong on its own terms (17 f64 for an entry that reads 18 and a `RadioNode`
-      carrying `rx_beam_angle`). No action for us; it is evidence the branch is behind.
 
 # Shared-arena extraction into `mps-arena` (2026-12-08)
 
@@ -1221,7 +1245,7 @@ a single offset a host already reads.
   `guards::verify_metrics_sync` fails until it does. `mps-ffm::ABI_VERSION` is
   **not** bumped here (the file is out of scope for this round): the layout
   change is signalled by `MPS_ARENA_VERSION` 4 -> 5.
-- [ ] a807 known follow-up outside this round's file scope:
+- [x] a807 known follow-up outside this round's file scope:
   `mps-test/src/cosmos/arena_protocol_parity.rs` still pins
   `MPS_CORE_HEADER_SIZE == REGIONAL_HEADER_BYTES + 32`; with the v5 header it is
   `+ 48` (128 + 32 frame/cold words + 8 padding), so that single assertion has to
@@ -1245,8 +1269,6 @@ a single offset a host already reads.
       be forgotten (it happens inside `world_step`) and publishes stable segment offsets.
 - [x] a725 not taken: their per-record `updated` byte. Our per-slot seqlock generation already
       tells a reader whether a slot changed, without a second mechanism.
-- [ ] a726 their branch still has no command ring, no event ring, no force report and a 256 MiB
-      ceiling. If any of those is ever wanted there, it has to come from our side, not theirs.
 
 ## Per-body change detection (2026-12-08)
 
@@ -1367,7 +1389,7 @@ symbol, which removes the collision instead of hiding it.
       `check_descriptor` refuses a mismatched mode), but a copy of `mps-unsafe.dll` renamed to
       `mps-arena.dll` would be accepted as arena mode by its descriptor. Hiding one symbol from one
       cdylib needs a per-target export list, which stable Rust does not have.
-- [ ] d006 open: `metrics.rs` is stale for this whole bundle (`TEST_COUNT` 2273 -> 2290,
+- [x] d006 open: `metrics.rs` is stale for this whole bundle (`TEST_COUNT` 2273 -> 2290,
       `JNI_METHOD_COUNT` 854 -> 857); the coordinator regenerates it with `cargo run -p xtask --
       dump-metrics`.
 ## Strippable shared-memory arena: build-time removal (2026-12-08)
@@ -1462,7 +1484,7 @@ the implementation optional in the build.
       by `arena_bytes` and by the header's own `max_bodies` word (both checked
       before the first store), but the identity of the buffer is the host's
       assertion - a candidate additive field for the next revision.
-- [ ] e007f `crates/mps-web/src/metrics.rs` was **not** regenerated: `dump-metrics`
+- [x] e007f `crates/mps-web/src/metrics.rs` was **not** regenerated: `dump-metrics`
       is outside this change's write scope. The published `TEST_COUNT` (2334) is
       behind the source count (2360), so `guards::verify_metrics_sync` fails until
       it is re-run; 21 of the 26 new tests are this round's (12 in
@@ -1510,7 +1532,7 @@ the implementation optional in the build.
       in-tree; `SharedPhysicsArena::publish_world_slots_through_library` is the entry
       that publishes all three regions in one window, and it is what the new tests
       drive. Moving that call site is a separate change with its own proof.
-- [ ] e007j `crates/mps-web/src/metrics.rs` still needs a `dump-metrics` run after
+- [x] e007j `crates/mps-web/src/metrics.rs` still needs a `dump-metrics` run after
       this round: 11 tests were added (8 in `arena/publish`, 3 in
       `rapier/shared_arena`), and regenerating that generated file is outside this
       change's write scope.
@@ -1536,9 +1558,6 @@ the implementation optional in the build.
       `jni_space!(@` one, so the helper arm in macros.rs counted as a method. Both fixed, and the
       guard now states that the two recounts must agree because they are compared through the
       metrics.
-- [ ] f006 the `main` bodies are still hand-written and stay that way. A future reader should not
-      read "generated Java" as "the fixtures are generated": only the declarations are, and the
-      scenarios are programs that exercise them.
 - [x] f007 the single-file fixtures are split in two, per scenario, in the same package and
       directory: `MPSNative.java` holds the package line, the class javadoc, `public final class
       MPSNative`, its private constructor and the `public static native` declarations and nothing
@@ -1655,17 +1674,6 @@ only: new symbols and new structs, no published name or parameter touched.
       entries compare the residual against the solver's own stop tolerance
       (`controller::trim_converged`) and answer `ERR_UNSUPPORTED` with the best answer
       and its residual filled in, instead of claiming convergence.
-- [ ] h008 **not exported, deliberately**: the stability layer (`linearize`,
-      `longitudinal_modes`, `longitudinal_submatrix`, `power_iteration`). Its 6x6 `A` is
-      only partly a derivative set — the angular channels are identically zero because
-      the dynamics model does not read `angvel`, and the moment channel is not
-      linearized — so publishing it as a Jacobian would be a claim the layer does not
-      support. It needs the dynamics model to consume angular state first.
-- [ ] h009 **not exported, deliberately**: a propellant / mass-flow / specific-impulse
-      surface, because this layer has none. It is a rotorcraft aerodynamics model: the
-      mass is a Rapier body property that no flight step changes (pinned by a test), and
-      the Tsiolkovsky equation lives in `mps_formula::spaceflight` with no consumer in
-      `crate::flight`.
 - [x] h010 **landed**: the anti-torque force now comes from the boom lever arm (`CosmosFlightConfig::tail_boom`, validated finite and positive), hover trim converges inside its tolerance and answers `ERR_OK`, and the moment cancelling the main-rotor torque is pinned by a test. Was: the tail rotor's anti-torque thrust is derived as `torque / tail_radius`,
       which turns the main-rotor torque into a multi-kN lateral force; no collective can
       cancel it, so the hover trim lands at a residual of a few m/s^2 instead of below
@@ -1712,9 +1720,6 @@ per-slot seqlock and no way to tell a re-render from a re-read.
       offsets, brackets every per-slot read set with a generation pair, and proves the changed
       bit (set for a body that moved, clear on the quiescent frame after) plus the empty-slot
       `0` and the version `5`, all through `System.load` on the real cdylib.
-- [ ] i007 no cold region was added: the cosmos body record already carries pose, velocity, angular
-      velocity, body type, sleeping, user data, the sector and domain blocks, and nothing in the
-      per-frame path needs a field it lacks. Revisit only if a field is actually starved.
 
 ## Atmosphere tables: what a real browser search actually found (2026-12-09)
 

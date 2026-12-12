@@ -277,6 +277,111 @@ mod tests {
         world_destroy(world);
     }
 
+    /// Regression (audit P1): a capture used to copy at most 256 events into a
+    /// fixed-size scratch array and then `clear()` the world's event queues.
+    /// Turning recording on therefore stole the host's same-step events and
+    /// permanently dropped every queued event past the 256th.
+    ///
+    /// Gate: a capture is a pure read — the host queue keeps its length and its
+    /// last (300th) record is still readable — while the captured frame tail
+    /// carries **every** queued event, not the first 256.
+    #[test]
+    fn recording_capture_is_read_only_for_the_host_event_queue() {
+        use mps_core::rapier::debug_recording::debug_recording_enable_events;
+        use mps_core::rapier::events::{world_collision_event_count, world_get_collision_event};
+        use mps_core::rapier::ffi::Bool;
+
+        /// More pairs than the removed 256-record scratch cap, so a truncating
+        /// implementation is detected instead of merely suspected.
+        const BOXES: usize = 300;
+
+        // A wide ground slab plus `BOXES` dynamic cubes that start *inside* it:
+        // the first step reports one "started" collision per cube, which is
+        // deterministic and large enough to overflow the old cap. The slab must
+        // be wider than the cube row (300 cubes at 2 m spacing reach x = 598),
+        // otherwise the cubes past its edge report no pair at all.
+        let world = world_create(Vec3::default());
+        {
+            let w = unsafe { &mut (*world).inner };
+            w.colliders
+                .insert(ColliderBuilder::cuboid(1000.0, 0.5, 1000.0).build());
+            for i in 0..BOXES {
+                // 2 m apart with 1 m half-extent cubes: neighbouring cubes never
+                // touch, so the only colliding pairs are (cube, ground).
+                let h = w.bodies.insert(
+                    RigidBodyBuilder::dynamic()
+                        .translation(Vector::new(i as f64 * 2.0, 0.2, 0.0))
+                        .build(),
+                );
+                w.colliders.insert_with_parent(
+                    ColliderBuilder::cuboid(0.5, 0.5, 0.5).build(),
+                    h,
+                    &mut w.bodies,
+                );
+            }
+        }
+        // Enable collision events on the colliders built above (the cube/ground
+        // overlap is what produces the event burst).
+        assert_eq!(
+            mps_core::rapier::world::world_apply_runtime_settings(world, 4, 0, 1, 0, 0, 1).0,
+            1,
+            "runtime settings applied"
+        );
+
+        assert_eq!(debug_recording_start(world, 4), ERR_OK);
+        assert_eq!(debug_recording_enable_events(world, Bool::TRUE), ERR_OK);
+
+        world_step(world, 1.0 / 60.0);
+        let queued = world_collision_event_count(world);
+        assert!(
+            queued as usize > 256,
+            "the step must queue more events than the removed 256-record cap, got {queued}"
+        );
+
+        assert_eq!(debug_recording_capture(world), ERR_OK);
+
+        // 1. The host queue is unchanged by the capture: the recording only
+        //    reads it.
+        assert_eq!(
+            world_collision_event_count(world),
+            queued,
+            "capture must not consume the host's collision events"
+        );
+        // 2. The last queued event (index > 255) is still readable by the host.
+        let last = world_get_collision_event(world, queued - 1);
+        assert_ne!(
+            last.collider1 | last.collider2,
+            0,
+            "the last queued event must survive the capture"
+        );
+
+        // 3. The captured frame really carries every queued event: no silent
+        //    truncation to a fixed cap.
+        assert_eq!(debug_recording_stop(world), 1);
+        let needed = debug_recording_export(world, std::ptr::null_mut(), 0);
+        let mut blob = vec![0f64; needed as usize];
+        assert_eq!(
+            debug_recording_export(world, blob.as_mut_ptr(), blob.len() as u32),
+            needed
+        );
+        // Layout: [frame_count, dropped, magic, body_count, dt, bodies.., event_count, events..]
+        assert_eq!(
+            blob[2].to_bits(),
+            0x4d50_5344_5230_3231,
+            "an event-section frame is v2"
+        );
+        let body_count = blob[3] as usize;
+        assert_eq!(body_count, BOXES, "the ground is a bare collider");
+        let event_count_at = 5 + body_count * 14;
+        assert_eq!(
+            blob[event_count_at] as usize, queued as usize,
+            "the frame records every queued event, not the first 256"
+        );
+
+        assert_eq!(debug_recording_drop(world), ERR_OK);
+        world_destroy(world);
+    }
+
     #[test]
     fn recording_enable_events_requires_active_recording() {
         let world = world_create(Vec3::default());

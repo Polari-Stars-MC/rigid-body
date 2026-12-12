@@ -19,8 +19,9 @@
  * `count * vec4` as `(x, y, z, mass)`, `vel` is `count * vec4`, `rho_pres` is
  * `count * vec4` as `(rho, pressure, 0, 0)`, the output is three `vec4` rows per
  * particle, `cells` is `count * 28` words with MPS_EMPTY_SLOT for an empty cell,
- * and a particle's bucket lives in `neighbors[offsets[i] ..]` with `bucket_len[i]`
- * entries - never the reservation, which is only an upper bound.
+ * and a particle's bucket lives in `neighbors[offsets[i] .. offsets[i + 1]]` with
+ * `bucket_len[i]` entries - the reservation is the gather's write clamp, not the
+ * length the read passes walk.
  *
  * Determinism: no atomics, one particle per lane, and the bucket is sorted before
  * anything is accumulated, so a lane never races another and every sum happens in
@@ -132,6 +133,16 @@ extern "C" __global__ __aicore__ void mps_fluid_gather(
         const MpsVec3 pi = mps_row(pos, i);
         const uint32_t base = i * MPS_CELLS_STRIDE;
         const uint32_t begin = slot_start[i];
+        /* The reservation `offsets[i + 1] - offsets[i]` is the exact number of
+         * slots the host counted for this particle, and `neighbors` holds exactly
+         * `offsets[count]` words. A write past the reservation would either land
+         * in the slots of the next particle - every lane owns an adjacent range,
+         * so that is a race, not a cosmetic error - or run past the end of the
+         * buffer when `i` is the last particle. A surplus entry therefore means
+         * the host's cell table and this distance test disagree; it is dropped
+         * instead of written, and `bucket_len` stays the number of entries the
+         * read passes see. */
+        const uint32_t capacity = slot_start[i + 1u] - begin;
         uint32_t found = 0u;
         /* The host pre-expands the 27-cell neighbourhood into `cells`, with
          * MPS_EMPTY_SLOT marking an out-of-range or empty cell. */
@@ -148,6 +159,9 @@ extern "C" __global__ __aicore__ void mps_fluid_gather(
                 }
                 const MpsVec3 d = mps_sub(pi, mps_row(pos, j));
                 if (mps_dot(d, d) < h2) {
+                    if (found >= capacity) {
+                        continue;
+                    }
                     bucket[begin + found] = j;
                     found += 1u;
                 }

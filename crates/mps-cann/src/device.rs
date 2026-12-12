@@ -48,9 +48,6 @@ pub fn unavailable(message: String) -> Status {
     (abi::STATUS_BACKEND_UNAVAILABLE, message)
 }
 
-/// `GpuPrecision::F32`, the only precision these kernels compute in.
-const PRECISION_F32: u32 = 0;
-
 /// `DeviceClass` for a device that is an accelerator rather than a display
 /// adapter; the ABI's own default.
 const CLASS_ACCELERATOR: u32 = 0;
@@ -128,7 +125,8 @@ fn describe(context: &Arc<Context>) -> abi::MpsGpuInfoV1 {
     info.backend = abi::API_CANN;
     info.class = CLASS_ACCELERATOR;
     info.vendor = VENDOR_UNKNOWN;
-    info.precision = PRECISION_F32;
+    // The kernels are built for `f32`, and the ABI names that code once.
+    info.precision = abi::PRECISION_F32;
     info.workgroup_size = abi::WORKGROUP_SIZE;
     info
 }

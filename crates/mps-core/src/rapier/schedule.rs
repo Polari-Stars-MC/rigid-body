@@ -31,12 +31,14 @@
 //!
 //! # Cost
 //!
-//! One `Box` per job (a few dozen per frame) and two `AtomicU64` masks for the
-//! whole world. The masks are the only contention point, and only writers set
-//! bits, so the common case (a handful of parallel phases) is a pair of
-//! uncontended CAS operations per job.
+//! One `Box` per job (a few dozen per frame) and one atomic word per held
+//! access kind for the whole world: a writer claims bits in a mask, a reader
+//! bumps one counter per subsystem it reads. Nothing is allocated per claim, and
+//! a reader only touches the counters it declared, so the common case (a handful
+//! of parallel phases) is one uncontended CAS for a writer and one `fetch_add`
+//! per read subsystem for a reader.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 /// A part of the world that a job can read or write.
 ///
@@ -83,6 +85,9 @@ pub struct Access {
 /// Shard mask meaning "all bodies". A job that does not narrow itself to a shard
 /// range conflicts with every other body job.
 pub const ALL_BODY_SHARDS: u64 = u64::MAX;
+
+/// Number of body shards an [`Access`] can name, one bit each.
+const BODY_SHARD_COUNT: usize = 64;
 
 impl Access {
     /// A job that touches nothing (ordering only).
@@ -169,10 +174,13 @@ impl Access {
 
     /// Whether the two sets cannot run at the same time.
     ///
-    /// Two readers never conflict; a writer conflicts with every other access to
-    /// the same subsystem, including another writer. The one refinement: two
+    /// This is exactly the predicate [`AccessTable::try_claim`] enforces. Two
+    /// readers never conflict; a writer conflicts with every other access to the
+    /// same subsystem, including another writer. The one refinement: two
     /// accesses that touch bodies only, each narrowed to a non-empty shard range,
-    /// do not conflict when those ranges are disjoint.
+    /// do not conflict when those ranges are disjoint. A write implies a read of
+    /// the same subsystem, so `read_write_of(x)` conflicts exactly like
+    /// `write_of(x)` and a writer never has to exclude itself.
     pub const fn conflicts(self, other: Self) -> bool {
         let body = Self::body_bit();
         let intersects = (self.write & (other.read | other.write)) & !body != 0
@@ -205,79 +213,213 @@ impl Access {
 
 /// The set of accesses currently held by running jobs.
 ///
-/// Four words: subsystem bits for plain access, and shard masks for the body
-/// arena. A body claim subscribes its shard mask instead of a single bit, so a
-/// claim conflicts exactly when the masks intersect — the property that lets
-/// per-body parallel writers coexist.
-#[derive(Default)]
+/// Three kinds of state, one per conflict rule:
+///
+/// - **Readers** are counters, one per subsystem. Two readers of the same
+///   subsystem must both be admitted, and one bit cannot tell "one reader" from
+///   "two": a bit-based read mask can only serialise readers, which is exactly
+///   the defect this table had. A counter has no such problem.
+/// - **Writers** are bits in one mask, because a writer is unique by definition,
+///   so claiming one is a single CAS.
+/// - **Body access** is a shard mask on each side. A body writer owns exactly the
+///   shards it declares, so writers on disjoint shards coexist; body readers
+///   count in `body_read_all` (whole arena, the common `read_of(Bodies)` case) or
+///   per shard in `shard_reads` (a narrowed reader), so readers never exclude
+///   each other and a writer only waits for the readers whose shards it touches.
+///
+/// # Why no conflicting pair can both be admitted
+///
+/// Every field is only ever touched with `SeqCst`, so all claims share one total
+/// order. A reader (1) checks the writer word, (2) increments its counters, (3)
+/// checks the writer word again and backs out on a hit. A writer (1) claims its
+/// bits with a CAS, (2) loads the reader counters and backs out on a hit. In the
+/// total order either the writer's claim precedes the reader's second check (the
+/// reader sees the bits and backs out) or the reader's increment precedes the
+/// writer's load (the writer sees the count and backs out), so the two can never
+/// both believe they hold the same subsystem. Plain `Acquire`/`Release` ordering
+/// would not be enough: a store followed by a load, and the symmetric load
+/// followed by a store, can be reordered on a weak memory model, which lets both
+/// sides slip past each other's check. The `SeqCst` cost is per claim, not per
+/// body, so it is invisible next to the work a job does.
 pub struct AccessTable {
-    read: AtomicU64,
+    /// Plain (non-body) write bits currently held.
     write: AtomicU64,
-    read_shards: AtomicU64,
+    /// Reader count per subsystem, indexed by `Subsystem as usize`.
+    read_counts: [AtomicUsize; SUBSYSTEM_COUNT],
+    /// Jobs currently reading the whole body arena.
+    body_read_all: AtomicUsize,
+    /// Reader count per body shard.
+    shard_reads: [AtomicUsize; BODY_SHARD_COUNT],
+    /// Body shards currently written.
     write_shards: AtomicU64,
 }
 
+impl Default for AccessTable {
+    fn default() -> Self {
+        Self {
+            write: AtomicU64::new(0),
+            read_counts: std::array::from_fn(|_| AtomicUsize::new(0)),
+            body_read_all: AtomicUsize::new(0),
+            shard_reads: std::array::from_fn(|_| AtomicUsize::new(0)),
+            write_shards: AtomicU64::new(0),
+        }
+    }
+}
+
+/// One access, split into the four things the table has to track.
+///
+/// `body_read` and `body_write` are shard masks, not booleans: `0` means the
+/// access does not touch the body arena that way. Read bits that are also
+/// written are dropped, because a writer can always read what it writes and the
+/// write claim already excludes every other access — a job must never conflict
+/// with itself.
+struct Claim {
+    plain_read: u64,
+    plain_write: u64,
+    body_read: u64,
+    body_write: u64,
+}
+
+impl Claim {
+    fn of(access: Access) -> Self {
+        let body = Access::body_bit();
+        let shards = access.shard_bits();
+        let body_write = access.write_bits() & body != 0;
+        let body_read = access.read_bits() & body != 0 && !body_write;
+        let plain_write = access.write_bits() & !body;
+        let plain_read = access.read_bits() & !body & !plain_write;
+        Self {
+            plain_read,
+            plain_write,
+            body_read: if body_read { shards } else { 0 },
+            body_write: if body_write { shards } else { 0 },
+        }
+    }
+}
+
 impl AccessTable {
-    /// Claim one mask word for `bits`, then re-validate against the opposite word.
+    /// Claim every bit of `bits` in `word`, or leave the word untouched.
     ///
-    /// The re-validation is what closes the race between two claimants that each
-    /// saw the other's word empty: whoever loses sees the winner's bits and backs
-    /// out, so conflicting claims can never both be held — the worst case is a
-    /// retry.
-    fn claim(own: &AtomicU64, other: &AtomicU64, bits: u64) -> bool {
+    /// The CAS is what makes writers mutually exclusive: the first claimant to
+    /// observe a bit clear wins it, every other claimant retries, observes the
+    /// bit and fails, so a loser never leaves a partial claim behind.
+    fn acquire_bits(word: &AtomicU64, bits: u64) -> bool {
         if bits == 0 {
             return true;
         }
-        let mut current = own.load(Ordering::Acquire);
+        let mut current = word.load(Ordering::SeqCst);
         loop {
             if current & bits != 0 {
                 return false;
             }
-            match own.compare_exchange_weak(
+            match word.compare_exchange_weak(
                 current,
                 current | bits,
-                Ordering::AcqRel,
-                Ordering::Acquire,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
             ) {
-                Ok(_) => break,
+                Ok(_) => return true,
                 Err(observed) => current = observed,
             }
         }
-        if other.load(Ordering::Acquire) & bits != 0 {
-            own.fetch_and(!bits, Ordering::AcqRel);
+    }
+
+    /// Release every bit of `bits`; a no-op for an empty mask.
+    fn release_bits(word: &AtomicU64, bits: u64) {
+        if bits != 0 {
+            word.fetch_and(!bits, Ordering::SeqCst);
+        }
+    }
+
+    /// Claim `access` for one job. Returns `false` when a running job already
+    /// holds a conflicting access; the caller must then defer the job.
+    ///
+    /// A partially claimed access is always undone before returning `false`, so a
+    /// refused job leaves the table exactly as it found it.
+    pub fn try_claim(&self, access: Access) -> bool {
+        let claim = Claim::of(access);
+        if !self.claim_writes(&claim) {
+            return false;
+        }
+        if !self.claim_reads(&claim) {
+            self.release_writes(&claim);
             return false;
         }
         true
     }
 
-    /// Claim `access` for one job. Returns `false` when a running job already
-    /// holds a conflicting access; the caller must then defer the job.
-    pub fn try_claim(&self, access: Access) -> bool {
-        let body = 1u64 << (Subsystem::Bodies as u32);
-        let plain_read = access.read_bits() & !body;
-        let plain_write = access.write_bits() & !body;
-        let body_read = access.read_bits() & body != 0;
-        let body_write = access.write_bits() & body != 0;
-        let shards = access.shard_bits();
-
-        if !Self::claim(&self.write, &self.read, plain_write) {
+    /// Claim the write parts of one access, then make sure no reader slipped in.
+    fn claim_writes(&self, claim: &Claim) -> bool {
+        if !Self::acquire_bits(&self.write, claim.plain_write) {
             return false;
         }
-        if !Self::claim(&self.read, &self.write, plain_read) {
-            self.write.fetch_and(!plain_write, Ordering::AcqRel);
+        // A reader may have incremented between the CAS above and this load; the
+        // `SeqCst` total order guarantees that one of the two checks fires.
+        if has_readers(&self.read_counts, claim.plain_write) {
+            Self::release_bits(&self.write, claim.plain_write);
             return false;
         }
-        if body_write && !Self::claim(&self.write_shards, &self.read_shards, shards) {
-            self.read.fetch_and(!plain_read, Ordering::AcqRel);
-            self.write.fetch_and(!plain_write, Ordering::AcqRel);
-            return false;
-        }
-        if body_read && !Self::claim(&self.read_shards, &self.write_shards, shards) {
-            if body_write {
-                self.write_shards.fetch_and(!shards, Ordering::AcqRel);
+        // A pure reader declares no body write, and it must not be asked to
+        // exclude the readers that already hold the arena: only a body *writer*
+        // waits for them. Skipping the block when `body_write == 0` also keeps
+        // the `body_read_all` check from rejecting the second reader of the same
+        // arena.
+        if claim.body_write != 0 {
+            if !Self::acquire_bits(&self.write_shards, claim.body_write) {
+                Self::release_bits(&self.write, claim.plain_write);
+                return false;
             }
-            self.read.fetch_and(!plain_read, Ordering::AcqRel);
-            self.write.fetch_and(!plain_write, Ordering::AcqRel);
+            if self.body_read_all.load(Ordering::SeqCst) != 0
+                || has_readers(&self.shard_reads, claim.body_write)
+            {
+                Self::release_bits(&self.write_shards, claim.body_write);
+                Self::release_bits(&self.write, claim.plain_write);
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Claim the read parts of one access, then re-check the writer words.
+    fn claim_reads(&self, claim: &Claim) -> bool {
+        if self.write.load(Ordering::SeqCst) & claim.plain_read != 0 {
+            return false;
+        }
+        add_readers(&self.read_counts, claim.plain_read);
+        if self.write.load(Ordering::SeqCst) & claim.plain_read != 0 {
+            remove_readers(&self.read_counts, claim.plain_read);
+            return false;
+        }
+        if !self.claim_body_read(claim.body_read) {
+            remove_readers(&self.read_counts, claim.plain_read);
+            return false;
+        }
+        true
+    }
+
+    /// Claim shared access to the body shards named by `shards`
+    /// ([`ALL_BODY_SHARDS`] covers the whole arena).
+    fn claim_body_read(&self, shards: u64) -> bool {
+        if shards == 0 {
+            return true;
+        }
+        if shards == ALL_BODY_SHARDS {
+            if self.write_shards.load(Ordering::SeqCst) != 0 {
+                return false;
+            }
+            self.body_read_all.fetch_add(1, Ordering::SeqCst);
+            if self.write_shards.load(Ordering::SeqCst) != 0 {
+                self.body_read_all.fetch_sub(1, Ordering::SeqCst);
+                return false;
+            }
+            return true;
+        }
+        if self.write_shards.load(Ordering::SeqCst) & shards != 0 {
+            return false;
+        }
+        add_readers(&self.shard_reads, shards);
+        if self.write_shards.load(Ordering::SeqCst) & shards != 0 {
+            remove_readers(&self.shard_reads, shards);
             return false;
         }
         true
@@ -285,39 +427,97 @@ impl AccessTable {
 
     /// Release a previously claimed access.
     pub fn release(&self, access: Access) {
-        let body = 1u64 << (Subsystem::Bodies as u32);
-        let plain_read = access.read_bits() & !body;
-        let plain_write = access.write_bits() & !body;
-        let shards = access.shard_bits();
-        if plain_read != 0 {
-            self.read.fetch_and(!plain_read, Ordering::AcqRel);
-        }
-        if plain_write != 0 {
-            self.write.fetch_and(!plain_write, Ordering::AcqRel);
-        }
-        if access.read_bits() & body != 0 {
-            self.read_shards.fetch_and(!shards, Ordering::AcqRel);
-        }
-        if access.write_bits() & body != 0 {
-            self.write_shards.fetch_and(!shards, Ordering::AcqRel);
-        }
+        let claim = Claim::of(access);
+        self.release_reads(&claim);
+        self.release_writes(&claim);
     }
 
-    /// Plain subsystem bits currently held, for assertions and tests.
+    /// Undo exactly what [`Self::claim_writes`] claimed.
+    fn release_writes(&self, claim: &Claim) {
+        Self::release_bits(&self.write_shards, claim.body_write);
+        Self::release_bits(&self.write, claim.plain_write);
+    }
+
+    /// Undo exactly what [`Self::claim_reads`] claimed.
+    fn release_reads(&self, claim: &Claim) {
+        if claim.body_read == ALL_BODY_SHARDS {
+            self.body_read_all.fetch_sub(1, Ordering::SeqCst);
+        } else {
+            remove_readers(&self.shard_reads, claim.body_read);
+        }
+        remove_readers(&self.read_counts, claim.plain_read);
+    }
+
+    /// Plain subsystem bits currently held: every subsystem with at least one
+    /// reader, plus every subsystem with a writer. For assertions and tests.
     pub fn snapshot(&self) -> (u64, u64) {
-        (
-            self.read.load(Ordering::Acquire),
-            self.write.load(Ordering::Acquire),
-        )
+        let mut readers = 0;
+        for (index, count) in self.read_counts.iter().enumerate() {
+            if count.load(Ordering::SeqCst) != 0 {
+                readers |= 1u64 << index;
+            }
+        }
+        // Body readers live in their own counters, so fold their presence into the
+        // `Bodies` bit to keep this a subsystem-level answer.
+        if self.body_read_all.load(Ordering::SeqCst) != 0
+            || self
+                .shard_reads
+                .iter()
+                .any(|count| count.load(Ordering::SeqCst) != 0)
+        {
+            readers |= Access::body_bit();
+        }
+        (readers, self.write.load(Ordering::SeqCst))
     }
 
-    /// Body shard masks currently held, for assertions and tests.
+    /// Body shard masks currently held: every shard with at least one reader
+    /// (whole-arena readers count as every shard), plus every written shard. For
+    /// assertions and tests.
     pub fn snapshot_shards(&self) -> (u64, u64) {
-        (
-            self.read_shards.load(Ordering::Acquire),
-            self.write_shards.load(Ordering::Acquire),
-        )
+        let mut readers = if self.body_read_all.load(Ordering::SeqCst) != 0 {
+            ALL_BODY_SHARDS
+        } else {
+            0
+        };
+        for (index, count) in self.shard_reads.iter().enumerate() {
+            if count.load(Ordering::SeqCst) != 0 {
+                readers |= 1u64 << index;
+            }
+        }
+        (readers, self.write_shards.load(Ordering::SeqCst))
     }
+}
+
+/// Call `f` with the index of every set bit in `bits`, lowest first.
+fn for_each_bit(mut bits: u64, mut f: impl FnMut(usize)) {
+    while bits != 0 {
+        let index = bits.trailing_zeros() as usize;
+        bits &= bits - 1;
+        f(index);
+    }
+}
+
+/// Increment the counter of every subsystem/shard named in `bits`.
+fn add_readers<const N: usize>(counts: &[AtomicUsize; N], bits: u64) {
+    for_each_bit(bits, |index| {
+        counts[index].fetch_add(1, Ordering::SeqCst);
+    });
+}
+
+/// Decrement the counter of every subsystem/shard named in `bits`.
+fn remove_readers<const N: usize>(counts: &[AtomicUsize; N], bits: u64) {
+    for_each_bit(bits, |index| {
+        counts[index].fetch_sub(1, Ordering::SeqCst);
+    });
+}
+
+/// Whether any subsystem/shard named in `bits` currently has a reader.
+fn has_readers<const N: usize>(counts: &[AtomicUsize; N], bits: u64) -> bool {
+    let mut found = false;
+    for_each_bit(bits, |index| {
+        found |= counts[index].load(Ordering::SeqCst) != 0;
+    });
+    found
 }
 
 /// One unit of scheduled work.

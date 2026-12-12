@@ -1,13 +1,15 @@
 #[cfg(test)]
 mod tests {
     use mps_core::rapier::error::{
-        ERR_INVALID_ARGUMENT, ERR_NOT_FOUND, ERR_NULL_POINTER, ERR_OK, last_error_code,
+        ERR_INVALID_ARGUMENT, ERR_NOT_FOUND, ERR_NULL_POINTER, ERR_OK, last_error_clear,
+        last_error_code,
     };
     use mps_core::rapier::ffi::*;
     use mps_core::rapier::ffi::{BodyStatus, JointTypeDesc};
     use mps_core::rapier::joints::*;
     use mps_core::rapier::rigid_body::{
-        rigid_body_builder_build, rigid_body_builder_create, world_insert_rigid_body,
+        rigid_body_builder_build, rigid_body_builder_create, rigid_body_set_rotation,
+        rigid_body_set_translation, world_insert_rigid_body,
     };
     use mps_core::rapier::world::{world_create, world_destroy};
 
@@ -25,6 +27,56 @@ mod tests {
         let handle = world_insert_rigid_body(world, body);
         assert_ne!(handle, 0);
         handle
+    }
+
+    /// A fixed body and a dynamic body joined by nothing yet, in a gravity-free
+    /// world.
+    ///
+    /// The dynamic body carries a sphere collider because a collider is what gives
+    /// a body mass and rotational inertia; a bare dynamic body has zero mass and
+    /// the solver cannot move it, which would make a motor test vacuous.
+    fn joint_pair(world: *mut WorldHandle) -> (RigidBodyHandleRaw, RigidBodyHandleRaw) {
+        use mps_core::rapier::collider::{
+            collider_builder_build, collider_builder_create_sphere,
+            world_insert_collider_with_parent,
+        };
+
+        mps_core::rapier::world::world_set_gravity(world, Vec3::default());
+
+        let fixed = world_insert_rigid_body(
+            world,
+            rigid_body_builder_build(rigid_body_builder_create(BodyStatus::Fixed as u32)),
+        );
+        let body = world_insert_rigid_body(
+            world,
+            rigid_body_builder_build(rigid_body_builder_create(BodyStatus::Dynamic as u32)),
+        );
+        assert_ne!(fixed, 0);
+        assert_ne!(body, 0);
+
+        let sphere = collider_builder_create_sphere(Sphere {
+            center: Vec3::default(),
+            radius: 0.5,
+        });
+        assert!(!sphere.is_null(), "sphere builder failed");
+        assert_ne!(
+            world_insert_collider_with_parent(world, collider_builder_build(sphere), body),
+            0,
+            "the collider must attach to the dynamic body"
+        );
+
+        (fixed, body)
+    }
+
+    /// The joint's own coordinate on `axis`, read back through the ABI.
+    fn read_axis(world: *mut WorldHandle, joint: u64, axis: JointAxisDesc) -> f64 {
+        let mut out = 0.0;
+        assert_eq!(
+            world_joint_axis_state(world, joint, axis as u32, &mut out),
+            Bool::TRUE,
+            "reading axis {axis:?} of joint {joint} must succeed"
+        );
+        out
     }
 
     // ---- builder create / destroy ----
@@ -56,6 +108,7 @@ mod tests {
     fn create_revolute_rejects_zero_axis() {
         let b = joint_builder_create(JointTypeDesc::Revolute as u32, Vec3::default(), 0.0, 0.0);
         assert!(b.is_null());
+        assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
     }
 
     #[test]
@@ -85,6 +138,7 @@ mod tests {
     fn create_rope_rejects_negative_length() {
         let b = joint_builder_create(JointTypeDesc::Rope as u32, Vec3::default(), -1.0, 0.0);
         assert!(b.is_null());
+        assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
     }
 
     #[test]
@@ -107,6 +161,7 @@ mod tests {
     fn create_spring_rejects_negative_params() {
         let b = joint_builder_create(JointTypeDesc::Spring as u32, Vec3::default(), -1.0, 0.5);
         assert!(b.is_null());
+        assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
     }
 
     #[test]
@@ -118,22 +173,137 @@ mod tests {
 
     #[test]
     fn destroy_null_builder_is_noop() {
+        last_error_clear();
         joint_builder_destroy(std::ptr::null_mut());
+        // A null destroy is a documented no-op: it must not report an error.
+        assert_eq!(last_error_code(), ERR_OK);
+    }
+
+    #[test]
+    fn create_rejects_non_finite_parameters() {
+        last_error_clear();
+        assert!(
+            joint_builder_create(
+                JointTypeDesc::Fixed as u32,
+                Vec3 {
+                    x: f64::NAN,
+                    y: 0.0,
+                    z: 0.0,
+                },
+                0.0,
+                0.0,
+            )
+            .is_null()
+        );
+        assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+
+        last_error_clear();
+        assert!(
+            joint_builder_create(JointTypeDesc::Rope as u32, Vec3::default(), f64::NAN, 0.0)
+                .is_null()
+        );
+        assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+
+        // An unknown joint type must be refused, not mapped to a default.
+        last_error_clear();
+        assert!(joint_builder_create(99, Vec3::default(), 0.0, 0.0).is_null());
+        assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+    }
+
+    #[test]
+    fn builder_destroy_twice_is_rejected() {
+        let b = joint_builder_create(JointTypeDesc::Fixed as u32, Vec3::default(), 0.0, 0.0);
+        assert!(!b.is_null());
+        joint_builder_destroy(b);
+        last_error_clear();
+        // The second destroy must be refused instead of freeing the same
+        // allocation again.
+        joint_builder_destroy(b);
+        assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+    }
+
+    #[test]
+    fn builder_destroy_after_insert_is_rejected() {
+        let world = make_world();
+        let b1 = make_dynamic_body(world);
+        let b2 = make_dynamic_body(world);
+        let builder = joint_builder_create(JointTypeDesc::Fixed as u32, Vec3::default(), 0.0, 0.0);
+        assert_ne!(
+            world_insert_impulse_joint(world, b1, b2, builder, Bool::TRUE),
+            0
+        );
+        last_error_clear();
+        // The insert consumed the builder, so the pointer is dead.
+        joint_builder_destroy(builder);
+        assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+        world_destroy(world);
+    }
+
+    #[test]
+    fn builder_insert_twice_is_rejected() {
+        let world = make_world();
+        let b1 = make_dynamic_body(world);
+        let b2 = make_dynamic_body(world);
+        let builder = joint_builder_create(JointTypeDesc::Fixed as u32, Vec3::default(), 0.0, 0.0);
+        assert_ne!(
+            world_insert_impulse_joint(world, b1, b2, builder, Bool::TRUE),
+            0
+        );
+        last_error_clear();
+        assert_eq!(
+            world_insert_impulse_joint(world, b1, b2, builder, Bool::TRUE),
+            0
+        );
+        assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+        world_destroy(world);
+    }
+
+    #[test]
+    fn builder_create_destroy_round_trip_is_clean() {
+        let b = joint_builder_create(JointTypeDesc::Fixed as u32, Vec3::default(), 0.0, 0.0);
+        last_error_clear();
+        joint_builder_destroy(b);
+        assert_eq!(last_error_code(), ERR_OK);
+    }
+
+    #[test]
+    fn generic_builder_destroy_twice_is_rejected() {
+        let b = generic_joint_builder_create(0);
+        assert!(!b.is_null());
+        generic_joint_builder_destroy(b);
+        last_error_clear();
+        generic_joint_builder_destroy(b);
+        assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
     }
 
     // ---- builder options ----
+    //
+    // Every setter returns void, so the only observable verdict is the error
+    // slot. Each call is preceded by `last_error_clear()`: asserting the code
+    // once at the end of a sequence would pass on a stale value even if the last
+    // call never ran.
 
     #[test]
     fn set_contacts_enabled() {
         let b = joint_builder_create(JointTypeDesc::Fixed as u32, Vec3::default(), 0.0, 0.0);
+        assert!(!b.is_null());
+        last_error_clear();
         joint_builder_set_contacts_enabled(b, Bool::TRUE);
+        assert_eq!(last_error_code(), ERR_OK);
+        last_error_clear();
         joint_builder_set_contacts_enabled(b, Bool::FALSE);
+        assert_eq!(last_error_code(), ERR_OK);
+        // A null builder is the one rejected form.
+        last_error_clear();
+        joint_builder_set_contacts_enabled(std::ptr::null_mut(), Bool::TRUE);
+        assert_eq!(last_error_code(), ERR_NULL_POINTER);
         joint_builder_destroy(b);
     }
 
     #[test]
     fn set_local_anchors() {
         let b = joint_builder_create(JointTypeDesc::Fixed as u32, Vec3::default(), 0.0, 0.0);
+        last_error_clear();
         joint_builder_set_local_anchor1(
             b,
             Vec3 {
@@ -142,6 +312,8 @@ mod tests {
                 z: 0.0,
             },
         );
+        assert_eq!(last_error_code(), ERR_OK);
+        last_error_clear();
         joint_builder_set_local_anchor2(
             b,
             Vec3 {
@@ -150,12 +322,83 @@ mod tests {
                 z: 0.0,
             },
         );
+        assert_eq!(last_error_code(), ERR_OK);
+        last_error_clear();
+        joint_builder_set_local_anchor1(std::ptr::null_mut(), Vec3::default());
+        assert_eq!(last_error_code(), ERR_NULL_POINTER);
+        last_error_clear();
+        joint_builder_set_local_anchor2(std::ptr::null_mut(), Vec3::default());
+        assert_eq!(last_error_code(), ERR_NULL_POINTER);
         joint_builder_destroy(b);
+    }
+
+    /// The anchors are not only stored but used: they are what the joint's own
+    /// coordinate is measured from, so a joint whose two anchors coincide must
+    /// report a zero linear coordinate while the bodies sit at different places.
+    #[test]
+    fn local_anchors_define_the_measured_coordinate() {
+        let world = make_world();
+        let (b1, b2) = joint_pair(world);
+        // Put the dynamic body one metre along +x and keep body1 at the origin.
+        assert_eq!(
+            rigid_body_set_translation(
+                world,
+                b2,
+                Vec3 {
+                    x: 1.0,
+                    y: 0.0,
+                    z: 0.0,
+                },
+                Bool::TRUE,
+            ),
+            Bool::TRUE
+        );
+        let builder =
+            joint_builder_create(JointTypeDesc::Spherical as u32, Vec3::default(), 0.0, 0.0);
+        assert!(!builder.is_null());
+        // Body1's anchor reaches 0.5 m out along +x, body2's anchor reaches
+        // 0.5 m back along -x: in world space the two anchors meet at (0.5, 0, 0)
+        // even though the body origins are one metre apart.
+        joint_builder_set_local_anchor1(
+            builder,
+            Vec3 {
+                x: 0.5,
+                y: 0.0,
+                z: 0.0,
+            },
+        );
+        joint_builder_set_local_anchor2(
+            builder,
+            Vec3 {
+                x: -0.5,
+                y: 0.0,
+                z: 0.0,
+            },
+        );
+        last_error_clear();
+        let joint = world_insert_impulse_joint(world, b1, b2, builder, Bool::TRUE);
+        assert_ne!(joint, 0);
+        assert_eq!(last_error_code(), ERR_OK);
+
+        // With coinciding anchors the relative translation is zero on every axis.
+        for axis in [
+            JointAxisDesc::LinX,
+            JointAxisDesc::LinY,
+            JointAxisDesc::LinZ,
+        ] {
+            let value = read_axis(world, joint, axis);
+            assert!(
+                value.abs() < 1.0e-9,
+                "coinciding anchors must measure a zero {axis:?}: got {value}"
+            );
+        }
+        world_destroy(world);
     }
 
     #[test]
     fn set_local_anchor1_rejects_nan() {
         let b = joint_builder_create(JointTypeDesc::Fixed as u32, Vec3::default(), 0.0, 0.0);
+        last_error_clear();
         joint_builder_set_local_anchor1(
             b,
             Vec3 {
@@ -164,6 +407,17 @@ mod tests {
                 z: 0.0,
             },
         );
+        assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+        last_error_clear();
+        joint_builder_set_local_anchor2(
+            b,
+            Vec3 {
+                x: 0.0,
+                y: f64::INFINITY,
+                z: 0.0,
+            },
+        );
+        assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
         joint_builder_destroy(b);
     }
 
@@ -179,14 +433,28 @@ mod tests {
             0.0,
             0.0,
         );
+        last_error_clear();
         joint_builder_set_limits(b, JointAxisDesc::AngX as u32, -1.0, 1.0);
+        assert_eq!(last_error_code(), ERR_OK);
+        last_error_clear();
+        joint_builder_set_limits(std::ptr::null_mut(), JointAxisDesc::AngX as u32, -1.0, 1.0);
+        assert_eq!(last_error_code(), ERR_NULL_POINTER);
         joint_builder_destroy(b);
     }
 
     #[test]
     fn set_limits_rejects_inverted() {
         let b = joint_builder_create(JointTypeDesc::Fixed as u32, Vec3::default(), 0.0, 0.0);
+        last_error_clear();
         joint_builder_set_limits(b, JointAxisDesc::LinX as u32, 1.0, 0.0); // min > max
+        assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+        last_error_clear();
+        joint_builder_set_limits(b, JointAxisDesc::LinX as u32, f64::NEG_INFINITY, 0.0);
+        assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+        // An axis tag outside `0..=5` must be refused, not mapped to `LinX`.
+        last_error_clear();
+        joint_builder_set_limits(b, 42, 0.0, 1.0);
+        assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
         joint_builder_destroy(b);
     }
 
@@ -202,14 +470,32 @@ mod tests {
             0.0,
             0.0,
         );
+        last_error_clear();
         joint_builder_set_motor_velocity(b, JointAxisDesc::AngX as u32, 2.0, 0.5);
+        assert_eq!(last_error_code(), ERR_OK);
+        last_error_clear();
+        joint_builder_set_motor_velocity(
+            std::ptr::null_mut(),
+            JointAxisDesc::AngX as u32,
+            2.0,
+            0.5,
+        );
+        assert_eq!(last_error_code(), ERR_NULL_POINTER);
         joint_builder_destroy(b);
     }
 
     #[test]
     fn set_motor_velocity_rejects_negative_factor() {
         let b = joint_builder_create(JointTypeDesc::Fixed as u32, Vec3::default(), 0.0, 0.0);
+        last_error_clear();
         joint_builder_set_motor_velocity(b, JointAxisDesc::LinX as u32, 2.0, -0.5);
+        assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+        last_error_clear();
+        joint_builder_set_motor_velocity(b, JointAxisDesc::LinX as u32, f64::NAN, 0.5);
+        assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+        last_error_clear();
+        joint_builder_set_motor_velocity(b, 42, 2.0, 0.5);
+        assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
         joint_builder_destroy(b);
     }
 
@@ -225,15 +511,244 @@ mod tests {
             0.0,
             0.0,
         );
+        last_error_clear();
         joint_builder_set_motor_position(b, JointAxisDesc::AngX as u32, 1.0, 100.0, 10.0);
+        assert_eq!(last_error_code(), ERR_OK);
+        last_error_clear();
+        joint_builder_set_motor_position(
+            std::ptr::null_mut(),
+            JointAxisDesc::AngX as u32,
+            1.0,
+            100.0,
+            10.0,
+        );
+        assert_eq!(last_error_code(), ERR_NULL_POINTER);
         joint_builder_destroy(b);
     }
 
     #[test]
     fn set_motor_position_rejects_negative_stiffness() {
         let b = joint_builder_create(JointTypeDesc::Fixed as u32, Vec3::default(), 0.0, 0.0);
+        last_error_clear();
         joint_builder_set_motor_position(b, JointAxisDesc::LinX as u32, 1.0, -100.0, 10.0);
+        assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+        // Negative damping is rejected by the same guard.
+        last_error_clear();
+        joint_builder_set_motor_position(b, JointAxisDesc::LinX as u32, 1.0, 100.0, -10.0);
+        assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+        last_error_clear();
+        joint_builder_set_motor_position(b, JointAxisDesc::LinX as u32, f64::NAN, 100.0, 10.0);
+        assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
         joint_builder_destroy(b);
+    }
+
+    // ---- builder parameters must reach the inserted joint ----
+    //
+    // The ABI has no `joint_get_limits` / `joint_get_motor` reader, so the only
+    // honest read-back is the joint's own measured coordinate
+    // (`world_joint_axis_state`), driven by a teleport for the axis and by the
+    // solver for the motor and the limits.
+
+    /// The axis given to `joint_builder_create` is the joint's free axis: the
+    /// coordinate measured on that axis must equal the relative motion, and the
+    /// other two angular axes must stay zero.
+    #[test]
+    fn revolute_builder_axis_reaches_the_joint() {
+        let world = make_world();
+        let (b1, b2) = joint_pair(world);
+        let builder = joint_builder_create(
+            JointTypeDesc::Revolute as u32,
+            Vec3 {
+                x: 0.0,
+                y: 1.0,
+                z: 0.0,
+            },
+            0.0,
+            0.0,
+        );
+        assert!(!builder.is_null());
+        last_error_clear();
+        let joint = world_insert_impulse_joint(world, b1, b2, builder, Bool::TRUE);
+        assert_ne!(joint, 0);
+        assert_eq!(last_error_code(), ERR_OK);
+
+        // Teleport the second body 0.4 rad about the builder's axis.
+        let half = 0.2_f64;
+        assert_eq!(
+            rigid_body_set_rotation(
+                world,
+                b2,
+                Quat {
+                    i: 0.0,
+                    j: half.sin(),
+                    k: 0.0,
+                    w: half.cos(),
+                },
+                Bool::TRUE,
+            ),
+            Bool::TRUE
+        );
+
+        let angle = read_axis(world, joint, JointAxisDesc::AngX);
+        assert!(
+            (angle - 0.4).abs() < 1.0e-9,
+            "the builder axis (0,1,0) must be the joint's AngX: got {angle}"
+        );
+        assert!(read_axis(world, joint, JointAxisDesc::AngY).abs() < 1.0e-9);
+        assert!(read_axis(world, joint, JointAxisDesc::AngZ).abs() < 1.0e-9);
+        world_destroy(world);
+    }
+
+    /// The same read-back for a linear joint: the builder axis decides which
+    /// linear coordinate moves.
+    #[test]
+    fn prismatic_builder_axis_reaches_the_joint() {
+        let world = make_world();
+        let (b1, b2) = joint_pair(world);
+        let builder = joint_builder_create(
+            JointTypeDesc::Prismatic as u32,
+            Vec3 {
+                x: 1.0,
+                y: 0.0,
+                z: 0.0,
+            },
+            0.0,
+            0.0,
+        );
+        assert!(!builder.is_null());
+        last_error_clear();
+        let joint = world_insert_impulse_joint(world, b1, b2, builder, Bool::TRUE);
+        assert_ne!(joint, 0);
+        assert_eq!(last_error_code(), ERR_OK);
+
+        assert_eq!(
+            rigid_body_set_translation(
+                world,
+                b2,
+                Vec3 {
+                    x: 0.75,
+                    y: 0.0,
+                    z: 0.0,
+                },
+                Bool::TRUE,
+            ),
+            Bool::TRUE
+        );
+
+        let along = read_axis(world, joint, JointAxisDesc::LinX);
+        assert!(
+            (along - 0.75).abs() < 1.0e-9,
+            "the builder axis (1,0,0) must be the joint's LinX: got {along}"
+        );
+        assert!(read_axis(world, joint, JointAxisDesc::LinY).abs() < 1.0e-9);
+        assert!(read_axis(world, joint, JointAxisDesc::LinZ).abs() < 1.0e-9);
+        world_destroy(world);
+    }
+
+    /// A velocity motor set on the builder must actually drive the inserted
+    /// joint: nothing else acts on the hinge (gravity is zeroed and there is no
+    /// contact), so a moving coordinate can only come from the motor.
+    #[test]
+    fn motor_velocity_from_the_builder_drives_the_joint() {
+        let world = make_world();
+        let (b1, b2) = joint_pair(world);
+        let builder = joint_builder_create(
+            JointTypeDesc::Revolute as u32,
+            Vec3 {
+                x: 0.0,
+                y: 1.0,
+                z: 0.0,
+            },
+            0.0,
+            0.0,
+        );
+        last_error_clear();
+        joint_builder_set_motor_velocity(builder, JointAxisDesc::AngX as u32, 2.0, 5.0);
+        assert_eq!(last_error_code(), ERR_OK);
+        let joint = world_insert_impulse_joint(world, b1, b2, builder, Bool::TRUE);
+        assert_ne!(joint, 0);
+
+        let start = read_axis(world, joint, JointAxisDesc::AngX);
+        for _ in 0..60 {
+            mps_core::rapier::world::world_step(world, 1.0 / 60.0);
+        }
+        let travelled = read_axis(world, joint, JointAxisDesc::AngX) - start;
+        assert!(
+            travelled > 0.2,
+            "a +2 rad/s velocity motor must advance the coordinate: moved {travelled}"
+        );
+        world_destroy(world);
+    }
+
+    /// A position motor set on the builder must pull the inserted joint to its
+    /// target angle and hold it there.
+    #[test]
+    fn motor_position_from_the_builder_pulls_to_the_target() {
+        let world = make_world();
+        let (b1, b2) = joint_pair(world);
+        let builder = joint_builder_create(
+            JointTypeDesc::Revolute as u32,
+            Vec3 {
+                x: 0.0,
+                y: 1.0,
+                z: 0.0,
+            },
+            0.0,
+            0.0,
+        );
+        last_error_clear();
+        joint_builder_set_motor_position(builder, JointAxisDesc::AngX as u32, 1.0, 50.0, 20.0);
+        assert_eq!(last_error_code(), ERR_OK);
+        let joint = world_insert_impulse_joint(world, b1, b2, builder, Bool::TRUE);
+        assert_ne!(joint, 0);
+
+        for _ in 0..240 {
+            mps_core::rapier::world::world_step(world, 1.0 / 60.0);
+        }
+        let angle = read_axis(world, joint, JointAxisDesc::AngX);
+        assert!(
+            angle > 0.5 && angle < 1.5,
+            "a 1.0 rad position motor must hold the joint near its target: got {angle}"
+        );
+        world_destroy(world);
+    }
+
+    /// Limits set on the builder must clamp the motor: the same motor that
+    /// reaches ~1.0 rad without limits must stop inside `[-0.2, 0.2]` with them.
+    #[test]
+    fn limits_from_the_builder_clamp_the_motor() {
+        let world = make_world();
+        let (b1, b2) = joint_pair(world);
+        let builder = joint_builder_create(
+            JointTypeDesc::Revolute as u32,
+            Vec3 {
+                x: 0.0,
+                y: 1.0,
+                z: 0.0,
+            },
+            0.0,
+            0.0,
+        );
+        last_error_clear();
+        joint_builder_set_limits(builder, JointAxisDesc::AngX as u32, -0.2, 0.2);
+        assert_eq!(last_error_code(), ERR_OK);
+        joint_builder_set_motor_position(builder, JointAxisDesc::AngX as u32, 1.0, 50.0, 20.0);
+        let joint = world_insert_impulse_joint(world, b1, b2, builder, Bool::TRUE);
+        assert_ne!(joint, 0);
+
+        for _ in 0..240 {
+            mps_core::rapier::world::world_step(world, 1.0 / 60.0);
+        }
+        let angle = read_axis(world, joint, JointAxisDesc::AngX);
+        assert!(
+            angle <= 0.25,
+            "the 0.2 rad limit must clamp the motor: got {angle}"
+        );
+        assert!(
+            angle > 0.05,
+            "the motor must still drive toward the limit: got {angle}"
+        );
+        world_destroy(world);
     }
 
     // ---- world insert / remove ----
@@ -276,11 +791,18 @@ mod tests {
     #[test]
     fn insert_rejects_null_world() {
         let builder = joint_builder_create(JointTypeDesc::Fixed as u32, Vec3::default(), 0.0, 0.0);
+        assert!(!builder.is_null());
+        last_error_clear();
         assert_eq!(
             world_insert_impulse_joint(std::ptr::null_mut(), 1, 2, builder, Bool::TRUE),
             0
         );
-        // builder consumed
+        assert_eq!(last_error_code(), ERR_NULL_POINTER);
+        // A null world is rejected before the builder is touched, so (unlike every
+        // other failure path) the caller still owns it and must release it.
+        last_error_clear();
+        joint_builder_destroy(builder);
+        assert_eq!(last_error_code(), ERR_OK);
     }
 
     #[test]
@@ -288,19 +810,23 @@ mod tests {
         let world = make_world();
         let b1 = make_dynamic_body(world);
         let b2 = make_dynamic_body(world);
+        last_error_clear();
         assert_eq!(
             world_insert_impulse_joint(world, b1, b2, std::ptr::null_mut(), Bool::TRUE),
             0
         );
+        assert_eq!(last_error_code(), ERR_NULL_POINTER);
         world_destroy(world);
     }
 
     #[test]
     fn remove_rejects_null_world() {
+        last_error_clear();
         assert_eq!(
             world_remove_impulse_joint(std::ptr::null_mut(), 1, Bool::TRUE),
             Bool::FALSE
         );
+        assert_eq!(last_error_code(), ERR_NULL_POINTER);
     }
 
     #[test]

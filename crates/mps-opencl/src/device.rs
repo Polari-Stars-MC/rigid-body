@@ -19,8 +19,10 @@
 //!    It is applied after availability, the same way the CUDA backend applies it:
 //!    "there is no device here" is the more useful answer than "the device is too
 //!    narrow" when both are true.
-//! 4. Only then is the context created, the device described and the fluid
-//!    program built.
+//! 4. Only then is the context created, the device described, and every program
+//!    built: the fluid pair stage, the soft strain limiter and the rigid contact
+//!    relaxation. Building all three here is what keeps `clBuildProgram` out of
+//!    the first step that needs one; see [`crate::mps_gpu_probe_v1`].
 //!
 //! # Selection
 //!
@@ -63,9 +65,6 @@ pub const BACKEND_OPENCL: u32 = abi::API_OPENCL;
 /// vendor as `Huawei` or `Huawei Technologies Co., Ltd.`, so the string is what
 /// the id is read from.
 pub const VENDOR_HUAWEI: u32 = 0x19E5;
-
-/// `GpuPrecision::F32`, the only precision these kernels compute in.
-const PRECISION_F32: u32 = 0;
 
 /// `DeviceClass::Discrete`, which is what a GPU device is reported as.
 const CLASS_GPU: u32 = 0;
@@ -248,7 +247,8 @@ fn describe(api: &Arc<OpenCl>, selected: &Selected) -> Result<abi::MpsGpuInfoV1,
     } else {
         0
     };
-    info.precision = PRECISION_F32;
+    // The kernels are built for `f32`, and the ABI names that code once.
+    info.precision = abi::PRECISION_F32;
     info.workgroup_size = selected.workgroup_size();
     Ok(info)
 }

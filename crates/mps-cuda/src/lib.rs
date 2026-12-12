@@ -21,10 +21,18 @@
 //!
 //! # One device, three stages
 //!
-//! [`mps_gpu_probe_v1`] opens the device once, describes it, and builds the fluid
-//! kernels, because that is the stage almost every deployment uses. The soft and
-//! rigid stages are built on their first step with the policy the probe was given,
-//! so a session that never relaxes contacts never compiles those kernels.
+//! [`mps_gpu_probe_v1`] is the only place a device is opened: it opens and
+//! describes it, publishes it in the process-wide slot ([`driver`]), and builds
+//! all three kernel sets from it - the fluid pair stage, the soft strain limiter
+//! and the rigid contact relaxation.
+//!
+//! The two later stages used to be built on their first step, which put an NVRTC
+//! compile - and, because the probe never published its device, a second driver
+//! load and `cuInit` - in the middle of a simulation step. Paying it at probe
+//! time is a deliberate trade: a session that never relaxes a contact still
+//! compiles those two kernel sets once, and a machine whose NVRTC cannot compile
+//! one of them is refused at probe time, where the dispatcher can fall through to
+//! the next backend, instead of failing the first step that needs it.
 //!
 //! # Failure policy
 //!
@@ -46,6 +54,7 @@ mod soft_stage;
 // no new C symbol, and the published ABI is untouched.
 pub use driver::{RESULT_STATUS, status_of};
 
+use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -64,19 +73,17 @@ const NAME: &str = "cuda";
 /// that is how "no NVRTC library here" reaches the host's report.
 static LAST_PROBE_ERROR: Mutex<String> = Mutex::new(String::new());
 
-/// The handle the host holds: the policy it asked for, the described device, and
-/// whichever stages have been built.
+/// The handle the host holds: the described device, the three stages, and the
+/// state a step failure is reported through.
 struct CudaDevice {
-    /// The policy, kept so a stage built later gets the same device rules.
-    policy: abi::MpsGpuPolicyV1,
     /// The described device.
     info: abi::MpsGpuInfoV1,
-    /// The shared-memory stage, built by the probe.
+    /// The pair stage, built by the probe.
     fluid: fluid_stage::FluidDevice,
-    /// The soft-body stage, built on first use.
-    soft: Option<soft_stage::SoftDevice>,
-    /// The contact stage, built on first use.
-    rigid: Option<rigid_stage::RigidDevice>,
+    /// The soft-body stage, built by the probe.
+    soft: soft_stage::SoftDevice,
+    /// The contact stage, built by the probe.
+    rigid: rigid_stage::RigidDevice,
     /// The last failure's message, for [`mps_gpu_last_error_v1`].
     last_error: Mutex<String>,
     /// `false` once a device failure has been seen.
@@ -174,20 +181,35 @@ pub unsafe extern "C" fn mps_gpu_probe_v1(
         }
         let policy = unsafe { *policy };
         let runtime = match device::Runtime::probe(&policy) {
-            Ok(runtime) => runtime,
+            Ok(runtime) => Arc::new(runtime),
             Err((status, message)) => return recorded_probe_failure(status, message),
         };
+        // Publish the device before the first stage is built: the stages take it
+        // from the process-wide slot, so this probe is the only place a device is
+        // opened for this handle.
+        driver::publish_runtime(&runtime);
         let described = runtime.info();
-        let fluid = match fluid_stage::FluidDevice::with_runtime(runtime) {
+        let fluid = match fluid_stage::FluidDevice::with_runtime(Arc::clone(&runtime)) {
+            Ok(stage) => stage,
+            Err((status, message)) => return recorded_probe_failure(status, message),
+        };
+        // The soft and rigid kernel sets are built here rather than on their first
+        // step: the NVRTC compile belongs to the probe, which can be refused and
+        // fall through to the next backend, not to a step that was supposed to
+        // advance the simulation.
+        let soft = match soft_stage::SoftDevice::create(&policy) {
+            Ok(stage) => stage,
+            Err((status, message)) => return recorded_probe_failure(status, message),
+        };
+        let rigid = match rigid_stage::RigidDevice::create(&policy) {
             Ok(stage) => stage,
             Err((status, message)) => return recorded_probe_failure(status, message),
         };
         let handle = Box::new(CudaDevice {
-            policy,
             info: described,
             fluid,
-            soft: None,
-            rigid: None,
+            soft,
+            rigid,
             last_error: Mutex::new(String::new()),
             healthy: AtomicBool::new(true),
             refs: AtomicUsize::new(1),
@@ -369,18 +391,9 @@ pub unsafe extern "C" fn mps_gpu_soft_step_v1(
         if step.is_null() || out.is_null() {
             return abi::STATUS_INVALID_ARGUMENT;
         }
-        if device.soft.is_none() {
-            match soft_stage::SoftDevice::create(&device.policy) {
-                Ok(stage) => device.soft = Some(stage),
-                Err((status, message)) => return device.fail(status, message),
-            }
-        }
         let step = unsafe { *step };
         let out = unsafe { *out };
-        let Some(stage) = device.soft.as_mut() else {
-            return abi::STATUS_INTERNAL;
-        };
-        let result = unsafe { stage.step(&step, &out) };
+        let result = unsafe { device.soft.step(&step, &out) };
         finish(device, result)
     })
 }
@@ -404,18 +417,9 @@ pub unsafe extern "C" fn mps_gpu_rigid_step_v1(
         if step.is_null() || out.is_null() {
             return abi::STATUS_INVALID_ARGUMENT;
         }
-        if device.rigid.is_none() {
-            match rigid_stage::RigidDevice::create(&device.policy) {
-                Ok(stage) => device.rigid = Some(stage),
-                Err((status, message)) => return device.fail(status, message),
-            }
-        }
         let step = unsafe { *step };
         let out = unsafe { *out };
-        let Some(stage) = device.rigid.as_mut() else {
-            return abi::STATUS_INTERNAL;
-        };
-        let result = unsafe { stage.step(&step, &out) };
+        let result = unsafe { device.rigid.step(&step, &out) };
         finish(device, result)
     })
 }

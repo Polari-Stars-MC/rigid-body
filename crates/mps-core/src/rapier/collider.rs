@@ -16,6 +16,8 @@ use rapier3d::math::{Pose, Rotation, Vector};
 use rapier3d::na::Unit;
 use rapier3d::prelude::{Array2, CoefficientCombineRule, ColliderBuilder, SharedShape, TypedShape};
 
+use crate::rapier::registry::{register_builder, register_mem, take_builder, take_mem};
+
 // The voxel source grid used to travel from `collider_builder_build` to the
 // following `world_insert_collider*` call through a thread-local slot. That
 // silently lost the grid when the build and the insert happened on different
@@ -53,10 +55,12 @@ fn builder_from_aabb(mins: Vec3, maxs: Vec3) -> *mut ColliderBuilderHandle {
         z: ((maxs.z - mins.z) * 0.5).max(MIN_HALF_EXTENT),
     };
 
-    Box::into_raw(Box::new(ColliderBuilderHandle {
+    let builder = Box::into_raw(Box::new(ColliderBuilderHandle {
         inner: ColliderBuilder::cuboid(half.x, half.y, half.z).translation(vec3_to_rapier(center)),
         voxel_source: None,
-    }))
+    }));
+    register_builder(builder);
+    builder
 }
 
 fn valid_aabb(mins: Vec3, maxs: Vec3) -> bool {
@@ -116,10 +120,12 @@ fn builder_from_points(points: Vec<Vec3>) -> *mut ColliderBuilderHandle {
         set_error(ERR_INVALID_ARGUMENT, "convex hull computation failed");
         return std::ptr::null_mut();
     };
-    Box::into_raw(Box::new(ColliderBuilderHandle {
+    let builder = Box::into_raw(Box::new(ColliderBuilderHandle {
         inner: builder,
         voxel_source: None,
-    }))
+    }));
+    register_builder(builder);
+    builder
 }
 
 fn bounds_from_points(points: &[Vec3]) -> Option<(Vec3, Vec3)> {
@@ -143,10 +149,12 @@ fn builder_from_compound(parts: Vec<(Pose, SharedShape)>) -> *mut ColliderBuilde
         set_error(ERR_INVALID_ARGUMENT, "compound collider has no parts");
         return std::ptr::null_mut();
     }
-    Box::into_raw(Box::new(ColliderBuilderHandle {
+    let builder = Box::into_raw(Box::new(ColliderBuilderHandle {
         inner: ColliderBuilder::compound(parts),
         voxel_source: None,
-    }))
+    }));
+    register_builder(builder);
+    builder
 }
 
 fn boxes_from_minmax(box_data: *const f64, box_count: u32) -> Option<Vec<(Pose, SharedShape)>> {
@@ -253,10 +261,12 @@ pub extern "C" fn collider_builder_create(
             return std::ptr::null_mut();
         }
 
-        Box::into_raw(Box::new(ColliderBuilderHandle {
+        let builder = Box::into_raw(Box::new(ColliderBuilderHandle {
             inner: default_builder(shape_desc),
             voxel_source: None,
-        }))
+        }));
+        register_builder(builder);
+        builder
     })
 }
 
@@ -274,12 +284,14 @@ pub extern "C" fn collider_builder_create_halfspace(normal: Vec3) -> *mut Collid
             return std::ptr::null_mut();
         }
 
-        Box::into_raw(Box::new(ColliderBuilderHandle {
+        let builder = Box::into_raw(Box::new(ColliderBuilderHandle {
             inner: ColliderBuilder::halfspace(Unit::new_unchecked(
                 vec3_to_rapier(normal).normalize(),
             )),
             voxel_source: None,
-        }))
+        }));
+        register_builder(builder);
+        builder
     })
 }
 
@@ -297,10 +309,12 @@ pub extern "C" fn collider_builder_create_ex(shape_desc: ShapeDesc) -> *mut Coll
             return std::ptr::null_mut();
         }
 
-        Box::into_raw(Box::new(ColliderBuilderHandle {
+        let builder = Box::into_raw(Box::new(ColliderBuilderHandle {
             inner: default_builder(shape_desc),
             voxel_source: None,
-        }))
+        }));
+        register_builder(builder);
+        builder
     })
 }
 
@@ -325,7 +339,7 @@ pub extern "C" fn collider_builder_create_obb(obb: Obb) -> *mut ColliderBuilderH
             return std::ptr::null_mut();
         }
 
-        Box::into_raw(Box::new(ColliderBuilderHandle {
+        let builder = Box::into_raw(Box::new(ColliderBuilderHandle {
             inner: ColliderBuilder::cuboid(
                 obb.half_extents.x,
                 obb.half_extents.y,
@@ -333,7 +347,9 @@ pub extern "C" fn collider_builder_create_obb(obb: Obb) -> *mut ColliderBuilderH
             )
             .position(isometry_from_parts(obb.center, obb.rotation)),
             voxel_source: None,
-        }))
+        }));
+        register_builder(builder);
+        builder
     })
 }
 
@@ -352,10 +368,12 @@ pub extern "C" fn collider_builder_create_sphere(sphere: Sphere) -> *mut Collide
             return std::ptr::null_mut();
         }
 
-        Box::into_raw(Box::new(ColliderBuilderHandle {
+        let builder = Box::into_raw(Box::new(ColliderBuilderHandle {
             inner: ColliderBuilder::ball(sphere.radius).translation(vec3_to_rapier(sphere.center)),
             voxel_source: None,
-        }))
+        }));
+        register_builder(builder);
+        builder
     })
 }
 
@@ -408,10 +426,12 @@ pub extern "C" fn collider_builder_create_heightmap(
             }
         }
 
-        Box::into_raw(Box::new(ColliderBuilderHandle {
+        let builder = Box::into_raw(Box::new(ColliderBuilderHandle {
             inner: ColliderBuilder::heightfield(heightfield, sv),
             voxel_source: None,
-        }))
+        }));
+        register_builder(builder);
+        builder
     })
 }
 
@@ -737,7 +757,14 @@ pub extern "C" fn collider_builder_create_medial_spheres(
 /// # Safety
 ///
 /// `builder` must be a pointer returned by a `collider_builder_create_*`
-/// function. It is consumed by this call and must not be used afterwards.
+/// function. It is consumed by this call and must not be used afterwards. A
+/// builder that was already built or destroyed is rejected with
+/// `ERR_INVALID_ARGUMENT` and null is returned.
+///
+/// The returned handle is owned by the caller and must be released exactly once
+/// with `collider_destroy_raw` or consumed exactly once by
+/// `world_insert_collider` / `world_insert_collider_with_parent`; a second use
+/// of the same pointer is rejected with `ERR_INVALID_ARGUMENT`.
 #[unsafe(no_mangle)]
 pub extern "C" fn collider_builder_build(
     builder: *mut ColliderBuilderHandle,
@@ -747,7 +774,15 @@ pub extern "C" fn collider_builder_build(
             set_error(ERR_NULL_POINTER, "builder is null");
             return std::ptr::null_mut();
         }
-
+        // Ownership transfer. A pointer that is no longer registered was already
+        // built or destroyed; freeing it here would be a double free.
+        if !take_builder(builder) {
+            set_error(
+                ERR_INVALID_ARGUMENT,
+                "collider builder was already released",
+            );
+            return std::ptr::null_mut();
+        }
         let builder = unsafe { Box::from_raw(builder) };
         let ColliderBuilderHandle {
             inner,
@@ -755,22 +790,34 @@ pub extern "C" fn collider_builder_build(
         } = *builder;
         // The voxel source grid travels with the built collider so the insert
         // path cannot pick up another build's grid (or lose it across threads).
-        Box::into_raw(Box::new(ColliderMemHandle {
+        let collider = Box::into_raw(Box::new(ColliderMemHandle {
             inner: inner.build(),
             voxel_source,
-        }))
+        }));
+        // The registry entry is what makes a second destroy/insert detectable.
+        register_mem(collider);
+        collider
     })
 }
 
 /// # Safety
 ///
 /// `builder` must be a pointer returned by a `collider_builder_create_*`
-/// function that has not been consumed by `collider_builder_build`.
+/// function that has not been consumed by `collider_builder_build`. A builder
+/// that was already built or destroyed is rejected with
+/// `ERR_INVALID_ARGUMENT` and left untouched.
 #[unsafe(no_mangle)]
 pub extern "C" fn collider_builder_destroy(builder: *mut ColliderBuilderHandle) {
     ffi_guard((), || {
         if builder.is_null() {
             set_error(ERR_NULL_POINTER, "builder is null");
+            return;
+        }
+        if !take_builder(builder) {
+            set_error(
+                ERR_INVALID_ARGUMENT,
+                "collider builder was already released",
+            );
             return;
         }
 
@@ -783,12 +830,20 @@ pub extern "C" fn collider_builder_destroy(builder: *mut ColliderBuilderHandle) 
 /// # Safety
 ///
 /// `collider` must be a pointer returned by `collider_builder_build` or
-/// `world_copy_collider` that has not already been destroyed.
+/// `world_copy_collider` that has not already been destroyed (or null, which is
+/// a no-op). A handle that was already inserted or destroyed is rejected with
+/// `ERR_INVALID_ARGUMENT` and left untouched.
 #[unsafe(no_mangle)]
 pub extern "C" fn collider_destroy_raw(collider: *mut ColliderMemHandle) {
     ffi_guard((), || {
         if collider.is_null() {
             set_error(ERR_NULL_POINTER, "collider is null");
+            return;
+        }
+        // Ownership transfer. A pointer that is no longer registered was already
+        // inserted or destroyed; freeing it here would be a double free.
+        if !take_mem(collider) {
+            set_error(ERR_INVALID_ARGUMENT, "collider handle was already released");
             return;
         }
 
@@ -1104,7 +1159,9 @@ pub extern "C" fn collider_builder_set_contact_force_event_threshold(
 ///
 /// `world` must be a valid pointer returned by `world_create`. `memory_handle`
 /// must be a pointer returned by `collider_builder_build` or
-/// `world_copy_collider`; it is consumed by this call.
+/// `world_copy_collider`; it is consumed by this call. A handle that was already
+/// inserted or destroyed is rejected with `ERR_INVALID_ARGUMENT` and 0 is
+/// returned.
 #[unsafe(no_mangle)]
 pub extern "C" fn world_insert_collider(
     world: *mut WorldHandle,
@@ -1117,6 +1174,12 @@ pub extern "C" fn world_insert_collider(
         };
         if memory_handle.is_null() {
             set_error(ERR_NULL_POINTER, "collider is null");
+            return 0;
+        }
+        // Ownership transfer. A pointer that is no longer registered was already
+        // inserted or destroyed; consuming it here would be a double free.
+        if !take_mem(memory_handle) {
+            set_error(ERR_INVALID_ARGUMENT, "collider handle was already released");
             return 0;
         }
 
@@ -1167,7 +1230,9 @@ pub(crate) fn insert_collider_built(
 ///
 /// `world` must be a valid pointer returned by `world_create`. `memory_handle`
 /// must be a pointer returned by `collider_builder_build` or
-/// `world_copy_collider`; it is consumed by this call.
+/// `world_copy_collider`; it is consumed by this call. A handle that was already
+/// inserted or destroyed is rejected with `ERR_INVALID_ARGUMENT` and 0 is
+/// returned.
 #[unsafe(no_mangle)]
 pub extern "C" fn world_insert_collider_with_parent(
     world: *mut WorldHandle,
@@ -1181,6 +1246,12 @@ pub extern "C" fn world_insert_collider_with_parent(
         };
         if memory_handle.is_null() {
             set_error(ERR_NULL_POINTER, "collider is null");
+            return 0;
+        }
+        // Ownership transfer. A pointer that is no longer registered was already
+        // inserted or destroyed; consuming it here would be a double free.
+        if !take_mem(memory_handle) {
+            set_error(ERR_INVALID_ARGUMENT, "collider handle was already released");
             return 0;
         }
 
@@ -1234,7 +1305,10 @@ pub extern "C" fn world_remove_collider(
 
 /// # Safety
 ///
-/// `world` must be a valid pointer returned by `world_create` and not yet destroyed.
+/// `world` must be a valid pointer returned by `world_create` and not yet
+/// destroyed. The returned handle is owned by the caller and must be released
+/// exactly once with `collider_destroy_raw` or consumed exactly once by
+/// `world_insert_collider*`.
 #[unsafe(no_mangle)]
 pub extern "C" fn world_copy_collider(
     world: *mut WorldHandle,
@@ -1253,10 +1327,14 @@ pub extern "C" fn world_copy_collider(
             return std::ptr::null_mut();
         };
 
-        Box::into_raw(Box::new(ColliderMemHandle {
+        let copy = Box::into_raw(Box::new(ColliderMemHandle {
             inner: collider,
             voxel_source: None,
-        }))
+        }));
+        // Registered so a second destroy/insert of this pointer is rejected
+        // instead of freeing the same allocation twice.
+        register_mem(copy);
+        copy
     })
 }
 

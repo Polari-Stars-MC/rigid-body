@@ -13,6 +13,7 @@ use crate::rapier::ffi::{
     Prism, QueryFilterDesc, SphericalShell, Ssv, WorldHandle, isometry_from_parts,
     pack_collider_handle, quat_finite, query_filter_from_desc, vec3_finite, vec3_to_rapier,
 };
+use crate::rapier::registry::register_builder;
 
 const EPSILON: f64 = 1.0e-9;
 
@@ -187,10 +188,12 @@ fn builder_from_shape(shape: Option<(Pose, SharedShape)>) -> *mut ColliderBuilde
     };
 
     clear_error();
-    Box::into_raw(Box::new(ColliderBuilderHandle {
+    let builder = Box::into_raw(Box::new(ColliderBuilderHandle {
         inner: ColliderBuilder::new(shape).position(pose),
         voxel_source: None,
-    }))
+    }));
+    register_builder(builder);
+    builder
 }
 
 fn intersect_bound_count(

@@ -7,6 +7,7 @@
 //!                      two generated-artifact diffs, and the web audit. One
 //!                      command, one exit code — this is what "done" means.
 //!   `dump-metrics`  →  regenerates `crates/mps-web/src/metrics.rs`
+//!                      (`--check` only compares and never writes)
 //!   `readme-metrics` →  rewrites the marked scale-table block in both READMEs
 //!                        from the same counts `dump-metrics` publishes
 //!   `gen-java`       →  scans `#[java_struct]`/`#[java_enum]` annotations and
@@ -40,7 +41,7 @@ fn main() -> ExitCode {
             "xtask: missing subcommand. Expected one of: verify, dump-metrics, readme-metrics, gen-java, gen-java-natives, web-audit, abi-audit\n\
              Usage: cargo run -p xtask -- verify [--list | --keep-going | --verbose | --skip <step>]\n\
              Usage: cargo run -p xtask -- web-audit\n\
-             Usage: cargo run -p xtask -- dump-metrics\n\
+             Usage: cargo run -p xtask -- dump-metrics [--check]\n\
              Usage: cargo run -p xtask -- readme-metrics\n\
              Usage: cargo run -p xtask -- gen-java [output_dir]\n\
              Usage: cargo run -p xtask -- gen-java-natives [output_dir]\n\
@@ -73,16 +74,37 @@ fn main() -> ExitCode {
                 ExitCode::from(1)
             }
         },
-        "dump-metrics" => match dump_metrics(&workspace_root) {
-            Ok(report) => {
-                println!("{report}");
-                ExitCode::from(0)
+        "dump-metrics" => {
+            // No flag keeps the historical "regenerate in place" behaviour; a
+            // plain `dump-metrics --check` used to ignore the flag and rewrite
+            // the file, which made it useless as a read-only probe.
+            let check = match args.next().as_deref() {
+                None => false,
+                Some("--check") => true,
+                Some(other) => {
+                    eprintln!(
+                        "xtask dump-metrics: unknown flag {other:?}. Usage: cargo run -p xtask -- \
+                         dump-metrics [--check]"
+                    );
+                    return ExitCode::from(2);
+                }
+            };
+            let result = if check {
+                dump_metrics_check(&workspace_root)
+            } else {
+                dump_metrics(&workspace_root)
+            };
+            match result {
+                Ok(report) => {
+                    println!("{report}");
+                    ExitCode::from(0)
+                }
+                Err(err) => {
+                    eprintln!("xtask dump-metrics failed: {err}");
+                    ExitCode::from(1)
+                }
             }
-            Err(err) => {
-                eprintln!("xtask dump-metrics failed: {err}");
-                ExitCode::from(1)
-            }
-        },
+        }
         "readme-metrics" => match readme_metrics::run(&workspace_root) {
             Ok(report) => {
                 println!("{report}");
@@ -587,7 +609,15 @@ fn count_formula_fns(workspace_root: &Path) -> usize {
     count
 }
 
-fn dump_metrics(workspace_root: &Path) -> Result<String, String> {
+/// The text `dump-metrics` publishes, plus the per-count report it prints.
+struct MetricsOutput {
+    /// The exact bytes `crates/mps-web/src/metrics.rs` must contain.
+    body: String,
+    /// One `NAME = value` line per count, for the command's stdout.
+    summary: String,
+}
+
+fn metrics_output(workspace_root: &Path) -> Result<MetricsOutput, String> {
     let tests = count_tests(workspace_root);
     let jni_methods = count_jni_methods(workspace_root);
     let core_ffi = count_core_ffi(workspace_root);
@@ -691,11 +721,130 @@ pub const MOON_COUNT: &str = \"{}\";\n",
     );
     // Collapse any accidental double newlines introduced by appended blocks.
     body = body.replace("\n\n", "\n");
-    let out_path = workspace_root.join("crates/mps-web/src/metrics.rs");
-    std::fs::write(&out_path, &body).map_err(|e| format!("write {}: {e}", out_path.display()))?;
 
+    Ok(MetricsOutput {
+        body,
+        summary: format!(
+            "  VERSION           = {version}\n  TEST_COUNT       = {tests}\n  JNI_METHOD_COUNT = {jni_methods}\n  CORE_FFI_COUNT   = {core_ffi}\n  FORMULA_MODULE_COUNT = {formula_modules}\n  FORMULA_FN_COUNT = {formula_fns}\n  CELESTIAL_COUNT  = {celestial}\n  GRAVITY_MODEL_COUNT = {gravity_models}\n  INTEGRATOR_COUNT = {integrators}\n  FFI_WORLD        = {ffi_world}\n  FFI_RIGID_BODY   = {ffi_rigid_body}\n  FFI_COLLIDER     = {ffi_collider}\n  FFI_QUERY        = {ffi_query}\n  FFI_SOFT_BODY    = {ffi_soft_body}\n  FFI_DISASTER     = {ffi_disaster}\n  FFI_VOLCANO      = {ffi_volcano}\n  JNI_SOFT_BODY    = {jni_soft_body}\n  TEST_SOFT_BODY   = {soft_body_tests}\n  MOON_COUNT       = {moon_count}"
+        ),
+    })
+}
+
+fn dump_metrics(workspace_root: &Path) -> Result<String, String> {
+    let out = metrics_output(workspace_root)?;
+    let out_path = workspace_root.join("crates/mps-web/src/metrics.rs");
+    std::fs::write(&out_path, &out.body)
+        .map_err(|e| format!("write {}: {e}", out_path.display()))?;
     Ok(format!(
-        "xtask: wrote {out}\n  VERSION           = {version}\n  TEST_COUNT       = {tests}\n  JNI_METHOD_COUNT = {jni_methods}\n  CORE_FFI_COUNT   = {core_ffi}\n  FORMULA_MODULE_COUNT = {formula_modules}\n  FORMULA_FN_COUNT = {formula_fns}\n  CELESTIAL_COUNT  = {celestial}\n  GRAVITY_MODEL_COUNT = {gravity_models}\n  INTEGRATOR_COUNT = {integrators}\n  FFI_WORLD        = {ffi_world}\n  FFI_RIGID_BODY   = {ffi_rigid_body}\n  FFI_COLLIDER     = {ffi_collider}\n  FFI_QUERY        = {ffi_query}\n  FFI_SOFT_BODY    = {ffi_soft_body}\n  FFI_DISASTER     = {ffi_disaster}\n  FFI_VOLCANO      = {ffi_volcano}\n  JNI_SOFT_BODY    = {jni_soft_body}\n  TEST_SOFT_BODY   = {soft_body_tests}\n  MOON_COUNT       = {moon_count}",
-        out = out_path.display()
+        "xtask: wrote {}\n{}",
+        out_path.display(),
+        out.summary
     ))
+}
+
+/// `dump-metrics --check`: compare without writing.
+///
+/// The old subcommand ignored its arguments and always rewrote `metrics.rs`, so
+/// `cargo run -p xtask -- dump-metrics --check` (the obvious read-only probe)
+/// silently edited a generated file and exited 0. This path only reads: a
+/// mismatch is reported as a line diff and a non-zero exit.
+fn dump_metrics_check(workspace_root: &Path) -> Result<String, String> {
+    let out = metrics_output(workspace_root)?;
+    let out_path = workspace_root.join("crates/mps-web/src/metrics.rs");
+    let existing = match std::fs::read_to_string(&out_path) {
+        Ok(text) => text,
+        // A missing file is stale, not an I/O error: the generator has something
+        // to write and the tree does not contain it.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(format!("read {}: {e}", out_path.display())),
+    };
+    if existing == out.body {
+        return Ok(format!(
+            "xtask: {} is up to date\n{}",
+            out_path.display(),
+            out.summary
+        ));
+    }
+    Err(format!(
+        "xtask: {} is stale (--check wrote nothing).\n\
+         Run `cargo run -p xtask -- dump-metrics` to regenerate it, then commit the result.\n{}",
+        out_path.display(),
+        diff_summary(&existing, &out.body)
+    ))
+}
+
+/// Compact line-by-line diff for `dump-metrics --check`, capped so the report
+/// stays readable on a wholly stale file.
+fn diff_summary(existing: &str, generated: &str) -> String {
+    const MAX_REPORTED: usize = 12;
+    let on_disk: Vec<&str> = existing.lines().collect();
+    let expected: Vec<&str> = generated.lines().collect();
+    let mut out = String::new();
+    let mut differing = 0usize;
+    let mut reported = 0usize;
+    for i in 0..on_disk.len().max(expected.len()) {
+        let disk = on_disk.get(i);
+        let want = expected.get(i);
+        if disk == want {
+            continue;
+        }
+        differing += 1;
+        if reported >= MAX_REPORTED {
+            continue;
+        }
+        reported += 1;
+        match (disk, want) {
+            (Some(disk), Some(want)) => out.push_str(&format!(
+                "  line {}:\n    on disk:   {disk}\n    generated: {want}\n",
+                i + 1
+            )),
+            (Some(disk), None) => {
+                out.push_str(&format!("  line {}: only on disk: {disk}\n", i + 1));
+            }
+            (None, Some(want)) => {
+                out.push_str(&format!("  line {}: only generated: {want}\n", i + 1));
+            }
+            (None, None) => {}
+        }
+    }
+    if differing > reported {
+        out.push_str(&format!(
+            "  ... (+{} more differing line(s))\n",
+            differing - reported
+        ));
+    }
+    if differing == 0 {
+        // The caller already checked `existing != body`, so this can only be a
+        // trailing-newline difference the line split hides.
+        out.push_str("  (the two texts differ only in the trailing newline)\n");
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn diff_summary_names_the_differing_line() {
+        let report = diff_summary("a\nb\nc\n", "a\nB\nc\n");
+        assert!(report.contains("line 2"), "{report}");
+        assert!(report.contains("on disk:   b"), "{report}");
+        assert!(report.contains("generated: B"), "{report}");
+        assert!(!report.contains("line 1"), "{report}");
+    }
+
+    #[test]
+    fn diff_summary_reports_a_truncated_file() {
+        let report = diff_summary("a\nb\n", "a\nb\nc\n");
+        assert!(report.contains("only generated: c"), "{report}");
+        let report = diff_summary("a\nb\nc\n", "a\n");
+        assert!(report.contains("only on disk: c"), "{report}");
+    }
+
+    #[test]
+    fn diff_summary_explains_a_trailing_newline_only_difference() {
+        let report = diff_summary("a\n", "a");
+        assert!(report.contains("trailing newline"), "{report}");
+    }
 }

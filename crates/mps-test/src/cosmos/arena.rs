@@ -683,6 +683,119 @@ fn frame_generation_is_even_between_frames_and_odd_inside_one() {
     let second = generation();
     assert_eq!(second % 2, 0, "a flush leaves the arena stable");
     assert!(second > first, "the generation only moves forward");
+
+    // The reader contract on the window: while it is open the word stays odd, so
+    // a sample taken there is rejected and retried; closing it advances the
+    // counter by exactly one (to even). This pins the boundary the `SeqCst` fence
+    // in `begin_frame` keeps the slot writes behind.
+    arena.begin_frame();
+    let inside = generation();
+    assert_eq!(
+        inside % 2,
+        1,
+        "the odd marker must span the whole slot-write window"
+    );
+    assert_eq!(
+        generation(),
+        inside,
+        "the marker must not move while the window is open"
+    );
+    assert!(
+        !(inside % 2 == 0 && inside == generation()),
+        "a sample taken inside the window must fail the reader's accept test"
+    );
+    arena.end_frame();
+    assert_eq!(
+        generation(),
+        inside + 1,
+        "closing a frame advances the generation by one, to even"
+    );
+}
+
+/// The **cross-slot** contract a host follows: read `frame_generation` before the
+/// slots, read the slots, read it again, and accept only when the two reads are
+/// equal and even (retrying otherwise).
+///
+/// One writer republishes four body slots with the same frame tag on every flush;
+/// a reader following the protocol must never accept a sample in which the slots
+/// disagree. That is what the odd marker (plus the fence after it, which keeps
+/// the slot writes from becoming visible ahead of the marker on a weakly-ordered
+/// target) buys: an unchanged even marker means no slot write of a later frame
+/// is visible yet.
+#[test]
+fn frame_generation_reader_never_accepts_a_mixed_frame() {
+    use std::sync::{
+        Arc, Barrier,
+        atomic::{AtomicU64, Ordering},
+    };
+    use std::thread;
+
+    use rapier3d::prelude::{RigidBodyBuilder, RigidBodySet, Vector};
+
+    const SLOTS: usize = 4;
+    const FRAMES: u64 = 20_000;
+
+    let arena = Arc::new(SharedArena::new(SLOTS as u32, 4).expect("arena alloc"));
+    let start = Arc::new(Barrier::new(2));
+    // `usize` keeps the pointer `Send`; the arena itself is shared through the Arc.
+    let base = arena.address() as usize;
+
+    let writer_arena = Arc::clone(&arena);
+    let writer_start = Arc::clone(&start);
+    let writer = thread::spawn(move || {
+        let mut bodies = RigidBodySet::new();
+        let handles: Vec<_> = (0..SLOTS)
+            .map(|_| bodies.insert(RigidBodyBuilder::dynamic().build()))
+            .collect();
+        writer_start.wait();
+        for frame in 1..=FRAMES {
+            // Every slot of one frame carries the same tag, so a mixed frame is
+            // directly observable as two different tags in one accepted sample.
+            for &handle in &handles {
+                if let Some(body) = bodies.get_mut(handle) {
+                    body.set_translation(Vector::new(frame as f64, 0.0, 0.0), false);
+                }
+            }
+            writer_arena.flush_all_bodies(&bodies);
+        }
+    });
+
+    let reader_start = Arc::clone(&start);
+    let reader = thread::spawn(move || {
+        let base = base as *const u8;
+        let generation = || unsafe {
+            (&*(base.add(OFF_FRAME_GENERATION) as *const AtomicU64)).load(Ordering::Acquire)
+        };
+        reader_start.wait();
+        let mut accepted = 0u64;
+        while accepted < FRAMES / 4 {
+            let before = generation();
+            if before == 0 || before & 1 != 0 {
+                continue;
+            }
+            let mut tags = [0.0f64; SLOTS];
+            for (slot, tag) in tags.iter_mut().enumerate() {
+                let bits = unsafe {
+                    (&*(base.add(
+                        MPS_COSMOS_HEADER_SIZE + slot * MPS_COSMOS_BODY_SLOT_STRIDE as usize + 8,
+                    ) as *const AtomicU64))
+                        .load(Ordering::Relaxed)
+                };
+                *tag = f64::from_bits(bits);
+            }
+            let after = generation();
+            if before == after && after & 1 == 0 {
+                assert!(
+                    tags.iter().all(|tag| *tag == tags[0]),
+                    "a frame accepted under an unchanged even generation mixed two steps: {tags:?}"
+                );
+                accepted += 1;
+            }
+        }
+    });
+
+    writer.join().unwrap();
+    reader.join().unwrap();
 }
 
 /// A body whose payload is identical to the one published immediately before

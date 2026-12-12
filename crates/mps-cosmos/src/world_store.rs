@@ -23,13 +23,32 @@
 //! | body state: frame, in-frame coordinates, velocity, orientation | authoritative state |
 //! | n-body gravity sources (handle + mass) | without them the bodies stop attracting each other - and **no number reports an error** |
 //! | celestial sources (the position / frame of a `CelestialSource`) | as above |
+//! | **per-body environment configuration** (`PerturbationConfig`: drag, radiation pressure, solar wind, dynamical friction, eclipse, tide; since v8) | they are inputs of the acceleration as well: a body restored without them flies with no drag and no solar pressure, and **no number reports an error** |
+//! | **space weather** (`Option<SpaceWeather>`; since v8) | the F10.7 modulation multiplies every atmospheric density, so losing it silently flies the mean profile and the decay rate is wrong |
+//! | **atmosphere model** (`Option<AtmosphereModel>`; since v8) | the forced-planet selector decides which density profile the drag path evaluates; dropping it changes the drag force silently |
 //!
 //! # Deliberately not stored
+//!
+//! This list is meant to be **complete**: anything missing from it is something a cold start
+//! silently loses. Every entry below is reset to the state a freshly created world has - i.e.
+//! **off / empty** - by `CosmosWorld::restore_world`, so a restored world can never inherit it
+//! from the world it replaced (`restore_world_in_place` is the one place that guarantees it).
 //!
 //! - **Colliders**: `mps-cosmos` never creates a collider (`satellite_builder` only sets inertia), so there is
 //!   no geometry to store. Storing colliders is `mps-core`'s business.
 //! - **Radius**: only the derived inertia is kept on a rigid body, and the radius itself cannot be read back. Storing the radius would mean inverting
 //!   `I = 2/5 m r²`, which is numerically unstable for small `r`. Storing the **inertia** is exact and is the quantity actually used.
+//! - **Flight controllers** (`flight_controller_create`): a `FlightController` is a runtime object - its
+//!   integrator state, trim cache and the handle it was created for all belong to the previous process.
+//!   Restore leaves **no controller attached** (dynamic aircraft fall back to rigid-body integration until
+//!   the host calls `flight_controller_create` again, exactly as after `cosmos_world_create`).
+//! - **The radio sub-world** (`enable_radio`, `radio_register_node`, `radio_add_reflector`): the node table,
+//!   the active signals and the reflector handles are per-world runtime state. Restore resets it to `None`,
+//!   so a restored world has radio **disabled** and the host re-submits its antenna table.
+//! - **The Kahan accumulators**: per-body numeric scratch, rebuilt lazily on a body's first appearance.
+//!   Starting from zero is exact; carrying them over would start one body's compensated sum for another.
+//! - **The shared arena's contents**: only the capacity is stored. The arena is an output channel mapped by
+//!   the host, and replaying the previous process's readings into a new one would show stale values.
 //!
 //! # Format (v1, with the sections appended since)
 //!
@@ -52,7 +71,23 @@
 //! u8 cls_section(1 = present, 0 = absent)                                             (v7)
 //!     varint cls_count | per entry { varint idx_delta, varint generation, u8 class_tag,
 //!                                   varint frame_plus1 [, varint star_index] }
+//! u8 env_section(1 = present, 0 = absent)                                             (v8)
+//!     varint perturbation_count
+//!         per entry { varint idx_delta, varint generation, u8 switch_bits, 12×f64 }
+//!     u8 space_weather(1 = present, 0 = absent) [3×f64 f107 / f107_ref / alpha]
+//!     u8 atmosphere_model(1 = present, 0 = absent) [u8 model_code]
 //! ```
+//!
+//! The v8 `12×f64` of a perturbation record are written **unconditionally, in
+//! `PerturbationConfig`'s declaration order** (`drag_coefficient`, `area`, `reflectivity`,
+//! `optical_area`, `solar_wind_proton_density`, `solar_wind_speed`, `solar_wind_area`,
+//! `friction_background_density`, `friction_coulomb_log`, `love_number_k2`, `tidal_q`,
+//! `tidal_radius`), and the six `bool` switches travel in `switch_bits`
+//! (bit 0 drag, 1 solar pressure, 2 solar wind, 3 dynamical friction, 4 eclipse, 5 tide). No
+//! field is elided against a default value, so the encoder and the decoder are symmetric line
+//! for line and **changing a default never changes what a stored file means**; the cost is
+//! paid only by the bodies that actually carry a configuration (an unconfigured world writes
+//! `flag + count(0)`).
 //!
 //! A frame record is `varint idx_delta, varint parent_plus1, varint level_plus1, u8 flags`, then
 //! the flag-selected fields in bit order (origin / rotation / omega / name / sector / domain), and,
@@ -68,10 +103,14 @@
 //! | v5 | read | write | non-solar celestial sources carry a category + name |
 //! | v6 | read | write | `central_body` became a full [`CelestialIdentity`] |
 //! | v7 | read | write | per-frame exact anchor and the declared-body-class tail section |
+//! | v8 | read | write | tail: per-body perturbation configuration, space weather, atmosphere model |
 
 use crate::frames::{FrameId, FrameLevel};
 use crate::offset::{Offset, Position};
+use crate::perturbation::SpaceWeather;
 use crate::sector::SectorIndex;
+use crate::world::PerturbationConfig;
+use mps_formula::spaceflight::AtmosphereModel;
 use rapier3d::prelude::{RigidBodyHandle, RigidBodyType, Rotation, Vector};
 use std::fs;
 use std::io::{Error, ErrorKind, Result};
@@ -94,7 +133,16 @@ pub const WORLD_ARCHIVE_MAGIC: u32 = 0x5753_504D;
 /// v7: a frame record may carry an exact anchor ([`ArchivedFrame::anchor`]), and the tail gains an
 /// optional declared-body-class section ([`ArchivedBody::class`]). Both are optional, so every v1..v6
 /// archive still decodes; the reverse does not hold, because an old program cannot know either field.
-pub const WORLD_ARCHIVE_VERSION: u16 = 7;
+///
+/// v8: the tail gains one section with the **environment configuration** the force laws consume:
+/// the per-body [`PerturbationConfig`](crate::world::PerturbationConfig) of every body that has
+/// one, the world's [`crate::perturbation::SpaceWeather`] and its
+/// [`AtmosphereModel`](mps_formula::spaceflight::AtmosphereModel) override. All three used to be
+/// dropped by a save, so a cold start silently flew a world without drag, radiation pressure,
+/// solar wind, friction, eclipse attenuation, tides and the solar-activity density modulation -
+/// the trajectory diverged from the first step and no number reported an error. A v1..v7 archive
+/// decodes with all three unset and says so through [`WorldArchive::environment_config_lost`].
+pub const WORLD_ARCHIVE_VERSION: u16 = 8;
 /// Oldest version that can be read.
 ///
 /// Migration policy: **new fields are always optional**, so an old archive can be read by a new program (`from_v1` only fills in defaults).
@@ -124,6 +172,20 @@ const B_KNOWN: u8 = B_ANGVEL | B_ROTATION;
 
 /// Presence flag of the v7 body-class tail section (same convention as the angular-velocity one).
 const BODY_CLASS_SECTION_PRESENT: u8 = 1;
+
+/// Presence flag of the v8 environment-configuration tail section.
+const ENVIRONMENT_SECTION_PRESENT: u8 = 1;
+
+/// Bit `true` switches inside a v8 perturbation record (the `bool` fields of
+/// [`PerturbationConfig`](crate::world::PerturbationConfig)).
+const P_DRAG: u8 = 1 << 0;
+const P_SOLAR: u8 = 1 << 1;
+const P_SOLAR_WIND: u8 = 1 << 2;
+const P_DYNAMICAL_FRICTION: u8 = 1 << 3;
+const P_ECLIPSE: u8 = 1 << 4;
+const P_TIDAL: u8 = 1 << 5;
+const P_SWITCH_KNOWN: u8 =
+    P_DRAG | P_SOLAR | P_SOLAR_WIND | P_DYNAMICAL_FRICTION | P_ECLIPSE | P_TIDAL;
 
 /// One frame in the snapshot.
 #[derive(Clone, Debug, PartialEq)]
@@ -191,6 +253,21 @@ pub struct ArchivedBody {
     /// [`WorldArchive::body_class_lost`], so a caller can tell "the host never classified" from
     /// "this archive could not say"; both lead to different decisions.
     pub class: Option<crate::body_role::BodyClass>,
+}
+
+/// One body's **environment configuration** in the snapshot (since v8).
+///
+/// Only bodies that actually carry a configuration get a record: a body with no
+/// [`PerturbationConfig`] costs not one byte, which is what every body did before v8. The
+/// configuration itself is an acceleration input (drag, radiation pressure, solar wind,
+/// dynamical friction, eclipse attenuation, tide), so a body restored without it accelerates
+/// differently and nothing reports an error.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ArchivedPerturbation {
+    /// The body the configuration belongs to.
+    pub handle: RigidBodyHandle,
+    /// The configuration, field for field.
+    pub config: PerturbationConfig,
 }
 
 /// One n-body gravity source.
@@ -324,6 +401,32 @@ pub struct WorldArchive {
     /// because the host never classified anything. Same reasoning as the domain archive's
     /// `body_class_lost`: "unclassified" and "unknown" lead to different decisions.
     pub body_class_lost: bool,
+    /// **Per-body environment configuration** (drag / radiation pressure / solar wind /
+    /// dynamical friction / eclipse / tide), sorted by handle, since v8.
+    ///
+    /// A body without a record never had a [`PerturbationConfig`]; a v7 or older archive has no
+    /// records at all and reports that through [`Self::environment_config_lost`].
+    pub perturbations: Vec<ArchivedPerturbation>,
+    /// The **solar-activity (F10.7) modulation** of every atmospheric density, since v8.
+    ///
+    /// `None` = no modulation, which is the default and the pre-v8 behaviour: the drag path then
+    /// returns the mean model's density bit for bit. Losing a `Some` silently multiplies nothing
+    /// while the host believes the Sun is active, so it is stored rather than re-configured.
+    pub space_weather: Option<SpaceWeather>,
+    /// The **forced planet** of the drag path (`COSMOS_ATMOSPHERE_*`), since v8.
+    ///
+    /// `None` = infer the profile from the central body's name (the default and the pre-v8
+    /// behaviour). Losing a `Some` flies the wrong density profile, silently.
+    pub atmosphere_model: Option<AtmosphereModel>,
+    /// **Whether this decode lost the environment configuration** (a v7 or older archive has no
+    /// v8 section), since v8.
+    ///
+    /// `true` means [`Self::perturbations`] / [`Self::space_weather`] /
+    /// [`Self::atmosphere_model`] are empty because the file **could not say**, not because the
+    /// world never configured anything - the same distinction [`Self::body_class_lost`] draws for
+    /// the class section. A caller that flies a satellite is expected to treat `true` as "this
+    /// archive cannot be trusted to reproduce the drag / radiation-pressure environment".
+    pub environment_config_lost: bool,
 }
 
 /// Write statistics.
@@ -535,6 +638,47 @@ pub fn integrator_from_code(code: u8) -> Option<crate::world::OrbitIntegration> 
         5 => I::ForestRuth8Kahan,
         _ => return None,
     })
+}
+
+/// The **stable ordinal** of [`AtmosphereModel`] (written into the archive).
+///
+/// The numbers are the C `COSMOS_ATMOSPHERE_*` codes (`Earth = 0 … Jupiter = 3`), so a host that
+/// selected the profile through `cosmos_world_set_atmosphere_model` reads back the model it set.
+/// An explicit mapping rather than `as u8`, for the same reason as [`integrator_code`]: a variant
+/// inserted into the enum must not silently re-label every stored file.
+pub fn atmosphere_code(model: AtmosphereModel) -> u8 {
+    match model {
+        AtmosphereModel::Earth => 0,
+        AtmosphereModel::Mars => 1,
+        AtmosphereModel::Titan => 2,
+        AtmosphereModel::Jupiter => 3,
+    }
+}
+
+/// Stable ordinal -> [`AtmosphereModel`]. An unknown ordinal returns `None` (no guessing a default).
+pub fn atmosphere_from_code(code: u8) -> Option<AtmosphereModel> {
+    Some(match code {
+        0 => AtmosphereModel::Earth,
+        1 => AtmosphereModel::Mars,
+        2 => AtmosphereModel::Titan,
+        3 => AtmosphereModel::Jupiter,
+        _ => return None,
+    })
+}
+
+/// Whether a solar-activity triple can be **stored and read back**.
+///
+/// The acceptance rule is [`CosmosWorld::set_space_weather`](crate::world::CosmosWorld::set_space_weather)'s:
+/// all three values finite, and the density multiplier `exp(alpha * (f107 - f107_ref))` finite and
+/// positive, because it is multiplied straight into the density. Encode and decode both apply it,
+/// so neither can produce a file whose weather would have to be dropped on load - a dropped
+/// setting is exactly the "saved but not restored" loss this section exists to remove.
+fn space_weather_representable(w: &SpaceWeather) -> bool {
+    if !w.f107.is_finite() || !w.f107_ref.is_finite() || !w.alpha.is_finite() {
+        return false;
+    }
+    let factor = (w.alpha * (w.f107 - w.f107_ref)).exp();
+    factor.is_finite() && factor > 0.0
 }
 
 impl WorldStore {
@@ -846,6 +990,53 @@ fn encode_world(a: &WorldArchive) -> Result<Vec<u8>> {
         }
     }
 
+    // --- environment configuration (section added in v8) ---
+    //
+    // Appended after the v7 tail, so every v1..v7 archive keeps exactly the bytes it always wrote:
+    // a reader that stops after the class section sees the file it knew. The presence flag is
+    // written unconditionally (like the class section's) so a v8 reader never has to guess whether
+    // a missing count means "nothing configured" or "an older writer".
+    if let Some(w) = &a.space_weather
+        && !space_weather_representable(w)
+    {
+        // Refused **before** any byte reaches the disk, exactly like an unnameable celestial
+        // source above: `decode_world` applies the same rule, so writing such a triple would
+        // produce a file that no reader accepts - the save would claim success and the setting
+        // would be gone for good.
+        return Err(unrepresentable(
+            "space weather is not a setting the world accepts (a non-finite F10.7 / reference \
+             flux / alpha, or a density multiplier that is not finite and positive)",
+        ));
+    }
+    body.push(ENVIRONMENT_SECTION_PRESENT);
+    let mut configured: Vec<&ArchivedPerturbation> = a.perturbations.iter().collect();
+    configured.sort_by_key(|p| p.handle.into_raw_parts());
+    put_varint(&mut body, configured.len() as u64);
+    let mut prev_cfg = 0u64;
+    for p in configured {
+        let (index, generation) = p.handle.into_raw_parts();
+        put_varint(&mut body, (index as u64).saturating_sub(prev_cfg));
+        prev_cfg = index as u64;
+        put_varint(&mut body, generation as u64);
+        put_perturbation(&mut body, &p.config);
+    }
+    match &a.space_weather {
+        Some(w) => {
+            body.push(1);
+            put_f64(&mut body, w.f107);
+            put_f64(&mut body, w.f107_ref);
+            put_f64(&mut body, w.alpha);
+        }
+        None => body.push(0),
+    }
+    match a.atmosphere_model {
+        Some(model) => {
+            body.push(1);
+            body.push(atmosphere_code(model));
+        }
+        None => body.push(0),
+    }
+
     let mut out = Vec::with_capacity(body.len() + 15);
     out.extend_from_slice(&WORLD_ARCHIVE_MAGIC.to_le_bytes());
     out.extend_from_slice(&WORLD_ARCHIVE_VERSION.to_le_bytes());
@@ -865,6 +1056,110 @@ fn encode_world(a: &WorldArchive) -> Result<Vec<u8>> {
 /// distinguish the two so the host does not go looking for a bad path.
 fn unrepresentable(what: &'static str) -> Error {
     Error::new(ErrorKind::InvalidData, what)
+}
+
+/// Write one body's environment configuration in the v8 layout.
+///
+/// The six `bool` switches are packed into one `switch_bits` byte and the twelve scalars follow
+/// **in `PerturbationConfig`'s declaration order**, unconditionally. Nothing is elided against a
+/// default value: a reader therefore never has to know which default a file was written with, and
+/// changing a default in `world.rs` cannot change what an existing archive means.
+fn put_perturbation(out: &mut Vec<u8>, c: &PerturbationConfig) {
+    let mut bits = 0u8;
+    if c.enable_drag {
+        bits |= P_DRAG;
+    }
+    if c.enable_solar {
+        bits |= P_SOLAR;
+    }
+    if c.enable_solar_wind {
+        bits |= P_SOLAR_WIND;
+    }
+    if c.enable_dynamical_friction {
+        bits |= P_DYNAMICAL_FRICTION;
+    }
+    if c.enable_eclipse {
+        bits |= P_ECLIPSE;
+    }
+    if c.enable_tidal {
+        bits |= P_TIDAL;
+    }
+    out.push(bits);
+    for v in [
+        c.drag_coefficient,
+        c.area,
+        c.reflectivity,
+        c.optical_area,
+        c.solar_wind_proton_density,
+        c.solar_wind_speed,
+        c.solar_wind_area,
+        c.friction_background_density,
+        c.friction_coulomb_log,
+        c.love_number_k2,
+        c.tidal_q,
+        c.tidal_radius,
+    ] {
+        put_f64(out, v);
+    }
+}
+
+/// Read the record [`put_perturbation`] wrote; `None` on any structural problem.
+///
+/// Split out of [`decode_world`] only because the twelve-field record is long: the "is this
+/// archive still coherent" checks are the same ones the surrounding code does (unknown flag bits,
+/// a non-finite `f64`), and the caller turns `None` into an `InvalidData` with the section name.
+fn get_perturbation(body: &[u8], pos: &mut usize) -> Option<PerturbationConfig> {
+    let bits = *body.get(*pos)?;
+    *pos += 1;
+    if bits & !P_SWITCH_KNOWN != 0 {
+        return None;
+    }
+    let mut scalars = [0.0f64; 12];
+    for s in scalars.iter_mut() {
+        let v = get_f64(body, pos)?;
+        // Every scalar has to be finite for the same reason the other `f64` fields do: a NaN drag
+        // coefficient goes straight into the acceleration and poisons the integration state.
+        if !v.is_finite() {
+            return None;
+        }
+        *s = v;
+    }
+    // Destructured in the encoding order, so a reordered struct field cannot silently re-label
+    // the stored values.
+    let [
+        drag_coefficient,
+        area,
+        reflectivity,
+        optical_area,
+        solar_wind_proton_density,
+        solar_wind_speed,
+        solar_wind_area,
+        friction_background_density,
+        friction_coulomb_log,
+        love_number_k2,
+        tidal_q,
+        tidal_radius,
+    ] = scalars;
+    Some(PerturbationConfig {
+        drag_coefficient,
+        area,
+        enable_drag: bits & P_DRAG != 0,
+        reflectivity,
+        optical_area,
+        enable_solar: bits & P_SOLAR != 0,
+        solar_wind_proton_density,
+        solar_wind_speed,
+        solar_wind_area,
+        enable_solar_wind: bits & P_SOLAR_WIND != 0,
+        friction_background_density,
+        friction_coulomb_log,
+        enable_dynamical_friction: bits & P_DYNAMICAL_FRICTION != 0,
+        enable_eclipse: bits & P_ECLIPSE != 0,
+        enable_tidal: bits & P_TIDAL != 0,
+        love_number_k2,
+        tidal_q,
+        tidal_radius,
+    })
 }
 
 /// Write the central-body identity in the v6 layout (`None` = one `0` byte).
@@ -1400,6 +1695,88 @@ pub fn decode_world(bytes: &[u8]) -> Result<WorldArchive> {
         }
     }
 
+    // --- environment configuration (v8+) ---
+    //
+    // Read purely by version number, like the arena and class sections above. A v7 (or older)
+    // archive simply ends after the class section, so every field below keeps the value a world
+    // that configured nothing has - and `environment_config_lost` says that it was the file, not
+    // the host, that had no answer. Anything present is validated here rather than dropped on
+    // restore: a setting that loads and then silently does nothing is exactly the failure this
+    // section removes.
+    let mut environment_config_lost = version < 8;
+    let mut perturbations = Vec::new();
+    let mut space_weather = None;
+    let mut atmosphere_model = None;
+    if version >= 8 {
+        let flag = *body.get(pos).ok_or_else(|| corrupt("env_section"))?;
+        pos += 1;
+        match flag {
+            0 => environment_config_lost = true,
+            ENVIRONMENT_SECTION_PRESENT => {
+                let count = usize::try_from(take!("perturbation_count"))
+                    .map_err(|_| corrupt("perturbation_count"))?;
+                let mut cfg_idx = 0u64;
+                for _ in 0..count {
+                    cfg_idx = cfg_idx
+                        .checked_add(take!("perturbation_idx_delta"))
+                        .ok_or_else(|| corrupt("perturbation_idx_delta"))?;
+                    let generation = u32::try_from(take!("perturbation_generation"))
+                        .map_err(|_| corrupt("perturbation_generation"))?;
+                    let config = get_perturbation(body, &mut pos)
+                        .ok_or_else(|| corrupt("perturbation_record"))?;
+                    let handle = RigidBodyHandle::from_raw_parts(
+                        u32::try_from(cfg_idx).map_err(|_| corrupt("perturbation_idx_delta"))?,
+                        generation,
+                    );
+                    // The configuration belongs to a body of **this** archive. A record for a body
+                    // that is not here would be refused by `set_perturbation` on restore - a
+                    // dropped setting with no error, which is what this section exists to prevent.
+                    if !bodies.iter().any(|b| b.handle == handle) {
+                        return Err(corrupt("perturbation entry refers to an unknown body"));
+                    }
+                    perturbations.push(ArchivedPerturbation { handle, config });
+                }
+                match body.get(pos) {
+                    Some(0) => pos += 1,
+                    Some(1) => {
+                        pos += 1;
+                        let f107 = takef!("space_weather_f107");
+                        let f107_ref = takef!("space_weather_f107_ref");
+                        let alpha = takef!("space_weather_alpha");
+                        let weather = SpaceWeather {
+                            f107,
+                            f107_ref,
+                            alpha,
+                        };
+                        // The same rule the encoder applied, so a decode can never hand the world a
+                        // setting `set_space_weather` would have refused.
+                        if !space_weather_representable(&weather) {
+                            return Err(corrupt(
+                                "space_weather is not a setting the world accepts",
+                            ));
+                        }
+                        space_weather = Some(weather);
+                    }
+                    _ => return Err(corrupt("space_weather flag")),
+                }
+                match body.get(pos) {
+                    Some(0) => pos += 1,
+                    Some(1) => {
+                        pos += 1;
+                        let code = *body.get(pos).ok_or_else(|| corrupt("atmosphere_model"))?;
+                        pos += 1;
+                        atmosphere_model = Some(
+                            atmosphere_from_code(code)
+                                .ok_or_else(|| corrupt("atmosphere_model code"))?,
+                        );
+                    }
+                    _ => return Err(corrupt("atmosphere_model flag")),
+                }
+            }
+            _ => return Err(corrupt("env_section")),
+        }
+    }
+
     if pos != body.len() {
         return Err(corrupt("trailing bytes after world archive body"));
     }
@@ -1448,6 +1825,10 @@ pub fn decode_world(bytes: &[u8]) -> Result<WorldArchive> {
         relativistic_correction: relativistic,
         anchor_rounding_m,
         body_class_lost,
+        perturbations,
+        space_weather,
+        atmosphere_model,
+        environment_config_lost,
     })
 }
 /// The **stable ordinal** of RelativisticCorrection (same reason as the integrator: not `as u8,

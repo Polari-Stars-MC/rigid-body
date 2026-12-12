@@ -3020,3 +3020,139 @@ fn cosmos_ffi_roche_limit_for_moon_earth_system() {
         ERR_INVALID_ARGUMENT
     );
 }
+
+/// A body with a flight controller owns its own state: [`CosmosWorld::flight_step`]
+/// already advanced its translation, velocity and attitude (through
+/// `FlightController::step`, which applies the flight model's own gravity), so
+/// `world.step` must not integrate the same body a second time.
+///
+/// The regression: `collect_dynamic_tasks` only excluded framed bodies, so a flown
+/// body was picked up by the world integrator as well and one `step` added the
+/// world's gravity on top of the controller's result. The flown body's vertical
+/// velocity must therefore stay **bit-exactly** the controller's, while an
+/// identical body without a controller is still integrated by the world.
+#[test]
+fn flight_controller_body_is_not_integrated_by_world_step() {
+    use mps_cosmos::bodies::fixed_body_builder;
+    use mps_cosmos::flight::{FlightConfig, FlightControls};
+    use mps_formula::celestial_data::G;
+    use mps_formula::rotor::RotorParams;
+
+    /// A world whose only gravity is one fixed point mass at the origin: an
+    /// unregistered body falls measurably, a flown body would fall twice.
+    fn gravity_world() -> CosmosWorld {
+        let mut world = CosmosWorld::new(CosmosWorldConfig {
+            n_body_softening_sq: 0.0,
+            orbit_integration: OrbitIntegration::Verlet,
+            verlet_substeps: 1,
+            ..CosmosWorldConfig::default()
+        });
+        let source = world.insert_body(fixed_body_builder(Vector::ZERO));
+        world.add_n_body(source, 1.0e12);
+        world
+    }
+
+    /// The small two-bladed tail rotor of the FFI flight fixture.
+    fn tail_rotor() -> RotorParams {
+        RotorParams {
+            radius: 1.0,
+            n_blades: 2,
+            chord: 0.08,
+            hinge_offset: 0.02,
+            lift_slope: 2.0 * std::f64::consts::PI,
+            zero_lift_alpha: 0.0,
+            profile_cd0: 0.015,
+            cd_k: 0.05,
+        }
+    }
+
+    /// The rotor fixture at 40 rad/s, ISA sea-level density and `g = 9.81`: the
+    /// same configuration the FFI flight suite flies.
+    fn config() -> FlightConfig {
+        FlightConfig {
+            rotor: crate::rotor_fixtures::rotor(),
+            tail_rotor: tail_rotor(),
+            rotor_omega: 40.0,
+            flat_plate_area: 0.0,
+            tail_boom: 5.4,
+            dt: 0.01,
+            stations: 60,
+            air_density: 1.225,
+            gravity: 9.81,
+        }
+    }
+
+    const MASS: f64 = 800.0;
+    const ALTITUDE: f64 = 1000.0;
+    const DT: f64 = 0.01;
+    // The point source the world registers (1e12 kg).
+    const SOURCE_MASS: f64 = 1.0e12;
+
+    let mut world = gravity_world();
+    let at = Vector::new(0.0, 0.0, ALTITUDE);
+    let flown = world.insert_body(satellite_builder(MASS, at, Vector::ZERO, 1.0));
+    let plain = world.insert_body(satellite_builder(MASS, at, Vector::ZERO, 1.0));
+    assert!(
+        world.flight_controller_create(flown, config()),
+        "the flight configuration must be accepted"
+    );
+    assert!(
+        world.flight_set_controls(
+            flown,
+            FlightControls {
+                collective: 0.10,
+                cyclic_lon: 0.0,
+                cyclic_lat: 0.0,
+                tail_collective: 0.0,
+                throttle: 1.0,
+            }
+        ),
+        "the pilot controls must be accepted"
+    );
+
+    // The controller advances the flown body once and reports the acceleration it
+    // integrated: its constant `-g` is already part of that velocity.
+    let report = world
+        .flight_step(flown, 1)
+        .expect("the controller accepts one step");
+    let after_flight = world.body_linvel(flown).expect("body exists");
+    assert_eq!(
+        after_flight.z,
+        report.acceleration.z * DT,
+        "the flown state is the controller's own semi-implicit Euler result"
+    );
+    assert!(
+        after_flight.z < 0.0,
+        "the controller's gravity acts on the flown body, got {after_flight:?}"
+    );
+
+    world.step(DT);
+
+    // The flown body is untouched by the world's integration: no second gravity
+    // impulse was added to the controller's velocity (nor to the other channels).
+    let after_step = world.body_linvel(flown).expect("body exists");
+    assert_eq!(
+        after_step.z, after_flight.z,
+        "world.step must not integrate a body that its flight controller already advanced"
+    );
+    assert_eq!(after_step.x, after_flight.x);
+    assert_eq!(after_step.y, after_flight.y);
+
+    // The unregistered body still behaves exactly as before: one world step gives
+    // it the point-mass gravity impulse of this world (velocity Verlet: two half
+    // kicks, so `a·dt` with the acceleration at both ends of the step).
+    let plain_vel = world.body_linvel(plain).expect("body exists");
+    let expected_z = -(G * SOURCE_MASS) / (ALTITUDE * ALTITUDE) * DT;
+    assert!(
+        (plain_vel.z - expected_z).abs() <= expected_z.abs() * 1e-9,
+        "an unregistered body must still be integrated by the world: got {}, want {expected_z}",
+        plain_vel.z
+    );
+    // The exact shape of the old bug is ruled out on its own terms: the flown
+    // velocity is not "the controller's result plus one world gravity impulse".
+    assert_ne!(
+        after_step.z,
+        after_flight.z + expected_z,
+        "the world must not add its gravity impulse on top of the flown state"
+    );
+}

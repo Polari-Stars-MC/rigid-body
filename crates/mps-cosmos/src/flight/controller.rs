@@ -338,6 +338,15 @@ impl FlightController {
     /// boom of the configuration is the lever arm the anti-torque force is
     /// derived from, so the trimmed point cancels the main-rotor torque instead
     /// of fighting a lateral force derived from it.
+    ///
+    /// The angular residual the answer reports is an acceleration in rad/s²:
+    /// `I⁻¹ · moment_body`, with `I` the principal inertia
+    /// [`super::trim::airframe_principal_inertia`] derives from the target mass
+    /// and the main-rotor radius (the configuration has no inertia field, because
+    /// it mirrors the published C struct). A host whose body has different mass
+    /// properties gets a proportionally different residual, not an arbitrary one;
+    /// [`super::trim::trim_residual`] evaluates the same quantity against an
+    /// explicit inertia.
     pub fn trim(&self, target: FlightTarget) -> Result<TrimControls, TrimError> {
         let atmosphere = self.config.atmosphere();
         let gravity = self.config.gravity();
@@ -370,6 +379,14 @@ impl FlightController {
 /// anti-torque force is derived from the boom lever arm and the lateral cyclic
 /// trims it; the predicate stays because an unusable rotor or an extreme mass can
 /// still exhaust the iteration budget.
+///
+/// The two residuals are the same two accelerations the solver drives to zero:
+/// `residual_lin` in m/s² and `residual_ang` in rad/s² (`I⁻¹ · moment_body` against
+/// the airframe's principal inertia, see [`super::trim::airframe_principal_inertia`]).
+/// Because the angular residual is a real acceleration rather than a torque divided
+/// by a placeholder constant, one tolerance is comparable across airframes: a
+/// heavier or larger aircraft is allowed the same angular acceleration, which is
+/// exactly what "the state is not rotating any faster than this" means.
 pub fn trim_converged(trim: &TrimControls) -> bool {
     trim.residual_lin <= super::trim::TOLERANCE_LINEAR
         && trim.residual_ang <= super::trim::TOLERANCE_ANGULAR

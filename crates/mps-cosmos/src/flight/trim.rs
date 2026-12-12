@@ -33,6 +33,24 @@
 //!
 //! - Padfield, *Helicopter Flight Dynamics*, §4 (trim and linearization).
 //! - Johnson §16 (trim methods for steady forward flight).
+//!
+//! ## Residuals, and the principal inertia they are expressed against
+//!
+//! The solver reports two residuals, both as accelerations:
+//!
+//! - `residual_lin` is `|force_world / mass|` in m/s²;
+//! - `residual_ang` is `|I⁻¹ · moment_body|` in rad/s² — the body-frame Euler
+//!   acceleration `Δω/dt` the controls leave over at the target state.
+//!
+//! The angular one needs a principal inertia. The flight model itself never reads
+//! one (`simulate_one_step` takes the body's Rapier mass properties), but trim is
+//! a question about the *aircraft* given a mass, not about a live body, and the
+//! configuration it is called with mirrors the published C struct, which has no
+//! inertia field. So the solver derives it from the one dimension every rotorcraft
+//! configuration carries — the main-rotor radius — with the thin-disc model in
+//! [`airframe_principal_inertia`], and keeps the constant out of the residual:
+//! [`trim_residual`] takes the inertia explicitly, so a caller that does know the
+//! body's mass properties can evaluate the same residual against them.
 
 use super::dynamics::{FlightControls, RigidBodyState, default_airfoil, total_forces_and_moments};
 use super::{Atmosphere, Gravity};
@@ -66,8 +84,157 @@ pub enum TrimError {
 pub(crate) const TOLERANCE_LINEAR: f64 = 1.0e-4;
 
 /// The angular-residual stop condition of [`Trimmer::trim`], in rad/s².
-/// See [`TOLERANCE_LINEAR`] for why the residual matters.
+///
+/// This is the same quantity [`TrimControls::residual_ang`] reports — an angular
+/// *acceleration*, not a torque and not an arbitrary number — so the tolerance
+/// means the same thing for every airframe: the trimmed state may be left with at
+/// most `1e-4 rad/s²` of Euler acceleration. See [`TOLERANCE_LINEAR`] for why the
+/// residual matters at all.
 pub(crate) const TOLERANCE_ANGULAR: f64 = 1.0e-4;
+
+/// Principal-inertia estimate of the airframe a trim target describes, in kg·m²
+/// (body axes: `x` roll, `y` pitch, `z` yaw).
+///
+/// [`Trimmer::trim`] needs a principal inertia to turn the body-frame moment the
+/// flight model reports into the angular acceleration its angular residual is
+/// expressed in (see the module docs). The trim target carries only the mass, and
+/// [`super::controller::FlightConfig`] has no inertia field (it mirrors the
+/// published C struct, whose layout is fixed), so the estimate is derived from the
+/// one airframe dimension every rotorcraft configuration *does* carry: the
+/// main-rotor radius `R`.
+///
+/// The mass is modelled as a **uniform thin disc of radius `R`** — the rotor disc
+/// is the aircraft's dominant horizontal extent, and spreading the mass over it is
+/// a first-order stand-in for the airframe's real distribution. The thin-disc
+/// formulae give
+///
+/// ```text
+/// I_xx = I_yy = m·R² / 4      (roll / pitch, about a diameter)
+/// I_zz        = m·R² / 2      (yaw, about the disc normal)
+/// ```
+///
+/// hence `I_zz = 2·I_xx`, the ratio real single-rotor airframes show (yaw is the
+/// hardest axis to accelerate). This is an estimate, not a mass-properties read: an
+/// airframe whose Rapier mass properties are a factor of a few away gets a residual
+/// off by the same factor, which is the behaviour a convergence criterion wants
+/// (proportional, not arbitrary). A caller that does know the real tensor should
+/// pass it to [`trim_residual`] instead.
+///
+/// `None` for a non-positive or non-finite mass or rotor radius, or a radius whose
+/// squared value leaves the f64 range.
+pub fn airframe_principal_inertia(mass: f64, rotor: &RotorParams) -> Option<Vector> {
+    if !mass.is_finite() || mass <= 0.0 || !rotor.radius.is_finite() || rotor.radius <= 0.0 {
+        return None;
+    }
+    let r2 = rotor.radius * rotor.radius;
+    let transverse = mass * r2 / 4.0;
+    let axial = mass * r2 / 2.0;
+    if !transverse.is_finite() || !axial.is_finite() || transverse <= 0.0 || axial <= 0.0 {
+        return None;
+    }
+    Some(Vector::new(transverse, transverse, axial))
+}
+
+/// The residual [`Trimmer::trim`] drives to zero, evaluated at `controls` for
+/// `target`.
+///
+/// Returns `(a_lin, a_ang)`: the linear residual `force_world / mass` in m/s² and
+/// the angular residual `I⁻¹ · moment_body` in rad/s², both at the frozen target
+/// state (level attitude, the target altitude, the target's horizontal speed along
+/// world `+x`; zero for [`FlightTarget::Hover`]).
+///
+/// `inertia` is the body-frame principal inertia in kg·m² the moment is divided
+/// by. [`airframe_principal_inertia`] is the estimate [`Trimmer::trim`] itself
+/// uses; this entry point takes it as an argument so the residual can be evaluated
+/// against an airframe's real mass properties (and so the mirror tests can pin the
+/// units without a hidden constant). Hover ignores it — see below.
+///
+/// [`FlightTarget::Hover`] reports a **zero** angular residual by construction: it
+/// solves force balance only, and the yaw moment the tail rotor exists for is
+/// already cancelled by the model itself (the anti-torque thrust is derived from
+/// the main-rotor torque). Level flight keeps the moment residual, which is what
+/// its cyclic channel acts on, and that is the only target that consumes `inertia`.
+///
+/// `None` when the inputs are outside the flight model's domain — non-finite
+/// target coordinates, a mass the force model refuses, a non-positive or
+/// non-finite `inertia` component (level flight only), or anything
+/// [`total_forces_and_moments`] refuses. Unlike [`Trimmer::trim`] a zero airspeed
+/// is *not* refused here: that makes the target unattainable, not the residual
+/// undefined.
+#[allow(clippy::too_many_arguments)]
+pub fn trim_residual(
+    target: &FlightTarget,
+    rotor: &RotorParams,
+    tail_rotor: &RotorParams,
+    atmosphere: &dyn Atmosphere,
+    gravity: &dyn Gravity,
+    rotor_omega: f64,
+    flat_plate_area: f64,
+    tail_boom: f64,
+    stations: u32,
+    controls: &FlightControls,
+    inertia: Vector,
+) -> Option<(Vector, Vector)> {
+    let (mass, altitude, v_fwd) = match *target {
+        FlightTarget::Hover { mass, altitude } => (mass, altitude, 0.0),
+        FlightTarget::LevelFlight {
+            mass,
+            altitude,
+            airspeed,
+        } => (mass, altitude, airspeed),
+    };
+    if !altitude.is_finite() || !v_fwd.is_finite() {
+        return None;
+    }
+    // Hand-build a frozen state at the target: level rotation, horizontal velocity
+    // along world +x (level flight), zero vertical.
+    let state = RigidBodyState {
+        position: Vector::new(0.0, 0.0, altitude),
+        linvel_world: Vector::new(v_fwd, 0.0, 0.0),
+        angvel_body: Vector::ZERO,
+        rotation: Rotation::IDENTITY,
+        mass,
+    };
+    let airfoil = default_airfoil(rotor);
+    let report = total_forces_and_moments(
+        &state,
+        rotor,
+        tail_rotor,
+        atmosphere,
+        gravity,
+        controls,
+        rotor_omega,
+        flat_plate_area,
+        tail_boom,
+        &airfoil,
+        stations,
+    )?;
+    let a_lin = report.force_world / state.mass;
+    // Angular residual: the Euler acceleration `I⁻¹·τ`. The moment is a body-frame
+    // quantity and the inertia is the body-frame principal tensor, so the division
+    // is component-wise in the body frame (`simulate_one_step` integrates the same
+    // quotient).
+    let a_ang = match *target {
+        FlightTarget::Hover { .. } => Vector::ZERO,
+        FlightTarget::LevelFlight { .. } => {
+            if !inertia.x.is_finite()
+                || !inertia.y.is_finite()
+                || !inertia.z.is_finite()
+                || inertia.x <= 0.0
+                || inertia.y <= 0.0
+                || inertia.z <= 0.0
+            {
+                return None;
+            }
+            Vector::new(
+                report.moment_body.x / inertia.x,
+                report.moment_body.y / inertia.y,
+                report.moment_body.z / inertia.z,
+            )
+        }
+    };
+    Some((a_lin, a_ang))
+}
 
 /// A trim target — what kind of steady flight we are targeting.
 #[derive(Clone, Copy, Debug)]
@@ -112,7 +279,12 @@ pub struct TrimControls {
     pub controls: FlightControls,
     /// Residual linear acceleration magnitude at the solution (m/s²).
     pub residual_lin: f64,
-    /// Residual angular acceleration magnitude at the solution (rad/s²).
+    /// Residual angular acceleration magnitude at the solution (rad/s²):
+    /// `|I⁻¹ · moment_body|`, the body-frame Euler acceleration the controls leave
+    /// over, with `I` the principal inertia of
+    /// [`airframe_principal_inertia`] (or the one the caller passed to
+    /// [`trim_residual`]). Not a placeholder: an airframe with four times the
+    /// inertia reports a quarter of the angular residual for the same moment.
     pub residual_ang: f64,
     /// Number of Newton iterations taken.
     pub iterations: u32,
@@ -188,58 +360,33 @@ impl Trimmer {
             }
         };
 
-        let state_fn = |controls: &FlightControls| -> Option<(RigidBodyState, FlightControls)> {
-            let (mass, altitude, v_fwd) = match *target {
-                FlightTarget::Hover { mass, altitude } => (mass, altitude, 0.0),
-                FlightTarget::LevelFlight {
-                    mass,
-                    altitude,
-                    airspeed,
-                } => (mass, altitude, airspeed),
-            };
-            // Hand-build a frozen state at the target: level rotation,
-            // horizontal velocity along world +x (level flight), zero vertical.
-            let state = RigidBodyState {
-                position: Vector::new(0.0, 0.0, altitude),
-                linvel_world: Vector::new(v_fwd, 0.0, 0.0),
-                angvel_body: Vector::ZERO,
-                rotation: Rotation::IDENTITY,
-                mass,
-            };
-            Some((state, *controls))
+        // The principal inertia the angular residual is divided by: the airframe
+        // estimate from the target mass and the rotor geometry, never a constant.
+        // Hover reports a zero angular residual by construction, so it does not
+        // consume one (and is not handed a made-up value); level flight needs the
+        // estimate and fails on bad inputs when the target mass/radius cannot
+        // support one.
+        let inertia = match *target {
+            FlightTarget::Hover { .. } => Vector::ZERO,
+            FlightTarget::LevelFlight { mass, .. } => {
+                airframe_principal_inertia(mass, rotor).ok_or(TrimError::BadInputs)?
+            }
         };
 
         let residual = |controls: &FlightControls| -> Option<(Vector, Vector, FlightControls)> {
-            let (state, _) = state_fn(controls)?;
-            let airfoil = default_airfoil(rotor);
-            let report = total_forces_and_moments(
-                &state,
+            let (a_lin, a_ang) = trim_residual(
+                target,
                 rotor,
                 tail_rotor,
                 atmosphere,
                 gravity,
-                controls,
                 rotor_omega,
                 flat_plate_area,
                 tail_boom,
-                &airfoil,
                 stations,
+                controls,
+                inertia,
             )?;
-            let a_lin = report.force_world / state.mass;
-            // Angular residual: the Hover target solves linear force balance
-            // only, and reports a zero angular residual by construction — the
-            // lateral tail force it now trims is a *force*, while the yaw moment
-            // the tail rotor exists for is already cancelled by the model itself
-            // (the anti-torque thrust is derived from the main-rotor torque).
-            // Level flight keeps the moment residual, which is what its cyclic
-            // channels act on.
-            let a_ang = match *target {
-                FlightTarget::Hover { .. } => Vector::ZERO,
-                FlightTarget::LevelFlight { .. } => {
-                    let i_t = 0.5_f64; // placeholder principal inertia
-                    report.moment_body / Vector::new(i_t, i_t, i_t)
-                }
-            };
             Some((a_lin, a_ang, *controls))
         };
 

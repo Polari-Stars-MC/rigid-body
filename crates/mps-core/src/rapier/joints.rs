@@ -15,6 +15,7 @@ use crate::rapier::ffi::{
     joint_axis_to_rapier, joint_type_from_raw, pack_impulse_joint_handle,
     unpack_live_impulse_joint, unpack_rigid_body_handle, vec3_finite, vec3_to_rapier,
 };
+use crate::rapier::registry::{register_builder, take_builder};
 use rapier3d::dynamics::MultibodyJointHandle as RapierMultibodyJointHandle;
 use rapier3d::math::{Pose, Rotation};
 
@@ -262,7 +263,10 @@ pub extern "C" fn joint_builder_create(
             }
         };
 
-        Box::into_raw(Box::new(JointBuilderHandle { inner }))
+        let builder = Box::into_raw(Box::new(JointBuilderHandle { inner }));
+        // The registry entry is what makes a second insert/destroy detectable.
+        register_builder(builder);
+        builder
     })
 }
 
@@ -270,11 +274,18 @@ pub extern "C" fn joint_builder_create(
 ///
 /// `builder` must be a pointer returned by `joint_builder_create` (or null, which is a
 /// no-op). Ownership is transferred to Rust and the pointer must not be used after
-/// this call.
+/// this call. A builder that was already inserted or destroyed is rejected with
+/// `ERR_INVALID_ARGUMENT` and left untouched.
 #[unsafe(no_mangle)]
 pub extern "C" fn joint_builder_destroy(builder: *mut JointBuilderHandle) {
     ffi_guard((), || {
         if builder.is_null() {
+            return;
+        }
+        // Ownership transfer: an unregistered pointer was already consumed, so
+        // freeing it again would corrupt the heap.
+        if !take_builder(builder) {
+            set_error(ERR_INVALID_ARGUMENT, "joint builder was already released");
             return;
         }
 
@@ -516,6 +527,12 @@ pub(crate) fn world_insert_impulse_joint_impl(
         set_error(ERR_NULL_POINTER, "joint builder is null");
         return 0;
     }
+    // The insert consumes the builder: taking the registration here keeps a later
+    // `joint_builder_destroy` from freeing the same allocation a second time.
+    if !take_builder(builder) {
+        set_error(ERR_INVALID_ARGUMENT, "joint builder was already released");
+        return 0;
+    }
 
     let builder = unsafe { Box::from_raw(builder) };
     let JointBuilderHandle { inner: joint } = *builder;
@@ -592,19 +609,30 @@ pub extern "C" fn world_remove_impulse_joint(
 pub extern "C" fn generic_joint_builder_create(locked: u64) -> *mut GenericJointBuilderHandle {
     ffi_guard(std::ptr::null_mut(), || {
         let mask = JointAxesMask::from_bits_truncate(locked as u8);
-        Box::into_raw(Box::new(GenericJointBuilderHandle {
+        let builder = Box::into_raw(Box::new(GenericJointBuilderHandle {
             inner: GenericJointBuilder::new(mask),
-        }))
+        }));
+        register_builder(builder);
+        builder
     })
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn generic_joint_builder_destroy(builder: *mut GenericJointBuilderHandle) {
     ffi_guard((), || {
-        if !builder.is_null() {
-            unsafe {
-                drop(Box::from_raw(builder));
-            }
+        if builder.is_null() {
+            return;
+        }
+        if !take_builder(builder) {
+            set_error(
+                ERR_INVALID_ARGUMENT,
+                "generic joint builder was already released",
+            );
+            return;
+        }
+
+        unsafe {
+            drop(Box::from_raw(builder));
         }
     })
 }
@@ -759,6 +787,14 @@ pub extern "C" fn world_insert_generic_joint(
         };
         if builder.is_null() {
             set_error(ERR_NULL_POINTER, "generic joint builder is null");
+            return 0;
+        }
+        // Consumes the builder: a later destroy must not free it again.
+        if !take_builder(builder) {
+            set_error(
+                ERR_INVALID_ARGUMENT,
+                "generic joint builder was already released",
+            );
             return 0;
         }
         let builder = unsafe { Box::from_raw(builder) };
@@ -1162,6 +1198,11 @@ pub extern "C" fn world_insert_multibody_joint(
         };
         if builder.is_null() {
             set_error(ERR_NULL_POINTER, "joint builder is null");
+            return 0;
+        }
+        // Consumes the builder; see `world_insert_impulse_joint_impl`.
+        if !take_builder(builder) {
+            set_error(ERR_INVALID_ARGUMENT, "joint builder was already released");
             return 0;
         }
         let builder = unsafe { Box::from_raw(builder) };

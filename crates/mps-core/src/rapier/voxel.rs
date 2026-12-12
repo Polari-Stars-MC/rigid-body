@@ -17,6 +17,7 @@ use crate::rapier::ffi::{
     WorldHandle, quat_finite, quat_to_rapier, unpack_collider_handle, vec3_finite,
     voxel_collider_mode_from_raw,
 };
+use crate::rapier::registry::register_builder;
 
 /// Maximum height allowed by a Minecraft dimension (4064 blocks = 254 sections).
 /// The terrain voxel grid is 16 × world height × 16, so the cell cap follows the world
@@ -759,10 +760,12 @@ fn builder_from_owned_grid(
         return std::ptr::null_mut();
     };
 
-    Box::into_raw(Box::new(ColliderBuilderHandle {
+    let builder = Box::into_raw(Box::new(ColliderBuilderHandle {
         inner: builder,
         voxel_source: Some(VoxelCache { grid, options }),
-    }))
+    }));
+    register_builder(builder);
+    builder
 }
 
 fn create_voxels_with_options(
@@ -841,13 +844,15 @@ fn create_voxels_with_options(
         origin,
     };
 
-    Box::into_raw(Box::new(ColliderBuilderHandle {
+    let builder = Box::into_raw(Box::new(ColliderBuilderHandle {
         inner: builder,
         voxel_source: Some(VoxelCache {
             grid: owned,
             options,
         }),
-    }))
+    }));
+    register_builder(builder);
+    builder
 }
 
 /// # Safety

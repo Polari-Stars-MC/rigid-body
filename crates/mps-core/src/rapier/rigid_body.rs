@@ -12,6 +12,7 @@ use crate::rapier::ffi::{
     quat_finite, quat_from_rapier, quat_to_rapier, unpack_rigid_body_handle, vec3_finite,
     vec3_from_rapier, vec3_to_rapier,
 };
+use crate::rapier::registry::{register_builder, register_mem, take_builder, take_mem};
 
 #[cfg(feature = "relative-force")]
 use rapier3d::prelude::RigidBodyType;
@@ -45,16 +46,26 @@ pub extern "C" fn rigid_body_builder_create(status: u32) -> *mut RigidBodyBuilde
             return std::ptr::null_mut();
         };
         clear_error();
-        Box::into_raw(Box::new(RigidBodyBuilderHandle {
+        let builder = Box::into_raw(Box::new(RigidBodyBuilderHandle {
             inner: builder_from_status(status),
-        }))
+        }));
+        // The registry entry is what makes a second build/destroy detectable.
+        register_builder(builder);
+        builder
     })
 }
 
+/// Build the body described by `builder` and hand it back as an opaque handle.
+///
 /// # Safety
 ///
 /// `builder` must be a live pointer returned by `rigid_body_builder_create` (or null); ownership
-/// is taken and the pointer must not be used afterwards.
+/// is taken and the pointer must not be used afterwards. A builder that was already built or
+/// destroyed is rejected with `ERR_INVALID_ARGUMENT` and null is returned.
+///
+/// The returned handle is owned by the caller and must be released exactly once with
+/// `rigid_body_destroy_raw` or consumed exactly once by `world_insert_rigid_body`; a second use of
+/// the same pointer is rejected with `ERR_INVALID_ARGUMENT`.
 #[unsafe(no_mangle)]
 pub extern "C" fn rigid_body_builder_build(
     builder: *mut RigidBodyBuilderHandle,
@@ -64,24 +75,44 @@ pub extern "C" fn rigid_body_builder_build(
             set_error(ERR_NULL_POINTER, "builder is null");
             return std::ptr::null_mut();
         }
+        // Ownership transfer. A pointer that is no longer registered was already
+        // built or destroyed; freeing it here would be a double free.
+        if !take_builder(builder) {
+            set_error(
+                ERR_INVALID_ARGUMENT,
+                "rigid body builder was already released",
+            );
+            return std::ptr::null_mut();
+        }
 
         let builder = unsafe { Box::from_raw(builder) };
         let RigidBodyBuilderHandle { inner } = *builder;
         clear_error();
-        Box::into_raw(Box::new(RigidBodyMemHandle {
+        let body = Box::into_raw(Box::new(RigidBodyMemHandle {
             inner: inner.build(),
-        }))
+        }));
+        // The registry entry is what makes a second destroy/insert detectable.
+        register_mem(body);
+        body
     })
 }
 
 /// # Safety
 ///
 /// `builder` must be a pointer returned by `rigid_body_builder_create` (or null, which is a
-/// no-op); ownership is taken and the pointer must not be used afterwards.
+/// no-op); ownership is taken and the pointer must not be used afterwards. A builder that was
+/// already built or destroyed is rejected with `ERR_INVALID_ARGUMENT` and left untouched.
 #[unsafe(no_mangle)]
 pub extern "C" fn rigid_body_builder_destroy(builder: *mut RigidBodyBuilderHandle) {
     ffi_guard((), || {
         if builder.is_null() {
+            return;
+        }
+        if !take_builder(builder) {
+            set_error(
+                ERR_INVALID_ARGUMENT,
+                "rigid body builder was already released",
+            );
             return;
         }
 
@@ -95,11 +126,21 @@ pub extern "C" fn rigid_body_builder_destroy(builder: *mut RigidBodyBuilderHandl
 ///
 /// `rigid_body` must be a pointer returned by `rigid_body_builder_build` or
 /// `world_copy_rigid_body` (or null, which is a no-op); ownership is taken and the pointer must
-/// not be used afterwards.
+/// not be used afterwards. A handle that was already inserted or destroyed is rejected with
+/// `ERR_INVALID_ARGUMENT` and left untouched.
 #[unsafe(no_mangle)]
 pub extern "C" fn rigid_body_destroy_raw(rigid_body: *mut RigidBodyMemHandle) {
     ffi_guard((), || {
         if rigid_body.is_null() {
+            return;
+        }
+        // Ownership transfer. A pointer that is no longer registered was already
+        // inserted or destroyed; freeing it here would be a double free.
+        if !take_mem(rigid_body) {
+            set_error(
+                ERR_INVALID_ARGUMENT,
+                "rigid body handle was already released",
+            );
             return;
         }
 
@@ -433,8 +474,9 @@ pub extern "C" fn rigid_body_builder_set_additional_mass(
 /// # Safety
 ///
 /// `world` must be a live pointer returned by `world_create`, or null. `memory_handle` must be a
-/// pointer returned by `rigid_body_builder_build`; ownership is taken and the pointer must not be
-/// used afterwards.
+/// pointer returned by `rigid_body_builder_build` or `world_copy_rigid_body`; ownership is taken
+/// and the pointer must not be used afterwards. A handle that was already inserted or destroyed is
+/// rejected with `ERR_INVALID_ARGUMENT` and 0 is returned.
 #[unsafe(no_mangle)]
 pub extern "C" fn world_insert_rigid_body(
     world: *mut WorldHandle,
@@ -447,6 +489,15 @@ pub extern "C" fn world_insert_rigid_body(
         };
         if memory_handle.is_null() {
             set_error(ERR_NULL_POINTER, "rigid body pointer is null");
+            return 0;
+        }
+        // Ownership transfer. A pointer that is no longer registered was already
+        // inserted or destroyed; consuming it here would be a double free.
+        if !take_mem(memory_handle) {
+            set_error(
+                ERR_INVALID_ARGUMENT,
+                "rigid body handle was already released",
+            );
             return 0;
         }
 
@@ -544,7 +595,8 @@ pub extern "C" fn world_remove_rigid_body(
 /// # Safety
 ///
 /// `world` must be a live pointer returned by `world_create`, or null. The returned pointer is
-/// owned by the caller and must be released with `rigid_body_destroy_raw`.
+/// owned by the caller and must be released exactly once with `rigid_body_destroy_raw` or consumed
+/// exactly once by `world_insert_rigid_body`.
 #[unsafe(no_mangle)]
 pub extern "C" fn world_copy_rigid_body(
     world: *mut WorldHandle,
@@ -563,7 +615,11 @@ pub extern "C" fn world_copy_rigid_body(
         };
 
         clear_error();
-        Box::into_raw(Box::new(RigidBodyMemHandle { inner: rb }))
+        let copy = Box::into_raw(Box::new(RigidBodyMemHandle { inner: rb }));
+        // Registered so a second destroy/insert of this pointer is rejected
+        // instead of freeing the same allocation twice.
+        register_mem(copy);
+        copy
     })
 }
 

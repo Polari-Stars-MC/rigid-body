@@ -150,16 +150,25 @@ unsafe fn spawn_node(
     }
     let collider = crate::rapier::collider::collider_builder_build(collider_builder);
     if !collider.is_null() {
-        let ColliderMemHandle {
-            inner,
-            voxel_source,
-        } = *unsafe { Box::from_raw(collider) };
-        crate::rapier::collider::insert_collider_built(
-            world,
-            inner,
-            voxel_source,
-            Some(body_handle),
-        );
+        // The build registered the handle; an unregistered pointer here has
+        // already been released, so it must not reach `Box::from_raw`.
+        if crate::rapier::registry::take_mem(collider) {
+            let ColliderMemHandle {
+                inner,
+                voxel_source,
+            } = *unsafe { Box::from_raw(collider) };
+            crate::rapier::collider::insert_collider_built(
+                world,
+                inner,
+                voxel_source,
+                Some(body_handle),
+            );
+        } else {
+            set_error(
+                ERR_INVALID_ARGUMENT,
+                "soft node collider was already released",
+            );
+        }
     }
     body_handle
 }
@@ -191,6 +200,17 @@ unsafe fn link_spring(
         stiffness,
         damping,
     );
+    // `joint_builder_create` registered the pointer; taking it back here is what
+    // keeps a later `joint_builder_destroy`/`world_insert_impulse_joint` from
+    // freeing the same allocation again. An unregistered pointer has already
+    // been consumed and must not reach `Box::from_raw`.
+    if !crate::rapier::registry::take_builder(builder) {
+        set_error(
+            ERR_INVALID_ARGUMENT,
+            "spring joint builder was already released",
+        );
+        return Bool::FALSE;
+    }
     let JointBuilderHandle { inner: joint } = *unsafe { Box::from_raw(builder) };
     let _ = crate::rapier::joints::build_and_insert(world, body1, body2, joint, true);
     Bool::TRUE

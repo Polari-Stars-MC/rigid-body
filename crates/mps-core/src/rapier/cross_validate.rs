@@ -305,7 +305,11 @@ pub struct CrossValidationGravityLaw {
 impl ForceLaw for CrossValidationGravityLaw {
     fn law_type(&self) -> ForceLawType {
         // Reuse the existing gravity tag so no new ForceLawType slot is
-        // consumed (per the skill's guidance to avoid renumbering).
+        // consumed (per the skill's guidance to avoid renumbering). The tag is a
+        // *borrowed slot*: whatever this law replaces (the built-in
+        // `NewtonianGravityForceLaw` from `world_set_newton_gravity_law`) is
+        // rebuilt by `restore_builtin_newtonian_gravity` when the cross law is
+        // disabled or cleared.
         ForceLawType::NewtonianGravity
     }
 
@@ -314,6 +318,11 @@ impl ForceLaw for CrossValidationGravityLaw {
     }
 
     fn apply(&self, facade: &mut ForceFacade<'_>) {
+        // Defensive no-op only: a disabled config is normally never registered.
+        // `world_set_cross_validate_gravity` restores the built-in Newtonian law
+        // instead of installing a disabled cross-validation law, so this early
+        // return is not the world's only gravity implementation (it used to be,
+        // which left the world with no pairwise gravity at all).
         if !self.config.enabled {
             return;
         }
@@ -697,6 +706,51 @@ pub(crate) fn reset_divergence(world: &mut WorldHandle) {
         .store(0, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Put the built-in Newtonian gravity law back into the
+/// `ForceLawType::NewtonianGravity` slot.
+///
+/// The cross-validation law reuses that tag (no new `ForceLawType` value is
+/// introduced, so the published C ABI tags stay intact), which means registering
+/// it **replaces** the built-in law. The only other producer of the tag is
+/// [`world_set_newton_gravity_law`](crate::rapier::events::world_set_newton_gravity_law):
+/// it stores the configuration in `custom_physics.newton_gravity` and registers
+/// a `NewtonianGravityForceLaw` with the same fields, so rebuilding the law from
+/// that stored configuration restores exactly what the host had configured.
+///
+/// While any law carries the tag, the legacy fallback in
+/// `apply_body_interactions_with_facade` (which applies the stored
+/// `newton_gravity` when no tagged law is registered) is skipped. A path that
+/// removes the cross-validation law without restoring the built-in one
+/// therefore leaves the world with **no pairwise gravity and no fallback** — the
+/// `enabled = false` configuration and `world_clear_cross_validate_gravity` both
+/// used to do exactly that.
+///
+/// When the host never configured a Newtonian law there is nothing to restore
+/// (`force_registry` keeps the tag empty, and the legacy fallback stays off);
+/// rapier's uniform world gravity (`ForceLawType::WorldGravity`) is applied by
+/// `pipeline.step` independently of the force registry and is unaffected either
+/// way.
+fn restore_builtin_newtonian_gravity(world: &mut WorldHandle) {
+    world
+        .inner
+        .force_registry
+        .unregister_by_type(ForceLawType::NewtonianGravity);
+    let Some(law) = world.inner.events.custom_physics().newton_gravity else {
+        return;
+    };
+    if law.enabled.0 == 0 {
+        return;
+    }
+    world.inner.force_registry.register(Box::new(
+        crate::rapier::interaction::NewtonianGravityForceLaw {
+            gravitational_constant: law.gravitational_constant,
+            min_distance: law.min_distance,
+            max_distance: law.max_distance,
+            enabled: true,
+        },
+    ));
+}
+
 // ---------------------------------------------------------------------------
 // FFI entry points
 // ---------------------------------------------------------------------------
@@ -708,6 +762,11 @@ use crate::rapier::ffi::{Bool, WorldHandle};
 /// cross-validation law (registered under `ForceLawType::NewtonianGravity`)
 /// is removed first (singleton semantics, mirroring
 /// `world_set_newton_gravity_law`).
+///
+/// `config.enabled == false` does **not** install a disabled law: the built-in
+/// Newtonian law configured through `world_set_newton_gravity_law` is restored
+/// in the slot instead, so disabling cross-validation can never leave a world
+/// that relies on the registered pairwise law with zero gravity.
 #[unsafe(no_mangle)]
 pub extern "C" fn world_set_cross_validate_gravity(
     world: *mut WorldHandle,
@@ -732,6 +791,17 @@ pub extern "C" fn world_set_cross_validate_gravity(
         {
             set_error(ERR_INVALID_ARGUMENT, "correction_blend must be in [0, 1]");
             return Bool::FALSE;
+        }
+
+        // A disabled configuration must not occupy the gravity slot: a law that
+        // carries the `NewtonianGravity` tag suppresses the legacy fallback even
+        // when it is disabled, so leaving it registered would produce a world
+        // with neither the cross-validation gravity nor the built-in one.
+        if !config.enabled {
+            restore_builtin_newtonian_gravity(world);
+            reset_divergence(world);
+            clear_error();
+            return Bool::TRUE;
         }
 
         // Remove any previously-registered NewtonianGravity-tagged law
@@ -760,7 +830,13 @@ pub extern "C" fn world_set_cross_validate_gravity_flag(
     ffi_guard(0, || world_set_cross_validate_gravity(world, config).0)
 }
 
-/// Clear the cross-validation law from the world's registry.
+/// Clear the cross-validation law from the world's registry and restore the
+/// built-in Newtonian law it had replaced.
+///
+/// Clearing must not leave the `ForceLawType::NewtonianGravity` slot empty when
+/// the host had a Newtonian law registered before: the cross-validation law
+/// removed it, so the built-in one is rebuilt from
+/// `custom_physics.newton_gravity` (see [`restore_builtin_newtonian_gravity`]).
 #[unsafe(no_mangle)]
 pub extern "C" fn world_clear_cross_validate_gravity(world: *mut WorldHandle) {
     ffi_guard((), || {
@@ -768,10 +844,7 @@ pub extern "C" fn world_clear_cross_validate_gravity(world: *mut WorldHandle) {
             set_error(ERR_NULL_POINTER, "world is null");
             return;
         };
-        world
-            .inner
-            .force_registry
-            .unregister_by_type(ForceLawType::NewtonianGravity);
+        restore_builtin_newtonian_gravity(world);
         reset_divergence(world);
         clear_error();
     })
@@ -812,5 +885,7 @@ pub extern "C" fn world_cross_validate_default_config() -> CrossValidateGravityC
 
 // `world_set_newton_gravity_law` (in events.rs) registers the legacy
 // `interaction::NewtonianGravityForceLaw` under the same
-// `ForceLawType::NewtonianGravity` slot. The cross-validation law mirrors
-// that singleton pattern; no extra imports are needed here.
+// `ForceLawType::NewtonianGravity` slot. The cross-validation law borrows that
+// singleton slot (register = replace) and
+// `restore_builtin_newtonian_gravity` above rebuilds the legacy law from the
+// stored configuration whenever the slot is released.

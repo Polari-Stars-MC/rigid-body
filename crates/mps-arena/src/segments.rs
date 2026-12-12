@@ -56,9 +56,11 @@ use std::alloc::{Layout, alloc_zeroed, dealloc};
 
 use crate::Arena;
 use crate::header::{
+    BODY_COLD_SLOT_BYTES, BODY_SLOT_BYTES, COLLIDER_SLOT_BYTES, EVENT_SLOT_BYTES,
     FORCE_REPORT_SLOT_SIZE, FORCE_REPORT_SLOTS, FORCE_SUMMARY_SIZE, INTEGRATION_PARAMS_SIZE,
+    JOINT_SLOT_BYTES,
 };
-use crate::layout::ArenaSpec;
+use crate::layout::{ArenaSpec, CMD_ARG_COUNT, CMD_ARG_STRIDE, CMD_OFF_ARG0};
 
 /// Alignment every segment allocation uses (matches the pre-segmentation arena).
 const SEGMENT_ALIGN: usize = 64;
@@ -552,6 +554,51 @@ impl SegmentPlan {
             u32::try_from((high - low) / stride).ok()?,
         ))
     }
+}
+
+/// Whether every region the spec declares can hold one whole record.
+///
+/// Each slot array is addressed as `base + index * stride` and written by a
+/// fixed-width record writer, so a stride below the record width would make one
+/// slot's write run into the next slot — with the writers' `debug_assert!` alone
+/// that is a silent cross-slot overwrite in a release build. [`Arena::new`] and
+/// [`Arena::segment_plan_with`] therefore refuse such a spec with `None` instead
+/// of laying out slots no writer can address safely.
+///
+/// The widths, and where each one is stated:
+///
+/// - body hot slot: [`BODY_SLOT_BYTES`] (144), `header.rs`;
+/// - body cold record: [`BODY_COLD_SLOT_BYTES`] (64), `header.rs`;
+/// - collider slot: [`COLLIDER_SLOT_BYTES`] (96), `header.rs`;
+/// - joint record: [`JOINT_SLOT_BYTES`] (128), `header.rs`;
+/// - command slot: [`CMD_OFF_ARG0`] + [`CMD_ARG_COUNT`] × [`CMD_ARG_STRIDE`] (64),
+///   `layout.rs` (one command's header words plus every argument);
+/// - event slot: [`EVENT_SLOT_BYTES`] (64), `header.rs`.
+///
+/// A zero stride is **not** "too small": it is the spec's documented way of
+/// saying "this flavour has no such region", so it stays legal and lays out no
+/// bytes at all. A non-zero stride is checked even when the current creation call
+/// asks for a zero capacity, because a stride describes the flavour, not the
+/// call. The two required regions (body slots and the command ring) have no
+/// "absent" value — [`ArenaSpec::is_layout_describable`] already rejects a zero
+/// stride for them — so their width is checked unconditionally.
+///
+/// The fixed regions are **not** spec-driven: the force report
+/// ([`FORCE_REPORT_SLOTS`] × [`FORCE_REPORT_SLOT_SIZE`]), the integration params,
+/// the force summary and the body handle map ([`HANDLE_ENTRY_BYTES`]) are laid
+/// out from compiled-in constants, so a spec has no stride to under-size and
+/// there is nothing to check for them here.
+pub(crate) fn record_widths_fit(spec: &ArenaSpec) -> bool {
+    let command_slot_bytes = CMD_OFF_ARG0 + CMD_ARG_COUNT * CMD_ARG_STRIDE;
+    // "Absent, or wide enough for one whole record": the one rule every optional
+    // region follows.
+    let absent_or_fits = |stride: u32, record: usize| stride == 0 || stride as usize >= record;
+    spec.body_slot_stride as usize >= BODY_SLOT_BYTES
+        && spec.cmd_slot_stride as usize >= command_slot_bytes
+        && absent_or_fits(spec.collider_slot_stride, COLLIDER_SLOT_BYTES)
+        && absent_or_fits(spec.event_slot_stride, EVENT_SLOT_BYTES)
+        && absent_or_fits(spec.joint_slot_stride, JOINT_SLOT_BYTES)
+        && absent_or_fits(spec.body_cold_slot_stride, BODY_COLD_SLOT_BYTES)
 }
 
 /// Plan the segments of a layout, or `None` when it does not fit the limits.

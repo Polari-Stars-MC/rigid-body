@@ -11,7 +11,7 @@
 //! ```text
 //! one protocol                      two payloads
 //! ─────────────────────────────     ───────────────────────────────────────
-//! header wire format (magic,        mps-core    128-byte body slot carrying
+//! header wire format (magic,        mps-core    144-byte body slot carrying
 //!   version, field offsets,                       the rotation, plus a
 //!   protocol handshake)                           separate body cold region,
 //! SPSC command ring (cmd_write,                   collider slots, event ring,
@@ -102,7 +102,7 @@ pub mod publish;
 pub mod ring;
 pub mod segments;
 
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{self, AtomicU32, AtomicU64, Ordering};
 
 pub use layout::{ArenaSpec, CMD_ARG_COUNT, Command, CommandType, QUAT_NORM_TOLERANCE};
 pub use segments::{LayoutSpec, SegmentDescriptor};
@@ -214,10 +214,48 @@ impl Arena {
     ///
     /// Returns `None` when the spec's required regions are not describable (a
     /// zero header size, body slot stride or command slot stride — see
-    /// [`ArenaSpec::is_layout_describable`]), when a capacity exceeds the spec's
-    /// cap, the total size exceeds [`ArenaSpec::max_total_bytes`], the plan would
-    /// need more than [`ArenaSpec::max_segments`] segments, or the allocation
-    /// fails.
+    /// [`ArenaSpec::is_layout_describable`]), when a declared region's stride is
+    /// too small to hold one whole record (see **Minimum record widths** below),
+    /// when a capacity exceeds the spec's cap, the total size exceeds
+    /// [`ArenaSpec::max_total_bytes`], the plan would need more than
+    /// [`ArenaSpec::max_segments`] segments, or the allocation fails.
+    ///
+    /// # Minimum record widths
+    ///
+    /// Every slot array is written by a fixed-width record writer, so a stride
+    /// smaller than the record it addresses makes one slot's write run into the
+    /// next slot. The writers assert that only with `debug_assert!`, which is
+    /// compiled out of a release build, so the check here is a hard one: a spec
+    /// whose declared stride is below the record width is refused with `None`
+    /// rather than laid out into slots that cannot hold their own records.
+    ///
+    /// | region | minimum stride | stated in |
+    /// | --- | --- | --- |
+    /// | body hot slot | [`header::BODY_SLOT_BYTES`] (144) | `header.rs` |
+    /// | body cold record | [`header::BODY_COLD_SLOT_BYTES`] (64) | `header.rs` |
+    /// | collider slot | [`header::COLLIDER_SLOT_BYTES`] (96) | `header.rs` |
+    /// | joint record | [`header::JOINT_SLOT_BYTES`] (128) | `header.rs` |
+    /// | command slot | [`layout::CMD_OFF_ARG0`] + [`CMD_ARG_COUNT`] × [`layout::CMD_ARG_STRIDE`] (64) | `layout.rs` |
+    /// | event slot | [`header::EVENT_SLOT_BYTES`] (64) | `header.rs` |
+    ///
+    /// The body hot slot and the command ring are required regions, so their
+    /// stride is always checked. The other four keep the spec's optional-region
+    /// rule: a **zero** stride means "this flavour does not have that region" and
+    /// stays legal (it lays out no bytes and publishes offset 0), while a
+    /// non-zero stride — a claim about the flavour, not about one creation call —
+    /// is checked even when the call asks for a zero capacity.
+    ///
+    /// Four regions are **not** driven by a spec stride, so there is nothing to
+    /// check and no way for a spec to under-size them: the force report
+    /// (`header::FORCE_REPORT_SLOTS` × `header::FORCE_REPORT_SLOT_SIZE`), the
+    /// integration-params block (`header::INTEGRATION_PARAMS_SIZE`), the
+    /// force-summary block (`header::FORCE_SUMMARY_SIZE`) and the body handle map
+    /// (`segments.rs`'s `HANDLE_ENTRY_BYTES`, 8 bytes per entry) are laid out from
+    /// compiled-in constants.
+    ///
+    /// The same rule governs [`Self::segment_plan`] and
+    /// [`Self::segment_plan_with`]: a spec that would be refused here is never
+    /// planned there.
     pub fn new(
         spec: ArenaSpec,
         max_bodies: u32,
@@ -225,7 +263,7 @@ impl Arena {
         max_events: u32,
         max_commands: u32,
     ) -> Option<Self> {
-        if !spec.is_layout_describable() {
+        if !spec.is_layout_describable() || !segments::record_widths_fit(&spec) {
             return None;
         }
         if max_bodies > spec.max_bodies
@@ -292,7 +330,9 @@ impl Arena {
     /// (and may use it to pre-size its mappings); the tests use it to pin the
     /// plan. `None` when a capacity is out of range, the layout is larger than
     /// [`ArenaSpec::max_total_bytes`], or it would need more than
-    /// [`ArenaSpec::max_segments`] segments.
+    /// [`ArenaSpec::max_segments`] segments, or when a declared region's stride
+    /// is too small to hold one whole record (the same check
+    /// [`Self::new`] applies).
     pub fn segment_plan(
         spec: &ArenaSpec,
         max_bodies: u32,
@@ -316,7 +356,9 @@ impl Arena {
     /// The segment size is a parameter (instead of only the shipped 1 GiB
     /// value) so the plan can be exercised at a size that fits a test, and so a
     /// host that needs a different mapping granularity gets the same rule.
-    /// `segment_bytes` below 4096 is rejected.
+    /// `segment_bytes` below 4096 is rejected, and so is a spec whose declared
+    /// region stride is too small to hold one whole record — a host must never be
+    /// handed a plan for an arena [`Self::new`] would refuse.
     pub fn segment_plan_with(
         spec: &ArenaSpec,
         max_bodies: u32,
@@ -327,6 +369,7 @@ impl Arena {
         max_segments: u32,
     ) -> Option<Vec<SegmentDescriptor>> {
         if !spec.is_layout_describable()
+            || !segments::record_widths_fit(spec)
             || max_bodies > spec.max_bodies
             || max_colliders > spec.max_colliders
             || max_events > spec.max_events
@@ -442,8 +485,21 @@ impl Arena {
     /// ```
     ///
     /// and re-reads on a mismatch (or when `before` was odd) can never mix two
-    /// frames. The stores are `Release` and the loads `Acquire`, so the slot
+    /// frames. The stores are `SeqCst` and the loads `Acquire`, so the slot
     /// writes cannot become visible before the odd marker or after the even one.
+    /// The odd marker is followed by a `SeqCst` fence for the same reason the
+    /// per-slot seqlock has one: a store's release half only orders the writes
+    /// *before* it, and the slot writes come after it (see
+    /// [`crate::holes::publish_slot`]).
+    ///
+    /// The pair is **self-healing**: `begin_frame` forces the word odd whatever
+    /// it currently holds, and `end_frame` forces it back to the next even value.
+    /// A writer whose callback panics between the pair — so the close never runs
+    /// — does not leave the counter permanently odd (which would make every host
+    /// reader retry forever): the next `begin_frame` still marks "writing", and
+    /// the next `end_frame` still restores "stable". Nested `begin_frame` calls
+    /// therefore do not lock the word either; each pair still costs one even
+    /// increment in total.
     ///
     /// Both this and [`Self::end_frame`] are no-ops on an arena whose header is
     /// too small to carry the counter — such an arena keeps the per-slot
@@ -453,9 +509,14 @@ impl Arena {
             return;
         }
         let ptr = self.at(header::OFF_FRAME_GENERATION) as *const AtomicU64;
-        // `fetch_add` makes the counter odd when it was even, which is the state
-        // a correct writer always leaves behind (see `end_frame`).
-        unsafe { (*ptr).fetch_add(1, Ordering::Release) };
+        // `| 1` makes the marker honest even when the pair was mis-sequenced: a
+        // second `begin_frame` without an `end_frame` leaves the word odd instead
+        // of flipping it back to "stable" while slots are still being written.
+        let next = unsafe { (*ptr).load(Ordering::Relaxed) }.wrapping_add(1) | 1;
+        unsafe { (*ptr).store(next, Ordering::SeqCst) };
+        // Full barrier: the slot writes of this frame are sequenced after the odd
+        // marker, and a store's release half alone does not order them behind it.
+        atomic::fence(Ordering::SeqCst);
     }
 
     /// Close a frame: bump `frame_generation` to **even** after the last slot
@@ -463,12 +524,17 @@ impl Arena {
     ///
     /// See [`Self::begin_frame`] for the protocol; the pair of calls is the
     /// cross-slot contract, the per-slot generations stay exactly as they were.
+    /// `& !1` makes a second close a no-op instead of opening a new frame, so a
+    /// close that runs twice never leaves the word odd.
     pub fn end_frame(&self) {
         if !self.has_frame_header() {
             return;
         }
         let ptr = self.at(header::OFF_FRAME_GENERATION) as *const AtomicU64;
-        unsafe { (*ptr).fetch_add(1, Ordering::Release) };
+        let next = unsafe { (*ptr).load(Ordering::Relaxed) }.wrapping_add(1) & !1;
+        // `SeqCst` still carries release ordering: that half is what holds the
+        // frame's slot writes in front of the closing marker.
+        unsafe { (*ptr).store(next, Ordering::SeqCst) };
     }
 
     /// The current value of `frame_generation`.

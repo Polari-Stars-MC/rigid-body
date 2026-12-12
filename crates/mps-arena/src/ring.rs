@@ -46,7 +46,9 @@ use std::sync::atomic::Ordering;
 
 use crate::Arena;
 use crate::header::{
-    CMD_HOST_PROTOCOL_SHIFT, OFF_CMD_REJECTED, OFF_CMD_WRITE, OFF_EVENT_COUNT, OFF_FLAGS,
+    CMD_HOST_PROTOCOL_SHIFT, EVENT_SLOT_BYTES, OFF_CMD_REJECTED, OFF_CMD_WRITE,
+    OFF_EVENT_COLLIDER1, OFF_EVENT_COLLIDER2, OFF_EVENT_COUNT, OFF_EVENT_FLAGS, OFF_EVENT_FORCE0,
+    OFF_EVENT_KIND, OFF_FLAGS,
 };
 use crate::layout::{
     CMD_ARG_COUNT, CMD_ARG_STRIDE, CMD_OFF_ARG0, CMD_OFF_BODY, CMD_OFF_TYPE, Command,
@@ -197,18 +199,22 @@ impl Arena {
 
         let flags: u32 = if sensor { 1 } else { 0 } | if removed { 2 } else { 0 };
 
+        debug_assert!(
+            self.spec.event_slot_stride as usize >= EVENT_SLOT_BYTES,
+            "the event slot stride has to hold at least one whole record",
+        );
         unsafe {
-            (slot as *mut u32).write_unaligned(if started { 0 } else { 1 });
-            (slot.add(4) as *mut u32).write_unaligned(collider1);
-            (slot.add(8) as *mut u32).write_unaligned(collider2);
-            (slot.add(12) as *mut u32).write_unaligned(flags);
+            (slot.add(OFF_EVENT_KIND) as *mut u32).write_unaligned(if started { 0 } else { 1 });
+            (slot.add(OFF_EVENT_COLLIDER1) as *mut u32).write_unaligned(collider1);
+            (slot.add(OFF_EVENT_COLLIDER2) as *mut u32).write_unaligned(collider2);
+            (slot.add(OFF_EVENT_FLAGS) as *mut u32).write_unaligned(flags);
             // Zero out force fields
-            (slot.add(16) as *mut f64).write_unaligned(0.0);
-            (slot.add(24) as *mut f64).write_unaligned(0.0);
-            (slot.add(32) as *mut f64).write_unaligned(0.0);
-            (slot.add(40) as *mut f64).write_unaligned(0.0);
-            (slot.add(48) as *mut f64).write_unaligned(0.0);
-            (slot.add(56) as *mut f64).write_unaligned(0.0);
+            (slot.add(OFF_EVENT_FORCE0) as *mut f64).write_unaligned(0.0);
+            (slot.add(OFF_EVENT_FORCE0 + 8) as *mut f64).write_unaligned(0.0);
+            (slot.add(OFF_EVENT_FORCE0 + 16) as *mut f64).write_unaligned(0.0);
+            (slot.add(OFF_EVENT_FORCE0 + 24) as *mut f64).write_unaligned(0.0);
+            (slot.add(OFF_EVENT_FORCE0 + 32) as *mut f64).write_unaligned(0.0);
+            (slot.add(OFF_EVENT_FORCE0 + 40) as *mut f64).write_unaligned(0.0);
         }
 
         self.event_write
@@ -248,17 +254,21 @@ impl Arena {
 
         let slot = self.event_slot_ptr(write);
 
+        debug_assert!(
+            self.spec.event_slot_stride as usize >= EVENT_SLOT_BYTES,
+            "the event slot stride has to hold at least one whole record",
+        );
         unsafe {
-            (slot as *mut u32).write_unaligned(2); // ContactForce
-            (slot.add(4) as *mut u32).write_unaligned(collider1);
-            (slot.add(8) as *mut u32).write_unaligned(collider2);
-            (slot.add(12) as *mut u32).write_unaligned(0);
-            (slot.add(16) as *mut f64).write_unaligned(total_force_x);
-            (slot.add(24) as *mut f64).write_unaligned(total_force_y);
-            (slot.add(32) as *mut f64).write_unaligned(total_force_z);
-            (slot.add(40) as *mut f64).write_unaligned(total_force_mag);
-            (slot.add(48) as *mut f64).write_unaligned(max_force_x);
-            (slot.add(56) as *mut f64).write_unaligned(max_force_y);
+            (slot.add(OFF_EVENT_KIND) as *mut u32).write_unaligned(2); // ContactForce
+            (slot.add(OFF_EVENT_COLLIDER1) as *mut u32).write_unaligned(collider1);
+            (slot.add(OFF_EVENT_COLLIDER2) as *mut u32).write_unaligned(collider2);
+            (slot.add(OFF_EVENT_FLAGS) as *mut u32).write_unaligned(0);
+            (slot.add(OFF_EVENT_FORCE0) as *mut f64).write_unaligned(total_force_x);
+            (slot.add(OFF_EVENT_FORCE0 + 8) as *mut f64).write_unaligned(total_force_y);
+            (slot.add(OFF_EVENT_FORCE0 + 16) as *mut f64).write_unaligned(total_force_z);
+            (slot.add(OFF_EVENT_FORCE0 + 24) as *mut f64).write_unaligned(total_force_mag);
+            (slot.add(OFF_EVENT_FORCE0 + 32) as *mut f64).write_unaligned(max_force_x);
+            (slot.add(OFF_EVENT_FORCE0 + 40) as *mut f64).write_unaligned(max_force_y);
         }
 
         self.event_write

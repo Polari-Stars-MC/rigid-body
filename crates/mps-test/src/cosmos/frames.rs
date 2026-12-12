@@ -603,6 +603,31 @@ mod tests {
         );
         assert_eq!(ry, 0.0);
         assert_eq!(rz, 0.0);
+        // The four walks that used to have no hop cap carry the same boundary: the
+        // deepest legal chain must still answer, so a guard tripping at `>=` instead
+        // of `>` would reject every standard scene here too.
+        assert_eq!(
+            g.check_single_level_rotation(deepest).unwrap(),
+            Vector::ZERO,
+            "no ancestor of the standard chain rotates"
+        );
+        assert!(
+            g.position_in(ids[0], p(1.0, 2.0, 3.0), deepest).is_ok(),
+            "the lift walk covers the whole chain exactly at the cap"
+        );
+        assert!(
+            g.position_from_root(deepest, p(1.0, 2.0, 3.0)).is_ok(),
+            "the drop walk covers the whole chain exactly at the cap"
+        );
+        // `separation` drives the sector-lattice walk up the same chain; this chain
+        // carries no lattice parameters, which is a normal outcome, not an error.
+        // The coordinates are far enough apart for the root-scale subtraction to stay
+        // resolvable, so a `DepthExceeded` would be the guard misfiring at the cap.
+        assert!(
+            g.separation(ids[0], Position::ORIGIN, deepest, p(1e15, 0.0, 0.0))
+                .is_ok(),
+            "the sector walk still terminates on the deepest legal chain"
+        );
     }
 
     // ------------------------------------------------ Multi-star calibration point

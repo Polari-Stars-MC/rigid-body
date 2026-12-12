@@ -135,7 +135,14 @@ impl FrameGraph {
         // Borrow rather than copy: `Frame` now contains a `BigInt` (the domain index) and is no longer `Copy`.
         let f = self.frame(id).ok_or(FrameError::UnknownFrame)?;
         let mut cur = f;
+        let mut hops = 0u32;
         while let Some(parent_id) = cur.parent() {
+            // Same hop cap as `depth`: a chain past `MAX_FRAME_DEPTH` cannot come from
+            // the constructors, so report it instead of walking for ever.
+            hops += 1;
+            if hops > crate::frames::MAX_FRAME_DEPTH {
+                return Err(FrameError::DepthExceeded);
+            }
             let parent = self.frame(parent_id).ok_or(FrameError::UnknownFrame)?;
             if parent.is_spinning() {
                 return Err(FrameError::NestedRotationNotSupported);

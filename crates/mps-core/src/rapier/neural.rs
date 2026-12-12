@@ -14,6 +14,7 @@ use crate::rapier::ffi::{
     NeuralBoundsDesc, QueryFilterDesc, WorldHandle, neural_activation_from_raw,
     pack_collider_handle, quat_finite, quat_to_rapier, query_filter_from_desc, vec3_finite,
 };
+use crate::rapier::registry::register_builder;
 
 const EPSILON: f64 = 1.0e-9;
 const MAX_SAMPLE_RESOLUTION: u32 = 64;
@@ -254,10 +255,12 @@ fn builder_from_neural(desc: NeuralBoundsDesc, weights: &[f64]) -> *mut Collider
         return std::ptr::null_mut();
     };
 
-    Box::into_raw(Box::new(ColliderBuilderHandle {
+    let builder = Box::into_raw(Box::new(ColliderBuilderHandle {
         inner: ColliderBuilder::new(shape).position(pose),
         voxel_source: None,
-    }))
+    }));
+    register_builder(builder);
+    builder
 }
 
 fn intersect_neural_count(

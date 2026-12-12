@@ -13,17 +13,18 @@ mod tests {
         BODY_COLD_FLAG_CCD_ENABLED, BODY_COLD_FLAG_CHANGED, BODY_COLD_FLAG_ENABLED,
         BODY_COLD_SLOT_BYTES, BODY_SLOT_BYTES, BODY_SLOT_FLAG_CHANGED, BODY_SLOT_FLAGS_OFFSET,
         COLLIDER_SLOT_BYTES, COLLIDER_SLOT_FLAG_CHANGED, COLLIDER_SLOT_FLAGS_OFFSET,
-        FORCE_REPORT_SLOT_SIZE, FORCE_REPORT_SLOTS, JOINT_FLAG_CHANGED, JOINT_FLAG_ENABLED,
-        JOINT_FLAG_VALID, JOINT_SLOT_BYTES, OFF_BODY_COLD_ANGULAR_DAMPING, OFF_BODY_COLD_FLAGS,
-        OFF_BODY_COLD_GENERATION, OFF_BODY_COLD_GRAVITY_SCALE, OFF_BODY_COLD_HANDLE,
-        OFF_BODY_COLD_INV_MASS, OFF_BODY_COLD_LINEAR_DAMPING, OFF_BODY_COLD_LOCKED_AXES,
-        OFF_BODY_COLD_MASS, OFF_BODY_COLD_SLOTS, OFF_BODY_COUNT, OFF_BODY_HANDLE_MAP,
-        OFF_COLLIDER_COUNT, OFF_COLLIDER_SLOTS, OFF_FORCE_LAW_COUNT, OFF_FORCE_REPORT,
-        OFF_JOINT_ANCHOR1, OFF_JOINT_ANCHOR2, OFF_JOINT_BODY1, OFF_JOINT_BODY2, OFF_JOINT_COUNT,
-        OFF_JOINT_DOF_COUNT, OFF_JOINT_FLAGS, OFF_JOINT_HANDLE, OFF_JOINT_IMPULSE, OFF_JOINT_KIND,
-        OFF_JOINT_RESERVED, OFF_JOINT_SLOTS,
+        EVENT_SLOT_BYTES, FORCE_REPORT_SLOT_SIZE, FORCE_REPORT_SLOTS, JOINT_FLAG_CHANGED,
+        JOINT_FLAG_ENABLED, JOINT_FLAG_VALID, JOINT_SLOT_BYTES, OFF_BODY_COLD_ANGULAR_DAMPING,
+        OFF_BODY_COLD_FLAGS, OFF_BODY_COLD_GENERATION, OFF_BODY_COLD_GRAVITY_SCALE,
+        OFF_BODY_COLD_HANDLE, OFF_BODY_COLD_INV_MASS, OFF_BODY_COLD_LINEAR_DAMPING,
+        OFF_BODY_COLD_LOCKED_AXES, OFF_BODY_COLD_MASS, OFF_BODY_COLD_SLOTS, OFF_BODY_COUNT,
+        OFF_BODY_HANDLE_MAP, OFF_COLLIDER_COUNT, OFF_COLLIDER_SLOTS, OFF_EVENT_RING,
+        OFF_FORCE_LAW_COUNT, OFF_FORCE_REPORT, OFF_JOINT_ANCHOR1, OFF_JOINT_ANCHOR2,
+        OFF_JOINT_BODY1, OFF_JOINT_BODY2, OFF_JOINT_COUNT, OFF_JOINT_DOF_COUNT, OFF_JOINT_FLAGS,
+        OFF_JOINT_HANDLE, OFF_JOINT_IMPULSE, OFF_JOINT_KIND, OFF_JOINT_RESERVED, OFF_JOINT_SLOTS,
     };
-    use mps_arena::{Arena, ArenaSpec};
+    use mps_arena::layout::{CMD_ARG_STRIDE, CMD_OFF_ARG0};
+    use mps_arena::{Arena, ArenaSpec, CMD_ARG_COUNT};
 
     /// The wire parameters `mps-core` supplies today.
     fn spec() -> ArenaSpec {
@@ -1078,5 +1079,174 @@ mod tests {
                 "reserved byte {offset} of the joint record is not zero"
             );
         }
+    }
+
+    /// `begin_frame` / `end_frame` heal a mis-sequenced pair instead of leaving
+    /// the frame counter odd.
+    ///
+    /// The writer is `Arena::begin_frame` / `Arena::end_frame` in
+    /// `mps-arena/src/lib.rs`, mirrored here because the frame counter is the
+    /// same seqlock discipline the slots above use — odd while a frame is open,
+    /// even once it is closed — and it is the word a host reads *before* those
+    /// slots. The failure it guards against is a writer that opens a frame and
+    /// then never closes it (a panic in a publish callback, an early return): a
+    /// blindly incremented counter would stay odd forever, and every host reader
+    /// would retry forever.
+    #[test]
+    fn the_frame_counter_heals_a_mis_sequenced_begin_end_pair() {
+        let arena = Arena::new(spec(), 2, 0, 0, 0).expect("arena creation failed");
+
+        // Two opens, one close: the close still lands on an even word, so the
+        // host can read again. Every open leaves the word odd.
+        arena.begin_frame();
+        let first_open = arena.frame_generation();
+        assert_eq!(first_open % 2, 1, "an open frame is odd");
+        arena.begin_frame();
+        let second_open = arena.frame_generation();
+        assert_eq!(second_open % 2, 1, "a second open is still odd");
+        assert!(
+            second_open > first_open,
+            "a second open still advances the marker"
+        );
+        arena.end_frame();
+        let closed = arena.frame_generation();
+        assert_eq!(closed % 2, 0, "one close always restores an even counter");
+
+        // A second close must not open a frame of its own: it stays even and
+        // unchanged, so a caller cannot lock the word odd by closing twice.
+        arena.end_frame();
+        assert_eq!(
+            arena.frame_generation(),
+            closed,
+            "a second close changes nothing"
+        );
+
+        // From the healed counter, the documented pair still advances by two and
+        // the reader loop still sees one whole frame.
+        let before = arena.frame_generation();
+        arena.begin_frame();
+        assert_eq!(arena.frame_generation(), before + 1, "an open frame is odd");
+        arena.end_frame();
+        assert_eq!(
+            arena.frame_generation(),
+            before + 2,
+            "one paired frame advances the counter by two"
+        );
+        assert_eq!(arena.frame_generation() % 2, 0);
+    }
+
+    // -----------------------------------------------------------------------
+    // Minimum record widths: a stride that cannot hold its own record
+    // -----------------------------------------------------------------------
+
+    /// A declared stride one byte below its record's width is refused at creation
+    /// time, for every region a writer addresses as `base + index * stride`.
+    ///
+    /// The refusal has to happen here instead of only in the writers' debug
+    /// assertions: those are compiled out of a release build, and a short stride
+    /// would then make one slot's whole-record write land in the next slot without
+    /// any error. The widths come from the constants the writers use, so this test
+    /// fails if a record grows and the fixture stride does not.
+    #[test]
+    fn a_stride_too_small_for_its_record_is_refused() {
+        let base = spec();
+        // The fixture is the shipped rigid-body geometry: every declared stride is
+        // exactly the published record width.
+        assert_eq!(base.body_slot_stride as usize, BODY_SLOT_BYTES);
+        assert_eq!(base.body_cold_slot_stride as usize, BODY_COLD_SLOT_BYTES);
+        assert_eq!(base.collider_slot_stride as usize, COLLIDER_SLOT_BYTES);
+        assert_eq!(base.joint_slot_stride as usize, JOINT_SLOT_BYTES);
+        assert_eq!(base.event_slot_stride as usize, EVENT_SLOT_BYTES);
+        let command_slot_bytes = CMD_OFF_ARG0 + CMD_ARG_COUNT * CMD_ARG_STRIDE;
+        assert_eq!(
+            base.cmd_slot_stride as usize, command_slot_bytes,
+            "one command slot is its header words plus every argument",
+        );
+
+        // The legal spec still creates an arena: the rejection is about the width,
+        // not about the fixture.
+        assert!(Arena::new(base, 2, 2, 2, 2).is_some());
+
+        let mut body = base;
+        body.body_slot_stride = BODY_SLOT_BYTES as u32 - 1;
+        assert!(
+            Arena::new(body, 2, 0, 0, 0).is_none(),
+            "a body slot one byte short of its record cannot be created",
+        );
+
+        let mut cold = base;
+        cold.body_cold_slot_stride = BODY_COLD_SLOT_BYTES as u32 - 1;
+        assert!(
+            Arena::new(cold, 2, 0, 0, 0).is_none(),
+            "a cold record one byte short of its record cannot be created",
+        );
+
+        let mut collider = base;
+        collider.collider_slot_stride = COLLIDER_SLOT_BYTES as u32 - 1;
+        // The stride describes the flavour, not the call, so a zero collider
+        // capacity does not launder it.
+        assert!(
+            Arena::new(collider, 0, 0, 0, 0).is_none(),
+            "a collider slot one byte short of its record cannot be created",
+        );
+
+        let mut event = base;
+        event.event_slot_stride = EVENT_SLOT_BYTES as u32 - 1;
+        assert!(
+            Arena::new(event, 0, 0, 0, 0).is_none(),
+            "an event slot one byte short of its record cannot be created",
+        );
+
+        let mut joint = base;
+        joint.joint_slot_stride = JOINT_SLOT_BYTES as u32 - 1;
+        assert!(
+            Arena::new(joint, 0, 0, 0, 0).is_none(),
+            "a joint record one byte short of its record cannot be created",
+        );
+
+        let mut command = base;
+        command.cmd_slot_stride = command_slot_bytes as u32 - 1;
+        assert!(
+            Arena::new(command, 0, 0, 0, 0).is_none(),
+            "a command slot one byte short of its record cannot be created",
+        );
+    }
+
+    /// A zero stride keeps its documented "this region is absent" meaning: zero is
+    /// not a width that is too small, and refusing it would make the collider-less,
+    /// event-less, joint-less and cold-less flavours unrepresentable.
+    #[test]
+    fn a_zero_stride_still_means_an_absent_region() {
+        let mut spec = spec();
+        spec.collider_slot_stride = 0;
+        spec.event_slot_stride = 0;
+        spec.joint_slot_stride = 0;
+        spec.max_joints = 0;
+        spec.body_cold_slot_stride = 0;
+        let arena = Arena::new(spec, 2, 0, 0, 2).expect("an absent region is not a short one");
+        assert_eq!(arena.header_u64(OFF_COLLIDER_SLOTS), 0);
+        assert_eq!(arena.header_u64(OFF_EVENT_RING), 0);
+        assert_eq!(arena.header_u64(OFF_JOINT_SLOTS), 0);
+        assert_eq!(arena.header_u64(OFF_BODY_COLD_SLOTS), 0);
+    }
+
+    /// The planning path applies the same rule: a host must never be handed a
+    /// segment plan for an arena [`Arena::new`] would refuse.
+    #[test]
+    fn the_segment_plan_refuses_a_stride_that_cannot_hold_its_record() {
+        assert!(Arena::segment_plan_with(&spec(), 2, 0, 0, 0, 4096, 1024).is_some());
+
+        let mut body = spec();
+        body.body_slot_stride = BODY_SLOT_BYTES as u32 - 1;
+        assert!(Arena::segment_plan_with(&body, 2, 0, 0, 0, 4096, 1024).is_none());
+
+        let mut event = spec();
+        event.event_slot_stride = EVENT_SLOT_BYTES as u32 - 1;
+        assert!(Arena::segment_plan_with(&event, 0, 0, 2, 0, 4096, 1024).is_none());
+
+        // `segment_plan` is the same rule with the spec's own mapping size.
+        let mut collider = spec();
+        collider.collider_slot_stride = COLLIDER_SLOT_BYTES as u32 - 1;
+        assert!(Arena::segment_plan(&collider, 0, 0, 0, 0).is_none());
     }
 }

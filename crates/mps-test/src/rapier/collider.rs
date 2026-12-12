@@ -2,7 +2,8 @@
 mod tests {
     use mps_core::rapier::collider::*;
     use mps_core::rapier::error::{
-        ERR_INVALID_ARGUMENT, ERR_NOT_FOUND, ERR_NULL_POINTER, ERR_OK, last_error_code,
+        ERR_INVALID_ARGUMENT, ERR_NOT_FOUND, ERR_NULL_POINTER, ERR_OK, last_error_clear,
+        last_error_code,
     };
     use mps_core::rapier::ffi::*;
     use mps_core::rapier::rigid_body::{
@@ -176,11 +177,26 @@ mod tests {
             (8, v3(0.5, 0.25, 0.05)), // round cone
             (9, v3(0.5, 0.5, 0.5)),   // round cuboid (border radius 0)
         ];
+        let world = make_world();
         for (shape_type, data) in cases {
             let builder = collider_builder_create(shape_type, data);
             assert!(!builder.is_null(), "shape_type {shape_type}");
-            collider_builder_destroy(builder);
+            // A shape type that only survives `create` is still unusable: build it,
+            // insert it, and read the shape back so the whole chain is covered.
+            let collider = collider_builder_build(builder);
+            assert!(
+                !collider.is_null(),
+                "shape_type {shape_type} did not build into a collider"
+            );
+            let handle = world_insert_collider(world, collider);
+            assert_ne!(handle, 0, "shape_type {shape_type} did not insert");
+            assert_eq!(
+                collider_get_shape_count(world, handle),
+                1,
+                "shape_type {shape_type} must be a single shape"
+            );
         }
+        world_destroy(world);
     }
 
     #[test]
@@ -473,32 +489,122 @@ mod tests {
         assert_eq!(last_error_code(), ERR_NULL_POINTER);
     }
 
-    // ---- builder setters ----
+    #[test]
+    fn builder_destroy_twice_is_rejected() {
+        let builder = make_ball_builder();
+        collider_builder_destroy(builder);
+        last_error_clear();
+        // The second destroy must be refused instead of freeing the same
+        // allocation again.
+        collider_builder_destroy(builder);
+        assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+    }
 
     #[test]
-    fn builder_setters_accept_valid_values() {
+    fn builder_destroy_after_build_is_rejected() {
+        let builder = make_ball_builder();
+        let collider = collider_builder_build(builder);
+        assert!(!collider.is_null());
+        last_error_clear();
+        // `build` consumed the builder, so the pointer is dead.
+        collider_builder_destroy(builder);
+        assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+        collider_destroy_raw(collider);
+    }
+
+    #[test]
+    fn builder_build_twice_is_rejected() {
+        let builder = make_ball_builder();
+        let collider = collider_builder_build(builder);
+        assert!(!collider.is_null());
+        last_error_clear();
+        assert!(collider_builder_build(builder).is_null());
+        assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+        collider_destroy_raw(collider);
+    }
+
+    #[test]
+    fn builder_create_destroy_round_trip_is_clean() {
+        let builder = make_ball_builder();
+        last_error_clear();
+        collider_builder_destroy(builder);
+        assert_eq!(last_error_code(), ERR_OK);
+    }
+
+    // ---- builder setters ----
+
+    /// Every builder setter must accept its value *without* reporting an error,
+    /// and the values it stores must reach the built collider.
+    ///
+    /// The error slot is cleared before each call: asserting it once at the end
+    /// would let an earlier rejection hide behind a later clean call.
+    #[test]
+    fn builder_setters_accept_valid_values_and_reach_the_built_collider() {
         let builder = make_ball_builder();
         let groups = InteractionGroupsDesc {
             memberships: 0b1,
             filter: 0b10,
         };
+        last_error_clear();
         collider_builder_set_translation(builder, v3(1.0, 2.0, 3.0));
+        assert_eq!(last_error_code(), ERR_OK, "set_translation");
+        last_error_clear();
         collider_builder_set_rotation(builder, v3(0.0, 0.5, 0.0));
+        assert_eq!(last_error_code(), ERR_OK, "set_rotation");
+        // `set_pose` runs last, so this pose is the one the build must carry.
+        last_error_clear();
         collider_builder_set_pose(builder, v3(1.0, 0.0, 0.0), identity_quat());
+        assert_eq!(last_error_code(), ERR_OK, "set_pose");
+        last_error_clear();
         collider_builder_set_sensor(builder, Bool::TRUE);
+        assert_eq!(last_error_code(), ERR_OK, "set_sensor");
+        last_error_clear();
         collider_builder_set_friction(builder, 0.8);
+        assert_eq!(last_error_code(), ERR_OK, "set_friction");
+        last_error_clear();
         collider_builder_set_restitution(builder, 0.2);
+        assert_eq!(last_error_code(), ERR_OK, "set_restitution");
+        last_error_clear();
         collider_builder_set_density(builder, 2.5);
+        assert_eq!(last_error_code(), ERR_OK, "set_density");
+        last_error_clear();
         collider_builder_set_collision_groups(builder, groups);
+        assert_eq!(last_error_code(), ERR_OK, "set_collision_groups");
+        last_error_clear();
         collider_builder_set_solver_groups(builder, groups);
+        assert_eq!(last_error_code(), ERR_OK, "set_solver_groups");
+        last_error_clear();
         collider_builder_set_active_events(builder, 1);
+        assert_eq!(last_error_code(), ERR_OK, "set_active_events");
+        last_error_clear();
         collider_builder_set_active_hooks(builder, 1);
+        assert_eq!(last_error_code(), ERR_OK, "set_active_hooks");
+        last_error_clear();
         collider_builder_set_contact_force_event_threshold(builder, 10.0);
-        assert_eq!(last_error_code(), ERR_OK);
+        assert_eq!(
+            last_error_code(),
+            ERR_OK,
+            "set_contact_force_event_threshold"
+        );
 
+        // The stored values must survive `build`: insert the collider and read
+        // back the three properties the ABI can read (pose, density, shape count).
+        let world = make_world();
         let collider = collider_builder_build(builder);
         assert!(!collider.is_null());
-        collider_destroy_raw(collider);
+        let handle = world_insert_collider(world, collider);
+        assert_ne!(handle, 0);
+
+        let t = collider_get_translation(world, handle);
+        assert_eq!((t.x, t.y, t.z), (1.0, 0.0, 0.0));
+        let r = collider_get_rotation(world, handle);
+        assert!(
+            (r.w - 1.0).abs() < 1.0e-12 && r.i.abs() < 1.0e-12,
+            "the pose set on the builder must be the built collider's pose: {r:?}"
+        );
+        assert_eq!(collider_get_density(world, handle), 2.5);
+        assert_eq!(collider_get_shape_count(world, handle), 1);
+        world_destroy(world);
     }
 
     #[test]
@@ -506,28 +612,42 @@ mod tests {
         let groups = InteractionGroupsDesc::default();
         let null = std::ptr::null_mut();
 
+        // Clear before each call: without it a stale code from the previous call
+        // would make the next assertion pass even if that setter never ran.
+        last_error_clear();
         collider_builder_set_translation(null, Vec3::default());
         assert_eq!(last_error_code(), ERR_NULL_POINTER);
+        last_error_clear();
         collider_builder_set_rotation(null, Vec3::default());
         assert_eq!(last_error_code(), ERR_NULL_POINTER);
+        last_error_clear();
         collider_builder_set_pose(null, Vec3::default(), identity_quat());
         assert_eq!(last_error_code(), ERR_NULL_POINTER);
+        last_error_clear();
         collider_builder_set_sensor(null, Bool::TRUE);
         assert_eq!(last_error_code(), ERR_NULL_POINTER);
+        last_error_clear();
         collider_builder_set_friction(null, 0.5);
         assert_eq!(last_error_code(), ERR_NULL_POINTER);
+        last_error_clear();
         collider_builder_set_restitution(null, 0.5);
         assert_eq!(last_error_code(), ERR_NULL_POINTER);
+        last_error_clear();
         collider_builder_set_density(null, 1.0);
         assert_eq!(last_error_code(), ERR_NULL_POINTER);
+        last_error_clear();
         collider_builder_set_collision_groups(null, groups);
         assert_eq!(last_error_code(), ERR_NULL_POINTER);
+        last_error_clear();
         collider_builder_set_solver_groups(null, groups);
         assert_eq!(last_error_code(), ERR_NULL_POINTER);
+        last_error_clear();
         collider_builder_set_active_events(null, 1);
         assert_eq!(last_error_code(), ERR_NULL_POINTER);
+        last_error_clear();
         collider_builder_set_active_hooks(null, 1);
         assert_eq!(last_error_code(), ERR_NULL_POINTER);
+        last_error_clear();
         collider_builder_set_contact_force_event_threshold(null, 1.0);
         assert_eq!(last_error_code(), ERR_NULL_POINTER);
     }
@@ -535,20 +655,28 @@ mod tests {
     #[test]
     fn builder_setters_reject_invalid_values() {
         let builder = make_ball_builder();
+        last_error_clear();
         collider_builder_set_friction(builder, -1.0);
         assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+        last_error_clear();
         collider_builder_set_friction(builder, f64::NAN);
         assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+        last_error_clear();
         collider_builder_set_restitution(builder, -0.5);
         assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+        last_error_clear();
         collider_builder_set_density(builder, -1.0);
         assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+        last_error_clear();
         collider_builder_set_contact_force_event_threshold(builder, -1.0);
         assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+        last_error_clear();
         collider_builder_set_translation(builder, v3(f64::NAN, 0.0, 0.0));
         assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+        last_error_clear();
         collider_builder_set_rotation(builder, v3(f64::NAN, 0.0, 0.0));
         assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+        last_error_clear();
         collider_builder_set_pose(
             builder,
             Vec3::default(),

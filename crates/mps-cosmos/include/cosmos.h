@@ -822,8 +822,17 @@
  * v7: a frame record may carry an exact anchor ([`ArchivedFrame::anchor`]), and the tail gains an
  * optional declared-body-class section ([`ArchivedBody::class`]). Both are optional, so every v1..v6
  * archive still decodes; the reverse does not hold, because an old program cannot know either field.
+ *
+ * v8: the tail gains one section with the **environment configuration** the force laws consume:
+ * the per-body [`PerturbationConfig`](crate::world::PerturbationConfig) of every body that has
+ * one, the world's [`crate::perturbation::SpaceWeather`] and its
+ * [`AtmosphereModel`](mps_formula::spaceflight::AtmosphereModel) override. All three used to be
+ * dropped by a save, so a cold start silently flew a world without drag, radiation pressure,
+ * solar wind, friction, eclipse attenuation, tides and the solar-activity density modulation -
+ * the trajectory diverged from the first step and no number reported an error. A v1..v7 archive
+ * decodes with all three unset and says so through [`WorldArchive::environment_config_lost`].
  */
-#define WORLD_ARCHIVE_VERSION 7
+#define WORLD_ARCHIVE_VERSION 8
 
 /**
  * Oldest version that can be read.

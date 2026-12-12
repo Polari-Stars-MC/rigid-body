@@ -72,12 +72,12 @@ const CUDA_ERROR_CONTEXT_IS_DESTROYED: CuResult = 218;
 
 // ── Result classification ────────────────────────────────────────────────────
 //
-// The host latches a device unhealthy on `STATUS_DEVICE_LOST` and keeps it
-// healthy on anything else, so what a driver failure is *classified* as is
-// behaviour, not cosmetics: an out-of-memory grow that answered "device lost"
-// would refuse every later step, smaller ones included, on a device that is
-// perfectly alive. The three classes below are the three answers a driver
-// failure can honestly get.
+// The host latches a device unhealthy on a *loss* (`STATUS_DEVICE_LOST`, and
+// `STATUS_INTERNAL`, which it maps onto the same reason) and keeps it on a
+// budget, so what a driver failure is *classified* as is behaviour, not
+// cosmetics: an out-of-memory grow that answered "device lost" would refuse every
+// later step, smaller ones included, on a device that is perfectly alive. The
+// three classes below are the three answers a driver failure can honestly get.
 
 /// The status every classified driver result code maps to.
 ///
@@ -90,7 +90,8 @@ const CUDA_ERROR_CONTEXT_IS_DESTROYED: CuResult = 218;
 ///   **loss**, which is the one class the host turns into a one-way latch.
 ///
 /// A code outside this table is a call the driver refused for a reason this
-/// table does not name; [`status_of`] answers it with the catch-all.
+/// table does not name; [`status_of`] answers it with the catch-all documented
+/// there, which is deliberately *not* a loss.
 pub const RESULT_STATUS: &[(CuResult, i32)] = &[
     // Out of device memory: the answer is a budget, not a loss. `cuMemAlloc`
     // answers this when a grow does not fit, and the host's latch turns on the
@@ -113,6 +114,22 @@ pub const RESULT_STATUS: &[(CuResult, i32)] = &[
 /// pinned and reviewed on its own: the mirror in `mps-test` pins this table row
 /// by row, because a host that read an out-of-memory grow as a lost device
 /// would refuse the next, smaller step.
+///
+/// # The catch-all
+///
+/// A code the table does not name answers [`abi::STATUS_BUDGET_EXCEEDED`], like an
+/// allocation that did not fit. The table above names every code that *is* a loss,
+/// so an unclassified one has no evidence behind a claim that the device is gone;
+/// and a loss is exactly the class the host turns into a one-way latch, which would
+/// close a live device for the rest of the process on nothing more than an unknown
+/// number. A budget is the one answer the host keeps the device for: the step falls
+/// back to the CPU and the next one is free to try the driver again.
+///
+/// The cost is stated rather than hidden: a device that is genuinely gone answers a
+/// budget on each step - one refused call, one warning, a CPU step - instead of
+/// latching once. That is a deliberate trade, and it is the same one `mps-cann`
+/// makes for every code it cannot classify: only a code this crate has verified to
+/// mean "the device is gone" may close it.
 pub fn status_of(code: CuResult) -> i32 {
     if code == CUDA_SUCCESS {
         return abi::STATUS_OK;
@@ -121,37 +138,56 @@ pub fn status_of(code: CuResult) -> i32 {
         .iter()
         .find(|(classified, _)| *classified == code)
         .map(|(_, status)| *status)
-        .unwrap_or(abi::STATUS_DEVICE_LOST)
+        .unwrap_or(abi::STATUS_BUDGET_EXCEEDED)
 }
 
 // ── The device the stages share ──────────────────────────────────────────────
 
-/// The device every stage built after the probe runs on.
+/// The device the probe opened, published for the stages built from it.
 ///
-/// The probe opens a device for the fluid stage and the handle keeps it alive;
-/// a stage built later - the limiter, the relaxation - must run on the device
-/// the probe described rather than open a second one, which is the sharing the
-/// CANN and OpenCL backends do through their handle. The first of them to be
-/// built therefore publishes its runtime here and the next one reuses it.
+/// The probe is the only place a device is opened: it describes it, publishes it
+/// here, and then hands it to the three stages - the fluid stage takes the `Arc`
+/// directly, the soft and rigid stages ask for it through [`shared_runtime`].
+/// Without this, a stage built after the probe found the slot empty and opened a
+/// second device under its own policy, which meant a second driver load,
+/// `cuInit` and NVRTC open on the same machine before the first contact step
+/// could run.
 ///
-/// The slot is weak: the device dies with the last stage that holds it, and a
-/// stage built after that opens the next one.
+/// The slot is weak on purpose: the device dies with the last stage that holds
+/// it, and a probe after that opens the next one. A later probe replaces the
+/// value, so the slot always names the most recently opened device.
 static STAGE_RUNTIME: Mutex<Option<Weak<Runtime>>> = Mutex::new(None);
+
+/// The device in the slot, or `None` when it is empty or its last owner went
+/// away.
+fn staged_runtime() -> Option<Arc<Runtime>> {
+    STAGE_RUNTIME.lock().ok()?.as_ref().and_then(Weak::upgrade)
+}
+
+/// Publish the device a probe just opened, so the stages it builds reuse it.
+///
+/// This is the probe's half of the sharing, and it has to run before the first
+/// stage is built: a stage that found an empty slot would open a second device
+/// under the policy it was given instead of the one the probe validated.
+pub fn publish_runtime(runtime: &Arc<Runtime>) {
+    if let Ok(mut live) = STAGE_RUNTIME.lock() {
+        *live = Some(Arc::downgrade(runtime));
+    }
+}
 
 /// The device the stages share, opened on the first call and reused after it.
 ///
-/// `policy` is the one the probe was given, and it applies when the device is
-/// opened; a live device needs no second application of it.
+/// The stage constructors call this, and the probe has normally published
+/// already, so the answer is the device the probe described rather than a second
+/// one. `policy` is the one the probe was given, and it applies only when this
+/// call has to open the device itself; a live device was already gated by the
+/// probe that opened it, under its own caller's policy.
 pub fn shared_runtime(policy: &abi::MpsGpuPolicyV1) -> Result<Arc<Runtime>, Status> {
-    if let Ok(live) = STAGE_RUNTIME.lock()
-        && let Some(runtime) = live.as_ref().and_then(Weak::upgrade)
-    {
-        return Ok(runtime);
+    if let Some(live) = staged_runtime() {
+        return Ok(live);
     }
     let runtime = Arc::new(Runtime::probe(policy)?);
-    if let Ok(mut live) = STAGE_RUNTIME.lock() {
-        *live = Some(Arc::downgrade(&runtime));
-    }
+    publish_runtime(&runtime);
     Ok(runtime)
 }
 

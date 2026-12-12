@@ -6,7 +6,7 @@ use rapier3d::control::{
 };
 
 use crate::rapier::error::{
-    ERR_INVALID_ARGUMENT, ERR_NOT_FOUND, ERR_NULL_POINTER, ffi_guard, set_error,
+    ERR_INVALID_ARGUMENT, ERR_NOT_FOUND, ERR_NULL_POINTER, clear_error, ffi_guard, set_error,
 };
 use crate::rapier::ffi::{
     Bool, CharacterCollision, CharacterControllerHandle, EffectiveCharacterMovement, Quat,
@@ -21,6 +21,12 @@ pub(crate) struct CharacterControllerState {
     pub(crate) collisions: Vec<RapierCharacterCollision>,
 }
 
+// Error-slot convention: like every other module in this crate, a successful
+// call clears the thread-local slot and a failing call reports its code. The
+// entries below used to leave the previous failure in place on success, so a
+// caller that checked `last_error_code` after an accepted write saw a stale
+// error from an earlier rejected one.
+
 /// Creates a new character controller and returns an opaque handle to it.
 ///
 /// # Safety
@@ -31,9 +37,11 @@ pub(crate) struct CharacterControllerState {
 #[unsafe(no_mangle)]
 pub extern "C" fn character_controller_create() -> *mut CharacterControllerHandle {
     ffi_guard(std::ptr::null_mut(), || {
-        Box::into_raw(Box::new(CharacterControllerHandle {
+        let handle = Box::into_raw(Box::new(CharacterControllerHandle {
             inner: CharacterControllerState::default(),
-        }))
+        }));
+        clear_error();
+        handle
     })
 }
 
@@ -46,12 +54,14 @@ pub extern "C" fn character_controller_create() -> *mut CharacterControllerHandl
 pub extern "C" fn character_controller_destroy(controller: *mut CharacterControllerHandle) {
     ffi_guard((), || {
         if controller.is_null() {
+            clear_error();
             return;
         }
 
         unsafe {
             drop(Box::from_raw(controller));
         }
+        clear_error();
     })
 }
 
@@ -74,6 +84,7 @@ pub extern "C" fn character_controller_set_up(
             return;
         }
         controller.inner.controller.up = vec3_to_rapier(up);
+        clear_error();
     })
 }
 
@@ -99,6 +110,7 @@ pub extern "C" fn character_controller_set_offset_absolute(
             return;
         }
         controller.inner.controller.offset = CharacterLength::Absolute(offset);
+        clear_error();
     })
 }
 
@@ -124,6 +136,7 @@ pub extern "C" fn character_controller_set_offset_relative(
             return;
         }
         controller.inner.controller.offset = CharacterLength::Relative(offset);
+        clear_error();
     })
 }
 
@@ -142,6 +155,7 @@ pub extern "C" fn character_controller_set_slide(
             return;
         };
         controller.inner.controller.slide = slide.0 != 0;
+        clear_error();
     })
 }
 
@@ -183,6 +197,7 @@ pub extern "C" fn character_controller_set_autostep(
         } else {
             None
         };
+        clear_error();
     })
 }
 
@@ -213,6 +228,7 @@ pub extern "C" fn character_controller_set_snap_to_ground(
         } else {
             None
         };
+        clear_error();
     })
 }
 
@@ -237,6 +253,7 @@ pub extern "C" fn character_controller_set_slope_angles(
         }
         controller.inner.controller.max_slope_climb_angle = max_climb_angle;
         controller.inner.controller.min_slope_slide_angle = min_slide_angle;
+        clear_error();
     })
 }
 
@@ -292,6 +309,7 @@ pub extern "C" fn character_controller_move_shape(
             |collision| controller.inner.collisions.push(collision),
         );
 
+        clear_error();
         EffectiveCharacterMovement {
             translation: vec3_from_rapier(movement.translation),
             grounded: movement.grounded.into(),
@@ -314,7 +332,9 @@ pub extern "C" fn character_controller_collision_count(
             return 0;
         };
 
-        controller.inner.collisions.len() as u32
+        let count = controller.inner.collisions.len() as u32;
+        clear_error();
+        count
     })
 }
 
@@ -337,6 +357,7 @@ pub extern "C" fn character_controller_get_collision(
             return CharacterCollision::default();
         };
 
+        clear_error();
         CharacterCollision {
             collider: pack_collider_handle(collision.handle),
             character_translation: vec3_from_rapier(collision.character_pos.translation),
@@ -400,6 +421,7 @@ pub extern "C" fn character_controller_solve_impulses(
                 character_mass,
                 controller.inner.collisions.iter(),
             );
+        clear_error();
         Bool::TRUE
     })
 }
@@ -474,6 +496,7 @@ pub extern "C" fn character_controller_move_shape_with_terrain(
             |collision| controller.inner.collisions.push(collision),
         );
 
+        clear_error();
         EffectiveCharacterMovement {
             translation: vec3_from_rapier(movement.translation),
             grounded: movement.grounded.into(),

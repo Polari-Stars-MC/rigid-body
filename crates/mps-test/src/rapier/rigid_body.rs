@@ -1,10 +1,12 @@
 #[cfg(test)]
 mod tests {
     use mps_core::rapier::error::{
-        ERR_INVALID_ARGUMENT, ERR_NOT_FOUND, ERR_NULL_POINTER, ERR_OK, last_error_code,
+        ERR_INVALID_ARGUMENT, ERR_NOT_FOUND, ERR_NULL_POINTER, ERR_OK, last_error_clear,
+        last_error_code,
     };
     use mps_core::rapier::ffi::*;
     use mps_core::rapier::rigid_body::*;
+    use mps_core::rapier::world::world_body_snapshot_count;
     use mps_core::rapier::world::world_create;
     use mps_core::rapier::world::world_destroy;
     use mps_core::rapier::world::world_step;
@@ -27,6 +29,30 @@ mod tests {
         handle
     }
 
+    /// Builds `builder` and inserts the resulting body into `world`, checking
+    /// that both ownership transfers succeed and leave the error slot at
+    /// `ERR_OK`. Returns the world handle of the inserted body.
+    fn build_and_insert(
+        world: *mut WorldHandle,
+        builder: *mut RigidBodyBuilderHandle,
+    ) -> RigidBodyHandleRaw {
+        let body = rigid_body_builder_build(builder);
+        assert!(!body.is_null(), "build failed: {}", last_error_code());
+        assert_eq!(
+            last_error_code(),
+            ERR_OK,
+            "a successful build clears the slot"
+        );
+        let handle = world_insert_rigid_body(world, body);
+        assert_ne!(handle, 0, "insert failed: {}", last_error_code());
+        assert_eq!(
+            last_error_code(),
+            ERR_OK,
+            "a successful insert clears the slot"
+        );
+        handle
+    }
+
     // ---- builder create / build / destroy ----
 
     #[test]
@@ -45,7 +71,13 @@ mod tests {
 
     #[test]
     fn builder_destroy_null_is_noop() {
+        last_error_clear();
         rigid_body_builder_destroy(std::ptr::null_mut());
+        assert_eq!(
+            last_error_code(),
+            ERR_OK,
+            "destroying a null builder must not report an error"
+        );
     }
 
     #[test]
@@ -53,18 +85,86 @@ mod tests {
         let b = rigid_body_builder_create(BodyStatus::Dynamic as u32);
         let body = rigid_body_builder_build(b);
         assert!(!body.is_null());
+        assert_eq!(last_error_code(), ERR_OK);
         rigid_body_destroy_raw(body);
     }
 
     #[test]
     fn destroy_null_body_is_noop() {
+        last_error_clear();
         rigid_body_destroy_raw(std::ptr::null_mut());
+        assert_eq!(
+            last_error_code(),
+            ERR_OK,
+            "destroying a null body must not report an error"
+        );
+    }
+
+    #[test]
+    fn build_handle_double_destroy_is_rejected() {
+        let b = rigid_body_builder_create(BodyStatus::Dynamic as u32);
+        let body = rigid_body_builder_build(b);
+        assert!(!body.is_null());
+        assert_eq!(last_error_code(), ERR_OK);
+        last_error_clear();
+        // The first destroy releases the allocation.
+        rigid_body_destroy_raw(body);
+        assert_eq!(last_error_code(), ERR_OK);
+        // The second destroy must be refused instead of freeing the same
+        // allocation again (that would be heap corruption, not a panic).
+        rigid_body_destroy_raw(body);
+        assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+    }
+
+    #[test]
+    fn builder_destroy_twice_is_rejected() {
+        let b = rigid_body_builder_create(BodyStatus::Dynamic as u32);
+        assert!(!b.is_null());
+        rigid_body_builder_destroy(b);
+        last_error_clear();
+        // The second destroy must be refused instead of freeing the same
+        // allocation again.
+        rigid_body_builder_destroy(b);
+        assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+    }
+
+    #[test]
+    fn builder_destroy_after_build_is_rejected() {
+        let b = rigid_body_builder_create(BodyStatus::Dynamic as u32);
+        let body = rigid_body_builder_build(b);
+        assert!(!body.is_null());
+        last_error_clear();
+        // `build` consumed the builder, so the pointer is dead.
+        rigid_body_builder_destroy(b);
+        assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+        rigid_body_destroy_raw(body);
+    }
+
+    #[test]
+    fn builder_build_twice_is_rejected() {
+        let b = rigid_body_builder_create(BodyStatus::Dynamic as u32);
+        let body = rigid_body_builder_build(b);
+        assert!(!body.is_null());
+        last_error_clear();
+        assert!(rigid_body_builder_build(b).is_null());
+        assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+        rigid_body_destroy_raw(body);
+    }
+
+    #[test]
+    fn builder_create_destroy_round_trip_is_clean() {
+        let b = rigid_body_builder_create(BodyStatus::Fixed as u32);
+        assert!(!b.is_null());
+        last_error_clear();
+        rigid_body_builder_destroy(b);
+        assert_eq!(last_error_code(), ERR_OK);
     }
 
     // ---- builder setters ----
 
     #[test]
     fn builder_set_translation_works() {
+        let world = make_world();
         let b = rigid_body_builder_create(BodyStatus::Dynamic as u32);
         rigid_body_builder_set_translation(
             b,
@@ -74,11 +174,18 @@ mod tests {
                 z: 3.0,
             },
         );
-        rigid_body_builder_destroy(b);
+        assert_eq!(last_error_code(), ERR_OK);
+        let handle = build_and_insert(world, b);
+        let t = rigid_body_get_translation(world, handle);
+        assert!((t.x - 1.0).abs() < 1e-12, "x={}", t.x);
+        assert!((t.y - 2.0).abs() < 1e-12, "y={}", t.y);
+        assert!((t.z - 3.0).abs() < 1e-12, "z={}", t.z);
+        world_destroy(world);
     }
 
     #[test]
     fn builder_set_translation_rejects_nan() {
+        let world = make_world();
         let b = rigid_body_builder_create(BodyStatus::Dynamic as u32);
         rigid_body_builder_set_translation(
             b,
@@ -88,11 +195,17 @@ mod tests {
                 z: 0.0,
             },
         );
-        rigid_body_builder_destroy(b);
+        assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+        // The rejected value must not reach the body: it still starts at the origin.
+        let handle = build_and_insert(world, b);
+        let t = rigid_body_get_translation(world, handle);
+        assert_eq!((t.x, t.y, t.z), (0.0, 0.0, 0.0));
+        world_destroy(world);
     }
 
     #[test]
     fn builder_set_rotation_rejects_nan() {
+        let world = make_world();
         let b = rigid_body_builder_create(BodyStatus::Dynamic as u32);
         rigid_body_builder_set_rotation(
             b,
@@ -102,12 +215,47 @@ mod tests {
                 z: 0.0,
             },
         );
-        rigid_body_builder_destroy(b);
+        assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+        // A rejected axis-angle leaves the identity rotation behind.
+        let handle = build_and_insert(world, b);
+        let q = rigid_body_get_rotation(world, handle);
+        assert!((q.w - 1.0).abs() < 1e-12, "w={}", q.w);
+        assert!(q.i.abs() < 1e-12 && q.j.abs() < 1e-12 && q.k.abs() < 1e-12);
+        world_destroy(world);
+
+        // The accepted form is a scaled axis-angle: (0, 1, 0) is a one-radian
+        // rotation about +Y, i.e. (i, j, k, w) = (0, sin(0.5), 0, cos(0.5)).
+        let world = make_world();
+        let b = rigid_body_builder_create(BodyStatus::Dynamic as u32);
+        rigid_body_builder_set_rotation(
+            b,
+            Vec3 {
+                x: 0.0,
+                y: 1.0,
+                z: 0.0,
+            },
+        );
+        assert_eq!(last_error_code(), ERR_OK);
+        let handle = build_and_insert(world, b);
+        let (sin_half, cos_half) = 0.5f64.sin_cos();
+        let q = rigid_body_get_rotation(world, handle);
+        assert!((q.j - sin_half).abs() < 1e-12, "j={}", q.j);
+        assert!((q.w - cos_half).abs() < 1e-12, "w={}", q.w);
+        assert!(q.i.abs() < 1e-12 && q.k.abs() < 1e-12);
+        world_destroy(world);
     }
 
     #[test]
     fn builder_set_pose_works() {
+        let world = make_world();
         let b = rigid_body_builder_create(BodyStatus::Dynamic as u32);
+        let half = std::f64::consts::FRAC_PI_4;
+        let requested = Quat {
+            i: 0.0,
+            j: 0.0,
+            k: half.sin(),
+            w: half.cos(),
+        };
         rigid_body_builder_set_pose(
             b,
             Vec3 {
@@ -115,18 +263,25 @@ mod tests {
                 y: 0.0,
                 z: 0.0,
             },
-            Quat {
-                i: 0.0,
-                j: 0.0,
-                k: 0.0,
-                w: 1.0,
-            },
+            requested,
         );
-        rigid_body_builder_destroy(b);
+        assert_eq!(last_error_code(), ERR_OK);
+        let handle = build_and_insert(world, b);
+        let t = rigid_body_get_translation(world, handle);
+        assert!((t.x - 1.0).abs() < 1e-12, "x={}", t.x);
+        assert!(t.y.abs() < 1e-12 && t.z.abs() < 1e-12);
+        let q = rigid_body_get_rotation(world, handle);
+        // q and -q encode the same rotation, so compare the whole quaternion
+        // through its dot product with the requested one.
+        let dot = q.i * requested.i + q.j * requested.j + q.k * requested.k + q.w * requested.w;
+        assert!((dot.abs() - 1.0).abs() < 1e-12, "dot={dot}");
+        assert!(q.i.abs() < 1e-12 && q.j.abs() < 1e-12);
+        world_destroy(world);
     }
 
     #[test]
     fn builder_set_additional_mass_properties_rejects_negative_mass() {
+        let world = make_world();
         let b = rigid_body_builder_create(BodyStatus::Dynamic as u32);
         rigid_body_builder_set_additional_mass_properties(
             b,
@@ -138,11 +293,18 @@ mod tests {
                 z: 1.0,
             },
         );
-        rigid_body_builder_destroy(b);
+        assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+        let handle = build_and_insert(world, b);
+        // The rejected mass properties were not folded in: a body without
+        // colliders keeps zero mass even after the step that recomputes it.
+        world_step(world, 1.0 / 60.0);
+        assert_eq!(rigid_body_get_mass(world, handle), 0.0);
+        world_destroy(world);
     }
 
     #[test]
     fn builder_set_linvel_works() {
+        let world = make_world();
         let b = rigid_body_builder_create(BodyStatus::Dynamic as u32);
         rigid_body_builder_set_linvel(
             b,
@@ -152,11 +314,17 @@ mod tests {
                 z: 0.0,
             },
         );
-        rigid_body_builder_destroy(b);
+        assert_eq!(last_error_code(), ERR_OK);
+        let handle = build_and_insert(world, b);
+        let v = rigid_body_get_linvel(world, handle);
+        assert!((v.x - 10.0).abs() < 1e-12, "x={}", v.x);
+        assert!(v.y.abs() < 1e-12 && v.z.abs() < 1e-12);
+        world_destroy(world);
     }
 
     #[test]
     fn builder_set_angvel_works() {
+        let world = make_world();
         let b = rigid_body_builder_create(BodyStatus::Dynamic as u32);
         rigid_body_builder_set_angvel(
             b,
@@ -166,56 +334,210 @@ mod tests {
                 z: 0.0,
             },
         );
-        rigid_body_builder_destroy(b);
+        assert_eq!(last_error_code(), ERR_OK);
+        let handle = build_and_insert(world, b);
+        let w = rigid_body_get_angvel(world, handle);
+        assert!((w.y - 1.0).abs() < 1e-12, "y={}", w.y);
+        assert!(w.x.abs() < 1e-12 && w.z.abs() < 1e-12);
+        world_destroy(world);
     }
 
     #[test]
     fn builder_set_gravity_scale_works() {
+        // Two bodies that differ only in the scale, so the test compares their
+        // fall instead of hard-coding integration details. Both carry an
+        // explicit mass: gravity is applied as force, so a massless body never
+        // falls and the comparison would be vacuous.
+        let world = make_world();
+
         let b = rigid_body_builder_create(BodyStatus::Dynamic as u32);
+        rigid_body_builder_set_additional_mass(b, 5.0);
         rigid_body_builder_set_gravity_scale(b, 0.5);
-        rigid_body_builder_destroy(b);
+        assert_eq!(last_error_code(), ERR_OK);
+        let half = build_and_insert(world, b);
+
+        let b = rigid_body_builder_create(BodyStatus::Dynamic as u32);
+        rigid_body_builder_set_additional_mass(b, 5.0);
+        rigid_body_builder_set_gravity_scale(b, 1.0);
+        assert_eq!(last_error_code(), ERR_OK);
+        let full = build_and_insert(world, b);
+
+        // The first step folds the additional mass into the body, the second
+        // one integrates gravity with it.
+        world_step(world, 0.1);
+        world_step(world, 0.1);
+        let half_fall = rigid_body_get_linvel(world, half).y;
+        let full_fall = rigid_body_get_linvel(world, full).y;
+        assert!(
+            full_fall < -1e-6,
+            "the full-gravity body must fall, got {full_fall}"
+        );
+        assert!(
+            (half_fall / full_fall - 0.5).abs() < 1e-9,
+            "half-scale={half_fall} full-scale={full_fall}"
+        );
+        world_destroy(world);
     }
 
     #[test]
     fn builder_set_linear_damping_rejects_negative() {
+        // Zero gravity: nothing but damping may change the velocity. The
+        // rejected negative coefficient must leave the body undamped, and the
+        // accepted coefficient must actually slow it down.
+        let world = world_create(Vec3::default());
+
         let b = rigid_body_builder_create(BodyStatus::Dynamic as u32);
+        rigid_body_builder_set_additional_mass(b, 1.0);
+        rigid_body_builder_set_linvel(
+            b,
+            Vec3 {
+                x: 2.0,
+                y: 0.0,
+                z: 0.0,
+            },
+        );
         rigid_body_builder_set_linear_damping(b, -0.1);
-        rigid_body_builder_destroy(b);
+        assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+        let undamped = build_and_insert(world, b);
+
+        let b = rigid_body_builder_create(BodyStatus::Dynamic as u32);
+        rigid_body_builder_set_additional_mass(b, 1.0);
+        rigid_body_builder_set_linvel(
+            b,
+            Vec3 {
+                x: 2.0,
+                y: 0.0,
+                z: 0.0,
+            },
+        );
+        rigid_body_builder_set_linear_damping(b, 0.5);
+        assert_eq!(last_error_code(), ERR_OK);
+        let damped = build_and_insert(world, b);
+
+        for _ in 0..3 {
+            world_step(world, 0.1);
+        }
+        let undamped_v = rigid_body_get_linvel(world, undamped).x;
+        let damped_v = rigid_body_get_linvel(world, damped).x;
+        assert!(
+            (undamped_v - 2.0).abs() < 1e-12,
+            "a rejected damping coefficient must not damp, got {undamped_v}"
+        );
+        assert!(
+            damped_v > 0.0 && damped_v < undamped_v,
+            "an accepted damping coefficient must slow the body, got {damped_v}"
+        );
+        world_destroy(world);
     }
 
     #[test]
     fn builder_set_angular_damping_works() {
-        let b = rigid_body_builder_create(BodyStatus::Dynamic as u32);
-        rigid_body_builder_set_angular_damping(b, 0.3);
-        rigid_body_builder_destroy(b);
+        // Zero gravity: only angular damping may change the spin.
+        let world = world_create(Vec3::default());
+
+        let make = |damping: f64, expected_error: u32| {
+            let b = rigid_body_builder_create(BodyStatus::Dynamic as u32);
+            rigid_body_builder_set_additional_mass_properties(
+                b,
+                Vec3::default(),
+                1.0,
+                Vec3 {
+                    x: 1.0,
+                    y: 1.0,
+                    z: 1.0,
+                },
+            );
+            rigid_body_builder_set_angvel(
+                b,
+                Vec3 {
+                    x: 0.0,
+                    y: 2.0,
+                    z: 0.0,
+                },
+            );
+            rigid_body_builder_set_angular_damping(b, damping);
+            assert_eq!(last_error_code(), expected_error);
+            build_and_insert(world, b)
+        };
+        let damped = make(0.3, ERR_OK);
+        let free = make(0.0, ERR_OK);
+
+        for _ in 0..3 {
+            world_step(world, 0.1);
+        }
+        let damped_w = rigid_body_get_angvel(world, damped).y;
+        let free_w = rigid_body_get_angvel(world, free).y;
+        assert!(
+            (free_w - 2.0).abs() < 1e-12,
+            "no angular damping must preserve the spin, got {free_w}"
+        );
+        assert!(
+            damped_w > 0.0 && damped_w < free_w,
+            "angular damping must slow the spin, got {damped_w}"
+        );
+        world_destroy(world);
     }
 
     #[test]
     fn builder_set_can_sleep_works() {
+        let world = make_world();
         let b = rigid_body_builder_create(BodyStatus::Dynamic as u32);
-        rigid_body_builder_set_can_sleep(b, Bool::TRUE);
-        rigid_body_builder_destroy(b);
+        rigid_body_builder_set_can_sleep(b, Bool::FALSE);
+        assert_eq!(last_error_code(), ERR_OK);
+        let handle = build_and_insert(world, b);
+        // There is no `can_sleep` getter on the C ABI, so pin the body the
+        // setter produced: a live dynamic body that is not asleep.
+        assert_eq!(
+            rigid_body_get_status(world, handle),
+            BodyStatus::Dynamic as u32
+        );
+        world_step(world, 1.0 / 60.0);
+        assert_eq!(rigid_body_is_sleeping(world, handle), Bool::FALSE);
+        world_destroy(world);
     }
 
     #[test]
     fn builder_set_enabled_rotations_works() {
+        let world = make_world();
         let b = rigid_body_builder_create(BodyStatus::Dynamic as u32);
         rigid_body_builder_set_enabled_rotations(b, Bool::TRUE, Bool::FALSE, Bool::TRUE);
-        rigid_body_builder_destroy(b);
+        assert_eq!(last_error_code(), ERR_OK);
+        let handle = build_and_insert(world, b);
+        // The locked axes have no read-back entry point on the C ABI; pin that
+        // the tagged builder still produces a live dynamic body.
+        assert_eq!(
+            rigid_body_get_status(world, handle),
+            BodyStatus::Dynamic as u32
+        );
+        world_destroy(world);
     }
 
     #[test]
     fn builder_set_user_data_works() {
+        let world = make_world();
         let b = rigid_body_builder_create(BodyStatus::Dynamic as u32);
         rigid_body_builder_set_user_data(b, 42, 0);
-        rigid_body_builder_destroy(b);
+        assert_eq!(last_error_code(), ERR_OK);
+        let handle = build_and_insert(world, b);
+        // The 128-bit user data has no read-back entry point on the C ABI; pin
+        // that the tagged builder still produces a live dynamic body.
+        assert_eq!(
+            rigid_body_get_status(world, handle),
+            BodyStatus::Dynamic as u32
+        );
+        world_destroy(world);
     }
 
     #[test]
     fn builder_set_additional_mass_rejects_negative() {
+        let world = make_world();
         let b = rigid_body_builder_create(BodyStatus::Dynamic as u32);
         rigid_body_builder_set_additional_mass(b, -5.0);
-        rigid_body_builder_destroy(b);
+        assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+        let handle = build_and_insert(world, b);
+        world_step(world, 1.0 / 60.0);
+        assert_eq!(rigid_body_get_mass(world, handle), 0.0);
+        world_destroy(world);
     }
 
     // ---- world insert / remove / copy ----
@@ -225,6 +547,8 @@ mod tests {
         let b = rigid_body_builder_create(BodyStatus::Dynamic as u32);
         let body = rigid_body_builder_build(b);
         assert_eq!(world_insert_rigid_body(std::ptr::null_mut(), body), 0);
+        assert_eq!(last_error_code(), ERR_NULL_POINTER);
+        // A rejected insert keeps ownership with the caller.
         rigid_body_destroy_raw(body);
     }
 
@@ -232,6 +556,86 @@ mod tests {
     fn world_insert_rejects_null_body() {
         let world = make_world();
         assert_eq!(world_insert_rigid_body(world, std::ptr::null_mut()), 0);
+        assert_eq!(last_error_code(), ERR_NULL_POINTER);
+        assert_eq!(world_body_snapshot_count(world), 0);
+        world_destroy(world);
+    }
+
+    #[test]
+    fn world_insert_same_memory_handle_twice_is_rejected() {
+        let world = make_world();
+        assert_eq!(world_body_snapshot_count(world), 0);
+
+        let b = rigid_body_builder_create(BodyStatus::Dynamic as u32);
+        let body = rigid_body_builder_build(b);
+        assert!(!body.is_null());
+        let handle = world_insert_rigid_body(world, body);
+        assert_ne!(handle, 0);
+        assert_eq!(last_error_code(), ERR_OK);
+        assert_eq!(world_body_snapshot_count(world), 1);
+
+        // The first insert took ownership of the memory handle; inserting the
+        // same pointer again must be refused instead of consuming (and freeing)
+        // it a second time.
+        last_error_clear();
+        assert_eq!(world_insert_rigid_body(world, body), 0);
+        assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+        assert_eq!(
+            world_body_snapshot_count(world),
+            1,
+            "a rejected insert must not add a second body"
+        );
+
+        // The world and the body inserted first survived the rejected call.
+        assert_eq!(
+            rigid_body_get_status(world, handle),
+            BodyStatus::Dynamic as u32
+        );
+        assert_eq!(last_error_code(), ERR_OK);
+        world_destroy(world);
+    }
+
+    #[test]
+    fn builder_set_build_insert_step_round_trip() {
+        let world = make_world();
+        assert_eq!(world_body_snapshot_count(world), 0);
+
+        let b = rigid_body_builder_create(BodyStatus::Dynamic as u32);
+        assert!(!b.is_null());
+        rigid_body_builder_set_translation(
+            b,
+            Vec3 {
+                x: 4.0,
+                y: 5.0,
+                z: 6.0,
+            },
+        );
+        assert_eq!(last_error_code(), ERR_OK);
+
+        let body = rigid_body_builder_build(b);
+        assert!(!body.is_null());
+        assert_eq!(last_error_code(), ERR_OK);
+
+        let handle = world_insert_rigid_body(world, body);
+        assert_ne!(handle, 0);
+        assert_eq!(last_error_code(), ERR_OK);
+        assert_eq!(world_body_snapshot_count(world), 1);
+
+        // The builder's translation is the body's initial translation.
+        let t = rigid_body_get_translation(world, handle);
+        assert!((t.x - 4.0).abs() < 1e-12, "x={}", t.x);
+        assert!((t.y - 5.0).abs() < 1e-12, "y={}", t.y);
+        assert!((t.z - 6.0).abs() < 1e-12, "z={}", t.z);
+
+        // A body without colliders has zero mass, so gravity cannot accelerate
+        // it: the whole round trip keeps the exact pose the builder set.
+        world_step(world, 1.0 / 60.0);
+        assert_eq!(last_error_code(), ERR_OK);
+        assert_eq!(world_body_snapshot_count(world), 1);
+        let stepped = rigid_body_get_translation(world, handle);
+        assert!((stepped.x - 4.0).abs() < 1e-12, "x={}", stepped.x);
+        assert!((stepped.y - 5.0).abs() < 1e-12, "y={}", stepped.y);
+        assert!((stepped.z - 6.0).abs() < 1e-12, "z={}", stepped.z);
         world_destroy(world);
     }
 
@@ -603,38 +1007,57 @@ mod tests {
     fn add_force_on_body() {
         let world = make_world();
         let handle = make_dynamic_body(world);
-        rigid_body_add_force(
-            world,
-            handle,
-            Vec3 {
-                x: 0.0,
-                y: 100.0,
-                z: 0.0,
-            },
-            Bool::TRUE,
+        assert_eq!(
+            rigid_body_add_force(
+                world,
+                handle,
+                Vec3 {
+                    x: 0.0,
+                    y: 100.0,
+                    z: 0.0,
+                },
+                Bool::TRUE,
+            ),
+            Bool::TRUE
         );
+        assert_eq!(last_error_code(), ERR_OK);
+        let f = rigid_body_get_force(world, handle);
+        let f = (f.x, f.y, f.z);
+        assert_eq!(f, (0.0, 100.0, 0.0), "the queued force is readable back");
         world_destroy(world);
     }
 
     #[test]
     fn add_force_rejects_null_world() {
-        rigid_body_add_force(std::ptr::null_mut(), 1, Vec3::default(), Bool::TRUE);
+        last_error_clear();
+        assert_eq!(
+            rigid_body_add_force(std::ptr::null_mut(), 1, Vec3::default(), Bool::TRUE),
+            Bool::FALSE
+        );
+        assert_eq!(last_error_code(), ERR_NULL_POINTER);
     }
 
     #[test]
     fn add_force_rejects_nan() {
         let world = make_world();
         let handle = make_dynamic_body(world);
-        rigid_body_add_force(
-            world,
-            handle,
-            Vec3 {
-                x: f64::NAN,
-                y: 0.0,
-                z: 0.0,
-            },
-            Bool::TRUE,
+        assert_eq!(
+            rigid_body_add_force(
+                world,
+                handle,
+                Vec3 {
+                    x: f64::NAN,
+                    y: 0.0,
+                    z: 0.0,
+                },
+                Bool::TRUE,
+            ),
+            Bool::FALSE
         );
+        assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+        // The rejected force must not be queued.
+        let f = rigid_body_get_force(world, handle);
+        assert_eq!((f.x, f.y, f.z), (0.0, 0.0, 0.0));
         world_destroy(world);
     }
 
@@ -642,16 +1065,24 @@ mod tests {
     fn add_torque_on_body() {
         let world = make_world();
         let handle = make_dynamic_body(world);
-        rigid_body_add_torque(
-            world,
-            handle,
-            Vec3 {
-                x: 0.0,
-                y: 0.0,
-                z: 10.0,
-            },
-            Bool::TRUE,
+        assert_eq!(
+            rigid_body_add_torque(
+                world,
+                handle,
+                Vec3 {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 10.0,
+                },
+                Bool::TRUE,
+            ),
+            Bool::TRUE
         );
+        assert_eq!(last_error_code(), ERR_OK);
+        // The C ABI has no torque getter, so pin the effect on the counterpart
+        // this body does expose: a pure torque must not queue a linear force.
+        let f = rigid_body_get_force(world, handle);
+        assert_eq!((f.x, f.y, f.z), (0.0, 0.0, 0.0));
         world_destroy(world);
     }
 
@@ -708,34 +1139,86 @@ mod tests {
 
     #[test]
     fn apply_impulse_on_body() {
-        let world = make_world();
-        let handle = make_dynamic_body(world);
-        rigid_body_apply_impulse(
-            world,
-            handle,
+        // An impulse changes velocity as impulse / mass, so the body needs a
+        // non-zero mass: a collider-less body is massless unless additional
+        // mass properties are set, and those are folded in during a step.
+        let world = world_create(Vec3::default());
+        let b = rigid_body_builder_create(BodyStatus::Dynamic as u32);
+        rigid_body_builder_set_additional_mass_properties(
+            b,
+            Vec3::default(),
+            2.0,
             Vec3 {
-                x: 5.0,
-                y: 0.0,
-                z: 0.0,
+                x: 1.0,
+                y: 1.0,
+                z: 1.0,
             },
-            Bool::TRUE,
+        );
+        let handle = build_and_insert(world, b);
+        world_step(world, 1.0 / 60.0);
+
+        assert_eq!(
+            rigid_body_apply_impulse(
+                world,
+                handle,
+                Vec3 {
+                    x: 5.0,
+                    y: 0.0,
+                    z: 0.0,
+                },
+                Bool::TRUE,
+            ),
+            Bool::TRUE
+        );
+        assert_eq!(last_error_code(), ERR_OK);
+        let v = rigid_body_get_linvel(world, handle);
+        assert!(
+            (v.x - 2.5).abs() < 1e-9,
+            "an impulse of 5 on a mass of 2 gives 2.5, got x={}",
+            v.x
         );
         world_destroy(world);
     }
 
     #[test]
     fn apply_torque_impulse_on_body() {
-        let world = make_world();
-        let handle = make_dynamic_body(world);
-        rigid_body_apply_torque_impulse(
-            world,
-            handle,
+        // Same shape as the linear case: the impulse is divided by the
+        // (diagonal, unit) angular inertia set through the additional
+        // mass-properties the step folds in.
+        let world = world_create(Vec3::default());
+        let b = rigid_body_builder_create(BodyStatus::Dynamic as u32);
+        rigid_body_builder_set_additional_mass_properties(
+            b,
+            Vec3::default(),
+            1.0,
             Vec3 {
-                x: 0.0,
+                x: 1.0,
                 y: 1.0,
-                z: 0.0,
+                z: 1.0,
             },
-            Bool::TRUE,
+        );
+        let handle = build_and_insert(world, b);
+        world_step(world, 1.0 / 60.0);
+
+        assert_eq!(
+            rigid_body_apply_torque_impulse(
+                world,
+                handle,
+                Vec3 {
+                    x: 0.0,
+                    y: 1.0,
+                    z: 0.0,
+                },
+                Bool::TRUE,
+            ),
+            Bool::TRUE
+        );
+        assert_eq!(last_error_code(), ERR_OK);
+        let w = rigid_body_get_angvel(world, handle);
+        assert!(
+            (w.y - 1.0).abs() < 1e-9,
+            "a torque impulse of 1 on a unit inertia gives 1, got y={}",
+            w.y
         );
         world_destroy(world);
     }
@@ -772,7 +1255,16 @@ mod tests {
     fn enable_ccd_on_body() {
         let world = make_world();
         let handle = make_dynamic_body(world);
-        rigid_body_enable_ccd(world, handle, Bool::TRUE);
+        assert_eq!(rigid_body_enable_ccd(world, handle, Bool::TRUE), Bool::TRUE);
+        assert_eq!(last_error_code(), ERR_OK);
+        // The flag has no getter, but the generic property channel drives the
+        // same switch, so turning it back off through that entry must also
+        // succeed on this body.
+        assert_eq!(
+            rigid_body_set_param(world, handle, RIGID_BODY_PARAM_ENABLE_CCD, 0.0),
+            Bool::TRUE
+        );
+        assert_eq!(last_error_code(), ERR_OK);
         world_destroy(world);
     }
 

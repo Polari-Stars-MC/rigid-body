@@ -45,9 +45,6 @@ pub const BACKEND_CUDA: u32 = 4;
 /// The vendor's PCI id; every device this backend runs on is an NVIDIA one.
 pub const VENDOR_NVIDIA: u32 = 0x10DE;
 
-/// `GpuPrecision::F32`, the only precision these kernels compute in.
-const PRECISION_F32: u32 = 0;
-
 /// `DeviceClass::Discrete`, which is what a CUDA device is.
 const CLASS_DISCRETE: u32 = 0;
 
@@ -122,7 +119,8 @@ fn describe(context: &Arc<Context>) -> Result<abi::MpsGpuInfoV1, Status> {
     info.backend = BACKEND_CUDA;
     info.class = CLASS_DISCRETE;
     info.vendor = VENDOR_NVIDIA;
-    info.precision = PRECISION_F32;
+    // The kernels are built for `f32`, and the ABI names that code once.
+    info.precision = abi::PRECISION_F32;
     info.workgroup_size = abi::WORKGROUP_SIZE;
     Ok(info)
 }

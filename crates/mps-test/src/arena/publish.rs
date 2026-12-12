@@ -488,12 +488,28 @@ mod tests {
         host: &MpsPublisherHostV1,
         frame: &mut Frame,
     ) -> i32 {
-        // SAFETY: `arena` owns its buffer, `config` and `host` outlive the call,
-        // and `frame` is a live local.
+        publish_bytes(arena, arena.size() as u64, config, host, frame)
+    }
+
+    /// [`publish`] with the length the host claims to have mapped.
+    ///
+    /// The pointer still addresses a whole live arena, so a test can describe a
+    /// buffer that is shorter than the header without making the *test* read out
+    /// of bounds: the length alone is the thing under test.
+    fn publish_bytes(
+        arena: &Arena,
+        arena_bytes: u64,
+        config: &MpsPublisherConfigV1,
+        host: &MpsPublisherHostV1,
+        frame: &mut Frame,
+    ) -> i32 {
+        // SAFETY: `arena` owns its buffer for the whole call, `config` and `host`
+        // outlive it, and `frame` is a live local. `arena_bytes` is the host's
+        // claim about the buffer, which is exactly what the driver validates.
         unsafe {
             mps_arena::publish::mps_arena_publish_frame_v1(
                 arena.as_ptr().cast_mut(),
-                arena.size() as u64,
+                arena_bytes,
                 config,
                 host,
                 (frame as *mut Frame).cast::<c_void>(),
@@ -840,6 +856,51 @@ mod tests {
             );
             assert_eq!(arena.frame_generation(), 0, "{why}: no frame opened");
         }
+    }
+
+    /// A length that does not cover the header is refused *before* the driver
+    /// reads a header word, so a host that describes an empty or truncated
+    /// mapping cannot make the frame publisher read past the bytes it described.
+    ///
+    /// The pointer is a whole live arena on purpose: the *length* is the wrong
+    /// part, which is what a host with a partly mapped buffer produces. Without
+    /// the bound, `publish_frame` reads the arena's `max_bodies` word (arena
+    /// offset 16) before it ever compares `arena_bytes` with the header, so a
+    /// zero-length call is an out-of-bounds read of the host's buffer.
+    #[test]
+    fn a_length_shorter_than_the_header_is_refused_before_the_header_is_read() {
+        let arena = full_arena();
+        // `config().header_bytes` is the regional header (176 bytes) the layout
+        // was built with; a buffer shorter than that cannot carry the words the
+        // driver reads out of the header.
+        let header_bytes = u64::from(config().header_bytes);
+        for length in [0u64, 1, 8, 16, header_bytes / 2, header_bytes - 1] {
+            let mut frame = frame_with(vec![record(0)]);
+            assert_eq!(
+                publish_bytes(&arena, length, &config(), &host(), &mut frame),
+                PUBLISH_BAD_CONFIG,
+                "a {length}-byte buffer cannot hold the {header_bytes}-byte header"
+            );
+            assert_eq!(frame.began, 0, "{length}: no frame callback may run");
+            assert_eq!(frame.ended, 0, "{length}: no frame callback may run");
+            assert_eq!(
+                arena.header_u32(OFF_BODY_COUNT),
+                0,
+                "{length}: nothing may be written"
+            );
+            assert_eq!(
+                arena.frame_generation(),
+                0,
+                "{length}: no frame may be opened"
+            );
+        }
+
+        // The new bound is not a blanket refusal: a buffer that covers the header
+        // and its slots still publishes the frame exactly as before.
+        let mut frame = frame_with(vec![record(0)]);
+        assert_eq!(publish(&arena, &config(), &host(), &mut frame), PUBLISH_OK);
+        assert_eq!(arena.header_u32(OFF_BODY_COUNT), 1);
+        assert_eq!(arena.frame_generation() % 2, 0, "the frame is closed again");
     }
 
     /// A record the slot cannot carry stops the frame at that record, and the

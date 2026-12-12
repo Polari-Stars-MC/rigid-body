@@ -344,6 +344,11 @@ impl RegionRecord for MpsJointSlotV1 {
 /// values that live for the call, and every callback in `host` must obey the
 /// same rule for `context`. The caller keeps all of them alive; the driver
 /// copies what it needs and never retains a pointer.
+///
+/// `arena_bytes` shorter than `config.header_bytes` is refused with
+/// [`PUBLISH_BAD_CONFIG`] before any header word is read, so a host that
+/// describes an empty or truncated mapping cannot make the driver read past the
+/// bytes it described.
 unsafe fn publish_frame(
     arena: *mut u8,
     arena_bytes: u64,
@@ -358,6 +363,15 @@ unsafe fn publish_frame(
     let status = config_status(config);
     if status != PUBLISH_OK {
         return status;
+    }
+    // The buffer has to cover the header before the driver reads one header word:
+    // `header_bytes` is the length the layout was built with, but `arena_bytes` is
+    // the length the caller actually mapped. A call with a shorter (or zero)
+    // length would otherwise read `max_bodies` below past the end of the buffer
+    // the caller described. The regional bounds checked further down cannot cover
+    // this, because they are computed from the capacities this read supplies.
+    if arena_bytes < u64::from(config.header_bytes) {
+        return PUBLISH_BAD_CONFIG;
     }
     let (Some(body_count), Some(body_slot)) = (host.body_count, host.body_slot) else {
         // A vtable without the two body callbacks cannot produce a frame, however

@@ -97,6 +97,27 @@ impl RigidDevice {
         let bodies = step.body_count as usize;
         let points = step.point_count as usize;
         if points == 0 || bodies == 0 || step.iterations == 0 {
+            // Nothing to relax: copy the input velocities through, so the caller
+            // always reads a defined result (the soft stage's rule).
+            if bodies > 0
+                && !step.body_rows.is_null()
+                && !out.linear.is_null()
+                && !out.angular.is_null()
+            {
+                let src = unsafe { driver::floats(step.body_rows, bodies * BODY_REALS) };
+                let linear = unsafe { driver::floats_mut(out.linear, bodies * ROW_REALS) };
+                let angular = unsafe { driver::floats_mut(out.angular, bodies * ROW_REALS) };
+                for body in 0..bodies {
+                    let base = body * BODY_REALS;
+                    linear[body * ROW_REALS..body * ROW_REALS + 3]
+                        .copy_from_slice(&src[base..base + 3]);
+                    linear[body * ROW_REALS + 3] = 0.0;
+                    // The angular velocity sits in the second `vec4` row.
+                    angular[body * ROW_REALS..body * ROW_REALS + 3]
+                        .copy_from_slice(&src[base + ROW_REALS..base + ROW_REALS + 3]);
+                    angular[body * ROW_REALS + 3] = 0.0;
+                }
+            }
             return Ok(());
         }
         if step.body_rows.is_null()
