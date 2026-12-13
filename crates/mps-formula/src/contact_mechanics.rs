@@ -3,8 +3,9 @@
 //!
 //! Pure computation only — no access to `WorldHandle`, `RigidBody`, or Rapier
 //! state. Every function returns `None` on an input outside its physical domain
-//! rather than a NaN or a silently clamped value, matching
-//! [docs/formula-numeric-domains.md](../../../docs/formula-numeric-domains.md).
+//! rather than a NaN or a silently clamped value, following the layer-wide
+//! numeric-domain rule: a non-finite or out-of-domain input is rejected, never
+//! approximated.
 //!
 //! ## Why this module exists
 //!

@@ -2,6 +2,12 @@
 # mps-mode-abi, mps-unsafe, the vendored rapier, the build-time helper crates).
 # Runs only when one of those paths changes. Tests: src/formula/ + src/rapier/ +
 # src/guards/ + src/mode_abi/ + src/unsafe_/ in mps-test.
+#
+# The root documents and `devlog/` are part of the trigger set: `guards/`
+# reads them, so a documentation-only change is a real input to this workflow.
+# This is the one workflow that carries them -- the guards are the same tests
+# in every crate workflow and they scan the whole repository, so triggering a
+# second one would run the identical checks again on every other runner.
 
 name: CI core
 
@@ -26,6 +32,15 @@ on:
       - 'rapier/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
+      # Document-only inputs of the `guards` tests: both READMEs carry the
+      # generated scale table (`readme_metrics`), and `docs_index_consistency`
+      # walks every `.md` under `devlog/` plus `AGENTS.md` and `README.md`.
+      # Without these a README-only pull request ran no check at all, which is
+      # how the published counts drifted.
+      - 'README.md'
+      - 'README-en.md'
+      - 'AGENTS.md'
+      - 'devlog/**'
       - '.github/workflows/ci-core.yml'
       - '.github/workflows/_crate.yml'
   pull_request:
@@ -48,6 +63,15 @@ on:
       - 'rapier/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
+      # Document-only inputs of the `guards` tests: both READMEs carry the
+      # generated scale table (`readme_metrics`), and `docs_index_consistency`
+      # walks every `.md` under `devlog/` plus `AGENTS.md` and `README.md`.
+      # Without these a README-only pull request ran no check at all, which is
+      # how the published counts drifted.
+      - 'README.md'
+      - 'README-en.md'
+      - 'AGENTS.md'
+      - 'devlog/**'
       - '.github/workflows/ci-core.yml'
       - '.github/workflows/_crate.yml'
   workflow_dispatch:
@@ -154,4 +178,19 @@ jobs:
         echo '#include "crates/mps-unsafe/include/mps_unsafe.h"' > /tmp/hdr_unsafe.c
         echo 'int main(void) { return 0; }' >> /tmp/hdr_unsafe.c
         gcc -I. -fsyntax-only -std=c11 -Wall -Werror /tmp/hdr_unsafe.c
+        # `abi-audit` and `readme-metrics` were gates only a human could run:
+        # `xtask verify` grew both in the audit, and nothing in CI called them.
+        # The first proves every function the generated headers declare has a
+        # Rust export in the same crate; the second rewrites the marked scale
+        # table of both READMEs from the counts `dump-metrics` publishes and
+        # then fails if the tree changed. Neither needs a GPU or a JVM, so the
+        # cheapest Linux job runs them (one `cargo run`, in process).
+        #
+        # The remaining `verify` steps are skipped because this job already
+        # runs them in the form CI needs: fmt, clippy and the tests above, and
+        # the generated-header diffs here (the test build is what rewrites the
+        # headers, so the diff above is that check). `metrics` is kept because
+        # `verify` compares against `git HEAD` rather than the index.
+        cargo run --locked -p xtask -- verify \
+          --skip fmt,clippy,features,test,build-release,headers,headers-cc,javagen,web-audit
 

@@ -1,5 +1,8 @@
 #[cfg(test)]
 mod tests {
+    use mps_core::rapier::error::{
+        ERR_INVALID_ARGUMENT, ERR_NULL_POINTER, ERR_UNSUPPORTED, last_error_clear, last_error_code,
+    };
     use mps_core::rapier::ffi::*;
     use mps_core::rapier::mirror::*;
     use mps_core::rapier::rigid_body::*;
@@ -18,6 +21,30 @@ mod tests {
             1
         );
         handle
+    }
+
+    /// Read one body pose from the current-tick mirror.
+    fn read_mirrored(world: *const WorldHandle, handle: u64) -> [f64; 7] {
+        let mut out = [0.0f64; 7];
+        assert_eq!(
+            world_body_pose_mirror(world, handle, out.as_mut_ptr(), out.len() as u32),
+            7
+        );
+        out
+    }
+
+    /// Read one body pose blended between the two most recent mirror ticks.
+    fn read_blended(world: *const WorldHandle, handle: u64, alpha: f64) -> [f64; 7] {
+        let mut out = [0.0f64; 7];
+        assert_eq!(
+            world_mirror_pose_blend(world, handle, alpha, out.as_mut_ptr(), out.len() as u32),
+            7
+        );
+        out
+    }
+
+    fn quat_norm(pose: &[f64; 7]) -> f64 {
+        (pose[3] * pose[3] + pose[4] * pose[4] + pose[5] * pose[5] + pose[6] * pose[6]).sqrt()
     }
 
     #[test]
@@ -140,6 +167,7 @@ mod tests {
                     start.wait();
                     let mut worst = std::time::Duration::ZERO;
                     let mut hits = 0usize;
+                    let mut blend_hits = 0usize;
                     for _ in 0..2_000 {
                         for handle in &handles {
                             let mut out = [0.0f64; 7];
@@ -162,9 +190,47 @@ mod tests {
                             for value in out {
                                 assert!(value.is_finite() || written == 0);
                             }
+
+                            // The blend path walks the same seqlock and both
+                            // buffers, so it must never observe a torn pair:
+                            // either 0 (retry budget exhausted / no snapshot)
+                            // or a finite pose with a unit quaternion.
+                            let mut blended = [0.0f64; 7];
+                            let begin = std::time::Instant::now();
+                            let blended_written = world_mirror_pose_blend(
+                                world,
+                                *handle,
+                                0.5,
+                                blended.as_mut_ptr(),
+                                blended.len() as u32,
+                            );
+                            let elapsed = begin.elapsed();
+                            if elapsed > worst {
+                                worst = elapsed;
+                            }
+                            if blended_written == 7 {
+                                blend_hits += 1;
+                                for value in blended {
+                                    assert!(value.is_finite());
+                                }
+                                let norm = blended[3] * blended[3]
+                                    + blended[4] * blended[4]
+                                    + blended[5] * blended[5]
+                                    + blended[6] * blended[6];
+                                assert!(
+                                    (norm - 1.0).abs() < 1.0e-9,
+                                    "the blended pose must be a unit quaternion, norm {norm}"
+                                );
+                            } else {
+                                assert_eq!(blended_written, 0);
+                            }
                         }
                     }
                     assert!(hits > 0, "the mirror never published a pose");
+                    assert!(
+                        blend_hits > 0,
+                        "the blend path never returned a pose from the mirror"
+                    );
                     assert!(
                         worst < std::time::Duration::from_millis(50),
                         "a mirrored read took {worst:?}, which means it waited on the step gate"
@@ -193,6 +259,193 @@ mod tests {
             world_mirror_enable(world, MAX_MIRROR_BODIES + 1),
             Bool::FALSE
         );
+        world_destroy(world);
+    }
+
+    #[test]
+    fn mirror_blend_interpolates_between_the_last_two_ticks() {
+        // Zero gravity and no colliders, so each tick is exactly the pose the
+        // test wrote and the expected midpoint is exact arithmetic.
+        let world = world_create(Vec3::default());
+        let handle = insert_dynamic(world, 0.0, 10.0, 0.0);
+        assert_eq!(world_mirror_enable(world, 16), Bool::TRUE);
+        world_step(world, 1.0 / 60.0);
+        let before = read_mirrored(world, handle);
+        assert!((before[0]).abs() < 1.0e-12 && (before[1] - 10.0).abs() < 1.0e-12);
+
+        // A quarter turn about Z. `world_update_body_poses` takes the published
+        // `Quat { i, j, k, w }` layout, so `k` sits at index 5 and `w` at 6.
+        let diagonal = std::f64::consts::FRAC_1_SQRT_2;
+        let mut pose = [2.0, 10.0, 0.0, 0.0, 0.0, diagonal, diagonal];
+        assert_eq!(
+            world_update_body_poses(world, &handle, pose.as_mut_ptr(), 1, Bool::TRUE),
+            1
+        );
+        world_step(world, 1.0 / 60.0);
+        let after = read_mirrored(world, handle);
+        assert!((after[0] - 2.0).abs() < 1.0e-12);
+
+        // Both endpoints come back bit for bit: a renderer that renders on the
+        // simulation clock must not see a slerp round-trip drift.
+        assert_eq!(read_blended(world, handle, 0.0), before);
+        assert_eq!(read_blended(world, handle, 1.0), after);
+
+        let middle = read_blended(world, handle, 0.5);
+        assert!((middle[0] - 1.0).abs() < 1.0e-12, "halfway in x");
+        assert!(middle[2].abs() < 1.0e-12);
+        // Halfway between identity and a quarter turn is an eighth turn:
+        // the published layout is w first, then x, y, z.
+        let eighth = std::f64::consts::PI / 8.0;
+        assert!(
+            (middle[3] - eighth.cos()).abs() < 1.0e-12,
+            "w = {}",
+            middle[3]
+        );
+        assert!(
+            (middle[6] - eighth.sin()).abs() < 1.0e-12,
+            "z = {}",
+            middle[6]
+        );
+        assert!(middle[4].abs() < 1.0e-12 && middle[5].abs() < 1.0e-12);
+        assert!((quat_norm(&middle) - 1.0).abs() < 1.0e-12);
+        world_destroy(world);
+    }
+
+    #[test]
+    fn mirror_blend_without_a_previous_tick_returns_the_current_pose() {
+        // One publish only: nothing to interpolate from, so every alpha —
+        // including the endpoint that would otherwise read the previous tick —
+        // must report exactly the current pose.
+        let world = world_create(Vec3::default());
+        let handle = insert_dynamic(world, 3.0, 5.0, -1.0);
+        assert_eq!(world_mirror_enable(world, 16), Bool::TRUE);
+        world_step(world, 1.0 / 60.0);
+        let current = read_mirrored(world, handle);
+        for alpha in [-3.0, 0.0, 0.25, 0.5, 1.0, 4.0] {
+            assert_eq!(
+                read_blended(world, handle, alpha),
+                current,
+                "alpha {alpha} with no previous tick"
+            );
+        }
+        world_destroy(world);
+    }
+
+    #[test]
+    fn mirror_blend_clamps_alpha_to_the_two_ticks() {
+        let world = world_create(Vec3::default());
+        let handle = insert_dynamic(world, 0.0, 1.0, 0.0);
+        assert_eq!(world_mirror_enable(world, 8), Bool::TRUE);
+        world_step(world, 1.0 / 60.0);
+        let mut pose = [5.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+        assert_eq!(
+            world_update_body_poses(world, &handle, pose.as_mut_ptr(), 1, Bool::TRUE),
+            1
+        );
+        world_step(world, 1.0 / 60.0);
+
+        let at_zero = read_blended(world, handle, 0.0);
+        let at_one = read_blended(world, handle, 1.0);
+        assert!(at_zero[0].abs() < 1.0e-12 && (at_one[0] - 5.0).abs() < 1.0e-12);
+        assert_eq!(
+            read_blended(world, handle, -4.0),
+            at_zero,
+            "alpha below 0 must clamp to the previous tick"
+        );
+        assert_eq!(
+            read_blended(world, handle, 1.5),
+            at_one,
+            "alpha above 1 must clamp to the current tick"
+        );
+        world_destroy(world);
+    }
+
+    #[test]
+    fn mirror_blend_takes_the_short_arc_for_flipped_quaternions() {
+        let world = world_create(Vec3::default());
+        let handle = insert_dynamic(world, 0.0, 0.0, 0.0);
+        assert_eq!(world_mirror_enable(world, 8), Bool::TRUE);
+        world_step(world, 1.0 / 60.0);
+        // The same rotation as the identity, written with the opposite sign:
+        // a naive lerp of q and -q collapses to the zero quaternion halfway.
+        let mut pose = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0];
+        assert_eq!(
+            world_update_body_poses(world, &handle, pose.as_mut_ptr(), 1, Bool::TRUE),
+            1
+        );
+        world_step(world, 1.0 / 60.0);
+
+        let middle = read_blended(world, handle, 0.5);
+        assert!(
+            (quat_norm(&middle) - 1.0).abs() < 1.0e-12,
+            "the blended quaternion must be unit length: {}",
+            quat_norm(&middle)
+        );
+        assert!(
+            middle[3].abs() > 0.999,
+            "the short arc between q and -q is the identity rotation, got w = {}",
+            middle[3]
+        );
+        assert!(
+            middle[3] > 0.0,
+            "the previous tick's sign must win so a frame does not flip"
+        );
+        world_destroy(world);
+    }
+
+    #[test]
+    fn mirror_blend_rejects_bad_inputs() {
+        let world = world_create(Vec3::default());
+        let handle = insert_dynamic(world, 0.0, 1.0, 0.0);
+        assert_eq!(world_mirror_enable(world, 8), Bool::TRUE);
+        world_step(world, 1.0 / 60.0);
+        let mut out = [0.0f64; 7];
+
+        last_error_clear();
+        assert_eq!(
+            world_mirror_pose_blend(
+                std::ptr::null(),
+                handle,
+                0.5,
+                out.as_mut_ptr(),
+                out.len() as u32
+            ),
+            0
+        );
+        assert_eq!(last_error_code(), ERR_NULL_POINTER);
+
+        assert_eq!(
+            world_mirror_pose_blend(world, handle, 0.5, std::ptr::null_mut(), 7),
+            0
+        );
+        assert_eq!(last_error_code(), ERR_NULL_POINTER);
+
+        assert_eq!(
+            world_mirror_pose_blend(world, handle, 0.5, out.as_mut_ptr(), 6),
+            0
+        );
+        assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+
+        assert_eq!(
+            world_mirror_pose_blend(world, handle, f64::NAN, out.as_mut_ptr(), 7),
+            0
+        );
+        assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+
+        // A handle the snapshot does not carry reports the same code as the
+        // current-pose read.
+        assert_eq!(
+            world_mirror_pose_blend(world, 999_999, 0.5, out.as_mut_ptr(), 7),
+            0
+        );
+        assert_eq!(last_error_code(), ERR_UNSUPPORTED);
+
+        assert_eq!(world_mirror_disable(world), Bool::TRUE);
+        assert_eq!(
+            world_mirror_pose_blend(world, handle, 0.5, out.as_mut_ptr(), 7),
+            0
+        );
+        assert_eq!(last_error_code(), ERR_UNSUPPORTED);
         world_destroy(world);
     }
 }

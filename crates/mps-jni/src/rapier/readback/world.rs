@@ -1,7 +1,19 @@
-//! `rapier` / `readback` / `world`: 5 JNI entries.
+//! `rapier` / `readback` / `world`: 17 JNI entries.
 //!
 //! Purpose: reading the native side back into Java: buffers, arrays, snapshots, state blobs.
 //! Domain: the MPS module the entries drive.
+//!
+//! The last four entries are the read-only half of the lock-free plumbing: the
+//! mirror and ingress rings could be switched on from Java (`worldMirrorEnable`
+//! / `worldIngressEnable`) but every way to ask how they behaved, and every way
+//! to read the shared arena's rejected-command counter, was C-only. They follow
+//! the same out-parameter convention as `worldDynamicBodySnapshot`: a `long`
+//! holding a native address, so a host can point at a `MemorySegment`, a
+//! `ByteBuffer` or an `Unsafe` allocation without a JNI array copy, and pass `0`
+//! to ask for the scalar answer alone.
+
+use mps_core::rapier::ingress as ing;
+use mps_core::rapier::mirror as mir;
 
 use crate::prelude::*;
 
@@ -99,4 +111,67 @@ jni!(long worldGetArenaSegmentHandleBase(long world, int index) {
 // Number of handle-map entries segment `index` holds.
 jni!(long worldGetArenaSegmentHandleCapacity(long world, int index) {
     wo::world_get_shared_arena_segment_handle_capacity(wcp(world), index as u32) as i64
+});
+
+// Bodies carried by the last completed mirror publish, plus the number dropped
+// because the scene outgrew the reserved capacity, written as one `u64` at
+// `out_overflow` (pass `0` for the count alone). Lock-free: like its C
+// counterpart `world_mirror_stats` it reads the published snapshot only, so it
+// answers while `worldStep` is running. Without a world, or with a mirror that
+// was never enabled, the count is `0` and the buffer is left untouched.
+//
+// Java name <-> C export: `worldMirrorStats` <-> `world_mirror_stats`.
+jni!(int worldMirrorStats(long world, long out_overflow) {
+    mir::world_mirror_stats(wcp(world), pm::<u64>(out_overflow)) as jint
+});
+
+// The four ingress counters as consecutive `u64` values at `out_counters`:
+// queued, applied, dropped (ring full), rejected (bad handle or non-finite
+// value at drain). Returns `4` when the block was filled and `0` for a null
+// world, exactly like `world_ingress_stats`; a null `out_counters` is refused
+// with `ERR_NULL_POINTER` instead of being reported as a successful fill.
+// Lock-free, so it can be polled between steps.
+//
+// Java name <-> C export: `worldIngressStats` <-> `world_ingress_stats`.
+jni!(int worldIngressStats(long world, long out_counters) {
+    let counters = pm::<u64>(out_counters);
+    if counters.is_null() {
+        er::set_error(
+            er::ERR_NULL_POINTER,
+            "worldIngressStats: out_counters must point at four u64 values",
+        );
+        return 0;
+    }
+    // SAFETY: the caller documents `out_counters` as four writable `u64`
+    // values; the three offsets after the base stay inside that block.
+    unsafe {
+        ing::world_ingress_stats(
+            wcp(world),
+            counters,
+            counters.add(1),
+            counters.add(2),
+            counters.add(3),
+        ) as jint
+    }
+});
+
+// Commands queued on the ingress ring but not yet applied (`world_ingress_pending`).
+// Lock-free; `0` without a world or with the ring disabled.
+//
+// Java name <-> C export: `worldIngressPending` <-> `world_ingress_pending`.
+jni!(int worldIngressPending(long world) {
+    ing::world_ingress_pending(wcp(world)) as jint
+});
+
+// Shared-arena commands the drain rejected since the arena was created: wrong
+// command-protocol version, unknown `cmd_type`, a body index that is not live,
+// a non-finite argument, a non-unit quaternion or a negative damping. `0` when
+// the world has no arena, and without the `arena` feature. Unlike the three
+// entries above this one takes the world gate, so it must not be polled from a
+// thread that can hold it.
+//
+// Java name <-> C export: `worldArenaRejectedCommands` <->
+// `world_get_shared_arena_rejected_commands`.
+jni!(int worldArenaRejectedCommands(long world) {
+    wo::world_get_shared_arena_rejected_commands(wcp(world)) as jint
 });

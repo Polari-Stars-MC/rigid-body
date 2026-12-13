@@ -1,4 +1,4 @@
-//! `cosmos` / `readback` / `world`: 14 JNI entries.
+//! `cosmos` / `readback` / `world`: 15 JNI entries.
 //!
 //! Purpose: reading the native side back into Java: buffers, arrays, snapshots, state blobs.
 //! Domain: the MPS module the entries drive.
@@ -95,6 +95,18 @@ jni_space!(int cosmosDomainComponentBytes() {
 
 jni_space!(int cosmosDomainIndexBytes() {
     mps_cosmos::ffi::cosmos_domain_index_bytes() as jint
+});
+
+// ABI version of the `cosmos.h` symbol surface (currently 6; the history lives
+// on `mps_cosmos::ffi::COSMOS_ABI_VERSION`). `abiVersion()` reports the
+// **`mps-ffm` probe's** version — a different crate — so before this entry the
+// Java side could not tell which cosmos constant semantics it was linked
+// against. Read it once at deployment, before any frame-level constant or
+// shared-arena stride is trusted.
+//
+// Java name <-> C export: `cosmosAbiVersion` <-> `cosmos_abi_version`.
+jni_space!(int cosmosAbiVersion() {
+    mps_cosmos::ffi::cosmos_abi_version() as jint
 });
 
 // World-level snapshot: save / cold start. path is an **absolute path** (UTF-8 byte string).

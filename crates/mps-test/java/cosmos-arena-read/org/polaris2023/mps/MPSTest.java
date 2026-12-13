@@ -59,6 +59,13 @@ public final class MPSTest {
     private static final long MAGIC_COSMOS = 0x434F534D4152454EL;
     /** Layout version this fixture speaks; header offset 8. */
     private static final int COSMOS_ARENA_VERSION = 5;
+    /**
+     * Version of the {@code cosmos.h} symbol surface these declarations were
+     * written against. Deliberately separate from {@link #COSMOS_ARENA_VERSION}:
+     * the arena layout and the ABI are versioned independently, and the fixture
+     * exists to keep that distinction honest from the Java side.
+     */
+    private static final int COSMOS_ABI_VERSION = 6;
 
     // ── Command protocol v3 (host to engine) ───────────────────────────
     private static final int PROTOCOL_VERSION = 3;
@@ -213,6 +220,11 @@ public final class MPSTest {
 
     public static void main(String[] args) {
         System.load(args[0]);
+        // The ABI self-check a host runs before it trusts any constant below:
+        // `abiVersion()` reports the mps-ffm probe's version, not this surface's.
+        int abi = cosmosAbiVersion();
+        check(abi == COSMOS_ABI_VERSION,
+                "the cosmos ABI must be version " + COSMOS_ABI_VERSION + ", got " + abi);
         // orbitIntegration = 1 keeps the explicit (Verlet) path; no gravity source
         // is registered, so the only motion in this fixture is the velocity given
         // to a builder -- the changed bit then tracks exactly one thing.

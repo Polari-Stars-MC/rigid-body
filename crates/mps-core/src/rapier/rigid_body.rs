@@ -1052,6 +1052,50 @@ pub extern "C" fn rigid_body_get_force(
     })
 }
 
+/// Read the accumulated user torque of a body.
+///
+/// The torque is the one at the moment of the call: everything queued by
+/// `rigid_body_add_torque` / `rigid_body_add_torque_at_local_point` since the
+/// last `rigid_body_reset_torque`. In this fork a user torque is **not** cleared by
+/// a step — it keeps being applied until it is reset — so the read-back stays
+/// valid across steps. `rigid_body_get_force` is the legacy by-value counterpart;
+/// a new vector-valued getter is `_out` because that shape keeps the return value
+/// out of the ABI.
+///
+/// Returns 1 when the torque was written, 0 when `world` or `out_torque` is null
+/// or `handle` does not name a live body (the error slot says which).
+///
+/// # Safety
+///
+/// `world` must be a live pointer returned by `world_create`, or null.
+/// `out_torque` must be a writable pointer to a `Vec3`, or null.
+#[unsafe(no_mangle)]
+pub extern "C" fn rigid_body_torque_out(
+    world: *const WorldHandle,
+    handle: RigidBodyHandleRaw,
+    out_torque: *mut Vec3,
+) -> u32 {
+    ffi_guard(0, || {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
+            set_error(ERR_NULL_POINTER, "world is null");
+            return 0;
+        };
+        if out_torque.is_null() {
+            set_error(ERR_NULL_POINTER, "out_torque is null");
+            return 0;
+        }
+        let Some(body) = live_body(&world.inner.bodies, &world.inner.live_bodies, handle) else {
+            set_error(ERR_NOT_FOUND, "body was not found");
+            return 0;
+        };
+        unsafe {
+            *out_torque = vec3_from_rapier(body.user_torque());
+        }
+        clear_error();
+        1
+    })
+}
+
 /// # Safety
 ///
 /// `world` must be a live pointer returned by `world_create`, or null.
@@ -1672,6 +1716,38 @@ pub extern "C" fn rigid_body_enable_ccd_flag(
     enabled: Bool,
 ) -> u8 {
     ffi_guard(0, || rigid_body_enable_ccd(world, handle, enabled).0)
+}
+
+/// Read whether continuous collision detection is enabled for a body.
+///
+/// The value is the one Rapier actually stores, so it reflects both
+/// `rigid_body_enable_ccd` and the generic property channel
+/// (`rigid_body_set_param` with `RIGID_BODY_PARAM_ENABLE_CCD`).
+///
+/// Returns 1 when CCD is enabled and 0 when it is disabled **or** the query
+/// failed; the error slot distinguishes a real "disabled" from a failure
+/// (`ERR_NULL_POINTER` for a null world, `ERR_NOT_FOUND` for a dead handle).
+///
+/// # Safety
+///
+/// `world` must be a live pointer returned by `world_create`, or null.
+#[unsafe(no_mangle)]
+pub extern "C" fn rigid_body_ccd_enabled(
+    world: *const WorldHandle,
+    handle: RigidBodyHandleRaw,
+) -> u8 {
+    ffi_guard(0, || {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
+            set_error(ERR_NULL_POINTER, "world is null");
+            return 0;
+        };
+        let Some(body) = live_body(&world.inner.bodies, &world.inner.live_bodies, handle) else {
+            set_error(ERR_NOT_FOUND, "body was not found");
+            return 0;
+        };
+        clear_error();
+        body.is_ccd_enabled() as u8
+    })
 }
 
 /// # Safety

@@ -1,4 +1,4 @@
-//! `rapier` / `state` / `rigid_body`: 36 JNI entries.
+//! `rapier` / `state` / `rigid_body`: 38 JNI entries.
 //!
 //! Purpose: the setters and getters of an entity or world property (mass, transform, mode, flags).
 //! Domain: the MPS module the entries drive.
@@ -55,6 +55,11 @@ jni!(double rigidBodyGetMass(long world, long body) { rb::rigid_body_get_mass(wm
 
 jni_e_c!(double_array rigidBodyGetForce(env _env, class _class, long world, long body) { vec3_to_j_double_array(_env, rb::rigid_body_get_force(wcp(world), body as RRaw)) });
 
+// Torque read-back: the C side writes the vector through an out pointer, so the
+// Java surface takes a raw address (see `rigidBodyGetLinvelOut`). The count is 1 on
+// success and 0 when the world/body is invalid (the error slot says which).
+jni!(int rigidBodyGetTorqueOut(long world, long body, long out_torque) { rb::rigid_body_torque_out(wcp(world), body as RRaw, pm::<Vec3>(out_torque)) as jint });
+
 jni_e_c!(double_array rigidBodyGetLinvel(env _env, class _class, long world, long body) { vec3_to_j_double_array(_env, rb::rigid_body_get_linvel(wcp(world), body as RRaw)) });
 
 jni!(void rigidBodyGetLinvelOut(long world, long body, long out_linvel) { rb::rigid_body_get_linvel_out(wcp(world), body as RRaw, pm::<Vec3>(out_linvel)); });
@@ -68,6 +73,10 @@ jni!(void rigidBodyGetAngvelOut(long world, long body, long out_angvel) { rb::ri
 jni!(boolean rigidBodySetAngvel(long world, long body, double x, double y, double z, int wake_up) { rb::rigid_body_set_angvel(wm(world), body as RRaw, v3(x, y, z), jb(wake_up)).0 as jbyte });
 
 jni!(boolean rigidBodyEnableCcd(long world, long body, int enabled) { rb::rigid_body_enable_ccd(wm(world), body as RRaw, jb(enabled)).0 as jbyte });
+
+// The read side of `rigidBodyEnableCcd`: 0 is "disabled" and also the failure
+// answer, so a caller checks `abiLastErrorCode()` to tell the two apart.
+jni!(boolean rigidBodyGetCcdEnabled(long world, long body) { (rb::rigid_body_ccd_enabled(wcp(world), body as RRaw) != 0) as jbyte });
 
 jni!(boolean rigidBodyIsSleeping(long world, long body) { rb::rigid_body_is_sleeping(wcp(world), body as RRaw).0 as jbyte });
 

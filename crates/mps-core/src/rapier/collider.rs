@@ -2129,8 +2129,8 @@ pub extern "C" fn collider_param_abi_version() -> u32 {
 ///    state stays completely unchanged.
 /// 2. **An unknown `param` returns `ERR_INVALID_ARGUMENT`**, with no silent
 ///    treatment as 0.
-/// 3. The property name and value range of each `param` are in
-///    `docs/abi-convergence.md`.
+/// 3. The property name and value range of each `param` are the ones documented
+///    on the matching `COLLIDER_PARAM_*` constant above.
 ///
 /// # Returns
 /// `Bool::TRUE` on success; world null → `ERR_NULL_POINTER`; invalid collider handle

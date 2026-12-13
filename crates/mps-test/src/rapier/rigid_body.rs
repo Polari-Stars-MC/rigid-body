@@ -1079,10 +1079,87 @@ mod tests {
             Bool::TRUE
         );
         assert_eq!(last_error_code(), ERR_OK);
-        // The C ABI has no torque getter, so pin the effect on the counterpart
-        // this body does expose: a pure torque must not queue a linear force.
+        // The torque is read back from the body itself; a pure torque must not
+        // queue a linear force as a side effect.
+        let mut torque = Vec3::default();
+        assert_eq!(rigid_body_torque_out(world, handle, &mut torque), 1);
+        assert_eq!((torque.x, torque.y, torque.z), (0.0, 0.0, 10.0));
         let f = rigid_body_get_force(world, handle);
         assert_eq!((f.x, f.y, f.z), (0.0, 0.0, 0.0));
+        world_destroy(world);
+    }
+
+    /// `rigid_body_torque_out` must report exactly what `add_torque` queued,
+    /// including accumulation and the `reset_torque` drain.
+    #[test]
+    fn torque_out_reads_back_the_queued_torque() {
+        let world = make_world();
+        let handle = make_dynamic_body(world);
+        let torque = Vec3 {
+            x: 1.0,
+            y: -2.0,
+            z: 3.0,
+        };
+        let mut out = Vec3::default();
+        last_error_clear();
+        assert_eq!(rigid_body_torque_out(world, handle, &mut out), 1);
+        assert_eq!(last_error_code(), ERR_OK);
+        assert_eq!((out.x, out.y, out.z), (0.0, 0.0, 0.0));
+
+        assert_eq!(
+            rigid_body_add_torque(world, handle, torque, Bool::TRUE),
+            Bool::TRUE
+        );
+        assert_eq!(rigid_body_torque_out(world, handle, &mut out), 1);
+        assert_eq!((out.x, out.y, out.z), (1.0, -2.0, 3.0));
+
+        // Successive adds accumulate.
+        assert_eq!(
+            rigid_body_add_torque(world, handle, torque, Bool::TRUE),
+            Bool::TRUE
+        );
+        assert_eq!(rigid_body_torque_out(world, handle, &mut out), 1);
+        assert_eq!((out.x, out.y, out.z), (2.0, -4.0, 6.0));
+
+        // This fork keeps a user torque applied until it is reset, so a step is
+        // not a drain and the read-back must survive it.
+        world_step(world, 1.0 / 60.0);
+        assert_eq!(rigid_body_torque_out(world, handle, &mut out), 1);
+        assert_eq!(
+            (out.x, out.y, out.z),
+            (2.0, -4.0, 6.0),
+            "a user torque is sticky across steps in this fork"
+        );
+
+        assert_eq!(
+            rigid_body_reset_torque(world, handle, Bool::TRUE),
+            Bool::TRUE
+        );
+        assert_eq!(rigid_body_torque_out(world, handle, &mut out), 1);
+        assert_eq!((out.x, out.y, out.z), (0.0, 0.0, 0.0));
+        world_destroy(world);
+    }
+
+    #[test]
+    fn torque_out_reports_invalid_inputs() {
+        let world = make_world();
+        let handle = make_dynamic_body(world);
+        let mut out = Vec3::default();
+
+        last_error_clear();
+        assert_eq!(
+            rigid_body_torque_out(world, handle, std::ptr::null_mut()),
+            0
+        );
+        assert_eq!(last_error_code(), ERR_NULL_POINTER);
+
+        last_error_clear();
+        assert_eq!(rigid_body_torque_out(world, 0, &mut out), 0);
+        assert_eq!(last_error_code(), ERR_NOT_FOUND);
+
+        last_error_clear();
+        assert_eq!(rigid_body_torque_out(std::ptr::null(), handle, &mut out), 0);
+        assert_eq!(last_error_code(), ERR_NULL_POINTER);
         world_destroy(world);
     }
 
@@ -1257,14 +1334,54 @@ mod tests {
         let handle = make_dynamic_body(world);
         assert_eq!(rigid_body_enable_ccd(world, handle, Bool::TRUE), Bool::TRUE);
         assert_eq!(last_error_code(), ERR_OK);
-        // The flag has no getter, but the generic property channel drives the
-        // same switch, so turning it back off through that entry must also
-        // succeed on this body.
+        assert_eq!(rigid_body_ccd_enabled(world, handle), 1);
+        // The generic property channel drives the same switch, so turning it
+        // back off through that entry must also be visible to the getter.
         assert_eq!(
             rigid_body_set_param(world, handle, RIGID_BODY_PARAM_ENABLE_CCD, 0.0),
             Bool::TRUE
         );
         assert_eq!(last_error_code(), ERR_OK);
+        assert_eq!(rigid_body_ccd_enabled(world, handle), 0);
+        world_destroy(world);
+    }
+
+    /// The CCD flag round-trips through the ABI: enable -> 1, disable -> 0, and
+    /// a fresh body starts disabled without reporting an error.
+    #[test]
+    fn ccd_enabled_reads_back_the_stored_flag() {
+        let world = make_world();
+        let handle = make_dynamic_body(world);
+        last_error_clear();
+        assert_eq!(rigid_body_ccd_enabled(world, handle), 0);
+        assert_eq!(
+            last_error_code(),
+            ERR_OK,
+            "a disabled flag is a value, not an error"
+        );
+
+        assert_eq!(rigid_body_enable_ccd(world, handle, Bool::TRUE), Bool::TRUE);
+        assert_eq!(last_error_code(), ERR_OK);
+        assert_eq!(rigid_body_ccd_enabled(world, handle), 1);
+
+        assert_eq!(
+            rigid_body_enable_ccd(world, handle, Bool::FALSE),
+            Bool::TRUE
+        );
+        assert_eq!(rigid_body_ccd_enabled(world, handle), 0);
+        world_destroy(world);
+    }
+
+    #[test]
+    fn ccd_enabled_reports_invalid_inputs() {
+        let world = make_world();
+        last_error_clear();
+        assert_eq!(rigid_body_ccd_enabled(world, 0), 0);
+        assert_eq!(last_error_code(), ERR_NOT_FOUND);
+
+        last_error_clear();
+        assert_eq!(rigid_body_ccd_enabled(std::ptr::null(), 0), 0);
+        assert_eq!(last_error_code(), ERR_NULL_POINTER);
         world_destroy(world);
     }
 

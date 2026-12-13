@@ -1,7 +1,9 @@
 use dioxus::prelude::*;
 use dioxus_i18n::t;
 
-use crate::metrics::{CORE_FFI_COUNT, JNI_METHOD_COUNT, VERSION};
+use crate::metrics::{
+    CORE_FFI_COUNT, FFI_COLLIDER, FFI_QUERY, FFI_RIGID_BODY, FFI_WORLD, JNI_METHOD_COUNT, VERSION,
+};
 
 /// Java JNI Bindings — the `org.polaris2023.mps.MPSNative` surface exported by
 /// `mps-jni` via `jni!` / `jni_e_c!` macros.
@@ -83,19 +85,19 @@ jni_e_c!(void collisionEventInstall(long world, long callbackPtr) {{
                 }
                 div { class: "feature-card",
                     h3 { { t!("jni-group-world-title") } }
-                    p { { t!("jni-group-world-desc") } }
+                    p { { t!("jni-group-world-desc", count: FFI_WORLD) } }
                 }
                 div { class: "feature-card",
                     h3 { { t!("jni-group-rb-title") } }
-                    p { { t!("jni-group-rb-desc") } }
+                    p { { t!("jni-group-rb-desc", count: FFI_RIGID_BODY) } }
                 }
                 div { class: "feature-card",
                     h3 { { t!("jni-group-collider-title") } }
-                    p { { t!("jni-group-collider-desc") } }
+                    p { { t!("jni-group-collider-desc", count: FFI_COLLIDER) } }
                 }
                 div { class: "feature-card",
                     h3 { { t!("jni-group-query-title") } }
-                    p { { t!("jni-group-query-desc") } }
+                    p { { t!("jni-group-query-desc", count: FFI_QUERY) } }
                 }
                 div { class: "feature-card",
                     h3 { { t!("jni-group-events-title") } }

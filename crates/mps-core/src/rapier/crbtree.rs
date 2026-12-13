@@ -7,6 +7,7 @@ use crate::rapier::error::{
 use crate::rapier::ffi::{
     AabbDesc, Bool, CRbTreeHandle, MAX_OUTPUT_CAPACITY, MAX_TREE_ENTRIES, Vec3,
 };
+use crate::rapier::registry::{HandleFamily, register_handle, take_handle};
 
 #[derive(Clone, Copy, Debug)]
 struct Aabb {
@@ -98,9 +99,13 @@ impl CRbTreeIndex {
 #[unsafe(no_mangle)]
 pub extern "C" fn crb_tree_create() -> *mut CRbTreeHandle {
     ffi_guard(std::ptr::null_mut(), || {
-        Box::into_raw(Box::new(CRbTreeHandle {
+        let tree = Box::into_raw(Box::new(CRbTreeHandle {
             inner: CRbTreeIndex::new(),
-        }))
+        }));
+        // The registry entry is what makes a second destroy detectable: without
+        // it the destroy entry point would free the same box twice.
+        register_handle(HandleFamily::CRbTree, tree);
+        tree
     })
 }
 
@@ -109,11 +114,18 @@ pub extern "C" fn crb_tree_create() -> *mut CRbTreeHandle {
 /// # Safety
 ///
 /// `tree` must be null or a pointer returned by `crb_tree_create`; it must not
-/// be used again after this call.
+/// be used again after this call. A handle that was already destroyed reports
+/// `ERR_INVALID_ARGUMENT` and frees nothing.
 #[unsafe(no_mangle)]
 pub extern "C" fn crb_tree_destroy(tree: *mut CRbTreeHandle) {
     ffi_guard((), || {
         if tree.is_null() {
+            return;
+        }
+        // Ownership transfer. A pointer that is no longer registered was already
+        // destroyed; freeing it here would be a double free.
+        if !take_handle(HandleFamily::CRbTree, tree) {
+            set_error(ERR_INVALID_ARGUMENT, "crb_tree was already destroyed");
             return;
         }
 

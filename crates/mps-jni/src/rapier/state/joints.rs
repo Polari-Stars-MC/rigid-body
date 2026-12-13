@@ -1,4 +1,4 @@
-//! `rapier` / `state` / `joints`: 14 JNI entries.
+//! `rapier` / `state` / `joints`: 16 JNI entries.
 //!
 //! Purpose: the setters and getters of an entity or world property (mass, transform, mode, flags).
 //! Domain: the MPS module the entries drive.
@@ -16,6 +16,15 @@ jni!(void jointBuilderSetLimits(long builder, int axis, double min, double max) 
 jni!(void jointBuilderSetMotorVelocity(long builder, int axis, double target_vel, double factor) { jo::joint_builder_set_motor_velocity(m::<JBH>(builder), joint_axis(axis), target_vel, factor); });
 
 jni!(void jointBuilderSetMotorPosition(long builder, int axis, double target_pos, double stiffness, double damping) { jo::joint_builder_set_motor_position(m::<JBH>(builder), joint_axis(axis), target_pos, stiffness, damping); });
+
+// Stored limits of an inserted impulse joint: one `limit_axes` mask plus six
+// `(min, max)` pairs. The return value is the number of doubles written
+// (`JOINT_LIMITS_OUT_LEN`), or 0 for a null world / out / unknown joint.
+jni!(int worldJointLimitsOut(long world, long joint, long out) { jo::world_joint_limits_out(wcp(world), joint as JRaw, pm::<f64>(out)) as jint });
+
+// Stored motors of an inserted impulse joint: one `motor_axes` mask plus six rows
+// of `target_pos`, `target_vel`, `stiffness`, `damping`, `max_force`, `model`.
+jni!(int worldJointMotorOut(long world, long joint, long out) { jo::world_joint_motor_out(wcp(world), joint as JRaw, pm::<f64>(out)) as jint });
 
 // Force/torque servo for impulse joints (C ABI `world_joint_set_motor`). The multibody side has its own
 // `worldMultibodyJointSetMotor`; the two signatures differ and cannot replace each other -- Java declares both separately.

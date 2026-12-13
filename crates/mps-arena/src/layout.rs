@@ -32,7 +32,7 @@
 //! # Two payloads, one protocol
 //!
 //! The arena protocol is shared by every crate that publishes a shared-memory
-//! arena, but the *layout numbers* are not: `mps-core` publishes a 128-byte body
+//! arena, but the *layout numbers* are not: `mps-core` publishes a 144-byte body
 //! slot, `mps-cosmos` a 256-byte one, each crate writes its own magic and layout
 //! version into the header, and each one keeps its own capacity caps.  Those
 //! differences are not hard-coded here — [`ArenaSpec`] carries them, so the same
@@ -222,10 +222,10 @@ pub const QUAT_NORM_TOLERANCE: f64 = 1e-3;
 ///
 /// Everything the machinery in this crate needs to describe *a particular
 /// arena's* layout lives here, so the same code drives an arena whose stops are
-/// 128-byte body slots carrying a pose, both velocities and a rotation (a
-/// rigid-body physics world) and one whose slots carry a 256-byte coordinate
-/// index (a space simulator) without either crate hard-coding the other's
-/// numbers.
+/// 144-byte body slots carrying a pose, both velocities, a rotation and a change
+/// flag (a rigid-body physics world) and one whose slots carry a 256-byte
+/// coordinate index (a space simulator) without either crate hard-coding the
+/// other's numbers.
 ///
 /// The values are the ones the arena crate already publishes to its own C
 /// header: the magic and version words identify which arena a host mapped, the
@@ -286,7 +286,7 @@ pub struct ArenaSpec {
     /// body capacity, not a separate word — and carries the per-body fields a
     /// per-frame loop almost never reads (mass, damping, gravity scale, locked
     /// axes, the enable/CCD flags). Keeping them out of the hot slot is what lets
-    /// a per-frame read touch one 128-byte slot per body instead of two.
+    /// a per-frame read touch one 144-byte slot per body instead of two.
     pub body_cold_slot_stride: u32,
     /// Largest accepted body capacity.
     pub max_bodies: u32,

@@ -831,8 +831,18 @@
  * solar wind, friction, eclipse attenuation, tides and the solar-activity density modulation -
  * the trajectory diverged from the first step and no number reported an error. A v1..v7 archive
  * decodes with all three unset and says so through [`WorldArchive::environment_config_lost`].
+ *
+ * v9: the tail gains two further sections with the **configuration** of the two runtime scenes the
+ * world can own: the [`FlightConfig`] of every attached flight controller
+ * ([`ArchivedFlightController`]), and the radio sub-world's enabled flag / wave speed /
+ * transceiver table / reflector table ([`ArchivedRadio`]). Both used to be dropped by a save, so a
+ * cold start silently turned a flying aircraft back into a falling rigid body and a radio scene
+ * into a dead one - with no number reporting an error. The runtime half (pilot controls, step
+ * counter, signals in flight, wavefront clock) is deliberately **not** stored. A v1..v8 archive
+ * decodes with no controller and radio disabled, and says so through
+ * [`WorldArchive::flight_controllers_lost`] / [`WorldArchive::radio_config_lost`].
  */
-#define WORLD_ARCHIVE_VERSION 8
+#define WORLD_ARCHIVE_VERSION 9
 
 /**
  * Oldest version that can be read.

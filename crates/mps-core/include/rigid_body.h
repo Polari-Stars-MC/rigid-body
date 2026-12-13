@@ -210,6 +210,20 @@
  */
 #define G 6.67430e-11
 
+/**
+ * Number of `f64` values `world_joint_limits_out` writes.
+ *
+ * One `limit_axes` mask plus six `(min, max)` pairs, one per joint axis.
+ */
+#define JOINT_LIMITS_OUT_LEN 13
+
+/**
+ * Number of `f64` values `world_joint_motor_out` writes.
+ *
+ * One `motor_axes` mask plus six motor rows of six fields each.
+ */
+#define JOINT_MOTOR_OUT_LEN 37
+
 #define MAGIC 1414745680
 
 /**
@@ -570,6 +584,16 @@
  */
 #define MPS_CORE_CMD_SLOT_STRIDE 64
 
+/**
+ * Event record stride — the 64-byte event record `mps_arena::header` owns.
+ *
+ * A literal (not `mps_arena::header::EVENT_SLOT_BYTES`) for the same reason as
+ * [`MPS_CORE_CMD_ARG_COUNT`]: cbindgen emits this const as the C macro
+ * `EVENT_SLOT_STRIDE` and cannot render a cross-crate path into a macro body,
+ * so the number stays here and is pinned to `mps-arena`'s value by an assertion
+ * below — a drift fails the build instead of publishing a header that disagrees
+ * with the ring behind it.
+ */
 #define EVENT_SLOT_STRIDE 64
 
 /**
@@ -3701,7 +3725,7 @@ struct AnvilKitAppHandle *anvilkit_app_create(void);
  * `app` must be null or a handle returned by `anvilkit_app_create` that has
  * not been destroyed yet; ownership transfers back to Rust and the handle is
  * invalid after this call. A second call on the same pointer reports
- * `ERR_INVALID_ARGUMENT` and frees nothing.
+ * `ERR_INVALID_ARGUMENT` and frees nothing (and does not read the freed box).
  */
 void anvilkit_app_destroy(struct AnvilKitAppHandle *app);
 
@@ -5038,8 +5062,8 @@ uint32_t collider_param_abi_version(void);
  *    state stays completely unchanged.
  * 2. **An unknown `param` returns `ERR_INVALID_ARGUMENT`**, with no silent
  *    treatment as 0.
- * 3. The property name and value range of each `param` are in
- *    `docs/abi-convergence.md`.
+ * 3. The property name and value range of each `param` are the ones documented
+ *    on the matching `COLLIDER_PARAM_*` constant above.
  *
  * # Returns
  * `Bool::TRUE` on success; world null → `ERR_NULL_POINTER`; invalid collider handle
@@ -5540,6 +5564,147 @@ void character_controller_set_slope_angles(struct CharacterControllerHandle *con
                                            double min_slide_angle);
 
 /**
+ * Read back the controller's up vector.
+ *
+ * Writes three `f64`s (`x`, `y`, `z`) into `out` and returns `ERR_OK`, or
+ * returns a non-zero code without touching the buffer (null world, controller
+ * or `out`).
+ *
+ * # Safety
+ *
+ * `out` must point to a writable `Vec3`; `world` / `controller` must be null or
+ * live handles (see the module's read-back note).
+ */
+uint32_t character_controller_get_up(const struct WorldHandle *world,
+                                     const struct CharacterControllerHandle *controller,
+                                     struct Vec3 *out);
+
+/**
+ * Read back the controller's offset distance.
+ *
+ * Writes the stored number (`f64`) — see
+ * [`character_controller_get_offset_kind`] for whether it is an absolute
+ * distance or a fraction of the character shape — and returns `ERR_OK`, or a
+ * non-zero code without touching the buffer.
+ *
+ * # Safety
+ *
+ * `out` must point to one writable `f64`; `world` / `controller` must be null
+ * or live handles.
+ */
+uint32_t character_controller_get_offset(const struct WorldHandle *world,
+                                         const struct CharacterControllerHandle *controller,
+                                         double *out);
+
+/**
+ * Read back whether the offset read by `character_controller_get_offset` is
+ * absolute or relative.
+ *
+ * Returns `0` for `CharacterLength::Absolute` and `1` for
+ * `CharacterLength::Relative`. On failure `0` is returned and the error slot
+ * holds the code (`last_error_code`), which is what distinguishes a rejected
+ * call from an absolute offset; the null-world, null-controller and stale-world
+ * cases are all reported that way.
+ *
+ * # Safety
+ *
+ * `world` / `controller` must be null or live handles.
+ */
+uint8_t character_controller_get_offset_kind(const struct WorldHandle *world,
+                                             const struct CharacterControllerHandle *controller);
+
+/**
+ * Read back whether the character slides along walls.
+ *
+ * Returns `1` when enabled and `0` when disabled. On failure `0` is returned
+ * and the error slot holds the code.
+ *
+ * # Safety
+ *
+ * `world` / `controller` must be null or live handles.
+ */
+uint8_t character_controller_get_slide(const struct WorldHandle *world,
+                                       const struct CharacterControllerHandle *controller);
+
+/**
+ * Read back the autostep geometry.
+ *
+ * Writes two `f64`s into `out`: `out[0]` is `max_height`, `out[1]` is
+ * `min_width`, both as stored (absolute metres or a shape fraction — the
+ * controller keeps only the number, as the setter takes only a number). When
+ * autostep is disabled both slots are written as `0.0`; whether it is enabled,
+ * and whether it also steps over dynamic bodies, is reported by
+ * [`character_controller_get_flags`]. Returns `ERR_OK`, or a non-zero code
+ * without touching the buffer.
+ *
+ * # Safety
+ *
+ * `out` must point to two writable `f64`s; `world` / `controller` must be null
+ * or live handles.
+ */
+uint32_t character_controller_get_autostep(const struct WorldHandle *world,
+                                           const struct CharacterControllerHandle *controller,
+                                           double *out);
+
+/**
+ * Read back the snap-to-ground setting.
+ *
+ * Writes two `f64`s into `out`: `out[0]` is the stored distance and `out[1]` is
+ * reserved and always written as `0.0` — this controller has no snap angle
+ * (the setter takes only a distance), and whether snapping is enabled is
+ * reported by [`character_controller_get_flags`]. When snapping is disabled
+ * both slots are `0.0`. Returns `ERR_OK`, or a non-zero code without touching
+ * the buffer.
+ *
+ * # Safety
+ *
+ * `out` must point to two writable `f64`s; `world` / `controller` must be null
+ * or live handles.
+ */
+uint32_t character_controller_get_snap_to_ground(const struct WorldHandle *world,
+                                                 const struct CharacterControllerHandle *controller,
+                                                 double *out);
+
+/**
+ * Read back the slope angles, in radians.
+ *
+ * Writes two `f64`s into `out`: `out[0]` is `max_slope_climb_angle`,
+ * `out[1]` is `min_slope_slide_angle`. Returns `ERR_OK`, or a non-zero code
+ * without touching the buffer.
+ *
+ * # Safety
+ *
+ * `out` must point to two writable `f64`s; `world` / `controller` must be null
+ * or live handles.
+ */
+uint32_t character_controller_get_slope_angles(const struct WorldHandle *world,
+                                               const struct CharacterControllerHandle *controller,
+                                               double *out);
+
+/**
+ * Read back the boolean settings as a bit mask.
+ *
+ * Bit layout (`1` = enabled, `0` = disabled):
+ *
+ * * `0x01` — `slide`;
+ * * `0x02` — `autostep` is enabled;
+ * * `0x04` — the enabled `autostep` also steps over dynamic bodies (`0` while
+ *   autostep is disabled);
+ * * `0x08` — `snap_to_ground` is enabled.
+ *
+ * This is the companion the numeric getters do not cover: `autostep` and
+ * `snap_to_ground` are optional in the controller, and their two-slot read-backs
+ * carry only the numbers. On failure `0` is returned and the error slot holds
+ * the code.
+ *
+ * # Safety
+ *
+ * `world` / `controller` must be null or live handles.
+ */
+uint8_t character_controller_get_flags(const struct WorldHandle *world,
+                                       const struct CharacterControllerHandle *controller);
+
+/**
  * # Safety
  *
  * `world` must be a valid world pointer and `controller` a valid pointer returned by
@@ -5620,7 +5785,8 @@ struct CRbTreeHandle *crb_tree_create(void);
  * # Safety
  *
  * `tree` must be null or a pointer returned by `crb_tree_create`; it must not
- * be used again after this call.
+ * be used again after this call. A handle that was already destroyed reports
+ * `ERR_INVALID_ARGUMENT` and frees nothing.
  */
 void crb_tree_destroy(struct CRbTreeHandle *tree);
 
@@ -8498,6 +8664,93 @@ struct Bool world_joint_axis_state(struct WorldHandle *world,
                                    double *out_angle);
 
 /**
+ * Read the stored limits of an impulse joint.
+ *
+ * `out` receives `JOINT_LIMITS_OUT_LEN` `f64` values, written only on success:
+ *
+ * | index | meaning |
+ * |---|---|
+ * | `0` | `limit_axes` bitmask: bit `i` set means axis `i` is limited |
+ * | `1 + 2 * i` | `limits[i].min` |
+ * | `2 + 2 * i` | `limits[i].max` |
+ *
+ * Axes use the C ABI order: `0` = LinX, `1` = LinY, `2` = LinZ, `3` = AngX,
+ * `4` = AngY, `5` = AngZ. Slots whose mask bit is clear still hold a value the
+ * solver ignores, so a caller must test the mask instead of reading a default
+ * range as a real limit.
+ *
+ * The fork stores each joint type's single limit pair on a fixed slot no matter
+ * which axis the MPS builder was given, and that slot is what this getter
+ * reports:
+ *
+ * * revolute -> AngX (the builder's principal axis lives in the local frames,
+ *   not in a different limit slot);
+ * * prismatic -> LinX;
+ * * rope -> LinX, `[0, max_dist]` from the constructor
+ *   (`joint_builder_set_limits` is ignored for this type);
+ * * wheel -> LinY, `[0, rest_length]` from the constructor (`set_limits` is
+ *   ignored);
+ * * spherical -> the axis passed to `joint_builder_set_limits`;
+ * * fixed and spring -> no limit bit at all (`set_limits` is ignored).
+ *
+ * Returns `JOINT_LIMITS_OUT_LEN` when the table was written, and 0 for a null
+ * world, a null `out`, or an unknown joint (the error slot says which).
+ *
+ * # Safety
+ *
+ * `world` must be a live pointer returned by `world_create`, or null. `out` must
+ * be writable for `JOINT_LIMITS_OUT_LEN` `f64` values, or null.
+ */
+uint32_t world_joint_limits_out(const struct WorldHandle *world,
+                                ImpulseJointHandleRaw joint,
+                                double *out);
+
+/**
+ * Read the stored motors of an impulse joint.
+ *
+ * `out` receives `JOINT_MOTOR_OUT_LEN` `f64` values, written only on success:
+ *
+ * | index | meaning |
+ * |---|---|
+ * | `0` | `motor_axes` bitmask: bit `i` set means axis `i` is motorised |
+ * | `1 + 6 * i` | `target_pos` |
+ * | `2 + 6 * i` | `target_vel` |
+ * | `3 + 6 * i` | `stiffness` |
+ * | `4 + 6 * i` | `damping` |
+ * | `5 + 6 * i` | `max_force` |
+ * | `6 + 6 * i` | `model`: 0 = acceleration-based, 1 = force-based |
+ *
+ * Axes use the C ABI order (LinX, LinY, LinZ, AngX, AngY, AngZ); rows whose mask
+ * bit is clear hold ignored defaults. `model` is not a motor parameter the MPS
+ * builders take, but it decides how `stiffness`/`damping` are interpreted, so it
+ * is reported next to them.
+ *
+ * The fork collapses the builder's `factor` argument of
+ * `joint_builder_set_motor_velocity` into `damping`: a velocity motor is stored
+ * as `stiffness = 0`, `damping = factor`, `target_vel = target`, and it leaves
+ * `target_pos` untouched. A position motor is stored as `target_vel = 0`,
+ * `target_pos = target`, `stiffness`/`damping` as given.
+ *
+ * Which axis a builder call lands on follows the same rule as
+ * `world_joint_limits_out`: revolute -> AngX, prismatic -> LinX, rope -> LinX,
+ * spring -> LinX (force-based, from the constructor), wheel -> LinY
+ * (force-based, from the constructor), spherical -> the requested axis, fixed ->
+ * no motor bit. `world_joint_set_motor` always writes the requested axis and
+ * forces `model` to 1.
+ *
+ * Returns `JOINT_MOTOR_OUT_LEN` when the table was written, and 0 for a null
+ * world, a null `out`, or an unknown joint (the error slot says which).
+ *
+ * # Safety
+ *
+ * `world` must be a live pointer returned by `world_create`, or null. `out` must
+ * be writable for `JOINT_MOTOR_OUT_LEN` `f64` values, or null.
+ */
+uint32_t world_joint_motor_out(const struct WorldHandle *world,
+                               ImpulseJointHandleRaw joint,
+                               double *out);
+
+/**
  * Update a ForceBased position motor at runtime.
  */
 struct Bool world_joint_set_motor(struct WorldHandle *world,
@@ -8822,6 +9075,48 @@ uint32_t world_body_pose_mirror(const struct WorldHandle *world,
                                 uint64_t body_handle,
                                 double *out_values,
                                 uint32_t capacity);
+
+/**
+ * Read a body pose interpolated between the two most recent mirror ticks,
+ * **without taking the world gate**.
+ *
+ * `alpha` picks the moment between the previous publish (the pose the last
+ * step started from) and the current one (the pose the last step ended at):
+ * `0.0` returns the previous tick, `1.0` the current tick, and values in
+ * between a linear translation plus a shortest-arc quaternion slerp that is
+ * renormalised to unit length. `alpha` is clamped to `[0, 1]` first, so a
+ * render clock that runs slightly past either end never extrapolates a pose
+ * that was not simulated. A body without a usable previous-tick sample (first
+ * frame after insertion, a reused arena slot, capacity overflow, or a skipped
+ * publish) returns its current pose for every `alpha`.
+ *
+ * Writes 7 `f64` — `translation.xyz` followed by `rotation.wxyz` — into
+ * `out_values` after checking `capacity >= 7`, and returns `7`. Returns `0`
+ * and sets the thread-local error slot for a null `world`
+ * (`ERR_NULL_POINTER`), a null output buffer (`ERR_NULL_POINTER`), a capacity
+ * below 7 or a non-finite `alpha` (`ERR_INVALID_ARGUMENT`), a disabled mirror
+ * or a body absent from the snapshot (`ERR_UNSUPPORTED`). The error slot is
+ * cleared on success.
+ *
+ * # Concurrency
+ *
+ * This is the same lock-free seqlock read as [`world_body_pose_mirror`]: it
+ * never blocks on `world_step`, retries while a publish is in flight, and
+ * returns `0` instead of a torn pose when a step keeps cutting in for the
+ * whole retry budget. A host that blends a whole frame should read
+ * `world_mirror_tick`, read one pose per body, then read the tick again and
+ * repeat the frame when it moved, so all bodies come from the same pair of
+ * ticks.
+ *
+ * # Safety
+ * `world` must be a pointer returned by `world_create` or null. `out_values`
+ * must point to at least `capacity` writable `f64` values.
+ */
+uint32_t world_mirror_pose_blend(const struct WorldHandle *world,
+                                 uint64_t body_handle,
+                                 double alpha,
+                                 double *out_values,
+                                 uint32_t capacity);
 
 /**
  * Tick of the last completed mirror publish, or `0` when the mirror is off.
@@ -10172,6 +10467,29 @@ double rigid_body_get_mass(struct WorldHandle *world, RigidBodyHandleRaw handle)
 struct Vec3 rigid_body_get_force(const struct WorldHandle *world, RigidBodyHandleRaw handle);
 
 /**
+ * Read the accumulated user torque of a body.
+ *
+ * The torque is the one at the moment of the call: everything queued by
+ * `rigid_body_add_torque` / `rigid_body_add_torque_at_local_point` since the
+ * last `rigid_body_reset_torque`. In this fork a user torque is **not** cleared by
+ * a step — it keeps being applied until it is reset — so the read-back stays
+ * valid across steps. `rigid_body_get_force` is the legacy by-value counterpart;
+ * a new vector-valued getter is `_out` because that shape keeps the return value
+ * out of the ABI.
+ *
+ * Returns 1 when the torque was written, 0 when `world` or `out_torque` is null
+ * or `handle` does not name a live body (the error slot says which).
+ *
+ * # Safety
+ *
+ * `world` must be a live pointer returned by `world_create`, or null.
+ * `out_torque` must be a writable pointer to a `Vec3`, or null.
+ */
+uint32_t rigid_body_torque_out(const struct WorldHandle *world,
+                               RigidBodyHandleRaw handle,
+                               struct Vec3 *out_torque);
+
+/**
  * # Safety
  *
  * `world` must be a live pointer returned by `world_create`, or null.
@@ -10423,6 +10741,23 @@ uint8_t rigid_body_enable_ccd_flag(struct WorldHandle *world,
                                    struct Bool enabled);
 
 /**
+ * Read whether continuous collision detection is enabled for a body.
+ *
+ * The value is the one Rapier actually stores, so it reflects both
+ * `rigid_body_enable_ccd` and the generic property channel
+ * (`rigid_body_set_param` with `RIGID_BODY_PARAM_ENABLE_CCD`).
+ *
+ * Returns 1 when CCD is enabled and 0 when it is disabled **or** the query
+ * failed; the error slot distinguishes a real "disabled" from a failure
+ * (`ERR_NULL_POINTER` for a null world, `ERR_NOT_FOUND` for a dead handle).
+ *
+ * # Safety
+ *
+ * `world` must be a live pointer returned by `world_create`, or null.
+ */
+uint8_t rigid_body_ccd_enabled(const struct WorldHandle *world, RigidBodyHandleRaw handle);
+
+/**
  * # Safety
  *
  * `world` must be a live pointer returned by `world_create`, or null.
@@ -10542,7 +10877,8 @@ struct RTreeHandle *rtree_create(void);
  * # Safety
  *
  * `tree` must be null or a pointer returned by `rtree_create`; it must not be
- * used again after this call.
+ * used again after this call. A handle that was already destroyed reports
+ * `ERR_INVALID_ARGUMENT` and frees nothing.
  */
 void rtree_destroy(struct RTreeHandle *tree);
 
@@ -12338,14 +12674,14 @@ uint32_t soft_body_param_abi_version(void);
 /**
  * Generic scalar-property write channel.
  *
- * Semantics (three rules, matching `docs/abi-convergence.md`):
+ * Semantics (three rules, as documented for this parameter channel):
  *
  * 1. **Failure means "unchanged", not "set to 0"** — if any validation step fails,
  *    the entity state stays completely unchanged.
  * 2. **An unknown `param` returns `ERR_INVALID_ARGUMENT`** — no panic, no silent
  *    treatment as 0.
- * 3. The property name and value range of each `param` are in the table of
- *    `docs/abi-convergence.md`.
+ * 3. The property name and value range of each `param` are the ones documented on
+ *    the matching `SOFT_PARAM_*` constant above.
  *
  * # Returns
  * `Bool::TRUE` on success; world null → `ERR_NULL_POINTER`; `id` unknown →

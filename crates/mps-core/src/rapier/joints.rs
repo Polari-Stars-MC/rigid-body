@@ -853,6 +853,162 @@ pub extern "C" fn world_joint_axis_state(
     })
 }
 
+/// Number of `f64` values `world_joint_limits_out` writes.
+///
+/// One `limit_axes` mask plus six `(min, max)` pairs, one per joint axis.
+pub const JOINT_LIMITS_OUT_LEN: usize = 13;
+
+/// Number of `f64` values `world_joint_motor_out` writes.
+///
+/// One `motor_axes` mask plus six motor rows of six fields each.
+pub const JOINT_MOTOR_OUT_LEN: usize = 37;
+
+/// Read the stored limits of an impulse joint.
+///
+/// `out` receives `JOINT_LIMITS_OUT_LEN` `f64` values, written only on success:
+///
+/// | index | meaning |
+/// |---|---|
+/// | `0` | `limit_axes` bitmask: bit `i` set means axis `i` is limited |
+/// | `1 + 2 * i` | `limits[i].min` |
+/// | `2 + 2 * i` | `limits[i].max` |
+///
+/// Axes use the C ABI order: `0` = LinX, `1` = LinY, `2` = LinZ, `3` = AngX,
+/// `4` = AngY, `5` = AngZ. Slots whose mask bit is clear still hold a value the
+/// solver ignores, so a caller must test the mask instead of reading a default
+/// range as a real limit.
+///
+/// The fork stores each joint type's single limit pair on a fixed slot no matter
+/// which axis the MPS builder was given, and that slot is what this getter
+/// reports:
+///
+/// * revolute -> AngX (the builder's principal axis lives in the local frames,
+///   not in a different limit slot);
+/// * prismatic -> LinX;
+/// * rope -> LinX, `[0, max_dist]` from the constructor
+///   (`joint_builder_set_limits` is ignored for this type);
+/// * wheel -> LinY, `[0, rest_length]` from the constructor (`set_limits` is
+///   ignored);
+/// * spherical -> the axis passed to `joint_builder_set_limits`;
+/// * fixed and spring -> no limit bit at all (`set_limits` is ignored).
+///
+/// Returns `JOINT_LIMITS_OUT_LEN` when the table was written, and 0 for a null
+/// world, a null `out`, or an unknown joint (the error slot says which).
+///
+/// # Safety
+///
+/// `world` must be a live pointer returned by `world_create`, or null. `out` must
+/// be writable for `JOINT_LIMITS_OUT_LEN` `f64` values, or null.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_joint_limits_out(
+    world: *const WorldHandle,
+    joint: ImpulseJointHandleRaw,
+    out: *mut f64,
+) -> u32 {
+    ffi_guard(0, || {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
+            set_error(ERR_NULL_POINTER, "world is null");
+            return 0;
+        };
+        if out.is_null() {
+            set_error(ERR_NULL_POINTER, "out is null");
+            return 0;
+        }
+        let handle = unpack_live_impulse_joint(&world.inner.live_joints, joint);
+        let Some(ij) = world.inner.impulse_joints.get(handle) else {
+            set_error(ERR_NOT_FOUND, "impulse joint not found");
+            return 0;
+        };
+        // SAFETY: non-null and the caller contracts for JOINT_LIMITS_OUT_LEN
+        // writable `f64` values.
+        let table = unsafe { std::slice::from_raw_parts_mut(out, JOINT_LIMITS_OUT_LEN) };
+        table[0] = ij.data.limit_axes.bits() as f64;
+        for (axis, limit) in ij.data.limits.iter().enumerate() {
+            table[1 + 2 * axis] = limit.min;
+            table[2 + 2 * axis] = limit.max;
+        }
+        clear_error();
+        JOINT_LIMITS_OUT_LEN as u32
+    })
+}
+
+/// Read the stored motors of an impulse joint.
+///
+/// `out` receives `JOINT_MOTOR_OUT_LEN` `f64` values, written only on success:
+///
+/// | index | meaning |
+/// |---|---|
+/// | `0` | `motor_axes` bitmask: bit `i` set means axis `i` is motorised |
+/// | `1 + 6 * i` | `target_pos` |
+/// | `2 + 6 * i` | `target_vel` |
+/// | `3 + 6 * i` | `stiffness` |
+/// | `4 + 6 * i` | `damping` |
+/// | `5 + 6 * i` | `max_force` |
+/// | `6 + 6 * i` | `model`: 0 = acceleration-based, 1 = force-based |
+///
+/// Axes use the C ABI order (LinX, LinY, LinZ, AngX, AngY, AngZ); rows whose mask
+/// bit is clear hold ignored defaults. `model` is not a motor parameter the MPS
+/// builders take, but it decides how `stiffness`/`damping` are interpreted, so it
+/// is reported next to them.
+///
+/// The fork collapses the builder's `factor` argument of
+/// `joint_builder_set_motor_velocity` into `damping`: a velocity motor is stored
+/// as `stiffness = 0`, `damping = factor`, `target_vel = target`, and it leaves
+/// `target_pos` untouched. A position motor is stored as `target_vel = 0`,
+/// `target_pos = target`, `stiffness`/`damping` as given.
+///
+/// Which axis a builder call lands on follows the same rule as
+/// `world_joint_limits_out`: revolute -> AngX, prismatic -> LinX, rope -> LinX,
+/// spring -> LinX (force-based, from the constructor), wheel -> LinY
+/// (force-based, from the constructor), spherical -> the requested axis, fixed ->
+/// no motor bit. `world_joint_set_motor` always writes the requested axis and
+/// forces `model` to 1.
+///
+/// Returns `JOINT_MOTOR_OUT_LEN` when the table was written, and 0 for a null
+/// world, a null `out`, or an unknown joint (the error slot says which).
+///
+/// # Safety
+///
+/// `world` must be a live pointer returned by `world_create`, or null. `out` must
+/// be writable for `JOINT_MOTOR_OUT_LEN` `f64` values, or null.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_joint_motor_out(
+    world: *const WorldHandle,
+    joint: ImpulseJointHandleRaw,
+    out: *mut f64,
+) -> u32 {
+    ffi_guard(0, || {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
+            set_error(ERR_NULL_POINTER, "world is null");
+            return 0;
+        };
+        if out.is_null() {
+            set_error(ERR_NULL_POINTER, "out is null");
+            return 0;
+        }
+        let handle = unpack_live_impulse_joint(&world.inner.live_joints, joint);
+        let Some(ij) = world.inner.impulse_joints.get(handle) else {
+            set_error(ERR_NOT_FOUND, "impulse joint not found");
+            return 0;
+        };
+        // SAFETY: non-null and the caller contracts for JOINT_MOTOR_OUT_LEN
+        // writable `f64` values.
+        let table = unsafe { std::slice::from_raw_parts_mut(out, JOINT_MOTOR_OUT_LEN) };
+        table[0] = ij.data.motor_axes.bits() as f64;
+        for (axis, motor) in ij.data.motors.iter().enumerate() {
+            let base = 1 + 6 * axis;
+            table[base] = motor.target_pos;
+            table[base + 1] = motor.target_vel;
+            table[base + 2] = motor.stiffness;
+            table[base + 3] = motor.damping;
+            table[base + 4] = motor.max_force;
+            table[base + 5] = u8::from(motor.model == MotorModel::ForceBased) as f64;
+        }
+        clear_error();
+        JOINT_MOTOR_OUT_LEN as u32
+    })
+}
+
 /// Update a ForceBased position motor at runtime.
 #[unsafe(no_mangle)]
 pub extern "C" fn world_joint_set_motor(

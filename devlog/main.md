@@ -8,7 +8,7 @@
 
 # Reports
 
-- [reports/2026-12-12_deep-audit.md](reports/2026-12-12_deep-audit.md) — eight-agent audit of the whole workspace plus two eight-agent fix rounds
+- [reports/2026-12-12_deep-audit.md](reports/2026-12-12_deep-audit.md) — eight-agent audit of the whole workspace plus three eight-agent fix rounds
 
 # Logs
 
@@ -81,6 +81,7 @@
 - [2026-12-08_22-10-59.md](logs/2026-12-08_22-10-59.md) - the correction that made the bundle shippable: one descriptor symbol per mode (`mps_arena_mode_descriptor_v1`, `mps_unsafe_mode_descriptor_v1`) with a `descriptor_symbol(mode)` table, the `mode-bundle` feature removed from both crates, `mps-unsafe`'s typed export restored behind one cbindgen `export.exclude` entry, the probe resolving the symbol of the mode it probes, and `cargo test --workspace --exclude mps-web --lib` linking again
 - [2026-12-11_21-49-43.md](logs/2026-12-11_21-49-43.md) - implement all 22 items of the full-project scan plan in three sub-agent rounds: the formula copy that lost the monopole term, the JNI and GPU panic barriers, the cosmos diagnostics exits and English frame names, the fixed-step accumulator and the per-step passes, the README and metrics automation, the i18n and docs guards, the abi-audit gate, and the value fixes, with every new symbol additive and both headers checked declaration by declaration
 - [2026-12-13_02-05-36.md](logs/2026-12-13_02-05-36.md) - audit the whole workspace and repair two rounds with eight sub-agents each: the Earth S table layout, builder and built-object double frees, GPU loss classification and backend mapping, scheduler read-read exclusion, recording and cross-validation wiring, arena seqlock ordering and stride hardening, flight double integration and trim inertia, cosmos archive v8, GPU lifecycle and kernel bounds, and the tests that only called an entry point (TEST_COUNT 2572 to 2624)
+- [2026-12-13_08-55-05.md](logs/2026-12-13_08-55-05.md) - third repair round: fix the documentation site's replay table, library name, per-family counts and translations; trigger the guards on documentation changes and run the metrics, ABI and README gates in CI; give the RapierForce path flight-body ownership and extend the world archive to v9 with flight and radio; register the remaining handle families and add controller, body and joint read-back entries with JNI and Java coverage; add previous-tick mirror interpolation and the JNI diagnostics entries; verify c907 on an isolated checkout (TEST_COUNT 2624 to 2653)
 
 # Deprecated logs
 
@@ -211,3 +212,4 @@ log: 2026-12-10 21:11:18 - compose nozzle back-pressure into one burn step, scal
 log: 2026-12-10 21:19:11 - turn those scalars into a burn state, principal-axis kicks, a separation velocity pair, a blast delta-v and a ring-lit area, while a center shift keeps velocity and re-entry keeps mass (TEST_COUNT 2480 to 2488, FORMULA_FN_COUNT 972 to 979).
 log: 2026-12-10 23:04:54 - register live cosmos worlds and builders so a second destroy is refused, reject JNI sector and domain indexes that are not exactly 48 or 96 bytes, drop the clamped post-Newtonian copy so the mechanics module uses the integrator one, and make the Lambert solver return None unless the flight time converges (TEST_COUNT 2488 to 2514, FORMULA_FN_COUNT 979 to 978).
 log: 2026-12-13 02:05:36 - audit the whole workspace and repair two rounds with eight sub-agents each: the Earth S table layout, builder and built-object double frees, GPU loss classification and backend mapping, scheduler read-read exclusion, recording and cross-validation wiring, arena seqlock ordering and stride hardening, flight double integration and trim inertia, cosmos archive v8, GPU lifecycle and kernel bounds, and the tests that only called an entry point (TEST_COUNT 2572 to 2624).
+log: 2026-12-13 08:55:05 - third repair round: fix the documentation site's replay table, library name, per-family counts and translations, trigger the guards on documentation changes and run the metrics, ABI and README gates in CI, give the RapierForce path flight-body ownership and extend the world archive to v9 with flight and radio, register the remaining handle families and add controller, body and joint read-back entries with JNI and Java coverage, add previous-tick mirror interpolation and the JNI diagnostics entries, and verify c907 on an isolated checkout (TEST_COUNT 2624 to 2653).

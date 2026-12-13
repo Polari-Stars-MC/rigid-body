@@ -4,8 +4,9 @@
 //!
 //! Pure computation only — no access to `WorldHandle`, `RigidBody`, or Rapier
 //! state. Every function returns `None` on an input outside its physical domain
-//! rather than a NaN or a silently clamped value, matching
-//! [docs/formula-numeric-domains.md](../../../docs/formula-numeric-domains.md).
+//! rather than a NaN or a silently clamped value, following the layer-wide
+//! numeric-domain rule: a non-finite or out-of-domain input is rejected, never
+//! approximated.
 //!
 //! ## Why this module exists
 //!
@@ -54,8 +55,8 @@
 //! Every numeric constant in this module is a **worked example**, chosen to be
 //! physically plausible, not a datasheet claim. They are labelled as such and
 //! are not used as defaults anywhere — a caller supplies its own machine. Do not
-//! cite them as authoritative; `docs/evidence/` records only the invariants the
-//! tests pin (monotonicity, energy balance, limit behaviour), never the values.
+//! cite them as authoritative; the tests record only the invariants they pin
+//! (monotonicity, energy balance, limit behaviour), never the values.
 
 use std::f64::consts::PI;
 

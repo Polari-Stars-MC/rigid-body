@@ -199,14 +199,22 @@ mod tests {
         world_destroy(world);
     }
 
-    /// A second destroy of the same app used to free the allocation twice.
+    /// A second destroy of the same app used to free the allocation twice — and
+    /// read the gate's liveness bit through the pointer after it had been freed.
+    /// The registry take now rejects the second call before any dereference, so
+    /// the error is reported deterministically instead of depending on the freed
+    /// heap still holding the old bit.
     #[test]
     fn anvilkit_app_destroy_rejects_a_second_call() {
-        use mps_core::rapier::error::{ERR_INVALID_ARGUMENT, last_error_clear, last_error_code};
+        use mps_core::rapier::error::{
+            ERR_INVALID_ARGUMENT, ERR_OK, last_error_clear, last_error_code,
+        };
 
+        last_error_clear();
         let app = anvilkit_app_create();
         assert!(!app.is_null());
         anvilkit_app_destroy(app);
+        assert_eq!(last_error_code(), ERR_OK, "the first destroy must succeed");
         last_error_clear();
         anvilkit_app_destroy(app);
         assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);

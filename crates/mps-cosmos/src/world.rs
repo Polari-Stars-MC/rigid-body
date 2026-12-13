@@ -367,6 +367,31 @@ impl Default for CosmosWorldConfig {
     }
 }
 
+/// One flight-controlled body's state, snapshotted around `pipeline.step` on the `RapierForce` path.
+///
+/// The controller owns a body's pose and velocities, but `pipeline.step` integrates **every**
+/// awake dynamic body itself (its gravity plus its velocity), so a flown body would be advanced
+/// twice: once by [`crate::flight::FlightController::step`] and once by rapier. The snapshot is
+/// what `step_via_rapier_force` writes back after the pipeline ran, so the step ends with exactly
+/// the controller's state.
+///
+/// `sleeping` travels with the state because rapier's own sleep path zeroes a body's velocities:
+/// a body that fell asleep inside `pipeline.step` has to be woken (or re-slept) to end the step in
+/// the state the controller left it in, not merely with the right numbers.
+#[derive(Clone, Copy, Debug)]
+struct FlightStateSnapshot {
+    /// The flown body.
+    handle: RigidBodyHandle,
+    /// Pose (translation + rotation; `set_position` writes `next_position` as well).
+    pose: Pose,
+    /// Linear velocity (m/s).
+    linvel: Vector,
+    /// Angular velocity (rad/s).
+    angvel: Vector,
+    /// Whether the body was asleep before `pipeline.step` ran.
+    sleeping: bool,
+}
+
 /// The space physics world. Every public API manages the internal `RigidBodySet` and friends itself.
 ///
 /// `Clone` is hand-written (not derived) because `PhysicsPipeline` does not implement `Clone` - it is a
@@ -514,8 +539,28 @@ pub struct CosmosWorld {
     /// inherit the old one's rotor and pilot inputs.
     ///
     /// A controller is scene state, not configuration: `restore_world_in_place` clears it with the
-    /// body set, and `clone_shallow` drops it (it drops the bodies).
+    /// body set and then re-creates the controllers the archive carries (their **configuration**
+    /// only - see [`crate::world_store::ArchivedFlightController`]), and `clone_shallow` drops it
+    /// (it drops the bodies).
     flight_controllers: Vec<Option<crate::flight::controller::FlightController>>,
+
+    /// Reusable snapshot of the bodies a flight controller owns, refilled around every
+    /// `pipeline.step` on the `RapierForce` path (see [`Self::step_via_rapier_force`]).
+    ///
+    /// Rapier integrates every awake dynamic body inside `pipeline.step`, including the bodies the
+    /// flight layer already advanced; the snapshot is the state written back afterwards. `clear()`
+    /// + refill reuses one allocation across steps, so steady state allocates nothing.
+    scratch_flight_snapshots: Vec<FlightStateSnapshot>,
+
+    /// Mirror of the radio sub-world's transceiver table (written by the v9 archive).
+    ///
+    /// [`crate::radio::RadioWorld`] keeps its node table private and only exposes node **ids**,
+    /// while the archive has to write the whole node (position / velocity / beam angles / gains /
+    /// owner). This is the authoritative copy the three mutation entries
+    /// ([`Self::radio_register_node`], [`Self::radio_set_nodes`], [`Self::radio_unregister_node`])
+    /// keep in step with the sub-world, in the same order; `None` radio (or a fresh `RadioWorld`)
+    /// means an empty table. It is cleared with the sub-world on restore.
+    radio_nodes: Vec<crate::radio::RadioNode>,
 
     /// The optional interstellar radio propagation sub-world. Advanced automatically at the tail of `step` (reading this world's rigid-body positions directly).
     radio: Option<crate::radio::RadioWorld>,
@@ -675,6 +720,8 @@ impl CosmosWorld {
             arena_cmd_forces: Vec::new(),
             arena_cmd_torques: Vec::new(),
             flight_controllers: Vec::new(),
+            scratch_flight_snapshots: Vec::new(),
+            radio_nodes: Vec::new(),
             radio: None,
             space_weather: None,
             // The planet override is scene configuration as well, and a fresh world infers.
@@ -759,6 +806,8 @@ impl CosmosWorld {
             // Flight controllers are bound to rigid-body handles, and this clone
             // drops every rigid body (see the doc above), so it has none.
             flight_controllers: Vec::new(),
+            scratch_flight_snapshots: Vec::new(),
+            radio_nodes: Vec::new(),
             radio: None,
             // Space weather is a scene parameter (the Sun the scene was configured for), like the
             // central body and the Sun position copied above, so a shallow clone keeps it. The
@@ -1528,6 +1577,17 @@ impl CosmosWorld {
         self.bodies.get(handle).map(|b| b.translation())
     }
 
+    /// Get a rigid body's current orientation (a unit quaternion; `None` = unknown handle).
+    ///
+    /// The read-back counterpart of [`Self::body_translation`]: the orientation is part of the
+    /// body's **pose**, and an anisotropic inertia makes it physically meaningful (J2 torque,
+    /// illuminated area, pointing), so a caller that checks "did this step move the body" has to
+    /// be able to read it. It is also what the flight-controller ownership test compares around a
+    /// `RapierForce` step.
+    pub fn body_rotation(&self, handle: RigidBodyHandle) -> Option<Rotation> {
+        self.bodies.get(handle).map(|b| *b.rotation())
+    }
+
     /// Get a rigid body's linear velocity.
     pub fn body_linvel(&self, handle: RigidBodyHandle) -> Option<Vector> {
         self.bodies.get(handle).map(|b| b.linvel())
@@ -1886,6 +1946,14 @@ impl CosmosWorld {
     /// reason): the controller already advanced its translation / velocity /
     /// attitude, and integrating the same body again would apply the world's
     /// gravity a second time on top of the flown state.
+    ///
+    /// That ownership holds on **both** integration paths. The explicit path drops
+    /// the body from its task list ([`Self::collect_dynamic_tasks`]); the
+    /// `RapierForce` path hands every dynamic body to `pipeline.step`, so
+    /// [`Self::step_via_rapier_force`] additionally snapshots the flown bodies
+    /// before the pipeline and writes the snapshot back afterwards. Either way one
+    /// [`Self::step`] after [`Self::flight_step`] leaves the flown body exactly at
+    /// the controller's result.
     pub fn flight_step(
         &mut self,
         handle: RigidBodyHandle,
@@ -2049,11 +2117,20 @@ impl CosmosWorld {
     }
 
     // ==================== Radio sub-world operations ====================
+    //
+    // The three entries that mutate the transceiver table mirror every change into
+    // `radio_nodes` as well (in the same order the sub-world keeps them), because the
+    // v9 world archive has to write the whole node while `RadioWorld` only exposes
+    // node ids. Entries that are ignored by a disabled sub-world ignore the mirror
+    // too, so the two can never disagree.
 
     /// Enable the radio propagation sub-world (idempotent; a no-op when already enabled).
     pub fn enable_radio(&mut self) {
         if self.radio.is_none() {
             self.radio = Some(crate::radio::RadioWorld::new());
+            // A freshly created sub-world has no transceivers, and neither may the
+            // archive mirror: a previous world's node table must not leak into it.
+            self.radio_nodes.clear();
         }
     }
 
@@ -2097,6 +2174,12 @@ impl CosmosWorld {
     /// Submit a radio transceiver (register it, or overwrite by id).
     pub fn radio_register_node(&mut self, node: crate::radio::RadioNode) {
         if let Some(radio) = self.radio.as_mut() {
+            // Same rule as `RadioWorld::register_node` (replace by id, else append), so the
+            // archive mirror keeps the sub-world's order.
+            match self.radio_nodes.iter_mut().find(|n| n.id == node.id) {
+                Some(slot) => *slot = node.clone(),
+                None => self.radio_nodes.push(node.clone()),
+            }
             radio.register_node(node);
         }
     }
@@ -2104,6 +2187,7 @@ impl CosmosWorld {
     /// Overwrite the whole transceiver table (Java sends every online node each tick).
     pub fn radio_set_nodes(&mut self, nodes: Vec<crate::radio::RadioNode>) {
         if let Some(radio) = self.radio.as_mut() {
+            self.radio_nodes = nodes.clone();
             radio.set_nodes(nodes);
         }
     }
@@ -2111,6 +2195,7 @@ impl CosmosWorld {
     /// Unregister a transceiver.
     pub fn radio_unregister_node(&mut self, id: u64) {
         if let Some(radio) = self.radio.as_mut() {
+            self.radio_nodes.retain(|n| n.id != id);
             radio.unregister_node(id);
         }
     }
@@ -3119,9 +3204,13 @@ impl CosmosWorld {
     ///
     /// Colliders are not stored (`mps-cosmos` never creates one), nor the radius (only the derived inertia is kept on a rigid body,
     /// so the radius cannot be read back; storing it would mean inverting `I = 2/5·m·r²`, which is numerically unstable for small `r`).
-    /// Flight controllers and the radio sub-world are runtime objects bound to this process's handles, so they are not stored
-    /// either: a restored world has **none** until the host re-creates them (see
-    /// [`crate::world_store::WorldArchive`]'s "Deliberately not stored" list).
+    ///
+    /// Since v9 of the format the snapshot also carries the **configuration** of the flight
+    /// controllers ([`Self::flight_controller_create`]) and the radio sub-world
+    /// ([`Self::enable_radio`] plus its transceiver / reflector tables). What is *not* carried is
+    /// their runtime state - a controller's pilot controls and step counter, the signals in flight
+    /// and the wavefront clock - so a restored controller starts from the same configuration with
+    /// zeroed controls. See [`crate::world_store::WorldArchive`]'s "Deliberately not stored" list.
     ///
     /// # Why this returns a `Result`
     ///
@@ -3345,6 +3434,51 @@ impl CosmosWorld {
             atmosphere_model: self.atmosphere_model,
             // Not a decode: this world holds exactly what is written above.
             environment_config_lost: false,
+            // Flight controllers (v9): the **configuration** of every controller attached to a
+            // live body. The runtime half (pilot controls, step counter) is deliberately not
+            // written - those are per-process inputs, not scene configuration - so a restored
+            // controller is re-created from a bit-for-bit identical `FlightConfig` and starts
+            // with zeroed controls, exactly like one a host creates after `cosmos_world_create`.
+            flight_controllers: self
+                .bodies
+                .iter()
+                .filter_map(|(handle, _)| {
+                    let controller = self
+                        .flight_controllers
+                        .get(Self::body_slot(handle))?
+                        .as_ref()?;
+                    Some(crate::world_store::ArchivedFlightController {
+                        handle,
+                        config: controller.config(),
+                    })
+                })
+                .collect(),
+            // Radio sub-world (v9): `Option::is_some` is the enabled flag, the node table is the
+            // mirror `radio_register_node` / `radio_set_nodes` / `radio_unregister_node` keep (the
+            // sub-world's own table is private), and the reflector table is the sub-world's public
+            // one. Signals in flight and the wavefront clock are runtime state and are not written.
+            radio: self
+                .radio
+                .as_ref()
+                .map(|radio| crate::world_store::ArchivedRadio {
+                    wave_speed: radio.wave_speed(),
+                    nodes: self
+                        .radio_nodes
+                        .iter()
+                        .map(crate::world_store::ArchivedRadioNode::from_node)
+                        .collect(),
+                    reflectors: radio
+                        .reflectors()
+                        .iter()
+                        .map(|r| crate::world_store::ArchivedReflector {
+                            handle: r.handle,
+                            radius: r.radius,
+                        })
+                        .collect(),
+                }),
+            // Not a decode.
+            flight_controllers_lost: false,
+            radio_config_lost: false,
         })
     }
 
@@ -3444,17 +3578,22 @@ impl CosmosWorld {
         self.perturbations.clear();
         // Flight controllers are bound to the previous world's handles for the
         // same reason (and the identical slot-reuse hazard): the restored body
-        // set has the same indices but different bodies. The host re-creates them
-        // after the restore, exactly as it does after `cosmos_world_create`.
+        // set has the same indices but different bodies. Since v9 the archive
+        // carries their **configuration**, so the controllers are re-created from
+        // that section below (after the bodies exist); a v1..v8 archive has none,
+        // and the host re-creates them exactly as it does after `cosmos_world_create`.
         self.flight_controllers.clear();
         // The radio sub-world is per-world state, not configuration: its node table, its active signals and its
         // reflector handles all belong to the **previous** world. Left in place, a reused slot inherits "my ship is
         // at this antenna id" from a world that no longer exists, and the very next `radio_step` validates those old
         // handles against the new body set (see `radio_step` above) - the reflectors silently drop out while the
         // nodes and signals keep propagating. Reset it to the state a freshly created world has (`None`, the same
-        // value `CosmosWorld::new` and `clone_shallow` set); the host re-enables it and re-submits its antenna
-        // table, exactly as it does after `cosmos_world_create`.
+        // value `CosmosWorld::new` and `clone_shallow` set); since v9 the archive's radio section re-enables it and
+        // re-submits the archived node / reflector tables below, and a v1..v8 archive leaves it disabled exactly as
+        // before. The archive mirror of the node table is cleared with it, so it can never describe a sub-world that
+        // is no longer there.
         self.radio = None;
+        self.radio_nodes.clear();
         // The Kahan accumulators are per-body numeric state, not configuration either. They are initialised lazily
         // on a body's first appearance (`explicit_substep` only fills a slot when it is `None`), so without clearing
         // them here a reused index starts from the previous world's compensated sum for a *different* body - a
@@ -3609,6 +3748,50 @@ impl CosmosWorld {
         // above; this is the archive's own value (which may be that same `None`).
         self.restore_space_weather(archive.space_weather);
         self.set_atmosphere_model(archive.atmosphere_model);
+
+        // --- flight controllers (v9) ---
+        //
+        // After the bodies exist, because `flight_controller_create` refuses an unknown handle, and
+        // through the **same validating entry** the host uses, so a restored controller cannot hold
+        // a configuration the flight model would refuse: `decode_world` already rejected a
+        // non-finite / out-of-domain `FlightConfig` and a handle outside the body table, which makes
+        // this `false` unreachable for an archive that came through the decoder.
+        for fc in &archive.flight_controllers {
+            if !self.flight_controller_create(fc.handle, fc.config) {
+                // A hand-built `WorldArchive` is the only way to get here. It is reported as the
+                // frame graph's "this record names a body this world does not have" verdict
+                // (`FrameError::UnknownBody`) because `WorldStoreError` has no dedicated variant and
+                // adding one would change the C error mapping in `ffi.rs`, outside this change. The
+                // alternative - dropping the record silently - is exactly the failure this section
+                // was added to remove.
+                return Err(WorldStoreError::Frame(
+                    crate::frames::FrameError::UnknownBody,
+                ));
+            }
+        }
+
+        // --- radio sub-world (v9) ---
+        //
+        // Also after the bodies, because a reflector is a rigid-body handle: `radio_add_reflector`
+        // refuses a handle that does not exist, and a dropped reflector would silently change what
+        // a signal can bounce off. Signals in flight are not restored (runtime state), so the
+        // sub-world starts with an empty signal list and a fresh wavefront clock.
+        if let Some(radio) = &archive.radio {
+            self.enable_radio();
+            self.radio_set_wave_speed(radio.wave_speed);
+            for node in &radio.nodes {
+                self.radio_register_node(node.to_node());
+            }
+            for reflector in &radio.reflectors {
+                if !self.radio_add_reflector(reflector.handle, reflector.radius) {
+                    // Same reasoning as the controller branch above: a reflector for a body this
+                    // archive does not contain is an archive that cannot be reproduced.
+                    return Err(WorldStoreError::Frame(
+                        crate::frames::FrameError::UnknownBody,
+                    ));
+                }
+            }
+        }
 
         // --- gravity sources ---
         for n in &archive.n_body {
@@ -4259,6 +4442,26 @@ impl CosmosWorld {
     /// silently truncating the command impulse to 1/N (MC time compression, `cosmosWorldStep(60.0)`, triggers exactly that).
     /// The cached force is treated as "this step's total impulse": applying the full amount every substep turns the force into a sequence of F/N·dt
     /// impulses whose total is still F·dt - equivalent to a single-step `add_force` with one dt.
+    ///
+    /// # Flight controllers own their bodies on this path too
+    ///
+    /// [`Self::collect_dynamic_tasks`] already keeps a controller-owned body out of the force
+    /// injection (the controller applied the flight model's own gravity), but that is not enough
+    /// here: `pipeline.step` integrates **every** awake dynamic body itself, so a flown body would
+    /// still be moved by `v·dt` on top of the controller's advance. This function therefore
+    /// snapshots each controller-owned body's pose / velocities before `pipeline.step` and writes
+    /// them back afterwards - the controller is the only writer of a body it flies, exactly as the
+    /// frame scope is for an in-frame body (which `assign_frame` refuses on this path).
+    ///
+    /// The write-back does not conflict with the surrounding bookkeeping:
+    /// - the reset / command-force loop above runs on `scratch_tasks`, which excludes these bodies
+    ///   (they never receive `add_force`), and it runs **before** the snapshot; the snapshot holds
+    ///   the controller's state, which is what has to survive the step;
+    /// - `pipeline.step`'s own `reset_forces` / `handle_user_changes` happen inside the call, so
+    ///   the bodies' `user_force` is zeroed there and the write-back cannot resurrect it;
+    /// - restoring the pose flags `RigidBodyChanges::POSITION`, so the colliders of a flown body
+    ///   are re-synced to the restored pose on the next step instead of staying where rapier put
+    ///   them.
     fn step_via_rapier_force(&mut self, dt: f64) {
         // Align integration_parameters.dt with this substep's actual dt; everything integrated inside
         // rapier.pipeline.step reads this value.
@@ -4307,6 +4510,13 @@ impl CosmosWorld {
         //    8000 repeated shallow scans per tick; now halved).
         self.inject_forces_from_collected_tasks(dt);
 
+        // 1.5 Flight-owned bodies: snapshot the state their controllers produced. `pipeline.step`
+        //     below integrates every awake dynamic body (its gravity plus its velocity), so without
+        //     this write-back a flown body would be advanced a second time on top of what its
+        //     controller already did. The snapshot is taken after the force injection (flown bodies
+        //     never receive one, see `collect_dynamic_tasks`) and immediately before the pipeline.
+        self.snapshot_flight_bodies();
+
         // 2. Rapier advance
         self.pipeline.step(
             self.gravity,
@@ -4323,6 +4533,71 @@ impl CosmosWorld {
             &(),
             &(),
         );
+
+        // 2.5 Put every flown body back exactly where its controller left it: rapier integrated it
+        //     above (gravity, damping, sleep bookkeeping), and none of that belongs to a body the
+        //     flight layer owns.
+        self.restore_flight_bodies();
+    }
+
+    /// Snapshot the state of every dynamic body that a flight controller owns.
+    ///
+    /// Reuses [`Self::scratch_flight_snapshots`] (`clear()` + push), so a steady scene allocates
+    /// nothing. Bodies without a controller are not touched at all, which is what keeps the
+    /// `RapierForce` path bit-identical to the pre-flight-controller behaviour for them.
+    fn snapshot_flight_bodies(&mut self) {
+        self.scratch_flight_snapshots.clear();
+        if self.flight_controllers.is_empty() {
+            return;
+        }
+        for (handle, body) in self.bodies.iter() {
+            if !body.is_dynamic() || !Self::has_flight_controller(&self.flight_controllers, handle)
+            {
+                continue;
+            }
+            self.scratch_flight_snapshots.push(FlightStateSnapshot {
+                handle,
+                pose: *body.position(),
+                linvel: body.linvel(),
+                angvel: body.angvel(),
+                sleeping: body.is_sleeping(),
+            });
+        }
+    }
+
+    /// Write the snapshots taken by [`Self::snapshot_flight_bodies`] back into the bodies.
+    ///
+    /// `set_position` writes `next_position` as well, so the next step cannot re-apply whatever
+    /// pose `pipeline.step` had staged for the body. Velocities are written with `wake_up = false`
+    /// and the sleep flag is then restored explicitly: waking is not "more active is better", it
+    /// would reset a flown body's sleep timer, and `RigidBody::sleep` zeroes velocities - which is
+    /// lossless here because a sleeping body is only ever stored with zero velocities.
+    ///
+    /// The user force / torque of a flown body is cleared as well. Rapier does not reset what
+    /// `add_force` accumulated, and the reset loop in [`Self::step_via_rapier_force`] only covers
+    /// the bodies in `scratch_tasks` - which excludes the flown ones on purpose. Left in place, a
+    /// force a host added to a controller-owned body would be applied by `pipeline.step` and then
+    /// discarded by this write-back, while the accumulator kept it and applied it again on every
+    /// later step. The ownership rule is therefore "a flown body's forces are consumed, not
+    /// stored": the flight model is the only thing that decides how it moves.
+    fn restore_flight_bodies(&mut self) {
+        for saved in &self.scratch_flight_snapshots {
+            let Some(body) = self.bodies.get_mut(saved.handle) else {
+                continue;
+            };
+            body.set_position(saved.pose, false);
+            body.set_linvel(saved.linvel, false);
+            body.set_angvel(saved.angvel, false);
+            body.reset_forces(false);
+            body.reset_torques(false);
+            if body.is_sleeping() != saved.sleeping {
+                if saved.sleeping {
+                    body.sleep();
+                } else {
+                    body.wake_up(false);
+                }
+            }
+        }
     }
 
     /// The explicit integrator path: the orbital integration is pulled out of rapier's force laws and [`crate::integrator`]
@@ -5511,6 +5786,12 @@ impl Clone for CosmosWorld {
             // A deep copy is the *same* scene with the *same* handles, so its
             // controllers stay attached to the same bodies.
             flight_controllers: self.flight_controllers.clone(),
+            // The snapshot buffer is per-step working memory, so the clone starts empty (like the
+            // other scratch buffers above).
+            scratch_flight_snapshots: Vec::new(),
+            // `radio` is dropped below (it is per-process runtime state), so the archive mirror of
+            // its node table is dropped with it.
+            radio_nodes: Vec::new(),
             radio: None,
             // A deep copy is the *same* scene, so it keeps the Sun the scene was configured for
             // (space weather is a scene parameter, not per-body runtime state, unlike `radio`).

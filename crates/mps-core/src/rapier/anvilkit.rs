@@ -18,6 +18,7 @@ use crate::rapier::ffi::{
     vec3_finite,
 };
 use crate::rapier::fluid;
+use crate::rapier::registry::{HandleFamily, register_handle, take_handle};
 use crate::rapier::soft_body::soft_body_build_tetra_mesh_impl;
 use crate::rapier::trajectory;
 
@@ -450,10 +451,15 @@ impl AnvilKitAppState {
 #[unsafe(no_mangle)]
 pub extern "C" fn anvilkit_app_create() -> *mut crate::rapier::ffi::AnvilKitAppHandle {
     ffi_guard(std::ptr::null_mut(), || {
-        Box::into_raw(Box::new(crate::rapier::ffi::AnvilKitAppHandle {
+        let app = Box::into_raw(Box::new(crate::rapier::ffi::AnvilKitAppHandle {
             gate: crate::rapier::ffi::AnvilKitAppGate::new(),
             inner: AnvilKitAppState::new(),
-        }))
+        }));
+        // The registry entry is what makes a second destroy detectable without
+        // reading through the (then freed) pointer: the gate's liveness bit can
+        // only be consulted while the allocation is still live.
+        register_handle(HandleFamily::AnvilKitApp, app);
+        app
     })
 }
 
@@ -462,18 +468,29 @@ pub extern "C" fn anvilkit_app_create() -> *mut crate::rapier::ffi::AnvilKitAppH
 /// `app` must be null or a handle returned by `anvilkit_app_create` that has
 /// not been destroyed yet; ownership transfers back to Rust and the handle is
 /// invalid after this call. A second call on the same pointer reports
-/// `ERR_INVALID_ARGUMENT` and frees nothing.
+/// `ERR_INVALID_ARGUMENT` and frees nothing (and does not read the freed box).
 #[unsafe(no_mangle)]
 pub extern "C" fn anvilkit_app_destroy(app: *mut crate::rapier::ffi::AnvilKitAppHandle) {
     ffi_guard((), || {
         if app.is_null() {
             return;
         }
+        // Ownership transfer, and the double-free guard: a pointer that is no
+        // longer registered was already destroyed, so it is neither read nor
+        // freed again. Taken before the gate is touched, because reading the
+        // gate through a freed box would already be a use-after-free.
+        if !take_handle(HandleFamily::AnvilKitApp, app) {
+            set_error(
+                ERR_INVALID_ARGUMENT,
+                "anvilkit_app_destroy: handle already destroyed",
+            );
+            return;
+        }
         // The liveness bit is cleared under the gate lock before the box is
-        // dropped, so two destroys cannot both pass the check and free the
-        // allocation. The lock serialises destroy against itself only: the
-        // other entries do not take it and do not read the bit, so a call
-        // that races a destroy can still touch the freed state.
+        // dropped, as a second barrier against a concurrent entry point that
+        // races this destroy; the registry take above is the authoritative
+        // check. The lock serialises destroy against itself only: the other
+        // entries do not take it and do not read the bit.
         let alive = {
             let app = unsafe { &*app };
             let _gate = app.gate.lock.lock();

@@ -217,3 +217,92 @@ pub fn take_mem<T>(ptr: *mut T) -> bool {
     let addr = ptr as usize;
     with_mem_pointers(|state| state.live.remove(&addr))
 }
+
+// ---------------------------------------------------------------------------
+// Live standalone-handle pointer registry
+// ---------------------------------------------------------------------------
+//
+// The third opaque `Box` family, after the builders and the built objects:
+// `CharacterControllerHandle`, `AnvilKitAppHandle`, `RTreeHandle` and
+// `CRbTreeHandle`. Each is handed out by a create entry point and released by a
+// destroy entry point, and those destroys used to call `Box::from_raw` on
+// whatever pointer they were given. Destroying the same handle twice therefore
+// freed the same allocation twice — heap corruption, not a panic, so
+// `ffi_guard`'s `catch_unwind` could not observe it. The anvilkit app in
+// particular also *read* its liveness bit through the pointer before checking
+// it, which is a use-after-free on its own.
+//
+// Every create entry point now registers the pointer it hands out, and every
+// entry point that frees one takes the registration back out first. A pointer
+// that is no longer registered has already been released and must never reach
+// `Box::from_raw` again (or be read through).
+//
+// One set holds all four families, tagged by [`HandleFamily`]. The tag gives
+// this set the property the builder and built-object sets get from being
+// separate sets: an address the allocator recycles from one family can never
+// validate as a different one.
+
+/// Which standalone handle family a live pointer belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum HandleFamily {
+    /// `AnvilKitAppHandle`: `anvilkit_app_create` / `anvilkit_app_destroy`.
+    AnvilKitApp,
+    /// `CharacterControllerHandle`: `character_controller_create` /
+    /// `character_controller_destroy`.
+    CharacterController,
+    /// `RTreeHandle`: `rtree_create` / `rtree_destroy`.
+    RTree,
+    /// `CRbTreeHandle`: `crb_tree_create` / `crb_tree_destroy`.
+    CRbTree,
+}
+
+#[derive(Default)]
+struct HandlePointers {
+    /// `(family, address)` pairs handed out by a registering create and not
+    /// released since.
+    live: HashSet<(HandleFamily, usize)>,
+}
+
+fn handle_pointers() -> &'static Mutex<HandlePointers> {
+    static STATE: OnceLock<Mutex<HandlePointers>> = OnceLock::new();
+    STATE.get_or_init(|| Mutex::new(HandlePointers::default()))
+}
+
+/// Run `f` with the standalone-handle registry locked, recovering from a
+/// poisoned mutex.
+///
+/// Same reasoning as [`with_pointers`]: every mutation is a single collection
+/// call, so a panic cannot leave the set half-updated and poisoning must not
+/// disable handle tracking for the rest of the process.
+fn with_handle_pointers<R>(f: impl FnOnce(&mut HandlePointers) -> R) -> R {
+    let mut guard = handle_pointers()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    f(&mut guard)
+}
+
+/// Records that `ptr` is a live standalone handle owned by the caller.
+///
+/// Called by every create entry point of the family right after the allocation
+/// is boxed. Null is ignored, so a failed create needs no special case.
+pub fn register_handle<T>(family: HandleFamily, ptr: *mut T) {
+    if ptr.is_null() {
+        return;
+    }
+    let addr = ptr as usize;
+    with_handle_pointers(|state| state.live.insert((family, addr)));
+}
+
+/// Takes `ptr` out of the live set, transferring it to the caller.
+///
+/// Returns `true` when `ptr` was a live handle of `family`; the caller now owns
+/// it and must release it exactly once. Returns `false` when `ptr` was not
+/// registered — it was already destroyed, or it never came from this family's
+/// create entry point — so it must not be freed or read through again.
+pub fn take_handle<T>(family: HandleFamily, ptr: *mut T) -> bool {
+    if ptr.is_null() {
+        return false;
+    }
+    let addr = ptr as usize;
+    with_handle_pointers(|state| state.live.remove(&(family, addr)))
+}

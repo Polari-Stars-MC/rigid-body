@@ -21,8 +21,11 @@
 //! pre-check can refuse it — and require an error code instead of a crash, while
 //! the valid-handle tests below keep proving the success path is untouched.
 
-use mps_core::rapier::error::{ERR_INVALID_ARGUMENT, ERR_NULL_POINTER, last_error_code};
-use mps_core::rapier::ffi::Vec3;
+use mps_core::rapier::error::{
+    ERR_INVALID_ARGUMENT, ERR_NULL_POINTER, last_error_clear, last_error_code,
+};
+use mps_core::rapier::ffi::{Bool, Vec3, WorldHandle};
+use mps_core::rapier::mirror;
 
 /// The generated entries take `JNIEnv` / `jclass`, but none of the bodies exercised
 /// here touches either. `JNIEnv::from_raw` rejects a null pointer, so hand it a
@@ -351,4 +354,114 @@ fn checked_handles_keep_valid_world_and_builder_handles_working() {
     );
 
     mps::cosmosWorldDestroy(test_env(), class, world);
+}
+
+/// The four core diagnostics entries that were C-only: each must answer the C
+/// null-world path (`0`) instead of dereferencing the handle, leave the caller's
+/// out-buffer untouched on that path, and then report a live world's real state.
+///
+/// The mirror half of the test switches the mirror on through its **C** entry:
+/// the enable side of the pair is still C-only, so a JNI entry that answered
+/// from a copy of the counters would keep reporting zero here and the assertion
+/// after the step would fail. Taking the state from the same publish is the
+/// point of the binding.
+#[test]
+fn diagnostics_entries_answer_a_null_world_and_read_a_live_one() {
+    let class = std::ptr::null_mut();
+
+    // The shape `worldIngressStats` expects: four consecutive `u64` counters.
+    let mut counters = [u64::MAX; 4];
+    let mut overflow = u64::MAX;
+
+    assert_eq!(
+        mps::worldMirrorStats(test_env(), class, 0, &mut overflow as *mut u64 as i64),
+        0,
+        "a null world has no mirror to report"
+    );
+    assert_eq!(
+        mps::worldIngressStats(test_env(), class, 0, counters.as_mut_ptr() as i64),
+        0,
+        "a null world has no ingress ring to report"
+    );
+    assert_eq!(mps::worldIngressPending(test_env(), class, 0), 0);
+    assert_eq!(mps::worldArenaRejectedCommands(test_env(), class, 0), 0);
+    assert_eq!(
+        overflow,
+        u64::MAX,
+        "the null-world path must not write the overflow word"
+    );
+    assert_eq!(
+        counters,
+        [u64::MAX; 4],
+        "the null-world path must not write the counters"
+    );
+
+    // A null out-buffer is a caller bug this entry names, not a successful fill.
+    last_error_clear();
+    assert_eq!(mps::worldIngressStats(test_env(), class, 0, 0), 0);
+    assert_eq!(
+        last_error_code(),
+        ERR_NULL_POINTER,
+        "a null counter block must be reported, not silently accepted"
+    );
+
+    let world = mps::worldCreate(test_env(), class, 0.0, -9.81, 0.0);
+    assert_ne!(world, 0, "world creation must succeed");
+
+    // No ring enabled yet: still zero, but this time the four words are written
+    // and the return value says so.
+    let mut live = [u64::MAX; 4];
+    assert_eq!(
+        mps::worldIngressStats(test_env(), class, world, live.as_mut_ptr() as i64),
+        4,
+        "a live world fills all four counters"
+    );
+    assert_eq!(
+        live, [0; 4],
+        "an idle ingress ring must report four zero counters"
+    );
+    assert_eq!(mps::worldIngressPending(test_env(), class, world), 0);
+    assert_eq!(mps::worldMirrorStats(test_env(), class, world, 0), 0);
+    // No arena exists, so nothing can have been rejected: the entry must answer
+    // zero rather than reach for the missing arena.
+    assert_eq!(mps::worldArenaRejectedCommands(test_env(), class, world), 0);
+
+    // Enable the mirror through the C entry (the enable half is still C-only)
+    // and prove the JNI entry observes that same state.
+    let enabled = mirror::world_mirror_enable(world as isize as *mut WorldHandle, 8);
+    assert_eq!(
+        enabled.0,
+        Bool::TRUE.0,
+        "the mirror must accept an 8-body capacity"
+    );
+    let body = mps::worldInsertRigidBody(
+        test_env(),
+        class,
+        world,
+        mps::rigidBodyBuilderBuild(
+            test_env(),
+            class,
+            mps::rigidBodyBuilderCreate(test_env(), class, 0),
+        ),
+    );
+    assert_ne!(body, 0, "body insertion must succeed");
+    mps::worldStep(test_env(), class, world, 1.0 / 60.0);
+
+    let mut published_overflow = u64::MAX;
+    assert_eq!(
+        mps::worldMirrorStats(
+            test_env(),
+            class,
+            world,
+            &mut published_overflow as *mut u64 as i64
+        ),
+        1,
+        "the one inserted body must be carried by the publish"
+    );
+    assert_eq!(
+        published_overflow, 0,
+        "an 8-body mirror cannot drop one body"
+    );
+
+    mps::worldDestroy(test_env(), class, world);
 }

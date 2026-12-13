@@ -1,11 +1,14 @@
 package org.polaris2023.mps;
 
+import java.lang.foreign.Arena;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 import static org.polaris2023.mps.MPSNative.*;
 
-/** Program half of the collision-mode JNI smoke fixture: collision policy, runtime settings, regions and body domains. */
+/** Program half of the collision-mode JNI smoke fixture: collision policy, runtime settings, regions, body domains, and the body/joint read-back entries. */
 public final class MPSTest {
     private static void check(boolean condition, String message) {
         if (!condition) throw new AssertionError(message);
@@ -75,6 +78,45 @@ public final class MPSTest {
             check(worldDomainBodyCount(world, 1) == 0, "domain count after removal");
             // B2：接触力→自动碎裂闭环入口（空世界应返回 0 且不报错）。
             check(worldAutoFractureFromContactForces(world, 1.0, 0, 0) == 0, "auto fracture smoke failed");
+            // ABI read-back entries: CCD flag, queued torque and the stored
+            // joint limits/motor are readable, not only writable.
+            try (Arena arena = Arena.ofConfined()) {
+                check(rigidBodyGetCcdEnabled(world, body) == false, "a fresh body must start without CCD");
+                check(rigidBodyEnableCcd(world, body, 1), "ccd enable failed");
+                check(rigidBodyGetCcdEnabled(world, body), "ccd read-back failed");
+                check(!rigidBodyGetCcdEnabled(world, 0) && abiLastErrorCode() == 3, "a dead body must be refused");
+                check(rigidBodyEnableCcd(world, body, 0), "ccd disable failed");
+                check(rigidBodyGetCcdEnabled(world, body) == false, "ccd disable not read back");
+
+                MemorySegment torque = arena.allocate(ValueLayout.JAVA_DOUBLE, 3);
+                check(rigidBodyAddTorque(world, body, 0.0, 3.0, 0.0, 1), "torque add failed");
+                check(rigidBodyGetTorqueOut(world, body, torque.address()) == 1, "torque read failed");
+                check(torque.getAtIndex(ValueLayout.JAVA_DOUBLE, 0) == 0.0
+                        && torque.getAtIndex(ValueLayout.JAVA_DOUBLE, 1) == 3.0
+                        && torque.getAtIndex(ValueLayout.JAVA_DOUBLE, 2) == 0.0,
+                        "torque read-back mismatch: " + torque.getAtIndex(ValueLayout.JAVA_DOUBLE, 1));
+
+                long anchor = worldInsertRigidBody(world, rigidBodyBuilderBuild(rigidBodyBuilderCreate(1)));
+                check(anchor != -1, "joint anchor body insertion failed");
+                long hingeBuilder = jointBuilderCreate(1, 0.0, 1.0, 0.0, 0.0, 0.0);
+                check(hingeBuilder != -1, "revolute joint builder failed");
+                jointBuilderSetLimits(hingeBuilder, 3, -0.2, 0.2);
+                jointBuilderSetMotorPosition(hingeBuilder, 3, 1.0, 50.0, 20.0);
+                long hinge = worldInsertImpulseJoint(world, anchor, body, hingeBuilder, 1);
+                check(hinge != -1, "joint insertion failed: " + abiLastErrorCode());
+                MemorySegment limits = arena.allocate(ValueLayout.JAVA_DOUBLE, 13);
+                check(worldJointLimitsOut(world, hinge, limits.address()) == 13, "limit read failed");
+                check(limits.getAtIndex(ValueLayout.JAVA_DOUBLE, 0) == 8.0, "a revolute limit must live on AngX");
+                check(limits.getAtIndex(ValueLayout.JAVA_DOUBLE, 7) == -0.2
+                        && limits.getAtIndex(ValueLayout.JAVA_DOUBLE, 8) == 0.2, "limit read-back mismatch");
+                MemorySegment motors = arena.allocate(ValueLayout.JAVA_DOUBLE, 37);
+                check(worldJointMotorOut(world, hinge, motors.address()) == 37, "motor read failed");
+                check(motors.getAtIndex(ValueLayout.JAVA_DOUBLE, 0) == 8.0, "a revolute motor must live on AngX");
+                check(motors.getAtIndex(ValueLayout.JAVA_DOUBLE, 19) == 1.0
+                        && motors.getAtIndex(ValueLayout.JAVA_DOUBLE, 21) == 50.0
+                        && motors.getAtIndex(ValueLayout.JAVA_DOUBLE, 22) == 20.0,
+                        "motor read-back mismatch");
+            }
             System.out.println("JNI collision mode smoke test passed");
         } finally {
             colliderBuilderDestroy(simple);

@@ -29,6 +29,15 @@ public final class MPSNative {
             double vx, double vy, double vz, double radius);
     public static native long cosmosWorldInsertBody(long world, long builder);
 
+    // ── ABI self-check ──────────────────────────────────────────────────
+    /**
+     * Version of the {@code cosmos.h} symbol surface. {@code abiVersion()} belongs
+     * to the mps-ffm probe crate and reports that crate's version, so this is the
+     * only way a host that links just the cosmos library can tell which constant
+     * semantics it is talking to.
+     */
+    public static native int cosmosAbiVersion();
+
     // ── The shared arena ────────────────────────────────────────────────
     public static native boolean cosmosWorldCreateSharedArena(long world, int maxBodies,
             int maxCommands, long outAddress, long outSize);

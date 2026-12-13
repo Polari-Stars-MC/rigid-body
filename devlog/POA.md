@@ -1354,10 +1354,12 @@ mode instead of choosing at build time.
       nowhere, and CI compiles that header as C11. Same ABI; `mps-arena` keeps the typed signature
       (it generates no header). Restoring the typed signature needs one `export.exclude` entry in
       `crates/mps-unsafe/cbindgen.toml`, which this round was not allowed to touch.
-- [ ] c907 open: `cargo test --workspace` unifies features across the selected packages, so
+- [x] c907 closed: `cargo test --workspace` unifies features across the selected packages, so
       `mps-unsafe`'s export comes back on and the test binary hits the duplicate symbol. CI and the
       documented workflow use `cargo test -p mps-test`, which does not. Fixing it needs either a
-      per-target export or the symbols to differ per mode.
+      per-target export or the symbols to differ per mode. d004 took the second route (one
+      descriptor symbol per mode), and the link-level check now passes: verified by
+      `cargo test --workspace --exclude mps-web --lib --no-run` on 2026-12-13.
 - [ ] c908 open: the probe's positive path is verified by building the two `cdylib`s and running
       the report against them; no `mps-test` assertion requires a real mode library to be present,
       because a test that shipped its own fixture would test the fixture.

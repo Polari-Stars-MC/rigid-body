@@ -1,4 +1,4 @@
-use crate::rapier::ffi::types::{world_mut, world_ref};
+use crate::rapier::ffi::types::{world_handle_unlocked, world_mut, world_ref};
 
 use rapier3d::control::{
     CharacterAutostep, CharacterCollision as RapierCharacterCollision, CharacterLength,
@@ -6,13 +6,15 @@ use rapier3d::control::{
 };
 
 use crate::rapier::error::{
-    ERR_INVALID_ARGUMENT, ERR_NOT_FOUND, ERR_NULL_POINTER, clear_error, ffi_guard, set_error,
+    ERR_INTERNAL, ERR_INVALID_ARGUMENT, ERR_NOT_FOUND, ERR_NULL_POINTER, ERR_OK, clear_error,
+    ffi_guard, set_error,
 };
 use crate::rapier::ffi::{
     Bool, CharacterCollision, CharacterControllerHandle, EffectiveCharacterMovement, Quat,
     ShapeDesc, Vec3, WorldHandle, pack_collider_handle, quat_finite, shape_desc_valid,
     shape_from_desc, vec3_finite, vec3_from_rapier, vec3_to_rapier,
 };
+use crate::rapier::registry::{HandleFamily, register_handle, take_handle};
 use crate::rapier::terrain_gravity::terrain_gravity_acceleration;
 
 #[derive(Default)]
@@ -40,6 +42,9 @@ pub extern "C" fn character_controller_create() -> *mut CharacterControllerHandl
         let handle = Box::into_raw(Box::new(CharacterControllerHandle {
             inner: CharacterControllerState::default(),
         }));
+        // The registry entry is what makes a second destroy detectable: without
+        // it the destroy entry point would free the same box twice.
+        register_handle(HandleFamily::CharacterController, handle);
         clear_error();
         handle
     })
@@ -55,6 +60,16 @@ pub extern "C" fn character_controller_destroy(controller: *mut CharacterControl
     ffi_guard((), || {
         if controller.is_null() {
             clear_error();
+            return;
+        }
+
+        // Ownership transfer. A pointer that is no longer registered was already
+        // destroyed; freeing it here would be a double free.
+        if !take_handle(HandleFamily::CharacterController, controller) {
+            set_error(
+                ERR_INVALID_ARGUMENT,
+                "character controller was already destroyed",
+            );
             return;
         }
 
@@ -254,6 +269,385 @@ pub extern "C" fn character_controller_set_slope_angles(
         controller.inner.controller.max_slope_climb_angle = max_climb_angle;
         controller.inner.controller.min_slope_slide_angle = min_slide_angle;
         clear_error();
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Read-back entries
+// ---------------------------------------------------------------------------
+//
+// Every `KinematicCharacterController` setting had a setter but no getter, so a
+// host could not prove a write had taken effect (or that a later call had not
+// overwritten it). The entries below are additive: no published name, parameter
+// or record layout changes, and the success path clears the thread-local error
+// slot like every other accepted call in this module. They return the status
+// code directly (`ERR_OK` on success) and leave the output buffer untouched on
+// failure.
+//
+// The `world` parameter carries no controller state — the settings live in the
+// `CharacterControllerHandle` — and is validated only, for the same null,
+// misaligned and destroyed-handle contract every other world+controller entry
+// point performs. It is reserved as well, so a future per-world character
+// setting could be added without an ABI change.
+
+/// Bit reported by [`character_controller_get_flags`]: `slide` is enabled.
+const CONTROLLER_FLAG_SLIDE: u8 = 1 << 0;
+/// Bit reported by [`character_controller_get_flags`]: `autostep` is enabled.
+const CONTROLLER_FLAG_AUTOSTEP: u8 = 1 << 1;
+/// Bit reported by [`character_controller_get_flags`]: the enabled `autostep`
+/// also steps over dynamic bodies.
+const CONTROLLER_FLAG_AUTOSTEP_DYNAMIC: u8 = 1 << 2;
+/// Bit reported by [`character_controller_get_flags`]: `snap_to_ground` is
+/// enabled.
+const CONTROLLER_FLAG_SNAP_TO_GROUND: u8 = 1 << 3;
+
+/// The stored number of a `CharacterLength`, regardless of its kind.
+///
+/// Whether a length is absolute or relative is reported separately:
+/// [`character_controller_get_offset_kind`] answers it for the offset.
+fn character_length_value(length: CharacterLength) -> f64 {
+    match length {
+        CharacterLength::Absolute(value) | CharacterLength::Relative(value) => value,
+    }
+}
+
+/// The status a read-back entry returns after a rejected pointer: the code the
+/// thread-local slot already holds.
+///
+/// Every failure path reports its code before asking, so a clean slot would mean
+/// a failure was classified as success; `ERR_INTERNAL` is reported for that
+/// impossible case instead of a misleading `ERR_OK`.
+fn reported_status() -> u32 {
+    match mps_formula::error::error_code() {
+        ERR_OK => ERR_INTERNAL,
+        code => code,
+    }
+}
+
+/// Validate the `(world, controller)` pair a read-back entry takes.
+///
+/// The world is never dereferenced: it has no state to read here, so the shell
+/// is validated without taking its gate, and `check_world` reports the null,
+/// misaligned and destroyed cases. The controller is dereferenced only after
+/// its null check.
+///
+/// # Safety
+///
+/// Both pointers may be any value. The returned borrow must not outlive the
+/// call.
+unsafe fn controller_for_read<'a>(
+    world: *const WorldHandle,
+    controller: *const CharacterControllerHandle,
+) -> Result<&'a CharacterControllerHandle, u32> {
+    let Some(_world) = (unsafe { world_handle_unlocked(world) }) else {
+        return Err(reported_status());
+    };
+    let Some(controller) = (unsafe { controller.as_ref() }) else {
+        set_error(ERR_NULL_POINTER, "character controller is null");
+        return Err(ERR_NULL_POINTER);
+    };
+    Ok(controller)
+}
+
+/// Write one `Vec3` (`x`, `y`, `z`) into the caller's buffer.
+///
+/// # Safety
+///
+/// `out` must point to a writable, aligned `Vec3`, or be null (reported without
+/// a write).
+unsafe fn write_vec3_out(out: *mut Vec3, value: Vec3) -> Result<(), u32> {
+    if out.is_null() {
+        set_error(ERR_NULL_POINTER, "output buffer is null");
+        return Err(ERR_NULL_POINTER);
+    }
+    unsafe { *out = value };
+    Ok(())
+}
+
+/// Write `values` into the caller's `f64` buffer, in order.
+///
+/// # Safety
+///
+/// `out` must point to at least `values.len()` writable, aligned `f64`s, or be
+/// null (reported without a write).
+unsafe fn write_f64_out(out: *mut f64, values: &[f64]) -> Result<(), u32> {
+    if out.is_null() {
+        set_error(ERR_NULL_POINTER, "output buffer is null");
+        return Err(ERR_NULL_POINTER);
+    }
+    for (index, value) in values.iter().enumerate() {
+        unsafe { *out.add(index) = *value };
+    }
+    Ok(())
+}
+
+/// Read back the controller's up vector.
+///
+/// Writes three `f64`s (`x`, `y`, `z`) into `out` and returns `ERR_OK`, or
+/// returns a non-zero code without touching the buffer (null world, controller
+/// or `out`).
+///
+/// # Safety
+///
+/// `out` must point to a writable `Vec3`; `world` / `controller` must be null or
+/// live handles (see the module's read-back note).
+#[unsafe(no_mangle)]
+pub extern "C" fn character_controller_get_up(
+    world: *const WorldHandle,
+    controller: *const CharacterControllerHandle,
+    out: *mut Vec3,
+) -> u32 {
+    ffi_guard(ERR_INTERNAL, || {
+        let controller = match unsafe { controller_for_read(world, controller) } {
+            Ok(controller) => controller,
+            Err(code) => return code,
+        };
+        let up = vec3_from_rapier(controller.inner.controller.up);
+        if let Err(code) = unsafe { write_vec3_out(out, up) } {
+            return code;
+        }
+        clear_error();
+        ERR_OK
+    })
+}
+
+/// Read back the controller's offset distance.
+///
+/// Writes the stored number (`f64`) — see
+/// [`character_controller_get_offset_kind`] for whether it is an absolute
+/// distance or a fraction of the character shape — and returns `ERR_OK`, or a
+/// non-zero code without touching the buffer.
+///
+/// # Safety
+///
+/// `out` must point to one writable `f64`; `world` / `controller` must be null
+/// or live handles.
+#[unsafe(no_mangle)]
+pub extern "C" fn character_controller_get_offset(
+    world: *const WorldHandle,
+    controller: *const CharacterControllerHandle,
+    out: *mut f64,
+) -> u32 {
+    ffi_guard(ERR_INTERNAL, || {
+        let controller = match unsafe { controller_for_read(world, controller) } {
+            Ok(controller) => controller,
+            Err(code) => return code,
+        };
+        let offset = character_length_value(controller.inner.controller.offset);
+        if let Err(code) = unsafe { write_f64_out(out, &[offset]) } {
+            return code;
+        }
+        clear_error();
+        ERR_OK
+    })
+}
+
+/// Read back whether the offset read by `character_controller_get_offset` is
+/// absolute or relative.
+///
+/// Returns `0` for `CharacterLength::Absolute` and `1` for
+/// `CharacterLength::Relative`. On failure `0` is returned and the error slot
+/// holds the code (`last_error_code`), which is what distinguishes a rejected
+/// call from an absolute offset; the null-world, null-controller and stale-world
+/// cases are all reported that way.
+///
+/// # Safety
+///
+/// `world` / `controller` must be null or live handles.
+#[unsafe(no_mangle)]
+pub extern "C" fn character_controller_get_offset_kind(
+    world: *const WorldHandle,
+    controller: *const CharacterControllerHandle,
+) -> u8 {
+    ffi_guard(0, || {
+        let controller = match unsafe { controller_for_read(world, controller) } {
+            Ok(controller) => controller,
+            Err(_) => return 0,
+        };
+        let kind = match controller.inner.controller.offset {
+            CharacterLength::Absolute(_) => 0,
+            CharacterLength::Relative(_) => 1,
+        };
+        clear_error();
+        kind
+    })
+}
+
+/// Read back whether the character slides along walls.
+///
+/// Returns `1` when enabled and `0` when disabled. On failure `0` is returned
+/// and the error slot holds the code.
+///
+/// # Safety
+///
+/// `world` / `controller` must be null or live handles.
+#[unsafe(no_mangle)]
+pub extern "C" fn character_controller_get_slide(
+    world: *const WorldHandle,
+    controller: *const CharacterControllerHandle,
+) -> u8 {
+    ffi_guard(0, || {
+        let controller = match unsafe { controller_for_read(world, controller) } {
+            Ok(controller) => controller,
+            Err(_) => return 0,
+        };
+        let slide = controller.inner.controller.slide;
+        clear_error();
+        slide as u8
+    })
+}
+
+/// Read back the autostep geometry.
+///
+/// Writes two `f64`s into `out`: `out[0]` is `max_height`, `out[1]` is
+/// `min_width`, both as stored (absolute metres or a shape fraction — the
+/// controller keeps only the number, as the setter takes only a number). When
+/// autostep is disabled both slots are written as `0.0`; whether it is enabled,
+/// and whether it also steps over dynamic bodies, is reported by
+/// [`character_controller_get_flags`]. Returns `ERR_OK`, or a non-zero code
+/// without touching the buffer.
+///
+/// # Safety
+///
+/// `out` must point to two writable `f64`s; `world` / `controller` must be null
+/// or live handles.
+#[unsafe(no_mangle)]
+pub extern "C" fn character_controller_get_autostep(
+    world: *const WorldHandle,
+    controller: *const CharacterControllerHandle,
+    out: *mut f64,
+) -> u32 {
+    ffi_guard(ERR_INTERNAL, || {
+        let controller = match unsafe { controller_for_read(world, controller) } {
+            Ok(controller) => controller,
+            Err(code) => return code,
+        };
+        let (max_height, min_width) = match controller.inner.controller.autostep {
+            Some(autostep) => (
+                character_length_value(autostep.max_height),
+                character_length_value(autostep.min_width),
+            ),
+            None => (0.0, 0.0),
+        };
+        if let Err(code) = unsafe { write_f64_out(out, &[max_height, min_width]) } {
+            return code;
+        }
+        clear_error();
+        ERR_OK
+    })
+}
+
+/// Read back the snap-to-ground setting.
+///
+/// Writes two `f64`s into `out`: `out[0]` is the stored distance and `out[1]` is
+/// reserved and always written as `0.0` — this controller has no snap angle
+/// (the setter takes only a distance), and whether snapping is enabled is
+/// reported by [`character_controller_get_flags`]. When snapping is disabled
+/// both slots are `0.0`. Returns `ERR_OK`, or a non-zero code without touching
+/// the buffer.
+///
+/// # Safety
+///
+/// `out` must point to two writable `f64`s; `world` / `controller` must be null
+/// or live handles.
+#[unsafe(no_mangle)]
+pub extern "C" fn character_controller_get_snap_to_ground(
+    world: *const WorldHandle,
+    controller: *const CharacterControllerHandle,
+    out: *mut f64,
+) -> u32 {
+    ffi_guard(ERR_INTERNAL, || {
+        let controller = match unsafe { controller_for_read(world, controller) } {
+            Ok(controller) => controller,
+            Err(code) => return code,
+        };
+        let distance = match controller.inner.controller.snap_to_ground {
+            Some(length) => character_length_value(length),
+            None => 0.0,
+        };
+        if let Err(code) = unsafe { write_f64_out(out, &[distance, 0.0]) } {
+            return code;
+        }
+        clear_error();
+        ERR_OK
+    })
+}
+
+/// Read back the slope angles, in radians.
+///
+/// Writes two `f64`s into `out`: `out[0]` is `max_slope_climb_angle`,
+/// `out[1]` is `min_slope_slide_angle`. Returns `ERR_OK`, or a non-zero code
+/// without touching the buffer.
+///
+/// # Safety
+///
+/// `out` must point to two writable `f64`s; `world` / `controller` must be null
+/// or live handles.
+#[unsafe(no_mangle)]
+pub extern "C" fn character_controller_get_slope_angles(
+    world: *const WorldHandle,
+    controller: *const CharacterControllerHandle,
+    out: *mut f64,
+) -> u32 {
+    ffi_guard(ERR_INTERNAL, || {
+        let controller = match unsafe { controller_for_read(world, controller) } {
+            Ok(controller) => controller,
+            Err(code) => return code,
+        };
+        let max_climb = controller.inner.controller.max_slope_climb_angle;
+        let min_slide = controller.inner.controller.min_slope_slide_angle;
+        if let Err(code) = unsafe { write_f64_out(out, &[max_climb, min_slide]) } {
+            return code;
+        }
+        clear_error();
+        ERR_OK
+    })
+}
+
+/// Read back the boolean settings as a bit mask.
+///
+/// Bit layout (`1` = enabled, `0` = disabled):
+///
+/// * `0x01` — `slide`;
+/// * `0x02` — `autostep` is enabled;
+/// * `0x04` — the enabled `autostep` also steps over dynamic bodies (`0` while
+///   autostep is disabled);
+/// * `0x08` — `snap_to_ground` is enabled.
+///
+/// This is the companion the numeric getters do not cover: `autostep` and
+/// `snap_to_ground` are optional in the controller, and their two-slot read-backs
+/// carry only the numbers. On failure `0` is returned and the error slot holds
+/// the code.
+///
+/// # Safety
+///
+/// `world` / `controller` must be null or live handles.
+#[unsafe(no_mangle)]
+pub extern "C" fn character_controller_get_flags(
+    world: *const WorldHandle,
+    controller: *const CharacterControllerHandle,
+) -> u8 {
+    ffi_guard(0, || {
+        let controller = match unsafe { controller_for_read(world, controller) } {
+            Ok(controller) => controller,
+            Err(_) => return 0,
+        };
+        let inner = &controller.inner.controller;
+        let mut flags = 0u8;
+        if inner.slide {
+            flags |= CONTROLLER_FLAG_SLIDE;
+        }
+        if let Some(autostep) = inner.autostep {
+            flags |= CONTROLLER_FLAG_AUTOSTEP;
+            if autostep.include_dynamic_bodies {
+                flags |= CONTROLLER_FLAG_AUTOSTEP_DYNAMIC;
+            }
+        }
+        if inner.snap_to_ground.is_some() {
+            flags |= CONTROLLER_FLAG_SNAP_TO_GROUND;
+        }
+        clear_error();
+        flags
     })
 }
 

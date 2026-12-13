@@ -2,7 +2,7 @@
 //!
 //! ## Why this file exists
 //!
-//! Item 6 of `docs/ROADMAP.md` states it plainly:
+//! The roadmap's "still open" item 6 states it plainly:
 //!
 //! > **Correctness has no lower bound.** All-green tests only prove "nothing crashed, nothing changed", not "the math is right"...
 //! > What is missing is analytic-solution comparisons, conservation-law assertions, and basic finiteness
@@ -32,7 +32,7 @@
 //!
 //! Entry points whose signatures need a `WorldHandle`, `int32_t`/`struct Bool` parameters, or several output pointers
 //! are not uniform and cannot be table-driven. The `tyndall_*` ones already have scene-level tests; the rest are still uncovered,
-//! the list is in `docs/CAPABILITY_MAP.md`.
+//! and no surviving document lists them.
 
 use mps_core::rapier::ffi::Bool;
 

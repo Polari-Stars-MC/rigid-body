@@ -41,10 +41,12 @@ mod tests {
     /// Asserts that `controller` is still a live, usable handle: it answers a
     /// query and that query reports no error.
     ///
-    /// The controller's settings have no read-back entry point on the C ABI and
-    /// the controller entries do not clear the thread-local error slot on
-    /// success, so every test here clears the slot before a call whose success it
-    /// asserts; the slot then proves "this call raised no error".
+    /// The controller entries clear the thread-local error slot on success, so
+    /// every test here clears the slot before a call whose success it asserts;
+    /// the slot then proves "this call raised no error". The settings themselves
+    /// are readable through the `character_controller_get_*` entries (see the
+    /// read-back section at the bottom of this file), so a live handle can also
+    /// be proven by reading a setting back.
     fn assert_controller_usable(controller: *mut CharacterControllerHandle) {
         last_error_clear();
         assert_eq!(
@@ -57,6 +59,60 @@ mod tests {
             ERR_OK,
             "querying a live controller must not report an error"
         );
+    }
+
+    /// Reads the up vector back, panicking when the read is rejected.
+    fn read_up(world: *const WorldHandle, controller: *const CharacterControllerHandle) -> Vec3 {
+        let mut up = Vec3 {
+            x: f64::NAN,
+            y: f64::NAN,
+            z: f64::NAN,
+        };
+        assert_eq!(
+            character_controller_get_up(world, controller, &mut up),
+            ERR_OK,
+            "reading a setting of a live controller must succeed"
+        );
+        up
+    }
+
+    /// Reads the autostep pair back, panicking when the read is rejected.
+    fn read_autostep(
+        world: *const WorldHandle,
+        controller: *const CharacterControllerHandle,
+    ) -> [f64; 2] {
+        let mut out = [f64::NAN; 2];
+        assert_eq!(
+            character_controller_get_autostep(world, controller, out.as_mut_ptr()),
+            ERR_OK
+        );
+        out
+    }
+
+    /// Reads the snap-to-ground pair back, panicking when the read is rejected.
+    fn read_snap_to_ground(
+        world: *const WorldHandle,
+        controller: *const CharacterControllerHandle,
+    ) -> [f64; 2] {
+        let mut out = [f64::NAN; 2];
+        assert_eq!(
+            character_controller_get_snap_to_ground(world, controller, out.as_mut_ptr()),
+            ERR_OK
+        );
+        out
+    }
+
+    /// Reads the slope-angle pair back, panicking when the read is rejected.
+    fn read_slope_angles(
+        world: *const WorldHandle,
+        controller: *const CharacterControllerHandle,
+    ) -> [f64; 2] {
+        let mut out = [f64::NAN; 2];
+        assert_eq!(
+            character_controller_get_slope_angles(world, controller, out.as_mut_ptr()),
+            ERR_OK
+        );
+        out
     }
 
     // ---- create / destroy ----
@@ -80,6 +136,24 @@ mod tests {
             last_error_code(),
             ERR_OK,
             "destroying a null controller must not report an error"
+        );
+    }
+
+    /// A second destroy of the same controller used to free the box twice. The
+    /// registry take now rejects it before the pointer is dereferenced or freed.
+    #[test]
+    fn destroy_rejects_a_second_call() {
+        let c = character_controller_create();
+        assert!(!c.is_null());
+        character_controller_destroy(c);
+        assert_eq!(last_error_code(), ERR_OK);
+
+        last_error_clear();
+        character_controller_destroy(c);
+        assert_eq!(
+            last_error_code(),
+            ERR_INVALID_ARGUMENT,
+            "a handle that was already freed must be rejected, not freed again"
         );
     }
 
@@ -552,6 +626,230 @@ mod tests {
             last_error_code(),
             ERR_OK,
             "an accepted mass must clear the stale rejection"
+        );
+        character_controller_destroy(c);
+        world_destroy(world);
+    }
+
+    // ---- read-back entries ----
+
+    #[test]
+    fn read_back_rejects_null_world() {
+        let c = character_controller_create();
+        let mut up = Vec3 {
+            x: 7.0,
+            y: 7.0,
+            z: 7.0,
+        };
+        last_error_clear();
+        assert_eq!(
+            character_controller_get_up(std::ptr::null(), c, &mut up),
+            ERR_NULL_POINTER
+        );
+        assert_eq!(last_error_code(), ERR_NULL_POINTER);
+        assert_eq!(
+            (up.x, up.y, up.z),
+            (7.0, 7.0, 7.0),
+            "a rejected read must not touch the output buffer"
+        );
+
+        // The u8 entries answer 0 and leave the reason in the error slot.
+        last_error_clear();
+        assert_eq!(character_controller_get_slide(std::ptr::null(), c), 0);
+        assert_eq!(last_error_code(), ERR_NULL_POINTER);
+        last_error_clear();
+        assert_eq!(character_controller_get_offset_kind(std::ptr::null(), c), 0);
+        assert_eq!(last_error_code(), ERR_NULL_POINTER);
+        last_error_clear();
+        assert_eq!(character_controller_get_flags(std::ptr::null(), c), 0);
+        assert_eq!(last_error_code(), ERR_NULL_POINTER);
+        character_controller_destroy(c);
+    }
+
+    #[test]
+    fn read_back_rejects_null_controller() {
+        let world = make_world();
+        let mut up = Vec3::default();
+        last_error_clear();
+        assert_eq!(
+            character_controller_get_up(world, std::ptr::null(), &mut up),
+            ERR_NULL_POINTER
+        );
+        assert_eq!(last_error_code(), ERR_NULL_POINTER);
+        last_error_clear();
+        assert_eq!(character_controller_get_slide(world, std::ptr::null()), 0);
+        assert_eq!(last_error_code(), ERR_NULL_POINTER);
+        world_destroy(world);
+    }
+
+    #[test]
+    fn read_back_rejects_null_output_buffer() {
+        let world = make_world();
+        let c = character_controller_create();
+        last_error_clear();
+        assert_eq!(
+            character_controller_get_up(world, c, std::ptr::null_mut()),
+            ERR_NULL_POINTER
+        );
+        assert_eq!(last_error_code(), ERR_NULL_POINTER);
+        last_error_clear();
+        assert_eq!(
+            character_controller_get_offset(world, c, std::ptr::null_mut()),
+            ERR_NULL_POINTER
+        );
+        last_error_clear();
+        assert_eq!(
+            character_controller_get_autostep(world, c, std::ptr::null_mut()),
+            ERR_NULL_POINTER
+        );
+        last_error_clear();
+        assert_eq!(
+            character_controller_get_snap_to_ground(world, c, std::ptr::null_mut()),
+            ERR_NULL_POINTER
+        );
+        last_error_clear();
+        assert_eq!(
+            character_controller_get_slope_angles(world, c, std::ptr::null_mut()),
+            ERR_NULL_POINTER
+        );
+        character_controller_destroy(c);
+        world_destroy(world);
+    }
+
+    /// A fresh controller reports the `KinematicCharacterController` defaults:
+    /// up = +Y, offset = relative 0.01, slide on, autostep off, snap-to-ground
+    /// relative 0.2 and both slope angles at 45 degrees.
+    #[test]
+    fn read_back_reports_the_controller_defaults() {
+        let world = make_world();
+        let c = character_controller_create();
+
+        let up = read_up(world, c);
+        assert_eq!((up.x, up.y, up.z), (0.0, 1.0, 0.0));
+        assert_eq!(last_error_code(), ERR_OK);
+
+        let mut offset = f64::NAN;
+        assert_eq!(
+            character_controller_get_offset(world, c, &mut offset),
+            ERR_OK
+        );
+        assert!((offset - 0.01).abs() < 1e-12);
+        assert_eq!(
+            character_controller_get_offset_kind(world, c),
+            1,
+            "the default offset is a fraction of the character shape"
+        );
+
+        assert_eq!(character_controller_get_slide(world, c), 1);
+        assert_eq!(read_autostep(world, c), [0.0, 0.0]);
+        assert_eq!(read_snap_to_ground(world, c), [0.2, 0.0]);
+        let slope = read_slope_angles(world, c);
+        let quarter_pi = std::f64::consts::FRAC_PI_4;
+        assert!((slope[0] - quarter_pi).abs() < 1e-12);
+        assert!((slope[1] - quarter_pi).abs() < 1e-12);
+
+        // 0x01 = slide, 0x08 = snap-to-ground; autostep is off by default.
+        assert_eq!(
+            character_controller_get_flags(world, c),
+            0x01 | 0x08,
+            "a fresh controller must report slide and snap-to-ground only"
+        );
+        assert_eq!(last_error_code(), ERR_OK);
+
+        character_controller_destroy(c);
+        world_destroy(world);
+    }
+
+    /// Every accepted setter is observable through its getter.
+    #[test]
+    fn read_back_reflects_accepted_writes() {
+        let world = make_world();
+        let c = character_controller_create();
+
+        character_controller_set_up(
+            c,
+            Vec3 {
+                x: 0.0,
+                y: 0.0,
+                z: 1.0,
+            },
+        );
+        let up = read_up(world, c);
+        assert_eq!((up.x, up.y, up.z), (0.0, 0.0, 1.0));
+
+        character_controller_set_offset_absolute(c, 0.25);
+        let mut offset = f64::NAN;
+        assert_eq!(
+            character_controller_get_offset(world, c, &mut offset),
+            ERR_OK
+        );
+        assert!((offset - 0.25).abs() < 1e-12);
+        assert_eq!(character_controller_get_offset_kind(world, c), 0);
+
+        character_controller_set_offset_relative(c, 0.5);
+        assert_eq!(
+            character_controller_get_offset(world, c, &mut offset),
+            ERR_OK
+        );
+        assert!((offset - 0.5).abs() < 1e-12);
+        assert_eq!(character_controller_get_offset_kind(world, c), 1);
+
+        character_controller_set_slide(c, Bool::FALSE);
+        assert_eq!(character_controller_get_slide(world, c), 0);
+        assert_eq!(
+            character_controller_get_flags(world, c) & 0x01,
+            0,
+            "the slide flag must follow the stored setting"
+        );
+        character_controller_set_slide(c, Bool::TRUE);
+        assert_eq!(character_controller_get_slide(world, c), 1);
+
+        character_controller_set_autostep(c, Bool::TRUE, 0.4, 0.3, Bool::TRUE);
+        assert_eq!(read_autostep(world, c), [0.4, 0.3]);
+        assert_eq!(
+            character_controller_get_flags(world, c) & (0x02 | 0x04),
+            0x02 | 0x04
+        );
+        character_controller_set_autostep(c, Bool::FALSE, 0.4, 0.3, Bool::TRUE);
+        assert_eq!(
+            read_autostep(world, c),
+            [0.0, 0.0],
+            "a disabled autostep keeps no geometry"
+        );
+        assert_eq!(character_controller_get_flags(world, c) & (0x02 | 0x04), 0);
+
+        character_controller_set_snap_to_ground(c, Bool::TRUE, 0.35);
+        let snap = read_snap_to_ground(world, c);
+        assert!((snap[0] - 0.35).abs() < 1e-12);
+        assert_eq!(snap[1], 0.0, "the second slot is reserved and always zero");
+        assert_eq!(character_controller_get_flags(world, c) & 0x08, 0x08);
+        character_controller_set_snap_to_ground(c, Bool::FALSE, 0.0);
+        assert_eq!(read_snap_to_ground(world, c), [0.0, 0.0]);
+        assert_eq!(character_controller_get_flags(world, c) & 0x08, 0);
+
+        character_controller_set_slope_angles(c, 0.8, 0.3);
+        let slope = read_slope_angles(world, c);
+        assert!((slope[0] - 0.8).abs() < 1e-12);
+        assert!((slope[1] - 0.3).abs() < 1e-12);
+
+        assert_eq!(last_error_code(), ERR_OK);
+        character_controller_destroy(c);
+        world_destroy(world);
+    }
+
+    /// A successful read clears the stale error of an earlier rejected call.
+    #[test]
+    fn read_back_clears_a_stale_error() {
+        let world = make_world();
+        let c = character_controller_create();
+        character_controller_set_slope_angles(c, f64::NAN, 0.3);
+        assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+
+        let _ = read_up(world, c);
+        assert_eq!(
+            last_error_code(),
+            ERR_OK,
+            "an accepted read must clear the stale rejection"
         );
         character_controller_destroy(c);
         world_destroy(world);

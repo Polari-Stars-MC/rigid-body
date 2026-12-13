@@ -544,10 +544,12 @@ mod tests {
 
     // ---- builder parameters must reach the inserted joint ----
     //
-    // The ABI has no `joint_get_limits` / `joint_get_motor` reader, so the only
-    // honest read-back is the joint's own measured coordinate
-    // (`world_joint_axis_state`), driven by a teleport for the axis and by the
-    // solver for the motor and the limits.
+    // Two independent read-backs are used here. The behaviour tests assert what
+    // the solver does (the joint's own measured coordinate, driven by a teleport
+    // for the axis and by the solver for the motor and the limits). The
+    // structural tests further down read the stored tables directly through
+    // `world_joint_limits_out` / `world_joint_motor_out`, which pin the exact
+    // slot and value each builder call produced instead of inferring it.
 
     /// The axis given to `joint_builder_create` is the joint's free axis: the
     /// coordinate measured on that axis must equal the relative motion, and the
@@ -748,6 +750,365 @@ mod tests {
             angle > 0.05,
             "the motor must still drive toward the limit: got {angle}"
         );
+        world_destroy(world);
+    }
+
+    // ---- read-back of stored limits and motors ----
+    //
+    // `world_joint_limits_out` / `world_joint_motor_out` publish what the joint
+    // really stores, one slot per joint axis plus the active-axis mask. The
+    // fork's storage layout is part of the contract: a revolute/prismatic
+    // builder call always lands on AngX/LinX even when the principal axis passed
+    // to `joint_builder_create` is a different world axis.
+
+    /// The stored `(min, max)` pair of one axis, read through the ABI.
+    fn read_limit(world: *mut WorldHandle, joint: u64, axis: JointAxisDesc) -> [f64; 2] {
+        let mut out = [0.0_f64; JOINT_LIMITS_OUT_LEN];
+        assert_eq!(
+            world_joint_limits_out(world, joint, out.as_mut_ptr()),
+            JOINT_LIMITS_OUT_LEN as u32,
+            "reading the limits of joint {joint} must succeed"
+        );
+        let base = 1 + 2 * axis as usize;
+        [out[base], out[base + 1]]
+    }
+
+    /// The `limit_axes` bitmask, read through the ABI.
+    fn read_limit_mask(world: *mut WorldHandle, joint: u64) -> u8 {
+        let mut out = [0.0_f64; JOINT_LIMITS_OUT_LEN];
+        assert_eq!(
+            world_joint_limits_out(world, joint, out.as_mut_ptr()),
+            JOINT_LIMITS_OUT_LEN as u32
+        );
+        out[0] as u8
+    }
+
+    /// One motor row, read through the ABI:
+    /// `[target_pos, target_vel, stiffness, damping, max_force, model]`.
+    fn read_motor(world: *mut WorldHandle, joint: u64, axis: JointAxisDesc) -> [f64; 6] {
+        let mut out = [0.0_f64; JOINT_MOTOR_OUT_LEN];
+        assert_eq!(
+            world_joint_motor_out(world, joint, out.as_mut_ptr()),
+            JOINT_MOTOR_OUT_LEN as u32,
+            "reading the motors of joint {joint} must succeed"
+        );
+        let base = 1 + 6 * axis as usize;
+        [
+            out[base],
+            out[base + 1],
+            out[base + 2],
+            out[base + 3],
+            out[base + 4],
+            out[base + 5],
+        ]
+    }
+
+    /// The `motor_axes` bitmask, read through the ABI.
+    fn read_motor_mask(world: *mut WorldHandle, joint: u64) -> u8 {
+        let mut out = [0.0_f64; JOINT_MOTOR_OUT_LEN];
+        assert_eq!(
+            world_joint_motor_out(world, joint, out.as_mut_ptr()),
+            JOINT_MOTOR_OUT_LEN as u32
+        );
+        out[0] as u8
+    }
+
+    /// A revolute builder's limits land on the AngX slot and the mask says so,
+    /// no matter which world axis was passed as the principal axis.
+    #[test]
+    fn limits_out_reads_back_a_revolute_builder() {
+        let world = make_world();
+        let (b1, b2) = joint_pair(world);
+        let builder = joint_builder_create(
+            JointTypeDesc::Revolute as u32,
+            Vec3 {
+                x: 0.0,
+                y: 1.0,
+                z: 0.0,
+            },
+            0.0,
+            0.0,
+        );
+        joint_builder_set_limits(builder, JointAxisDesc::AngX as u32, -0.2, 0.35);
+        let joint = world_insert_impulse_joint(world, b1, b2, builder, Bool::TRUE);
+        assert_ne!(joint, 0);
+
+        assert_eq!(
+            read_limit(world, joint, JointAxisDesc::AngX),
+            [-0.2, 0.35],
+            "the fork stores a revolute limit pair on AngX"
+        );
+        assert_eq!(
+            read_limit_mask(world, joint),
+            1 << (JointAxisDesc::AngX as u8),
+            "only the AngX limit bit may be set"
+        );
+        // No other axis was limited, so its slot keeps the unbounded default.
+        assert_eq!(
+            read_limit(world, joint, JointAxisDesc::LinY),
+            [-f64::MAX, f64::MAX],
+            "an unset limit slot is the unbounded default"
+        );
+        world_destroy(world);
+    }
+
+    /// The builder's `axis` argument is ignored by the revolute type: passing
+    /// AngY still stores the limits on AngX, and the getter must report that
+    /// rather than pretend the requested axis took the value.
+    #[test]
+    fn limits_out_reports_the_fork_axis_not_the_requested_one() {
+        let world = make_world();
+        let (b1, b2) = joint_pair(world);
+        let builder = joint_builder_create(
+            JointTypeDesc::Revolute as u32,
+            Vec3 {
+                x: 0.0,
+                y: 1.0,
+                z: 0.0,
+            },
+            0.0,
+            0.0,
+        );
+        joint_builder_set_limits(builder, JointAxisDesc::AngY as u32, 0.1, 0.4);
+        let joint = world_insert_impulse_joint(world, b1, b2, builder, Bool::TRUE);
+        assert_ne!(joint, 0);
+
+        assert_eq!(read_limit(world, joint, JointAxisDesc::AngX), [0.1, 0.4]);
+        assert_eq!(
+            read_limit(world, joint, JointAxisDesc::AngY),
+            [-f64::MAX, f64::MAX],
+            "AngY must stay unset because the fork ignores the requested axis"
+        );
+        world_destroy(world);
+    }
+
+    /// Prismatic -> LinX, rope -> LinX from the constructor, fixed/spring -> no
+    /// limit bit at all.
+    #[test]
+    fn limits_out_reads_back_linear_and_ignored_types() {
+        let world = make_world();
+
+        let (b1, b2) = joint_pair(world);
+        let prismatic = joint_builder_create(
+            JointTypeDesc::Prismatic as u32,
+            Vec3 {
+                x: 1.0,
+                y: 0.0,
+                z: 0.0,
+            },
+            0.0,
+            0.0,
+        );
+        joint_builder_set_limits(prismatic, JointAxisDesc::AngZ as u32, -1.0, 2.0);
+        let joint = world_insert_impulse_joint(world, b1, b2, prismatic, Bool::TRUE);
+        assert_ne!(joint, 0);
+        assert_eq!(read_limit(world, joint, JointAxisDesc::LinX), [-1.0, 2.0]);
+        assert_eq!(read_limit_mask(world, joint), 1);
+
+        let (c1, c2) = joint_pair(world);
+        let rope = joint_builder_create(JointTypeDesc::Rope as u32, Vec3::default(), 2.0, 0.0);
+        joint_builder_set_limits(rope, JointAxisDesc::AngX as u32, -1.0, 1.0);
+        let rope_joint = world_insert_impulse_joint(world, c1, c2, rope, Bool::TRUE);
+        assert_ne!(rope_joint, 0);
+        assert_eq!(
+            read_limit(world, rope_joint, JointAxisDesc::LinX),
+            [0.0, 2.0],
+            "a rope's limit pair is its constructor length, on LinX"
+        );
+        assert_eq!(read_limit_mask(world, rope_joint), 1);
+
+        let (d1, d2) = joint_pair(world);
+        let fixed = joint_builder_create(JointTypeDesc::Fixed as u32, Vec3::default(), 0.0, 0.0);
+        joint_builder_set_limits(fixed, JointAxisDesc::AngX as u32, -1.0, 1.0);
+        let fixed_joint = world_insert_impulse_joint(world, d1, d2, fixed, Bool::TRUE);
+        assert_ne!(fixed_joint, 0);
+        assert_eq!(
+            read_limit_mask(world, fixed_joint),
+            0,
+            "a fixed joint ignores the builder limit call"
+        );
+        world_destroy(world);
+    }
+
+    /// A position motor stores its target, stiffness and damping on AngX for a
+    /// revolute joint, with `target_vel = 0` and the default acceleration model.
+    #[test]
+    fn motor_out_reads_back_a_position_motor() {
+        let world = make_world();
+        let (b1, b2) = joint_pair(world);
+        let builder = joint_builder_create(
+            JointTypeDesc::Revolute as u32,
+            Vec3 {
+                x: 0.0,
+                y: 1.0,
+                z: 0.0,
+            },
+            0.0,
+            0.0,
+        );
+        joint_builder_set_motor_position(builder, JointAxisDesc::AngX as u32, 1.0, 50.0, 20.0);
+        let joint = world_insert_impulse_joint(world, b1, b2, builder, Bool::TRUE);
+        assert_ne!(joint, 0);
+
+        let row = read_motor(world, joint, JointAxisDesc::AngX);
+        assert_eq!(
+            row,
+            [1.0, 0.0, 50.0, 20.0, f64::MAX, 0.0],
+            "target_pos, target_vel, stiffness, damping, max_force, model"
+        );
+        assert_eq!(
+            read_motor_mask(world, joint),
+            1 << (JointAxisDesc::AngX as u8),
+            "only AngX may be motorised"
+        );
+        world_destroy(world);
+    }
+
+    /// The fork collapses `motor_velocity(target, factor)` into
+    /// `stiffness = 0`, `damping = factor`, and leaves `target_pos` untouched.
+    #[test]
+    fn motor_out_reports_velocity_factor_as_damping() {
+        let world = make_world();
+        let (b1, b2) = joint_pair(world);
+        let builder = joint_builder_create(
+            JointTypeDesc::Revolute as u32,
+            Vec3 {
+                x: 0.0,
+                y: 1.0,
+                z: 0.0,
+            },
+            0.0,
+            0.0,
+        );
+        joint_builder_set_motor_velocity(builder, JointAxisDesc::AngX as u32, 2.5, 7.0);
+        let joint = world_insert_impulse_joint(world, b1, b2, builder, Bool::TRUE);
+        assert_ne!(joint, 0);
+
+        let row = read_motor(world, joint, JointAxisDesc::AngX);
+        assert_eq!(
+            row[0], 0.0,
+            "a velocity motor does not set a position target"
+        );
+        assert_eq!(row[1], 2.5, "target_vel");
+        assert_eq!(row[2], 0.0, "the fork sets stiffness to zero");
+        assert_eq!(
+            row[3], 7.0,
+            "the velocity motor's factor is stored as damping"
+        );
+        world_destroy(world);
+    }
+
+    /// `world_joint_set_motor` writes the requested axis and forces the
+    /// force-based model, which the read-back must expose.
+    #[test]
+    fn motor_out_reads_back_a_runtime_servo() {
+        let world = make_world();
+        let (b1, b2) = joint_pair(world);
+        let builder = joint_builder_create(
+            JointTypeDesc::Revolute as u32,
+            Vec3 {
+                x: 0.0,
+                y: 1.0,
+                z: 0.0,
+            },
+            0.0,
+            0.0,
+        );
+        let joint = world_insert_impulse_joint(world, b1, b2, builder, Bool::TRUE);
+        assert_ne!(joint, 0);
+
+        assert_eq!(
+            world_joint_set_motor(
+                world,
+                joint,
+                JointAxisDesc::AngX as u32,
+                1.0,
+                40.0,
+                8.0,
+                5.0
+            ),
+            Bool::TRUE
+        );
+        let row = read_motor(world, joint, JointAxisDesc::AngX);
+        assert_eq!(row, [1.0, 0.0, 40.0, 8.0, 5.0, 1.0]);
+        assert_eq!(
+            read_motor_mask(world, joint),
+            1 << (JointAxisDesc::AngX as u8)
+        );
+        world_destroy(world);
+    }
+
+    /// A spherical joint honours the requested axis, unlike the revolute type.
+    #[test]
+    fn motor_out_reads_back_a_spherical_axis() {
+        let world = make_world();
+        let (b1, b2) = joint_pair(world);
+        let builder =
+            joint_builder_create(JointTypeDesc::Spherical as u32, Vec3::default(), 0.0, 0.0);
+        joint_builder_set_motor_position(builder, JointAxisDesc::AngY as u32, 0.5, 3.0, 2.0);
+        let joint = world_insert_impulse_joint(world, b1, b2, builder, Bool::TRUE);
+        assert_ne!(joint, 0);
+
+        let row = read_motor(world, joint, JointAxisDesc::AngY);
+        assert_eq!(row, [0.5, 0.0, 3.0, 2.0, f64::MAX, 0.0]);
+        assert_eq!(
+            read_motor_mask(world, joint),
+            1 << (JointAxisDesc::AngY as u8),
+            "a spherical joint motorises the axis it was given"
+        );
+        assert_eq!(
+            read_motor(world, joint, JointAxisDesc::AngX)[1],
+            0.0,
+            "the other angular axes must stay untouched"
+        );
+        world_destroy(world);
+    }
+
+    #[test]
+    fn limits_out_and_motor_out_reject_invalid_inputs() {
+        let world = make_world();
+        let (b1, b2) = joint_pair(world);
+        let builder = joint_builder_create(JointTypeDesc::Fixed as u32, Vec3::default(), 0.0, 0.0);
+        let joint = world_insert_impulse_joint(world, b1, b2, builder, Bool::TRUE);
+        assert_ne!(joint, 0);
+        let mut limits = [0.0_f64; JOINT_LIMITS_OUT_LEN];
+        let mut motors = [0.0_f64; JOINT_MOTOR_OUT_LEN];
+
+        last_error_clear();
+        assert_eq!(
+            world_joint_limits_out(world, joint, std::ptr::null_mut()),
+            0
+        );
+        assert_eq!(last_error_code(), ERR_NULL_POINTER);
+        last_error_clear();
+        assert_eq!(world_joint_motor_out(world, joint, std::ptr::null_mut()), 0);
+        assert_eq!(last_error_code(), ERR_NULL_POINTER);
+
+        last_error_clear();
+        assert_eq!(
+            world_joint_limits_out(std::ptr::null(), joint, limits.as_mut_ptr()),
+            0
+        );
+        assert_eq!(last_error_code(), ERR_NULL_POINTER);
+        last_error_clear();
+        assert_eq!(
+            world_joint_motor_out(std::ptr::null(), joint, motors.as_mut_ptr()),
+            0
+        );
+        assert_eq!(last_error_code(), ERR_NULL_POINTER);
+
+        last_error_clear();
+        assert_eq!(
+            world_joint_limits_out(world, u64::MAX, limits.as_mut_ptr()),
+            0
+        );
+        assert_eq!(last_error_code(), ERR_NOT_FOUND);
+        last_error_clear();
+        assert_eq!(
+            world_joint_motor_out(world, u64::MAX, motors.as_mut_ptr()),
+            0
+        );
+        assert_eq!(last_error_code(), ERR_NOT_FOUND);
         world_destroy(world);
     }
 

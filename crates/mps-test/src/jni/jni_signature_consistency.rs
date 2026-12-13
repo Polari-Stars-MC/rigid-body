@@ -317,6 +317,86 @@ mod tests {
         );
     }
 
+    /// The diagnostics entries added this round must be Java-visible under
+    /// exactly the names the C exports answer to, with a signature a fixture can
+    /// declare.
+    ///
+    /// This pins the two failures the drift guard above cannot see:
+    ///
+    /// - a C export that never reached the macro surface — its Java name is
+    ///   simply absent from the canonical list, which is what "C-ABI only" looks
+    ///   like from Java;
+    /// - a signature the fixture could not declare, e.g. a `u32` counter sent
+    ///   back as a `long`, or a missing out-parameter.
+    ///
+    /// Each pair names the C symbol it forwards to, and the address of that
+    /// symbol is taken in the table below: a renamed or removed C export stops
+    /// this test from **linking**, which is the only half of the pair a pure
+    /// text scan cannot prove.
+    #[test]
+    fn diagnostics_entries_answer_to_their_c_export_names() {
+        use mps_core::rapier::{ingress, mirror, world};
+
+        // (Java name, Java return type, Java argument types, C export)
+        let entries: [(&str, &str, &[&str], *const ()); 5] = [
+            (
+                "worldMirrorStats",
+                "int",
+                &["long", "long"],
+                mirror::world_mirror_stats as *const (),
+            ),
+            (
+                "worldIngressStats",
+                "int",
+                &["long", "long"],
+                ingress::world_ingress_stats as *const (),
+            ),
+            (
+                "worldIngressPending",
+                "int",
+                &["long"],
+                ingress::world_ingress_pending as *const (),
+            ),
+            (
+                "worldArenaRejectedCommands",
+                "int",
+                &["long"],
+                world::world_get_shared_arena_rejected_commands as *const (),
+            ),
+            (
+                "cosmosAbiVersion",
+                "int",
+                &[],
+                mps_cosmos::ffi::cosmos_abi_version as *const (),
+            ),
+        ];
+
+        let canonical = canonical_declarations();
+        for (name, ret, args, export) in entries {
+            let declaration = canonical.get(name).unwrap_or_else(|| {
+                panic!(
+                    "`{name}` has no `jni!` / `jni_e_c` / `jni_space!` invocation, so the \
+                     Java surface cannot see it"
+                )
+            });
+            assert_eq!(declaration.ret, ret, "`{name}` must return `{ret}`");
+            let declared = declaration
+                .args
+                .iter()
+                .map(|(ty, _)| ty.as_str())
+                .collect::<Vec<_>>();
+            assert_eq!(
+                declared, args,
+                "`{name}` declares {declared:?} but a fixture written against this binding \
+                 would take {args:?}"
+            );
+            assert!(
+                !export.is_null(),
+                "`{name}` must forward to a C export that still links"
+            );
+        }
+    }
+
     /// The split is part of the contract, not a file-layout preference: the
     /// declarations file now contains nothing but declarations, which is what
     /// lets the signature comparison above be exact instead of "the program

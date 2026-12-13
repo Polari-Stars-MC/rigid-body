@@ -42,7 +42,7 @@ home-mod-formula-desc = { $modules } pure formula modules — spaceflight, astro
 home-mod-integration-title = Integration
 home-mod-integration-desc = Arena shared memory, JNI/FFM bindings, Java ecosystem
 home-mod-reference-title = Reference
-home-mod-reference-desc = Full API tables, precision & performance, optimization guide
+home-mod-reference-desc = API tables by prefix group, handle & record types, ABI stability contract
 
 
 
@@ -420,8 +420,8 @@ jni-tag = // mps-jni
 jni-title = Java JNI Bindings
 jni-desc = mps-jni exports { $methods } methods to org.polaris2023.mps.rapier.RapierNative via the jni! / jni_e_c! macros.
 jni-codegen-title = Macro code generation
-jni-codegen-lead = Two declarative macros wrap a Rust closure into an export_named JNI symbol; type tables live in @ty / @default arms.
-jni-codegen-body = jni! handles plain methods that don't need JNIEnv; jni_e_c! adds the env / class types for callback-install methods and keeps its type table in lockstep with jni!'s.
+jni-codegen-lead = Three declarative macros wrap a Rust closure into an export_named JNI symbol; type tables live in @ty / @default arms.
+jni-codegen-body = jni! handles plain methods that don't need JNIEnv; jni_e_c! adds the env / class types for callback-install methods; jni_space! is the cosmos entry with jni!'s exact shape. The extra type tables stay in lockstep with jni!'s.
 jni-codegen-note = The macro body wraps the closure in catch_unwind(AssertUnwindSafe); on failure it falls back to @default instead of aborting the JVM process.
 jni-panic-title = Panic isolation
 jni-panic-lead = Any Rust panic is mapped by catch_unwind to ERR_INTERNAL and a zero value of the declared return type.
@@ -430,18 +430,18 @@ jni-mangle-title = Symbol mangling
 jni-mangle-desc = The export_name must match the Java class FQN exactly: '.' becomes underscore, and '_' inside an identifier becomes '_1'.
 jni-col-class = Java class
 jni-col-symbol = Exported symbol prefix
-jni-mangle-note = Forgetting _1 makes System.load succeed but dlsym fail → UnsatisfiedLinkError; the library name is mps_rigid_body (mps-jni), so no _1 is needed anywhere — underscore mangling only applies to class-FQN packages like cn_1grass_1block.
+jni-mangle-note = Forgetting _1 makes System.load succeed but dlsym fail → UnsatisfiedLinkError; the library name is mps (mps-jni's [lib] name), so no _1 is needed anywhere — underscore mangling only applies to class-FQN packages like cn_1grass_1block.
 jni-groups-title = API surface groups ({ $ffi } extern C entries)
 jni-group-abi-title = ABI / version
 jni-group-abi-desc = abiVersion / abiSupportsFfm / abiSupportsJni / last_error_code / last_error_message / clear.
 jni-group-world-title = world_*
-jni-group-world-desc = create / step / destroy / gravity / force-law install / event registration. 117 FFI entries.
+jni-group-world-desc = create / step / destroy / gravity / force-law install / event registration. { $count } FFI entries.
 jni-group-rb-title = rigid_body_*
-jni-group-rb-desc = builder chain / state read-write / axis locks / mass_properties. 62 FFI entries.
+jni-group-rb-desc = builder chain / state read-write / axis locks / mass_properties. { $count } FFI entries.
 jni-group-collider-title = collider_*
-jni-group-collider-desc = shape build / friction restitution / collision groups / sensors. 75 FFI entries.
+jni-group-collider-desc = shape build / friction restitution / collision groups / sensors. { $count } FFI entries.
 jni-group-query-title = query_*
-jni-group-query-desc = ray_cast / shape_cast / point / intersection / R-tree culling. 58 FFI entries.
+jni-group-query-desc = ray_cast / shape_cast / point / intersection / R-tree culling. { $count } FFI entries.
 jni-group-events-title = events / ForceLaw
 jni-group-events-desc = collision + contact-force ring buffer; Coulomb / AirDrag / Newton / custom force-law install.
 jni-group-forces-title = Physics force laws (C1–C4 expansion)
@@ -481,13 +481,13 @@ replay-blob-desc = debugRecordingExport is two-phase: call with out = 0 to query
 replay-col-slot = Slot
 replay-col-value = Value
 replay-col-meaning = Meaning
-replay-row-frame-count = Number of retained frames; [1] is the count of oldest frames evicted by the ring (0 unless the ring overflowed).
-replay-row-dropped = Frame header. The magic slot carries 0x4d50534452303131 ("MPSDR01") as f64 bits — verify before decoding.
-replay-row-magic = Number of bodies in this frame (fixed + dynamic, the full snapshot).
-replay-row-body-count = Frame delta time in seconds — the step dt at capture time.
-replay-row-dt = Packed RigidBodyHandleRaw u64 (same packing as worldBodySnapshot: high 32 = index, low 32 = generation).
-replay-row-handle = pos3 + quat4 (i,j,k,w) + linvel3 + angvel3 — identical 13-lane layout to worldBodySnapshot.
-replay-row-lanes = 13 f64 per body, offset 0 = x, 1 = y, 2 = z, 3..7 = quaternion, 8..11 = linear velocity, 11..14... — see rigid_body.h `BodySnapshot` doc for the authoritative lane table.
+replay-row-frame-count = Number of retained frames.
+replay-row-dropped = Oldest frames evicted by the ring (0 unless the ring overflowed).
+replay-row-magic = Frame header. The magic slot carries 0x4d50534452303131 ("MPSDR01") as f64 bits — verify before decoding.
+replay-row-body-count = Number of bodies in this frame (fixed + dynamic, the full snapshot).
+replay-row-dt = Frame delta time in seconds — the step dt at capture time.
+replay-row-handle = Packed RigidBodyHandleRaw u64 (same packing as worldBodySnapshot: high 32 = index, low 32 = generation).
+replay-row-lanes = 13 f64 per body: offset 0 = x, 1 = y, 2 = z, 3..7 = quaternion (i,j,k,w), 7..10 = linear velocity, 10..13 = angular velocity — the same 13-lane layout as worldBodySnapshot; see rigid_body.h `BodySnapshot` for the authoritative lane table.
 replay-blob-note = The blob is little-endian native order; read it through a DoubleBuffer with ByteOrder.nativeOrder(). Frame reads during recording are also available via debugRecordingFrame (layout without the leading frame_count/dropped slots).
 replay-java-title = Minimal Java replay loop
 replay-java-lead = No new dependency: Unsafe.allocateMemory for the blob, DoubleBuffer for decoding, and any Canvas/BufferedImage renderer doing a fixed-axis orthographic projection.
@@ -536,7 +536,7 @@ ffm-header-title = C ABI input
 ffm-header-lead = Java treats rigid_body.h as the contract and mirrors #[repr(C)] structs via memory layouts.
 ffm-header-cbindgen = The cbindgen-generated rigid_body.h (~5400 lines) is the single source of truth.
 ffm-header-structs = Vec3 / Quat / ShapeDesc / event records are all #[repr(C)] flat; Java MemoryLayout computes offsets.
-ffm-header-load = Linker + SymbolLookup.loaderLookup() loads mps_rigid_body with no JNIEnv dependency.
+ffm-header-load = Linker + SymbolLookup.loaderLookup() loads mps with no JNIEnv dependency.
 ffm-header-note = Any cbindgen field change forces a Java layout update; abi_version() is the version gatekeeper.
 ffm-alloc-title = Allocation strategy
 ffm-alloc-segment-title = MemorySegment
@@ -552,7 +552,7 @@ api-tag = // MPS
 api-title = API Reference
 api-desc = crates/mps-core/include/rigid_body.h exposes { $total } pub extern C entries.
 api-header-title = Header surface
-api-header-lead = cbindgen 0.29.4 generates it from mps-core's build.rs; { $total } FFI functions plus all #[repr(C)] types are listed.
+api-header-lead = cbindgen 0.29.4 generates it from mps-core's build.rs; { $total } FFI functions are listed, plus a table of the most-used #[repr(C)] handle and record types.
 api-header-body = Do NOT hand-edit — any change comes from a pub extern C in mps-core's rapier module; build regenerates it.
 api-prefix-title = Function prefix groups
 api-prefix-lead = Each export function name has a physics-subsystem prefix; grepping the prefix lists all entries of that module.

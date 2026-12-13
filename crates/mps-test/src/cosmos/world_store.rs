@@ -9,9 +9,9 @@
 //! 5. **Determinism**: writing the same state twice gives identical bytes;
 //! 6. **Corruption detection**: magic/version/checksum/truncation/trailing bytes all error out.
 //!
-//! Group 7 is the version contract that keeps all of the above readable across releases: a v1..v7
-//! archive must decode with the fields it could not carry set to their default, and must say so
-//! instead of pretending the world never configured anything.
+//! Group 7 is the version contract that keeps all of the above readable across releases: a
+//! v1..v8 archive must decode with the fields it could not carry set to their default, and must say
+//! so instead of pretending the world never configured anything.
 //!
 //! Groups 2 and 3 are the reason this module exists: `domain_store` stores only state, not definitions, so that archive
 //! cannot be read back outside this process.
@@ -448,11 +448,11 @@ mod tests {
 
         assert_eq!(WORLD_ARCHIVE_MAGIC, 0x5753_504D);
         assert_eq!(
-            WORLD_ARCHIVE_VERSION, 8,
+            WORLD_ARCHIVE_VERSION, 9,
             "v2 arena, v3 orientation, v4 physics environment, v5 named non-solar \
              celestials, v6 central-body identity, v7 exact frame anchors + declared \
              body classes, v8 environment configuration (perturbation / space weather / \
-             atmosphere model)"
+             atmosphere model), v9 flight-controller configuration + radio sub-world"
         );
         assert_eq!(
             WORLD_ARCHIVE_MIN_VERSION, 1,
@@ -482,9 +482,19 @@ mod tests {
         // Layout: magic(4) version(2) reserved(1) checksum(8) body...
         let mut body = current[15..].to_vec();
 
-        // 0) environment section (v8): rich_world configures nothing, so the section is exactly
+        // 0) flight + radio sections (v9): rich_world has no controller and radio is disabled, so
+        //    the tail is `flight_section(1) | count(0) | radio_section(1) | enabled(0)` -> four
+        //    bytes, and it is the last thing written.
+        assert_eq!(
+            &body[body.len() - 4..],
+            &[1u8, 0u8, 1u8, 0u8],
+            "a world with no controller / disabled radio still writes both empty v9 sections"
+        );
+        body.truncate(body.len() - 4);
+
+        // 1) environment section (v8): rich_world configures nothing, so the section is exactly
         //    present flag(1) + zero perturbation count(0) + weather absent(0) + atmosphere absent(0)
-        //    -> four bytes, and it is the last thing written.
+        //    -> four bytes, and it is the last thing written before the v9 tail.
         assert_eq!(
             &body[body.len() - 4..],
             &[1u8, 0u8, 0u8, 0u8],
@@ -492,7 +502,7 @@ mod tests {
         );
         body.truncate(body.len() - 4);
 
-        // 1) body-class section (v7): rich_world declares no classes, so the section is exactly
+        // 2) body-class section (v7): rich_world declares no classes, so the section is exactly
         //    flag(1 = present) + count(0) -> two bytes.
         assert_eq!(
             &body[body.len() - 2..],
@@ -501,7 +511,7 @@ mod tests {
         );
         body.truncate(body.len() - 2);
 
-        // 2) arena segment (v2): rich_world does not enable the arena -> zero bytes.
+        // 3) arena segment (v2): rich_world does not enable the arena -> zero bytes.
         assert_eq!(
             *body.last().unwrap(),
             0,
@@ -509,7 +519,7 @@ mod tests {
         );
         body.pop();
 
-        // 3) physical-environment segment (v4): 3x f64 sun position + varint central body + u8 adaptive flag
+        // 4) physical-environment segment (v4): 3x f64 sun position + varint central body + u8 adaptive flag
         //    + f64 tolerance + u8 relativity code.
         body.truncate(body.len() - (3 * 8 + 1 + 1 + 8 + 1));
 
@@ -1258,15 +1268,16 @@ mod tests {
             "the class section has to cost bytes"
         );
 
-        // The v6 file is the v7 file with the *whole* class section and the v8 environment section
-        // dropped. Encoding the same archive with no classes makes the class section exactly two
-        // bytes (present flag + zero count) and the v8 section exactly four (present flag + zero
-        // perturbation count + absent weather + absent atmosphere), so the shared prefix is `bare`
-        // minus those six bytes.
+        // The v6 file is the v7 file with the *whole* class section, the v8 environment section and
+        // both v9 sections dropped. Encoding the same archive with no classes makes the class
+        // section exactly two bytes (present flag + zero count), the v8 section exactly four
+        // (present flag + zero perturbation count + absent weather + absent atmosphere) and the two
+        // v9 sections four (flight present + zero count, radio present + disabled), so the shared
+        // prefix is `bare` minus those ten bytes.
         let cut = bare_bytes
             .len()
-            .checked_sub(2 + 4)
-            .expect("the empty class section is flag + count, the empty v8 section is four bytes");
+            .checked_sub(2 + 4 + 4)
+            .expect("the empty class section is two bytes, the empty v8 and v9 sections four each");
         assert_eq!(
             &v7[15..cut],
             &bare_bytes[15..cut],
@@ -1382,8 +1393,8 @@ mod tests {
         let saved = std::fs::read(root.join("env.mpsworld")).unwrap();
         assert_eq!(
             u16::from_le_bytes([saved[4], saved[5]]),
-            8,
-            "the written version number has to be 8"
+            9,
+            "the written version number has to be 9"
         );
 
         let loaded = store.load("env").expect("load");
@@ -1589,16 +1600,17 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// **A v7 file cannot carry the environment configuration**, and the decode has to say so
-    /// instead of guessing (the version branch still reads every v7 section).
+    /// **An old file cannot carry what did not exist yet**, and the decode has to say so instead of
+    /// guessing (the version branches still read every section of the version they see).
     ///
-    /// The v8 section is appended, so cutting it off leaves a byte sequence that is exactly what a
-    /// v7 writer produced for the same archive - no byte in front of it moved. The test therefore
-    /// cuts the tail, rewrites the version and the checksum, and asserts that (a) the file still
-    /// decodes, (b) the v7 sections in front of the cut are untouched, and (c) the three new fields
-    /// report "the file could not say".
+    /// The v8 section was appended after the v7 tail, and the two v9 sections after the v8 one, so
+    /// cutting tails off one version at a time leaves byte sequences that are exactly what that
+    /// older writer produced - no byte in front of a cut moved. The test therefore walks
+    /// v9 -> v8 -> v7, rewriting the version and the checksum each time, and asserts that (a) every
+    /// older file still decodes, (b) the sections in front of each cut are untouched, and (c) each
+    /// removed section reports "the file could not say" through its lost flag.
     #[test]
-    fn v7_archives_report_lost_environment_config() {
+    fn older_archives_report_lost_sections() {
         let root = temp_root("v7env");
         let store = WorldStore::new(&root);
         let w = rich_world();
@@ -1608,15 +1620,62 @@ mod tests {
             system,
             class: PlanetClass::Barycenter,
         });
-        store.save("v8", &archive).expect("save");
-        let v8 = std::fs::read(root.join("v8.mpsworld")).unwrap();
+        store.save("v9", &archive).expect("save");
+        let v9 = std::fs::read(root.join("v9.mpsworld")).unwrap();
+
+        // The v9 tail comes first: a world with no controller and radio disabled writes exactly
+        // four bytes (`flight_section(1) | flight_count(0) | radio_section(1) | enabled(0)`).
+        // Cutting them off - and rewriting the version byte - leaves a byte sequence that is
+        // exactly what a v8 writer produced for the same archive, because both v9 sections are
+        // appended after every v8 byte.
+        assert_eq!(
+            &v9[v9.len() - 4..],
+            &[1u8, 0, 1, 0],
+            "the empty v9 sections are four bytes and are the tail"
+        );
+        let mut v8 = v9[..v9.len() - 4].to_vec();
+        v8[4..6].copy_from_slice(&8u16.to_le_bytes());
+        let v8 = reseal(v8);
+
+        // A v8 file still decodes, and says that it could not carry the v9 configuration instead
+        // of pretending no body was flying and radio was disabled.
+        let as_v8 = decode_world(&v8).expect("a v8 archive must stay readable");
+        assert!(
+            as_v8.flight_controllers_lost,
+            "v8 predates the flight-controller section"
+        );
+        assert!(
+            as_v8.flight_controllers.is_empty(),
+            "a v8 archive cannot carry a controller table"
+        );
+        assert!(as_v8.radio_config_lost, "v8 predates the radio section");
+        assert_eq!(
+            as_v8.radio, None,
+            "a v8 archive cannot carry a radio sub-world"
+        );
+        // Everything in front of the v9 cut is read exactly as before.
+        assert!(
+            !as_v8.environment_config_lost,
+            "the v8 environment section is still there"
+        );
+        assert_eq!(
+            as_v8.bodies.len(),
+            archive.bodies.len(),
+            "body table intact"
+        );
+        assert_eq!(
+            as_v8.frames.len(),
+            archive.frames.len(),
+            "frame table intact"
+        );
+        assert_eq!(as_v8.dt, archive.dt, "configuration intact");
 
         // A world that configures nothing writes exactly four bytes of v8 tail:
         // `env_section(1) | perturbation_count(0) | space_weather(0) | atmosphere_model(0)`.
         assert_eq!(
             &v8[v8.len() - 4..],
             &[1u8, 0, 0, 0],
-            "the empty v8 section is four bytes and is the tail"
+            "the empty v8 section is four bytes and is the tail of a v8 stream"
         );
         let mut v7 = v8[..v8.len() - 4].to_vec();
         v7[4..6].copy_from_slice(&7u16.to_le_bytes());
@@ -1661,8 +1720,11 @@ mod tests {
         );
         assert_eq!(old.dt, archive.dt, "configuration intact");
 
-        // The version contract itself: v8 is current, v1 stays the floor.
-        assert_eq!(WORLD_ARCHIVE_VERSION, 8, "the environment section is v8");
+        // The version contract itself: v9 is current, v1 stays the floor.
+        assert_eq!(
+            WORLD_ARCHIVE_VERSION, 9,
+            "the flight-controller and radio sections are v9"
+        );
         assert_eq!(
             WORLD_ARCHIVE_MIN_VERSION, 1,
             "v1 archives must stay readable: every added section is optional"
@@ -1760,5 +1822,445 @@ mod tests {
             "the previous world's solar activity must not survive the restore: a reused slot \
              would fly this scene's drag through the old scene's F10.7"
         );
+    }
+
+    /// The flight-controller **configuration** survives save -> load -> restore (v9), and the
+    /// restored controller flies the body exactly as the saved one did.
+    ///
+    /// Before v9 a save silently dropped every controller, so a cold start turned a flying aircraft
+    /// back into a falling rigid body - with no number reporting an error. The test pins:
+    ///
+    /// 1. the configuration comes back **field for field** (every `f64` compared by bits) together
+    ///    with the body handle it was created for;
+    /// 2. the **runtime** half is reset rather than restored: the pilot controls are zero and the
+    ///    step counter starts over (the archive carries configuration only);
+    /// 3. after re-sending the same controls, one controller step on the restored world reproduces
+    ///    the saved world's body state bit for bit - i.e. the restored configuration is actually
+    ///    wired into the flight model, not merely stored;
+    /// 4. save -> load -> restore -> save is byte-identical (nothing was invented or reordered).
+    #[test]
+    fn flight_controller_config_survives_the_roundtrip() {
+        use mps_cosmos::flight::{FlightConfig, FlightControls};
+        use mps_formula::rotor::RotorParams;
+
+        /// The small two-bladed tail rotor of the FFI flight fixture.
+        fn tail_rotor() -> RotorParams {
+            RotorParams {
+                radius: 1.0,
+                n_blades: 2,
+                chord: 0.08,
+                hinge_offset: 0.02,
+                lift_slope: 2.0 * std::f64::consts::PI,
+                zero_lift_alpha: 0.0,
+                profile_cd0: 0.015,
+                cd_k: 0.05,
+            }
+        }
+
+        /// The rotor fixture at 40 rad/s, ISA sea-level density and `g = 9.81`: the configuration
+        /// the FFI flight suite flies.
+        fn flight_config() -> FlightConfig {
+            FlightConfig {
+                rotor: crate::rotor_fixtures::rotor(),
+                tail_rotor: tail_rotor(),
+                rotor_omega: 40.0,
+                flat_plate_area: 0.0,
+                tail_boom: 5.4,
+                dt: 0.01,
+                stations: 60,
+                air_density: 1.225,
+                gravity: 9.81,
+            }
+        }
+
+        /// Every field of a rotor, compared by bits.
+        fn assert_rotor(got: &RotorParams, want: &RotorParams, what: &str) {
+            assert_eq!(got.radius.to_bits(), want.radius.to_bits(), "{what} radius");
+            assert_eq!(got.n_blades, want.n_blades, "{what} blade count");
+            assert_eq!(got.chord.to_bits(), want.chord.to_bits(), "{what} chord");
+            assert_eq!(
+                got.hinge_offset.to_bits(),
+                want.hinge_offset.to_bits(),
+                "{what} hinge offset"
+            );
+            assert_eq!(
+                got.lift_slope.to_bits(),
+                want.lift_slope.to_bits(),
+                "{what} lift slope"
+            );
+            assert_eq!(
+                got.zero_lift_alpha.to_bits(),
+                want.zero_lift_alpha.to_bits(),
+                "{what} zero-lift alpha"
+            );
+            assert_eq!(
+                got.profile_cd0.to_bits(),
+                want.profile_cd0.to_bits(),
+                "{what} profile drag"
+            );
+            assert_eq!(got.cd_k.to_bits(), want.cd_k.to_bits(), "{what} cd_k");
+        }
+
+        /// Every field of a configuration, compared by bits.
+        fn assert_config(got: &FlightConfig, want: &FlightConfig, what: &str) {
+            assert_rotor(&got.rotor, &want.rotor, &format!("{what} main rotor"));
+            assert_rotor(
+                &got.tail_rotor,
+                &want.tail_rotor,
+                &format!("{what} tail rotor"),
+            );
+            assert_eq!(
+                got.rotor_omega.to_bits(),
+                want.rotor_omega.to_bits(),
+                "{what} rotor speed"
+            );
+            assert_eq!(
+                got.flat_plate_area.to_bits(),
+                want.flat_plate_area.to_bits(),
+                "{what} flat-plate area"
+            );
+            assert_eq!(
+                got.tail_boom.to_bits(),
+                want.tail_boom.to_bits(),
+                "{what} tail boom"
+            );
+            assert_eq!(got.dt.to_bits(), want.dt.to_bits(), "{what} step dt");
+            assert_eq!(got.stations, want.stations, "{what} stations");
+            assert_eq!(
+                got.air_density.to_bits(),
+                want.air_density.to_bits(),
+                "{what} air density"
+            );
+            assert_eq!(
+                got.gravity.to_bits(),
+                want.gravity.to_bits(),
+                "{what} gravity"
+            );
+        }
+
+        let root = temp_root("flight");
+        let store = WorldStore::new(&root);
+
+        let mut w = CosmosWorld::new(config());
+        let at = Vector::new(0.0, 0.0, 1000.0);
+        let flown = w.insert_body(satellite_builder(800.0, at, Vector::ZERO, 1.0));
+        let plain = w.insert_body(satellite_builder(900.0, at, Vector::ZERO, 1.5));
+        let flight_cfg = flight_config();
+        assert!(
+            w.flight_controller_create(flown, flight_cfg),
+            "the flight configuration must be accepted"
+        );
+        let controls = FlightControls {
+            collective: 0.10,
+            cyclic_lon: 0.002,
+            cyclic_lat: -0.001,
+            tail_collective: 0.05,
+            throttle: 1.0,
+        };
+        assert!(
+            w.flight_set_controls(flown, controls),
+            "the pilot controls must be accepted"
+        );
+        // A non-trivial runtime state: three controller steps (counter 3) before the save.
+        let last = w.flight_step(flown, 3).expect("the controller steps");
+        assert_eq!(last.steps, 3);
+
+        let archive = w.build_world_archive().expect("world archive");
+        assert!(
+            !archive.flight_controllers_lost,
+            "a v9 archive always carries the section, even when it is empty"
+        );
+        assert_eq!(
+            archive.flight_controllers.len(),
+            1,
+            "only the body that has a controller gets a record"
+        );
+        assert_eq!(
+            archive.flight_controllers[0].handle, flown,
+            "the record belongs to the body the controller was created for"
+        );
+        assert_config(
+            &archive.flight_controllers[0].config,
+            &flight_cfg,
+            "saved controller",
+        );
+
+        store.save("flight", &archive).expect("save");
+        let saved = std::fs::read(root.join("flight.mpsworld")).unwrap();
+        assert_eq!(
+            u16::from_le_bytes([saved[4], saved[5]]),
+            9,
+            "the written version number has to be 9"
+        );
+
+        let loaded = store.load("flight").expect("load");
+        assert!(
+            !loaded.flight_controllers_lost,
+            "a v9 archive always has the flight section, even when it is empty"
+        );
+        assert_eq!(loaded.flight_controllers.len(), 1);
+        assert_eq!(loaded.flight_controllers[0].handle, flown);
+        assert_config(
+            &loaded.flight_controllers[0].config,
+            &flight_cfg,
+            "loaded controller",
+        );
+        assert_eq!(
+            loaded.radio, None,
+            "a world that never enabled radio archives it disabled"
+        );
+        assert!(
+            !loaded.radio_config_lost,
+            "'radio disabled' is not 'the file could not say'"
+        );
+
+        // Restore into a world that is not the saved one.
+        let mut restored = CosmosWorld::new(config());
+        restored.restore_world(&loaded).expect("restore");
+        assert!(
+            restored.flight_controller_exists(flown),
+            "the controller has to come back with the config it was created with"
+        );
+        assert!(
+            !restored.flight_controller_exists(plain),
+            "a body without a controller must not inherit one"
+        );
+        // Runtime state is reset, not restored: the archive carries configuration only.
+        let controls_after = restored
+            .flight_controls(flown)
+            .expect("controller restored");
+        assert_eq!(
+            controls_after.collective, 0.0,
+            "pilot controls are per-process input and restart at zero"
+        );
+        assert_eq!(controls_after.throttle, 0.0, "throttle restarts at zero");
+        assert_eq!(controls_after.tail_collective, 0.0);
+
+        // save -> load -> restore -> save must reproduce the file (taken before either world moves
+        // again, so the comparison is of the *same* body state).
+        let again = restored.build_world_archive().expect("world archive again");
+        assert_eq!(
+            again.flight_controllers, loaded.flight_controllers,
+            "the restored world must carry the same controller table"
+        );
+        store.save("flight-again", &again).expect("save again");
+        let resaved = std::fs::read(root.join("flight-again.mpsworld")).unwrap();
+        assert_eq!(
+            saved, resaved,
+            "save -> load -> restore -> save must be byte-identical"
+        );
+
+        // The restored configuration is wired into the flight model: with the same controls, one
+        // controller step on the restored world reproduces the saved world's step bit for bit.
+        assert!(restored.flight_set_controls(flown, controls));
+        assert!(w.flight_set_controls(flown, controls));
+        let restored_report = restored
+            .flight_step(flown, 1)
+            .expect("the restored controller steps");
+        assert_eq!(
+            restored_report.steps, 1,
+            "the step counter is runtime state and restarts at zero"
+        );
+        let original_report = w.flight_step(flown, 1).expect("the saved controller steps");
+        assert_eq!(
+            original_report.steps, 4,
+            "the saved controller kept its counter"
+        );
+        assert_eq!(
+            restored.body_translation(flown),
+            w.body_translation(flown),
+            "same configuration and geometry -> the same flown position, bit for bit"
+        );
+        assert_eq!(
+            restored.body_rotation(flown),
+            w.body_rotation(flown),
+            "the flown attitude has to match as well"
+        );
+        assert_eq!(restored.body_linvel(flown), w.body_linvel(flown));
+        assert_eq!(restored.body_angvel(flown), w.body_angvel(flown));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The radio sub-world's **configuration** survives save -> load -> restore (v9): the enabled
+    /// flag, the wave speed, the transceiver table (every field, owner included) and the reflector
+    /// table.
+    ///
+    /// Before v9 a save dropped all of it, so a cold start silently stopped every antenna and every
+    /// reflection while the host believed propagation was running.
+    #[test]
+    fn radio_sub_world_survives_the_roundtrip() {
+        use mps_cosmos::radio::RadioNode;
+
+        let root = temp_root("radiotable");
+        let store = WorldStore::new(&root);
+
+        let mut w = CosmosWorld::new(config());
+        let ship = w.insert_body(satellite_builder(
+            1.0,
+            Vector::new(1.0e6, 0.0, 0.0),
+            Vector::ZERO,
+            0.1,
+        ));
+        let planet = w.insert_body(satellite_builder(5.0e24, Vector::ZERO, Vector::ZERO, 6.0e6));
+        w.enable_radio();
+        // A distinctive (but physical) speed, so a dropped / defaulted value is visible.
+        w.radio_set_wave_speed(149_896_229.0);
+        let owner_raw = ((ship.into_raw_parts().0 as u64) << 32) | (ship.into_raw_parts().1 as u64);
+        let node = |id: u64, frequency: f64, owner_body: Option<u64>| RadioNode {
+            id,
+            pos: Vector::new(1.0e6, 2.0, -3.0),
+            vel: Vector::new(0.0, 7500.0, 0.0),
+            dir: Vector::new(0.0, 0.0, 1.0),
+            frequency,
+            power: 100.0,
+            sensitivity: 1.0e-12,
+            rx_gain: 2.5,
+            tx_gain: 3.5,
+            beam_angle: 0.25,
+            rx_beam_angle: std::f64::consts::PI,
+            owner_body,
+        };
+        w.radio_register_node(node(0x0123_4567_89AB_CDEF, 1.0e9, Some(owner_raw)));
+        w.radio_register_node(node(7, 4.2e9, None));
+        assert!(
+            w.radio_add_reflector(planet, 6.371e6),
+            "a live body can reflect"
+        );
+        assert_eq!(w.radio_node_count(), 2);
+        assert_eq!(w.radio_reflector_count(), 1);
+
+        let archive = w.build_world_archive().expect("world archive");
+        let saved_radio = archive
+            .radio
+            .as_ref()
+            .expect("an enabled sub-world has to be archived");
+        assert!(
+            !archive.radio_config_lost,
+            "a v9 archive always carries the radio section, even when radio is disabled"
+        );
+        assert_eq!(saved_radio.nodes.len(), 2);
+        assert_eq!(saved_radio.reflectors.len(), 1);
+        assert_eq!(
+            saved_radio.reflectors[0].handle, planet,
+            "the reflector belongs to the body it was registered for"
+        );
+
+        store.save("radio", &archive).expect("save");
+        let saved = std::fs::read(root.join("radio.mpsworld")).unwrap();
+        assert_eq!(
+            u16::from_le_bytes([saved[4], saved[5]]),
+            9,
+            "the written version number has to be 9"
+        );
+
+        let loaded = store.load("radio").expect("load");
+        assert!(
+            !loaded.radio_config_lost,
+            "'radio enabled' is not 'the file could not say'"
+        );
+        let loaded_radio = loaded
+            .radio
+            .as_ref()
+            .expect("the sub-world has to be archived");
+        assert_eq!(
+            loaded_radio, saved_radio,
+            "the whole table comes back field for field (and in the same order)"
+        );
+        // Explicit per-field assertions on top of the derived equality, so a swapped pair inside
+        // `ArchivedRadioNode::from_node` / `to_node` cannot hide behind an equally swapped decode.
+        assert_eq!(loaded_radio.nodes[0].id, 0x0123_4567_89AB_CDEF);
+        assert_eq!(
+            loaded_radio.nodes[0].pos,
+            Vector::new(1.0e6, 2.0, -3.0),
+            "node position"
+        );
+        assert_eq!(
+            loaded_radio.nodes[0].vel,
+            Vector::new(0.0, 7500.0, 0.0),
+            "node velocity"
+        );
+        assert_eq!(
+            loaded_radio.nodes[0].dir,
+            Vector::new(0.0, 0.0, 1.0),
+            "node aiming direction"
+        );
+        assert_eq!(
+            loaded_radio.nodes[0].frequency.to_bits(),
+            1.0e9f64.to_bits(),
+            "node frequency"
+        );
+        assert_eq!(loaded_radio.nodes[0].power.to_bits(), 100.0f64.to_bits());
+        assert_eq!(
+            loaded_radio.nodes[0].sensitivity.to_bits(),
+            1.0e-12f64.to_bits()
+        );
+        assert_eq!(loaded_radio.nodes[0].rx_gain.to_bits(), 2.5f64.to_bits());
+        assert_eq!(loaded_radio.nodes[0].tx_gain.to_bits(), 3.5f64.to_bits());
+        assert_eq!(
+            loaded_radio.nodes[0].beam_angle.to_bits(),
+            0.25f64.to_bits()
+        );
+        assert_eq!(
+            loaded_radio.nodes[0].rx_beam_angle.to_bits(),
+            std::f64::consts::PI.to_bits()
+        );
+        assert_eq!(
+            loaded_radio.nodes[0].owner_body,
+            Some(owner_raw),
+            "the antenna's owning body has to survive: it decides whether the ship occludes itself"
+        );
+        assert_eq!(
+            loaded_radio.nodes[1].owner_body, None,
+            "'no owner' has to stay 'no owner'"
+        );
+        assert_eq!(
+            loaded_radio.nodes[1].frequency.to_bits(),
+            4.2e9f64.to_bits()
+        );
+        assert_eq!(
+            loaded_radio.wave_speed.to_bits(),
+            149_896_229.0f64.to_bits(),
+            "the wave speed has to survive: the default is not the saved propagation speed"
+        );
+        assert_eq!(
+            loaded_radio.reflectors[0].radius.to_bits(),
+            6.371e6f64.to_bits(),
+            "the reflector radius"
+        );
+
+        // Restore into a world that has radio disabled and knows none of these bodies.
+        let mut restored = CosmosWorld::new(config());
+        restored.restore_world(&loaded).expect("restore");
+        assert!(
+            restored.radio_enabled(),
+            "the archive enabled radio, so the restored world has to"
+        );
+        assert_eq!(restored.radio_node_count(), 2, "both antennas come back");
+        assert_eq!(
+            restored.radio_reflector_count(),
+            1,
+            "the reflector comes back"
+        );
+        assert_eq!(
+            restored.radio_wave_speed().to_bits(),
+            149_896_229.0f64.to_bits()
+        );
+
+        // The restored sub-world hashes back into the same archive: same nodes, same order, same
+        // reflectors, same speed.
+        let again = restored.build_world_archive().expect("world archive again");
+        assert_eq!(
+            again.radio, loaded.radio,
+            "the restored world must carry the same radio sub-world"
+        );
+        store.save("radio-again", &again).expect("save again");
+        let resaved = std::fs::read(root.join("radio-again.mpsworld")).unwrap();
+        assert_eq!(
+            saved, resaved,
+            "save -> load -> restore -> save must be byte-identical"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

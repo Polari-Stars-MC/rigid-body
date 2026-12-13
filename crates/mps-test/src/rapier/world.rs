@@ -574,8 +574,10 @@ mod tests {
         // headers + the boxed state pointer. It is pinned here so a future field
         // cannot silently grow the per-world allocation. The ingress header is
         // one published word (buffer, slot count and enable bit together), which
-        // is what a resize has to keep indivisible.
-        assert_eq!(std::mem::size_of::<WorldHandle>(), 144);
+        // is what a resize has to keep indivisible. The mirror header holds two
+        // buffer pointers since the render-interpolation previous-tick buffer
+        // was added, which is the 144 -> 152 growth pinned here.
+        assert_eq!(std::mem::size_of::<WorldHandle>(), 152);
         mps_core::rapier::error::last_error_clear();
     }
 

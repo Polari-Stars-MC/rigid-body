@@ -3156,3 +3156,189 @@ fn flight_controller_body_is_not_integrated_by_world_step() {
         "the world must not add its gravity impulse on top of the flown state"
     );
 }
+
+/// The same ownership rule on the **`RapierForce`** path: `collect_dynamic_tasks` keeps a flown
+/// body out of the world's force injection, but that path then calls `pipeline.step`, and rapier
+/// integrates every awake dynamic body itself (gravity plus `v·dt`). Without the snapshot /
+/// write-back in `step_via_rapier_force` the body would therefore be advanced twice: once by its
+/// controller and once by rapier, ending the step at `controller_result + v·dt` instead of at the
+/// controller's result.
+///
+/// The assertions are:
+/// 1. the pose **and** both velocities of the flown body are **bit-exactly** what the controller
+///    left them at (translation / rotation / linvel / angvel), so neither the world's gravity nor
+///    rapier's integration touched it;
+/// 2. an identical body without a controller is still integrated by the world, and its whole
+///    trajectory is bit-identical to the same body in a world that has no flight controller at
+///    all - i.e. the fix protects the flown body without perturbing anything else.
+#[test]
+fn flight_controller_body_is_not_integrated_on_the_rapier_force_path() {
+    use mps_cosmos::flight::{FlightConfig, FlightControls};
+    use mps_formula::rotor::RotorParams;
+
+    /// A world whose only gravity is rapier's own global anchor (`-9.81 m/s²` along `z`), taken
+    /// through `pipeline.step` by the `RapierForce` path.
+    fn gravity_world() -> CosmosWorld {
+        CosmosWorld::new(CosmosWorldConfig {
+            gravity: Vector::new(0.0, 0.0, -9.81),
+            n_body_softening_sq: 0.0,
+            orbit_integration: OrbitIntegration::RapierForce,
+            ..CosmosWorldConfig::default()
+        })
+    }
+
+    /// The small two-bladed tail rotor of the FFI flight fixture.
+    fn tail_rotor() -> RotorParams {
+        RotorParams {
+            radius: 1.0,
+            n_blades: 2,
+            chord: 0.08,
+            hinge_offset: 0.02,
+            lift_slope: 2.0 * std::f64::consts::PI,
+            zero_lift_alpha: 0.0,
+            profile_cd0: 0.015,
+            cd_k: 0.05,
+        }
+    }
+
+    /// The rotor fixture at 40 rad/s, ISA sea-level density and `g = 9.81` (the FFI flight
+    /// fixture's configuration), so the controller's own gravity is the same magnitude as the
+    /// world's - "the world added a second impulse" is then plainly visible.
+    fn flight_config() -> FlightConfig {
+        FlightConfig {
+            rotor: crate::rotor_fixtures::rotor(),
+            tail_rotor: tail_rotor(),
+            rotor_omega: 40.0,
+            flat_plate_area: 0.0,
+            tail_boom: 5.4,
+            dt: 0.01,
+            stations: 60,
+            air_density: 1.225,
+            gravity: 9.81,
+        }
+    }
+
+    const DT: f64 = 0.01;
+    const ALTITUDE: f64 = 1000.0;
+    const MASS: f64 = 800.0;
+    const WORLD_G: f64 = 9.81;
+
+    let at = Vector::new(0.0, 0.0, ALTITUDE);
+    let mut world = gravity_world();
+    let flown = world.insert_body(satellite_builder(MASS, at, Vector::ZERO, 1.0));
+    let plain = world.insert_body(satellite_builder(MASS, at, Vector::ZERO, 1.0));
+    assert!(
+        world.flight_controller_create(flown, flight_config()),
+        "the flight configuration must be accepted"
+    );
+    assert!(
+        world.flight_set_controls(
+            flown,
+            FlightControls {
+                collective: 0.10,
+                cyclic_lon: 0.0,
+                cyclic_lat: 0.0,
+                tail_collective: 0.0,
+                throttle: 1.0,
+            }
+        ),
+        "the pilot controls must be accepted"
+    );
+
+    // A reference world with the same two handles and **no** controller: the unflown body's
+    // trajectory must be bit-identical there, or the fix would have changed something else. The
+    // flown body's slot is filled with a plain body so the reference's unflown body sits at the
+    // same handle (slot order decides the handle, and both worlds have to be comparable).
+    let mut reference = gravity_world();
+    reference.insert_body(satellite_builder(MASS, at, Vector::ZERO, 1.0));
+    let reference_plain = reference.insert_body(satellite_builder(MASS, at, Vector::ZERO, 1.0));
+    assert_eq!(
+        reference_plain, plain,
+        "the reference world has to place the same body in the same slot"
+    );
+
+    // The controller advances the flown body once: this is the state world.step must not touch.
+    let report = world
+        .flight_step(flown, 1)
+        .expect("the controller accepts one step");
+    let flown_pose = (
+        world.body_translation(flown).expect("body exists"),
+        world.body_rotation(flown).expect("body exists"),
+        world.body_linvel(flown).expect("body exists"),
+        world.body_angvel(flown).expect("body exists"),
+    );
+    assert_eq!(
+        flown_pose.2.z,
+        report.acceleration.z * DT,
+        "the flown state is the controller's own semi-implicit Euler result"
+    );
+    assert!(
+        flown_pose.2.z < 0.0,
+        "the controller's gravity acts on the flown body, got {:?}",
+        flown_pose.2
+    );
+
+    world.step(DT);
+
+    // 1. Rapier's `pipeline.step` must have left the flown body exactly where its controller put
+    //    it. Bit-exact: a single extra `v·dt` (the old bug) or an extra `g·dt` impulse shows up in
+    //    the translation and the velocity immediately.
+    assert_eq!(
+        world.body_translation(flown).expect("body exists"),
+        flown_pose.0,
+        "world.step must not move a body its flight controller already advanced"
+    );
+    assert_eq!(
+        world.body_rotation(flown).expect("body exists"),
+        flown_pose.1,
+        "the attitude belongs to the controller as well"
+    );
+    assert_eq!(
+        world.body_linvel(flown).expect("body exists"),
+        flown_pose.2,
+        "rapier must not add its gravity impulse on top of the flown velocity"
+    );
+    assert_eq!(
+        world.body_angvel(flown).expect("body exists"),
+        flown_pose.3,
+        "rapier must not spin a body its controller owns"
+    );
+    // The old bug's exact shape, ruled out on its own terms: rapier's semi-implicit Euler step on
+    // this body would have been `x += v·dt`, `v += g·dt`.
+    assert_ne!(
+        world.body_linvel(flown).expect("body exists").z,
+        flown_pose.2.z - WORLD_G * DT,
+        "the world must not add its gravity impulse to the flown state"
+    );
+
+    // 2. The unflown body still falls, and a world without any controller produces the **same
+    //    body state bit for bit**: the snapshot / write-back only touches controller-owned bodies.
+    reference.step(DT);
+    let plain_vel = world.body_linvel(plain).expect("body exists");
+    let plain_pos = world.body_translation(plain).expect("body exists");
+    assert!(
+        plain_vel.z < 0.0,
+        "an unflown body must still be integrated by the world, got {plain_vel:?}"
+    );
+    assert_eq!(
+        plain_vel,
+        reference
+            .body_linvel(reference_plain)
+            .expect("reference body exists"),
+        "a body without a controller must behave exactly as it does in a world with no controller"
+    );
+    assert_eq!(
+        plain_pos,
+        reference
+            .body_translation(reference_plain)
+            .expect("reference body exists"),
+        "the fix must not perturb an unflown body's trajectory"
+    );
+    assert_eq!(
+        world.body_rotation(plain).expect("body exists"),
+        reference
+            .body_rotation(reference_plain)
+            .expect("reference body exists"),
+        "nor its attitude"
+    );
+}

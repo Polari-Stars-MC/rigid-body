@@ -1,8 +1,8 @@
-//! Conservation-law assertions (ROADMAP "still open" item 6 / ).
+//! Conservation-law assertions (roadmap "still open" item 6).
 //!
 //! ## Why this group exists
 //!
-//! The three historical defects cited in item 6 of `docs/ROADMAP.md`:
+//! The three historical defects cited in item 6 of the roadmap:
 //!
 //! * **SPH self-contribution counted twice** (every particle counts itself among its neighbours)
 //! * **tyre force with the wrong dimensions**

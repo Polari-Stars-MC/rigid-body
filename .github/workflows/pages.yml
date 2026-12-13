@@ -49,8 +49,14 @@ jobs:
         # `DIOXUS_ASSET_ROOT` at *compile time* in release builds via
         # `option_env!`, baking the base path into the binary. We must
         # therefore export the env var during `cargo build` (not just at
-        # run time) so the SSR router knows to nest routes under the
-        # Pages sub-path and prefix all internal `<Link>` hrefs.
+        # run time): the site is ONE server-rendered document (there is no
+        # router since the 404 page was removed on 2026-12-03), and its asset
+        # URLs and its in-page `#sec-...` anchors have to resolve under the
+        # Pages sub-path. The export step below fetches that single URL into
+        # `_site/index.html` and writes the same URL into `sitemap.xml`, so a
+        # base path baked differently would publish one document whose links
+        # and canonical URL point at the wrong place — which no per-route
+        # check could catch, because there are no routes to check.
         #
         # `configure-pages` returns `/$(basename ${{ github.repository }})`
         # for project pages (e.g. `/rigid-body` here, `/some-fork-name`

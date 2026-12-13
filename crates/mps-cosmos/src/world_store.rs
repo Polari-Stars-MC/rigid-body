@@ -26,6 +26,8 @@
 //! | **per-body environment configuration** (`PerturbationConfig`: drag, radiation pressure, solar wind, dynamical friction, eclipse, tide; since v8) | they are inputs of the acceleration as well: a body restored without them flies with no drag and no solar pressure, and **no number reports an error** |
 //! | **space weather** (`Option<SpaceWeather>`; since v8) | the F10.7 modulation multiplies every atmospheric density, so losing it silently flies the mean profile and the decay rate is wrong |
 //! | **atmosphere model** (`Option<AtmosphereModel>`; since v8) | the forced-planet selector decides which density profile the drag path evaluates; dropping it changes the drag force silently |
+//! | **flight-controller configuration** (the `FlightConfig` of every attached controller; since v9) | a controller owns its body's translation / velocity / attitude and applies its own gravity; a cold start without it falls back to plain rigid-body integration, so the aircraft stops flying and **no number reports an error** |
+//! | **radio sub-world** (enabled flag, wave speed, transceiver table, reflector table; since v9) | a restored world without it has radio disabled and every antenna / reflector gone: propagation silently stops while the host believes it is running |
 //!
 //! # Deliberately not stored
 //!
@@ -38,13 +40,15 @@
 //!   no geometry to store. Storing colliders is `mps-core`'s business.
 //! - **Radius**: only the derived inertia is kept on a rigid body, and the radius itself cannot be read back. Storing the radius would mean inverting
 //!   `I = 2/5 m r²`, which is numerically unstable for small `r`. Storing the **inertia** is exact and is the quantity actually used.
-//! - **Flight controllers** (`flight_controller_create`): a `FlightController` is a runtime object - its
-//!   integrator state, trim cache and the handle it was created for all belong to the previous process.
-//!   Restore leaves **no controller attached** (dynamic aircraft fall back to rigid-body integration until
-//!   the host calls `flight_controller_create` again, exactly as after `cosmos_world_create`).
-//! - **The radio sub-world** (`enable_radio`, `radio_register_node`, `radio_add_reflector`): the node table,
-//!   the active signals and the reflector handles are per-world runtime state. Restore resets it to `None`,
-//!   so a restored world has radio **disabled** and the host re-submits its antenna table.
+//! - **Flight-controller runtime state**: the pilot controls and the step counter. The **configuration**
+//!   of every attached controller is stored and restored (since v9); what is reset is the runtime half.
+//!   The controls are a per-tick host input (the host re-sends them after a cold start anyway) and the
+//!   counter is a monotonic report, so starting both from zero is exact rather than a loss - and it is
+//!   the only thing that can be done: they describe one process's inputs, not the scene.
+//! - **Radio runtime state**: the signals in flight (with their precomputed arrival schedules), the
+//!   wavefront clock (`last_step_ms`) and the pending result queue. The enabled flag, the wave speed,
+//!   the transceiver table and the reflector table **are** stored since v9; what is dropped is "how far
+//!   a wave emitted before the save has travelled", which is moment state of one process.
 //! - **The Kahan accumulators**: per-body numeric scratch, rebuilt lazily on a body's first appearance.
 //!   Starting from zero is exact; carrying them over would start one body's compensated sum for another.
 //! - **The shared arena's contents**: only the capacity is stored. The arena is an output channel mapped by
@@ -76,7 +80,23 @@
 //!         per entry { varint idx_delta, varint generation, u8 switch_bits, 12×f64 }
 //!     u8 space_weather(1 = present, 0 = absent) [3×f64 f107 / f107_ref / alpha]
 //!     u8 atmosphere_model(1 = present, 0 = absent) [u8 model_code]
+//! u8 flight_section(1 = present, 0 = absent)                                           (v9)
+//!     varint flight_count
+//!         per entry { varint idx_delta, varint generation, one FlightConfig }
+//! u8 radio_section(1 = present, 0 = absent)                                            (v9)
+//!     u8 enabled(0 = disabled: no further bytes in this section)
+//!     [f64 wave_speed | varint node_count | per node see below |
+//!      varint reflector_count | per reflector { varint idx_delta, varint generation, f64 radius }]
 //! ```
+//!
+//! The v9 `FlightConfig` record is written **unconditionally, in declaration order**, and a rotor is
+//! `f64 radius, varint n_blades, f64 chord, f64 hinge_offset, f64 lift_slope, f64 zero_lift_alpha,
+//! f64 profile_cd0, f64 cd_k` (`FlightConfig` is `rotor`, `tail_rotor`, then
+//! `rotor_omega`, `flat_plate_area`, `tail_boom`, `dt`, `stations`, `air_density`, `gravity`).
+//! A radio node is `varint id, 3×f64 pos, 3×f64 vel, 3×f64 dir, 7×f64 (frequency, power,
+//! sensitivity, rx_gain, tx_gain, beam_angle, rx_beam_angle), u8 owner_present [, varint owner]` -
+//! again the declaration order of [`crate::radio::RadioNode`], so a reordered field cannot silently
+//! re-label a stored value. No runtime cache is written anywhere (see "Deliberately not stored").
 //!
 //! The v8 `12×f64` of a perturbation record are written **unconditionally, in
 //! `PerturbationConfig`'s declaration order** (`drag_coefficient`, `area`, `reflectivity`,
@@ -104,12 +124,16 @@
 //! | v6 | read | write | `central_body` became a full [`CelestialIdentity`] |
 //! | v7 | read | write | per-frame exact anchor and the declared-body-class tail section |
 //! | v8 | read | write | tail: per-body perturbation configuration, space weather, atmosphere model |
+//! | v9 | read | write | tail: flight-controller configuration, radio sub-world (nodes / reflectors / wave speed) |
 
+use crate::flight::controller::FlightConfig;
 use crate::frames::{FrameId, FrameLevel};
 use crate::offset::{Offset, Position};
 use crate::perturbation::SpaceWeather;
+use crate::radio::RadioNode;
 use crate::sector::SectorIndex;
 use crate::world::PerturbationConfig;
+use mps_formula::rotor::RotorParams;
 use mps_formula::spaceflight::AtmosphereModel;
 use rapier3d::prelude::{RigidBodyHandle, RigidBodyType, Rotation, Vector};
 use std::fs;
@@ -142,7 +166,17 @@ pub const WORLD_ARCHIVE_MAGIC: u32 = 0x5753_504D;
 /// solar wind, friction, eclipse attenuation, tides and the solar-activity density modulation -
 /// the trajectory diverged from the first step and no number reported an error. A v1..v7 archive
 /// decodes with all three unset and says so through [`WorldArchive::environment_config_lost`].
-pub const WORLD_ARCHIVE_VERSION: u16 = 8;
+///
+/// v9: the tail gains two further sections with the **configuration** of the two runtime scenes the
+/// world can own: the [`FlightConfig`] of every attached flight controller
+/// ([`ArchivedFlightController`]), and the radio sub-world's enabled flag / wave speed /
+/// transceiver table / reflector table ([`ArchivedRadio`]). Both used to be dropped by a save, so a
+/// cold start silently turned a flying aircraft back into a falling rigid body and a radio scene
+/// into a dead one - with no number reporting an error. The runtime half (pilot controls, step
+/// counter, signals in flight, wavefront clock) is deliberately **not** stored. A v1..v8 archive
+/// decodes with no controller and radio disabled, and says so through
+/// [`WorldArchive::flight_controllers_lost`] / [`WorldArchive::radio_config_lost`].
+pub const WORLD_ARCHIVE_VERSION: u16 = 9;
 /// Oldest version that can be read.
 ///
 /// Migration policy: **new fields are always optional**, so an old archive can be read by a new program (`from_v1` only fills in defaults).
@@ -175,6 +209,12 @@ const BODY_CLASS_SECTION_PRESENT: u8 = 1;
 
 /// Presence flag of the v8 environment-configuration tail section.
 const ENVIRONMENT_SECTION_PRESENT: u8 = 1;
+
+/// Presence flag of the v9 flight-controller tail section.
+const FLIGHT_SECTION_PRESENT: u8 = 1;
+
+/// Presence flag of the v9 radio-sub-world tail section.
+const RADIO_SECTION_PRESENT: u8 = 1;
 
 /// Bit `true` switches inside a v8 perturbation record (the `bool` fields of
 /// [`PerturbationConfig`](crate::world::PerturbationConfig)).
@@ -268,6 +308,162 @@ pub struct ArchivedPerturbation {
     pub handle: RigidBodyHandle,
     /// The configuration, field for field.
     pub config: PerturbationConfig,
+}
+
+/// One attached flight controller in the snapshot (since v9).
+///
+/// What is stored is the **configuration** [`FlightConfig`] and the body handle it was created
+/// for. That is enough to rebuild the controller exactly: `FlightController::new` derives every
+/// evaluation from these fields, so a restored controller flies the saved configuration
+/// bit-for-bit.
+///
+/// What is **not** stored is the controller's runtime half: the pilot controls and the step
+/// counter. Both are per-process inputs / reports rather than scene configuration, so a restored
+/// controller starts at zeroed controls and `steps == 0` - documented behaviour, not a silent loss.
+#[derive(Clone, Copy, Debug)]
+pub struct ArchivedFlightController {
+    /// The flown body (the handle `flight_controller_create` was given).
+    pub handle: RigidBodyHandle,
+    /// The controller configuration, field for field.
+    pub config: FlightConfig,
+}
+
+impl PartialEq for ArchivedFlightController {
+    /// Compares the handle exactly and every configuration scalar **by bits**.
+    ///
+    /// [`FlightConfig`] has no `PartialEq` (it mirrors the published C struct and lives in the
+    /// flight model, which has no use for one), and `f64 ==` would call `NaN != NaN`: an archive is
+    /// a byte stream, so equality has to mean "the same stored bits", which is exactly what a
+    /// round trip has to reproduce.
+    fn eq(&self, other: &Self) -> bool {
+        self.handle == other.handle && same_flight_config(&self.config, &other.config)
+    }
+}
+
+/// Bit-for-bit comparison of two [`FlightConfig`]s (see [`ArchivedFlightController`]'s `PartialEq`).
+fn same_flight_config(a: &FlightConfig, b: &FlightConfig) -> bool {
+    fn same_rotor(a: &RotorParams, b: &RotorParams) -> bool {
+        a.radius.to_bits() == b.radius.to_bits()
+            && a.n_blades == b.n_blades
+            && a.chord.to_bits() == b.chord.to_bits()
+            && a.hinge_offset.to_bits() == b.hinge_offset.to_bits()
+            && a.lift_slope.to_bits() == b.lift_slope.to_bits()
+            && a.zero_lift_alpha.to_bits() == b.zero_lift_alpha.to_bits()
+            && a.profile_cd0.to_bits() == b.profile_cd0.to_bits()
+            && a.cd_k.to_bits() == b.cd_k.to_bits()
+    }
+    same_rotor(&a.rotor, &b.rotor)
+        && same_rotor(&a.tail_rotor, &b.tail_rotor)
+        && a.rotor_omega.to_bits() == b.rotor_omega.to_bits()
+        && a.flat_plate_area.to_bits() == b.flat_plate_area.to_bits()
+        && a.tail_boom.to_bits() == b.tail_boom.to_bits()
+        && a.dt.to_bits() == b.dt.to_bits()
+        && a.stations == b.stations
+        && a.air_density.to_bits() == b.air_density.to_bits()
+        && a.gravity.to_bits() == b.gravity.to_bits()
+}
+
+/// One radio transceiver as it travels through the archive (since v9).
+///
+/// A copy of [`RadioNode`] with an equality implementation: [`RadioNode`] is a runtime submission
+/// type and has no `PartialEq`, while the archive has to be comparable (tests assert that a
+/// save -> load -> save round trip reproduces the same table). `from_node` / `to_node` are the only
+/// conversion points, so a new field on `RadioNode` shows up as a compile error here instead of
+/// being silently left out of the file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ArchivedRadioNode {
+    /// The node's stable id (`register_node` replaces by id).
+    pub id: u64,
+    /// Position (m).
+    pub pos: Vector,
+    /// Velocity (m/s).
+    pub vel: Vector,
+    /// Antenna aiming direction (not necessarily normalised).
+    pub dir: Vector,
+    /// Carrier frequency (Hz).
+    pub frequency: f64,
+    /// Transmit power (W).
+    pub power: f64,
+    /// Receiver sensitivity (W).
+    pub sensitivity: f64,
+    /// Receive gain coefficient.
+    pub rx_gain: f64,
+    /// Transmit gain coefficient.
+    pub tx_gain: f64,
+    /// Transmit beam half-angle (radians, π = omnidirectional).
+    pub beam_angle: f64,
+    /// Receive beam half-angle (radians, π = omnidirectional).
+    pub rx_beam_angle: f64,
+    /// The rigid body the antenna belongs to, as the raw packed handle the radio layer uses.
+    pub owner_body: Option<u64>,
+}
+
+impl ArchivedRadioNode {
+    /// Copy the fields of a runtime node into the archive form.
+    pub fn from_node(node: &RadioNode) -> Self {
+        Self {
+            id: node.id,
+            pos: node.pos,
+            vel: node.vel,
+            dir: node.dir,
+            frequency: node.frequency,
+            power: node.power,
+            sensitivity: node.sensitivity,
+            rx_gain: node.rx_gain,
+            tx_gain: node.tx_gain,
+            beam_angle: node.beam_angle,
+            rx_beam_angle: node.rx_beam_angle,
+            owner_body: node.owner_body,
+        }
+    }
+
+    /// Rebuild the runtime node (the inverse of [`Self::from_node`]).
+    pub fn to_node(&self) -> RadioNode {
+        RadioNode {
+            id: self.id,
+            pos: self.pos,
+            vel: self.vel,
+            dir: self.dir,
+            frequency: self.frequency,
+            power: self.power,
+            sensitivity: self.sensitivity,
+            rx_gain: self.rx_gain,
+            tx_gain: self.tx_gain,
+            beam_angle: self.beam_angle,
+            rx_beam_angle: self.rx_beam_angle,
+            owner_body: self.owner_body,
+        }
+    }
+}
+
+/// One reflecting body in the snapshot (since v9).
+///
+/// [`crate::radio::Reflector`] is `Copy` but has no `PartialEq`; the archive keeps the same two
+/// fields in a comparable type. The radius is stored as the world holds it (the reflector API does
+/// not validate it), so a round trip reproduces the reflector exactly.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ArchivedReflector {
+    /// The reflecting rigid body.
+    pub handle: RigidBodyHandle,
+    /// Reflection radius (m).
+    pub radius: f64,
+}
+
+/// The radio sub-world in the snapshot (since v9).
+///
+/// `None` on [`WorldArchive::radio`] means radio was **disabled**; `Some` means it was enabled and
+/// the whole configuration is here. Signals in flight, their precomputed arrival schedules, the
+/// wavefront clock and the pending result queue are runtime state of one process and are not
+/// stored (see the module's "Deliberately not stored" list): a restored world re-enables radio with
+/// the same nodes, reflectors and wave speed, and starts with an empty sky.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ArchivedRadio {
+    /// Wave speed (m/s), finite and positive.
+    pub wave_speed: f64,
+    /// The transceiver table, in registration order.
+    pub nodes: Vec<ArchivedRadioNode>,
+    /// The reflector table, in registration order.
+    pub reflectors: Vec<ArchivedReflector>,
 }
 
 /// One n-body gravity source.
@@ -427,6 +623,33 @@ pub struct WorldArchive {
     /// the class section. A caller that flies a satellite is expected to treat `true` as "this
     /// archive cannot be trusted to reproduce the drag / radiation-pressure environment".
     pub environment_config_lost: bool,
+    /// **The configuration of every attached flight controller**, sorted by handle, since v9.
+    ///
+    /// Only the configuration and the body handle travel: the pilot controls and the step counter
+    /// are runtime state and are reset on restore (see [`ArchivedFlightController`]). A body
+    /// without a record never had a controller; a v8 or older archive has no records at all and
+    /// reports that through [`Self::flight_controllers_lost`].
+    pub flight_controllers: Vec<ArchivedFlightController>,
+    /// **The radio sub-world** (nodes / reflectors / wave speed), since v9.
+    ///
+    /// `None` = radio disabled, which is the default and the pre-v9 behaviour. Losing an enabled
+    /// sub-world silently stops all propagation, so it is stored rather than re-configured by the
+    /// host.
+    pub radio: Option<ArchivedRadio>,
+    /// **Whether this decode lost the flight-controller configuration** (a v8 or older archive has
+    /// no v9 section), since v9.
+    ///
+    /// `true` means [`Self::flight_controllers`] is empty because the file **could not say**, not
+    /// because no body had a controller - the same distinction [`Self::environment_config_lost`]
+    /// draws for the v8 section. A caller that resumes a flight scene is expected to treat `true`
+    /// as "this archive cannot be trusted to reproduce who was flying".
+    pub flight_controllers_lost: bool,
+    /// **Whether this decode lost the radio sub-world** (a v8 or older archive has no v9 section),
+    /// since v9.
+    ///
+    /// `true` means [`Self::radio`] is `None` because the file could not say, not because radio
+    /// was disabled. Same distinction as [`Self::flight_controllers_lost`].
+    pub radio_config_lost: bool,
 }
 
 /// Write statistics.
@@ -1037,6 +1260,78 @@ fn encode_world(a: &WorldArchive) -> Result<Vec<u8>> {
         None => body.push(0),
     }
 
+    // --- flight controllers (section added in v9) ---
+    //
+    // Appended after the v8 tail, so every v1..v8 archive keeps exactly the bytes it always wrote.
+    // The presence flag is written unconditionally (like the two sections above), so a v9 reader
+    // can tell "the writer had no controllers" (present + count 0) from "an older writer" (no
+    // section at all, which `flight_controllers_lost` reports).
+    body.push(FLIGHT_SECTION_PRESENT);
+    let mut controllers: Vec<&ArchivedFlightController> = a.flight_controllers.iter().collect();
+    controllers.sort_by_key(|c| c.handle.into_raw_parts());
+    put_varint(&mut body, controllers.len() as u64);
+    let mut prev_ctrl = 0u64;
+    for c in controllers {
+        // Refused **before** any byte reaches the disk, like space weather above: the decoder
+        // applies the same domain check, so writing such a controller would produce a file that no
+        // reader accepts - the save would claim success and the aircraft would be gone for good.
+        if !c.config.valid() {
+            return Err(unrepresentable(
+                "a flight controller holds a configuration the flight model refuses; the archive \
+                 cannot express it",
+            ));
+        }
+        let (index, generation) = c.handle.into_raw_parts();
+        put_varint(&mut body, (index as u64).saturating_sub(prev_ctrl));
+        prev_ctrl = index as u64;
+        put_varint(&mut body, generation as u64);
+        put_flight_config(&mut body, &c.config);
+    }
+
+    // --- radio sub-world (section added in v9) ---
+    //
+    // `enabled` is its own byte rather than "the section is present": a radio-disabled world still
+    // writes `present + 0`, which keeps "disabled" apart from "the file could not say".
+    body.push(RADIO_SECTION_PRESENT);
+    match &a.radio {
+        None => body.push(0),
+        Some(radio) => {
+            body.push(1);
+            // A non-finite / non-positive speed would be silently replaced by the default in
+            // `RadioWorld::set_wave_speed`, i.e. the restore would fly a different propagation
+            // speed than the saved world. Refuse it here; the decoder applies the same rule.
+            if !radio.wave_speed.is_finite() || radio.wave_speed <= 0.0 {
+                return Err(unrepresentable(
+                    "the radio wave speed is not finite and positive; the archive cannot express \
+                     it",
+                ));
+            }
+            put_f64(&mut body, radio.wave_speed);
+            put_varint(&mut body, radio.nodes.len() as u64);
+            for node in &radio.nodes {
+                put_radio_node(&mut body, node)?;
+            }
+            let mut reflectors: Vec<&ArchivedReflector> = radio.reflectors.iter().collect();
+            reflectors.sort_by_key(|r| r.handle.into_raw_parts());
+            put_varint(&mut body, reflectors.len() as u64);
+            let mut prev_refl = 0u64;
+            for r in reflectors {
+                // Same rule as the nodes: an `f64` the decoder would have to reject is refused at
+                // save time instead of producing an unreadable file.
+                if !r.radius.is_finite() {
+                    return Err(unrepresentable(
+                        "a radio reflector radius is not finite; the archive cannot express it",
+                    ));
+                }
+                let (index, generation) = r.handle.into_raw_parts();
+                put_varint(&mut body, (index as u64).saturating_sub(prev_refl));
+                prev_refl = index as u64;
+                put_varint(&mut body, generation as u64);
+                put_f64(&mut body, r.radius);
+            }
+        }
+    }
+
     let mut out = Vec::with_capacity(body.len() + 15);
     out.extend_from_slice(&WORLD_ARCHIVE_MAGIC.to_le_bytes());
     out.extend_from_slice(&WORLD_ARCHIVE_VERSION.to_le_bytes());
@@ -1159,6 +1454,167 @@ fn get_perturbation(body: &[u8], pos: &mut usize) -> Option<PerturbationConfig> 
         love_number_k2,
         tidal_q,
         tidal_radius,
+    })
+}
+
+/// Read one finite `f64` from a record; `None` on truncation or a non-finite value.
+///
+/// The v9 records (flight configuration, radio nodes) are made of many scalars, so the rule the
+/// surrounding `takef!` macro applies inline is factored out once: every `f64` has to be finite,
+/// because a NaN / infinity goes straight into the physics (a NaN rotor speed makes every flight
+/// step refuse, a NaN node position poisons the arrival schedule).
+fn get_finite_f64(body: &[u8], pos: &mut usize) -> Option<f64> {
+    let v = get_f64(body, pos)?;
+    v.is_finite().then_some(v)
+}
+
+/// Write one rotor in the v9 layout (declaration order of [`RotorParams`]).
+fn put_rotor(out: &mut Vec<u8>, r: &RotorParams) {
+    put_f64(out, r.radius);
+    put_varint(out, r.n_blades as u64);
+    put_f64(out, r.chord);
+    put_f64(out, r.hinge_offset);
+    put_f64(out, r.lift_slope);
+    put_f64(out, r.zero_lift_alpha);
+    put_f64(out, r.profile_cd0);
+    put_f64(out, r.cd_k);
+}
+
+/// Read one rotor written by [`put_rotor`]; `None` on truncation or a non-finite scalar.
+fn get_rotor(body: &[u8], pos: &mut usize) -> Option<RotorParams> {
+    Some(RotorParams {
+        radius: get_finite_f64(body, pos)?,
+        n_blades: u32::try_from(get_varint(body, pos)?).ok()?,
+        chord: get_finite_f64(body, pos)?,
+        hinge_offset: get_finite_f64(body, pos)?,
+        lift_slope: get_finite_f64(body, pos)?,
+        zero_lift_alpha: get_finite_f64(body, pos)?,
+        profile_cd0: get_finite_f64(body, pos)?,
+        cd_k: get_finite_f64(body, pos)?,
+    })
+}
+
+/// Write one flight controller's configuration in the v9 layout.
+///
+/// Field order is [`FlightConfig`]'s declaration order (rotor, tail rotor, then the scalars), and
+/// every field is written unconditionally: nothing is elided against a default, so changing a
+/// default can never change what an existing archive means. The body handle is written by the
+/// caller, together with the index delta of the record.
+fn put_flight_config(out: &mut Vec<u8>, c: &FlightConfig) {
+    put_rotor(out, &c.rotor);
+    put_rotor(out, &c.tail_rotor);
+    put_f64(out, c.rotor_omega);
+    put_f64(out, c.flat_plate_area);
+    put_f64(out, c.tail_boom);
+    put_f64(out, c.dt);
+    put_varint(out, c.stations as u64);
+    put_f64(out, c.air_density);
+    put_f64(out, c.gravity);
+}
+
+/// Read the record [`put_flight_config`] wrote; `None` on any structural or domain problem.
+///
+/// The configuration has to pass [`FlightConfig::valid`] as well: `flight_controller_create`
+/// refuses an out-of-domain one, so accepting it here would hand `restore_world` a record it can
+/// only drop - the "saved but not restored" loss this section exists to remove.
+fn get_flight_config(body: &[u8], pos: &mut usize) -> Option<FlightConfig> {
+    let config = FlightConfig {
+        rotor: get_rotor(body, pos)?,
+        tail_rotor: get_rotor(body, pos)?,
+        rotor_omega: get_finite_f64(body, pos)?,
+        flat_plate_area: get_finite_f64(body, pos)?,
+        tail_boom: get_finite_f64(body, pos)?,
+        dt: get_finite_f64(body, pos)?,
+        stations: u32::try_from(get_varint(body, pos)?).ok()?,
+        air_density: get_finite_f64(body, pos)?,
+        gravity: get_finite_f64(body, pos)?,
+    };
+    config.valid().then_some(config)
+}
+
+/// Write one transceiver in the v9 layout (declaration order of [`RadioNode`]).
+fn put_radio_node(out: &mut Vec<u8>, node: &ArchivedRadioNode) -> Result<()> {
+    put_varint(out, node.id);
+    put_vec3(out, node.pos);
+    put_vec3(out, node.vel);
+    put_vec3(out, node.dir);
+    for v in [
+        node.frequency,
+        node.power,
+        node.sensitivity,
+        node.rx_gain,
+        node.tx_gain,
+        node.beam_angle,
+        node.rx_beam_angle,
+    ] {
+        // Refused at save time rather than written and rejected by the decoder: a file the reader
+        // always errors on is exactly what the encoder's `Result` exists to prevent.
+        if !v.is_finite() {
+            return Err(unrepresentable(
+                "a radio transceiver field is not finite; the archive cannot express it",
+            ));
+        }
+        put_f64(out, v);
+    }
+    match node.owner_body {
+        Some(owner) => {
+            out.push(1);
+            put_varint(out, owner);
+        }
+        None => out.push(0),
+    }
+    Ok(())
+}
+
+/// Read the record [`put_radio_node`] wrote; `None` on any structural problem.
+fn get_radio_node(body: &[u8], pos: &mut usize) -> Option<ArchivedRadioNode> {
+    let id = get_varint(body, pos)?;
+    let pos_v = Vector::new(
+        get_finite_f64(body, pos)?,
+        get_finite_f64(body, pos)?,
+        get_finite_f64(body, pos)?,
+    );
+    let vel = Vector::new(
+        get_finite_f64(body, pos)?,
+        get_finite_f64(body, pos)?,
+        get_finite_f64(body, pos)?,
+    );
+    let dir = Vector::new(
+        get_finite_f64(body, pos)?,
+        get_finite_f64(body, pos)?,
+        get_finite_f64(body, pos)?,
+    );
+    let frequency = get_finite_f64(body, pos)?;
+    let power = get_finite_f64(body, pos)?;
+    let sensitivity = get_finite_f64(body, pos)?;
+    let rx_gain = get_finite_f64(body, pos)?;
+    let tx_gain = get_finite_f64(body, pos)?;
+    let beam_angle = get_finite_f64(body, pos)?;
+    let rx_beam_angle = get_finite_f64(body, pos)?;
+    let owner_body = match body.get(*pos) {
+        Some(0) => {
+            *pos += 1;
+            None
+        }
+        Some(1) => {
+            *pos += 1;
+            Some(get_varint(body, pos)?)
+        }
+        _ => return None,
+    };
+    Some(ArchivedRadioNode {
+        id,
+        pos: pos_v,
+        vel,
+        dir,
+        frequency,
+        power,
+        sensitivity,
+        rx_gain,
+        tx_gain,
+        beam_angle,
+        rx_beam_angle,
+        owner_body,
     })
 }
 
@@ -1777,6 +2233,118 @@ pub fn decode_world(bytes: &[u8]) -> Result<WorldArchive> {
         }
     }
 
+    // --- flight controllers (v9+) ---
+    //
+    // Read purely by version number, like every section above. A v8 (or older) archive simply ends
+    // after the environment section, so the table stays empty and `flight_controllers_lost` says
+    // that it was the file, not the world, that had no answer. Every record is validated here (a
+    // domain-valid `FlightConfig`, a handle that exists in this archive's body table) instead of
+    // being dropped on restore: `flight_controller_create` would refuse an invalid one, and a
+    // setting that loads and then silently does nothing is the failure this section removes.
+    let mut flight_controllers_lost = version < 9;
+    let mut flight_controllers = Vec::new();
+    if version >= 9 {
+        let flag = *body.get(pos).ok_or_else(|| corrupt("flight_section"))?;
+        pos += 1;
+        match flag {
+            0 => flight_controllers_lost = true,
+            FLIGHT_SECTION_PRESENT => {
+                let count =
+                    usize::try_from(take!("flight_count")).map_err(|_| corrupt("flight_count"))?;
+                let mut ctrl_idx = 0u64;
+                for _ in 0..count {
+                    ctrl_idx = ctrl_idx
+                        .checked_add(take!("flight_idx_delta"))
+                        .ok_or_else(|| corrupt("flight_idx_delta"))?;
+                    let generation = u32::try_from(take!("flight_generation"))
+                        .map_err(|_| corrupt("flight_generation"))?;
+                    let config = get_flight_config(body, &mut pos)
+                        .ok_or_else(|| corrupt("flight_config_record"))?;
+                    let handle = RigidBodyHandle::from_raw_parts(
+                        u32::try_from(ctrl_idx).map_err(|_| corrupt("flight_idx_delta"))?,
+                        generation,
+                    );
+                    if !bodies.iter().any(|b| b.handle == handle) {
+                        return Err(corrupt("flight controller refers to an unknown body"));
+                    }
+                    flight_controllers.push(ArchivedFlightController { handle, config });
+                }
+            }
+            _ => return Err(corrupt("flight_section")),
+        }
+    }
+
+    // --- radio sub-world (v9+) ---
+    //
+    // The enabled flag is a byte of its own, so a radio-disabled v9 archive still says "disabled"
+    // instead of looking like a file that could not say. A dropped `Some` would silently stop every
+    // antenna and reflector, so anything present is validated (finite scalars, a finite and positive
+    // wave speed, reflectors that name a body of this archive) rather than dropped.
+    let mut radio_config_lost = version < 9;
+    let mut radio = None;
+    if version >= 9 {
+        let flag = *body.get(pos).ok_or_else(|| corrupt("radio_section"))?;
+        pos += 1;
+        match flag {
+            0 => radio_config_lost = true,
+            RADIO_SECTION_PRESENT => match body.get(pos) {
+                Some(0) => pos += 1,
+                Some(1) => {
+                    pos += 1;
+                    let wave_speed = takef!("radio_wave_speed");
+                    // The same rule the encoder applied: a non-positive speed would silently become
+                    // the default in `set_wave_speed`, i.e. a different propagation speed.
+                    if wave_speed <= 0.0 {
+                        return Err(corrupt("radio_wave_speed is not positive"));
+                    }
+                    let node_count = usize::try_from(take!("radio_node_count"))
+                        .map_err(|_| corrupt("radio_node_count"))?;
+                    let mut nodes = Vec::with_capacity(node_count.min(1 << 16));
+                    for _ in 0..node_count {
+                        // `owner_body` is deliberately **not** checked against the body table: it
+                        // is a routing hint ("do not let the ship occlude its own antenna"), and the
+                        // radio layer already treats an unresolvable one as "no owner" (it falls
+                        // back to the sphere containment test). Rejecting it here would make a
+                        // perfectly legal world - a node submitted before its ship was removed -
+                        // save into a file that can never be loaded.
+                        nodes.push(
+                            get_radio_node(body, &mut pos)
+                                .ok_or_else(|| corrupt("radio_node_record"))?,
+                        );
+                    }
+                    let reflector_count = usize::try_from(take!("radio_reflector_count"))
+                        .map_err(|_| corrupt("radio_reflector_count"))?;
+                    let mut reflectors = Vec::with_capacity(reflector_count.min(1 << 16));
+                    let mut refl_idx = 0u64;
+                    for _ in 0..reflector_count {
+                        refl_idx = refl_idx
+                            .checked_add(take!("radio_reflector_idx_delta"))
+                            .ok_or_else(|| corrupt("radio_reflector_idx_delta"))?;
+                        let generation = u32::try_from(take!("radio_reflector_generation"))
+                            .map_err(|_| corrupt("radio_reflector_generation"))?;
+                        let radius = takef!("radio_reflector_radius");
+                        let handle = RigidBodyHandle::from_raw_parts(
+                            u32::try_from(refl_idx)
+                                .map_err(|_| corrupt("radio_reflector_idx_delta"))?,
+                            generation,
+                        );
+                        if !bodies.iter().any(|b| b.handle == handle) {
+                            return Err(corrupt("radio reflector refers to an unknown body"));
+                        }
+                        reflectors.push(ArchivedReflector { handle, radius });
+                    }
+                    radio = Some(ArchivedRadio {
+                        wave_speed,
+                        nodes,
+                        reflectors,
+                    });
+                }
+                _ => return Err(corrupt("radio enabled flag")),
+            },
+            _ => return Err(corrupt("radio_section")),
+        }
+    }
+
     if pos != body.len() {
         return Err(corrupt("trailing bytes after world archive body"));
     }
@@ -1829,6 +2397,10 @@ pub fn decode_world(bytes: &[u8]) -> Result<WorldArchive> {
         space_weather,
         atmosphere_model,
         environment_config_lost,
+        flight_controllers,
+        radio,
+        flight_controllers_lost,
+        radio_config_lost,
     })
 }
 /// The **stable ordinal** of RelativisticCorrection (same reason as the integrator: not `as u8,

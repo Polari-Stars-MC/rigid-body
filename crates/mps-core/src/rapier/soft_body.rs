@@ -5648,7 +5648,7 @@ pub extern "C" fn soft_body_set_vertex_weights(
     })
 }
 
-// ── Generic property channel (see docs/abi-convergence.md) ──────────────────
+// ── Generic property channel ────────────────────────────────────────────────
 //
 // This group of entry points is the first slice of the ABI convergence. Goal: fold
 // the pure-scalar setters of the `soft_body_set_<prop>` kind into a single
@@ -5709,14 +5709,14 @@ pub extern "C" fn soft_body_param_abi_version() -> u32 {
 
 /// Generic scalar-property write channel.
 ///
-/// Semantics (three rules, matching `docs/abi-convergence.md`):
+/// Semantics (three rules, as documented for this parameter channel):
 ///
 /// 1. **Failure means "unchanged", not "set to 0"** — if any validation step fails,
 ///    the entity state stays completely unchanged.
 /// 2. **An unknown `param` returns `ERR_INVALID_ARGUMENT`** — no panic, no silent
 ///    treatment as 0.
-/// 3. The property name and value range of each `param` are in the table of
-///    `docs/abi-convergence.md`.
+/// 3. The property name and value range of each `param` are the ones documented on
+///    the matching `SOFT_PARAM_*` constant above.
 ///
 /// # Returns
 /// `Bool::TRUE` on success; world null → `ERR_NULL_POINTER`; `id` unknown →

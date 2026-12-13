@@ -32,6 +32,20 @@ public final class MPSNative {
     public static native long rigidBodyBuilderCreate(int status);
     public static native long rigidBodyBuilderBuild(long builder);
     public static native long worldInsertRigidBody(long world, long body);
+    /** Stored CCD flag, read back after `rigidBodyEnableCcd`; false is also the failure answer. */
+    public static native boolean rigidBodyGetCcdEnabled(long world, long body);
+    public static native boolean rigidBodyEnableCcd(long world, long body, int enabled);
+    public static native boolean rigidBodyAddTorque(long world, long body, double x, double y, double z, int wakeUp);
+    /** Writes the queued torque (3 x double) into the native address; returns 1 on success, 0 on failure. */
+    public static native int rigidBodyGetTorqueOut(long world, long body, long outTorque);
+    public static native long jointBuilderCreate(int jointType, double ax, double ay, double az, double b, double c);
+    public static native void jointBuilderSetLimits(long builder, int axis, double min, double max);
+    public static native void jointBuilderSetMotorPosition(long builder, int axis, double targetPos, double stiffness, double damping);
+    public static native long worldInsertImpulseJoint(long world, long body1, long body2, long builder, int wakeUp);
+    /** 13 x double: mask, then (min, max) per axis LinX, LinY, LinZ, AngX, AngY, AngZ. */
+    public static native int worldJointLimitsOut(long world, long joint, long out);
+    /** 37 x double: mask, then (targetPos, targetVel, stiffness, damping, maxForce, model) per axis. */
+    public static native int worldJointMotorOut(long world, long joint, long out);
     public static native long colliderBuilderCreate(int type, double x, double y, double z);
     public static native long colliderBuilderCreateCompoundBoxesArray(double[] boxes, int count);
     public static native void colliderBuilderDestroy(long builder);

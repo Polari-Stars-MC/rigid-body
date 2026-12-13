@@ -148,6 +148,74 @@ public final class MPSTest {
             check(cache2.get(100, 2) == fakeC, "100 retained (recently touched)");
             check(cache2.get(300, 1) == fakeA, "300 present");
 
+            // ── Character controller read-back: set → get round trip ──
+            // The C ABI had a setter for every controller setting but no getter,
+            // so a host could not prove a write took effect. The block below pins
+            // the defaults and then one accepted write per family.
+            long cworld = worldCreate(0.0, -9.81, 0.0);
+            check(cworld != 0, "controller world created");
+            long controller = characterControllerCreate();
+            check(controller != 0, "controller created");
+            try {
+                double[] up = characterControllerGetUp(cworld, controller);
+                check(up != null && up.length == 3, "up is a 3-vector");
+                check(Math.abs(up[1] - 1.0) < 1e-12, "default up is +Y");
+                characterControllerSetUp(controller, 0.0, 0.0, 1.0);
+                up = characterControllerGetUp(cworld, controller);
+                check(up != null && Math.abs(up[2] - 1.0) < 1e-12, "up reads back what set_up stored");
+
+                check(Math.abs(characterControllerGetOffset(cworld, controller) - 0.01) < 1e-12,
+                        "default offset is 0.01");
+                check(characterControllerGetOffsetKind(cworld, controller) == 1,
+                        "default offset is relative");
+                characterControllerSetOffsetAbsolute(controller, 0.25);
+                check(Math.abs(characterControllerGetOffset(cworld, controller) - 0.25) < 1e-12,
+                        "absolute offset reads back");
+                check(characterControllerGetOffsetKind(cworld, controller) == 0,
+                        "offset kind flips to absolute");
+
+                check(characterControllerGetSlide(cworld, controller), "slide defaults on");
+                characterControllerSetSlide(controller, 0);
+                check(!characterControllerGetSlide(cworld, controller), "slide off reads back");
+
+                // Defaults: autostep off (zero geometry), snap-to-ground on at 0.2,
+                // slope angles 45 degrees, and the flag bits agree.
+                int flags = characterControllerGetFlags(cworld, controller);
+                check((flags & 0x01) == 0, "slide flag cleared");
+                check((flags & 0x02) == 0, "autostep off by default");
+                check((flags & 0x08) != 0, "snap-to-ground on by default");
+                double[] step = characterControllerGetAutostep(cworld, controller);
+                check(step != null && step[0] == 0.0 && step[1] == 0.0,
+                        "disabled autostep reads zero");
+                double[] snap = characterControllerGetSnapToGround(cworld, controller);
+                check(snap != null && snap.length == 2 && Math.abs(snap[0] - 0.2) < 1e-12,
+                        "default snap distance is 0.2");
+                double[] slope = characterControllerGetSlopeAngles(cworld, controller);
+                check(slope != null && Math.abs(slope[0] - Math.PI / 4.0) < 1e-12
+                        && Math.abs(slope[1] - Math.PI / 4.0) < 1e-12, "default slope angles");
+
+                characterControllerSetAutostep(controller, 1, 0.4, 0.3, 1);
+                step = characterControllerGetAutostep(cworld, controller);
+                check(step != null && Math.abs(step[0] - 0.4) < 1e-12
+                        && Math.abs(step[1] - 0.3) < 1e-12, "autostep geometry reads back");
+                flags = characterControllerGetFlags(cworld, controller);
+                check((flags & 0x02) != 0 && (flags & 0x04) != 0,
+                        "autostep and dynamic-body flags set");
+
+                characterControllerSetSlopeAngles(controller, 0.8, 0.3);
+                slope = characterControllerGetSlopeAngles(cworld, controller);
+                check(slope != null && Math.abs(slope[0] - 0.8) < 1e-12
+                        && Math.abs(slope[1] - 0.3) < 1e-12, "slope angles read back");
+
+                characterControllerSetSnapToGround(controller, 0, 0.0);
+                check((characterControllerGetFlags(cworld, controller) & 0x08) == 0,
+                        "snap-to-ground off reads back");
+                check(abiLastErrorCode() == 0, "controller read-back left no error");
+            } finally {
+                characterControllerDestroy(controller);
+                worldDestroy(cworld);
+            }
+
             System.out.println("JNI compound-baker cache smoke test passed");
         }
     }

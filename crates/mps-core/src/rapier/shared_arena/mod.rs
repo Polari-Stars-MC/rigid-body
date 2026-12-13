@@ -523,6 +523,14 @@ pub const MPS_CORE_COLLIDER_SLOT_STRIDE: u32 = 96;
 pub const COLLIDER_SLOT_STRIDE: u32 = 96;
 /// Command slot stride — 64 bytes in command protocol v3 (was 32 in v2).
 pub const MPS_CORE_CMD_SLOT_STRIDE: u32 = 64;
+/// Event record stride — the 64-byte event record `mps_arena::header` owns.
+///
+/// A literal (not `mps_arena::header::EVENT_SLOT_BYTES`) for the same reason as
+/// [`MPS_CORE_CMD_ARG_COUNT`]: cbindgen emits this const as the C macro
+/// `EVENT_SLOT_STRIDE` and cannot render a cross-crate path into a macro body,
+/// so the number stays here and is pinned to `mps-arena`'s value by an assertion
+/// below — a drift fails the build instead of publishing a header that disagrees
+/// with the ring behind it.
 pub const EVENT_SLOT_STRIDE: u32 = 64;
 /// Joint record stride — one 128-byte record per joint (see the module docs for
 /// the field table).
@@ -646,6 +654,10 @@ const _: () = {
     );
     assert!(MPS_CORE_JOINT_SLOT_STRIDE as usize == mps_arena::header::JOINT_SLOT_BYTES);
     assert!(MPS_CORE_JOINT_SLOT_STRIDE.is_multiple_of(8));
+    // The event record is the one the shared ring stores, and its stride is
+    // published as a C macro, so the literal is pinned to `mps-arena` here.
+    assert!(EVENT_SLOT_STRIDE as usize == mps_arena::header::EVENT_SLOT_BYTES);
+    assert!(EVENT_SLOT_STRIDE.is_multiple_of(8));
     // The frame-bearing words are the 48 bytes after the regional header: the
     // joint region offset follows the joint words, the published body-slot base
     // closes the slot words, and the two body-cold words close the record.
