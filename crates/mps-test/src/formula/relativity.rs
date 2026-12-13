@@ -439,4 +439,62 @@ mod tests {
         assert!(hubble_recession_velocity(-1.0, h0).is_none());
         assert!(flat_universe_lookback_time(-1.0, t_h).is_none());
     }
+
+    /// Mass is compared exactly against zero: a 1e-13 kg grain is massive, not
+    /// a photon. The old `mass < 1e-12` floor sent it down the massless branch,
+    /// which then rejected every sub-light velocity.
+    #[test]
+    fn picogram_mass_is_massive_not_massless() {
+        let mut particle = RelativisticParticle::default();
+        let v = Vec3 {
+            x: 0.1 * C,
+            y: 0.0,
+            z: 0.0,
+        };
+        assert_eq!(
+            rel_particle_properties(1.0e-13, v, &mut particle),
+            Bool::TRUE
+        );
+        assert!(particle.lorentz_factor.is_finite());
+        assert!(particle.lorentz_factor > 1.0);
+        assert!(particle.total_energy.is_finite() && particle.total_energy > 0.0);
+        assert!(particle.kinetic_energy.is_finite() && particle.kinetic_energy > 0.0);
+        let expected_momentum = particle.lorentz_factor * 1.0e-13 * 0.1 * C;
+        assert!(
+            (particle.momentum_magnitude - expected_momentum).abs()
+                <= expected_momentum.abs() * 1.0e-12,
+            "p={:e} expected={expected_momentum:e}",
+            particle.momentum_magnitude
+        );
+
+        // A true zero mass still takes the photon path at c...
+        let mut photon = RelativisticParticle::default();
+        assert_eq!(
+            rel_particle_properties(
+                0.0,
+                Vec3 {
+                    x: C,
+                    y: 0.0,
+                    z: 0.0,
+                },
+                &mut photon,
+            ),
+            Bool::TRUE
+        );
+        assert!(photon.lorentz_factor.is_infinite());
+        // ...while any positive mass at c is still rejected.
+        let mut at_c = RelativisticParticle::default();
+        assert_eq!(
+            rel_particle_properties(
+                1.0,
+                Vec3 {
+                    x: C,
+                    y: 0.0,
+                    z: 0.0,
+                },
+                &mut at_c,
+            ),
+            Bool::FALSE
+        );
+    }
 }

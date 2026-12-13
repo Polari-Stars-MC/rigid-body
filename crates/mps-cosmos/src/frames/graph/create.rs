@@ -146,8 +146,23 @@ impl FrameGraph {
     /// exactness properties are the entire reason for using integers instead of floating-point offsets. Allowing a free offset throws them
     /// away.
     ///
-    /// Rejected when: `galaxy` does not exist or the level does not allow it (a sector must sit below `FrameLevel::Sector`),
-    /// the index exceeds `2^52` (the origin stops being exact), or converting index to origin fails.
+    /// # The parent must be a galaxy
+    ///
+    /// The integer index is meaningless without a galaxy origin to measure it from, so a sector whose declared parent
+    /// is any other level is rejected with [`FrameError::LevelOutOfOrder`] - not only the "shallower" ones. The general
+    /// level rule ([`FrameLevel::can_parent`]) accepts *any* strictly deeper child, which is why `Universe -> Sector`
+    /// and `Domain -> Sector` used to pass here and then be reported by [`FrameGraph::validate_structure`] as
+    /// [`StructureIssueKind::SectorOutsideGalaxy`](super::StructureIssueKind::SectorOutsideGalaxy): a graph whose
+    /// coordinates convert but whose index attributes space to nothing. Rejecting at the constructor is the same rule
+    /// the validator applies, applied at the first moment the caller can be told.
+    ///
+    /// An **unannotated** parent (no declared level) is still accepted, for the same compatibility reason as
+    /// [`Self::add_child_leveled`]: old graphs carry no level information, and rejecting them would break loading
+    /// instead of telling anyone anything. Such a graph remains unvalidatable, and `validate_structure` still reports
+    /// the sector as outside a galaxy.
+    ///
+    /// Rejected when: `galaxy` does not exist, its declared level is not [`FrameLevel::Galaxy`], the index exceeds
+    /// `2^52` (the origin stops being exact), or converting index to origin fails.
     ///
     pub fn add_sector(
         &mut self,
@@ -160,7 +175,7 @@ impl FrameGraph {
             .ok_or(FrameError::SectorIndexOutOfRange)?;
         let parent_level = self.frame(galaxy).ok_or(FrameError::UnknownParent)?.level();
         if let Some(pl) = parent_level
-            && !pl.can_parent(FrameLevel::Sector)
+            && pl != FrameLevel::Galaxy
         {
             return Err(FrameError::LevelOutOfOrder {
                 parent: pl,

@@ -22,9 +22,26 @@ use mps_gpu_abi as abi;
 
 /// The uniform block a backend uploads must stay 48 bytes: that is the size the
 /// shaders are laid out for, in both the wgpu and the CUDA translation.
+///
+/// The offsets are pinned as well as the size: a reordering that swapped two
+/// same-width fields would keep the size at 48 and silently make every kernel
+/// read `h2` where the host wrote `poly6_k`. The order is the one every kernel
+/// source in the workspace declares, which the cross-check test below proves.
 #[test]
 fn the_kernel_parameter_block_keeps_its_device_layout() {
+    use core::mem::offset_of;
+
     assert_eq!(core::mem::size_of::<abi::MpsKernelParamsV1>(), 48);
+    assert_eq!(offset_of!(abi::MpsKernelParamsV1, h), 0);
+    assert_eq!(offset_of!(abi::MpsKernelParamsV1, h2), 4);
+    assert_eq!(offset_of!(abi::MpsKernelParamsV1, poly6_k), 8);
+    assert_eq!(offset_of!(abi::MpsKernelParamsV1, spiky_k), 12);
+    assert_eq!(offset_of!(abi::MpsKernelParamsV1, visc_k), 16);
+    assert_eq!(offset_of!(abi::MpsKernelParamsV1, gas_constant), 20);
+    assert_eq!(offset_of!(abi::MpsKernelParamsV1, rest_density), 24);
+    assert_eq!(offset_of!(abi::MpsKernelParamsV1, count), 28);
+    assert_eq!(offset_of!(abi::MpsKernelParamsV1, coincident_epsilon), 32);
+    assert_eq!(offset_of!(abi::MpsKernelParamsV1, pad), 36);
 }
 
 /// The strides a backend indexes with, pinned to the values the kernels use.
@@ -257,4 +274,509 @@ fn the_precision_codes_are_the_published_precision_constants() {
 
     // A backend that describes nothing still describes a stock `f32` device.
     assert_eq!(abi::MpsGpuInfoV1::default().precision, abi::PRECISION_F32);
+}
+
+// ── Device classes ───────────────────────────────────────────────────────────
+
+/// The class codes are the published `MPS_FLUID_DEVICE_CLASS_*` numbers, and the
+/// host maps every one of them onto the matching `DeviceClass`.
+///
+/// A code that mapped to a different variant would describe the wrong machine:
+/// CANN used to report an Ascend NPU as a display GPU and OpenCL used to report
+/// a CPU device as an integrated GPU, so the two halves are pinned together.
+#[test]
+fn the_device_classes_are_the_published_class_constants() {
+    use mps_core::rapier::gpu::device::class_of;
+    use mps_core::rapier::particle_pipeline as pp;
+
+    assert_eq!(
+        abi::DEVICE_CLASS_DISCRETE,
+        pp::MPS_FLUID_DEVICE_CLASS_DISCRETE
+    );
+    assert_eq!(
+        abi::DEVICE_CLASS_INTEGRATED,
+        pp::MPS_FLUID_DEVICE_CLASS_INTEGRATED
+    );
+    assert_eq!(
+        abi::DEVICE_CLASS_VIRTUAL,
+        pp::MPS_FLUID_DEVICE_CLASS_VIRTUAL
+    );
+    assert_eq!(
+        abi::DEVICE_CLASS_SOFTWARE,
+        pp::MPS_FLUID_DEVICE_CLASS_SOFTWARE
+    );
+    assert_eq!(
+        abi::DEVICE_CLASS_UNKNOWN,
+        pp::MPS_FLUID_DEVICE_CLASS_UNKNOWN
+    );
+
+    // The host's table, spelled with the fork's own `Display`: a code that came
+    // back as another class would say so in the string.
+    for (code, name) in [
+        (abi::DEVICE_CLASS_DISCRETE, "discrete gpu"),
+        (abi::DEVICE_CLASS_INTEGRATED, "integrated gpu"),
+        (abi::DEVICE_CLASS_VIRTUAL, "virtual gpu"),
+        (abi::DEVICE_CLASS_SOFTWARE, "software (cpu) adapter"),
+        (abi::DEVICE_CLASS_UNKNOWN, "unknown adapter"),
+    ] {
+        assert_eq!(class_of(code).name(), name, "device class code {code}");
+    }
+
+    // A code outside the set - one a newer library may invent - is "the API did
+    // not say", never a guess at a specific class.
+    for code in [5u32, 6, 255, u32::MAX] {
+        assert_eq!(
+            class_of(code).name(),
+            "unknown adapter",
+            "unpublished device class code {code}"
+        );
+    }
+}
+
+/// The four kernel sources a backend compiles, read as text.
+///
+/// `include_str!` rather than a dependency: the test binary links at most one
+/// backend, and what has to agree here is a text fact - a field order, a stride
+/// - that no type check can see across the C ABI.
+const WGPU_FLUID_KERNEL: &str = include_str!("../../../mps-wgpu/src/fluid_kernel.rs");
+const CUDA_KERNELS: &str = include_str!("../../../mps-cuda/src/kernels.rs");
+const OPENCL_KERNELS: &str = include_str!("../../../mps-opencl/src/kernels.rs");
+const CANN_FLUID_KERNEL: &str = include_str!("../../../mps-cann/kernels/fluid.c");
+
+/// Assert one backend source states the expected contract text.
+///
+/// `expected` is the ABI value as a string so a failure reads "the file says X,
+/// `mps-gpu-abi` says Y" instead of "an assertion failed".
+fn assert_source_states(
+    file: &str,
+    backend: &str,
+    source: &str,
+    marker: &str,
+    constant: &str,
+    expected: impl core::fmt::Display,
+) {
+    assert!(
+        source.contains(marker),
+        "{backend} ({file}) no longer states `{marker}`; mps-gpu-abi::{constant} is {expected}, \
+         and a backend that disagrees describes the device wrongly in every report"
+    );
+}
+
+/// Every backend reports the class its device actually is, per device kind.
+///
+/// The three native backends hand-copy the class code, which is how CANN came to
+/// describe an Ascend NPU as a display GPU and OpenCL a CPU device as an
+/// integrated GPU. The table pins each file and each adapter kind; the wgpu row
+/// covers its whole `DeviceType` mapping, because the OpenCL CPU answer is
+/// deliberately the same code the wgpu backend uses for `DeviceType::Cpu`.
+#[test]
+fn every_backend_reports_the_class_of_the_device_it_runs_on() {
+    // CANN: an Ascend NPU is an accelerator with its own HBM. The ABI has no NPU
+    // class, so the source names the discrete code explicitly; the doc there
+    // explains why, and the API code (`API_CANN`) still says it is not a GPU.
+    assert_source_states(
+        "crates/mps-cann/src/device.rs",
+        "cann",
+        CANN_DEVICE_SOURCE,
+        "const CLASS_NPU: u32 = abi::DEVICE_CLASS_DISCRETE;",
+        "DEVICE_CLASS_DISCRETE",
+        abi::DEVICE_CLASS_DISCRETE,
+    );
+
+    // OpenCL: a GPU-class device is an accelerator with its own memory, and a
+    // `CL_DEVICE_TYPE_CPU` device is the CPU doing the work - not an integrated
+    // GPU.
+    assert_source_states(
+        "crates/mps-opencl/src/device.rs",
+        "opencl (gpu)",
+        OPENCL_DEVICE_SOURCE,
+        "const CLASS_GPU: u32 = abi::DEVICE_CLASS_DISCRETE;",
+        "DEVICE_CLASS_DISCRETE",
+        abi::DEVICE_CLASS_DISCRETE,
+    );
+    assert_source_states(
+        "crates/mps-opencl/src/device.rs",
+        "opencl (cpu)",
+        OPENCL_DEVICE_SOURCE,
+        "const CLASS_CPU: u32 = abi::DEVICE_CLASS_SOFTWARE;",
+        "DEVICE_CLASS_SOFTWARE",
+        abi::DEVICE_CLASS_SOFTWARE,
+    );
+
+    // CUDA: every device this backend runs on is a discrete NVIDIA one. The file
+    // spells the code as the number (it predates the ABI constants), so the
+    // marker is built from the constant and the two cannot drift.
+    assert_source_states(
+        "crates/mps-cuda/src/device.rs",
+        "cuda",
+        CUDA_DEVICE_SOURCE,
+        &format!(
+            "const CLASS_DISCRETE: u32 = {};",
+            abi::DEVICE_CLASS_DISCRETE
+        ),
+        "DEVICE_CLASS_DISCRETE",
+        abi::DEVICE_CLASS_DISCRETE,
+    );
+
+    // wgpu: one row per `wgpu::DeviceType`, all five mapping onto the ABI's own
+    // numbering. The `Cpu` row is the one that makes "software" the correct
+    // answer for a CPU device (and therefore for the OpenCL CPU case above).
+    for (device_type, class) in [
+        ("DiscreteGpu", abi::DEVICE_CLASS_DISCRETE),
+        ("IntegratedGpu", abi::DEVICE_CLASS_INTEGRATED),
+        ("VirtualGpu", abi::DEVICE_CLASS_VIRTUAL),
+        ("Cpu", abi::DEVICE_CLASS_SOFTWARE),
+        ("Other", abi::DEVICE_CLASS_UNKNOWN),
+    ] {
+        assert_source_states(
+            "crates/mps-wgpu/src/device.rs",
+            "wgpu",
+            WGPU_DEVICE_SOURCE,
+            &format!("wgpu::DeviceType::{device_type} => {class},"),
+            "DEVICE_CLASS_*",
+            class,
+        );
+    }
+}
+
+const CANN_DEVICE_SOURCE: &str = include_str!("../../../mps-cann/src/device.rs");
+const OPENCL_DEVICE_SOURCE: &str = include_str!("../../../mps-opencl/src/device.rs");
+const CUDA_DEVICE_SOURCE: &str = include_str!("../../../mps-cuda/src/device.rs");
+const WGPU_DEVICE_SOURCE: &str = include_str!("../../../mps-wgpu/src/device.rs");
+
+// ── Kernel parameter blocks and strides ──────────────────────────────────────
+
+/// The ABI parameter block's named fields, in device order, without the padding.
+const PARAM_FIELDS: [&str; 9] = [
+    "h",
+    "h2",
+    "poly6_k",
+    "spiky_k",
+    "visc_k",
+    "gas_constant",
+    "rest_density",
+    "count",
+    "coincident_epsilon",
+];
+
+/// The three padding words follow the named fields in every kernel language.
+const PARAM_PAD_FIELDS: [&str; 3] = ["pad0", "pad1", "pad2"];
+
+/// Every `header ... }` block of a source, i.e. the body of each declared struct.
+fn struct_blocks<'a>(source: &'a str, header: &str) -> Vec<&'a str> {
+    source
+        .split(header)
+        .skip(1)
+        .map(|rest| {
+            let end = rest
+                .find('}')
+                .unwrap_or_else(|| panic!("`{header}` is never closed in the source"));
+            &rest[..end]
+        })
+        .collect()
+}
+
+/// The field names a struct body declares.
+///
+/// WGSL writes `name: type`, C writes `type name`; both are reduced to the name.
+/// The order is what is compared, because the host uploads fields by position.
+fn field_names(block: &str) -> Vec<String> {
+    block
+        .lines()
+        .filter_map(|line| {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with("//") || line == "{" {
+                return None;
+            }
+            let line = line.trim_end_matches(|c| c == ',' || c == ';').trim();
+            let name = match line.split_once(':') {
+                Some((name, _)) => name.trim(),
+                None => line.split_whitespace().last()?,
+            };
+            if name.is_empty() {
+                None
+            } else {
+                Some(name.to_string())
+            }
+        })
+        .collect()
+}
+
+/// The parameter block each kernel language declares is the ABI's block.
+///
+/// This is the cross-check the file used to lack: the contract test only asserted
+/// the ABI against itself, so a kernel that declared its fields in another order
+/// (or padded to 64 bytes) read another field's bytes and nothing failed until a
+/// machine with a device ran a step. Each failure names the file and the field
+/// position, not just "assertion failed".
+#[test]
+fn every_kernel_parameter_block_is_the_abi_parameter_block() {
+    // The ABI side first: the offsets the kernels must match are pinned above.
+    // A language that declares the block with the wrong number of fields would
+    // silently read the next buffer's bytes.
+    for (language, file, header, source) in [
+        (
+            "wgsl",
+            "crates/mps-wgpu/src/fluid_kernel.rs",
+            "struct Params {",
+            WGPU_FLUID_KERNEL,
+        ),
+        (
+            "cuda",
+            "crates/mps-cuda/src/kernels.rs",
+            "struct FluidParams {",
+            CUDA_KERNELS,
+        ),
+        (
+            "opencl",
+            "crates/mps-opencl/src/kernels.rs",
+            "typedef struct {",
+            OPENCL_KERNELS,
+        ),
+    ] {
+        let blocks = struct_blocks(source, header);
+        assert!(
+            !blocks.is_empty(),
+            "{language} ({file}) no longer declares `{header}`; the ABI parameter block is \
+             {} fields in the order {PARAM_FIELDS:?} followed by {PARAM_PAD_FIELDS:?}",
+            PARAM_FIELDS.len() + PARAM_PAD_FIELDS.len(),
+        );
+        let expected: Vec<String> = PARAM_FIELDS
+            .iter()
+            .chain(PARAM_PAD_FIELDS.iter())
+            .map(|field| (*field).to_string())
+            .collect();
+        for block in blocks {
+            let names = field_names(block);
+            assert_eq!(
+                names, expected,
+                "{language} ({file}) declares the parameter block as {names:?}; the ABI block is \
+                 {expected:?}"
+            );
+        }
+    }
+
+    // CANN passes the block as scalar arguments (there is no uniform struct in
+    // Ascend C here), so the order is the kernel signature's. Every pass takes
+    // the subset of the block it reads, in the ABI's order.
+    for (pass, expected) in [
+        (
+            "mps_fluid_gather",
+            "extern \"C\" __global__ __aicore__ void mps_fluid_gather(\n    const uint32_t count,\n    const float h2,",
+        ),
+        (
+            "mps_fluid_density",
+            "extern \"C\" __global__ __aicore__ void mps_fluid_density(\n    const uint32_t count,\n    const float h2,\n    const float poly6_k,\n    const float gas_constant,\n    const float rest_density,",
+        ),
+        (
+            "mps_fluid_force",
+            "extern \"C\" __global__ __aicore__ void mps_fluid_force(\n    const uint32_t count,\n    const float h,\n    const float h2,\n    const float spiky_k,\n    const float visc_k,\n    const float coincident_epsilon,",
+        ),
+    ] {
+        assert!(
+            CANN_FLUID_KERNEL.contains(expected),
+            "cann (crates/mps-cann/kernels/fluid.c): {pass} no longer takes the ABI parameter \
+             fields in order:\n{expected}"
+        );
+    }
+}
+
+/// The strides every kernel indexes with are the ABI's layout constants.
+///
+/// Four hand-written kernel sources used to be the only statement of these
+/// numbers; the fifth copy is `mps-gpu-abi`, and this is what makes a change on
+/// one side a test failure instead of a device-only misread.
+#[test]
+fn every_kernel_stride_is_the_abi_layout_constant() {
+    // The four fluid kernels index the cell table by `count * 28` words.
+    assert_source_states(
+        "crates/mps-wgpu/src/fluid_kernel.rs",
+        "wgsl",
+        WGPU_FLUID_KERNEL,
+        &format!("const NEIGHBOR_CELLS: u32 = {}u;", abi::NEIGHBOR_CELLS),
+        "NEIGHBOR_CELLS",
+        abi::NEIGHBOR_CELLS,
+    );
+    assert_source_states(
+        "crates/mps-wgpu/src/fluid_kernel.rs",
+        "wgsl",
+        WGPU_FLUID_KERNEL,
+        "let base = i * (NEIGHBOR_CELLS + 1u);",
+        "CELLS_STRIDE",
+        abi::CELLS_STRIDE,
+    );
+    for (file, backend, source) in [
+        ("crates/mps-cuda/src/kernels.rs", "cuda", CUDA_KERNELS),
+        ("crates/mps-opencl/src/kernels.rs", "opencl", OPENCL_KERNELS),
+    ] {
+        assert_source_states(
+            file,
+            backend,
+            source,
+            &format!("#define NEIGHBOR_CELLS {}u", abi::NEIGHBOR_CELLS),
+            "NEIGHBOR_CELLS",
+            abi::NEIGHBOR_CELLS,
+        );
+        // The per-particle cell table is the 27 neighbours plus one pad word; a
+        // kernel that multiplied by 27 alone would read the pad as a cell slot.
+        assert_source_states(
+            file,
+            backend,
+            source,
+            "base = i * (NEIGHBOR_CELLS + 1u);",
+            "CELLS_STRIDE",
+            abi::CELLS_STRIDE,
+        );
+    }
+    // CANN names both numbers itself, so both are pinned.
+    assert_source_states(
+        "crates/mps-cann/kernels/fluid.c",
+        "cann",
+        CANN_FLUID_KERNEL,
+        &format!("#define MPS_NEIGHBOR_CELLS {}u", abi::NEIGHBOR_CELLS),
+        "NEIGHBOR_CELLS",
+        abi::NEIGHBOR_CELLS,
+    );
+    assert_source_states(
+        "crates/mps-cann/kernels/fluid.c",
+        "cann",
+        CANN_FLUID_KERNEL,
+        &format!("#define MPS_CELLS_STRIDE {}u", abi::CELLS_STRIDE),
+        "CELLS_STRIDE",
+        abi::CELLS_STRIDE,
+    );
+    assert_source_states(
+        "crates/mps-cann/kernels/fluid.c",
+        "cann",
+        CANN_FLUID_KERNEL,
+        "const uint32_t base = i * MPS_CELLS_STRIDE;",
+        "CELLS_STRIDE",
+        abi::CELLS_STRIDE,
+    );
+
+    // The fluid output is three `vec4` rows per particle; `FLUID_OUT_REALS` counts
+    // reals, so the row count is that divided by four.
+    assert_eq!(abi::FLUID_OUT_REALS % 4, 0);
+    let out_rows = abi::FLUID_OUT_REALS / 4;
+    assert_source_states(
+        "crates/mps-wgpu/src/fluid_kernel.rs",
+        "wgsl",
+        WGPU_FLUID_KERNEL,
+        &format!("const OUT_STRIDE: usize = {out_rows};"),
+        "FLUID_OUT_REALS / 4",
+        out_rows,
+    );
+    for (file, backend, source) in [
+        ("crates/mps-cuda/src/kernels.rs", "cuda", CUDA_KERNELS),
+        ("crates/mps-opencl/src/kernels.rs", "opencl", OPENCL_KERNELS),
+    ] {
+        assert_source_states(
+            file,
+            backend,
+            source,
+            &format!("base = i * {out_rows}u;"),
+            "FLUID_OUT_REALS / 4",
+            out_rows,
+        );
+    }
+    assert_source_states(
+        "crates/mps-cann/kernels/fluid.c",
+        "cann",
+        CANN_FLUID_KERNEL,
+        &format!("#define MPS_OUT_ROWS {out_rows}u"),
+        "FLUID_OUT_REALS / 4",
+        out_rows,
+    );
+    assert_source_states(
+        "crates/mps-cann/kernels/fluid.c",
+        "cann",
+        CANN_FLUID_KERNEL,
+        "const uint32_t base = i * MPS_OUT_ROWS;",
+        "FLUID_OUT_REALS / 4",
+        out_rows,
+    );
+
+    // The density buffer is one `vec4` per particle, i.e. four reals.
+    let rho_reals = abi::FLUID_RHO_REALS;
+    assert_source_states(
+        "crates/mps-wgpu/src/fluid_kernel.rs",
+        "wgsl",
+        WGPU_FLUID_KERNEL,
+        "rho_pres: array<vec4<f32>>;",
+        "FLUID_RHO_REALS",
+        rho_reals,
+    );
+    for (file, backend, source, marker) in [
+        (
+            "crates/mps-cuda/src/kernels.rs",
+            "cuda",
+            CUDA_KERNELS,
+            "Vec4 *__restrict__ rho_pres",
+        ),
+        (
+            "crates/mps-opencl/src/kernels.rs",
+            "opencl",
+            OPENCL_KERNELS,
+            "__global float4 *rho_pres",
+        ),
+    ] {
+        assert_source_states(file, backend, source, marker, "FLUID_RHO_REALS", rho_reals);
+    }
+    assert_source_states(
+        "crates/mps-cann/kernels/fluid.c",
+        "cann",
+        CANN_FLUID_KERNEL,
+        &format!("density[i * {rho_reals}u]"),
+        "FLUID_RHO_REALS",
+        rho_reals,
+    );
+
+    // The soft stage stores one `vec4` row per particle.
+    let soft_reals = abi::SOFT_POSITION_REALS;
+    for (file, backend, source, marker) in [
+        (
+            "crates/mps-cuda/src/kernels.rs",
+            "cuda",
+            CUDA_KERNELS,
+            "const Vec4 *__restrict__ positions,",
+        ),
+        (
+            "crates/mps-opencl/src/kernels.rs",
+            "opencl",
+            OPENCL_KERNELS,
+            "__global float4 *positions",
+        ),
+    ] {
+        assert_source_states(
+            file,
+            backend,
+            source,
+            marker,
+            "SOFT_POSITION_REALS",
+            soft_reals,
+        );
+    }
+
+    // The rigid stage stores six `vec4` rows per body and four per contact point.
+    for (file, backend, source) in [
+        ("crates/mps-cuda/src/kernels.rs", "cuda", CUDA_KERNELS),
+        ("crates/mps-opencl/src/kernels.rs", "opencl", OPENCL_KERNELS),
+    ] {
+        assert_source_states(
+            file,
+            backend,
+            source,
+            &format!("#define BODY_STRIDE {}u", abi::RIGID_BODY_ROWS),
+            "RIGID_BODY_ROWS",
+            abi::RIGID_BODY_ROWS,
+        );
+        assert_source_states(
+            file,
+            backend,
+            source,
+            &format!("#define POINT_GEO_STRIDE {}u", abi::RIGID_POINT_ROWS),
+            "RIGID_POINT_ROWS",
+            abi::RIGID_POINT_ROWS,
+        );
+    }
 }

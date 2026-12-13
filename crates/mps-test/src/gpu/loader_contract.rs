@@ -13,8 +13,9 @@ use mps_core::rapier::fluid_sph::{fluid_add_particle, fluid_create, fluid_step};
 use mps_core::rapier::gpu;
 use mps_core::rapier::particle_pipeline::{
     FluidBackendReport, MPS_FLUID_GPU_MODE_AUTO, MPS_FLUID_GPU_OK,
-    MPS_FLUID_GPU_UNAVAILABLE_BACKEND_UNAVAILABLE, MPS_FLUID_GPU_UNAVAILABLE_FEATURE_NOT_ENABLED,
-    MPS_FLUID_GPU_UNAVAILABLE_LIBRARY_MISSING, MPS_FLUID_GPU_UNAVAILABLE_NO_ADAPTER,
+    MPS_FLUID_GPU_UNAVAILABLE_BACKEND_UNAVAILABLE, MPS_FLUID_GPU_UNAVAILABLE_DISABLED,
+    MPS_FLUID_GPU_UNAVAILABLE_FEATURE_NOT_ENABLED, MPS_FLUID_GPU_UNAVAILABLE_LIBRARY_MISSING,
+    MPS_FLUID_GPU_UNAVAILABLE_NO_ADAPTER, MPS_FLUID_GPU_UNAVAILABLE_PRECISION_MISMATCH,
     fluid_get_backend, fluid_set_gpu_mode,
 };
 use mps_core::rapier::world::{world_create, world_destroy};
@@ -62,19 +63,58 @@ fn new_fluid(world: *mut WorldHandle) -> u32 {
     id
 }
 
-/// The module answers without panicking whatever the machine has, and its two
-/// answers agree with each other.
+/// A loaded library is not a device, and the two answers are separate calls.
+///
+/// The old version of this test compared `available()` with
+/// `backend_name().is_some()`, which is true by construction: both read the same
+/// loader state. The real contract has three parts - a device requires a
+/// library, the reverse does not hold, and the backend a *device* came from is
+/// only named once a probe succeeded - and each is asserted here.
 #[test]
-fn availability_reports_the_same_thing_as_the_backend_name() {
+fn a_loaded_library_is_not_a_device() {
     let available = gpu::available();
-    let name = gpu::backend_name();
+    let ready = gpu::loader::device_ready();
+    let device_backend = gpu::loader::device_backend_name();
+
+    // A device cannot exist without a library: the loader is the only way one is
+    // created, so a ready device implies a loaded library.
+    if ready {
+        assert!(
+            available,
+            "a device exists while no gpu library is loaded, which the loader cannot produce"
+        );
+    }
+
+    // A library's own name is a statement about the file, and it is readable
+    // before any device exists; it is not evidence of one.
     assert_eq!(
         available,
-        name.is_some(),
+        gpu::backend_name().is_some(),
         "a loaded library must be able to name itself, and an absent one must not"
     );
-    if let Some(name) = name {
+    if let Some(name) = gpu::backend_name() {
         assert!(!name.is_empty(), "a backend name is never empty");
+    }
+
+    // A backend name in the device record is only written by a successful probe,
+    // so it can never appear without one.
+    match device_backend {
+        Some(name) => {
+            assert!(
+                ready,
+                "the device record names {name} while the last probe is recorded as failed"
+            );
+            assert!(!name.is_empty(), "a backend name is never empty");
+        }
+        // No successful probe so far. Either nothing is loaded, or a loaded
+        // library refused a device, or the backend declines to name itself.
+        None => {
+            if ready {
+                // The library answered OK but had no display name: valid, and
+                // the reason `device_ready` is a separate question.
+                assert!(available);
+            }
+        }
     }
 }
 
@@ -236,17 +276,33 @@ fn a_gpu_request_never_reports_the_retired_feature_code() {
         assert_ne!(report.cpu_reason, MPS_FLUID_GPU_OK);
     } else {
         // No device: the reason has to name a real condition on this machine.
+        // The precision gate belongs in the list because this host computes in
+        // `f64` while every stock backend runs `f32` kernels; a probe that
+        // reports `5` is answering truthfully, not failing.
         assert!(
             matches!(
                 report.cpu_reason,
                 x if x == MPS_FLUID_GPU_UNAVAILABLE_LIBRARY_MISSING
                     || x == MPS_FLUID_GPU_UNAVAILABLE_NO_ADAPTER
                     || x == MPS_FLUID_GPU_UNAVAILABLE_BACKEND_UNAVAILABLE
+                    || x == MPS_FLUID_GPU_UNAVAILABLE_PRECISION_MISMATCH
+                    || x == MPS_FLUID_GPU_UNAVAILABLE_DISABLED
             ),
             "unexpected reason {} for a cpu step",
             report.cpu_reason
         );
         assert_eq!(report.has_device, Bool::FALSE);
+        if gpu::loader::device_ready() {
+            // A device exists, so a CPU step needs one of the two explanations
+            // that are not "there is no device": the `f64` precision gate this
+            // host does not opt out of here, or a latch another test closed.
+            assert!(
+                report.cpu_reason == MPS_FLUID_GPU_UNAVAILABLE_PRECISION_MISMATCH
+                    || report.cpu_reason == MPS_FLUID_GPU_UNAVAILABLE_DISABLED,
+                "a device is ready but the step stayed on the cpu with reason {}",
+                report.cpu_reason
+            );
+        }
     }
     world_destroy(world);
 }

@@ -40,7 +40,10 @@ use super::dynamics::{
     FlightControls, FlightDynamics, RigidBodyState, StepConfig, default_airfoil, simulate_one_step,
     total_forces_and_moments,
 };
-use super::trim::{FlightTarget, TrimControls, TrimError, Trimmer};
+use super::trim::{
+    FlightTarget, TrimControls, TrimError, Trimmer, airframe_principal_inertia,
+    principal_inertia_valid,
+};
 use super::{Atmosphere, ConstantGravity};
 use mps_formula::rotor::RotorParams;
 use rapier3d::prelude::{RigidBody, Vector};
@@ -205,15 +208,25 @@ impl FlightReport {
 
 /// A flight controller bound to one rigid body.
 ///
-/// Holds the rotor/step/environment configuration, the current pilot controls
-/// and a step counter; everything else is recomputed per call so nothing can go
-/// stale. Construction validates the configuration once
-/// ([`FlightConfig::valid`]); every later setter validates its own input.
+/// Holds the rotor/step/environment configuration, the current pilot controls, an
+/// optional principal-inertia override and a step counter; everything else is
+/// recomputed per call so nothing can go stale. Construction validates the
+/// configuration once ([`FlightConfig::valid`]); every later setter validates its
+/// own input.
+///
+/// The inertia override is the one piece of airframe data the configuration cannot
+/// carry (it mirrors a published C struct with no inertia field), so a host that
+/// knows the body's real tensor stores it here instead of letting the trim solver
+/// fall back to [`airframe_principal_inertia`]'s thin-disc estimate. It survives
+/// controller steps and control changes; it is not part of the world archive (the
+/// archive stores [`FlightConfig`] only, and the override is runtime state like the
+/// controls and the step counter).
 #[derive(Clone, Debug)]
 pub struct FlightController {
     config: FlightConfig,
     controls: FlightControls,
     steps: u64,
+    principal_inertia: Option<Vector>,
 }
 
 impl FlightController {
@@ -230,6 +243,7 @@ impl FlightController {
             config,
             controls: FlightControls::default(),
             steps: 0,
+            principal_inertia: None,
         })
     }
 
@@ -256,6 +270,62 @@ impl FlightController {
     /// How many steps this controller has advanced the body.
     pub fn steps(&self) -> u64 {
         self.steps
+    }
+
+    /// The principal-inertia override this controller holds, in kg·m² on the body
+    /// axes: `x` roll, `y` pitch, `z` yaw.
+    ///
+    /// `None` means no override is stored, i.e. the trim solver falls back to
+    /// [`airframe_principal_inertia`]'s estimate. This reads the **stored** value,
+    /// not the value in effect; [`Self::effective_principal_inertia`] answers the
+    /// second question.
+    pub fn principal_inertia(&self) -> Option<Vector> {
+        self.principal_inertia
+    }
+
+    /// Store a principal-inertia override, replacing any previous one.
+    ///
+    /// Returns `false` — and stores nothing — when a component is not finite or
+    /// not strictly positive ([`principal_inertia_valid`]). That is the whole
+    /// domain of a principal tensor: the trim residual divides a moment by it, and
+    /// a zero or negative axis would make the division meaningless instead of
+    /// merely wrong. The setter refuses such a tensor at the door so a later trim
+    /// cannot fail for a reason the host no longer remembers.
+    ///
+    /// An override only affects the angular residual of a
+    /// [`FlightTarget::LevelFlight`] trim ([`Self::trim`]); hover reports a zero
+    /// angular residual by construction.
+    pub fn set_principal_inertia(&mut self, inertia: Vector) -> bool {
+        if !principal_inertia_valid(inertia) {
+            return false;
+        }
+        self.principal_inertia = Some(inertia);
+        true
+    }
+
+    /// Drop the principal-inertia override, returning the trim solver to the
+    /// airframe estimate.
+    ///
+    /// `true` when an override was stored and removed, `false` when there was
+    /// nothing to clear. Both leave the controller with no override, which is why
+    /// clearing is idempotent rather than an error.
+    pub fn clear_principal_inertia(&mut self) -> bool {
+        self.principal_inertia.take().is_some()
+    }
+
+    /// The principal inertia a trim of this controller uses for a body of `mass`:
+    /// the override when one is stored, otherwise
+    /// [`airframe_principal_inertia`]'s thin-disc estimate.
+    ///
+    /// `None` means neither is available — no override and an estimate the mass or
+    /// rotor radius cannot support (non-positive mass, a degenerate radius, an
+    /// overflowing `m·R²`). The C entry that publishes this answers `0` for that
+    /// case instead of inventing a tensor.
+    pub fn effective_principal_inertia(&self, mass: f64) -> Option<Vector> {
+        match self.principal_inertia {
+            Some(inertia) => Some(inertia),
+            None => airframe_principal_inertia(mass, &self.config.rotor),
+        }
     }
 
     /// Evaluate the force/moment totals at the body's current state **without
@@ -340,17 +410,18 @@ impl FlightController {
     /// of fighting a lateral force derived from it.
     ///
     /// The angular residual the answer reports is an acceleration in rad/s²:
-    /// `I⁻¹ · moment_body`, with `I` the principal inertia
-    /// [`super::trim::airframe_principal_inertia`] derives from the target mass
-    /// and the main-rotor radius (the configuration has no inertia field, because
-    /// it mirrors the published C struct). A host whose body has different mass
-    /// properties gets a proportionally different residual, not an arbitrary one;
-    /// [`super::trim::trim_residual`] evaluates the same quantity against an
-    /// explicit inertia.
+    /// `I⁻¹ · moment_body`, with `I` the principal inertia this controller holds —
+    /// the override set through [`Self::set_principal_inertia`] when there is one,
+    /// otherwise the estimate [`super::trim::airframe_principal_inertia`] derives
+    /// from the target mass and the main-rotor radius (the configuration has no
+    /// inertia field, because it mirrors the published C struct). A host whose body
+    /// has different mass properties gets a proportionally different residual, not
+    /// an arbitrary one; [`super::trim::trim_residual`] evaluates the same quantity
+    /// against an explicit inertia.
     pub fn trim(&self, target: FlightTarget) -> Result<TrimControls, TrimError> {
         let atmosphere = self.config.atmosphere();
         let gravity = self.config.gravity();
-        Trimmer::trim(
+        Trimmer::trim_with_inertia(
             &target,
             &self.config.rotor,
             &self.config.tail_rotor,
@@ -360,6 +431,7 @@ impl FlightController {
             self.config.flat_plate_area,
             self.config.tail_boom,
             self.config.stations,
+            self.principal_inertia,
         )
     }
 }
@@ -382,7 +454,9 @@ impl FlightController {
 ///
 /// The two residuals are the same two accelerations the solver drives to zero:
 /// `residual_lin` in m/s² and `residual_ang` in rad/s² (`I⁻¹ · moment_body` against
-/// the airframe's principal inertia, see [`super::trim::airframe_principal_inertia`]).
+/// the airframe's principal inertia — the controller's override when one is set,
+/// otherwise [`super::trim::airframe_principal_inertia`]'s estimate, see
+/// [`FlightController::trim`]).
 /// Because the angular residual is a real acceleration rather than a torque divided
 /// by a placeholder constant, one tolerance is comparable across airframes: a
 /// heavier or larger aircraft is allowed the same angular acceleration, which is

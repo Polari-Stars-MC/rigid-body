@@ -161,7 +161,10 @@ fn acceleration_from_mass(
     let offset = center - position;
     // Use mul_add for softened distance: r² + ε² with single rounding
     let r2 = mul_add(softening, softening, offset.length_squared());
-    if r2 <= EPSILON {
+    // Zero separation is the only non-value: any positive r² gives a finite
+    // Plummer-softened term, however small. An absolute length floor here
+    // silently zeroed real gravity between particles a micrometre apart.
+    if !(r2 > 0.0) {
         return Vector3f64::zeros();
     }
     // r2 * sqrt(r2) = r³; compute as r2.sqrt() * r2 to avoid overflow
@@ -208,7 +211,10 @@ fn bh_acceleration(
         && (position.z - node.bounds.center.z).abs() <= node.bounds.half_size;
     let distance = (node.center_of_mass - position).length();
     let width = node.bounds.half_size * 2.0;
-    if !contains_target && width / distance.max(EPSILON) < params.opening_angle {
+    // A cell whose centre of mass coincides with the target is never
+    // approximated, whatever the opening angle: the ratio is undefined, not
+    // small. No epsilon is needed for that — `distance > 0.0` says it directly.
+    if !contains_target && distance > 0.0 && width / distance < params.opening_angle {
         *approximate_count += 1;
         return acceleration_from_mass(
             position,
@@ -275,6 +281,14 @@ fn root_bounds(particles: &[NBodyParticle]) -> Bounds {
 /// global pool, fixed-size chunk accumulation). The softened path stays
 /// serial; hosts that scale past it should switch to
 /// [`astro_nbody_barnes_hut_accelerations`], which is O(n·log n).
+///
+/// ## Separation
+///
+/// Plummer softening adds `ε²` to the separation squared, so a pair
+/// contributes exactly zero only when `r² + ε² == 0`. There is deliberately no
+/// absolute length floor: two particles a micrometre apart pull on each other
+/// exactly as Newton says, while coincident particles with no softening
+/// contribute zero instead of `inf`/NaN.
 ///
 /// # Safety
 ///

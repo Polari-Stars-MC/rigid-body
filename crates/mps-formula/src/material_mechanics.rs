@@ -169,7 +169,7 @@ pub fn principal_stresses(
     // Trigonometric solution: σ' = 2r·cos(φ - 2πk/3) with r = √(p/3) and
     // 3φ = acos(q / (2r³)) — the angle must be divided by 3.
     let r = (p / 3.0).sqrt();
-    let phi = (q / (2.0 * r * r * r)).clamp(-1.0, 1.0).acos() / 3.0;
+    let phi = crate::math::clamp_unit(q / (2.0 * r * r * r)).acos() / 3.0;
     let s1 = i1 / 3.0 + 2.0 * r * phi.cos();
     let s2 = i1 / 3.0 + 2.0 * r * (phi - 2.0 * PI / 3.0).cos();
     let s3 = i1 / 3.0 + 2.0 * r * (phi + 2.0 * PI / 3.0).cos();

@@ -558,53 +558,99 @@ impl FrameScope {
         self.graph.separation_of(a, b)
     }
 
-    /// Displacement from an in-frame body to "a root-frame coordinate point", computed in `frame`.
+    /// Displacement from an in-frame body to "a root-frame coordinate point", computed in the **nearest common ancestor**.
     ///
     /// Used to convert celestial / n-body sources given in root coordinates into an in-frame body's coordinate system (when the source itself
     /// carries no frame, its root-frame coordinates are just `position`).
+    ///
+    /// # Why the point is tagged and handed to the graph instead of being subtracted at the root
+    ///
+    /// The point arrives in root coordinates, so it is tagged with the tree's root and passed to
+    /// [`FrameGraph::separation_of`] - the single implementation of "displacement between two tagged coordinates".
+    /// Two consequences, both deliberate:
+    ///
+    /// - when the body already lives in the root frame (the common case: a source without a frame) that call
+    ///   short-circuits to one subtraction, bit-identical to [`CelestialSource::offset_to`](crate::gravity::CelestialSource::offset_to);
+    /// - when it does not, the graph lifts the body's coordinate to the common ancestor (which, for a root point, is that
+    ///   root) **and applies its resolvability gate**. A pair the chain cannot resolve comes back as
+    ///   [`FrameError::PrecisionExhausted`] instead of a plausible number.
+    ///
+    /// The gate is the entire point of this shape. The previous version lifted the body to the root by hand and
+    /// subtracted there with no gate: at `1e21 m` one ulp is `1.2e5 m`, so a body `3 m` from its frame origin was
+    /// lifted onto the frame origin and the displacement came back as exactly `0 m` - a well-formed zero that a force
+    /// law turns into zero gravity, with nothing reporting anything.
+    ///
+    /// A non-finite root coordinate is rejected with [`FrameError::NonFiniteOrigin`] at the entrance:
+    /// `separation_of` only notices it when a conversion actually runs, and the same-frame shortcut runs none.
     pub fn offset_to_root_point(
         &self,
         handle: RigidBodyHandle,
         root_point: Vector,
     ) -> Option<Result<Offset, FrameError>> {
         let s = self.state(handle)?;
+        let point = Position::from_vector(root_point);
+        if !point.is_finite() {
+            return Some(Err(FrameError::NonFiniteOrigin));
+        }
         let root = match self.graph.root_of(s.frame()) {
             Ok(r) => r,
             Err(e) => return Some(Err(e)),
         };
-        let probe_root = match self.graph.position_in(root, s.position(), s.frame()) {
-            Ok(p) => p,
-            Err(e) => return Some(Err(e)),
-        };
-        Some(Ok(Offset::between(
-            probe_root,
-            Position::from_vector(root_point),
-        )))
+        Some(
+            self.graph
+                .separation_of(s.anchored(), Anchored::new(root, point)),
+        )
     }
 
     /// Collision groups for an in-frame body: **one group per frame, interacting only within the same frame**.
     ///
-    /// Returning `None` means the body has no frame (the caller should leave the existing groups alone). The group bit is
-    /// `1 + frame.index() % 31` (bits 1..31), **deliberately avoiding bit 0**: rapier's
-    /// `Group::GROUP_1` (bit 0) is the default membership of bodies without a frame, and taking it would let
-    /// "frame-less body <-> frame 0 body" accidentally pass the two-way test (the frame-less filter is `ALL`),
-    /// leaving a back door for cross-frame contacts.
+    /// Returning `None` means the body has no frame (the caller should leave the existing groups alone). The bit
+    /// **position** is `1 + frame.index()` (bits 1..=31), **deliberately avoiding bit 0**: rapier's `Group::GROUP_1`
+    /// (bit 0) is the default membership of bodies without a frame, and taking it would let "frame-less body <->
+    /// frame 0 body" accidentally pass the two-way test (the frame-less filter is `ALL`), leaving a back door for
+    /// cross-frame contacts.
+    ///
+    /// # 31 frames, and what happens to the 32nd
+    ///
+    /// `Group` is `u32` in rapier (32 bits, `GROUP_1`..`GROUP_32`), so with bit 0 reserved for frame-less bodies only
+    /// **31 distinct frame groups** exist - there is no 64-bit variant to switch to without replacing the solver's
+    /// interaction filter wholesale. The old mapping (`1 + index % 31`) folded every 31st frame onto the same bit, so
+    /// frame 0 and frame 31 satisfied each other's two-way test and could contact across frames **silently**, which is
+    /// precisely what this gate exists to prevent.
+    ///
+    /// Now the mapping is injective over `0..=30` and frames with a higher index get
+    /// [`InteractionGroups::none()`]: they contact nothing at all, not even bodies of their own frame. That is a
+    /// visible, fail-closed degradation (a frame that cannot be told apart is not allowed to touch anything) instead
+    /// of a silent cross-frame contact. Raising the limit needs a different design - a per-collider side table or
+    /// per-pair filtering - not a wider number; cosmos creates no colliders today, so no scene is affected yet.
     ///
     /// The rule is **stricter** than [`FrameGraph::can_interact`]: the level gate allows ancestor/descendant frames to
     /// interact (far-field gravity needs that), but solver contacts only make sense within one frame - a cross-frame contact would need a
     /// coordinate transform at the moment of contact, and rapier's contact solver cannot do that.
     pub fn collision_groups_for(&self, handle: RigidBodyHandle) -> Option<InteractionGroups> {
         let s = self.state(handle)?;
-        let group = Group::from_bits_truncate(Self::frame_group_bit(s.frame()));
-        Some(InteractionGroups::new(
-            group,
-            group,
-            InteractionTestMode::And,
-        ))
+        Some(match Self::frame_group_bit(s.frame()) {
+            Some(bits) => {
+                let group = Group::from_bits_truncate(bits);
+                InteractionGroups::new(group, group, InteractionTestMode::And)
+            }
+            // Fail closed: this frame's index does not fit a distinct bit, so it must not share one.
+            None => InteractionGroups::none(),
+        })
     }
 
-    /// Collision-group bit for a frame: `1 + index % 31`, avoiding a clash with the frame-less default group in bit 0.
-    fn frame_group_bit(frame: FrameId) -> u32 {
-        1u32 << (1 + frame.index() % 31)
+    /// Collision-group bit for a frame: `1 << (1 + index)`, i.e. bits 1..=31, avoiding a clash with the frame-less
+    /// default group in bit 0.
+    ///
+    /// `None` means "no distinct bit is left": with 32 bits in a `Group` and bit 0 reserved, only frame indices
+    /// `0..=30` can be represented. The caller turns that into a fail-closed group rather than folding the frame onto
+    /// a bit that already belongs to another frame.
+    fn frame_group_bit(frame: FrameId) -> Option<u32> {
+        // `1 + index` is the bit position; it has to stay in 1..=31 so that `1 << position` lands in bits 1..=31.
+        frame
+            .index()
+            .checked_add(1)
+            .filter(|bit| *bit < 32)
+            .map(|bit| 1u32 << bit)
     }
 }

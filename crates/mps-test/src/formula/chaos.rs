@@ -212,6 +212,17 @@ mod tests {
         assert!(buf[49].theta1.is_finite());
     }
 
+    /// The default must use the crate's single definition of standard gravity,
+    /// not a second hard-coded 9.81.
+    #[test]
+    fn double_pendulum_default_gravity_is_g0() {
+        assert_eq!(
+            DoublePendulumParams::default().g,
+            mps_formula::constants::G0
+        );
+        assert_eq!(DoublePendulumParams::default().g, 9.806_65);
+    }
+
     #[test]
     fn chaos_detect_logistic_chaotic() {
         // Logistic map at r=4.0 is fully chaotic

@@ -18,9 +18,9 @@
 /// Workspace version (from root Cargo.toml), for the footer / brand.
 pub const VERSION: &str = "0.1.4";
 /// Total number of `#[test]` items in `mps-test`.
-pub const TEST_COUNT: &str = "2653";
+pub const TEST_COUNT: &str = "2698";
 /// Total number of `jni!(`/`jni_e_c!(` method entries in `mps-jni`.
-pub const JNI_METHOD_COUNT: &str = "922";
+pub const JNI_METHOD_COUNT: &str = "932";
 /// Total number of `pub extern "C" fn` declarations in `mps-core/rapier`.
 pub const CORE_FFI_COUNT: &str = "1140";
 /// Number of `pub mod` formula submodules under mps-formula scientists+disciplines.
@@ -52,6 +52,6 @@ pub const FFI_VOLCANO: &str = "9";
 /// `jni!` entries with a `softBody*` method name in mps-jni.
 pub const JNI_SOFT_BODY: &str = "87";
 /// `#[test]` functions whose name contains `soft_body` in mps-test.
-pub const TEST_SOFT_BODY: &str = "96";
+pub const TEST_SOFT_BODY: &str = "97";
 /// Number of natural satellites (moons) in `mps-formula::celestial_data::MOONS`.
 pub const MOON_COUNT: &str = "30";

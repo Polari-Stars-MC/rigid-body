@@ -1,7 +1,8 @@
 #![cfg(test)]
 
 use mps_core::rapier::{
-    ffi::{Bool, Vec3, WorldHandle, pack_rigid_body_handle},
+    collider::world_remove_collider,
+    ffi::{Bool, Vec3, WorldHandle, pack_collider_handle, pack_rigid_body_handle},
     rigid_body::world_remove_rigid_body,
     world::*,
 };
@@ -272,4 +273,86 @@ fn priority_update_reorders_existing_overlap_policy() {
     );
     world_step(world.0, 1.0 / 60.0);
     assert!(unsafe { &(*world.0).inner }.bodies[h].is_sleeping());
+}
+
+/// s218: the index entry of a body whose pose, velocity and spin never change
+/// must still follow the collider geometry (the per-step sweep skips the
+/// collider AABB recomputation of a pose-unchanged body, so an attached/removed
+/// collider has to reach the index through the change journal), and a static
+/// body with a collider must stay out of the index entirely.
+#[test]
+fn body_index_follows_collider_radius_of_a_still_body() {
+    let world = World::new();
+    // One second of prediction window: the world's step dt is the query dt, so
+    // a 4 m collider radius widens the swept bound by 4 m while the query
+    // radius itself is only 0.5 m.
+    world_step(world.0, 1.0);
+
+    let (dynamic, fixed, fixed_collider) = {
+        let w = unsafe { &mut (*world.0).inner };
+        let dynamic = w
+            .bodies
+            .insert(RigidBodyBuilder::dynamic().translation(Vector::new(2.0, 0.0, 0.0)));
+        let fixed = w
+            .bodies
+            .insert(RigidBodyBuilder::fixed().translation(Vector::new(2.0, 0.0, 0.0)));
+        let fixed_collider =
+            w.colliders
+                .insert_with_parent(ColliderBuilder::ball(4.0), fixed, &mut w.bodies);
+        (dynamic, fixed, fixed_collider)
+    };
+    assert_eq!(
+        world.count(0.0, 0.5),
+        0,
+        "neither the fixed body (never indexed) nor the collider-less dynamic body is inside"
+    );
+
+    let collider = {
+        let w = unsafe { &mut (*world.0).inner };
+        w.colliders
+            .insert_with_parent(ColliderBuilder::ball(4.0), dynamic, &mut w.bodies)
+    };
+    // The body center is 2 m away from the query center, i.e. outside the 0.5 m
+    // query radius but inside the swept bound 0.5 + 4 * 1.0. Only a refreshed
+    // shape radius can make this hit.
+    world_step(world.0, 1.0);
+    assert_eq!(
+        world.count(0.0, 0.5),
+        1,
+        "the 4 m collider must widen the indexed bound"
+    );
+
+    // A sleeping body is the fast-path case: its pose is frozen, and the entry
+    // must stay exactly as it is.
+    unsafe { &mut (*world.0).inner }
+        .bodies
+        .get_mut(dynamic)
+        .unwrap()
+        .sleep();
+    world_step(world.0, 1.0);
+    assert_eq!(
+        world.count(0.0, 0.5),
+        1,
+        "a sleeping body must stay indexed with its collider radius"
+    );
+
+    assert_eq!(
+        world_remove_collider(world.0, pack_collider_handle(collider), Bool::TRUE),
+        Bool::TRUE
+    );
+    world_step(world.0, 1.0);
+    assert_eq!(
+        world.count(0.0, 0.5),
+        0,
+        "removing the collider must shrink the bound again, even though the body never moved"
+    );
+
+    // The fixed body never entered the index; its collider never could.
+    assert_eq!(
+        world_remove_rigid_body(world.0, pack_rigid_body_handle(fixed), Bool::TRUE),
+        Bool::TRUE
+    );
+    world_step(world.0, 1.0);
+    assert_eq!(world.count(0.0, 0.5), 0);
+    let _ = fixed_collider;
 }

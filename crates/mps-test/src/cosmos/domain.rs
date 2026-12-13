@@ -106,6 +106,70 @@ mod tests {
         );
     }
 
+    /// The encoded range is `-2^255 ..= 2^255 - 1`: the negative half is **one power of two wider** than the
+    /// positive half, and this pins both ends.
+    ///
+    /// That asymmetry is the whole point. The old check was written on the bit width of the magnitude and rejected
+    /// `bits() == 255` for negatives, which silently halved the negative range: `-2^254` and everything below it
+    /// (including `-2^255`, which 256-bit two's complement represents exactly) was refused with `DomainIndexOutOfRange`
+    /// even though it encodes and decodes perfectly.
+    #[test]
+    fn signed_boundaries_are_asymmetric_and_exact() {
+        let two_254 = BigInt::one() << 254u32;
+        let two_255 = BigInt::one() << 255u32;
+        let minus_two_255 = -two_255.clone();
+        let minus_two_254 = -two_254;
+
+        // The exact lower bound: -2^255 is representable and survives the 96-byte round trip.
+        let lowest = DomainIndex::new(minus_two_255.clone(), BigInt::from(0), BigInt::from(0));
+        assert!(
+            lowest.is_representable(),
+            "-2^255 is the lowest value 256-bit two's complement holds"
+        );
+        let bytes = lowest.to_bytes().expect("-2^255 must encode");
+        assert_eq!(bytes[0], 0x80, "the sign bit of -2^255 lives in byte 0");
+        assert!(
+            bytes[1..32].iter().all(|b| *b == 0),
+            "the magnitude 2^255 has no other set bit"
+        );
+        assert_eq!(
+            DomainIndex::from_bytes(&bytes),
+            lowest,
+            "the lowest value must round trip byte for byte"
+        );
+        assert!(
+            DomainLattice::default_domain().origin_of(&lowest).is_some(),
+            "-2^255 x 2^80 m is still a finite origin"
+        );
+
+        // One power of two above it was the value the narrow check wrongly rejected.
+        let was_rejected = DomainIndex::new(minus_two_254, BigInt::from(-1), BigInt::from(0));
+        assert!(
+            was_rejected.is_representable(),
+            "-2^254 (and -1 in another axis) is well inside the encoding; the old bit-width test refused it"
+        );
+        assert!(was_rejected.to_bytes().is_some());
+
+        // The upper bound is exclusive: 2^255 - 1 fits, 2^255 does not.
+        let highest = DomainIndex::new(
+            two_255.clone() - BigInt::one(),
+            BigInt::from(0),
+            BigInt::from(0),
+        );
+        assert!(highest.is_representable(), "2^255 - 1 is the highest value");
+        assert_eq!(highest.to_bytes().expect("encodes").len(), 96);
+        let above = DomainIndex::new(two_255.clone(), BigInt::from(0), BigInt::from(0));
+        assert!(!above.is_representable(), "2^255 needs a 33rd byte");
+
+        // Just past the lower bound is rejected as well.
+        let below = DomainIndex::new(-two_255 - BigInt::one(), BigInt::from(0), BigInt::from(0));
+        assert!(
+            !below.is_representable(),
+            "-2^255 - 1 needs a 33rd byte and must be rejected"
+        );
+        assert!(below.to_bytes().is_none());
+    }
+
     // ------------------------------------------------ 3. Exact attribution
 
     /// The edge length must be an exact power of two.

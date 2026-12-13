@@ -8,9 +8,10 @@ use crate::rapier::error::{
 use crate::rapier::ffi::{
     BodyStatus, Bool, Quat, RigidBodyBuilderHandle, RigidBodyHandleRaw, RigidBodyMemHandle, Vec3,
     WorldHandle, body_status_from_rapier, body_status_from_raw, body_status_to_rapier,
-    body_status_to_raw, isometry_from_parts, live_body, live_body_mut, pack_rigid_body_handle,
-    quat_finite, quat_from_rapier, quat_to_rapier, unpack_rigid_body_handle, vec3_finite,
-    vec3_from_rapier, vec3_to_rapier,
+    body_status_to_raw, isometry_from_parts, live_body, live_body_mut, pack_collider_handle,
+    pack_impulse_joint_handle, pack_rigid_body_handle, quat_finite, quat_from_rapier,
+    quat_to_rapier, unpack_collider_handle, unpack_impulse_joint_handle, unpack_rigid_body_handle,
+    vec3_finite, vec3_from_rapier, vec3_to_rapier,
 };
 use crate::rapier::registry::{register_builder, register_mem, take_builder, take_mem};
 
@@ -565,11 +566,41 @@ pub extern "C" fn world_remove_rigid_body(
             return Bool::FALSE;
         };
 
+        // Registries are pruned alongside the arena: a removed body (and the
+        // colliders/joints it took with it) must not stay in the world's mint
+        // sets. The sets are membership tests for the entity entry points, so a
+        // stale entry is both a leak and a stale handle the registry would keep
+        // claiming, which is why the handles are collected before the removal.
+        let removed_handle = unpack_rigid_body_handle(handle);
+        let attached_colliders: Vec<crate::rapier::ffi::ColliderHandleRaw> = world
+            .inner
+            .bodies
+            .get(removed_handle)
+            .map(|body| {
+                body.colliders()
+                    .iter()
+                    .map(|collider| pack_collider_handle(*collider))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let attached_joints: Vec<crate::rapier::ffi::ImpulseJointHandleRaw> = world
+            .inner
+            .impulse_joints
+            .attached_joints(removed_handle)
+            .map(|(_, _, joint, _)| pack_impulse_joint_handle(joint))
+            .collect();
+        let attached_multibody_joints: Vec<rapier3d::prelude::MultibodyJointHandle> = world
+            .inner
+            .multibody_joints
+            .attached_joints(removed_handle)
+            .map(|(_, _, joint)| joint)
+            .collect();
+
         let removed = world
             .inner
             .bodies
             .remove(
-                unpack_rigid_body_handle(handle),
+                removed_handle,
                 &mut world.inner.islands,
                 &mut world.inner.colliders,
                 &mut world.inner.impulse_joints,
@@ -582,8 +613,37 @@ pub extern "C" fn world_remove_rigid_body(
             set_error(ERR_NOT_FOUND, "body was not found");
             return Bool::FALSE;
         }
+        world.inner.live_bodies.remove(&handle);
+        // `remove_attached_colliders == 0` detaches the colliders, which stay
+        // real world entities and keep their handle valid; only the ones the
+        // removal actually dropped leave the registry.
+        for collider in attached_colliders {
+            if world
+                .inner
+                .colliders
+                .get(unpack_collider_handle(collider))
+                .is_none()
+            {
+                world.inner.live_colliders.remove(&collider);
+            }
+        }
+        // rapier always removes the attached joints with the body.
+        for joint in attached_joints {
+            if world
+                .inner
+                .impulse_joints
+                .get(unpack_impulse_joint_handle(joint))
+                .is_none()
+            {
+                world.inner.live_joints.remove(&joint);
+            }
+        }
+        for joint in attached_multibody_joints {
+            if world.inner.multibody_joints.get(joint).is_none() {
+                world.inner.live_multibody_joints.remove(&joint);
+            }
+        }
         // B1: a removed body must be cleared from every simulation-domain membership table, to avoid dangling handles.
-        let removed_handle = unpack_rigid_body_handle(handle);
         for members in world.inner.simulation_domains.values_mut() {
             members.remove(&removed_handle);
         }

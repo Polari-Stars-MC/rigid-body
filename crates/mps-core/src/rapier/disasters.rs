@@ -31,6 +31,17 @@ use crate::rapier::ffi::{
     Bool, MAX_OUTPUT_CAPACITY, Vec3, WorldHandle, vec3_finite, vec3_from_rapier, vec3_to_rapier,
 };
 
+/// Hard upper bound on the expected hail impacts one body may receive from a
+/// single hail cell in one [`disaster_apply_forces`] call.
+///
+/// `intensity · reference_area · dt` is host-supplied and otherwise unbounded:
+/// an intensity of `1e9` at `1/60 s` with a 1 m² reference area would drive
+/// ~1.7e7 loop iterations per body, and a larger `dt` reaches billions. A cell
+/// whose expected count exceeds this cap is rejected with `ERR_CAPACITY` before
+/// any body is touched, so one bad host value can neither stall the step nor
+/// overflow the reported counter.
+pub const MPS_MAX_HAIL_IMPACTS: u32 = 1_000_000;
+
 /// Per-disaster snapshot used while iterating bodies (the disaster registry
 /// and the Rapier body set cannot be borrowed simultaneously).
 enum FieldSample {
@@ -577,8 +588,12 @@ pub extern "C" fn disaster_sample_pressure_drop(
 ///   deterministic (splitmix64) number of perfectly-inelastic capture
 ///   impulses `m_hail · v_terminal`, directed mostly downwards with a small
 ///   lateral scatter; `intensity · reference_area · dt` is the expected
-///   impact count. The accumulated impulse is delivered as an equivalent
-///   force over the frame so it flows through the normal step integration.
+///   impact count. That expectation is capped at [`MPS_MAX_HAIL_IMPACTS`] per
+///   body: a cell above the cap makes the whole call return `ERR_CAPACITY`
+///   before any body is touched (with `ERR_CAPACITY` in the error slot) instead
+///   of iterating a host-sized loop. The accumulated impulse is delivered as an
+///   equivalent force over the frame so it flows through the normal step
+///   integration.
 ///
 /// `air_density` may be 0 to use the ISA sea-level default (1.225 kg/m³).
 /// Writes the number of bodies that received wind force and the total number
@@ -631,6 +646,29 @@ pub extern "C" fn disaster_apply_forces(
             .collect();
         let mut body_count = 0u32;
         let mut impact_count = 0u32;
+
+        // `intensity · reference_area · dt` sizes the hail impulse loop per body.
+        // It is host-supplied, so reject a frame that would iterate an unbounded
+        // number of times *before* walking the bodies: the failure must be fast
+        // and independent of how many bodies happen to sit in the cell. The
+        // negated comparison also catches a NaN produced by an overflowing
+        // `reference_area · dt`.
+        let max_impacts = f64::from(MPS_MAX_HAIL_IMPACTS);
+        for sample in &field {
+            let FieldSample::Hail { intensity, .. } = sample else {
+                continue;
+            };
+            let expected = *intensity * reference_area * dt;
+            if !(expected <= max_impacts) {
+                set_error(
+                    ERR_CAPACITY,
+                    &format!(
+                        "hail expected impacts {expected} exceed MPS_MAX_HAIL_IMPACTS ({MPS_MAX_HAIL_IMPACTS})"
+                    ),
+                );
+                return ERR_CAPACITY as u8;
+            }
+        }
 
         for (handle, body) in world.inner.bodies.iter_mut() {
             if !body.is_dynamic() || (body.is_sleeping() && wake_up.0 == 0) {
@@ -701,8 +739,12 @@ pub extern "C" fn disaster_apply_forces(
                                 -impulse_mag,
                                 impulse_mag * jz,
                             );
-                            impact_count += 1;
                         }
+                        // `n` is bounded per cell above, but many bodies (or
+                        // many cells) can still add past `u32::MAX`; saturate
+                        // instead of wrapping the reported total to a small
+                        // number that hides the load.
+                        impact_count = impact_count.saturating_add(n);
                     }
                 }
             }

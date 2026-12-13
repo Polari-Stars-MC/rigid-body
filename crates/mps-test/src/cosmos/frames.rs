@@ -1202,6 +1202,76 @@ mod tests {
         );
     }
 
+    /// `add_sector` accepts **only a galaxy** as its parent: every other declared level is rejected at creation.
+    ///
+    /// The generic level rule allows any strictly deeper child, so `Universe -> Sector` and `Domain -> Sector` used to
+    /// be built here and only later reported by `validate_structure` as `SectorOutsideGalaxy`. The constructor now
+    /// applies the validator's rule at the moment the caller can still be told: a sector's integer index is measured
+    /// from a galaxy origin, so without a galaxy the index attributes space to nothing.
+    #[test]
+    fn sector_requires_a_galaxy_parent() {
+        let lattice = SectorLattice::new(53).unwrap();
+        let mut g = FrameGraph::new();
+        let universe = g.add_root_leveled(FrameLevel::Universe);
+        assert!(
+            FrameLevel::Universe.can_parent(FrameLevel::Sector),
+            "sanity: the generic level rule is exactly what let `Universe -> Sector` through before"
+        );
+
+        assert_eq!(
+            g.add_sector(universe, lattice, SectorIndex::ORIGIN),
+            Err(FrameError::LevelOutOfOrder {
+                parent: FrameLevel::Universe,
+                child: FrameLevel::Sector,
+            }),
+            "a universe-rooted sector has no galaxy origin to measure its index from"
+        );
+        assert_eq!(
+            g.len(),
+            1,
+            "a rejected sector must not allocate a frame (the graph would keep an unusable slot)"
+        );
+
+        let domain = g
+            .add_child_leveled(
+                universe,
+                Offset::ZERO,
+                None,
+                Vector::ZERO,
+                FrameLevel::Domain,
+            )
+            .unwrap();
+        assert_eq!(
+            g.add_sector(domain, lattice, SectorIndex::ORIGIN),
+            Err(FrameError::LevelOutOfOrder {
+                parent: FrameLevel::Domain,
+                child: FrameLevel::Sector,
+            }),
+            "a domain is not a galaxy either: only Galaxy may carry a sector lattice"
+        );
+
+        // The legal path: galaxy -> sector, and the graph it builds reports no structural issue.
+        let galaxy = g
+            .add_child_leveled(
+                domain,
+                Offset::new(1.0e21, 0.0, 0.0),
+                None,
+                Vector::ZERO,
+                FrameLevel::Galaxy,
+            )
+            .unwrap();
+        let index = SectorIndex::new(1, 0, 0);
+        let sector = g.add_sector(galaxy, lattice, index).unwrap();
+        assert_eq!(g.frame(sector).unwrap().level(), Some(FrameLevel::Sector));
+        assert_eq!(g.frame(sector).unwrap().sector(), Some((index, 53)));
+        assert!(
+            g.validate_structure()
+                .iter()
+                .all(|issue| issue.kind != StructureIssueKind::SectorOutsideGalaxy),
+            "a sector built through the accepted path must not be reported as outside a galaxy"
+        );
+    }
+
     /// `sector_of` agrees with lattice attribution: querying a galactic coordinate as an index gives the same index as the frame table.
     #[test]
     fn sector_of_matches_the_lattice_assignment() {

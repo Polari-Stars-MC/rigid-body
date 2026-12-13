@@ -48,10 +48,6 @@ pub fn unavailable(message: String) -> Status {
     (abi::STATUS_BACKEND_UNAVAILABLE, message)
 }
 
-/// `DeviceClass` for a device that is an accelerator rather than a display
-/// adapter; the ABI's own default.
-const CLASS_ACCELERATOR: u32 = 0;
-
 /// The vendor's PCI id. Huawei's is `0x19E5`, but an Ascend NPU is not reached
 /// over PCI id discovery here and the policy has nothing to match against, so the
 /// ABI field stays at "unknown" exactly like the wgpu backend's.
@@ -59,6 +55,17 @@ const VENDOR_UNKNOWN: u32 = 0;
 
 /// The vendor text this backend reports.
 const VENDOR_NAME: &str = "Huawei";
+
+/// The adapter class this backend reports for an Ascend NPU.
+///
+/// The engine's [`abi::MpsGpuInfoV1::class`] vocabulary has no NPU class, and
+/// adding one here would put a code into the contract that the host's
+/// `DeviceClass` cannot represent (it would answer "unknown adapter"). An
+/// Ascend chip is the same *kind* of thing a discrete GPU is - an accelerator
+/// with its own HBM, neither sharing system memory nor emulating the API on the
+/// CPU - so [`abi::DEVICE_CLASS_DISCRETE`] is the closest honest answer. The
+/// report never claims the device is a GPU: [`abi::API_CANN`] names the stack.
+const CLASS_NPU: u32 = abi::DEVICE_CLASS_DISCRETE;
 
 /// A live Ascend device plus everything needed to load kernels for it.
 pub struct Runtime {
@@ -123,7 +130,7 @@ fn describe(context: &Arc<Context>) -> abi::MpsGpuInfoV1 {
     }
     abi::write_text(&mut info.vendor_name, VENDOR_NAME);
     info.backend = abi::API_CANN;
-    info.class = CLASS_ACCELERATOR;
+    info.class = CLASS_NPU;
     info.vendor = VENDOR_UNKNOWN;
     // The kernels are built for `f32`, and the ABI names that code once.
     info.precision = abi::PRECISION_F32;

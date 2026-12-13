@@ -43,15 +43,16 @@ mod tests {
     use mps_cosmos::ffi::{
         CosmosFlightConfig, CosmosFlightControls, CosmosFlightReport, CosmosFlightTrim,
         CosmosRotorParams, cosmos_body_linvel_out, cosmos_body_mass,
-        cosmos_flight_controller_create, cosmos_flight_controller_destroy,
-        cosmos_flight_controller_exists, cosmos_flight_controls_out, cosmos_flight_evaluate,
-        cosmos_flight_set_controls, cosmos_flight_step, cosmos_flight_trim_hover,
-        cosmos_flight_trim_level, cosmos_satellite_builder, cosmos_world_body_count,
-        cosmos_world_create, cosmos_world_destroy, cosmos_world_insert_body,
-        cosmos_world_remove_body,
+        cosmos_flight_clear_principal_inertia, cosmos_flight_controller_create,
+        cosmos_flight_controller_destroy, cosmos_flight_controller_exists,
+        cosmos_flight_controls_out, cosmos_flight_evaluate, cosmos_flight_principal_inertia_out,
+        cosmos_flight_set_controls, cosmos_flight_set_principal_inertia, cosmos_flight_step,
+        cosmos_flight_trim_hover, cosmos_flight_trim_level, cosmos_satellite_builder,
+        cosmos_world_body_count, cosmos_world_create, cosmos_world_destroy,
+        cosmos_world_insert_body, cosmos_world_remove_body,
     };
     use mps_cosmos::flight::{
-        ConstantAtmosphere, ConstantGravity, FlightControls, RigidBodyState, TrimControls,
+        ConstantAtmosphere, ConstantGravity, FlightControls, RigidBodyState, TrimControls, Trimmer,
         airframe_principal_inertia, default_airfoil, level_flight_target, total_forces_and_moments,
         trim_converged, trim_residual,
     };
@@ -1054,5 +1055,458 @@ mod tests {
         assert_eq!(cosmos_flight_evaluate(world, body, &mut report), 0);
         assert_eq!(report.applied_rotor_speed, 40.0);
         cosmos_world_destroy(world);
+    }
+
+    /// The C view of a trim answer, so its controls can be applied again.
+    fn trim_controls(trim: &CosmosFlightTrim) -> CosmosFlightControls {
+        CosmosFlightControls {
+            collective: trim.collective,
+            cyclic_lon: trim.cyclic_lon,
+            cyclic_lat: trim.cyclic_lat,
+            tail_collective: trim.tail_collective,
+            throttle: trim.throttle,
+        }
+    }
+
+    /// The Rust view of the same controls, for the solver's explicit-inertia residual.
+    fn rust_controls(controls: &CosmosFlightControls) -> FlightControls {
+        FlightControls {
+            collective: controls.collective,
+            cyclic_lon: controls.cyclic_lon,
+            cyclic_lat: controls.cyclic_lat,
+            tail_collective: controls.tail_collective,
+            throttle: controls.throttle,
+        }
+    }
+
+    /// The principal inertia the read entry publishes for `body`, in kg·m².
+    fn published_inertia(world: *mut CosmosWorld, body: u64) -> Vector {
+        let mut out = [f64::NAN; 3];
+        assert_eq!(
+            cosmos_flight_principal_inertia_out(world, body, out.as_mut_ptr()),
+            3,
+            "a controller with an inertia in effect must write three f64s"
+        );
+        Vector::new(out[0], out[1], out[2])
+    }
+
+    /// The body-frame moment the flight model reports for the body's current state.
+    fn evaluated_moment(world: *mut CosmosWorld, body: u64) -> Vector {
+        let mut report = CosmosFlightReport::default();
+        assert_eq!(cosmos_flight_evaluate(world, body, &mut report), 0);
+        Vector::new(report.moment_x, report.moment_y, report.moment_z)
+    }
+
+    /// `|I⁻¹ · moment|`: the angular residual a principal tensor `inertia` implies.
+    fn angular_residual(moment: Vector, inertia: Vector) -> f64 {
+        Vector::new(
+            moment.x / inertia.x,
+            moment.y / inertia.y,
+            moment.z / inertia.z,
+        )
+        .length()
+    }
+
+    /// The principal-inertia override is what the level-flight trim divides by: the
+    /// published angular residual is `|moment/override|`, four times the inertia
+    /// leaves a quarter of the residual for the same moment, and clearing the
+    /// override returns the estimate's answer bit for bit.
+    ///
+    /// This is the ABI half of `trim_residual`'s explicit inertia. The default is
+    /// the thin-disc estimate (a documented approximation); a host whose body has a
+    /// different mass distribution used to have no way to say so, so its residual
+    /// was off by the same factor. The override is stored on the controller and is
+    /// read back by [`cosmos_flight_principal_inertia_out`], so the number the trim
+    /// publishes and the number the host set are the same number.
+    ///
+    /// The "a quarter of the residual" statement is the non-tautological one: it is
+    /// evaluated at the **same** controls (the override run's own answer) through
+    /// the solver's explicit-inertia residual, and the published value is compared
+    /// against it. Two separate trim runs cannot be compared directly: scaling the
+    /// inertia changes the weighting the damped Gauss–Newton step gives the angular
+    /// channels, so the two runs land on different last iterates.
+    #[test]
+    fn principal_inertia_override_drives_the_published_angular_residual() {
+        /// Relative tolerance on the residual laws (two divisions, one square root).
+        const RELATIVE_TOLERANCE: f64 = 1.0e-12;
+
+        let world = make_world();
+        let body = add_body(world);
+        // A non-zero flat-plate area keeps the longitudinal cyclic away from zero, so
+        // the angular residual is a real number rather than zero over zero.
+        let cfg = CosmosFlightConfig {
+            flat_plate_area: 0.3,
+            ..config()
+        };
+        assert_eq!(cosmos_flight_controller_create(world, body, &cfg), 0);
+
+        let rotor = crate::rotor_fixtures::rotor();
+        let estimate = airframe_principal_inertia(MASS, &rotor)
+            .expect("the fixture airframe has a thin-disc inertia");
+
+        // No override: the read entry publishes the estimate the solver falls back to.
+        assert_eq!(published_inertia(world, body), estimate);
+
+        let mut trim = CosmosFlightTrim::default();
+        assert_eq!(
+            cosmos_flight_trim_level(world, body, 30.0, 100.0, MASS, &mut trim),
+            mps_cosmos::error::ERR_UNSUPPORTED,
+            "the fixture's level trim is still above the solver's tolerance"
+        );
+        let estimate_residual = trim.residual_angular;
+        assert!(
+            estimate_residual.is_finite() && estimate_residual > 0.0,
+            "the estimate run must publish a positive angular residual"
+        );
+        // The published number is the evaluated moment divided by the estimate.
+        assert_eq!(
+            cosmos_flight_set_controls(world, body, &trim_controls(&trim)),
+            0
+        );
+        let estimate_moment = evaluated_moment(world, body);
+        let expected_estimate = angular_residual(estimate_moment, estimate);
+        let relative = (estimate_residual - expected_estimate).abs() / expected_estimate;
+        assert!(
+            relative < RELATIVE_TOLERANCE,
+            "the estimate run must publish |moment/estimate| = {expected_estimate}, got \
+             {estimate_residual} (relative {relative})"
+        );
+
+        // Four times the estimate: stored, read back, and used by the solver.
+        let quad = estimate * 4.0;
+        assert_eq!(
+            cosmos_flight_set_principal_inertia(world, body, quad.x, quad.y, quad.z),
+            0
+        );
+        assert_eq!(
+            published_inertia(world, body),
+            quad,
+            "the read entry must answer the stored override, not the estimate"
+        );
+
+        let mut quad_trim = CosmosFlightTrim::default();
+        assert_eq!(
+            cosmos_flight_trim_level(world, body, 30.0, 100.0, MASS, &mut quad_trim),
+            mps_cosmos::error::ERR_UNSUPPORTED
+        );
+        assert_eq!(
+            cosmos_flight_set_controls(world, body, &trim_controls(&quad_trim)),
+            0
+        );
+        let quad_moment = evaluated_moment(world, body);
+        let expected_quad = angular_residual(quad_moment, quad);
+        let relative = (quad_trim.residual_angular - expected_quad).abs() / expected_quad;
+        assert!(
+            relative < RELATIVE_TOLERANCE,
+            "with the 4x override the published residual must be |moment/override| = \
+             {expected_quad}, got {} (relative {relative})",
+            quad_trim.residual_angular
+        );
+
+        // The residual law at the override run's own controls: the same moment against
+        // 4I is exactly a quarter of what it is against I, and the published number is
+        // that quarter.
+        let tail = tail_rotor_params();
+        let atmosphere = ConstantAtmosphere { density: 1.225 };
+        let gravity = ConstantGravity { g: 9.81 };
+        let target = level_flight_target(30.0, 100.0, MASS);
+        let quad_controls = rust_controls(&trim_controls(&quad_trim));
+        let residual_at = |inertia| {
+            trim_residual(
+                &target,
+                &rotor,
+                &tail,
+                &atmosphere,
+                &gravity,
+                40.0,
+                0.3,
+                5.4,
+                60,
+                &quad_controls,
+                inertia,
+            )
+            .expect("the fixture inputs are inside the flight model's domain")
+            .1
+            .length()
+        };
+        let against_estimate = residual_at(estimate);
+        let against_quad = residual_at(quad);
+        let quarter = (against_estimate / 4.0 - against_quad).abs() / against_quad;
+        assert!(
+            quarter < RELATIVE_TOLERANCE,
+            "4x inertia must leave a quarter of the angular residual at the same \
+             controls: {against_estimate} rad/s² against I vs {against_quad} rad/s² \
+             against 4I (relative {quarter})"
+        );
+        let published = (quad_trim.residual_angular - against_quad).abs() / against_quad;
+        assert!(
+            published < RELATIVE_TOLERANCE,
+            "the 4x trim must publish the quarter residual {against_quad}, got {} \
+             (relative {published})",
+            quad_trim.residual_angular
+        );
+
+        // Clearing returns the estimate — and the estimate run's answer bit for bit.
+        assert_eq!(cosmos_flight_clear_principal_inertia(world, body), 0);
+        assert_eq!(
+            published_inertia(world, body),
+            estimate,
+            "clearing must return the read entry to the estimate"
+        );
+        let mut cleared = CosmosFlightTrim::default();
+        assert_eq!(
+            cosmos_flight_trim_level(world, body, 30.0, 100.0, MASS, &mut cleared),
+            mps_cosmos::error::ERR_UNSUPPORTED
+        );
+        assert_eq!(
+            (
+                cleared.residual_angular.to_bits(),
+                cleared.collective.to_bits()
+            ),
+            (estimate_residual.to_bits(), trim.collective.to_bits()),
+            "a cleared override must reproduce the estimate run bit for bit"
+        );
+        cosmos_world_destroy(world);
+    }
+
+    /// The three principal-inertia entries validate their inputs: a tensor outside the
+    /// principal-inertia domain is refused without landing anywhere, a body without a
+    /// controller is `ERR_NOT_FOUND`, a null world or output is `ERR_NULL_POINTER`,
+    /// and clearing an absent override is a successful no-op.
+    #[test]
+    fn principal_inertia_entries_validate_their_inputs() {
+        use mps_cosmos::error::{ERR_INVALID_ARGUMENT, ERR_NOT_FOUND, ERR_NULL_POINTER};
+
+        let world = make_world();
+        let body = add_body(world);
+
+        // No controller yet: the two setters name it, the read entry answers 0 and
+        // leaves the caller's buffer untouched.
+        let mut out = [f64::NAN; 3];
+        assert_eq!(
+            cosmos_flight_set_principal_inertia(world, body, 1.0, 1.0, 1.0),
+            ERR_NOT_FOUND
+        );
+        assert_eq!(
+            cosmos_flight_clear_principal_inertia(world, body),
+            ERR_NOT_FOUND
+        );
+        assert_eq!(
+            cosmos_flight_principal_inertia_out(world, body, out.as_mut_ptr()),
+            0,
+            "a body without a controller has no inertia to publish"
+        );
+        assert_eq!(error_code(), ERR_NOT_FOUND);
+        assert!(
+            out.iter().all(|value| value.is_nan()),
+            "a failed read must not write the buffer, got {out:?}"
+        );
+
+        assert_eq!(cosmos_flight_controller_create(world, body, &config()), 0);
+        let estimate = airframe_principal_inertia(MASS, &crate::rotor_fixtures::rotor())
+            .expect("the fixture airframe has a thin-disc inertia");
+        assert_eq!(published_inertia(world, body), estimate);
+
+        // A principal tensor needs every component finite and strictly positive.
+        for (ix, iy, iz) in [
+            (0.0, 1.0, 1.0),
+            (1.0, -2.0, 1.0),
+            (1.0, 1.0, 0.0),
+            (1.0, 1.0, f64::NAN),
+            (f64::INFINITY, 1.0, 1.0),
+        ] {
+            assert_eq!(
+                cosmos_flight_set_principal_inertia(world, body, ix, iy, iz),
+                ERR_INVALID_ARGUMENT,
+                "({ix}, {iy}, {iz}) is not a principal inertia"
+            );
+            assert_eq!(
+                published_inertia(world, body),
+                estimate,
+                "a refused write must not land anywhere"
+            );
+        }
+
+        // Clearing a controller that holds no override is a no-op, not an error.
+        assert_eq!(cosmos_flight_clear_principal_inertia(world, body), 0);
+        assert_eq!(published_inertia(world, body), estimate);
+
+        // Pointer guards: a null world is `ERR_NULL_POINTER` on all three, and a null
+        // output buffer is one on the read entry.
+        assert_eq!(
+            cosmos_flight_set_principal_inertia(std::ptr::null_mut(), body, 1.0, 1.0, 1.0),
+            ERR_NULL_POINTER
+        );
+        assert_eq!(
+            cosmos_flight_clear_principal_inertia(std::ptr::null_mut(), body),
+            ERR_NULL_POINTER
+        );
+        assert_eq!(
+            cosmos_flight_principal_inertia_out(std::ptr::null(), body, out.as_mut_ptr()),
+            0
+        );
+        assert_eq!(error_code(), ERR_NULL_POINTER);
+        assert_eq!(
+            cosmos_flight_principal_inertia_out(world, body, std::ptr::null_mut()),
+            0
+        );
+        assert_eq!(error_code(), ERR_NULL_POINTER);
+        cosmos_world_destroy(world);
+    }
+
+    /// When no estimate exists — a rotor radius whose squared value overflows — the
+    /// read entry reports the failure instead of inventing a tensor, and an override
+    /// still works: the override is the one path that does not need the estimate.
+    #[test]
+    fn an_unestimable_airframe_still_accepts_an_override() {
+        use mps_cosmos::error::ERR_INVALID_ARGUMENT;
+
+        let world = make_world();
+        let body = add_body(world);
+        let overflowing = CosmosFlightConfig {
+            main_rotor: CosmosRotorParams {
+                radius: 1.0e200,
+                ..main_rotor()
+            },
+            ..config()
+        };
+        assert_eq!(
+            cosmos_flight_controller_create(world, body, &overflowing),
+            0,
+            "the config is still inside the model's domain: the radius is finite"
+        );
+
+        let mut out = [f64::NAN; 3];
+        assert_eq!(
+            cosmos_flight_principal_inertia_out(world, body, out.as_mut_ptr()),
+            0,
+            "m*R^2 overflows, so there is no estimate to publish"
+        );
+        assert_eq!(error_code(), ERR_INVALID_ARGUMENT);
+        assert!(
+            out.iter().all(|value| value.is_nan()),
+            "the unestimable path must not write the buffer, got {out:?}"
+        );
+
+        // An override is stored and published without consulting the estimate.
+        assert_eq!(
+            cosmos_flight_set_principal_inertia(world, body, 2.0, 3.0, 4.0),
+            0
+        );
+        assert_eq!(published_inertia(world, body), Vector::new(2.0, 3.0, 4.0));
+        cosmos_world_destroy(world);
+    }
+
+    /// [`Trimmer::trim_with_inertia`] is the same solver as [`Trimmer::trim`]: an
+    /// override equal to the estimate reproduces the estimate run bit for bit, a
+    /// tensor outside the domain is `BadInputs`, and hover ignores the argument
+    /// entirely (it reports a zero angular residual by construction).
+    #[test]
+    fn trim_with_inertia_matches_trim_and_rejects_bad_tensors() {
+        use mps_cosmos::flight::TrimError;
+
+        let rotor = crate::rotor_fixtures::rotor();
+        let tail = tail_rotor_params();
+        let atmosphere = ConstantAtmosphere { density: 1.225 };
+        let gravity = ConstantGravity { g: 9.81 };
+        let target = level_flight_target(30.0, 100.0, MASS);
+        let estimate = airframe_principal_inertia(MASS, &rotor)
+            .expect("the fixture airframe has a thin-disc inertia");
+
+        let plain = Trimmer::trim(
+            &target,
+            &rotor,
+            &tail,
+            &atmosphere,
+            &gravity,
+            40.0,
+            0.3,
+            5.4,
+            60,
+        )
+        .expect("the fixture level trim returns its last iterate");
+        let explicit = Trimmer::trim_with_inertia(
+            &target,
+            &rotor,
+            &tail,
+            &atmosphere,
+            &gravity,
+            40.0,
+            0.3,
+            5.4,
+            60,
+            Some(estimate),
+        )
+        .expect("an override equal to the estimate is in the domain");
+        assert_eq!(
+            (
+                explicit.controls.collective.to_bits(),
+                explicit.controls.cyclic_lon.to_bits(),
+                explicit.controls.cyclic_lat.to_bits(),
+                explicit.controls.tail_collective.to_bits(),
+                explicit.controls.throttle.to_bits(),
+                explicit.residual_lin.to_bits(),
+                explicit.residual_ang.to_bits(),
+                explicit.iterations,
+            ),
+            (
+                plain.controls.collective.to_bits(),
+                plain.controls.cyclic_lon.to_bits(),
+                plain.controls.cyclic_lat.to_bits(),
+                plain.controls.tail_collective.to_bits(),
+                plain.controls.throttle.to_bits(),
+                plain.residual_lin.to_bits(),
+                plain.residual_ang.to_bits(),
+                plain.iterations,
+            ),
+            "an override equal to the estimate must not change a single bit"
+        );
+
+        // A tensor outside the domain is bad input, not a non-convergence.
+        for bad in [
+            Vector::ZERO,
+            Vector::new(-1.0, 1.0, 1.0),
+            Vector::new(1.0, f64::NAN, 1.0),
+            Vector::new(f64::INFINITY, 1.0, 1.0),
+        ] {
+            assert!(
+                matches!(
+                    Trimmer::trim_with_inertia(
+                        &target,
+                        &rotor,
+                        &tail,
+                        &atmosphere,
+                        &gravity,
+                        40.0,
+                        0.3,
+                        5.4,
+                        60,
+                        Some(bad),
+                    ),
+                    Err(TrimError::BadInputs)
+                ),
+                "{bad:?} is not a principal inertia"
+            );
+        }
+
+        // Hover does not consume the tensor and does not validate one.
+        let hover_rotor = crate::rotor_fixtures::rotor();
+        let ignored = Trimmer::trim_with_inertia(
+            &mps_cosmos::flight::hover_target(100.0, MASS),
+            &hover_rotor,
+            &tail,
+            &atmosphere,
+            &gravity,
+            40.0,
+            0.0,
+            5.4,
+            60,
+            Some(Vector::new(f64::NAN, 1.0, 1.0)),
+        )
+        .expect("hover ignores the principal inertia");
+        assert_eq!(
+            ignored.residual_ang, 0.0,
+            "hover reports a zero angular residual by construction"
+        );
     }
 }

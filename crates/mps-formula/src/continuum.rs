@@ -1,4 +1,3 @@
-use crate::math::EPS_GENERAL as EPSILON;
 use std::slice;
 
 use crate::math::{Matrix3f64, Vector3f64};
@@ -15,6 +14,18 @@ use crate::math::finite_positive;
 
 const MAX_DOF: u32 = 512;
 
+/// Relative floor for a Gaussian-elimination pivot: a pivot no larger than this
+/// fraction of the matrix's largest entry counts as numerically singular.
+/// These matrices are assembled from caller-supplied moduli, so no absolute
+/// threshold can fit both a 0.1 mm element and a 1 km one.
+const PIVOT_RELATIVE_TOLERANCE: f64 = crate::math::EPS_GENERAL;
+
+/// Relative floor for a tetrahedron's volume: a well-shaped element has
+/// `|V| / L³ ≈ 0.1` (`L` = longest edge), while the triple product of a truly
+/// coplanar element is only a few ulps of `L³`. Scaling by `L³` accepts an
+/// element of any physical size and still rejects a flat one.
+const TETRA_VOLUME_RELATIVE_TOLERANCE: f64 = 32.0 * f64::EPSILON;
+
 fn material_valid(material: MaterialProperties) -> bool {
     finite_positive(material.youngs_modulus)
         && material.poisson_ratio.is_finite()
@@ -30,6 +41,27 @@ fn signed_tetra_volume(a: Vector3f64, b: Vector3f64, c: Vector3f64, d: Vector3f6
     (b - a).dot((c - a).cross(d - a)) / 6.0
 }
 
+/// Longest of the six edges: the length scale the volume test is relative to.
+fn tetra_scale(a: Vector3f64, b: Vector3f64, c: Vector3f64, d: Vector3f64) -> f64 {
+    (b - a)
+        .length()
+        .max((c - a).length())
+        .max((d - a).length())
+        .max((c - b).length())
+        .max((d - b).length())
+        .max((d - c).length())
+}
+
+/// True when `volume` is indistinguishable from zero at the element's own
+/// length scale `scale`, i.e. when the four vertices are coplanar to within
+/// rounding. A zero `scale` means all four points coincide.
+fn tetra_volume_is_negligible(volume: f64, scale: f64) -> bool {
+    if !(scale > 0.0) {
+        return true;
+    }
+    volume.abs() <= TETRA_VOLUME_RELATIVE_TOLERANCE * scale * scale * scale
+}
+
 fn tetra_gradients(tetra: FemTetrahedron) -> Option<([Vector3f64; 4], f64)> {
     if !tetra_valid(tetra) {
         return None;
@@ -39,7 +71,7 @@ fn tetra_gradients(tetra: FemTetrahedron) -> Option<([Vector3f64; 4], f64)> {
     let c = vec3_to_rapier(tetra.c);
     let d = vec3_to_rapier(tetra.d);
     let volume = signed_tetra_volume(a, b, c, d);
-    if volume.abs() <= EPSILON {
+    if tetra_volume_is_negligible(volume, tetra_scale(a, b, c, d)) {
         return None;
     }
     let six_v = 6.0 * volume;
@@ -62,7 +94,7 @@ fn barycentric_weights(tetra: FemTetrahedron, point: Vec3) -> Option<([f64; 4], 
     let d = vec3_to_rapier(tetra.d);
     let p = vec3_to_rapier(point);
     let volume = signed_tetra_volume(a, b, c, d);
-    if volume.abs() <= EPSILON {
+    if tetra_volume_is_negligible(volume, tetra_scale(a, b, c, d)) {
         return None;
     }
     Some((
@@ -92,6 +124,15 @@ fn solve_dense_system_in_place(
     x: &mut [f64],
     n: usize,
 ) -> bool {
+    // Judge singularity against the matrix's own magnitude: a stiffness matrix
+    // for a millimetre element and one for a kilometre element scale with the
+    // element volume, so an absolute pivot floor rejects the smaller system
+    // while accepting a numerically singular larger one.
+    let mut matrix_scale = 0.0_f64;
+    for value in matrix.iter() {
+        matrix_scale = matrix_scale.max(value.abs());
+    }
+    let pivot_tolerance = PIVOT_RELATIVE_TOLERANCE * matrix_scale;
     for pivot in 0..n {
         let mut pivot_row = pivot;
         let mut pivot_abs = matrix[pivot * n + pivot].abs();
@@ -102,7 +143,7 @@ fn solve_dense_system_in_place(
                 pivot_row = row;
             }
         }
-        if pivot_abs <= EPSILON {
+        if !(matrix_scale > 0.0) || pivot_abs <= pivot_tolerance {
             return false;
         }
         if pivot_row != pivot {

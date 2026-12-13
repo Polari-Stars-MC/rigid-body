@@ -635,6 +635,11 @@ pub extern "C" fn rel_length_contraction(
 /// **direction** as a unit vector. Read `momentum_magnitude` for the (infinite)
 /// scalar; do not treat the vector's length as a physical value in that case.
 ///
+/// Mass is compared exactly against zero: every positive mass is treated as
+/// massive, however small. An absolute kilogram floor (`mass < 1e-12`) used to
+/// turn a 1e-13 kg dust grain into a photon, which then failed the "massless
+/// particles must travel at speed c" check for every sub-light velocity.
+///
 /// Earlier this multiplied the direction by `INFINITY`, so any axis-aligned
 /// photon got `momentum = (inf, NaN, NaN)` (`0 * inf == NaN`) while the function
 /// returned success.
@@ -663,12 +668,12 @@ pub extern "C" fn rel_particle_properties(
         let speed_sq = v_vec.length_squared();
         let c2 = SPEED_OF_LIGHT * SPEED_OF_LIGHT;
 
-        // Photon / massless particle
-        if mass < EPSILON {
-            if speed_sq >= c2 - EPSILON {
+        // Photon / massless particle: exact zero mass, no kilogram floor.
+        if mass == 0.0 {
+            if speed_sq >= c2 {
                 // Unit direction only: multiplying by INFINITY turned every
                 // axis-aligned photon into `(inf, NaN, NaN)` via `0 * inf == NaN`.
-                let dir = if speed_sq > EPSILON {
+                let dir = if speed_sq > 0.0 {
                     v_vec / speed_sq.sqrt()
                 } else {
                     v_vec
@@ -693,7 +698,7 @@ pub extern "C" fn rel_particle_properties(
             return Bool::FALSE;
         }
         // Massive particle
-        if speed_sq >= c2 - EPSILON {
+        if speed_sq >= c2 {
             set_error(
                 ERR_INVALID_ARGUMENT,
                 "massive particle speed must be less than c",
@@ -708,7 +713,7 @@ pub extern "C" fn rel_particle_properties(
         let total_energy = gamma * mc2;
         let kinetic_energy = (gamma - 1.0) * mc2;
         let momentum_mag = gamma * mass * speed;
-        let momentum = if speed_sq > EPSILON {
+        let momentum = if speed_sq > 0.0 {
             v_vec / speed * momentum_mag
         } else {
             crate::math::Vector3f64::zeros()

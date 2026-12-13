@@ -1,12 +1,13 @@
-//! `rapier` / `readback` / `world`: 17 JNI entries.
+//! `rapier` / `readback` / `world`: 20 JNI entries.
 //!
 //! Purpose: reading the native side back into Java: buffers, arrays, snapshots, state blobs.
 //! Domain: the MPS module the entries drive.
 //!
-//! The last four entries are the read-only half of the lock-free plumbing: the
-//! mirror and ingress rings could be switched on from Java (`worldMirrorEnable`
-//! / `worldIngressEnable`) but every way to ask how they behaved, and every way
-//! to read the shared arena's rejected-command counter, was C-only. They follow
+//! The last seven entries are the lock-free plumbing: the mirror and ingress
+//! rings are switched on by `worldMirrorEnable` / `worldIngressEnable` in
+//! `state/world.rs`, and every way to read them back - the published pose, its
+//! interpolated blend, the publish tick, and the counters of both rings - lives
+//! here, together with the shared arena's rejected-command counter. They follow
 //! the same out-parameter convention as `worldDynamicBodySnapshot`: a `long`
 //! holding a native address, so a host can point at a `MemorySegment`, a
 //! `ByteBuffer` or an `Unsafe` allocation without a JNI array copy, and pass `0`
@@ -161,6 +162,55 @@ jni!(int worldIngressStats(long world, long out_counters) {
 // Java name <-> C export: `worldIngressPending` <-> `world_ingress_pending`.
 jni!(int worldIngressPending(long world) {
     ing::world_ingress_pending(wcp(world)) as jint
+});
+
+// Tick of the last completed mirror publish, `0` while the mirror is off or
+// before the first step published anything. Lock-free, like its C counterpart
+// `world_mirror_tick`, so a render thread can poll it: read the tick, read one
+// pose per body, then read the tick again and repeat the frame when it moved, so
+// every body comes from the same pair of publishes.
+//
+// Java name <-> C export: `worldMirrorTick` <-> `world_mirror_tick`.
+jni!(long worldMirrorTick(long world) {
+    mir::world_mirror_tick(wcp(world)) as jlong
+});
+
+// One body's pose out of the published mirror, **without** taking the world
+// gate, so it answers while `worldStep` runs. Writes `translation.xyz` followed
+// by `rotation.wxyz` - 7 `f64` - at `out_values` and returns `7`. Answers `0`
+// with the error slot set for a null world or a null buffer
+// (`ERR_NULL_POINTER`), a capacity below 7 (`ERR_INVALID_ARGUMENT`), and a
+// disabled mirror or a body that is not in the snapshot (`ERR_UNSUPPORTED`), so
+// a host can tell "no pose published yet" from "the buffer is wrong".
+//
+// Java name <-> C export: `worldBodyPoseMirror` <-> `world_body_pose_mirror`.
+jni!(int worldBodyPoseMirror(long world, long body, long out_values, int capacity) {
+    mir::world_body_pose_mirror(
+        wcp(world),
+        body as u64,
+        pm::<f64>(out_values),
+        checked_u32_from_jint(capacity),
+    ) as jint
+});
+
+// The same 7-value pose interpolated between the two most recent publishes:
+// `alpha` 0 returns the previous tick, 1 the current one, and values in between
+// a linear translation plus a shortest-arc quaternion slerp that is renormalised
+// to unit length. `alpha` is clamped to `[0, 1]`, so a render clock that runs
+// past either end never extrapolates a pose that was not simulated; a body with
+// no usable previous sample answers its current pose for every `alpha`. A
+// non-finite `alpha` is `ERR_INVALID_ARGUMENT`; every other failure mode is the
+// one `worldBodyPoseMirror` reports.
+//
+// Java name <-> C export: `worldMirrorPoseBlend` <-> `world_mirror_pose_blend`.
+jni!(int worldMirrorPoseBlend(long world, long body, double alpha, long out_values, int capacity) {
+    mir::world_mirror_pose_blend(
+        wcp(world),
+        body as u64,
+        alpha,
+        pm::<f64>(out_values),
+        checked_u32_from_jint(capacity),
+    ) as jint
 });
 
 // Shared-arena commands the drain rejected since the arena was created: wrong

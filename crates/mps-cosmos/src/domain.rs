@@ -16,7 +16,7 @@
 //! | | what it is | upper bound |
 //! | --- | --- | --- |
 //! | **type** | the three components of [`DomainIndex`] | none (`BigInt`) |
-//! | **encoding** | the 96 bytes of [`DomainIndex::to_bytes`] | `±2^255` (256-bit two's complement) |
+//! | **encoding** | the 96 bytes of [`DomainIndex::to_bytes`] | `-2^255 ..= 2^255 - 1` (256-bit two's complement) |
 //!
 //! An over-wide index is **rejected** ([`crate::frames::FrameError::DomainIndexOutOfRange`])
 //! rather than silently truncated. Truncation would quietly turn "domain `2^300`" into "domain `0`" - two regions
@@ -49,7 +49,8 @@
 
 use crate::offset::{Offset, Position};
 use num_bigint::BigInt;
-use num_traits::{FromPrimitive, ToPrimitive};
+use num_traits::{FromPrimitive, One, ToPrimitive};
+use std::sync::OnceLock;
 
 /// Bytes each index component occupies in FFI / JNI / the arena (32 = 256-bit two's complement).
 pub const DOMAIN_COMPONENT_BYTES: usize = 32;
@@ -78,6 +79,22 @@ pub struct DomainIndex {
     pub z: BigInt,
 }
 
+/// Lower bound of the encoded range, `-2^255` (inclusive).
+///
+/// Built once per process: [`DomainIndex::is_representable`] sits on the encode / decode path and is
+/// asked about all three components at once, so constructing a `BigInt` bound per call would turn a
+/// range check into three heap allocations.
+fn encoded_lower_bound() -> &'static BigInt {
+    static LOWER: OnceLock<BigInt> = OnceLock::new();
+    LOWER.get_or_init(|| -(BigInt::one() << DOMAIN_INDEX_BITS))
+}
+
+/// Upper bound of the encoded range, `2^255` (**exclusive**: the largest representable value is `2^255 - 1`).
+fn encoded_upper_bound() -> &'static BigInt {
+    static UPPER: OnceLock<BigInt> = OnceLock::new();
+    UPPER.get_or_init(|| BigInt::one() << DOMAIN_INDEX_BITS)
+}
+
 impl DomainIndex {
     /// Build a lattice index (the width check is left to [`Self::to_bytes`] / graph building).
     pub fn new(x: impl Into<BigInt>, y: impl Into<BigInt>, z: impl Into<BigInt>) -> Self {
@@ -98,20 +115,22 @@ impl DomainIndex {
         (&self.x, &self.y, &self.z)
     }
 
-    /// Whether it fits the 256-bit two's complement range (`-2^255 <= v < 2^255`).
+    /// Whether it fits the 256-bit two's complement range (`-2^255 <= v <= 2^255 - 1`).
+    ///
+    /// The negative half of that range is **one power of two wider** than the positive half: two's
+    /// complement has room for `-2^255` but not for `+2^255`. Comparing against the two bounds
+    /// expresses that directly, and is the reason this check is not written as a bit-width test.
     ///
     /// Note this has nothing to do with the range of `BigInt`: the type is unbounded, the encoding is bounded. See the module docs.
     pub fn is_representable(&self) -> bool {
         fn fits(v: &BigInt) -> bool {
-            // `v.bits()` is the bit width of the **magnitude**. The magnitude must be < 2^255, and one more bit is kept for the sign,
-            // so that two's complement fits inside 256 bits.
-            if v.bits() > DOMAIN_INDEX_BITS as u64 {
-                return false;
-            }
-            if v.bits() == DOMAIN_INDEX_BITS as u64 && v.sign() == num_bigint::Sign::Minus {
-                return false;
-            }
-            true
+            // A width-based form (`v.bits()` of the magnitude) has to special-case the single extra
+            // negative value. Writing it as "magnitude must be < 2^255, and 2^255 needs the minus
+            // sign" is easy to get half wrong: `v.bits() == DOMAIN_INDEX_BITS && sign == Plus` is
+            // the intended rejection, but `sign == Minus` there is the *accepted* `-2^255`, so a
+            // symmetric-looking guard narrows the negative range to `-2^254` and silently rejects
+            // valid indices. The bounds comparison below has no such asymmetry to get wrong.
+            v >= encoded_lower_bound() && v < encoded_upper_bound()
         }
         fits(&self.x) && fits(&self.y) && fits(&self.z)
     }

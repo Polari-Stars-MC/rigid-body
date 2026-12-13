@@ -961,9 +961,11 @@ mod tests {
         world_destroy(world_double);
     }
 
-    /// s217: time beyond the `max_substeps` clamp is dropped and counted, the
-    /// sub-substep remainder stays banked, and a drop is not an error (the
-    /// error slot stays clear, because `world_step` returns `()`).
+    /// s217: time beyond the `max_substeps` clamp is dropped for real and
+    /// counted exactly once. The accumulator keeps only the fraction of a
+    /// substep, so a later frame cannot replay the refused time and count it
+    /// again, and a drop is not an error (the error slot stays clear, because
+    /// `world_step` returns `()`).
     #[test]
     fn fixed_step_overflow_is_dropped_and_counted() {
         let fixed = 0.016f64;
@@ -977,10 +979,24 @@ mod tests {
         world_step(world, 0.1);
         assert_eq!(world_get_dropped_fixed_steps(world), 5);
 
-        // The 0.084 s that filled no whole substep stayed banked, so the next
-        // frame again delivers 6 substeps' worth and drops five more.
+        // The dropped time is gone. This frame only delivers its own 0.016 s
+        // plus the sub-substep remainder (0.004 s): one substep, no new drop.
+        // The old behaviour banked the 0.084 s of refused time here and counted
+        // five more drops, i.e. it counted the same time again.
         world_step(world, fixed);
-        assert_eq!(world_get_dropped_fixed_steps(world), 10);
+        assert_eq!(world_get_dropped_fixed_steps(world), 5);
+
+        // Jitter around the fixed rate does not inflate the counter either:
+        // the accumulator always holds less than one substep, so a frame that
+        // is not clamped never drops anything.
+        for dt in [fixed * 0.5, fixed, fixed * 0.75, fixed * 0.9, fixed * 0.6] {
+            world_step(world, dt);
+        }
+        assert_eq!(
+            world_get_dropped_fixed_steps(world),
+            5,
+            "only the clamped frame may drop substeps; later frames must not repeat the count"
+        );
 
         assert_eq!(
             mps_core::rapier::error::last_error_code(),
@@ -989,6 +1005,52 @@ mod tests {
         );
 
         world_destroy(world);
+    }
+
+    /// s217: a clamped frame leaves no catch-up backlog behind. The frames
+    /// after the hitch must advance exactly the span that was simulated, so the
+    /// trailing frames may not run extra substeps to "pay back" the drop.
+    #[test]
+    fn fixed_step_clamp_leaves_no_backlog() {
+        let fixed = 0.016f64;
+
+        // Reference: the two substeps the clamped frame runs, then ten single
+        // substeps — the same simulated span a clean run of the hitch plus ten
+        // frames covers.
+        let (reference, reference_handle) = falling_world();
+        assert_eq!(world_set_fixed_step(reference, fixed), Bool::TRUE);
+        assert_eq!(world_set_max_substeps(reference, 2), Bool::TRUE);
+        world_step(reference, 2.0 * fixed);
+        assert_eq!(world_get_dropped_fixed_steps(reference), 0);
+        for _ in 0..10 {
+            world_step(reference, fixed);
+        }
+
+        let (hitch, hitch_handle) = falling_world();
+        assert_eq!(world_set_fixed_step(hitch, fixed), Bool::TRUE);
+        assert_eq!(world_set_max_substeps(hitch, 2), Bool::TRUE);
+        // 0.1 s of host time = 6.25 substeps: two run, four are dropped and the
+        // 0.004 s that fill no whole substep stays banked.
+        world_step(hitch, 0.1);
+        assert_eq!(world_get_dropped_fixed_steps(hitch), 4);
+        for _ in 0..10 {
+            world_step(hitch, fixed);
+        }
+        assert_eq!(
+            world_get_dropped_fixed_steps(hitch),
+            4,
+            "the dropped substeps must not be counted again by later frames"
+        );
+
+        assert_eq!(
+            pose_bits(hitch, hitch_handle),
+            pose_bits(reference, reference_handle),
+            "the world after a clamped frame must advance only the simulated span: \
+             a backlog would run extra substeps and land elsewhere"
+        );
+
+        world_destroy(reference);
+        world_destroy(hitch);
     }
 
     /// s217: with fixed stepping off (the default) `world_step` keeps the

@@ -247,13 +247,22 @@ pub fn backend_of(backend: u32) -> GpuBackend {
 }
 
 /// The adapter class behind one ABI `DeviceClass` discriminant.
-fn class_of(class: u32) -> DeviceClass {
+///
+/// The ABI publishes one code per fork variant, so this is a one-for-one
+/// mapping. `pub` because the mirror pins the whole table without a device: a
+/// code that came back as "integrated gpu" for a CPU device, or as "discrete"
+/// for one the API did not classify, would misdescribe the machine in every
+/// report.
+pub fn class_of(class: u32) -> DeviceClass {
     match class {
-        0 => DeviceClass::Discrete,
-        1 => DeviceClass::Integrated,
-        2 => DeviceClass::Virtual,
-        3 => DeviceClass::Software,
-        // Everything else - including the ABI's "the API did not report a class".
+        abi::DEVICE_CLASS_DISCRETE => DeviceClass::Discrete,
+        abi::DEVICE_CLASS_INTEGRATED => DeviceClass::Integrated,
+        abi::DEVICE_CLASS_VIRTUAL => DeviceClass::Virtual,
+        abi::DEVICE_CLASS_SOFTWARE => DeviceClass::Software,
+        abi::DEVICE_CLASS_UNKNOWN => DeviceClass::Unknown,
+        // Every other code - including one a newer library may invent - means
+        // "this build cannot say what kind of adapter it is", which is what
+        // `Unknown` is for. Naming a specific class instead would be a guess.
         _ => DeviceClass::Unknown,
     }
 }

@@ -50,6 +50,29 @@ public final class MPSTest {
             check(cosmosWorldRecenter(world, 10.0, 0, 0, offset.address()) == 1, "manual recenter");
             check(slot(offset, 0) == -10.0, "manual offset");
 
+            // ── Flight principal inertia ────────────────────────────────
+            // No JNI entry creates a flight controller yet (its configuration struct is
+            // C-only), so these three calls exercise the documented "no controller"
+            // answers: ERR_NOT_FOUND for the two setters and 0-with-error for the read.
+            // Their purpose here is the binding itself — that the symbols exist and the
+            // signatures match the C surface — not a trim.
+            MemorySegment inertia = arena.allocate(8 * 3, 8);
+            check(cosmosFlightSetPrincipalInertia(world, ship, 4.0e5, 4.0e5, 8.0e5) == 3,
+                    "storing a principal inertia needs a flight controller");
+            check(cosmosFlightClearPrincipalInertia(world, ship) == 3,
+                    "there is no controller whose override could be cleared");
+            inertia.set(JAVA_DOUBLE, 0, -1.0);
+            inertia.set(JAVA_DOUBLE, 8, -1.0);
+            inertia.set(JAVA_DOUBLE, 16, -1.0);
+            check(cosmosFlightPrincipalInertiaOut(world, ship, inertia.address()) == 0,
+                    "a body without a controller has no inertia in effect");
+            check(slot(inertia, 0) == -1.0 && slot(inertia, 1) == -1.0 && slot(inertia, 2) == -1.0,
+                    "a failed read must leave the buffer untouched");
+            check(cosmosFlightPrincipalInertiaOut(world, ship, 0) == 1,
+                    "a null output buffer is ERR_NULL_POINTER");
+            check(cosmosFlightSetPrincipalInertia(0, ship, 1.0, 1.0, 1.0) == 1,
+                    "a null world is ERR_NULL_POINTER");
+
             // 步进正常（recenter 后物理不被破坏）。
             // cosmosWorldStep 返回的是「推进秒数 ×1000」（dt=1.0 → 1000），
             // 负数才是编码后的 StepResult；这里只要求它确实推进了。

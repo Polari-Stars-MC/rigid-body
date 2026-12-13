@@ -3,6 +3,17 @@
 #[cfg(test)]
 mod tests {
     use mps_core::rapier::minecraft::{BlockMaterial, MAGIC, MaterialTable, read_header};
+    use std::sync::{Mutex, MutexGuard};
+
+    /// The process-global terrain table is shared by every test thread, so the
+    /// tests that publish to it must not overlap.
+    static GLOBAL_TABLE_LOCK: Mutex<()> = Mutex::new(());
+
+    fn lock_global_table() -> MutexGuard<'static, ()> {
+        GLOBAL_TABLE_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
 
     #[test]
     fn magic_is_java_snapshot_marker() {
@@ -38,6 +49,7 @@ mod tests {
     /// without touching the published global path.
     #[test]
     fn terrain_material_table_is_per_world() {
+        let _guard = lock_global_table();
         use mps_core::rapier::error::{
             ERR_INVALID_ARGUMENT, ERR_NOT_FOUND, ERR_OK, last_error_code,
         };
@@ -88,6 +100,99 @@ mod tests {
         let from_a = world_terrain_collider_builder_create(a, snapshot.as_ptr(), snapshot.len());
         assert!(from_a.is_null());
         assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+
+        world_destroy(a);
+        world_destroy(b);
+    }
+
+    /// The C pointer layout accepted by `set_global_tables` /
+    /// `world_set_global_tables`: `+0 i32 material count`, `+4 i32 palette
+    /// length`, `24 x count` material bytes (density, friction, restitution),
+    /// then `4 x length` palette entries.
+    fn material_table_blob(entries: &[[f64; 3]], palette: &[i32]) -> Vec<u8> {
+        let mut blob = Vec::with_capacity(8 + entries.len() * 24 + palette.len() * 4);
+        blob.extend_from_slice(&(entries.len() as i32).to_le_bytes());
+        blob.extend_from_slice(&(palette.len() as i32).to_le_bytes());
+        for material in entries {
+            for value in material {
+                blob.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+        for index in palette {
+            blob.extend_from_slice(&index.to_le_bytes());
+        }
+        blob
+    }
+
+    /// `world_set_global_tables` used to write only the per-world slot while the
+    /// published `terrain_collider_builder_create` reads the process-global slot,
+    /// so a C table push never reached the legacy builder. It must now publish to
+    /// both slots, keep each world's own copy independent, and leave the
+    /// process-global slot last-writer-wins.
+    #[test]
+    fn world_set_global_tables_reaches_the_global_builder() {
+        let _guard = lock_global_table();
+        use mps_core::rapier::collider::collider_builder_destroy;
+        use mps_core::rapier::error::{ERR_INVALID_ARGUMENT, ERR_OK, last_error_code};
+        use mps_core::rapier::ffi::Bool;
+        use mps_core::rapier::ffi::types::WorldHandle;
+        use mps_core::rapier::minecraft::{
+            terrain_collider_builder_create, world_set_global_tables,
+            world_terrain_collider_builder_create,
+        };
+        use mps_core::rapier::world::{world_create, world_destroy};
+
+        let (snapshot, _) = two_block_snapshot(&[(0, 0, 0, 1), (1, 0, 0, 2)]);
+        // Two solid materials for states 1 and 2.
+        let solid = material_table_blob(&[[2.0, 0.6, 0.1], [4.0, 0.6, 0.1]], &[-1, 0, 1]);
+        // Same material entries, but the palette maps every state to air: the
+        // snapshot then yields no collider, which distinguishes B's own table
+        // from A's without reading the opaque builder.
+        let air = material_table_blob(&[[2.0, 0.6, 0.1], [4.0, 0.6, 0.1]], &[-1, -1, -1]);
+
+        let setup = || {
+            world_create(mps_core::rapier::ffi::Vec3 {
+                x: 0.0,
+                y: -9.81,
+                z: 0.0,
+            })
+        };
+        let a: *mut WorldHandle = setup();
+        let b: *mut WorldHandle = setup();
+        assert!(!a.is_null() && !b.is_null());
+
+        // A's push must reach the published, world-less builder through the
+        // process-global slot.
+        assert_eq!(world_set_global_tables(a, solid.as_ptr()), Bool::TRUE);
+        assert_eq!(last_error_code(), ERR_OK);
+        let from_global = terrain_collider_builder_create(snapshot.as_ptr(), snapshot.len());
+        assert!(
+            !from_global.is_null(),
+            "a C table push must be visible to terrain_collider_builder_create"
+        );
+        collider_builder_destroy(from_global);
+
+        // B publishes an all-air table: B's own builder sees no shapes...
+        assert_eq!(world_set_global_tables(b, air.as_ptr()), Bool::TRUE);
+        let from_b = world_terrain_collider_builder_create(b, snapshot.as_ptr(), snapshot.len());
+        assert!(from_b.is_null(), "world B's own table must be used");
+        assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+
+        // ...while A keeps its own solid table, so the worlds do not cross.
+        let from_a = world_terrain_collider_builder_create(a, snapshot.as_ptr(), snapshot.len());
+        assert!(
+            !from_a.is_null(),
+            "world A must keep its own table after B overwrote the global one"
+        );
+        collider_builder_destroy(from_a);
+
+        // The legacy slot is process-wide last-writer-wins: B's all-air table now
+        // hides the shapes A's table exposed a moment ago.
+        let legacy_after_b = terrain_collider_builder_create(snapshot.as_ptr(), snapshot.len());
+        assert!(
+            legacy_after_b.is_null(),
+            "the world-less global slot is last-writer-wins"
+        );
 
         world_destroy(a);
         world_destroy(b);

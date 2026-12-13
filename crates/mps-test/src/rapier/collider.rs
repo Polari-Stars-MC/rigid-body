@@ -1786,4 +1786,93 @@ mod tests {
 
         world_destroy(world);
     }
+
+    /// The `live_collider` parent bypass: an internal collider (created through
+    /// rapier's `insert_with_parent`, so it is never minted by the C ABI) is
+    /// reachable only through its parent body, and only while that parent is a
+    /// body this world minted. A collider left parented to a removed body is
+    /// rejected instead of accepted on `parent().is_some()` alone.
+    #[test]
+    fn live_collider_requires_a_live_parent_body() {
+        use mps_core::rapier::rigid_body::world_remove_rigid_body;
+        use rapier3d::prelude::ColliderBuilder;
+
+        let world = world_create(Vec3::default());
+        assert!(!world.is_null());
+        // The parent goes through the world, so it is registered in
+        // `live_bodies`.
+        let parent_builder = rigid_body_builder_create(BodyStatus::Dynamic as u32);
+        let parent_mem = rigid_body_builder_build(parent_builder);
+        let parent = world_insert_rigid_body(world, parent_mem);
+        assert_ne!(parent, 0);
+
+        // An internal-style collider: inserted through rapier, so it is *not*
+        // in `live_colliders`.
+        let collider = {
+            let inner = unsafe { &mut (*world).inner };
+            inner.colliders.insert_with_parent(
+                ColliderBuilder::ball(0.5),
+                unpack_rigid_body_handle(parent),
+                &mut inner.bodies,
+            )
+        };
+        let raw = pack_collider_handle(collider);
+        {
+            let inner = unsafe { &(*world).inner };
+            assert!(
+                !inner.live_colliders.contains(&raw),
+                "the test needs an internal collider, not a minted one"
+            );
+            assert!(inner.live_bodies.contains(&parent));
+        }
+
+        // Parent alive: the collider resolves through its parent body.
+        last_error_clear();
+        let _ = collider_get_translation(world, raw);
+        assert_eq!(last_error_code(), ERR_OK);
+
+        // Remove the parent (which detaches the collider), then parent the
+        // collider to the dead handle: `parent()` is `Some`, but no live body
+        // owns it, so only the parent-body registry check can reject this.
+        assert_eq!(
+            world_remove_rigid_body(world, parent, Bool::FALSE),
+            Bool::TRUE
+        );
+        {
+            let inner = unsafe { &mut (*world).inner };
+            inner.colliders.set_parent(
+                collider,
+                Some(unpack_rigid_body_handle(parent)),
+                &mut inner.bodies,
+            );
+            assert!(
+                inner.colliders.get(collider).unwrap().parent().is_some(),
+                "the collider must still look parented"
+            );
+            assert!(!inner.live_bodies.contains(&parent));
+        }
+        let after = collider_get_translation(world, raw);
+        assert_eq!(after.x, 0.0);
+        assert_eq!(last_error_code(), ERR_NOT_FOUND);
+
+        // A minted collider stays reachable even after its parent is gone:
+        // the explicit registry is checked before the parent.
+        let minted = {
+            let builder = collider_builder_create_ex(ShapeDesc {
+                shape_type: 0, // Ball
+                a: 0.5,
+                b: 0.0,
+                c: 0.0,
+                d: 0.0,
+            });
+            let built = collider_builder_build(builder);
+            world_insert_collider(world, built)
+        };
+        assert_ne!(minted, 0);
+        last_error_clear();
+        let _ = collider_get_translation(world, minted);
+        assert_eq!(last_error_code(), ERR_OK);
+
+        world_destroy(world);
+    }
 }

@@ -147,6 +147,19 @@
 
 #define COLLIDER_U32X2_SOLVER_GROUPS 1
 
+/**
+ * Hard upper bound on the expected hail impacts one body may receive from a
+ * single hail cell in one [`disaster_apply_forces`] call.
+ *
+ * `intensity · reference_area · dt` is host-supplied and otherwise unbounded:
+ * an intensity of `1e9` at `1/60 s` with a 1 m² reference area would drive
+ * ~1.7e7 loop iterations per body, and a larger `dt` reaches billions. A cell
+ * whose expected count exceeds this cap is rejected with `ERR_CAPACITY` before
+ * any body is touched, so one bad host value can neither stall the step nor
+ * overflow the reported counter.
+ */
+#define MPS_MAX_HAIL_IMPACTS 1000000
+
 #define ERR_OK 0
 
 #define ERR_NULL_POINTER 1
@@ -3801,6 +3814,12 @@ ColliderHandleRaw anvilkit_app_entity_to_collider(const struct AnvilKitAppHandle
                                                   uint64_t entity_bits);
 
 /**
+ * Spawns a soft body for `entity` and returns its id (`u32::MAX` on failure).
+ *
+ * The body is an eight-corner tetrahedral box sized from the entity's collider
+ * (an entity without a collider falls back to a 1 m cube), and `pin` anchors
+ * corner 0 while leaving the other seven dynamic.
+ *
  * # Safety
  *
  * `app` and `world` must be null or valid handles returned by
@@ -6286,8 +6305,12 @@ uint8_t disaster_sample_pressure_drop(struct WorldHandle *world,
  *   deterministic (splitmix64) number of perfectly-inelastic capture
  *   impulses `m_hail · v_terminal`, directed mostly downwards with a small
  *   lateral scatter; `intensity · reference_area · dt` is the expected
- *   impact count. The accumulated impulse is delivered as an equivalent
- *   force over the frame so it flows through the normal step integration.
+ *   impact count. That expectation is capped at [`MPS_MAX_HAIL_IMPACTS`] per
+ *   body: a cell above the cap makes the whole call return `ERR_CAPACITY`
+ *   before any body is touched (with `ERR_CAPACITY` in the error slot) instead
+ *   of iterating a host-sized loop. The accumulated impulse is delivered as an
+ *   equivalent force over the frame so it flows through the normal step
+ *   integration.
  *
  * `air_density` may be 0 to use the ISA sea-level default (1.225 kg/m³).
  * Writes the number of bodies that received wind force and the total number
@@ -8991,13 +9014,22 @@ struct Bool world_remove_multibody_joint(struct WorldHandle *world,
                                          struct Bool wake_up);
 
 /**
- * Stores the table on one world instead of the process-global slot, so two
- * worlds (for example two servers in one process) no longer overwrite each
- * other's materials.
+ * Stores the table on one world **and** publishes it to the process-global slot.
+ *
+ * The per-world copy is what makes islands independent (two servers in one
+ * process each keep their own materials through
+ * [`world_terrain_collider_builder_create`]). The process-global copy is the one
+ * read by the published, world-less [`terrain_collider_builder_create`], so a
+ * host that pushes its table here can keep using the legacy builder instead of
+ * receiving "global material tables are not set".
+ *
+ * The global slot is process-wide and last-writer-wins: after several worlds
+ * have called this, the legacy builder sees the most recently published table.
+ * Multi-world hosts that need isolation must build through
+ * [`world_terrain_collider_builder_create`].
  *
  * Additive companion to [`set_global_tables`]: the published
- * `set_global_tables(pointer)` signature stays as it is, and hosts that want
- * isolation call this one.
+ * `set_global_tables(pointer)` signature stays as it is.
  *
  * # Safety
  *
@@ -9008,6 +9040,11 @@ struct Bool world_set_global_tables(struct WorldHandle *world, const uint8_t *po
 
 /**
  * Builds collider builders straight from a snapshot in memory owned by Java (no rigid body attached).
+ *
+ * The material table comes from the process-global slot: either the published
+ * [`set_global_tables`] or [`world_set_global_tables`] publishes it there. The
+ * slot is process-wide and last-writer-wins, so multi-world hosts that need
+ * per-world materials use [`world_terrain_collider_builder_create`].
  *
  * # Safety
  *
@@ -15433,7 +15470,13 @@ struct Bool trajectory_glide_integrate_step(struct TrajectoryGlideState state,
                                             struct TrajectoryGlideReport *out_report);
 
 /**
- * Number of particle-cloud sources allocated so far.
+ * ABI version of the particle-cloud source encoding and its entry-point
+ * layout.
+ *
+ * This is a version number, **not** a count of the particle-cloud sources:
+ * `0` is [`TYNDALL_SOURCE_FLUID`] and `1` is [`TYNDALL_SOURCE_GRANULAR`], and
+ * the constant below is bumped only when that mapping, or the parameter layout
+ * of the `*_from_world` entry points, changes.
  */
 uint32_t tyndall_source_abi_version(void);
 
@@ -16199,10 +16242,12 @@ uint32_t world_get_integration_parameters(const struct WorldHandle *world,
  * calls then run the very same frames as one `world_step(0.032)` call. The
  * leftover that fills no whole substep stays banked for the next call.
  *
- * The substep count is clamped by [`world_set_max_substeps`]; the time the
- * clamp discards is counted by [`world_get_dropped_fixed_steps`] instead of
- * stalling the caller, and dropping is not an error, so the error slot is
- * untouched.
+ * The substep count is clamped by [`world_set_max_substeps`]. The time the
+ * clamp refuses is dropped: it is removed from the accumulator and counted by
+ * [`world_get_dropped_fixed_steps`] instead of stalling the caller, so a frame
+ * hitch does not leave a catch-up backlog behind. Dropping is not an error, so
+ * the error slot is untouched. Only the fraction of a substep that was not
+ * simulated is carried into the next call.
  *
  * Switching the value resets the accumulator, so no time banked under the
  * previous rate leaks into the new one.
@@ -16229,8 +16274,10 @@ double world_get_fixed_step(const struct WorldHandle *world);
  * The clamp only matters while fixed stepping is on: a host that hands the
  * world more time than the clamp covers (a long stall, a backgrounded tab)
  * loses the excess as dropped substeps rather than freezing the caller in a
- * catch-up loop. Only the clamp is bounded — the accumulator has no ceiling,
- * because banking time is the whole point.
+ * catch-up loop. The excess time is removed from the accumulator, so the drop
+ * is permanent: the simulation falls behind real time by exactly the dropped
+ * steps and the next call starts from a clean state. Only the clamp is
+ * bounded — the accumulator always holds less than one substep.
  *
  * # Safety
  * `world` must be a live pointer returned by `world_create`, or null.
@@ -16249,7 +16296,9 @@ uint32_t world_get_max_substeps(const struct WorldHandle *world);
  * Total fixed substeps the catch-up clamp has discarded, in the arena
  * rejected-command style: a saturated counter, never an error.
  *
- * A growing count is the signal to shrink the fixed `dt`, raise the clamp, or
+ * Every dropped substep is counted exactly once: the time is removed from the
+ * accumulator, so it cannot be dropped (and counted) again on a later call. A
+ * growing count is the signal to shrink the fixed `dt`, raise the clamp, or
  * stop handing the world more time per call than it can simulate — the
  * simulation is falling behind real time, and this is the only place that
  * says so (`world_step` returns `()`).

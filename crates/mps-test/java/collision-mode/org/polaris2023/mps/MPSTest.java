@@ -116,6 +116,49 @@ public final class MPSTest {
                         && motors.getAtIndex(ValueLayout.JAVA_DOUBLE, 21) == 50.0
                         && motors.getAtIndex(ValueLayout.JAVA_DOUBLE, 22) == 20.0,
                         "motor read-back mismatch");
+
+                // The lock-free plumbing, driven end to end from Java: the mirror
+                // is enabled, a step publishes it, the pose is read back, and both
+                // rings are switched off again.
+                check(!worldMirrorEnable(world, 0) && abiLastErrorCode() == 2, "zero mirror capacity accepted");
+                check(worldMirrorEnable(world, 4), "mirror enable failed");
+                check(worldMirrorTick(world) == 0, "nothing is published before a step runs");
+                worldStep(world, 0.01);
+                check(worldMirrorTick(world) > 0, "a step must publish a mirror tick");
+                MemorySegment pose = arena.allocate(ValueLayout.JAVA_DOUBLE, 7);
+                MemorySegment blend = arena.allocate(ValueLayout.JAVA_DOUBLE, 7);
+                check(worldBodyPoseMirror(world, body, pose.address(), 7) == 7, "mirror pose read failed");
+                for (int i = 0; i < 3; i++) {
+                    check(Double.isFinite(pose.getAtIndex(ValueLayout.JAVA_DOUBLE, i)),
+                            "mirror translation must be finite");
+                }
+                double norm = 0.0;
+                for (int i = 3; i < 7; i++) {
+                    double component = pose.getAtIndex(ValueLayout.JAVA_DOUBLE, i);
+                    norm += component * component;
+                }
+                check(Math.abs(norm - 1.0) < 1e-9, "mirror rotation must be a unit quaternion");
+                check(worldMirrorPoseBlend(world, body, 1.0, blend.address(), 7) == 7, "mirror blend read failed");
+                for (int i = 0; i < 7; i++) {
+                    check(pose.getAtIndex(ValueLayout.JAVA_DOUBLE, i) == blend.getAtIndex(ValueLayout.JAVA_DOUBLE, i),
+                            "alpha 1 must be the current tick bit for bit");
+                }
+                check(worldBodyPoseMirror(world, body, pose.address(), 6) == 0 && abiLastErrorCode() == 2,
+                        "a six-value buffer accepted");
+                check(worldMirrorDisable(world), "mirror disable failed");
+                check(worldBodyPoseMirror(world, body, pose.address(), 7) == 0 && abiLastErrorCode() == 5,
+                        "a disabled mirror must refuse");
+
+                // The ingress: a queued torque shows up as pending and the step
+                // applies it, so the ring is empty again afterwards.
+                check(!worldIngressEnable(world, 0) && abiLastErrorCode() == 2, "zero ingress capacity accepted");
+                check(worldIngressEnable(world, 16), "ingress enable failed");
+                check(rigidBodyAddTorque(world, body, 0.0, 1.0, 0.0, 1), "queued torque failed");
+                check(worldIngressPending(world) == 1, "the queued command must be pending");
+                worldStep(world, 0.01);
+                check(worldIngressPending(world) == 0, "the step must drain the ring");
+                check(worldIngressDisable(world), "ingress disable failed");
+                check(rigidBodyAddTorque(world, body, 0.0, 1.0, 0.0, 1), "direct torque failed");
             }
             System.out.println("JNI collision mode smoke test passed");
         } finally {

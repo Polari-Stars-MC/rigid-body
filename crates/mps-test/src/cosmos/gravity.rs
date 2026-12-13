@@ -2,7 +2,7 @@
 
 #[cfg(test)]
 use mps_cosmos::gravity::{
-    CelestialSource, NBodySource, celestial_acceleration, n_body_acceleration,
+    CelestialSource, MassPoint, NBodySource, celestial_acceleration, n_body_acceleration,
     point_mass_acceleration,
 };
 #[cfg(test)]
@@ -10,7 +10,7 @@ use mps_cosmos::offset::{Offset, Position};
 #[cfg(test)]
 use mps_formula::celestial_data::{CelestialBodyId, get_celestial_body};
 #[cfg(test)]
-use rapier3d::prelude::{RigidBodyHandle, Rotation};
+use rapier3d::prelude::{RigidBodyHandle, Rotation, Vector};
 
 #[test]
 fn earth_surface_gravity_is_about_9_8() {
@@ -65,8 +65,13 @@ fn n_body_excludes_self_and_points_toward_source() {
     assert!(acc.y.abs() < 1e-12 && acc.z.abs() < 1e-12);
 }
 
-/// Near-field Plummer softening replaces the old 1 m hard cutoff: below r < 1 m the acceleration is finite and
-/// decays monotonically to 0 with distance (no longer jumping to zero); for r >= 1 m the branch matches the old formula.
+/// Near-field Plummer softening replaces the old 1 m hard cutoff **for the point-mass / celestial laws**: below r < 1 m
+/// the acceleration is finite and decays monotonically to 0 with distance (no longer jumping to zero); for r >= 1 m the
+/// branch matches the old formula.
+///
+/// The n-body entrance is deliberately **not** softened: it keeps the engine's `dist_sq < 1 -> skip` rule, because two
+/// answers for one force law is exactly the divergence this test used to pin in place. See
+/// `n_body_matches_the_engine_path_bit_for_bit` for the equality proof against the engine.
 #[test]
 fn near_field_uses_plummer_softening_instead_of_hard_cutoff() {
     let gm = 1.0;
@@ -96,23 +101,194 @@ fn near_field_uses_plummer_softening_instead_of_hard_cutoff() {
     let a_4 = point_mass_acceleration(Offset::new(4.0, 0.0, 0.0), gm).length();
     assert!((a_4 - gm / 16.0).abs() < 1e-12, "far field unchanged");
 
-    // The n_body near field is softened the same way: a source with dist < 1 m contributes finitely and continuously.
+    // The n-body path keeps the engine's hard cutoff instead: a source closer than 1 m contributes **nothing**
+    // (`dist_sq < 1 -> skip`), exactly like `integrator::total_acceleration`. The old softened branch here made the
+    // standalone entrance disagree with the world step on the same scene.
     let handle_other = RigidBodyHandle::from_raw_parts(1, 0);
     let sources = vec![NBodySource::monopole(handle_other, gm)];
     let acc = n_body_acceleration(
         Position::new(0.5, 0.0, 0.0),
         &sources,
         RigidBodyHandle::from_raw_parts(u32::MAX, u32::MAX),
-        // The source barycenter is at the origin (body 0.5 m, dist < 1 m triggers the softening branch).
+        // The source barycenter is at the origin (body 0.5 m, dist < 1 m takes the engine's cutoff).
         |_| Position::ORIGIN,
         |_| Rotation::IDENTITY,
         0.0,
     );
-    let expected = gm * 0.5 / (0.25_f64 + 1.0).powf(1.5);
-    assert!(
-        (acc.length() - expected).abs() < 1e-12,
-        "n_body near field softened (was skipped entirely)"
+    assert_eq!(
+        acc,
+        Vector::ZERO,
+        "n_body keeps the engine's `dist_sq < 1` cutoff; it must not soften on its own any more"
     );
+}
+
+/// The standalone `n_body_acceleration` must return **the same value** as the engine's own n-body segment.
+///
+/// The world step evaluates mutual attraction in `integrator::total_acceleration`, so the standalone entrance is a
+/// second copy of the same force law - and it used to disagree: it applied Plummer softening on the near field while
+/// the engine skipped `dist_sq < 1` outright. One scene, two accelerations, no error anywhere. The copy now follows
+/// the engine's rule, and this test compares the two on exactly the inputs where the divergence lived:
+///
+/// - a monopole at `0.5 m` (inside the cutoff: both must return zero) and one at exactly `1 m` (on the boundary, and
+///   therefore **kept** by both, because the rule is `dist_sq < 1.0`, not `<=`);
+/// - the same geometry with `softening_sq = 4`, where the *softened* squared distance is above the cutoff, so the
+///   close source is kept - the softening is added before the test, on both sides;
+/// - an irregular source whose near-field point sum contains a point `0.5 m` from the probe (inside the cutoff) next
+///   to one `2 m` away (kept).
+///
+/// The comparison is `assert_eq!`, i.e. tolerance zero: with an empty celestial table and no perturbation config,
+/// `total_acceleration` *is* the n-body left fold in source order.
+#[test]
+fn n_body_matches_the_engine_path_bit_for_bit() {
+    use mps_cosmos::integrator::{AccelContext, total_acceleration};
+    use mps_cosmos::world::RelativisticCorrection;
+
+    /// The engine context around the n-body segment and nothing else: no celestial sources, no perturbation config,
+    /// serial main path (`nb_parallel` / `ff_simd` off), so `total_acceleration` returns the n-body sum alone.
+    fn engine_context<'a>(
+        sources: &'a [NBodySource],
+        positions: &'a [Vector],
+        rotations: &'a [Rotation],
+        pos_gm: &'a [(Vector, f64)],
+        softening_sq: f64,
+        has_irregular_sources: bool,
+    ) -> AccelContext<'a> {
+        AccelContext {
+            celestials: &[],
+            n_body_sources: sources,
+            source_positions: positions,
+            source_rotations: rotations,
+            source_pos_gm: pos_gm,
+            softening_sq,
+            central_body: None,
+            sun_position: Vector::ZERO,
+            relativistic: RelativisticCorrection::None,
+            has_irregular_sources,
+            nb_parallel: false,
+            ff_simd: false,
+            frame_origin: Offset::ZERO,
+            frame_angular_velocity: Vector::ZERO,
+            celestial_positions: None,
+            space_weather: None,
+            atmosphere_model: None,
+        }
+    }
+
+    /// The standalone entrance's position / rotation tables are indexed by arena index, exactly like the engine's.
+    fn compare(
+        sources: &[NBodySource],
+        positions: &[Vector],
+        rotations: &[Rotation],
+        pos_gm: &[(Vector, f64)],
+        softening_sq: f64,
+        has_irregular_sources: bool,
+        label: &str,
+    ) {
+        let probe_handle = RigidBodyHandle::from_raw_parts(u32::MAX, 0);
+        let probe = Position::ORIGIN;
+        let ctx = engine_context(
+            sources,
+            positions,
+            rotations,
+            pos_gm,
+            softening_sq,
+            has_irregular_sources,
+        );
+        let engine = total_acceleration(probe, Vector::ZERO, 1000.0, probe_handle, &ctx, None);
+        let standalone = n_body_acceleration(
+            probe,
+            sources,
+            probe_handle,
+            |h| Position::from_vector(positions[h.into_raw_parts().0 as usize]),
+            |h| rotations[h.into_raw_parts().0 as usize],
+            softening_sq,
+        );
+        assert_eq!(
+            standalone, engine,
+            "{label} (softening_sq={softening_sq}): the standalone entrance and the engine must \
+             produce the same acceleration, standalone={standalone:?} engine={engine:?}"
+        );
+    }
+
+    // --- monopoles: distances on both sides of the engine's cutoff -------------------------------
+    let offsets = [0.5_f64, 1.0, 3.0, 7.0];
+    for &softening_sq in &[0.0_f64, 4.0] {
+        let mut sources = Vec::new();
+        let mut positions = vec![Vector::ZERO; 16];
+        let rotations = vec![Rotation::IDENTITY; 16];
+        let mut pos_gm = Vec::new();
+        for (i, &r) in offsets.iter().enumerate() {
+            let handle = RigidBodyHandle::from_raw_parts(10 + i as u32, 0);
+            let p = Vector::new(r, 0.0, 0.0);
+            positions[10 + i] = p;
+            let gm = 1.0e12 + i as f64;
+            sources.push(NBodySource::monopole(handle, gm));
+            pos_gm.push((p, gm));
+        }
+        compare(
+            &sources,
+            &positions,
+            &rotations,
+            &pos_gm,
+            softening_sq,
+            false,
+            "monopoles at 0.5 / 1 / 3 / 7 m",
+        );
+        // The 0.5 m source really is dropped when nothing softens the distance (otherwise the case above would
+        // compare two non-zero sums and prove nothing about the cutoff).
+        if softening_sq == 0.0 {
+            let mut only_close = sources.clone();
+            only_close.retain(|s| s.gm == 1.0e12);
+            let acc = n_body_acceleration(
+                Position::ORIGIN,
+                &only_close,
+                RigidBodyHandle::from_raw_parts(u32::MAX, 0),
+                |_| Position::new(0.5, 0.0, 0.0),
+                |_| Rotation::IDENTITY,
+                0.0,
+            );
+            assert_eq!(
+                acc,
+                Vector::ZERO,
+                "a source inside the cutoff must contribute nothing"
+            );
+        }
+    }
+
+    // --- an irregular source: the same cutoff applies to each point of the near-field sum --------
+    let src_handle = RigidBodyHandle::from_raw_parts(20, 0);
+    for &softening_sq in &[0.0_f64, 4.0] {
+        let sources = vec![NBodySource::irregular(
+            src_handle,
+            1.0e12,
+            vec![
+                // World (0.5, 0, 0): 0.5 m from the probe, inside the cutoff.
+                MassPoint {
+                    local_offset: Vector::new(-1.5, 0.0, 0.0),
+                    gm: 5.0e11,
+                },
+                // World (2, 0, 0): 2 m from the probe, kept.
+                MassPoint {
+                    local_offset: Vector::ZERO,
+                    gm: 5.0e11,
+                },
+            ],
+            100.0, // bounding radius -> near-field threshold 800 m, so the point sum fires
+        )];
+        let mut positions = vec![Vector::ZERO; 32];
+        positions[20] = Vector::new(2.0, 0.0, 0.0);
+        let rotations = vec![Rotation::IDENTITY; 32];
+        let pos_gm = vec![(Vector::new(2.0, 0.0, 0.0), 1.0e12)];
+        compare(
+            &sources,
+            &positions,
+            &rotations,
+            &pos_gm,
+            softening_sq,
+            true,
+            "irregular near-field points at 0.5 / 2 m",
+        );
+    }
 }
 
 /// The **interpretation** of `CelestialSource::position`: when `frame` is `None` it is a root-frame coordinate,

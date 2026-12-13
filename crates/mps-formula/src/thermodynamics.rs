@@ -10,6 +10,9 @@ use crate::ffi::{
 use crate::math::{KahanSum, finite_non_negative, finite_positive};
 
 const STEFAN_BOLTZMANN: f64 = crate::constants::SIGMA_SB;
+/// Half-width of the "at the phase point" band, in ulps of the temperature
+/// scale: 16·ε·max(|T|, |T_phase|) kelvin. See `thermal_phase_change`.
+const PHASE_TEMPERATURE_TOLERANCE_ULPS: f64 = 16.0;
 const MAX_FEM_NODES: u32 = 1_000_000;
 const MAX_FEM_EDGES: u32 = 2_000_000;
 
@@ -104,7 +107,24 @@ pub extern "C" fn thermal_fourier_conduction(
     })
 }
 
-/// Phase-change heating: splits `heat_input` into sensible and latent heat.
+/// Phase change in either direction: splits `heat_input` into sensible and
+/// latent heat.
+///
+/// The exchange is symmetric about `phase_temperature`. Positive `heat_input`
+/// raises the material to the phase point, melts it, and heats the new phase
+/// with whatever is left; negative `heat_input` cools it to the phase point,
+/// freezes it, and cools the new phase. `sensible_heat` and `latent_heat_used`
+/// carry the sign of `heat_input` (positive = absorbed, negative = released)
+/// and satisfy `sensible_heat + latent_heat_used == heat_input` up to rounding,
+/// so a host can always re-derive the energy it supplied. `phase_fraction_delta`
+/// is the signed change of the phase fraction (`+1` complete melting, `-1`
+/// complete freezing); `phase_energy = mass · latent_heat` is the full latent
+/// heat, and `latent_heat == 0` models a material with no phase change (the
+/// whole input stays sensible).
+///
+/// "At the phase point" is decided on a temperature-relative band
+/// (`16·ε·max(|T|, |T_phase|)` kelvin), not by `f64::EPSILON` used as an
+/// absolute temperature.
 ///
 /// # Safety
 ///
@@ -133,33 +153,64 @@ pub extern "C" fn thermal_phase_change(
             return Bool::FALSE;
         }
 
+        // The phase point is a temperature, so "exactly at the phase point"
+        // must be judged on a kelvin scale proportional to the values involved:
+        // `f64::EPSILON` alone is ~2.2e-16 K, while one ulp of a 300 K reading
+        // is ~5.7e-14 K, so the old absolute test could not tell "at the point"
+        // from "one ulp below the point".
+        let temperature_tolerance = PHASE_TEMPERATURE_TOLERANCE_ULPS
+            * f64::EPSILON
+            * temperature.abs().max(phase_temperature.abs());
+
+        let capacity = mass * specific_heat; // J/K
+        let phase_energy = mass * latent_heat; // J, the full latent heat
+        let magnitude = heat_input.abs();
+        let sign = if heat_input > 0.0 { 1.0 } else { -1.0 };
+
+        // A phase change only starts from the correct side of the phase point:
+        // heating melts material that is at or below it, cooling freezes
+        // material that is at or above it. Everything else is single-phase.
+        let approaching = if heat_input > 0.0 {
+            temperature <= phase_temperature + temperature_tolerance
+        } else {
+            temperature >= phase_temperature - temperature_tolerance
+        };
+
+        let mut final_temperature = temperature;
         let mut sensible_heat = heat_input;
         let mut latent_heat_used = 0.0;
-        let mut final_temperature = temperature;
         let mut phase_fraction_delta = 0.0;
-        let phase_energy = mass * latent_heat;
 
-        if heat_input > 0.0 && temperature < phase_temperature {
-            let heat_to_phase = (phase_temperature - temperature) * mass * specific_heat;
-            let used = heat_input.min(heat_to_phase);
-            final_temperature += used / (mass * specific_heat);
-            sensible_heat = used;
-            let remaining = heat_input - used;
-            if remaining > 0.0 && phase_energy > 0.0 {
-                latent_heat_used = remaining.min(phase_energy);
-                phase_fraction_delta = latent_heat_used / phase_energy;
+        if approaching {
+            // Sensible heat still needed to reach the phase point; zero when
+            // the state is already (within tolerance of) it.
+            let gap = (phase_temperature - temperature).abs();
+            let to_phase = if gap <= temperature_tolerance {
+                0.0
+            } else {
+                gap * capacity
+            };
+            let sensible_to_phase = magnitude.min(to_phase);
+            final_temperature += sign * sensible_to_phase / capacity;
+            let remaining = magnitude - sensible_to_phase;
+            if remaining > 0.0 {
+                // Latent exchange, clamped at the full latent heat; anything
+                // left over then heats or cools the new phase, so the report
+                // always accounts for all of `heat_input`.
+                let latent = remaining.min(phase_energy);
+                latent_heat_used = sign * latent;
+                if phase_energy > 0.0 {
+                    phase_fraction_delta = latent_heat_used / phase_energy;
+                }
                 final_temperature = phase_temperature;
+                let after_phase = remaining - latent;
+                if after_phase > 0.0 {
+                    final_temperature += sign * after_phase / capacity;
+                }
+                sensible_heat = heat_input - latent_heat_used;
+            } else {
+                sensible_heat = sign * sensible_to_phase;
             }
-        } else if heat_input > 0.0
-            && (temperature - phase_temperature).abs() <= f64::EPSILON
-            && phase_energy > 0.0
-        {
-            latent_heat_used = heat_input.min(phase_energy);
-            phase_fraction_delta = latent_heat_used / phase_energy;
-            sensible_heat = heat_input - latent_heat_used;
-            final_temperature = phase_temperature + sensible_heat / (mass * specific_heat);
-        } else {
-            final_temperature += heat_input / (mass * specific_heat);
         }
 
         let Some(out_report) = (unsafe { out_report.as_mut() }) else {
@@ -171,7 +222,7 @@ pub extern "C" fn thermal_phase_change(
             sensible_heat,
             latent_heat_used,
             phase_fraction_delta,
-            phase_changed: Bool::from(phase_fraction_delta > 0.0),
+            phase_changed: Bool::from(phase_fraction_delta != 0.0),
         };
         clear_error();
         Bool::TRUE

@@ -1,10 +1,23 @@
-//! Heliophysics — solar wind, magnetosphere, ionosphere, space weather.
+//! Heliophysics — five self-contained solar-wind and space-weather formulas.
 //!
-//! Split out as a new physics domain (PHYSICS_EXPANSION_PLAN.md W2).
-//! Pure-computation module: no `WorldHandle`, no `RigidBody`, no Rapier
-//! state.  All public functions return `Option<f64>` (or tuples thereof)
-//! with `None` on invalid inputs and a prior `set_error` for callers that
-//! need the error code.
+//! This module covers a deliberately narrow slice of the domain. What it
+//! actually provides:
+//!
+//! 1. [`solar_wind_parker_spiral_angle`] — Parker-spiral magnetic-field azimuth
+//!    at a heliocentric distance for a given solar-wind speed and rotation rate.
+//! 2. [`solar_wind_parker_angle_au`] — the same formula with the sidereal
+//!    solar rotation rate (`OMEGA_SUN`).
+//! 3. [`solar_wind_dynamic_pressure`] — ram pressure `ρ·v²` of the solar wind.
+//! 4. [`dst_index_rate`] — Burton-equation `dDst/dt` ring-current rate.
+//! 5. [`jeans_escape_flux`] — exospheric Jeans escape flux.
+//!
+//! Magnetospheric MHD, ionospheric conductivity, coupling functions and the
+//! rest of the domain are *not* implemented here; the earlier module doc
+//! claimed coverage of the whole field and that claim was wrong.
+//!
+//! Pure-computation module: no `WorldHandle`, no `RigidBody`, no Rapier state.
+//! Functions return `Option<f64>` with `None` on invalid inputs and a prior
+//! `set_error` for callers that need the error code.
 
 use crate::error::{ERR_INVALID_ARGUMENT, set_error};
 use crate::math::{finite, finite_positive};

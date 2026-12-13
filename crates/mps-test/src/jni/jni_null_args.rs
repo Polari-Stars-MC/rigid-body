@@ -9,7 +9,7 @@
 //!
 //! The builder case is the mirror image: `cosmosBuilderLockTranslations` used to move
 //! the builder into a fresh allocation and discard the new address, leaving the
-//! Java-side `long` dangling — the next `cosmosBuilderSet*` was a use-after-free and
+//! Java-side `long` dangling - the next `cosmosBuilderSet*` was a use-after-free and
 //! `cosmosBuilderDestroy` a double free.
 //!
 //! The handle guards close the same hole one level earlier: a **non-null but forged**
@@ -17,15 +17,15 @@
 //! through the JNI cast straight into a C entry, which had to classify it inside
 //! `mps-cosmos`' registry before it was safe. The prelude's `checked` guard now
 //! blanks null / misaligned / unregistered values at the JNI boundary, so these
-//! tests feed it `0x0001_0000` — aligned on purpose, so only the liveness
-//! pre-check can refuse it — and require an error code instead of a crash, while
+//! tests feed it `0x0001_0000` - aligned on purpose, so only the liveness
+//! pre-check can refuse it - and require an error code instead of a crash, while
 //! the valid-handle tests below keep proving the success path is untouched.
 
+use ljni::objects::JObject;
 use mps_core::rapier::error::{
     ERR_INVALID_ARGUMENT, ERR_NULL_POINTER, last_error_clear, last_error_code,
 };
-use mps_core::rapier::ffi::{Bool, Vec3, WorldHandle};
-use mps_core::rapier::mirror;
+use mps_core::rapier::ffi::Vec3;
 
 /// The generated entries take `JNIEnv` / `jclass`, but none of the bodies exercised
 /// here touches either. `JNIEnv::from_raw` rejects a null pointer, so hand it a
@@ -269,7 +269,7 @@ fn cosmos_world_entries_reject_a_forged_non_null_handle() {
     let stepped = mps::cosmosWorldStep(test_env(), class, forged, dt);
     assert_eq!(stepped, -2, "a forged world handle must not advance a step");
     // This one entry still casts its world natively (its module is outside the
-    // guarded set), so the refusal is `mps-cosmos`' own registry classify —
+    // guarded set), so the refusal is `mps-cosmos`' own registry classify -
     // an error code either way, which is the point of the assertion.
     assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
 
@@ -360,11 +360,10 @@ fn checked_handles_keep_valid_world_and_builder_handles_working() {
 /// null-world path (`0`) instead of dereferencing the handle, leave the caller's
 /// out-buffer untouched on that path, and then report a live world's real state.
 ///
-/// The mirror half of the test switches the mirror on through its **C** entry:
-/// the enable side of the pair is still C-only, so a JNI entry that answered
-/// from a copy of the counters would keep reporting zero here and the assertion
-/// after the step would fail. Taking the state from the same publish is the
-/// point of the binding.
+/// The mirror half of the test switches the mirror on through its JNI entry, so
+/// a read-back that answered from a copy of the counters would keep reporting
+/// zero here and the assertion after the step would fail. Taking the state from
+/// the same publish is the point of the binding.
 #[test]
 fn diagnostics_entries_answer_a_null_world_and_read_a_live_one() {
     let class = std::ptr::null_mut();
@@ -426,14 +425,10 @@ fn diagnostics_entries_answer_a_null_world_and_read_a_live_one() {
     // zero rather than reach for the missing arena.
     assert_eq!(mps::worldArenaRejectedCommands(test_env(), class, world), 0);
 
-    // Enable the mirror through the C entry (the enable half is still C-only)
-    // and prove the JNI entry observes that same state.
-    let enabled = mirror::world_mirror_enable(world as isize as *mut WorldHandle, 8);
-    assert_eq!(
-        enabled.0,
-        Bool::TRUE.0,
-        "the mirror must accept an 8-body capacity"
-    );
+    // Enable the mirror through its JNI entry and prove the read-back entry
+    // observes that same state: both halves of the binding are exercised.
+    let enabled = mps::worldMirrorEnable(test_env(), class, world, 8);
+    assert_ne!(enabled, 0, "the mirror must accept an 8-body capacity");
     let body = mps::worldInsertRigidBody(
         test_env(),
         class,
@@ -462,6 +457,233 @@ fn diagnostics_entries_answer_a_null_world_and_read_a_live_one() {
         published_overflow, 0,
         "an 8-body mirror cannot drop one body"
     );
+
+    mps::worldDestroy(test_env(), class, world);
+}
+
+// ---------------------------------------------------------------------------
+// Push listeners (s109): the three `MPSNative` entries that hand a Java object
+// to the native event slots.
+//
+// They take an `Object` parameter, which the `jni!` kind table (primitives and
+// arrays only) cannot spell, so they are hand-written `extern "system"` exports
+// with an explicit `export_name`. Nothing in the macro-derived signature guard
+// can see them: these tests pin the ABI shape, the exported symbol names and the
+// descriptor/interface agreement instead. Delivery itself needs a live JVM and
+// is covered by the external JDK harness, which loads the built `mps.dll`.
+// ---------------------------------------------------------------------------
+
+// The exact symbols the Java side resolves. Referencing the unmangled names
+// here fails to **link** if one is renamed or removed - the half a text scan
+// could not prove.
+unsafe extern "system" {
+    #[link_name = "Java_org_polaris2023_mps_MPSNative_worldSetCollisionListener"]
+    fn exported_world_set_collision_listener() -> usize;
+    #[link_name = "Java_org_polaris2023_mps_MPSNative_worldSetContactForceListener"]
+    fn exported_world_set_contact_force_listener() -> usize;
+    #[link_name = "Java_org_polaris2023_mps_MPSNative_worldClearEventListeners"]
+    fn exported_world_clear_event_listeners() -> usize;
+}
+
+/// The JNI shape of a listener setter: `(JNIEnv, jclass, long world, Object
+/// listener) -> boolean`. The coercions below stop compiling if a parameter
+/// type, its order or the return type changes.
+#[test]
+fn listener_entries_keep_their_jni_parameter_shape() {
+    type SetterEntry = for<'env, 'obj> extern "system" fn(
+        ljni::JNIEnv<'env>,
+        ljni::sys::jclass,
+        ljni::sys::jlong,
+        JObject<'obj>,
+    ) -> ljni::sys::jbyte;
+    type ClearEntry = for<'env> extern "system" fn(
+        ljni::JNIEnv<'env>,
+        ljni::sys::jclass,
+        ljni::sys::jlong,
+    ) -> ljni::sys::jbyte;
+
+    let collision: SetterEntry = mps::worldSetCollisionListener;
+    let contact_force: SetterEntry = mps::worldSetContactForceListener;
+    let clear: ClearEntry = mps::worldClearEventListeners;
+
+    assert_eq!(
+        exported_world_set_collision_listener as *const () as usize,
+        collision as *const () as usize,
+        "the collision setter must be exported under its MPSNative JNI name"
+    );
+    assert_eq!(
+        exported_world_set_contact_force_listener as *const () as usize,
+        contact_force as *const () as usize,
+        "the contact-force setter must be exported under its MPSNative JNI name"
+    );
+    assert_eq!(
+        exported_world_clear_event_listeners as *const () as usize, clear as *const () as usize,
+        "the clearing entry must be exported under its MPSNative JNI name"
+    );
+}
+
+/// The Java types a `(J... )V` descriptor declares, in order.
+fn descriptor_parameter_types(signature: &str) -> Vec<&'static str> {
+    let body = signature
+        .strip_prefix('(')
+        .expect("a JNI method descriptor opens with `(`");
+    let body = &body[..body
+        .find(')')
+        .expect("a JNI method descriptor closes its parameter list with `)`")];
+    body.chars()
+        .map(|code| match code {
+            'J' => "long",
+            'I' => "int",
+            'D' => "double",
+            'Z' => "boolean",
+            other => panic!("unexpected JNI descriptor code `{other}`"),
+        })
+        .collect()
+}
+
+/// The parameter types of `default void <method>(...)` in a Java fixture.
+fn java_parameter_types(source: &str, method: &str) -> Vec<String> {
+    let marker = format!("default void {method}(");
+    let open = source
+        .find(&marker)
+        .unwrap_or_else(|| panic!("the fixture declares no `{method}`"))
+        + marker.len();
+    let close = open
+        + source[open..]
+            .find(')')
+            .expect("the fixture method closes its parameter list");
+    source[open..close]
+        .split(',')
+        .map(|parameter| {
+            parameter
+                .split_whitespace()
+                .next()
+                .unwrap_or_default()
+                .to_string()
+        })
+        .filter(|ty| !ty.is_empty())
+        .collect()
+}
+
+/// The descriptor a listener method is resolved with and the Java declaration
+/// the fixture publishes must agree: they are the two halves of one contract,
+/// and a mismatch makes registration answer `false` with a `NoSuchMethodError`
+/// the host never associates with the interface.
+#[test]
+fn listener_interface_signatures_match_their_jni_descriptors() {
+    assert_eq!(
+        descriptor_parameter_types(mps::COLLISION_SIGNATURE),
+        ["long", "long", "int"],
+        "the collision descriptor must name the two handles and the started flag"
+    );
+    assert_eq!(
+        descriptor_parameter_types(mps::CONTACT_FORCE_SIGNATURE).len(),
+        10,
+        "the contact-force descriptor must carry two handles plus eight doubles"
+    );
+
+    let path = crate::fixture_paths::project_root()
+        .join("crates/mps-test/java/recording-events/org/polaris2023/mps/MpsEventListener.java");
+    let source = std::fs::read_to_string(&path).unwrap_or_else(|error| {
+        panic!(
+            "cannot read the listener interface fixture {}: {error}",
+            path.display()
+        )
+    });
+
+    for (method, signature) in [
+        ("onCollision", mps::COLLISION_SIGNATURE),
+        ("onContactForce", mps::CONTACT_FORCE_SIGNATURE),
+    ] {
+        assert_eq!(
+            java_parameter_types(&source, method),
+            descriptor_parameter_types(signature),
+            "`{method}` is declared with a parameter list the native descriptor \
+             `{signature}` does not match, so registering a listener would fail"
+        );
+    }
+}
+
+/// Null and forged world handles are refused with the established codes, before
+/// any JNI reference is created: a null listener on a dead world must not be
+/// pinned, registered or leaked.
+#[test]
+fn listener_entries_reject_null_and_forged_worlds() {
+    let class = std::ptr::null_mut();
+
+    last_error_clear();
+    assert_eq!(
+        mps::worldSetCollisionListener(test_env(), class, 0, JObject::null()),
+        0,
+        "a null world must be refused"
+    );
+    assert_eq!(
+        last_error_code(),
+        ERR_NULL_POINTER,
+        "a null world must be reported as ERR_NULL_POINTER"
+    );
+
+    last_error_clear();
+    assert_eq!(
+        mps::worldSetContactForceListener(test_env(), class, 0x0001_0000, JObject::null()),
+        0,
+        "a forged world must be refused"
+    );
+    assert_eq!(
+        last_error_code(),
+        ERR_INVALID_ARGUMENT,
+        "a forged handle must be reported as ERR_INVALID_ARGUMENT"
+    );
+
+    last_error_clear();
+    assert_eq!(
+        mps::worldClearEventListeners(test_env(), class, 0),
+        0,
+        "a null world has no listeners to clear"
+    );
+    assert_eq!(last_error_code(), ERR_NULL_POINTER);
+}
+
+/// A null listener is the Java spelling of "unregister this kind": on a live
+/// world it answers `true` without creating a JNI reference, and leaves the
+/// world fully usable.
+#[test]
+fn listener_entries_clear_on_a_live_world() {
+    let class = std::ptr::null_mut();
+    let world = mps::worldCreate(test_env(), class, 0.0, -9.81, 0.0);
+    assert_ne!(world, 0, "world creation must succeed");
+
+    assert_eq!(
+        mps::worldSetCollisionListener(test_env(), class, world, JObject::null()),
+        1,
+        "a null listener must clear the collision slot"
+    );
+    assert_eq!(
+        mps::worldSetContactForceListener(test_env(), class, world, JObject::null()),
+        1,
+        "a null listener must clear the contact-force slot"
+    );
+    assert_eq!(
+        mps::worldClearEventListeners(test_env(), class, world),
+        1,
+        "clearing an empty listener set must still succeed"
+    );
+
+    // The world must be untouched by the listener bookkeeping: a body insert and
+    // a step still work, and the destroy path (which detaches listeners) returns
+    // normally.
+    let body = mps::worldInsertRigidBody(
+        test_env(),
+        class,
+        world,
+        mps::rigidBodyBuilderBuild(
+            test_env(),
+            class,
+            mps::rigidBodyBuilderCreate(test_env(), class, 0),
+        ),
+    );
+    assert_ne!(body, 0, "body insertion must succeed");
+    mps::worldStep(test_env(), class, world, 1.0 / 60.0);
 
     mps::worldDestroy(test_env(), class, world);
 }

@@ -126,6 +126,33 @@ pub const PRECISION_F32: u32 = 0;
 /// The kernels compute in 64-bit floats.
 pub const PRECISION_F64: u32 = 1;
 
+// ── Device class codes ──────────────────────────────────────────────────────
+//
+// `MpsGpuInfoV1::class` answers with one of these, so a report and the host's
+// own `DeviceClass` agree on what kind of adapter produced the numbers without
+// sharing a type. The numbers are the published `MPS_FLUID_DEVICE_CLASS_*`
+// values, which is what lets the host map a code onto its own enum by a cast.
+//
+// The five classes are the ones the engine models. There is deliberately no
+// separate "NPU" or "CPU" code: a backend whose device is an accelerator that
+// owns its memory (an Ascend NPU, an OpenCL FPGA) answers
+// [`DEVICE_CLASS_DISCRETE`], and a device that is the CPU itself answers
+// [`DEVICE_CLASS_SOFTWARE`], which is the class the wgpu backend reports for
+// `wgpu::DeviceType::Cpu`. A backend must not invent a code outside this set:
+// the host answers [`DEVICE_CLASS_UNKNOWN`] for anything else, and a report
+// that said "unknown adapter" for a device the user owns would be a bug.
+
+/// A discrete accelerator with its own memory: a discrete GPU, or an NPU.
+pub const DEVICE_CLASS_DISCRETE: u32 = 0;
+/// An integrated GPU sharing system memory (an Intel iGPU, an Apple M-series).
+pub const DEVICE_CLASS_INTEGRATED: u32 = 1;
+/// A GPU exposed by a virtualisation / remote-desktop layer.
+pub const DEVICE_CLASS_VIRTUAL: u32 = 2;
+/// A CPU implementation of the API, i.e. the CPU is the compute device.
+pub const DEVICE_CLASS_SOFTWARE: u32 = 3;
+/// The API did not report a class.
+pub const DEVICE_CLASS_UNKNOWN: u32 = 4;
+
 /// Neighbour cells a particle can touch (`3 x 3 x 3`).
 pub const NEIGHBOR_CELLS: u32 = 27;
 /// Stride of the fluid input's cell table: the 27 slots plus one pad word.
@@ -202,7 +229,9 @@ pub struct MpsGpuInfoV1 {
     pub vendor_name: [u8; TEXT_VENDOR],
     /// The graphics API actually in use (`GpuBackend` discriminant).
     pub backend: u32,
-    /// The adapter class (`DeviceClass` discriminant).
+    /// The adapter class, one of [`DEVICE_CLASS_DISCRETE`],
+    /// [`DEVICE_CLASS_INTEGRATED`], [`DEVICE_CLASS_VIRTUAL`],
+    /// [`DEVICE_CLASS_SOFTWARE`] or [`DEVICE_CLASS_UNKNOWN`].
     pub class: u32,
     /// The vendor's PCI id, or `0` when unknown.
     pub vendor: u32,

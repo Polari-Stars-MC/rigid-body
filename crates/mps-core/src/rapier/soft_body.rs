@@ -4233,6 +4233,10 @@ fn sb_deserialize_body(c: &mut SbCursor) -> Option<SoftBody> {
         corotated,
         tetra_rest_shapes,
         neo_hookean,
+        // A restored body is a different topology than the mirror was built
+        // from even when the blob describes the same counts, so it takes a
+        // fresh revision and the mirror rebuilds on the next prepare.
+        topology_revision: crate::rapier::soft_data::next_topology_revision(),
     })
 }
 

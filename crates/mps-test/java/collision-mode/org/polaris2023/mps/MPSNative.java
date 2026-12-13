@@ -49,5 +49,43 @@ public final class MPSNative {
     public static native long colliderBuilderCreate(int type, double x, double y, double z);
     public static native long colliderBuilderCreateCompoundBoxesArray(double[] boxes, int count);
     public static native void colliderBuilderDestroy(long builder);
+
+    /**
+     * Reserves the lock-free pose mirror and switches it on; {@code capacity} caps
+     * how many bodies one publish carries. Returns false for a null/stale world and
+     * for a capacity outside 1..=MAX_MIRROR_BODIES (0 included). Takes the world
+     * gate, so enable it before stepping.
+     */
+    public static native boolean worldMirrorEnable(long world, int capacity);
+
+    /** Switches the pose mirror off; later pose reads answer 0 with error 5 (unsupported). */
+    public static native boolean worldMirrorDisable(long world);
+
+    /** Tick of the last completed mirror publish, 0 while the mirror is off or before the first step. */
+    public static native long worldMirrorTick(long world);
+
+    /** Writes 7 doubles (translation xyz, rotation wxyz) into the native address; returns 7 on success. */
+    public static native int worldBodyPoseMirror(long world, long body, long outValues, int capacity);
+
+    /**
+     * Writes the 7-value pose interpolated between the two most recent publishes:
+     * alpha 0 is the previous tick, 1 the current one (both bit-exact), and the
+     * value is clamped to [0, 1].
+     */
+    public static native int worldMirrorPoseBlend(long world, long body, double alpha, long outValues, int capacity);
+
+    /**
+     * Enables the lock-free command ingress with the given slot count (rounded up to
+     * a power of two). While it is on, force and torque writes queue a command for
+     * the next step instead of taking the world gate.
+     */
+    public static native boolean worldIngressEnable(long world, int capacity);
+
+    /** Disables the ingress; commands already queued are still applied by the next step. */
+    public static native boolean worldIngressDisable(long world);
+
+    /** Commands queued on the ingress ring but not yet applied; 0 without a world or ring. */
+    public static native int worldIngressPending(long world);
+
     public static native int abiLastErrorCode();
 }

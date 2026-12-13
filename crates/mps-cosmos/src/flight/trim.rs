@@ -51,6 +51,14 @@
 //! [`airframe_principal_inertia`], and keeps the constant out of the residual:
 //! [`trim_residual`] takes the inertia explicitly, so a caller that does know the
 //! body's mass properties can evaluate the same residual against them.
+//!
+//! That explicit argument is also how a host injects a real tensor: a controller
+//! can carry a principal-inertia override
+//! ([`super::controller::FlightController::set_principal_inertia`], published as
+//! `cosmos_flight_set_principal_inertia`), and [`Trimmer::trim_with_inertia`] is
+//! the solver entry point that consumes it. The estimate stays the fallback, not a
+//! constant, so an airframe whose tensor nobody knows still gets a proportional
+//! residual.
 
 use super::dynamics::{FlightControls, RigidBodyState, default_airfoil, total_forces_and_moments};
 use super::{Atmosphere, Gravity};
@@ -118,7 +126,9 @@ pub(crate) const TOLERANCE_ANGULAR: f64 = 1.0e-4;
 /// airframe whose Rapier mass properties are a factor of a few away gets a residual
 /// off by the same factor, which is the behaviour a convergence criterion wants
 /// (proportional, not arbitrary). A caller that does know the real tensor should
-/// pass it to [`trim_residual`] instead.
+/// pass it to [`trim_residual`], or set it on the controller
+/// ([`super::controller::FlightController::set_principal_inertia`]) so
+/// [`Trimmer::trim_with_inertia`] divides by it instead of by this estimate.
 ///
 /// `None` for a non-positive or non-finite mass or rotor radius, or a radius whose
 /// squared value leaves the f64 range.
@@ -135,6 +145,23 @@ pub fn airframe_principal_inertia(mass: f64, rotor: &RotorParams) -> Option<Vect
     Some(Vector::new(transverse, transverse, axial))
 }
 
+/// Whether `inertia` is a principal tensor this module can divide a moment by:
+/// every component finite and **strictly positive**.
+///
+/// The one definition of that domain, used by [`trim_residual`] (the residual is
+/// undefined otherwise), by [`Trimmer::trim_with_inertia`] (a caller-supplied
+/// override), and by [`super::controller::FlightController::set_principal_inertia`]
+/// (the ABI's setter refuses the value at the door instead of letting every later
+/// trim fail).
+pub(crate) fn principal_inertia_valid(inertia: Vector) -> bool {
+    inertia.x.is_finite()
+        && inertia.y.is_finite()
+        && inertia.z.is_finite()
+        && inertia.x > 0.0
+        && inertia.y > 0.0
+        && inertia.z > 0.0
+}
+
 /// The residual [`Trimmer::trim`] drives to zero, evaluated at `controls` for
 /// `target`.
 ///
@@ -145,9 +172,10 @@ pub fn airframe_principal_inertia(mass: f64, rotor: &RotorParams) -> Option<Vect
 ///
 /// `inertia` is the body-frame principal inertia in kg·m² the moment is divided
 /// by. [`airframe_principal_inertia`] is the estimate [`Trimmer::trim`] itself
-/// uses; this entry point takes it as an argument so the residual can be evaluated
-/// against an airframe's real mass properties (and so the mirror tests can pin the
-/// units without a hidden constant). Hover ignores it — see below.
+/// uses ([`Trimmer::trim_with_inertia`] takes an override instead); this entry
+/// point takes it as an argument so the residual can be evaluated against an
+/// airframe's real mass properties (and so the mirror tests can pin the units
+/// without a hidden constant). Hover ignores it — see below.
 ///
 /// [`FlightTarget::Hover`] reports a **zero** angular residual by construction: it
 /// solves force balance only, and the yaw moment the tail rotor exists for is
@@ -217,13 +245,7 @@ pub fn trim_residual(
     let a_ang = match *target {
         FlightTarget::Hover { .. } => Vector::ZERO,
         FlightTarget::LevelFlight { .. } => {
-            if !inertia.x.is_finite()
-                || !inertia.y.is_finite()
-                || !inertia.z.is_finite()
-                || inertia.x <= 0.0
-                || inertia.y <= 0.0
-                || inertia.z <= 0.0
-            {
+            if !principal_inertia_valid(inertia) {
                 return None;
             }
             Vector::new(
@@ -282,9 +304,10 @@ pub struct TrimControls {
     /// Residual angular acceleration magnitude at the solution (rad/s²):
     /// `|I⁻¹ · moment_body|`, the body-frame Euler acceleration the controls leave
     /// over, with `I` the principal inertia of
-    /// [`airframe_principal_inertia`] (or the one the caller passed to
-    /// [`trim_residual`]). Not a placeholder: an airframe with four times the
-    /// inertia reports a quarter of the angular residual for the same moment.
+    /// [`airframe_principal_inertia`] (or the tensor the caller passed to
+    /// [`trim_residual`] / [`Trimmer::trim_with_inertia`]). Not a placeholder: an
+    /// airframe with four times the inertia reports a quarter of the angular
+    /// residual for the same moment.
     pub residual_ang: f64,
     /// Number of Newton iterations taken.
     pub iterations: u32,
@@ -294,9 +317,11 @@ pub struct TrimControls {
 pub struct Trimmer;
 
 impl Trimmer {
-    /// Trim the aircraft.  Returns the controls that produce a zero
-    /// acceleration residual plus a convergence report, or a [`TrimError`]
-    /// when Newton fails to converge.
+    /// Trim the aircraft against the airframe's estimated principal inertia.
+    ///
+    /// This is [`Trimmer::trim_with_inertia`] with no override: the angular
+    /// residual of a level-flight trim is divided by
+    /// [`airframe_principal_inertia`]'s thin-disc estimate.
     ///
     /// `tail_boom` is the distance from the centre of gravity to the tail rotor
     /// (m): the lever arm the anti-torque force is derived from.
@@ -310,6 +335,58 @@ impl Trimmer {
         flat_plate_area: f64,
         tail_boom: f64,
         stations: u32,
+    ) -> Result<TrimControls, TrimError> {
+        Self::trim_with_inertia(
+            target,
+            rotor,
+            tail_rotor,
+            atmosphere,
+            gravity,
+            rotor_omega,
+            flat_plate_area,
+            tail_boom,
+            stations,
+            None,
+        )
+    }
+
+    /// Trim the aircraft, dividing the body-frame moment by `inertia` when one is
+    /// supplied.
+    ///
+    /// The solver reports two residuals, both as accelerations:
+    ///
+    /// - `residual_lin` is `|force_world / mass|` in m/s²;
+    /// - `residual_ang` is `|I⁻¹ · moment_body|` in rad/s², with `I` the principal
+    ///   inertia the moment is divided by.
+    ///
+    /// `inertia` is that tensor, in kg·m² on the body axes. `None` means "use the
+    /// airframe estimate" ([`airframe_principal_inertia`], derived from the target
+    /// mass and the main-rotor radius), which is what [`Trimmer::trim`] does. A
+    /// `Some` value replaces the estimate for a [`FlightTarget::LevelFlight`] trim
+    /// (the only target that consumes one) and must be finite and strictly
+    /// positive; a tensor outside that domain is [`TrimError::BadInputs`]. Hover
+    /// reports a zero angular residual by construction and therefore ignores the
+    /// override rather than validating a number it does not use.
+    ///
+    /// Supplying the real tensor does not change the trimmed controls' *existence*,
+    /// only the scale of the angular residual and therefore the weighting the
+    /// damped Gauss–Newton step gives it: a heavier (larger-`I`) airframe is left
+    /// with proportionally less Euler acceleration for the same moment.
+    ///
+    /// `tail_boom` is the distance from the centre of gravity to the tail rotor
+    /// (m): the lever arm the anti-torque force is derived from.
+    #[allow(clippy::too_many_arguments)]
+    pub fn trim_with_inertia(
+        target: &FlightTarget,
+        rotor: &RotorParams,
+        tail_rotor: &RotorParams,
+        atmosphere: &dyn Atmosphere,
+        gravity: &dyn Gravity,
+        rotor_omega: f64,
+        flat_plate_area: f64,
+        tail_boom: f64,
+        stations: u32,
+        inertia: Option<Vector>,
     ) -> Result<TrimControls, TrimError> {
         if !rotor.valid() || !tail_rotor.valid() || !tail_boom.is_finite() || tail_boom <= 0.0 {
             return Err(TrimError::BadInputs);
@@ -360,17 +437,24 @@ impl Trimmer {
             }
         };
 
-        // The principal inertia the angular residual is divided by: the airframe
-        // estimate from the target mass and the rotor geometry, never a constant.
-        // Hover reports a zero angular residual by construction, so it does not
-        // consume one (and is not handed a made-up value); level flight needs the
-        // estimate and fails on bad inputs when the target mass/radius cannot
-        // support one.
+        // The principal inertia the angular residual is divided by: a caller
+        // override (the body's real tensor) when one is supplied, otherwise the
+        // airframe estimate from the target mass and the rotor geometry — never a
+        // constant. Hover reports a zero angular residual by construction, so it
+        // does not consume one (and is not handed a made-up value); level flight
+        // needs one and fails on bad inputs when the target mass/radius cannot
+        // support an estimate, or when an override is outside the tensor domain.
         let inertia = match *target {
             FlightTarget::Hover { .. } => Vector::ZERO,
-            FlightTarget::LevelFlight { mass, .. } => {
-                airframe_principal_inertia(mass, rotor).ok_or(TrimError::BadInputs)?
-            }
+            FlightTarget::LevelFlight { mass, .. } => match inertia {
+                Some(inertia) => {
+                    if !principal_inertia_valid(inertia) {
+                        return Err(TrimError::BadInputs);
+                    }
+                    inertia
+                }
+                None => airframe_principal_inertia(mass, rotor).ok_or(TrimError::BadInputs)?,
+            },
         };
 
         let residual = |controls: &FlightControls| -> Option<(Vector, Vector, FlightControls)> {

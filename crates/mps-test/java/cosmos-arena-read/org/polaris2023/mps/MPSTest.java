@@ -65,7 +65,7 @@ public final class MPSTest {
      * the arena layout and the ABI are versioned independently, and the fixture
      * exists to keep that distinction honest from the Java side.
      */
-    private static final int COSMOS_ABI_VERSION = 6;
+    private static final int COSMOS_ABI_VERSION = 7;
 
     // ── Command protocol v3 (host to engine) ───────────────────────────
     private static final int PROTOCOL_VERSION = 3;

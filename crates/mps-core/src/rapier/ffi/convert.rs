@@ -197,18 +197,25 @@ pub fn live_body_mut<'w>(
 /// rapier's `insert_with_parent` (vehicle chassis, character body, servo body,
 /// articulation links, soft-body / fluid / granular proxies, sensor zones) are
 /// reached only through a body handle the caller already holds, so they are
-/// tracked through their parent body instead of a second registry.
+/// accepted through their parent body instead of a second registry — and only
+/// while that parent body is itself a body this world minted. A parented
+/// collider whose parent is not live here (a stale handle, or a handle decoded
+/// from another world) stays rejected.
 #[inline]
 pub fn live_collider<'w>(
     colliders: &'w rapier3d::prelude::ColliderSet,
     live: &std::collections::HashSet<ColliderHandleRaw>,
+    live_bodies: &std::collections::HashSet<RigidBodyHandleRaw>,
     handle: ColliderHandleRaw,
 ) -> Option<&'w rapier3d::prelude::Collider> {
     let collider = colliders.get(unpack_collider_handle(handle))?;
-    if live.contains(&handle) || collider.parent().is_some() {
+    if live.contains(&handle) {
         return Some(collider);
     }
-    None
+    let parent = collider.parent()?;
+    live_bodies
+        .contains(&pack_rigid_body_handle(parent))
+        .then_some(collider)
 }
 
 /// Mutable counterpart of [`live_collider`].
@@ -216,13 +223,17 @@ pub fn live_collider<'w>(
 pub fn live_collider_mut<'w>(
     colliders: &'w mut rapier3d::prelude::ColliderSet,
     live: &std::collections::HashSet<ColliderHandleRaw>,
+    live_bodies: &std::collections::HashSet<RigidBodyHandleRaw>,
     handle: ColliderHandleRaw,
 ) -> Option<&'w mut rapier3d::prelude::Collider> {
     let collider = colliders.get_mut(unpack_collider_handle(handle))?;
-    if live.contains(&handle) || collider.parent().is_some() {
+    if live.contains(&handle) {
         return Some(collider);
     }
-    None
+    let parent = collider.parent()?;
+    live_bodies
+        .contains(&pack_rigid_body_handle(parent))
+        .then_some(collider)
 }
 
 pub(crate) fn body_status_to_rapier(status: BodyStatus) -> rapier3d::prelude::RigidBodyType {

@@ -1993,6 +1993,65 @@ impl CosmosWorld {
         Some(controller.trim(target))
     }
 
+    /// Store a principal-inertia override (kg·m² on the body axes) on the
+    /// controller bound to `handle`.
+    ///
+    /// Returns `false` when there is no controller for that body **or** the tensor
+    /// is outside the domain a principal inertia has to satisfy (every component
+    /// finite and strictly positive); nothing is written in either case. The
+    /// caller distinguishes the two by
+    /// [`Self::flight_controller_exists`], which is what the C entry does before it
+    /// reports a status code.
+    pub fn flight_set_principal_inertia(
+        &mut self,
+        handle: RigidBodyHandle,
+        inertia: Vector,
+    ) -> bool {
+        self.flight_controllers
+            .get_mut(Self::body_slot(handle))
+            .and_then(Option::as_mut)
+            .is_some_and(|controller| controller.set_principal_inertia(inertia))
+    }
+
+    /// Drop the principal-inertia override of the controller bound to `handle`,
+    /// returning it to the airframe estimate.
+    ///
+    /// `false` only when the body has no controller; a controller without an
+    /// override answers `true` (removing an absent override is a no-op, not a
+    /// failure).
+    pub fn flight_clear_principal_inertia(&mut self, handle: RigidBodyHandle) -> bool {
+        let Some(controller) = self
+            .flight_controllers
+            .get_mut(Self::body_slot(handle))
+            .and_then(Option::as_mut)
+        else {
+            return false;
+        };
+        controller.clear_principal_inertia();
+        true
+    }
+
+    /// The principal inertia a trim of `handle`'s controller currently divides its
+    /// angular residual by: the override when set, otherwise the thin-disc estimate
+    /// built from the body's own mass and the configured main-rotor radius.
+    ///
+    /// `None` when there is no controller (or the handle names no live body), and
+    /// `Some(None)` when there is one but neither an override nor an estimate is
+    /// available — a zero-mass body (Rapier reports `0` for a fixed body) or a
+    /// degenerate rotor radius. The C entry maps the two cases to two different
+    /// status codes, which is why the shape is nested.
+    pub fn flight_effective_principal_inertia(
+        &self,
+        handle: RigidBodyHandle,
+    ) -> Option<Option<Vector>> {
+        let controller = self
+            .flight_controllers
+            .get(Self::body_slot(handle))?
+            .as_ref()?;
+        let mass = self.body_mass(handle)?;
+        Some(controller.effective_principal_inertia(mass))
+    }
+
     /// Advance one step.
     ///
     /// The path is chosen by the `orbit_integration` configuration:

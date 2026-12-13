@@ -1320,9 +1320,13 @@ pub extern "C" fn world_copy_collider(
             return std::ptr::null_mut();
         };
 
-        let Some(collider) =
-            live_collider(&world.inner.colliders, &world.inner.live_colliders, handle).cloned()
-        else {
+        let Some(collider) = live_collider(
+            &world.inner.colliders,
+            &world.inner.live_colliders,
+            &world.inner.live_bodies,
+            handle,
+        )
+        .cloned() else {
             set_error(ERR_NOT_FOUND, "collider not found");
             return std::ptr::null_mut();
         };
@@ -1364,9 +1368,12 @@ pub extern "C" fn collider_get_translation(
             return Vec3::default();
         };
 
-        let Some(collider) =
-            live_collider(&world.inner.colliders, &world.inner.live_colliders, handle)
-        else {
+        let Some(collider) = live_collider(
+            &world.inner.colliders,
+            &world.inner.live_colliders,
+            &world.inner.live_bodies,
+            handle,
+        ) else {
             set_error(ERR_NOT_FOUND, "collider not found");
             return Vec3::default();
         };
@@ -1389,9 +1396,12 @@ pub extern "C" fn collider_get_shape_count(
         };
 
         // Invalid handle: return 0 instead of panicking across the FFI boundary.
-        let Some(collider) =
-            live_collider(&world.inner.colliders, &world.inner.live_colliders, handle)
-        else {
+        let Some(collider) = live_collider(
+            &world.inner.colliders,
+            &world.inner.live_colliders,
+            &world.inner.live_bodies,
+            handle,
+        ) else {
             set_error(ERR_NOT_FOUND, "collider not found");
             return 0;
         };
@@ -1436,9 +1446,12 @@ pub extern "C" fn collider_get_rotation(
             return Quat::default();
         };
 
-        let Some(collider) =
-            live_collider(&world.inner.colliders, &world.inner.live_colliders, handle)
-        else {
+        let Some(collider) = live_collider(
+            &world.inner.colliders,
+            &world.inner.live_colliders,
+            &world.inner.live_bodies,
+            handle,
+        ) else {
             set_error(ERR_NOT_FOUND, "collider not found");
             return Quat::default();
         };
@@ -1484,6 +1497,7 @@ pub extern "C" fn collider_set_pose(
         let Some(collider) = live_collider_mut(
             &mut world.inner.colliders,
             &world.inner.live_colliders,
+            &world.inner.live_bodies,
             handle,
         ) else {
             set_error(ERR_NOT_FOUND, "collider not found");
@@ -1517,6 +1531,7 @@ pub extern "C" fn collider_set_translation(
         let Some(collider) = live_collider_mut(
             &mut world.inner.colliders,
             &world.inner.live_colliders,
+            &world.inner.live_bodies,
             handle,
         ) else {
             set_error(ERR_NOT_FOUND, "collider not found");
@@ -1550,6 +1565,7 @@ pub extern "C" fn collider_set_rotation(
         let Some(collider) = live_collider_mut(
             &mut world.inner.colliders,
             &world.inner.live_colliders,
+            &world.inner.live_bodies,
             handle,
         ) else {
             set_error(ERR_NOT_FOUND, "collider not found");
@@ -1598,6 +1614,7 @@ pub extern "C" fn collider_set_sensor(
         let Some(collider) = live_collider_mut(
             &mut world.inner.colliders,
             &world.inner.live_colliders,
+            &world.inner.live_bodies,
             handle,
         ) else {
             set_error(ERR_NOT_FOUND, "collider not found");
@@ -1725,9 +1742,12 @@ pub extern "C" fn collider_get_rolling_resistance(
             set_error(ERR_NULL_POINTER, "world is null");
             return 0.0;
         };
-        let Some(collider) =
-            live_collider(&world.inner.colliders, &world.inner.live_colliders, handle)
-        else {
+        let Some(collider) = live_collider(
+            &world.inner.colliders,
+            &world.inner.live_colliders,
+            &world.inner.live_bodies,
+            handle,
+        ) else {
             set_error(ERR_NOT_FOUND, "collider not found");
             return 0.0;
         };
@@ -1770,6 +1790,7 @@ pub extern "C" fn collider_set_friction_combine_rule(
         let Some(collider) = live_collider_mut(
             &mut world.inner.colliders,
             &world.inner.live_colliders,
+            &world.inner.live_bodies,
             handle,
         ) else {
             set_error(ERR_NOT_FOUND, "collider not found");
@@ -1806,6 +1827,7 @@ pub extern "C" fn collider_set_restitution_combine_rule(
         let Some(collider) = live_collider_mut(
             &mut world.inner.colliders,
             &world.inner.live_colliders,
+            &world.inner.live_bodies,
             handle,
         ) else {
             set_error(ERR_NOT_FOUND, "collider not found");
@@ -1854,6 +1876,7 @@ pub extern "C" fn collider_set_collision_groups(
         let Some(collider) = live_collider_mut(
             &mut world.inner.colliders,
             &world.inner.live_colliders,
+            &world.inner.live_bodies,
             handle,
         ) else {
             set_error(ERR_NOT_FOUND, "collider not found");
@@ -1895,6 +1918,7 @@ pub extern "C" fn collider_set_solver_groups(
         let Some(collider) = live_collider_mut(
             &mut world.inner.colliders,
             &world.inner.live_colliders,
+            &world.inner.live_bodies,
             handle,
         ) else {
             set_error(ERR_NOT_FOUND, "collider not found");
@@ -1936,6 +1960,7 @@ pub extern "C" fn collider_set_active_events(
         let Some(collider) = live_collider_mut(
             &mut world.inner.colliders,
             &world.inner.live_colliders,
+            &world.inner.live_bodies,
             handle,
         ) else {
             set_error(ERR_NOT_FOUND, "collider not found");
@@ -1979,6 +2004,7 @@ pub extern "C" fn collider_set_active_hooks(
         let Some(collider) = live_collider_mut(
             &mut world.inner.colliders,
             &world.inner.live_colliders,
+            &world.inner.live_bodies,
             handle,
         ) else {
             set_error(ERR_NOT_FOUND, "collider not found");
@@ -2057,9 +2083,12 @@ pub extern "C" fn collider_get_density(
             return 0.0;
         };
 
-        let Some(collider) =
-            live_collider(&world.inner.colliders, &world.inner.live_colliders, handle)
-        else {
+        let Some(collider) = live_collider(
+            &world.inner.colliders,
+            &world.inner.live_colliders,
+            &world.inner.live_bodies,
+            handle,
+        ) else {
             set_error(ERR_NOT_FOUND, "collider not found");
             return 0.0;
         };

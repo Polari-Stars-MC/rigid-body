@@ -1,6 +1,6 @@
 //! `mps_cosmos::frame_scope` tests -- guarding the frame scope (P2).
 //!
-//! Five assertion groups, each matching a boundary that an earlier decision wrote down:
+//! Seven assertion groups, each matching a boundary that an earlier decision wrote down:
 //!
 //! 1. **An empty scope costs nothing**: with no body assigned, `is_active() == false` and `step` behaves
 //!    bit-identically to before the change (that is the hard "do not change the default path" constraint).
@@ -9,7 +9,11 @@
 //! 3. **recenter leaves the dynamics alone**: after a world translation the in-frame coordinates are bit-identical and only the root-frame view moves;
 //!    the subsequent stepping trajectory is bit-identical to the untranslated case.
 //! 4. **Refuse to silently compute wrong**: a rotating frame, `RapierForce`, a `*Kahan` mode and non-finite coordinates all fail explicitly.
-//! 5. **No contact across frames**: each frame gets its own collision group, and groups of different frames fail the test.
+//! 5. **No contact across frames**: each frame gets its own collision group, groups of different frames fail the test, and
+//!    frames whose index does not fit a distinct bit are fail-closed instead of borrowing another frame's bit.
+//! 6. **Displacement to a root-frame point** goes through the graph's nearest-common-ancestor path (and its resolvability
+//!    gate) rather than a hand-rolled subtraction at the root, and agrees with `CelestialSource::offset_to`.
+//! 7. **`Anchored` is the convergent shape** of the (frame, coordinate) pair, and its accessors reproduce the pair exactly.
 //!
 
 #[cfg(test)]
@@ -17,6 +21,7 @@ mod tests {
     use mps_cosmos::bodies::satellite_builder;
     use mps_cosmos::frame_scope::{FrameLocalState, FrameScope};
     use mps_cosmos::frames::{Anchored, FrameError, FrameGraph};
+    use mps_cosmos::gravity::CelestialSource;
     use mps_cosmos::offset::{Offset, Position};
     use mps_cosmos::world::{CosmosWorld, CosmosWorldConfig, OrbitIntegration, StepResult};
     use mps_formula::celestial_data::{CelestialBodyId, get_celestial_body};
@@ -692,6 +697,205 @@ mod tests {
         );
     }
 
+    /// The frame -> collision-group mapping must be injective: frames 31 / 32 / 64 apart must not share a bit.
+    ///
+    /// `Group` is a 32-bit mask and bit 0 belongs to frame-less bodies, so **31** frame groups exist. The old mapping
+    /// (`1 + index % 31`) folded frame 0 and frame 31 onto the same bit, and rapier's two-way test then let them
+    /// contact across frames - the single thing this gate exists to prevent, and it happened silently. Now indices
+    /// `0..=30` map to bits 1..=31 injectively, and higher indices get `InteractionGroups::none()`: no contact at all,
+    /// instead of borrowing a bit that belongs to another frame.
+    #[test]
+    fn collision_groups_do_not_alias_across_31_frames() {
+        const FRAMES: usize = 65; // 0..=64 covers the 31/32/62/64 differences
+        let mut scope = FrameScope::new();
+        let root = scope.graph_mut().add_root();
+        let mut handles = Vec::with_capacity(FRAMES);
+        // Frame 0 is the root; the rest are siblings, so every index really is distinct.
+        for i in 0..FRAMES {
+            let frame = if i == 0 {
+                root
+            } else {
+                scope
+                    .graph_mut()
+                    .add_child(root, Offset::ZERO, None)
+                    .unwrap()
+            };
+            assert_eq!(frame.index(), i as u32, "frame indices are sequential");
+            let h = RigidBodyHandle::from_raw_parts(i as u32, 0);
+            scope.assign(h, frame, Vector::ZERO, Vector::ZERO).unwrap();
+            handles.push(h);
+        }
+        let groups: Vec<_> = handles
+            .iter()
+            .map(|h| scope.collision_groups_for(*h).unwrap())
+            .collect();
+
+        // 0..=30: one distinct bit each, never bit 0 (frame-less default membership).
+        for i in 0..=30usize {
+            assert_eq!(
+                groups[i].memberships.bits(),
+                1u32 << (1 + i as u32),
+                "frame {i} owns bit {}",
+                1 + i
+            );
+            assert_eq!(
+                groups[i].memberships.bits() & 1,
+                0,
+                "frame {i} must not occupy GROUP_1 (bit 0)"
+            );
+            assert!(groups[i].test(groups[i]), "frame {i} must contact itself");
+        }
+        // Every distinct pair among the representable frames fails the two-way test.
+        for i in 0..=30usize {
+            for j in (i + 1)..=30usize {
+                assert!(
+                    !groups[i].test(groups[j]),
+                    "frames {i} and {j} must not share a collision bit"
+                );
+            }
+        }
+        // The concrete aliasing cases the modulo mapping got wrong.
+        for &(a, b) in &[(0usize, 31usize), (1, 32), (0, 62), (5, 64), (31, 62)] {
+            assert!(
+                !groups[a].test(groups[b]),
+                "frames {a} and {b} (difference {}) must not contact",
+                b - a
+            );
+        }
+        // Beyond bit 31 the answer is fail-closed: no membership, no contact, not a borrowed bit.
+        for &i in &[31usize, 32, 62, 64] {
+            assert_eq!(
+                groups[i].memberships.bits(),
+                0,
+                "frame {i} must not claim a membership bit that belongs to another frame"
+            );
+            assert!(
+                !groups[i].test(groups[i]),
+                "frame {i} is fail-closed: a frame that cannot be told apart may not touch anything"
+            );
+        }
+    }
+
+    // ------------------------------------------------------- 6. Displacement to a root-frame point
+
+    /// In the **root frame** `offset_to_root_point` is one subtraction, and it equals the force-law entrance.
+    #[test]
+    fn offset_to_root_point_in_the_root_frame_is_a_plain_offset() {
+        let mut scope = FrameScope::new();
+        let root = scope.graph_mut().add_root();
+        let h = RigidBodyHandle::from_raw_parts(0, 0);
+        let local = Position::new(3.0, 4.0, 0.0);
+        scope.assign_local(h, root, local, Vector::ZERO).unwrap();
+
+        let root_point = Position::new(10.0, 0.0, 0.0);
+        let got = scope
+            .offset_to_root_point(h, root_point.to_vector())
+            .expect("a framed body has an answer")
+            .expect("same frame: no error");
+        assert_eq!(
+            got,
+            Offset::between(local, root_point),
+            "root frame: a single subtraction, with no lift to the root and back"
+        );
+        assert_eq!(got.xyz(), (-7.0, 4.0, 0.0));
+
+        // The gravity entrance this value feeds: a source without a frame at that root coordinate.
+        let earth = get_celestial_body(CelestialBodyId::Earth);
+        let mut source = CelestialSource::new(earth, 0);
+        source.position = root_point.to_vector();
+        source.frame = None;
+        assert_eq!(
+            got,
+            source.offset_to(local),
+            "the same pair through `CelestialSource::offset_to` must agree bit for bit"
+        );
+
+        // A body without a frame has no in-frame coordinate system to convert through.
+        let unframed = RigidBodyHandle::from_raw_parts(1, 0);
+        assert!(
+            scope
+                .offset_to_root_point(unframed, root_point.to_vector())
+                .is_none(),
+            "an unframed body has no root-point displacement"
+        );
+    }
+
+    /// Cross-frame: the graph computes the displacement (NCA + resolvability gate) and the answer still equals the
+    /// root-frame offset law for the same pair.
+    #[test]
+    fn offset_to_root_point_cross_frame_agrees_with_offset_to() {
+        let mut scope = FrameScope::new();
+        let root = scope.graph_mut().add_root();
+        // A planet frame 1e9 m out. ulp(1e9) is ~1.2e-7 m, so 3 m / 4 m / 10 m are still exact there.
+        let planet = scope
+            .graph_mut()
+            .add_child(root, Offset::new(1.0e9, 0.0, 0.0), None)
+            .unwrap();
+        let h = RigidBodyHandle::from_raw_parts(0, 0);
+        let local = Position::new(3.0, 4.0, 0.0);
+        scope.assign_local(h, planet, local, Vector::ZERO).unwrap();
+
+        // Root-frame coordinate of the body (frame origin + local, both exact here), and a root point 10 m off the
+        // frame origin.
+        let body_root = Position::new(1.0e9 + 3.0, 4.0, 0.0);
+        let root_point = Position::new(1.0e9 + 10.0, 0.0, 0.0);
+        let got = scope
+            .offset_to_root_point(h, root_point.to_vector())
+            .expect("a framed body has an answer")
+            .expect("a resolvable pair has no error");
+        assert_eq!(
+            got.xyz(),
+            (-7.0, 4.0, 0.0),
+            "the frame origin cancels in the NCA; the metre detail survives"
+        );
+
+        let earth = get_celestial_body(CelestialBodyId::Earth);
+        let mut source = CelestialSource::new(earth, 0);
+        source.position = root_point.to_vector();
+        source.frame = None;
+        assert_eq!(
+            got,
+            source.offset_to(body_root),
+            "cross-frame and root-frame entrances must describe the same displacement"
+        );
+    }
+
+    /// A pair the chain cannot resolve is an **error**, not a plausible number.
+    ///
+    /// At `1e21 m` one ulp is `1.2e5 m`. The old implementation lifted the body to the root by hand and subtracted
+    /// there with no gate, so a body 3 m from its frame origin came back as exactly `0 m` - a well-formed
+    /// displacement that a force law multiplies into zero gravity. The graph's resolvability gate now reports it, and
+    /// a non-finite root coordinate is rejected before it reaches the arithmetic.
+    #[test]
+    fn offset_to_root_point_refuses_an_unresolvable_root_point() {
+        let mut scope = FrameScope::new();
+        let root = scope.graph_mut().add_root();
+        let galaxy = scope
+            .graph_mut()
+            .add_child(root, Offset::new(1.0e21, 0.0, 0.0), None)
+            .unwrap();
+        let h = RigidBodyHandle::from_raw_parts(0, 0);
+        scope
+            .assign_local(h, galaxy, Position::new(3.0, 4.0, 0.0), Vector::ZERO)
+            .unwrap();
+
+        // Metres apart, but both ~1e21 m from the root origin: the difference has no significant bits left.
+        let root_point = Position::new(1.0e21, 0.0, 0.0);
+        match scope.offset_to_root_point(h, root_point.to_vector()) {
+            Some(Err(FrameError::PrecisionExhausted { .. })) => {}
+            other => panic!(
+                "a pair the chain cannot resolve must be reported, not returned as a number: {other:?}"
+            ),
+        }
+
+        // A non-finite root coordinate never enters the arithmetic.
+        assert_eq!(
+            scope.offset_to_root_point(h, Vector::new(f64::NAN, 0.0, 0.0)),
+            Some(Err(FrameError::NonFiniteOrigin)),
+            "NaN in the host-supplied root point must be rejected at the entrance"
+        );
+    }
+
     #[test]
     fn detach_restores_root_path() {
         let mut w = frame_world(OrbitIntegration::Verlet);
@@ -720,7 +924,7 @@ mod tests {
         assert_eq!(neg_zero.xyz().0.to_bits(), (-0.0f64).to_bits());
     }
 
-    // -------------------------------- 6. `Anchored` is the convergent shape of the (frame, position) pair
+    // -------------------------------- 7. `Anchored` is the convergent shape of the (frame, position) pair
 
     /// `FrameScope::anchored` must reproduce exactly the pair the state exposes as public fields.
     ///

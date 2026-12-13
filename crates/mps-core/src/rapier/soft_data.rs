@@ -32,12 +32,28 @@
 use rapier3d::math::{Real, Rotation, Vector};
 use rapier3d::prelude::{RigidBodyHandle, RigidBodySet};
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::vec::Vec;
 
 /// `ForceKind::Custom` discriminator for soft-body internal spring/damping forces.
 /// Routed through `force_containers` so they share the same `Persistent` lifecycle
 /// and `compute_body_effective_forces` summation as gravity/thrust (Phase 2).
 pub const SOFT_SPRING_CUSTOM_ID: u32 = 0x5_042; // "SB" encoded; arbitrary custom tag
+
+/// Process-wide monotonic counter behind [`SoftBody::topology_revision`].
+///
+/// Every topology edit (particle/edge/face/tetrahedron add or remove, rest-pose
+/// record, rigid-body binding, collision or cell-model flag) and every whole-body
+/// replacement takes a fresh value, so two revisions are never equal by accident.
+/// [`crate::rapier::soft_upstream`] stores the revision it built a mirror from and
+/// rebuilds only when this value moved, which is one integer comparison instead of
+/// re-hashing rest positions, particles and index arrays every step.
+static NEXT_TOPOLOGY_REVISION: AtomicU64 = AtomicU64::new(1);
+
+/// Allocates a never-before-used topology revision.
+pub(crate) fn next_topology_revision() -> u64 {
+    NEXT_TOPOLOGY_REVISION.fetch_add(1, Ordering::Relaxed)
+}
 
 /// Linear-blend skinning binding for one soft body.
 #[derive(Clone, Debug)]
@@ -416,6 +432,17 @@ pub struct SoftBody {
     /// `p.break_distance`. Solved at world level by `solve_cohesion`. `None` (default)
     /// = off.
     pub cohesion: Option<CohesionParams>,
+    /// Revision of the topology-defining data: the particle/edge/face/tetrahedron
+    /// sets, the recorded rest pose, the rigid-body bindings and the
+    /// collision/cell-model flags.
+    ///
+    /// Every edit that changes what the upstream mirror must rebuild takes a
+    /// fresh value from [`next_topology_revision`]. Particle positions and
+    /// velocities, material rest lengths and solver settings are deliberately
+    /// *not* part of it: they change every frame and never force a rebuild. The
+    /// mirror keeps the revision it built from and skips the topology hash while
+    /// this value is unchanged.
+    pub topology_revision: u64,
 }
 /// Phase 10: plasticity parameters (see [`SoftBody::plasticity`]).
 #[derive(Clone, Copy, Debug)]
@@ -538,7 +565,18 @@ impl SoftBody {
             tetra_rest_shapes: Vec::new(),
             cohesion: None,
             substeps: 1,
+            topology_revision: next_topology_revision(),
         }
+    }
+
+    /// Marks the topology-defining data as changed.
+    ///
+    /// Every mutator below that edits the particle/edge/face/tetrahedron sets, the
+    /// rest pose, a rigid-body binding or a collision/cell-model flag calls this;
+    /// the upstream mirror compares the stored revision with
+    /// [`Self::topology_revision`] and rebuilds only when it moved.
+    pub(crate) fn mark_topology_changed(&mut self) {
+        self.topology_revision = next_topology_revision();
     }
 
     /// Adds a free particle and returns its index.
@@ -546,6 +584,7 @@ impl SoftBody {
         let idx = self.particles.len();
         self.particles.push(SoftParticle::new(pos));
         self.rest_positions.push(pos);
+        self.mark_topology_changed();
         idx
     }
 
@@ -554,6 +593,7 @@ impl SoftBody {
         let idx = self.particles.len();
         self.particles.push(SoftParticle::pinned(pos));
         self.rest_positions.push(pos);
+        self.mark_topology_changed();
         idx
     }
 
@@ -578,6 +618,7 @@ impl SoftBody {
     pub fn ensure_rest_positions(&mut self) {
         if self.rest_positions.len() != self.particles.len() {
             self.rest_positions = self.particles.iter().map(|p| p.pos).collect();
+            self.mark_topology_changed();
         }
     }
 
@@ -605,6 +646,7 @@ impl SoftBody {
         };
         p.bound_body = Some(body);
         p.bound_local = local;
+        self.mark_topology_changed();
         true
     }
 
@@ -616,6 +658,7 @@ impl SoftBody {
         };
         p.bound_body = None;
         p.bound_local = Vector::ZERO;
+        self.mark_topology_changed();
         true
     }
 
@@ -659,6 +702,7 @@ impl SoftBody {
             stiffness,
             friction: None,
         });
+        self.mark_topology_changed();
         true
     }
 
@@ -679,6 +723,7 @@ impl SoftBody {
     /// Phase 12: disables self-collision (`None`).
     pub fn clear_self_collision(&mut self) {
         self.self_collision = None;
+        self.mark_topology_changed();
     }
 
     /// Phase 14: enables soft-soft (cross-body) collision with the given `radius`
@@ -696,6 +741,7 @@ impl SoftBody {
             stiffness,
             friction: None,
         });
+        self.mark_topology_changed();
         true
     }
 
@@ -716,6 +762,7 @@ impl SoftBody {
     /// Phase 14: disables soft-soft (cross-body) collision (`None`).
     pub fn clear_cross_collision(&mut self) {
         self.cross_collision = None;
+        self.mark_topology_changed();
     }
 
     /// Phase 16: enables the dedicated volume-conservation constraint with the given
@@ -759,12 +806,14 @@ impl SoftBody {
         }
         self.tetra_rest_shapes = shapes;
         self.corotated = Some(stiffness);
+        self.mark_topology_changed();
         true
     }
 
     /// Phase 29: disables corotated elasticity (`None`).
     pub fn clear_corotated(&mut self) {
         self.corotated = None;
+        self.mark_topology_changed();
     }
     /// Phase 30: enables the Neo-Hookean logarithmic volume energy with the
     /// given volumetric `stiffness` (compliance = `stiffness/dt²`; larger =
@@ -775,12 +824,14 @@ impl SoftBody {
             return false;
         }
         self.neo_hookean = Some(stiffness);
+        self.mark_topology_changed();
         true
     }
 
     /// Phase 30: disables the Neo-Hookean volume energy (back to linear).
     pub fn clear_neo_hookean(&mut self) {
         self.neo_hookean = None;
+        self.mark_topology_changed();
     }
 
     /// Phase 17: enables cohesion (adhesion / breakable glue) toward other bodies with
@@ -902,6 +953,7 @@ impl SoftBody {
             activation: 0.0,
             fibre: None,
         });
+        self.mark_topology_changed();
         Some(idx)
     }
 
@@ -1006,6 +1058,7 @@ impl SoftBody {
             activation: 0.0,
             fibre: None,
         });
+        self.mark_topology_changed();
         Some(idx)
     }
 
@@ -1087,6 +1140,7 @@ impl SoftBody {
         let idx = self.tetrahedra.len();
         self.tetrahedra.push(tet);
         self.tetra_rest_volumes.push(vol);
+        self.mark_topology_changed();
         Some(idx)
     }
 
@@ -1171,6 +1225,9 @@ impl SoftBody {
         }
         self.tetrahedra = new_tets;
         self.tetra_rest_volumes = new_rests;
+        if split_count > 0 {
+            self.mark_topology_changed();
+        }
         split_count
     }
 
@@ -1224,6 +1281,7 @@ impl SoftBody {
         }
         let idx = self.triangles.len();
         self.triangles.push(tri);
+        self.mark_topology_changed();
         Some(idx)
     }
 
@@ -1250,6 +1308,7 @@ impl SoftBody {
             activation: 0.0,
             fibre: None,
         });
+        self.mark_topology_changed();
         Some(idx)
     }
 
@@ -1395,6 +1454,13 @@ impl SoftBody {
         if threshold <= 0.0 {
             return; // 0 / negative would tear everything on the first step.
         }
+        // A tear is a topology edit only when an edge or a face actually snapped;
+        // the mirror must rebuild then, and not on the quiet steps in between.
+        let topology_before = (
+            self.springs.len(),
+            self.distance_constraints.len(),
+            self.triangles.len(),
+        );
         // Per-edge fracture scalar for the active criterion.
         let metric = |rest: Real, len: Real, k: Real| -> Real {
             match self.tear {
@@ -1472,6 +1538,15 @@ impl SoftBody {
         };
         self.triangles
             .retain(|t| has_edge(t[0], t[1]) && has_edge(t[1], t[2]) && has_edge(t[2], t[0]));
+        if topology_before
+            != (
+                self.springs.len(),
+                self.distance_constraints.len(),
+                self.triangles.len(),
+            )
+        {
+            self.mark_topology_changed();
+        }
         let _ = broken_dc; // retained for clarity; broken edges already excluded.
     }
 
@@ -1665,6 +1740,7 @@ impl SoftBody {
             .collect();
         self.triangles = remapped_tri;
 
+        self.mark_topology_changed();
         true
     }
 

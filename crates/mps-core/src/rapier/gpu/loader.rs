@@ -142,6 +142,27 @@ impl Library {
         }
         abi::read_text(&buf).to_string()
     }
+
+    /// The backend's own display name, through the same two-call protocol.
+    ///
+    /// `None` when the library has no name to give (a length of zero, or a name
+    /// that does not fit the ABI's text rules). The dispatcher answers the
+    /// backend it selected, or a "nothing loaded" marker before the first
+    /// successful probe; either way this is display text, never an identity the
+    /// host parses.
+    fn display_name(&self) -> Option<String> {
+        let needed = unsafe { (self.backend_name)(std::ptr::null_mut(), 0) };
+        if needed <= 1 {
+            return None;
+        }
+        let mut buf = vec![0u8; needed as usize];
+        let written = unsafe { (self.backend_name)(buf.as_mut_ptr(), buf.len()) };
+        if written <= 0 {
+            return None;
+        }
+        let name = abi::read_text(&buf).to_string();
+        if name.is_empty() { None } else { Some(name) }
+    }
 }
 
 /// Process-wide loader state.
@@ -162,6 +183,36 @@ struct State {
 
 /// The process-wide loader state.
 static STATE: OnceLock<Mutex<State>> = OnceLock::new();
+
+/// What the most recent device probe answered.
+///
+/// Kept apart from [`State`] because it describes a *device*, not a library: the
+/// two questions "is there a library?" and "did it hand out a usable device?"
+/// have different answers on every machine that ships a backend but cannot run
+/// one, and a caller that confuses them (the parity tests used to) either skips
+/// a run it could have made or claims a device that never existed.
+#[derive(Clone, Debug, Default)]
+struct ReadyDevice {
+    /// The backend's own display name, when the library gives one. A dispatcher
+    /// names the backend it selected (`mps-wgpu`, `mps-cuda`, ...); a backend
+    /// that has nothing to say leaves this `None`, which is not a failure.
+    backend: Option<String>,
+}
+
+/// The most recent completed probe, or `None` while the most recent one failed.
+///
+/// "Completed" matters: a probe the policy refused ([`GpuUnavailable::Disabled`])
+/// never asked the library, so it does not overwrite what the last real answer
+/// was.
+static LAST_DEVICE: OnceLock<Mutex<Option<ReadyDevice>>> = OnceLock::new();
+
+/// Lock the record of the most recent device probe.
+fn last_device() -> MutexGuard<'static, Option<ReadyDevice>> {
+    LAST_DEVICE
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 /// Lock the loader state.
 ///
@@ -371,24 +422,45 @@ fn active() -> Result<Arc<Library>, String> {
 }
 
 /// Whether a GPU library is loaded and answered the ABI version check.
+///
+/// This is a statement about the **library**, not about a device: a loaded
+/// dispatcher can still refuse every candidate (no driver, no adapter, a
+/// precision mismatch), and then no step ever runs on a device while this
+/// answers `true`. A caller that needs a device asks [`device_ready`]; the
+/// reason a library could not be opened is in [`last_failure`].
 pub fn available() -> bool {
     active().is_ok()
 }
 
+/// Whether the most recent device probe the library answered succeeded.
+///
+/// The answer only changes when a probe is actually made: `GpuMode::Off` is
+/// refused before the library is called, so turning the device off does not
+/// erase the fact that one worked earlier. `false` therefore means "the last
+/// time a device was asked for, it was not granted" - which is exactly the
+/// condition under which a step stays on the CPU, and the fact a parity test
+/// needs to explain a CPU fallback instead of claiming a device ran.
+pub fn device_ready() -> bool {
+    last_device().is_some()
+}
+
+/// The backend that answered the most recent successful device probe.
+///
+/// This is a snapshot taken when the device was created, not a fresh call into
+/// the library: it names the backend the *device* came from (`mps-wgpu`,
+/// `mps-cuda`, ...) and is `None` while no probe has succeeded, or when the
+/// backend declines to name itself. [`backend_name`] is the different question
+/// "what does the loaded library call itself right now", which is answerable
+/// before any device exists.
+pub fn device_backend_name() -> Option<String> {
+    last_device()
+        .as_ref()
+        .and_then(|ready| ready.backend.clone())
+}
+
 /// The loaded library's own display name, for the report.
 pub fn backend_name() -> Option<String> {
-    let library = active().ok()?;
-    let needed = unsafe { (library.backend_name)(std::ptr::null_mut(), 0) };
-    if needed <= 1 {
-        return None;
-    }
-    let mut buf = vec![0u8; needed as usize];
-    let written = unsafe { (library.backend_name)(buf.as_mut_ptr(), buf.len()) };
-    if written <= 0 {
-        return None;
-    }
-    let name = abi::read_text(&buf).to_string();
-    if name.is_empty() { None } else { Some(name) }
+    active().ok().and_then(|library| library.display_name())
 }
 
 /// Why the last attempt to obtain a library failed, for the report.
@@ -636,6 +708,11 @@ fn policy_of(config: &GpuConfig) -> abi::MpsGpuPolicyV1 {
 /// pipelines report as reason code 10 - "the GPU library is not there" - and the
 /// simulation keeps running on the CPU. The loader's message stays in
 /// [`last_failure`] for the report.
+///
+/// The outcome is also recorded for [`device_ready`] and
+/// [`device_backend_name`]: a machine that ships a backend but has no usable
+/// device answers `available() == true` and `device_ready() == false`, and that
+/// pair is the difference the tests used to miss.
 pub fn probe(config: &GpuConfig) -> Result<Box<dyn GpuDevice>, GpuUnavailable> {
     // Re-installing a factory that is already installed is a no-op; it covers a
     // host that reached this function through `gpu::probe` without calling
@@ -670,8 +747,17 @@ pub fn probe(config: &GpuConfig) -> Result<Box<dyn GpuDevice>, GpuUnavailable> {
         // library-wide one: with a null handle, `mps_gpu_last_error_v1` answers
         // from the dispatcher's own registry.
         let message = library.last_message(std::ptr::null_mut());
+        // The device that had worked earlier is gone from the caller's point of
+        // view: the next step will be a CPU one, and `device_ready` has to say
+        // so instead of remembering an older success.
+        *last_device() = None;
         return Err(unavailable(status, message));
     }
 
+    // Record the answer before the handle is owned by a device: the record
+    // describes the backend and outlives the handle, and a caller may drop the
+    // device immediately after creating it.
+    let backend = library.display_name();
+    *last_device() = Some(ReadyDevice { backend });
     Ok(Box::new(HostDevice::new(library, handle, &described)))
 }

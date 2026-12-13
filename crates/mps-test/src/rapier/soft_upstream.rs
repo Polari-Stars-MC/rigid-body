@@ -126,4 +126,95 @@ mod tests {
         );
         world_destroy(world);
     }
+
+    /// The mirror decides "rebuild?" from the authority body's topology revision
+    /// instead of re-hashing the rest pose, particles and index arrays every
+    /// step. The revision must stay put across plain frames, move on a topology
+    /// edit, and that edit must really rebuild the mirror (a particle added after
+    /// the first step is only simulated once the mirror includes it).
+    #[test]
+    fn topology_revision_drives_rebuilds_without_per_step_hashing() {
+        use mps_core::rapier::soft_body::{soft_body_add_particle, soft_body_get_particle};
+        use mps_core::rapier::soft_data::SoftBodyId;
+
+        let world = make_world();
+        assert!(!world.is_null());
+        assert_eq!(soft_body_set_backend(world, 1), Bool::TRUE);
+
+        let id = soft_body_build_rope(
+            world, 0.0, 0.0, 0.0, 0.0, 3.0, 0.0, 8, 1.0, 1.0e-6, 8, 1, 0, 0, 0,
+        );
+        assert_ne!(id, u32::MAX, "rope creation must succeed");
+        assert_eq!(
+            soft_body_set_gravity(
+                world,
+                id,
+                Vec3 {
+                    x: 0.0,
+                    y: -9.81,
+                    z: 0.0,
+                },
+            ),
+            Bool::TRUE
+        );
+
+        let revision = || {
+            unsafe { &(*world).inner }
+                .soft_bodies
+                .get(SoftBodyId(id))
+                .expect("the rope must stay in the authority set")
+                .topology_revision
+        };
+
+        let built_at = revision();
+        for _ in 0..8 {
+            world_step(world, 1.0 / 60.0);
+        }
+        // Let any first-step teardown of the official mirror land, then the
+        // revision must stay put for as long as the topology does not change.
+        let stable_at = revision();
+        for _ in 0..16 {
+            world_step(world, 1.0 / 60.0);
+        }
+        assert_eq!(
+            revision(),
+            stable_at,
+            "stepping must not touch the topology revision: that is what lets prepare skip the hash"
+        );
+
+        // A particle added after the build is part of the topology now. It hangs
+        // far above the rope, so only a rebuilt mirror can simulate it.
+        let particle = soft_body_add_particle(world, id, 5.0, 10.0, 0.0, 1.0, Bool::FALSE);
+        assert_ne!(particle, u32::MAX, "adding a particle must succeed");
+        let edited_at = revision();
+        assert!(
+            edited_at != stable_at && edited_at > built_at,
+            "a topology edit must bump the revision (monotonic): {edited_at} vs {stable_at}/{built_at}"
+        );
+
+        for _ in 0..60 {
+            world_step(world, 1.0 / 60.0);
+        }
+        let mut pos = Vec3 {
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+        };
+        assert_eq!(
+            soft_body_get_particle(world, id, particle, &mut pos, std::ptr::null_mut()),
+            Bool::TRUE
+        );
+        assert!(
+            pos.y < 9.0,
+            "the added particle must be simulated by the rebuilt mirror, got y = {}",
+            pos.y
+        );
+        assert_eq!(
+            revision(),
+            edited_at,
+            "the frames after the rebuild must not bump the revision again"
+        );
+
+        world_destroy(world);
+    }
 }

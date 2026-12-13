@@ -38,6 +38,10 @@
    CI 门禁接线、RapierForce 下 flight 所有权 + 档案 v9、句柄族登记 + controller 读回、
    body/joint 读回（含 JNI/Java）、mirror 渲染插值、JNI 诊断绑定、c907 验证与文档清理（§7.12）。
    全量测试 **2630 passed / 0 failed / 22 ignored**；`c907` 已用隔离快照的 workspace 链接验证关闭。
+11. **第四轮（8 个子智能体）** 继续做剩余项：trim 真实主惯量 ABI、JNI mirror/ingress 控制、
+   JNI 事件推送（s109）、core 热路径与句柄清理、core 鲁棒性、cosmos 剩余缺陷、formula 数值正确性、
+   GPU parity 与可用性语义（§7.13）。全量测试 **2675 passed / 0 failed / 22 ignored**；
+   JNI 事件 harness 在真实 JVM 上 53 项检查通过。
 
 ---
 
@@ -51,9 +55,10 @@
 
 | 项 | 修复前 | 修复后 |
 |---|---|---|
-| 测试数 | 2572 | 2653（`metrics.rs` 已重生成） |
+| 测试数 | 2572 | 2698（`metrics.rs` 已重生成） |
 | core C 导出 | 1127 | 1140（全部为新增导出，已有名字/参数/布局未变） |
-| JNI 方法 | 905 | 922 |
+| JNI 方法 | 905 | 932 |
+| cosmos C 导出 / ABI 版本 | 151 / 6 | 155 / 7（四个新增导出分两轮：archive 前 0，第三轮无，第四轮 +3 主惯量 +1 `world_mirror_pose_blend`） |
 | formula 函数 / 子模块 | 977 / 147 | 977 / 147 |
 | README 规模表 | 与 metrics 一致 | 与 metrics 一致（`readme-metrics` 已重生成） |
 
@@ -439,33 +444,87 @@
 - 改动的三个 Java fixture（`baker-cache`/`collision-mode`/`cosmos-arena-read`）用 JDK 21
   `--enable-preview --release 21` 编译通过；本机默认 JDK 17 不支持 `java.lang.foreign`，运行留给 CI。
 
+### 7.13 第四轮修复（另 8 个子智能体）
+
+1. **trim 真实主惯量**（cosmos + JNI + Java）：新增 additive
+   `cosmos_flight_set_principal_inertia`/`_clear_`/`_out`，覆盖值存 `FlightController`，
+   `trim` 优先使用；`COSMOS_ABI_VERSION` 6→7（cosmos.h 同步重生成）。3 个 JNI 方法；
+   `cosmos-floating-origin` fixture 只验证错误路径（没有 controller-create 绑定）。
+   4 个新测试（覆盖/清除/4× 残差/非法输入），主审全量通过。
+2. **JNI mirror/ingress 控制**：补 `worldMirrorEnable`/`Disable`/`worldIngressEnable`/`Disable`、
+   `worldMirrorTick`/`worldBodyPoseMirror`/`worldMirrorPoseBlend` 共 7 个 JNI；`jni_pipeline_surface`
+   +3 测试（含 alpha=0/1 与两 tick 逐位相等、ingress 满环/排空/直通）。
+3. **JNI 事件推送（s109）**：手写 3 个 `Object` 参数的 JNI 导出
+   （`worldSetCollisionListener`/`worldSetContactForceListener`/`worldClearEventListeners`），
+   daemon attach、方法 ID 一次解析、每次 upcall 后 describe+clear 异常、注销失败不释放 box、
+   destroy 两段式 teardown、注册即切 `Both` 派发。Java 接口 `MpsEventListener` 加入 `recording-events` fixture。
+   仓库外 JDK 21 harness 用真实 `mps.dll` 跑通 **53 项检查**（投递、替换、抛异常隔离、
+   null 注销、clear 后 GlobalRef 回收、clear 后重注册、跨 world 隔离、destroy 后拒绝）。
+4. **core 热路径**：`dropped_fixed_steps` 改为真丢弃（`accumulator = (banked - available*fixed).max(0)`，
+   抖动后不再重复计数、无积压）；s218 不再给静态/kinematic 体逐 collider 算 AABB，动态体在
+   p/v/spin 未变时走快路径，journal 变更强制重算 radius；soft body 拓扑改为进程级
+   `topology_revision`（删掉每步全量哈希）；`live_*` 在删体时收缩；`live_collider` 要求 parent body 存活。
+   新增/改写 5 测试，主审全量通过。
+5. **core 鲁棒性**：冰雹冲击加 `MPS_MAX_HAIL_IMPACTS = 1_000_000`（超限 `ERR_CAPACITY`，
+   `saturating_add`）；anvilkit 软体改为读取实体 collider 的 AABB 半长（无 collider 回退 1 m 立方体，
+   `pin` 残留清理并文档化）；`world_set_global_tables` 现在同时写进程级表，`terrain_collider_builder_create`
+   能找到 C 端设的表；`tyndall_source_abi_version` doc 修正。
+6. **cosmos 剩余缺陷**：`n_body_acceleration` 与引擎硬截断对齐（保留独立纯函数，doc 标明不是引擎一步）；
+   `DomainIndex` 负数边界恢复 `-2^255`；`add_sector` 拒绝非 galaxy 父帧；`frame_group_bit` 超 31 帧
+   fail-closed（不再别名，结构性上限文档化）；`offset_to_root_point` 走 NCA + 可分辨性闸门（新增
+   `NonFiniteOrigin`）。新增 7 测试。
+7. **formula 数值正确性**：`integrator_leapfrog_step` 的 `accel_next_out` 从占位零改为 `a0` 并文档化
+   （无回调，做不了真 velocity-Verlet）；相变支持降温/凝固、能量守恒、尺度化容差；四面体体积/主元/
+   n-body 软化/相对论质量改为相对判据或精确零；双摆默认 g 改 `G0`；`heliophysics` doc 改成实际函数清单；
+   `material_mechanics` 用 `clamp_unit`。+12 测试（formula 全量 668/0）。
+8. **GPU parity 与可用性**：补 soft/rigid 的 device parity（无设备时逐位一致 + 原因可解释，有设备时
+   rigid 2e-3）；`loader::device_ready`/`device_backend_name`（`available` 语义不变）；
+   `DEVICE_CLASS_*` 常量与后端映射修正（CANN NPU→Discrete、OpenCL CPU→Software）；
+   kernel 参数块与 stride 的跨文件文本校验（wgpu/CUDA/OpenCL/CANN）。abi_contract 14/14、parity 10/10。
+
+**第四轮验证（主审）**
+- 全量 `cargo test -p mps-test --lib`：**2675 passed / 0 failed / 22 ignored**（212 s）。
+- `opencl_contract` 6/6；`cargo check --all-features --tests` exit 0；13 crate `fmt --check` 绿。
+- `dump-metrics --check`、`readme-metrics`、`abi-audit`（1300 declarations）、`web-audit` 全绿；
+  `TEST_COUNT 2698`、`JNI_METHOD_COUNT 932`、`CORE_FFI_COUNT 1140`、`cosmos_ffi 155`。
+- 四个改动 fixture（`baker-cache`/`collision-mode`/`cosmos-floating-origin`/`cosmos-arena-read`/
+  `recording-events`）JDK 21 preview 编译通过；事件 harness 53 项检查通过。
+- 顺手清理：`jni_null_args` 的空 doc comment、fn→int 直接 cast 警告、`rapier/events.rs` 两条既存警告。
+
 ---
 
 ## 8. 未完成 / 需要人类决策
 
 1. **仍然受格式白名单限制的编辑**：`.ftl`/`.yml` 已在第三轮经用户口头批准修改；
-   `AGENTS.md` 本身仍不可改（本轮没有需要改它的项）。
+   `AGENTS.md` 本身仍不可改（四轮都没有需要改它的项）。
 2. **仍需要设计/ABI 决策**：
-   - `trim` 的真实惯量张量仍无 ABI 入口（薄圆盘估计已文档化，宿主可用 `trim_residual` 显式传）；
-   - `can_sleep`/`enabled_rotations`/`user_data` 等 builder 值、`torque` 已补读回，
-     但 builder 一旦 build 就被消费，没有 builder 级 getter（设计如此）；
-   - `world_joint_limits_out`/`motor_out` 输出完整 6 轴表，fork 忽略的轴以掩码 0 表示，而非按类型裁剪；
-   - JNI 侧 mirror/ingress 的 **enable/pose/tick** 仍无绑定（诊断能读，但 Java 无法自己打开 mirror）；
-   - JNI 事件仍是轮询，没有回调推送（s109 的 trampoline 需要线程 attach 设计）。
+   - trim 的真实惯量已有 C/JNI 入口（第四轮），但 JNI 没有 `cosmosFlightControllerCreate`，
+     Java 只能用错误路径验证；补上 controller-create 才能从 Java 覆盖成功路径；
+   - JNI 事件监听的 3 个入口带 `Object` 参数，`gen_java_natives`/`jni!` 的类型表还不认 `Object`，
+     所以 fixture 只能放接口、不能声明 native；要让 Java SDK 直接调用需要扩展生成器；
+   - `world_body_pose_mirror` 的 null-world 不写错误槽，`world_ingress_enable/disable` 报
+     `ERR_INVALID_ARGUMENT` 而不是 `ERR_NULL_POINTER`；文案里的 `MPS_INGRESS_MAX_SLOTS`/
+     `MPS_MIRROR_MAX_BODIES` 宏不存在（真实常量在模块内）；
+   - frame group 只有 31 位（rapier `Group` 是 u32，bit0 留给默认 membership），>31 个承载体帧
+     fail-closed、失去接触；真修需要 per-collider 旁表；
+   - `add_sector` 对"无 level 父帧"仍放行（兼容旧 fixture/档案），validator 仍会报。
 3. **需要硬件**：CANN/CUDA/OpenCL 真实返回码与 OOM 回退、GPU parity（soft/rigid）、
    `probe` 预热三套 kernel 的真实耗时、ARM64 内存序实测。
+   另外 **soft 设备路径在 f64 工作区不可达**（fork 探测 `allow_f32_on_f64=false`，mps-core 没有
+   adapter-policy 入口）；修点不在本轮允许文件内。
 4. **POA**：13 条决策已移出、`a807`/`d006`/`e007f`/`e007j`/`c907` 已勾；
    剩余条目按主题见 §3。
-5. **提交**：第三轮未 commit；提交需要 `devlog/logs/` 记录 + `devlog/main.md` 的 `log:` 行，
-   并由人工确认（前两轮已经在 `35d3810` 合入）。
+5. **提交**：第四轮未 commit；提交需要 `devlog/logs/` 记录 + `devlog/main.md` 的 `log:` 行，
+   并由人工确认（前三轮已经在 `35d3810` 与 `aa1821a` 合入）。
 
 ---
 
 ## 9. 限制
 
 - 审计与修复均为静态 + 本地构建验证，未在 ARM64/GPU/NPU 硬件上运行。
-- 三轮共 24 个修复子智能体的运行期测试覆盖不均：部分只做编译级验证，
-  由主审统一跑全量测试（§7.10–§7.12 的数字均来自主审实跑）。
-- 后两轮期间 8 个 agent 共用一个仓库外的构建目录，cargo 锁排队使部分 agent 未能实跑测试；
-  主审用全量 `cargo test -p mps-test --lib`、OpenCL 集成测试与三个 Java fixture 的 JDK 21 编译补上了证据。
+- 四轮共 32 个修复子智能体的运行期测试覆盖不均：部分只做编译级验证，
+  由主审统一跑全量测试（§7.10–§7.13 的数字均来自主审实跑）。
+- 后三轮期间 8 个 agent 共用一个仓库外的构建目录，cargo 锁排队使部分 agent 未能实跑测试；
+  主审用全量 `cargo test -p mps-test --lib`、OpenCL 集成测试、五个 Java fixture 的 JDK 21 编译
+  与事件 harness 的真实 JVM 运行补上了证据。
 - `devlog/POA.md` 行号按 2026-12-12 快照，第三轮清理后部分行号已移动。

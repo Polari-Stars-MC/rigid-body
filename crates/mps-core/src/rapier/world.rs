@@ -32,9 +32,11 @@ use crate::rapier::terrain_gravity::TerrainGravitySource;
 const MAX_STEP_SECONDS: f64 = 1.0;
 
 /// Default catch-up clamp of the s217 fixed-timestep accumulator: the most
-/// fixed substeps one `world_step` call may run before the remainder is
+/// fixed substeps one `world_step` call may run before the excess time is
 /// dropped and counted. A host stepping at the fixed rate spends one substep
-/// per call in steady state, so this only bounds a frame hitch.
+/// per call in steady state, so this only bounds a frame hitch, and the clamp
+/// removes the excess from the accumulator instead of carrying it over: a
+/// hitch cannot turn into a permanent catch-up backlog.
 pub(crate) const DEFAULT_MAX_SUBSTEPS: u32 = 8;
 
 /// Upper bound of `world_set_max_substeps`, matching the region
@@ -410,16 +412,21 @@ pub struct PhysicsWorld {
     /// substep count rather than the step length.
     pub(crate) fixed_dt: Option<f64>,
     /// s217 catch-up clamp: the most fixed substeps one `world_step` call may
-    /// run. Time beyond the clamp is dropped and counted in
-    /// `dropped_fixed_steps` instead of stalling the caller.
+    /// run. Time beyond the clamp is dropped for real — it is removed from
+    /// `step_accumulator` and counted in `dropped_fixed_steps` — instead of
+    /// stalling the caller or being paid again on later calls.
     pub(crate) max_substeps: u32,
     /// s217 host time carried into the next `world_step` call: the remainder
-    /// that did not fill a whole fixed substep. Always `0.0` while
+    /// that did not fill a whole fixed substep, always in `[0, fixed_dt)`. Time
+    /// the `max_substeps` clamp refuses is discarded rather than banked, so a
+    /// dropped frame cannot leave a backlog behind. Always `0.0` while
     /// `fixed_dt` is `None`.
     pub(crate) step_accumulator: f64,
-    /// s217 fixed substeps the `max_substeps` clamp discarded, in total. The
-    /// only channel that reports the drops: `world_step` returns `()` and a
-    /// drop is not an error, so nothing is written to the error slot.
+    /// s217 fixed substeps the `max_substeps` clamp discarded, in total. A
+    /// substep is counted once, when its time is removed from the accumulator;
+    /// because the time is gone, later calls cannot count it again. The only
+    /// channel that reports the drops: `world_step` returns `()` and a drop is
+    /// not an error, so nothing is written to the error slot.
     pub(crate) dropped_fixed_steps: u64,
     pub(crate) islands: IslandManager,
     pub(crate) broad_phase: BroadPhaseBvh,
@@ -584,19 +591,20 @@ pub struct PhysicsWorld {
     /// the authoritative membership test that the entity entry points consult
     /// before touching the arena. Over-registration is harmless (the arena still
     /// rejects the handle), but a missing entry would reject a valid handle, so
-    /// every insert path registers.
-    pub(crate) live_bodies: std::collections::HashSet<RigidBodyHandleRaw>,
-    pub(crate) live_colliders: std::collections::HashSet<crate::rapier::ffi::ColliderHandleRaw>,
+    /// every insert path registers. The removal paths unregister, and the
+    /// sets are `pub` (like `bodies` / `colliders`) so the test mirror can
+    /// assert that a removal really shrinks them.
+    pub live_bodies: std::collections::HashSet<RigidBodyHandleRaw>,
+    pub live_colliders: std::collections::HashSet<crate::rapier::ffi::ColliderHandleRaw>,
     /// Live impulse-joint handles, same purpose as the two sets above: a handle
     /// that came from another world must be rejected instead of silently
     /// addressing whatever occupies that slot here.
-    pub(crate) live_joints: std::collections::HashSet<crate::rapier::ffi::ImpulseJointHandleRaw>,
+    pub live_joints: std::collections::HashSet<crate::rapier::ffi::ImpulseJointHandleRaw>,
     /// Live multibody-joint handles. Multibody joints live in their own rapier
     /// arena with their own index/generation space, so they need their own set:
     /// an impulse-joint handle must not be accepted here even when the packed
     /// numbers happen to collide.
-    pub(crate) live_multibody_joints:
-        std::collections::HashSet<rapier3d::prelude::MultibodyJointHandle>,
+    pub live_multibody_joints: std::collections::HashSet<rapier3d::prelude::MultibodyJointHandle>,
     /// This world's Minecraft terrain material table, if the host pushed one via
     /// `world_set_global_tables`. The process-global slot still exists for the
     /// published `set_global_tables` / `terrain_collider_builder_create` pair;
@@ -854,15 +862,18 @@ pub extern "C" fn world_step(world: *mut WorldHandle, delta_seconds: f64) {
                 let available = (banked / fixed).floor();
                 let clamp = world.inner.max_substeps.max(1) as f64;
                 let run = available.min(clamp);
-                // The remainder the clamp discarded is dropped and counted:
-                // `world_step` returns `()`, so the counter is the only
+                // The remainder the clamp discarded is dropped for real: the
+                // accumulator keeps only the fraction of one substep, so the
+                // refused substeps are not carried into the next call. Banking
+                // them (the old behaviour) counted the same time again on every
+                // following frame and left a catch-up backlog that never
+                // drained. `world_step` returns `()`, so the counter is the only
                 // channel, and a drop is not an error - the error slot stays
-                // untouched. The leftover that fills no whole substep stays
-                // banked for the next call.
+                // untouched.
                 let dropped = (available - run) as u64;
                 world.inner.dropped_fixed_steps =
                     world.inner.dropped_fixed_steps.saturating_add(dropped);
-                world.inner.step_accumulator = banked - run * fixed;
+                world.inner.step_accumulator = (banked - available * fixed).max(0.0);
                 (run as u64, fixed)
             }
         };
@@ -2116,10 +2127,12 @@ pub extern "C" fn world_get_integration_parameters(
 /// calls then run the very same frames as one `world_step(0.032)` call. The
 /// leftover that fills no whole substep stays banked for the next call.
 ///
-/// The substep count is clamped by [`world_set_max_substeps`]; the time the
-/// clamp discards is counted by [`world_get_dropped_fixed_steps`] instead of
-/// stalling the caller, and dropping is not an error, so the error slot is
-/// untouched.
+/// The substep count is clamped by [`world_set_max_substeps`]. The time the
+/// clamp refuses is dropped: it is removed from the accumulator and counted by
+/// [`world_get_dropped_fixed_steps`] instead of stalling the caller, so a frame
+/// hitch does not leave a catch-up backlog behind. Dropping is not an error, so
+/// the error slot is untouched. Only the fraction of a substep that was not
+/// simulated is carried into the next call.
 ///
 /// Switching the value resets the accumulator, so no time banked under the
 /// previous rate leaks into the new one.
@@ -2174,8 +2187,10 @@ pub extern "C" fn world_get_fixed_step(world: *const WorldHandle) -> f64 {
 /// The clamp only matters while fixed stepping is on: a host that hands the
 /// world more time than the clamp covers (a long stall, a backgrounded tab)
 /// loses the excess as dropped substeps rather than freezing the caller in a
-/// catch-up loop. Only the clamp is bounded — the accumulator has no ceiling,
-/// because banking time is the whole point.
+/// catch-up loop. The excess time is removed from the accumulator, so the drop
+/// is permanent: the simulation falls behind real time by exactly the dropped
+/// steps and the next call starts from a clean state. Only the clamp is
+/// bounded — the accumulator always holds less than one substep.
 ///
 /// # Safety
 /// `world` must be a live pointer returned by `world_create`, or null.
@@ -2214,7 +2229,9 @@ pub extern "C" fn world_get_max_substeps(world: *const WorldHandle) -> u32 {
 /// Total fixed substeps the catch-up clamp has discarded, in the arena
 /// rejected-command style: a saturated counter, never an error.
 ///
-/// A growing count is the signal to shrink the fixed `dt`, raise the clamp, or
+/// Every dropped substep is counted exactly once: the time is removed from the
+/// accumulator, so it cannot be dropped (and counted) again on a later call. A
+/// growing count is the signal to shrink the fixed `dt`, raise the clamp, or
 /// stop handing the world more time per call than it can simulate — the
 /// simulation is falling behind real time, and this is the only place that
 /// says so (`world_step` returns `()`).

@@ -504,6 +504,70 @@ mod tests {
         mps_core::rapier::world::world_destroy(world);
     }
 
+    /// `intensity · reference_area · dt` used to be the loop bound itself, so a
+    /// host-supplied intensity reached billions of iterations. The cap must
+    /// reject the frame immediately (before touching the body) and normal hail
+    /// must keep producing the same deterministic count.
+    #[test]
+    fn hail_intensity_above_the_cap_is_rejected() {
+        use mps_core::rapier::error::{ERR_CAPACITY, last_error_clear, last_error_code};
+
+        let world = mps_core::rapier::world::world_create(Vec3::default());
+        let _body = make_dynamic_body_at(world, point(0.0, 0.0, 0.0));
+
+        let mut id = 0u32;
+        // 1e9 impacts/m²/s over 1 m² at 1/60 s → ~1.7e7 expected impacts.
+        assert_eq!(
+            disaster_add_hail(world, point(0.0, 0.0, 0.0), 100.0, 1.0e9, 0.01, &mut id),
+            0
+        );
+
+        last_error_clear();
+        let mut body_count = 0u32;
+        let mut impacts = 123u32;
+        assert_eq!(
+            disaster_apply_forces(
+                world,
+                1.225,
+                1.0,
+                1.0,
+                1.0 / 60.0,
+                Bool::TRUE,
+                &mut body_count,
+                &mut impacts
+            ),
+            ERR_CAPACITY as u8,
+            "an over-cap hail cell must fail instead of iterating its impacts"
+        );
+        assert_eq!(last_error_code(), ERR_CAPACITY);
+        // The rejected call returns before the counters are written.
+        assert_eq!(body_count, 0);
+        assert_eq!(impacts, 123);
+
+        // Replace the over-cap cell with a normal one: 6000 · 1 · (1/60) = 100.
+        assert_eq!(disaster_remove(world, id), 0);
+        assert_eq!(
+            disaster_add_hail(world, point(0.0, 0.0, 0.0), 100.0, 6000.0, 0.01, &mut id),
+            0
+        );
+        assert_eq!(
+            disaster_apply_forces(
+                world,
+                1.225,
+                1.0,
+                1.0,
+                1.0 / 60.0,
+                Bool::TRUE,
+                &mut body_count,
+                &mut impacts
+            ),
+            0
+        );
+        assert_eq!(impacts, 100);
+
+        mps_core::rapier::world::world_destroy(world);
+    }
+
     #[test]
     fn typhoon_translation_advances_the_storm() {
         let world = mps_core::rapier::world::world_create(Vec3::default());

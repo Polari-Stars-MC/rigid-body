@@ -555,12 +555,21 @@ pub fn keplerian_elements_checked(
 /// Advance a single body by one half-kick + full drift (Euler-Cromer shape).
 ///
 /// `acceleration_fn` is not callable from C, so the caller supplies the
-/// acceleration at the *current* position as `accel_now`. The caller is also
-/// responsible for the second half kick: this entry point deliberately does not
-/// evaluate `a` at the new position, and it writes a zero `Vec3` to
-/// `accel_next_out` (which exists for ABI compatibility only). A caller that
-/// needs a complete velocity-Verlet step must compute `a1` at the returned
-/// position and add `½·a1·dt` to the velocity itself.
+/// acceleration at the *current* position as `accel_now`. This entry point
+/// deliberately does not evaluate `a` at the new position: it only applies
+/// `v += ½·a₀·dt` and `x += v·dt`.
+///
+/// `accel_next_out` therefore receives `a₀` — the only acceleration this call
+/// knows. That is the first-step-degenerate estimate of `a₁ = f(x₁)`: exact for
+/// a constant field, `O(dt)` otherwise. It used to be a hard-coded zero, which
+/// made every reported acceleration vanish. Two completions are supported:
+///
+/// - *Velocity-Verlet*: ignore the written value, evaluate `a₁ = f(x₁)` with the
+///   field the host already has, and add `½·a₁·dt` to the velocity.
+/// - *Euler-Cromer*: add `½·accel_next_out·dt`. Together with the half kick
+///   already applied this is `v₁ = v₀ + a₀·dt`, a first-order but stable
+///   symplectic step; for a constant acceleration it reproduces the analytic
+///   trajectory `x = x₀ + v₀·t + ½·a·t²` exactly (up to rounding).
 ///
 /// # Safety
 ///
@@ -597,9 +606,10 @@ pub extern "C" fn integrator_leapfrog_step(
         pos.z += vel.z * dt;
 
         if let Some(out) = unsafe { accel_next_out.as_mut() } {
-            // Caller must compute a1 at new position and write it
-            // We just leave the door open; actual acceleration comes from caller
-            *out = Vec3::default();
+            // The only acceleration available here is `a₀`; see the doc for how
+            // a caller turns it into a complete step. Writing zero (the old
+            // behaviour) was indistinguishable from a genuine zero field.
+            *out = a0;
         }
 
         clear_error();

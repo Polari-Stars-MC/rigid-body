@@ -152,7 +152,13 @@ fn frame_arg(frame: u32) -> FrameId {
 ///   `cosmos_kozai_period`, the FFI exits of the pure functions in
 ///   `orbit_diagnostics`) plus the `cosmos_roche_limit_for` wrapper of
 ///   `CosmosWorld::roche_limit_for`. No existing symbol changed.
-pub const COSMOS_ABI_VERSION: u32 = 6;
+/// - `7`: additive only — the principal-inertia overrides
+///   (`cosmos_flight_set_principal_inertia`,
+///   `cosmos_flight_clear_principal_inertia`,
+///   `cosmos_flight_principal_inertia_out`), so a trim answer can be judged
+///   against the host's own inertia tensor instead of the thin-disc estimate.
+///   No existing symbol changed.
+pub const COSMOS_ABI_VERSION: u32 = 7;
 
 /// Return the `cosmos.h` ABI version (see [`COSMOS_ABI_VERSION`] for history).
 ///
@@ -5797,6 +5803,168 @@ pub extern "C" fn cosmos_flight_trim_level(
                     "the level-flight trim did not converge for this rotor and target",
                 );
                 trim_error_code(error)
+            }
+        }
+    })
+}
+
+/// Store the airframe's **principal inertia** on the flight controller of `body` (additive symbol).
+///
+/// The trim solver needs a principal inertia to turn the body-frame moment the flight
+/// model reports into the angular acceleration its `residual_angular` is expressed in,
+/// and [`CosmosFlightConfig`] cannot carry one (its layout is published and fixed). Until
+/// this entry existed the solver therefore *estimated* it from the only dimension every
+/// rotorcraft configuration carries — the main-rotor radius `R` — as a uniform thin disc
+/// (`I_xx = I_yy = m*R^2/4`, `I_zz = m*R^2/2`, see
+/// [`crate::flight::airframe_principal_inertia`]). That estimate is proportional, so a
+/// host whose body has a different mass distribution got a residual off by the same
+/// factor. This entry is how the host injects the real tensor.
+///
+/// `ix`, `iy`, `iz` are the principal moments in kg*m^2 on the body axes: `x` roll, `y`
+/// pitch, `z` yaw. **Every component must be finite and strictly positive** — a principal
+/// tensor is divided into a moment per axis, so a zero or negative axis is not a usable
+/// inertia. The value is stored on the controller of `body`; it is runtime state (like
+/// the pilot controls and the step counter), so it is not written into a world archive.
+///
+/// What it changes: the `residual_angular` of **level-flight trims**
+/// ([`cosmos_flight_trim_level`]) and of the trim solver [`crate::flight::Trimmer`] is now
+/// `|I^-1 * moment_body|` against this tensor instead of against the estimate; for the same
+/// moment an airframe with four times the inertia reports a quarter of the residual. A
+/// hover trim reports a zero angular residual by construction and does not consume it.
+/// [`cosmos_flight_principal_inertia_out`] reads back the value in effect.
+///
+/// Returns `0` (`ERR_OK`) on success, `ERR_NULL_POINTER` for a null `world`,
+/// `ERR_NOT_FOUND` when `body` has no flight controller (attach one with
+/// [`cosmos_flight_controller_create`] first), and `ERR_INVALID_ARGUMENT` when a
+/// component is not finite or not strictly positive (nothing is stored).
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_flight_set_principal_inertia(
+    world: *mut CosmosWorld,
+    body: u64,
+    ix: f64,
+    iy: f64,
+    iz: f64,
+) -> u32 {
+    ffi_guard(ERR_INTERNAL, || {
+        let Some(w) = (unsafe { cosmos_world_mut(world, "") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
+            return ERR_NULL_POINTER;
+        };
+        let handle = unpack_handle(body);
+        if !w.flight_controller_exists(handle) {
+            set_error(ERR_NOT_FOUND, "this body has no flight controller");
+            return ERR_NOT_FOUND;
+        }
+        let inertia = Vector::new(ix, iy, iz);
+        if !crate::flight::trim::principal_inertia_valid(inertia) {
+            set_error(
+                ERR_INVALID_ARGUMENT,
+                "principal inertia components must be finite and strictly positive \
+                 (kg*m^2 on the body x/y/z axes); nothing was stored",
+            );
+            return ERR_INVALID_ARGUMENT;
+        }
+        if !w.flight_set_principal_inertia(handle, inertia) {
+            set_error(
+                ERR_INTERNAL,
+                "the controller disappeared between the existence check and the write",
+            );
+            return ERR_INTERNAL;
+        }
+        clear_error();
+        ERR_OK
+    })
+}
+
+/// Drop the principal-inertia override of `body`'s flight controller, returning the trim
+/// solver to the thin-disc estimate (additive symbol).
+///
+/// This is the inverse of [`cosmos_flight_set_principal_inertia`]: after it,
+/// [`cosmos_flight_trim_level`]'s `residual_angular` is divided by
+/// [`crate::flight::airframe_principal_inertia`]'s estimate again, and
+/// [`cosmos_flight_principal_inertia_out`] answers that estimate.
+///
+/// Returns `0` (`ERR_OK`) when the controller of `body` now holds no override — including
+/// a controller that held none already (clearing is idempotent, not an error),
+/// `ERR_NULL_POINTER` for a null `world`, and `ERR_NOT_FOUND` when `body` has no flight
+/// controller.
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_flight_clear_principal_inertia(world: *mut CosmosWorld, body: u64) -> u32 {
+    ffi_guard(ERR_INTERNAL, || {
+        let Some(w) = (unsafe { cosmos_world_mut(world, "") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
+            return ERR_NULL_POINTER;
+        };
+        if !w.flight_clear_principal_inertia(unpack_handle(body)) {
+            set_error(ERR_NOT_FOUND, "this body has no flight controller");
+            return ERR_NOT_FOUND;
+        }
+        clear_error();
+        ERR_OK
+    })
+}
+
+/// Read the principal inertia **in effect** for `body`'s flight controller (additive
+/// symbol): the override when one was stored with
+/// [`cosmos_flight_set_principal_inertia`], otherwise the thin-disc estimate.
+///
+/// `out` must point at **3 writable `f64`s**, filled `x` roll, `y` pitch, `z` yaw (kg*m^2).
+/// The failure answer is `0` with the thread-local error slot set; the success answer is
+/// `3`, the number of `f64`s written — deliberately not `ERR_OK`, so a host can tell
+/// "three values" from "no values" from the return alone.
+///
+/// Failures: `ERR_NULL_POINTER` for a null `world` or `out`; `ERR_NOT_FOUND` when `body`
+/// has no flight controller; and `ERR_INVALID_ARGUMENT` when the controller exists but no
+/// inertia is in effect — no override is stored **and** the estimate is unavailable
+/// because the body's mass is not positive (Rapier reports `0` for a fixed body) or the
+/// configured main-rotor radius cannot support one. The out buffer is left untouched on
+/// every failure.
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_flight_principal_inertia_out(
+    world: *const CosmosWorld,
+    body: u64,
+    out: *mut f64,
+) -> u32 {
+    ffi_guard(0, || {
+        let Some(w) = (unsafe { cosmos_world_ref(world, "") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
+            return 0;
+        };
+        if out.is_null() {
+            set_error(ERR_NULL_POINTER, "principal inertia output is null");
+            return 0;
+        }
+        match w.flight_effective_principal_inertia(unpack_handle(body)) {
+            None => {
+                set_error(ERR_NOT_FOUND, "this body has no flight controller");
+                0
+            }
+            Some(None) => {
+                set_error(
+                    ERR_INVALID_ARGUMENT,
+                    "no principal inertia is in effect: no override is stored and the \
+                     body's mass or the configured rotor radius cannot support the \
+                     thin-disc estimate",
+                );
+                0
+            }
+            Some(Some(inertia)) => {
+                // SAFETY: the caller guarantees `out` points at 3 writable `f64`s; the
+                // pointer was null-checked above. Writes are component-wise, so the
+                // caller's buffer layout (x, y, z) is the only contract.
+                unsafe {
+                    out.write(inertia.x);
+                    out.add(1).write(inertia.y);
+                    out.add(2).write(inertia.z);
+                }
+                clear_error();
+                3
             }
         }
     })

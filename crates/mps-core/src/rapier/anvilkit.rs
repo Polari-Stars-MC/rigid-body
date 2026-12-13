@@ -1,6 +1,7 @@
 use crate::rapier::ffi::types::world_mut;
 
 use crate::rapier::soft_data::SoftBodyId;
+use anvilkit::core::Vec3 as AkVec3;
 use anvilkit::core::math::Transform;
 use anvilkit::ecs::physics as ak_physics;
 use anvilkit::ecs::prelude::*;
@@ -137,6 +138,19 @@ fn apply_material_to_builder(
         .restitution(material.restitution)
 }
 
+/// Reject a collider extent that cannot define a soft-body volume.
+///
+/// The size is host-supplied data read from a collider component, so a
+/// non-finite or degenerate half extent must fall back to the documented
+/// default instead of producing eight coincident (or NaN) corner particles.
+fn sanitize_half_extents(half: AkVec3) -> Option<AkVec3> {
+    if half.is_finite() && half.x > 0.0 && half.y > 0.0 && half.z > 0.0 {
+        Some(half)
+    } else {
+        None
+    }
+}
+
 impl AnvilKitAppState {
     fn new() -> Self {
         let mut app = anvilkit::ecs::app::App::new();
@@ -157,12 +171,74 @@ impl AnvilKitAppState {
             .filter(|entity| self.app.world.entities().contains(*entity))
     }
 
+    /// Local AABB half extents of the entity's collider, in the entity's own
+    /// local frame, or `None` when the entity carries no measurable collider.
+    ///
+    /// The size cannot come from [`Transform`]: it only stores translation,
+    /// rotation and scale. It comes from the shape attached to the entity:
+    ///
+    /// * the `PendingCollider` stored by [`anvilkit_app_spawn_body_with_collider`]
+    ///   (the only collider path this C ABI creates), converted through the same
+    ///   shape builder the rigid body will use, so a cuboid, ball, capsule,
+    ///   cylinder, cone or rounded shape yields its real AABB;
+    /// * an anvilkit `Collider` / `AabbCollider` component, for entities the host
+    ///   populated through the ECS side of the bridge.
+    ///
+    /// A degenerate or non-finite extent is ignored (the caller falls back to the
+    /// default cube) rather than building a zero-volume soft body.
+    fn entity_collider_local_aabb(&self, entity: Entity) -> Option<AkVec3> {
+        let from_collider = self
+            .app
+            .world
+            .get::<ak_physics::Collider>(entity)
+            .and_then(|collider| match &collider.shape {
+                ak_physics::ColliderShape::Sphere { radius } => Some(AkVec3::splat(*radius)),
+                ak_physics::ColliderShape::Cuboid { half_extents } => Some(*half_extents),
+                ak_physics::ColliderShape::Capsule {
+                    half_height,
+                    radius,
+                } => Some(AkVec3::new(*radius, *half_height + *radius, *radius)),
+                // A triangle mesh has no cheap analytic extent here; fall through
+                // to the other sources instead of guessing one.
+                ak_physics::ColliderShape::TriMesh { .. } => None,
+            })
+            .and_then(sanitize_half_extents);
+        if from_collider.is_some() {
+            return from_collider;
+        }
+
+        let from_aabb = self
+            .app
+            .world
+            .get::<ak_physics::AabbCollider>(entity)
+            .map(|aabb| aabb.half_extents)
+            .and_then(sanitize_half_extents);
+        if from_aabb.is_some() {
+            return from_aabb;
+        }
+
+        let shape = self.app.world.get::<PendingCollider>(entity)?.shape;
+        let half = crate::rapier::ffi::shape_from_desc(shape).compute_local_aabb();
+        let half = half.half_extents();
+        sanitize_half_extents(AkVec3::new(half.x as f32, half.y as f32, half.z as f32))
+    }
+
     /// Build a soft body bound to an anvilkit `Entity` and register the
-    /// `entity → SoftBodyId` link. The soft body is created as a **bounding-box
-    /// tetrahedral mesh**: eight corner particles at the entity's world AABB
-    /// corners plus six tetrahedra spanning the box. After switching to the XPBD
-    /// solver (via [`soft_body_build_tetra_mesh`]), the box behaves like a
-    /// compressible "blob" creature — reuse of the Phase 3 volume constraint.
+    /// `entity → SoftBodyId` link. The soft body is a **bounding-box tetrahedral
+    /// mesh**: eight corner particles at the corners of the entity collider's
+    /// local AABB, transformed by the entity's `Transform` (translation, rotation
+    /// and absolute scale), plus six tetrahedra spanning the box. After switching
+    /// to the XPBD solver (via [`soft_body_build_tetra_mesh`]), the box behaves
+    /// like a compressible "blob" creature — reuse of the Phase 3 volume
+    /// constraint.
+    ///
+    /// The extent comes from the entity's collider (see
+    /// [`Self::entity_collider_local_aabb`]); an entity created by
+    /// [`anvilkit_app_spawn_body`] without a collider has no measurable size, so
+    /// the mesh falls back to a 1 m cube (0.5 m half extent) around the entity.
+    ///
+    /// `pin == true` pins corner 0 (the `(-h, -h, -h)` corner) by zeroing its
+    /// inverse mass; the other seven corners stay dynamic.
     ///
     /// Returns the `SoftBodyId` (as `u32`) on success, or `u32::MAX` on error.
     fn spawn_soft_body(
@@ -182,24 +258,38 @@ impl AnvilKitAppState {
         let Some(transform) = self.app.world.get::<Transform>(entity) else {
             return u32::MAX;
         };
-        let pos = transform.translation;
-        // Entity center in our f64 world units (anvilkit uses f32 translations).
-        let center = rapier3d::math::Vector::new(pos.x as f64, pos.y as f64, pos.z as f64);
-
-        // Use a unit-ish half-extent so the blob has a real volume; the caller's
-        // `particle_mass` sets the per-corner mass and `stiffness`/`damping` are
-        // forwarded as XPBD compliance/iterations via the shared builder.
-        let h = 0.5f64;
-        let corners: [rapier3d::math::Vector; 8] = [
-            center + Vector::new(-h, -h, -h),
-            center + Vector::new(h, -h, -h),
-            center + Vector::new(-h, h, -h),
-            center + Vector::new(h, h, -h),
-            center + Vector::new(-h, -h, h),
-            center + Vector::new(h, -h, h),
-            center + Vector::new(-h, h, h),
-            center + Vector::new(h, h, h),
+        // The entity's own size lives on its collider; `Transform` only carries
+        // translation/rotation/scale. An entity spawned without a collider has no
+        // measurable extent, so the mesh falls back to the documented 1 m cube.
+        let half = self
+            .entity_collider_local_aabb(entity)
+            .unwrap_or_else(|| AkVec3::splat(0.5));
+        let scale = AkVec3::new(
+            transform.scale.x.abs(),
+            transform.scale.y.abs(),
+            transform.scale.z.abs(),
+        );
+        let signs: [(f32, f32, f32); 8] = [
+            (-1.0, -1.0, -1.0),
+            (1.0, -1.0, -1.0),
+            (-1.0, 1.0, -1.0),
+            (1.0, 1.0, -1.0),
+            (-1.0, -1.0, 1.0),
+            (1.0, -1.0, 1.0),
+            (-1.0, 1.0, 1.0),
+            (1.0, 1.0, 1.0),
         ];
+        // Collider-local AABB corners mapped through the entity pose. The corner
+        // order is what the 6-tetrahedron split below indexes.
+        let corners: [Vector; 8] = signs.map(|(sx, sy, sz)| {
+            let local = AkVec3::new(
+                sx * half.x * scale.x,
+                sy * half.y * scale.y,
+                sz * half.z * scale.z,
+            );
+            let world = transform.translation + transform.rotation * local;
+            Vector::new(world.x as f64, world.y as f64, world.z as f64)
+        });
         // 6 tetrahedra decomposing the cube (classic 5/6-tet split, here 6).
         let tets: [u32; 24] = [
             0, 2, 3, 7, // bottom-back
@@ -222,7 +312,6 @@ impl AnvilKitAppState {
         } else {
             20
         };
-        let _ = pin; // bounding-box blob has no pinned corner by default; reserved.
 
         // Delegate to the shared tetra-mesh builder (same helper mps-core FFI uses).
         let particles: Vec<Vec3> = corners
@@ -253,15 +342,13 @@ impl AnvilKitAppState {
             return u32::MAX;
         }
         let sid = SoftBodyId(id);
-        // If the entity should be pinned, pin the center-most corner (corner 0).
-        #[allow(clippy::collapsible_if)]
-        if pin {
-            if let Some(body) = world.inner.soft_bodies.get_mut(sid) {
-                // Re-pin by zeroing the first particle's inverse mass.
-                if let Some(p) = body.particles.first_mut() {
-                    p.inv_mass = 0.0;
-                }
-            }
+        // `pin` anchors corner 0 (the `(-h, -h, -h)` corner) by zeroing its
+        // inverse mass; the remaining seven corners stay dynamic.
+        if pin
+            && let Some(body) = world.inner.soft_bodies.get_mut(sid)
+            && let Some(p) = body.particles.first_mut()
+        {
+            p.inv_mass = 0.0;
         }
         self.entity_to_soft_body.insert(entity, sid);
         sid.0
@@ -665,6 +752,12 @@ pub extern "C" fn anvilkit_app_entity_to_collider(
     })
 }
 
+/// Spawns a soft body for `entity` and returns its id (`u32::MAX` on failure).
+///
+/// The body is an eight-corner tetrahedral box sized from the entity's collider
+/// (an entity without a collider falls back to a 1 m cube), and `pin` anchors
+/// corner 0 while leaving the other seven dynamic.
+///
 /// # Safety
 ///
 /// `app` and `world` must be null or valid handles returned by

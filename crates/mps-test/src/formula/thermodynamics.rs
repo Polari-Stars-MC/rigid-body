@@ -113,4 +113,131 @@ mod tests {
         assert!(temperatures[1] > 300.0);
         assert_eq!(report.edge_count, 1);
     }
+
+    /// Phase change in both directions: melting from below and freezing from
+    /// above must mirror each other and account for every joule supplied.
+    #[test]
+    fn phase_change_melts_and_freezes_symmetrically() {
+        let (mass, specific, latent, phase) = (2.0, 10.0, 100.0, 273.15);
+        let capacity = mass * specific; // 20 J/K
+        let latent_total = mass * latent; // 200 J
+        // 5 K of sensible heat, then half of the latent heat.
+        let heat = 5.0 * capacity + 0.5 * latent_total; // 200 J
+
+        let mut hot = PhaseChangeReport::default();
+        assert_eq!(
+            thermal_phase_change(phase - 5.0, phase, mass, specific, latent, heat, &mut hot),
+            Bool::TRUE
+        );
+        let mut cold = PhaseChangeReport::default();
+        assert_eq!(
+            thermal_phase_change(phase + 5.0, phase, mass, specific, latent, -heat, &mut cold),
+            Bool::TRUE
+        );
+
+        assert!((hot.final_temperature - phase).abs() < 1.0e-12);
+        assert!((cold.final_temperature - phase).abs() < 1.0e-12);
+        assert!(
+            (hot.phase_fraction_delta - 0.5).abs() < 1.0e-12,
+            "melt fraction {}",
+            hot.phase_fraction_delta
+        );
+        assert!(
+            (cold.phase_fraction_delta + 0.5).abs() < 1.0e-12,
+            "freeze fraction {}",
+            cold.phase_fraction_delta
+        );
+        assert_eq!(hot.phase_changed, Bool::TRUE);
+        assert_eq!(cold.phase_changed, Bool::TRUE);
+        // The old implementation sent every negative `heat_input` down the
+        // pure-sensible path, so freezing reported no latent heat at all.
+        assert!((hot.latent_heat_used - 0.5 * latent_total).abs() < 1.0e-12);
+        assert!((cold.latent_heat_used + 0.5 * latent_total).abs() < 1.0e-12);
+        // Signed bookkeeping: absorbed = sensible + latent, and the two
+        // directions are exact mirrors.
+        for (report, sign) in [(&hot, 1.0), (&cold, -1.0)] {
+            assert!(
+                (report.sensible_heat + report.latent_heat_used - sign * heat).abs() < 1.0e-12,
+                "sensible {} + latent {} != {sign} * {heat}",
+                report.sensible_heat,
+                report.latent_heat_used
+            );
+        }
+        assert!((hot.sensible_heat + cold.sensible_heat).abs() < 1.0e-12);
+        assert!((hot.latent_heat_used + cold.latent_heat_used).abs() < 1.0e-12);
+    }
+
+    /// Heat left over after the phase change completes must heat or cool the
+    /// new phase instead of disappearing from the report.
+    #[test]
+    fn phase_change_overshoot_heats_and_cools_the_new_phase() {
+        let (mass, specific, latent, phase) = (2.0, 10.0, 100.0, 273.15);
+        let capacity = mass * specific;
+        let latent_total = mass * latent;
+        // Reach the phase point, melt completely, then raise the liquid by 2 K.
+        let heat = 5.0 * capacity + latent_total + 2.0 * capacity;
+
+        let mut melt = PhaseChangeReport::default();
+        assert_eq!(
+            thermal_phase_change(phase - 5.0, phase, mass, specific, latent, heat, &mut melt),
+            Bool::TRUE
+        );
+        assert!((melt.final_temperature - (phase + 2.0)).abs() < 1.0e-9);
+        assert_eq!(melt.phase_fraction_delta, 1.0);
+        assert!((melt.latent_heat_used - latent_total).abs() < 1.0e-9);
+        assert!((melt.sensible_heat - (heat - latent_total)).abs() < 1.0e-9);
+        assert!((melt.sensible_heat + melt.latent_heat_used - heat).abs() < 1.0e-9);
+
+        // Mirror: cool to the phase point, freeze, then chill the solid by 2 K.
+        let mut freeze = PhaseChangeReport::default();
+        assert_eq!(
+            thermal_phase_change(
+                phase + 5.0,
+                phase,
+                mass,
+                specific,
+                latent,
+                -heat,
+                &mut freeze
+            ),
+            Bool::TRUE
+        );
+        assert!((freeze.final_temperature - (phase - 2.0)).abs() < 1.0e-9);
+        assert_eq!(freeze.phase_fraction_delta, -1.0);
+        assert!((freeze.latent_heat_used + latent_total).abs() < 1.0e-9);
+        assert!((freeze.sensible_heat - (-(heat - latent_total))).abs() < 1.0e-9);
+        assert!((freeze.sensible_heat + freeze.latent_heat_used + heat).abs() < 1.0e-9);
+    }
+
+    /// "At the phase point" is a temperature-relative band, so a state one ulp
+    /// away must still exchange latent heat instead of a purely sensible bump.
+    #[test]
+    fn phase_change_uses_a_temperature_scaled_phase_point_band() {
+        let (mass, specific, latent, phase) = (2.0, 10.0, 100.0, 273.15);
+        // Move by about one ulp of 273.15 K (~5.7e-14 K). The old absolute
+        // `f64::EPSILON` (2.2e-16) test classified this as far from the point.
+        let above = phase * (1.0 + f64::EPSILON);
+        let below = phase * (1.0 - f64::EPSILON);
+        assert!(above > phase && below < phase);
+
+        let mut melt = PhaseChangeReport::default();
+        assert_eq!(
+            thermal_phase_change(above, phase, mass, specific, latent, 50.0, &mut melt),
+            Bool::TRUE
+        );
+        assert_eq!(melt.final_temperature, phase);
+        assert!((melt.phase_fraction_delta - 0.25).abs() < 1.0e-12);
+        assert!((melt.latent_heat_used - 50.0).abs() < 1.0e-12);
+        assert!(melt.sensible_heat.abs() < 1.0e-12);
+
+        let mut freeze = PhaseChangeReport::default();
+        assert_eq!(
+            thermal_phase_change(below, phase, mass, specific, latent, -50.0, &mut freeze),
+            Bool::TRUE
+        );
+        assert_eq!(freeze.final_temperature, phase);
+        assert!((freeze.phase_fraction_delta + 0.25).abs() < 1.0e-12);
+        assert!((freeze.latent_heat_used + 50.0).abs() < 1.0e-12);
+        assert!(freeze.sensible_heat.abs() < 1.0e-12);
+    }
 }

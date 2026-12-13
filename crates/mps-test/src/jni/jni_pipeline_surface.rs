@@ -1,4 +1,5 @@
-//! JNI surface: the SPH particle pipeline and the Tyndall spectral read-out.
+//! JNI surface: the SPH particle pipeline, the Tyndall spectral read-out and the
+//! lock-free mirror / ingress switches.
 //!
 //! `fluid_sph`, `particle_pipeline` and `tyndall_scene` were C-ABI only: a JVM
 //! host could drive rigid bodies and soft bodies but not create an SPH fluid, set
@@ -15,11 +16,19 @@
 //! - the Tyndall entries reading the world's particles directly, including the
 //!   null-`out` count probe of `tyndallCollectParticles`.
 //!
+//! The last three tests cover the other C-only plumbing: the pose mirror and the
+//! command ingress used to be readable from Java but not switchable, so a host
+//! saw a permanently empty snapshot. They drive the switches, then the publish
+//! (`worldMirrorTick` / `worldBodyPoseMirror` / `worldMirrorPoseBlend`) and the
+//! ring (`worldIngressPending` / `worldIngressStats`) through the real JNI
+//! entries, and pin the per-entry error slots on the null-world path.
+//!
 //! The generated entries take `JNIEnv` / `jclass` first; none of the bodies
 //! exercised here touches either.
 
 use mps_core::rapier::error::{
-    ERR_INVALID_ARGUMENT, ERR_NULL_POINTER, last_error_clear, last_error_code,
+    ERR_CAPACITY, ERR_INVALID_ARGUMENT, ERR_NULL_POINTER, ERR_UNSUPPORTED, last_error_clear,
+    last_error_code,
 };
 
 /// See `jni_null_args::test_env`: a dangling-but-never-dereferenced `JNIEnv`.
@@ -729,4 +738,433 @@ fn build_capability_entries_describe_this_build() {
     let _simd = mps::particlePipelineSimdAvailable(test_env(), class());
     let disabled = mps::particlePipelineGpuGloballyDisabled(test_env(), class());
     assert!(disabled == 0 || disabled == 1);
+}
+
+/// A dynamic body with no collider, so a step moves it by gravity alone and the
+/// mirror still publishes it.
+///
+/// The additional mass is load-bearing: a dynamic body with no mass and no
+/// collider has no inertia for gravity to act on, so it would sit at the origin
+/// and every pose assertion below would pass against a body that never moved.
+fn dynamic_body(world: i64) -> i64 {
+    let builder = mps::rigidBodyBuilderCreate(test_env(), class(), 0);
+    mps::rigidBodyBuilderSetAdditionalMass(test_env(), class(), builder, 1.0);
+    let body = mps::worldInsertRigidBody(
+        test_env(),
+        class(),
+        world,
+        mps::rigidBodyBuilderBuild(test_env(), class(), builder),
+    );
+    assert_ne!(body, 0, "body insertion must succeed");
+    body
+}
+
+/// All six entries answer the C null-world path instead of dereferencing the
+/// handle, and each one reports the error code its C entry documents: the mirror
+/// pair and the two pose reads say `ERR_NULL_POINTER` (the shared world guard
+/// reports the null, and the blend adds the same code itself), while the ingress
+/// pair says `ERR_INVALID_ARGUMENT` ("world is null or stale") because its C
+/// entries overwrite the guard's code with their own message.
+#[test]
+fn mirror_and_ingress_switches_answer_a_null_world() {
+    let mut pose = [f64::NAN; 7];
+
+    last_error_clear();
+    assert_eq!(
+        mps::worldMirrorEnable(test_env(), class(), 0, 8),
+        0,
+        "a null world has no mirror to enable"
+    );
+    assert_eq!(last_error_code(), ERR_NULL_POINTER);
+
+    last_error_clear();
+    assert_eq!(
+        mps::worldMirrorDisable(test_env(), class(), 0),
+        0,
+        "a null world has no mirror to disable"
+    );
+    assert_eq!(last_error_code(), ERR_NULL_POINTER);
+
+    last_error_clear();
+    assert_eq!(
+        mps::worldIngressEnable(test_env(), class(), 0, 16),
+        0,
+        "a null world has no ingress to enable"
+    );
+    assert_eq!(
+        last_error_code(),
+        ERR_INVALID_ARGUMENT,
+        "the ingress entries report a null world as an invalid argument"
+    );
+
+    last_error_clear();
+    assert_eq!(
+        mps::worldIngressDisable(test_env(), class(), 0),
+        0,
+        "a null world has no ingress to disable"
+    );
+    assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+
+    // The two counter reads take no gate, but they share the null/stale guard
+    // every world entry uses: the null is reported once and the caller's buffer
+    // is left alone, so a render thread polling them sees the same answer as a
+    // locked read without a half-filled pose.
+    last_error_clear();
+    assert_eq!(mps::worldMirrorTick(test_env(), class(), 0), 0);
+    assert_eq!(last_error_code(), ERR_NULL_POINTER);
+    last_error_clear();
+    assert_eq!(
+        mps::worldBodyPoseMirror(
+            test_env(),
+            class(),
+            0,
+            1,
+            pose.as_mut_ptr() as i64,
+            pose.len() as i32
+        ),
+        0,
+        "a null world has no published pose"
+    );
+    assert_eq!(
+        last_error_code(),
+        ERR_NULL_POINTER,
+        "the pose read must name the null world it refused"
+    );
+    assert!(
+        pose.iter().all(|value| value.is_nan()),
+        "a refused read must not write the caller's buffer"
+    );
+
+    last_error_clear();
+    assert_eq!(
+        mps::worldMirrorPoseBlend(
+            test_env(),
+            class(),
+            0,
+            1,
+            0.5,
+            pose.as_mut_ptr() as i64,
+            pose.len() as i32
+        ),
+        0
+    );
+    assert_eq!(last_error_code(), ERR_NULL_POINTER);
+    assert!(
+        pose.iter().all(|value| value.is_nan()),
+        "a refused blend must not write the caller's buffer"
+    );
+}
+
+/// Enable the mirror, publish two ticks and read the pose back through each
+/// entry: the current one, both blend endpoints (bit-exact, so the previous-tick
+/// wiring is pinned too) and the rejected shapes.
+#[test]
+fn mirror_switch_publishes_a_pose_and_reads_it_back() {
+    let world = mps::worldCreate(test_env(), class(), 0.0, -9.81, 0.0);
+    assert_ne!(world, 0, "world creation must succeed");
+
+    // The C entry owns the capacity contract; the JNI boundary only has to pass
+    // the number through and keep a negative `int` from becoming a huge `u32`.
+    last_error_clear();
+    assert_eq!(
+        mps::worldMirrorEnable(test_env(), class(), world, 0),
+        0,
+        "a zero-body mirror must be refused"
+    );
+    assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+    last_error_clear();
+    assert_eq!(mps::worldMirrorEnable(test_env(), class(), world, -1), 0);
+    assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+
+    assert_ne!(
+        mps::worldMirrorEnable(test_env(), class(), world, 4),
+        0,
+        "an 8-body capacity must be accepted"
+    );
+    assert_eq!(
+        mps::worldMirrorTick(test_env(), class(), world),
+        0,
+        "nothing is published before a step runs"
+    );
+
+    let body = dynamic_body(world);
+    mps::worldStep(test_env(), class(), world, 1.0 / 60.0);
+    assert_eq!(
+        mps::worldMirrorTick(test_env(), class(), world),
+        1,
+        "one step is one publish"
+    );
+
+    let mut first = [f64::NAN; 7];
+    assert_eq!(
+        mps::worldBodyPoseMirror(
+            test_env(),
+            class(),
+            world,
+            body,
+            first.as_mut_ptr() as i64,
+            7
+        ),
+        7,
+        "the inserted body must be in the snapshot"
+    );
+    assert!(
+        first[..3].iter().all(|value| value.is_finite()),
+        "the published translation must be finite"
+    );
+    let norm = first[3..].iter().map(|value| value * value).sum::<f64>();
+    assert!(
+        (norm - 1.0).abs() < 1.0e-9,
+        "the published rotation must be a unit quaternion, got {norm}"
+    );
+
+    // Second tick: the pose the first publish carried becomes this publish's
+    // previous sample, so `alpha == 0` must reproduce `first` bit for bit.
+    mps::worldStep(test_env(), class(), world, 1.0 / 60.0);
+    assert_eq!(mps::worldMirrorTick(test_env(), class(), world), 2);
+
+    let mut second = [f64::NAN; 7];
+    assert_eq!(
+        mps::worldBodyPoseMirror(
+            test_env(),
+            class(),
+            world,
+            body,
+            second.as_mut_ptr() as i64,
+            7
+        ),
+        7
+    );
+    assert_ne!(
+        first.map(f64::to_bits),
+        second.map(f64::to_bits),
+        "free fall must move the body between two publishes"
+    );
+
+    let mut before = [f64::NAN; 7];
+    assert_eq!(
+        mps::worldMirrorPoseBlend(
+            test_env(),
+            class(),
+            world,
+            body,
+            0.0,
+            before.as_mut_ptr() as i64,
+            7
+        ),
+        7
+    );
+    assert_eq!(
+        before.map(f64::to_bits),
+        first.map(f64::to_bits),
+        "alpha 0 must be the previous tick bit for bit"
+    );
+
+    let mut at_end = [f64::NAN; 7];
+    assert_eq!(
+        mps::worldMirrorPoseBlend(
+            test_env(),
+            class(),
+            world,
+            body,
+            1.0,
+            at_end.as_mut_ptr() as i64,
+            7
+        ),
+        7
+    );
+    assert_eq!(
+        at_end.map(f64::to_bits),
+        second.map(f64::to_bits),
+        "alpha 1 must be the current tick bit for bit"
+    );
+
+    // An interior alpha stays between the two translations and is clamped: a
+    // render clock past either end never extrapolates.
+    let mut middle = [f64::NAN; 7];
+    assert_eq!(
+        mps::worldMirrorPoseBlend(
+            test_env(),
+            class(),
+            world,
+            body,
+            0.5,
+            middle.as_mut_ptr() as i64,
+            7
+        ),
+        7
+    );
+    assert!(middle.iter().all(|value| value.is_finite()));
+    assert!(
+        (middle[1] - first[1]).abs() <= (second[1] - first[1]).abs() + 1.0e-12,
+        "the blended height must stay between the two ticks"
+    );
+    let mut clamped = [f64::NAN; 7];
+    assert_eq!(
+        mps::worldMirrorPoseBlend(
+            test_env(),
+            class(),
+            world,
+            body,
+            4.0,
+            clamped.as_mut_ptr() as i64,
+            7
+        ),
+        7
+    );
+    assert_eq!(
+        clamped.map(f64::to_bits),
+        second.map(f64::to_bits),
+        "alpha above one must clamp to the current tick"
+    );
+
+    // Six values cannot hold translation plus rotation.
+    last_error_clear();
+    assert_eq!(
+        mps::worldBodyPoseMirror(
+            test_env(),
+            class(),
+            world,
+            body,
+            second.as_mut_ptr() as i64,
+            6
+        ),
+        0
+    );
+    assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+
+    // A null buffer is named, not dereferenced.
+    last_error_clear();
+    assert_eq!(
+        mps::worldBodyPoseMirror(test_env(), class(), world, body, 0, 7),
+        0
+    );
+    assert_eq!(last_error_code(), ERR_NULL_POINTER);
+
+    // After the switch-off every read refuses with `ERR_UNSUPPORTED`, while the
+    // last published tick stays readable: it is what a host renders until the
+    // next step publishes again.
+    assert_ne!(mps::worldMirrorDisable(test_env(), class(), world), 0);
+    last_error_clear();
+    assert_eq!(
+        mps::worldBodyPoseMirror(
+            test_env(),
+            class(),
+            world,
+            body,
+            second.as_mut_ptr() as i64,
+            7
+        ),
+        0,
+        "a disabled mirror has no pose to answer"
+    );
+    assert_eq!(last_error_code(), ERR_UNSUPPORTED);
+    assert_eq!(mps::worldMirrorTick(test_env(), class(), world), 2);
+
+    // Re-enabling publishes nothing until the next step overwrites the snapshot.
+    assert_ne!(mps::worldMirrorEnable(test_env(), class(), world, 4), 0);
+    last_error_clear();
+    assert_eq!(
+        mps::worldBodyPoseMirror(
+            test_env(),
+            class(),
+            world,
+            body,
+            second.as_mut_ptr() as i64,
+            7
+        ),
+        0
+    );
+    assert_eq!(last_error_code(), ERR_UNSUPPORTED);
+
+    mps::worldDestroy(test_env(), class(), world);
+}
+
+/// Enable the ingress, fill it, prove the step drains it, then disable it and
+/// check that force writes are back on the immediate path.
+#[test]
+fn ingress_switch_queues_a_command_and_the_step_drains_it() {
+    let world = mps::worldCreate(test_env(), class(), 0.0, -9.81, 0.0);
+    assert_ne!(world, 0, "world creation must succeed");
+    let body = dynamic_body(world);
+
+    last_error_clear();
+    assert_eq!(
+        mps::worldIngressEnable(test_env(), class(), world, 0),
+        0,
+        "a zero-slot ring must be refused"
+    );
+    assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+
+    // One slot: enough for exactly one queued command, which is what makes the
+    // "ring full" answer reachable without a loop.
+    assert_ne!(mps::worldIngressEnable(test_env(), class(), world, 1), 0);
+    assert_eq!(
+        mps::worldIngressPending(test_env(), class(), world),
+        0,
+        "an idle ring is empty"
+    );
+
+    assert_ne!(
+        mps::rigidBodyAddTorque(test_env(), class(), world, body, 0.0, 1.0, 0.0, 1),
+        0,
+        "the first torque must be accepted by the ring"
+    );
+    assert_eq!(
+        mps::worldIngressPending(test_env(), class(), world),
+        1,
+        "the queued command must be pending until the next step"
+    );
+
+    last_error_clear();
+    assert_eq!(
+        mps::rigidBodyAddTorque(test_env(), class(), world, body, 0.0, 1.0, 0.0, 1),
+        0,
+        "a full ring must refuse instead of overwriting"
+    );
+    assert_eq!(last_error_code(), ERR_CAPACITY);
+
+    mps::worldStep(test_env(), class(), world, 1.0 / 60.0);
+    assert_eq!(
+        mps::worldIngressPending(test_env(), class(), world),
+        0,
+        "the step must drain the ring"
+    );
+
+    // queued / applied / dropped / rejected. The refused push is the `dropped`
+    // one: the ring counts a command it could not accept instead of letting it
+    // disappear, which is what makes `ERR_CAPACITY` auditable after the fact.
+    let mut counters = [u64::MAX; 4];
+    assert_eq!(
+        mps::worldIngressStats(test_env(), class(), world, counters.as_mut_ptr() as i64),
+        4,
+        "a live world fills all four counters"
+    );
+    assert_eq!(
+        counters,
+        [1, 1, 1, 0],
+        "one command was queued and applied, the refused one dropped, none rejected"
+    );
+
+    assert_ne!(mps::worldIngressDisable(test_env(), class(), world), 0);
+    // Back on the locked path: the torque applies immediately, so nothing is
+    // queued and the four counters do not move.
+    assert_ne!(
+        mps::rigidBodyAddTorque(test_env(), class(), world, body, 0.0, 1.0, 0.0, 1),
+        0,
+        "the direct torque path must still work"
+    );
+    assert_eq!(
+        mps::worldIngressPending(test_env(), class(), world),
+        0,
+        "the disabled ring queues nothing"
+    );
+    let mut after = [u64::MAX; 4];
+    assert_eq!(
+        mps::worldIngressStats(test_env(), class(), world, after.as_mut_ptr() as i64),
+        4
+    );
+    assert_eq!(after, counters, "the direct path is not an ingress command");
+
+    mps::worldDestroy(test_env(), class(), world);
 }

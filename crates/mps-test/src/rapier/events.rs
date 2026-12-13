@@ -1,8 +1,7 @@
 #[cfg(test)]
 mod tests {
     use mps_core::rapier::error::{
-        ERR_CAPACITY, ERR_INVALID_ARGUMENT, ERR_NULL_POINTER, ERR_OK, ERR_UNSUPPORTED,
-        last_error_code,
+        ERR_CAPACITY, ERR_INVALID_ARGUMENT, ERR_NULL_POINTER, ERR_OK, last_error_code,
     };
     use mps_core::rapier::events::*;
     use mps_core::rapier::ffi::*;
@@ -2202,7 +2201,7 @@ fn contact_modification_callback_discards_contacts_and_stamps_hook_bit() {
         c: 2.0,
         d: 0.0,
     });
-    let ground_collider_handle = mps_core::rapier::collider::world_insert_collider_with_parent(
+    let _ground_collider_handle = mps_core::rapier::collider::world_insert_collider_with_parent(
         world,
         mps_core::rapier::collider::collider_builder_build(ground_collider),
         ground,

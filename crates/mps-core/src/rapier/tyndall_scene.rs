@@ -28,7 +28,13 @@ pub const TYNDALL_SOURCE_FLUID: u32 = 0;
 /// Granular (DEM) particle cloud.
 pub const TYNDALL_SOURCE_GRANULAR: u32 = 1;
 
-/// Number of particle-cloud sources allocated so far.
+/// ABI version of the particle-cloud source encoding and its entry-point
+/// layout.
+///
+/// This is a version number, **not** a count of the particle-cloud sources:
+/// `0` is [`TYNDALL_SOURCE_FLUID`] and `1` is [`TYNDALL_SOURCE_GRANULAR`], and
+/// the constant below is bumped only when that mapping, or the parameter layout
+/// of the `*_from_world` entry points, changes.
 #[unsafe(no_mangle)]
 pub extern "C" fn tyndall_source_abi_version() -> u32 {
     ffi_guard(0, || 2)

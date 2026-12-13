@@ -1,7 +1,17 @@
-//! `rapier` / `state` / `world`: 27 JNI entries.
+//! `rapier` / `state` / `world`: 31 JNI entries.
 //!
 //! Purpose: the setters and getters of an entity or world property (mass, transform, mode, flags).
 //! Domain: the MPS module the entries drive.
+//!
+//! The last four entries are the write half of the lock-free plumbing: the
+//! mirror snapshot and the command ingress are reserved here and read back in
+//! `readback/world.rs` (`worldMirrorStats` / `worldBodyPoseMirror` /
+//! `worldMirrorPoseBlend` / `worldMirrorTick` / `worldIngressStats` /
+//! `worldIngressPending`). Before they existed Java could not switch either ring
+//! on at all, which left the diagnostics answering `0` for every host.
+
+use mps_core::rapier::ingress as ing;
+use mps_core::rapier::mirror as mir;
 
 use crate::prelude::*;
 
@@ -66,3 +76,48 @@ jni!(boolean worldSetRelativeForceLocalPoint(long world, long handle, double lx,
 jni!(long worldGetSharedArenaAddress(long world) { wo::world_get_shared_arena_address(wcp(world)) as jlong });
 
 jni!(long worldGetSharedArenaSize(long world) { wo::world_get_shared_arena_size(wcp(world)) as jlong });
+
+// Reserve the pose mirror and switch lock-free pose reads on. `capacity` caps
+// how many bodies one publish carries; a scene that outgrows it is counted - not
+// dropped silently - in the overflow word of `worldMirrorStats`. Returns `false`
+// for a null/stale world and for a capacity outside `1..=MAX_MIRROR_BODIES`
+// (`0` included), and the negative `int` a Java caller can pass is reported as
+// `ERR_INVALID_ARGUMENT` by `checked_u32_from_jint` instead of being wrapped into
+// a huge `u32`. It takes the world gate, so enable it before the first step.
+//
+// Java name <-> C export: `worldMirrorEnable` <-> `world_mirror_enable`.
+jni!(boolean worldMirrorEnable(long world, int capacity) {
+    mir::world_mirror_enable(wm(world), checked_u32_from_jint(capacity)).0 as jbyte
+});
+
+// Turn the mirror off: later pose reads answer `0` with `ERR_UNSUPPORTED`. The
+// reserved buffer stays allocated and is never freed, and enabling again
+// allocates a fresh one on purpose (a reader may still be walking the old
+// snapshot, so it is leaked rather than swapped out from under it). Takes the
+// world gate.
+//
+// Java name <-> C export: `worldMirrorDisable` <-> `world_mirror_disable`.
+jni!(boolean worldMirrorDisable(long world) {
+    mir::world_mirror_disable(wm(world)).0 as jbyte
+});
+
+// Enable the lock-free command ingress with `capacity` slots (rounded up to a
+// power of two). While it is on, `rigidBodyAddForce` / `rigidBodyAddTorque` stop
+// taking the world gate: they queue a command that the next `worldStep` applies,
+// which is what lets a producer thread write forces while a step runs. Returns
+// `false` for a null/stale world and for a capacity outside
+// `1..=MAX_INGRESS_SLOTS`; a full ring is reported per call as `ERR_CAPACITY`.
+//
+// Java name <-> C export: `worldIngressEnable` <-> `world_ingress_enable`.
+jni!(boolean worldIngressEnable(long world, int capacity) {
+    ing::world_ingress_enable(wm(world), checked_u32_from_jint(capacity)).0 as jbyte
+});
+
+// Disable the ingress. Commands already queued are still applied by the next
+// step (the drain does not consult the enabled bit); further force and torque
+// writes take the world gate again.
+//
+// Java name <-> C export: `worldIngressDisable` <-> `world_ingress_disable`.
+jni!(boolean worldIngressDisable(long world) {
+    ing::world_ingress_disable(wm(world)).0 as jbyte
+});

@@ -1526,6 +1526,86 @@ mod tests {
         assert_eq!(last_error_code(), ERR_NULL_POINTER);
     }
 
+    /// Handle hygiene: removing a body unregisters it from the world's mint
+    /// registries, together with the colliders and joints the removal takes with
+    /// it. The registries are the authoritative membership test for the entity
+    /// entry points, so a stale entry is a leak the test can see, and the stale
+    /// handles must be rejected afterwards.
+    #[test]
+    fn removed_body_unregisters_itself_and_its_attachments() {
+        use mps_core::rapier::collider::{
+            collider_builder_build, collider_builder_create_ex, collider_get_translation,
+            world_insert_collider_with_parent,
+        };
+        use mps_core::rapier::joints::{
+            joint_builder_create, world_insert_impulse_joint, world_remove_impulse_joint,
+        };
+
+        let world = make_world();
+        let body = make_dynamic_body(world);
+        let other = make_dynamic_body(world);
+        let collider = {
+            let builder = collider_builder_create_ex(ShapeDesc {
+                shape_type: 1, // Cuboid
+                a: 0.5,
+                b: 0.5,
+                c: 0.5,
+                d: 0.0,
+            });
+            let built = collider_builder_build(builder);
+            assert!(!built.is_null(), "collider build failed");
+            let handle = world_insert_collider_with_parent(world, built, body);
+            assert_ne!(handle, 0, "collider insert failed");
+            handle
+        };
+        let builder = joint_builder_create(0, Vec3::default(), 0.0, 0.0);
+        assert!(!builder.is_null(), "joint builder failed");
+        let joint = world_insert_impulse_joint(world, body, other, builder, Bool::TRUE);
+        assert_ne!(joint, 0, "joint insert failed");
+
+        let inner = unsafe { &(*world).inner };
+        assert!(inner.live_bodies.contains(&body));
+        assert!(inner.live_bodies.contains(&other));
+        assert!(inner.live_colliders.contains(&collider));
+        assert!(inner.live_joints.contains(&joint));
+        let bodies = inner.live_bodies.len();
+        let colliders = inner.live_colliders.len();
+        let joints = inner.live_joints.len();
+
+        assert_eq!(world_remove_rigid_body(world, body, Bool::TRUE), Bool::TRUE);
+        let inner = unsafe { &(*world).inner };
+        assert!(
+            !inner.live_bodies.contains(&body),
+            "the removed body leaked"
+        );
+        assert!(
+            inner.live_bodies.contains(&other),
+            "the surviving body must stay registered"
+        );
+        assert_eq!(inner.live_bodies.len(), bodies - 1);
+        assert!(!inner.live_colliders.contains(&collider));
+        assert_eq!(inner.live_colliders.len(), colliders - 1);
+        assert!(!inner.live_joints.contains(&joint));
+        assert_eq!(inner.live_joints.len(), joints - 1);
+
+        // The stale handles are rejected by the entity entry points, and a
+        // repeated removal reports not found instead of succeeding twice.
+        let t = collider_get_translation(world, collider);
+        assert_eq!(t.x, 0.0);
+        assert_eq!(last_error_code(), ERR_NOT_FOUND);
+        assert_eq!(
+            world_remove_impulse_joint(world, joint, Bool::TRUE),
+            Bool::FALSE
+        );
+        assert_eq!(
+            world_remove_rigid_body(world, body, Bool::TRUE),
+            Bool::FALSE
+        );
+        assert_eq!(last_error_code(), ERR_NOT_FOUND);
+
+        world_destroy(world);
+    }
+
     // ---- get_rotation_out ----
 
     #[test]

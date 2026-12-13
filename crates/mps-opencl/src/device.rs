@@ -66,11 +66,23 @@ pub const BACKEND_OPENCL: u32 = abi::API_OPENCL;
 /// the id is read from.
 pub const VENDOR_HUAWEI: u32 = 0x19E5;
 
-/// `DeviceClass::Discrete`, which is what a GPU device is reported as.
-const CLASS_GPU: u32 = 0;
+/// The class a real accelerator is reported as.
+///
+/// [`abi::DEVICE_CLASS_DISCRETE`] is the ABI's "an accelerator with its own
+/// memory": a Huawei Kirin or Maleoon GPU, an FPGA, or any other
+/// `CL_DEVICE_TYPE_ACCELERATOR` device. It says nothing about whether the device
+/// is soldered next to the CPU; the five ABI classes have no closer value.
+const CLASS_GPU: u32 = abi::DEVICE_CLASS_DISCRETE;
 
-/// `DeviceClass::Integrated`, which is what a CPU device is reported as.
-const CLASS_CPU: u32 = 1;
+/// The class a `CL_DEVICE_TYPE_CPU` device is reported as.
+///
+/// The ABI has no `Cpu` class, and [`abi::DEVICE_CLASS_INTEGRATED`] would be a
+/// false statement - an integrated GPU shares system memory, it does not execute
+/// the kernel on the CPU. [`abi::DEVICE_CLASS_SOFTWARE`] is the one class whose
+/// meaning is "the CPU does the work" (the wgpu backend reports
+/// `wgpu::DeviceType::Cpu` the same way), so a portable `pocl` or the ARM CPU
+/// driver answers that code.
+const CLASS_CPU: u32 = abi::DEVICE_CLASS_SOFTWARE;
 
 /// A live device plus everything needed to build kernels for it.
 pub struct Runtime {
@@ -150,7 +162,8 @@ impl Selected {
         abi::WORKGROUP_SIZE.min(u32::try_from(self.max_workgroup).unwrap_or(u32::MAX))
     }
 
-    /// `DeviceClass` for this device: a GPU is `0`, a CPU is `1`.
+    /// The ABI class for this device: an accelerator is
+    /// [`abi::DEVICE_CLASS_DISCRETE`], a CPU is [`abi::DEVICE_CLASS_SOFTWARE`].
     fn class(&self) -> u32 {
         if self.device_type & CL_DEVICE_TYPE_CPU != 0 {
             CLASS_CPU

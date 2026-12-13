@@ -1,4 +1,4 @@
-//! `cosmos` / `state` / `world`: 43 JNI entries.
+//! `cosmos` / `state` / `world`: 54 JNI entries.
 //!
 //! Purpose: the setters and getters of an entity or world property (mass, transform, mode, flags).
 //! Domain: the MPS module the entries drive.
@@ -427,4 +427,45 @@ jni_space!(long cosmosWorldGetSharedArenaSegmentHandleCapacity(long world, int i
     mps_cosmos::ffi::cosmos_world_get_shared_arena_segment_handle_capacity(
         cwc(world), index as u32,
     ) as jlong
+});
+
+// =========================================================================
+// Flight principal inertia
+//
+// The one piece of airframe data the published `CosmosFlightConfig` cannot carry: the
+// principal inertia the trim solver divides the body-frame moment by. Without these
+// bindings a Java host could only use the thin-disc estimate, so a body with a different
+// mass distribution got a `residualAngular` off by the same factor. Every entry delegates
+// to the C symbol of the same effect (`cw` / `cwc` validate the world handle first, exactly
+// like the entries above), so the status codes and the error-slot text stay the C
+// surface's own rather than a second copy that could drift.
+// =========================================================================
+
+// Store the principal inertia (kg*m^2 on the body x/y/z axes) on the flight controller of
+// `body`. 0 = success; ERR_NOT_FOUND when the body has no controller, ERR_INVALID_ARGUMENT
+// for a component that is not finite or not strictly positive.
+jni_space!(int cosmosFlightSetPrincipalInertia(
+    long world, long body, double ix, double iy, double iz
+) {
+    mps_cosmos::ffi::cosmos_flight_set_principal_inertia(
+        cw(world), body as u64, ix, iy, iz,
+    ) as jint
+});
+
+// Drop the override and return the trim solver to the thin-disc estimate. 0 = success
+// (idempotent when the controller already held none); ERR_NOT_FOUND when the body has no
+// controller.
+jni_space!(int cosmosFlightClearPrincipalInertia(long world, long body) {
+    mps_cosmos::ffi::cosmos_flight_clear_principal_inertia(
+        cw(world), body as u64,
+    ) as jint
+});
+
+// Read the principal inertia in effect: 3 = the three f64s at `out` were written (x roll,
+// y pitch, z yaw; the override when set, the estimate otherwise), 0 = nothing was written
+// and the error slot explains why.
+jni_space!(int cosmosFlightPrincipalInertiaOut(long world, long body, long out) {
+    mps_cosmos::ffi::cosmos_flight_principal_inertia_out(
+        cwc(world), body as u64, pm::<f64>(out),
+    ) as jint
 });

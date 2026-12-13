@@ -717,4 +717,87 @@ mod tests {
         assert!(report.schwarzschild_radius > 0.0);
         assert!(report.correction_acceleration.x.is_finite());
     }
+
+    /// A pair 1 nm apart has a finite, huge Newtonian term: the old
+    /// `r^2 <= 1e-12` softening floor silently returned zero gravity instead.
+    #[test]
+    fn softened_pair_at_nanometre_separation_still_pulls() {
+        let particles = [
+            NBodyParticle {
+                position: Vec3::default(),
+                velocity: Vec3::default(),
+                mass: 1.0,
+            },
+            NBodyParticle {
+                position: Vec3 {
+                    x: 1.0e-9,
+                    y: 0.0,
+                    z: 0.0,
+                },
+                velocity: Vec3::default(),
+                mass: 2.0,
+            },
+        ];
+        let mut out = [Vec3::default(); 2];
+        assert_eq!(
+            astro_nbody_direct_accelerations(
+                particles.as_ptr(),
+                particles.len() as u32,
+                params(),
+                out.as_mut_ptr(),
+                out.len() as u32,
+                std::ptr::null_mut(),
+            ),
+            Bool::TRUE
+        );
+        // G = 1 here, so body 0 feels 2 / (1e-9)^2 = 2e18 towards +x.
+        assert!(out[0].x > 0.0, "gravity must not be silently zeroed");
+        assert!(
+            (out[0].x - 2.0e18).abs() <= 2.0e18 * 1.0e-12,
+            "a={:e}",
+            out[0].x
+        );
+        assert_eq!(out[0].y, 0.0);
+        assert_eq!(out[0].z, 0.0);
+        // Body 1 feels 1 / (1e-9)^2 = 1e18 towards -x.
+        assert!(
+            (out[1].x + 1.0e18).abs() <= 1.0e18 * 1.0e-12,
+            "a={:e}",
+            out[1].x
+        );
+    }
+
+    /// Coincident particles at zero softening are the only non-value; they must
+    /// contribute exactly zero rather than inf/NaN (the exact-zero test is on
+    /// r^2 itself, not on an absolute length).
+    #[test]
+    fn softened_coincident_particles_contribute_exactly_zero() {
+        let particles = [
+            NBodyParticle {
+                position: Vec3::default(),
+                velocity: Vec3::default(),
+                mass: 1.0,
+            },
+            NBodyParticle {
+                position: Vec3::default(),
+                velocity: Vec3::default(),
+                mass: 1.0,
+            },
+        ];
+        let mut out = [Vec3::default(); 2];
+        assert_eq!(
+            astro_nbody_direct_accelerations(
+                particles.as_ptr(),
+                particles.len() as u32,
+                params(),
+                out.as_mut_ptr(),
+                out.len() as u32,
+                std::ptr::null_mut(),
+            ),
+            Bool::TRUE
+        );
+        for lane in out {
+            assert_eq!((lane.x, lane.y, lane.z), (0.0, 0.0, 0.0));
+        }
+    }
 }

@@ -70,6 +70,12 @@ pub use self::rapier::diagnostics::soft_pipeline::*;
 pub use self::rapier::events::debug_recording::*;
 pub use self::rapier::events::events::*;
 pub use self::rapier::events::sensor::*;
+// The Java push-listener entries live in the `events` purpose file itself (no
+// extra leaf module), so they are re-exported here by name like the leaves.
+pub use self::rapier::events::{
+    COLLISION_SIGNATURE, CONTACT_FORCE_SIGNATURE, worldClearEventListeners,
+    worldSetCollisionListener, worldSetContactForceListener,
+};
 pub use self::rapier::lifecycle::articulation::*;
 pub use self::rapier::lifecycle::balloon::*;
 pub use self::rapier::lifecycle::bounds::*;

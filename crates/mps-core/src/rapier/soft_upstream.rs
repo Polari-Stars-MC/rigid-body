@@ -73,73 +73,14 @@ impl SoftBodyBackend {
 #[derive(Clone, Copy)]
 pub(crate) struct UpstreamSlot {
     pub(crate) handle: SoftBodyHandle,
-    /// Topology fingerprint taken when the body was built: only a change forces a rebuild (positions/velocities change every frame and take no part).
-    topology: u64,
-}
-
-fn mix(h: &mut u64, v: u64) {
-    *h ^= v;
-    *h = h.wrapping_mul(0x1000_0000_01b3);
-}
-
-/// Topology fingerprint: counts and indices of particles, edges, constraints, faces and bodies.
-fn topology_signature(body: &ForkSoftBody) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    mix(&mut h, body.particles.len() as u64);
-    mix(&mut h, body.springs.len() as u64);
-    mix(&mut h, body.distance_constraints.len() as u64);
-    mix(&mut h, body.triangles.len() as u64);
-    mix(&mut h, body.tetrahedra.len() as u64);
-    // The rest pose is part of the mirror's identity: the fork measures every rest
-    // length, angle and volume against it, so a body whose rest pose changed (a restore
-    // from a blob, a recorded pose) must be rebuilt even when its topology did not.
-    if let Some(rest) = body.rest_positions() {
-        for p in rest {
-            mix(&mut h, p.x.to_bits());
-            mix(&mut h, p.y.to_bits());
-            mix(&mut h, p.z.to_bits());
-        }
-    }
-    for t in &body.triangles {
-        mix(&mut h, t[0] as u64);
-        mix(&mut h, t[1] as u64);
-        mix(&mut h, t[2] as u64);
-    }
-    for t in &body.tetrahedra {
-        for i in t {
-            mix(&mut h, *i as u64);
-        }
-    }
-    // bound_body per particle (attach/detach triggers rebuild)
-    for p in &body.particles {
-        match p.bound_body {
-            Some(hh) => {
-                let (id, genid) = hh.into_raw_parts();
-                mix(&mut h, id as u64);
-                mix(&mut h, genid as u64);
-            }
-            None => mix(&mut h, 0),
-        }
-    }
-    // self/cross collision params
-    if let Some(sc) = body.self_collision {
-        mix(&mut h, 1);
-        mix(&mut h, sc.radius.to_bits());
-        mix(&mut h, sc.stiffness.to_bits());
-    } else {
-        mix(&mut h, 0);
-    }
-    if let Some(cc) = body.cross_collision {
-        mix(&mut h, 2);
-        mix(&mut h, cc.radius.to_bits());
-        mix(&mut h, cc.stiffness.to_bits());
-    } else {
-        mix(&mut h, 0);
-    }
-    // corotated / neo-hookean flags
-    mix(&mut h, body.corotated.map(|v| v.to_bits()).unwrap_or(0));
-    mix(&mut h, body.neo_hookean.map(|v| v.to_bits()).unwrap_or(0));
-    h
+    /// Topology revision of the authority body when the mirror was built.
+    ///
+    /// [`crate::rapier::soft_data::SoftBody::topology_revision`] is bumped by every
+    /// topology edit (particle/edge/face/tetrahedron add or remove, rest-pose
+    /// record, rigid-body binding, collision/cell-model flag), so comparing it is
+    /// enough to decide whether this mirror is stale. Fetching no longer hashes
+    /// the rest positions, particles and index arrays on every step.
+    revision: u64,
 }
 
 /// Build one official soft body from the authority data.
@@ -366,10 +307,14 @@ pub(crate) fn prepare(
         let Some(body) = fork.get_mut(SoftBodyId(id as u32)) else {
             continue;
         };
-        let signature = topology_signature(body);
+        // The authority data owns the topology revision: it is bumped by every
+        // edit a rebuild is needed for, so this check is one integer compare
+        // instead of re-hashing the whole rest pose, particle array and index
+        // arrays every step.
+        let revision = body.topology_revision;
 
         let rebuild = match slots.get(&(id as u32)) {
-            Some(slot) => slot.topology != signature || !set.contains(slot.handle),
+            Some(slot) => slot.revision != revision || !set.contains(slot.handle),
             None => true,
         };
         if rebuild {
@@ -386,13 +331,7 @@ pub(crate) fn prepare(
                 );
             }
             let handle = build(body, bodies, colliders, set);
-            slots.insert(
-                id as u32,
-                UpstreamSlot {
-                    handle,
-                    topology: signature,
-                },
-            );
+            slots.insert(id as u32, UpstreamSlot { handle, revision });
         }
 
         let Some(handle) = slots.get(&(id as u32)).map(|s| s.handle) else {
@@ -581,9 +520,9 @@ pub(crate) fn ensure_mirror(
     multibody_joints: &mut MultibodyJointSet,
 ) -> Option<SoftBodyHandle> {
     let body = fork.get(SoftBodyId(id))?;
-    let signature = topology_signature(body);
+    let revision = body.topology_revision;
     if let Some(slot) = slots.get(&id)
-        && slot.topology == signature
+        && slot.revision == revision
         && set.contains(slot.handle)
     {
         return Some(slot.handle);
@@ -601,13 +540,7 @@ pub(crate) fn ensure_mirror(
         );
     }
     let handle = build(body, bodies, colliders, set);
-    slots.insert(
-        id,
-        UpstreamSlot {
-            handle,
-            topology: signature,
-        },
-    );
+    slots.insert(id, UpstreamSlot { handle, revision });
     Some(handle)
 }
 
@@ -649,6 +582,14 @@ pub(crate) fn collect(
                 (a.min(b), a.max(b))
             })
             .collect();
+        // The teardown below edits the authority topology (the official tear path
+        // and the authorized criterion both drop edges/faces), so count first and
+        // bump the revision only when something was really removed.
+        let topology_before = (
+            body.springs.len(),
+            body.distance_constraints.len(),
+            body.triangles.len(),
+        );
         body.springs
             .retain(|s| surviving_edges.contains(&(s.a.min(s.b), s.a.max(s.b))));
         body.distance_constraints
@@ -675,6 +616,15 @@ pub(crate) fn collect(
         // not reliably mirrored, so run the authorized tear pass here).
         if body.tear.is_some() {
             body.tear();
+        }
+        if topology_before
+            != (
+                body.springs.len(),
+                body.distance_constraints.len(),
+                body.triangles.len(),
+            )
+        {
+            body.mark_topology_changed();
         }
         // The authorized `sleeping` flag is the source of truth (set by
         // `soft_body_sleep`/`soft_body_wake`); never clear it from the mirror — a

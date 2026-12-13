@@ -102,7 +102,9 @@ impl Default for DoublePendulumParams {
             m2: 1.0,
             l1: 1.0,
             l2: 1.0,
-            g: 9.81,
+            // Standard gravity, the crate's single definition: a bare 9.81
+            // here was a second, slightly different value of g.
+            g: crate::constants::G0,
             dt: 0.01,
         }
     }

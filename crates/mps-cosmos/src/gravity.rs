@@ -7,7 +7,9 @@
 //! `world_register_celestial_gravity` - celestial gravity is now handled
 //! by this crate's `CosmosWorld::add_celestial`.
 //!
-//! `n_body_acceleration` implements classical n-body mutual attraction, optionally softened against singularities.
+//! `n_body_acceleration` implements classical n-body mutual attraction with the engine's near-field rule (a hard
+//! `dist_sq < 1` cutoff, identical to `integrator::total_acceleration`), so the standalone entrance and the step
+//! cannot disagree.
 //!
 //! # Only relative quantities are accepted ( P0)
 //!
@@ -389,8 +391,8 @@ pub fn point_mass_acceleration_with_softening(delta: Offset, gm: f64, softening_
 /// and only then computes `1/r²` - the force law itself still sees only relative quantities ([ P0]).
 ///
 /// `exclude_handle` is skipped (usually the rigid body the point particle belongs to), avoiding a self-attraction singularity.
-/// The `softening` squared term is added to the denominator to stop a divergence when two bodies come arbitrarily close (a few kilometres
-/// squared is typical; 0 means no softening).
+/// `softening_sq` is the squared Plummer scale added to the denominator (`r² + ε²`); 0 means no softening beyond the
+/// near-field policy below.
 ///
 /// `source_positions` / `source_rotations` are two snapshot tables indexed by arena index
 /// (built together by `integrator::snapshot_source_positions` and `refresh_n_body_sources`), giving the source rigid bodies' centre-of-mass
@@ -401,6 +403,28 @@ pub fn point_mass_acceleration_with_softening(delta: Offset, gm: f64, softening_
 /// `src.near_field_threshold()` of the centre) the field is summed as `a = Σ G·mᵢ·dᵢ/|dᵢ|³` (each point's world coordinate
 /// = source centre + its `local_offset` rotated by the orientation); far away, or for a source without `points`, it reduces to a single-point
 /// monopole (the same as the historical behaviour).
+///
+/// # Near-field policy: the engine's hard cutoff, not softening
+///
+/// A source (or an irregular point) whose **squared** distance, softening included, is below `1 m²` contributes
+/// **nothing**: `dist_sq = |d|² + softening_sq; if dist_sq < 1.0 { skip }`. That is word for word the rule the engine
+/// applies in [`crate::integrator::total_acceleration`] and in
+/// [`crate::integrator::n_body_acceleration_reduce`] (both documented as bit-identical), and this function used to
+/// disagree with them: it applied Plummer softening on its own, so the same scene produced a finite "surface" pull
+/// here and zero acceleration in the world step. Two answers for one force law is the kind of divergence that never
+/// surfaces until a trajectory is compared against a hand calculation, so the softening was removed here rather than
+/// added there.
+///
+/// Note the asymmetry, which is deliberate and is not a second policy: [`point_mass_acceleration`] and
+/// [`celestial_acceleration`] keep the Plummer branch, because **that is what the engine's celestial segment calls**
+/// - softening inside a body is the engine's own behaviour there.
+///
+/// # Status
+///
+/// This is a standalone pure-function entrance, not a step of the engine: `CosmosWorld` evaluates mutual attraction
+/// through [`crate::integrator::total_acceleration`] (which carries the SIMD and ordered-parallel routes, all kept
+/// bit-identical to the serial fold). The two produce the **same bits** for the same inputs; the test
+/// `n_body_matches_the_engine_path_bit_for_bit` pins that, so the remaining duplicate of the rule cannot drift.
 ///
 /// [ P0]: ../../../devlog/CHANGE_LOG.md
 #[inline]
@@ -419,18 +443,12 @@ pub fn n_body_acceleration(
         }
         let r_j = source_positions(src.handle);
         let d = Offset::between(r_j, probe);
-        // Plummer softening replaces the old 1 m hard cutoff (old: dist_sq < 1.0 -> skip, producing an acceleration-to-zero jump
-        // near the surface). The ε² = 1 m² constant is folded into the denominator, so for dist_sq < 1
-        // the acceleration decays continuously; for dist_sq ≥ 1 it differs from the old formula by a +1 term - to honour
-        // "the original method is unchanged", the far-field branch keeps the original formula and only the near field is softened.
-        let dist_sq_raw = d.length_squared();
-        if dist_sq_raw < 1.0 {
-            let denom = (dist_sq_raw + NEAR_FIELD_SOFTENING_SQ).sqrt();
-            let denom = denom * denom * denom; // (r² + ε²)^{3/2}
-            acc += d.to_vector() * (src.gm / denom);
+        // The engine's near-field rule: the **softened** squared distance decides, and below 1 m² the source is
+        // skipped outright. `dist` then feeds both the irregular near-field test and the monopole term.
+        let dist_sq = d.length_squared() + softening_sq;
+        if dist_sq < 1.0 {
             continue;
         }
-        let dist_sq = dist_sq_raw + softening_sq;
         let dist = dist_sq.sqrt();
         // Near-field irregular branch: when the distance to the source centre is ≤ near_field_threshold and the source has discrete points,
         // sum Σ G·mᵢ·dᵢ/|dᵢ|³ (capturing the directional pull of a non-spherical distribution).
@@ -445,15 +463,11 @@ pub fn n_body_acceleration(
                 // The point's world coordinate = source centre + orientation rotation × local offset
                 let world = r_j + Offset::rotated(mp.local_offset, rot);
                 let d_i = Offset::between(world, probe);
-                let dist_sq_i_raw = d_i.length_squared();
-                if dist_sq_i_raw < 1.0 {
-                    // Near-field softening (the same as the main branch: replaces the old 1 m hard cutoff)
-                    let denom = (dist_sq_i_raw + NEAR_FIELD_SOFTENING_SQ).sqrt();
-                    let denom = denom * denom * denom;
-                    acc_local += d_i.to_vector() * (mp.gm / denom);
+                // Each discrete point follows the same near-field rule as a whole source.
+                let dist_sq_i = d_i.length_squared() + softening_sq;
+                if dist_sq_i < 1.0 {
                     continue;
                 }
-                let dist_sq_i = dist_sq_i_raw + softening_sq;
                 let dist_i = dist_sq_i.sqrt();
                 acc_local += d_i.to_vector() * (mp.gm / (dist_sq_i * dist_i));
             }

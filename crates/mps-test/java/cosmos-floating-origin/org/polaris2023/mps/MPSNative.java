@@ -32,4 +32,13 @@ public final class MPSNative {
     public static native int cosmosWorldRecenter(long world, double px, double py, double pz, long outOffset);
     /** 自动 recenter：pivot 距原点超 threshold 米才触发。返回 1 = 已平移。 */
     public static native int cosmosWorldAutoRecenter(long world, long pivot, double threshold, long outOffset);
+
+    // ── Flight principal inertia (additive) ─────────────────────────────
+    /** Store the airframe's principal inertia (kg*m^2, body x/y/z) on the body's flight controller. */
+    public static native int cosmosFlightSetPrincipalInertia(long world, long body,
+            double ix, double iy, double iz);
+    /** Drop the override, returning the trim solver to the thin-disc estimate. */
+    public static native int cosmosFlightClearPrincipalInertia(long world, long body);
+    /** Read the inertia in effect into 3 f64s at {@code out}; returns 3, or 0 on failure. */
+    public static native int cosmosFlightPrincipalInertiaOut(long world, long body, long out);
 }

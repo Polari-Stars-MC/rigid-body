@@ -182,14 +182,16 @@ impl MaterialTable {
     }
 }
 
-/// The global table pushed by Java (re-pushed on datapack load / reload).
-// NOTE: kept global (not per-world). `set_global_tables(pointer)` and
-// `read_header(data)` have no world parameter, and the only C ABI consumer,
-// `terrain_collider_builder_create(data, len)`, does not take a world either,
-// so a per-world table could never be reached. Moving this state onto
-// `PhysicsWorld` requires adding a world parameter to that published ABI,
-// which is a human decision (see AGENTS.md hard rules). `global_tables()` is
-// the single read path, so the change is mechanical once the ABI allows it.
+/// The process-global table read by the world-less published path
+/// (`terrain_collider_builder_create`).
+///
+/// `set_global_tables(pointer)` and `read_header(data)` have no world parameter,
+/// so this slot cannot be per-world: it is process-wide and last-writer-wins.
+/// `world_set_global_tables(world, pointer)` publishes to this slot **as well
+/// as** to that world, so the published setter -> builder pair works through the
+/// C ABI, while the additive `world_terrain_collider_builder_create` serves the
+/// same world's own copy so two worlds stay independent. Moving the legacy pair
+/// onto a world parameter is a published-ABI change (see AGENTS.md hard rules).
 static GLOBAL_TABLES: std::sync::Mutex<Option<MaterialTable>> = std::sync::Mutex::new(None);
 
 /// Hard upper bounds on the shared terrain material table.
@@ -244,13 +246,22 @@ pub unsafe fn set_global_tables(pointer: *const u8) -> bool {
     }
 }
 
-/// Stores the table on one world instead of the process-global slot, so two
-/// worlds (for example two servers in one process) no longer overwrite each
-/// other's materials.
+/// Stores the table on one world **and** publishes it to the process-global slot.
+///
+/// The per-world copy is what makes islands independent (two servers in one
+/// process each keep their own materials through
+/// [`world_terrain_collider_builder_create`]). The process-global copy is the one
+/// read by the published, world-less [`terrain_collider_builder_create`], so a
+/// host that pushes its table here can keep using the legacy builder instead of
+/// receiving "global material tables are not set".
+///
+/// The global slot is process-wide and last-writer-wins: after several worlds
+/// have called this, the legacy builder sees the most recently published table.
+/// Multi-world hosts that need isolation must build through
+/// [`world_terrain_collider_builder_create`].
 ///
 /// Additive companion to [`set_global_tables`]: the published
-/// `set_global_tables(pointer)` signature stays as it is, and hosts that want
-/// isolation call this one.
+/// `set_global_tables(pointer)` signature stays as it is.
 ///
 /// # Safety
 ///
@@ -270,6 +281,20 @@ pub extern "C" fn world_set_global_tables(
         let Some(table) = (unsafe { parse_tables(pointer) }) else {
             return crate::rapier::ffi::Bool::FALSE;
         };
+        // Publish the world-less path first: if that slot is poisoned there is no
+        // point keeping a per-world copy the legacy builder cannot see, and the
+        // caller must know the table did not become reachable through
+        // `terrain_collider_builder_create`.
+        match GLOBAL_TABLES.lock() {
+            Ok(mut guard) => *guard = Some(table.clone()),
+            Err(_) => {
+                set_error(
+                    ERR_INTERNAL,
+                    "minecraft terrain material table lock is poisoned",
+                );
+                return crate::rapier::ffi::Bool::FALSE;
+            }
+        }
         match world.inner.minecraft_tables.lock() {
             Ok(mut guard) => {
                 *guard = Some(table);
@@ -909,6 +934,11 @@ pub fn build_terrain_colliders_with(
 }
 
 /// Builds collider builders straight from a snapshot in memory owned by Java (no rigid body attached).
+///
+/// The material table comes from the process-global slot: either the published
+/// [`set_global_tables`] or [`world_set_global_tables`] publishes it there. The
+/// slot is process-wide and last-writer-wins, so multi-world hosts that need
+/// per-world materials use [`world_terrain_collider_builder_create`].
 ///
 /// # Safety
 ///

@@ -391,4 +391,99 @@ mod tests {
         assert_eq!(error_code(), ERR_INVALID_ARGUMENT);
         clear_error();
     }
+
+    #[test]
+    fn integrator_leapfrog_step_reports_acceleration_and_completes_euler_cromer() {
+        // A constant acceleration field: the reported "next" acceleration must
+        // be the field itself, never the old hard-coded zero.
+        let a = Vec3 {
+            x: 0.5,
+            y: -1.5,
+            z: 2.5,
+        };
+        let dt = 0.01;
+        let mut position = Vec3::default();
+        let mut velocity = Vec3 {
+            x: 1.0,
+            y: 2.0,
+            z: -3.0,
+        };
+        let mut accel_next = Vec3 {
+            x: 9.0,
+            y: 9.0,
+            z: 9.0,
+        };
+        assert_eq!(
+            integrator_leapfrog_step(&mut position, &mut velocity, &a, dt, &mut accel_next),
+            Bool::TRUE
+        );
+        assert_eq!(
+            (accel_next.x, accel_next.y, accel_next.z),
+            (a.x, a.y, a.z),
+            "the entry point must report the acceleration it actually used"
+        );
+        assert!(
+            accel_next.x != 0.0 || accel_next.y != 0.0 || accel_next.z != 0.0,
+            "a non-zero field must not be reported as zero"
+        );
+
+        // Half kick then full drift leaves v0 + a*dt/2 and x0 + (v0 + a*dt/2)*dt.
+        let expected_velocity = Vec3 {
+            x: 1.0 + 0.5 * a.x * dt,
+            y: 2.0 + 0.5 * a.y * dt,
+            z: -3.0 + 0.5 * a.z * dt,
+        };
+        assert!((velocity.x - expected_velocity.x).abs() < 1.0e-15);
+        assert!((velocity.y - expected_velocity.y).abs() < 1.0e-15);
+        assert!((velocity.z - expected_velocity.z).abs() < 1.0e-15);
+        assert!((position.x - expected_velocity.x * dt).abs() < 1.0e-15);
+        assert!((position.y - expected_velocity.y * dt).abs() < 1.0e-15);
+        assert!((position.z - expected_velocity.z * dt).abs() < 1.0e-15);
+
+        // Completing the second half kick with the reported value is exactly
+        // Euler-Cromer: v1 = v0 + a*dt.
+        velocity.x += 0.5 * accel_next.x * dt;
+        velocity.y += 0.5 * accel_next.y * dt;
+        velocity.z += 0.5 * accel_next.z * dt;
+        assert!((velocity.x - (1.0 + a.x * dt)).abs() < 1.0e-15);
+        assert!((velocity.y - (2.0 + a.y * dt)).abs() < 1.0e-15);
+        assert!((velocity.z - (-3.0 + a.z * dt)).abs() < 1.0e-15);
+    }
+
+    #[test]
+    fn integrator_leapfrog_step_matches_analytic_constant_acceleration() {
+        // 1000 Euler-Cromer completions under a constant field integrate
+        // x = x0 + v0*t + a*t^2/2 exactly (up to rounding), which is the
+        // trajectory the old zero out-parameter could not produce.
+        let a = Vec3 {
+            x: 0.0,
+            y: 0.0,
+            z: -3.0,
+        };
+        let dt = 0.001;
+        let steps = 1000;
+        let mut position = Vec3::default();
+        let mut velocity = Vec3 {
+            x: 2.0,
+            y: -1.0,
+            z: 0.0,
+        };
+        for _ in 0..steps {
+            let mut accel_next = Vec3::default();
+            assert_eq!(
+                integrator_leapfrog_step(&mut position, &mut velocity, &a, dt, &mut accel_next),
+                Bool::TRUE
+            );
+            velocity.x += 0.5 * accel_next.x * dt;
+            velocity.y += 0.5 * accel_next.y * dt;
+            velocity.z += 0.5 * accel_next.z * dt;
+        }
+        let t = steps as f64 * dt;
+        assert!((position.x - 2.0 * t).abs() < 1.0e-12);
+        assert!((position.y + 1.0 * t).abs() < 1.0e-12);
+        assert!((position.z - 0.5 * a.z * t * t).abs() < 1.0e-12);
+        assert!((velocity.x - 2.0).abs() < 1.0e-12);
+        assert!((velocity.y + 1.0).abs() < 1.0e-12);
+        assert!((velocity.z - a.z * t).abs() < 1.0e-12);
+    }
 }
