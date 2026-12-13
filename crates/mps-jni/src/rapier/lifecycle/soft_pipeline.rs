@@ -20,7 +20,7 @@ jni!(long softPipelineForceAdd(long world, int id, int kind, int persistent, int
         kind as u32,
         jb(persistent),
         first as u32,
-        count as u32,
+        checked_u32_from_jint(count),
         v3(fx, fy, fz),
     ) as jlong
 });

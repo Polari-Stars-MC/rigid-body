@@ -671,6 +671,54 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// The **finest level** (`Satellite`) survives the archive: level, name, parent and origin.
+    ///
+    /// The archive stores a level as its ordinal, so this pins the last row of that mapping (7)
+    /// and the fact that a satellite frame built by `add_satellite` is restored as a satellite
+    /// (restoration goes through the generic level path, which only checks the ordering).
+    #[test]
+    fn satellite_frame_survives_the_roundtrip() {
+        let root = temp_root("satellite");
+        let store = WorldStore::new(&root);
+        let mut w = CosmosWorld::new(config());
+        let planet = w
+            .frames_mut()
+            .graph_mut()
+            .add_root_leveled(FrameLevel::Planet);
+        let moon = w
+            .frames_mut()
+            .graph_mut()
+            .add_satellite(planet, "Moon", Offset::new(3.844e8, 0.0, 0.0))
+            .expect("a planet is the documented parent of a satellite");
+        assert!(
+            w.frames().graph().validate_structure().is_empty(),
+            "the graph being archived must be structurally clean"
+        );
+
+        store
+            .save("sat", &w.build_world_archive().expect("world archive"))
+            .expect("save");
+        let loaded = store.load("sat").expect("load");
+        let mut restored = CosmosWorld::new(config());
+        restored.restore_world(&loaded).expect("restore");
+
+        let g = restored.frames().graph();
+        let sat = g
+            .ids()
+            .find(|id| g.frame(*id).and_then(|f| f.level()) == Some(FrameLevel::Satellite))
+            .expect("the satellite frame must come back");
+        assert_eq!(sat, moon, "frame ids are stable across the round trip");
+        let f = g.frame(sat).unwrap();
+        assert_eq!(f.name(), Some("Moon"));
+        assert_eq!(f.parent().map(|p| p.index()), Some(planet.index()));
+        assert_eq!(f.origin().xyz().0.to_bits(), 3.844e8f64.to_bits());
+        assert!(
+            g.validate_structure().is_empty(),
+            "the restored graph must not be reported as a stray satellite"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// **Invalid metadata must fail the whole restore** rather than silently dropping identity.
     ///
     /// `set_sector` / `set_domain` reject values such as `edge_exp > 1023` and return `false`.

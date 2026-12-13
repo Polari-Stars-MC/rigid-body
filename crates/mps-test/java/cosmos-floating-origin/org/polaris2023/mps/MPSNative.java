@@ -33,6 +33,30 @@ public final class MPSNative {
     /** 自动 recenter：pivot 距原点超 threshold 米才触发。返回 1 = 已平移。 */
     public static native int cosmosWorldAutoRecenter(long world, long pivot, double threshold, long outOffset);
 
+    // ── Flight controller lifecycle (additive) ──────────────────────────
+    /**
+     * Attach a flight controller to {@code body}, replacing any controller already there.
+     * 0 = success; 1 = null world; 3 = unknown body; 2 = the configuration is outside the
+     * flight model's domain (nothing is stored).
+     *
+     * The 23 configuration arguments mirror {@code CosmosFlightConfig} in
+     * {@code include/cosmos.h} field for field, in declaration order: main rotor (radius,
+     * blades, chord, hinge offset, lift slope, zero-lift angle, {@code Cd0}, {@code k}),
+     * the tail rotor's same eight fields, then rotor speed, flat-plate area, tail boom,
+     * timestep, blade-element stations, air density and gravity.
+     */
+    public static native int cosmosFlightControllerCreate(long world, long body,
+            double mainRadius, int mainBlades, double mainChord, double mainHingeOffset,
+            double mainLiftSlope, double mainZeroLiftAlpha, double mainProfileCd0, double mainCdK,
+            double tailRadius, int tailBlades, double tailChord, double tailHingeOffset,
+            double tailLiftSlope, double tailZeroLiftAlpha, double tailProfileCd0, double tailCdK,
+            double rotorOmega, double flatPlateArea, double tailBoom, double dt, int stations,
+            double airDensity, double gravity);
+    /** Dispose the controller of {@code body}. 0 = dropped; 1 = null world; 3 = none there. */
+    public static native int cosmosFlightControllerDestroy(long world, long body);
+    /** Whether {@code body} has a controller. Absence is the answer, not an error. */
+    public static native boolean cosmosFlightControllerExists(long world, long body);
+
     // ── Flight principal inertia (additive) ─────────────────────────────
     /** Store the airframe's principal inertia (kg*m^2, body x/y/z) on the body's flight controller. */
     public static native int cosmosFlightSetPrincipalInertia(long world, long body,

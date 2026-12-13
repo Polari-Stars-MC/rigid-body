@@ -1,6 +1,9 @@
 #[cfg(test)]
 mod tests {
-    use mps_core::rapier::error::{ERR_UNSUPPORTED, last_error_clear, last_error_code};
+    use mps_core::rapier::error::{
+        ERR_CAPACITY, ERR_NOT_FOUND, ERR_NULL_POINTER, ERR_OK, ERR_UNSUPPORTED, last_error_clear,
+        last_error_code,
+    };
     use mps_core::rapier::ffi::*;
     use mps_core::rapier::shared_arena::*;
 
@@ -426,7 +429,8 @@ mod tests {
     };
     use mps_core::rapier::world::{
         world_create, world_create_shared_arena, world_destroy, world_destroy_shared_arena,
-        world_get_shared_arena_rejected_commands, world_step,
+        world_get_shared_arena_address, world_get_shared_arena_rejected_commands,
+        world_get_shared_arena_size, world_shared_arena_descriptor, world_step,
     };
 
     struct ArenaView {
@@ -1675,6 +1679,194 @@ mod tests {
             );
             previous = generation;
         }
+
+        world_destroy_shared_arena(world);
+        world_destroy(world);
+    }
+
+    // -----------------------------------------------------------------------
+    // The arena descriptor: address, size and epoch in one atomic snapshot
+    // -----------------------------------------------------------------------
+
+    /// `world_shared_arena_descriptor` reports the same address and size the two
+    /// single-word getters report, and the three values come from one snapshot:
+    /// one call, one world gate, one allocation.
+    ///
+    /// The epoch is pinned to the publication cadence: `0` before the first
+    /// step, then one increment per `world_step`, because the in-tree writer
+    /// closes exactly one counted frame window per step in both publication
+    /// builds. Before a step, address and size already match the creation
+    /// out-parameters — the host maps the arena before it ever steps.
+    #[test]
+    fn arena_descriptor_reports_one_atomic_snapshot_and_a_monotonic_epoch() {
+        let world = world_create(Vec3::default());
+        assert!(!world.is_null());
+        let mut created_address = 0u64;
+        let mut created_size = 0u64;
+        assert_eq!(
+            world_create_shared_arena(world, 8, 8, 32, 32, &mut created_address, &mut created_size),
+            Bool::TRUE
+        );
+        assert!(created_address != 0 && created_size != 0);
+
+        let mut descriptor = [u64::MAX; 3];
+        assert_eq!(
+            world_shared_arena_descriptor(world, descriptor.as_mut_ptr(), 3),
+            3,
+            "a three-value buffer must be filled"
+        );
+        assert_eq!(descriptor[0], created_address, "address");
+        assert_eq!(descriptor[1], created_size, "size");
+        assert_eq!(descriptor[2], 0, "nothing has been published yet");
+
+        // The descriptor and the two single-word getters agree on a live arena.
+        assert_eq!(descriptor[0], world_get_shared_arena_address(world));
+        assert_eq!(descriptor[1], world_get_shared_arena_size(world));
+
+        // A longer buffer is legal and only the first three words are written.
+        let mut wide = [u64::MAX; 5];
+        assert_eq!(
+            world_shared_arena_descriptor(world, wide.as_mut_ptr(), 5),
+            3
+        );
+        assert_eq!(&wide[..3], &descriptor);
+        assert_eq!(wide[3], u64::MAX, "the tail of the buffer is untouched");
+        assert_eq!(wide[4], u64::MAX);
+
+        assert_ne!(insert_dynamic_body_at(world, 0.0, 5.0, 0.0), 0);
+        let mut previous = 0u64;
+        for step in 1..=3u64 {
+            world_step(world, 1.0 / 60.0);
+            let mut later = [u64::MAX; 3];
+            assert_eq!(
+                world_shared_arena_descriptor(world, later.as_mut_ptr(), 3),
+                3
+            );
+            assert_eq!(
+                later[0], created_address,
+                "step {step}: the address is fixed"
+            );
+            assert_eq!(later[1], created_size, "step {step}: the size is fixed");
+            assert_eq!(
+                later[2],
+                previous + 1,
+                "step {step}: one publication window is the epoch step"
+            );
+            previous = later[2];
+        }
+
+        // A destroyed-and-recreated arena is a new allocation, and its epoch
+        // starts over: that reset is what lets a host notice that its cached
+        // mapping belongs to the previous arena even if the allocator reuses the
+        // same address.
+        world_destroy_shared_arena(world);
+        let mut recreated_address = 0u64;
+        let mut recreated_size = 0u64;
+        assert_eq!(
+            world_create_shared_arena(
+                world,
+                8,
+                8,
+                32,
+                32,
+                &mut recreated_address,
+                &mut recreated_size
+            ),
+            Bool::TRUE
+        );
+        let mut fresh = [u64::MAX; 3];
+        assert_eq!(
+            world_shared_arena_descriptor(world, fresh.as_mut_ptr(), 3),
+            3
+        );
+        assert_eq!(fresh[0], recreated_address);
+        assert_eq!(fresh[1], recreated_size);
+        assert_eq!(
+            fresh[2], 0,
+            "the recreated arena starts a new epoch, so a cached mapping is identifiable"
+        );
+        assert!(
+            fresh[2] < previous,
+            "the reset is visible against the epoch the previous arena ended on"
+        );
+
+        world_destroy_shared_arena(world);
+        world_destroy(world);
+    }
+
+    /// The descriptor validates its arguments before it touches anything, and it
+    /// names "the world has no arena" as a distinct answer instead of writing a
+    /// zeroed descriptor a host could mistake for a live one.
+    #[test]
+    fn arena_descriptor_refuses_null_short_and_missing_arena() {
+        // Null world: the gate refuses it like every other world entry.
+        let mut descriptor = [u64::MAX; 3];
+        last_error_clear();
+        assert_eq!(
+            world_shared_arena_descriptor(std::ptr::null(), descriptor.as_mut_ptr(), 3),
+            0
+        );
+        assert_eq!(last_error_code(), ERR_NULL_POINTER);
+        assert_eq!(descriptor, [u64::MAX; 3], "a refused call writes nothing");
+
+        // A live world with no arena is `ERR_NOT_FOUND`, not a zero descriptor.
+        let world = world_create(Vec3::default());
+        assert!(!world.is_null());
+        last_error_clear();
+        assert_eq!(
+            world_shared_arena_descriptor(world, descriptor.as_mut_ptr(), 3),
+            0
+        );
+        assert_eq!(last_error_code(), ERR_NOT_FOUND);
+        assert_eq!(descriptor, [u64::MAX; 3]);
+
+        let mut address = 0u64;
+        let mut size = 0u64;
+        assert_eq!(
+            world_create_shared_arena(world, 8, 8, 32, 32, &mut address, &mut size),
+            Bool::TRUE
+        );
+
+        // A null out-parameter is refused by pointer, before the capacity check.
+        last_error_clear();
+        assert_eq!(
+            world_shared_arena_descriptor(world, std::ptr::null_mut(), 3),
+            0
+        );
+        assert_eq!(last_error_code(), ERR_NULL_POINTER);
+
+        // Two values cannot hold address, size and epoch.
+        last_error_clear();
+        assert_eq!(
+            world_shared_arena_descriptor(world, descriptor.as_mut_ptr(), 2),
+            0
+        );
+        assert_eq!(last_error_code(), ERR_CAPACITY);
+        assert_eq!(
+            descriptor,
+            [u64::MAX; 3],
+            "a short buffer is not half-filled"
+        );
+
+        // Zero capacity is the same refusal (and is what the JNI boundary maps a
+        // negative Java `int` to).
+        last_error_clear();
+        assert_eq!(
+            world_shared_arena_descriptor(world, descriptor.as_mut_ptr(), 0),
+            0
+        );
+        assert_eq!(last_error_code(), ERR_CAPACITY);
+
+        // The success path clears the error slot again.
+        assert_eq!(
+            world_shared_arena_descriptor(world, descriptor.as_mut_ptr(), 3),
+            3
+        );
+        assert_eq!(
+            last_error_code(),
+            ERR_OK,
+            "a successful read clears the slot"
+        );
 
         world_destroy_shared_arena(world);
         world_destroy(world);

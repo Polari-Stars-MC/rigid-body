@@ -659,6 +659,109 @@ mod tests {
         }
     }
 
+    /// The debug-replay page ships a browser-side decoder for a pasted blob.
+    ///
+    /// The page is a static SSR export with no backend, so a live decode can only run
+    /// in the browser. Nothing in `cargo test` executes that script, so this pins the
+    /// structure it must keep: the ids it looks up, the Base64/DataView primitives, the
+    /// version magic it validates and the `textContent`-only rendering contract.
+    #[test]
+    fn debug_replay_page_ships_a_client_side_decoder() {
+        let source = site_sources()
+            .into_iter()
+            .find(|s| s.path == "pages/debug_replay.rs")
+            .expect("the debug replay page exists");
+        for needle in [
+            "script { dangerous_inner_html: REPLAY_JS }",
+            "id: \"blob-decoder\"",
+            "id: \"blob-input\"",
+            "id: \"blob-decode-btn\"",
+            "id: \"blob-decode-status\"",
+            "id: \"blob-decode-output\"",
+            "document.getElementById('blob-input')",
+            "document.getElementById('blob-decode-btn')",
+            "document.getElementById('blob-decode-status')",
+            "document.getElementById('blob-decode-output')",
+            "atob(",
+            "new DataView(",
+            "getFloat64(",
+            "getBigUint64(",
+            "0x4d50534452303131n",
+            "0x4d50534452303231n",
+            "textContent",
+        ] {
+            assert!(
+                source.text.contains(needle),
+                "the debug-replay decoder is missing `{needle}`"
+            );
+        }
+        let js_start = source
+            .text
+            .find("const REPLAY_JS")
+            .expect("the page declares the client decoder");
+        let js_end = source.text[js_start..]
+            .find("\"##;")
+            .map(|rel| js_start + rel)
+            .expect("the client decoder raw string is terminated");
+        let js = &source.text[js_start..js_end];
+        assert!(
+            !js.contains("innerHTML"),
+            "the decoder must render through textContent, never innerHTML"
+        );
+    }
+
+    /// Every key the browser decoder reads is localized in both catalogs.
+    ///
+    /// The script cannot reach Fluent, so it reads its messages from `data-*`
+    /// attributes; each one has to be a real `t!` call site for the unused-key rule to
+    /// see it, and both locales must define it or one language silently falls back.
+    #[test]
+    fn debug_replay_decoder_keys_are_localized() {
+        let page = site_sources()
+            .into_iter()
+            .find(|s| s.path == "pages/debug_replay.rs")
+            .expect("the debug replay page exists");
+        let decoder_keys = [
+            "replay-decoder-title",
+            "replay-decoder-lead",
+            "replay-decoder-note",
+            "replay-input-label",
+            "replay-input-placeholder",
+            "replay-decode-action",
+            "replay-decode-idle",
+            "replay-decode-ok",
+            "replay-field-frames",
+            "replay-field-dropped",
+            "replay-field-events",
+            "replay-field-frame",
+            "replay-field-bodies",
+            "replay-field-dt",
+            "replay-field-handle",
+            "replay-field-lanes",
+            "replay-err-empty",
+            "replay-err-base64",
+            "replay-err-length",
+            "replay-err-short",
+            "replay-err-frame-count",
+            "replay-err-magic",
+            "replay-err-version",
+            "replay-err-header",
+            "replay-err-body",
+            "replay-err-dt",
+            "replay-err-events",
+        ];
+        let [en, zh] = locale_keys();
+        for key in decoder_keys {
+            let call = format!("t!(\"{key}\")");
+            assert!(
+                page.text.contains(&call),
+                "the decoder page never requests `{key}`"
+            );
+            assert!(en.contains(key), "en.ftl is missing `{key}`");
+            assert!(zh.contains(key), "zh-CN.ftl is missing `{key}`");
+        }
+    }
+
     /// The sidebar `NAV` table reaches every section and every label exists.
     ///
     /// `NAV` is a `const` of string tuples iterated by `Sidebar`, so neither half of

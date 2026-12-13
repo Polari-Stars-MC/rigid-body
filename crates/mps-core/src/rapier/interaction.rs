@@ -1,24 +1,55 @@
 //! Body-body interactions: Newtonian gravity, Coulomb friction, and air drag.
 //!
 //! This module bridges the existing formula layer (aerodynamics, trajectory,
-//! spaceflight) to Rapier rigid bodies.  Callers configure laws once via the
-//! `world_set_*_law` FFI, and `apply_body_interactions` runs inside `world_step`
-//! to inject computed forces into the physics pipeline.
+//! spaceflight) to Rapier rigid bodies. The forces reach the solver through the
+//! **force-law path**; the self-contained helpers further down are reference
+//! implementations, not the runtime entry point.
 //!
-//! ## Architecture
+//! ## What actually runs inside `world_step`
 //!
 //! ```text
 //! world_step()
-//!   ├── apply_body_interactions()
-//!   │     ├── pairwise_gravity()      ← Newton's law between every body pair
-//!   │     ├── pairwise_coulomb_friction() ← tangential friction from contacts
-//!   │     └── per_body_air_drag()     ← aerodynamic drag per dynamic body
-//!   └── pipeline.step()              ← Rapier solver
+//!   ├── force_registry.apply_all()             ← registered ForceLaw impls
+//!   ├── apply_body_interactions_with_facade()  ← legacy `world_set_*_law` slots
+//!   │     ├── NewtonianGravityForceLaw         ← pairwise Newton's law
+//!   │     ├── Coulomb friction over contacts   ← tangential contact force
+//!   │     └── AirDragForceLaw                  ← per-body aerodynamic drag
+//!   └── pipeline.step()                        ← Rapier solver
 //! ```
 //!
-//! Each sub-system produces an `InteractionReport` with per-frame statistics
-//! (body count, total force, peak values).  Reports are exposed via the existing
-//! `CustomPhysicsReport` and can be queried through `world_get_custom_physics_report`.
+//! `apply_body_interactions_with_facade` is the entry `world_step` calls. Each
+//! legacy slot (`world_set_newton_gravity_law` / `world_set_coulomb_friction_law`
+//! / `world_set_air_drag_law`, all defined in `events.rs`) is applied **only when
+//! no law of the same `ForceLawType` is registered**: a registered law runs in
+//! the registry pass above and the legacy slot is skipped, so one force is never
+//! applied twice.
+//!
+//! Per-frame statistics are accumulated by `ForceFacade` and reach the host as
+//! the existing `CustomPhysicsReport` (`world_get_custom_physics_report`). There
+//! is no separate `InteractionReport`: `body_count`, `total_external_force`,
+//! `external_force_body_count`, `total_drag_force`, `drag_body_count` and
+//! `max_reynolds_number` are the whole reported surface.
+//!
+//! ## Mass caveat
+//!
+//! Both the registry laws and the helpers take a body's mass from
+//! `RigidBody::mass()`, which is the mass derived from its colliders.
+//! `additional_mass` alone leaves that value at `0`, and a zero-mass body neither
+//! attracts nor is attracted (it is filtered out). A body that must take part in
+//! pairwise gravity therefore needs a collider or explicit mass properties.
+//!
+//! ## The standalone helpers
+//!
+//! `pairwise_gravity` and `per_body_air_drag` are self-contained implementations
+//! of the same two formulas. They are **not on the `world_step` path** — that
+//! path uses the `ForceLaw` impls below so the frame log, the registered-law
+//! de-duplication and the parallel kernels all apply. The helpers are kept as
+//! readable, dependency-free references and are exercised directly by the
+//! tests.
+//!
+//! Coulomb friction has no standalone counterpart: the only implementation is
+//! `apply_coulomb_friction_forces_with_facade`, which needs live contact data
+//! from the narrow phase.
 
 use rapier3d::prelude::Vector;
 
@@ -45,9 +76,14 @@ const MIN_GRAVITY_DISTANCE: f64 = 0.01;
 /// so only half the pairs are evaluated); for large N (> 1000) prefer the
 /// Barnes-Hut implementation in `astrophysics.rs`.
 ///
-/// Bodies without explicit mass (e.g. no colliders, or mass set via
-/// additional properties) are included; we use the body's reported mass
-/// via `body.mass()`.
+/// Only bodies whose `body.mass()` is positive take part. That value is the
+/// collider-derived mass, so a body whose mass comes solely from
+/// `additional_mass` (no colliders) reports `0` and is skipped — give it a
+/// collider if it has to attract (see the module docs).
+///
+/// This is the standalone reference implementation, **not** the `world_step`
+/// path: the step applies the same formula through `NewtonianGravityForceLaw`
+/// (see the module docs).
 pub fn pairwise_gravity(
     world: &mut crate::rapier::world::PhysicsWorld,
     report: &mut CustomPhysicsReport,
@@ -147,6 +183,10 @@ impl Default for CoulombFrictionParams {
 ///
 /// This is the per-body version; for surface-sample drag (wings, etc.)
 /// use `aerodynamics.rs::aero_apply_surfaces`.
+///
+/// This is the standalone reference implementation, **not** the `world_step`
+/// path: the step applies the same formula through `AirDragForceLaw` (see the
+/// module docs).
 pub fn per_body_air_drag(
     world: &mut crate::rapier::world::PhysicsWorld,
     law: AirDragLaw,

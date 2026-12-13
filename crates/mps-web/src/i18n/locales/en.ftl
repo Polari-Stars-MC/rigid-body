@@ -496,15 +496,42 @@ replay-recenter-title = Floating origin interaction
 replay-recenter-lead = A long-haul flight recentering shifts every body by the same offset; recorded frame coordinates jump by that offset exactly once.
 replay-recenter-note = Render relative-to-pivot instead of absolute coordinates and the jump disappears from the picture. cosmosWorldRecenter must be called between steps, never mid-step.
 replay-viz-title = Trajectory viewer
-replay-viz-lead = Paste an exported blob as a comma-separated f64 list and this page decodes it server-side into per-body XZ trajectories (top-down orthographic, one polyline per handle, dot = start, ring = end).
-replay-viz-hint = Accepts both MPSDR01 (v1) and MPSDR02 (v2, with event sections) frames; event sections are skipped in trajectory mode.
-replay-viz-note = The decoder is the same layout contract as the Java sample above — this page is the reference implementation of the format, in Rust, next to the C ABI that writes it.
+replay-viz-lead = The frame below is a built-in two-frame sample decoded at render time into per-body XZ trajectories (top-down orthographic, one polyline per handle, dot = start, ring = end).
+replay-viz-hint = The Rust decoder accepts both MPSDR01 (v1) and MPSDR02 (v2, with event sections) frames; the built-in sample ends with one collision-started event, which the plot reports as a badge.
+replay-viz-note = This static plot comes from the built-in sample. Paste a real export into the browser decoder below to inspect its frames without a server.
 replay-events-title = v2 event section
 replay-events-lead = Collision start/stop and contact-force events can be recorded into the frame tail. Enable with debugRecordingEnableEvents after start; frames then carry the MPSDR02 magic and an event section.
 replay-events-note = Backward-compatible by design: the magic slot identifies the version, so v1 viewers stop at the body table and v2 viewers skip the event section on MPSDR01 frames. kind: 1 = collision-start, 2 = collision-stop, 3 = contact-force (5 f64 slots per event).
 replay-auto-title = Auto recenter
 replay-auto-lead = Instead of deciding when to recenter on the Java side, call cosmosWorldAutoRecenter after each step: it recenters onto the pivot body only when the distance from the origin exceeds the threshold.
 replay-auto-note = Returns 1 when the world actually moved (offset written), 0 when untouched. Invalid thresholds (<= 0, NaN) are rejected with ERR_INVALID_ARGUMENT; a missing pivot is a silent no-op.
+replay-decoder-title = Decode a blob in the browser
+replay-decoder-lead = Paste the Base64 encoding of an exported blob and this page decodes it locally with atob + DataView. Nothing is uploaded: the site is a static export with no backend.
+replay-input-label = Base64 blob (whitespace and line breaks are ignored)
+replay-input-placeholder = Paste Base64 here, then press Decode (Ctrl+Enter).
+replay-decode-action = Decode
+replay-decode-idle = Waiting for a blob.
+replay-decode-ok = Decoded.
+replay-decoder-note = The magic, frame_count, body_count, dt and every 13-lane body row are validated before rendering; an invalid blob reports the first failure instead of partial data. The slot layout is the same one the Java sample above reads.
+replay-field-frames = frames
+replay-field-dropped = dropped
+replay-field-events = events
+replay-field-frame = frame
+replay-field-bodies = bodies
+replay-field-dt = dt
+replay-field-handle = handle
+replay-field-lanes = lanes
+replay-err-empty = Paste a Base64 blob first.
+replay-err-base64 = This is not valid Base64.
+replay-err-length = The decoded byte length is not a multiple of 8, so it cannot be an f64 slot array.
+replay-err-short = The blob is too short: it has no frame_count/dropped header.
+replay-err-frame-count = frame_count is not a non-negative integer.
+replay-err-magic = Bad frame magic: expected MPSDR01 or MPSDR02.
+replay-err-version = Unsupported MPSDR version.
+replay-err-header = Truncated frame header.
+replay-err-body = body_count is invalid or the body table is truncated.
+replay-err-dt = The frame dt is not a finite number.
+replay-err-events = The v2 event section is invalid or truncated.
 # ---- FFM page ----
 ffm-tag = // MPS
 ffm-title = Java FFM Bindings

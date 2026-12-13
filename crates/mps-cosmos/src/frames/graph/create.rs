@@ -1,4 +1,4 @@
-//! Building graphs: add roots, add child frames, add sector blocks.
+//! Building graphs: add roots, add child frames, add sector blocks, add satellites.
 //!
 //! Every entry point ultimately lands on the single allocation point [`FrameGraph::push_child`](super::FrameGraph)
 //! (except root frames, whose parent is `None`).
@@ -98,6 +98,13 @@ impl FrameGraph {
     /// `None`). A real lattice block goes through [`Self::add_sector`] - its origin is computed from the lattice and does not accept a
     /// free offset. See [`super::super::hierarchy::sector`].
     ///
+    /// # A satellite should go through [`Self::add_satellite`]
+    ///
+    /// This entry point only checks level **ordering**, so passing `FrameLevel::Satellite` here
+    /// accepts any strictly shallower parent. The level's own rule (a satellite orbits a planet)
+    /// lives in [`Self::add_satellite`] and in [`FrameGraph::validate_structure`]; use it to
+    /// build the finest level.
+    ///
     pub fn add_child_leveled(
         &mut self,
         parent: FrameId,
@@ -137,6 +144,70 @@ impl FrameGraph {
             None,
             None,
         )
+    }
+
+    /// Create a **satellite** frame under the planet frame `parent`.
+    ///
+    /// This is the constructor for the finest level of the standard chain
+    /// ([`FrameLevel::Satellite`], `7`). The generic [`Self::add_child_leveled`] can already
+    /// produce a satellite frame, but it only checks the *ordering* of levels, so
+    /// `Universe -> Satellite` (or a satellite hung under a barycentre) would be built without a
+    /// word and only be reported later by [`FrameGraph::validate_structure`]. A satellite is
+    /// defined as a body orbiting a planet, so the parent **must be a planet frame**: the
+    /// constructor applies the validator's rule at the first moment the caller can be told, and
+    /// allocates no frame when it refuses.
+    ///
+    /// `name` is the satellite's human-readable name (`"Moon"`, `"ISS"`); it takes part in no
+    /// computation, only in diagnostics / recording / archives, and an empty string is stored as
+    /// "unnamed" (see [`Self::set_name`]). `origin` is the displacement from the planet frame's
+    /// origin, in metres.
+    ///
+    /// The orientation / velocities start at their defaults (identity, not spinning, origin at
+    /// rest); use [`Self::set_rotation`], [`Self::set_angular_velocity`] and
+    /// [`Self::set_origin_velocity`] to change them afterwards. A satellite frame is the **leaf**
+    /// of the chain: its children would exceed [`super::super::MAX_FRAME_DEPTH`].
+    ///
+    /// An **unannotated** parent (no declared level) is accepted, for the same compatibility
+    /// reason as [`Self::add_sector`]: old graphs carry no level information, and rejecting them
+    /// would break loading. Such a graph is not silently "fine" - `validate_structure` still
+    /// reports the satellite as outside a planet.
+    ///
+    /// Rejected when: `parent` does not exist ([`FrameError::UnknownParent`]), its declared level
+    /// is anything other than [`FrameLevel::Planet`] ([`FrameError::LevelOutOfOrder`], which also
+    /// covers the same-level case "a satellite under a satellite"), the origin is not finite
+    /// ([`FrameError::NonFiniteOrigin`]) or the depth budget is exceeded
+    /// ([`FrameError::DepthExceeded`]).
+    ///
+    pub fn add_satellite(
+        &mut self,
+        parent: FrameId,
+        name: &str,
+        origin: Offset,
+    ) -> Result<FrameId, FrameError> {
+        let parent_level = self.frame(parent).ok_or(FrameError::UnknownParent)?.level();
+        // Strict: not merely "deeper". A satellite orbiting a planet is the definition of the
+        // level, and a galaxy/barycentre/star parent has no surface for it to orbit.
+        if let Some(pl) = parent_level
+            && pl != FrameLevel::Planet
+        {
+            return Err(FrameError::LevelOutOfOrder {
+                parent: pl,
+                child: FrameLevel::Satellite,
+            });
+        }
+        let id = self.push_child(
+            parent,
+            origin,
+            None,
+            Vector::ZERO,
+            Some(FrameLevel::Satellite),
+            None,
+            None,
+        )?;
+        // Diagnostics-only metadata: `set_name` cannot fail on a frame that `push_child` just
+        // created, and the empty string is normalised to `None` there.
+        self.set_name(id, Some(name));
+        Ok(id)
     }
 
     /// Create a **sector** frame under the galaxy frame `galaxy` with its origin computed from an i128 lattice.

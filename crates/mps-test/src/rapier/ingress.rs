@@ -263,6 +263,20 @@ fn ingress_enable_rejects_an_impossible_capacity() {
         world_ingress_enable(world, MAX_INGRESS_SLOTS + 1),
         Bool::FALSE
     );
+    // A null world is a null pointer, not an invalid argument: both control
+    // entries used to report ERR_INVALID_ARGUMENT here and hid the distinction.
+    use mps_core::rapier::error::{ERR_INVALID_ARGUMENT, ERR_NULL_POINTER, last_error_code};
+    assert_eq!(world_ingress_enable(std::ptr::null_mut(), 16), Bool::FALSE);
+    assert_eq!(last_error_code(), ERR_NULL_POINTER);
+    assert_eq!(world_ingress_disable(std::ptr::null_mut()), Bool::FALSE);
+    assert_eq!(last_error_code(), ERR_NULL_POINTER);
+    // A non-null pointer that is not a live `world_create` handle keeps the
+    // accessor's own code.
+    assert_eq!(
+        world_ingress_enable(0x1000 as *mut WorldHandle, 16),
+        Bool::FALSE
+    );
+    assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
     // Disabling a world that never enabled the ring is a harmless no-op.
     assert_eq!(world_ingress_disable(world), Bool::TRUE);
     world_destroy(world);

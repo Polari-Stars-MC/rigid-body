@@ -148,7 +148,7 @@ fn trajectory_svg(tracks: &[(u64, Vec<[f64; 3]>)], events: &[[f64; 5]]) -> Strin
     svg
 }
 
-/// Built-in sample blob: a single sphere drifting and falling over 5 frames (XZ plane + collision-started event),
+/// Built-in sample blob: a single sphere drifting and falling over 2 frames (XZ plane + collision-started event),
 /// used to statically render the decoder output on the docs page -- this is the
 /// compile-time user of parse_blob/trajectory_svg (guarding against dead_code) and the minimal live sample of the format.
 fn sample_blob() -> Vec<f64> {
@@ -160,7 +160,7 @@ fn sample_blob() -> Vec<f64> {
     blob.push(1.0 / 60.0); // dt
     blob.push(handle);
     blob.extend([
-        0.0, 10.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0,
+        0.0, 10.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0,
     ]);
     // frame 1: v2 magic + event segment (1 started).
     blob.push(f64::from_bits(0x4d50_5344_5230_3231));
@@ -168,16 +168,195 @@ fn sample_blob() -> Vec<f64> {
     blob.push(1.0 / 60.0);
     blob.push(handle);
     blob.extend([
-        1.0, 10.0, 0.5, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, -9.0, 1.0, 0.0, 0.0, 0.0,
+        1.0, 10.0, 0.5, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, -9.0, 1.0, 0.0, 0.0,
     ]);
     blob.push(1.0); // event_count
     blob.extend([1.0, f64::from_bits(7), f64::from_bits(8), 0.0, 0.0]); // started
     blob
 }
 
-/// Debug Replay -- Jolt-Viewer style record/replay: the export blob layout of the `debugRecording*` JNI surface
-/// plus a minimal Java Canvas replay example (an SSR docs page,
-/// no JS; the code samples are meant to be copied by the host).
+/// Client-side decoder for a pasted blob: the only JavaScript on this page.
+///
+/// The page is a statically exported SSR document with no backend, so decoding a real
+/// export has to happen in the browser. The textarea receives the Base64 of the f64 slot
+/// array (whitespace and line breaks are ignored); the script turns it into bytes with
+/// `atob` + `Uint8Array`, reads them through a little-endian `DataView`, validates the
+/// `MPSDR01`/`MPSDR02` magic, `frame_count`, `body_count`, `dt` and the 13-lane body
+/// rows, and renders the result with `textContent` only (never `innerHTML`). No
+/// third-party library is used. All reader-visible strings come from `data-*`
+/// attributes rendered by Fluent, so the script carries no localized literals.
+const REPLAY_JS: &str = r##"
+(function () {
+  'use strict';
+
+  var LANES = 13;
+  var MAGIC_V1 = 0x4d50534452303131n;
+  var MAGIC_V2 = 0x4d50534452303231n;
+  var MAGIC_PREFIX = 0x4d50534452n;
+
+  function ready(fn) {
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', fn);
+    } else {
+      fn();
+    }
+  }
+
+  // Six significant digits keeps a 13-lane row readable; tiny and huge magnitudes fall
+  // back to exponential form instead of a wall of zeros.
+  function num(value) {
+    if (typeof value !== 'number' || !isFinite(value)) { return String(value); }
+    if (value === 0) { return '0'; }
+    var abs = Math.abs(value);
+    if (abs >= 1e-4 && abs < 1e9) { return String(Number(value.toPrecision(6))); }
+    return value.toExponential(5);
+  }
+
+  function decodeBase64(raw) {
+    var compact = raw.replace(/\s+/g, '');
+    if (compact.length === 0) { return { problem: 'empty' }; }
+    if (!/^[A-Za-z0-9+/]+={0,2}$/.test(compact)) { return { problem: 'base64' }; }
+    if (compact.length % 4 === 1) { return { problem: 'base64' }; }
+    while (compact.length % 4 !== 0) { compact += '='; }
+    var binary;
+    try { binary = atob(compact); } catch (err) { return { problem: 'base64' }; }
+    var bytes = new Uint8Array(binary.length);
+    for (var i = 0; i < binary.length; i += 1) { bytes[i] = binary.charCodeAt(i); }
+    return { bytes: bytes };
+  }
+
+  // Mirrors the slot walk the Rust decoder and the Java sample use: [frame_count,
+  // dropped], then per frame [magic, body_count, dt] and body rows of [handle, 13 lanes];
+  // a v2 frame adds [event_count, 5 slots per event] at its tail.
+  function parseBlob(bytes) {
+    if (bytes.length % 8 !== 0) { return { problem: 'length' }; }
+    var slots = bytes.length / 8;
+    if (slots < 2) { return { problem: 'short' }; }
+    var view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    function slot(index) { return view.getFloat64(index * 8, true); }
+    function bits(index) { return view.getBigUint64(index * 8, true); }
+    var frameCount = slot(0);
+    var dropped = slot(1);
+    if (!Number.isSafeInteger(frameCount) || frameCount < 0) { return { problem: 'frame-count' }; }
+    var frames = [];
+    var events = 0;
+    var cursor = 2;
+    for (var f = 0; f < frameCount; f += 1) {
+      if (cursor + 3 > slots) { return { problem: 'header' }; }
+      var magic = bits(cursor);
+      if (magic !== MAGIC_V1 && magic !== MAGIC_V2) {
+        if ((magic >> 24n) === MAGIC_PREFIX) { return { problem: 'version' }; }
+        return { problem: 'magic' };
+      }
+      var bodyCount = slot(cursor + 1);
+      var dt = slot(cursor + 2);
+      cursor += 3;
+      if (!Number.isSafeInteger(bodyCount) || bodyCount < 0) { return { problem: 'body' }; }
+      if (bodyCount > Math.floor((slots - cursor) / (1 + LANES))) { return { problem: 'body' }; }
+      if (!isFinite(dt)) { return { problem: 'dt' }; }
+      var bodies = [];
+      for (var b = 0; b < bodyCount; b += 1) {
+        var handle = bits(cursor);
+        var lanes = [];
+        for (var l = 0; l < LANES; l += 1) { lanes.push(slot(cursor + 1 + l)); }
+        cursor += 1 + LANES;
+        bodies.push({ handle: handle, lanes: lanes });
+      }
+      if (magic === MAGIC_V2) {
+        if (cursor >= slots) { return { problem: 'events' }; }
+        var eventCount = slot(cursor);
+        cursor += 1;
+        if (!Number.isSafeInteger(eventCount) || eventCount < 0) { return { problem: 'events' }; }
+        if (eventCount > Math.floor((slots - cursor) / 5)) { return { problem: 'events' }; }
+        events += eventCount;
+        cursor += eventCount * 5;
+      }
+      frames.push({ version: magic === MAGIC_V2 ? 2 : 1, bodyCount: bodyCount, dt: dt, bodies: bodies });
+    }
+    return { frames: frames, dropped: dropped, events: events };
+  }
+
+  function messageFor(ui, problem) {
+    switch (problem) {
+      case 'empty': return ui.errEmpty;
+      case 'base64': return ui.errBase64;
+      case 'length': return ui.errLength;
+      case 'short': return ui.errShort;
+      case 'frame-count': return ui.errFrameCount;
+      case 'version': return ui.errVersion;
+      case 'header': return ui.errHeader;
+      case 'body': return ui.errBody;
+      case 'dt': return ui.errDt;
+      case 'events': return ui.errEvents;
+      default: return ui.errMagic;
+    }
+  }
+
+  function render(ui, out, result) {
+    out.textContent = '';
+    var summary = document.createElement('p');
+    summary.className = 'p-note';
+    summary.textContent = ui.frames + ': ' + result.frames.length
+      + '  ·  ' + ui.dropped + ': ' + num(result.dropped)
+      + '  ·  ' + ui.events + ': ' + result.events;
+    out.appendChild(summary);
+    for (var f = 0; f < result.frames.length; f += 1) {
+      var frame = result.frames[f];
+      var head = document.createElement('h3');
+      head.style.cssText = 'margin:18px 0 8px;font:600 13.5px/1.4 var(--mono);color:var(--ink)';
+      head.textContent = ui.frame + ' ' + f + '  ·  MPSDR0' + frame.version
+        + '  ·  ' + ui.bodies + ' ' + frame.bodyCount
+        + '  ·  ' + ui.dt + ' ' + num(frame.dt);
+      out.appendChild(head);
+      for (var b = 0; b < frame.bodies.length; b += 1) {
+        var body = frame.bodies[b];
+        var pre = document.createElement('pre');
+        pre.style.cssText = 'margin:0 0 8px;padding:10px 12px;border:1px solid var(--border);'
+          + 'border-radius:10px;background:var(--code-bg);color:var(--dim);'
+          + 'font:12px/1.6 var(--mono);overflow-x:auto';
+        pre.textContent = ui.handle + ' 0x' + body.handle.toString(16).padStart(16, '0')
+          + '\n' + ui.lanes + ' (' + LANES + ')\n' + body.lanes.map(num).join('  ');
+        out.appendChild(pre);
+      }
+    }
+  }
+
+  ready(function () {
+    var tool = document.getElementById('blob-decoder');
+    var area = document.getElementById('blob-input');
+    var button = document.getElementById('blob-decode-btn');
+    var status = document.getElementById('blob-decode-status');
+    var out = document.getElementById('blob-decode-output');
+    if (!tool || !area || !button || !status || !out) { return; }
+    var ui = tool.dataset;
+
+    function fail(problem) {
+      out.textContent = '';
+      status.textContent = messageFor(ui, problem);
+      status.style.color = '#ff8f9c';
+    }
+
+    function decode() {
+      var decoded = decodeBase64(area.value);
+      if (decoded.problem) { fail(decoded.problem); return; }
+      var parsed = parseBlob(decoded.bytes);
+      if (parsed.problem) { fail(parsed.problem); return; }
+      render(ui, out, parsed);
+      status.textContent = ui.ok;
+      status.style.color = '#5eead4';
+    }
+
+    button.addEventListener('click', decode);
+    area.addEventListener('keydown', function (event) {
+      if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') { decode(); }
+    });
+  });
+})();
+"##;
+
+/// Debug Replay -- Jolt-Viewer style record/replay: the export blob layout of the `debugRecording*` JNI surface,
+/// a minimal Java Canvas replay example, and a browser-side Base64 decoder (the page is a static SSR export, so
+/// the decoder is the one piece of client JavaScript here; the code samples are still meant to be copied by the host).
 pub fn DebugReplay() -> Element {
     rsx! {
         section { id: "sec-debug-replay", class: "doc-section",
@@ -273,8 +452,8 @@ for (int f = 0; f < frameCount; f++) {{
             h2 { class: "section-heading", { t!("replay-viz-title") } }
             p { class: "p-lead", { t!("replay-viz-lead") } }
             p { class: "p-muted", { t!("replay-viz-hint") } }
-            // a live decoder sample: a built-in 2-frame blob -> static SVG (trajectory + event badges).
-            // a host pasting a real blob goes through the same parse_blob -> trajectory_svg path.
+            // Render-time sample: the built-in 2-frame blob -> static SVG (trajectory + event badges);
+            // a real pasted blob is decoded by REPLAY_JS below, in the browser.
             div { class: "viz-frame",
                 dangerous_inner_html: {
                     match parse_blob(&sample_blob()) {
@@ -284,6 +463,53 @@ for (int f = 0; f < frameCount; f++) {{
                 }
             }
             p { class: "p-note", { t!("replay-viz-note") } }
+        }
+
+        // ── Browser-side decoder: paste a Base64 blob, decode it locally ────
+        // The page has no backend, so REPLAY_JS reads the textarea, validates the slot
+        // layout and renders the frames with textContent. The data-* attributes below are
+        // the only localized strings the script sees (it cannot reach Fluent).
+        div { class: "section-divider", id: "blob-decoder",
+            "data-ok": t!("replay-decode-ok"),
+            "data-frames": t!("replay-field-frames"),
+            "data-dropped": t!("replay-field-dropped"),
+            "data-events": t!("replay-field-events"),
+            "data-frame": t!("replay-field-frame"),
+            "data-bodies": t!("replay-field-bodies"),
+            "data-dt": t!("replay-field-dt"),
+            "data-handle": t!("replay-field-handle"),
+            "data-lanes": t!("replay-field-lanes"),
+            "data-err-empty": t!("replay-err-empty"),
+            "data-err-base64": t!("replay-err-base64"),
+            "data-err-length": t!("replay-err-length"),
+            "data-err-short": t!("replay-err-short"),
+            "data-err-frame-count": t!("replay-err-frame-count"),
+            "data-err-magic": t!("replay-err-magic"),
+            "data-err-version": t!("replay-err-version"),
+            "data-err-header": t!("replay-err-header"),
+            "data-err-body": t!("replay-err-body"),
+            "data-err-dt": t!("replay-err-dt"),
+            "data-err-events": t!("replay-err-events"),
+
+            h2 { class: "section-heading", { t!("replay-decoder-title") } }
+            p { class: "p-lead", { t!("replay-decoder-lead") } }
+            label { "for": "blob-input", class: "p-muted", { t!("replay-input-label") } }
+            textarea {
+                id: "blob-input",
+                class: "blob-input-area",
+                rows: "6",
+                spellcheck: "false",
+                autocomplete: "off",
+                placeholder: t!("replay-input-placeholder"),
+                style: "display:block;width:100%;box-sizing:border-box;margin-top:8px;padding:12px 14px;border-radius:12px;border:1px solid var(--border);background:var(--code-bg);color:var(--ink);font:12px/1.6 var(--mono);resize:vertical",
+            }
+            div { style: "display:flex;flex-wrap:wrap;align-items:center;gap:12px;margin:12px 0",
+                button { id: "blob-decode-btn", class: "btn-outline", r#type: "button", { t!("replay-decode-action") } }
+                p { id: "blob-decode-status", style: "margin:0;font:12px/1.6 var(--mono);color:var(--faint)", { t!("replay-decode-idle") } }
+            }
+            div { id: "blob-decode-output" }
+            script { dangerous_inner_html: REPLAY_JS }
+            p { class: "p-note", { t!("replay-decoder-note") } }
         }
 
         // ── When to recenter instead ────────────────────────────────────────

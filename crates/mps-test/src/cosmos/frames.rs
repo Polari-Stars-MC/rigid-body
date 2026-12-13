@@ -517,6 +517,106 @@ mod tests {
         );
     }
 
+    // ---------------------------------------------------- Satellite: the finest level has a constructor
+
+    /// The finest level (`Satellite`) gets its own entry point, and **only a planet** may carry
+    /// it: the generic ordering rule would have allowed `Universe -> Satellite` and
+    /// `Galaxy -> Satellite`, and the graph would only be reported later by `validate_structure`.
+    #[test]
+    fn satellite_requires_a_planet_parent() {
+        let mut g = FrameGraph::new();
+        let universe = g.add_root_leveled(FrameLevel::Universe);
+        let galaxy = g
+            .add_child_leveled(
+                universe,
+                Offset::new(1.0e26, 0.0, 0.0),
+                None,
+                Vector::ZERO,
+                FrameLevel::Galaxy,
+            )
+            .unwrap();
+        assert!(
+            FrameLevel::Galaxy.can_parent(FrameLevel::Satellite),
+            "sanity: only the level-ordering rule would have let this through"
+        );
+
+        // Galaxy / universe / stellar system are not planets: refused before a frame is allocated.
+        assert_eq!(
+            g.add_satellite(galaxy, "Moon", Offset::new(3.844e8, 0.0, 0.0)),
+            Err(FrameError::LevelOutOfOrder {
+                parent: FrameLevel::Galaxy,
+                child: FrameLevel::Satellite,
+            })
+        );
+        assert_eq!(
+            g.add_satellite(universe, "Moon", Offset::new(3.844e8, 0.0, 0.0)),
+            Err(FrameError::LevelOutOfOrder {
+                parent: FrameLevel::Universe,
+                child: FrameLevel::Satellite,
+            })
+        );
+        let star = g
+            .add_child_leveled(
+                galaxy,
+                Offset::new(1.0e17, 0.0, 0.0),
+                None,
+                Vector::ZERO,
+                FrameLevel::StellarSystem,
+            )
+            .unwrap();
+        assert_eq!(
+            g.add_satellite(star, "Moon", Offset::new(3.844e8, 0.0, 0.0)),
+            Err(FrameError::LevelOutOfOrder {
+                parent: FrameLevel::StellarSystem,
+                child: FrameLevel::Satellite,
+            })
+        );
+        assert_eq!(
+            g.len(),
+            3,
+            "a rejected satellite must not allocate a frame (the graph would keep an unusable slot)"
+        );
+
+        // The legal path: planet -> satellite. The level, the name, the parent and the origin are
+        // all recorded on the frame.
+        let planet = g
+            .add_child_leveled(
+                star,
+                Offset::new(1.5e11, 0.0, 0.0),
+                None,
+                Vector::ZERO,
+                FrameLevel::Planet,
+            )
+            .unwrap();
+        let moon = g
+            .add_satellite(planet, "Moon", Offset::new(3.844e8, 0.0, 0.0))
+            .expect("a planet is the documented parent of a satellite");
+        let f = g.frame(moon).unwrap();
+        assert_eq!(f.level(), Some(FrameLevel::Satellite));
+        assert_eq!(f.parent(), Some(planet));
+        assert_eq!(f.name(), Some("Moon"));
+        assert_eq!(f.origin().xyz().0.to_bits(), 3.844e8f64.to_bits());
+        assert_eq!(g.depth(moon).unwrap(), 4, "universe..satellite frame depth");
+
+        // An empty name means "unnamed", exactly like `set_name` (one archive representation).
+        let unnamed = g.add_satellite(planet, "", Offset::ZERO).unwrap();
+        assert_eq!(g.frame(unnamed).unwrap().name(), None);
+
+        // The same-level case is refused too: a satellite frame is the leaf of the chain.
+        assert_eq!(
+            g.add_satellite(moon, "Tiny Moon", Offset::ZERO),
+            Err(FrameError::LevelOutOfOrder {
+                parent: FrameLevel::Satellite,
+                child: FrameLevel::Satellite,
+            })
+        );
+        // A forged handle is "no such parent", not a level error.
+        assert_eq!(
+            g.add_satellite(FrameId::from_index(999), "Ghost", Offset::ZERO),
+            Err(FrameError::UnknownParent)
+        );
+    }
+
     /// Old frames that declare no level are not validated (there is no information to validate, and rejecting them would break compatibility).
     #[test]
     fn unlevelled_frames_are_not_validated() {
@@ -1930,6 +2030,50 @@ mod tests {
         assert_eq!(issues[0].frame, stray);
         assert_eq!(issues[0].kind, StructureIssueKind::SectorOutsideGalaxy);
     }
+
+    /// A satellite belongs on a planet. `add_satellite` applies that rule at construction, so the
+    /// validator is what reports graphs produced another way (an archive, a replay, the generic
+    /// `add_child_leveled`, or a satellite root).
+    #[test]
+    fn validate_structure_reports_a_satellite_outside_a_planet() {
+        // The accepted path: planet -> satellite is clean.
+        let mut g = FrameGraph::new();
+        let planet = g.add_root_leveled(FrameLevel::Planet);
+        g.add_satellite(planet, "Moon", Offset::new(3.844e8, 0.0, 0.0))
+            .unwrap();
+        assert_eq!(
+            g.validate_structure(),
+            Vec::new(),
+            "a satellite hanging from a planet is the definition of the level"
+        );
+
+        // A satellite **root** is representable but meaningless.
+        let mut rooted = FrameGraph::new();
+        let stray_root = rooted.add_root_leveled(FrameLevel::Satellite);
+        let issues = rooted.validate_structure();
+        assert_eq!(issues.len(), 1, "got {issues:?}");
+        assert_eq!(issues[0].frame, stray_root);
+        assert_eq!(issues[0].kind, StructureIssueKind::SatelliteOutsidePlanet);
+
+        // The generic constructor still allows a galaxy parent (it only checks the ordering);
+        // the validator is the one that names the problem, against the satellite's own id.
+        let mut k = FrameGraph::new();
+        let galaxy = k.add_root_leveled(FrameLevel::Galaxy);
+        let stray = k
+            .add_child_leveled(
+                galaxy,
+                Offset::new(1.0, 0.0, 0.0),
+                None,
+                Vector::ZERO,
+                FrameLevel::Satellite,
+            )
+            .unwrap();
+        let issues = k.validate_structure();
+        assert_eq!(issues.len(), 1, "got {issues:?}");
+        assert_eq!(issues[0].frame, stray);
+        assert_eq!(issues[0].kind, StructureIssueKind::SatelliteOutsidePlanet);
+    }
+
     // ------------------------------------------ Declared body classes (v7)
 
     /// A class is the host's statement: it survives a frame that disagrees, and the mismatch is

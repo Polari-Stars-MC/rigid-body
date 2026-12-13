@@ -122,11 +122,18 @@ mod tests {
     /// The Java spelling of a type, or `None` if the fixture uses a type this
     /// guard has no mapping for. Whitespace is removed so `byte []` and `byte[]`
     /// are one type.
+    ///
+    /// `Object` is the one reference type the fixtures declare: the
+    /// event-listener setters take the listener as an `Object` (that is,
+    /// `java.lang.Object`), and the generator emits the same simple name for
+    /// the `Object` kind (see `rust_to_java` in `gen_java_natives`). It is
+    /// listed exactly, like the primitives - this table is a whitelist, not a
+    /// fuzzy match.
     fn java_type(ty: &str) -> Option<String> {
         let compact = ty.split_whitespace().collect::<String>();
         match compact.as_str() {
-            "long" | "boolean" | "double" | "int" | "void" | "String" | "byte[]" | "double[]"
-            | "long[]" | "boolean[]" => Some(compact),
+            "long" | "boolean" | "double" | "int" | "void" | "String" | "Object" | "byte[]"
+            | "double[]" | "long[]" | "boolean[]" => Some(compact),
             _ => None,
         }
     }
@@ -393,6 +400,56 @@ mod tests {
             assert!(
                 !export.is_null(),
                 "`{name}` must forward to a C export that still links"
+            );
+        }
+    }
+
+    /// The three event-listener setters take a Java **reference** parameter, the
+    /// only kind in the canonical list that is neither a primitive nor an array.
+    ///
+    /// They used to be hand-written `extern "system"` exports with an explicit
+    /// `export_name`, which the generator could not see: the fixture held the
+    /// `MpsEventListener` interface but could not declare the natives that accept
+    /// it. They are now `jni_e_c!` invocations whose `Object` parameter resolves
+    /// through the `@ty` table in `macros.rs`, so the scanner reports them like
+    /// any other entry.
+    ///
+    /// This pins the generated signature, so a parameter that silently degrades
+    /// to `long` (a handle), disappears, or comes back with a different return
+    /// type fails here rather than only in the fixture comparison - which would
+    /// also fail, but with a message that blames the fixture.
+    #[test]
+    fn event_listener_entries_reach_the_java_generator_as_object_parameters() {
+        let canonical = canonical_declarations();
+
+        // (Java name, Java return type, Java argument types in order)
+        let entries: [(&str, &str, &[&str]); 3] = [
+            ("worldSetCollisionListener", "boolean", &["long", "Object"]),
+            (
+                "worldSetContactForceListener",
+                "boolean",
+                &["long", "Object"],
+            ),
+            ("worldClearEventListeners", "boolean", &["long"]),
+        ];
+
+        for (name, ret, args) in entries {
+            let declaration = canonical.get(name).unwrap_or_else(|| {
+                panic!(
+                    "`{name}` has no `jni!` / `jni_e_c` / `jni_space!` invocation, so neither \
+                     the Java generator nor the fixture guard can see it"
+                )
+            });
+            assert_eq!(declaration.ret, ret, "`{name}` must return `{ret}`");
+            let declared = declaration
+                .args
+                .iter()
+                .map(|(ty, _)| ty.as_str())
+                .collect::<Vec<_>>();
+            assert_eq!(
+                declared, args,
+                "`{name}` takes {declared:?} in the canonical list, but its Java declaration \
+                 takes {args:?}"
             );
         }
     }

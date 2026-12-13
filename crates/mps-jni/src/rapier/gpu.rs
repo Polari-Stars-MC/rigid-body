@@ -92,5 +92,5 @@ jni_e_c!(boolean gpuRegisterLibraryBytes(env _env, class _class, byte_array byte
 // count is returned. `0` means there is no name to read (no library registered), with the
 // reason left in the error slot like the neighbouring copies.
 jni!(int gpuCopyBackendName(long buf, int capacity) {
-    mps_core::rapier::gpu::gpu_copy_backend_name(pm::<u8>(buf), capacity as u32) as jint
+    mps_core::rapier::gpu::gpu_copy_backend_name(pm::<u8>(buf), checked_u32_from_jint(capacity)) as jint
 });

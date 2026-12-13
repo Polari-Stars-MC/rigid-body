@@ -8408,8 +8408,9 @@ uint32_t hair_system_strand_soft_body(struct WorldHandle *world,
  * longer take the world gate: they queue a command that the next `world_step`
  * applies. Disable it to get the immediate, gate-taking behaviour back.
  *
- * Returns `FALSE` for a null/stale world or a capacity outside
- * `1..=MPS_INGRESS_MAX_SLOTS`.
+ * Returns `FALSE` for a null world (`ERR_NULL_POINTER`), a pointer that is not a
+ * live `world_create` handle (`ERR_INVALID_ARGUMENT`), or a capacity outside
+ * `1..=MAX_INGRESS_SLOTS` (`ERR_INVALID_ARGUMENT`).
  *
  * # Safety
  * `world` must be a pointer returned by `world_create` or null.
@@ -8419,6 +8420,10 @@ struct Bool world_ingress_enable(struct WorldHandle *world, uint32_t capacity);
 /**
  * Disable the lock-free ingress. Commands already queued are still applied by
  * the next step; further force writes take the gate again.
+ *
+ * Returns `FALSE` for a null world (`ERR_NULL_POINTER`), a pointer that is not a
+ * live `world_create` handle, or a nested call (`ERR_INVALID_ARGUMENT` /
+ * `ERR_UNSUPPORTED`, reported by the world accessor).
  *
  * # Safety
  * `world` must be a valid world pointer and must not be stepped concurrently.
@@ -9103,6 +9108,12 @@ struct Bool world_mirror_disable(struct WorldHandle *world);
  * Writes `translation.xyz` followed by `rotation.wijk` into `out_values` and
  * returns `7`. Returns `0` when the mirror is disabled or the body is not in the
  * snapshot (see [`BodyMirror::read_pose`]).
+ *
+ * Returns `0` and sets the thread-local error slot for a null `world`
+ * (`ERR_NULL_POINTER`), a null output buffer (`ERR_NULL_POINTER`), a capacity
+ * below 7 (`ERR_INVALID_ARGUMENT`), a disabled mirror or a body absent from the
+ * snapshot (`ERR_UNSUPPORTED`). The slot is cleared on success — the same
+ * contract as [`world_mirror_pose_blend`].
  *
  * # Safety
  * `world` must be a pointer returned by `world_create` or null. `out_values`
@@ -11065,6 +11076,18 @@ struct Bool servo_body_set_target_angular_velocity(struct WorldHandle *world,
  * correction from the body's current pose/velocity vs. the target and write
  * it back via `set_linvel`/`set_angvel`. Call **after** `world_step`.
  *
+ * # Semantics
+ *
+ * The body state this reads is whatever the last `world_step` left (this
+ * function does not step anything and does not move the body). Only a velocity
+ * change is written, so the next `world_step` integrates it: called after
+ * `world_step`, the correction reaches the pose one step later; called before
+ * it, the correction is integrated by the step being predicted, from the
+ * previous step's state. See the module docs for the tradeoff.
+ *
+ * The correction is added to the body's current velocity (the controller
+ * returns a Δv), and the body is *not* woken: the caller just stepped it.
+ *
  * # Safety
  * `world` must be a valid pointer returned by `world_create`.
  */
@@ -12514,13 +12537,50 @@ uint32_t soft_body_read_surface_mesh(const struct WorldHandle *world,
 uint32_t soft_body_read_surface_triangle_count(const struct WorldHandle *world, uint32_t id);
 
 /**
- * Compatibility stub kept for ABI stability. Soft-body solving is unified into
- * `world_step` (the upstream XPBD solver), so a per-body explicit or implicit
- * step no longer exists. The entry validates `world` and `id`, then reports
- * `ERR_UNSUPPORTED` instead of returning success without moving the body.
+ * Compatibility entry kept for ABI stability — **not a per-body solver**.
+ *
+ * Soft-body solving has exactly one implementation: the upstream XPBD solve
+ * that `world_step` runs (`soft_upstream::prepare` → `pipeline.step` →
+ * `soft_upstream::collect`). `soft_data::SoftBody` carries no integrator of its
+ * own, and the only solve entry in the crate takes the whole world, so this
+ * entry cannot advance one body without either duplicating the solver or
+ * stepping every other body behind the host's back.
+ *
+ * It is therefore **reserved for a host-side integrator / a future per-body
+ * solver and is not provided today**: the entry validates its arguments and
+ * then always reports `ERR_UNSUPPORTED` naming `world_step`, instead of
+ * returning success without moving the body. The name and signature are part of
+ * the published C ABI and do not change.
+ *
+ * A host that integrates a soft body itself owns the state: the ABI offers
+ * [`soft_body_read_particles`] for the read side and
+ * [`soft_body_save_state`] / [`soft_body_restore_state`] to install a full
+ * state back (there is no per-particle position setter).
+ *
+ * # Returns
+ * `ERR_NULL_POINTER` for a null world, `ERR_NOT_FOUND` for an unknown `id`,
+ * otherwise `ERR_UNSUPPORTED`. `dt` is accepted for ABI compatibility and
+ * ignored; it is not validated because no integration happens.
  */
 uint32_t soft_body_step_mass_spring(struct WorldHandle *world, uint32_t id, double dt);
 
+/**
+ * Compatibility entry for the historical backward-Euler comparison path
+ * (`soft_body_step_mass_spring` = explicit, this = implicit).
+ *
+ * Both paths were part of the fork's per-body `SoftBody::step`, which no longer
+ * exists: solving is unified into `world_step` (one upstream XPBD solve for the
+ * whole world). Like [`soft_body_step_mass_spring`], this entry is **reserved
+ * for a host-side integrator and is not provided today**, and it reports
+ * `ERR_UNSUPPORTED` after validating `world` and `id` rather than pretending to
+ * have advanced the body. The name and signature are part of the published
+ * C ABI and do not change.
+ *
+ * # Returns
+ * `ERR_NULL_POINTER` for a null world, `ERR_NOT_FOUND` for an unknown `id`,
+ * otherwise `ERR_UNSUPPORTED`. `dt` is accepted for ABI compatibility and
+ * ignored; it is not validated because no integration happens.
+ */
 uint32_t soft_body_step_implicit(struct WorldHandle *world, uint32_t id, double dt);
 
 /**
@@ -16589,7 +16649,11 @@ struct Bool world_get_clear_user_torque_after_step(const struct WorldHandle *wor
  * WARNING (Java side): before calling `world_destroy_shared_arena`, the
  * `MemorySegment` mapping the arena must be released/unmapped; destroying
  * the arena frees the underlying memory, and any still-mapped Java segment
- * would become a use-after-free.
+ * would become a use-after-free. The same holds for a
+ * `worldGetArenaDirectByteBuffer` result. A later
+ * `world_create_shared_arena` is a **new allocation**: fetch
+ * [`world_shared_arena_descriptor`] again and rebuild every mapping instead of
+ * reusing the old buffer, even if the address looks unchanged.
  *
  * `max_bodies` — max concurrent bodies to mirror
  * `max_events` — max pending collision/contact events
@@ -16616,6 +16680,12 @@ struct Bool world_create_shared_arena(struct WorldHandle *world,
 /**
  * Destroy the shared arena (if any).
  *
+ * Every mapping of the arena dies with this call: release the
+ * `MemorySegment` / `ByteBuffer` **before** calling it, and fetch a fresh
+ * [`world_shared_arena_descriptor`] after the next
+ * [`world_create_shared_arena`]. The descriptor's epoch is what lets a host
+ * recognize that a cached mapping belongs to the destroyed allocation.
+ *
  * # Safety
  * `world` must be a valid pointer returned by `world_create` (or null).  Any
  * Java `MemorySegment` mapping the arena must be released before this call.
@@ -16632,6 +16702,13 @@ void world_destroy_shared_arena(struct WorldHandle *world);
  * Returns `0` without the `arena` feature too: "no arena here" is already a
  * documented answer of this entry, and the reason is available from
  * [`arena_compiled`] and from `world_create_shared_arena`'s refusal.
+ *
+ * **Do not pair this with [`world_get_shared_arena_size`] to map the arena.**
+ * The two calls are two separate gate acquisitions, so a host on one thread can
+ * observe the address of a newly created arena with the size of the one that
+ * was just destroyed. Use [`world_shared_arena_descriptor`] for the mapping
+ * step; these single-word getters stay for diagnostics and for hosts that
+ * already hold a mapping they know is current.
  *
  * # Safety
  * `world` must be a valid world pointer (or null).
@@ -16679,10 +16756,65 @@ uint32_t world_get_shared_arena_rejected_commands(const struct WorldHandle *worl
  * Returns `0` without the `arena` feature as well (see
  * [`world_get_shared_arena_address`]).
  *
+ * Like [`world_get_shared_arena_address`], this is a single-word read: it is
+ * **not** safe to combine the two for a mapping. Ask
+ * [`world_shared_arena_descriptor`] for address, size and epoch in one
+ * snapshot.
+ *
  * # Safety
  * `world` must be a valid world pointer (or null).
  */
 uint64_t world_get_shared_arena_size(const struct WorldHandle *world);
+
+/**
+ * One atomic snapshot of the shared arena: `[address, size, epoch]`.
+ *
+ * This is the entry a host must use whenever it is about to **map** the arena
+ * (a `java.nio.ByteBuffer`, an FFM `MemorySegment`, a raw pointer). The two
+ * getters [`world_get_shared_arena_address`] and [`world_get_shared_arena_size`]
+ * each take the world gate, but they take it *twice*: another thread can run
+ * `world_destroy_shared_arena` + `world_create_shared_arena` between them, and
+ * the host then maps the new address with the old size. This entry reads all
+ * three words while holding one shared gate, so address and size always
+ * describe the same allocation, and the host never has to reason about the
+ * interleaving.
+ *
+ * `out` receives, in this order:
+ *
+ * ```text
+ * out[0] = base address of segment 0 (0 never happens on success)
+ * out[1] = total logical size in bytes
+ * out[2] = publication epoch of this allocation
+ * ```
+ *
+ * The epoch is `0` on a freshly created arena and increments by one per
+ * `world_step` publication, so it strictly increases while the arena lives and
+ * **starts over** when the arena is destroyed and recreated (see the
+ * `shared_arena` module docs). A host that keeps a cached mapping compares the
+ * epoch it last accepted with this one: a smaller value — or a different
+ * address/size — means the mapping belongs to a previous allocation and must be
+ * released and rebuilt. The epoch is not a frame counter; `frame_generation` in
+ * the arena header is what a host re-reads around the slots of one frame.
+ *
+ * Returns `3` when the three values were written. On failure it returns `0` and
+ * writes nothing:
+ *
+ * - `ERR_NULL_POINTER` — `world` is null (or not a live world) or `out` is null;
+ * - `ERR_CAPACITY` — `capacity < 3`;
+ * - `ERR_NOT_FOUND` — the world has no live arena (destroy it first, or create
+ *   one with [`world_create_shared_arena`]);
+ * - `ERR_UNSUPPORTED` — the library was built without the `arena` feature.
+ *
+ * A call that succeeds clears the error slot, like every other successful
+ * out-parameter entry.
+ *
+ * # Safety
+ * `world` must be a valid world pointer (or null); `out` must point to at least
+ * `capacity` writable `u64` values (or be null, which is refused).
+ */
+uint32_t world_shared_arena_descriptor(const struct WorldHandle *world,
+                                       uint64_t *out,
+                                       uint32_t capacity);
 
 /**
  * Number of physical segments the shared arena is split into (0 without an

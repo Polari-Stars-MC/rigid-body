@@ -64,6 +64,11 @@ pub enum FrameError {
     /// Such a graph is numerically convertible, but it bypasses the common ancestor it should go through and pushes cross-scale conversion back to
     /// "subtracting two `1e26` values" - so it is rejected at graph-build time instead of being discovered after some trajectory has quietly drifted.
     ///
+    /// **Also** returned by the level-specific constructors for a parent that is deeper than the child
+    /// but still the wrong level: [`super::FrameGraph::add_sector`] only accepts a galaxy, and
+    /// [`super::FrameGraph::add_satellite`] only accepts a planet. `parent` is then the declared level
+    /// that was refused, `child` the level being constructed.
+    ///
     LevelOutOfOrder {
         /// Level declared by the parent frame.
         parent: FrameLevel,

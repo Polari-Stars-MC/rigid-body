@@ -29,7 +29,7 @@ jni_space!(int cosmosWorldStep(long world, double dt) {
 // Returns 0 = success; 1 = NonFinite; 2 = NonPositive; 3 = TooLarge.
 jni_space!(int cosmosWorldStepN(long world, double dt, int n) {
     let Some(w) = world_mut(world) else { return 1; };
-    match w.step_n(dt, u32_from_jint(n)) {
+    match w.step_n(dt, checked_u32_from_jint(n)) {
         Ok(()) => 0,
         Err(StepSkipReason::NonFinite) => 1,
         Err(StepSkipReason::NonPositive) => 2,

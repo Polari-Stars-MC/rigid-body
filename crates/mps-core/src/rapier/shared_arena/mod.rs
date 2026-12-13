@@ -422,6 +422,58 @@
 //! This maps arena index → Rust `RigidBodyHandle` so Java can correlate
 //! the body it inserted with its arena slot.
 //!
+//! ## The arena descriptor, the publication epoch and the ByteBuffer lifetime
+//!
+//! An arena is allocated **once**, by `world_create_shared_arena`, and never
+//! resized: a scene that needs different capacities destroys the arena and
+//! creates a new one, which is a new allocation and may sit at a different
+//! address with a different size (or coincidentally reuse the old address).
+//! `world_shared_arena_address` + `world_shared_arena_size` are two separate
+//! reads, so a destroy/create on another thread can land between them and hand
+//! a host "the new address with the old size". A host therefore fetches the
+//! three words **together**, from one world-gate snapshot, with
+//! `world_shared_arena_descriptor`:
+//!
+//! ```text
+//! u64 descriptor[3];
+//! if (world_shared_arena_descriptor(world, descriptor, 3) == 3) {
+//!     map(descriptor[0], descriptor[1]);   // address, size
+//!     remember(descriptor[2]);             // epoch
+//! }
+//! ```
+//!
+//! The **epoch** is a per-allocation publication counter: it starts at `0`
+//! when the arena is created, increments by one on every publication window
+//! `world_step` closes, and is therefore strictly increasing while that arena
+//! lives. It is a Rust-side atomic field of [`SharedPhysicsArena`], not a header
+//! word, so a host must ask for it instead of reading the mapping, and a
+//! recreating host cannot confuse the two values: a descriptor whose epoch is
+//! **smaller** than the one the host last saw, or whose address/size changed,
+//! describes a different allocation. That is exactly the question a host has to
+//! answer before it keeps rendering through a cached buffer.
+//!
+//! The epoch is not a frame counter. `frame_generation` (header offset 128) is
+//! the per-slot consistency contract a host re-reads around the slots of *one*
+//! frame; the epoch answers "is this still the same arena at all".
+//!
+//! ## ByteBuffer lifetime (read this before caching a mapping)
+//!
+//! A `java.nio.ByteBuffer` / FFM `MemorySegment` created over the arena is only
+//! valid for as long as the arena it was mapped from. In particular:
+//!
+//! - `world_destroy_shared_arena` frees the allocation. Every buffer mapped over
+//!   it becomes a use-after-free and must be released **before** the destroy
+//!   call (the JNI `worldGetArenaDirectByteBuffer` result is no exception).
+//! - A later `world_create_shared_arena` is a new allocation. A host that wants
+//!   to keep reading must fetch a fresh descriptor and build a fresh buffer; the
+//!   old buffer is dead even when the allocator happens to return the same
+//!   address, because the new arena starts a new epoch and new contents.
+//! - There is no resize to observe: "the arena grew" always means "destroy,
+//!   create with larger capacities, re-fetch the descriptor".
+//! - A segmented arena cannot be mapped as one buffer at all (see the module
+//!   header); the descriptor still reports the base address and the logical
+//!   size, and the segment accessors describe the mappings.
+//!
 //! ## Submodule layout
 //!
 //! - `c_abi` — the declarations that appear in `include/rigid_body.h`
@@ -431,6 +483,7 @@
 //!   collider flush loops, the force report and the event-handler bridge.
 
 use std::ops::Deref;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use mps_arena::{ArenaSpec, SegmentDescriptor};
 
@@ -818,6 +871,15 @@ fn arena_spec() -> ArenaSpec {
 pub struct SharedPhysicsArena {
     /// The protocol half: header, rings, segments and slot writers.
     arena: mps_arena::Arena,
+    /// Publication epoch of **this allocation**: starts at `0` when the arena is
+    /// created and is incremented by [`Self::end_frame`], i.e. once per frame
+    /// window this writer closes (one per `world_step` in both publication
+    /// builds). It is a Rust-side atomic rather than a header word on purpose:
+    /// a host asks for it through `world_shared_arena_descriptor` instead of
+    /// trusting bytes it can write, and a destroyed-and-recreated arena is a
+    /// fresh `SharedPhysicsArena` whose epoch starts over — which is what lets a
+    /// host notice that its cached mapping belongs to the previous allocation.
+    publish_epoch: AtomicU64,
 }
 
 impl Deref for SharedPhysicsArena {
@@ -847,7 +909,53 @@ impl SharedPhysicsArena {
             max_events,
             max_commands,
         )
-        .map(|arena| Self { arena })
+        .map(|arena| Self {
+            arena,
+            publish_epoch: AtomicU64::new(0),
+        })
+    }
+
+    /// Walk the publication epoch one step forward.
+    ///
+    /// Called by [`Self::end_frame`] once per closed frame window, i.e. exactly
+    /// once per `world_step` that publishes this arena. `Release` on the writer
+    /// and `Acquire` in [`Self::publish_epoch`] pair up: a host that has seen
+    /// epoch `n` has also seen every slot write of the frame that produced it.
+    fn advance_publish_epoch(&self) {
+        self.publish_epoch.fetch_add(1, Ordering::Release);
+    }
+
+    /// The publication epoch of this allocation (`0` before the first publish).
+    ///
+    /// Starts at `0` when the arena is created and strictly increases while the
+    /// arena lives, so a smaller value than the host last saw means the arena was
+    /// destroyed and recreated. See the module docs for the full contract; the
+    /// C entry that hands address, size and epoch out together is
+    /// `world_shared_arena_descriptor`.
+    pub fn publish_epoch(&self) -> u64 {
+        self.publish_epoch.load(Ordering::Acquire)
+    }
+
+    /// Open a publication window. Same contract as
+    /// [`mps_arena::Arena::begin_frame`].
+    ///
+    /// Inherent on purpose: it shadows the `Deref` target only to keep the pair
+    /// [`Self::begin_frame`] / [`Self::end_frame`] in one place, where the epoch
+    /// is advanced on the close.
+    pub fn begin_frame(&self) {
+        self.arena.begin_frame();
+    }
+
+    /// Close a publication window and advance the publication epoch.
+    ///
+    /// Same frame-generation contract as [`mps_arena::Arena::end_frame`]: the
+    /// header word goes even, and a second close without an open frame is a
+    /// no-op for it. The epoch follows the close, so one `world_step` costs one
+    /// increment in both publication builds — the default build's single window
+    /// and the `arena-library-publisher` build's second (in-tree) window.
+    pub fn end_frame(&self) {
+        self.arena.end_frame();
+        self.advance_publish_epoch();
     }
 
     /// Plan the segments for a set of capacities without allocating.

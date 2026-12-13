@@ -45,7 +45,13 @@ jni_space!(int cosmosWorldRadioSubmitNodes(long world, long values, int count) {
         return 0;
     };
     let ptr = values as isize as *const f64;
-    let n = u32_from_jint(count) as usize;
+    // `count == 0` clears the table (whole-table semantics), so a negative count
+    // must not be collapsed onto it -- that would silently drop every node. The
+    // helper refuses it and leaves the reason in the error slot.
+    let Some(n) = count_from_jint(count) else {
+        return 0;
+    };
+    let n = n as usize;
     if n > MAX_RADIO_NODES {
         er::set_error(
             er::ERR_CAPACITY,
@@ -112,7 +118,12 @@ jni_space!(int cosmosWorldRadioSubmitSignals(long world, long values, int count)
         return 0;
     };
     let ptr = values as isize as *const f64;
-    let n = u32_from_jint(count) as usize;
+    // Same as `cosmosWorldRadioSubmitNodes`: `0` is a documented no-op (submit
+    // nothing, keep the wave list as it is), so a negative count is refused.
+    let Some(n) = count_from_jint(count) else {
+        return 0;
+    };
+    let n = n as usize;
     if n > MAX_RADIO_SIGNALS {
         er::set_error(
             er::ERR_CAPACITY,

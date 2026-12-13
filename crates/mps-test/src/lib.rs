@@ -323,6 +323,10 @@ pub mod jni {
     // Deterministic belt sampling: one description instead of 100 000 bodies.
     pub mod jni_cosmos_belt;
     pub mod jni_cosmos_chain;
+    // The flight-controller lifecycle: attach / replace / dispose a controller whose C entry
+    // takes the published `CosmosFlightConfig` by pointer, then prove the principal-inertia
+    // override the trim solver consumes survives the round trip (`jni_cosmos_flight`).
+    pub mod jni_cosmos_flight;
     pub mod jni_cosmos_houyi;
     // The radio id encoding (`f64::from_bits` / `to_bits`) and the input hardening of the bulk
     // radio entries, driven through the real JNI surface.

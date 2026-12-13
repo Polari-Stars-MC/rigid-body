@@ -156,6 +156,32 @@ mod tests {
         );
 
         let dt = 1.0 / 60.0;
+        // Ordering pin: `servo_body_update` reads the state the last `world_step`
+        // left and only writes a velocity change, so the correction reaches the
+        // pose on the *next* step. One explicit round trip pins that contract:
+        // the update changes the velocity and leaves the position untouched.
+        let start = read_pos(world, id);
+        assert_eq!(servo_body_update(world, id, dt), Bool::TRUE);
+        let corrected = read_vel(world, id);
+        assert!(
+            corrected.x > 0.0,
+            "the controller must write a forward velocity, got {}",
+            corrected.x
+        );
+        let after_update = read_pos(world, id);
+        assert_eq!(
+            after_update.x, start.x,
+            "servo_body_update must not move the body; only the next step does"
+        );
+        world_step(world, dt);
+        let after_step = read_pos(world, id);
+        assert!(
+            after_step.x > after_update.x,
+            "the next world_step must integrate the corrected velocity: {} -> {}",
+            after_update.x,
+            after_step.x
+        );
+
         for _ in 0..120 {
             world_step(world, dt);
             servo_body_update(world, id, dt);

@@ -159,6 +159,56 @@ public final class MPSTest {
                 check(worldIngressPending(world) == 0, "the step must drain the ring");
                 check(worldIngressDisable(world), "ingress disable failed");
                 check(rigidBodyAddTorque(world, body, 0.0, 1.0, 0.0, 1), "direct torque failed");
+
+                // The shared-arena descriptor: address, size and publication
+                // epoch from ONE call, so a host never maps the address of one
+                // allocation with the size of another. The two single-word
+                // getters take the world gate separately and are only safe for
+                // diagnostics on an arena the host already knows is current.
+                //
+                // LIFE-CYCLE: a ByteBuffer / MemorySegment mapped over the arena
+                // (worldGetArenaDirectByteBuffer, or a manual map of the
+                // descriptor) is valid only while that arena is alive. Release it
+                // BEFORE worldDestroySharedArena; after the next
+                // worldCreateSharedArena it is a different allocation and the
+                // descriptor must be fetched again, even if the address looks
+                // unchanged. The epoch is what makes that identifiable: it starts
+                // at 0 for a fresh allocation, moves by one per worldStep, and
+                // resets when the arena is recreated.
+                MemorySegment arenaOut = arena.allocate(ValueLayout.JAVA_LONG, 2);
+                check(worldCreateSharedArena(world, 8, 8, 32, 32, arenaOut.address(), arenaOut.address() + 8),
+                        "arena creation failed: " + abiLastErrorCode());
+                long arenaAddress = arenaOut.getAtIndex(ValueLayout.JAVA_LONG, 0);
+                long arenaSize = arenaOut.getAtIndex(ValueLayout.JAVA_LONG, 1);
+                check(arenaAddress != 0 && arenaSize != 0, "arena creation reported an empty arena");
+                MemorySegment descriptor = arena.allocate(ValueLayout.JAVA_LONG, 3);
+                check(worldArenaDescriptor(world, descriptor.address(), 3) == 3, "arena descriptor must fill three values");
+                check(descriptor.getAtIndex(ValueLayout.JAVA_LONG, 0) == arenaAddress,
+                        "descriptor address does not match the creation out-parameter");
+                check(descriptor.getAtIndex(ValueLayout.JAVA_LONG, 1) == arenaSize,
+                        "descriptor size does not match the creation out-parameter");
+                check(descriptor.getAtIndex(ValueLayout.JAVA_LONG, 0) == worldGetSharedArenaAddress(world),
+                        "descriptor address disagrees with worldGetSharedArenaAddress");
+                check(descriptor.getAtIndex(ValueLayout.JAVA_LONG, 1) == worldGetSharedArenaSize(world),
+                        "descriptor size disagrees with worldGetSharedArenaSize");
+                check(descriptor.getAtIndex(ValueLayout.JAVA_LONG, 2) == 0,
+                        "a fresh arena must not have published anything yet");
+                worldStep(world, 0.01);
+                check(worldArenaDescriptor(world, descriptor.address(), 3) == 3, "descriptor read after a step failed");
+                check(descriptor.getAtIndex(ValueLayout.JAVA_LONG, 0) == arenaAddress
+                        && descriptor.getAtIndex(ValueLayout.JAVA_LONG, 1) == arenaSize,
+                        "the address and size are fixed while the arena lives");
+                check(descriptor.getAtIndex(ValueLayout.JAVA_LONG, 2) == 1,
+                        "one worldStep must advance the epoch by exactly one");
+                check(worldArenaDescriptor(world, descriptor.address(), 2) == 0 && abiLastErrorCode() == 4,
+                        "a two-value buffer must be refused as a capacity error");
+                check(worldArenaDescriptor(world, descriptor.address(), -1) == 0 && abiLastErrorCode() == 4,
+                        "a negative capacity must be refused as a capacity error");
+                check(worldArenaDescriptor(world, 0, 3) == 0 && abiLastErrorCode() == 1,
+                        "a null descriptor buffer must be refused as a null pointer");
+                worldDestroySharedArena(world);
+                check(worldArenaDescriptor(world, descriptor.address(), 3) == 0 && abiLastErrorCode() == 3,
+                        "a destroyed arena must answer not-found instead of a zeroed descriptor");
             }
             System.out.println("JNI collision mode smoke test passed");
         } finally {

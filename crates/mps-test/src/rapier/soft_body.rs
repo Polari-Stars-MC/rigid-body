@@ -7,7 +7,7 @@ mod tests {
     };
     use mps_core::rapier::error::{
         ERR_INTERNAL, ERR_INVALID_ARGUMENT, ERR_NOT_FOUND, ERR_NULL_POINTER, ERR_OK,
-        last_error_code, last_error_message,
+        ERR_UNSUPPORTED, last_error_code, last_error_message,
     };
     use mps_core::rapier::ffi::VoxelColliderOptions;
     use mps_core::rapier::ffi::{
@@ -2188,80 +2188,85 @@ mod tests {
         world_destroy(world);
     }
 
-    // ── Phase 27 (B8): implicit (backward-Euler) comparison path - explicit explodes under stiff springs, implicit stays bounded ─────
+    // ── Phase 27 (B8): the per-body step entries are compatibility stubs ─────
     #[test]
-    fn implicit_euler_stays_bounded_where_explicit_blows_up() {
-        // Two high-stiffness springs hang a point from a fixed anchor (sagging under gravity). Explicit semi-implicit Euler diverges
-        // in energy once k is large enough / dt large enough (positions become non-finite or fly off), while implicit backward-Euler
-        // is unconditionally stable and should stay in a bounded region near the anchor.
+    fn per_body_step_entries_report_unsupported_and_never_move_the_body() {
+        // `soft_body_step_mass_spring` / `soft_body_step_implicit` are kept for
+        // ABI stability only. The soft-body solve has exactly one implementation
+        // (the upstream XPBD solve inside `world_step`) and `soft_data::SoftBody`
+        // carries no per-body integrator, so both entries validate their
+        // arguments and then always report `ERR_UNSUPPORTED`. They must not move
+        // the body either: a silent success would be worse than the error, and a
+        // silent half-step worse than both.
         let world = make_world();
         assert!(!world.is_null());
 
-        // Explicit path: a high-stiffness mass-spring chain.
-        let exp = soft_body_create(
+        let id = soft_body_create(
             world,
             Vec3 {
                 x: 0.0,
-                y: 0.0,
+                y: -9.81,
                 z: 0.0,
             },
         );
-        let e_a = soft_body_add_particle(world, exp, 0.0, 0.0, 0.0, 1.0, Bool::FALSE); // free
-        let e_b = soft_body_add_particle(world, exp, 0.0, 0.0, 0.0, 0.0, Bool::TRUE); // anchored
-        soft_body_add_spring(world, exp, e_a, e_b, 5.0e4, 0.0);
-        let exp_y0 = {
-            let mut pos: Vec<Vec3> = vec![Vec3::default(); 1];
-            soft_body_read_particles(world, exp, pos.as_mut_ptr(), std::ptr::null_mut(), 1);
-            pos[0].y
-        };
+        let free = soft_body_add_particle(world, id, 0.0, 4.0, 0.0, 1.0, Bool::FALSE);
+        let anchor = soft_body_add_particle(world, id, 0.0, 0.0, 0.0, 0.0, Bool::TRUE);
+        soft_body_add_spring(world, id, free, anchor, 200.0, 1.0);
 
-        // Implicit path: the same setup.
-        let imp = soft_body_create(
-            world,
-            Vec3 {
-                x: 0.0,
-                y: 0.0,
-                z: 0.0,
-            },
+        // The body has one free particle (index 0) and one pinned anchor
+        // (index 1); `capacity` 1 fills only the free one, and the returned
+        // count is still the total.
+        let mut before = vec![Vec3::default(); 1];
+        assert_eq!(
+            soft_body_read_particles(world, id, before.as_mut_ptr(), std::ptr::null_mut(), 1),
+            2
         );
-        let i_a = soft_body_add_particle(world, imp, 0.0, 0.0, 0.0, 1.0, Bool::FALSE);
-        let i_b = soft_body_add_particle(world, imp, 0.0, 0.0, 0.0, 0.0, Bool::TRUE);
-        soft_body_add_spring(world, imp, i_a, i_b, 5.0e4, 0.0);
-        let imp_y0 = {
-            let mut pos: Vec<Vec3> = vec![Vec3::default(); 1];
-            soft_body_read_particles(world, imp, pos.as_mut_ptr(), std::ptr::null_mut(), 1);
-            pos[0].y
-        };
 
         let dt = 1.0 / 60.0;
         for _ in 0..200 {
-            soft_body_step_mass_spring(world, exp, dt);
-            soft_body_step_implicit(world, imp, dt);
+            assert_eq!(soft_body_step_mass_spring(world, id, dt), ERR_UNSUPPORTED);
+            assert_eq!(last_error_code(), ERR_UNSUPPORTED);
+            assert_eq!(soft_body_step_implicit(world, id, dt), ERR_UNSUPPORTED);
+            assert_eq!(last_error_code(), ERR_UNSUPPORTED);
         }
-
-        let mut epos: Vec<Vec3> = vec![Vec3::default(); 1];
-        soft_body_read_particles(world, exp, epos.as_mut_ptr(), std::ptr::null_mut(), 1);
-        let mut ipos: Vec<Vec3> = vec![Vec3::default(); 1];
-        soft_body_read_particles(world, imp, ipos.as_mut_ptr(), std::ptr::null_mut(), 1);
-
-        // Implicit path: positions are finite and bounded relative to the initial sag (they do not fly off to infinity).
-        assert!(ipos[0].y.is_finite(), "implicit position must stay finite");
+        // The message names the supported path instead of sounding broken.
         assert!(
-            (ipos[0].y - imp_y0).abs() < 5.0,
-            "implicit must remain bounded near anchor, got dy={}",
-            (ipos[0].y - imp_y0).abs()
+            last_message().contains("world_step"),
+            "the refusal must point at world_step, got {:?}",
+            last_message()
         );
 
-        // Contrast: the explicit path should already have diverged at this stiffness (non-finite or far beyond the implicit one), proving the value of the implicit comparison path.
-        // If the explicit path happens to be stable too, asserting only that the implicit one is bounded is enough (explicit failure is not forced).
-        // Explicit divergence (NaN/inf) is itself proof that the implicit comparison path is necessary; if the explicit path happens to be finite too,
-        // assert that it is not more stable than the implicit one (the implicit must not be worse than the explicit at the same stiffness).
-        if epos[0].y.is_finite() {
-            assert!(
-                (epos[0].y - exp_y0).abs() >= (ipos[0].y - imp_y0).abs() - 1e-6,
-                "explicit should not be more stable than implicit under stiff springs"
-            );
-        }
+        let mut after = vec![Vec3::default(); 1];
+        assert_eq!(
+            soft_body_read_particles(world, id, after.as_mut_ptr(), std::ptr::null_mut(), 1),
+            2
+        );
+        assert_eq!(after[0].x, before[0].x, "a refused step must not move x");
+        assert_eq!(after[0].y, before[0].y, "a refused step must not move y");
+        assert_eq!(after[0].z, before[0].z, "a refused step must not move z");
+
+        // Argument validation still comes first.
+        assert_eq!(
+            soft_body_step_mass_spring(std::ptr::null_mut(), id, dt),
+            ERR_NULL_POINTER
+        );
+        assert_eq!(last_error_code(), ERR_NULL_POINTER);
+        assert_eq!(soft_body_step_implicit(world, 999_999, dt), ERR_NOT_FOUND);
+        assert_eq!(last_error_code(), ERR_NOT_FOUND);
+
+        // The supported path still advances the very same body.
+        world_step(world, dt);
+        let mut stepped = vec![Vec3::default(); 1];
+        assert_eq!(
+            soft_body_read_particles(world, id, stepped.as_mut_ptr(), std::ptr::null_mut(), 1),
+            2
+        );
+        assert!(
+            stepped[0].y < before[0].y,
+            "world_step must still advance the body: {} -> {}",
+            before[0].y,
+            stepped[0].y
+        );
         world_destroy(world);
     }
 

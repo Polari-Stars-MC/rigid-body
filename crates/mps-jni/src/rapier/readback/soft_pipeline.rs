@@ -9,7 +9,7 @@ jni!(int softPipelineCopyGpuName(long world, long buf, int capacity) {
     sp::soft_pipeline_copy_gpu_name(
         wcp(world),
         pm::<std::os::raw::c_char>(buf),
-        capacity as u32,
+        checked_u32_from_jint(capacity),
     ) as jint
 });
 
@@ -17,7 +17,7 @@ jni!(int softPipelineCopyGpuDriver(long world, long buf, int capacity) {
     sp::soft_pipeline_copy_gpu_driver(
         wcp(world),
         pm::<std::os::raw::c_char>(buf),
-        capacity as u32,
+        checked_u32_from_jint(capacity),
     ) as jint
 });
 
@@ -25,7 +25,7 @@ jni!(int softPipelineCopyCpuReason(long world, long buf, int capacity) {
     sp::soft_pipeline_copy_cpu_reason(
         wcp(world),
         pm::<std::os::raw::c_char>(buf),
-        capacity as u32,
+        checked_u32_from_jint(capacity),
     ) as jint
 });
 
@@ -34,7 +34,7 @@ jni!(int softPipelineReadSoaVector(long world, int attribute, long out_xyz, int 
         wcp(world),
         attribute as u32,
         pm::<f64>(out_xyz),
-        capacity as u32,
+        checked_u32_from_jint(capacity),
     ) as jint
 });
 
@@ -43,7 +43,7 @@ jni!(int softPipelineReadSoaScalar(long world, int attribute, long out, int capa
         wcp(world),
         attribute as u32,
         pm::<f64>(out),
-        capacity as u32,
+        checked_u32_from_jint(capacity),
     ) as jint
 });
 
@@ -53,6 +53,6 @@ jni!(int softPipelineReadEdges(long world, long out_a, long out_b, long out_rest
         pm::<u32>(out_a),
         pm::<u32>(out_b),
         pm::<f64>(out_rest),
-        capacity as u32,
+        checked_u32_from_jint(capacity),
     ) as jint
 });

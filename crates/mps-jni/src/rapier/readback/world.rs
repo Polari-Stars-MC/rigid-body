@@ -1,4 +1,4 @@
-//! `rapier` / `readback` / `world`: 20 JNI entries.
+//! `rapier` / `readback` / `world`: 21 JNI entries.
 //!
 //! Purpose: reading the native side back into Java: buffers, arrays, snapshots, state blobs.
 //! Domain: the MPS module the entries drive.
@@ -20,17 +20,29 @@ use crate::prelude::*;
 
 jni!(int worldDynamicBodySnapshotCount(long world) { wo::world_dynamic_body_snapshot_count(wcp(world)) as jint });
 
-jni!(int worldDynamicBodySnapshot(long world, long out_handles, long out_values, int capacity) { wo::world_dynamic_body_snapshot(wcp(world),pm::<RRaw>(out_handles),pm::<f64>(out_values),u32_from_jint(capacity)) as jint });
+jni!(int worldDynamicBodySnapshot(long world, long out_handles, long out_values, int capacity) { wo::world_dynamic_body_snapshot(wcp(world),pm::<RRaw>(out_handles),pm::<f64>(out_values),checked_u32_from_jint(capacity)) as jint });
 
 jni!(int worldBodySnapshotCount(long world) { wo::world_body_snapshot_count(wcp(world)) as jint });
 
-jni!(int worldBodySnapshot(long world, long out_handles, long out_values, int capacity) { wo::world_body_snapshot(wcp(world), pm::<RRaw>(out_handles), pm::<f64>(out_values), u32_from_jint(capacity)) as jint });
+jni!(int worldBodySnapshot(long world, long out_handles, long out_values, int capacity) { wo::world_body_snapshot(wcp(world), pm::<RRaw>(out_handles), pm::<f64>(out_values), checked_u32_from_jint(capacity)) as jint });
 
 /// Returns the arena wrapped as a Java DirectByteBuffer.
 ///
 /// This uses `NewDirectByteBuffer` — a standard JNI API since Java 1.4.
 /// The returned ByteBuffer wraps the native arena memory directly, enabling
 /// zero-JNI reads/writes from pure `java.nio.ByteBuffer` / `java.nio.DoubleBuffer`.
+///
+/// The address and the size come from one `world_shared_arena_descriptor` call,
+/// so they always describe the same allocation: two separate getter calls could
+/// observe a `worldDestroySharedArena` / `worldCreateSharedArena` on another
+/// thread between them and map the new address with the old length.
+///
+/// **Lifetime.** The buffer is valid only while that arena is alive. Release it
+/// before `worldDestroySharedArena`, and after a later `worldCreateSharedArena`
+/// (`worldCreateSharedArena` again) call this entry again — it is a new
+/// allocation, and its descriptor reports a new (`address`, `size`, `epoch`)
+/// triple even when the address happens to be reused. Never keep a buffer across
+/// a destroy: that is a use-after-free.
 ///
 /// The buffer covers **segment 0 only**. A single `ByteBuffer` cannot describe a
 /// larger arena (`java.nio.Buffer` indexes with an `int`), so a segmented arena
@@ -52,8 +64,13 @@ pub extern "system" fn worldGetArenaDirectByteBuffer(
     // for a `jobject`.
     crate::er::ffi_guard(std::ptr::null_mut(), || {
         let world = world as *mut WH;
-        let addr = wo::world_get_shared_arena_address(world);
-        let size = wo::world_get_shared_arena_size(world);
+        // One call, one world-gate snapshot: the pair can never mix two arenas.
+        let mut descriptor = [0u64; 3];
+        let written = wo::world_shared_arena_descriptor(world, descriptor.as_mut_ptr(), 3);
+        if written != 3 {
+            return std::ptr::null_mut();
+        }
+        let (addr, size) = (descriptor[0], descriptor[1]);
         if addr == 0 || size == 0 {
             return std::ptr::null_mut();
         }
@@ -73,6 +90,25 @@ pub extern "system" fn worldGetArenaDirectByteBuffer(
             .unwrap_or(std::ptr::null_mut())
     })
 }
+
+// One atomic arena snapshot: `[address, size, epoch]` as three consecutive `u64`
+// values at `out`, returning `3`. The one call to use before mapping the arena:
+// the address and the size always describe the same allocation, which two
+// separate getter calls cannot guarantee across a destroy/recreate on another
+// thread. `epoch` starts at 0 when the arena is created, increments once per
+// `worldStep` publication and starts over on a new allocation, so a smaller
+// value than the one a host last accepted (or a changed address/size) means its
+// cached `ByteBuffer` belongs to a previous arena and must be rebuilt.
+//
+// Failure: `0` with `ERR_NULL_POINTER` for a null world or a null `out`,
+// `ERR_CAPACITY` for a capacity below 3 (`checked_u32_from_jint` refuses a
+// negative one and hands the callee `0`), and `ERR_NOT_FOUND` when the world has
+// no live arena — so "no arena" is a named answer instead of a zeroed descriptor.
+//
+// Java name <-> C export: `worldArenaDescriptor` <-> `world_shared_arena_descriptor`.
+jni!(int worldArenaDescriptor(long world, long out, int capacity) {
+    wo::world_shared_arena_descriptor(wcp(world), pm::<u64>(out), checked_u32_from_jint(capacity)) as jint
+});
 
 // Number of physical segments the shared arena is split into (0 without an arena).
 jni!(long worldGetArenaSegmentCount(long world) {
@@ -179,15 +215,22 @@ jni!(long worldMirrorTick(long world) {
 // gate, so it answers while `worldStep` runs. Writes `translation.xyz` followed
 // by `rotation.wxyz` - 7 `f64` - at `out_values` and returns `7`. Answers `0`
 // with the error slot set for a null world or a null buffer
-// (`ERR_NULL_POINTER`), a capacity below 7 (`ERR_INVALID_ARGUMENT`), and a
-// disabled mirror or a body that is not in the snapshot (`ERR_UNSUPPORTED`), so
-// a host can tell "no pose published yet" from "the buffer is wrong".
+// (`ERR_NULL_POINTER`), a capacity below 7 (`ERR_INVALID_ARGUMENT`), a `body` of
+// `0` (`ERR_INVALID_ARGUMENT`: the packed handle encoding starts at 1, so `0`
+// cannot name a body), and a disabled mirror or a body that is not in the
+// snapshot (`ERR_UNSUPPORTED`), so a host can tell "no pose published yet" from
+// "the buffer is wrong".
 //
 // Java name <-> C export: `worldBodyPoseMirror` <-> `world_body_pose_mirror`.
 jni!(int worldBodyPoseMirror(long world, long body, long out_values, int capacity) {
+    // Checked before the call: the C entry cannot tell `0` from a body that is
+    // simply absent from the snapshot and would report the latter.
+    let Some(body) = handle_arg(body) else {
+        return 0;
+    };
     mir::world_body_pose_mirror(
         wcp(world),
-        body as u64,
+        body,
         pm::<f64>(out_values),
         checked_u32_from_jint(capacity),
     ) as jint
@@ -200,13 +243,18 @@ jni!(int worldBodyPoseMirror(long world, long body, long out_values, int capacit
 // past either end never extrapolates a pose that was not simulated; a body with
 // no usable previous sample answers its current pose for every `alpha`. A
 // non-finite `alpha` is `ERR_INVALID_ARGUMENT`; every other failure mode is the
-// one `worldBodyPoseMirror` reports.
+// one `worldBodyPoseMirror` reports, and `body == 0` is the same
+// `ERR_INVALID_ARGUMENT` it now answers.
 //
 // Java name <-> C export: `worldMirrorPoseBlend` <-> `world_mirror_pose_blend`.
 jni!(int worldMirrorPoseBlend(long world, long body, double alpha, long out_values, int capacity) {
+    // Same `0`-handle guard as `worldBodyPoseMirror`.
+    let Some(body) = handle_arg(body) else {
+        return 0;
+    };
     mir::world_mirror_pose_blend(
         wcp(world),
-        body as u64,
+        body,
         alpha,
         pm::<f64>(out_values),
         checked_u32_from_jint(capacity),

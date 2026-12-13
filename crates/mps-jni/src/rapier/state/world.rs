@@ -19,7 +19,9 @@ jni!(int worldGetPipelineTimings(long world, long out_values, int capacity) { wo
 
 jni!(int worldSetRegionActive(long world, double x, double y, double z, double radius, boolean active) { wo::world_set_region_active(wm(world), v3(x,y,z), radius, if active != 0 { mps_core::rapier::ffi::Bool::TRUE } else { mps_core::rapier::ffi::Bool::FALSE }) as jint });
 
-jni!(boolean worldSetRegionStepInterval(long world, double x, double y, double z, double radius, int interval) { wo::world_set_region_step_interval(wm(world), v3(x,y,z), radius, interval as u32).0 as jbyte });
+// `interval` is a step count, not a tag: a negative one would have become 4.29e9
+// steps between two region refreshes.
+jni!(boolean worldSetRegionStepInterval(long world, double x, double y, double z, double radius, int interval) { wo::world_set_region_step_interval(wm(world), v3(x,y,z), radius, checked_u32_from_jint(interval)).0 as jbyte });
 
 jni!(boolean worldSetRegionPriority(long world, double x, double y, double z, double radius, int priority) { wo::world_set_region_priority(wm(world), v3(x, y, z), radius, priority).0 as jbyte });
 
@@ -43,9 +45,9 @@ jni!(int worldGetRigidBodySetSize(long world) { wo::world_get_rigid_body_set_siz
 
 jni!(int worldGetColliderSetSize(long world) { wo::world_get_collider_set_size(wcp(world)) });
 
-jni!(boolean worldSetIntegrationParameters(long world, double dt, int solver_iterations, int ccd_substeps) { wo::world_set_integration_parameters(wm(world), dt, u32_from_jint(solver_iterations), u32_from_jint(ccd_substeps)).0 as jbyte });
+jni!(boolean worldSetIntegrationParameters(long world, double dt, int solver_iterations, int ccd_substeps) { wo::world_set_integration_parameters(wm(world), dt, checked_u32_from_jint(solver_iterations), checked_u32_from_jint(ccd_substeps)).0 as jbyte });
 
-jni!(int worldGetIntegrationParameters(long world, long out_values, int capacity) { wo::world_get_integration_parameters(wcp(world), pm::<f64>(out_values), u32_from_jint(capacity)) as jint });
+jni!(int worldGetIntegrationParameters(long world, long out_values, int capacity) { wo::world_get_integration_parameters(wcp(world), pm::<f64>(out_values), checked_u32_from_jint(capacity)) as jint });
 
 // Fixed-timestep stepping (s217): 0.0 disables it and keeps the variable-step
 // behaviour; otherwise every host frame is banked and the world advances in
@@ -55,7 +57,7 @@ jni!(boolean worldSetFixedStep(long world, double fixed_dt) { wo::world_set_fixe
 
 jni!(double worldGetFixedStep(long world) { wo::world_get_fixed_step(wcp(world)) });
 
-jni!(boolean worldSetMaxSubsteps(long world, int max_substeps) { wo::world_set_max_substeps(wm(world), max_substeps as u32).0 as jbyte });
+jni!(boolean worldSetMaxSubsteps(long world, int max_substeps) { wo::world_set_max_substeps(wm(world), checked_u32_from_jint(max_substeps)).0 as jbyte });
 
 jni!(int worldGetMaxSubsteps(long world) { wo::world_get_max_substeps(wcp(world)) as jint });
 

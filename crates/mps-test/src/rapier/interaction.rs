@@ -69,6 +69,29 @@ mod tests {
         mps_core::rapier::world::world_destroy(world);
     }
 
+    /// Give a body a sphere collider so `body.mass()` is non-zero.
+    ///
+    /// Both the pairwise-gravity helper and the `world_step` law filter on
+    /// `RigidBody::mass()`, which is collider-derived: a body whose only mass is
+    /// `additional_mass` reports `0` and is skipped.
+    fn attach_sphere(world: *mut WorldHandle, body: u64) {
+        let builder = mps_core::rapier::collider::collider_builder_create_sphere(Sphere {
+            center: Vec3 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            },
+            radius: 0.5,
+        });
+        assert!(!builder.is_null());
+        let collider = mps_core::rapier::collider::collider_builder_build(builder);
+        assert!(!collider.is_null());
+        assert_ne!(
+            mps_core::rapier::collider::world_insert_collider_with_parent(world, collider, body),
+            0
+        );
+    }
+
     #[test]
     fn full_step_with_interactions_produces_correct_report() {
         let world = mps_core::rapier::world::world_create(Vec3::default());
@@ -100,7 +123,7 @@ mod tests {
         );
 
         // Create two massive bodies
-        let (_h1, _h2) = {
+        let (h1, h2) = {
             let b1 =
                 mps_core::rapier::rigid_body::rigid_body_builder_create(BodyStatus::Dynamic as u32);
             mps_core::rapier::rigid_body::rigid_body_builder_set_additional_mass(b1, 100.0);
@@ -139,6 +162,10 @@ mod tests {
 
             (h1, h2)
         };
+        // `additional_mass` alone leaves `RigidBody::mass()` at 0, so the pairwise
+        // gravity law would skip both bodies: give them colliders.
+        attach_sphere(world, h1);
+        attach_sphere(world, h2);
 
         // Step the world — interactions fire automatically
         mps_core::rapier::world::world_step(world, 1.0 / 60.0);
@@ -150,6 +177,19 @@ mod tests {
             report.drag_body_count > 0,
             "drag should be reported, got drag_body_count={}",
             report.drag_body_count
+        );
+        // The module docs name `apply_body_interactions_with_facade` as the real
+        // `world_step` entry and the standalone helpers as reference only, so the
+        // gravity law must be applied by the step itself: two dynamic bodies
+        // means a Newtonian body count of 2, and the reported total stays finite.
+        assert_eq!(
+            report.external_force_body_count, 2,
+            "the pairwise gravity law must be applied by world_step, got {} bodies",
+            report.external_force_body_count
+        );
+        assert!(
+            report.total_external_force.x.is_finite(),
+            "the external force total must be finite"
         );
 
         mps_core::rapier::world::world_destroy(world);

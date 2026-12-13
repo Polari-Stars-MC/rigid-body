@@ -11,8 +11,8 @@ jni!(long softClothCreate(long world, int cols, int rows, double spacing, double
     handle_or_fail(cl::soft_cloth_create(
         wm(world),
         cl::ClothDesc {
-            cols: cols as u32,
-            rows: rows as u32,
+            cols: checked_u32_from_jint(cols),
+            rows: checked_u32_from_jint(rows),
             spacing,
             origin: v3(origin_x, origin_y, origin_z),
             u_axis: v3(ux, uy, uz),

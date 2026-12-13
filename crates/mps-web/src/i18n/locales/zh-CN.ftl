@@ -496,15 +496,42 @@ replay-recenter-title = 浮动原点交互
 replay-recenter-lead = 长距航线 recenter 会把所有体平移同一偏移；录制帧坐标恰好跳变一次。
 replay-recenter-note = 以 pivot 相对坐标渲染，跳变在画面上不可见。cosmosWorldRecenter 必须在两次 step 之间调用，绝不能在 step 中途。
 replay-viz-title = 轨迹查看器
-replay-viz-lead = 把导出 blob 以逗号分隔的 f64 列表粘贴进来，本页在服务端解码为每体 XZ 俯视轨迹（每条 handle 一条折线，圆点 = 起点，圆环 = 终点）。
-replay-viz-hint = 同时接受 MPSDR01（v1）与 MPSDR02（v2 含事件段）帧；轨迹模式下事件段被跳过。
-replay-viz-note = 这里的解码器与上方 Java 示例是同一份布局契约——本页就是该格式的 Rust 参考实现，与写出它的 C ABI 紧挨着维护。
+replay-viz-lead = 下图是内置双帧样例在渲染期解码出的每体 XZ 俯视轨迹（每条 handle 一条折线，圆点 = 起点，圆环 = 终点）。
+replay-viz-hint = Rust 解码器同时接受 MPSDR01（v1）与 MPSDR02（v2 含事件段）帧；内置样例末尾带 1 个 collision-start 事件，图中以角标显示。
+replay-viz-note = 这张静态图来自内置样例。要检查真实导出，请把 blob 粘贴到下方的浏览器内解码器，无需服务器。
 replay-events-title = v2 事件段
 replay-events-lead = 碰撞开始/结束与接触力事件可以录进帧尾。start 之后调用 debugRecordingEnableEvents 开启；之后的帧带 MPSDR02 magic 与事件段。
 replay-events-note = 设计上向后兼容：magic 槽标识版本，v1 查看器停在 body 表尾，v2 查看器对 MPSDR01 帧跳过事件段。kind：1 = 碰撞开始、2 = 碰撞结束、3 = 接触力（每事件 5 个 f64 槽）。
 replay-auto-title = 自动 recenter
 replay-auto-lead = 不用在 Java 侧自己判断时机：每帧 step 后调一次 cosmosWorldAutoRecenter，距原点超过阈值才以 pivot 刚体为参考重定位。
 replay-auto-note = 返回 1 = 本次真的平移了（offset 已写入），0 = 未触发。非法 threshold（<= 0、NaN）报 ERR_INVALID_ARGUMENT；pivot 不存在是静默 no-op。
+replay-decoder-title = 在浏览器内解码 blob
+replay-decoder-lead = 把导出 blob 的 Base64 粘贴到下面，本页用 atob + DataView 在本地解码。数据不会上传：站点是静态导出，没有后端。
+replay-input-label = Base64 blob（空白与换行会被忽略）
+replay-input-placeholder = 粘贴 Base64，然后点解码（Ctrl+Enter）。
+replay-decode-action = 解码
+replay-decode-idle = 等待粘贴 blob。
+replay-decode-ok = 解码完成。
+replay-decoder-note = 渲染前会校验 magic、frame_count、body_count、dt 以及每体 13 个 lane；非法 blob 只报第一个错误，不显示半截数据。槽位布局与上方 Java 示例读取的完全一致。
+replay-field-frames = 帧数
+replay-field-dropped = 丢弃
+replay-field-events = 事件
+replay-field-frame = 帧
+replay-field-bodies = 体数
+replay-field-dt = 步长
+replay-field-handle = handle
+replay-field-lanes = lanes
+replay-err-empty = 请先粘贴 Base64 blob。
+replay-err-base64 = 这不是合法的 Base64。
+replay-err-length = 解码后的字节数不是 8 的倍数，不可能是 f64 槽数组。
+replay-err-short = blob 太短：缺少 frame_count/dropped 头。
+replay-err-frame-count = frame_count 不是非负整数。
+replay-err-magic = 帧 magic 错误：应为 MPSDR01 或 MPSDR02。
+replay-err-version = 不支持的 MPSDR 版本。
+replay-err-header = 帧头被截断。
+replay-err-body = body_count 非法或 body 表被截断。
+replay-err-dt = 帧 dt 不是有限数。
+replay-err-events = v2 事件段非法或被截断。
 # ---- FFM page ----
 ffm-tag = // MPS
 ffm-title = Java FFM 绑定

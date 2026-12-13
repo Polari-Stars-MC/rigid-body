@@ -54,6 +54,18 @@ pub enum StructureIssueKind {
     /// A sector is a block of a galaxy lattice; the integer index only means something
     /// relative to a galaxy origin.
     SectorOutsideGalaxy,
+    /// A satellite frame hangs from something that is not a planet.
+    ///
+    /// A satellite is defined as a body orbiting a planet: its origin is a displacement from the
+    /// planet frame, and that is the scale the frame spends its f64 grid on. Hung from a galaxy,
+    /// a barycentre or a stellar system the coordinates still convert, but the level no longer
+    /// means what it says. A satellite frame with no parent at all is reported the same way
+    /// (`add_root_leveled(Satellite)` is representable, just meaningless).
+    ///
+    /// [`FrameGraph::add_satellite`](super::FrameGraph::add_satellite) refuses this at
+    /// construction, so seeing it means the graph was not built through that entry point - an
+    /// archive or a replay produced it, or the parent carries no declared level.
+    SatelliteOutsidePlanet,
     /// A child is not strictly deeper than its parent.
     ///
     /// The constructor refuses this, so seeing it means the graph was not built through the
@@ -133,6 +145,22 @@ impl FrameGraph {
                         });
                     }
                 }
+                Some(FrameLevel::Satellite) => {
+                    // Same shape as the sector rule above: the parent must *declare* the level the
+                    // child's meaning depends on. An unannotated parent cannot be shown to be a
+                    // planet, so it is reported rather than assumed fine.
+                    let in_planet = frame
+                        .parent()
+                        .and_then(|parent| self.frame(parent))
+                        .and_then(|parent| parent.level())
+                        == Some(FrameLevel::Planet);
+                    if !in_planet {
+                        issues.push(StructureIssue {
+                            frame: frame.id,
+                            kind: StructureIssueKind::SatelliteOutsidePlanet,
+                        });
+                    }
+                }
                 _ => {}
             }
         }
@@ -157,6 +185,7 @@ impl StructureIssueKind {
             Self::SectorOutsideGalaxy => 1,
             Self::BarycenterWithoutStellarSystem => 2,
             Self::StellarSystemNotOnBarycenter { .. } => 3,
+            Self::SatelliteOutsidePlanet => 4,
         }
     }
 }

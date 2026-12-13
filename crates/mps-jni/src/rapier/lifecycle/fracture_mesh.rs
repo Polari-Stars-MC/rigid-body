@@ -5,7 +5,7 @@
 
 use crate::prelude::*;
 
-jni!(int worldAutoFractureFromContactForces(long world, double scale, long out_ids, int out_cap) { fm::world_auto_fracture_from_contact_forces(wm(world), scale, if out_ids == 0 { std::ptr::null_mut() } else { pm::<u32>(out_ids) }, out_cap as u32) as jint });
+jni!(int worldAutoFractureFromContactForces(long world, double scale, long out_ids, int out_cap) { fm::world_auto_fracture_from_contact_forces(wm(world), scale, if out_ids == 0 { std::ptr::null_mut() } else { pm::<u32>(out_ids) }, checked_u32_from_jint(out_cap)) as jint });
 
 // ---- Fracture mesh bodies (fracturable composite rigid bodies) ----
 // `fragments` is a `long` to an array of 96-byte FractureFragmentDesc entries

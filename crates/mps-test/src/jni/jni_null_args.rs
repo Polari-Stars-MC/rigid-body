@@ -463,14 +463,15 @@ fn diagnostics_entries_answer_a_null_world_and_read_a_live_one() {
 
 // ---------------------------------------------------------------------------
 // Push listeners (s109): the three `MPSNative` entries that hand a Java object
-// to the native event slots.
-//
-// They take an `Object` parameter, which the `jni!` kind table (primitives and
-// arrays only) cannot spell, so they are hand-written `extern "system"` exports
-// with an explicit `export_name`. Nothing in the macro-derived signature guard
-// can see them: these tests pin the ABI shape, the exported symbol names and the
-// descriptor/interface agreement instead. Delivery itself needs a live JVM and
-// is covered by the external JDK harness, which loads the built `mps.dll`.
+// to the native event slots. They take an `Object` parameter, which the `jni!`
+// kind table spells as `JObject<'_>` (see `@ty Object` in
+// `crates/mps-jni/src/macros.rs`), so the entries are ordinary
+// `jni_e_c!` invocations and the generator-derived guard in
+// `jni_signature_consistency` checks their Java signature. This module still
+// pins the two things a text scan cannot prove: the exported symbol names
+// (linking fails if one is renamed) and the ABI shape of the parameter list.
+// Delivery itself needs a live JVM and is covered by the external JDK harness,
+// which loads the built `mps.dll`.
 // ---------------------------------------------------------------------------
 
 // The exact symbols the Java side resolves. Referencing the unmangled names

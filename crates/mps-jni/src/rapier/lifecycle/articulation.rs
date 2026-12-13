@@ -17,7 +17,7 @@ jni!(long softArticulationCreate(long world, double bx, double by, double bz, do
         link_radius,
         link_mass,
         p::<f64>(target_angles),
-        targets_len as u32,
+        checked_u32_from_jint(targets_len),
         stiffness,
         0.0,
     ))

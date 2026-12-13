@@ -34,4 +34,11 @@ public final class MPSNative {
     public static native int debugRecordingDrop(long world);
     public static native int debugRecordingExport(long world, long out, int outLen);
     public static native int debugRecordingEnableEvents(long world, int enable);
+
+    // Push listeners (s109): the object is pinned by a JNI global reference and
+    // called from inside worldStep. `null` unregisters one event kind;
+    // worldClearEventListeners unregisters both and restores poll-only dispatch.
+    public static native boolean worldSetCollisionListener(long world, Object listener);
+    public static native boolean worldSetContactForceListener(long world, Object listener);
+    public static native boolean worldClearEventListeners(long world);
 }

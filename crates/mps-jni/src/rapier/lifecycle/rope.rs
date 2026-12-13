@@ -12,13 +12,13 @@ jni!(long softRopeCreate(long world, int segments, double sx, double sy, double 
     handle_or_fail(rp::soft_rope_create(
         wm(world),
         rp::RopeDesc {
-            segments: segments as u32,
+            segments: checked_u32_from_jint(segments),
             start: v3(sx, sy, sz),
             end: v3(ex, ey, ez),
             particle_mass,
             stretch_compliance,
             slack,
-            iterations: iterations as u32,
+            iterations: checked_u32_from_jint(iterations),
             unilateral: jb(unilateral),
             pin_mode: pin_mode as u32,
         },

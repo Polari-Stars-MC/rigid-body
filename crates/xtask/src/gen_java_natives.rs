@@ -295,7 +295,16 @@ fn parse_ty_table(source: &str, out: &mut Vec<(String, String)>) {
 /// `boolean` is a `jbyte` on the wire (see `@ty boolean` in `macros.rs`) but a
 /// Java `boolean` in the fixture, which is the convention the whole surface
 /// already follows; there is no plain `byte` kind that could collide with it.
+///
+/// A reference handle (`JObject<'_>`, or any other lifetime) is `Object`: every
+/// Java reference type is assignable to it, so `Object listener` is what a
+/// fixture declares. The simple name matches how `jstring` is spelled `String`
+/// here - qualifying it as `java.lang.Object` would make the generated list
+/// longer than the fixture it is diffed against without adding information.
 fn rust_to_java(rust: &str) -> Option<&'static str> {
+    if rust.starts_with("JObject<") {
+        return Some("Object");
+    }
     Some(match rust {
         "jlong" => "long",
         "jint" => "int",

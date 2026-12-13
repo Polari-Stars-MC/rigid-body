@@ -27,8 +27,8 @@
 //! exercised here touches either.
 
 use mps_core::rapier::error::{
-    ERR_CAPACITY, ERR_INVALID_ARGUMENT, ERR_NULL_POINTER, ERR_UNSUPPORTED, last_error_clear,
-    last_error_code,
+    ERR_CAPACITY, ERR_INVALID_ARGUMENT, ERR_NOT_FOUND, ERR_NULL_POINTER, ERR_UNSUPPORTED,
+    last_error_clear, last_error_code,
 };
 
 /// See `jni_null_args::test_env`: a dangling-but-never-dereferenced `JNIEnv`.
@@ -760,11 +760,12 @@ fn dynamic_body(world: i64) -> i64 {
 }
 
 /// All six entries answer the C null-world path instead of dereferencing the
-/// handle, and each one reports the error code its C entry documents: the mirror
-/// pair and the two pose reads say `ERR_NULL_POINTER` (the shared world guard
-/// reports the null, and the blend adds the same code itself), while the ingress
-/// pair says `ERR_INVALID_ARGUMENT` ("world is null or stale") because its C
-/// entries overwrite the guard's code with their own message.
+/// handle, and each one reports the error code its C entry documents. All of them
+/// now report `ERR_NULL_POINTER` for a null handle: the mirror pair and the two
+/// pose reads always did, and the ingress pair delegates to the world accessor
+/// instead of overwriting its code with one fixed `ERR_INVALID_ARGUMENT`
+/// ("world is null or stale"), so a null, a stale handle and a nested call are
+/// distinguishable.
 #[test]
 fn mirror_and_ingress_switches_answer_a_null_world() {
     let mut pose = [f64::NAN; 7];
@@ -793,8 +794,8 @@ fn mirror_and_ingress_switches_answer_a_null_world() {
     );
     assert_eq!(
         last_error_code(),
-        ERR_INVALID_ARGUMENT,
-        "the ingress entries report a null world as an invalid argument"
+        ERR_NULL_POINTER,
+        "the ingress entries delegate to the world accessor for a null handle"
     );
 
     last_error_clear();
@@ -803,7 +804,7 @@ fn mirror_and_ingress_switches_answer_a_null_world() {
         0,
         "a null world has no ingress to disable"
     );
-    assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+    assert_eq!(last_error_code(), ERR_NULL_POINTER);
 
     // The two counter reads take no gate, but they share the null/stale guard
     // every world entry uses: the null is reported once and the caller's buffer
@@ -1165,6 +1166,172 @@ fn ingress_switch_queues_a_command_and_the_step_drains_it() {
         4
     );
     assert_eq!(after, counters, "the direct path is not an ingress command");
+
+    mps::worldDestroy(test_env(), class(), world);
+}
+
+/// One JNI call hands back the arena's address, size **and** publication epoch,
+/// so a Java host never maps a new address with an old length: the two
+/// single-word getters each take the world gate separately, and a
+/// destroy/recreate on another thread can land between them.
+///
+/// The epoch is the reallocation marker the fixture documents: it starts at `0`
+/// on create, moves by one per `worldStep` publication, and starts over on the
+/// next allocation. The negative-capacity path is pinned too, because the JNI
+/// boundary converts a negative Java `int` to `0` and the C entry must refuse it
+/// as a capacity error rather than as a null pointer.
+#[test]
+fn arena_descriptor_hands_address_size_and_epoch_over_in_one_call() {
+    let world = mps::worldCreate(test_env(), class(), 0.0, -9.81, 0.0);
+    assert_ne!(world, 0, "world creation must succeed");
+
+    let mut created_address = 0u64;
+    let mut created_size = 0u64;
+    assert_ne!(
+        mps::worldCreateSharedArena(
+            test_env(),
+            class(),
+            world,
+            8,
+            8,
+            32,
+            32,
+            (&mut created_address as *mut u64) as i64,
+            (&mut created_size as *mut u64) as i64,
+        ),
+        0,
+        "arena creation must succeed"
+    );
+    assert!(created_address != 0 && created_size != 0);
+
+    let mut descriptor = [u64::MAX; 3];
+    assert_eq!(
+        mps::worldArenaDescriptor(
+            test_env(),
+            class(),
+            world,
+            descriptor.as_mut_ptr() as i64,
+            3
+        ),
+        3,
+        "three values must be written"
+    );
+    assert_eq!(descriptor[0], created_address, "address");
+    assert_eq!(descriptor[1], created_size, "size");
+    assert_eq!(
+        descriptor[2], 0,
+        "nothing has been published before the first step"
+    );
+
+    // The JNI descriptor and the two Java-facing getters agree on a live arena.
+    assert_eq!(
+        descriptor[0],
+        mps::worldGetSharedArenaAddress(test_env(), class(), world) as u64
+    );
+    assert_eq!(
+        descriptor[1],
+        mps::worldGetSharedArenaSize(test_env(), class(), world) as u64
+    );
+
+    let body = dynamic_body(world);
+    assert_ne!(body, 0);
+    mps::worldStep(test_env(), class(), world, 1.0 / 60.0);
+    let mut after_step = [u64::MAX; 3];
+    assert_eq!(
+        mps::worldArenaDescriptor(
+            test_env(),
+            class(),
+            world,
+            after_step.as_mut_ptr() as i64,
+            3
+        ),
+        3
+    );
+    assert_eq!(after_step[0], created_address, "the address is fixed");
+    assert_eq!(after_step[1], created_size, "the size is fixed");
+    assert_eq!(
+        after_step[2], 1,
+        "one publication window per step is one epoch increment"
+    );
+    mps::worldStep(test_env(), class(), world, 1.0 / 60.0);
+    let mut second_step = [u64::MAX; 3];
+    assert_eq!(
+        mps::worldArenaDescriptor(
+            test_env(),
+            class(),
+            world,
+            second_step.as_mut_ptr() as i64,
+            3
+        ),
+        3
+    );
+    assert_eq!(second_step[2], 2);
+
+    // Two values cannot hold address, size and epoch.
+    last_error_clear();
+    assert_eq!(
+        mps::worldArenaDescriptor(
+            test_env(),
+            class(),
+            world,
+            descriptor.as_mut_ptr() as i64,
+            2
+        ),
+        0
+    );
+    assert_eq!(last_error_code(), ERR_CAPACITY);
+    assert_eq!(
+        descriptor,
+        [created_address, created_size, 0],
+        "a short buffer is not half-filled, so the previous values survive"
+    );
+
+    // A negative Java `int` becomes capacity 0 at the boundary, which the C entry
+    // refuses with the same capacity error.
+    last_error_clear();
+    assert_eq!(
+        mps::worldArenaDescriptor(
+            test_env(),
+            class(),
+            world,
+            descriptor.as_mut_ptr() as i64,
+            -1
+        ),
+        0
+    );
+    assert_eq!(last_error_code(), ERR_CAPACITY);
+
+    // A null out-parameter is refused by pointer, before the capacity check.
+    last_error_clear();
+    assert_eq!(
+        mps::worldArenaDescriptor(test_env(), class(), world, 0, 3),
+        0
+    );
+    assert_eq!(last_error_code(), ERR_NULL_POINTER);
+
+    // A null world never reaches the arena lookup.
+    last_error_clear();
+    assert_eq!(
+        mps::worldArenaDescriptor(test_env(), class(), 0, descriptor.as_mut_ptr() as i64, 3),
+        0
+    );
+    assert_eq!(last_error_code(), ERR_NULL_POINTER);
+
+    // A destroyed arena is `ERR_NOT_FOUND`, not a zeroed descriptor a host could
+    // mistake for a live (zero-address) mapping.
+    mps::worldDestroySharedArena(test_env(), class(), world);
+    last_error_clear();
+    assert_eq!(
+        mps::worldArenaDescriptor(
+            test_env(),
+            class(),
+            world,
+            descriptor.as_mut_ptr() as i64,
+            3
+        ),
+        0
+    );
+    assert_eq!(last_error_code(), ERR_NOT_FOUND);
 
     mps::worldDestroy(test_env(), class(), world);
 }

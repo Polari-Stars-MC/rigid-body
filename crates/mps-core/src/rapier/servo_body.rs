@@ -14,6 +14,23 @@
 //! 2. `servo_body_update(world, id, dt)` —computes the PD/PID correction and
 //!    writes the corrected linear/angular velocity back to the body.
 //!
+//! ## Latency of the correction (read-after-step)
+//!
+//! Step 2 only *writes a velocity*: it never moves the body. The pose it reads
+//! is the one step 1 just produced, and the corrected velocity is integrated by
+//! the **next** `world_step`. In the order above the correction therefore lands
+//! one step after the state it was computed from — one frame of latency at a
+//! fixed step. That latency is a property of the call order, not of the
+//! controller: the entry below does not step the world, so the correction can
+//! only take effect in the step that follows it.
+//!
+//! A host that wants the correction inside the same step calls
+//! `servo_body_update` **before** `world_step`; the controller then reads the
+//! previous step's state and the solver integrates the corrected velocity in the
+//! step being predicted. Both orders are supported — the gains decide the
+//! response — but a host must not switch order run to run without retuning,
+//! because the two orders differ by exactly one `dt` of phase.
+//!
 //! Typical uses: spacecraft attitude control (RCS/reaction-wheel abstraction),
 //! robotic arm joints, active stabilization, hover/seek behaviors.
 
@@ -306,6 +323,18 @@ pub extern "C" fn servo_body_set_target_angular_velocity(
 /// Advance the servo controller by `dt`: compute the PD/PID velocity-level
 /// correction from the body's current pose/velocity vs. the target and write
 /// it back via `set_linvel`/`set_angvel`. Call **after** `world_step`.
+///
+/// # Semantics
+///
+/// The body state this reads is whatever the last `world_step` left (this
+/// function does not step anything and does not move the body). Only a velocity
+/// change is written, so the next `world_step` integrates it: called after
+/// `world_step`, the correction reaches the pose one step later; called before
+/// it, the correction is integrated by the step being predicted, from the
+/// previous step's state. See the module docs for the tradeoff.
+///
+/// The correction is added to the body's current velocity (the controller
+/// returns a Δv), and the body is *not* woken: the caller just stepped it.
 ///
 /// # Safety
 /// `world` must be a valid pointer returned by `world_create`.

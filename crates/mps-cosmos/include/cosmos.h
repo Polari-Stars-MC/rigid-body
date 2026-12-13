@@ -976,7 +976,10 @@ typedef uint32_t CommandType;
  * drifted off before anyone notices.
  *
  * Validation has exactly one rule: **the child level must be strictly deeper than the parent's**. Skipping levels is allowed (a planet hung directly under
- * a star), inverting them is not (a satellite as the parent of a planet).
+ * a star), inverting them is not (a satellite as the parent of a planet). A few levels add a **parent rule** on top of the ordering, because "deeper" alone
+ * does not give the level its meaning: a barycentre is an anchor inside a galaxy or sector, a sector block only exists inside a galaxy
+ * ([`super::FrameGraph::add_sector`]), and a satellite only orbits a planet ([`super::FrameGraph::add_satellite`]). Those rules are enforced by the
+ * constructors and reported by [`super::FrameGraph::validate_structure`].
  *
  * Multiple stars use [`FrameLevel::Barycenter`] as the anchor point: the common barycentre of two or more stars becomes one
  * reference point with each star frame beneath it. That way "is star A orbiting star B or the other way round" never has to be answered -

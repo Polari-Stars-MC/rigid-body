@@ -467,8 +467,9 @@ pub(crate) unsafe fn try_queue(
 /// longer take the world gate: they queue a command that the next `world_step`
 /// applies. Disable it to get the immediate, gate-taking behaviour back.
 ///
-/// Returns `FALSE` for a null/stale world or a capacity outside
-/// `1..=MPS_INGRESS_MAX_SLOTS`.
+/// Returns `FALSE` for a null world (`ERR_NULL_POINTER`), a pointer that is not a
+/// live `world_create` handle (`ERR_INVALID_ARGUMENT`), or a capacity outside
+/// `1..=MAX_INGRESS_SLOTS` (`ERR_INVALID_ARGUMENT`).
 ///
 /// # Safety
 /// `world` must be a pointer returned by `world_create` or null.
@@ -476,13 +477,17 @@ pub(crate) unsafe fn try_queue(
 pub extern "C" fn world_ingress_enable(world: *mut WorldHandle, capacity: u32) -> Bool {
     ffi_guard(Bool::FALSE, || {
         let Some((_gate, world)) = (unsafe { crate::rapier::ffi::types::world_mut(world) }) else {
-            set_error(ERR_INVALID_ARGUMENT, "world is null or stale");
+            // `world_mut` already reported the accurate code and message: a null
+            // pointer is `ERR_NULL_POINTER`, a misaligned/stale handle is
+            // `ERR_INVALID_ARGUMENT`, and a nested call is `ERR_UNSUPPORTED`.
+            // Writing one fixed code here (as this entry used to) overwrote the
+            // null-pointer case with `ERR_INVALID_ARGUMENT` and hid the others.
             return Bool::FALSE;
         };
         if !world.ingress.enable(capacity) {
             set_error(
                 ERR_INVALID_ARGUMENT,
-                "world_ingress_enable: capacity must be in 1..=MPS_INGRESS_MAX_SLOTS",
+                "world_ingress_enable: capacity must be in 1..=MAX_INGRESS_SLOTS",
             );
             return Bool::FALSE;
         }
@@ -494,13 +499,18 @@ pub extern "C" fn world_ingress_enable(world: *mut WorldHandle, capacity: u32) -
 /// Disable the lock-free ingress. Commands already queued are still applied by
 /// the next step; further force writes take the gate again.
 ///
+/// Returns `FALSE` for a null world (`ERR_NULL_POINTER`), a pointer that is not a
+/// live `world_create` handle, or a nested call (`ERR_INVALID_ARGUMENT` /
+/// `ERR_UNSUPPORTED`, reported by the world accessor).
+///
 /// # Safety
 /// `world` must be a valid world pointer and must not be stepped concurrently.
 #[unsafe(no_mangle)]
 pub extern "C" fn world_ingress_disable(world: *mut WorldHandle) -> Bool {
     ffi_guard(Bool::FALSE, || {
         let Some((_gate, world)) = (unsafe { crate::rapier::ffi::types::world_mut(world) }) else {
-            set_error(ERR_INVALID_ARGUMENT, "world is null or stale");
+            // Same delegation as `world_ingress_enable`: the accessor owns the
+            // null / stale / nested distinction.
             return Bool::FALSE;
         };
         world.ingress.disable();

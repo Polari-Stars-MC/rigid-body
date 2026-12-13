@@ -6,11 +6,11 @@
 use crate::prelude::*;
 
 jni!(boolean worldRegisterTerrainGravityPolyhedron(long world, long vertices_xyz, int n_vertices, long face_indices, int n_faces, double density) {
-    ev::world_register_terrain_gravity_polyhedron(wm(world), p::<f64>(vertices_xyz), u32_from_jint(n_vertices), p::<u32>(face_indices), u32_from_jint(n_faces), density).0 as jbyte
+    ev::world_register_terrain_gravity_polyhedron(wm(world), p::<f64>(vertices_xyz), checked_u32_from_jint(n_vertices), p::<u32>(face_indices), checked_u32_from_jint(n_faces), density).0 as jbyte
 });
 
 jni!(boolean worldRegisterTerrainGravityDem(long world, long dem, int nx, int ny, double resolution, double reference_radius, double surface_density) {
-    ev::world_register_terrain_gravity_dem(wm(world), p::<f64>(dem), u32_from_jint(nx), u32_from_jint(ny), resolution, reference_radius, surface_density).0 as jbyte
+    ev::world_register_terrain_gravity_dem(wm(world), p::<f64>(dem), checked_u32_from_jint(nx), checked_u32_from_jint(ny), resolution, reference_radius, surface_density).0 as jbyte
 });
 
 jni!(boolean worldRegisterTerrainGravityMascon(long world) {
@@ -28,7 +28,7 @@ jni!(long worldGetCollisionEvent(long world, int index, long out_event) {
 });
 
 jni!(int worldGetCollisionEvents(long world, long out_events, int capacity) {
-    ev::world_get_collision_events(wcp(world), pm::<CER>(out_events), u32_from_jint(capacity)) as jint
+    ev::world_get_collision_events(wcp(world), pm::<CER>(out_events), checked_u32_from_jint(capacity)) as jint
 });
 
 jni!(long worldGetContactForceEvent(long world, int index, long out_event) {
@@ -38,7 +38,7 @@ jni!(long worldGetContactForceEvent(long world, int index, long out_event) {
 });
 
 jni!(int worldGetContactForceEvents(long world, long out_events, int capacity) {
-    ev::world_get_contact_force_events(wcp(world), pm::<ContactForceEventRecord>(out_events), u32_from_jint(capacity)) as jint
+    ev::world_get_contact_force_events(wcp(world), pm::<ContactForceEventRecord>(out_events), checked_u32_from_jint(capacity)) as jint
 });
 
 // =========================================================================

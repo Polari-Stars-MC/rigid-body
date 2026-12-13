@@ -402,6 +402,15 @@ mod tests {
         let mut out = [0.0f64; 7];
 
         last_error_clear();
+        // Both mirror reads report a null world as ERR_NULL_POINTER. The
+        // current-pose entry used to leave the accessor's message in place and
+        // write nothing of its own; the two now share one contract.
+        assert_eq!(
+            world_body_pose_mirror(std::ptr::null(), handle, out.as_mut_ptr(), 7),
+            0
+        );
+        assert_eq!(last_error_code(), ERR_NULL_POINTER);
+
         assert_eq!(
             world_mirror_pose_blend(
                 std::ptr::null(),

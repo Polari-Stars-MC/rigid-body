@@ -614,59 +614,49 @@ pub(crate) fn release_detached(detached: [usize; 2]) {
     }
 }
 
-/// Register (or, with a null listener, clear) the collision-event listener.
-///
-/// The entry switches the world to `Both` dispatch while a listener is
-/// registered, so the existing polling queues keep working unchanged.
-#[unsafe(export_name = "Java_org_polaris2023_mps_MPSNative_worldSetCollisionListener")]
-#[allow(non_snake_case)]
-pub extern "system" fn worldSetCollisionListener(
-    mut env: JNIEnv,
-    _class: jclass,
-    world: jlong,
-    listener: JObject<'_>,
-) -> jbyte {
-    crate::er::ffi_guard(0, || {
-        set_world_listener(&mut env, world, &listener, EventKind::Collision) as jbyte
-    })
-}
+// The three entries below are `jni_e_c!` invocations rather than hand-written
+// `extern "system"` exports, for two reasons:
+//
+// * the macro derives `Java_org_polaris2023_mps_MPSNative_<name>` from the
+//   method name, so a rename cannot leave the Java side pointing at nothing;
+// * the generator (`crates/xtask/src/gen_java_natives.rs`) parses the same
+//   invocation, so the `Object` parameter reaches the canonical Java
+//   declaration list and a fixture can declare it (see `@ty Object` in
+//   `macros.rs`).
+//
+// `jni_e_c` rather than `jni!` because these bodies need the environment
+// itself: `jni!` injects its parameters macro-hygienically, which makes them
+// invisible to the body, while `jni_e_c` names `env`/`class` in the invocation
+// (their `@ty` arms delegate to `jni!`, so the `Object` kind still comes from
+// the one shared table). The panic barrier, the export name and the
+// `boolean`-as-`jbyte` wire shape are the same as every other entry.
 
-/// Register (or, with a null listener, clear) the contact-force-event listener.
-///
-/// Same dispatch-mode rule as [`worldSetCollisionListener`].
-#[unsafe(export_name = "Java_org_polaris2023_mps_MPSNative_worldSetContactForceListener")]
-#[allow(non_snake_case)]
-pub extern "system" fn worldSetContactForceListener(
-    mut env: JNIEnv,
-    _class: jclass,
-    world: jlong,
-    listener: JObject<'_>,
-) -> jbyte {
-    crate::er::ffi_guard(0, || {
-        set_world_listener(&mut env, world, &listener, EventKind::ContactForce) as jbyte
-    })
-}
+// Register (or, with a null listener, clear) the collision-event listener.
+// The entry switches the world to `Both` dispatch while a listener is
+// registered, so the existing polling queues keep working unchanged.
+jni_e_c!(boolean worldSetCollisionListener(env _env, class _class, long world, Object listener) {
+    let mut env = _env;
+    set_world_listener(&mut env, world, &listener, EventKind::Collision) as jbyte
+});
 
-/// Clear both listeners of a world and restore the `Poll` dispatch mode.
-///
-/// Returns `false` (leaving the listeners registered) when a step is in flight:
-/// the C slot cannot be cleared while it may still dispatch.
-#[unsafe(export_name = "Java_org_polaris2023_mps_MPSNative_worldClearEventListeners")]
-#[allow(non_snake_case)]
-pub extern "system" fn worldClearEventListeners(
-    _env: JNIEnv,
-    _class: jclass,
-    world: jlong,
-) -> jbyte {
-    crate::er::ffi_guard(0, || {
-        if world == 0 {
-            er::set_error(er::ERR_NULL_POINTER, "world is null");
-            return 0;
-        }
-        let world_ptr = wm(world);
-        if world_ptr.is_null() {
-            return 0;
-        }
-        clear_world_listeners(world_ptr) as jbyte
-    })
-}
+// Register (or, with a null listener, clear) the contact-force-event listener.
+// Same dispatch-mode rule as the collision setter above.
+jni_e_c!(boolean worldSetContactForceListener(env _env, class _class, long world, Object listener) {
+    let mut env = _env;
+    set_world_listener(&mut env, world, &listener, EventKind::ContactForce) as jbyte
+});
+
+// Clear both listeners of a world and restore the `Poll` dispatch mode.
+// Returns `false` (leaving the listeners registered) when a step is in flight:
+// the C slot cannot be cleared while it may still dispatch.
+jni_e_c!(boolean worldClearEventListeners(env _env, class _class, long world) {
+    if world == 0 {
+        er::set_error(er::ERR_NULL_POINTER, "world is null");
+        return 0;
+    }
+    let world_ptr = wm(world);
+    if world_ptr.is_null() {
+        return 0;
+    }
+    clear_world_listeners(world_ptr) as jbyte
+});

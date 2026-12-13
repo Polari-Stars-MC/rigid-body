@@ -79,6 +79,8 @@ public final class MPSTest {
 
     private static final int MAX_BODIES = 64;
     private static final int MAX_COMMANDS = 64;
+    /** {@code abiLastErrorCode} for a refused argument; mirrors {@code ERR_INVALID_ARGUMENT}. */
+    private static final int ERR_INVALID_ARGUMENT = 2;
     private static final int UNPUBLISHED_SLOT = 5;
     private static final int MAX_READ_ATTEMPTS = 64;
     private static final double DT = 1.0 / 60.0;
@@ -233,6 +235,18 @@ public final class MPSTest {
         try (Arena confined = Arena.ofConfined()) {
             MemorySegment addressOut = confined.allocate(8);
             MemorySegment sizeOut = confined.allocate(8);
+            // A negative capacity is a bad argument, not "an empty arena": the JNI
+            // layer refuses it before the C entry sees it, so the call answers
+            // false with a code and the world is left without an arena - a host
+            // that mapped segment 0 anyway would be mapping nothing.
+            check(!cosmosWorldCreateSharedArena(world, -1, MAX_COMMANDS,
+                    addressOut.address(), sizeOut.address()),
+                    "a negative body capacity must be rejected");
+            check(abiLastErrorCode() == ERR_INVALID_ARGUMENT,
+                    "the rejected capacity must report ERR_INVALID_ARGUMENT, got "
+                            + abiLastErrorCode());
+            check(cosmosWorldGetSharedArenaSegmentCount(world) == 0,
+                    "a rejected capacity must not create an arena");
             check(cosmosWorldCreateSharedArena(world, MAX_BODIES, MAX_COMMANDS,
                     addressOut.address(), sizeOut.address()),
                     "arena create failed, error " + abiLastErrorCode());

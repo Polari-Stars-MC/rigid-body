@@ -28,12 +28,12 @@ jni_space!(long cosmosWorldCreate(double dt, int solver_iterations, int ccd_subs
     let cfg = CosmosWorldConfig {
         gravity: Vector::ZERO,
         dt,
-        solver_iterations: u32_from_jint(solver_iterations),
-        ccd_substeps: u32_from_jint(ccd_substeps),
+        solver_iterations: checked_u32_from_jint(solver_iterations),
+        ccd_substeps: checked_u32_from_jint(ccd_substeps),
         n_body_softening_sq,
         central_body: None,
         orbit_integration,
-        verlet_substeps: u32_from_jint(verlet_substeps).max(1),
+        verlet_substeps: checked_u32_from_jint(verlet_substeps).max(1),
         ..CosmosWorldConfig::default()
     };
     let ptr = Box::into_raw(Box::new(CosmosWorld::new(cfg)));

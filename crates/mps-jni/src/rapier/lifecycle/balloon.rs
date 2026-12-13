@@ -11,14 +11,14 @@ jni!(long softBalloonCreate(long world, int rings, int segments, double cx, doub
     id_or_fail(bl::soft_balloon_create(
         wm(world),
         bl::BalloonDesc {
-            rings: rings as u32,
-            segments: segments as u32,
+            rings: checked_u32_from_jint(rings),
+            segments: checked_u32_from_jint(segments),
             center: v3(cx, cy, cz),
             radius,
             particle_mass,
             edge_compliance,
             pressure,
-            iterations: iterations as u32,
+            iterations: checked_u32_from_jint(iterations),
         },
     ))
 });

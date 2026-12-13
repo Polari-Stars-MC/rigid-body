@@ -27,7 +27,7 @@ jni!(int sensorZoneContactCount(long world, int id) {
 });
 
 jni!(int sensorZoneGetContacts(long world, int id, long out, int max_count) {
-    sz::sensor_zone_get_contacts(wcp(world), u32_from_jint(id), pm::<CRaw>(out), u32_from_jint(max_count)) as jint
+    sz::sensor_zone_get_contacts(wcp(world), u32_from_jint(id), pm::<CRaw>(out), checked_u32_from_jint(max_count)) as jint
 });
 
 jni!(boolean sensorZoneIsTriggered(long world, int id) {

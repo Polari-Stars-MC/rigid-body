@@ -87,5 +87,48 @@ public final class MPSNative {
     /** Commands queued on the ingress ring but not yet applied; 0 without a world or ring. */
     public static native int worldIngressPending(long world);
 
+    /**
+     * Creates the shared-memory arena (one per world). Writes the base address and
+     * the total size as two 64-bit values into the native buffer at
+     * {@code outAddress} / {@code outSize}. Returns true on success; false leaves
+     * the error code in {@code abiLastErrorCode()}.
+     *
+     * <p>An arena is allocated once and never resized. Asking for different
+     * capacities means {@code worldDestroySharedArena} followed by another create,
+     * which is a new allocation: the address and the size must be fetched again
+     * ({@code worldArenaDescriptor}) and every mapped buffer rebuilt.
+     */
+    public static native boolean worldCreateSharedArena(long world, int maxBodies, int maxColliders, int maxEvents, int maxCommands, long outAddress, long outSize);
+
+    /**
+     * Destroys the arena. Every mapped buffer dies with it: release the
+     * {@code ByteBuffer} / {@code MemorySegment} first, never after.
+     */
+    public static native void worldDestroySharedArena(long world);
+
+    /** Base address of the live arena, or 0. A single-word read: do not pair it with the size to map. */
+    public static native long worldGetSharedArenaAddress(long world);
+
+    /** Total logical size of the live arena, or 0. A single-word read: do not pair it with the address to map. */
+    public static native long worldGetSharedArenaSize(long world);
+
+    /**
+     * One atomic arena snapshot: writes {@code [address, size, epoch]} as three
+     * consecutive 64-bit values at {@code out} and returns 3.
+     *
+     * <p>This is the call to use before mapping the arena. The two single-word
+     * getters take the world gate separately, so a {@code worldDestroySharedArena}
+     * + {@code worldCreateSharedArena} on another thread can land between them and
+     * hand a host a new address with the old size.
+     *
+     * <p>{@code epoch} identifies the allocation: it starts at 0 on create, grows
+     * by one per {@code worldStep} publication, and starts over when the arena is
+     * recreated. A smaller value than the one last accepted (or a changed
+     * address/size) means a cached mapping belongs to a previous arena. Failure
+     * returns 0 with {@code abiLastErrorCode()}: 1 = null world or null buffer,
+     * 4 = capacity below 3 (a negative capacity becomes 0), 3 = no live arena.
+     */
+    public static native int worldArenaDescriptor(long world, long out, int capacity);
+
     public static native int abiLastErrorCode();
 }

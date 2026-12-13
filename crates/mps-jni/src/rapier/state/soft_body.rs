@@ -5,7 +5,7 @@
 
 use crate::prelude::*;
 
-jni!(boolean softBodyConfigureSolver(long world, int id, int solver_mode, int iterations, double compliance) { sb::soft_body_configure_solver(wm(world), id as u32, solver_mode as u32, iterations as u32, compliance).0 as jbyte });
+jni!(boolean softBodyConfigureSolver(long world, int id, int solver_mode, int iterations, double compliance) { sb::soft_body_configure_solver(wm(world), id as u32, solver_mode as u32, checked_u32_from_jint(iterations), compliance).0 as jbyte });
 
 // Phase 5b: query / read-back / lifecycle
 jni!(boolean softBodySetGravity(long world, int id, double gravity_x, double gravity_y, double gravity_z) { sb::soft_body_set_gravity(wm(world), id as u32, v3(gravity_x, gravity_y, gravity_z)).0 as jbyte });
@@ -22,7 +22,7 @@ jni!(int softBodyStateSize(long world, int id) { sb::soft_body_state_size(wcp(wo
 
 jni!(int softBodyScaleRestLength(long world, int id, double factor) { sb::soft_body_scale_rest_length(wm(world), id as u32, factor) as jint });
 
-jni!(int softBodySetSubsteps(long world, int id, int n) { sb::soft_body_set_substeps(wm(world), id as u32, n as u32) as jint });
+jni!(int softBodySetSubsteps(long world, int id, int n) { sb::soft_body_set_substeps(wm(world), id as u32, checked_u32_from_jint(n)) as jint });
 
 jni!(boolean softBodyIsSleeping(long world, int id) { sb::soft_body_is_sleeping(wcp(world), id as u32).0 as jbyte });
 
@@ -114,5 +114,5 @@ jni!(boolean softBodySetVertexWeights(long world, int id, int particleIndex, lon
 });
 
 jni!(int softChainNodeHandles(long world, long outHandles, int capacity) {
-    sb::soft_chain_node_handles(wcp(world), outHandles as *mut RRaw, capacity as u32) as jint
+    sb::soft_chain_node_handles(wcp(world), outHandles as *mut RRaw, checked_u32_from_jint(capacity)) as jint
 });

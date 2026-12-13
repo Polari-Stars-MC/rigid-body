@@ -32,7 +32,7 @@ jni!(boolean worldRemoveRelativeForce(long world, long handle) { wo::world_remov
 // Shared Arena — zero-JNI physics state read/write
 // =========================================================================
 jni!(boolean worldCreateSharedArena(long world, int max_bodies, int max_colliders, int max_events, int max_commands, long out_address, long out_size) {
-    wo::world_create_shared_arena(wm(world), u32_from_jint(max_bodies), u32_from_jint(max_colliders), u32_from_jint(max_events), u32_from_jint(max_commands), pm::<u64>(out_address), pm::<u64>(out_size)).0 as jbyte
+    wo::world_create_shared_arena(wm(world), checked_u32_from_jint(max_bodies), checked_u32_from_jint(max_colliders), checked_u32_from_jint(max_events), checked_u32_from_jint(max_commands), pm::<u64>(out_address), pm::<u64>(out_size)).0 as jbyte
 });
 
 jni!(void worldDestroySharedArena(long world) { wo::world_destroy_shared_arena(wm(world)); });

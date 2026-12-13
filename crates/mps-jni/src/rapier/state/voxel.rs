@@ -17,9 +17,9 @@ jni_e_c!(boolean colliderSetVoxels(env _env, class _class, long world, long hand
     // Same length contract as `colliderBuilderCreateVoxelBytes`: the in-place update
     // walks `size_x * size_y * size_z` cells of the pointer it is handed.
     let Some(needed) = crate::helper::voxel_len(
-        u32_from_jint(size_x),
-        u32_from_jint(size_y),
-        u32_from_jint(size_z),
+        checked_u32_from_jint(size_x),
+        checked_u32_from_jint(size_y),
+        checked_u32_from_jint(size_z),
     ) else {
         er::set_error(er::ERR_CAPACITY, "voxel grid size overflow");
         return 0;
@@ -31,15 +31,15 @@ jni_e_c!(boolean colliderSetVoxels(env _env, class _class, long world, long hand
         wm(world),
         handle as CRaw,
         values.as_ptr(),
-        u32_from_jint(size_x),
-        u32_from_jint(size_y),
-        u32_from_jint(size_z),
+        checked_u32_from_jint(size_x),
+        checked_u32_from_jint(size_y),
+        checked_u32_from_jint(size_z),
         voxel_size_x, voxel_size_y, voxel_size_z,
         v3(origin_x, origin_y, origin_z),
         shape_type(mode),
         dynamic_body,
-        u32_from_jint(small_voxel_limit),
-        u32_from_jint(mesh_voxel_limit),
+        checked_u32_from_jint(small_voxel_limit),
+        checked_u32_from_jint(mesh_voxel_limit),
     ).0 as jbyte
 });
 

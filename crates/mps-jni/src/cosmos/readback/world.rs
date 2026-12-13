@@ -69,7 +69,7 @@ jni_space!(int cosmosWorldDynamicBodySnapshot(
         cwc(world),
         out_handles as isize as *mut u64,
         out_values as isize as *mut f64,
-        u32_from_jint(capacity),
+        checked_u32_from_jint(capacity),
     ) as jint
 });
 
@@ -130,19 +130,32 @@ jni_space!(int cosmosBodyFrameLocalOut(long world, long body, long out_xyz) {
 // (scope entry count << 16 | attach entry count). Either segment alone can be exported (pass 0 for the other).
 jni_space!(int cosmosWorldExportFrameSlots(long world, long out_scopes, int out_scope_items,
         long out_attaches, int out_attach_items) {
+    // `0` items is the documented "count query / skip this segment" mode, so a
+    // negative one must not be collapsed onto it: `count_from_jint` refuses it and
+    // leaves the reason in the error slot.
+    let (Some(scope_items), Some(attach_items)) =
+        (count_from_jint(out_scope_items), count_from_jint(out_attach_items))
+    else {
+        return -1;
+    };
     mps_cosmos::ffi::cosmos_world_export_frame_slots(
         cwc(world),
-        pm::<f64>(out_scopes), out_scope_items as u32,
-        pm::<f64>(out_attaches), out_attach_items as u32,
+        pm::<f64>(out_scopes), scope_items,
+        pm::<f64>(out_attaches), attach_items,
     ) as jint
 });
 
 // Export the **universe-domain segment** of the frame scopes (v5). out = 0 -> query only, returns the entry count.
 // Not exporting this segment means the recorded frames lose domain membership -- dynamics stay bit-identical, so nothing goes red.
 jni_space!(int cosmosWorldExportFrameDomains(long world, long out_domains, int out_items) {
+    // Same contract as `cosmosWorldExportFrameSlots`: `0` is "count query only",
+    // so a negative count is rejected instead of answering a plausible count.
+    let Some(items) = count_from_jint(out_items) else {
+        return -1;
+    };
     mps_cosmos::ffi::cosmos_world_export_frame_domains(
         cwc(world),
-        pm::<f64>(out_domains), out_items as u32,
+        pm::<f64>(out_domains), items,
     ) as jint
 });
 

@@ -123,7 +123,15 @@ jni_space!(int cosmosBeltParticle(long spec, long index, long out_particle) {
     ) as jint
 });
 
+// A near-field sample draws `budget` candidates and writes at most `capacity`
+// entries. Both are bounds next to a bare pointer, and `0` is a meaningful value
+// for each ("sample nothing" / "write nothing"), so a negative one is refused
+// here instead of collapsing to the no-op: the caller gets `-1` with
+// `ERR_INVALID_ARGUMENT` in the error slot and no slot is written.
 jni_space!(int cosmosBeltParticlesNear(long spec, int frame, double x, double y, double z, double radius_m, int budget, long out_particles, int capacity, long out_written) {
+    let (Some(budget), Some(capacity)) = (count_from_jint(budget), count_from_jint(capacity)) else {
+        return -1;
+    };
     mps_cosmos::ffi::cosmos_belt_particles_near(
         spec as *const CosmosBeltSpec,
         frame as u32,
@@ -131,9 +139,9 @@ jni_space!(int cosmosBeltParticlesNear(long spec, int frame, double x, double y,
         y,
         z,
         radius_m,
-        checked_u32_from_jint(budget),
+        budget,
         pm::<CosmosBeltParticle>(out_particles),
-        checked_u32_from_jint(capacity),
+        capacity,
         pm::<u32>(out_written),
     ) as jint
 });

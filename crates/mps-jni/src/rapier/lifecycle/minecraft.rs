@@ -9,5 +9,5 @@ jni_e_c!(long terrainColliderBuilderCreate(env _env, class _class, long snapshot
     if snapshot == 0 || length <= 0 {
         return -1;
     }
-    ptr_or_fail(mc::terrain_collider_builder_create(p::<u8>(snapshot), u32_from_jint(length) as usize))
+    ptr_or_fail(mc::terrain_collider_builder_create(p::<u8>(snapshot), checked_u32_from_jint(length) as usize))
 });

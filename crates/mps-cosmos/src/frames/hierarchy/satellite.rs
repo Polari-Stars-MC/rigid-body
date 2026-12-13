@@ -4,6 +4,13 @@
 //!
 //! A natural or artificial satellite orbiting a planet. It hangs under a planet frame and is the leaf of the whole chain.
 //!
+//! # Construction
+//!
+//! [`FrameGraph::add_satellite`](super::super::FrameGraph::add_satellite) is the entry point: the
+//! parent **must** be a planet frame, and [`FrameGraph::validate_structure`](super::super::FrameGraph::validate_structure)
+//! reports [`StructureIssueKind::SatelliteOutsidePlanet`](super::super::StructureIssueKind::SatelliteOutsidePlanet)
+//! for graphs built any other way (an archive, or the generic `add_child_leveled`).
+//!
 //! # Why this level is also the depth cap
 //!
 //! [`MAX_FRAME_DEPTH`](super::super::MAX_FRAME_DEPTH) is exactly this level's ordinal: the standard chain

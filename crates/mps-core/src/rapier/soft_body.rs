@@ -4733,10 +4733,30 @@ pub extern "C" fn soft_body_read_surface_triangle_count(world: *const WorldHandl
     })
 }
 
-/// Compatibility stub kept for ABI stability. Soft-body solving is unified into
-/// `world_step` (the upstream XPBD solver), so a per-body explicit or implicit
-/// step no longer exists. The entry validates `world` and `id`, then reports
-/// `ERR_UNSUPPORTED` instead of returning success without moving the body.
+/// Compatibility entry kept for ABI stability — **not a per-body solver**.
+///
+/// Soft-body solving has exactly one implementation: the upstream XPBD solve
+/// that `world_step` runs (`soft_upstream::prepare` → `pipeline.step` →
+/// `soft_upstream::collect`). `soft_data::SoftBody` carries no integrator of its
+/// own, and the only solve entry in the crate takes the whole world, so this
+/// entry cannot advance one body without either duplicating the solver or
+/// stepping every other body behind the host's back.
+///
+/// It is therefore **reserved for a host-side integrator / a future per-body
+/// solver and is not provided today**: the entry validates its arguments and
+/// then always reports `ERR_UNSUPPORTED` naming `world_step`, instead of
+/// returning success without moving the body. The name and signature are part of
+/// the published C ABI and do not change.
+///
+/// A host that integrates a soft body itself owns the state: the ABI offers
+/// [`soft_body_read_particles`] for the read side and
+/// [`soft_body_save_state`] / [`soft_body_restore_state`] to install a full
+/// state back (there is no per-particle position setter).
+///
+/// # Returns
+/// `ERR_NULL_POINTER` for a null world, `ERR_NOT_FOUND` for an unknown `id`,
+/// otherwise `ERR_UNSUPPORTED`. `dt` is accepted for ABI compatibility and
+/// ignored; it is not validated because no integration happens.
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_step_mass_spring(world: *mut WorldHandle, id: u32, dt: f64) -> u32 {
     ffi_guard(ERR_INTERNAL, || {
@@ -4748,21 +4768,35 @@ pub extern "C" fn soft_body_step_mass_spring(world: *mut WorldHandle, id: u32, d
             return ERR_NULL_POINTER;
         };
         let sid = SoftBodyId(id);
-        let Some(body) = world.inner.soft_bodies.get_mut(sid) else {
+        if world.inner.soft_bodies.get(sid).is_none() {
             set_error(ERR_NOT_FOUND, "soft_body_step_mass_spring: unknown id");
             return ERR_NOT_FOUND;
-        };
-        // Solving is unified into world_step; report the missing per-body step
-        // explicitly instead of returning success without moving the body.
-        let _ = (body, dt);
+        }
+        let _ = dt;
         set_error(
             ERR_UNSUPPORTED,
-            "soft body solver is unified into world_step; per-body step is not supported",
+            "soft_body_step_mass_spring: per-body stepping is not provided; \
+             the soft-body solve runs inside world_step",
         );
         ERR_UNSUPPORTED
     })
 }
 
+/// Compatibility entry for the historical backward-Euler comparison path
+/// (`soft_body_step_mass_spring` = explicit, this = implicit).
+///
+/// Both paths were part of the fork's per-body `SoftBody::step`, which no longer
+/// exists: solving is unified into `world_step` (one upstream XPBD solve for the
+/// whole world). Like [`soft_body_step_mass_spring`], this entry is **reserved
+/// for a host-side integrator and is not provided today**, and it reports
+/// `ERR_UNSUPPORTED` after validating `world` and `id` rather than pretending to
+/// have advanced the body. The name and signature are part of the published
+/// C ABI and do not change.
+///
+/// # Returns
+/// `ERR_NULL_POINTER` for a null world, `ERR_NOT_FOUND` for an unknown `id`,
+/// otherwise `ERR_UNSUPPORTED`. `dt` is accepted for ABI compatibility and
+/// ignored; it is not validated because no integration happens.
 #[unsafe(no_mangle)]
 pub extern "C" fn soft_body_step_implicit(world: *mut WorldHandle, id: u32, dt: f64) -> u32 {
     ffi_guard(ERR_INTERNAL, || {
@@ -4771,16 +4805,15 @@ pub extern "C" fn soft_body_step_implicit(world: *mut WorldHandle, id: u32, dt: 
             return ERR_NULL_POINTER;
         };
         let sid = SoftBodyId(id);
-        let Some(body) = world.inner.soft_bodies.get_mut(sid) else {
+        if world.inner.soft_bodies.get(sid).is_none() {
             set_error(ERR_NOT_FOUND, "soft_body_step_implicit: unknown id");
             return ERR_NOT_FOUND;
-        };
-        // Implicit and explicit soft-body integration are both gone: the world
-        // step owns the solver, so this compatibility entry reports that.
-        let _ = (body, dt);
+        }
+        let _ = dt;
         set_error(
             ERR_UNSUPPORTED,
-            "soft body solver is unified into world_step; per-body step is not supported",
+            "soft_body_step_implicit: per-body stepping is not provided; \
+             the soft-body solve runs inside world_step",
         );
         ERR_UNSUPPORTED
     })

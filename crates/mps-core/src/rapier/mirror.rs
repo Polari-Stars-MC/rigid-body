@@ -539,7 +539,7 @@ pub extern "C" fn world_mirror_enable(world: *mut WorldHandle, capacity: u32) ->
         if capacity == 0 || capacity > MAX_MIRROR_BODIES {
             set_error(
                 ERR_INVALID_ARGUMENT,
-                "world_mirror_enable: capacity must be in 1..=MPS_MIRROR_MAX_BODIES",
+                "world_mirror_enable: capacity must be in 1..=MAX_MIRROR_BODIES",
             );
             return Bool::FALSE;
         }
@@ -580,6 +580,12 @@ pub extern "C" fn world_mirror_disable(world: *mut WorldHandle) -> Bool {
 /// returns `7`. Returns `0` when the mirror is disabled or the body is not in the
 /// snapshot (see [`BodyMirror::read_pose`]).
 ///
+/// Returns `0` and sets the thread-local error slot for a null `world`
+/// (`ERR_NULL_POINTER`), a null output buffer (`ERR_NULL_POINTER`), a capacity
+/// below 7 (`ERR_INVALID_ARGUMENT`), a disabled mirror or a body absent from the
+/// snapshot (`ERR_UNSUPPORTED`). The slot is cleared on success — the same
+/// contract as [`world_mirror_pose_blend`].
+///
 /// # Safety
 /// `world` must be a pointer returned by `world_create` or null. `out_values`
 /// must point to at least `capacity` writable `f64` values.
@@ -592,6 +598,7 @@ pub extern "C" fn world_body_pose_mirror(
 ) -> u32 {
     ffi_guard(0, || {
         let Some(world) = (unsafe { world_handle_unlocked(world) }) else {
+            set_error(ERR_NULL_POINTER, "world is null");
             return 0;
         };
         if out_values.is_null() {

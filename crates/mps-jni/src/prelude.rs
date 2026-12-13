@@ -252,6 +252,18 @@ pub(crate) fn id_from_jint(value: jint) -> u32 {
 
 /// Capacity / count / size conversion: a negative `jint` is invalid, so report
 /// `ERR_INVALID_ARGUMENT` and use `0`, the natural "nothing to read/write" answer.
+///
+/// This is the default for a **bound**: an array length, a `capacity`/`count` the
+/// callee walks, a loop bound. `0` is either rejected by the callee (a query
+/// capacity of `0` is `ERR_CAPACITY`, a shared-arena size of `0` cannot exist) or
+/// simply means "nothing to do", which is the same answer a truncated buffer gets.
+///
+/// When `0` is a **documented no-op** ("clear the table", "query only", "skip this
+/// segment") this collapsing is wrong: a negative count would take the no-op path
+/// and report success. Those entries call [`count_from_jint`] instead.
+///
+/// Flags, modes, enums and dense ids do not come through here: they use
+/// [`u32_from_jint`], because their numeric value is a tag, not a bound.
 pub(crate) fn checked_u32_from_jint(value: jint) -> u32 {
     if value < 0 {
         er::set_error(
@@ -264,8 +276,54 @@ pub(crate) fn checked_u32_from_jint(value: jint) -> u32 {
     }
 }
 
-/// Failure contract on the Java side: **handles/pointers always return -1 on failure** (0 is a valid handle).
+/// Capacity / count / size conversion that keeps "the caller asked for zero"
+/// apart from "the caller passed a negative number".
 ///
+/// [`checked_u32_from_jint`] collapses both to `0`, which is right where `0` is
+/// invalid or a failure. It is *not* right where `0` is a documented no-op --
+/// `cosmosWorldRadioSubmitNodes(0)` clears the table, `cosmosWorldExportFrameDomains(0)`
+/// is a count query, `cosmosWorldRestoreFrameSlots(0, ..)` skips a segment -- because a
+/// negative count would then silently take that no-op path and report success.
+///
+/// Returns `None` with `ERR_INVALID_ARGUMENT` already in the error slot; the caller
+/// answers its own failure value (`-1` for a status, `0` for a written count).
+pub(crate) fn count_from_jint(value: jint) -> Option<u32> {
+    if value < 0 {
+        er::set_error(
+            er::ERR_INVALID_ARGUMENT,
+            "negative capacity/count/size argument",
+        );
+        return None;
+    }
+    Some(value as u32)
+}
+
+/// A raw rigid-body / collider handle argument (`RigidBodyHandleRaw` / `ColliderHandleRaw`).
+///
+/// The ABI packs a handle as `((generation << 32) | index) + 1`
+/// (`mps-core`'s `pack_handle_parts`), so **`0` never names an allocation**. It is
+/// what an uninitialised Java field, a failed builder or a host-side "none"
+/// sentinel leaves behind, and handing it to an entry that reads a pose answers the
+/// one failure mode that body *cannot* have -- "this body exists but has no
+/// published pose" (`ERR_UNSUPPORTED` from the mirror) instead of "this is not a
+/// handle at all".
+///
+/// Returns `None` with `ERR_INVALID_ARGUMENT` already in the error slot. Entries
+/// whose C layer already classifies a stale handle as `ERR_NOT_FOUND` keep their own
+/// path; this helper is for the entries that would otherwise conflate `0` with a
+/// valid handle that happens to be missing.
+pub(crate) fn handle_arg(value: jlong) -> Option<u64> {
+    if value == 0 {
+        er::set_error(
+            er::ERR_INVALID_ARGUMENT,
+            "0 is not a minted body/collider handle",
+        );
+        return None;
+    }
+    Some(value as u64)
+}
+
+/// Failure contract on the Java side: **handles/pointers always return -1 on failure** (0 is a valid handle).
 /// Internally (mps-core / mps-cosmos) 0 historically meant failure; here it is uniformly translated to -1,
 /// so the sentinel collision "the first inserted rigid body packs to 0" cannot come back.
 pub(crate) fn handle_or_fail(value: u64) -> jlong {
@@ -291,6 +349,16 @@ pub(crate) fn id_or_fail(value: u32) -> jlong {
     }
 }
 
+/// Tag / mode / flag / enum / dense-id conversion.
+///
+/// The numeric value is a **tag**, not a bound: nobody walks `value` elements
+/// with it, so clamping a negative to `0` is harmless -- it selects the first
+/// tag, which every tag lookup rejects or maps to its documented default.
+///
+/// **Bounds do not come through here.** An array length, a `capacity`, a `count`
+/// or a loop bound is a suffix of memory or of work, so a negative one must be
+/// refused before the callee walks it: those use [`checked_u32_from_jint`]
+/// (bound, `0` means "nothing") or [`count_from_jint`] (where `0` is a no-op).
 pub(crate) fn u32_from_jint(value: jint) -> u32 {
     u32::try_from(value).unwrap_or(0)
 }

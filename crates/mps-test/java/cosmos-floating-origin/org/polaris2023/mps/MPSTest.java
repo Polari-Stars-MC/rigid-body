@@ -17,6 +17,25 @@ public final class MPSTest {
         return segment.get(JAVA_DOUBLE, 8L * index);
     }
 
+    /**
+     * Attach the fixture airframe with the given main-rotor radius and station count: two
+     * two-blade 5.4 m rotors (0.20 m chord, 0.05 m hinge offset, thin-airfoil lift slope,
+     * {@code Cd0} 0.012, {@code k} 0.05), 40 rad/s, 0.5 m^2 flat plate, 5 m boom, 0.01 s step,
+     * 1.225 kg/m^3 and 9.81 m/s^2. The tail rotor keeps the fixture radius so only the main
+     * rotor - the one the thin-disc inertia estimate is built from - changes.
+     */
+    private static int attach(long world, long body, double mainRadius, int stations) {
+        return cosmosFlightControllerCreate(world, body,
+                mainRadius, 2, 0.20, 0.05, 2.0 * Math.PI, 0.0, 0.012, 0.05,
+                5.4, 2, 0.20, 0.05, 2.0 * Math.PI, 0.0, 0.012, 0.05,
+                40.0, 0.5, 5.0, 1.0e-2, stations, 1.225, 9.81);
+    }
+
+    /** Relative comparison for the thin-disc estimate, whose radius is not exactly representable. */
+    private static boolean closeTo(double actual, double expected) {
+        return Math.abs(actual - expected) <= 1.0e-12 * Math.max(1.0, Math.abs(expected));
+    }
+
     public static void main(String[] args) {
         System.load(args[0]);
         long world = cosmosWorldCreate(1.0, 4, 0, 0, 1, 0.0);
@@ -50,13 +69,80 @@ public final class MPSTest {
             check(cosmosWorldRecenter(world, 10.0, 0, 0, offset.address()) == 1, "manual recenter");
             check(slot(offset, 0) == -10.0, "manual offset");
 
-            // ── Flight principal inertia ────────────────────────────────
-            // No JNI entry creates a flight controller yet (its configuration struct is
-            // C-only), so these three calls exercise the documented "no controller"
-            // answers: ERR_NOT_FOUND for the two setters and 0-with-error for the read.
-            // Their purpose here is the binding itself — that the symbols exist and the
-            // signatures match the C surface — not a trim.
+            // ── Flight controller lifecycle + principal inertia ──────────
+            // The controller is the object the trim solver divides the body-frame moment by, and
+            // the published `CosmosFlightConfig` is only reachable by pointer on the C side, so
+            // this is the Java half that used to be missing: before
+            // `cosmosFlightControllerCreate` existed a Java host could not attach a controller at
+            // all and could only observe the "no controller" failures.
             MemorySegment inertia = arena.allocate(8 * 3, 8);
+
+            check(attach(world, ship, 5.4, 8) == 0,
+                    "a valid configuration must attach a flight controller");
+            check(cosmosFlightControllerExists(world, ship),
+                    "the body must now have a controller");
+
+            // The override the trim solver consumes must survive the round trip bit for bit.
+            check(cosmosFlightSetPrincipalInertia(world, ship, 4.0e5, 4.0e5, 8.0e5) == 0,
+                    "a controller must accept a positive principal tensor");
+            check(cosmosFlightPrincipalInertiaOut(world, ship, inertia.address()) == 3,
+                    "the inertia in effect must be readable");
+            check(slot(inertia, 0) == 4.0e5 && slot(inertia, 1) == 4.0e5 && slot(inertia, 2) == 8.0e5,
+                    "the read-back must be the stored override");
+
+            // A null out-buffer is a caller bug, not a successful fill.
+            inertia.set(JAVA_DOUBLE, 0, -1.0);
+            check(cosmosFlightPrincipalInertiaOut(world, ship, 0) == 0,
+                    "a null output buffer is ERR_NULL_POINTER, not a fill");
+            check(slot(inertia, 0) == -1.0, "a refused read must not write the buffer");
+
+            // Clearing returns the solver to the thin-disc estimate m*R^2/4 (transverse) and
+            // m*R^2/2 (axial) built from the body mass and the configured main-rotor radius.
+            check(cosmosFlightClearPrincipalInertia(world, ship) == 0,
+                    "clearing an existing override is not an error");
+            check(cosmosFlightPrincipalInertiaOut(world, ship, inertia.address()) == 3,
+                    "the estimate must be readable after the override is gone");
+            double radiusSquared = 5.4 * 5.4;
+            check(closeTo(slot(inertia, 0), 1000.0 * radiusSquared / 4.0)
+                            && closeTo(slot(inertia, 1), 1000.0 * radiusSquared / 4.0)
+                            && closeTo(slot(inertia, 2), 1000.0 * radiusSquared / 2.0),
+                    "the read-back after clearing must be the thin-disc estimate");
+
+            // A second create REPLACES the controller (the C entry's documented contract), and a
+            // replacement starts with no override: the 2 m rotor's estimate is exactly 1000/2000,
+            // so the change is observable in the read-back.
+            check(attach(world, ship, 2.0, 8) == 0,
+                    "a second create must replace the controller, not be refused");
+            check(cosmosFlightControllerExists(world, ship),
+                    "a replacement keeps the body flown");
+            check(cosmosFlightPrincipalInertiaOut(world, ship, inertia.address()) == 3,
+                    "the replacement's estimate must be readable");
+            check(slot(inertia, 0) == 1000.0 && slot(inertia, 1) == 1000.0
+                            && slot(inertia, 2) == 2000.0,
+                    "a replacement must start without the previous override");
+
+            // A refused configuration stores nothing: the controller above is untouched.
+            check(attach(world, ship, 5.4, 1) == 2,
+                    "stations = 1 is ERR_INVALID_ARGUMENT");
+            check(cosmosFlightPrincipalInertiaOut(world, ship, inertia.address()) == 3
+                            && slot(inertia, 0) == 1000.0,
+                    "a refused create must not replace the live controller");
+
+            // An unknown body is ERR_NOT_FOUND, and no controller can exist for it.
+            check(attach(world, 0, 5.4, 8) == 3, "an unknown body is ERR_NOT_FOUND");
+            check(!cosmosFlightControllerExists(world, 0), "an unknown body has no controller");
+            check(cosmosFlightControllerCreate(0, ship,
+                            5.4, 2, 0.20, 0.05, 2.0 * Math.PI, 0.0, 0.012, 0.05,
+                            5.4, 2, 0.20, 0.05, 2.0 * Math.PI, 0.0, 0.012, 0.05,
+                            40.0, 0.5, 5.0, 1.0e-2, 8, 1.225, 9.81) == 1,
+                    "a null world is ERR_NULL_POINTER");
+
+            // Dispose, then the historical error paths: destroy is not idempotent.
+            check(cosmosFlightControllerDestroy(world, ship) == 0,
+                    "destroying an attached controller must succeed");
+            check(!cosmosFlightControllerExists(world, ship), "the controller must be gone");
+            check(cosmosFlightControllerDestroy(world, ship) == 3,
+                    "a second destroy is ERR_NOT_FOUND");
             check(cosmosFlightSetPrincipalInertia(world, ship, 4.0e5, 4.0e5, 8.0e5) == 3,
                     "storing a principal inertia needs a flight controller");
             check(cosmosFlightClearPrincipalInertia(world, ship) == 3,
@@ -68,8 +154,6 @@ public final class MPSTest {
                     "a body without a controller has no inertia in effect");
             check(slot(inertia, 0) == -1.0 && slot(inertia, 1) == -1.0 && slot(inertia, 2) == -1.0,
                     "a failed read must leave the buffer untouched");
-            check(cosmosFlightPrincipalInertiaOut(world, ship, 0) == 1,
-                    "a null output buffer is ERR_NULL_POINTER");
             check(cosmosFlightSetPrincipalInertia(0, ship, 1.0, 1.0, 1.0) == 1,
                     "a null world is ERR_NULL_POINTER");
 

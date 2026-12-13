@@ -16,7 +16,7 @@ jni!(boolean softPipelineSetPushPop(long world, int enabled) {
 });
 
 jni!(boolean softPipelineSetStrainLimit(long world, double limit, double omega, int iterations) {
-    sp::soft_pipeline_set_strain_limit(wm(world), limit, omega, iterations as u32).0 as jbyte
+    sp::soft_pipeline_set_strain_limit(wm(world), limit, omega, checked_u32_from_jint(iterations)).0 as jbyte
 });
 
 jni!(boolean softPipelineSetCancel(long world, int mode, double rate_per_s, int kinds, double min_resistance, double blocked_speed, double residual, double max_cancel_per_step) {
@@ -46,7 +46,7 @@ jni!(int softPipelineGetGpuMode(long world) {
 });
 
 jni!(boolean softPipelineSetGpuThreshold(long world, int min_edges) {
-    sp::soft_pipeline_set_gpu_threshold(wm(world), min_edges as u32).0 as jbyte
+    sp::soft_pipeline_set_gpu_threshold(wm(world), checked_u32_from_jint(min_edges)).0 as jbyte
 });
 
 jni!(boolean softPipelineDisableGpu(long world) {
@@ -62,7 +62,7 @@ jni!(boolean softPipelineGpuGloballyDisabled() {
 });
 
 jni!(boolean softPipelineSetBudget(long world, int max_particles, int max_edges) {
-    sp::soft_pipeline_set_budget(wm(world), max_particles as u32, max_edges as u32).0 as jbyte
+    sp::soft_pipeline_set_budget(wm(world), checked_u32_from_jint(max_particles), checked_u32_from_jint(max_edges)).0 as jbyte
 });
 
 jni!(boolean softPipelineGetBudget(long world, long out) {

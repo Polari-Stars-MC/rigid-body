@@ -19,6 +19,17 @@ macro_rules! jni {
     (@ty long_array) => { jlongArray };
     (@ty bool_array) => { jbooleanArray };
     (@ty String) => { jstring };
+    // A Java reference type that is neither a string nor an array. The
+    // event-listener setters hand a Java object (the listener) to the C event
+    // slots, and `JObject<'_>` is the JNI handle for exactly that. Keeping the
+    // kind in this table is what lets `jni_e_c!` (whose `@ty` arm delegates
+    // here) declare those entries, and what lets `gen_java_natives` derive
+    // their Java signature instead of the fixture maintaining a second copy.
+    //
+    // There is deliberately no `@default Object` arm: no entry returns a
+    // reference, so a return kind without a default fails to compile instead of
+    // answering with a placeholder of the wrong type.
+    (@ty Object) => { JObject<'_> };
     // Java-side failure contract: uniformly -1 (0 is a valid handle/index)
     (@default long) => { -1i64 };
     (@default boolean) => { 0 };

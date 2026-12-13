@@ -6,5 +6,5 @@
 use crate::prelude::*;
 
 jni!(int neuralBoundsRequiredWeightCount(int hidden_width, int hidden_layers) {
-    neu::neural_bounds_required_weight_count(u32_from_jint(hidden_width), u32_from_jint(hidden_layers)) as jint
+    neu::neural_bounds_required_weight_count(checked_u32_from_jint(hidden_width), checked_u32_from_jint(hidden_layers)) as jint
 });

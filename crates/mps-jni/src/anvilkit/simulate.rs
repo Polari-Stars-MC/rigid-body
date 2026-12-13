@@ -16,12 +16,12 @@ jni!(int anvilKitAppSyncToWorld(long app, long world) {
 
 #[cfg(feature = "anvilkit-bridge")]
 jni!(boolean anvilKitAppApplyAeroSurfaces(long app, long world, long entity_bits, double wind_x, double wind_y, double wind_z, double air_density, long surfaces, int surface_count, int wake_up, long out_report) {
-    ak::anvilkit_app_apply_aero_surfaces(m::<AKH>(app), wm(world), entity_bits as u64, v3(wind_x, wind_y, wind_z), air_density, p::<AeroSurface>(surfaces), u32_from_jint(surface_count), jb(wake_up), pm::<AeroForceReport>(out_report)).0 as jbyte
+    ak::anvilkit_app_apply_aero_surfaces(m::<AKH>(app), wm(world), entity_bits as u64, v3(wind_x, wind_y, wind_z), air_density, p::<AeroSurface>(surfaces), checked_u32_from_jint(surface_count), jb(wake_up), pm::<AeroForceReport>(out_report)).0 as jbyte
 });
 
 #[cfg(feature = "anvilkit-bridge")]
 jni!(boolean anvilKitAppApplyAeroVoxelGrid(long app, long world, long entity_bits, double wind_x, double wind_y, double wind_z, double air_density, long voxels, int size_x, int size_y, int size_z, double voxel_size, double origin_x, double origin_y, double origin_z, double drag_coefficient, double lift_coefficient, int wake_up, long out_report) {
-    ak::anvilkit_app_apply_aero_voxel_grid(m::<AKH>(app), wm(world), entity_bits as u64, v3(wind_x, wind_y, wind_z), air_density, p::<u8>(voxels), u32_from_jint(size_x), u32_from_jint(size_y), u32_from_jint(size_z), voxel_size, v3(origin_x, origin_y, origin_z), drag_coefficient, lift_coefficient, jb(wake_up), pm::<AeroForceReport>(out_report)).0 as jbyte
+    ak::anvilkit_app_apply_aero_voxel_grid(m::<AKH>(app), wm(world), entity_bits as u64, v3(wind_x, wind_y, wind_z), air_density, p::<u8>(voxels), checked_u32_from_jint(size_x), checked_u32_from_jint(size_y), checked_u32_from_jint(size_z), voxel_size, v3(origin_x, origin_y, origin_z), drag_coefficient, lift_coefficient, jb(wake_up), pm::<AeroForceReport>(out_report)).0 as jbyte
 });
 
 #[cfg(feature = "anvilkit-bridge")]

@@ -2,7 +2,8 @@
 //!
 //! # What it is
 //!
-//! A planet. Hangs under a star (or a barycentre), with satellite frames beneath it.
+//! A planet. Hangs under a star (or a barycentre), with satellite frames beneath it. A satellite frame is created with
+//! [`FrameGraph::add_satellite`](super::super::FrameGraph::add_satellite), which only accepts a planet as its parent.
 //!
 //! # Why a planet is the typical host of a body-fixed frame
 //!

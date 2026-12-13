@@ -9,7 +9,12 @@ use crate::prelude::*;
 // Zero-copy bridge functions — eliminate per-frame JNI allocation
 // =========================================================================
 jni!(int bridgeBulkBodySnapshot(long world, long out_address, int capacity) {
-    br::bulk_body_snapshot_to_direct_buffer(wcp(world), out_address, capacity) as jint
+    // `capacity` is a body count: the bridge answers `0` for anything `<= 0`, so a
+    // negative value would look like "no bodies to publish" instead of a bad argument.
+    let Some(capacity) = count_from_jint(capacity) else {
+        return -1;
+    };
+    br::bulk_body_snapshot_to_direct_buffer(wcp(world), out_address, capacity as i32) as jint
 });
 
 jni!(int bridgeWriteF64Slice(long values, int value_count, long slot, int capacity) {

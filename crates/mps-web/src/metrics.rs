@@ -18,11 +18,11 @@
 /// Workspace version (from root Cargo.toml), for the footer / brand.
 pub const VERSION: &str = "0.1.4";
 /// Total number of `#[test]` items in `mps-test`.
-pub const TEST_COUNT: &str = "2698";
+pub const TEST_COUNT: &str = "2717";
 /// Total number of `jni!(`/`jni_e_c!(` method entries in `mps-jni`.
-pub const JNI_METHOD_COUNT: &str = "932";
+pub const JNI_METHOD_COUNT: &str = "939";
 /// Total number of `pub extern "C" fn` declarations in `mps-core/rapier`.
-pub const CORE_FFI_COUNT: &str = "1140";
+pub const CORE_FFI_COUNT: &str = "1141";
 /// Number of `pub mod` formula submodules under mps-formula scientists+disciplines.
 pub const FORMULA_MODULE_COUNT: &str = "147";
 /// Number of `CelestialBodyId` variants (built-in celestial bodies).
@@ -36,7 +36,7 @@ pub const GRAVITY_MODEL_COUNT: &str = "4";
 /// Number of `OrbitIntegration` variants (integrator selection).
 pub const INTEGRATOR_COUNT: &str = "6";
 /// `pub extern "C" fn world_*` declarations in mps-core/rapier.
-pub const FFI_WORLD: &str = "193";
+pub const FFI_WORLD: &str = "194";
 /// `pub extern "C" fn rigid_body_*` declarations in mps-core/rapier.
 pub const FFI_RIGID_BODY: &str = "73";
 /// `pub extern "C" fn collider_*` declarations in mps-core/rapier.
@@ -52,6 +52,6 @@ pub const FFI_VOLCANO: &str = "9";
 /// `jni!` entries with a `softBody*` method name in mps-jni.
 pub const JNI_SOFT_BODY: &str = "87";
 /// `#[test]` functions whose name contains `soft_body` in mps-test.
-pub const TEST_SOFT_BODY: &str = "97";
+pub const TEST_SOFT_BODY: &str = "98";
 /// Number of natural satellites (moons) in `mps-formula::celestial_data::MOONS`.
 pub const MOON_COUNT: &str = "30";

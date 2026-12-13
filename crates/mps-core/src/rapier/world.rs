@@ -3021,7 +3021,11 @@ pub fn arena_compiled() -> bool {
 /// WARNING (Java side): before calling `world_destroy_shared_arena`, the
 /// `MemorySegment` mapping the arena must be released/unmapped; destroying
 /// the arena frees the underlying memory, and any still-mapped Java segment
-/// would become a use-after-free.
+/// would become a use-after-free. The same holds for a
+/// `worldGetArenaDirectByteBuffer` result. A later
+/// `world_create_shared_arena` is a **new allocation**: fetch
+/// [`world_shared_arena_descriptor`] again and rebuild every mapping instead of
+/// reusing the old buffer, even if the address looks unchanged.
 ///
 /// `max_bodies` — max concurrent bodies to mirror
 /// `max_events` — max pending collision/contact events
@@ -3110,6 +3114,12 @@ pub extern "C" fn world_create_shared_arena(
 
 /// Destroy the shared arena (if any).
 ///
+/// Every mapping of the arena dies with this call: release the
+/// `MemorySegment` / `ByteBuffer` **before** calling it, and fetch a fresh
+/// [`world_shared_arena_descriptor`] after the next
+/// [`world_create_shared_arena`]. The descriptor's epoch is what lets a host
+/// recognize that a cached mapping belongs to the destroyed allocation.
+///
 /// # Safety
 /// `world` must be a valid pointer returned by `world_create` (or null).  Any
 /// Java `MemorySegment` mapping the arena must be released before this call.
@@ -3139,6 +3149,13 @@ pub extern "C" fn world_destroy_shared_arena(world: *mut WorldHandle) {
 /// Returns `0` without the `arena` feature too: "no arena here" is already a
 /// documented answer of this entry, and the reason is available from
 /// [`arena_compiled`] and from `world_create_shared_arena`'s refusal.
+///
+/// **Do not pair this with [`world_get_shared_arena_size`] to map the arena.**
+/// The two calls are two separate gate acquisitions, so a host on one thread can
+/// observe the address of a newly created arena with the size of the one that
+/// was just destroyed. Use [`world_shared_arena_descriptor`] for the mapping
+/// step; these single-word getters stay for diagnostics and for hosts that
+/// already hold a mapping they know is current.
 ///
 /// # Safety
 /// `world` must be a valid world pointer (or null).
@@ -3236,6 +3253,11 @@ pub extern "C" fn world_get_shared_arena_rejected_commands(world: *const WorldHa
 /// Returns `0` without the `arena` feature as well (see
 /// [`world_get_shared_arena_address`]).
 ///
+/// Like [`world_get_shared_arena_address`], this is a single-word read: it is
+/// **not** safe to combine the two for a mapping. Ask
+/// [`world_shared_arena_descriptor`] for address, size and epoch in one
+/// snapshot.
+///
 /// # Safety
 /// `world` must be a valid world pointer (or null).
 #[unsafe(no_mangle)]
@@ -3256,6 +3278,102 @@ pub extern "C" fn world_get_shared_arena_size(world: *const WorldHandle) -> u64 
                 .shared_arena
                 .as_ref()
                 .map_or(0, |a| a.size() as u64)
+        }
+    })
+}
+
+/// One atomic snapshot of the shared arena: `[address, size, epoch]`.
+///
+/// This is the entry a host must use whenever it is about to **map** the arena
+/// (a `java.nio.ByteBuffer`, an FFM `MemorySegment`, a raw pointer). The two
+/// getters [`world_get_shared_arena_address`] and [`world_get_shared_arena_size`]
+/// each take the world gate, but they take it *twice*: another thread can run
+/// `world_destroy_shared_arena` + `world_create_shared_arena` between them, and
+/// the host then maps the new address with the old size. This entry reads all
+/// three words while holding one shared gate, so address and size always
+/// describe the same allocation, and the host never has to reason about the
+/// interleaving.
+///
+/// `out` receives, in this order:
+///
+/// ```text
+/// out[0] = base address of segment 0 (0 never happens on success)
+/// out[1] = total logical size in bytes
+/// out[2] = publication epoch of this allocation
+/// ```
+///
+/// The epoch is `0` on a freshly created arena and increments by one per
+/// `world_step` publication, so it strictly increases while the arena lives and
+/// **starts over** when the arena is destroyed and recreated (see the
+/// `shared_arena` module docs). A host that keeps a cached mapping compares the
+/// epoch it last accepted with this one: a smaller value — or a different
+/// address/size — means the mapping belongs to a previous allocation and must be
+/// released and rebuilt. The epoch is not a frame counter; `frame_generation` in
+/// the arena header is what a host re-reads around the slots of one frame.
+///
+/// Returns `3` when the three values were written. On failure it returns `0` and
+/// writes nothing:
+///
+/// - `ERR_NULL_POINTER` — `world` is null (or not a live world) or `out` is null;
+/// - `ERR_CAPACITY` — `capacity < 3`;
+/// - `ERR_NOT_FOUND` — the world has no live arena (destroy it first, or create
+///   one with [`world_create_shared_arena`]);
+/// - `ERR_UNSUPPORTED` — the library was built without the `arena` feature.
+///
+/// A call that succeeds clears the error slot, like every other successful
+/// out-parameter entry.
+///
+/// # Safety
+/// `world` must be a valid world pointer (or null); `out` must point to at least
+/// `capacity` writable `u64` values (or be null, which is refused).
+#[unsafe(no_mangle)]
+pub extern "C" fn world_shared_arena_descriptor(
+    world: *const WorldHandle,
+    out: *mut u64,
+    capacity: u32,
+) -> u32 {
+    ffi_guard(0, || {
+        let Some((_world_lock, world)) = (unsafe { world_ref(world) }) else {
+            set_error(ERR_NULL_POINTER, "world is null");
+            return 0;
+        };
+        #[cfg(not(feature = "arena"))]
+        {
+            let _ = (world, out, capacity);
+            set_error(ERR_UNSUPPORTED, ARENA_NOT_BUILT_IN);
+            return 0;
+        }
+        #[cfg(feature = "arena")]
+        {
+            if out.is_null() {
+                set_error(ERR_NULL_POINTER, "arena descriptor output is null");
+                return 0;
+            }
+            if capacity < 3 {
+                set_error(
+                    ERR_CAPACITY,
+                    "arena descriptor output capacity must be at least 3",
+                );
+                return 0;
+            }
+            let Some(arena) = world.inner.shared_arena.as_deref() else {
+                set_error(ERR_NOT_FOUND, "world has no shared arena");
+                return 0;
+            };
+            // Read all three through one `&SharedPhysicsArena` while the shared
+            // world gate is held: destroy/create need the exclusive gate, so they
+            // cannot interleave here and the words describe one allocation.
+            let address = arena.address();
+            let size = arena.size() as u64;
+            let epoch = arena.publish_epoch();
+            // SAFETY: the caller documents `out` (checked non-null above) as at
+            // least `capacity` writable `u64` values, and `capacity >= 3`.
+            let values = unsafe { std::slice::from_raw_parts_mut(out, 3) };
+            values[0] = address;
+            values[1] = size;
+            values[2] = epoch;
+            clear_error();
+            3
         }
     })
 }

@@ -223,25 +223,43 @@ jni_space!(int cosmosFrameAttachSlots() {
 // **Full path**: decode and apply a whole recording blob (including the domain segment and cross-frame reparenting).
 // This is the only entry that gets all the information at once -- the bare-slot path needs three composed calls to be equivalent.
 jni_space!(int cosmosWorldRestoreRecording(long world, long blob, int items) {
+    // `items` is the slot count of the blob; `0` already reaches the C entry's
+    // "too short / corrupt" answer, but the negative case is refused here so the
+    // error slot names the argument instead of the blob.
+    let Some(items) = count_from_jint(items) else {
+        return -1;
+    };
     mps_cosmos::ffi::cosmos_world_restore_recording(
         cw(world),
-        pm::<f64>(blob), items as u32,
+        pm::<f64>(blob), items,
     ) as jint
 });
 
 jni_space!(int cosmosWorldRestoreFrameDomains(long world, long domains, int items) {
+    // `0` domains is a documented no-op ("this world has none"), so it must not be
+    // the answer a negative count gets: that would report success for a broken call.
+    let Some(items) = count_from_jint(items) else {
+        return -1;
+    };
     mps_cosmos::ffi::cosmos_world_restore_frame_domains(
         cw(world),
-        pm::<f64>(domains), items as u32,
+        pm::<f64>(domains), items,
     ) as jint
 });
 
 jni_space!(int cosmosWorldRestoreFrameSlots(long world, long scopes, int scope_items,
         long attaches, int attach_items) {
+    // Either segment alone can be restored (pass `0` for the other), so a negative
+    // count is a different thing from the documented "skip this one".
+    let (Some(scope_items), Some(attach_items)) =
+        (count_from_jint(scope_items), count_from_jint(attach_items))
+    else {
+        return -1;
+    };
     mps_cosmos::ffi::cosmos_world_restore_frame_slots(
         cw(world),
-        pm::<f64>(scopes), scope_items as u32,
-        pm::<f64>(attaches), attach_items as u32,
+        pm::<f64>(scopes), scope_items,
+        pm::<f64>(attaches), attach_items,
     ) as jint
 });
 
@@ -265,8 +283,8 @@ jni_space!(int cosmosWorldRestoreFrameSlots(long world, long scopes, int scope_i
 jni_space!(boolean cosmosWorldCreateSharedArena(long world, int max_bodies, int max_commands, long out_address, long out_size) {
     mps_cosmos::ffi::cosmos_world_create_shared_arena(
         cw(world),
-        u32_from_jint(max_bodies),
-        u32_from_jint(max_commands),
+        checked_u32_from_jint(max_bodies),
+        checked_u32_from_jint(max_commands),
         pm::<u64>(out_address),
         pm::<u64>(out_size),
     ) as jbyte

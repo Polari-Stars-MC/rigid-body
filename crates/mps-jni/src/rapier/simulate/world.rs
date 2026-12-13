@@ -7,7 +7,11 @@ use crate::prelude::*;
 
 jni!(void worldStep(long world, double delta_seconds) { wo::world_step(wm(world), delta_seconds); });
 
-jni!(boolean worldApplyRuntimeSettings(long world, int solver_iterations, int ccd_substeps, int collision_events, int contact_force_events, int enable_ccd, int enable_sleeping) { wo::world_apply_runtime_settings(wm(world), solver_iterations as u32, ccd_substeps as u32, collision_events as u32, contact_force_events as u32, enable_ccd as u32, enable_sleeping as u32).0 as jbyte });
+// `solver_iterations` / `ccd_substeps` are counts (checked: the core accepts `0..=255`
+// and a negative `jint` must not arrive as 4.29e9); `collision_events` /
+// `contact_force_events` / `enable_ccd` / `enable_sleeping` are 0/1 flags and stay as
+// plain casts.
+jni!(boolean worldApplyRuntimeSettings(long world, int solver_iterations, int ccd_substeps, int collision_events, int contact_force_events, int enable_ccd, int enable_sleeping) { wo::world_apply_runtime_settings(wm(world), checked_u32_from_jint(solver_iterations), checked_u32_from_jint(ccd_substeps), collision_events as u32, contact_force_events as u32, enable_ccd as u32, enable_sleeping as u32).0 as jbyte });
 
 // Floating-origin auto recenter (see §2): once the pivot body is more than `threshold`
 // metres from the world origin, translate every rigid body pose by `-pivot` (velocity/gravity unchanged).
@@ -23,6 +27,6 @@ jni!(int worldAutoRecenter(long world, long pivot, double threshold, long out_of
 
 jni!(int worldWakeRegion(long world, double x, double y, double z, double radius) { wo::world_wake_region(wm(world), v3(x,y,z), radius) as jint });
 
-jni!(int worldUpdateBodyPoses(long world, long handles, long values, int count, int wake_up) { wo::world_update_body_poses(wm(world), p::<RRaw>(handles), p::<f64>(values), u32_from_jint(count), jb(wake_up)) as jint });
+jni!(int worldUpdateBodyPoses(long world, long handles, long values, int count, int wake_up) { wo::world_update_body_poses(wm(world), p::<RRaw>(handles), p::<f64>(values), checked_u32_from_jint(count), jb(wake_up)) as jint });
 
-jni!(int worldUpdateBodyVelocities(long world, long handles, long values, int count, int wake_up) { wo::world_update_body_velocities(wm(world), p::<RRaw>(handles), p::<f64>(values), u32_from_jint(count), jb(wake_up)) as jint });
+jni!(int worldUpdateBodyVelocities(long world, long handles, long values, int count, int wake_up) { wo::world_update_body_velocities(wm(world), p::<RRaw>(handles), p::<f64>(values), checked_u32_from_jint(count), jb(wake_up)) as jint });

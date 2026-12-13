@@ -12,9 +12,9 @@ jni!(int worldContactForceEventCount(long world) { ev::world_contact_force_event
 // =========================================================================
 // Event ring buffer — lock-free dispatch
 // =========================================================================
-jni!(boolean worldInitCollisionEventRing(long world, int capacity) { ev::world_init_collision_event_ring(wm(world), u32_from_jint(capacity)).0 as jbyte });
+jni!(boolean worldInitCollisionEventRing(long world, int capacity) { ev::world_init_collision_event_ring(wm(world), checked_u32_from_jint(capacity)).0 as jbyte });
 
-jni!(boolean worldInitContactForceEventRing(long world, int capacity) { ev::world_init_contact_force_event_ring(wm(world), u32_from_jint(capacity)).0 as jbyte });
+jni!(boolean worldInitContactForceEventRing(long world, int capacity) { ev::world_init_contact_force_event_ring(wm(world), checked_u32_from_jint(capacity)).0 as jbyte });
 
 jni!(int worldCollisionEventRingLen(long world) { ev::world_collision_event_ring_len(wcp(world)) as jint });
 

@@ -38,7 +38,7 @@
 //! frames/frame.rs          Frame (single-frame record)
 //! frames/error.rs          FrameError
 //! frames/graph/mod.rs      FrameGraph itself + slot allocation
-//! frames/graph/create.rs   building graphs: add_root* / add_child* / add_sector
+//! frames/graph/create.rs   building graphs: add_root* / add_child* / add_sector / add_satellite
 //! frames/graph/edit.rs     changing state: set_* / advance_rotations / translate_all
 //! frames/graph/query.rs    queries: depth / ancestors / root / interaction gate
 //! frames/graph/transform.rs coordinate transforms: nearest common ancestor (NCA) / position / separation

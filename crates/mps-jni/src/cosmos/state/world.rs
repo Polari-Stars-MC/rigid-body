@@ -1,4 +1,4 @@
-//! `cosmos` / `state` / `world`: 54 JNI entries.
+//! `cosmos` / `state` / `world`: 57 JNI entries.
 //!
 //! Purpose: the setters and getters of an entity or world property (mass, transform, mode, flags).
 //! Domain: the MPS module the entries drive.
@@ -272,7 +272,18 @@ jni_space!(int cosmosWorldSetTime(long world, long micros) {
     mps_cosmos::ffi::cosmos_world_set_time(cw(world), micros) as jint
 });
 
+// Register the catalogue's stars as gravity sources: `n` is the count of the nearest ones to
+// register, and `0` means all of them. That makes `0` a meaningful value, so a negative Java `int`
+// cannot be folded into it the way `checked_u32_from_jint` would (it substitutes 0): it is refused
+// here with ERR_INVALID_ARGUMENT and no source is registered, before the C entry's `u32` sees it.
 jni_space!(int cosmosWorldRegisterStellarGravity(long world, int n) {
+    if n < 0 {
+        er::set_error(
+            er::ERR_INVALID_ARGUMENT,
+            "the star count must not be negative (0 means all stars)",
+        );
+        return er::ERR_INVALID_ARGUMENT as jint;
+    }
     mps_cosmos::ffi::cosmos_world_register_stellar_gravity(
         cw(world),
         n as u32,
@@ -359,9 +370,13 @@ jni_space!(int cosmosFrameDomainSlots() {
 });
 
 // Number of frames in a recording blob (0 = too short/corrupt). Pairs with cosmosWorldRestoreRecording.
+// `items` is the length of the caller's blob, and the C entry turns it into a `&[f64]` of exactly
+// that many slots (`slice::from_raw_parts`), so a negative Java `int` must never reach it: an
+// `as u32` cast would build a 4-billion-element slice over whatever follows the blob. A negative
+// count is refused with ERR_INVALID_ARGUMENT and the "no frames" answer.
 jni_space!(int cosmosRecordingFrameCount(long blob, int items) {
     mps_cosmos::ffi::cosmos_recording_frame_count(
-        pm::<f64>(blob), items as u32,
+        pm::<f64>(blob), checked_u32_from_jint(items),
     ) as jint
 });
 
@@ -427,6 +442,100 @@ jni_space!(long cosmosWorldGetSharedArenaSegmentHandleCapacity(long world, int i
     mps_cosmos::ffi::cosmos_world_get_shared_arena_segment_handle_capacity(
         cwc(world), index as u32,
     ) as jlong
+});
+
+// =========================================================================
+// Flight controller lifecycle
+//
+// `cosmos_flight_controller_create` takes a `CosmosFlightConfig` by pointer, and
+// that published struct is wider than any short scalar list: two rotors of eight
+// fields each plus the seven controller scalars. `cosmosFlightControllerCreate`
+// therefore takes the struct **field for field, in declaration order** and builds
+// it on the stack, so a Java host can attach a controller without a native buffer
+// and without a second layout that could drift from `include/cosmos.h`. Nothing
+// is re-implemented here: the C entry validates the whole configuration
+// (`FlightConfig::valid`) and reports its own status code, and `cw` / `cwc`
+// validate the world handle first, exactly like the entries around them.
+//
+// `destroy` / `exists` are the other two halves of the same lifecycle: attaching a
+// controller without a way to dispose it or to ask whether one is attached would
+// leave a Java host unable to reach the success path of the trim/inertia entries
+// below.
+// =========================================================================
+
+// Attach a flight controller to `body`, **replacing** any controller already
+// there (the C entry's documented behaviour: the body keeps at most one, and a
+// second create starts a fresh controller with zeroed pilot inputs and no
+// principal-inertia override).
+//
+// 0 (`ERR_OK`) = attached; `ERR_NULL_POINTER` for a null world; `ERR_NOT_FOUND`
+// when `body` is not a live body; `ERR_INVALID_ARGUMENT` when the configuration is
+// outside the flight model's domain (`rotor_omega > 0`, `dt > 0`, `stations >= 2`,
+// `flat_plate_area >= 0`, `tail_boom > 0`, `air_density > 0`, valid rotor
+// parameters, everything finite). A refused configuration stores nothing.
+//
+// The arguments mirror `CosmosFlightConfig` in `include/cosmos.h` in order:
+// main rotor (radius, blades, chord, hinge offset, lift slope, zero-lift angle,
+// profile drag `Cd0`, induced-drag coefficient `k`), the tail rotor's same eight
+// fields, then `rotor_omega`, `flat_plate_area`, `tail_boom`, `dt`, `stations`,
+// `air_density` and `gravity`.
+jni_space!(int cosmosFlightControllerCreate(
+    long world, long body,
+    double main_radius, int main_blades, double main_chord, double main_hinge_offset,
+    double main_lift_slope, double main_zero_lift_alpha, double main_profile_cd0,
+    double main_cd_k,
+    double tail_radius, int tail_blades, double tail_chord, double tail_hinge_offset,
+    double tail_lift_slope, double tail_zero_lift_alpha, double tail_profile_cd0,
+    double tail_cd_k,
+    double rotor_omega, double flat_plate_area, double tail_boom, double dt, int stations,
+    double air_density, double gravity
+) {
+    let config = mps_cosmos::ffi::CosmosFlightConfig {
+        main_rotor: mps_cosmos::ffi::CosmosRotorParams {
+            radius: main_radius,
+            n_blades: checked_u32_from_jint(main_blades),
+            chord: main_chord,
+            hinge_offset: main_hinge_offset,
+            lift_slope: main_lift_slope,
+            zero_lift_alpha: main_zero_lift_alpha,
+            profile_cd0: main_profile_cd0,
+            cd_k: main_cd_k,
+        },
+        tail_rotor: mps_cosmos::ffi::CosmosRotorParams {
+            radius: tail_radius,
+            n_blades: checked_u32_from_jint(tail_blades),
+            chord: tail_chord,
+            hinge_offset: tail_hinge_offset,
+            lift_slope: tail_lift_slope,
+            zero_lift_alpha: tail_zero_lift_alpha,
+            profile_cd0: tail_profile_cd0,
+            cd_k: tail_cd_k,
+        },
+        rotor_omega,
+        flat_plate_area,
+        tail_boom,
+        dt,
+        stations: checked_u32_from_jint(stations),
+        air_density,
+        gravity,
+    };
+    mps_cosmos::ffi::cosmos_flight_controller_create(cw(world), body as u64, &config) as jint
+});
+
+// Dispose the flight controller attached to `body`. 0 (`ERR_OK`) = a controller
+// was dropped; `ERR_NULL_POINTER` for a null world; `ERR_NOT_FOUND` when the body
+// had none (a body that never had one, or a handle that names no live body). The
+// body itself is untouched.
+jni_space!(int cosmosFlightControllerDestroy(long world, long body) {
+    mps_cosmos::ffi::cosmos_flight_controller_destroy(cw(world), body as u64) as jint
+});
+
+// Whether `body` has a flight controller: Java `true` / `false`, i.e. the C
+// entry's `u32` 1 / 0. Absence is the answer, not an error: a null world, a
+// forged handle and a body that never had a controller all answer `false` and
+// leave the error slot alone, exactly like the C entry.
+jni_space!(boolean cosmosFlightControllerExists(long world, long body) {
+    mps_cosmos::ffi::cosmos_flight_controller_exists(cwc(world), body as u64) as jbyte
 });
 
 // =========================================================================
