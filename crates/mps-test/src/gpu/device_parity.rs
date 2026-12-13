@@ -60,8 +60,8 @@ use mps_core::rapier::soft_pipeline::{
     MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_DISABLED, MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_LIBRARY_MISSING,
     MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_NO_ADAPTER,
     MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_PRECISION_MISMATCH, SoftPipelineBackendReport,
-    soft_pipeline_get_backend, soft_pipeline_set_gpu_mode, soft_pipeline_set_gpu_threshold,
-    soft_pipeline_set_strain_limit,
+    soft_pipeline_get_backend, soft_pipeline_set_gpu_adapter_policy, soft_pipeline_set_gpu_mode,
+    soft_pipeline_set_gpu_threshold, soft_pipeline_set_strain_limit,
 };
 use mps_core::rapier::world::{world_create, world_destroy, world_step};
 use rapier3d::prelude::particle_pipeline::GpuUnavailable;
@@ -402,6 +402,15 @@ fn soft_world(mode: u32) -> Option<(*mut WorldHandle, u32)> {
         0,
     );
     assert_ne!(id, u32::MAX, "soft_body_build_rope failed");
+    // This build computes in `f64` and every stock kernel is `f32`, so the soft stage
+    // only reaches a device when the host says the `f32` projection is acceptable. The
+    // other two switches keep the probe defaults. The policy is set before the mode
+    // because it shapes the probe, and a probe may happen on the first step.
+    assert_eq!(
+        soft_pipeline_set_gpu_adapter_policy(world, Bool::FALSE, Bool::TRUE, Bool::TRUE),
+        Bool::TRUE,
+        "the adapter policy call must be accepted"
+    );
     if soft_pipeline_set_gpu_mode(world, mode) != Bool::TRUE {
         // The only documented refusal of a mode is a latch that already closed
         // the GPU path; anything else here would be a defect in the entry.
@@ -510,31 +519,34 @@ fn the_soft_strain_limit_never_claims_a_device_that_did_not_run() {
     assert_eq!(cpu_report.has_device, Bool::FALSE);
 
     if report.on_gpu == Bool::FALSE {
-        // The device path did not run. On this `f64` host that is the only
-        // outcome the fork's soft stage allows (it probes without
-        // `allow_f32_on_f64`), and on a machine with no library it is the only
-        // outcome at all.
+        // The device path did not run. The world asked for `AUTO` with an `f32`-on-`f64`
+        // policy, so the reason has to name a real condition: no library, no adapter, a
+        // backend that cannot run here, or a latch another test closed.
         assert!(
             matches!(
                 report.cpu_reason,
                 x if x == MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_LIBRARY_MISSING
                     || x == MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_NO_ADAPTER
                     || x == MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_BACKEND_UNAVAILABLE
-                    || x == MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_PRECISION_MISMATCH
                     || x == MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_DISABLED
             ),
             "the cpu projection carries reason {}, which names no real condition",
             report.cpu_reason
         );
+        // The policy accepts an `f32` device on this `f64` host, so the precision gate
+        // must not be what kept the projection on the CPU.
+        assert_ne!(
+            report.cpu_reason, MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_PRECISION_MISMATCH,
+            "the adapter policy permits an f32 device, so the precision gate cannot fire"
+        );
         if device_ready() {
-            // A device exists, so the CPU projection needs one of the two
-            // explanations that are not "there is no device": the `f64` gate the
-            // fork's soft stage does not opt out of, or a latch.
-            assert!(
-                report.cpu_reason == MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_PRECISION_MISMATCH
-                    || report.cpu_reason == MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_DISABLED,
-                "a device is ready but the soft limiter stayed on the cpu with reason {}",
-                report.cpu_reason
+            // A device answered the loader's probe, so "there is no device here" is not
+            // an explanation any more, and neither is the precision gate: only a latch
+            // (another test, or the environment, closed the GPU path) may keep the
+            // limiter on the CPU now.
+            assert_eq!(
+                report.cpu_reason, MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_DISABLED,
+                "a device is ready and the policy accepts it, but the soft limiter stayed on the cpu"
             );
         }
         // The CPU reference and the CPU fallback are the same code on the same

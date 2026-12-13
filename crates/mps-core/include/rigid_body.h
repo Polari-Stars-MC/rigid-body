@@ -4721,6 +4721,12 @@ void collider_builder_set_contact_force_event_threshold(struct ColliderBuilderHa
                                                         double threshold);
 
 /**
+ * Insert a collider that has no parent body (world or static geometry).
+ *
+ * A collider inserted here is never carried by a rigid body: it stays where it
+ * was built and does not move with any body. To attach a collider to a body,
+ * use [`world_insert_collider_with_parent`] instead.
+ *
  * # Safety
  *
  * `world` must be a valid pointer returned by `world_create`. `memory_handle`
@@ -13004,6 +13010,36 @@ uint32_t soft_pipeline_get_gpu_mode(const struct WorldHandle *world);
 struct Bool soft_pipeline_set_gpu_threshold(struct WorldHandle *world, uint32_t min_edges);
 
 /**
+ * Set which adapters the strain limiter may select.
+ *
+ * * `allow_software` — accept a software rasteriser (WARP, lavapipe, SwiftShader) as a
+ *   last resort when the machine has no real device. Off by default: those adapters
+ *   usually lose to the CPU SIMD path.
+ * * `reject_virtual` — never select a virtualised adapter (VDI, remote desktop). On by
+ *   default: some of those drivers hang on compute dispatch.
+ * * `allow_f32_on_f64` — in an `f64` build, accept an `f32` device instead of preferring
+ *   the `f64` CPU path. Off by default, and the switch a host has to set to reach a
+ *   device at all on this build: every stock kernel is `f32`, so without it the probe
+ *   answers `MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_PRECISION_MISMATCH` and the projection
+ *   stays on the CPU.
+ *
+ * The policy shapes the next probe, not a device already held: a pipeline that holds one
+ * keeps it until the policy goes `OFF`, the device is lost, or the process latches GPU
+ * compute off. Setting a wider policy than the one a `PRECISION_MISMATCH` latch was
+ * recorded under releases that latch, so "turn the device on, learn the build cannot
+ * use it, then permit `f32`" still reaches the device; every other latch (no library, a
+ * lost device, a deliberate disable) keeps its meaning.
+ *
+ * # Safety
+ *
+ * `world` must be a valid world pointer or null.
+ */
+struct Bool soft_pipeline_set_gpu_adapter_policy(struct WorldHandle *world,
+                                                 struct Bool allow_software,
+                                                 struct Bool reject_virtual,
+                                                 struct Bool allow_f32_on_f64);
+
+/**
  * Permanently move this world's pipeline to the CPU and release its device now.
  *
  * One-way: the latch is recorded on the world, so a later
@@ -16142,11 +16178,12 @@ struct Bool world_apply_runtime_settings(struct WorldHandle *world,
 struct WorldHandle *world_create(struct Vec3 gravity);
 
 /**
- * Destroy a physics world created by `world_create`.  Null is a no-op.
+ * Destroy a physics world created by `world_create`.
  *
- * The handle is checked against the live-world registry before anything is
- * freed, so a second `world_destroy` on the same pointer reports
- * `ERR_INVALID_ARGUMENT` instead of freeing an allocation twice.
+ * A null pointer reports `ERR_NULL_POINTER` and does nothing. The handle is
+ * checked against the live-world registry before anything is freed, so a second
+ * `world_destroy` on the same pointer reports `ERR_INVALID_ARGUMENT` instead of
+ * freeing an allocation twice.
  *
  * # Safety
  * `world` must be a pointer returned by `world_create` (or null) and must not

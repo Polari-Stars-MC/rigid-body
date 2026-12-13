@@ -1155,6 +1155,12 @@ pub extern "C" fn collider_builder_set_contact_force_event_threshold(
     })
 }
 
+/// Insert a collider that has no parent body (world or static geometry).
+///
+/// A collider inserted here is never carried by a rigid body: it stays where it
+/// was built and does not move with any body. To attach a collider to a body,
+/// use [`world_insert_collider_with_parent`] instead.
+///
 /// # Safety
 ///
 /// `world` must be a valid pointer returned by `world_create`. `memory_handle`

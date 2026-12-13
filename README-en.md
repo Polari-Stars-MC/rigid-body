@@ -54,12 +54,12 @@ The numbers come from `cargo run -p xtask -- dump-metrics` (output: `crates/mps-
 | Metric | Value |
 | --- | --- |
 | Workspace crates | 19 |
-| Tests (`mps-test`, mirroring every crate) | 2717 |
+| Tests (`mps-test`, mirroring every crate) | 2721 |
 | `mps-formula` submodules (disciplines + scientists) / public functions | 147 / 977 |
-| `mps-core` C exports (`pub extern "C"`) | 1141 |
-| `mps-cosmos` C exports (`cosmos_*`) | 155 |
+| `mps-core` C exports (`pub extern "C"`) | 1142 |
+| `mps-cosmos` C exports (`cosmos_*`) | 156 |
 | `mps-formula` C exports | 163 |
-| JNI entries (`MPSNative` methods) | 939 |
+| JNI entries (`MPSNative` methods) | 940 |
 | Built-in celestial bodies / moons | 10 / 30 |
 | Selectable gravity models / orbit integrators | 4 / 6 |
 <!-- metrics:end -->
@@ -164,6 +164,29 @@ java -cp out org.polaris2023.mps.MPSTest "$PWD/target/release/libmps.so"
 ```
 
 `world_step` returns `void`: a rejected step has no return value, only the error slot (`abiLastErrorCode()`). That slot is thread-local and **per cdylib** — with both `mps-jni` and `mps-ffm` loaded, read it from the library that produced the error.
+
+#### Copy-paste quickstart project
+
+`crates/mps-test/java/quickstart/` is the same loop with no build scaffolding: `MPSNative.java` declares only the natives the example calls, and `Quickstart.java` creates a world, lays down the ground, drops a cube, steps it 60 times, reads y back, then destroys the world and checks that a second destroy is refused. No Maven or Gradle; run this from the repository root (replace `<mps.dll>` with the absolute path of the library on your machine — `libmps.so` / `libmps.dylib` on Linux / macOS):
+
+```powershell
+cargo build -p mps-jni
+javac -d out crates/mps-test/java/quickstart/org/polaris2023/mps/MPSNative.java crates/mps-test/java/quickstart/org/polaris2023/mps/Quickstart.java
+java --enable-preview -cp out org.polaris2023.mps.Quickstart --native "<mps.dll>"
+```
+
+Output (the last digits vary with the build profile and the platform; this is what JDK 21 and JDK 17 both print):
+
+```text
+native library: <mps.dll>
+mps ABI version: 5
+cube y before stepping: 2.0000 m
+cube y after 60 steps of 0.016667 s: 0.4998 m
+second worldDestroy rejected with ERR_INVALID_ARGUMENT (2)
+quickstart ok
+```
+
+The pose read goes through `rigidBodyGetTranslation`, which answers a fresh `double[3]`, so the example needs neither a native buffer nor `java.lang.foreign`; a host that reads poses every frame should use the out-parameter entry `rigidBodyGetTranslationOut` or the shared-memory arena instead and skip the per-call allocation. The second `worldDestroy` reports `ERR_INVALID_ARGUMENT (2)`: the JNI layer refuses the destroyed handle before the C entry runs, and a raw C host passing the dead pointer reaches the same code through the registry check.
 
 ### 2. Hot loop: the shared-memory arena (one JNI call per frame)
 

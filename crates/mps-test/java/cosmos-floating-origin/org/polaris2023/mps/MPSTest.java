@@ -8,6 +8,17 @@ import static org.polaris2023.mps.MPSNative.*;
 
 /** Program half of the cosmos-floating-origin JNI smoke fixture: auto-recenter and manual recenter. */
 public final class MPSTest {
+    // Status codes (identical to the ERR_* / COSMOS_FRAME_* values in cosmos.h).
+    private static final int ERR_NULL_POINTER = 1;
+    private static final int ERR_INVALID_ARGUMENT = 2;
+    private static final int FRAME_UNKNOWN_FRAME = 1001;
+    private static final int FRAME_LEVEL_OUT_OF_ORDER = 1009;
+    // Ranks in the eight-level chain (COSMOS_LEVEL_*); the finest two are the ones the
+    // satellite constructor talks about.
+    private static final int LEVEL_GALAXY = 2;
+    private static final int LEVEL_PLANET = 6;
+    private static final int LEVEL_SATELLITE = 7;
+
     private static void check(boolean condition, String message) {
         if (!condition) throw new AssertionError(message);
     }
@@ -156,6 +167,71 @@ public final class MPSTest {
                     "a failed read must leave the buffer untouched");
             check(cosmosFlightSetPrincipalInertia(0, ship, 1.0, 1.0, 1.0) == 1,
                     "a null world is ERR_NULL_POINTER");
+
+            // ── Frame graph: the satellite constructor (additive, ABI 8) ─────
+            // The C entry applies the validator's rule at construction: a satellite is a
+            // body orbiting a *planet*, so `Universe -> Satellite` is refused instead of
+            // being built quietly and reported by `validate_structure` much later. The
+            // fixture builds the shortest chain that declares the levels in question: an
+            // unannotated root (the compatibility path for old graphs) -> a Galaxy -> a
+            // Planet.
+            int root = cosmosFrameAddRoot(world);
+            check(root >= 1, "root frame creation failed, error " + abiLastErrorCode());
+            int galaxy = cosmosFrameAddChildLeveled(world, root, 1.0e26, 0.0, 0.0, LEVEL_GALAXY);
+            check(galaxy >= 1, "galaxy frame creation failed, error " + abiLastErrorCode());
+            int planet = cosmosFrameAddChildLeveled(world, galaxy, 1.0e16, 0.0, 0.0, LEVEL_PLANET);
+            check(planet >= 1, "planet frame creation failed, error " + abiLastErrorCode());
+            check(cosmosFrameLevel(world, planet) == LEVEL_PLANET,
+                    "the planet frame must declare level " + LEVEL_PLANET);
+
+            // The Moon's semi-major axis is 3.844e8 m *in the planet frame*, which is the
+            // same offset shape `cosmosFrameAddChild` takes.
+            int moon = cosmosFrameAddSatellite(world, planet, "Moon", 3.844e8, 0.0, 0.0);
+            check(moon >= 1, "a satellite under a planet must be created, error " + abiLastErrorCode());
+            check(moon != planet && moon != galaxy, "the satellite is a new frame");
+            check(cosmosFrameLevel(world, moon) == LEVEL_SATELLITE,
+                    "a satellite frame declares the finest level");
+            check("Moon".equals(cosmosFrameName(world, moon)),
+                    "the name given at construction must round-trip");
+
+            // A non-planet parent is refused and allocates nothing. The constructor answers
+            // 0/1, so the specific code can only arrive through the error slot.
+            check(cosmosFrameAddSatellite(world, galaxy, "Moon", 3.844e8, 0.0, 0.0) == 0,
+                    "a satellite must not hang under a galaxy");
+            check(abiLastErrorCode() == FRAME_LEVEL_OUT_OF_ORDER,
+                    "the refusal must be COSMOS_FRAME_LEVEL_OUT_OF_ORDER, got " + abiLastErrorCode());
+            check(cosmosFrameAddSatellite(world, moon, "Tiny", 1.0e4, 0.0, 0.0) == 0,
+                    "a satellite cannot orbit a satellite");
+            check(abiLastErrorCode() == FRAME_LEVEL_OUT_OF_ORDER,
+                    "the same-level case is the level-order code too, got " + abiLastErrorCode());
+
+            // Names are not unique keys: a second satellite of the same planet with the same
+            // name is a *different* frame, because nothing looks a satellite up by name.
+            int second = cosmosFrameAddSatellite(world, planet, "Moon", 7.0e7, 0.0, 0.0);
+            check(second >= 1 && second != moon,
+                    "a duplicate name must create a second frame, error " + abiLastErrorCode());
+            check("Moon".equals(cosmosFrameName(world, second)),
+                    "the second frame carries its own name");
+
+            // A Java null name is the C "unnamed" satellite (null pointer, length 0).
+            int unnamed = cosmosFrameAddSatellite(world, planet, null, 1.0e7, 0.0, 0.0);
+            check(unnamed >= 1, "an unnamed satellite must be created, error " + abiLastErrorCode());
+            check(cosmosFrameName(world, unnamed) == null, "an unnamed satellite has no name");
+
+            // A non-finite origin and an unknown parent are refused before a frame exists;
+            // neither carries a name, so the two failures are told apart by the code alone.
+            check(cosmosFrameAddSatellite(world, planet, "Bad", Double.NaN, 0.0, 0.0) == 0,
+                    "a non-finite origin is refused");
+            check(abiLastErrorCode() == ERR_INVALID_ARGUMENT,
+                    "a non-finite origin is ERR_INVALID_ARGUMENT, got " + abiLastErrorCode());
+            check(cosmosFrameAddSatellite(world, 9999, "Ghost", 0.0, 0.0, 0.0) == 0,
+                    "an unknown parent is refused");
+            check(abiLastErrorCode() == FRAME_UNKNOWN_FRAME,
+                    "an unknown parent is COSMOS_FRAME_UNKNOWN_FRAME, got " + abiLastErrorCode());
+            check(cosmosFrameAddSatellite(0, planet, "Moon", 0.0, 0.0, 0.0) == 0,
+                    "a null world is refused");
+            check(abiLastErrorCode() == ERR_NULL_POINTER,
+                    "a null world is ERR_NULL_POINTER, got " + abiLastErrorCode());
 
             // 步进正常（recenter 后物理不被破坏）。
             // cosmosWorldStep 返回的是「推进秒数 ×1000」（dt=1.0 → 1000），

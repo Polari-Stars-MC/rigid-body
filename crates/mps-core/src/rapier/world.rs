@@ -796,11 +796,12 @@ pub extern "C" fn world_create(gravity: Vec3) -> *mut WorldHandle {
     })
 }
 
-/// Destroy a physics world created by `world_create`.  Null is a no-op.
+/// Destroy a physics world created by `world_create`.
 ///
-/// The handle is checked against the live-world registry before anything is
-/// freed, so a second `world_destroy` on the same pointer reports
-/// `ERR_INVALID_ARGUMENT` instead of freeing an allocation twice.
+/// A null pointer reports `ERR_NULL_POINTER` and does nothing. The handle is
+/// checked against the live-world registry before anything is freed, so a second
+/// `world_destroy` on the same pointer reports `ERR_INVALID_ARGUMENT` instead of
+/// freeing an allocation twice.
 ///
 /// # Safety
 /// `world` must be a pointer returned by `world_create` (or null) and must not

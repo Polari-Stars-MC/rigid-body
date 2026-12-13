@@ -65,4 +65,29 @@ public final class MPSNative {
     public static native int cosmosFlightClearPrincipalInertia(long world, long body);
     /** Read the inertia in effect into 3 f64s at {@code out}; returns 3, or 0 on failure. */
     public static native int cosmosFlightPrincipalInertiaOut(long world, long body, long out);
+
+    // ── Frame graph: the satellite constructor (additive, ABI 8) ────────
+    /**
+     * The error code of the last rejected entry on this thread (0 = the last call
+     * succeeded). The frame constructor below answers with a single 0/1 verdict, so this is
+     * the only way to tell "parent is not a planet" (1009) from "no such frame" (1001).
+     */
+    public static native int abiLastErrorCode();
+    /** Create a root frame and return its id (>= 1; 0 = failure). */
+    public static native int cosmosFrameAddRoot(long world);
+    /** Create a child frame with a standard level under {@code parent}; returns its id. */
+    public static native int cosmosFrameAddChildLeveled(long world, int parent,
+            double dx, double dy, double dz, int level);
+    /**
+     * Create a satellite frame under the planet frame {@code parent}: the origin is the
+     * displacement from the planet frame in metres, the name is diagnostics only (a Java
+     * {@code null} means "unnamed"). Returns the new frame id (>= 1), or 0 on failure with
+     * the reason in {@code abiLastErrorCode()}.
+     */
+    public static native int cosmosFrameAddSatellite(long world, long parent, String name,
+            double ox, double oy, double oz);
+    /** The level a frame declares; -1 = unannotated, -2 = the frame does not exist. */
+    public static native int cosmosFrameLevel(long world, int frame);
+    /** A frame's human-readable name; null when it has none or the frame does not exist. */
+    public static native String cosmosFrameName(long world, int frame);
 }

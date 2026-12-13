@@ -11,6 +11,13 @@
 //!   and it reports truncation instead of silently dropping hits;
 //! - an unusable description is rejected by `cosmosBeltValidate` before anything is
 //!   derived, and a null description is reported instead of dereferenced.
+//!
+//! One entry outside the belt family is pinned here as well, because it shares the
+//! harness: `cosmosFrameAddSatellite` is the only frame constructor whose C form reports
+//! its id through an out-pointer (`uint64_t *out`) instead of returning it, so the JNI
+//! seam is what turns that back into the plain `>= 1` / `0` answer every other
+//! `cosmosFrameAdd*` gives. The belt tests already build root frames through this same
+//! dangling-`JNIEnv` seam, which is exactly what that seam needs to be checked on.
 
 use mps_core::rapier::error::last_error_code;
 use mps_cosmos::ffi::{CosmosBeltParticle, CosmosBeltSpec};
@@ -197,6 +204,124 @@ fn near_field_sample_is_budgeted_and_reports_truncation() {
         status, 0,
         "a budget that fits its capacity is not truncated"
     );
+
+    mps::cosmosWorldDestroy(test_env(), class(), w);
+}
+
+/// `cosmosFrameAddSatellite` (ABI 8) composes the C entry's `out` pointer into a plain
+/// return value, so the Java side sees the new frame id the same way it sees the id of
+/// `cosmosFrameAddChild`: `>= 1` on success, `0` on failure.
+///
+/// The Java `String` argument is `null` throughout: a non-null one would have to be
+/// converted through a live `JNIEnv`, and this mirror runs on a dangling one. `null` is the
+/// C "unnamed" satellite - the same branch the Java fixture exercises - and it is the one
+/// that decides whether the entry needs the JVM at all.
+#[test]
+fn jni_satellite_constructor_reports_the_frame_id() {
+    use std::ptr;
+
+    let w = world();
+    let root = u32::try_from(mps::cosmosFrameAddRoot(test_env(), class(), w)).unwrap();
+    assert_ne!(root, 0, "a root frame is needed for the chain");
+    let galaxy = u32::try_from(mps::cosmosFrameAddChildLeveled(
+        test_env(),
+        class(),
+        w,
+        root as i32,
+        1.0e26,
+        0.0,
+        0.0,
+        2,
+    ))
+    .unwrap();
+    assert_ne!(
+        galaxy,
+        0,
+        "a galaxy frame must build, error {}",
+        last_error_code()
+    );
+    let planet = u32::try_from(mps::cosmosFrameAddChildLeveled(
+        test_env(),
+        class(),
+        w,
+        galaxy as i32,
+        1.0e16,
+        0.0,
+        0.0,
+        6,
+    ))
+    .unwrap();
+    assert_ne!(
+        planet,
+        0,
+        "a planet frame must build, error {}",
+        last_error_code()
+    );
+
+    // A planet parent: the id comes back as the return value, and it is a new frame.
+    let moon = mps::cosmosFrameAddSatellite(
+        test_env(),
+        class(),
+        w,
+        planet as i64,
+        ptr::null_mut(),
+        3.844e8,
+        0.0,
+        0.0,
+    );
+    assert!(
+        moon >= 1,
+        "the JNI seam must report the frame id, got {moon}, error {}",
+        last_error_code()
+    );
+    assert_ne!(moon, planet as i32, "the satellite is its own frame");
+    assert_eq!(last_error_code(), 0, "a successful create leaves no error");
+
+    // A non-planet parent: `0` from the verdict, with the level rule in the error slot.
+    let refused = mps::cosmosFrameAddSatellite(
+        test_env(),
+        class(),
+        w,
+        galaxy as i64,
+        ptr::null_mut(),
+        3.844e8,
+        0.0,
+        0.0,
+    );
+    assert_eq!(refused, 0, "a galaxy cannot carry a satellite");
+    assert_eq!(
+        last_error_code(),
+        1009,
+        "the refusal must be COSMOS_FRAME_LEVEL_OUT_OF_ORDER"
+    );
+
+    // A non-finite offset is refused with the generic argument code.
+    let bad = mps::cosmosFrameAddSatellite(
+        test_env(),
+        class(),
+        w,
+        planet as i64,
+        ptr::null_mut(),
+        f64::NAN,
+        0.0,
+        0.0,
+    );
+    assert_eq!(bad, 0, "a NaN origin must be refused");
+    assert_eq!(last_error_code(), 2, "ERR_INVALID_ARGUMENT");
+
+    // A null world is the same `0`, reported as the null pointer.
+    let null_world = mps::cosmosFrameAddSatellite(
+        test_env(),
+        class(),
+        0,
+        planet as i64,
+        ptr::null_mut(),
+        1.0,
+        0.0,
+        0.0,
+    );
+    assert_eq!(null_world, 0, "a null world has no frame graph");
+    assert_eq!(last_error_code(), 1, "ERR_NULL_POINTER");
 
     mps::cosmosWorldDestroy(test_env(), class(), w);
 }

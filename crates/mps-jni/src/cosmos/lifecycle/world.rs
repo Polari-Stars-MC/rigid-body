@@ -1,4 +1,4 @@
-//! `cosmos` / `lifecycle` / `world`: 26 JNI entries.
+//! `cosmos` / `lifecycle` / `world`: 27 JNI entries.
 //!
 //! Purpose: creating, rebuilding and destroying the entities, builders and bodies.
 //! Domain: the MPS module the entries drive.
@@ -82,6 +82,56 @@ jni_space!(int cosmosFrameAddChild(long world, int parent, double dx, double dy,
     mps_cosmos::ffi::cosmos_frame_add_child(
         cw(world), parent as u32, dx, dy, dz,
     ) as jint
+});
+
+// Create a **satellite** frame under a **planet** frame (the finest level of the standard
+// chain). `parent` is a frame id in the same 1-based encoding `cosmosFrameAddChild` returns,
+// widened to `long` here to match `cosmos_frame_add_satellite`'s `u64` handle.
+//
+// Returns the new frame id (`>= 1`), or `0` on failure with the reason in `abiLastErrorCode`:
+// 1009 (`COSMOS_FRAME_LEVEL_OUT_OF_ORDER`) when the parent is not a planet frame, 1001 when
+// it does not exist, 1007 when the depth budget is spent, 2 for a non-finite offset or a name
+// that is not valid UTF-8, 4 for an over-long name, 1 for a null world.
+//
+// The C entry reports success as `1` plus a `uint64_t *out`; this wrapper composes the two so
+// the Java side gets the id directly, the shape every other `cosmosFrameAdd*` already has.
+// A Java `null` name means "unnamed", the same as `name_len == 0` on the C side, so it takes
+// the C null pointer; that path deliberately does not touch the JVM, which is what lets the
+// JNI mirror test drive it with a dangling `JNIEnv`.
+jni_e_c!(int cosmosFrameAddSatellite(env _env, class _class, long world, long parent, String name,
+        double ox, double oy, double oz) {
+    let mut out: u64 = 0;
+    let status = if name.is_null() {
+        mps_cosmos::ffi::cosmos_frame_add_satellite(
+            cw(world),
+            parent as u64,
+            std::ptr::null(),
+            0,
+            ox,
+            oy,
+            oz,
+            &mut out,
+        )
+    } else {
+        let Some(text) = crate::helper::jstring_to_string(_env, name) else {
+            er::set_error(er::ERR_INVALID_ARGUMENT, "satellite name is not a valid Java string");
+            return er::ERR_INVALID_ARGUMENT as jint;
+        };
+        mps_cosmos::ffi::cosmos_frame_add_satellite(
+            cw(world),
+            parent as u64,
+            text.as_ptr(),
+            text.len() as u32,
+            ox,
+            oy,
+            oz,
+            &mut out,
+        )
+    };
+    if status == 0 {
+        return 0;
+    }
+    out as jint
 });
 
 // Create a **spinning** frame under parent (planet-fixed frame): angular velocity (wx,wy,wz) rad/s.

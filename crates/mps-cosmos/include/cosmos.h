@@ -423,8 +423,16 @@
  *   `cosmos_flight_principal_inertia_out`), so a trim answer can be judged
  *   against the host's own inertia tensor instead of the thin-disc estimate.
  *   No existing symbol changed.
+ * - `8`: additive only — the satellite constructor
+ *   `cosmos_frame_add_satellite`, the C shape of `FrameGraph::add_satellite`.
+ *   Two parameters are new to this ABI: the satellite's **name** as a UTF-8
+ *   `name` / `name_len` byte pair (the same shape `cosmos_frame_set_name`
+ *   already publishes) and the `uint64_t *out` that receives the new frame id,
+ *   plus a 64-bit `parent` handle. The entry is a new symbol; every existing
+ *   symbol, struct field and constant is unchanged, so a host compiled against
+ *   a `7` header keeps loading without a rebuild.
  */
-#define COSMOS_ABI_VERSION 7
+#define COSMOS_ABI_VERSION 8
 
 /**
  * The world-level planet override's "infer it from the central body" code, the
@@ -2277,6 +2285,62 @@ uint32_t cosmos_frame_add_child_leveled(struct CosmosWorld *world,
                                         double dy,
                                         double dz,
                                         uint32_t level);
+
+/**
+ * Create a **satellite** frame under the planet frame `parent` (the finest level of the standard chain, ).
+ *
+ * This is the C shape of `FrameGraph::add_satellite`. [`cosmos_frame_add_child_leveled`]
+ * with `level = COSMOS_LEVEL_SATELLITE` would accept any strictly shallower parent, so
+ * `Universe -> Satellite` (or a satellite hung under a barycentre) could be built without
+ * a word and reported only later by `validate_structure`. A satellite is defined as a body
+ * orbiting a **planet**, so this entry applies that rule at the first moment a caller can
+ * be told: a parent whose declared level is anything other than `COSMOS_LEVEL_PLANET`
+ * yields `COSMOS_FRAME_LEVEL_OUT_OF_ORDER` and **allocates no frame**. An unannotated
+ * parent (no declared level, e.g. a plain [`cosmos_frame_add_root`] tree) is accepted for
+ * the same compatibility reason as [`cosmos_frame_add_sector`]: old graphs carry no level
+ * information, and such a graph is still reported by the validator as
+ * `SatelliteOutsidePlanet`.
+ *
+ * `name` / `name_len` is the satellite's **human-readable name** as UTF-8 bytes
+ * (`"Moon"`, `"ISS"`) - the same shape as [`cosmos_frame_set_name`], for the same reason:
+ * it enters no computation, only diagnostics / recording / archives. A null `name` or
+ * `name_len == 0` means "unnamed". Names are **not** unique keys: two satellites of one
+ * planet may share a name, and nothing looks a satellite up by name.
+ *
+ * `(ox, oy, oz)` is the displacement from the planet frame's origin in metres - identical
+ * to [`cosmos_frame_add_child`]'s offset shape. A non-finite component is refused before
+ * anything is allocated.
+ *
+ * On success the **new frame id** (the same `>= 1` 1-based handle every frame entry uses,
+ * widened to 64 bits here so the out-parameter does not need a second width convention)
+ * is written to `out` and `1` is returned. On any failure it returns `0`, **`out` is not
+ * written** (a rejected call can never be mistaken for a frame id the caller forgot to
+ * initialise; the same rule as [`cosmos_flight_principal_inertia_out`]), and the thread's
+ * error slot carries the reason:
+ *
+ * - `ERR_NULL_POINTER`: null `world`, or null `out`.
+ * - `ERR_INVALID_ARGUMENT`: a non-finite offset, or a `name` that is not valid UTF-8.
+ * - `ERR_CAPACITY`: `name_len` above the output cap.
+ * - `COSMOS_FRAME_UNKNOWN_FRAME`: `parent` does not exist in this world. This covers the
+ *   1-based encoding's `0` ("no frame") and any handle wider than the frame table as well,
+ *   because both decode to a frame that cannot exist.
+ * - `COSMOS_FRAME_LEVEL_OUT_OF_ORDER`: `parent` exists but is not a planet frame; also
+ *   the same-level case "a satellite under a satellite".
+ * - `COSMOS_FRAME_DEPTH_EXCEEDED`: the parent already sits at `MAX_FRAME_DEPTH`.
+ *
+ * A satellite frame is the **leaf** of the chain, so its orientation / velocities start at
+ * the defaults (identity, not spinning, origin at rest); [`cosmos_frame_set_rotation`],
+ * [`cosmos_frame_set_angular_velocity`] and friends change them afterwards.
+ *
+ */
+uint32_t cosmos_frame_add_satellite(struct CosmosWorld *world,
+                                    uint64_t parent,
+                                    const uint8_t *name,
+                                    uint32_t name_len,
+                                    double ox,
+                                    double oy,
+                                    double oz,
+                                    uint64_t *out);
 
 /**
  * Set a frame's origin to the **mass-weighted barycentre** of several mass points (multi-star anchoring, ).

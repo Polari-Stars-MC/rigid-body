@@ -51,12 +51,12 @@
 | 指标 | 数值 |
 | --- | --- |
 | 工作区 crate | 19 |
-| 测试数（`mps-test`，镜像全部 crate） | 2717 |
+| 测试数（`mps-test`，镜像全部 crate） | 2721 |
 | `mps-formula` 子模块（学科 + 科学家）/ 公开函数 | 147 / 977 |
-| `mps-core` C 导出（`pub extern "C"`） | 1141 |
-| `mps-cosmos` C 导出（`cosmos_*`） | 155 |
+| `mps-core` C 导出（`pub extern "C"`） | 1142 |
+| `mps-cosmos` C 导出（`cosmos_*`） | 156 |
 | `mps-formula` C 导出 | 163 |
-| JNI 入口（`MPSNative` 方法） | 939 |
+| JNI 入口（`MPSNative` 方法） | 940 |
 | 内置天体 / 卫星 | 10 / 30 |
 | 可选重力模型 / 轨道积分器 | 4 / 6 |
 <!-- metrics:end -->
@@ -161,6 +161,29 @@ java -cp out org.polaris2023.mps.MPSTest "$PWD/target/release/libmps.so"
 ```
 
 `world_step` 返回 `void`：被拒的步进不会给你返回值，只能从错误槽看（`abiLastErrorCode()`）。错误槽是线程本地的，而且**每个 cdylib 一份**——同时装了 `mps-jni` 和 `mps-ffm`，就要向产生错误的那一个去读。
+
+#### 可直接复制的最小工程
+
+`crates/mps-test/java/quickstart/` 是同一件事的无脚手架版本：`MPSNative.java` 只声明示例用到的 native，`Quickstart.java` 建世界、铺地面、丢一个立方体、步进 60 次后读回 y，最后销毁世界并验证二次销毁被拒。不需要 Maven / Gradle，在仓库根目录执行（把 `<mps.dll>` 换成本机库的绝对路径，Linux / macOS 换成 `libmps.so` / `libmps.dylib`）：
+
+```powershell
+cargo build -p mps-jni
+javac -d out crates/mps-test/java/quickstart/org/polaris2023/mps/MPSNative.java crates/mps-test/java/quickstart/org/polaris2023/mps/Quickstart.java
+java --enable-preview -cp out org.polaris2023.mps.Quickstart --native "<mps.dll>"
+```
+
+输出（末位随构建模式与平台有微小差异；下面的结果在 JDK 21 与 JDK 17 上一致）：
+
+```text
+native library: <mps.dll>
+mps ABI version: 5
+cube y before stepping: 2.0000 m
+cube y after 60 steps of 0.016667 s: 0.4998 m
+second worldDestroy rejected with ERR_INVALID_ARGUMENT (2)
+quickstart ok
+```
+
+读位姿走 `rigidBodyGetTranslation`，它返回一个新的 `double[3]`，所以示例既不需要 native 缓冲，也不需要 `java.lang.foreign`；每帧都读姿态的宿主应当改用 out 参数版 `rigidBodyGetTranslationOut` 或共享内存竞技场，省掉每次调用的分配。二次 `worldDestroy` 拿到 `ERR_INVALID_ARGUMENT (2)`：JNI 层在进入 C 之前就拒绝已销毁的句柄，C 宿主直接传死指针时由注册表检查得到同一个错误码。
 
 ### 2. 热循环：共享内存竞技场（每帧只调一次 JNI）
 

@@ -37,6 +37,16 @@
 //! - and the parser is not silently dropping Rust invocations, so a
 //!   pass cannot come from a short canonical list.
 //!
+//! One directory under the same root is *not* a fixture:
+//! `crates/mps-test/java/quickstart/` is the host-facing walkthrough the READMEs
+//! tell a reader to copy, and it keeps its program in `Quickstart.java` next to
+//! the declarations instead of splitting into `MPSTest.java`. The fixture walk
+//! skips it ([`tests::fixture_declaration_files`]) and
+//! `quickstart_declarations_match_the_canonical_export_list` holds it to the same
+//! rule separately — a declaration half is a copy of the canonical surface
+//! whichever directory it lives in, so an example that only documents the API is
+//! exactly the copy that drifts when the ABI moves.
+//!
 //! The previous version of this file compared the fixtures against a second,
 //! hand-rolled Rust parser in the test itself and only checked "a declaration
 //! with this name exists with this signature". That one-way check is folded into
@@ -77,6 +87,10 @@ mod tests {
     /// fuzzy name conversion.
     const NAMING_ALLOWLIST: &[(&str, &str)] = &[];
 
+    /// The host-facing example, not a smoke fixture: it keeps `Quickstart.main`
+    /// beside its declarations, so the split checks below skip it.
+    const QUICKSTART_EXAMPLE: &str = "quickstart";
+
     fn collect_fixture_files(dir: &Path, out: &mut Vec<PathBuf>) {
         let Ok(entries) = fs::read_dir(dir) else {
             return;
@@ -98,6 +112,20 @@ mod tests {
             .and_then(|rel| rel.components().next())
             .map(|part| part.as_os_str().to_string_lossy().into_owned())
             .unwrap_or_else(|| path.display().to_string())
+    }
+
+    /// The sorted declaration halves of the nine smoke fixtures.
+    ///
+    /// [`QUICKSTART_EXAMPLE`] is filtered out here rather than excluded in
+    /// [`collect_fixture_files`]: the walk stays a plain "every `MPSNative.java`
+    /// below `java_root`" so a quickstart that vanished would still be a failure
+    /// of its own test, and the two fixture tests keep asserting the same nine.
+    fn fixture_declaration_files(java_root: &Path) -> Vec<PathBuf> {
+        let mut files = Vec::new();
+        collect_fixture_files(java_root, &mut files);
+        files.retain(|path| scenario_of(java_root, path) != QUICKSTART_EXAMPLE);
+        files.sort();
+        files
     }
 
     /// Read one half of a scenario, treating "missing" and "empty" as failures
@@ -235,6 +263,73 @@ mod tests {
             .collect()
     }
 
+    /// One declaration half against the canonical export list.
+    ///
+    /// Returns the failure lines instead of panicking so a single run reports every
+    /// drifted declaration: a name no macro exports, a signature that no longer
+    /// matches its export, and a name declared twice (a duplicate is how a stale
+    /// signature survives a manual edit). An empty declaration block is a panic,
+    /// not a failure line, because it would make every per-method check vacuous.
+    fn compare_declarations(
+        scenario: &str,
+        path: &Path,
+        source: &str,
+        canonical: &BTreeMap<String, gen_java_natives::NativeDecl>,
+    ) -> Vec<String> {
+        let mut failures = Vec::new();
+        let methods = parse_java_methods(source, path);
+
+        assert!(
+            !methods.is_empty(),
+            "{scenario}: {} declares no `public static native` method at all",
+            path.display()
+        );
+
+        let mut seen: BTreeMap<&str, usize> = BTreeMap::new();
+        for method in &methods {
+            *seen.entry(method.name.as_str()).or_insert(0) += 1;
+        }
+        for (name, count) in seen {
+            if count > 1 {
+                failures.push(format!(
+                    "{scenario}: declares `{name}` {count} times, so a stale signature \
+                     can survive next to the current one"
+                ));
+            }
+        }
+
+        for method in &methods {
+            let Some(export) = canonical.get(&method.name) else {
+                if !NAMING_ALLOWLIST
+                    .iter()
+                    .any(|(name, _)| *name == method.name)
+                {
+                    failures.push(format!(
+                        "{scenario}: declares `{}`, which no `jni!` / `jni_e_c` / \
+                         `jni_space!` invocation exports",
+                        method.signature()
+                    ));
+                }
+                continue;
+            };
+            let export_args = export
+                .args
+                .iter()
+                .map(|(ty, _)| ty.clone())
+                .collect::<Vec<_>>();
+            if export.ret != method.ret || export_args != method.args {
+                failures.push(format!(
+                    "{scenario}: `{}` is declared as {}, but mps-jni exports {}",
+                    method.name,
+                    method.signature(),
+                    export.signature()
+                ));
+            }
+        }
+
+        failures
+    }
+
     /// Every `public static native` in the nine declaration halves must be
     /// exactly the declaration its Rust macro expands to.
     ///
@@ -247,13 +342,12 @@ mod tests {
         let canonical = canonical_declarations();
 
         let java_root = project_root().join("crates/mps-test/java");
-        let mut files = Vec::new();
-        collect_fixture_files(&java_root, &mut files);
-        files.sort();
+        let files = fixture_declaration_files(&java_root);
         assert_eq!(
             files.len(),
             9,
-            "expected the nine MPSNative.java declaration halves"
+            "expected the nine MPSNative.java declaration halves (the quickstart \
+             example is checked by its own test)"
         );
 
         let mut failures = Vec::new();
@@ -266,60 +360,67 @@ mod tests {
                     continue;
                 }
             };
-            let methods = parse_java_methods(&source, path);
-
-            assert!(
-                !methods.is_empty(),
-                "{scenario}: {} declares no `public static native` method at all",
-                path.display()
-            );
-
-            let mut seen: BTreeMap<&str, usize> = BTreeMap::new();
-            for method in &methods {
-                *seen.entry(method.name.as_str()).or_insert(0) += 1;
-            }
-            for (name, count) in seen {
-                if count > 1 {
-                    failures.push(format!(
-                        "{scenario}: declares `{name}` {count} times, so a stale signature \
-                         can survive next to the current one"
-                    ));
-                }
-            }
-
-            for method in &methods {
-                let Some(export) = canonical.get(&method.name) else {
-                    if !NAMING_ALLOWLIST
-                        .iter()
-                        .any(|(name, _)| *name == method.name)
-                    {
-                        failures.push(format!(
-                            "{scenario}: declares `{}`, which no `jni!` / `jni_e_c` / \
-                             `jni_space!` invocation exports",
-                            method.signature()
-                        ));
-                    }
-                    continue;
-                };
-                let export_args = export
-                    .args
-                    .iter()
-                    .map(|(ty, _)| ty.clone())
-                    .collect::<Vec<_>>();
-                if export.ret != method.ret || export_args != method.args {
-                    failures.push(format!(
-                        "{scenario}: `{}` is declared as {}, but mps-jni exports {}",
-                        method.name,
-                        method.signature(),
-                        export.signature()
-                    ));
-                }
-            }
+            failures.extend(compare_declarations(&scenario, path, &source, &canonical));
         }
 
         assert!(
             failures.is_empty(),
             "JNI fixture/export drift:\n{}",
+            failures.join("\n")
+        );
+    }
+
+    /// The quickstart example the READMEs tell a host to copy declares only
+    /// natives the engine exports, with the canonical signature.
+    ///
+    /// It is deliberately not one of the nine fixtures and is skipped by the split
+    /// checks: it is a two-command walkthrough (`javac` / `java`, no Maven or
+    /// Gradle) with its program in `Quickstart.java`, so the "declarations half
+    /// plus `MPSTest.java`" shape does not apply. The risk is the same, though: an
+    /// example's declaration copy is what a reader trusts, and it is the copy that
+    /// silently rots when the ABI moves. This test is that half of the guard.
+    #[test]
+    fn quickstart_declarations_match_the_canonical_export_list() {
+        let canonical = canonical_declarations();
+
+        let example = project_root()
+            .join("crates/mps-test/java")
+            .join(QUICKSTART_EXAMPLE);
+        let declarations = example
+            .join("org")
+            .join("polaris2023")
+            .join("mps")
+            .join("MPSNative.java");
+        let source = read_half(&declarations, QUICKSTART_EXAMPLE, "declaration")
+            .unwrap_or_else(|message| panic!("{message}"));
+
+        let mut failures =
+            compare_declarations(QUICKSTART_EXAMPLE, &declarations, &source, &canonical);
+
+        // The copy-paste commands in both READMEs start the example through
+        // `org.polaris2023.mps.Quickstart`, so the program half must keep that
+        // entry point.
+        let program = example
+            .join("org")
+            .join("polaris2023")
+            .join("mps")
+            .join("Quickstart.java");
+        match read_half(&program, QUICKSTART_EXAMPLE, "program") {
+            Ok(program_source) => {
+                if !program_source.contains("public static void main(") {
+                    failures.push(format!(
+                        "{QUICKSTART_EXAMPLE}: {} declares no `public static void main`, so \
+                         the README command has no entry point to run",
+                        program.display()
+                    ));
+                }
+            }
+            Err(message) => failures.push(message),
+        }
+
+        assert!(
+            failures.is_empty(),
+            "quickstart/export drift:\n{}",
             failures.join("\n")
         );
     }
@@ -467,17 +568,19 @@ mod tests {
     /// - every `MPSNative.java` declares at least one native and declares no
     ///   `main` (the program must not drift back into the declarations file).
     ///
-    /// A missing or empty half is reported as a failure, never skipped.
+    /// A missing or empty half is reported as a failure, never skipped. The
+    /// quickstart example is not one of these scenarios — it has no `MPSTest.java`
+    /// and is filtered out by [`fixture_declaration_files`]; its own test checks
+    /// the two files it does have.
     #[test]
     fn every_scenario_splits_its_program_from_its_declarations() {
         let java_root = project_root().join("crates/mps-test/java");
-        let mut files = Vec::new();
-        collect_fixture_files(&java_root, &mut files);
-        files.sort();
+        let files = fixture_declaration_files(&java_root);
         assert_eq!(
             files.len(),
             9,
-            "expected the nine MPSNative.java declaration halves under {}",
+            "expected the nine MPSNative.java declaration halves under {} (the quickstart \
+             example is checked by its own test)",
             java_root.display()
         );
 

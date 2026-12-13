@@ -158,7 +158,15 @@ fn frame_arg(frame: u32) -> FrameId {
 ///   `cosmos_flight_principal_inertia_out`), so a trim answer can be judged
 ///   against the host's own inertia tensor instead of the thin-disc estimate.
 ///   No existing symbol changed.
-pub const COSMOS_ABI_VERSION: u32 = 7;
+/// - `8`: additive only — the satellite constructor
+///   `cosmos_frame_add_satellite`, the C shape of `FrameGraph::add_satellite`.
+///   Two parameters are new to this ABI: the satellite's **name** as a UTF-8
+///   `name` / `name_len` byte pair (the same shape `cosmos_frame_set_name`
+///   already publishes) and the `uint64_t *out` that receives the new frame id,
+///   plus a 64-bit `parent` handle. The entry is a new symbol; every existing
+///   symbol, struct field and constant is unchanged, so a host compiled against
+///   a `7` header keeps loading without a rebuild.
+pub const COSMOS_ABI_VERSION: u32 = 8;
 
 /// Return the `cosmos.h` ABI version (see [`COSMOS_ABI_VERSION`] for history).
 ///
@@ -2329,6 +2337,125 @@ pub extern "C" fn cosmos_frame_add_child_leveled(
             Err(e) => {
                 set_error(ERR_INVALID_ARGUMENT, "frame add_child_leveled rejected");
                 frame_error_code(e)
+            }
+        }
+    })
+}
+
+/// Create a **satellite** frame under the planet frame `parent` (the finest level of the standard chain, ).
+///
+/// This is the C shape of `FrameGraph::add_satellite`. [`cosmos_frame_add_child_leveled`]
+/// with `level = COSMOS_LEVEL_SATELLITE` would accept any strictly shallower parent, so
+/// `Universe -> Satellite` (or a satellite hung under a barycentre) could be built without
+/// a word and reported only later by `validate_structure`. A satellite is defined as a body
+/// orbiting a **planet**, so this entry applies that rule at the first moment a caller can
+/// be told: a parent whose declared level is anything other than `COSMOS_LEVEL_PLANET`
+/// yields `COSMOS_FRAME_LEVEL_OUT_OF_ORDER` and **allocates no frame**. An unannotated
+/// parent (no declared level, e.g. a plain [`cosmos_frame_add_root`] tree) is accepted for
+/// the same compatibility reason as [`cosmos_frame_add_sector`]: old graphs carry no level
+/// information, and such a graph is still reported by the validator as
+/// `SatelliteOutsidePlanet`.
+///
+/// `name` / `name_len` is the satellite's **human-readable name** as UTF-8 bytes
+/// (`"Moon"`, `"ISS"`) - the same shape as [`cosmos_frame_set_name`], for the same reason:
+/// it enters no computation, only diagnostics / recording / archives. A null `name` or
+/// `name_len == 0` means "unnamed". Names are **not** unique keys: two satellites of one
+/// planet may share a name, and nothing looks a satellite up by name.
+///
+/// `(ox, oy, oz)` is the displacement from the planet frame's origin in metres - identical
+/// to [`cosmos_frame_add_child`]'s offset shape. A non-finite component is refused before
+/// anything is allocated.
+///
+/// On success the **new frame id** (the same `>= 1` 1-based handle every frame entry uses,
+/// widened to 64 bits here so the out-parameter does not need a second width convention)
+/// is written to `out` and `1` is returned. On any failure it returns `0`, **`out` is not
+/// written** (a rejected call can never be mistaken for a frame id the caller forgot to
+/// initialise; the same rule as [`cosmos_flight_principal_inertia_out`]), and the thread's
+/// error slot carries the reason:
+///
+/// - `ERR_NULL_POINTER`: null `world`, or null `out`.
+/// - `ERR_INVALID_ARGUMENT`: a non-finite offset, or a `name` that is not valid UTF-8.
+/// - `ERR_CAPACITY`: `name_len` above the output cap.
+/// - `COSMOS_FRAME_UNKNOWN_FRAME`: `parent` does not exist in this world. This covers the
+///   1-based encoding's `0` ("no frame") and any handle wider than the frame table as well,
+///   because both decode to a frame that cannot exist.
+/// - `COSMOS_FRAME_LEVEL_OUT_OF_ORDER`: `parent` exists but is not a planet frame; also
+///   the same-level case "a satellite under a satellite".
+/// - `COSMOS_FRAME_DEPTH_EXCEEDED`: the parent already sits at `MAX_FRAME_DEPTH`.
+///
+/// A satellite frame is the **leaf** of the chain, so its orientation / velocities start at
+/// the defaults (identity, not spinning, origin at rest); [`cosmos_frame_set_rotation`],
+/// [`cosmos_frame_set_angular_velocity`] and friends change them afterwards.
+///
+#[unsafe(no_mangle)]
+pub extern "C" fn cosmos_frame_add_satellite(
+    world: *mut CosmosWorld,
+    parent: u64,
+    name: *const u8,
+    name_len: u32,
+    ox: f64,
+    oy: f64,
+    oz: f64,
+    out: *mut u64,
+) -> u32 {
+    ffi_guard(0, || {
+        let Some(w) = (unsafe { cosmos_world_mut(world, "") }) else {
+            if world.is_null() {
+                set_error(ERR_NULL_POINTER, "cosmos world is null");
+            }
+            return 0;
+        };
+        // The id has no other carrier (the return value is the 0/1 verdict), so a null
+        // `out` is a caller bug rather than "I do not want the id".
+        if out.is_null() {
+            set_error(ERR_NULL_POINTER, "out is null");
+            return 0;
+        }
+        if !finite(&[ox, oy, oz]) {
+            set_error(ERR_INVALID_ARGUMENT, "satellite origin must be finite");
+            return 0;
+        }
+        // An empty name and null mean the same ("no name"), exactly as in
+        // `cosmos_frame_set_name`: an archive has one representation of "no name", and
+        // `FrameGraph::set_name` normalises the empty string to `None` for that reason.
+        let text = if name.is_null() || name_len == 0 {
+            None
+        } else {
+            if name_len > MAX_OUTPUT_CAPACITY {
+                set_error(ERR_CAPACITY, "name is too long");
+                return 0;
+            }
+            // SAFETY: the caller guarantees `name` has `name_len` readable bytes.
+            let bytes = unsafe { std::slice::from_raw_parts(name, name_len as usize) };
+            match std::str::from_utf8(bytes) {
+                Ok(s) => Some(s),
+                Err(_) => {
+                    set_error(ERR_INVALID_ARGUMENT, "name must be valid UTF-8");
+                    return 0;
+                }
+            }
+        };
+        // A 64-bit handle wider than the frame table is not a frame either: it decodes to
+        // "no frame" (`0`) and takes the same `COSMOS_FRAME_UNKNOWN_FRAME` path, so an
+        // out-of-range value is refused instead of being truncated into a real handle.
+        let parent = frame_arg(u32::try_from(parent).unwrap_or(0));
+        match w.frames_mut().graph_mut().add_satellite(
+            parent,
+            text.unwrap_or(""),
+            Offset::new(ox, oy, oz),
+        ) {
+            Ok(id) => {
+                // SAFETY: `out` was checked non-null above and the caller guarantees it
+                // points at one writable `u64`.
+                unsafe { *out = u64::from(id.index()) + 1 };
+                1
+            }
+            Err(e) => {
+                // The return value is the verdict, so the specific `COSMOS_FRAME_*` code
+                // goes into the error slot - the frame-graph entries that return the code
+                // inline cannot be copied here without losing the 0/1 contract.
+                set_error(frame_error_code(e), "frame add_satellite rejected");
+                0
             }
         }
     })

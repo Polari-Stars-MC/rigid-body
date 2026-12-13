@@ -17,7 +17,13 @@ jni!(long worldCreate(double gravity_x, double gravity_y, double gravity_z) { to
 jni!(void worldDestroy(long world) {
     let world_ptr = wm(world);
     if world_ptr.is_null() {
-        wo::world_destroy(world_ptr);
+        // `wm` already reported a stale or forged handle as
+        // `ERR_INVALID_ARGUMENT`. Only a literal zero is handed to the C entry,
+        // which reports `ERR_NULL_POINTER`; calling it with a stale handle would
+        // overwrite the precise code with the null one.
+        if world == 0 {
+            wo::world_destroy(world_ptr);
+        }
         return;
     }
     let detached = crate::rapier::events::detach_world_listeners(world_ptr);

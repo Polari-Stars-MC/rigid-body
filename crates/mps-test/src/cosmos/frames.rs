@@ -636,6 +636,280 @@ mod tests {
         );
     }
 
+    // ---------------------------------------------------- The satellite constructor at the C ABI
+
+    /// `cosmos_frame_add_satellite` (ABI 8) is the C shape of `add_satellite`: a **planet** parent
+    /// yields a frame that carries the declared level, the name and the offset the caller passed,
+    /// and the new id arrives through the `out` pointer with `1` as the verdict.
+    ///
+    /// The wire contract pinned here is the one a C or Java host codes against: the id is 1-based
+    /// (the same encoding every other frame entry returns), the name crosses as UTF-8 **bytes**
+    /// (the same shape `cosmos_frame_set_name` already uses), and the offset is measured in the
+    /// **planet** frame - the in-frame coordinate is the authoritative one, so no root-frame
+    /// subtraction is involved anywhere.
+    #[test]
+    fn ffi_add_satellite_creates_a_named_frame_under_a_planet() {
+        use mps_cosmos::ffi::{
+            cosmos_frame_add_child_leveled, cosmos_frame_add_root, cosmos_frame_add_satellite,
+            cosmos_frame_level, cosmos_frame_name_len, cosmos_frame_name_out,
+            cosmos_world_frame_count,
+        };
+
+        let mut w = world();
+        mps_cosmos::ffi::cosmos_register_world(&mut w);
+
+        // The shortest chain that declares the levels the rule talks about: an unannotated root
+        // (the compatibility path for old graphs, which carries no level to compare against)
+        // -> a Galaxy -> a Planet.
+        let root = cosmos_frame_add_root(&mut w);
+        let galaxy = cosmos_frame_add_child_leveled(&mut w, root, 1.0e26, 0.0, 0.0, 2);
+        let planet = cosmos_frame_add_child_leveled(&mut w, galaxy, 1.0e16, 0.0, 0.0, 6);
+        assert_eq!(
+            (root, galaxy, planet),
+            (1, 2, 3),
+            "the chain builds in order"
+        );
+        assert_eq!(cosmos_world_frame_count(&w), 3);
+
+        let mut out = 0u64;
+        let status = cosmos_frame_add_satellite(
+            &mut w,
+            u64::from(planet),
+            b"Moon".as_ptr(),
+            b"Moon".len() as u32,
+            3.844e8,
+            0.0,
+            0.0,
+            &mut out,
+        );
+        assert_eq!(status, 1, "a planet parent must create a satellite frame");
+        assert_eq!(
+            out, 4,
+            "out receives the 1-based frame id, not the 0-based index"
+        );
+        assert_eq!(cosmos_world_frame_count(&w), 4);
+        assert_eq!(
+            cosmos_frame_level(&w, out as u32),
+            7,
+            "the new frame declares the satellite rank"
+        );
+
+        // The name that crossed the ABI as bytes comes back byte for byte.
+        let len = cosmos_frame_name_len(&w, out as u32);
+        assert_eq!(len, 4, "the four bytes of \"Moon\" were stored");
+        let mut buf = vec![0u8; len as usize];
+        assert_eq!(
+            cosmos_frame_name_out(&w, out as u32, buf.as_mut_ptr(), len as u32),
+            len
+        );
+        assert_eq!(buf, b"Moon");
+
+        // The frame graph's own view: parent, level, name and the in-frame offset.
+        let id = FrameId::from_index((out - 1) as u32);
+        let graph = w.frames().graph();
+        let frame = graph.frame(id).expect("the new frame exists");
+        assert_eq!(frame.parent(), Some(FrameId::from_index(planet - 1)));
+        assert_eq!(frame.level(), Some(FrameLevel::Satellite));
+        assert_eq!(frame.name(), Some("Moon"));
+        assert_eq!(
+            frame.origin().xyz().0.to_bits(),
+            3.844e8f64.to_bits(),
+            "the offset is stored exactly as given (it is the planet-frame distance)"
+        );
+
+        // The satellite is the leaf of the chain: hanging anything under it exceeds the budget.
+        assert_eq!(
+            graph.depth(id),
+            Ok(3),
+            "root -> galaxy -> planet -> satellite"
+        );
+    }
+
+    /// Every rejection of `cosmos_frame_add_satellite` is `0` plus a reason in the thread's error
+    /// slot, and **`out` is never written**: with the verdict and the id in different channels, a
+    /// stale `out` value must not be mistaken for a frame this call created.
+    ///
+    /// The specific `COSMOS_FRAME_*` code has nowhere else to go (the return value is the 0/1
+    /// verdict), so it travels in the error slot - which is what lets a host tell "the parent is
+    /// not a planet" (1009) from "there is no such frame" (1001).
+    #[test]
+    fn ffi_add_satellite_refuses_without_writing_out() {
+        use mps_cosmos::ffi::{
+            COSMOS_FRAME_LEVEL_OUT_OF_ORDER, COSMOS_FRAME_UNKNOWN_FRAME,
+            cosmos_frame_add_child_leveled, cosmos_frame_add_root, cosmos_frame_add_satellite,
+            cosmos_world_frame_count,
+        };
+        use mps_formula::error::{ERR_INVALID_ARGUMENT, ERR_NULL_POINTER, error_code};
+        use std::ptr;
+
+        let mut w = world();
+        mps_cosmos::ffi::cosmos_register_world(&mut w);
+        let root = cosmos_frame_add_root(&mut w);
+        let galaxy = cosmos_frame_add_child_leveled(&mut w, root, 1.0e26, 0.0, 0.0, 2);
+        let planet = cosmos_frame_add_child_leveled(&mut w, galaxy, 1.0e16, 0.0, 0.0, 6);
+        let before = cosmos_world_frame_count(&w);
+
+        // A parent that declares another level: a satellite orbits a planet, not a galaxy.
+        let mut out = u64::MAX;
+        assert_eq!(
+            cosmos_frame_add_satellite(
+                &mut w,
+                u64::from(galaxy),
+                b"Moon".as_ptr(),
+                4,
+                3.844e8,
+                0.0,
+                0.0,
+                &mut out,
+            ),
+            0,
+            "a galaxy cannot carry a satellite"
+        );
+        assert_eq!(
+            error_code(),
+            COSMOS_FRAME_LEVEL_OUT_OF_ORDER,
+            "the refusal must name the level rule"
+        );
+        assert_eq!(out, u64::MAX, "a rejected call must not write out");
+
+        // The same-level case: a satellite frame is the leaf, so "a moon of a moon" is the same
+        // code rather than a depth error.
+        let mut moon = 0u64;
+        assert_eq!(
+            cosmos_frame_add_satellite(
+                &mut w,
+                u64::from(planet),
+                b"Moon".as_ptr(),
+                4,
+                3.844e8,
+                0.0,
+                0.0,
+                &mut moon,
+            ),
+            1
+        );
+        let mut out = u64::MAX;
+        assert_eq!(
+            cosmos_frame_add_satellite(
+                &mut w,
+                moon,
+                b"Tiny".as_ptr(),
+                4,
+                1.0e4,
+                0.0,
+                0.0,
+                &mut out,
+            ),
+            0,
+            "a satellite under a satellite is refused"
+        );
+        assert_eq!(error_code(), COSMOS_FRAME_LEVEL_OUT_OF_ORDER);
+
+        // A forged handle and a handle wider than the frame table are both "no such parent";
+        // neither is truncated into a real frame id.
+        for parent in [9999u64, u64::MAX] {
+            let mut out = u64::MAX;
+            assert_eq!(
+                cosmos_frame_add_satellite(
+                    &mut w,
+                    parent,
+                    b"Ghost".as_ptr(),
+                    5,
+                    1.0,
+                    0.0,
+                    0.0,
+                    &mut out,
+                ),
+                0,
+                "parent {parent} does not exist"
+            );
+            assert_eq!(error_code(), COSMOS_FRAME_UNKNOWN_FRAME);
+            assert_eq!(out, u64::MAX);
+        }
+
+        // A non-finite offset is refused before anything is allocated.
+        for bad in [f64::NAN, f64::INFINITY] {
+            let mut out = u64::MAX;
+            assert_eq!(
+                cosmos_frame_add_satellite(
+                    &mut w,
+                    u64::from(planet),
+                    b"Bad".as_ptr(),
+                    3,
+                    bad,
+                    0.0,
+                    0.0,
+                    &mut out,
+                ),
+                0,
+                "offset {bad} is not a number"
+            );
+            assert_eq!(error_code(), ERR_INVALID_ARGUMENT);
+            assert_eq!(out, u64::MAX);
+        }
+
+        // A name that is not valid UTF-8 cannot become a frame name, so it is refused instead of
+        // being stored as mojibake.
+        let mut out = u64::MAX;
+        assert_eq!(
+            cosmos_frame_add_satellite(
+                &mut w,
+                u64::from(planet),
+                0xFFu8.to_le_bytes().as_ptr(),
+                1,
+                1.0,
+                0.0,
+                0.0,
+                &mut out,
+            ),
+            0,
+            "invalid UTF-8 must be refused"
+        );
+        assert_eq!(error_code(), ERR_INVALID_ARGUMENT);
+
+        // A null `out` is a caller bug, not "I do not want the id": the id has no other carrier.
+        assert_eq!(
+            cosmos_frame_add_satellite(
+                &mut w,
+                u64::from(planet),
+                b"Moon".as_ptr(),
+                4,
+                1.0,
+                0.0,
+                0.0,
+                ptr::null_mut(),
+            ),
+            0
+        );
+        assert_eq!(error_code(), ERR_NULL_POINTER);
+
+        // Every refusal above must leave the graph untouched: the one satellite created in the
+        // middle of this test is the only frame that was added.
+        assert_eq!(
+            cosmos_world_frame_count(&w),
+            before + 1,
+            "a refused satellite must not allocate a frame"
+        );
+
+        // A null world reports the null pointer and never touches `out`.
+        let mut out = u64::MAX;
+        assert_eq!(
+            cosmos_frame_add_satellite(
+                ptr::null_mut(),
+                u64::from(planet),
+                b"Moon".as_ptr(),
+                4,
+                1.0,
+                0.0,
+                0.0,
+                &mut out,
+            ),
+            0
+        );
+        assert_eq!(error_code(), ERR_NULL_POINTER);
+        assert_eq!(out, u64::MAX);
+    }
+
     // ---------------------------------------------------- Depth budget
 
     #[test]

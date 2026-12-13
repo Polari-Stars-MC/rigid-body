@@ -47,6 +47,10 @@
    JNI 参数边界、core 未支持入口与错误码、cosmos Satellite 级、web 回放粘贴解码；
    soft GPU policy 因 `rapier` 是 submodule 而受阻回退（§7.14）。全量测试
    **2694 passed / 0 failed / 22 ignored**。
+13. **第六轮（3 个子智能体）**：soft GPU adapter policy（含 `rapier` submodule commit
+   `a01743b4` 与 gitlink）、satellite 的 C/JNI 入口（ABI 8）、Java SDK quickstart；
+   并修掉 quickstart 暴露的无父体 collider 文档与 JNI destroy 错误码不一致（§7.15）。
+   全量测试 **2698 passed / 0 failed / 22 ignored**。
 
 ---
 
@@ -60,10 +64,10 @@
 
 | 项 | 修复前 | 修复后 |
 |---|---|---|
-| 测试数 | 2572 | 2717（`metrics.rs` 已重生成） |
-| core C 导出 | 1127 | 1141（全部为新增导出，已有名字/参数/布局未变；第五轮 +1 `world_shared_arena_descriptor`） |
-| JNI 方法 | 905 | 939 |
-| cosmos C 导出 / ABI 版本 | 151 / 6 | 155 / 7（四个新增导出分两轮：archive 前 0，第三轮无，第四轮 +3 主惯量 +1 `world_mirror_pose_blend`；第五轮无新增 cosmos 导出） |
+| 测试数 | 2572 | 2721（`metrics.rs` 已重生成） |
+| core C 导出 | 1127 | 1142（全部为新增导出，已有名字/参数/布局未变；第五轮 +1 arena 描述符，第六轮 +1 soft GPU policy） |
+| JNI 方法 | 905 | 940 |
+| cosmos C 导出 / ABI 版本 | 151 / 6 | 156 / 8（第四轮 +3 主惯量 +1 mirror blend，第六轮 +1 satellite 构造；ABI 7→8 为 additive） |
 | formula 函数 / 子模块 | 977 / 147 | 977 / 147 |
 | README 规模表 | 与 metrics 一致 | 与 metrics 一致（`readme-metrics` 已重生成） |
 
@@ -539,40 +543,70 @@
 - 失败 agent 的改动由主审逐项复核/补跑（签名、arg bounds、arena、core、cosmos 定向测试
   28 + 13 + 88 + 42 条全部通过）。
 
+### 7.15 第六轮修复（3 个子智能体）
+
+1. **soft GPU adapter policy（完成，含 submodule 提交）**：`rapier` fork 的
+   `SoftPipelineConfig` 增加 `gpu_allow_software_adapters` / `gpu_reject_virtual_adapters` /
+   `gpu_allow_f32_on_f64` 与私有 `device_config()`，`project_on_gpu` 使用它；`set_config`
+   在 policy 变化且旧锁存是 `PrecisionMismatch` 时清锁存（否则先 AUTO 再开 f32 永远回不到
+   GPU）。submodule commit `a01743b4`，父仓库 gitlink 从 `f16596b4` 更新为 `a01743b4`。
+   mps-core 新增 additive `soft_pipeline_set_gpu_adapter_policy`；parity 用例先设
+   `(FALSE, TRUE, TRUE)`，无设备分支断言 `cpu_reason != PRECISION_MISMATCH`。fork 内
+   soft_pipeline 12/12、主仓 parity 4/4。本机没有 GPU 库，`on_gpu=TRUE` 分支未执行，
+   这是接线/锁存语义验证，不是实机 parity。
+2. **satellite 的 C/JNI 入口**：新增 `cosmos_frame_add_satellite`（父帧必须 Planet，
+   拒绝时 0 + 错误槽，成功写 frame id），`COSMOS_ABI_VERSION` 7→8（additive 历史行），
+   `cosmos.h` 重生成；JNI `cosmosFrameAddSatellite` 与 `cosmos-floating-origin` fixture；
+   C 级 2 条、JNI 级 1 条测试。`cosmos-arena-read` fixture 的 ABI 断言同步到 8。
+3. **Java SDK quickstart**：新增 `crates/mps-test/java/quickstart/`（14 条 canonical native
+   声明 + `Quickstart.java`），README 中英各加可直接复制的 `javac`/`java` 命令与预期输出。
+   本机 JDK 21 与 JDK 17 均编译并实跑通过（cube 从 2.0000 m 落到 0.4998 m，销毁后二次
+   destroy 被拒）。未新增 `pom.xml`/`build.gradle`（不在允许格式内）。
+4. **quickstart 暴露的两个文档/行为问题已修**：
+   - `world_insert_collider` 的文档补充"无父体 collider 是静态几何，不会随 body 移动；
+     挂到 body 用 `world_insert_collider_with_parent`"；
+   - JNI `worldDestroy` 对已销毁句柄不再先解析成 null 再让 C 的 null 分支覆盖错误码，
+     现在返回 `ERR_INVALID_ARGUMENT` 与 C/Rust 测试一致（此前 Java 侧看到 1，头文件写 2）；
+     `world_destroy` 的 C 文档同步写明 null → `ERR_NULL_POINTER`、stale → `ERR_INVALID_ARGUMENT`。
+
+**第六轮验证（主审）**
+- 全量 `cargo test -p mps-test --lib`：**2698 passed / 0 failed / 22 ignored**（196 s）。
+- `opencl_contract` 6/6；`guards::` 44/44；`dump-metrics --check`、`readme-metrics`、
+  `abi-audit`、`web-audit` 全绿；`cargo fmt --check` 全绿。
+- `TEST_COUNT 2721`、`JNI_METHOD_COUNT 940`、`CORE_FFI_COUNT 1142`、`cosmos_ffi 156`。
+- 重建 `mps.dll` 后事件 harness 53 项检查通过；5 个 Java fixture + quickstart 编译通过，
+  quickstart 实跑通过。
+
 ---
 
 ## 8. 未完成 / 需要人类决策
 
 1. **仍然受格式白名单限制的编辑**：`.ftl`/`.yml` 已在第三轮经用户口头批准修改；
-   `AGENTS.md` 本身仍不可改（五轮都没有需要改它的项）。
+   `AGENTS.md` 本身仍不可改（六轮都没有需要改它的项）。
 2. **仍需要设计/ABI 决策**：
-   - **soft 设备路径需要 rapier submodule 改动**：`SoftPipelineConfig` 没有 adapter
-     字段，`project_on_gpu` 在 fork 内构造 `GpuConfig`；本轮尝试在 fork 加
-     `gpu_allow_f32_on_f64` 等字段，但 `rapier/` 是 submodule，改动进不了主仓库提交，
-     已完整回退。要让 f64 宿主的 soft GPU 可达，需要一次 submodule commit + gitlink bump，
-     或者由 fork 提供 per-pipeline policy 入口；
-   - C/Java 侧仍不能直接创建 satellite 帧（Rust `add_satellite` 已实现）；
-     需要 additive `cosmos_frame_add_satellite` + 头文件重生成；
    - frame group 只有 31 位（rapier `Group` 是 u32，bit0 留给默认 membership），>31 个承载体帧
-     fail-closed、失去接触；真修需要 per-collider 旁表；
+     fail-closed、失去接触；真修需要 per-collider 旁表或 fork 的 contact-pair filter hook；
    - `add_sector` 对"无 level 父帧"仍放行（兼容旧 fixture/档案），validator 仍会报；
-   - Java SDK / Maven 示例工程仍不存在（`pom.xml` 不在格式白名单内）。
+   - Java 已有可直接复制运行的单文件 quickstart，但没有 Maven/Gradle 工程
+     （`pom.xml`/`build.gradle` 不在格式白名单内，需要人类批准新增格式）；
+   - 实机 GPU parity 仍未验证（本机没有 GPU 库；soft 的 policy 接线已完成，但
+     `on_gpu=TRUE` 分支只能在有设备的机器上跑）。
 3. **需要硬件**：CANN/CUDA/OpenCL 真实返回码与 OOM 回退、GPU parity 的实机分支、
    `probe` 预热三套 kernel 的真实耗时、ARM64 内存序实测。
 4. **POA**：13 条决策已移出、`a807`/`d006`/`e007f`/`e007j`/`c907` 已勾；
    剩余条目按主题见 §3。
-5. **提交**：第五轮未 commit；提交需要 `devlog/logs/` 记录 + `devlog/main.md` 的 `log:` 行，
-   并由人工确认（前四轮已经在 `35d3810`、`aa1821a` 与 `7dd3190` 合入）。
+5. **提交**：第六轮未 commit；提交需要 `devlog/logs/` 记录 + `devlog/main.md` 的 `log:` 行，
+   并由人工确认（前五轮已经在 `35d3810`、`aa1821a`、`7dd3190` 与 `4070a2b` 合入）。
 
 ---
 
 ## 9. 限制
 
 - 审计与修复均为静态 + 本地构建验证，未在 ARM64/GPU/NPU 硬件上运行。
-- 五轮共 40 个修复子智能体的运行期测试覆盖不均：部分只做编译级验证；
+- 六轮共 43 个修复子智能体的运行期测试覆盖不均：部分只做编译级验证；
   第五轮有 4 个 agent 在收尾时失败，主审接管其改动、逐项复核并补跑定向测试；
-  全量数字仍来自主审实跑（§7.10–§7.14）。
-- 后四轮期间 8 个 agent 共用一个仓库外的构建目录，cargo 锁排队使部分 agent 未能实跑测试；
-  主审用全量 `cargo test -p mps-test --lib`、OpenCL 集成测试、五个 Java fixture 的 JDK 21 编译
+  全量数字仍来自主审实跑（§7.10–§7.15）。
+- 后五轮期间多个 agent 共用一个仓库外的构建目录，cargo 锁排队使部分 agent 未能实跑测试；
+  主审用全量 `cargo test -p mps-test --lib`、OpenCL 集成测试、六个 Java 目录的 JDK 21 编译
   与事件 harness 的真实 JVM 运行补上了证据。
 - `devlog/POA.md` 行号按 2026-12-12 快照，第三轮清理后部分行号已移动。

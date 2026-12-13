@@ -32,6 +32,7 @@
 //! | `soft_pipeline_set_cancel` | force cancellation against the material's elastic load | off |
 //! | `soft_pipeline_set_gpu_mode` | run the limiter on a device when one is usable | off |
 //! | `soft_pipeline_set_gpu_threshold` | edge count below which the device is not used | 8192 |
+//! | `soft_pipeline_set_gpu_adapter_policy` | which adapters the probe may select | software off, virtual rejected, `f32` refused on an `f64` build |
 //! | `soft_pipeline_set_budget` | particle/edge cap; a bigger step runs with the passes off | no cap |
 //!
 //! Every switch is observable: [`soft_pipeline_get_stats`] reports what the last step
@@ -991,6 +992,54 @@ pub extern "C" fn soft_pipeline_set_gpu_threshold(world: *mut WorldHandle, min_e
             return Bool::FALSE;
         };
         with_config(world, |config| config.min_edges = min_edges as usize);
+        clear_error();
+        Bool::TRUE
+    })
+}
+
+/// Set which adapters the strain limiter may select.
+///
+/// * `allow_software` — accept a software rasteriser (WARP, lavapipe, SwiftShader) as a
+///   last resort when the machine has no real device. Off by default: those adapters
+///   usually lose to the CPU SIMD path.
+/// * `reject_virtual` — never select a virtualised adapter (VDI, remote desktop). On by
+///   default: some of those drivers hang on compute dispatch.
+/// * `allow_f32_on_f64` — in an `f64` build, accept an `f32` device instead of preferring
+///   the `f64` CPU path. Off by default, and the switch a host has to set to reach a
+///   device at all on this build: every stock kernel is `f32`, so without it the probe
+///   answers `MPS_SOFT_PIPELINE_GPU_UNAVAILABLE_PRECISION_MISMATCH` and the projection
+///   stays on the CPU.
+///
+/// The policy shapes the next probe, not a device already held: a pipeline that holds one
+/// keeps it until the policy goes `OFF`, the device is lost, or the process latches GPU
+/// compute off. Setting a wider policy than the one a `PRECISION_MISMATCH` latch was
+/// recorded under releases that latch, so "turn the device on, learn the build cannot
+/// use it, then permit `f32`" still reaches the device; every other latch (no library, a
+/// lost device, a deliberate disable) keeps its meaning.
+///
+/// # Safety
+///
+/// `world` must be a valid world pointer or null.
+#[unsafe(no_mangle)]
+pub extern "C" fn soft_pipeline_set_gpu_adapter_policy(
+    world: *mut WorldHandle,
+    allow_software: Bool,
+    reject_virtual: Bool,
+    allow_f32_on_f64: Bool,
+) -> Bool {
+    ffi_guard(Bool::FALSE, || {
+        let Some((_world_lock, world)) = (unsafe { world_mut(world) }) else {
+            set_error(
+                ERR_NULL_POINTER,
+                "soft_pipeline_set_gpu_adapter_policy: world is null",
+            );
+            return Bool::FALSE;
+        };
+        with_config(world, |config| {
+            config.gpu_allow_software_adapters = allow_software == Bool::TRUE;
+            config.gpu_reject_virtual_adapters = reject_virtual == Bool::TRUE;
+            config.gpu_allow_f32_on_f64 = allow_f32_on_f64 == Bool::TRUE;
+        });
         clear_error();
         Bool::TRUE
     })

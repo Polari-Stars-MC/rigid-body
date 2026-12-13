@@ -12,7 +12,7 @@
 #[cfg(test)]
 mod tests {
     use mps_core::rapier::error::{
-        ERR_INVALID_ARGUMENT, ERR_NOT_FOUND, ERR_UNSUPPORTED, last_error_code,
+        ERR_INVALID_ARGUMENT, ERR_NOT_FOUND, ERR_NULL_POINTER, ERR_UNSUPPORTED, last_error_code,
     };
     use mps_core::rapier::ffi::{Bool, Vec3, WorldHandle};
     use mps_core::rapier::soft_body::{
@@ -36,7 +36,8 @@ mod tests {
         soft_pipeline_get_stats, soft_pipeline_gpu_globally_disabled, soft_pipeline_lane_width,
         soft_pipeline_read_edges, soft_pipeline_read_soa_scalar, soft_pipeline_read_soa_vector,
         soft_pipeline_registry_count, soft_pipeline_set_budget, soft_pipeline_set_cancel,
-        soft_pipeline_set_gpu_mode, soft_pipeline_set_gpu_threshold, soft_pipeline_set_push_pop,
+        soft_pipeline_set_gpu_adapter_policy, soft_pipeline_set_gpu_mode,
+        soft_pipeline_set_gpu_threshold, soft_pipeline_set_push_pop,
         soft_pipeline_set_strain_limit, soft_pipeline_simd_available,
     };
     use mps_core::rapier::world::{world_create, world_destroy, world_step};
@@ -712,6 +713,24 @@ mod tests {
             soft_pipeline_set_gpu_mode(world, MPS_SOFT_PIPELINE_GPU_MODE_OFF),
             Bool::TRUE
         );
+
+        // The adapter policy belongs to the same switch: it is accepted on a live world
+        // (the fields are only reachable through this entry, so there is nothing to read
+        // back without a probe) and its only refusal is a null world.
+        assert_eq!(
+            soft_pipeline_set_gpu_adapter_policy(world, Bool::FALSE, Bool::TRUE, Bool::TRUE),
+            Bool::TRUE
+        );
+        assert_eq!(
+            soft_pipeline_set_gpu_adapter_policy(
+                std::ptr::null_mut(),
+                Bool::TRUE,
+                Bool::FALSE,
+                Bool::TRUE
+            ),
+            Bool::FALSE
+        );
+        assert_eq!(last_error_code(), ERR_NULL_POINTER);
 
         assert_eq!(soft_pipeline_disable_gpu(world), Bool::TRUE);
         assert_eq!(
