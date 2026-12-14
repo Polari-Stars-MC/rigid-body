@@ -17,7 +17,7 @@ mod tests {
     use mps_cosmos::frames::{FrameId, FrameLevel};
     use mps_cosmos::offset::{Offset, Position};
     use mps_cosmos::world::{CosmosWorld, CosmosWorldConfig, OrbitIntegration};
-    use rapier3d::prelude::{RigidBodyHandle, Vector};
+    use rapier3d::prelude::{RigidBodyHandle, RigidBodyType, Rotation, Vector};
 
     /// A small "universe root -> domain -> galaxy -> star" world with one satellite hanging in the domain.
     ///
@@ -57,7 +57,8 @@ mod tests {
             .expect("add galaxy");
 
         // One body attached to the galaxy frame (the in-frame coordinates are the authoritative values).
-        let mut b = satellite_builder(500.0, Vector::ZERO, Vector::new(0.0, 7000.0, 0.0), 0.1);
+        let mut b = satellite_builder(500.0, Vector::ZERO, Vector::new(0.0, 7000.0, 0.0), 0.1)
+            .angvel(Vector::new(-0.75, 1.25, 2.5));
         b = b.gravity_scale(0.0);
         let h = w.insert_body(b);
         w.assign_frame_local(h, galaxy, Position::new(1.5e11, 0.0, 0.0))
@@ -114,17 +115,52 @@ mod tests {
         let (mut w, domain, h) = domain_world();
         assert_eq!(w.domain_register(domain), Ok(()));
         // Dynamic before the unload (satellite_builder creates dynamic bodies).
-        assert!(w.bodies().get(h).map(|b| b.is_dynamic()).unwrap_or(false) || true);
+        assert_eq!(
+            w.bodies().get(h).map(|b| b.body_type()),
+            Some(RigidBodyType::Dynamic)
+        );
+        let body = w.bodies().get(h).expect("body exists");
+        assert_ne!(
+            body.linvel(),
+            Vector::ZERO,
+            "fixture must start with linear motion"
+        );
+        assert_ne!(body.angvel(), Vector::ZERO, "fixture must start with spin");
+        let frozen_position = w.frames().state(h).unwrap().position();
 
         assert_eq!(w.domain_unload(domain), Ok(()));
         assert_eq!(w.domain_is_loaded(domain), Some(false));
         assert_eq!(w.domain_unloaded_count(), 1);
         assert_eq!(w.domain_loaded_count(), 0);
         // Frozen: no longer a dynamic body.
-        let body = w.bodies().get(h).expect("body still exists");
-        assert!(
-            !body.is_dynamic(),
-            "it must be frozen after unload, otherwise the cache expires"
+        {
+            let body = w.bodies().get(h).expect("body still exists");
+            assert_eq!(
+                body.body_type(),
+                RigidBodyType::Fixed,
+                "it must be frozen after unload, otherwise the cache expires"
+            );
+            assert_eq!(
+                body.linvel(),
+                Vector::ZERO,
+                "freezing clears linear velocity"
+            );
+            assert_eq!(
+                body.angvel(),
+                Vector::ZERO,
+                "freezing clears angular velocity"
+            );
+        }
+        w.step(1.0);
+        let body = w
+            .bodies()
+            .get(h)
+            .expect("body remains after stepping unloaded world");
+        assert_eq!(body.body_type(), RigidBodyType::Fixed);
+        assert_eq!(
+            w.frames().state(h).unwrap().position(),
+            frozen_position,
+            "unloaded body must not advance"
         );
     }
 
@@ -152,38 +188,78 @@ mod tests {
         let (mut w, domain, h) = domain_world();
         assert_eq!(w.domain_register(domain), Ok(()));
 
-        // First let it move a few steps in the simulation to obtain a "non-trivial" state.
-        for _ in 0..5 {
-            w.step(1.0);
+        let body_frame = w.frames().state(h).expect("framed").frame();
+        let body_position = Position::new(1.5e11 + 17.0, -23.0, 31.0);
+        let body_velocity = Vector::new(12.5, -7.25, 3.125);
+        let body_angular_velocity = Vector::new(-0.75, 1.25, 2.5);
+        let domain_origin = Offset::new(4.0, -5.0, 6.0);
+        let domain_rotation =
+            Rotation::from_axis_angle(Vector::new(1.0, 2.0, -1.0).normalize(), 0.37);
+        let domain_angular_velocity = Vector::new(0.125, -0.25, 0.5);
+        {
+            let frames = w.frames_mut();
+            frames.set_local_position(h, body_position);
+            frames.set_velocity(h, body_velocity);
+            let graph = frames.graph_mut();
+            assert!(graph.set_origin(domain, domain_origin));
+            assert!(graph.set_rotation(domain, domain_rotation));
+            assert!(graph.set_angular_velocity(domain, domain_angular_velocity));
         }
-        let before_pos = w.frames().state(h).expect("framed").position();
-        let before_vel = w.frames().state(h).expect("framed").velocity;
-        let before_origin = w.frames().graph().frame(domain).unwrap().origin();
+        let before_body_type = w.bodies().get(h).expect("body exists").body_type();
 
         assert_eq!(w.domain_unload(domain), Ok(()));
+        assert_eq!(
+            w.bodies().get(h).expect("body still exists").body_type(),
+            RigidBodyType::Fixed
+        );
+        assert_eq!(
+            w.bodies().get(h).expect("body still exists").linvel(),
+            Vector::ZERO
+        );
+        assert_eq!(
+            w.bodies().get(h).expect("body still exists").angvel(),
+            Vector::ZERO
+        );
+        // Overwrite live state so a missing cache write-back cannot pass unnoticed.
+        let frames = w.frames_mut();
+        frames.set_local_position(h, Position::new(0.0, 0.0, 0.0));
+        frames.set_velocity(h, Vector::ZERO);
+        let graph = frames.graph_mut();
+        assert!(graph.set_origin(domain, Offset::new(0.0, 0.0, 0.0)));
+        assert!(graph.set_rotation(domain, Rotation::IDENTITY));
+        assert!(graph.set_angular_velocity(domain, Vector::ZERO));
+        assert!(graph.set_origin(body_frame, domain_origin));
+        assert!(graph.set_rotation(body_frame, domain_rotation));
+        assert!(graph.set_angular_velocity(body_frame, domain_angular_velocity));
         assert_eq!(w.domain_load(domain), Ok(()));
         assert_eq!(w.domain_is_loaded(domain), Some(true));
 
         let after_pos = w.frames().state(h).expect("framed").position();
         let after_vel = w.frames().state(h).expect("framed").velocity;
-        let after_origin = w.frames().graph().frame(domain).unwrap().origin();
+        let after_frame = w.frames().graph().frame(domain).unwrap();
+        let after_body_frame = w.frames().graph().frame(body_frame).unwrap();
+        let after_body = w.bodies().get(h).expect("body exists");
         assert_eq!(
-            after_pos.xyz().0.to_bits(),
-            before_pos.xyz().0.to_bits(),
-            "the in-frame x must be restored bit for bit"
+            after_pos, body_position,
+            "all in-frame position axes are restored"
         );
-        assert_eq!(after_pos.xyz().1.to_bits(), before_pos.xyz().1.to_bits());
-        assert_eq!(after_pos.xyz().2.to_bits(), before_pos.xyz().2.to_bits());
-        assert_eq!(after_vel.x.to_bits(), before_vel.x.to_bits());
         assert_eq!(
-            after_origin.xyz().0.to_bits(),
-            before_origin.xyz().0.to_bits()
+            after_vel, body_velocity,
+            "all in-frame velocity axes are restored"
         );
-        // The body type is restored too: it can move again.
-        assert!(
-            w.bodies().get(h).map(|b| b.is_dynamic()).unwrap_or(false),
-            "the body type must be restored"
+        assert_eq!(after_body.linvel(), body_velocity);
+        assert_eq!(after_body.angvel(), body_angular_velocity);
+        assert_eq!(
+            after_body.body_type(),
+            before_body_type,
+            "body type is restored"
         );
+        assert_eq!(after_frame.origin(), domain_origin);
+        assert_eq!(after_frame.rotation(), domain_rotation);
+        assert_eq!(after_frame.angular_velocity(), domain_angular_velocity);
+        assert_eq!(after_body_frame.origin(), Offset::new(1.0e20, 0.0, 0.0));
+        assert_eq!(after_body_frame.rotation(), Rotation::IDENTITY);
+        assert_eq!(after_body_frame.angular_velocity(), Vector::ZERO);
     }
 
     /// Load is idempotent.

@@ -19,6 +19,38 @@ fn index_valid(index: u32, count: u32) -> bool {
     index < count
 }
 
+fn xpbd_particle_data_valid(positions: &[Vec3], inverse_masses: &[f64]) -> bool {
+    positions.iter().all(|position| vec3_finite(*position))
+        && inverse_masses.iter().all(|mass| finite_non_negative(*mass))
+}
+
+fn xpbd_compliant_delta_lambda(
+    constraint_error: f64,
+    compliance: f64,
+    effective_weight: f64,
+    lambda: f64,
+    dt: f64,
+) -> Option<f64> {
+    let dt_squared = dt * dt;
+    let scale = dt_squared.max(compliance);
+    let (dt_weight, compliance_weight) = if scale == 0.0 {
+        // A hard constraint remains hard even when dt squared underflows.
+        (1.0, 0.0)
+    } else {
+        (dt_squared / scale, compliance / scale)
+    };
+    let denominator = effective_weight * dt_weight + compliance_weight;
+    if !denominator.is_finite() || denominator <= EPSILON {
+        return None;
+    }
+    let numerator = constraint_error * dt_weight + compliance_weight * lambda;
+    if !numerator.is_finite() {
+        return None;
+    }
+    let delta_lambda = -numerator / denominator;
+    delta_lambda.is_finite().then_some(delta_lambda)
+}
+
 fn distance_project(
     positions: &mut [Vec3],
     inverse_masses: &[f64],
@@ -46,13 +78,8 @@ fn distance_project(
     }
     let normal = delta / length;
     let c = length - rest_length;
-    let alpha = if dt > EPSILON {
-        compliance / (dt * dt)
-    } else {
-        0.0
-    };
     let delta_lambda = if compliance > 0.0 {
-        -(c + alpha * *lambda) / (wa + wb + alpha)
+        xpbd_compliant_delta_lambda(c, compliance, wa + wb, *lambda, dt)?
     } else {
         -stiffness.clamp(0.0, 1.0) * c / (wa + wb)
     };
@@ -357,7 +384,7 @@ pub extern "C" fn softbody_solve_xpbd_distance_constraints(
             set_error(ERR_NULL_POINTER, "XPBD distance pointers are null");
             return Bool::FALSE;
         }
-        if !finite_non_negative(dt) {
+        if !finite_non_negative(dt) || !(dt * dt).is_finite() {
             set_error(ERR_INVALID_ARGUMENT, "invalid XPBD distance timestep");
             return Bool::FALSE;
         }
@@ -400,22 +427,42 @@ pub extern "C" fn softbody_solve_xpbd_distance_constraints(
                 }
             }
         };
+        if !xpbd_particle_data_valid(positions, inverse_masses) {
+            set_error(ERR_INVALID_ARGUMENT, "invalid XPBD distance particle data");
+            return Bool::FALSE;
+        }
+        for constraint in constraints.iter() {
+            if !index_valid(constraint.particle_a, particle_count)
+                || !index_valid(constraint.particle_b, particle_count)
+                || !finite_non_negative(constraint.rest_length)
+                || !finite_non_negative(constraint.stiffness)
+                || !finite_non_negative(constraint.compliance)
+                || !constraint.lambda.is_finite()
+            {
+                set_error(ERR_INVALID_ARGUMENT, "invalid XPBD distance constraint");
+                return Bool::FALSE;
+            }
+        }
+        if dt == 0.0 {
+            if let Some(out_report) = unsafe { out_report.as_mut() } {
+                *out_report = SoftBodyStepReport {
+                    particle_count,
+                    constraint_count,
+                    active_particle_count: inverse_masses.iter().filter(|mass| **mass > 0.0).count()
+                        as u32,
+                    max_correction: 0.0,
+                    total_error: 0.0,
+                };
+            }
+            clear_error();
+            return Bool::TRUE;
+        }
         let mut total_error_acc = KahanSum::default();
         let mut max_correction = 0.0;
         for _ in 0..iterations.max(1) {
             total_error_acc.reset();
             max_correction = 0.0;
             for constraint in constraints.iter_mut() {
-                if !index_valid(constraint.particle_a, particle_count)
-                    || !index_valid(constraint.particle_b, particle_count)
-                    || !finite_non_negative(constraint.rest_length)
-                    || !finite_non_negative(constraint.stiffness)
-                    || !finite_non_negative(constraint.compliance)
-                    || !constraint.lambda.is_finite()
-                {
-                    set_error(ERR_INVALID_ARGUMENT, "invalid XPBD distance constraint");
-                    return Bool::FALSE;
-                }
                 let Some(error) = distance_project(
                     positions,
                     inverse_masses,
@@ -669,32 +716,86 @@ pub extern "C" fn softbody_solve_xpbd_volume_constraints(
             set_error(ERR_NULL_POINTER, "XPBD volume pointers are null");
             return Bool::FALSE;
         }
-        if !finite_non_negative(dt) {
+        if !finite_non_negative(dt) || !(dt * dt).is_finite() {
             set_error(ERR_INVALID_ARGUMENT, "invalid XPBD volume timestep");
             return Bool::FALSE;
         }
-        let positions = unsafe { slice::from_raw_parts_mut(positions, particle_count as usize) };
-        let inverse_masses =
-            unsafe { slice::from_raw_parts(inverse_masses, particle_count as usize) };
-        let constraints =
-            unsafe { slice::from_raw_parts_mut(constraints, constraint_count as usize) };
+        let positions = match unsafe {
+            crate::ffi::checked_output_slice(positions, particle_count as usize, "positions")
+        } {
+            Ok(v) => v,
+            Err(e) => {
+                crate::ffi::formula_result::<()>(Err(e));
+                return Bool::FALSE;
+            }
+        };
+        let inverse_masses = match unsafe {
+            crate::ffi::checked_input_slice(
+                inverse_masses,
+                particle_count as usize,
+                "inverse_masses",
+            )
+        } {
+            Ok(v) => v,
+            Err(e) => {
+                crate::ffi::formula_result::<()>(Err(e));
+                return Bool::FALSE;
+            }
+        };
+        let constraints = if constraint_count == 0 {
+            &mut []
+        } else {
+            match unsafe {
+                crate::ffi::checked_output_slice(
+                    constraints,
+                    constraint_count as usize,
+                    "constraints",
+                )
+            } {
+                Ok(v) => v,
+                Err(e) => {
+                    crate::ffi::formula_result::<()>(Err(e));
+                    return Bool::FALSE;
+                }
+            }
+        };
+        if !xpbd_particle_data_valid(positions, inverse_masses) {
+            set_error(ERR_INVALID_ARGUMENT, "invalid XPBD volume particle data");
+            return Bool::FALSE;
+        }
+        for constraint in constraints.iter() {
+            if !index_valid(constraint.particle_a, particle_count)
+                || !index_valid(constraint.particle_b, particle_count)
+                || !index_valid(constraint.particle_c, particle_count)
+                || !index_valid(constraint.particle_d, particle_count)
+                || !constraint.rest_volume.is_finite()
+                || !finite_non_negative(constraint.compliance)
+                || !constraint.lambda.is_finite()
+            {
+                set_error(ERR_INVALID_ARGUMENT, "invalid XPBD volume constraint");
+                return Bool::FALSE;
+            }
+        }
+        if dt == 0.0 {
+            if let Some(out_report) = unsafe { out_report.as_mut() } {
+                *out_report = SoftBodyStepReport {
+                    particle_count,
+                    constraint_count,
+                    active_particle_count: inverse_masses.iter().filter(|mass| **mass > 0.0).count()
+                        as u32,
+                    max_correction: 0.0,
+                    total_error: 0.0,
+                };
+            }
+            clear_error();
+            return Bool::TRUE;
+        }
         let mut total_error_acc = KahanSum::default();
         let mut max_correction = 0.0;
         for _ in 0..iterations.max(1) {
             total_error_acc.reset();
             max_correction = 0.0;
             for constraint in constraints.iter_mut() {
-                if !index_valid(constraint.particle_a, particle_count)
-                    || !index_valid(constraint.particle_b, particle_count)
-                    || !index_valid(constraint.particle_c, particle_count)
-                    || !index_valid(constraint.particle_d, particle_count)
-                    || !constraint.rest_volume.is_finite()
-                    || !finite_non_negative(constraint.compliance)
-                    || !constraint.lambda.is_finite()
-                {
-                    set_error(ERR_INVALID_ARGUMENT, "invalid XPBD volume constraint");
-                    return Bool::FALSE;
-                }
                 let ids = [
                     constraint.particle_a as usize,
                     constraint.particle_b as usize,
@@ -718,15 +819,20 @@ pub extern "C" fn softbody_solve_xpbd_volume_constraints(
                     denominator.add(inverse_masses[ids[i]] * gradients[i].length_squared());
                 }
                 let denom_val = denominator.value();
-                let alpha = if dt > EPSILON {
-                    constraint.compliance / (dt * dt)
-                } else {
-                    0.0
-                };
-                if denom_val + alpha <= EPSILON {
+                // With no movable mass, a compliant constraint cannot change the positions.
+                // Skip before evaluating delta_lambda to avoid 0 * Inf for extreme scales.
+                if denom_val == 0.0 {
                     continue;
                 }
-                let delta_lambda = -(c + alpha * constraint.lambda) / (denom_val + alpha);
+                let Some(delta_lambda) = xpbd_compliant_delta_lambda(
+                    c,
+                    constraint.compliance,
+                    denom_val,
+                    constraint.lambda,
+                    dt,
+                ) else {
+                    continue;
+                };
                 constraint.lambda += delta_lambda;
                 for i in 0..4 {
                     let corrected = p[i] + gradients[i] * (inverse_masses[ids[i]] * delta_lambda);

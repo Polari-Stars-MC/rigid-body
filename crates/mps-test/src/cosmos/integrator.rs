@@ -956,6 +956,42 @@ fn explicit_path_solar_wind_matches_force_over_mass_and_switch_gates_it() {
         Vector::ZERO,
         "disabling the switch must drop the solar-wind contribution to zero"
     );
+
+    // Keep the solar-wind geometry fixed near Earth so an origin fallback would produce drag.
+    let earth = get_celestial_body(CelestialBodyId::Earth);
+    let mut source = mps_cosmos::gravity::CelestialSource::new(earth, 0);
+    source.enabled = false;
+    let probe = Vector::new(earth.equatorial_radius + 1.0e3, 0.0, 0.0);
+    let unresolved = AccelContext {
+        central_body: Some(earth),
+        celestials: std::slice::from_ref(&source),
+        celestial_positions: Some(&[None]),
+        sun_position: probe - sun_to_body,
+        ..ctx
+    };
+    let acceleration = |enable_drag| {
+        let config = PerturbationConfig {
+            enable_drag,
+            area: 2.0,
+            drag_coefficient: 2.2,
+            ..enabled
+        };
+        total_acceleration(
+            Position::from_vector(probe),
+            vel,
+            mass,
+            handle,
+            &unresolved,
+            Some(&config),
+        )
+    };
+    let without_drag = acceleration(false);
+    assert_eq!(without_drag, expected);
+    assert_eq!(
+        acceleration(true),
+        without_drag,
+        "an unresolved central body must skip drag without suppressing solar wind"
+    );
 }
 
 /// Post-Newtonian corrections must use the probe's displacement from the central body, not the probe's absolute coordinates.

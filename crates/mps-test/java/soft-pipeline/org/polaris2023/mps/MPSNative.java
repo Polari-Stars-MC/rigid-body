@@ -23,6 +23,8 @@ public final class MPSNative {
     public static native int abiLastErrorCode();
     public static native long softBodyBuildRope(long world, double start_x, double start_y, double start_z, double end_x, double end_y, double end_z, int n, double particle_mass, double compliance, int iterations, int pin_start, int pin_end, int closed, int bending);
     public static native long softBodyParticleCount(long world, int id);
+    /** Raw u32 edge count. Use Integer.toUnsignedLong and check abiLastErrorCode for errors. */
+    public static native int softBodyScaleRestLength(long world, int id, double factor);
     // The pipeline switches. `1`/`0` are the Java spelling of the C `Bool`.
     public static native boolean softPipelineSetPushPop(long world, int enabled);
     public static native boolean softPipelineSetStrainLimit(long world, double limit, double omega, int iterations);

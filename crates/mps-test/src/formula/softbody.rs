@@ -507,6 +507,95 @@ mod tests {
     }
 
     #[test]
+    fn xpbd_distance_zero_and_tiny_steps_are_stable_and_validate_particles() {
+        let inverse_masses = [1.0, 1.0];
+        let mut positions = [v3(0.0, 0.0, 0.0), v3(2.0, 0.0, 0.0)];
+        let mut constraints = [SoftDistanceConstraint {
+            particle_a: 0,
+            particle_b: 1,
+            rest_length: 1.0,
+            stiffness: 1.0,
+            compliance: 1.0,
+            lambda: 0.0,
+        }];
+        assert_eq!(
+            softbody_solve_xpbd_distance_constraints(
+                positions.as_mut_ptr(),
+                inverse_masses.as_ptr(),
+                2,
+                constraints.as_mut_ptr(),
+                1,
+                0.0,
+                4,
+                std::ptr::null_mut(),
+            ),
+            Bool::TRUE
+        );
+        assert_eq!(positions[0].x, 0.0);
+        assert_eq!(positions[1].x, 2.0);
+        assert_eq!(constraints[0].lambda, 0.0);
+
+        assert_eq!(
+            softbody_solve_xpbd_distance_constraints(
+                positions.as_mut_ptr(),
+                inverse_masses.as_ptr(),
+                2,
+                constraints.as_mut_ptr(),
+                1,
+                1.0e-200,
+                1,
+                std::ptr::null_mut(),
+            ),
+            Bool::TRUE
+        );
+        assert!(positions.iter().all(|p| p.x.is_finite()));
+        assert!((positions[1].x - 2.0).abs() < 1.0e-12);
+
+        let invalid_masses = [1.0, f64::NAN];
+        assert_eq!(
+            softbody_solve_xpbd_distance_constraints(
+                positions.as_mut_ptr(),
+                invalid_masses.as_ptr(),
+                2,
+                constraints.as_mut_ptr(),
+                1,
+                0.1,
+                1,
+                std::ptr::null_mut(),
+            ),
+            Bool::FALSE
+        );
+        let mut invalid_positions = positions;
+        invalid_positions[0].z = f64::INFINITY;
+        assert_eq!(
+            softbody_solve_xpbd_distance_constraints(
+                invalid_positions.as_mut_ptr(),
+                inverse_masses.as_ptr(),
+                2,
+                constraints.as_mut_ptr(),
+                1,
+                0.1,
+                1,
+                std::ptr::null_mut(),
+            ),
+            Bool::FALSE
+        );
+        assert_eq!(
+            softbody_solve_xpbd_distance_constraints(
+                positions.as_mut_ptr(),
+                inverse_masses.as_ptr(),
+                2,
+                constraints.as_mut_ptr(),
+                1,
+                f64::MAX,
+                1,
+                std::ptr::null_mut(),
+            ),
+            Bool::FALSE
+        );
+    }
+
+    #[test]
     fn bending_constraint_projects_like_a_distance_and_rejects_null() {
         let inverse_masses = [1.0, 1.0];
         let mut positions = [v3(0.0, 0.0, 0.0), v3(3.0, 0.0, 0.0)];
@@ -767,6 +856,227 @@ mod tests {
                 .iter()
                 .all(|p| p.x.is_finite() && p.y.is_finite() && p.z.is_finite())
         );
+    }
+
+    #[test]
+    fn xpbd_volume_zero_and_tiny_steps_are_stable_and_empty_is_safe() {
+        let inverse_masses = [1.0, 1.0, 1.0, 1.0];
+        let mut positions = [
+            v3(0.0, 0.0, 0.0),
+            v3(1.2, 0.0, 0.0),
+            v3(0.0, 1.0, 0.0),
+            v3(0.0, 0.0, 1.0),
+        ];
+        let mut constraints = [SoftVolumeConstraint {
+            particle_a: 0,
+            particle_b: 1,
+            particle_c: 2,
+            particle_d: 3,
+            rest_volume: 1.0 / 6.0,
+            compliance: 1.0,
+            lambda: 0.0,
+        }];
+        let original_positions = positions;
+        assert_eq!(
+            softbody_solve_xpbd_volume_constraints(
+                positions.as_mut_ptr(),
+                inverse_masses.as_ptr(),
+                4,
+                constraints.as_mut_ptr(),
+                1,
+                0.0,
+                4,
+                std::ptr::null_mut(),
+            ),
+            Bool::TRUE
+        );
+        assert!(
+            positions
+                .iter()
+                .zip(original_positions)
+                .all(|(actual, original)| actual.x == original.x
+                    && actual.y == original.y
+                    && actual.z == original.z)
+        );
+        assert_eq!(constraints[0].lambda, 0.0);
+
+        assert_eq!(
+            softbody_solve_xpbd_volume_constraints(
+                positions.as_mut_ptr(),
+                inverse_masses.as_ptr(),
+                4,
+                constraints.as_mut_ptr(),
+                1,
+                1.0e-200,
+                1,
+                std::ptr::null_mut(),
+            ),
+            Bool::TRUE
+        );
+        assert!(
+            positions
+                .iter()
+                .all(|p| p.x.is_finite() && p.y.is_finite() && p.z.is_finite())
+        );
+        assert!(
+            positions
+                .iter()
+                .zip(original_positions)
+                .all(|(actual, original)| (actual.x - original.x).abs() < 1.0e-12
+                    && (actual.y - original.y).abs() < 1.0e-12
+                    && (actual.z - original.z).abs() < 1.0e-12)
+        );
+
+        assert_eq!(
+            softbody_solve_xpbd_volume_constraints(
+                positions.as_mut_ptr(),
+                inverse_masses.as_ptr(),
+                4,
+                std::ptr::null_mut(),
+                0,
+                0.1,
+                1,
+                std::ptr::null_mut(),
+            ),
+            Bool::TRUE
+        );
+
+        let invalid_masses = [1.0, 1.0, -1.0, 1.0];
+        assert_eq!(
+            softbody_solve_xpbd_volume_constraints(
+                positions.as_mut_ptr(),
+                invalid_masses.as_ptr(),
+                4,
+                constraints.as_mut_ptr(),
+                1,
+                0.1,
+                1,
+                std::ptr::null_mut(),
+            ),
+            Bool::FALSE
+        );
+        let mut invalid_positions = positions;
+        invalid_positions[0].x = f64::NAN;
+        assert_eq!(
+            softbody_solve_xpbd_volume_constraints(
+                invalid_positions.as_mut_ptr(),
+                inverse_masses.as_ptr(),
+                4,
+                constraints.as_mut_ptr(),
+                1,
+                0.1,
+                1,
+                std::ptr::null_mut(),
+            ),
+            Bool::FALSE
+        );
+        assert_eq!(
+            softbody_solve_xpbd_volume_constraints(
+                positions.as_mut_ptr(),
+                inverse_masses.as_ptr(),
+                4,
+                constraints.as_mut_ptr(),
+                1,
+                f64::MAX,
+                1,
+                std::ptr::null_mut(),
+            ),
+            Bool::FALSE
+        );
+    }
+
+    #[test]
+    fn xpbd_volume_static_particles_with_compliance_remain_finite() {
+        let inverse_masses = [0.0, 0.0, 0.0, 0.0];
+        let mut positions = [
+            v3(0.0, 0.0, 0.0),
+            v3(1.0, 0.0, 0.0),
+            v3(0.0, 1.0, 0.0),
+            v3(0.0, 0.0, 1.0),
+        ];
+        let original_positions = positions;
+        let mut constraints = [SoftVolumeConstraint {
+            particle_a: 0,
+            particle_b: 1,
+            particle_c: 2,
+            particle_d: 3,
+            rest_volume: 0.0,
+            compliance: 1.0e-200,
+            lambda: 0.0,
+        }];
+
+        assert_eq!(
+            softbody_solve_xpbd_volume_constraints(
+                positions.as_mut_ptr(),
+                inverse_masses.as_ptr(),
+                4,
+                constraints.as_mut_ptr(),
+                1,
+                1.0e100,
+                1,
+                std::ptr::null_mut(),
+            ),
+            Bool::TRUE
+        );
+        assert!(
+            positions
+                .iter()
+                .all(|p| p.x.is_finite() && p.y.is_finite() && p.z.is_finite())
+        );
+        assert!(
+            positions
+                .iter()
+                .zip(original_positions)
+                .all(|(actual, original)| actual.x == original.x
+                    && actual.y == original.y
+                    && actual.z == original.z)
+        );
+        assert_eq!(constraints[0].lambda, 0.0);
+    }
+
+    #[test]
+    fn xpbd_hard_volume_skips_positive_subnormal_effective_weight() {
+        let inverse_masses = [1.0e-310_f64; 4];
+        // Unit tetrahedron gradients have squared norms summing to 1/6.
+        assert!((inverse_masses[0] / 6.0).is_subnormal());
+        let mut positions = [
+            v3(0.0, 0.0, 0.0),
+            v3(1.0, 0.0, 0.0),
+            v3(0.0, 1.0, 0.0),
+            v3(0.0, 0.0, 1.0),
+        ];
+        let original = positions;
+        let mut constraint = SoftVolumeConstraint {
+            particle_a: 0,
+            particle_b: 1,
+            particle_c: 2,
+            particle_d: 3,
+            rest_volume: 0.0,
+            compliance: 0.0,
+            lambda: 0.0,
+        };
+        for dt in [0.1, 1.0e-200] {
+            assert_eq!(
+                softbody_solve_xpbd_volume_constraints(
+                    positions.as_mut_ptr(),
+                    inverse_masses.as_ptr(),
+                    4,
+                    &mut constraint,
+                    1,
+                    dt,
+                    1,
+                    std::ptr::null_mut(),
+                ),
+                Bool::TRUE
+            );
+            for (actual, expected) in positions.iter().zip(original) {
+                assert_eq!(
+                    [actual.x, actual.y, actual.z],
+                    [expected.x, expected.y, expected.z]
+                );
+            }
+            assert_eq!(constraint.lambda, 0.0);
+        }
     }
 
     #[test]

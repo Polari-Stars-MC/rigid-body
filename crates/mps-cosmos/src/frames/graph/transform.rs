@@ -16,7 +16,39 @@
 use super::FrameGraph;
 use crate::frames::{Anchored, FrameError, FrameId};
 use crate::offset::{Offset, Position};
-use rapier3d::prelude::Rotation;
+use rapier3d::prelude::{Rotation, Vector};
+
+fn checked_position(position: Position) -> Result<Position, FrameError> {
+    if position.is_finite() {
+        Ok(position)
+    } else {
+        Err(FrameError::NonFiniteOrigin)
+    }
+}
+
+/// Keep the rounding residual of each translation until the large terms on
+/// opposite frame paths have cancelled (componentwise TwoSum).
+#[derive(Clone, Copy)]
+struct TranslationSum {
+    sum: Vector,
+    correction: Vector,
+}
+
+impl TranslationSum {
+    fn new(sum: Vector) -> Self {
+        Self {
+            sum,
+            correction: Vector::ZERO,
+        }
+    }
+
+    fn add(&mut self, term: Vector) {
+        let next = self.sum + term;
+        let rounded_term = next - self.sum;
+        self.correction += (self.sum - (next - rounded_term)) + (term - rounded_term);
+        self.sum = next;
+    }
+}
 
 impl FrameGraph {
     /// Rotation of this frame's orientation relative to the root (multiplied level by level).
@@ -71,7 +103,7 @@ impl FrameGraph {
             let f = self.frame(cur).ok_or(FrameError::UnknownFrame)?;
             let rotated = Position::from_vector(f.rotation() * pos.to_vector());
             match f.parent {
-                None => return Ok(rotated),
+                None => return checked_position(rotated),
                 Some(parent) => {
                     hops += 1;
                     if hops > crate::frames::MAX_FRAME_DEPTH {
@@ -202,6 +234,39 @@ impl FrameGraph {
         Ok(pos)
     }
 
+    /// Keep the local residual until both paths' origins have cancelled. A rotation
+    /// on either path requires the ordered ancestor transforms instead.
+    fn translated_position(
+        &self,
+        source: FrameId,
+        local: Position,
+        target: FrameId,
+        nca: FrameId,
+    ) -> Result<Option<Position>, FrameError> {
+        let mut delta = TranslationSum::new(local.to_vector());
+        for (mut cur, ascending) in [(source, true), (target, false)] {
+            let mut hops = 0u32;
+            while cur != nca {
+                let f = self.frame(cur).ok_or(FrameError::UnknownFrame)?;
+                if f.rotation() != Rotation::IDENTITY {
+                    return Ok(None);
+                }
+                cur = f.parent().ok_or(FrameError::DifferentRoot)?;
+                hops += 1;
+                if hops > crate::frames::MAX_FRAME_DEPTH {
+                    return Err(FrameError::DepthExceeded);
+                }
+                let origin = f.origin().to_vector();
+                delta.add(if ascending { origin } else { -origin });
+            }
+        }
+        let position = Position::from_vector(delta.sum + delta.correction);
+        if !position.is_finite() {
+            return Err(FrameError::NonFiniteOrigin);
+        }
+        Ok(Some(position))
+    }
+
     /// Convert coordinates from the `source` frame into the `target` frame (both must share a root).
     /// Goes through the **nearest common ancestor** rather than around the root: shortest path, least rounding.
     pub fn position_in(
@@ -216,8 +281,18 @@ impl FrameGraph {
         let nca = self
             .nearest_common_ancestor(source, target)
             .ok_or(FrameError::DifferentRoot)?;
+        // On parallel sector axes the displacement from the target origin is
+        // already expressed in target coordinates. Avoid rounding in the galaxy.
+        if let Some(delta) =
+            self.sector_lattice_separation(source, local, target, Position::ORIGIN, nca)?
+        {
+            return Ok(Position::from_vector(delta.to_vector()));
+        }
+        if let Some(position) = self.translated_position(source, local, target, nca)? {
+            return Ok(position);
+        }
         let in_nca = self.position_in_ancestor(source, local, nca)?;
-        self.position_from_ancestor(target, in_nca, nca)
+        checked_position(self.position_from_ancestor(target, in_nca, nca)?)
     }
 
     /// Convert root-frame coordinates into the `target` frame (root -> leaf, "translate, then rotate back" level by level).
@@ -227,7 +302,14 @@ impl FrameGraph {
         root: Position,
     ) -> Result<Position, FrameError> {
         let root_id = self.root_of(target)?;
-        self.position_from_ancestor(target, root, root_id)
+        // The ancestor walk excludes its endpoint. Undo the root orientation
+        // applied by position_in_root before descending to the target.
+        let root_frame = self.frame(root_id).ok_or(FrameError::UnknownFrame)?;
+        let root = match root_frame.rotation {
+            Some(rotation) => Position::from_vector(rotation.inverse() * root.to_vector()),
+            None => root,
+        };
+        checked_position(self.position_from_ancestor(target, root, root_id)?)
     }
 
     /// Displacement between two (frame, coordinate) pairs, **in the coordinates of their nearest common ancestor**; points from `b` to `a`.
@@ -248,7 +330,11 @@ impl FrameGraph {
         b_local: Position,
     ) -> Result<Offset, FrameError> {
         if a_frame == b_frame {
-            return Ok(Offset::between(a_local, b_local));
+            let offset = Offset::between(a_local, b_local);
+            if !offset.is_finite() {
+                return Err(FrameError::NonFiniteOrigin);
+            }
+            return Ok(offset);
         }
         let nca = self
             .nearest_common_ancestor(a_frame, b_frame)
@@ -278,8 +364,8 @@ impl FrameGraph {
     /// (a rotation mixes axes, so the integer shortcut is no longer a translation), different
     /// lattice edge lengths, or a lattice delta too large to convert exactly.
     ///
-    /// When it does apply the result is exact: `Δindex` is an integer subtraction, `Δindex·2^k`
-    /// is exact while `|Δindex| < 2^52`, and only the metre-scale residual goes through f64.
+    /// The lattice delta is exact while `|Δindex| < 2^52`. The remaining
+    /// translations use compensated summation to preserve small boundary gaps.
     fn sector_lattice_separation(
         &self,
         a_frame: FrameId,
@@ -329,10 +415,18 @@ impl FrameGraph {
         }
         let lattice =
             rapier3d::prelude::Vector::new(dx as f64 * edge, dy as f64 * edge, dz as f64 * edge);
-        // Residuals are small (they live below the sector frame), so this addition keeps
-        // its low bits: the lattice term is a multiple of the edge, the residual is metres.
-        let residual = (a_residual + a_local.to_vector()) - (b_residual + b_local.to_vector());
-        Ok(Some(Offset::from_vector(lattice + residual)))
+        let mut delta = TranslationSum::new(lattice);
+        delta.add(a_residual.sum);
+        delta.add(-b_residual.sum);
+        delta.add(a_local.to_vector());
+        delta.add(-b_local.to_vector());
+        delta.add(a_residual.correction);
+        delta.add(-b_residual.correction);
+        let offset = Offset::from_vector(delta.sum + delta.correction);
+        if !offset.is_finite() {
+            return Err(FrameError::NonFiniteOrigin);
+        }
+        Ok(Some(offset))
     }
 
     /// Walk `frame` up to `nca`, returning the sector frame it passes through and the
@@ -349,32 +443,36 @@ impl FrameGraph {
         &self,
         frame: FrameId,
         nca: FrameId,
-    ) -> Result<
-        Option<(
-            crate::sector::SectorIndex,
-            u32,
-            FrameId,
-            rapier3d::prelude::Vector,
-        )>,
-        FrameError,
-    > {
+    ) -> Result<Option<(crate::sector::SectorIndex, u32, FrameId, TranslationSum)>, FrameError>
+    {
         let mut cur = frame;
-        let mut residual = rapier3d::prelude::Vector::ZERO;
+        let mut residual = TranslationSum::new(Vector::ZERO);
         let mut hops = 0u32;
         loop {
             if cur == nca {
                 return Ok(None);
             }
             let f = self.frame(cur).ok_or(FrameError::UnknownFrame)?;
-            if f.rotation.is_some() {
+            if f.rotation() != Rotation::IDENTITY {
                 return Ok(None);
             }
             if let Some((index, edge_exp)) = f.sector {
+                // Replay and set_origin can shift a sector off its lattice.
+                // Include the shift without rounding away the descendant offsets.
+                let Some(expected) = crate::sector::SectorLattice::new(edge_exp)
+                    .and_then(|lattice| lattice.origin_of(index))
+                else {
+                    return Ok(None);
+                };
+                if f.origin() != expected {
+                    residual.add(f.origin().to_vector());
+                    residual.add(-expected.to_vector());
+                }
                 let parent = f.parent().ok_or(FrameError::DifferentRoot)?;
                 return Ok(Some((index, edge_exp, parent, residual)));
             }
             // Below the sector: this frame's own origin is part of the residual.
-            residual += f.origin().to_vector();
+            residual.add(f.origin().to_vector());
             cur = f.parent().ok_or(FrameError::DifferentRoot)?;
             // Count the hop only after a parent was found: leaving the tree still
             // reports `DifferentRoot`, and only an endless chain (which the

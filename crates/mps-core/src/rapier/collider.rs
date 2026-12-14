@@ -1210,6 +1210,13 @@ pub(crate) fn insert_collider_built(
     parent: Option<RigidBodyHandleRaw>,
 ) -> ColliderHandleRaw {
     world.inner.runtime_settings.apply_collider(&mut built);
+    // A remove followed by an insert may leave the count unchanged, so the
+    // next step's count-based hook sync cannot detect this replacement.
+    built.set_active_hooks(
+        built
+            .active_hooks()
+            .union(world.inner.buffers.hooks_applied_bits),
+    );
     let handle = match parent {
         Some(parent) => world.inner.colliders.insert_with_parent(
             built,

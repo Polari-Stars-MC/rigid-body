@@ -54,7 +54,7 @@ The numbers come from `cargo run -p xtask -- dump-metrics` (output: `crates/mps-
 | Metric | Value |
 | --- | --- |
 | Workspace crates | 19 |
-| Tests (`mps-test`, mirroring every crate) | 2721 |
+| Tests (`mps-test`, mirroring every crate) | 2737 |
 | `mps-formula` submodules (disciplines + scientists) / public functions | 147 / 977 |
 | `mps-core` C exports (`pub extern "C"`) | 1142 |
 | `mps-cosmos` C exports (`cosmos_*`) | 156 |
@@ -63,6 +63,8 @@ The numbers come from `cargo run -p xtask -- dump-metrics` (output: `crates/mps-
 | Built-in celestial bodies / moons | 10 / 30 |
 | Selectable gravity models / orbit integrators | 4 / 6 |
 <!-- metrics:end -->
+
+The test count tracks `#[test]` declarations in the source tree. The `cargo test` summary reports the actual passed, ignored and failed counts for each platform and feature selection.
 
 ## The space domain: eight frame levels
 
@@ -158,7 +160,8 @@ public final class MPSTest {
 ```
 
 ```powershell
-cargo build --release -p mps-jni                          # artifact: [lib] name = "mps"
+cargo fetch --locked                                     # Populate the cache for offline metadata resolution
+cargo build --release --locked -p mps-jni                 # artifact: [lib] name = "mps"
 javac -d out MPSNative.java MPSTest.java                  # both files, same package and directory
 java -cp out org.polaris2023.mps.MPSTest "$PWD/target/release/libmps.so"
 ```
@@ -170,7 +173,8 @@ java -cp out org.polaris2023.mps.MPSTest "$PWD/target/release/libmps.so"
 `crates/mps-test/java/quickstart/` is the same loop with no build scaffolding: `MPSNative.java` declares only the natives the example calls, and `Quickstart.java` creates a world, lays down the ground, drops a cube, steps it 60 times, reads y back, then destroys the world and checks that a second destroy is refused. No Maven or Gradle; run this from the repository root (replace `<mps.dll>` with the absolute path of the library on your machine — `libmps.so` / `libmps.dylib` on Linux / macOS):
 
 ```powershell
-cargo build -p mps-jni
+cargo fetch --locked
+cargo build --locked -p mps-jni
 javac -d out crates/mps-test/java/quickstart/org/polaris2023/mps/MPSNative.java crates/mps-test/java/quickstart/org/polaris2023/mps/Quickstart.java
 java --enable-preview -cp out org.polaris2023.mps.Quickstart --native "<mps.dll>"
 ```
@@ -1645,7 +1649,7 @@ if (fluidGetBackend(world, fluid, backend.address())) {
 
 | Code | Meaning |
 | --- | --- |
-| 0 | It really ran on the GPU |
+| 0 | No fallback reason was recorded. The CPU also reports 0 before the first step. Check `gpu` after stepping to confirm device execution. |
 | 1 | Explicitly disabled (`fluidDisableGpu` / `worldDisableFluidGpu` / `particlePipelineDisableGpuGlobally`) |
 | 2 | Reserved: built without GPU support (no longer produced) |
 | 3 | No usable adapter |

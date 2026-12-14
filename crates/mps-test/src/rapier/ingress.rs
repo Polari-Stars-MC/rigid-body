@@ -73,6 +73,40 @@ fn ingress_is_off_by_default_so_forces_apply_immediately() {
     world_destroy(world);
 }
 
+fn assert_wake_up_parity(add: extern "C" fn(*mut WorldHandle, u64, Vec3, Bool) -> Bool) {
+    let sleeping_after_step = |queued: bool, wake_up: Bool| {
+        let world = world();
+        let handle = insert_body(world);
+        // Process insertion before putting the body to sleep.
+        world_step(world, 1.0 / 60.0);
+        assert_eq!(rigid_body_sleep(world, handle), Bool::TRUE);
+        assert_eq!(rigid_body_is_sleeping(world, handle), Bool::TRUE);
+        if queued {
+            assert_eq!(world_ingress_enable(world, 64), Bool::TRUE);
+        }
+        let value = Vec3 {
+            x: 0.0,
+            y: 30.0,
+            z: 0.0,
+        };
+        assert_eq!(add(world, handle, value, wake_up), Bool::TRUE);
+        let count = u64::from(queued);
+        assert_eq!(stats(world), (count, 0, 0, 0));
+        assert_eq!(world_ingress_pending(world), u32::from(queued));
+        world_step(world, 1.0 / 60.0);
+        assert_eq!(stats(world), (count, count, 0, 0));
+        assert_eq!(world_ingress_pending(world), 0);
+        let sleeping = rigid_body_is_sleeping(world, handle);
+        world_destroy(world);
+        sleeping
+    };
+
+    let states = |queued| [Bool::FALSE, Bool::TRUE].map(|wake| sleeping_after_step(queued, wake));
+    let direct = states(false);
+    assert_eq!(direct, [Bool::TRUE, Bool::FALSE]);
+    assert_eq!(states(true), direct, "sleeping for wake_up = [false, true]");
+}
+
 #[test]
 fn a_queued_force_is_applied_by_the_next_step() {
     let world = world();
@@ -114,6 +148,8 @@ fn a_queued_force_is_applied_by_the_next_step() {
         linvel.y
     );
     world_destroy(world);
+
+    assert_wake_up_parity(rigid_body_add_force);
 }
 
 #[test]
@@ -138,6 +174,8 @@ fn a_queued_torque_is_applied_by_the_next_step() {
     let (queued, applied, _, rejected) = stats(world);
     assert_eq!((queued, applied, rejected), (1, 1, 0));
     world_destroy(world);
+
+    assert_wake_up_parity(rigid_body_add_torque);
 }
 
 #[test]
@@ -389,6 +427,12 @@ fn a_disabled_ring_still_hands_over_what_was_queued() {
     assert_eq!(ingress.pending(), 0);
 }
 
+fn retry_full_ring(stop: &std::sync::atomic::AtomicBool, mut push: impl FnMut() -> Option<bool>) {
+    while !stop.load(std::sync::atomic::Ordering::Relaxed) && push() == Some(false) {
+        std::hint::spin_loop();
+    }
+}
+
 /// The threaded twin: real producers beside real resizes. Only statistical -
 /// the scheduler decides whether a producer actually straddles a publish, and
 /// `a_publication_keeps_the_slot_count_of_its_own_buffer` is the proof for that
@@ -396,6 +440,24 @@ fn a_disabled_ring_still_hands_over_what_was_queued() {
 /// rejected while the capacity changes.
 #[test]
 fn resizing_while_writers_run_keeps_the_ring_consistent() {
+    // Retry the first full ring, then request stop on the second attempt.
+    // Fail immediately if the writer tries a third time.
+    let simulated_stop = std::sync::atomic::AtomicBool::new(false);
+    let push_attempts = std::cell::Cell::new(0);
+    retry_full_ring(&simulated_stop, || {
+        let attempt = push_attempts.get() + 1;
+        push_attempts.set(attempt);
+        match attempt {
+            1 => Some(false),
+            2 => {
+                simulated_stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                Some(false)
+            }
+            _ => panic!("full-ring retry continued after stop was requested"),
+        }
+    });
+    assert_eq!(push_attempts.get(), 2);
+
     let ingress = std::sync::Arc::new(CommandIngress::new());
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     assert!(ingress.enable(1024));
@@ -414,9 +476,7 @@ fn resizing_while_writers_run_keeps_the_ring_consistent() {
                     if stop.load(std::sync::atomic::Ordering::Relaxed) {
                         break;
                     }
-                    while ingress.push(FORCE, 7, [1.0, 0.0, 0.0], [0.0; 3]) == Some(false) {
-                        std::hint::spin_loop();
-                    }
+                    retry_full_ring(&stop, || ingress.push(FORCE, 7, [1.0, 0.0, 0.0], [0.0; 3]));
                 }
             })
         })

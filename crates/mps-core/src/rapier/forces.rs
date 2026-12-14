@@ -597,7 +597,15 @@ impl<'a> ForceFacade<'a> {
         if !body.is_dynamic() || torque == Vector::ZERO {
             return true;
         }
-        body.add_torque(torque, true);
+        if source == ForceLawType::PulsarMagneticDipole {
+            // The dipole law recomputes this torque every step. Keep it separate
+            // from persistent user torques and steady magnetic anchors.
+            if body.emit_event_force(Vector::ZERO, torque, None, ForceKind::Event, true) == 0 {
+                return false;
+            }
+        } else {
+            body.add_torque(torque, true);
+        }
         self.log_entry(handle).torques.push((source, torque));
         true
     }
@@ -769,17 +777,11 @@ impl<'a> ForceFacade<'a> {
                     z: f.z,
                 });
             }
-            for (source, f) in &log.torques {
-                let idx = force_law_type_idx(*source);
-                totals_idx_of(&mut body_totals, idx).add(crate::rapier::ffi::Vec3 {
-                    x: f.x,
-                    y: f.y,
-                    z: f.z,
-                });
-            }
             // Merge per-body per-source totals into the frame report. Each
             // touched source contributes one body to body_count and adds
-            // kahan.value() to total_force (Kahan summed).
+            // kahan.value() to total_force (Kahan summed). Torques are kept in
+            // the per-body log but are not folded into force totals because
+            // they have different units and the report has no torque field.
             for (idx, kahan) in body_totals.drain(..) {
                 let law_type = force_law_type_from_idx(idx);
                 report.contributions.add(law_type, kahan.value(), 1);

@@ -47,6 +47,33 @@ mod tests {
 
     // -------------------------------------------------------------- Chained transforms
 
+    #[test]
+    fn rotated_root_roundtrips_root_and_descendant_positions() {
+        let mut g = FrameGraph::new();
+        let root = g.add_root();
+        assert!(g.set_rotation(root, Rotation::from_rotation_z(std::f64::consts::FRAC_PI_2)));
+        let child = g
+            .add_child(root, Offset::new(4.0, -2.0, 0.0), None)
+            .unwrap();
+        let local = p(1.0, 0.0, 0.0);
+        for frame in [root, child] {
+            let world = g.position_in_root(frame, local).unwrap();
+            let back = g.position_from_root(frame, world).unwrap();
+            assert!(Offset::between(back, local).length() < 1e-12);
+        }
+
+        // A 45-degree turn combines two finite components into one unrepresentable axis.
+        assert!(g.set_rotation(root, Rotation::from_rotation_z(std::f64::consts::FRAC_PI_4)));
+        let diagonal = p(f64::MAX, f64::MAX, 0.0);
+        assert_eq!(
+            [
+                g.position_in_root(root, diagonal),
+                g.position_from_root(root, diagonal),
+            ],
+            [Err(FrameError::NonFiniteOrigin); 2]
+        );
+    }
+
     /// With power-of-two offsets the child -> root -> child round trip must be bit-exact.
     ///
     /// This is the provable form of "a multi-hop coordinate system introduces no error": each hop is one invertible addition,
@@ -118,6 +145,16 @@ mod tests {
         assert!((bx - 3.0).abs() < 1e-9 && (by + 4.0).abs() < 1e-9 && (bz - 5.0).abs() < 1e-9);
         assert!(graph.frame(spin).unwrap().is_rotating());
         assert!(!graph.frame(root).unwrap().is_rotating());
+
+        assert!(graph.set_rotation(spin, Rotation::from_rotation_z(std::f64::consts::FRAC_PI_4)));
+        let diagonal = p(f64::MAX, f64::MAX, 0.0);
+        assert_eq!(
+            [
+                graph.position_in(root, diagonal, spin),
+                graph.position_in(spin, diagonal, root),
+            ],
+            [Err(FrameError::NonFiniteOrigin); 2]
+        );
     }
 
     // -------------------------------------------------------------- Structural constraints
@@ -1791,6 +1828,22 @@ mod tests {
             "got {} for a 2e9 m separation",
             far.xyz().0
         );
+
+        let local = Position::new(1_000.0, 0.0, 0.0);
+        let at = Anchored::new(a, local);
+        assert!(matches!(
+            g.separation_of(at, Anchored::new(b, Position::ORIGIN)),
+            Err(FrameError::PrecisionExhausted { .. })
+        ));
+
+        // Equal sibling origins cancel before the local kilometre is added.
+        assert_eq!(g.position_in(b, local, a).unwrap().xyz(), local.xyz());
+        let in_b = g.to_frame(at, b).unwrap();
+        assert_eq!(in_b.frame(), b);
+        assert_eq!(in_b.local().xyz(), local.xyz());
+        let back = g.to_frame(in_b, a).unwrap();
+        assert_eq!(back.frame(), a);
+        assert_eq!(back.local().xyz(), local.xyz());
     }
 
     /// Conversion between adjacent sectors is bit-exact: `position_in` does one add/subtract only.
@@ -1908,6 +1961,18 @@ mod tests {
             "different frames must not subtract directly"
         );
 
+        // Finite endpoints can still overflow when subtracted in the same frame.
+        let max = Position::new(f64::MAX, 0.0, 0.0);
+        let min = Position::new(-f64::MAX, 0.0, 0.0);
+        assert_eq!(
+            g.separation(a, max, a, Position::ORIGIN).unwrap().xyz(),
+            (f64::MAX, 0.0, 0.0)
+        );
+        assert_eq!(
+            g.separation(a, max, a, min),
+            Err(FrameError::NonFiniteOrigin)
+        );
+
         // Crossing frames goes through the graph, which knows the ancestor chain.
         let sep = g.separation_of(pa, across).unwrap();
         // a is at +1e9, b at +3e9, so a - b = -2e9, plus both locals.
@@ -1915,6 +1980,79 @@ mod tests {
             (sep.xyz().0 - (-2.0e9 + 6.0)).abs() < 1.0,
             "got {}",
             sep.xyz().0
+        );
+    }
+
+    #[test]
+    fn sector_boundary_keeps_fractional_gap_in_both_directions() {
+        let mut g = FrameGraph::new();
+        let galaxy = g.add_root_leveled(FrameLevel::Galaxy);
+        let lattice = SectorLattice::new(53).unwrap();
+        let left = g
+            .add_sector(galaxy, lattice, SectorIndex::new(2, 0, 0))
+            .unwrap();
+        let right = g
+            .add_sector(galaxy, lattice, SectorIndex::new(3, 0, 0))
+            .unwrap();
+        let a = p(lattice.edge() - 1.0, 0.0, 0.0);
+        let b = p(0.25, 0.0, 0.0);
+        assert_eq!(g.separation(right, b, left, a).unwrap().xyz().0, 1.25);
+        assert_eq!(g.separation(left, a, right, b).unwrap().xyz().0, -1.25);
+        let in_right = g.position_in(right, a, left).unwrap();
+        assert_eq!(in_right.xyz().0, -1.0);
+        assert_eq!(g.position_in(left, in_right, right).unwrap().xyz(), a.xyz());
+        let child = g
+            .add_child(left, Offset::new(lattice.edge() - 1.0, 0.0, 0.0), None)
+            .unwrap();
+        assert_eq!(g.position_in(right, b, child).unwrap().xyz().0, -0.75);
+    }
+
+    #[test]
+    fn sector_boundary_preserves_identity_descendant_and_shifted_origin() {
+        let mut g = FrameGraph::new();
+        let galaxy = g.add_root_leveled(FrameLevel::Galaxy);
+        let lattice = SectorLattice::new(53).unwrap();
+        let left = g
+            .add_sector(galaxy, lattice, SectorIndex::new(2, 0, 0))
+            .unwrap();
+        let right = g
+            .add_sector(galaxy, lattice, SectorIndex::new(3, 0, 0))
+            .unwrap();
+        let child = g
+            .add_child(left, Offset::ZERO, Some(Rotation::IDENTITY))
+            .unwrap();
+        let a = p(lattice.edge() - 1.0, 0.0, 0.0);
+        assert_eq!(g.position_in(right, a, child).unwrap().xyz().0, -1.0);
+        assert!(g.set_origin(right, Offset::new(3.0 * lattice.edge() + 4.0, 0.0, 0.0)));
+        assert_eq!(g.position_in(right, a, child).unwrap().xyz().0, -5.0);
+        let probe = g
+            .add_child(right, Offset::new(0.25, 0.0, 0.0), None)
+            .unwrap();
+        assert_eq!(
+            g.separation(probe, Position::ORIGIN, child, a)
+                .unwrap()
+                .xyz()
+                .0,
+            5.25
+        );
+        assert_eq!(g.position_in(probe, a, child).unwrap().xyz().0, -5.25);
+    }
+
+    #[test]
+    fn sector_queries_follow_edited_origin() {
+        let mut g = FrameGraph::new();
+        let galaxy = g.add_root_leveled(FrameLevel::Galaxy);
+        let lattice = SectorLattice::new(10).unwrap();
+        let left = g.add_sector(galaxy, lattice, SectorIndex::ORIGIN).unwrap();
+        let right = g
+            .add_sector(galaxy, lattice, SectorIndex::new(1, 0, 0))
+            .unwrap();
+        assert!(g.set_origin(right, Offset::new(1025.0, 0.0, 0.0)));
+        let zero = Position::ORIGIN;
+        assert_eq!(g.position_in(left, zero, right).unwrap().xyz().0, 1025.0);
+        assert_eq!(
+            g.separation(right, zero, left, zero).unwrap().xyz().0,
+            1025.0
         );
     }
 

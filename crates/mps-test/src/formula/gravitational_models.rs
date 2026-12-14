@@ -65,25 +65,16 @@ mod tests {
 
     #[test]
     fn earth_j2_dominates_leo_orbit() {
-        // At LEO (r ≈ 6778 km), J2 acceleration perturbation ≈ 5e-5 m/s²
-        // Point mass ≈ 8.7 m/s²
+        use mps_formula::celestial_data::{EARTH_EQ_RADIUS as re, EARTH_GM as gm, EARTH_J2 as j2};
+
+        // Mid-latitude LEO with all three components nonzero and r = 7000 km.
         let pos = Vec3 {
-            x: 6.778e6,
-            y: 0.0,
-            z: 1.0e6,
+            x: 3.0e6,
+            y: -2.0e6,
+            z: 6.0e6,
         };
-        let accel_with_j2 = zonal_harmonics_acceleration(
-            pos,
-            mps_formula::celestial_data::EARTH_GM,
-            mps_formula::celestial_data::EARTH_EQ_RADIUS,
-            &[mps_formula::celestial_data::EARTH_J2],
-        );
-        let accel_pm = zonal_harmonics_acceleration(
-            pos,
-            mps_formula::celestial_data::EARTH_GM,
-            mps_formula::celestial_data::EARTH_EQ_RADIUS,
-            &[],
-        );
+        let accel_with_j2 = zonal_harmonics_acceleration(pos, gm, re, &[j2]);
+        let accel_pm = zonal_harmonics_acceleration(pos, gm, re, &[]);
 
         // Difference between J2 and pure point-mass should be small but nonzero
         let diff = ((accel_with_j2.x - accel_pm.x).powi(2)
@@ -97,6 +88,52 @@ mod tests {
             ratio < 0.01,
             "J2 perturbation ratio {} should be <1%",
             ratio
+        );
+
+        let check = |case: &str, actual: Vec3, expected: [f64; 3]| {
+            for (axis, value, target) in [
+                ("x", actual.x, expected[0]),
+                ("y", actual.y, expected[1]),
+                ("z", actual.z, expected[2]),
+            ] {
+                assert!(
+                    (value - target).abs() < 1e-12,
+                    "{case} {axis}: got {value}, expected {target}"
+                );
+            }
+        };
+        let r = 7.0e6_f64;
+        let central = -gm / r.powi(3);
+        let k = 1.5 * gm * j2 * re.powi(2) / r.powi(5);
+        let latitude_term = 5.0 * (pos.z / r).powi(2);
+        let horizontal = central + k * (latitude_term - 1.0);
+        let vertical = central + k * (latitude_term - 3.0);
+        check(
+            "mid-latitude J2",
+            accel_with_j2,
+            [horizontal * pos.x, horizontal * pos.y, vertical * pos.z],
+        );
+
+        for z in [r, -r] {
+            let pole = Vec3 { x: 0.0, y: 0.0, z };
+            check(
+                "polar J2",
+                zonal_harmonics_acceleration(pole, gm, re, &[j2]),
+                [0.0, 0.0, (central + 2.0 * k) * z],
+            );
+        }
+
+        // P3(0) = 0 and P3'(0) = -3/2, so J3 contributes only along z.
+        let j3 = mps_formula::celestial_data::EARTH_J3;
+        let equator = Vec3 {
+            x: r,
+            y: 0.0,
+            z: 0.0,
+        };
+        check(
+            "equatorial J3",
+            zonal_harmonics_acceleration(equator, gm, re, &[0.0, j3]),
+            [central * r, 0.0, 1.5 * gm * j3 * re.powi(3) / r.powi(5)],
         );
     }
 

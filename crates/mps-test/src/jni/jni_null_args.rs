@@ -353,7 +353,30 @@ fn checked_handles_keep_valid_world_and_builder_handles_working() {
         "the stepped position must stay finite"
     );
 
+    // A null output never touches the JVM. Preserve lookup errors before checking the copy.
+    let source = mps::cosmosWorldAddCelestial(test_env(), class, world, 0, 0);
+    assert!(source >= 0);
+    let read_null = |index| {
+        last_error_clear();
+        let rc = mps::cosmosWorldCelestialRootPosition(
+            test_env(),
+            class,
+            world,
+            index,
+            std::ptr::null_mut(),
+        );
+        (rc, last_error_code())
+    };
+    let missing = read_null(i32::MAX);
+    let invalid_output = read_null(source);
     mps::cosmosWorldDestroy(test_env(), class, world);
+
+    let lookup_error = mps_cosmos::ffi::COSMOS_FRAME_WORLD_INCOMPATIBLE;
+    assert_eq!(missing, (lookup_error as i32, lookup_error));
+    assert_eq!(
+        invalid_output,
+        (ERR_INVALID_ARGUMENT as i32, ERR_INVALID_ARGUMENT)
+    );
 }
 
 /// The four core diagnostics entries that were C-only: each must answer the C

@@ -1,5 +1,8 @@
 # Ideas
 
+- [ ] Preserve later perturbations in the explicit integrator when the drag center cannot be located.
+- [x] Compute the full zonal gravity gradient and check it against analytic J2, J3 and polar cases.
+- [x] Skip atmospheric drag when the central frame cannot be resolved and verify that gravity and solar pressure still reach the body.
 - Keep unsupported cases explicit instead of returning plausible placeholder values.
 - Define compatibility policies before changing published ABIs, generated headers, or archive formats.
 - Keep tests in the `mps-test` mirror; do not add `#[cfg(test)]` to production crates.
@@ -2047,3 +2050,51 @@ ideas round):
   fmt step locally), and the `ring` 0.17.14 MSVC build-script failure that blocks
   a full `-p mps-web` build on this machine (a `CARGO_TARGET_DIR` on another
   drive verifies it compiles).
+
+## 2026-12-14 same-frame separation overflow
+
+- [x] Reject unrepresentable same-frame differences while retaining large finite displacements and cross-frame precision checks.
+
+## 2026-12-14 frame position query overflow
+
+- [x] Check direct position queries for overflow during rotation and translation. Preserve separation and precision error behavior.
+
+## 2026-12-14 frame reparenting overflow
+
+- [x] Verify that reparenting rejects overflow from finite inputs and preserves the original frame, position and velocity on failure.
+
+## 2026-12-14 ingress resize test shutdown
+
+- [x] Stop retrying a full queue when the resize test requests writer shutdown. Cover the interleaving without relying on a timeout.
+
+## 2026-12-14 queued force and torque wake-up behavior
+
+- [x] Compare sleeping bodies after direct and queued force and torque calls with both wake-up settings. Preserve the caller's choice through the queue.
+
+## 2026-12-14 frame conversion at large origins
+
+- [x] Preserve local offsets across pure translations while retaining the existing sector, rotation and separation contracts.
+
+## 2026-12-14 translated eclipse geometry
+
+- [x] Preserve eclipse attenuation under a common translation in the RapierForce solar radiation and solar wind paths.
+- [ ] Apply center-relative eclipse geometry to the explicit integrator path; this round only changes RapierForce.
+
+## 2026-12-14 JNI celestial root position output
+
+- [x] Return an output-copy error after a successful celestial root lookup, without overwriting a lower-level lookup error.
+
+## 2026-12-14 magnetic torque lifetime
+
+- [x] Check constant angular velocity increments across steps and preserve only user torque after unregistering the magnetic law.
+
+## 2026-12-14 kinematic target composition
+
+- [x] Exercise both setter orders in the rigid-body mirror, preserve pending rotation when setting translation, and verify the resulting motion.
+
+## 2026-12-13 physics and delivery review
+
+- [ ] Reproduce and correct frame conversions, gravity, moving sources and atmospheric drag.
+- [ ] Cover collision filters, time accumulation, events, joints, force reports, ray batches and XPBD with mirror tests.
+- [ ] Verify unload and restore state, JVM quickstart, native packages and device reporting.
+- [ ] Regenerate metrics, run workspace tests and inspect the release-facing changes.

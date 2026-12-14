@@ -68,9 +68,11 @@ use crate::rapier::error::{ERR_CAPACITY, ERR_INVALID_ARGUMENT, clear_error, ffi_
 use crate::rapier::ffi::Bool;
 use crate::rapier::ffi::types::{WorldHandle, world_handle_unlocked};
 
-/// Slots per entry: `kind`, `handle`, three force components, three point
-/// components. Eight `u64` keeps a slot one cache line wide.
+/// Payload: `kind`, `handle`, three vector components and three auxiliary words.
+/// Force and torque use `b[0]` to suppress waking. Zero preserves the default.
 const SLOTS_PER_ENTRY: usize = 8;
+
+const NO_WAKE: f64 = 1.0;
 
 /// Words one slot occupies: its readiness word plus its payload.
 const WORDS_PER_SLOT: usize = SLOTS_PER_ENTRY + 1;
@@ -370,6 +372,14 @@ impl CommandIngress {
         published: PublishedSlots,
         mut apply: impl FnMut(u64, u64, [f64; 3]) -> bool,
     ) {
+        self.drain_into_with_wake(published, |kind, handle, value, _| apply(kind, handle, value));
+    }
+
+    pub(super) fn drain_into_with_wake(
+        &self,
+        published: PublishedSlots,
+        mut apply: impl FnMut(u64, u64, [f64; 3], bool) -> bool,
+    ) {
         if !published.is_allocated() {
             return;
         }
@@ -403,10 +413,12 @@ impl CommandIngress {
                 f64::from_bits(payload[3].load(Ordering::Relaxed)),
                 f64::from_bits(payload[4].load(Ordering::Relaxed)),
             ];
+            let wake_up = !matches!(kind, KIND_FORCE | KIND_TORQUE)
+                || payload[5].load(Ordering::Relaxed) != NO_WAKE.to_bits();
             ready.store(0, Ordering::Release);
             self.dequeue
                 .store(ticket.wrapping_add(1), Ordering::Release);
-            if apply(kind, handle, a) {
+            if apply(kind, handle, a, wake_up) {
                 self.applied.fetch_add(1, Ordering::Relaxed);
             } else {
                 self.rejected.fetch_add(1, Ordering::Relaxed);
@@ -437,6 +449,7 @@ pub(crate) unsafe fn try_queue(
     kind: u64,
     handle: u64,
     value: [f64; 3],
+    wake_up: bool,
 ) -> Option<Bool> {
     let world = unsafe { world_handle_unlocked(world) }?;
     if !value.iter().all(|component| component.is_finite()) {
@@ -444,7 +457,8 @@ pub(crate) unsafe fn try_queue(
         return Some(Bool::FALSE);
     }
     // One load decides "off" and names the ring: `None` is the locked path.
-    match world.ingress.push(kind, handle, value, [0.0; 3]) {
+    let flags = [if wake_up { 0.0 } else { NO_WAKE }, 0.0, 0.0];
+    match world.ingress.push(kind, handle, value, flags) {
         None => None,
         Some(true) => {
             clear_error();

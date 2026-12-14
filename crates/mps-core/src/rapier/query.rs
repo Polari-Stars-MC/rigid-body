@@ -188,6 +188,30 @@ pub extern "C" fn query_cast_rays(
 
         let rays = unsafe { std::slice::from_raw_parts(rays, ray_value_count) };
         let hits = unsafe { std::slice::from_raw_parts_mut(out_hits, capacity as usize) };
+        // Validate the whole batch before writing any results. The per-ray
+        // helper returns a default hit on invalid input, which would otherwise
+        // be indistinguishable from a legitimate miss and its error would be
+        // cleared by the next ray or by this function's success path.
+        if !max_toi.is_finite() || max_toi < 0.0 {
+            set_error(ERR_INVALID_ARGUMENT, "invalid ray parameters");
+            return 0;
+        }
+        for ray in rays.chunks_exact(6) {
+            let origin = Vec3 {
+                x: ray[0],
+                y: ray[1],
+                z: ray[2],
+            };
+            let direction = Vec3 {
+                x: ray[3],
+                y: ray[4],
+                z: ray[5],
+            };
+            if !vec3_finite(origin) || !vec3_finite(direction) {
+                set_error(ERR_INVALID_ARGUMENT, "invalid ray parameters");
+                return 0;
+            }
+        }
         let mut written = 0usize;
         for (index, hit) in hits.iter_mut().enumerate().take(ray_count as usize) {
             let offset = index * 6;

@@ -961,6 +961,30 @@ mod tests {
         world_destroy(world_double);
     }
 
+    #[test]
+    fn fixed_step_decimal_multiple_matches_three_frames() {
+        let (reference, body) = falling_world();
+        let (combined, other) = falling_world();
+        for world in [reference, combined] {
+            assert_eq!(world_set_fixed_step(world, 0.1), Bool::TRUE);
+            assert_eq!(world_set_max_substeps(world, 3), Bool::TRUE);
+        }
+        for _ in 0..3 {
+            world_step(reference, 0.1);
+        }
+        world_step(combined, 0.3);
+        let expected = pose_bits(reference, body);
+        assert_eq!(pose_bits(combined, other), expected);
+        assert_eq!(world_get_dropped_fixed_steps(combined), 0);
+        world_step(combined, 0.1 - 1e-12);
+        assert_eq!(pose_bits(combined, other), expected);
+        world_step(combined, 2e-12);
+        world_step(reference, 0.1);
+        assert_eq!(pose_bits(combined, other), pose_bits(reference, body));
+        world_destroy(reference);
+        world_destroy(combined);
+    }
+
     /// s217: time beyond the `max_substeps` clamp is dropped for real and
     /// counted exactly once. The accumulator keeps only the fraction of a
     /// substep, so a later frame cannot replay the refused time and count it

@@ -496,6 +496,43 @@ mod tests {
     }
 
     #[test]
+    fn cast_rays_batch_rejects_invalid_member_without_clearing_error() {
+        let world = mps_core::rapier::world::world_create(Vec3::default());
+        let rays = [
+            0.0,
+            3.0,
+            0.0,
+            0.0,
+            -1.0,
+            0.0,
+            0.0,
+            3.0,
+            0.0,
+            0.0,
+            f64::NAN,
+            0.0,
+        ];
+        let mut hits = [RayHit::default(); 2];
+
+        assert_eq!(
+            query_cast_rays(
+                world,
+                rays.as_ptr(),
+                2,
+                10.0,
+                Bool::TRUE,
+                QueryFilterDesc::default(),
+                hits.as_mut_ptr(),
+                hits.len() as u32,
+            ),
+            0
+        );
+        assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+        assert!(hits.iter().all(|hit| hit.collider == 0));
+        mps_core::rapier::world::world_destroy(world);
+    }
+
+    #[test]
     fn project_point_rejects_invalid_arguments() {
         let point = Vec3::default();
 

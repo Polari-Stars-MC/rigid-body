@@ -1160,15 +1160,10 @@ pub extern "C" fn world_batch_joint_axis_state(
     })
 }
 
-/// Snap a joint axis to a target angle, but never by more than `max_step` in one call.
+/// Move a joint axis toward a target, limiting the coordinate change to `max_step`.
 ///
-/// This is the force-aware version of [`world_joint_step_to`]. The uncapped call is
-/// infinitely strong: it rewrites the subtree pose, so no external load can make the
-/// joint yield and the work that load does is discarded - the body can hold or push
-/// what no real motor could. Here the per-call movement is bounded, which restores the
-/// usual trade-off: small targets are reached at once (no lag, no ringing), large ones
-/// are approached at the rate the motor could sustain, and a large external force can
-/// actually push the joint away from its target.
+/// This adjusts the connected subtree's pose directly. It bounds the movement per
+/// call but does not model motor forces or allow external loads to oppose the move.
 ///
 /// Returns TRUE when the joint was found.
 #[unsafe(no_mangle)]
@@ -1199,6 +1194,7 @@ pub extern "C" fn world_joint_step_to_capped(
         let current;
         let anchor_world;
         let axis_world;
+        let linear_axis;
         {
             let Some(ij) = world.inner.impulse_joints.get(handle) else {
                 set_error(ERR_NOT_FOUND, "impulse joint not found");
@@ -1225,6 +1221,10 @@ pub extern "C" fn world_joint_step_to_capped(
                 _ => Vector::Z,
             };
             axis_world = frame_rot * local_axis;
+            linear_axis = matches!(
+                rapier_axis,
+                JointAxis::LinX | JointAxis::LinY | JointAxis::LinZ
+            );
         }
 
         let wanted = target - current;
@@ -1235,13 +1235,10 @@ pub extern "C" fn world_joint_step_to_capped(
         if wanted.abs() < 1.0e-12 {
             return Bool::TRUE;
         }
-        // Only the part of the error the spring cannot hold is snapped. With
-        // and = max_torque / stiffness this is continuous: at |e| == band the snap is
-        // exactly zero, so an external load below the motor's strength is answered by the
-        // spring (proportional, no teleport) instead of being silently absorbed, and a
-        // load above it moves the joint by the surplus only.
-        let band = max_step.max(0.0);
-        let delta = wanted - wanted.clamp(-band, band);
+        // Bound the pose change itself. `max_step` is the maximum angular or
+        // linear coordinate change per call; it is not a deadband around the
+        // target.
+        let delta = wanted.clamp(-max_step, max_step);
 
         let mut subtree: Vec<_> = vec![h2];
         let mut frontier: Vec<_> = vec![h2];
@@ -1261,16 +1258,28 @@ pub extern "C" fn world_joint_step_to_capped(
             frontier = next;
         }
 
-        let step_rot = Rotation::from_axis_angle(axis_world, delta);
-        for h in subtree {
-            let Some(body) = world.inner.bodies.get_mut(h) else {
-                continue;
-            };
-            let old_pos = body.position().translation;
-            let old_rot = *body.rotation();
-            let new_pos = anchor_world + step_rot * (old_pos - anchor_world);
-            let new_rot = (step_rot * old_rot).normalize();
-            body.set_position(Pose::from_parts(new_pos, new_rot), true);
+        if linear_axis {
+            let translation = axis_world * delta;
+            for h in subtree {
+                let Some(body) = world.inner.bodies.get_mut(h) else {
+                    continue;
+                };
+                let new_pos = body.position().translation + translation;
+                let rotation = *body.rotation();
+                body.set_position(Pose::from_parts(new_pos, rotation), true);
+            }
+        } else {
+            let step_rot = Rotation::from_axis_angle(axis_world, delta);
+            for h in subtree {
+                let Some(body) = world.inner.bodies.get_mut(h) else {
+                    continue;
+                };
+                let old_pos = body.position().translation;
+                let old_rot = *body.rotation();
+                let new_pos = anchor_world + step_rot * (old_pos - anchor_world);
+                let new_rot = (step_rot * old_rot).normalize();
+                body.set_position(Pose::from_parts(new_pos, new_rot), true);
+            }
         }
 
         clear_error();

@@ -462,17 +462,23 @@ fn add_perturbation_segment(
         atmosphere_model,
         ..
     } = *ctx;
-    // Perturbations are position-dependent scalar forces (atmospheric scale height, radiation-pressure direction). The position vector is explicitly
-    // downgraded here: `position` is only used for the "to the central body" magnitude and rotation, while the Sun direction is formed with an `Offset`.
-    // The current implementation assumes the central body is at the world origin (existing behaviour, unchanged by P0).
+    // The in-frame position is retained for eclipse geometry. Atmospheric height and co-rotation use the relative offset to the central body's centre;
+    // the Sun direction is formed with an `Offset` as well.
     let position = probe.to_vector();
     if let Some(cfg) = perturbation
         && mass > 0.0
     {
         if cfg.enable_drag
             && let Some(central) = central_body
+            && let Some(relative) = crate::gravity::central_offset(
+                probe,
+                central,
+                ctx.celestials,
+                ctx.celestial_positions,
+                ctx.frame_origin,
+            )
         {
-            let altitude = position.length() - central.equatorial_radius;
+            let altitude = relative.length() - central.equatorial_radius;
             // The model-selecting density, the same call the RapierForce injection
             // path makes: the world's planet override when one is set, otherwise the
             // profile the central body's name selects (Earth flies the US Standard
@@ -490,7 +496,7 @@ fn add_perturbation_segment(
                 space_weather,
             );
             if density > 0.0 {
-                let atmosphere_vel = angular_velocity_of(central).cross(position);
+                let atmosphere_vel = angular_velocity_of(central).cross(relative.to_vector());
                 if let Some(f) = crate::perturbation::atmospheric_drag_force(
                     velocity,
                     atmosphere_vel,

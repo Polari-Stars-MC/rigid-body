@@ -2799,7 +2799,58 @@ mod tests {
         assert!((reached.w - quarter_turn.w).abs() < 1e-9);
         world_destroy(world);
 
-        // 2. Write the current rotation instead: both frames get pinned, so the
+        // 2. Both setters must preserve the other component of the next pose.
+        let target = Vec3 {
+            x: 1.0,
+            y: -2.0,
+            z: 3.0,
+        };
+        for rotation_first in [false, true] {
+            let world = world_create(Vec3::default());
+            let builder = rigid_body_builder_create(BodyStatus::KinematicPositionBased as u32);
+            let handle = world_insert_rigid_body(world, rigid_body_builder_build(builder));
+            assert_ne!(handle, 0);
+            let rotate = || rigid_body_set_next_kinematic_rotation(world, handle, quarter_turn);
+            let translate = || rigid_body_set_next_kinematic_position(world, handle, target);
+            if rotation_first {
+                assert_eq!(rotate(), Bool::TRUE);
+                assert_eq!(translate(), Bool::TRUE);
+            } else {
+                assert_eq!(translate(), Bool::TRUE);
+                assert_eq!(rotate(), Bool::TRUE);
+            }
+            world_step(world, dt);
+            let t = rigid_body_get_translation(world, handle);
+            let q = rigid_body_get_rotation(world, handle);
+            let angular = rigid_body_get_angvel(world, handle);
+            world_destroy(world);
+            assert!(
+                (t.x - target.x).abs() < 1e-9
+                    && (t.y - target.y).abs() < 1e-9
+                    && (t.z - target.z).abs() < 1e-9,
+                "rotation_first={rotation_first}, translation=({}, {}, {})",
+                t.x,
+                t.y,
+                t.z
+            );
+            // Either sign of the unit quaternion represents the same rotation.
+            let dot = q.j * quarter_turn.j + q.w * quarter_turn.w;
+            assert!(
+                q.i.abs() < 1e-9 && q.k.abs() < 1e-9 && (dot.abs() - 1.0).abs() < 1e-9,
+                "rotation_first={rotation_first}, rotation=({}, {}, {}, {})",
+                q.i,
+                q.j,
+                q.k,
+                q.w
+            );
+            assert!(
+                angular.y > 1.0,
+                "rotation_first={rotation_first}, y={}",
+                angular.y
+            );
+        }
+
+        // 3. Write the current rotation instead: both frames get pinned, so the
         // derived angular velocity stays zero even though the pose changed.
         let world = world_create(Vec3::default());
         let builder = rigid_body_builder_create(BodyStatus::KinematicPositionBased as u32);

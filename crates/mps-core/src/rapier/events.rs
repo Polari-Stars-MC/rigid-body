@@ -315,7 +315,7 @@ use crate::rapier::ffi::{
 /// (re-)initialization concurrent with `push` is undefined behavior (see the
 /// `# Safety` docs on `world_init_*_event_ring`).
 pub(crate) struct EventRing<T> {
-    buf: UnsafeCell<Box<[T]>>,
+    buf: Box<[UnsafeCell<T>]>,
     write: AtomicU32,
     read: AtomicU32,
     dropped: AtomicU32,
@@ -344,63 +344,73 @@ impl<T: Copy + Default> EventRing<T> {
     fn new(capacity: u32) -> Self {
         let cap = capacity.clamp(1, MAX_OUTPUT_CAPACITY) as usize;
         Self {
-            buf: UnsafeCell::new(vec![T::default(); cap].into_boxed_slice()),
+            buf: (0..cap).map(|_| UnsafeCell::new(T::default())).collect(),
             write: AtomicU32::new(0),
             read: AtomicU32::new(0),
             dropped: AtomicU32::new(0),
         }
     }
 
+    // Wrap at exactly two laps so every capacity has continuous slot indices
+    // and the extra lap distinguishes full from empty. MAX_OUTPUT_CAPACITY
+    // keeps cursor + count well below u32::MAX.
+    fn advance(&self, cursor: u32, count: u32) -> u32 {
+        let period = 2 * self.buf.len() as u32;
+        let next = cursor + count;
+        if next >= period { next - period } else { next }
+    }
+
+    fn distance(&self, write: u32, read: u32) -> u32 {
+        if write >= read {
+            write - read
+        } else {
+            write + 2 * self.buf.len() as u32 - read
+        }
+    }
+
     /// Push one event. Called from the physics thread (producer).
     fn push(&self, event: T) {
-        let cap = self.buf().len() as u32;
+        let cap = self.buf.len() as u32;
         let w = self.write.load(Ordering::Relaxed);
         let r = self.read.load(Ordering::Acquire);
-        if w.wrapping_sub(r) >= cap {
+        if self.distance(w, r) >= cap {
             self.dropped.fetch_add(1, Ordering::Relaxed);
             return;
         }
         // SAFETY: single producer — only the physics thread writes.
         unsafe {
-            (*self.buf.get())[(w % cap) as usize] = event;
+            *self.buf[(w % cap) as usize].get() = event;
         }
-        self.write.store(w.wrapping_add(1), Ordering::Release);
+        self.write.store(self.advance(w, 1), Ordering::Release);
     }
 
     /// Drain up to `out.len()` events. Returns the number actually drained.
     fn drain(&self, out: &mut [T]) -> u32 {
-        let cap = self.buf().len() as u32;
+        let cap = self.buf.len() as u32;
         let r = self.read.load(Ordering::Relaxed);
         let w = self.write.load(Ordering::Acquire);
-        let avail = w.wrapping_sub(r).min(cap);
+        let avail = self.distance(w, r).min(cap);
         let count = avail.min(out.len() as u32);
         // SAFETY: single consumer reads from indices that the producer has
         // finished writing to (Release/Acquire ordering guarantees visibility).
-        let buf = unsafe { &*self.buf.get() };
         for i in 0..count {
-            // u64 arithmetic: `r + i` can exceed u32::MAX on long runs and
-            // would panic on overflow in debug builds.
-            out[i as usize] = buf[((r as u64 + i as u64) % cap as u64) as usize];
+            out[i as usize] = unsafe { *self.buf[((r + i) % cap) as usize].get() };
         }
-        self.read.store(r.wrapping_add(count), Ordering::Release);
+        self.read.store(self.advance(r, count), Ordering::Release);
         count
-    }
-
-    fn buf(&self) -> &[T] {
-        unsafe { &*self.buf.get() }
     }
 
     fn len(&self) -> u32 {
         let w = self.write.load(Ordering::Acquire);
         let r = self.read.load(Ordering::Relaxed);
-        w.wrapping_sub(r).min(self.buf().len() as u32)
+        self.distance(w, r).min(self.buf.len() as u32)
     }
 
     fn stats(&self) -> EventRingBufferStats {
-        let cap = self.buf().len() as u32;
+        let cap = self.buf.len() as u32;
         let w = self.write.load(Ordering::Relaxed);
         let r = self.read.load(Ordering::Relaxed);
-        let avail = w.wrapping_sub(r);
+        let avail = self.distance(w, r);
         EventRingBufferStats {
             capacity: cap,
             len: avail.min(cap),

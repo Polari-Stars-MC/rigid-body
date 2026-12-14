@@ -120,4 +120,127 @@ jobs:
             org.polaris2023.mps.MPSTest "$LIB"
         done
 
+  sdk:
+    name: SDK (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
 
+      - name: Install Rust toolchain (stable)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Set up JDK 22
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "22"
+
+      - name: Cache Cargo registry
+        uses: Swatinem/rust-cache@v2
+        with:
+          cache-targets: false
+          shared-key: cargo-registry
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Pre-fetch all locked dependencies
+        run: cargo fetch --locked
+
+      - name: Build native libraries and generate Java bindings
+        run: |
+          cargo build --locked --release -p mps-jni -p mps-arena -p mps-unsafe
+          cargo run --locked -p xtask -- gen-java
+          cargo run --locked -p xtask -- gen-java-natives target/jni-declarations
+
+      - name: Assemble, unpack, and smoke-test SDK
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $sdkRoot = Join-Path $env:RUNNER_TEMP 'mps-jni-sdk'
+          $extractRoot = Join-Path $env:RUNNER_TEMP 'mps-jni-sdk-unpacked'
+          $releaseDir = Join-Path $PWD 'target/release'
+          $nativeDir = Join-Path $sdkRoot 'native'
+          $includeDir = Join-Path $sdkRoot 'include'
+          $javaDir = Join-Path $sdkRoot 'java'
+          New-Item -ItemType Directory -Force -Path $nativeDir, $includeDir, $javaDir | Out-Null
+
+          if ($IsWindows) {
+            $extension = '.dll'
+          } elseif ($IsMacOS) {
+            $extension = '.dylib'
+          } else {
+            $extension = '.so'
+          }
+
+          foreach ($library in @('mps', 'mps_arena', 'mps_unsafe')) {
+            $prefix = if ($IsWindows) { '' } else { 'lib' }
+            $source = Join-Path $releaseDir ($prefix + $library + $extension)
+            if (-not (Test-Path $source -PathType Leaf)) {
+              throw "Expected native library was not built: $source"
+            }
+            Copy-Item $source -Destination $nativeDir
+          }
+
+          Copy-Item 'crates/mps-core/include/rigid_body.h' $includeDir
+          Copy-Item 'crates/mps-cosmos/include/cosmos.h' $includeDir
+          Copy-Item 'crates/mps-unsafe/include/mps_unsafe.h' $includeDir
+          Copy-Item 'target/javagen' (Join-Path $javaDir 'generated') -Recurse
+          $nativeDeclarations = Join-Path $javaDir 'native-declarations'
+          New-Item -ItemType Directory -Force -Path $nativeDeclarations | Out-Null
+          Copy-Item 'target/jni-declarations/MPSNative.natives.java' $nativeDeclarations
+          $quickstartDir = Join-Path $javaDir 'org/polaris2023/mps'
+          New-Item -ItemType Directory -Force -Path $quickstartDir | Out-Null
+          Copy-Item 'crates/mps-test/java/quickstart/org/polaris2023/mps/MPSNative.java' $quickstartDir
+          Copy-Item 'crates/mps-test/java/quickstart/org/polaris2023/mps/Quickstart.java' $quickstartDir
+
+          $archive = Join-Path $env:RUNNER_TEMP "mps-jni-sdk-$env:RUNNER_OS.zip"
+          Compress-Archive -Path (Join-Path $sdkRoot '*') -DestinationPath $archive -Force
+          Expand-Archive -Path $archive -DestinationPath $extractRoot -Force
+
+          foreach ($library in @('mps', 'mps_arena', 'mps_unsafe')) {
+            $prefix = if ($IsWindows) { '' } else { 'lib' }
+            $packagedLibrary = Join-Path $extractRoot ("native/" + $prefix + $library + $extension)
+            if (-not (Test-Path $packagedLibrary -PathType Leaf)) {
+              throw "The SDK archive is missing native library: $packagedLibrary"
+            }
+          }
+          foreach ($header in @('rigid_body.h', 'cosmos.h', 'mps_unsafe.h')) {
+            $packagedHeader = Join-Path $extractRoot "include/$header"
+            if (-not (Test-Path $packagedHeader -PathType Leaf)) {
+              throw "The SDK archive is missing header: $packagedHeader"
+            }
+          }
+
+          $unpackedJava = Join-Path $extractRoot 'java'
+          $classesDir = Join-Path $extractRoot 'classes'
+          New-Item -ItemType Directory -Force -Path $classesDir | Out-Null
+          $generatedSources = Get-ChildItem (Join-Path $unpackedJava 'generated') -Filter '*.java' -Recurse | ForEach-Object FullName
+          if ($generatedSources.Count -gt 0) {
+            & javac -encoding UTF-8 -nowarn -d $classesDir @generatedSources
+            if ($LASTEXITCODE -ne 0) { throw 'javac failed to compile the packaged generated bindings.' }
+          }
+
+          $quickstartPackage = Join-Path $unpackedJava 'org/polaris2023/mps'
+          & javac -encoding UTF-8 -d $classesDir `
+            (Join-Path $quickstartPackage 'MPSNative.java') `
+            (Join-Path $quickstartPackage 'Quickstart.java')
+          if ($LASTEXITCODE -ne 0) { throw 'javac failed to compile the packaged Quickstart.' }
+
+          $hostName = if ($IsWindows) { 'mps.dll' } elseif ($IsMacOS) { 'libmps.dylib' } else { 'libmps.so' }
+          $hostLibrary = (Resolve-Path (Join-Path $extractRoot "native/$hostName")).Path
+          & java -cp $classesDir org.polaris2023.mps.Quickstart --native $hostLibrary --check-modes
+          if ($LASTEXITCODE -ne 0) { throw 'The unpacked SDK Quickstart failed.' }
+
+      - name: Upload platform SDK package
+        uses: actions/upload-artifact@v4
+        with:
+          name: mps-jni-sdk-${{ runner.os }}-${{ github.sha }}
+          path: ${{ runner.temp }}/mps-jni-sdk-${{ runner.os }}.zip
+          if-no-files-found: error
+          retention-days: 14

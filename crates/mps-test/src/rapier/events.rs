@@ -359,6 +359,42 @@ mod tests {
         assert_eq!(stats.len, 0);
         assert_eq!(stats.dropped, 0);
 
+        // At capacity three the two-lap cursor wraps every six events. Drain
+        // in batches of two and three so unread records straddle the wrap.
+        assert_eq!(world_init_collision_event_ring(world, 3), Bool::TRUE);
+        let mut sequence = 0;
+        for batch in [2, 3, 3, 2, 3] {
+            for i in 0..batch {
+                let y = if (sequence + i) % 2 == 0 { 5.0 } else { 0.4 };
+                assert_eq!(
+                    mps_core::rapier::rigid_body::rigid_body_set_translation(
+                        world,
+                        body_handle,
+                        Vec3 { x: 0.0, y, z: 0.0 },
+                        Bool::TRUE,
+                    ),
+                    Bool::TRUE
+                );
+                mps_core::rapier::world::world_step(world, 1.0 / 60.0);
+            }
+            assert_eq!(world_collision_event_ring_len(world), batch);
+            assert_eq!(
+                world_drain_collision_event_ring(world, out.as_mut_ptr(), batch),
+                batch
+            );
+            for event in &out[..batch as usize] {
+                assert_eq!(event.started, Bool::from(sequence % 2 == 1));
+                sequence += 1;
+            }
+        }
+        assert_eq!(
+            world_collision_event_ring_stats(world, &mut stats),
+            Bool::TRUE
+        );
+        assert_eq!(stats.capacity, 3);
+        assert_eq!(stats.len, 0);
+        assert_eq!(stats.dropped, 0);
+
         // Clear rings
         world_clear_event_rings(world);
 
@@ -1895,15 +1931,17 @@ fn contact_pair_filter_rejects_one_pair_and_clear_restores_collisions() {
 
     // Zero gravity: both stacks stay overlapped for the whole test.
     let world = mps_core::rapier::world::world_create(Vec3::default());
+    // Synchronize the filter in an empty world. Both colliders of each new
+    // pair must inherit it even though the required hook bits stay unchanged.
+    let callback: PairFilterFn = reject_one_pair;
+    world_set_contact_pair_filter_callback(world, callback as usize, 0);
+    assert_eq!(last_error_code(), ERR_OK);
+    mps_core::rapier::world::world_step(world, 1.0 / 60.0);
     // Stack A at x = 0 is the pair under test, stack B at x = 5 the control.
     let (_, rejected_collider) = ground_and_cube(world, 0.0);
     ground_and_cube(world, 5.0);
 
     REJECTED.store(rejected_collider, Ordering::Relaxed);
-
-    let callback: PairFilterFn = reject_one_pair;
-    world_set_contact_pair_filter_callback(world, callback as usize, 0);
-    assert_eq!(last_error_code(), ERR_OK);
 
     mps_core::rapier::world::world_step(world, 1.0 / 60.0);
 

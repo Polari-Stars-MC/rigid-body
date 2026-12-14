@@ -252,6 +252,39 @@ mod tests {
     }
 
     #[test]
+    fn torque_is_not_reported_as_force() {
+        let mut bodies = RigidBodySet::new();
+        let mut colliders = ColliderSet::new();
+        let narrow_phase = NarrowPhase::new();
+        let handle = bodies.insert(RigidBodyBuilder::dynamic().build());
+        let mut log = Vec::new();
+        let mut pending = SmallVec::new();
+        let mut friction = Vec::new();
+        let mut scratch_force_pairs = SmallVec::new();
+        let mut scratch_force_pairs_alt = SmallVec::new();
+        let mut scratch_body_data = SmallVec::new();
+        let mut facade = make_facade(
+            &mut bodies,
+            &mut colliders,
+            &narrow_phase,
+            &mut log,
+            &mut pending,
+            &mut friction,
+            &mut scratch_force_pairs,
+            &mut scratch_force_pairs_alt,
+            &mut scratch_body_data,
+        );
+
+        assert!(facade.add_torque(handle, Vector::new(0.0, 0.0, 5.0), ForceLawType::ControlPID,));
+        let report = facade.drain_report();
+        assert!(report.contributions.is_empty());
+        let legacy = report.to_legacy_report();
+        assert_eq!(legacy.total_external_force.x, 0.0);
+        assert_eq!(legacy.total_external_force.y, 0.0);
+        assert_eq!(legacy.total_external_force.z, 0.0);
+    }
+
+    #[test]
     fn drain_report_reuses_the_body_log_allocation() {
         // `drain_report` used to `mem::take` the log and keep the empty `Vec`, so
         // every step reallocated one slot per body. The drained `Vec` must come

@@ -519,15 +519,16 @@ pub(crate) fn apply_ingress_command(
     kind: u64,
     handle: RigidBodyHandleRaw,
     value: [f64; 3],
+    wake_up: bool,
 ) -> bool {
     let Some(body) = live_body_mut(&mut inner.bodies, &inner.live_bodies, handle) else {
         return false;
     };
     let vector = rapier3d::prelude::Vector::new(value[0], value[1], value[2]);
     if kind == crate::rapier::ingress::KIND_FORCE {
-        body.add_force(vector, true);
+        body.add_force(vector, wake_up);
     } else {
-        body.add_torque(vector, true);
+        body.add_torque(vector, wake_up);
     }
     true
 }
@@ -926,11 +927,7 @@ pub extern "C" fn rigid_body_set_next_kinematic_position(
             return Bool::FALSE;
         }
 
-        let rotation = *body.rotation();
-        body.set_next_kinematic_position(rapier3d::math::Pose::from_parts(
-            vec3_to_rapier(translation),
-            rotation,
-        ));
+        body.set_next_kinematic_translation(vec3_to_rapier(translation));
         clear_error();
         Bool::TRUE
     })
@@ -940,10 +937,9 @@ pub extern "C" fn rigid_body_set_next_kinematic_position(
 ///
 /// A `KinematicPositionBased` body is driven by its target pose: during the step
 /// the engine derives both the linear and the angular velocity from the
-/// difference between the current pose and the next one. Publishing only a
-/// translation (see [`rigid_body_set_next_kinematic_position`]) leaves the next
-/// rotation equal to the current one, so the derived angular velocity is zero no
-/// matter how fast the body is supposed to spin.
+/// difference between the current pose and the next one.
+/// [`rigid_body_set_next_kinematic_position`] preserves the target rotation,
+/// so callers can set the translation and rotation in either order.
 ///
 /// Writing the *current* rotation instead
 /// ([`rigid_body_set_rotation`]) is worse, because that setter pins both frames
@@ -1354,6 +1350,7 @@ pub extern "C" fn rigid_body_add_force(
                 crate::rapier::ingress::KIND_FORCE,
                 handle,
                 [force.x, force.y, force.z],
+                wake_up.0 != 0,
             )
         } {
             return queued;
@@ -1591,6 +1588,7 @@ pub extern "C" fn rigid_body_add_torque(
                 crate::rapier::ingress::KIND_TORQUE,
                 handle,
                 [torque.x, torque.y, torque.z],
+                wake_up.0 != 0,
             )
         } {
             return queued;

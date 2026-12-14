@@ -166,8 +166,8 @@ pub struct PerturbationConfig {
     pub friction_coulomb_log: f64,
     /// Whether dynamical friction is applied.
     pub enable_dynamical_friction: bool,
-    /// Whether eclipse (shadow-cone) attenuation is applied to radiation pressure and the solar wind. The occluder is `central_body` (at the world
-    /// origin, radius `equatorial_radius`) and the light source is `sun_position`. Off by default -> the existing radiation-pressure /
+    /// Whether eclipse (shadow-cone) attenuation is applied to radiation pressure and the solar wind. The occluder is the localized
+    /// `central_body` (radius `equatorial_radius`) and the light source is `sun_position`. Off by default -> the existing radiation-pressure /
     /// solar-wind output is bit-identical (satisfying the "original method unchanged" iron rule). When on, a spacecraft entering the central body's umbra
     /// sees the force decay to 0, with a geometric linear transition inside the penumbra. Pure geometry, it changes no non-eclipse behaviour.
     pub enable_eclipse: bool,
@@ -390,6 +390,24 @@ struct FlightStateSnapshot {
     angvel: Vector,
     /// Whether the body was asleep before `pipeline.step` ran.
     sleeping: bool,
+}
+
+/// One body in the synchronized velocity-Verlet pass. Positions and
+/// velocities are authoritative in `frame` when present, otherwise in the
+/// root frame. The half-step values are retained until every source snapshot
+/// has been refreshed at the drifted time.
+struct VerletStageState {
+    handle: RigidBodyHandle,
+    frame: Option<FrameId>,
+    position: Position,
+    velocity: Vector,
+    half_velocity: Vector,
+    drifted_position: Position,
+    mass: f64,
+    perturbation: Option<PerturbationConfig>,
+    inertial: Vector,
+    initial_acceleration: Vector,
+    final_acceleration: Vector,
 }
 
 /// The space physics world. Every public API manages the internal `RigidBodySet` and friends itself.
@@ -1217,10 +1235,19 @@ impl CosmosWorld {
         let src = self.celestials.get(index)?;
         match src.frame {
             None => Some(src.position),
-            Some(f) => {
-                let origin = self.frames.graph().origin_in_root(f).ok()?;
-                Some(origin.to_vector() + src.position)
-            }
+            Some(f) => self
+                .frames
+                .graph()
+                .position_in_root(f, Position::from_vector(src.position))
+                .ok()
+                .map(|p| p.to_vector()),
+        }
+    }
+    fn prepare_root_celestials(&mut self) {
+        self.scratch_celestial_local.clear();
+        for i in 0..self.celestials.len() {
+            let pos = self.celestial_root_position(i);
+            self.scratch_celestial_local.push(pos);
         }
     }
     pub fn add_celestial(&mut self, source: CelestialSource) -> usize {
@@ -4861,6 +4888,9 @@ impl CosmosWorld {
             self.refresh_n_body_sources();
         });
 
+        // Root-frame probes also need celestial coordinates converted from each source's declared frame.
+        self.prepare_root_celestials();
+
         // 3. Build the AccelContext shared by this substep (including the relativistic-correction branch switch).
         let ctx = crate::integrator::AccelContext {
             celestials: &self.celestials,
@@ -4882,8 +4912,8 @@ impl CosmosWorld {
             // and the result is bit-identical to before. Framed bodies take the separate `advance_framed_bodies` branch.
             frame_origin: Offset::ZERO,
             frame_angular_velocity: Vector::ZERO,
-            // A root-frame probe needs no pre-localised table: the sources are already in root-frame coordinates, so the subtraction holds directly.
-            celestial_positions: None,
+            // Root-frame probes still require source coordinates converted from their declared frame.
+            celestial_positions: Some(&self.scratch_celestial_local),
             // The optional solar-activity modulation of the drag density: `None` (the default)
             // makes this path bit-identical to the pre-space-weather engine.
             space_weather: self.space_weather,
@@ -5515,6 +5545,7 @@ impl CosmosWorld {
         if n_tasks == 0 {
             return;
         }
+        self.prepare_root_celestials();
 
         // Tides (Hut 1981) need each body's angular velocity. The parallel stage only does
         // `get_mut` write-backs on `bodies` (raw-pointer mode, see below), which cannot run concurrently with shared reads - so under "tides required"
@@ -5545,6 +5576,7 @@ impl CosmosWorld {
         {
             let CosmosWorld {
                 celestials,
+                scratch_celestial_local,
                 n_body_sources,
                 scratch_source_positions,
                 scratch_source_rotations,
@@ -5560,6 +5592,7 @@ impl CosmosWorld {
             // Read-only fields become shared references / Copy scalars (safe to share across threads: the
             // advance section of the explicit path already shares `AccelContext` with rayon workers in the same shape).
             let celestials: &[crate::gravity::CelestialSource] = celestials;
+            let celestial_positions: &[Option<Vector>] = scratch_celestial_local;
             let n_body_sources: &[crate::gravity::NBodySource] = n_body_sources;
             let scratch_source_positions: &[Vector] = scratch_source_positions;
             let scratch_source_rotations: &[Rotation] = scratch_source_rotations;
@@ -5592,8 +5625,10 @@ impl CosmosWorld {
 
                     // Celestial gravity: acceleration × mass. The relative displacement is formed here ( P0),
                     // and the force laws themselves receive only an `Offset`.
-                    for src in celestials {
-                        let accel = celestial_acceleration(src.offset_to(probe), src);
+                    for (src, &local) in celestials.iter().zip(celestial_positions) {
+                        let Some(local) = local else { continue };
+                        let accel =
+                            celestial_acceleration(src.offset_to_prelocalized(probe, local), src);
                         total_force += accel * mass;
                     }
 
@@ -5653,8 +5688,15 @@ impl CosmosWorld {
                     if let Some(cfg) = perturbation {
                         if cfg.enable_drag
                             && let Some(central) = central_body
+                            && let Some(relative) = crate::gravity::central_offset(
+                                probe,
+                                central,
+                                celestials,
+                                Some(celestial_positions),
+                                Offset::ZERO,
+                            )
                         {
-                            let altitude = pos.length() - central.equatorial_radius;
+                            let altitude = relative.length() - central.equatorial_radius;
                             let density =
                                 crate::perturbation::atmosphere_density_at_model_planet_with(
                                     central,
@@ -5663,7 +5705,8 @@ impl CosmosWorld {
                                     space_weather,
                                 );
                             if density > 0.0 {
-                                let atmosphere_vel = angular_velocity_of(central).cross3(pos);
+                                let atmosphere_vel =
+                                    angular_velocity_of(central).cross3(relative.to_vector());
                                 if let Some(f) = atmospheric_drag_force(
                                     vel,
                                     atmosphere_vel,
@@ -5676,6 +5719,34 @@ impl CosmosWorld {
                                 }
                             }
                         }
+                        let eclipse = if cfg.enable_eclipse
+                            && ((cfg.enable_solar && cfg.optical_area > 0.0)
+                                || (cfg.enable_solar_wind && cfg.solar_wind_area > 0.0))
+                        {
+                            central_body
+                                .filter(|central| central.equatorial_radius > 0.0)
+                                .and_then(|central| {
+                                    crate::gravity::central_offset(
+                                        probe,
+                                        central,
+                                        celestials,
+                                        Some(celestial_positions),
+                                        Offset::ZERO,
+                                    )
+                                    .map(|body_from_center| {
+                                        let sun_from_center =
+                                            body_from_center.to_vector() - (pos - sun_position);
+                                        crate::perturbation::eclipse_attenuation(
+                                            body_from_center.to_vector(),
+                                            sun_from_center,
+                                            central.equatorial_radius,
+                                            mps_formula::celestial_data::SUN_EQ_RADIUS,
+                                        )
+                                    })
+                                })
+                        } else {
+                            None
+                        };
                         if cfg.enable_solar && cfg.optical_area > 0.0 {
                             let sun_to_body = pos - sun_position;
                             let r = sun_to_body.length();
@@ -5691,18 +5762,9 @@ impl CosmosWorld {
                                 cfg.reflectivity,
                                 AU,
                             );
-                            // Eclipse (shadow-cone) attenuation: effective only when explicitly enabled and center_body is set;
+                            // Eclipse (shadow-cone) attenuation is shared with solar wind and uses positions relative to the localized center;
                             // off by default -> the existing radiation-pressure output is unaffected (the original method unchanged).
-                            if cfg.enable_eclipse
-                                && let Some(central) = central_body
-                                && central.equatorial_radius > 0.0
-                            {
-                                let att = crate::perturbation::eclipse_attenuation(
-                                    pos,
-                                    sun_position,
-                                    central.equatorial_radius,
-                                    mps_formula::celestial_data::SUN_EQ_RADIUS,
-                                );
+                            if let Some(att) = eclipse {
                                 f *= att;
                             }
                             total_force += f;
@@ -5718,18 +5780,8 @@ impl CosmosWorld {
                                 cfg.solar_wind_area,
                             ) {
                                 let mut f = f;
-                                // Eclipse (shadow-cone) attenuation: it shares the geometry of radiation pressure (the central body at the origin and the Sun at
-                                // `sun_position`). Off by default -> the existing solar-wind output is unaffected.
-                                if cfg.enable_eclipse
-                                    && let Some(central) = central_body
-                                    && central.equatorial_radius > 0.0
-                                {
-                                    let att = crate::perturbation::eclipse_attenuation(
-                                        pos,
-                                        sun_position,
-                                        central.equatorial_radius,
-                                        mps_formula::celestial_data::SUN_EQ_RADIUS,
-                                    );
+                                // Eclipse (shadow-cone) attenuation shares the same center-relative geometry as radiation pressure.
+                                if let Some(att) = eclipse {
                                     f *= att;
                                 }
                                 total_force += f;

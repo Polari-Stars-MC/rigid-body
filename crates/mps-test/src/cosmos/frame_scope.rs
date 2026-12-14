@@ -25,7 +25,36 @@ mod tests {
     use mps_cosmos::offset::{Offset, Position};
     use mps_cosmos::world::{CosmosWorld, CosmosWorldConfig, OrbitIntegration, StepResult};
     use mps_formula::celestial_data::{CelestialBodyId, get_celestial_body};
-    use rapier3d::prelude::{RigidBodyHandle, Vector};
+    use rapier3d::prelude::{RigidBodyHandle, Rotation, Vector};
+
+    #[test]
+    fn rotated_root_scope_converts_local_x_to_world_y_and_back() {
+        let mut scope = FrameScope::new();
+        let root = scope.graph_mut().add_root();
+        assert!(
+            scope
+                .graph_mut()
+                .set_rotation(root, Rotation::from_rotation_z(std::f64::consts::FRAC_PI_2))
+        );
+        let child = scope
+            .graph_mut()
+            .add_child(root, Offset::new(2.0, 0.0, 0.0), None)
+            .unwrap();
+        let h = RigidBodyHandle::from_raw_parts(0, 0);
+        let x = Position::new(1.0, 0.0, 0.0);
+        for (frame, y) in [(root, 1.0), (child, 3.0)] {
+            let world = Position::new(0.0, y, 0.0);
+            let cached = scope.root_position_at(Anchored::new(frame, x)).unwrap();
+            assert!(Offset::between(cached, world).length() < 1e-12);
+            let state = scope
+                .assign(h, frame, world.to_vector(), Vector::ZERO)
+                .unwrap();
+            assert!(Offset::between(state.position(), x).length() < 1e-12);
+            assert!(
+                Offset::between(scope.root_position(h, state).unwrap(), world).length() < 1e-12
+            );
+        }
+    }
 
     fn frame_world(orbit: OrbitIntegration) -> CosmosWorld {
         CosmosWorld::new(CosmosWorldConfig {
@@ -1251,6 +1280,22 @@ mod tests {
         // inertial velocity and must not change a single bit.
         assert_velocity_bits(after.velocity, velocity);
         assert_velocity_bits(scope.root_velocity(after), velocity);
+
+        // A non-identity rotation takes the ancestor path, where MAX - (-MAX) overflows.
+        let rotated = scope
+            .graph_mut()
+            .add_child(
+                root,
+                Offset::new(-f64::MAX, 0.0, 0.0),
+                Some(Rotation::from_rotation_z(std::f64::consts::FRAC_PI_2)),
+            )
+            .unwrap();
+        let before = scope
+            .assign_local(h, root, Position::new(f64::MAX, 0.0, 0.0), Vector::ZERO)
+            .unwrap();
+        assert_eq!(scope.reparent(h, rotated), Err(FrameError::NonFiniteOrigin));
+        assert_eq!(scope.state(h), Some(before));
+        assert_eq!(scope.len(), 1);
     }
 
     /// A declared origin velocity is added on the way out and subtracted on the way in.
@@ -1302,5 +1347,16 @@ mod tests {
         assert_eq!(after.frame(), new_frame);
         assert_velocity_bits(after.velocity, velocity + origin_velocity);
         assert_velocity_bits(scope.root_velocity(after), velocity + origin_velocity);
+
+        // The position converts exactly, but subtracting the target origin velocity overflows.
+        let fastest = Vector::new(f64::MAX, 0.0, 0.0);
+        assert!(scope.graph_mut().set_origin_velocity(new_frame, -fastest));
+        let before = scope.assign_local(h, root, local, fastest).unwrap();
+        assert_eq!(
+            scope.reparent(h, new_frame),
+            Err(FrameError::NonFiniteOrigin)
+        );
+        assert_eq!(scope.state(h), Some(before));
+        assert_eq!(scope.len(), 1);
     }
 }

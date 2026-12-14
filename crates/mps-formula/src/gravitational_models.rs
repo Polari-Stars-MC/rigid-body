@@ -507,55 +507,48 @@ pub fn quadrupole_from_j2(gm: f64, equatorial_radius: f64, j2: f64) -> [f64; 9] 
 // Zonal harmonics only (J2–J6) — fast axial-symmetric field
 // ---------------------------------------------------------------------------
 
-/// Fast J2–J6 zonal harmonic acceleration.
+/// Point-mass acceleration plus zonal harmonics about the z-axis.
 ///
-/// Uses only the zonal terms (m=0), which are rotationally symmetric
-/// about the z-axis.  3× faster than full spherical harmonics, suitable
-/// for real-time simulation when full EGM2008 is not needed.
+/// The coefficients J2, J3, ... multiply ordinary Legendre polynomials
+/// in the potential GM/r * (1 - sum Jn (R/r)^n Pn(z/r)).
 pub fn zonal_harmonics_acceleration(
     position: Vec3,
     gm: f64,
     equatorial_radius: f64,
     jn: &[f64], // [J2, J3, J4, J5, J6, ...]
 ) -> Vec3 {
-    let r = vec3_to_rapier(position);
-    let radius = r.length();
-
+    let radius =
+        (position.x * position.x + position.y * position.y + position.z * position.z).sqrt();
     if radius < 1.0 {
         return Vec3::default();
     }
 
-    let sin_phi = r.z / radius;
-    let max_n = jn.len() as u32 + 1; // J2 = n=2
-    let pnm = normalized_legendre(sin_phi, max_n);
+    let s = position.z / radius;
+    let ratio = equatorial_radius / radius;
+    let mut power = ratio;
+    let (mut p_prev2, mut p_prev, mut dp_prev) = (1.0, s, 1.0);
+    let mut radial = -1.0;
+    let mut axial = 0.0;
 
-    let r2 = radius * radius;
-    let mut ax = 0.0;
-    let mut ay = 0.0;
-    let mut az = 0.0;
+    for (i, &j_n) in jn.iter().enumerate() {
+        let n = (i + 2) as f64;
+        power *= ratio;
+        let p = ((2.0 * n - 1.0) * s * p_prev - (n - 1.0) * p_prev2) / n;
+        // This derivative recurrence stays finite at both poles (s = +/-1).
+        let dp = n * p_prev + s * dp_prev;
+        (p_prev2, p_prev, dp_prev) = (p_prev, p, dp);
 
-    for (i, j_val) in jn.iter().enumerate() {
-        let n = (i + 2) as u32; // J2 → n=2, J3 → n=3, ...
-        let nf = n as f64;
-        let idx = n as usize * (n as usize + 1) / 2; // m=0 term
-        let p_n = pnm[idx];
-
-        let rr_n = (equatorial_radius / radius).powi(n as i32);
-        let factor = gm * rr_n * p_n / (r2 * radius);
-
-        // Jn acceleration from Cunningham (m=0 terms)
-        let common = -(nf + 1.0) * j_val * factor;
-        ax += common * r.x;
-        ay += common * r.y;
-        az += common * r.z;
+        // grad(s) = (ez - s * er) / r contributes to both components.
+        let weight = j_n * power;
+        radial += weight * ((n + 1.0) * p + s * dp);
+        axial -= weight * dp;
     }
 
-    // Add point-mass term
-    let pm = -gm / (r2 * radius);
+    let scale = gm / (radius * radius);
     Vec3 {
-        x: pm * r.x + ax,
-        y: pm * r.y + ay,
-        z: pm * r.z + az,
+        x: scale * radial * (position.x / radius),
+        y: scale * radial * (position.y / radius),
+        z: scale * (radial * s + axial),
     }
 }
 

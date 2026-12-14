@@ -1750,7 +1750,7 @@ fn rapier_force_parallel_inject_matches_analytic_reference() {
         adaptive_tolerance: 1e-9,
         relativistic_correction: mps_cosmos::world::RelativisticCorrection::None,
     };
-    let mut world = CosmosWorld::new(cfg_world);
+    let mut world = CosmosWorld::new(cfg_world.clone());
     // Central star (locked at the origin) provides orbital gravity as an n-body source.
     // Note that add_n_body takes **mass in kg** (internally gm_from_mass), not GM.
     let m_star = 5.972e24;
@@ -1849,6 +1849,79 @@ fn rapier_force_parallel_inject_matches_analytic_reference() {
             "body {h:?}: got {actual:?}, expected {expected:?} (|Δ|={diff})"
         );
     }
+
+    // An unresolved central frame must skip only drag, preserving gravity and later solar pressure.
+    let mut central = mps_cosmos::gravity::CelestialSource::new(earth, 0);
+    central.frame = Some(mps_cosmos::frames::FrameId::from_index(99));
+    let index = world.add_celestial(central);
+    assert!(world.celestial_root_position(index).is_none());
+    let pos = Vector::new(6.379e6, 0.0, 0.0);
+    world.set_sun_position(pos - Vector::new(0.0, 1.495978707e11, 0.0));
+    let probe =
+        world.insert_body(satellite_builder(1000.0, pos, Vector::ZERO, 1.0).linear_damping(0.0));
+    world.set_perturbation(
+        probe,
+        PerturbationConfig {
+            enable_solar: true,
+            optical_area: 1.0e5,
+            ..cfg_pert
+        },
+    );
+    world.step(dt);
+    let velocity = world.body_linvel(probe).expect("probe velocity");
+    assert!(
+        (-10.0..-9.0).contains(&velocity.x),
+        "expected only n-body gravity along x: {velocity:?}"
+    );
+    assert!(
+        (1.0e-4..1.0e-3).contains(&velocity.y),
+        "expected solar pressure without drag: {velocity:?}"
+    );
+
+    // Translating the entire Sun-Earth-probe system must leave the probe in the umbra.
+    let acceleration = |y: f64, perturbation: PerturbationConfig| {
+        let mut scene = CosmosWorld::new(cfg_world.clone());
+        scene.set_central_body(Some(earth));
+        let mut source = mps_cosmos::gravity::CelestialSource::new(earth, 0);
+        source.position = Vector::new(0.0, y, 0.0);
+        scene.add_celestial(source);
+        scene.set_sun_position(Vector::new(1.495978707e11, y, 0.0));
+        let pos = Vector::new(-7.0e6, y, 0.0);
+        let probe = scene
+            .insert_body(satellite_builder(1000.0, pos, Vector::ZERO, 1.0).linear_damping(0.0));
+        scene.set_perturbation(probe, perturbation);
+        scene.step(dt);
+        scene.body_linvel(probe).expect("umbra probe velocity") / dt
+    };
+    let gravity = acceleration(0.0, PerturbationConfig::default());
+    let solar_accelerations = |y, enable_eclipse| {
+        [
+            PerturbationConfig {
+                enable_eclipse,
+                enable_solar: true,
+                optical_area: 1.0e5,
+                ..Default::default()
+            },
+            PerturbationConfig {
+                enable_eclipse,
+                enable_solar_wind: true,
+                solar_wind_area: 1.0e8,
+                solar_wind_speed: 4.0e5,
+                solar_wind_proton_density: 5.0e6,
+                ..Default::default()
+            },
+        ]
+        .map(|cfg| acceleration(y, cfg) - gravity)
+    };
+    let exposed = solar_accelerations(0.0, false);
+    let shadow = solar_accelerations(0.0, true);
+    let translated = solar_accelerations(2.0e7, true);
+    assert!(exposed.iter().all(|a| a.x < -1.0e-6), "{exposed:?}");
+    assert!(shadow.iter().all(|a| a.length() < 1.0e-12), "{shadow:?}");
+    assert!(
+        translated.iter().all(|a| a.length() < 1.0e-12),
+        "radiation and wind acceleration in the umbra: {shadow:?}, translated: {translated:?}"
+    );
 }
 
 /// P2 (2026-09 multithreading adaptation) -- determinism of parallel force injection: two isomorphic worlds each advance 20 steps and
@@ -1996,6 +2069,92 @@ fn recenter_preserves_relative_dynamics() {
         assert!(
             (v1 - v2).length() < 1e-9,
             "relative velocity diverged (step {i})"
+        );
+    }
+}
+
+#[test]
+fn root_probe_uses_framed_celestial_root_position() {
+    let earth = get_celestial_body(CelestialBodyId::Earth);
+    let mut world = CosmosWorld::new(CosmosWorldConfig {
+        gravity: Vector::ZERO,
+        central_body: None,
+        orbit_integration: OrbitIntegration::Verlet,
+        ..CosmosWorldConfig::default()
+    });
+    let root = world.frames_mut().graph_mut().add_root();
+    let source_frame = world
+        .frames_mut()
+        .graph_mut()
+        .add_child(root, Offset::new(1.0e9, 0.0, 0.0), None)
+        .expect("source frame");
+    let mut source = mps_cosmos::gravity::CelestialSource::new(earth, 0);
+    source.frame = Some(source_frame);
+    world.add_celestial(source);
+
+    let probe = world.insert_body(
+        satellite_builder(1000.0, Vector::new(9.0e8, 0.0, 0.0), Vector::ZERO, 0.1)
+            .gravity_scale(0.0)
+            .linear_damping(0.0),
+    );
+    world.step(1.0);
+    let velocity = world.body_linvel(probe).expect("probe velocity");
+    assert!(
+        velocity.x > 0.0,
+        "probe must accelerate toward the framed source at x=1e9, got {velocity:?}"
+    );
+}
+
+#[test]
+fn atmospheric_drag_uses_central_body_relative_position() {
+    use mps_cosmos::world::PerturbationConfig;
+
+    let earth = get_celestial_body(CelestialBodyId::Earth);
+    let build = |origin_x: f64, enable_drag: bool, mode: OrbitIntegration| {
+        let mut world = CosmosWorld::new(CosmosWorldConfig {
+            gravity: Vector::ZERO,
+            dt: 0.01,
+            central_body: Some(earth),
+            orbit_integration: mode,
+            ..CosmosWorldConfig::default()
+        });
+        let mut source = mps_cosmos::gravity::CelestialSource::new(earth, 0);
+        source.position = Vector::new(origin_x, 0.0, 0.0);
+        world.add_celestial(source);
+        let body = world.insert_body(
+            satellite_builder(
+                1000.0,
+                Vector::new(origin_x + earth.equatorial_radius + 1.0e3, 0.0, 0.0),
+                Vector::ZERO,
+                0.1,
+            )
+            .gravity_scale(0.0)
+            .linear_damping(0.0)
+            .angular_damping(0.0),
+        );
+        world.set_perturbation(
+            body,
+            PerturbationConfig {
+                enable_drag,
+                area: 2.0,
+                ..Default::default()
+            },
+        );
+        world.step(0.01);
+        world.body_linvel(body).expect("body velocity")
+    };
+
+    for mode in [OrbitIntegration::RapierForce, OrbitIntegration::Verlet] {
+        let with_drag = build(0.0, true, mode);
+        let without_drag = build(0.0, false, mode);
+        let translated_with_drag = build(1.0e9, true, mode);
+        assert!(
+            (with_drag.y - without_drag.y).abs() > 1.0e-4,
+            "drag must respond to the atmosphere's co-rotation in {mode:?}, on={with_drag:?}, off={without_drag:?}"
+        );
+        assert!(
+            (with_drag.y - translated_with_drag.y).abs() < 1.0e-3,
+            "translating the central body and probe together must preserve drag in {mode:?}, origin result={with_drag:?}, translated={translated_with_drag:?}"
         );
     }
 }

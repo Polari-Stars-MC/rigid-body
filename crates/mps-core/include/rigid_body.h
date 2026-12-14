@@ -8817,15 +8817,10 @@ struct Bool world_batch_joint_axis_state(const struct WorldHandle *world,
                                          double *out);
 
 /**
- * Snap a joint axis to a target angle, but never by more than `max_step` in one call.
+ * Move a joint axis toward a target, limiting the coordinate change to `max_step`.
  *
- * This is the force-aware version of [`world_joint_step_to`]. The uncapped call is
- * infinitely strong: it rewrites the subtree pose, so no external load can make the
- * joint yield and the work that load does is discarded - the body can hold or push
- * what no real motor could. Here the per-call movement is bounded, which restores the
- * usual trade-off: small targets are reached at once (no lag, no ringing), large ones
- * are approached at the rate the motor could sustain, and a large external force can
- * actually push the joint away from its target.
+ * This adjusts the connected subtree's pose directly. It bounds the movement per
+ * call but does not model motor forces or allow external loads to oppose the move.
  *
  * Returns TRUE when the joint was found.
  */
@@ -10436,10 +10431,9 @@ struct Bool rigid_body_set_next_kinematic_position(struct WorldHandle *world,
  *
  * A `KinematicPositionBased` body is driven by its target pose: during the step
  * the engine derives both the linear and the angular velocity from the
- * difference between the current pose and the next one. Publishing only a
- * translation (see [`rigid_body_set_next_kinematic_position`]) leaves the next
- * rotation equal to the current one, so the derived angular velocity is zero no
- * matter how fast the body is supposed to spin.
+ * difference between the current pose and the next one.
+ * [`rigid_body_set_next_kinematic_position`] preserves the target rotation,
+ * so callers can set the translation and rotation in either order.
  *
  * Writing the *current* rotation instead
  * ([`rigid_body_set_rotation`]) is worse, because that setter pins both frames

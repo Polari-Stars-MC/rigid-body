@@ -5,6 +5,7 @@
 # Plans
 
 - [POA.md](POA.md) — ideas and the live plan queue
+- [Dispatcher checkpoint](agent-ckpt.md) — pending reviews and verification notes
 
 # Reports
 
@@ -12,6 +13,9 @@
 
 # Logs
 
+- [2026-12-14_02-06-03.md](logs/2026-12-14_02-06-03.md) — explicit integration with an unresolved drag center
+- [2026-12-14_01-54-25.md](logs/2026-12-14_01-54-25.md) — compute the radial and latitude components of zonal gravity
+- [2026-12-14_01-33-33.md](logs/2026-12-14_01-33-33.md) — preserve parallel forces when the atmospheric center is unavailable
 - [2026-12-03_02-40-32.md](logs/2026-12-03_02-40-32.md) — validate every world handle; one sweep over ABI, Cosmos and CI
 - [2026-12-03_12-39-58.md](logs/2026-12-03_12-39-58.md) — put multibody-joint handles into the per-world live sets
 - [2026-12-03_13-14-18.md](logs/2026-12-03_13-14-18.md) — make mps-web build again by escaping two rsx braces
@@ -219,3 +223,15 @@ log: 2026-12-13 08:55:05 - third repair round: fix the documentation site's repl
 log: 2026-12-13 11:30:26 - fourth repair round: add the principal-inertia override with cosmos ABI 7, complete the mirror and ingress control plane in JNI, implement the push listeners behind a daemon-attached trampoline, make the fixed-step clamp drop instead of bank, skip static AABB work and per-step topology hashing, cap hail impacts, build anvilkit soft bodies from the collider extents, fix the cosmos domain, sector, frame-group and root-offset edges and the formula phase-change and epsilon family, and cover soft and rigid device parity (TEST_COUNT 2653 to 2698).
 log: 2026-12-13 18:57:45 - fifth repair round: expose the flight controller to Java, map Object parameters in the JNI generator so the event listeners can be declared, add one atomic arena descriptor with a publication epoch, tighten JNI count, capacity and handle arguments, document the reserved soft-body entries and the interaction path, add the satellite frame level, and ship the in-browser replay decoder (TEST_COUNT 2698 to 2717).
 log: 2026-12-13 20:43:48 - sixth round: add the soft-body GPU adapter policy to the submodule and the host entry, expose the satellite frame constructor through C and JNI with cosmos ABI 8, ship a single-file Java quickstart with a copy-paste recipe, document the parentless collider, and make a stale JNI world destroy report the same code as the C entry (TEST_COUNT 2717 to 2721).
+log: 2026-12-14 01:33:33 - Skip drag when the atmospheric center cannot be located and verify that parallel force injection preserves gravity and solar pressure.
+log: 2026-12-14 01:54:25 - Correct the zonal gravity gradient and verify J2 and J3 acceleration against analytic values.
+log: 2026-12-14 09:25:02 - [Preserve pending kinematic rotation when setting translation and verify both setter orders](logs/2026-12-14_09-25-02.md).
+log: 2026-12-14 09:38:52 - [Limit pulsar magnetic torque to the current step while preserving the user torque policy](logs/2026-12-14_09-38-52.md).
+log: 2026-12-14 09:56:24 - [Report celestial root position output-copy failures without masking lookup errors](logs/2026-12-14_09-56-24.md).
+log: 2026-12-14 10:27:08 - [Use localized central-body geometry for translation-invariant RapierForce eclipse attenuation](logs/2026-12-14_10-27-08.md).
+log: 2026-12-14 13:15:24 - [Preserve local positions across large frame translations](logs/2026-12-14_13-15-24.md).
+log: 2026-12-14 13:33:57 - [Preserve wake-up choices for queued forces and torques](logs/2026-12-14_13-33-57.md).
+log: 2026-12-14 14:46:04 - [Stop ingress resize test writers when the ring is full and shutdown is requested](logs/2026-12-14_14-46-04.md).
+log: 2026-12-14 15:22:09 - [Preserve local state when frame reparenting overflows](logs/2026-12-14_15-22-09.md).
+log: 2026-12-14 16:29:36 - [Reject overflow in direct frame position queries](logs/2026-12-14_16-29-36.md).
+log: 2026-12-14 16:38:44 - [Check same-frame separation for overflow](logs/2026-12-14_16-38-44.md).

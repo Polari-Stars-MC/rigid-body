@@ -51,7 +51,7 @@
 | 指标 | 数值 |
 | --- | --- |
 | 工作区 crate | 19 |
-| 测试数（`mps-test`，镜像全部 crate） | 2721 |
+| 测试数（`mps-test`，镜像全部 crate） | 2737 |
 | `mps-formula` 子模块（学科 + 科学家）/ 公开函数 | 147 / 977 |
 | `mps-core` C 导出（`pub extern "C"`） | 1142 |
 | `mps-cosmos` C 导出（`cosmos_*`） | 156 |
@@ -60,6 +60,8 @@
 | 内置天体 / 卫星 | 10 / 30 |
 | 可选重力模型 / 轨道积分器 | 4 / 6 |
 <!-- metrics:end -->
+
+这里的测试数按源码里的 `#[test]` 声明统计。实际执行、忽略和失败的数量以对应平台和 feature 组合的 `cargo test` 结果为准。
 
 ## 太空域：八级框架
 
@@ -155,7 +157,8 @@ public final class MPSTest {
 ```
 
 ```powershell
-cargo build --release -p mps-jni                          # 产物：[lib] name = "mps"
+cargo fetch --locked                                     # 首次构建时为离线解析预取依赖
+cargo build --release --locked -p mps-jni                 # 产物：[lib] name = "mps"
 javac -d out MPSNative.java MPSTest.java                  # 两个文件同包、同目录
 java -cp out org.polaris2023.mps.MPSTest "$PWD/target/release/libmps.so"
 ```
@@ -167,7 +170,8 @@ java -cp out org.polaris2023.mps.MPSTest "$PWD/target/release/libmps.so"
 `crates/mps-test/java/quickstart/` 是同一件事的无脚手架版本：`MPSNative.java` 只声明示例用到的 native，`Quickstart.java` 建世界、铺地面、丢一个立方体、步进 60 次后读回 y，最后销毁世界并验证二次销毁被拒。不需要 Maven / Gradle，在仓库根目录执行（把 `<mps.dll>` 换成本机库的绝对路径，Linux / macOS 换成 `libmps.so` / `libmps.dylib`）：
 
 ```powershell
-cargo build -p mps-jni
+cargo fetch --locked
+cargo build --locked -p mps-jni
 javac -d out crates/mps-test/java/quickstart/org/polaris2023/mps/MPSNative.java crates/mps-test/java/quickstart/org/polaris2023/mps/Quickstart.java
 java --enable-preview -cp out org.polaris2023.mps.Quickstart --native "<mps.dll>"
 ```
@@ -1481,7 +1485,7 @@ if (fluidGetBackend(world, fluid, backend.address())) {
 
 | 码 | 含义 |
 | --- | --- |
-| 0 | 真的跑在 GPU 上 |
+| 0 | 未报告回退原因。首次步进前 CPU 也返回 0，须在步进后读取 `gpu` 字段确认是否使用了 GPU |
 | 1 | 被显式关掉（`fluidDisableGpu` / `worldDisableFluidGpu` / `particlePipelineDisableGpuGlobally`） |
 | 2 | 保留位：编译期没编进 GPU（现在不再产生） |
 | 3 | 没有可用适配器 |

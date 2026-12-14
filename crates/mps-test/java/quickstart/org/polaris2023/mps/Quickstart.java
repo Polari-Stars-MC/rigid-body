@@ -68,6 +68,10 @@ public final class Quickstart {
         // The ABI version is the only version the C surface publishes; compare it
         // against mps-ffm::ABI_VERSION before trusting any other entry point.
         System.out.println("mps ABI version: " + abiVersion());
+        if (checkModeLibraries(args)) {
+            check(modeAvailable(1), "the packaged mps-arena mode library was not loadable");
+            check(modeAvailable(2), "the packaged mps-unsafe mode library was not loadable");
+        }
 
         long world = worldCreate(0.0, -9.81, 0.0);
         check(world > 0, "worldCreate failed: " + abiLastErrorCode());
@@ -88,18 +92,24 @@ public final class Quickstart {
                     "a zero dt must be refused with ERR_INVALID_ARGUMENT, got " + abiLastErrorCode());
             abiClearLastError();
 
-            System.out.printf("cube y before stepping: %.4f m%n", translationY(world, cube));
+            double initial = translationY(world, cube);
+            check(initial == CUBE_START_Y, "unexpected cube height after rejected step: " + initial);
+            System.out.printf("cube y before stepping: %.4f m%n", initial);
 
             for (int step = 0; step < STEP_COUNT; step++) {
                 worldStep(world, STEP_SECONDS);
                 int code = abiLastErrorCode();
                 check(code == 0, "worldStep " + step + " was refused with error " + code);
+                if (step + 1 == STEP_COUNT / 2) {
+                    double falling = translationY(world, cube);
+                    check(falling > REST_Y_MAX && falling < initial, "expected free fall: y = " + falling);
+                }
             }
 
             double resting = translationY(world, cube);
             System.out.printf("cube y after %d steps of %.6f s: %.4f m%n",
                     STEP_COUNT, STEP_SECONDS, resting);
-            check(resting < CUBE_START_Y, "the cube did not fall: y = " + resting);
+            check(translationY(world, ground) == -GROUND_HALF_HEIGHT, "fixed ground moved");
             check(resting >= REST_Y_MIN && resting <= REST_Y_MAX,
                     "the cube did not settle on the ground: y = " + resting);
         } finally {
@@ -135,6 +145,16 @@ public final class Quickstart {
             }
         }
         return null;
+    }
+
+    /** Enables the optional-library check used when validating an assembled SDK package. */
+    private static boolean checkModeLibraries(String[] args) {
+        for (String arg : args) {
+            if (arg.equals("--check-modes")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

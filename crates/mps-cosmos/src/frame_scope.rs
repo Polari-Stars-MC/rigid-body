@@ -262,10 +262,9 @@ impl FrameScope {
         }
         // Single-level rotation check: with a rotating ancestor there is no usable fictitious-force formula.
         let omega = self.graph.check_single_level_rotation(frame)?;
-        let root = self.graph.root_of(frame)?;
         let local = self
             .graph
-            .position_in(frame, Position::from_vector(root_position), root)?;
+            .position_from_root(frame, Position::from_vector(root_position))?;
         self.register(handle, Anchored::new(frame, local), velocity, omega)
     }
 
@@ -469,6 +468,13 @@ impl FrameScope {
         let (omega_new, origin_new) = motion_of(new_frame);
         let v_inertial = old.velocity + omega_old.cross(old.position().to_vector()) + origin_old;
         let new_velocity = v_inertial - omega_new.cross(new_position.to_vector()) - origin_new;
+        if !new_position.is_finite()
+            || !new_velocity.x.is_finite()
+            || !new_velocity.y.is_finite()
+            || !new_velocity.z.is_finite()
+        {
+            return Err(FrameError::NonFiniteOrigin);
+        }
 
         let state =
             FrameLocalState::from_anchored(Anchored::new(new_frame, new_position), new_velocity);
@@ -530,8 +536,7 @@ impl FrameScope {
     /// It takes an [`Anchored`] rather than a `(frame, position)` pair so that the frame the
     /// coordinate is lifted out of cannot be a different frame than the one it is read in.
     fn root_position_of(&self, at: Anchored) -> Result<Position, FrameError> {
-        let root = self.graph.root_of(at.frame())?;
-        self.graph.position_in(root, at.local(), at.frame())
+        self.graph.position_in_root(at.frame(), at.local())
     }
 
     /// Displacement between two in-frame bodies, computed in their **nearest common ancestor** (pointing from `b` to `a`).

@@ -860,7 +860,14 @@ pub extern "C" fn world_step(world: *mut WorldHandle, delta_seconds: f64) {
             None => (1u64, delta_seconds),
             Some(fixed) => {
                 let banked = world.inner.step_accumulator + delta_seconds;
-                let available = (banked / fixed).floor();
+                // A decimal multiple such as 0.3 / 0.1 may land one ULP below
+                // an integer. Only snap that boundary, never bias every quotient.
+                let quotient = banked / fixed;
+                let available = if quotient.next_up() == quotient.ceil() {
+                    quotient.ceil()
+                } else {
+                    quotient.floor()
+                };
                 let clamp = world.inner.max_substeps.max(1) as f64;
                 let run = available.min(clamp);
                 // The remainder the clamp discarded is dropped for real: the
@@ -911,8 +918,8 @@ fn step_frame(world: &mut WorldHandle, dt: f64) {
     {
         let ingress = &world.ingress;
         let inner = &mut world.inner;
-        ingress.drain(|kind, handle, value| {
-            crate::rapier::rigid_body::apply_ingress_command(inner, kind, handle, value)
+        ingress.drain_into_with_wake(ingress.published(), |kind, handle, value, wake_up| {
+            crate::rapier::rigid_body::apply_ingress_command(inner, kind, handle, value, wake_up)
         });
     }
 
@@ -1013,17 +1020,15 @@ fn step_frame(world: &mut WorldHandle, dt: f64) {
             .buffers
             .hooks_applied_bits
             .difference(required_hooks);
-        let fresh = required_hooks.difference(world.inner.buffers.hooks_applied_bits);
-        if !stale.is_empty() || !fresh.is_empty() {
+        // A new collider may lack every required bit even when the global
+        // requirement has stayed constant since the previous step.
+        if !stale.is_empty() || !required_hooks.is_empty() {
             for (_, collider) in world.inner.colliders.iter_mut() {
                 let mut hooks = collider.active_hooks();
                 if !stale.is_empty() {
                     hooks = hooks.difference(stale);
                 }
-                if !fresh.is_empty() {
-                    hooks = hooks.union(fresh);
-                }
-                collider.set_active_hooks(hooks);
+                collider.set_active_hooks(hooks.union(required_hooks));
             }
         }
         world.inner.buffers.hooks_applied_bits = required_hooks;

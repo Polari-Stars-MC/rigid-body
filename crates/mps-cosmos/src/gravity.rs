@@ -160,6 +160,36 @@ impl CelestialSource {
     }
 }
 
+/// Central-body displacement for drag, in the same coordinates as the gravity evaluation.
+/// `Some(offset)` is returned for a resolvable source, while `None` means that a
+/// registered matching source exists but cannot be localized for this probe.
+/// When no matching source is registered, the historical probe-frame origin is
+/// retained as `Some(offset)`. This distinction prevents a framed source from
+/// being mistaken for a root-frame coordinate after a cross-root lookup fails.
+pub(crate) fn central_offset(
+    probe: Position,
+    central: &CelestialBody,
+    sources: &[CelestialSource],
+    positions: Option<&[Option<Vector>]>,
+    frame_origin: Offset,
+) -> Option<Offset> {
+    let Some((i, src)) = sources
+        .iter()
+        .enumerate()
+        .find(|(_, s)| std::ptr::eq(s.body, central))
+    else {
+        return Some(Offset::between(probe, Position::ORIGIN));
+    };
+    if !src.enabled {
+        return None;
+    }
+    match positions.and_then(|p| p.get(i)).copied().flatten() {
+        Some(local) => Some(src.offset_to_prelocalized(probe, local)),
+        None if src.frame.is_some() => None,
+        None => Some(src.offset_to_localized(probe, frame_origin)),
+    }
+}
+
 /// A point-mass source taking part in n-body mutual attraction.
 ///
 /// Corresponds to one inserted rigid body in the scene (dynamic or fixed): `handle` points at its

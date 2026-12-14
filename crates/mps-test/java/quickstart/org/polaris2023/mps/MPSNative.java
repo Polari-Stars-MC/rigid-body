@@ -50,7 +50,7 @@ public final class MPSNative {
     /** Sets the builder's world-space translation; the builder is consumed by the build. */
     public static native void rigidBodyBuilderSetTranslation(long builder, double x, double y, double z);
 
-    /** Builds the body and consumes the builder; returns 0 on failure. */
+    /** Builds the body and consumes the builder. Returns -1 on failure. */
     public static native long rigidBodyBuilderBuild(long builder);
 
     /** Inserts the built body into the world and consumes the build. */
@@ -71,7 +71,7 @@ public final class MPSNative {
      */
     public static native long colliderBuilderCreate(int shapeType, double a, double b, double c);
 
-    /** Builds the collider and consumes the builder; returns 0 on failure. */
+    /** Builds the collider and consumes the builder. Returns -1 on failure. */
     public static native long colliderBuilderBuild(long builder);
 
     /**
@@ -84,6 +84,9 @@ public final class MPSNative {
 
     /** The {@code mps-ffm} top-level ABI version this library exports. */
     public static native int abiVersion();
+
+    /** Checks whether the optional native mode with this id is loadable. */
+    public static native boolean modeAvailable(int mode);
 
     /** The thread-local error code of the last failing call; 0 means no error. */
     public static native int abiLastErrorCode();

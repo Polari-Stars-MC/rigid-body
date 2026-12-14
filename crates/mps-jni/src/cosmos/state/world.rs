@@ -322,8 +322,12 @@ jni_e_c!(int cosmosWorldCelestialRootPosition(env _env, class _class, long world
         index as u32,
         buf.as_mut_ptr(),
     );
-    if rc == 0 {
-        crate::helper::jdoublearray_set(&_env, out, &buf);
+    if rc == 0 && !crate::helper::jdoublearray_set(&_env, out, &buf) {
+        er::set_error(
+            er::ERR_INVALID_ARGUMENT,
+            "out must be a non-null Java double[] with at least 3 elements",
+        );
+        return er::ERR_INVALID_ARGUMENT as jint;
     }
     rc as jint
 });

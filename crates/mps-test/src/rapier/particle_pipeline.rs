@@ -393,11 +393,16 @@ mod tests {
     fn the_backend_report_names_a_reason_for_every_cpu_step() {
         let world = new_world();
         let id = new_fluid(world);
+        // No decision has been made yet. A zero reason alone does not imply GPU execution.
+        let mut report = FluidBackendReport::default();
+        assert_eq!(fluid_get_backend(world, id, &mut report), Bool::TRUE);
+        assert_eq!(report.gpu, Bool::FALSE);
+        assert_eq!(report.has_device, Bool::FALSE);
+        assert_eq!(report.cpu_reason, MPS_FLUID_GPU_OK);
         // Below the 512-particle default threshold, so the GPU is never probed.
         add_lattice(world, id, 2, 0.5);
         assert_eq!(fluid_step(world, id, 1.0 / 60.0), Bool::TRUE);
 
-        let mut report = FluidBackendReport::default();
         assert_eq!(fluid_get_backend(world, id, &mut report), Bool::TRUE);
         assert_eq!(report.gpu, Bool::FALSE);
         assert_ne!(

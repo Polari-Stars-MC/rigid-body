@@ -16,6 +16,7 @@ public final class MPSTest {
     private static final int SOA_MASS = 0;
     private static final int SOA_INV_MASS = 1;
     private static final int ERR_NULL_POINTER = 1;
+    private static final int ERR_INVALID_ARGUMENT = 2;
     private static final int ERR_UNSUPPORTED = 5;
 
     private static final int ROPE_PARTICLES = 8;
@@ -65,6 +66,10 @@ public final class MPSTest {
         return segment.get(ValueLayout.JAVA_BYTE, offset);
     }
 
+    private static long edgeCount(int rawCount) {
+        return Integer.toUnsignedLong(rawCount);
+    }
+
     public static void main(String[] args) {
         System.load(args[0]);
         check(softPipelineLaneWidth() >= 1, "lane width must be at least one");
@@ -94,6 +99,14 @@ public final class MPSTest {
             "rope build failed: id " + id + " holds " + particles + " particles, error "
                 + abiLastErrorCode()
         );
+
+        // JNI preserves all 32 bits of the count, including the sign bit of a Java int.
+        check(edgeCount(Integer.MIN_VALUE) == 0x8000_0000L && edgeCount(-1) == 0xffff_ffffL,
+                "edge counts must preserve the unsigned range");
+        long rejected = edgeCount(softBodyScaleRestLength(world, id, 0.0));
+        check(rejected == 0 && abiLastErrorCode() == ERR_INVALID_ARGUMENT, "zero scale must fail");
+        long scaled = edgeCount(softBodyScaleRestLength(world, id, 1.0));
+        check(scaled == ROPE_PARTICLES - 1 && abiLastErrorCode() == 0, "unexpected scaled edge count");
 
         // ── A null output pointer is a programming error, not a crash. ──
         MemorySegment stats = arena.allocate(SIZE_STATS);

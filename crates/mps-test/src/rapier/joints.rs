@@ -1306,6 +1306,103 @@ mod tests {
         world_destroy(world);
     }
 
+    #[test]
+    fn capped_joint_step_never_exceeds_max_step() {
+        let world = make_world();
+        let (b1, b2) = joint_pair(world);
+        let builder = joint_builder_create(
+            JointTypeDesc::Revolute as u32,
+            Vec3 {
+                x: 0.0,
+                y: 1.0,
+                z: 0.0,
+            },
+            0.0,
+            0.0,
+        );
+        let joint = world_insert_impulse_joint(world, b1, b2, builder, Bool::TRUE);
+        assert_ne!(joint, 0);
+        let half_angle = 0.5_f64;
+        assert_eq!(
+            rigid_body_set_rotation(
+                world,
+                b2,
+                Quat {
+                    i: 0.0,
+                    j: half_angle.sin(),
+                    k: 0.0,
+                    w: half_angle.cos(),
+                },
+                Bool::TRUE,
+            ),
+            Bool::TRUE
+        );
+
+        let before = read_axis(world, joint, JointAxisDesc::AngX);
+        assert!(
+            before.abs() > 0.9,
+            "test setup needs a large error: {before}"
+        );
+        let target = 0.0;
+        assert_eq!(
+            world_joint_step_to_capped(world, joint, JointAxisDesc::AngX as u32, target, 0.1),
+            Bool::TRUE
+        );
+        let after = read_axis(world, joint, JointAxisDesc::AngX);
+        let movement = (after - before).abs();
+        assert!(movement > 0.0, "the capped step must move the joint");
+        assert!(
+            (target - after).abs() < (target - before).abs(),
+            "the capped step must advance toward the target: {before} -> {after}"
+        );
+        assert!(
+            movement <= 0.10000001,
+            "one call must move no more than max_step: {before} -> {after}"
+        );
+        world_destroy(world);
+    }
+
+    #[test]
+    fn capped_linear_joint_step_translates_from_nonzero_anchor() {
+        let world = make_world();
+        let (b1, b2) = joint_pair(world);
+        let builder = joint_builder_create(
+            JointTypeDesc::Prismatic as u32,
+            Vec3 {
+                x: 1.0,
+                y: 0.0,
+                z: 0.0,
+            },
+            0.0,
+            0.0,
+        );
+        let anchor = Vec3 {
+            x: 0.25,
+            y: 0.5,
+            z: -0.125,
+        };
+        joint_builder_set_local_anchor1(builder, anchor);
+        joint_builder_set_local_anchor2(builder, anchor);
+        let joint = world_insert_impulse_joint(world, b1, b2, builder, Bool::TRUE);
+        assert_ne!(joint, 0);
+
+        let before = read_axis(world, joint, JointAxisDesc::LinX);
+        assert!(
+            before.abs() < 1.0e-9,
+            "test setup should start at zero: {before}"
+        );
+        assert_eq!(
+            world_joint_step_to_capped(world, joint, JointAxisDesc::LinX as u32, 1.0, 0.1),
+            Bool::TRUE
+        );
+        let after = read_axis(world, joint, JointAxisDesc::LinX);
+        assert!(
+            (after - before - 0.1).abs() < 1.0e-9,
+            "LinX must translate by the capped 0.1 m from nonzero anchors: {before} -> {after}"
+        );
+        world_destroy(world);
+    }
+
     // =======================================================================
     // multibody joint brake — `F = −k·(q − rest) − c·v`
     //

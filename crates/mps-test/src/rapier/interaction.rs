@@ -545,31 +545,29 @@ mod tests {
         let body = mps_core::rapier::rigid_body::rigid_body_builder_build(b);
         let h = mps_core::rapier::rigid_body::world_insert_rigid_body(world, body);
 
-        mps_core::rapier::events::world_set_pulsar_magnetic_dipole_law(
-            world,
-            PulsarMagneticDipoleLaw {
-                moment_of_inertia: 1.0e38, // typical NS
-                ns_radius_m: 1.0e4,        // 10 km
-                period_ms: 33.4,           // Crab-like
-                period_derivative: 4.2e-13,
-                pulsar_position: Vec3 {
-                    x: 0.0,
-                    y: 0.0,
-                    z: 0.0,
-                },
-                spin_axis: Vec3 {
-                    x: 0.0,
-                    y: 0.0,
-                    z: 1.0,
-                },
-                body_dipole_moment: Vec3 {
-                    x: 1.0,
-                    y: 0.0,
-                    z: 0.0,
-                },
-                enabled: Bool::TRUE,
+        let law = PulsarMagneticDipoleLaw {
+            moment_of_inertia: 1.0e38, // typical NS
+            ns_radius_m: 1.0e4,        // 10 km
+            period_ms: 33.4,           // Crab-like
+            period_derivative: 4.2e-13,
+            pulsar_position: Vec3 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
             },
-        );
+            spin_axis: Vec3 {
+                x: 0.0,
+                y: 0.0,
+                z: 1.0,
+            },
+            body_dipole_moment: Vec3 {
+                x: 1.0,
+                y: 0.0,
+                z: 0.0,
+            },
+            enabled: Bool::TRUE,
+        };
+        mps_core::rapier::events::world_set_pulsar_magnetic_dipole_law(world, law);
 
         // Step long enough for the (1/r³)-scaled torque to integrate into an
         // observable angvel magnitude.  Use a relatively long single step
@@ -587,6 +585,59 @@ mod tests {
         );
 
         mps_core::rapier::world::world_destroy(world);
+
+        // Exercise the massive-body path with a centered sphere and a fixed field.
+        use mps_core::rapier::rigid_body::*;
+        for clear in [true, false] {
+            let world = mps_core::rapier::world::world_create(Vec3::default());
+            if clear {
+                mps_core::rapier::world::world_set_clear_user_torque_after_step(world, Bool::TRUE);
+            }
+            let builder = rigid_body_builder_create(BodyStatus::Dynamic as u32);
+            rigid_body_builder_set_translation(
+                builder,
+                Vec3 {
+                    x: 20000.0,
+                    ..Vec3::default()
+                },
+            );
+            let h = world_insert_rigid_body(world, rigid_body_builder_build(builder));
+            attach_sphere(world, h);
+            assert!(rigid_body_get_mass(world, h) > 0.0);
+            let mut law = law;
+            law.body_dipole_moment.x = 1.0e-8;
+            mps_core::rapier::events::world_set_pulsar_magnetic_dipole_law(world, law);
+            // The user torque acts on a separate axis and follows the world policy.
+            rigid_body_add_torque(
+                world,
+                h,
+                Vec3 {
+                    x: 1.0,
+                    ..Vec3::default()
+                },
+                Bool::TRUE,
+            );
+            let step = || {
+                mps_core::rapier::world::world_step(world, 0.01);
+                let mut omega = Vec3::default();
+                rigid_body_get_angvel_out(world, h, &mut omega);
+                omega
+            };
+            let first = step();
+            let second = step();
+            mps_core::rapier::events::world_clear_pulsar_magnetic_dipole_law(world);
+            let third = step();
+            mps_core::rapier::world::world_destroy(world);
+            assert!(first.y < 0.0 && first.x > 0.0);
+            assert!(
+                (second.y - 2.0 * first.y).abs() < 1.0e-9 * first.y.abs(),
+                "constant field should give equal increments: first={first:?}, second={second:?}, third={third:?}"
+            );
+            assert!((third.y - second.y).abs() < 1.0e-9 * first.y.abs());
+            let (steps2, steps3) = if clear { (1.0, 1.0) } else { (2.0, 3.0) };
+            assert!((second.x - steps2 * first.x).abs() < 1.0e-9 * first.x);
+            assert!((third.x - steps3 * first.x).abs() < 1.0e-9 * first.x);
+        }
     }
 
     /// Jeans-escape drag pushes each dynamic body along the escape direction
