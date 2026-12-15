@@ -391,11 +391,10 @@ mod tests {
 
         let (sx, sy, sz) = skipped.position().xyz();
         assert!(
-            px.to_bits() != sx.to_bits()
-                || py.to_bits() != sy.to_bits()
-                || pz.to_bits() != sz.to_bits(),
-            "the unlocalizable source must still contribute (root-frame fallback), \
-             not be silently dropped"
+            px.to_bits() == sx.to_bits()
+                && py.to_bits() == sy.to_bits()
+                && pz.to_bits() == sz.to_bits(),
+            "an unlocalizable source from another root must be skipped, not mixed with probe coordinates"
         );
     }
 

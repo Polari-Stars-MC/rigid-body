@@ -400,6 +400,7 @@ fn both_integration_paths_see_the_same_drag_density() {
             frame_origin: mps_cosmos::offset::Offset::ZERO,
             frame_angular_velocity: Vector::ZERO,
             celestial_positions: None,
+            frame_positions: None,
             space_weather: weather,
             atmosphere_model: None,
         };

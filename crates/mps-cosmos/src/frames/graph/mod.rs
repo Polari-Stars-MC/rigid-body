@@ -51,6 +51,14 @@ impl FrameGraph {
         self.len() == 0
     }
 
+    /// Number of independent coordinate roots in this forest.
+    pub fn root_count(&self) -> usize {
+        self.frames
+            .iter()
+            .filter(|slot| slot.as_ref().is_some_and(|frame| frame.parent().is_none()))
+            .count()
+    }
+
     /// Look up a frame record.
     pub fn frame(&self, id: FrameId) -> Option<&Frame> {
         self.frames

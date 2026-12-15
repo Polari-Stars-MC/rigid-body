@@ -392,24 +392,6 @@ struct FlightStateSnapshot {
     sleeping: bool,
 }
 
-/// One body in the synchronized velocity-Verlet pass. Positions and
-/// velocities are authoritative in `frame` when present, otherwise in the
-/// root frame. The half-step values are retained until every source snapshot
-/// has been refreshed at the drifted time.
-struct VerletStageState {
-    handle: RigidBodyHandle,
-    frame: Option<FrameId>,
-    position: Position,
-    velocity: Vector,
-    half_velocity: Vector,
-    drifted_position: Position,
-    mass: f64,
-    perturbation: Option<PerturbationConfig>,
-    inertial: Vector,
-    initial_acceleration: Vector,
-    final_acceleration: Vector,
-}
-
 /// The space physics world. Every public API manages the internal `RigidBodySet` and friends itself.
 ///
 /// `Clone` is hand-written (not derived) because `PhysicsPipeline` does not implement `Clone` - it is a
@@ -500,6 +482,9 @@ pub struct CosmosWorld {
     /// An **already localised** celestial source coordinate table for in-frame probes (same order as `celestials`).
     /// `None` means a different root, and the caller must skip that source.
     scratch_celestial_local: Vec<Option<Vector>>,
+    /// Original endpoint coordinates for precise frame-aware force differences.
+    scratch_celestial_force_positions: Vec<Option<crate::integrator::FramePosition>>,
+    scratch_n_body_force_positions: Vec<Option<crate::integrator::FramePosition>>,
     /// The **already localised** Sun position for in-frame probes (used by the radiation-pressure perturbation).
     scratch_sun_local: Vector,
     /// On the explicit integration path the poses of colliders attached to rigid bodies have to be written back. Before P1.7 every step
@@ -727,6 +712,8 @@ impl CosmosWorld {
             scratch_source_positions_local: Vec::new(),
             scratch_source_pos_gm_local: AlignedPosGm::new(),
             scratch_celestial_local: Vec::new(),
+            scratch_celestial_force_positions: Vec::new(),
+            scratch_n_body_force_positions: Vec::new(),
             scratch_sun_local: Vector::ZERO,
             scratch_collider_updates: Vec::new(),
             kahan_src_buf: Vec::new(),
@@ -811,6 +798,8 @@ impl CosmosWorld {
             scratch_source_positions_local: Vec::new(),
             scratch_source_pos_gm_local: AlignedPosGm::new(),
             scratch_celestial_local: Vec::new(),
+            scratch_celestial_force_positions: Vec::new(),
+            scratch_n_body_force_positions: Vec::new(),
             scratch_sun_local: Vector::ZERO,
             scratch_collider_updates: Vec::new(),
             kahan_src_buf: Vec::new(),
@@ -1249,6 +1238,96 @@ impl CosmosWorld {
             let pos = self.celestial_root_position(i);
             self.scratch_celestial_local.push(pos);
         }
+        self.prepare_force_positions(None);
+    }
+
+    /// Snapshot original source endpoints for frame-aware gravity. Unlike the
+    /// localized display/cache tables, these values retain the source frame and
+    /// local coordinate so `FrameGraph::separation` can cancel lattice origins
+    /// and translation residuals before producing the force `Offset`.
+    fn prepare_force_positions(&mut self, probe_frame: Option<FrameId>) {
+        self.scratch_celestial_force_positions.clear();
+        self.scratch_celestial_force_positions
+            .reserve(self.celestials.len());
+        let graph = self.frames.graph();
+        let probe_root = probe_frame.and_then(|frame| graph.root_of(frame).ok());
+        for source in &self.celestials {
+            let endpoint = match (source.frame, probe_frame, probe_root) {
+                (Some(frame), _, _) => Some(crate::integrator::FramePosition {
+                    frame: Some(frame),
+                    position: Position::from_vector(source.position),
+                }),
+                // A celestial with no declared frame already uses the root
+                // coordinate convention expected by `localize_celestials_for`.
+                // Unlike a Rapier body translation, it is not a projected root
+                // pose that needs the root rotation undone.
+                (None, Some(_), Some(root)) => Some(crate::integrator::FramePosition {
+                    frame: Some(root),
+                    position: Position::from_vector(source.position),
+                }),
+                (None, Some(_), None) => None,
+                (None, None, _) => Some(crate::integrator::FramePosition {
+                    frame: None,
+                    position: Position::from_vector(source.position),
+                }),
+            };
+            self.scratch_celestial_force_positions.push(endpoint);
+        }
+
+        self.scratch_n_body_force_positions.clear();
+        self.scratch_n_body_force_positions
+            .reserve(self.n_body_sources.len());
+        for source in &self.n_body_sources {
+            let endpoint = if let Some(state) = self.frames.state(source.handle) {
+                Some(crate::integrator::FramePosition {
+                    frame: Some(state.frame()),
+                    position: state.position(),
+                })
+            } else {
+                let slot = source.handle.into_raw_parts().0 as usize;
+                let root_position = self
+                    .scratch_source_positions
+                    .get(slot)
+                    .copied()
+                    .map(Position::from_vector);
+                match (root_position, probe_frame, probe_root) {
+                    (Some(position), Some(_), Some(root)) => graph
+                        .position_from_root(root, position)
+                        .ok()
+                        .map(|position| crate::integrator::FramePosition {
+                            frame: Some(root),
+                            position,
+                        }),
+                    (Some(_), Some(_), None) => None,
+                    (Some(position), None, _) => Some(crate::integrator::FramePosition {
+                        frame: None,
+                        position,
+                    }),
+                    (None, _, _) => None,
+                }
+            };
+            self.scratch_n_body_force_positions.push(endpoint);
+        }
+    }
+
+    fn frame_position_context(
+        &self,
+        probe_frame: Option<FrameId>,
+    ) -> Option<crate::integrator::FramePositionContext<'_>> {
+        let has_framed_source = self.celestials.iter().any(|source| source.frame.is_some())
+            || self
+                .n_body_sources
+                .iter()
+                .any(|source| self.frames.state(source.handle).is_some());
+        if !self.frames.is_active() && !has_framed_source {
+            return None;
+        }
+        Some(crate::integrator::FramePositionContext {
+            graph: self.frames.graph(),
+            probe_frame,
+            celestial: &self.scratch_celestial_force_positions,
+            n_body: &self.scratch_n_body_force_positions,
+        })
     }
     pub fn add_celestial(&mut self, source: CelestialSource) -> usize {
         self.celestials.push(source);
@@ -2601,6 +2680,7 @@ impl CosmosWorld {
     fn prepare_frame_view(&mut self, probe_frame: FrameId) {
         // Celestial sources and the Sun first (read-only over `frames` + `celestials`).
         self.scratch_celestial_local = self.localize_celestials_for(probe_frame);
+        self.prepare_force_positions(Some(probe_frame));
 
         let graph = self.frames.graph();
         // The Sun (radiation-pressure perturbation): likewise lowered into the probe frame. When no Sun is set the original value (zero) is kept,
@@ -4890,6 +4970,22 @@ impl CosmosWorld {
 
         // Root-frame probes also need celestial coordinates converted from each source's declared frame.
         self.prepare_root_celestials();
+        // Construct this view from disjoint fields rather than through
+        // `frame_position_context(&self)`: the acceleration context lives across
+        // the parallel write-back below, while the other world buffers are
+        // mutably borrowed there.
+        let frame_aware = self.frames.is_active()
+            || self.celestials.iter().any(|source| source.frame.is_some())
+            || self
+                .n_body_sources
+                .iter()
+                .any(|source| self.frames.state(source.handle).is_some());
+        let frame_positions = frame_aware.then(|| crate::integrator::FramePositionContext {
+            graph: self.frames.graph(),
+            probe_frame: None,
+            celestial: &self.scratch_celestial_force_positions,
+            n_body: &self.scratch_n_body_force_positions,
+        });
 
         // 3. Build the AccelContext shared by this substep (including the relativistic-correction branch switch).
         let ctx = crate::integrator::AccelContext {
@@ -4903,17 +4999,19 @@ impl CosmosWorld {
             sun_position: self.sun_position,
             relativistic: self.relativistic_correction,
             has_irregular_sources: self.has_irregular_sources,
-            nb_parallel: crate::integrator::nb_parallel_for_workload(
-                self.scratch_tasks.len(),
-                self.n_body_sources.len(),
-            ),
-            ff_simd: crate::integrator::ff_simd_enabled(),
+            nb_parallel: !frame_aware
+                && crate::integrator::nb_parallel_for_workload(
+                    self.scratch_tasks.len(),
+                    self.n_body_sources.len(),
+                ),
+            ff_simd: !frame_aware && crate::integrator::ff_simd_enabled(),
             // Root-frame probes (non-framed bodies): they carry no frame, so `frame_origin` is zero -> `lift` is the identity
             // and the result is bit-identical to before. Framed bodies take the separate `advance_framed_bodies` branch.
             frame_origin: Offset::ZERO,
             frame_angular_velocity: Vector::ZERO,
             // Root-frame probes still require source coordinates converted from their declared frame.
             celestial_positions: Some(&self.scratch_celestial_local),
+            frame_positions,
             // The optional solar-activity modulation of the drag density: `None` (the default)
             // makes this path bit-identical to the pre-space-weather engine.
             space_weather: self.space_weather,
@@ -5097,6 +5195,15 @@ impl CosmosWorld {
                                 let (r1, v1) = ho
                                     .expect("high-order precomputation should be ready")
                                     .clone();
+                                if !r1.x.is_finite()
+                                    || !r1.y.is_finite()
+                                    || !r1.z.is_finite()
+                                    || !v1.x.is_finite()
+                                    || !v1.y.is_finite()
+                                    || !v1.z.is_finite()
+                                {
+                                    return;
+                                }
                                 body.set_translation(r1, false);
                                 body.set_linvel(v1, false);
                             }
@@ -5105,6 +5212,15 @@ impl CosmosWorld {
                                 #[allow(clippy::clone_on_copy)]
                                 let (r1, v1, kp, kv) =
                                     kahan.expect("Kahan precomputation should be ready").clone();
+                                if !r1.x.is_finite()
+                                    || !r1.y.is_finite()
+                                    || !r1.z.is_finite()
+                                    || !v1.x.is_finite()
+                                    || !v1.y.is_finite()
+                                    || !v1.z.is_finite()
+                                {
+                                    return;
+                                }
                                 // Write the new Kahan state produced by the parallel advance back into the world cache.
                                 kahan_state[kahan_idx] = Some((kp, kv));
                                 body.set_translation(r1, false);
@@ -5221,6 +5337,7 @@ impl CosmosWorld {
                 self.prepare_frame_view(state.frame());
                 view_frame = Some(state.frame());
             }
+            let frame_positions = self.frame_position_context(Some(state.frame()));
             let ctx = crate::integrator::AccelContext {
                 celestials: &self.celestials,
                 n_body_sources: &self.n_body_sources,
@@ -5238,6 +5355,7 @@ impl CosmosWorld {
                 frame_origin: Offset::ZERO,
                 frame_angular_velocity: omega,
                 celestial_positions: Some(&self.scratch_celestial_local),
+                frame_positions,
                 // Same slot as the root-frame path above: one world setting, both integrators.
                 space_weather: self.space_weather,
                 atmosphere_model: self.atmosphere_model,
@@ -5311,15 +5429,33 @@ impl CosmosWorld {
                 r1 = Position::from_vector(r1.to_vector() + a_cmd * (0.5 * dt * dt));
             }
 
-            self.frames.set_local_position(h, r1);
-            self.frames.set_velocity(h, v1);
+            if !r1.is_finite() || !v1.x.is_finite() || !v1.y.is_finite() || !v1.z.is_finite() {
+                continue;
+            }
+
             let Some(state) = self.frames.state(h) else {
                 continue;
             };
-            let Ok(root) = self.frames.root_position_at(state.anchored()) else {
+            let frame = state.frame();
+            let Ok(root) = self.frames.graph().position_in_root(frame, r1) else {
                 continue;
             };
-            let v_root = self.frames.root_velocity(state);
+            let Some(frame_data) = self.frames.graph().frame(frame) else {
+                continue;
+            };
+            let v_root = v1
+                + frame_data.angular_velocity().cross(r1.to_vector())
+                + frame_data.origin_velocity();
+            if !root.is_finite()
+                || !v_root.x.is_finite()
+                || !v_root.y.is_finite()
+                || !v_root.z.is_finite()
+            {
+                continue;
+            }
+
+            self.frames.set_local_position(h, r1);
+            self.frames.set_velocity(h, v1);
             let torque = self.arena_cmd_torques.get(slot).copied().flatten();
             if let Some(b) = self.bodies.get_mut(h) {
                 b.set_translation(root.to_vector(), false);
@@ -5577,7 +5713,9 @@ impl CosmosWorld {
             let CosmosWorld {
                 celestials,
                 scratch_celestial_local,
+                scratch_celestial_force_positions,
                 n_body_sources,
+                scratch_n_body_force_positions,
                 scratch_source_positions,
                 scratch_source_rotations,
                 n_body_softening_sq,
@@ -5587,6 +5725,7 @@ impl CosmosWorld {
                 atmosphere_model,
                 bodies,
                 scratch_tasks,
+                frames,
                 ..
             } = self;
             // Read-only fields become shared references / Copy scalars (safe to share across threads: the
@@ -5594,6 +5733,17 @@ impl CosmosWorld {
             let celestials: &[crate::gravity::CelestialSource] = celestials;
             let celestial_positions: &[Option<Vector>] = scratch_celestial_local;
             let n_body_sources: &[crate::gravity::NBodySource] = n_body_sources;
+            let frame_aware = frames.is_active()
+                || celestials.iter().any(|source| source.frame.is_some())
+                || n_body_sources
+                    .iter()
+                    .any(|source| frames.state(source.handle).is_some());
+            let frame_positions = frame_aware.then(|| crate::integrator::FramePositionContext {
+                graph: frames.graph(),
+                probe_frame: None,
+                celestial: scratch_celestial_force_positions,
+                n_body: scratch_n_body_force_positions,
+            });
             let scratch_source_positions: &[Vector] = scratch_source_positions;
             let scratch_source_rotations: &[Rotation] = scratch_source_rotations;
             let softening_sq = *n_body_softening_sq;
@@ -5625,10 +5775,25 @@ impl CosmosWorld {
 
                     // Celestial gravity: acceleration × mass. The relative displacement is formed here ( P0),
                     // and the force laws themselves receive only an `Offset`.
-                    for (src, &local) in celestials.iter().zip(celestial_positions) {
-                        let Some(local) = local else { continue };
-                        let accel =
-                            celestial_acceleration(src.offset_to_prelocalized(probe, local), src);
+                    for (index, (src, &local)) in
+                        celestials.iter().zip(celestial_positions).enumerate()
+                    {
+                        let delta = if let Some(frame_positions) = frame_positions {
+                            let Some(endpoint) =
+                                frame_positions.celestial.get(index).copied().flatten()
+                            else {
+                                continue;
+                            };
+                            let Some(delta) = frame_positions.offset_to_probe(probe, endpoint)
+                            else {
+                                continue;
+                            };
+                            delta
+                        } else {
+                            let Some(local) = local else { continue };
+                            src.offset_to_prelocalized(probe, local)
+                        };
+                        let accel = celestial_acceleration(delta, src);
                         total_force += accel * mass;
                     }
 
@@ -5644,13 +5809,27 @@ impl CosmosWorld {
                         // `unwrap_or` branch; the near-field irregular branch (sources with `points`) is lifted out of the main monopole
                         // loop, so the main path no longer tests `!src.points.is_empty()`.
                         debug_assert!(scratch_source_positions.len() >= n_body_sources.len());
-                        for src in n_body_sources {
+                        for (source_index, src) in n_body_sources.iter().enumerate() {
                             let src_idx = src.handle.into_raw_parts().0 as usize;
                             if src_idx == exclude || src.gm <= 0.0 {
                                 continue;
                             }
                             let r_j = unsafe { *scratch_source_positions.get_unchecked(src_idx) };
-                            let d = Offset::between(Position::from_vector(r_j), probe);
+                            let d = if let Some(frame_positions) = frame_positions {
+                                let Some(endpoint) =
+                                    frame_positions.n_body.get(source_index).copied().flatten()
+                                else {
+                                    continue;
+                                };
+                                let Some(probe_from_source) =
+                                    frame_positions.offset_to_probe(probe, endpoint)
+                                else {
+                                    continue;
+                                };
+                                -probe_from_source
+                            } else {
+                                Offset::between(Position::from_vector(r_j), probe)
+                            };
                             let dist_sq = d.length_squared() + softening_sq;
                             if dist_sq < 1.0 {
                                 continue;
@@ -5667,9 +5846,8 @@ impl CosmosWorld {
                                     if mp.gm <= 0.0 {
                                         continue;
                                     }
-                                    let world = Position::from_vector(r_j)
-                                        + Offset::rotated(mp.local_offset, rot);
-                                    let d_i = Offset::between(world, probe);
+                                    let point = Offset::rotated(mp.local_offset, rot);
+                                    let d_i = d + point;
                                     let dist_sq_i = d_i.length_squared() + softening_sq;
                                     if dist_sq_i < 1.0 {
                                         continue;
@@ -5820,6 +5998,16 @@ impl CosmosWorld {
                         }
                     }
 
+                    if !total_force.x.is_finite()
+                        || !total_force.y.is_finite()
+                        || !total_force.z.is_finite()
+                        || !tidal_torque_vec.x.is_finite()
+                        || !tidal_torque_vec.y.is_finite()
+                        || !tidal_torque_vec.z.is_finite()
+                    {
+                        return;
+                    }
+
                     // SAFETY: see above. `bodies_addr` is the address of a `self` field, and while this closure runs
                     // `self`'s other fields are only shared-read; each task only `get_mut`s its own handle
                     // -> the write slots do not overlap at all.
@@ -5884,6 +6072,8 @@ impl Clone for CosmosWorld {
             scratch_source_positions_local: Vec::new(),
             scratch_source_pos_gm_local: AlignedPosGm::new(),
             scratch_celestial_local: Vec::new(),
+            scratch_celestial_force_positions: Vec::new(),
+            scratch_n_body_force_positions: Vec::new(),
             scratch_sun_local: Vector::ZERO,
             scratch_collider_updates: Vec::new(),
             kahan_src_buf: Vec::new(),

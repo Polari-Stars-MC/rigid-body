@@ -17,6 +17,7 @@
 //! Dissipative forces such as drag and radiation pressure are folded into Verlet's acceleration function (they vary slowly within a step, so evaluating
 //! them at the current position / velocity is enough), keeping a single integration path and avoiding feeding half-step forces back into rapier.
 
+use crate::frames::{FrameGraph, FrameId};
 use crate::gravity::{CelestialSource, NBodySource, celestial_acceleration};
 use crate::offset::{Offset, Position};
 use rapier3d::prelude::{RigidBody, RigidBodyHandle, RigidBodySet, Rotation, Vector};
@@ -123,6 +124,12 @@ pub struct AccelContext<'a> {
     /// distance of `1.5e11 m` keeps only one significant digit when the subtraction is
     /// done around the root, and the gravitational direction comes out wrong.
     pub celestial_positions: Option<&'a [Option<Vector>]>,
+    /// Frame-aware source positions, when at least one source or probe uses a frame.
+    /// The source arrays are parallel to `celestials` and `n_body_sources`; `None` in
+    /// an entry means its coordinate could not be represented in the probe's frame.
+    /// Keeping the original frame-tagged endpoints lets this path form a relative
+    /// displacement with `FrameGraph::separation` before rounding to one `f64` vector.
+    pub frame_positions: Option<FramePositionContext<'a>>,
     /// The optional solar-activity (F10.7) modulation the drag term applies to the
     /// atmospheric density, see [`crate::perturbation::SpaceWeather`].
     ///
@@ -144,6 +151,104 @@ pub struct AccelContext<'a> {
     ///
     /// [`CosmosWorld::set_atmosphere_model`]: crate::world::CosmosWorld::set_atmosphere_model
     pub atmosphere_model: Option<mps_formula::spaceflight::AtmosphereModel>,
+}
+
+/// One source coordinate in its authoritative coordinate system. `frame: None`
+/// means the coordinate is in the host's root/world system.
+#[derive(Clone, Copy, Debug)]
+pub struct FramePosition {
+    pub frame: Option<FrameId>,
+    pub position: Position,
+}
+
+/// Frame data needed to form force displacements directly from their endpoints.
+#[derive(Clone, Copy)]
+pub struct FramePositionContext<'a> {
+    pub graph: &'a FrameGraph,
+    /// `None` means the probe coordinate is in the host root/world system.
+    pub probe_frame: Option<FrameId>,
+    pub celestial: &'a [Option<FramePosition>],
+    pub n_body: &'a [Option<FramePosition>],
+}
+
+impl FramePositionContext<'_> {
+    /// Displacement from a source to the probe, expressed in the probe's basis.
+    pub fn offset_to_probe(&self, probe: Position, source: FramePosition) -> Option<Offset> {
+        let graph = self.graph;
+        match (self.probe_frame, source.frame) {
+            (None, None) => Some(Offset::between(probe, source.position)),
+            (Some(probe_frame), Some(source_frame)) => {
+                // The pair query enforces the graph's precision budget and uses
+                // the integer sector path where available. For the actual force
+                // vector, localize only the source into the probe frame first;
+                // this keeps ordinary translated frames on the same small-scale
+                // arithmetic path as before while retaining sector residuals.
+                let exact = graph
+                    .separation(probe_frame, probe, source_frame, source.position)
+                    .ok()?;
+                let nca = graph.nearest_common_ancestor(probe_frame, source_frame)?;
+                if Self::sector_on_path(graph, probe_frame, nca)?
+                    || Self::sector_on_path(graph, source_frame, nca)?
+                {
+                    if nca == probe_frame {
+                        return Some(exact);
+                    }
+                    let nca_rotation = graph.rotation_in_root(nca).ok()?;
+                    let probe_rotation = graph.rotation_in_root(probe_frame).ok()?;
+                    return Some(Offset::from_vector(
+                        probe_rotation.inverse() * (nca_rotation * exact.to_vector()),
+                    ));
+                }
+                let source_local = graph
+                    .position_in(probe_frame, source.position, source_frame)
+                    .ok()?;
+                Some(Offset::between(probe, source_local))
+            }
+            (Some(probe_frame), None) => {
+                let root = graph.root_of(probe_frame).ok()?;
+                graph
+                    .separation(probe_frame, probe, root, source.position)
+                    .ok()?;
+                let source_local = graph.position_in(probe_frame, source.position, root).ok()?;
+                Some(Offset::between(probe, source_local))
+            }
+            (None, Some(source_frame)) => {
+                // An unframed probe has no root tag. A framed source is
+                // comparable to it only when the graph has one coordinate root;
+                // with several roots there is no principled choice of origin.
+                if graph.root_count() != 1 {
+                    return None;
+                }
+                let root = graph.root_of(source_frame).ok()?;
+                let probe_in_root_frame = graph.position_from_root(root, probe).ok()?;
+                graph
+                    .separation(root, probe_in_root_frame, source_frame, source.position)
+                    .ok()?;
+                let source_root = graph.position_in_root(source_frame, source.position).ok()?;
+                Some(Offset::between(probe, source_root))
+            }
+        }
+    }
+
+    fn sector_on_path(graph: &FrameGraph, mut frame: FrameId, ancestor: FrameId) -> Option<bool> {
+        while frame != ancestor {
+            let current = graph.frame(frame)?;
+            if current.sector().is_some() {
+                return Some(true);
+            }
+            frame = current.parent()?;
+        }
+        Some(false)
+    }
+
+    /// Rotate a world-basis vector (such as an irregular source's body-local
+    /// mass-point offset after applying the body's world rotation) into the probe basis.
+    pub fn world_vector_to_probe(&self, vector: Vector) -> Option<Vector> {
+        match self.probe_frame {
+            Some(frame) => Some(self.graph.rotation_in_root(frame).ok()?.inverse() * vector),
+            None => Some(vector),
+        }
+    }
 }
 
 impl AccelContext<'_> {
@@ -274,9 +379,9 @@ pub fn total_acceleration(
         //   - F: the 4-way SIMD far field, **on by default** (setting `COSMOS_FARFIELD_SIMD=0` falls back to serial,
         //     P1 2026-08-20) and bit-identical to the serial main path (proven by lock-down).
         // The two are independent and composable (both on gives outer parallelism with an inner SIMD loop); enabling one alone makes A/B comparison easy.
-        let acc_nb = if ctx.nb_parallel {
+        let acc_nb = if ctx.nb_parallel && ctx.frame_positions.is_none() {
             n_body_acceleration_reduce(probe, handle, ctx)
-        } else if ctx.ff_simd {
+        } else if ctx.ff_simd && ctx.frame_positions.is_none() {
             // F (C2 revived, bit-identical SIMD): pack each source's term 4 ways (scalar sqrt plus
             // lane-wise mul/div, then extract lane by lane in source order and left-fold), which is bit-identical to the per-source scalar loop
             // below.
@@ -320,8 +425,20 @@ pub fn total_acceleration(
                 }
                 // Frame scopes: the source is in root-frame coordinates while the probe may be in its own frame.
                 // Lower the source, never lift the probe. A zero `frame_origin` short-circuits, bit-identically.
-                let r_j = ctx.localize_vector(r_j);
-                let d = Offset::between(Position::from_vector(r_j), probe);
+                let d = if let Some(frames) = ctx.frame_positions {
+                    let Some(source) = frames.n_body.get(seq).copied().flatten() else {
+                        seq += 1;
+                        continue;
+                    };
+                    let Some(d) = frames.offset_to_probe(probe, source) else {
+                        seq += 1;
+                        continue;
+                    };
+                    -d
+                } else {
+                    let r_j = ctx.localize_vector(r_j);
+                    Offset::between(Position::from_vector(r_j), probe)
+                };
                 let dist_sq = d.length_squared() + softening_sq;
                 if dist_sq < 1.0 {
                     seq += 1;
@@ -347,9 +464,16 @@ pub fn total_acceleration(
                         if mp.gm <= 0.0 {
                             continue;
                         }
-                        let world =
-                            Position::from_vector(r_j) + Offset::rotated(mp.local_offset, rot);
-                        let d_i = Offset::between(world, probe);
+                        let point = Offset::rotated(mp.local_offset, rot).to_vector();
+                        let point = if let Some(frames) = ctx.frame_positions {
+                            let Some(point) = frames.world_vector_to_probe(point) else {
+                                continue;
+                            };
+                            point
+                        } else {
+                            point
+                        };
+                        let d_i = d + Offset::from_vector(point);
                         let dist_sq_i = d_i.length_squared() + softening_sq;
                         if dist_sq_i < 1.0 {
                             continue;
@@ -404,14 +528,24 @@ fn celestial_segment(probe: Position, velocity: Vector, ctx: &AccelContext<'_>) 
             // every subtraction happens at the local scale). A `None` entry means that
             // single source could not be localized and falls back to the root-frame
             // convention; a missing table does the same for every source.
-            let d = match ctx
-                .celestial_positions
-                .and_then(|t| t.get(i))
-                .copied()
-                .flatten()
-            {
-                Some(local) => src.offset_to_prelocalized(probe, local),
-                None => src.offset_to_localized(probe, ctx.frame_origin),
+            let d = if let Some(frames) = ctx.frame_positions {
+                let Some(source) = frames.celestial.get(i).copied().flatten() else {
+                    continue;
+                };
+                let Some(d) = frames.offset_to_probe(probe, source) else {
+                    continue;
+                };
+                d
+            } else {
+                match ctx
+                    .celestial_positions
+                    .and_then(|t| t.get(i))
+                    .copied()
+                    .flatten()
+                {
+                    Some(local) => src.offset_to_prelocalized(probe, local),
+                    None => src.offset_to_localized(probe, ctx.frame_origin),
+                }
             };
             acc += celestial_acceleration(d, src);
             if has_relativistic
@@ -462,9 +596,8 @@ fn add_perturbation_segment(
         atmosphere_model,
         ..
     } = *ctx;
-    // The in-frame position is retained for eclipse geometry. Atmospheric height and co-rotation use the relative offset to the central body's centre;
+    // Atmospheric height and co-rotation use the relative offset to the central body's centre;
     // the Sun direction is formed with an `Offset` as well.
-    let position = probe.to_vector();
     if let Some(cfg) = perturbation
         && mass > 0.0
     {
@@ -527,22 +660,14 @@ fn add_perturbation_segment(
                 cfg.reflectivity,
                 mps_formula::celestial_data::AU,
             );
-            // Eclipse (shadow-cone) attenuation: the same gate and multiply as the RapierForce
-            // injection path. The injection path subtracts root-frame `pos` and `sun_position`;
-            // this path subtracts the same two vectors after `localize`, which is a no-op when
-            // `frame_origin` is zero and is what a framed probe already receives
-            // (`scratch_sun_local`, in-frame `position`). Off by default, so an unattenuated
-            // radiation-pressure acceleration is unchanged.
+            // Eclipse geometry is evaluated relative to the central body's centre, matching
+            // the RapierForce injection path. It is opt-in, so the default radiation-pressure
+            // arithmetic remains unchanged.
             if cfg.enable_eclipse
                 && let Some(central) = central_body
                 && central.equatorial_radius > 0.0
             {
-                let att = crate::perturbation::eclipse_attenuation(
-                    position,
-                    sun_local,
-                    central.equatorial_radius,
-                    mps_formula::celestial_data::SUN_EQ_RADIUS,
-                );
+                let att = explicit_eclipse_attenuation(probe, sun_local, central, ctx);
                 f *= att;
             }
             *acc += f / mass;
@@ -565,12 +690,7 @@ fn add_perturbation_segment(
                     && let Some(central) = central_body
                     && central.equatorial_radius > 0.0
                 {
-                    let att = crate::perturbation::eclipse_attenuation(
-                        position,
-                        sun_local,
-                        central.equatorial_radius,
-                        mps_formula::celestial_data::SUN_EQ_RADIUS,
-                    );
+                    let att = explicit_eclipse_attenuation(probe, sun_local, central, ctx);
                     f *= att;
                 }
                 *acc += f / mass;
@@ -595,6 +715,61 @@ fn add_perturbation_segment(
         // torque into `torque / I` would require the rigid body's inertia tensor, which this
         // function does not have, so no fake linear acceleration is invented.
     }
+}
+
+/// Eclipse factor for the explicit integrator, with the probe and Sun expressed relative to the
+/// registered central body's centre. An absent or unresolvable centre means no attenuation.
+#[inline]
+fn explicit_eclipse_attenuation(
+    probe: Position,
+    sun_local: Vector,
+    central: &mps_formula::celestial_data::CelestialBody,
+    ctx: &AccelContext<'_>,
+) -> f64 {
+    let Some((index, source)) = ctx
+        .celestials
+        .iter()
+        .enumerate()
+        .find(|(_, source)| std::ptr::eq(source.body, central))
+    else {
+        return 1.0;
+    };
+    if !source.enabled {
+        return 1.0;
+    }
+
+    let center_to_probe = if let Some(frames) = ctx.frame_positions {
+        let Some(endpoint) = frames.celestial.get(index).copied().flatten() else {
+            return 1.0;
+        };
+        let Some(offset) = frames.offset_to_probe(probe, endpoint) else {
+            return 1.0;
+        };
+        offset
+    } else {
+        let center_position = match ctx
+            .celestial_positions
+            .and_then(|positions| positions.get(index))
+            .copied()
+        {
+            Some(Some(position)) => Position::from_vector(position),
+            Some(None) => return 1.0,
+            None if source.frame.is_none() => ctx.localize(Position::from_vector(source.position)),
+            None => return 1.0,
+        };
+        Offset::between(probe, center_position)
+    };
+
+    // `sun_to_probe` points from the Sun to the probe. Subtracting it from the
+    // centre-to-probe vector yields the Sun position relative to the centre.
+    let sun_to_probe = Offset::between(probe, Position::from_vector(sun_local));
+    let sun_from_center = center_to_probe - sun_to_probe;
+    crate::perturbation::eclipse_attenuation(
+        center_to_probe.to_vector(),
+        sun_from_center.to_vector(),
+        central.equatorial_radius,
+        mps_formula::celestial_data::SUN_EQ_RADIUS,
+    )
 }
 
 /// D (B3) - the "inner M ordered parallel reduction" of n-body mutual attraction.
@@ -651,8 +826,13 @@ pub fn n_body_acceleration_reduce(
         }
         // Frame scopes: the source is in root-frame coordinates -> lower it into the probe's frame (a zero `frame_origin`
         // short-circuits, bit-identically).
-        let r_j = ctx.localize_vector(r_j);
-        let d = Offset::between(Position::from_vector(r_j), probe);
+        let d = if let Some(frames) = ctx.frame_positions {
+            let source = frames.n_body.get(seq).copied().flatten()?;
+            -frames.offset_to_probe(probe, source)?
+        } else {
+            let r_j = ctx.localize_vector(r_j);
+            Offset::between(Position::from_vector(r_j), probe)
+        };
         let dist_sq = d.length_squared() + softening_sq;
         if dist_sq < 1.0 {
             return None;
@@ -671,8 +851,13 @@ pub fn n_body_acceleration_reduce(
                 if mp.gm <= 0.0 {
                     continue;
                 }
-                let world = Position::from_vector(r_j) + Offset::rotated(mp.local_offset, rot);
-                let d_i = Offset::between(world, probe);
+                let point = Offset::rotated(mp.local_offset, rot).to_vector();
+                let point = if let Some(frames) = ctx.frame_positions {
+                    frames.world_vector_to_probe(point)?
+                } else {
+                    point
+                };
+                let d_i = d + Offset::from_vector(point);
                 let dist_sq_i = d_i.length_squared() + softening_sq;
                 if dist_sq_i < 1.0 {
                     continue;
@@ -946,7 +1131,7 @@ pub(crate) fn accel_routable(
     ctx: &AccelContext,
     perturbation: Option<&crate::world::PerturbationConfig>,
 ) -> Vector {
-    if ctx.nb_parallel {
+    if ctx.nb_parallel && ctx.frame_positions.is_none() {
         // The n-body segment uses the parallel reduction; the celestial / perturbation segments stay serial (they are a small share). The three segments are recomposed in
         // the composition order of the serial main path - "celestial segment (term by term) -> one n-body sum -> perturbation segment (term by term)"
         // - and are **bit-identical** to `total_acceleration` (`n_body_acceleration_reduce`
@@ -1022,6 +1207,10 @@ pub fn verlet_step(
     let v0 = body.linvel();
 
     let (r1, v1) = verlet_advance(r0, v0, a0, mass, handle, ctx, perturbation.as_ref(), dt);
+
+    if !r1.is_finite() || !v1.x.is_finite() || !v1.y.is_finite() || !v1.z.is_finite() {
+        return;
+    }
 
     body.set_translation(r1.to_vector(), false);
     body.set_linvel(v1, false);

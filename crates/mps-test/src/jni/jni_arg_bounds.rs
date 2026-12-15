@@ -397,6 +397,23 @@ fn jni_cosmos_count_arguments_keep_zero_and_negative_apart() {
     mps::cosmosWorldDestroy(test_env(), class, world);
 }
 
+/// JNI world creation must reject the same integration tags that the C factory rejects.
+/// In particular, negative `jint` values must not pass through the legacy enum conversion
+/// and become the RapierForce default.
+#[test]
+fn jni_cosmos_world_create_rejects_unknown_integration_modes() {
+    let class = std::ptr::null_mut();
+    for mode in [-1, 6, i32::MAX] {
+        let world = mps::cosmosWorldCreate(test_env(), class, 1.0 / 60.0, 4, 0, mode, 1, 0.0);
+        assert_eq!(world, -1, "invalid integration mode {mode} must fail");
+        assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+    }
+
+    let world = mps::cosmosWorldCreate(test_env(), class, 1.0 / 60.0, 4, 0, 0, 1, 0.0);
+    assert_ne!(world, 0, "the RapierForce tag remains valid");
+    mps::cosmosWorldDestroy(test_env(), class, world);
+}
+
 /// The packed handle encoding is `((generation << 32) | index) + 1`, so **raw `0`
 /// is never a minted handle** while **index 0 is a perfectly good collider** (its
 /// packed handle is 1). Both halves are pinned: `0` must be reported, and the

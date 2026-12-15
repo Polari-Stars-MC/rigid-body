@@ -169,6 +169,7 @@ fn n_body_matches_the_engine_path_bit_for_bit() {
             frame_origin: Offset::ZERO,
             frame_angular_velocity: Vector::ZERO,
             celestial_positions: None,
+            frame_positions: None,
             space_weather: None,
             atmosphere_model: None,
         }

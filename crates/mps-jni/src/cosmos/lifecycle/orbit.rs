@@ -17,13 +17,21 @@ use crate::prelude::*;
 // - `verlet_substeps`: internal substep count of the Verlet path (>=1, only effective in `Verlet` mode);
 // - `n_body_softening_sq`: n-body mutual-gravity softening term squared (m^2), 0 means no softening.
 jni_space!(long cosmosWorldCreate(double dt, int solver_iterations, int ccd_substeps, int orbit_integration, int verlet_substeps, double n_body_softening_sq) {
-    let orbit_integration = match u32_from_jint(orbit_integration) {
+    // Keep the JNI tag contract identical to `cosmos_world_create`: negative or
+    // unknown values are invalid, rather than silently selecting RapierForce.
+    // Match the signed JNI value directly because `u32_from_jint` intentionally
+    // maps negative enum-like values to zero for legacy tag consumers.
+    let orbit_integration = match orbit_integration {
+        0 => OrbitIntegration::RapierForce,
         1 => OrbitIntegration::Verlet,
         2 => OrbitIntegration::Yoshida4,
         3 => OrbitIntegration::Yoshida4Kahan,
         4 => OrbitIntegration::ForestRuth8,
         5 => OrbitIntegration::ForestRuth8Kahan,
-        _ => OrbitIntegration::RapierForce,
+        _ => {
+            er::set_error(er::ERR_INVALID_ARGUMENT, "orbit_integration must be 0..=5");
+            return -1;
+        }
     };
     let cfg = CosmosWorldConfig {
         gravity: Vector::ZERO,

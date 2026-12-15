@@ -13,6 +13,7 @@
 
 # Logs
 
+- [2026-12-15_20-10-42.md](logs/2026-12-15_20-10-42.md) — preserve frame-aware force precision, reject invalid integration writebacks, align JNI construction validation, and close P0
 - [2026-12-14_02-06-03.md](logs/2026-12-14_02-06-03.md) — explicit integration with an unresolved drag center
 - [2026-12-14_01-54-25.md](logs/2026-12-14_01-54-25.md) — compute the radial and latitude components of zonal gravity
 - [2026-12-14_01-33-33.md](logs/2026-12-14_01-33-33.md) — preserve parallel forces when the atmospheric center is unavailable

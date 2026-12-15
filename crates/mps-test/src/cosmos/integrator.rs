@@ -69,6 +69,7 @@ fn verlet_circle_orbit_closes_tight() {
         frame_origin: Offset::ZERO,
         frame_angular_velocity: Vector::ZERO,
         celestial_positions: None,
+        frame_positions: None,
         space_weather: None,
         atmosphere_model: None,
     };
@@ -198,6 +199,7 @@ fn inner_m_loop_ordered_parallel_bit_identical() {
             frame_origin: Offset::ZERO,
             frame_angular_velocity: Vector::ZERO,
             celestial_positions: None,
+            frame_positions: None,
             space_weather: None,
             atmosphere_model: None,
         };
@@ -259,6 +261,7 @@ fn inner_m_loop_ordered_parallel_bit_identical() {
                 frame_origin: Offset::ZERO,
                 frame_angular_velocity: Vector::ZERO,
                 celestial_positions: None,
+                frame_positions: None,
                 space_weather: None,
                 atmosphere_model: None,
             };
@@ -354,6 +357,7 @@ fn far_field_simd_bit_identical_with_serial_scalar_loop() {
             frame_origin: Offset::ZERO,
             frame_angular_velocity: Vector::ZERO,
             celestial_positions: None,
+            frame_positions: None,
             space_weather: None,
             atmosphere_model: None,
         };
@@ -412,6 +416,7 @@ fn far_field_simd_bit_identical_with_serial_scalar_loop() {
                 frame_origin: Offset::ZERO,
                 frame_angular_velocity: Vector::ZERO,
                 celestial_positions: None,
+                frame_positions: None,
                 space_weather: None,
                 atmosphere_model: None,
             };
@@ -495,6 +500,7 @@ fn far_field_simd_env_gate_routes_bit_identical() {
         frame_origin: Offset::ZERO,
         frame_angular_velocity: Vector::ZERO,
         celestial_positions: None,
+        frame_positions: None,
         space_weather: None,
         atmosphere_model: None,
     };
@@ -514,6 +520,7 @@ fn far_field_simd_env_gate_routes_bit_identical() {
         frame_origin: Offset::ZERO,
         frame_angular_velocity: Vector::ZERO,
         celestial_positions: None,
+        frame_positions: None,
         space_weather: None,
         atmosphere_model: None,
     };
@@ -586,6 +593,7 @@ fn far_field_simd_close_body_no_nan_bit_identical() {
         frame_origin: Offset::ZERO,
         frame_angular_velocity: Vector::ZERO,
         celestial_positions: None,
+        frame_positions: None,
         space_weather: None,
         atmosphere_model: None,
     };
@@ -668,6 +676,7 @@ fn bench_far_field_simd_speedup_ignore() {
             frame_origin: Offset::ZERO,
             frame_angular_velocity: Vector::ZERO,
             celestial_positions: None,
+            frame_positions: None,
             space_weather: None,
             atmosphere_model: None,
         };
@@ -785,6 +794,7 @@ fn nb_parallel_routing_bit_identical() {
         frame_origin: Offset::ZERO,
         frame_angular_velocity: Vector::ZERO,
         celestial_positions: None,
+        frame_positions: None,
         space_weather: None,
         atmosphere_model: None,
     };
@@ -899,6 +909,7 @@ fn explicit_path_solar_wind_matches_force_over_mass_and_switch_gates_it() {
         frame_origin: Offset::ZERO,
         frame_angular_velocity: Vector::ZERO,
         celestial_positions: None,
+        frame_positions: None,
         space_weather: None,
         atmosphere_model: None,
     };
@@ -1031,6 +1042,7 @@ fn post_newtonian_uses_offset_from_off_origin_central_body() {
         frame_origin: Offset::ZERO,
         frame_angular_velocity: Vector::ZERO,
         celestial_positions: None,
+        frame_positions: None,
         space_weather: None,
         atmosphere_model: None,
     };
@@ -1076,5 +1088,407 @@ fn post_newtonian_uses_offset_from_off_origin_central_body() {
         got,
         newtonian + pn_absolute,
         "the probe's absolute coordinates are not the position relative to an off-origin central body"
+    );
+}
+
+#[test]
+fn frame_aware_force_offsets_preserve_sector_residuals_and_probe_basis() {
+    use mps_cosmos::frames::{FrameGraph, FrameLevel};
+    use mps_cosmos::gravity::{CelestialSource, NBodySource, point_mass_acceleration};
+    use mps_cosmos::integrator::{FramePosition, FramePositionContext};
+    use mps_cosmos::sector::{SectorIndex, SectorLattice};
+    use mps_formula::celestial_data::CelestialBody;
+
+    let body = Box::leak(Box::new(CelestialBody {
+        name: "point-mass-test",
+        gm: 1.0,
+        equatorial_radius: 0.0,
+        flattening: 0.0,
+        rotation_rate: 0.0,
+        j2: 0.0,
+        j3: 0.0,
+        j4: 0.0,
+        j5: 0.0,
+        j6: 0.0,
+        max_degree: 0,
+        c_coeffs: &[],
+        s_coeffs: &[],
+        ref_radius: 0.0,
+        surface_density: 0.0,
+        scale_height: 0.0,
+        solar_pressure_constant: 0.0,
+    }));
+    let mut celestial = CelestialSource::new(body, 0);
+    let mut graph = FrameGraph::new();
+    let galaxy = graph.add_root_leveled(FrameLevel::Galaxy);
+    let lattice = SectorLattice::new(53).unwrap();
+    let left = graph
+        .add_sector(galaxy, lattice, SectorIndex::new(2, 0, 0))
+        .unwrap();
+    let right = graph
+        .add_sector(galaxy, lattice, SectorIndex::new(3, 0, 0))
+        .unwrap();
+    let edge = lattice.edge();
+    let probe_right = Position::new(0.25, 0.0, 0.0);
+    let source_left = Position::new(edge - 1.0, 0.0, 0.0);
+    let handle_probe = RigidBodyHandle::from_raw_parts(0, 0);
+    let handle_source = RigidBodyHandle::from_raw_parts(1, 0);
+    let n_body = [NBodySource::monopole(handle_source, 1.0)];
+    let source_positions = [Vector::ZERO; 2];
+    let source_rotations = [Rotation::IDENTITY; 2];
+    let source_pos_gm = [(Vector::ZERO, 1.0)];
+    let empty_celestial_frames: [Option<FramePosition>; 0] = [];
+    let empty_n_body_frames: [Option<FramePosition>; 0] = [];
+    let make_context = |frame_positions| AccelContext {
+        celestials: &[],
+        n_body_sources: &n_body,
+        source_positions: &source_positions,
+        source_rotations: &source_rotations,
+        source_pos_gm: &source_pos_gm,
+        softening_sq: 0.0,
+        central_body: None,
+        sun_position: Vector::ZERO,
+        relativistic: mps_cosmos::world::RelativisticCorrection::None,
+        has_irregular_sources: false,
+        nb_parallel: false,
+        ff_simd: false,
+        frame_origin: Offset::ZERO,
+        frame_angular_velocity: Vector::ZERO,
+        celestial_positions: None,
+        frame_positions,
+        space_weather: None,
+        atmosphere_model: None,
+    };
+
+    // Cross-sector source/probe endpoints retain their lattice delta until the
+    // final subtraction. Both integration-force entry points must agree with
+    // the exact FrameGraph separation in either direction.
+    let source_left_endpoint = [Some(FramePosition {
+        frame: Some(left),
+        position: source_left,
+    })];
+    let right_context = make_context(Some(FramePositionContext {
+        graph: &graph,
+        probe_frame: Some(right),
+        celestial: &empty_celestial_frames,
+        n_body: &source_left_endpoint,
+    }));
+    let expected_toward_left = point_mass_acceleration(Offset::new(1.25, 0.0, 0.0), 1.0);
+    assert_eq!(
+        total_acceleration(
+            probe_right,
+            Vector::ZERO,
+            1.0,
+            handle_probe,
+            &right_context,
+            None,
+        ),
+        expected_toward_left
+    );
+
+    let source_right_endpoint = [Some(FramePosition {
+        frame: Some(right),
+        position: probe_right,
+    })];
+    let left_context = make_context(Some(FramePositionContext {
+        graph: &graph,
+        probe_frame: Some(left),
+        celestial: &empty_celestial_frames,
+        n_body: &source_right_endpoint,
+    }));
+    let probe_left = Position::new(edge - 1.0, 0.0, 0.0);
+    let expected_toward_right = point_mass_acceleration(Offset::new(-1.25, 0.0, 0.0), 1.0);
+    assert_eq!(
+        total_acceleration(
+            probe_left,
+            Vector::ZERO,
+            1.0,
+            handle_probe,
+            &left_context,
+            None,
+        ),
+        expected_toward_right,
+        "reversing source and probe must preserve the 1.25 m separation magnitude"
+    );
+
+    // Same-frame separations keep their direct local subtraction semantics.
+    let same_frame_source = [Some(FramePosition {
+        frame: Some(right),
+        position: Position::new(-1.0, 0.0, 0.0),
+    })];
+    let same_context = make_context(Some(FramePositionContext {
+        graph: &graph,
+        probe_frame: Some(right),
+        celestial: &empty_celestial_frames,
+        n_body: &same_frame_source,
+    }));
+    assert_eq!(
+        total_acceleration(
+            probe_right,
+            Vector::ZERO,
+            1.0,
+            handle_probe,
+            &same_context,
+            None,
+        ),
+        expected_toward_left
+    );
+
+    // Celestial gravity uses the same frame-aware endpoint path.
+    celestial.position = source_left.to_vector();
+    celestial.frame = Some(left);
+    let celestials = [celestial];
+    let celestial_endpoint = [Some(FramePosition {
+        frame: Some(left),
+        position: source_left,
+    })];
+    let celestial_context = AccelContext {
+        celestials: &celestials,
+        n_body_sources: &[],
+        source_positions: &[],
+        source_rotations: &[],
+        source_pos_gm: &[],
+        softening_sq: 0.0,
+        central_body: None,
+        sun_position: Vector::ZERO,
+        relativistic: mps_cosmos::world::RelativisticCorrection::None,
+        has_irregular_sources: false,
+        nb_parallel: false,
+        ff_simd: false,
+        frame_origin: Offset::ZERO,
+        frame_angular_velocity: Vector::ZERO,
+        celestial_positions: None,
+        frame_positions: Some(FramePositionContext {
+            graph: &graph,
+            probe_frame: Some(right),
+            celestial: &celestial_endpoint,
+            n_body: &empty_n_body_frames,
+        }),
+        space_weather: None,
+        atmosphere_model: None,
+    };
+    assert_eq!(
+        total_acceleration(
+            probe_right,
+            Vector::ZERO,
+            1.0,
+            handle_probe,
+            &celestial_context,
+            None,
+        ),
+        expected_toward_left
+    );
+
+    // A rotated probe frame receives the acceleration in its own basis: the
+    // world +x attraction becomes local -y after a +90 degree frame rotation.
+    let rotated = graph
+        .add_child(
+            galaxy,
+            Offset::ZERO,
+            Some(Rotation::from_rotation_z(std::f64::consts::FRAC_PI_2)),
+        )
+        .unwrap();
+    let rotated_source = [Some(FramePosition {
+        frame: Some(galaxy),
+        position: Position::new(1.0, 0.0, 0.0),
+    })];
+    let rotated_celestial = [celestials[0]];
+    let rotated_context = AccelContext {
+        celestials: &rotated_celestial,
+        n_body_sources: &[],
+        source_positions: &[],
+        source_rotations: &[],
+        source_pos_gm: &[],
+        softening_sq: 0.0,
+        central_body: None,
+        sun_position: Vector::ZERO,
+        relativistic: mps_cosmos::world::RelativisticCorrection::None,
+        has_irregular_sources: false,
+        nb_parallel: false,
+        ff_simd: false,
+        frame_origin: Offset::ZERO,
+        frame_angular_velocity: Vector::ZERO,
+        celestial_positions: None,
+        frame_positions: Some(FramePositionContext {
+            graph: &graph,
+            probe_frame: Some(rotated),
+            celestial: &rotated_source,
+            n_body: &empty_n_body_frames,
+        }),
+        space_weather: None,
+        atmosphere_model: None,
+    };
+    let rotated_acc = total_acceleration(
+        Position::ORIGIN,
+        Vector::ZERO,
+        1.0,
+        handle_probe,
+        &rotated_context,
+        None,
+    );
+    assert!(rotated_acc.x.abs() < 1.0e-14 && (rotated_acc.y + 1.0).abs() < 1.0e-14);
+}
+
+#[test]
+fn explicit_eclipse_uses_center_relative_geometry_and_is_translation_invariant() {
+    use mps_cosmos::frames::{FrameGraph, FrameLevel};
+    use mps_cosmos::gravity::CelestialSource;
+    use mps_cosmos::integrator::{FramePosition, FramePositionContext};
+    use mps_cosmos::world::PerturbationConfig;
+    use mps_formula::celestial_data::{AU, CelestialBody, SUN_EQ_RADIUS};
+
+    let central = Box::leak(Box::new(CelestialBody {
+        name: "eclipse-center-test",
+        gm: 0.0,
+        equatorial_radius: 6.371e6,
+        flattening: 0.0,
+        rotation_rate: 0.0,
+        j2: 0.0,
+        j3: 0.0,
+        j4: 0.0,
+        j5: 0.0,
+        j6: 0.0,
+        max_degree: 0,
+        c_coeffs: &[],
+        s_coeffs: &[],
+        ref_radius: 0.0,
+        surface_density: 0.0,
+        scale_height: 0.0,
+        solar_pressure_constant: 0.0,
+    }));
+    let mass = 1000.0;
+    let probe = Position::new(
+        central.equatorial_radius + 1.0e6,
+        central.equatorial_radius + 5.0e3,
+        0.0,
+    );
+    let sun = Vector::new(-AU, 0.0, 0.0);
+    let velocity = Vector::new(0.0, 7.5e3, 0.0);
+    let handle = RigidBodyHandle::from_raw_parts(0, 0);
+    let config = PerturbationConfig {
+        enable_solar: true,
+        optical_area: 12.0,
+        reflectivity: 1.3,
+        enable_solar_wind: true,
+        solar_wind_proton_density: 5.0e6,
+        solar_wind_speed: 4.0e5,
+        solar_wind_area: 8.0,
+        enable_eclipse: true,
+        ..Default::default()
+    };
+
+    let run = |frame_shift: f64, include_center: bool, resolve_center: bool, eclipse: bool| {
+        let mut graph = FrameGraph::new();
+        let root = graph.add_root_leveled(FrameLevel::Galaxy);
+        let frame = graph
+            .add_child_leveled(
+                root,
+                Offset::new(frame_shift, 0.0, 0.0),
+                None,
+                Vector::ZERO,
+                FrameLevel::Planet,
+            )
+            .unwrap();
+        let root_sun = sun + Vector::new(frame_shift, 0.0, 0.0);
+        let sun_local = graph
+            .position_in(frame, Position::from_vector(root_sun), root)
+            .unwrap()
+            .to_vector();
+        let sources = if include_center {
+            vec![CelestialSource::new(central, 0)]
+        } else {
+            Vec::new()
+        };
+        let celestial_frames = [resolve_center.then_some(FramePosition {
+            frame: Some(frame),
+            position: Position::ORIGIN,
+        })];
+        let n_body_frames: [Option<FramePosition>; 0] = [];
+        let frame_positions = FramePositionContext {
+            graph: &graph,
+            probe_frame: Some(frame),
+            celestial: &celestial_frames,
+            n_body: &n_body_frames,
+        };
+        let ctx = AccelContext {
+            celestials: &sources,
+            n_body_sources: &[],
+            source_positions: &[],
+            source_rotations: &[],
+            source_pos_gm: &[],
+            softening_sq: 0.0,
+            central_body: include_center.then_some(central),
+            sun_position: sun_local,
+            relativistic: mps_cosmos::world::RelativisticCorrection::None,
+            has_irregular_sources: false,
+            nb_parallel: false,
+            ff_simd: false,
+            frame_origin: Offset::ZERO,
+            frame_angular_velocity: Vector::ZERO,
+            celestial_positions: None,
+            frame_positions: Some(frame_positions),
+            space_weather: None,
+            atmosphere_model: None,
+        };
+        let config = PerturbationConfig {
+            enable_eclipse: eclipse,
+            ..config
+        };
+        total_acceleration(probe, velocity, mass, handle, &ctx, Some(&config))
+    };
+
+    let sun_to_probe = Offset::between(probe, Position::from_vector(sun));
+    let solar = mps_cosmos::perturbation::solar_pressure_force(
+        sun_to_probe.to_vector(),
+        -sun_to_probe.to_vector() / sun_to_probe.length(),
+        config.optical_area,
+        config.reflectivity,
+        AU,
+    );
+    let solar_wind = mps_cosmos::perturbation::solar_wind_pressure_force(
+        sun_to_probe.to_vector(),
+        velocity,
+        config.solar_wind_proton_density,
+        config.solar_wind_speed,
+        config.solar_wind_area,
+    )
+    .expect("valid solar-wind parameters");
+    let raw_acceleration = solar / mass + solar_wind / mass;
+    let expected_attenuation = mps_cosmos::perturbation::eclipse_attenuation(
+        probe.to_vector(),
+        sun,
+        central.equatorial_radius,
+        SUN_EQ_RADIUS,
+    );
+    assert!(
+        expected_attenuation > 0.0 && expected_attenuation < 1.0,
+        "fixture must exercise partial eclipse, got {expected_attenuation}"
+    );
+
+    let unshifted = run(0.0, true, true, true);
+    let translated = run(2.0_f64.powi(53), true, true, true);
+    assert_eq!(
+        translated, unshifted,
+        "translating the probe, Sun and central frame together must preserve eclipse attenuation"
+    );
+    let expected = raw_acceleration * expected_attenuation;
+    assert!(
+        (unshifted - expected).length() <= expected.length() * 1.0e-14,
+        "solar radiation and solar wind must share the center-relative eclipse factor: {unshifted:?} vs {expected:?}"
+    );
+    assert_eq!(
+        run(0.0, true, true, false),
+        raw_acceleration,
+        "eclipse=false must retain the unattenuated default force bit-for-bit"
+    );
+    assert_eq!(
+        run(0.0, true, false, true),
+        raw_acceleration,
+        "an unresolved central frame must leave both solar terms unattenuated"
+    );
+    assert_eq!(
+        run(0.0, false, false, true),
+        raw_acceleration,
+        "without a registered central body both solar terms must remain unattenuated"
     );
 }
