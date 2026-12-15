@@ -66,6 +66,62 @@ impl FrameGraph {
             .and_then(|f| f.as_ref())
     }
 
+    /// Frozen frames remain readable, but are unavailable to editing and membership changes.
+    pub(crate) fn frozen(&self, id: FrameId) -> bool {
+        self.frame(id).is_some_and(|f| f.frozen)
+    }
+
+    pub(crate) fn set_frozen(
+        &mut self,
+        id: FrameId,
+        frozen: bool,
+    ) -> Result<(), super::FrameError> {
+        let frame = self
+            .frames
+            .get_mut(id.index() as usize)
+            .and_then(Option::as_mut)
+            .ok_or(super::FrameError::UnknownFrame)?;
+        frame.frozen = frozen;
+        Ok(())
+    }
+
+    pub(crate) fn set_subtree_frozen(
+        &mut self,
+        root: FrameId,
+        frozen: bool,
+    ) -> Result<(), super::FrameError> {
+        if self.frame(root).is_none() {
+            return Err(super::FrameError::UnknownFrame);
+        }
+        let ids: Vec<_> = self
+            .frames
+            .iter()
+            .flatten()
+            .filter(|frame| {
+                let mut current = Some(frame.id);
+                while let Some(id) = current {
+                    if id == root {
+                        return true;
+                    }
+                    current = self.frame(id).and_then(Frame::parent);
+                }
+                false
+            })
+            .map(Frame::id)
+            .collect();
+        for id in ids {
+            self.set_frozen(id, frozen)?;
+        }
+        Ok(())
+    }
+
+    fn editable(&mut self, id: FrameId) -> Option<&mut Frame> {
+        self.frames
+            .get_mut(id.index() as usize)?
+            .as_mut()
+            .filter(|f| !f.frozen)
+    }
+
     /// Append a slot and return the new handle. **The only allocation point**.
     ///
     /// Graph building (`create.rs`) validates first and then calls this function: squeezing "write one slot" into
@@ -89,6 +145,9 @@ impl FrameGraph {
         {
             return Err(super::FrameError::NonFiniteOrigin);
         }
+        if self.frozen(parent) {
+            return Err(super::FrameError::UnknownParent);
+        }
         let depth = self.depth(parent)?;
         if depth + 1 > super::MAX_FRAME_DEPTH {
             return Err(super::FrameError::DepthExceeded);
@@ -96,6 +155,7 @@ impl FrameGraph {
         let id = FrameId::from_index(self.frames.len() as u32);
         self.frames.push(Some(Frame {
             id,
+            frozen: false,
             parent: Some(parent),
             origin,
             origin_velocity: Vector::ZERO,
@@ -123,13 +183,24 @@ impl FrameGraph {
         frame: FrameId,
         anchor: crate::storage::StoredCoord,
     ) -> Result<(), super::FrameError> {
+        self.replace_archive_anchor(frame, Some(anchor))
+    }
+
+    pub(crate) fn replace_archive_anchor(
+        &mut self,
+        frame: FrameId,
+        anchor: Option<crate::storage::StoredCoord>,
+    ) -> Result<(), super::FrameError> {
+        if self.frozen(frame) {
+            return Err(super::FrameError::UnknownFrame);
+        }
         let index = frame.index() as usize;
         let slot = self
             .anchors
             .get_mut(index)
             .filter(|_| self.frames.get(index).is_some_and(Option::is_some))
             .ok_or(super::FrameError::UnknownFrame)?;
-        *slot = Some(anchor);
+        *slot = anchor;
         Ok(())
     }
 

@@ -319,12 +319,15 @@ pub enum OrbitIntegration {
     /// Takes rapier's `add_force` path with semi-implicit Euler. First order, ~10⁻⁵ per step.
     /// Only as a compatibility / reference path.
     RapierForce,
-    /// Explicit velocity-Verlet (a second-order symplectic leapfrog), ~10⁻¹⁰ per step.
+    /// Explicit velocity-Verlet (second-order symplectic leapfrog for conservative forces), ~10⁻¹⁰ per step.
+    /// Dissipative/rotating-frame terms follow the separate stage policy documented in `integrator` and do not inherit this order claim.
     Verlet,
-    /// The Yoshida 4th-order symplectic integrator (a 3-stage composite leapfrog), ~10⁻¹⁴ per step. The default.
+    /// Yoshida's 4th-order symplectic integrator for conservative forces (3-stage composite leapfrog), ~10⁻¹⁴ per step. The default.
+    /// Velocity-dependent perturbations freeze the substep-start velocity and do not inherit the conservative order claim.
     #[default]
     Yoshida4,
-    /// The Forest-Ruth 8th-order symplectic integrator (15 stages of McLachlan coefficients), ~10⁻¹⁶ per step.
+    /// Forest-Ruth 8th-order symplectic integrator for conservative forces (15 McLachlan stages), ~10⁻¹⁶ per step.
+    /// Velocity-dependent perturbations freeze the substep-start velocity and do not inherit the conservative order claim.
     ForestRuth8,
     /// Yoshida 4 plus Kahan-compensated long-arc position/velocity accumulation.
     Yoshida4Kahan,
@@ -457,12 +460,16 @@ pub struct CosmosWorld {
     scratch_handles: Vec<RigidBodyHandle>,
     /// Reusable buffer for the n-body source position snapshot: `clear()` + write on demand each substep, reused across substeps.
     scratch_source_positions: Vec<Vector>,
+    /// Reusable endpoint snapshot for the synchronous velocity-Verlet kick.
+    scratch_endpoint_source_positions: Vec<Vector>,
     /// The compact SOA table (same order as `n_body_sources`): `(source world pose, gm)`. Only when
     /// `!has_irregular_sources` (all monopole) does the hot loop read it instead of looking up
     /// `source_positions[src_idx]` + `src.gm` per source, improving cache locality. The order is exactly that of
     /// `n_body_sources` -> the accumulation order is unchanged -> **numerically inert (bit-identical)**.
     /// With an irregular source present the table is unused and the hot loop takes `n_body_sources`'s original path.
     scratch_source_pos_gm: AlignedPosGm,
+    /// Endpoint counterpart of `scratch_source_pos_gm`, retaining the same aligned hot-path layout.
+    scratch_endpoint_source_pos_gm: AlignedPosGm,
     /// Reusable buffer for the n-body source orientation snapshot (written in step with `scratch_source_positions`): each substep
     /// refreshes it once, for transforming the near-field `points` of irregular mass distributions.
     /// `clear()` + write `body.rotation()` by arena index, so that the near-field branch of irregular mass distributions
@@ -707,7 +714,9 @@ impl CosmosWorld {
             scratch_tasks: Vec::new(),
             scratch_handles: Vec::new(),
             scratch_source_positions: Vec::new(),
+            scratch_endpoint_source_positions: Vec::new(),
             scratch_source_pos_gm: AlignedPosGm::new(),
+            scratch_endpoint_source_pos_gm: AlignedPosGm::new(),
             scratch_source_rotations: Vec::new(),
             scratch_source_positions_local: Vec::new(),
             scratch_source_pos_gm_local: AlignedPosGm::new(),
@@ -793,7 +802,9 @@ impl CosmosWorld {
             scratch_tasks: Vec::new(),
             scratch_handles: Vec::new(),
             scratch_source_positions: Vec::new(),
+            scratch_endpoint_source_positions: Vec::new(),
             scratch_source_pos_gm: AlignedPosGm::new(),
+            scratch_endpoint_source_pos_gm: AlignedPosGm::new(),
             scratch_source_rotations: Vec::new(),
             scratch_source_positions_local: Vec::new(),
             scratch_source_pos_gm_local: AlignedPosGm::new(),
@@ -2786,6 +2797,7 @@ impl CosmosWorld {
         };
         let (index, edge_exp) = (index.clone(), edge_exp);
         self.domains.register(frame, index, edge_exp);
+        self.refresh_unloaded_domain_locks()?;
         Ok(())
     }
 
@@ -2921,6 +2933,7 @@ impl CosmosWorld {
             frames: frames_snap,
             bodies: bodies_snap,
         });
+        self.refresh_unloaded_domain_locks()?;
         Ok(())
     }
 
@@ -2932,17 +2945,41 @@ impl CosmosWorld {
     /// is only a cache and loses bits once the chain is deep.
     ///
     pub fn domain_load(&mut self, frame: FrameId) -> Result<(), FrameError> {
-        let Some(slot) = self.domains.slot_mut(frame) else {
+        let Some(slot) = self.domains.slot(frame) else {
             return Err(FrameError::UnknownFrame);
         };
-        let Some(cache) = slot.cache.take() else {
+        let Some(cache) = slot.cache.clone() else {
             return Ok(());
         };
+        if self.has_unloaded_domain_ancestor(frame) {
+            return Err(FrameError::UnknownParent);
+        }
+        // Validate the entire cache before changing its frames, bodies, or registry
+        // entry. This keeps an invalid or stale cache available for diagnosis/retry.
+        if cache.frames.iter().any(|(id, origin, _, omega)| {
+            self.frames.graph().frame(*id).is_none() || !origin.is_finite() || !omega.is_finite()
+        }) || cache
+            .bodies
+            .iter()
+            .any(|(handle, position, velocity, angular_velocity, _)| {
+                self.bodies.get(*handle).is_none()
+                    || !position.is_finite()
+                    || !velocity.is_finite()
+                    || !angular_velocity.is_finite()
+            })
+        {
+            return Err(FrameError::UnknownFrame);
+        }
+        self.frames.graph_mut().set_subtree_frozen(frame, false)?;
         for (id, origin, rot, omega) in &cache.frames {
             let g = self.frames.graph_mut();
-            g.set_origin(*id, *origin);
-            g.set_rotation(*id, *rot);
-            g.set_angular_velocity(*id, *omega);
+            if !g.set_origin(*id, *origin)
+                || !g.set_rotation(*id, *rot)
+                || !g.set_angular_velocity(*id, *omega)
+            {
+                let _ = g.set_subtree_frozen(frame, true);
+                return Err(FrameError::UnknownFrame);
+            }
         }
         for (h, pos, vel, angvel, ty) in &cache.bodies {
             self.frames.set_local_position(*h, *pos);
@@ -2954,6 +2991,40 @@ impl CosmosWorld {
                 b.set_linvel(*vel, true);
                 b.set_angvel(*angvel, true);
             }
+        }
+        let Some(slot) = self.domains.slot_mut(frame) else {
+            return Err(FrameError::UnknownFrame);
+        };
+        slot.cache = None;
+        self.refresh_unloaded_domain_locks()?;
+        self.sync_framed_root_views();
+        Ok(())
+    }
+
+    fn has_unloaded_domain_ancestor(&self, frame: FrameId) -> bool {
+        let mut current = self.frames.graph().frame(frame).and_then(|f| f.parent());
+        while let Some(id) = current {
+            if self.domains.is_loaded(id) == Some(false) {
+                return true;
+            }
+            current = self.frames.graph().frame(id).and_then(|f| f.parent());
+        }
+        false
+    }
+
+    fn refresh_unloaded_domain_locks(&mut self) -> Result<(), FrameError> {
+        let all: Vec<_> = self.frames.graph().ids().collect();
+        for id in all {
+            self.frames.graph_mut().set_frozen(id, false)?;
+        }
+        let locked: Vec<_> = self
+            .domains
+            .entries()
+            .filter(|slot| slot.cache.is_some())
+            .map(|slot| slot.frame)
+            .collect();
+        for id in locked {
+            self.frames.graph_mut().set_subtree_frozen(id, true)?;
         }
         Ok(())
     }
@@ -4043,106 +4114,153 @@ impl CosmosWorld {
         Ok(())
     }
 
-    /// Put an archive back into the world (shared by `domain_restore` / `domain_restore_from`).
-    ///
-    /// The difference from the in-process [`domain_load`](Self::domain_load): that one requires the frame to exist already
-    /// (state only), while this one **creates the missing frames** - the archive is self-contained.
+    /// Put an archive back under its already registered domain anchor (shared by
+    /// `domain_restore` / `domain_restore_from`). Missing descendants are rebuilt;
+    /// the anchor, its parent and its bodies must already exist.
     fn apply_domain_archive(
         &mut self,
         archive: crate::domain_store::DomainArchive,
     ) -> Result<(), crate::domain_store::StoreError> {
+        use crate::domain::DomainEntry;
         use crate::domain_store::StoreError;
 
-        // 1) Create the missing frames. The archive is in ascending id, so a parent always appears first and one pass suffices.
-        for af in &archive.frames {
-            if self.frames.graph().frame(af.id).is_some() {
-                continue;
-            }
-            let parent = af
-                .parent
-                .ok_or(StoreError::Frame(FrameError::UnknownFrame))?;
-            let rot = (af.rotation != Rotation::IDENTITY).then_some(af.rotation);
-            let new_id = match af.level {
-                Some(lv) => self
-                    .frames
-                    .graph_mut()
-                    .add_child_leveled(parent, af.origin, rot, af.omega, lv)?,
-                None => self
-                    .frames
-                    .graph_mut()
-                    .add_child_spinning(parent, af.origin, rot, af.omega)?,
-            };
-            // The frame id must match: a mismatch means the archive and this world's frame table are no longer from the same source.
-            if new_id != af.id {
-                return Err(StoreError::Frame(FrameError::UnknownFrame));
-            }
-        }
-
-        // 1.5) **The lattice identity must match the registry**.
-        //
-        // The archive's index/edge_exp went into the checksum (so the file is intact), but it was **never compared with
-        // the registry** - so an archive "from another lattice cell that happens to use the same frame id" was loaded
-        // as it was: the domain membership silently inconsistent while the dynamics are perfectly normal. Loading an archive means "restore
-        // that domain", not "restore that frame id".
-        if let Some(slot) = self.domains.slot(archive.frame)
-            && (slot.index != archive.index || slot.edge_exp != archive.edge_exp)
-        {
+        // Validate the required anchor and lattice identity before making any
+        // graph/body change. A domain archive is a subtree payload, not a world
+        // constructor: the domain root and its parent are supplied by the host.
+        let slot = self
+            .domains
+            .slot(archive.frame)
+            .ok_or(StoreError::Frame(FrameError::UnknownFrame))?;
+        if slot.index != archive.index || slot.edge_exp != archive.edge_exp {
             return Err(StoreError::Frame(FrameError::DomainIndexOutOfRange));
         }
-
-        // 2) State and semantics (**including frames that already exist**: a restore "sets the recorded values", it does not "create only what is missing").
-        for af in &archive.frames {
-            let g = self.frames.graph_mut();
-            g.set_origin(af.id, af.origin);
-            g.set_rotation(af.id, af.rotation);
-            g.set_angular_velocity(af.id, af.omega);
-            // The same rule as `restore_world`: `set_sector` rejects illegal values and returns `false`, and
-            // dropping the return value silently drops the identity (the world builds, the dynamics are right, but `sector()` becomes
-            // `None` and per-block load/unload stops working). The domain-archive path never had this fixed.
-            if let Some((idx, edge_exp)) = af.sector
-                && !g.set_sector(af.id, idx, edge_exp)
-            {
-                return Err(StoreError::Frame(FrameError::SectorIndexOutOfRange));
-            }
-            g.set_name(af.id, af.name.as_deref());
-            // The exact anchor is archive-only state (v6). Re-attach it so that saving this world
-            // again reproduces the same archive instead of losing the value on the next save: the
-            // f64 origin above stays authoritative for every computation.
-            if let Some(anchor) = &af.anchor {
-                g.set_archive_anchor(af.id, anchor.clone())?;
-            }
+        if self.has_unloaded_domain_ancestor(archive.frame) {
+            return Err(StoreError::Frame(FrameError::UnknownParent));
         }
 
-        // 3) Bodies: register them with the frame + the authoritative in-frame state + the body type.
-        for ab in &archive.bodies {
-            if self.bodies.get(ab.handle).is_none() {
+        let anchor = self
+            .frames
+            .graph()
+            .frame(archive.frame)
+            .ok_or(StoreError::Frame(FrameError::UnknownFrame))?;
+        let expected_domain = DomainEntry::new(archive.index.clone(), archive.edge_exp)
+            .ok_or(StoreError::Frame(FrameError::DomainIndexOutOfRange))?;
+        if anchor.domain_entry() != Some(&expected_domain) {
+            return Err(StoreError::Frame(FrameError::DomainIndexOutOfRange));
+        }
+        let root_record = archive
+            .frames
+            .iter()
+            .find(|record| record.id == archive.frame)
+            .ok_or(StoreError::Frame(FrameError::UnknownFrame))?;
+        if root_record.parent.is_some() {
+            return Err(StoreError::Frame(FrameError::UnknownParent));
+        }
+
+        // Apply and validate on clones first. Any stale handle, bad frame edge,
+        // unsupported rotation or invalid metadata leaves the live world/cache
+        // untouched.
+        let mut candidate = self.frames.clone();
+        candidate
+            .graph_mut()
+            .set_subtree_frozen(archive.frame, false)?;
+        for record in &archive.frames {
+            if !record.origin.is_finite() || !record.omega.is_finite() {
+                return Err(StoreError::Frame(FrameError::NonFiniteOrigin));
+            }
+            if record.id != archive.frame && candidate.graph().frame(record.id).is_none() {
+                let parent = record
+                    .parent
+                    .ok_or(StoreError::Frame(FrameError::UnknownParent))?;
+                let rotation = (record.rotation != Rotation::IDENTITY).then_some(record.rotation);
+                let new_id = match record.level {
+                    Some(level) => candidate.graph_mut().add_child_leveled(
+                        parent,
+                        record.origin,
+                        rotation,
+                        record.omega,
+                        level,
+                    )?,
+                    None => candidate.graph_mut().add_child_spinning(
+                        parent,
+                        record.origin,
+                        rotation,
+                        record.omega,
+                    )?,
+                };
+                if new_id != record.id {
+                    return Err(StoreError::Frame(FrameError::UnknownFrame));
+                }
+            } else if record.id != archive.frame {
+                let existing = candidate
+                    .graph()
+                    .frame(record.id)
+                    .ok_or(StoreError::Frame(FrameError::UnknownFrame))?;
+                if existing.parent() != record.parent || existing.level() != record.level {
+                    return Err(StoreError::Frame(FrameError::UnknownParent));
+                }
+            }
+            let graph = candidate.graph_mut();
+            if !graph.set_origin(record.id, record.origin)
+                || !graph.set_rotation(record.id, record.rotation)
+                || !graph.set_angular_velocity(record.id, record.omega)
+            {
                 return Err(StoreError::Frame(FrameError::UnknownFrame));
             }
-            self.frames
-                .assign_local(ab.handle, ab.frame, ab.position, ab.velocity)?;
-            if let Some(b) = self.bodies.get_mut(ab.handle) {
-                b.set_body_type(ab.body_type, true);
-                b.set_linvel(ab.velocity, true);
-                // Angular velocity is part of the body state and has to be
-                // restored exactly like the linear velocity: `set_body_type`
-                // clears `vels`, and this explicit write is what overrides that
-                // clear. Old (v4) archives have no such section; the decoder
-                // yields zero for them and the report flag says so.
-                b.set_angvel(ab.angular_velocity, true);
+            match record.sector {
+                Some((index, edge_exp)) if graph.set_sector(record.id, index, edge_exp) => {}
+                Some(_) => return Err(StoreError::Frame(FrameError::SectorIndexOutOfRange)),
+                None if !graph.clear_sector(record.id) => {
+                    return Err(StoreError::Frame(FrameError::UnknownFrame));
+                }
+                None => {}
             }
-            // The declared class is part of what the archive recorded (v7): restore it, so a
-            // later save reproduces the same file and the host does not have to re-declare it.
-            if let Some(class) = ab.class {
-                self.frames.set_class(ab.handle, class);
+            match record.id == archive.frame {
+                true => {
+                    if !graph.set_domain(record.id, archive.index.clone(), archive.edge_exp) {
+                        return Err(StoreError::Frame(FrameError::DomainIndexOutOfRange));
+                    }
+                }
+                false if graph.clear_domain(record.id) => {}
+                false => return Err(StoreError::Frame(FrameError::UnknownFrame)),
+            }
+            if !graph.set_name(record.id, record.name.as_deref()) {
+                return Err(StoreError::Frame(FrameError::UnknownFrame));
+            }
+            graph.replace_archive_anchor(record.id, record.anchor.clone())?;
+        }
+        if !candidate.graph().validate_structure().is_empty() {
+            return Err(StoreError::Frame(FrameError::UnknownFrame));
+        }
+        for body in &archive.bodies {
+            if self.bodies.get(body.handle).is_none()
+                || !body.position.is_finite()
+                || !body.velocity.is_finite()
+                || !body.angular_velocity.is_finite()
+            {
+                return Err(StoreError::Frame(FrameError::UnknownBody));
+            }
+            candidate.assign_local(body.handle, body.frame, body.position, body.velocity)?;
+            match body.class {
+                Some(class) => candidate.set_class(body.handle, class),
+                None => candidate.clear_class(body.handle),
             }
         }
 
-        // 4) The domain is now loaded (its state is in the simulation and the in-process cache is empty).
-        let Some(slot) = self.domains.slot_mut(archive.frame) else {
-            return Err(StoreError::Frame(FrameError::UnknownFrame));
-        };
-        slot.cache = None;
-        // The in-frame state changed, so the root-frame cached view has to be refreshed, otherwise the host reads a stale translation.
+        self.frames = candidate;
+        for body in &archive.bodies {
+            let rigid_body = self
+                .bodies
+                .get_mut(body.handle)
+                .expect("body handles were prevalidated before commit");
+            rigid_body.set_body_type(body.body_type, true);
+            rigid_body.set_linvel(body.velocity, true);
+            rigid_body.set_angvel(body.angular_velocity, true);
+        }
+        self.domains
+            .slot_mut(archive.frame)
+            .expect("domain anchor was prevalidated before commit")
+            .cache = None;
         self.sync_framed_root_views();
         Ok(())
     }
@@ -5117,6 +5235,92 @@ impl CosmosWorld {
                     .collect_into_vec(&mut self.advance_buf);
             }
         });
+        // Synchronous endpoint evaluation for the Verlet n-body system. The initial
+        // acceleration uses the substep-start snapshot above. Predict every body's
+        // drift from that snapshot, expose all predicted source positions together,
+        // then evaluate the endpoint kicks against that shared state.
+        //
+        // Framed bodies use a separate coordinate authority and are advanced below;
+        // until their staged update can share this endpoint table, keep their existing
+        // frame-aware path intact.
+        let sync_verlet_endpoints = mode == OrbitIntegration::Verlet && !frame_aware;
+        if sync_verlet_endpoints && n_tasks > 0 {
+            let mut endpoint_positions =
+                std::mem::take(&mut self.scratch_endpoint_source_positions);
+            endpoint_positions.clear();
+            endpoint_positions.extend_from_slice(&self.scratch_source_positions);
+            let mut endpoint_pos_gm = std::mem::replace(
+                &mut self.scratch_endpoint_source_pos_gm,
+                AlignedPosGm::new(),
+            );
+            endpoint_pos_gm.clear();
+            for &(position, gm) in self.scratch_source_pos_gm.as_slice() {
+                endpoint_pos_gm.push((position, gm));
+            }
+            for (i, &(handle, pos, vel, mass, _perturb)) in self.scratch_tasks.iter().enumerate() {
+                let a0 = self.advance_buf[i].0;
+                let v_half = vel + a0 * (0.5 * dt);
+                let mut r1 = pos + v_half * dt;
+                if mass > 0.0
+                    && let Some(force) = self
+                        .arena_cmd_forces
+                        .get(handle.into_raw_parts().0 as usize)
+                        .copied()
+                        .flatten()
+                {
+                    r1 += (force / mass) * (0.5 * dt * dt);
+                }
+                let slot = handle.into_raw_parts().0 as usize;
+                if slot < endpoint_positions.len() {
+                    endpoint_positions[slot] = r1;
+                }
+            }
+            endpoint_pos_gm.clear();
+            for source in &self.n_body_sources {
+                let slot = source.handle.into_raw_parts().0 as usize;
+                let position = endpoint_positions
+                    .get(slot)
+                    .copied()
+                    .unwrap_or(Vector::ZERO);
+                endpoint_pos_gm.push((position, source.gm));
+            }
+            {
+                let endpoint_ctx = crate::integrator::AccelContext {
+                    source_positions: &endpoint_positions,
+                    source_pos_gm: endpoint_pos_gm.as_slice(),
+                    ..ctx
+                };
+                for (i, &(handle, pos, vel, mass, perturb)) in self.scratch_tasks.iter().enumerate()
+                {
+                    let a0 = self.advance_buf[i].0;
+                    let v_half = vel + a0 * (0.5 * dt);
+                    let r1 = pos + v_half * dt;
+                    let r_eval = if mass > 0.0
+                        && let Some(force) = self
+                            .arena_cmd_forces
+                            .get(handle.into_raw_parts().0 as usize)
+                            .copied()
+                            .flatten()
+                    {
+                        r1 + (force / mass) * (0.5 * dt * dt)
+                    } else {
+                        r1
+                    };
+                    let a1 = crate::integrator::total_acceleration(
+                        Position::from_vector(r_eval),
+                        v_half,
+                        mass,
+                        handle,
+                        &endpoint_ctx,
+                        perturb.as_ref(),
+                    );
+                    let v1 = v_half + a1 * (0.5 * dt);
+                    self.advance_buf[i].1 = Some((r1, v1));
+                }
+            }
+            self.scratch_endpoint_source_positions = endpoint_positions;
+            self.scratch_endpoint_source_pos_gm = endpoint_pos_gm;
+        }
         // B2: parallelise the write-back loop. Split `self`'s several mutable fields and
         // `par_iter` over `scratch_tasks` to write back bodies / Kahan state concurrently.
         //
@@ -5179,16 +5383,32 @@ impl CosmosWorld {
                         // Linear write-back per integrator.
                         match mode {
                             OrbitIntegration::Verlet => {
-                                let a0 = *a0;
-                                crate::integrator::verlet_step(
-                                    body,
-                                    a0,
-                                    &ctx,
-                                    mass,
-                                    handle,
-                                    perturbation,
-                                    dt,
-                                );
+                                if !sync_verlet_endpoints {
+                                    let a0 = *a0;
+                                    crate::integrator::verlet_step(
+                                        body,
+                                        a0,
+                                        &ctx,
+                                        mass,
+                                        handle,
+                                        perturbation,
+                                        dt,
+                                    );
+                                } else {
+                                    let (r1, v1) =
+                                        ho.expect("Verlet endpoint advance should be ready");
+                                    if !r1.x.is_finite()
+                                        || !r1.y.is_finite()
+                                        || !r1.z.is_finite()
+                                        || !v1.x.is_finite()
+                                        || !v1.y.is_finite()
+                                        || !v1.z.is_finite()
+                                    {
+                                        return;
+                                    }
+                                    body.set_translation(r1, false);
+                                    body.set_linvel(v1, false);
+                                }
                             }
                             OrbitIntegration::Yoshida4 | OrbitIntegration::ForestRuth8 => {
                                 #[allow(clippy::clone_on_copy)]
@@ -6067,7 +6287,9 @@ impl Clone for CosmosWorld {
             scratch_tasks: Vec::new(),
             scratch_handles: Vec::new(),
             scratch_source_positions: Vec::new(),
+            scratch_endpoint_source_positions: Vec::new(),
             scratch_source_pos_gm: AlignedPosGm::new(),
+            scratch_endpoint_source_pos_gm: AlignedPosGm::new(),
             scratch_source_rotations: Vec::new(),
             scratch_source_positions_local: Vec::new(),
             scratch_source_pos_gm_local: AlignedPosGm::new(),

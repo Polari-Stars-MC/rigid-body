@@ -1,8 +1,8 @@
 //! Environmental perturbation forces - the forces the space environment (atmospheric drag, solar radiation pressure, ...) exerts on a spacecraft.
 //!
 //! Reuses the pure computation functions of `mps_formula::spaceflight` to translate position / velocity / gravitating-body parameters
-//! into the matching perturbation forces (acceleration × mass). Every function returns a **force** (N), which
-//! `CosmosWorld::step` injects into the rigid bodies before advancing.
+//! into the matching perturbation forces (acceleration × mass, in N). The tidal term
+//! instead returns a **spin torque** (N·m), not a translational force.
 //!
 //! # One atmospheric density entry point
 //!
@@ -444,22 +444,41 @@ pub fn eclipse_attenuation(pos: Vector, sun_pos: Vector, occ_radius: f64, sun_ra
     }
 }
 
-/// Hut (1981) equilibrium-tide despinning torque (N·m), driving a satellite's spin towards synchronous rotation and (when both bodies
-/// are movable) circularising the orbit.
+/// Axial equilibrium-tide spin torque (N·m) for a circular test-body orbit.
+/// With `a = |r|`, `μ = primary_gm = G M` (m³/s²), `n = sqrt(μ/a³)` and
+/// `u = (r × v)/|r × v|`, the signed spin rate is `ω = body_spin · u` (rad/s).
+/// The returned torque is `Γ u`, where
+/// `Γ = (3/2) (k2/Q) (μ²/(G a)) (R/a)⁵ sign(n − ω)` and
+/// `R = body_radius` (m). Equivalently, the dimensional factor is
+/// `G M² R⁵/a⁶`.
 ///
-/// Uses the leading circular-orbit term of Murray & Dermott, Solar System Dynamics, eq. (4.159):
-/// `Γ = (3/2) · G·M_p²·k2 / (Q·a⁶) · R⁵ · (n − ω_∥)`,
-/// where `M_p` is the companion's (tide-raising body's) GM, `k2` the Love number, `Q` the tidal quality factor, `R` the satellite radius,
-/// `a` the orbital radius, `n = sqrt(G·M_p/a³)` the mean motion, and `ω_∥ = ω·û` the component of the satellite's spin along the orbital normal
-/// `û = (r×v)/|r×v|`. The torque points along `û` with the sign of `(n − ω_∥)`: it speeds up a subsynchronous spin and slows down a supersynchronous one.
+/// This is the circular-orbit constant-phase-lag torque (Murray & Dermott,
+/// *Solar System Dynamics*, eq. 4.159), with the API's dimensionless quality
+/// factor `Q`. The factor `3/2` follows by differentiating the induced
+/// quadrupole potential `−k2 G M² R⁵/a⁶ P₂(cos δ)` with respect to the angle to
+/// the bulge, where `P₂(x) = (3x² − 1)/2` and `Q⁻¹ ≈ 2|δ|` for a small phase
+/// lag. The sign is taken from `n − ω`; the magnitude is constant away from
+/// synchronism. This is not the distinct constant-time-lag model, whose torque
+/// varies continuously with `n − ω` and needs a time-lag parameter.
 ///
-/// Physical scope and limits (stated honestly, not faked): this implementation applies only the **satellite spin** torque, the self-consistent
-/// and physically valid leading term. In the current `CosmosWorld` the `central_body` is a static `CelestialBody` (with no mutable
-/// state), so the reverse angular-momentum exchange needed for "orbital circularisation" (an equal and opposite torque on the companion) is not implemented - that needs
-/// the companion itself to be a dynamic n-body body. Full two-body tidal evolution (including semi-major-axis and eccentricity evolution) is left for when
-/// `central_body` is upgraded to a dynamic source. Off by default -> existing output is unaffected (original method unchanged).
+/// # Circular-orbit reaction (accounting only)
 ///
-/// Invalid input (`a≤0` / `R≤0` / `k2≤0` / `Q≤0` / a degenerate orbit) returns the zero vector.
+/// For `r` from primary to satellite, the required tangential force on the
+/// satellite is `F = −Γ (u × r)/a²`, with `−F` on the primary. The pair gives
+/// `dL_orbit/dt = r × F = −Γ u`, balancing the satellite spin, **not** an
+/// opposite spin torque on the primary. Since `v = n (u × r)`, the orbital
+/// power is `−nΓ`; adding spin power `ωΓ` gives `dE_mech/dt = (ω − n)Γ ≤ 0`.
+/// The loss is heat. Spin power alone can be positive.
+///
+/// `CosmosWorld` only applies the satellite spin impulse in the opt-in
+/// `RapierForce` path. It does not apply this force pair, evolve the static
+/// central body, track heat or model orbital circularization. The CPL torque
+/// switches sign at synchronism, so a finite step can cross and oscillate
+/// around it. Saves with tides enabled replay differently: earlier results
+/// used `GM` as if it were mass and multiplied by a rate, so the old torque had
+/// incorrect units and magnitude. The stored dimensionless `Q` keeps its
+/// quality-factor meaning under this correction.
+/// Overlap, a degenerate orbit or nonpositive `μ`, `R`, `k2` or `Q` returns zero.
 pub fn tidal_torque(
     position: Vector,
     velocity: Vector,
@@ -471,7 +490,13 @@ pub fn tidal_torque(
     q: f64,
 ) -> Vector {
     let a = position.length();
-    if a <= 1e-9 || body_radius <= 0.0 || k2 <= 0.0 || q <= 0.0 || !primary_gm.is_finite() {
+    if a <= 1e-9
+        || primary_radius < 0.0
+        || !primary_radius.is_finite()
+        || [primary_gm, body_radius, k2, q]
+            .iter()
+            .any(|&x| x <= 0.0 || !x.is_finite())
+    {
         return Vector::ZERO;
     }
     // Must leave the surface of both bodies to avoid a singularity inside it.
@@ -480,15 +505,24 @@ pub fn tidal_torque(
     }
     let h_vec = position.cross(velocity);
     let h_mag = (h_vec.x * h_vec.x + h_vec.y * h_vec.y + h_vec.z * h_vec.z).sqrt();
-    if h_mag < 1e-20 {
+    if h_mag < 1e-20 || !h_mag.is_finite() {
         return Vector::ZERO; // degenerate (radial) orbit, the normal is undefined
     }
     let u_hat = h_vec / h_mag; // orbital normal
     let n = (primary_gm / a.powi(3)).sqrt(); // mean motion
     let omega_par = body_spin.dot(u_hat); // spin component along the normal
-    let a6 = a.powi(6);
-    let r5 = body_radius.powi(5);
-    let tau_mag = 1.5 * (G * primary_gm * primary_gm * k2 / (q * a6)) * r5 * (n - omega_par);
+    if n <= 0.0 || !n.is_finite() || !omega_par.is_finite() {
+        return Vector::ZERO;
+    }
+    // μ²/G = G M², giving torque units after multiplication by dimensionless (R/a)^5.
+    let scale = (primary_gm / G) * (primary_gm / a) * (body_radius / a).powi(5);
+    let rate_difference = n - omega_par;
+    let direction = if rate_difference.abs() <= 8.0 * f64::EPSILON * n {
+        0.0
+    } else {
+        rate_difference.signum()
+    };
+    let tau_mag = 1.5 * (k2 / q) * scale * direction;
     u_hat * tau_mag
 }
 

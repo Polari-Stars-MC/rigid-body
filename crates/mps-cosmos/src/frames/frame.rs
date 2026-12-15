@@ -36,6 +36,8 @@ use rapier3d::prelude::{Rotation, Vector};
 #[derive(Clone, Debug)]
 pub struct Frame {
     pub(crate) id: FrameId,
+    /// Owned by an unloaded domain. Only the world lifecycle may release this lock.
+    pub(crate) frozen: bool,
     pub(crate) parent: Option<FrameId>,
     pub(crate) origin: Offset,
     /// Translational velocity of this frame's origin relative to its parent (m/s), as declared by

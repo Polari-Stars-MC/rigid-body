@@ -111,4 +111,60 @@ mod tests {
         // Gravity pulls toward -x: the radial velocity is negative.
         assert!(st.velocity.x < 0.0, "must fall toward the planet: {st:?}");
     }
+
+    /// Compare the fixed +z spin convention with an IAU 2006/2000A orientation.
+    ///
+    /// The reference matrix and its input values are ERFA's `eraC2t06a` regression
+    /// vector (t_erfa_c.c, `t_c2t06a`): TT=UT1=MJD 53736, xp=2.55060238e-7 rad,
+    /// yp=1.860359247e-6 rad. The matrix maps GCRS coordinates to ITRS coordinates.
+    /// ERFA forms it as RPOM * R3(ERA) * RC2I; the fixed-axis comparison retains only
+    /// R3(ERA), with ERA computed from UT1 using the IAU 2000 expression.
+    #[test]
+    fn fixed_axis_direction_difference_against_iau_reference() {
+        // ERFA's published c2t06a matrix for TT=UT1=2400000.5 + 53736.0.
+        let c2t = [
+            [
+                -0.1810332128305897282,
+                0.9834769806938592296,
+                0.00006555550962998436505,
+            ],
+            [
+                -0.9834768134136214897,
+                -0.1810332203649130832,
+                0.0005749800844905594110,
+            ],
+            [
+                0.0005773474024748545878,
+                0.00003961816829632690581,
+                0.9999998325501747785,
+            ],
+        ];
+
+        // The IAU Earth Rotation Angle uses UT1, not TT.
+        let ut1_jd = 2_400_000.5 + 53_736.0;
+        let days_since_j2000: f64 = ut1_jd - 2_451_545.0;
+        let turns: f64 = 0.779_057_273_264_0 + 1.002_737_811_911_354_48 * days_since_j2000;
+        let era = std::f64::consts::TAU * turns.rem_euclid(1.0);
+        assert!(
+            (era - 1.752_833_255_303_65).abs() < 5e-14,
+            "IAU 2000 ERA at UT1 MJD 53736 is {era:.15} rad"
+        );
+
+        // Apply both celestial-to-terrestrial rotations to the GCRS +x direction.
+        let reference = [c2t[0][0], c2t[1][0], c2t[2][0]];
+        let fixed_axis = [era.cos(), -era.sin(), 0.0];
+        let dot = reference
+            .iter()
+            .zip(fixed_axis)
+            .map(|(a, b)| a * b)
+            .sum::<f64>()
+            .clamp(-1.0, 1.0);
+        let separation_arcsec = dot.acos().to_degrees() * 3600.0;
+
+        // ERFA reference-column vs the ERA-only +z-axis model: about 119.09 arcsec.
+        assert!(
+            (separation_arcsec - 119.086_456_84).abs() < 1e-4,
+            "fixed +z axis differs from the IAU reference by {separation_arcsec:.8} arcsec"
+        );
+    }
 }

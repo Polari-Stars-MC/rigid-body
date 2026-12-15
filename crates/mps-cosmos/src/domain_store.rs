@@ -18,7 +18,8 @@
 //! | Per-body local coordinates / velocity / **angular velocity** + owning frame + body type | Same reason; "which frame it hangs under" is topology too. Since v5 the angular velocity is archived; v4 and older archives have no such section, so a cold restore uses zero and reports it |
 //! | **archive instant** (`i64` microseconds) | otherwise reading it back is only a time capsule and cannot return to "now" |
 //!
-//! Restoration therefore **does not require the frames to exist already**: an empty world can build this subtree from the archive alone.
+//! Restoration rebuilds missing descendants under an **existing domain anchor** with the matching frame id and lattice index.
+//! The anchor's parent and the rigid-body definitions must already exist: this archive stores only subtree topology and body state.
 //!
 //! # File format (v5)
 //!
@@ -1259,6 +1260,49 @@ pub fn decode_archive(bytes: &[u8]) -> Result<DomainArchive> {
         if distance.is_finite() {
             anchor_rounding_m = anchor_rounding_m.max(distance);
         }
+    }
+
+    // A checksum proves byte integrity, not that references describe a subtree.
+    // The archive root is the one boundary with no archived parent; every other
+    // edge must point backward to an earlier archived frame, and every body must
+    // name a frame in this domain. Frame IDs and handles are delta-coded, but a
+    // zero delta would otherwise admit duplicate records.
+    let root_count = frames.iter().filter(|entry| entry.id == frame).count();
+    if root_count != 1 || frames.is_empty() {
+        return Err(corrupt("domain root is missing or duplicated"));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    let mut depths = std::collections::BTreeMap::new();
+    for entry in &frames {
+        if !seen.insert(entry.id) {
+            return Err(corrupt("duplicate frame id"));
+        }
+        if entry.id == frame {
+            if entry.parent.is_some() {
+                return Err(corrupt("domain root has an in-subtree parent"));
+            }
+            depths.insert(entry.id, 0usize);
+        } else {
+            let parent = entry
+                .parent
+                .filter(|parent| seen.contains(parent))
+                .ok_or_else(|| corrupt("frame parent is missing or not earlier in the subtree"))?;
+            let depth = depths.get(&parent).copied().unwrap_or(usize::MAX) + 1;
+            if depth > crate::frames::MAX_FRAME_DEPTH as usize {
+                return Err(corrupt("frame subtree exceeds maximum depth"));
+            }
+            depths.insert(entry.id, depth);
+        }
+    }
+    let frame_ids: std::collections::BTreeSet<_> = frames.iter().map(|f| f.id).collect();
+    let mut body_handles = std::collections::BTreeSet::new();
+    if bodies.iter().any(|entry| {
+        let parts = entry.handle.into_raw_parts();
+        !frame_ids.contains(&entry.frame) || !body_handles.insert(parts)
+    }) {
+        return Err(corrupt(
+            "body frame is missing or body handle is duplicated",
+        ));
     }
 
     Ok(DomainArchive {

@@ -1654,27 +1654,26 @@ fn scenario_bit_identical_determinism_gate() {
     }
 }
 
-/// F2 (2026-08-20): Hut (1981) equilibrium-tide spin-synchronisation torque.
-///
-/// Note: the tidal spin evolution enters through Rapier's `apply_torque_impulse` and is consumed only by the `RapierForce`
-/// integration path (the explicit high-order integrators do not integrate angular motion; see the world.rs docs). Hence this test uses RapierForce.
-///
-/// - Disabled (the default) -> no tidal torque is applied to the spin, bit-identical to the historical behaviour.
-/// - Enabled + central_body set as the companion -> a subsynchronous spin is accelerated toward synchronisation, and after some steps the final spin
-///   diverges from the disabled world (the torque really is wired in and applied). A real small satellite has a tidal synchronisation
-///   timescale of geological order, so the absolute increment within 500 s is minute (~1e-18 rad/s); this test therefore only checks "right
-///   direction + non-zero + bit-identical when disabled" and does not fabricate an exaggerated threshold.
+/// The opt-in RapierForce spin impulse must match Γ dt / I. The companion
+/// reaction remains an analytic budget, so both orbits must agree exactly.
 #[test]
 fn tidal_torque_synchronizes_spin_when_enabled() {
+    use mps_formula::celestial_data::G;
+
     let earth = get_celestial_body(CelestialBodyId::Earth);
     let gm = earth.gm;
     let r = 2.0e7_f64;
     let v = (gm / r).sqrt();
+    let mass = 1000.0;
+    let radius = 1.0_f64;
+    let dt = 10.0;
+    let k2 = 0.299;
+    let q = 12.0;
 
     let build = |enable_tidal: bool| {
         let mut world = CosmosWorld::new(CosmosWorldConfig {
             gravity: Vector::ZERO,
-            dt: 10.0,
+            dt,
             solver_iterations: 8,
             ccd_substeps: 0,
             n_body_softening_sq: 0.0,
@@ -1685,19 +1684,19 @@ fn tidal_torque_synchronizes_spin_when_enabled() {
             adaptive_tolerance: 1e-9,
             relativistic_correction: mps_cosmos::world::RelativisticCorrection::None,
         });
-        // Central star (stationary at the origin, providing orbital gravity as an n-body source + the tidal companion).
+        // Earth provides both orbital gravity and the tidal field.
         let star_h = world.insert_body(
-            satellite_builder(gm, Vector::ZERO, Vector::ZERO, 1.0).lock_translations(),
+            satellite_builder(gm / G, Vector::ZERO, Vector::ZERO, 1.0).lock_translations(),
         );
         world.add_n_body(star_h, gm);
         world.set_central_body(Some(earth));
         // Satellite: initially spinless (far subsynchronous), so tidal forces must accelerate its spin toward synchronisation.
         let h = world.insert_body(
             satellite_builder(
-                1000.0,
+                mass,
                 Vector::new(r, 0.0, 0.0),
                 Vector::new(0.0, v, 0.0),
-                1.0,
+                radius,
             )
             .angvel(Vector::new(0.0, 0.0, 0.0_f64))
             .linear_damping(0.0)
@@ -1706,46 +1705,42 @@ fn tidal_torque_synchronizes_spin_when_enabled() {
         );
         let cfg = mps_cosmos::world::PerturbationConfig {
             enable_tidal,
-            tidal_radius: 1.0e3_f64, // 1 km: primary radius, M dwarf
-            love_number_k2: 0.299,
-            tidal_q: 12.0,
+            tidal_radius: radius,
+            love_number_k2: k2,
+            tidal_q: q,
             ..Default::default()
         };
         world.set_perturbation(h, cfg);
         (world, h)
     };
 
-    // Disabled: the spin should stay at its initial value (no tidal torque, Rapier does not touch the spin) -> bit-identical.
+    // The uniform sphere's inertia and the tidal radius must refer to the same body.
+    let inertia = 0.4 * mass * radius.powi(2);
+    let initial_torque = 1.5 * (k2 / q) * G * (gm / G).powi(2) * radius.powi(5) / r.powi(6);
+    let first_spin = initial_torque * dt / inertia;
+    let n = v / r;
+    assert!(first_spin > 0.0 && first_spin < n);
     let (mut w_off, h_off) = build(false);
-    let spin0 = w_off.bodies().get(h_off).unwrap().angvel().z;
-    for _ in 0..50 {
-        w_off.step(10.0);
-    }
-    let spin_off = w_off.bodies().get(h_off).unwrap().angvel().z;
-    assert_eq!(spin_off, spin0, "tidal OFF must leave spin bit-identical");
-
-    // Enabled: subsynchronous (initial 0 < n) is accelerated -> the final spin diverges from the disabled world and points positive.
     let (mut w_on, h_on) = build(true);
-    for _ in 0..50 {
-        w_on.step(10.0);
+    let mut last_spin = 0.0;
+    for step in 1..=50 {
+        w_off.step(dt);
+        w_on.step(dt);
+        let off = w_off.bodies().get(h_off).unwrap();
+        let on = w_on.bodies().get(h_on).unwrap();
+        assert_eq!(off.angvel(), Vector::ZERO);
+        assert_eq!(on.translation(), off.translation());
+        assert_eq!(on.linvel(), off.linvel());
+        let spin = on.angvel().z;
+        if step == 1 {
+            assert!(
+                (spin / first_spin - 1.0).abs() < 1e-12,
+                "ω={spin}, expected {first_spin}"
+            );
+        }
+        assert!(spin > last_spin && spin < n, "step {step}: ω={spin}, n={n}");
+        last_spin = spin;
     }
-    let spin_on = w_on.bodies().get(h_on).unwrap().angvel().z;
-    assert!(
-        spin_on.is_finite(),
-        "spin must stay finite, got {}",
-        spin_on
-    );
-    assert!(
-        spin_on != spin_off,
-        "tidal ON must diverge from OFF (torque applied); on={} off={}",
-        spin_on,
-        spin_off
-    );
-    assert!(
-        spin_on > 0.0,
-        "sub-synchronous spin must be accelerated positive, got {}",
-        spin_on
-    );
 }
 
 // ---------------------------------------------------------------------------

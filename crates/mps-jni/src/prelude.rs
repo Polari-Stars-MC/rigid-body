@@ -175,7 +175,7 @@ impl CheckedHandle for mps_cosmos::world::CosmosWorld {
     // SAFETY: the registered borrow only probes the live set by address; the
     // returned borrow is discarded.
     unsafe fn is_live(ptr: *mut Self) -> bool {
-        unsafe { mps_cosmos::ffi::cosmos_world_ref_registered(ptr).is_some() }
+        mps_cosmos::ffi::cosmos_world_is_registered(ptr)
     }
 
     fn rejected_message() -> &'static str {
@@ -186,7 +186,7 @@ impl CheckedHandle for mps_cosmos::world::CosmosWorld {
 impl CheckedHandle for mps_cosmos::bodies::CosmosRigidBodyBuilder {
     // SAFETY: see the `CosmosWorld` impl.
     unsafe fn is_live(ptr: *mut Self) -> bool {
-        unsafe { mps_cosmos::ffi::cosmos_builder_mut_registered(ptr).is_some() }
+        mps_cosmos::ffi::cosmos_builder_is_registered(ptr)
     }
 
     fn rejected_message() -> &'static str {

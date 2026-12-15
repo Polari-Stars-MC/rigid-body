@@ -314,6 +314,9 @@ impl FrameScope {
         velocity: Vector,
         _omega: Vector,
     ) -> Result<FrameLocalState, FrameError> {
+        if self.graph.frozen(at.frame()) || self.in_frozen_frame(handle) {
+            return Err(FrameError::UnknownFrame);
+        }
         if !at.local().is_finite()
             || !velocity.x.is_finite()
             || !velocity.y.is_finite()
@@ -375,13 +378,21 @@ impl FrameScope {
         state.velocity + omega.cross(state.position().to_vector()) + origin_velocity
     }
 
-    /// Update the in-frame position of an in-frame body (used by the integrator's write-back).
+    fn in_frozen_frame(&self, handle: RigidBodyHandle) -> bool {
+        self.state(handle)
+            .is_some_and(|st| self.graph.frozen(st.frame()))
+    }
+
+    /// Update the in-frame position of an active body. Unloaded domains are read-only.
     ///
     /// The frame is deliberately **not** settable here: it is half of the same [`Anchored`], so a
     /// caller that wants to move a body to another frame must go through [`Self::reparent`], which
     /// converts the coordinate and rebases the velocity. Assigning a coordinate while keeping the
     /// tag is the only thing this can express.
     pub fn set_local_position(&mut self, handle: RigidBodyHandle, position: Position) {
+        if self.in_frozen_frame(handle) {
+            return;
+        }
         let idx = handle.into_raw_parts().0 as usize;
         if let Some(Some(state)) = self.states.get_mut(idx) {
             *state = FrameLocalState::from_anchored(
@@ -401,8 +412,11 @@ impl FrameScope {
         self.set_local_position(handle, at.local());
     }
 
-    /// Update the velocity of an in-frame body.
+    /// Update the velocity of an active in-frame body. Unloaded domains are read-only.
     pub fn set_velocity(&mut self, handle: RigidBodyHandle, velocity: Vector) {
+        if self.in_frozen_frame(handle) {
+            return;
+        }
         let idx = handle.into_raw_parts().0 as usize;
         if let Some(Some(state)) = self.states.get_mut(idx) {
             state.velocity = velocity;
@@ -445,6 +459,9 @@ impl FrameScope {
         new_frame: FrameId,
     ) -> Result<FrameLocalState, FrameError> {
         let old = self.state(handle).ok_or(FrameError::UnknownFrame)?;
+        if self.graph.frozen(old.frame()) || self.graph.frozen(new_frame) {
+            return Err(FrameError::UnknownFrame);
+        }
         if old.frame() == new_frame {
             return Ok(old);
         }
@@ -487,6 +504,9 @@ impl FrameScope {
 
     /// Remove a body's frame scope (back to the old root-frame path). Returns the state that was removed.
     pub fn detach(&mut self, handle: RigidBodyHandle) -> Option<FrameLocalState> {
+        if self.in_frozen_frame(handle) {
+            return None;
+        }
         let idx = handle.into_raw_parts().0 as usize;
         let prev = self.states.get_mut(idx)?.take()?;
         self.framed.retain(|h| *h != handle);

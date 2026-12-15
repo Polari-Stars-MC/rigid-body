@@ -496,12 +496,12 @@ mod tests {
         (w, domain)
     }
 
-    /// **The archive is self-contained**: an empty world that only has the domain frame can rebuild the whole subtree
-    /// (names, levels, parent relations, sector metadata) and the bodies from the archive alone.
+    /// An existing domain anchor with the matching lattice index can rebuild missing descendants
+    /// (names, levels, parent relations, sector metadata) and restore bodies from the archive.
     ///
     /// This is the guard for the requirement that "the archive also carries hierarchical data such as galaxy/sector names".
     #[test]
-    fn archive_rebuilds_the_subtree_in_an_empty_world() {
+    fn archive_rebuilds_missing_subtree_under_an_existing_anchor() {
         let root = temp_root("selfcontained");
         let (mut src, domain) = layered_world();
         let archive = src.build_domain_archive(domain).expect("build");
@@ -535,7 +535,7 @@ mod tests {
             "archiving means unloaded"
         );
 
-        // Target world: it has only a domain frame with the same index and **none of the other frames**.
+        // Target world: it has the matching domain anchor and **none of the other frames**.
         let mut dst = CosmosWorld::new(CosmosWorldConfig {
             gravity: Vector::ZERO,
             dt: 1.0,
@@ -605,6 +605,33 @@ mod tests {
             "body type restored"
         );
         assert_eq!(dst.domain_is_loaded(d2), Some(true));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn domain_restore_requires_an_existing_anchor_and_leaves_world_unchanged() {
+        let root = temp_root("missing_anchor");
+        let archive = rich_archive();
+        let path = root.join("sub.mpsdom");
+        DomainStore::new(&root).save(&archive).expect("archive");
+        let mut target = CosmosWorld::new(CosmosWorldConfig::default());
+        assert!(target.domain_restore_from(archive.frame, &path).is_err());
+        assert!(target.frames().graph().is_empty());
+        assert_eq!(target.bodies().len(), 0);
+        assert_eq!(target.domain_unloaded_count(), 0);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn domain_decode_rejects_missing_parent_reference() {
+        let root = temp_root("bad_parent");
+        let mut archive = rich_archive();
+        archive.frames[1].parent = Some(FrameId::from_index(77));
+        let store = DomainStore::new(&root);
+        store
+            .save(&archive)
+            .expect("write syntactically valid bytes");
+        assert!(store.load(&archive.index, archive.edge_exp).is_err());
         let _ = std::fs::remove_dir_all(&root);
     }
 

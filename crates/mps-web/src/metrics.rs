@@ -18,7 +18,7 @@
 /// Workspace version (from root Cargo.toml), for the footer / brand.
 pub const VERSION: &str = "0.1.4";
 /// Total number of `#[test]` items in `mps-test`.
-pub const TEST_COUNT: &str = "2741";
+pub const TEST_COUNT: &str = "2751";
 /// Total number of `jni!(`/`jni_e_c!(` method entries in `mps-jni`.
 pub const JNI_METHOD_COUNT: &str = "940";
 /// Total number of `pub extern "C" fn` declarations in `mps-core/rapier`.
@@ -28,7 +28,7 @@ pub const FORMULA_MODULE_COUNT: &str = "147";
 /// Number of `CelestialBodyId` variants (built-in celestial bodies).
 pub const CELESTIAL_COUNT: &str = "10";
 /// Number of `pub fn` / `pub unsafe fn` declarations in `mps-formula`.
-pub const FORMULA_FN_COUNT: &str = "977";
+pub const FORMULA_FN_COUNT: &str = "979";
 /// Number of `world_set_*gravity*` C-ABI setters in mps-core (one per
 /// selectable gravity model). Counted from `crates/mps-core/src/rapier`;
 /// there is no `mps-core/src/gravity` directory.

@@ -2,6 +2,7 @@
 //!
 //! What these entry points have in common is that they **do not change the topology** - parent/child relations and levels are fixed when the graph is built, only
 //! numeric state changes here. Replay and `recenter` depend entirely on this group.
+//! A frame in an unloaded domain is read-only: setters return `false` and bulk edits skip it.
 
 use super::FrameGraph;
 use crate::frames::FrameId;
@@ -15,11 +16,7 @@ impl FrameGraph {
     /// A non-finite angular velocity returns `false` and leaves the old value **untouched**: a `NaN` angular velocity would turn the orientation of the whole chain
     /// into `NaN` on the next step, and a frame with a `NaN` orientation merely looks like "it did not rotate" while debugging.
     pub fn set_angular_velocity(&mut self, id: FrameId, angular_velocity: Vector) -> bool {
-        let Some(slot) = self
-            .frames
-            .get_mut(id.index() as usize)
-            .and_then(|f| f.as_mut())
-        else {
+        let Some(slot) = self.editable(id) else {
             return false;
         };
         if !angular_velocity.x.is_finite()
@@ -39,11 +36,7 @@ impl FrameGraph {
     /// same reason as [`Self::set_angular_velocity`]: one `NaN` would spread through every velocity
     /// rebase that reads this frame.
     pub fn set_origin_velocity(&mut self, id: FrameId, origin_velocity: Vector) -> bool {
-        let Some(slot) = self
-            .frames
-            .get_mut(id.index() as usize)
-            .and_then(|f| f.as_mut())
-        else {
+        let Some(slot) = self.editable(id) else {
             return false;
         };
         if !origin_velocity.x.is_finite()
@@ -69,11 +62,7 @@ impl FrameGraph {
         if edge_exp > crate::sector::MAX_EDGE_EXP || !index.is_representable() {
             return false;
         }
-        let Some(slot) = self
-            .frames
-            .get_mut(id.index() as usize)
-            .and_then(|f| f.as_mut())
-        else {
+        let Some(slot) = self.editable(id) else {
             return false;
         };
         slot.sector = Some((index, edge_exp));
@@ -90,11 +79,7 @@ impl FrameGraph {
     /// If it were only ever written and never cleared, an existing domain membership in the target world would survive - and the replay result would depend on whether the target is an empty world
     /// or one that has already run, giving one recording two different meanings.
     pub fn clear_domain(&mut self, id: FrameId) -> bool {
-        let Some(slot) = self
-            .frames
-            .get_mut(id.index() as usize)
-            .and_then(|f| f.as_mut())
-        else {
+        let Some(slot) = self.editable(id) else {
             return false;
         };
         slot.domain = None;
@@ -103,11 +88,7 @@ impl FrameGraph {
 
     /// Clear the **sector** metadata of a frame. Same reasoning as [Self::clear_domain].
     pub fn clear_sector(&mut self, id: FrameId) -> bool {
-        let Some(slot) = self
-            .frames
-            .get_mut(id.index() as usize)
-            .and_then(|f| f.as_mut())
-        else {
+        let Some(slot) = self.editable(id) else {
             return false;
         };
         slot.sector = None;
@@ -124,11 +105,7 @@ impl FrameGraph {
         let Some(entry) = crate::domain::DomainEntry::new(index, edge_exp) else {
             return false;
         };
-        let Some(slot) = self
-            .frames
-            .get_mut(id.index() as usize)
-            .and_then(|f| f.as_mut())
-        else {
+        let Some(slot) = self.editable(id) else {
             return false;
         };
         slot.domain = Some(entry);
@@ -142,11 +119,7 @@ impl FrameGraph {
     /// An empty string is treated as `None`: an archive has exactly one representation of "no name", otherwise "empty name" and
     /// "no name" would impersonate each other after a round trip.
     pub fn set_name(&mut self, id: FrameId, name: Option<&str>) -> bool {
-        let Some(slot) = self
-            .frames
-            .get_mut(id.index() as usize)
-            .and_then(|f| f.as_mut())
-        else {
+        let Some(slot) = self.editable(id) else {
             return false;
         };
         slot.name = name.filter(|s| !s.is_empty()).map(str::to_owned);
@@ -158,11 +131,7 @@ impl FrameGraph {
     /// The identity orientation is stored as `None` (not `Some(IDENTITY)`): only then can `is_rotating()` keep
     /// meaning "does this frame have a non-trivial orientation", and composing rotations also saves a pointless quaternion multiply.
     pub fn set_rotation(&mut self, id: FrameId, rotation: Rotation) -> bool {
-        let Some(slot) = self
-            .frames
-            .get_mut(id.index() as usize)
-            .and_then(|f| f.as_mut())
-        else {
+        let Some(slot) = self.editable(id) else {
             return false;
         };
         slot.rotation = if rotation == Rotation::IDENTITY {
@@ -182,11 +151,7 @@ impl FrameGraph {
         if !origin.is_finite() {
             return false;
         }
-        let Some(slot) = self
-            .frames
-            .get_mut(id.index() as usize)
-            .and_then(|f| f.as_mut())
-        else {
+        let Some(slot) = self.editable(id) else {
             return false;
         };
         slot.origin = origin;
@@ -207,8 +172,8 @@ impl FrameGraph {
         if !dt.is_finite() || dt == 0.0 {
             return;
         }
-        for slot in self.frames.iter_mut().flatten() {
-            if slot.angular_velocity == Vector::ZERO {
+        for slot in self.frames.iter_mut().flatten().filter(|f| !f.frozen) {
+            if slot.frozen || slot.angular_velocity == Vector::ZERO {
                 continue;
             }
             let delta = Rotation::from_scaled_axis(slot.angular_velocity * dt);
@@ -245,7 +210,8 @@ impl FrameGraph {
             // `position_in_root` sums along the chain and **excludes the root frame**. Adding at every level gives
             // `d × offset`; adding at the root does nothing at all (the root's origin is never applied).
             // Only "exactly once per chain, on the shallowest frame that can move" is correct.
-            if let Some(parent) = slot.parent
+            if !slot.frozen
+                && let Some(parent) = slot.parent
                 && roots.contains(&parent)
             {
                 slot.origin += offset;

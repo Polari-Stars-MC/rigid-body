@@ -220,17 +220,18 @@ mod tests {
             w.bodies().get(h).expect("body still exists").angvel(),
             Vector::ZERO
         );
-        // Overwrite live state so a missing cache write-back cannot pass unnoticed.
+        // Unloaded domains are immutable: attempts to diverge from the cache are
+        // rejected, and cannot make a later load resurrect a stale graph/body.
         let frames = w.frames_mut();
         frames.set_local_position(h, Position::new(0.0, 0.0, 0.0));
         frames.set_velocity(h, Vector::ZERO);
         let graph = frames.graph_mut();
-        assert!(graph.set_origin(domain, Offset::new(0.0, 0.0, 0.0)));
-        assert!(graph.set_rotation(domain, Rotation::IDENTITY));
-        assert!(graph.set_angular_velocity(domain, Vector::ZERO));
-        assert!(graph.set_origin(body_frame, domain_origin));
-        assert!(graph.set_rotation(body_frame, domain_rotation));
-        assert!(graph.set_angular_velocity(body_frame, domain_angular_velocity));
+        assert!(!graph.set_origin(domain, Offset::new(0.0, 0.0, 0.0)));
+        assert!(!graph.set_rotation(domain, Rotation::IDENTITY));
+        assert!(!graph.set_angular_velocity(domain, Vector::ZERO));
+        assert!(!graph.set_origin(body_frame, domain_origin));
+        assert!(!graph.set_rotation(body_frame, domain_rotation));
+        assert!(!graph.set_angular_velocity(body_frame, domain_angular_velocity));
         assert_eq!(w.domain_load(domain), Ok(()));
         assert_eq!(w.domain_is_loaded(domain), Some(true));
 

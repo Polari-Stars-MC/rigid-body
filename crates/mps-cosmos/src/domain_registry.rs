@@ -121,6 +121,10 @@ impl DomainRegistry {
         self.slots.iter().find(|s| s.frame == frame)
     }
 
+    pub(crate) fn entries(&self) -> impl Iterator<Item = &DomainSlot> {
+        self.slots.iter()
+    }
+
     /// Locate by frame (mutable).
     pub fn slot_mut(&mut self, frame: FrameId) -> Option<&mut DomainSlot> {
         self.slots.iter_mut().find(|s| s.frame == frame)

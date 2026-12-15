@@ -105,6 +105,79 @@ fn g_constant_sanity() {
     const { assert!(G > 6.0e-11 && G < 7.0e-11) };
 }
 
+#[test]
+fn diagnostics_bound_finite_extreme_and_degenerate_inputs() {
+    assert!((mean_motion(1e300, 1e200) / 1e-150 - 1.0).abs() < 1e-12);
+    assert_eq!(mean_motion(f64::MAX, f64::MIN_POSITIVE), 0.0);
+    assert_eq!(
+        mean_motion_ratio(f64::MAX, f64::MIN_POSITIVE, f64::MAX, f64::MIN_POSITIVE),
+        1.0
+    );
+    assert_eq!(
+        mean_motion_ratio(f64::MAX, f64::MIN_POSITIVE, f64::MIN_POSITIVE, f64::MAX),
+        0.0
+    );
+    for r in [
+        Vector::ZERO,
+        Vector::new(f64::NAN, 1.0, 0.0),
+        Vector::splat(1e200),
+    ] {
+        assert_eq!(
+            eccentricity_vector(r, Vector::new(0.0, 1e200, 0.0), 1.0),
+            Vector::ZERO
+        );
+    }
+    assert_eq!(kozai_period(1e-100, 1e100, 0.0, 1e30, 1e30), 0.0);
+    assert_eq!(kozai_period(1.0, 1.0, f64::NAN, 1.0, 1.0), 0.0);
+}
+
+#[test]
+fn ffi_diagnostics_reject_unrepresentable_results_without_writing() {
+    let mut scalar = -42.0;
+    assert_eq!(
+        cosmos_mean_motion(f64::MAX, f64::MIN_POSITIVE, &mut scalar),
+        ERR_INVALID_ARGUMENT
+    );
+    assert_eq!(scalar, -42.0);
+    assert_eq!(
+        cosmos_mean_motion(f64::MAX, f64::MIN_POSITIVE, std::ptr::null_mut()),
+        ERR_INVALID_ARGUMENT
+    );
+    assert_eq!(
+        cosmos_mean_motion_ratio(
+            f64::MAX,
+            f64::MIN_POSITIVE,
+            f64::MIN_POSITIVE,
+            f64::MAX,
+            &mut scalar
+        ),
+        ERR_INVALID_ARGUMENT
+    );
+    assert_eq!(scalar, -42.0);
+    assert_eq!(
+        cosmos_kozai_period(1e-100, 1e100, 0.0, 1e30, 1e30, &mut scalar),
+        ERR_INVALID_ARGUMENT
+    );
+    assert_eq!(scalar, -42.0);
+    let mut vector = Vec3 {
+        x: -1.0,
+        y: -2.0,
+        z: -3.0,
+    };
+    assert_eq!(
+        cosmos_eccentricity_vector(1e200, 0.0, 0.0, 0.0, 1e200, 0.0, 1.0, &mut vector),
+        ERR_INVALID_ARGUMENT
+    );
+    assert_eq!((vector.x, vector.y, vector.z), (-1.0, -2.0, -3.0));
+    let mut storage = [0u64; 4];
+    let misaligned = unsafe { storage.as_mut_ptr().cast::<u8>().add(1).cast::<f64>() };
+    assert_eq!(
+        cosmos_mean_motion(1.0, 1.0, misaligned),
+        ERR_INVALID_ARGUMENT
+    );
+    assert_eq!(storage, [0; 4]);
+}
+
 // ---------------------------------------------------------------------------
 // The FFI exits (POA s212): each one hands back exactly what the internal
 // function returns, and reports rejected input through ERR_INVALID_ARGUMENT

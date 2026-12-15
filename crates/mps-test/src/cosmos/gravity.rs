@@ -292,6 +292,69 @@ fn n_body_matches_the_engine_path_bit_for_bit() {
     }
 }
 
+#[test]
+fn gravity_model_transition_baseline_measurements() {
+    let earth = get_celestial_body(CelestialBodyId::Earth);
+    let source = CelestialSource::new(earth, earth.max_degree);
+    for seam in [2.0_f64, 10.0, 100.0] {
+        let r = seam * earth.equatorial_radius;
+        let sample = |radius: f64| celestial_acceleration(Offset::new(radius, 0.0, 0.0), &source);
+        let eps = r * 1.0e-7;
+        let left = sample(r - eps);
+        let at = sample(r);
+        let right = sample(r + eps);
+        let jump = (right - left).length() / at.length();
+        let grad_left = ((at - left) / eps).length();
+        let grad_right = ((right - at) / eps).length();
+        println!(
+            "seam {seam}R acceleration_relative_span={jump:.6e} grad_left={grad_left:.6e} grad_right={grad_right:.6e} left={left:?} at={at:?} right={right:?}"
+        );
+        assert!(left.x.is_finite() && at.x.is_finite() && right.x.is_finite());
+    }
+}
+
+#[test]
+fn irregular_near_far_transition_measurement() {
+    let handle = RigidBodyHandle::from_raw_parts(1, 0);
+    let source = NBodySource::irregular(
+        handle,
+        1.0e12,
+        vec![
+            MassPoint {
+                local_offset: Vector::new(-50.0, 0.0, 0.0),
+                gm: 5.0e11,
+            },
+            MassPoint {
+                local_offset: Vector::new(50.0, 0.0, 0.0),
+                gm: 5.0e11,
+            },
+        ],
+        100.0,
+    );
+    let threshold = source.near_field_threshold();
+    let evaluate = |r: f64| {
+        n_body_acceleration(
+            Position::new(r, 0.0, 0.0),
+            std::slice::from_ref(&source),
+            RigidBodyHandle::from_raw_parts(u32::MAX, u32::MAX),
+            |_| Position::ORIGIN,
+            |_| Rotation::IDENTITY,
+            0.0,
+        )
+    };
+    let eps = threshold * 1.0e-7;
+    let left = evaluate(threshold - eps);
+    let at = evaluate(threshold);
+    let right = evaluate(threshold + eps);
+    let span = (right - left).length() / at.length();
+    let grad_left = ((at - left) / eps).length();
+    let grad_right = ((right - at) / eps).length();
+    println!(
+        "irregular threshold={threshold} relative_span={span:.6e} grad_left={grad_left:.6e} grad_right={grad_right:.6e} left={left:?} at={at:?} right={right:?}"
+    );
+    assert!(left.x.is_finite() && at.x.is_finite() && right.x.is_finite());
+}
+
 /// The **interpretation** of `CelestialSource::position`: when `frame` is `None` it is a root-frame coordinate,
 /// when it is `Some` it is an **in-frame** coordinate.
 ///

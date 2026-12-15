@@ -778,9 +778,12 @@ fn eclipse_no_occlusion_factor_is_one() {
     assert!((eclipse_attenuation(pos_behind, sun_pos, 0.0, SUN_EQ_RADIUS) - 1.0).abs() < 1e-12);
 }
 
-/// Hut (1981) equilibrium-tide torque formula check: the direction is along the orbital normal and the sign (n - omega_parallel) drives spin synchronisation.
+/// Check the absolute torque and the *required* circular-orbit reaction. The
+/// latter is an analytic balance, not a claim that the world advances the orbit.
 #[test]
 fn tidal_torque_drives_spin_toward_synchronous() {
+    use mps_formula::celestial_data::G;
+
     let earth = get_celestial_body(CelestialBodyId::Earth);
     let gm = earth.gm;
     let a = 7.0e6_f64; // low-Earth circular orbit radius
@@ -793,67 +796,44 @@ fn tidal_torque_drives_spin_toward_synchronous() {
     let q = 12.0_f64;
     let r_sat = 1.0e3_f64; // 1 km satellite
 
-    // Subsynchronous: the spin along +z is only half of n -> the torque should be along +z (accelerating toward synchronisation).
-    let spin_slow = Vector::new(0.0, 0.0, 0.5 * n);
-    let tau_slow = tidal_torque(
-        pos,
-        vel,
-        spin_slow,
-        gm,
-        earth.equatorial_radius,
-        r_sat,
-        k2,
-        q,
-    );
-    assert!(
-        tau_slow.z > 0.0,
-        "sub-synchronous torque must speed up spin, got {:?}",
-        tau_slow
-    );
-    assert!(
-        tau_slow.x.abs() < 1e-12 && tau_slow.y.abs() < 1e-12,
-        "torque axial only"
-    );
+    // Independent constant-phase-lag quadrupole form; Q remains dimensionless.
+    let mass = gm / G;
+    let torque_scale = 1.5 * (k2 / q) * G * mass.powi(2) * (r_sat / a).powi(5) / a;
+    for ratio in [-1.0, 0.0, 0.5, 1.0, 2.0] {
+        let omega = ratio * n;
+        let spin = Vector::new(0.3 * n, 0.0, omega); // transverse spin does no work
+        let tau = tidal_torque(pos, vel, spin, gm, earth.equatorial_radius, r_sat, k2, q);
+        let rate_difference = n - omega;
+        let direction = if rate_difference.abs() <= 8.0 * f64::EPSILON * n {
+            0.0
+        } else {
+            rate_difference.signum()
+        };
+        let gamma = torque_scale * direction;
+        assert_eq!((tau.x, tau.y), (0.0, 0.0));
+        assert!(
+            (tau.z - gamma).abs() <= 1e-14 * torque_scale,
+            "ω/n={ratio}: {tau:?}"
+        );
 
-    // Supersynchronous: spin = 2n -> the torque should be along -z (decelerating).
-    let spin_fast = Vector::new(0.0, 0.0, 2.0 * n);
-    let tau_fast = tidal_torque(
-        pos,
-        vel,
-        spin_fast,
-        gm,
-        earth.equatorial_radius,
-        r_sat,
-        k2,
-        q,
-    );
-    assert!(
-        tau_fast.z < 0.0,
-        "super-synchronous torque must slow spin, got {:?}",
-        tau_fast
-    );
-
-    // Synchronous: spin = n -> the torque is zero (equilibrium-tide locking).
-    let spin_sync = Vector::new(0.0, 0.0, n);
-    let tau_sync = tidal_torque(
-        pos,
-        vel,
-        spin_sync,
-        gm,
-        earth.equatorial_radius,
-        r_sat,
-        k2,
-        q,
-    );
-    let tau_sync_mag =
-        (tau_sync.x * tau_sync.x + tau_sync.y * tau_sync.y + tau_sync.z * tau_sync.z).sqrt();
-    assert!(
-        tau_sync_mag < 1e-12,
-        "synchronous → zero torque, got {:?}",
-        tau_sync
-    );
+        // Equal and opposite tangential forces act at the two mass centres.
+        // Their total moment and power depend only on relative position and velocity.
+        let force = Vector::new(0.0, -gamma / a, 0.0);
+        let orbital_torque = pos.cross(force);
+        assert!((tau + orbital_torque).length() <= 1e-14 * torque_scale);
+        let spin_power = spin.dot(tau);
+        let orbital_power = vel.dot(force);
+        let heat = (n - omega) * gamma;
+        assert!((spin_power + orbital_power + heat).abs() <= 1e-14 * torque_scale * n);
+        if ratio == 1.0 {
+            assert_eq!(tau, Vector::ZERO);
+        } else {
+            assert!(spin_power + orbital_power < 0.0);
+        }
+    }
 
     // Strength scaling: R^5; double the radius -> 32x the torque.
+    let spin_slow = Vector::new(0.0, 0.0, 0.5 * n);
     let tau_r1 = tidal_torque(
         pos,
         vel,
@@ -881,6 +861,21 @@ fn tidal_torque_drives_spin_toward_synchronous() {
     );
 
     // Invalid input -> zero.
+    for invalid_gm in [-gm, 0.0, f64::NAN] {
+        assert_eq!(
+            tidal_torque(
+                pos,
+                vel,
+                spin_slow,
+                invalid_gm,
+                earth.equatorial_radius,
+                r_sat,
+                k2,
+                q
+            ),
+            Vector::ZERO
+        );
+    }
     assert_eq!(
         tidal_torque(pos, vel, spin_slow, gm, earth.equatorial_radius, 0.0, k2, q),
         Vector::ZERO

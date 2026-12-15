@@ -755,6 +755,30 @@ impl AtmosphereModel {
         }
     }
 
+    /// Bounds of the implemented reference table or engineering fit, in metres
+    /// above [`Self::datum`]. Densities outside this interval are extrapolated
+    /// or clamped. These bounds describe the implementation's input interval.
+    /// Engineering profiles retain their documented model uncertainties.
+    pub fn density_reference_range_m(self) -> (f64, f64) {
+        match self.profile() {
+            None => (STANDARD_ATMOSPHERE_FLOOR_M, 1_000_000.0),
+            Some(profile) => (
+                profile.floor_altitude_m,
+                profile
+                    .tail
+                    .last()
+                    .map_or(profile.ceiling_altitude_m, |point| point.altitude_m),
+            ),
+        }
+    }
+
+    /// Whether a finite altitude is inside the declared reference interval.
+    /// This does not account for solar activity, latitude, season or local time.
+    pub fn density_is_within_reference_range(self, altitude_m: f64) -> bool {
+        let (floor, ceiling) = self.density_reference_range_m();
+        altitude_m.is_finite() && (floor..=ceiling).contains(&altitude_m)
+    }
+
     /// What the zero of the altitude is, in one sentence.
     pub fn datum(self) -> &'static str {
         match self {

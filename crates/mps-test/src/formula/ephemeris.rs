@@ -1,12 +1,13 @@
 //! Tests for `mps_formula::ephemeris` - the gate on the preset Solar System ephemeris.
 //!
-//! Five groups of assertions:
+//! Six groups of assertions:
 //!
 //! 1. **table structure**: 9 records, name/id correspond one-to-one, domain and star-domain indices match `cosmos`' default edge lengths;
 //! 2. **self-consistent orbital elements**: magnitudes agree with the public tables (guards against a misplaced decimal point);
 //! 3. **epoch instant**: the heliocentric distance on the J2000 day falls between the planet's perihelion and aphelion (the strongest single-point check);
 //! 4. **Kepler solution**: round-trip and energy consistency of `elements_at → elements_to_state`;
-//! 5. **inclination/rotation**: Venus and Uranus must be retrograde, and Earth's seasonal angle must be 23.4°.
+//! 5. **inclination/rotation**: Venus and Uranus must be retrograde, and Earth's seasonal angle must be 23.4°;
+//! 6. **numerical reference**: heliocentric states at four epochs agree with JPL DE441 within sampled error budgets.
 
 mod tests {
     use mps_formula::celestial_data::{CelestialBodyId, get_celestial_body};
@@ -181,6 +182,93 @@ mod tests {
                 v,
                 v_circ
             );
+        }
+    }
+
+    /// Offline NASA/JPL Horizons DE441 geometric states relative to the Sun (10),
+    /// J2000 ecliptic axes, no light-time or aberration corrections. Reproduce with
+    /// https://ssd.jpl.nasa.gov/api/horizons.api using COMMAND=1 through 8 in order:
+    /// ?format=text&COMMAND=1&CENTER=500%4010&EPHEM_TYPE=VECTORS&REF_PLANE=ECLIPTIC
+    /// &REF_SYSTEM=ICRF&VEC_CORR=NONE&VEC_TABLE=2&OUT_UNITS=KM-S&CSV_FORMAT=YES
+    /// &OBJ_DATA=NO&TIME_TYPE=TDB&TLIST=2442413.75,2451545.0,2451727.625,2460676.25
+    /// The targets are planetary system barycenters: in particular the table's
+    /// Earth is the Earth-Moon barycenter (3), not the geocenter (399).
+    #[test]
+    fn kepler_states_against_horizons_de441() {
+        use mps_formula::ephemeris::J2000_JULIAN_DAY;
+
+        // JDTDB spans 50 Julian years. Use the numerical JD difference as the
+        // Table 1 argument; the millisecond TDB-TT offset is negligible here.
+        const EPOCHS: [f64; 4] = [2442413.75, 2451545.0, 2451727.625, 2460676.25];
+        // Body, position limit (km), velocity limit (m/s), then Horizons CSV
+        // columns X,Y,Z (km to 3 decimals), VX,VY,VZ (km/s to 9 decimals).
+        #[rustfmt::skip]
+        const SAMPLES: [(CelestialBodyId, f64, f64, [[f64; 6]; 4]); 8] = [
+            (CelestialBodyId::Mercury, 3_500.0, 2.3, [
+                [36436034.811, -52582743.876, -7640342.269, 30.328488028, 30.134570363, -0.324957499],
+                [-19461726.356, -66913275.264, -3679854.344, 36.994991857, -11.164415926, -4.307628119],
+                [2703730.752, -68903070.097, -5876879.600, 38.906816819, 4.416645224, -3.210264785],
+                [-58120372.180, -23265220.102, 3429627.581, 8.027516143, -43.117031461, -4.259890283],
+            ]),
+            (CelestialBodyId::Venus, 13_000.0, 3.5, [
+                [73460001.330, -80274396.376, -5332980.652, 25.604572200, 23.515135202, -1.158720677],
+                [-107456494.052, -4885014.976, 6135634.300, 1.381906029, -35.140295176, -0.560042338],
+                [-44195044.816, 97930837.698, 3889439.131, -32.037782766, -14.601596024, 1.649657763],
+                [68419960.260, 83632660.544, -2799306.829, -27.213233127, 22.024166100, 1.872699316],
+            ]),
+            (CelestialBodyId::Earth, 15_000.0, 1.6, [
+                [-26908687.209, 144619837.262, 8213.660, -29.770651527, -5.561320958, -0.000445931],
+                [-26502576.890, 144693955.628, -170.433, -29.786440788, -5.478176822, 0.000041973],
+                [27827354.159, -149529037.629, 291.732, 28.800748422, 5.338071999, -0.000030463],
+                [-26085353.593, 144772241.036, -8026.364, -29.801711992, -5.393721731, 0.000468058],
+            ]),
+            (CelestialBodyId::Mars, 21_000.0, 3.3, [
+                [-115310598.721, -197033869.660, -1286022.655, 21.828372265, -10.165246848, -0.750563758],
+                [208048140.642, -2007052.628, -5156288.959, 1.162672437, 26.296064540, 0.522297007],
+                [-42745776.816, 234566363.145, 5964182.079, -22.915937063, -2.286703401, 0.515361350],
+                [-77567507.154, 228296212.538, 6686285.007, -22.025885870, -5.734447694, 0.419996227],
+            ]),
+            (CelestialBodyId::Jupiter, 1_300_000.0, 22.0, [
+                [738636704.198, -79148439.633, -16220964.904, 1.236574914, 13.613873962, -0.083691348],
+                [598567583.598, 439604728.492, -15226860.653, -7.909837689, 11.156133097, 0.130862677],
+                [451569502.303, 595787259.289, -12583196.311, -10.589514564, 8.516903624, 0.201760178],
+                [158259955.000, 743646654.268, -6629859.371, -12.943254355, 3.337130556, 0.275720265],
+            ]),
+            (CelestialBodyId::Saturn, 4_300_000.0, 29.0, [
+                [-362736195.880, 1300954357.902, -8335003.012, -9.827664278, -2.608193904, 0.436363984],
+                [958385124.220, 982856457.211, -55213047.492, -7.432021998, 6.735913713, 0.178249758],
+                [835199100.216, 1082581747.658, -52050556.620, -8.166972078, 5.889091334, 0.222270571],
+                [1415329243.063, -264187321.985, -51737816.750, 1.229155592, 9.480815760, -0.213983484],
+            ]),
+            (CelestialBodyId::Uranus, 2_000_000.0, 30.0, [
+                [-2406062318.003, -1355584218.454, 26183462.582, 3.290396257, -6.239686079, -0.065925934],
+                [2158975019.759, -2054625247.237, -35625489.420, 4.637024236, 4.627657581, -0.042891759],
+                [2230758345.392, -1980359054.870, -36279224.617, 4.460840481, 4.784538883, -0.039963763],
+                [1661202611.912, 2407624172.660, -12597790.664, -5.668125928, 3.555869742, 0.086653999],
+            ]),
+            (CelestialBodyId::Neptune, 1_300_000.0, 30.0, [
+                [-1559575115.189, -4254741343.883, 123538835.373, 5.067295456, -1.828470280, -0.078837127],
+                [2515046428.529, -3738714513.276, 19032271.940, 4.465902050, 3.076627073, -0.166063359],
+                [2585032676.373, -3689515389.794, 16409377.009, 4.404774217, 3.159131296, -0.166385133],
+                [4469971979.459, -94991424.917, -101050853.347, 0.068130538, 5.472615771, -0.114219871],
+            ]),
+        ];
+
+        let mu = get_celestial_body(CelestialBodyId::Sun).gm;
+        for (id, limit_km, limit_mps, states) in SAMPLES {
+            let body = solar_system_body(id).unwrap();
+            for (jd, [x, y, z, vx, vy, vz]) in EPOCHS.into_iter().zip(states) {
+                let st = body.state_at(jd - J2000_JULIAN_DAY, mu).unwrap();
+                let p = st.position;
+                let v = st.velocity;
+                let dr = Vector3::new(p.x / 1e3 - x, p.y / 1e3 - y, p.z / 1e3 - z).norm();
+                let dv = Vector3::new(v.x - vx * 1e3, v.y - vy * 1e3, v.z - vz * 1e3).norm();
+                eprintln!("{id:?} JDTDB {jd}: {dr:.3} km, {dv:.6} m/s");
+                assert!(
+                    dr < limit_km && dv < limit_mps,
+                    "{id:?} JDTDB {jd}: {dr} km, {dv} m/s (limits: {limit_km} km, {limit_mps} m/s)"
+                );
+            }
         }
     }
 

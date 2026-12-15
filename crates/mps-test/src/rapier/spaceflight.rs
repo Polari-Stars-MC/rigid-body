@@ -3782,6 +3782,24 @@ mod tabulated_tail {
         TITAN_ATMOSPHERE, TailPoint, tail_is_well_formed,
     };
 
+    #[test]
+    fn atmosphere_reference_intervals_distinguish_extrapolation() {
+        for (model, expected) in [
+            (AtmosphereModel::Earth, (-5_000.0, 1_000_000.0)),
+            (AtmosphereModel::Mars, (-10_000.0, 100_000.0)),
+            (AtmosphereModel::Titan, (0.0, 100_000.0)),
+            (AtmosphereModel::Jupiter, (-90_000.0, 50_000.0)),
+        ] {
+            assert_eq!(model.density_reference_range_m(), expected);
+            assert!(model.density_is_within_reference_range(expected.0));
+            assert!(model.density_is_within_reference_range(expected.1));
+            assert!(!model.density_is_within_reference_range(expected.0 - 1.0));
+            assert!(!model.density_is_within_reference_range(expected.1 + 1.0));
+            assert!(!model.density_is_within_reference_range(f64::NAN));
+            assert!(!model.density_is_within_reference_range(f64::INFINITY));
+        }
+    }
+
     /// Relative error against `want`, floored so a zero reference cannot turn the
     /// ratio into a NaN.
     fn rel(got: f64, want: f64) -> f64 {

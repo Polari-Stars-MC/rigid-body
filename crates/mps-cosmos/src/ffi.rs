@@ -12,13 +12,32 @@
 //! make `catch_unwind` useless and let a panic kill the host process), so unwind is absorbed by `ffi_guard` and
 //! panics cannot cross into the JVM.
 //!
+//! ### Handle concurrency
+//!
+//! `CosmosWorld` and builder handles are raw owning pointers. The live-handle
+//! registries reject null, misaligned, foreign and retired addresses, but their
+//! mutexes protect only registry membership; they do not pin an allocation while
+//! an entry point uses it. The host must externally serialize every operation on
+//! a given world, including destruction, and every operation/consumption of a
+//! given builder. Concurrent access to one handle, especially access racing with
+//! destroy or insert, is unsupported and can cause undefined behavior. Different
+//! handles may be used independently.
+//!
+//! ### Independent versions
+//!
+//! [`COSMOS_ABI_VERSION`] versions the C symbol/constants/struct surface;
+//! [`crate::arena::ARENA_VERSION`] versions the shared-memory arena wire layout;
+//! and [`crate::world_store::WORLD_ARCHIVE_VERSION`] / [`crate::domain_store::DOMAIN_ARCHIVE_VERSION`]
+//! version their respective archive schemas. They advance independently and do
+//! not imply compatibility in the other surface.
+//!
 //! ### Handle encoding
 //!
 //! `cosmos_world_*` returns `*mut CosmosWorld` (owned by Java, and it must be paired with `cosmos_world_destroy`).
 //! A builder likewise returns `*mut RigidBodyBuilder`. The packed `u64` body handle returned after insertion
-//! is exactly the JNI side's `pack_handle`: `(idx << 32) | generation`,
-//! in the same order as `RigidBodyHandle::into_raw_parts()`. **Note**: this is not
-//! mps-core's `+1/-1` encoding; cosmos uses raw parts.
+//! is exactly `((idx << 32) | generation) + 1`, in the same order as
+//! `RigidBodyHandle::into_raw_parts()`. The `+1` reserves zero as the failure
+//! sentinel, so cosmos uses the same nonzero packed-handle convention as mps-core.
 
 use std::collections::HashSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -204,10 +223,11 @@ fn ffi_guard<R>(default: R, f: impl FnOnce() -> R) -> R {
 // `mps-gpu`'s loader uses for a poisoned `Mutex`. Panicking here would turn a
 // stale-pointer call into `ERR_INTERNAL` and hide the real rejection.
 //
-// A pointer is dereferenced only while its address is in the live set. Null,
-// misaligned, never-registered and already-destroyed addresses are refused
-// without a read. Destroy frees an address only after `unregister_*` removes
-// it, so a second destroy cannot `Box::from_raw` the same allocation. Hosts
+// A pointer is dereferenced only after its address is found in the live set.
+// Null, misaligned, never-registered and already-destroyed addresses are refused
+// without a read when calls are externally serialized. The registry mutex is
+// released before the pointer is dereferenced or freed: it prevents sequential
+// double-destroy, but does not protect against concurrent use/destroy. Hosts
 // that build a `CosmosWorld` themselves (the in-crate tests do this on the
 // stack) call `cosmos_register_world` before the first FFI entry and must
 // not pass that address to `cosmos_world_destroy`: destroy frees it.
@@ -249,6 +269,16 @@ fn world_registered(addr: usize) -> bool {
 
 fn builder_registered(addr: usize) -> bool {
     registry_lock(&LIVE_BUILDERS).contains(&addr)
+}
+
+/// Address-only registration check for JNI preflight validation.
+pub fn cosmos_world_is_registered(ptr: *const CosmosWorld) -> bool {
+    !ptr.is_null() && ptr.is_aligned() && world_registered(ptr as usize)
+}
+
+/// Address-only registration check for JNI preflight validation.
+pub fn cosmos_builder_is_registered(ptr: *const CosmosRigidBodyBuilder) -> bool {
+    !ptr.is_null() && ptr.is_aligned() && builder_registered(ptr as usize)
 }
 
 /// Why a raw world/builder pointer was not treated as a live allocation.
@@ -293,8 +323,9 @@ fn report_handle(fault: HandleFault, null_message: &str, stale_message: &str) {
 /// created here), reports `ERR_INVALID_ARGUMENT` and is not dereferenced.
 ///
 /// # Safety
-/// On `Some`, `ptr` points at a live `CosmosWorld` for the returned borrow.
-/// The caller must not hold another mutable borrow of the same world.
+/// On `Some`, `ptr` pointed at a registered `CosmosWorld` when checked. The
+/// caller must externally serialize this borrow against every other access and
+/// destruction of that handle. The registry check does not pin the allocation.
 unsafe fn cosmos_world_mut<'a>(
     ptr: *mut CosmosWorld,
     null_message: &str,
@@ -315,7 +346,8 @@ unsafe fn cosmos_world_mut<'a>(
 /// Shared borrow of a `CosmosWorld`. Same contract as [`cosmos_world_mut`].
 ///
 /// # Safety
-/// Same as [`cosmos_world_mut`], for a shared borrow.
+/// Same as [`cosmos_world_mut`], for a shared borrow, including the external
+/// synchronization requirement.
 unsafe fn cosmos_world_ref<'a>(
     ptr: *const CosmosWorld,
     null_message: &str,
@@ -354,8 +386,9 @@ unsafe fn cosmos_builder_mut<'a>(
 /// that is not a live registration reports `ERR_INVALID_ARGUMENT`.
 ///
 /// # Safety
-/// On `Some`, `ptr` is a world `cosmos_world_create` (or the JNI create path)
-/// registered and has not destroyed. The borrow must not outlive that world.
+/// On `Some`, `ptr` was registered at check time. The caller must externally
+/// serialize the borrow against all other access and destruction; the registry
+/// check does not pin the allocation.
 pub unsafe fn cosmos_world_mut_registered<'a>(
     ptr: *mut CosmosWorld,
 ) -> Option<&'a mut CosmosWorld> {
@@ -375,7 +408,8 @@ pub unsafe fn cosmos_world_mut_registered<'a>(
 /// Shared form of [`cosmos_world_mut_registered`].
 ///
 /// # Safety
-/// Same as [`cosmos_world_mut_registered`], for a shared borrow.
+/// Same as [`cosmos_world_mut_registered`], for a shared borrow, including the
+/// external synchronization requirement.
 pub unsafe fn cosmos_world_ref_registered<'a>(ptr: *const CosmosWorld) -> Option<&'a CosmosWorld> {
     unsafe { cosmos_world_mut_registered(ptr as *mut CosmosWorld).map(|world| &*world) }
 }
@@ -383,8 +417,9 @@ pub unsafe fn cosmos_world_ref_registered<'a>(ptr: *const CosmosWorld) -> Option
 /// JNI-facing check for a builder this crate currently has registered.
 ///
 /// # Safety
-/// On `Some`, `ptr` is a builder the create entries registered and has not been
-/// destroyed or inserted. The borrow must not outlive that builder.
+/// On `Some`, `ptr` was registered at check time. The caller must externally
+/// serialize the borrow against all other access, insertion and destruction of
+/// that builder; the registry check does not pin the allocation.
 pub unsafe fn cosmos_builder_mut_registered<'a>(
     ptr: *mut CosmosRigidBodyBuilder,
 ) -> Option<&'a mut CosmosRigidBodyBuilder> {
@@ -1676,9 +1711,9 @@ pub extern "C" fn cosmos_world_dynamic_body_snapshot_count(world: *const CosmosW
 /// the M1 + L1 same-root change).
 ///
 /// # Layout
-/// - `out_handles[i]`: `pack_handle = (idx << 32) | generation` - identical to
+/// - `out_handles[i]`: `pack_handle = ((idx << 32) | generation) + 1` - identical to
 ///   every other cosmos body-handle ABI such as `cosmos_insert_body` / `cosmos_body_translation_out`
-///   (**note**: different from mps-core's `+1/-1` encoding).
+///   (`0` is reserved for failure).
 /// - `out_values[i * 7 .. i * 7 + 3]`: position `pos.x, pos.y, pos.z`
 /// - `out_values[i * 7 + 3 .. i * 7 + 7]`: rotation `quat.i, quat.j, quat.k, quat.w`
 ///   (in the same order as rapier3d's `Rotation::xyzw`, so Java can map it directly onto
@@ -2118,6 +2153,7 @@ pub const COSMOS_FRAME_UNKNOWN_FRAME: u32 = 1001;
 /// dynamics (the Coriolis / centrifugal terms are implemented); `1008` is the new "cannot do it".
 pub const COSMOS_FRAME_ROTATING: u32 = 1002;
 /// The current integration mode does not support frame scopes (`RapierForce` / `*Kahan`).
+/// Frame-scope assignment returns this stable code and leaves the body unassigned.
 pub const COSMOS_FRAME_UNSUPPORTED_MODE: u32 = 1003;
 /// The coordinate contains `NaN`/`Inf` (including a non-finite frame angular velocity).
 pub const COSMOS_FRAME_NON_FINITE: u32 = 1004;
@@ -2130,6 +2166,7 @@ pub const COSMOS_FRAME_DEPTH_EXCEEDED: u32 = 1007;
 /// An ancestor frame is also rotating: the fictitious forces of two nested rotations need hop-by-hop coordinate transforms, not implemented yet.
 ///
 /// The approximation (simply adding the angular velocities) is exactly right when coaxial and silently wrong otherwise, so it is rejected.
+/// Frame-scope assignment returns this stable code and leaves the body's prior frame assignment unchanged.
 pub const COSMOS_FRAME_NESTED_ROTATION: u32 = 1008;
 /// Levels in the wrong order: the child's `FrameLevel` is not strictly deeper than the parent's.
 ///
@@ -2883,7 +2920,9 @@ pub extern "C" fn cosmos_domain_default_edge_exp() -> u32 {
 
 /// Bring a domain frame under load/unload management. Returns `0` = success.
 ///
-/// Call once after building the domain frame (`cosmos_frame_add_domain`). It works without registering, but then it cannot be unloaded.
+/// Call after building the domain frame (`cosmos_frame_add_domain`) before unloading it.
+/// Repeated registration is idempotent. An unknown or unregistered frame cannot be unloaded and
+/// yields `COSMOS_FRAME_UNKNOWN_FRAME`.
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_domain_register(world: *mut CosmosWorld, frame: u32) -> u32 {
     ffi_guard(COSMOS_FRAME_UNKNOWN_FRAME, || {
@@ -2903,8 +2942,11 @@ pub extern "C" fn cosmos_domain_register(world: *mut CosmosWorld, frame: u32) ->
 
 /// **Unload** a domain: snapshot the authoritative state into the cache and freeze the dynamic bodies inside it.
 ///
-/// After unloading, the bodies inside that domain appear in the arena as **empty slots** (`gen = 0`), so the host no longer reserves
-/// mirror memory for them. If it is already unloaded it returns `0` (idempotent).
+/// After unloading, the bodies inside that domain are frozen from integration and appear in the
+/// arena as **empty slots** (`gen = 0`), so the host no longer reserves mirror memory for them.
+/// Unload does not destroy the bodies or their cached state. If it is already unloaded it returns
+/// `COSMOS_FRAME_OK` (idempotent); an unknown or unregistered frame returns
+/// `COSMOS_FRAME_UNKNOWN_FRAME`.
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_domain_unload(world: *mut CosmosWorld, frame: u32) -> u32 {
     ffi_guard(COSMOS_FRAME_UNKNOWN_FRAME, || {
@@ -3764,6 +3806,9 @@ pub extern "C" fn cosmos_frame_angular_velocity_out(
 ///
 /// This is the correct entrance for multi-scale scenes: deriving them from root-frame coordinates loses bits (`1e26 + 7e6 == 1e26`).
 /// Returns `0` = success; anything else is a code from the [`COSMOS_FRAME_OK`] family.
+/// `COSMOS_FRAME_UNSUPPORTED_MODE` and `COSMOS_FRAME_NESTED_ROTATION` are stable capability refusals;
+/// on either result the body remains in its prior frame. Bodies in distinct frames do not collide;
+/// cross-frame contact is unsupported and filtered by collision groups.
 #[unsafe(no_mangle)]
 pub extern "C" fn cosmos_body_assign_frame_local(
     world: *mut CosmosWorld,
@@ -6290,17 +6335,25 @@ pub extern "C" fn cosmos_mean_motion(gm: f64, semi_major_axis: f64, out: *mut f6
             );
             return ERR_INVALID_ARGUMENT;
         }
+        let value = crate::orbit_diagnostics::mean_motion(gm, semi_major_axis);
+        if value <= 0.0 || !value.is_finite() || (!out.is_null() && !out.is_aligned()) {
+            set_error(
+                ERR_INVALID_ARGUMENT,
+                "mean motion or output pointer is outside its valid range",
+            );
+            return ERR_INVALID_ARGUMENT;
+        }
         if let Some(out) = unsafe { out.as_mut() } {
-            *out = crate::orbit_diagnostics::mean_motion(gm, semi_major_axis);
+            *out = value;
         }
         clear_error();
         ERR_OK
     })
 }
 
-/// Ratio of the mean motions of two orbits, `n1/n2` — the mean-motion resonance
-/// (MMR) ratio. `n` scales as `a^(-3/2)`, so a ratio near a small integer ratio
-/// such as 2:1 or 3:2 marks the resonance zone.
+/// Ratio of the Keplerian mean motions of two orbits, `n1/n2`.
+/// Commensurability suggests a resonance candidate. Confirming resonance
+/// requires additional dynamical evidence such as resonant-angle libration.
 ///
 /// The C ABI exit of [`crate::orbit_diagnostics::mean_motion_ratio`].
 ///
@@ -6327,13 +6380,21 @@ pub extern "C" fn cosmos_mean_motion_ratio(
             );
             return ERR_INVALID_ARGUMENT;
         }
-        if let Some(out) = unsafe { out.as_mut() } {
-            *out = crate::orbit_diagnostics::mean_motion_ratio(
-                gm1,
-                semi_major_axis1,
-                gm2,
-                semi_major_axis2,
+        let value = crate::orbit_diagnostics::mean_motion_ratio(
+            gm1,
+            semi_major_axis1,
+            gm2,
+            semi_major_axis2,
+        );
+        if value <= 0.0 || !value.is_finite() || (!out.is_null() && !out.is_aligned()) {
+            set_error(
+                ERR_INVALID_ARGUMENT,
+                "mean-motion ratio or output pointer is outside its valid range",
             );
+            return ERR_INVALID_ARGUMENT;
+        }
+        if let Some(out) = unsafe { out.as_mut() } {
+            *out = value;
         }
         clear_error();
         ERR_OK
@@ -6345,9 +6406,8 @@ pub extern "C" fn cosmos_mean_motion_ratio(
 /// and it points towards periapsis.
 ///
 /// The C ABI exit of [`crate::orbit_diagnostics::eccentricity_vector`]. The
-/// position / velocity components are in metres and m/s in the frame the caller
-/// uses (the vector itself is frame-independent for an unperturbed two-body
-/// state).
+/// position / velocity components are relative to the primary in metres and m/s
+/// in one inertial basis. Vector components rotate with that basis.
 ///
 /// Returns `0` (`ERR_OK`) on success, writing the vector to `out`.
 /// `ERR_INVALID_ARGUMENT` when `gm` is not finite and positive, or any position
@@ -6378,11 +6438,24 @@ pub extern "C" fn cosmos_eccentricity_vector(
             );
             return ERR_INVALID_ARGUMENT;
         }
-        let e = crate::orbit_diagnostics::eccentricity_vector(
+        let Some(e) = crate::orbit_diagnostics::checked_eccentricity_vector(
             Vector::new(position_x, position_y, position_z),
             Vector::new(velocity_x, velocity_y, velocity_z),
             gm,
-        );
+        ) else {
+            set_error(
+                ERR_INVALID_ARGUMENT,
+                "eccentricity vector is outside the finite output range",
+            );
+            return ERR_INVALID_ARGUMENT;
+        };
+        if !out.is_null() && !out.is_aligned() {
+            set_error(
+                ERR_INVALID_ARGUMENT,
+                "eccentricity output pointer is misaligned",
+            );
+            return ERR_INVALID_ARGUMENT;
+        }
         if let Some(out) = unsafe { out.as_mut() } {
             out.x = e.x;
             out.y = e.y;
@@ -6393,11 +6466,13 @@ pub extern "C" fn cosmos_eccentricity_vector(
     })
 }
 
-/// Kozai-Lidov period (s): the characteristic timescale of the eccentricity
-/// oscillation of an inner binary perturbed by a third body,
+/// Legacy Kozai-Lidov timescale proxy (s), retained for compatibility,
 /// `P_KL = (2/(3π)) · ((M1+M3)/M3) · (a_out/a_in)³ · (1−e_out²)^{3/2} · P_out`.
 ///
 /// The C ABI exit of [`crate::orbit_diagnostics::kozai_period`].
+/// Its `a_out^4.5` scaling differs from the quadrupole secular-timescale law.
+/// It assumes a dominant tertiary and omits the inner companion mass,
+/// stability and inclination checks. Use only as a legacy diagnostic proxy.
 ///
 /// Returns `0` (`ERR_OK`) on success, writing the period to `out`.
 /// `ERR_INVALID_ARGUMENT` when a semi-major axis or a mass is not finite and
@@ -6432,14 +6507,22 @@ pub extern "C" fn cosmos_kozai_period(
             );
             return ERR_INVALID_ARGUMENT;
         }
-        if let Some(out) = unsafe { out.as_mut() } {
-            *out = crate::orbit_diagnostics::kozai_period(
-                inner_semi_major_axis,
-                outer_semi_major_axis,
-                outer_eccentricity,
-                primary_mass,
-                tertiary_mass,
+        let value = crate::orbit_diagnostics::kozai_period(
+            inner_semi_major_axis,
+            outer_semi_major_axis,
+            outer_eccentricity,
+            primary_mass,
+            tertiary_mass,
+        );
+        if value <= 0.0 || !value.is_finite() || (!out.is_null() && !out.is_aligned()) {
+            set_error(
+                ERR_INVALID_ARGUMENT,
+                "Kozai proxy or output pointer is outside its valid range",
             );
+            return ERR_INVALID_ARGUMENT;
+        }
+        if let Some(out) = unsafe { out.as_mut() } {
+            *out = value;
         }
         clear_error();
         ERR_OK

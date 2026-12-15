@@ -2334,6 +2334,11 @@ fn world_destroy_twice_is_not_a_double_free() {
 
     let world = cosmos_world_create(0.01, 4, 1, 1, 1, 0.0);
     assert!(!world.is_null());
+    assert_eq!(
+        cosmos_world_dynamic_body_count(world),
+        0,
+        "a serialized live-handle query must succeed before destruction"
+    );
     cosmos_world_destroy(world);
     cosmos_world_destroy(world);
     assert_eq!(error_code(), ERR_INVALID_ARGUMENT);
@@ -2376,6 +2381,21 @@ fn builder_destroy_twice_is_not_a_double_free() {
 
     let fresh = cosmos_satellite_builder(1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0);
     let world = cosmos_world_create(0.01, 4, 1, 1, 1, 0.0);
-    assert_ne!(cosmos_world_insert_body(world, fresh), 0);
+    let body = cosmos_world_insert_body(world, fresh);
+    assert_ne!(
+        body, 0,
+        "builder ownership transfers on successful insertion"
+    );
+    assert_eq!(
+        mps_cosmos::ffi::cosmos_world_dynamic_body_count(world),
+        1,
+        "a serialized world operation succeeds after builder ownership transfer"
+    );
     cosmos_world_destroy(world);
+    assert_eq!(
+        mps_cosmos::ffi::cosmos_world_dynamic_body_count(world),
+        0,
+        "an operation after serialized destruction is rejected"
+    );
+    assert_eq!(error_code(), ERR_INVALID_ARGUMENT);
 }

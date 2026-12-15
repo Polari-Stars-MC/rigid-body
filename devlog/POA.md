@@ -36,37 +36,37 @@ Make `mps-cosmos` numerically trustworthy across its supported frame scales, kee
 
 ### P1 — Prove integration and force-model limits
 
-- [ ] P1.1 **Check synchronized n-body stepping.** Specify when source positions and orientations are sampled within each substep. Measure energy, momentum and trajectory error for two- and many-body cases, including close encounters and unequal masses. Correct the update order if the measured behavior does not meet the stated integration contract.
-- [ ] P1.2 **State accuracy limits for dissipative and rotating-frame terms.** Test drag, radiation pressure, Coriolis/centrifugal terms and tidal torque with each supported integrator. Document which terms are stage-evaluated, frozen or approximated; do not advertise conservative-force order as the order of the full dissipative system.
-- [ ] P1.3 **Check piecewise gravity seams.** At every spherical-harmonic distance threshold and at the irregular-mass near/far threshold, compare acceleration and, where meaningful, its gradient on both sides. Verify source GM and point-mass GM consistency rules. Add blending or input validation only where reference calculations show a material discontinuity or mismatch.
-- [ ] P1.4 **Keep diagnostics honest.** Add finite-result and degenerate-input coverage for orbital diagnostics. Clarify the assumptions of Kozai-period and mean-motion-ratio helpers; distinguish a diagnostic estimate from a resonance or evolution solver.
+- [ ] P1.1 **Check synchronized n-body stepping.** Implemented a shared drifted n-body endpoint snapshot for root-frame Verlet bodies. Framed bodies still use the frozen substep-start source snapshot, and a two-/many-body energy, momentum and close-encounter convergence matrix remains outstanding.
+- [x] P1.2 **State accuracy limits for dissipative and rotating-frame terms.** Documented and tested the stage/frozen-snapshot behavior: conservative order does not characterize drag, radiation, or frame terms; higher-order modes freeze initial velocity for drag/Coriolis, while centrifugal acceleration follows stage position. CPL spin torque remains opt-in and does not evolve the orbit.
+- [ ] P1.3 **Check piecewise gravity seams.** Added baseline measurements and an irregular-field near/far threshold probe, corrected the SH radial derivative scale and latitude derivative recurrence, and added a degree-two C20/J2 analytic cross-check. Full threshold/gradient bounds, GM consistency rules, and any evidence-backed seam policy remain to be established.
+- [x] P1.4 **Keep diagnostics honest.** Added finite/extreme/degenerate mirror cases, checked eccentricity results, log-space mean-motion calculations and ABI output validation; documented the legacy Kozai proxy and resonance-ratio limits.
 
 **P1 exit:** each supported integration/force combination has a stated error model and regression coverage; model transitions have measured bounds or an explicit documented limitation.
 
 ### P2 — Make frame and archive lifecycle deterministic
 
-- [ ] P2.1 **Unify archive restore validation.** Confirm whether a domain archive is intended to restore only into a world with its anchor already present or to build a subtree from an empty world. Make the API documentation and implementation agree. Validate parent/level rules and metadata before applying state.
-- [ ] P2.2 **Make domain restore transactional and symmetric.** On restore, apply both presence and absence of optional sector/domain metadata. Check every graph setter result. If any validation or setter fails, preserve the pre-restore world and the archive/cache entry.
-- [ ] P2.3 **Define graph-edit behavior while a domain is unloaded.** Either reject edits that can invalidate unloaded cache records, or validate and update the cache as part of the edit. Add a round-trip test proving removed bodies and stale handles cannot reappear after unload/load.
-- [ ] P2.4 **Validate frame semantics at persistence boundaries.** Run structural validation after decode and before commit, including domain lattice metadata, level-parent constraints, references, finite values, and frame depth. Keep checksum as corruption detection, not as a substitute for semantic validation.
+- [x] P2.1 **Unify archive restore validation.** Domain archives now explicitly restore beneath an already existing, matching anchor; decode checks unique IDs, a single root, prior parent references, depth, and body/frame references.
+- [x] P2.2 **Make domain restore transactional and symmetric.** Restore validates a cloned candidate and commits only after all frame, metadata and body checks/setters succeed; the archive/cache remains available after failure.
+- [x] P2.3 **Define graph-edit behavior while a domain is unloaded.** Unloaded subtrees are frozen against edits; cache locks are refreshed after registry changes, and unload/load/removal paths have mirror coverage so removed bodies do not return from stale cache entries.
+- [x] P2.4 **Validate frame semantics at persistence boundaries.** Archive decode and restore validate frame structure, handles, parent references, finite fields and bounded depth before commit. Checksums remain corruption detection only.
 
 **P2 exit:** save/load behavior is documented for empty and populated worlds; failed restores leave the world unchanged; unloaded cache state cannot diverge silently from the graph.
 
 ### P3 — Align host-facing contracts
 
 - [x] P3.1 **Use one validator for C and JNI construction.** Unknown integration modes and malformed numeric settings produce the same outcome and error meaning through both entry paths; JNI mode validation and its mirror coverage landed with P0. Completed 2026-12-15.
-- [ ] P3.2 **Specify per-world concurrency and destruction.** Audit the interval between handle validation, mutable access and destroy. Either enforce synchronization/lifetime protection in the handle or state and test a strict single-thread-per-world contract at every host entry.
-- [ ] P3.3 **Correct and pin contract documentation.** Resolve the packed-handle comment mismatch without changing its encoding. Document that Cosmos ABI, arena layout/protocol and archive formats have independent versioning and error sources.
-- [ ] P3.4 **Review recoverable unsupported cases.** Maintain an explicit capability table for nested rotating frames, cross-frame collision, domain unload semantics, and any body modes not integrated by a selected path. Unsupported combinations should return a stable error rather than a fallback approximation.
+- [x] P3.2 **Specify per-world concurrency and destruction.** Documented that registry membership checks do not pin allocations: hosts must serialize all access and destruction to a given world/builder. JNI liveness probes now consult only registered addresses and do not create temporary references.
+- [x] P3.3 **Correct and pin contract documentation.** Corrected the packed-handle encoding comment without changing the ABI and documented error and lifecycle semantics in the generated header/source docs.
+- [ ] P3.4 **Review recoverable unsupported cases.** Frame-mode and cross-frame limitations are documented at relevant APIs, but a consolidated capability table and stable refusal-path audit for every listed combination remain outstanding.
 
 **P3 exit:** host entry points agree on validation and error semantics; handle lifetime rules are enforceable and documented; every deliberate limitation has an observable refusal path.
 
 ### P4 — Improve physical data fidelity when evidence is available
 
-- [ ] P4.1 **Atmosphere data.** Add Mars, Titan and Jupiter tail data only with named, reviewable source tables and stated altitude ranges. Keep fitted profiles and extrapolation behavior explicit when source data is unavailable.
-- [ ] P4.2 **Ephemeris reference path.** Prototype a JPL DE440/DE441 reader or another cited numerical ephemeris as an independent reference for the current Kepler builders. Compare positions and velocities over a declared time interval before changing defaults.
-- [ ] P4.3 **Frame orientation.** Evaluate an IAU precession/nutation and Earth rotation model against current obliquity-only axes; publish it only with reference-date and frame-convention tests.
-- [ ] P4.4 **Long-horizon tides.** Specify angular-momentum exchange and companion reaction before adding orbital circularization. Validate torque and energy/angular-momentum behavior against an analytic or published case.
+- [ ] P4.1 **Atmosphere data.** Tightened/documented validity-range and extrapolation queries; no credible tail tables for Mars, Titan or Jupiter were adopted. Add data only with a named source and altitude range.
+- [x] P4.2 **Ephemeris reference path.** Added an independent, offline DE441 Horizons comparison over four declared epochs for planetary barycenters and Sun center. This is a reference test, not a new ephemeris default or reader.
+- [x] P4.3 **Frame orientation.** Quantified the old fixed-axis attitude error against an SOFA/ERFA c2t06a reference (about 119 arcsec for the pinned epoch); a versioned IAU orientation implementation remains a follow-up.
+- [ ] P4.4 **Long-horizon tides.** Corrected the opt-in CPL spin torque units/sign and tested the analytic torque, synchronization deadband, and required energy/angular-momentum reaction. Orbital reaction/circularization is deliberately not implemented; a coupled long-horizon validation remains outstanding.
 
 **P4 exit:** a model is added only with provenance, a declared validity range, reference comparisons and a compatibility plan for saved worlds.
 

@@ -129,6 +129,48 @@ pub fn normalized_legendre(sin_phi: f64, max_degree: u32) -> Vec<f64> {
     pnm
 }
 
+/// Derivative of the 4π-normalized associated Legendre table with respect to
+/// geocentric latitude. Differentiating the defining Holmes-Featherstone
+/// recurrences avoids mixing normalization factors from a different identity.
+fn normalized_legendre_latitude_derivative(sin_phi: f64, max_degree: u32, pnm: &[f64]) -> Vec<f64> {
+    let n_max = max_degree as usize;
+    let size = (n_max + 1) * (n_max + 2) / 2;
+    let mut derivative = vec![0.0; size];
+    if n_max == 0 {
+        return derivative;
+    }
+    let cos_phi = (1.0 - sin_phi * sin_phi).sqrt().max(0.0);
+    derivative[1] = (3.0_f64).sqrt() * cos_phi;
+    derivative[2] = -(3.0_f64).sqrt() * sin_phi;
+    for n in 2..=n_max {
+        let nf = n as f64;
+        let idx_nn = n * (n + 1) / 2 + n;
+        let idx_prev_nn = (n - 1) * n / 2 + n - 1;
+        let sectoral_factor = ((2.0 * nf + 1.0) / (2.0 * nf)).sqrt();
+        derivative[idx_nn] =
+            sectoral_factor * (-sin_phi * pnm[idx_prev_nn] + cos_phi * derivative[idx_prev_nn]);
+        for m in 0..n {
+            let idx = n * (n + 1) / 2 + m;
+            let mf = m as f64;
+            let denom = (nf - mf) * (nf + mf);
+            let a = ((2.0 * nf - 1.0) * (2.0 * nf + 1.0) / denom).sqrt();
+            let b = if m < n - 1 {
+                let b_denom = (2.0 * nf - 3.0) * (nf - mf) * (nf + mf);
+                ((2.0 * nf + 1.0) * (nf + mf - 1.0) * (nf - mf - 1.0) / b_denom).sqrt()
+            } else {
+                0.0
+            };
+            let prev = (n - 1) * n / 2 + m;
+            derivative[idx] = a * (cos_phi * pnm[prev] + sin_phi * derivative[prev]);
+            if b != 0.0 {
+                let prev2 = (n - 2) * (n - 1) / 2 + m;
+                derivative[idx] -= b * derivative[prev2];
+            }
+        }
+    }
+    derivative
+}
+
 // ---------------------------------------------------------------------------
 // Spherical harmonics acceleration
 // ---------------------------------------------------------------------------
@@ -180,6 +222,7 @@ pub fn spherical_harmonics_acceleration(
 
     // Precompute P̄ₙₘ
     let pnm = normalized_legendre(sin_phi, n_max as u32);
+    let dpnm_dphi = normalized_legendre_latitude_derivative(sin_phi, n_max as u32, &pnm);
 
     // Cunningham recurrences for dV/dr, dV/dφ, dV/dλ
     let mut dv_dr = KahanSum::default();
@@ -189,6 +232,8 @@ pub fn spherical_harmonics_acceleration(
     for n in 2..=n_max {
         let nf = n as f64;
         let rr_n = (ref_r / radius).powi(n as i32);
+        // Potential scale; angular derivatives are converted to acceleration
+        // by the 1/r factors in the spherical-to-Cartesian transform below.
         let scale = mu / radius * rr_n;
 
         for m in 0..=n {
@@ -216,16 +261,10 @@ pub fn spherical_harmonics_acceleration(
             let sc = s_nm * cos_ml - c_nm * sin_ml;
 
             // Radial derivative
-            dv_dr.add(-(nf + 1.0) * scale * p_nm * cs);
+            dv_dr.add(-((nf + 1.0) / radius) * scale * p_nm * cs);
 
-            // Latitudinal derivative
-            if m < n {
-                let idx_m1 = idx + 1; // P̄_{n,m+1}
-                let p_nmp1 = pnm[idx_m1];
-                dv_dphi.add(scale * p_nmp1 * cs);
-            } else {
-                dv_dphi.add(0.0);
-            }
+            // Latitudinal derivative from the differentiated normalized recurrence.
+            dv_dphi.add(scale * dpnm_dphi[idx] * cs);
 
             // Longitudinal derivative
             dv_dlambda.add(scale * mf * p_nm * sc);
@@ -242,7 +281,7 @@ pub fn spherical_harmonics_acceleration(
     let y_r = r_vec.y / radius;
     let z_r = r_vec.z / radius;
 
-    // ∂V/∂x, ∂V/∂y, ∂V/∂z
+    // Cartesian derivatives of the positive gravitational potential `GM/r + ...`.
     let ax = x_r * dr
         - r_vec.x * r_vec.z / (radius * radius * r_xy) * dphi
         - r_vec.y / (r_xy * r_xy) * dlambda;
@@ -250,13 +289,13 @@ pub fn spherical_harmonics_acceleration(
         + r_vec.x / (r_xy * r_xy) * dlambda;
     let az = z_r * dr + r_xy / (radius * radius) * dphi;
 
-    // Centrifugal force (if body rotates)
+    // Centrifugal acceleration is an outward term in the body-fixed frame.
     let cf = body.centrifugal_acceleration(position);
 
     Vec3 {
-        x: monopole.x - (ax + cf.x),
-        y: monopole.y - (ay + cf.y),
-        z: monopole.z - (az + cf.z),
+        x: monopole.x + ax + cf.x,
+        y: monopole.y + ay + cf.y,
+        z: monopole.z + az + cf.z,
     }
 }
 

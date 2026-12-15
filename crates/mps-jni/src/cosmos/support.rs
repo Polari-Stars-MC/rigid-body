@@ -51,28 +51,36 @@ pub fn index_len_ok(len: usize, expected: usize) -> bool {
 }
 
 /// Borrow a builder this crate registered. Null, stale and misaligned addresses
-/// return `None` without a dereference (the error slot names which).
+/// return `None` without a dereference (the error slot names which). The caller
+/// must serialize this access with all other use, insertion and destruction of
+/// the same builder; the registry check does not pin its allocation.
 pub(crate) fn builder_mut(builder: jlong) -> Option<&'static mut RigidBodyBuilder> {
     // The prelude guard blanks null / misaligned / unregistered values, so the
     // registry borrow below only ever sees a live address.
     let ptr = checked::<CosmosRigidBodyBuilder>(builder)?;
-    // SAFETY: `ptr` passed the guard, so it is an address the live builder set
-    // still holds; the registry borrows the allocation only while it is live.
+    // SAFETY: `ptr` was registered when checked. The caller's per-handle
+    // serialization keeps it alive for this borrow; the registry itself does
+    // not hold a borrow or pin the allocation.
     let wrapped = unsafe { mps_cosmos::ffi::cosmos_builder_mut_registered(ptr) }?;
     Some(wrapped.as_inner_mut())
 }
 
 /// Borrow a world this crate registered. Null, stale and misaligned addresses
-/// return `None` without a dereference.
+/// return `None` without a dereference. The caller must serialize this access
+/// with every other operation and destruction of the same world; the registry
+/// check does not pin its allocation.
 pub(crate) fn world_mut(world: jlong) -> Option<&'static mut CosmosWorld> {
     let ptr = checked::<CosmosWorld>(world)?;
-    // SAFETY: see [`builder_mut`].
+    // SAFETY: the caller's per-handle serialization keeps the checked world
+    // alive for this borrow; the registry does not pin it.
     unsafe { mps_cosmos::ffi::cosmos_world_mut_registered(ptr) }
 }
 
-/// Shared borrow of a registered world. Same refusal rules as [`world_mut`].
+/// Shared borrow of a registered world. Same refusal and synchronization rules
+/// as [`world_mut`].
 pub(crate) fn world_ref(world: jlong) -> Option<&'static CosmosWorld> {
     let ptr = checked::<CosmosWorld>(world)?;
-    // SAFETY: see [`builder_mut`].
+    // SAFETY: the caller's per-handle serialization keeps the checked world
+    // alive for this borrow; the registry does not pin it.
     unsafe { mps_cosmos::ffi::cosmos_world_ref_registered(ptr) }
 }

@@ -18,6 +18,7 @@ impl FrameGraph {
         let id = FrameId::from_index(self.frames.len() as u32);
         self.frames.push(Some(Frame {
             id,
+            frozen: false,
             parent: None,
             origin: Offset::ZERO,
             origin_velocity: Vector::ZERO,

@@ -14,8 +14,16 @@
 //!   `gravity_scale=0` and no `user_force` is injected; this module writes back directly before and after the step.
 //!   `translation`/`linvel`.
 //!
-//! Dissipative forces such as drag and radiation pressure are folded into Verlet's acceleration function (they vary slowly within a step, so evaluating
-//! them at the current position / velocity is enough), keeping a single integration path and avoiding feeding half-step forces back into rapier.
+//! The conservative order above is not the order of a full perturbed system.
+//! In Verlet, drag/radiation acceleration is evaluated at the substep start and
+//! endpoint, with velocity-dependent terms using the half-step velocity; root,
+//! unframed n-body endpoint forces see one shared drifted source snapshot. When
+//! any source uses frame-local state, or for framed probes, source positions and
+//! orientations remain frozen at the substep start. Yoshida/Forest-Ruth
+//! reevaluate position-dependent acceleration at composition stages, but freeze
+//! the original velocity for drag and Coriolis; centrifugal acceleration follows
+//! each stage position. Consequently the advertised conservative-force order is
+//! not an accuracy claim for dissipative or rotating-frame integrations.
 
 use crate::frames::{FrameGraph, FrameId};
 use crate::gravity::{CelestialSource, NBodySource, celestial_acceleration};

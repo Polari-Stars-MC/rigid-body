@@ -138,6 +138,66 @@ mod tests {
     }
 
     #[test]
+    fn spherical_harmonics_degree_two_matches_zonal_j2_reference() {
+        let gm = 3.986004418e14_f64;
+        let radius = 6.378137e6_f64;
+        let j2 = 1.08262668e-3_f64;
+        // With the normalized P20 convention used by this implementation,
+        // C20 = -J2 / sqrt(5). No other coefficients are present.
+        let body = CelestialBody {
+            name: "degree-two reference",
+            gm,
+            equatorial_radius: radius,
+            flattening: 0.0,
+            rotation_rate: 0.0,
+            j2,
+            j3: 0.0,
+            j4: 0.0,
+            j5: 0.0,
+            j6: 0.0,
+            max_degree: 2,
+            c_coeffs: &[-0.000_484_165_371_736, 0.0, 0.0],
+            s_coeffs: &[0.0; 3],
+            ref_radius: radius,
+            surface_density: 0.0,
+            scale_height: 0.0,
+            solar_pressure_constant: 0.0,
+        };
+        for p in [
+            Vec3 {
+                x: 2.5 * radius,
+                y: 0.0,
+                z: 0.0,
+            },
+            Vec3 {
+                x: 0.0,
+                y: 0.0,
+                z: -3.0 * radius,
+            },
+            Vec3 {
+                x: 3.0 * radius,
+                y: -2.0 * radius,
+                z: 4.0 * radius,
+            },
+        ] {
+            let sh = spherical_harmonics_acceleration(p, &body, 2);
+            let zonal = zonal_harmonics_acceleration(p, gm, radius, &[j2]);
+            for (axis, actual, expected) in [
+                ("x", sh.x, zonal.x),
+                ("y", sh.y, zonal.y),
+                ("z", sh.z, zonal.z),
+            ] {
+                let relative = (actual - expected).abs()
+                    / expected.abs().max(gm / p.x.hypot(p.y).hypot(p.z).powi(2));
+                assert!(
+                    relative < 2e-12,
+                    "{axis}: SH={actual}, J2 reference={expected}, relative={relative}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn ellipsoid_reduces_to_point_mass_at_large_distance() {
         // Test Carlson RF integral directly (doesn't depend on NR)
         let rf = carlson_rf(1.0, 1.0, 1.0);

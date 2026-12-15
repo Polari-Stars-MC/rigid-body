@@ -13,6 +13,7 @@
 
 # Logs
 
+- [2026-12-15_22-57-33.md](logs/2026-12-15_22-57-33.md) — advance P1–P4 with synchronized Verlet endpoints, archive guards, host contract notes, gravity diagnostics and cited ephemeris comparisons
 - [2026-12-15_20-10-42.md](logs/2026-12-15_20-10-42.md) — preserve frame-aware force precision, reject invalid integration writebacks, align JNI construction validation, and close P0
 - [2026-12-14_02-06-03.md](logs/2026-12-14_02-06-03.md) — explicit integration with an unresolved drag center
 - [2026-12-14_01-54-25.md](logs/2026-12-14_01-54-25.md) — compute the radial and latitude components of zonal gravity
@@ -236,3 +237,4 @@ log: 2026-12-14 14:46:04 - [Stop ingress resize test writers when the ring is fu
 log: 2026-12-14 15:22:09 - [Preserve local state when frame reparenting overflows](logs/2026-12-14_15-22-09.md).
 log: 2026-12-14 16:29:36 - [Reject overflow in direct frame position queries](logs/2026-12-14_16-29-36.md).
 log: 2026-12-14 16:38:44 - [Check same-frame separation for overflow](logs/2026-12-14_16-38-44.md).
+log: 2026-12-15 20:10:42 - [Preserve frame-aware force precision, reject invalid integration writebacks, and align JNI construction validation](logs/2026-12-15_20-10-42.md).
