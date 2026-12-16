@@ -25,11 +25,15 @@ jni!(int bridgeWriteF64Slice(long values, int value_count, long slot, int capaci
     if value_count == 0 {
         return unsafe { br::write_f64_slice(slot, &[], capacity) as jint };
     }
-    if values == 0 {
-        er::set_error(er::ERR_NULL_POINTER, "values is null");
+    let Some(v) = (unsafe {
+        checked_input_slice(
+            p::<f64>(values),
+            value_count as usize,
+            "bridgeWriteF64Slice values",
+        )
+    }) else {
         return 0;
-    }
-    let v = unsafe { std::slice::from_raw_parts(p::<f64>(values), value_count as usize) };
+    };
     unsafe { br::write_f64_slice(slot, v, capacity) as jint }
 });
 

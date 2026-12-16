@@ -1077,11 +1077,9 @@ typedef struct ChunkRef ChunkRef;
  *
  * `#[repr(transparent)]` is deliberately not added (otherwise cbindgen looks through the single-field struct and emits the header's
  * typedef as an alias to an undefined `RigidBodyBuilder`, so `cosmos.h` again fails to
- * compile). A single-field repr(Rust) struct has the same size and alignment as the field itself (the same precedent as
- * mps-core's `RigidBodyBuilderHandle`): the JNI side (mps-jni) still allocates the builder as
- * `Box<RigidBodyBuilder>` and passes the raw pointer as a jlong, which matches the raw-pointer layout of the ffi side's
- * `Box<CosmosRigidBodyBuilder>` and converts safely - so the builder handles created by the two paths
- * are still the same piece of memory at the ABI level.
+ * compile). Boxing the inner builder keeps the permanently quarantined outer
+ * allocation pointer-sized. Both C and JNI creation go through the same C
+ * constructor, so both paths allocate and register this exact wrapper type.
  */
 typedef struct CosmosRigidBodyBuilder CosmosRigidBodyBuilder;
 
@@ -1670,7 +1668,7 @@ struct CosmosWorld *cosmos_world_create(double dt,
                                         double n_body_softening_sq);
 
 /**
- * Destroy a world produced by `cosmos_world_create`. null is a no-op.
+ * Destroy an owning world registration. null is a no-op.
  *
  * A pointer that was never registered, already destroyed, or misaligned is not
  * freed. The error slot reports `ERR_INVALID_ARGUMENT` ("stale or not created
@@ -1733,8 +1731,9 @@ uint8_t cosmos_world_add_n_body(struct CosmosWorld *world,
  *
  * Failure is `0`, matching every other `*_out` style entry point: `pack_handle`
  * adds 1, so `0` can never be a real handle. When `world` is null the builder is
- * **freed** here (ownership transferred, so a host that obeys the contract would
- * otherwise leak it on every failed insert).
+ * **dropped** here (ownership transferred, so a host that obeys the contract
+ * does not leak the inner builder on a failed insert). Its outer allocation is
+ * retained as a quarantined shell to prevent address-reuse ABA.
  */
 uint64_t cosmos_world_insert_body_as_gravity_source(struct CosmosWorld *world,
                                                     struct CosmosRigidBodyBuilder *builder,
@@ -1745,7 +1744,8 @@ uint64_t cosmos_world_insert_body_as_gravity_source(struct CosmosWorld *world,
  * ownership transfers.
  *
  * Failure is `0` (see [`cosmos_world_insert_body_as_gravity_source`]); a null
- * `world` still frees the builder instead of leaking it.
+ * `world` still drops the inner builder instead of leaking it, while the outer
+ * allocation remains quarantined.
  */
 uint64_t cosmos_world_insert_body(struct CosmosWorld *world,
                                   struct CosmosRigidBodyBuilder *builder);

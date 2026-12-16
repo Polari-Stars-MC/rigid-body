@@ -115,6 +115,81 @@ pub(crate) fn read_arg<T: Copy>(ptr: *const T) -> Option<T> {
     Some(unsafe { *ptr })
 }
 
+/// Validate the layout of a caller-supplied slice before forming a Rust reference.
+///
+/// Null and misaligned pointers are reported separately. Every other failure
+/// (count/byte overflow, a slice larger than `isize::MAX`, or address addition
+/// overflow) is an invalid argument: no dereference is attempted.
+/// A zero-length slice still requires a non-null, aligned pointer, as
+/// `from_raw_parts` does. The size limit applies to bytes rather than elements,
+/// so a zero-sized type remains valid even when its element count exceeds
+/// `isize::MAX`.
+fn checked_slice_layout<T>(ptr: *const T, len: usize, parameter: &'static str) -> Option<()> {
+    if ptr.is_null() {
+        er::set_error(er::ERR_NULL_POINTER, &format!("{parameter} is null"));
+        return None;
+    }
+    if !ptr.is_aligned() {
+        er::set_error(
+            er::ERR_INVALID_ARGUMENT,
+            &format!("{parameter} is misaligned"),
+        );
+        return None;
+    }
+    // Checking `len` itself would reject large ZST slices even though their
+    // total byte size is zero. Conversely, zero length must not bypass the
+    // non-null/alignment requirements above.
+    let Some(bytes) = len.checked_mul(std::mem::size_of::<T>()) else {
+        er::set_error(
+            er::ERR_INVALID_ARGUMENT,
+            &format!("{parameter} byte count overflows"),
+        );
+        return None;
+    };
+    if bytes > isize::MAX as usize || (ptr as usize).checked_add(bytes).is_none() {
+        er::set_error(
+            er::ERR_INVALID_ARGUMENT,
+            &format!("{parameter} address range overflows"),
+        );
+        return None;
+    }
+    Some(())
+}
+
+/// Borrow a caller-supplied input slice after checking its complete layout.
+///
+/// # Safety
+/// `ptr` must point to `len` initialized, readable values for the returned
+/// lifetime. The allocation must remain valid and must not be mutated while
+/// the slice is borrowed. The checks do not prove allocation size or lifetime.
+pub(crate) unsafe fn checked_input_slice<'a, T>(
+    ptr: *const T,
+    len: usize,
+    parameter: &'static str,
+) -> Option<&'a [T]> {
+    checked_slice_layout(ptr, len, parameter)?;
+    // SAFETY: the caller upholds readability and lifetime; the helper checked
+    // null, alignment and the complete byte/address range first.
+    Some(unsafe { std::slice::from_raw_parts(ptr, len) })
+}
+
+/// Borrow a caller-supplied output slice after checking its complete layout.
+///
+/// # Safety
+/// `ptr` must point to `len` writable values for the returned lifetime. The
+/// allocation must remain valid and no aliased access may occur while the
+/// slice is borrowed. The checks do not prove allocation size or lifetime.
+pub(crate) unsafe fn checked_output_slice<'a, T>(
+    ptr: *mut T,
+    len: usize,
+    parameter: &'static str,
+) -> Option<&'a mut [T]> {
+    checked_slice_layout(ptr, len, parameter)?;
+    // SAFETY: the caller upholds writability, lifetime and exclusive access;
+    // the helper checked null, alignment and the byte/address range first.
+    Some(unsafe { std::slice::from_raw_parts_mut(ptr, len) })
+}
+
 pub(crate) fn jb(value: jint) -> Bool {
     Bool((value != 0) as u8)
 }

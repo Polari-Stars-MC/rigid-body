@@ -10,7 +10,7 @@
 //! surface has no node-count getter, and the world behind the handle is the same object).
 
 use mps_core::rapier::error::{
-    ERR_CAPACITY, ERR_INVALID_ARGUMENT, ERR_NULL_POINTER, last_error_code,
+    ERR_CAPACITY, ERR_INVALID_ARGUMENT, ERR_NULL_POINTER, ERR_OK, last_error_clear, last_error_code,
 };
 use mps_cosmos::world::CosmosWorld;
 
@@ -108,6 +108,24 @@ fn submit_signals_null(world: i64, count: i32) -> i32 {
     mps::cosmosWorldRadioSubmitSignals(test_env(), class(), world, 0, count)
 }
 
+fn wrapping_f64_address() -> i64 {
+    0usize.wrapping_sub(std::mem::align_of::<f64>()) as i64
+}
+
+/// Keep a valid record at `base + 1`, so accepting it would require an illegal
+/// unaligned typed read rather than merely observing an invalid-data rejection.
+fn misaligned_f64_copy(values: &[f64]) -> (Vec<u64>, i64) {
+    let byte_count = std::mem::size_of_val(values);
+    let word_count = (byte_count + 1).div_ceil(std::mem::size_of::<u64>()) + 1;
+    let mut storage = vec![0xA5A5_5A5A_C3C3_3C3Cu64; word_count];
+    let misaligned = unsafe { storage.as_mut_ptr().cast::<u8>().add(1) };
+    assert!(!(misaligned as *const f64).is_aligned());
+    unsafe {
+        std::ptr::copy_nonoverlapping(values.as_ptr().cast::<u8>(), misaligned, byte_count);
+    }
+    (storage, misaligned as i64)
+}
+
 /// Two nodes with distinct, non-zero ids must both survive the submission **as their own ids**.
 #[test]
 fn submit_nodes_keeps_distinct_bit_pattern_ids() {
@@ -164,6 +182,10 @@ fn submit_nodes_rejects_an_invalid_submission() {
     assert_eq!(submit_nodes_null(world, 1), 0);
     assert_eq!(last_error_code(), ERR_NULL_POINTER);
 
+    last_error_clear();
+    assert_eq!(submit_nodes_null(world, -1), 0);
+    assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+
     // A non-finite physical value is rejected (the same guard the C entry applies).
     let mut values = node_record(0x1122_3344_5566_7788, 0);
     values[10] = f64::NAN; // frequency
@@ -195,6 +217,10 @@ fn submit_signals_rejects_an_invalid_submission() {
     assert_eq!(submit_signals_null(world, 1), 0);
     assert_eq!(last_error_code(), ERR_NULL_POINTER);
 
+    last_error_clear();
+    assert_eq!(submit_signals_null(world, -1), 0);
+    assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+
     let mut values = signal_record(0xDEAD_BEEF_0000_0001, 0);
     values[12] = f64::INFINITY; // energy
     assert_eq!(submit_signals(world, &values, 1), 0);
@@ -205,4 +231,113 @@ fn submit_signals_rejects_an_invalid_submission() {
     let values = signal_record(0xDEAD_BEEF_0000_0001, 0);
     assert_eq!(submit_signals(world, &values, 1), 1);
     assert_eq!(submit_signals(world, &values, 1), 1);
+}
+
+#[test]
+fn submit_nodes_rejects_misaligned_and_wrapping_input_without_touching_the_table() {
+    let world = world();
+    let id = 0x0123_4567_89AB_CDEF;
+    let values = node_record(id, 0);
+
+    last_error_clear();
+    assert_eq!(submit_nodes(world, &values, 1), 1, "aligned control");
+    assert_eq!(last_error_code(), ERR_OK);
+    assert_eq!(node_count(world), 1);
+
+    let rejected_values = node_record(0xFEDC_BA98_7654_3210, 0);
+    let (storage, misaligned) = misaligned_f64_copy(&rejected_values);
+    let storage_before = storage.clone();
+    last_error_clear();
+    assert_eq!(
+        mps::cosmosWorldRadioSubmitNodes(test_env(), class(), world, misaligned, 1),
+        0
+    );
+    assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+    assert_eq!(storage, storage_before);
+    assert_eq!(node_count(world), 1, "a rejected overwrite must be atomic");
+
+    let wrapping = wrapping_f64_address();
+    assert!((wrapping as *const f64).is_aligned());
+    last_error_clear();
+    assert_eq!(
+        mps::cosmosWorldRadioSubmitNodes(test_env(), class(), world, wrapping, 1),
+        0
+    );
+    assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+    assert_eq!(node_count(world), 1);
+
+    // A one-record bulk acceptance would still leave a table length of one,
+    // so also prove that the original id, not the rejected record, remains.
+    assert_eq!(
+        mps::cosmosWorldRadioRemoveNode(test_env(), class(), world, id as i64),
+        1
+    );
+    assert_eq!(node_count(world), 0);
+
+    mps::cosmosWorldDestroy(test_env(), class(), world);
+}
+
+#[test]
+fn submit_signals_rejects_misaligned_and_wrapping_input() {
+    let world = world();
+    let values = signal_record(0xDEAD_BEEF_0000_0001, 0);
+
+    last_error_clear();
+    assert_eq!(submit_signals(world, &values, 1), 1, "aligned control");
+    assert_eq!(last_error_code(), ERR_OK);
+
+    let (storage, misaligned) = misaligned_f64_copy(&values);
+    let storage_before = storage.clone();
+    last_error_clear();
+    assert_eq!(
+        mps::cosmosWorldRadioSubmitSignals(test_env(), class(), world, misaligned, 1),
+        0
+    );
+    assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+    assert_eq!(storage, storage_before);
+
+    let wrapping = wrapping_f64_address();
+    assert!((wrapping as *const f64).is_aligned());
+    last_error_clear();
+    assert_eq!(
+        mps::cosmosWorldRadioSubmitSignals(test_env(), class(), world, wrapping, 1),
+        0
+    );
+    assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+
+    mps::cosmosWorldDestroy(test_env(), class(), world);
+}
+
+#[test]
+fn zero_count_bulk_inputs_keep_their_clear_and_no_op_contracts() {
+    let world = world();
+    let values = node_record(0x0123_4567_89AB_CDEF, 0);
+    assert_eq!(submit_nodes(world, &values, 1), 1);
+
+    // Empty submissions deliberately bypass pointer validation: null clears
+    // the node table, while an arbitrary address is equally irrelevant at 0.
+    last_error_clear();
+    assert_eq!(submit_nodes_null(world, 0), 0);
+    assert_eq!(last_error_code(), ERR_OK);
+    assert_eq!(node_count(world), 0);
+
+    assert_eq!(submit_nodes(world, &values, 1), 1);
+    last_error_clear();
+    assert_eq!(
+        mps::cosmosWorldRadioSubmitNodes(test_env(), class(), world, 1, 0),
+        0
+    );
+    assert_eq!(last_error_code(), ERR_OK);
+    assert_eq!(node_count(world), 0);
+
+    for empty_values in [0, 1] {
+        last_error_clear();
+        assert_eq!(
+            mps::cosmosWorldRadioSubmitSignals(test_env(), class(), world, empty_values, 0),
+            0
+        );
+        assert_eq!(last_error_code(), ERR_OK);
+    }
+
+    mps::cosmosWorldDestroy(test_env(), class(), world);
 }

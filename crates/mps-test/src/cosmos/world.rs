@@ -7,6 +7,8 @@
 #[cfg(test)]
 use mps_cosmos::bodies::satellite_builder;
 #[cfg(test)]
+use mps_cosmos::ffi::CosmosWorldGuard;
+#[cfg(test)]
 use mps_cosmos::integrator::{
     AccelContext, advance_highorder, advance_highorder_kahan, snapshot_source_positions,
     total_acceleration,
@@ -272,6 +274,47 @@ fn world_inserts_dynamic_body() {
     assert_eq!(world.dynamic_body_count(), 1);
     let p = world.body_translation(h).expect("body exists");
     assert!((p - Vector::new(1.0, 2.0, 3.0)).length() < 1e-9);
+}
+
+#[test]
+fn deep_clone_steps_identically_and_is_independent() {
+    let dt = 0.5;
+    let initial_velocity = Vector::new(1.0, -2.0, 0.5);
+    let mut original = CosmosWorld::new(CosmosWorldConfig {
+        gravity: Vector::ZERO,
+        dt,
+        orbit_integration: OrbitIntegration::RapierForce,
+        ..CosmosWorldConfig::default()
+    });
+    let body = original.insert_body(
+        satellite_builder(1.0, Vector::ZERO, initial_velocity, 0.1)
+            .linear_damping(0.0)
+            .angular_damping(0.0),
+    );
+    let mut cloned = original.clone();
+
+    assert_eq!(original.step(dt), StepResult::Stepped(dt));
+    assert_eq!(cloned.step(dt), StepResult::Stepped(dt));
+    let expected_position = initial_velocity * dt;
+    assert_eq!(original.body_translation(body), Some(expected_position));
+    assert_eq!(cloned.body_translation(body), Some(expected_position));
+    assert_eq!(original.body_linvel(body), Some(initial_velocity));
+    assert_eq!(cloned.body_linvel(body), Some(initial_velocity));
+    assert_eq!(original.timestamp(), cloned.timestamp());
+
+    let changed_velocity = Vector::new(-3.0, 4.0, 0.0);
+    assert!(cloned.set_body_linvel(body, changed_velocity));
+    assert_eq!(cloned.step(dt / 2.0), StepResult::Stepped(dt / 2.0));
+
+    // Mutating and advancing the deep clone must not touch the source world.
+    assert_eq!(original.body_translation(body), Some(expected_position));
+    assert_eq!(original.body_linvel(body), Some(initial_velocity));
+    assert_eq!(original.timestamp(), 500_000);
+    assert_eq!(
+        cloned.body_translation(body),
+        Some(expected_position + changed_velocity * (dt / 2.0))
+    );
+    assert_eq!(cloned.body_linvel(body), Some(changed_velocity));
 }
 
 /// P2.18 / M5: `clone_shallow` must copy every config field (gravity, integration parameters,
@@ -1870,9 +1913,9 @@ fn cosmos_world_add_moon_out_of_range_guards() {
 
 #[test]
 fn cosmos_ffi_add_moon_roundtrip() {
-    let mut world = CosmosWorld::new(CosmosWorldConfig::default());
-    mps_cosmos::ffi::cosmos_register_world(&mut world);
-    let raw = &mut world as *mut CosmosWorld;
+    let world = CosmosWorld::new(CosmosWorldConfig::default());
+    let mut world = CosmosWorldGuard::new(world);
+    let raw = world.as_mut_ptr();
     let idx = mps_cosmos::ffi::cosmos_world_add_moon(raw, 0);
     assert!(idx >= 0, "FFI add_moon must return valid index");
     let bad = mps_cosmos::ffi::cosmos_world_add_moon(raw, 999_999);
@@ -2702,8 +2745,8 @@ fn slot_handle_raw(base: *const u8, capacity: u32, index: usize) -> u64 {
 /// may still advertise its handle.
 #[test]
 fn removal_drops_the_count_and_empties_the_arena_slot() {
-    let mut w = crate::cosmos_fixtures::world();
-    mps_cosmos::ffi::cosmos_register_world(&mut w);
+    let w = crate::cosmos_fixtures::world();
+    let mut w = CosmosWorldGuard::new(w);
     const CAPACITY: u32 = 8;
     assert!(w.create_shared_arena(CAPACITY, 8), "arena creation failed");
     let a = w.insert_body(satellite_builder(
@@ -2727,16 +2770,20 @@ fn removal_drops_the_count_and_empties_the_arena_slot() {
     let _ = w.step(1.0);
     let base = w.shared_arena_address() as *const u8;
     assert_eq!(arena_u32(base, OFF_BODY_COUNT), 3, "three bodies flushed");
-    assert_eq!(cosmos_world_body_count(&w), 3);
+    assert_eq!(cosmos_world_body_count(w.as_ptr()), 3);
 
     assert_eq!(
-        cosmos_world_remove_body(&mut w, packed(b)),
+        cosmos_world_remove_body(w.as_mut_ptr(), packed(b)),
         1,
         "the middle body must be removable"
     );
-    assert_eq!(cosmos_world_body_count(&w), 2, "the total count must drop");
     assert_eq!(
-        cosmos_world_dynamic_body_count(&w),
+        cosmos_world_body_count(w.as_ptr()),
+        2,
+        "the total count must drop"
+    );
+    assert_eq!(
+        cosmos_world_dynamic_body_count(w.as_ptr()),
         2,
         "a dynamic body's removal drops the dynamic count too"
     );
@@ -2788,8 +2835,8 @@ fn removal_drops_the_count_and_empties_the_arena_slot() {
 fn removal_stops_a_gravity_source_from_accelerating_the_survivor() {
     /// Run the same scene for `STEPS` steps, optionally removing the source first.
     fn survivor(remove_source: bool) -> (Vector, Vector) {
-        let mut w = crate::cosmos_fixtures::world();
-        mps_cosmos::ffi::cosmos_register_world(&mut w);
+        let w = crate::cosmos_fixtures::world();
+        let mut w = CosmosWorldGuard::new(w);
         let source = w.insert_body_as_gravity_source(fixed_body_builder(Vector::ZERO), 1.0e24);
         let satellite = w.insert_body(satellite_builder(
             1000.0,
@@ -2798,7 +2845,7 @@ fn removal_stops_a_gravity_source_from_accelerating_the_survivor() {
             1.0,
         ));
         if remove_source {
-            assert_eq!(cosmos_world_remove_body(&mut w, packed(source)), 1);
+            assert_eq!(cosmos_world_remove_body(w.as_mut_ptr(), packed(source)), 1);
         }
         for _ in 0..5 {
             let _ = w.step(1.0);
@@ -2836,8 +2883,8 @@ fn removal_stops_a_gravity_source_from_accelerating_the_survivor() {
 /// is true for an out-of-range handle and for the `0` failure sentinel.
 #[test]
 fn removing_a_body_twice_is_a_clean_refusal() {
-    let mut w = crate::cosmos_fixtures::world();
-    mps_cosmos::ffi::cosmos_register_world(&mut w);
+    let w = crate::cosmos_fixtures::world();
+    let mut w = CosmosWorldGuard::new(w);
     let body = w.insert_body(satellite_builder(
         10.0,
         Vector::new(1.0, 0.0, 0.0),
@@ -2846,38 +2893,38 @@ fn removing_a_body_twice_is_a_clean_refusal() {
     ));
     let handle = packed(body);
 
-    assert_eq!(cosmos_world_remove_body(&mut w, handle), 1);
+    assert_eq!(cosmos_world_remove_body(w.as_mut_ptr(), handle), 1);
     assert_eq!(error_code(), ERR_OK, "a success clears the error slot");
 
     assert_eq!(
-        cosmos_world_remove_body(&mut w, handle),
+        cosmos_world_remove_body(w.as_mut_ptr(), handle),
         0,
         "second removal"
     );
     assert_eq!(error_code(), ERR_NOT_FOUND, "a stale handle is NOT_FOUND");
 
     assert_eq!(
-        cosmos_world_remove_body(&mut w, u64::MAX),
+        cosmos_world_remove_body(w.as_mut_ptr(), u64::MAX),
         0,
         "an out-of-range handle is refused"
     );
     assert_eq!(error_code(), ERR_NOT_FOUND);
 
     assert_eq!(
-        cosmos_world_remove_body(&mut w, 0),
+        cosmos_world_remove_body(w.as_mut_ptr(), 0),
         0,
         "the 0 failure sentinel is refused, not decoded as body 0"
     );
     assert_eq!(error_code(), ERR_NOT_FOUND);
-    assert_eq!(cosmos_world_body_count(&w), 0);
+    assert_eq!(cosmos_world_body_count(w.as_ptr()), 0);
 }
 
 /// A step after a removal neither panics nor resurrects the body: it stays gone
 /// from the body set, from the arena, and from the handle-map lookup the ABI uses.
 #[test]
 fn a_step_after_removal_does_not_resurrect_the_body() {
-    let mut w = crate::cosmos_fixtures::world();
-    mps_cosmos::ffi::cosmos_register_world(&mut w);
+    let w = crate::cosmos_fixtures::world();
+    let mut w = CosmosWorldGuard::new(w);
     const CAPACITY: u32 = 8;
     assert!(w.create_shared_arena(CAPACITY, 8));
     let keeper = w.insert_body(satellite_builder(
@@ -2893,20 +2940,20 @@ fn a_step_after_removal_does_not_resurrect_the_body() {
         1.0,
     ));
     let _ = w.step(1.0);
-    assert_eq!(cosmos_world_remove_body(&mut w, packed(doomed)), 1);
+    assert_eq!(cosmos_world_remove_body(w.as_mut_ptr(), packed(doomed)), 1);
 
     for _ in 0..3 {
         let _ = w.step(1.0);
     }
 
-    assert_eq!(cosmos_world_body_count(&w), 1);
+    assert_eq!(cosmos_world_body_count(w.as_ptr()), 1);
     assert_eq!(w.body_count(), 1);
     assert!(
         w.body_translation(doomed).is_none(),
         "the removed body must not come back"
     );
     assert_eq!(
-        cosmos_body_mass(&w, packed(doomed)),
+        cosmos_body_mass(w.as_ptr(), packed(doomed)),
         -1.0,
         "the stale handle must not name a body"
     );
@@ -2992,8 +3039,8 @@ fn sector_world() -> (
 fn removal_inside_a_non_zero_domain_and_sector_keeps_the_lattice_consistent() {
     use mps_cosmos::sector::SectorIndex;
 
-    let (mut w, star, domain, sector_index) = sector_world();
-    mps_cosmos::ffi::cosmos_register_world(&mut w);
+    let (w, star, domain, sector_index) = sector_world();
+    let mut w = CosmosWorldGuard::new(w);
     const CAPACITY: u32 = 8;
     assert!(w.create_shared_arena(CAPACITY, 8));
 
@@ -3021,7 +3068,7 @@ fn removal_inside_a_non_zero_domain_and_sector_keeps_the_lattice_consistent() {
 
     let _ = w.step(1.0);
     assert_eq!(
-        cosmos_world_remove_body(&mut w, packed(doomed)),
+        cosmos_world_remove_body(w.as_mut_ptr(), packed(doomed)),
         1,
         "a framed body inside a sector/domain must be removable"
     );
@@ -3080,8 +3127,8 @@ fn removal_inside_a_non_zero_domain_and_sector_keeps_the_lattice_consistent() {
 /// velocity and body type into the slot Rapier hands to the next inserted body.
 #[test]
 fn removal_of_a_frozen_body_does_not_survive_the_domain_cache() {
-    let (mut w, star, domain, _sector) = sector_world();
-    mps_cosmos::ffi::cosmos_register_world(&mut w);
+    let (w, star, domain, _sector) = sector_world();
+    let mut w = CosmosWorldGuard::new(w);
     let body = w.insert_body(satellite_builder(
         500.0,
         Vector::ZERO,
@@ -3103,7 +3150,7 @@ fn removal_of_a_frozen_body_does_not_survive_the_domain_cache() {
     );
 
     assert_eq!(
-        cosmos_world_remove_body(&mut w, packed(body)),
+        cosmos_world_remove_body(w.as_mut_ptr(), packed(body)),
         1,
         "a frozen body must still be removable"
     );
@@ -3125,8 +3172,8 @@ fn removal_of_a_frozen_body_does_not_survive_the_domain_cache() {
 /// A registered radio reflector does not outlive its body.
 #[test]
 fn removal_drops_the_radio_reflector() {
-    let mut w = crate::cosmos_fixtures::world();
-    mps_cosmos::ffi::cosmos_register_world(&mut w);
+    let w = crate::cosmos_fixtures::world();
+    let mut w = CosmosWorldGuard::new(w);
     w.enable_radio();
     let body = w.insert_body(satellite_builder(
         10.0,
@@ -3137,13 +3184,13 @@ fn removal_drops_the_radio_reflector() {
     assert!(w.radio_add_reflector(body, 1.5));
     assert_eq!(w.radio_reflector_count(), 1);
 
-    assert_eq!(cosmos_world_remove_body(&mut w, packed(body)), 1);
+    assert_eq!(cosmos_world_remove_body(w.as_mut_ptr(), packed(body)), 1);
     assert_eq!(
         w.radio_reflector_count(),
         0,
         "the reflector must be gone with its body"
     );
-    assert_eq!(cosmos_world_body_count(&w), 0);
+    assert_eq!(cosmos_world_body_count(w.as_ptr()), 0);
 }
 
 /// One finite burn writes the new mass and the new linear velocity onto the body.
@@ -3185,7 +3232,6 @@ fn apply_body_burn_writes_mass_and_velocity() {
 /// density through the existing `ERR_*` paths instead of inventing new ones.
 #[test]
 fn cosmos_ffi_roche_limit_for_moon_earth_system() {
-    use mps_cosmos::ffi::cosmos_register_world;
     use mps_cosmos::ffi::cosmos_roche_limit_for;
     use mps_formula::celestial_data::G;
     use mps_formula::error::{
@@ -3227,8 +3273,8 @@ fn cosmos_ffi_roche_limit_for_moon_earth_system() {
         0.1,
     ));
 
-    cosmos_register_world(&mut world);
-    let raw = &mut world as *mut CosmosWorld;
+    let mut world = CosmosWorldGuard::new(world);
+    let raw = world.as_mut_ptr();
 
     // The FFI report is exactly the report the world method returns.
     let direct_far = world
@@ -3334,8 +3380,8 @@ fn cosmos_ffi_roche_limit_for_moon_earth_system() {
     // to compute from), the same reason `roche_limit_for` answers None.
     let mut bare = CosmosWorld::new(CosmosWorldConfig::default());
     let lonely = bare.insert_body(satellite_builder(1.0, Vector::ZERO, Vector::ZERO, 0.1));
-    cosmos_register_world(&mut bare);
-    let bare_raw = &mut bare as *mut CosmosWorld;
+    let mut bare = CosmosWorldGuard::new(bare);
+    let bare_raw = bare.as_mut_ptr();
     assert_eq!(
         cosmos_roche_limit_for(bare_raw, packed(lonely), rho_sec, &mut report),
         ERR_INVALID_ARGUMENT
@@ -3662,4 +3708,197 @@ fn flight_controller_body_is_not_integrated_on_the_rapier_force_path() {
             .expect("reference body exists"),
         "nor its attitude"
     );
+}
+
+#[test]
+fn framed_writeback_rotates_local_velocity_into_world_axes() {
+    let mut world = CosmosWorld::new(CosmosWorldConfig {
+        gravity: Vector::ZERO,
+        dt: 1.0,
+        orbit_integration: OrbitIntegration::Verlet,
+        ..CosmosWorldConfig::default()
+    });
+    let root = world.frames_mut().graph_mut().add_root();
+    assert!(
+        world
+            .frames_mut()
+            .graph_mut()
+            .set_rotation(root, Rotation::from_rotation_z(std::f64::consts::FRAC_PI_2),)
+    );
+    let frame = world
+        .frames_mut()
+        .graph_mut()
+        .add_child(root, Offset::ZERO, None)
+        .unwrap();
+    let body = world.insert_body(
+        satellite_builder(1.0, Vector::ZERO, Vector::new(1.0, 0.0, 0.0), 0.1)
+            .gravity_scale(0.0)
+            .linear_damping(0.0)
+            .angular_damping(0.0),
+    );
+    world
+        .assign_frame_local(body, frame, Position::ORIGIN)
+        .unwrap();
+
+    world.step(1.0);
+
+    let state = world.frames().state(body).unwrap();
+    assert!(Offset::between(state.position(), Position::new(1.0, 0.0, 0.0)).length() < 1e-12);
+    assert!((state.velocity - Vector::new(1.0, 0.0, 0.0)).length() < 1e-12);
+    assert!((world.body_linvel(body).unwrap() - Vector::new(0.0, 1.0, 0.0)).length() < 1e-12);
+    assert!((world.body_translation(body).unwrap() - Vector::new(0.0, 1.0, 0.0)).length() < 1e-12);
+}
+
+#[test]
+fn set_body_linvel_rebases_world_velocity_before_framed_integration() {
+    let mut world = CosmosWorld::new(CosmosWorldConfig {
+        gravity: Vector::ZERO,
+        dt: 1.0,
+        orbit_integration: OrbitIntegration::Verlet,
+        ..CosmosWorldConfig::default()
+    });
+    let root = world.frames_mut().graph_mut().add_root();
+    assert!(
+        world
+            .frames_mut()
+            .graph_mut()
+            .set_rotation(root, Rotation::from_rotation_z(std::f64::consts::FRAC_PI_2),)
+    );
+    let frame = world
+        .frames_mut()
+        .graph_mut()
+        .add_child(root, Offset::ZERO, None)
+        .unwrap();
+    assert!(
+        world
+            .frames_mut()
+            .graph_mut()
+            .set_origin_velocity(frame, Vector::new(1.0, 0.0, 0.0))
+    );
+    let body = world.insert_body(
+        satellite_builder(1.0, Vector::ZERO, Vector::ZERO, 0.1)
+            .gravity_scale(0.0)
+            .linear_damping(0.0)
+            .angular_damping(0.0),
+    );
+    world
+        .assign_frame_local(body, frame, Position::ORIGIN)
+        .unwrap();
+
+    // Undoing root Rz90 maps world +3y to root-local +3x. Subtracting the
+    // frame's parent-basis +1x origin velocity leaves authoritative +2x.
+    assert!(world.set_body_linvel(body, Vector::new(0.0, 3.0, 0.0)));
+    assert!(
+        (world.frames().state(body).unwrap().velocity - Vector::new(2.0, 0.0, 0.0)).length()
+            < 1e-12
+    );
+    assert_eq!(world.body_linvel(body), Some(Vector::new(0.0, 3.0, 0.0)));
+
+    world.step(1.0);
+
+    let state = world.frames().state(body).unwrap();
+    assert!(Offset::between(state.position(), Position::new(2.0, 0.0, 0.0)).length() < 1e-12);
+    assert!((state.velocity - Vector::new(2.0, 0.0, 0.0)).length() < 1e-12);
+    assert!((world.body_linvel(body).unwrap() - Vector::new(0.0, 3.0, 0.0)).length() < 1e-12);
+    // Declared origin velocity contributes to the velocity view, not to a
+    // displacement of the frame origin. The cached position therefore drifts
+    // with the authoritative +2x local velocity, projected to world +2y.
+    assert!((world.body_translation(body).unwrap() - Vector::new(0.0, 2.0, 0.0)).length() < 1e-12);
+}
+
+#[test]
+fn set_body_linvel_then_step_uses_local_non_axis_omega() {
+    let dt = 1.0e-3;
+    let mut world = CosmosWorld::new(CosmosWorldConfig {
+        gravity: Vector::ZERO,
+        dt,
+        orbit_integration: OrbitIntegration::Verlet,
+        ..CosmosWorldConfig::default()
+    });
+    let root = world.frames_mut().graph_mut().add_root();
+    let rotation = Rotation::from_rotation_z(std::f64::consts::FRAC_PI_2);
+    let omega_parent = Vector::new(0.4, -0.7, 0.9);
+    let frame = world
+        .frames_mut()
+        .graph_mut()
+        .add_child_spinning(root, Offset::ZERO, Some(rotation), omega_parent)
+        .unwrap();
+    let r0 = Position::new(0.8, -0.3, 0.5);
+    let v0 = Vector::new(0.2, 0.1, -0.2);
+    let body = world.insert_body(
+        satellite_builder(1.0, Vector::ZERO, Vector::ZERO, 0.1)
+            .gravity_scale(0.0)
+            .linear_damping(0.0)
+            .angular_damping(0.0),
+    );
+    world.assign_frame_local(body, frame, r0).unwrap();
+
+    // Construct the world input independently: R*v plus parent-basis angular
+    // transport. The setter must recover v0 before the integrator reads it.
+    let world_velocity = rotation * v0 + omega_parent.cross(rotation * r0.to_vector());
+    assert!(world.set_body_linvel(body, world_velocity));
+    assert!((world.frames().state(body).unwrap().velocity - v0).length() < 1e-12);
+
+    let omega_local = rotation.inverse() * omega_parent;
+    let acceleration =
+        -2.0 * omega_local.cross(v0) - omega_local.cross(omega_local.cross(r0.to_vector()));
+    world.step(dt);
+
+    // With no external force, framed Verlet freezes this inertial acceleration
+    // for the step: one full velocity kick and a half-kick-driven drift.
+    let state = world.frames().state(body).unwrap();
+    let expected_position =
+        Position::from_vector(r0.to_vector() + (v0 + acceleration * (0.5 * dt)) * dt);
+    let expected_velocity = v0 + acceleration * dt;
+    assert!(
+        Offset::between(state.position(), expected_position).length() < 1e-12,
+        "local trajectory {:?} differs from {:?}",
+        state.position(),
+        expected_position
+    );
+    assert!(
+        (state.velocity - expected_velocity).length() < 1e-12,
+        "local velocity {:?} differs from {:?}",
+        state.velocity,
+        expected_velocity
+    );
+}
+
+#[test]
+fn frozen_framed_velocity_set_is_rejected_without_changing_unload_roundtrip() {
+    use mps_cosmos::domain::{DomainIndex, DomainLattice};
+
+    let mut world = CosmosWorld::new(CosmosWorldConfig {
+        gravity: Vector::ZERO,
+        orbit_integration: OrbitIntegration::Verlet,
+        ..CosmosWorldConfig::default()
+    });
+    let root = world.frames_mut().graph_mut().add_root();
+    let domain = world
+        .frames_mut()
+        .graph_mut()
+        .add_domain(root, DomainLattice::default_domain(), DomainIndex::origin())
+        .unwrap();
+    world.domain_register(domain).unwrap();
+    let body = world.insert_body(
+        satellite_builder(1.0, Vector::ZERO, Vector::new(1.25, -2.5, 3.75), 0.1)
+            .gravity_scale(0.0)
+            .linear_damping(0.0)
+            .angular_damping(0.0),
+    );
+    world
+        .assign_frame_local(body, domain, Position::new(4.0, 5.0, 6.0))
+        .unwrap();
+    let authoritative = world.frames().state(body).unwrap();
+
+    world.domain_unload(domain).unwrap();
+    assert_eq!(world.domain_is_loaded(domain), Some(false));
+    let cached = world.body_linvel(body).unwrap();
+    assert!(!world.set_body_linvel(body, Vector::new(9.0, 10.0, 11.0)));
+    assert_eq!(world.body_linvel(body), Some(cached));
+    assert_eq!(world.frames().state(body), Some(authoritative));
+
+    world.domain_load(domain).unwrap();
+    assert_eq!(world.frames().state(body), Some(authoritative));
+    assert_eq!(world.body_linvel(body), Some(authoritative.velocity));
 }

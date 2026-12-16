@@ -44,7 +44,6 @@ jni_space!(int cosmosWorldRadioSubmitNodes(long world, long values, int count) {
         }
         return 0;
     };
-    let ptr = values as isize as *const f64;
     // `count == 0` clears the table (whole-table semantics), so a negative count
     // must not be collapsed onto it -- that would silently drop every node. The
     // helper refuses it and leaves the reason in the error slot.
@@ -64,11 +63,15 @@ jni_space!(int cosmosWorldRadioSubmitNodes(long world, long values, int count) {
         w.radio_set_nodes(Vec::new());
         return 0;
     }
-    if ptr.is_null() {
-        er::set_error(er::ERR_NULL_POINTER, "node values is null");
+    let Some(value_count) = n.checked_mul(18) else {
+        er::set_error(er::ERR_CAPACITY, "radio node byte count overflows");
         return 0;
-    }
-    let slice = unsafe { std::slice::from_raw_parts(ptr, n * 18) };
+    };
+    let Some(slice) = (unsafe {
+        checked_input_slice(p::<f64>(values), value_count, "radio node values")
+    }) else {
+        return 0;
+    };
     let mut nodes = Vec::with_capacity(n);
     for v in slice.as_chunks::<18>().0 {
         // Same guard the C entry applies (`cosmos_world_radio_register_node`): a NaN/Inf payload
@@ -117,7 +120,6 @@ jni_space!(int cosmosWorldRadioSubmitSignals(long world, long values, int count)
         }
         return 0;
     };
-    let ptr = values as isize as *const f64;
     // Same as `cosmosWorldRadioSubmitNodes`: `0` is a documented no-op (submit
     // nothing, keep the wave list as it is), so a negative count is refused.
     let Some(n) = count_from_jint(count) else {
@@ -134,11 +136,15 @@ jni_space!(int cosmosWorldRadioSubmitSignals(long world, long values, int count)
     if n == 0 {
         return 0;
     }
-    if ptr.is_null() {
-        er::set_error(er::ERR_NULL_POINTER, "signal values is null");
+    let Some(value_count) = n.checked_mul(16) else {
+        er::set_error(er::ERR_CAPACITY, "radio signal byte count overflows");
         return 0;
-    }
-    let slice = unsafe { std::slice::from_raw_parts(ptr, n * 16) };
+    };
+    let Some(slice) = (unsafe {
+        checked_input_slice(p::<f64>(values), value_count, "radio signal values")
+    }) else {
+        return 0;
+    };
     let mut signals: Vec<mps_cosmos::radio::ActiveSignal> = Vec::with_capacity(n);
     for v in slice.as_chunks::<16>().0 {
         // Same guard as `cosmos_world_radio_submit_signal`: a NaN/Inf energy would pollute

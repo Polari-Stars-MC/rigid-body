@@ -15,7 +15,7 @@ use crate::arena::{
     CommandType, MPS_COSMOS_CMD_PROTOCOL_VERSION, QUAT_NORM_TOLERANCE, SharedArena,
 };
 use crate::error::{ERR_INVALID_ARGUMENT, ERR_NOT_FOUND, ERR_UNSUPPORTED, set_error};
-use crate::frame_scope::FrameScope;
+use crate::frame_scope::{FrameLocalState, FrameScope};
 use crate::frames::{Anchored, FrameError, FrameId};
 use crate::gravity::{CelestialSource, NBodySource, celestial_acceleration, gm_from_mass};
 use crate::offset::{Offset, Position};
@@ -1112,6 +1112,222 @@ impl CosmosWorld {
                 _ => {}
             }
 
+            // A framed body's Rapier values are only cached root views. Stage
+            // the complete command first, then commit the authoritative local
+            // state and that cache together. The unframed path below remains
+            // the original direct Rapier operation, bit for bit.
+            if self.frames.is_framed(h) {
+                match kind {
+                    CommandType::SetVelocity => {
+                        if !Self::set_body_linvel_in_stores(
+                            &mut self.bodies,
+                            &mut self.frames,
+                            h,
+                            vec3(command.vec_at(0)),
+                        ) {
+                            reject_command(
+                                arena,
+                                &mut first_rejection,
+                                ERR_INVALID_ARGUMENT,
+                                "cosmos arena velocity cannot be represented in the body's frame; \
+                                 the command was not applied",
+                            );
+                        }
+                        continue;
+                    }
+                    CommandType::SetPose => {
+                        let position = vec3(command.vec_at(0));
+                        let quat = command.quat_at(3);
+                        let Some(current_body) = self.bodies.get(h) else {
+                            reject_command(
+                                arena,
+                                &mut first_rejection,
+                                ERR_NOT_FOUND,
+                                "cosmos arena command targets a body that no longer exists; the \
+                                 command was not applied",
+                            );
+                            continue;
+                        };
+                        // All-zero quaternion = keep the current rotation, the
+                        // protocol-v2 behaviour of `commandSetPose(index, x, y, z)`.
+                        let rotation = if quat == [0.0; 4] {
+                            *current_body.rotation()
+                        } else {
+                            match unit_quat(quat) {
+                                Ok(rotation) => rotation,
+                                Err(message) => {
+                                    reject_command(
+                                        arena,
+                                        &mut first_rejection,
+                                        ERR_INVALID_ARGUMENT,
+                                        message,
+                                    );
+                                    continue;
+                                }
+                            }
+                        };
+                        if self.frames.is_frozen(h) {
+                            reject_command(
+                                arena,
+                                &mut first_rejection,
+                                ERR_INVALID_ARGUMENT,
+                                "cosmos arena pose targets a frozen frame; the command was not \
+                                 applied",
+                            );
+                            continue;
+                        }
+                        let Some(state) = self.frames.state(h) else {
+                            reject_command(
+                                arena,
+                                &mut first_rejection,
+                                ERR_NOT_FOUND,
+                                "cosmos arena pose has no authoritative frame state; the command \
+                                 was not applied",
+                            );
+                            continue;
+                        };
+                        let local = match self
+                            .frames
+                            .graph()
+                            .position_from_root(state.frame(), Position::from_vector(position))
+                        {
+                            Ok(local) => local,
+                            Err(_) => {
+                                reject_command(
+                                    arena,
+                                    &mut first_rejection,
+                                    ERR_INVALID_ARGUMENT,
+                                    "cosmos arena position cannot be represented in the body's \
+                                     frame; the command was not applied",
+                                );
+                                continue;
+                            }
+                        };
+                        // Rapier's set_position leaves the world velocity
+                        // unchanged. In a rotating frame that requires a new
+                        // local velocity at the teleported radius, rather than
+                        // retaining the old local vector and inventing an
+                        // omega-cross-r world impulse. This also makes a later
+                        // impulse in the same drain see the correct velocity.
+                        let world_velocity = self.frames.root_velocity(state);
+                        if !world_velocity.x.is_finite()
+                            || !world_velocity.y.is_finite()
+                            || !world_velocity.z.is_finite()
+                        {
+                            reject_command(
+                                arena,
+                                &mut first_rejection,
+                                ERR_INVALID_ARGUMENT,
+                                "cosmos arena pose cannot preserve a non-finite world velocity; \
+                                 the command was not applied",
+                            );
+                            continue;
+                        }
+                        let relocated = FrameLocalState::from_anchored(
+                            Anchored::new(state.frame(), local),
+                            state.velocity,
+                        );
+                        let local_velocity = match self
+                            .frames
+                            .velocity_from_root(relocated, world_velocity)
+                        {
+                            Ok(velocity) => velocity,
+                            Err(_) => {
+                                reject_command(
+                                    arena,
+                                    &mut first_rejection,
+                                    ERR_INVALID_ARGUMENT,
+                                    "cosmos arena pose velocity cannot be represented at the new \
+                                     local position; the command was not applied",
+                                );
+                                continue;
+                            }
+                        };
+
+                        // No fallible operation follows these writes: the pose
+                        // cannot be split between a new cache and an old local
+                        // position when any validation above fails.
+                        let Some(body) = self.bodies.get_mut(h) else {
+                            reject_command(
+                                arena,
+                                &mut first_rejection,
+                                ERR_NOT_FOUND,
+                                "cosmos arena command targets a body that no longer exists; the \
+                                 command was not applied",
+                            );
+                            continue;
+                        };
+                        body.set_position(Pose::from_parts(position, rotation), true);
+                        body.set_linvel(world_velocity, true);
+                        self.frames.set_local_position(h, local);
+                        self.frames.set_velocity(h, local_velocity);
+                        continue;
+                    }
+                    CommandType::ApplyImpulse => {
+                        let impulse = vec3(command.vec_at(0));
+                        // Domain unload freezes the body as Fixed, so this
+                        // check must precede Rapier's non-dynamic no-op rule.
+                        if self.frames.is_frozen(h) {
+                            reject_command(
+                                arena,
+                                &mut first_rejection,
+                                ERR_INVALID_ARGUMENT,
+                                "cosmos arena impulse targets a frozen frame; the command was not \
+                                 applied",
+                            );
+                            continue;
+                        }
+                        // Rapier owns the effective inverse mass and locked-axis
+                        // rules. Apply the impulse to a clone so conversion or
+                        // non-finite-result rejection cannot dirty either real
+                        // store (including the body's wake state).
+                        let new_velocity = {
+                            let Some(body) = self.bodies.get(h) else {
+                                reject_command(
+                                    arena,
+                                    &mut first_rejection,
+                                    ERR_NOT_FOUND,
+                                    "cosmos arena command targets a body that no longer exists; \
+                                     the command was not applied",
+                                );
+                                continue;
+                            };
+                            if !body.is_dynamic() {
+                                continue;
+                            }
+                            if impulse == Vector::ZERO {
+                                // Rapier treats a zero impulse as a complete
+                                // no-op, including its wake-up flag.
+                                continue;
+                            }
+                            let mut staged = body.clone();
+                            staged.apply_impulse(impulse, true);
+                            staged.linvel()
+                        };
+                        if !Self::set_body_linvel_in_stores(
+                            &mut self.bodies,
+                            &mut self.frames,
+                            h,
+                            new_velocity,
+                        ) {
+                            reject_command(
+                                arena,
+                                &mut first_rejection,
+                                ERR_INVALID_ARGUMENT,
+                                "cosmos arena impulse result cannot be represented in the body's \
+                             frame; the command was not applied",
+                            );
+                        } else {
+                            // A non-zero impulse wakes a dynamic Rapier body
+                            // even when every axis is locked and delta-v is zero.
+                            self.bodies.get_mut(h).unwrap().wake_up(true);
+                        }
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
+
             let Some(body) = self.bodies.get_mut(h) else {
                 reject_command(
                     arena,
@@ -1714,20 +1930,60 @@ impl CosmosWorld {
 
     /// Set a body's linear velocity (m/s, world axes) and wake it up.
     ///
-    /// Returns `false` for an unknown handle or a non-finite velocity, in which
-    /// case the body is left untouched. A body that has a frame scope is written
+    /// Returns `false` for an unknown handle, a non-finite velocity, or a body
+    /// in a frozen/unloaded frame; every rejection leaves both velocity stores
+    /// untouched. A body that has a frame scope is written
     /// through [`FrameScope::set_velocity`] as well: the in-frame velocity is
-    /// authoritative and the rigid-body value is the cache.
+    /// authoritative and the rigid-body value is the cache. The world-axis input
+    /// is first converted into that local basis, including endpoint transport.
+    /// Fixed, kinematic-position-based, and soft-frame bodies retain Rapier's
+    /// successful no-op semantics in both stores.
     pub fn set_body_linvel(&mut self, handle: RigidBodyHandle, linvel: Vector) -> bool {
+        Self::set_body_linvel_in_stores(&mut self.bodies, &mut self.frames, handle, linvel)
+    }
+
+    /// Field-level implementation shared by the public setter and the arena
+    /// drain, which still holds the shared arena borrow for rejection accounting.
+    fn set_body_linvel_in_stores(
+        bodies: &mut RigidBodySet,
+        frames: &mut FrameScope,
+        handle: RigidBodyHandle,
+        linvel: Vector,
+    ) -> bool {
         if !linvel.x.is_finite() || !linvel.y.is_finite() || !linvel.z.is_finite() {
             return false;
         }
-        let Some(b) = self.bodies.get_mut(handle) else {
+        if bodies.get(handle).is_none() {
+            return false;
+        }
+        if frames.is_frozen(handle) {
+            return false;
+        }
+        let Some(body) = bodies.get(handle) else {
+            return false;
+        };
+        if !matches!(
+            body.body_type(),
+            RigidBodyType::Dynamic | RigidBodyType::KinematicVelocityBased
+        ) {
+            // Match RigidBody::set_linvel exactly: Fixed,
+            // KinematicPositionBased, and SoftFrame reject the cache write by
+            // their type, so their authoritative local velocity must not move.
+            return true;
+        }
+        let local = match frames.state(handle) {
+            Some(state) => match frames.velocity_from_root(state, linvel) {
+                Ok(velocity) => Some(velocity),
+                Err(_) => return false,
+            },
+            None => None,
+        };
+        let Some(b) = bodies.get_mut(handle) else {
             return false;
         };
         b.set_linvel(linvel, true);
-        if self.frames.is_framed(handle) {
-            self.frames.set_velocity(handle, linvel);
+        if let Some(local) = local {
+            frames.set_velocity(handle, local);
         }
         true
     }
@@ -5569,13 +5825,9 @@ impl CosmosWorld {
             if self.frames.graph().origin_in_root(state.frame()).is_err() {
                 continue;
             }
-            // The rotating frame's angular velocity: the fictitious forces are added inside the integrator.
-            let omega = self
-                .frames
-                .graph()
-                .frame(state.frame())
-                .map(|f| f.angular_velocity())
-                .unwrap_or(Vector::ZERO);
+            // The fictitious forces consume local r/v, so convert the frame's
+            // parent-basis angular velocity before building the local context.
+            let omega = self.frames.local_angular_velocity(state.frame());
             let mass = self.bodies.get(h).map_or(0.0, |b| b.mass());
             let perturbation = self.perturbation_for(h).copied();
             // All read-only borrows of `self` end here, so the view can be rebuilt for the probe frame.
@@ -5656,9 +5908,9 @@ impl CosmosWorld {
 
         // Second pass: write back. The in-frame coordinates are authoritative; `translation`/`linvel` are their root-frame projection.
         //
-        // In a rotating frame the velocity has to be converted to the root-frame velocity `v_root = v_frame + ω×r_frame`:
-        // otherwise the arena read-back and host queries would see "moving in-frame, motionless in the world" and every diagnostic would be wrong.
-        // Only the position is needed, so `translation` is unaffected by this term.
+        // `root_velocity` applies every static basis change, the endpoint's
+        // parent-basis angular transport and origin velocity, and finally the
+        // root orientation. Only the position is needed for `translation`.
         for (h, _frame, r1, v1) in updates {
             let slot = h.into_raw_parts().0 as usize;
             // Arena command force (`AddForce` / `AddForceAtPoint`), applied exactly like the root path
@@ -5692,12 +5944,8 @@ impl CosmosWorld {
             let Ok(root) = self.frames.graph().position_in_root(frame, r1) else {
                 continue;
             };
-            let Some(frame_data) = self.frames.graph().frame(frame) else {
-                continue;
-            };
-            let v_root = v1
-                + frame_data.angular_velocity().cross(r1.to_vector())
-                + frame_data.origin_velocity();
+            let next = FrameLocalState::from_anchored(Anchored::new(frame, r1), v1);
+            let v_root = self.frames.root_velocity(next);
             if !root.is_finite()
                 || !v_root.x.is_finite()
                 || !v_root.y.is_finite()

@@ -16,6 +16,8 @@
 use super::FrameGraph;
 use crate::frames::{Anchored, FrameError, FrameId};
 use crate::offset::{Offset, Position};
+use num_bigint::BigInt;
+use num_traits::{FromPrimitive, ToPrimitive};
 use rapier3d::prelude::{Rotation, Vector};
 
 fn checked_position(position: Position) -> Result<Position, FrameError> {
@@ -288,6 +290,11 @@ impl FrameGraph {
         {
             return Ok(Position::from_vector(delta.to_vector()));
         }
+        if let Some(delta) =
+            self.domain_lattice_separation(source, local, target, Position::ORIGIN, nca)?
+        {
+            return Ok(Position::from_vector(delta.to_vector()));
+        }
         if let Some(position) = self.translated_position(source, local, target, nca)? {
             return Ok(position);
         }
@@ -347,6 +354,11 @@ impl FrameGraph {
         // `ulp(galaxy)` (~2.2e5 m at 1e21 m).
         if let Some(offset) =
             self.sector_lattice_separation(a_frame, a_local, b_frame, b_local, nca)?
+        {
+            return Ok(offset);
+        }
+        if let Some(offset) =
+            self.domain_lattice_separation(a_frame, a_local, b_frame, b_local, nca)?
         {
             return Ok(offset);
         }
@@ -424,7 +436,11 @@ impl FrameGraph {
         delta.add(-b_residual.correction);
         let offset = Offset::from_vector(delta.sum + delta.correction);
         if !offset.is_finite() {
-            return Err(FrameError::NonFiniteOrigin);
+            // A finite lattice can still overflow an intermediate addition
+            // before a local or descendant residual cancels it. The ordered
+            // path may remain finite, so a non-finite shortcut is not yet an
+            // error in the requested transform.
+            return Ok(None);
         }
         Ok(Some(offset))
     }
@@ -477,6 +493,121 @@ impl FrameGraph {
             // Count the hop only after a parent was found: leaving the tree still
             // reports `DifferentRoot`, and only an endless chain (which the
             // constructors cannot build) trips the cap.
+            hops += 1;
+            if hops > crate::frames::MAX_FRAME_DEPTH {
+                return Err(FrameError::DepthExceeded);
+            }
+        }
+    }
+
+    /// Separation through a domain lattice, computed with arbitrary-precision
+    /// integers before the exactly representable delta is converted to `f64`.
+    ///
+    /// This is the domain counterpart of [`Self::sector_lattice_separation`]. It
+    /// applies only when both paths reach domains with the same parent and edge
+    /// length and no rotation mixes the axes. A non-exact index delta, a
+    /// different lattice or a rotated path returns `None` so the ordinary NCA
+    /// path and its precision gate remain authoritative.
+    #[allow(clippy::type_complexity)]
+    fn domain_lattice_separation(
+        &self,
+        a_frame: FrameId,
+        a_local: Position,
+        b_frame: FrameId,
+        b_local: Position,
+        nca: FrameId,
+    ) -> Result<Option<Offset>, FrameError> {
+        let Some((a_index, a_exp, a_parent, a_residual)) = self.domain_chain(a_frame, nca)? else {
+            return Ok(None);
+        };
+        let Some((b_index, b_exp, b_parent, b_residual)) = self.domain_chain(b_frame, nca)? else {
+            return Ok(None);
+        };
+        if a_exp != b_exp || a_parent != b_parent {
+            return Ok(None);
+        }
+
+        // Scale in the integers before converting. Checking only the index
+        // delta would still admit an overflowing or rounded `delta * edge`.
+        // A round trip through f64 accepts exact powers of two above 2^53 but
+        // rejects rounded neighbours, infinities and every other inexact
+        // product.
+        let exact_component = |delta: BigInt| {
+            let scaled = delta << a_exp;
+            let value = scaled.to_f64()?;
+            (BigInt::from_f64(value).as_ref() == Some(&scaled)).then_some(value)
+        };
+        let Some(dx) = exact_component(a_index.x - b_index.x) else {
+            return Ok(None);
+        };
+        let Some(dy) = exact_component(a_index.y - b_index.y) else {
+            return Ok(None);
+        };
+        let Some(dz) = exact_component(a_index.z - b_index.z) else {
+            return Ok(None);
+        };
+        let lattice = Vector::new(dx, dy, dz);
+
+        // Keep descendant origins and both local residuals until the large
+        // lattice terms have cancelled. This is what preserves a small gap on
+        // either side of a domain boundary.
+        let mut delta = TranslationSum::new(lattice);
+        delta.add(a_residual.sum);
+        delta.add(-b_residual.sum);
+        delta.add(a_local.to_vector());
+        delta.add(-b_local.to_vector());
+        delta.add(a_residual.correction);
+        delta.add(-b_residual.correction);
+        let offset = Offset::from_vector(delta.sum + delta.correction);
+        if !offset.is_finite() {
+            // A finite lattice can still overflow an intermediate addition
+            // before a local or descendant residual cancels it. The ordered
+            // path may remain finite, so a non-finite shortcut is not yet an
+            // error in the requested transform.
+            return Ok(None);
+        }
+        Ok(Some(offset))
+    }
+
+    /// Walk `frame` up to `nca`, returning the first domain on the path and the
+    /// compensated residual accumulated below it.
+    ///
+    /// `None` means no domain was found or a rotation requires the ordered
+    /// transforms. Replay and origin edits are handled like sector shifts: the
+    /// difference from the declared lattice origin remains in the residual.
+    #[allow(clippy::type_complexity)]
+    fn domain_chain(
+        &self,
+        frame: FrameId,
+        nca: FrameId,
+    ) -> Result<Option<(crate::domain::DomainIndex, u32, FrameId, TranslationSum)>, FrameError>
+    {
+        let mut cur = frame;
+        let mut residual = TranslationSum::new(Vector::ZERO);
+        let mut hops = 0u32;
+        loop {
+            if cur == nca {
+                return Ok(None);
+            }
+            let f = self.frame(cur).ok_or(FrameError::UnknownFrame)?;
+            if f.rotation() != Rotation::IDENTITY {
+                return Ok(None);
+            }
+            if let Some((index, edge_exp)) = f.domain() {
+                let Some(expected) = crate::domain::DomainLattice::new(edge_exp)
+                    .and_then(|lattice| lattice.origin_of(index))
+                else {
+                    return Ok(None);
+                };
+                if f.origin() != expected {
+                    residual.add(f.origin().to_vector());
+                    residual.add(-expected.to_vector());
+                }
+                let parent = f.parent().ok_or(FrameError::DifferentRoot)?;
+                return Ok(Some((index.clone(), edge_exp, parent, residual)));
+            }
+            residual.add(f.origin().to_vector());
+            cur = f.parent().ok_or(FrameError::DifferentRoot)?;
             hops += 1;
             if hops > crate::frames::MAX_FRAME_DEPTH {
                 return Err(FrameError::DepthExceeded);

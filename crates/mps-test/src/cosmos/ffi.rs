@@ -22,7 +22,7 @@
 use mps_cosmos::bodies::satellite_builder;
 use mps_cosmos::ffi::{
     COSMOS_SPEC_FOREIGN_FRAME, COSMOS_SPEC_INVALID, COSMOS_SPEC_TRUNCATED, CosmosBeltParticle,
-    CosmosBeltSpec, CosmosStarAnchor, CosmosStarSpec, cosmos_belt_particle,
+    CosmosBeltSpec, CosmosStarAnchor, CosmosStarSpec, CosmosWorldGuard, cosmos_belt_particle,
     cosmos_belt_particles_near, cosmos_belt_validate, cosmos_body_class_out, cosmos_body_set_class,
     cosmos_frame_add_child_leveled, cosmos_frame_add_root, cosmos_frame_exact_anchor_out,
     cosmos_frame_level, cosmos_frame_set_exact_anchor, cosmos_star_system_attach_planet,
@@ -69,8 +69,8 @@ fn radio_buffers_reject_null_and_misaligned_pointers() {
     };
     use mps_formula::error::{ERR_INVALID_ARGUMENT, ERR_NULL_POINTER, clear_error, error_code};
 
-    let mut world = empty_world();
-    mps_cosmos::ffi::cosmos_register_world(&mut world);
+    let world = empty_world();
+    let mut world = CosmosWorldGuard::new(world);
     world.enable_radio();
     let mut storage = [0.0_f64; 18];
     // The offset stays within a live allocation but violates f64 alignment.
@@ -86,13 +86,16 @@ fn radio_buffers_reject_null_and_misaligned_pointers() {
             ERR_INVALID_ARGUMENT
         };
         clear_error();
-        assert_eq!(cosmos_world_radio_register_node(&mut world, ptr), 0);
+        assert_eq!(cosmos_world_radio_register_node(world.as_mut_ptr(), ptr), 0);
         assert_eq!(error_code(), expected);
         clear_error();
-        assert_eq!(cosmos_world_radio_submit_signal(&mut world, ptr), 0);
+        assert_eq!(cosmos_world_radio_submit_signal(world.as_mut_ptr(), ptr), 0);
         assert_eq!(error_code(), expected);
         clear_error();
-        assert_eq!(cosmos_world_radio_take_results(&mut world, ptr, 1), 0);
+        assert_eq!(
+            cosmos_world_radio_take_results(world.as_mut_ptr(), ptr, 1),
+            0
+        );
         assert_eq!(error_code(), expected);
     }
     assert_eq!(storage, [0.0; 18]);
@@ -101,8 +104,8 @@ fn radio_buffers_reject_null_and_misaligned_pointers() {
 #[test]
 fn radio_buffers_accept_documented_eighteen_field_layout() {
     use mps_cosmos::ffi::{cosmos_world_radio_register_node, cosmos_world_radio_submit_signal};
-    let mut world = empty_world();
-    mps_cosmos::ffi::cosmos_register_world(&mut world);
+    let world = empty_world();
+    let mut world = CosmosWorldGuard::new(world);
     world.enable_radio();
     let node = [
         1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1e9, 1.0, 1e-12, 1.0, 1.0, 1.0, 0.0, 3.0,
@@ -111,11 +114,11 @@ fn radio_buffers_accept_documented_eighteen_field_layout() {
         1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1e9, 1.0, 1.0, 1.0, 0.0,
     ];
     assert_eq!(
-        cosmos_world_radio_register_node(&mut world, node.as_ptr()),
+        cosmos_world_radio_register_node(world.as_mut_ptr(), node.as_ptr()),
         1
     );
     assert_eq!(
-        cosmos_world_radio_submit_signal(&mut world, signal.as_ptr()),
+        cosmos_world_radio_submit_signal(world.as_mut_ptr(), signal.as_ptr()),
         1
     );
 }
@@ -126,7 +129,7 @@ fn snapshot_rejects_misaligned_outputs_without_writing() {
     let mut storage = [0_u64; 8];
     let mut values = [0.0_f64; 7];
     let world = empty_world();
-    mps_cosmos::ffi::cosmos_register_world(&world as *const _ as *mut _);
+    let world = CosmosWorldGuard::new(world);
     let ptr = storage
         .as_mut_ptr()
         .cast::<u8>()
@@ -134,7 +137,7 @@ fn snapshot_rejects_misaligned_outputs_without_writing() {
         .cast::<u64>();
     clear_error();
     assert_eq!(
-        cosmos_world_dynamic_body_snapshot(&world, ptr, values.as_mut_ptr(), 1),
+        cosmos_world_dynamic_body_snapshot(world.as_ptr(), ptr, values.as_mut_ptr(), 1),
         0
     );
     assert_eq!(error_code(), ERR_INVALID_ARGUMENT);
@@ -144,10 +147,10 @@ fn snapshot_rejects_misaligned_outputs_without_writing() {
 
 #[test]
 fn snapshot_count_matches_world_dynamic_body_count() {
-    let mut world = empty_world();
-    mps_cosmos::ffi::cosmos_register_world(&mut world);
+    let world = empty_world();
+    let mut world = CosmosWorldGuard::new(world);
     // No bodies at first.
-    assert_eq!(cosmos_world_dynamic_body_snapshot_count(&world), 0);
+    assert_eq!(cosmos_world_dynamic_body_snapshot_count(world.as_ptr()), 0);
 
     // Insert 3 bodies (the first two dynamic satellites + a third fixed body).
     let _sat1 = world.insert_body(satellite_builder(
@@ -167,13 +170,13 @@ fn snapshot_count_matches_world_dynamic_body_count() {
     )));
 
     // Count only dynamic bodies (fixed does not count), matching `world.dynamic_body_count()`.
-    assert_eq!(cosmos_world_dynamic_body_snapshot_count(&world), 2);
+    assert_eq!(cosmos_world_dynamic_body_snapshot_count(world.as_ptr()), 2);
 }
 
 #[test]
 fn snapshot_writes_pos_and_handles_in_expected_layout() {
-    let mut world = empty_world();
-    mps_cosmos::ffi::cosmos_register_world(&mut world);
+    let world = empty_world();
+    let mut world = CosmosWorldGuard::new(world);
     let sat1 = world.insert_body(satellite_builder(
         1.0,
         Vector::new(10.0, 20.0, 30.0),
@@ -190,8 +193,12 @@ fn snapshot_writes_pos_and_handles_in_expected_layout() {
     // Preallocate: 2 bodies x 7 f64 + 2 u64 handles.
     let mut handles = vec![0u64; 2];
     let mut values = vec![0f64; 2 * 7];
-    let n =
-        cosmos_world_dynamic_body_snapshot(&world, handles.as_mut_ptr(), values.as_mut_ptr(), 2);
+    let n = cosmos_world_dynamic_body_snapshot(
+        world.as_ptr(),
+        handles.as_mut_ptr(),
+        values.as_mut_ptr(),
+        2,
+    );
     assert_eq!(n, 2, "snapshot should write both bodies");
 
     // The recovered handle should map back to a RigidBodyHandle (the same as the per-body path).
@@ -213,8 +220,8 @@ fn snapshot_writes_pos_and_handles_in_expected_layout() {
 
 #[test]
 fn snapshot_truncates_to_capacity_without_overflow() {
-    let mut world = empty_world();
-    mps_cosmos::ffi::cosmos_register_world(&mut world);
+    let world = empty_world();
+    let mut world = CosmosWorldGuard::new(world);
     for i in 0..5 {
         let _ = world.insert_body(satellite_builder(
             1.0,
@@ -223,13 +230,17 @@ fn snapshot_truncates_to_capacity_without_overflow() {
             0.1,
         ));
     }
-    assert_eq!(cosmos_world_dynamic_body_snapshot_count(&world), 5);
+    assert_eq!(cosmos_world_dynamic_body_snapshot_count(world.as_ptr()), 5);
 
     // Capacity 3: only 3 bodies may be written, never past the buffer.
     let mut handles = vec![u64::MAX; 5];
     let mut values = vec![f64::NAN; 5 * 7];
-    let n =
-        cosmos_world_dynamic_body_snapshot(&world, handles.as_mut_ptr(), values.as_mut_ptr(), 3);
+    let n = cosmos_world_dynamic_body_snapshot(
+        world.as_ptr(),
+        handles.as_mut_ptr(),
+        values.as_mut_ptr(),
+        3,
+    );
     assert_eq!(n, 3);
     // The unwritten part keeps its sentinel ("nothing is polluted beyond capacity" -- FFI must not write out of bounds).
     assert_eq!(handles[3], u64::MAX);
@@ -244,7 +255,7 @@ fn snapshot_handles_null_world_and_buffers_safely() {
     use std::ptr;
 
     // null world -> 0, no panic.
-    assert_eq!(cosmos_world_dynamic_body_snapshot_count(ptr::null()), 0);
+    assert_eq!(cosmos_world_dynamic_body_count(ptr::null()), 0);
     assert_eq!(cosmos_world_dynamic_body_count(ptr::null()), 0);
     let mut h = vec![0u64; 1];
     let mut v = vec![0f64; 7];
@@ -254,19 +265,19 @@ fn snapshot_handles_null_world_and_buffers_safely() {
     );
 
     // valid world + null buffer -> 0.
-    let world = empty_world();
+    let world = CosmosWorldGuard::new(empty_world());
     assert_eq!(
-        cosmos_world_dynamic_body_snapshot(&world, ptr::null_mut(), v.as_mut_ptr(), 1),
+        cosmos_world_dynamic_body_snapshot(world.as_ptr(), ptr::null_mut(), v.as_mut_ptr(), 1),
         0
     );
     assert_eq!(
-        cosmos_world_dynamic_body_snapshot(&world, h.as_mut_ptr(), ptr::null_mut(), 1),
+        cosmos_world_dynamic_body_snapshot(world.as_ptr(), h.as_mut_ptr(), ptr::null_mut(), 1),
         0
     );
 
     // zero capacity -> 0.
     assert_eq!(
-        cosmos_world_dynamic_body_snapshot(&world, h.as_mut_ptr(), v.as_mut_ptr(), 0),
+        cosmos_world_dynamic_body_snapshot(world.as_ptr(), h.as_mut_ptr(), v.as_mut_ptr(), 0),
         0
     );
 }
@@ -279,8 +290,8 @@ fn snapshot_round_trip_against_per_body_translation_out() {
     use mps_cosmos::ffi::cosmos_body_translation_out;
     use mps_formula::ffi::Vec3;
 
-    let mut world = empty_world();
-    mps_cosmos::ffi::cosmos_register_world(&mut world);
+    let world = empty_world();
+    let mut world = CosmosWorldGuard::new(world);
     let h1 = world.insert_body(satellite_builder(
         1.0,
         Vector::new(1.5, 2.5, 3.5),
@@ -305,18 +316,20 @@ fn snapshot_round_trip_against_per_body_translation_out() {
         // Same as `mps_cosmos::ffi::pack_handle`: the result is +1, and 0 is reserved for failure/invalid.
         (((idx as u64) << 32) | (generation as u64)).wrapping_add(1)
     };
-    // The FFI signature is `out: *mut Vec3` -- a raw pointer is passed straight through, and under the panic=abort guard
-    // the C-ABI entry point cannot cause UB (and `world` is `*const CosmosWorld`; a Rust reference cast to a raw pointer stays aligned).
-    let _ =
-        cosmos_body_translation_out(&world as *const _, pack(h1), &mut per_body_pos[0] as *mut _);
-    let _ =
-        cosmos_body_translation_out(&world as *const _, pack(h2), &mut per_body_pos[1] as *mut _);
+    // The FFI signature is `out: *mut Vec3`. The owning guard keeps the world
+    // alive and registered while these raw pointers are used, without retaining a Rust borrow.
+    let _ = cosmos_body_translation_out(world.as_ptr(), pack(h1), &mut per_body_pos[0] as *mut _);
+    let _ = cosmos_body_translation_out(world.as_ptr(), pack(h2), &mut per_body_pos[1] as *mut _);
 
     // The batch path: one pull.
     let mut handles = vec![0u64; 2];
     let mut values = vec![0f64; 2 * 7];
-    let n =
-        cosmos_world_dynamic_body_snapshot(&world, handles.as_mut_ptr(), values.as_mut_ptr(), 2);
+    let n = cosmos_world_dynamic_body_snapshot(
+        world.as_ptr(),
+        handles.as_mut_ptr(),
+        values.as_mut_ptr(),
+        2,
+    );
     assert_eq!(n, 2);
 
     // The positions of the two bodies must be exactly equal.
@@ -427,6 +440,24 @@ unsafe fn write_command_wide(
                 .write_unaligned(*value);
         }
     }
+}
+
+/// The framed arena tests use the one-kick Verlet path so their expected
+/// positions isolate command persistence from higher-order integration.
+fn framed_arena_world(dt: f64) -> CosmosWorld {
+    CosmosWorld::new(CosmosWorldConfig {
+        gravity: Vector::ZERO,
+        dt,
+        orbit_integration: OrbitIntegration::Verlet,
+        ..CosmosWorldConfig::default()
+    })
+}
+
+fn assert_vector_close(actual: Vector, expected: Vector) {
+    assert!(
+        (actual - expected).length() < 1e-10,
+        "actual {actual:?}, expected {expected:?}"
+    );
 }
 
 #[test]
@@ -558,14 +589,14 @@ fn arena_ffi_create_get_address_size_roundtrip() {
         cosmos_world_get_shared_arena_address, cosmos_world_get_shared_arena_size,
     };
 
-    let mut world = empty_world();
-    mps_cosmos::ffi::cosmos_register_world(&mut world);
+    let world = empty_world();
+    let mut world = CosmosWorldGuard::new(world);
     let _sat = world.insert_body(satellite_builder(1.0, Vector::ZERO, Vector::ZERO, 0.1));
 
     let mut out_addr: u64 = 0;
     let mut out_size: u64 = 0;
     let ok = cosmos_world_create_shared_arena(
-        &mut world as *mut _,
+        world.as_mut_ptr(),
         128,
         128,
         &mut out_addr as *mut u64,
@@ -574,16 +605,13 @@ fn arena_ffi_create_get_address_size_roundtrip() {
     assert_eq!(ok, 1, "ffi create ok");
     assert_eq!(
         out_addr,
-        cosmos_world_get_shared_arena_address(&world as *const _)
+        cosmos_world_get_shared_arena_address(world.as_ptr())
     );
-    assert_eq!(
-        out_size,
-        cosmos_world_get_shared_arena_size(&world as *const _)
-    );
+    assert_eq!(out_size, cosmos_world_get_shared_arena_size(world.as_ptr()));
     assert!(out_addr != 0 && out_size > MPS_COSMOS_HEADER_SIZE as u64);
 
-    cosmos_world_destroy_shared_arena(&mut world as *mut _);
-    assert_eq!(cosmos_world_get_shared_arena_address(&world as *const _), 0);
+    cosmos_world_destroy_shared_arena(world.as_mut_ptr());
+    assert_eq!(cosmos_world_get_shared_arena_address(world.as_ptr()), 0);
 }
 
 /// P2 (2026-09 multithreading adaptation) -- the parallel snapshot branch (>= 128 bodies use the order-preserving rayon parallel computation)
@@ -592,8 +620,8 @@ fn arena_ffi_create_get_address_size_roundtrip() {
 #[test]
 fn snapshot_parallel_branch_matches_world_state() {
     const N: usize = 300; // >= SNAPSHOT_PARALLEL_MIN(128) -> the rayon parallel branch
-    let mut world = empty_world();
-    mps_cosmos::ffi::cosmos_register_world(&mut world);
+    let world = empty_world();
+    let mut world = CosmosWorldGuard::new(world);
     for i in 0..N {
         let pos = Vector::new(i as f64 * 1.5, -(i as f64) * 0.75, i as f64 * 3.25);
         let vel = Vector::new(i as f64 * 0.1, i as f64, -(i as f64) * 0.2);
@@ -604,12 +632,15 @@ fn snapshot_parallel_branch_matches_world_state() {
         9999.0, 0.0, 0.0,
     )));
 
-    assert_eq!(cosmos_world_dynamic_body_snapshot_count(&world), N as u32);
+    assert_eq!(
+        cosmos_world_dynamic_body_snapshot_count(world.as_ptr()),
+        N as u32
+    );
 
     let mut handles = vec![0u64; N];
     let mut values = vec![0f64; N * 7];
     let written = cosmos_world_dynamic_body_snapshot(
-        &world,
+        world.as_ptr(),
         handles.as_mut_ptr(),
         values.as_mut_ptr(),
         N as u32,
@@ -746,6 +777,563 @@ fn arena_set_pose_command_applies_quaternion() {
     );
     assert_eq!(world.shared_arena_rejected_commands(), 0);
 
+    world.destroy_shared_arena();
+}
+
+/// A framed SetVelocity writes the converted local value, not just the Rapier
+/// cache. Both the first and second steps must therefore retain the command.
+#[test]
+fn arena_framed_set_velocity_survives_the_next_two_steps() {
+    use mps_cosmos::offset::{Offset, Position};
+    use rapier3d::prelude::Rotation;
+
+    let mut world = framed_arena_world(0.25);
+    let root = world.frames_mut().graph_mut().add_root();
+    assert!(
+        world
+            .frames_mut()
+            .graph_mut()
+            .set_rotation(root, Rotation::from_rotation_z(std::f64::consts::FRAC_PI_2))
+    );
+    let frame = world
+        .frames_mut()
+        .graph_mut()
+        .add_child(root, Offset::ZERO, None)
+        .unwrap();
+    assert!(
+        world
+            .frames_mut()
+            .graph_mut()
+            .set_origin_velocity(frame, Vector::new(1.0, 0.0, 0.0))
+    );
+    let body = world.insert_body(
+        satellite_builder(1.0, Vector::ZERO, Vector::ZERO, 0.1)
+            .gravity_scale(0.0)
+            .linear_damping(0.0)
+            .angular_damping(0.0),
+    );
+    world
+        .assign_frame_local(body, frame, Position::ORIGIN)
+        .unwrap();
+    assert!(world.create_shared_arena(4, 4));
+
+    let base = arena_mut(world.shared_arena_address());
+    unsafe {
+        let commands = (base.add(OFF_CMD_RING) as *const u64).read_unaligned() as usize;
+        // Undoing root Rz90 maps world +3y to root-local +3x; the declared
+        // +1x origin velocity leaves an authoritative local velocity of +2x.
+        write_command(base, commands, 0, 2, 0, [0.0, 3.0, 0.0]);
+        (base.add(OFF_CMD_WRITE) as *mut u32).write_unaligned(1);
+    }
+
+    for (local_x, root_y) in [(0.5, 0.5), (1.0, 1.0)] {
+        world.step(0.25);
+        let state = world.frames().state(body).unwrap();
+        assert_vector_close(state.position().to_vector(), Vector::new(local_x, 0.0, 0.0));
+        assert_vector_close(state.velocity, Vector::new(2.0, 0.0, 0.0));
+        assert_vector_close(world.body_linvel(body).unwrap(), Vector::new(0.0, 3.0, 0.0));
+        let (position, velocity) = unsafe { (read_body_pos(base, 0), read_body_linvel(base, 0)) };
+        assert_vector_close(
+            Vector::new(position[0], position[1], position[2]),
+            Vector::new(0.0, root_y, 0.0),
+        );
+        assert_vector_close(
+            Vector::new(velocity[0], velocity[1], velocity[2]),
+            Vector::new(0.0, 3.0, 0.0),
+        );
+    }
+    assert_eq!(world.shared_arena_rejected_commands(), 0);
+    world.destroy_shared_arena();
+}
+
+/// SetPose converts the root position into the authoritative local coordinate
+/// before committing either store, and preserves the requested orientation.
+#[test]
+fn arena_framed_set_pose_survives_the_next_two_steps() {
+    use mps_cosmos::offset::{Offset, Position};
+    use rapier3d::prelude::Rotation;
+
+    let mut world = framed_arena_world(0.5);
+    let root = world.frames_mut().graph_mut().add_root();
+    let root_rotation = Rotation::from_rotation_z(std::f64::consts::FRAC_PI_2);
+    assert!(
+        world
+            .frames_mut()
+            .graph_mut()
+            .set_rotation(root, root_rotation)
+    );
+    let frame = world
+        .frames_mut()
+        .graph_mut()
+        .add_child(root, Offset::new(10.0, 0.0, 0.0), None)
+        .unwrap();
+    let body = world.insert_body(
+        satellite_builder(1.0, Vector::ZERO, Vector::ZERO, 0.1)
+            .gravity_scale(0.0)
+            .linear_damping(0.0)
+            .angular_damping(0.0),
+    );
+    world
+        .assign_frame_local(body, frame, Position::ORIGIN)
+        .unwrap();
+    assert!(world.create_shared_arena(4, 4));
+
+    let base = arena_mut(world.shared_arena_address());
+    let half = std::f64::consts::FRAC_1_SQRT_2;
+    let expected_rotation = Rotation::from_xyzw(0.0, 0.0, half, half);
+    unsafe {
+        let commands = (base.add(OFF_CMD_RING) as *const u64).read_unaligned() as usize;
+        // Root Rz90 inverse maps world (0,12,0) to root-local (12,0,0).
+        // Subtracting the frame origin leaves authoritative local (2,0,0).
+        write_command_wide(
+            base,
+            commands,
+            0,
+            3,
+            0,
+            [0.0, 12.0, 0.0, 0.0, 0.0, half, half],
+        );
+        (base.add(OFF_CMD_WRITE) as *mut u32).write_unaligned(1);
+    }
+
+    for _ in 0..2 {
+        world.step(0.5);
+        let state = world.frames().state(body).unwrap();
+        assert_vector_close(state.position().to_vector(), Vector::new(2.0, 0.0, 0.0));
+        assert_vector_close(state.velocity, Vector::ZERO);
+        let actual_rotation = world.body_rotation(body).unwrap();
+        assert!(
+            (actual_rotation.x - expected_rotation.x).abs() < 1e-12
+                && (actual_rotation.y - expected_rotation.y).abs() < 1e-12
+                && (actual_rotation.z - expected_rotation.z).abs() < 1e-12
+                && (actual_rotation.w - expected_rotation.w).abs() < 1e-12
+        );
+        let position = unsafe { read_body_pos(base, 0) };
+        assert_vector_close(
+            Vector::new(position[0], position[1], position[2]),
+            Vector::new(0.0, 12.0, 0.0),
+        );
+    }
+    assert_eq!(world.shared_arena_rejected_commands(), 0);
+    world.destroy_shared_arena();
+}
+
+/// Teleporting within a rotating frame preserves Rapier's world-linear-
+/// velocity semantics by rebasing the local velocity at the new radius.
+#[test]
+fn arena_framed_set_pose_teleport_preserves_world_velocity() {
+    use mps_cosmos::offset::{Offset, Position};
+    use rapier3d::prelude::{RigidBodyType, Rotation};
+
+    let mut world = framed_arena_world(0.25);
+    let root = world.frames_mut().graph_mut().add_root();
+    let frame_rotation = Rotation::from_rotation_z(std::f64::consts::FRAC_PI_2);
+    let omega = Vector::new(0.4, -0.7, 0.9);
+    let frame = world
+        .frames_mut()
+        .graph_mut()
+        .add_child_spinning(root, Offset::ZERO, Some(frame_rotation), omega)
+        .unwrap();
+    let old_local_position = Position::new(1.0, 2.0, 3.0);
+    let old_local_velocity = Vector::new(0.2, -0.1, 0.3);
+    let mut builder = satellite_builder(1.0, Vector::ZERO, old_local_velocity, 0.1)
+        .gravity_scale(0.0)
+        .linear_damping(0.0)
+        .angular_damping(0.0);
+    // A velocity-based kinematic body accepts direct pose/velocity writes but
+    // does not integrate under advance_framed_bodies. That isolates the command
+    // from the physical Coriolis delta that a dynamic step would legitimately add.
+    builder.body_type = RigidBodyType::KinematicVelocityBased;
+    let body = world.insert_body(builder);
+    world
+        .assign_frame_local(body, frame, old_local_position)
+        .unwrap();
+    // assign_frame_local synchronizes the position cache immediately; obtain
+    // the velocity view from the same authoritative local state explicitly.
+    let old_world_velocity = world
+        .frames()
+        .root_velocity(world.frames().state(body).unwrap());
+    let new_local_position = Position::new(-4.0, 5.0, 1.0);
+    let root_position = world
+        .frames()
+        .graph()
+        .position_in_root(frame, new_local_position)
+        .unwrap()
+        .to_vector();
+    let expected_local_velocity = frame_rotation.inverse()
+        * (old_world_velocity - omega.cross(frame_rotation * new_local_position.to_vector()));
+    assert!(world.create_shared_arena(4, 4));
+
+    let base = arena_mut(world.shared_arena_address());
+    unsafe {
+        let commands = (base.add(OFF_CMD_RING) as *const u64).read_unaligned() as usize;
+        write_command_wide(
+            base,
+            commands,
+            0,
+            3,
+            0,
+            [
+                root_position.x,
+                root_position.y,
+                root_position.z,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+            ],
+        );
+        (base.add(OFF_CMD_WRITE) as *mut u32).write_unaligned(1);
+    }
+
+    for step_index in 0..2 {
+        world.step(0.25);
+        let state = world.frames().state(body).unwrap();
+        assert_vector_close(state.position().to_vector(), new_local_position.to_vector());
+        assert_vector_close(state.velocity, expected_local_velocity);
+        assert_eq!(world.body_linvel(body), Some(old_world_velocity));
+        let cached_position = world.body_translation(body).unwrap();
+        if step_index == 0 {
+            assert_vector_close(cached_position, root_position);
+        }
+        let (position, velocity) = unsafe { (read_body_pos(base, 0), read_body_linvel(base, 0)) };
+        // The kinematic body is not integrated when advance_rotations later
+        // turns the frame. Verify the published readback against its actual
+        // cached pose instead of treating that later rotation as a body step.
+        assert_eq!(
+            position,
+            [cached_position.x, cached_position.y, cached_position.z]
+        );
+        assert_eq!(
+            velocity,
+            [
+                old_world_velocity.x,
+                old_world_velocity.y,
+                old_world_velocity.z
+            ]
+        );
+    }
+    assert_eq!(world.shared_arena_rejected_commands(), 0);
+    world.destroy_shared_arena();
+}
+
+/// ApplyImpulse uses Rapier's own effective inverse mass and locked world axes,
+/// then rebases the resulting world velocity into the authoritative frame.
+#[test]
+fn arena_framed_apply_impulse_survives_two_steps_and_respects_locks() {
+    use mps_cosmos::offset::{Offset, Position};
+    use rapier3d::prelude::Rotation;
+
+    let mut world = framed_arena_world(0.5);
+    let root = world.frames_mut().graph_mut().add_root();
+    assert!(
+        world
+            .frames_mut()
+            .graph_mut()
+            .set_rotation(root, Rotation::from_rotation_z(std::f64::consts::FRAC_PI_2))
+    );
+    let frame = world
+        .frames_mut()
+        .graph_mut()
+        .add_child(root, Offset::ZERO, None)
+        .unwrap();
+    let body = world.insert_body(
+        satellite_builder(2.0, Vector::ZERO, Vector::ZERO, 0.1)
+            .enabled_translations(true, false, true)
+            .gravity_scale(0.0)
+            .linear_damping(0.0)
+            .angular_damping(0.0),
+    );
+    world
+        .assign_frame_local(body, frame, Position::ORIGIN)
+        .unwrap();
+    assert!(world.set_body_linvel(body, Vector::new(1.0, 2.0, 3.0)));
+    assert!(world.create_shared_arena(4, 4));
+
+    let base = arena_mut(world.shared_arena_address());
+    unsafe {
+        let commands = (base.add(OFF_CMD_RING) as *const u64).read_unaligned() as usize;
+        // Mass 2 gives delta (2,5,-1), but locked world y removes its +5.
+        // New world velocity (3,2,2) converts to local (2,-3,2).
+        write_command(base, commands, 0, 4, 0, [4.0, 10.0, -2.0]);
+        (base.add(OFF_CMD_WRITE) as *mut u32).write_unaligned(1);
+    }
+
+    for (local_position, root_position) in [
+        (Vector::new(1.0, -1.5, 1.0), Vector::new(1.5, 1.0, 1.0)),
+        (Vector::new(2.0, -3.0, 2.0), Vector::new(3.0, 2.0, 2.0)),
+    ] {
+        world.step(0.5);
+        let state = world.frames().state(body).unwrap();
+        assert_vector_close(state.position().to_vector(), local_position);
+        assert_vector_close(state.velocity, Vector::new(2.0, -3.0, 2.0));
+        assert_vector_close(world.body_linvel(body).unwrap(), Vector::new(3.0, 2.0, 2.0));
+        let (position, velocity) = unsafe { (read_body_pos(base, 0), read_body_linvel(base, 0)) };
+        assert_vector_close(
+            Vector::new(position[0], position[1], position[2]),
+            root_position,
+        );
+        assert_vector_close(
+            Vector::new(velocity[0], velocity[1], velocity[2]),
+            Vector::new(3.0, 2.0, 2.0),
+        );
+    }
+    assert_eq!(world.shared_arena_rejected_commands(), 0);
+    world.destroy_shared_arena();
+}
+
+/// Rapier impulse no-ops neither rebase nor wake, while a non-zero dynamic
+/// impulse wakes its target even when every translation axis is locked.
+#[test]
+fn arena_framed_apply_impulse_preserves_noop_and_wake_semantics() {
+    use mps_cosmos::offset::{Offset, Position};
+    use rapier3d::prelude::{RigidBodyType, Rotation};
+
+    let mut world = framed_arena_world(0.25);
+    let root = world.frames_mut().graph_mut().add_root();
+    let rotating = world
+        .frames_mut()
+        .graph_mut()
+        .add_child_spinning(
+            root,
+            Offset::ZERO,
+            Some(Rotation::from_rotation_z(std::f64::consts::FRAC_PI_2)),
+            Vector::new(0.0, 0.0, 2.0),
+        )
+        .unwrap();
+    let stationary = world
+        .frames_mut()
+        .graph_mut()
+        .add_child(root, Offset::ZERO, None)
+        .unwrap();
+
+    let mut non_dynamic_builder =
+        satellite_builder(1.0, Vector::ZERO, Vector::new(3.0, 4.0, 5.0), 0.1)
+            .gravity_scale(0.0)
+            .linear_damping(0.0)
+            .angular_damping(0.0)
+            .can_sleep(true)
+            .sleeping(true);
+    non_dynamic_builder.body_type = RigidBodyType::KinematicVelocityBased;
+    let non_dynamic = world.insert_body(non_dynamic_builder);
+    world
+        .assign_frame_local(non_dynamic, rotating, Position::new(1.0, 0.0, 0.0))
+        .unwrap();
+    let non_dynamic_state = world.frames().state(non_dynamic).unwrap();
+    let non_dynamic_velocity = world.body_linvel(non_dynamic).unwrap();
+
+    let zero_impulse = world.insert_body(
+        satellite_builder(1.0, Vector::ZERO, Vector::ZERO, 0.1)
+            .gravity_scale(0.0)
+            .linear_damping(0.0)
+            .angular_damping(0.0)
+            .can_sleep(true)
+            .sleeping(true),
+    );
+    world
+        .assign_frame_local(zero_impulse, stationary, Position::ORIGIN)
+        .unwrap();
+    let fully_locked = world.insert_body(
+        satellite_builder(1.0, Vector::ZERO, Vector::ZERO, 0.1)
+            .lock_translations()
+            .gravity_scale(0.0)
+            .linear_damping(0.0)
+            .angular_damping(0.0)
+            .can_sleep(true)
+            .sleeping(true),
+    );
+    world
+        .assign_frame_local(fully_locked, stationary, Position::ORIGIN)
+        .unwrap();
+    let fixed = world.insert_body(mps_cosmos::bodies::fixed_body_builder(Vector::ZERO));
+    world
+        .replay_attach(
+            fixed,
+            rotating,
+            Position::new(2.0, 0.0, 0.0),
+            Vector::new(-1.0, 6.0, 2.0),
+        )
+        .unwrap();
+    let fixed_state = world.frames().state(fixed).unwrap();
+    assert!(world.create_shared_arena(4, 4));
+
+    let base = arena_mut(world.shared_arena_address());
+    unsafe {
+        let commands = (base.add(OFF_CMD_RING) as *const u64).read_unaligned() as usize;
+        write_command(base, commands, 0, 4, 0, [6.0, 7.0, 8.0]);
+        write_command(base, commands, 1, 4, 1, [0.0, 0.0, 0.0]);
+        write_command(base, commands, 2, 4, 2, [6.0, 7.0, 8.0]);
+        write_command(base, commands, 3, 2, 3, [9.0, 10.0, 11.0]);
+        (base.add(OFF_CMD_WRITE) as *mut u32).write_unaligned(4);
+    }
+    world.step(0.25);
+
+    assert_eq!(
+        world.frames().state(non_dynamic),
+        Some(non_dynamic_state),
+        "a non-dynamic no-op must not convert its raw cache into local velocity"
+    );
+    assert_eq!(world.body_linvel(non_dynamic), Some(non_dynamic_velocity));
+    assert!(world.bodies().get(non_dynamic).unwrap().is_sleeping());
+    assert!(
+        world.bodies().get(zero_impulse).unwrap().is_sleeping(),
+        "Rapier's zero impulse is a complete no-op"
+    );
+    assert!(
+        !world.bodies().get(fully_locked).unwrap().is_sleeping(),
+        "a non-zero dynamic impulse wakes even when every axis is locked"
+    );
+    for handle in [zero_impulse, fully_locked] {
+        let state = world.frames().state(handle).unwrap();
+        assert_eq!(state.position(), Position::ORIGIN);
+        assert_eq!(state.velocity, Vector::ZERO);
+        assert_eq!(world.body_linvel(handle), Some(Vector::ZERO));
+    }
+    assert_eq!(world.frames().state(fixed), Some(fixed_state));
+    assert_eq!(world.body_linvel(fixed), Some(Vector::ZERO));
+    assert_eq!(world.shared_arena_rejected_commands(), 0);
+    world.destroy_shared_arena();
+}
+
+/// Frozen framed commands are all rejected before Rapier's unload-time Fixed
+/// no-op can hide them, and none of the writes resurfaces through domain load.
+#[test]
+fn arena_frozen_framed_commands_are_rejected_without_reload_pollution() {
+    use mps_cosmos::domain::{DomainIndex, DomainLattice};
+    use mps_cosmos::offset::Position;
+
+    let mut world = framed_arena_world(0.25);
+    let root = world.frames_mut().graph_mut().add_root();
+    let domain = world
+        .frames_mut()
+        .graph_mut()
+        .add_domain(root, DomainLattice::default_domain(), DomainIndex::origin())
+        .unwrap();
+    world.domain_register(domain).unwrap();
+    let initial_velocity = Vector::new(1.25, -2.5, 3.75);
+    let body = world.insert_body(
+        satellite_builder(1.0, Vector::ZERO, initial_velocity, 0.1)
+            .gravity_scale(0.0)
+            .linear_damping(0.0)
+            .angular_damping(0.0),
+    );
+    world
+        .assign_frame_local(body, domain, Position::new(4.0, 5.0, 6.0))
+        .unwrap();
+    assert!(world.create_shared_arena(4, 4));
+    let authoritative = world.frames().state(body).unwrap();
+    world.domain_unload(domain).unwrap();
+    let cached_position = world.body_translation(body).unwrap();
+    let cached_velocity = world.body_linvel(body).unwrap();
+    let cached_rotation = world.body_rotation(body).unwrap();
+
+    let base = arena_mut(world.shared_arena_address());
+    unsafe {
+        let commands = (base.add(OFF_CMD_RING) as *const u64).read_unaligned() as usize;
+        write_command(base, commands, 0, 2, 0, [9.0, 10.0, 11.0]);
+        write_command_wide(
+            base,
+            commands,
+            1,
+            3,
+            0,
+            [9.0, 10.0, 11.0, 0.0, 0.0, 0.0, 1.0],
+        );
+        write_command(base, commands, 2, 4, 0, [6.0, 0.0, 0.0]);
+        (base.add(OFF_CMD_WRITE) as *mut u32).write_unaligned(3);
+    }
+    world.step(0.25);
+
+    assert_eq!(world.shared_arena_rejected_commands(), 3);
+    assert_eq!(world.frames().state(body), Some(authoritative));
+    assert_eq!(world.body_translation(body), Some(cached_position));
+    assert_eq!(world.body_linvel(body), Some(cached_velocity));
+    assert_eq!(world.body_rotation(body), Some(cached_rotation));
+    assert_eq!(world.domain_is_loaded(domain), Some(false));
+
+    world.domain_load(domain).unwrap();
+    assert_eq!(world.frames().state(body), Some(authoritative));
+    assert_eq!(world.body_translation(body), Some(cached_position));
+    assert_eq!(world.body_linvel(body), Some(authoritative.velocity));
+    assert_eq!(world.body_rotation(body), Some(cached_rotation));
+    assert_eq!(world.shared_arena_rejected_commands(), 3);
+    world.destroy_shared_arena();
+}
+
+/// Conversion failure rejects each whole framed command. An invalid quaternion
+/// also rejects SetPose before its otherwise-convertible position can land.
+#[test]
+fn arena_framed_command_rejections_are_atomic_and_counted() {
+    use mps_cosmos::offset::{Offset, Position};
+
+    let mut world = framed_arena_world(0.25);
+    let root = world.frames_mut().graph_mut().add_root();
+    let frame = world
+        .frames_mut()
+        .graph_mut()
+        .add_child(root, Offset::ZERO, None)
+        .unwrap();
+    let initial_velocity = Vector::new(2.0, 3.0, 4.0);
+    let body = world.insert_body(
+        satellite_builder(2.0, Vector::ZERO, initial_velocity, 0.1)
+            .gravity_scale(0.0)
+            .linear_damping(0.0)
+            .angular_damping(0.0),
+    );
+    world
+        .assign_frame_local(body, frame, Position::new(f64::MAX, 0.0, 0.0))
+        .unwrap();
+    // The existing local position plus this new origin overflows. Velocity
+    // conversion must fail on that unreachable current root position, while a
+    // requested SetPose x=-MAX overflows during root-to-local subtraction.
+    assert!(
+        world
+            .frames_mut()
+            .graph_mut()
+            .set_origin(frame, Offset::new(f64::MAX, 0.0, 0.0))
+    );
+    assert!(world.create_shared_arena(4, 4));
+
+    let before_state = world.frames().state(body).unwrap();
+    let before_position = world.body_translation(body).unwrap();
+    let before_velocity = world.body_linvel(body).unwrap();
+    let before_rotation = world.body_rotation(body).unwrap();
+    let base = arena_mut(world.shared_arena_address());
+    unsafe {
+        let commands = (base.add(OFF_CMD_RING) as *const u64).read_unaligned() as usize;
+        write_command_wide(base, commands, 0, 2, 0, [9.0, 8.0, 7.0, 0.0, 0.0, 0.0, 0.0]);
+        write_command_wide(
+            base,
+            commands,
+            1,
+            3,
+            0,
+            [-f64::MAX, 4.0, 5.0, 0.0, 0.0, 0.0, 1.0],
+        );
+        write_command_wide(base, commands, 2, 4, 0, [6.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        // This position is convertible, but the non-unit quaternion must keep
+        // the entire pose command from touching either position or rotation.
+        write_command_wide(base, commands, 3, 3, 0, [7.0, 8.0, 9.0, 0.0, 0.0, 0.0, 2.0]);
+        (base.add(OFF_CMD_WRITE) as *mut u32).write_unaligned(4);
+    }
+
+    for expected_rejections in [4, 4] {
+        world.step(0.25);
+        assert_eq!(world.frames().state(body), Some(before_state));
+        assert_eq!(world.body_translation(body), Some(before_position));
+        assert_eq!(world.body_linvel(body), Some(before_velocity));
+        assert_eq!(world.body_rotation(body), Some(before_rotation));
+        assert_eq!(world.shared_arena_rejected_commands(), expected_rejections);
+        let (position, velocity) = unsafe { (read_body_pos(base, 0), read_body_linvel(base, 0)) };
+        assert_eq!(
+            position,
+            [before_position.x, before_position.y, before_position.z]
+        );
+        assert_eq!(
+            velocity,
+            [before_velocity.x, before_velocity.y, before_velocity.z]
+        );
+    }
     world.destroy_shared_arena();
 }
 
@@ -904,33 +1492,33 @@ fn frame_ids_are_one_based_and_zero_is_the_failure_sentinel() {
         cosmos_frame_add_child, cosmos_frame_add_root, cosmos_world_frame_count,
     };
 
-    let mut world = empty_world();
-    mps_cosmos::ffi::cosmos_register_world(&mut world);
-    assert_eq!(cosmos_world_frame_count(&world), 0);
+    let world = empty_world();
+    let mut world = CosmosWorldGuard::new(world);
+    assert_eq!(cosmos_world_frame_count(world.as_ptr()), 0);
 
-    let root = cosmos_frame_add_root(&mut world);
+    let root = cosmos_frame_add_root(world.as_mut_ptr());
     assert_eq!(
         root, 1,
         "the first root frame must be 1; 0 is reserved for the failure sentinel"
     );
 
-    let child = cosmos_frame_add_child(&mut world, root, 1.5e11, 0.0, 0.0);
+    let child = cosmos_frame_add_child(world.as_mut_ptr(), root, 1.5e11, 0.0, 0.0);
     assert_eq!(child, 2);
-    assert_eq!(cosmos_world_frame_count(&world), 2);
+    assert_eq!(cosmos_world_frame_count(world.as_ptr()), 2);
 
     // Parent-child relation: add under the child frame and the depth grows level by level.
-    let grand = cosmos_frame_add_child(&mut world, child, 1e9, 0.0, 0.0);
+    let grand = cosmos_frame_add_child(world.as_mut_ptr(), child, 1e9, 0.0, 0.0);
     assert_eq!(grand, 3);
     // Depth budget 7 (the full chain: universe -> **universe domain** -> galaxy -> sector ->
     // calibration point -> star -> planet -> moon).
     // `grand` is already at depth 2, so 5 more levels reach depth 7 (ids 4..=8), and one more would exceed the limit.
     let mut deepest = grand;
     for expect in 4u32..=8 {
-        deepest = cosmos_frame_add_child(&mut world, deepest, 1e6, 0.0, 0.0);
+        deepest = cosmos_frame_add_child(world.as_mut_ptr(), deepest, 1e6, 0.0, 0.0);
         assert_eq!(deepest, expect, "depth {expect} must still be addable");
     }
     assert_eq!(
-        cosmos_frame_add_child(&mut world, deepest, 1.0, 0.0, 0.0),
+        cosmos_frame_add_child(world.as_mut_ptr(), deepest, 1.0, 0.0, 0.0),
         mps_cosmos::ffi::COSMOS_FRAME_DEPTH_EXCEEDED,
         "exceeding MAX_FRAME_DEPTH (7) must return the depth error code"
     );
@@ -947,24 +1535,24 @@ fn frame_abi_rejects_bad_input_with_status_codes() {
     // null world: add_root returns 0 (the failure sentinel).
     assert_eq!(cosmos_frame_add_root(ptr::null_mut()), 0);
 
-    let mut world = empty_world();
-    mps_cosmos::ffi::cosmos_register_world(&mut world);
-    let root = cosmos_frame_add_root(&mut world);
+    let world = empty_world();
+    let mut world = CosmosWorldGuard::new(world);
+    let root = cosmos_frame_add_root(world.as_mut_ptr());
     // A NaN offset -> rejected (0).
     assert_eq!(
-        cosmos_frame_add_child(&mut world, root, f64::NAN, 0.0, 0.0),
+        cosmos_frame_add_child(world.as_mut_ptr(), root, f64::NAN, 0.0, 0.0),
         0,
         "a NaN frame origin must be rejected"
     );
     // A forged parent frame id -> a non-zero failure code.
-    let bogus = cosmos_frame_add_child(&mut world, 9999, 1.0, 0.0, 0.0);
+    let bogus = cosmos_frame_add_child(world.as_mut_ptr(), 9999, 1.0, 0.0, 0.0);
     assert_eq!(bogus, mps_cosmos::ffi::COSMOS_FRAME_UNKNOWN_FRAME);
 
     // An in-frame NaN coordinate -> NON_FINITE.
     let sat = world.insert_body(satellite_builder(1000.0, Vector::ZERO, Vector::ZERO, 0.1));
     let handle = ((sat.into_raw_parts().0 as u64) << 32 | sat.into_raw_parts().1 as u64) + 1;
     assert_eq!(
-        cosmos_body_assign_frame_local(&mut world, handle, root, f64::INFINITY, 0.0, 0.0),
+        cosmos_body_assign_frame_local(world.as_mut_ptr(), handle, root, f64::INFINITY, 0.0, 0.0),
         mps_cosmos::ffi::COSMOS_FRAME_NON_FINITE
     );
 }
@@ -979,7 +1567,7 @@ fn frame_local_out_distinguishes_frame_from_root_view() {
     };
     use mps_cosmos::world::OrbitIntegration;
 
-    let mut world = CosmosWorld::new(CosmosWorldConfig {
+    let world = CosmosWorld::new(CosmosWorldConfig {
         gravity: Vector::ZERO,
         dt: 1.0,
         solver_iterations: 4,
@@ -990,9 +1578,9 @@ fn frame_local_out_distinguishes_frame_from_root_view() {
         verlet_substeps: 1,
         ..CosmosWorldConfig::default()
     });
-    mps_cosmos::ffi::cosmos_register_world(&mut world);
-    let root = cosmos_frame_add_root(&mut world);
-    let planet = cosmos_frame_add_child(&mut world, root, 1e26, 0.0, 0.0);
+    let mut world = CosmosWorldGuard::new(world);
+    let root = cosmos_frame_add_root(world.as_mut_ptr());
+    let planet = cosmos_frame_add_child(world.as_mut_ptr(), root, 1e26, 0.0, 0.0);
 
     let sat = world.insert_body(satellite_builder(1000.0, Vector::ZERO, Vector::ZERO, 0.1));
     let (idx, generation) = sat.into_raw_parts();
@@ -1001,21 +1589,21 @@ fn frame_local_out_distinguishes_frame_from_root_view() {
     // Freshly inserted without a frame: `frame_local_out` writes the root-frame coordinate and returns 0.
     let mut out = [0.0f64; 3];
     assert_eq!(
-        cosmos_body_frame_local_out(&world, packed, out.as_mut_ptr()),
+        cosmos_body_frame_local_out(world.as_ptr(), packed, out.as_mut_ptr()),
         0,
         "returns 0 without a frame (it wrote the root-frame coordinate)"
     );
-    assert_eq!(cosmos_body_frame_id(&world, packed), 0);
+    assert_eq!(cosmos_body_frame_id(world.as_ptr(), packed), 0);
 
     // Assigned to the planet frame at 1e26, with an in-frame coordinate of 7e6.
     assert_eq!(
-        cosmos_body_assign_frame_local(&mut world, packed, planet, 7.0e6, 0.0, 0.0),
+        cosmos_body_assign_frame_local(world.as_mut_ptr(), packed, planet, 7.0e6, 0.0, 0.0),
         COSMOS_FRAME_OK
     );
-    assert_eq!(cosmos_world_framed_body_count(&world), 1);
-    assert_eq!(cosmos_body_frame_id(&world, packed), planet);
+    assert_eq!(cosmos_world_framed_body_count(world.as_ptr()), 1);
+    assert_eq!(cosmos_body_frame_id(world.as_ptr(), packed), planet);
     assert_eq!(
-        cosmos_body_frame_local_out(&world, packed, out.as_mut_ptr()),
+        cosmos_body_frame_local_out(world.as_ptr(), packed, out.as_mut_ptr()),
         1,
         "returns 1 with a frame (it wrote the in-frame coordinate)"
     );
@@ -1036,12 +1624,19 @@ fn frame_local_out_distinguishes_frame_from_root_view() {
     let (i2, g2) = sat2.into_raw_parts();
     let packed2 = ((i2 as u64) << 32 | g2 as u64) + 1;
     assert_eq!(
-        cosmos_body_assign_frame_local(&mut world, packed2, planet, 7.0e6 + 100.0, 0.0, 0.0),
+        cosmos_body_assign_frame_local(
+            world.as_mut_ptr(),
+            packed2,
+            planet,
+            7.0e6 + 100.0,
+            0.0,
+            0.0
+        ),
         COSMOS_FRAME_OK
     );
     let mut sep = [0.0f64; 3];
     assert_eq!(
-        cosmos_separation_between_bodies(&world, packed2, packed, sep.as_mut_ptr()),
+        cosmos_separation_between_bodies(world.as_ptr(), packed2, packed, sep.as_mut_ptr()),
         COSMOS_FRAME_OK
     );
     assert_eq!(
@@ -1050,28 +1645,28 @@ fn frame_local_out_distinguishes_frame_from_root_view() {
     );
 
     // Across roots: a body in another tree has no common coordinate.
-    let other_root = cosmos_frame_add_root(&mut world);
+    let other_root = cosmos_frame_add_root(world.as_mut_ptr());
     let sat3 = world.insert_body(satellite_builder(1000.0, Vector::ZERO, Vector::ZERO, 0.1));
     let (i3, g3) = sat3.into_raw_parts();
     let packed3 = ((i3 as u64) << 32 | g3 as u64) + 1;
     assert_eq!(
-        cosmos_body_assign_frame_local(&mut world, packed3, other_root, 0.0, 0.0, 0.0),
+        cosmos_body_assign_frame_local(world.as_mut_ptr(), packed3, other_root, 0.0, 0.0, 0.0),
         COSMOS_FRAME_OK
     );
     assert_eq!(
-        cosmos_separation_between_bodies(&world, packed3, packed, sep.as_mut_ptr()),
+        cosmos_separation_between_bodies(world.as_ptr(), packed3, packed, sep.as_mut_ptr()),
         mps_cosmos::ffi::COSMOS_FRAME_DIFFERENT_ROOT,
         "different trees have no common coordinates"
     );
 
     // After detaching the frame scope it goes back to the root-frame path.
-    assert_eq!(cosmos_body_detach_frame(&mut world, packed), 1);
+    assert_eq!(cosmos_body_detach_frame(world.as_mut_ptr(), packed), 1);
     assert_eq!(
-        cosmos_body_detach_frame(&mut world, packed),
+        cosmos_body_detach_frame(world.as_mut_ptr(), packed),
         0,
         "detaching twice returns 0"
     );
-    assert_eq!(cosmos_body_frame_id(&world, packed), 0);
+    assert_eq!(cosmos_body_frame_id(world.as_ptr(), packed), 0);
 }
 
 // ---------------------------------------------------------------------------
@@ -1094,29 +1689,29 @@ fn frame_name_roundtrips_and_clears() {
         cosmos_frame_name_out, cosmos_frame_set_name,
     };
 
-    let mut world = empty_world();
-    mps_cosmos::ffi::cosmos_register_world(&mut world);
-    let root = cosmos_frame_add_root(&mut world);
+    let world = empty_world();
+    let mut world = CosmosWorldGuard::new(world);
+    let root = cosmos_frame_add_root(world.as_mut_ptr());
 
     // No name set yet: length 0, and reading writes 0 bytes.
-    assert_eq!(cosmos_frame_name_len(&world, root), 0);
+    assert_eq!(cosmos_frame_name_len(world.as_ptr(), root), 0);
     let mut buf = [0u8; 64];
     assert_eq!(
-        cosmos_frame_name_out(&world, root, buf.as_mut_ptr(), buf.len() as u32),
+        cosmos_frame_name_out(world.as_ptr(), root, buf.as_mut_ptr(), buf.len() as u32),
         0
     );
 
     // A multi-byte UTF-8 name: the length counts **bytes**, not characters.
     let name = "猎户臂 0 号星域";
     assert_eq!(
-        cosmos_frame_set_name(&mut world, root, name.as_ptr(), name.len() as u32),
+        cosmos_frame_set_name(world.as_mut_ptr(), root, name.as_ptr(), name.len() as u32),
         COSMOS_FRAME_OK
     );
     let byte_len = name.len() as i64;
     assert!(byte_len > 0);
-    assert_eq!(cosmos_frame_name_len(&world, root), byte_len);
+    assert_eq!(cosmos_frame_name_len(world.as_ptr(), root), byte_len);
     assert_eq!(
-        cosmos_frame_name_out(&world, root, buf.as_mut_ptr(), buf.len() as u32),
+        cosmos_frame_name_out(world.as_ptr(), root, buf.as_mut_ptr(), buf.len() as u32),
         byte_len
     );
     assert_eq!(&buf[..byte_len as usize], name.as_bytes());
@@ -1124,7 +1719,7 @@ fn frame_name_roundtrips_and_clears() {
     // **Not a single byte is written when the buffer is too small**: a half-written UTF-8 sequence is harder to find than an empty buffer.
     let mut tiny = [0xAAu8; 4];
     assert_eq!(
-        cosmos_frame_name_out(&world, root, tiny.as_mut_ptr(), 4),
+        cosmos_frame_name_out(world.as_ptr(), root, tiny.as_mut_ptr(), 4),
         byte_len,
         "it still returns the full length so the caller can grow the buffer"
     );
@@ -1135,21 +1730,21 @@ fn frame_name_roundtrips_and_clears() {
 
     // Both the empty string and null mean clear, and afterwards the two cannot be told apart.
     assert_eq!(
-        cosmos_frame_set_name(&mut world, root, name.as_ptr(), 0),
+        cosmos_frame_set_name(world.as_mut_ptr(), root, name.as_ptr(), 0),
         COSMOS_FRAME_OK,
         "length 0 = clear"
     );
-    assert_eq!(cosmos_frame_name_len(&world, root), 0);
+    assert_eq!(cosmos_frame_name_len(world.as_ptr(), root), 0);
     assert_eq!(
-        cosmos_frame_set_name(&mut world, root, std::ptr::null(), 0),
+        cosmos_frame_set_name(world.as_mut_ptr(), root, std::ptr::null(), 0),
         COSMOS_FRAME_OK,
         "null = clear (idempotent)"
     );
 
     // Frame does not exist: the length function returns -1 and the setter returns UNKNOWN_FRAME.
-    assert_eq!(cosmos_frame_name_len(&world, 9999), -1);
+    assert_eq!(cosmos_frame_name_len(world.as_ptr(), 9999), -1);
     assert_eq!(
-        cosmos_frame_set_name(&mut world, 9999, b"x".as_ptr(), 1),
+        cosmos_frame_set_name(world.as_mut_ptr(), 9999, b"x".as_ptr(), 1),
         COSMOS_FRAME_UNKNOWN_FRAME
     );
 }
@@ -1161,18 +1756,18 @@ fn frame_name_rejects_invalid_utf8() {
         COSMOS_FRAME_OK, cosmos_frame_add_root, cosmos_frame_name_len, cosmos_frame_set_name,
     };
 
-    let mut world = empty_world();
-    mps_cosmos::ffi::cosmos_register_world(&mut world);
-    let root = cosmos_frame_add_root(&mut world);
+    let world = empty_world();
+    let mut world = CosmosWorldGuard::new(world);
+    let root = cosmos_frame_add_root(world.as_mut_ptr());
 
     // 0xFF is an illegal leading byte in UTF-8.
     let bad = [0xFFu8, 0xFE];
     assert_ne!(
-        cosmos_frame_set_name(&mut world, root, bad.as_ptr(), bad.len() as u32),
+        cosmos_frame_set_name(world.as_mut_ptr(), root, bad.as_ptr(), bad.len() as u32),
         COSMOS_FRAME_OK
     );
     assert_eq!(
-        cosmos_frame_name_len(&world, root),
+        cosmos_frame_name_len(world.as_ptr(), root),
         0,
         "a rejection leaves no half-built state"
     );
@@ -1180,10 +1775,10 @@ fn frame_name_rejects_invalid_utf8() {
     // A legal two-byte sequence (`e-acute` = C3 A9) passes.
     let good = "é";
     assert_eq!(
-        cosmos_frame_set_name(&mut world, root, good.as_ptr(), good.len() as u32),
+        cosmos_frame_set_name(world.as_mut_ptr(), root, good.as_ptr(), good.len() as u32),
         COSMOS_FRAME_OK
     );
-    assert_eq!(cosmos_frame_name_len(&world, root), 2);
+    assert_eq!(cosmos_frame_name_len(world.as_ptr(), root), 2);
 }
 
 /// Renaming **takes no part in any computation**: the name changes, yet the state stepped afterwards must be bit-identical.
@@ -1196,7 +1791,7 @@ fn frame_name_does_not_affect_dynamics() {
     use mps_cosmos::world::OrbitIntegration;
 
     let build = |with_name: bool| {
-        let mut world = CosmosWorld::new(CosmosWorldConfig {
+        let world = CosmosWorld::new(CosmosWorldConfig {
             gravity: Vector::ZERO,
             dt: 1.0,
             solver_iterations: 4,
@@ -1207,13 +1802,13 @@ fn frame_name_does_not_affect_dynamics() {
             verlet_substeps: 1,
             ..CosmosWorldConfig::default()
         });
-        mps_cosmos::ffi::cosmos_register_world(&mut world);
-        let root = cosmos_frame_add_root(&mut world);
-        let planet = cosmos_frame_add_child(&mut world, root, 1e26, 0.0, 0.0);
+        let mut world = CosmosWorldGuard::new(world);
+        let root = cosmos_frame_add_root(world.as_mut_ptr());
+        let planet = cosmos_frame_add_child(world.as_mut_ptr(), root, 1e26, 0.0, 0.0);
         if with_name {
             let name = "Earth";
             assert_eq!(
-                cosmos_frame_set_name(&mut world, planet, name.as_ptr(), name.len() as u32),
+                cosmos_frame_set_name(world.as_mut_ptr(), planet, name.as_ptr(), name.len() as u32),
                 COSMOS_FRAME_OK
             );
         }
@@ -1221,7 +1816,7 @@ fn frame_name_does_not_affect_dynamics() {
         let (idx, generation) = sat.into_raw_parts();
         let packed = ((idx as u64) << 32 | generation as u64) + 1;
         assert_eq!(
-            cosmos_body_assign_frame_local(&mut world, packed, planet, 7.0e6, 0.0, 0.0),
+            cosmos_body_assign_frame_local(world.as_mut_ptr(), packed, planet, 7.0e6, 0.0, 0.0),
             COSMOS_FRAME_OK
         );
         (world, sat)
@@ -1261,26 +1856,16 @@ mod astronomy_catalogue {
         cosmos_world_register_exoplanet_gravity, cosmos_world_register_stellar_gravity,
     };
     use mps_cosmos::galaxy::MILKY_WAY_NAME;
-    use mps_cosmos::world::CosmosWorld;
     use rapier3d::prelude::Vector;
 
+    use super::CosmosWorldGuard;
     use crate::cosmos_fixtures::world;
-
-    /// Take a `*mut` view of a pointer (borrowed in place in the test, never stored across statements).
-    ///
-    /// The FFI entries only dereference an address the live-world registry knows,
-    /// so the stack world is recorded here. It is not destroyed through the FFI:
-    /// dropping the local frees it.
-    fn ptr(w: &mut CosmosWorld) -> *mut CosmosWorld {
-        mps_cosmos::ffi::cosmos_register_world(w);
-        w as *mut _
-    }
 
     #[test]
     fn catalogue_entries_build_and_register() {
-        let mut w = world();
-        mps_cosmos::ffi::cosmos_register_world(&mut w);
-        let p = ptr(&mut w);
+        let w = world();
+        let mut w = CosmosWorldGuard::new(w);
+        let p = w.as_mut_ptr();
 
         // galaxy = 0 -> build a Universe -> Domain -> Galaxy skeleton yourself.
         let stars = cosmos_world_build_nearby_stars(p, 0);
@@ -1329,9 +1914,9 @@ mod astronomy_catalogue {
     /// interpretation. This assertion pins "you must go through this entry point to convert".
     #[test]
     fn celestial_root_position_converts_frame_local_to_root() {
-        let mut w = world();
-        mps_cosmos::ffi::cosmos_register_world(&mut w);
-        let p = ptr(&mut w);
+        let w = world();
+        let mut w = CosmosWorldGuard::new(w);
+        let p = w.as_mut_ptr();
         cosmos_world_build_nearby_stars(p, 0);
         cosmos_world_register_stellar_gravity(p, 0);
         let count = cosmos_world_celestial_count(p);
@@ -1374,9 +1959,9 @@ mod astronomy_catalogue {
     /// The `galaxy` argument is 1-based: passing a real frame id reuses that frame instead of creating a second Milky Way.
     #[test]
     fn galaxy_argument_is_one_based_and_reused() {
-        let mut w = world();
-        mps_cosmos::ffi::cosmos_register_world(&mut w);
-        let p = ptr(&mut w);
+        let w = world();
+        let mut w = CosmosWorldGuard::new(w);
+        let p = w.as_mut_ptr();
         // Build it once first (the self-built skeleton) to obtain a galaxy frame.
         assert_eq!(cosmos_world_build_nearby_stars(p, 0), 30);
         let galaxy_frame = w
@@ -1420,8 +2005,8 @@ fn frame_handle_zero_does_not_address_the_root() {
     use mps_cosmos::ffi::cosmos_frame_level;
     use mps_cosmos::frames::FrameLevel;
 
-    let mut world = empty_world();
-    mps_cosmos::ffi::cosmos_register_world(&mut world);
+    let world = empty_world();
+    let mut world = CosmosWorldGuard::new(world);
     let root = world
         .frames_mut()
         .graph_mut()
@@ -1430,13 +2015,13 @@ fn frame_handle_zero_does_not_address_the_root() {
 
     mps_formula::error::clear_error();
     assert!(
-        cosmos_frame_level(&world, 1) >= 0,
+        cosmos_frame_level(world.as_ptr(), 1) >= 0,
         "frame handle 1 must resolve to the root and report its level"
     );
 
     mps_formula::error::clear_error();
     assert_eq!(
-        cosmos_frame_level(&world, 0),
+        cosmos_frame_level(world.as_ptr(), 0),
         -2,
         "handle 0 must not be decoded as frame 0"
     );
@@ -1519,13 +2104,13 @@ fn world_save_refuses_an_unnameable_celestial_source() {
 
     let root = snapshot_root("save_unnameable_source");
     let path = root.join("w.mpsworld");
-    let mut world = empty_world();
-    mps_cosmos::ffi::cosmos_register_world(&mut world);
+    let world = empty_world();
+    let mut world = CosmosWorldGuard::new(world);
     world.add_celestial(CelestialSource::new(&HOST_BODY, 0));
 
     clear_error();
     let text = path.to_str().expect("utf-8 path");
-    let rc = cosmos_world_save(&world, text.as_ptr(), text.len() as u32);
+    let rc = cosmos_world_save(world.as_ptr(), text.as_ptr(), text.len() as u32);
 
     assert_eq!(
         rc, COSMOS_FRAME_WORLD_UNREPRESENTABLE,
@@ -1552,13 +2137,13 @@ fn world_save_refuses_an_unnameable_central_body() {
 
     let root = snapshot_root("save_unnameable_central");
     let path = root.join("w.mpsworld");
-    let mut world = empty_world();
-    mps_cosmos::ffi::cosmos_register_world(&mut world);
+    let world = empty_world();
+    let mut world = CosmosWorldGuard::new(world);
     world.set_central_body(Some(&HOST_BODY));
 
     clear_error();
     let text = path.to_str().expect("utf-8 path");
-    let rc = cosmos_world_save(&world, text.as_ptr(), text.len() as u32);
+    let rc = cosmos_world_save(world.as_ptr(), text.as_ptr(), text.len() as u32);
 
     assert_eq!(rc, COSMOS_FRAME_WORLD_UNREPRESENTABLE);
     assert_ne!(error_code(), ERR_OK);
@@ -1582,20 +2167,20 @@ fn world_roundtrip_keeps_a_named_celestial_identity() {
 
     let root = snapshot_root("world_named_celestial");
     let path = root.join("w.mpsworld");
-    let mut world = empty_world();
-    mps_cosmos::ffi::cosmos_register_world(&mut world);
+    let world = empty_world();
+    let mut world = CosmosWorldGuard::new(world);
     world.set_central_body(Some(star));
     world.add_celestial(CelestialSource::new(star, 0));
 
     clear_error();
     let text = path.to_str().expect("utf-8 path");
-    let rc = cosmos_world_save(&world, text.as_ptr(), text.len() as u32);
+    let rc = cosmos_world_save(world.as_ptr(), text.as_ptr(), text.len() as u32);
     assert_eq!(rc, 0, "a nameable world must save (rc={rc})");
     assert_eq!(error_code(), ERR_OK);
 
-    let mut restored = empty_world();
-    mps_cosmos::ffi::cosmos_register_world(&mut restored);
-    let rc = cosmos_world_load(&mut restored, text.as_ptr(), text.len() as u32);
+    let restored = empty_world();
+    let mut restored = CosmosWorldGuard::new(restored);
+    let rc = cosmos_world_load(restored.as_mut_ptr(), text.as_ptr(), text.len() as u32);
     assert_eq!(rc, 0, "the archive must load back (rc={rc})");
     assert_eq!(error_code(), ERR_OK);
 
@@ -1631,8 +2216,8 @@ fn domain_restore_out_exposes_angular_velocity_loss() {
 
     let root = snapshot_root("restore_out");
     let store = DomainStore::new(&root);
-    let mut world = empty_world();
-    mps_cosmos::ffi::cosmos_register_world(&mut world);
+    let world = empty_world();
+    let mut world = CosmosWorldGuard::new(world);
     let universe = world
         .frames_mut()
         .graph_mut()
@@ -1681,7 +2266,7 @@ fn domain_restore_out_exposes_angular_velocity_loss() {
     let text = v5.to_str().expect("utf-8 path");
     let mut report = CosmosDomainRestoreReport::default();
     let rc = cosmos_domain_restore_out(
-        &mut world,
+        world.as_mut_ptr(),
         frame_arg,
         text.as_ptr(),
         text.len() as u32,
@@ -1701,7 +2286,7 @@ fn domain_restore_out_exposes_angular_velocity_loss() {
     let text = v4_path.to_str().expect("utf-8 path");
     let mut report = CosmosDomainRestoreReport::default();
     let rc = cosmos_domain_restore_out(
-        &mut world,
+        world.as_mut_ptr(),
         frame_arg,
         text.as_ptr(),
         text.len() as u32,
@@ -1730,9 +2315,10 @@ fn domain_restore_out_exposes_angular_velocity_loss() {
 #[test]
 fn insert_body_reports_zero_on_failure() {
     use mps_cosmos::ffi::{
-        cosmos_satellite_builder, cosmos_world_insert_body,
+        cosmos_builder_destroy, cosmos_satellite_builder, cosmos_world_insert_body,
         cosmos_world_insert_body_as_gravity_source,
     };
+    use mps_formula::error::{ERR_INVALID_ARGUMENT, clear_error, error_code};
     use std::ptr;
 
     let b = cosmos_satellite_builder(1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0);
@@ -1742,6 +2328,16 @@ fn insert_body_reports_zero_on_failure() {
         0,
         "a null world must report the documented failure value 0"
     );
+    clear_error();
+    cosmos_builder_destroy(b);
+    assert_eq!(
+        error_code(),
+        ERR_INVALID_ARGUMENT,
+        "the failed insert consumed and retired its builder"
+    );
+    let rebuilt = cosmos_satellite_builder(1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0);
+    assert_ne!(rebuilt, b, "a consumed shell must never be reused");
+    cosmos_builder_destroy(rebuilt);
 
     let b = cosmos_satellite_builder(1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0);
     assert_eq!(
@@ -1750,10 +2346,10 @@ fn insert_body_reports_zero_on_failure() {
         "the gravity-source variant uses the same failure value"
     );
 
-    let mut world = empty_world();
-    mps_cosmos::ffi::cosmos_register_world(&mut world);
+    let world = empty_world();
+    let mut world = CosmosWorldGuard::new(world);
     assert_eq!(
-        cosmos_world_insert_body(&mut world, ptr::null_mut()),
+        cosmos_world_insert_body(world.as_mut_ptr(), ptr::null_mut()),
         0,
         "a null builder is a failure, not a silent success"
     );
@@ -1873,13 +2469,13 @@ fn belt_near_query_refuses_a_foreign_frame() {
 /// exactly the origin the S-type planet frame ends up with.
 #[test]
 fn star_system_build_agrees_with_the_star_position_export() {
-    let mut world = empty_world();
-    mps_cosmos::ffi::cosmos_register_world(&mut world);
-    let galaxy = cosmos_frame_add_root(&mut world);
+    let world = empty_world();
+    let mut world = CosmosWorldGuard::new(world);
+    let galaxy = cosmos_frame_add_root(world.as_mut_ptr());
     assert_ne!(galaxy, 0, "a root frame must be created");
     // The root is level 0; a barycentre must hang from a galaxy, so demote by building a
     // galaxy under the root and using that.
-    let galaxy_child = cosmos_frame_add_child_leveled(&mut world, galaxy, 0.0, 0.0, 0.0, 2);
+    let galaxy_child = cosmos_frame_add_child_leveled(world.as_mut_ptr(), galaxy, 0.0, 0.0, 0.0, 2);
     assert_ne!(galaxy_child, 0);
 
     let stars = [
@@ -1889,7 +2485,7 @@ fn star_system_build_agrees_with_the_star_position_export() {
     let mut barycenter = 0u32;
     let mut system = 0u32;
     let code = cosmos_star_system_build(
-        &mut world,
+        world.as_mut_ptr(),
         galaxy_child,
         MU_SOLAR,
         stars.as_ptr(),
@@ -1898,8 +2494,8 @@ fn star_system_build_agrees_with_the_star_position_export() {
         &mut system,
     );
     assert_eq!(code, ERR_OK, "the system must build");
-    assert_eq!(cosmos_frame_level(&world, barycenter), 4);
-    assert_eq!(cosmos_frame_level(&world, system), 5);
+    assert_eq!(cosmos_frame_level(world.as_ptr(), barycenter), 4);
+    assert_eq!(cosmos_frame_level(world.as_ptr(), system), 5);
 
     // The star anchor the host can query, and the S-type planet built on it, must agree.
     let mut anchor = CosmosStarAnchor {
@@ -1926,7 +2522,7 @@ fn star_system_build_agrees_with_the_star_position_export() {
     let mut planet = 0u32;
     assert_eq!(
         cosmos_star_system_attach_planet(
-            &mut world,
+            world.as_mut_ptr(),
             system,
             anchor.x,
             anchor.y,
@@ -1935,12 +2531,12 @@ fn star_system_build_agrees_with_the_star_position_export() {
         ),
         ERR_OK
     );
-    assert_eq!(cosmos_frame_level(&world, planet), 6);
+    assert_eq!(cosmos_frame_level(world.as_ptr(), planet), 6);
 
     // A P-type planet attaches at the barycentre.
     let mut p_type = 0u32;
     assert_eq!(
-        cosmos_star_system_attach_planet(&mut world, system, 0.0, 0.0, 0.0, &mut p_type),
+        cosmos_star_system_attach_planet(world.as_mut_ptr(), system, 0.0, 0.0, 0.0, &mut p_type),
         ERR_OK
     );
     assert_ne!(p_type, planet);
@@ -1949,14 +2545,14 @@ fn star_system_build_agrees_with_the_star_position_export() {
 /// A system without stars is refused before any frame is created.
 #[test]
 fn star_system_rejects_an_empty_star_list() {
-    let mut world = empty_world();
-    mps_cosmos::ffi::cosmos_register_world(&mut world);
-    let root = cosmos_frame_add_root(&mut world);
+    let world = empty_world();
+    let mut world = CosmosWorldGuard::new(world);
+    let root = cosmos_frame_add_root(world.as_mut_ptr());
     let mut barycenter = 0u32;
     let mut system = 0u32;
     assert_eq!(
         cosmos_star_system_build(
-            &mut world,
+            world.as_mut_ptr(),
             root,
             MU_SOLAR,
             std::ptr::null(),
@@ -1974,9 +2570,9 @@ fn star_system_rejects_an_empty_star_list() {
 /// reports zero bytes rather than an error.
 #[test]
 fn exact_anchor_round_trips_through_the_c_abi() {
-    let mut world = empty_world();
-    mps_cosmos::ffi::cosmos_register_world(&mut world);
-    let root = cosmos_frame_add_root(&mut world);
+    let world = empty_world();
+    let mut world = CosmosWorldGuard::new(world);
+    let root = cosmos_frame_add_root(world.as_mut_ptr());
 
     // 1e21 m + 123456.789 m, encoded the way the archive encodes it.
     let anchor = mps_cosmos::storage::StoredCoord::Galaxy([
@@ -1988,7 +2584,12 @@ fn exact_anchor_round_trips_through_the_c_abi() {
     let mut encoded = Vec::new();
     anchor.encode(&mut encoded);
     assert_eq!(
-        cosmos_frame_set_exact_anchor(&mut world, root, encoded.as_ptr(), encoded.len() as u32),
+        cosmos_frame_set_exact_anchor(
+            world.as_mut_ptr(),
+            root,
+            encoded.as_ptr(),
+            encoded.len() as u32
+        ),
         ERR_OK
     );
 
@@ -1996,7 +2597,7 @@ fn exact_anchor_round_trips_through_the_c_abi() {
     let mut out = [0u8; 64];
     assert_eq!(
         cosmos_frame_exact_anchor_out(
-            &world,
+            world.as_ptr(),
             root,
             out.as_mut_ptr(),
             out.len() as u32,
@@ -2012,11 +2613,11 @@ fn exact_anchor_round_trips_through_the_c_abi() {
     );
 
     // A frame with no anchor is not an error; it simply reports nothing.
-    let other = cosmos_frame_add_root(&mut world);
+    let other = cosmos_frame_add_root(world.as_mut_ptr());
     let mut none_written = 1u32;
     assert_eq!(
         cosmos_frame_exact_anchor_out(
-            &world,
+            world.as_ptr(),
             other,
             out.as_mut_ptr(),
             out.len() as u32,
@@ -2029,7 +2630,7 @@ fn exact_anchor_round_trips_through_the_c_abi() {
     // A capacity that cannot hold it is reported instead of a partial write.
     let mut written = 0u32;
     assert_eq!(
-        cosmos_frame_exact_anchor_out(&world, root, out.as_mut_ptr(), 2, &mut written),
+        cosmos_frame_exact_anchor_out(world.as_ptr(), root, out.as_mut_ptr(), 2, &mut written),
         COSMOS_SPEC_TRUNCATED
     );
 }
@@ -2038,9 +2639,9 @@ fn exact_anchor_round_trips_through_the_c_abi() {
 /// answers 0 rather than a made-up class.
 #[test]
 fn body_class_round_trips_through_the_c_abi() {
-    let mut world = empty_world();
-    mps_cosmos::ffi::cosmos_register_world(&mut world);
-    let galaxy = cosmos_frame_add_root(&mut world);
+    let world = empty_world();
+    let mut world = CosmosWorldGuard::new(world);
+    let galaxy = cosmos_frame_add_root(world.as_mut_ptr());
     let mut b = satellite_builder(900.0, Vector::ZERO, Vector::ZERO, 1.0);
     b = b.gravity_scale(0.0);
     let body = world.insert_body(b);
@@ -2052,14 +2653,14 @@ fn body_class_round_trips_through_the_c_abi() {
 
     // Declare an S-type planet around star 1 of the galaxy frame.
     assert_eq!(
-        cosmos_body_set_class(&mut world, packed, 2, galaxy, 1),
+        cosmos_body_set_class(world.as_mut_ptr(), packed, 2, galaxy, 1),
         ERR_OK
     );
     let mut tag = 0u32;
     let mut frame = 0u32;
     let mut star = -1i32;
     assert_eq!(
-        cosmos_body_class_out(&world, packed, &mut tag, &mut frame, &mut star),
+        cosmos_body_class_out(world.as_ptr(), packed, &mut tag, &mut frame, &mut star),
         1,
         "a declared body reports 1"
     );
@@ -2079,14 +2680,14 @@ fn body_class_round_trips_through_the_c_abi() {
     let mut frame2 = 99u32;
     let mut star2 = 99i32;
     assert_eq!(
-        cosmos_body_class_out(&world, other, &mut tag2, &mut frame2, &mut star2),
+        cosmos_body_class_out(world.as_ptr(), other, &mut tag2, &mut frame2, &mut star2),
         0
     );
     assert_eq!(tag2, 99, "an absent class must not touch the outputs");
 
     // An unknown tag is rejected instead of being mapped to something plausible.
     assert_eq!(
-        cosmos_body_set_class(&mut world, packed, 9, galaxy, 0),
+        cosmos_body_set_class(world.as_mut_ptr(), packed, 9, galaxy, 0),
         ERR_INVALID_ARGUMENT
     );
 }
@@ -2185,12 +2786,12 @@ fn atmosphere_model_override_validates_its_codes_and_round_trips() {
     };
     use mps_formula::error::{ERR_INVALID_ARGUMENT, ERR_NULL_POINTER, clear_error, error_code};
 
-    let mut world = empty_world();
-    mps_cosmos::ffi::cosmos_register_world(&mut world);
+    let world = empty_world();
+    let mut world = CosmosWorldGuard::new(world);
     // A world that never set one infers the planet from the central body.
     clear_error();
     assert_eq!(
-        cosmos_world_atmosphere_model(&world),
+        cosmos_world_atmosphere_model(world.as_ptr()),
         COSMOS_ATMOSPHERE_INFER,
         "an untouched world must report the inference"
     );
@@ -2211,13 +2812,13 @@ fn atmosphere_model_override_validates_its_codes_and_round_trips() {
     // An unknown code is refused and the setting does not move.
     for code in [-9, 4, 99, i32::MAX] {
         assert_eq!(
-            cosmos_world_set_atmosphere_model(&mut world, code),
+            cosmos_world_set_atmosphere_model(world.as_mut_ptr(), code),
             0,
             "code {code} must be refused"
         );
         assert_eq!(error_code(), ERR_INVALID_ARGUMENT);
         assert_eq!(
-            cosmos_world_atmosphere_model(&world),
+            cosmos_world_atmosphere_model(world.as_ptr()),
             COSMOS_ATMOSPHERE_INFER,
             "a refused write must not land"
         );
@@ -2232,12 +2833,12 @@ fn atmosphere_model_override_validates_its_codes_and_round_trips() {
         COSMOS_ATMOSPHERE_INFER,
     ] {
         assert_eq!(
-            cosmos_world_set_atmosphere_model(&mut world, code),
+            cosmos_world_set_atmosphere_model(world.as_mut_ptr(), code),
             1,
             "code {code} must be accepted"
         );
         assert_eq!(error_code(), ERR_OK);
-        assert_eq!(cosmos_world_atmosphere_model(&world), code);
+        assert_eq!(cosmos_world_atmosphere_model(world.as_ptr()), code);
     }
 }
 
@@ -2249,8 +2850,8 @@ fn apply_body_burn_writes_mass_and_rejects_a_zero_direction() {
     use mps_formula::error::{ERR_INVALID_ARGUMENT, ERR_OK, error_code};
     use mps_formula::ffi::Vec3;
 
-    let mut world = empty_world();
-    mps_cosmos::ffi::cosmos_register_world(&mut world);
+    let world = empty_world();
+    let mut world = CosmosWorldGuard::new(world);
     let body = world.insert_body(satellite_builder(1000.0, Vector::ZERO, Vector::ZERO, 0.1));
     let packed = {
         let (idx, generation) = rapier3d::prelude::RigidBodyHandle::into_raw_parts(body);
@@ -2260,7 +2861,7 @@ fn apply_body_burn_writes_mass_and_rejects_a_zero_direction() {
     let mut out_mass = 0.0_f64;
     assert_eq!(
         cosmos_apply_body_burn(
-            &mut world,
+            world.as_mut_ptr(),
             packed,
             200.0,
             300.0,
@@ -2287,7 +2888,7 @@ fn apply_body_burn_writes_mass_and_rejects_a_zero_direction() {
         z: 0.0,
     };
     assert_eq!(
-        cosmos_body_linvel_out(&world, packed, &mut linvel),
+        cosmos_body_linvel_out(world.as_ptr(), packed, &mut linvel),
         1,
         "the velocity read must succeed"
     );
@@ -2301,7 +2902,7 @@ fn apply_body_burn_writes_mass_and_rejects_a_zero_direction() {
     let mut untouched = 123.0_f64;
     assert_eq!(
         cosmos_apply_body_burn(
-            &mut world,
+            world.as_mut_ptr(),
             packed,
             200.0,
             300.0,
@@ -2321,35 +2922,180 @@ fn apply_body_burn_writes_mass_and_rejects_a_zero_direction() {
     assert_eq!(world.body_mass(body).expect("body"), mass_before);
 }
 
-/// Destroying a world twice must not free the allocation the second time.
-///
-/// The second call reports `ERR_INVALID_ARGUMENT` and leaves the process able
-/// to create another world.
+/// Destroying a world retires its address forever. Rebuilding cannot reanimate
+/// the old handle or let operations on it affect the replacement world.
 #[test]
 fn world_destroy_twice_is_not_a_double_free() {
     use mps_cosmos::ffi::{
-        cosmos_world_create, cosmos_world_destroy, cosmos_world_dynamic_body_count,
+        cosmos_satellite_builder, cosmos_world_create, cosmos_world_destroy,
+        cosmos_world_dynamic_body_snapshot_count, cosmos_world_insert_body,
     };
-    use mps_formula::error::{ERR_INVALID_ARGUMENT, error_code};
+    use mps_formula::error::{ERR_INVALID_ARGUMENT, clear_error, error_code};
+
+    eprintln!(
+        "quarantined shell sizes: CosmosWorld={} bytes, CosmosRigidBodyBuilder={} bytes",
+        std::mem::size_of::<CosmosWorld>(),
+        std::mem::size_of::<mps_cosmos::bodies::CosmosRigidBodyBuilder>()
+    );
 
     let world = cosmos_world_create(0.01, 4, 1, 1, 1, 0.0);
     assert!(!world.is_null());
-    assert_eq!(
-        cosmos_world_dynamic_body_count(world),
-        0,
-        "a serialized live-handle query must succeed before destruction"
-    );
+    let builder = cosmos_satellite_builder(1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0);
+    assert_ne!(cosmos_world_insert_body(world, builder), 0);
+    assert_eq!(cosmos_world_dynamic_body_snapshot_count(world), 1);
     cosmos_world_destroy(world);
+    clear_error();
     cosmos_world_destroy(world);
-    assert_eq!(error_code(), ERR_INVALID_ARGUMENT);
-
-    assert_eq!(cosmos_world_dynamic_body_count(world), 0);
     assert_eq!(error_code(), ERR_INVALID_ARGUMENT);
 
     let again = cosmos_world_create(0.01, 4, 1, 1, 1, 0.0);
     assert!(!again.is_null(), "a later create must still succeed");
-    assert_eq!(cosmos_world_dynamic_body_count(again), 0);
+    assert_ne!(again, world, "the retired allocation must stay quarantined");
+    assert_eq!(cosmos_world_dynamic_body_snapshot_count(again), 0);
+
+    clear_error();
+    assert_eq!(cosmos_world_dynamic_body_snapshot_count(world), 0);
+    assert_eq!(error_code(), ERR_INVALID_ARGUMENT);
+    clear_error();
+    cosmos_world_destroy(world);
+    assert_eq!(error_code(), ERR_INVALID_ARGUMENT);
+    assert_eq!(
+        cosmos_world_dynamic_body_snapshot_count(again),
+        0,
+        "rejecting the stale handle must not damage its replacement"
+    );
+
     cosmos_world_destroy(again);
+
+    // Churn makes allocator reuse likely in the unsafe baseline. Every fresh
+    // allocation must instead avoid the original quarantined address.
+    for _ in 0..32 {
+        let churned = cosmos_world_create(0.01, 4, 1, 1, 1, 0.0);
+        assert!(!churned.is_null());
+        assert_ne!(churned, world);
+        clear_error();
+        assert_eq!(cosmos_world_dynamic_body_snapshot_count(world), 0);
+        assert_eq!(error_code(), ERR_INVALID_ARGUMENT);
+        assert_eq!(cosmos_world_dynamic_body_snapshot_count(churned), 0);
+        cosmos_world_destroy(churned);
+    }
+}
+
+/// A value manually reconstructed at a retired address is not dropped by the
+/// rejected registration. This forces the exact same-address case that normal
+/// Box churn can no longer produce after quarantine.
+#[test]
+fn retired_world_reregistration_does_not_drop_reused_value() {
+    use mps_cosmos::ffi::{
+        cosmos_register_world, cosmos_world_create, cosmos_world_destroy,
+        cosmos_world_dynamic_body_snapshot_count, cosmos_world_is_registered,
+    };
+    use mps_formula::error::{ERR_INVALID_ARGUMENT, clear_error, error_code};
+
+    let world = cosmos_world_create(0.01, 4, 1, 1, 1, 0.0);
+    assert!(!world.is_null());
+    cosmos_world_destroy(world);
+
+    // SAFETY: destroy retained this allocated but uninitialized shell. The test
+    // initializes it with a new value, owns that value until the final manual
+    // drop, and never deallocates the quarantined shell.
+    unsafe { world.write(empty_world()) };
+    unsafe { &mut *world }.insert_body(satellite_builder(1.0, Vector::ZERO, Vector::ZERO, 0.1));
+
+    clear_error();
+    // SAFETY: this deliberately exercises the owning entry at a retired
+    // address. Registration rejects it before taking ownership or accessing
+    // the manually reconstructed value.
+    unsafe { cosmos_register_world(world) };
+    assert_eq!(error_code(), ERR_INVALID_ARGUMENT);
+    assert!(!cosmos_world_is_registered(world));
+    assert_eq!(
+        unsafe { &*world }.bodies().len(),
+        1,
+        "rejected owning registration must not drop the reused value"
+    );
+    clear_error();
+    assert_eq!(cosmos_world_dynamic_body_snapshot_count(world), 0);
+    assert_eq!(error_code(), ERR_INVALID_ARGUMENT);
+
+    // SAFETY: the test initialized this value above and has not dropped it yet.
+    // Only its nested resources are released; the shell remains quarantined.
+    unsafe { std::ptr::drop_in_place(world) };
+}
+
+/// Dropping an owning guard retires its raw address and rejects later queries.
+#[test]
+fn owned_world_guard_drop_rejects_the_old_address() {
+    use mps_cosmos::ffi::{cosmos_world_dynamic_body_snapshot_count, cosmos_world_is_registered};
+    use mps_formula::error::{ERR_INVALID_ARGUMENT, clear_error, error_code};
+
+    let mut world = CosmosWorldGuard::new(empty_world());
+    let ptr = world.as_mut_ptr();
+    assert!(cosmos_world_is_registered(ptr));
+    assert_eq!(cosmos_world_dynamic_body_snapshot_count(ptr), 0);
+
+    drop(world);
+    assert!(!cosmos_world_is_registered(ptr));
+    clear_error();
+    assert_eq!(cosmos_world_dynamic_body_snapshot_count(ptr), 0);
+    assert_eq!(error_code(), ERR_INVALID_ARGUMENT);
+}
+
+/// Explicit destroy and the owning guard's drop coordinate through retirement.
+#[test]
+fn owned_world_destroy_and_guard_drop_do_not_double_drop() {
+    use mps_cosmos::ffi::{
+        cosmos_world_destroy, cosmos_world_dynamic_body_snapshot_count, cosmos_world_is_registered,
+    };
+    use mps_formula::error::{ERR_INVALID_ARGUMENT, clear_error, error_code};
+
+    let mut world = CosmosWorldGuard::new(empty_world());
+    world.insert_body(satellite_builder(1.0, Vector::ZERO, Vector::ZERO, 0.1));
+    let ptr = world.as_mut_ptr();
+    assert_eq!(cosmos_world_dynamic_body_snapshot_count(ptr), 1);
+
+    cosmos_world_destroy(ptr);
+    assert!(!cosmos_world_is_registered(ptr));
+    clear_error();
+    assert_eq!(cosmos_world_dynamic_body_snapshot_count(ptr), 0);
+    assert_eq!(error_code(), ERR_INVALID_ARGUMENT);
+    drop(world);
+}
+
+/// A retired guard address cannot be registered again, so an old raw handle
+/// cannot address a replacement object reconstructed in the same shell.
+#[test]
+fn reused_owned_world_address_cannot_reanimate_an_old_handle() {
+    use mps_cosmos::ffi::{
+        cosmos_register_world, cosmos_world_dynamic_body_snapshot_count, cosmos_world_is_registered,
+    };
+    use mps_formula::error::{ERR_INVALID_ARGUMENT, clear_error, error_code};
+
+    let mut world = CosmosWorldGuard::new(empty_world());
+    let ptr = world.as_mut_ptr();
+    drop(world);
+
+    // SAFETY: guard drop retained this allocated but uninitialized shell. The
+    // test initializes one replacement and drops it before returning.
+    unsafe {
+        ptr.write(empty_world());
+        (&mut *ptr).insert_body(satellite_builder(1.0, Vector::ZERO, Vector::ZERO, 0.1));
+    }
+
+    clear_error();
+    // SAFETY: this artificial same-address owning registration is rejected
+    // before it can take ownership of or access the replacement value.
+    unsafe { cosmos_register_world(ptr) };
+    assert_eq!(error_code(), ERR_INVALID_ARGUMENT);
+    assert!(!cosmos_world_is_registered(ptr));
+
+    clear_error();
+    assert_eq!(cosmos_world_dynamic_body_snapshot_count(ptr), 0);
+    assert_eq!(error_code(), ERR_INVALID_ARGUMENT);
+    // SAFETY: the rejected registration and stale query leave the replacement
+    // initialized and owned by this test.
+    assert_eq!(unsafe { &*ptr }.bodies().len(), 1);
+    unsafe { ptr.drop_in_place() };
 }
 
 /// A misaligned address must be rejected by a cheap entry without a crash.
@@ -2364,36 +3110,55 @@ fn world_step_rejects_a_misaligned_pointer() {
     assert_eq!(error_code(), ERR_INVALID_ARGUMENT);
 }
 
-/// Destroying a builder twice must not free it the second time.
+/// Destroy and consumption both retire a builder address without making later
+/// builders stale or letting old handles mutate the destination world.
 #[test]
 fn builder_destroy_twice_is_not_a_double_free() {
     use mps_cosmos::ffi::{
         cosmos_builder_destroy, cosmos_satellite_builder, cosmos_world_create,
-        cosmos_world_destroy, cosmos_world_insert_body,
+        cosmos_world_destroy, cosmos_world_dynamic_body_snapshot_count, cosmos_world_insert_body,
     };
     use mps_formula::error::{ERR_INVALID_ARGUMENT, error_code};
 
-    let builder = cosmos_satellite_builder(1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0);
-    assert!(!builder.is_null());
-    cosmos_builder_destroy(builder);
-    cosmos_builder_destroy(builder);
+    let destroyed = cosmos_satellite_builder(1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0);
+    assert!(!destroyed.is_null());
+    cosmos_builder_destroy(destroyed);
+    cosmos_builder_destroy(destroyed);
     assert_eq!(error_code(), ERR_INVALID_ARGUMENT);
 
-    let fresh = cosmos_satellite_builder(1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0);
+    let after_destroy = cosmos_satellite_builder(1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0);
+    assert_ne!(after_destroy, destroyed);
     let world = cosmos_world_create(0.01, 4, 1, 1, 1, 0.0);
-    let body = cosmos_world_insert_body(world, fresh);
+    assert_eq!(cosmos_world_insert_body(world, destroyed), 0);
+    assert_eq!(cosmos_world_dynamic_body_snapshot_count(world), 0);
+    let body = cosmos_world_insert_body(world, after_destroy);
     assert_ne!(
         body, 0,
         "builder ownership transfers on successful insertion"
     );
     assert_eq!(
-        mps_cosmos::ffi::cosmos_world_dynamic_body_count(world),
+        mps_cosmos::ffi::cosmos_world_dynamic_body_snapshot_count(world),
         1,
         "a serialized world operation succeeds after builder ownership transfer"
     );
+
+    let after_consume = cosmos_satellite_builder(2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0);
+    assert_ne!(after_consume, after_destroy);
+    cosmos_builder_destroy(after_destroy);
+    assert_eq!(error_code(), ERR_INVALID_ARGUMENT);
+    assert_eq!(
+        cosmos_world_dynamic_body_snapshot_count(world),
+        1,
+        "a consumed stale handle cannot affect the new builder or world"
+    );
+    assert_ne!(cosmos_world_insert_body(world, after_consume), 0);
+    assert_eq!(cosmos_world_dynamic_body_snapshot_count(world), 2);
+    assert_eq!(cosmos_world_insert_body(world, after_destroy), 0);
+    assert_eq!(cosmos_world_dynamic_body_snapshot_count(world), 2);
+
     cosmos_world_destroy(world);
     assert_eq!(
-        mps_cosmos::ffi::cosmos_world_dynamic_body_count(world),
+        mps_cosmos::ffi::cosmos_world_dynamic_body_snapshot_count(world),
         0,
         "an operation after serialized destruction is rejected"
     );

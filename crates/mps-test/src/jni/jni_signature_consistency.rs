@@ -8,9 +8,9 @@
 //! `import static org.polaris2023.mps.MPSNative.*;` so the unqualified native
 //! calls still resolve. The declarations are hand-maintained copies of
 //! `org.polaris2023.mps.MPSNative`. The Rust side of that contract is not
-//! hand-written: every entry point is one `jni!` / `jni_e_c` / `jni_space!`
-//! invocation in `crates/mps-jni/src`, and the macro is what emits the exported
-//! `Java_org_polaris2023_mps_MPSNative_<name>` symbol.
+//! hand-written: macro entries are `jni!` / `jni_e_c` / `jni_space!`
+//! invocations in `crates/mps-jni/src`, while the four literal exports share
+//! the generator's hand-written export ledger with their link/type guard.
 //!
 //! The canonical list therefore comes from the macros, not from a second copy of
 //! the declarations: [`gen_java_natives`] is the parser `cargo run -p xtask --
@@ -160,8 +160,18 @@ mod tests {
     fn java_type(ty: &str) -> Option<String> {
         let compact = ty.split_whitespace().collect::<String>();
         match compact.as_str() {
-            "long" | "boolean" | "double" | "int" | "void" | "String" | "Object" | "byte[]"
-            | "double[]" | "long[]" | "boolean[]" => Some(compact),
+            "long"
+            | "boolean"
+            | "double"
+            | "int"
+            | "void"
+            | "String"
+            | "Object"
+            | "java.nio.ByteBuffer"
+            | "byte[]"
+            | "double[]"
+            | "long[]"
+            | "boolean[]" => Some(compact),
             _ => None,
         }
     }
@@ -226,18 +236,15 @@ mod tests {
         methods
     }
 
-    /// The canonical declaration list, keyed by method name.
-    ///
-    /// Two Rust exports with the same Java name would make this map lossy — and
-    /// would mean `export_name` collides at link time — so duplicates are a
-    /// failure of their own.
-    fn canonical_declarations() -> BTreeMap<String, gen_java_natives::NativeDecl> {
+    /// Scan the production JNI tree and reject parser gaps, unregistered
+    /// literal exports and same-owner duplicate names.
+    fn canonical_scan() -> gen_java_natives::Scan {
         let jni_src = project_root().join("crates/mps-jni/src");
         let scan = gen_java_natives::scan(&jni_src);
 
         assert!(
             scan.unparsed.is_empty(),
-            "the canonical JNI parser could not read {} macro invocation(s) in {}:\n{}",
+            "the canonical JNI scanner rejected {} item(s) in {}:\n{}",
             scan.unparsed.len(),
             jni_src.display(),
             scan.unparsed
@@ -257,8 +264,16 @@ mod tests {
             "mps-jni declares the same Java method twice: {duplicates:?}"
         );
 
-        scan.declarations
+        scan
+    }
+
+    /// The `MPSNative` declaration list, keyed by method name. Other Java
+    /// owners have separate JNI symbols and must not overwrite these entries.
+    fn canonical_declarations() -> BTreeMap<String, gen_java_natives::NativeDecl> {
+        canonical_scan()
+            .declarations
             .into_iter()
+            .filter(|declaration| declaration.owner == gen_java_natives::JavaOwner::MpsNative)
             .map(|declaration| (declaration.name.clone(), declaration))
             .collect()
     }
@@ -305,8 +320,8 @@ mod tests {
                     .any(|(name, _)| *name == method.name)
                 {
                     failures.push(format!(
-                        "{scenario}: declares `{}`, which no `jni!` / `jni_e_c` / \
-                         `jni_space!` invocation exports",
+                        "{scenario}: declares `{}`, which no macro invocation or \
+                         hand-written export ledger entry exports",
                         method.signature()
                     ));
                 }
@@ -422,6 +437,110 @@ mod tests {
             failures.is_empty(),
             "quickstart/export drift:\n{}",
             failures.join("\n")
+        );
+    }
+
+    /// Every ledger entry reaches exactly its Java owner's canonical source.
+    /// The expected declarations come from the ledger itself, not a second
+    /// test-side symbol/signature table.
+    #[test]
+    fn hand_written_exports_reach_their_canonical_java_sources() {
+        use gen_java_natives::JavaOwner;
+
+        let scan = canonical_scan();
+        let ledger = gen_java_natives::hand_written_declarations();
+        assert!(
+            !ledger.is_empty(),
+            "the hand-written ledger must not be empty"
+        );
+
+        for owner in [JavaOwner::MpsNative, JavaOwner::RapierConnect] {
+            let source = gen_java_natives::canonical_source_for(&scan, owner);
+            let methods = parse_java_methods(&source, Path::new("canonical.java"));
+            for declaration in ledger.iter().filter(|entry| entry.owner == owner) {
+                assert!(
+                    scan.declarations.contains(declaration),
+                    "the real scan dropped hand-written declaration {}",
+                    declaration.signature()
+                );
+                let expected = Method {
+                    name: declaration.name.clone(),
+                    ret: declaration.ret.clone(),
+                    args: declaration.args.iter().map(|(ty, _)| ty.clone()).collect(),
+                };
+                assert!(
+                    methods.contains(&expected),
+                    "the canonical source for {owner:?} dropped {}",
+                    declaration.signature()
+                );
+            }
+        }
+    }
+
+    /// An in-memory parser negative must see only its own macro declarations,
+    /// even when it also contains a literal export known to the real ledger.
+    #[test]
+    fn in_memory_scan_does_not_inject_hand_written_declarations() {
+        let scan = gen_java_natives::scan_text(
+            r#"
+(@ty void) => { () };
+jni!(void memoryOnly() { });
+#[unsafe(export_name="Java_org_polaris2023_mps_MPSNative_abiLastErrorMessage")]
+pub extern "system" fn abiLastErrorMessage() {}
+"#,
+        );
+
+        assert!(scan.unparsed.is_empty(), "{:?}", scan.unparsed);
+        assert_eq!(scan.declarations.len(), 1);
+        assert_eq!(scan.declarations[0].name, "memoryOnly");
+        assert_eq!(
+            scan.declarations[0].owner,
+            gen_java_natives::JavaOwner::MpsNative
+        );
+    }
+
+    /// A fifth literal export cannot bypass the canonical/link/type guards by
+    /// omitting a ledger entry. The scanner reports its symbol and source line.
+    #[test]
+    fn unregistered_literal_jni_export_is_rejected() {
+        const SYMBOL: &str = "Java_org_polaris2023_mps_MPSNative_unregisteredFifth";
+        let scan = gen_java_natives::scan_text(&format!(
+            "#[unsafe(export_name=\"{SYMBOL}\")]\n\
+             pub extern \"system\" fn unregisteredFifth() {{}}\n"
+        ));
+
+        assert!(scan.declarations.is_empty());
+        assert_eq!(scan.unparsed.len(), 1, "{:?}", scan.unparsed);
+        assert_eq!(scan.unparsed[0].location, "<memory>:1");
+        assert_eq!(scan.unparsed[0].name, SYMBOL);
+        assert!(scan.unparsed[0].reason.contains("not registered"));
+    }
+
+    /// JNI short names are scoped by Java class. A cross-owner name is legal;
+    /// repeating that name on either individual owner is still a hard failure.
+    #[test]
+    fn duplicate_names_are_scoped_to_their_java_owner() {
+        use gen_java_natives::{JavaOwner, NativeDecl, Scan};
+
+        fn declaration(owner: JavaOwner) -> NativeDecl {
+            NativeDecl {
+                owner,
+                ret: "void".to_string(),
+                name: "sharedName".to_string(),
+                args: Vec::new(),
+            }
+        }
+
+        let mut scan = Scan::default();
+        scan.declarations.push(declaration(JavaOwner::MpsNative));
+        scan.declarations
+            .push(declaration(JavaOwner::RapierConnect));
+        assert!(scan.duplicate_names().is_empty());
+
+        scan.declarations.push(declaration(JavaOwner::MpsNative));
+        assert_eq!(
+            scan.duplicate_names(),
+            vec![(JavaOwner::MpsNative, "sharedName".to_string())]
         );
     }
 

@@ -1,7 +1,7 @@
 //! `mps_cosmos::bodies` tests -- migrated from `crates/mps-cosmos/src/bodies.rs`.
 
 #[cfg(test)]
-use mps_cosmos::bodies::{fixed_body_builder, satellite_builder};
+use mps_cosmos::bodies::{CosmosRigidBodyBuilder, fixed_body_builder, satellite_builder};
 #[cfg(test)]
 use rapier3d::prelude::{ColliderSet, Vector};
 
@@ -29,6 +29,22 @@ fn satellite_builder_sets_mass_and_kinematics() {
 fn fixed_builder_is_not_dynamic() {
     let body = fixed_body_builder(Vector::new(1.0, 2.0, 3.0)).build();
     assert!(body.is_fixed());
+}
+
+#[test]
+fn builder_quarantine_shell_is_pointer_sized_and_accessors_are_unchanged() {
+    assert_eq!(
+        std::mem::size_of::<CosmosRigidBodyBuilder>(),
+        std::mem::size_of::<usize>()
+    );
+
+    let mut builder =
+        CosmosRigidBodyBuilder::new(satellite_builder(1.0, Vector::ZERO, Vector::ZERO, 0.1));
+    builder.as_inner_mut().linear_damping = 0.125;
+    assert_eq!(builder.as_inner().linear_damping, 0.125);
+    let inner = builder.into_inner();
+    assert_eq!(inner.linear_damping, 0.125);
+    assert!(inner.build().is_dynamic());
 }
 
 /// Replays the full Java `SpaceWorld.step` call chain: create world -> insert star (fixed) + planet (satellite) -> advance -> read back.

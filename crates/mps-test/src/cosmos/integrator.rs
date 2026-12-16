@@ -1330,6 +1330,199 @@ fn frame_aware_force_offsets_preserve_sector_residuals_and_probe_basis() {
 }
 
 #[test]
+fn frame_aware_forces_preserve_domain_boundary_separation() {
+    use mps_cosmos::domain::{DomainIndex, DomainLattice};
+    use mps_cosmos::frames::{FrameGraph, FrameLevel};
+    use mps_cosmos::gravity::{CelestialSource, point_mass_acceleration};
+    use mps_cosmos::integrator::{FramePosition, FramePositionContext};
+    use mps_formula::celestial_data::CelestialBody;
+
+    let body = Box::leak(Box::new(CelestialBody {
+        name: "domain-boundary-point-mass",
+        gm: 1.0,
+        equatorial_radius: 0.0,
+        flattening: 0.0,
+        rotation_rate: 0.0,
+        j2: 0.0,
+        j3: 0.0,
+        j4: 0.0,
+        j5: 0.0,
+        j6: 0.0,
+        max_degree: 0,
+        c_coeffs: &[],
+        s_coeffs: &[],
+        ref_radius: 0.0,
+        surface_density: 0.0,
+        scale_height: 0.0,
+        solar_pressure_constant: 0.0,
+    }));
+    let lattice = DomainLattice::default_domain();
+    let gap = 2.0f64.powi(28);
+    let source_left = Position::new(lattice.edge() - gap, 0.0, 0.0);
+    let mut graph = FrameGraph::new();
+    let universe = graph.add_root_leveled(FrameLevel::Universe);
+    let left = graph
+        .add_domain(universe, lattice, DomainIndex::origin())
+        .unwrap();
+    let right = graph
+        .add_domain(universe, lattice, DomainIndex::new(1, 0, 0))
+        .unwrap();
+
+    let handle_probe = RigidBodyHandle::from_raw_parts(0, 0);
+    let handle_source = RigidBodyHandle::from_raw_parts(1, 0);
+    let n_body = [NBodySource::monopole(handle_source, 1.0)];
+    let source_positions = [Vector::ZERO; 2];
+    let source_rotations = [Rotation::IDENTITY; 2];
+    let source_pos_gm = [(Vector::ZERO, 1.0)];
+    let empty_celestial_frames: [Option<FramePosition>; 0] = [];
+    let empty_n_body_frames: [Option<FramePosition>; 0] = [];
+    let make_n_body_context = |probe_frame, endpoint| AccelContext {
+        celestials: &[],
+        n_body_sources: &n_body,
+        source_positions: &source_positions,
+        source_rotations: &source_rotations,
+        source_pos_gm: &source_pos_gm,
+        softening_sq: 0.0,
+        central_body: None,
+        sun_position: Vector::ZERO,
+        relativistic: mps_cosmos::world::RelativisticCorrection::None,
+        has_irregular_sources: false,
+        nb_parallel: false,
+        ff_simd: false,
+        frame_origin: Offset::ZERO,
+        frame_angular_velocity: Vector::ZERO,
+        celestial_positions: None,
+        frame_positions: Some(FramePositionContext {
+            graph: &graph,
+            probe_frame: Some(probe_frame),
+            celestial: &empty_celestial_frames,
+            n_body: endpoint,
+        }),
+        space_weather: None,
+        atmosphere_model: None,
+    };
+
+    let left_endpoint = [Some(FramePosition {
+        frame: Some(left),
+        position: source_left,
+    })];
+    let expected_toward_left = point_mass_acceleration(Offset::new(gap, 0.0, 0.0), 1.0);
+    assert!(expected_toward_left.x < 0.0);
+    let right_context = make_n_body_context(right, &left_endpoint);
+    assert_eq!(
+        total_acceleration(
+            Position::ORIGIN,
+            Vector::ZERO,
+            1.0,
+            handle_probe,
+            &right_context,
+            None,
+        ),
+        expected_toward_left
+    );
+
+    let right_endpoint = [Some(FramePosition {
+        frame: Some(right),
+        position: Position::ORIGIN,
+    })];
+    let left_context = make_n_body_context(left, &right_endpoint);
+    let expected_toward_right = point_mass_acceleration(Offset::new(-gap, 0.0, 0.0), 1.0);
+    assert_eq!(
+        total_acceleration(
+            source_left,
+            Vector::ZERO,
+            1.0,
+            handle_probe,
+            &left_context,
+            None,
+        ),
+        expected_toward_right,
+        "reversing source and probe must preserve the same boundary gap"
+    );
+
+    // Both endpoints are away from their domain origins. Localizing the
+    // source first rounds E + 1 to E and would erase the one-metre offset;
+    // the force must consume the exact lattice separation directly.
+    let boundary_probe = Position::new(lattice.edge(), 0.0, 0.0);
+    let boundary_source = Position::new(1.0, 0.0, 0.0);
+    let boundary_endpoint = [Some(FramePosition {
+        frame: Some(right),
+        position: boundary_source,
+    })];
+    let exact = graph
+        .separation(left, boundary_probe, right, boundary_source)
+        .unwrap();
+    assert_eq!(exact, Offset::new(-1.0, 0.0, 0.0));
+    assert_eq!(
+        graph
+            .position_in(left, boundary_source, right)
+            .unwrap()
+            .xyz()
+            .0
+            .to_bits(),
+        lattice.edge().to_bits(),
+        "the fixture must exercise the lossy source-localization path"
+    );
+    let boundary_context = make_n_body_context(left, &boundary_endpoint);
+    let expected_boundary = point_mass_acceleration(exact, 1.0);
+    assert!(expected_boundary.x > 0.0);
+    assert_eq!(
+        total_acceleration(
+            boundary_probe,
+            Vector::ZERO,
+            1.0,
+            handle_probe,
+            &boundary_context,
+            None,
+        ),
+        expected_boundary
+    );
+
+    // Celestial gravity consumes the same exact endpoint conversion rather
+    // than silently skipping the source after a PrecisionExhausted error.
+    let mut celestial = CelestialSource::new(body, 0);
+    celestial.frame = Some(left);
+    celestial.position = source_left.to_vector();
+    let celestials = [celestial];
+    let celestial_context = AccelContext {
+        celestials: &celestials,
+        n_body_sources: &[],
+        source_positions: &[],
+        source_rotations: &[],
+        source_pos_gm: &[],
+        softening_sq: 0.0,
+        central_body: None,
+        sun_position: Vector::ZERO,
+        relativistic: mps_cosmos::world::RelativisticCorrection::None,
+        has_irregular_sources: false,
+        nb_parallel: false,
+        ff_simd: false,
+        frame_origin: Offset::ZERO,
+        frame_angular_velocity: Vector::ZERO,
+        celestial_positions: None,
+        frame_positions: Some(FramePositionContext {
+            graph: &graph,
+            probe_frame: Some(right),
+            celestial: &left_endpoint,
+            n_body: &empty_n_body_frames,
+        }),
+        space_weather: None,
+        atmosphere_model: None,
+    };
+    assert_eq!(
+        total_acceleration(
+            Position::ORIGIN,
+            Vector::ZERO,
+            1.0,
+            handle_probe,
+            &celestial_context,
+            None,
+        ),
+        expected_toward_left
+    );
+}
+
+#[test]
 fn explicit_eclipse_uses_center_relative_geometry_and_is_translation_invariant() {
     use mps_cosmos::frames::{FrameGraph, FrameLevel};
     use mps_cosmos::gravity::CelestialSource;

@@ -51,7 +51,7 @@
 | 指标 | 数值 |
 | --- | --- |
 | 工作区 crate | 19 |
-| 测试数（`mps-test`，镜像全部 crate） | 2785 |
+| 测试数（`mps-test`，镜像全部 crate） | 2826 |
 | `mps-formula` 子模块（学科 + 科学家）/ 公开函数 | 147 / 979 |
 | `mps-core` C 导出（`pub extern "C"`） | 1142 |
 | `mps-cosmos` C 导出（`cosmos_*`） | 156 |

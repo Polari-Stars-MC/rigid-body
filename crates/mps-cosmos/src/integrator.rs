@@ -186,17 +186,16 @@ impl FramePositionContext<'_> {
         match (self.probe_frame, source.frame) {
             (None, None) => Some(Offset::between(probe, source.position)),
             (Some(probe_frame), Some(source_frame)) => {
-                // The pair query enforces the graph's precision budget and uses
-                // the integer sector path where available. For the actual force
-                // vector, localize only the source into the probe frame first;
-                // this keeps ordinary translated frames on the same small-scale
-                // arithmetic path as before while retaining sector residuals.
+                // The pair query enforces the graph's precision budget. A lattice
+                // separation must not be localized a second time: doing so can
+                // round away its residual. Ordinary translated frames keep the
+                // existing small-scale source-localization path below.
                 let exact = graph
                     .separation(probe_frame, probe, source_frame, source.position)
                     .ok()?;
                 let nca = graph.nearest_common_ancestor(probe_frame, source_frame)?;
-                if Self::sector_on_path(graph, probe_frame, nca)?
-                    || Self::sector_on_path(graph, source_frame, nca)?
+                if Self::lattice_on_path(graph, probe_frame, nca)?
+                    || Self::lattice_on_path(graph, source_frame, nca)?
                 {
                     if nca == probe_frame {
                         return Some(exact);
@@ -238,10 +237,10 @@ impl FramePositionContext<'_> {
         }
     }
 
-    fn sector_on_path(graph: &FrameGraph, mut frame: FrameId, ancestor: FrameId) -> Option<bool> {
+    fn lattice_on_path(graph: &FrameGraph, mut frame: FrameId, ancestor: FrameId) -> Option<bool> {
         while frame != ancestor {
             let current = graph.frame(frame)?;
-            if current.sector().is_some() {
+            if current.sector().is_some() || current.domain().is_some() {
                 return Some(true);
             }
             frame = current.parent()?;

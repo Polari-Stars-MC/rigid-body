@@ -12,9 +12,17 @@ use crate::prelude::*;
 jni_space!(int cosmosBodyTranslationOut(long world, long body, long out_translation) {
     let Some(w) = world_ref(world) else { return -1; };
     let Some(p) = w.body_translation(unpack_handle(body)) else { return -1; };
-    if let Some(out) = unsafe { pm::<Vec3>(out_translation).as_mut() } {
-        out.x = p.x; out.y = p.y; out.z = p.z;
+    // Preserve the established null-output no-op: a valid lookup reports
+    // success without writing or changing the error slot.
+    if out_translation == 0 {
+        return 1;
     }
+    let Some(out) = (unsafe {
+        checked_output_slice(pm::<Vec3>(out_translation), 1, "cosmosBodyTranslationOut output")
+    }) else {
+        return -1;
+    };
+    out[0].x = p.x; out[0].y = p.y; out[0].z = p.z;
     1
 });
 
@@ -23,9 +31,16 @@ jni_space!(int cosmosBodyTranslationOut(long world, long body, long out_translat
 jni_space!(int cosmosBodyLinvelOut(long world, long body, long out_linvel) {
     let Some(w) = world_ref(world) else { return -1; };
     let Some(v) = w.body_linvel(unpack_handle(body)) else { return -1; };
-    if let Some(out) = unsafe { pm::<Vec3>(out_linvel).as_mut() } {
-        out.x = v.x; out.y = v.y; out.z = v.z;
+    // Same compatibility contract as `cosmosBodyTranslationOut` above.
+    if out_linvel == 0 {
+        return 1;
     }
+    let Some(out) = (unsafe {
+        checked_output_slice(pm::<Vec3>(out_linvel), 1, "cosmosBodyLinvelOut output")
+    }) else {
+        return -1;
+    };
+    out[0].x = v.x; out[0].y = v.y; out[0].z = v.z;
     1
 });
 

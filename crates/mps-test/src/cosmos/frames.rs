@@ -749,25 +749,24 @@ mod tests {
             cosmos_world_frame_count,
         };
 
-        let mut w = world();
-        mps_cosmos::ffi::cosmos_register_world(&mut w);
+        let mut w = mps_cosmos::ffi::CosmosWorldGuard::new(world());
 
         // The shortest chain that declares the levels the rule talks about: an unannotated root
         // (the compatibility path for old graphs, which carries no level to compare against)
         // -> a Galaxy -> a Planet.
-        let root = cosmos_frame_add_root(&mut w);
-        let galaxy = cosmos_frame_add_child_leveled(&mut w, root, 1.0e26, 0.0, 0.0, 2);
-        let planet = cosmos_frame_add_child_leveled(&mut w, galaxy, 1.0e16, 0.0, 0.0, 6);
+        let root = cosmos_frame_add_root(w.as_mut_ptr());
+        let galaxy = cosmos_frame_add_child_leveled(w.as_mut_ptr(), root, 1.0e26, 0.0, 0.0, 2);
+        let planet = cosmos_frame_add_child_leveled(w.as_mut_ptr(), galaxy, 1.0e16, 0.0, 0.0, 6);
         assert_eq!(
             (root, galaxy, planet),
             (1, 2, 3),
             "the chain builds in order"
         );
-        assert_eq!(cosmos_world_frame_count(&w), 3);
+        assert_eq!(cosmos_world_frame_count(w.as_ptr()), 3);
 
         let mut out = 0u64;
         let status = cosmos_frame_add_satellite(
-            &mut w,
+            w.as_mut_ptr(),
             u64::from(planet),
             b"Moon".as_ptr(),
             b"Moon".len() as u32,
@@ -781,19 +780,19 @@ mod tests {
             out, 4,
             "out receives the 1-based frame id, not the 0-based index"
         );
-        assert_eq!(cosmos_world_frame_count(&w), 4);
+        assert_eq!(cosmos_world_frame_count(w.as_ptr()), 4);
         assert_eq!(
-            cosmos_frame_level(&w, out as u32),
+            cosmos_frame_level(w.as_ptr(), out as u32),
             7,
             "the new frame declares the satellite rank"
         );
 
         // The name that crossed the ABI as bytes comes back byte for byte.
-        let len = cosmos_frame_name_len(&w, out as u32);
+        let len = cosmos_frame_name_len(w.as_ptr(), out as u32);
         assert_eq!(len, 4, "the four bytes of \"Moon\" were stored");
         let mut buf = vec![0u8; len as usize];
         assert_eq!(
-            cosmos_frame_name_out(&w, out as u32, buf.as_mut_ptr(), len as u32),
+            cosmos_frame_name_out(w.as_ptr(), out as u32, buf.as_mut_ptr(), len as u32),
             len
         );
         assert_eq!(buf, b"Moon");
@@ -836,18 +835,17 @@ mod tests {
         use mps_formula::error::{ERR_INVALID_ARGUMENT, ERR_NULL_POINTER, error_code};
         use std::ptr;
 
-        let mut w = world();
-        mps_cosmos::ffi::cosmos_register_world(&mut w);
-        let root = cosmos_frame_add_root(&mut w);
-        let galaxy = cosmos_frame_add_child_leveled(&mut w, root, 1.0e26, 0.0, 0.0, 2);
-        let planet = cosmos_frame_add_child_leveled(&mut w, galaxy, 1.0e16, 0.0, 0.0, 6);
-        let before = cosmos_world_frame_count(&w);
+        let mut w = mps_cosmos::ffi::CosmosWorldGuard::new(world());
+        let root = cosmos_frame_add_root(w.as_mut_ptr());
+        let galaxy = cosmos_frame_add_child_leveled(w.as_mut_ptr(), root, 1.0e26, 0.0, 0.0, 2);
+        let planet = cosmos_frame_add_child_leveled(w.as_mut_ptr(), galaxy, 1.0e16, 0.0, 0.0, 6);
+        let before = cosmos_world_frame_count(w.as_ptr());
 
         // A parent that declares another level: a satellite orbits a planet, not a galaxy.
         let mut out = u64::MAX;
         assert_eq!(
             cosmos_frame_add_satellite(
-                &mut w,
+                w.as_mut_ptr(),
                 u64::from(galaxy),
                 b"Moon".as_ptr(),
                 4,
@@ -871,7 +869,7 @@ mod tests {
         let mut moon = 0u64;
         assert_eq!(
             cosmos_frame_add_satellite(
-                &mut w,
+                w.as_mut_ptr(),
                 u64::from(planet),
                 b"Moon".as_ptr(),
                 4,
@@ -885,7 +883,7 @@ mod tests {
         let mut out = u64::MAX;
         assert_eq!(
             cosmos_frame_add_satellite(
-                &mut w,
+                w.as_mut_ptr(),
                 moon,
                 b"Tiny".as_ptr(),
                 4,
@@ -905,7 +903,7 @@ mod tests {
             let mut out = u64::MAX;
             assert_eq!(
                 cosmos_frame_add_satellite(
-                    &mut w,
+                    w.as_mut_ptr(),
                     parent,
                     b"Ghost".as_ptr(),
                     5,
@@ -926,7 +924,7 @@ mod tests {
             let mut out = u64::MAX;
             assert_eq!(
                 cosmos_frame_add_satellite(
-                    &mut w,
+                    w.as_mut_ptr(),
                     u64::from(planet),
                     b"Bad".as_ptr(),
                     3,
@@ -947,7 +945,7 @@ mod tests {
         let mut out = u64::MAX;
         assert_eq!(
             cosmos_frame_add_satellite(
-                &mut w,
+                w.as_mut_ptr(),
                 u64::from(planet),
                 0xFFu8.to_le_bytes().as_ptr(),
                 1,
@@ -964,7 +962,7 @@ mod tests {
         // A null `out` is a caller bug, not "I do not want the id": the id has no other carrier.
         assert_eq!(
             cosmos_frame_add_satellite(
-                &mut w,
+                w.as_mut_ptr(),
                 u64::from(planet),
                 b"Moon".as_ptr(),
                 4,
@@ -980,7 +978,7 @@ mod tests {
         // Every refusal above must leave the graph untouched: the one satellite created in the
         // middle of this test is the only frame that was added.
         assert_eq!(
-            cosmos_world_frame_count(&w),
+            cosmos_world_frame_count(w.as_ptr()),
             before + 1,
             "a refused satellite must not allocate a frame"
         );
@@ -1931,6 +1929,352 @@ mod tests {
         assert_eq!(back.xyz().1.to_bits(), near_edge.xyz().1.to_bits());
         assert_eq!(back.xyz().2.to_bits(), near_edge.xyz().2.to_bits());
     }
+
+    #[test]
+    fn domain_boundary_preserves_exact_gap_in_both_directions() {
+        use mps_cosmos::domain::{DomainIndex, DomainLattice};
+
+        let lattice = DomainLattice::default_domain();
+        let edge = lattice.edge();
+        let gap = 2.0f64.powi(28);
+        let mut g = FrameGraph::new();
+        let universe = g.add_root_leveled(FrameLevel::Universe);
+        let left = g
+            .add_domain(universe, lattice, DomainIndex::origin())
+            .unwrap();
+        let right = g
+            .add_domain(universe, lattice, DomainIndex::new(1, 0, 0))
+            .unwrap();
+        let source = Position::new(edge - gap, 0.0, 0.0);
+
+        assert_eq!(
+            g.separation(left, source, right, Position::ORIGIN)
+                .unwrap()
+                .xyz()
+                .0
+                .to_bits(),
+            (-gap).to_bits()
+        );
+        assert_eq!(
+            g.separation(right, Position::ORIGIN, left, source)
+                .unwrap()
+                .xyz()
+                .0
+                .to_bits(),
+            gap.to_bits()
+        );
+
+        let in_right = g.position_in(right, source, left).unwrap();
+        assert_eq!(in_right.xyz().0.to_bits(), (-gap).to_bits());
+        let back = g.position_in(left, in_right, right).unwrap();
+        assert_eq!(back.xyz(), source.xyz());
+
+        // Descendant origins participate in the same compensated residual;
+        // they must not be lifted into the universe-scale f64 coordinates.
+        let child = g.add_child(left, Offset::new(gap, 0.0, 0.0), None).unwrap();
+        let child_local = Position::new(edge - 2.0 * gap, 0.0, 0.0);
+        assert_eq!(
+            g.separation(child, child_local, right, Position::ORIGIN)
+                .unwrap()
+                .xyz()
+                .0
+                .to_bits(),
+            (-gap).to_bits()
+        );
+        assert_eq!(
+            g.position_in(right, child_local, child)
+                .unwrap()
+                .xyz()
+                .0
+                .to_bits(),
+            (-gap).to_bits()
+        );
+    }
+
+    #[test]
+    fn domain_lattice_uses_index_delta_not_approximate_origins() {
+        use mps_cosmos::domain::{DomainIndex, DomainLattice};
+        use num_bigint::BigInt;
+        use num_traits::One;
+
+        let lattice = DomainLattice::default_domain();
+        let edge = lattice.edge();
+        let gap = 2.0f64.powi(28);
+        let big = BigInt::one() << 60u32;
+        let mut g = FrameGraph::new();
+        let universe = g.add_root_leveled(FrameLevel::Universe);
+        let left = g
+            .add_domain(universe, lattice, DomainIndex::new(big.clone(), 0, 0))
+            .unwrap();
+        let right = g
+            .add_domain(
+                universe,
+                lattice,
+                DomainIndex::new(big + BigInt::one(), 0, 0),
+            )
+            .unwrap();
+        assert_eq!(
+            g.frame(left).unwrap().origin(),
+            g.frame(right).unwrap().origin(),
+            "the adjacent indices intentionally share one rounded f64 origin"
+        );
+
+        let source = Position::new(edge - gap, 0.0, 0.0);
+        assert_eq!(
+            g.separation(left, source, right, Position::ORIGIN)
+                .unwrap()
+                .xyz()
+                .0
+                .to_bits(),
+            (-gap).to_bits()
+        );
+        assert_eq!(
+            g.separation(right, Position::ORIGIN, left, source)
+                .unwrap()
+                .xyz()
+                .0
+                .to_bits(),
+            gap.to_bits()
+        );
+        let in_right = g.position_in(right, source, left).unwrap();
+        assert_eq!(in_right.xyz().0.to_bits(), (-gap).to_bits());
+        assert_eq!(
+            g.position_in(left, in_right, right).unwrap().xyz(),
+            source.xyz()
+        );
+
+        // An inexact scaled delta must use the ordered transforms instead.
+        // Cancel the large origin at one endpoint so the expected edge is not
+        // rounded away by the assertion's own f64 arithmetic.
+        let minus_one = g
+            .add_domain(universe, lattice, DomainIndex::new(-1, 0, 0))
+            .unwrap();
+        let right_local = Position::new(-g.frame(right).unwrap().origin().xyz().0, 0.0, 0.0);
+        assert_eq!(
+            g.separation(right, right_local, minus_one, Position::ORIGIN)
+                .unwrap()
+                .xyz()
+                .0
+                .to_bits(),
+            edge.to_bits()
+        );
+        assert_eq!(
+            g.position_in(minus_one, right_local, right)
+                .unwrap()
+                .xyz()
+                .0
+                .to_bits(),
+            edge.to_bits()
+        );
+
+        // Origin edits are residual corrections to the exact lattice, not a
+        // reason to replace the index delta with the stored origin difference.
+        let origin_shift = 2.0f64.powi(88);
+        let right_origin = g.frame(right).unwrap().origin().to_vector();
+        assert!(g.set_origin(
+            right,
+            Offset::from_vector(right_origin + Vector::new(origin_shift, 0.0, 0.0))
+        ));
+        let shifted = edge + origin_shift;
+        assert_eq!(
+            g.separation(left, Position::ORIGIN, right, Position::ORIGIN)
+                .unwrap()
+                .xyz()
+                .0
+                .to_bits(),
+            (-shifted).to_bits()
+        );
+        assert_eq!(
+            g.separation(right, Position::ORIGIN, left, Position::ORIGIN)
+                .unwrap()
+                .xyz()
+                .0
+                .to_bits(),
+            shifted.to_bits()
+        );
+        assert_eq!(
+            g.position_in(right, Position::ORIGIN, left)
+                .unwrap()
+                .xyz()
+                .0
+                .to_bits(),
+            (-shifted).to_bits()
+        );
+    }
+
+    #[test]
+    fn domain_lattice_applies_origin_offsets_and_residuals_in_both_directions() {
+        use mps_cosmos::domain::{DomainIndex, DomainLattice};
+
+        let lattice = DomainLattice::new(10).unwrap();
+        let mut g = FrameGraph::new();
+        let universe = g.add_root_leveled(FrameLevel::Universe);
+        let left = g
+            .add_domain(universe, lattice, DomainIndex::new(-1, 0, 0))
+            .unwrap();
+        let right = g
+            .add_domain(universe, lattice, DomainIndex::new(2, 0, 0))
+            .unwrap();
+        let left_child = g
+            .add_child(left, Offset::new(3.0, -5.0, 7.0), None)
+            .unwrap();
+        let right_child = g
+            .add_child(right, Offset::new(11.0, -13.0, 17.0), None)
+            .unwrap();
+
+        let left_origin = g.frame(left).unwrap().origin().to_vector();
+        let right_origin = g.frame(right).unwrap().origin().to_vector();
+        assert!(g.set_origin(
+            left,
+            Offset::from_vector(left_origin + Vector::new(19.0, -23.0, 29.0))
+        ));
+        assert!(g.set_origin(
+            right,
+            Offset::from_vector(right_origin + Vector::new(31.0, -37.0, 41.0))
+        ));
+
+        let a = Position::new(43.0, -47.0, 53.0);
+        let b = Position::new(59.0, -61.0, 67.0);
+        // (-1 - 2) * 1024 + (left child - right child)
+        // + (left origin edit - right origin edit) + (a - b).
+        let expected = Vector::new(-3108.0, 36.0, -36.0);
+        assert_eq!(
+            g.separation(left_child, a, right_child, b)
+                .unwrap()
+                .to_vector(),
+            expected
+        );
+        assert_eq!(
+            g.separation(right_child, b, left_child, a)
+                .unwrap()
+                .to_vector(),
+            -expected
+        );
+
+        let in_right = g.position_in(right_child, a, left_child).unwrap();
+        assert_eq!(in_right.xyz(), (-3049.0, -25.0, 31.0));
+        assert_eq!(
+            g.position_in(left_child, in_right, right_child)
+                .unwrap()
+                .xyz(),
+            a.xyz()
+        );
+    }
+
+    #[test]
+    fn domain_lattice_falls_back_for_rotation() {
+        use mps_cosmos::domain::{DomainIndex, DomainLattice};
+
+        let lattice = DomainLattice::new(10).unwrap();
+        let mut g = FrameGraph::new();
+        let universe = g.add_root_leveled(FrameLevel::Universe);
+        let left = g
+            .add_domain(universe, lattice, DomainIndex::origin())
+            .unwrap();
+        let right = g
+            .add_domain(universe, lattice, DomainIndex::new(1, 0, 0))
+            .unwrap();
+        assert!(g.set_rotation(left, Rotation::from_rotation_z(std::f64::consts::FRAC_PI_2)));
+
+        let a = Position::new(1.0, 2.0, 3.0);
+        let b = Position::new(4.0, 5.0, 6.0);
+        let separated = g.separation(left, a, right, b).unwrap().to_vector();
+        assert_eq!(separated.x, -1030.0);
+        assert!((separated.y + 4.0).abs() < 1.0e-12);
+        assert_eq!(separated.z, -3.0);
+        let in_right = g.position_in(right, a, left).unwrap();
+        assert!((in_right.to_vector() - Vector::new(-1026.0, 1.0, 3.0)).length() < 1.0e-12);
+        let back = g.position_in(left, in_right, right).unwrap();
+        assert!((back.to_vector() - a.to_vector()).length() < 1.0e-12);
+    }
+
+    #[test]
+    fn domain_lattice_product_overflow_falls_back_to_ordered_transforms() {
+        use mps_cosmos::domain::{DomainIndex, DomainLattice};
+        use num_bigint::BigInt;
+        use num_traits::{One, ToPrimitive};
+
+        let lattice = DomainLattice::new(770).unwrap();
+        let unit = BigInt::one() << 252u32;
+        let mut g = FrameGraph::new();
+        let universe = g.add_root_leveled(FrameLevel::Universe);
+        let a = g
+            .add_domain(universe, lattice, DomainIndex::new(unit.clone() * 3, 0, 0))
+            .unwrap();
+        let b = g
+            .add_domain(universe, lattice, DomainIndex::new(-unit, 0, 0))
+            .unwrap();
+
+        let dx = BigInt::one() << 254u32;
+        assert!(dx.to_f64().unwrap().is_finite());
+        assert!((dx.to_f64().unwrap() * lattice.edge()).is_infinite());
+        let a_origin = g.frame(a).unwrap().origin().to_vector();
+        let b_origin = g.frame(b).unwrap().origin().to_vector();
+        assert!(
+            [a_origin.x, a_origin.y, a_origin.z]
+                .into_iter()
+                .all(f64::is_finite)
+        );
+        assert!(
+            [b_origin.x, b_origin.y, b_origin.z]
+                .into_iter()
+                .all(f64::is_finite)
+        );
+
+        // Each endpoint is exactly the universe origin. The unscaled index
+        // delta is exact, but its edge product is not; only the fallback can
+        // cancel the two finite origin/local pairs without forming infinity.
+        let a_local = Position::from_vector(-a_origin);
+        let b_local = Position::from_vector(-b_origin);
+        assert_eq!(g.separation(a, a_local, b, b_local).unwrap(), Offset::ZERO);
+        assert_eq!(
+            g.position_in(b, a_local, a).unwrap(),
+            Position::from_vector(-b_origin)
+        );
+        assert_eq!(
+            g.position_in(a, b_local, b).unwrap(),
+            Position::from_vector(-a_origin)
+        );
+    }
+
+    #[test]
+    fn domain_lattice_accumulator_overflow_falls_back_to_nca() {
+        use mps_cosmos::domain::{DomainIndex, DomainLattice};
+
+        let lattice = DomainLattice::new(1023).unwrap();
+        let edge = lattice.edge();
+        let mut g = FrameGraph::new();
+        let universe = g.add_root_leveled(FrameLevel::Universe);
+        let a = g
+            .add_domain(universe, lattice, DomainIndex::origin())
+            .unwrap();
+        let b = g
+            .add_domain(universe, lattice, DomainIndex::new(1, 0, 0))
+            .unwrap();
+        let child = g
+            .add_child(a, Offset::new(-f64::MAX, 0.0, 0.0), None)
+            .unwrap();
+        let a_local = Position::new(f64::MAX, 0.0, 0.0);
+        let b_local = Position::new(-edge, 0.0, 0.0);
+
+        // The finite -edge lattice and the negative descendant origin overflow
+        // when added in that order. The ordered transform first cancels each
+        // origin/local pair, so both endpoints are exactly the universe origin.
+        assert!((-edge - f64::MAX).is_infinite());
+        assert_eq!(
+            g.separation(child, a_local, b, b_local).unwrap(),
+            Offset::ZERO
+        );
+        assert_eq!(
+            g.separation(b, b_local, child, a_local).unwrap(),
+            Offset::ZERO
+        );
+        assert_eq!(
+            g.position_in(b, a_local, child).unwrap().xyz().0.to_bits(),
+            (-edge).to_bits()
+        );
+    }
+
     /// `translate_all` takes effect **exactly once per chain**: a frame at depth `d` must not shift by `d x offset`.
     ///
     /// `origin` is the displacement **relative to the parent frame**, and `origin_in_root` adds up the whole chain (**excluding the root frame**).

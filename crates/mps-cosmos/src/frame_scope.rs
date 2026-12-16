@@ -46,13 +46,16 @@
 
 use crate::frames::{Anchored, FrameError, FrameGraph, FrameId};
 use crate::offset::{Offset, Position};
-use rapier3d::prelude::{Group, InteractionGroups, InteractionTestMode, RigidBodyHandle, Vector};
+use rapier3d::prelude::{
+    Group, InteractionGroups, InteractionTestMode, RigidBodyHandle, Rotation, Vector,
+};
 
 /// The authoritative state of one in-frame body: in-frame coordinates + velocity.
 ///
-/// The velocity is measured **in this frame** (not in the root frame): they differ in a rotating frame, and `v_frame` is what the integrator advances;
-/// the root-frame velocity is obtained via `v_root = v_frame + ω×r_frame + v_origin`, where `v_origin`
-/// is the velocity the body's own frame declares for its origin (zero unless the caller set one).
+/// The velocity is measured **in this frame** (not in the root frame): they differ in a rotating frame, and `v_frame` is what the integrator advances.
+/// Each hop contributes `R * v_frame + ω×(R*r_frame) + v_origin` in its parent basis, with parent-basis `ω`; the root view also applies the root orientation.
+/// Only the source and target endpoint origin velocities participate; intermediate hops never accumulate them.
+/// Here `v_origin` is the velocity the body's own frame declares for its origin (zero unless the caller set one).
 ///
 /// # Why the frame and the coordinate are one field
 ///
@@ -342,46 +345,228 @@ impl FrameScope {
         Ok(state)
     }
 
-    /// The angular velocity of a body's frame (measured in the frame); zero when it has no frame or the frame does not rotate.
+    /// Convert a frame's parent-basis angular velocity into its local basis.
+    ///
+    /// Identity rotations and zero angular velocity return the stored vector
+    /// unchanged, preserving the existing rotation-free path bit for bit.
+    pub(crate) fn local_angular_velocity(&self, frame: FrameId) -> Vector {
+        self.graph
+            .frame(frame)
+            .map(|f| {
+                let omega = f.angular_velocity();
+                let rotation = f.rotation();
+                if omega == Vector::ZERO || rotation == Rotation::IDENTITY {
+                    omega
+                } else {
+                    rotation.inverse() * omega
+                }
+            })
+            .unwrap_or(Vector::ZERO)
+    }
+
+    /// The angular velocity of a body's frame in **local coordinates**; zero when it has no frame.
     pub fn angular_velocity_of(&self, handle: RigidBodyHandle) -> Vector {
         let Some(state) = self.state(handle) else {
             return Vector::ZERO;
         };
-        self.graph
-            .frame(state.frame())
-            .map(|f| f.angular_velocity())
-            .unwrap_or(Vector::ZERO)
+        self.local_angular_velocity(state.frame())
     }
 
     /// The **fictitious-force acceleration** of an in-frame body (Coriolis + centrifugal), added by the integrator after the force laws.
     ///
     /// A non-rotating frame returns [`Vector::ZERO`], so the caller needs no branch.
     pub fn inertial_acceleration(&self, state: FrameLocalState) -> Vector {
-        let omega = self
-            .graph
-            .frame(state.frame())
-            .map(|f| f.angular_velocity())
-            .unwrap_or(Vector::ZERO);
+        let omega = self.local_angular_velocity(state.frame());
         rotational_inertial_acceleration(omega, state.position().to_vector(), state.velocity)
     }
 
-    /// The velocity of an in-frame body in the **root frame**:
-    /// `v_root = v_frame + ω×r_frame + v_origin`.
+    /// Rebase a velocity through the nearest common ancestor of the two endpoint
+    /// parent bases. The three source terms stay separate until every one has
+    /// reached the target basis:
+    ///
+    /// - local velocity starts in the source frame and first crosses `R_source`;
+    /// - angular transport is `omega × (R_source * r)`, already in source-parent
+    ///   coordinates because `omega` is parent-basis;
+    /// - origin velocity is declared in that same source-parent basis.
+    ///
+    /// Only the source and target endpoint origin velocities are read. In
+    /// particular, no ancestor origin velocity is accumulated while walking the
+    /// rotation paths. Static ancestor rotations are ordinary basis changes;
+    /// the existing spinning-ancestor admission checks remain at the callers.
+    fn rebase_velocity(
+        &self,
+        source: FrameLocalState,
+        target: Anchored,
+    ) -> Result<Vector, FrameError> {
+        if source.frame() == target.frame() {
+            return Ok(source.velocity);
+        }
+        let rotate = |rotation: Rotation, vector: Vector| {
+            if rotation == Rotation::IDENTITY {
+                vector
+            } else {
+                rotation * vector
+            }
+        };
+
+        let source_data = self
+            .graph
+            .frame(source.frame())
+            .ok_or(FrameError::UnknownFrame)?;
+        let target_data = self
+            .graph
+            .frame(target.frame())
+            .ok_or(FrameError::UnknownFrame)?;
+        let source_parent = source_data.parent();
+        let target_parent = target_data.parent();
+        // A root has no parent basis. Its own rotation is the final world-view
+        // transform and is deliberately applied by `root_velocity`, not here.
+        let source_basis = source_parent.unwrap_or(source.frame());
+        let target_basis = target_parent.unwrap_or(target.frame());
+        let nca = self
+            .graph
+            .nearest_common_ancestor(source_basis, target_basis)
+            .ok_or(FrameError::DifferentRoot)?;
+
+        let source_rotation = source_data.rotation();
+        let (mut local, mut transport, mut origin) = if source_parent.is_some() {
+            (
+                rotate(source_rotation, source.velocity),
+                source_data
+                    .angular_velocity()
+                    .cross(rotate(source_rotation, source.position().to_vector())),
+                source_data.origin_velocity(),
+            )
+        } else {
+            (source.velocity, Vector::ZERO, Vector::ZERO)
+        };
+
+        // Lift each term independently from its actual basis to the NCA.
+        let mut current = source_basis;
+        let mut hops = 0u32;
+        while current != nca {
+            let frame = self.graph.frame(current).ok_or(FrameError::UnknownFrame)?;
+            current = frame.parent().ok_or(FrameError::DifferentRoot)?;
+            hops += 1;
+            if hops > crate::frames::MAX_FRAME_DEPTH {
+                return Err(FrameError::DepthExceeded);
+            }
+            let rotation = frame.rotation();
+            local = rotate(rotation, local);
+            transport = rotate(rotation, transport);
+            origin = rotate(rotation, origin);
+        }
+
+        // Lower in the exact reverse order. Do not add local velocity to angular
+        // transport before these rotations: their original bases differ.
+        let mut target_path = Vec::with_capacity(crate::frames::MAX_FRAME_DEPTH as usize);
+        current = target_basis;
+        hops = 0;
+        while current != nca {
+            let frame = self.graph.frame(current).ok_or(FrameError::UnknownFrame)?;
+            target_path.push(frame.rotation());
+            current = frame.parent().ok_or(FrameError::DifferentRoot)?;
+            hops += 1;
+            if hops > crate::frames::MAX_FRAME_DEPTH {
+                return Err(FrameError::DepthExceeded);
+            }
+        }
+        for rotation in target_path.into_iter().rev() {
+            let inverse = rotation.inverse();
+            local = rotate(inverse, local);
+            transport = rotate(inverse, transport);
+            origin = rotate(inverse, origin);
+        }
+
+        let (target_transport, target_origin) = if target_parent.is_some() {
+            let target_rotation = target_data.rotation();
+            let inverse = target_rotation.inverse();
+            local = rotate(inverse, local);
+            transport = rotate(inverse, transport);
+            origin = rotate(inverse, origin);
+            let radius = rotate(target_rotation, target.local().to_vector());
+            (
+                rotate(inverse, target_data.angular_velocity().cross(radius)),
+                rotate(inverse, target_data.origin_velocity()),
+            )
+        } else {
+            (Vector::ZERO, Vector::ZERO)
+        };
+        let velocity = (local + transport) + origin - target_transport - target_origin;
+        if velocity.x.is_finite() && velocity.y.is_finite() && velocity.z.is_finite() {
+            Ok(velocity)
+        } else {
+            Err(FrameError::NonFiniteOrigin)
+        }
+    }
+
+    /// The velocity of an in-frame body in the **world/root view**:
+    /// `v_parent = R * v_frame + ω×(R*r_frame) + v_origin`, composed through
+    /// the NCA and finally rotated by the root frame's own orientation.
     ///
     /// `v_origin` is the translational velocity **this frame itself** declares for its origin, relative
     /// to its parent ([`crate::frames::Frame::origin_velocity`]). It is caller-declared and defaults to
     /// zero; it is not inferred from the origin and it is **not** summed along the ancestor chain.
-    /// With the default the formula is bit-identical to `v_frame + ω×r_frame`.
+    /// For non-identity `R`, the local velocity is `R*v_frame` and the angular
+    /// transport is `ω×(R*r_frame)`, with `ω` in the parent basis. Only for an
+    /// identity rotation is the default-origin formula bit-identical to
+    /// `v_frame + ω×r_frame`.
     ///
     /// Writing back `translation` does not need it (a pose only needs a position), but arena read-back and host queries have to
     /// see the root-frame velocity, otherwise the illusion of "moving in the frame, still in the world" spreads into diagnostics.
     pub fn root_velocity(&self, state: FrameLocalState) -> Vector {
-        let (omega, origin_velocity) = self
+        let result: Result<Vector, FrameError> = (|| {
+            let root = self.graph.root_of(state.frame())?;
+            let root_position = self
+                .graph
+                .position_in(root, state.position(), state.frame())?;
+            let velocity = self.rebase_velocity(state, Anchored::new(root, root_position))?;
+            let rotation = self
+                .graph
+                .frame(root)
+                .ok_or(FrameError::UnknownFrame)?
+                .rotation();
+            Ok(if rotation == Rotation::IDENTITY {
+                velocity
+            } else {
+                rotation * velocity
+            })
+        })();
+        result.unwrap_or(Vector::new(f64::NAN, f64::NAN, f64::NAN))
+    }
+
+    /// Convert a world/root-view velocity into this state's local basis.
+    ///
+    /// This is the exact reverse operation order of [`Self::root_velocity`]:
+    /// undo the root orientation first, then run the same NCA rebase into the
+    /// target frame at its existing local position.
+    pub(crate) fn velocity_from_root(
+        &self,
+        state: FrameLocalState,
+        velocity: Vector,
+    ) -> Result<Vector, FrameError> {
+        let root = self.graph.root_of(state.frame())?;
+        let root_position = self
             .graph
-            .frame(state.frame())
-            .map(|f| (f.angular_velocity(), f.origin_velocity()))
-            .unwrap_or((Vector::ZERO, Vector::ZERO));
-        state.velocity + omega.cross(state.position().to_vector()) + origin_velocity
+            .position_in(root, state.position(), state.frame())?;
+        let rotation = self
+            .graph
+            .frame(root)
+            .ok_or(FrameError::UnknownFrame)?
+            .rotation();
+        let root_velocity = if rotation == Rotation::IDENTITY {
+            velocity
+        } else {
+            rotation.inverse() * velocity
+        };
+        let root_state =
+            FrameLocalState::from_anchored(Anchored::new(root, root_position), root_velocity);
+        self.rebase_velocity(root_state, state.anchored())
+    }
+
+    /// Whether this body's authoritative frame is frozen by domain lifecycle.
+    pub(crate) fn is_frozen(&self, handle: RigidBodyHandle) -> bool {
+        self.in_frozen_frame(handle)
     }
 
     fn in_frozen_frame(&self, handle: RigidBodyHandle) -> bool {
@@ -435,14 +620,15 @@ impl FrameScope {
     /// ancestor** and rebasing the velocity through the fictitious-force relation:
     ///
     /// ```text
-    /// v_inertial = v_old + (ω_old × r_old) + v_origin_old
-    /// v_new      = v_inertial − (ω_new × r_new) − v_origin_new
+    /// v_parent_old = R_old*v_old + ω_old×(R_old*r_old) + v_origin_old
+    /// v_new        = R_new⁻¹*v_parent_new − R_new⁻¹*(ω_new×(R_new*r_new) + v_origin_new)
     /// ```
     ///
     /// `v_origin` is the translational velocity **that frame itself** declares for its origin
     /// ([`crate::frames::Frame::origin_velocity`]), relative to its own parent. It is caller-declared
     /// and defaults to zero; it is not inferred from an orbit, and it is **not** summed along the
-    /// ancestor chain. The cross-product terms are the transport velocity of a point fixed in a
+    /// ancestor chain. Each endpoint's `ω` is expressed in its parent basis. The
+    /// cross-product terms are the transport velocity of a point fixed in a
     /// rotating frame. This rebasing keeps the same inertial velocity, merely described in another
     /// coordinate system. When neither frame rotates and both origin velocities stay at the default
     /// zero, it degenerates into a pure position conversion and the velocity is bit-identical.
@@ -479,18 +665,9 @@ impl FrameScope {
             .graph
             .position_in(new_frame, old.position(), old.frame())?;
 
-        // Velocity: lift into the inertial description with the old frame's own declared origin
-        // velocity, then drop into the new frame with that frame's own. Ancestors are not summed.
-        let motion_of = |f: FrameId| {
-            self.graph
-                .frame(f)
-                .map(|x| (x.angular_velocity(), x.origin_velocity()))
-                .unwrap_or((Vector::ZERO, Vector::ZERO))
-        };
-        let (omega_old, origin_old) = motion_of(old.frame());
-        let (omega_new, origin_new) = motion_of(new_frame);
-        let v_inertial = old.velocity + omega_old.cross(old.position().to_vector()) + origin_old;
-        let new_velocity = v_inertial - omega_new.cross(new_position.to_vector()) - origin_new;
+        // Velocity follows the graph's NCA discipline, with basis-aware
+        // local, angular-transport and endpoint-origin terms.
+        let new_velocity = self.rebase_velocity(old, Anchored::new(new_frame, new_position))?;
         if !new_position.is_finite()
             || !new_velocity.x.is_finite()
             || !new_velocity.y.is_finite()

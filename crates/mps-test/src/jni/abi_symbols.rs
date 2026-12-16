@@ -22,6 +22,67 @@ include!(concat!(env!("OUT_DIR"), "/abi_symbols.rs"));
 #[cfg(test)]
 mod tests {
     use super::{GATED, LINKABLE_COUNT, abi_symbol_addresses};
+    use crate::jni::jni_signature_consistency::gen_java_natives;
+
+    // The declaration and exact Rust type live in one ledger. These deliberately
+    // opaque foreign declarations repeat neither: their only job is to make the
+    // linker resolve each literal JNI symbol. The test below separately coerces
+    // the real Rust item to the ledger's exact function-pointer type.
+    macro_rules! link_hand_written_exports {
+        ($( {
+            function: $function:ident,
+            symbol: $symbol:literal,
+            owner: $owner:ident,
+            name: $name:literal,
+            ret: $ret:literal,
+            args: [$($args:tt)*],
+            rust_type: $rust_type:ty
+        } ),* $(,)?) => {
+            unsafe extern "system" {
+                $(
+                    #[allow(non_snake_case)]
+                    #[link_name = $symbol]
+                    fn $function();
+                )*
+            }
+        };
+    }
+
+    gen_java_natives::for_each_hand_written_export!(link_hand_written_exports);
+
+    macro_rules! assert_hand_written_export_types {
+        ($( {
+            function: $function:ident,
+            symbol: $symbol:literal,
+            owner: $owner:ident,
+            name: $name:literal,
+            ret: $ret:literal,
+            args: [$($args:tt)*],
+            rust_type: $rust_type:ty
+        } ),* $(,)?) => {{
+            $(
+                {
+                    let entry: $rust_type = mps::$function;
+                    assert_eq!(
+                        $function as *const () as usize,
+                        entry as *const () as usize,
+                        "`{}` must link to the same function as mps::{}",
+                        $symbol,
+                        stringify!($function),
+                    );
+                }
+            )*
+        }};
+    }
+
+    /// Every literal JNI export must both resolve under its published symbol
+    /// and coerce to its complete `extern "system"` JNI function-pointer type.
+    /// A renamed symbol is a link failure; any parameter/return drift is a
+    /// compile failure, including the injected `JNIEnv` and `jclass` arguments.
+    #[test]
+    fn hand_written_jni_exports_link_with_exact_fn_types() {
+        gen_java_natives::for_each_hand_written_export!(assert_hand_written_export_types);
+    }
 
     /// The table *is* the guard: if any declared symbol had been compiled out,
     /// this test would not link. The assertions here keep the array alive and

@@ -49,9 +49,103 @@ const DECLARING_MACROS: &[&str] = &["jni", "jni_e_c", "jni_space"];
 /// parameters and never appear in a fixture.
 const INJECTED_ARGS: &[&str] = &["env", "class"];
 
+/// The only hand-written JNI export ledger.
+///
+/// Each entry carries both sides of the contract: the Java declaration and the
+/// exact Rust function-pointer type. The declaration scanner and the link/type
+/// guard expand this same list, so a fifth literal export must be registered
+/// here before the canonical scan can pass.
+macro_rules! for_each_hand_written_export {
+    ($callback:ident) => {
+        $callback! {
+            {
+                function: abiLastErrorMessage,
+                symbol: "Java_org_polaris2023_mps_MPSNative_abiLastErrorMessage",
+                owner: MpsNative,
+                name: "abiLastErrorMessage",
+                ret: "String",
+                args: [],
+                rust_type: for<'env> extern "system" fn(
+                    ljni::JNIEnv<'env>,
+                    ljni::sys::jclass,
+                ) -> ljni::sys::jstring
+            },
+            {
+                function: RustMemoryFree,
+                symbol: "Java_org_polaris2023_mps_collision_rapier_RapierConnect_RustMemoryFree",
+                owner: RapierConnect,
+                name: "RustMemoryFree",
+                ret: "void",
+                args: [("long", "_handle")],
+                rust_type: for<'env> extern "system" fn(
+                    ljni::JNIEnv<'env>,
+                    ljni::sys::jclass,
+                    ljni::sys::jlong,
+                ) -> ()
+            },
+            {
+                function: worldGetArenaDirectByteBuffer,
+                symbol: "Java_org_polaris2023_mps_MPSNative_worldGetArenaDirectByteBuffer",
+                owner: MpsNative,
+                name: "worldGetArenaDirectByteBuffer",
+                ret: "java.nio.ByteBuffer",
+                args: [("long", "world")],
+                rust_type: for<'env> extern "system" fn(
+                    ljni::JNIEnv<'env>,
+                    ljni::sys::jclass,
+                    ljni::sys::jlong,
+                ) -> ljni::sys::jobject
+            },
+            {
+                function: cosmosWorldGetArenaDirectByteBuffer,
+                symbol: "Java_org_polaris2023_mps_MPSNative_cosmosWorldGetArenaDirectByteBuffer",
+                owner: MpsNative,
+                name: "cosmosWorldGetArenaDirectByteBuffer",
+                ret: "java.nio.ByteBuffer",
+                args: [("long", "world")],
+                rust_type: for<'env> extern "system" fn(
+                    ljni::JNIEnv<'env>,
+                    ljni::sys::jclass,
+                    ljni::sys::jlong,
+                ) -> ljni::sys::jobject
+            },
+        }
+    };
+}
+
+// The mirror invokes this re-export through its included module; xtask itself
+// invokes the locally defined macro directly.
+#[allow(unused_imports)]
+pub(crate) use for_each_hand_written_export;
+
+/// The Java class that owns a native declaration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum JavaOwner {
+    MpsNative,
+    RapierConnect,
+}
+
+impl JavaOwner {
+    fn binary_name(self) -> &'static str {
+        match self {
+            Self::MpsNative => "org.polaris2023.mps.MPSNative",
+            Self::RapierConnect => "org.polaris2023.mps.collision.rapier.RapierConnect",
+        }
+    }
+
+    fn output_name(self) -> &'static str {
+        match self {
+            Self::MpsNative => "MPSNative.natives.java",
+            Self::RapierConnect => "RapierConnect.natives.java",
+        }
+    }
+}
+
 /// One parsed `public static native` declaration, in Java spelling.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NativeDecl {
+    /// Java class whose `native` method resolves to the export.
+    pub owner: JavaOwner,
     /// Java return type, e.g. `long`, `void`, `double[]`.
     pub ret: String,
     /// Method name, i.e. the exported `Java_..._MPSNative_<name>` suffix.
@@ -88,8 +182,58 @@ impl NativeDecl {
     }
 }
 
-/// A macro invocation the scanner recognized as a declaration attempt but could
-/// not turn into a [`NativeDecl`]. Listed, never skipped silently.
+macro_rules! native_declarations_from_ledger {
+    ($( {
+        function: $function:ident,
+        symbol: $symbol:literal,
+        owner: $owner:ident,
+        name: $name:literal,
+        ret: $ret:literal,
+        args: [$(($java_ty:literal, $arg_name:literal)),* $(,)?],
+        rust_type: $rust_type:ty
+    } ),* $(,)?) => {
+        vec![$(
+            NativeDecl {
+                owner: JavaOwner::$owner,
+                ret: $ret.to_string(),
+                name: $name.to_string(),
+                args: vec![$(($java_ty.to_string(), $arg_name.to_string())),*],
+            }
+        ),*]
+    };
+}
+
+/// Declarations carried by the hand-written export ledger.
+///
+/// Only a real [`scan`] appends these to its result. Keeping the expansion
+/// available to the mirror lets it check every ledger entry without repeating
+/// the four declarations in a test-side table.
+#[doc(hidden)]
+pub fn hand_written_declarations() -> Vec<NativeDecl> {
+    for_each_hand_written_export!(native_declarations_from_ledger)
+}
+
+macro_rules! symbols_from_ledger {
+    ($( {
+        function: $function:ident,
+        symbol: $symbol:literal,
+        owner: $owner:ident,
+        name: $name:literal,
+        ret: $ret:literal,
+        args: [$($args:tt)*],
+        rust_type: $rust_type:ty
+    } ),* $(,)?) => {
+        vec![$($symbol),*]
+    };
+}
+
+fn hand_written_symbols() -> Vec<&'static str> {
+    for_each_hand_written_export!(symbols_from_ledger)
+}
+
+/// A macro invocation the scanner could not turn into a [`NativeDecl`], or a
+/// literal JNI export missing from the hand-written ledger. Listed, never
+/// skipped silently.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unparsed {
     /// `<file>:<line>` of the invocation.
@@ -125,14 +269,26 @@ impl Scan {
         out
     }
 
-    /// Names declared more than once across the whole crate.
-    pub fn duplicate_names(&self) -> Vec<String> {
-        let mut names: Vec<&str> = self.declarations.iter().map(|d| d.name.as_str()).collect();
+    /// Java owner/name pairs declared more than once across the whole crate.
+    ///
+    /// JNI's short export name includes the Java class, so equal method names
+    /// on different owners are legal. Equal names on one owner are not.
+    pub fn duplicate_names(&self) -> Vec<(JavaOwner, String)> {
+        let mut names: Vec<(JavaOwner, &str)> = self
+            .declarations
+            .iter()
+            .map(|declaration| (declaration.owner, declaration.name.as_str()))
+            .collect();
         names.sort_unstable();
         let mut duplicates = Vec::new();
         for window in names.windows(2) {
-            if window[0] == window[1] && duplicates.last().map(String::as_str) != Some(window[0]) {
-                duplicates.push(window[0].to_string());
+            if window[0] == window[1]
+                && duplicates
+                    .last()
+                    .map(|(owner, name): &(JavaOwner, String)| (*owner, name.as_str()))
+                    != Some(window[0])
+            {
+                duplicates.push((window[0].0, window[0].1.to_string()));
             }
         }
         duplicates
@@ -146,53 +302,88 @@ pub fn scan(dir: &Path) -> Scan {
     collect_rs_files(dir, &mut paths);
     paths.sort();
 
-    let mut sources = Vec::new();
-    for path in &paths {
-        if let Ok(text) = fs::read_to_string(path) {
-            sources.push((path, text));
-        }
-    }
+    let sources = paths
+        .iter()
+        .filter_map(|path| {
+            let text = fs::read_to_string(path).ok()?;
+            let file = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("<unknown>")
+                .to_string();
+            Some((file, text))
+        })
+        .collect::<Vec<_>>();
+    scan_sources(&sources, true)
+}
 
-    // The `@ty` table first: a declaration can only be classified against it.
-    let mut kinds = Vec::new();
-    for (_, source) in &sources {
-        parse_ty_table(source, &mut kinds);
-    }
+/// Scan one in-memory source string without appending the hand-written ledger.
+/// This keeps negative parser tests small and prevents four unrelated entries
+/// from changing their declaration counts or duplicate-name assertions.
+///
+/// Literal `export_name` attributes are still checked against the ledger: an
+/// unregistered hand-written JNI export must not become invisible just because
+/// the input came from memory rather than the production directory.
+#[doc(hidden)]
+#[allow(dead_code)] // Consumed only by the including mps-test mirror.
+pub fn scan_text(source: &str) -> Scan {
+    scan_sources(&[("<memory>".to_string(), source.to_string())], false)
+}
 
+fn scan_sources(sources: &[(String, String)], include_hand_written: bool) -> Scan {
     let mut scan = Scan {
         files: sources.len(),
         ..Scan::default()
     };
-    for (path, source) in &sources {
-        let file = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("<unknown>")
-            .to_string();
-        scan_source(&file, source, &kinds, &mut scan);
+
+    // The `@ty` table first: a declaration can only be classified against it.
+    let mut kinds = Vec::new();
+    for (_, source) in sources {
+        parse_ty_table(source, &mut kinds);
+    }
+
+    let hand_written_symbols = hand_written_symbols();
+    for (file, source) in sources {
+        scan_source(file, source, &kinds, &mut scan);
+        scan_literal_exports(file, source, &hand_written_symbols, &mut scan);
+    }
+    if include_hand_written {
+        scan.declarations.extend(hand_written_declarations());
     }
     scan
 }
 
-/// The canonical Java source for a scan: one line per declaration, sorted by
-/// name, ready to be diffed against a fixture's declaration block.
-pub fn canonical_source(scan: &Scan) -> String {
+/// The canonical Java source for one owner: one line per declaration, sorted
+/// by name, ready to be diffed against a fixture's declaration block.
+pub fn canonical_source_for(scan: &Scan, owner: JavaOwner) -> String {
+    let declarations = scan
+        .sorted()
+        .into_iter()
+        .filter(|declaration| declaration.owner == owner)
+        .collect::<Vec<_>>();
     let mut out = String::new();
-    out.push_str(
-        "// Canonical JNI native declarations for org.polaris2023.mps.MPSNative.\n\
+    out.push_str(&format!(
+        "// Canonical JNI native declarations for {}.\n\
          // Generated by `cargo run -p xtask -- gen-java-natives` from the\n\
-         // `jni!` / `jni_e_c` / `jni_space!` invocations in crates/mps-jni/src.\n\
-         // Do not edit by hand: the Rust macros are the source of truth.\n",
-    );
+         // `jni!` / `jni_e_c` / `jni_space!` invocations and the hand-written\n\
+         // export ledger in crates/xtask/src/gen_java_natives.rs.\n\
+         // Do not edit by hand: the Rust declarations are the source of truth.\n",
+        owner.binary_name()
+    ));
     out.push_str(&format!(
         "// {} declarations, sorted by method name.\n\n",
-        scan.declarations.len()
+        declarations.len()
     ));
-    for declaration in scan.sorted() {
+    for declaration in declarations {
         out.push_str(&declaration.java_line());
         out.push('\n');
     }
     out
+}
+
+/// The canonical `MPSNative` declaration source.
+pub fn canonical_source(scan: &Scan) -> String {
+    canonical_source_for(scan, JavaOwner::MpsNative)
 }
 
 /// Write the canonical file and report the count. `out_dir` defaults to
@@ -209,31 +400,43 @@ pub fn run(workspace_root: &Path, out_dir: Option<&str>) -> Result<String, Strin
         None => workspace_root.join("target/javagen"),
     };
     fs::create_dir_all(&out_dir).map_err(|e| format!("create {}: {e}", out_dir.display()))?;
-    let out_path = out_dir.join("MPSNative.natives.java");
-    fs::write(&out_path, canonical_source(&scan))
-        .map_err(|e| format!("write {}: {e}", out_path.display()))?;
+    let mut out_paths = Vec::new();
+    for owner in [JavaOwner::MpsNative, JavaOwner::RapierConnect] {
+        let out_path = out_dir.join(owner.output_name());
+        let canonical = match owner {
+            JavaOwner::MpsNative => canonical_source(&scan),
+            JavaOwner::RapierConnect => canonical_source_for(&scan, owner),
+        };
+        fs::write(&out_path, canonical)
+            .map_err(|e| format!("write {}: {e}", out_path.display()))?;
+        out_paths.push(out_path);
+    }
 
     let duplicates = scan.duplicate_names();
     let mut report = format!(
-        "xtask gen-java-natives: {} declarations from {} macro invocations in {} files\n  \
-         canonical list: {}\n  unparsed invocations: {}",
+        "xtask gen-java-natives: {} declarations from {} macro invocations and hand-written exports in {} files\n  \
+         canonical lists: {}\n  unparsed invocations and unregistered exports: {}",
         scan.declarations.len(),
         scan.declarations.len() + scan.unparsed.len(),
         scan.files,
-        out_path.display(),
+        out_paths
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", "),
         scan.unparsed.len(),
     );
     if !duplicates.is_empty() {
         let mut lines = String::new();
-        for name in &duplicates {
+        for (owner, name) in &duplicates {
             let signatures = scan
                 .declarations
                 .iter()
-                .filter(|declaration| &declaration.name == name)
+                .filter(|declaration| declaration.owner == *owner && &declaration.name == name)
                 .map(NativeDecl::signature)
                 .collect::<Vec<_>>()
                 .join(" | ");
-            lines.push_str(&format!("\n  - {signatures}"));
+            lines.push_str(&format!("\n  - {}: {signatures}", owner.binary_name()));
         }
         report.push_str(&format!("\nduplicate declarations:{lines}"));
     }
@@ -489,6 +692,53 @@ fn scan_source(file: &str, source: &str, kinds: &[(String, String)], scan: &mut 
     }
 }
 
+/// Check literal `#[unsafe(export_name = "Java_...")]` attributes against the
+/// same ledger that supplies their canonical declarations and link assertions.
+/// Macro-generated `export_name = concat!(...)` attributes are deliberately not
+/// literal exports and remain the responsibility of the macro parser above.
+fn scan_literal_exports(file: &str, source: &str, registered: &[&'static str], scan: &mut Scan) {
+    const ATTRIBUTE: &str = "#[unsafe";
+
+    let mut from = 0usize;
+    while let Some(relative) = source[from..].find(ATTRIBUTE) {
+        let at = from + relative;
+        from = at + ATTRIBUTE.len();
+        let open = skip_ws(source, from);
+        if source.as_bytes().get(open) != Some(&b'(') {
+            continue;
+        }
+        let Some(close) = matching_paren(source.as_bytes(), open) else {
+            continue;
+        };
+        let Some(symbol) = literal_export_name(&source[open + 1..close]) else {
+            continue;
+        };
+        if !registered.contains(&symbol) {
+            scan.unparsed.push(Unparsed {
+                location: format!("{file}:{}", line_of(source, at)),
+                name: symbol.to_string(),
+                reason: "literal JNI export is not registered in \
+                          for_each_hand_written_export"
+                    .to_string(),
+            });
+        }
+        from = close + 1;
+    }
+}
+
+/// Extract the symbol from the inside of one `unsafe(...)` attribute. A
+/// non-literal value, including the macros' `concat!(...)`, returns `None`.
+fn literal_export_name(attribute: &str) -> Option<&str> {
+    let rest = attribute.trim_start().strip_prefix("export_name")?;
+    let rest = rest.trim_start().strip_prefix('=')?.trim_start();
+    let rest = rest.strip_prefix('"')?;
+    let close = rest.find('"')?;
+    if !rest[close + 1..].trim().is_empty() {
+        return None;
+    }
+    Some(&rest[..close])
+}
+
 /// Best-effort name for an invocation that failed to parse, so the report names
 /// the method instead of only a line number.
 fn method_name_hint(invocation: &str) -> String {
@@ -541,6 +791,7 @@ fn parse_invocation(invocation: &str, kinds: &[(String, String)]) -> Result<Nati
         args.push((kind_to_java(kind, kinds)?, arg_name.to_string()));
     }
     Ok(NativeDecl {
+        owner: JavaOwner::MpsNative,
         ret,
         name: name.to_string(),
         args,

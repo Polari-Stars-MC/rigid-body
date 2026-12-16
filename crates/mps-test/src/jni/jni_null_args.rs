@@ -36,6 +36,26 @@ fn test_env() -> ljni::JNIEnv<'static> {
     unsafe { ljni::JNIEnv::from_raw(std::ptr::NonNull::dangling().as_ptr()).unwrap() }
 }
 
+/// An aligned address whose non-empty `T` range wraps the address space.
+/// Checked layout code must reject it before forming a slice or dereferencing it.
+fn wrapping_address<T>() -> i64 {
+    0usize.wrapping_sub(std::mem::align_of::<T>()) as i64
+}
+
+/// Copy initialized f64 values to `base + 1` without ever reading them through
+/// a misaligned typed pointer. The returned word buffer keeps the copy alive.
+fn misaligned_f64_copy(values: &[f64]) -> (Vec<u64>, i64) {
+    let byte_count = std::mem::size_of_val(values);
+    let word_count = (byte_count + 1).div_ceil(std::mem::size_of::<u64>()) + 1;
+    let mut storage = vec![0xA5A5_5A5A_C3C3_3C3Cu64; word_count];
+    let misaligned = unsafe { storage.as_mut_ptr().cast::<u8>().add(1) };
+    assert!(!(misaligned as *const f64).is_aligned());
+    unsafe {
+        std::ptr::copy_nonoverlapping(values.as_ptr().cast::<u8>(), misaligned, byte_count);
+    }
+    (storage, misaligned as i64)
+}
+
 #[test]
 fn fracture_mesh_body_create_rejects_a_null_material_buffer() {
     // `world = 0` too: the material guard runs first, so this stays a material test.
@@ -766,4 +786,190 @@ fn listener_entries_clear_on_a_live_world() {
     mps::worldStep(test_env(), class, world, 1.0 / 60.0);
 
     mps::worldDestroy(test_env(), class, world);
+}
+
+#[test]
+fn bridge_write_f64_slice_checks_input_layout_and_preserves_failure_sentinels() {
+    let class = std::ptr::null_mut();
+    let values = [1.25, -2.5, 3.75];
+    let canary = [91.25; 5];
+    let mut out = canary;
+
+    last_error_clear();
+    let written = mps::bridgeWriteF64Slice(
+        test_env(),
+        class,
+        values.as_ptr() as i64,
+        values.len() as i32,
+        out.as_mut_ptr() as i64,
+        3,
+    );
+    assert_eq!(written, 3, "the aligned input control must succeed");
+    assert_eq!(last_error_code(), ERR_OK);
+    assert_eq!(&out[..3], &values);
+    assert_eq!(&out[3..], &canary[3..], "the tail canary must survive");
+
+    out = canary;
+    last_error_clear();
+    assert_eq!(
+        mps::bridgeWriteF64Slice(test_env(), class, 0, 1, out.as_mut_ptr() as i64, 3),
+        0
+    );
+    assert_eq!(last_error_code(), ERR_NULL_POINTER);
+    assert_eq!(out, canary, "a null input must not write the output");
+
+    last_error_clear();
+    assert_eq!(
+        mps::bridgeWriteF64Slice(
+            test_env(),
+            class,
+            values.as_ptr() as i64,
+            -1,
+            out.as_mut_ptr() as i64,
+            3,
+        ),
+        0
+    );
+    assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+    assert_eq!(out, canary, "a negative count must not write the output");
+
+    let (storage, misaligned) = misaligned_f64_copy(&values);
+    let storage_before = storage.clone();
+    last_error_clear();
+    assert_eq!(
+        mps::bridgeWriteF64Slice(
+            test_env(),
+            class,
+            misaligned,
+            values.len() as i32,
+            out.as_mut_ptr() as i64,
+            3,
+        ),
+        0,
+        "valid bytes at base + 1 must still be rejected as misaligned"
+    );
+    assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+    assert_eq!(storage, storage_before);
+    assert_eq!(out, canary, "a misaligned input must not write the output");
+
+    let wrapping = wrapping_address::<f64>();
+    assert!((wrapping as *const f64).is_aligned());
+    last_error_clear();
+    assert_eq!(
+        mps::bridgeWriteF64Slice(test_env(), class, wrapping, 2, out.as_mut_ptr() as i64, 3),
+        0,
+        "an input range that wraps the address space must be refused"
+    );
+    assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+    assert_eq!(out, canary);
+
+    // On a 32-bit target this count overflows the byte multiplication itself.
+    // On a 64-bit target the multiplication succeeds and the same call proves
+    // that a large byte count is included in the address-overflow check.
+    last_error_clear();
+    assert_eq!(
+        mps::bridgeWriteF64Slice(
+            test_env(),
+            class,
+            wrapping,
+            i32::MAX,
+            out.as_mut_ptr() as i64,
+            3,
+        ),
+        0
+    );
+    assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+    assert_eq!(out, canary);
+
+    // Zero values is the established empty write. The input address is not
+    // inspected, including when it is null or deliberately misaligned.
+    for empty_values in [0, 1] {
+        last_error_clear();
+        assert_eq!(
+            mps::bridgeWriteF64Slice(
+                test_env(),
+                class,
+                empty_values,
+                0,
+                out.as_mut_ptr() as i64,
+                3,
+            ),
+            0
+        );
+        assert_eq!(last_error_code(), ERR_OK);
+        assert_eq!(out, canary);
+    }
+}
+
+type CosmosVec3Out = for<'env> extern "system" fn(
+    ljni::JNIEnv<'env>,
+    ljni::sys::jclass,
+    ljni::sys::jlong,
+    ljni::sys::jlong,
+    ljni::sys::jlong,
+) -> ljni::sys::jint;
+
+fn assert_cosmos_vec3_output_contract(entry: CosmosVec3Out, expected: [f64; 3]) {
+    let class = std::ptr::null_mut();
+    let world = mps::cosmosWorldCreate(test_env(), class, 1.0 / 60.0, 4, 0, 0, 1, 0.0);
+    assert!(world > 0, "world creation must succeed");
+    let builder =
+        mps::cosmosSatelliteBuilder(test_env(), class, 1.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 0.5);
+    assert!(builder > 0, "builder creation must succeed");
+    let body = mps::cosmosWorldInsertBody(test_env(), class, world, builder);
+    assert!(body > 0, "body insertion must succeed");
+
+    // This is the old, published behaviour: null output is a successful no-op
+    // after a valid lookup. Hardening non-null pointers must not change it.
+    last_error_clear();
+    assert_eq!(entry(test_env(), class, world, body, 0), 1);
+    assert_eq!(last_error_code(), ERR_OK);
+
+    let mut storage = [0xA5A5_5A5A_C3C3_3C3Cu64; 5];
+    let storage_before = storage;
+    let misaligned = unsafe { storage.as_mut_ptr().cast::<u8>().add(1) };
+    assert!(!(misaligned as *mut Vec3).is_aligned());
+    last_error_clear();
+    assert_eq!(
+        entry(test_env(), class, world, body, misaligned as i64),
+        -1,
+        "a misaligned Vec3 output must use the existing failure sentinel"
+    );
+    assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+    assert_eq!(
+        storage, storage_before,
+        "the output canary must be untouched"
+    );
+
+    let wrapping = wrapping_address::<Vec3>();
+    assert!((wrapping as *const Vec3).is_aligned());
+    last_error_clear();
+    assert_eq!(entry(test_env(), class, world, body, wrapping), -1);
+    assert_eq!(last_error_code(), ERR_INVALID_ARGUMENT);
+
+    let mut out = Vec3 {
+        x: f64::NAN,
+        y: f64::NAN,
+        z: f64::NAN,
+    };
+    last_error_clear();
+    assert_eq!(
+        entry(test_env(), class, world, body, &mut out as *mut Vec3 as i64,),
+        1,
+        "the aligned success control must still write"
+    );
+    assert_eq!(last_error_code(), ERR_OK);
+    assert_eq!([out.x, out.y, out.z], expected);
+
+    mps::cosmosWorldDestroy(test_env(), class, world);
+}
+
+#[test]
+fn cosmos_body_translation_out_checks_only_non_null_output_layout() {
+    assert_cosmos_vec3_output_contract(mps::cosmosBodyTranslationOut, [1.0, 2.0, 3.0]);
+}
+
+#[test]
+fn cosmos_body_linvel_out_checks_only_non_null_output_layout() {
+    assert_cosmos_vec3_output_contract(mps::cosmosBodyLinvelOut, [4.0, 5.0, 6.0]);
 }

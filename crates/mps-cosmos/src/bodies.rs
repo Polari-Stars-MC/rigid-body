@@ -18,18 +18,18 @@ use rapier3d::prelude::{MassProperties, RigidBodyBuilder, Vector};
 ///
 /// `#[repr(transparent)]` is deliberately not added (otherwise cbindgen looks through the single-field struct and emits the header's
 /// typedef as an alias to an undefined `RigidBodyBuilder`, so `cosmos.h` again fails to
-/// compile). A single-field repr(Rust) struct has the same size and alignment as the field itself (the same precedent as
-/// mps-core's `RigidBodyBuilderHandle`): the JNI side (mps-jni) still allocates the builder as
-/// `Box<RigidBodyBuilder>` and passes the raw pointer as a jlong, which matches the raw-pointer layout of the ffi side's
-/// `Box<CosmosRigidBodyBuilder>` and converts safely - so the builder handles created by the two paths
-/// are still the same piece of memory at the ABI level.
+/// compile). Boxing the inner builder keeps the permanently quarantined outer
+/// allocation pointer-sized. Both C and JNI creation go through the same C
+/// constructor, so both paths allocate and register this exact wrapper type.
 pub struct CosmosRigidBodyBuilder {
-    inner: RigidBodyBuilder,
+    inner: Box<RigidBodyBuilder>,
 }
 
 impl CosmosRigidBodyBuilder {
     pub fn new(inner: RigidBodyBuilder) -> Self {
-        Self { inner }
+        Self {
+            inner: Box::new(inner),
+        }
     }
 
     pub fn as_inner(&self) -> &RigidBodyBuilder {
@@ -41,7 +41,7 @@ impl CosmosRigidBodyBuilder {
     }
 
     pub fn into_inner(self) -> RigidBodyBuilder {
-        self.inner
+        *self.inner
     }
 }
 

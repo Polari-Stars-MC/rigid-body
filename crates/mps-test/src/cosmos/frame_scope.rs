@@ -47,11 +47,15 @@ mod tests {
             let cached = scope.root_position_at(Anchored::new(frame, x)).unwrap();
             assert!(Offset::between(cached, world).length() < 1e-12);
             let state = scope
-                .assign(h, frame, world.to_vector(), Vector::ZERO)
+                .assign(h, frame, world.to_vector(), Vector::new(1.0, 0.0, 0.0))
                 .unwrap();
             assert!(Offset::between(state.position(), x).length() < 1e-12);
             assert!(
                 Offset::between(scope.root_position(h, state).unwrap(), world).length() < 1e-12
+            );
+            assert!(
+                (scope.root_velocity(state) - Vector::new(0.0, 1.0, 0.0)).length() < 1e-12,
+                "local +x velocity must become world +y under the root's Rz90"
             );
         }
     }
@@ -1357,5 +1361,242 @@ mod tests {
         );
         assert_eq!(scope.state(h), Some(before));
         assert_eq!(scope.len(), 1);
+    }
+
+    #[test]
+    fn reparent_between_rotated_and_identity_frames_preserves_root_velocity() {
+        let mut scope = FrameScope::new();
+        let root = scope.graph_mut().add_root();
+        let rz90 = Rotation::from_rotation_z(std::f64::consts::FRAC_PI_2);
+        let rotated = scope
+            .graph_mut()
+            .add_child(root, Offset::new(2.0, 0.0, 0.0), Some(rz90))
+            .unwrap();
+        let identity = scope
+            .graph_mut()
+            .add_child(root, Offset::new(-3.0, 0.0, 0.0), None)
+            .unwrap();
+        let h = RigidBodyHandle::from_raw_parts(13, 0);
+        let local = Position::new(1.0, 0.0, 0.0);
+        let velocity = Vector::new(4.0, 5.0, 6.0);
+        let before = scope.assign_local(h, rotated, local, velocity).unwrap();
+        let root_position = scope.root_position_at(before.anchored()).unwrap();
+        let root_velocity = scope.root_velocity(before);
+        assert!((root_velocity - Vector::new(-5.0, 4.0, 6.0)).length() < 1e-12);
+
+        let after = scope.reparent(h, identity).unwrap();
+        assert!(Offset::between(after.position(), Position::new(5.0, 1.0, 0.0)).length() < 1e-12);
+        assert!((after.velocity - root_velocity).length() < 1e-12);
+        assert!((scope.root_velocity(after) - root_velocity).length() < 1e-12);
+        assert!(
+            Offset::between(
+                scope.root_position_at(after.anchored()).unwrap(),
+                root_position,
+            )
+            .length()
+                < 1e-12
+        );
+
+        let back = scope.reparent(h, rotated).unwrap();
+        assert!(Offset::between(back.position(), local).length() < 1e-12);
+        assert!((back.velocity - velocity).length() < 1e-12);
+        assert!((scope.root_velocity(back) - root_velocity).length() < 1e-12);
+    }
+
+    #[test]
+    fn velocity_rebase_uses_parent_basis_for_origin_and_angular_transport() {
+        let mut scope = FrameScope::new();
+        let root = scope.graph_mut().add_root();
+        let rz90 = Rotation::from_rotation_z(std::f64::consts::FRAC_PI_2);
+        let parent = scope
+            .graph_mut()
+            .add_child(root, Offset::ZERO, Some(rz90))
+            .unwrap();
+        let source = scope
+            .graph_mut()
+            .add_child_spinning(parent, Offset::ZERO, Some(rz90), Vector::new(0.0, 0.0, 2.0))
+            .unwrap();
+        let target = scope
+            .graph_mut()
+            .add_child(parent, Offset::ZERO, None)
+            .unwrap();
+        assert!(
+            scope
+                .graph_mut()
+                .set_origin_velocity(source, Vector::new(3.0, 0.0, 0.0))
+        );
+        assert!(
+            scope
+                .graph_mut()
+                .set_origin_velocity(target, Vector::new(-1.0, 0.0, 0.0))
+        );
+        assert!(
+            scope
+                .graph_mut()
+                .set_origin_velocity(parent, Vector::new(100.0, 200.0, 0.0))
+        );
+
+        let h = RigidBodyHandle::from_raw_parts(14, 0);
+        let local = Position::new(1.0, 0.0, 0.0);
+        let velocity = Vector::new(4.0, 5.0, 6.0);
+        let before = scope.assign_local(h, source, local, velocity).unwrap();
+        // R_source * v = (-5,4,6), omega × (R_source * r) = (-2,0,0),
+        // and origin = (3,0,0), all in the parent's basis. The parent's Rz90
+        // then maps their sum to (-4,-4,6). Its own origin velocity is ignored.
+        let root_velocity = Vector::new(-4.0, -4.0, 6.0);
+        assert!((scope.root_velocity(before) - root_velocity).length() < 1e-12);
+
+        let after = scope.reparent(h, target).unwrap();
+        assert!((after.velocity - Vector::new(-3.0, 4.0, 6.0)).length() < 1e-12);
+        assert!((scope.root_velocity(after) - root_velocity).length() < 1e-12);
+
+        let back = scope.reparent(h, source).unwrap();
+        assert!(Offset::between(back.position(), local).length() < 1e-12);
+        assert!((back.velocity - velocity).length() < 1e-12);
+        assert!((scope.root_velocity(back) - root_velocity).length() < 1e-12);
+    }
+
+    #[test]
+    fn statically_rotated_frame_converts_parent_omega_for_inertial_acceleration() {
+        let mut scope = FrameScope::new();
+        let root = scope.graph_mut().add_root();
+        let frame = scope
+            .graph_mut()
+            .add_child_spinning(
+                root,
+                Offset::ZERO,
+                Some(Rotation::from_rotation_z(std::f64::consts::FRAC_PI_2)),
+                Vector::new(1.0, 0.0, 0.0),
+            )
+            .unwrap();
+        let h = RigidBodyHandle::from_raw_parts(15, 0);
+        let state = scope
+            .assign_local(h, frame, Position::new(1.0, 0.0, 0.0), Vector::ZERO)
+            .unwrap();
+
+        // Rz90⁻¹ maps parent +x omega to local -y. With r=+x and v=0,
+        // centrifugal acceleration is -omega×(omega×r) = +x. Using the
+        // parent vector directly would incorrectly produce zero.
+        let omega = scope.angular_velocity_of(h);
+        assert!((omega - Vector::new(0.0, -1.0, 0.0)).length() < 1e-12);
+        let acceleration = scope.inertial_acceleration(state);
+        assert!((acceleration - Vector::new(1.0, 0.0, 0.0)).length() < 1e-12);
+    }
+
+    #[test]
+    fn reparent_between_non_root_ancestor_and_descendant_preserves_root_view() {
+        let mut scope = FrameScope::new();
+        let root = scope.graph_mut().add_root();
+        let rz90 = Rotation::from_rotation_z(std::f64::consts::FRAC_PI_2);
+        let ancestor = scope
+            .graph_mut()
+            .add_child(root, Offset::new(2.0, 0.0, 0.0), Some(rz90))
+            .unwrap();
+        let descendant = scope
+            .graph_mut()
+            .add_child(ancestor, Offset::new(0.0, 3.0, 0.0), None)
+            .unwrap();
+        assert!(
+            scope
+                .graph_mut()
+                .set_origin_velocity(ancestor, Vector::new(1.0, 0.0, 0.0))
+        );
+        assert!(
+            scope
+                .graph_mut()
+                .set_origin_velocity(descendant, Vector::new(0.0, 2.0, 0.0))
+        );
+        let h = RigidBodyHandle::from_raw_parts(16, 0);
+        let local = Position::new(1.0, 2.0, 0.0);
+        let velocity = Vector::new(3.0, 4.0, 5.0);
+        let before = scope.assign_local(h, ancestor, local, velocity).unwrap();
+        let root_position = scope.root_position_at(before.anchored()).unwrap();
+        let root_velocity = scope.root_velocity(before);
+
+        let after = scope.reparent(h, descendant).unwrap();
+        assert!((scope.root_velocity(after) - root_velocity).length() < 1e-12);
+        assert!(
+            Offset::between(
+                scope.root_position_at(after.anchored()).unwrap(),
+                root_position
+            )
+            .length()
+                < 1e-12
+        );
+        let back = scope.reparent(h, ancestor).unwrap();
+        assert!(Offset::between(back.position(), local).length() < 1e-12);
+        assert!((back.velocity - velocity).length() < 1e-12);
+        assert!((scope.root_velocity(back) - root_velocity).length() < 1e-12);
+    }
+
+    #[test]
+    fn reparent_from_rotated_child_to_rotated_root_preserves_root_view() {
+        let mut scope = FrameScope::new();
+        let root = scope.graph_mut().add_root();
+        let rz90 = Rotation::from_rotation_z(std::f64::consts::FRAC_PI_2);
+        assert!(scope.graph_mut().set_rotation(root, rz90));
+        let child = scope
+            .graph_mut()
+            .add_child(root, Offset::new(2.0, 0.0, 0.0), Some(rz90))
+            .unwrap();
+        assert!(
+            scope
+                .graph_mut()
+                .set_origin_velocity(child, Vector::new(0.0, 1.0, 0.0))
+        );
+        let h = RigidBodyHandle::from_raw_parts(17, 0);
+        let local = Position::new(1.0, 0.0, 0.0);
+        let velocity = Vector::new(3.0, 4.0, 5.0);
+        let before = scope.assign_local(h, child, local, velocity).unwrap();
+        let root_position = scope.root_position_at(before.anchored()).unwrap();
+        let root_velocity = scope.root_velocity(before);
+
+        let after = scope.reparent(h, root).unwrap();
+        assert!((scope.root_velocity(after) - root_velocity).length() < 1e-12);
+        assert!(
+            Offset::between(
+                scope.root_position_at(after.anchored()).unwrap(),
+                root_position
+            )
+            .length()
+                < 1e-12
+        );
+        let back = scope.reparent(h, child).unwrap();
+        assert!(Offset::between(back.position(), local).length() < 1e-12);
+        assert!((back.velocity - velocity).length() < 1e-12);
+        assert!((scope.root_velocity(back) - root_velocity).length() < 1e-12);
+    }
+
+    #[test]
+    fn reparent_to_the_source_frame_is_an_exact_noop() {
+        let mut scope = FrameScope::new();
+        let root = scope.graph_mut().add_root();
+        let frame = scope
+            .graph_mut()
+            .add_child_spinning(
+                root,
+                Offset::new(1.0, 2.0, 3.0),
+                Some(Rotation::from_rotation_z(std::f64::consts::FRAC_PI_2)),
+                Vector::new(0.0, 0.0, 1.0),
+            )
+            .unwrap();
+        assert!(
+            scope
+                .graph_mut()
+                .set_origin_velocity(frame, Vector::new(4.0, 5.0, 6.0))
+        );
+        let h = RigidBodyHandle::from_raw_parts(18, 0);
+        let before = scope
+            .assign_local(
+                h,
+                frame,
+                Position::new(-0.0, 2.0, 3.0),
+                Vector::new(-0.0, 5.0, 6.0),
+            )
+            .unwrap();
+
+        let after = scope.reparent(h, frame).unwrap();
+        assert_eq!(after, before);
+        assert_eq!(scope.state(h), Some(before));
     }
 }

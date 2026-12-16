@@ -45,6 +45,9 @@ jni_space!(long cosmosWorldCreate(double dt, int solver_iterations, int ccd_subs
         ..CosmosWorldConfig::default()
     };
     let ptr = Box::into_raw(Box::new(CosmosWorld::new(cfg)));
-    mps_cosmos::ffi::cosmos_register_world(ptr);
+    // SAFETY: `ptr` is the unique result of `Box::into_raw` above. No other
+    // owner or reference exists, and the boxed allocation remains untouched
+    // while registration transfers its ownership to the world registry.
+    unsafe { mps_cosmos::ffi::cosmos_register_world(ptr) };
     ptr_or_fail(ptr)
 });
